@@ -250,6 +250,21 @@ if session stay 300 --seeds "$tmp/two" --no-cmplog --minimize-share 0; then
             grep -E 'CRASH|wait' "$tmp/stay.log" >&2
             fail=1
         fi
+        # One more session, with the crashing seeds again: both crashes are on disk
+        # minimized, so nothing is saved again and nothing that was there goes away.
+        ls "$tmp/stay/crashes" > "$tmp/stay.before"
+        if session stay 300 --seeds "$tmp/two" --no-cmplog; then
+            ls "$tmp/stay/crashes" > "$tmp/stay.after"
+            if [ "$(grep -c 'known: minimized in an earlier session' "$tmp/stay.log")" -ne 2 ] \
+               || ! cmp -s "$tmp/stay.before" "$tmp/stay.after" \
+               || [ "$(minimized "$tmp/stay" yes)" -ne 2 ]; then
+                echo "brain-check: $board: crashes held minimized were saved again after a restart:" >&2
+                grep CRASH "$tmp/stay.log" >&2
+                fail=1
+            fi
+        else
+            fail=1
+        fi
     else
         fail=1
     fi

@@ -104,7 +104,7 @@ import time
 
 sys.dont_write_bytecode = True
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from fuzz_crashes import LATER, NOW, Triage, read_info, saved_crashes, waiting  # noqa: E402
+from fuzz_crashes import LATER, NOW, PEER, Triage, read_info, saved_crashes, waiting  # noqa: E402
 from fuzz_dict import Dictionary, IntToken, parse_dict  # noqa: E402
 from fuzz_queue import (SCHEDULES, Entry, OpStats, Queue, entry_name,  # noqa: E402
                         hits_from_map, load_queue, new_peer_inputs, peers, save_entry,
@@ -967,14 +967,16 @@ def main():
         execs += 1
         minimize_execs += 1
 
+    def finding_name(prefix, data, reason, status):
+        return "%s_r%d_s%d_%s" % (prefix, reason, status, hashlib.sha1(data).hexdigest()[:12])
+
     def write_finding(where, prefix, data, reason, status, minimized="no", origin=None):
         """Write one finding plus its .info sidecar; return the file name. minimized: yes |
         no (kept as found) | later (in the queue) | peer (another worker holds it minimized).
         origin, when set, is the imported input that produced this finding: it is recorded
         in the sidecar (src_peer, src_id, src_orig) so a crash from a helper's input names
         the input that found it."""
-        fname = "%s_r%d_s%d_%s" % (prefix, reason, status,
-                                   hashlib.sha1(data).hexdigest()[:12])
+        fname = finding_name(prefix, data, reason, status)
         if read_info(os.path.join(where, fname + ".info")).get("minimized") == "yes":
             minimized = "yes"             # this very input, minimized before: it stays so
         with open(os.path.join(where, fname), "wb") as f:
@@ -1000,6 +1002,8 @@ def main():
             except OSError:
                 pass
 
+    disk_cache = {}              # the .info notes on_disk() has read (fuzz_crashes.py)
+
     def on_disk():
         """The crashes saved so far: this worker's (an earlier session's too) and, in a
         parallel campaign, the other workers'."""
@@ -1007,7 +1011,7 @@ def main():
         if args.sync_dir:
             dirs += [(p, os.path.join(args.sync_dir, p, "crashes"))
                      for p in peers(args.sync_dir, name)]
-        return saved_crashes(dirs)
+        return saved_crashes(dirs, disk_cache)
 
     def minimize_deferred():
         """Minimize one crash left for later, if the share of runs allows one now."""
@@ -1020,12 +1024,15 @@ def main():
             return                        # removed by hand: nothing to replace
         # Carry the provenance the as-found sidecar recorded through re-minimizing, so a
         # crash from an imported input keeps naming the input that found it.
-        info = read_info(os.path.join(crash_dir, fname + ".info"))
+        info = read_info(os.path.join(crash_dir, fname + ".info"), whole=True)
         origin = ({"peer": info["src_peer"], "id": int(info.get("src_id", -1)),
                    "orig": info.get("src_orig")} if info.get("src_peer") else None)
         who = triage.held_by(reason, status, on_disk())
         if who == name:
-            return                        # queued twice (found again after a restart)
+            # Found again after a restart and minimized then: this copy stays as found,
+            # and no longer waits (it would be queued again at every start).
+            write_finding(crash_dir, "crash", data, reason, status, "no", origin=origin)
+            return
         if who is not None:
             write_finding(crash_dir, "crash", data, reason, status, "peer", origin=origin)
             log("CRASH %s status=%s stays as found: %s holds it minimized (%s)"
@@ -1087,6 +1094,7 @@ def main():
         prefix = "hang" if is_hang else "crash"
         # Save the input as found first: minimizing re-sends it, and a BYE, a
         # timeout or a dropped connection there must not lose the finding.
+        was_there = os.path.exists(os.path.join(where, finding_name(prefix, data, reason, status)))
         fname = write_finding(where, prefix, data, reason, status, origin=origin)
         note = ""
         if is_hang:
@@ -1099,7 +1107,16 @@ def main():
             pass   # a variant stays as found: minimizing it would lead back to the first one
         else:
             # Every (reason, status) is saved; which one is minimized now is another matter.
-            when, why = triage.decide(reason, status, on_disk(), nested)
+            others = on_disk()
+            when, why = triage.decide(reason, status, others, nested)
+            if when == PEER and triage.held_by(reason, status, others) == name:
+                # An earlier session here saved and minimized this (reason, status): it is
+                # on disk already, and another copy as found would add nothing.
+                if not was_there:         # only the copy just written: never an older file
+                    drop_finding(where, fname)
+                log("%s #%d %s status=%s known: minimized in an earlier session (not saved again)"
+                    % (label, nth, rname, st))
+                return False
             if when == NOW:
                 small = minimize(data, reason, status)
                 if small != data:

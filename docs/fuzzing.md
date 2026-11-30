@@ -822,7 +822,8 @@ buckets it hit that no earlier crash had (a crash's `new_buckets` in JUDGE and F
 the crash with the most goes first, as the one most likely to be another bug. Before
 minimizing, a brain looks at the `crashes/` directories of its campaign (its own, from an
 earlier session too, and with `--sync-dir` the other workers'): a crash someone already
-holds minimized is saved as found and not minimized again. A worker that starts again on
+holds minimized is saved as found and not minimized again (one this worker itself holds
+minimized, from an earlier session, is not saved a second time). A worker that starts again on
 its output directory takes its queue up again (the `minimized=later` notes). The status feed has
 `crashes_deferred`, the length of the queue. `--no-minimize` keeps every crash as found.
 `--iter-insns N|auto` sets ember's per-input budget (`auto`: 5× the slowest queue entry

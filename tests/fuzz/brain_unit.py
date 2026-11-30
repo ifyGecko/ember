@@ -315,6 +315,22 @@ def test_crash_triage():
                                        for w in ("main", "w2", "gone")]))
         check(got == [S("main", 1, 4112, True), S("main", 1, 4128, False), S("main", 3, 7, False)],
               "saved crashes read back from .info files (one without minimized= counts as not)")
+        # the notes are read once; one that changed is read again, one removed is gone
+        dirs = [("main", os.path.join(d, "main", "crashes"))]
+        cache = {}
+        first = sorted(fc.saved_crashes(dirs, cache))
+        check(first == got and len(cache) == 4, "a cache changes nothing, and holds every note")
+        note = os.path.join(d, "main", "crashes", "crash_r1_s4128_bb.info")
+        with open(note, "w") as f:
+            f.write("reason=1\nstatus=4128\nminimized=yes\n")
+        os.unlink(os.path.join(d, "main", "crashes", "crash_old.info"))
+        check(sorted(fc.saved_crashes(dirs, cache)) == [S("main", 1, 4112, True), S("main", 1, 4128, True)],
+              "a rewritten note is read again; a removed one is no longer there")
+        with open(note, "w") as f:
+            f.write("reason=1\nstatus=4128\nminimized=later\nhex=" + "00" * 600 + "\nsrc_peer=helper\n")
+        check(fc.read_info(note).get("src_peer") is None
+              and fc.read_info(note, whole=True).get("src_peer") == "helper",
+              "the keys after a long input's hex are read with whole=True")
         check(fc.waiting(os.path.join(d, "main", "crashes")) == [("crash_r1_s4128_bb", b"", 1, 4128)]
               and fc.waiting(os.path.join(d, "gone")) == [],
               "the crashes an earlier session left for later")

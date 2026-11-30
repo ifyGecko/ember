@@ -29,11 +29,13 @@ NOW, LATER, PEER = "now", "later", "peer"
 INFO_HEAD = 512                          # the keys read back precede the input's hex
 
 
-def read_info(path):
-    """The leading key=value lines of a finding's .info sidecar ({} if unreadable)."""
+def read_info(path, whole=False):
+    """The key=value lines of a finding's .info sidecar ({} if unreadable): the leading
+    ones (what triage reads), or with `whole` every one (the keys after the input's hex,
+    such as where an imported input came from)."""
     try:
         with open(path, encoding="utf-8", errors="replace") as f:
-            head = f.read(INFO_HEAD)
+            head = f.read() if whole else f.read(INFO_HEAD)
     except OSError:
         return {}
     out = {}
@@ -47,24 +49,37 @@ def read_info(path):
 Saved = collections.namedtuple("Saved", "worker reason status minimized")
 
 
-def saved_crashes(dirs):
+def saved_crashes(dirs, cache=None):
     """The crashes saved under `dirs`, a list of (worker name, its crashes/ directory):
-    one Saved per .info sidecar that names a reason and a status."""
+    one Saved per .info sidecar that names a reason and a status. `cache`, a dict the
+    caller keeps between calls, spares reading the sidecars that have not changed: a
+    campaign with thousands of crashes is looked at once per new crash."""
     out = []
     for worker, d in dirs:
         try:
-            names = os.listdir(d)
+            entries = [e for e in os.scandir(d) if e.name.endswith(".info")]
         except OSError:
             continue
-        for n in names:
-            if not n.endswith(".info"):
-                continue
-            info = read_info(os.path.join(d, n))
+        for e in entries:
             try:
-                out.append(Saved(worker, int(info["reason"]), int(info["status"]),
-                                 info.get("minimized") == "yes"))
-            except (KeyError, ValueError):
-                continue
+                st = e.stat()
+            except OSError:
+                continue                 # removed meanwhile (minimized: its name changed)
+            stamp = (st.st_mtime_ns, st.st_size)
+            hit = cache.get(e.path) if cache is not None else None
+            if hit is not None and hit[0] == stamp:
+                saved = hit[1]
+            else:
+                info = read_info(e.path)
+                try:
+                    saved = Saved(worker, int(info["reason"]), int(info["status"]),
+                                  info.get("minimized") == "yes")
+                except (KeyError, ValueError):
+                    saved = None         # not a finding's note, or one being written
+                if cache is not None:
+                    cache[e.path] = (stamp, saved)
+            if saved is not None:
+                out.append(saved)
     return out
 
 
