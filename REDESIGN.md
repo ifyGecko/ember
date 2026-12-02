@@ -344,3 +344,77 @@ time. The same rule covers network, disk and audio backends.
   lv2 system-call hooks.
 - Is a region/trace compiler (5.8) in scope for ember, or a separate backend a board can opt
   into?
+
+---
+
+## 10. Review against the implementation (2026-12-02)
+
+Checked against `src/exec/run.c` (`run_smp`, `clock_to`), `include/uam/sched.h`,
+`include/uam/exec.h`, `docs/link.md` and `docs/architecture.md`.
+
+**Verdict.** The design gives determinism and speed to machines whose cores interact through
+explicit channels (SPUs, CPU plus DSP, an application core plus a microcontroller core). It
+does not give both to cores that share memory with plain loads and stores, so it is not yet
+"any board, by design". A busy multi-socket x86 machine is the case it does not solve.
+
+### 10.1 What holds
+
+- The principle of section 5 is right: only the order of cross-core observations in virtual
+  time matters, and host threads are then an execution strategy the guest cannot see.
+- Section 5.4 exists already: the link hub's `exact` mode is conservative synchronisation
+  with a port's latency as the lookahead, a waiting machine's promise to stay quiet included.
+  The node side (`src/core/link.c`) knows no transport. Open question 1 is mostly answered.
+- The order of section 8 is right. Step 2 defines the semantics on one thread; the threaded
+  executor of step 3 then has a reference to be compared with.
+- The V and F profiles help boards that exist today (x86 SSE goes through helpers).
+
+### 10.2 Gaps
+
+1. **Quantum mode (4.1 technique 1, 5.5) breaks atomics as written.** Two cores that both
+   run a store-conditional or a locked compare-and-swap on one word within a quantum both
+   succeed against their own buffers. Weak ordering does not allow that. Atomic operations
+   and fences must be interactions, and lock-heavy code is then sequential again. A core
+   must also read back its own buffered stores.
+2. **Plain shared memory has no lookahead.** The `owned` class helps only where a board can
+   declare a latency. An owner at time *t* cannot know that nobody reads at *t*+1, so
+   conservative synchronisation degenerates to lockstep. Without something more (section
+   10.3), a busy 64-processor guest stays one thread at 1/64 of the speed per processor.
+   Firmware is the kinder case: parked processors cost nothing once spin and idle skipping
+   are per hart.
+3. **Interrupt and reset lines between domains are not covered.** A `signal.h` sink is
+   called synchronously. An IPI or a device interrupt into another domain is an interaction
+   with no latency and removes every lookahead. Every edge between domains needs a declared
+   minimum latency: lines, DMA and timers, not only regions and ports.
+4. **Today's clock is not per hart.** With several processors the shared clock follows
+   whichever one runs (`clock_to`): now = the sum of all instruction counts plus idle ticks.
+   Each of N processors therefore runs at 1/N of the timer rate, and a processor's time
+   depends on what the others did. Per-domain clocks with rates (5.4) contradict that, and
+   the "byte-identical" invariant of 5.2 would keep it for every multiprocessor board.
+   Decide once whether those boards' hashes may change.
+5. **Time is an instruction count.** Older game consoles and DSP systems need cycle costs
+   per instruction and devices that are brought up to an access's timestamp. That fits the
+   principle of section 5, and nothing here says so. The 6502, Z80, AVR and PIC cores list
+   instruction timing as not modelled.
+6. **The cost goes with 1/lookahead.** The link figures for busy guests: 7.4x slower at
+   500 us of latency, 22x at 50 us, 205x at 5 us. Those include a socket round trip per
+   grant; a grant inside one process is far cheaper, but the shape stays. The 3-6x of 4.3
+   needs a DMA latency of tens of thousands of instructions. Not measured.
+7. **One bus per machine.** Processors share the bus. A machine of unlike chips (an SPU's
+   local store, a microcontroller core beside an application core, a management controller
+   beside the host) needs an address space per domain, with shared backing mapped into
+   several.
+
+### 10.3 Smaller points
+
+- Fuzzing stays one thread per instance. A global barrier per restore would cost exec rate,
+  and parallel workers scale already. So a multi-domain machine must also run on one thread
+  with the same result, which is what the determinism tester compares against.
+- Host-mapped RAM fights guards, redzones, the uninitialised-read check and dirty tracking:
+  page protection changes in a threaded process are expensive. Optional, as 5.8 says.
+- Bit-exact float: reciprocal and reciprocal-square-root estimates differ between host
+  vendors, and NaN payloads between host ISAs. Those stay helpers.
+- Speculative slices are worth a look for shared-memory SMP: run the slices of a round in
+  parallel on isolated views, record the pages read and written, and run again, in order,
+  any slice that touched what an earlier processor wrote. The result is the sequential
+  interleaving's, so the semantics stay today's. It pays only with quanta far above 4096.
+  Not worked through.
