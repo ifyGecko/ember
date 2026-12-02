@@ -418,3 +418,165 @@ does not give both to cores that share memory with plain loads and stores, so it
   any slice that touched what an earlier processor wrote. The result is the sequential
   interleaving's, so the semantics stay today's. It pays only with quanta far above 4096.
   Not worked through.
+
+---
+
+## 11. Revised direction (2026-12-02)
+
+Still a brainstorm. This replaces sections 5.2-5.5 and 8 where they differ; sections 5.1,
+5.6 and 5.8 stand.
+
+### 11.1 Missing pieces or a new architecture?
+
+Mostly missing pieces. The core holds:
+
+- Determinism is built in already. Virtual time consults no host time, and a snapshot keeps
+  even where the multiprocessor interleaving stands. The work is to extend it, not to
+  retrofit it.
+- The interfaces are the right ones. IR, ISA module, bus, scheduler, signals, devices and
+  boards are apart, and twelve unlike ISAs fit them, Harvard 8-bit parts with banked
+  registers and no exceptions included.
+- The synchronisation algorithm exists (link `exact`).
+
+**One architectural change: time** (11.3). It changes the `sched.h` contract, the executor,
+both JIT backends and every device that reads the time, and the rest stands on it.
+
+**Assumptions to loosen, not to redesign:**
+
+- one machine is one bus, one ISA and one thread;
+- the runner, the monitor, the gdb stub and the fuzz harness address exactly one machine;
+- signals and device calls are synchronous (to change only at boundaries between machines).
+
+**Additions:** the V and F profiles; word-addressed regions and a few saturating and
+fractional IR ops (11.7); shared regions and timed lines between machines and a threaded
+runner (11.2, 11.4); timestamped completions of host-side devices and an input log (11.6).
+
+**Neither:** parallel speed for shared-memory SMP. An open problem in general. Ember stays
+exact there on one thread; 11.5 is an optional experiment on top.
+
+### 11.2 Three layers; the board picks the boundaries
+
+| Layer | For | Size of the change |
+|---|---|---|
+| A world of machines | loosely coupled chips | moderate in the core, large in the tooling |
+| Unlike harts in one machine | tightly coupled chips | modest; not verified |
+| Speculative epochs (11.5) | shared-memory SMP speed | research |
+
+**A board is a world of machines.** Ember runs several machines on one thread already, in
+exact time, with one consistent snapshot of all (`uam_link_world_run`). Use that as the
+board model instead of domains inside the executor (5.2):
+
+- each chip is a machine with its own bus, its own clock and today's executor, untouched;
+  a board of one chip is what it is today by construction;
+- a PS3 is one PPU machine, six SPU machines and an RSX node; a server board is the host
+  processors and a management controller;
+- missing: memory regions shared between machines, interrupt and reset lines carried as
+  timed messages, and a runner that gives each machine a host thread.
+
+**Rule for the boundary:** a boundary between machines is worth having only where a latency
+can be declared, of at least a few thousand instructions. Everything else belongs in one
+machine.
+
+**Unlike harts in one machine.** Two chips that share RAM with plain loads and stores (an
+application core and a microcontroller core on one memory, dual-port RAM) have no latency to
+declare: across machines every access would be a timed message. They sit in one machine,
+which then needs harts of several ISAs and a bus per hart. `uam_cpu` carries its own `isa`
+and `bus` pointers already; what else assumes they are the same for every processor has not
+been traced.
+
+What the world model hides:
+
+- **Tooling is probably the larger half.** Runner, monitor, gdb stub, rules, guards and
+  traces assume one machine, and fuzzing is refused on hubs. A board of machines needs all
+  of them to address "chip 3, processor 0".
+- **Thread safety is not audited.** The core was written for one thread; the origin
+  provider and logging may be process-global. Not checked.
+- **The grant path needs a fast form** (11.4). Ports and queues were designed for sockets.
+- **Nothing here helps 64 x86 processors.** That is one machine, hence 11.5.
+
+### 11.3 Time per hart, in cycles (first, everything depends on it)
+
+- Each hart owns a clock at a rate the board declares. A hart's time never depends on what
+  another hart did. (Today: one clock, the sum of all instruction counts; 10.2 item 4.)
+- The lifter gives each instruction a cycle cost from the CPU model, 1 by default. The JIT
+  adds a block's total once and corrects at access points. Possibly cheaper than today's
+  increment per instruction; to be measured.
+- **Devices catch up lazily:** a device is brought forward to the timestamp of the access
+  that touches it. A video chip or a DSP's sample clock stays exact without a step per
+  cycle. This is the principle of section 5 applied to devices.
+- Cost: the hashes of every multiprocessor board change, once.
+
+### 11.4 Grants without a round trip
+
+The JIT checks an instruction budget in every block already. The grant becomes that budget:
+
+- each machine publishes its clock and its promise to stay quiet (until its next timer) in
+  an atomic;
+- a machine whose budget runs out reads its neighbours' and takes a new one; it waits only
+  on the machines the board's wiring says can reach it, not on a global minimum;
+- the hot path pays nothing new: one atomic read per lookahead.
+
+### 11.5 Shared-memory SMP: speculate, then fall back (research)
+
+- Run an epoch of every processor in parallel against the epoch's starting state. Each
+  records the pages it read and wrote; the code-page tag makes only the first touch slow.
+- If no processor touched a page another wrote, commit: the result is the sequential
+  interleaving's.
+- Otherwise roll the epoch back (the incremental snapshot machinery) and run it with today's
+  interleaver.
+- Deterministic because a conflict follows from guest state, never from host timing. The
+  epoch length adapts from past conflicts, which are machine state too.
+- Device accesses and anything else outside a processor's own state end its speculation.
+
+Expected: compute-bound threads and firmware bring-up run in parallel; a kernel under lock
+contention mostly falls back. Not prototyped. False sharing at page size may hurt more than
+expected; the bus's 64-byte line tracking suggests a finer grain. A prototype before a plan.
+
+### 11.6 Host-side devices and outside input
+
+- A host-side result (GPU, disk) gets its timestamp from the model, not from when the host
+  finished. Virtual time waits for the host, never the reverse.
+- Input from the world (keyboard, a live network) is the only real nondeterminism. Logged
+  with timestamps at the machine's boundary, a run replays exactly. This is record and
+  replay (4.1 technique 3) at the one place it costs little.
+
+### 11.7 DSPs and other odd machines
+
+Mostly lifter work. The core needs:
+
+- **word-addressed memory:** a region declares its address unit, so an address counts 16-
+  or 24-bit words;
+- **odd widths:** 24-, 40- and 56-bit values in 64 bits with masks; saturating and
+  fractional arithmetic as a few IR ops, not helpers;
+- **cycle costs** (11.3): DSP code is written against sample timing.
+
+Zero-overhead loops and delay slots are solved already (Xtensa, MIPS).
+
+### 11.8 One reference, always
+
+A world's run on one thread is the definition. The threaded runner and the speculative mode
+are optimisations that must give the same state hash, checked in `meson test` under
+randomised host scheduling (the determinism tester of 5.7). Fuzzing keeps using the
+one-thread form.
+
+### 11.9 Order (replaces section 8)
+
+1. **Time per hart, in cycles** (11.3).
+2. **V and F profiles** (5.1), in parallel; independent of the rest.
+3. **A board as a world, on one thread:** shared regions and timed lines between machines;
+   unlike harts and a bus per hart in one machine; the tooling's addressing.
+4. **Atomic grants and a thread per machine** (11.4), with the determinism tester.
+5. **Host-side devices and the input log** (11.6); content-hashed translations and the rest
+   of 5.8.
+6. **A prototype of speculative epochs** (11.5), before deciding anything about it.
+7. Word-addressed regions and DSP ops (11.7) when the first such board asks for them.
+
+### 11.10 Open
+
+- Which target board decides the priorities? If it is the multi-socket x86 one, the world
+  model is the wrong place to start.
+- May the hashes of multiprocessor boards change once (11.3)?
+- What does a shared region between machines look like to the bus: owned by one machine
+  with timed access from the others, or copied at epochs?
+- How does the fuzz harness treat a world: all machines restored together, or one under
+  test with the others' messages replayed (section 9)?
