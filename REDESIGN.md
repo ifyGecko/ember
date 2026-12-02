@@ -1,0 +1,346 @@
+# REDESIGN: performance and determinism together
+
+Status: brainstorm. Nothing here is started. This note records what came up while asking
+whether ember could carry a PS3 (Cell Broadband Engine) emulator, why it could not today,
+and a general architecture that would let ember be fast on large heterogeneous
+multiprocessor machines while staying exactly deterministic for snapshots and fuzzing.
+Every existing board must keep working unchanged. The PS3 is the motivating example, not
+the goal.
+
+Reference used for PS3 detail: rpcs3 (`~/rpcs3`, `rpcs3/Emu/Cell`, `rpcs3/Emu/RSX`).
+
+---
+
+## 1. The motivating machine: the PS3
+
+| Part | What it is | Why it matters to ember |
+|---|---|---|
+| PPU | 64-bit PowerPC (Book III-S), 2 hardware threads, FPU, AltiVec (VMX, 128-bit), 3.2 GHz | ember has 32-bit PowerPC only (`isa/ppc32`); the lifter treats 64-bit instructions and AltiVec as illegal |
+| SPU x 6 usable (7 on die, 1 reserved by the OS) | Its own ISA: 128 registers of 128 bits, every instruction a SIMD op; a private 256 KiB local store; reaches main memory only by DMA (the MFC) and channel instructions | a second, unrelated ISA in the same machine; vector-only; ember's multiprocessor boards are all one ISA |
+| MFC | Per-SPU DMA engine: GET/PUT, tag groups, list DMA, atomic reservations on 128-byte lines (`getllar`/`putllc`), mailboxes, signal notification | explicit, recognisable cross-core interaction points (see 4.2) |
+| RSX | NVIDIA-derived GPU, command FIFO, its own local memory | an enormous device model; must render on the host GPU |
+| OS | hypervisor (lv1), kernel (lv2), system libraries (PRX modules) | low-level (boot real firmware on modelled hardware) or high-level (replace the OS layers) |
+
+Size of rpcs3's subsystems (lines of C++ and headers, `rpcs3/Emu`): Cell about 260k (of which
+system-library replacements about 135k and lv2 about 44k), RSX about 133k, I/O about 26k.
+Interpreters alone: `PPUInterpreter.cpp` about 7.9k lines, `SPUInterpreter.cpp` about 3.4k,
+`SPULLVMRecompiler.cpp` about 10.9k.
+
+### 1.1 Two routes into a PS3 emulator
+
+- **Low-level:** boot real system firmware (lv1/lv2) on modelled hardware. This is ember's
+  natural fit (real firmware, modelled devices) and the route nobody has finished.
+- **High-level (rpcs3's route):** load the game executable and replace the OS with native
+  code (ember's PC hooks). Faster to results, but large, and it uses none of ember's
+  strengths.
+
+### 1.2 Suggested first milestones (for a research-grade emulator)
+
+1. `isa/ppc64` integer lifter (no AltiVec) on a `cell-ref` board.
+2. A test executable or lv2-style program with a few system calls hooked.
+3. The IR's V profile (section 5.1), then AltiVec.
+4. `isa/spu`, mixed-ISA execution, then the MFC.
+5. RSX only as far as the research needs (for example capturing command buffers).
+
+---
+
+## 2. Where ember stands
+
+Numbers from `docs/jit-perf.md` ("Parity across ISAs", JIT, whole bench run):
+
+| Guest | MIPS |
+|---|---:|
+| RV32 | ~2200 |
+| MIPS32 | ~2100 |
+| PowerPC (32-bit) | ~1645 |
+| ARM / Thumb-2 | ~1380 |
+| x86-64 | ~1320 |
+
+Single-core scalar speed is good. (An early note in this brainstorm quoted 255 MIPS; that was
+the pre-optimisation OVMF baseline and is out of date.)
+
+What ember is today, as far as this note cares:
+
+- An IR with widths 1-64 bits. The `V` (128-bit, vector) and `F` (float) opcode ranges are
+  reserved but not defined (`docs/uam-isa.md`, sections 1 and 11). Floating point goes
+  through `HELPER`.
+- Per-block translation; temporaries in host registers within a block; guest registers in
+  the register file in memory between blocks.
+- Several processors (`-o cpus=N`) are interleaved deterministically in instruction slices by
+  processor 0's executor, on **one host thread**. Where the interleaving stands is machine
+  state, so split and restored runs interleave as one run.
+- Memory through the bus with an inline data-TLB probe in the JIT; pages holding translated
+  code carry a tag the inline probe never matches, so stores to them take a slow path.
+- Devices run synchronously, on the CPU thread, when the guest touches them.
+- Links between emulations with free, loose or exact timing through a hub that grants time
+  (`docs/link.md`).
+
+---
+
+## 3. Problems: why a PS3 game would crawl on ember today
+
+Rough order of cost.
+
+### 3.1 All processors on one host thread (the largest factor)
+
+The PS3 runs the PPU (2 threads) and up to 6 SPUs, all at 3.2 GHz: about 8 guest cores. On
+one host thread, ~1.6 G guest instructions/s shared 8 ways is ~200 M per guest core against
+~3.2 G on hardware: **about 15x short before anything else**. This is a consequence of
+ember's single global deterministic interleaving.
+
+### 3.2 No vectors or native floating point in the IR
+
+Every SPU instruction is a 128-bit op, usually 4 floats. AltiVec and FPU code is most of a
+game's hot math. Through `HELPER`, each vector op is a C call with spills to and reloads from
+the register file: one host SIMD instruction becomes dozens of host instructions. Ember's own
+Xtensa notes show helper-heavy cores at about half the speed of the others. Estimated
+another **5-20x** on SPU-heavy code.
+
+### 3.3 Block-at-a-time translation, guest registers in memory
+
+Guest registers are loaded and stored at block boundaries. The SPU has 128 vector registers
+and mostly runs tight kernels. rpcs3's SPU LLVM recompiler analyses the whole SPU program,
+keeps values in host registers across blocks, and runs LLVM's optimiser. Ember's template
+JIT is right for firmware and leaves a lot on the table here.
+
+### 3.4 Always-on correctness overheads (small each)
+
+- An instruction-count check per guest instruction (`inc r13; jg stub`).
+- A software data-TLB probe per load and store. rpcs3 reserves the 4 GiB guest space in the
+  host, so a guest load is about one host load (base plus offset).
+- Precise faults: deferred register writes and fault bookkeeping.
+
+### 3.5 PS3 patterns that the current design punishes
+
+- **SPU code is reloaded constantly** (programs and overlays DMA'd into local store).
+  Code-page store tracking would retranslate again and again. rpcs3 caches SPU programs by
+  content hash.
+- **Spinning cores burn their slices.** PPU/SPU synchronisation uses reservations,
+  mailboxes and spin loops. Ember's idle skip only applies when *all* processors wait.
+- **Devices on the CPU thread.** RSX command processing and rendering would compete with the
+  CPUs instead of running on their own thread and the host GPU.
+
+### 3.6 Rough sum
+
+3.1 (~15x) times 3.2 (5-20x on SPU work) gives roughly **1-5% of real speed**: well under
+1-2 FPS where a game targets 30. 3.3-3.5 are engineering. 3.1, and partly 3.2, are design
+decisions: they are why ember can snapshot, replay and fuzz exactly.
+
+---
+
+## 4. Can threads and determinism coexist?
+
+Yes. Determinism does not require one thread; it requires that **every interaction between
+cores happens in the same order, with the same values, on every run**. Between interactions,
+cores can run in parallel freely. Known approaches (parallel discrete-event simulation;
+deterministic multithreading such as CoreDet, Kendo, DMP, DThreads; record/replay such as rr,
+ReVirt):
+
+### 4.1 Three techniques
+
+1. **Quantum barriers with buffered writes.** Each core runs N instructions on its own host
+   thread. Stores to shared memory go to a per-core buffer or copy-on-write pages, applied in
+   a fixed order (core id) at the barrier. Snapshots at barriers.
+   *Cost:* a barrier per quantum and write buffering; cross-core visibility delayed by up to
+   one quantum (legal for weakly ordered PowerPC, but a spinlock handoff takes a quantum).
+   Short quanta give fidelity, long quanta give speed.
+2. **Conservative synchronisation in virtual time.** Each core runs ahead on its own clock
+   (instruction count). At an interaction point it waits until every other clock has passed
+   that time; interactions resolve in (virtual time, core id) order.
+   *Cost:* exact, no added latency; speed depends on how often cores interact.
+3. **Record and replay.** Run free and log the interleaving.
+   *Cost:* fine for reproducing a crash, poor for fuzzing: each new input makes a new
+   interleaving.
+
+### 4.2 Why the PS3 suits technique 2
+
+SPUs **cannot touch shared memory directly**. They see only their local store; everything
+else goes through explicit operations:
+
+- MFC DMA (GET, PUT, tag-group waits);
+- reservations (`getllar`/`putllc`);
+- mailboxes, signal notification, events.
+
+So an SPU can run unsynchronised until it issues a channel instruction, and SPU kernels
+usually compute for thousands of instructions between DMAs.
+
+The PPU's two hardware threads (and the lv2 threads scheduled on them) share memory with
+plain loads and stores, so the practical split is: **the PPU deterministic on one host thread,
+each SPU on its own host thread, synchronised at channel operations**.
+
+The wrinkle: a DMA GET at virtual time *t* must read main memory as the PPU had it at *t*.
+Either the SPU waits for the PPU to catch up, or the PPU keeps versioned copies of pages it
+writes so it can run ahead, or DMA results become visible at fixed epoch boundaries
+(technique 1 for DMA only). Real DMA is asynchronous with latency, so correct games tolerate
+the latter.
+
+### 4.3 Expected payoff
+
+- Free-running on 8 host cores: up to ~8x, not repeatable.
+- PPU on one thread, SPUs parallel and deterministic: perhaps **3-6x** over today, depending on
+  DMA density. The PPU thread then becomes the limit.
+
+---
+
+## 5. A generic architecture
+
+Principle:
+
+> A run is **deterministic** if every observation that crosses from one core to another
+> happens at a defined virtual time, in a defined order. It is **fast** if such observations
+> are rare and ember can recognise them without checking every instruction.
+
+Ember stops having one global interleaving and gets **execution domains** joined by
+**timestamped interactions**. The board declares the structure; the core enforces it.
+
+### 5.1 IR: the V and F profiles (independent of threading; do first)
+
+- **V:** 128-bit values and lane ops (8/16/32/64-bit lanes; add, sub, mul, shifts, shuffles
+  and permutes, compares to masks, select, saturating forms, horizontal ops kept minimal).
+- **F:** native float ops with rounding, NaN propagation, denormal and exception-flag
+  behaviour stated explicitly (per-op flags or modes the lifter picks), so results are
+  bit-exact on every host.
+- The JIT maps ops to host SIMD (SSE/AVX, NEON) where the host is exactly right, and to
+  helpers where not.
+- Beneficiaries: x86 SSE, ARM NEON/VFP, MIPS and Xtensa FPUs, AltiVec, SPU.
+- Open: keep the opcode count small (ember's design goal 1). Perhaps a lane-width field plus
+  a handful of generic lane ops instead of one opcode per host instruction.
+
+### 5.2 Execution domains
+
+- A **domain** is a set of harts that share memory at instruction granularity. It runs as
+  ember runs today: one host thread, deterministic slices.
+- A machine is **one or more domains**, each on its own host thread.
+- **A single-domain machine is today's ember.** Existing boards keep identical behaviour and
+  state hashes. This is the compatibility invariant for every phase.
+- Each hart carries its own ISA module, so a machine (or a domain) can mix ISAs: PPU and SPU,
+  Cortex-A and Cortex-M, CPU and DSP, the two cores of an ESP32 run apart.
+
+### 5.3 Sharing classes on the bus
+
+The board labels every region:
+
+| Class | Meaning | Cost |
+|---|---|---|
+| private | mapped by one domain only (SPU local store, tightly coupled memory) | none: inline fast path |
+| owned | one domain owns it; an access from another domain is an interaction | a synchronisation point |
+| port | message channels: mailboxes, doorbells, DMA queues | a timestamped message |
+
+Implementation reuses the code-page trick: an owned page is tagged so another domain's inline
+probe never matches it, and only crossing accesses reach the synchronisation code. Private
+memory pays nothing.
+
+### 5.4 Virtual time with lookahead
+
+- Each domain has its own clock in ticks; the board sets each domain's rate (PPU, SPU and RSX
+  differ).
+- Conservative synchronisation: a domain may run until `min(other clocks) + lookahead`.
+- Lookahead is declared per connection by the board (for example a DMA's minimum latency).
+  Larger lookahead, more parallelism.
+- Interactions resolve in `(virtual time, source domain, sequence number)` order.
+- The link hub's exact mode is likely the same idea between processes. Not yet checked: how
+  much of `src/host/link*` can be reused inside one machine.
+
+### 5.5 Policy for memory several domains read and write directly
+
+For boards whose cores share memory with plain loads and stores but want parallel speed
+(SMP ARM, the PPU's two threads), a board or user picks:
+
+- **same domain:** today's behaviour, exact interleaving, one thread;
+- **quantum:** parallel threads, shared stores buffered and applied in a fixed order at
+  barriers; deterministic, visibility delayed up to one quantum;
+- **free:** no synchronisation, fastest, not deterministic, for play only.
+
+Fuzzing and snapshots require a deterministic mode.
+
+### 5.6 Asynchronous host-side devices
+
+> A device may do its work on any host thread at any time, as long as everything the guest
+> can see comes back as timestamped events.
+
+The RSX renders on the host GPU in parallel; frames to the screen are output only. Completion
+interrupts, readbacks and labels written to memory reach the guest at a deterministic virtual
+time. The same rule covers network, disk and audio backends.
+
+### 5.7 Snapshots, fuzzing, debugging
+
+- **Snapshot:** all domains stop at a common virtual time (global barrier). Saved state is
+  every domain plus messages in flight.
+- **Fuzz inputs** enter through the same timestamped ports; replaying an input replays the
+  run.
+- **Determinism tester (new):** run one workload under randomised host thread scheduling
+  (random yields, delays, thread affinities) and compare state hashes. Proves the threaded
+  executor never leaks host timing into the guest. Belongs in `meson test`.
+- gdb stub and monitor: all-stop means a global barrier; per-domain stepping needs thought.
+
+### 5.8 Raw speed, for every board
+
+- **Translations cached by content hash:** reloaded or overlaid code (SPU programs, but also
+  bootloaders that decompress and copy code) is reused, not retranslated.
+- **A shared, thread-safe translation cache** for harts of the same ISA: read-mostly, readers
+  take no lock (RCU-style epochs; the JIT already has epochs for links).
+- **Optional host-mapped guest RAM:** reserve the guest address space in the host so RAM
+  loads are direct host loads; shared and MMIO pages are protected and fault into the slow
+  path. The software data TLB stays as the fallback and for hosts or guests where mapping
+  does not fit (64-bit guest spaces, sub-page regions).
+- **Registers across chained blocks:** keep hot guest registers in host registers across
+  linked blocks (a region or trace compiler), for register-heavy ISAs (SPU, AltiVec).
+- **Idle and spin skipping per domain**, not only when all processors wait.
+
+---
+
+## 6. How the PS3 maps onto it
+
+- **Domains:** PPU (both hardware threads), SPU0-5, RSX: eight host threads.
+- **Private:** each SPU's local store, no cost.
+- **Ports:** MFC DMA, reservations, mailboxes, signals: timestamped messages, DMA latency as
+  lookahead.
+- **Owned:** main memory by the PPU domain; DMA GETs see it as of their timestamp (wait,
+  versioned pages, or epoch visibility; 4.2).
+- **RSX:** asynchronous on the host GPU; completions and labels as timestamped events.
+- **Translations:** SPU programs cached by content hash.
+- **Modes:** deterministic for fuzzing, snapshots and debugging; free for play.
+
+---
+
+## 7. Costs and limits
+
+- Ember's core contract changes: the executor, the bus, snapshots, the ABI. Every phase must
+  keep single-domain boards byte-identical.
+- **One domain is still one thread.** The PPU stays the bottleneck; cores that interact
+  constantly turn back into sequential execution.
+- Snapshots, gdb and the monitor become multi-threaded concerns.
+- Bit-exact float across hosts constrains which host SIMD instructions the JIT may use.
+- Even with all of this, playable PS3 speed probably also needs a stronger optimising
+  backend for SPU kernels than a template JIT (3.3).
+
+---
+
+## 8. Suggested order
+
+1. **V and F profiles** in the IR, interpreter and both JITs. Independent, helps every ISA.
+2. **Domains and sharing classes on one thread.** Verify the model while output stays
+   identical.
+3. **One host thread per domain**, virtual-time synchronisation, the determinism tester.
+4. **Asynchronous devices, content-hashed translations, host-mapped RAM.**
+5. **PS3 board** (section 1.2) on top.
+
+---
+
+## 9. Open questions
+
+- Is the link hub's exact mode reusable as the intra-machine scheduler, or only conceptually?
+- How small can the V profile stay while covering SSE, NEON, AltiVec and SPU without one
+  opcode per host instruction?
+- Float determinism: which host instructions are bit-exact for which guest modes (x87,
+  AltiVec non-Java mode, SPU single precision's lack of denormals and its saturation)?
+- DMA visibility: wait, versioned pages, or epochs? Which do real games tolerate?
+- What quantum length keeps SMP boards usefully parallel in quantum mode without breaking
+  guests that assume fast spinlock handoff?
+- Per-domain snapshots for fuzzing (resume only the domain under test, replay messages from
+  the others)?
+- How does the gdb stub present domains: one inferior with threads, or several inferiors?
+- Low-level or high-level PS3? Decides whether the first board needs lv1 hardware models or
+  lv2 system-call hooks.
+- Is a region/trace compiler (5.8) in scope for ember, or a separate backend a board can opt
+  into?
