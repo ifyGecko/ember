@@ -580,3 +580,73 @@ one-thread form.
   with timed access from the others, or copied at epochs?
 - How does the fuzz harness treat a world: all machines restored together, or one under
   test with the others' messages replayed (section 9)?
+
+---
+
+## 12. What else stands between ember and "any machine" (2026-12-02)
+
+A survey of the tree beyond timing and threads. Checked in the code unless a line says
+otherwise. Nothing here is started.
+
+### 12.1 Core limits that would block some machines
+
+- **An access does not say who made it.** `uam/access.h` has byte order, alignment,
+  unprivileged, physical, fetch and debug: no master and no security state. x86 SMM works
+  around it with an offset on the address (`UAM_X86_SMM_VIEW`). TrustZone, a bus view per
+  master, an IOMMU and PCI requester ids need the same two things: attributes on the access
+  and an address space per master. This is 10.2 item 7 seen from the bus.
+- **A signal is one integer level into one sink** (`uam/signal.h`). No open-drain or
+  multi-driver wire, no analogue value, no bundle of wires. Shared interrupt lines, I2C
+  lines and tri-state buses need them.
+- **No clock tree, reset tree or power domain.** `uam/dev/clock.h` converts ticks to a
+  device's frequency and nothing more; reset is the machine's, plus each device's `reset`
+  op. Firmware of nearly every SoC reprograms PLLs, gates clocks and resets one block at a
+  time. Clocks belong with 11.3: a hart's rate is a node of the tree.
+- **Topology is fixed when the board is built.** No hot-plug path was found: cartridges,
+  USB devices that come and go, processor and PCI hot-plug.
+
+### 12.2 Performance limits for whole classes of guest
+
+- **Every address-space switch throws work away.** `uam_cpu_xlate_changed` flushes the data
+  TLB and drops code translated through non-fixed mappings; nothing is tagged with an
+  address-space id. Firmware rarely notices. A guest running an operating system with
+  processes switches all the time. Expected to be the largest single cost for such guests;
+  not measured.
+- **A translation cache per processor:** 64 processors translate one kernel 64 times (the
+  shared cache of 5.8).
+- **Helpers are opaque to the optimiser.** 5.1 lifts that for float and vectors only.
+
+### 12.3 Generic work every board author repeats today
+
+- **Register tables.** `docs/architecture.md` has declarative registers as planned. The
+  largest multiplier: fields, write-one-to-clear, reset values, and save/restore, traces and
+  `describe` for nothing.
+- **Peripheral buses.** There are PCI, ATA and links. No I2C/SMBus, SPI, SD/MMC, USB, GPIO
+  bank, CAN or MDIO framework, and none of the common parts on them (SPI flash, EEPROMs,
+  PHYs).
+- **Presentation.** `host.h` has console, network and block backends. The VGA renders into
+  a buffer nothing shows. A game console needs video out, audio out with resampling, and
+  controller input, all through the input log of 11.6.
+- **Floating point.** MIPS, PowerPC, Xtensa and the x87 each have their own FPU code. One
+  shared software float core would also be the reference for the F profile.
+- **Storage media.** Raw NAND with its spare area and ECC, and eMMC.
+- **Scaffolding.** A generic software TLB/MMU helper and an interrupt-controller base, so a
+  new ISA or SoC does not write them again. A judgement: the existing ones were not compared
+  for overlap.
+
+### 12.4 ISA coverage
+
+Breadth, not architecture, but it decides what "anything" means. x86-64 is the only 64-bit
+guest. Missing: AArch64, RV64, MIPS64, PPC64, Cortex-M, the older ARMs, m68k, SuperH, SPARC;
+and a hypervisor mode or two-stage translation in any ISA.
+
+### 12.5 Ranking
+
+1. **Access attributes and an address space per master.** They change the bus contract,
+   and cost least before more devices exist.
+2. **Address-space tagging** of the data TLB and translations. It gates every guest with an
+   operating system.
+3. **Register tables and the peripheral-bus frameworks.** Where board authors spend their
+   time.
+
+Clock and reset trees go with step 1 of 11.9; presentation with step 5.
