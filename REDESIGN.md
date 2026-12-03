@@ -69,7 +69,7 @@ board asks for schedule variation, 5.1) a seed. Promised to be identical:
 | interpreter and both JITs | always (today, `test_jitdiff`) |
 | how a run is cut: stops, snapshots, grants | always (today) |
 | number of host threads | always (new; rule 6) |
-| x86-64 and AArch64 hosts | always, native float and vectors included (5.5) |
+| x86-64 and AArch64 hosts | always, native float and vectors included (5.5). Today: tested for the x87's software format; the PowerPC FPU helpers compute on the host's FPU and are to be checked |
 | versions of ember | not promised; a snapshot names its version and its board's options |
 
 Identical means the guest's state and everything the guest observes. Where blocks are cut,
@@ -171,7 +171,8 @@ Speed:
     one address evict each other at every switch.
 - **A translation cache per processor.** 64 processors translate one kernel 64 times.
 - **Reloaded code is retranslated** (overlays, programs copied into place again and again).
-- **Idle skipping only when every processor waits.**
+- **Time is skipped only when every processor waits.** A waiting processor gives up its
+  slice, but the clock still runs at the others' pace.
 - **A software data-TLB probe per access,** and a count per instruction.
 
 Generic work a board author repeats today:
@@ -303,8 +304,8 @@ the device lazily up to the timestamp of whatever touches it.
 *Why:* a board may be several machines (5.1). Every tool must be able to say "machine 3,
 processor 0".
 
-- Runner options, monitor commands, the gdb stub (one inferior per machine, a thread per
-  processor), rules, guards, traces, history and the `uam_origin` record take a machine
+- Runner options, monitor commands, the gdb stub (one inferior per machine and ISA, a thread
+  per processor), rules, guards, traces, history and the `uam_origin` record take a machine
   name. A board of one machine needs none: today's syntax.
 
 ### 4.8 Thread rules for the core
@@ -347,11 +348,11 @@ A board declares its choices in one place, checked when the machine is built. A 
 an interface:
 
 ```c
-static const uam_profile ps3_like = {
+static const uam_profile board_profile = {
     .execution = UAM_EXEC_THREADS,      /* 5.1 */
     .time      = UAM_TIME_CYCLES,       /* 5.2 */
     .mem_path  = UAM_MEM_SOFT_TLB,      /* 5.3 */
-    .world     = UAM_WORLD_LOGGED,      /* 5.7 */
+    .outside   = UAM_OUTSIDE_LOGGED,    /* 5.7 */
 };
 ```
 
@@ -363,9 +364,9 @@ Combinations that make no sense are refused when the machine is built (5.8).
 | Option | What it is | Deterministic | Cost |
 |---|---|---|---|
 | **interleaved** (default) | one thread; processors in instruction slices; today | yes | N busy processors each get 1/N |
-| **world** | the board is several machines, run in turn on one thread in exact time | yes | a grant per lookahead |
+| **world** | the board is several machines, each with its own clock, run in turn on one thread in exact time | yes | a grant per lookahead |
 | **threads** | the same world, a host thread per machine | yes | as world, plus waiting on neighbours |
-| **speculative** | one machine's processors run an epoch in parallel; conflicts are run again in order | yes | bookkeeping per page touched; wasted work on conflict |
+| **speculative** | one machine's processors run an epoch in parallel; conflicts are run again in order; the result is `interleaved`'s | yes | bookkeeping per page touched; wasted work on conflict |
 | **free** | threads, no synchronisation | **no** | none; refused by fuzzing and snapshots |
 
 Also, on any deterministic option: **a schedule seed.** The interleaving is one fixed order
@@ -443,33 +444,40 @@ lockstep.
 
 *The design:* optimistic epochs with ordered commit.
 
-- An epoch is one round of the interleaver: a slice per processor, in processor order.
-- Every processor runs its slice in parallel against the epoch's starting memory, on
+- **The semantics do not move.** The result is defined by the interleaver: slices of
+  `--quantum` instructions per processor, in processor order, round after round. Nothing
+  below may change which interleaving that is.
+- **An epoch is R rounds.** R is a matter of speed only and never visible to the guest, so
+  it may adapt freely: longer after an epoch that committed whole, halved after a conflict
+  [Samsara]. A round of the default quantum is a few microseconds of host work, far too
+  short to hand to threads, so R must reach tens of rounds before this pays.
+- Every processor runs its R slices in parallel against the epoch's starting memory, on
   private copies of the pages it writes, and records the pages it reads and writes.
   Tracking uses what the bus has: with dirty tracking on, a first store to a page takes
   the slow path already; first loads are made to do the same for the epoch. The published
-  systems paid a page fault or a scan of hardware bits for this.
-- **Commit in processor order.** Processor *i* commits if it read no page an earlier
-  processor of the round wrote. Otherwise its slice is run again on the committed state,
-  and so on down the order. Processor 0 always commits, so every epoch makes progress.
-  Only the processors in conflict run again, not the epoch.
-- The result is the interleaver's by construction. A conflict follows from guest state,
-  never from host timing.
+  systems paid a page fault or a scan of hardware bits for this. A write counts as a read
+  of its page, unless private pages are merged by the bytes that changed.
+- **Commit whole when nothing overlaps:** if no processor read or wrote a page another
+  wrote, every interleaving gives the same result, the interleaver's included.
+- **Otherwise fall back in order.** The epoch is cut to one round. Processor 0's slice
+  commits. Processor *i*'s commits if it read no page an earlier processor of the round
+  wrote; otherwise its slice is run again on the committed state. Processor 0 always
+  commits, so every epoch makes progress, and only the processors in conflict run again.
+- A conflict follows from guest state, never from host timing.
 - **Atomics need nothing special.** A processor sees its own pages, so a locked
   read-modify-write is a read and a write of a page, and a reservation is checked like any
-  read.
+  read. (A reservation still ends with its slice, as today.)
 - **The read set must be complete:** page-table walks, the pages translated code was read
-  from, interrupt and timer state. One omission silently breaks exactness. This is where a
-  prototype fails first, and what its tests must hunt.
+  from, interrupt lines. One omission silently breaks exactness. This is where a prototype
+  fails first, and what its tests must hunt.
+- **An epoch ends at the next scheduled event** (a timer), as a block does at its deadline.
 - A device access ends a processor's speculation: its slice continues after the earlier
   processors have committed.
-- **Epoch length adapts** from guest state only: longer after a round that committed
-  whole, halved after a conflict [Samsara].
 - **Granularity:** tracking too coarsely cost up to 4x in one system [CoreDet]. The bus
   tracks code in 64-byte lines; the same grain is the candidate for read and write sets on
   pages that conflict often.
-- Needs per-hart time (5.2): under the summed clock a processor's time depends on the
-  others.
+- Needs per-hart time (5.2): under the summed clock a processor's time depends on what the
+  others ran.
 
 Expected, from the published figures: compute-bound guests with little sharing scale well;
 kernel-heavy guests conflict in most epochs (per-processor data, stacks and allocators on
@@ -494,8 +502,9 @@ Named non-deterministic everywhere it appears.
 #### Cycles
 
 *Why:* DSP code is written against sample timing; timer-calibrated delay loops, bit-banged
-protocols and most consoles need instructions to cost what they cost. And every option of
-5.1 beyond `interleaved` needs a hart's time to be its own.
+protocols and most consoles need instructions to cost what they cost. And `speculative`
+(5.1) needs a hart's time to be its own. (`world` and `threads` do not: there each machine
+has its own clock already, whatever it counts.)
 
 - **A clock per hart** (4.1), at a rate from the clock tree (4.4). A hart's time never
   depends on another hart. Idle and spin skipping are then per hart.
@@ -546,7 +555,7 @@ reference the offset scheme is tested against.
 | Option | What it is | Cost |
 |---|---|---|
 | **software TLB** (default) | inline probe of the data TLB; today | a probe per access |
-| **tagged** | data TLB and translations tagged with an address-space id | wider tags; a compare more on the slow path |
+| **tagged** | data TLB and translations tagged with an address-space id | one more operation in the inline probe; wider keys |
 | **host-mapped** | guest RAM reserved in the host's address space; a load is a host load | page-protection changes are expensive; fights guards and dirty tracking |
 
 Independent additions (each opt-in, combinable with any of the above):
@@ -562,14 +571,16 @@ Independent additions (each opt-in, combinable with any of the above):
 Three of the losses of 3.2 are not a matter of tagging. They only avoid throwing caches
 away, so they change no guest-visible result and belong in the default path:
 
-1. **The privilege level in the data-TLB tag,** so a system call or an interrupt clears
-   nothing. (The tag is the virtual page today; bit 62 marks a code page.)
+1. **A data TLB per privilege level,** so a system call or an interrupt clears nothing. A
+   block is translated for one level already (the translation cache checks it), so the
+   emitted probe can address its level's table as a constant: no instruction is added to
+   the inline path. The cost is memory per level in use.
 2. **Invalidating one page drops one page:** a second entry point beside
    `uam_cpu_xlate_changed` that names an address, for `INVLPG`, per-address TLB operations
    and single TLB-entry writes.
-3. **Mode changes that leave the mappings alone do not invalidate:** PowerPC's exception
-   entry and return (MSR[PR], and IR/DR where both translations are cached under their own
-   tag).
+3. **Mode changes that leave the mappings alone do not invalidate.** PowerPC's exception
+   entry and return flip MSR[PR], [IR] and [DR]; with a table per translation mode, as in
+   item 1, nothing has to be discarded.
 
 Measure an operating-system guest before and after each; they may be most of the gain.
 
@@ -631,8 +642,9 @@ Rules for the profiles:
 
 - **Bit-exact on every host** (2.1). The JIT uses a host instruction only where it is
   exactly right for the op's stated behaviour; otherwise it calls the shared software
-  implementation. Reciprocal and square-root estimates differ between host vendors and NaN
-  payloads between host ISAs: those are always software.
+  implementation. Reciprocal and square-root estimates differ between host vendors: always
+  software. NaN payloads differ between host ISAs: a native op is followed by a check of
+  its result, and a NaN is redone in software.
 - **One shared software float core** (6.5) is the reference for F and replaces the four
   private ones over time.
 - **Keep the count small** (the IR's first design goal): a lane-width field and a handful of
@@ -688,7 +700,7 @@ host, or renders those in software.
 | Combination | Why |
 |---|---|
 | fuzzing or snapshots with `free` | not deterministic |
-| `threads` or `speculative` with time `instructions` | a hart's time must be its own |
+| `speculative` with time `instructions` | a hart's time must be its own |
 | `bus cycles` with `host-mapped` on pages a device watches | those pages cannot be direct |
 | fuzzing with `real time` and no log | host time leaks in |
 | a profile the selected backend lacks | refused at start, not at the first op |
@@ -724,7 +736,7 @@ the commonest parts on it:
 | SD / MMC | card and eMMC |
 | USB | a host controller interface, a hub, a storage device, a HID device |
 | GPIO | a bank; buttons and LEDs as wires |
-| CAN | on a link medium (exists as a medium) |
+| CAN | a controller on the `arbitrated` link medium, which exists |
 | MDIO | a generic PHY |
 | PCI | exists; add hot-plug |
 
@@ -836,7 +848,7 @@ Not targets; checks that the axes are enough.
 | DSP board | interleaved or world | cycles | word-addressed regions | Q profile, device `sync` |
 | 8-bit / 16-bit console | interleaved | bus cycles | software TLB | video, audio, input, input log |
 | Console with a main processor and DMA-coupled vector coprocessors | threads, a machine each | cycles (cost 1) | content-hashed translations | V and F, region tier, host-side GPU |
-| Server board, firmware phase | interleaved | instructions | software TLB | attributed bus (SMM), per-hart idle skip |
+| Server board, firmware phase | interleaved | instructions | software TLB | attributed bus (SMM) |
 | Server board, OS with every core busy | interleaved, or speculative if it proves out | cycles (cost 1) | tagged, shared cache | section 7 |
 | Host processors plus a management controller | world or threads | each its own | each its own | wires and ports between them |
 
@@ -868,10 +880,10 @@ Each step leaves the defaults byte-identical and is useful alone.
 
 1. **Contracts** (section 4): clocks as objects and time of access; address spaces and
    attributes; wires; clock and reset trees; unlike harts; device `sync` and stall cycles;
-   machine addressing in the tools; the thread audit. Default implementations only.
+   machine addressing in the tools; the thread fixes of 4.8. Default implementations only.
    Everything else stands on this.
-2. **Time `cycles`** (5.2): a clock per hart, cost tables, the block-sum in both JITs,
-   per-hart idle and spin skipping.
+2. **Time `cycles`** (5.2): a clock per hart, cost tables, costs in both JITs, per-hart
+   idle and spin skipping. Needed by steps 8 and 12; steps 6 and 7 do not wait for it.
 3. **Register tables** (6.1) and the **software float core** (6.5). Independent of the rest;
    can run beside steps 1 and 2.
 4. **V and F profiles** (5.5), interpreter and both JITs. Independent of threading.
