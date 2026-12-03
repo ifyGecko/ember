@@ -145,8 +145,8 @@ Structure:
 - **Topology is fixed when the board is built.** No hot-plug path was found.
 - **The tools address one machine:** runner, monitor, gdb stub, rules, guards, traces.
   Fuzzing is refused on hubs.
-- **The core was written for one thread.** What is process-global (the origin provider,
-  logging) has not been audited.
+- **The core was written for one thread,** but little of it is process-global (audited;
+  4.8 lists what is).
 
 Speed:
 
@@ -154,10 +154,21 @@ Speed:
   defined. Float and SIMD go through `HELPER`: a C call with spills, opaque to the
   optimiser. Helper-heavy guests run at about half the speed of the others.
 - **Block-at-a-time translation,** guest registers in memory between blocks.
-- **Every address-space switch throws work away.** `uam_cpu_xlate_changed` flushes the data
-  TLB and drops code translated through non-fixed mappings; nothing is tagged with an
-  address-space id. Expected to be the largest cost for guests that run an operating system
-  with processes; not measured.
+- **A guest operating system throws cached work away all the time** (audited; the cost is
+  not measured):
+  - every address-space switch calls `uam_cpu_xlate_changed`: the data TLB (2 x 1024
+    entries) is cleared, every chain link is unpatched one by one, the ISA's walk cache is
+    dropped, and each translated block re-runs `isa->translate` at its next lookup. Nothing
+    is tagged with an address-space id; x86 has no PCID, ARM models no ASID;
+  - **every change of privilege level clears the data TLB** on the next JIT entry
+    (`src/exec/jit.c`, `key_priv`), with no change of address space: each system call and
+    interrupt;
+  - on PowerPC, exception entry and return change MSR bits through the full invalidation:
+    two per interrupt;
+  - invalidating one page invalidates everything (x86 `INVLPG`, ARM's per-address and
+    per-ASID operations, a MIPS TLB write);
+  - translated blocks are keyed by virtual pc alone: two processes with different code at
+    one address evict each other at every switch.
 - **A translation cache per processor.** 64 processors translate one kernel 64 times.
 - **Reloaded code is retranslated** (overlays, programs copied into place again and again).
 - **Idle skipping only when every processor waits.**
@@ -245,9 +256,33 @@ PLL.
 *Why:* an application core beside a microcontroller core, a CPU beside a DSP, unlike chips
 that share RAM with plain loads and stores have to sit in one machine (5.1 says why).
 
-- `uam_cpu` has its own `isa` and `bus` pointers already. To do: find and remove what
-  assumes they are equal for every processor of a machine (translation settings, the gdb
-  stub's register view, snapshots, traces). Not yet traced.
+- **Execution is per processor already** (audited): lifting, the translation cache, the JIT,
+  the interpreter, reservations, the loader and the bus's byte-order handling use each
+  processor's own ISA and bus.
+- **About forty places lean on processor 0.** Nine only need the processor's own pointer
+  (snapshot save and restore call processor 0's ISA for every processor; `uam_debug_read`
+  translates with the given processor and then reads the machine's bus). About thirty need
+  something to become per processor:
+  - `uam_machine_add_cpus` takes no ISA and no bus;
+  - one reset address for every processor;
+  - **the processor's index in the machine is also the id the guest reads** (mhartid,
+    MPIDR, CPUNum, PIR): two ISAs number their cores apart, so index and architectural id
+    must be two fields;
+  - pc hooks, breakpoints, coverage sites, fuzz boundaries, rules and `--log-pc` go to
+    every processor, and register names resolve against processor 0's ISA: each needs a
+    processor (or address space) it applies to;
+  - guards, the guarded heap, the uninitialised-read check, traces and MMIO rules watch
+    the machine's one bus;
+  - the bus has one code-write hook, which the last executor initialised on it wins;
+  - the snapshot header names one ISA.
+- **Three are structural:** one bus per machine (4.2 lifts it: snapshots and every tool
+  then walk the machine's address spaces); the gdb stub serves one target description for
+  all threads (one inferior per ISA, 4.7); processor 0's executor is the controller and
+  its platform view the one between slices (`switch_in`), which becomes a view per
+  processor.
+- A latent fault to fix on the way: `run_smp` tests the slice's processor for `switch_in`
+  and then calls processor 0's (`src/exec/run.c`). Harmless while every processor has one
+  ISA.
 - **Default:** every hart of a machine alike.
 
 ### 4.6 A device can be brought up to a time
@@ -279,8 +314,26 @@ without locks in hot paths:
 
 - **A machine is touched by one thread at a time.** Machines exchange only timed messages
   and published clocks (5.1).
-- Process-global state is removed or made per machine (audit: origin provider, logging,
-  snapshot ids, the JIT's code memory management).
+- **Clean already** (audited): bus, scheduler, signals, the links core, state streams,
+  interpreter, translation cache, devices, boards, analysis passes, the fuzz library. Each
+  JIT owns its code arena, and its write protection switch is per thread. The snapshot id
+  counter is atomic.
+- **To move into the machine:**
+  - the origin provider (`src/core/common.c`): one slot per process that each run saves and
+    restores; access rules ask it whether a guest access is in progress, so two threads
+    would make rules misfire;
+  - the list of every PowerPC hart in the process, which `tlbie` walks (it skips other
+    buses, so only the list itself races);
+  - the list of guarded heaps; the monitor's offered commands and its scratch cursor;
+  - the network backends' static receive buffers.
+- **Lazily built tables to build once:** the Xtensa decoder's index (a race can give a
+  wrong decode); cached `getenv` answers in the JIT.
+- **Shared by intent, to synchronise:** the log threshold and stamp, and a log line written
+  in several calls; `strtok` in the rule parser.
+- **`uam_run_main` stays one per process** (its signal handler, `getopt`, static tables):
+  a world is run by one runner.
+- **The in-process hub delivers into a peer's node from the sender's thread** with no
+  lock. The threaded runner (5.1) replaces that path.
 - **Default:** one thread; nothing changes.
 
 ---
@@ -371,28 +424,59 @@ turn back into sequential execution, and one machine is still one thread.
 
 *Why:* processors that share memory with plain loads and stores have no lookahead. An owner
 at time *t* cannot know that nobody reads at *t*+1, so conservative synchronisation is
-lockstep. Buffering each processor's stores and applying them at a barrier is not an
-answer: two processors' store-conditionals on one word would both succeed. No cheap exact
-method is known. This is the best candidate:
+lockstep.
 
-- Run an epoch of every processor in parallel, each against the epoch's starting state. Each
-  records the pages it read and wrote; the tag that keeps code pages off the JIT's inline
-  path makes only a page's first touch slow.
-- If no processor touched a page another wrote, commit: the result is the sequential
-  interleaving's.
-- Otherwise roll the epoch back (the incremental snapshot machinery) and run it with the
-  interleaver.
-- A conflict follows from guest state, never from host timing, so the result is that of
-  rule 6. The epoch length adapts from past conflicts, which are machine state too.
-- A device access, an atomic operation on a shared page and anything else outside a
-  processor's own state end its speculation for the epoch.
+*What is known* (a survey of the literature; section 13):
+
+- No published emulator is parallel, shared-memory and deterministic without a log.
+  Parallel emulators in production gave determinism up.
+- Schemes that buffer each thread's stores and commit them in a fixed order scale best but
+  change the interleaving: the result is no longer the one-thread run's (rule 6).
+- Page ownership (a page has one writer or many readers; a transfer is an ordered event)
+  keeps sequential consistency, but a kernel build ran slower than on one processor,
+  because nearly all sharing came from the kernel [ReVirt].
+- The pieces of an optimistic scheme are published and work: private copy-on-write pages
+  per virtual CPU with page read and write sets, squash on conflict [Samsara, which logs
+  its commit order]; commit in a fixed order with the sequential result, the first in order
+  always committing [Grace, Block-STM]. A 5% conflict rate still gave 6x; 100% equals
+  serial [Grace].
+
+*The design:* optimistic epochs with ordered commit.
+
+- An epoch is one round of the interleaver: a slice per processor, in processor order.
+- Every processor runs its slice in parallel against the epoch's starting memory, on
+  private copies of the pages it writes, and records the pages it reads and writes.
+  Tracking uses what the bus has: with dirty tracking on, a first store to a page takes
+  the slow path already; first loads are made to do the same for the epoch. The published
+  systems paid a page fault or a scan of hardware bits for this.
+- **Commit in processor order.** Processor *i* commits if it read no page an earlier
+  processor of the round wrote. Otherwise its slice is run again on the committed state,
+  and so on down the order. Processor 0 always commits, so every epoch makes progress.
+  Only the processors in conflict run again, not the epoch.
+- The result is the interleaver's by construction. A conflict follows from guest state,
+  never from host timing.
+- **Atomics need nothing special.** A processor sees its own pages, so a locked
+  read-modify-write is a read and a write of a page, and a reservation is checked like any
+  read.
+- **The read set must be complete:** page-table walks, the pages translated code was read
+  from, interrupt and timer state. One omission silently breaks exactness. This is where a
+  prototype fails first, and what its tests must hunt.
+- A device access ends a processor's speculation: its slice continues after the earlier
+  processors have committed.
+- **Epoch length adapts** from guest state only: longer after a round that committed
+  whole, halved after a conflict [Samsara].
+- **Granularity:** tracking too coarsely cost up to 4x in one system [CoreDet]. The bus
+  tracks code in 64-byte lines; the same grain is the candidate for read and write sets on
+  pages that conflict often.
 - Needs per-hart time (5.2): under the summed clock a processor's time depends on the
   others.
 
-Expected: compute-bound threads and firmware bring-up run in parallel; a kernel under lock
-contention mostly falls back and is slower than the default by the wasted work. Not
-prototyped. False sharing at page size may hurt; the bus tracks code in 64-byte lines, which
-suggests a finer grain. **A prototype before a plan.**
+Expected, from the published figures: compute-bound guests with little sharing scale well;
+kernel-heavy guests conflict in most epochs (per-processor data, stacks and allocators on
+shared pages) and run at the interleaver's speed less the wasted work. Even without
+determinism, a parallel emulator reports about 25% for an operating system's boot against
+7x on 8 cores for compute-bound work. So: an option for compute-bound many-processor
+guests, not a cure for a busy server. Not prototyped. **A prototype before a plan.**
 
 #### Free
 
@@ -418,9 +502,12 @@ protocols and most consoles need instructions to cost what they cost. And every 
 - **The lifter gives each instruction a cost** from a table of the CPU model; where the
   cost depends on the outcome (a taken branch, a page crossing), the lifter emits the
   addition on that path. The default cost is 1.
-- **The JIT adds a block's cost once** and corrects at the points where the time can be
-  observed (device accesses, exits). Possibly cheaper than today's increment per
-  instruction; to be measured.
+- **The JIT adds costs where the time can be observed.** Today it increments a register per
+  instruction and branches to a stop stub when the deadline passes, and writes the count
+  back before every bridge to C (device access, fault) and at the block's end. With costs:
+  the increment becomes an add of the instruction's cost, and the deadline check stays per
+  instruction, because a block must stop at the instruction the deadline falls in. Expected
+  about neutral, not a gain; to be measured.
 - A cycle count for a modern out-of-order processor is a fiction. For those, "cycles" with a
   cost of 1 and a declared rate is the honest setting: per-hart time without a pretence of
   accuracy.
@@ -470,17 +557,38 @@ Independent additions (each opt-in, combinable with any of the above):
   and again (coprocessor programs loaded by DMA, bootloaders that decompress) are reused,
   not retranslated.
 
+#### Before any option: stop discarding what is still valid
+
+Three of the losses of 3.2 are not a matter of tagging. They only avoid throwing caches
+away, so they change no guest-visible result and belong in the default path:
+
+1. **The privilege level in the data-TLB tag,** so a system call or an interrupt clears
+   nothing. (The tag is the virtual page today; bit 62 marks a code page.)
+2. **Invalidating one page drops one page:** a second entry point beside
+   `uam_cpu_xlate_changed` that names an address, for `INVLPG`, per-address TLB operations
+   and single TLB-entry writes.
+3. **Mode changes that leave the mappings alone do not invalidate:** PowerPC's exception
+   entry and return (MSR[PR], and IR/DR where both translations are cached under their own
+   tag).
+
+Measure an operating-system guest before and after each; they may be most of the gain.
+
 #### Tagged
 
-*Why:* a guest with processes switches address space constantly, and each switch today
-flushes the data TLB and drops translations made through page tables. This gates every
-operating-system guest: a router's Linux, a server's.
+*Why:* a guest with processes switches address space constantly, and each switch clears the
+data TLB, unlinks every chained block and makes every block prove its mapping again. This
+gates every operating-system guest: a router's, a server's.
 
-- The ISA module supplies an address-space id with its translation state. Data-TLB entries
-  and translations carry it; a switch changes the current id and flushes nothing.
-- Invalidation by the guest (a TLB flush instruction, a write to a page table that was
-  walked) drops what it names, as today.
-- The gain is expected to be large for such guests and has not been measured: measure first.
+- The ISA module supplies an address-space id with its translation state (x86 PCID or the
+  page-table root, ARM's ASID, MIPS and AVR32 EntryHi, Book E's PID). A switch changes the
+  current id and flushes nothing.
+- What carries the id: the data TLB's tags and the JIT's emitted compares; the translation
+  cache's key (pc and id; global and fixed mappings exempt), so two processes' code at one
+  address coexist; the JIT's link epoch and jump table; the ISA's own walk caches.
+- `xlate_gen` splits in two: "the mappings of this id changed" and "the current id
+  changed".
+- The bus TLB and the per-page code generations are physical and need no tag.
+- Invalidation by the guest drops what it names.
 
 #### Host-mapped
 
@@ -767,7 +875,10 @@ Each step leaves the defaults byte-identical and is useful alone.
 3. **Register tables** (6.1) and the **software float core** (6.5). Independent of the rest;
    can run beside steps 1 and 2.
 4. **V and F profiles** (5.5), interpreter and both JITs. Independent of threading.
-5. **Tagged memory path** (5.3), after measuring what address-space switches cost.
+5. **Operating-system guests** (5.3): first the three default-path fixes (privilege in the
+   data-TLB tag, single-page invalidation, mode changes that keep the mappings), measured
+   one by one; then the `tagged` option. Independent of everything else here, and can start
+   at once.
 6. **Execution `world`** (5.1): shared regions and wires between machines, on one thread;
    the tools on several machines; fuzzing a world.
 7. **Execution `threads`**: atomic grants, the determinism tester.
@@ -791,12 +902,38 @@ New ISAs (3.2) are separate pieces of work that can start once step 1 is done.
   ISA?
 - Which host instructions are bit-exact for which guest float modes (x87, a non-IEEE vector
   mode, single precision without denormals)?
-- Does the block-sum of cycle costs beat the per-instruction count in the JITs?
-- What does an address-space switch cost today on an OS guest, and how much does tagging
-  recover?
+- How much do the three default-path fixes of 5.3 recover on an OS guest, and how much is
+  left for tagging?
 - Bus-cycle timing: how many real machines need the stepped interpreter, and is the offset
   scheme's interrupt sample point enough for the rest?
 - How does the fuzz harness treat a world: every machine restored, or one under test?
-- What is process-global in the core today (4.8)?
-- What assumes one ISA and one bus per machine (4.5)?
-- `speculative`: page or line granularity, and how the epoch length adapts.
+- `speculative`: is the read set complete (page-table walks, code pages, interrupt state),
+  and how is that tested? Page or line granularity? What does a kernel-heavy guest lose?
+- gdb with unlike harts: one inferior per ISA, or a stub per ISA?
+
+---
+
+## 13. Sources
+
+For 5.1 (`speculative`). Figures quoted above are the papers' own, on their workloads; none
+was reproduced here.
+
+- [Grace] Berger, Yang, Liu, Novark. *Grace: Safe Multithreaded Programming for C/C++.*
+  OOPSLA 2009. Page read/write sets, commit in program order, rollback on conflict.
+- [Samsara] Ren et al. *Samsara: Efficient Deterministic Replay in Multiprocessor
+  Environments with Hardware Virtualization Extensions.* USENIX ATC 2016. Chunks on
+  copy-on-write pages, page sets, squash and re-execute, adaptive chunk size; overhead 2.3x
+  to 6.1x against native.
+- [Block-STM] Gelashvili et al. *Block-STM: Scaling Blockchain Execution by Turning Ordering
+  Curse to a Performance Blessing.* 2022. Optimistic execution whose outcome equals a preset
+  sequential order.
+- [ReVirt] Dunlap, Lucchetti, Fetterman, Chen. *Execution Replay of Multiprocessor Virtual
+  Machines.* VEE 2008. Page ownership; kernel-heavy work slower than one processor.
+- [CoreDet] Bergan et al. *CoreDet: A Compiler and Runtime System for Deterministic
+  Multithreaded Execution.* ASPLOS 2010. Ownership tables and store buffers; 1.1x to 11x;
+  the cost of coarse granularity.
+- Devietti et al. *DMP: Deterministic Shared Memory Multiprocessing.* ASPLOS 2009.
+- Liu, Curtsinger, Berger. *Dthreads: Efficient Deterministic Multithreading.* SOSP 2011.
+  Private pages committed at synchronisation points; not the sequential interleaving.
+- Lee et al. *Respec.* ASPLOS 2010; Veeraraghavan et al. *DoublePlay.* ASPLOS 2011.
+  Speculative epochs with rollback; repeated rollbacks and how they were ended.
