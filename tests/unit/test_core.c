@@ -2200,6 +2200,62 @@ static void test_elf_bounds(void)
     uam_machine_fini(&m);
 }
 
+/* ------------------------------------------------------------------------ */
+/* Signal rewiring: a sink a line is pulled from sees the line go low        */
+/* ------------------------------------------------------------------------ */
+
+typedef struct sig_probe {
+    int level[4];
+    int calls;
+} sig_probe;
+
+static void sig_probe_sink(void *ctx, unsigned input, int level)
+{
+    sig_probe *p = ctx;
+    p->level[input & 3] = level;
+    p->calls++;
+}
+
+static void test_signal_rewire(void)
+{
+    sig_probe a = { { -1, -1, -1, -1 }, 0 }, b = { { -1, -1, -1, -1 }, 0 };
+    uam_signal s;
+    uam_signal_init(&s);
+
+    uam_signal_connect(&s, sig_probe_sink, &a, 1);
+    EQ64(a.calls, 1, "connect replays the level");
+    uam_signal_set(&s, 1);
+    EQ64(a.level[1], 1, "the first sink sees the line high");
+
+    a.calls = 0;
+    uam_signal_connect(&s, sig_probe_sink, &a, 1);
+    EQ64(a.calls, 0, "reconnecting the same sink calls nothing");
+
+    uam_signal_connect(&s, sig_probe_sink, &b, 2);
+    EQ64(a.level[1], 0, "the old sink sees the line low when it is pulled");
+    EQ64(b.level[2], 1, "the new sink sees the level");
+
+    /* Same context, other input: a move between two inputs of one sink. */
+    uam_signal_connect(&s, sig_probe_sink, &b, 3);
+    EQ64(b.level[2], 0, "the old input goes low");
+    EQ64(b.level[3], 1, "the new input goes high");
+
+    uam_signal_disconnect(&s);
+    EQ64(b.level[3], 0, "disconnecting drives the sink low");
+    b.calls = 0;
+    uam_signal_set(&s, 0);
+    uam_signal_set(&s, 1);
+    EQ64(b.calls, 0, "a disconnected line calls nothing");
+    EQ64(s.level, 1, "a disconnected line keeps its level");
+
+    /* A low line moved to another sink tells the old one nothing. */
+    uam_signal_set(&s, 0);
+    uam_signal_connect(&s, sig_probe_sink, &a, 0);
+    a.calls = 0;
+    uam_signal_connect(&s, sig_probe_sink, &b, 0);
+    EQ64(a.calls, 0, "a low line pulled away does not call the old sink");
+}
+
 static void test_abi(void)
 {
     EQ64(uam_abi_version(), UAM_ABI_VERSION, "library ABI version");
@@ -2255,6 +2311,7 @@ int main(void)
     test_device_peek();
     test_master_abort();
     test_x86_cpuid_hook();
+    test_signal_rewire();
     test_abi();
     printf("test_core: %d/%d checks passed\n", n_checks - n_failed, n_checks);
     return n_failed ? 1 : 0;

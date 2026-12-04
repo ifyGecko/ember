@@ -6,6 +6,12 @@
  * is called only when the level changes. Producers do not know what they are
  * connected to; the board does the wiring.
  *
+ * Connecting replays the current level into the new sink. Moving a line to
+ * another sink, or to another input of the same sink, first drives the old
+ * one to 0 if the line is high: an input a wire is pulled from reads as low.
+ * Reconnecting to the same sink, context and input does nothing.
+ * uam_signal_disconnect leaves the line with no sink; it keeps its level.
+ *
  *     uam_signal_connect(&uart->irq, uam_plic_input, plic, 10);
  *     uam_signal_set(&uart->irq, 1);
  *
@@ -35,11 +41,20 @@ static inline void uam_signal_init(uam_signal *s)
 
 static inline void uam_signal_connect(uam_signal *s, uam_signal_sink sink, void *ctx, unsigned input)
 {
+    if (s->sink == sink && s->ctx == ctx && s->input == input)
+        return;
+    if (s->sink && s->level)
+        s->sink(s->ctx, s->input, 0);
     s->sink = sink;
     s->ctx = ctx;
     s->input = input;
     if (sink)
         sink(ctx, input, s->level);
+}
+
+static inline void uam_signal_disconnect(uam_signal *s)
+{
+    uam_signal_connect(s, NULL, NULL, 0);
 }
 
 static inline void uam_signal_set(uam_signal *s, int level)
