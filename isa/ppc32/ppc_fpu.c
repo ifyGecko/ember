@@ -9,7 +9,16 @@
  * operation bits, tininess detected before rounding, FPSCR[FR] (fraction rounded
  * up) from a second, truncating evaluation. Single-precision results are computed
  * with round-to-odd in double and then rounded once to single, which gives the
- * correctly rounded single result for every operation, multiply-add included.
+ * correctly rounded single result for every operation, multiply-add included. The
+ * estimates (fres, frsqrte) are the correctly rounded reciprocal, and the rounded
+ * reciprocal of the rounded square root.
+ *
+ * Results and FPSCR bits are the same on every host: what IEEE 754 leaves to the
+ * implementation (NaN results, tininess) is decided here before the host computes,
+ * the host's flags are read only for inexact and overflow, which IEEE 754 defines
+ * exactly, and only the correctly rounded operations of the host and libm are used
+ * (+, -, *, /, sqrt, fma, nearbyint, conversions). tests/unit/test_ppc_fpu.c holds
+ * the results to a golden file on every host.
  *
  * An enabled exception (FPSCR[FEX]) with MSR[FE0,FE1] != 0 takes the program
  * exception precisely (the imprecise modes are allowed to be precise); with VE or
@@ -155,7 +164,8 @@ enum fop { F_ADD, F_SUB, F_MUL, F_DIV, F_SQRT, F_MADD, F_MSUB, F_RES, F_RSQRTE }
 
 /* Every operation is evaluated in the rounding mode current at the call: the
  * operands and the result pass through volatile objects so that the compiler can
- * neither fold nor merge evaluations made in different modes. */
+ * neither fold nor merge evaluations made in different modes, nor contract a
+ * multiply with a later add. */
 static double compute(enum fop op, double a_, double b_, double c_)
 {
     volatile double a = a_, b = b_, c = c_, r = 0;
@@ -229,16 +239,20 @@ static fres arith(enum fop op, uint64_t A, uint64_t B, uint64_t C, unsigned use,
     const int rm = fpscr & 3;
     const uint64_t in[3] = { A, B, C };
 
-    /* NaN operands: the first of A, B, C, quieted. */
+    /* NaN operands: the first of A, B, C, quieted. A multiply-add whose product is
+     * infinity times zero is an invalid operation even when the addend is a NaN. */
     for (unsigned k = 0; k < 3; k++)
         if ((use & (1u << k)) && is_snan(in[k]))
             o.exc |= VXSNAN;
     for (unsigned k = 0; k < 3; k++) {
         if ((use & (1u << k)) && is_nan(in[k])) {
+            if ((op == F_MADD || op == F_MSUB) && !is_nan(A) && !is_nan(C)
+                && ((is_inf(A) && is_zero(C)) || (is_zero(A) && is_inf(C))))
+                o.exc |= VXIMZ;
             o.r = in[k] | D_QUIET;
             if (single)
                 o.r &= ~UINT64_C(0x1FFFFFFF);
-            o.suppress = (o.exc & VXSNAN) && (fpscr & VE);
+            o.suppress = (o.exc & (VXSNAN | VXIMZ)) && (fpscr & VE);
             return o;
         }
     }
@@ -403,9 +417,10 @@ uint64_t ppc_helper_fp(void *env, uint64_t insn, uint64_t unused_b, uint64_t unu
         case 20: o = arith(F_SUB, A, B, C, 3, single, f); break;
         case 21: o = arith(F_ADD, A, B, C, 3, single, f); break;
         case 22: o = arith(F_SQRT, A, B, C, 2, single, f); break;
-        case 24: o = arith(F_RES, A, B, C, 2, true, f); break;          /* fres: a single estimate */
+        /* The estimates leave XX alone (their FR and FI are undefined). */
+        case 24: o = arith(F_RES, A, B, C, 2, true, f); o.exc &= ~XX; break;     /* fres: single */
         case 25: o = arith(F_MUL, A, B, C, 5, single, f); break;
-        case 26: o = arith(F_RSQRTE, A, B, C, 2, false, f); break;      /* frsqrte */
+        case 26: o = arith(F_RSQRTE, A, B, C, 2, false, f); o.exc &= ~XX; break; /* frsqrte */
         case 28: o = arith(F_MSUB, A, B, C, 7, single, f); break;
         case 29: o = arith(F_MADD, A, B, C, 7, single, f); break;
         case 30: o = arith(F_MSUB, A, B, C, 7, single, f); negate = true; break;

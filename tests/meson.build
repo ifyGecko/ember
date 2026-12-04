@@ -141,6 +141,14 @@ test('xtensa_fpu',
     dependencies: uam_dep),
   suite: 'unit', kwargs: std)
 
+# The PowerPC FPU on this host against the golden hashes every host must produce.
+test('ppc_fpu',
+  executable('test_ppc_fpu', 'unit/test_ppc_fpu.c',
+    include_directories: include_directories('../isa/ppc32'),
+    dependencies: uam_dep),
+  args: [files('unit/ppc_fpu_golden.txt')],
+  suite: 'unit', kwargs: std)
+
 # The JIT differential test: default length, and two more seeds on the baseline code
 # generator and with register allocation forced.
 test_jitdiff = executable('test_jitdiff', 'unit/test_jitdiff.c', dependencies: uam_dep)

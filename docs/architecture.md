@@ -253,7 +253,9 @@ tests/unit/       test_ir.c test_core.c test_host.c test_snapshot.c test_jit.c t
                   test_link.c (links: ports, timed delivery, grants, the hub, two machines in
                   one process and a snapshot of both)
                   (with cov_golden.txt, its golden map hashes)
-                  test_smp.c test_f80.c test_xtensa_fpu.c, and one per ISA: test_riscv.c
+                  test_smp.c test_f80.c test_xtensa_fpu.c
+                  test_ppc_fpu.c (with ppc_fpu_golden.txt: the PowerPC FPU's results and
+                  FPSCR, the same on every host), and one per ISA: test_riscv.c
                   test_mips.c test_arm.c test_x86.c test_ppc.c test_avr.c test_avr32.c
                   test_pic.c test_mcs51.c test_m6502.c test_z80.c test_xtensa.c
 tests/cov/        cov-check.sh  (block-coverage maps across backends)

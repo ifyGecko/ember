@@ -1052,8 +1052,9 @@ tests/unit/        IR semantics/verifier, core (bus, resets, hooks, guards, ABI)
                    (test_link: ports, timed delivery, the hub, two machines in one process),
                    multiprocessor observers, the fuzz formats and golden coverage maps, the x87's software 80-bit
                    format (against the host's x87 on x86-64), the Xtensa FPU against exact
-                   arithmetic (test_xtensa_fpu); and one test_<arch>.c per ISA for what its
-                   self-test cannot reach (such as the CPU models and reset state, exception
+                   arithmetic (test_xtensa_fpu), the PowerPC FPU's results and FPSCR against
+                   a golden file every host must match (test_ppc_fpu); and one test_<arch>.c
+                   per ISA for what its self-test cannot reach (such as the CPU models and reset state, exception
                    and interrupt entry through the board's API, timers, the debugger view): test_riscv (with
                    the CLINT and PLIC), test_mips (CP0, TLB, vectored and EIC interrupts,
                    MIPS16e/microMIPS modes), test_arm (banked modes, aborts, CP15, the MMU's
