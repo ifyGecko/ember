@@ -1,155 +1,125 @@
 # TODO
 
-Capabilities ember does not have yet: its fuzz layer first, then links between emulations.
-Each entry says what is missing, why it matters and where it would go. Nothing here is
-started.
+Findings from the design research of 2026-12-03 (tree at `e53571e`). The design work itself
+is in `REDESIGN.md`; this file holds what can be done, or must be checked, without it.
 
-## Coverage you can read
+Every item says how it is known:
 
-Block-coverage buckets are hashes of a block's pc folded with its history
-(`docs/fuzz-formats.md`, "Coverage buckets"), so a map cannot be turned back into "these
-blocks ran". With site lists the site ids gave that; with block coverage as the default
-nothing does.
+- **read:** the code was read and says this; no failing run was produced.
+- **inferred:** follows from what was read; the consequence itself was not seen.
 
-- A covered-pc log: the distinct block pcs a campaign reached (per worker, merged across
-  workers), written by ember next to the map. The coverage pass already knows every block
-  it instruments; a second, plain bitmap or set keyed on the pc is enough.
-- An export a disassembler can highlight (a Ghidra script, a plain `pc size` text file), and
-  a diff of two logs, to see where a campaign is stuck.
-- Per-function coverage figures from the ELF symbols (`uam_elf_symbol` reads the table).
+Nothing below has been reproduced. Reproduce before fixing, and add the reproducer as a
+test.
 
-## Multi-part inputs
+## Latent defects
 
-One input is one buffer delivered once at the begin pc. A network stack needs a sequence:
-a handshake, then a payload, with the firmware's replies in between.
+### Translated code and invalidation
 
-- An input made of parts, each delivered when the firmware asks for the next one (the
-  route's device runs dry, or a pc is reached), with the part boundaries kept by the
-  mutator (insert, drop, duplicate, reorder and splice whole parts).
-- A way for a route to answer from the firmware's own output (sequence numbers, cookies).
-- Snapshots at more than one depth, so that a campaign can fuzz the state after part k
-  without replaying parts 1..k each time.
+- **Adding a region does not unlink chained translations.** `add_region`
+  (`src/core/bus.c:63`) calls `tlb_flush` only. `map_changed` (`src/core/bus.c:936`), used
+  by region enable and move, also calls the code-write hook, with the comment "chained
+  translations bypass the lookup that would revalidate them". So a region mapped while the
+  machine runs leaves direct block-to-block links in place. *(read; effect inferred)*
+  Fix: `add_region` goes through `map_changed`.
+- **Adding a region or a watch from inside a block does not end the block.** Neither
+  `add_region` nor `uam_bus_add_watch` (`src/core/bus.c:232`) requests an exit, so the rest
+  of the running block keeps its inline data-TLB entries; only chaining stops. *(inferred)*
+- **Discarding translations from inside a running block frees what the interpreter is
+  reading.** `uam_tcache_flush` (`src/exec/tcache.c:44`) frees block IR at once. A device or
+  helper that adds a hook, a pass or coverage mid-block triggers it. Native code survives in
+  its arena; the interpreter's `blk->insn` does not. *(inferred)*
+- **x86: the CS base is baked into a block and is in no cache key.** The lifter captures it
+  (`isa/x86/x86_lift.c:1002`) and uses it for relative-branch IP wrap and the I/O-restart
+  RIP (`isa/x86/x86_lift_ops.c:317`, `:373`). It is not part of the privilege key, and
+  `x86_seg.c` does not invalidate on a CS load. The same linear pc reached under another CS
+  base reuses the block. Effect limited to 16/32-bit IP wrap and SMM I/O restart. *(read;
+  effect inferred)*
+- **CPU model setters change what lifters emit and flush nothing.** `uam_<isa>_set_config`
+  on MIPS, ARM, 6502, 8051, AVR, PIC, AVR32, and `uam_z80_set_io_decode`, are plain struct
+  copies. Safe only because every board calls them before the first instruction; nothing
+  enforces that. *(read)* Fix: refuse after the first run, or flush.
 
-## Memory oracles
+### Executor and harts
 
-The return guard (`--guard-returns`) and the guarded heap (`uam/heap.h`) exist
-(`docs/fuzzing.md`, "Memory oracles"). What they leave open:
+- **`run_smp` tests the slice's processor for `switch_in` and then calls processor 0's**
+  (`src/exec/run.c:1232`). Harmless while every processor of a machine has one ISA. *(read)*
+- **The bus has one code-write hook slot.** `uam_exec_init` sets it to the last executor
+  initialised (`src/exec/run.c:106`); `uam_machine_add_cpus` overwrites it with the fan-out
+  (`src/machine/machine.c:316`). An executor added by another path takes it silently.
+  *(read)*
+- **A hart added after the first run is not JIT-enabled, traced, hooked or covered** until
+  the next `uam_exec_run`: `sync_settings` runs once (`src/exec/run.c:1185`). *(read)*
 
-- The return guard's rule is "a return to an address no call returns to". A stricter one,
-  "a return from the innermost call that does not go where that call returns to", would also
-  catch a return address overwritten with another valid one, and would not need
-  `--return-ok` for schedulers that enter tasks by returning. It needs the stack pointer at
-  each call and return (which register that is per ISA, an exact register file at the FRAME
-  op in the JITs, and how far a return moves it on the ISAs that keep return addresses in
-  memory).
-- Frame stacks per task: today one history per processor, so a task switch mixes them.
-- The guarded heap's checks leave the JIT's inline memory path for the arena's pages; a
-  shadow the JIT tests inline would keep heap-heavy targets fast.
-- Reads of memory never written since the snapshot (uninitialised reads), per range, and of
-  heap blocks never written since their allocation.
-- A guard crash's kind (heap-redzone, return, ...) in the fuzz protocol's CRASH frame, so
-  the brain can name and group crashes by it.
+### Devices, signals, snapshots
 
-## Crash triage
+- **Reconnecting a signal leaves the old sink at its last level.** `uam_signal_connect`
+  replays the level into the new sink (`include/uam/signal.h:33`); there is no disconnect.
+  *(read)*
+- **Device `destroy` ops are not required to cancel their timers.** `uam_machine_fini`
+  relies on `uam_sched_cancel_all` first (`src/machine/machine.c:125`). Fine at teardown;
+  wrong for any removal of one device. *(read)*
+- **The snapshot's device-table cache is keyed on list head and count**
+  (`src/machine/snapshot.c:683`). It cannot see a swapped device that is not the head.
+  Harmless while devices are never removed. *(read)*
+- **Dirty tracking cannot be turned off once on:** `bus->track_dirty` is only ever set
+  (`src/core/bus.c:1014`, `:1041`). *(read)*
+- **Disk contents are outside snapshots** (`include/uam/blockdev.h:11`), and so is flash
+  write-through under `-o persist`. A fuzz restore then does not undo writes to a backend
+  that is not opened volatile. *(inferred; check what the fuzz harness opens)*
 
-- Grouping by call history (the frame stack `--backtrace` prints is there to hash); today a
-  crash is known by its reason, its pc and whether it reached code no earlier crash reached.
-- A standalone minimiser for a saved input (the brain minimises only what it finds itself),
-  and a corpus minimiser: the smallest set of queue entries with the same coverage.
-- A report per crash group: the reproducer, the history (`--history`), the faulting access.
+### Instruments competing for one slot
 
-## Fuzzing without the brain
+One owner each, so the second user loses silently: the bus's device observer and DMA
+observer (`include/uam/bus.h:211`, `:213`); the hart's observer; the exception hook and the
+interrupt hook, both taken by the fuzz harness (`include/uam/fuzz.h:30`); the origin
+provider, one per process (`src/core/common.c:12`). *(read)* Which pairs of tools collide
+in practice has not been worked out.
 
-The campaign engine (`uam/fuzz_campaign.h`) mutates, runs and judges inputs in ember, but a
-campaign's queue, schedules and files are the Python brain's.
+### Determinism across hosts
 
-- A `uam-run` mode that runs a whole campaign in C: a queue directory, a schedule, saved
-  crashes, a status file in the brain's format.
-- Several machines in one process (one per thread) sharing one begin snapshot and one
-  record of seen coverage, in place of N processes that re-run each other's finds.
+- **The PowerPC FPU helpers compute on the host's FPU** (`isa/ppc32/ppc_fpu.c`:
+  `fesetround`, `fetestexcept`). Whether results and flags match between x86-64 and AArch64
+  hosts is unchecked. *(read)*
 
-## Input-to-state inside ember
+## Speed for operating-system guests
 
-The stage runs in the campaign engine (`uam/fuzz_i2s.h`, `uam_fuzz_campaign_i2s_begin`).
-What it leaves open:
+Three changes to the default path that alter no guest-visible result (`REDESIGN.md` 5.2).
+Measure an OS guest before and after each.
 
-- Constants in the code's compares could seed the dictionary when blocks are translated,
-  before any input is run.
-- Compares made a byte at a time in a loop (`strcmp`, `memcmp`) and on values computed from
-  the input give no candidates; routines recognised at their call (the board hooks them, as
-  for the guarded heap) could log both buffers.
-- Colorization: telling which input bytes a compare's operand came from, instead of looking
-  for the operand's bytes anywhere in the input.
+- **A data TLB per privilege level.** Today every change of privilege clears the data TLB
+  at the next JIT entry (`src/exec/jit.c:1256`, `key_priv`): each system call and
+  interrupt. Blocks are translated per level already, so the probe can address its level's
+  table as a constant.
+- **Invalidating one page drops one page.** x86 `INVLPG`, ARM's per-address operations and
+  a MIPS TLB write all go through `uam_cpu_xlate_changed`, which drops everything. Add an
+  entry point that names an address.
+- **Mode changes that keep the mappings do not invalidate.** PowerPC exception entry and
+  return go through the full invalidation: two per interrupt.
 
-## Site lists: sites on continuation instructions
+## Thread hazards
 
-A site on an instruction ember runs as part of the one before it (a branch delay slot, an
-instruction inside a Thumb IT block) stops the run with an error when that code is first
-translated, which can be well into a run (`docs/fuzzing.md`). Either of two changes would
-do:
+Process-global state that two machines on two host threads would race on (`REDESIGN.md`
+5.8 has the full list): the origin provider; the list of every PowerPC hart
+(`isa/ppc32/ppc_system.c:133`); the list of guarded heaps; the monitor's offered commands
+and scratch cursor; the network backends' static receive buffers; the Xtensa decoder's
+lazily built index; `strtok` in the rule parser. None matters on one thread. *(read)*
 
-- Count them: a branch and its delay slot run as one unit, so a COV right after the delay
-  slot's instruction marker would still count once per execution; the verifier's rule that
-  COV follows only non-continuation markers would be relaxed for it.
-- Reject them earlier: detect such sites when the list is loaded (a small ISA hook, "is
-  this pc a continuation?").
+## Board code that is done by hand
 
-## Mutator
+What reference boards write themselves today and a framework should carry (`REDESIGN.md`
+5.5, 5.7):
 
-- Operators that know a length or checksum field (found from compare logs, or declared).
-- Per-entry operator statistics (MOpt proper) instead of one set of weights per session.
-- Crash minimization in ember (the brain minimizes with one INPUT per probe; trimming is a
-  stage of the campaign engine already).
+- function pointers between hart and interrupt controller (acknowledge and vector on x86,
+  Z80, AVR32, AVR, 8051; the four-field request on MIPS);
+- glue sinks with logic in them (a wired-OR from two levels, a line fanned out to every
+  processor, interrupt pin remapping);
+- ordering rules kept by convention (configure a CPU model after the machine exists and
+  before the first reset; machine-wide hooks only after the harts; bind a link node before
+  the first snapshot);
+- the tick rate stated by hand in three places (each timer device, the link node, host
+  pacing).
 
-## Throughput
+## Redesign
 
-`meson test -C build --suite fuzz-throughput` checks what an execution costs against recorded figures
-(`tests/fuzz/throughput.py`). What a profile of the RV32 fuzz target still shows between two
-inputs, after restores stopped dropping translations:
-
-- Dirty tracking starts over at every restore, so the first store to each page an input
-  writes takes the slow path again (and the JIT's data cache is refilled for it). Keeping
-  the pages an input wrote marked across restores, and comparing them with the snapshot
-  each time, would save that; it needs a rule for letting the set shrink again.
-- A device's `restore` reads its state field by field (an interrupt controller's arrays one
-  word at a time); a machine with many devices pays for all of them per input.
-- The figures are recorded for x86-64 only.
-
-## Links between emulations
-
-`docs/link.md` describes what there is: ports, a hub, free/loose/exact time, one process
-or several. Not built:
-
-- **Fuzzing several live emulations together.** Not wanted until a target needs it. A
-  fuzz run restores its snapshot for every input, and the other end of a hub does not go
-  back with it, so `uam-run` refuses to fuzz while connected; the port is the input
-  (`--fuzz-input PORT`), which is faster, lets the fuzzer control every byte, and makes
-  crashes easy to attribute. A protocol with a deep handshake is covered too: run both
-  emulations past it on an exact hub, snapshot the target (`--link-stop-at`), and fuzz the
-  target alone from there. The case with no cheap substitute is a peer whose every answer
-  depends on what the target just sent (a nonce, a sequence number, a MAC), without which
-  the target rejects it. If that comes up: the harness takes and restores one snapshot of
-  several machines per input, which is only cheap in one process (`uam_fuzz` over a
-  `uam_link_world`; a restore there already works, on a new hub), with a say in whose
-  coverage counts and a crash identity that names the machine.
-- **Several machines on several host threads.** One process, one thread works
-  (`uam_link_world_run`). Threads need the process globals out of the way first: the log
-  threshold and origin provider (`src/core/common.c`), the receive buffer shared by the
-  fd netdev backends (`fdn_poll`), the PowerPC list of all harts.
-- **`uam-run` driving more than one machine.** The runner is one machine per process by
-  design (its signal handling, traces and fuzz setup assume it); several machines in one
-  process are a library facility.
-- **A machine on more than one hub that keeps time.** (Several hubs of which at most one
-  keeps time work: a node per hub.) Each node waits for its own hub, and
-  a node waiting on one does not report to the other, so two timed hubs can end up waiting
-  for each other. Several buses on one hub cover the need; lifting this means reporting to
-  every hub whenever the machine waits.
-- **Telling the hub that a busy node will not send.** With both guests busy, lockstep is
-  one round trip per latency of guest time (`tests/link/throughput.py`, exact-busy). A
-  device model that knows it cannot transmit before some time could say so and widen its
-  neighbours' grants; rollback (optimistic) synchronisation on top of snapshots is the
-  other way out.
-- **A shared-memory transport** between processes on one host, and **a converter from the
-  hub's log to pcapng** with a link type of the user's choosing.
-- **A scheduler query for "the next timer other than this one".** The node walks
-  `uam_sched.head` for it, which a scheduler that is not a list would have to offer itself.
+`REDESIGN.md` section 12 is the order of work. Its first step is the three speed items
+above.
