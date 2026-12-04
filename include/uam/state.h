@@ -81,6 +81,13 @@ bool     uam_state_get_bool(uam_state_reader *r);
 void     uam_state_get_bytes(uam_state_reader *r, void *data, size_t len);
 void     uam_state_get_timer(uam_state_reader *r, uam_timer *t);
 void     uam_state_get_signal(uam_state_reader *r, uam_signal *s);
+/* The next byte array in place, without copying: *len bytes, valid while the
+ * stream is. NULL (and *len 0) on error. */
+const void *uam_state_get_ref(uam_state_reader *r, size_t *len);
+/* The current record has been read completely: lets a component whose state
+ * grew read a record saved before it did (the missing tail takes its
+ * default). */
+bool     uam_state_at_end(const uam_state_reader *r);
 /* Read a u32 that must equal `want` (fixed configuration); fails otherwise. */
 void     uam_state_expect_u32(uam_state_reader *r, uint32_t want, const char *what);
 
@@ -123,5 +130,16 @@ void              uam_state_leave(uam_state_reader *r, const char *who);
 void              uam_state_skip(uam_state_reader *r);
 /* Arm the timers restored so far, in their saved order. */
 void              uam_state_arm_timers(uam_state_reader *r);
+
+/*
+ * Which machine snapshot a stream is (0: none, the default). Machine snapshots
+ * number themselves uniquely in the process; a component that keeps much state
+ * may remember the number it last saved or restored, and skip the work when
+ * it is restored to that same snapshot with nothing changed since.
+ */
+void              uam_state_writer_set_id(uam_state_writer *w, uint64_t id);
+uint64_t          uam_state_writer_id(const uam_state_writer *w);
+void              uam_state_reader_set_id(uam_state_reader *r, uint64_t id);
+uint64_t          uam_state_reader_id(const uam_state_reader *r);
 
 #endif /* UAM_STATE_H */

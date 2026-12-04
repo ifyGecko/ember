@@ -170,6 +170,8 @@ struct uam_machine {
     struct uam_guard_set *guards;          /* guarded and watched memory (guard.h); NULL: none yet */
     struct uam_machine_frames *frames;     /* call tracking (frames.h); NULL: never turned on */
     struct uam_uninit *uninit;             /* uninitialised-read support (uninit.h); NULL: off */
+    char             **unrestorable;       /* uam_machine_note_unrestorable: what, remedy, ... */
+    uint32_t           n_unrestorable;
 };
 
 /*
@@ -297,6 +299,18 @@ uam_status uam_machine_set_input_fixup(uam_machine *m, const char *name, uam_inp
                                        void *ctx);
 /* The input called `name`, or NULL. */
 const uam_machine_input *uam_machine_find_input(const uam_machine *m, const char *name);
+/*
+ * Host state that a snapshot restore does not undo - a disk image written through to
+ * its file, a flash written back to its image - is named here by whoever creates it,
+ * with what to do instead (`remedy`, e.g. the option that avoids it). Snapshots of the
+ * machine are taken and restored as usual, without that state; the fuzz harness, whose
+ * iterations a restore must undo, refuses such a machine and prints both.
+ */
+uam_status  uam_machine_note_unrestorable(uam_machine *m, const char *what, const char *remedy);
+/* (Called after uam_machine_init, which starts the list empty.) */
+uint32_t    uam_machine_n_unrestorable(const uam_machine *m);
+/* Item i: what it is (and *remedy, if remedy is not NULL), or NULL past the end. */
+const char *uam_machine_unrestorable(const uam_machine *m, uint32_t i, const char **remedy);
 /* The device called `name` that the board added, or NULL. A board built on
  * another (it runs that board's build first) finds the parts to wire to. */
 uam_device *uam_machine_find_device(const uam_machine *m, const char *name);

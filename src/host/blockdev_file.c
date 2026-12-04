@@ -3,7 +3,10 @@
  *
  * The volatile mode keeps written data in 64 KiB host chunks, allocated on
  * first write; reads take each sector from its chunk when one exists and
- * from the file otherwise.
+ * from the file otherwise. Snapshots save the written sectors (lba and data,
+ * in lba order) and load them back; a load of the snapshot last saved or
+ * loaded, with no write since, does nothing. Chunks stay allocated when a load
+ * empties them: only their "written" bits are cleared.
  */
 #include <fcntl.h>
 #include <stdlib.h>
@@ -23,6 +26,10 @@ typedef struct {
     uint8_t     *present;    /* volatile: per-sector "written" bits, per chunk */
     uint64_t     nchunks;
     unsigned     spc;        /* sectors per chunk */
+    uint64_t    *used;       /* volatile: indices of the allocated chunks */
+    uint64_t     n_used, cap_used;
+    bool         written;    /* volatile: written since the last save or load */
+    uint64_t     base_id;    /* the snapshot last saved or loaded (state.h ids), or 0 */
 } file_bd;
 
 static file_bd *from_bd(uam_blockdev *bd) { return UAM_CONTAINER_OF(bd, file_bd, bd); }
@@ -66,6 +73,37 @@ static uam_status fbd_read(uam_blockdev *bd, uint64_t lba, void *buf, uint32_t n
     return UAM_OK;
 }
 
+/* Put one sector into the overlay. */
+static bool overlay_put(file_bd *f, uint64_t s, const uint8_t *data)
+{
+    const uint32_t ss = f->bd.sector_size;
+    uint64_t c = s / f->spc;
+    unsigned k = (unsigned)(s % f->spc);
+    if (!f->chunks[c]) {
+        if (f->n_used == f->cap_used) {
+            uint64_t ncap = f->cap_used ? 2 * f->cap_used : 16;
+            uint64_t *nu = realloc(f->used, ncap * sizeof(*nu));
+            if (!nu)
+                return false;
+            f->used = nu;
+            f->cap_used = ncap;
+        }
+        if (!(f->chunks[c] = malloc(CHUNK)))
+            return false;
+        f->used[f->n_used++] = c;
+    }
+    memcpy(f->chunks[c] + (uint64_t)k * ss, data, ss);
+    f->present[c * (f->spc / 8) + k / 8] |= (uint8_t)(1u << (k % 8));
+    return true;
+}
+
+/* Forget every written sector: reads come from the file again. */
+static void overlay_clear(file_bd *f)
+{
+    for (uint64_t i = 0; i < f->n_used; i++)
+        memset(f->present + f->used[i] * (f->spc / 8), 0, f->spc / 8);
+}
+
 static uam_status fbd_write(uam_blockdev *bd, uint64_t lba, const void *buf, uint32_t n)
 {
     file_bd *f = from_bd(bd);
@@ -82,14 +120,10 @@ static uam_status fbd_write(uam_blockdev *bd, uint64_t lba, const void *buf, uin
         return UAM_OK;
     }
     const uint8_t *p = buf;
-    for (uint32_t i = 0; i < n; i++, p += ss) {
-        uint64_t s = lba + i, c = s / f->spc;
-        unsigned k = (unsigned)(s % f->spc);
-        if (!f->chunks[c] && !(f->chunks[c] = malloc(CHUNK)))
+    f->written = true;
+    for (uint32_t i = 0; i < n; i++, p += ss)
+        if (!overlay_put(f, lba + i, p))
             return UAM_ERR_NOMEM;
-        memcpy(f->chunks[c] + (uint64_t)k * ss, p, ss);
-        f->present[c * (f->spc / 8) + k / 8] |= (uint8_t)(1u << (k % 8));
-    }
     return UAM_OK;
 }
 
@@ -101,6 +135,88 @@ static uam_status fbd_flush(uam_blockdev *bd)
     return UAM_OK;
 }
 
+/* Snapshot state: the sector size, then one array of (u64 lba, sector) entries. */
+static void fbd_save(uam_blockdev *bd, uam_state_writer *w)
+{
+    file_bd *f = from_bd(bd);
+    const uint32_t ss = bd->sector_size;
+    uint64_t n = 0;
+    for (uint64_t c = 0; c < f->nchunks; c++)
+        if (f->chunks[c])
+            for (unsigned k = 0; k < f->spc; k++)
+                n += sector_present(f, c * f->spc + k);
+    size_t len = (size_t)n * (8 + ss);
+    uint8_t *blob = malloc(len ? len : 1), *q = blob;
+    uam_state_put_u32(w, ss);
+    if (!blob) {
+        /* Out of memory: a length no load accepts, so that restoring this snapshot
+         * fails instead of losing the disk's contents. */
+        static const uint8_t bad = 0;
+        uam_state_put_bytes(w, &bad, 1);
+        return;
+    }
+    for (uint64_t c = 0; c < f->nchunks; c++) {
+        if (!f->chunks[c])
+            continue;
+        for (unsigned k = 0; k < f->spc; k++) {
+            uint64_t s = c * f->spc + k;
+            if (!sector_present(f, s))
+                continue;
+            for (unsigned b = 0; b < 8; b++)
+                q[b] = (uint8_t)(s >> (8 * b));
+            memcpy(q + 8, f->chunks[c] + (uint64_t)k * ss, ss);
+            q += 8 + ss;
+        }
+    }
+    uam_state_put_bytes(w, blob, len);
+    free(blob);
+    f->base_id = uam_state_writer_id(w);
+    f->written = false;
+}
+
+static void fbd_load(uam_blockdev *bd, uam_state_reader *r)
+{
+    file_bd *f = from_bd(bd);
+    const uint32_t ss = bd->sector_size;
+    if (!uam_state_ok(r))
+        return;
+    if (uam_state_at_end(r)) {
+        /* A snapshot from before disks were saved: the disk as it was opened. */
+        overlay_clear(f);
+        f->base_id = 0;
+        f->written = false;
+        return;
+    }
+    uam_state_expect_u32(r, ss, "disk sector size");
+    size_t len;
+    const uint8_t *p = uam_state_get_ref(r, &len);
+    if (!uam_state_ok(r))
+        return;
+    const uint64_t id = uam_state_reader_id(r);
+    if (id && id == f->base_id && !f->written)
+        return;   /* already holds exactly this */
+    if (len % (8 + ss)) {
+        uam_state_fail(r, "disk: written sectors of %zu bytes", len);
+        return;
+    }
+    overlay_clear(f);
+    for (; len; len -= 8 + ss, p += 8 + ss) {
+        uint64_t s = 0;
+        for (unsigned b = 0; b < 8; b++)
+            s |= (uint64_t)p[b] << (8 * b);
+        if (s >= bd->sectors) {
+            uam_state_fail(r, "disk: sector %llu beyond the image", (unsigned long long)s);
+            return;
+        }
+        if (!overlay_put(f, s, p + 8)) {
+            uam_state_fail(r, "disk: out of memory");
+            return;
+        }
+    }
+    f->base_id = id;
+    f->written = false;
+}
+
 static void fbd_destroy(uam_blockdev *bd)
 {
     file_bd *f = from_bd(bd);
@@ -108,6 +224,7 @@ static void fbd_destroy(uam_blockdev *bd)
         for (uint64_t i = 0; i < f->nchunks; i++)
             free(f->chunks[i]);
     free(f->chunks);
+    free(f->used);
     free(f->present);
     close(f->fd);
     free(f);
@@ -116,6 +233,10 @@ static void fbd_destroy(uam_blockdev *bd)
 static const uam_blockdev_ops file_ops = {
     .type = "file", .read = fbd_read, .write = fbd_write, .flush = fbd_flush,
     .destroy = fbd_destroy,
+};
+static const uam_blockdev_ops volatile_ops = {
+    .type = "file-volatile", .read = fbd_read, .write = fbd_write, .flush = fbd_flush,
+    .destroy = fbd_destroy, .save = fbd_save, .load = fbd_load,
 };
 
 uam_blockdev *uam_blockdev_open_file(const char *path, uint32_t sector_size, unsigned flags)
@@ -140,6 +261,7 @@ uam_blockdev *uam_blockdev_open_file(const char *path, uint32_t sector_size, uns
     f->fd = fd;
     f->overlay = overlay && !ro;
     if (f->overlay) {
+        f->bd.ops = &volatile_ops;
         f->spc = CHUNK / sector_size;
         f->nchunks = (f->bd.sectors + f->spc - 1) / f->spc;
         f->chunks = calloc(f->nchunks ? f->nchunks : 1, sizeof(*f->chunks));

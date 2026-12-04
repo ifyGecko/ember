@@ -728,6 +728,9 @@ static void ide_save(uam_device *dv, uam_state_writer *w)
         uam_state_put_bytes(w, c->buf, held);
         uam_state_put_signal(w, &c->irq);
     }
+    for (unsigned i = 0; i < 2; i++)   /* the disks' contents (volatile ones), last */
+        for (unsigned k = 0; k < 2; k++)
+            uam_blockdev_save(h->ch[i].drv[k].bd, w);
 }
 
 static void ide_restore(uam_device *dv, uam_state_reader *r)
@@ -774,6 +777,9 @@ static void ide_restore(uam_device *dv, uam_state_reader *r)
         }
         uam_state_get_signal(r, &c->irq);
     }
+    for (unsigned i = 0; i < 2; i++)
+        for (unsigned k = 0; k < 2; k++)
+            uam_blockdev_load(h->ch[i].drv[k].bd, r);
 }
 
 static const uam_device_ops bm_ops = {

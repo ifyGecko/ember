@@ -340,6 +340,17 @@ uam_fuzz *uam_fuzz_create(uam_machine *m, const uam_fuzz_config *cfg, char *err,
 {
     if (err && errlen)
         err[0] = '\0';
+    /* Every iteration starts from a restore, which must undo everything the last one
+     * did: host state outside the snapshot would carry over. */
+    const char *remedy;
+    const char *what = uam_machine_unrestorable(m, 0, &remedy);
+    if (what) {
+        const uint32_t more = uam_machine_n_unrestorable(m) - 1;
+        if (err && errlen)
+            snprintf(err, errlen, "%s, which a snapshot restore does not undo: %s%s", what, remedy,
+                     more ? " (and more like it)" : "");
+        return NULL;
+    }
     uint32_t map_size = cfg->map_size ? cfg->map_size : 1u << 16;
     if (map_size < 2 || (map_size & (map_size - 1))) {
         set_err(err, errlen, "the coverage map size must be a power of two");

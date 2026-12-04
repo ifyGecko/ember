@@ -210,8 +210,15 @@ static uam_status map_flash(uam_machine *m, const uam_board_config *cfg)
         return UAM_ERR_NOMEM;
     uam_machine_add_device(m, f);
     const char *persist = uam_board_config_option(cfg, "persist");
-    if (persist && strcmp(persist, "0") != 0)
-        return uam_cfi_flash_set_backing_file(f, path);
+    if (persist && strcmp(persist, "0") != 0) {
+        st = uam_cfi_flash_set_backing_file(f, path);
+        if (st != UAM_OK)
+            return st;
+        char what[512];
+        snprintf(what, sizeof(what), "flash image %s is written back to its file (-o persist)",
+                 path);
+        return uam_machine_note_unrestorable(m, what, "drop -o persist");
+    }
     return UAM_OK;
 }
 

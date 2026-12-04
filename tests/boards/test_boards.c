@@ -130,8 +130,8 @@ static uam_status add_storage(x86_test *t, const uam_board_config *cfg, uam_pci_
 {
     uam_machine *m = t->m;
     uam_status st;
-    if ((st = uam_board_open_disk(cfg, "disk", 512, &t->disk)) != UAM_OK ||
-        (st = uam_board_open_disk(cfg, "cdrom", 2048, &t->cdrom)) != UAM_OK)
+    if ((st = uam_board_open_disk(m, cfg, "disk", 512, &t->disk)) != UAM_OK ||
+        (st = uam_board_open_disk(m, cfg, "cdrom", 2048, &t->cdrom)) != UAM_OK)
         return st;
     if (t->disk || t->cdrom) {
         uam_device *ahci = uam_ahci_create("ahci", 2, TEST_PCI_VENDOR, 0x0001, 0);
@@ -142,7 +142,7 @@ static uam_status add_storage(x86_test *t, const uam_board_config *cfg, uam_pci_
             (t->cdrom && (st = uam_ahci_attach(ahci, 1, t->cdrom, true)) != UAM_OK))
             return st;
     }
-    if ((st = uam_board_open_disk(cfg, "nvme", 512, &t->nvme)) != UAM_OK)
+    if ((st = uam_board_open_disk(m, cfg, "nvme", 512, &t->nvme)) != UAM_OK)
         return st;
     if (t->nvme) {
         uam_device *nvme = uam_nvme_create("nvme", TEST_PCI_VENDOR, 0x0002, 0);
@@ -153,7 +153,7 @@ static uam_status add_storage(x86_test *t, const uam_board_config *cfg, uam_pci_
     }
     static const char *const ide_keys[3] = { "ide0", "ide1", "idecd" };
     for (unsigned i = 0; i < 3; i++)
-        if ((st = uam_board_open_disk(cfg, ide_keys[i], i == 2 ? 2048 : 512, &t->ide[i])) != UAM_OK)
+        if ((st = uam_board_open_disk(m, cfg, ide_keys[i], i == 2 ? 2048 : 512, &t->ide[i])) != UAM_OK)
             return st;
     if (t->ide[0] || t->ide[1] || t->ide[2]) {
         uam_device *ide = uam_ide_create("ide", TEST_PCI_VENDOR, 0x0003, 0);
@@ -173,7 +173,7 @@ static uam_status add_storage(x86_test *t, const uam_board_config *cfg, uam_pci_
     }
     static const char *const fd_keys[2] = { "floppy", "floppyb" };
     for (unsigned i = 0; i < 2; i++)
-        if ((st = uam_board_open_disk(cfg, fd_keys[i], 512, &t->floppy[i])) != UAM_OK)
+        if ((st = uam_board_open_disk(m, cfg, fd_keys[i], 512, &t->floppy[i])) != UAM_OK)
             return st;
     if (t->floppy[0] || t->floppy[1]) {
         uam_device *fdc = uam_fdc_create("fdc", dma, 2);

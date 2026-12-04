@@ -410,6 +410,10 @@ uam_status uam_snapshot_take(uam_machine *m, uam_snapshot **out)
         free(devs.e);
         return UAM_ERR_NOMEM;
     }
+    /* Numbered before the components save, so that one can tell later that it is
+     * restored to the state it saved (state.h). */
+    const uint64_t id = new_snapshot_id();
+    uam_state_writer_set_id(w, id);
     bool saved = save_components(m, w, &devs);
     free(devs.e);
     if (!saved) {
@@ -457,7 +461,7 @@ uam_status uam_snapshot_take(uam_machine *m, uam_snapshot **out)
         }
     }
 
-    s->id = new_snapshot_id();
+    s->id = id;
     set_baseline(m, s);
     *out = s;
     return UAM_OK;
@@ -595,6 +599,7 @@ static bool restore_components(uam_machine *m, const uam_snapshot *s, dev_table 
         uam_log(UAM_LOG_ERROR, "snapshot", "out of memory");
         return false;
     }
+    uam_state_reader_set_id(r, s->id);
     /* Owners re-arm their own timers; anything they do not re-arm stays idle. */
     uam_sched_cancel_all(&m->sched);
     const char *name;

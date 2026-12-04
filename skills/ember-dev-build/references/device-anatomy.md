@@ -265,8 +265,10 @@ uam_bus_romd_set_mode(bus, region, true);    /* back to array reads and XIP */
 Small flashes are usually **mirrored** across a larger window: map aliases, never a second
 copy. The flash contents come from a named image (`--image flash=build/flash.bin`) built by a
 `tools/` script; to persist guest writes, have the device write the backing store back to a
-file in `destroy` (opt-in with a board option). A snapshot already holds the array, so a
-device's `save` stream carries only its command state.
+file in `destroy` (opt-in with a board option), and have the board call
+`uam_machine_note_unrestorable` when that option is on: a restore does not undo the file, so
+the fuzz harness refuses the machine. A snapshot already holds the array, so a device's
+`save` stream carries only its command state.
 
 ## DMA engines and network interfaces
 Ember's `devices/virtio_net.c` is the worked example of a NIC: descriptor rings and frames

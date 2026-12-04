@@ -17,6 +17,8 @@
 #include <string.h>
 #include <unistd.h>
 
+#include "uam/boards.h"
+#include "uam/dev/ahci.h"
 #include "uam/fuzz.h"
 #include "uam/fuzz_campaign.h"
 #include "uam/isa/arm.h"
@@ -1849,6 +1851,97 @@ static void test_restore_tables(backend bk)
     uam_machine_fini(&m);
 }
 
+/* ------------------------------------------------------------------------ */
+/* Disks and other host state                                                */
+/* ------------------------------------------------------------------------ */
+
+/* A 64 KiB image whose every byte is its sector number. */
+static void disk_file(char *path)
+{
+    static uint8_t img[65536];
+    for (size_t k = 0; k < sizeof(img); k++)
+        img[k] = (uint8_t)(k / 512);
+    int fd = mkstemp(path);
+    CHECK(fd >= 0 && write(fd, img, sizeof(img)) == (ssize_t)sizeof(img), "disk image");
+    if (fd >= 0)
+        close(fd);
+}
+
+typedef struct disk_route {
+    uam_blockdev *bd;
+    uint8_t       seen[8];   /* sector 5's first byte, as each iteration found it */
+    unsigned      n;
+} disk_route;
+
+/* Look at the disk, then write the input over sector 5: the next iteration must find
+ * it as the first one did. */
+static uam_status disk_deliver(void *ctx, uam_machine *m, const uint8_t *data, size_t len)
+{
+    (void)m;
+    disk_route *d = ctx;
+    uint8_t sec[512] = { 0 };
+    CHECK(uam_blockdev_read(d->bd, 5, sec, 1) == UAM_OK, "route: read the disk");
+    if (d->n < sizeof(d->seen))
+        d->seen[d->n++] = sec[0];
+    memcpy(sec, data, len < sizeof(sec) ? len : sizeof(sec));
+    CHECK(uam_blockdev_write(d->bd, 5, sec, 1) == UAM_OK, "route: write the disk");
+    return UAM_OK;
+}
+
+static void test_disks(const target *t)
+{
+    /* A disk written through to its file: the harness will not start. */
+    char path[] = "/tmp/uam-test-fuzz-disk-XXXXXX";
+    disk_file(path);
+    uam_machine m;
+    machine_for(&m, t, BK_INTERP);
+    uam_board_option rw[] = { { "disk", path } };
+    uam_board_config bc = { .options = rw, .n_options = 1 };
+    uam_blockdev *bd = NULL;
+    CHECK(uam_board_open_disk(&m, &bc, "disk", 512, &bd) == UAM_OK && bd, "open the disk rw");
+    EQ64(uam_machine_n_unrestorable(&m), 1, "an rw disk is noted");
+    uam_fuzz_config cfg = { .begin_pc = t->begin, .iter_insns = 20000, .boot_insns = 100000,
+                            .map_size = MAP_SIZE };
+    char err[512];
+    CHECK(uam_fuzz_create(&m, &cfg, err, sizeof(err)) == NULL, "a write-through disk is refused");
+    CHECK(strstr(err, path) && strstr(err, "disk-mode=volatile") && !strchr(err, '\n'),
+          "one line naming the disk and the remedy: %s", err);
+    uam_machine_fini(&m);
+    uam_blockdev_close(bd);
+
+    /* The same disk opened volatile: in the snapshot, so every input sees the disk the
+     * boot left. */
+    machine_for(&m, t, BK_INTERP);
+    uam_board_option vol[] = { { "disk", path }, { "disk-mode", "volatile" } };
+    bc = (uam_board_config){ .options = vol, .n_options = 2 };
+    bd = NULL;
+    CHECK(uam_board_open_disk(&m, &bc, "disk", 512, &bd) == UAM_OK && bd, "open the disk volatile");
+    EQ64(uam_machine_n_unrestorable(&m), 0, "a volatile disk is not noted");
+    uam_device *ahci = uam_ahci_create("ahci", 1, 0xFFFE, 1, 0);
+    CHECK(uam_ahci_attach(ahci, 0, bd, false) == UAM_OK, "attach");
+    uam_machine_add_device(&m, ahci);
+    uam_fuzz *f = uam_fuzz_create(&m, &cfg, err, sizeof(err));
+    CHECK(f != NULL, "volatile disk accepted: %s", err);
+    disk_route d = { .bd = bd };
+    if (f) {
+        CHECK(uam_fuzz_add_route(f, "disk", disk_deliver, &d) == UAM_OK, "route");
+        CHECK(uam_fuzz_select_route(f, "disk", err, sizeof(err)) == UAM_OK, "select: %s", err);
+        uam_fuzz_result r;
+        CHECK(uam_fuzz_boot(f, &r) == UAM_OK, "%s: disks: boot", t->name);
+        static const char *const in[] = { "P", "Q", "R", "S" };
+        for (unsigned i = 0; i < UAM_ARRAY_LEN(in); i++)
+            CHECK(uam_fuzz_run_one(f, (const uint8_t *)in[i], 1, &r) == UAM_OK, "run %u", i);
+        EQ64(d.n, UAM_ARRAY_LEN(in), "every input was delivered");
+        for (unsigned i = 0; i < d.n; i++)
+            CHECK(d.seen[i] == 5, "%s: input %u saw the disk as the first did (0x%02x)", t->name, i,
+                  d.seen[i]);
+        uam_fuzz_destroy(f);
+    }
+    uam_machine_fini(&m);
+    uam_blockdev_close(bd);
+    unlink(path);
+}
+
 int main(void)
 {
     test_misc();
@@ -1884,6 +1977,7 @@ int main(void)
         test_restore_keeps(&ts[i]);
     for (int bk = BK_INTERP; bk <= BK_JIT_NOCHAIN; bk++)
         test_restore_tables((backend)bk);
+    test_disks(&ts[1]);
     printf("test_fuzz: %d/%d checks passed\n", n_checks - n_failed, n_checks);
     return n_failed ? 1 : 0;
 }

@@ -179,11 +179,47 @@ void uam_machine_fini(uam_machine *m)
     free(m->inputs);
     m->inputs = NULL;
     m->n_inputs = m->cap_inputs = 0;
+    for (uint32_t i = 0; i < 2 * m->n_unrestorable; i++)
+        free(m->unrestorable[i]);
+    free(m->unrestorable);
+    m->unrestorable = NULL;
+    m->n_unrestorable = 0;
     if (m->cpu.isa && m->cpu.isa_state)
         m->cpu.isa->fini(&m->cpu);
     free(m->cpu.regfile);
     m->cpu.regfile = NULL;
     uam_bus_fini(&m->bus);
+}
+
+uam_status uam_machine_note_unrestorable(uam_machine *m, const char *what, const char *remedy)
+{
+    if (!what || !remedy)
+        return UAM_ERR_INVALID;
+    char **n = realloc(m->unrestorable, sizeof(*n) * 2 * (m->n_unrestorable + 1));
+    if (!n)
+        return UAM_ERR_NOMEM;
+    m->unrestorable = n;
+    char *w = strdup(what), *r = strdup(remedy);
+    if (!w || !r) {
+        free(w);
+        free(r);
+        return UAM_ERR_NOMEM;
+    }
+    n[2 * m->n_unrestorable] = w;
+    n[2 * m->n_unrestorable + 1] = r;
+    m->n_unrestorable++;
+    return UAM_OK;
+}
+
+uint32_t uam_machine_n_unrestorable(const uam_machine *m) { return m->n_unrestorable; }
+
+const char *uam_machine_unrestorable(const uam_machine *m, uint32_t i, const char **remedy)
+{
+    if (i >= m->n_unrestorable)
+        return NULL;
+    if (remedy)
+        *remedy = m->unrestorable[2 * i + 1];
+    return m->unrestorable[2 * i];
 }
 
 uam_status uam_machine_add_input(uam_machine *m, const char *name, uam_input_fn fn, void *ctx)

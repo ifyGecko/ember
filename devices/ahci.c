@@ -495,6 +495,8 @@ static void ahci_save(uam_device *d, uam_state_writer *w)
         uam_state_put_u8(w, p->d.ascq);
         uam_state_put_u8(w, p->d.unit_attention);
     }
+    for (unsigned i = 0; i < h->nports; i++)   /* the disks' contents (volatile ones), last */
+        uam_blockdev_save(h->port[i].d.bd, w);
 }
 
 static void ahci_restore(uam_device *d, uam_state_reader *r)
@@ -515,6 +517,8 @@ static void ahci_restore(uam_device *d, uam_state_reader *r)
         p->d.ascq = uam_state_get_u8(r);
         p->d.unit_attention = uam_state_get_u8(r);
     }
+    for (unsigned i = 0; i < h->nports; i++)
+        uam_blockdev_load(h->port[i].d.bd, r);
 }
 
 static const uam_device_ops ahci_ops = {

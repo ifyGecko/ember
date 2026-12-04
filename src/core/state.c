@@ -23,6 +23,7 @@ struct uam_state_writer {
     const uam_sched  *sched;
     const uam_timer **timers;       /* timers saved so far */
     size_t            n_timers, cap_timers;
+    uint64_t          id;           /* uam_state_writer_set_id */
 };
 
 typedef struct pending_timer {
@@ -41,6 +42,7 @@ struct uam_state_reader {
     uam_sched     *sched;
     pending_timer *pending;
     size_t         n_pending, cap_pending;
+    uint64_t       id;          /* uam_state_reader_set_id */
 };
 
 /* ---- writer ------------------------------------------------------------- */
@@ -202,6 +204,11 @@ uam_state_reader *uam_state_reader_new(const uint8_t *data, size_t len, uam_sche
     return r;
 }
 
+void     uam_state_writer_set_id(uam_state_writer *w, uint64_t id) { w->id = id; }
+uint64_t uam_state_writer_id(const uam_state_writer *w) { return w->id; }
+void     uam_state_reader_set_id(uam_state_reader *r, uint64_t id) { r->id = id; }
+uint64_t uam_state_reader_id(const uam_state_reader *r) { return r->id; }
+
 void uam_state_reader_free(uam_state_reader *r)
 {
     if (!r)
@@ -277,6 +284,27 @@ void uam_state_get_bytes(uam_state_reader *r, void *data, size_t len)
     const uint8_t *p = take(r, len);
     if (p && len)
         memcpy(data, p, len);
+}
+
+const void *uam_state_get_ref(uam_state_reader *r, size_t *len)
+{
+    uint64_t n = get_le(r, 8);
+    *len = 0;
+    if (r->err)
+        return NULL;
+    if (n > r->end - r->pos) {
+        uam_state_fail(r, "saved array of %llu bytes overruns the record", (unsigned long long)n);
+        return NULL;
+    }
+    const uint8_t *p = take(r, (size_t)n);
+    if (p)
+        *len = (size_t)n;
+    return p;
+}
+
+bool uam_state_at_end(const uam_state_reader *r)
+{
+    return r->err || r->pos == r->end;
 }
 
 void uam_state_get_timer(uam_state_reader *r, uam_timer *t)

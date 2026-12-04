@@ -52,7 +52,10 @@ Before anything else, check and **stop and hand back to ember-dev-build** if one
 - the board is **snapshot-exact**: a run split by `--save-snapshot` / `--load-snapshot`
   equals the uninterrupted run, interpreter and JIT on either side (ember-dev-build
   `references/snapshots.md`). Every device needs `save`/`restore`; the harness cannot start
-  otherwise;
+  otherwise. Nor does it start while the board writes through to a host file that a restore
+  does not undo (a disk image opened "rw", a flash under `-o persist=1`): it names the item
+  and the fix (`-o KEY-mode=volatile`, drop `-o persist`). A volatile disk is in the
+  snapshot, so each input sees the disk as it was at the begin pc;
 - the run is **not connected to a link hub**. Each input starts from the snapshot, and the
   emulation at the other end of a hub does not go back with it; ember refuses such a run
   (exit 2). A device that talks over a link is fuzzed through its port instead: leave the

@@ -13,6 +13,12 @@
 #include <string.h>
 #include <unistd.h>
 
+#include "uam/blockdev.h"
+#include "uam/dev/ahci.h"
+#include "uam/dev/fdc.h"
+#include "uam/dev/i8237.h"
+#include "uam/dev/ide.h"
+#include "uam/dev/nvme.h"
 #include "uam/isa/mips32.h"
 #include "uam/machine.h"
 #include "uam/snapshot.h"
@@ -807,6 +813,139 @@ static void test_dirty_stop(void)
     uam_machine_fini(&m);
 }
 
+/* ------------------------------------------------------------------------ */
+/* Disks: a volatile backend's written sectors are machine state            */
+/* ------------------------------------------------------------------------ */
+
+/* An image of `bytes` bytes whose every byte is its sector number (mod 256). */
+static uam_blockdev *disk_image(char *path, size_t bytes, uint32_t ss, unsigned flags)
+{
+    uint8_t *img = malloc(bytes);
+    for (size_t k = 0; img && k < bytes; k++)
+        img[k] = (uint8_t)(k / ss);
+    int fd = mkstemp(path);
+    CHECK(img && fd >= 0 && write(fd, img, bytes) == (ssize_t)bytes, "disk image");
+    if (fd >= 0)
+        close(fd);
+    free(img);
+    return uam_blockdev_open_file(path, ss, flags);
+}
+
+static uint8_t sector_byte(uam_blockdev *bd, uint64_t lba)
+{
+    uint8_t buf[2048];
+    CHECK(bd->sector_size <= sizeof(buf) && uam_blockdev_read(bd, lba, buf, 1) == UAM_OK,
+          "read sector %llu", (unsigned long long)lba);
+    return buf[0];
+}
+
+static void put_sector(uam_blockdev *bd, uint64_t lba, uint8_t v)
+{
+    uint8_t buf[2048];
+    memset(buf, v, bd->sector_size);
+    CHECK(uam_blockdev_write(bd, lba, buf, 1) == UAM_OK, "write sector %llu", (unsigned long long)lba);
+}
+
+/* One storage controller with a volatile disk in it: a restore takes back what was
+ * written to the disk since the snapshot, and only that. */
+static void disk_round_trip(const char *what, uam_device *dev, uam_blockdev *bd, uam_machine *m)
+{
+    uam_machine_add_device(m, dev);
+    put_sector(bd, 3, 0xA3);                 /* before the snapshot: kept */
+    uam_snapshot *s = NULL;
+    CHECK(uam_snapshot_take(m, &s) == UAM_OK, "%s: take", what);
+    if (!s)
+        return;
+    put_sector(bd, 3, 0xB3);                 /* after it: undone */
+    put_sector(bd, 9, 0xB9);
+    EQ64(sector_byte(bd, 9), 0xB9, "written sector reads back");
+    for (int i = 0; i < 3; i++) {
+        CHECK(uam_snapshot_restore(m, s) == UAM_OK, "%s: restore %d", what, i);
+        EQ64(sector_byte(bd, 3), 0xA3, "a sector written before the snapshot is kept");
+        EQ64(sector_byte(bd, 9), 9, "a sector written after the snapshot reads the image again");
+        EQ64(sector_byte(bd, 4), 4, "an untouched sector reads the image");
+        if (i == 1)
+            put_sector(bd, 4, 0xC4);         /* between restores 1 and 2 */
+    }
+    /* The snapshot through a file, into a fresh machine state. */
+    put_sector(bd, 9, 0xD9);
+    char path[512];
+    snprintf(path, sizeof(path), "%s/uam-test-disk-%d.snap", scratch_dir(), (int)getpid());
+    CHECK(uam_snapshot_save(s, path) == UAM_OK, "%s: save", what);
+    uam_snapshot *f = NULL;
+    CHECK(uam_snapshot_load(path, &f) == UAM_OK, "%s: load", what);
+    remove(path);
+    if (f) {
+        CHECK(uam_snapshot_restore(m, f) == UAM_OK, "%s: restore from the file", what);
+        EQ64(sector_byte(bd, 9), 9, "the file's snapshot holds the disk too");
+        EQ64(sector_byte(bd, 3), 0xA3, "... with what was written before it");
+        uam_snapshot_free(f);
+    }
+    uam_snapshot_free(s);
+}
+
+static void test_disk_state(void)
+{
+    static const struct { const char *name; size_t bytes; } kinds[] = {
+        { "ahci", 65536 }, { "ide", 65536 }, { "nvme", 65536 }, { "fdc", 1474560 },
+    };
+    for (size_t k = 0; k < UAM_ARRAY_LEN(kinds); k++) {
+        uam_machine m;
+        build(&m, RAM_SIZE, false);
+        char path[] = "/tmp/uam-test-disk-XXXXXX";
+        uam_blockdev *bd = disk_image(path, kinds[k].bytes, 512, UAM_BLK_VOLATILE);
+        CHECK(bd != NULL, "%s: open the image", kinds[k].name);
+        uam_device *dev = NULL;
+        if (bd && k == 0) {
+            dev = uam_ahci_create("ahci", 2, 0xFFFE, 1, 0);
+            CHECK(uam_ahci_attach(dev, 0, bd, false) == UAM_OK, "ahci: attach");
+        } else if (bd && k == 1) {
+            dev = uam_ide_create("ide", 0xFFFE, 3, 0);
+            CHECK(uam_ide_attach(dev, 0, 1, bd, false) == UAM_OK, "ide: attach");
+        } else if (bd && k == 2) {
+            dev = uam_nvme_create("nvme", 0xFFFE, 2, 0);
+            CHECK(uam_nvme_attach(dev, 1, bd) == UAM_OK, "nvme: attach");
+        } else if (bd) {
+            uam_device *dma = uam_i8237_create("dma", &m.bus);
+            uam_machine_add_device(&m, dma);
+            dev = uam_fdc_create("fdc", dma, 2);
+            CHECK(uam_fdc_insert(dev, 1, bd, false) == UAM_OK, "fdc: insert");
+        }
+        if (dev)
+            disk_round_trip(kinds[k].name, dev, bd, &m);
+        uam_machine_fini(&m);
+        uam_blockdev_close(bd);
+        /* The image file itself never changed. */
+        bd = uam_blockdev_open_file(path, 512, UAM_BLK_READONLY);
+        CHECK(bd && sector_byte(bd, 3) == 3 && sector_byte(bd, 9) == 9, "%s: the image is untouched",
+              kinds[k].name);
+        uam_blockdev_close(bd);
+        unlink(path);
+    }
+
+    /* A record saved before disks were: the overlay is emptied (the disk as opened). */
+    char path[] = "/tmp/uam-test-disk-XXXXXX";
+    uam_blockdev *bd = disk_image(path, 65536, 512, UAM_BLK_VOLATILE);
+    put_sector(bd, 2, 0xE2);
+    uam_state_writer *w = uam_state_writer_new(NULL);
+    uam_state_begin(w, "old");
+    uam_state_put_u32(w, 7);
+    uam_state_end(w);
+    size_t len;
+    const uint8_t *data = uam_state_writer_data(w, &len);
+    uam_state_reader *r = uam_state_reader_new(data, len, NULL);
+    CHECK(uam_state_next(r) != NULL, "old record");
+    EQ64(uam_state_get_u32(r), 7, "old field");
+    uam_blockdev_load(bd, r);
+    uam_state_leave(r, "old");
+    CHECK(uam_state_ok(r), "a record without the disk still loads");
+    EQ64(sector_byte(bd, 2), 2, "... with the disk as it was opened");
+    uam_state_reader_free(r);
+    uam_state_writer_free(w);
+    uam_blockdev_close(bd);
+    unlink(path);
+}
+
 /* State registered with uam_machine_add_state travels with the snapshot. */
 typedef struct analysis {
     uint64_t hits;
@@ -927,6 +1066,7 @@ int main(void)
     test_refusals();
     test_device_cache();
     test_dirty_stop();
+    test_disk_state();
     test_extra_state();
     test_hook_restore(false);
     test_hook_restore(true);

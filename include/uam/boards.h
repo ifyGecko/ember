@@ -59,11 +59,14 @@ uam_status uam_board_add_uart_input(uam_machine *m, const char *name, uam_device
 /*
  * Open the disk image that option `key` names (-o KEY=PATH) with sectors of
  * `sector_size` bytes. Option "KEY-mode" picks how: "rw" (the default),
- * "ro", or "volatile" (writes stay in host memory). *out is NULL when the
- * option is absent; an image that cannot be opened is UAM_ERR_INVALID.
+ * "ro", or "volatile" (writes stay in host memory, and snapshots hold them:
+ * blockdev.h). *out is NULL when the option is absent; an image that cannot be
+ * opened is UAM_ERR_INVALID. An "rw" image is written through to its file,
+ * which no snapshot restore undoes: it is noted on m
+ * (uam_machine_note_unrestorable), so the fuzz harness refuses the machine.
  */
 #include "uam/blockdev.h"
-uam_status uam_board_open_disk(const uam_board_config *cfg, const char *key,
+uam_status uam_board_open_disk(uam_machine *m, const uam_board_config *cfg, const char *key,
                                uint32_t sector_size, uam_blockdev **out);
 
 #endif /* UAM_BOARDS_H */

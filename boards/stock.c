@@ -39,7 +39,7 @@ uam_status uam_board_add_uart_input(uam_machine *m, const char *name, uam_device
     return uam_machine_add_input(m, name, uart_input, uart);
 }
 
-uam_status uam_board_open_disk(const uam_board_config *cfg, const char *key,
+uam_status uam_board_open_disk(uam_machine *m, const uam_board_config *cfg, const char *key,
                                uint32_t sector_size, uam_blockdev **out)
 {
     *out = NULL;
@@ -57,5 +57,14 @@ uam_status uam_board_open_disk(const uam_board_config *cfg, const char *key,
     else if (mode && strcmp(mode, "rw") != 0)
         return UAM_ERR_INVALID;
     *out = uam_blockdev_open_file(path, sector_size, flags);
-    return *out ? UAM_OK : UAM_ERR_INVALID;
+    if (!*out)
+        return UAM_ERR_INVALID;
+    if (!flags) {
+        char what[512], remedy[96];
+        snprintf(what, sizeof(what), "disk image %s (-o %s) is written through to its file",
+                 path, key);
+        snprintf(remedy, sizeof(remedy), "open it with -o %s-mode=volatile", key);
+        return uam_machine_note_unrestorable(m, what, remedy);
+    }
+    return UAM_OK;
 }

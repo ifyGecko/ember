@@ -12,10 +12,12 @@
  *   - virtual time and every armed timer,
  *   - each device's state (device ops save/restore, state.h),
  *   - extra state registered with uam_machine_add_state (board data, ...),
+ *   - what volatile disks hold in memory (blockdev.h), with their controller,
  *   - the executor's pending reset request and its per-arrival hook latch.
  *
  * It does not hold host-side state (console and network backends, pacing,
- * gdb), configuration (PC hooks, watchpoints, trace flags, JIT on/off) or
+ * gdb, files a disk or a flash writes through to: the machine lists those,
+ * uam_machine_note_unrestorable), configuration (PC hooks, watchpoints, trace flags, JIT on/off) or
  * statistics: those belong to the program driving the machine. Nor does it
  * hold a pending stop request: restore clears it, so a machine whose
  * firmware stopped the run (or that was interrupted) runs again from the

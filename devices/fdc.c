@@ -528,6 +528,8 @@ static void fdc_save(uam_device *dv, uam_state_writer *w)
     uam_state_put_u32(w, f->bpos);
     uam_state_put_bytes(w, f->buf, sizeof(f->buf));
     uam_state_put_signal(w, &f->irq);
+    for (unsigned i = 0; i < 2; i++)   /* the inserted disks' contents (volatile ones), last */
+        uam_blockdev_save(f->d[i].bd, w);
 }
 
 static void fdc_restore(uam_device *dv, uam_state_reader *r)
@@ -548,6 +550,8 @@ static void fdc_restore(uam_device *dv, uam_state_reader *r)
     f->bpos = uam_state_get_u32(r) % 512;
     uam_state_get_bytes(r, f->buf, sizeof(f->buf));
     uam_state_get_signal(r, &f->irq);
+    for (unsigned i = 0; i < 2; i++)
+        uam_blockdev_load(f->d[i].bd, r);
 }
 
 static const uam_device_ops regs_ops = {

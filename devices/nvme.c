@@ -591,6 +591,8 @@ static void nvme_save(uam_device *d, uam_state_writer *w)
         put_q(w, &c->sq[i]);
         put_q(w, &c->cq[i]);
     }
+    for (unsigned i = 0; i < UAM_NVME_MAX_NS; i++)   /* the namespaces' contents, last */
+        uam_blockdev_save(c->ns[i], w);
 }
 
 static void nvme_restore(uam_device *d, uam_state_reader *r)
@@ -607,6 +609,8 @@ static void nvme_restore(uam_device *d, uam_state_reader *r)
         get_q(r, &c->sq[i]);
         get_q(r, &c->cq[i]);
     }
+    for (unsigned i = 0; i < UAM_NVME_MAX_NS; i++)
+        uam_blockdev_load(c->ns[i], r);
 }
 
 static const uam_device_ops nvme_ops = {
