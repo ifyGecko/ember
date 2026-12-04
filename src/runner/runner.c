@@ -1126,7 +1126,7 @@ static void mon_trace_apply(mon_run *r, unsigned exec_t, unsigned rt_t)
         uam_exec *x = uam_machine_exec(r->m, i);
         x->trace = exec_t;
         if (retranslate)   /* blocks are chained, and ir printed, as they are translated */
-            uam_tcache_flush(&x->tc);
+            uam_exec_flush(x);
     }
 }
 

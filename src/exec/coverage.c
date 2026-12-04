@@ -16,7 +16,7 @@ static void coverage_off(uam_exec *x)
         x->cov_pass = NULL;
     }
     x->cpu->cov = NULL;
-    uam_tcache_flush(&x->tc);   /* no block may keep a COV once cov is NULL */
+    uam_exec_flush(x);   /* no block may keep a COV once cov is NULL */
     uam_cpu_request_exit(x->cpu);
 }
 

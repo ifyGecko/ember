@@ -275,12 +275,40 @@ static void test_watch_mid_block(bool jit)
     uam_machine_fini(&m);
 }
 
+/* A device the running block writes adds a pc hook, which discards every translation
+ * (the running block's too) while the block has more to do: the rest of it runs from
+ * what it was translated to (under AddressSanitizer, a read of freed IR would stop it). */
+static void test_flush_mid_block(bool jit)
+{
+    uam_machine m;
+    ctl c;
+    build(&m, &c, jit);
+    PUT(&m.bus, END, J(END, END));
+    /* the hook's pc goes to the device through t0 */
+    PUT(&m.bus, X, ADDI(A0, A0, 4), SW(T0, DEV_HOOK, S0), ADDI(A0, A0, 8), ADDI(A0, A0, 16),
+        SW(A0, 0x48, S1), ADDI(A0, A0, 32), J(X + 24, END));
+    setreg(&m.cpu, T0, END);
+    uam_exec_run(&m.exec, 40);
+    EQ64(m.cpu.pc, END, "ran to the end");
+    EQ64(reg(&m.cpu, A0), 60, "every instruction after the discard ran once");
+    uint64_t v = 0;
+    uam_bus_read(&m.bus, DATA + 0x48, 4, UAM_ACC_LE, &v);
+    EQ64(v, 28, "the store after the discard");
+    CHECK(c.hook_hits[0] >= 1, "the hook it added fired");
+    CHECK(!m.exec.tc.retired, "nothing retired is kept after the run");   /* BASE-SKIP */
+    /* outside a run, a discard frees at once */
+    uam_exec_remove_pc_hook(&m.exec, END, count_hook, &c);
+    CHECK(!m.exec.tc.retired, "nothing retired is kept outside a run");   /* BASE-SKIP */
+    uam_machine_fini(&m);
+}
+
 int main(void)
 {
     for (int jit = 0; jit < 2; jit++) {
         test_two_executors(jit);
         test_map_mid_run(jit);
         test_watch_mid_block(jit);
+        test_flush_mid_block(jit);
     }
     printf("test_xlate: %d/%d checks passed\n", n_checks - n_failed, n_checks);
     return n_failed ? 1 : 0;

@@ -149,7 +149,7 @@ uam_status uam_exec_set_cmp(uam_exec *x, uam_cmp_state *s)
     }
     x->cmp_state = NULL;
     x->cpu->cmp = NULL;
-    uam_tcache_flush(&x->tc);   /* no block may keep a CMPLOG it no longer needs */
+    uam_exec_flush(x);   /* no block may keep a CMPLOG it no longer needs */
     uam_cpu_request_exit(x->cpu);
     if (!s)
         return UAM_OK;

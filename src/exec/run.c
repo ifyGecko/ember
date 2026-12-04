@@ -146,6 +146,13 @@ void uam_exec_fini(uam_exec *x)
     uam_subs_free(&x->cpu->obs);   /* the processor's observers are added through it */
 }
 
+void uam_exec_flush(uam_exec *x)
+{
+    uam_tcache_flush(&x->tc);
+    if (!(x->ctl ? x->ctl : x)->in_run)
+        uam_tcache_reap(&x->tc);   /* no block of x is running */
+}
+
 bool uam_exec_enable_jit(uam_exec *x)
 {
     if (!x->jit)
@@ -157,7 +164,7 @@ bool uam_exec_enable_jit(uam_exec *x)
         x->seen_wgen = x->cpu->bus->write_gen;
         x->seen_xgen = x->cpu->xlate_gen;
     }
-    uam_tcache_flush(&x->tc);   /* recompile everything through the new backend */
+    uam_exec_flush(x);   /* recompile everything through the new backend */
     return x->use_jit;
 }
 
@@ -363,7 +370,7 @@ uam_status uam_exec_add_pc_hook(uam_exec *x, uint64_t pc, uam_pc_hook_fn fn, voi
     }
     x->hooks[x->n_hooks++] = (uam_pc_hook){ .pc = pc, .fn = fn, .ctx = ctx };
     rebuild_hook_filter(x);
-    uam_tcache_flush(&x->tc);  /* blocks must now end before pc */
+    uam_exec_flush(x);  /* blocks must now end before pc */
     uam_cpu_request_exit(x->cpu);
     return UAM_OK;
 }
@@ -376,7 +383,7 @@ bool uam_exec_remove_pc_hook(uam_exec *x, uint64_t pc, uam_pc_hook_fn fn, void *
             memmove(h, h + 1, sizeof(*h) * (x->n_hooks - i - 1));
             x->n_hooks--;
             rebuild_hook_filter(x);
-            uam_tcache_flush(&x->tc);
+            uam_exec_flush(x);
             return true;
         }
     }
@@ -401,7 +408,7 @@ uam_status uam_exec_add_pass(uam_exec *x, const uam_pass *p)
         x->cap_passes = ncap;
     }
     x->passes[x->n_passes++] = p;
-    uam_tcache_flush(&x->tc);   /* every block must go through the new pass */
+    uam_exec_flush(x);   /* every block must go through the new pass */
     uam_cpu_request_exit(x->cpu);
     return UAM_OK;
 }
@@ -412,7 +419,7 @@ bool uam_exec_remove_pass(uam_exec *x, const uam_pass *p)
         if (x->passes[i] == p) {
             memmove(&x->passes[i], &x->passes[i + 1], sizeof(*x->passes) * (x->n_passes - i - 1));
             x->n_passes--;
-            uam_tcache_flush(&x->tc);
+            uam_exec_flush(x);
             uam_cpu_request_exit(x->cpu);
             return true;
         }
@@ -923,6 +930,9 @@ static uam_stop_reason run_loop(uam_exec *x, uint64_t limit, uint64_t tlimit, bo
     uam_exec *c = x->ctl ? x->ctl : x;
 
     for (;;) {
+        /* No block of this processor runs here: free what a flush retired. */
+        if (x->tc.retired)
+            uam_tcache_reap(&x->tc);
         /* Between blocks the origin (uam_origin) is the next instruction: what timers,
          * interrupts and hooks that run now act before. */
         cpu->insn_pc = cpu->pc;
@@ -1343,6 +1353,8 @@ uam_stop_reason uam_exec_run(uam_exec *x, uint64_t max_insns)
         e->fault_stop_pc = NULL;
         e->n_calls = 0;
     }
+    const bool was_in_run = x->in_run;
+    x->in_run = true;
     uam_origin_fn prev_fn;
     void *prev_ctx;
     uam_origin_set_provider(exec_origin, x, &prev_fn, &prev_ctx);
@@ -1361,6 +1373,9 @@ uam_stop_reason uam_exec_run(uam_exec *x, uint64_t max_insns)
         if (e->n_calls)
             called(e);
     }
+    x->in_run = was_in_run;
+    for (uint32_t i = 0; !x->in_run && i < (x->n_smp ? x->n_smp : 1); i++)
+        uam_tcache_reap(&(x->n_smp ? x->smp[i] : x)->tc);   /* nothing retired outlives the run */
     uam_origin_set_provider(prev_fn, prev_ctx, NULL, NULL);
     return r;
 }

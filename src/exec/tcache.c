@@ -36,19 +36,34 @@ uam_status uam_tcache_init(uam_tcache *tc, uam_bus *bus)
     tc->n_buckets = TC_INITIAL_BUCKETS;
     tc->n_blocks = 0;
     tc->bus = bus;
+    tc->retired = NULL;
     tc->buckets = calloc(tc->n_buckets, sizeof(*tc->buckets));
     tc->recent = calloc(TC_RECENT, sizeof(*tc->recent));
     return tc->buckets && tc->recent ? UAM_OK : UAM_ERR_NOMEM;
 }
 
+/* Free a list of entries chained through next, with their blocks. */
+static void free_entries(struct uam_tc_entry *e)
+{
+    while (e) {
+        struct uam_tc_entry *n = e->next;
+        uam_block_free(e->blk);
+        free(e);
+        e = n;
+    }
+}
+
 void uam_tcache_flush(uam_tcache *tc)
 {
+    /* The block running now may be among these (a flush from a device, a helper or a
+     * hook it called): it reads its IR to the end, so nothing is freed until the
+     * executor is between blocks (uam_tcache_reap). */
     for (uint32_t i = 0; i < tc->n_buckets; i++) {
         struct uam_tc_entry *e = tc->buckets[i];
         while (e) {
             struct uam_tc_entry *n = e->next;
-            uam_block_free(e->blk);
-            free(e);
+            e->next = tc->retired;
+            tc->retired = e;
             e = n;
         }
         tc->buckets[i] = NULL;
@@ -59,10 +74,17 @@ void uam_tcache_flush(uam_tcache *tc)
     tc->gen++;
 }
 
+void uam_tcache_reap(uam_tcache *tc)
+{
+    free_entries(tc->retired);
+    tc->retired = NULL;
+}
+
 void uam_tcache_fini(uam_tcache *tc)
 {
     if (tc->buckets && tc->recent)
         uam_tcache_flush(tc);
+    uam_tcache_reap(tc);
     free(tc->buckets);
     free(tc->recent);
     tc->buckets = NULL;
@@ -117,7 +139,8 @@ uam_block *uam_tcache_find(uam_tcache *tc, uint64_t pc, unsigned priv, uint32_t 
             return e->blk;
         }
         /* Stale: its code was overwritten, its mapping changed, or it was
-         * translated at another privilege level. Drop it. */
+         * translated at another privilege level. Drop it (only the run loop looks
+         * blocks up, between blocks: none of this executor's is running). */
         if (tc->recent[recent_slot(pc)] == e)
             tc->recent[recent_slot(pc)] = NULL;
         *pp = e->next;
@@ -168,7 +191,7 @@ uam_status uam_tcache_insert_ex(uam_tcache *tc, uam_block *blk, unsigned priv, b
     struct uam_tc_entry **head = &tc->buckets[hash_pc(blk->guest_pc, tc->n_buckets)];
     for (struct uam_tc_entry *e = *head; e; e = e->next) {
         if (e->pc == blk->guest_pc) {
-            uam_block_free(e->blk);
+            uam_block_free(e->blk);   /* translate() inserts between blocks */
             tc->gen++;
             e->blk = blk;
             e->priv = priv;

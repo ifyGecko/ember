@@ -90,6 +90,7 @@ typedef struct uam_tcache {
     uam_bus              *bus;
     uam_tcache_remap_fn   remap;    /* optional, see above */
     void                 *remap_ctx;
+    struct uam_tc_entry  *retired;  /* flushed, not yet freed (uam_tcache_reap) */
 } uam_tcache;
 
 uam_status uam_tcache_init(uam_tcache *tc, uam_bus *bus);
@@ -103,7 +104,12 @@ uam_status uam_tcache_insert(uam_tcache *tc, uam_block *blk, unsigned priv, bool
  * while it was lifted, e.g. a fetch that cut it short). */
 uam_status uam_tcache_insert_ex(uam_tcache *tc, uam_block *blk, unsigned priv, bool mapped,
                                 uint32_t xlate_gen, bool remappable);
+/* Discard every block. The blocks are retired, not freed: a block running now (the flush
+ * came from something it called) reads its own IR to its end. uam_tcache_reap frees what
+ * was retired, once no retired block can be running; the executor does it between
+ * blocks (uam_exec_flush), and uam_tcache_fini does it too. */
 void       uam_tcache_flush(uam_tcache *tc);
+void       uam_tcache_reap(uam_tcache *tc);
 
 /* ------------------------------------------------------------------------ */
 /* Run loop                                                                  */
@@ -379,6 +385,7 @@ typedef struct uam_exec {
     bool             round_ran;      /* a processor has run in the current round */
     uint64_t         slice_base;     /* the running processor's icount when slice_left was set */
     bool             smp_resync;     /* a snapshot was restored mid-slice: resume from slice_* */
+    bool             in_run;         /* inside uam_exec_run (the controller's, for the others) */
 
 } uam_exec;
 
@@ -515,6 +522,13 @@ void            uam_exec_history_clear(uam_exec *x);
 size_t          uam_exec_history(const uam_exec *x, uam_hist_entry *out, size_t max);
 /* Print the history: a heading, then one line per event, each starting with prefix. */
 void            uam_exec_history_print(const uam_exec *x, FILE *out, const char *prefix);
+
+/* Discard every translation of x's processor: blocks are translated again, through the
+ * current hooks and passes, when next reached. Safe at any time, also from something the
+ * running block called (a device, a helper, a watch): the rest of that block runs as it was
+ * translated, and its memory is freed once the run loop is between blocks (at once when x
+ * is not running). */
+void            uam_exec_flush(uam_exec *x);
 
 /* Enable the native JIT backend. Returns false (and stays on the interpreter) if code
  * generation is unavailable on this host. Call after uam_exec_init, before running. */

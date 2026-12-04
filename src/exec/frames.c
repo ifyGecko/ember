@@ -227,7 +227,7 @@ uam_status uam_exec_set_frames(uam_exec *x, uam_frame_state *s)
         x->frame_pass = NULL;
     }
     x->cpu->frames = NULL;
-    uam_tcache_flush(&x->tc);   /* no block may keep a FRAME once frames is NULL */
+    uam_exec_flush(x);   /* no block may keep a FRAME once frames is NULL */
     uam_cpu_request_exit(x->cpu);
     if (!s)
         return UAM_OK;
