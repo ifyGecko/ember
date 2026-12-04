@@ -77,6 +77,10 @@ bool       uam_cov_pass_covers(const uam_cov_pass *cp, uint64_t pc);
 typedef void (*uam_cov_namer_fn)(void *ctx, uint64_t pc, char *buf, size_t len);
 void            uam_cov_pass_set_namer(uam_cov_pass *cp, uam_cov_namer_fn fn, void *ctx);
 
+/* A pass that instruments exactly as cp does (sites or block options, and namer), for
+ * another processor. */
+uam_status      uam_cov_pass_clone(const uam_cov_pass *cp, uam_cov_pass **out);
+
 const uam_pass *uam_cov_pass_get(const uam_cov_pass *cp);
 void            uam_cov_pass_destroy(uam_cov_pass *cp);
 

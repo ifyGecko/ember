@@ -14,6 +14,7 @@
 
 #include "uam/bus.h"
 #include "uam/device.h"
+#include "uam/frames.h"
 #include "uam/isa/riscv.h"
 #include "uam/machine.h"
 #include "uam/sched.h"
@@ -209,6 +210,10 @@ static uam_status ctl_write(uam_device *d, uint64_t off, unsigned size, uint64_t
     case DEV_HOOK:   /* discards the running hart's translations */
         CHECK(uam_exec_add_pc_hook(&c->m->exec, (uint32_t)val, count_hook, c) == UAM_OK, "hook");
         break;
+    case DEV_ADD_CPU:   /* a hart that starts at val */
+        CHECK(uam_machine_add_cpus(c->m, 1) == UAM_OK, "add a hart");
+        uam_machine_cpu(c->m, uam_machine_ncpus(c->m) - 1)->pc = (uint32_t)val;
+        break;
     }
     return UAM_OK;
 }
@@ -302,6 +307,69 @@ static void test_flush_mid_block(bool jit)
     uam_machine_fini(&m);
 }
 
+#define MAP_SIZE 0x10000u
+
+static unsigned buckets(const uint8_t *map)
+{
+    unsigned n = 0;
+    for (uint32_t i = 0; i < MAP_SIZE; i++)
+        n += map[i] != 0;
+    return n;
+}
+
+/*
+ * Processor 0 spins at END (after an optional store to the device), the added one counts
+ * through X and Y: a0 += 1 at X, a1 += 1 at Y. The machine has a pc hook at X and block
+ * coverage, both set while it had one processor; with `mid_run` the processor is added
+ * from inside processor 0's first block, else between two runs. The new hart must run
+ * with the hook, the coverage and the backend processor 0 has.
+ */
+static void test_hart_added(bool jit, bool mid_run)
+{
+    uam_machine m;
+    ctl c;
+    build(&m, &c, jit);
+    static uint8_t map[MAP_SIZE];
+    memset(map, 0, sizeof(map));
+    uam_cov_state cov;
+    uam_cov_state_init(&cov, map, MAP_SIZE, NULL);
+    CHECK(uam_machine_set_block_coverage(&m, &cov) == UAM_OK, "coverage");
+    CHECK(uam_machine_add_pc_hook(&m, X, count_hook, &c) == UAM_OK, "hook");
+    uam_machine_set_quantum(&m, 100);   /* slices short enough for both to run */
+    CHECK(uam_machine_track_calls(&m, true) == UAM_OK, "call tracking");
+    PUT(&m.bus, X, ADDI(A0, A0, 1), J(X + 4, Y));
+    PUT(&m.bus, Y, ADDI(A1, A1, 1), J(Y + 4, X));
+    PUT(&m.bus, Z, SW(T0, DEV_ADD_CPU, S0), J(Z + 4, END));
+    PUT(&m.bus, END, J(END, END));
+    setreg(&m.cpu, T0, X);
+    if (mid_run) {
+        m.cpu.pc = Z;
+    } else {
+        m.cpu.pc = END;
+        uam_exec_run(&m.exec, 100);
+        CHECK(uam_machine_add_cpus(&m, 1) == UAM_OK, "add a hart");
+        uam_machine_cpu(&m, 1)->pc = X;
+    }
+    const unsigned before = buckets(map);
+    uam_exec_run(&m.exec, 3000);
+    CHECK(uam_machine_ncpus(&m) == 2, "two harts");
+    uam_cpu *cpu1 = uam_machine_cpu(&m, 1);
+    uam_exec *x1 = uam_machine_exec(&m, 1);
+    CHECK(cpu1 && reg(cpu1, A0) > 10 && reg(cpu1, A1) > 10, "the new hart ran (a0 %u)",
+          cpu1 ? reg(cpu1, A0) : 0);
+    CHECK(c.hook_hits[1] > 10, "the hook fired on it (%u times)", c.hook_hits[1]);
+    EQ64(c.hook_hits[1], reg(cpu1, A0), "at every arrival");
+    CHECK(uam_machine_cov_state(&m, 1) != NULL, "it has coverage");
+    CHECK(buckets(map) > before + 1, "its blocks counted (%u buckets, %u before)", buckets(map),
+          before);
+    CHECK(uam_machine_frames(&m, 1) && cpu1->frames == uam_machine_frames(&m, 1),
+          "its calls are tracked");
+    EQ64(x1->use_jit, jit, "it runs on processor 0's backend");
+    if (jit)
+        CHECK(x1->stats.blocks_native > 0, "natively");
+    uam_machine_fini(&m);
+}
+
 int main(void)
 {
     for (int jit = 0; jit < 2; jit++) {
@@ -309,6 +377,8 @@ int main(void)
         test_map_mid_run(jit);
         test_watch_mid_block(jit);
         test_flush_mid_block(jit);
+        test_hart_added(jit, false);
+        test_hart_added(jit, true);
     }
     printf("test_xlate: %d/%d checks passed\n", n_checks - n_failed, n_checks);
     return n_failed ? 1 : 0;

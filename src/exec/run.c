@@ -944,7 +944,7 @@ static uam_stop_reason run_loop(uam_exec *x, uint64_t limit, uint64_t tlimit, bo
             return UAM_STOP_HOOK;
         if (c->stop_request)
             return UAM_STOP_REQUEST;
-        if (smp && c->smp_resync)
+        if (c->smp_resync)   /* a snapshot restored mid-slice, or processors added */
             return STOP_RESYNC;
 
         /* 0. Reset requested (by a device, between instructions). */
@@ -1237,23 +1237,65 @@ static void clock_to(uam_sched *s, uam_cpu *cpu)
     s->idle = now - cpu->icount;   /* modulo 2^64 */
 }
 
+/* The settings processor 0's executor (x) keeps the others' in line with. */
+static void copy_settings(uam_exec *e, const uam_exec *x)
+{
+    e->max_block_insns = x->max_block_insns;
+    e->verify = x->verify;
+    e->optimize = x->optimize;
+    e->chain = x->chain;
+    e->trace = x->trace;
+    e->trace_out = x->trace_out;
+    e->trace_lo = x->trace_lo;
+    e->trace_hi = x->trace_hi;
+    e->trace_after = x->trace_after;
+    if (x->use_jit && !e->use_jit)
+        uam_exec_enable_jit(e);
+}
+
 /* Bring the other processors' executors in line with processor 0's. */
 static void sync_settings(uam_exec *x)
 {
-    for (uint32_t i = 1; i < x->n_smp; i++) {
-        uam_exec *e = x->smp[i];
-        e->max_block_insns = x->max_block_insns;
-        e->verify = x->verify;
-        e->optimize = x->optimize;
-        e->chain = x->chain;
-        e->trace = x->trace;
-        e->trace_out = x->trace_out;
-        e->trace_lo = x->trace_lo;
-        e->trace_hi = x->trace_hi;
-        e->trace_after = x->trace_after;
-        if (x->use_jit && !e->use_jit)
-            uam_exec_enable_jit(e);
+    for (uint32_t i = 1; i < x->n_smp; i++)
+        copy_settings(x->smp[i], x);
+}
+
+uam_status uam_exec_inherit(uam_exec *x, const uam_exec *from, uam_cov_state *cov,
+                            uam_frame_state *frames)
+{
+    copy_settings(x, from);
+    uam_status st = UAM_OK;
+    if (from->hist_cap)
+        st = uam_exec_set_history(x, from->hist_cap);
+    for (uint32_t i = 0; st == UAM_OK && i < from->n_hooks; i++)
+        st = uam_exec_add_pc_hook(x, from->hooks[i].pc, from->hooks[i].fn, from->hooks[i].ctx);
+    /* The passes in from's order, each of the instruments from owns made anew for x. */
+    for (uint32_t i = 0; st == UAM_OK && i < from->n_passes; i++) {
+        const uam_pass *p = from->passes[i];
+        if (from->cov_pass && p == uam_cov_pass_get(from->cov_pass)) {
+            uam_cov_pass *cp;
+            if (!cov || (st = uam_cov_pass_clone(from->cov_pass, &cp)) != UAM_OK)
+                continue;
+            if ((st = uam_exec_add_pass(x, uam_cov_pass_get(cp))) != UAM_OK) {
+                uam_cov_pass_destroy(cp);
+                continue;
+            }
+            x->cov_pass = cp;
+            x->cpu->cov = cov;
+        } else if (from->cmp_pass && p == uam_cmp_pass_get(from->cmp_pass)) {
+            if ((st = uam_exec_set_cmp(x, from->cmp_state)) == UAM_OK)
+                uam_exec_cmp_attach(x, from->cpu->cmp != NULL);
+        } else if (from->frame_pass && p == uam_frame_pass_get(from->frame_pass)) {
+            if (frames)
+                st = uam_exec_set_frames(x, frames);
+        } else {
+            st = uam_exec_add_pass(x, p);
+        }
     }
+    uam_exec_set_exc_hook(x, from->exc_hook, from->exc_hook_ctx);
+    uam_exec_set_irq_hook(x, from->irq_hook, from->irq_hook_ctx);
+    uam_exec_set_cpu_observer(x, from->cpu->obs);
+    return st;
 }
 
 static uam_stop_reason run_smp(uam_exec *x, uint64_t max_insns)
@@ -1366,7 +1408,15 @@ uam_stop_reason uam_exec_run(uam_exec *x, uint64_t max_insns)
     } else {
         uint64_t before = x->cpu->icount;
         r = run_loop(x, max_insns ? x->cpu->icount + max_insns : UINT64_MAX, time_limit(x), false);
-        x->retired += x->cpu->icount - before;
+        const uint64_t ran = x->cpu->icount - before;
+        x->retired += ran;
+        if (r == STOP_RESYNC) {
+            /* Processors were added during the run (uam_machine_add_cpus): the rest of it
+             * interleaves them all, from a new round. */
+            x->smp_resync = false;
+            r = max_insns && ran >= max_insns ? UAM_STOP_INSN_LIMIT
+                                              : run_smp(x, max_insns ? max_insns - ran : 0);
+        }
     }
     /* A run that ended between an access and the call it asked for: no request outlives
      * its run (the caller may restore a snapshot next). The run stops as it was going to. */

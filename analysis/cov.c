@@ -318,6 +318,33 @@ uam_status uam_cov_pass_create_blocks_ex(const uam_cov_block_opts *o, uam_cov_pa
     return UAM_OK;
 }
 
+uam_status uam_cov_pass_clone(const uam_cov_pass *cp, uam_cov_pass **out)
+{
+    *out = NULL;
+    uam_cov_pass *n = alloc_pass();
+    if (!n)
+        return UAM_ERR_NOMEM;
+    const uam_pass pass = n->pass;
+    *n = *cp;
+    n->pass = pass;
+    n->site = NULL;
+    n->range = NULL;
+    if (cp->n_site && !(n->site = malloc(sizeof(*n->site) * cp->n_site))) {
+        free(n);
+        return UAM_ERR_NOMEM;
+    }
+    if (cp->n_range && !(n->range = malloc(sizeof(*n->range) * cp->n_range))) {
+        uam_cov_pass_destroy(n);
+        return UAM_ERR_NOMEM;
+    }
+    if (cp->n_site)
+        memcpy(n->site, cp->site, sizeof(*n->site) * cp->n_site);
+    if (cp->n_range)
+        memcpy(n->range, cp->range, sizeof(*n->range) * cp->n_range);
+    *out = n;
+    return UAM_OK;
+}
+
 const uam_pass *uam_cov_pass_get(const uam_cov_pass *cp) { return &cp->pass; }
 
 void uam_cov_pass_set_namer(uam_cov_pass *cp, uam_cov_namer_fn fn, void *ctx)

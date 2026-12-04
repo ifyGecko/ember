@@ -387,7 +387,8 @@ typedef struct uam_exec {
     uint64_t         slice_left;     /* instructions left in it (0: a fresh slice) */
     bool             round_ran;      /* a processor has run in the current round */
     uint64_t         slice_base;     /* the running processor's icount when slice_left was set */
-    bool             smp_resync;     /* a snapshot was restored mid-slice: resume from slice_* */
+    bool             smp_resync;     /* a snapshot was restored mid-slice: resume from slice_*;
+                                      * or processors were added during a run of one */
     bool             in_run;         /* inside uam_exec_run (the controller's, for the others) */
 
 } uam_exec;
@@ -525,6 +526,19 @@ void            uam_exec_history_clear(uam_exec *x);
 size_t          uam_exec_history(const uam_exec *x, uam_hist_entry *out, size_t max);
 /* Print the history: a heading, then one line per event, each starting with prefix. */
 void            uam_exec_history_print(const uam_exec *x, FILE *out, const char *prefix);
+
+/*
+ * Bring x, the executor of a processor added to a machine, in line with `from`, the
+ * controlling executor: the settings processor 0's executor keeps the others' in line
+ * with (block size, verification, optimization, chaining, traces, the JIT), the history
+ * length, every pc hook and pass, and the instruments from owns, made anew for x in
+ * from's pass order: coverage of the same shape counting into `cov` (NULL: none), compare
+ * logging into from's state (attached as from's is), call tracking into `frames` (NULL:
+ * none), and the exception, interrupt and processor observers. uam_machine_add_cpus calls
+ * it for every processor it adds.
+ */
+uam_status      uam_exec_inherit(uam_exec *x, const uam_exec *from, uam_cov_state *cov,
+                                 uam_frame_state *frames);
 
 /* Discard every translation of x's processor: blocks are translated again, through the
  * current hooks and passes, when next reached. Safe at any time, also from something the

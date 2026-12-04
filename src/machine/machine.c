@@ -103,6 +103,7 @@ uam_status uam_machine_init_abi(uam_machine *m, const uam_isa *isa, const uam_ab
 }
 
 void uam_machine_guards_fini(uam_machine *m);   /* guard.c */
+uam_status uam_machine_frames_add_cpu(uam_machine *m, uam_frame_state **out);   /* frames.c */
 void uam_machine_frames_fini(uam_machine *m);   /* frames.c */
 void uam_machine_uninit_fini(uam_machine *m);   /* uninit.c */
 
@@ -288,10 +289,41 @@ void uam_machine_reset(uam_machine *m, uint64_t entry)
         m->aps[i]->isa->reset(m->aps[i], entry);
 }
 
+/* Coverage for processors added to a machine whose processor 0 counts: each its own copy
+ * of processor 0's state, as uam_machine_set_coverage makes them (ap_cov holds one per
+ * other processor whenever it is not NULL). */
+static uam_status cov_grow(uam_machine *m, uint32_t n)
+{
+    if (!m->ap_cov && !m->exec.cpu->cov)
+        return UAM_OK;
+    /* The processors counting into their copy here follow it when it moves. */
+    const uintptr_t old = (uintptr_t)m->ap_cov;
+    uam_cov_state *nc = realloc(m->ap_cov, sizeof(*nc) * n);
+    if (!nc)
+        return UAM_ERR_NOMEM;
+    if (!old)
+        memset(nc, 0, sizeof(*nc) * m->n_aps);
+    m->ap_cov = nc;
+    for (uint32_t i = 0; old && i < m->n_aps; i++)
+        if ((uintptr_t)m->aps[i]->cov == old + i * sizeof(*nc))
+            m->aps[i]->cov = &m->ap_cov[i];
+    for (uint32_t i = m->n_aps; i < n; i++) {
+        memset(&m->ap_cov[i], 0, sizeof(m->ap_cov[i]));
+        if (!m->exec.cpu->cov)
+            continue;
+        m->ap_cov[i] = *m->exec.cpu->cov;
+        uam_cov_reset_prev(&m->ap_cov[i]);
+        m->ap_cov[i].last_pc = UAM_COV_NO_PC;
+    }
+    return UAM_OK;
+}
+
 uam_status uam_machine_add_cpus(uam_machine *m, unsigned count)
 {
     if (!count)
         return UAM_OK;
+    const uint32_t first = m->n_aps;
+    const bool was_single = m->exec.n_smp <= 1;
     uint32_t n = m->n_aps + count;
     uam_cpu **aps = realloc(m->aps, sizeof(*aps) * n);
     if (aps)
@@ -302,7 +334,7 @@ uam_status uam_machine_add_cpus(uam_machine *m, unsigned count)
     uam_exec **all = realloc(m->all_execs, sizeof(*all) * (n + 1));
     if (all)
         m->all_execs = all;
-    if (!aps || !xs || !all)
+    if (!aps || !xs || !all || cov_grow(m, n) != UAM_OK)
         return UAM_ERR_NOMEM;
     const uam_isa *isa = m->cpu.isa;
     while (m->n_aps < n) {
@@ -339,7 +371,21 @@ uam_status uam_machine_add_cpus(uam_machine *m, unsigned count)
         m->all_execs[i + 1] = m->ap_execs[i];
     m->exec.smp = m->all_execs;
     m->exec.n_smp = m->n_aps + 1;
-    return UAM_OK;
+    /* The new processors have processor 0's instruments and settings, whenever they are
+     * added. */
+    uam_status st = UAM_OK;
+    for (uint32_t i = first; i < m->n_aps && st == UAM_OK; i++) {
+        uam_frame_state *fs = NULL;
+        if ((st = uam_machine_frames_add_cpu(m, &fs)) == UAM_OK)
+            st = uam_exec_inherit(m->ap_execs[i], &m->exec, m->exec.cpu->cov ? &m->ap_cov[i] : NULL,
+                                  fs);
+    }
+    /* Added during a run of a single processor: that run goes on interleaving them all. */
+    if (was_single && m->exec.in_run) {
+        m->exec.smp_resync = true;
+        uam_cpu_request_exit(&m->cpu);
+    }
+    return st;
 }
 
 unsigned uam_machine_ncpus(const uam_machine *m) { return m->n_aps + 1; }

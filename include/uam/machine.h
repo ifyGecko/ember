@@ -166,7 +166,8 @@ struct uam_machine {
     uam_exec         **ap_execs;
     uam_exec         **all_execs;          /* processor 0's first (exec.smp) */
     uint32_t           n_aps;
-    uam_cov_state     *ap_cov;             /* coverage state of processor i + 1 (uam_machine_set_coverage) */
+    uam_cov_state     *ap_cov;             /* coverage state of processor i + 1 (uam_machine_set_coverage);
+                                            * moves when processors are added */
     struct uam_guard_set *guards;          /* guarded and watched memory (guard.h); NULL: none yet */
     struct uam_machine_frames *frames;     /* call tracking (frames.h); NULL: never turned on */
     struct uam_uninit *uninit;             /* uninitialised-read support (uninit.h); NULL: off */
@@ -227,6 +228,10 @@ void       uam_machine_reset(uam_machine *m, uint64_t entry);
  * ISA decides what an extra processor does at reset (x86: waits for a
  * startup IPI). Snapshots hold every processor and where the interleaving
  * stands, so a restored machine interleaves exactly as the original would.
+ * A processor added later - after a run, or from a device or hook during one -
+ * gets processor 0's executor settings and instruments (uam_exec_inherit: the
+ * JIT, traces, PC hooks, passes, coverage, compare logging, call tracking and
+ * the observers); added during a run, it runs from the next round on.
  */
 uam_status uam_machine_add_cpus(uam_machine *m, unsigned count);
 unsigned   uam_machine_ncpus(const uam_machine *m);
@@ -237,7 +242,8 @@ void       uam_machine_set_quantum(uam_machine *m, uint32_t insns);
  * Observers on every processor: each processor's executor gets the same PC
  * hook, exception or interrupt observer, or IR pass, and callbacks receive the
  * processor that ran into them as `cpu` (cpu->hartid). With one processor these
- * are the uam_exec_* calls on m->exec. Add them after uam_machine_add_cpus.
+ * are the uam_exec_* calls on m->exec. Processors added later inherit what
+ * processor 0 has (uam_machine_add_cpus).
  */
 uam_status uam_machine_add_pc_hook(uam_machine *m, uint64_t pc, uam_pc_hook_fn fn, void *ctx);
 bool       uam_machine_remove_pc_hook(uam_machine *m, uint64_t pc, uam_pc_hook_fn fn, void *ctx);
