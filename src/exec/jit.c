@@ -183,8 +183,7 @@ int jit_br_sysrd(uam_jit_ctx *jc, uint32_t id)
     uam_cpu *cpu = jc->cpu;
     cpu->insn_pc = jc->site->pc;
     uam_status st = cpu->isa->sysreg_read(cpu, id, &v);
-    if (cpu->obs && cpu->obs->sysreg)
-        cpu->obs->sysreg(cpu->obs->ctx, cpu, id, false, v, st);
+    uam_cpu_observe_sysreg(cpu, id, false, v, st);
     chain_check(jc);
     if (st != UAM_OK)
         return jit_fault_simple(jc, UAM_EXC_SYSREG, id);
@@ -197,8 +196,7 @@ int jit_br_syswr(uam_jit_ctx *jc, uint32_t id, uint64_t val)
     uam_cpu *cpu = jc->cpu;
     cpu->insn_pc = jc->site->pc;
     uam_status st = cpu->isa->sysreg_write(cpu, id, val);
-    if (cpu->obs && cpu->obs->sysreg)
-        cpu->obs->sysreg(cpu->obs->ctx, cpu, id, true, val, st);
+    uam_cpu_observe_sysreg(cpu, id, true, val, st);
     chain_check(jc);
     return st == UAM_OK ? 0 : jit_fault_simple(jc, UAM_EXC_SYSREG, id);
 }

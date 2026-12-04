@@ -589,7 +589,7 @@ static void test_slot_hooks(bool jit)
     machine(&m, &uam_isa_mips32le, &uam_mips_umips_ref, jit);
     put16(&m, put16(&m, put16(&m, put16(&m, CODE, 0x7400), 0x0880), 0x30A5), 0x0001);
     ri_word = 0;
-    uam_machine_set_exc_hook(&m, ri_observer, NULL);
+    uam_machine_add_exc_hook(&m, ri_observer, NULL);
     run(&m, CODE | 1, 4);
     expect_exc(&m, GENERAL, EXC_RI, CODE | 1, true, "micromips jals with a 32-bit slot");
     EQ64(ri_word, 0x30A50001u, "its RI reports the slot's word");

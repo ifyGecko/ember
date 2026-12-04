@@ -239,10 +239,15 @@ void       uam_machine_set_quantum(uam_machine *m, uint32_t insns);
  */
 uam_status uam_machine_add_pc_hook(uam_machine *m, uint64_t pc, uam_pc_hook_fn fn, void *ctx);
 bool       uam_machine_remove_pc_hook(uam_machine *m, uint64_t pc, uam_pc_hook_fn fn, void *ctx);
-void       uam_machine_set_exc_hook(uam_machine *m, uam_exc_hook_fn fn, void *ctx);
-void       uam_machine_set_irq_hook(uam_machine *m, uam_irq_hook_fn fn, void *ctx);
-/* uam_exec_set_cpu_observer on every processor (system registers, interrupt inputs). */
-void       uam_machine_set_cpu_observer(uam_machine *m, const uam_cpu_observer *obs);
+/* Exception observers, interrupt observers and cpu observers (uam_exec_add_exc_hook,
+ * _irq_hook, _cpu_observer) on every processor: the id returned (>= 0; -1 when out of
+ * memory) stands for the subscription on all of them, and remove takes it off all. */
+int        uam_machine_add_exc_hook(uam_machine *m, uam_exc_hook_fn fn, void *ctx);
+void       uam_machine_remove_exc_hook(uam_machine *m, int id);
+int        uam_machine_add_irq_hook(uam_machine *m, uam_irq_hook_fn fn, void *ctx);
+void       uam_machine_remove_irq_hook(uam_machine *m, int id);
+int        uam_machine_add_cpu_observer(uam_machine *m, const uam_cpu_observer *obs);
+void       uam_machine_remove_cpu_observer(uam_machine *m, int id);
 /* uam_exec_set_history / uam_exec_history_clear on every processor. */
 uam_status uam_machine_set_history(uam_machine *m, uint32_t n);
 void       uam_machine_history_clear(uam_machine *m);

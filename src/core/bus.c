@@ -36,6 +36,8 @@ void uam_bus_fini(uam_bus *bus)
     }
     free(bus->regions);
     free(bus->watches);
+    uam_subs_free(&bus->dev_obs);
+    uam_subs_free(&bus->dma_obs);
     memset(bus, 0, sizeof(*bus));
 }
 
@@ -649,18 +651,35 @@ static uam_status read_bytewise(uam_bus *bus, uint64_t addr, unsigned size, unsi
     return UAM_OK;
 }
 
-/* After a guest read a device served: tell the observer. */
+/* A device access, to every device observer (callers test bus->dev_obs.live first). */
+static void dev_observe(uam_bus *bus, const uam_region *r, uint64_t addr, unsigned size,
+                        bool write, uint64_t val, uam_status st)
+{
+    uam_subs *s = &bus->dev_obs;
+    const uint32_t n = uam_subs_begin(s);
+    uam_sub e;
+    for (uint32_t i = 0; i < n; i++)
+        if (uam_subs_at(s, i, &e))
+            ((uam_dev_access_fn)e.fn)(e.ctx, r, addr, size, write, val, st);
+    uam_subs_end(s);
+}
+
+/* After a guest read a device served: tell the observers. */
 static void dev_read_done(uam_bus *bus, const uam_region *r, uint64_t addr, unsigned size,
                           uam_status st, const uint64_t *val)
 {
-    if (bus->dev_obs)
-        bus->dev_obs(bus->dev_obs_ctx, r, addr, size, false, st == UAM_OK ? *val : 0, st);
+    if (bus->dev_obs.live)
+        dev_observe(bus, r, addr, size, false, st == UAM_OK ? *val : 0, st);
 }
 
-void uam_bus_set_dev_observer(uam_bus *bus, uam_dev_access_fn fn, void *ctx)
+int uam_bus_add_dev_observer(uam_bus *bus, uam_dev_access_fn fn, void *ctx)
 {
-    bus->dev_obs = fn;
-    bus->dev_obs_ctx = fn ? ctx : NULL;
+    return fn ? uam_subs_add(&bus->dev_obs, (uam_sub_fn)fn, NULL, ctx) : -1;
+}
+
+void uam_bus_remove_dev_observer(uam_bus *bus, int id)
+{
+    uam_subs_remove(&bus->dev_obs, id);
 }
 
 uam_status uam_bus_read(uam_bus *bus, uint64_t addr, unsigned size, unsigned attrs, uint64_t *val)
@@ -776,8 +795,8 @@ uam_status uam_bus_write(uam_bus *bus, uint64_t addr, unsigned size, unsigned at
             return UAM_ERR_FAULT;
         st = dev_write(NULL, bus->unmapped, addr, size, be, val);
         digest_dev_write(bus, addr, size, val);
-        if (bus->dev_obs)
-            bus->dev_obs(bus->dev_obs_ctx, NULL, addr, size, true, val, st);
+        if (bus->dev_obs.live)
+            dev_observe(bus, NULL, addr, size, true, val, st);
         break;
     case RES_ONE:
     default:
@@ -788,8 +807,8 @@ uam_status uam_bus_write(uam_bus *bus, uint64_t addr, unsigned size, unsigned at
             if (!debug) {
                 st = dev_write(h.r, h.r->dev, h.off, size, be, val);
                 digest_dev_write(bus, addr, size, val);
-                if (bus->dev_obs)
-                    bus->dev_obs(bus->dev_obs_ctx, h.r, addr, size, true, val, st);
+                if (bus->dev_obs.live)
+                    dev_observe(bus, h.r, addr, size, true, val, st);
                 break;
             }
             /* a debugger pokes the backing store */
@@ -807,8 +826,8 @@ uam_status uam_bus_write(uam_bus *bus, uint64_t addr, unsigned size, unsigned at
                 return UAM_ERR_FAULT;
             st = dev_write(h.r, h.r->dev, h.off, size, be, val);
                 digest_dev_write(bus, addr, size, val);
-            if (bus->dev_obs)
-                bus->dev_obs(bus->dev_obs_ctx, h.r, addr, size, true, val, st);
+            if (bus->dev_obs.live)
+                dev_observe(bus, h.r, addr, size, true, val, st);
             break;
         default:
             return UAM_ERR_FAULT;
@@ -907,12 +926,25 @@ static uam_status dma_write(uam_bus *bus, uint64_t addr, const uint8_t *src, siz
     return UAM_OK;
 }
 
+/* A DMA transfer, to every DMA observer (callers test bus->dma_obs.live first). */
+static void dma_observe(uam_bus *bus, const uam_region *first, uint64_t addr, size_t len,
+                        bool write, uam_status st)
+{
+    uam_subs *s = &bus->dma_obs;
+    const uint32_t n = uam_subs_begin(s);
+    uam_sub e;
+    for (uint32_t i = 0; i < n; i++)
+        if (uam_subs_at(s, i, &e))
+            ((uam_dma_access_fn)e.fn)(e.ctx, first, addr, len, write, st);
+    uam_subs_end(s);
+}
+
 uam_status uam_bus_dma_read(uam_bus *bus, uint64_t addr, void *buf, size_t len)
 {
     const uam_region *first = NULL;
     uam_status st = dma_read(bus, addr, buf, len, &first);
-    if (bus->dma_obs)
-        bus->dma_obs(bus->dma_obs_ctx, first, addr, len, false, st);
+    if (bus->dma_obs.live)
+        dma_observe(bus, first, addr, len, false, st);
     return st;
 }
 
@@ -920,15 +952,19 @@ uam_status uam_bus_dma_write(uam_bus *bus, uint64_t addr, const void *buf, size_
 {
     const uam_region *first = NULL;
     uam_status st = dma_write(bus, addr, buf, len, &first);
-    if (bus->dma_obs)
-        bus->dma_obs(bus->dma_obs_ctx, first, addr, len, true, st);
+    if (bus->dma_obs.live)
+        dma_observe(bus, first, addr, len, true, st);
     return st;
 }
 
-void uam_bus_set_dma_observer(uam_bus *bus, uam_dma_access_fn fn, void *ctx)
+int uam_bus_add_dma_observer(uam_bus *bus, uam_dma_access_fn fn, void *ctx)
 {
-    bus->dma_obs = fn;
-    bus->dma_obs_ctx = fn ? ctx : NULL;
+    return fn ? uam_subs_add(&bus->dma_obs, (uam_sub_fn)fn, NULL, ctx) : -1;
+}
+
+void uam_bus_remove_dma_observer(uam_bus *bus, int id)
+{
+    uam_subs_remove(&bus->dma_obs, id);
 }
 
 /* ---- run-time decode changes ------------------------------------------ */

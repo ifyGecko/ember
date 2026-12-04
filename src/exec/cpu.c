@@ -8,11 +8,44 @@
 #include "uam/cpu.h"
 #include "uam/isa.h"
 
+/* One call round over cpu->obs: every observer with callback `cb` gets the event. */
+#define OBSERVE(cpu, cb, ...) do {                                              \
+        uam_subs *s_ = &(cpu)->obs;                                             \
+        const uint32_t n_ = uam_subs_begin(s_);                                 \
+        uam_sub e_;                                                             \
+        for (uint32_t i_ = 0; i_ < n_; i_++) {                                  \
+            const uam_cpu_observer *o_;                                         \
+            if (uam_subs_at(s_, i_, &e_) && (o_ = e_.obj)->cb)                  \
+                o_->cb(o_->ctx, (cpu), __VA_ARGS__);                            \
+        }                                                                       \
+        uam_subs_end(s_);                                                       \
+    } while (0)
+
+void uam_cpu_observe_sysreg_(uam_cpu *cpu, uint32_t id, bool write, uint64_t val, uam_status st)
+{
+    OBSERVE(cpu, sysreg, id, write, val, st);
+}
+
+void uam_cpu_observe_irq_input_(uam_cpu *cpu, unsigned line, int level)
+{
+    OBSERVE(cpu, irq_input, line, level);
+}
+
+void uam_cpu_observe_exception_(uam_cpu *cpu, const struct uam_exception *exc)
+{
+    OBSERVE(cpu, exception, exc);
+}
+
+void uam_cpu_observe_interrupt_(uam_cpu *cpu, uint64_t from_pc, uint64_t handler_pc,
+                                uint64_t lines)
+{
+    OBSERVE(cpu, interrupt, from_pc, handler_pc, lines);
+}
+
 void uam_cpu_irq_sink(void *ctx, unsigned line, int level)
 {
     uam_cpu *cpu = ctx;
-    if (cpu->obs && cpu->obs->irq_input)
-        cpu->obs->irq_input(cpu->obs->ctx, cpu, line, level);
+    uam_cpu_observe_irq_input(cpu, line, level);
     cpu->isa->irq_input(cpu, line, level);
     /* Interrupt state changed: re-evaluate at the next instruction boundary. */
     uam_cpu_request_exit(cpu);

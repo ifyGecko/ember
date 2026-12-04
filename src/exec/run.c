@@ -137,6 +137,9 @@ void uam_exec_fini(uam_exec *x)
     x->frame_pass = NULL;
     x->cpu->frames = NULL;
     x->cpu->cmp = NULL;
+    uam_subs_free(&x->exc_hooks);
+    uam_subs_free(&x->irq_hooks);
+    uam_subs_free(&x->cpu->obs);   /* the processor's observers are added through it */
 }
 
 bool uam_exec_enable_jit(uam_exec *x)
@@ -741,6 +744,34 @@ static void trace_cpu_end(FILE *out, const uam_cpu *cpu)
     fputc('\n', out);
 }
 
+/* Every exception observer, in order; a stop from any stops the run (exec.h). */
+static uam_hook_action exc_hooks_call(uam_exec *x, const uam_exception *exc)
+{
+    uam_subs *s = &x->exc_hooks;
+    uam_hook_action act = UAM_HOOK_CONTINUE;
+    const uint32_t n = uam_subs_begin(s);
+    uam_sub e;
+    for (uint32_t i = 0; i < n; i++)
+        if (uam_subs_at(s, i, &e) && ((uam_exc_hook_fn)e.fn)(e.ctx, x->cpu, exc) == UAM_HOOK_STOP)
+            act = UAM_HOOK_STOP;
+    uam_subs_end(s);
+    return act;
+}
+
+/* Every interrupt observer, in order; a stop from any stops the run (exec.h). */
+static uam_hook_action irq_hooks_call(uam_exec *x, uam_cpu *cpu, const uam_interrupt *irq)
+{
+    uam_subs *s = &x->irq_hooks;
+    uam_hook_action act = UAM_HOOK_CONTINUE;
+    const uint32_t n = uam_subs_begin(s);
+    uam_sub e;
+    for (uint32_t i = 0; i < n; i++)
+        if (uam_subs_at(s, i, &e) && ((uam_irq_hook_fn)e.fn)(e.ctx, cpu, irq) == UAM_HOOK_STOP)
+            act = UAM_HOOK_STOP;
+    uam_subs_end(s);
+    return act;
+}
+
 /* Take a synchronous exception. Returns false if the observer stopped the run
  * instead (the exception is not delivered; cpu->pc is where it would restart). */
 static bool deliver(uam_exec *x, const uam_exception *exc)
@@ -752,9 +783,9 @@ static bool deliver(uam_exec *x, const uam_exception *exc)
                 (unsigned long long)x->cpu->icount);
         trace_cpu_end(x->trace_out, x->cpu);
     }
-    if (x->exc_hook) {
+    if (x->exc_hooks.live) {
         x->cpu->pc = (exc->flags & UAM_EXC_F_CONT) ? exc->parent_pc : exc->pc;
-        if (x->exc_hook(x->exc_hook_ctx, x->cpu, exc) == UAM_HOOK_STOP)
+        if (exc_hooks_call(x, exc) == UAM_HOOK_STOP)
             return false;
     }
     if (x->cpu->frames)   /* the handler's exception return pops it (frames.h) */
@@ -762,28 +793,39 @@ static bool deliver(uam_exec *x, const uam_exception *exc)
     x->stats.exceptions++;
     if (x->hist)
         hist_add(x, UAM_HIST_EXC, exc->kind, exc->pc, exc->cause, exc->tval);
-    if (x->cpu->obs && x->cpu->obs->exception)
-        x->cpu->obs->exception(x->cpu->obs->ctx, x->cpu, exc);
+    uam_cpu_observe_exception(x->cpu, exc);
     x->cpu->isa->take_exception(x->cpu, exc);
     return true;
 }
 
-void uam_exec_set_exc_hook(uam_exec *x, uam_exc_hook_fn fn, void *ctx)
+int uam_exec_add_exc_hook(uam_exec *x, uam_exc_hook_fn fn, void *ctx)
 {
-    x->exc_hook = fn;
-    x->exc_hook_ctx = fn ? ctx : NULL;
+    return fn ? uam_subs_add(&x->exc_hooks, (uam_sub_fn)fn, NULL, ctx) : -1;
 }
 
-void uam_exec_set_cpu_observer(uam_exec *x, const uam_cpu_observer *obs)
+void uam_exec_remove_exc_hook(uam_exec *x, int id)
 {
-    x->cpu->obs = obs;
+    uam_subs_remove(&x->exc_hooks, id);
 }
 
-
-void uam_exec_set_irq_hook(uam_exec *x, uam_irq_hook_fn fn, void *ctx)
+int uam_exec_add_irq_hook(uam_exec *x, uam_irq_hook_fn fn, void *ctx)
 {
-    x->irq_hook = fn;
-    x->irq_hook_ctx = fn ? ctx : NULL;
+    return fn ? uam_subs_add(&x->irq_hooks, (uam_sub_fn)fn, NULL, ctx) : -1;
+}
+
+void uam_exec_remove_irq_hook(uam_exec *x, int id)
+{
+    uam_subs_remove(&x->irq_hooks, id);
+}
+
+int uam_exec_add_cpu_observer(uam_exec *x, const uam_cpu_observer *obs)
+{
+    return obs ? uam_subs_add(&x->cpu->obs, NULL, obs, NULL) : -1;
+}
+
+void uam_exec_remove_cpu_observer(uam_exec *x, int id)
+{
+    uam_subs_remove(&x->cpu->obs, id);
 }
 
 static bool trace_block(const uam_exec *x, uint64_t pc)
@@ -957,12 +999,11 @@ static uam_stop_reason run_loop(uam_exec *x, uint64_t limit, uint64_t tlimit, bo
                 uam_cov_irq_enter(cpu->cov, from_pc);
             if (cpu->frames)
                 uam_frame_mark(cpu->frames, from_pc);
-            if (x->hist || (cpu->obs && cpu->obs->interrupt)) {
+            if (x->hist || cpu->obs.live) {
                 const uint64_t lines = isa->irq_lines ? isa->irq_lines(cpu) : 0;
                 if (x->hist)
                     hist_add(x, UAM_HIST_IRQ, UAM_EXC_TRAP, cpu->pc, from_pc, lines);
-                if (cpu->obs && cpu->obs->interrupt)
-                    cpu->obs->interrupt(cpu->obs->ctx, cpu, from_pc, cpu->pc, lines);
+                uam_cpu_observe_interrupt(cpu, from_pc, cpu->pc, lines);
             }
             if (trace_event(x)) {
                 fprintf(x->trace_out, "irq: entered handler at 0x%llx from pc=0x%llx",
@@ -972,10 +1013,10 @@ static uam_stop_reason run_loop(uam_exec *x, uint64_t limit, uint64_t tlimit, bo
                 fprintf(x->trace_out, " icount=%llu", (unsigned long long)cpu->icount);
                 trace_cpu_end(x->trace_out, cpu);
             }
-            if (x->irq_hook) {
+            if (x->irq_hooks.live) {
                 const uam_interrupt irq = { .from_pc = from_pc, .handler_pc = cpu->pc,
                                             .lines = isa->irq_lines ? isa->irq_lines(cpu) : 0 };
-                if (x->irq_hook(x->irq_hook_ctx, cpu, &irq) == UAM_HOOK_STOP)
+                if (irq_hooks_call(x, cpu, &irq) == UAM_HOOK_STOP)
                     return UAM_STOP_IRQ_HOOK;
             }
         }

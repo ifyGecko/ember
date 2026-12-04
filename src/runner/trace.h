@@ -1,7 +1,7 @@
 /*
  * trace.h - The runner's bring-up traces (internal to src/runner): what the guest does
  * to devices, system registers, interrupt lines and the console, on top of the
- * observers the core offers (bus.h uam_bus_set_dev_observer, cpu.h uam_cpu_observer,
+ * observers the core offers (bus.h uam_bus_add_dev_observer, cpu.h uam_cpu_observer,
  * chardev.h uam_chardev_set_tap). Everything here is off unless a
  * --trace kind asks for it.
  */
@@ -72,6 +72,7 @@ typedef struct rtrace {
     uint64_t          mmio_lo, mmio_hi;   /* RT_MMIO: physical addresses in [lo, hi) (hi = 0: all) */
     uint64_t          after;              /* only events once the icount reaches this */
     uam_cpu_observer  obs;
+    int               dev_id, dma_id, obs_id;  /* the subscriptions rtrace_attach made */
     rt_sysreg         sr[RT_SYSREG_SLOTS];
     uint32_t          n_sr;
     uint64_t          sr_dropped;         /* accesses to registers the table had no room for */

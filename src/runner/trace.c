@@ -331,11 +331,12 @@ void rtrace_attach(rtrace *t, uam_machine *m, uam_chardev *console, FILE *out)
 {
     t->m = m;
     t->out = out ? out : stderr;
+    t->dev_id = t->dma_id = t->obs_id = -1;
     t->console = console;
     if (t->flags & (RT_MMIO | RT_MMIO_SUM))
-        uam_bus_set_dev_observer(&m->bus, on_dev, t);
+        t->dev_id = uam_bus_add_dev_observer(&m->bus, on_dev, t);
     if (t->flags & RT_DMA)
-        uam_bus_set_dma_observer(&m->bus, on_dma, t);
+        t->dma_id = uam_bus_add_dma_observer(&m->bus, on_dma, t);
     if (t->flags & (RT_SYSREG | RT_SYSREG_ALL | RT_IRQ | RT_EXC_SUM)) {
         t->obs = (uam_cpu_observer){
             .sysreg = (t->flags & (RT_SYSREG | RT_SYSREG_ALL)) ? on_sysreg : NULL,
@@ -344,7 +345,7 @@ void rtrace_attach(rtrace *t, uam_machine *m, uam_chardev *console, FILE *out)
             .interrupt = (t->flags & RT_EXC_SUM) ? on_interrupt : NULL,
             .ctx = t,
         };
-        uam_machine_set_cpu_observer(m, &t->obs);
+        t->obs_id = uam_machine_add_cpu_observer(m, &t->obs);
     }
     if ((t->flags & RT_CONSOLE) && console)
         uam_chardev_set_tap(console, on_console, t);
@@ -515,11 +516,11 @@ void rtrace_detach(rtrace *t)
     if (!t->m)
         return;
     if (t->flags & (RT_MMIO | RT_MMIO_SUM))
-        uam_bus_set_dev_observer(&t->m->bus, NULL, NULL);
+        uam_bus_remove_dev_observer(&t->m->bus, t->dev_id);
     if (t->flags & RT_DMA)
-        uam_bus_set_dma_observer(&t->m->bus, NULL, NULL);
+        uam_bus_remove_dma_observer(&t->m->bus, t->dma_id);
     if (t->flags & (RT_SYSREG | RT_SYSREG_ALL | RT_IRQ | RT_EXC_SUM))
-        uam_machine_set_cpu_observer(t->m, NULL);
+        uam_machine_remove_cpu_observer(t->m, t->obs_id);
     if ((t->flags & RT_CONSOLE) && t->console)
         uam_chardev_set_tap(t->console, NULL, NULL);
     t->m = NULL;

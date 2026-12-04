@@ -689,7 +689,7 @@ static void run_prog(const prog *p, backend bk, const run_cfg *cfg, run_out *out
     if (cfg->pass)
         CHECK(uam_exec_add_pass(&m.exec, cfg->pass) == UAM_OK, "add pass");
     if (cfg->exc_hook)
-        uam_exec_set_exc_hook(&m.exec, cfg->exc_hook, cfg->exc_ctx);
+        uam_exec_add_exc_hook(&m.exec, cfg->exc_hook, cfg->exc_ctx);
     uam_cmp_state *cmp = NULL;
     if (cfg->cmp) {
         cmp = uam_cmp_state_create(LOG_MAX);

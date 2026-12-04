@@ -227,10 +227,10 @@ typedef struct uam_cpu {
     /* Diagnostics. insn_pc: the guest instruction executing now, exact while it makes a
      * bus access, a system register access or a helper call (the executors set it; between
      * blocks it is the next instruction to run). It is what uam_origin_get reports. obs:
-     * optional observers of system register accesses and interrupt input lines
-     * (uam_exec_set_cpu_observer); NULL when nothing watches. */
+     * the observers of this processor (uam_cpu_observer structs, uam_exec_add_cpu_observer;
+     * a subscriber list, common.h); obs.live is 0 when nothing watches. */
     uint64_t              insn_pc;
-    const struct uam_cpu_observer *obs;
+    uam_subs              obs;
     /* Bumped each time a snapshot restores this processor: the executor tells a hook that
      * restored the state (keep what came with it) from one that moved the pc (pc_moved). */
     uint32_t              restores;
@@ -258,6 +258,41 @@ typedef struct uam_cpu_observer {
                        uint64_t lines);
     void   *ctx;
 } uam_cpu_observer;
+
+/* Hand an event to every observer of the processor with that callback, in the order they
+ * were added: what the executors and ISA modules call (one line, as cheap as a NULL test
+ * when nothing watches). */
+void uam_cpu_observe_sysreg_(uam_cpu *cpu, uint32_t id, bool write, uint64_t val, uam_status st);
+void uam_cpu_observe_irq_input_(uam_cpu *cpu, unsigned line, int level);
+void uam_cpu_observe_exception_(uam_cpu *cpu, const struct uam_exception *exc);
+void uam_cpu_observe_interrupt_(uam_cpu *cpu, uint64_t from_pc, uint64_t handler_pc,
+                                uint64_t lines);
+
+static inline void uam_cpu_observe_sysreg(uam_cpu *cpu, uint32_t id, bool write, uint64_t val,
+                                          uam_status st)
+{
+    if (cpu->obs.live)
+        uam_cpu_observe_sysreg_(cpu, id, write, val, st);
+}
+
+static inline void uam_cpu_observe_irq_input(uam_cpu *cpu, unsigned line, int level)
+{
+    if (cpu->obs.live)
+        uam_cpu_observe_irq_input_(cpu, line, level);
+}
+
+static inline void uam_cpu_observe_exception(uam_cpu *cpu, const struct uam_exception *exc)
+{
+    if (cpu->obs.live)
+        uam_cpu_observe_exception_(cpu, exc);
+}
+
+static inline void uam_cpu_observe_interrupt(uam_cpu *cpu, uint64_t from_pc, uint64_t handler_pc,
+                                             uint64_t lines)
+{
+    if (cpu->obs.live)
+        uam_cpu_observe_interrupt_(cpu, from_pc, handler_pc, lines);
+}
 
 static inline void uam_cpu_dtlb_flush(uam_cpu *cpu)
 {

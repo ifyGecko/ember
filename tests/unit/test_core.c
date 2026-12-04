@@ -642,7 +642,7 @@ static void test_guards(bool jit)
     CHECK(uam_machine_add_guard_text(&m, "p:0x1000+4:r,fault", UAM_GUARD_STOP, err, sizeof(err)) > 0,
           "%s", err);
     uam_exception e = { 0 };
-    uam_machine_set_exc_hook(&m, stop_on_exc, &e);
+    uam_machine_add_exc_hook(&m, stop_on_exc, &e);
     EQ64(uam_exec_run(&m.exec, 100), UAM_STOP_EXC_HOOK, "fault guard raises an exception");
     EQ64(e.kind, UAM_EXC_LOAD_FAULT, "a load bus fault");
     EQ64(e.pc, 0x80000004u, "at the load");

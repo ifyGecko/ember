@@ -363,22 +363,67 @@ bool uam_machine_remove_pc_hook(uam_machine *m, uint64_t pc, uam_pc_hook_fn fn, 
     return any;
 }
 
-void uam_machine_set_exc_hook(uam_machine *m, uam_exc_hook_fn fn, void *ctx)
+/* The list of one kind on processor i: exception hooks, interrupt hooks, cpu observers. */
+typedef enum { SUBS_EXC, SUBS_IRQ, SUBS_CPU } subs_kind;
+
+static uam_subs *machine_subs(uam_machine *m, unsigned i, subs_kind k)
 {
-    for (uint32_t i = 0; i <= m->n_aps; i++)
-        uam_exec_set_exc_hook(uam_machine_exec(m, i), fn, ctx);
+    uam_exec *x = uam_machine_exec(m, i);
+    return k == SUBS_EXC ? &x->exc_hooks : k == SUBS_IRQ ? &x->irq_hooks : &x->cpu->obs;
 }
 
-void uam_machine_set_irq_hook(uam_machine *m, uam_irq_hook_fn fn, void *ctx)
+/* One subscription on every processor, under one id: the first id no processor's list
+ * has handed out, so it is free on all of them. */
+static int machine_add(uam_machine *m, subs_kind k, uam_sub_fn fn, const void *obj, void *ctx)
 {
+    int id = 0;
     for (uint32_t i = 0; i <= m->n_aps; i++)
-        uam_exec_set_irq_hook(uam_machine_exec(m, i), fn, ctx);
+        if (machine_subs(m, i, k)->next_id > id)
+            id = machine_subs(m, i, k)->next_id;
+    for (uint32_t i = 0; i <= m->n_aps; i++) {
+        if (uam_subs_add_id(machine_subs(m, i, k), id, fn, obj, ctx) < 0) {
+            while (i--)
+                uam_subs_remove(machine_subs(m, i, k), id);
+            return -1;
+        }
+    }
+    return id;
 }
 
-void uam_machine_set_cpu_observer(uam_machine *m, const uam_cpu_observer *obs)
+static void machine_remove(uam_machine *m, subs_kind k, int id)
 {
     for (uint32_t i = 0; i <= m->n_aps; i++)
-        uam_exec_set_cpu_observer(uam_machine_exec(m, i), obs);
+        uam_subs_remove(machine_subs(m, i, k), id);
+}
+
+int uam_machine_add_exc_hook(uam_machine *m, uam_exc_hook_fn fn, void *ctx)
+{
+    return fn ? machine_add(m, SUBS_EXC, (uam_sub_fn)fn, NULL, ctx) : -1;
+}
+
+void uam_machine_remove_exc_hook(uam_machine *m, int id)
+{
+    machine_remove(m, SUBS_EXC, id);
+}
+
+int uam_machine_add_irq_hook(uam_machine *m, uam_irq_hook_fn fn, void *ctx)
+{
+    return fn ? machine_add(m, SUBS_IRQ, (uam_sub_fn)fn, NULL, ctx) : -1;
+}
+
+void uam_machine_remove_irq_hook(uam_machine *m, int id)
+{
+    machine_remove(m, SUBS_IRQ, id);
+}
+
+int uam_machine_add_cpu_observer(uam_machine *m, const uam_cpu_observer *obs)
+{
+    return obs ? machine_add(m, SUBS_CPU, NULL, obs, NULL) : -1;
+}
+
+void uam_machine_remove_cpu_observer(uam_machine *m, int id)
+{
+    machine_remove(m, SUBS_CPU, id);
 }
 
 uam_status uam_machine_set_history(uam_machine *m, uint32_t n)

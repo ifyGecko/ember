@@ -16,8 +16,9 @@
  *
  * Optional instrumentation: IR passes (pass.h) run on every new block, edge coverage
  * (uam_exec_set_coverage) is one such pass, and an exception observer sees each
- * synchronous exception before the ISA takes it (uam_exec_set_exc_hook), and an
- * interrupt observer each interrupt the ISA takes (uam_exec_set_irq_hook).
+ * synchronous exception before the ISA takes it (uam_exec_add_exc_hook), and an
+ * interrupt observer each interrupt the ISA takes (uam_exec_add_irq_hook). Any number of
+ * each (subscriber lists, common.h).
  *
  * Dependencies: ir.h, isa.h, cpu.h, bus.h, sched.h, pass.h, cov.h.
  */
@@ -214,6 +215,13 @@ typedef struct uam_pc_hook {
  * instruction. Interrupts and resets are not reported.
  */
 typedef uam_hook_action (*uam_exc_hook_fn)(void *ctx, uam_cpu *cpu, const uam_exception *e);
+/*
+ * With several exception observers, every one is called, in the order they were added,
+ * each seeing the state the earlier ones left (cpu->pc is set once, before the first).
+ * If any returns UAM_HOOK_STOP the run stops as above, after the rest have been called:
+ * the exception is not delivered, and resuming re-executes the instruction, so every
+ * observer sees it again. One observer behaves exactly as described above.
+ */
 
 /* --- interrupt observer --------------------------------------------------- */
 
@@ -231,6 +239,11 @@ typedef struct uam_interrupt {
  * Synchronous exceptions go to the exception observer instead.
  */
 typedef uam_hook_action (*uam_irq_hook_fn)(void *ctx, uam_cpu *cpu, const uam_interrupt *irq);
+/*
+ * With several interrupt observers, every one is called, in the order they were added,
+ * with the same uam_interrupt, each seeing the state the earlier ones left. If any returns
+ * UAM_HOOK_STOP the run stops there (UAM_STOP_IRQ_HOOK) after the rest have been called.
+ */
 
 /* --- host integration ----------------------------------------------------- */
 
@@ -306,11 +319,10 @@ typedef struct uam_exec {
     uam_cmp_state   *cmp_state;
     /* call tracking (uam_exec_set_frames, frames.h): the pass the executor owns */
     struct uam_frame_pass *frame_pass;
-    /* exception and interrupt observers: one slot each */
-    uam_exc_hook_fn  exc_hook;
-    void            *exc_hook_ctx;
-    uam_irq_hook_fn  irq_hook;
-    void            *irq_hook_ctx;
+    /* exception and interrupt observers (subscriber lists of uam_exc_hook_fn and
+     * uam_irq_hook_fn) */
+    uam_subs         exc_hooks;
+    uam_subs         irq_hooks;
 
     /* Bounds on virtual time, which (unlike icount) advances while the hart
      * waits. Both are deterministic: no host time is involved.
@@ -468,15 +480,19 @@ void            uam_cov_irq_enter(uam_cov_state *s, uint64_t from_pc);
 uam_status      uam_exec_set_cmp(uam_exec *x, uam_cmp_state *s);
 void            uam_exec_cmp_attach(uam_exec *x, bool on);
 
-/* Install the exception observer (NULL removes it). There is one slot; the fuzz
- * harness owns it while it runs, so it cannot be shared with the gdb stub. */
-void            uam_exec_set_exc_hook(uam_exec *x, uam_exc_hook_fn fn, void *ctx);
-/* Install the interrupt observer (NULL removes it). One slot, owned by the fuzz
- * harness while it runs. */
-void            uam_exec_set_irq_hook(uam_exec *x, uam_irq_hook_fn fn, void *ctx);
-/* Observe the processor's system register accesses and interrupt input lines
- * (uam_cpu_observer in cpu.h; NULL removes it). The struct must outlive its use. */
-void            uam_exec_set_cpu_observer(uam_exec *x, const uam_cpu_observer *obs);
+/* Add an exception observer (uam_exc_hook_fn) or an interrupt observer (uam_irq_hook_fn):
+ * any number, called in the order added (how their verdicts combine: next to the types).
+ * add returns the id to remove with (>= 0), or -1 when out of memory; each user removes
+ * only what it added. Removing from inside an observer is safe (common.h). */
+int             uam_exec_add_exc_hook(uam_exec *x, uam_exc_hook_fn fn, void *ctx);
+void            uam_exec_remove_exc_hook(uam_exec *x, int id);
+int             uam_exec_add_irq_hook(uam_exec *x, uam_irq_hook_fn fn, void *ctx);
+void            uam_exec_remove_irq_hook(uam_exec *x, int id);
+/* Add an observer of the processor's system register accesses, interrupt input lines,
+ * exceptions and interrupt entries (uam_cpu_observer in cpu.h; any number, called in
+ * the order added). The struct must outlive the subscription. Returns the id, or -1. */
+int             uam_exec_add_cpu_observer(uam_exec *x, const uam_cpu_observer *obs);
+void            uam_exec_remove_cpu_observer(uam_exec *x, int id);
 
 /*
  * Execution history, for "how did it get here": a ring of the processor's last n events

@@ -295,7 +295,7 @@ IRQ and 30 is the NMI (on `6502-ref`: 0 the UART, 1 timer 0, 30 timer 1); on the
 the interrupt of that number in the model's table (on `xtensa-ref`: 5 the UART, 10 timer 0,
 14 timer 1, the NMI).
 The interrupt is reported once the CPU has taken it
-(`uam_exec_set_irq_hook`, `uam_interrupt`: the interrupted pc, the handler pc, the lines); the
+(`uam_exec_add_irq_hook`, `uam_interrupt`: the interrupted pc, the handler pc, the lines); the
 detail is the crashing lines as a mask. Without the option no interrupt hook is installed.
 
 ### Guards (`--guard`, `--watch`)

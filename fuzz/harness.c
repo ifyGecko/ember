@@ -99,6 +99,8 @@ struct uam_fuzz {
 
     uam_machine_reset_hook prev_reset;
     void          *prev_reset_ctx;
+    int            exc_hook_id;    /* the observers it added (uam_machine_add_*), or -1 */
+    int            irq_hook_id;
 
     uam_fuzz_boot_fn     boot_fn;
     void                *boot_ctx;
@@ -367,6 +369,7 @@ uam_fuzz *uam_fuzz_create(uam_machine *m, const uam_fuzz_config *cfg, char *err,
         return NULL;
     }
     f->m = m;
+    f->exc_hook_id = f->irq_hook_id = -1;
     f->cfg = *cfg;
     f->cfg.map_size = map_size;
     if (!f->cfg.iter_insns)
@@ -441,9 +444,14 @@ uam_fuzz *uam_fuzz_create(uam_machine *m, const uam_fuzz_config *cfg, char *err,
         set_err(err, errlen, "cannot install the boundary hooks");
         return NULL;
     }
-    uam_machine_set_exc_hook(m, exc_hook, f);
+    f->exc_hook_id = uam_machine_add_exc_hook(m, exc_hook, f);
     if (cfg->crash_irq_lines)
-        uam_machine_set_irq_hook(m, irq_hook, f);
+        f->irq_hook_id = uam_machine_add_irq_hook(m, irq_hook, f);
+    if (f->exc_hook_id < 0 || (cfg->crash_irq_lines && f->irq_hook_id < 0)) {
+        uam_fuzz_destroy(f);
+        set_err(err, errlen, "out of memory");
+        return NULL;
+    }
     f->prev_reset = m->on_reset;
     f->prev_reset_ctx = m->on_reset_ctx;
     m->on_reset = reset_hook;
@@ -456,17 +464,14 @@ void uam_fuzz_destroy(uam_fuzz *f)
     if (!f)
         return;
     uam_machine *m = f->m;
-    uam_exec *x = &m->exec;
     for (size_t i = 0; i < f->n_begin_pcs; i++)
         uam_machine_remove_pc_hook(m, f->begin_pcs[i], begin_hook, f);
     for (size_t i = 0; i < f->n_end_pcs; i++)
         uam_machine_remove_pc_hook(m, f->end_pcs[i], end_hook, f);
     for (size_t i = 0; i < f->cfg.n_crash_pcs; i++)
         uam_machine_remove_pc_hook(m, f->crash_pcs[i], crash_hook, f);
-    if (x->exc_hook == exc_hook)
-        uam_machine_set_exc_hook(m, NULL, NULL);
-    if (x->irq_hook == irq_hook)
-        uam_machine_set_irq_hook(m, NULL, NULL);
+    uam_machine_remove_exc_hook(m, f->exc_hook_id);   /* only its own: a board's stay */
+    uam_machine_remove_irq_hook(m, f->irq_hook_id);
     if (m->on_reset == reset_hook) {
         m->on_reset = f->prev_reset;
         m->on_reset_ctx = f->prev_reset_ctx;

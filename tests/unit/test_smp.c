@@ -129,12 +129,13 @@ static void test_hooks(backend bk)
 
     /* Hart 1's load fault reaches the exception observer, attributed to hart 1. */
     exc_seen ex = { 0 };
-    uam_machine_set_exc_hook(&m, exc_fn, &ex);
+    const int exc_id = uam_machine_add_exc_hook(&m, exc_fn, &ex);
+    CHECK(exc_id >= 0, "%s: add the exception observer", b);
     CHECK(uam_exec_run(&m.exec, 0) == UAM_STOP_EXC_HOOK, "%s: exception observer stopped", b);
     CHECK(ex.n == 1 && ex.hart == 1 && ex.e.pc == FAULT_PC && ex.e.kind == UAM_EXC_LOAD_FAULT,
           "%s: hart 1's load fault at 0x%llx", b, (unsigned long long)ex.e.pc);
-    uam_machine_set_exc_hook(&m, NULL, NULL);
-    CHECK(m.exec.exc_hook == NULL && uam_machine_exec(&m, 1)->exc_hook == NULL, "%s: removed", b);
+    uam_machine_remove_exc_hook(&m, exc_id);
+    CHECK(!m.exec.exc_hooks.live && !uam_machine_exec(&m, 1)->exc_hooks.live, "%s: removed", b);
 
     uam_exec_stats st;
     uam_machine_get_stats(&m, &st);

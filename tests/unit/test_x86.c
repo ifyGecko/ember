@@ -1336,7 +1336,7 @@ static void test_smm_code_chk(bool jit)
 
     /* Intel's check: a fetch outside SMRR in SMM, CR4.MCE clear: shutdown */
     machine(&m, NULL, jit);
-    uam_exec_set_exc_hook(&m.exec, on_exc, &seen);
+    uam_exec_add_exc_hook(&m.exec, on_exc, &seen);
     uam_x86_cpuid_info id;
     uam_x86_get_cpuid(&m.cpu, &id);
     id.features |= UAM_X86_FEAT_SMM_CODE_CHK;
@@ -1387,7 +1387,7 @@ static void test_smm_code_chk(bool jit)
     /* the board's confinement (AMD map, no hardware check): SMRAM = TSeg */
     machine(&m, NULL, jit);
     seen = (seen_exc){ 0 };
-    uam_exec_set_exc_hook(&m.exec, on_exc, &seen);
+    uam_exec_add_exc_hook(&m.exec, on_exc, &seen);
     uam_x86_set_smm_map(&m.cpu, UAM_X86_SMM_MAP_AMD64);
     uam_x86_set_smm_confine(&m.cpu, true);
     smi_to_code(&m);
@@ -1398,7 +1398,7 @@ static void test_smm_code_chk(bool jit)
 
     machine(&m, NULL, jit);
     seen = (seen_exc){ 0 };
-    uam_exec_set_exc_hook(&m.exec, on_exc, &seen);
+    uam_exec_add_exc_hook(&m.exec, on_exc, &seen);
     uam_x86_set_smm_map(&m.cpu, UAM_X86_SMM_MAP_AMD64);
     uam_x86_set_smm_confine(&m.cpu, true);
     CHECK(x86_wrmsr(&m.cpu, MSR_AMD_SMM_ADDR, SMBASE & ~0x1FFFFull) == UAM_OK, "TSeg base");

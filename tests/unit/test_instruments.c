@@ -1,0 +1,507 @@
+/*
+ * test_instruments.c - Instrument slots as subscriber lists (common.h).
+ *
+ * Every slot an instrument takes - the bus's device and DMA observers, a processor's
+ * observers, the exception and interrupt observers - holds any number of subscribers:
+ * each one gets every event, in the order added; removing one leaves the others; removal
+ * from inside a callback is safe; the exception and interrupt observers' verdicts combine
+ * (a stop from any stops the run). The fuzz harness, started and stopped on a machine
+ * that already has an exception observer, leaves that observer installed and called.
+ */
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+#include "uam/device.h"
+#include "uam/fuzz.h"
+#include "uam/isa/mips32.h"
+#include "uam/isa/riscv.h"
+#include "uam/machine.h"
+
+static int n_checks, n_failed;
+
+#define CHECK(cond, ...) do {                                              \
+        n_checks++;                                                        \
+        if (!(cond)) {                                                     \
+            n_failed++;                                                    \
+            fprintf(stderr, "FAIL %s:%d: ", __FILE__, __LINE__);           \
+            fprintf(stderr, __VA_ARGS__);                                  \
+            fputc('\n', stderr);                                           \
+        }                                                                  \
+    } while (0)
+
+#define VECTOR 0x80000180u   /* the general exception and interrupt vector (BEV = 0) */
+
+static void put32(uam_machine *m, uint64_t pa, uint32_t w)
+{
+    uint8_t b[4] = { (uint8_t)(w >> 24), (uint8_t)(w >> 16), (uint8_t)(w >> 8), (uint8_t)w };
+    CHECK(uam_bus_load_bytes(&m->bus, pa, b, 4) == UAM_OK, "load word at 0x%llx",
+          (unsigned long long)pa);
+}
+
+/* MIPS32 BE: a load bus fault at 0x80000004, then a spin; the vector spins too.
+ * Status = IE | IM2: BEV and ERL clear, so an exception or interrupt goes to VECTOR. */
+static void mips_machine(uam_machine *m)
+{
+    CHECK(uam_machine_init(m, &uam_isa_mips32be) == UAM_OK, "init");
+    CHECK(uam_bus_map_ram(&m->bus, "ram", 0, 1 << 20) == UAM_OK, "ram");
+    put32(m, 0x00, 0x3C08BF00u);   /* lui t0, 0xbf00 */
+    put32(m, 0x04, 0x8D090000u);   /* lw  t1, 0(t0): unmapped, a load bus fault */
+    put32(m, 0x08, 0x1000FFFFu);   /* b . */
+    put32(m, 0x0c, 0);
+    put32(m, 0x180, 0x1000FFFFu);  /* b . */
+    put32(m, 0x184, 0);
+    uam_machine_reset(m, 0x80000000u);
+    m->cpu.isa->sysreg_write(&m->cpu, 12 * 8, 1u | (1u << (8 + UAM_MIPS_IRQ_HW0)));
+}
+
+/* ---- a log of calls, shared by every subscriber ----------------------------------- */
+
+#define LOG_MAX 64
+static char log_buf[LOG_MAX + 1];
+static unsigned log_n;
+
+static void log_clear(void)
+{
+    log_n = 0;
+    log_buf[0] = 0;
+}
+
+static void log_put(char c)
+{
+    if (log_n < LOG_MAX) {
+        log_buf[log_n++] = c;
+        log_buf[log_n] = 0;
+    }
+}
+
+/* ---- the generic list, through the DMA observers ---------------------------------- */
+
+typedef struct dma_sub {
+    char      name;
+    uam_bus  *bus;
+    int       remove_id[2];   /* ids it removes when called (-1: none) */
+    struct dma_sub *add;      /* a subscriber it adds when called */
+    int       added_id;
+    bool      nest;           /* it makes a DMA transfer of its own (once) */
+} dma_sub;
+
+static void on_dma(void *ctx, const struct uam_region *r, uint64_t addr, size_t len, bool write,
+                   uam_status st)
+{
+    (void)r; (void)addr; (void)len; (void)write; (void)st;
+    dma_sub *s = ctx;
+    log_put(s->name);
+    if (s->nest) {
+        s->nest = false;
+        uint8_t b[4];
+        log_put('(');
+        uam_bus_dma_read(s->bus, 0x100, b, 4);
+        log_put(')');
+    }
+    for (int i = 0; i < 2; i++)
+        if (s->remove_id[i] >= 0) {
+            uam_bus_remove_dma_observer(s->bus, s->remove_id[i]);
+            s->remove_id[i] = -1;
+        }
+    if (s->add) {
+        s->added_id = uam_bus_add_dma_observer(s->bus, on_dma, s->add);
+        s->add = NULL;
+    }
+}
+
+static void dma_once(uam_bus *bus)
+{
+    uint8_t z[4] = { 0 };
+    log_put('|');
+    uam_bus_dma_write(bus, 0x100, z, 4);
+}
+
+static void test_list(void)
+{
+    uam_machine m;
+    mips_machine(&m);
+    uam_bus *bus = &m.bus;
+    dma_sub a = { .name = 'a', .bus = bus, .remove_id = { -1, -1 } };
+    dma_sub b = { .name = 'b', .bus = bus, .remove_id = { -1, -1 } };
+    dma_sub c = { .name = 'c', .bus = bus, .remove_id = { -1, -1 } };
+    dma_sub d = { .name = 'd', .bus = bus, .remove_id = { -1, -1 } };
+
+    /* Two subscribers both get every event, in the order added. */
+    log_clear();
+    int ia = uam_bus_add_dma_observer(bus, on_dma, &a);
+    int ib = uam_bus_add_dma_observer(bus, on_dma, &b);
+    CHECK(ia >= 0 && ib >= 0 && ia != ib, "two ids (%d, %d)", ia, ib);
+    CHECK(uam_bus_add_dma_observer(bus, NULL, &c) < 0, "no callback: refused");
+    dma_once(bus);
+    dma_once(bus);
+    CHECK(!strcmp(log_buf, "|ab|ab"), "both, in order: %s", log_buf);
+
+    /* Removing one leaves the other; removing it again or an unknown id does nothing. */
+    log_clear();
+    uam_bus_remove_dma_observer(bus, ia);
+    uam_bus_remove_dma_observer(bus, ia);
+    uam_bus_remove_dma_observer(bus, 1000);
+    uam_bus_remove_dma_observer(bus, -1);
+    dma_once(bus);
+    CHECK(!strcmp(log_buf, "|b"), "the other stays: %s", log_buf);
+    CHECK(bus->dma_obs.live == 1 && bus->dma_obs.n == 1, "one entry left");
+
+    /* Order of the rest is kept after a removal in the middle. */
+    ia = uam_bus_add_dma_observer(bus, on_dma, &a);
+    int ic = uam_bus_add_dma_observer(bus, on_dma, &c);
+    uam_bus_remove_dma_observer(bus, ia);
+    log_clear();
+    dma_once(bus);
+    CHECK(!strcmp(log_buf, "|bc"), "order kept: %s", log_buf);
+    CHECK(ic > ia && ia > ib, "ids are not reused (%d %d %d)", ib, ia, ic);
+
+    /* From inside a callback: b removes itself and c (which comes after it), and adds d.
+     * c is not called in that round; d is called from the next round on. */
+    b.remove_id[0] = ib;
+    b.remove_id[1] = ic;
+    b.add = &d;
+    log_clear();
+    dma_once(bus);
+    CHECK(!strcmp(log_buf, "|b"), "removed ones not called, the added one not yet: %s", log_buf);
+    CHECK(bus->dma_obs.live == 1 && bus->dma_obs.n == 1 && bus->dma_obs.depth == 0,
+          "reclaimed after the round (live %u, n %u)", bus->dma_obs.live, bus->dma_obs.n);
+    log_clear();
+    dma_once(bus);
+    CHECK(!strcmp(log_buf, "|d"), "the added one from the next round: %s", log_buf);
+    const int id_d = b.added_id;
+
+    /* Nested rounds: a's callback makes a transfer of its own; inside it, c removes a.
+     * The entry is reclaimed only when the outermost round ends, and the outer round goes
+     * on with c. */
+    a = (dma_sub){ .name = 'a', .bus = bus, .remove_id = { -1, -1 }, .nest = true };
+    ia = uam_bus_add_dma_observer(bus, on_dma, &a);
+    c = (dma_sub){ .name = 'c', .bus = bus, .remove_id = { ia, -1 } };
+    ic = uam_bus_add_dma_observer(bus, on_dma, &c);
+    log_clear();
+    dma_once(bus);
+    /* outer: d, a -> (nested: d, a, c removes a) -> outer goes on: c */
+    CHECK(!strcmp(log_buf, "|da(dac)c"), "nested round: %s", log_buf);
+    CHECK(bus->dma_obs.live == 2, "a removed");
+    CHECK(bus->dma_obs.live == 2 && bus->dma_obs.n == 2, "a reclaimed after the outer round");
+    log_clear();
+    dma_once(bus);
+    CHECK(!strcmp(log_buf, "|dc"), "afterwards: %s", log_buf);
+    uam_bus_remove_dma_observer(bus, id_d);
+    uam_bus_remove_dma_observer(bus, ic);
+    CHECK(bus->dma_obs.live == 0, "empty");
+
+    /* The generic list: ids chosen by the caller. */
+    uam_subs s = { 0 };
+    CHECK(uam_subs_add_id(&s, 5, NULL, &s, NULL) == 5, "chosen id");
+    CHECK(uam_subs_add_id(&s, 5, NULL, &s, NULL) < 0, "an id in use is refused");
+    CHECK(uam_subs_add_id(&s, -2, NULL, &s, NULL) < 0, "a negative id is refused");
+    CHECK(uam_subs_add(&s, NULL, &s, NULL) == 6, "the next id follows the highest");
+    CHECK(uam_subs_remove(&s, 5) && !uam_subs_remove(&s, 5), "removed once");
+    uam_subs_free(&s);
+    uam_machine_fini(&m);
+}
+
+/* ---- device observers -------------------------------------------------------------- */
+
+static uam_status dev_read(uam_device *d, uint64_t off, unsigned size, uint64_t *val)
+{
+    (void)d; (void)off; (void)size;
+    *val = 0x5a;
+    return UAM_OK;
+}
+
+static uam_status dev_write(uam_device *d, uint64_t off, unsigned size, uint64_t val)
+{
+    (void)d; (void)off; (void)size; (void)val;
+    return UAM_OK;
+}
+
+static const uam_device_ops dev_ops = { .type = "test", .read = dev_read, .write = dev_write,
+                                        .flags = UAM_DEVICE_STATELESS };
+
+typedef struct dev_seen {
+    char     name;
+    unsigned reads, writes;
+    uint64_t last;
+} dev_seen;
+
+static void on_dev(void *ctx, const uam_region *r, uint64_t addr, unsigned size, bool write,
+                   uint64_t val, uam_status st)
+{
+    (void)r; (void)addr; (void)size; (void)st;
+    dev_seen *s = ctx;
+    log_put(s->name);
+    if (write)
+        s->writes++;
+    else
+        s->reads++;
+    s->last = val;
+}
+
+static void test_dev_observers(void)
+{
+    uam_machine m;
+    mips_machine(&m);
+    uam_device dev;
+    uam_device_init(&dev, &dev_ops, "test");
+    CHECK(uam_bus_map_mmio(&m.bus, "test", 0x200000, 0x1000, &dev) == UAM_OK, "map");
+    dev_seen a = { .name = 'a' }, b = { .name = 'b' };
+    int ia = uam_bus_add_dev_observer(&m.bus, on_dev, &a);
+    int ib = uam_bus_add_dev_observer(&m.bus, on_dev, &b);
+    uint64_t v;
+    log_clear();
+    CHECK(uam_bus_read(&m.bus, 0x200004, 4, 0, &v) == UAM_OK && v == 0x5a, "read");
+    CHECK(uam_bus_write(&m.bus, 0x200008, 4, 0, 0x77) == UAM_OK, "write");
+    CHECK(!strcmp(log_buf, "abab"), "both observers, in order: %s", log_buf);
+    CHECK(a.reads == 1 && a.writes == 1 && b.reads == 1 && b.writes == 1 && b.last == 0x77,
+          "each sees the read and the write");
+    uam_bus_remove_dev_observer(&m.bus, ia);
+    log_clear();
+    uam_bus_read(&m.bus, 0x200004, 4, 0, &v);
+    CHECK(!strcmp(log_buf, "b"), "removing one leaves the other: %s", log_buf);
+    uam_bus_remove_dev_observer(&m.bus, ib);
+    uam_machine_fini(&m);
+}
+
+/* ---- cpu observers ----------------------------------------------------------------- */
+
+typedef struct cpu_seen {
+    uam_cpu_observer obs;
+    char     name;
+    unsigned irq_inputs, exceptions, interrupts;
+} cpu_seen;
+
+static void on_irq_input(void *ctx, uam_cpu *cpu, unsigned line, int level)
+{
+    (void)cpu; (void)line; (void)level;
+    cpu_seen *s = ctx;
+    log_put(s->name);
+    s->irq_inputs++;
+}
+
+static void on_exception(void *ctx, uam_cpu *cpu, const struct uam_exception *e)
+{
+    (void)cpu; (void)e;
+    cpu_seen *s = ctx;
+    log_put(s->name);
+    s->exceptions++;
+}
+
+static void on_interrupt(void *ctx, uam_cpu *cpu, uint64_t from, uint64_t handler, uint64_t lines)
+{
+    (void)cpu; (void)from; (void)handler; (void)lines;
+    cpu_seen *s = ctx;
+    log_put(s->name);
+    s->interrupts++;
+}
+
+static void test_cpu_observers(void)
+{
+    uam_machine m;
+    mips_machine(&m);
+    cpu_seen a = { .name = 'a' }, b = { .name = 'b' };
+    a.obs = (uam_cpu_observer){ .irq_input = on_irq_input, .exception = on_exception,
+                                .interrupt = on_interrupt, .ctx = &a };
+    b.obs = (uam_cpu_observer){ .irq_input = on_irq_input, .ctx = &b };   /* inputs only */
+    int ia = uam_machine_add_cpu_observer(&m, &a.obs);
+    int ib = uam_exec_add_cpu_observer(&m.exec, &b.obs);
+    CHECK(ia >= 0 && ib >= 0 && ia != ib, "ids");
+    log_clear();
+    uam_exec_run(&m.exec, 3);   /* the load fault is delivered (no exception hook) */
+    CHECK(a.exceptions == 1 && m.cpu.pc == VECTOR, "a sees the exception (%u), pc 0x%llx",
+          a.exceptions, (unsigned long long)m.cpu.pc);
+    uam_cpu_irq_sink(&m.cpu, UAM_MIPS_IRQ_HW0, 1);
+    CHECK(!strcmp(log_buf, "aab"), "exception to a; the input to both, in order: %s", log_buf);
+    uam_machine_remove_cpu_observer(&m, ia);
+    log_clear();
+    uam_cpu_irq_sink(&m.cpu, UAM_MIPS_IRQ_HW0, 0);
+    CHECK(!strcmp(log_buf, "b"), "removing one leaves the other: %s", log_buf);
+    uam_exec_remove_cpu_observer(&m.exec, ib);
+    CHECK(!m.cpu.obs.live, "none left");
+    uam_machine_fini(&m);
+}
+
+/* ---- exception and interrupt observers: verdicts ---------------------------------- */
+
+typedef struct hook {
+    char            name;
+    uam_hook_action verdict;
+    unsigned        calls;
+    uint64_t        pc_seen;
+    uint64_t        set_pc;      /* nonzero: move cpu->pc there (the next sees it) */
+    uam_exec       *x;
+    int             remove_id;   /* id it removes when called (-1: none) */
+} hook;
+
+static uam_hook_action exc_fn(void *ctx, uam_cpu *cpu, const uam_exception *e)
+{
+    (void)e;
+    hook *h = ctx;
+    log_put(h->name);
+    h->calls++;
+    h->pc_seen = cpu->pc;
+    if (h->set_pc)
+        cpu->pc = h->set_pc;
+    if (h->remove_id >= 0) {
+        uam_exec_remove_exc_hook(h->x, h->remove_id);
+        h->remove_id = -1;
+    }
+    return h->verdict;
+}
+
+static uam_hook_action irq_fn(void *ctx, uam_cpu *cpu, const uam_interrupt *irq)
+{
+    (void)irq;
+    hook *h = ctx;
+    log_put(h->name);
+    h->calls++;
+    h->pc_seen = cpu->pc;
+    return h->verdict;
+}
+
+static void test_exc_verdicts(void)
+{
+    static const struct { uam_hook_action a, b; uam_stop_reason stop; } cases[] = {
+        { UAM_HOOK_CONTINUE, UAM_HOOK_CONTINUE, UAM_STOP_INSN_LIMIT },
+        { UAM_HOOK_STOP,     UAM_HOOK_CONTINUE, UAM_STOP_EXC_HOOK },
+        { UAM_HOOK_CONTINUE, UAM_HOOK_STOP,     UAM_STOP_EXC_HOOK },
+        { UAM_HOOK_STOP,     UAM_HOOK_STOP,     UAM_STOP_EXC_HOOK },
+    };
+    for (unsigned i = 0; i < sizeof(cases) / sizeof(cases[0]); i++) {
+        uam_machine m;
+        mips_machine(&m);
+        hook a = { .name = 'a', .verdict = cases[i].a, .remove_id = -1 };
+        hook b = { .name = 'b', .verdict = cases[i].b, .remove_id = -1 };
+        uam_exec_add_exc_hook(&m.exec, exc_fn, &a);
+        uam_machine_add_exc_hook(&m, exc_fn, &b);
+        log_clear();
+        uam_stop_reason r = uam_exec_run(&m.exec, 3);
+        CHECK(r == cases[i].stop, "case %u: stop %d", i, r);
+        CHECK(!strcmp(log_buf, "ab"), "case %u: both called, in order: %s", i, log_buf);
+        if (cases[i].stop == UAM_STOP_EXC_HOOK)
+            CHECK(m.cpu.pc == 0x80000004u && m.exec.stats.exceptions == 0,
+                  "case %u: not delivered, pc at the load", i);
+        else
+            CHECK(m.cpu.pc == VECTOR && m.exec.stats.exceptions == 1, "case %u: delivered", i);
+        uam_machine_fini(&m);
+    }
+
+    /* Each sees the state the earlier ones left. */
+    uam_machine m;
+    mips_machine(&m);
+    hook a = { .name = 'a', .verdict = UAM_HOOK_STOP, .set_pc = 0x80000008u, .remove_id = -1 };
+    hook b = { .name = 'b', .verdict = UAM_HOOK_CONTINUE, .remove_id = -1 };
+    uam_exec_add_exc_hook(&m.exec, exc_fn, &a);
+    uam_exec_add_exc_hook(&m.exec, exc_fn, &b);
+    uam_exec_run(&m.exec, 3);
+    CHECK(a.pc_seen == 0x80000004u && b.pc_seen == 0x80000008u, "b sees what a left (0x%llx)",
+          (unsigned long long)b.pc_seen);
+    uam_machine_fini(&m);
+
+    /* An observer removing itself from inside the call: the next is still called in that
+     * round (and stops the run); the re-run reaches only the next. */
+    mips_machine(&m);
+    a = (hook){ .name = 'a', .verdict = UAM_HOOK_CONTINUE, .x = &m.exec };
+    b = (hook){ .name = 'b', .verdict = UAM_HOOK_STOP, .remove_id = -1 };
+    int ia = uam_exec_add_exc_hook(&m.exec, exc_fn, &a);
+    uam_exec_add_exc_hook(&m.exec, exc_fn, &b);
+    a.remove_id = ia;
+    log_clear();
+    uam_stop_reason r = uam_exec_run(&m.exec, 3);
+    CHECK(!strcmp(log_buf, "ab") && r == UAM_STOP_EXC_HOOK, "b, after a, still called: %s", log_buf);
+    CHECK(m.exec.exc_hooks.live == 1 && m.exec.exc_hooks.n == 1, "a reclaimed after the round");
+    r = uam_exec_run(&m.exec, 3);
+    CHECK(!strcmp(log_buf, "abb") && r == UAM_STOP_EXC_HOOK, "the re-run: b only: %s", log_buf);
+    uam_machine_fini(&m);
+}
+
+static void test_irq_verdicts(void)
+{
+    static const struct { uam_hook_action a, b; uam_stop_reason stop; } cases[] = {
+        { UAM_HOOK_CONTINUE, UAM_HOOK_CONTINUE, UAM_STOP_INSN_LIMIT },
+        { UAM_HOOK_STOP,     UAM_HOOK_CONTINUE, UAM_STOP_IRQ_HOOK },
+        { UAM_HOOK_CONTINUE, UAM_HOOK_STOP,     UAM_STOP_IRQ_HOOK },
+    };
+    for (unsigned i = 0; i < sizeof(cases) / sizeof(cases[0]); i++) {
+        uam_machine m;
+        mips_machine(&m);
+        m.cpu.pc = 0x80000008u;   /* the spin: no exception */
+        hook a = { .name = 'a', .verdict = cases[i].a, .remove_id = -1 };
+        hook b = { .name = 'b', .verdict = cases[i].b, .remove_id = -1 };
+        int ia = uam_machine_add_irq_hook(&m, irq_fn, &a);
+        int ib = uam_exec_add_irq_hook(&m.exec, irq_fn, &b);
+        uam_cpu_irq_sink(&m.cpu, UAM_MIPS_IRQ_HW0, 1);
+        log_clear();
+        uam_stop_reason r = uam_exec_run(&m.exec, 10);
+        CHECK(r == cases[i].stop, "case %u: stop %d", i, r);
+        CHECK(!strcmp(log_buf, "ab"), "case %u: both called once, in order: %s", i, log_buf);
+        CHECK(a.pc_seen == VECTOR && b.pc_seen == VECTOR, "case %u: at the handler", i);
+        uam_machine_remove_irq_hook(&m, ia);
+        uam_exec_remove_irq_hook(&m.exec, ib);
+        CHECK(!m.exec.irq_hooks.live, "case %u: removed", i);
+        uam_machine_fini(&m);
+    }
+}
+
+/* ---- machine-level ids on several processors --------------------------------------- */
+
+static void test_machine_ids(void)
+{
+    uam_machine m;
+    CHECK(uam_machine_init(&m, &uam_isa_rv32) == UAM_OK, "rv32 init");
+    CHECK(uam_machine_add_cpus(&m, 1) == UAM_OK, "a second processor");
+    uam_exec *x0 = uam_machine_exec(&m, 0), *x1 = uam_machine_exec(&m, 1);
+    hook h = { .name = 'h', .remove_id = -1 };
+    int own0 = uam_exec_add_exc_hook(x0, exc_fn, &h);
+    int all = uam_machine_add_exc_hook(&m, exc_fn, &h);
+    int own1 = uam_exec_add_exc_hook(x1, exc_fn, &h);
+    CHECK(own0 >= 0 && all > own0 && own1 > all, "one id free on every processor (%d %d %d)",
+          own0, all, own1);
+    CHECK(x0->exc_hooks.live == 2 && x1->exc_hooks.live == 2, "two on each");
+    uam_machine_remove_exc_hook(&m, all);
+    CHECK(x0->exc_hooks.live == 1 && x0->exc_hooks.v[0].id == own0
+          && x1->exc_hooks.live == 1 && x1->exc_hooks.v[0].id == own1,
+          "the machine's subscription is gone from both, the processors' own stay");
+    uam_machine_fini(&m);
+}
+
+/* ---- the fuzz harness beside a board's exception observer -------------------------- */
+
+static void test_fuzz_beside_board(void)
+{
+    uam_machine m;
+    mips_machine(&m);
+    hook board = { .name = 'B', .verdict = UAM_HOOK_STOP, .remove_id = -1 };
+    int id = uam_machine_add_exc_hook(&m, exc_fn, &board);
+    uam_fuzz_config cfg = { .begin_pc = 0x80000008u, .boot_insns = 100, .iter_insns = 100 };
+    char err[256];
+    uam_fuzz *f = uam_fuzz_create(&m, &cfg, err, sizeof(err));
+    CHECK(f, "create: %s", err);
+    CHECK(m.exec.exc_hooks.live == 2, "the harness's observer is added beside the board's");
+    uam_stop_reason r = uam_exec_run(&m.exec, 10);
+    CHECK(r == UAM_STOP_EXC_HOOK && board.calls == 1,
+          "the board's observer is called while the harness exists (stop %d, calls %u)", r,
+          board.calls);
+    uam_fuzz_destroy(f);
+    CHECK(m.exec.exc_hooks.live == 1 && m.exec.exc_hooks.v[0].id == id,
+          "destroy removes only the harness's own");
+    r = uam_exec_run(&m.exec, 10);
+    CHECK(r == UAM_STOP_EXC_HOOK && board.calls == 2,
+          "and the board's is still called afterwards (stop %d, calls %u)", r, board.calls);
+    uam_machine_remove_exc_hook(&m, id);
+    uam_machine_fini(&m);
+}
+
+int main(void)
+{
+    test_list();
+    test_dev_observers();
+    test_cpu_observers();
+    test_exc_verdicts();
+    test_irq_verdicts();
+    test_machine_ids();
+    test_fuzz_beside_board();
+    printf("%d checks, %d failed\n", n_checks, n_failed);
+    return n_failed != 0;
+}

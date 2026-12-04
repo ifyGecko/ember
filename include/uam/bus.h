@@ -178,10 +178,8 @@ typedef struct uam_bus {
     uint8_t            lazy_pat[4];        /* uam_bus_lazy_arm: the fill, tiled from a page's start */
     void             (*lazy_obs)(void *ctx, const struct uam_region *r, uint64_t off, bool write);
     void              *lazy_ctx;
-    uam_dev_access_fn  dev_obs;            /* uam_bus_set_dev_observer */
-    void              *dev_obs_ctx;
-    uam_dma_access_fn  dma_obs;            /* uam_bus_set_dma_observer */
-    void              *dma_obs_ctx;
+    uam_subs           dev_obs;            /* uam_bus_add_dev_observer: uam_dev_access_fn */
+    uam_subs           dma_obs;            /* uam_bus_add_dma_observer: uam_dma_access_fn */
 } uam_bus;
 
 void       uam_bus_init(uam_bus *bus);
@@ -207,10 +205,13 @@ uam_status uam_bus_map_alias(uam_bus *bus, const char *name, uint64_t base, uint
                              const uam_map_attrs *attrs);
 void       uam_bus_set_unmapped(uam_bus *bus, struct uam_device *dev);
 void       uam_bus_set_code_write_hook(uam_bus *bus, uam_code_write_fn fn, void *ctx);
-/* One observer of the accesses devices serve (NULL: none); see uam_dev_access_fn. */
-void       uam_bus_set_dev_observer(uam_bus *bus, uam_dev_access_fn fn, void *ctx);
-/* One observer of DMA transfers (NULL: none); see uam_dma_access_fn. */
-void       uam_bus_set_dma_observer(uam_bus *bus, uam_dma_access_fn fn, void *ctx);
+/* Observers of the accesses devices serve (uam_dev_access_fn) and of DMA transfers
+ * (uam_dma_access_fn): any number, called in the order added (subscriber lists, common.h).
+ * add returns the id to remove with (>= 0), or -1 when out of memory. */
+int        uam_bus_add_dev_observer(uam_bus *bus, uam_dev_access_fn fn, void *ctx);
+void       uam_bus_remove_dev_observer(uam_bus *bus, int id);
+int        uam_bus_add_dma_observer(uam_bus *bus, uam_dma_access_fn fn, void *ctx);
+void       uam_bus_remove_dma_observer(uam_bus *bus, int id);
 
 /* Region handle by name (the name given when mapping), or NULL. */
 uam_region *uam_bus_region(uam_bus *bus, const char *name);

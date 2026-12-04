@@ -27,8 +27,10 @@
  * the interpreter and on the JIT. Nothing here knows any fuzzer's formats: frontends
  * (a replay tool, a network protocol) sit behind uam_fuzz_frontend.
  *
- * The harness owns the machine's exception and interrupt observers and wraps its reset hook while it
- * exists, and owns the coverage map.
+ * While it exists the harness adds an exception observer and, with crash interrupt lines,
+ * an interrupt observer to the machine, beside any the board or other tools have (they
+ * keep being called; a stop from any of them stops the run), and removes only its own on
+ * destroy. It wraps the machine's reset hook, and owns the coverage map.
  *
  * Dependencies: machine.h, snapshot.h, exec.h, guard.h, dev/mmio_stub.h (the input
  * stream type).

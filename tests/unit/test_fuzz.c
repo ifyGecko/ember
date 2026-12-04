@@ -359,7 +359,7 @@ static void run_inputs(const target *t, backend bk, outcome *o)
     const uam_fuzz_stats *st = uam_fuzz_get_stats(f);
     EQ64(st->iterations, N_INPUTS, "iterations counted");
     uam_fuzz_destroy(f);
-    CHECK(m.exec.exc_hook == NULL && m.cpu.cov == NULL, "destroy detaches the harness");
+    CHECK(!m.exec.exc_hooks.live && m.cpu.cov == NULL, "destroy detaches the harness");
     uam_machine_fini(&m);
 }
 
@@ -1208,7 +1208,7 @@ static void test_irq(const target *t)
               "%s/%s: interrupted at begin, handler 0x%llx, lines 0x%llx", t->name, bk_name[bk],
               (unsigned long long)r.irq.handler_pc, (unsigned long long)r.irq.lines);
         uam_fuzz_destroy(f);
-        CHECK(m.exec.irq_hook == NULL, "destroy removes the interrupt observer");
+        CHECK(!m.exec.irq_hooks.live, "destroy removes the interrupt observer");
         uam_machine_fini(&m);   /* it stopped in the handler: boot a fresh one */
 
         /* Another line is not: the interrupt is delivered and the handler spins. */
@@ -1230,12 +1230,12 @@ static void test_irq(const target *t)
         machine_for(&m, t, (backend)bk);
         enable_irqs(&m, t, &line, &handler);
         ir.count = 0;
-        uam_exec_set_irq_hook(&m.exec, count_irq, &ir);
+        const int irq_id = uam_exec_add_irq_hook(&m.exec, count_irq, &ir);
         uam_cpu_irq_sink(&m.cpu, line, 1);
         uam_exec_run(&m.exec, 100);
         CHECK(ir.count >= 1 && m.exec.stats.interrupts >= 1, "%s/%s: the observer sees interrupts",
               t->name, bk_name[bk]);
-        uam_exec_set_irq_hook(&m.exec, NULL, NULL);
+        uam_exec_remove_irq_hook(&m.exec, irq_id);
         uam_machine_fini(&m);
     }
 }
