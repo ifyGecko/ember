@@ -1270,7 +1270,7 @@ static uam_stop_reason run_smp(uam_exec *x, uint64_t max_insns)
             x->slice_base = before;
             uam_stop_reason r = run_loop(e, before + (left < x->slice_left ? left : x->slice_left),
                                          tlimit, true);
-            if (i && cpu->isa->switch_in)
+            if (i && x->cpu->isa->switch_in)
                 x->cpu->isa->switch_in(x->cpu);   /* the platform view is processor 0's between slices */
             if (r == STOP_RESYNC) {
                 /* A hook restored a snapshot: every processor and slice_* are the
