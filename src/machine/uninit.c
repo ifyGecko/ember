@@ -169,6 +169,10 @@ void uam_machine_uninit_bytes(const uam_machine *m, uint64_t addr, uint8_t *buf,
 
 void uam_machine_uninit_fini(uam_machine *m)
 {
+    /* The written tracking ends: the bus stops following writes unless a snapshot
+     * baseline still needs them. */
+    if (m->uninit && !m->snap_base)
+        uam_bus_dirty_stop(&m->bus);
     free(m->uninit);
     m->uninit = NULL;
 }

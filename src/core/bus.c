@@ -1051,6 +1051,23 @@ void uam_bus_dirty_reset(uam_bus *bus)
     bus->write_gen++;    /* clean pages must lose their direct write access; reads keep theirs */
 }
 
+void uam_bus_dirty_stop(uam_bus *bus)
+{
+    if (!bus->track_dirty)
+        return;
+    /* Writes on an executor's fast path are no longer seen: from here every page counts
+     * as written. Writers get their direct access back as they refill (uam_bus_page_host
+     * no longer withholds clean pages); nothing cached needs to go. */
+    for (uint32_t i = 0; i < bus->n_regions; i++) {
+        uam_region *r = bus->regions[i];
+        if (has_backing(r)) {
+            uint64_t npages = (r->size + UAM_PAGE_SIZE - 1) >> UAM_PAGE_SHIFT;
+            memset(r->dirty, 0xFF, sizeof(uint64_t) * ((npages + 63) / 64));
+        }
+    }
+    bus->track_dirty = false;
+}
+
 /* ---- written pages and lazily filled pages ----------------------------- */
 
 static uint64_t bitmap_words(const uam_region *r)

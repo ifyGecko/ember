@@ -27,6 +27,7 @@
 #include <sys/mman.h>
 
 #include "uam/snapshot.h"
+#include "uam/uninit.h"
 
 #define SNAP_MAGIC   "UAMSNAP"   /* 8 bytes with the NUL */
 #define SNAP_VERSION 1u
@@ -373,6 +374,19 @@ static bool save_components(uam_machine *m, uam_state_writer *w, dev_table *devs
 }
 
 /* ---- take ----------------------------------------------------------------- */
+
+void uam_snapshot_forget(uam_machine *m, const uam_snapshot *s)
+{
+    if (s && m->snap_devs && m->snap_devs_id == s->id) {
+        free(m->snap_devs);
+        m->snap_devs = NULL;
+    }
+    if (!m->snap_base || (s && s->id != m->snap_base))
+        return;
+    m->snap_base = 0;
+    if (!uam_machine_uninit_enabled(m))
+        uam_bus_dirty_stop(&m->bus);
+}
 
 /* Make s the machine's baseline: memory now equals it, track writes from here. */
 static void set_baseline(uam_machine *m, const uam_snapshot *s)
@@ -1022,6 +1036,7 @@ uam_status uam_machine_save_snapshot(uam_machine *m, const char *path)
     if (st != UAM_OK)
         return st;
     st = uam_snapshot_save(s, path);
+    uam_snapshot_forget(m, s);
     uam_snapshot_free(s);
     return st;
 }
@@ -1033,6 +1048,7 @@ uam_status uam_machine_load_snapshot(uam_machine *m, const char *path)
     if (st != UAM_OK)
         return st;
     st = uam_snapshot_restore(m, s);
+    uam_snapshot_forget(m, s);
     uam_snapshot_free(s);
     return st;
 }

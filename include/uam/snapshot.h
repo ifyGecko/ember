@@ -44,7 +44,9 @@
  * restoring the baseline again copies back only the pages written since,
  * while restoring any other snapshot compares every page. Either way,
  * translated (and JIT-compiled) code survives for pages whose contents end up
- * unchanged.
+ * unchanged. Tracking costs each written page one slow write after every take
+ * or restore; uam_snapshot_forget, when the baseline is no longer wanted,
+ * turns it off again (the one-shot helpers below do so themselves).
  *
  * A snapshot is only restored into a machine built by the same board with the
  * same memory map and devices; restore checks the board and ISA names, the
@@ -96,6 +98,12 @@ uam_status uam_snapshot_take(uam_machine *m, uam_snapshot **out);
 uam_status uam_snapshot_restore(uam_machine *m, const uam_snapshot *s);
 
 void       uam_snapshot_free(uam_snapshot *s);
+/* m will not restore s again (s is about to be freed): if s is m's baseline, m forgets
+ * it, the next restore of any snapshot compares every page, and the bus's dirty-page
+ * tracking stops unless the uninitialised-read check (uninit.h) still needs it. With s
+ * NULL, m forgets whatever baseline it has. Only a matter of speed: a machine that
+ * keeps a baseline it never restores stays correct. */
+void       uam_snapshot_forget(uam_machine *m, const uam_snapshot *s);
 void       uam_snapshot_get_info(const uam_snapshot *s, uam_snapshot_info *info);
 
 /* Files. The format is host-independent and carries a checksum; save writes

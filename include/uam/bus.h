@@ -298,8 +298,13 @@ uint8_t   *uam_bus_page_host_code(uam_bus *bus, uint64_t paddr, const uint64_t *
  * uam_bus_romd_dirty, or a snapshot restore will not undo the change.
  */
 /* Mark every page clean and turn tracking on. Executors must drop cached
- * write access (the bus bumps direct_gen). */
+ * write access (the bus bumps write_gen). */
 void       uam_bus_dirty_reset(uam_bus *bus);
+/* Turn tracking off, for when nothing needs it any more (the machine forgot its
+ * snapshot baseline, snapshot.h, and no written tracking is on): writers regain
+ * the direct path to clean pages as they refill. Every page is marked dirty, as
+ * writes are no longer followed; the next uam_bus_dirty_reset starts afresh. */
+void       uam_bus_dirty_stop(uam_bus *bus);
 static inline bool uam_region_page_dirty(const uam_region *r, uint64_t page_index)
 {
     return (r->dirty[page_index >> 6] >> (page_index & 63)) & 1;

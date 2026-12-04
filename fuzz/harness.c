@@ -483,6 +483,8 @@ void uam_fuzz_destroy(uam_fuzz *f)
     uam_cmp_state_destroy(f->cmp);
     mem_disarm(&f->mem, m);
     free(f->snap_last_pc);
+    if (f->snap)
+        uam_snapshot_forget(m, f->snap);
     uam_snapshot_free(f->snap);
     for (size_t i = 0; i < f->n_routes; i++)
         free(f->routes[i].name);

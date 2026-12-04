@@ -2233,6 +2233,7 @@ static int run_main(int argc, char **argv, const ext_set *es)
             if (st == UAM_OK)
                 fprintf(stderr, "uam-run: resumed from %s at pc 0x%llx (icount %llu)\n", load_snap,
                         (unsigned long long)si.pc, (unsigned long long)si.icount);
+            uam_snapshot_forget(&m, snap);
             uam_snapshot_free(snap);
         }
         if (st != UAM_OK) {

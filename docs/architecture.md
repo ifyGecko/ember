@@ -700,6 +700,10 @@ devices.
   clean pages, so an executor's first store to a page (JIT fast path included) goes through
   `uam_bus_write` and marks it. Restoring the baseline copies back only dirty pages; any other
   snapshot is compared page by page. Pages that end up unchanged keep their translated code.
+  `uam_snapshot_forget` drops the baseline when it will not be restored again (the one-shot
+  file helpers, the runner's `--load-snapshot`, the fuzz harness's teardown and the monitor's
+  `snap drop` call it); the tracking then stops (`uam_bus_dirty_stop`) unless the
+  uninitialised-read check still needs it.
   Timers are saved by their owners with their position among equal deadlines, and re-armed in
   that order, so restored runs are bit-identical. A device without `save`/`restore` (and not
   `UAM_DEVICE_STATELESS`), or an armed timer nobody saved, makes taking a snapshot fail.

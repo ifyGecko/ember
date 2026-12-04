@@ -17,6 +17,7 @@
 #include "uam/machine.h"
 #include "uam/snapshot.h"
 #include "uam/state.h"
+#include "uam/uninit.h"
 
 static int n_checks, n_failed;
 
@@ -734,6 +735,78 @@ static void test_device_cache(void)
     uam_machine_fini(&m);
 }
 
+/* Dirty tracking stops when the machine forgets its baseline: writers get their
+ * direct path back, and a later snapshot still round-trips exactly. */
+static void test_dirty_stop(void)
+{
+    uam_machine m;
+    build(&m, RAM_SIZE, true);
+    uam_exec_run(&m.exec, 20000);
+
+    /* The one-shot helper keeps no baseline. */
+    char path[512];
+    snprintf(path, sizeof(path), "%s/uam-test-dirty-%d.snap", scratch_dir(), (int)getpid());
+    CHECK(uam_machine_save_snapshot(&m, path) == UAM_OK, "dirty: save to a file");
+    CHECK(!m.bus.track_dirty, "dirty: save to a file leaves no tracking on");
+    CHECK(uam_machine_load_snapshot(&m, path) == UAM_OK, "dirty: load from a file");
+    CHECK(!m.bus.track_dirty, "dirty: load from a file leaves no tracking on");
+    remove(path);
+
+    uam_snapshot *other = NULL, *s = NULL;
+    CHECK(uam_snapshot_take(&m, &other) == UAM_OK, "dirty: take another");
+    CHECK(uam_snapshot_take(&m, &s) == UAM_OK && s, "dirty: take");
+    if (!s) {
+        uam_snapshot_free(other);
+        uam_machine_fini(&m);
+        return;
+    }
+    const uint64_t h0 = state_hash(&m);
+    CHECK(m.bus.track_dirty, "dirty: tracking is on after a take");
+    const uint64_t clean = UINT64_C(0x00100000) + 7 * UAM_PAGE_SIZE;
+    CHECK(uam_bus_page_host(&m.bus, clean, true) == NULL, "dirty: a clean page is withheld from writers");
+    uam_exec_run(&m.exec, 30000);
+    const uint64_t h1 = state_hash(&m);
+
+    /* Forgetting a snapshot that is not the baseline changes nothing. */
+    uam_snapshot_forget(&m, other);
+    CHECK(m.bus.track_dirty, "dirty: forgetting another snapshot keeps tracking on");
+    uam_snapshot_free(other);
+    CHECK(uam_snapshot_restore(&m, s) == UAM_OK, "dirty: restore the baseline");
+    CHECK(state_hash(&m) == h0, "dirty: restore matches");
+    uam_snapshot_forget(&m, s);
+    CHECK(!m.bus.track_dirty, "dirty: tracking is off once the baseline is forgotten");
+    CHECK(uam_bus_page_host(&m.bus, clean, true) != NULL, "dirty: writers get the page back");
+    uam_exec_run(&m.exec, 30000);
+    CHECK(state_hash(&m) == h1, "dirty: the run is the same without tracking");
+
+    /* Restoring the forgotten snapshot compares every page and still lands exactly. */
+    CHECK(uam_snapshot_restore(&m, s) == UAM_OK, "dirty: full restore after a forget");
+    CHECK(state_hash(&m) == h0, "dirty: full restore matches");
+    CHECK(m.bus.track_dirty, "dirty: a restore makes it the baseline again");
+
+    /* A new snapshot taken while tracking was off round-trips. */
+    uam_snapshot_forget(&m, NULL);
+    uam_exec_run(&m.exec, 10000);
+    uam_snapshot *s2 = NULL;
+    CHECK(uam_snapshot_take(&m, &s2) == UAM_OK, "dirty: take again");
+    const uint64_t h2 = state_hash(&m);
+    uam_exec_run(&m.exec, 30000);
+    const uint64_t h3 = state_hash(&m);
+    for (int i = 0; i < 3; i++) {
+        CHECK(uam_snapshot_restore(&m, s2) == UAM_OK, "dirty: restore s2 %d", i);
+        CHECK(state_hash(&m) == h2, "dirty: s2 restore %d matches", i);
+        uam_exec_run(&m.exec, 30000);
+        CHECK(state_hash(&m) == h3, "dirty: s2 re-run %d matches", i);
+    }
+    /* The uninitialised-read check needs the tracking: forgetting keeps it on. */
+    CHECK(uam_machine_uninit_enable(&m, 0xA5A5A5A5u) == UAM_OK, "dirty: uninit on");
+    uam_snapshot_forget(&m, NULL);
+    CHECK(m.bus.track_dirty, "dirty: tracking stays on for the uninitialised-read check");
+    uam_snapshot_free(s2);
+    uam_snapshot_free(s);
+    uam_machine_fini(&m);
+}
+
 /* State registered with uam_machine_add_state travels with the snapshot. */
 typedef struct analysis {
     uint64_t hits;
@@ -853,6 +926,7 @@ int main(void)
     test_full_and_file();
     test_refusals();
     test_device_cache();
+    test_dirty_stop();
     test_extra_state();
     test_hook_restore(false);
     test_hook_restore(true);

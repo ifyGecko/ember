@@ -46,11 +46,20 @@ static mon_snap *find_snap(mon_state *st, const char *name)
     return NULL;
 }
 
+/* Free a snapshot the machine is still running: if it was the machine's baseline,
+ * the machine stops tracking writes against it. */
+static void forget_snap(mon_state *st, uam_snapshot *s)
+{
+    if (s)
+        uam_snapshot_forget(st->m, s);
+    uam_snapshot_free(s);
+}
+
 static mon_snap *new_snap(uam_monitor_call *c, mon_state *st, const char *name)
 {
     mon_snap *s = find_snap(st, name);
     if (s) {   /* the name is taken again */
-        uam_snapshot_free(s->s);
+        forget_snap(st, s->s);
         s->s = NULL;
         return s;
     }
@@ -158,7 +167,7 @@ static void cmd_snap(uam_monitor_call *c, void *ctx)
             return;
         }
         snap_fields(c, name, s);
-        uam_snapshot_free(from_file);
+        forget_snap(st, from_file);
         mon_revive(st->mon, "snap");
         return;
     }
@@ -198,6 +207,7 @@ static void cmd_snap(uam_monitor_call *c, void *ctx)
             uam_monitor_fail(c, "snap: no snapshot '%s'", name);
             return;
         }
+        uam_snapshot_forget(st->m, slot->s);
         drop_snap(slot);
         return;
     }
