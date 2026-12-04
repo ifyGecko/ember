@@ -19,6 +19,7 @@
 #include "uam/dev/i8237.h"
 #include "uam/dev/ide.h"
 #include "uam/dev/nvme.h"
+#include "uam/dev/pci.h"
 #include "uam/isa/mips32.h"
 #include "uam/machine.h"
 #include "uam/snapshot.h"
@@ -903,8 +904,11 @@ static void test_disk_state(void)
             dev = uam_ide_create("ide", 0xFFFE, 3, 0);
             CHECK(uam_ide_attach(dev, 0, 1, bd, false) == UAM_OK, "ide: attach");
         } else if (bd && k == 2) {
+            uam_pci_bus *pb = uam_pci_bus_create("pci", &m.bus, 0x10000000000ull);
+            uam_machine_add_device(&m, uam_pci_bus_device(pb));   /* frees the function's tables */
             dev = uam_nvme_create("nvme", 0xFFFE, 2, 0);
             CHECK(uam_nvme_attach(dev, 1, bd) == UAM_OK, "nvme: attach");
+            CHECK(uam_pci_register(pb, uam_nvme_func(dev), 3, 0) == UAM_OK, "nvme: register");
         } else if (bd) {
             uam_device *dma = uam_i8237_create("dma", &m.bus);
             uam_machine_add_device(&m, dma);
