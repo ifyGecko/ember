@@ -79,15 +79,15 @@ struct mon_io {
     unsigned     n_ln;
     unsigned     link_tap_serial[MAX_TAPS];   /* clients that tap the links */
     mon_cursor   cur[MAX_CURSORS];
+    mon_cursor   scratch;   /* a script or the debugger: no place to keep (cursor) */
 };
 
 /* The client's place in chardev k's output (created at the output's end: from now on). */
 static mon_cursor *cursor(mon_io *io, unsigned serial, unsigned k)
 {
-    static mon_cursor scratch;   /* a script or the debugger: no place to keep */
     if (!serial) {
-        scratch = (mon_cursor){ .cd = k, .at = io->cd[k].total };
-        return &scratch;
+        io->scratch = (mon_cursor){ .cd = k, .at = io->cd[k].total };
+        return &io->scratch;
     }
     mon_cursor *free_c = NULL;
     for (unsigned i = 0; i < MAX_CURSORS; i++) {
@@ -97,8 +97,8 @@ static mon_cursor *cursor(mon_io *io, unsigned serial, unsigned k)
             free_c = &io->cur[i];
     }
     if (!free_c) {   /* cannot happen (8 clients, MAX_CHARDEVS chardevs): forget nothing */
-        scratch = (mon_cursor){ .serial = serial, .cd = k, .at = io->cd[k].total };
-        return &scratch;
+        io->scratch = (mon_cursor){ .serial = serial, .cd = k, .at = io->cd[k].total };
+        return &io->scratch;
     }
     *free_c = (mon_cursor){ .serial = serial, .cd = k, .at = io->cd[k].total };
     return free_c;

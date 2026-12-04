@@ -117,18 +117,17 @@ struct uam_monitor {
     client            *timed_cl;      /* runs them: a script client that lives on (its cpu) */
 };
 
-/* uam_monitor_offer_command: offered per machine, before a monitor exists. */
+/* uam_monitor_offer_command: offered per machine (m->monitor_offers), before a monitor
+ * exists. */
 typedef struct offered {
-    uam_machine   *m;
     char          *name, *usage, *help;
     unsigned       flags;
     uam_monitor_fn fn;
     void          *ctx;
     struct offered *next;
 } offered;
-static offered *g_offered;
 static uam_status take_offered(uam_monitor *mon);
-static void       forget_offered(const uam_machine *m);
+static void       forget_offered(uam_machine *m);
 
 struct uam_monitor_call {
     uam_monitor *mon;
@@ -1090,8 +1089,8 @@ static void listener_readable(void *ctx, int fd)
 
 uam_status uam_monitor_listen(uam_monitor *mon, const char *spec, char *err, size_t errlen)
 {
+    char dummy[2];
     if (!err || !errlen) {
-        static char dummy[2];
         err = dummy;
         errlen = sizeof(dummy);
     }
@@ -1862,7 +1861,7 @@ uam_status uam_monitor_offer_command(uam_machine *m, const char *name, const cha
     offered *o = calloc(1, sizeof(*o));
     if (!o)
         return UAM_ERR_NOMEM;
-    *o = (offered){ .m = m, .name = strdup(name), .usage = strdup(usage ? usage : ""),
+    *o = (offered){ .name = strdup(name), .usage = strdup(usage ? usage : ""),
                     .help = strdup(help ? help : ""), .flags = flags, .fn = fn, .ctx = ctx };
     if (!o->name || !o->usage || !o->help) {
         free(o->name);
@@ -1871,41 +1870,41 @@ uam_status uam_monitor_offer_command(uam_machine *m, const char *name, const cha
         free(o);
         return UAM_ERR_NOMEM;
     }
-    offered **tail = &g_offered;
-    while (*tail)
-        tail = &(*tail)->next;
-    *tail = o;
+    offered *last = m->monitor_offers;
+    while (last && last->next)
+        last = last->next;
+    if (last)
+        last->next = o;
+    else
+        m->monitor_offers = o;
+    m->monitor_offers_fini = forget_offered;
     return UAM_OK;
 }
 
 /* The board's offered commands, once the monitor's own are in (a board may replace one). */
 static uam_status take_offered(uam_monitor *mon)
 {
-    for (offered *o = g_offered; o; o = o->next)
-        if (o->m == mon->m) {
-            uam_status st = uam_monitor_add_command(mon, o->name, o->usage, o->help, o->flags,
-                                                    o->fn, o->ctx);
-            if (st != UAM_OK)
-                return st;
-        }
+    for (offered *o = mon->m->monitor_offers; o; o = o->next) {
+        uam_status st = uam_monitor_add_command(mon, o->name, o->usage, o->help, o->flags,
+                                                o->fn, o->ctx);
+        if (st != UAM_OK)
+            return st;
+    }
     return UAM_OK;
 }
 
-/* The machine's offered commands go with its monitor. */
-static void forget_offered(const uam_machine *m)
+/* The machine's offered commands go with its monitor (or with the machine). */
+static void forget_offered(uam_machine *m)
 {
-    for (offered **p = &g_offered; *p;) {
-        offered *o = *p;
-        if (o->m != m) {
-            p = &o->next;
-            continue;
-        }
-        *p = o->next;
+    for (offered *o = m->monitor_offers, *next; o; o = next) {
+        next = o->next;
         free(o->name);
         free(o->usage);
         free(o->help);
         free(o);
     }
+    m->monitor_offers = NULL;
+    m->monitor_offers_fini = NULL;
 }
 
 /* The next timed line's instruction count (UINT64_MAX: none). */

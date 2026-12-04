@@ -124,6 +124,8 @@ void uam_machine_fini(uam_machine *m)
         m->board_fini(m);
     m->board_fini = NULL;
     uam_machine_heaps_fini(m);
+    if (m->monitor_offers_fini)
+        m->monitor_offers_fini(m);
     uam_exec_fini(&m->exec);
     for (uint32_t i = 0; i < m->n_aps; i++) {
         uam_exec_fini(m->ap_execs[i]);
