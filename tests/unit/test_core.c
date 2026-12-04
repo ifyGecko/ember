@@ -19,6 +19,15 @@
 #include <unistd.h>
 
 #include "uam/bus.h"
+#include "uam/dev/acpi_pm.h"
+#include "uam/dev/apic.h"
+#include "uam/dev/clint.h"
+#include "uam/dev/gptimer.h"
+#include "uam/dev/hpet.h"
+#include "uam/dev/i8254.h"
+#include "uam/dev/mc146818.h"
+#include "uam/dev/mcs51_timer.h"
+#include "uam/dev/z80_ctc.h"
 #include "uam/dev/cfi_flash.h"
 #include "uam/dev/ahci.h"
 #include "uam/dev/i8237.h"
@@ -2201,6 +2210,66 @@ static void test_elf_bounds(void)
 }
 
 /* ------------------------------------------------------------------------ */
+/* Device destroy cancels the device's timers                               */
+/* ------------------------------------------------------------------------ */
+
+typedef struct dev_write { uint64_t off; unsigned size; uint64_t val; } dev_write;
+
+/* Reset `d`, program it with `w` (straight through its ops, no bus), check a
+ * timer is armed, destroy it, and check nothing is armed any more and that
+ * running time far ahead touches nothing (AddressSanitizer sees a dangling
+ * timer here). */
+static void destroy_disarms(uam_sched *s, uint64_t *icount, uam_device *d,
+                            const dev_write *w, unsigned n)
+{
+    CHECK(d != NULL, "create a device");
+    if (!d)
+        return;
+    const char *type = d->ops->type;
+    *icount = 0;   /* each device starts at time 0 (nothing is armed in between) */
+    if (d->ops->reset)
+        d->ops->reset(d);
+    for (unsigned i = 0; i < n; i++)
+        CHECK(d->ops->write(d, w[i].off, w[i].size, w[i].val) == UAM_OK, "%s: write 0x%llx",
+              type, (unsigned long long)w[i].off);
+    CHECK(uam_sched_count(s) > 0, "%s: programming it arms a timer", type);
+    d->ops->destroy(d);
+    CHECK(uam_sched_count(s) == 0, "%s: destroy leaves %u timers armed", type, uam_sched_count(s));
+    CHECK(uam_sched_check(s), "%s: the timer list is consistent", type);
+    *icount += UINT64_C(1) << 40;
+    uam_sched_run_due(s);
+}
+
+static void test_destroy_cancels_timers(void)
+{
+    uint64_t icount = 0;
+    uam_sched s;
+    uam_sched_init(&s, &icount);
+
+    destroy_disarms(&s, &icount, uam_gptimer_create("gpt", &s),
+                    (const dev_write[]){ { 0x8, 4, 100 }, { 0x0, 4, 1 } }, 2);
+    destroy_disarms(&s, &icount, uam_clint_create_harts("clint", &s, 2),
+                    (const dev_write[]){ { 0x4000, 8, 1u << 20 }, { 0x4008, 8, 1u << 21 } }, 2);
+    destroy_disarms(&s, &icount, uam_hpet_create("hpet", &s, 1000000000u),
+                    (const dev_write[]){ { 0x108, 8, 1000 }, { 0x128, 8, 2000 }, { 0x10, 8, 1 } }, 3);
+    destroy_disarms(&s, &icount, uam_i8254_create("pit", &s, 1000000000u),
+                    (const dev_write[]){ { 3, 1, 0x34 }, { 0, 1, 0x00 }, { 0, 1, 0x10 } }, 3);
+    destroy_disarms(&s, &icount, uam_lapic_create("lapic", &s, 1000000000u, 100000000u, 0),
+                    (const dev_write[]){ { 0xF0, 4, 0x1FF }, { 0x320, 4, 0x20 }, { 0x380, 4, 1000 } }, 3);
+    destroy_disarms(&s, &icount, uam_mc146818_create("rtc", &s, 1000000000u, 0),
+                    (const dev_write[]){ { 0, 1, 0x0B }, { 1, 1, 0x40 | 0x10 | 0x02 } }, 2);
+    destroy_disarms(&s, &icount, uam_mcs51_timer_create("t51", &s),
+                    (const dev_write[]){ { 1, 1, 0x11 }, { 0, 1, 0x50 } }, 2);
+    destroy_disarms(&s, &icount, uam_z80_ctc_create("ctc", &s),
+                    (const dev_write[]){ { 0, 1, 0x85 }, { 0, 1, 10 }, { 3, 1, 0x05 }, { 3, 1, 20 } }, 4);
+    static const uam_acpi_pm_layout pm_lay = {
+        .size = 0x20, .pm1_evt = 0, .pm1_cnt = 4, .pm_tmr = 8, .gpe0 = 0x10, .gpe0_len = 4,
+    };
+    destroy_disarms(&s, &icount, uam_acpi_pm_create("pm", &s, 1000000000u, &pm_lay, NULL),
+                    (const dev_write[]){ { 2, 2, 1 } }, 1);
+}
+
+/* ------------------------------------------------------------------------ */
 /* Signal rewiring: a sink a line is pulled from sees the line go low        */
 /* ------------------------------------------------------------------------ */
 
@@ -2312,6 +2381,7 @@ int main(void)
     test_master_abort();
     test_x86_cpuid_hook();
     test_signal_rewire();
+    test_destroy_cancels_timers();
     test_abi();
     printf("test_core: %d/%d checks passed\n", n_checks - n_failed, n_checks);
     return n_failed ? 1 : 0;
