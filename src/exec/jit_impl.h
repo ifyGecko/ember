@@ -179,6 +179,7 @@ struct uam_jit {
     bool         key_valid;
     uint32_t     key_tc, key_xgen;
     unsigned     key_priv;
+    uint64_t     key_code;   /* cpu->code_key */
     /* an EXIT that missed its link in the last native run, to link to the next block */
     jit_slot    *pend_slot;
     uint64_t     pend_pc;

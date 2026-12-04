@@ -41,8 +41,8 @@
  * exhausted), chain budget left (host polling), and the link current: a slot's epoch
  * compared, or a constant EXIT's jump still linked. The
  * epoch moves on whenever a linked block may have become invalid: a block freed or
- * gone stale (uam_tcache.gen), a translation change (cpu->xlate_gen) or a privilege
- * change (cpu->priv). Bridges stop the chain if the bus mapping (direct_gen) or the
+ * gone stale (uam_tcache.gen), a translation change (cpu->xlate_gen), a privilege
+ * change (cpu->priv) or a change of the ISA's code key (cpu->code_key). Bridges stop the chain if the bus mapping (direct_gen) or the
  * next timer changed during the block. Interrupts are only taken by the run loop, so
  * this relies on everything that can make isa->irq_take() newly succeed (a line
  * change, an interrupt-enable or software-interrupt write) requesting an exit, as an

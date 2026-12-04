@@ -107,6 +107,7 @@ uam_status uam_exec_init(uam_exec *x, uam_cpu *cpu, uam_sched *sched)
     uam_status st = uam_tcache_init(&x->tc, cpu->bus);
     x->tc.remap = block_still_mapped;
     x->tc.remap_ctx = x;
+    x->tc.code_key = &cpu->code_key;
     /* Every executor on the bus hears of code writes and map changes. */
     if (st == UAM_OK && (st = uam_bus_add_code_write_hook(cpu->bus, on_code_write, x)) != UAM_OK)
         uam_tcache_fini(&x->tc);

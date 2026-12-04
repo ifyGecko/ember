@@ -1257,9 +1257,14 @@ void uam_jit_run(uam_jit *j, const uam_block *blk, uint64_t *temps, uam_jit_chai
      * Those native code compares (computed EXITs, the jump table) die with the epoch;
      * the direct jumps of constant EXITs are unlinked here, one by one. Native code runs
      * between two such points with the links it had at the first or made since, exactly
-     * as it does with slots compared against jc->epoch. */
+     * as it does with slots compared against jc->epoch.
+     * The code key (cpu.h) is part of the epoch like the privilege level. Ending the block
+     * that changes it (the ISA requests an exit) is not enough on its own: the jump table
+     * is shared by every block and matches the target pc alone, so a block translated
+     * under one key could reach, through an entry made under another, a block translated
+     * under that other key. */
     if (!j->key_valid || x->tc.gen != j->key_tc || cpu->xlate_gen != j->key_xgen
-        || cpu->priv != j->key_priv) {
+        || cpu->priv != j->key_priv || cpu->code_key != j->key_code) {
         jc->epoch++;
         for (uint32_t k = 0; k < j->n_linked; k++)
             if (j->linked[k].gen == j->arena_gen)   /* else gone with its code */
@@ -1269,6 +1274,7 @@ void uam_jit_run(uam_jit *j, const uam_block *blk, uint64_t *temps, uam_jit_chai
         j->key_tc = x->tc.gen;
         j->key_xgen = cpu->xlate_gen;
         j->key_priv = cpu->priv;
+        j->key_code = cpu->code_key;
     }
     /* The last native block's EXIT missed its link and led here: link it. The run loop
      * just validated blk for the current epoch and has nothing to do before entering it

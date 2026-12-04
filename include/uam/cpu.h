@@ -205,6 +205,11 @@ typedef struct uam_cpu {
     bool                  waiting;         /* idle in WAIT until isa->irq_wakeup() */
     unsigned              priv;            /* current privilege level (ISA-defined); translated
                                             * code is only reused at the same level */
+    /* A second key, owned by the ISA, for state a lifter bakes into the code it emits that
+     * the pc and priv do not determine: translated code is only reused while this is equal
+     * (0 for an ISA that has nothing to put here). An ISA that changes it requests an exit
+     * (uam_cpu_request_exit), as for a change of priv. */
+    uint64_t              code_key;
     uint32_t              xlate_gen;       /* bumped by uam_cpu_xlate_changed() */
     /* isa->translate has answered from tables in guest memory (neither uam_xlate.fixed
      * nor .regs_only) since the last uam_cpu_xlate_changed: translations that memory

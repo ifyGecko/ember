@@ -73,6 +73,8 @@ void x86_seg_set(uam_cpu *cpu, unsigned seg, uint16_t sel, uint64_t base, uint32
     uam_cpu_reg_write(cpu, X86_OFF_SEG_BASE(seg), 64, base);
     uam_cpu_reg_write(cpu, X86_OFF_SEG_LIMIT(seg), 32, limit);
     uam_cpu_reg_write(cpu, X86_OFF_SEG_ATTR(seg), 16, attr);
+    if (seg == X86_SEG_CS)
+        x86_update_code_key(cpu);
 }
 
 /* Real-mode load: selector and base change, the hidden limit and attributes stay. */
@@ -80,6 +82,20 @@ void x86_seg_set_real(uam_cpu *cpu, unsigned seg, uint16_t sel)
 {
     uam_cpu_reg_write(cpu, X86_OFF_SEG_SEL(seg), 16, sel);
     uam_cpu_reg_write(cpu, X86_OFF_SEG_BASE(seg), 64, (uint64_t)sel << 4);
+    if (seg == X86_SEG_CS)
+        x86_update_code_key(cpu);
+}
+
+/* The lifter bakes the CS base into 16- and 32-bit code (a relative branch's IP wrap, the
+ * I/O-restart RIP): blocks are keyed by it there. 64-bit code ignores the base and keeps
+ * the key 0, so a 64-bit guest never changes it. */
+void x86_update_code_key(uam_cpu *cpu)
+{
+    uint64_t k = x86_priv_code(cpu->priv) == X86_CODE64 ? 0 : x86_seg_base(cpu, X86_SEG_CS);
+    if (k != cpu->code_key) {
+        cpu->code_key = k;
+        uam_cpu_request_exit(cpu);
+    }
 }
 
 /* ---- operating mode ------------------------------------------------------ */
@@ -120,6 +136,7 @@ void x86_update_priv(uam_cpu *cpu)
         cpu->priv = p;
         uam_cpu_request_exit(cpu);
     }
+    x86_update_code_key(cpu);   /* the code size may have changed */
 }
 
 uam_status x86_raise(uam_cpu *cpu, unsigned vec, bool has_err, uint32_t err)

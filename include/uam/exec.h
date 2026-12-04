@@ -70,7 +70,8 @@ struct uam_tc_entry;
  * Blocks are keyed by guest (virtual) pc. A block stays valid while
  *   - the generation of every (physical) code page it covers is unchanged
  *     (the bus bumps it on any write to a page holding translated code),
- *   - the hart runs at the privilege level the block was translated at, and
+ *   - the hart runs at the privilege level the block was translated at, and under the
+ *     same code key (cpu->code_key, through `code_key`; NULL: always 0), and
  *   - if any of its code was fetched through a non-fixed mapping
  *     (uam_xlate.fixed == false), cpu->xlate_gen is unchanged - or, after it
  *     changed, the `remap` callback confirms that the block's pages still
@@ -91,6 +92,8 @@ typedef struct uam_tcache {
     uam_tcache_remap_fn   remap;    /* optional, see above */
     void                 *remap_ctx;
     struct uam_tc_entry  *retired;  /* flushed, not yet freed (uam_tcache_reap) */
+    const uint64_t       *code_key; /* the hart's code key (NULL: always 0); the executor
+                                     * points it at cpu->code_key */
 } uam_tcache;
 
 uam_status uam_tcache_init(uam_tcache *tc, uam_bus *bus);

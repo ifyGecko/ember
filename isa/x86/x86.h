@@ -463,6 +463,7 @@ uam_status x86_lift(uam_lift_ctx *lc);
 uint32_t x86_get_rflags(uam_cpu *cpu);
 void     x86_set_rflags(uam_cpu *cpu, uint32_t v);   /* every bit, no checks */
 void     x86_update_priv(uam_cpu *cpu);              /* recompute cpu->priv from state */
+void     x86_update_code_key(uam_cpu *cpu);          /* recompute cpu->code_key (CS base) */
 uint64_t x86_seg_base(uam_cpu *cpu, unsigned seg);
 uint16_t x86_seg_sel(uam_cpu *cpu, unsigned seg);
 uint16_t x86_seg_attr(uam_cpu *cpu, unsigned seg);

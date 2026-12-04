@@ -613,6 +613,26 @@ static void test_hlt(bool jit)
     uam_machine_fini(&m);
 }
 
+/* One linear address reached under two CS bases: a relative jump there wraps IP at 64 KiB
+ * under one base and not under the other, so the code translated under the first must not
+ * run under the second. */
+static void test_cs_base_key(bool jit)
+{
+    uam_machine m;
+    machine(&m, NULL, jit);
+    PUT(&m, CODE, 0xEA, 0xF0, 0xFF, 0x00, 0x10);      /* jmp far 1000:FFF0 (linear 1FFF0) */
+    PUT(&m, 0x1FFF0, 0xEB, 0x20);                     /* jmp short +0x20 */
+    /* 1000:FFF0: IP FFF2 + 20 wraps to 0012, linear 10012 */
+    PUT(&m, 0x10012, 0x43, 0xEA, 0x00, 0x00, 0xFF, 0x1F);   /* inc bx; jmp far 1FFF:0000 */
+    /* 1FFF:0000 is linear 1FFF0 again: IP 0002 + 20 = 0022, linear 20012 */
+    PUT(&m, 0x20012, 0x41, SPIN);                     /* inc cx; jmp $ */
+    run(&m, CODE, 50);
+    EQ64(gpr(&m, X86_RBX), 1, "1000:FFF0 jumped to 1000:0012 once");
+    EQ64(gpr(&m, X86_RCX), 1, "1FFF:0000 jumped to 1FFF:0022");
+    EQ64(m.cpu.pc, 0x20013, "spinning at 1FFF:0023");
+    uam_machine_fini(&m);
+}
+
 /* ---- exceptions ------------------------------------------------------------------ */
 
 static void test_real_exceptions(bool jit)
@@ -1773,6 +1793,7 @@ int main(void)
         test_shadow_cross(jit);
         test_shadow_hook(jit);
         test_hlt(jit);
+        test_cs_base_key(jit);
         test_real_exceptions(jit);
         test_prot_exceptions(jit);
         test_long_exceptions(jit);

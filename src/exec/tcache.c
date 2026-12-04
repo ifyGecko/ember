@@ -15,6 +15,7 @@ struct uam_tc_entry {
     uint64_t             pc;
     uam_block           *blk;
     unsigned             priv;       /* privilege level the block was translated at */
+    uint64_t             code_key;   /* the ISA's code key it was translated under (cpu.h) */
     bool                 mapped;     /* fetched through a non-fixed translation */
     bool                 remappable; /* may be revalidated through tc->remap */
     uint32_t             xlate_gen;  /* cpu->xlate_gen at translation (if mapped) */
@@ -37,6 +38,7 @@ uam_status uam_tcache_init(uam_tcache *tc, uam_bus *bus)
     tc->n_blocks = 0;
     tc->bus = bus;
     tc->retired = NULL;
+    tc->code_key = NULL;
     tc->buckets = calloc(tc->n_buckets, sizeof(*tc->buckets));
     tc->recent = calloc(TC_RECENT, sizeof(*tc->recent));
     return tc->buckets && tc->recent ? UAM_OK : UAM_ERR_NOMEM;
@@ -91,11 +93,17 @@ void uam_tcache_fini(uam_tcache *tc)
     tc->recent = NULL;
 }
 
-static bool still_valid(uam_tcache *tc, struct uam_tc_entry *e, unsigned priv,
+/* The code key current now (cpu.h): what blocks are looked up and inserted under. */
+static uint64_t code_key(const uam_tcache *tc)
+{
+    return tc->code_key ? *tc->code_key : 0;
+}
+
+static bool still_valid(uam_tcache *tc, struct uam_tc_entry *e, unsigned priv, uint64_t key,
                         uint32_t xlate_gen)
 {
     const uam_block *blk = e->blk;
-    if (e->priv != priv)
+    if (e->priv != priv || e->code_key != key)
         return false;
     if (e->checked != tc->bus->code_gen) {   /* no code page changed since: skip the lookups */
         for (uint32_t i = 0; i < blk->n_pages; i++)
@@ -121,8 +129,9 @@ uam_block *uam_tcache_lookup(uam_tcache *tc, uint64_t pc, unsigned priv, uint32_
 uam_block *uam_tcache_find(uam_tcache *tc, uint64_t pc, unsigned priv, uint32_t xlate_gen,
                            int8_t **spin)
 {
+    const uint64_t key = code_key(tc);
     struct uam_tc_entry *r = tc->recent[recent_slot(pc)];
-    if (r && r->pc == pc && still_valid(tc, r, priv, xlate_gen)) {
+    if (r && r->pc == pc && still_valid(tc, r, priv, key, xlate_gen)) {
         if (spin)
             *spin = &r->spin;
         return r->blk;
@@ -132,14 +141,14 @@ uam_block *uam_tcache_find(uam_tcache *tc, uint64_t pc, unsigned priv, uint32_t 
         struct uam_tc_entry *e = *pp;
         if (e->pc != pc)
             continue;
-        if (still_valid(tc, e, priv, xlate_gen)) {
+        if (still_valid(tc, e, priv, key, xlate_gen)) {
             tc->recent[recent_slot(pc)] = e;
             if (spin)
                 *spin = &e->spin;
             return e->blk;
         }
         /* Stale: its code was overwritten, its mapping changed, or it was
-         * translated at another privilege level. Drop it (only the run loop looks
+         * translated at another privilege level or code key. Drop it (only the run loop looks
          * blocks up, between blocks: none of this executor's is running). */
         if (tc->recent[recent_slot(pc)] == e)
             tc->recent[recent_slot(pc)] = NULL;
@@ -195,6 +204,7 @@ uam_status uam_tcache_insert_ex(uam_tcache *tc, uam_block *blk, unsigned priv, b
             tc->gen++;
             e->blk = blk;
             e->priv = priv;
+            e->code_key = code_key(tc);
             e->mapped = mapped;
             e->remappable = remappable;
             e->xlate_gen = xlate_gen;
@@ -209,6 +219,7 @@ uam_status uam_tcache_insert_ex(uam_tcache *tc, uam_block *blk, unsigned priv, b
     e->pc = blk->guest_pc;
     e->blk = blk;
     e->priv = priv;
+    e->code_key = code_key(tc);
     e->mapped = mapped;
     e->remappable = remappable;
     e->xlate_gen = xlate_gen;
