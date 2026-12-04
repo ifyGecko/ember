@@ -9,7 +9,8 @@ exactly deterministic and with good speed. This document says what has to be bui
 and why.
 
 The method is **modular and opt-in**. A board is assembled from bricks: harts, address
-spaces, clocks, wires, devices, ports, a runner, backends. There is a short, closed list of
+spaces, clocks, wires, devices, ports, instruments, a runner, backends. There is a short,
+closed list of
 brick kinds, and every capability ember offers is one brick of one of those kinds. A board
 developer answers one question, "what does my machine have?", and places those bricks. There
 is no table of settings to study: a board that never places a cycle clock never reads about
@@ -34,7 +35,9 @@ These govern every section below. A proposal that breaks one is wrong, however u
    costs, so the developer makes the trade knowingly.
 3. **The list of kinds is closed** (section 4). A new capability is a new brick of an
    existing kind, or a library built from bricks. A capability that needs a new kind means
-   the design is wrong and is to be revisited, not patched.
+   the design is wrong and is to be revisited, not patched. The list was tested once, before
+   any code, against everything in the tree and against how other frameworks divide their
+   parts (section 15); that test turned nine kinds into eleven.
 4. **Bricks of one kind share one contract.** A device is written once and works with every
    clock, every address space, every runner. So the contracts change one time (the
    "contract" part of each section of 5), in a way that costs the default nothing. After
@@ -211,22 +214,30 @@ piece of work; this design only has to make sure the core does not stand in thei
 
 ### 4.1 The kinds
 
-Nine kinds. Each is an interface ember has today, widened once.
+Eleven kinds. Each is something ember has today, named and widened once.
 
 | Kind | What it is | Today | Section |
 |---|---|---|---|
+| **world** | the table the machines stand on: holds the machines, what runs between them, and the messages in flight | `uam_link_world`, `uam_link_hub` | 5.10 |
 | **machine** | the baseplate: holds the bricks below, names them, resets, saves and restores them | `uam_machine` | 5.1 |
-| **hart** | a processor: an ISA, a translator, a view of memory | `uam_cpu` and its ISA module | 5.2 |
+| **hart** | a processor: an ISA, a translator, a view of memory | `uam_cpu`, its ISA module, the translating half of `uam_exec` | 5.2 |
 | **address space** | what a master reaches at an address; regions of RAM, ROM and MMIO | `uam_bus` | 5.3 |
 | **clock** | a point in virtual time and a rate; what a tick is | `uam_sched` | 5.4 |
 | **wire** | a line between parts: a level, a shared line, a value | `uam_signal` | 5.5 |
 | **device** | a model with registers and behaviour | `uam_device` | 5.6 |
-| **port** | a timed message edge, the only way two machines meet | `uam/link.h` | 5.7 |
-| **runner** | who executes when, on which host threads | `uam_exec`, `uam_link_world_run` | 5.8 |
+| **port** | a typed connection that carries a transaction: a direct call inside a machine, a timed message between machines | `uam/link.h`; function pointers boards wire by hand | 5.7 |
+| **instrument** | something placed on a hart or an address space that observes or alters execution | coverage, compare logging, the return guard, guards, the guarded heap, rules, the uninitialised-read check | 5.11 |
+| **runner** | who executes when, on which host threads | the run loop of `uam_exec`, `uam_link_world_run`, `uam_host` | 5.8 |
 | **backend** | the host side of a device: a console, a network, a disk image, a screen | chardev, netdev, blockdev | 5.9 |
 
 Above the bricks sit **libraries** (section 6): register tables, peripheral buses, storage
 media, software float. A library is made of bricks or helps to write one; it adds no kind.
+
+Not kinds, and why: an **ISA module** and a **CPU model** are the type and a parameter of a
+hart; a **peripheral bus** (PCI, I2C) is a library of devices joined by ports; an **interrupt
+controller** is a device with wires and a port; a **board** is the code that places bricks,
+with its options and images as parameters; the **monitor, gdb stub, traces, snapshots and
+the fuzz harness** are tools that act on a world from outside (8.1).
 
 ### 4.2 How a board is assembled
 
@@ -240,16 +251,18 @@ uam_machine_add_harts(m, &isa, 1);          /* default clock, default address sp
 uam_machine_add_device(m, &console_ops, base);
 
 /* A board that needs more places more. */
-uam_machine *m  = uam_machine_new("main");
+uam_world   *w  = uam_world_new();                      /* 5.10 */
+uam_machine *m  = uam_machine_new_in(w, "main");
 uam_space   *as = uam_space_new(m, "bus");              /* 5.3 */
 uam_clock   *ck = uam_clock_cycles(m, 8000000);         /* 5.4: placing it is the choice */
 uam_hart    *h  = uam_machine_add_hart(m, &isa, as, ck);
 uam_wire    *iq = uam_wire_open_drain(m, "irq");        /* 5.5 */
 
-uam_machine *aux = uam_machine_new("aux");              /* a second machine */
+uam_machine *aux = uam_machine_new_in(w, "aux");        /* a second machine */
 uam_port_connect(m, aux, latency);                      /* 5.7 */
+uam_instrument_place(h, &coverage);                     /* 5.11 */
 
-uam_run(board, uam_runner_threads());                   /* 5.8: both machines */
+uam_world_run(w, uam_runner_threads());                 /* 5.8: both machines */
 ```
 
 What follows from building this way:
@@ -265,18 +278,35 @@ What follows from building this way:
 
 ### 4.3 Sealing
 
-A machine is sealed once, before its first instruction. Sealing:
+A world is sealed once, before its first instruction. Sealing:
 
 1. fills every empty place with the default brick (rule 6);
 2. runs the fit check (rule 7, section 7);
-3. fixes what translated code depends on: which clock a hart counts on, which memory path
-   its loads take, which opcode profiles its ISA emits. The JIT emits code for exactly the
-   bricks present (rule 5);
-4. records the list of bricks, which a snapshot carries. A snapshot is refused by a machine
+3. fixes what translated code and thread placement depend on (the table below). The JIT
+   emits code for exactly the bricks present (rule 5);
+4. records the list of bricks, which a snapshot carries. A snapshot is refused by a world
    built otherwise.
 
-After sealing, bricks are added and removed only through the hot-plug path (5.1), at a
-virtual time.
+Construction is in two passes, so that the order in which a board creates bricks stops
+mattering: first every brick is created and given its parameters, with no side effects;
+then, at sealing, each brick is finished and may call its neighbours. (Today boards carry
+ordering rules by hand: configure a CPU model after the machine exists and before the first
+reset, add machine-wide hooks only after the harts, bind a link node before the first
+snapshot.)
+
+**What is fixed when.** From an audit of what emitted code and executor state hold:
+
+| When | What | Why |
+|---|---|---|
+| when ember is built | page size; size and layout of the data TLB | immediates in every emitted memory access |
+| at sealing | a hart's ISA, its CPU model and features | lifters read them at translate time and nothing flushes; register-file offsets and helper ids are immediates |
+| at sealing | byte order of a hart (where the ISA does not switch it at run time) | a swap is emitted or not |
+| at sealing | which clock brick a hart counts on, and its tick scheme | the count per instruction is emitted code |
+| at sealing | the most harts a machine can hold | a hart added later is a parked one enabled (5.1) |
+| at sealing | which machine a brick belongs to; every latency between machines | thread placement and lookahead stand on them |
+| at sealing | which connections are pluggable (5.1) | everything else may be held by direct pointer |
+| any time, already | enabling, disabling and moving a region; privilege and mode; guest mappings; guest code bytes; deadlines; a clock node's rate; instruments placed and removed; chaining; translator on or off | each has a generation counter, a cache key or a flush today |
+| any time, through hot-plug | devices, wires and ports in declared slots; regions added and removed; parked harts enabled | 5.1 |
 
 ### 4.4 What every brick owes
 
@@ -321,9 +351,27 @@ reach part of a machine.
 |---|---|---|
 | **machine** (default) | one root reset; today | none |
 | **reset / power domain** | a node devices are placed under | a walk of the node on reset |
-| **hot-plug** | devices, wires and harts added and removed while the machine runs (a cartridge, a USB device, a PCI card, a processor), at a virtual time | the topology becomes part of the snapshot |
+| **slot** | a declared place where a brick may be plugged and unplugged while the machine runs (a cartridge, a USB device, a PCI card), at a virtual time | the topology becomes part of the snapshot |
+| **parked hart** | a hart placed before sealing and not yet running; "adding a processor" enables it | the hart's memory |
 
-A hot-plug event a person causes is recorded in the input log (5.9).
+*How hot-plug works.* A connection is one of three classes, declared when the board is
+built: **fixed** (the default; either end may hold the other by pointer), **pluggable** (a
+slot), or **switched** among alternatives all present from the start (a banked region, a
+region that firmware enables and moves; this exists today). Only the last two change after
+sealing.
+
+- A plug or unplug happens between blocks, never from inside a device access: discarding
+  translations while a block runs frees what the interpreter is reading.
+- **Unplugging is the hard half.** A device's timers are cancelled, its wires are driven to
+  their idle level and disconnected, its regions are removed. What has no generic answer
+  today is one device holding a raw pointer to another. So a device in a slot reaches other
+  bricks only through wires and ports (5.5, 5.7), which the machine knows and can cut.
+- **The address space must learn two things:** removing a region (no such call exists; a
+  region can only be disabled), and adding one with the same invalidation enabling one has
+  (today adding flushes the bus caches but does not unlink chained translations).
+- A hart is never created while running. No translated code of another hart depends on the
+  count, but the executor, the tools and several devices size themselves by it once.
+- A hot-plug event a person causes is recorded in the input log (5.9).
 
 **Default:** one machine, one reset, a fixed topology.
 
@@ -362,6 +410,18 @@ cannot be two).
   all threads (one inferior per ISA, 5.1); processor 0's executor is the controller and
   its platform view the one between slices (`switch_in`), which becomes a view per
   processor.
+- **`uam_exec` is two things** and is cut in two: the translator, its cache, hooks and
+  passes belong to the hart; slices, stop and reset requests and the host loop belong to
+  the runner (5.8).
+- **A hart has ports and register spaces of its own.** Today a board installs function
+  pointers into the ISA module for what a wire cannot carry: the interrupt acknowledge that
+  returns a vector (x86, Z80, AVR32, AVR, 8051), a vectored interrupt request of several
+  fields (MIPS), and register spaces that are not memory (x86 MSRs, PowerPC SPRs and DCRs,
+  Xtensa's external registers). The first two become ports of the hart (5.7); the last
+  become address spaces private to the hart (5.3), as x86 port I/O and the 8051's SFRs are
+  apertures already. Either can then be named, traced and connected like any other.
+- **The CPU model is a parameter of the hart, fixed at sealing** (4.3): the model setters
+  change what lifters emit and flush nothing.
 - A latent fault to fix on the way: `run_smp` tests the slice's processor for `switch_in`
   and then calls processor 0's (`src/exec/run.c`). Harmless while every processor has one
   ISA.
@@ -600,6 +660,10 @@ tri-state buses and lines between machines need more.
   its own value.
 - Inside one machine a wire is a direct call. Between two machines a wire has a latency of
   at least one tick and is delivered as a timed message (5.7).
+- A wire can be disconnected: the sink is driven to the idle level first. (Today a signal
+  can only be connected again elsewhere, and the old sink keeps its last level.)
+- The machine knows every wire by name, so boards stop writing glue sinks by hand (a
+  wired-OR computed from two levels, a line fanned out to every processor).
 
 **Bricks**
 
@@ -609,14 +673,20 @@ tri-state buses and lines between machines need more.
 | **open-drain** | several drivers; low wins; pull-up |
 | **wired-OR line** | several sources into one interrupt input |
 | **value** | N bits: a bus of wires, an analogue sample |
+| **fan-out** | one driver into several sinks, with a routing function where needed |
 | **level shifter** | joins two wires of unlike kinds |
 
 **Default:** level.
 
 ### 5.6 Device
 
-A model with registers and behaviour. Written once against the contracts of 5.3 to 5.5, it
-works on every machine.
+A model with registers and behaviour. Written once against the contracts of 5.3 to 5.5 and
+5.7, it works on every machine.
+
+A device is reached through an address space, through a port, or both. A PCI function, a
+drive on a storage controller and a sensor on an I2C bus are devices reached through a port
+of their bus's controller; today they are separate structures outside the device
+interface, which defines a device as a register file on the bus.
 
 **Contract: a device can be brought up to a time**
 
@@ -631,6 +701,9 @@ the device lazily up to the timestamp of whatever touches it.
   wait state, a DMA that steals cycles). Ignored on an instruction clock.
 - A device takes the time of the access from its clock (5.4), reads access attributes if it
   cares (5.3), and sits under a reset domain (5.1).
+- A device that masters the bus (DMA) names its address space and carries a master id.
+- A device reaches another device through a wire or a port, not through a pointer it was
+  handed, wherever either may be unplugged (5.1).
 - **Host-side work.** A device may do its work on any host thread at any time (rendering on
   the host's GPU, disk and network I/O), as long as everything the guest can see comes back
   as a timed event whose time comes from the model, not from when the host finished.
@@ -643,8 +716,26 @@ section 6 are the generic ones.
 
 ### 5.7 Port
 
-The edge between two machines. Machines meet only through timed edges, each with a declared
-latency.
+A typed connection between two bricks that carries a transaction: a request, and where the
+type has one, a reply. A wire carries a level and has no reply; a port carries everything
+else. Like a wire, it has two forms.
+
+**Contract**
+
+*Why:* inside a machine, parts call each other with more than a level: a hart asks its
+interrupt controller for a vector, an interrupt controller sends another a message, a
+function sits on a PCI bus, a drive on its controller, a floppy controller asks a DMA
+controller for a transfer. Today each is a function pointer and a context a board wires by
+hand. Such a connection has no name, cannot be traced, listed or unplugged, and assumes
+both ends are on one thread.
+
+- A port has a **type** (its transactions), two ends, and a name on each brick.
+- **Inside a machine** a port is a direct call with a reply: the cost of the function
+  pointer it replaces.
+- **Between machines** a port is a timed message with a declared latency, and a reply is a
+  second message: today's `uam/link.h`, which already says a link serves frames, bytes,
+  bus transactions and line levels.
+- A port in a slot (5.1) can be unplugged.
 
 **Why a board is a world of machines, not domains inside one executor:** ember runs several
 machines on one thread in exact time today. Making that the board model leaves each
@@ -666,7 +757,8 @@ machine's executor untouched, so a board of one machine is today's by constructi
 
 | Brick | What it is | Today |
 |---|---|---|
-| **port** | messages: mailboxes, DMA requests and completions, network frames; media `broadcast`, `p2p`, `arbitrated`, custom | `uam/link.h`, as it is |
+| **in-machine port** | a transaction between two bricks of one machine: interrupt acknowledge, a bus and its children, messages between interrupt controllers | function pointers wired by boards |
+| **cross-machine port** | messages: mailboxes, DMA requests and completions, network frames; media `broadcast`, `p2p`, `arbitrated`, custom | `uam/link.h`, as it is |
 | **cross-machine wire** | an interrupt or reset line with a latency (5.5) | new |
 | **shared region** | memory one machine owns; another machine's access is a timed request answered by the owner at the request's time. A bulk transfer (a DMA block) is one request, not one per byte | new |
 
@@ -677,7 +769,7 @@ figures for two busy guests are 7.4x slower at 500 us of latency, 22x at 50 us, 
 memory with plain loads and stores, or a line with no latency to speak of, belong in one
 machine as unlike harts (5.2). The board developer picks the boundaries.
 
-**Default:** a board of one machine has no port.
+**Default:** a board of one machine has no cross-machine port.
 
 ### 5.8 Runner
 
@@ -711,6 +803,14 @@ in hot paths:
   a world is run by one runner.
 - **The in-process hub delivers into a peer's node from the sender's thread** with no
   lock. The threaded runner replaces that path.
+
+And what a runner owns, since `uam_exec` is cut in two (5.2):
+
+- **The host event loop.** Polling of host descriptors, idle skipping and pacing attach to
+  one executor today (`uam_host`); the runner owns one loop for the world.
+- **Its own position is machine state.** Where the turn runner stands in a round is in
+  snapshots today and stays there.
+- A hub in another process is a runner that grants time to machines it does not execute.
 
 **Bricks**
 
@@ -830,8 +930,18 @@ screen's pixels go to and come from.
 nondeterminism. If everything from outside enters through a backend and is stamped with a
 virtual time there, recording it is cheap and replaying it is exact.
 
-- Input enters a machine only through a backend, as a timed event.
-- Output only ever leaves; nothing of it returns, so it cannot disturb determinism.
+Two contracts, because a backend is one of two things:
+
+- **A stream** (console, network, video, audio, input). Input enters a machine only through
+  it, as a timed event. Output only ever leaves; nothing of it returns, so it cannot
+  disturb determinism.
+- **A store** (a disk image, a flash backing file). The guest reads back what it wrote, so
+  a store is guest-visible state. Today a store's contents are outside snapshots, and a
+  run repeats only if the image is opened volatile. A store brick says which it is:
+  *volatile* (writes kept in memory, inside snapshots and fuzz restores) or *persistent*
+  (writes reach the host file; refused by fuzzing).
+- Input a tool injects (a fuzz input route, a named board input, a frame injected into a
+  port) is a stream backend whose source is the tool, so it obeys the same rule.
 - Anything read back from a host GPU depends on the host's driver: a board that feeds
   readbacks to the guest states that its determinism is per host, or renders those in
   software.
@@ -840,7 +950,9 @@ virtual time there, recording it is cheap and replaying it is exact.
 
 | Brick | What it is | Deterministic |
 |---|---|---|
-| **file and script backends** (default) | consoles from files or scripts, disk images, no live input; today's chardev, netdev, blockdev | yes |
+| **file and script streams** (default) | consoles from files or scripts, no live input; today's chardev and netdev | yes |
+| **volatile store** (default for stores) | a disk or flash image whose writes stay in memory | yes |
+| **persistent store** | writes reach the host file | no across runs |
 | **live backends** | a terminal, a socket, a host network | no, unless recorded |
 | **recorder** | placed between live backends and the machine: every input is written to an input log with its virtual time; a run with the log replays exactly | the replay is |
 | **video** | a frame of pixels at a virtual time; the backend shows or records it | output only |
@@ -850,7 +962,61 @@ virtual time there, recording it is cheap and replaying it is exact.
 The recorder turns an interactive session into a repeatable run, and a crash in it into a
 reproducer.
 
-**Default:** file and script backends; no live input.
+**Default:** file and script streams, volatile stores; no live input.
+
+### 5.10 World
+
+The table the machines stand on. One world per process run.
+
+**Contract**
+
+*Why:* several machines need something that is none of them: the media their ports share,
+the messages in flight, the common virtual time a snapshot stops at, and the thing a runner
+runs. Ember has it as `uam_link_world` and the hub; this document's earlier drafts called
+it "board", which is also the name of the code that builds it.
+
+- A world holds machines, the ports and wires between them, and their media.
+- Sealing (4.3), snapshots, the runner and every tool act on a world.
+- A machine belongs to one world for its whole life.
+
+**Bricks**
+
+| Brick | What it is |
+|---|---|
+| **world** (default) | made for a board that asks for none; holds its one machine |
+| **medium** | what a cross-machine port's frames pass through: `broadcast`, `p2p`, `arbitrated`, custom; today's hub media |
+
+**Default:** one world, one machine, nothing between.
+
+### 5.11 Instrument
+
+Something placed on a hart or an address space that observes or alters execution: coverage,
+compare logging, the return guard, guards and watches, redzones, the guarded heap, rules,
+the uninitialised-read check, pc hooks.
+
+**Contract**
+
+*Why a kind and not a tool:* an instrument lives inside the machine. It changes emitted
+code (coverage, compare logging and the return guard are IR ops; a pc hook ends a block) or
+takes pages off the inline memory path (guards, the uninitialised-read check). Several hold
+state that snapshots save. Two change what the guest computes: a rule stores into registers
+and memory, the guarded heap replaces the firmware's allocator. All of that is what a brick
+is (4.4), and the fit table of section 7 already has to speak of them.
+
+- An instrument is placed on a named hart or address space, and removed, at any time; the
+  translations it touches are discarded, as today.
+- **It says which it is: observing or altering.** A machine with only observing instruments
+  computes what it computes without them. An altering one is part of the machine's
+  identity and of its snapshots.
+- **Several can share a place.** Today the bus has one device observer and one DMA
+  observer, the hart one observer, one exception hook and one interrupt hook, and the
+  process one origin provider: the second instrument to want one loses. Each becomes a
+  list.
+- A new instrument is off until placed (rule 12).
+
+**Bricks:** the ones named above, each as it is today.
+
+**Default:** none placed.
 
 ---
 
@@ -931,6 +1097,11 @@ refuses with the two bricks and the reason. The rules known now:
 | pacer | | fuzzing, unless a recorder is placed |
 | live backend | | fuzzing, unless a recorder is placed |
 | cross-machine wire, port, shared region | a latency of at least one tick | |
+| a brick plugged after sealing | a slot of its kind, declared before sealing | being reached by pointer |
+| parked hart | to be placed before sealing | |
+| persistent store | | fuzzing |
+| an altering instrument | to be present when a snapshot made with it is restored | |
+| an instrument that watches pages | | a host-mapped space on those pages |
 
 The fuzz harness and the snapshot code are checked the same way: they state what they need
 of a machine (determinism, a turn or threaded runner), and a machine that does not fit is
@@ -953,8 +1124,12 @@ or one for the board, chosen by the fuzzer), and the fuzz harness:
 - later, one machine under test with the others' messages replayed from the baseline run,
   where the others do not depend on the input.
 
-The monitor lists a machine's bricks and each one's fit rules, so "what is this board made
+The monitor lists a world's bricks and each one's fit rules, so "what is this board made
 of" has one answer.
+
+Tools and instruments are apart: a tool (monitor, gdb stub, traces, history, snapshots, the
+fuzz harness and its campaign) acts on a world from outside and is no part of it; an
+instrument (5.11) is placed inside. A tool gets its effect by placing instruments.
 
 ### 8.2 The determinism tester
 
@@ -1042,13 +1217,15 @@ Each step leaves a board of default bricks byte-identical and is useful alone.
 1. **The default hart's cache fixes** (5.2): a data TLB per privilege level, single-page
    invalidation, mode changes that keep the mappings; measured one by one on an
    operating-system guest. Touches no contract and can start at once.
-2. **The model** (section 4): machines hold named bricks; sealing with default fill, the
-   fit check and the brick list in snapshots. With today's bricks only, so nothing a guest
-   sees changes.
+2. **The model** (section 4): a world holds machines, machines hold named bricks; two-pass
+   construction; sealing with default fill, the fit check and the brick list in snapshots.
+   With today's bricks only, so nothing a guest sees changes.
 3. **Contracts, one kind at a time,** default bricks only: clocks as objects and time of
    access (5.4); address spaces and attributes (5.3); wires (5.5); device `sync` and stall
-   cycles (5.6); unlike harts (5.2); names in the tools and reset domains (5.1); the thread
-   rules (5.8). Everything after stands on this.
+   cycles (5.6); in-machine ports in place of hand-wired function pointers (5.7); `uam_exec`
+   cut into translator and runner, and unlike harts (5.2); instruments as placed bricks
+   with shared places (5.11); the two backend contracts (5.9); names in the tools and reset
+   domains (5.1); the thread rules (5.8). Everything after stands on this.
 4. **Register tables** (6.1) and the **software float core** (6.4). Independent of the
    rest; can run beside steps 1 to 3.
 5. **Tagged caches** (5.2), after step 1 has shown how much is left to gain.
@@ -1061,7 +1238,8 @@ Each step leaves a board of default bricks byte-identical and is useful alone.
 9. **Threaded runner** (5.8): atomic grants, the determinism tester.
 10. **Bus timing** (5.4) with the stepped interpreter as its reference; video, audio, input
     and the recorder (5.9).
-11. **Peripheral buses, storage, device bases, hot-plug** (5.1, 6.2 to 6.6), as boards ask.
+11. **Peripheral buses, storage, device bases** (6.2 to 6.6), as boards ask; **slots and
+    hot-plug** (5.1) with region add and remove, after in-machine ports.
 12. **Shared translations, translations by content, host-mapped spaces** (5.2, 5.3); scale
     (section 9). **Q profile and word-addressed regions** with the first DSP ISA.
 13. **A prototype of the speculative hart runner,** then a decision.
@@ -1087,10 +1265,13 @@ Left out on purpose until the bricks exist:
 
 ## 14. Open questions
 
-- Is nine kinds right? The test is section 10 and every new ISA or board: the first
-  capability that fits no kind reopens section 4.
-- Sealing: which properties must be fixed at sealing because translated code depends on
-  them, and which can hot-plug may change later?
+- In-machine ports: one generic transaction contract, or a small set of typed ones (bus
+  with children, acknowledge, message)? What does a typed port cost against the function
+  pointer it replaces?
+- Do observing and altering instruments belong in one kind, or does the second deserve its
+  own fit rules everywhere?
+- Byte order is a sealing property except on ARM, where it is part of the block's key. Is
+  that the model for every ISA that can switch it at run time?
 - Shared regions between machines: is an owner answering timed requests enough, or do some
   boards need versioned pages so the owner can run ahead of a reader?
 - How small can the V profile stay and still cover SSE, NEON, AltiVec and a vector-only
@@ -1112,8 +1293,36 @@ Left out on purpose until the bricks exist:
 
 ## 15. Sources
 
-For 5.8 (the speculative hart runner). Figures quoted above are the papers' own, on their
-workloads; none was reproduced here.
+### The list of kinds, and sealing (sections 4, 5.1)
+
+Two audits of the tree (every public header and four reference boards against the kinds;
+what emitted code and executor state hold) and a survey of how other simulation frameworks
+divide their parts and when they fix their configuration. The survey was read for which
+ideas recur, not for anything to adopt; where a point came from a secondary source it is
+not relied on above.
+
+- SystemC and TLM-2.0: modules, typed ports and sockets, an elaboration phase after which
+  the hierarchy is fixed, and a call that invalidates a cached direct-memory pointer.
+- Simics (documentation at intel.github.io/simics): objects with typed interfaces;
+  connectors declared hot-pluggable or not; machines grouped into cells that meet only over
+  links whose latency cannot change once set; instrumentation as its own kind of object,
+  attached and removed while running.
+- gem5 (gem5.org documentation): typed port pairs, clock and power domains, probe points
+  and listeners, a single instantiation step, an event queue per thread.
+- MAME (docs.mamedev.org): a device tree fixed when configuration completes; slots read at
+  configuration time, so that changing a card needs a hard reset; address-space changes
+  announced to whoever cached an accessor; taps for observing accesses.
+- Renode (renode.readthedocs.io): peripherals registered on any parent bus; hubs and
+  switches outside any machine; time granted in quanta from one source.
+- SST (sst-simulator.org): links whose minimum latency is the lookahead of a parallel run.
+
+What recurred in two or more and was missing here: a typed connection between components
+(now the port's in-machine form), declared pluggability (the slot), and an observer that is
+not a device (the instrument).
+
+### The speculative hart runner (5.8)
+
+Figures quoted above are the papers' own, on their workloads; none was reproduced here.
 
 - [Grace] Berger, Yang, Liu, Novark. *Grace: Safe Multithreaded Programming for C/C++.*
   OOPSLA 2009. Page read/write sets, commit in program order, rollback on conflict.
