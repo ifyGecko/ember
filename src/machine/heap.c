@@ -35,7 +35,7 @@ typedef struct piece {
 
 struct uam_heap {
     uam_machine     *m;
-    struct uam_heap *next_all;   /* every heap of every machine (uam_machine_heaps) */
+    struct uam_heap *next;       /* the machine's next heap (uam_machine_heaps) */
     char            *name, *state_name;
     uint64_t         base, size;
     uint32_t         align, redzone;
@@ -578,18 +578,23 @@ static bool split(uam_heap *h, bool phys, char *err, size_t errlen)
     return true;
 }
 
-static uam_heap *g_heaps;   /* every heap, in the order created */
-
 size_t uam_machine_heaps(const uam_machine *m, uam_heap **out, size_t max)
 {
     size_t n = 0;
-    for (uam_heap *h = g_heaps; h; h = h->next_all)
-        if (h->m == m) {
-            if (n < max)
-                out[n] = h;
-            n++;
-        }
+    for (uam_heap *h = m->heaps; h; h = h->next) {
+        if (n < max)
+            out[n] = h;
+        n++;
+    }
     return n;
+}
+
+/* uam_machine_fini, after the board's own teardown: the heaps it left. */
+void uam_machine_heaps_fini(uam_machine *m);
+void uam_machine_heaps_fini(uam_machine *m)
+{
+    while (m->heaps)
+        uam_heap_destroy(m->heaps);
 }
 
 const char *uam_heap_name(const uam_heap *h) { return h->name; }
@@ -655,9 +660,9 @@ uam_heap *uam_heap_create(uam_machine *m, const uam_heap_opts *o, char *err, siz
             return NULL;
         }
     }
-    uam_heap **tail = &g_heaps;
+    uam_heap **tail = &m->heaps;
     while (*tail)
-        tail = &(*tail)->next_all;
+        tail = &(*tail)->next;
     *tail = h;
     return h;
 fail:
@@ -674,9 +679,9 @@ void uam_heap_destroy(uam_heap *h)
 {
     if (!h)
         return;
-    for (uam_heap **p = &g_heaps; *p; p = &(*p)->next_all)
+    for (uam_heap **p = &h->m->heaps; *p; p = &(*p)->next)
         if (*p == h) {
-            *p = h->next_all;
+            *p = h->next;
             break;
         }
     for (uint32_t i = 0; i < h->n_pieces; i++)

@@ -79,7 +79,8 @@ typedef struct uam_heap_opts {
 #define UAM_HEAP_OPTS_INIT { .fill_alloc = -1, .fill_free = -1 }
 
 /* NULL with err saying why: an empty or wrapping arena, a virtual arena processor 0 does
- * not map, a name in use, out of memory. */
+ * not map, a name in use, out of memory. The heap belongs to m: destroy it in the board's
+ * teardown (board_fini); uam_machine_fini destroys the ones still there after that. */
 uam_heap *uam_heap_create(uam_machine *m, const uam_heap_opts *o, char *err, size_t errlen);
 void      uam_heap_destroy(uam_heap *h);
 

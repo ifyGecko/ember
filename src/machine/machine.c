@@ -107,6 +107,7 @@ void uam_machine_guards_fini(uam_machine *m);   /* guard.c */
 uam_status uam_machine_frames_add_cpu(uam_machine *m, uam_frame_state **out);   /* frames.c */
 void uam_machine_frames_fini(uam_machine *m);   /* frames.c */
 void uam_machine_uninit_fini(uam_machine *m);   /* uninit.c */
+void uam_machine_heaps_fini(uam_machine *m);    /* heap.c */
 
 void uam_machine_fini(uam_machine *m)
 {
@@ -122,6 +123,7 @@ void uam_machine_fini(uam_machine *m)
     if (m->board_fini)
         m->board_fini(m);
     m->board_fini = NULL;
+    uam_machine_heaps_fini(m);
     uam_exec_fini(&m->exec);
     for (uint32_t i = 0; i < m->n_aps; i++) {
         uam_exec_fini(m->ap_execs[i]);
