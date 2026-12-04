@@ -103,19 +103,8 @@ static bool group_ok(const uam_xtensa_config *cfg, unsigned group, unsigned id)
 
 const xt_opc *xt_decode(const uam_xtensa_config *cfg, uint32_t w, unsigned len)
 {
-    static uint16_t first[17];
-    static bool indexed;
-    if (!indexed) {   /* the table is sorted by op0 */
-        unsigned n = (unsigned)UAM_ARRAY_LEN(xt_opcodes), op0 = 0;
-        for (unsigned i = 0; i < n; i++)
-            while (op0 <= (xt_opcodes[i].value & 15))
-                first[op0++] = (uint16_t)i;
-        while (op0 <= 16)
-            first[op0++] = (uint16_t)n;
-        indexed = true;
-    }
     unsigned op0 = w & 15;
-    for (unsigned i = first[op0]; i < first[op0 + 1]; i++) {
+    for (unsigned i = xt_opcode_first[op0]; i < xt_opcode_first[op0 + 1]; i++) {
         const xt_opc *e = &xt_opcodes[i];
         if (e->len == len && (w & e->mask) == e->value)
             return group_ok(cfg, e->group, e->id) ? e : NULL;

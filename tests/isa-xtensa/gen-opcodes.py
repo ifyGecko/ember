@@ -80,6 +80,15 @@ def main():
           % (e["mask"], e["value"], cname(e["key"]), e["len"], e["opt"].upper(), arf(e)))
     w("};")
     w("")
+    # Where each op0 starts in the table: a constant, so the decoder builds nothing at run
+    # time (two harts may decode their first instruction at once).
+    first = [sum(1 for e in ents if (e["value"] & 15) < op0) for op0 in range(17)]
+    w("/* The entries of op0 are xt_opcodes[xt_opcode_first[op0] .. xt_opcode_first[op0 + 1]). */")
+    w("static const uint16_t xt_opcode_first[17] = {")
+    for i in range(0, 17, 9):
+        w("    " + " ".join("%d," % v for v in first[i:i + 9]))
+    w("};")
+    w("")
     w("static const char *const xt_opnames[XTO__COUNT] = {")
     for e in sorted(ents, key=lambda e: e["key"]):
         w('    [%s] = "%s",' % (cname(e["key"]), e["mn"]))

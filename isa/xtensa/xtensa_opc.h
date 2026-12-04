@@ -696,6 +696,12 @@ static const xt_opc xt_opcodes[] = {
     { 0x00f00f, 0x00000d, XTO_MOV_N, 2, XTG_DENSITY, 3 },
 };
 
+/* The entries of op0 are xt_opcodes[xt_opcode_first[op0] .. xt_opcode_first[op0 + 1]). */
+static const uint16_t xt_opcode_first[17] = {
+    0, 166, 167, 199, 203, 273, 277, 294, 308,
+    309, 310, 311, 312, 315, 321, 321, 321,
+};
+
 static const char *const xt_opnames[XTO__COUNT] = {
     [XTO_ABS] = "abs",
     [XTO_ABS_S] = "abs.s",
