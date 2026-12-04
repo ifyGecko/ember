@@ -1100,7 +1100,8 @@ static action *new_action(rule *r, act_kind kind, char *err, size_t errlen)
 /* "EXPR EXPR ...": what a log action shows. */
 static bool parse_log(uam_rules *rs, parse_mode mode, char *list, action *a, char *err, size_t errlen)
 {
-    for (char *tok = strtok(list, " \t"); tok; tok = strtok(NULL, " \t")) {
+    char *save = NULL;
+    for (char *tok = strtok_r(list, " \t", &save); tok; tok = strtok_r(NULL, " \t", &save)) {
         expr *ne = realloc(a->log, sizeof(*ne) * (a->n_log + 1));
         char **nt = ne ? realloc(a->log_text, sizeof(*nt) * (a->n_log + 1)) : NULL;
         if (ne)
@@ -1126,8 +1127,9 @@ static bool parse_log(uam_rules *rs, parse_mode mode, char *list, action *a, cha
 /* "[p:]ADDR LEN": what a dump action shows. */
 static bool parse_dump(uam_rules *rs, parse_mode mode, char *list, action *a, char *err, size_t errlen)
 {
-    char *addr = strtok(list, " \t"), *len = strtok(NULL, " \t");
-    if (!addr || !len || strtok(NULL, " \t")) {
+    char *save = NULL;
+    char *addr = strtok_r(list, " \t", &save), *len = strtok_r(NULL, " \t", &save);
+    if (!addr || !len || strtok_r(NULL, " \t", &save)) {
         set_err(err, errlen, "dump wants [p:]ADDR LEN (two expressions, a blank between them)");
         return false;
     }

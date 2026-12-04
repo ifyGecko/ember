@@ -605,7 +605,8 @@ static bool parse_trace_err(const char *s, unsigned *t, unsigned *rt, char *err,
     char *copy = strdup(s);
     if (!copy)
         return false;
-    for (char *tok = strtok(copy, ","); tok; tok = strtok(NULL, ",")) {
+    char *save = NULL;
+    for (char *tok = strtok_r(copy, ",", &save); tok; tok = strtok_r(NULL, ",", &save)) {
         if (!strcmp(tok, "blocks"))     *t |= UAM_TRACE_BLOCKS;
         else if (!strcmp(tok, "ir"))    *t |= UAM_TRACE_IR;
         else if (!strcmp(tok, "exc"))   { *t |= UAM_TRACE_EXC; *rt |= RT_EXC_SUM; }
@@ -767,7 +768,9 @@ static bool log_pc_regs(log_pc_ctx *l, const uam_isa *isa, const char *list, uin
 {
     char *copy = strdup(list);
     bool ok = copy != NULL;
-    for (char *tok = ok ? strtok(copy, ",") : NULL; ok && tok; tok = strtok(NULL, ",")) {
+    char *save = NULL;
+    for (char *tok = ok ? strtok_r(copy, ",", &save) : NULL; ok && tok;
+         tok = strtok_r(NULL, ",", &save)) {
         unsigned r;
         if (l->n_regs == LOG_PC_REGS || strlen(tok) >= sizeof(l->name[0])) {
             fprintf(stderr, "uam-run: --log-pc 0x%llx: at most %d registers\n", (unsigned long long)pc,
