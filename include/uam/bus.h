@@ -89,10 +89,10 @@ typedef struct uam_region {
     bool               disabled;     /* not decoded (uam_bus_region_enable) */
 } uam_region;
 
-/* Called when a page that holds translated code changes, and when the map changes (a
- * region enabled, disabled or moved: page_base is its first page): what translated code
- * assumed may no longer hold, and the block running now must end at its next instruction
- * boundary. */
+/* Called when a page that holds translated code changes, when the map changes (a region
+ * added, enabled, disabled or moved: page_base is its first page) and when a watch is
+ * added (page_base: the watch's first page): what translated code assumed may no longer
+ * hold, and the block running now must end at its next instruction boundary. */
 typedef void (*uam_code_write_fn)(void *ctx, uint64_t page_base);
 
 /* One subscriber of the code-write notification (uam_bus_add_code_write_hook). */

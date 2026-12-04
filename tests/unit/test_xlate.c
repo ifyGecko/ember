@@ -161,10 +161,126 @@ static void test_two_executors(bool jit)
     uam_bus_fini(&bus);
 }
 
+/* ---- a machine, and a device that changes things from inside a block ----------------- */
+
+enum { DEV_MAP = 0, DEV_WATCH = 4, DEV_HOOK = 8, DEV_ADD_CPU = 12 };
+
+typedef struct ctl {
+    uam_device   dev;
+    uam_machine *m;
+    unsigned     watch_hits;
+    unsigned     hook_hits[4];   /* by hart */
+} ctl;
+
+static void count_watch(void *ctx, uint64_t addr, unsigned size, bool is_write, uint64_t val)
+{
+    (void)addr; (void)size; (void)is_write; (void)val;
+    ((ctl *)ctx)->watch_hits++;
+}
+
+static uam_hook_action count_hook(void *ctx, uam_cpu *cpu, uint64_t pc)
+{
+    (void)pc;
+    ((ctl *)ctx)->hook_hits[cpu->hartid & 3]++;
+    return UAM_HOOK_CONTINUE;
+}
+
+static uam_status ctl_read(uam_device *d, uint64_t off, unsigned size, uint64_t *val)
+{
+    (void)d; (void)off; (void)size;
+    *val = 0;
+    return UAM_OK;
+}
+
+static uam_status ctl_write(uam_device *d, uint64_t off, unsigned size, uint64_t val)
+{
+    (void)size;
+    ctl *c = UAM_CONTAINER_OF(d, ctl, dev);
+    uam_bus *bus = &c->m->bus;
+    switch (off) {
+    case DEV_MAP:   /* RAM over Y's page, where Y counts a2 instead of a1 */
+        CHECK(uam_bus_map_ram_ex(bus, "overlay", Y, 0x1000, &(uam_map_attrs){ .prio = 1 },
+                                 NULL) == UAM_OK, "map the overlay");
+        PUT(bus, Y, ADDI(A2, A2, 1), J(Y + 4, Z));
+        break;
+    case DEV_WATCH:
+        CHECK(uam_bus_add_watch(bus, DATA, 0x100, UAM_WATCH_WRITE, count_watch, c) > 0, "watch");
+        break;
+    case DEV_HOOK:   /* discards the running hart's translations */
+        CHECK(uam_exec_add_pc_hook(&c->m->exec, (uint32_t)val, count_hook, c) == UAM_OK, "hook");
+        break;
+    }
+    return UAM_OK;
+}
+
+static const uam_device_ops ctl_ops = { .type = "test,ctl", .read = ctl_read, .write = ctl_write };
+
+static void build(uam_machine *m, ctl *c, bool jit)
+{
+    CHECK(uam_machine_init(m, &uam_isa_rv32) == UAM_OK, "machine init");
+    CHECK(uam_bus_map_ram(&m->bus, "ram", RAM, RAM_SIZE) == UAM_OK, "map RAM");
+    memset(c, 0, sizeof(*c));
+    c->m = m;
+    uam_device_init(&c->dev, &ctl_ops, "ctl");
+    CHECK(uam_bus_map_mmio(&m->bus, "ctl", DEV, 0x100, &c->dev) == UAM_OK, "map ctl");
+    uam_machine_reset(m, X);
+    if (jit)
+        CHECK(uam_exec_enable_jit(&m->exec), "JIT");
+    setreg(&m->cpu, S0, DEV);
+    setreg(&m->cpu, S1, DATA);
+}
+
+#define MAP 0x80001D00u
+#define END 0x80001E00u
+
+/* A region mapped while the machine runs (from a device, in the middle of a block) over
+ * code that other blocks link into: the next arrival there runs the new code. */
+static void test_map_mid_run(bool jit)
+{
+    uam_machine m;
+    ctl c;
+    build(&m, &c, jit);
+    PUT(&m.bus, X, ADDI(A0, A0, 1), J(X + 4, Y));
+    PUT(&m.bus, Y, ADDI(A1, A1, 1), J(Y + 4, Z));
+    /* Z: after 5 rounds map the overlay, after 10 stop */
+    PUT(&m.bus, Z, BEQ(A0, T1, Z, MAP), BEQ(A0, T2, Z + 4, END), J(Z + 8, X));
+    PUT(&m.bus, MAP, SW(ZERO, DEV_MAP, S0), J(MAP + 4, X));
+    PUT(&m.bus, END, J(END, END));
+    setreg(&m.cpu, T1, 5);
+    setreg(&m.cpu, T2, 10);
+    uam_exec_run(&m.exec, 500);
+    EQ64(m.cpu.pc, END, "the loop ended");
+    EQ64(reg(&m.cpu, A1), 5, "the old Y ran until the overlay was mapped");
+    EQ64(reg(&m.cpu, A2), 5, "then the overlay's Y");
+    uam_machine_fini(&m);
+}
+
+/* A watch added in the middle of a block (by a device the block writes) sees the block's
+ * own later stores to the page, also when the JIT's data TLB held that page. */
+static void test_watch_mid_block(bool jit)
+{
+    uam_machine m;
+    ctl c;
+    build(&m, &c, jit);
+    PUT(&m.bus, X, SW(A0, 0x10, S1), J(X + 4, END));   /* a store to DATA's page */
+    PUT(&m.bus, Z, SW(A0, 0x20, S1), SW(ZERO, DEV_WATCH, S0), SW(A0, 0x24, S1), J(Z + 12, END));
+    PUT(&m.bus, END, J(END, END));
+    setreg(&m.cpu, A0, 7);
+    uam_exec_run(&m.exec, 20);
+    EQ64(m.cpu.pc, END, "the first store ran");
+    m.cpu.pc = Z;
+    uam_exec_run(&m.exec, 20);
+    EQ64(m.cpu.pc, END, "the block ran");
+    EQ64(c.watch_hits, 1, "the store after the watch was added is seen");
+    uam_machine_fini(&m);
+}
+
 int main(void)
 {
     for (int jit = 0; jit < 2; jit++) {
         test_two_executors(jit);
+        test_map_mid_run(jit);
+        test_watch_mid_block(jit);
     }
     printf("test_xlate: %d/%d checks passed\n", n_checks - n_failed, n_checks);
     return n_failed ? 1 : 0;

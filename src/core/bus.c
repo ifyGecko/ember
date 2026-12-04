@@ -63,6 +63,23 @@ static bool overlaps(uint64_t a, uint64_t asize, uint64_t b, uint64_t bsize)
 
 /* ---- region map -------------------------------------------------------- */
 
+/* Tell every code-write subscriber (uam_code_write_fn). */
+static void code_changed(uam_bus *bus, uint64_t page)
+{
+    for (uint32_t i = 0; i < bus->n_code_hooks; i++)
+        bus->code_hooks[i].fn(bus->code_hooks[i].ctx, page);
+}
+
+/* The map or the watches changed (page: the first page concerned). Translated code may
+ * assume what no longer holds - chained translations bypass the lookup that would
+ * revalidate them, and the JIT's data TLB may hold a page that must now take the slow
+ * path - so every executor drops its links and ends the block it is running. */
+static void map_changed(uam_bus *bus, uint64_t page)
+{
+    tlb_flush(bus);
+    code_changed(bus, page);
+}
+
 static uam_status add_region(uam_bus *bus, const uam_region *proto, uam_region **out)
 {
     if (proto->size == 0 || proto->base + proto->size - 1 < proto->base)
@@ -94,7 +111,7 @@ static uam_status add_region(uam_bus *bus, const uam_region *proto, uam_region *
     memmove(&bus->regions[pos + 1], &bus->regions[pos], sizeof(*bus->regions) * (bus->n_regions - pos));
     bus->regions[pos] = r;
     bus->n_regions++;
-    tlb_flush(bus);
+    map_changed(bus, r->base & UAM_PAGE_MASK);
     if (out)
         *out = r;
     return UAM_OK;
@@ -248,13 +265,6 @@ bool uam_bus_remove_code_write_hook(uam_bus *bus, uam_code_write_fn fn, void *ct
     return false;
 }
 
-/* Tell every code-write subscriber (uam_code_write_fn). */
-static void code_changed(uam_bus *bus, uint64_t page)
-{
-    for (uint32_t i = 0; i < bus->n_code_hooks; i++)
-        bus->code_hooks[i].fn(bus->code_hooks[i].ctx, page);
-}
-
 uam_region *uam_bus_region(uam_bus *bus, const char *name)
 {
     for (uint32_t i = 0; i < bus->n_regions; i++)
@@ -281,7 +291,7 @@ int uam_bus_add_watch(uam_bus *bus, uint64_t base, uint64_t size, unsigned kinds
     int id = bus->next_watch_id++;
     bus->watches[bus->n_watches++] = (uam_watch){ .id = id, .base = base, .size = size,
                                                   .kinds = kinds, .fn = fn, .ctx = ctx };
-    tlb_flush(bus);  /* watched pages must take the slow path */
+    map_changed(bus, base & UAM_PAGE_MASK);  /* watched pages must take the slow path */
     return id;
 }
 
@@ -308,6 +318,8 @@ bool uam_bus_remove_watch(uam_bus *bus, int id)
             memmove(&bus->watches[i], &bus->watches[i + 1],
                     sizeof(*bus->watches) * (bus->n_watches - i - 1));
             bus->n_watches--;
+            /* No block need end: an access the slow path no longer has to take is
+             * still served correctly there. */
             tlb_flush(bus);
             return true;
         }
@@ -1001,13 +1013,6 @@ void uam_bus_remove_dma_observer(uam_bus *bus, int id)
 }
 
 /* ---- run-time decode changes ------------------------------------------ */
-
-static void map_changed(uam_bus *bus, uint64_t page)
-{
-    tlb_flush(bus);
-    /* Chained translations bypass the lookup that would revalidate them. */
-    code_changed(bus, page);
-}
 
 void uam_bus_region_enable(uam_bus *bus, uam_region *r, bool on)
 {
