@@ -1,4 +1,4 @@
-# REDESIGN: opt-in universality
+# REDESIGN: a framework of bricks
 
 Status: design, not started. This document replaces every earlier version of itself.
 
@@ -8,10 +8,15 @@ game console, a network router, a server motherboard, a board built around an ob
 exactly deterministic and with good speed. This document says what has to be built for that,
 and why.
 
-The method is **opt-in universality**. Ember stays what it is: one host thread, an exact
-interleaving, an instruction-count clock, a small IR. Everything a more specialised machine
-needs is an option its board chooses. A board that chooses nothing gets today's ember and
-pays for nothing else.
+The method is **modular and opt-in**. A board is assembled from bricks: harts, address
+spaces, clocks, wires, devices, ports, a runner, backends. There is a short, closed list of
+brick kinds, and every capability ember offers is one brick of one of those kinds. A board
+developer answers one question, "what does my machine have?", and places those bricks. There
+is no table of settings to study: a board that never places a cycle clock never reads about
+cycles, and its build holds no code for them.
+
+Ember as it is today is the set of default bricks. A board that places nothing special gets
+today's ember, byte for byte and at today's speed.
 
 Out-of-tree boards will have to be ported; that is accepted and not a constraint here.
 
@@ -21,35 +26,44 @@ Out-of-tree boards will have to be ported; that is accepted and not a constraint
 
 These govern every section below. A proposal that breaks one is wrong, however useful.
 
-1. **A board on defaults is today's ember.** Same behaviour, same state hashes, same speed.
-   The existing boards' hashes and the bench figures are the regression test of the whole
-   effort.
-2. **One choice per axis.** Section 5 lists the axes (execution, time, memory path, bus
-   identity, IR profile, translator, outside world). On each, the default is today's
-   behaviour, and each option states what it buys and what it costs. The developer makes the
-   trade knowingly.
-3. **An unused option costs nothing.** Three mechanisms, all in use in ember already:
-   - *decided when code is translated:* the JIT emits other code for a board that chose the
-     option, so the hot path of a board that did not holds no trace of it (as with coverage
+1. **A board of default bricks is today's ember.** Same behaviour, same state hashes, same
+   speed. The existing boards' hashes and the bench figures are the regression test of the
+   whole effort.
+2. **A choice is a brick you place.** There is no profile, no mode switch, no option struct.
+   What a board builds is what it gets, and each brick states what it buys and what it
+   costs, so the developer makes the trade knowingly.
+3. **The list of kinds is closed** (section 4). A new capability is a new brick of an
+   existing kind, or a library built from bricks. A capability that needs a new kind means
+   the design is wrong and is to be revisited, not patched.
+4. **Bricks of one kind share one contract.** A device is written once and works with every
+   clock, every address space, every runner. So the contracts change one time (the
+   "contract" part of each section of 5), in a way that costs the default nothing. After
+   that, a new brick is a new implementation behind an existing contract.
+5. **A brick you did not place costs nothing.** Three mechanisms, all in use in ember
+   already:
+   - *decided when code is translated:* the JIT emits other code for a machine that holds
+     the brick, so the hot path of one that does not holds no trace of it (as with coverage
      and compare logging today);
-   - *an implementation selected behind an interface:* the board picks a clock, a runner, a
-     memory path once, when it is built;
-   - *a library:* a component a board does not link is not there.
-4. **Contracts are generalised once, for every board; implementations are selected.** A
-   device model is written once and must work under every choice. So the interfaces devices
-   and ISA modules see change one time (section 4), in a way that costs the default
-   nothing. After that, options are implementations behind those interfaces.
-5. **Determinism is never lost silently.** Every option is deterministic unless its name
-   says otherwise. A non-deterministic mode is never a default, and the fuzz harness and
-   snapshots refuse it.
-6. **One reference.** A machine's run on one host thread is the definition of what it does.
+   - *an implementation behind a contract:* chosen once, when the machine is sealed;
+   - *linking:* a brick a board does not reference is not in its binary.
+6. **Empty places are filled with today's brick.** A machine with no clock placed gets the
+   instruction clock; with no address space placed, one address space; with no runner, the
+   one-thread runner.
+7. **Not every pair of bricks fits, and the machine says so.** Each brick declares what it
+   needs and what it cannot stand beside. The check runs once, when the machine is sealed
+   before its first instruction, and a refusal names both bricks and the reason (section 7).
+   Nothing is half-supported at run time.
+8. **Determinism is never lost silently.** Every brick is deterministic unless its name says
+   otherwise. A non-deterministic brick is never a default, and the fuzz harness and
+   snapshots refuse a machine that holds one.
+9. **One reference.** A machine's run on one host thread is the definition of what it does.
    Threads and speculation are ways of getting the same result sooner and must give the same
    state hash.
-7. **Correctness, then determinism, then speed.** Where they collide, in that order.
-8. **Ember names no device.** Ember ships generic components and mechanisms. A real chipset,
-   a real console's video chip, an operating system's replacement layers belong to the board,
-   out of tree.
-9. **New diagnostics are off by default** and cost nothing until switched on.
+10. **Correctness, then determinism, then speed.** Where they collide, in that order.
+11. **Ember names no device.** Ember ships generic bricks and mechanisms. A real chipset, a
+    real console's video chip, an operating system's replacement layers belong to the board,
+    out of tree.
+12. **New diagnostics are off by default** and cost nothing until switched on.
 
 ---
 
@@ -60,17 +74,17 @@ design commits to.
 
 ### 2.1 Determinism
 
-A run is a function of: the board and its options, the images, the inputs, and (where a
-board asks for schedule variation, 5.1) a seed. Promised to be identical:
+A run is a function of: the board (its bricks), the images, the inputs, and (where a board
+asks for schedule variation, 5.8) a seed. Promised to be identical:
 
 | Across | Promise |
 |---|---|
 | repeated runs of one build on one host | always (today) |
 | interpreter and both JITs | always (today, `test_jitdiff`) |
 | how a run is cut: stops, snapshots, grants | always (today) |
-| number of host threads | always (new; rule 6) |
-| x86-64 and AArch64 hosts | always, native float and vectors included (5.5). Today: tested for the x87's software format; the PowerPC FPU helpers compute on the host's FPU and are to be checked |
-| versions of ember | not promised; a snapshot names its version and its board's options |
+| number of host threads | always (new; rule 9) |
+| x86-64 and AArch64 hosts | always, native float and vectors included (5.2). Today: tested for the x87's software format; the PowerPC FPU helpers compute on the host's FPU and are to be checked |
+| versions of ember | not promised; a snapshot names its version and its machine's bricks |
 
 Identical means the guest's state and everything the guest observes. Where blocks are cut,
 statistics and host timing may differ.
@@ -84,11 +98,12 @@ statistics and host timing may differ.
 | C. bus cycle | each bus access happens at its own cycle inside the instruction, and a device can stretch it | older consoles and home computers, where software counts on a video or sound chip's state at an exact cycle |
 | D. logic level | gates, propagation, analogue behaviour | out of scope |
 
-Ember commits to A, B and C (5.2). D is another kind of simulator.
+Ember commits to A, B and C. A tier is not a setting; it is what a machine has when it holds
+the bricks of 5.4. D is another kind of simulator.
 
 ### 2.3 Speed
 
-Four workloads, measured separately; an option that helps one must not hurt another's
+Four workloads, measured separately; a brick that helps one must not hurt another's
 default:
 
 - fuzzing: executions per second (`fuzz-throughput` suite);
@@ -108,9 +123,10 @@ shortcuts only that machine allows. The aim is to be within a small factor, not 
 - **Determinism is built in.** Virtual time consults no host time (`uam/sched.h`). A
   snapshot holds even where the multiprocessor interleaving stands, so a run cut anywhere
   continues as one run.
-- **The interfaces are the right ones.** IR, ISA module, bus, scheduler, signals, devices
-  and boards are apart (`docs/architecture.md`), and twelve unlike ISAs fit them, Harvard
-  8-bit parts with banked registers and no exceptions included.
+- **The parts are apart already.** IR, ISA module, bus, scheduler, signals, devices and
+  boards are separate interfaces (`docs/architecture.md`), and twelve unlike ISAs fit them,
+  Harvard 8-bit parts with banked registers and no exceptions included. The brick kinds of
+  section 4 are these interfaces, named and widened; none is invented.
 - **Exact time between machines exists.** A link hub's `exact` mode (`docs/link.md`) is
   conservative synchronisation in virtual time: a machine runs only up to the earliest
   moment a neighbour's message could arrive, a port's latency being the lookahead, and a
@@ -146,7 +162,7 @@ Structure:
 - **The tools address one machine:** runner, monitor, gdb stub, rules, guards, traces.
   Fuzzing is refused on hubs.
 - **The core was written for one thread,** but little of it is process-global (audited;
-  4.8 lists what is).
+  5.8 lists what is).
 
 Speed:
 
@@ -187,75 +203,140 @@ ISA coverage: x86-64 is the only 64-bit guest. Missing are AArch64, RV64, MIPS64
 Cortex-M, the older ARMs, m68k, SuperH, SPARC, the DSP families, and a hypervisor mode or
 two-stage translation in any ISA. That is breadth, not architecture, and each ISA is its own
 piece of work; this design only has to make sure the core does not stand in their way
-(5.5, 6.7).
+(5.2, 6.6).
 
 ---
 
-## 4. Contract changes: once, for every board
+## 4. The model
 
-These change what devices, ISA modules and boards see. Each is designed so that the default
-implementation behind it is exactly today's behaviour (rule 1) and so that no later option
-needs the interface changed again (rule 4). They come first because every axis stands on
-them.
+### 4.1 The kinds
 
-### 4.1 A clock is an object a device is attached to
+Nine kinds. Each is an interface ember has today, widened once.
 
-*Why:* a device today reads the machine's one clock. Under per-hart time, several machines,
-or bus-cycle timing, "now" depends on who asks. A device written against a global clock
-would have to be written again.
+| Kind | What it is | Today | Section |
+|---|---|---|---|
+| **machine** | the baseplate: holds the bricks below, names them, resets, saves and restores them | `uam_machine` | 5.1 |
+| **hart** | a processor: an ISA, a translator, a view of memory | `uam_cpu` and its ISA module | 5.2 |
+| **address space** | what a master reaches at an address; regions of RAM, ROM and MMIO | `uam_bus` | 5.3 |
+| **clock** | a point in virtual time and a rate; what a tick is | `uam_sched` | 5.4 |
+| **wire** | a line between parts: a level, a shared line, a value | `uam_signal` | 5.5 |
+| **device** | a model with registers and behaviour | `uam_device` | 5.6 |
+| **port** | a timed message edge, the only way two machines meet | `uam/link.h` | 5.7 |
+| **runner** | who executes when, on which host threads | `uam_exec`, `uam_link_world_run` | 5.8 |
+| **backend** | the host side of a device: a console, a network, a disk image, a screen | chardev, netdev, blockdev | 5.9 |
 
-- `uam_clock`: a point in virtual time, a rate, and a parent (4.4). A hart has one. A device
-  is attached to one (its machine's, or a node of the clock tree).
-- A device asks for **the time of the current access**, not for now. Under the default that
-  is the same number as today. Under tier C it is the cycle inside the instruction (5.2).
-- Timers are armed on a clock. The scheduler orders events of all clocks of a machine on one
-  timeline.
-- **Default:** one clock per machine, following the running processor, counting
-  instructions: today's `uam_sched`, behind the new names.
+Above the bricks sit **libraries** (section 6): register tables, peripheral buses, storage
+media, software float. A library is made of bricks or helps to write one; it adds no kind.
 
-### 4.2 An address space per master, attributes on every access
+### 4.2 How a board is assembled
 
-*Why:* TrustZone, SMM, a bus view per core, an IOMMU, PCI requester ids and unlike chips in
-one machine are one problem: what an access reaches depends on who makes it and in what
-state.
+A board creates a machine, places bricks on it, connects them, and seals it. A sketch, not
+an interface:
 
-- A machine holds one or more **address spaces**. Regions (RAM, ROM, MMIO) are mapped into
-  one or several; shared backing is one store mapped twice.
-- A master (a hart, a DMA-capable device) names its address space. A hart's can change with
-  its state (secure, SMM), as an index the ISA module supplies.
-- An access carries attributes: the master's id, privilege, security state, and bits the
-  board defines. A device may read them; most never will.
-- A region declares its **address unit** (8 bits by default; 16 or 24 for word-addressed
-  DSP memory, 5.5).
-- **Default:** one address space, no attributes read: today's bus. The inline memory path
-  does not change; attributes travel only on the slow path to a device.
+```c
+/* A board that places nothing special: today's ember. */
+uam_machine *m = uam_machine_new("main");
+uam_machine_add_harts(m, &isa, 1);          /* default clock, default address space */
+uam_machine_add_device(m, &console_ops, base);
 
-### 4.3 Wires
+/* A board that needs more places more. */
+uam_machine *m  = uam_machine_new("main");
+uam_space   *as = uam_space_new(m, "bus");              /* 5.3 */
+uam_clock   *ck = uam_clock_cycles(m, 8000000);         /* 5.4: placing it is the choice */
+uam_hart    *h  = uam_machine_add_hart(m, &isa, as, ck);
+uam_wire    *iq = uam_wire_open_drain(m, "irq");        /* 5.5 */
 
-*Why:* a signal is one level into one sink, delivered at once. Shared interrupt lines, I2C,
-tri-state buses and lines between machines need more.
+uam_machine *aux = uam_machine_new("aux");              /* a second machine */
+uam_port_connect(m, aux, latency);                      /* 5.7 */
 
-- A wire has a kind: level (today), open-drain with several drivers (the wire resolves),
-  a value of N bits (a bus of wires, an analogue sample).
-- A wire between two machines has a **latency**, at least one tick, and is delivered as a
-  timed message (5.1). Inside one machine a wire stays a direct call.
-- **Default:** a level into one sink, called synchronously: today's `uam_signal`.
+uam_run(board, uam_runner_threads());                   /* 5.8: both machines */
+```
 
-### 4.4 Clock, reset and power trees
+What follows from building this way:
 
-*Why:* firmware of nearly every SoC reprograms PLLs, gates clocks and resets one block at a
-time. Without trees every board models that by hand, and a hart's rate cannot follow its
-PLL.
+- **The developer reads only about what the machine has.** Each brick's header is its whole
+  documentation: what it models, what it costs, what it needs.
+- **A variant is another brick of the same kind.** Swapping the instruction clock for a
+  cycle clock is one line and touches no device, because both stand behind one contract
+  (rule 4).
+- **Granularity comes free.** A property belongs to the brick it describes, so one machine
+  can hold a hart on the block translator beside a hart on the stepped interpreter, or a
+  host-mapped address space beside a plain one. A machine-wide setting could not say that.
 
-- A clock node has a parent, a multiplier and divider, and a gate. Changing a node rescales
-  the pending timers below it, exactly.
-- A reset node resets the devices below it; a power domain also drops their state.
-- **Default:** one root clock, one reset: today's.
+### 4.3 Sealing
 
-### 4.5 A hart carries its own ISA and its own address space
+A machine is sealed once, before its first instruction. Sealing:
+
+1. fills every empty place with the default brick (rule 6);
+2. runs the fit check (rule 7, section 7);
+3. fixes what translated code depends on: which clock a hart counts on, which memory path
+   its loads take, which opcode profiles its ISA emits. The JIT emits code for exactly the
+   bricks present (rule 5);
+4. records the list of bricks, which a snapshot carries. A snapshot is refused by a machine
+   built otherwise.
+
+After sealing, bricks are added and removed only through the hot-plug path (5.1), at a
+virtual time.
+
+### 4.4 What every brick owes
+
+- **Save, restore and reset** of its own state, so snapshots and fuzz restores hold by
+  construction.
+- **A name** inside its machine, so every tool can address it (5.1).
+- **Its fit rules:** what it needs, what it refuses (section 7).
+- **The thread rule:** it is touched only by the thread running its machine (5.8).
+- **Its cost, written down:** what a machine pays for holding it, in its header.
+- **A test:** a board in `tests/` that holds it (8.3).
+
+---
+
+## 5. The bricks
+
+Each section gives: the **contract** (what changes once, for every board, and why), the
+**bricks** of that kind, and the **default**, which is always today's behaviour.
+
+### 5.1 Machine
+
+The baseplate. One machine is one set of harts that share memory with plain loads and
+stores, with the devices around them. A board is one machine or several (5.7).
+
+**Contract**
+
+*Why:* a board may be several machines, and a machine may hold unlike harts and several
+address spaces. Every tool must be able to say "machine 3, processor 0", and reset has to
+reach part of a machine.
+
+- **Names.** Runner options, monitor commands, the gdb stub (one inferior per machine and
+  ISA, a thread per processor), rules, guards, traces, history and the `uam_origin` record
+  take a machine name and, where it matters, a hart or an address space. A board of one
+  machine needs none: today's syntax.
+- **Reset and power domains.** A reset node resets the devices below it; a power domain
+  also drops their state. Firmware of nearly every SoC resets one block at a time; without
+  a tree every board models that by hand.
+- **The list of bricks** is part of the machine's identity (4.3).
+
+**Bricks**
+
+| Brick | What it is | Cost |
+|---|---|---|
+| **machine** (default) | one root reset; today | none |
+| **reset / power domain** | a node devices are placed under | a walk of the node on reset |
+| **hot-plug** | devices, wires and harts added and removed while the machine runs (a cartridge, a USB device, a PCI card, a processor), at a virtual time | the topology becomes part of the snapshot |
+
+A hot-plug event a person causes is recorded in the input log (5.9).
+
+**Default:** one machine, one reset, a fixed topology.
+
+### 5.2 Hart
+
+A processor: an ISA module, a translator, an address space it executes in, a clock it
+counts on.
+
+**Contract: a hart carries its own ISA and its own address space**
 
 *Why:* an application core beside a microcontroller core, a CPU beside a DSP, unlike chips
-that share RAM with plain loads and stores have to sit in one machine (5.1 says why).
+that share RAM with plain loads and stores have to sit in one machine (5.7 says why they
+cannot be two).
 
 - **Execution is per processor already** (audited): lifting, the translation cache, the JIT,
   the interpreter, reservations, the loader and the bus's byte-order handling use each
@@ -276,300 +357,19 @@ that share RAM with plain loads and stores have to sit in one machine (5.1 says 
     the machine's one bus;
   - the bus has one code-write hook, which the last executor initialised on it wins;
   - the snapshot header names one ISA.
-- **Three are structural:** one bus per machine (4.2 lifts it: snapshots and every tool
+- **Three are structural:** one bus per machine (5.3 lifts it: snapshots and every tool
   then walk the machine's address spaces); the gdb stub serves one target description for
-  all threads (one inferior per ISA, 4.7); processor 0's executor is the controller and
+  all threads (one inferior per ISA, 5.1); processor 0's executor is the controller and
   its platform view the one between slices (`switch_in`), which becomes a view per
   processor.
 - A latent fault to fix on the way: `run_smp` tests the slice's processor for `switch_in`
   and then calls processor 0's (`src/exec/run.c`). Harmless while every processor has one
   ISA.
-- **Default:** every hart of a machine alike.
 
-### 4.6 A device can be brought up to a time
+**Before any new brick: stop discarding what is still valid**
 
-*Why:* a video chip, a sound chip or a DSP's serial port changes state every few cycles.
-Stepping it per cycle is slow; a timer per change is slower. The standard answer is to run
-the device lazily up to the timestamp of whatever touches it.
-
-- Optional device op `sync(dev, time)`: advance internal state to `time`. The bus calls it
-  before a read or write of a device that has one; the scheduler before the device's own
-  events.
-- Optional return from an access: **stall cycles**, added to the accessing hart's clock (a
-  wait state, a DMA that steals cycles). Ignored below tier B.
-- **Default:** a device without `sync` is called as today.
-
-### 4.7 Everything is addressed as machine, processor
-
-*Why:* a board may be several machines (5.1). Every tool must be able to say "machine 3,
-processor 0".
-
-- Runner options, monitor commands, the gdb stub (one inferior per machine and ISA, a thread
-  per processor), rules, guards, traces, history and the `uam_origin` record take a machine
-  name. A board of one machine needs none: today's syntax.
-
-### 4.8 Thread rules for the core
-
-*Why:* some options run machines on several host threads. The rule that makes this safe
-without locks in hot paths:
-
-- **A machine is touched by one thread at a time.** Machines exchange only timed messages
-  and published clocks (5.1).
-- **Clean already** (audited): bus, scheduler, signals, the links core, state streams,
-  interpreter, translation cache, devices, boards, analysis passes, the fuzz library. Each
-  JIT owns its code arena, and its write protection switch is per thread. The snapshot id
-  counter is atomic.
-- **To move into the machine:**
-  - the origin provider (`src/core/common.c`): one slot per process that each run saves and
-    restores; access rules ask it whether a guest access is in progress, so two threads
-    would make rules misfire;
-  - the list of every PowerPC hart in the process, which `tlbie` walks (it skips other
-    buses, so only the list itself races);
-  - the list of guarded heaps; the monitor's offered commands and its scratch cursor;
-  - the network backends' static receive buffers.
-- **Lazily built tables to build once:** the Xtensa decoder's index (a race can give a
-  wrong decode); cached `getenv` answers in the JIT.
-- **Shared by intent, to synchronise:** the log threshold and stamp, and a log line written
-  in several calls; `strtok` in the rule parser.
-- **`uam_run_main` stays one per process** (its signal handler, `getopt`, static tables):
-  a world is run by one runner.
-- **The in-process hub delivers into a peer's node from the sender's thread** with no
-  lock. The threaded runner (5.1) replaces that path.
-- **Default:** one thread; nothing changes.
-
----
-
-## 5. The axes
-
-On each axis a board picks one option. The first row of each table is the default and is
-today's behaviour.
-
-A board declares its choices in one place, checked when the machine is built. A sketch, not
-an interface:
-
-```c
-static const uam_profile board_profile = {
-    .execution = UAM_EXEC_THREADS,      /* 5.1 */
-    .time      = UAM_TIME_CYCLES,       /* 5.2 */
-    .mem_path  = UAM_MEM_SOFT_TLB,      /* 5.3 */
-    .outside   = UAM_OUTSIDE_LOGGED,    /* 5.7 */
-};
-```
-
-Choices are recorded in snapshots, so a snapshot is refused by a machine built otherwise.
-Combinations that make no sense are refused when the machine is built (5.8).
-
-### 5.1 Execution: who runs when
-
-| Option | What it is | Deterministic | Cost |
-|---|---|---|---|
-| **interleaved** (default) | one thread; processors in instruction slices; today | yes | N busy processors each get 1/N |
-| **world** | the board is several machines, each with its own clock, run in turn on one thread in exact time | yes | a grant per lookahead |
-| **threads** | the same world, a host thread per machine | yes | as world, plus waiting on neighbours |
-| **speculative** | one machine's processors run an epoch in parallel; conflicts are run again in order; the result is `interleaved`'s | yes | bookkeeping per page touched; wasted work on conflict |
-| **free** | threads, no synchronisation | **no** | none; refused by fuzzing and snapshots |
-
-Also, on any deterministic option: **a schedule seed.** The interleaving is one fixed order
-by default. A firmware race never shows under one order, so a board or a fuzzer may ask for
-slice lengths drawn from a seeded generator. The run stays a function of (inputs, seed).
-
-#### A board is a world of machines
-
-*Why not domains inside the executor:* ember runs several machines on one thread in exact
-time today. Making that the board model leaves each machine's executor untouched, so a
-board of one machine is today's by construction.
-
-- Each loosely coupled chip is a machine: its own address spaces, its own clocks, its own
-  executor. A console with a main processor and vector coprocessors that reach main memory
-  only by DMA is one machine per coprocessor plus one for the main processor. A server board
-  is the host processors' machine and a management controller's.
-- Machines interact only through **timed edges**, each with a declared latency:
-  - *ports:* messages (mailboxes, DMA requests and completions, network frames); this is
-    `uam/link.h` as it is;
-  - *wires* (4.3): interrupt and reset lines;
-  - *shared regions:* memory one machine owns. Another machine's access is a timed request
-    answered by the owner at the request's time. A bulk transfer (a DMA block) is one
-    request, not one per byte.
-- An edge's latency is the **lookahead**. A machine may run to the earliest time a
-  neighbour's message could arrive: that neighbour's clock plus the edge's latency. The
-  board's wiring says who can reach whom, so a machine waits on its neighbours, not on a
-  global minimum.
-- Ties resolve in (time, machine name, sequence number) order.
-- A snapshot stops every machine at a common virtual time and holds every machine and the
-  messages in flight (exists for link worlds).
-
-**The boundary rule.** A boundary between machines is worth having only where a latency of
-at least a few thousand instructions can be declared. Cost goes with 1/lookahead: the link
-figures for two busy guests are 7.4x slower at 500 us of latency, 22x at 50 us, 205x at
-5 us (with a socket round trip per grant; the shape stays without it). Chips that share
-memory with plain loads and stores, or a line with no latency to speak of, belong in one
-machine (4.5). The board developer picks the boundaries.
-
-#### Threads: grants without a round trip
-
-*Why:* a grant through a hub's queue costs microseconds; inside a process it must cost
-nanoseconds or the option is worthless.
-
-- The JIT checks an instruction budget in every block already. The grant *is* that budget.
-- Each machine publishes its clock and its promise to stay quiet (until its next timer) in
-  an atomic. A machine whose budget runs out reads its neighbours' and takes a new one, or
-  waits (spin briefly, then sleep).
-- The hot path gains nothing: one atomic read per lookahead.
-- A machine with nothing to run sleeps; its thread costs nothing.
-
-*What it buys:* machines that compute for long stretches between interactions run on as many
-host cores as there are machines. *What it does not:* machines that interact constantly
-turn back into sequential execution, and one machine is still one thread.
-
-#### Speculative: parallel processors inside one machine (research)
-
-*Why:* processors that share memory with plain loads and stores have no lookahead. An owner
-at time *t* cannot know that nobody reads at *t*+1, so conservative synchronisation is
-lockstep.
-
-*What is known* (a survey of the literature; section 13):
-
-- No published emulator is parallel, shared-memory and deterministic without a log.
-  Parallel emulators in production gave determinism up.
-- Schemes that buffer each thread's stores and commit them in a fixed order scale best but
-  change the interleaving: the result is no longer the one-thread run's (rule 6).
-- Page ownership (a page has one writer or many readers; a transfer is an ordered event)
-  keeps sequential consistency, but a kernel build ran slower than on one processor,
-  because nearly all sharing came from the kernel [ReVirt].
-- The pieces of an optimistic scheme are published and work: private copy-on-write pages
-  per virtual CPU with page read and write sets, squash on conflict [Samsara, which logs
-  its commit order]; commit in a fixed order with the sequential result, the first in order
-  always committing [Grace, Block-STM]. A 5% conflict rate still gave 6x; 100% equals
-  serial [Grace].
-
-*The design:* optimistic epochs with ordered commit.
-
-- **The semantics do not move.** The result is defined by the interleaver: slices of
-  `--quantum` instructions per processor, in processor order, round after round. Nothing
-  below may change which interleaving that is.
-- **An epoch is R rounds.** R is a matter of speed only and never visible to the guest, so
-  it may adapt freely: longer after an epoch that committed whole, halved after a conflict
-  [Samsara]. A round of the default quantum is a few microseconds of host work, far too
-  short to hand to threads, so R must reach tens of rounds before this pays.
-- Every processor runs its R slices in parallel against the epoch's starting memory, on
-  private copies of the pages it writes, and records the pages it reads and writes.
-  Tracking uses what the bus has: with dirty tracking on, a first store to a page takes
-  the slow path already; first loads are made to do the same for the epoch. The published
-  systems paid a page fault or a scan of hardware bits for this. A write counts as a read
-  of its page, unless private pages are merged by the bytes that changed.
-- **Commit whole when nothing overlaps:** if no processor read or wrote a page another
-  wrote, every interleaving gives the same result, the interleaver's included.
-- **Otherwise fall back in order.** The epoch is cut to one round. Processor 0's slice
-  commits. Processor *i*'s commits if it read no page an earlier processor of the round
-  wrote; otherwise its slice is run again on the committed state. Processor 0 always
-  commits, so every epoch makes progress, and only the processors in conflict run again.
-- A conflict follows from guest state, never from host timing.
-- **Atomics need nothing special.** A processor sees its own pages, so a locked
-  read-modify-write is a read and a write of a page, and a reservation is checked like any
-  read. (A reservation still ends with its slice, as today.)
-- **The read set must be complete:** page-table walks, the pages translated code was read
-  from, interrupt lines. One omission silently breaks exactness. This is where a prototype
-  fails first, and what its tests must hunt.
-- **An epoch ends at the next scheduled event** (a timer), as a block does at its deadline.
-- A device access ends a processor's speculation: its slice continues after the earlier
-  processors have committed.
-- **Granularity:** tracking too coarsely cost up to 4x in one system [CoreDet]. The bus
-  tracks code in 64-byte lines; the same grain is the candidate for read and write sets on
-  pages that conflict often.
-- Needs per-hart time (5.2): under the summed clock a processor's time depends on what the
-  others ran.
-
-Expected, from the published figures: compute-bound guests with little sharing scale well;
-kernel-heavy guests conflict in most epochs (per-processor data, stacks and allocators on
-shared pages) and run at the interleaver's speed less the wasted work. Even without
-determinism, a parallel emulator reports about 25% for an operating system's boot against
-7x on 8 cores for compute-bound work. So: an option for compute-bound many-processor
-guests, not a cure for a busy server. Not prototyped. **A prototype before a plan.**
-
-#### Free
-
-Threads with no synchronisation, for interactive use where repeatability does not matter.
-Named non-deterministic everywhere it appears.
-
-### 5.2 Time: what a tick is
-
-| Option | Tier | What it is | Cost |
-|---|---|---|---|
-| **instructions** (default) | A | one shared clock, one tick per instruction; today | none |
-| **cycles** | B | a clock per hart; each instruction costs what its CPU model says | a table per CPU model; hashes differ from the default |
-| **bus cycles** | C | cycles, plus each bus access at its own cycle and stall cycles from devices | more exits from translated code around device accesses |
-
-#### Cycles
-
-*Why:* DSP code is written against sample timing; timer-calibrated delay loops, bit-banged
-protocols and most consoles need instructions to cost what they cost. And `speculative`
-(5.1) needs a hart's time to be its own. (`world` and `threads` do not: there each machine
-has its own clock already, whatever it counts.)
-
-- **A clock per hart** (4.1), at a rate from the clock tree (4.4). A hart's time never
-  depends on another hart. Idle and spin skipping are then per hart.
-- **The lifter gives each instruction a cost** from a table of the CPU model; where the
-  cost depends on the outcome (a taken branch, a page crossing), the lifter emits the
-  addition on that path. The default cost is 1.
-- **The JIT adds costs where the time can be observed.** Today it increments a register per
-  instruction and branches to a stop stub when the deadline passes, and writes the count
-  back before every bridge to C (device access, fault) and at the block's end. With costs:
-  the increment becomes an add of the instruction's cost, and the deadline check stays per
-  instruction, because a block must stop at the instruction the deadline falls in. Expected
-  about neutral, not a gain; to be measured.
-- A cycle count for a modern out-of-order processor is a fiction. For those, "cycles" with a
-  cost of 1 and a declared rate is the honest setting: per-hart time without a pretence of
-  accuracy.
-
-#### Bus cycles
-
-*Why:* on older machines software depends on the state of a video or sound chip at the exact
-cycle of a read or write inside an instruction, and devices stretch instructions by wait
-states or by stealing the bus. Instruction-boundary timing gets those machines visibly
-wrong.
-
-The design avoids a cycle-stepped executor:
-
-- **The lifter marks each memory access with its cycle offset** inside the instruction. The
-  time of an access (4.1) is the instruction's start plus that offset.
-- **Devices catch up lazily** (4.6): a device with `sync` is advanced to the access's time
-  before it answers. The device's state is then what it was at that cycle, without the
-  device having been stepped while nobody looked.
-- **Stall cycles** returned by an access (4.6) lengthen the instruction: wait states, a DMA
-  that takes the bus.
-- **Interrupts are sampled at the cycle the CPU model names** (for many old processors the
-  cycle before the last), not at the instruction boundary: the lifter marks the sample
-  point, and a line that changes after it is seen by the next instruction.
-- RAM and ROM accesses stay on the inline path: their cycle does not matter unless a device
-  watches the bus. A board whose device does watch every bus cycle (a mapper, a bus
-  snooper) registers the pages it watches, and only those leave the inline path.
-
-*What this does not cover:* a machine where another master changes plain RAM in the middle
-of an instruction and the instruction must see it at that cycle. For that, a **stepped
-interpreter**, which runs an instruction as its bus cycles with every device synchronised at
-each, is the last resort: an option of the translator axis (5.6), slow, exact, and the
-reference the offset scheme is tested against.
-
-### 5.3 Memory path: how a load reaches RAM
-
-| Option | What it is | Cost |
-|---|---|---|
-| **software TLB** (default) | inline probe of the data TLB; today | a probe per access |
-| **tagged** | data TLB and translations tagged with an address-space id | one more operation in the inline probe; wider keys |
-| **host-mapped** | guest RAM reserved in the host's address space; a load is a host load | page-protection changes are expensive; fights guards and dirty tracking |
-
-Independent additions (each opt-in, combinable with any of the above):
-
-- **A translation cache shared by like harts.** Read-mostly, readers take no lock (the JIT
-  has epochs already). *Why:* 64 processors, one kernel.
-- **Translations kept by content hash.** *Why:* overlays and code copied into place again
-  and again (coprocessor programs loaded by DMA, bootloaders that decompress) are reused,
-  not retranslated.
-
-#### Before any option: stop discarding what is still valid
-
-Three of the losses of 3.2 are not a matter of tagging. They only avoid throwing caches
-away, so they change no guest-visible result and belong in the default path:
+Three of the losses of 3.2 only throw caches away. Fixing them changes no guest-visible
+result, so they belong in the default hart and need no choice from anyone:
 
 1. **A data TLB per privilege level,** so a system call or an interrupt clears nothing. A
    block is translated for one level already (the translation cache checks it), so the
@@ -584,11 +384,39 @@ away, so they change no guest-visible result and belong in the default path:
 
 Measure an operating-system guest before and after each; they may be most of the gain.
 
-#### Tagged
+**Bricks: the translator**
 
-*Why:* a guest with processes switches address space constantly, and each switch clears the
-data TLB, unlinks every chained block and makes every block prove its mapping again. This
-gates every operating-system guest: a router's, a server's.
+How a hart turns guest code into work. Chosen per hart.
+
+| Brick | What it is | Cost |
+|---|---|---|
+| **block translator** (default) | a block at a time, guest registers in memory between blocks; today's JIT | none |
+| **interpreter** | today's; the reference for the JITs | slow |
+| **region tier** | added to a block-translated hart: hot chains of blocks recompiled as one region, guest registers in host registers across it | compile time; a second code generator path to keep exact |
+| **stepped interpreter** | runs an instruction as its bus cycles, every device synchronised at each (5.4, tier C's last resort) | very slow; small machines only |
+
+*Why a region tier:* register-heavy ISAs (128 vector registers) and tight kernels lose most
+of their time to loading and storing the register file at block boundaries. It runs only
+what the block translator has shown to be hot, and must produce the block translator's
+results exactly (`test_jitdiff` extended). The IR stays straight-line blocks; a region is a
+chain of them with the exits between kept as guards, so passes and analyses do not change.
+It is the largest piece of work in this document and the last to start.
+
+**Bricks: the hart's memory caches**
+
+How a hart remembers translations of addresses and of code. Chosen per hart, or per group
+of like harts.
+
+| Brick | What it is | Cost |
+|---|---|---|
+| **flushed** (default) | data TLB and translated blocks keyed by virtual address; an address-space switch clears them; today, with the three fixes above | a refill after each switch |
+| **tagged** | data TLB and translations tagged with an address-space id | one more operation in the inline probe; wider keys |
+| **shared translations** | one translation cache for a group of like harts | read-mostly sharing; readers take no lock (the JIT has epochs already) |
+| **translations by content** | translated code kept by a hash of the guest code | a hash per translated block |
+
+*Why tagged:* a guest with processes switches address space constantly, and each switch
+clears the data TLB, unlinks every chained block and makes every block prove its mapping
+again. This gates every operating-system guest: a router's, a server's.
 
 - The ISA module supplies an address-space id with its translation state (x86 PCID or the
   page-table root, ARM's ASID, MIPS and AVR32 EntryHi, Book E's PID). A switch changes the
@@ -601,30 +429,19 @@ gates every operating-system guest: a router's, a server's.
 - The bus TLB and the per-page code generations are physical and need no tag.
 - Invalidation by the guest drops what it names.
 
-#### Host-mapped
+*Why shared translations:* 64 processors, one kernel.
 
-*Why:* one host instruction per guest load. *Why opt-in:* guards, redzones, the
-uninitialised-read check, watchpoints and dirty tracking then need page protection, whose
-changes are expensive in a threaded process and per fuzz restore. For long-running,
-compute-bound guests; not for fuzzing. The software TLB stays for what does not fit (a
-64-bit guest space, regions smaller than a page, word-addressed memory).
+*Why translations by content:* overlays and code copied into place again and again
+(coprocessor programs loaded by DMA, bootloaders that decompress) are reused, not
+retranslated.
 
-### 5.4 Bus identity
-
-| Option | What it is | Cost |
-|---|---|---|
-| **none** (default) | one address space, attributes unread; today | none |
-| **attributed** | several address spaces, a hart's chosen by its state, devices may read attributes | a table lookup when a hart's state changes |
-
-The contract is 4.2. This axis only says whether a board uses it. *Why opt-in:* the data TLB
-of a hart with several address spaces is flushed or tagged (5.3) when it switches.
-
-### 5.5 IR profiles
+**IR profiles: the ISA module's business, not the board's**
 
 The base IR (47 opcodes, widths 1 to 64) stays. A profile is a range of extra opcodes an ISA
-module declares it emits. A backend or pass that does not know a profile refuses the module
-at start, so nothing is half-supported. An ISA module that emits base ops only never meets
-them.
+module declares it emits. A board never chooses one; it places a hart, and the hart's ISA
+brings its profiles. A backend or pass that does not know a profile is a fit failure at
+sealing (section 7), so nothing is half-supported. An ISA module that emits base ops only
+never meets them.
 
 | Profile | Adds | For |
 |---|---|---|
@@ -645,75 +462,403 @@ Rules for the profiles:
   implementation. Reciprocal and square-root estimates differ between host vendors: always
   software. NaN payloads differ between host ISAs: a native op is followed by a check of
   its result, and a NaN is redone in software.
-- **One shared software float core** (6.5) is the reference for F and replaces the four
+- **One shared software float core** (6.4) is the reference for F and replaces the four
   private ones over time.
 - **Keep the count small** (the IR's first design goal): a lane-width field and a handful of
   generic lane ops, not an opcode per host instruction.
 - **Flags lazily:** sticky exception flags are computed only when the guest can read them.
 
-Odd machines need two more things from the core, neither a profile:
-
-- **Word-addressed memory** (4.2): an address counts 16- or 24-bit words.
-- **Odd widths:** 24-, 40- and 56-bit values live in 64 bits with masks; the lifter's job.
-
+Odd widths (24-, 40- and 56-bit values) live in 64 bits with masks; the lifter's job.
 Zero-overhead loops and delay slots are solved already (Xtensa, MIPS).
 
-### 5.6 Translator
+**Default:** every hart of a machine alike, block-translated, caches flushed on a switch.
 
-| Option | What it is | Cost |
+### 5.3 Address space
+
+What a master reaches at an address.
+
+**Contract: an address space per master, attributes on every access**
+
+*Why:* TrustZone, SMM, a bus view per core, an IOMMU, PCI requester ids and unlike chips in
+one machine are one problem: what an access reaches depends on who makes it and in what
+state.
+
+- A machine holds one or more **address spaces**. Regions (RAM, ROM, MMIO) are mapped into
+  one or several; shared backing is one store mapped twice.
+- A master (a hart, a DMA-capable device) names its address space. A hart's can change with
+  its state (secure, SMM), as an index the ISA module supplies.
+- An access carries attributes: the master's id, privilege, security state, and bits the
+  board defines. A device may read them; most never will. Attributes travel only on the
+  slow path to a device; the inline memory path does not change.
+- A region declares its **address unit**: 8 bits by default; 16 or 24 for word-addressed
+  DSP memory, where an address counts words.
+
+**Bricks**
+
+| Brick | What it is | Cost |
 |---|---|---|
-| **block JIT** (default) | a block at a time, guest registers in memory between blocks; today | none |
-| **interpreter** | today's; the reference for the JITs | slow |
-| **region tier** | hot chains of blocks recompiled as one region, guest registers in host registers across it | compile time; a second code generator path to keep exact |
-| **stepped interpreter** | an instruction as its bus cycles (5.2, tier C's last resort) | very slow; small machines only |
+| **address space** (default) | regions reached through the software data TLB; today's bus | a probe per access |
+| **further address spaces** | one per master or per state of a hart | a table lookup when a hart's state changes; that hart's data TLB is flushed or tagged (5.2) at the change |
+| **host-mapped space** | guest RAM reserved in the host's address space; a load is a host load | page-protection changes are expensive; fights guards and dirty tracking |
+| **word-addressed region** | a region whose address unit is not 8 bits | none for the others |
+| **watched pages** | pages a device observes on every access (a mapper, a bus snooper) | those pages leave the inline path |
 
-*Why a region tier:* register-heavy ISAs (128 vector registers) and tight kernels lose most
-of their time to loading and storing the register file at block boundaries. It is chosen
-per hart, runs only what the block JIT has shown to be hot, and must produce the block JIT's
-results exactly (`test_jitdiff` extended). The IR stays straight-line blocks; a region is a
-chain of them with the exits between kept as guards, so passes and analyses do not change.
+*Why host-mapped, and why it is a brick to place:* one host instruction per guest load. But
+guards, redzones, the uninitialised-read check, watchpoints and dirty tracking then need
+page protection, whose changes are expensive in a threaded process and per fuzz restore. For
+long-running, compute-bound guests; not for fuzzing. The software TLB stays for what does
+not fit it (a 64-bit guest space, regions smaller than a page, word-addressed memory).
 
-It is the largest piece of work on this list and the last to start.
+A region shared between two machines is a brick of 5.7.
 
-### 5.7 The outside world
+**Default:** one address space, attributes unread.
 
-| Option | What it is | Deterministic |
+### 5.4 Clock
+
+What time it is, and what a tick is.
+
+**Contract: a clock is an object, and a device asks for the time of the access**
+
+*Why:* a device today reads the machine's one clock. With a clock per hart, several
+machines, or bus-cycle timing, "now" depends on who asks. A device written against a global
+clock would have to be written again.
+
+- `uam_clock`: a point in virtual time, a rate, and a parent. A hart counts on one. A
+  device is attached to one (its machine's, or a node of the clock tree).
+- A device asks for **the time of the current access**, not for now. Under the default that
+  is the same number as today. With bus timing it is the cycle inside the instruction.
+- Timers are armed on a clock. The scheduler orders events of all clocks of a machine on one
+  timeline.
+- **A clock tree.** A node has a parent, a multiplier and divider, and a gate. Changing a
+  node rescales the pending timers below it, exactly. Firmware reprograms PLLs and gates
+  clocks; without a tree a hart's rate cannot follow its PLL.
+
+**Bricks**
+
+| Brick | Tier | What it is | Cost |
+|---|---|---|---|
+| **instruction clock** (default) | A | one clock for the machine, following whichever hart runs, one tick per instruction; today | none |
+| **cycle clock** | B | a clock per hart; each instruction costs what the hart's CPU model says (1 where it says nothing) | a table per CPU model; hashes differ from the default |
+| **bus timing** | C | on a cycle clock: each bus access at its own cycle, stall cycles from devices, interrupts sampled at the CPU's sample point | more exits from translated code around device accesses |
+| **clock tree node** | any | a derived clock: multiplier, divider, gate | a rescale when firmware changes it |
+
+*Why a cycle clock:* DSP code is written against sample timing; timer-calibrated delay
+loops, bit-banged protocols and most consoles need instructions to cost what they cost. And
+the speculative runner (5.8) needs a hart's time to be its own.
+
+- **A hart's time never depends on another hart.** Idle and spin skipping are then per
+  hart.
+- **The lifter gives each instruction a cost** from a table of the CPU model; where the
+  cost depends on the outcome (a taken branch, a page crossing), the lifter emits the
+  addition on that path.
+- **The JIT adds costs where the time can be observed.** Today it increments a register per
+  instruction and branches to a stop stub when the deadline passes, and writes the count
+  back before every bridge to C (device access, fault) and at the block's end. With costs:
+  the increment becomes an add of the instruction's cost, and the deadline check stays per
+  instruction, because a block must stop at the instruction the deadline falls in. Expected
+  about neutral, not a gain; to be measured.
+- A cycle count for a modern out-of-order processor is a fiction. For those, a cycle clock
+  with a cost of 1 and a declared rate is the honest brick: per-hart time without a
+  pretence of accuracy.
+
+*Why bus timing:* on older machines software depends on the state of a video or sound chip
+at the exact cycle of a read or write inside an instruction, and devices stretch
+instructions by wait states or by stealing the bus. Instruction-boundary timing gets those
+machines visibly wrong. The design avoids a cycle-stepped executor:
+
+- **The lifter marks each memory access with its cycle offset** inside the instruction. The
+  time of an access is the instruction's start plus that offset.
+- **Devices catch up lazily** (5.6): a device with `sync` is advanced to the access's time
+  before it answers. Its state is then what it was at that cycle, without the device having
+  been stepped while nobody looked.
+- **Stall cycles** returned by an access (5.6) lengthen the instruction: wait states, a DMA
+  that takes the bus.
+- **Interrupts are sampled at the cycle the CPU model names** (for many old processors the
+  cycle before the last), not at the instruction boundary: the lifter marks the sample
+  point, and a line that changes after it is seen by the next instruction.
+- RAM and ROM accesses stay on the inline path: their cycle does not matter unless a device
+  watches the bus, and then the board places watched pages (5.3).
+
+*What bus timing does not cover:* a machine where another master changes plain RAM in the
+middle of an instruction and the instruction must see it at that cycle. For that, the
+stepped interpreter (5.2) is the last resort: slow, exact, and the reference the offset
+scheme is tested against.
+
+**Default:** one instruction clock per machine, one root: today's `uam_sched` behind the new
+names.
+
+### 5.5 Wire
+
+A line between parts.
+
+**Contract**
+
+*Why:* a signal is one level into one sink, delivered at once. Shared interrupt lines, I2C,
+tri-state buses and lines between machines need more.
+
+- A wire has a kind, several drivers and several sinks where its kind allows, and resolves
+  its own value.
+- Inside one machine a wire is a direct call. Between two machines a wire has a latency of
+  at least one tick and is delivered as a timed message (5.7).
+
+**Bricks**
+
+| Brick | What it is |
+|---|---|
+| **level** (default) | one level into one sink, called synchronously; today's `uam_signal` |
+| **open-drain** | several drivers; low wins; pull-up |
+| **wired-OR line** | several sources into one interrupt input |
+| **value** | N bits: a bus of wires, an analogue sample |
+| **level shifter** | joins two wires of unlike kinds |
+
+**Default:** level.
+
+### 5.6 Device
+
+A model with registers and behaviour. Written once against the contracts of 5.3 to 5.5, it
+works on every machine.
+
+**Contract: a device can be brought up to a time**
+
+*Why:* a video chip, a sound chip or a DSP's serial port changes state every few cycles.
+Stepping it per cycle is slow; a timer per change is slower. The standard answer is to run
+the device lazily up to the timestamp of whatever touches it.
+
+- Optional op `sync(dev, time)`: advance internal state to `time`. The address space calls
+  it before a read or write of a device that has one; the scheduler before the device's own
+  events.
+- Optional return from an access: **stall cycles**, added to the accessing hart's clock (a
+  wait state, a DMA that steals cycles). Ignored on an instruction clock.
+- A device takes the time of the access from its clock (5.4), reads access attributes if it
+  cares (5.3), and sits under a reset domain (5.1).
+- **Host-side work.** A device may do its work on any host thread at any time (rendering on
+  the host's GPU, disk and network I/O), as long as everything the guest can see comes back
+  as a timed event whose time comes from the model, not from when the host finished.
+  Virtual time waits for the host, never the reverse.
+
+**Bricks:** every device model ember ships, and every one a board writes. The libraries of
+section 6 are the generic ones.
+
+**Default:** a device without `sync` is called as today.
+
+### 5.7 Port
+
+The edge between two machines. Machines meet only through timed edges, each with a declared
+latency.
+
+**Why a board is a world of machines, not domains inside one executor:** ember runs several
+machines on one thread in exact time today. Making that the board model leaves each
+machine's executor untouched, so a board of one machine is today's by construction.
+
+- Each loosely coupled chip is a machine: its own address spaces, its own clocks, its own
+  harts. A console with a main processor and vector coprocessors that reach main memory
+  only by DMA is one machine per coprocessor plus one for the main processor. A server board
+  is the host processors' machine and a management controller's.
+- An edge's latency is the **lookahead**. A machine may run to the earliest time a
+  neighbour's message could arrive: that neighbour's clock plus the edge's latency. The
+  board's wiring says who can reach whom, so a machine waits on its neighbours, not on a
+  global minimum.
+- Ties resolve in (time, machine name, sequence number) order.
+- A snapshot stops every machine at a common virtual time and holds every machine and the
+  messages in flight (exists for link worlds).
+
+**Bricks**
+
+| Brick | What it is | Today |
 |---|---|---|
-| **closed** (default) | no live input; consoles from files or scripts; today | yes |
-| **logged** | live input is stamped with its virtual time and written to an input log; a run with the log replays exactly | the replay is |
-| **real time** | virtual time paced against the host clock; today's `--realtime` | no, unless logged |
+| **port** | messages: mailboxes, DMA requests and completions, network frames; media `broadcast`, `p2p`, `arbitrated`, custom | `uam/link.h`, as it is |
+| **cross-machine wire** | an interrupt or reset line with a latency (5.5) | new |
+| **shared region** | memory one machine owns; another machine's access is a timed request answered by the owner at the request's time. A bulk transfer (a DMA block) is one request, not one per byte | new |
+
+**The boundary rule.** A boundary between machines is worth having only where a latency of
+at least a few thousand instructions can be declared. Cost goes with 1/lookahead: the link
+figures for two busy guests are 7.4x slower at 500 us of latency, 22x at 50 us, 205x at
+5 us (with a socket round trip per grant; the shape stays without it). Chips that share
+memory with plain loads and stores, or a line with no latency to speak of, belong in one
+machine as unlike harts (5.2). The board developer picks the boundaries.
+
+**Default:** a board of one machine has no port.
+
+### 5.8 Runner
+
+Who executes when, and on which host threads. A runner never changes what a machine
+computes (rule 9); it changes how soon.
+
+**Contract: thread rules for the core**
+
+*Why:* some runners use several host threads. The rule that makes this safe without locks
+in hot paths:
+
+- **A machine is touched by one thread at a time.** Machines exchange only timed messages
+  and published clocks.
+- **Clean already** (audited): bus, scheduler, signals, the links core, state streams,
+  interpreter, translation cache, devices, boards, analysis passes, the fuzz library. Each
+  JIT owns its code arena, and its write protection switch is per thread. The snapshot id
+  counter is atomic.
+- **To move into the machine:**
+  - the origin provider (`src/core/common.c`): one slot per process that each run saves and
+    restores; access rules ask it whether a guest access is in progress, so two threads
+    would make rules misfire;
+  - the list of every PowerPC hart in the process, which `tlbie` walks (it skips other
+    buses, so only the list itself races);
+  - the list of guarded heaps; the monitor's offered commands and its scratch cursor;
+  - the network backends' static receive buffers.
+- **Lazily built tables to build once:** the Xtensa decoder's index (a race can give a
+  wrong decode); cached `getenv` answers in the JIT.
+- **Shared by intent, to synchronise:** the log threshold and stamp, and a log line written
+  in several calls; `strtok` in the rule parser.
+- **`uam_run_main` stays one per process** (its signal handler, `getopt`, static tables):
+  a world is run by one runner.
+- **The in-process hub delivers into a peer's node from the sender's thread** with no
+  lock. The threaded runner replaces that path.
+
+**Bricks**
+
+| Brick | What it is | Deterministic | Cost |
+|---|---|---|---|
+| **turn runner** (default) | one thread. A machine's harts run in instruction slices; several machines run in turn, in exact time | yes | N busy harts each get 1/N; with several machines, a grant per lookahead |
+| **threaded runner** | a host thread per machine, same exact time | yes | as the turn runner, plus waiting on neighbours |
+| **speculative hart runner** | placed on one machine: its harts run an epoch in parallel; conflicts are run again in order; the result is the turn runner's | yes | bookkeeping per page touched; wasted work on conflict |
+| **free runner** | threads, no synchronisation | **no** | none; refused by fuzzing and snapshots |
+| **schedule seed** | on any deterministic runner: slice lengths drawn from a seeded generator | yes, given the seed | none |
+| **pacer** | virtual time held back to the host clock; today's `--realtime` | only with an input log (5.9) | waiting |
+
+*Why a schedule seed:* the interleaving is one fixed order by default, and a firmware race
+never shows under one order. The run stays a function of (inputs, seed).
+
+#### The turn runner
+
+Today's `run_smp` for one machine and `uam_link_world_run` for several, under one name. A
+board of one machine sees no change.
+
+#### The threaded runner: grants without a round trip
+
+*Why:* a grant through a hub's queue costs microseconds; inside a process it must cost
+nanoseconds or the brick is worthless.
+
+- The JIT checks an instruction budget in every block already. The grant *is* that budget.
+- Each machine publishes its clock and its promise to stay quiet (until its next timer) in
+  an atomic. A machine whose budget runs out reads its neighbours' and takes a new one, or
+  waits (spin briefly, then sleep).
+- The hot path gains nothing: one atomic read per lookahead.
+- A machine with nothing to run sleeps; its thread costs nothing.
+
+*What it buys:* machines that compute for long stretches between interactions run on as many
+host cores as there are machines. *What it does not:* machines that interact constantly
+turn back into sequential execution, and one machine is still one thread.
+
+#### The speculative hart runner (research)
+
+*Why:* harts that share memory with plain loads and stores have no lookahead. An owner at
+time *t* cannot know that nobody reads at *t*+1, so conservative synchronisation is
+lockstep.
+
+*What is known* (a survey of the literature; section 15):
+
+- No published emulator is parallel, shared-memory and deterministic without a log.
+  Parallel emulators in production gave determinism up.
+- Schemes that buffer each thread's stores and commit them in a fixed order scale best but
+  change the interleaving: the result is no longer the one-thread run's (rule 9).
+- Page ownership (a page has one writer or many readers; a transfer is an ordered event)
+  keeps sequential consistency, but a kernel build ran slower than on one processor,
+  because nearly all sharing came from the kernel [ReVirt].
+- The pieces of an optimistic scheme are published and work: private copy-on-write pages
+  per virtual CPU with page read and write sets, squash on conflict [Samsara, which logs
+  its commit order]; commit in a fixed order with the sequential result, the first in order
+  always committing [Grace, Block-STM]. A 5% conflict rate still gave 6x; 100% equals
+  serial [Grace].
+
+*The design:* optimistic epochs with ordered commit.
+
+- **The semantics do not move.** The result is defined by the turn runner: slices of
+  `--quantum` instructions per hart, in hart order, round after round. Nothing below may
+  change which interleaving that is.
+- **An epoch is R rounds.** R is a matter of speed only and never visible to the guest, so
+  it may adapt freely: longer after an epoch that committed whole, halved after a conflict
+  [Samsara]. A round of the default quantum is a few microseconds of host work, far too
+  short to hand to threads, so R must reach tens of rounds before this pays.
+- Every hart runs its R slices in parallel against the epoch's starting memory, on private
+  copies of the pages it writes, and records the pages it reads and writes. Tracking uses
+  what the bus has: with dirty tracking on, a first store to a page takes the slow path
+  already; first loads are made to do the same for the epoch. The published systems paid a
+  page fault or a scan of hardware bits for this. A write counts as a read of its page,
+  unless private pages are merged by the bytes that changed.
+- **Commit whole when nothing overlaps:** if no hart read or wrote a page another wrote,
+  every interleaving gives the same result, the turn runner's included.
+- **Otherwise fall back in order.** The epoch is cut to one round. Hart 0's slice commits.
+  Hart *i*'s commits if it read no page an earlier hart of the round wrote; otherwise its
+  slice is run again on the committed state. Hart 0 always commits, so every epoch makes
+  progress, and only the harts in conflict run again.
+- A conflict follows from guest state, never from host timing.
+- **Atomics need nothing special.** A hart sees its own pages, so a locked
+  read-modify-write is a read and a write of a page, and a reservation is checked like any
+  read. (A reservation still ends with its slice, as today.)
+- **The read set must be complete:** page-table walks, the pages translated code was read
+  from, interrupt lines. One omission silently breaks exactness. This is where a prototype
+  fails first, and what its tests must hunt.
+- **An epoch ends at the next scheduled event** (a timer), as a block does at its deadline.
+- A device access ends a hart's speculation: its slice continues after the earlier harts
+  have committed.
+- **Granularity:** tracking too coarsely cost up to 4x in one system [CoreDet]. The bus
+  tracks code in 64-byte lines; the same grain is the candidate for read and write sets on
+  pages that conflict often.
+- Needs a cycle clock (5.4): under the instruction clock a hart's time depends on what the
+  others ran.
+
+Expected, from the published figures: compute-bound guests with little sharing scale well;
+kernel-heavy guests conflict in most epochs (per-processor data, stacks and allocators on
+shared pages) and run at the turn runner's speed less the wasted work. Even without
+determinism, a parallel emulator reports about 25% for an operating system's boot against
+7x on 8 cores for compute-bound work. So: a brick for compute-bound many-processor guests,
+not a cure for a busy server. Not prototyped. **A prototype before a plan.**
+
+#### The free runner
+
+Threads with no synchronisation, for interactive use where repeatability does not matter.
+Named non-deterministic everywhere it appears.
+
+**Default:** the turn runner, no seed, no pacer.
+
+### 5.9 Backend
+
+The host side of a device: where a console's bytes, a network's frames, a disk's blocks, a
+screen's pixels go to and come from.
+
+**Contract**
 
 *Why:* a person at a keyboard or controller, and a live network, are the only true
-nondeterminism. Recording them at the machine's edge is cheap and turns an interactive
-session into a repeatable run, a crash in it into a reproducer.
+nondeterminism. If everything from outside enters through a backend and is stamped with a
+virtual time there, recording it is cheap and replaying it is exact.
 
-**Host-side devices.** A device may do its work on any host thread at any time (rendering on
-the host's GPU, disk and network I/O), as long as everything the guest can see comes back as
-a timed event whose time comes from the model, not from when the host finished. Virtual time
-waits for the host, never the reverse. Under `real time` that wait shows as a late frame;
-the guest still sees the same thing. Anything read back from a host GPU depends on the
-host's driver: a board that feeds readbacks to the guest states that its determinism is per
-host, or renders those in software.
+- Input enters a machine only through a backend, as a timed event.
+- Output only ever leaves; nothing of it returns, so it cannot disturb determinism.
+- Anything read back from a host GPU depends on the host's driver: a board that feeds
+  readbacks to the guest states that its determinism is per host, or renders those in
+  software.
 
-### 5.8 Refused combinations
+**Bricks**
 
-| Combination | Why |
-|---|---|
-| fuzzing or snapshots with `free` | not deterministic |
-| `speculative` with time `instructions` | a hart's time must be its own |
-| `bus cycles` with `host-mapped` on pages a device watches | those pages cannot be direct |
-| fuzzing with `real time` and no log | host time leaks in |
-| a profile the selected backend lacks | refused at start, not at the first op |
+| Brick | What it is | Deterministic |
+|---|---|---|
+| **file and script backends** (default) | consoles from files or scripts, disk images, no live input; today's chardev, netdev, blockdev | yes |
+| **live backends** | a terminal, a socket, a host network | no, unless recorded |
+| **recorder** | placed between live backends and the machine: every input is written to an input log with its virtual time; a run with the log replays exactly | the replay is |
+| **video** | a frame of pixels at a virtual time; the backend shows or records it | output only |
+| **audio** | samples at the device's rate; the backend resamples to the host's | output only |
+| **input** | controllers, keyboard, pointer | through the recorder |
 
-Fuzzing uses the one-thread form of whatever the board chose (rule 6 makes that the same
-machine). Parallel fuzzing stays what it is: independent workers.
+The recorder turns an interactive session into a repeatable run, and a crash in it into a
+reproducer.
+
+**Default:** file and script backends; no live input.
 
 ---
 
 ## 6. Libraries: generic work done once
 
-No axis: a board links what it uses. Each exists so that a board author never writes it
-again, and each follows rule 8 (mechanism and generic parts, no real product).
+A library is made of bricks or helps to write one. A board links what it uses. Each exists
+so that a board author never writes it again, and each follows rule 11 (mechanism and
+generic parts, no real product).
 
 ### 6.1 Register tables
 
@@ -722,7 +867,7 @@ write-one-to-clear, write-once, reserved), reset value, and callbacks where beha
 needed. From the table come for nothing: access-size and byte-order handling, save and
 restore, reset, the monitor's `describe`, MMIO traces with field names, and a side-effect
 free `peek`. *Why first among the libraries:* it is where device authors spend their time
-and where their bugs are.
+and where their bugs are. It also pays most of what a device owes under 4.4.
 
 ### 6.2 Peripheral buses
 
@@ -736,57 +881,102 @@ the commonest parts on it:
 | SD / MMC | card and eMMC |
 | USB | a host controller interface, a hub, a storage device, a HID device |
 | GPIO | a bank; buttons and LEDs as wires |
-| CAN | a controller on the `arbitrated` link medium, which exists |
+| CAN | a controller on the `arbitrated` port medium, which exists |
 | MDIO | a generic PHY |
 | PCI | exists; add hot-plug |
 
-### 6.3 Wire parts
-
-Open-drain resolution, a wired-OR interrupt line, pull-ups, a level shifter between two
-wire kinds (4.3).
-
-### 6.4 Storage media
+### 6.3 Storage media
 
 Raw NAND with spare area, bad blocks and ECC hooks; eMMC with its partitions; on top of
 `blockdev.h`.
 
-### 6.5 Software float
+### 6.4 Software float
 
 One core for binary32/64, the 80-bit format (from `x86_f80.c`), and the oddities ISAs need
 as parameters (default NaN, flush to zero, tininess detection, no-denormal single
 precision). The reference for the F profile and the replacement for the per-ISA copies.
 
-### 6.6 Presentation
+### 6.5 Device bases
 
-Host backends behind interfaces, as chardev and netdev are today:
-
-- **video:** a frame of pixels at a virtual time; the backend shows or records it;
-- **audio:** samples at the device's rate; the backend resamples to the host's;
-- **input:** controllers, keyboard, pointer, delivered through the input log (5.7).
-
-Output only ever leaves the machine; nothing of it returns, so it cannot disturb
-determinism.
-
-### 6.7 Scaffolding for ISAs and SoCs
-
-- A generic software TLB / page-walk helper (entries, sizes, address-space ids, permission
-  checks) for an ISA module to instantiate.
 - An interrupt-controller base (sources, enables, priorities, a pending set, routing to
   harts).
 - A timer base on the clock tree (prescaler, compare, reload).
 
-A judgement: the existing implementations were not compared for overlap. Do that before
-designing these.
+### 6.6 Scaffolding for ISA modules
 
-### 6.8 Hot-plug
+A generic software TLB and page-walk helper (entries, sizes, address-space ids, permission
+checks) for an ISA module to instantiate.
 
-Devices and wires added and removed while the machine runs (a cartridge, a USB device, a
-PCI card, a processor), at a virtual time, recorded in the input log when a person causes
-it. Snapshots hold the topology that was changed.
+A judgement on 6.5 and 6.6: the existing implementations were not compared for overlap. Do
+that before designing these.
 
 ---
 
-## 7. Scale
+## 7. Fit
+
+Not every pair of bricks fits. Each brick carries its rules; sealing checks them all and
+refuses with the two bricks and the reason. The rules known now:
+
+| Brick | Needs | Refuses |
+|---|---|---|
+| speculative hart runner | a cycle clock on its machine | |
+| bus timing | a cycle clock; an ISA module that marks access offsets | a host-mapped space on pages a device watches |
+| stepped interpreter | a cycle clock | the region tier on the same hart |
+| region tier | a block-translated hart | |
+| host-mapped space | regions of whole pages with an 8-bit address unit | guards, redzones and the uninitialised-read check on that space; fuzzing |
+| tagged caches | an ISA module that supplies an address-space id | |
+| shared translations | harts of one ISA and one model | |
+| a hart whose ISA emits a profile | a backend and passes that know the profile | |
+| free runner | | fuzzing; snapshots |
+| pacer | | fuzzing, unless a recorder is placed |
+| live backend | | fuzzing, unless a recorder is placed |
+| cross-machine wire, port, shared region | a latency of at least one tick | |
+
+The fuzz harness and the snapshot code are checked the same way: they state what they need
+of a machine (determinism, a turn or threaded runner), and a machine that does not fit is
+refused before it runs.
+
+Fuzzing uses the turn runner on whatever the board built (rule 9 makes that the same
+machine). Parallel fuzzing stays what it is: independent workers.
+
+---
+
+## 8. Tools and tests
+
+### 8.1 Tools
+
+Addressing by machine, hart and address space (5.1) reaches: `uam-run`'s options, the
+monitor, the gdb stub, rules, guards, watches, traces, history, coverage (a map per machine
+or one for the board, chosen by the fuzzer), and the fuzz harness:
+
+- fuzzing a board of several machines restores every machine together by default;
+- later, one machine under test with the others' messages replayed from the baseline run,
+  where the others do not depend on the input.
+
+The monitor lists a machine's bricks and each one's fit rules, so "what is this board made
+of" has one answer.
+
+### 8.2 The determinism tester
+
+Runs one workload under each runner the board fits, with host scheduling randomised (yields,
+delays, affinities), and compares state hashes with the turn runner's at common virtual
+times. Proves that no host timing leaks into a guest. In `meson test`.
+
+### 8.3 Keeping the matrix small
+
+Bricks multiply tests: ISAs x backends x bricks x hosts. Rules:
+
+- few bricks per kind, and no brick without a board in `tests/` that holds it;
+- each brick is tested against the default on the same workload (same guest-visible result
+  where the brick does not change timing; a recorded hash where it does);
+- the defaults' hashes and bench figures are checked on every change (rule 1);
+- every fit rule has a test that the refusal fires and names both bricks;
+- cycle tables are tested against a source of truth per CPU model (the manual's counts, a
+  test ROM where one exists), and bus-timing offsets against the stepped interpreter.
+
+---
+
+## 9. Scale
 
 A server guest means hundreds of gigabytes of RAM and hundreds of processors. Sized for
 firmware today:
@@ -795,140 +985,135 @@ firmware today:
   page, allocated up front per region). Allocate lazily, per touched range.
 - **Snapshots** copy dirty pages; a baseline of a huge RAM must stay sparse (RAM is mapped
   without reserve already).
-- **Translation caches** per processor: the shared cache of 5.3.
+- **Translation caches** per processor: shared translations (5.2).
 - **Lists walked per round** (every processor, every timer): check for linear work per
   slice as processor counts grow.
 - **Idle processors must cost nothing.** Parked application processors are most of a
-  server's firmware life; per-hart idle and spin skipping (5.2) matter more there than
-  threads.
+  server's firmware life; per-hart idle and spin skipping on a cycle clock (5.4) matter
+  more there than threads.
 
 ---
 
-## 8. Tools and tests
+## 10. How machines are built from it
 
-### 8.1 Tools
+Not targets; checks that the kinds are enough. Each row lists only what the board places
+beyond the defaults.
 
-Addressing by machine and processor (4.7) reaches: `uam-run`'s options, the monitor, the gdb
-stub, rules, guards, watches, traces, history, coverage (a map per machine or one for the
-board, chosen by the fuzzer), and the fuzz harness:
-
-- fuzzing a world restores every machine together by default;
-- later, one machine under test with the others' messages replayed from the baseline run,
-  where the others do not depend on the input.
-
-### 8.2 The determinism tester
-
-Runs one workload under each execution option the board allows, with host scheduling
-randomised (yields, delays, affinities), and compares state hashes with the one-thread
-reference at common virtual times. Proves that no host timing leaks into a guest. In
-`meson test`.
-
-### 8.3 Keeping the matrix small
-
-Options multiply tests: ISAs x backends x axes x hosts. Rules:
-
-- few choices per axis, and no option without a board in `tests/` that uses it;
-- each option is tested against the default on the same workload (same guest-visible
-  result where the option does not change timing; a recorded hash where it does);
-- the defaults' hashes and bench figures are checked on every change (rule 1);
-- cycle tables are tested against a source of truth per CPU model (the manual's counts, a
-  test ROM where one exists), and the bus-cycle offsets against the stepped interpreter.
+| Machine | Bricks placed |
+|---|---|
+| Microcontroller firmware | none: today, unchanged |
+| Router running an OS | tagged caches; peripheral buses, MDIO, NAND |
+| SoC with unlike cores sharing RAM | unlike harts; an address space per core; clock tree and reset domains; cycle clock |
+| DSP board | cycle clock; word-addressed regions; an ISA with the Q profile; devices with `sync` |
+| 8-bit / 16-bit console | cycle clock with bus timing; devices with `sync`; video, audio, input; recorder |
+| Console with a main processor and DMA-coupled vector coprocessors | a machine per processor; ports and shared regions; threaded runner; cycle clocks (cost 1); translations by content; ISAs with V and F; region tier; a device doing host-side rendering |
+| Server board, firmware phase | further address spaces (SMM) |
+| Server board, OS with every core busy | tagged caches; shared translations; cycle clock (cost 1); the speculative hart runner if it proves out |
+| Host processors plus a management controller | two machines; ports and cross-machine wires; threaded runner |
 
 ---
 
-## 9. How machines map onto it
-
-Not targets; checks that the axes are enough.
-
-| Machine | Execution | Time | Memory | Other |
-|---|---|---|---|---|
-| Microcontroller firmware | interleaved | instructions | software TLB | today, unchanged |
-| Router running an OS | interleaved | instructions | tagged | peripheral buses, MDIO, NAND |
-| SoC with unlike cores sharing RAM | interleaved, unlike harts | cycles | attributed bus | clock and reset trees |
-| DSP board | interleaved or world | cycles | word-addressed regions | Q profile, device `sync` |
-| 8-bit / 16-bit console | interleaved | bus cycles | software TLB | video, audio, input, input log |
-| Console with a main processor and DMA-coupled vector coprocessors | threads, a machine each | cycles (cost 1) | content-hashed translations | V and F, region tier, host-side GPU |
-| Server board, firmware phase | interleaved | instructions | software TLB | attributed bus (SMM) |
-| Server board, OS with every core busy | interleaved, or speculative if it proves out | cycles (cost 1) | tagged, shared cache | section 7 |
-| Host processors plus a management controller | world or threads | each its own | each its own | wires and ports between them |
-
----
-
-## 10. Limits, stated plainly
+## 11. Limits, stated plainly
 
 - **Shared memory, exactness and parallel speed cannot all be had.** A machine whose
-  processors share memory with plain loads and stores is exact on one thread. `speculative`
-  may recover some speed for some workloads; it is unproven. A busy many-processor guest is
-  slow, and this design does not change that by declaration.
-- **One machine is one thread** under every proven option. The machine that does most of
+  harts share memory with plain loads and stores is exact on one thread. The speculative
+  hart runner may recover some speed for some workloads; it is unproven. A busy
+  many-processor guest is slow, and this design does not change that by declaration.
+- **One machine is one thread** under every proven runner. The machine that does most of
   the work bounds the board.
 - **A generic translator has a ceiling.** Real time for a machine with many fast cores needs
   the region tier and still may not be reached.
+- **Bricks do not all fit.** The model promises that a misfit is refused with a reason, not
+  that every combination works.
 - **The framework is the small part of a big machine.** A console's operating-system layers
   and GPU, a server's memory training, management engine and chipset are the board's, and
   undocumented hardware is research no framework removes.
 - **Tier D is out of scope.**
 - **Cross-version determinism is not promised.**
 - **A host GPU's readbacks are per host.**
-- **The test matrix is the standing cost** of every option added.
+- **The test matrix is the standing cost** of every brick added.
 
 ---
 
-## 11. Order of work
+## 12. Order of work
 
-Each step leaves the defaults byte-identical and is useful alone.
+Each step leaves a board of default bricks byte-identical and is useful alone.
 
-1. **Contracts** (section 4): clocks as objects and time of access; address spaces and
-   attributes; wires; clock and reset trees; unlike harts; device `sync` and stall cycles;
-   machine addressing in the tools; the thread fixes of 4.8. Default implementations only.
-   Everything else stands on this.
-2. **Time `cycles`** (5.2): a clock per hart, cost tables, costs in both JITs, per-hart
-   idle and spin skipping. Needed by steps 8 and 12; steps 6 and 7 do not wait for it.
-3. **Register tables** (6.1) and the **software float core** (6.5). Independent of the rest;
-   can run beside steps 1 and 2.
-4. **V and F profiles** (5.5), interpreter and both JITs. Independent of threading.
-5. **Operating-system guests** (5.3): first the three default-path fixes (privilege in the
-   data-TLB tag, single-page invalidation, mode changes that keep the mappings), measured
-   one by one; then the `tagged` option. Independent of everything else here, and can start
-   at once.
-6. **Execution `world`** (5.1): shared regions and wires between machines, on one thread;
-   the tools on several machines; fuzzing a world.
-7. **Execution `threads`**: atomic grants, the determinism tester.
-8. **Time `bus cycles`** (5.2) with the stepped interpreter as its reference; presentation
-   (6.6) and the input log (5.7).
-9. **Peripheral buses, storage, scaffolding, hot-plug** (6.2 to 6.8), as boards ask.
-10. **Shared and content-hashed translations, host-mapped RAM** (5.3); scale (section 7).
-11. **Q profile and word-addressed regions** with the first DSP ISA.
-12. **A prototype of `speculative`**, then a decision.
-13. **Region tier** (5.6).
+1. **The default hart's cache fixes** (5.2): a data TLB per privilege level, single-page
+   invalidation, mode changes that keep the mappings; measured one by one on an
+   operating-system guest. Touches no contract and can start at once.
+2. **The model** (section 4): machines hold named bricks; sealing with default fill, the
+   fit check and the brick list in snapshots. With today's bricks only, so nothing a guest
+   sees changes.
+3. **Contracts, one kind at a time,** default bricks only: clocks as objects and time of
+   access (5.4); address spaces and attributes (5.3); wires (5.5); device `sync` and stall
+   cycles (5.6); unlike harts (5.2); names in the tools and reset domains (5.1); the thread
+   rules (5.8). Everything after stands on this.
+4. **Register tables** (6.1) and the **software float core** (6.4). Independent of the
+   rest; can run beside steps 1 to 3.
+5. **Tagged caches** (5.2), after step 1 has shown how much is left to gain.
+6. **Cycle clock** (5.4): a clock per hart, cost tables, costs in both JITs, per-hart idle
+   and spin skipping; the clock tree. Needed by steps 10 and 13; steps 8 and 9 do not wait
+   for it.
+7. **V and F profiles** (5.2), interpreter and both JITs. Independent of threading.
+8. **Boards of several machines** (5.7): shared regions and cross-machine wires under the
+   turn runner; the tools on several machines; fuzzing such a board.
+9. **Threaded runner** (5.8): atomic grants, the determinism tester.
+10. **Bus timing** (5.4) with the stepped interpreter as its reference; video, audio, input
+    and the recorder (5.9).
+11. **Peripheral buses, storage, device bases, hot-plug** (5.1, 6.2 to 6.6), as boards ask.
+12. **Shared translations, translations by content, host-mapped spaces** (5.2, 5.3); scale
+    (section 9). **Q profile and word-addressed regions** with the first DSP ISA.
+13. **A prototype of the speculative hart runner,** then a decision.
+14. **Region tier** (5.2).
 
-New ISAs (3.2) are separate pieces of work that can start once step 1 is done.
+New ISAs (3.2) are separate pieces of work that can start once step 3 is done.
 
 ---
 
-## 12. Open questions
+## 13. Later
 
+Left out on purpose until the bricks exist:
+
+- **Kits.** Named starting points (a microcontroller, an SoC running an operating system,
+  several machines on a backplane, a cycle-timed machine), each a documented set of bricks
+  in a template board. Guidance for someone who does not yet know what their machine needs;
+  never an interface, and never a second way to choose.
+- **Layered libraries.** Splitting `libuam` into a core, a machine layer and a world layer
+  that link separately. Unused bricks cost nothing at link time already, so this is
+  packaging.
+
+---
+
+## 14. Open questions
+
+- Is nine kinds right? The test is section 10 and every new ISA or board: the first
+  capability that fits no kind reopens section 4.
+- Sealing: which properties must be fixed at sealing because translated code depends on
+  them, and which can hot-plug may change later?
 - Shared regions between machines: is an owner answering timed requests enough, or do some
   boards need versioned pages so the owner can run ahead of a reader?
 - How small can the V profile stay and still cover SSE, NEON, AltiVec and a vector-only
   ISA?
 - Which host instructions are bit-exact for which guest float modes (x87, a non-IEEE vector
   mode, single precision without denormals)?
-- How much do the three default-path fixes of 5.3 recover on an OS guest, and how much is
-  left for tagging?
-- Bus-cycle timing: how many real machines need the stepped interpreter, and is the offset
+- How much do the three cache fixes of 5.2 recover on an OS guest, and how much is left for
+  tagging?
+- Bus timing: how many real machines need the stepped interpreter, and is the offset
   scheme's interrupt sample point enough for the rest?
-- How does the fuzz harness treat a world: every machine restored, or one under test?
-- `speculative`: is the read set complete (page-table walks, code pages, interrupt state),
-  and how is that tested? Page or line granularity? What does a kernel-heavy guest lose?
+- How does the fuzz harness treat a board of several machines: every machine restored, or
+  one under test?
+- Speculative hart runner: is the read set complete (page-table walks, code pages,
+  interrupt state), and how is that tested? Page or line granularity? What does a
+  kernel-heavy guest lose?
 - gdb with unlike harts: one inferior per ISA, or a stub per ISA?
 
 ---
 
-## 13. Sources
+## 15. Sources
 
-For 5.1 (`speculative`). Figures quoted above are the papers' own, on their workloads; none
-was reproduced here.
+For 5.8 (the speculative hart runner). Figures quoted above are the papers' own, on their
+workloads; none was reproduced here.
 
 - [Grace] Berger, Yang, Liu, Novark. *Grace: Safe Multithreaded Programming for C/C++.*
   OOPSLA 2009. Page read/write sets, commit in program order, rollback on conflict.
