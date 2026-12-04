@@ -582,16 +582,19 @@ static bool is_zero(const uam_block *blk, uam_ref r, unsigned w)
     return uam_ref_is_imm(r) && !(blk->imm[uam_ref_index(r)] & uam_mask(w));
 }
 
-/* UAM_JIT_NOFLAGS=1: every compare is its own (to tell this from another fault). */
+/* UAM_JIT_NOFLAGS=1: every compare is its own (to tell this from another fault). Read
+ * once per process; JITs on several threads may ask at once, so the answer is atomic. */
 static int hf_off = -1;
 
 bool jit_hf_cond(const jit_hf *hf, const uam_block *blk, const uam_insn *in, jit_hcond *c)
 {
-    if (hf_off < 0) {
+    int off = __atomic_load_n(&hf_off, __ATOMIC_RELAXED);
+    if (off < 0) {
         const char *e = getenv("UAM_JIT_NOFLAGS");
-        hf_off = e && *e && *e != '0';
+        off = e && *e && *e != '0';
+        __atomic_store_n(&hf_off, off, __ATOMIC_RELAXED);
     }
-    if (hf_off || hf->kind == HF_NONE || in->width != hf->w)
+    if (off || hf->kind == HF_NONE || in->width != hf->w)
         return false;
     const uam_ref a = in->a, b = in->b;
     const bool same = a == hf->a && b == hf->b, swapped = a == hf->b && b == hf->a;
