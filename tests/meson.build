@@ -119,10 +119,14 @@ uam_test_run = executable('uam-test-run',
 # ---------------------------------------------------------------------------------------
 foreach n : ['ir', 'core', 'host', 'snapshot', 'jit', 'spin', 'codestore', 'mmio', 'cov', 'fuzz',
              'mutate', 'oracles', 'smp', 'ppc', 'avr', 'pic', 'mcs51', 'm6502', 'z80', 'xtensa',
-             'arm', 'riscv', 'x86', 'mips', 'avr32', 'f80', 'rules', 'link', 'instruments']
+             'arm', 'riscv', 'x86', 'mips', 'avr32', 'f80', 'rules', 'link']
   test(n, executable('test_' + n, 'unit/test_' + n + '.c', dependencies: uam_dep),
     suite: 'unit', kwargs: std)
 endforeach
+# Two host threads, each with its own origin provider.
+test('instruments', executable('test_instruments', 'unit/test_instruments.c',
+    dependencies: [uam_dep, dependency('threads')]),
+  suite: 'unit', kwargs: std)
 
 # The Xtensa FPU test's vectors are computed with exact arithmetic when it is built.
 xtensa_fpu_vectors = custom_target('xtensa_fpu_vectors.h',

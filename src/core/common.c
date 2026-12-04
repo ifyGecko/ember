@@ -11,8 +11,9 @@
 uam_log_level uam_log_threshold = UAM_LOG_WARN;
 bool uam_log_stamp;
 
-static uam_origin_fn g_origin_fn;
-static void *g_origin_ctx;
+/* Per host thread: two machines running on two threads each report their own. */
+static _Thread_local uam_origin_fn g_origin_fn;
+static _Thread_local void *g_origin_ctx;
 
 void uam_origin_set_provider(uam_origin_fn fn, void *ctx, uam_origin_fn *prev_fn, void **prev_ctx)
 {

@@ -143,6 +143,11 @@ void uam_log(uam_log_level lvl, const char *module, const char *fmt, ...)
  * device knowing anything about processors. The executor publishes its processors while
  * it runs (uam_exec_run); with nothing running (the loader, a debugger, the board being
  * built) uam_origin_get returns false.
+ *
+ * The provider is per host thread: each thread has its own (its own stack of nested
+ * runs), and uam_origin_get answers for the executor running on the calling thread. A
+ * thread that runs nothing (a host I/O thread, a signal handler on another thread) gets
+ * false.
  */
 typedef struct uam_origin {
     unsigned cpu;      /* processor number (hartid) */
@@ -152,8 +157,8 @@ typedef struct uam_origin {
 
 typedef bool (*uam_origin_fn)(void *ctx, uam_origin *out);
 bool   uam_origin_get(uam_origin *out);
-/* Install the provider; returns the previous one in *prev_fn / *prev_ctx (may be NULL)
- * so that a nested run can put it back. */
+/* Install the calling thread's provider; returns the previous one in *prev_fn / *prev_ctx
+ * (may be NULL) so that a nested run can put it back. */
 void   uam_origin_set_provider(uam_origin_fn fn, void *ctx, uam_origin_fn *prev_fn, void **prev_ctx);
 /* " pc=0x... icount=N" (and " cpu=N" for processors other than 0) into buf, or "" when
  * nothing runs. Returns buf. */

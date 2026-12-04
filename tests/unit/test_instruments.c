@@ -1,5 +1,6 @@
 /*
- * test_instruments.c - Instrument slots as subscriber lists (common.h).
+ * test_instruments.c - Instrument slots as subscriber lists (common.h), and the origin
+ * provider per host thread.
  *
  * Every slot an instrument takes - the bus's device and DMA observers, a processor's
  * observers, the exception and interrupt observers - holds any number of subscribers:
@@ -7,7 +8,9 @@
  * from inside a callback is safe; the exception and interrupt observers' verdicts combine
  * (a stop from any stops the run). The fuzz harness, started and stopped on a machine
  * that already has an exception observer, leaves that observer installed and called.
+ * Two host threads, each with its own origin provider, each read their own.
  */
+#include <pthread.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -493,6 +496,53 @@ static void test_fuzz_beside_board(void)
     uam_machine_fini(&m);
 }
 
+/* ---- the origin provider per host thread ------------------------------------------- */
+
+static pthread_barrier_t bar;
+
+static bool provider(void *ctx, uam_origin *o)
+{
+    o->cpu = 0;
+    o->pc = (uint64_t)(uintptr_t)ctx;
+    o->icount = 0;
+    return true;
+}
+
+/* Install a provider (arg != 0), wait until the other thread has installed its own, then
+ * read: each must see its own (or none). */
+static void *origin_thread(void *arg)
+{
+    if (arg)
+        uam_origin_set_provider(provider, arg, NULL, NULL);
+    pthread_barrier_wait(&bar);
+    uam_origin o = { 0 };
+    bool ok = uam_origin_get(&o);
+    char buf[64];
+    uam_origin_format(buf, sizeof(buf));
+    pthread_barrier_wait(&bar);
+    if (arg)
+        uam_origin_set_provider(NULL, NULL, NULL, NULL);
+    bool right = arg ? ok && o.pc == (uint64_t)(uintptr_t)arg && strstr(buf, "pc=0x") : !ok && !buf[0];
+    return right ? arg ? arg : (void *)1 : NULL;
+}
+
+static void test_origin_threads(void)
+{
+    pthread_t t[3];
+    void *arg[3] = { (void *)(uintptr_t)0x1111, (void *)(uintptr_t)0x2222, NULL };
+    CHECK(pthread_barrier_init(&bar, NULL, 3) == 0, "barrier");
+    for (int i = 0; i < 3; i++)
+        CHECK(pthread_create(&t[i], NULL, origin_thread, arg[i]) == 0, "thread %d", i);
+    for (int i = 0; i < 3; i++) {
+        void *res;
+        pthread_join(t[i], &res);
+        CHECK(res != NULL, "thread %d reads its own origin provider (none for the third)", i);
+    }
+    pthread_barrier_destroy(&bar);
+    uam_origin o;
+    CHECK(!uam_origin_get(&o), "the main thread has none");
+}
+
 int main(void)
 {
     test_list();
@@ -502,6 +552,7 @@ int main(void)
     test_irq_verdicts();
     test_machine_ids();
     test_fuzz_beside_board();
+    test_origin_threads();
     printf("%d checks, %d failed\n", n_checks, n_failed);
     return n_failed != 0;
 }
