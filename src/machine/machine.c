@@ -168,6 +168,7 @@ void uam_machine_fini(uam_machine *m)
         d = n;
     }
     m->devices = NULL;
+    m->devices_gen++;
     for (uint32_t i = 0; i < m->n_state_parts; i++)
         free(m->state_parts[i].name);
     free(m->state_parts);
@@ -242,6 +243,7 @@ void uam_machine_add_device_abi(uam_machine *m, uam_device *dev, const uam_abi_l
         pp = &(*pp)->next;
     dev->next = NULL;
     *pp = dev;
+    m->devices_gen++;
 }
 
 void uam_machine_reset(uam_machine *m, uint64_t entry)

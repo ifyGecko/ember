@@ -710,6 +710,30 @@ static void test_refusals(void)
     uam_snapshot_free(s);
 }
 
+/* The device table a restore keeps for repeat restores is rebuilt when the
+ * device list changes: a device added after the snapshot was restored once
+ * makes the next restore of that snapshot check the machine again (and refuse
+ * it: the snapshot has no record for the new device). */
+static void test_device_cache(void)
+{
+    uam_machine m;
+    build(&m, RAM_SIZE, false);
+    uam_exec_run(&m.exec, 5000);
+    uam_snapshot *s = NULL;
+    CHECK(uam_snapshot_take(&m, &s) == UAM_OK, "cache: take");
+    uam_exec_run(&m.exec, 5000);
+    CHECK(uam_snapshot_restore(&m, s) == UAM_OK, "cache: restore builds the table");
+    CHECK(uam_snapshot_restore(&m, s) == UAM_OK, "cache: restore reuses it");
+    const uint64_t gen = m.devices_gen;
+    add_tick(&m, &tick_ops, "late", TICK_PHYS + 0x1000);
+    CHECK(m.devices_gen != gen, "cache: adding a device moves the generation");
+    fprintf(stderr, "(expected snapshot errors follow)\n");
+    CHECK(uam_snapshot_restore(&m, s) == UAM_ERR_INVALID,
+          "cache: a device added after the table was built is seen");
+    uam_snapshot_free(s);
+    uam_machine_fini(&m);
+}
+
 /* State registered with uam_machine_add_state travels with the snapshot. */
 typedef struct analysis {
     uint64_t hits;
@@ -828,6 +852,7 @@ int main(void)
     test_smp_in_hook(true);
     test_full_and_file();
     test_refusals();
+    test_device_cache();
     test_extra_state();
     test_hook_restore(false);
     test_hook_restore(true);

@@ -666,22 +666,13 @@ static void restore_memory(uam_machine *m, const uam_snapshot *s)
     }
 }
 
-static uint32_t device_count(const uam_machine *m)
-{
-    uint32_t n = 0;
-    for (const uam_device *d = m->devices; d; d = d->next)
-        n++;
-    return n;
-}
-
 uam_status uam_snapshot_restore(uam_machine *m, const uam_snapshot *s)
 {
     /* The device table and the compatibility check are the same for every restore of
      * one snapshot into one unchanged machine (a fuzz harness restores one snapshot
      * every iteration): done once, kept in the machine, then reused. */
-    const uint32_t ndev = device_count(m);
     const bool cached = m->snap_devs && m->snap_devs_id == s->id
-                     && m->snap_devs_head == m->devices && m->snap_devs_count == ndev;
+                     && m->snap_devs_gen == m->devices_gen;
     dev_table devs;
     if (cached) {
         devs = (dev_table){ .e = m->snap_devs, .n = m->snap_devs_n };
@@ -701,8 +692,7 @@ uam_status uam_snapshot_restore(uam_machine *m, const uam_snapshot *s)
     if (!cached) {
         m->snap_devs = devs.e;
         m->snap_devs_id = s->id;
-        m->snap_devs_head = m->devices;
-        m->snap_devs_count = ndev;
+        m->snap_devs_gen = m->devices_gen;
         m->snap_devs_n = devs.n;
     }
     /* Memory first, so that device and extra-state restore callbacks see the

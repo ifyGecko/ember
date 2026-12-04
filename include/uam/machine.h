@@ -140,6 +140,7 @@ struct uam_machine {
     uam_cpu     cpu;
     uam_exec    exec;
     uam_device *devices;   /* owned; destroyed with the machine */
+    uint64_t    devices_gen;  /* bumped by every change to `devices` (uam_machine_add_device) */
     uint64_t    reset_pc;  /* where a reset starts: the board vector, then the last entry
                             * passed to uam_machine_reset() (e.g. the image entry) */
     uam_machine_reset_hook on_reset;
@@ -151,12 +152,11 @@ struct uam_machine {
     uint32_t        n_state_parts, cap_state_parts;
     uint64_t        snap_base;           /* snapshot the bus's dirty pages are relative to */
     /* uam_snapshot_restore's device table for snapshot snap_devs_id, reused by repeat
-     * restores while the device list (its head and length) is the same. The machine's,
-     * so that several machines can restore one snapshot. */
+     * restores while the device list is the same (devices_gen is snap_devs_gen). The
+     * machine's, so that several machines can restore one snapshot. */
     void           *snap_devs;
-    const uam_device *snap_devs_head;
-    uint32_t        snap_devs_n, snap_devs_count;
-    uint64_t        snap_devs_id;
+    uint32_t        snap_devs_n;
+    uint64_t        snap_devs_id, snap_devs_gen;
     /* Named inputs (uam_machine_add_input). */
     uam_machine_input *inputs;
     uint32_t           n_inputs, cap_inputs;
