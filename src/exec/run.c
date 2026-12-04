@@ -58,8 +58,6 @@ const char *uam_exc_kind_str(uam_exc_kind k)
     return "?";
 }
 
-/* Bus hook: the running block may just have overwritten its own code, and blocks
- * on that page are stale (so are JIT links into them). */
 /* uam_tcache_remap_fn: do the block's virtual pages still map where its code
  * was fetched from? (The first instruction's page, and the next page for a
  * block that crosses into it.) */
@@ -82,6 +80,9 @@ static bool block_still_mapped(void *ctx, const uam_block *blk)
     return true;
 }
 
+/* Bus code-write subscriber: the running block may just have overwritten its own code,
+ * or the map changed under it, and blocks on that page are stale (so are JIT links into
+ * them). */
 static void on_code_write(void *ctx, uint64_t page)
 {
     (void)page;
@@ -103,15 +104,18 @@ uam_status uam_exec_init(uam_exec *x, uam_cpu *cpu, uam_sched *sched)
     x->host.poll_interval = 1024;
     x->max_stall = UAM_EXEC_DEFAULT_MAX_STALL;
     uam_builder_init(&x->b, cpu->isa->addr_width);
-    uam_bus_set_code_write_hook(cpu->bus, on_code_write, x);
     uam_status st = uam_tcache_init(&x->tc, cpu->bus);
     x->tc.remap = block_still_mapped;
     x->tc.remap_ctx = x;
+    /* Every executor on the bus hears of code writes and map changes. */
+    if (st == UAM_OK && (st = uam_bus_add_code_write_hook(cpu->bus, on_code_write, x)) != UAM_OK)
+        uam_tcache_fini(&x->tc);
     return st;
 }
 
 void uam_exec_fini(uam_exec *x)
 {
+    uam_bus_remove_code_write_hook(x->cpu->bus, on_code_write, x);
     uam_jit_destroy(x->jit);
     x->jit = NULL;
     uam_tcache_fini(&x->tc);

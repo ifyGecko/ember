@@ -38,6 +38,7 @@ void uam_bus_fini(uam_bus *bus)
     free(bus->watches);
     uam_subs_free(&bus->dev_obs);
     uam_subs_free(&bus->dma_obs);
+    free(bus->code_hooks);
     memset(bus, 0, sizeof(*bus));
 }
 
@@ -215,10 +216,43 @@ void uam_bus_set_unmapped(uam_bus *bus, uam_device *dev)
     bus->unmapped = dev;
 }
 
-void uam_bus_set_code_write_hook(uam_bus *bus, uam_code_write_fn fn, void *ctx)
+uam_status uam_bus_add_code_write_hook(uam_bus *bus, uam_code_write_fn fn, void *ctx)
 {
-    bus->on_code_write = fn;
-    bus->code_write_ctx = ctx;
+    if (!fn)
+        return UAM_ERR_INVALID;
+    for (uint32_t i = 0; i < bus->n_code_hooks; i++)
+        if (bus->code_hooks[i].fn == fn && bus->code_hooks[i].ctx == ctx)
+            return UAM_OK;
+    if (bus->n_code_hooks == bus->cap_code_hooks) {
+        uint32_t ncap = bus->cap_code_hooks ? bus->cap_code_hooks * 2 : 4;
+        uam_code_write_hook *nh = realloc(bus->code_hooks, sizeof(*nh) * ncap);
+        if (!nh)
+            return UAM_ERR_NOMEM;
+        bus->code_hooks = nh;
+        bus->cap_code_hooks = ncap;
+    }
+    bus->code_hooks[bus->n_code_hooks++] = (uam_code_write_hook){ .fn = fn, .ctx = ctx };
+    return UAM_OK;
+}
+
+bool uam_bus_remove_code_write_hook(uam_bus *bus, uam_code_write_fn fn, void *ctx)
+{
+    for (uint32_t i = 0; i < bus->n_code_hooks; i++) {
+        if (bus->code_hooks[i].fn != fn || bus->code_hooks[i].ctx != ctx)
+            continue;
+        memmove(&bus->code_hooks[i], &bus->code_hooks[i + 1],
+                sizeof(*bus->code_hooks) * (bus->n_code_hooks - i - 1));
+        bus->n_code_hooks--;
+        return true;
+    }
+    return false;
+}
+
+/* Tell every code-write subscriber (uam_code_write_fn). */
+static void code_changed(uam_bus *bus, uint64_t page)
+{
+    for (uint32_t i = 0; i < bus->n_code_hooks; i++)
+        bus->code_hooks[i].fn(bus->code_hooks[i].ctx, page);
 }
 
 uam_region *uam_bus_region(uam_bus *bus, const char *name)
@@ -590,8 +624,7 @@ static void note_write(uam_bus *bus, uam_region *r, uint64_t off, uint64_t len)
             r->code_page[pidx] = 0;
             r->code_lines[pidx] = 0;
             r->n_code_pages--;
-            if (bus->on_code_write)
-                bus->on_code_write(bus->code_write_ctx, (r->base + off) & UAM_PAGE_MASK);
+            code_changed(bus, (r->base + off) & UAM_PAGE_MASK);
         }
         off += n;
         len -= n;
@@ -973,8 +1006,7 @@ static void map_changed(uam_bus *bus, uint64_t page)
 {
     tlb_flush(bus);
     /* Chained translations bypass the lookup that would revalidate them. */
-    if (bus->on_code_write)
-        bus->on_code_write(bus->code_write_ctx, page);
+    code_changed(bus, page);
 }
 
 void uam_bus_region_enable(uam_bus *bus, uam_region *r, bool on)

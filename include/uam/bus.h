@@ -89,8 +89,17 @@ typedef struct uam_region {
     bool               disabled;     /* not decoded (uam_bus_region_enable) */
 } uam_region;
 
-/* Called when a page that holds translated code changes. */
+/* Called when a page that holds translated code changes, and when the map changes (a
+ * region enabled, disabled or moved: page_base is its first page): what translated code
+ * assumed may no longer hold, and the block running now must end at its next instruction
+ * boundary. */
 typedef void (*uam_code_write_fn)(void *ctx, uint64_t page_base);
+
+/* One subscriber of the code-write notification (uam_bus_add_code_write_hook). */
+typedef struct uam_code_write_hook {
+    uam_code_write_fn fn;
+    void             *ctx;
+} uam_code_write_hook;
 
 /* Watchpoint callback: a guest data access hit a watched physical range. Runs
  * after the access completed; `val` is the value read or written. (A
@@ -159,8 +168,8 @@ typedef struct uam_bus {
         uam_region *r;
         uint64_t    origin;
     } sub[UAM_BUS_SUB_SIZE];
-    uam_code_write_fn  on_code_write;
-    void              *code_write_ctx;
+    uam_code_write_hook *code_hooks;       /* in subscription order */
+    uint32_t           n_code_hooks, cap_code_hooks;
     uam_watch         *watches;
     uint32_t           n_watches, cap_watches;
     int                next_watch_id;
@@ -204,7 +213,12 @@ uam_status uam_bus_map_alias(uam_bus *bus, const char *name, uint64_t base, uint
                              const uam_region *target, uint64_t offset,
                              const uam_map_attrs *attrs);
 void       uam_bus_set_unmapped(uam_bus *bus, struct uam_device *dev);
-void       uam_bus_set_code_write_hook(uam_bus *bus, uam_code_write_fn fn, void *ctx);
+/* Subscribe to code-write notifications (see uam_code_write_fn); subscribers are called
+ * in the order they subscribed. Every executor subscribes for its translation cache
+ * (uam_exec_init) and unsubscribes when it is finished (uam_exec_fini). Subscribing a
+ * pair (fn, ctx) twice changes nothing; removing one that is not there returns false. */
+uam_status uam_bus_add_code_write_hook(uam_bus *bus, uam_code_write_fn fn, void *ctx);
+bool       uam_bus_remove_code_write_hook(uam_bus *bus, uam_code_write_fn fn, void *ctx);
 /* Observers of the accesses devices serve (uam_dev_access_fn) and of DMA transfers
  * (uam_dma_access_fn): any number, called in the order added (subscriber lists, common.h).
  * add returns the id to remove with (>= 0), or -1 when out of memory. */

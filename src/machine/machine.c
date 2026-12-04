@@ -17,18 +17,6 @@ static void sched_kick(void *ctx)
     uam_cpu_request_exit(x->running ? x->running : x->cpu);
 }
 
-/* Bus code-write hook with several processors: every translation cache. */
-static void machine_code_write(void *ctx, uint64_t page)
-{
-    (void)page;
-    uam_machine *m = ctx;
-    for (uint32_t i = 0; i <= m->n_aps; i++) {
-        uam_exec *x = i ? m->ap_execs[i - 1] : &m->exec;
-        x->tc.gen++;
-        uam_cpu_request_exit(x->cpu);
-    }
-}
-
 /* Executor reset handler: runs between instructions inside uam_exec_run. */
 static void machine_do_reset(void *ctx, uam_reset_kind kind)
 {
@@ -351,7 +339,6 @@ uam_status uam_machine_add_cpus(uam_machine *m, unsigned count)
         m->all_execs[i + 1] = m->ap_execs[i];
     m->exec.smp = m->all_execs;
     m->exec.n_smp = m->n_aps + 1;
-    uam_bus_set_code_write_hook(&m->bus, machine_code_write, m);
     return UAM_OK;
 }
 
