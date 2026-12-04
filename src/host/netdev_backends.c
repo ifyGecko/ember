@@ -81,6 +81,9 @@ typedef struct fd_nd {
     uint8_t            guest_mac[6];   /* tun: learned from the guest's frames */
     bool               have_guest_mac;
     bool               af_header;      /* tun: macOS utun, a 4-byte address family first */
+    /* Received frames. Room for a tun packet behind a synthesized Ethernet header (a
+     * utun's address family header is read into the last 4 bytes of it, and overwritten). */
+    uint8_t            buf[14 + UAM_NETDEV_MTU];
 } fd_nd;
 
 static fd_nd *to_fdn(uam_netdev *nd) { return UAM_CONTAINER_OF(nd, fd_nd, nd); }
@@ -276,9 +279,7 @@ static int fdn_fd(uam_netdev *nd) { return to_fdn(nd)->fd; }
 static void fdn_poll(uam_netdev *nd)
 {
     fd_nd *f = to_fdn(nd);
-    /* Room for a tun packet behind a synthesized Ethernet header (a utun's address
-     * family header is read into the last 4 bytes of it, and overwritten). */
-    static uint8_t buf[14 + UAM_NETDEV_MTU];
+    uint8_t *buf = f->buf;
     size_t skip = f->af_header ? 4 : 0;
     uint8_t *rd = f->kind == FDN_TUN ? buf + 14 - skip : buf;
     while (uam_netdev_can_input(nd)) {
@@ -425,6 +426,7 @@ typedef struct vmnet_nd {
     dispatch_queue_t   queue;
     int                pipe_rd, pipe_wr;
     size_t             max_packet;
+    uint8_t            buf[UAM_NETDEV_MTU + 64];   /* received packets */
 } vmnet_nd;
 
 static vmnet_nd *to_vmn(uam_netdev *nd) { return UAM_CONTAINER_OF(nd, vmnet_nd, nd); }
@@ -446,9 +448,9 @@ static void vmn_poll(uam_netdev *nd)
     uint8_t drain[64];
     while (read(v->pipe_rd, drain, sizeof(drain)) > 0) {
     }
-    static uint8_t buf[UAM_NETDEV_MTU + 64];
+    uint8_t *buf = v->buf;
     while (uam_netdev_can_input(nd)) {
-        struct iovec iov = { buf, sizeof(buf) < v->max_packet ? sizeof(buf) : v->max_packet };
+        struct iovec iov = { buf, sizeof(v->buf) < v->max_packet ? sizeof(v->buf) : v->max_packet };
         struct vmpktdesc pd = { .vm_pkt_size = iov.iov_len, .vm_pkt_iov = &iov, .vm_pkt_iovcnt = 1 };
         int count = 1;
         if (vmnet_read(v->iface, &pd, &count) != VMNET_SUCCESS || count < 1)
