@@ -242,6 +242,11 @@ typedef struct uam_cpu {
     /* Set by the executor when it first runs this processor: from then on the CPU model,
      * which decides what the lifter emits, is fixed (uam_cpu_model_check). */
     bool                  model_fixed;
+    /* The processors of one machine form a ring through next_hart (a lone one points at
+     * itself), for what an instruction does to every processor of its machine (a TLB
+     * invalidation broadcast). uam_machine_init and uam_machine_add_cpus link it; NULL
+     * (a processor set up without a machine) means alone. */
+    struct uam_cpu       *next_hart;
 } uam_cpu;
 
 /*

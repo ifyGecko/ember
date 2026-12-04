@@ -576,23 +576,24 @@ uint64_t ppc_helper_tlbsx(void *env, uint64_t insn, uint64_t ea, uint64_t c, uam
     return 0;
 }
 
-/* Invalidate, on every hart of this bus, the unprotected entries of array a that map
- * ea (all of them with `all`). */
+/* Invalidate, on this hart (and with `broadcast` on every hart of its machine), the
+ * unprotected entries of array a that map ea (all of them with `all`). */
 static void invalidate(uam_cpu *cpu, unsigned a, bool all, uint32_t ea, bool broadcast)
 {
-    for (ppc_state *h = ppc_harts(); h; h = h->next) {
-        if (broadcast ? h->cpu->bus != cpu->bus : h->cpu != cpu)
-            continue;
-        if (!ppc_booke(h) || a > 1)
-            continue;
-        const uam_ppc_tlb_geom *g = &h->cfg.booke.tlb[a];
-        for (unsigned k = 0; k < g->entries; k++) {
-            uam_ppc_tlbe *e = &h->tlb[a][k];
-            if (e->valid && !e->iprot && (all || !((ea ^ e->epn) & page_mask(e))))
-                e->valid = false;
+    uam_cpu *c = cpu;
+    do {
+        ppc_state *h = ppc_st(c);
+        if (ppc_booke(h) && a <= 1) {
+            const uam_ppc_tlb_geom *g = &h->cfg.booke.tlb[a];
+            for (unsigned k = 0; k < g->entries; k++) {
+                uam_ppc_tlbe *e = &h->tlb[a][k];
+                if (e->valid && !e->iprot && (all || !((ea ^ e->epn) & page_mask(e))))
+                    e->valid = false;
+            }
+            tlb_changed(c);
         }
-        tlb_changed(h->cpu);
-    }
+        c = ppc_next_hart(c);
+    } while (broadcast && c != cpu);
 }
 
 uint64_t ppc_helper_tlbivax(void *env, uint64_t ea, uint64_t b, uint64_t c, uam_status *st)

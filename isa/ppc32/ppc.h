@@ -232,7 +232,6 @@ typedef struct ppc_state {
     uam_ppc_reset_sink     reset_sink;
     void                  *reset_ctx;
     uam_cpu               *cpu;
-    struct ppc_state      *next;      /* every PowerPC hart (tlbie reaches all on a bus) */
 } ppc_state;
 
 static inline ppc_state *ppc_st(uam_cpu *cpu) { return (ppc_state *)cpu->isa_state; }
@@ -263,7 +262,7 @@ void       ppc_tb_set(uam_cpu *cpu, uint64_t tb);
 uam_status ppc_impl_read(uam_cpu *cpu, unsigned spr, uint64_t *val);
 uam_status ppc_impl_write(uam_cpu *cpu, unsigned spr, uint32_t v);
 void       ppc_checkstop(uam_cpu *cpu, uint32_t pc);
-ppc_state *ppc_harts(void);
+uam_cpu   *ppc_next_hart(uam_cpu *cpu);
 
 static inline bool ppc_booke(const ppc_state *s) { return s->cfg.model == UAM_PPC_MODEL_BOOKE; }
 

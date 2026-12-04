@@ -421,7 +421,7 @@ devices.
   (`devices/ipi.c`) on MIPS, the GIC on ARM (banked SGIs/PPIs, SGI sources, ITARGETSR-routed
   SPIs, a CPU interface per processor), local APICs on an APIC bus on x86, the decrementer and
   IPI doorbells on the external interrupt input on PowerPC (whose `tlbie` reaches every
-  processor on the bus), and on Xtensa each processor's own CCOMPARE timers (the board's
+  processor of the machine), and on Xtensa each processor's own CCOMPARE timers (the board's
   devices interrupt the first processor; no multiprocessor test covers Xtensa yet).
   `tests/smp/smp_test.h` is one self-test for RISC-V, MIPS, ARM and PowerPC
   (x86: `tests/firmware-x86/smp.asm`): per-processor timer and IPI interrupts
@@ -492,7 +492,7 @@ devices.
   `cpu->priv` carries MSR[PR], MSR[FP] and the trace (Book E: debug event) enables, so
   privileged and FP-unavailable checks are made when a block is lifted. Like a hardware TLB,
   successful translations are kept until the guest invalidates them (tlbie/tlbivax reach every
-  processor on the bus). MSR[POW] (Book E: MSR[WE]) sleeps until an interrupt the processor can
+  processor of the machine). MSR[POW] (Book E: MSR[WE]) sleeps until an interrupt the processor can
   take. A Book E timer has a scheduler event only while its interrupt or reset could happen.
   Not modelled: Book E little-endian pages (E), debug address compares, the 40x and 8xx
   privileged architectures, AltiVec and SPE.

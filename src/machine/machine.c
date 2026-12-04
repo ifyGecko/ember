@@ -85,6 +85,7 @@ uam_status uam_machine_init_abi(uam_machine *m, const uam_isa *isa, const uam_ab
     m->cpu.isa = isa;
     m->cpu.bus = &m->bus;
     m->cpu.regfile_size = isa->regfile_size;
+    m->cpu.next_hart = &m->cpu;
     m->cpu.regfile = calloc(1, isa->regfile_size);
     if (!m->cpu.regfile)
         return UAM_ERR_NOMEM;
@@ -362,6 +363,8 @@ uam_status uam_machine_add_cpus(uam_machine *m, unsigned count)
             return st;
         }
         x->ctl = &m->exec;
+        cpu->next_hart = &m->cpu;   /* the last processor of the ring */
+        (m->n_aps ? m->aps[m->n_aps - 1] : &m->cpu)->next_hart = cpu;
         m->aps[m->n_aps] = cpu;
         m->ap_execs[m->n_aps] = x;
         m->n_aps++;

@@ -131,10 +131,8 @@ uam_status uam_ppc_set_spr_ops(uam_cpu *cpu, const uam_ppc_spr_ops *ops, void *c
     return UAM_OK;
 }
 
-/* Every PowerPC hart, for the tlbie broadcast (harts share a bus within a machine). */
-static ppc_state *all_harts;
-
-ppc_state *ppc_harts(void) { return all_harts; }
+/* The next hart of cpu's machine (uam_cpu.next_hart), cpu itself when it is alone. */
+uam_cpu *ppc_next_hart(uam_cpu *cpu) { return cpu->next_hart ? cpu->next_hart : cpu; }
 
 /* ------------------------------------------------------------------------ */
 /* MSR                                                                       */
@@ -658,18 +656,19 @@ static uint64_t helper_mtsrin(void *env, uint64_t rs, uint64_t rb, uint64_t c, u
     return 0;
 }
 
-/* tlbie / tlbia: on every hart of this bus. */
+/* tlbie / tlbia: on every hart of this machine. */
 static void tlb_invalidate(uam_cpu *cpu, bool all, uint32_t ea)
 {
-    for (ppc_state *h = all_harts; h; h = h->next) {
-        if (h->cpu->bus != cpu->bus)
-            continue;
+    uam_cpu *c = cpu;
+    do {
+        ppc_state *h = ppc_st(c);
         if (all)
             ppc_tlb_flush(h);
         else
             ppc_tlb_flush_page(h, ea);
-        uam_cpu_xlate_changed(h->cpu);
-    }
+        uam_cpu_xlate_changed(c);
+        c = ppc_next_hart(c);
+    } while (c != cpu);
 }
 
 static uint64_t helper_tlbie(void *env, uint64_t rb, uint64_t b, uint64_t c, uam_status *st)
@@ -795,8 +794,6 @@ static uam_status ppc_init(uam_cpu *cpu)
     uam_timer_init(&s->fit_timer, ppc_booke_timer_fire, cpu);
     uam_timer_init(&s->wdt_timer, ppc_booke_timer_fire, cpu);
     ppc_tlb_flush(s);
-    s->next = all_harts;
-    all_harts = s;
     return UAM_OK;
 }
 
@@ -807,12 +804,6 @@ static void ppc_fini(uam_cpu *cpu)
         uam_timer_cancel(cpu->sched, &s->dec_timer);
         uam_timer_cancel(cpu->sched, &s->fit_timer);
         uam_timer_cancel(cpu->sched, &s->wdt_timer);
-    }
-    for (ppc_state **pp = &all_harts; *pp; pp = &(*pp)->next) {
-        if (*pp == s) {
-            *pp = s->next;
-            break;
-        }
     }
     free(s);
     cpu->isa_state = NULL;
