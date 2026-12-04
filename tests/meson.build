@@ -128,6 +128,11 @@ test('instruments', executable('test_instruments', 'unit/test_instruments.c',
     dependencies: [uam_dep, dependency('threads')]),
   suite: 'unit', kwargs: std)
 
+# Two machines on two host threads at once.
+test('threads', executable('test_threads', 'unit/test_threads.c',
+    dependencies: [uam_dep, dependency('threads')]),
+  suite: 'unit', kwargs: std)
+
 # The Xtensa FPU test's vectors are computed with exact arithmetic when it is built.
 xtensa_fpu_vectors = custom_target('xtensa_fpu_vectors.h',
   output: 'xtensa_fpu_vectors.h',

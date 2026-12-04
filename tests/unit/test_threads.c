@@ -1,0 +1,475 @@
+/*
+ * test_threads.c - Two machines on two host threads share no mutable state.
+ *
+ * One machine is run by one thread at a time; machines on different threads must not
+ * meet anywhere in the library. Each part below has two threads start together (a
+ * barrier) and each build, run and tear down machines of its own, then checks that each
+ * thread's result equals a run of the same work on one thread afterwards:
+ *
+ *   - PowerPC, two processors per machine, a loop of tlbie (the invalidation reaches
+ *     every processor of the machine, and only those);
+ *   - Xtensa, whose decoder index is built by the first lift in the process: the two
+ *     threads lift for the first time at once (this part runs first);
+ *   - a guarded heap per machine, allocating, freeing and listing the machine's heaps;
+ *   - rule sets parsed and fired at once (log and dump actions);
+ *   - a monitor per machine with a command the board offered before it existed;
+ *   - a UDP network backend per thread, receiving frames whose bytes are checked.
+ *
+ * Run under ThreadSanitizer (meson setup -Db_sanitize=thread) it reports any state the
+ * two threads share; as a plain run it checks the results.
+ */
+#include <arpa/inet.h>
+#include <netinet/in.h>
+#include <poll.h>
+#include <pthread.h>
+#include <stdatomic.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <sys/socket.h>
+#include <unistd.h>
+
+#include "uam/bus.h"
+#include "uam/heap.h"
+#include "uam/host.h"
+#include "uam/isa/ppc.h"
+#include "uam/isa/riscv.h"
+#include "uam/isa/xtensa.h"
+#include "uam/machine.h"
+#include "uam/monitor.h"
+#include "uam/rules.h"
+
+static atomic_int n_checks, n_failed;
+
+#define CHECK(cond, ...) do {                                              \
+        atomic_fetch_add(&n_checks, 1);                                    \
+        if (!(cond)) {                                                     \
+            atomic_fetch_add(&n_failed, 1);                                \
+            fprintf(stderr, "FAIL %s:%d: ", __FILE__, __LINE__);           \
+            fprintf(stderr, __VA_ARGS__);                                  \
+            fputc('\n', stderr);                                           \
+        }                                                                  \
+    } while (0)
+
+static bool g_jit;   /* the parts that run guest code: under the JIT too */
+
+/* ---- two threads at once ------------------------------------------------------- */
+
+typedef uint64_t (*work_fn)(int idx);
+
+typedef struct worker {
+    pthread_t          t;
+    work_fn            fn;
+    int                idx;
+    uint64_t           result;
+    pthread_barrier_t *start;
+} worker;
+
+static void *worker_main(void *arg)
+{
+    worker *w = arg;
+    pthread_barrier_wait(w->start);
+    w->result = w->fn(w->idx);
+    return NULL;
+}
+
+/* fn(0) and fn(1) on two threads at once, then each again on this thread: the results
+ * must agree. */
+static void pair(const char *what, work_fn fn)
+{
+    pthread_barrier_t start;
+    pthread_barrier_init(&start, NULL, 2);
+    worker w[2];
+    for (int i = 0; i < 2; i++) {
+        w[i] = (worker){ .fn = fn, .idx = i, .start = &start };
+        CHECK(pthread_create(&w[i].t, NULL, worker_main, &w[i]) == 0, "%s: thread", what);
+    }
+    for (int i = 0; i < 2; i++)
+        pthread_join(w[i].t, NULL);
+    pthread_barrier_destroy(&start);
+    for (int i = 0; i < 2; i++) {
+        const uint64_t alone = fn(i);
+        CHECK(w[i].result == alone, "%s: thread %d ended in 0x%llx, alone in 0x%llx", what, i,
+              (unsigned long long)w[i].result, (unsigned long long)alone);
+    }
+}
+
+static uint64_t fnv(uint64_t h, const void *p, size_t n)
+{
+    const uint8_t *b = p;
+    for (size_t i = 0; i < n; i++)
+        h = (h ^ b[i]) * 0x100000001B3ull;
+    return h;
+}
+
+/* Every processor's registers, pc and instruction count. */
+static uint64_t digest(uam_machine *m, uint64_t h)
+{
+    for (unsigned i = 0; i < uam_machine_ncpus(m); i++) {
+        const uam_cpu *c = uam_machine_cpu(m, i);
+        h = fnv(h, c->regfile, c->regfile_size);
+        h = fnv(h, &c->pc, sizeof(c->pc));
+        h = fnv(h, &c->icount, sizeof(c->icount));
+    }
+    return h;
+}
+
+static void load(uam_machine *m, uint64_t pa, const uint32_t *w, size_t n, bool be)
+{
+    for (size_t i = 0; i < n; i++) {
+        const uint32_t v = w[i];
+        uint8_t b[4] = { (uint8_t)v, (uint8_t)(v >> 8), (uint8_t)(v >> 16), (uint8_t)(v >> 24) };
+        if (be) {
+            const uint8_t r[4] = { b[3], b[2], b[1], b[0] };
+            memcpy(b, r, 4);
+        }
+        CHECK(uam_bus_load_bytes(&m->bus, pa + 4 * i, b, 4) == UAM_OK, "load word");
+    }
+}
+
+static void jit_on(uam_machine *m)
+{
+    if (g_jit)
+        for (unsigned i = 0; i < uam_machine_ncpus(m); i++)
+            uam_exec_enable_jit(uam_machine_exec(m, i));
+}
+
+/* ---- Xtensa: the first lift in the process, on both threads -------------------------- */
+
+#define XT_RAM  0x40000000u
+#define XT_CODE 0x40001000u
+
+static uint32_t xt_rri8(unsigned op0, unsigned r, unsigned s, unsigned t, unsigned imm8)
+{
+    return (imm8 & 0xFF) << 16 | r << 12 | s << 8 | t << 4 | op0;
+}
+static uint32_t XT_ADDI(unsigned t, unsigned s, int imm) { return xt_rri8(2, 0xC, s, t, (unsigned)imm); }
+static uint32_t XT_ADD(unsigned r, unsigned s, unsigned t) { return 0x800000u | r << 12 | s << 8 | t << 4; }
+static uint32_t XT_J(uint32_t pc, uint32_t to) { return ((to - pc - 4) & 0x3FFFF) << 6 | 0x06; }
+
+static uint32_t xt_put(uam_machine *m, uint32_t a, uint32_t w)
+{
+    const uint8_t b[3] = { (uint8_t)w, (uint8_t)(w >> 8), (uint8_t)(w >> 16) };
+    CHECK(uam_bus_load_bytes(&m->bus, a, b, 3) == UAM_OK, "load at 0x%x", (unsigned)a);
+    return a + 3;
+}
+
+static uint64_t xtensa_work(int idx)
+{
+    uam_machine m;
+    CHECK(uam_machine_init(&m, &uam_isa_xtensa) == UAM_OK, "xtensa: init");
+    CHECK(uam_bus_map_ram(&m.bus, "ram", XT_RAM, 1u << 20) == UAM_OK, "xtensa: ram");
+    jit_on(&m);
+    uam_machine_reset(&m, XT_CODE);
+    const uam_xtensa_config *cfg = uam_xtensa_config_of(&m.cpu);
+    for (unsigned v = 0; v < UAM_XT_VEC__COUNT; v++) {
+        const uint32_t a = cfg->vecbase + cfg->vec[v];
+        xt_put(&m, a, XT_J(a, a));
+    }
+    uint32_t a = XT_CODE;
+    a = xt_put(&m, a, XT_ADDI(2, 2, 1 + idx));
+    a = xt_put(&m, a, XT_ADDI(3, 3, 5));
+    a = xt_put(&m, a, XT_ADD(4, 2, 3));
+    xt_put(&m, a, XT_J(a, XT_CODE));
+    uam_exec_run(&m.exec, 300000);
+    const uint64_t h = digest(&m, 0xCBF29CE484222325ull);
+    uam_machine_fini(&m);
+    return h;
+}
+
+/* ---- PowerPC: tlbie on two processors per machine ------------------------------- */
+
+#define PPC_CODE 0x1000u
+
+static void ppc_machine(uam_machine *m, int idx)
+{
+    CHECK(uam_machine_init(m, &uam_isa_ppc32) == UAM_OK, "ppc: init");
+    CHECK(uam_bus_map_ram(&m->bus, "ram", 0, 1u << 20) == UAM_OK, "ppc: ram");
+    CHECK(uam_machine_add_cpus(m, 1) == UAM_OK, "ppc: a second processor");
+    jit_on(m);
+    for (uint32_t v = 0x100; v <= 0x1F00; v += 0x100)
+        load(m, v, &(uint32_t){ 0x48000000u }, 1, true);   /* b . */
+    const uint32_t p[] = {
+        0x38630000u | (uint32_t)(1 + idx),   /* addi r3,r3,1+idx */
+        0x7C001A64u,                         /* tlbie r3 */
+        0x38840003u,                         /* addi r4,r4,3 */
+        0x4BFFFFF4u,                         /* b PPC_CODE */
+        0x48000000u,                         /* b . (PPC_CODE + 0x10) */
+    };
+    load(m, PPC_CODE, p, UAM_ARRAY_LEN(p), true);
+    uam_machine_reset(m, PPC_CODE);
+}
+
+static uint64_t ppc_work(int idx)
+{
+    uint64_t h = 0xCBF29CE484222325ull;
+    for (int round = 0; round < 10; round++) {
+        uam_machine m;
+        ppc_machine(&m, idx);
+        uam_exec_run(&m.exec, 40000);
+        h = digest(&m, h);
+        uam_machine_fini(&m);
+    }
+    return h;
+}
+
+/* The invalidation reaches the machine's other processor (spinning, so nothing else
+ * moves its translation generation) and no processor of another machine. */
+static void test_ppc_broadcast(void)
+{
+    uam_machine a, b;
+    ppc_machine(&a, 0);
+    ppc_machine(&b, 0);
+    uam_cpu *a1 = uam_machine_cpu(&a, 1);
+    a1->pc = PPC_CODE + 0x10;
+    const uint32_t a1_gen = a1->xlate_gen;
+    const uint32_t b0_gen = b.cpu.xlate_gen, b1_gen = uam_machine_cpu(&b, 1)->xlate_gen;
+    uam_exec_run(&a.exec, 1000);
+    CHECK(a1->xlate_gen != a1_gen, "ppc: tlbie on processor 0 reaches processor 1");
+    CHECK(b.cpu.xlate_gen == b0_gen && uam_machine_cpu(&b, 1)->xlate_gen == b1_gen,
+          "ppc: tlbie stays in its machine");
+    uam_machine_fini(&a);
+    uam_machine_fini(&b);
+}
+
+/* ---- an RV32 machine: heaps, rules, the monitor ------------------------------------ */
+
+enum { RZ = 0, RA0 = 10, RT5 = 30 };
+static uint32_t RV_ADDI(unsigned rd, unsigned rs1, int32_t imm)
+{
+    return ((uint32_t)imm & 0xFFF) << 20 | rs1 << 15 | rd << 7 | 0x13;
+}
+static uint32_t RV_J(uint32_t at, uint32_t to)
+{
+    uint32_t o = to - at;
+    return (o >> 20 & 1) << 31 | (o >> 1 & 0x3FF) << 21 | (o >> 11 & 1) << 20
+         | (o >> 12 & 0xFF) << 12 | 0x6F;
+}
+
+/* 00 addi a0,a0,1+idx; 04 addi t5,t5,3; 08 j 0 */
+static void rv_machine(uam_machine *m, int idx)
+{
+    CHECK(uam_machine_init(m, &uam_isa_rv32) == UAM_OK, "rv32: init");
+    CHECK(uam_bus_map_ram(&m->bus, "ram", 0, 1u << 20) == UAM_OK, "rv32: ram");
+    const uint32_t p[] = { RV_ADDI(RA0, RA0, 1 + idx), RV_ADDI(RT5, RT5, 3), RV_J(8, 0) };
+    load(m, 0, p, UAM_ARRAY_LEN(p), false);
+    jit_on(m);
+    uam_machine_reset(m, 0);
+}
+
+#define ARENA      0x10000u
+#define ARENA_SIZE 0x4000u
+
+static uint64_t heap_work(int idx)
+{
+    uint64_t h = 0xCBF29CE484222325ull;
+    for (int round = 0; round < 200; round++) {
+        uam_machine m;
+        rv_machine(&m, idx);
+        uam_heap_opts o = UAM_HEAP_OPTS_INIT;
+        o.base = ARENA;
+        o.size = ARENA_SIZE;
+        o.phys = true;
+        o.name = idx ? "one" : "zero";
+        char err[256];
+        uam_heap *hp = uam_heap_create(&m, &o, err, sizeof(err));
+        CHECK(hp != NULL, "heap: create: %s", err);
+        if (!hp) {
+            uam_machine_fini(&m);
+            continue;
+        }
+        uint64_t blk[8];
+        for (unsigned i = 0; i < 8; i++) {
+            blk[i] = uam_heap_alloc(hp, 16 + 8 * i + (uint64_t)idx, 0, i);
+            CHECK(blk[i] != 0, "heap: alloc");
+            CHECK(uam_bus_write(&m.bus, blk[i], 4, 0, i) == UAM_OK, "heap: store into a block");
+        }
+        for (unsigned i = 0; i < 8; i += 2)
+            CHECK(uam_heap_free(hp, blk[i], 100 + i), "heap: free");
+        uam_heap *list[4];
+        const size_t n = uam_machine_heaps(&m, list, 4);
+        CHECK(n == 1 && list[0] == hp, "heap: the machine has %zu heaps, not its one", n);
+        uam_heap_stats st;
+        uam_heap_get_stats(hp, &st);
+        h = fnv(h, &st, sizeof(st));
+        h = fnv(h, blk, sizeof(blk));
+        uam_heap_destroy(hp);
+        CHECK(uam_machine_heaps(&m, list, 4) == 0, "heap: gone from its machine");
+        uam_machine_fini(&m);
+    }
+    return h;
+}
+
+static uint64_t rules_work(int idx)
+{
+    uint64_t h = 0xCBF29CE484222325ull;
+    for (int round = 0; round < 100; round++) {
+        uam_machine m;
+        rv_machine(&m, idx);
+        uam_rules *rs = uam_rules_create(&m, "threads");
+        CHECK(rs != NULL, "rules: set");
+        if (!rs) {
+            uam_machine_fini(&m);
+            continue;
+        }
+        FILE *out = tmpfile();
+        CHECK(out != NULL, "rules: tmpfile");
+        if (out)
+            uam_rules_set_log(rs, out);
+        static const char *const text[] = {
+            "pc=0x4,name=l,log a0 t5 a0+t5 a0*2+t5 [p:0x0]:4 [p:0x4]:2 pc",
+            "pc=0x8,count=3,name=d,dump p:0x0 12,dump p:0x4 2*4",
+            "pc=0x0,name=c,if a0>0x20,log a0 t5 a0-t5",
+        };
+        char err[256];
+        for (size_t i = 0; i < UAM_ARRAY_LEN(text); i++)
+            CHECK(uam_rules_add(rs, text[i], err, sizeof(err)) >= 0, "rules: '%s': %s", text[i], err);
+        uam_exec_run(&m.exec, 600);
+        if (out) {
+            char buf[65536];
+            rewind(out);
+            const size_t n = fread(buf, 1, sizeof(buf), out);
+            CHECK(n > 0 && n < sizeof(buf), "rules: %zu bytes of log", n);
+            h = fnv(h, buf, n);
+            fclose(out);
+        }
+        uam_rules_free(rs);
+        h = digest(&m, h);
+        uam_machine_fini(&m);
+    }
+    return h;
+}
+
+static void whoami(uam_monitor_call *c, void *ctx)
+{
+    uam_monitor_print(c, "machine %d", *(const int *)ctx);
+}
+
+static uint64_t monitor_work(int idx)
+{
+    uint64_t h = 0xCBF29CE484222325ull;
+    for (int round = 0; round < 100; round++) {
+        uam_machine m;
+        rv_machine(&m, idx);
+        uam_host *host = uam_host_create();
+        CHECK(host != NULL, "monitor: host");
+        CHECK(uam_monitor_offer_command(&m, "whoami", "", "which machine", 0, whoami, &idx) == UAM_OK,
+              "monitor: offer");
+        CHECK(uam_monitor_offer_command(&m, idx ? "only-one" : "only-zero", "", "", 0, whoami, &idx)
+              == UAM_OK, "monitor: offer");
+        uam_monitor *mon = host ? uam_monitor_create(&m, host, NULL) : NULL;
+        CHECK(mon != NULL, "monitor: create");
+        if (mon) {
+            char *out = NULL;
+            CHECK(uam_monitor_execute(mon, "whoami", &out) == UAM_OK, "monitor: whoami");
+            char want[32];
+            snprintf(want, sizeof(want), "machine %d", idx);
+            CHECK(out && strstr(out, want), "monitor: whoami answered '%s'", out ? out : "");
+            h = fnv(h, out ? out : "", out ? strlen(out) : 0);
+            free(out);
+            out = NULL;
+            CHECK(uam_monitor_execute(mon, idx ? "only-zero" : "only-one", &out) != UAM_OK,
+                  "monitor: another machine's command");
+            free(out);
+            uam_monitor_destroy(mon);
+        }
+        uam_host_destroy(host);
+        uam_machine_fini(&m);
+    }
+    return h;
+}
+
+/* ---- UDP backends -------------------------------------------------------------- */
+
+typedef struct rx_check {
+    int      idx;
+    unsigned got, bad;
+    uint64_t h;
+} rx_check;
+
+static size_t frame_len(unsigned seq) { return 60 + (seq * 37u) % 1400u; }
+static uint8_t frame_byte(int idx, unsigned seq, size_t i)
+{
+    return (uint8_t)(idx * 101 + seq * 7 + i);
+}
+
+static bool rx_can(void *ctx) { (void)ctx; return true; }
+static void rx_frame(void *ctx, const uint8_t *f, size_t len)
+{
+    rx_check *r = ctx;
+    const unsigned seq = r->got++;
+    bool ok = len == frame_len(seq);
+    for (size_t i = 0; ok && i < len; i++)
+        ok = f[i] == frame_byte(r->idx, seq, i);
+    r->bad += !ok;
+    r->h = fnv(r->h, f, len);
+}
+
+static uint64_t udp_work(int idx)
+{
+    rx_check r = { .idx = idx, .h = 0xCBF29CE484222325ull };
+    int tx = socket(AF_INET, SOCK_DGRAM, 0);
+    struct sockaddr_in a = { .sin_family = AF_INET, .sin_addr.s_addr = htonl(INADDR_LOOPBACK) };
+    socklen_t al = sizeof(a);
+    CHECK(tx >= 0 && bind(tx, (struct sockaddr *)&a, sizeof(a)) == 0
+          && getsockname(tx, (struct sockaddr *)&a, &al) == 0, "udp: sender socket");
+    uam_netdev *nd = uam_netdev_udp_create(0, "127.0.0.1", ntohs(a.sin_port));
+    CHECK(nd != NULL, "udp: backend");
+    if (tx < 0 || !nd) {
+        if (tx >= 0)
+            close(tx);
+        uam_netdev_destroy(nd);
+        return 0;
+    }
+    uam_netdev_set_frontend(nd, rx_can, rx_frame, NULL, &r);
+    struct sockaddr_in to = { .sin_family = AF_INET, .sin_addr.s_addr = htonl(INADDR_LOOPBACK) };
+    al = sizeof(to);
+    CHECK(getsockname(uam_netdev_fd(nd), (struct sockaddr *)&to, &al) == 0, "udp: backend port");
+    to.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+    uint8_t f[1500];
+    unsigned sent = 0;
+    for (int burst = 0; burst < 100; burst++) {
+        for (int k = 0; k < 8; k++, sent++) {
+            const size_t len = frame_len(sent);
+            for (size_t i = 0; i < len; i++)
+                f[i] = frame_byte(idx, sent, i);
+            CHECK(sendto(tx, f, len, 0, (struct sockaddr *)&to, sizeof(to)) == (ssize_t)len, "udp: send");
+        }
+        for (int tries = 0; r.got < sent && tries < 200; tries++) {
+            struct pollfd p = { .fd = uam_netdev_fd(nd), .events = POLLIN };
+            poll(&p, 1, 10);
+            uam_netdev_poll(nd);
+        }
+    }
+    CHECK(r.got == sent && r.bad == 0, "udp: %u of %u frames, %u with wrong bytes", r.got, sent, r.bad);
+    uam_netdev_destroy(nd);
+    close(tx);
+    return r.h;
+}
+
+int main(int argc, char **argv)
+{
+    (void)argc; (void)argv;
+    /* First: no Xtensa instruction has been decoded in this process yet. */
+    pair("xtensa", xtensa_work);
+    pair("ppc", ppc_work);
+    test_ppc_broadcast();
+    pair("heap", heap_work);
+    pair("rules", rules_work);
+    pair("monitor", monitor_work);
+    pair("udp", udp_work);
+    /* The parts that run guest code, again under the JIT (where the host has one). */
+    uam_machine probe;
+    rv_machine(&probe, 0);
+    g_jit = uam_exec_enable_jit(&probe.exec);
+    uam_machine_fini(&probe);
+    if (g_jit) {
+        pair("xtensa jit", xtensa_work);
+        pair("ppc jit", ppc_work);
+        test_ppc_broadcast();
+        pair("rules jit", rules_work);
+    }
+    printf("test_threads: %d checks, %d failed%s\n", atomic_load(&n_checks), atomic_load(&n_failed),
+           g_jit ? "" : " (no JIT on this host)");
+    return atomic_load(&n_failed) ? 1 : 0;
+}
