@@ -1253,6 +1253,18 @@ static void copy_settings(uam_exec *e, const uam_exec *x)
         uam_exec_enable_jit(e);
 }
 
+/* Every subscriber of `from`, under the id it has there (so that one id keeps standing
+ * for a subscription on every processor of a machine). */
+static bool copy_subs(uam_subs *to, const uam_subs *from)
+{
+    for (uint32_t i = 0; i < from->n; i++) {
+        const uam_sub *e = &from->v[i];
+        if (e->id >= 0 && uam_subs_add_id(to, e->id, e->fn, e->obj, e->ctx) < 0)
+            return false;
+    }
+    return true;
+}
+
 /* Bring the other processors' executors in line with processor 0's. */
 static void sync_settings(uam_exec *x)
 {
@@ -1292,9 +1304,9 @@ uam_status uam_exec_inherit(uam_exec *x, const uam_exec *from, uam_cov_state *co
             st = uam_exec_add_pass(x, p);
         }
     }
-    uam_exec_set_exc_hook(x, from->exc_hook, from->exc_hook_ctx);
-    uam_exec_set_irq_hook(x, from->irq_hook, from->irq_hook_ctx);
-    uam_exec_set_cpu_observer(x, from->cpu->obs);
+    if (!copy_subs(&x->exc_hooks, &from->exc_hooks) || !copy_subs(&x->irq_hooks, &from->irq_hooks)
+        || !copy_subs(&x->cpu->obs, &from->cpu->obs))
+        return UAM_ERR_NOMEM;
     return st;
 }
 
