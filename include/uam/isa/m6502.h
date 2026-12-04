@@ -82,8 +82,8 @@ extern const uam_m6502_config uam_m6502_w65c02;   /* WDC W65C02S: bit operations
 extern const uam_m6502_config uam_m6502_r65c02;   /* Rockwell R65C02: bit operations */
 
 /* Select the CPU model of a 6502 hart. Takes effect at the next reset. Returns
- * UAM_ERR_INVALID if cpu is not a 6502 hart or cfg is malformed (CMOS options on an
- * NMOS model). */
+ * UAM_ERR_INVALID if cpu is not a 6502 hart, cfg is malformed (CMOS options on an
+ * NMOS model), or the hart has run (its code was translated for the model in effect). */
 uam_status uam_m6502_configure(uam_cpu *cpu, const uam_m6502_config *cfg);
 /* The model in effect, or NULL if cpu is not a 6502 hart. */
 const uam_m6502_config *uam_m6502_config_of(uam_cpu *cpu);

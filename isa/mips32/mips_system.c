@@ -126,6 +126,8 @@ uam_status uam_mips_configure(uam_cpu *cpu, const uam_mips_config *cfg)
 {
     if (!cpu || !cfg || !is_mips(cpu) || !cpu->isa_state)
         return UAM_ERR_INVALID;
+    if (uam_cpu_model_check(cpu, "uam_mips_configure") != UAM_OK)
+        return UAM_ERR_INVALID;
     bool tlb = CFG0_MT(cfg->config0) == 1;
     if (tlb ? cfg->tlb_entries < 1 || cfg->tlb_entries > MIPS_TLB_MAX : cfg->tlb_entries != 0)
         return UAM_ERR_INVALID;

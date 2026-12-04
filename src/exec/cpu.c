@@ -60,6 +60,15 @@ void uam_cpu_set_pc(uam_cpu *cpu, uint64_t pc)
         cpu->isa->pc_moved(cpu);
 }
 
+uam_status uam_cpu_model_check(const uam_cpu *cpu, const char *setter)
+{
+    if (!cpu->model_fixed)
+        return UAM_OK;
+    uam_log(UAM_LOG_ERROR, "cpu", "%s on cpu%u after it ran: the CPU model must be set before "
+            "the first instruction", setter, cpu->hartid);
+    return UAM_ERR_INVALID;
+}
+
 uam_status uam_cpu_peek(uam_cpu *cpu, uint64_t addr, unsigned size, uint64_t *val)
 {
     return uam_bus_read(cpu->bus, addr, size, UAM_ACC_LE | UAM_ACC_DEBUG, val);

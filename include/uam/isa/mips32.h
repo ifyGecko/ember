@@ -82,7 +82,8 @@ extern const uam_mips_config uam_mips_umips_ref;
 extern const uam_mips_config uam_mips_mz_ref;
 
 /* Select the CPU model of a MIPS hart. Takes effect at the next reset.
- * Returns UAM_ERR_INVALID if cpu is not a MIPS32 hart or cfg is malformed. */
+ * Returns UAM_ERR_INVALID if cpu is not a MIPS32 hart, cfg is malformed, or the hart has
+ * run (its code was translated for the model in effect). */
 uam_status uam_mips_configure(uam_cpu *cpu, const uam_mips_config *cfg);
 
 /*

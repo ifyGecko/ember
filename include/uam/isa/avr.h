@@ -81,7 +81,8 @@ extern const uam_avr_config uam_avr_xt_ref;     /* AVRxt, 48 KiB flash, SRAM to 
 extern const uam_avr_config uam_avr_rc_ref;     /* AVRrc, 4 KiB flash, SRAM to 0x013F */
 
 /* Select the CPU model of an AVR hart. Takes effect at the next reset. Returns
- * UAM_ERR_INVALID if cpu is not an AVR hart or cfg is malformed. */
+ * UAM_ERR_INVALID if cpu is not an AVR hart, cfg is malformed, or
+ * the hart has run (its code was translated for the model in effect). */
 uam_status uam_avr_configure(uam_cpu *cpu, const uam_avr_config *cfg);
 /* The model in effect, or NULL if cpu is not an AVR hart. */
 const uam_avr_config *uam_avr_config_of(uam_cpu *cpu);

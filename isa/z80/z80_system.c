@@ -26,6 +26,8 @@ uam_status uam_z80_configure(uam_cpu *cpu, const uam_z80_config *cfg)
 {
     if (!cpu || !uam_z80_is(cpu->isa) || !cpu->isa_state || !cfg)
         return UAM_ERR_INVALID;
+    if (uam_cpu_model_check(cpu, "uam_z80_configure") != UAM_OK)
+        return UAM_ERR_INVALID;
     z80_st(cpu)->cfg = *cfg;
     return UAM_OK;
 }
@@ -35,10 +37,14 @@ const uam_z80_config *uam_z80_config_of(uam_cpu *cpu)
     return cpu && uam_z80_is(cpu->isa) && cpu->isa_state ? &z80_st(cpu)->cfg : NULL;
 }
 
-void uam_z80_set_io_decode(uam_cpu *cpu, uint16_t mask)
+uam_status uam_z80_set_io_decode(uam_cpu *cpu, uint16_t mask)
 {
-    if (uam_z80_config_of(cpu))
-        z80_st(cpu)->io_mask = mask;
+    if (!uam_z80_config_of(cpu))
+        return UAM_ERR_INVALID;
+    if (uam_cpu_model_check(cpu, "uam_z80_set_io_decode") != UAM_OK)
+        return UAM_ERR_INVALID;
+    z80_st(cpu)->io_mask = mask;
+    return UAM_OK;
 }
 
 void uam_z80_set_inta(uam_cpu *cpu, uam_z80_inta_fn fn, void *ctx)

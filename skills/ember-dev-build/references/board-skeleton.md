@@ -143,7 +143,8 @@ static const struct board_reg { ... } board_entry_regs[] = {      /* RECON entry
    with; if libuam was built from other headers, the run stops at once with `abi:` errors
    and exit 2. Rebuild the library and the board together (`scripts/build-ember.sh`).
 2. **CPU model**: `uam_<isa>_configure(cpu, &cfg)` on every processor, before the first
-   reset (it takes effect at a reset). The config is copied, so a board-local variation of
+   reset (it takes effect at a reset); once the processor has run it fails (translated
+   code holds the model). The config is copied, so a board-local variation of
    the reference model is fine. MIPS:
    ```c
    uam_mips_config cpu = uam_mips_ref;        /* then change what the firmware checks */

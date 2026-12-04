@@ -906,6 +906,8 @@ uam_status uam_avr32_configure(uam_cpu *cpu, const uam_avr32_config *cfg)
         return UAM_ERR_INVALID;
     if (cfg->simd && cfg->arch != UAM_AVR32_B)
         return UAM_ERR_INVALID;
+    if (uam_cpu_model_check(cpu, "uam_avr32_configure") != UAM_OK)
+        return UAM_ERR_INVALID;
     a32_st(cpu)->cfg = *cfg;
     return UAM_OK;
 }

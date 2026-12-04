@@ -455,6 +455,12 @@ static void test_models(void)
     wr(&m, 0x1000, rmb, sizeof(rmb));
     step(&m, 2);
     EQ64(reg(&m)[R_X], 1, "no RMB0: a 1-byte NOP");
+    /* the model is fixed once the hart has run: its code was translated for that model */
+    EQ64(uam_m6502_configure(&m.cpu, &uam_m6502_w65c02), UAM_ERR_INVALID, "no new model after a run");
+    CHECK(!uam_m6502_config_of(&m.cpu)->bitops, "the model in effect stays");
+    m.cpu.pc = 0x1000;
+    step(&m, 2);
+    EQ64(reg(&m)[R_X], 2, "and the code runs as that model says");
     done(&m);
 }
 

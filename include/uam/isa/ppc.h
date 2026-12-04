@@ -144,7 +144,8 @@ extern const uam_ppc_config uam_ppc_ref;
 extern const uam_ppc_config uam_ppc_booke_ref;
 
 /* Select the CPU model of a PowerPC hart. Takes effect at the next reset.
- * Returns UAM_ERR_INVALID if cpu is not a PowerPC hart or cfg is malformed. */
+ * Returns UAM_ERR_INVALID if cpu is not a PowerPC hart, cfg is malformed, or the hart has
+ * run (its code was translated for the model in effect). */
 uam_status uam_ppc_configure(uam_cpu *cpu, const uam_ppc_config *cfg);
 
 /*

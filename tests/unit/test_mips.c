@@ -1162,9 +1162,12 @@ static void test_snapshot(void)
     CHECK(!(sysr(&m, CP0_CAUSE) & CAUSE_TI), "the restored timer: not before Compare");
     tick(&m, 4);
     CHECK(sysr(&m, CP0_CAUSE) & CAUSE_TI, "the restored timer fires at Compare");
-    /* a snapshot of another model is refused */
-    CHECK(uam_mips_configure(&m.cpu, &uam_mips_ref) == UAM_OK, "another model");
-    CHECK(uam_snapshot_restore(&m, s) != UAM_OK, "a snapshot of mz on the reference model is refused");
+    /* the model is fixed once the hart has run; a snapshot of another model is refused */
+    CHECK(uam_mips_configure(&m.cpu, &uam_mips_ref) == UAM_ERR_INVALID, "no new model after a run");
+    uam_machine m2;
+    machine(&m2, &uam_isa_mips32le, &uam_mips_ref, false);
+    CHECK(uam_snapshot_restore(&m2, s) != UAM_OK, "a snapshot of mz on the reference model is refused");
+    uam_machine_fini(&m2);
     uam_snapshot_free(s);
     uam_machine_fini(&m);
 }

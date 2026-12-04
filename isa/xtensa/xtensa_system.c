@@ -133,6 +133,8 @@ uam_status uam_xtensa_configure(uam_cpu *cpu, const uam_xtensa_config *cfg)
 {
     if (!uam_xtensa_is(cpu->isa) || !cfg || !cfg_valid(cfg))
         return UAM_ERR_INVALID;
+    if (uam_cpu_model_check(cpu, "uam_xtensa_configure") != UAM_OK)
+        return UAM_ERR_INVALID;
     xt_st(cpu)->cfg = *cfg;
     xt_st(cpu)->prid = cfg->prid;
     return UAM_OK;

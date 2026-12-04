@@ -98,9 +98,9 @@ static uam_status z80_ref_build(uam_machine *m, const uam_board_config *cfg)
         return st;
     m->board_name = "z80-ref";
     m->reset_pc = 0;
-    if ((st = uam_z80_configure(&m->cpu, model)) != UAM_OK)
+    if ((st = uam_z80_configure(&m->cpu, model)) != UAM_OK
+        || (st = uam_z80_set_io_decode(&m->cpu, 0x00FF)) != UAM_OK)
         return st;
-    uam_z80_set_io_decode(&m->cpu, 0x00FF);
 
     z80_ref *b = calloc(1, sizeof(*b));
     if (!b)

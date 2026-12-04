@@ -47,6 +47,8 @@ uam_status uam_mcs51_configure(uam_cpu *cpu, const uam_mcs51_config *cfg)
     for (unsigned k = 0; k < 3; k++)
         if (!sfr_ok(cfg->eie[k]) || !sfr_ok(cfg->eip[k]) || !sfr_ok(cfg->eiph[k]))
             return UAM_ERR_INVALID;
+    if (uam_cpu_model_check(cpu, "uam_mcs51_configure") != UAM_OK)
+        return UAM_ERR_INVALID;
     mcs51_st(cpu)->cfg = *cfg;
     return UAM_OK;
 }

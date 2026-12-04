@@ -459,7 +459,7 @@ static void test_ports(void)
     EQ64(mem(&m, UAM_Z80_IO_BASE + 0xAB07), 0xAB, "OUT (C),B: B on the high byte");
     uam_machine_fini(&m);
     machine(&m, &uam_z80_nmos_ref);
-    uam_z80_set_io_decode(&m.cpu, 0x00FF);
+    CHECK(uam_z80_set_io_decode(&m.cpu, 0x00FF) == UAM_OK, "decode the low byte");
     code(&m, 0x2000, prog, sizeof(prog));
     m.cpu.pc = 0x2000;
     m.cpu.regfile[R_A] = 0x12;
@@ -467,6 +467,9 @@ static void test_ports(void)
     step(&m, 2);
     EQ64(mem(&m, UAM_Z80_IO_BASE + 0x34), 0x12, "decoded to the low byte");
     EQ64(mem(&m, UAM_Z80_IO_BASE + 0x07), 0xAB, "OUT (C) decoded too");
+    /* translated code holds the mask: it is fixed once the hart has run */
+    EQ64(uam_z80_set_io_decode(&m.cpu, 0xFFFF), UAM_ERR_INVALID, "no new decoding after a run");
+    EQ64(uam_z80_configure(&m.cpu, &uam_z80_cmos_ref), UAM_ERR_INVALID, "no new model after a run");
     uam_machine_fini(&m);
 }
 

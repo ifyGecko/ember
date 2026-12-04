@@ -116,6 +116,8 @@ uam_status uam_ppc_configure(uam_cpu *cpu, const uam_ppc_config *cfg)
 {
     if (!cpu || !cfg || !uam_ppc_is(cpu->isa) || !cpu->isa_state || !valid_config(cfg))
         return UAM_ERR_INVALID;
+    if (uam_cpu_model_check(cpu, "uam_ppc_configure") != UAM_OK)
+        return UAM_ERR_INVALID;
     ppc_st(cpu)->cfg = *cfg;
     return UAM_OK;
 }
