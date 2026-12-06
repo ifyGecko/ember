@@ -82,6 +82,8 @@ static void dtlb_fill(uam_jit_ctx *jc, uint64_t addr, uint32_t flags, unsigned s
     uam_cpu *cpu = jc->cpu;
     if (flags & (UAM_ACC_PHYS | UAM_ACC_UNPRIV))
         return;   /* fast path only models the ordinary translation regime */
+    if (!jc->dtlb_ok || cpu->priv != jc->dtlb_priv || jc->dtlb_set == UAM_DTLB_SETS)
+        return;   /* the level changed in this block (its set is not known here), or no set */
     uint64_t pa;
     uint32_t xf = 0;
     if (uam_execops_xlate(cpu, addr, write ? UAM_XLATE_STORE : UAM_XLATE_LOAD, flags & ~UAM_ACC_ALIGNED,
@@ -98,15 +100,76 @@ static void dtlb_fill(uam_jit_ctx *jc, uint64_t addr, uint32_t flags, unsigned s
     uint64_t vpage = addr >> UAM_PAGE_SHIFT;
     unsigned idx = (unsigned)vpage & (UAM_DTLB_SIZE - 1);
     uint64_t base = (uint64_t)(uintptr_t)h - (vpage << UAM_PAGE_SHIFT);
+    const unsigned s = jc->dtlb_set;
     jc->stats->jit_dtlb_fills++;
+    cpu->dtlb_clean &= (uint8_t)~(1u << s);
     if (write) {
-        cpu->dtlb_wt[idx] = lines ? vpage | DTLB_CODE : vpage;
-        cpu->dtlb_wb[idx] = base;
-        jc->clines[idx] = lines;
+        *uam_cpu_dtlb_ent(cpu, s, UAM_DTLB_WT, idx) = lines ? vpage | DTLB_CODE : vpage;
+        *uam_cpu_dtlb_ent(cpu, s, UAM_DTLB_WB, idx) = base;
+        jc->clines[s][idx] = lines;
     } else {
-        cpu->dtlb_rt[idx] = vpage;
-        cpu->dtlb_rb[idx] = base;
+        *uam_cpu_dtlb_ent(cpu, s, UAM_DTLB_RT, idx) = vpage;
+        *uam_cpu_dtlb_ent(cpu, s, UAM_DTLB_RB, idx) = base;
     }
+}
+
+/* The data-TLB set of privilege class c (see uam_jit), or -1 if it has none and `give`
+ * is false; given now if `give`. */
+static int dtlb_set_of(uam_jit *j, unsigned c, bool give)
+{
+    for (unsigned k = 0; k < j->n_dtlb_class; k++)
+        if (j->dtlb_class[k] == c)
+            return j->dtlb_class_set[k];
+    if (j->n_dtlb_class == DTLB_CLASSES)
+        return (int)(c % UAM_DTLB_SETS);
+    if (!give)
+        return -1;
+    unsigned s = 0;
+    for (unsigned t = 1; t < UAM_DTLB_SETS; t++)
+        if (j->dtlb_used[t] < j->dtlb_used[s])
+            s = t;
+    j->dtlb_used[s] = ++j->dtlb_clock;   /* the next new class takes another */
+    j->dtlb_class[j->n_dtlb_class] = c;
+    j->dtlb_class_set[j->n_dtlb_class++] = (uint8_t)s;
+    j->jc.dtlb_ok = false;   /* uam_jit_run enters it before native code probes it */
+    return (int)s;
+}
+
+static unsigned dtlb_class(const uam_cpu *cpu, unsigned priv)
+{
+    return cpu->isa->xlate_class ? cpu->isa->xlate_class(priv) : priv;
+}
+
+unsigned jit_dset(uam_jit *j)
+{
+    if (j->dset < 0)
+        j->dset = dtlb_set_of(j, dtlb_class(j->x->cpu, j->x->cpu->priv), true);
+    return (unsigned)j->dset;
+}
+
+/* Native code is about to run at cpu->priv: the set of its class, if it has one, must
+ * hold that class's entries (flushed if another class's), and fills go there. A class
+ * without a set has compiled no inline probe: nothing to fill. */
+static void dtlb_enter(uam_jit *j)
+{
+    uam_cpu *cpu = j->x->cpu;
+    const unsigned c = dtlb_class(cpu, cpu->priv);
+    const int set = dtlb_set_of(j, c, false);
+    j->jc.dtlb_priv = cpu->priv;
+    j->jc.dtlb_ok = true;
+    j->jc.dtlb_set = set < 0 ? UAM_DTLB_SETS : (unsigned)set;
+    if (set < 0)
+        return;
+    const unsigned s = (unsigned)set;
+    if (!(j->dtlb_owned & 1u << s) || j->dtlb_owner[s] != c) {
+        if (!(cpu->dtlb_clean & 1u << s)) {
+            uam_cpu_dtlb_flush_set(cpu, s);
+            cpu->dtlb_flushes++;
+        }
+        j->dtlb_owner[s] = c;
+        j->dtlb_owned |= (uint8_t)(1u << s);
+    }
+    j->dtlb_used[s] = ++j->dtlb_clock;
 }
 
 int jit_br_load(uam_jit_ctx *jc, uint64_t addr, uint32_t flags, uint32_t size)
@@ -1059,14 +1122,15 @@ uam_jit *uam_jit_create(uam_exec *x)
         free(j);
         return NULL;
     }
-    size_t stub_off[16];
+    size_t stub_off[UAM_DTLB_SETS][16];
     jit_host_stubs(j, stub_off);
     arena_write(true);
     memcpy(mem, j->cb, j->n);
     arena_write(false);
     arena_sync(mem, j->n);
-    for (unsigned v = 0; v < 16; v++)
-        j->jc.cstub[v] = (uint8_t *)mem + stub_off[v];
+    for (unsigned s = 0; s < UAM_DTLB_SETS; s++)
+        for (unsigned v = 0; v < 16; v++)
+            j->jc.cstub[s][v] = (uint8_t *)mem + stub_off[s][v];
     j->arena_base = j->arena_used = (j->n + 15) & ~(size_t)15;
     j->jc.cpu = x->cpu;
     j->jc.regfile = x->cpu->regfile;
@@ -1190,6 +1254,7 @@ static void compile_reset(uam_jit *j, const uam_block *blk)
 bool uam_jit_compile(uam_jit *j, uam_block *blk)
 {
     compile_reset(j, blk);
+    j->dset = -1;   /* jit_dset */
     if (!jit_host_compile(j, blk) || j->overflow) {
         blk->backend = UAM_JIT_INTERP;
         return true;
@@ -1253,10 +1318,12 @@ void uam_jit_run(uam_jit *j, const uam_block *blk, uint64_t *temps, uam_jit_chai
     uam_exec *x = j->x;
     uam_cpu *cpu = x->cpu;
 
-    /* The data-TLB holds translations made at one privilege level: translation
-     * permissions depend on it (a user-mode access to a kernel page must fault). */
-    if (cpu->priv != j->key_priv)
-        uam_cpu_dtlb_flush(cpu);
+    /* Each data-TLB set holds translations made in one privilege class: translation
+     * permissions depend on it (a user-mode access to a kernel page must fault). The
+     * block was compiled for the set of the level it runs at (the tcache keeps it to
+     * that level). */
+    if (!jc->dtlb_ok || cpu->priv != jc->dtlb_priv)
+        dtlb_enter(j);
     /* A linked block may have become invalid since the epoch was set: kill all links.
      * Those native code compares (computed EXITs, the jump table) die with the epoch;
      * the direct jumps of constant EXITs are unlinked here, one by one. Native code runs

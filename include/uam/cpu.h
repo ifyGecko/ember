@@ -28,11 +28,28 @@ typedef struct uam_reservation {
 /* Data-TLB for the JIT's inline load/store fast path: guest virtual page -> host
  * address of RAM/ROM backing it. Read and write sets are separate (the write set
  * excludes read-only pages, and holds pages with translated code only under a tag the
- * plain probe cannot match: the JIT checks their code lines first). Flushed whenever a mapping or translation
- * changes (uam_cpu_dtlb_flush), and by the JIT whenever cpu->priv differs from the
- * level its entries were filled at; a miss falls back to the bus. */
+ * plain probe cannot match: the JIT checks their code lines first). There are
+ * UAM_DTLB_SETS of each, one per privilege class the JIT has seen (isa->xlate_class:
+ * the part of cpu->priv that data translation depends on), so that a change of
+ * privilege level keeps what each level filled. All are flushed whenever a mapping or
+ * translation changes (uam_cpu_dtlb_flush); a set is also flushed when the JIT hands it
+ * to another class. A miss falls back to the bus.
+ *
+ * Entry i of array a (UAM_DTLB_RT .. UAM_DTLB_WB) of set s is the uint64_t at byte
+ * UAM_DTLB_ARRAY(s, a) + i * UAM_DTLB_STRIDE of cpu->dtlb: contiguous arrays on an
+ * x86-64 host (scaled-index addressing), interleaved on an AArch64 host (one base
+ * register reaches every array within a load's immediate offset). */
 #define UAM_DTLB_BITS 10u
 #define UAM_DTLB_SIZE (1u << UAM_DTLB_BITS)
+#define UAM_DTLB_SETS 4u
+enum { UAM_DTLB_RT, UAM_DTLB_RB, UAM_DTLB_WT, UAM_DTLB_WB };   /* read/write tag/base */
+#if defined(__aarch64__)
+#define UAM_DTLB_STRIDE      (32u * UAM_DTLB_SETS)
+#define UAM_DTLB_ARRAY(s, a) (8u * (4u * (s) + (a)))
+#else
+#define UAM_DTLB_STRIDE      8u
+#define UAM_DTLB_ARRAY(s, a) (8u * UAM_DTLB_SIZE * (4u * (s) + (a)))
+#endif
 #define UAM_DTLB_NONE UINT64_MAX   /* a tag no guest page number can equal */
 
 /* The most earlier B values UAM_OP_COV folds into an index (an N-gram of N = 8). */
@@ -226,10 +243,12 @@ typedef struct uam_cpu {
     uam_cov_state        *cov;      /* UAM_OP_COV target; NULL while coverage is off */
     struct uam_cmp_state *cmp;      /* UAM_OP_CMPLOG target (cmp.h); NULL: CMPLOG does nothing */
     struct uam_frame_state *frames; /* UAM_OP_FRAME target (frames.h); NULL: FRAME does nothing */
-    /* JIT data-TLB (see above). tag = guest vpage, base = host_page - vpage*4096. */
-    uint64_t              dtlb_rt[UAM_DTLB_SIZE], dtlb_rb[UAM_DTLB_SIZE];
-    uint64_t              dtlb_wt[UAM_DTLB_SIZE], dtlb_wb[UAM_DTLB_SIZE];
-    uint64_t              dtlb_flushes;    /* whole flushes of it (statistics) */
+    /* JIT data-TLB (see above). tag = guest vpage, base = host_page - vpage*4096.
+     * dtlb_clean: bit s set if set s holds no entry (cleared by a fill), so a flush
+     * skips it; 0 claims nothing. */
+    uint64_t              dtlb[4 * UAM_DTLB_SETS * UAM_DTLB_SIZE];
+    uint8_t               dtlb_clean;
+    uint64_t              dtlb_flushes;    /* flushes of it, whole or one set (statistics) */
     /* Diagnostics. insn_pc: the guest instruction executing now, exact while it makes a
      * bus access, a system register access or a helper call (the executors set it; between
      * blocks it is the next instruction to run). It is what uam_origin_get reports. obs:
@@ -308,19 +327,36 @@ static inline void uam_cpu_observe_interrupt(uam_cpu *cpu, uint64_t from_pc, uin
         uam_cpu_observe_interrupt_(cpu, from_pc, handler_pc, lines);
 }
 
+/* Entry i of array a of data-TLB set s (see UAM_DTLB_ARRAY). */
+static inline uint64_t *uam_cpu_dtlb_ent(uam_cpu *cpu, unsigned s, unsigned a, unsigned i)
+{
+    return (uint64_t *)(void *)((char *)cpu->dtlb + UAM_DTLB_ARRAY(s, a) + (size_t)i * UAM_DTLB_STRIDE);
+}
+
+/* Empty data-TLB set s. */
+static inline void uam_cpu_dtlb_flush_set(uam_cpu *cpu, unsigned s)
+{
+    for (unsigned i = 0; i < UAM_DTLB_SIZE; i++)
+        *uam_cpu_dtlb_ent(cpu, s, UAM_DTLB_RT, i) = *uam_cpu_dtlb_ent(cpu, s, UAM_DTLB_WT, i) = UAM_DTLB_NONE;
+    cpu->dtlb_clean |= (uint8_t)(1u << s);
+}
+
 static inline void uam_cpu_dtlb_flush(uam_cpu *cpu)
 {
     cpu->dtlb_flushes++;
-    for (unsigned i = 0; i < UAM_DTLB_SIZE; i++)
-        cpu->dtlb_rt[i] = cpu->dtlb_wt[i] = UAM_DTLB_NONE;
+    for (unsigned s = 0; s < UAM_DTLB_SETS; s++)
+        if (!(cpu->dtlb_clean & 1u << s))
+            uam_cpu_dtlb_flush_set(cpu, s);
 }
 
 /* The entries for stores only: for a change that withdraws direct write access and
  * leaves what is mapped where as it was (bus->write_gen). */
 static inline void uam_cpu_dtlb_flush_writes(uam_cpu *cpu)
 {
-    for (unsigned i = 0; i < UAM_DTLB_SIZE; i++)
-        cpu->dtlb_wt[i] = UAM_DTLB_NONE;
+    for (unsigned s = 0; s < UAM_DTLB_SETS; s++)
+        if (!(cpu->dtlb_clean & 1u << s))
+            for (unsigned i = 0; i < UAM_DTLB_SIZE; i++)
+                *uam_cpu_dtlb_ent(cpu, s, UAM_DTLB_WT, i) = UAM_DTLB_NONE;
 }
 
 /* Ask the hart to leave its current block at the next instruction boundary

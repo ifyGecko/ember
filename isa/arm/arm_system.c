@@ -275,6 +275,13 @@ static bool walk_read(uam_cpu *cpu, uint32_t pa, uint32_t *desc)
     return true;
 }
 
+/* Data translation depends on the User bit alone (the byte order and IT state do not
+ * reach it; table, domain and control changes call uam_cpu_xlate_changed). */
+static unsigned arm_xlate_class(unsigned priv)
+{
+    return priv & ARM_PRIV_USER;
+}
+
 static uam_status arm_translate(uam_cpu *cpu, uint64_t vaddr, uam_xlate_kind kind, uam_xlate *out)
 {
     const arm_state *a = arm_st(cpu);
@@ -1129,6 +1136,7 @@ static void arm_pc_moved(uam_cpu *cpu)
     .sysreg_read    = arm_sysreg_read,                \
     .sysreg_write   = arm_sysreg_write,               \
     .translate      = arm_translate,                  \
+    .xlate_class    = arm_xlate_class,                \
     .gdb            = &arm_gdb,                       \
     .dump_state     = arm_dump_state,                 \
     .save           = arm_save,                       \

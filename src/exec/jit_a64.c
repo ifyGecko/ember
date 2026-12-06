@@ -449,11 +449,20 @@ static void emit_fast_store(uam_jit *j, unsigned size, bool be, int rv, int ra)
     mem_rr(j, sz_of(size), false, v, X1, ra, false);
 }
 
-/* The probe reaches an entry's tag and base from one register, x16 = cpu + 8 * index,
- * with an immediate offset. */
-#define DTLB_NEAR(f) (offsetof(uam_cpu, f) % 8 == 0 && offsetof(uam_cpu, f) / 8 < 0x1000)
-_Static_assert(DTLB_NEAR(dtlb_rt) && DTLB_NEAR(dtlb_rb) && DTLB_NEAR(dtlb_wt) && DTLB_NEAR(dtlb_wb),
-               "the data-TLB arrays must be within a load's immediate offset of the cpu");
+/* The probe reaches an entry's tag and base from one register, x16 = cpu + STRIDE *
+ * index (the arrays interleaved, cpu.h), with an immediate offset; a constant address's
+ * probe from x16 = cpu + (STRIDE * index rounded down to 4 KiB) where the whole offset
+ * does not fit. */
+_Static_assert(UAM_DTLB_STRIDE == 1u << 7, "the probe scales the index by a shift of 7");
+_Static_assert(offsetof(uam_cpu, dtlb) % 8 == 0
+               && (offsetof(uam_cpu, dtlb) + UAM_DTLB_ARRAY(UAM_DTLB_SETS - 1, UAM_DTLB_WB) + 0xFFF) / 8 < 0x1000,
+               "the data-TLB must be within a load's immediate offset of the cpu");
+
+/* The offset in uam_cpu of array a of data-TLB set s (entry 0). */
+static int32_t dtlb_off(unsigned s, unsigned a)
+{
+    return CPU(dtlb) + (int32_t)UAM_DTLB_ARRAY(s, a);
+}
 
 /* Emit the data-TLB probe of the access at the address in register ra (x2, or a temp's
  * register: preserved). On a hit, x1 = host base (data at [x1 + ra]) and control falls
@@ -478,12 +487,18 @@ static void emit_dtlb_probe(uam_jit *j, unsigned size, bool aligned, int32_t tag
          * is one compare with that entry's tag (the caller sends a page-crossing or
          * misaligned constant access straight to the bridge). */
         const uint64_t vpage = addr->imm >> UAM_PAGE_SHIFT;
-        const int32_t e = 8 * (int32_t)(vpage & (UAM_DTLB_SIZE - 1));
-        ld64(j, X17, CPUR, tag_off + e);
+        int32_t e = (int32_t)UAM_DTLB_STRIDE * (int32_t)(vpage & (UAM_DTLB_SIZE - 1));
+        int rb = CPUR;
+        if ((tag_off > base_off ? tag_off : base_off) + e >= 8 * 0x1000) {
+            addsub_imm(j, false, true, false, X16, CPUR, (uint32_t)e >> 12, true);
+            rb = X16;                                      /* x16 = cpu + (e & ~0xfff) */
+            e &= 0xFFF;
+        }
+        ld64(j, X17, rb, tag_off + e);
         mov_imm(j, X0, vpage);
         addsub_reg(j, true, true, true, XZR, X17, X0, 0);  /* cmp x17, x0 */
         miss[(*n_miss)++] = bcond_fwd(j, CC_NE);
-        ld64(j, X1, CPUR, base_off + e);                   /* x1 = host base */
+        ld64(j, X1, rb, base_off + e);                     /* x1 = host base */
         return;
     }
     int last = ra;                                         /* the last byte's address */
@@ -492,7 +507,7 @@ static void emit_dtlb_probe(uam_jit *j, unsigned size, bool aligned, int32_t tag
         last = X0;
     }
     bfm(j, 2, true, X1, ra, UAM_PAGE_SHIFT, UAM_PAGE_SHIFT + UAM_DTLB_BITS - 1);   /* ubfx: x1 = index */
-    addsub_reg(j, false, true, false, X16, CPUR, X1, 3);   /* x16 = cpu + 8 * index */
+    addsub_reg(j, false, true, false, X16, CPUR, X1, 7);   /* x16 = cpu + STRIDE * index */
     ld64(j, X17, X16, tag_off);                            /* x17 = tag[index] */
     g32(j, 0xEB400000u | (uint32_t)last << 16 | UAM_PAGE_SHIFT << 10 | X17 << 5 | XZR);
                                                            /* cmp x17, last, lsr #12 */
@@ -513,8 +528,8 @@ static void emit_dtlb_probe(uam_jit *j, unsigned size, bool aligned, int32_t tag
  * the bus, which drops that code). Then x1 = host base as after emit_dtlb_probe; else
  * branches are taken to be patched to the bridge path. Uses x0, x1, x16 and x17.
  */
-static void emit_code_probe(uam_jit *j, unsigned size, bool aligned, size_t *miss,
-                            unsigned *n_miss)
+static void emit_code_probe(uam_jit *j, unsigned set, unsigned size, bool aligned,
+                            size_t *miss, unsigned *n_miss)
 {
     uint32_t f;
     *n_miss = 0;
@@ -523,8 +538,8 @@ static void emit_code_probe(uam_jit *j, unsigned size, bool aligned, size_t *mis
     logic_imm(j, LG_AND, true, X1, X0, f);                 /* x1 = index */
     logimm(DTLB_CODE, true, &f);
     logic_imm(j, LG_ORR, true, X0, X0, f);                 /* x0 = vpage | DTLB_CODE */
-    add_imm(j, X16, CPUR, (uint32_t)CPU(dtlb_wt));
-    mem_rr(j, 3, true, X17, X16, X1, true);
+    addsub_reg(j, false, true, false, X16, CPUR, X1, 7);   /* x16 = cpu + STRIDE * index */
+    ld64(j, X17, X16, dtlb_off(set, UAM_DTLB_WT));
     addsub_reg(j, true, true, true, XZR, X17, X0, 0);      /* cmp tag, x0 */
     miss[(*n_miss)++] = bcond_fwd(j, CC_NE);
     if (size > 1) {
@@ -538,7 +553,7 @@ static void emit_code_probe(uam_jit *j, unsigned size, bool aligned, size_t *mis
             miss[(*n_miss)++] = bcond_fwd(j, CC_NE);       /* misaligned */
         }
     }
-    add_imm(j, X16, JC, (uint32_t)OFF(clines));
+    add_imm(j, X16, JC, (uint32_t)OFF(clines) + 8 * UAM_DTLB_SIZE * set);
     mem_rr(j, 3, true, X0, X16, X1, true);                 /* x0 = lines */
     ld64(j, X0, X0, 0);                                    /* x0 = the mask */
     /* the lines of the first and the last byte (lsrv takes the amount mod 64) */
@@ -551,8 +566,8 @@ static void emit_code_probe(uam_jit *j, unsigned size, bool aligned, size_t *mis
         dp2(j, DP_LSRV, true, X17, X0, X17);
         miss[(*n_miss)++] = tbnz_fwd(j, X17, 0);           /* code */
     }
-    add_imm(j, X16, CPUR, (uint32_t)CPU(dtlb_wb));
-    mem_rr(j, 3, true, X1, X16, X1, true);                 /* x1 = base */
+    addsub_reg(j, false, true, false, X16, CPUR, X1, 7);
+    ld64(j, X1, X16, dtlb_off(set, UAM_DTLB_WB));          /* x1 = base */
 }
 
 /* Which code-page store stub serves a store of `size` bytes. */
@@ -566,20 +581,21 @@ static unsigned code_stub(unsigned size, bool be, bool aligned)
  * The stores to pages that hold code, shared by all blocks (called from a store's miss
  * path, so a store site costs a call and a branch): emit_code_probe, then the store.
  * Return w0 = 0 if the store was done, 1 if it must take the bridge (x2 and x3
- * unchanged). One stub per size, byte order and alignment rule, placed at the start of
- * the arena by uam_jit_create.
+ * unchanged). One stub per data-TLB set, size, byte order and alignment rule, placed at
+ * the start of the arena by uam_jit_create.
  */
-void jit_host_stubs(uam_jit *j, size_t off[16])
+void jit_host_stubs(uam_jit *j, size_t off[UAM_DTLB_SETS][16])
 {
-    for (unsigned v = 0; v < 16; v++) {
+    for (unsigned w = 0; w < 16 * UAM_DTLB_SETS; w++) {
+        const unsigned v = w % 16, set = w / 16;
         const unsigned size = 1u << (v >> 2);
         const bool be = v & 2, aligned = v & 1;
         while (j->n & 15)
             g32(j, A64_NOP);
-        off[v] = j->n;
+        off[set][v] = j->n;
         size_t miss[5];
         unsigned n_miss;
-        emit_code_probe(j, size, aligned, miss, &n_miss);
+        emit_code_probe(j, set, size, aligned, miss, &n_miss);
         emit_fast_store(j, size, be, X3, X2);
         mov_imm(j, X0, 0);
         g32(j, A64_RET);
@@ -1505,7 +1521,8 @@ bool jit_host_compile(uam_jit *j, const uam_block *blk)
                 load(j, X2, ao, aw);
             size_t done = 0, miss[2]; unsigned n_miss = 0;
             if (fast) {
-                emit_dtlb_probe(j, size, in->flags & UAM_ACC_ALIGNED, CPU(dtlb_rt), CPU(dtlb_rb),
+                emit_dtlb_probe(j, size, in->flags & UAM_ACC_ALIGNED, dtlb_off(jit_dset(j), UAM_DTLB_RT),
+                                dtlb_off(jit_dset(j), UAM_DTLB_RB),
                                 &ao, ra, miss, &n_miss);
                 emit_fast_load(j, size, be, rd, ra);    /* rd = value: written last, as rd
                                                          * may be the address's register */
@@ -1565,7 +1582,8 @@ bool jit_host_compile(uam_jit *j, const uam_block *blk)
                 load(j, X2, ao, aw);
             size_t done = 0, done_code = 0, miss[2]; unsigned n_miss = 0;
             if (fast) {
-                emit_dtlb_probe(j, size, in->flags & UAM_ACC_ALIGNED, CPU(dtlb_wt), CPU(dtlb_wb),
+                emit_dtlb_probe(j, size, in->flags & UAM_ACC_ALIGNED, dtlb_off(jit_dset(j), UAM_DTLB_WT),
+                                dtlb_off(jit_dset(j), UAM_DTLB_WB),
                                 &ao, ra, miss, &n_miss);
                 emit_fast_store(j, size, be, rv, ra);
                 done = b_fwd(j);
@@ -1577,7 +1595,8 @@ bool jit_host_compile(uam_jit *j, const uam_block *blk)
                     load(j, X3, vo, W);
                 if (ra != X2)
                     load(j, X2, ao, aw);
-                ld64(j, X16, JC, OFF(cstub) + 8 * (int32_t)code_stub(size, be, in->flags & UAM_ACC_ALIGNED));
+                ld64(j, X16, JC, OFF(cstub) + 8 * 16 * (int32_t)jit_dset(j)
+                                 + 8 * (int32_t)code_stub(size, be, in->flags & UAM_ACC_ALIGNED));
                 g32(j, 0xD63F0000u | X16 << 5);         /* blr x16 */
                 done_code = cbz_fwd(j, false, X0);
             }

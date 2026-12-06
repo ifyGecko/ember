@@ -332,6 +332,13 @@ static uam_status tlb_translate(const mips_state *s, uint32_t va, uam_xlate_kind
     return UAM_OK;
 }
 
+/* Data translation depends on the mode alone (the TLB, ASID and ERL changes call
+ * uam_cpu_xlate_changed). */
+static unsigned mips_xlate_class(unsigned priv)
+{
+    return MIPS_PRIV_MODE(priv);
+}
+
 static uam_status mips_translate(uam_cpu *cpu, uint64_t vaddr, uam_xlate_kind kind, uam_xlate *out)
 {
     const mips_state *s = mips_st(cpu);
@@ -1266,6 +1273,7 @@ static const uam_gdb_arch mips_gdb = {
     .sysreg_read    = mips_sysreg_read,               \
     .sysreg_write   = mips_sysreg_write,              \
     .translate      = mips_translate,                 \
+    .xlate_class    = mips_xlate_class,               \
     .gdb            = &mips_gdb,                      \
     .dump_state     = mips_dump_state,                \
     .save           = mips_save,                      \

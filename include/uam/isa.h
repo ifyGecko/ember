@@ -190,6 +190,10 @@ typedef struct uam_isa {
      * uam_cpu_xlate_changed(cpu); cpu->priv must reflect the privilege the
      * translation depends on (translated code is tagged with it). */
     uam_status (*translate)(uam_cpu *cpu, uint64_t vaddr, uam_xlate_kind kind, uam_xlate *out);
+    /* Optional: the part of a cpu->priv value that translate's answers for loads and
+     * stores depend on (a pure function of priv). Levels with the same class share the
+     * JIT's data-TLB entries; NULL means the whole of priv. */
+    unsigned   (*xlate_class)(unsigned priv);
 
     /* Optional: debugger register access (gdb remote protocol, see gdbstub.h). */
     const uam_gdb_arch *gdb;

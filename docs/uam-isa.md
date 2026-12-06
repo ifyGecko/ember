@@ -567,8 +567,7 @@ all are ISA-neutral and unused by ISAs that do not need them.
 
   Cost: nothing for code without such a hook (the lifter only asks while the executor has
   hooks). A hooked continuation pays on every pass: two blocks instead of one and, under
-  the JIT, two changes of `cpu->priv`, each of which unlinks chained blocks and flushes the
-  data TLB. In a tight loop that measured about ten times the cost of a hook on an
+  the JIT, two changes of `cpu->priv`, each of which unlinks chained blocks. In a tight loop that measured about ten times the cost of a hook on an
   ordinary instruction under the JIT (some 300 ns a pass), 15-25% more under the
   interpreter: fine for a breakpoint or a crash pc, noticeable for a hook in a hot loop.
   An interrupt due at the boundary may be taken there (ARM), one instruction earlier than
@@ -596,6 +595,12 @@ all are ISA-neutral and unused by ISAs that do not need them.
   both ends (its pages may map to unrelated frames); unless they turn out physically
   contiguous the executor moves its bytes one at a time, in the access's byte order, and
   a translation fault on the second page reports that page's first byte as `tval`.
+  An ISA may also supply `xlate_class`: the part of a `cpu->priv` value its answers for
+  loads and stores depend on (MIPS: the mode; x86: the CPL, mode, SMM, paging and A20M;
+  PowerPC and ARM: the user bit). The JIT keeps its data TLB in four sets, one per class
+  it has seen, so a change of `cpu->priv` that keeps the class (ARM's IT state, x86's
+  interrupt shadow) costs it nothing, and a system call finds the kernel's entries and
+  then the user's still in place. Without it every value of `cpu->priv` is a class.
 
 - **Executor stop marks (`UAM_IMARK_BREAK`).** The executor (never a lifter)
   may set this flag on an `IMARK` of a translated block so the block ends

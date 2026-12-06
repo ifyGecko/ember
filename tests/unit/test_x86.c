@@ -873,6 +873,65 @@ static void test_long_exceptions(bool jit)
     }
 }
 
+/* Ring 0 and ring 3 alternate over the same code and a supervisor page: ring 0's loads
+ * and stores fill its data-TLB entries under the JIT, which stay in place across ring 3's
+ * turns and must never serve ring 3 (a #PF every time), nor be lost to ring 0. Then a
+ * page both may read and neither may write (CR0.WP). */
+static void test_priv_data(bool jit)
+{
+    uam_machine m;
+    machine(&m, NULL, jit);
+    long64(&m);
+    PUT(&m, CODE, 0x8B, 0x03, 0x89, 0x43, 0x08, SPIN);   /* mov eax, [rbx]; mov [rbx+8], eax */
+    for (unsigned round = 0; round < 4; round++) {
+        wr(&m, 0x200100, 4, 0x1000 + round);
+        load(&m, X86_SEG_CS, CS64);
+        load(&m, X86_SEG_SS, DS32);
+        setgpr(&m, X86_RSP, STACK);
+        setgpr(&m, X86_RBX, 0x200100);
+        run(&m, CODE, 10);
+        CHECK(m.cpu.pc == CODE + 5 && rd(&m, 0x200108, 4) == 0x1000 + round,
+              "round %u: ring 0 reads and writes the supervisor page (pc 0x%llx)", round,
+              (unsigned long long)m.cpu.pc);
+        load(&m, X86_SEG_CS, UCS64);
+        load(&m, X86_SEG_SS, UDS);
+        setgpr(&m, X86_RSP, USTACK);
+        setgpr(&m, X86_RAX, 0);
+        run(&m, CODE, 10);
+        CHECK(m.cpu.pc == handler(14) && rd(&m, sp(&m), 8) == (PFEC_P | PFEC_U),
+              "round %u: ring 3's read of the supervisor page: #PF (pc 0x%llx)", round,
+              (unsigned long long)m.cpu.pc);
+        EQ64(gpr(&m, X86_RAX), 0, "the read did not complete");
+    }
+
+    /* 4-6 MiB a user page, read-only (physical 2-4 MiB), CR0.WP: ring 3 and ring 0 read
+     * it (filling both read sets), then ring 0's write still faults */
+    wr(&m, PT + 0x2010, 8, 0x200000 | 0x85);
+    sysw(&m, X86_SR_CR3, PT);
+    sysw(&m, X86_SR_CR0, sysr(&m, X86_SR_CR0) | CR0_WP);
+    wr(&m, 0x200100, 4, 0x2000);
+    PUT(&m, CODE + 0x10, 0x8B, 0x03, SPIN);                 /* mov eax, [rbx] */
+    PUT(&m, CODE + 0x20, 0x8B, 0x03, 0x89, 0x03, SPIN);     /* mov eax, [rbx]; mov [rbx], eax */
+    for (unsigned round = 0; round < 2; round++) {
+        load(&m, X86_SEG_CS, UCS64);
+        load(&m, X86_SEG_SS, UDS);
+        setgpr(&m, X86_RSP, USTACK);
+        setgpr(&m, X86_RBX, 0x400100);
+        run(&m, CODE + 0x10, 10);
+        CHECK(m.cpu.pc == CODE + 0x12 && gpr(&m, X86_RAX) == 0x2000,
+              "round %u: ring 3 reads the read-only page (pc 0x%llx)", round, (unsigned long long)m.cpu.pc);
+        load(&m, X86_SEG_CS, CS64);
+        load(&m, X86_SEG_SS, DS32);
+        setgpr(&m, X86_RSP, STACK);
+        run(&m, CODE + 0x20, 10);
+        CHECK(m.cpu.pc == handler(14) && rd(&m, sp(&m), 8) == (PFEC_P | PFEC_W),
+              "round %u: ring 0's write of a read-only page with CR0.WP: #PF (pc 0x%llx)", round,
+              (unsigned long long)m.cpu.pc);
+        EQ64(rd(&m, sp(&m) + 8, 8), CODE + 0x22, "at the write");
+    }
+    uam_machine_fini(&m);
+}
+
 /* ---- SMM ------------------------------------------------------------------------- */
 
 static void test_smm_intel(bool jit)
@@ -1797,6 +1856,7 @@ int main(void)
         test_real_exceptions(jit);
         test_prot_exceptions(jit);
         test_long_exceptions(jit);
+        test_priv_data(jit);
         test_smm_intel(jit);
         test_smm_amd(jit);
         test_smm_code_chk(jit);

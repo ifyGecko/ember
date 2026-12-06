@@ -175,7 +175,7 @@ typedef struct uam_exec_stats {
     uint64_t jit_dtlb_fills;     /* data-TLB entries made after a bridge access */
     uint64_t jit_epochs;         /* times the JIT's link epoch moved (every link dropped) */
     uint64_t blocks_dropped;     /* stale blocks dropped at lookup (uam_tcache.dropped) */
-    uint64_t dtlb_flushes;       /* whole data-TLB flushes (uam_cpu.dtlb_flushes) */
+    uint64_t dtlb_flushes;       /* data-TLB flushes, whole or one set (uam_cpu.dtlb_flushes) */
     uint64_t xlate_changes;      /* uam_cpu_xlate_changed calls (uam_cpu.xlate_gen) */
 } uam_exec_stats;
 

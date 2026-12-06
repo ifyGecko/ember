@@ -144,6 +144,13 @@ static unsigned priv_of(uint32_t msr)
          | ((msr & MSR_SE) ? PPC_PRIV_SE : 0) | ((msr & MSR_BE) ? PPC_PRIV_BE : 0);
 }
 
+/* Data translation depends on MSR[PR] alone among the bits of cpu->priv (an MSR
+ * change that remaps calls uam_cpu_xlate_changed). */
+static unsigned ppc_xlate_class(unsigned priv)
+{
+    return priv & PPC_PRIV_PR;
+}
+
 static void dec_timer_update(uam_cpu *cpu);
 
 /* Set the MSR. Writes to LE and ILE are ignored (the processor is big-endian), and
@@ -1068,6 +1075,7 @@ const uam_isa uam_isa_ppc32 = {
     .sysreg_read    = ppc_sysreg_read,
     .sysreg_write   = ppc_sysreg_write,
     .translate      = ppc_translate,
+    .xlate_class    = ppc_xlate_class,
     .gdb            = &ppc_gdb,
     .dump_state     = ppc_dump_state,
     .save           = ppc_save,

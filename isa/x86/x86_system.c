@@ -100,6 +100,13 @@ void x86_update_code_key(uam_cpu *cpu)
 
 /* ---- operating mode ------------------------------------------------------ */
 
+/* Data translation depends on the CPL, the mode (long mode), SMM, paging and A20M;
+ * not on the code and stack sizes, the interrupt shadow or the SMM fetch check. */
+static unsigned x86_xlate_class(unsigned priv)
+{
+    return priv & (3u | 3u << X86_PRIV_MODE_SHIFT | X86_PRIV_SMM | X86_PRIV_PG | X86_PRIV_A20M);
+}
+
 void x86_update_priv(uam_cpu *cpu)
 {
     x86_state *s = x86_st(cpu);
@@ -1159,6 +1166,7 @@ const uam_isa uam_isa_x86_64 = {
     .sysreg_read    = x86_sysreg_read,
     .sysreg_write   = x86_sysreg_write,
     .translate      = x86_translate,
+    .xlate_class    = x86_xlate_class,
     .gdb            = &x86_gdb,
     .dump_state     = x86_dump_state,
     .save           = x86_save,

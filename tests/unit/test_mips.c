@@ -633,6 +633,45 @@ static void test_modes(bool jit)
     uam_machine_fini(&m);
 }
 
+/* Kernel and user mode alternate (SYSCALL, ERET) over data of their own: the kernel's
+ * page in kseg0, the user's in kuseg through the TLB. Under the JIT each mode's data-TLB
+ * entries stay in place across the other's turn, and the kernel's must never serve user
+ * mode: after 20 rounds the user loads from the kernel's page, an address error. */
+static void test_priv_data(bool jit)
+{
+    enum { T4 = 12, S1 = 17, K0 = 26, K1 = 27 };
+    const uint32_t user = 0x00400000u, udata = 0x00401000u;
+    uam_machine m;
+    machine(&m, &uam_isa_mips32le, NULL, jit);
+    tlb_set(&m, 1, user, PFN(0x20000) | LO_V | LO_D | LO_G, PFN(0x21000) | LO_V | LO_D | LO_G, 0);
+    PROG(&m, 0x80020000u,
+         LW(T2, 0, T3), SW(T2, 8, T3),               /* the user's page */
+         ADDIU(S1, S1, -1), BNE(S1, 0, 2), NOP,
+         LW(T4, 0, T0),                              /* the kernel's page: AdEL */
+         SYSCALL, BEQ(0, 0, -8), NOP);
+    PROG(&m, GENERAL,
+         MFC0(K1, 13, 0), I(0x0C, K1, K1, 0x7C),     /* andi k1, k1, ExcCode << 2 */
+         ADDIU(K1, K1, -(EXC_SYS << 2)),
+         BNE(K1, 0, -1), NOP,                        /* anything but SYSCALL: stop here */
+         LW(T1, 0, T0), SW(T1, 8, T0),               /* the kernel's page */
+         MFC0(K0, 14, 0), ADDIU(K0, K0, 4), MTC0(K0, 14, 0), ERET, NOP);
+    put(&m, 0x80021000u, 0x11223344u);
+    put(&m, DATA, 0x55667788u);
+    setr(&m, T0, DATA);
+    setr(&m, T3, udata);
+    setr(&m, S1, 20);
+    sysw(&m, CP0_STATUS, ST_UM);
+    run(&m, user, 2000);
+    EQ64(m.cpu.pc, GENERAL + 12, "stopped at the handler's check");
+    EQ64(exccode(&m), EXC_ADEL, "user load from kseg0: AdEL");
+    EQ64(sysr(&m, CP0_EPC), user + 20, "at the user's load from the kernel's page");
+    EQ64(gpr(&m, S1), 0, "20 rounds");
+    EQ64(gpr(&m, T4), 0, "the user load did not complete");
+    EQ64(mem32(&m, 0x80021008u), 0x11223344u, "the user's store");
+    EQ64(mem32(&m, DATA + 8), 0x55667788u, "the kernel's store");
+    uam_machine_fini(&m);
+}
+
 /* ---- interrupts ---------------------------------------------------------------------- */
 
 static void test_irq_compat(void)
@@ -1214,6 +1253,7 @@ int main(void)
         test_cop0_in_slot(jit);
         test_slot_hooks(jit);
         test_modes(jit);
+        test_priv_data(jit);
         test_irq_vectored(jit);
         test_wait(jit);
         test_tlb(jit);

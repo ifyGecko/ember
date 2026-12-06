@@ -75,6 +75,10 @@ typedef struct jit_slot {
  * inline if no byte falls in a line that holds code (the host's code-page store stubs). */
 #define DTLB_CODE (UINT64_C(1) << 62)
 
+/* The privilege classes given a data-TLB set of their own choosing (uam_jit). */
+#define DTLB_CLASSES 32u
+_Static_assert(UAM_DTLB_SETS <= 8, "cpu->dtlb_clean and uam_jit.dtlb_owned hold a bit per set");
+
 /* The jump table: links for computed EXITs whose own slot holds another target, shared
  * by every block and indexed by a hash of the target pc. */
 #define JTAB_BITS 12u
@@ -113,10 +117,16 @@ typedef struct uam_jit_ctx {
     uam_sched              *sched;
     uint64_t                next_when;   /* next timer at entry */
     uam_exec_stats         *stats;       /* slow-path counters (jit_*_calls) */
-    /* For a write-set entry tagged DTLB_CODE: the page's code-line mask (jit.c, dtlb_fill) */
-    const uint64_t         *clines[UAM_DTLB_SIZE];
-    const void             *cstub[16];   /* code-page store stubs (jit_host_stubs) */
+    /* The data-TLB set native code runs with (jit.c, dtlb_enter): that of the class of
+     * dtlb_priv, valid while cpu->priv equals it. A fill at another level is skipped. */
+    unsigned                dtlb_set;
+    unsigned                dtlb_priv;
+    bool                    dtlb_ok;
+    /* code-page store stubs (jit_host_stubs), per data-TLB set */
+    const void             *cstub[UAM_DTLB_SETS][16];
     jit_slot                jtab[1u << JTAB_BITS];   /* the jump table (uses 1 << jtab_bits) */
+    /* For a write-set entry tagged DTLB_CODE: the page's code-line mask (jit.c, dtlb_fill) */
+    const uint64_t         *clines[UAM_DTLB_SETS][UAM_DTLB_SIZE];
 } uam_jit_ctx;
 
 /* The C bridges native code calls (jc first). Those returning int return 1 on a fault,
@@ -180,6 +190,18 @@ struct uam_jit {
     uint32_t     key_tc, key_xgen;
     unsigned     key_priv;
     uint64_t     key_code;   /* cpu->code_key */
+    /* Data-TLB sets (cpu.h). A privilege class gets a set the first time it is seen,
+     * the least recently entered one, and keeps it while the JIT lives (compiled code
+     * names its set); classes beyond DTLB_CLASSES take class % UAM_DTLB_SETS. A set
+     * holds the entries of one class at a time: dtlb_owner (valid where the bit of
+     * dtlb_owned is set); entering a class whose set holds another's flushes it. */
+    unsigned     dtlb_class[DTLB_CLASSES];
+    uint8_t      dtlb_class_set[DTLB_CLASSES];
+    unsigned     n_dtlb_class;
+    unsigned     dtlb_owner[UAM_DTLB_SETS];
+    uint8_t      dtlb_owned;
+    uint64_t     dtlb_used[UAM_DTLB_SETS], dtlb_clock;
+    int          dset;       /* the set of the block being compiled (-1: none yet) */
     /* an EXIT that missed its link in the last native run, to link to the next block */
     jit_slot    *pend_slot;
     uint64_t     pend_pc;
@@ -339,9 +361,13 @@ static inline void jit_slot_ref(uam_jit *j, size_t pos, unsigned off)
 
 /* Host features, the temp register pool and res_reg; false if it cannot run here. */
 bool     jit_host_init(uam_jit *j);
-/* The code-page store stubs, into j->cb, with each one's offset in off[] (placed at the
- * start of the arena; native code finds them in jc->cstub). */
-void     jit_host_stubs(uam_jit *j, size_t off[16]);
+/* The data-TLB set of the block being compiled (it runs at the level it is translated
+ * at), given to its privilege class now if it has none: called for each inline probe. */
+unsigned jit_dset(uam_jit *j);
+
+/* The code-page store stubs of every data-TLB set, into j->cb, with each one's offset in
+ * off[] (placed at the start of the arena; native code finds them in jc->cstub). */
+void     jit_host_stubs(uam_jit *j, size_t off[UAM_DTLB_SETS][16]);
 /* Compile the whole block into j->cb. Returns false if it must be interpreted. */
 bool     jit_host_compile(uam_jit *j, const uam_block *blk);
 /* Pure opcodes the code generator emits inline; any other is a call to jit_br_eval. */

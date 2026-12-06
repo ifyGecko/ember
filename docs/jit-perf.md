@@ -53,9 +53,10 @@ stats: translation changes=... blocks dropped=... data-tlb flushes=... fills=...
 - The last line is what changes of translation cost, for a guest that runs an operating
   system: `translation changes` counts `uam_cpu_xlate_changed` calls (`cpu->xlate_gen`),
   `blocks dropped` the translated blocks found stale at lookup (and translated again if
-  they run again), `data-tlb flushes` whole flushes of the JIT's data TLB, `fills` the
-  entries the JIT made in it after an access through the bridge, and `link epochs` how
-  often the JIT dropped every link between blocks.
+  they run again), `data-tlb flushes` flushes of the JIT's data TLB (all its sets, or
+  the set of one privilege class handed to another), `fills` the entries the JIT made in
+  it after an access through the bridge, and `link epochs` how often the JIT dropped
+  every link between blocks.
 
 The translate, IR-op, code-byte and jit-call counters are in `uam_exec_stats` (`uam_machine_get_stats` sums the processors); time, instructions and MIPS are computed by the runner.
 
@@ -527,6 +528,6 @@ Tried and left out:
   an add and a branch per instruction (step 17). It changes how stopping at a deadline is
   implemented, so it needs sign-off.
 - **Links that survive a privilege change.** Each one moves the epoch, which unlinks
-  every direct jump (step 18) and kills every slot, and flushes the data TLB. The bench
-  never changes privilege, so this is unmeasured.
+  every direct jump (step 18) and kills every slot. The bench never changes privilege;
+  the operating-system workload (`--os`) does at every system call and timer tick.
 - **Slow paths out of line** (with an allocator snapshot; see above).

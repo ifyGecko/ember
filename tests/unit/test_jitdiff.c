@@ -1301,7 +1301,8 @@ static uam_status xlate_priv(uam_cpu *c, uint64_t va, uam_xlate_kind kind, uam_x
 
 /* A store that succeeds at level 0 (filling the data-TLB) must fault at level 1, in
  * the JIT as in the interpreter. Both address forms: the constant-address probe and
- * the computed one. */
+ * the computed one. Each level runs a block translated at it, as the tcache keeps it,
+ * and the levels alternate, so that each finds the other's entries in place. */
 static void level_priv(void)
 {
     uam_isa isa = test_isa;
@@ -1312,22 +1313,27 @@ static void level_priv(void)
     uam_builder b;
     uam_builder_init(&b, 32);
     for (int computed = 0; computed < 2; computed++) {
-        uam_imark(&b, 0x3000, 4);
-        uam_ref addr = computed ? uam_get(&b, 32, ADDR_SLOTS) : uam_imm(&b, RAM_BASE + 0x100);
-        uam_st(&b, 32, UAM_ACC_LE, addr, uam_get(&b, 32, 0), NONE);
-        uam_exit(&b, NONE, uam_imm(&b, 0x3004), UAM_EXIT_JUMP);
-        uam_block *blk = uam_builder_finish(&b);
-        uam_jit_compile(ex.jit, blk);
+        uam_block *blks[2];
+        for (unsigned priv = 0; priv < 2; priv++) {
+            uam_imark(&b, 0x3000, 4);
+            uam_ref addr = computed ? uam_get(&b, 32, ADDR_SLOTS) : uam_imm(&b, RAM_BASE + 0x100);
+            uam_st(&b, 32, UAM_ACC_LE, addr, uam_get(&b, 32, 0), NONE);
+            uam_exit(&b, NONE, uam_imm(&b, 0x3004), UAM_EXIT_JUMP);
+            blks[priv] = uam_builder_finish(&b);
+            cpu.priv = priv;
+            uam_jit_compile(ex.jit, blks[priv]);
+        }
         memset(&start, 0, sizeof(start));
         for (unsigned i = 0; i < 4; i++)
             start.regfile[ADDR_SLOTS + i] = (uint8_t)((RAM_BASE + 0x100) >> (8 * i));
         start.icount = ICOUNT0;
         start.deadline = UINT64_MAX;
         static outcome o;
-        for (unsigned priv = 0; priv < 2; priv++) {
+        for (unsigned round = 0; round < 4; round++) {
+            const unsigned priv = round & 1;
             cpu.priv = priv;
             for (int jit = 0; jit < 2; jit++) {
-                run_one(blk, jit, false, &o);   /* warm: the level-0 run filled the TLB */
+                run_one(blks[priv], jit, false, &o);   /* warm: the level-0 run filled the TLB */
                 bool fault = o.r.kind == UAM_BR_FAULT && o.r.exc.kind == UAM_EXC_STORE_XLATE;
                 checks++;
                 if (fault != (priv == 1)) {
@@ -1338,7 +1344,8 @@ static void level_priv(void)
                 }
             }
         }
-        uam_block_free(blk);
+        uam_block_free(blks[0]);
+        uam_block_free(blks[1]);
     }
     uam_builder_free(&b);
     cpu.priv = 0;
