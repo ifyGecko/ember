@@ -2690,6 +2690,11 @@ static int run_main(int argc, char **argv, const ext_set *es)
             fprintf(stderr, "stats: jit calls eval=%llu load=%llu store=%llu\n",
                     (unsigned long long)s->jit_eval_calls, (unsigned long long)s->jit_load_calls,
                     (unsigned long long)s->jit_store_calls);
+        fprintf(stderr, "stats: translation changes=%llu blocks dropped=%llu data-tlb flushes=%llu "
+                "fills=%llu link epochs=%llu\n",
+                (unsigned long long)s->xlate_changes, (unsigned long long)s->blocks_dropped,
+                (unsigned long long)s->dtlb_flushes, (unsigned long long)s->jit_dtlb_fills,
+                (unsigned long long)s->jit_epochs);
         if (mmio_input)
             fprintf(stderr, "stats: mmio input used=%zu of %zu bytes\n",
                     uam_mmio_input_pos(mmio_input), mmio_input_len);

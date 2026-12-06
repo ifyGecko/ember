@@ -644,6 +644,16 @@ void uam_machine_get_stats(const uam_machine *m, uam_exec_stats *out)
         out->jit_eval_calls += s->jit_eval_calls;
         out->jit_load_calls += s->jit_load_calls;
         out->jit_store_calls += s->jit_store_calls;
+        out->jit_dtlb_fills += s->jit_dtlb_fills;
+        out->jit_epochs += s->jit_epochs;
+    }
+    /* The counters kept elsewhere than in the executor's stats. */
+    out->blocks_dropped = out->dtlb_flushes = out->xlate_changes = 0;
+    for (uint32_t i = 0; i <= m->n_aps; i++) {
+        const uam_exec *x = i ? m->ap_execs[i - 1] : &m->exec;
+        out->blocks_dropped += x->tc.dropped;
+        out->dtlb_flushes += x->cpu->dtlb_flushes;
+        out->xlate_changes += x->cpu->xlate_gen;
     }
 }
 

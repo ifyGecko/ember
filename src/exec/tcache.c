@@ -39,6 +39,7 @@ uam_status uam_tcache_init(uam_tcache *tc, uam_bus *bus)
     tc->bus = bus;
     tc->retired = NULL;
     tc->code_key = NULL;
+    tc->dropped = 0;
     tc->buckets = calloc(tc->n_buckets, sizeof(*tc->buckets));
     tc->recent = calloc(TC_RECENT, sizeof(*tc->recent));
     return tc->buckets && tc->recent ? UAM_OK : UAM_ERR_NOMEM;
@@ -157,6 +158,7 @@ uam_block *uam_tcache_find(uam_tcache *tc, uint64_t pc, unsigned priv, uint32_t 
         free(e);
         tc->n_blocks--;
         tc->gen++;
+        tc->dropped++;
         return NULL;
     }
     return NULL;

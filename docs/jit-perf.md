@@ -34,6 +34,7 @@ With `-s`/`--stats`, `uam-run` prints these lines besides the block counters:
 ```
 stats: time=3.921s instructions=1000000000 MIPS=255.0 translate=0.157s ir ops lifted=... final=... code bytes=...
 stats: jit calls eval=... load=... store=...
+stats: translation changes=... blocks dropped=... data-tlb flushes=... fills=... link epochs=...
 ```
 
 - `time` is the host wall time of the run. `instructions` is the guest instructions it
@@ -48,6 +49,13 @@ stats: jit calls eval=... load=... store=...
     (`ir_eval.h`).
   - `load` / `store`: accesses that missed the inline data-TLB path, such as MMIO, a
     page not yet cached, or a page-crossing access.
+
+- The last line is what changes of translation cost, for a guest that runs an operating
+  system: `translation changes` counts `uam_cpu_xlate_changed` calls (`cpu->xlate_gen`),
+  `blocks dropped` the translated blocks found stale at lookup (and translated again if
+  they run again), `data-tlb flushes` whole flushes of the JIT's data TLB, `fills` the
+  entries the JIT made in it after an access through the bridge, and `link epochs` how
+  often the JIT dropped every link between blocks.
 
 The translate, IR-op, code-byte and jit-call counters are in `uam_exec_stats` (`uam_machine_get_stats` sums the processors); time, instructions and MIPS are computed by the runner.
 
@@ -117,7 +125,19 @@ A change to the JIT is checked before it is timed:
 - `meson compile -C build jitdiff-soak` is the same differential test at length
   (`-Djitdiff_blocks=N` random blocks per seed, default 200000);
 - `meson test -C build --suite bench` requires the host build's checksums from the bench on
-  every guest, interpreted and compiled.
+  every guest, interpreted and compiled, and from the operating-system workload below.
+
+`tools/xbench.sh --os` times the operating-system workload (`tests/bench/os.c`): a small
+kernel and two user processes on mips-ref, x86_64-ref and ppc-ref. Each process touches a
+word in each of 192 data pages in user mode, then makes a system call in which the kernel
+touches 128 pages of its own; every 8th round the kernel moves one of the process's pages
+to another frame and invalidates that one page, every 64th round it switches address
+space, and a timer interrupts throughout. On MIPS the TLB is refilled in software (16
+entries for 98 page pairs: a refill every few accesses), x86 uses 4-level page tables with
+SYSCALL/SYSRET, INVLPG and CR3 reloads, PowerPC BATs and a hashed page table with MSR[IR],
+[DR] and [PR] switched on every exception entry and `rfi`. The bare-metal bench never
+changes privilege; this one does it some 20 000 times per run, so it shows what those
+changes cost.
 
 ## External workloads used for the log below
 

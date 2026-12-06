@@ -229,6 +229,7 @@ typedef struct uam_cpu {
     /* JIT data-TLB (see above). tag = guest vpage, base = host_page - vpage*4096. */
     uint64_t              dtlb_rt[UAM_DTLB_SIZE], dtlb_rb[UAM_DTLB_SIZE];
     uint64_t              dtlb_wt[UAM_DTLB_SIZE], dtlb_wb[UAM_DTLB_SIZE];
+    uint64_t              dtlb_flushes;    /* whole flushes of it (statistics) */
     /* Diagnostics. insn_pc: the guest instruction executing now, exact while it makes a
      * bus access, a system register access or a helper call (the executors set it; between
      * blocks it is the next instruction to run). It is what uam_origin_get reports. obs:
@@ -309,6 +310,7 @@ static inline void uam_cpu_observe_interrupt(uam_cpu *cpu, uint64_t from_pc, uin
 
 static inline void uam_cpu_dtlb_flush(uam_cpu *cpu)
 {
+    cpu->dtlb_flushes++;
     for (unsigned i = 0; i < UAM_DTLB_SIZE; i++)
         cpu->dtlb_rt[i] = cpu->dtlb_wt[i] = UAM_DTLB_NONE;
 }

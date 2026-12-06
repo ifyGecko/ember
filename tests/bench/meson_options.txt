@@ -1,5 +1,7 @@
 option('rounds', type: 'integer', value: 0, min: 0,
   description: 'Rounds per kernel (0: bench.c\'s BENCH_ROUNDS)')
+option('os_rounds', type: 'integer', value: 0, min: 0,
+  description: 'Rounds per process of the operating-system workload (0: os.c\'s OS_ROUNDS)')
 option('only', type: 'integer', value: -1, min: -1,
   description: 'Run this kernel only (-1: all)')
 option('riscv_cross', type: 'string', value: '',

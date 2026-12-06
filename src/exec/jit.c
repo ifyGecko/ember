@@ -98,6 +98,7 @@ static void dtlb_fill(uam_jit_ctx *jc, uint64_t addr, uint32_t flags, unsigned s
     uint64_t vpage = addr >> UAM_PAGE_SHIFT;
     unsigned idx = (unsigned)vpage & (UAM_DTLB_SIZE - 1);
     uint64_t base = (uint64_t)(uintptr_t)h - (vpage << UAM_PAGE_SHIFT);
+    jc->stats->jit_dtlb_fills++;
     if (write) {
         cpu->dtlb_wt[idx] = lines ? vpage | DTLB_CODE : vpage;
         cpu->dtlb_wb[idx] = base;
@@ -1269,6 +1270,7 @@ void uam_jit_run(uam_jit *j, const uam_block *blk, uint64_t *temps, uam_jit_chai
     if (!j->key_valid || x->tc.gen != j->key_tc || cpu->xlate_gen != j->key_xgen
         || cpu->priv != j->key_priv || cpu->code_key != j->key_code) {
         jc->epoch++;
+        x->stats.jit_epochs++;
         for (uint32_t k = 0; k < j->n_linked; k++)
             if (j->linked[k].gen == j->arena_gen)   /* else gone with its code */
                 link_direct(j, j->linked[k].slot, NULL);

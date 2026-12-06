@@ -2,7 +2,7 @@
 # xbench.sh - run the cross-ISA benchmark (tests/bench) on every guest and compare
 #
 #   tools/xbench.sh [--runs N] [--interp] [--rounds N] [--only K] [--per-kernel [--times]]
-#                   [--check] [--run UAM_RUN] [--out DIR] [--variants LIST]
+#                   [--os [--os-rounds N]] [--check] [--run UAM_RUN] [--out DIR] [--variants LIST]
 #
 # Builds tests/bench (a meson project; rounds and the kernel passed through), runs each guest build on its
 # reference board with --jit (--interp: the interpreter) under tools/jitbench.sh, and
@@ -18,8 +18,14 @@
 # prints each kernel's time_s per guest, and their geometric mean: the table to compare two
 # builds by, as the ratios hide a change that speeds up every guest alike.
 #
+# --os runs the operating-system workload instead (tests/bench/os.c: a kernel and two
+# user processes, system calls, a timer, page remapping, address-space switches) on
+# mips-ref, x86_64-ref and ppc-ref (variants os-mips, os-x86, os-ppc), checked against
+# its host build, in the default table; --os-rounds sets its rounds per process.
+#
 # --check is the quick correctness run of `meson test --suite bench`: 2 rounds, one run
-# each, with the interpreter and with the JIT.
+# each, with the interpreter and with the JIT (the operating-system workload too, in 64
+# rounds).
 #
 # Builds go to DIR (default build/firmware-bench), DIR-kN per kernel, DIR-check.
 # Variants (default all): rv32 mips mipsel arm thumb thumb-be ppc x86 avr avr32a avr32b
@@ -31,12 +37,13 @@
 # with --check also mcs51, 6502, 65c02 and z80 (when SDCC built them): the 8051 needs some
 # 450 million instructions a round, the 6502 some 180 million and the Z80 some 137 million
 # (SDCC's 64-bit arithmetic), hundreds of times RV32's, so timing them takes --variants
-# (and a small --rounds).
+# (and a small --rounds); with --check also os-mips, os-x86 and os-ppc, which --os runs
+# alone.
 # Exits non-zero if any guest's console differs from the host build's.
 set -eu
 
 here=$(cd "$(dirname "$0")/.." && pwd)
-runs=5 mode=--jit rounds= only= per_kernel=0 times=0 check=0 run=$here/build/uam-run
+runs=5 mode=--jit rounds= os_rounds= only= per_kernel=0 times=0 check=0 os=0 run=$here/build/uam-run
 base=$here/build/firmware-bench
 variants=
 while [ $# -gt 0 ]; do
@@ -47,7 +54,9 @@ while [ $# -gt 0 ]; do
     --only) only=$2; shift 2;;
     --per-kernel) per_kernel=1; shift;;
     --times) times=1; shift;;
-    --check) check=1 rounds=2 runs=1; shift;;
+    --os) os=1; shift;;
+    --os-rounds) os_rounds=$2; shift 2;;
+    --check) check=1 rounds=2 os_rounds=64 runs=1; shift;;
     --run) run=$2; shift 2;;
     --out) base=$2; shift 2;;
     --variants) variants=$2; shift 2;;
@@ -57,7 +66,8 @@ done
 
 if [ -z "$variants" ]; then
     variants="rv32 mips mipsel arm thumb thumb-be ppc x86 avr avr32a avr32b pic32mx pic32mm pic32mz lx106 lx6 lx7"
-    [ $check = 0 ] || variants="$variants mcs51 6502 65c02 z80"
+    [ $check = 0 ] || variants="$variants mcs51 6502 65c02 z80 os-mips os-x86 os-ppc"
+    [ $os = 0 ] || variants="os-mips os-x86 os-ppc"
 fi
 
 if command -v sha256sum >/dev/null 2>&1; then sha256() { sha256sum; }; else sha256() { shasum -a 256; }; fi
@@ -68,7 +78,7 @@ trap 'rm -rf "$tmp"' EXIT
 
 # build_bench DIR [KERNEL]: configure tests/bench in DIR (again, if the work changed) and build it.
 build_bench() {
-    set -- "$1" "-Drounds=${rounds:-0}" "-Donly=${2:--1}"
+    set -- "$1" "-Drounds=${rounds:-0}" "-Donly=${2:--1}" "-Dos_rounds=${os_rounds:-0}"
     for v in RISCV_CROSS MIPS_CROSS MIPSEL_CROSS ARM_CROSS PPC_CROSS X86_CROSS AVR_CROSS AVR32_CROSS \
              XTENSA_LX106_CROSS XTENSA_LX6_CROSS XTENSA_LX7_CROSS SDCC SDASZ80; do
         eval "val=\${$v-}"
@@ -89,9 +99,10 @@ build_bench() {
 run_all() {
     out=$base${1:+-k$1}${3:-}
     build_bench "$out" "$1"
-    ref=$("$out/bench-host" | sha256 | cut -c1-12)
+    bench_ref=$("$out/bench-host" | sha256 | cut -c1-12)
+    os_ref=$("$out/os-host" | sha256 | cut -c1-12)
     for v in $variants; do
-        extra=
+        extra= ref=$bench_ref
         case $v in
         rv32)     board=rv32-ref   img=bench-rv32.elf;;
         mips)     board=mips-ref   img=bench-mips.elf;;
@@ -114,6 +125,9 @@ run_all() {
         lx106)    board=xtensa-ref img=bench-lx106.elf extra="-o model=lx106";;
         lx6)      board=xtensa-ref img=bench-lx6.elf extra="-o model=lx6";;
         lx7)      board=xtensa-ref img=bench-lx7.elf extra="-o model=lx7";;
+        os-mips)  board=mips-ref   img=os-mips.elf ref=$os_ref;;
+        os-x86)   board=x86_64-ref img=os-x86.bin extra="--raw-base 0 --entry 0" ref=$os_ref;;
+        os-ppc)   board=ppc-ref    img=os-ppc.elf ref=$os_ref;;
         *) echo "xbench.sh: unknown variant $v" >&2; exit 2;;
         esac
         if [ ! -f "$out/$img" ]; then

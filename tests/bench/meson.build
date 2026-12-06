@@ -122,6 +122,34 @@ if x86_gcc.found()
     command: [find_program(x86_prefix + 'objcopy'), '-O', 'binary', '@INPUT@', '@OUTPUT@'])
 endif
 
+# The operating-system workload (os.c; docs/jit-perf.md) on mips-ref, x86_64-ref and
+# ppc-ref, and natively for the host, whose output the guests' must equal.
+osdefs = get_option('os_rounds') > 0 ? ['-DOS_ROUNDS=@0@'.format(get_option('os_rounds'))] : []
+executable('os-host', 'os.c',
+  c_args: ['-O2', '-std=gnu11', '-Wall', '-Wextra', '-DBENCH_HOST'] + osdefs)
+oscommon = common + osdefs + ['-fno-jump-tables']
+os_guests = {
+  'os-mips.elf': [mips_gcc, mips_flags + ['-EB'] + oscommon + ldcommon, 'os-mips'],
+  'os-ppc.elf': [ppc_gcc, ppc_flags + ['-msoft-float'] + oscommon + ldcommon, 'os-ppc'],
+}
+foreach out, v : os_guests
+  if v[0].found()
+    custom_target(out,
+      output: out, input: files(v[2] + '.S', 'os.c'), depend_files: files(v[2] + '.ld'),
+      build_by_default: true,
+      command: [v[0], v[1], '-Wl,-T,' + here / v[2] + '.ld', '@INPUT@', '-o', '@OUTPUT@'])
+  endif
+endforeach
+if x86_gcc.found()
+  os_x86_elf = custom_target('os-x86.elf',
+    output: 'os-x86.elf', input: files('os-x86.S', 'os.c'), depend_files: files('os-x86.ld'),
+    command: [x86_gcc, '-m64', '-mno-red-zone', '-mgeneral-regs-only', oscommon, ldcommon,
+      '-Wl,-T,' + here / 'os-x86.ld', '@INPUT@', '-o', '@OUTPUT@'])
+  custom_target('os-x86.bin',
+    output: 'os-x86.bin', input: os_x86_elf, build_by_default: true,
+    command: [find_program(x86_prefix + 'objcopy'), '-O', 'binary', '@INPUT@', '@OUTPUT@'])
+endif
+
 # AVR (avr-ref, model eplus): the data does not fit a part's SRAM, so the board runs with
 # --ram 0xFE00 (SRAM up to the end of the 64 KiB data space) and the stack starts there.
 avr_gcc = find_program(get_option('avr_cross') + 'gcc', required: false)
