@@ -18,6 +18,7 @@
 #include <stdlib.h>
 #include <string.h>
 
+#include "test_machine.h"
 #include "uam/isa/arm.h"
 #include "uam/isa/avr.h"
 #include "uam/isa/pic.h"
@@ -29,7 +30,6 @@
 #include "uam/isa/mips32.h"
 #include "uam/isa/ppc.h"
 #include "uam/isa/riscv.h"
-#include "uam/machine.h"
 
 static int n_checks, n_failed;
 
@@ -156,8 +156,8 @@ static void test_ir_rules(void)
 
 static void test_ir_semantics(void)
 {
-    uam_machine m;
-    CHECK(uam_machine_init(&m, &uam_isa_rv32) == UAM_OK, "machine init");
+    uam_machine *m = tm_new(&uam_isa_rv32);
+    CHECK(m, "machine init");
     uint8_t map[MAP_SIZE] = { 0 };
     uam_cov_state cs = { .map = map, .mask = MAP_SIZE - 1 };
     uint64_t temps[8];
@@ -166,24 +166,24 @@ static void test_ir_semantics(void)
     uam_block *b2 = cov_block(0x104, true, 0x20, 0x9);
 
     /* No coverage state: nothing happens, icount counts the instruction. */
-    m.cpu.cov = NULL;
-    m.cpu.icount_deadline = UINT64_MAX;
-    uint64_t ic = m.cpu.icount;
-    uam_block_result r = uam_interp_block(&m.cpu, b1, NULL, temps);
+    uam_machine_cpu(m, 0)->cov = NULL;
+    uam_machine_cpu(m, 0)->icount_deadline = UINT64_MAX;
+    uint64_t ic = uam_machine_cpu(m, 0)->icount;
+    uam_block_result r = uam_interp_block(uam_machine_cpu(m, 0), b1, NULL, temps);
     CHECK(r.kind == UAM_BR_NEXT && r.pc == 0x104, "block result");
-    EQ64(m.cpu.icount, ic + 1, "cov does not count as an instruction");
+    EQ64(uam_machine_cpu(m, 0)->icount, ic + 1, "cov does not count as an instruction");
 
     /* Chaining through prev, then saturation. */
-    m.cpu.cov = &cs;
-    uam_interp_block(&m.cpu, b1, NULL, temps);
+    uam_machine_cpu(m, 0)->cov = &cs;
+    uam_interp_block(uam_machine_cpu(m, 0), b1, NULL, temps);
     EQ64(map[0x10], 1, "first hit at a ^ 0");
     EQ64(cs.prev, 5, "prev = b");
-    uam_interp_block(&m.cpu, b2, NULL, temps);
+    uam_interp_block(uam_machine_cpu(m, 0), b2, NULL, temps);
     EQ64(map[0x20 ^ 5], 1, "second hit at a ^ prev");
     EQ64(cs.prev, 9, "prev = b again");
     for (int i = 0; i < 300; i++) {
         uam_cov_reset_prev(&cs);
-        uam_interp_block(&m.cpu, b1, NULL, temps);
+        uam_interp_block(uam_machine_cpu(m, 0), b1, NULL, temps);
     }
     EQ64(map[0x10], 255, "counter saturates at 255");
     unsigned nz = 0;
@@ -195,14 +195,14 @@ static void test_ir_semantics(void)
     memset(map, 0, sizeof(map));
     uam_cov_reset_prev(&cs);
     uam_block *b3 = cov_block(0x108, true, 0xABCDE123u, 0);
-    uam_interp_block(&m.cpu, b3, NULL, temps);
+    uam_interp_block(uam_machine_cpu(m, 0), b3, NULL, temps);
     EQ64(map[0x123], 1, "index masked to the map");
 
-    m.cpu.cov = NULL;
+    uam_machine_cpu(m, 0)->cov = NULL;
     uam_block_free(b1);
     uam_block_free(b2);
     uam_block_free(b3);
-    uam_machine_fini(&m);
+    tm_free(m);
 }
 
 /* ======================================================================== */
@@ -634,26 +634,26 @@ static void put_word(uam_machine *m, const prog *p, uint64_t pa, uint32_t w)
     uint8_t b[4];
     for (int i = 0; i < 4; i++)
         b[i] = (uint8_t)(p->be ? w >> (24 - 8 * i) : w >> (8 * i));
-    CHECK(uam_bus_load_bytes(&m->bus, pa, b, 4) == UAM_OK, "load word");
+    CHECK(uam_bus_load_bytes(uam_machine_bus(m), pa, b, 4) == UAM_OK, "load word");
 }
 
 static void run_prog(const prog *p, backend bk, const run_cfg *cfg, run_out *out)
 {
     memset(out, 0, sizeof(*out));
-    uam_machine m;
-    CHECK(uam_machine_init(&m, p->isa) == UAM_OK, "%s: machine init", p->name);
+    uam_machine *m = tm_new(p->isa);
+    CHECK(m, "%s: machine init", p->name);
     if (p->mips_cfg)
-        CHECK(uam_mips_configure(uam_machine_hart(&m, 0), p->mips_cfg) == UAM_OK, "%s: configure", p->name);
-    CHECK(uam_bus_map_ram(&m.bus, "ram", 0, 1 << 20) == UAM_OK, "map ram");
+        CHECK(uam_mips_configure(uam_machine_hart(m, 0), p->mips_cfg) == UAM_OK, "%s: configure", p->name);
+    CHECK(uam_bus_map_ram(uam_machine_bus(m), "ram", 0, 1 << 20) == UAM_OK, "map ram");
     for (unsigned i = 0; i < p->n; i++)
-        put_word(&m, p, p->phys + 4 * i, p->w[i]);
+        put_word(m, p, p->phys + 4 * i, p->w[i]);
     if (cfg->illegal_at_s3)
-        put_word(&m, p, p->phys + (p->site[3] - p->base), (uint32_t)p->illegal);
-    uam_machine_reset(&m, p->base);
+        put_word(m, p, p->phys + (p->site[3] - p->base), (uint32_t)p->illegal);
+    uam_machine_reset(m, p->base);
     if (bk != BK_INTERP)
-        CHECK(uam_exec_enable_jit(&m.exec), "jit available");
-    m.exec.chain = bk == BK_JIT;
-    CHECK(uam_exec_add_pc_hook(&m.exec, p->done, stop_hook, NULL) == UAM_OK, "hook");
+        CHECK(uam_exec_enable_jit(uam_machine_exec(m, 0)), "jit available");
+    uam_machine_exec(m, 0)->chain = bk == BK_JIT;
+    CHECK(uam_exec_add_pc_hook(uam_machine_exec(m, 0), p->done, stop_hook, NULL) == UAM_OK, "hook");
 
     uam_cov_state cs = { .map = out->map, .mask = MAP_SIZE - 1, .skip_repeat = cfg->skip_repeat,
                          .last_pc = UAM_COV_NO_PC };
@@ -665,40 +665,44 @@ static void run_prog(const prog *p, backend bk, const run_cfg *cfg, run_out *out
             cs.touched = &touched;
     }
     if (cfg->block_insns)
-        m.exec.max_block_insns = cfg->block_insns;
+        uam_machine_exec(m, 0)->max_block_insns = cfg->block_insns;
     char err[128];
     switch (cfg->mode) {
     case COV_NONE:
         break;
     case COV_OFF:   /* on, then off again */
-        CHECK(uam_exec_set_block_coverage(&m.exec, &cs) == UAM_OK, "blocks on");
-        CHECK(uam_exec_set_coverage(&m.exec, NULL, 0, NULL, err, sizeof(err)) == UAM_OK, "off");
-        CHECK(m.cpu.cov == NULL && m.exec.n_passes == 0, "coverage off detaches the state");
+        CHECK(uam_exec_set_block_coverage(uam_machine_exec(m, 0), &cs) == UAM_OK, "blocks on");
+        CHECK(uam_exec_set_coverage(uam_machine_exec(m, 0), NULL, 0, NULL, err, sizeof(err)) == UAM_OK,
+              "off");
+        CHECK(uam_machine_cpu(m, 0)->cov == NULL && uam_machine_exec(m, 0)->n_passes == 0,
+              "coverage off detaches the state");
         break;
     case COV_SITES:
-        CHECK(uam_exec_set_coverage(&m.exec, cfg->sites, cfg->n_sites, &cs, err, sizeof(err)) == UAM_OK,
+        CHECK(uam_exec_set_coverage(uam_machine_exec(m, 0), cfg->sites, cfg->n_sites, &cs, err, sizeof(err)) == UAM_OK,
               "set coverage: %s", err);
         break;
     case COV_BLOCKS:
-        CHECK(uam_exec_set_block_coverage(&m.exec, &cs) == UAM_OK, "block coverage");
+        CHECK(uam_exec_set_block_coverage(uam_machine_exec(m, 0), &cs) == UAM_OK, "block coverage");
         break;
     case COV_BLOCKS_EX:
-        CHECK(uam_exec_set_block_coverage_ex(&m.exec, &cs, &cfg->bo) == UAM_OK, "block coverage ex");
+        CHECK(uam_exec_set_block_coverage_ex(uam_machine_exec(m, 0), &cs, &cfg->bo) == UAM_OK,
+              "block coverage ex");
         break;
     }
     if (cfg->pass)
-        CHECK(uam_exec_add_pass(&m.exec, cfg->pass) == UAM_OK, "add pass");
+        CHECK(uam_exec_add_pass(uam_machine_exec(m, 0), cfg->pass) == UAM_OK, "add pass");
     if (cfg->exc_hook)
-        uam_exec_add_exc_hook(&m.exec, cfg->exc_hook, cfg->exc_ctx);
+        uam_exec_add_exc_hook(uam_machine_exec(m, 0), cfg->exc_hook, cfg->exc_ctx);
     uam_cmp_state *cmp = NULL;
     if (cfg->cmp) {
         cmp = uam_cmp_state_create(LOG_MAX);
         CHECK(cmp != NULL, "cmp state");
         uam_cmp_set_logging(cmp, cfg->cmp & CMP_LOG);
-        CHECK(uam_exec_set_cmp(&m.exec, cmp) == UAM_OK && m.cpu.cmp == cmp, "set cmp");
+        CHECK(uam_exec_set_cmp(uam_machine_exec(m, 0), cmp) == UAM_OK && uam_machine_cpu(m, 0)->cmp == cmp,
+              "set cmp");
     }
 
-    out->why = uam_exec_run(&m.exec, 200000);
+    out->why = uam_exec_run(uam_machine_exec(m, 0), 200000);
     if (cmp) {
         size_t n;
         const uam_cmp_entry *e = uam_cmp_log(cmp, &n, &out->dropped);
@@ -707,11 +711,12 @@ static void run_prog(const prog *p, backend bk, const run_cfg *cfg, run_out *out
     }
     out->n_touched = touched.n;
     out->overflow = touched.overflow;
-    out->pc = m.cpu.pc;
-    out->icount = m.cpu.icount;
-    memcpy(out->regs, m.cpu.regfile, m.cpu.regfile_size < 256 ? m.cpu.regfile_size : 256);
-    out->stats = m.exec.stats;
-    uam_machine_fini(&m);
+    const uam_cpu *c = uam_machine_cpu(m, 0);
+    out->pc = c->pc;
+    out->icount = c->icount;
+    memcpy(out->regs, c->regfile, c->regfile_size < 256 ? c->regfile_size : 256);
+    out->stats = uam_machine_exec(m, 0)->stats;
+    tm_free(m);
     uam_cmp_state_destroy(cmp);
 }
 
@@ -884,38 +889,38 @@ static void test_skip_repeat(const prog *p3)
 
 static void test_site_errors(const prog *p)
 {
-    uam_machine m;
-    CHECK(uam_machine_init(&m, p->isa) == UAM_OK, "machine init");
+    uam_machine *m = tm_new(p->isa);
+    CHECK(m, "machine init");
     uint8_t map[MAP_SIZE];
     uam_cov_state cs = { .map = map, .mask = MAP_SIZE - 1 };
     char err[128] = "";
     uam_cov_site dup[2] = { { .pc = 0x40, .a = 1 }, { .pc = 0x40, .a = 2 } };
-    CHECK(uam_exec_set_coverage(&m.exec, dup, 2, &cs, err, sizeof(err)) == UAM_ERR_INVALID
+    CHECK(uam_exec_set_coverage(uam_machine_exec(m, 0), dup, 2, &cs, err, sizeof(err)) == UAM_ERR_INVALID
           && strstr(err, "0x40"), "duplicate sites rejected: %s", err);
-    CHECK(m.cpu.cov == NULL, "a rejected table leaves coverage off");
+    CHECK(uam_machine_cpu(m, 0)->cov == NULL, "a rejected table leaves coverage off");
     uam_cov_state bad = { .map = map, .mask = 1000 };
-    CHECK(uam_exec_set_coverage(&m.exec, dup, 1, &bad, err, sizeof(err)) == UAM_ERR_INVALID,
+    CHECK(uam_exec_set_coverage(uam_machine_exec(m, 0), dup, 1, &bad, err, sizeof(err)) == UAM_ERR_INVALID,
           "map size must be a power of two");
 
     /* The history shape is checked too. */
     uam_cov_history deep = { .depth = UAM_COV_HIST_MAX + 1 };
     uam_cov_state_init(&bad, map, MAP_SIZE, &deep);
-    CHECK(uam_exec_set_coverage(&m.exec, dup, 1, &bad, err, sizeof(err)) == UAM_ERR_INVALID
+    CHECK(uam_exec_set_coverage(uam_machine_exec(m, 0), dup, 1, &bad, err, sizeof(err)) == UAM_ERR_INVALID
           && strstr(err, "deeper"), "history deeper than UAM_COV_HIST_MAX rejected: %s", err);
     unsigned bits = 0;
     while ((1u << bits) < MAP_SIZE)
         bits++;
     uam_cov_history wide = { .depth = 2, .rot = { 1, (uint8_t)bits } };
     uam_cov_state_init(&bad, map, MAP_SIZE, &wide);
-    CHECK(uam_exec_set_coverage(&m.exec, dup, 1, &bad, err, sizeof(err)) == UAM_ERR_INVALID
+    CHECK(uam_exec_set_coverage(uam_machine_exec(m, 0), dup, 1, &bad, err, sizeof(err)) == UAM_ERR_INVALID
           && strstr(err, "below"), "rotation by the full map width rejected: %s", err);
     uam_cov_history ok = { .depth = 2, .rot = { 1, (uint8_t)(bits - 1) } };
     uam_cov_state nobits = { .map = map, .mask = MAP_SIZE - 1, .depth = 2, .rot = { 1, 2 } };
-    CHECK(uam_exec_set_coverage(&m.exec, dup, 1, &nobits, err, sizeof(err)) == UAM_ERR_INVALID
+    CHECK(uam_exec_set_coverage(uam_machine_exec(m, 0), dup, 1, &nobits, err, sizeof(err)) == UAM_ERR_INVALID
           && strstr(err, "bits"), "rotation without bits (no uam_cov_state_init) rejected: %s", err);
     uam_cov_state good;
     uam_cov_state_init(&good, map, MAP_SIZE, &ok);
-    CHECK(uam_exec_set_coverage(&m.exec, dup, 1, &good, err, sizeof(err)) == UAM_OK,
+    CHECK(uam_exec_set_coverage(uam_machine_exec(m, 0), dup, 1, &good, err, sizeof(err)) == UAM_OK,
           "a valid history shape is accepted: %s", err);
 
     /* Reset forgets the whole history, not just the newest value. */
@@ -938,8 +943,8 @@ static void test_site_errors(const prog *p)
     uam_cov_count(&r, 0, 4, 9);       /* idx 4 ^ 5 ^ 3 = 2       */
     CHECK(m2[1] == 2 && m2[2] == 1 && r.hist[0] == 9 && r.hist[1] == 5,
           "depth-2 history folds the last two B values");
-    uam_exec_set_coverage(&m.exec, NULL, 0, NULL, NULL, 0);
-    uam_machine_fini(&m);
+    uam_exec_set_coverage(uam_machine_exec(m, 0), NULL, 0, NULL, NULL, 0);
+    tm_free(m);
 
     if (!p->delay)
         return;
@@ -1009,17 +1014,18 @@ static void test_passes(const prog *p)
     EQ64(out.why, UAM_STOP_ERROR, "a pass producing invalid IR stops the run");
 
     /* Registration. */
-    uam_machine m;
-    CHECK(uam_machine_init(&m, p->isa) == UAM_OK, "machine init");
+    uam_machine *m = tm_new(p->isa);
+    CHECK(m, "machine init");
     uam_pass a = { .name = "a", .run = noop_run }, b = { .name = "b", .run = noop_run };
-    CHECK(uam_exec_add_pass(&m.exec, &a) == UAM_OK, "add a");
-    CHECK(uam_exec_add_pass(&m.exec, &a) == UAM_ERR_INVALID, "adding twice is rejected");
-    CHECK(uam_exec_add_pass(&m.exec, &b) == UAM_OK, "add b");
-    CHECK(m.exec.passes[0] == &a && m.exec.passes[1] == &b, "registration order");
-    CHECK(uam_exec_remove_pass(&m.exec, &a), "remove a");
-    CHECK(!uam_exec_remove_pass(&m.exec, &a), "remove a again");
-    CHECK(m.exec.n_passes == 1 && m.exec.passes[0] == &b, "b remains");
-    uam_machine_fini(&m);
+    CHECK(uam_exec_add_pass(uam_machine_exec(m, 0), &a) == UAM_OK, "add a");
+    CHECK(uam_exec_add_pass(uam_machine_exec(m, 0), &a) == UAM_ERR_INVALID, "adding twice is rejected");
+    CHECK(uam_exec_add_pass(uam_machine_exec(m, 0), &b) == UAM_OK, "add b");
+    CHECK(uam_machine_exec(m, 0)->passes[0] == &a && uam_machine_exec(m, 0)->passes[1] == &b,
+          "registration order");
+    CHECK(uam_exec_remove_pass(uam_machine_exec(m, 0), &a), "remove a");
+    CHECK(!uam_exec_remove_pass(uam_machine_exec(m, 0), &a), "remove a again");
+    CHECK(uam_machine_exec(m, 0)->n_passes == 1 && uam_machine_exec(m, 0)->passes[0] == &b, "b remains");
+    tm_free(m);
 }
 
 /* ======================================================================== */
@@ -1295,17 +1301,19 @@ static void test_cmp_on(const prog *p)
             CHECK(log_has_loop(&first, 3), "%s: the log holds the loop's compares", p->name);
 
     /* off again: no pass, nothing attached */
-    uam_machine m;
-    CHECK(uam_machine_init(&m, p->isa) == UAM_OK, "machine");
+    uam_machine *m = tm_new(p->isa);
+    CHECK(m, "machine");
     uam_cmp_state *s = uam_cmp_state_create(0);
-    CHECK(uam_exec_set_cmp(&m.exec, s) == UAM_OK && m.exec.n_passes == 1, "%s: cmp on", p->name);
-    uam_exec_cmp_attach(&m.exec, false);
-    CHECK(m.cpu.cmp == NULL, "detached");
-    uam_exec_cmp_attach(&m.exec, true);
-    CHECK(m.cpu.cmp == s, "attached again");
-    CHECK(uam_exec_set_cmp(&m.exec, NULL) == UAM_OK && m.exec.n_passes == 0 && m.cpu.cmp == NULL,
+    CHECK(uam_exec_set_cmp(uam_machine_exec(m, 0), s) == UAM_OK && uam_machine_exec(m, 0)->n_passes == 1,
+          "%s: cmp on", p->name);
+    uam_exec_cmp_attach(uam_machine_exec(m, 0), false);
+    CHECK(uam_machine_cpu(m, 0)->cmp == NULL, "detached");
+    uam_exec_cmp_attach(uam_machine_exec(m, 0), true);
+    CHECK(uam_machine_cpu(m, 0)->cmp == s, "attached again");
+    CHECK(uam_exec_set_cmp(uam_machine_exec(m, 0), NULL) == UAM_OK && uam_machine_exec(m, 0)->n_passes == 0
+          && uam_machine_cpu(m, 0)->cmp == NULL,
           "%s: cmp off removes the pass", p->name);
-    uam_machine_fini(&m);
+    tm_free(m);
     uam_cmp_state_destroy(s);
 }
 
