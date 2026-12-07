@@ -656,20 +656,23 @@ moved and why.
 1. **The base and the names.** `uam_brick` in devices, harts, spaces and clocks; the
    namespace and the lookups; unique names enforced; tools take `machine/brick` paths.
    Structs still public. Small, and everything after stands on it.
-2. **The world and the board entry.** `uam_world`, `build(world, config)`, harts all
-   equal (`cpu` and `exec` leave `struct uam_machine`), `uam_world_run`, the link world
-   under the world.
-3. **Handles.** The three sets of headers; boards, devices' create functions and tools go
-   through functions. The largest stage by lines changed (about 770 uses of the four
-   embedded fields, about 280 machines declared as structs) and the most mechanical: it
-   can be cut by directory.
+2. **Functions in place of fields.** The handle types and the three sets of headers;
+   boards, tools and tests reach a machine's bus, clock and harts through functions, and
+   the layouts move to the core's headers. What is behind the handles does not change
+   yet, so every commit passes the gate trivially. The largest stage by lines changed
+   (about 2600 uses of the four embedded fields, 2000 of them in the unit tests, and
+   about 285 machines declared as structs) and the most mechanical: it is cut by
+   directory. It comes before the world so that the next stage edits the core alone.
+3. **The world and the board entry.** `uam_world`, `build(world, config)`, harts all
+   equal (`cpu` and `exec` leave `struct uam_machine`), devices created in their machine,
+   `uam_world_run`, the link world under the world.
 4. **Recorded connections and sealing.** The joining calls, `uam_world_seal` and its
    phases, `fit` and `uam_world_require` with today's rules, the placement refusals.
 5. **The brick list in snapshots.** Format version 2.
 
-Stages 1, 2 and 5 are one piece of work each. Stage 3 divides among several hands once
-its headers are fixed; stage 4 divides into the core (one hand) and the conversion of
-boards and devices (several).
+Stages 1 and 5 are one piece of work each. Stage 2 divides among several hands once its
+headers are fixed; stages 3 and 4 divide into the core (one hand) and the conversion of
+boards, devices and tests (several).
 
 ---
 
