@@ -39,7 +39,7 @@ static uam_status attach(uam_machine *m, uam_device *dev, uint64_t base, uint64_
     uam_status st = uam_machine_add_device(m, dev);
     if (st != UAM_OK)
         return st;
-    return uam_bus_map_mmio(&m->bus, dev->brick.name, base, size, dev);
+    return uam_space_map_device(uam_machine_space(m), dev->brick.name, base, size, dev);
 }
 
 /* "ext-id [scratch VALUE]" in the monitor: the ID block's registers, and the scratch
@@ -68,8 +68,8 @@ static uam_status build(uam_machine *m, const uam_board_config *cfg)
     uam_status st = uam_machine_init(m, &uam_isa_mips32be);
     if (st != UAM_OK)
         return st;
-    m->board_name = "ext-mips";
-    m->reset_pc = 0xBFC00000u;
+    uam_machine_set_board_name(m, "ext-mips");
+    uam_machine_set_reset_pc(m, 0xBFC00000u);
     /* A board describes its own processor; this one keeps the reference
      * feature set under its own name. */
     uam_mips_config cpu = uam_mips_ref;
@@ -77,7 +77,8 @@ static uam_status build(uam_machine *m, const uam_board_config *cfg)
     if ((st = uam_mips_configure(uam_machine_hart(m, 0), &cpu)) != UAM_OK)
         return st;
 
-    if ((st = uam_bus_map_ram(&m->bus, "ram", 0, cfg->ram_size ? cfg->ram_size : RAM_SIZE)) != UAM_OK)
+    uam_space *space = uam_machine_space(m);
+    if ((st = uam_space_map_ram(space, "ram", 0, cfg->ram_size ? cfg->ram_size : RAM_SIZE)) != UAM_OK)
         return st;
 
     /* Everything in the peripheral block that is not modelled reads as zero. */
@@ -86,8 +87,8 @@ static uam_status build(uam_machine *m, const uam_board_config *cfg)
         return UAM_ERR_NOMEM;
     if ((st = uam_machine_add_device(m, gaps)) != UAM_OK)
         return st;
-    st = uam_bus_map_mmio_ex(&m->bus, "periph", PERIPH, 0x10000, gaps,
-                             &(uam_map_attrs){ .prio = UAM_PRIO_BACKGROUND });
+    st = uam_space_map_device_ex(space, "periph", PERIPH, 0x10000, gaps,
+                                 &(uam_map_attrs){ .prio = UAM_PRIO_BACKGROUND });
     if (st != UAM_OK)
         return st;
 
@@ -107,10 +108,10 @@ static uam_status build(uam_machine *m, const uam_board_config *cfg)
 
     const char *rom = uam_board_config_image(cfg, "rom");
     if (rom) {
-        if ((st = uam_bus_map_rom(&m->bus, "rom", ROM_PHYS, 0x400000, NULL, 0)) != UAM_OK)
+        if ((st = uam_space_map_rom(space, "rom", ROM_PHYS, 0x400000, NULL, 0)) != UAM_OK)
             return st;
         uam_image_info info;
-        if ((st = uam_load_raw(uam_machine_space(m), NULL, rom, ROM_PHYS, &info)) != UAM_OK)
+        if ((st = uam_load_raw(space, NULL, rom, ROM_PHYS, &info)) != UAM_OK)
             return st;
     }
 
@@ -118,7 +119,7 @@ static uam_status build(uam_machine *m, const uam_board_config *cfg)
     if (banner)
         fprintf(stderr, "ext-mips: %s\n", banner);
 
-    uam_machine_reset(m, m->reset_pc);
+    uam_machine_reset(m, uam_machine_reset_pc(m));
     return UAM_OK;
 }
 
