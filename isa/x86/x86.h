@@ -360,12 +360,13 @@ typedef struct x86_msr_ent { uint32_t msr; uint64_t val; } x86_msr_ent;
 typedef struct x86_f80 { uint64_t m; uint16_t se; } x86_f80;
 
 /* A tiny direct-mapped cache of page walks (non-architectural; flushed with
- * every uam_cpu_xlate_changed() through xlate_gen). */
+ * every uam_cpu_xlate_changed() through xlate_gen, a page's by x86_tlb_flush_page). */
 #define X86_TLB_SIZE 256u
 typedef struct x86_tlb_ent {
     uint64_t vpage;      /* linear page number, UINT64_MAX = invalid */
     uint64_t ppage;      /* physical page base */
     uint8_t  perm;       /* bit0 writable, bit1 user, bit2 executable */
+    uint8_t  shift;      /* log2 of the size of the page the walk found */
     uint32_t gen;
 } x86_tlb_ent;
 
@@ -500,6 +501,8 @@ uam_status x86_translate(uam_cpu *cpu, uint64_t vaddr, uam_xlate_kind kind, uam_
 uam_status x86_lin_read(uam_cpu *cpu, uint64_t lin, unsigned size, uint64_t *val, bool sup);
 uam_status x86_lin_write(uam_cpu *cpu, uint64_t lin, unsigned size, uint64_t val, bool sup);
 void       x86_tlb_flush(uam_cpu *cpu);
+/* INVLPG: drop the cached walks of the page (of whatever size) holding linear address va. */
+void       x86_tlb_flush_page(uam_cpu *cpu, uint64_t va);
 /* A physical address as the processor emits it: bit 20 cleared under A20M#;
  * outside SMM the SMRR range and the AMD TSeg go to UAM_X86_SMRR_SINK; in SMM
  * an access to an SMRAM window goes to UAM_X86_SMM_VIEW + address (a fetch

@@ -107,6 +107,10 @@ typedef struct uam_xlate {
      * (cpu->xlate_tables); memory going back to the snapshot's contents can then change
      * no cached translation. */
     bool     regs_only;
+    /* log2 of the size of the mapping the answer came from when larger than a page
+     * (UAM_PAGE_SHIFT); 0 for a page. Needed only from an ISA that calls
+     * uam_cpu_xlate_changed_page (cpu.h). */
+    uint8_t  page_shift;
 } uam_xlate;
 
 /* Context handed to lift(): where to emit, and how to read code. */

@@ -6,6 +6,7 @@
 
 #include "uam/bus.h"
 #include "uam/cpu.h"
+#include "uam/exec.h"
 #include "uam/isa.h"
 
 /* One call round over cpu->obs: every observer with callback `cb` gets the event. */
@@ -40,6 +41,40 @@ void uam_cpu_observe_interrupt_(uam_cpu *cpu, uint64_t from_pc, uint64_t handler
                                 uint64_t lines)
 {
     OBSERVE(cpu, interrupt, from_pc, handler_pc, lines);
+}
+
+/* Drop the data-TLB entries a mapping containing vaddr may have made: in each set, those
+ * of the pages that share vaddr's unit of that set's largest mapping size. */
+static void dtlb_drop(uam_cpu *cpu, uint64_t vaddr)
+{
+    for (unsigned s = 0; s < UAM_DTLB_SETS; s++) {
+        if (cpu->dtlb_clean & 1u << s)
+            continue;
+        const unsigned sh = cpu->dtlb_shift[s] > UAM_PAGE_SHIFT ? cpu->dtlb_shift[s] : UAM_PAGE_SHIFT;
+        const unsigned up = sh - UAM_PAGE_SHIFT < UAM_DTLB_BITS ? sh - UAM_PAGE_SHIFT : UAM_DTLB_BITS;
+        const uint64_t unit = vaddr >> sh, first = unit << (sh - UAM_PAGE_SHIFT);
+        for (uint64_t k = 0; k < (UINT64_C(1) << up); k++) {
+            const unsigned i = (unsigned)(first + k) & (UAM_DTLB_SIZE - 1);
+            uint64_t *rt = uam_cpu_dtlb_ent(cpu, s, UAM_DTLB_RT, i);
+            uint64_t *wt = uam_cpu_dtlb_ent(cpu, s, UAM_DTLB_WT, i);
+            if (*rt != UAM_DTLB_NONE && *rt >> (sh - UAM_PAGE_SHIFT) == unit)
+                *rt = UAM_DTLB_NONE;
+            if (*wt != UAM_DTLB_NONE && (*wt & ~UAM_DTLB_CODE) >> (sh - UAM_PAGE_SHIFT) == unit)
+                *wt = UAM_DTLB_NONE;
+        }
+    }
+}
+
+void uam_cpu_xlate_changed_page(uam_cpu *cpu, uint64_t vaddr)
+{
+    cpu->xlate_pages++;
+    dtlb_drop(cpu, vaddr);
+    if (cpu->code_cache && !uam_tcache_code_at(cpu->code_cache, vaddr))
+        return;
+    /* As uam_cpu_xlate_changed for code. Translations cached from tables in guest
+     * memory (cpu->xlate_tables) are still cached elsewhere: that stays as it is. */
+    cpu->xlate_gen++;
+    uam_cpu_request_exit(cpu);
 }
 
 void uam_cpu_irq_sink(void *ctx, unsigned line, int level)

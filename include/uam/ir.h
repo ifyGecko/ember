@@ -264,6 +264,7 @@ typedef struct uam_block {
     uint32_t  n_pages;      /* code pages covered (section 8.6), at most 2 */
     uint64_t  page[2];
     uint64_t  page_gen[2];  /* bus page generations when translated */
+    uint8_t   page_shift;   /* the largest uam_xlate.page_shift its code was fetched through */
     /* Opaque per-block state owned by an execution backend (e.g. the JIT's
      * compiled code or a "do not compile" marker). Freed with the block. */
     void     *backend;

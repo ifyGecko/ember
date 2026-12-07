@@ -669,11 +669,13 @@ static void tlb_invalidate(uam_cpu *cpu, bool all, uint32_t ea)
     uam_cpu *c = cpu;
     do {
         ppc_state *h = ppc_st(c);
-        if (all)
+        if (all) {
             ppc_tlb_flush(h);
-        else
+            uam_cpu_xlate_changed(c);
+        } else {
             ppc_tlb_flush_page(h, ea);
-        uam_cpu_xlate_changed(c);
+            uam_cpu_xlate_changed_page(c, ea);   /* page-table pages are 4 KiB; BATs stay */
+        }
         c = ppc_next_hart(c);
     } while (c != cpu);
 }

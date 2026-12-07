@@ -2,8 +2,9 @@
  * test_xlate.c - Translated code against changes made while it runs: code writes seen by
  * every executor on a bus, a region mapped or a watch added from a device in the middle
  * of a block (with JIT links in place), translations discarded from inside the block that
- * is running, and the harts a machine adds after it has run (hooks, coverage and the JIT
- * carried over, also when the hart is added in the middle of a run).
+ * is running, the harts a machine adds after it has run (hooks, coverage and the JIT
+ * carried over, also when the hart is added in the middle of a run), and a mapping of
+ * one page changed (uam_cpu_xlate_changed_page) under data, under code and beside them.
  *
  * The guest is RV32 on RAM at 0x80000000, hand-encoded. Every scenario runs on the
  * interpreter and on the JIT (with chaining) and must give the interpreter's answer.
@@ -18,6 +19,7 @@
 #include "uam/isa/riscv.h"
 #include "uam/machine.h"
 #include "uam/sched.h"
+#include "uam/snapshot.h"
 
 static int n_checks, n_failed;
 
@@ -164,7 +166,41 @@ static void test_two_executors(bool jit)
 
 /* ---- a machine, and a device that changes things from inside a block ----------------- */
 
-enum { DEV_MAP = 0, DEV_WATCH = 4, DEV_HOOK = 8, DEV_ADD_CPU = 12 };
+enum { DEV_MAP = 0, DEV_WATCH = 4, DEV_HOOK = 8, DEV_ADD_CPU = 12, DEV_REMAP = 16 };
+
+/* ---- a guest with paging: RV32 with a translate of the test's own ----------------- */
+
+/* VWIN: 16 pages, each mapped through vmap[] (page_shift 0); or, with big_base set, one
+ * 2 MiB mapping to it (page_shift 21). The rest of the address space is identity, fixed. */
+#define VWIN  0x40000000u
+#define PHYS2 0x90000000u   /* 4 MiB of RAM the window maps to */
+static uint32_t vmap[16];
+static uint32_t big_base;
+
+static uam_status pg_translate(uam_cpu *cpu, uint64_t va, uam_xlate_kind kind, uam_xlate *out)
+{
+    (void)cpu; (void)kind;
+    out->regs_only = true;
+    if (va < VWIN || va >= VWIN + 0x200000u) {
+        out->paddr = va;
+        out->fixed = true;
+        return UAM_OK;
+    }
+    if (big_base) {
+        out->paddr = big_base + (va - VWIN);
+        out->page_shift = 21;
+        return UAM_OK;
+    }
+    const uint32_t i = (uint32_t)(va - VWIN) >> 12;
+    if (i >= 16) {
+        out->fault = 1;
+        return UAM_ERR_XLATE;
+    }
+    out->paddr = vmap[i] | (va & 0xFFFu);
+    return UAM_OK;
+}
+
+static uam_isa pg_isa;
 
 typedef struct ctl {
     uam_device   dev;
@@ -210,6 +246,10 @@ static uam_status ctl_write(uam_device *d, uint64_t off, unsigned size, uint64_t
     case DEV_HOOK:   /* discards the running hart's translations */
         CHECK(uam_exec_add_pc_hook(&c->m->exec, (uint32_t)val, count_hook, c) == UAM_OK, "hook");
         break;
+    case DEV_REMAP:   /* page 0 of the window to its other frame, as a TLB write would */
+        vmap[0] ^= 0x100000u;
+        uam_cpu_xlate_changed_page(&c->m->cpu, VWIN);
+        break;
     case DEV_ADD_CPU:   /* a hart that starts at val */
         CHECK(uam_machine_add_cpus(c->m, 1) == UAM_OK, "add a hart");
         uam_machine_cpu(c->m, uam_machine_ncpus(c->m) - 1)->pc = (uint32_t)val;
@@ -220,9 +260,9 @@ static uam_status ctl_write(uam_device *d, uint64_t off, unsigned size, uint64_t
 
 static const uam_device_ops ctl_ops = { .type = "test,ctl", .read = ctl_read, .write = ctl_write };
 
-static void build(uam_machine *m, ctl *c, bool jit)
+static void build_isa(uam_machine *m, ctl *c, bool jit, const uam_isa *isa)
 {
-    CHECK(uam_machine_init(m, &uam_isa_rv32) == UAM_OK, "machine init");
+    CHECK(uam_machine_init(m, isa) == UAM_OK, "machine init");
     CHECK(uam_bus_map_ram(&m->bus, "ram", RAM, RAM_SIZE) == UAM_OK, "map RAM");
     memset(c, 0, sizeof(*c));
     c->m = m;
@@ -233,6 +273,11 @@ static void build(uam_machine *m, ctl *c, bool jit)
         CHECK(uam_exec_enable_jit(&m->exec), "JIT");
     setreg(&m->cpu, S0, DEV);
     setreg(&m->cpu, S1, DATA);
+}
+
+static void build(uam_machine *m, ctl *c, bool jit)
+{
+    build_isa(m, c, jit, &uam_isa_rv32);
 }
 
 #define MAP 0x80001D00u
@@ -370,6 +415,156 @@ static void test_hart_added(bool jit, bool mid_run)
     uam_machine_fini(&m);
 }
 
+/* ---- one page's mapping changed ---------------------------------------------------- */
+
+static inline uint32_t JALR(unsigned rd, unsigned rs1, int32_t imm)
+{
+    return ((uint32_t)imm & 0xFFF) << 20 | rs1 << 15 | rd << 7 | 0x67;
+}
+
+/* The machine with the paged guest: the window's pages 0..15 at PHYS2 + 4 KiB each, word
+ * 0 of page i 0x1000 + i there and 0x2000 + i in its other frame (1 MiB up). */
+static void build_paged(uam_machine *m, ctl *c, bool jit)
+{
+    pg_isa = uam_isa_rv32;
+    pg_isa.translate = pg_translate;
+    big_base = 0;
+    for (uint32_t i = 0; i < 16; i++)
+        vmap[i] = PHYS2 + 0x1000u * i;
+    build_isa(m, c, jit, &pg_isa);
+    CHECK(uam_bus_map_ram(&m->bus, "ram2", PHYS2, 0x400000) == UAM_OK, "map RAM 2");
+    for (uint32_t i = 0; i < 16; i++) {
+        PUT(&m->bus, vmap[i], 0x1000u + i);
+        PUT(&m->bus, vmap[i] + 0x100000u, 0x2000u + i);
+    }
+    PUT(&m->bus, END, J(END, END));
+    setreg(&m->cpu, A3, END);
+}
+
+static void run_at(uam_machine *m, uint32_t pc)
+{
+    m->cpu.pc = pc;
+    uam_exec_run(&m->exec, 20);
+    EQ64(m->cpu.pc, END, "ran to the end");
+}
+
+typedef struct counts { uint64_t flushes, fills, epochs; uint32_t xgen; } counts;
+static counts counts_of(const uam_machine *m)
+{
+    return (counts){ m->cpu.dtlb_flushes, m->exec.stats.jit_dtlb_fills, m->exec.stats.jit_epochs,
+                     m->cpu.xlate_gen };
+}
+
+/* Data on page 0 remapped, page 1 beside it untouched: the new frame is read, page 1's
+ * data-TLB entry stays (one fill, the remapped page's), nothing is flushed, no epoch
+ * moves. A code page remapped: its new code runs (translations discarded). A page beside
+ * the code remapped: translated code keeps its links. */
+static void test_page_remap(bool jit)
+{
+    uam_machine m;
+    ctl c;
+    build_paged(&m, &c, jit);
+    PUT(&m.bus, X, LW(A0, 0, S1), LW(A1, 0, T0), J(X + 8, END));
+    setreg(&m.cpu, S1, VWIN);
+    setreg(&m.cpu, T0, VWIN + 0x1000u);
+    run_at(&m, X);
+    run_at(&m, X);
+    EQ64(reg(&m.cpu, A0), 0x1000, "page 0");
+    EQ64(reg(&m.cpu, A1), 0x1001, "page 1");
+    counts k = counts_of(&m);
+    vmap[0] += 0x100000u;
+    uam_cpu_xlate_changed_page(&m.cpu, VWIN);
+    run_at(&m, X);
+    EQ64(reg(&m.cpu, A0), 0x2000, "page 0 remapped: its new frame");
+    EQ64(reg(&m.cpu, A1), 0x1001, "page 1 as it was");
+    counts n = counts_of(&m);
+    EQ64(n.flushes, k.flushes, "no data-TLB flush");
+    EQ64(n.xgen, k.xgen, "no code behind page 0: translated code kept");
+    EQ64(n.epochs, k.epochs, "no epoch move");
+    EQ64(n.fills, k.fills + (jit ? 1 : 0), "one fill: page 0's");
+
+    /* code on page 2: a2 += 1, then its other frame: a2 += 100 */
+    PUT(&m.bus, vmap[2], ADDI(A2, A2, 1), JALR(ZERO, A3, 0));
+    PUT(&m.bus, vmap[2] + 0x100000u, ADDI(A2, A2, 100), JALR(ZERO, A3, 0));
+    run_at(&m, VWIN + 0x2000u);
+    run_at(&m, VWIN + 0x2000u);
+    EQ64(reg(&m.cpu, A2), 2, "page 2's code");
+    k = counts_of(&m);
+    vmap[3] += 0x100000u;
+    uam_cpu_xlate_changed_page(&m.cpu, VWIN + 0x3000u);
+    EQ64(m.cpu.xlate_gen, k.xgen, "page 3 beside the code: translated code kept");
+    vmap[2] += 0x100000u;
+    uam_cpu_xlate_changed_page(&m.cpu, VWIN + 0x2000u);
+    EQ64(m.cpu.xlate_gen, k.xgen + 1, "page 2 remapped: its code goes");
+    EQ64(m.cpu.dtlb_flushes, k.flushes, "still no data-TLB flush");
+    run_at(&m, VWIN + 0x2000u);   /* (its new frame becomes a code page: that flushes) */
+    EQ64(reg(&m.cpu, A2), 102, "page 2's new code ran");
+
+    /* from inside a block: a load, the remap (a device write), the same load again */
+    PUT(&m.bus, Z, LW(A0, 0, S1), SW(ZERO, DEV_REMAP, S0), LW(A1, 0, S1), J(Z + 12, END));
+    run_at(&m, Z);
+    EQ64(reg(&m.cpu, A0), 0x2000, "before the remap in the block");
+    EQ64(reg(&m.cpu, A1), 0x1000, "after it, in the same block");
+    run_at(&m, Z);
+    EQ64(reg(&m.cpu, A0), 0x1000, "again: before");
+    EQ64(reg(&m.cpu, A1), 0x2000, "again: after");
+    uam_machine_fini(&m);
+}
+
+/* A 2 MiB mapping changed, its invalidation naming one address: the data-TLB entries of
+ * every page of it go (page 1's included), as the whole mapping changed. */
+static void test_page_remap_big(bool jit)
+{
+    uam_machine m;
+    ctl c;
+    build_paged(&m, &c, jit);
+    big_base = PHYS2;
+    PUT(&m.bus, PHYS2 + 0x200000u, 0x3000u);
+    PUT(&m.bus, PHYS2 + 0x201000u, 0x3001u);
+    PUT(&m.bus, X, LW(A0, 0, S1), LW(A1, 0, T0), J(X + 8, END));
+    setreg(&m.cpu, S1, VWIN);
+    setreg(&m.cpu, T0, VWIN + 0x1000u);
+    run_at(&m, X);
+    run_at(&m, X);
+    EQ64(reg(&m.cpu, A1), 0x1001, "page 1 of the 2 MiB mapping");
+    const counts k = counts_of(&m);
+    big_base = PHYS2 + 0x200000u;
+    uam_cpu_xlate_changed_page(&m.cpu, VWIN);
+    run_at(&m, X);
+    EQ64(reg(&m.cpu, A0), 0x3000, "page 0: the new mapping");
+    EQ64(reg(&m.cpu, A1), 0x3001, "page 1: the new mapping too");
+    EQ64(m.cpu.dtlb_flushes, k.flushes, "no data-TLB flush");
+    big_base = 0;
+    uam_machine_fini(&m);
+}
+
+/* A restore to the machine's own snapshot keeps translations while nothing changed them;
+ * after a page invalidation (which moves no xlate_gen without code under it) it drops
+ * them all, as the mapping goes back to what it was at the snapshot. */
+static void test_page_snapshot(bool jit)
+{
+    uam_machine m;
+    ctl c;
+    build_paged(&m, &c, jit);
+    PUT(&m.bus, X, LW(A0, 0, S1), J(X + 4, END));
+    setreg(&m.cpu, S1, VWIN);
+    run_at(&m, X);
+    uam_snapshot *snap = NULL;
+    CHECK(uam_snapshot_take(&m, &snap) == UAM_OK, "snapshot");
+    CHECK(uam_snapshot_restore(&m, snap) == UAM_OK, "restore");
+    const uint32_t xgen = m.cpu.xlate_gen;
+    run_at(&m, X);
+    CHECK(uam_snapshot_restore(&m, snap) == UAM_OK, "restore again");
+    EQ64(m.cpu.xlate_gen, xgen, "nothing changed: translations kept");
+    vmap[0] += 0x100000u;
+    uam_cpu_xlate_changed_page(&m.cpu, VWIN);
+    EQ64(m.cpu.xlate_gen, xgen, "no code under page 0");
+    CHECK(uam_snapshot_restore(&m, snap) == UAM_OK, "restore after the page changed");
+    CHECK(m.cpu.xlate_gen != xgen, "a page was invalidated: translations dropped");
+    uam_snapshot_free(snap);
+    uam_machine_fini(&m);
+}
+
 int main(void)
 {
     for (int jit = 0; jit < 2; jit++) {
@@ -379,6 +574,9 @@ int main(void)
         test_flush_mid_block(jit);
         test_hart_added(jit, false);
         test_hart_added(jit, true);
+        test_page_remap(jit);
+        test_page_remap_big(jit);
+        test_page_snapshot(jit);
     }
     printf("test_xlate: %d/%d checks passed\n", n_checks - n_failed, n_checks);
     return n_failed ? 1 : 0;

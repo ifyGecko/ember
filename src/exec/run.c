@@ -108,6 +108,7 @@ uam_status uam_exec_init(uam_exec *x, uam_cpu *cpu, uam_sched *sched)
     x->tc.remap = block_still_mapped;
     x->tc.remap_ctx = x;
     x->tc.code_key = &cpu->code_key;
+    cpu->code_cache = &x->tc;   /* what uam_cpu_xlate_changed_page asks */
     /* Every executor on the bus hears of code writes and map changes. */
     if (st == UAM_OK && (st = uam_bus_add_code_write_hook(cpu->bus, on_code_write, x)) != UAM_OK)
         uam_tcache_fini(&x->tc);
@@ -117,6 +118,8 @@ uam_status uam_exec_init(uam_exec *x, uam_cpu *cpu, uam_sched *sched)
 void uam_exec_fini(uam_exec *x)
 {
     uam_bus_remove_code_write_hook(x->cpu->bus, on_code_write, x);
+    if (x->cpu->code_cache == &x->tc)
+        x->cpu->code_cache = NULL;
     uam_jit_destroy(x->jit);
     x->jit = NULL;
     uam_tcache_fini(&x->tc);
@@ -163,7 +166,6 @@ bool uam_exec_enable_jit(uam_exec *x)
         uam_cpu_dtlb_flush(x->cpu);
         x->seen_dgen = x->cpu->bus->direct_gen;
         x->seen_wgen = x->cpu->bus->write_gen;
-        x->seen_xgen = x->cpu->xlate_gen;
     }
     uam_exec_flush(x);   /* recompile everything through the new backend */
     return x->use_jit;
@@ -517,6 +519,7 @@ static bool run_hooks(uam_exec *x)
 typedef struct lift_core {
     uam_exec *x;
     bool      mapped;     /* some code came through a non-fixed mapping */
+    uint8_t   shift;      /* the largest uam_xlate.page_shift of those */
     uint64_t  fault_addr; /* first failing fetch address */
     uam_status fault_st;  /* its status (UAM_ERR_FAULT / UAM_ERR_XLATE) */
     uint32_t  fault_xf;   /* its translation fault sub-cause */
@@ -542,6 +545,8 @@ static uam_status fetch_xlate(lift_core *lc, uint64_t addr, uint64_t *pa)
         return st;
     }
     lc->mapped |= !xl.fixed;
+    if (!xl.fixed && xl.page_shift > lc->shift)
+        lc->shift = xl.page_shift;
     *pa = xl.paddr;
     return UAM_OK;
 }
@@ -645,6 +650,7 @@ static uam_block *translate(uam_exec *x, uint64_t pc, uam_status *st, uam_except
         *st = UAM_ERR_NOMEM;
         return NULL;
     }
+    blk->page_shift = core.shift;
     x->stats.ir_ops_lifted += blk->n_insn;
     mark_block_code(cpu->bus, blk, uam_isa_pc_state_bits(cpu->isa));
     for (uint32_t i = 0; i < blk->n_pages; i++)
@@ -728,10 +734,11 @@ static uam_block *translate(uam_exec *x, uint64_t pc, uam_status *st, uam_except
         x->temps = nt;
         x->temps_cap = ncap;
     }
-    /* A fetch that failed during the lift (the block stops short of it) also
-     * depends on the current mappings: such a block is not revalidated. */
-    *st = uam_tcache_insert_ex(&x->tc, blk, cpu->priv, core.mapped, cpu->xlate_gen,
-                               core.fault_st == UAM_OK);
+    /* A fetch that failed during the lift (the block stops short of it, or raises the
+     * fault itself) also depends on the current mappings, of a page it was not fetched
+     * from: such a block is not revalidated, and any change of a mapping drops it. */
+    *st = uam_tcache_insert_ex(&x->tc, blk, cpu->priv, core.mapped || core.fault_st != UAM_OK,
+                               cpu->xlate_gen, core.fault_st == UAM_OK);
     if (*st != UAM_OK) {
         uam_block_free(blk);
         return NULL;
@@ -975,12 +982,12 @@ static uam_stop_reason run_loop(uam_exec *x, uint64_t limit, uint64_t tlimit, bo
             return UAM_STOP_TIME_LIMIT;
 
         /* Keep the JIT data-TLB coherent with the bus: any mapping, code-page or
-         * ROMD change bumps bus->direct_gen, any TLB/ASID change bumps xlate_gen. */
-        if (x->jit && (cpu->bus->direct_gen != x->seen_dgen || cpu->xlate_gen != x->seen_xgen)) {
+         * ROMD change bumps bus->direct_gen. (A translation change drops what it must
+         * itself: uam_cpu_xlate_changed all of it, uam_cpu_xlate_changed_page a page.) */
+        if (x->jit && cpu->bus->direct_gen != x->seen_dgen) {
             uam_cpu_dtlb_flush(cpu);
             x->seen_dgen = cpu->bus->direct_gen;
             x->seen_wgen = cpu->bus->write_gen;
-            x->seen_xgen = cpu->xlate_gen;
         } else if (x->jit && cpu->bus->write_gen != x->seen_wgen) {
             /* Direct write access was withdrawn (dirty tracking starts over: a snapshot
              * taken or restored); what is mapped where did not change, loads keep theirs. */

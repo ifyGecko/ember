@@ -18,6 +18,7 @@
 struct uam_bus;
 struct uam_isa;
 struct uam_sched;
+struct uam_tcache;
 
 typedef struct uam_reservation {
     bool     valid;
@@ -51,6 +52,9 @@ enum { UAM_DTLB_RT, UAM_DTLB_RB, UAM_DTLB_WT, UAM_DTLB_WB };   /* read/write tag
 #define UAM_DTLB_ARRAY(s, a) (8u * UAM_DTLB_SIZE * (4u * (s) + (a)))
 #endif
 #define UAM_DTLB_NONE UINT64_MAX   /* a tag no guest page number can equal */
+/* A write-set tag with this bit is a page that holds translated code (the JIT's code
+ * probe, jit_impl.h). */
+#define UAM_DTLB_CODE (UINT64_C(1) << 62)
 
 /* The most earlier B values UAM_OP_COV folds into an index (an N-gram of N = 8). */
 #define UAM_COV_HIST_MAX 7u
@@ -228,6 +232,12 @@ typedef struct uam_cpu {
      * (uam_cpu_request_exit), as for a change of priv. */
     uint64_t              code_key;
     uint32_t              xlate_gen;       /* bumped by uam_cpu_xlate_changed() */
+    /* Bumped by every uam_cpu_xlate_changed_page(): a snapshot restore that finds it moved
+     * drops every translation (snapshot.c). */
+    uint32_t              xlate_pages;
+    /* The executor's translation cache, which uam_cpu_xlate_changed_page asks whether
+     * code was fetched through a page (NULL: assume so). */
+    struct uam_tcache    *code_cache;
     /* isa->translate has answered from tables in guest memory (neither uam_xlate.fixed
      * nor .regs_only) since the last uam_cpu_xlate_changed: translations that memory
      * going back to other contents would change may be cached. While it is false, what
@@ -245,9 +255,12 @@ typedef struct uam_cpu {
     struct uam_frame_state *frames; /* UAM_OP_FRAME target (frames.h); NULL: FRAME does nothing */
     /* JIT data-TLB (see above). tag = guest vpage, base = host_page - vpage*4096.
      * dtlb_clean: bit s set if set s holds no entry (cleared by a fill), so a flush
-     * skips it; 0 claims nothing. */
+     * skips it; 0 claims nothing. dtlb_shift[s]: log2 of the largest mapping an entry of
+     * set s came from (uam_xlate.page_shift; UAM_PAGE_SHIFT or less: pages), which a
+     * page invalidation must drop whole. */
     uint64_t              dtlb[4 * UAM_DTLB_SETS * UAM_DTLB_SIZE];
     uint8_t               dtlb_clean;
+    uint8_t               dtlb_shift[UAM_DTLB_SETS];
     uint64_t              dtlb_flushes;    /* flushes of it, whole or one set (statistics) */
     /* Diagnostics. insn_pc: the guest instruction executing now, exact while it makes a
      * bus access, a system register access or a helper call (the executors set it; between
@@ -339,6 +352,7 @@ static inline void uam_cpu_dtlb_flush_set(uam_cpu *cpu, unsigned s)
     for (unsigned i = 0; i < UAM_DTLB_SIZE; i++)
         *uam_cpu_dtlb_ent(cpu, s, UAM_DTLB_RT, i) = *uam_cpu_dtlb_ent(cpu, s, UAM_DTLB_WT, i) = UAM_DTLB_NONE;
     cpu->dtlb_clean |= (uint8_t)(1u << s);
+    cpu->dtlb_shift[s] = 0;
 }
 
 static inline void uam_cpu_dtlb_flush(uam_cpu *cpu)
@@ -380,6 +394,17 @@ static inline void uam_cpu_xlate_changed(uam_cpu *cpu)
     uam_cpu_dtlb_flush(cpu);
     uam_cpu_request_exit(cpu);
 }
+
+/* The ISA's mapping of the page holding vaddr changed, whatever that mapping's size (an
+ * invalidation that names an address or a single TLB entry; call it for each page such
+ * an entry covered and covers). The JIT's data-TLB entries that mapping may have made
+ * go. Code translated through it is discarded before it runs again, as by
+ * uam_cpu_xlate_changed, but only if the executor's translation cache holds code fetched
+ * through a mapping that may contain vaddr, or code whose translation stopped at a fetch
+ * that failed: otherwise translated code keeps its links.
+ * Every answer isa->translate gives through a mapping larger than a page must report its
+ * size (uam_xlate.page_shift) for an ISA that calls this. */
+void uam_cpu_xlate_changed_page(uam_cpu *cpu, uint64_t vaddr);
 
 /* Signal sink that forwards an interrupt line into isa->irq_input().
  * Connect device lines with: uam_signal_connect(&sig, uam_cpu_irq_sink, cpu, line). */

@@ -95,9 +95,21 @@ typedef struct uam_tcache {
     const uint64_t       *code_key; /* the hart's code key (NULL: always 0); the executor
                                      * points it at cpu->code_key */
     uint64_t              dropped;  /* stale blocks dropped at lookup (statistics) */
+    /* The virtual pages mapped blocks (fetched through a non-fixed mapping) were fetched
+     * from: a counting filter over (va >> page_shift, page_shift), one bit per page_shift
+     * present in code_shifts (uam_tcache_code_at). */
+    uint32_t             *code_count;
+    uint64_t              code_shifts;
+    /* Mapped blocks that are not remappable (their lift stopped at a failed fetch, so
+     * they depend on a page they were not fetched from): while there are any, every
+     * address may lie under code. */
+    uint32_t              n_unbounded;
 } uam_tcache;
 
 uam_status uam_tcache_init(uam_tcache *tc, uam_bus *bus);
+/* May a block in the cache have been fetched through a mapping that contains vaddr?
+ * False only if none was (uam_cpu_xlate_changed_page). */
+bool       uam_tcache_code_at(const uam_tcache *tc, uint64_t vaddr);
 void       uam_tcache_fini(uam_tcache *tc);
 /* Returns the block for pc if present and still valid (see above). */
 uam_block *uam_tcache_lookup(uam_tcache *tc, uint64_t pc, unsigned priv, uint32_t xlate_gen);
@@ -294,11 +306,11 @@ typedef struct uam_exec {
     bool             use_jit;         /* compile blocks to native code when available */
     bool             chain;           /* JIT: jump straight from block to block (default on) */
     struct uam_jit  *jit;             /* native backend, or NULL (interpreter only) */
-    uint32_t         seen_dgen, seen_xgen;  /* dtlb is flushed when these fall behind */
+    uint32_t         seen_dgen;             /* dtlb is flushed when this falls behind */
     uint32_t         seen_wgen;             /* ... its entries for stores when this one does */
     /* cpu->xlate_gen when the machine's snapshot baseline was set: a restore to that
      * baseline that finds it unchanged keeps the processor's translations (snapshot.c). */
-    uint32_t         base_xgen;
+    uint32_t         base_xgen, base_xpages;   /* and cpu->xlate_pages */
     unsigned         trace;           /* enum uam_trace_flag */
     FILE            *trace_out;
     uint64_t         trace_lo, trace_hi;  /* UAM_TRACE_BLOCKS: only pcs in [lo, hi) (hi=0: all) */

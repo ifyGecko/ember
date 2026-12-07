@@ -51,7 +51,8 @@ stats: translation changes=... blocks dropped=... data-tlb flushes=... fills=...
     page not yet cached, or a page-crossing access.
 
 - The last line is what changes of translation cost, for a guest that runs an operating
-  system: `translation changes` counts `uam_cpu_xlate_changed` calls (`cpu->xlate_gen`),
+  system: `translation changes` counts the moves of `cpu->xlate_gen` (every
+  `uam_cpu_xlate_changed`, and a `uam_cpu_xlate_changed_page` under translated code),
   `blocks dropped` the translated blocks found stale at lookup (and translated again if
   they run again), `data-tlb flushes` flushes of the JIT's data TLB (all its sets, or
   the set of one privilege class handed to another), `fills` the entries the JIT made in

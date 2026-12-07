@@ -86,8 +86,9 @@ static void dtlb_fill(uam_jit_ctx *jc, uint64_t addr, uint32_t flags, unsigned s
         return;   /* the level changed in this block (its set is not known here), or no set */
     uint64_t pa;
     uint32_t xf = 0;
-    if (uam_execops_xlate(cpu, addr, write ? UAM_XLATE_STORE : UAM_XLATE_LOAD, flags & ~UAM_ACC_ALIGNED,
-                          size, &pa, &xf) != UAM_OK)
+    unsigned shift;
+    if (uam_execops_xlate_shift(cpu, addr, write ? UAM_XLATE_STORE : UAM_XLATE_LOAD,
+                                flags & ~UAM_ACC_ALIGNED, size, &pa, &xf, &shift) != UAM_OK)
         return;
     const uam_region *r = uam_bus_find(cpu->bus, pa);
     if (!r || (r->kind != UAM_REGION_RAM && !(r->kind == UAM_REGION_ROM && !write)))
@@ -103,6 +104,8 @@ static void dtlb_fill(uam_jit_ctx *jc, uint64_t addr, uint32_t flags, unsigned s
     const unsigned s = jc->dtlb_set;
     jc->stats->jit_dtlb_fills++;
     cpu->dtlb_clean &= (uint8_t)~(1u << s);
+    if (shift > cpu->dtlb_shift[s])
+        cpu->dtlb_shift[s] = (uint8_t)shift;   /* a page invalidation drops its whole unit */
     if (write) {
         *uam_cpu_dtlb_ent(cpu, s, UAM_DTLB_WT, idx) = lines ? vpage | DTLB_CODE : vpage;
         *uam_cpu_dtlb_ent(cpu, s, UAM_DTLB_WB, idx) = base;

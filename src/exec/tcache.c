@@ -10,6 +10,7 @@
 #define TC_INITIAL_BUCKETS 4096u
 #define TC_MAX_BLOCKS      (1u << 18)   /* flush everything beyond this */
 #define TC_RECENT          4096u        /* direct-mapped cache in front of the buckets */
+#define TC_CODE_BITS       12u          /* the code-page filter's counters */
 
 struct uam_tc_entry {
     uint64_t             pc;
@@ -40,9 +41,63 @@ uam_status uam_tcache_init(uam_tcache *tc, uam_bus *bus)
     tc->retired = NULL;
     tc->code_key = NULL;
     tc->dropped = 0;
+    tc->code_shifts = 0;
+    tc->n_unbounded = 0;
     tc->buckets = calloc(tc->n_buckets, sizeof(*tc->buckets));
     tc->recent = calloc(TC_RECENT, sizeof(*tc->recent));
-    return tc->buckets && tc->recent ? UAM_OK : UAM_ERR_NOMEM;
+    tc->code_count = calloc(1u << TC_CODE_BITS, sizeof(*tc->code_count));
+    return tc->buckets && tc->recent && tc->code_count ? UAM_OK : UAM_ERR_NOMEM;
+}
+
+/* ---- the code-page filter ---- */
+
+static unsigned code_shift(const uam_block *blk)
+{
+    return blk->page_shift > UAM_PAGE_SHIFT ? blk->page_shift : UAM_PAGE_SHIFT;
+}
+
+static uint32_t code_slot(uint64_t va, unsigned shift)
+{
+    uint64_t h = ((va >> shift) * 64 + shift) * UINT64_C(0x9E3779B97F4A7C15);
+    return (uint32_t)(h >> (64 - TC_CODE_BITS));
+}
+
+/* Count the block blk of an entry in (d = 1) or out (d = -1). A mapped block counts each
+ * distinct mapping unit of the virtual pages it covers (the first instruction's, and the
+ * next for a block that crosses into it), at the largest mapping size its code came
+ * through; one that is not remappable counts as anywhere (n_unbounded). */
+static void code_count(uam_tcache *tc, const uam_block *blk, bool mapped, bool remappable, int d)
+{
+    if (!mapped)
+        return;
+    if (!remappable) {
+        tc->n_unbounded += (uint32_t)d;
+        return;
+    }
+    if (blk->n_pages == 0)
+        return;
+    const unsigned sh = code_shift(blk);
+    const uint64_t va = blk->guest_pc & UAM_PAGE_MASK;
+    const uint32_t a = code_slot(va, sh);
+    tc->code_count[a] += (uint32_t)d;
+    if (blk->n_pages == 2 && ((va + UAM_PAGE_SIZE) >> sh) != (va >> sh)) {
+        const uint32_t b = code_slot(va + UAM_PAGE_SIZE, sh);
+        tc->code_count[b] += (uint32_t)d;
+    }
+    if (d > 0)
+        tc->code_shifts |= UINT64_C(1) << (sh & 63);
+}
+
+bool uam_tcache_code_at(const uam_tcache *tc, uint64_t vaddr)
+{
+    if (tc->n_unbounded)
+        return true;
+    for (uint64_t m = tc->code_shifts; m; m &= m - 1) {
+        const unsigned sh = (unsigned)__builtin_ctzll(m);
+        if (tc->code_count[code_slot(vaddr, sh)])
+            return true;
+    }
+    return false;
 }
 
 /* Free a list of entries chained through next, with their blocks. */
@@ -73,6 +128,10 @@ void uam_tcache_flush(uam_tcache *tc)
     }
     for (uint32_t i = 0; i < TC_RECENT; i++)
         tc->recent[i] = NULL;
+    for (uint32_t i = 0; i < 1u << TC_CODE_BITS; i++)
+        tc->code_count[i] = 0;
+    tc->code_shifts = 0;
+    tc->n_unbounded = 0;
     tc->n_blocks = 0;
     tc->gen++;
 }
@@ -85,13 +144,15 @@ void uam_tcache_reap(uam_tcache *tc)
 
 void uam_tcache_fini(uam_tcache *tc)
 {
-    if (tc->buckets && tc->recent)
+    if (tc->buckets && tc->recent && tc->code_count)
         uam_tcache_flush(tc);
     uam_tcache_reap(tc);
     free(tc->buckets);
     free(tc->recent);
+    free(tc->code_count);
     tc->buckets = NULL;
     tc->recent = NULL;
+    tc->code_count = NULL;
 }
 
 /* The code key current now (cpu.h): what blocks are looked up and inserted under. */
@@ -154,6 +215,7 @@ uam_block *uam_tcache_find(uam_tcache *tc, uint64_t pc, unsigned priv, uint32_t 
         if (tc->recent[recent_slot(pc)] == e)
             tc->recent[recent_slot(pc)] = NULL;
         *pp = e->next;
+        code_count(tc, e->blk, e->mapped, e->remappable, -1);
         uam_block_free(e->blk);
         free(e);
         tc->n_blocks--;
@@ -202,6 +264,8 @@ uam_status uam_tcache_insert_ex(uam_tcache *tc, uam_block *blk, unsigned priv, b
     struct uam_tc_entry **head = &tc->buckets[hash_pc(blk->guest_pc, tc->n_buckets)];
     for (struct uam_tc_entry *e = *head; e; e = e->next) {
         if (e->pc == blk->guest_pc) {
+            code_count(tc, e->blk, e->mapped, e->remappable, -1);
+            code_count(tc, blk, mapped, remappable, 1);
             uam_block_free(e->blk);   /* translate() inserts between blocks */
             tc->gen++;
             e->blk = blk;
@@ -230,5 +294,6 @@ uam_status uam_tcache_insert_ex(uam_tcache *tc, uam_block *blk, unsigned priv, b
     e->next = *head;
     *head = e;
     tc->n_blocks++;
+    code_count(tc, blk, mapped, remappable, 1);
     return UAM_OK;
 }

@@ -336,6 +336,7 @@ static uam_status arm_translate(uam_cpu *cpu, uint64_t vaddr, uam_xlate_kind kin
         } else {                                        /* large page */
             pa = (pd & 0xFFFF0000u) | (va & 0xFFFFu);
             xn = (pd >> 15) & 1;
+            out->page_shift = 16;
         }
         break;
     }
@@ -347,9 +348,11 @@ static uam_status arm_translate(uam_cpu *cpu, uint64_t vaddr, uam_xlate_kind kin
         if (desc & (1u << 18)) {                        /* supersection */
             dom = 0;
             pa = (desc & 0xFF000000u) | (va & 0x00FFFFFFu);
+            out->page_shift = 24;
         } else {
             dom = (desc >> 5) & 0xF;
             pa = (desc & 0xFFF00000u) | (va & 0x000FFFFFu);
+            out->page_shift = 20;
         }
         break;
     }
@@ -755,9 +758,15 @@ static uam_status cp15_write(uam_cpu *cpu, uint32_t id, uint64_t v64)
     default:
         /* c7 cache and barrier operations, c8 TLB maintenance, c9 performance
          * monitors, implementation-defined registers: no state to keep. A TLB
-         * operation drops translated code that went through the tables. */
-        if (((id >> 8) & 0xF) == 8)
-            uam_cpu_xlate_changed(cpu);
+         * operation drops translated code that went through the tables: by MVA
+         * (opc2 1 and 3, any ASID, as ASIDs are not modelled) that of the page holding
+         * the MVA, the others all of it. */
+        if (((id >> 8) & 0xF) == 8) {
+            if (((id >> 12) & 0xF) == 0 && ((id & 0xF) == 1 || (id & 0xF) == 3))
+                uam_cpu_xlate_changed_page(cpu, v & 0xFFFFF000u);
+            else
+                uam_cpu_xlate_changed(cpu);
+        }
         break;
     }
     return UAM_OK;

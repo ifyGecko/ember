@@ -393,8 +393,10 @@ static void set_baseline(uam_machine *m, const uam_snapshot *s)
 {
     uam_bus_dirty_reset(&m->bus);   /* bus->write_gen moves: cached write access to the
                                      * now-clean pages goes before the next block runs */
-    for (uint32_t i = 0; i <= m->n_aps; i++)
+    for (uint32_t i = 0; i <= m->n_aps; i++) {
         uam_machine_exec(m, i)->base_xgen = uam_machine_cpu(m, i)->xlate_gen;
+        uam_machine_exec(m, i)->base_xpages = uam_machine_cpu(m, i)->xlate_pages;
+    }
     m->snap_base = s->id;
 }
 
@@ -731,13 +733,15 @@ uam_status uam_snapshot_restore(uam_machine *m, const uam_snapshot *s)
     /* TLB contents and page tables may differ from what translations were made with: drop
      * them, and stop any block in flight at the next boundary. Not when they cannot
      * differ: this machine was at this snapshot before, the processor's translation state
-     * has not moved since (every change bumps xlate_gen) and nothing it translated came
-     * from tables in guest memory (xlate_tables), which is going back to other contents. Then
-     * translated code keeps its links and the data-TLB its entries for loads, which a
-     * fuzz harness restoring before every input would otherwise rebuild each time. */
+     * has not moved since (every change bumps xlate_gen or xlate_pages) and nothing it
+     * translated came from tables in guest memory (xlate_tables), which is going back to
+     * other contents. Then translated code keeps its links and the data-TLB its entries
+     * for loads, which a fuzz harness restoring before every input would otherwise
+     * rebuild each time. */
     for (uint32_t i = 0; i <= m->n_aps; i++) {
         uam_cpu *cpu = uam_machine_cpu(m, i);
-        if (same_base && !cpu->xlate_tables && cpu->xlate_gen == uam_machine_exec(m, i)->base_xgen)
+        if (same_base && !cpu->xlate_tables && cpu->xlate_gen == uam_machine_exec(m, i)->base_xgen
+            && cpu->xlate_pages == uam_machine_exec(m, i)->base_xpages)
             uam_cpu_request_exit(cpu);
         else
             uam_cpu_xlate_changed(cpu);

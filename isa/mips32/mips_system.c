@@ -329,6 +329,7 @@ static uam_status tlb_translate(const mips_state *s, uint32_t va, uam_xlate_kind
     out->paddr = (pfn_base & ~(uint64_t)page_mask) | (va & page_mask);
     out->fixed = false;
     out->regs_only = true;   /* the TLB is CP0 state */
+    out->page_shift = e->mask ? (uint8_t)(32 - __builtin_clz(page_mask)) : 0;
     return UAM_OK;
 }
 
@@ -405,17 +406,39 @@ static uint32_t tlb_random(uam_cpu *cpu)
     return n - 1 - (uint32_t)(cpu->icount % (n - wired));
 }
 
+/* Translations the entry e made or now makes change: those of its two 4 KiB pages, else
+ * (larger pages) every one. With keep set, the pages whose EntryLo bit is set in it do
+ * not change. */
+static void tlb_entry_changed(uam_cpu *cpu, const mips_tlb_entry *e, unsigned keep)
+{
+    if (e->mask) {
+        uam_cpu_xlate_changed(cpu);
+        return;
+    }
+    for (unsigned k = 0; k < 2; k++)
+        if (!(keep & 1u << k))
+            uam_cpu_xlate_changed_page(cpu, e->vpn2 + 0x1000u * k);
+}
+
 static void tlb_write(uam_cpu *cpu, uint32_t idx)
 {
     mips_state *s = mips_st(cpu);
     mips_tlb_entry *e = &s->c.tlb[idx % s->cfg.tlb_entries];
+    const mips_tlb_entry old = *e;
     e->mask = s->c.pagemask & PAGEMASK_MASK;
     e->vpn2 = s->c.entryhi & ENTRYHI_VPN2 & ~e->mask;
     e->asid = (uint8_t)(s->c.entryhi & ENTRYHI_ASID);
     e->g = (s->c.entrylo0 & s->c.entrylo1 & ENTRYLO_G) != 0;
     e->lo[0] = s->c.entrylo0 & ENTRYLO_MASK & ~ENTRYLO_G;
     e->lo[1] = s->c.entrylo1 & ENTRYLO_MASK & ~ENTRYLO_G;
-    uam_cpu_xlate_changed(cpu);
+    /* The pages the old entry mapped, and those the new one maps (which another entry, or
+     * none, mapped before): of the same pages under the same ASID, those that changed. */
+    unsigned keep = 0;
+    if (old.mask == e->mask && old.vpn2 == e->vpn2 && old.asid == e->asid && old.g == e->g)
+        keep = (old.lo[0] == e->lo[0] ? 1u : 0) | (old.lo[1] == e->lo[1] ? 2u : 0);
+    tlb_entry_changed(cpu, &old, keep);
+    if (old.mask != e->mask || old.vpn2 != e->vpn2)
+        tlb_entry_changed(cpu, e, 0);
 }
 
 /* TLB instruction helpers: privileged, no operands. */

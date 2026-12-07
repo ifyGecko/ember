@@ -913,8 +913,8 @@ uam_status x86_sysreg_write(uam_cpu *cpu, uint32_t id, uint64_t val)
         return write_cr0(cpu, (s->cr0 & ~0xEull) | (val & 0xF) | (s->cr0 & CR0_PE));
     case X86_SR_CLTS: s->cr0 &= ~(uint64_t)CR0_TS; return UAM_OK;
     case X86_SR_INVLPG:
-        x86_tlb_flush(cpu);
-        uam_cpu_xlate_changed(cpu);
+        x86_tlb_flush_page(cpu, val);
+        uam_cpu_xlate_changed_page(cpu, val);
         return UAM_OK;
     case X86_SR_XCR0:
         if (!(val & 1) || (val & ~7ull) || ((val & 4) && !(val & 2)))

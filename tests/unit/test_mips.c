@@ -672,6 +672,66 @@ static void test_priv_data(bool jit)
     uam_machine_fini(&m);
 }
 
+/* TLBWI over the entry that maps the data: the even page to another frame, the odd page
+ * as it was. The even page's new frame is read; the odd page keeps its data-TLB entry
+ * (one fill); no flush, and translated code is kept (none was fetched through the entry).
+ * A write of a larger page drops every translation. */
+static void test_tlb_page(bool jit)
+{
+    uam_machine m;
+    machine(&m, &uam_isa_mips32le, NULL, jit);
+    tlb_set(&m, 1, 0x00400000u, PFN(0x20000) | LO_V | LO_D | LO_G, PFN(0x21000) | LO_V | LO_D | LO_G, 0);
+    put(&m, 0x80020000u, 0x11);
+    put(&m, 0x80021000u, 0x22);
+    put(&m, 0x80022000u, 0x33);
+    PROG(&m, CODE, LW(T1, 0, T0), LW(T2, 0, T3), SPIN, NOP);
+    PROG(&m, CODE + 0x100, TLBWI, LW(T1, 0, T0), LW(T2, 0, T3), SPIN, NOP);
+    setr(&m, T0, 0x00400000u);
+    setr(&m, T3, 0x00401000u);
+    for (int k = 0; k < 2; k++) {
+        run(&m, CODE, 8);
+        EQ64(m.cpu.pc, CODE + 8, "the loads ran");
+    }
+    EQ64(gpr(&m, T1), 0x11, "the even page");
+    const uint64_t flushes = m.cpu.dtlb_flushes, fills = m.exec.stats.jit_dtlb_fills;
+    const uint32_t xgen = m.cpu.xlate_gen;
+    sysw(&m, CP0_INDEX, 1);
+    sysw(&m, CP0_ENTRYLO0, PFN(0x22000) | LO_V | LO_D | LO_G);
+    run(&m, CODE + 0x100, 8);
+    EQ64(m.cpu.pc, CODE + 0x10C, "TLBWI and the loads ran");
+    EQ64(gpr(&m, T1), 0x33, "the even page: its new frame");
+    EQ64(gpr(&m, T2), 0x22, "the odd page as it was");
+    EQ64(m.cpu.dtlb_flushes, flushes, "no data-TLB flush");
+    EQ64(m.cpu.xlate_gen, xgen, "translated code kept");
+    EQ64(m.exec.stats.jit_dtlb_fills, fills + (jit ? 1 : 0), "one fill: the even page's");
+    sysw(&m, CP0_PAGEMASK, 0x6000);   /* 16 KiB pages */
+    run(&m, CODE + 0x100, 8);
+    CHECK(m.cpu.xlate_gen != xgen, "a 16 KiB entry written: every translation dropped");
+    uam_machine_fini(&m);
+}
+
+/* A branch at the end of a page whose delay slot lies on the next page, invalid in the
+ * TLB: the slot's fetch faults (TLBL, BD). Once a TLBWI makes that page valid, the branch
+ * and its slot run, although nothing was translated from the page before. */
+static void test_tlb_fetch_slot(bool jit)
+{
+    uam_machine m;
+    machine(&m, &uam_isa_mips32le, NULL, jit);
+    tlb_set(&m, 1, 0x00400000u, PFN(0x20000) | LO_V | LO_D | LO_G, 0, 0);
+    PROG(&m, 0x80020FFCu, BEQ(0, 0, 1));               /* to 0x401004 */
+    PROG(&m, 0x80021000u, ADDIU(T2, T2, 1), SPIN, NOP);
+    setr(&m, T2, 0);
+    sysw(&m, CP0_STATUS, 0);
+    run(&m, 0x00400FFCu, 8);
+    expect_exc(&m, GENERAL, EXC_TLBL, 0x00400FFCu, true, "the slot's page invalid");
+    tlb_set(&m, 1, 0x00400000u, PFN(0x20000) | LO_V | LO_D | LO_G, PFN(0x21000) | LO_V | LO_D | LO_G, 0);
+    sysw(&m, CP0_STATUS, 0);
+    run(&m, 0x00400FFCu, 8);
+    EQ64(m.cpu.pc, 0x00401004u, "the branch and its slot ran");
+    EQ64(gpr(&m, T2), 1, "the slot");
+    uam_machine_fini(&m);
+}
+
 /* ---- interrupts ---------------------------------------------------------------------- */
 
 static void test_irq_compat(void)
@@ -1254,6 +1314,8 @@ int main(void)
         test_slot_hooks(jit);
         test_modes(jit);
         test_priv_data(jit);
+        test_tlb_page(jit);
+        test_tlb_fetch_slot(jit);
         test_irq_vectored(jit);
         test_wait(jit);
         test_tlb(jit);

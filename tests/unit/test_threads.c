@@ -213,8 +213,14 @@ static uint64_t ppc_work(int idx)
     return h;
 }
 
+/* Translation changes of a processor: whole (xlate_gen) and of one page (xlate_pages). */
+static uint64_t xlate_moves(const uam_cpu *cpu)
+{
+    return (uint64_t)cpu->xlate_gen + cpu->xlate_pages;
+}
+
 /* The invalidation reaches the machine's other processor (spinning, so nothing else
- * moves its translation generation) and no processor of another machine. */
+ * changes its translations) and no processor of another machine. */
 static void test_ppc_broadcast(void)
 {
     uam_machine a, b;
@@ -222,11 +228,11 @@ static void test_ppc_broadcast(void)
     ppc_machine(&b, 0);
     uam_cpu *a1 = uam_machine_cpu(&a, 1);
     a1->pc = PPC_CODE + 0x10;
-    const uint32_t a1_gen = a1->xlate_gen;
-    const uint32_t b0_gen = b.cpu.xlate_gen, b1_gen = uam_machine_cpu(&b, 1)->xlate_gen;
+    const uint64_t a1_moves = xlate_moves(a1);
+    const uint64_t b0_moves = xlate_moves(&b.cpu), b1_moves = xlate_moves(uam_machine_cpu(&b, 1));
     uam_exec_run(&a.exec, 1000);
-    CHECK(a1->xlate_gen != a1_gen, "ppc: tlbie on processor 0 reaches processor 1");
-    CHECK(b.cpu.xlate_gen == b0_gen && uam_machine_cpu(&b, 1)->xlate_gen == b1_gen,
+    CHECK(xlate_moves(a1) != a1_moves, "ppc: tlbie on processor 0 reaches processor 1");
+    CHECK(xlate_moves(&b.cpu) == b0_moves && xlate_moves(uam_machine_cpu(&b, 1)) == b1_moves,
           "ppc: tlbie stays in its machine");
     uam_machine_fini(&a);
     uam_machine_fini(&b);

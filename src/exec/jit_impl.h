@@ -73,7 +73,7 @@ typedef struct jit_slot {
 /* A write-set data-TLB tag with this bit is a page that holds translated code: the
  * inline probe (tag == vpage) never matches it; the store's miss path does, and stores
  * inline if no byte falls in a line that holds code (the host's code-page store stubs). */
-#define DTLB_CODE (UINT64_C(1) << 62)
+#define DTLB_CODE UAM_DTLB_CODE
 
 /* The privilege classes given a data-TLB set of their own choosing (uam_jit). */
 #define DTLB_CLASSES 32u

@@ -27,6 +27,17 @@ void x86_tlb_flush(uam_cpu *cpu)
         s->tlb[i].vpage = UINT64_MAX;
 }
 
+void x86_tlb_flush_page(uam_cpu *cpu, uint64_t va)
+{
+    x86_state *s = x86_st(cpu);
+    for (unsigned i = 0; i < X86_TLB_SIZE; i++) {
+        x86_tlb_ent *t = &s->tlb[i];
+        const unsigned sh = t->shift > 12 ? t->shift : 12;
+        if (t->vpage != UINT64_MAX && t->vpage >> (sh - 12) == va >> sh)
+            t->vpage = UINT64_MAX;
+    }
+}
+
 /* A page-table read: a data access as the processor emits it (SMRAM decode included). */
 static bool rd_phys(uam_cpu *cpu, uint64_t pa, unsigned size, uint64_t *v)
 {
@@ -138,7 +149,7 @@ static bool x86_perm_ok(unsigned perm, uam_xlate_kind kind, bool user, const x86
 
 /* Translate with an explicit privilege: user = a CPL-3 access. */
 static uam_status xlate(uam_cpu *cpu, uint64_t va, uam_xlate_kind kind, bool user,
-                        uint64_t *pa, uint32_t *fault)
+                        uint64_t *pa, uint32_t *fault, unsigned *page_shift)
 {
     x86_state *s = x86_st(cpu);
     uint64_t vpage = va >> 12;
@@ -147,15 +158,16 @@ static uam_status xlate(uam_cpu *cpu, uint64_t va, uam_xlate_kind kind, bool use
     uint64_t ppage = 0;
     bool cached = t->vpage == vpage && t->gen == cpu->xlate_gen;
 
+    unsigned shift = 12;
     if (cached) {
         perm = t->perm;
         ppage = t->ppage;
+        shift = t->shift;
     }
 
     for (;;) {
         if (!cached) {
             uint64_t base;
-            unsigned shift;
             uint32_t f;
             if (!walk(cpu, va, &base, &shift, &perm, &f)) {
                 *fault = f | (kind == UAM_XLATE_STORE ? PFEC_W : 0) | (user ? PFEC_U : 0) |
@@ -167,6 +179,7 @@ static uam_status xlate(uam_cpu *cpu, uint64_t va, uam_xlate_kind kind, bool use
                 t->vpage = vpage;
                 t->ppage = ppage;
                 t->perm = (uint8_t)perm;
+                t->shift = (uint8_t)shift;
                 t->gen = cpu->xlate_gen;
             }
         }
@@ -192,6 +205,7 @@ static uam_status xlate(uam_cpu *cpu, uint64_t va, uam_xlate_kind kind, bool use
     }
 
     *pa = ppage | (va & 0xFFF);
+    *page_shift = shift;
     return UAM_OK;
 }
 
@@ -315,7 +329,9 @@ uam_status x86_translate(uam_cpu *cpu, uint64_t vaddr, uam_xlate_kind kind, uam_
     } else {
         out->fixed = false;
         bool user = kind != UAM_XLATE_DEBUG && x86_priv_cpl(cpu->priv) == 3;
-        st = xlate(cpu, vaddr, kind, user, &out->paddr, &out->fault);
+        unsigned shift = 12;
+        st = xlate(cpu, vaddr, kind, user, &out->paddr, &out->fault, &shift);
+        out->page_shift = shift > 12 ? (uint8_t)shift : 0;
     }
     if (st != UAM_OK || kind == UAM_XLATE_DEBUG)
         return st;
@@ -349,7 +365,9 @@ static uam_status lin_access(uam_cpu *cpu, uint64_t lin, unsigned size, uint64_t
         if (s->cr0 & CR0_PG) {
             uint32_t fault = 0;
             bool user = !sup && x86_priv_cpl(cpu->priv) == 3;
-            if (xlate(cpu, va, write ? UAM_XLATE_STORE : UAM_XLATE_LOAD, user, &pa, &fault) != UAM_OK) {
+            unsigned shift;
+            if (xlate(cpu, va, write ? UAM_XLATE_STORE : UAM_XLATE_LOAD, user, &pa, &fault, &shift)
+                != UAM_OK) {
                 s->cr2 = va;
                 return x86_raise(cpu, X86_EXC_PF, true, fault);
             }

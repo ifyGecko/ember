@@ -932,6 +932,56 @@ static void test_priv_data(bool jit)
     uam_machine_fini(&m);
 }
 
+/* INVLPG after a PTE change: the page's new frame is read, the page beside it keeps its
+ * data-TLB entry (one fill), with no flush and translated code kept. Then a 2 MiB page
+ * remapped and invalidated through one address: every page of it moves. */
+static void test_invlpg_page(bool jit)
+{
+    uam_machine m;
+    machine(&m, NULL, jit);
+    long64(&m);
+    /* 2-4 MiB through a page table at PT + 0x3000, identity; 4-6 MiB a 2 MiB page at 0 */
+    wr(&m, PT + 0x2008, 8, (PT + 0x3000) | 3);
+    for (uint32_t i = 0; i < 512; i++)
+        wr(&m, PT + 0x3000 + 8 * i, 8, (0x200000 + 0x1000 * i) | 3);
+    wr(&m, PT + 0x2010, 8, 0x000000 | 0x83);
+    sysw(&m, X86_SR_CR3, PT);
+    wr(&m, 0x200100, 4, 0x11);
+    wr(&m, 0x201100, 4, 0x22);
+    wr(&m, 0x205100, 4, 0x33);
+    PUT(&m, CODE, 0x8B, 0x03, 0x8B, 0x8B, 0x00, 0x10, 0x00, 0x00, SPIN);  /* mov eax,[rbx]; mov ecx,[rbx+0x1000] */
+    PUT(&m, CODE + 0x20, 0x0F, 0x01, 0x3B,                                /* invlpg [rbx] */
+        0x8B, 0x03, 0x8B, 0x8B, 0x00, 0x10, 0x00, 0x00, SPIN);
+    setgpr(&m, X86_RBX, 0x200100);
+    for (int k = 0; k < 2; k++) {
+        run(&m, CODE, 10);
+        EQ64(m.cpu.pc, CODE + 8, "the loads ran");
+    }
+    EQ64(gpr(&m, X86_RAX), 0x11, "the page");
+    const uint64_t flushes = m.cpu.dtlb_flushes, fills = m.exec.stats.jit_dtlb_fills;
+    const uint32_t xgen = m.cpu.xlate_gen;
+    wr(&m, PT + 0x3000, 8, 0x205000 | 3);
+    run(&m, CODE + 0x20, 10);
+    EQ64(m.cpu.pc, CODE + 0x2B, "INVLPG and the loads ran");
+    EQ64(gpr(&m, X86_RAX), 0x33, "the page: its new frame");
+    EQ64(gpr(&m, X86_RCX), 0x22, "the page beside it as it was");
+    EQ64(m.cpu.dtlb_flushes, flushes, "no data-TLB flush");
+    EQ64(m.cpu.xlate_gen, xgen, "translated code kept");
+    EQ64(m.exec.stats.jit_dtlb_fills, fills + (jit ? 1 : 0), "one fill: the page's");
+
+    /* the 2 MiB page at 4 MiB: frame 0, then frame 2 MiB; INVLPG names its first page */
+    setgpr(&m, X86_RBX, 0x400100);
+    for (int k = 0; k < 2; k++)
+        run(&m, CODE, 10);
+    EQ64(gpr(&m, X86_RAX), rd(&m, 0x100, 4), "the first page of the 2 MiB page");
+    EQ64(gpr(&m, X86_RCX), rd(&m, 0x1100, 4), "its second page");
+    wr(&m, PT + 0x2010, 8, 0x200000 | 0x83);
+    run(&m, CODE + 0x20, 10);
+    EQ64(gpr(&m, X86_RAX), 0x11, "its first page moved");
+    EQ64(gpr(&m, X86_RCX), 0x22, "its second page moved too");
+    uam_machine_fini(&m);
+}
+
 /* ---- SMM ------------------------------------------------------------------------- */
 
 static void test_smm_intel(bool jit)
@@ -1857,6 +1907,7 @@ int main(void)
         test_prot_exceptions(jit);
         test_long_exceptions(jit);
         test_priv_data(jit);
+        test_invlpg_page(jit);
         test_smm_intel(jit);
         test_smm_amd(jit);
         test_smm_code_chk(jit);
