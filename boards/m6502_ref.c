@@ -100,8 +100,8 @@ static uam_status m6502_ref_build(uam_machine *m, const uam_board_config *cfg)
 
     uam_device *uart = uam_uart16550_create("uart0", cfg->console);
     uam_device *test = uam_test_finisher_create("test", uam_machine_stop_cb, m);
-    uam_device *timer0 = uam_gptimer_create("timer0", &m->sched);
-    uam_device *timer1 = uam_gptimer_create("timer1", &m->sched);
+    uam_device *timer0 = uam_gptimer_create("timer0", uam_machine_clock(m));
+    uam_device *timer1 = uam_gptimer_create("timer1", uam_machine_clock(m));
     if ((st = add(m, uart)) != UAM_OK || (st = add(m, test)) != UAM_OK || (st = add(m, timer0)) != UAM_OK
         || (st = add(m, timer1)) != UAM_OK)
         return st;

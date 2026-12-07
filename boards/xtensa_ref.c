@@ -90,8 +90,8 @@ static uam_status build(uam_machine *m, const uam_board_config *cfg, const uam_i
     if ((st = uam_bus_map_ram(&m->bus, "ram", RAM_BASE, cfg->ram_size ? cfg->ram_size : RAM_SIZE)) != UAM_OK)
         return st;
     uam_device *uart = uam_uart16550_create("uart0", cfg->console);
-    uam_device *t0 = uam_gptimer_create("timer0", &m->sched);
-    uam_device *t1 = uam_gptimer_create("timer1", &m->sched);
+    uam_device *t0 = uam_gptimer_create("timer0", uam_machine_clock(m));
+    uam_device *t1 = uam_gptimer_create("timer1", uam_machine_clock(m));
     uam_device *test = uam_test_finisher_create("test", uam_machine_stop_cb, m);
     if ((st = attach(m, uart, UART_BASE, UAM_UART16550_SIZE)) != UAM_OK
         || (st = attach(m, t0, TIMER0_BASE, UAM_GPTIMER_SIZE)) != UAM_OK

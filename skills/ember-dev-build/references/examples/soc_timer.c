@@ -2,7 +2,7 @@
  * soc_timer.c - <SoC> timer @ phys 0x........: a free-running 32-bit up-counter with one
  * compare-match interrupt. Driver: sysClkInt 0x........ acks STATUS, adds the period to
  * COMPARE. The counter is derived from virtual time, so it never needs ticking: ember
- * fires the scheduler timer at the exact tick the match happens.
+ * fires its timer at the exact tick the match happens.
  */
 #include <stdlib.h>
 
@@ -17,7 +17,7 @@
 
 typedef struct soc_timer {
     uam_device  dev;
-    uam_sched  *sched;
+    uam_clock  *clock;
     uam_signal  irq;
     uam_timer   match;          /* initialised once at create, re-armed, never re-initialised */
     uint64_t    ticks_per_count;
@@ -29,7 +29,7 @@ static soc_timer *to_timer(uam_device *d) { return UAM_CONTAINER_OF(d, soc_timer
 
 static uint64_t count64(soc_timer *t)
 {
-    return (uam_sched_now(t->sched) - t->base) / t->ticks_per_count;
+    return (uam_clock_now(t->clock) - t->base) / t->ticks_per_count;
 }
 
 static void update(soc_timer *t)
@@ -43,7 +43,7 @@ static void arm(soc_timer *t)
     uint64_t c = count64(t);
     uint32_t delta = t->compare - (uint32_t)c;
     uint64_t steps = delta ? delta : UINT64_C(1) << 32;
-    uam_timer_arm(t->sched, &t->match, t->base + (c + steps) * t->ticks_per_count);
+    uam_clock_arm(t->clock, &t->match, t->base + (c + steps) * t->ticks_per_count);
 }
 
 /* One-shot: the driver re-programs COMPARE for the next tick. The hardware would match
@@ -90,10 +90,10 @@ static void timer_reset(uam_brick *brick, uam_reset_kind kind)
     uam_device *d = uam_device_of(brick);
     (void)kind;
     soc_timer *t = to_timer(d);
-    t->base = uam_sched_now(t->sched);
+    t->base = uam_clock_now(t->clock);
     t->compare = UINT32_MAX;
     t->ctrl = t->status = 0;
-    uam_timer_cancel(t->sched, &t->match);   /* nothing armed until the guest asks */
+    uam_clock_cancel(t->clock, &t->match);   /* nothing armed until the guest asks */
     update(t);
 }
 
@@ -101,7 +101,7 @@ static void timer_destroy(uam_brick *brick)
 {
     uam_device *d = uam_device_of(brick);
     soc_timer *t = to_timer(d);
-    uam_timer_cancel(t->sched, &t->match);
+    uam_clock_cancel(t->clock, &t->match);
     free(t);
 }
 
@@ -139,13 +139,13 @@ static const uam_device_ops soc_timer_ops = {
     .write = timer_write,
 };
 
-uam_device *soc_timer_create(const char *name, uam_sched *sched, uint64_t ticks_per_count)
+uam_device *soc_timer_create(const char *name, uam_clock *clock, uint64_t ticks_per_count)
 {
     soc_timer *t = calloc(1, sizeof(*t));
     if (!t)
         return NULL;
     uam_device_init(&t->dev, &soc_timer_ops, name);
-    t->sched = sched;
+    t->clock = clock;
     t->ticks_per_count = ticks_per_count ? ticks_per_count : 1;
     uam_signal_init(&t->irq);
     uam_timer_init(&t->match, match_fired, t);

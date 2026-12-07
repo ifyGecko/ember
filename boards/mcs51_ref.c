@@ -130,7 +130,7 @@ static uam_status mcs51_ref_build(uam_machine *m, const uam_board_config *cfg)
 
     const bool cip = md->cfg->sfrpage != 0;
     const unsigned all_pages = cip ? 16 : 1;
-    uam_device *timer = uam_mcs51_timer_create("timer", &m->sched);
+    uam_device *timer = uam_mcs51_timer_create("timer", uam_machine_clock(m));
     uam_device *serial = uam_mcs51_serial_create("serial0", cfg->console);
     uam_device *test = uam_test_finisher_create("test", uam_machine_stop_cb, m);
     if ((st = add(m, timer)) != UAM_OK || (st = add(m, serial)) != UAM_OK || (st = add(m, test)) != UAM_OK)

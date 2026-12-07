@@ -37,7 +37,7 @@ enum { LVT_TIMER = 0, LVT_THERM, LVT_PERF, LVT_LINT0, LVT_LINT1, LVT_ERR, LVT_CM
 
 typedef struct lapic {
     uam_device dev;
-    uam_sched *sched;
+    uam_clock *clock;
     uint64_t   tick_hz, bus_hz;
     uam_signal intr, nmi, smi, init;
     struct uam_apic_bus *bus;
@@ -257,14 +257,14 @@ static unsigned divisor(const lapic *a)
 
 static uint64_t bus_now(lapic *a)
 {
-    return uam_clock_from_ticks(uam_sched_now(a->sched), a->tick_hz, a->bus_hz);
+    return uam_clock_from_ticks(uam_clock_now(a->clock), a->tick_hz, a->bus_hz);
 }
 
 static unsigned timer_mode(const lapic *a) { return (a->lvt[LVT_TIMER] >> 17) & 3; }
 
 static uint64_t tsc_now(lapic *a)
 {
-    return a->tsc ? a->tsc(a->tsc_ctx) : uam_sched_now(a->sched);
+    return a->tsc ? a->tsc(a->tsc_ctx) : uam_clock_now(a->clock);
 }
 
 static uint32_t timer_current(lapic *a)
@@ -280,13 +280,13 @@ static uint32_t timer_current(lapic *a)
 
 static void arm_timer(lapic *a)
 {
-    uam_timer_cancel(a->sched, &a->timer);
+    uam_clock_cancel(a->clock, &a->timer);
     if (timer_mode(a) == TMODE_DEADLINE) {
         if (!a->deadline)
             return;
-        uint64_t now = uam_sched_now(a->sched), tsc = tsc_now(a);
+        uint64_t now = uam_clock_now(a->clock), tsc = tsc_now(a);
         uint64_t wait = a->deadline > tsc ? a->deadline - tsc : 0;   /* the TSC counts ticks */
-        uam_timer_arm(a->sched, &a->timer, wait > UINT64_MAX - now ? UINT64_MAX : now + wait);
+        uam_clock_arm(a->clock, &a->timer, wait > UINT64_MAX - now ? UINT64_MAX : now + wait);
         return;
     }
     if (!a->timer_running || !a->timer_init)
@@ -294,7 +294,7 @@ static void arm_timer(lapic *a)
     uint64_t period = (uint64_t)a->timer_init * divisor(a);
     uint64_t done = bus_now(a) - a->timer_start;
     uint64_t next = a->timer_start + (done / period + 1) * period;
-    uam_timer_arm(a->sched, &a->timer, uam_clock_to_ticks(next, a->tick_hz, a->bus_hz));
+    uam_clock_arm(a->clock, &a->timer, uam_clock_to_ticks(next, a->tick_hz, a->bus_hz));
 }
 
 static void timer_fired(void *ctx)
@@ -476,7 +476,7 @@ static void lapic_reset(uam_brick *brick, uam_reset_kind kind)
     a->hw_enabled = true;
     a->lint[0] = lint0;
     a->lint[1] = lint1;
-    uam_timer_cancel(a->sched, &a->timer);
+    uam_clock_cancel(a->clock, &a->timer);
     update(a);
 }
 
@@ -484,7 +484,7 @@ static void lapic_destroy(uam_brick *brick)
 {
     uam_device *d = uam_device_of(brick);
     lapic *a = from_dev(d);
-    uam_timer_cancel(a->sched, &a->timer);
+    uam_clock_cancel(a->clock, &a->timer);
     free(a);
 }
 
@@ -546,14 +546,14 @@ static const uam_device_ops lapic_ops = {
     .impl_min = 4, .impl_max = 4, .read = lapic_read, .write = lapic_write,
 };
 
-uam_device *uam_lapic_create(const char *name, uam_sched *sched, uint64_t tick_hz,
+uam_device *uam_lapic_create(const char *name, uam_clock *clock, uint64_t tick_hz,
                              uint64_t bus_hz, uint8_t apic_id)
 {
     lapic *a = calloc(1, sizeof(*a));
     if (!a)
         return NULL;
     uam_device_init(&a->dev, &lapic_ops, name);
-    a->sched = sched;
+    a->clock = clock;
     a->tick_hz = tick_hz ? tick_hz : 1000000000u;
     a->bus_hz = bus_hz ? bus_hz : 100000000u;
     a->id = apic_id;

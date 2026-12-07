@@ -469,7 +469,7 @@ static uam_status build(uam_machine *m, const uam_board_config *cfg)
     for (unsigned i = 0; i < b->ncpu; i++) {
         uam_cpu *cpu = uam_machine_cpu(m, i);
         snprintf(b->lapic_name[i], sizeof(b->lapic_name[i]), i ? "lapic%u" : "lapic", i);
-        uam_device *l = uam_lapic_create(b->lapic_name[i], &m->sched, BOARD_TICK_HZ, apic_hz,
+        uam_device *l = uam_lapic_create(b->lapic_name[i], uam_machine_clock(m), BOARD_TICK_HZ, apic_hz,
                                          (uint8_t)i);
         if ((st = add(m, l)) != UAM_OK || (st = uam_apic_bus_add(abus, l)) != UAM_OK)
             return st;
@@ -501,9 +501,9 @@ static uam_status build(uam_machine *m, const uam_board_config *cfg)
     uam_ioapic_set_target(ioapic, uam_apic_bus_deliver, abus);
 
     /* timers and the RTC/CMOS */
-    uam_device *pit = uam_i8254_create("pit", &m->sched, BOARD_TICK_HZ);
-    uam_device *rtc = uam_mc146818_create("rtc", &m->sched, BOARD_TICK_HZ, BOARD_RTC_EPOCH);
-    uam_device *hpet = uam_hpet_create("hpet", &m->sched, BOARD_TICK_HZ);
+    uam_device *pit = uam_i8254_create("pit", uam_machine_clock(m), BOARD_TICK_HZ);
+    uam_device *rtc = uam_mc146818_create("rtc", uam_machine_clock(m), BOARD_TICK_HZ, BOARD_RTC_EPOCH);
+    uam_device *hpet = uam_hpet_create("hpet", uam_machine_clock(m), BOARD_TICK_HZ);
     if ((st = add(m, pit)) != UAM_OK || (st = add(m, rtc)) != UAM_OK || (st = add(m, hpet)) != UAM_OK)
         return st;
     if ((st = map_io(m, "pit", 0x40, 4, uam_i8254_ports(pit))) != UAM_OK ||
@@ -570,7 +570,7 @@ static uam_status build(uam_machine *m, const uam_board_config *cfg)
                           .boot_flash = boot, .smm_view = UAM_X86_SMM_VIEW,
                           .smram_window = board_smram_window, .smram_ctx = m };
     uam_device *mch = q35_mch_create("mch", &mc);
-    uam_device *lpc = ich9_lpc_create("lpc", pci, &m->bus, &m->sched, BOARD_TICK_HZ, UAM_X86_PIO_BASE);
+    uam_device *lpc = ich9_lpc_create("lpc", pci, &m->bus, uam_machine_clock(m), BOARD_TICK_HZ, UAM_X86_PIO_BASE);
     if ((st = add(m, mch)) != UAM_OK || (st = add(m, lpc)) != UAM_OK ||
         (st = map_io(m, "apm", 0xB2, 2, ich9_apm(lpc))) != UAM_OK)
         return st;

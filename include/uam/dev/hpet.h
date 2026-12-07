@@ -14,14 +14,14 @@
 #define UAM_DEV_HPET_H
 
 #include "uam/device.h"
-#include "uam/sched.h"
+#include "uam/clock.h"
 #include "uam/signal.h"
 
 #define UAM_HPET_SIZE   0x400u
 #define UAM_HPET_HZ     14318180u
 #define UAM_HPET_TIMERS 3u
 
-uam_device *uam_hpet_create(const char *name, uam_sched *sched, uint64_t tick_hz);
+uam_device *uam_hpet_create(const char *name, uam_clock *clock, uint64_t tick_hz);
 /* Interrupt sinks: `route(ctx, ioapic_pin, level)` and `legacy(ctx, isa_irq, level)`.
  * `route_cap` is the set of I/O APIC pins the board wired (bit n = pin n). */
 void        uam_hpet_set_sinks(uam_device *dev, uam_signal_sink route, void *route_ctx,

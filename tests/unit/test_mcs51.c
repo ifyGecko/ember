@@ -350,7 +350,7 @@ static void test_timer(void)
 {
     uam_machine m;
     machine(&m, &uam_mcs51_8051_ref);
-    uam_device *t = uam_mcs51_timer_create("timer", &m.sched);
+    uam_device *t = uam_mcs51_timer_create("timer", uam_machine_clock(&m));
     CHECK(t != NULL, "create");
     CHECK(uam_machine_add_device(&m, t) == UAM_OK, "place the device");
     t->brick.type->reset(&t->brick, UAM_RESET_SYSTEM);

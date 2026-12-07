@@ -24,7 +24,7 @@
 #include "uam/bus.h"
 #include "uam/dev/pci.h"
 #include "uam/device.h"
-#include "uam/sched.h"
+#include "uam/clock.h"
 #include "uam/signal.h"
 
 #define ICH9_LPC_DID  0x2918u
@@ -32,7 +32,7 @@
 
 /* io_base: where the I/O port space is on the system bus (UAM_X86_PIO_BASE). */
 uam_device *ich9_lpc_create(const char *name, uam_pci_bus *pci, uam_bus *sys,
-                            uam_sched *sched, uint64_t tick_hz, uint64_t io_base);
+                            uam_clock *clock, uint64_t tick_hz, uint64_t io_base);
 uam_device *ich9_apm(uam_device *lpc);                 /* 2 bytes: APM_CNT, APM_STS */
 /* RST_CNT at 0xCF9: give it to uam_pci_cam_passthrough, which passes it the accesses to
  * CONFIG_ADDRESS (0xCF8-0xCFB) other than a dword. */

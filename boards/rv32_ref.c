@@ -69,7 +69,7 @@ static uam_status rv32_ref_build(uam_machine *m, const uam_board_config *cfg)
         return st;
 
     uam_device *test = uam_test_finisher_create("test", uam_machine_stop_cb, m);
-    uam_device *clint = uam_clint_create_harts("clint", &m->sched, ncpu);
+    uam_device *clint = uam_clint_create_harts("clint", uam_machine_clock(m), ncpu);
     uam_device *plic = uam_plic_create("plic", RV32REF_PLIC_SOURCES, 2 * ncpu);
     uam_device *uart = uam_uart16550_create("uart0", cfg->console);
 

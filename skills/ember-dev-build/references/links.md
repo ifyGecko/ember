@@ -35,7 +35,7 @@ includes only `uam/link.h` (allowed for devices, `check-layering.sh` knows it).
 ```c
 /* board.c: --link bus0=...  ->  the controller's port (NULL: not given, nothing connected) */
 uam_link_port *port = uam_board_config_link(cfg, "bus0");
-uam_device *ctl = my_ctl_create("ctl0", &m->sched, port);
+uam_device *ctl = my_ctl_create("ctl0", uam_machine_clock(m), port);
 
 /* my_ctl.c */
 static bool ctl_can_receive(void *ctx) { return ((my_ctl *)ctx)->rx_count < RX_DEPTH; }

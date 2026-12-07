@@ -127,7 +127,7 @@ static uam_status pic_ref_build(uam_machine *m, const uam_board_config *cfg)
 
     uam_device *uart = uam_uart16550_create("uart0", cfg->console);
     uam_device *test = uam_test_finisher_create("test", uam_machine_stop_cb, m);
-    uam_device *timer = md->timer ? uam_gptimer_create("timer0", &m->sched) : NULL;
+    uam_device *timer = md->timer ? uam_gptimer_create("timer0", uam_machine_clock(m)) : NULL;
     if (!uart || !test || (md->timer && !timer)) {
         if (uart) uart->brick.type->destroy(&uart->brick);
         if (test) test->brick.type->destroy(&test->brick);

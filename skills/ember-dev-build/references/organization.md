@@ -149,11 +149,11 @@ Ember's dependency rules (its `docs/architecture.md`, section 3) apply to your f
 
 | file | may include |
 |---|---|
-| device files | `uam/common.h access.h device.h signal.h sched.h chardev.h netdev.h blockdev.h state.h bus.h`, stock device headers `uam/dev/*.h`, other device headers of the project |
+| device files | `uam/common.h access.h device.h signal.h clock.h chardev.h netdev.h blockdev.h state.h bus.h`, stock device headers `uam/dev/*.h`, other device headers of the project |
 | `*_board.[ch]`, `*_hle.[ch]`, `*_heap.[ch]`, `main.c` | any public ember header except `uam/host.h` |
 
 A device never sees the CPU, the ISA, the executor, the machine or the host. What it needs
-from them arrives as a **parameter from the board**: a `uam_sched *` for time, a `uam_bus *`
+from them arrives as a **parameter from the board**: a `uam_clock *` for time, a `uam_bus *`
 for DMA, a `uam_chardev *` / `uam_netdev *` for host I/O, a callback (`uam_finish_fn`) to end
 the run, a `uam_signal` it raises for interrupts and chip resets, a number for its clock.
 Its snapshot state goes through its own `save`/`restore` ops (`uam/state.h`). That is what

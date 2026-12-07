@@ -185,7 +185,7 @@ static uam_status build(uam_machine *m, const uam_board_config *cfg)
                                   &(uam_map_attrs){ .endian = UAM_ACC_BE })) != UAM_OK)
         return st;
     uam_device *uart = soc_uart_create("uart0", con_soc ? cfg->console : NULL);
-    uam_device *timer = soc_timer_create("timer", &m->sched, 4);
+    uam_device *timer = soc_timer_create("timer", uam_machine_clock(m), 4);
     uam_device *intc = soc_intc_create("intc");
     uam_device *rst = soc_reset_create("rst");
     if ((st = attach(m, uart, 0x18030000, SOC_UART_SIZE)) != UAM_OK

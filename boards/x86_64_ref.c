@@ -316,7 +316,7 @@ static uam_status x86_ref_build(uam_machine *m, const uam_board_config *cfg)
     for (unsigned i = 0; i < b->ncpu; i++) {
         uam_cpu *cpu = uam_machine_cpu(m, i);
         snprintf(b->lapic_name[i], sizeof(b->lapic_name[i]), i ? "lapic%u" : "lapic", i);
-        uam_device *l = uam_lapic_create(b->lapic_name[i], &m->sched, TICK_HZ, apic_hz, (uint8_t)i);
+        uam_device *l = uam_lapic_create(b->lapic_name[i], uam_machine_clock(m), TICK_HZ, apic_hz, (uint8_t)i);
         if ((st = add(m, l)) != UAM_OK || (st = uam_apic_bus_add(abus, l)) != UAM_OK)
             return st;
         b->lapic[i] = l;
@@ -348,8 +348,8 @@ static uam_status x86_ref_build(uam_machine *m, const uam_board_config *cfg)
     uam_ioapic_set_target(ioapic, uam_apic_bus_deliver, abus);
 
     /* timers, RTC/CMOS */
-    uam_device *pit = uam_i8254_create("pit", &m->sched, TICK_HZ);
-    uam_device *rtc = uam_mc146818_create("rtc", &m->sched, TICK_HZ, RTC_EPOCH);
+    uam_device *pit = uam_i8254_create("pit", uam_machine_clock(m), TICK_HZ);
+    uam_device *rtc = uam_mc146818_create("rtc", uam_machine_clock(m), TICK_HZ, RTC_EPOCH);
     if ((st = add(m, pit)) != UAM_OK || (st = add(m, rtc)) != UAM_OK)
         return st;
     if ((st = map_io(m, "pit", 0x40, 4, uam_i8254_ports(pit))) != UAM_OK ||
@@ -362,7 +362,7 @@ static uam_status x86_ref_build(uam_machine *m, const uam_board_config *cfg)
     cmos_memory(rtc, low);
 
     /* HPET: comparators route to any I/O APIC pin, or replace IRQ 0/8 */
-    uam_device *hpet = uam_hpet_create("hpet", &m->sched, TICK_HZ);
+    uam_device *hpet = uam_hpet_create("hpet", uam_machine_clock(m), TICK_HZ);
     if ((st = add(m, hpet)) != UAM_OK ||
         (st = uam_bus_map_mmio(&m->bus, "hpet", HPET_BASE, UAM_HPET_SIZE, hpet)) != UAM_OK)
         return st;

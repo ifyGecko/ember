@@ -2,7 +2,7 @@
  * hpet.c - High Precision Event Timer (uam/dev/hpet.h).
  *
  * The main counter is derived from virtual time while enabled. Each enabled
- * comparator arms a scheduler timer for the exact counter value it matches;
+ * comparator arms a timer for the exact counter value it matches;
  * a periodic comparator then advances by its period. Level-triggered
  * interrupts hold their line until software clears the timer's status bit.
  */
@@ -33,7 +33,7 @@ typedef struct hpet_timer {
 
 typedef struct hpet {
     uam_device dev;
-    uam_sched *sched;
+    uam_clock *clock;
     uint64_t   tick_hz;
     uint64_t   gen_conf, isr;
     uint64_t   counter_base;   /* counter value at counter_start (while enabled) or frozen */
@@ -49,7 +49,7 @@ static hpet *from_dev(uam_device *d) { return UAM_CONTAINER_OF(d, hpet, dev); }
 
 static uint64_t cycles(hpet *h)
 {
-    return uam_clock_from_ticks(uam_sched_now(h->sched), h->tick_hz, UAM_HPET_HZ);
+    return uam_clock_from_ticks(uam_clock_now(h->clock), h->tick_hz, UAM_HPET_HZ);
 }
 
 static uint64_t counter(hpet *h)
@@ -115,7 +115,7 @@ static uint64_t width_mask(const hpet_timer *t)
 static void arm(hpet *h, unsigned i)
 {
     hpet_timer *t = &h->tm[i];
-    uam_timer_cancel(h->sched, &t->t);
+    uam_clock_cancel(h->clock, &t->t);
     if (!(h->gen_conf & CFG_ENABLE))
         return;
     uint64_t m = width_mask(t);
@@ -128,7 +128,7 @@ static void arm(hpet *h, unsigned i)
         return;                               /* beyond the end of virtual time */
     uint64_t at = uam_clock_to_ticks(now_c + delta, h->tick_hz, UAM_HPET_HZ);
     if (at != UINT64_MAX)
-        uam_timer_arm(h->sched, &t->t, at);
+        uam_clock_arm(h->clock, &t->t, at);
 }
 
 static void timer_fired(void *ctx)
@@ -259,7 +259,7 @@ static void hpet_reset(uam_brick *brick, uam_reset_kind kind)
     hpet *h = from_dev(d);
     for (unsigned i = 0; i < UAM_HPET_TIMERS; i++) {
         drive(h, i, false);
-        uam_timer_cancel(h->sched, &h->tm[i].t);
+        uam_clock_cancel(h->clock, &h->tm[i].t);
         h->tm[i].config = TN_SIZE_CAP | (i == 0 ? TN_PER_CAP : 0);
         h->tm[i].cmp = ~0ull;
         h->tm[i].period = 0;
@@ -274,7 +274,7 @@ static void hpet_destroy(uam_brick *brick)
     uam_device *d = uam_device_of(brick);
     hpet *h = from_dev(d);
     for (unsigned i = 0; i < UAM_HPET_TIMERS; i++)
-        uam_timer_cancel(h->sched, &h->tm[i].t);
+        uam_clock_cancel(h->clock, &h->tm[i].t);
     free(h);
 }
 
@@ -324,13 +324,13 @@ static const uam_device_ops hpet_ops = {
     .impl_min = 4, .impl_max = 8, .read = hpet_read, .write = hpet_write,
 };
 
-uam_device *uam_hpet_create(const char *name, uam_sched *sched, uint64_t tick_hz)
+uam_device *uam_hpet_create(const char *name, uam_clock *clock, uint64_t tick_hz)
 {
     hpet *h = calloc(1, sizeof(*h));
     if (!h)
         return NULL;
     uam_device_init(&h->dev, &hpet_ops, name);
-    h->sched = sched;
+    h->clock = clock;
     h->tick_hz = tick_hz ? tick_hz : 1000000000u;
     for (unsigned i = 0; i < UAM_HPET_TIMERS; i++) {
         h->tm[i].h = h;

@@ -2,7 +2,7 @@
  * clint.c - RISC-V ACLINT MSWI + MTIMER for one or more harts (uam/dev/clint.h).
  *
  * mtime is derived from virtual time, so it never needs ticking. The timer
- * line is level-high while mtime >= mtimecmp; a scheduler timer fires at the
+ * line is level-high while mtime >= mtimecmp; a timer fires at the
  * exact tick the comparison becomes true. All harts share mtime; each has its
  * own msip and mtimecmp.
  */
@@ -24,7 +24,7 @@ typedef struct clint_hart {
 
 typedef struct clint {
     uam_device  dev;
-    uam_sched  *sched;
+    uam_clock  *clock;
     uint64_t    time_offset;  /* mtime = now + time_offset (mtime is writable) */
     unsigned    n_harts;
     clint_hart  hart[];
@@ -32,21 +32,21 @@ typedef struct clint {
 
 static clint *to_clint(uam_device *d) { return UAM_CONTAINER_OF(d, clint, dev); }
 
-static uint64_t mtime(clint *c) { return uam_sched_now(c->sched) + c->time_offset; }
+static uint64_t mtime(clint *c) { return uam_clock_now(c->clock) + c->time_offset; }
 
 /* Re-evaluate a hart's timer comparison and (re)arm its wake-up. */
 static void update_timer(clint_hart *h)
 {
     clint *c = h->c;
     if (mtime(c) >= h->mtimecmp) {
-        uam_timer_cancel(c->sched, &h->timer);
+        uam_clock_cancel(c->clock, &h->timer);
         uam_signal_set(&h->mtip_line, 1);
     } else {
         uam_signal_set(&h->mtip_line, 0);
         if (h->mtimecmp == UINT64_MAX)
-            uam_timer_cancel(c->sched, &h->timer); /* "never": no wake-up needed */
+            uam_clock_cancel(c->clock, &h->timer); /* "never": no wake-up needed */
         else
-            uam_timer_arm(c->sched, &h->timer, h->mtimecmp - c->time_offset);
+            uam_clock_arm(c->clock, &h->timer, h->mtimecmp - c->time_offset);
     }
 }
 
@@ -105,7 +105,7 @@ static uam_status clint_write(uam_device *d, uint64_t off, unsigned size, uint64
         update_timer(h);
     } else if (off >= OFF_MTIME && off < OFF_MTIME + 8 && size <= 8 - (off & 7)) {
         uint64_t t = write64(mtime(c), off, size, v);
-        c->time_offset = t - uam_sched_now(c->sched);
+        c->time_offset = t - uam_clock_now(c->clock);
         for (unsigned i = 0; i < c->n_harts; i++)
             update_timer(&c->hart[i]);
     }
@@ -132,7 +132,7 @@ static void clint_destroy(uam_brick *brick)
     uam_device *d = uam_device_of(brick);
     clint *c = to_clint(d);
     for (unsigned i = 0; i < c->n_harts; i++)
-        uam_timer_cancel(c->sched, &c->hart[i].timer);
+        uam_clock_cancel(c->clock, &c->hart[i].timer);
     free(c);
 }
 
@@ -194,7 +194,7 @@ static const uam_device_ops clint_ops = {
     .write = clint_write,
 };
 
-uam_device *uam_clint_create_harts(const char *name, uam_sched *sched, unsigned n_harts)
+uam_device *uam_clint_create_harts(const char *name, uam_clock *clock, unsigned n_harts)
 {
     if (n_harts < 1 || n_harts > UAM_CLINT_MAX_HARTS)
         return NULL;
@@ -202,7 +202,7 @@ uam_device *uam_clint_create_harts(const char *name, uam_sched *sched, unsigned 
     if (!c)
         return NULL;
     uam_device_init(&c->dev, &clint_ops, name);
-    c->sched = sched;
+    c->clock = clock;
     c->n_harts = n_harts;
     for (unsigned i = 0; i < n_harts; i++) {
         clint_hart *h = &c->hart[i];
@@ -215,9 +215,9 @@ uam_device *uam_clint_create_harts(const char *name, uam_sched *sched, unsigned 
     return &c->dev;
 }
 
-uam_device *uam_clint_create(const char *name, uam_sched *sched)
+uam_device *uam_clint_create(const char *name, uam_clock *clock)
 {
-    return uam_clint_create_harts(name, sched, 1);
+    return uam_clint_create_harts(name, clock, 1);
 }
 
 uam_signal *uam_clint_hart_msip_line(uam_device *d, unsigned hart)

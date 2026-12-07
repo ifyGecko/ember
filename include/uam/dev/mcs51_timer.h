@@ -22,12 +22,12 @@
 #define UAM_DEV_MCS51_TIMER_H
 
 #include "uam/device.h"
-#include "uam/sched.h"
+#include "uam/clock.h"
 #include "uam/signal.h"
 
 #define UAM_MCS51_TIMER_SIZE 6u
 
-uam_device *uam_mcs51_timer_create(const char *name, uam_sched *sched);
+uam_device *uam_mcs51_timer_create(const char *name, uam_clock *clock);
 /* Source k (0 IE0, 1 TF0, 2 IE1, 3 TF1). */
 uam_signal *uam_mcs51_timer_irq(uam_device *dev, unsigned k);
 /* The core took source k (0..3; others are ignored). */

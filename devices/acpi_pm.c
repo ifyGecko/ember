@@ -4,7 +4,7 @@
  *
  * The PM timer is derived from virtual time. TMR_STS is evaluated lazily from
  * the number of top-bit toggles since it was last cleared; while TMR_EN is
- * set a scheduler timer is armed for the next toggle so the SCI is raised on
+ * set a timer is armed for the next toggle so the SCI is raised on
  * time.
  */
 #include <stdlib.h>
@@ -20,7 +20,7 @@
 
 typedef struct acpi_pm {
     uam_device         dev;
-    uam_sched         *sched;
+    uam_clock         *clock;
     uint64_t           tick_hz;
     uam_acpi_pm_layout lay;
     uam_acpi_pm_hooks  hooks;
@@ -35,7 +35,7 @@ static acpi_pm *from_dev(uam_device *d) { return UAM_CONTAINER_OF(d, acpi_pm, de
 
 static uint64_t cycles(acpi_pm *p)
 {
-    return uam_clock_from_ticks(uam_sched_now(p->sched), p->tick_hz, UAM_ACPI_PM_TMR_HZ);
+    return uam_clock_from_ticks(uam_clock_now(p->clock), p->tick_hz, UAM_ACPI_PM_TMR_HZ);
 }
 
 static unsigned tmr_bits(const acpi_pm *p) { return p->lay.tmr_32bit ? 32 : 24; }
@@ -64,10 +64,10 @@ static void update(acpi_pm *p)
 {
     bool ev = (pm1_sts(p) & p->pm1_en & PM1_EN_MASK) || gpe_pending(p);
     uam_signal_set(&p->sci, (p->pm1_cnt & 1) && ev);
-    uam_timer_cancel(p->sched, &p->timer);
+    uam_clock_cancel(p->clock, &p->timer);
     if ((p->pm1_en & UAM_ACPI_PM1_TMR) && !(pm1_sts(p) & UAM_ACPI_PM1_TMR)) {
         uint64_t next = (p->tmr_epoch + 1) << (tmr_bits(p) - 1);
-        uam_timer_arm(p->sched, &p->timer, uam_clock_to_ticks(next, p->tick_hz, UAM_ACPI_PM_TMR_HZ));
+        uam_clock_arm(p->clock, &p->timer, uam_clock_to_ticks(next, p->tick_hz, UAM_ACPI_PM_TMR_HZ));
     }
 }
 
@@ -188,7 +188,7 @@ static void pm_destroy(uam_brick *brick)
 {
     uam_device *d = uam_device_of(brick);
     acpi_pm *p = from_dev(d);
-    uam_timer_cancel(p->sched, &p->timer);
+    uam_clock_cancel(p->clock, &p->timer);
     free(p);
 }
 
@@ -224,7 +224,7 @@ static const uam_device_ops pm_ops = {
     .read = pm_read, .write = pm_write,
 };
 
-uam_device *uam_acpi_pm_create(const char *name, uam_sched *sched, uint64_t tick_hz,
+uam_device *uam_acpi_pm_create(const char *name, uam_clock *clock, uint64_t tick_hz,
                                const uam_acpi_pm_layout *layout, const uam_acpi_pm_hooks *hooks)
 {
     if (layout->gpe0 != UAM_ACPI_PM_ABSENT && (layout->gpe0_len > 16 || (layout->gpe0_len & 1)))
@@ -233,7 +233,7 @@ uam_device *uam_acpi_pm_create(const char *name, uam_sched *sched, uint64_t tick
     if (!p)
         return NULL;
     uam_device_init(&p->dev, &pm_ops, name);
-    p->sched = sched;
+    p->clock = clock;
     p->tick_hz = tick_hz ? tick_hz : 1000000000u;
     p->lay = *layout;
     if (p->lay.gpe0 == UAM_ACPI_PM_ABSENT)

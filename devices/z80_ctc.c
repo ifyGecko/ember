@@ -22,7 +22,7 @@ typedef struct ctc_chan {
 
 typedef struct z80_ctc {
     uam_device dev;
-    uam_sched *sched;
+    uam_clock *clock;
     uam_signal irq;
     uint8_t    vector;
     ctc_chan   ch[4];
@@ -59,7 +59,7 @@ static void start_timer(z80_ctc *t, ctc_chan *c, uint64_t when)
     c->running = true;
     c->armed = false;
     c->t0 = when;
-    uam_timer_arm(t->sched, &c->t, when + (uint64_t)c->tc * presc(c));
+    uam_clock_arm(t->clock, &c->t, when + (uint64_t)c->tc * presc(c));
 }
 
 static void chan_fired(z80_ctc *t, unsigned i)
@@ -79,7 +79,7 @@ static uint8_t chan_read(z80_ctc *t, ctc_chan *c)
         return (uint8_t)c->count;
     if (!c->running)
         return (uint8_t)c->tc;
-    const uint64_t done = (uam_sched_now(t->sched) - c->t0) / presc(c);
+    const uint64_t done = (uam_clock_now(t->clock) - c->t0) / presc(c);
     return (uint8_t)(c->tc - (done % c->tc));
 }
 
@@ -94,8 +94,8 @@ static void chan_write(z80_ctc *t, unsigned i, uint8_t v)
             if (c->ctrl & C_TRIG) {
                 c->armed = true;
             } else {
-                uam_timer_cancel(t->sched, &c->t);
-                start_timer(t, c, uam_sched_now(t->sched));
+                uam_clock_cancel(t->clock, &c->t);
+                start_timer(t, c, uam_clock_now(t->clock));
             }
         }
         return;
@@ -110,7 +110,7 @@ static void chan_write(z80_ctc *t, unsigned i, uint8_t v)
     if (!(v & C_IE))
         c->ip = false;
     if (v & C_RESET) {
-        uam_timer_cancel(t->sched, &c->t);
+        uam_clock_cancel(t->clock, &c->t);
         c->running = c->armed = false;
     }
     update_irq(t);
@@ -139,7 +139,7 @@ static void ctc_reset(uam_brick *brick, uam_reset_kind kind)
     z80_ctc *t = to_ctc(d);
     for (unsigned i = 0; i < 4; i++) {
         ctc_chan *c = &t->ch[i];
-        uam_timer_cancel(t->sched, &c->t);
+        uam_clock_cancel(t->clock, &c->t);
         c->ctrl = C_RESET;
         c->tc = 256;
         c->count = 0;
@@ -155,7 +155,7 @@ static void ctc_destroy(uam_brick *brick)
     uam_device *d = uam_device_of(brick);
     z80_ctc *t = to_ctc(d);
     for (unsigned i = 0; i < 4; i++)
-        uam_timer_cancel(t->sched, &t->ch[i].t);
+        uam_clock_cancel(t->clock, &t->ch[i].t);
     free(t);
 }
 
@@ -203,15 +203,15 @@ static const uam_device_ops ctc_ops = {
     .impl_min = 1, .impl_max = 1, .read = ctc_read, .peek = ctc_read, .write = ctc_write,
 };
 
-uam_device *uam_z80_ctc_create(const char *name, uam_sched *sched)
+uam_device *uam_z80_ctc_create(const char *name, uam_clock *clock)
 {
-    if (!sched)
+    if (!clock)
         return NULL;
     z80_ctc *t = calloc(1, sizeof(*t));
     if (!t)
         return NULL;
     uam_device_init(&t->dev, &ctc_ops, name);
-    t->sched = sched;
+    t->clock = clock;
     static void (*const fns[4])(void *) = { fired0, fired1, fired2, fired3 };
     for (unsigned i = 0; i < 4; i++) {
         uam_timer_init(&t->ch[i].t, fns[i], t);
@@ -263,6 +263,6 @@ void uam_z80_ctc_trigger(uam_device *d, unsigned ch)
             zero(t, c);
         }
     } else if (c->armed) {
-        start_timer(t, c, uam_sched_now(t->sched));
+        start_timer(t, c, uam_clock_now(t->clock));
     }
 }

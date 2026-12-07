@@ -279,7 +279,7 @@ static void test_gptimer(void)
 {
     uam_machine m;
     machine(&m, &uam_avr_eplus_ref);
-    uam_device *t = uam_gptimer_create("timer", &m.sched);
+    uam_device *t = uam_gptimer_create("timer", uam_machine_clock(&m));
     CHECK(t != NULL, "create");
     CHECK(uam_machine_add_device(&m, t) == UAM_OK, "place the device");
     timer_level = timer_edges = 0;

@@ -113,7 +113,7 @@ static uam_status avr_ref_build(uam_machine *m, const uam_board_config *cfg)
 
     uam_device *uart = uam_uart16550_create("uart0", cfg->console);
     uam_device *test = uam_test_finisher_create("test", uam_machine_stop_cb, m);
-    uam_device *timer = uam_gptimer_create("timer0", &m->sched);
+    uam_device *timer = uam_gptimer_create("timer0", uam_machine_clock(m));
     if (!uart || !test || !timer) {
         if (uart) uart->brick.type->destroy(&uart->brick);
         if (test) test->brick.type->destroy(&test->brick);

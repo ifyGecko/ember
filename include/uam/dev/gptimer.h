@@ -17,12 +17,12 @@
 #define UAM_DEV_GPTIMER_H
 
 #include "uam/device.h"
-#include "uam/sched.h"
+#include "uam/clock.h"
 #include "uam/signal.h"
 
 #define UAM_GPTIMER_SIZE 0x10u
 
-uam_device *uam_gptimer_create(const char *name, uam_sched *sched);
+uam_device *uam_gptimer_create(const char *name, uam_clock *clock);
 uam_signal *uam_gptimer_irq(uam_device *dev);
 /* Clear IF, as a CPU that acknowledges the interrupt in hardware does (AVR vectors). */
 void        uam_gptimer_ack(uam_device *dev);

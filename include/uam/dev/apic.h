@@ -35,7 +35,7 @@
 #define UAM_DEV_APIC_H
 
 #include "uam/device.h"
-#include "uam/sched.h"
+#include "uam/clock.h"
 #include "uam/signal.h"
 
 #define UAM_LAPIC_SIZE   0x1000u
@@ -55,7 +55,7 @@ typedef void (*uam_apic_msg_fn)(void *ctx, uint8_t vector, unsigned mode, bool l
 typedef void (*uam_apic_eoi_fn)(void *ctx, uint8_t vector);
 
 /* ---- local APIC ---- */
-uam_device *uam_lapic_create(const char *name, uam_sched *sched, uint64_t tick_hz,
+uam_device *uam_lapic_create(const char *name, uam_clock *clock, uint64_t tick_hz,
                              uint64_t bus_hz, uint8_t apic_id);
 uam_signal *uam_lapic_intr_line(uam_device *dev);
 uam_signal *uam_lapic_nmi_line(uam_device *dev);

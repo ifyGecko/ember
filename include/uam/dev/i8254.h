@@ -13,12 +13,12 @@
 #define UAM_DEV_I8254_H
 
 #include "uam/device.h"
-#include "uam/sched.h"
+#include "uam/clock.h"
 #include "uam/signal.h"
 
 #define UAM_I8254_HZ 1193182u
 
-uam_device *uam_i8254_create(const char *name, uam_sched *sched, uint64_t tick_hz);
+uam_device *uam_i8254_create(const char *name, uam_clock *clock, uint64_t tick_hz);
 uam_device *uam_i8254_ports(uam_device *dev);   /* the device itself */
 uam_device *uam_i8254_port61(uam_device *dev);
 uam_signal *uam_i8254_irq_line(uam_device *dev);

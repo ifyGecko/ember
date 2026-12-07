@@ -5,7 +5,7 @@
  * counter remembers the device cycle it started at, and its value and output
  * follow from the cycles elapsed since. Counter 0's interrupt edges (the end
  * of each period in modes 2 and 3, terminal count in modes 0 and 4) come from
- * a scheduler timer armed for the exact cycle.
+ * a timer armed for the exact cycle.
  *
  * Modes 0-5, the latch and read-back commands, and the LSB/MSB access
  * sequences are implemented. Mode 3 counts by one per cycle when read (the
@@ -38,7 +38,7 @@ typedef struct counter {
 typedef struct i8254 {
     uam_device dev;
     uam_device p61;
-    uam_sched *sched;
+    uam_clock *clock;
     uint64_t   tick_hz;
     uam_signal irq;
     uam_timer  timer;      /* counter 0 output edges */
@@ -50,7 +50,7 @@ static i8254 *from_p61(uam_device *d) { return UAM_CONTAINER_OF(d, i8254, p61); 
 
 static uint64_t cycles_now(i8254 *p)
 {
-    return uam_clock_from_ticks(uam_sched_now(p->sched), p->tick_hz, UAM_I8254_HZ);
+    return uam_clock_from_ticks(uam_clock_now(p->clock), p->tick_hz, UAM_I8254_HZ);
 }
 
 static uint64_t elapsed(i8254 *p, const counter *c)
@@ -91,7 +91,7 @@ static bool out(i8254 *p, const counter *c)
 static void update_irq(i8254 *p)
 {
     counter *c = &p->c[0];
-    uam_timer_cancel(p->sched, &p->timer);
+    uam_clock_cancel(p->clock, &p->timer);
     if (!c->loaded || !c->running) {
         uam_signal_set(&p->irq, out(p, c));
         return;
@@ -115,7 +115,7 @@ static void update_irq(i8254 *p)
         next = c->start + c->n;
         break;
     }
-    uam_timer_arm(p->sched, &p->timer, uam_clock_to_ticks(next, p->tick_hz, UAM_I8254_HZ));
+    uam_clock_arm(p->clock, &p->timer, uam_clock_to_ticks(next, p->tick_hz, UAM_I8254_HZ));
 }
 
 static void timer_fired(void *ctx)
@@ -297,7 +297,7 @@ static void pit_reset(uam_brick *brick, uam_reset_kind kind)
     i8254 *p = from_dev(d);
     for (unsigned i = 0; i < 3; i++)
         p->c[i] = (counter){ .gate = i != 2, .rw = 3 };
-    uam_timer_cancel(p->sched, &p->timer);
+    uam_clock_cancel(p->clock, &p->timer);
     uam_signal_set(&p->irq, 0);
 }
 
@@ -305,7 +305,7 @@ static void pit_destroy(uam_brick *brick)
 {
     uam_device *d = uam_device_of(brick);
     i8254 *p = from_dev(d);
-    uam_timer_cancel(p->sched, &p->timer);
+    uam_clock_cancel(p->clock, &p->timer);
     free(p);
 }
 
@@ -360,14 +360,14 @@ static const uam_device_ops p61_ops = {
     .impl_min = 1, .impl_max = 1, .read = p61_read, .write = p61_write,
 };
 
-uam_device *uam_i8254_create(const char *name, uam_sched *sched, uint64_t tick_hz)
+uam_device *uam_i8254_create(const char *name, uam_clock *clock, uint64_t tick_hz)
 {
     i8254 *p = calloc(1, sizeof(*p));
     if (!p)
         return NULL;
     uam_device_init(&p->dev, &pit_ops, name);
     uam_device_init(&p->p61, &p61_ops, name);
-    p->sched = sched;
+    p->clock = clock;
     p->tick_hz = tick_hz ? tick_hz : 1000000000u;
     uam_signal_init(&p->irq);
     uam_timer_init(&p->timer, timer_fired, p);

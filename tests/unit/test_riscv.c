@@ -602,7 +602,7 @@ static void test_wfi(bool jit)
 
 static uam_device *add_clint(uam_machine *m, unsigned harts)
 {
-    uam_device *d = uam_clint_create_harts("clint", &m->sched, harts);
+    uam_device *d = uam_clint_create_harts("clint", uam_machine_clock(m), harts);
     CHECK(d != NULL, "CLINT");
     CHECK(uam_machine_add_device(m, d) == UAM_OK, "place the device");
     CHECK(uam_bus_map_mmio(&m->bus, "clint", CLINT, UAM_CLINT_SIZE, d) == UAM_OK, "map CLINT");
@@ -676,13 +676,13 @@ static void test_clint(void)
 {
     uam_machine m;
     CHECK(uam_machine_init(&m, &uam_isa_rv32) == UAM_OK, "init");
-    uam_device *d = uam_clint_create_harts("clint", &m.sched, 2);
+    uam_device *d = uam_clint_create_harts("clint", uam_machine_clock(&m), 2);
     CHECK(uam_machine_add_device(&m, d) == UAM_OK, "place the device");
     uam_machine_reset(&m, 0);
     uam_signal *msip0 = uam_clint_hart_msip_line(d, 0), *msip1 = uam_clint_hart_msip_line(d, 1);
     uam_signal *mtip0 = uam_clint_hart_mtip_line(d, 0), *mtip1 = uam_clint_hart_mtip_line(d, 1);
     CHECK(msip1 && mtip1 && !uam_clint_hart_msip_line(d, 2), "two harts' lines");
-    CHECK(uam_clint_create_harts("x", &m.sched, 0) == NULL, "a CLINT needs a hart");
+    CHECK(uam_clint_create_harts("x", uam_machine_clock(&m), 0) == NULL, "a CLINT needs a hart");
     EQ64(dev_rd(d, 0x4000, 4) & dev_rd(d, 0x400C, 4), 0xFFFFFFFFu, "mtimecmp all ones after reset");
     dev_wr(d, 4, 4, 0xFF);
     CHECK(dev_rd(d, 4, 4) == 1 && msip1->level && !msip0->level, "hart 1's msip: bit 0, its line only");

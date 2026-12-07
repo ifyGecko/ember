@@ -37,7 +37,7 @@ typedef struct lpc {
     uam_device   apm_view, rc_view, rcrb_view;
     uam_pci_func fn;
     uam_bus     *sys;
-    uam_sched   *sched;
+    uam_clock   *clock;
     uint64_t     tick_hz, io_base;
     uam_signal   smi, reset;
     uam_region  *pm_region, *rcrb_region;
@@ -488,7 +488,7 @@ static const uam_device_ops rcrb_ops = {
 };
 
 uam_device *ich9_lpc_create(const char *name, uam_pci_bus *pci, uam_bus *sys,
-                                uam_sched *sched, uint64_t tick_hz, uint64_t io_base)
+                                uam_clock *clock, uint64_t tick_hz, uint64_t io_base)
 {
     lpc *l = calloc(1, sizeof(*l));
     if (!l)
@@ -498,13 +498,13 @@ uam_device *ich9_lpc_create(const char *name, uam_pci_bus *pci, uam_bus *sys,
     uam_device_init(&l->rc_view, &rc_ops, name);
     uam_device_init(&l->rcrb_view, &rcrb_ops, name);
     l->sys = sys;
-    l->sched = sched;
+    l->clock = clock;
     l->tick_hz = tick_hz ? tick_hz : 1000000000u;
     l->io_base = io_base;
     uam_signal_init(&l->smi);
     uam_acpi_pm_hooks hooks = { .ctx = l, .sleep = ich9_sleep, .read = ich9_pm_read,
                                 .write = ich9_pm_write };
-    l->acpi = uam_acpi_pm_create(name, sched, l->tick_hz, &ich9_acpi_layout, &hooks);
+    l->acpi = uam_acpi_pm_create(name, clock, l->tick_hz, &ich9_acpi_layout, &hooks);
     if (!l->acpi) {
         free(l);
         return NULL;

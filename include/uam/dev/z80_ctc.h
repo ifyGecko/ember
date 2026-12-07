@@ -24,12 +24,12 @@
 #define UAM_DEV_Z80_CTC_H
 
 #include "uam/device.h"
-#include "uam/sched.h"
+#include "uam/clock.h"
 #include "uam/signal.h"
 
 #define UAM_Z80_CTC_SIZE 4u
 
-uam_device *uam_z80_ctc_create(const char *name, uam_sched *sched);
+uam_device *uam_z80_ctc_create(const char *name, uam_clock *clock);
 uam_signal *uam_z80_ctc_irq(uam_device *dev);
 /* True while the CTC asks for the interrupt (its line is high). */
 bool        uam_z80_ctc_pending(uam_device *dev);

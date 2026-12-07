@@ -9,7 +9,7 @@ enum { CTRL_EN = 1u << 0, CTRL_PERIODIC = 1u << 1, CTRL_IE = 1u << 2, STATUS_IF 
 
 typedef struct gptimer {
     uam_device dev;
-    uam_sched *sched;
+    uam_clock *clock;
     uam_timer  t;
     uam_signal irq;
     uint32_t   ctrl, status, load;
@@ -26,10 +26,10 @@ static void update_irq(gptimer *g)
 /* Start a period now (if counting and LOAD is not 0). */
 static void start(gptimer *g)
 {
-    uam_timer_cancel(g->sched, &g->t);
+    uam_clock_cancel(g->clock, &g->t);
     if ((g->ctrl & CTRL_EN) && g->load) {
-        g->deadline = uam_sched_now(g->sched) + g->load;
-        uam_timer_arm(g->sched, &g->t, g->deadline);
+        g->deadline = uam_clock_now(g->clock) + g->load;
+        uam_clock_arm(g->clock, &g->t, g->deadline);
     }
 }
 
@@ -39,7 +39,7 @@ static void fired(void *ctx)
     g->status |= STATUS_IF;
     if (g->ctrl & CTRL_PERIODIC) {
         g->deadline += g->load;
-        uam_timer_arm(g->sched, &g->t, g->deadline);
+        uam_clock_arm(g->clock, &g->t, g->deadline);
     } else {
         g->ctrl &= ~CTRL_EN;
     }
@@ -55,7 +55,7 @@ static uam_status gpt_read(uam_device *d, uint64_t off, unsigned size, uint64_t 
     case 0x4: *val = g->status; break;
     case 0x8: *val = g->load; break;
     case 0xC: {
-        const uint64_t now = uam_sched_now(g->sched);
+        const uint64_t now = uam_clock_now(g->clock);
         *val = (g->ctrl & CTRL_EN) && g->load && g->deadline > now ? (uint32_t)(g->deadline - now) : 0;
         break;
     }
@@ -98,7 +98,7 @@ static void gpt_reset(uam_brick *brick, uam_reset_kind kind)
     uam_device *d = uam_device_of(brick);
     (void)kind;
     gptimer *g = to_gpt(d);
-    uam_timer_cancel(g->sched, &g->t);
+    uam_clock_cancel(g->clock, &g->t);
     g->ctrl = g->status = g->load = 0;
     g->deadline = 0;
     update_irq(g);
@@ -108,7 +108,7 @@ static void gpt_destroy(uam_brick *brick)
 {
     uam_device *d = uam_device_of(brick);
     gptimer *g = to_gpt(d);
-    uam_timer_cancel(g->sched, &g->t);
+    uam_clock_cancel(g->clock, &g->t);
     free(g);
 }
 
@@ -143,15 +143,15 @@ static const uam_device_ops gpt_ops = {
     .write_masked = gpt_write_masked,
 };
 
-uam_device *uam_gptimer_create(const char *name, uam_sched *sched)
+uam_device *uam_gptimer_create(const char *name, uam_clock *clock)
 {
-    if (!sched)
+    if (!clock)
         return NULL;
     gptimer *g = calloc(1, sizeof(*g));
     if (!g)
         return NULL;
     uam_device_init(&g->dev, &gpt_ops, name);
-    g->sched = sched;
+    g->clock = clock;
     uam_timer_init(&g->t, fired, g);
     uam_signal_init(&g->irq);
     return &g->dev;

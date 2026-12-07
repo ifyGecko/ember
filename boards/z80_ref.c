@@ -111,7 +111,7 @@ static uam_status z80_ref_build(uam_machine *m, const uam_board_config *cfg)
     if ((st = uam_bus_map_ram(&m->bus, "ram", 0, cfg->ram_size ? cfg->ram_size : 0x10000)) != UAM_OK)
         return st;
     b->uart = uam_uart16550_create("uart0", cfg->console);
-    b->ctc = uam_z80_ctc_create("ctc", &m->sched);
+    b->ctc = uam_z80_ctc_create("ctc", uam_machine_clock(m));
     uam_device *test = uam_test_finisher_create("test", uam_machine_stop_cb, m);
     if ((st = add(m, b->uart)) != UAM_OK || (st = add(m, b->ctc)) != UAM_OK || (st = add(m, test)) != UAM_OK)
         return st;

@@ -21,7 +21,7 @@
 #define UAM_DEV_ACPI_PM_H
 
 #include "uam/device.h"
-#include "uam/sched.h"
+#include "uam/clock.h"
 #include "uam/signal.h"
 
 #define UAM_ACPI_PM_TMR_HZ  3579545u
@@ -52,7 +52,7 @@ typedef struct uam_acpi_pm_hooks {
     uam_status (*write)(void *ctx, uint64_t off, unsigned size, uint64_t val);
 } uam_acpi_pm_hooks;
 
-uam_device *uam_acpi_pm_create(const char *name, uam_sched *sched, uint64_t tick_hz,
+uam_device *uam_acpi_pm_create(const char *name, uam_clock *clock, uint64_t tick_hz,
                                const uam_acpi_pm_layout *layout, const uam_acpi_pm_hooks *hooks);
 uam_signal *uam_acpi_pm_sci_line(uam_device *dev);
 /* Set PM1 status bits (power button, RTC alarm, wake). */

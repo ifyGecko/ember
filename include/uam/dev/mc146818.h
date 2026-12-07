@@ -14,10 +14,10 @@
 #define UAM_DEV_MC146818_H
 
 #include "uam/device.h"
-#include "uam/sched.h"
+#include "uam/clock.h"
 #include "uam/signal.h"
 
-uam_device *uam_mc146818_create(const char *name, uam_sched *sched, uint64_t tick_hz,
+uam_device *uam_mc146818_create(const char *name, uam_clock *clock, uint64_t tick_hz,
                                 uint64_t epoch);
 uam_device *uam_mc146818_bank0(uam_device *dev);   /* the device itself */
 uam_device *uam_mc146818_bank1(uam_device *dev);

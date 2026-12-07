@@ -2260,27 +2260,28 @@ static void test_destroy_cancels_timers(void)
     uint64_t icount = 0;
     uam_sched s;
     uam_sched_init(&s, &icount);
+    uam_clock clock = { .sched = &s };   /* a clock brick on s, outside any machine */
 
-    destroy_disarms(&s, &icount, uam_gptimer_create("gpt", &s),
+    destroy_disarms(&s, &icount, uam_gptimer_create("gpt", &clock),
                     (const dev_write[]){ { 0x8, 4, 100 }, { 0x0, 4, 1 } }, 2);
-    destroy_disarms(&s, &icount, uam_clint_create_harts("clint", &s, 2),
+    destroy_disarms(&s, &icount, uam_clint_create_harts("clint", &clock, 2),
                     (const dev_write[]){ { 0x4000, 8, 1u << 20 }, { 0x4008, 8, 1u << 21 } }, 2);
-    destroy_disarms(&s, &icount, uam_hpet_create("hpet", &s, 1000000000u),
+    destroy_disarms(&s, &icount, uam_hpet_create("hpet", &clock, 1000000000u),
                     (const dev_write[]){ { 0x108, 8, 1000 }, { 0x128, 8, 2000 }, { 0x10, 8, 1 } }, 3);
-    destroy_disarms(&s, &icount, uam_i8254_create("pit", &s, 1000000000u),
+    destroy_disarms(&s, &icount, uam_i8254_create("pit", &clock, 1000000000u),
                     (const dev_write[]){ { 3, 1, 0x34 }, { 0, 1, 0x00 }, { 0, 1, 0x10 } }, 3);
-    destroy_disarms(&s, &icount, uam_lapic_create("lapic", &s, 1000000000u, 100000000u, 0),
+    destroy_disarms(&s, &icount, uam_lapic_create("lapic", &clock, 1000000000u, 100000000u, 0),
                     (const dev_write[]){ { 0xF0, 4, 0x1FF }, { 0x320, 4, 0x20 }, { 0x380, 4, 1000 } }, 3);
-    destroy_disarms(&s, &icount, uam_mc146818_create("rtc", &s, 1000000000u, 0),
+    destroy_disarms(&s, &icount, uam_mc146818_create("rtc", &clock, 1000000000u, 0),
                     (const dev_write[]){ { 0, 1, 0x0B }, { 1, 1, 0x40 | 0x10 | 0x02 } }, 2);
-    destroy_disarms(&s, &icount, uam_mcs51_timer_create("t51", &s),
+    destroy_disarms(&s, &icount, uam_mcs51_timer_create("t51", &clock),
                     (const dev_write[]){ { 1, 1, 0x11 }, { 0, 1, 0x50 } }, 2);
-    destroy_disarms(&s, &icount, uam_z80_ctc_create("ctc", &s),
+    destroy_disarms(&s, &icount, uam_z80_ctc_create("ctc", &clock),
                     (const dev_write[]){ { 0, 1, 0x85 }, { 0, 1, 10 }, { 3, 1, 0x05 }, { 3, 1, 20 } }, 4);
     static const uam_acpi_pm_layout pm_lay = {
         .size = 0x20, .pm1_evt = 0, .pm1_cnt = 4, .pm_tmr = 8, .gpe0 = 0x10, .gpe0_len = 4,
     };
-    destroy_disarms(&s, &icount, uam_acpi_pm_create("pm", &s, 1000000000u, &pm_lay, NULL),
+    destroy_disarms(&s, &icount, uam_acpi_pm_create("pm", &clock, 1000000000u, &pm_lay, NULL),
                     (const dev_write[]){ { 2, 2, 1 } }, 1);
 }
 

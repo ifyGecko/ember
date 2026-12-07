@@ -26,7 +26,7 @@ enum { C_IRQF = 0x80, C_PF = 0x40, C_AF = 0x20, C_UF = 0x10 };
 typedef struct rtc {
     uam_device dev;
     uam_device bank1;
-    uam_sched *sched;
+    uam_clock *clock;
     uint64_t   tick_hz;
     uam_signal irq;
     uam_timer  periodic, second;
@@ -88,7 +88,7 @@ static int64_t join(const tm6 *t)
 
 /* ---- clock --------------------------------------------------------------- */
 
-static uint64_t vsecs(rtc *r) { return uam_sched_now(r->sched) / r->tick_hz; }
+static uint64_t vsecs(rtc *r) { return uam_clock_now(r->clock) / r->tick_hz; }
 
 static int64_t clock_now(rtc *r)
 {
@@ -152,16 +152,16 @@ static uint64_t periodic_ticks(rtc *r)
 
 static void arm_timers(rtc *r)
 {
-    uint64_t now = uam_sched_now(r->sched);
+    uint64_t now = uam_clock_now(r->clock);
     uint64_t p = periodic_ticks(r);
     if ((r->ram[REG_B] & B_PIE) && p)
-        uam_timer_arm(r->sched, &r->periodic, (now / p + 1) * p);
+        uam_clock_arm(r->clock, &r->periodic, (now / p + 1) * p);
     else
-        uam_timer_cancel(r->sched, &r->periodic);
+        uam_clock_cancel(r->clock, &r->periodic);
     if ((r->ram[REG_B] & (B_UIE | B_AIE)) && !(r->ram[REG_B] & B_SET))
-        uam_timer_arm(r->sched, &r->second, (vsecs(r) + 1) * r->tick_hz);
+        uam_clock_arm(r->clock, &r->second, (vsecs(r) + 1) * r->tick_hz);
     else
-        uam_timer_cancel(r->sched, &r->second);
+        uam_clock_cancel(r->clock, &r->second);
 }
 
 static void periodic_fired(void *ctx)
@@ -207,7 +207,7 @@ static uint8_t reg_read(rtc *r, unsigned i)
     case REG_YEAR: return to_reg(r, (unsigned)(t.year % 100));
     case REG_CENTURY: return to_reg(r, (unsigned)(t.year / 100));
     case REG_A: {
-        uint64_t frac = uam_sched_now(r->sched) % r->tick_hz;
+        uint64_t frac = uam_clock_now(r->clock) % r->tick_hz;
         bool uip = !(r->ram[REG_B] & B_SET) &&
                    frac >= r->tick_hz - uam_clock_to_ticks(244, r->tick_hz, 1000000);
         return (uint8_t)((r->ram[REG_A] & 0x7F) | (uip ? 0x80 : 0));
@@ -337,8 +337,8 @@ static void rtc_destroy(uam_brick *brick)
 {
     uam_device *d = uam_device_of(brick);
     rtc *r = from_dev(d);
-    uam_timer_cancel(r->sched, &r->periodic);
-    uam_timer_cancel(r->sched, &r->second);
+    uam_clock_cancel(r->clock, &r->periodic);
+    uam_clock_cancel(r->clock, &r->second);
     free(r);
 }
 
@@ -383,7 +383,7 @@ static const uam_device_ops bank1_ops = {
     .impl_min = 1, .impl_max = 1, .read = bank1_read, .write = bank1_write,
 };
 
-uam_device *uam_mc146818_create(const char *name, uam_sched *sched, uint64_t tick_hz,
+uam_device *uam_mc146818_create(const char *name, uam_clock *clock, uint64_t tick_hz,
                                 uint64_t epoch)
 {
     rtc *r = calloc(1, sizeof(*r));
@@ -391,7 +391,7 @@ uam_device *uam_mc146818_create(const char *name, uam_sched *sched, uint64_t tic
         return NULL;
     uam_device_init(&r->dev, &rtc_ops, name);
     uam_device_init(&r->bank1, &bank1_ops, name);
-    r->sched = sched;
+    r->clock = clock;
     r->tick_hz = tick_hz ? tick_hz : 1000000000u;
     r->epoch = epoch;
     uam_signal_init(&r->irq);

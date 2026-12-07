@@ -2,7 +2,7 @@
  * mcs51_timer.c - The 8051's Timer 0/1 and TCON (uam/dev/mcs51_timer.h).
  *
  * The counters advance lazily: every access first brings them up to the current tick,
- * and a scheduler timer is armed only for the next overflow that would set a flag that
+ * and a timer is armed only for the next overflow that would set a flag that
  * is still clear.
  */
 #include <stdlib.h>
@@ -14,7 +14,7 @@ enum { GATE = 0x8, CT = 0x4 };
 
 typedef struct m51timer {
     uam_device dev;
-    uam_sched *sched;
+    uam_clock *clock;
     uam_timer  t;
     uam_signal irq[4];      /* IE0, TF0, IE1, TF1 */
     uint8_t    tcon, tmod, tl[2], th[2];
@@ -95,7 +95,7 @@ static void update_irq(m51timer *m)
 /* Bring the counters up to now. */
 static void sync(m51timer *m)
 {
-    const uint64_t now = uam_sched_now(m->sched);
+    const uint64_t now = uam_clock_now(m->clock);
     const uint64_t n = now - m->last;
     m->last = now;
     if (!n)
@@ -111,7 +111,7 @@ static void sync(m51timer *m)
     }
 }
 
-/* Arm the scheduler timer for the next overflow that sets a clear flag. */
+/* Arm the timer for the next overflow that sets a clear flag. */
 static void schedule(m51timer *m)
 {
     uint64_t next = UINT64_MAX;
@@ -126,9 +126,9 @@ static void schedule(m51timer *m)
         if (d < next)
             next = d;
     }
-    uam_timer_cancel(m->sched, &m->t);
+    uam_clock_cancel(m->clock, &m->t);
     if (next != UINT64_MAX)
-        uam_timer_arm(m->sched, &m->t, m->last + next);
+        uam_clock_arm(m->clock, &m->t, m->last + next);
     update_irq(m);
 }
 
@@ -198,11 +198,11 @@ static void tm_reset(uam_brick *brick, uam_reset_kind kind)
     uam_device *d = uam_device_of(brick);
     (void)kind;
     m51timer *m = to_t(d);
-    uam_timer_cancel(m->sched, &m->t);
+    uam_clock_cancel(m->clock, &m->t);
     m->tcon = m->tmod = 0;
     m->tl[0] = m->tl[1] = m->th[0] = m->th[1] = 0;
     m->pin[0] = m->pin[1] = 1;
-    m->last = uam_sched_now(m->sched);
+    m->last = uam_clock_now(m->clock);
     update_irq(m);
 }
 
@@ -210,7 +210,7 @@ static void tm_destroy(uam_brick *brick)
 {
     uam_device *d = uam_device_of(brick);
     m51timer *m = to_t(d);
-    uam_timer_cancel(m->sched, &m->t);
+    uam_clock_cancel(m->clock, &m->t);
     free(m);
 }
 
@@ -246,20 +246,20 @@ static const uam_device_ops tm_ops = {
     .impl_min = 1, .impl_max = 1, .read = tm_read, .peek = tm_peek, .write = tm_write,
 };
 
-uam_device *uam_mcs51_timer_create(const char *name, uam_sched *sched)
+uam_device *uam_mcs51_timer_create(const char *name, uam_clock *clock)
 {
-    if (!sched)
+    if (!clock)
         return NULL;
     m51timer *m = calloc(1, sizeof(*m));
     if (!m)
         return NULL;
     uam_device_init(&m->dev, &tm_ops, name);
-    m->sched = sched;
+    m->clock = clock;
     uam_timer_init(&m->t, fired, m);
     for (unsigned k = 0; k < 4; k++)
         uam_signal_init(&m->irq[k]);
     m->pin[0] = m->pin[1] = 1;
-    m->last = uam_sched_now(sched);
+    m->last = uam_clock_now(clock);
     return &m->dev;
 }
 

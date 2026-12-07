@@ -139,14 +139,14 @@ Check a device with a split run (`snapshots.md`): the run must be identical
 when cut by `--save-snapshot` / `--load-snapshot` at any point.
 
 ### What a device may use
-Only the device-side interfaces: `uam/common.h access.h device.h signal.h sched.h chardev.h
+Only the device-side interfaces: `uam/common.h access.h device.h signal.h clock.h chardev.h
 netdev.h link.h blockdev.h state.h bus.h`, the stock device headers `uam/dev/*.h`, and other device
 headers of the project (`check-layering.sh` enforces this). Everything else comes from the board as a
 parameter:
 
 | need | parameter | use |
 |---|---|---|
-| time | `uam_sched *` | `uam_sched_now`, `uam_timer_init/arm/cancel` |
+| time | `uam_clock *` (the board passes `uam_machine_clock(m)`) | `uam_clock_now`, `uam_timer_init`, `uam_clock_arm/cancel` |
 | snapshot state | the `save`/`restore` ops | `uam_state_put_*` / `uam_state_get_*` (`uam/state.h`) |
 | an interrupt / GPIO / reset output | a `uam_signal` it owns | `uam_signal_set(&s->irq, level)`; the board connects it |
 | an input (interrupt controller, GPIO) | a sink function in its header | `void x_input(void *ctx, unsigned n, int level)` |
@@ -198,10 +198,10 @@ LED blink), read the **disassembly**.
   ticks/2, the PowerPC time base and decrementer every `tb_div` ticks, Xtensa CCOUNT, the ARM
   generic timer's count, AVR32 COUNT, the CLINT's `mtime` and the 8051 timers one per tick (one
   per instruction), the Z80 CTC one per 16 or 256 ticks.
-- Derive counters from `uam_sched_now()` (`examples/soc_timer.c`: `(now - base) /
+- Derive counters from `uam_clock_now()` (`examples/soc_timer.c`: `(now - base) /
   ticks_per_count`); never tick them in a loop.
-- `uam_timer_init` once at create; `uam_timer_arm(sched, &t, absolute_tick)` to (re)arm;
-  `uam_timer_cancel` in `reset` and `destroy`; save it in `save`. Never re-initialise an
+- `uam_timer_init` once at create; `uam_clock_arm(clock, &t, absolute_tick)` to (re)arm;
+  `uam_clock_cancel` in `reset` and `destroy`; save it in `save`. Never re-initialise an
   armed timer.
 - **Arm only what the guest asked for, one shot at a time.** An armed timer lets an idle hart
   skip ahead to it. With a one-shot timer, "line not wired" ends as a clean deadlock (exit
