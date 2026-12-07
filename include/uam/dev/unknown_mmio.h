@@ -1,7 +1,7 @@
 /*
  * uam/dev/unknown_mmio.h - Fallback for accesses that hit no mapped region.
  *
- * Installed with uam_bus_set_unmapped(). It receives absolute addresses and
+ * Installed with uam_space_set_unmapped(). It receives absolute addresses and
  * logs the first access to each address. That log is the to-do list during
  * firmware bring-up: every entry is a peripheral register the board does not
  * model yet.

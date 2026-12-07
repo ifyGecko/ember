@@ -9,8 +9,8 @@
  * the bring-up to-do list for that block.
  *
  *     uam_device *u = uam_unimp_create("gpio", 0x18040000);
- *     uam_bus_map_mmio_ex(bus, "gpio", 0x18040000, 0x10000, u,
- *                         &(uam_map_attrs){ .prio = UAM_PRIO_BACKGROUND });
+ *     uam_space_map_device_ex(space, "gpio", 0x18040000, 0x10000, u,
+ *                             &(uam_map_attrs){ .prio = UAM_PRIO_BACKGROUND });
  *
  * The global fallback for addresses no window covers stays unknown_mmio.h.
  * Per-register rules (uam/dev/mmio_stub.h) are mapped above windows, so a rule
