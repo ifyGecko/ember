@@ -75,7 +75,7 @@ static uam_status map_sfr(uam_machine *m, const char *name, unsigned sfr, uint64
 {
     uam_status st = UAM_OK;
     for (unsigned p = first; p < first + pages && st == UAM_OK; p++)
-        st = uam_bus_map_mmio(&m->bus, name, UAM_MCS51_SFR_BASE + p * 0x100u + sfr, size, d);
+        st = uam_space_map_device(uam_machine_space(m), name, UAM_MCS51_SFR_BASE + p * 0x100u + sfr, size, d);
     return st;
 }
 
@@ -110,8 +110,8 @@ static uam_status mcs51_ref_build(uam_machine *m, const uam_board_config *cfg)
     uam_status st = uam_machine_init(m, &uam_isa_mcs51);
     if (st != UAM_OK)
         return st;
-    m->board_name = "mcs51-ref";
-    m->reset_pc = 0;
+    uam_machine_set_board_name(m, "mcs51-ref");
+    uam_machine_set_reset_pc(m, 0);
     if ((st = uam_mcs51_configure(uam_machine_hart(m, 0), md->cfg)) != UAM_OK)
         return st;
 
@@ -120,11 +120,12 @@ static uam_status mcs51_ref_build(uam_machine *m, const uam_board_config *cfg)
     if (!erased)
         return UAM_ERR_NOMEM;
     memset(erased, 0xFF, md->code_size);
-    st = uam_bus_map_rom(&m->bus, "code", 0, md->code_size, erased, md->code_size);
+    uam_space *space = uam_machine_space(m);
+    st = uam_space_map_rom(space, "code", 0, md->code_size, erased, md->code_size);
     free(erased);
     if (st != UAM_OK)
         return st;
-    if ((st = uam_bus_map_ram(&m->bus, "xram", UAM_MCS51_XDATA_BASE, cfg->ram_size ? cfg->ram_size : XDATA_DEV))
+    if ((st = uam_space_map_ram(space, "xram", UAM_MCS51_XDATA_BASE, cfg->ram_size ? cfg->ram_size : XDATA_DEV))
         != UAM_OK)
         return st;
 
@@ -137,7 +138,7 @@ static uam_status mcs51_ref_build(uam_machine *m, const uam_board_config *cfg)
         return st;
     if ((st = map_sfr(m, "timer", UAM_MCS51_SFR_TCON, UAM_MCS51_TIMER_SIZE, timer, 0, 1)) != UAM_OK
         || (st = map_sfr(m, "serial0", UAM_MCS51_SFR_SCON, UAM_MCS51_SERIAL_SIZE, serial, 0, 1)) != UAM_OK
-        || (st = uam_bus_map_mmio(&m->bus, "test", UAM_MCS51_XDATA_BASE + XDATA_DEV, 0x10, test)) != UAM_OK)
+        || (st = uam_space_map_device(space, "test", UAM_MCS51_XDATA_BASE + XDATA_DEV, 0x10, test)) != UAM_OK)
         return st;
     static const char *const port_names[4] = { "p0", "p1", "p2", "p3" };
     for (unsigned i = 0; i < 4; i++) {
@@ -177,10 +178,10 @@ static uam_status mcs51_ref_build(uam_machine *m, const uam_board_config *cfg)
             return UAM_ERR_NOMEM;
         if ((st = uam_machine_add_device(m, um)) != UAM_OK)
             return st;
-        uam_bus_set_unmapped(&m->bus, um);
+        uam_space_set_unmapped(space, um);
     }
 
-    uam_machine_reset(m, m->reset_pc);
+    uam_machine_reset(m, uam_machine_reset_pc(m));
     return UAM_OK;
 }
 

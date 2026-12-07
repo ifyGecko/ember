@@ -61,8 +61,8 @@ static uam_status uart_input(void *ctx, uam_machine *m, const uint8_t *data, siz
 
 static void board_fini(uam_machine *m)
 {
-    free(m->board_data);
-    m->board_data = NULL;
+    free(uam_machine_board_data(m));
+    uam_machine_set_board_data(m, NULL, NULL);
 }
 
 static uam_status add(uam_machine *m, uam_device *d)
@@ -95,8 +95,8 @@ static uam_status z80_ref_build(uam_machine *m, const uam_board_config *cfg)
     uam_status st = uam_machine_init(m, &uam_isa_z80);
     if (st != UAM_OK)
         return st;
-    m->board_name = "z80-ref";
-    m->reset_pc = 0;
+    uam_machine_set_board_name(m, "z80-ref");
+    uam_machine_set_reset_pc(m, 0);
     if ((st = uam_z80_configure(uam_machine_hart(m, 0), model)) != UAM_OK
         || (st = uam_z80_set_io_decode(uam_machine_hart(m, 0), 0x00FF)) != UAM_OK)
         return st;
@@ -104,20 +104,20 @@ static uam_status z80_ref_build(uam_machine *m, const uam_board_config *cfg)
     z80_ref *b = calloc(1, sizeof(*b));
     if (!b)
         return UAM_ERR_NOMEM;
-    m->board_data = b;
-    m->board_fini = board_fini;
+    uam_machine_set_board_data(m, b, board_fini);
     b->hart = uam_machine_hart(m, 0);
 
-    if ((st = uam_bus_map_ram(&m->bus, "ram", 0, cfg->ram_size ? cfg->ram_size : 0x10000)) != UAM_OK)
+    uam_space *space = uam_machine_space(m);
+    if ((st = uam_space_map_ram(space, "ram", 0, cfg->ram_size ? cfg->ram_size : 0x10000)) != UAM_OK)
         return st;
     b->uart = uam_uart16550_create("uart0", cfg->console);
     b->ctc = uam_z80_ctc_create("ctc", uam_machine_clock(m));
     uam_device *test = uam_test_finisher_create("test", uam_machine_stop_cb, m);
     if ((st = add(m, b->uart)) != UAM_OK || (st = add(m, b->ctc)) != UAM_OK || (st = add(m, test)) != UAM_OK)
         return st;
-    if ((st = uam_bus_map_mmio(&m->bus, "uart0", UAM_Z80_IO_BASE + UART_PORT, UAM_UART16550_REGS, b->uart)) != UAM_OK
-        || (st = uam_bus_map_mmio(&m->bus, "ctc", UAM_Z80_IO_BASE + CTC_PORT, UAM_Z80_CTC_SIZE, b->ctc)) != UAM_OK
-        || (st = uam_bus_map_mmio(&m->bus, "test", UAM_Z80_IO_BASE + TEST_PORT, 0x10, test)) != UAM_OK)
+    if ((st = uam_space_map_device(space, "uart0", UAM_Z80_IO_BASE + UART_PORT, UAM_UART16550_REGS, b->uart)) != UAM_OK
+        || (st = uam_space_map_device(space, "ctc", UAM_Z80_IO_BASE + CTC_PORT, UAM_Z80_CTC_SIZE, b->ctc)) != UAM_OK
+        || (st = uam_space_map_device(space, "test", UAM_Z80_IO_BASE + TEST_PORT, 0x10, test)) != UAM_OK)
         return st;
 
     uam_signal_connect(uam_uart16550_irq_line(b->uart), int_sink, b, 0);
@@ -135,10 +135,10 @@ static uam_status z80_ref_build(uam_machine *m, const uam_board_config *cfg)
             return UAM_ERR_NOMEM;
         if ((st = uam_machine_add_device(m, um)) != UAM_OK)
             return st;
-        uam_bus_set_unmapped(&m->bus, um);
+        uam_space_set_unmapped(space, um);
     }
 
-    uam_machine_reset(m, m->reset_pc);
+    uam_machine_reset(m, uam_machine_reset_pc(m));
     return UAM_OK;
 }
 

@@ -90,11 +90,11 @@ static uam_status pic_ref_build(uam_machine *m, const uam_board_config *cfg)
     uam_status st = uam_machine_init(m, &uam_isa_pic);
     if (st != UAM_OK)
         return st;
-    m->board_name = "pic-ref";
+    uam_machine_set_board_name(m, "pic-ref");
     if ((st = uam_pic_configure(uam_machine_hart(m, 0), &pc)) != UAM_OK)
         return st;
     /* the reset vector: the last word on baseline */
-    m->reset_pc = pc.core == UAM_PIC_BASELINE ? 2u * (pc.prog_words - 1u) : 0;
+    uam_machine_set_reset_pc(m, pc.core == UAM_PIC_BASELINE ? 2u * (pc.prog_words - 1u) : 0);
 
     /* Program memory, erased (0xFF) until the image is loaded. */
     const uint32_t flash = 2u * pc.prog_words;
@@ -102,26 +102,27 @@ static uam_status pic_ref_build(uam_machine *m, const uam_board_config *cfg)
     if (!erased)
         return UAM_ERR_NOMEM;
     memset(erased, 0xFF, flash);
-    st = uam_bus_map_rom(&m->bus, "flash", 0, flash, erased, flash);
+    uam_space *space = uam_machine_space(m);
+    st = uam_space_map_rom(space, "flash", 0, flash, erased, flash);
     free(erased);
     if (st != UAM_OK)
         return st;
 
     const uint64_t data = UAM_PIC_DATA_BASE;
     const uint64_t ram = cfg->ram_size ? cfg->ram_size : md->ram_hi - md->ram_lo + 1u;
-    if ((st = uam_bus_map_ram(&m->bus, "ram", data + md->ram_lo, ram)) != UAM_OK)
+    if ((st = uam_space_map_ram(space, "ram", data + md->ram_lo, ram)) != UAM_OK)
         return st;
-    if (md->sfr_lo && (st = uam_bus_map_ram(&m->bus, "sfr-ram", data + md->sfr_lo, 0x1000u - md->sfr_lo)) != UAM_OK)
+    if (md->sfr_lo && (st = uam_space_map_ram(space, "sfr-ram", data + md->sfr_lo, 0x1000u - md->sfr_lo)) != UAM_OK)
         return st;
     if (pc.core == UAM_PIC_BASELINE
-        && (st = uam_bus_map_ram(&m->bus, "option-tris", data + UAM_PIC_SPECIAL, 0x20)) != UAM_OK)
+        && (st = uam_space_map_ram(space, "option-tris", data + UAM_PIC_SPECIAL, 0x20)) != UAM_OK)
         return st;
     const uam_map_attrs over = { .prio = 1 };
-    const uam_region *ramr = uam_bus_region(&m->bus, "ram");
+    const uam_region *ramr = uam_space_region(space, "ram");
     for (unsigned b = 1; b < md->common_banks; b++) {
         char name[24];
         snprintf(name, sizeof(name), "common%u", b);
-        if ((st = uam_bus_map_alias(&m->bus, name, data + b * 0x80u + 0x70u, 0x10, ramr, 0x70, &over)) != UAM_OK)
+        if ((st = uam_space_map_alias(space, name, data + b * 0x80u + 0x70u, 0x10, ramr, 0x70, &over)) != UAM_OK)
             return st;
     }
 
@@ -140,10 +141,10 @@ static uam_status pic_ref_build(uam_machine *m, const uam_board_config *cfg)
     if (timer && (st = uam_machine_add_device(m, timer)) != UAM_OK)
         return st;
     const uint64_t dev = data + md->dev_base;
-    if ((st = uam_bus_map_mmio_ex(&m->bus, "uart0", dev, 8, uart, &over)) != UAM_OK
-        || (st = uam_bus_map_mmio_ex(&m->bus, "test", dev + 0x08, 4, test, &over)) != UAM_OK)
+    if ((st = uam_space_map_device_ex(space, "uart0", dev, 8, uart, &over)) != UAM_OK
+        || (st = uam_space_map_device_ex(space, "test", dev + 0x08, 4, test, &over)) != UAM_OK)
         return st;
-    if (timer && (st = uam_bus_map_mmio_ex(&m->bus, "timer0", data + md->timer, UAM_GPTIMER_SIZE, timer, &over)) != UAM_OK)
+    if (timer && (st = uam_space_map_device_ex(space, "timer0", data + md->timer, UAM_GPTIMER_SIZE, timer, &over)) != UAM_OK)
         return st;
     if (pc.core != UAM_PIC_BASELINE)   /* baseline parts have no interrupts */
         uam_signal_connect(uam_uart16550_irq_line(uart), uam_cpu_irq_sink, uam_machine_hart(m, 0), UAM_PIC_IRQ_LOW);
@@ -161,10 +162,10 @@ static uam_status pic_ref_build(uam_machine *m, const uam_board_config *cfg)
             return UAM_ERR_NOMEM;
         if ((st = uam_machine_add_device(m, um)) != UAM_OK)
             return st;
-        uam_bus_set_unmapped(&m->bus, um);
+        uam_space_set_unmapped(space, um);
     }
 
-    uam_machine_reset(m, m->reset_pc);
+    uam_machine_reset(m, uam_machine_reset_pc(m));
     return UAM_OK;
 }
 

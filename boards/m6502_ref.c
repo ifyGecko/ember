@@ -80,8 +80,8 @@ static uam_status m6502_ref_build(uam_machine *m, const uam_board_config *cfg)
     uam_status st = uam_machine_init(m, &uam_isa_m6502);
     if (st != UAM_OK)
         return st;
-    m->board_name = "6502-ref";
-    m->reset_pc = ROM_BASE;
+    uam_machine_set_board_name(m, "6502-ref");
+    uam_machine_set_reset_pc(m, ROM_BASE);
     if ((st = uam_m6502_configure(uam_machine_hart(m, 0), md->cfg)) != UAM_OK)
         return st;
 
@@ -91,11 +91,12 @@ static uam_status m6502_ref_build(uam_machine *m, const uam_board_config *cfg)
     if (!erased)
         return UAM_ERR_NOMEM;
     memset(erased, 0xFF, rom);
-    st = uam_bus_map_rom(&m->bus, "rom", ROM_BASE, rom, erased, rom);
+    uam_space *space = uam_machine_space(m);
+    st = uam_space_map_rom(space, "rom", ROM_BASE, rom, erased, rom);
     free(erased);
     if (st != UAM_OK)
         return st;
-    if ((st = uam_bus_map_ram(&m->bus, "ram", 0, cfg->ram_size ? cfg->ram_size : IO_BASE)) != UAM_OK)
+    if ((st = uam_space_map_ram(space, "ram", 0, cfg->ram_size ? cfg->ram_size : IO_BASE)) != UAM_OK)
         return st;
 
     uam_device *uart = uam_uart16550_create("uart0", cfg->console);
@@ -105,10 +106,10 @@ static uam_status m6502_ref_build(uam_machine *m, const uam_board_config *cfg)
     if ((st = add(m, uart)) != UAM_OK || (st = add(m, test)) != UAM_OK || (st = add(m, timer0)) != UAM_OK
         || (st = add(m, timer1)) != UAM_OK)
         return st;
-    if ((st = uam_bus_map_mmio(&m->bus, "uart0", IO_BASE, 8, uart)) != UAM_OK
-        || (st = uam_bus_map_mmio(&m->bus, "test", IO_BASE + 0x10, 0x10, test)) != UAM_OK
-        || (st = uam_bus_map_mmio(&m->bus, "timer0", IO_BASE + 0x20, UAM_GPTIMER_SIZE, timer0)) != UAM_OK
-        || (st = uam_bus_map_mmio(&m->bus, "timer1", IO_BASE + 0x30, UAM_GPTIMER_SIZE, timer1)) != UAM_OK)
+    if ((st = uam_space_map_device(space, "uart0", IO_BASE, 8, uart)) != UAM_OK
+        || (st = uam_space_map_device(space, "test", IO_BASE + 0x10, 0x10, test)) != UAM_OK
+        || (st = uam_space_map_device(space, "timer0", IO_BASE + 0x20, UAM_GPTIMER_SIZE, timer0)) != UAM_OK
+        || (st = uam_space_map_device(space, "timer1", IO_BASE + 0x30, UAM_GPTIMER_SIZE, timer1)) != UAM_OK)
         return st;
 
     uam_signal_connect(uam_uart16550_irq_line(uart), uam_cpu_irq_sink, uam_machine_hart(m, 0), UART_LINE);
@@ -125,10 +126,10 @@ static uam_status m6502_ref_build(uam_machine *m, const uam_board_config *cfg)
             return UAM_ERR_NOMEM;
         if ((st = uam_machine_add_device(m, um)) != UAM_OK)
             return st;
-        uam_bus_set_unmapped(&m->bus, um);
+        uam_space_set_unmapped(space, um);
     }
 
-    uam_machine_reset(m, m->reset_pc);
+    uam_machine_reset(m, uam_machine_reset_pc(m));
     return UAM_OK;
 }
 

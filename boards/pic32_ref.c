@@ -69,7 +69,7 @@ static uam_status map_flash(uam_machine *m, const char *name, uint64_t base, uin
     if (!erased)
         return UAM_ERR_NOMEM;
     memset(erased, 0xFF, (size_t)size);
-    uam_status st = uam_bus_map_rom(&m->bus, name, base, size, erased, (size_t)size);
+    uam_status st = uam_space_map_rom(uam_machine_space(m), name, base, size, erased, (size_t)size);
     free(erased);
     return st;
 }
@@ -79,7 +79,7 @@ static uam_status pic32_ref_build(uam_machine *m, const uam_board_config *cfg)
     uam_status st = uam_machine_init(m, &uam_isa_mips32le);
     if (st != UAM_OK)
         return st;
-    m->board_name = "pic32-ref";
+    uam_machine_set_board_name(m, "pic32-ref");
     const char *model = uam_board_config_option(cfg, "model");
     const pic32_model *md = &models[0];
     if (model) {
@@ -88,7 +88,7 @@ static uam_status pic32_ref_build(uam_machine *m, const uam_board_config *cfg)
             if (!strcmp(model, models[i].name))
                 md = &models[i];
         if (!md) {
-            uam_log(UAM_LOG_ERROR, m->board_name, "model=%s: mx, mm or mz", model);
+            uam_log(UAM_LOG_ERROR, uam_machine_board_name(m), "model=%s: mx, mm or mz", model);
             return UAM_ERR_INVALID;
         }
     }
@@ -97,7 +97,7 @@ static uam_status pic32_ref_build(uam_machine *m, const uam_board_config *cfg)
     if (bootisa) {
         bool um = !strcmp(bootisa, "micromips");
         if ((!um && strcmp(bootisa, "mips32")) || ((cpu.config3 >> 14) & 3) < 2) {
-            uam_log(UAM_LOG_ERROR, m->board_name,
+            uam_log(UAM_LOG_ERROR, uam_machine_board_name(m),
                     "bootisa=%s: mips32 or micromips, on a model with both (mz)", bootisa);
             return UAM_ERR_INVALID;
         }
@@ -107,10 +107,11 @@ static uam_status pic32_ref_build(uam_machine *m, const uam_board_config *cfg)
     }
     if ((st = uam_mips_configure(uam_machine_hart(m, 0), &cpu)) != UAM_OK)
         return st;
-    m->reset_pc = 0xBFC00000u;   /* overridden by the loaded image's entry */
+    uam_machine_set_reset_pc(m, 0xBFC00000u);   /* overridden by the loaded image's entry */
 
-    if ((st = uam_bus_map_ram(&m->bus, "ram", PIC32_RAM_BASE,
-                              cfg->ram_size ? cfg->ram_size : md->ram)) != UAM_OK
+    uam_space *space = uam_machine_space(m);
+    if ((st = uam_space_map_ram(space, "ram", PIC32_RAM_BASE,
+                                cfg->ram_size ? cfg->ram_size : md->ram)) != UAM_OK
         || (st = map_flash(m, "flash", PIC32_FLASH_BASE, md->flash)) != UAM_OK
         || (st = map_flash(m, "boot-flash", PIC32_BOOT_BASE, PIC32_BOOT_SIZE)) != UAM_OK)
         return st;
@@ -135,11 +136,11 @@ static uam_status pic32_ref_build(uam_machine *m, const uam_board_config *cfg)
         || (st = uam_machine_add_device(m, test)) != UAM_OK
         || (st = uam_machine_add_device(m, timer)) != UAM_OK)
         return st;
-    if ((st = uam_bus_map_mmio(&m->bus, "intc", md->variable_offset ? PIC32_INTC_VO : PIC32_INTC_CO,
-                               UAM_PIC32_INTC_SIZE, intc)) != UAM_OK
-        || (st = uam_bus_map_mmio(&m->bus, "uart0", PIC32_UART_BASE, 8, uart)) != UAM_OK
-        || (st = uam_bus_map_mmio(&m->bus, "test", PIC32_TEST_BASE, 0x10, test)) != UAM_OK
-        || (st = uam_bus_map_mmio(&m->bus, "timer", PIC32_TIMER_BASE, UAM_GPTIMER_SIZE, timer)) != UAM_OK)
+    if ((st = uam_space_map_device(space, "intc", md->variable_offset ? PIC32_INTC_VO : PIC32_INTC_CO,
+                                   UAM_PIC32_INTC_SIZE, intc)) != UAM_OK
+        || (st = uam_space_map_device(space, "uart0", PIC32_UART_BASE, 8, uart)) != UAM_OK
+        || (st = uam_space_map_device(space, "test", PIC32_TEST_BASE, 0x10, test)) != UAM_OK
+        || (st = uam_space_map_device(space, "timer", PIC32_TIMER_BASE, UAM_GPTIMER_SIZE, timer)) != UAM_OK)
         return st;
 
     uam_pic32_intc_set_eic(intc, uam_mips_eic_input, uam_machine_hart(m, 0));
@@ -159,10 +160,10 @@ static uam_status pic32_ref_build(uam_machine *m, const uam_board_config *cfg)
             return UAM_ERR_NOMEM;
         if ((st = uam_machine_add_device(m, um)) != UAM_OK)
             return st;
-        uam_bus_set_unmapped(&m->bus, um);
+        uam_space_set_unmapped(space, um);
     }
 
-    uam_machine_reset(m, m->reset_pc);
+    uam_machine_reset(m, uam_machine_reset_pc(m));
     return UAM_OK;
 }
 

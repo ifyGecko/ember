@@ -58,12 +58,12 @@ static uam_status ppc_ref_build(uam_machine *m, const uam_board_config *cfg)
     uam_status st = uam_machine_init(m, &uam_isa_ppc32);
     if (st != UAM_OK)
         return st;
-    m->board_name = "ppc-ref";
-    m->reset_pc = PPC_ROM_BASE + 0x100;   /* overridden by the loaded image's entry */
+    uam_machine_set_board_name(m, "ppc-ref");
+    uam_machine_set_reset_pc(m, PPC_ROM_BASE + 0x100);   /* overridden by the loaded image's entry */
     const char *ncpu_opt = uam_board_config_option(cfg, "cpus");
     unsigned ncpu = ncpu_opt ? (unsigned)strtoul(ncpu_opt, NULL, 0) : 1;
     if (ncpu < 1 || ncpu > PPC_MAX_CPUS) {
-        uam_log(UAM_LOG_ERROR, m->board_name, "cpus=%s: 1..%u", ncpu_opt, PPC_MAX_CPUS);
+        uam_log(UAM_LOG_ERROR, uam_machine_board_name(m), "cpus=%s: 1..%u", ncpu_opt, PPC_MAX_CPUS);
         return UAM_ERR_INVALID;
     }
     if ((st = uam_machine_add_cpus(m, ncpu - 1)) != UAM_OK)
@@ -71,11 +71,11 @@ static uam_status ppc_ref_build(uam_machine *m, const uam_board_config *cfg)
     const char *model = uam_board_config_option(cfg, "model");
     bool booke = model && !strcmp(model, "booke");
     if (model && !booke && strcmp(model, "classic")) {
-        uam_log(UAM_LOG_ERROR, m->board_name, "model=%s: classic or booke", model);
+        uam_log(UAM_LOG_ERROR, uam_machine_board_name(m), "model=%s: classic or booke", model);
         return UAM_ERR_INVALID;
     }
     if (booke) {
-        m->reset_pc = 0xfffffffcu;
+        uam_machine_set_reset_pc(m, 0xfffffffcu);
         for (unsigned i = 0; i < ncpu; i++) {
             uam_hart *hart = uam_machine_hart(m, i);
             if ((st = uam_ppc_configure(hart, &uam_ppc_booke_ref)) != UAM_OK
@@ -84,9 +84,10 @@ static uam_status ppc_ref_build(uam_machine *m, const uam_board_config *cfg)
         }
     }
 
-    if ((st = uam_bus_map_ram(&m->bus, "ram", PPC_RAM_BASE,
-                              cfg->ram_size ? cfg->ram_size : PPC_RAM_SIZE)) != UAM_OK
-        || (st = uam_bus_map_rom(&m->bus, "boot-rom", PPC_ROM_BASE, PPC_ROM_SIZE, NULL, 0)) != UAM_OK)
+    uam_space *space = uam_machine_space(m);
+    if ((st = uam_space_map_ram(space, "ram", PPC_RAM_BASE,
+                                cfg->ram_size ? cfg->ram_size : PPC_RAM_SIZE)) != UAM_OK
+        || (st = uam_space_map_rom(space, "boot-rom", PPC_ROM_BASE, PPC_ROM_SIZE, NULL, 0)) != UAM_OK)
         return st;
 
     uam_device *uart = uam_uart16550_create("uart0", cfg->console);
@@ -99,8 +100,8 @@ static uam_status ppc_ref_build(uam_machine *m, const uam_board_config *cfg)
     if ((st = uam_machine_add_device(m, uart)) != UAM_OK
         || (st = uam_machine_add_device(m, test)) != UAM_OK)
         return st;
-    if ((st = uam_bus_map_mmio(&m->bus, "uart0", PPC_UART_BASE, 8, uart)) != UAM_OK
-        || (st = uam_bus_map_mmio(&m->bus, "test", PPC_TEST_BASE, 0x10, test)) != UAM_OK)
+    if ((st = uam_space_map_device(space, "uart0", PPC_UART_BASE, 8, uart)) != UAM_OK
+        || (st = uam_space_map_device(space, "test", PPC_TEST_BASE, 0x10, test)) != UAM_OK)
         return st;
     uam_signal_connect(uam_uart16550_irq_line(uart), uam_cpu_irq_sink, uam_machine_hart(m, 0), PPC_UART_IRQ);
 
@@ -110,7 +111,7 @@ static uam_status ppc_ref_build(uam_machine *m, const uam_board_config *cfg)
             return UAM_ERR_NOMEM;
         if ((st = uam_machine_add_device(m, ipi)) != UAM_OK)
             return st;
-        if ((st = uam_bus_map_mmio(&m->bus, "ipi", PPC_IPI_BASE, UAM_IPI_SIZE, ipi)) != UAM_OK)
+        if ((st = uam_space_map_device(space, "ipi", PPC_IPI_BASE, UAM_IPI_SIZE, ipi)) != UAM_OK)
             return st;
         for (unsigned i = 0; i < ncpu; i++)
             uam_signal_connect(uam_ipi_line(ipi, i), uam_cpu_irq_sink, uam_machine_hart(m, i),
@@ -127,10 +128,10 @@ static uam_status ppc_ref_build(uam_machine *m, const uam_board_config *cfg)
             return UAM_ERR_NOMEM;
         if ((st = uam_machine_add_device(m, um)) != UAM_OK)
             return st;
-        uam_bus_set_unmapped(&m->bus, um);
+        uam_space_set_unmapped(space, um);
     }
 
-    uam_machine_reset(m, m->reset_pc);
+    uam_machine_reset(m, uam_machine_reset_pc(m));
     return UAM_OK;
 }
 

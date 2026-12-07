@@ -50,8 +50,8 @@ static uam_status attach(uam_machine *m, uam_device *dev, uint64_t base, uint64_
     uam_status st = uam_machine_add_device(m, dev);
     if (st != UAM_OK)
         return st;
-    uam_map_attrs attrs = { .endian = m->cpu.isa->default_endian };
-    return uam_bus_map_mmio_ex(&m->bus, dev->brick.name, base, size, dev, &attrs);
+    uam_map_attrs attrs = { .endian = uam_hart_isa(uam_machine_hart(m, 0))->default_endian };
+    return uam_space_map_device_ex(uam_machine_space(m), dev->brick.name, base, size, dev, &attrs);
 }
 
 static uam_status build(uam_machine *m, const uam_board_config *cfg, const uam_isa *isa,
@@ -76,8 +76,8 @@ static uam_status build(uam_machine *m, const uam_board_config *cfg, const uam_i
     uam_status st = uam_machine_init(m, isa);
     if (st != UAM_OK)
         return st;
-    m->board_name = name;
-    m->reset_pc = model->reset_vector;
+    uam_machine_set_board_name(m, name);
+    uam_machine_set_reset_pc(m, model->reset_vector);
     if ((st = uam_machine_add_cpus(m, ncpu - 1)) != UAM_OK)
         return st;
     for (unsigned i = 0; i < ncpu; i++) {
@@ -87,7 +87,8 @@ static uam_status build(uam_machine *m, const uam_board_config *cfg, const uam_i
         uam_xtensa_set_prid(hart, i == 0 ? 0xCDCDu : 0xABAAu + i);
     }
 
-    if ((st = uam_bus_map_ram(&m->bus, "ram", RAM_BASE, cfg->ram_size ? cfg->ram_size : RAM_SIZE)) != UAM_OK)
+    uam_space *space = uam_machine_space(m);
+    if ((st = uam_space_map_ram(space, "ram", RAM_BASE, cfg->ram_size ? cfg->ram_size : RAM_SIZE)) != UAM_OK)
         return st;
     uam_device *uart = uam_uart16550_create("uart0", cfg->console);
     uam_device *t0 = uam_gptimer_create("timer0", uam_machine_clock(m));
@@ -115,10 +116,10 @@ static uam_status build(uam_machine *m, const uam_board_config *cfg, const uam_i
             return UAM_ERR_NOMEM;
         if ((st = uam_machine_add_device(m, um)) != UAM_OK)
             return st;
-        uam_bus_set_unmapped(&m->bus, um);
+        uam_space_set_unmapped(space, um);
     }
 
-    uam_machine_reset(m, m->reset_pc);
+    uam_machine_reset(m, uam_machine_reset_pc(m));
     return UAM_OK;
 }
 

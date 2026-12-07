@@ -48,22 +48,23 @@ static uam_status avr32_ref_build(uam_machine *m, const uam_board_config *cfg)
     uam_status st = uam_machine_init(m, &uam_isa_avr32);
     if (st != UAM_OK)
         return st;
-    m->board_name = "avr32-ref";
+    uam_machine_set_board_name(m, "avr32-ref");
     const char *model = uam_board_config_option(cfg, "model");
     bool b = model && !strcmp(model, "b");
     if (model && !b && strcmp(model, "a")) {
-        uam_log(UAM_LOG_ERROR, m->board_name, "model=%s: a or b", model);
+        uam_log(UAM_LOG_ERROR, uam_machine_board_name(m), "model=%s: a or b", model);
         return UAM_ERR_INVALID;
     }
     if ((st = uam_avr32_configure(uam_machine_hart(m, 0), b ? &uam_avr32b_ref : &uam_avr32a_ref)) != UAM_OK)
         return st;
-    m->reset_pc = b ? 0xa0000000u : 0x80000000u;   /* overridden by the loaded image's entry */
+    uam_machine_set_reset_pc(m, b ? 0xa0000000u : 0x80000000u);   /* overridden by the loaded image's entry */
 
     uint64_t ram_base = b ? AVR32B_RAM_BASE : AVR32A_RAM_BASE;
     uint64_t ram_size = cfg->ram_size ? cfg->ram_size : b ? AVR32B_RAM_SIZE : AVR32A_RAM_SIZE;
-    if ((st = uam_bus_map_ram(&m->bus, "ram", ram_base, ram_size)) != UAM_OK
-        || (st = uam_bus_map_ram(&m->bus, "code", b ? AVR32B_CODE_BASE : AVR32A_CODE_BASE,
-                                 AVR32_CODE_SIZE)) != UAM_OK)
+    uam_space *space = uam_machine_space(m);
+    if ((st = uam_space_map_ram(space, "ram", ram_base, ram_size)) != UAM_OK
+        || (st = uam_space_map_ram(space, "code", b ? AVR32B_CODE_BASE : AVR32A_CODE_BASE,
+                                   AVR32_CODE_SIZE)) != UAM_OK)
         return st;
 
     uam_device *intc = uam_avr32_intc_create("intc", AVR32_INTC_GROUPS);
@@ -79,9 +80,9 @@ static uam_status avr32_ref_build(uam_machine *m, const uam_board_config *cfg)
         || (st = uam_machine_add_device(m, uart)) != UAM_OK
         || (st = uam_machine_add_device(m, test)) != UAM_OK)
         return st;
-    if ((st = uam_bus_map_mmio(&m->bus, "intc", AVR32_INTC_BASE, UAM_AVR32_INTC_SIZE, intc)) != UAM_OK
-        || (st = uam_bus_map_mmio(&m->bus, "uart0", AVR32_UART_BASE, 8, uart)) != UAM_OK
-        || (st = uam_bus_map_mmio(&m->bus, "test", AVR32_TEST_BASE, 0x10, test)) != UAM_OK)
+    if ((st = uam_space_map_device(space, "intc", AVR32_INTC_BASE, UAM_AVR32_INTC_SIZE, intc)) != UAM_OK
+        || (st = uam_space_map_device(space, "uart0", AVR32_UART_BASE, 8, uart)) != UAM_OK
+        || (st = uam_space_map_device(space, "test", AVR32_TEST_BASE, 0x10, test)) != UAM_OK)
         return st;
 
     for (unsigned l = 0; l < 4; l++)
@@ -101,10 +102,10 @@ static uam_status avr32_ref_build(uam_machine *m, const uam_board_config *cfg)
             return UAM_ERR_NOMEM;
         if ((st = uam_machine_add_device(m, um)) != UAM_OK)
             return st;
-        uam_bus_set_unmapped(&m->bus, um);
+        uam_space_set_unmapped(space, um);
     }
 
-    uam_machine_reset(m, m->reset_pc);
+    uam_machine_reset(m, uam_machine_reset_pc(m));
     return UAM_OK;
 }
 

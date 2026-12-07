@@ -26,9 +26,11 @@ uam_status uam_board_add_mmio_rules(uam_machine *m, const uam_mmio_rule *rules, 
             d->brick.type->destroy(&d->brick);
             return st;
         }
+        const uam_isa *isa = uam_hart_isa(uam_machine_hart(m, 0));
         const uam_map_attrs attrs = { .prio = UAM_PRIO_STUB + (int)i,
-                                      .endian = m->cpu.isa->default_endian };
-        st = uam_bus_map_mmio_ex(&m->bus, d->brick.name, rules[i].addr, rules[i].size, d, &attrs);
+                                      .endian = isa->default_endian };
+        st = uam_space_map_device_ex(uam_machine_space(m), d->brick.name, rules[i].addr,
+                                     rules[i].size, d, &attrs);
         if (st != UAM_OK)
             return st;
     }

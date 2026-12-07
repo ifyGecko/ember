@@ -40,18 +40,19 @@ static uam_status mips_ref_build_isa(uam_machine *m, const uam_board_config *cfg
     uam_status st = uam_machine_init(m, isa);
     if (st != UAM_OK)
         return st;
-    m->board_name = isa->default_endian & UAM_ACC_BE ? "mips-ref" : "mipsel-ref";
-    m->reset_pc = 0xBFC00000u; /* overridden by the loaded image's entry */
+    uam_machine_set_board_name(m, isa->default_endian & UAM_ACC_BE ? "mips-ref" : "mipsel-ref");
+    uam_machine_set_reset_pc(m, 0xBFC00000u); /* overridden by the loaded image's entry */
     const char *ncpu_opt = uam_board_config_option(cfg, "cpus");
     unsigned ncpu = ncpu_opt ? (unsigned)strtoul(ncpu_opt, NULL, 0) : 1;
     if (ncpu < 1 || ncpu > MIPS_MAX_CPUS) {
-        uam_log(UAM_LOG_ERROR, m->board_name, "cpus=%s: 1..%u", ncpu_opt, MIPS_MAX_CPUS);
+        uam_log(UAM_LOG_ERROR, uam_machine_board_name(m), "cpus=%s: 1..%u", ncpu_opt, MIPS_MAX_CPUS);
         return UAM_ERR_INVALID;
     }
     if ((st = uam_machine_add_cpus(m, ncpu - 1)) != UAM_OK)
         return st;
 
-    st = uam_bus_map_ram(&m->bus, "ram", MIPS_RAM_BASE, cfg->ram_size ? cfg->ram_size : MIPS_RAM_SIZE);
+    uam_space *space = uam_machine_space(m);
+    st = uam_space_map_ram(space, "ram", MIPS_RAM_BASE, cfg->ram_size ? cfg->ram_size : MIPS_RAM_SIZE);
     if (st != UAM_OK)
         return st;
 
@@ -65,8 +66,8 @@ static uam_status mips_ref_build_isa(uam_machine *m, const uam_board_config *cfg
     if ((st = uam_machine_add_device(m, uart)) != UAM_OK
         || (st = uam_machine_add_device(m, test)) != UAM_OK)
         return st;
-    if ((st = uam_bus_map_mmio(&m->bus, "uart0", MIPS_UART_PHYS, 8, uart)) != UAM_OK
-        || (st = uam_bus_map_mmio(&m->bus, "test", MIPS_TEST_PHYS, 0x10, test)) != UAM_OK)
+    if ((st = uam_space_map_device(space, "uart0", MIPS_UART_PHYS, 8, uart)) != UAM_OK
+        || (st = uam_space_map_device(space, "test", MIPS_TEST_PHYS, 0x10, test)) != UAM_OK)
         return st;
 
     uam_signal_connect(uam_uart16550_irq_line(uart), uam_cpu_irq_sink, uam_machine_hart(m, 0), MIPS_UART_IRQ);
@@ -76,7 +77,7 @@ static uam_status mips_ref_build_isa(uam_machine *m, const uam_board_config *cfg
             return UAM_ERR_NOMEM;
         if ((st = uam_machine_add_device(m, ipi)) != UAM_OK)
             return st;
-        if ((st = uam_bus_map_mmio(&m->bus, "ipi", MIPS_IPI_PHYS, UAM_IPI_SIZE, ipi)) != UAM_OK)
+        if ((st = uam_space_map_device(space, "ipi", MIPS_IPI_PHYS, UAM_IPI_SIZE, ipi)) != UAM_OK)
             return st;
         for (unsigned i = 0; i < ncpu; i++)
             uam_signal_connect(uam_ipi_line(ipi, i), uam_cpu_irq_sink, uam_machine_hart(m, i),
@@ -93,10 +94,10 @@ static uam_status mips_ref_build_isa(uam_machine *m, const uam_board_config *cfg
             return UAM_ERR_NOMEM;
         if ((st = uam_machine_add_device(m, um)) != UAM_OK)
             return st;
-        uam_bus_set_unmapped(&m->bus, um);
+        uam_space_set_unmapped(space, um);
     }
 
-    uam_machine_reset(m, m->reset_pc);
+    uam_machine_reset(m, uam_machine_reset_pc(m));
     return UAM_OK;
 }
 
