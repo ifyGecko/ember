@@ -12,7 +12,7 @@ enum { ST_READ, ST_UNLOCK1, ST_UNLOCK2, ST_PROGRAM, ST_ERASE1, ST_ERASE2, ST_ID 
 
 typedef struct nor_flash {
     uam_device  dev;
-    uam_bus    *bus;
+    uam_space  *space;
     uam_region *region;
     uint64_t    sector;
     uint32_t    id;
@@ -26,7 +26,7 @@ static void to_read_mode(nor_flash *f)
 {
     f->state = ST_READ;
     f->erase_armed = false;
-    uam_bus_romd_set_mode(f->bus, f->region, true);  /* reads/fetches from the array again */
+    uam_space_romd_set_mode(f->space, f->region, true);  /* reads/fetches from the array again */
 }
 
 /* Only reached out of ROM mode (ID / status reads). */
@@ -44,7 +44,7 @@ static uam_status nf_read(uam_device *d, uint64_t off, unsigned size, uint64_t *
 static uam_status nf_write(uam_device *d, uint64_t off, unsigned size, uint64_t v)
 {
     nor_flash *f = to_nf(d);
-    uint8_t *mem = uam_bus_romd_backing(f->region);
+    uint8_t *mem = uam_space_romd_backing(f->region);
     uint8_t cmd = (uint8_t)v;
     if (cmd == 0xF0 && f->state != ST_PROGRAM) {        /* reset to read array */
         to_read_mode(f);
@@ -60,13 +60,13 @@ static uam_status nf_write(uam_device *d, uint64_t off, unsigned size, uint64_t 
             f->state = ST_PROGRAM;
         } else if (cmd == 0x90) {
             f->state = ST_ID;
-            uam_bus_romd_set_mode(f->bus, f->region, false);   /* reads come to nf_read */
+            uam_space_romd_set_mode(f->space, f->region, false);   /* reads come to nf_read */
         } else if (cmd == 0x80) {
             f->state = ST_ERASE1;
         } else if (cmd == 0x30 && f->erase_armed) {        /* sector erase */
             uint64_t base = off & ~(f->sector - 1);
             memset(mem + base, 0xFF, f->sector);
-            uam_bus_romd_dirty(f->bus, f->region, base, f->sector);
+            uam_space_romd_dirty(f->space, f->region, base, f->sector);
             to_read_mode(f);
         } else {
             f->state = ST_READ;
@@ -77,7 +77,7 @@ static uam_status nf_write(uam_device *d, uint64_t off, unsigned size, uint64_t 
     case ST_PROGRAM:                                     /* NOR programming only clears bits */
         for (unsigned i = 0; i < size; i++)
             mem[off + i] &= (uint8_t)(v >> (8 * (size - 1 - i)));   /* big-endian value order */
-        uam_bus_romd_dirty(f->bus, f->region, off, size);
+        uam_space_romd_dirty(f->space, f->region, off, size);
         to_read_mode(f);
         break;
     }
@@ -97,7 +97,7 @@ static void nf_destroy(uam_brick *brick) { free(to_nf(uam_device_of(brick))); }
 
 /* Snapshots: the command state only. The array (the ROMD backing store) and the region's
  * ROM/device mode are memory, which the snapshot saves and restores before calling us -
- * provided every direct write to the backing store was reported (uam_bus_romd_dirty). */
+ * provided every direct write to the backing store was reported (uam_space_romd_dirty). */
 static void nf_save(uam_brick *brick, uam_state_writer *w)
 {
     uam_device *d = uam_device_of(brick);
@@ -124,13 +124,13 @@ static const uam_device_ops nor_flash_ops = {
     .write = nf_write,
 };
 
-uam_device *nor_flash_create(const char *name, uam_bus *bus, uint64_t sector, uint32_t id)
+uam_device *nor_flash_create(const char *name, uam_space *space, uint64_t sector, uint32_t id)
 {
     nor_flash *f = calloc(1, sizeof(*f));
     if (!f)
         return NULL;
     uam_device_init(&f->dev, &nor_flash_ops, name);
-    f->bus = bus;
+    f->space = space;
     f->sector = sector;
     f->id = id;
     return &f->dev;

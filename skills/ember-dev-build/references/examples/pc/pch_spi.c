@@ -48,7 +48,7 @@ typedef struct pch_spi {
     uam_device   dev;          /* owns everything; also the ROMD window's device */
     uam_device   regs;         /* BAR0 */
     uam_pci_func fn;
-    uam_bus     *sys;
+    uam_space   *sys;
     uam_region  *window;
     /* configuration */
     uint8_t     *image;        /* the flash as loaded; the BIOS region's live copy is the window */
@@ -83,7 +83,7 @@ static bool in_bios(const pch_spi *s, uint32_t a) { return a >= s->bios_base && 
 static uint8_t flash_byte(pch_spi *s, uint32_t a)
 {
     if (in_bios(s, a))
-        return uam_bus_romd_backing(s->window)[a - s->bios_base];
+        return uam_space_romd_backing(s->window)[a - s->bios_base];
     return a < s->len ? s->image[a] : 0xFF;
 }
 
@@ -108,7 +108,7 @@ static void cycle(pch_spi *s)
 {
     unsigned cyc = (s->hsfc >> 17) & 0xF, n = ((s->hsfc >> 24) & 0x3F) + 1;
     uint32_t a = s->faddr & 0x7FFFFFF;
-    uint8_t *mem = uam_bus_romd_backing(s->window);
+    uint8_t *mem = uam_space_romd_backing(s->window);
     bool ok = true;
     switch (cyc) {
     case CYC_READ:
@@ -121,7 +121,7 @@ static void cycle(pch_spi *s)
             break;
         for (unsigned i = 0; i < n; i++)
             mem[a - s->bios_base + i] &= s->fdata[i];   /* NOR programming only clears bits */
-        uam_bus_romd_dirty(s->sys, s->window, a - s->bios_base, n);
+        uam_space_romd_dirty(s->sys, s->window, a - s->bios_base, n);
         break;
     case CYC_ERASE4K:
     case CYC_ERASE64K: {
@@ -130,7 +130,7 @@ static void cycle(pch_spi *s)
         if (!(ok = may_write(s, a, sz)))
             break;
         memset(mem + (a - s->bios_base), 0xFF, sz);
-        uam_bus_romd_dirty(s->sys, s->window, a - s->bios_base, sz);
+        uam_space_romd_dirty(s->sys, s->window, a - s->bios_base, sz);
         break;
     }
     case CYC_RDID:
@@ -225,7 +225,7 @@ static uam_status regs_write(uam_device *d, uint64_t off, unsigned size, uint64_
 static uam_status window_read(uam_device *d, uint64_t off, unsigned size, uint64_t *val)
 {
     pch_spi *s = from_dev(d);
-    const uint8_t *mem = uam_bus_romd_backing(s->window);
+    const uint8_t *mem = uam_space_romd_backing(s->window);
     uint64_t v = 0;
     for (unsigned i = 0; i < size; i++)
         v |= (uint64_t)mem[off + i] << (8 * i);
@@ -355,7 +355,7 @@ no_descriptor:
     s->freg[1] = (s->bios_limit >> 12) << 16;
 }
 
-uam_device *pch_spi_create(const char *name, uam_bus *sys, const uint8_t *image, size_t len,
+uam_device *pch_spi_create(const char *name, uam_space *sys, const uint8_t *image, size_t len,
                            uint64_t window_top, uint16_t vendor, uint16_t device,
                            const uint8_t jedec_id[3])
 {
@@ -374,8 +374,8 @@ uam_device *pch_spi_create(const char *name, uam_bus *sys, const uint8_t *image,
     memcpy(s->jedec, jedec_id, 3);
     parse_descriptor(s);
     uint32_t bios_size = s->bios_limit - s->bios_base + 1;
-    if (uam_bus_map_romd(sys, name, window_top - bios_size, bios_size, &s->dev,
-                         s->image + s->bios_base, bios_size, NULL, &s->window) != UAM_OK) {
+    if (uam_space_map_romd(sys, name, window_top - bios_size, bios_size, &s->dev,
+                           s->image + s->bios_base, bios_size, NULL, &s->window) != UAM_OK) {
         spi_destroy(&s->dev.brick);
         return NULL;
     }

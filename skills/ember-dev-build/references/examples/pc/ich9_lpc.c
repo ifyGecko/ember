@@ -36,7 +36,7 @@ typedef struct lpc {
     uam_device   dev;          /* owns everything; also the ACPI I/O block */
     uam_device   apm_view, rc_view, rcrb_view;
     uam_pci_func fn;
-    uam_bus     *sys;
+    uam_space   *sys;
     uam_clock   *clock;
     uint64_t     tick_hz, io_base;
     uam_signal   smi, reset;
@@ -307,13 +307,13 @@ static void update_pm_decode(lpc *l)
     if (!l->pm_region) {
         if (!on)
             return;
-        if (uam_bus_map_mmio(l->sys, "ich9.acpi", l->io_base + base, PM_SIZE, l->acpi) == UAM_OK)
-            l->pm_region = uam_bus_region(l->sys, "ich9.acpi");
+        if (uam_space_map_device(l->sys, "ich9.acpi", l->io_base + base, PM_SIZE, l->acpi) == UAM_OK)
+            l->pm_region = uam_space_region(l->sys, "ich9.acpi");
         return;
     }
     if (on)
-        uam_bus_region_move(l->sys, l->pm_region, l->io_base + base);
-    uam_bus_region_enable(l->sys, l->pm_region, on);
+        uam_space_region_move(l->sys, l->pm_region, l->io_base + base);
+    uam_space_region_enable(l->sys, l->pm_region, on);
 }
 
 static void update_rcba(lpc *l)
@@ -324,13 +324,13 @@ static void update_rcba(lpc *l)
     if (!l->rcrb_region) {
         if (!on)
             return;
-        if (uam_bus_map_mmio(l->sys, "ich9.rcrb", base, RCRB_SIZE, &l->rcrb_view) == UAM_OK)
-            l->rcrb_region = uam_bus_region(l->sys, "ich9.rcrb");
+        if (uam_space_map_device(l->sys, "ich9.rcrb", base, RCRB_SIZE, &l->rcrb_view) == UAM_OK)
+            l->rcrb_region = uam_space_region(l->sys, "ich9.rcrb");
         return;
     }
     if (on)
-        uam_bus_region_move(l->sys, l->rcrb_region, base);
-    uam_bus_region_enable(l->sys, l->rcrb_region, on);
+        uam_space_region_move(l->sys, l->rcrb_region, base);
+    uam_space_region_enable(l->sys, l->rcrb_region, on);
 }
 
 static void lpc_config_write(uam_pci_func *f, unsigned off, unsigned size, uint32_t val)
@@ -487,7 +487,7 @@ static const uam_device_ops rcrb_ops = {
     .read = rcrb_read, .write = rcrb_write,
 };
 
-uam_device *ich9_lpc_create(const char *name, uam_pci_bus *pci, uam_bus *sys,
+uam_device *ich9_lpc_create(const char *name, uam_pci_bus *pci, uam_space *sys,
                                 uam_clock *clock, uint64_t tick_hz, uint64_t io_base)
 {
     lpc *l = calloc(1, sizeof(*l));

@@ -29,7 +29,7 @@ typedef struct sio_ldn {
 typedef struct superio {
     uam_device     dev;           /* first member */
     superio_config cfg;
-    uam_bus       *sys;
+    uam_space     *sys;
     uint64_t       io_base;
     sio_ldn        ldn[SUPERIO_MAX_LDN];
     /* guest-visible state (saved) */
@@ -52,8 +52,8 @@ static void update_decode(superio *s, unsigned n)
     uint16_t base = (uint16_t)(r[R_BASE - GLOBALS] << 8 | r[R_BASE + 1 - GLOBALS]);
     bool on = (r[R_ACT - GLOBALS] & 1) && base;
     if (on)
-        uam_bus_region_move(s->sys, l->io, s->io_base + base);
-    uam_bus_region_enable(s->sys, l->io, on);
+        uam_space_region_move(s->sys, l->io, s->io_base + base);
+    uam_space_region_enable(s->sys, l->io, on);
 }
 
 static void global_defaults(superio *s)
@@ -177,7 +177,7 @@ static const uam_device_ops sio_ops = {
     .impl_min = 1, .impl_max = 1, .read = sio_read, .write = sio_write,
 };
 
-uam_device *superio_create(const char *name, const superio_config *cfg, uam_bus *sys,
+uam_device *superio_create(const char *name, const superio_config *cfg, uam_space *sys,
                            uint64_t io_base)
 {
     if (!cfg->enter_len || cfg->enter_len > sizeof(cfg->enter_key))

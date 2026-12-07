@@ -18,7 +18,7 @@
 #ifndef PCH_SPI_H
 #define PCH_SPI_H
 
-#include "uam/bus.h"
+#include "uam/space.h"
 #include "uam/dev/pci.h"
 #include "uam/device.h"
 
@@ -26,7 +26,7 @@
 
 /* `image` is the whole flash (copied). The BIOS window is mapped on `sys` at
  * window_top - BIOS region size. JEDEC ID: the 3 bytes a read-ID cycle returns. */
-uam_device   *pch_spi_create(const char *name, uam_bus *sys, const uint8_t *image, size_t len,
+uam_device   *pch_spi_create(const char *name, uam_space *sys, const uint8_t *image, size_t len,
                              uint64_t window_top, uint16_t vendor, uint16_t device,
                              const uint8_t jedec_id[3]);
 uam_pci_func *pch_spi_func(uam_device *spi);      /* the board registers it (00:1f.5) */

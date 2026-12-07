@@ -12,7 +12,7 @@
 #ifndef SUPERIO_H
 #define SUPERIO_H
 
-#include "uam/bus.h"
+#include "uam/space.h"
 #include "uam/device.h"
 
 #define SUPERIO_SIZE    2u    /* index, data */
@@ -29,7 +29,7 @@ typedef struct superio_config {
 } superio_config;
 
 /* io_base: where the I/O port space sits on `sys` (UAM_X86_PIO_BASE). */
-uam_device *superio_create(const char *name, const superio_config *cfg, uam_bus *sys,
+uam_device *superio_create(const char *name, const superio_config *cfg, uam_space *sys,
                            uint64_t io_base);
 /* Logical device `ldn` decodes `io` (mapped disabled by the board) at the base in its
  * 0x60/0x61 registers while bit 0 of its 0x30 register is set. reset_base / reset_irq are

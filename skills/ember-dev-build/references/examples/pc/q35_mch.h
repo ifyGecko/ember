@@ -22,14 +22,14 @@
 #ifndef Q35_MCH_H
 #define Q35_MCH_H
 
-#include "uam/bus.h"
+#include "uam/space.h"
 #include "uam/dev/pci.h"
 #include "uam/device.h"
 
 #define Q35_MCH_DID 0x29C0u
 
 typedef struct q35_mch_config {
-    uam_bus     *sys;
+    uam_space   *sys;
     uam_pci_bus *pci;
     uam_region  *low_ram;       /* the RAM region at 0, mirrored in the SMM view */
     uint64_t     low_ram_top;   /* end of RAM below 4 GiB (TOLUD's reset value) */
