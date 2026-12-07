@@ -22,11 +22,9 @@
 #include <string.h>
 
 #include "../../isa/mips32/mips.h"
-#include "uam/bus.h"
+#include "test_machine.h"
 #include "uam/isa/mips32.h"
 #include "uam/isa/z80.h"
-#include "uam/machine.h"
-#include "uam/sched.h"
 #include "uam/snapshot.h"
 
 static int n_checks, n_failed;
@@ -104,12 +102,12 @@ enum { V0 = 2, T0 = 8, T1 = 9, T2 = 10, T3 = 11, RA = 31 };
 
 /* ---- the machine ------------------------------------------------------------------ */
 
-static bool is_be(uam_machine *m) { return m->cpu.isa == &uam_isa_mips32be; }
-static mips_state *st(uam_machine *m) { return mips_st(&m->cpu); }
+static bool is_be(uam_machine *m) { return uam_machine_cpu(m, 0)->isa == &uam_isa_mips32be; }
+static mips_state *st(uam_machine *m) { return mips_st(uam_machine_cpu(m, 0)); }
 
 static void load(uam_machine *m, uint32_t va, const uint8_t *b, size_t n)
 {
-    CHECK(uam_bus_load_bytes(&m->bus, va & 0x1FFFFFFFu, b, n) == UAM_OK, "load at 0x%x", (unsigned)va);
+    CHECK(uam_bus_load_bytes(uam_machine_bus(m), va & 0x1FFFFFFFu, b, n) == UAM_OK, "load at 0x%x", (unsigned)va);
 }
 /* A word or halfword at kseg0/kseg1 address a, in the hart's byte order; returns the next. */
 static uint32_t put(uam_machine *m, uint32_t a, uint32_t w)
@@ -160,61 +158,65 @@ static void spin(uam_machine *m, uint32_t a)
 static uint32_t mem32(uam_machine *m, uint32_t va)
 {
     uint64_t v = 0;
-    uam_bus_read(&m->bus, va & 0x1FFFFFFFu, 4, is_be(m) ? UAM_ACC_BE : UAM_ACC_LE, &v);
+    uam_bus_read(uam_machine_bus(m), va & 0x1FFFFFFFu, 4, is_be(m) ? UAM_ACC_BE : UAM_ACC_LE, &v);
     return (uint32_t)v;
 }
 static uint8_t mem8(uam_machine *m, uint32_t va)
 {
     uint64_t v = 0;
-    uam_bus_read(&m->bus, va & 0x1FFFFFFFu, 1, UAM_ACC_LE, &v);
+    uam_bus_read(uam_machine_bus(m), va & 0x1FFFFFFFu, 1, UAM_ACC_LE, &v);
     return (uint8_t)v;
 }
-static uint32_t gpr(uam_machine *m, unsigned r) { return (uint32_t)uam_cpu_reg_read(&m->cpu, MIPS_REG_OFF(r), 32); }
-static void setr(uam_machine *m, unsigned r, uint32_t v) { uam_cpu_reg_write(&m->cpu, MIPS_REG_OFF(r), 32, v); }
+static uint32_t gpr(uam_machine *m, unsigned r) { return (uint32_t)uam_cpu_reg_read(uam_machine_cpu(m, 0), MIPS_REG_OFF(r), 32); }
+static void setr(uam_machine *m, unsigned r, uint32_t v) { uam_cpu_reg_write(uam_machine_cpu(m, 0), MIPS_REG_OFF(r), 32, v); }
 static void sysw(uam_machine *m, uint32_t id, uint32_t v)
 {
-    CHECK(m->cpu.isa->sysreg_write(&m->cpu, id, v) == UAM_OK, "write CP0 %u.%u", (unsigned)id >> 3, (unsigned)id & 7);
+    CHECK(uam_machine_cpu(m, 0)->isa->sysreg_write(uam_machine_cpu(m, 0), id, v) == UAM_OK, "write CP0 %u.%u", (unsigned)id >> 3, (unsigned)id & 7);
 }
 static uint32_t sysr(uam_machine *m, uint32_t id)
 {
     uint64_t v = 0;
-    CHECK(m->cpu.isa->sysreg_read(&m->cpu, id, &v) == UAM_OK, "read CP0 %u.%u", (unsigned)id >> 3, (unsigned)id & 7);
+    CHECK(uam_machine_cpu(m, 0)->isa->sysreg_read(uam_machine_cpu(m, 0), id, &v) == UAM_OK, "read CP0 %u.%u", (unsigned)id >> 3, (unsigned)id & 7);
     return (uint32_t)v;
 }
 static unsigned exccode(uam_machine *m) { return (sysr(m, CP0_CAUSE) & CAUSE_EXC_MASK) >> CAUSE_EXC_SHIFT; }
 static void line(uam_machine *m, unsigned n, int level) { uam_cpu_irq_sink(uam_machine_hart(m, 0), n, level); }
-static bool take(uam_machine *m) { return m->cpu.isa->irq_take(&m->cpu); }
-static bool wake(uam_machine *m) { return m->cpu.isa->irq_wakeup(&m->cpu); }
-static uint64_t lines_taken(uam_machine *m) { return m->cpu.isa->irq_lines(&m->cpu); }
+static bool take(uam_machine *m) { return uam_machine_cpu(m, 0)->isa->irq_take(uam_machine_cpu(m, 0)); }
+static bool wake(uam_machine *m) { return uam_machine_cpu(m, 0)->isa->irq_wakeup(uam_machine_cpu(m, 0)); }
+static uint64_t lines_taken(uam_machine *m) { return uam_machine_cpu(m, 0)->isa->irq_lines(uam_machine_cpu(m, 0)); }
 static void run(uam_machine *m, uint32_t pc, uint64_t n)
 {
-    m->cpu.pc = pc;
-    uam_exec_run(&m->exec, n);
+    uam_machine_cpu(m, 0)->pc = pc;
+    uam_exec_run(uam_machine_exec(m, 0), n);
 }
 static void tick(uam_machine *m, uint64_t n)
 {
-    m->sched.idle += n;
-    uam_sched_run_due(&m->sched);
+    uam_machine_sched(m)->idle += n;
+    uam_sched_run_due(uam_machine_sched(m));
 }
 
 /* Model cfg (NULL: the default), RAM mapped, reset at CODE; nothing else. */
-static void machine_bare(uam_machine *m, const uam_isa *isa, const uam_mips_config *cfg, bool jit)
+static uam_machine *machine_bare(const uam_isa *isa, const uam_mips_config *cfg, bool jit)
 {
-    CHECK(uam_machine_init(m, isa) == UAM_OK, "machine init");
+    uam_machine *m = tm_new(isa);
+    CHECK(m, "machine init");
+    if (!m)
+        exit(1);
     if (cfg)
         CHECK(uam_mips_configure(uam_machine_hart(m, 0), cfg) == UAM_OK, "%s: configure", cfg->name);
-    CHECK(uam_bus_map_ram(&m->bus, "ram", 0, 0x100000) == UAM_OK, "map RAM");
-    CHECK(uam_bus_map_ram(&m->bus, "boot", 0x1FC00000u, 0x10000) == UAM_OK, "map boot RAM");
+    CHECK(uam_bus_map_ram(uam_machine_bus(m), "ram", 0, 0x100000) == UAM_OK, "map RAM");
+    CHECK(uam_bus_map_ram(uam_machine_bus(m), "boot", 0x1FC00000u, 0x10000) == UAM_OK, "map boot RAM");
     if (jit)
-        CHECK(uam_exec_enable_jit(&m->exec), "JIT");
+        CHECK(uam_exec_enable_jit(uam_machine_exec(m, 0)), "JIT");
     uam_machine_reset(m, CODE);
+    return m;
 }
 
 /* And every vector spinning (both exception bases and the boot vectors), Status 0:
  * kernel mode, BEV, ERL, EXL and interrupts off. */
-static void machine(uam_machine *m, const uam_isa *isa, const uam_mips_config *cfg, bool jit)
+static uam_machine *machine(const uam_isa *isa, const uam_mips_config *cfg, bool jit)
 {
-    machine_bare(m, isa, cfg, jit);
+    uam_machine *m = machine_bare(isa, cfg, jit);
     static uint8_t v[0xA00];
     memset(v, 0, sizeof(v));
     spin_at(m, v, 0);
@@ -229,14 +231,15 @@ static void machine(uam_machine *m, const uam_isa *isa, const uam_mips_config *c
     spin_at(m, v, 0x200);
     load(m, BEV_BASE, v, 0x208);
     sysw(m, CP0_STATUS, 0);
+    return m;
 }
 
 /* The hart took exception `code` at EPC epc (BD as said) and sits at vector. */
 static void expect_exc(uam_machine *m, uint32_t vector, unsigned code, uint32_t epc, bool bd,
                        const char *what)
 {
-    CHECK(m->cpu.pc == vec(m, vector), "%s: at 0x%x (pc 0x%llx)", what, (unsigned)vec(m, vector),
-          (unsigned long long)m->cpu.pc);
+    CHECK(uam_machine_cpu(m, 0)->pc == vec(m, vector), "%s: at 0x%x (pc 0x%llx)", what, (unsigned)vec(m, vector),
+          (unsigned long long)uam_machine_cpu(m, 0)->pc);
     CHECK(exccode(m) == code, "%s: ExcCode %u want %u", what, exccode(m), code);
     CHECK(sysr(m, CP0_EPC) == epc, "%s: EPC 0x%x want 0x%x", what, (unsigned)sysr(m, CP0_EPC), (unsigned)epc);
     CHECK(!(sysr(m, CP0_CAUSE) & CAUSE_BD) == !bd, "%s: Cause.BD %s", what, bd ? "set" : "clear");
@@ -248,7 +251,7 @@ static void tlb_op(uam_machine *m, uint32_t insn)
 {
     PROG(m, SCRATCH, insn, SPIN, NOP);
     run(m, SCRATCH, 4);
-    CHECK(m->cpu.pc == SCRATCH + 4, "TLB instruction 0x%08x ran", (unsigned)insn);
+    CHECK(uam_machine_cpu(m, 0)->pc == SCRATCH + 4, "TLB instruction 0x%08x ran", (unsigned)insn);
 }
 static void tlb_set(uam_machine *m, unsigned idx, uint32_t hi, uint32_t lo0, uint32_t lo1, uint32_t mask)
 {
@@ -265,7 +268,7 @@ static char *dump(uam_machine *m)
     char *buf = NULL;
     size_t len = 0;
     FILE *f = open_memstream(&buf, &len);
-    m->cpu.isa->dump_state(&m->cpu, f);
+    uam_machine_cpu(m, 0)->isa->dump_state(uam_machine_cpu(m, 0), f);
     fclose(f);
     return buf;
 }
@@ -278,15 +281,15 @@ enum { REF, M16, UMIPS, MZ };   /* models[] */
 
 static void test_models(void)
 {
-    uam_machine m;
-    CHECK(uam_machine_init(&m, &uam_isa_mips32be) == UAM_OK, "init");
-    EQ64(sysr(&m, CP0_PRID), uam_mips_ref.prid, "without uam_mips_configure: the reference identity");
-    CHECK(uam_mips_configure(uam_machine_hart(&m, 0), NULL) == UAM_ERR_INVALID, "configure needs a model");
+    uam_machine *m = tm_new(&uam_isa_mips32be);
+    CHECK(m, "init");
+    EQ64(sysr(m, CP0_PRID), uam_mips_ref.prid, "without uam_mips_configure: the reference identity");
+    CHECK(uam_mips_configure(uam_machine_hart(m, 0), NULL) == UAM_ERR_INVALID, "configure needs a model");
     uam_mips_config b;
 #define BAD(base, stmt, what) do {                                                 \
         b = *(base);                                                               \
         stmt;                                                                      \
-        CHECK(uam_mips_configure(uam_machine_hart(&m, 0), &b) == UAM_ERR_INVALID, "refused: %s", what); \
+        CHECK(uam_mips_configure(uam_machine_hart(m, 0), &b) == UAM_ERR_INVALID, "refused: %s", what); \
     } while (0)
     BAD(&uam_mips_ref, b.tlb_entries = 0, "a TLB of no entries");
     BAD(&uam_mips_ref, b.tlb_entries = 65, "65 TLB entries");
@@ -296,27 +299,29 @@ static void test_models(void)
     BAD(&uam_mips_m16_ref, b.config3 |= 1u << CFG3_ISA_SHIFT, "MIPS16e and microMIPS");
     BAD(&uam_mips_ref, b.config3 |= CFG3_DSP2P, "DSP rev 2 without DSP");
 #undef BAD
-    EQ64(sysr(&m, CP0_PRID), uam_mips_ref.prid, "the model is unchanged");
+    EQ64(sysr(m, CP0_PRID), uam_mips_ref.prid, "the model is unchanged");
     b = uam_mips_ref;
     b.name = "ref-64";
     b.tlb_entries = 64;
-    CHECK(uam_mips_configure(uam_machine_hart(&m, 0), &b) == UAM_OK, "a 64-entry TLB is a model");
-    uam_machine_reset(&m, CODE);
-    EQ64((sysr(&m, CP0_CONFIG1) >> 25) & 0x3F, 63, "Config1.MMUSize 63");
-    CHECK(uam_mips_swint_line(uam_machine_hart(&m, 0), 2) == NULL, "two software interrupt lines");
+    CHECK(uam_mips_configure(uam_machine_hart(m, 0), &b) == UAM_OK, "a 64-entry TLB is a model");
+    uam_machine_reset(m, CODE);
+    EQ64((sysr(m, CP0_CONFIG1) >> 25) & 0x3F, 63, "Config1.MMUSize 63");
+    CHECK(uam_mips_swint_line(uam_machine_hart(m, 0), 2) == NULL, "two software interrupt lines");
     /* each processor's number in EBase.CPUNum */
-    CHECK(uam_machine_add_cpus(&m, 1) == UAM_OK, "a second processor");
-    uam_machine_reset(&m, CODE);
+    CHECK(uam_machine_add_cpus(m, 1) == UAM_OK, "a second processor");
+    uam_machine_reset(m, CODE);
     uint64_t v = 0;
-    uam_cpu *c1 = uam_machine_cpu(&m, 1);
+    uam_cpu *c1 = uam_machine_cpu(m, 1);
     CHECK(c1->isa->sysreg_read(c1, CP0_EBASE, &v) == UAM_OK && (v & 0x3FF) == 1, "EBase.CPUNum 1");
-    EQ64(sysr(&m, CP0_EBASE) & 0x3FF, 0, "EBase.CPUNum 0");
-    uam_machine_fini(&m);
+    EQ64(sysr(m, CP0_EBASE) & 0x3FF, 0, "EBase.CPUNum 0");
+    tm_free(m);
 
-    CHECK(uam_machine_init(&m, &uam_isa_z80) == UAM_OK, "a Z80");
-    CHECK(uam_mips_configure(uam_machine_hart(&m, 0), &uam_mips_ref) == UAM_ERR_INVALID, "a MIPS model on a Z80");
-    CHECK(!uam_mips_timer_line(uam_machine_hart(&m, 0)) && !uam_mips_swint_line(uam_machine_hart(&m, 0), 0), "a Z80 has no MIPS lines");
-    uam_machine_fini(&m);
+    m = tm_new(&uam_isa_z80);
+
+    CHECK(m, "a Z80");
+    CHECK(uam_mips_configure(uam_machine_hart(m, 0), &uam_mips_ref) == UAM_ERR_INVALID, "a MIPS model on a Z80");
+    CHECK(!uam_mips_timer_line(uam_machine_hart(m, 0)) && !uam_mips_swint_line(uam_machine_hart(m, 0), 0), "a Z80 has no MIPS lines");
+    tm_free(m);
 
     /* the reset state of each model, both byte orders */
     for (size_t k = 0; k < UAM_ARRAY_LEN(models) * 2; k++) {
@@ -325,104 +330,103 @@ static void test_models(void)
         const unsigned isa = (cfg->config3 & CFG3_ISA_MASK) >> CFG3_ISA_SHIFT;
         char what[96];
         snprintf(what, sizeof(what), "%s %s", cfg->name, be ? "BE" : "LE");
-        machine_bare(&m, be ? &uam_isa_mips32be : &uam_isa_mips32le, cfg, false);
-        CHECK(m.cpu.pc == (CODE | (isa == 1 || isa == 3)), "%s: reset pc 0x%llx", what, (unsigned long long)m.cpu.pc);
-        CHECK(sysr(&m, CP0_STATUS) == (ST_BEV | ST_ERL), "%s: Status BEV, ERL", what);
-        CHECK(MIPS_PRIV_MODE(m.cpu.priv) == MIPS_KERNEL, "%s: kernel mode", what);
-        CHECK(sysr(&m, CP0_CAUSE) == 0, "%s: Cause 0", what);
-        CHECK(sysr(&m, CP0_PRID) == cfg->prid, "%s: PRId", what);
-        CHECK(sysr(&m, CP0_CONFIG) == ((cfg->config0 & ~(1u << 15)) | (be ? 1u << 15 : 0)), "%s: Config.BE", what);
+        m = machine_bare(be ? &uam_isa_mips32be : &uam_isa_mips32le, cfg, false);
+        CHECK(uam_machine_cpu(m, 0)->pc == (CODE | (isa == 1 || isa == 3)), "%s: reset pc 0x%llx", what, (unsigned long long)uam_machine_cpu(m, 0)->pc);
+        CHECK(sysr(m, CP0_STATUS) == (ST_BEV | ST_ERL), "%s: Status BEV, ERL", what);
+        CHECK(MIPS_PRIV_MODE(uam_machine_cpu(m, 0)->priv) == MIPS_KERNEL, "%s: kernel mode", what);
+        CHECK(sysr(m, CP0_CAUSE) == 0, "%s: Cause 0", what);
+        CHECK(sysr(m, CP0_PRID) == cfg->prid, "%s: PRId", what);
+        CHECK(sysr(m, CP0_CONFIG) == ((cfg->config0 & ~(1u << 15)) | (be ? 1u << 15 : 0)), "%s: Config.BE", what);
         const uint32_t mmu = cfg->tlb_entries ? cfg->tlb_entries - 1 : 0;
-        CHECK(sysr(&m, CP0_CONFIG1) == ((cfg->config1 & ~(0x3Fu << 25)) | mmu << 25), "%s: Config1", what);
-        CHECK(sysr(&m, CP0_CONFIG2) == cfg->config2 && sysr(&m, CP0_CONFIG3) == cfg->config3, "%s: Config2/3", what);
-        CHECK(sysr(&m, CP0_EBASE) == 0x80000000u, "%s: EBase 0x80000000", what);
-        CHECK(((sysr(&m, CP0_SRSCTL) >> 26) & 0xF) == cfg->shadow_sets, "%s: SRSCtl.HSS", what);
-        CHECK((sysr(&m, CP0_SRSCTL) & 0x3C3CFu) == 0, "%s: SRSCtl ESS, PSS, CSS 0", what);
-        CHECK(sysr(&m, CP0_WIRED) == 0, "%s: Wired 0", what);
-        CHECK(sysr(&m, CP0_RANDOM) <= mmu, "%s: Random within the TLB", what);
-        uam_machine_fini(&m);
+        CHECK(sysr(m, CP0_CONFIG1) == ((cfg->config1 & ~(0x3Fu << 25)) | mmu << 25), "%s: Config1", what);
+        CHECK(sysr(m, CP0_CONFIG2) == cfg->config2 && sysr(m, CP0_CONFIG3) == cfg->config3, "%s: Config2/3", what);
+        CHECK(sysr(m, CP0_EBASE) == 0x80000000u, "%s: EBase 0x80000000", what);
+        CHECK(((sysr(m, CP0_SRSCTL) >> 26) & 0xF) == cfg->shadow_sets, "%s: SRSCtl.HSS", what);
+        CHECK((sysr(m, CP0_SRSCTL) & 0x3C3CFu) == 0, "%s: SRSCtl ESS, PSS, CSS 0", what);
+        CHECK(sysr(m, CP0_WIRED) == 0, "%s: Wired 0", what);
+        CHECK(sysr(m, CP0_RANDOM) <= mmu, "%s: Random within the TLB", what);
+        tm_free(m);
     }
     /* a microMIPS reset (Config3.ISA 3, as -o bootisa=micromips makes it) */
     b = uam_mips_mz_ref;
     b.config3 = (b.config3 & ~CFG3_ISA_MASK) | 3u << CFG3_ISA_SHIFT;
-    machine_bare(&m, &uam_isa_mips32le, &b, false);
-    EQ64(m.cpu.pc, CODE | 1, "Config3.ISA 3: reset into microMIPS");
-    uam_machine_fini(&m);
+    m = machine_bare(&uam_isa_mips32le, &b, false);
+    EQ64(uam_machine_cpu(m, 0)->pc, CODE | 1, "Config3.ISA 3: reset into microMIPS");
+    tm_free(m);
 }
 
 /* ---- CP0 writable bits --------------------------------------------------------------- */
 
 static void test_cp0_masks(void)
 {
-    uam_machine m;
-    machine(&m, &uam_isa_mips32be, NULL, false);
-    sysw(&m, CP0_STATUS, 0xFFFFFFFFu);
-    EQ64(sysr(&m, CP0_STATUS), uam_mips_ref.status_rw, "Status: the model's writable bits");
-    sysw(&m, CP0_STATUS, 1u << ST_KSU_SHIFT);
-    EQ64(sysr(&m, CP0_STATUS), 0, "KSU 01: no supervisor mode");
-    EQ64(MIPS_PRIV_MODE(m.cpu.priv), MIPS_KERNEL, "so kernel mode");
-    sysw(&m, CP0_STATUS, ST_CU1 | ST_FR | ST_MX);
-    EQ64(sysr(&m, CP0_STATUS), 0, "no CU1, FR or MX without an FPU or the DSP");
-    sysw(&m, CP0_CAUSE, 0xFFFFFFFFu);
-    EQ64(sysr(&m, CP0_CAUSE), CAUSE_IV | 3u << CAUSE_IP_SHIFT, "Cause: IV and IP1:0 writable");
-    sysw(&m, CP0_CAUSE, 0);
-    EQ64(sysr(&m, CP0_CAUSE), 0, "and cleared");
-    sysw(&m, CP0_EBASE, 0xFFFFFFFFu);
-    EQ64(sysr(&m, CP0_EBASE), 0xBFFFF000u, "EBase: bits 29:12; 31 reads 1, 30 and CPUNum 0");
-    sysw(&m, CP0_EBASE, 0x80000000u);
-    EQ64(sysr(&m, CP0_EBASE), 0x80000000u, "EBase rewritten: every base bit cleared again");
-    sysw(&m, CP0_EBASE, 0x80010000u);
-    sysw(&m, CP0_EBASE, 0x80020000u);
-    EQ64(sysr(&m, CP0_EBASE), 0x80020000u, "EBase moved twice: the second base alone");
-    sysw(&m, CP0_PRID, 0);
-    EQ64(sysr(&m, CP0_PRID), uam_mips_ref.prid, "PRId is read-only");
-    sysw(&m, CP0_INDEX, 0xFFFFFFFFu);
-    EQ64(sysr(&m, CP0_INDEX), 15, "Index: 4 bits, P read-only");
-    sysw(&m, CP0_ENTRYHI, 0xFFFFFFFFu);
-    EQ64(sysr(&m, CP0_ENTRYHI), 0xFFFFE0FFu, "EntryHi: VPN2 and ASID");
-    sysw(&m, CP0_ENTRYLO0, 0xFFFFFFFFu);
-    EQ64(sysr(&m, CP0_ENTRYLO0), 0x03FFFFFFu, "EntryLo0: PFN C D V G");
-    sysw(&m, CP0_PAGEMASK, 0xFFFFFFFFu);
-    EQ64(sysr(&m, CP0_PAGEMASK), 0x1FFFE000u, "PageMask: bits 28:13");
-    sysw(&m, CP0_CONTEXT, 0xFFFFFFFFu);
-    EQ64(sysr(&m, CP0_CONTEXT), 0xFF800000u, "Context: PTEBase only");
-    sysw(&m, CP0_WIRED, 5);
-    EQ64(sysr(&m, CP0_WIRED), 5, "Wired");
-    CHECK(sysr(&m, CP0_RANDOM) >= 5 && sysr(&m, CP0_RANDOM) <= 15, "Random in [Wired, 15]");
-    const uint32_t cfg0 = sysr(&m, CP0_CONFIG);
-    sysw(&m, CP0_CONFIG, 0xFFFFFFF8u);
-    EQ64(sysr(&m, CP0_CONFIG), cfg0 & ~7u, "Config: only K0 writable");
-    sysw(&m, CP0_CONFIG1, 0);
-    sysw(&m, CP0_CONFIG3, CFG3_ISAONEXC);
-    CHECK(sysr(&m, CP0_CONFIG1) && sysr(&m, CP0_CONFIG3) == 0, "Config1 and Config3 read-only");
-    sysw(&m, CP0_SRSCTL, 0xFFFFFFFFu);
-    sysw(&m, CP0_SRSMAP, 0xFFFFFFFFu);
-    CHECK(sysr(&m, CP0_SRSCTL) == 0 && sysr(&m, CP0_SRSMAP) == 0, "no shadow sets: SRSCtl, SRSMap 0");
-    uam_machine_fini(&m);
+    uam_machine *m = machine(&uam_isa_mips32be, NULL, false);
+    sysw(m, CP0_STATUS, 0xFFFFFFFFu);
+    EQ64(sysr(m, CP0_STATUS), uam_mips_ref.status_rw, "Status: the model's writable bits");
+    sysw(m, CP0_STATUS, 1u << ST_KSU_SHIFT);
+    EQ64(sysr(m, CP0_STATUS), 0, "KSU 01: no supervisor mode");
+    EQ64(MIPS_PRIV_MODE(uam_machine_cpu(m, 0)->priv), MIPS_KERNEL, "so kernel mode");
+    sysw(m, CP0_STATUS, ST_CU1 | ST_FR | ST_MX);
+    EQ64(sysr(m, CP0_STATUS), 0, "no CU1, FR or MX without an FPU or the DSP");
+    sysw(m, CP0_CAUSE, 0xFFFFFFFFu);
+    EQ64(sysr(m, CP0_CAUSE), CAUSE_IV | 3u << CAUSE_IP_SHIFT, "Cause: IV and IP1:0 writable");
+    sysw(m, CP0_CAUSE, 0);
+    EQ64(sysr(m, CP0_CAUSE), 0, "and cleared");
+    sysw(m, CP0_EBASE, 0xFFFFFFFFu);
+    EQ64(sysr(m, CP0_EBASE), 0xBFFFF000u, "EBase: bits 29:12; 31 reads 1, 30 and CPUNum 0");
+    sysw(m, CP0_EBASE, 0x80000000u);
+    EQ64(sysr(m, CP0_EBASE), 0x80000000u, "EBase rewritten: every base bit cleared again");
+    sysw(m, CP0_EBASE, 0x80010000u);
+    sysw(m, CP0_EBASE, 0x80020000u);
+    EQ64(sysr(m, CP0_EBASE), 0x80020000u, "EBase moved twice: the second base alone");
+    sysw(m, CP0_PRID, 0);
+    EQ64(sysr(m, CP0_PRID), uam_mips_ref.prid, "PRId is read-only");
+    sysw(m, CP0_INDEX, 0xFFFFFFFFu);
+    EQ64(sysr(m, CP0_INDEX), 15, "Index: 4 bits, P read-only");
+    sysw(m, CP0_ENTRYHI, 0xFFFFFFFFu);
+    EQ64(sysr(m, CP0_ENTRYHI), 0xFFFFE0FFu, "EntryHi: VPN2 and ASID");
+    sysw(m, CP0_ENTRYLO0, 0xFFFFFFFFu);
+    EQ64(sysr(m, CP0_ENTRYLO0), 0x03FFFFFFu, "EntryLo0: PFN C D V G");
+    sysw(m, CP0_PAGEMASK, 0xFFFFFFFFu);
+    EQ64(sysr(m, CP0_PAGEMASK), 0x1FFFE000u, "PageMask: bits 28:13");
+    sysw(m, CP0_CONTEXT, 0xFFFFFFFFu);
+    EQ64(sysr(m, CP0_CONTEXT), 0xFF800000u, "Context: PTEBase only");
+    sysw(m, CP0_WIRED, 5);
+    EQ64(sysr(m, CP0_WIRED), 5, "Wired");
+    CHECK(sysr(m, CP0_RANDOM) >= 5 && sysr(m, CP0_RANDOM) <= 15, "Random in [Wired, 15]");
+    const uint32_t cfg0 = sysr(m, CP0_CONFIG);
+    sysw(m, CP0_CONFIG, 0xFFFFFFF8u);
+    EQ64(sysr(m, CP0_CONFIG), cfg0 & ~7u, "Config: only K0 writable");
+    sysw(m, CP0_CONFIG1, 0);
+    sysw(m, CP0_CONFIG3, CFG3_ISAONEXC);
+    CHECK(sysr(m, CP0_CONFIG1) && sysr(m, CP0_CONFIG3) == 0, "Config1 and Config3 read-only");
+    sysw(m, CP0_SRSCTL, 0xFFFFFFFFu);
+    sysw(m, CP0_SRSMAP, 0xFFFFFFFFu);
+    CHECK(sysr(m, CP0_SRSCTL) == 0 && sysr(m, CP0_SRSMAP) == 0, "no shadow sets: SRSCtl, SRSMap 0");
+    tm_free(m);
 
-    machine(&m, &uam_isa_mips32le, &uam_mips_mz_ref, false);
-    sysw(&m, CP0_STATUS, ST_CU1 | ST_FR | ST_MX);
-    EQ64(sysr(&m, CP0_STATUS), ST_CU1 | ST_FR | ST_MX, "mz: CU1, FR, MX writable");
-    EQ64(m.cpu.priv, MIPS_PRIV_CU1 | MIPS_PRIV_FR | MIPS_PRIV_MX, "and in the translation tag");
-    sysw(&m, CP0_CONFIG3, CFG3_ISAONEXC);
-    EQ64(sysr(&m, CP0_CONFIG3), uam_mips_mz_ref.config3 | CFG3_ISAONEXC, "mz: ISAOnExc writable");
-    sysw(&m, CP0_SRSCTL, 7u << 12 | 3u << 6 | 5u);
-    EQ64(sysr(&m, CP0_SRSCTL), 7u << 26 | 7u << 12 | 3u << 6, "mz: SRSCtl ESS, PSS writable, CSS not");
-    sysw(&m, CP0_SRSCTL, 8u << 12);
-    EQ64((sysr(&m, CP0_SRSCTL) >> 12) & 0xF, 7, "mz: ESS beyond HSS ignored");
-    sysw(&m, CP0_SRSMAP, 0x76543210u);
-    EQ64(sysr(&m, CP0_SRSMAP), 0x76543210u, "mz: SRSMap");
-    sysw(&m, CP0_INTCTL, 0xFFFFFFFFu);
-    EQ64(sysr(&m, CP0_INTCTL), 0x3E0, "mz: IntCtl.VS (no IPTI with a controller)");
-    uam_machine_fini(&m);
+    m = machine(&uam_isa_mips32le, &uam_mips_mz_ref, false);
+    sysw(m, CP0_STATUS, ST_CU1 | ST_FR | ST_MX);
+    EQ64(sysr(m, CP0_STATUS), ST_CU1 | ST_FR | ST_MX, "mz: CU1, FR, MX writable");
+    EQ64(uam_machine_cpu(m, 0)->priv, MIPS_PRIV_CU1 | MIPS_PRIV_FR | MIPS_PRIV_MX, "and in the translation tag");
+    sysw(m, CP0_CONFIG3, CFG3_ISAONEXC);
+    EQ64(sysr(m, CP0_CONFIG3), uam_mips_mz_ref.config3 | CFG3_ISAONEXC, "mz: ISAOnExc writable");
+    sysw(m, CP0_SRSCTL, 7u << 12 | 3u << 6 | 5u);
+    EQ64(sysr(m, CP0_SRSCTL), 7u << 26 | 7u << 12 | 3u << 6, "mz: SRSCtl ESS, PSS writable, CSS not");
+    sysw(m, CP0_SRSCTL, 8u << 12);
+    EQ64((sysr(m, CP0_SRSCTL) >> 12) & 0xF, 7, "mz: ESS beyond HSS ignored");
+    sysw(m, CP0_SRSMAP, 0x76543210u);
+    EQ64(sysr(m, CP0_SRSMAP), 0x76543210u, "mz: SRSMap");
+    sysw(m, CP0_INTCTL, 0xFFFFFFFFu);
+    EQ64(sysr(m, CP0_INTCTL), 0x3E0, "mz: IntCtl.VS (no IPTI with a controller)");
+    tm_free(m);
 
-    machine(&m, &uam_isa_mips32le, &uam_mips_umips_ref, false);
-    sysw(&m, CP0_CONFIG3, 0);
-    CHECK(sysr(&m, CP0_CONFIG3) & CFG3_ISAONEXC, "microMIPS only: ISAOnExc fixed");
-    sysw(&m, CP0_ENTRYHI, 0xFFFFE0FFu);
-    sysw(&m, CP0_INDEX, 3);
-    CHECK(sysr(&m, CP0_ENTRYHI) == 0 && sysr(&m, CP0_INDEX) == 0, "fixed mapping: no TLB registers");
-    uam_machine_fini(&m);
+    m = machine(&uam_isa_mips32le, &uam_mips_umips_ref, false);
+    sysw(m, CP0_CONFIG3, 0);
+    CHECK(sysr(m, CP0_CONFIG3) & CFG3_ISAONEXC, "microMIPS only: ISAOnExc fixed");
+    sysw(m, CP0_ENTRYHI, 0xFFFFE0FFu);
+    sysw(m, CP0_INDEX, 3);
+    CHECK(sysr(m, CP0_ENTRYHI) == 0 && sysr(m, CP0_INDEX) == 0, "fixed mapping: no TLB registers");
+    tm_free(m);
 }
 
 /* ---- exception entry --------------------------------------------------------------- */
@@ -447,19 +451,18 @@ static void test_vectors(bool jit)
         { 0,      0,      JR(T0),       CODE + 0x41, GENERAL,         EXC_ADEL, CODE + 0x41, CODE + 0x41, "a fetch from an odd address" },
     };
     for (size_t i = 0; i < UAM_ARRAY_LEN(cases); i++) {
-        uam_machine m;
-        machine(&m, &uam_isa_mips32be, NULL, jit);
-        PROG(&m, CODE, cases[i].insn, NOP, SPIN, NOP);
+        uam_machine *m = machine(&uam_isa_mips32be, NULL, jit);
+        PROG(m, CODE, cases[i].insn, NOP, SPIN, NOP);
         if (cases[i].ebase)
-            sysw(&m, CP0_EBASE, cases[i].ebase);
-        sysw(&m, CP0_EPC, 0x1234);
-        sysw(&m, CP0_STATUS, cases[i].status);
-        setr(&m, T0, cases[i].t0);
-        run(&m, CODE, 8);
-        expect_exc(&m, cases[i].vector, cases[i].code, cases[i].epc, false, cases[i].what);
-        CHECK(sysr(&m, CP0_BADVADDR) == cases[i].bad, "%s: BadVAddr 0x%x", cases[i].what,
-              (unsigned)sysr(&m, CP0_BADVADDR));
-        uam_machine_fini(&m);
+            sysw(m, CP0_EBASE, cases[i].ebase);
+        sysw(m, CP0_EPC, 0x1234);
+        sysw(m, CP0_STATUS, cases[i].status);
+        setr(m, T0, cases[i].t0);
+        run(m, CODE, 8);
+        expect_exc(m, cases[i].vector, cases[i].code, cases[i].epc, false, cases[i].what);
+        CHECK(sysr(m, CP0_BADVADDR) == cases[i].bad, "%s: BadVAddr 0x%x", cases[i].what,
+              (unsigned)sysr(m, CP0_BADVADDR));
+        tm_free(m);
     }
 }
 
@@ -478,49 +481,47 @@ static void test_delay_slots(bool jit)
         { JR(T2),       WAIT,           EXC_RI,   "WAIT in a delay slot (UNPREDICTABLE): RI" },
     };
     for (size_t i = 0; i < UAM_ARRAY_LEN(cases); i++) {
-        uam_machine m;
-        machine(&m, &uam_isa_mips32be, NULL, jit);
-        PROG(&m, CODE, cases[i].br, cases[i].slot, SPIN, NOP, SPIN, NOP);
-        setr(&m, T0, NOWHERE);
-        setr(&m, T2, CODE + 16);
-        setr(&m, T3, 0x7FFFFFFFu);
-        run(&m, CODE, 8);
-        expect_exc(&m, GENERAL, cases[i].code, CODE, true, cases[i].what);
-        uam_machine_fini(&m);
+        uam_machine *m = machine(&uam_isa_mips32be, NULL, jit);
+        PROG(m, CODE, cases[i].br, cases[i].slot, SPIN, NOP, SPIN, NOP);
+        setr(m, T0, NOWHERE);
+        setr(m, T2, CODE + 16);
+        setr(m, T3, 0x7FFFFFFFu);
+        run(m, CODE, 8);
+        expect_exc(m, GENERAL, cases[i].code, CODE, true, cases[i].what);
+        tm_free(m);
     }
 }
 
 /* COP0 instructions in a delay slot run, and the branch still goes where it goes. */
 static void test_cop0_in_slot(bool jit)
 {
-    uam_machine m;
-    machine(&m, &uam_isa_mips32be, NULL, jit);
+    uam_machine *m = machine(&uam_isa_mips32be, NULL, jit);
     /* MFC0 Status in the slot of a taken BEQ, MTC0 EPC in the slot of JR, DI in the slot
      * of a BNE not taken */
-    PROG(&m, CODE, BEQ(0, 0, 3), MFC0(T1, 12, 0), SPIN, NOP, SPIN, NOP);
-    sysw(&m, CP0_STATUS, 0x0000FF00u);
-    run(&m, CODE, 8);
-    EQ64(m.cpu.pc, CODE + 16, "MFC0 in a delay slot: the branch taken");
-    EQ64(gpr(&m, T1), 0x0000FF00u, "and the slot read Status");
-    PROG(&m, CODE + 0x40, JR(T2), MTC0(T3, 14, 0), SPIN, NOP);
-    setr(&m, T2, CODE + 16);
-    setr(&m, T3, 0x80002468u);
-    run(&m, CODE + 0x40, 8);
-    EQ64(m.cpu.pc, CODE + 16, "MTC0 in a delay slot: JR still jumps");
-    EQ64(sysr(&m, CP0_EPC), 0x80002468u, "and the slot wrote EPC");
-    PROG(&m, CODE + 0x80, BNE(0, 0, 3), DI(T1), SPIN, NOP);
-    sysw(&m, CP0_STATUS, ST_IE);
-    run(&m, CODE + 0x80, 8);
-    EQ64(m.cpu.pc, CODE + 0x88, "DI in a delay slot: the branch not taken falls through");
-    CHECK(!(sysr(&m, CP0_STATUS) & ST_IE) && (gpr(&m, T1) & ST_IE), "DI cleared IE, returned the old Status");
+    PROG(m, CODE, BEQ(0, 0, 3), MFC0(T1, 12, 0), SPIN, NOP, SPIN, NOP);
+    sysw(m, CP0_STATUS, 0x0000FF00u);
+    run(m, CODE, 8);
+    EQ64(uam_machine_cpu(m, 0)->pc, CODE + 16, "MFC0 in a delay slot: the branch taken");
+    EQ64(gpr(m, T1), 0x0000FF00u, "and the slot read Status");
+    PROG(m, CODE + 0x40, JR(T2), MTC0(T3, 14, 0), SPIN, NOP);
+    setr(m, T2, CODE + 16);
+    setr(m, T3, 0x80002468u);
+    run(m, CODE + 0x40, 8);
+    EQ64(uam_machine_cpu(m, 0)->pc, CODE + 16, "MTC0 in a delay slot: JR still jumps");
+    EQ64(sysr(m, CP0_EPC), 0x80002468u, "and the slot wrote EPC");
+    PROG(m, CODE + 0x80, BNE(0, 0, 3), DI(T1), SPIN, NOP);
+    sysw(m, CP0_STATUS, ST_IE);
+    run(m, CODE + 0x80, 8);
+    EQ64(uam_machine_cpu(m, 0)->pc, CODE + 0x88, "DI in a delay slot: the branch not taken falls through");
+    CHECK(!(sysr(m, CP0_STATUS) & ST_IE) && (gpr(m, T1) & ST_IE), "DI cleared IE, returned the old Status");
     /* MTC0 enabling a pending interrupt in the slot: taken after the branch, at its target */
-    PROG(&m, CODE + 0xC0, BEQ(0, 0, 3), MTC0(T3, 12, 0), SPIN, NOP, SPIN, NOP);
-    sysw(&m, CP0_STATUS, 0);
-    sysw(&m, CP0_CAUSE, 1u << 8);                                /* software interrupt 0 */
-    setr(&m, T3, 1u << 8 | ST_IE);
-    run(&m, CODE + 0xC0, 8);
-    expect_exc(&m, GENERAL, EXC_INT, CODE + 0xD0, false, "an interrupt the slot's MTC0 enabled");
-    uam_machine_fini(&m);
+    PROG(m, CODE + 0xC0, BEQ(0, 0, 3), MTC0(T3, 12, 0), SPIN, NOP, SPIN, NOP);
+    sysw(m, CP0_STATUS, 0);
+    sysw(m, CP0_CAUSE, 1u << 8);                                /* software interrupt 0 */
+    setr(m, T3, 1u << 8 | ST_IE);
+    run(m, CODE + 0xC0, 8);
+    expect_exc(m, GENERAL, EXC_INT, CODE + 0xD0, false, "an interrupt the slot's MTC0 enabled");
+    tm_free(m);
 }
 
 /* A pc hook on a delay slot cannot fire (the branch and its slot are one step, as on the
@@ -555,82 +556,79 @@ static void test_slot_hooks(bool jit)
     };
     for (size_t i = 0; i < UAM_ARRAY_LEN(cases); i++) {
         for (int on_slot = 0; on_slot < 2; on_slot++) {
-            uam_machine m;
-            machine(&m, cases[i].isa, cases[i].cfg, jit);
+            uam_machine *m = machine(cases[i].isa, cases[i].cfg, jit);
             if (i == 0)
-                PROG(&m, CODE, BEQ(0, 0, 3), ADDIU(T1, T1, 1), SPIN, NOP, SPIN, NOP);
+                PROG(m, CODE, BEQ(0, 0, 3), ADDIU(T1, T1, 1), SPIN, NOP, SPIN, NOP);
             else if (i == 1)   /* jal CODE+0x100; addiu v0, pc, 8 -- there: b . */
-                put16(&m, put16(&m, put16(&m, put16(&m, CODE, 0x1800), 0x0440), 0x0A02), M16_B_SELF);
+                put16(m, put16(m, put16(m, put16(m, CODE, 0x1800), 0x0440), 0x0A02), M16_B_SELF);
             else               /* jals CODE+0x100; move v0, v1 -- there: b16 . */
-                put16(&m, put16(&m, put16(&m, CODE, 0x7400), 0x0880), 0x0C43);
+                put16(m, put16(m, put16(m, CODE, 0x7400), 0x0880), 0x0C43);
             if (i)
-                put16(&m, put16(&m, CODE + 0x100, i == 1 ? M16_B_SELF : UM_B16_SELF), UM_NOP16);
+                put16(m, put16(m, CODE + 0x100, i == 1 ? M16_B_SELF : UM_B16_SELF), UM_NOP16);
             slot_hits = 0;
-            CHECK(uam_machine_add_pc_hook(&m, on_slot ? cases[i].slot : cases[i].branch, slot_hook,
+            CHECK(uam_machine_add_pc_hook(m, on_slot ? cases[i].slot : cases[i].branch, slot_hook,
                                           NULL) == UAM_OK, "%s: add", cases[i].what);
-            m.cpu.pc = cases[i].start;
-            uam_stop_reason why = uam_exec_run(&m.exec, 8);
+            uam_machine_cpu(m, 0)->pc = cases[i].start;
+            uam_stop_reason why = uam_exec_run(uam_machine_exec(m, 0), 8);
             if (on_slot) {
                 EQ64(why, UAM_STOP_ERROR, "a hook on a delay slot is an error");
                 EQ64(slot_hits, 0, "it never fired");
-                EQ64(m.cpu.pc, cases[i].start, "nothing ran");
-                EQ64(m.cpu.icount, 0, "no instruction counted");
+                EQ64(uam_machine_cpu(m, 0)->pc, cases[i].start, "nothing ran");
+                EQ64(uam_machine_cpu(m, 0)->icount, 0, "no instruction counted");
             } else {
                 EQ64(why, UAM_STOP_INSN_LIMIT, "a hook on the branch runs");
                 CHECK(slot_hits == 1, "%s: the branch's hook fired once (%u)", cases[i].what, slot_hits);
             }
-            uam_machine_fini(&m);
+            tm_free(m);
         }
     }
 
     /* microMIPS: a jals whose slot is 32-bit is Reserved Instruction, reported with the
      * slot's word, not the branch's */
-    uam_machine m;
-    machine(&m, &uam_isa_mips32le, &uam_mips_umips_ref, jit);
-    put16(&m, put16(&m, put16(&m, put16(&m, CODE, 0x7400), 0x0880), 0x30A5), 0x0001);
+    uam_machine *m = machine(&uam_isa_mips32le, &uam_mips_umips_ref, jit);
+    put16(m, put16(m, put16(m, put16(m, CODE, 0x7400), 0x0880), 0x30A5), 0x0001);
     ri_word = 0;
-    uam_machine_add_exc_hook(&m, ri_observer, NULL);
-    run(&m, CODE | 1, 4);
-    expect_exc(&m, GENERAL, EXC_RI, CODE | 1, true, "micromips jals with a 32-bit slot");
+    uam_machine_add_exc_hook(m, ri_observer, NULL);
+    run(m, CODE | 1, 4);
+    expect_exc(m, GENERAL, EXC_RI, CODE | 1, true, "micromips jals with a 32-bit slot");
     EQ64(ri_word, 0x30A50001u, "its RI reports the slot's word");
-    uam_machine_fini(&m);
+    tm_free(m);
 }
 
 /* kuseg is unmapped while ERL is set; CP0 needs kernel mode or Status.CU0. */
 static void test_modes(bool jit)
 {
-    uam_machine m;
-    machine(&m, &uam_isa_mips32le, NULL, jit);
-    PROG(&m, CODE, LW(T1, 0, T0), SPIN, NOP);
-    setr(&m, T0, 0x1000);
-    sysw(&m, CP0_STATUS, ST_ERL);
-    run(&m, CODE, 8);
-    EQ64(m.cpu.pc, CODE + 4, "ERL: kuseg is unmapped");
-    EQ64(gpr(&m, T1), LW(T1, 0, T0), "ERL: kuseg 0x1000 is physical 0x1000");
-    uam_machine_fini(&m);
+    uam_machine *m = machine(&uam_isa_mips32le, NULL, jit);
+    PROG(m, CODE, LW(T1, 0, T0), SPIN, NOP);
+    setr(m, T0, 0x1000);
+    sysw(m, CP0_STATUS, ST_ERL);
+    run(m, CODE, 8);
+    EQ64(uam_machine_cpu(m, 0)->pc, CODE + 4, "ERL: kuseg is unmapped");
+    EQ64(gpr(m, T1), LW(T1, 0, T0), "ERL: kuseg 0x1000 is physical 0x1000");
+    tm_free(m);
 
-    machine(&m, &uam_isa_mips32le, NULL, jit);
-    tlb_set(&m, 1, 0x00400000u, PFN(0x20000) | LO_V | LO_D | LO_G, LO_G, 0);
-    PROG(&m, 0x80020000u, MFC0(T1, 12, 0), SPIN, NOP, NOP, ERET, NOP);
-    sysw(&m, CP0_STATUS, ST_UM);
-    run(&m, 0x00400000u, 8);
-    expect_exc(&m, GENERAL, EXC_CPU, 0x00400000u, false, "MFC0 in user mode");
-    EQ64((sysr(&m, CP0_CAUSE) & CAUSE_CE_MASK) >> CAUSE_CE_SHIFT, 0, "Cause.CE 0");
-    CHECK(sysr(&m, CP0_STATUS) & ST_UM, "KSU stays user under EXL");
-    char *d = dump(&m);
+    m = machine(&uam_isa_mips32le, NULL, jit);
+    tlb_set(m, 1, 0x00400000u, PFN(0x20000) | LO_V | LO_D | LO_G, LO_G, 0);
+    PROG(m, 0x80020000u, MFC0(T1, 12, 0), SPIN, NOP, NOP, ERET, NOP);
+    sysw(m, CP0_STATUS, ST_UM);
+    run(m, 0x00400000u, 8);
+    expect_exc(m, GENERAL, EXC_CPU, 0x00400000u, false, "MFC0 in user mode");
+    EQ64((sysr(m, CP0_CAUSE) & CAUSE_CE_MASK) >> CAUSE_CE_SHIFT, 0, "Cause.CE 0");
+    CHECK(sysr(m, CP0_STATUS) & ST_UM, "KSU stays user under EXL");
+    char *d = dump(m);
     CHECK(d && strstr(d, "mode=kernel"), "dump: EXL is kernel mode");
     free(d);
-    sysw(&m, CP0_STATUS, ST_UM | ST_CU0);
-    d = dump(&m);
+    sysw(m, CP0_STATUS, ST_UM | ST_CU0);
+    d = dump(m);
     CHECK(d && strstr(d, "mode=user") && strstr(d, "endian=little"), "dump: user mode, little-endian");
     free(d);
-    run(&m, 0x00400000u, 8);
-    EQ64(m.cpu.pc, 0x00400004u, "MFC0 in user mode with CU0");
-    EQ64(gpr(&m, T1), ST_UM | ST_CU0, "it read Status");
-    sysw(&m, CP0_STATUS, ST_UM);
-    run(&m, 0x00400010u, 8);
-    expect_exc(&m, GENERAL, EXC_CPU, 0x00400010u, false, "ERET in user mode");
-    uam_machine_fini(&m);
+    run(m, 0x00400000u, 8);
+    EQ64(uam_machine_cpu(m, 0)->pc, 0x00400004u, "MFC0 in user mode with CU0");
+    EQ64(gpr(m, T1), ST_UM | ST_CU0, "it read Status");
+    sysw(m, CP0_STATUS, ST_UM);
+    run(m, 0x00400010u, 8);
+    expect_exc(m, GENERAL, EXC_CPU, 0x00400010u, false, "ERET in user mode");
+    tm_free(m);
 }
 
 /* Kernel and user mode alternate (SYSCALL, ERET) over data of their own: the kernel's
@@ -641,35 +639,34 @@ static void test_priv_data(bool jit)
 {
     enum { T4 = 12, S1 = 17, K0 = 26, K1 = 27 };
     const uint32_t user = 0x00400000u, udata = 0x00401000u;
-    uam_machine m;
-    machine(&m, &uam_isa_mips32le, NULL, jit);
-    tlb_set(&m, 1, user, PFN(0x20000) | LO_V | LO_D | LO_G, PFN(0x21000) | LO_V | LO_D | LO_G, 0);
-    PROG(&m, 0x80020000u,
+    uam_machine *m = machine(&uam_isa_mips32le, NULL, jit);
+    tlb_set(m, 1, user, PFN(0x20000) | LO_V | LO_D | LO_G, PFN(0x21000) | LO_V | LO_D | LO_G, 0);
+    PROG(m, 0x80020000u,
          LW(T2, 0, T3), SW(T2, 8, T3),               /* the user's page */
          ADDIU(S1, S1, -1), BNE(S1, 0, 2), NOP,
          LW(T4, 0, T0),                              /* the kernel's page: AdEL */
          SYSCALL, BEQ(0, 0, -8), NOP);
-    PROG(&m, GENERAL,
+    PROG(m, GENERAL,
          MFC0(K1, 13, 0), I(0x0C, K1, K1, 0x7C),     /* andi k1, k1, ExcCode << 2 */
          ADDIU(K1, K1, -(EXC_SYS << 2)),
          BNE(K1, 0, -1), NOP,                        /* anything but SYSCALL: stop here */
          LW(T1, 0, T0), SW(T1, 8, T0),               /* the kernel's page */
          MFC0(K0, 14, 0), ADDIU(K0, K0, 4), MTC0(K0, 14, 0), ERET, NOP);
-    put(&m, 0x80021000u, 0x11223344u);
-    put(&m, DATA, 0x55667788u);
-    setr(&m, T0, DATA);
-    setr(&m, T3, udata);
-    setr(&m, S1, 20);
-    sysw(&m, CP0_STATUS, ST_UM);
-    run(&m, user, 2000);
-    EQ64(m.cpu.pc, GENERAL + 12, "stopped at the handler's check");
-    EQ64(exccode(&m), EXC_ADEL, "user load from kseg0: AdEL");
-    EQ64(sysr(&m, CP0_EPC), user + 20, "at the user's load from the kernel's page");
-    EQ64(gpr(&m, S1), 0, "20 rounds");
-    EQ64(gpr(&m, T4), 0, "the user load did not complete");
-    EQ64(mem32(&m, 0x80021008u), 0x11223344u, "the user's store");
-    EQ64(mem32(&m, DATA + 8), 0x55667788u, "the kernel's store");
-    uam_machine_fini(&m);
+    put(m, 0x80021000u, 0x11223344u);
+    put(m, DATA, 0x55667788u);
+    setr(m, T0, DATA);
+    setr(m, T3, udata);
+    setr(m, S1, 20);
+    sysw(m, CP0_STATUS, ST_UM);
+    run(m, user, 2000);
+    EQ64(uam_machine_cpu(m, 0)->pc, GENERAL + 12, "stopped at the handler's check");
+    EQ64(exccode(m), EXC_ADEL, "user load from kseg0: AdEL");
+    EQ64(sysr(m, CP0_EPC), user + 20, "at the user's load from the kernel's page");
+    EQ64(gpr(m, S1), 0, "20 rounds");
+    EQ64(gpr(m, T4), 0, "the user load did not complete");
+    EQ64(mem32(m, 0x80021008u), 0x11223344u, "the user's store");
+    EQ64(mem32(m, DATA + 8), 0x55667788u, "the kernel's store");
+    tm_free(m);
 }
 
 /* TLBWI over the entry that maps the data: the even page to another frame, the odd page
@@ -678,36 +675,35 @@ static void test_priv_data(bool jit)
  * A write of a larger page drops every translation. */
 static void test_tlb_page(bool jit)
 {
-    uam_machine m;
-    machine(&m, &uam_isa_mips32le, NULL, jit);
-    tlb_set(&m, 1, 0x00400000u, PFN(0x20000) | LO_V | LO_D | LO_G, PFN(0x21000) | LO_V | LO_D | LO_G, 0);
-    put(&m, 0x80020000u, 0x11);
-    put(&m, 0x80021000u, 0x22);
-    put(&m, 0x80022000u, 0x33);
-    PROG(&m, CODE, LW(T1, 0, T0), LW(T2, 0, T3), SPIN, NOP);
-    PROG(&m, CODE + 0x100, TLBWI, LW(T1, 0, T0), LW(T2, 0, T3), SPIN, NOP);
-    setr(&m, T0, 0x00400000u);
-    setr(&m, T3, 0x00401000u);
+    uam_machine *m = machine(&uam_isa_mips32le, NULL, jit);
+    tlb_set(m, 1, 0x00400000u, PFN(0x20000) | LO_V | LO_D | LO_G, PFN(0x21000) | LO_V | LO_D | LO_G, 0);
+    put(m, 0x80020000u, 0x11);
+    put(m, 0x80021000u, 0x22);
+    put(m, 0x80022000u, 0x33);
+    PROG(m, CODE, LW(T1, 0, T0), LW(T2, 0, T3), SPIN, NOP);
+    PROG(m, CODE + 0x100, TLBWI, LW(T1, 0, T0), LW(T2, 0, T3), SPIN, NOP);
+    setr(m, T0, 0x00400000u);
+    setr(m, T3, 0x00401000u);
     for (int k = 0; k < 2; k++) {
-        run(&m, CODE, 8);
-        EQ64(m.cpu.pc, CODE + 8, "the loads ran");
+        run(m, CODE, 8);
+        EQ64(uam_machine_cpu(m, 0)->pc, CODE + 8, "the loads ran");
     }
-    EQ64(gpr(&m, T1), 0x11, "the even page");
-    const uint64_t flushes = m.cpu.dtlb_flushes, fills = m.exec.stats.jit_dtlb_fills;
-    const uint32_t xgen = m.cpu.xlate_gen;
-    sysw(&m, CP0_INDEX, 1);
-    sysw(&m, CP0_ENTRYLO0, PFN(0x22000) | LO_V | LO_D | LO_G);
-    run(&m, CODE + 0x100, 8);
-    EQ64(m.cpu.pc, CODE + 0x10C, "TLBWI and the loads ran");
-    EQ64(gpr(&m, T1), 0x33, "the even page: its new frame");
-    EQ64(gpr(&m, T2), 0x22, "the odd page as it was");
-    EQ64(m.cpu.dtlb_flushes, flushes, "no data-TLB flush");
-    EQ64(m.cpu.xlate_gen, xgen, "translated code kept");
-    EQ64(m.exec.stats.jit_dtlb_fills, fills + (jit ? 1 : 0), "one fill: the even page's");
-    sysw(&m, CP0_PAGEMASK, 0x6000);   /* 16 KiB pages */
-    run(&m, CODE + 0x100, 8);
-    CHECK(m.cpu.xlate_gen != xgen, "a 16 KiB entry written: every translation dropped");
-    uam_machine_fini(&m);
+    EQ64(gpr(m, T1), 0x11, "the even page");
+    const uint64_t flushes = uam_machine_cpu(m, 0)->dtlb_flushes, fills = uam_machine_exec(m, 0)->stats.jit_dtlb_fills;
+    const uint32_t xgen = uam_machine_cpu(m, 0)->xlate_gen;
+    sysw(m, CP0_INDEX, 1);
+    sysw(m, CP0_ENTRYLO0, PFN(0x22000) | LO_V | LO_D | LO_G);
+    run(m, CODE + 0x100, 8);
+    EQ64(uam_machine_cpu(m, 0)->pc, CODE + 0x10C, "TLBWI and the loads ran");
+    EQ64(gpr(m, T1), 0x33, "the even page: its new frame");
+    EQ64(gpr(m, T2), 0x22, "the odd page as it was");
+    EQ64(uam_machine_cpu(m, 0)->dtlb_flushes, flushes, "no data-TLB flush");
+    EQ64(uam_machine_cpu(m, 0)->xlate_gen, xgen, "translated code kept");
+    EQ64(uam_machine_exec(m, 0)->stats.jit_dtlb_fills, fills + (jit ? 1 : 0), "one fill: the even page's");
+    sysw(m, CP0_PAGEMASK, 0x6000);   /* 16 KiB pages */
+    run(m, CODE + 0x100, 8);
+    CHECK(uam_machine_cpu(m, 0)->xlate_gen != xgen, "a 16 KiB entry written: every translation dropped");
+    tm_free(m);
 }
 
 /* A branch at the end of a page whose delay slot lies on the next page, invalid in the
@@ -715,64 +711,62 @@ static void test_tlb_page(bool jit)
  * and its slot run, although nothing was translated from the page before. */
 static void test_tlb_fetch_slot(bool jit)
 {
-    uam_machine m;
-    machine(&m, &uam_isa_mips32le, NULL, jit);
-    tlb_set(&m, 1, 0x00400000u, PFN(0x20000) | LO_V | LO_D | LO_G, 0, 0);
-    PROG(&m, 0x80020FFCu, BEQ(0, 0, 1));               /* to 0x401004 */
-    PROG(&m, 0x80021000u, ADDIU(T2, T2, 1), SPIN, NOP);
-    setr(&m, T2, 0);
-    sysw(&m, CP0_STATUS, 0);
-    run(&m, 0x00400FFCu, 8);
-    expect_exc(&m, GENERAL, EXC_TLBL, 0x00400FFCu, true, "the slot's page invalid");
-    tlb_set(&m, 1, 0x00400000u, PFN(0x20000) | LO_V | LO_D | LO_G, PFN(0x21000) | LO_V | LO_D | LO_G, 0);
-    sysw(&m, CP0_STATUS, 0);
-    run(&m, 0x00400FFCu, 8);
-    EQ64(m.cpu.pc, 0x00401004u, "the branch and its slot ran");
-    EQ64(gpr(&m, T2), 1, "the slot");
-    uam_machine_fini(&m);
+    uam_machine *m = machine(&uam_isa_mips32le, NULL, jit);
+    tlb_set(m, 1, 0x00400000u, PFN(0x20000) | LO_V | LO_D | LO_G, 0, 0);
+    PROG(m, 0x80020FFCu, BEQ(0, 0, 1));               /* to 0x401004 */
+    PROG(m, 0x80021000u, ADDIU(T2, T2, 1), SPIN, NOP);
+    setr(m, T2, 0);
+    sysw(m, CP0_STATUS, 0);
+    run(m, 0x00400FFCu, 8);
+    expect_exc(m, GENERAL, EXC_TLBL, 0x00400FFCu, true, "the slot's page invalid");
+    tlb_set(m, 1, 0x00400000u, PFN(0x20000) | LO_V | LO_D | LO_G, PFN(0x21000) | LO_V | LO_D | LO_G, 0);
+    sysw(m, CP0_STATUS, 0);
+    run(m, 0x00400FFCu, 8);
+    EQ64(uam_machine_cpu(m, 0)->pc, 0x00401004u, "the branch and its slot ran");
+    EQ64(gpr(m, T2), 1, "the slot");
+    tm_free(m);
 }
 
 /* ---- interrupts ---------------------------------------------------------------------- */
 
 static void test_irq_compat(void)
 {
-    uam_machine m;
-    machine(&m, &uam_isa_mips32be, NULL, false);
-    line(&m, 2, 1);
-    EQ64(sysr(&m, CP0_CAUSE), 1u << 10, "line 2 is Cause.IP2");
-    CHECK(!take(&m) && !wake(&m), "IM2 clear: neither taken nor waking");
-    sysw(&m, CP0_STATUS, 1u << 10);
-    CHECK(wake(&m) && !take(&m), "IM2: wakes WAIT, not taken with IE clear");
-    sysw(&m, CP0_STATUS, 1u << 10 | ST_IE | ST_EXL);
-    CHECK(!take(&m), "EXL masks it");
-    sysw(&m, CP0_STATUS, 1u << 10 | ST_IE | ST_ERL);
-    CHECK(!take(&m), "ERL masks it");
-    line(&m, 5, 1);
-    sysw(&m, CP0_STATUS, 0xFF00u | ST_IE);
-    EQ64(lines_taken(&m), 1u << 2 | 1u << 5, "lines 2 and 5 reported");
-    CHECK(take(&m), "taken");
-    expect_exc(&m, GENERAL, EXC_INT, CODE, false, "an interrupt with Cause.IV clear");
-    CHECK(!take(&m), "not again while EXL");
-    line(&m, 5, 0);
-    line(&m, 2, 0);
-    EQ64(sysr(&m, CP0_CAUSE) & CAUSE_IP_MASK, 0, "the lines dropped");
-    line(&m, 0, 1);
-    line(&m, 1, 1);
-    line(&m, 8, 1);
-    EQ64(sysr(&m, CP0_CAUSE) & CAUSE_IP_MASK, 0, "lines 0, 1 (software) and 8 are not inputs");
+    uam_machine *m = machine(&uam_isa_mips32be, NULL, false);
+    line(m, 2, 1);
+    EQ64(sysr(m, CP0_CAUSE), 1u << 10, "line 2 is Cause.IP2");
+    CHECK(!take(m) && !wake(m), "IM2 clear: neither taken nor waking");
+    sysw(m, CP0_STATUS, 1u << 10);
+    CHECK(wake(m) && !take(m), "IM2: wakes WAIT, not taken with IE clear");
+    sysw(m, CP0_STATUS, 1u << 10 | ST_IE | ST_EXL);
+    CHECK(!take(m), "EXL masks it");
+    sysw(m, CP0_STATUS, 1u << 10 | ST_IE | ST_ERL);
+    CHECK(!take(m), "ERL masks it");
+    line(m, 5, 1);
+    sysw(m, CP0_STATUS, 0xFF00u | ST_IE);
+    EQ64(lines_taken(m), 1u << 2 | 1u << 5, "lines 2 and 5 reported");
+    CHECK(take(m), "taken");
+    expect_exc(m, GENERAL, EXC_INT, CODE, false, "an interrupt with Cause.IV clear");
+    CHECK(!take(m), "not again while EXL");
+    line(m, 5, 0);
+    line(m, 2, 0);
+    EQ64(sysr(m, CP0_CAUSE) & CAUSE_IP_MASK, 0, "the lines dropped");
+    line(m, 0, 1);
+    line(m, 1, 1);
+    line(m, 8, 1);
+    EQ64(sysr(m, CP0_CAUSE) & CAUSE_IP_MASK, 0, "lines 0, 1 (software) and 8 are not inputs");
     /* software interrupts and Cause.IV, then BEV */
-    sysw(&m, CP0_CAUSE, CAUSE_IV | 1u << 9);
-    CHECK(uam_mips_swint_line(uam_machine_hart(&m, 0), 1)->level == 1 && uam_mips_swint_line(uam_machine_hart(&m, 0), 0)->level == 0,
+    sysw(m, CP0_CAUSE, CAUSE_IV | 1u << 9);
+    CHECK(uam_mips_swint_line(uam_machine_hart(m, 0), 1)->level == 1 && uam_mips_swint_line(uam_machine_hart(m, 0), 0)->level == 0,
           "the software interrupt lines follow Cause.IP1:0");
-    sysw(&m, CP0_STATUS, 0xFF00u | ST_IE);
-    m.cpu.pc = CODE;
-    EQ64(lines_taken(&m), 1u << 1, "IP1 reported");
-    CHECK(take(&m), "IP1 taken");
-    EQ64(m.cpu.pc, 0x80000200u, "Cause.IV: EBase + 0x200");
-    sysw(&m, CP0_STATUS, 0xFF00u | ST_IE | ST_BEV);
-    CHECK(take(&m), "with BEV");
-    EQ64(m.cpu.pc, BEV_BASE + 0x200, "Cause.IV with BEV: 0xbfc00400");
-    uam_machine_fini(&m);
+    sysw(m, CP0_STATUS, 0xFF00u | ST_IE);
+    uam_machine_cpu(m, 0)->pc = CODE;
+    EQ64(lines_taken(m), 1u << 1, "IP1 reported");
+    CHECK(take(m), "IP1 taken");
+    EQ64(uam_machine_cpu(m, 0)->pc, 0x80000200u, "Cause.IV: EBase + 0x200");
+    sysw(m, CP0_STATUS, 0xFF00u | ST_IE | ST_BEV);
+    CHECK(take(m), "with BEV");
+    EQ64(uam_machine_cpu(m, 0)->pc, BEV_BASE + 0x200, "Cause.IV with BEV: 0xbfc00400");
+    tm_free(m);
 }
 
 /* Vectored interrupts (Config3.VInt without a controller), with shadow sets. */
@@ -783,22 +777,21 @@ static void test_irq_compat(void)
 static void eret_run(int mode, uint32_t *rounds, uint32_t *entries, uint64_t *icount)
 {
     enum { S0 = 16, S1 = 17 };
-    uam_machine m;
-    machine(&m, &uam_isa_mips32le, NULL, mode != 0);
-    m.exec.chain = mode == 2;
-    PROG(&m, CODE, ADDIU(S0, S0, 1), I(0x0C, S0, T0, 0x3FF) /* andi */, BNE(T0, 0, -3), NOP,
+    uam_machine *m = machine(&uam_isa_mips32le, NULL, mode != 0);
+    uam_machine_exec(m, 0)->chain = mode == 2;
+    PROG(m, CODE, ADDIU(S0, S0, 1), I(0x0C, S0, T0, 0x3FF) /* andi */, BNE(T0, 0, -3), NOP,
          MTC0(T1, 13, 0) /* every 1024 rounds: raise it */, BEQ(0, 0, -6), NOP);
-    PROG(&m, GENERAL, ADDIU(S1, S1, 1), MTC0(0, 13, 0) /* lower it */, I(0x0C, S1, T2, 1),
+    PROG(m, GENERAL, ADDIU(S1, S1, 1), MTC0(0, 13, 0) /* lower it */, I(0x0C, S1, T2, 1),
          BEQ(T2, 0, 2), NOP, MTC0(T1, 13, 0) /* odd entries: raise it again */, ERET);
-    setr(&m, T1, 1u << 8);                         /* Cause.IP0 */
-    setr(&m, S0, 0);
-    setr(&m, S1, 0);
-    sysw(&m, CP0_STATUS, 1u << 8 | 1u);            /* IM0, IE */
-    run(&m, CODE, 40000);
-    *rounds = gpr(&m, S0);
-    *entries = gpr(&m, S1);
-    *icount = m.cpu.icount;
-    uam_machine_fini(&m);
+    setr(m, T1, 1u << 8);                         /* Cause.IP0 */
+    setr(m, S0, 0);
+    setr(m, S1, 0);
+    sysw(m, CP0_STATUS, 1u << 8 | 1u);            /* IM0, IE */
+    run(m, CODE, 40000);
+    *rounds = gpr(m, S0);
+    *entries = gpr(m, S1);
+    *icount = uam_machine_cpu(m, 0)->icount;
+    tm_free(m);
 }
 
 static void test_eret_pending(void)
@@ -820,292 +813,286 @@ static void test_irq_vectored(bool jit)
     c.name = "ref-vint";
     c.config3 = CFG3_VINT;
     c.shadow_sets = 2;
-    uam_machine m;
-    machine(&m, &uam_isa_mips32le, &c, jit);
-    PROG(&m, CODE, SPIN, NOP);
-    EQ64(sysr(&m, CP0_INTCTL) >> 29, 7, "IntCtl.IPTI: the timer on IP7");
-    sysw(&m, CP0_STATUS, 0xFF00u | ST_IE);
-    sysw(&m, CP0_CAUSE, CAUSE_IV);
-    line(&m, 3, 1);
-    line(&m, 6, 1);
-    CHECK(take(&m), "IntCtl.VS 0: not vectored");
-    EQ64(m.cpu.pc, 0x80000200u, "VS 0: EBase + 0x200");
-    m.cpu.pc = CODE;
-    sysw(&m, CP0_STATUS, 0xFF00u | ST_IE);
-    sysw(&m, CP0_INTCTL, 1u << 5);
-    sysw(&m, CP0_SRSMAP, 2u << 24);
-    setr(&m, T0, 0x1111);
-    CHECK(take(&m), "taken vectored");
-    EQ64(m.cpu.pc, 0x80000200u + 6 * 32, "the highest line, 6: EBase + 0x200 + 6 * 32");
-    EQ64(sysr(&m, CP0_SRSCTL) & 0x3CF, 2, "SRSMap: vector 6 runs in shadow set 2, PSS 0");
-    EQ64(gpr(&m, T0), 0, "the shadow set's t0");
-    setr(&m, T0, 0x2222);
-    line(&m, 3, 0);
-    line(&m, 6, 0);
-    PROG(&m, 0x80000200u + 6 * 32, ERET);
-    run(&m, 0x80000200u + 6 * 32, 4);
-    EQ64(m.cpu.pc, CODE, "ERET");
-    EQ64(sysr(&m, CP0_SRSCTL) & 0xF, 0, "back in set 0");
-    EQ64(gpr(&m, T0), 0x1111, "with its t0");
-    uam_machine_fini(&m);
+    uam_machine *m = machine(&uam_isa_mips32le, &c, jit);
+    PROG(m, CODE, SPIN, NOP);
+    EQ64(sysr(m, CP0_INTCTL) >> 29, 7, "IntCtl.IPTI: the timer on IP7");
+    sysw(m, CP0_STATUS, 0xFF00u | ST_IE);
+    sysw(m, CP0_CAUSE, CAUSE_IV);
+    line(m, 3, 1);
+    line(m, 6, 1);
+    CHECK(take(m), "IntCtl.VS 0: not vectored");
+    EQ64(uam_machine_cpu(m, 0)->pc, 0x80000200u, "VS 0: EBase + 0x200");
+    uam_machine_cpu(m, 0)->pc = CODE;
+    sysw(m, CP0_STATUS, 0xFF00u | ST_IE);
+    sysw(m, CP0_INTCTL, 1u << 5);
+    sysw(m, CP0_SRSMAP, 2u << 24);
+    setr(m, T0, 0x1111);
+    CHECK(take(m), "taken vectored");
+    EQ64(uam_machine_cpu(m, 0)->pc, 0x80000200u + 6 * 32, "the highest line, 6: EBase + 0x200 + 6 * 32");
+    EQ64(sysr(m, CP0_SRSCTL) & 0x3CF, 2, "SRSMap: vector 6 runs in shadow set 2, PSS 0");
+    EQ64(gpr(m, T0), 0, "the shadow set's t0");
+    setr(m, T0, 0x2222);
+    line(m, 3, 0);
+    line(m, 6, 0);
+    PROG(m, 0x80000200u + 6 * 32, ERET);
+    run(m, 0x80000200u + 6 * 32, 4);
+    EQ64(uam_machine_cpu(m, 0)->pc, CODE, "ERET");
+    EQ64(sysr(m, CP0_SRSCTL) & 0xF, 0, "back in set 0");
+    EQ64(gpr(m, T0), 0x1111, "with its t0");
+    tm_free(m);
 }
 
 /* An external interrupt controller (uam_mips_eic_input). */
 static void test_irq_eic(void)
 {
-    uam_machine m;
-    machine(&m, &uam_isa_mips32le, &uam_mips_m16_ref, false);
-    sysw(&m, CP0_INTCTL, 1u << 5);
-    sysw(&m, CP0_CAUSE, CAUSE_IV);
-    sysw(&m, CP0_STATUS, ST_IE);
-    line(&m, 2, 1);
-    CHECK(!wake(&m) && !take(&m), "a controller: the hardware lines are not requests");
-    uam_mips_eic_input(uam_machine_hart(&m, 0), 3, 10, UAM_MIPS_EIC_NO_OFFSET, 1);
-    EQ64((sysr(&m, CP0_CAUSE) >> 10) & 0x3F, 3, "Cause.RIPL");
-    EQ64(lines_taken(&m), 1u << 10, "vector 10 reported");
-    CHECK(wake(&m) && take(&m), "RIPL 3 above IPL 0: taken");
-    EQ64(m.cpu.pc, 0x80000200u + 10 * 32, "EBase + 0x200 + vector * spacing");
-    EQ64(sysr(&m, CP0_SRSCTL), 1u << 26 | 1u << 18 | 1u, "SRSCtl: HSS 1, EICSS 1, CSS 1, PSS 0");
-    m.cpu.pc = CODE;
-    sysw(&m, CP0_STATUS, ST_IE | 3u << ST_IPL_SHIFT);
-    CHECK(!wake(&m) && !take(&m) && !lines_taken(&m), "RIPL 3 at IPL 3: masked");
-    uam_mips_eic_input(uam_machine_hart(&m, 0), 4, 70, 0x600, 0);
-    EQ64(lines_taken(&m), UINT64_C(1) << 63, "vector 70 reported as line 63");
-    CHECK(take(&m), "RIPL 4 above IPL 3");
-    EQ64(m.cpu.pc, 0x80000600u, "an explicit offset from EBase");
-    sysw(&m, CP0_CAUSE, 0);
-    sysw(&m, CP0_STATUS, ST_IE);
-    CHECK(take(&m), "Cause.IV clear");
-    EQ64(m.cpu.pc, GENERAL, "Cause.IV clear: the general vector");
+    uam_machine *m = machine(&uam_isa_mips32le, &uam_mips_m16_ref, false);
+    sysw(m, CP0_INTCTL, 1u << 5);
+    sysw(m, CP0_CAUSE, CAUSE_IV);
+    sysw(m, CP0_STATUS, ST_IE);
+    line(m, 2, 1);
+    CHECK(!wake(m) && !take(m), "a controller: the hardware lines are not requests");
+    uam_mips_eic_input(uam_machine_hart(m, 0), 3, 10, UAM_MIPS_EIC_NO_OFFSET, 1);
+    EQ64((sysr(m, CP0_CAUSE) >> 10) & 0x3F, 3, "Cause.RIPL");
+    EQ64(lines_taken(m), 1u << 10, "vector 10 reported");
+    CHECK(wake(m) && take(m), "RIPL 3 above IPL 0: taken");
+    EQ64(uam_machine_cpu(m, 0)->pc, 0x80000200u + 10 * 32, "EBase + 0x200 + vector * spacing");
+    EQ64(sysr(m, CP0_SRSCTL), 1u << 26 | 1u << 18 | 1u, "SRSCtl: HSS 1, EICSS 1, CSS 1, PSS 0");
+    uam_machine_cpu(m, 0)->pc = CODE;
+    sysw(m, CP0_STATUS, ST_IE | 3u << ST_IPL_SHIFT);
+    CHECK(!wake(m) && !take(m) && !lines_taken(m), "RIPL 3 at IPL 3: masked");
+    uam_mips_eic_input(uam_machine_hart(m, 0), 4, 70, 0x600, 0);
+    EQ64(lines_taken(m), UINT64_C(1) << 63, "vector 70 reported as line 63");
+    CHECK(take(m), "RIPL 4 above IPL 3");
+    EQ64(uam_machine_cpu(m, 0)->pc, 0x80000600u, "an explicit offset from EBase");
+    sysw(m, CP0_CAUSE, 0);
+    sysw(m, CP0_STATUS, ST_IE);
+    CHECK(take(m), "Cause.IV clear");
+    EQ64(uam_machine_cpu(m, 0)->pc, GENERAL, "Cause.IV clear: the general vector");
     /* the timer is the controller's input: Cause.TI, not IP7 */
-    sysw(&m, CP0_COMPARE, sysr(&m, CP0_COUNT) + 10);
-    tick(&m, 22);
-    CHECK(uam_mips_timer_line(uam_machine_hart(&m, 0))->level == 1, "the timer line is raised");
-    EQ64(sysr(&m, CP0_CAUSE) & (CAUSE_TI | 1u << 15), CAUSE_TI, "Cause.TI; IP7 is RIPL's");
-    sysw(&m, CP0_COMPARE, 0);
-    CHECK(uam_mips_timer_line(uam_machine_hart(&m, 0))->level == 0, "writing Compare lowers it");
-    uam_machine_fini(&m);
+    sysw(m, CP0_COMPARE, sysr(m, CP0_COUNT) + 10);
+    tick(m, 22);
+    CHECK(uam_mips_timer_line(uam_machine_hart(m, 0))->level == 1, "the timer line is raised");
+    EQ64(sysr(m, CP0_CAUSE) & (CAUSE_TI | 1u << 15), CAUSE_TI, "Cause.TI; IP7 is RIPL's");
+    sysw(m, CP0_COMPARE, 0);
+    CHECK(uam_mips_timer_line(uam_machine_hart(m, 0))->level == 0, "writing Compare lowers it");
+    tm_free(m);
 }
 
 /* WAIT waits; a pending, unmasked interrupt wakes it, taken only with IE. */
 static void test_wait(bool jit)
 {
-    uam_machine m;
-    machine(&m, &uam_isa_mips32be, NULL, jit);
-    PROG(&m, CODE, WAIT, SPIN, NOP);
-    sysw(&m, CP0_STATUS, 1u << 10);
-    line(&m, 3, 1);
-    run(&m, CODE, 20);
-    CHECK(m.cpu.waiting, "WAIT waits");
-    EQ64(m.cpu.pc, CODE + 4, "after the WAIT");
-    uam_exec_run(&m.exec, 20);
-    CHECK(m.cpu.waiting, "a masked line does not wake it");
-    line(&m, 2, 1);
-    uam_exec_run(&m.exec, 20);
-    CHECK(!m.cpu.waiting, "an unmasked line wakes it with IE clear");
-    EQ64(m.cpu.pc, CODE + 4, "and it goes on");
-    CHECK(!(sysr(&m, CP0_STATUS) & ST_EXL), "no interrupt taken");
-    line(&m, 2, 0);
-    sysw(&m, CP0_STATUS, 1u << 10 | ST_IE);
-    run(&m, CODE, 20);
-    CHECK(m.cpu.waiting, "WAIT again");
-    line(&m, 2, 1);
-    uam_exec_run(&m.exec, 20);
-    expect_exc(&m, GENERAL, EXC_INT, CODE + 4, false, "woken with IE: the interrupt");
-    uam_machine_fini(&m);
+    uam_machine *m = machine(&uam_isa_mips32be, NULL, jit);
+    PROG(m, CODE, WAIT, SPIN, NOP);
+    sysw(m, CP0_STATUS, 1u << 10);
+    line(m, 3, 1);
+    run(m, CODE, 20);
+    CHECK(uam_machine_cpu(m, 0)->waiting, "WAIT waits");
+    EQ64(uam_machine_cpu(m, 0)->pc, CODE + 4, "after the WAIT");
+    uam_exec_run(uam_machine_exec(m, 0), 20);
+    CHECK(uam_machine_cpu(m, 0)->waiting, "a masked line does not wake it");
+    line(m, 2, 1);
+    uam_exec_run(uam_machine_exec(m, 0), 20);
+    CHECK(!uam_machine_cpu(m, 0)->waiting, "an unmasked line wakes it with IE clear");
+    EQ64(uam_machine_cpu(m, 0)->pc, CODE + 4, "and it goes on");
+    CHECK(!(sysr(m, CP0_STATUS) & ST_EXL), "no interrupt taken");
+    line(m, 2, 0);
+    sysw(m, CP0_STATUS, 1u << 10 | ST_IE);
+    run(m, CODE, 20);
+    CHECK(uam_machine_cpu(m, 0)->waiting, "WAIT again");
+    line(m, 2, 1);
+    uam_exec_run(uam_machine_exec(m, 0), 20);
+    expect_exc(m, GENERAL, EXC_INT, CODE + 4, false, "woken with IE: the interrupt");
+    tm_free(m);
 }
 
 /* ---- Count and Compare ----------------------------------------------------------- */
 
 static void test_timer(void)
 {
-    uam_machine m;
-    machine(&m, &uam_isa_mips32be, NULL, false);
-    sysw(&m, CP0_COUNT, 1000);
-    EQ64(sysr(&m, CP0_COUNT), 1000, "Count written");
-    tick(&m, 20);
-    EQ64(sysr(&m, CP0_COUNT), 1010, "Count: one per two ticks of virtual time");
-    sysw(&m, CP0_COMPARE, 1020);
-    tick(&m, 19);
-    EQ64(sysr(&m, CP0_COUNT), 1019, "Count 1019");
-    CHECK(!(sysr(&m, CP0_CAUSE) & 1u << 15), "no match before Compare");
-    tick(&m, 2);
-    EQ64(sysr(&m, CP0_COUNT), 1020, "Count reached Compare");
-    EQ64(sysr(&m, CP0_CAUSE) & (CAUSE_TI | 1u << 15), CAUSE_TI | 1u << 15, "the match: Cause.IP7 and TI");
-    CHECK(uam_mips_timer_line(uam_machine_hart(&m, 0))->level == 1, "the timer line");
-    sysw(&m, CP0_STATUS, 1u << 15 | ST_IE);
-    EQ64(lines_taken(&m), 1u << 7, "line 7 reported");
-    CHECK(take(&m), "the timer interrupt is taken");
-    tick(&m, 100);
-    CHECK(sysr(&m, CP0_CAUSE) & 1u << 15, "it stays until Compare is written");
-    sysw(&m, CP0_COMPARE, sysr(&m, CP0_COMPARE));
-    CHECK(!(sysr(&m, CP0_CAUSE) & (CAUSE_TI | 1u << 15)), "writing Compare clears it, and TI");
-    CHECK(uam_mips_timer_line(uam_machine_hart(&m, 0))->level == 0, "and the line");
+    uam_machine *m = machine(&uam_isa_mips32be, NULL, false);
+    sysw(m, CP0_COUNT, 1000);
+    EQ64(sysr(m, CP0_COUNT), 1000, "Count written");
+    tick(m, 20);
+    EQ64(sysr(m, CP0_COUNT), 1010, "Count: one per two ticks of virtual time");
+    sysw(m, CP0_COMPARE, 1020);
+    tick(m, 19);
+    EQ64(sysr(m, CP0_COUNT), 1019, "Count 1019");
+    CHECK(!(sysr(m, CP0_CAUSE) & 1u << 15), "no match before Compare");
+    tick(m, 2);
+    EQ64(sysr(m, CP0_COUNT), 1020, "Count reached Compare");
+    EQ64(sysr(m, CP0_CAUSE) & (CAUSE_TI | 1u << 15), CAUSE_TI | 1u << 15, "the match: Cause.IP7 and TI");
+    CHECK(uam_mips_timer_line(uam_machine_hart(m, 0))->level == 1, "the timer line");
+    sysw(m, CP0_STATUS, 1u << 15 | ST_IE);
+    EQ64(lines_taken(m), 1u << 7, "line 7 reported");
+    CHECK(take(m), "the timer interrupt is taken");
+    tick(m, 100);
+    CHECK(sysr(m, CP0_CAUSE) & 1u << 15, "it stays until Compare is written");
+    sysw(m, CP0_COMPARE, sysr(m, CP0_COMPARE));
+    CHECK(!(sysr(m, CP0_CAUSE) & (CAUSE_TI | 1u << 15)), "writing Compare clears it, and TI");
+    CHECK(uam_mips_timer_line(uam_machine_hart(m, 0))->level == 0, "and the line");
     /* across the wrap of Count */
-    sysw(&m, CP0_COUNT, 0xFFFFFFF0u);
-    sysw(&m, CP0_COMPARE, 0x10);
-    tick(&m, 2 * 0x1F);
-    CHECK(!(sysr(&m, CP0_CAUSE) & 1u << 15), "Count wrapping: not before 0x10");
-    tick(&m, 4);
-    CHECK(sysr(&m, CP0_CAUSE) & 1u << 15, "Count wrapped to Compare 0x10");
+    sysw(m, CP0_COUNT, 0xFFFFFFF0u);
+    sysw(m, CP0_COMPARE, 0x10);
+    tick(m, 2 * 0x1F);
+    CHECK(!(sysr(m, CP0_CAUSE) & 1u << 15), "Count wrapping: not before 0x10");
+    tick(m, 4);
+    CHECK(sysr(m, CP0_CAUSE) & 1u << 15, "Count wrapped to Compare 0x10");
     /* the match is when Count becomes Compare, whichever half of a count Compare is written in */
     for (unsigned odd = 0; odd < 2; odd++) {
-        if ((uam_sched_now(&m.sched) & 1) != odd)
-            tick(&m, 1);
-        const uint32_t cmp = sysr(&m, CP0_COUNT) + 5;
-        sysw(&m, CP0_COMPARE, cmp);
-        while (sysr(&m, CP0_COUNT) != cmp - 1)
-            tick(&m, 1);
-        CHECK(!(sysr(&m, CP0_CAUSE) & 1u << 15), "written on an %s tick: no match at Compare - 1",
+        if ((uam_sched_now(uam_machine_sched(m)) & 1) != odd)
+            tick(m, 1);
+        const uint32_t cmp = sysr(m, CP0_COUNT) + 5;
+        sysw(m, CP0_COMPARE, cmp);
+        while (sysr(m, CP0_COUNT) != cmp - 1)
+            tick(m, 1);
+        CHECK(!(sysr(m, CP0_CAUSE) & 1u << 15), "written on an %s tick: no match at Compare - 1",
               odd ? "odd" : "even");
-        tick(&m, 1);
-        while (sysr(&m, CP0_COUNT) == cmp - 1)
-            tick(&m, 1);
-        EQ64(sysr(&m, CP0_COUNT), cmp, "Count reached Compare");
-        CHECK(sysr(&m, CP0_CAUSE) & 1u << 15, "written on an %s tick: the match as Count reaches Compare",
+        tick(m, 1);
+        while (sysr(m, CP0_COUNT) == cmp - 1)
+            tick(m, 1);
+        EQ64(sysr(m, CP0_COUNT), cmp, "Count reached Compare");
+        CHECK(sysr(m, CP0_CAUSE) & 1u << 15, "written on an %s tick: the match as Count reaches Compare",
               odd ? "odd" : "even");
     }
-    uam_machine_fini(&m);
+    tm_free(m);
 }
 
 /* ---- the TLB, fixed mapping ------------------------------------------------------------ */
 
 static void test_tlb(bool jit)
 {
-    uam_machine m;
-    machine(&m, &uam_isa_mips32be, NULL, jit);
-    put(&m, 0x80020000u, 0xA0A0A0A0u);
-    put(&m, 0x80021004u, 0xB1B1B1B1u);
-    put(&m, 0x80042004u, 0xC2C2C2C2u);
-    put(&m, 0x80046008u, 0xD3D3D3D3u);
-    PROG(&m, CODE, LUI(T0, 0x0040), LW(T1, 0, T0), LW(T2, 0x1004, T0), SPIN, NOP);
+    uam_machine *m = machine(&uam_isa_mips32be, NULL, jit);
+    put(m, 0x80020000u, 0xA0A0A0A0u);
+    put(m, 0x80021004u, 0xB1B1B1B1u);
+    put(m, 0x80042004u, 0xC2C2C2C2u);
+    put(m, 0x80046008u, 0xD3D3D3D3u);
+    PROG(m, CODE, LUI(T0, 0x0040), LW(T1, 0, T0), LW(T2, 0x1004, T0), SPIN, NOP);
     /* an entry of ASID 5 */
-    tlb_set(&m, 2, 0x00400000u | 5, PFN(0x20000) | LO_V | LO_D, PFN(0x21000) | LO_V, 0);
-    run(&m, CODE, 10);
-    EQ64(m.cpu.pc, CODE + 12, "ASID 5: both pages map");
-    CHECK(gpr(&m, T1) == 0xA0A0A0A0u && gpr(&m, T2) == 0xB1B1B1B1u, "the even and the odd page");
-    sysw(&m, CP0_CONTEXT, 0xFF800000u);
-    sysw(&m, CP0_ENTRYHI, 6);
-    run(&m, CODE, 10);
-    expect_exc(&m, 0x80000000u, EXC_TLBL, CODE + 4, false, "ASID 6: a refill");
-    EQ64(sysr(&m, CP0_BADVADDR), 0x00400000u, "BadVAddr");
-    EQ64(sysr(&m, CP0_ENTRYHI), 0x00400006u, "EntryHi: the VPN2 that missed, ASID kept");
-    EQ64(sysr(&m, CP0_CONTEXT), 0xFF800000u | 0x00400000u >> 9, "Context: PTEBase kept, BadVPN2");
+    tlb_set(m, 2, 0x00400000u | 5, PFN(0x20000) | LO_V | LO_D, PFN(0x21000) | LO_V, 0);
+    run(m, CODE, 10);
+    EQ64(uam_machine_cpu(m, 0)->pc, CODE + 12, "ASID 5: both pages map");
+    CHECK(gpr(m, T1) == 0xA0A0A0A0u && gpr(m, T2) == 0xB1B1B1B1u, "the even and the odd page");
+    sysw(m, CP0_CONTEXT, 0xFF800000u);
+    sysw(m, CP0_ENTRYHI, 6);
+    run(m, CODE, 10);
+    expect_exc(m, 0x80000000u, EXC_TLBL, CODE + 4, false, "ASID 6: a refill");
+    EQ64(sysr(m, CP0_BADVADDR), 0x00400000u, "BadVAddr");
+    EQ64(sysr(m, CP0_ENTRYHI), 0x00400006u, "EntryHi: the VPN2 that missed, ASID kept");
+    EQ64(sysr(m, CP0_CONTEXT), 0xFF800000u | 0x00400000u >> 9, "Context: PTEBase kept, BadVPN2");
     /* the same entry global */
-    tlb_set(&m, 2, 0x00400000u | 5, PFN(0x20000) | LO_V | LO_D | LO_G, PFN(0x21000) | LO_V | LO_G, 0);
-    sysw(&m, CP0_ENTRYHI, 6);
-    sysw(&m, CP0_STATUS, 0);
-    run(&m, CODE, 10);
-    EQ64(m.cpu.pc, CODE + 12, "a global entry maps for ASID 6");
+    tlb_set(m, 2, 0x00400000u | 5, PFN(0x20000) | LO_V | LO_D | LO_G, PFN(0x21000) | LO_V | LO_G, 0);
+    sysw(m, CP0_ENTRYHI, 6);
+    sysw(m, CP0_STATUS, 0);
+    run(m, CODE, 10);
+    EQ64(uam_machine_cpu(m, 0)->pc, CODE + 12, "a global entry maps for ASID 6");
     /* 16 KiB pages */
-    tlb_set(&m, 3, 0x00800000u | 6, PFN(0x40000) | LO_V | LO_G, PFN(0x44000) | LO_V | LO_G, 0x6000);
-    PROG(&m, CODE, LUI(T0, 0x0080), LW(T1, 0x2004, T0), LW(T2, 0x6008, T0), SPIN, NOP);
-    run(&m, CODE, 10);
-    EQ64(m.cpu.pc, CODE + 12, "16 KiB pages map");
-    CHECK(gpr(&m, T1) == 0xC2C2C2C2u && gpr(&m, T2) == 0xD3D3D3D3u, "16 KiB: even and odd page");
-    sysw(&m, CP0_INDEX, 3);
-    sysw(&m, CP0_PAGEMASK, 0);
-    tlb_op(&m, TLBR);
-    EQ64(sysr(&m, CP0_PAGEMASK), 0x6000, "TLBR: PageMask");
-    EQ64(sysr(&m, CP0_ENTRYHI), 0x00800006u, "TLBR: EntryHi");
-    EQ64(sysr(&m, CP0_ENTRYLO1), PFN(0x44000) | LO_V | LO_G, "TLBR: EntryLo1");
+    tlb_set(m, 3, 0x00800000u | 6, PFN(0x40000) | LO_V | LO_G, PFN(0x44000) | LO_V | LO_G, 0x6000);
+    PROG(m, CODE, LUI(T0, 0x0080), LW(T1, 0x2004, T0), LW(T2, 0x6008, T0), SPIN, NOP);
+    run(m, CODE, 10);
+    EQ64(uam_machine_cpu(m, 0)->pc, CODE + 12, "16 KiB pages map");
+    CHECK(gpr(m, T1) == 0xC2C2C2C2u && gpr(m, T2) == 0xD3D3D3D3u, "16 KiB: even and odd page");
+    sysw(m, CP0_INDEX, 3);
+    sysw(m, CP0_PAGEMASK, 0);
+    tlb_op(m, TLBR);
+    EQ64(sysr(m, CP0_PAGEMASK), 0x6000, "TLBR: PageMask");
+    EQ64(sysr(m, CP0_ENTRYHI), 0x00800006u, "TLBR: EntryHi");
+    EQ64(sysr(m, CP0_ENTRYLO1), PFN(0x44000) | LO_V | LO_G, "TLBR: EntryLo1");
     /* TLBWR stays above Wired */
-    sysw(&m, CP0_WIRED, 4);
-    sysw(&m, CP0_ENTRYHI, 0x00C00000u);
-    sysw(&m, CP0_PAGEMASK, 0);
-    sysw(&m, CP0_ENTRYLO0, LO_G);
-    sysw(&m, CP0_ENTRYLO1, LO_G);
-    tlb_op(&m, TLBWR);
-    sysw(&m, CP0_INDEX, 0);
-    tlb_op(&m, TLBP);
-    CHECK(sysr(&m, CP0_INDEX) >= 4 && sysr(&m, CP0_INDEX) <= 15, "TLBWR wrote entry %u, at or above Wired",
-          (unsigned)sysr(&m, CP0_INDEX));
-    uam_machine_fini(&m);
+    sysw(m, CP0_WIRED, 4);
+    sysw(m, CP0_ENTRYHI, 0x00C00000u);
+    sysw(m, CP0_PAGEMASK, 0);
+    sysw(m, CP0_ENTRYLO0, LO_G);
+    sysw(m, CP0_ENTRYLO1, LO_G);
+    tlb_op(m, TLBWR);
+    sysw(m, CP0_INDEX, 0);
+    tlb_op(m, TLBP);
+    CHECK(sysr(m, CP0_INDEX) >= 4 && sysr(m, CP0_INDEX) <= 15, "TLBWR wrote entry %u, at or above Wired",
+          (unsigned)sysr(m, CP0_INDEX));
+    tm_free(m);
 
     /* fixed mapping: kuseg is physical + 0x40000000 (unmapped with ERL), no TLB instructions */
-    machine(&m, &uam_isa_mips32le, &uam_mips_m16_ref, jit);
-    CHECK(uam_bus_map_ram(&m.bus, "useg", 0x40000000u, 0x10000) == UAM_OK, "map RAM at 0x40000000");
+    m = machine(&uam_isa_mips32le, &uam_mips_m16_ref, jit);
+    CHECK(uam_bus_map_ram(uam_machine_bus(m), "useg", 0x40000000u, 0x10000) == UAM_OK, "map RAM at 0x40000000");
     const uint8_t w[4] = { 0x44, 0x33, 0x22, 0x11 };
-    CHECK(uam_bus_load_bytes(&m.bus, 0x40000100u, w, 4) == UAM_OK, "a word at 0x40000100");
-    PROG(&m, CODE, LW(T1, 0x100, 0), SPIN, NOP);
-    run(&m, CODE, 8);
-    EQ64(gpr(&m, T1), 0x11223344u, "fixed mapping: kuseg 0x100 is physical 0x40000100");
-    put(&m, 0x80000100u, 0x5A5A5A5Au);
-    sysw(&m, CP0_STATUS, ST_ERL);
-    run(&m, CODE, 8);
-    EQ64(gpr(&m, T1), 0x5A5A5A5Au, "with ERL: physical 0x100");
-    sysw(&m, CP0_STATUS, 0);
-    PROG(&m, CODE, TLBWI, SPIN, NOP);
-    run(&m, CODE, 8);
-    expect_exc(&m, GENERAL, EXC_RI, CODE, false, "TLBWI with fixed mapping");
-    uam_machine_fini(&m);
+    CHECK(uam_bus_load_bytes(uam_machine_bus(m), 0x40000100u, w, 4) == UAM_OK, "a word at 0x40000100");
+    PROG(m, CODE, LW(T1, 0x100, 0), SPIN, NOP);
+    run(m, CODE, 8);
+    EQ64(gpr(m, T1), 0x11223344u, "fixed mapping: kuseg 0x100 is physical 0x40000100");
+    put(m, 0x80000100u, 0x5A5A5A5Au);
+    sysw(m, CP0_STATUS, ST_ERL);
+    run(m, CODE, 8);
+    EQ64(gpr(m, T1), 0x5A5A5A5Au, "with ERL: physical 0x100");
+    sysw(m, CP0_STATUS, 0);
+    PROG(m, CODE, TLBWI, SPIN, NOP);
+    run(m, CODE, 8);
+    expect_exc(m, GENERAL, EXC_RI, CODE, false, "TLBWI with fixed mapping");
+    tm_free(m);
 }
 
 /* ---- ISA modes and features ------------------------------------------------------------ */
 
 static void test_isa_modes(bool jit)
 {
-    uam_machine m;
     /* MIPS16e: JALX in, BREAK reports bit 0 in EPC, the handler runs MIPS32, ERET back */
-    machine(&m, &uam_isa_mips32le, &uam_mips_m16_ref, jit);
+    uam_machine *m = machine(&uam_isa_mips32le, &uam_mips_m16_ref, jit);
     const uint32_t m16 = CODE + 0x100;
-    PROG(&m, CODE, JALX(m16), NOP);
-    put16(&m, put16(&m, put16(&m, m16, M16_LI_V0_5), M16_BREAK), M16_B_SELF);
-    run(&m, CODE, 10);
-    expect_exc(&m, GENERAL, EXC_BP, (m16 + 2) | 1, false, "BREAK in MIPS16e");
-    EQ64(gpr(&m, V0), 5, "JALX ran MIPS16e");
-    EQ64(gpr(&m, RA), CODE + 8, "JALX's link: MIPS32");
-    sysw(&m, CP0_EPC, (m16 + 4) | 1);
-    PROG(&m, SCRATCH, ERET);
-    run(&m, SCRATCH, 6);
-    EQ64(m.cpu.pc, (m16 + 4) | 1, "ERET to EPC bit 0 set: MIPS16e");
-    char *d = dump(&m);
+    PROG(m, CODE, JALX(m16), NOP);
+    put16(m, put16(m, put16(m, m16, M16_LI_V0_5), M16_BREAK), M16_B_SELF);
+    run(m, CODE, 10);
+    expect_exc(m, GENERAL, EXC_BP, (m16 + 2) | 1, false, "BREAK in MIPS16e");
+    EQ64(gpr(m, V0), 5, "JALX ran MIPS16e");
+    EQ64(gpr(m, RA), CODE + 8, "JALX's link: MIPS32");
+    sysw(m, CP0_EPC, (m16 + 4) | 1);
+    PROG(m, SCRATCH, ERET);
+    run(m, SCRATCH, 6);
+    EQ64(uam_machine_cpu(m, 0)->pc, (m16 + 4) | 1, "ERET to EPC bit 0 set: MIPS16e");
+    char *d = dump(m);
     CHECK(d && strstr(d, "isa=mips16e"), "dump: isa=mips16e");
     free(d);
-    uam_machine_fini(&m);
+    tm_free(m);
 
     /* the longest SAVE: ra, seven xsregs, s1, s0 and four static argument registers */
-    machine(&m, &uam_isa_mips32le, &uam_mips_m16_ref, jit);
+    m = machine(&uam_isa_mips32le, &uam_mips_m16_ref, jit);
     static const uint8_t saved[14] = { 31, 30, 23, 22, 21, 20, 19, 18, 17, 16, 7, 6, 5, 4 };
     for (unsigned k = 0; k < 14; k++)
-        setr(&m, saved[k], 0xA5000000u + saved[k]);
-    setr(&m, 29, 0x80008000u);
-    put16(&m, put16(&m, put16(&m, m16, 0xF70B), 0x64F8), M16_B_SELF);   /* save 64, ra, s0-s8, a0-a3 */
-    run(&m, m16 | 1, 1);
-    EQ64(m.cpu.pc, (m16 + 4) | 1, "SAVE with fourteen registers ran");
-    EQ64(gpr(&m, 29), 0x80008000u - 64, "SAVE: the frame");
+        setr(m, saved[k], 0xA5000000u + saved[k]);
+    setr(m, 29, 0x80008000u);
+    put16(m, put16(m, put16(m, m16, 0xF70B), 0x64F8), M16_B_SELF);   /* save 64, ra, s0-s8, a0-a3 */
+    run(m, m16 | 1, 1);
+    EQ64(uam_machine_cpu(m, 0)->pc, (m16 + 4) | 1, "SAVE with fourteen registers ran");
+    EQ64(gpr(m, 29), 0x80008000u - 64, "SAVE: the frame");
     for (unsigned k = 0; k < 14; k++)
-        CHECK(mem32(&m, 0x80008000u - 4 * (k + 1)) == 0xA5000000u + saved[k],
-              "SAVE: register %u in slot %u (0x%x)", saved[k], k, mem32(&m, 0x80008000u - 4 * (k + 1)));
-    uam_machine_fini(&m);
+        CHECK(mem32(m, 0x80008000u - 4 * (k + 1)) == 0xA5000000u + saved[k],
+              "SAVE: register %u in slot %u (0x%x)", saved[k], k, mem32(m, 0x80008000u - 4 * (k + 1)));
+    tm_free(m);
 
     /* microMIPS only: handlers in microMIPS, no MIPS32 */
-    machine(&m, &uam_isa_mips32le, &uam_mips_umips_ref, jit);
-    put16(&m, put16(&m, put16(&m, put16(&m, CODE, 0x0000), 0x8B7C), UM_B16_SELF), UM_NOP16);
-    run(&m, CODE | 1, 6);
-    expect_exc(&m, GENERAL, EXC_SYS, CODE | 1, false, "SYSCALL in microMIPS");
-    d = dump(&m);
+    m = machine(&uam_isa_mips32le, &uam_mips_umips_ref, jit);
+    put16(m, put16(m, put16(m, put16(m, CODE, 0x0000), 0x8B7C), UM_B16_SELF), UM_NOP16);
+    run(m, CODE | 1, 6);
+    expect_exc(m, GENERAL, EXC_SYS, CODE | 1, false, "SYSCALL in microMIPS");
+    d = dump(m);
     CHECK(d && strstr(d, "isa=micromips"), "dump: isa=micromips");
     free(d);
-    sysw(&m, CP0_STATUS, 0);
-    run(&m, CODE + 0x40, 6);
-    expect_exc(&m, GENERAL, EXC_ADEL, CODE + 0x40, false, "microMIPS only: an even pc");
-    EQ64(sysr(&m, CP0_BADVADDR), CODE + 0x40, "its BadVAddr");
-    uam_machine_fini(&m);
+    sysw(m, CP0_STATUS, 0);
+    run(m, CODE + 0x40, 6);
+    expect_exc(m, GENERAL, EXC_ADEL, CODE + 0x40, false, "microMIPS only: an even pc");
+    EQ64(sysr(m, CP0_BADVADDR), CODE + 0x40, "its BadVAddr");
+    tm_free(m);
 
     /* both: Config3.ISAOnExc picks the handlers' ISA; IRET (MCU ASE) is ERET */
-    machine(&m, &uam_isa_mips32le, &uam_mips_mz_ref, jit);
-    PROG(&m, CODE, SYSCALL, NOP, SPIN, NOP);
-    sysw(&m, CP0_CONFIG3, CFG3_ISAONEXC);
-    spin(&m, GENERAL);
-    run(&m, CODE, 6);
-    expect_exc(&m, GENERAL, EXC_SYS, CODE, false, "ISAOnExc: a MIPS32 SYSCALL, a microMIPS handler");
-    sysw(&m, CP0_EPC, CODE + 8);
-    PROG(&m, SCRATCH, IRET);
-    run(&m, SCRATCH, 6);
-    EQ64(m.cpu.pc, CODE + 8, "IRET returns to EPC");
-    CHECK(!(sysr(&m, CP0_STATUS) & ST_EXL), "and clears EXL");
-    uam_machine_fini(&m);
+    m = machine(&uam_isa_mips32le, &uam_mips_mz_ref, jit);
+    PROG(m, CODE, SYSCALL, NOP, SPIN, NOP);
+    sysw(m, CP0_CONFIG3, CFG3_ISAONEXC);
+    spin(m, GENERAL);
+    run(m, CODE, 6);
+    expect_exc(m, GENERAL, EXC_SYS, CODE, false, "ISAOnExc: a MIPS32 SYSCALL, a microMIPS handler");
+    sysw(m, CP0_EPC, CODE + 8);
+    PROG(m, SCRATCH, IRET);
+    run(m, SCRATCH, 6);
+    EQ64(uam_machine_cpu(m, 0)->pc, CODE + 8, "IRET returns to EPC");
+    CHECK(!(sysr(m, CP0_STATUS) & ST_EXL), "and clears EXL");
+    tm_free(m);
 }
 
 /* An instruction of a feature the model lacks traps. */
@@ -1123,14 +1110,13 @@ static void test_features(bool jit)
         { M16, TLBP,    EXC_RI,  0, "TLBP with fixed mapping" },
     };
     for (size_t i = 0; i < UAM_ARRAY_LEN(cases); i++) {
-        uam_machine m;
-        machine(&m, &uam_isa_mips32le, models[cases[i].model], jit);
-        PROG(&m, CODE, cases[i].insn, NOP, SPIN, NOP);
-        run(&m, CODE, 8);
-        expect_exc(&m, GENERAL, cases[i].code, CODE, false, cases[i].what);
-        CHECK(((sysr(&m, CP0_CAUSE) & CAUSE_CE_MASK) >> CAUSE_CE_SHIFT) == cases[i].ce, "%s: Cause.CE %u",
+        uam_machine *m = machine(&uam_isa_mips32le, models[cases[i].model], jit);
+        PROG(m, CODE, cases[i].insn, NOP, SPIN, NOP);
+        run(m, CODE, 8);
+        expect_exc(m, GENERAL, cases[i].code, CODE, false, cases[i].what);
+        CHECK(((sysr(m, CP0_CAUSE) & CAUSE_CE_MASK) >> CAUSE_CE_SHIFT) == cases[i].ce, "%s: Cause.CE %u",
               cases[i].what, cases[i].ce);
-        uam_machine_fini(&m);
+        tm_free(m);
     }
 }
 
@@ -1138,52 +1124,51 @@ static void test_features(bool jit)
 
 static void test_gdb(void)
 {
-    uam_machine m;
-    machine(&m, &uam_isa_mips32be, NULL, false);
-    const uam_gdb_arch *g = m.cpu.isa->gdb;
+    uam_machine *m = machine(&uam_isa_mips32be, NULL, false);
+    const uam_gdb_arch *g = uam_machine_cpu(m, 0)->isa->gdb;
     CHECK(g && g->n_regs == 72 && g->reg_bytes == 4 && g->pc_state_bits == 1, "72 registers of 4 bytes, pc bit 0");
     CHECK(strstr(g->target_xml, "<architecture>mips:isa32r2</architecture>") &&
           strstr(g->target_xml, "org.gnu.gdb.mips.fpu"), "target description");
     uint64_t v = 0;
-    setr(&m, T1, 0xBEEF);
-    uam_cpu_reg_write(&m.cpu, MIPS_LO_OFF, 32, 0x10);
-    uam_cpu_reg_write(&m.cpu, MIPS_HI_OFF, 32, 0x20);
-    sysw(&m, CP0_STATUS, 0xFF01u);
-    line(&m, 4, 1);
-    CHECK(g->read_reg(&m.cpu, 9, &v) && v == 0xBEEF, "gdb r9");
-    CHECK(g->read_reg(&m.cpu, 32, &v) && v == 0xFF01u, "gdb sr");
-    CHECK(g->read_reg(&m.cpu, 33, &v) && v == 0x10, "gdb lo");
-    CHECK(g->read_reg(&m.cpu, 34, &v) && v == 0x20, "gdb hi");
-    CHECK(g->read_reg(&m.cpu, 36, &v) && v == 1u << 12, "gdb cause");
-    CHECK(g->read_reg(&m.cpu, 37, &v) && v == CODE, "gdb pc");
-    CHECK(g->read_reg(&m.cpu, 40, &v) && v == 0 && g->read_reg(&m.cpu, 71, &v) && v == 0, "no FPU: zeros");
-    CHECK(!g->read_reg(&m.cpu, 72, &v), "no register 72");
-    CHECK(g->write_reg(&m.cpu, 0, 5) && gpr(&m, 0) == 0, "r0 stays 0");
-    CHECK(g->write_reg(&m.cpu, 35, 5) && sysr(&m, CP0_BADVADDR) == 0, "badvaddr is read-only");
-    CHECK(g->write_reg(&m.cpu, 37, 0x80002000u) && m.cpu.pc == 0x80002000u, "gdb write pc");
-    CHECK(g->write_reg(&m.cpu, 32, ST_UM) && MIPS_PRIV_MODE(m.cpu.priv) == MIPS_USER, "gdb sr: user mode");
-    CHECK(!g->write_reg(&m.cpu, 72, 0), "no register 72 to write");
-    char *d = dump(&m);
+    setr(m, T1, 0xBEEF);
+    uam_cpu_reg_write(uam_machine_cpu(m, 0), MIPS_LO_OFF, 32, 0x10);
+    uam_cpu_reg_write(uam_machine_cpu(m, 0), MIPS_HI_OFF, 32, 0x20);
+    sysw(m, CP0_STATUS, 0xFF01u);
+    line(m, 4, 1);
+    CHECK(g->read_reg(uam_machine_cpu(m, 0), 9, &v) && v == 0xBEEF, "gdb r9");
+    CHECK(g->read_reg(uam_machine_cpu(m, 0), 32, &v) && v == 0xFF01u, "gdb sr");
+    CHECK(g->read_reg(uam_machine_cpu(m, 0), 33, &v) && v == 0x10, "gdb lo");
+    CHECK(g->read_reg(uam_machine_cpu(m, 0), 34, &v) && v == 0x20, "gdb hi");
+    CHECK(g->read_reg(uam_machine_cpu(m, 0), 36, &v) && v == 1u << 12, "gdb cause");
+    CHECK(g->read_reg(uam_machine_cpu(m, 0), 37, &v) && v == CODE, "gdb pc");
+    CHECK(g->read_reg(uam_machine_cpu(m, 0), 40, &v) && v == 0 && g->read_reg(uam_machine_cpu(m, 0), 71, &v) && v == 0, "no FPU: zeros");
+    CHECK(!g->read_reg(uam_machine_cpu(m, 0), 72, &v), "no register 72");
+    CHECK(g->write_reg(uam_machine_cpu(m, 0), 0, 5) && gpr(m, 0) == 0, "r0 stays 0");
+    CHECK(g->write_reg(uam_machine_cpu(m, 0), 35, 5) && sysr(m, CP0_BADVADDR) == 0, "badvaddr is read-only");
+    CHECK(g->write_reg(uam_machine_cpu(m, 0), 37, 0x80002000u) && uam_machine_cpu(m, 0)->pc == 0x80002000u, "gdb write pc");
+    CHECK(g->write_reg(uam_machine_cpu(m, 0), 32, ST_UM) && MIPS_PRIV_MODE(uam_machine_cpu(m, 0)->priv) == MIPS_USER, "gdb sr: user mode");
+    CHECK(!g->write_reg(uam_machine_cpu(m, 0), 72, 0), "no register 72 to write");
+    char *d = dump(m);
     CHECK(d && strstr(d, "endian=big") && !strstr(d, "fcsr="), "dump: big-endian, no FPU");
     free(d);
-    uam_machine_fini(&m);
+    tm_free(m);
 
     /* the FPU's registers follow Status.FR */
-    machine(&m, &uam_isa_mips32le, &uam_mips_mz_ref, false);
-    uam_cpu_reg_write(&m.cpu, MIPS_FPR_OFF(2), 64, 0x1111111122222222ull);
-    uam_cpu_reg_write(&m.cpu, MIPS_FPR_OFF(3), 64, 0x3333333344444444ull);
-    CHECK(g->read_reg(&m.cpu, 38 + 3, &v) && v == 0x11111111u, "FR 0: f3 is the high word of slot 2");
-    sysw(&m, CP0_STATUS, ST_CU1 | ST_FR);
-    CHECK(g->read_reg(&m.cpu, 38 + 3, &v) && v == 0x44444444u, "FR 1: f3 is slot 3");
-    CHECK(g->write_reg(&m.cpu, 38 + 2, 0x55u) && uam_cpu_reg_read(&m.cpu, MIPS_FPR_OFF(2), 32) == 0x55,
+    m = machine(&uam_isa_mips32le, &uam_mips_mz_ref, false);
+    uam_cpu_reg_write(uam_machine_cpu(m, 0), MIPS_FPR_OFF(2), 64, 0x1111111122222222ull);
+    uam_cpu_reg_write(uam_machine_cpu(m, 0), MIPS_FPR_OFF(3), 64, 0x3333333344444444ull);
+    CHECK(g->read_reg(uam_machine_cpu(m, 0), 38 + 3, &v) && v == 0x11111111u, "FR 0: f3 is the high word of slot 2");
+    sysw(m, CP0_STATUS, ST_CU1 | ST_FR);
+    CHECK(g->read_reg(uam_machine_cpu(m, 0), 38 + 3, &v) && v == 0x44444444u, "FR 1: f3 is slot 3");
+    CHECK(g->write_reg(uam_machine_cpu(m, 0), 38 + 2, 0x55u) && uam_cpu_reg_read(uam_machine_cpu(m, 0), MIPS_FPR_OFF(2), 32) == 0x55,
           "gdb write f2");
-    CHECK(g->write_reg(&m.cpu, 70, 0x3) && uam_cpu_reg_read(&m.cpu, MIPS_FCSR_OFF, 32) == 3, "gdb fcsr");
-    CHECK(g->read_reg(&m.cpu, 71, &v) && v == uam_mips_mz_ref.fir, "gdb fir");
-    d = dump(&m);
+    CHECK(g->write_reg(uam_machine_cpu(m, 0), 70, 0x3) && uam_cpu_reg_read(uam_machine_cpu(m, 0), MIPS_FCSR_OFF, 32) == 3, "gdb fcsr");
+    CHECK(g->read_reg(uam_machine_cpu(m, 0), 71, &v) && v == uam_mips_mz_ref.fir, "gdb fir");
+    d = dump(m);
     CHECK(d && strstr(d, "fcsr=00000003") && strstr(d, "dspcontrol=") && strstr(d, "srsctl="),
           "dump: the FPU, the DSP ASE, the shadow sets");
     free(d);
-    uam_machine_fini(&m);
+    tm_free(m);
 }
 
 /* ---- snapshots ------------------------------------------------------------------------- */
@@ -1198,77 +1183,75 @@ static void test_snapshot(void)
         { CP0_ENTRYLO0, "EntryLo0" }, { CP0_WIRED, "Wired" }, { CP0_PAGEMASK, "PageMask" },
         { CP0_CONTEXT, "Context" }, { CP0_COMPARE, "Compare" }, { CP0_COUNT, "Count" },
     };
-    uam_machine m;
-    machine(&m, &uam_isa_mips32le, &uam_mips_mz_ref, false);
-    PROG(&m, CODE, SPIN, NOP);
-    tlb_set(&m, 2, 0x00400000u | 5, PFN(0x20000) | LO_V | LO_D, PFN(0x21000) | LO_V, 0);
-    sysw(&m, CP0_STATUS, 0);
-    m.cpu.pc = CODE;
-    run(&m, 0x00004000u, 4);                            /* a refill: BadVAddr, Context */
-    sysw(&m, CP0_EBASE, EBASE2);
-    sysw(&m, CP0_INTCTL, 1u << 5);
-    sysw(&m, CP0_CAUSE, CAUSE_IV | 1u << 8);
-    sysw(&m, CP0_ERROREPC, 0x80005678u);
-    sysw(&m, CP0_CONFIG, (sysr(&m, CP0_CONFIG) & ~7u) | 3);
-    sysw(&m, CP0_SRSMAP, 0x76543210u);
-    sysw(&m, CP0_WIRED, 3);
-    sysw(&m, CP0_PAGEMASK, 0x6000);
-    sysw(&m, CP0_ENTRYHI, 0x00400005u);
-    sysw(&m, CP0_ENTRYLO0, 0x1234);
-    sysw(&m, CP0_INDEX, 7);
-    const uint32_t cmp = sysr(&m, CP0_COUNT) + 100;
-    sysw(&m, CP0_COMPARE, cmp);
-    sysw(&m, CP0_STATUS, ST_IE | 2u << ST_IPL_SHIFT | ST_CU1 | ST_FR);
-    m.cpu.pc = CODE;
-    setr(&m, T0, 0x1111);
-    uam_mips_eic_input(uam_machine_hart(&m, 0), 4, 3, UAM_MIPS_EIC_NO_OFFSET, 5);
-    CHECK(take(&m), "an interrupt into shadow set 5");
-    setr(&m, T0, 0x5555);
-    sysw(&m, CP0_SRSCTL, (sysr(&m, CP0_SRSCTL) & ~(0xFu << 12)) | 6u << 12);
-    sysw(&m, CP0_CONFIG3, CFG3_ISAONEXC);
-    line(&m, 4, 1);
+    uam_machine *m = machine(&uam_isa_mips32le, &uam_mips_mz_ref, false);
+    PROG(m, CODE, SPIN, NOP);
+    tlb_set(m, 2, 0x00400000u | 5, PFN(0x20000) | LO_V | LO_D, PFN(0x21000) | LO_V, 0);
+    sysw(m, CP0_STATUS, 0);
+    uam_machine_cpu(m, 0)->pc = CODE;
+    run(m, 0x00004000u, 4);                            /* a refill: BadVAddr, Context */
+    sysw(m, CP0_EBASE, EBASE2);
+    sysw(m, CP0_INTCTL, 1u << 5);
+    sysw(m, CP0_CAUSE, CAUSE_IV | 1u << 8);
+    sysw(m, CP0_ERROREPC, 0x80005678u);
+    sysw(m, CP0_CONFIG, (sysr(m, CP0_CONFIG) & ~7u) | 3);
+    sysw(m, CP0_SRSMAP, 0x76543210u);
+    sysw(m, CP0_WIRED, 3);
+    sysw(m, CP0_PAGEMASK, 0x6000);
+    sysw(m, CP0_ENTRYHI, 0x00400005u);
+    sysw(m, CP0_ENTRYLO0, 0x1234);
+    sysw(m, CP0_INDEX, 7);
+    const uint32_t cmp = sysr(m, CP0_COUNT) + 100;
+    sysw(m, CP0_COMPARE, cmp);
+    sysw(m, CP0_STATUS, ST_IE | 2u << ST_IPL_SHIFT | ST_CU1 | ST_FR);
+    uam_machine_cpu(m, 0)->pc = CODE;
+    setr(m, T0, 0x1111);
+    uam_mips_eic_input(uam_machine_hart(m, 0), 4, 3, UAM_MIPS_EIC_NO_OFFSET, 5);
+    CHECK(take(m), "an interrupt into shadow set 5");
+    setr(m, T0, 0x5555);
+    sysw(m, CP0_SRSCTL, (sysr(m, CP0_SRSCTL) & ~(0xFu << 12)) | 6u << 12);
+    sysw(m, CP0_CONFIG3, CFG3_ISAONEXC);
+    line(m, 4, 1);
     uint32_t want[UAM_ARRAY_LEN(regs)];
     for (size_t i = 0; i < UAM_ARRAY_LEN(regs); i++)
-        want[i] = sysr(&m, regs[i].id);
-    const uint64_t pc = m.cpu.pc;
+        want[i] = sysr(m, regs[i].id);
+    const uint64_t pc = uam_machine_cpu(m, 0)->pc;
 
     uam_snapshot *s = NULL;
-    CHECK(uam_snapshot_take(&m, &s) == UAM_OK && s, "take");
-    uam_machine_reset(&m, CODE);
-    line(&m, 4, 0);
-    CHECK(sysr(&m, CP0_STATUS) != want[0], "the reset changed Status");
-    CHECK(uam_snapshot_restore(&m, s) == UAM_OK, "restore");
+    CHECK(uam_snapshot_take(m, &s) == UAM_OK && s, "take");
+    uam_machine_reset(m, CODE);
+    line(m, 4, 0);
+    CHECK(sysr(m, CP0_STATUS) != want[0], "the reset changed Status");
+    CHECK(uam_snapshot_restore(m, s) == UAM_OK, "restore");
     for (size_t i = 0; i < UAM_ARRAY_LEN(regs); i++)
-        CHECK(sysr(&m, regs[i].id) == want[i], "restored %s: 0x%x want 0x%x", regs[i].name,
-              (unsigned)sysr(&m, regs[i].id), (unsigned)want[i]);
-    EQ64(m.cpu.pc, pc, "pc");
-    EQ64(m.cpu.priv, MIPS_PRIV_CU1 | MIPS_PRIV_FR, "the mode (kernel by EXL, CU1, FR)");
-    EQ64(st(&m)->hwlines, 1u << 4, "the hardware lines");
-    EQ64(lines_taken(&m), 1u << 3, "the controller's request");
-    EQ64(gpr(&m, T0), 0x5555, "the current shadow set's t0");
+        CHECK(sysr(m, regs[i].id) == want[i], "restored %s: 0x%x want 0x%x", regs[i].name,
+              (unsigned)sysr(m, regs[i].id), (unsigned)want[i]);
+    EQ64(uam_machine_cpu(m, 0)->pc, pc, "pc");
+    EQ64(uam_machine_cpu(m, 0)->priv, MIPS_PRIV_CU1 | MIPS_PRIV_FR, "the mode (kernel by EXL, CU1, FR)");
+    EQ64(st(m)->hwlines, 1u << 4, "the hardware lines");
+    EQ64(lines_taken(m), 1u << 3, "the controller's request");
+    EQ64(gpr(m, T0), 0x5555, "the current shadow set's t0");
     uam_xlate x = { 0 };
-    CHECK(m.cpu.isa->translate(&m.cpu, 0x00400004u, UAM_XLATE_LOAD, &x) == UAM_OK && x.paddr == 0x20004,
+    CHECK(uam_machine_cpu(m, 0)->isa->translate(uam_machine_cpu(m, 0), 0x00400004u, UAM_XLATE_LOAD, &x) == UAM_OK && x.paddr == 0x20004,
           "the TLB entry, ASID 5");
-    CHECK(m.cpu.isa->translate(&m.cpu, 0x00401000u, UAM_XLATE_STORE, &x) == UAM_ERR_XLATE &&
+    CHECK(uam_machine_cpu(m, 0)->isa->translate(uam_machine_cpu(m, 0), 0x00401000u, UAM_XLATE_STORE, &x) == UAM_ERR_XLATE &&
           x.fault == MIPS_XF_MOD, "its odd page clean");
     /* ERET to the previous set; the restored timer fires at Compare */
-    uam_mips_eic_input(uam_machine_hart(&m, 0), 0, 0, UAM_MIPS_EIC_NO_OFFSET, 0);
-    PROG(&m, SCRATCH, ERET);
-    run(&m, SCRATCH, 2);
-    EQ64(m.cpu.pc, CODE, "ERET");
-    EQ64(gpr(&m, T0), 0x1111, "the previous set's t0");
-    tick(&m, 2 * (cmp - sysr(&m, CP0_COUNT)) - 2);
-    CHECK(!(sysr(&m, CP0_CAUSE) & CAUSE_TI), "the restored timer: not before Compare");
-    tick(&m, 4);
-    CHECK(sysr(&m, CP0_CAUSE) & CAUSE_TI, "the restored timer fires at Compare");
+    uam_mips_eic_input(uam_machine_hart(m, 0), 0, 0, UAM_MIPS_EIC_NO_OFFSET, 0);
+    PROG(m, SCRATCH, ERET);
+    run(m, SCRATCH, 2);
+    EQ64(uam_machine_cpu(m, 0)->pc, CODE, "ERET");
+    EQ64(gpr(m, T0), 0x1111, "the previous set's t0");
+    tick(m, 2 * (cmp - sysr(m, CP0_COUNT)) - 2);
+    CHECK(!(sysr(m, CP0_CAUSE) & CAUSE_TI), "the restored timer: not before Compare");
+    tick(m, 4);
+    CHECK(sysr(m, CP0_CAUSE) & CAUSE_TI, "the restored timer fires at Compare");
     /* the model is fixed once the hart has run; a snapshot of another model is refused */
-    CHECK(uam_mips_configure(uam_machine_hart(&m, 0), &uam_mips_ref) == UAM_ERR_INVALID, "no new model after a run");
-    uam_machine m2;
-    machine(&m2, &uam_isa_mips32le, &uam_mips_ref, false);
-    CHECK(uam_snapshot_restore(&m2, s) != UAM_OK, "a snapshot of mz on the reference model is refused");
-    uam_machine_fini(&m2);
+    CHECK(uam_mips_configure(uam_machine_hart(m, 0), &uam_mips_ref) == UAM_ERR_INVALID, "no new model after a run");
+    uam_machine *m2 = machine(&uam_isa_mips32le, &uam_mips_ref, false);
+    CHECK(uam_snapshot_restore(m2, s) != UAM_OK, "a snapshot of mz on the reference model is refused");
+    tm_free(m2);
     uam_snapshot_free(s);
-    uam_machine_fini(&m);
+    tm_free(m);
 }
 
 /* ---- byte order ------------------------------------------------------------------------ */
@@ -1277,24 +1260,23 @@ static void test_endian(const uam_isa *isa, bool jit)
 {
     const bool be = isa == &uam_isa_mips32be;
     const char *name = be ? "big-endian" : "little-endian";
-    uam_machine m;
-    machine(&m, isa, NULL, jit);
+    uam_machine *m = machine(isa, NULL, jit);
     const uint32_t sub = CODE + 0x100;
-    PROG(&m, CODE, LUI(T0, DATA >> 16), ORI(T0, T0, DATA & 0xFFFF), LUI(T1, 0x1122), ORI(T1, T1, 0x3344),
+    PROG(m, CODE, LUI(T0, DATA >> 16), ORI(T0, T0, DATA & 0xFFFF), LUI(T1, 0x1122), ORI(T1, T1, 0x3344),
          SW(T1, 0, T0), LBU(T2, 0, T0), LHU(T3, 2, T0), JAL(sub), NOP, SPIN, NOP);
-    PROG(&m, sub, JR(RA), ADDIU(V0, 0, 0x5A));
-    run(&m, CODE, 30);
-    CHECK(m.cpu.pc == CODE + 36, "%s: ran to the end (pc 0x%llx)", name, (unsigned long long)m.cpu.pc);
-    CHECK(mem8(&m, DATA) == (be ? 0x11 : 0x44), "%s: SW byte order", name);
-    CHECK(mem32(&m, DATA) == 0x11223344u, "%s: the word", name);
-    CHECK(gpr(&m, T2) == (be ? 0x11u : 0x44u), "%s: LBU", name);
-    CHECK(gpr(&m, T3) == (be ? 0x3344u : 0x1122u), "%s: LHU 0x%x", name, (unsigned)gpr(&m, T3));
-    CHECK(gpr(&m, V0) == 0x5A && gpr(&m, RA) == CODE + 36, "%s: JAL, JR and the delay slot", name);
-    CHECK(!(sysr(&m, CP0_CONFIG) & 1u << 15) == !be, "%s: Config.BE", name);
-    char *d = dump(&m);
+    PROG(m, sub, JR(RA), ADDIU(V0, 0, 0x5A));
+    run(m, CODE, 30);
+    CHECK(uam_machine_cpu(m, 0)->pc == CODE + 36, "%s: ran to the end (pc 0x%llx)", name, (unsigned long long)uam_machine_cpu(m, 0)->pc);
+    CHECK(mem8(m, DATA) == (be ? 0x11 : 0x44), "%s: SW byte order", name);
+    CHECK(mem32(m, DATA) == 0x11223344u, "%s: the word", name);
+    CHECK(gpr(m, T2) == (be ? 0x11u : 0x44u), "%s: LBU", name);
+    CHECK(gpr(m, T3) == (be ? 0x3344u : 0x1122u), "%s: LHU 0x%x", name, (unsigned)gpr(m, T3));
+    CHECK(gpr(m, V0) == 0x5A && gpr(m, RA) == CODE + 36, "%s: JAL, JR and the delay slot", name);
+    CHECK(!(sysr(m, CP0_CONFIG) & 1u << 15) == !be, "%s: Config.BE", name);
+    char *d = dump(m);
     CHECK(d && strstr(d, be ? "endian=big" : "endian=little"), "%s: the dump says so", name);
     free(d);
-    uam_machine_fini(&m);
+    tm_free(m);
 }
 
 int main(void)
