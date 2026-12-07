@@ -11,9 +11,9 @@
 #include <stdlib.h>
 #include <string.h>
 
+#include "test_machine.h"
 #include "uam/fuzz.h"
 #include "uam/isa/riscv.h"
-#include "uam/machine.h"
 
 static int n_checks, n_failed;
 
@@ -55,20 +55,24 @@ static const uint32_t prog[] = {
 typedef enum { INTERP, JIT, JIT_NOCHAIN } backend;
 static const char *const bk_name[] = { "interp", "jit", "jit-nochain" };
 
-static void build(uam_machine *m, backend bk, uint32_t quantum)
+static uam_machine *build(backend bk, uint32_t quantum)
 {
-    CHECK(uam_machine_init(m, &uam_isa_rv32) == UAM_OK, "machine init");
-    m->board_name = "smp-test";
-    CHECK(uam_bus_map_ram(&m->bus, "ram", 0, 1u << 20) == UAM_OK, "map ram");
+    uam_machine *m = tm_new(&uam_isa_rv32);
+    CHECK(m, "machine init");
+    if (!m)
+        exit(1);
+    uam_machine_set_board_name(m, "smp-test");
+    CHECK(uam_bus_map_ram(uam_machine_bus(m), "ram", 0, 1u << 20) == UAM_OK, "map ram");
     CHECK(uam_machine_add_cpus(m, 1) == UAM_OK, "second hart");
-    const uam_region *ram = uam_bus_region(&m->bus, "ram");
+    const uam_region *ram = uam_bus_region(uam_machine_bus(m), "ram");
     for (size_t i = 0; i < UAM_ARRAY_LEN(prog); i++)
         memcpy(ram->host + BASE + 4 * i, &prog[i], 4);
     uam_machine_set_quantum(m, quantum);
     uam_machine_reset(m, BASE);
     if (bk != INTERP)
-        CHECK(uam_exec_enable_jit(&m->exec), "jit available");
-    m->exec.chain = bk != JIT_NOCHAIN;
+        CHECK(uam_exec_enable_jit(uam_machine_exec(m, 0)), "jit available");
+    uam_machine_exec(m, 0)->chain = bk != JIT_NOCHAIN;
+    return m;
 }
 
 /* ---- PC hooks and the exception observer ------------------------------- */
@@ -106,42 +110,43 @@ static uam_hook_action exc_fn(void *ctx, uam_cpu *cpu, const uam_exception *e)
 static void test_hooks(backend bk)
 {
     const char *b = bk_name[bk];
-    uam_machine m;
-    build(&m, bk, 300);
+    uam_machine *m = build(bk, 300);
 
     /* A machine hook sees both harts; an executor hook only its own. */
     hits both = { 0 }, own = { 0 };
-    CHECK(uam_machine_add_pc_hook(&m, BASE + 4, count_hook, &both) == UAM_OK, "%s: hook", b);
-    CHECK(uam_exec_add_pc_hook(&m.exec, BASE + 4, count_hook, &own) == UAM_OK, "%s: hook", b);
-    uam_exec_run(&m.exec, 2000);
+    CHECK(uam_machine_add_pc_hook(m, BASE + 4, count_hook, &both) == UAM_OK, "%s: hook", b);
+    uam_exec *x0 = uam_machine_exec(m, 0);
+    CHECK(uam_exec_add_pc_hook(x0, BASE + 4, count_hook, &own) == UAM_OK, "%s: hook", b);
+    uam_exec_run(x0, 2000);
     CHECK(both.per_hart[0] == 1 && both.per_hart[1] == 1, "%s: machine hook on both harts "
           "(%llu, %llu)", b, (unsigned long long)both.per_hart[0], (unsigned long long)both.per_hart[1]);
     CHECK(own.per_hart[0] == 1 && own.per_hart[1] == 0, "%s: executor hook on hart 0 only", b);
 
     /* A hook on hart 1 stops the run, with hart 1 at the hooked pc. */
     hits stop = { .stop_hart = 1, .stop_after = 100 };
-    uam_machine_add_pc_hook(&m, HART1_PC, count_hook, &stop);
-    CHECK(uam_exec_run(&m.exec, 0) == UAM_STOP_HOOK, "%s: hart 1's hook stopped the run", b);
-    CHECK(stop.per_hart[1] == 100 && uam_machine_cpu(&m, 1)->pc == HART1_PC,
+    uam_machine_add_pc_hook(m, HART1_PC, count_hook, &stop);
+    CHECK(uam_exec_run(x0, 0) == UAM_STOP_HOOK, "%s: hart 1's hook stopped the run", b);
+    CHECK(stop.per_hart[1] == 100 && uam_machine_cpu(m, 1)->pc == HART1_PC,
           "%s: hart 1 stopped at its hook", b);
-    CHECK(uam_machine_remove_pc_hook(&m, HART1_PC, count_hook, &stop), "%s: remove", b);
-    CHECK(!uam_machine_remove_pc_hook(&m, HART1_PC, count_hook, &stop), "%s: removed once", b);
+    CHECK(uam_machine_remove_pc_hook(m, HART1_PC, count_hook, &stop), "%s: remove", b);
+    CHECK(!uam_machine_remove_pc_hook(m, HART1_PC, count_hook, &stop), "%s: removed once", b);
 
     /* Hart 1's load fault reaches the exception observer, attributed to hart 1. */
     exc_seen ex = { 0 };
-    const int exc_id = uam_machine_add_exc_hook(&m, exc_fn, &ex);
+    const int exc_id = uam_machine_add_exc_hook(m, exc_fn, &ex);
     CHECK(exc_id >= 0, "%s: add the exception observer", b);
-    CHECK(uam_exec_run(&m.exec, 0) == UAM_STOP_EXC_HOOK, "%s: exception observer stopped", b);
+    CHECK(uam_exec_run(x0, 0) == UAM_STOP_EXC_HOOK, "%s: exception observer stopped", b);
     CHECK(ex.n == 1 && ex.hart == 1 && ex.e.pc == FAULT_PC && ex.e.kind == UAM_EXC_LOAD_FAULT,
           "%s: hart 1's load fault at 0x%llx", b, (unsigned long long)ex.e.pc);
-    uam_machine_remove_exc_hook(&m, exc_id);
-    CHECK(!m.exec.exc_hooks.live && !uam_machine_exec(&m, 1)->exc_hooks.live, "%s: removed", b);
+    uam_machine_remove_exc_hook(m, exc_id);
+    CHECK(!x0->exc_hooks.live && !uam_machine_exec(m, 1)->exc_hooks.live, "%s: removed", b);
 
     uam_exec_stats st;
-    uam_machine_get_stats(&m, &st);
-    CHECK(st.blocks_executed > m.exec.stats.blocks_executed, "%s: stats add up both harts", b);
-    CHECK(uam_machine_icount(&m) == m.cpu.icount + uam_machine_cpu(&m, 1)->icount, "%s: icount", b);
-    uam_machine_fini(&m);
+    uam_machine_get_stats(m, &st);
+    CHECK(st.blocks_executed > x0->stats.blocks_executed, "%s: stats add up both harts", b);
+    CHECK(uam_machine_icount(m) == uam_machine_cpu(m, 0)->icount + uam_machine_cpu(m, 1)->icount,
+          "%s: icount", b);
+    tm_free(m);
 }
 
 /* ---- coverage ------------------------------------------------------------ */
@@ -159,8 +164,7 @@ static void sites(uam_cov_site *s, size_t *n)
 /* The map after `insns` instructions of both harts, with hart 1 short of its fault. */
 static void cov_map(backend bk, uint32_t quantum, uint8_t *map, uam_cov_state **st1)
 {
-    uam_machine m;
-    build(&m, bk, quantum);
+    uam_machine *m = build(bk, quantum);
     memset(map, 0, MAP_SIZE);
     uam_cov_state cs;
     uam_cov_state_init(&cs, map, MAP_SIZE, NULL);
@@ -168,18 +172,19 @@ static void cov_map(backend bk, uint32_t quantum, uint8_t *map, uam_cov_state **
     size_t n;
     sites(s, &n);
     char err[128];
-    CHECK(uam_machine_set_coverage(&m, s, n, &cs, err, sizeof(err)) == UAM_OK, "coverage: %s", err);
-    CHECK(uam_machine_cov_state(&m, 0) == &cs, "hart 0 counts in the caller's state");
-    uam_cov_state *c1 = uam_machine_cov_state(&m, 1);
+    CHECK(uam_machine_set_coverage(m, s, n, &cs, err, sizeof(err)) == UAM_OK, "coverage: %s", err);
+    CHECK(uam_machine_cov_state(m, 0) == &cs, "hart 0 counts in the caller's state");
+    uam_cov_state *c1 = uam_machine_cov_state(m, 1);
     CHECK(c1 && c1 != &cs && c1->map == map, "hart 1 has its own state on the same map");
     /* hart 0 and hart 1 run exactly 6000 instructions each */
-    uam_exec_run(&m.exec, 12000);
-    CHECK(m.cpu.icount + uam_machine_cpu(&m, 1)->icount == 12000, "%s: ran 12000", bk_name[bk]);
+    uam_exec_run(uam_machine_exec(m, 0), 12000);
+    CHECK(uam_machine_cpu(m, 0)->icount + uam_machine_cpu(m, 1)->icount == 12000, "%s: ran 12000",
+          bk_name[bk]);
     if (st1)
         *st1 = c1;
-    uam_machine_set_coverage(&m, NULL, 0, NULL, NULL, 0);
-    CHECK(!uam_machine_cov_state(&m, 0) && !uam_machine_cov_state(&m, 1), "coverage off");
-    uam_machine_fini(&m);
+    uam_machine_set_coverage(m, NULL, 0, NULL, NULL, 0);
+    CHECK(!uam_machine_cov_state(m, 0) && !uam_machine_cov_state(m, 1), "coverage off");
+    tm_free(m);
 }
 
 static void test_coverage(void)
@@ -213,18 +218,17 @@ static uam_status no_input(void *ctx, uam_machine *m, const uint8_t *data, size_
 static void test_fuzz(backend bk)
 {
     const char *b = bk_name[bk];
-    uam_machine m;
-    build(&m, bk, 500);
+    uam_machine *m = build(bk, 500);
     static const uint64_t never[] = { 0xFFF0 };
     static const uint64_t crash[] = { FAULT_PC };
     uam_fuzz_config cfg = { .begin_pc = HART0_PC, .end_pcs = never, .n_end_pcs = 1,
                             .crash_pcs = crash, .n_crash_pcs = 1,
                             .crash_exc = UAM_FUZZ_EXC_DEFAULT, .map_size = MAP_SIZE };
     char err[128];
-    uam_fuzz *f = uam_fuzz_create(&m, &cfg, err, sizeof(err));
+    uam_fuzz *f = uam_fuzz_create(m, &cfg, err, sizeof(err));
     CHECK(f, "%s: fuzz create: %s", b, err);
     if (!f) {
-        uam_machine_fini(&m);
+        tm_free(m);
         return;
     }
     uam_cov_site s[32];
@@ -252,8 +256,9 @@ static void test_fuzz(backend bk)
             CHECK(!memcmp(first, mp, MAP_SIZE), "%s: run %d: same map every iteration", b, i);
     }
     uam_fuzz_destroy(f);
-    CHECK(m.exec.n_hooks == 0 && uam_machine_exec(&m, 1)->n_hooks == 0, "%s: hooks removed", b);
-    uam_machine_fini(&m);
+    CHECK(uam_machine_exec(m, 0)->n_hooks == 0 && uam_machine_exec(m, 1)->n_hooks == 0,
+          "%s: hooks removed", b);
+    tm_free(m);
 }
 
 int main(void)
