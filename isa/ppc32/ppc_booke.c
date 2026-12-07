@@ -122,7 +122,8 @@ unsigned ppc_booke_priv(const ppc_state *s)
     uint32_t msr = s->s.msr, d = s->bk.dbcr0;
     bool dbg = (msr & MSR_DE) && (d & DBCR0_IDM);
     return ((msr & MSR_PR) ? PPC_PRIV_PR : 0) | ((msr & MSR_FP) ? PPC_PRIV_FP : 0)
-         | ((dbg && (d & DBCR0_ICMP)) ? PPC_PRIV_SE : 0) | ((dbg && (d & DBCR0_BRT)) ? PPC_PRIV_BE : 0);
+         | ((dbg && (d & DBCR0_ICMP)) ? PPC_PRIV_SE : 0) | ((dbg && (d & DBCR0_BRT)) ? PPC_PRIV_BE : 0)
+         | ((msr & MSR_IS) ? PPC_PRIV_IR : 0) | ((msr & MSR_DS) ? PPC_PRIV_DR : 0);
 }
 
 static void timers_update(uam_cpu *cpu);
@@ -132,10 +133,8 @@ void ppc_booke_msr_write(uam_cpu *cpu, uint32_t v)
     ppc_state *s = ppc_st(cpu);
     uint32_t old = s->s.msr;
     s->s.msr = v & (BOOKE_MSR_MASK | (s->cfg.fpu ? MSR_FP : 0));
-    if ((old ^ s->s.msr) & (MSR_PR | MSR_IS | MSR_DS)) {
-        ppc_tlb_flush(s);
-        uam_cpu_xlate_changed(cpu);
-    }
+    /* PR, IS and DS choose among translations without changing any: cpu->priv carries
+     * them, and the software TLB's entries are keyed by them. */
     cpu->priv = ppc_booke_priv(s);
     if ((old ^ s->s.msr) & (MSR_EE | MSR_CE))
         timers_update(cpu);
@@ -346,7 +345,8 @@ uam_status ppc_booke_translate(uam_cpu *cpu, uint32_t ea, bool fetch, bool store
     ppc_tlb_entry *te = NULL;
     if (!debug) {
         te = &(fetch ? s->itlb : s->dtlb)[(ea >> 12 ^ ea >> 20) & (PPC_TLB_SETS - 1)];
-        if (te->vpage == ea >> 12 && (store ? te->write_ok : te->read_ok)) {
+        if (te->vpage == ea >> 12 && te->key == PPC_TLB_KEY(pr, ts)
+            && (store ? te->write_ok : te->read_ok)) {
             out->paddr = ((uint64_t)te->ppage << 12) | (ea & 0xFFF);
             return UAM_OK;
         }
@@ -371,7 +371,7 @@ uam_status ppc_booke_translate(uam_cpu *cpu, uint32_t ea, bool fetch, bool store
             .vpage = ea >> 12, .ppage = (uint32_t)(out->paddr >> 12),
             .read_ok = fetch || (e->perm & (pr ? UAM_PPC_TLB_UR : UAM_PPC_TLB_SR)),
             .write_ok = !fetch && (e->perm & (pr ? UAM_PPC_TLB_UW : UAM_PPC_TLB_SW)),
-            .regs = true,
+            .regs = true, .key = (uint8_t)PPC_TLB_KEY(pr, ts),
         };
     return UAM_OK;
 }

@@ -141,14 +141,15 @@ uam_cpu *ppc_next_hart(uam_cpu *cpu) { return cpu->next_hart ? cpu->next_hart : 
 static unsigned priv_of(uint32_t msr)
 {
     return ((msr & MSR_PR) ? PPC_PRIV_PR : 0) | ((msr & MSR_FP) ? PPC_PRIV_FP : 0)
-         | ((msr & MSR_SE) ? PPC_PRIV_SE : 0) | ((msr & MSR_BE) ? PPC_PRIV_BE : 0);
+         | ((msr & MSR_SE) ? PPC_PRIV_SE : 0) | ((msr & MSR_BE) ? PPC_PRIV_BE : 0)
+         | ((msr & MSR_IR) ? PPC_PRIV_IR : 0) | ((msr & MSR_DR) ? PPC_PRIV_DR : 0);
 }
 
-/* Data translation depends on MSR[PR] alone among the bits of cpu->priv (an MSR
- * change that remaps calls uam_cpu_xlate_changed). */
+/* Loads and stores translate by MSR[PR] and MSR[DR] (Book E: DS) among the bits of
+ * cpu->priv. */
 static unsigned ppc_xlate_class(unsigned priv)
 {
-    return priv & PPC_PRIV_PR;
+    return priv & (PPC_PRIV_PR | PPC_PRIV_DR);
 }
 
 static void dec_timer_update(uam_cpu *cpu);
@@ -166,10 +167,8 @@ void ppc_msr_write(uam_cpu *cpu, uint32_t v)
                   | MSR_IP | MSR_IR | MSR_DR | MSR_RI | (s->cfg.fpu ? MSR_FP : 0);
     uint32_t old = s->s.msr;
     s->s.msr = v & mask;
-    if ((old ^ s->s.msr) & (MSR_IR | MSR_DR | MSR_PR)) {
-        ppc_tlb_flush(s);
-        uam_cpu_xlate_changed(cpu);
-    }
+    /* IR, DR and PR choose among translations without changing any: cpu->priv carries
+     * them, and the software TLB's entries are keyed by PR. */
     cpu->priv = priv_of(s->s.msr);
     if ((old ^ s->s.msr) & MSR_EE)
         dec_timer_update(cpu);

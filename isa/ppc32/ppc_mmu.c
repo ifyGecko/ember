@@ -16,8 +16,8 @@
  * (Book E translation is in ppc_booke.c.)
  *
  * Like a hardware TLB, successful translations are kept (the software TLB below)
- * until tlbie, tlbia, or a change of the segment registers, SDR1, a BAT or the
- * MSR's translation and privilege bits; software that edits a PTE invalidates it
+ * until tlbie, tlbia, or a change of the segment registers, SDR1 or a BAT, each under
+ * the problem state it was made in; software that edits a PTE invalidates it
  * with tlbie, as the architecture requires. tlbie reaches every PowerPC hart on
  * the same bus, as the broadcast does on a real system bus.
  */
@@ -127,7 +127,7 @@ static uam_status xlate(uam_cpu *cpu, uint32_t ea, bool fetch, bool store, bool 
     ppc_tlb_entry *te = NULL;
     if (!debug) {
         te = &(fetch ? s->itlb : s->dtlb)[tlb_set(ea >> 12)];
-        if (te->vpage == ea >> 12 && (!store || te->write_ok)) {
+        if (te->vpage == ea >> 12 && te->key == PPC_TLB_KEY(pr, 0) && (!store || te->write_ok)) {
             out->paddr = (te->ppage << 12) | (ea & 0xFFF);
             out->regs_only = te->regs;
             return UAM_OK;
@@ -145,7 +145,8 @@ static uam_status xlate(uam_cpu *cpu, uint32_t ea, bool fetch, bool store, bool 
         out->regs_only = true;
         if (te)
             *te = (ppc_tlb_entry){ .vpage = ea >> 12, .ppage = pa >> 12, .read_ok = true,
-                                   .write_ok = acc == 2, .regs = true };
+                                   .write_ok = acc == 2, .regs = true,
+                                   .key = (uint8_t)PPC_TLB_KEY(pr, 0) };
         return UAM_OK;
     }
 
@@ -183,7 +184,8 @@ static uam_status xlate(uam_cpu *cpu, uint32_t ea, bool fetch, bool store, bool 
     if (nw1 != w1)
         uam_bus_write(cpu->bus, pte_pa + 4, 4, UAM_ACC_BE | UAM_ACC_PHYS, nw1);
     *te = (ppc_tlb_entry){ .vpage = ea >> 12, .ppage = w1 >> 12, .read_ok = true,
-                           .write_ok = acc == 2 && (nw1 & 0x80) };
+                           .write_ok = acc == 2 && (nw1 & 0x80),
+                           .key = (uint8_t)PPC_TLB_KEY(pr, 0) };
     return UAM_OK;
 }
 

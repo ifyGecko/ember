@@ -79,12 +79,17 @@
 /*
  * cpu->priv tags translated code with the MSR bits lifted code depends on:
  * problem state (privileged instructions), floating point available, and single
- * step / branch trace (one instruction per block, then the trace exception).
+ * step / branch trace (one instruction per block, then the trace exception); and
+ * with the bits translation depends on besides the mappings: problem state and
+ * instruction and data relocation (classic IR and DR, Book E's address spaces IS and
+ * DS). A change of these bits alone keeps every mapping.
  */
 #define PPC_PRIV_PR 1u
 #define PPC_PRIV_FP 2u
 #define PPC_PRIV_SE 4u
 #define PPC_PRIV_BE 8u
+#define PPC_PRIV_IR 16u   /* MSR[IR], Book E MSR[IS] */
+#define PPC_PRIV_DR 32u   /* MSR[DR], Book E MSR[DS] */
 
 /* Special purpose registers the architecture defines. */
 enum {
@@ -172,7 +177,11 @@ typedef struct ppc_tlb_entry {
     bool     read_ok;       /* a load may use it */
     bool     write_ok;      /* a store may use it (permitted, C already set) */
     bool     regs;          /* from registers (a BAT, a Book E TLB entry), not the page table */
+    uint8_t  key;           /* PPC_TLB_KEY of the state it was filled in */
 } ppc_tlb_entry;
+/* The MSR state an entry's answer depends on: problem state, and (Book E) the
+ * translation space of its kind of access. */
+#define PPC_TLB_KEY(pr, ts) ((unsigned)(pr) | (unsigned)(ts) << 1)
 #define PPC_TLB_NONE 0xFFFFFFFFu
 
 /* Architected state cleared by a reset. */

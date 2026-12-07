@@ -7,7 +7,7 @@
  * time base rate, the exception prefix at reset, the PVR), and for the Book E model:
  * the watchdog's reset sink and TSR[WRS], the extended timer period select, the
  * critical input, machine checks through CSRR0/1, the DCR and TLB handlers and the
- * TLB entry API.
+ * TLB entry API; and changes of MSR[IR], [DR] and [PR], which keep every translation.
  *
  * Each test runs tiny hand-encoded programs on a bare machine (RAM at 0).
  */
@@ -567,8 +567,177 @@ static void test_booke_board(void)
     uam_machine_fini(&m);
 }
 
+/* ---- mode changes that keep the mappings ------------------------------------ */
+
+#define MSR_PR 0x4000u
+#define MSR_IR 0x0020u
+#define SPR_DAR 19u
+static uint32_t MTMSR(unsigned rs) { return 0x7C000124u | rs << 21; }
+static uint32_t LWZ(unsigned rd, unsigned ra) { return 0x80000000u | rd << 21 | ra << 16; }
+static uint32_t LI(unsigned rd, unsigned v) { return 0x38000000u | rd << 21 | (v & 0xFFFF); }
+
+/* MSR[DR], MSR[IR] and MSR[PR] choose among translations that stay: a change of them
+ * alone moves no translation generation, drops no translated block and flushes no
+ * data-TLB set, yet every access sees the mapping and protection of the new state
+ * (the software TLB's entries are kept apart by problem state). */
+static void test_mode_switch(bool jit)
+{
+    uam_machine m;
+    CHECK(uam_machine_init(&m, &uam_isa_ppc32) == UAM_OK, "machine init");
+    if (jit)
+        CHECK(uam_exec_enable_jit(&m.exec), "JIT");
+    CHECK(uam_bus_map_ram(&m.bus, "ram", 0, 1 << 20) == UAM_OK, "map ram");
+    for (uint32_t v = 0x100; v <= 0xD00; v += 0x100)
+        put32(&m, v, B_SELF);
+    uam_machine_reset(&m, 0x1000);
+    sysw(&m, 536, 0x00040000u | 0x3u);   /* DBAT0: EA 0x40000 (128 KiB), Vs and Vp ... */
+    sysw(&m, 537, 0x00080000u | 0x2u);   /* ... -> 0x80000, read/write */
+    sysw(&m, 538, 0x00060000u | 0x2u);   /* DBAT1: EA 0x60000, Vs only, identity, read/write */
+    sysw(&m, 539, 0x00060000u | 0x2u);
+    sysw(&m, 528, 0x00020000u | 0x3u);   /* IBAT0: EA 0x20000 -> 0 */
+    sysw(&m, 529, 0x00000000u | 0x2u);
+    put32(&m, 0x40100, 0xAAAAu);
+    put32(&m, 0x80100, 0xBBBBu);
+    put32(&m, 0x60100, 0xCCCCu);
+
+    /* DR off and on again from the program: the same address, two mappings */
+    const uint32_t a[] = { LWZ(3, 4), MTMSR(5), LWZ(6, 4), MTMSR(7), LWZ(8, 4), B_SELF };
+    for (unsigned k = 0; k < 6; k++)
+        put32(&m, 0x1000 + 4 * k, a[k]);
+    /* the supervisor reads a page of a supervisor-only BAT, then problem state's read
+     * of it goes to the page table (empty): a DSI */
+    const uint32_t b[] = { LWZ(3, 4), MTMSR(5), LWZ(6, 4), B_SELF };
+    for (unsigned k = 0; k < 4; k++)
+        put32(&m, 0x1100 + 4 * k, b[k]);
+    /* the same fetch address with IR on (through IBAT0: 0x1200) and off (0x21200) */
+    put32(&m, 0x1200, LI(9, 1));
+    put32(&m, 0x1204, B_SELF);
+    put32(&m, 0x21200, LI(9, 2));
+    put32(&m, 0x21204, B_SELF);
+
+    uint32_t gen = 0;
+    uint64_t dropped = 0, flushes = 0;
+    for (unsigned round = 0; round < 4; round++) {
+        if (round == 1) {   /* warmed up: from here on nothing moves */
+            gen = m.cpu.xlate_gen;
+            dropped = m.exec.tc.dropped;
+            flushes = m.cpu.dtlb_flushes;
+        }
+        sysw(&m, SR_MSR, MSR_ME | MSR_DR);
+        uam_cpu_reg_write(&m.cpu, 4 * 4, 32, 0x40100u);
+        uam_cpu_reg_write(&m.cpu, 5 * 4, 32, MSR_ME);
+        uam_cpu_reg_write(&m.cpu, 7 * 4, 32, MSR_ME | MSR_DR);
+        m.cpu.pc = 0x1000;
+        run(&m, 20);
+        EQ64(m.cpu.pc, 0x1014, "the DR program ran");
+        EQ64(gpr(&m, 3), 0xBBBBu, "DR on: through DBAT0");
+        EQ64(gpr(&m, 6), 0xAAAAu, "DR off: the real address");
+        EQ64(gpr(&m, 8), 0xBBBBu, "DR on again: through DBAT0");
+
+        sysw(&m, SR_MSR, MSR_ME | MSR_DR);
+        uam_cpu_reg_write(&m.cpu, 4 * 4, 32, 0x60100u);
+        uam_cpu_reg_write(&m.cpu, 5 * 4, 32, MSR_ME | MSR_DR | MSR_PR);
+        uam_cpu_reg_write(&m.cpu, 6 * 4, 32, 0x5555u);
+        m.cpu.pc = 0x1100;
+        run(&m, 20);
+        EQ64(gpr(&m, 3), 0xCCCCu, "the supervisor reads through DBAT1");
+        EQ64(m.cpu.pc, 0x300, "problem state's read: DSI");
+        EQ64(sysr(&m, SPR_DAR), 0x60100u, "at the address");
+        EQ64(gpr(&m, 6), 0x5555u, "the read did not complete");
+    }
+    EQ64(m.cpu.xlate_gen, gen, "no translation change");
+    EQ64(m.exec.tc.dropped, dropped, "no block dropped");
+    EQ64(m.cpu.dtlb_flushes, flushes, "no data-TLB flush");
+
+    /* One address fetched with IR on and off: each run sees its own code (the block of
+     * the other state is translated again, the cache holding one per address). */
+    for (unsigned round = 0; round < 4; round++) {
+        const unsigned ir = round & 1;
+        sysw(&m, SR_MSR, MSR_ME | (ir ? MSR_IR : 0));
+        m.cpu.pc = 0x21200;
+        run(&m, 10);
+        EQ64(m.cpu.pc, 0x21204, "the fetch program ran");
+        EQ64(gpr(&m, 9), ir ? 1 : 2, ir ? "IR on: through IBAT0" : "IR off: the real address");
+    }
+    EQ64(m.cpu.xlate_gen, gen, "still no translation change");
+    uam_machine_fini(&m);
+}
+
+/* Book E: MSR[DS] and MSR[PR] choose among the TLB's entries without changing any, as
+ * above (DS on: a TS 1 entry; a supervisor-only page refused to problem state). */
+static void test_booke_mode_switch(bool jit)
+{
+    uam_machine m;
+    CHECK(uam_machine_init(&m, &uam_isa_ppc32) == UAM_OK, "machine init");
+    if (jit)
+        CHECK(uam_exec_enable_jit(&m.exec), "JIT");
+    CHECK(uam_bus_map_ram(&m.bus, "ram", 0, 1 << 20) == UAM_OK, "map ram");
+    CHECK(uam_ppc_configure(&m.cpu, &uam_ppc_booke_ref) == UAM_OK, "configure");
+    for (uint32_t v = 0x100; v <= 0x1000; v += 0x100)
+        put32(&m, v, B_SELF);
+    uam_machine_reset(&m, 0x2000);
+    const uam_ppc_tlbe ram = { .valid = true, .size_log2 = 20, .epn = 0, .rpn = 0, .perm = 0x3F };
+    const uam_ppc_tlbe ds1 = { .valid = true, .ts = 1, .size_log2 = 12, .epn = 0x40000,
+                               .rpn = 0x80000, .perm = 0x3F };
+    const uam_ppc_tlbe sup = { .valid = true, .size_log2 = 12, .epn = 0x100000, .rpn = 0x60000,
+                               .perm = UAM_PPC_TLB_SR | UAM_PPC_TLB_SW };
+    CHECK(uam_ppc_tlb_write(&m.cpu, 1, 1, &ram) == UAM_OK, "map RAM");
+    CHECK(uam_ppc_tlb_write(&m.cpu, 1, 2, &ds1) == UAM_OK, "map TS 1");
+    CHECK(uam_ppc_tlb_write(&m.cpu, 1, 3, &sup) == UAM_OK, "map the supervisor page");
+    sysw(&m, IVPR, 0);
+    for (unsigned n = 0; n < 16; n++)
+        sysw(&m, IVOR(n), 0x100 * (n + 1));
+    put32(&m, 0x40100, 0xAAAAu);
+    put32(&m, 0x80100, 0xBBBBu);
+    put32(&m, 0x60100, 0xCCCCu);
+    const uint32_t a[] = { LWZ(3, 4), MTMSR(5), LWZ(6, 4), MTMSR(7), LWZ(8, 4), B_SELF };
+    for (unsigned k = 0; k < 6; k++)
+        put32(&m, 0x2000 + 4 * k, a[k]);
+    const uint32_t b[] = { LWZ(3, 4), MTMSR(5), LWZ(6, 4), B_SELF };
+    for (unsigned k = 0; k < 4; k++)
+        put32(&m, 0x2100 + 4 * k, b[k]);
+
+    uint32_t gen = 0;
+    uint64_t dropped = 0, flushes = 0;
+    for (unsigned round = 0; round < 4; round++) {
+        if (round == 1) {
+            gen = m.cpu.xlate_gen;
+            dropped = m.exec.tc.dropped;
+            flushes = m.cpu.dtlb_flushes;
+        }
+        sysw(&m, SR_MSR, MSR_ME | MSR_DR);
+        uam_cpu_reg_write(&m.cpu, 4 * 4, 32, 0x40100u);
+        uam_cpu_reg_write(&m.cpu, 5 * 4, 32, MSR_ME);
+        uam_cpu_reg_write(&m.cpu, 7 * 4, 32, MSR_ME | MSR_DR);
+        m.cpu.pc = 0x2000;
+        run(&m, 20);
+        EQ64(m.cpu.pc, 0x2014, "the DS program ran");
+        EQ64(gpr(&m, 3), 0xBBBBu, "DS on: the TS 1 entry");
+        EQ64(gpr(&m, 6), 0xAAAAu, "DS off: the TS 0 entry");
+        EQ64(gpr(&m, 8), 0xBBBBu, "DS on again: the TS 1 entry");
+
+        sysw(&m, SR_MSR, MSR_ME);
+        uam_cpu_reg_write(&m.cpu, 4 * 4, 32, 0x100100u);
+        uam_cpu_reg_write(&m.cpu, 5 * 4, 32, MSR_ME | MSR_PR);
+        uam_cpu_reg_write(&m.cpu, 6 * 4, 32, 0x5555u);
+        m.cpu.pc = 0x2100;
+        run(&m, 20);
+        EQ64(gpr(&m, 3), 0xCCCCu, "the supervisor reads its page");
+        EQ64(m.cpu.pc, 0x300, "problem state's read: data storage");
+        EQ64(gpr(&m, 6), 0x5555u, "the read did not complete");
+    }
+    EQ64(m.cpu.xlate_gen, gen, "no translation change");
+    EQ64(m.exec.tc.dropped, dropped, "no block dropped");
+    EQ64(m.cpu.dtlb_flushes, flushes, "no data-TLB flush");
+    uam_machine_fini(&m);
+}
+
 int main(void)
 {
+    test_mode_switch(false);
+    test_mode_switch(true);
+    test_booke_mode_switch(false);
+    test_booke_mode_switch(true);
     test_pins();
     test_external();
     test_decrementer();

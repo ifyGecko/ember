@@ -490,9 +490,11 @@ devices.
   what the watchdog's reset does (`uam_ppc_set_reset_sink`). The external interrupt pin has
   eight wired-OR inputs; an interrupt controller (OpenPIC, a SoC's own) is the board's.
   `cpu->priv` carries MSR[PR], MSR[FP] and the trace (Book E: debug event) enables, so
-  privileged and FP-unavailable checks are made when a block is lifted. Like a hardware TLB,
-  successful translations are kept until the guest invalidates them (tlbie/tlbivax reach every
-  processor of the machine). MSR[POW] (Book E: MSR[WE]) sleeps until an interrupt the processor can
+  privileged and FP-unavailable checks are made when a block is lifted, and MSR[IR] and
+  MSR[DR] (Book E: IS and DS), so that a change of them or of PR alone (every exception and
+  `rfi`) keeps every translation. Like a hardware TLB, successful translations are kept until
+  the guest invalidates them (tlbie/tlbivax reach every processor of the machine), each under
+  the problem state (Book E: and address space) it was made in. MSR[POW] (Book E: MSR[WE]) sleeps until an interrupt the processor can
   take. A Book E timer has a scheduler event only while its interrupt or reset could happen.
   Not modelled: Book E little-endian pages (E), debug address compares, the 40x and 8xx
   privileged architectures, AltiVec and SPE.

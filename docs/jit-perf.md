@@ -518,6 +518,85 @@ Tried and left out:
   operands): emitting it later needs a snapshot of the allocator, as IMARK stubs have for
   their replays only. A larger change than its 0 to 2% (measured earlier as a bound).
 
+## Changes of translation (the operating-system workload)
+
+The steps of this section are numbered on their own. Measured with `tools/xbench.sh --os`
+on a 12-core x86-64 VM: best of 5 runs of each image with the JIT, and the counters of
+`--stats` (identical on every run). Every run prints the same checksum, `os: 2dfc4a58
+7b1966e0`.
+
+### Before (main at 1496060: the workload and its counters)
+
+| image | time | translation changes | blocks dropped | data-tlb flushes | fills | link epochs |
+|---|---|---|---|---|---|---|
+| mips | 3.298 s | 2 137 453 | 336 016 | 7 924 817 | 15 133 985 | 6 123 378 |
+| x86 | 0.613 s | 2 823 | 0 | 53 282 | 13 064 221 | 50 455 |
+| ppc | 0.492 s | 86 288 | 0 | 223 207 | 13 115 781 | 83 785 |
+
+Every change of privilege level flushed the whole data TLB, and so did every TLB write
+(MIPS), `INVLPG` (x86), and every exception entry and `rfi` (PowerPC, whose MSR[IR], [DR]
+and [PR] change there).
+
+### After step 1 (a data-TLB set per privilege class)
+
+The data TLB has `UAM_DTLB_SETS` (4) sets, each owned by one privilege class
+(`isa->xlate_class`: the part of `cpu->priv` that translation depends on). A class gets a
+set at its first compiled inline probe, the least recently used one, and keeps it while
+the JIT lives; entering native code at a class whose set another class holds flushes that
+set. `sizeof(uam_cpu)` grows from 33 000 to 131 312 bytes (the data TLB from 32 to 128 KiB).
+
+| image | time | data-tlb flushes | fills |
+|---|---|---|---|
+| mips | 3.005 s | 4 274 907 | 15 106 118 |
+| x86 | 0.158 s | 5 644 | 1 718 291 |
+| ppc | 0.476 s | 172 579 | 13 115 781 |
+
+Translation changes, drops and epochs are as before. x86 (CPL 0 and 3 sharing nothing
+now) runs 3.9x faster; MIPS's flushes left are those of its TLB writes, PowerPC's those of
+its MSR changes.
+
+### After step 2 (one page invalidated)
+
+`uam_cpu_xlate_changed_page(cpu, vaddr)` for an invalidation that names one address or one
+TLB entry: x86-64 `INVLPG`, MIPS `TLBWI`/`TLBWR` of 4 KiB pages, PowerPC `tlbie`, ARM's TLB
+maintenance by MVA. It drops the data-TLB entries the mapping may have made, and moves
+`xlate_gen` only if translated code may have been fetched through it.
+
+| image | time | translation changes | blocks dropped | data-tlb flushes | fills | link epochs |
+|---|---|---|---|---|---|---|
+| mips | 2.374 s | 672 228 | 336 016 | 320 | 7 300 811 | 4 658 153 |
+| x86 | 0.090 s | 323 | 0 | 326 | 224 961 | 47 955 |
+| ppc | 0.478 s | 83 788 | 0 | 83 793 | 13 113 288 | 81 285 |
+
+MIPS 1.27x and x86 1.76x over step 1. What MIPS still pays is translated code: a refill
+that evicts the TLB entry of a user code page makes that page's blocks fail their
+revalidation, so 336 016 blocks are dropped and translated again (see below).
+
+### After step 3 (PowerPC mode changes keep translations)
+
+`cpu->priv` carries MSR[IR] and MSR[DR] (Book E: IS and DS), the software TLB's entries
+are keyed by the problem state (and address space) they were made in, and a change of
+those MSR bits alone no longer invalidates anything.
+
+| image | time | translation changes | blocks dropped | data-tlb flushes | fills | link epochs |
+|---|---|---|---|---|---|---|
+| ppc | 0.073 s | 339 | 7 | 344 | 231 363 | 81 292 |
+
+PowerPC 6.5x over step 2. MIPS and x86 are unchanged (2.357 s, 0.094 s).
+
+Over the whole section: MIPS 1.40x, x86 6.5x, PowerPC 6.7x. The bare-metal bench
+(`--per-kernel --times`, three runs each, time geomeans per guest) does not move:
+
+| build | rv32 | mips | mipsel | arm | thumb | thumb-be | ppc | x86 | avr | pic32mx | pic32mm | pic32mz | lx106 |
+|---|---|---|---|---|---|---|---|---|---|---|---|---|---|
+| before | .0184-.0185 | .0200-.0203 | .0196-.0198 | .0212-.0214 | .0214-.0219 | .0220-.0225 | .0214-.0216 | .0221-.0227 | .662-.665 | .0277-.0282 | .0208-.0212 | .0211-.0214 | .0286-.0289 |
+| step 1 | .0184-.0186 | .0197-.0200 | .0193-.0197 | .0210-.0211 | .0214-.0217 | .0218-.0220 | .0211-.0212 | .0223-.0224 | .659-.662 | .0275-.0276 | .0209-.0210 | .0210-.0212 | .0287-.0288 |
+| step 2 | .0186 | .0200-.0201 | .0193-.0194 | .0211-.0212 | .0214-.0216 | .0219-.0220 | .0212-.0213 | .0219-.0225 | .662-.664 | .0274-.0276 | .0209-.0210 | .0210-.0211 | .0286-.0288 |
+| step 3 | .0186 | .0199-.0200 | .0195-.0197 | .0211 | .0214-.0215 | .0219-.0220 | .0210-.0213 | .0217-.0224 | .661-.663 | .0272-.0276 | .0210 | .0211-.0212 | .0286-.0288 |
+
+Nor does fuzzing (`tests/fuzz/throughput.py`, rv32-ref, three runs each, execs/s): havoc
+184 k before, 178-184 k after steps 1 and 2; i2s 149-161 k, 152-159 k; trim 128 k, 125-128 k.
+
 ## Not done yet
 
 - **The x86 gap** (x86 at about 1.35-1.65x RV32's kernel time): writes live at block exits.
@@ -530,5 +609,13 @@ Tried and left out:
   implemented, so it needs sign-off.
 - **Links that survive a privilege change.** Each one moves the epoch, which unlinks
   every direct jump (step 18) and kills every slot. The bench never changes privilege;
-  the operating-system workload (`--os`) does at every system call and timer tick.
+  the operating-system workload (`--os`) does at every system call and timer tick: 81 292
+  epochs on PowerPC, 47 955 on x86, 4.66 M on MIPS after the steps above.
+- **Blocks dropped on a fetch that faults at revalidation.** A block whose code page's
+  translation fails when it is looked up (its TLB entry evicted, on MIPS) is dropped and
+  translated again after the refill; a miss that keeps it would save MIPS's 336 016
+  translations on the operating-system workload.
+- **Page invalidation for the other ISAs:** Book E `tlbivax` and `tlbwe`, AVR32, Xtensa,
+  MIPS entries larger than 4 KiB, and ARM's inner-shareable TLB maintenance (which also
+  does not reach the other processors) still invalidate everything.
 - **Slow paths out of line** (with an allocator snapshot; see above).
