@@ -314,7 +314,7 @@ processor 0's instruments.)
 |---|---|---|
 | when ember is built | page size; size and layout of the data TLB, the number of its sets included | immediates in every emitted memory access |
 | at sealing | a hart's ISA, its CPU model and features | lifters read them at translate time and nothing flushes (today the model setters refuse a call after the first run, `uam_cpu_model_check`; ARM's does not); register-file offsets and helper ids are immediates |
-| at sealing | byte order of a hart (where the ISA does not switch it at run time) | a swap is emitted or not |
+| at sealing | byte order of a hart, where its ISA module declares it fixed (5.2) | a swap is emitted or not |
 | at sealing | which clock brick a hart counts on, and its tick scheme | the count per instruction is emitted code |
 | at sealing | the most harts a machine can hold | a hart added later is a parked one enabled (5.1) |
 | at sealing | which machine a brick belongs to; every latency between machines | thread placement and lookahead stand on them |
@@ -780,6 +780,14 @@ cannot be two).
   change what lifters emit and flush nothing. Until sealing exists they refuse a call after
   the hart's first run; ARM's does not, as boards reconfigure it on purpose, which sealing
   has to settle.
+- **Byte order is what the ISA module declares it to be** (decided 2026-12-07): *fixed*
+  or *switchable*. Fixed, it is a parameter of the hart, set before sealing like the CPU
+  model, and one ISA module serves both orders: the pairs of ISA objects (MIPS, Xtensa,
+  and ARM's pair for the default order) merge into one each. Switchable at run time, the
+  module keeps the bit in its own privilege key, as ARM does for CPSR.E; the core asks
+  nothing more of it. No ISA carries a key bit it never changes. An ISA that gains a
+  switch later (PowerPC's MSR[LE], defined and not acted on today) moves from the first
+  to the second without touching the others.
 - **A block's key is (pc, privilege key, code key).** The code key is a second word an ISA
   module may fill with state its lifter bakes into a block that is neither pc nor privilege
   (x86: the CS base outside 64-bit code). What tagging (below) adds joins this key.
@@ -1100,8 +1108,23 @@ hand. Such a connection has no name, cannot be traced, listed or unplugged, and 
 both ends are on one thread.
 
 - A port has a **type** (its transactions), two ends, and a name on each brick.
-- **Inside a machine** a port is a direct call with a reply: the cost of the function
-  pointer it replaces.
+- **A port type is a named struct of functions, and the set of types is open** (decided
+  2026-12-07). A header declares the type: its name and the functions one end offers the
+  other. Ember ships the common ones: an acknowledge that returns a small reply (x86 and
+  Z80 `inta`, AVR32's autovector), a notification with no reply (the acknowledges of AVR
+  and the 8051, an end-of-interrupt, a mode change, RETI), a bus with children (PCI
+  functions, drives on a controller). An ISA module or a library declares its own where
+  none fits (CPUID, a flash write gate). The list of *kinds* is closed (rule 3); port
+  types are not kinds.
+- A brick names its port ends (`inta` on a hart, `eoi` on an interrupt controller); the
+  board joins two ends, which is a recorded connection (4.7). Sealing refuses two ends of
+  unlike types, an end joined twice where its type allows one peer, and a required end
+  left open, each as a fit refusal that names both bricks.
+- **Inside a machine** a port is a direct call with a reply: one indirect call, the cost of
+  the function pointer it replaces. Nothing is marshalled. The stage that brings ports
+  shows this on the bench (interrupt-heavy rows) before the hand-wired pointers go.
+- A port end is addressable like a brick's line: the monitor lists a brick's ends and
+  what each is joined to, and a trace can be placed on one.
 - **Between machines** a port is a timed message with a declared latency, and a reply is a
   second message: today's `uam/link.h`, which already says a link serves frames, bytes,
   bus transactions and line levels.
@@ -1372,9 +1395,17 @@ is (4.4), and the fit table of section 7 already has to speak of them.
 
 - An instrument is placed on a named hart or address space, and removed, at any time; the
   translations it touches are discarded, as today.
-- **It says which it is: observing or altering.** A machine with only observing instruments
-  computes what it computes without them. An altering one is part of the machine's
-  identity and of its snapshots.
+- **It says which it is: observing or altering.** One kind, with a declared flag (decided
+  2026-12-07). A machine with only observing instruments computes what it computes without
+  them; they are placed and removed at any time and are no part of a snapshot's brick
+  list (their own state, a coverage map or a count, is saved as today). An altering one
+  is part of the machine's identity: it is in the brick list (4.9), and a snapshot made
+  with it is refused by a machine without it.
+- The flag belongs to the instrument as placed. A type that always alters (the guarded
+  heap) or never does (coverage, compare logging, the return guard, guards and watches,
+  the uninitialised-read check) says so once; a type that depends on its contents answers
+  per instance: a rule set alters if any of its rules stores into the guest. Stopping a
+  run is not altering.
 - **Several can share a place.** Done for the bus's device and DMA observers, the hart's
   observer, the exception hook and the interrupt hook: each is a list of subscribers, added
   and removed by id (`uam_subs`), called in the order added, with a written rule for
@@ -1639,13 +1670,11 @@ Left out on purpose until the bricks exist:
 
 ## 14. Open questions
 
-- In-machine ports: one generic transaction contract, or a small set of typed ones (bus
-  with children, acknowledge, message)? What does a typed port cost against the function
-  pointer it replaces?
-- Do observing and altering instruments belong in one kind, or does the second deserve its
-  own fit rules everywhere?
-- Byte order is a sealing property except on ARM, where it is part of the block's key. Is
-  that the model for every ISA that can switch it at run time?
+- (Answered 2026-12-07, and written where they belong: in-machine ports are typed, the
+  set of types open, 5.7; instruments are one kind with a declared flag, 5.11; byte order
+  is fixed or switchable as the ISA module declares, 5.2.)
+- Which port types does ember ship, exactly? The three named in 5.7 come from the pointers
+  in the tree today; settle the list when the stage is planned, from a full inventory.
 - Shared regions between machines: is an owner answering timed requests enough, or do some
   boards need versioned pages so the owner can run ahead of a reader?
 - How small can the V profile stay and still cover SSE, NEON, AltiVec and a vector-only
