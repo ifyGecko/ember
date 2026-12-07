@@ -29,13 +29,12 @@
 #include <sys/socket.h>
 #include <unistd.h>
 
-#include "uam/bus.h"
+#include "test_machine.h"
 #include "uam/heap.h"
 #include "uam/host.h"
 #include "uam/isa/ppc.h"
 #include "uam/isa/riscv.h"
 #include "uam/isa/xtensa.h"
-#include "uam/machine.h"
 #include "uam/monitor.h"
 #include "uam/rules.h"
 
@@ -123,7 +122,7 @@ static void load(uam_machine *m, uint64_t pa, const uint32_t *w, size_t n, bool 
             const uint8_t r[4] = { b[3], b[2], b[1], b[0] };
             memcpy(b, r, 4);
         }
-        CHECK(uam_bus_load_bytes(&m->bus, pa + 4 * i, b, 4) == UAM_OK, "load word");
+        CHECK(uam_bus_load_bytes(uam_machine_bus(m), pa + 4 * i, b, 4) == UAM_OK, "load word");
     }
 }
 
@@ -150,30 +149,30 @@ static uint32_t XT_J(uint32_t pc, uint32_t to) { return ((to - pc - 4) & 0x3FFFF
 static uint32_t xt_put(uam_machine *m, uint32_t a, uint32_t w)
 {
     const uint8_t b[3] = { (uint8_t)w, (uint8_t)(w >> 8), (uint8_t)(w >> 16) };
-    CHECK(uam_bus_load_bytes(&m->bus, a, b, 3) == UAM_OK, "load at 0x%x", (unsigned)a);
+    CHECK(uam_bus_load_bytes(uam_machine_bus(m), a, b, 3) == UAM_OK, "load at 0x%x", (unsigned)a);
     return a + 3;
 }
 
 static uint64_t xtensa_work(int idx)
 {
-    uam_machine m;
-    CHECK(uam_machine_init(&m, &uam_isa_xtensa) == UAM_OK, "xtensa: init");
-    CHECK(uam_bus_map_ram(&m.bus, "ram", XT_RAM, 1u << 20) == UAM_OK, "xtensa: ram");
-    jit_on(&m);
-    uam_machine_reset(&m, XT_CODE);
-    const uam_xtensa_config *cfg = uam_xtensa_config_of(uam_machine_hart(&m, 0));
+    uam_machine *m = tm_new(&uam_isa_xtensa);
+    CHECK(m, "xtensa: init");
+    CHECK(uam_bus_map_ram(uam_machine_bus(m), "ram", XT_RAM, 1u << 20) == UAM_OK, "xtensa: ram");
+    jit_on(m);
+    uam_machine_reset(m, XT_CODE);
+    const uam_xtensa_config *cfg = uam_xtensa_config_of(uam_machine_hart(m, 0));
     for (unsigned v = 0; v < UAM_XT_VEC__COUNT; v++) {
         const uint32_t a = cfg->vecbase + cfg->vec[v];
-        xt_put(&m, a, XT_J(a, a));
+        xt_put(m, a, XT_J(a, a));
     }
     uint32_t a = XT_CODE;
-    a = xt_put(&m, a, XT_ADDI(2, 2, 1 + idx));
-    a = xt_put(&m, a, XT_ADDI(3, 3, 5));
-    a = xt_put(&m, a, XT_ADD(4, 2, 3));
-    xt_put(&m, a, XT_J(a, XT_CODE));
-    uam_exec_run(&m.exec, 300000);
-    const uint64_t h = digest(&m, 0xCBF29CE484222325ull);
-    uam_machine_fini(&m);
+    a = xt_put(m, a, XT_ADDI(2, 2, 1 + idx));
+    a = xt_put(m, a, XT_ADDI(3, 3, 5));
+    a = xt_put(m, a, XT_ADD(4, 2, 3));
+    xt_put(m, a, XT_J(a, XT_CODE));
+    uam_exec_run(uam_machine_exec(m, 0), 300000);
+    const uint64_t h = digest(m, 0xCBF29CE484222325ull);
+    tm_free(m);
     return h;
 }
 
@@ -181,10 +180,11 @@ static uint64_t xtensa_work(int idx)
 
 #define PPC_CODE 0x1000u
 
-static void ppc_machine(uam_machine *m, int idx)
+static uam_machine *ppc_machine(int idx)
 {
-    CHECK(uam_machine_init(m, &uam_isa_ppc32) == UAM_OK, "ppc: init");
-    CHECK(uam_bus_map_ram(&m->bus, "ram", 0, 1u << 20) == UAM_OK, "ppc: ram");
+    uam_machine *m = tm_new(&uam_isa_ppc32);
+    CHECK(m, "ppc: init");
+    CHECK(uam_bus_map_ram(uam_machine_bus(m), "ram", 0, 1u << 20) == UAM_OK, "ppc: ram");
     CHECK(uam_machine_add_cpus(m, 1) == UAM_OK, "ppc: a second processor");
     jit_on(m);
     for (uint32_t v = 0x100; v <= 0x1F00; v += 0x100)
@@ -198,17 +198,17 @@ static void ppc_machine(uam_machine *m, int idx)
     };
     load(m, PPC_CODE, p, UAM_ARRAY_LEN(p), true);
     uam_machine_reset(m, PPC_CODE);
+    return m;
 }
 
 static uint64_t ppc_work(int idx)
 {
     uint64_t h = 0xCBF29CE484222325ull;
     for (int round = 0; round < 10; round++) {
-        uam_machine m;
-        ppc_machine(&m, idx);
-        uam_exec_run(&m.exec, 40000);
-        h = digest(&m, h);
-        uam_machine_fini(&m);
+        uam_machine *m = ppc_machine(idx);
+        uam_exec_run(uam_machine_exec(m, 0), 40000);
+        h = digest(m, h);
+        tm_free(m);
     }
     return h;
 }
@@ -223,19 +223,18 @@ static uint64_t xlate_moves(const uam_cpu *cpu)
  * changes its translations) and no processor of another machine. */
 static void test_ppc_broadcast(void)
 {
-    uam_machine a, b;
-    ppc_machine(&a, 0);
-    ppc_machine(&b, 0);
-    uam_cpu *a1 = uam_machine_cpu(&a, 1);
+    uam_machine *a = ppc_machine(0);
+    uam_machine *b = ppc_machine(0);
+    uam_cpu *a1 = uam_machine_cpu(a, 1);
     a1->pc = PPC_CODE + 0x10;
     const uint64_t a1_moves = xlate_moves(a1);
-    const uint64_t b0_moves = xlate_moves(&b.cpu), b1_moves = xlate_moves(uam_machine_cpu(&b, 1));
-    uam_exec_run(&a.exec, 1000);
+    const uint64_t b0_moves = xlate_moves(uam_machine_cpu(b, 0)), b1_moves = xlate_moves(uam_machine_cpu(b, 1));
+    uam_exec_run(uam_machine_exec(a, 0), 1000);
     CHECK(xlate_moves(a1) != a1_moves, "ppc: tlbie on processor 0 reaches processor 1");
-    CHECK(xlate_moves(&b.cpu) == b0_moves && xlate_moves(uam_machine_cpu(&b, 1)) == b1_moves,
+    CHECK(xlate_moves(uam_machine_cpu(b, 0)) == b0_moves && xlate_moves(uam_machine_cpu(b, 1)) == b1_moves,
           "ppc: tlbie stays in its machine");
-    uam_machine_fini(&a);
-    uam_machine_fini(&b);
+    tm_free(a);
+    tm_free(b);
 }
 
 /* ---- an RV32 machine: heaps, rules, the monitor ------------------------------------ */
@@ -253,14 +252,16 @@ static uint32_t RV_J(uint32_t at, uint32_t to)
 }
 
 /* 00 addi a0,a0,1+idx; 04 addi t5,t5,3; 08 j 0 */
-static void rv_machine(uam_machine *m, int idx)
+static uam_machine *rv_machine(int idx)
 {
-    CHECK(uam_machine_init(m, &uam_isa_rv32) == UAM_OK, "rv32: init");
-    CHECK(uam_bus_map_ram(&m->bus, "ram", 0, 1u << 20) == UAM_OK, "rv32: ram");
+    uam_machine *m = tm_new(&uam_isa_rv32);
+    CHECK(m, "rv32: init");
+    CHECK(uam_bus_map_ram(uam_machine_bus(m), "ram", 0, 1u << 20) == UAM_OK, "rv32: ram");
     const uint32_t p[] = { RV_ADDI(RA0, RA0, 1 + idx), RV_ADDI(RT5, RT5, 3), RV_J(8, 0) };
     load(m, 0, p, UAM_ARRAY_LEN(p), false);
     jit_on(m);
     uam_machine_reset(m, 0);
+    return m;
 }
 
 #define ARENA      0x10000u
@@ -270,38 +271,37 @@ static uint64_t heap_work(int idx)
 {
     uint64_t h = 0xCBF29CE484222325ull;
     for (int round = 0; round < 200; round++) {
-        uam_machine m;
-        rv_machine(&m, idx);
+        uam_machine *m = rv_machine(idx);
         uam_heap_opts o = UAM_HEAP_OPTS_INIT;
         o.base = ARENA;
         o.size = ARENA_SIZE;
         o.phys = true;
         o.name = idx ? "one" : "zero";
         char err[256];
-        uam_heap *hp = uam_heap_create(&m, &o, err, sizeof(err));
+        uam_heap *hp = uam_heap_create(m, &o, err, sizeof(err));
         CHECK(hp != NULL, "heap: create: %s", err);
         if (!hp) {
-            uam_machine_fini(&m);
+            tm_free(m);
             continue;
         }
         uint64_t blk[8];
         for (unsigned i = 0; i < 8; i++) {
             blk[i] = uam_heap_alloc(hp, 16 + 8 * i + (uint64_t)idx, 0, i);
             CHECK(blk[i] != 0, "heap: alloc");
-            CHECK(uam_bus_write(&m.bus, blk[i], 4, 0, i) == UAM_OK, "heap: store into a block");
+            CHECK(uam_bus_write(uam_machine_bus(m), blk[i], 4, 0, i) == UAM_OK, "heap: store into a block");
         }
         for (unsigned i = 0; i < 8; i += 2)
             CHECK(uam_heap_free(hp, blk[i], 100 + i), "heap: free");
         uam_heap *list[4];
-        const size_t n = uam_machine_heaps(&m, list, 4);
+        const size_t n = uam_machine_heaps(m, list, 4);
         CHECK(n == 1 && list[0] == hp, "heap: the machine has %zu heaps, not its one", n);
         uam_heap_stats st;
         uam_heap_get_stats(hp, &st);
         h = fnv(h, &st, sizeof(st));
         h = fnv(h, blk, sizeof(blk));
         uam_heap_destroy(hp);
-        CHECK(uam_machine_heaps(&m, list, 4) == 0, "heap: gone from its machine");
-        uam_machine_fini(&m);
+        CHECK(uam_machine_heaps(m, list, 4) == 0, "heap: gone from its machine");
+        tm_free(m);
     }
     return h;
 }
@@ -310,12 +310,11 @@ static uint64_t rules_work(int idx)
 {
     uint64_t h = 0xCBF29CE484222325ull;
     for (int round = 0; round < 100; round++) {
-        uam_machine m;
-        rv_machine(&m, idx);
-        uam_rules *rs = uam_rules_create(&m, "threads");
+        uam_machine *m = rv_machine(idx);
+        uam_rules *rs = uam_rules_create(m, "threads");
         CHECK(rs != NULL, "rules: set");
         if (!rs) {
-            uam_machine_fini(&m);
+            tm_free(m);
             continue;
         }
         FILE *out = tmpfile();
@@ -330,7 +329,7 @@ static uint64_t rules_work(int idx)
         char err[256];
         for (size_t i = 0; i < UAM_ARRAY_LEN(text); i++)
             CHECK(uam_rules_add(rs, text[i], err, sizeof(err)) >= 0, "rules: '%s': %s", text[i], err);
-        uam_exec_run(&m.exec, 600);
+        uam_exec_run(uam_machine_exec(m, 0), 600);
         if (out) {
             char buf[65536];
             rewind(out);
@@ -340,8 +339,8 @@ static uint64_t rules_work(int idx)
             fclose(out);
         }
         uam_rules_free(rs);
-        h = digest(&m, h);
-        uam_machine_fini(&m);
+        h = digest(m, h);
+        tm_free(m);
     }
     return h;
 }
@@ -355,15 +354,14 @@ static uint64_t monitor_work(int idx)
 {
     uint64_t h = 0xCBF29CE484222325ull;
     for (int round = 0; round < 100; round++) {
-        uam_machine m;
-        rv_machine(&m, idx);
+        uam_machine *m = rv_machine(idx);
         uam_host *host = uam_host_create();
         CHECK(host != NULL, "monitor: host");
-        CHECK(uam_monitor_offer_command(&m, "whoami", "", "which machine", 0, whoami, &idx) == UAM_OK,
+        CHECK(uam_monitor_offer_command(m, "whoami", "", "which machine", 0, whoami, &idx) == UAM_OK,
               "monitor: offer");
-        CHECK(uam_monitor_offer_command(&m, idx ? "only-one" : "only-zero", "", "", 0, whoami, &idx)
+        CHECK(uam_monitor_offer_command(m, idx ? "only-one" : "only-zero", "", "", 0, whoami, &idx)
               == UAM_OK, "monitor: offer");
-        uam_monitor *mon = host ? uam_monitor_create(&m, host, NULL) : NULL;
+        uam_monitor *mon = host ? uam_monitor_create(m, host, NULL) : NULL;
         CHECK(mon != NULL, "monitor: create");
         if (mon) {
             char *out = NULL;
@@ -380,7 +378,7 @@ static uint64_t monitor_work(int idx)
             uam_monitor_destroy(mon);
         }
         uam_host_destroy(host);
-        uam_machine_fini(&m);
+        tm_free(m);
     }
     return h;
 }
@@ -465,10 +463,9 @@ int main(int argc, char **argv)
     pair("monitor", monitor_work);
     pair("udp", udp_work);
     /* The parts that run guest code, again under the JIT (where the host has one). */
-    uam_machine probe;
-    rv_machine(&probe, 0);
-    g_jit = uam_exec_enable_jit(&probe.exec);
-    uam_machine_fini(&probe);
+    uam_machine *probe = rv_machine(0);
+    g_jit = uam_exec_enable_jit(uam_machine_exec(probe, 0));
+    tm_free(probe);
     if (g_jit) {
         pair("xtensa jit", xtensa_work);
         pair("ppc jit", ppc_work);
