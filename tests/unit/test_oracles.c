@@ -12,6 +12,7 @@
 #include <stdlib.h>
 #include <string.h>
 
+#include "test_machine.h"
 #include "uam/frames.h"
 #include "uam/heap.h"
 #include "uam/isa/arm.h"
@@ -152,32 +153,33 @@ static prog ppc_prog(void)
 typedef enum { BK_INTERP, BK_JIT, BK_JIT_NOCHAIN } backend;
 static const char *const bk_name[] = { "interp", "jit", "jit-nochain" };
 
-static void machine_for(uam_machine *m, const prog *p, backend bk)
+static uam_machine *machine_for(const prog *p, backend bk)
 {
-    CHECK(uam_machine_init(m, p->isa) == UAM_OK, "machine init");
-    CHECK(uam_bus_map_ram(&m->bus, "ram", 0, 1 << 20) == UAM_OK, "map ram");
+    uam_machine *m = tm_new(p->isa);
+    CHECK(m, "machine init");
+    CHECK(uam_bus_map_ram(uam_machine_bus(m), "ram", 0, 1 << 20) == UAM_OK, "map ram");
     for (unsigned i = 0; i < p->n; i++) {
         uint8_t b[4];
         for (int k = 0; k < 4; k++)
             b[k] = (uint8_t)(p->be ? p->w[i] >> (24 - 8 * k) : p->w[i] >> (8 * k));
-        uam_bus_load_bytes(&m->bus, p->phys + 4 * i, b, 4);
+        uam_bus_load_bytes(uam_machine_bus(m), p->phys + 4 * i, b, 4);
     }
     uam_machine_reset(m, p->base);
     if (bk != BK_INTERP)
-        CHECK(uam_exec_enable_jit(&m->exec), "jit");
-    m->exec.chain = bk == BK_JIT;
+        CHECK(uam_exec_enable_jit(uam_machine_exec(m, 0)), "jit");
+    uam_machine_exec(m, 0)->chain = bk == BK_JIT;
+    return m;
 }
 
 static void test_return_guard(const prog *p, backend bk)
 {
-    uam_machine m = { 0 };
     char tag[64];
     snprintf(tag, sizeof(tag), "%s/%s", p->name, bk_name[bk]);
-    machine_for(&m, p, bk);
-    CHECK(uam_machine_guard_returns(&m, true, UAM_GUARD_STOP) == UAM_OK, "%s: guard on", tag);
-    const uam_stop_reason why = uam_exec_run(&m.exec, 1000);
+    uam_machine *m = machine_for(p, bk);
+    CHECK(uam_machine_guard_returns(m, true, UAM_GUARD_STOP) == UAM_OK, "%s: guard on", tag);
+    const uam_stop_reason why = uam_exec_run(uam_machine_exec(m, 0), 1000);
     CHECK(why == UAM_STOP_GUARD, "%s: stopped with %s, expected the guard", tag, uam_stop_reason_str(why));
-    const uam_guard_hit *h = uam_machine_guard_last_hit(&m);
+    const uam_guard_hit *h = uam_machine_guard_last_hit(m);
     CHECK(h && h->kind == UAM_GUARD_RETURN, "%s: no return hit", tag);
     if (h) {
         EQ64(h->pc, p->bad_pc, tag);
@@ -186,8 +188,8 @@ static void test_return_guard(const prog *p, backend bk)
         uam_guard_hit_format(h, line, sizeof(line));
         CHECK(strstr(line, "which no call returns to") != NULL, "%s: report '%s'", tag, line);
     }
-    EQ64(m.cpu.pc, p->bad_target, tag);   /* the return happened; the run stopped behind it */
-    const uam_frame_state *fs = uam_machine_frames(&m, 0);
+    EQ64(uam_machine_cpu(m, 0)->pc, p->bad_target, tag);   /* the return happened; the run stopped behind it */
+    const uam_frame_state *fs = uam_machine_frames(m, 0);
     CHECK(fs != NULL, "%s: no frame state", tag);
     if (fs) {
         EQ64(fs->bad_returns, 1, tag);
@@ -195,13 +197,13 @@ static void test_return_guard(const prog *p, backend bk)
     }
     /* f's frame went with its return; g's is still there: its return matched nothing. */
     uam_frame bt[4];
-    const size_t n = uam_machine_backtrace(&m, 0, bt, 4);
+    const size_t n = uam_machine_backtrace(m, 0, bt, 4);
     EQ64(n, 1, tag);
     if (n == 1) {
         EQ64(bt[0].ret, p->ret_g, tag);
         EQ64(bt[0].callee, p->g, tag);
     }
-    uam_machine_fini(&m);
+    tm_free(m);
 }
 
 /* Tracking alone reports nothing; a target named as valid is not a hit; LOG goes on. */
@@ -210,33 +212,30 @@ static void test_return_modes(const prog *p, backend bk)
     char tag[64];
     snprintf(tag, sizeof(tag), "%s/%s", p->name, bk_name[bk]);
     {
-        uam_machine m = { 0 };
-        machine_for(&m, p, bk);
-        CHECK(uam_machine_track_calls(&m, true) == UAM_OK, "%s: tracking on", tag);
-        CHECK(uam_exec_run(&m.exec, 200) == UAM_STOP_INSN_LIMIT, "%s: tracking alone stopped the run", tag);
-        EQ64(uam_machine_guard_hits(&m), 0, tag);
-        CHECK(uam_machine_frames(&m, 0)->bad_returns >= 1, "%s: the bad return was not counted", tag);
-        CHECK(uam_machine_track_calls(&m, false) == UAM_OK && !uam_machine_frames(&m, 0), "%s: off", tag);
-        CHECK(uam_exec_run(&m.exec, 200) == UAM_STOP_INSN_LIMIT, "%s: runs on without tracking", tag);
-        uam_machine_fini(&m);
+        uam_machine *m = machine_for(p, bk);
+        CHECK(uam_machine_track_calls(m, true) == UAM_OK, "%s: tracking on", tag);
+        CHECK(uam_exec_run(uam_machine_exec(m, 0), 200) == UAM_STOP_INSN_LIMIT, "%s: tracking alone stopped the run", tag);
+        EQ64(uam_machine_guard_hits(m), 0, tag);
+        CHECK(uam_machine_frames(m, 0)->bad_returns >= 1, "%s: the bad return was not counted", tag);
+        CHECK(uam_machine_track_calls(m, false) == UAM_OK && !uam_machine_frames(m, 0), "%s: off", tag);
+        CHECK(uam_exec_run(uam_machine_exec(m, 0), 200) == UAM_STOP_INSN_LIMIT, "%s: runs on without tracking", tag);
+        tm_free(m);
     }
     {
-        uam_machine m = { 0 };
-        machine_for(&m, p, bk);
-        CHECK(uam_machine_guard_returns(&m, true, UAM_GUARD_STOP) == UAM_OK, "%s: guard on", tag);
-        CHECK(uam_machine_add_return_site(&m, p->bad_target) == UAM_OK, "%s: add site", tag);
-        CHECK(uam_exec_run(&m.exec, 200) == UAM_STOP_INSN_LIMIT, "%s: a named target stopped the run", tag);
-        EQ64(uam_machine_guard_hits(&m), 0, tag);
-        uam_machine_fini(&m);
+        uam_machine *m = machine_for(p, bk);
+        CHECK(uam_machine_guard_returns(m, true, UAM_GUARD_STOP) == UAM_OK, "%s: guard on", tag);
+        CHECK(uam_machine_add_return_site(m, p->bad_target) == UAM_OK, "%s: add site", tag);
+        CHECK(uam_exec_run(uam_machine_exec(m, 0), 200) == UAM_STOP_INSN_LIMIT, "%s: a named target stopped the run", tag);
+        EQ64(uam_machine_guard_hits(m), 0, tag);
+        tm_free(m);
     }
     {
-        uam_machine m = { 0 };
-        machine_for(&m, p, bk);
-        uam_machine_set_guard_log(&m, NULL);
-        CHECK(uam_machine_guard_returns(&m, true, UAM_GUARD_LOG) == UAM_OK, "%s: log on", tag);
-        CHECK(uam_exec_run(&m.exec, 200) == UAM_STOP_INSN_LIMIT, "%s: LOG stopped the run", tag);
-        EQ64(uam_machine_guard_hits(&m), 1, tag);   /* each address once */
-        uam_machine_fini(&m);
+        uam_machine *m = machine_for(p, bk);
+        uam_machine_set_guard_log(m, NULL);
+        CHECK(uam_machine_guard_returns(m, true, UAM_GUARD_LOG) == UAM_OK, "%s: log on", tag);
+        CHECK(uam_exec_run(uam_machine_exec(m, 0), 200) == UAM_STOP_INSN_LIMIT, "%s: LOG stopped the run", tag);
+        EQ64(uam_machine_guard_hits(m), 1, tag);   /* each address once */
+        tm_free(m);
     }
 }
 
@@ -245,39 +244,37 @@ static void test_frames_snapshot(const prog *p, backend bk)
 {
     char tag[64];
     snprintf(tag, sizeof(tag), "%s/%s snapshot", p->name, bk_name[bk]);
-    uam_machine m = { 0 };
-    machine_for(&m, p, bk);
-    CHECK(uam_machine_guard_returns(&m, true, UAM_GUARD_STOP) == UAM_OK, "%s: guard on", tag);
+    uam_machine *m = machine_for(p, bk);
+    CHECK(uam_machine_guard_returns(m, true, UAM_GUARD_STOP) == UAM_OK, "%s: guard on", tag);
     /* Stop inside g: its frame is live. */
-    for (int i = 0; i < 50 && m.cpu.pc != p->g; i++)
-        uam_exec_run(&m.exec, 1);
-    EQ64(m.cpu.pc, p->g, tag);
+    for (int i = 0; i < 50 && uam_machine_cpu(m, 0)->pc != p->g; i++)
+        uam_exec_run(uam_machine_exec(m, 0), 1);
+    EQ64(uam_machine_cpu(m, 0)->pc, p->g, tag);
     uam_frame before[4], after[4];
-    const size_t nb = uam_machine_backtrace(&m, 0, before, 4);
+    const size_t nb = uam_machine_backtrace(m, 0, before, 4);
     EQ64(nb, 1, tag);
     uam_snapshot *snap = NULL;
-    CHECK(uam_snapshot_take(&m, &snap) == UAM_OK, "%s: take", tag);
-    CHECK(uam_exec_run(&m.exec, 1000) == UAM_STOP_GUARD, "%s: first run", tag);
+    CHECK(uam_snapshot_take(m, &snap) == UAM_OK, "%s: take", tag);
+    CHECK(uam_exec_run(uam_machine_exec(m, 0), 1000) == UAM_STOP_GUARD, "%s: first run", tag);
     for (int round = 0; round < 3 && snap; round++) {
-        CHECK(uam_snapshot_restore(&m, snap) == UAM_OK, "%s: restore", tag);
-        const size_t na = uam_machine_backtrace(&m, 0, after, 4);
+        CHECK(uam_snapshot_restore(m, snap) == UAM_OK, "%s: restore", tag);
+        const size_t na = uam_machine_backtrace(m, 0, after, 4);
         CHECK(na == nb && !memcmp(before, after, sizeof(*before) * nb), "%s: frames differ after a restore", tag);
-        const uint64_t hits = uam_machine_guard_hits(&m);
-        CHECK(uam_exec_run(&m.exec, 1000) == UAM_STOP_GUARD, "%s: run after restore", tag);
-        EQ64(uam_machine_guard_hits(&m), hits + 1, tag);
-        EQ64(uam_machine_guard_last_hit(&m)->pc, p->bad_pc, tag);
+        const uint64_t hits = uam_machine_guard_hits(m);
+        CHECK(uam_exec_run(uam_machine_exec(m, 0), 1000) == UAM_STOP_GUARD, "%s: run after restore", tag);
+        EQ64(uam_machine_guard_hits(m), hits + 1, tag);
+        EQ64(uam_machine_guard_last_hit(m)->pc, p->bad_pc, tag);
     }
     uam_snapshot_free(snap);
 
     /* A machine without tracking does not take that snapshot's state, nor the reverse. */
-    uam_machine plain = { 0 };
-    machine_for(&plain, p, bk);
+    uam_machine *plain = machine_for(p, bk);
     uam_snapshot *ps = NULL;
-    CHECK(uam_snapshot_take(&plain, &ps) == UAM_OK, "%s: plain take", tag);
-    CHECK(ps && uam_snapshot_restore(&m, ps) != UAM_OK, "%s: a snapshot without frames was restored", tag);
+    CHECK(uam_snapshot_take(plain, &ps) == UAM_OK, "%s: plain take", tag);
+    CHECK(ps && uam_snapshot_restore(m, ps) != UAM_OK, "%s: a snapshot without frames was restored", tag);
     uam_snapshot_free(ps);
-    uam_machine_fini(&plain);
-    uam_machine_fini(&m);
+    tm_free(plain);
+    tm_free(m);
 }
 
 /* Recursion deeper than the frame stack (the oldest frames are dropped, and returns to
@@ -301,16 +298,15 @@ static void test_frames_shapes(backend bk)
         w[10] = RV_ADDI(2, 2, 4);        /* 28  addi sp, sp, 4 */
         w[11] = RV_RET;                  /* 2c  ret */
         p.n = 12;
-        uam_machine m = { 0 };
-        machine_for(&m, &p, bk);
-        CHECK(uam_machine_guard_returns(&m, true, UAM_GUARD_STOP) == UAM_OK, "recursion: guard on");
-        CHECK(uam_exec_run(&m.exec, 20000) == UAM_STOP_INSN_LIMIT, "%s: recursion stopped the run", bk_name[bk]);
-        EQ64(m.cpu.pc, p.base + 0x0C, "recursion: back in main");
-        const uam_frame_state *fs = uam_machine_frames(&m, 0);
-        EQ64(uam_machine_guard_hits(&m), 0, "recursion: hits");
+        uam_machine *m = machine_for(&p, bk);
+        CHECK(uam_machine_guard_returns(m, true, UAM_GUARD_STOP) == UAM_OK, "recursion: guard on");
+        CHECK(uam_exec_run(uam_machine_exec(m, 0), 20000) == UAM_STOP_INSN_LIMIT, "%s: recursion stopped the run", bk_name[bk]);
+        EQ64(uam_machine_cpu(m, 0)->pc, p.base + 0x0C, "recursion: back in main");
+        const uam_frame_state *fs = uam_machine_frames(m, 0);
+        EQ64(uam_machine_guard_hits(m), 0, "recursion: hits");
         EQ64(fs->bad_returns, 0, "recursion: bad returns");
         EQ64(uam_frame_depth(fs), 0, "recursion: frames left");
-        uam_machine_fini(&m);
+        tm_free(m);
     }
     {
         prog p = { .name = "arm-conditional", .isa = &uam_isa_arm, .base = 0x1000, .phys = 0x1000 };
@@ -323,21 +319,20 @@ static void test_frames_shapes(backend bk)
         w[5] = 0x112FFF1Eu;              /* 14  f: bxne lr (not taken) */
         w[6] = 0xE12FFF1Eu;              /* 18  bx lr */
         p.n = 7;
-        uam_machine m = { 0 };
-        machine_for(&m, &p, bk);
-        CHECK(uam_machine_guard_returns(&m, true, UAM_GUARD_STOP) == UAM_OK, "conditional: guard on");
+        uam_machine *m = machine_for(&p, bk);
+        CHECK(uam_machine_guard_returns(m, true, UAM_GUARD_STOP) == UAM_OK, "conditional: guard on");
         /* in f, before its return: exactly the taken call's frame */
-        for (int i = 0; i < 20 && m.cpu.pc != p.base + 0x18; i++)
-            uam_exec_run(&m.exec, 1);
+        for (int i = 0; i < 20 && uam_machine_cpu(m, 0)->pc != p.base + 0x18; i++)
+            uam_exec_run(uam_machine_exec(m, 0), 1);
         uam_frame bt[4];
-        EQ64(uam_machine_backtrace(&m, 0, bt, 4), 1, "conditional: one frame in f");
+        EQ64(uam_machine_backtrace(m, 0, bt, 4), 1, "conditional: one frame in f");
         EQ64(bt[0].ret, p.base + 0x0C, "conditional: the taken call's return address");
-        CHECK(uam_exec_run(&m.exec, 200) == UAM_STOP_INSN_LIMIT, "%s: conditional stopped the run", bk_name[bk]);
-        const uam_frame_state *fs = uam_machine_frames(&m, 0);
-        EQ64(uam_machine_guard_hits(&m), 0, "conditional: hits");
+        CHECK(uam_exec_run(uam_machine_exec(m, 0), 200) == UAM_STOP_INSN_LIMIT, "%s: conditional stopped the run", bk_name[bk]);
+        const uam_frame_state *fs = uam_machine_frames(m, 0);
+        EQ64(uam_machine_guard_hits(m), 0, "conditional: hits");
         EQ64(fs->bad_returns + fs->resyncs, 0, "conditional: every return matched");
         EQ64(uam_frame_depth(fs), 0, "conditional: frames left");
-        uam_machine_fini(&m);
+        tm_free(m);
     }
 }
 
@@ -439,26 +434,26 @@ static bool chk_fn(void *ctx, uint64_t addr, unsigned size, bool is_write, uint6
 
 static void test_checked_watch(void)
 {
-    uam_machine m = { 0 };
-    CHECK(uam_machine_init(&m, &uam_isa_rv32) == UAM_OK, "init");
-    CHECK(uam_bus_map_ram(&m.bus, "ram", 0, 1 << 20) == UAM_OK, "ram");
+    uam_machine *m = tm_new(&uam_isa_rv32);
+    CHECK(m, "init");
+    CHECK(uam_bus_map_ram(uam_machine_bus(m), "ram", 0, 1 << 20) == UAM_OK, "ram");
     chk c = { .lo = 0x2010, .hi = 0x2020 };
-    const int id = uam_bus_add_check(&m.bus, 0x2000, 0x100, UAM_WATCH_READ | UAM_WATCH_WRITE, chk_fn, &c);
+    const int id = uam_bus_add_check(uam_machine_bus(m), 0x2000, 0x100, UAM_WATCH_READ | UAM_WATCH_WRITE, chk_fn, &c);
     CHECK(id > 0, "add check");
-    CHECK(uam_bus_add_check(&m.bus, 0x2000, 0x100, UAM_WATCH_FAULT, chk_fn, &c) < 0, "bad kinds");
+    CHECK(uam_bus_add_check(uam_machine_bus(m), 0x2000, 0x100, UAM_WATCH_FAULT, chk_fn, &c) < 0, "bad kinds");
     uint64_t v = 0;
-    CHECK(uam_bus_write(&m.bus, 0x2000, 4, 0, 0x11223344) == UAM_OK, "allowed write");
-    CHECK(uam_bus_read(&m.bus, 0x2000, 4, 0, &v) == UAM_OK && v == 0x11223344, "allowed read");
+    CHECK(uam_bus_write(uam_machine_bus(m), 0x2000, 4, 0, 0x11223344) == UAM_OK, "allowed write");
+    CHECK(uam_bus_read(uam_machine_bus(m), 0x2000, 4, 0, &v) == UAM_OK && v == 0x11223344, "allowed read");
     EQ64(c.asked, 2, "asked twice");
-    CHECK(uam_bus_write(&m.bus, 0x2010, 4, 0, 1) == UAM_ERR_FAULT, "refused write");
-    CHECK(uam_bus_read(&m.bus, 0x201C, 4, 0, &v) == UAM_ERR_FAULT, "refused read");
-    CHECK(uam_bus_read(&m.bus, 0x2010, 4, UAM_ACC_DEBUG, &v) == UAM_OK && v == 0, "debug reads are not asked");
+    CHECK(uam_bus_write(uam_machine_bus(m), 0x2010, 4, 0, 1) == UAM_ERR_FAULT, "refused write");
+    CHECK(uam_bus_read(uam_machine_bus(m), 0x201C, 4, 0, &v) == UAM_ERR_FAULT, "refused read");
+    CHECK(uam_bus_read(uam_machine_bus(m), 0x2010, 4, UAM_ACC_DEBUG, &v) == UAM_OK && v == 0, "debug reads are not asked");
     EQ64(c.asked, 4, "asked for guest accesses only");
-    CHECK(uam_bus_read(&m.bus, 0x3000, 4, 0, &v) == UAM_OK, "outside the watch");
+    CHECK(uam_bus_read(uam_machine_bus(m), 0x3000, 4, 0, &v) == UAM_OK, "outside the watch");
     EQ64(c.asked, 4, "not asked outside");
-    CHECK(uam_bus_remove_watch(&m.bus, id), "remove");
-    CHECK(uam_bus_write(&m.bus, 0x2010, 4, 0, 1) == UAM_OK, "gone");
-    uam_machine_fini(&m);
+    CHECK(uam_bus_remove_watch(uam_machine_bus(m), id), "remove");
+    CHECK(uam_bus_write(uam_machine_bus(m), 0x2010, 4, 0, 1) == UAM_OK, "gone");
+    tm_free(m);
 }
 
 /* ---- the guarded heap ------------------------------------------------------- */
@@ -486,7 +481,7 @@ static bool hits(uam_machine *m, uint64_t addr, unsigned size, bool write, uam_g
 {
     const uint64_t before = uam_machine_guard_hits(m);
     uint64_t v = 0;
-    const uam_status st = write ? uam_bus_write(&m->bus, addr, size, 0, 0xA5) : uam_bus_read(&m->bus, addr, size, 0, &v);
+    const uam_status st = write ? uam_bus_write(uam_machine_bus(m), addr, size, 0, 0xA5) : uam_bus_read(uam_machine_bus(m), addr, size, 0, &v);
     if (uam_machine_guard_hits(m) == before)
         return false;
     const uam_guard_hit *h = uam_machine_guard_last_hit(m);
@@ -497,25 +492,28 @@ static bool passes(uam_machine *m, uint64_t addr, unsigned size, bool write)
 {
     const uint64_t before = uam_machine_guard_hits(m);
     uint64_t v = 0;
-    const uam_status st = write ? uam_bus_write(&m->bus, addr, size, 0, 0xA5) : uam_bus_read(&m->bus, addr, size, 0, &v);
+    const uam_status st = write ? uam_bus_write(uam_machine_bus(m), addr, size, 0, 0xA5) : uam_bus_read(uam_machine_bus(m), addr, size, 0, &v);
     return st == UAM_OK && uam_machine_guard_hits(m) == before;
 }
 
-static void heap_machine(uam_machine *m)
+static uam_machine *heap_machine(void)
 {
-    CHECK(uam_machine_init(m, &uam_isa_rv32) == UAM_OK, "init");
-    CHECK(uam_bus_map_ram(&m->bus, "ram", 0, 1 << 20) == UAM_OK, "ram");
+    uam_machine *m = tm_new(&uam_isa_rv32);
+    CHECK(m, "init");
+    CHECK(uam_bus_map_ram(uam_machine_bus(m), "ram", 0, 1 << 20) == UAM_OK, "ram");
+    return m;
 }
 
 static void test_heap_blocks(void)
 {
-    uam_machine m = { 0 };
-    heap_machine(&m);
-    uam_heap *h = heap_for(&m, 0, UAM_GUARD_STOP, NULL);
-    if (!h)
+    uam_machine *m = heap_machine();
+    uam_heap *h = heap_for(m, 0, UAM_GUARD_STOP, NULL);
+    if (!h) {
+        tm_free(m);
         return;
+    }
     /* Before the first allocation nothing is checked: start-up code may clear the arena. */
-    CHECK(passes(&m, ARENA + 0x100, 4, true), "the arena is open before the first allocation");
+    CHECK(passes(m, ARENA + 0x100, 4, true), "the arena is open before the first allocation");
 
     const uint64_t a = uam_heap_alloc(h, 24, 0, 0x111);
     const uint64_t b = uam_heap_alloc(h, 100, 0, 0x222);
@@ -528,25 +526,25 @@ static void test_heap_blocks(void)
     CHECK(uam_heap_alloc(h, 16, 24, 0) == 0, "an alignment that is no power of two");
 
     /* inside a live block */
-    CHECK(passes(&m, a, 4, true) && passes(&m, a + 20, 4, false) && passes(&m, a + 23, 1, true), "inside a");
-    CHECK(passes(&m, b + 96, 4, true), "inside b");
+    CHECK(passes(m, a, 4, true) && passes(m, a + 20, 4, false) && passes(m, a + 23, 1, true), "inside a");
+    CHECK(passes(m, b + 96, 4, true), "inside b");
     /* around it */
-    CHECK(hits(&m, a + 24, 1, true, UAM_GUARD_HEAP_REDZONE), "one past the end");
-    const uam_guard_hit *g = uam_machine_guard_last_hit(&m);
+    CHECK(hits(m, a + 24, 1, true, UAM_GUARD_HEAP_REDZONE), "one past the end");
+    const uam_guard_hit *g = uam_machine_guard_last_hit(m);
     CHECK(g->start == a && g->len == 24 && g->site[0] == 0x111 && g->size == 1, "the block in the report");
-    CHECK(hits(&m, a + 22, 4, false, UAM_GUARD_HEAP_REDZONE), "an access that runs out of the block");
-    CHECK(hits(&m, a - 1, 1, true, UAM_GUARD_HEAP_REDZONE), "one before the start");
-    CHECK(uam_machine_guard_last_hit(&m)->start == a, "the underflow names the block after it");
-    CHECK(hits(&m, a - 2, 4, true, UAM_GUARD_HEAP_REDZONE), "an access that runs into the block");
-    CHECK(hits(&m, z, 1, false, UAM_GUARD_HEAP_REDZONE), "an empty block's only byte");
-    CHECK(hits(&m, ARENA + ARENA_SIZE - 8, 4, true, UAM_GUARD_HEAP_WILD), "far from any block");
-    CHECK(hits(&m, ARENA, 1, true, UAM_GUARD_HEAP_WILD) || hits(&m, ARENA, 1, true, UAM_GUARD_HEAP_REDZONE),
+    CHECK(hits(m, a + 22, 4, false, UAM_GUARD_HEAP_REDZONE), "an access that runs out of the block");
+    CHECK(hits(m, a - 1, 1, true, UAM_GUARD_HEAP_REDZONE), "one before the start");
+    CHECK(uam_machine_guard_last_hit(m)->start == a, "the underflow names the block after it");
+    CHECK(hits(m, a - 2, 4, true, UAM_GUARD_HEAP_REDZONE), "an access that runs into the block");
+    CHECK(hits(m, z, 1, false, UAM_GUARD_HEAP_REDZONE), "an empty block's only byte");
+    CHECK(hits(m, ARENA + ARENA_SIZE - 8, 4, true, UAM_GUARD_HEAP_WILD), "far from any block");
+    CHECK(hits(m, ARENA, 1, true, UAM_GUARD_HEAP_WILD) || hits(m, ARENA, 1, true, UAM_GUARD_HEAP_REDZONE),
           "the arena's first byte");
     /* outside the arena is not the heap's */
-    CHECK(passes(&m, ARENA - 4, 4, true) && passes(&m, ARENA + ARENA_SIZE, 4, true), "outside the arena");
+    CHECK(passes(m, ARENA - 4, 4, true) && passes(m, ARENA + ARENA_SIZE, 4, true), "outside the arena");
     /* a refused write changed nothing */
     uint64_t v = 0;
-    uam_bus_read(&m.bus, a + 24, 1, UAM_ACC_DEBUG, &v);
+    uam_bus_read(uam_machine_bus(m), a + 24, 1, UAM_ACC_DEBUG, &v);
     EQ64(v, 0, "the refused write did not happen");
 
     uam_heap_info info;
@@ -556,9 +554,9 @@ static void test_heap_blocks(void)
 
     /* disarmed */
     uam_heap_arm(h, false);
-    CHECK(passes(&m, a + 24, 1, true), "disarmed");
+    CHECK(passes(m, a + 24, 1, true), "disarmed");
     uam_heap_arm(h, true);
-    CHECK(hits(&m, a + 24, 1, true, UAM_GUARD_HEAP_REDZONE), "armed again");
+    CHECK(hits(m, a + 24, 1, true, UAM_GUARD_HEAP_REDZONE), "armed again");
 
     uam_heap_stats st;
     uam_heap_get_stats(h, &st);
@@ -566,40 +564,41 @@ static void test_heap_blocks(void)
     EQ64(st.live_bytes, 125, "live bytes");
     CHECK(st.hits >= 8 && st.allocs == 5 && st.failed == 1, "counters");
     uam_heap_destroy(h);
-    CHECK(passes(&m, ARENA + 0x800, 4, true), "the arena is plain memory again");
-    uam_machine_fini(&m);
+    CHECK(passes(m, ARENA + 0x800, 4, true), "the arena is plain memory again");
+    tm_free(m);
 }
 
 static void test_heap_free(void)
 {
-    uam_machine m = { 0 };
-    heap_machine(&m);
-    uam_heap *h = heap_for(&m, 256, UAM_GUARD_STOP, "pool");
-    if (!h)
+    uam_machine *m = heap_machine();
+    uam_heap *h = heap_for(m, 256, UAM_GUARD_STOP, "pool");
+    if (!h) {
+        tm_free(m);
         return;
+    }
     const uint64_t a = uam_heap_alloc(h, 64, 0, 0x111);
     const uint64_t b = uam_heap_alloc(h, 64, 0, 0x222);
     CHECK(uam_heap_free(h, 0, 0), "free(0)");
     CHECK(uam_heap_free(h, a, 0x999), "free");
-    CHECK(hits(&m, a, 4, false, UAM_GUARD_HEAP_FREED), "use after free");
-    const uam_guard_hit *g = uam_machine_guard_last_hit(&m);
+    CHECK(hits(m, a, 4, false, UAM_GUARD_HEAP_FREED), "use after free");
+    const uam_guard_hit *g = uam_machine_guard_last_hit(m);
     CHECK(g->start == a && g->site[0] == 0x111 && g->site[1] == 0x999 && !strcmp(g->name, "pool"),
           "the freed block and both sites in the report");
-    CHECK(hits(&m, a + 60, 4, true, UAM_GUARD_HEAP_FREED), "its last bytes");
+    CHECK(hits(m, a + 60, 4, true, UAM_GUARD_HEAP_FREED), "its last bytes");
 
     /* double and bad frees: reported, nothing freed */
-    uint64_t n0 = uam_machine_guard_hits(&m);
+    uint64_t n0 = uam_machine_guard_hits(m);
     CHECK(!uam_heap_free(h, a, 0x998), "double free refused");
-    g = uam_machine_guard_last_hit(&m);
-    CHECK(uam_machine_guard_hits(&m) == n0 + 1 && g->kind == UAM_GUARD_HEAP_DOUBLE_FREE && g->start == a
+    g = uam_machine_guard_last_hit(m);
+    CHECK(uam_machine_guard_hits(m) == n0 + 1 && g->kind == UAM_GUARD_HEAP_DOUBLE_FREE && g->start == a
           && g->site[1] == 0x999, "double free reported");
     CHECK(!uam_heap_free(h, b + 8, 0), "free inside a block refused");
-    g = uam_machine_guard_last_hit(&m);
+    g = uam_machine_guard_last_hit(m);
     CHECK(g->kind == UAM_GUARD_HEAP_BAD_FREE && g->start == b && g->addr == b + 8, "bad free reported");
     CHECK(!uam_heap_free(h, ARENA + ARENA_SIZE - 64, 0), "free of nothing refused");
-    g = uam_machine_guard_last_hit(&m);
+    g = uam_machine_guard_last_hit(m);
     CHECK(g->kind == UAM_GUARD_HEAP_BAD_FREE && g->len == 0, "wild free reported");
-    CHECK(passes(&m, b, 4, true), "b is still live");
+    CHECK(passes(m, b, 4, true), "b is still live");
 
     /* The quarantine holds 256 bytes: freed blocks stay poisoned, and their memory is
      * not handed out, until newer frees push them out, oldest first. */
@@ -614,7 +613,7 @@ static void test_heap_free(void)
     CHECK(uam_heap_free(h, p[3], 0x403), "free 3");
     CHECK(!uam_heap_block(h, a, &info), "the oldest left the quarantine");
     CHECK(uam_heap_block(h, p[0], &info) && !info.live, "the next oldest has not");
-    CHECK(hits(&m, a, 1, false, UAM_GUARD_HEAP_WILD) || hits(&m, a, 1, false, UAM_GUARD_HEAP_REDZONE),
+    CHECK(hits(m, a, 1, false, UAM_GUARD_HEAP_WILD) || hits(m, a, 1, false, UAM_GUARD_HEAP_REDZONE),
           "memory out of quarantine is still poisoned");
     uam_heap_stats st;
     uam_heap_get_stats(h, &st);
@@ -623,52 +622,53 @@ static void test_heap_free(void)
     uam_heap_destroy(h);
 
     /* No quarantine: memory is free at once. */
-    uam_heap *q0 = heap_for(&m, UINT64_MAX, UAM_GUARD_STOP, NULL);
+    uam_heap *q0 = heap_for(m, UINT64_MAX, UAM_GUARD_STOP, NULL);
     if (q0) {
         const uint64_t x = uam_heap_alloc(q0, 32, 0, 0);
         CHECK(uam_heap_free(q0, x, 0) && !uam_heap_block(q0, x, &info), "freed at once");
         CHECK(!uam_heap_free(q0, x, 0), "a second free is then a bad free");
-        CHECK(uam_machine_guard_last_hit(&m)->kind == UAM_GUARD_HEAP_BAD_FREE, "reported as one");
+        CHECK(uam_machine_guard_last_hit(m)->kind == UAM_GUARD_HEAP_BAD_FREE, "reported as one");
         uam_heap_destroy(q0);
     }
-    uam_machine_fini(&m);
+    tm_free(m);
 }
 
 static void test_heap_realloc(void)
 {
-    uam_machine m = { 0 };
-    heap_machine(&m);
-    uam_heap *h = heap_for(&m, 0, UAM_GUARD_STOP, NULL);
-    if (!h)
+    uam_machine *m = heap_machine();
+    uam_heap *h = heap_for(m, 0, UAM_GUARD_STOP, NULL);
+    if (!h) {
+        tm_free(m);
         return;
+    }
     const uint64_t a = uam_heap_realloc(h, 0, 16, 0x111);
     CHECK(a != 0, "realloc(0, n) allocates");
     for (unsigned i = 0; i < 16; i++)
-        uam_bus_write(&m.bus, a + i, 1, 0, 0x40 + i);
+        uam_bus_write(uam_machine_bus(m), a + i, 1, 0, 0x40 + i);
     const uint64_t b = uam_heap_realloc(h, a, 40, 0x222);
     CHECK(b && b != a, "the block moved");
     uint64_t v = 0;
     bool same = true;
     for (unsigned i = 0; i < 16; i++)
-        same &= uam_bus_read(&m.bus, b + i, 1, 0, &v) == UAM_OK && v == 0x40 + i;
+        same &= uam_bus_read(uam_machine_bus(m), b + i, 1, 0, &v) == UAM_OK && v == 0x40 + i;
     CHECK(same, "the contents moved with it");
-    CHECK(passes(&m, b + 36, 4, true), "the new size");
-    CHECK(hits(&m, a, 1, true, UAM_GUARD_HEAP_FREED), "the old block is freed");
+    CHECK(passes(m, b + 36, 4, true), "the new size");
+    CHECK(hits(m, a, 1, true, UAM_GUARD_HEAP_FREED), "the old block is freed");
     const uint64_t c = uam_heap_realloc(h, b, 8, 0x333);
-    CHECK(c && hits(&m, c + 8, 1, false, UAM_GUARD_HEAP_REDZONE), "shrunk");
-    CHECK(uam_heap_realloc(h, c, 0, 0x444) == 0 && hits(&m, c, 1, false, UAM_GUARD_HEAP_FREED), "realloc(p, 0) frees");
-    const uint64_t n0 = uam_machine_guard_hits(&m);
-    CHECK(uam_heap_realloc(h, c, 8, 0) == 0 && uam_machine_guard_hits(&m) == n0 + 1, "realloc of a freed block");
+    CHECK(c && hits(m, c + 8, 1, false, UAM_GUARD_HEAP_REDZONE), "shrunk");
+    CHECK(uam_heap_realloc(h, c, 0, 0x444) == 0 && hits(m, c, 1, false, UAM_GUARD_HEAP_FREED), "realloc(p, 0) frees");
+    const uint64_t n0 = uam_machine_guard_hits(m);
+    CHECK(uam_heap_realloc(h, c, 8, 0) == 0 && uam_machine_guard_hits(m) == n0 + 1, "realloc of a freed block");
 
     /* calloc zeroes, whatever was there */
     uam_heap_arm(h, false);
     for (uint64_t x = ARENA; x < ARENA + ARENA_SIZE; x += 8)
-        uam_bus_write(&m.bus, x, 8, 0, UINT64_MAX);
+        uam_bus_write(uam_machine_bus(m), x, 8, 0, UINT64_MAX);
     uam_heap_arm(h, true);
     const uint64_t z = uam_heap_calloc(h, 10, 12, 0);
     bool zero = z != 0;
     for (unsigned i = 0; z && i < 120; i += 4)
-        zero &= uam_bus_read(&m.bus, z + i, 4, 0, &v) == UAM_OK && v == 0;
+        zero &= uam_bus_read(uam_machine_bus(m), z + i, 4, 0, &v) == UAM_OK && v == 0;
     CHECK(zero, "calloc zeroes");
     CHECK(uam_heap_calloc(h, UINT64_MAX / 2, 4, 0) == 0, "calloc overflow");
     uam_heap_destroy(h);
@@ -677,25 +677,26 @@ static void test_heap_realloc(void)
     uam_heap_opts o = UAM_HEAP_OPTS_INIT;
     o.base = ARENA; o.size = ARENA_SIZE; o.phys = true; o.fill_alloc = 0xCD; o.fill_free = 0xDD;
     char err[128];
-    h = uam_heap_create(&m, &o, err, sizeof(err));
+    h = uam_heap_create(m, &o, err, sizeof(err));
     CHECK(h != NULL, "create: %s", err);
     if (h) {
         const uint64_t f = uam_heap_alloc(h, 8, 0, 0);
-        CHECK(uam_bus_read(&m.bus, f, 4, 0, &v) == UAM_OK && v == 0xCDCDCDCD, "fill on alloc");
+        CHECK(uam_bus_read(uam_machine_bus(m), f, 4, 0, &v) == UAM_OK && v == 0xCDCDCDCD, "fill on alloc");
         uam_heap_free(h, f, 0);
-        CHECK(uam_bus_read(&m.bus, f, 4, UAM_ACC_DEBUG, &v) == UAM_OK && v == 0xDDDDDDDD, "fill on free");
+        CHECK(uam_bus_read(uam_machine_bus(m), f, 4, UAM_ACC_DEBUG, &v) == UAM_OK && v == 0xDDDDDDDD, "fill on free");
         uam_heap_destroy(h);
     }
-    uam_machine_fini(&m);
+    tm_free(m);
 }
 
 static void test_heap_exhaustion(void)
 {
-    uam_machine m = { 0 };
-    heap_machine(&m);
-    uam_heap *h = heap_for(&m, ARENA_SIZE, UAM_GUARD_STOP, NULL);   /* quarantine everything */
-    if (!h)
+    uam_machine *m = heap_machine();
+    uam_heap *h = heap_for(m, ARENA_SIZE, UAM_GUARD_STOP, NULL);   /* quarantine everything */
+    if (!h) {
+        tm_free(m);
         return;
+    }
     /* Fill the arena, free it all, and allocate again: quarantined blocks are let go
      * rather than failing, oldest first, and no two live blocks ever overlap. */
     uint64_t p[256];
@@ -719,7 +720,7 @@ static void test_heap_exhaustion(void)
         for (unsigned k = i + 1; k < again; k++)
             apart &= q[i] + 100 + 32 <= q[k] || q[k] + 100 + 32 <= q[i];
     CHECK(apart, "blocks handed out again keep their redzones");
-    CHECK(passes(&m, q[0], 4, true) && hits(&m, q[0] + 100, 1, true, UAM_GUARD_HEAP_REDZONE), "and are checked");
+    CHECK(passes(m, q[0], 4, true) && hits(m, q[0] + 100, 1, true, UAM_GUARD_HEAP_REDZONE), "and are checked");
     /* a larger block needs a larger gap */
     uam_heap_free(h, q[3], 0);
     uam_heap_free(h, q[4], 0);
@@ -728,24 +729,23 @@ static void test_heap_exhaustion(void)
     uam_heap_get_stats(h, &st);
     CHECK(st.failed == 3 && st.peak_bytes == (uint64_t)n * 100, "counters: %llu failed", (unsigned long long)st.failed);
     uam_heap_destroy(h);
-    uam_machine_fini(&m);
+    tm_free(m);
 }
 
 static void test_heap_actions(void)
 {
-    uam_machine m = { 0 };
-    heap_machine(&m);
-    uam_machine_set_guard_log(&m, NULL);
+    uam_machine *m = heap_machine();
+    uam_machine_set_guard_log(m, NULL);
     /* LOG: reported, and the access happens. */
-    uam_heap *h = heap_for(&m, 0, UAM_GUARD_LOG, "logged");
+    uam_heap *h = heap_for(m, 0, UAM_GUARD_LOG, "logged");
     if (h) {
         const uint64_t a = uam_heap_alloc(h, 8, 0, 0);
-        const uint64_t n0 = uam_machine_guard_hits(&m);
+        const uint64_t n0 = uam_machine_guard_hits(m);
         uint64_t v = 0;
-        CHECK(uam_bus_write(&m.bus, a + 8, 1, 0, 0x5A) == UAM_OK, "LOG lets the write through");
-        CHECK(uam_machine_guard_hits(&m) == n0 + 1 && uam_machine_guard_last_hit(&m)->action == UAM_GUARD_LOG,
+        CHECK(uam_bus_write(uam_machine_bus(m), a + 8, 1, 0, 0x5A) == UAM_OK, "LOG lets the write through");
+        CHECK(uam_machine_guard_hits(m) == n0 + 1 && uam_machine_guard_last_hit(m)->action == UAM_GUARD_LOG,
               "and reports it");
-        uam_bus_read(&m.bus, a + 8, 1, UAM_ACC_DEBUG, &v);
+        uam_bus_read(uam_machine_bus(m), a + 8, 1, UAM_ACC_DEBUG, &v);
         EQ64(v, 0x5A, "the write happened");
         uam_heap_destroy(h);
     }
@@ -753,63 +753,64 @@ static void test_heap_actions(void)
     uam_heap_opts o = UAM_HEAP_OPTS_INIT;
     o.base = ARENA; o.size = 0x1000; o.phys = true; o.name = "one";
     char err[128];
-    uam_heap *h1 = uam_heap_create(&m, &o, err, sizeof(err));
+    uam_heap *h1 = uam_heap_create(m, &o, err, sizeof(err));
     CHECK(h1 != NULL, "one: %s", err);
-    CHECK(uam_heap_create(&m, &o, err, sizeof(err)) == NULL && strstr(err, "already"), "a name twice: %s", err);
+    CHECK(uam_heap_create(m, &o, err, sizeof(err)) == NULL && strstr(err, "already"), "a name twice: %s", err);
     o.base = ARENA + 0x2000; o.name = "two"; o.action = UAM_GUARD_FAULT;
-    uam_heap *h2 = uam_heap_create(&m, &o, err, sizeof(err));
+    uam_heap *h2 = uam_heap_create(m, &o, err, sizeof(err));
     CHECK(h2 != NULL, "two: %s", err);
     if (h1 && h2) {
         const uint64_t a = uam_heap_alloc(h1, 16, 0, 0), b = uam_heap_alloc(h2, 16, 0, 0);
         CHECK(a < ARENA + 0x1000 && b >= ARENA + 0x2000, "each in its arena");
-        CHECK(hits(&m, a + 16, 1, true, UAM_GUARD_HEAP_REDZONE) && !strcmp(uam_machine_guard_last_hit(&m)->name, "one"),
+        CHECK(hits(m, a + 16, 1, true, UAM_GUARD_HEAP_REDZONE) && !strcmp(uam_machine_guard_last_hit(m)->name, "one"),
               "heap one's hit");
-        CHECK(hits(&m, b + 16, 1, true, UAM_GUARD_HEAP_REDZONE) && !strcmp(uam_machine_guard_last_hit(&m)->name, "two")
-              && uam_machine_guard_last_hit(&m)->action == UAM_GUARD_FAULT, "heap two's hit");
-        CHECK(passes(&m, ARENA + 0x1800, 4, true), "between the arenas");
+        CHECK(hits(m, b + 16, 1, true, UAM_GUARD_HEAP_REDZONE) && !strcmp(uam_machine_guard_last_hit(m)->name, "two")
+              && uam_machine_guard_last_hit(m)->action == UAM_GUARD_FAULT, "heap two's hit");
+        CHECK(passes(m, ARENA + 0x1800, 4, true), "between the arenas");
     }
     uam_heap_destroy(h1);
     uam_heap_destroy(h2);
     /* Bad arenas. */
     o = (uam_heap_opts)UAM_HEAP_OPTS_INIT;
-    CHECK(uam_heap_create(&m, &o, err, sizeof(err)) == NULL, "an empty arena");
+    CHECK(uam_heap_create(m, &o, err, sizeof(err)) == NULL, "an empty arena");
     o.base = UINT64_MAX - 16; o.size = 64; o.phys = true;
-    CHECK(uam_heap_create(&m, &o, err, sizeof(err)) == NULL, "a wrapping arena");
+    CHECK(uam_heap_create(m, &o, err, sizeof(err)) == NULL, "a wrapping arena");
     o.base = ARENA; o.size = 40;
-    CHECK(uam_heap_create(&m, &o, err, sizeof(err)) == NULL, "an arena smaller than its redzones");
+    CHECK(uam_heap_create(m, &o, err, sizeof(err)) == NULL, "an arena smaller than its redzones");
     o.size = 0x1000; o.align = 24;
-    CHECK(uam_heap_create(&m, &o, err, sizeof(err)) == NULL, "a bad alignment");
-    uam_machine_fini(&m);
+    CHECK(uam_heap_create(m, &o, err, sizeof(err)) == NULL, "a bad alignment");
+    tm_free(m);
 }
 
 /* The heap's blocks follow a snapshot: what a fuzz harness's restore relies on. */
 static void test_heap_snapshot(void)
 {
-    uam_machine m = { 0 };
-    heap_machine(&m);
-    uam_machine_reset(&m, 0x1000);
-    uam_heap *h = heap_for(&m, 4096, UAM_GUARD_STOP, NULL);
-    if (!h)
+    uam_machine *m = heap_machine();
+    uam_machine_reset(m, 0x1000);
+    uam_heap *h = heap_for(m, 4096, UAM_GUARD_STOP, NULL);
+    if (!h) {
+        tm_free(m);
         return;
+    }
     const uint64_t a = uam_heap_alloc(h, 24, 0, 0x111);
     const uint64_t b = uam_heap_alloc(h, 24, 0, 0x222);
     uam_heap_free(h, b, 0x333);
     uam_snapshot *snap = NULL;
-    CHECK(uam_snapshot_take(&m, &snap) == UAM_OK, "take");
+    CHECK(uam_snapshot_take(m, &snap) == UAM_OK, "take");
     for (int round = 0; round < 3 && snap; round++) {
         /* an input's worth of changes */
         const uint64_t c = uam_heap_alloc(h, 500, 0, 0x444);
         uam_heap_free(h, a, 0x555);
-        CHECK(c && hits(&m, a, 1, true, UAM_GUARD_HEAP_FREED), "round %d: changed", round);
-        CHECK(uam_snapshot_restore(&m, snap) == UAM_OK, "restore");
+        CHECK(c && hits(m, a, 1, true, UAM_GUARD_HEAP_FREED), "round %d: changed", round);
+        CHECK(uam_snapshot_restore(m, snap) == UAM_OK, "restore");
         uam_heap_info info;
         CHECK(uam_heap_block(h, a, &info) && info.live && info.alloc_site == 0x111, "a is live again");
         CHECK(uam_heap_block(h, b, &info) && !info.live && info.free_site == 0x333, "b is freed again");
         CHECK(!uam_heap_block(h, c, &info), "c is gone");
-        CHECK(passes(&m, a, 4, true) && hits(&m, b, 1, false, UAM_GUARD_HEAP_FREED)
-              && hits(&m, c + 100, 1, true, UAM_GUARD_HEAP_WILD), "and checked as such");
+        CHECK(passes(m, a, 4, true) && hits(m, b, 1, false, UAM_GUARD_HEAP_FREED)
+              && hits(m, c + 100, 1, true, UAM_GUARD_HEAP_WILD), "and checked as such");
         CHECK(uam_heap_alloc(h, 500, 0, 0x444) == c, "the same address is handed out again");
-        CHECK(uam_snapshot_restore(&m, snap) == UAM_OK, "restore again");
+        CHECK(uam_snapshot_restore(m, snap) == UAM_OK, "restore again");
         uam_heap_stats st;
         uam_heap_get_stats(h, &st);
         CHECK(st.live_blocks == 1 && st.live_bytes == 24 && st.quarantined_bytes == 24, "counts");
@@ -817,9 +818,9 @@ static void test_heap_snapshot(void)
     uam_snapshot_free(snap);
     uam_heap_destroy(h);
     /* Without the heap the machine saves no heap state: snapshots fit again. */
-    CHECK(uam_snapshot_take(&m, &snap) == UAM_OK && uam_snapshot_restore(&m, snap) == UAM_OK, "plain again");
+    CHECK(uam_snapshot_take(m, &snap) == UAM_OK && uam_snapshot_restore(m, snap) == UAM_OK, "plain again");
     uam_snapshot_free(snap);
-    uam_machine_fini(&m);
+    tm_free(m);
 }
 
 int main(void)
