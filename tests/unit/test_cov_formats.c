@@ -31,6 +31,7 @@
 
 #include "formats.h"
 #include "cov_formats.h"
+#include "test_machine.h"
 #include "uam/isa/riscv.h"
 
 static int n_checks, n_failed;
@@ -77,35 +78,35 @@ static uam_hook_action reset_hook(void *ctx, uam_cpu *cpu, uint64_t pc)
 static uint8_t *run_emits(const emit *e, size_t n, uint32_t map_size, const uam_cov_history *h,
                           int backend)
 {
-    uam_machine m;
-    CHECK(uam_machine_init(&m, &uam_isa_rv32) == UAM_OK, "machine");
-    CHECK(uam_bus_map_ram(&m.bus, "ram", 0, 1 << 20) == UAM_OK, "ram");
+    uam_machine *m = tm_new(&uam_isa_rv32);
+    CHECK(m, "machine");
+    CHECK(uam_bus_map_ram(uam_machine_bus(m), "ram", 0, 1 << 20) == UAM_OK, "ram");
     uam_cov_site *sites = malloc(sizeof(*sites) * (n ? n : 1));
     for (size_t k = 0; k <= n; k++) {
         uint32_t w = k < n ? 0x00000013u /* addi x0, x0, 0 */ : 0x0000006Fu /* jal x0, 0 */;
         uint8_t b[4] = { (uint8_t)w, (uint8_t)(w >> 8), (uint8_t)(w >> 16), (uint8_t)(w >> 24) };
-        uam_bus_load_bytes(&m.bus, CODE_BASE + 4 * k, b, 4);
+        uam_bus_load_bytes(uam_machine_bus(m), CODE_BASE + 4 * k, b, 4);
         if (k < n) {
             sites[k] = (uam_cov_site){ .pc = CODE_BASE + 4 * k, .a = e[k].a, .b = e[k].b };
             if (e[k].reset_before)
-                uam_exec_add_pc_hook(&m.exec, CODE_BASE + 4 * k, reset_hook, NULL);
+                uam_exec_add_pc_hook(uam_machine_exec(m, 0), CODE_BASE + 4 * k, reset_hook, NULL);
         }
     }
-    uam_exec_add_pc_hook(&m.exec, CODE_BASE + 4 * n, stop_hook, NULL);
-    uam_machine_reset(&m, CODE_BASE);
+    uam_exec_add_pc_hook(uam_machine_exec(m, 0), CODE_BASE + 4 * n, stop_hook, NULL);
+    uam_machine_reset(m, CODE_BASE);
     if (backend)
-        CHECK(uam_exec_enable_jit(&m.exec), "jit");
-    m.exec.chain = backend == 1;
+        CHECK(uam_exec_enable_jit(uam_machine_exec(m, 0)), "jit");
+    uam_machine_exec(m, 0)->chain = backend == 1;
     uint8_t *map = calloc(1, map_size);
     uam_cov_state cs;
     uam_cov_state_init(&cs, map, map_size, h);
     char err[128];
-    CHECK(uam_exec_set_coverage(&m.exec, sites, n, &cs, err, sizeof(err)) == UAM_OK, "sites: %s", err);
-    uam_stop_reason why = uam_exec_run(&m.exec, 10 * n + 100);
-    CHECK(why == UAM_STOP_HOOK && m.cpu.pc == CODE_BASE + 4 * n, "ran to the end (%s)",
+    CHECK(uam_exec_set_coverage(uam_machine_exec(m, 0), sites, n, &cs, err, sizeof(err)) == UAM_OK, "sites: %s", err);
+    uam_stop_reason why = uam_exec_run(uam_machine_exec(m, 0), 10 * n + 100);
+    CHECK(why == UAM_STOP_HOOK && uam_machine_cpu(m, 0)->pc == CODE_BASE + 4 * n, "ran to the end (%s)",
           uam_stop_reason_str(why));
     free(sites);
-    uam_machine_fini(&m);
+    tm_free(m);
     return map;
 }
 
@@ -446,18 +447,18 @@ static void test_sites(void)
      * one checks 2 bytes, at its address without the state bit). */
     CHECK(cf_build_sites(&p, bases, &s, 32, 0, &sites, err, sizeof(err)), "build sites, no state");
     EQ64(sites[1].pc, 0x2020, "no state bits on an ISA without them");
-    uam_machine m;
-    CHECK(uam_machine_init(&m, &uam_isa_rv32) == UAM_OK, "machine");
-    uam_bus_map_ram(&m.bus, "ram", 0, 1 << 16);
-    uam_bus_load_bytes(&m.bus, 0x2010, p.rec[0].orig, 4);
-    uam_bus_load_bytes(&m.bus, 0x2020, p.rec[1].orig, 2);
+    uam_machine *m = tm_new(&uam_isa_rv32);
+    CHECK(m, "machine");
+    uam_bus_map_ram(uam_machine_bus(m), "ram", 0, 1 << 16);
+    uam_bus_load_bytes(uam_machine_bus(m), 0x2010, p.rec[0].orig, 4);
+    uam_bus_load_bytes(uam_machine_bus(m), 0x2020, p.rec[1].orig, 2);
     char out[1024] = "";
     FILE *f = fmemopen(out, sizeof(out), "w");
-    size_t bad_sites = cf_check_sites(&m, &p, sites, f, 4);
+    size_t bad_sites = cf_check_sites(m, &p, sites, f, 4);
     fclose(f);
     EQ64(bad_sites, 1, "one mismatching site");
     CHECK(strstr(out, "2 of 3 sites match") && strstr(out, "site 2"), "check report:\n%s", out);
-    uam_machine_fini(&m);
+    tm_free(m);
     free(sites);
 
     s.model = CF_MODEL_PC;
