@@ -37,8 +37,8 @@
 #include <stdio.h>
 #include <string.h>
 
+#include "test_machine.h"
 #include "uam/isa/ppc.h"
-#include "uam/machine.h"
 #include "ppc.h"
 
 static int n_checks, n_failed;
@@ -207,7 +207,7 @@ static const char *const rmname[4] = { "rn", "rz", "rp", "rm" };
 
 #define SENTINEL UINT64_C(0x5A5A5A5A5A5A5A5A)
 
-static uam_machine m;
+static uam_machine *m;
 static uam_cpu *cpu;
 
 /* One group: an instruction, a rounding mode and an FPSCR state. */
@@ -257,7 +257,7 @@ static void step(uint32_t insn, uint64_t A, uint64_t B, uint64_t C, uint32_t fps
     uam_cpu_reg_write(cpu, PPC_FPSCR_OFF, 32, fpscr);
     uam_cpu_reg_write(cpu, PPC_CR_OFF(1), 8, 0xA);
     uam_cpu_reg_write(cpu, PPC_CR_OFF(3), 8, 0x5);
-    m.cpu.isa->sysreg_write(cpu, PPC_SR_MSR, MSR_FP | (trap ? (MSR_FE0 | MSR_FE1) : 0));
+    uam_machine_cpu(m, 0)->isa->sysreg_write(cpu, PPC_SR_MSR, MSR_FP | (trap ? (MSR_FE0 | MSR_FE1) : 0));
     ppc_st(cpu)->hfault = 0;
 
     const int host_mode = fegetround();
@@ -592,22 +592,27 @@ int main(int argc, char **argv)
         return 2;
     }
 
-    if (uam_machine_init(&m, &uam_isa_ppc32) != UAM_OK) {
+    m = tm_new(&uam_isa_ppc32);
+    if (!m) {
         fprintf(stderr, "machine init failed\n");
         return 1;
     }
-    cpu = &m.cpu;
-    uam_machine_reset(&m, 0);
+    cpu = uam_machine_cpu(m, 0);
+    uam_machine_reset(m, 0);
 
     if (!dump && !out)
         check_spots();
     run_all();
     if (dump) {
         fclose(dump);
+        tm_free(m);
         return 0;
     }
-    if (out)
-        return write_golden(out);
+    if (out) {
+        int rc = write_golden(out);
+        tm_free(m);
+        return rc;
+    }
 
     check_golden(golden);
     CHECK(host_mode_lost == 0, "%d calls changed the host rounding mode", host_mode_lost);
@@ -628,7 +633,7 @@ int main(int argc, char **argv)
                       ops[op].name, rmname[rm], vname[v]);
     CHECK(host_mode_lost == 0, "%d calls changed the host rounding mode", host_mode_lost);
 
-    uam_machine_fini(&m);
+    tm_free(m);
     printf("test_ppc_fpu: %d checks, %d failed\n", n_checks, n_failed);
     return n_failed ? 1 : 0;
 }
