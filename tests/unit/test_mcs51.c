@@ -10,14 +10,14 @@
  * the whole SFR space (16 pages) so peripheral SFRs read back what was written.
  */
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 
-#include "uam/bus.h"
+#include "test_machine.h"
 #include "uam/chardev.h"
 #include "uam/dev/mcs51_serial.h"
 #include "uam/dev/mcs51_timer.h"
 #include "uam/isa/mcs51.h"
-#include "uam/machine.h"
 
 static int n_checks, n_failed;
 
@@ -45,18 +45,19 @@ enum { NOP = 0x00, RETI = 0x32, SJMP = 0x80 };
 
 static void code(uam_machine *m, uint32_t a, const uint8_t *b, size_t n)
 {
-    CHECK(uam_bus_load_bytes(&m->bus, a, b, n) == UAM_OK, "load at 0x%x", (unsigned)a);
+    CHECK(uam_bus_load_bytes(uam_machine_bus(m), a, b, n) == UAM_OK, "load at 0x%x", (unsigned)a);
 }
 
 static void sysw(uam_machine *m, uint32_t id, uint32_t v)
 {
-    CHECK(m->cpu.isa->sysreg_write(&m->cpu, id, v) == UAM_OK, "write SFR 0x%x", (unsigned)id);
+    uam_cpu *c = uam_machine_cpu(m, 0);
+    CHECK(c->isa->sysreg_write(c, id, v) == UAM_OK, "write SFR 0x%x", (unsigned)id);
 }
 static void line(uam_machine *m, unsigned n, int level) { uam_cpu_irq_sink(uam_machine_hart(m, 0), n, level); }
-static bool take(uam_machine *m) { return m->cpu.isa->irq_take(&m->cpu); }
-static bool wake(uam_machine *m) { return m->cpu.isa->irq_wakeup(&m->cpu); }
-static void step(uam_machine *m, uint64_t n) { uam_exec_run(&m->exec, n); }
-static uint8_t sp(uam_machine *m) { return m->cpu.regfile[REG_SP]; }
+static bool take(uam_machine *m) { uam_cpu *c = uam_machine_cpu(m, 0); return c->isa->irq_take(c); }
+static bool wake(uam_machine *m) { uam_cpu *c = uam_machine_cpu(m, 0); return c->isa->irq_wakeup(c); }
+static void step(uam_machine *m, uint64_t n) { uam_exec_run(uam_machine_exec(m, 0), n); }
+static uint8_t sp(uam_machine *m) { return uam_machine_cpu(m, 0)->regfile[REG_SP]; }
 
 static unsigned acked[8], n_acked;
 static void ack(void *ctx, unsigned source)
@@ -67,13 +68,16 @@ static void ack(void *ctx, unsigned source)
 }
 
 /* A machine of model cfg: every vector slot holds RETI, and the code at 0x400 spins. */
-static void machine(uam_machine *m, const uam_mcs51_config *cfg)
+static uam_machine *machine(const uam_mcs51_config *cfg)
 {
-    CHECK(uam_machine_init(m, &uam_isa_mcs51) == UAM_OK, "machine init");
+    uam_machine *m = tm_new(&uam_isa_mcs51);
+    CHECK(m, "machine init");
+    if (!m)
+        exit(1);
     CHECK(uam_mcs51_configure(uam_machine_hart(m, 0), cfg) == UAM_OK, "%s: configure", cfg->name);
-    CHECK(uam_bus_map_ram(&m->bus, "code", 0, 0x40000) == UAM_OK, "map code");
-    CHECK(uam_bus_map_ram(&m->bus, "xram", UAM_MCS51_XDATA_BASE, 0x10000) == UAM_OK, "map external data");
-    CHECK(uam_bus_map_ram(&m->bus, "sfr", UAM_MCS51_SFR_BASE, 0x1000) == UAM_OK, "map the SFR pages");
+    CHECK(uam_bus_map_ram(uam_machine_bus(m), "code", 0, 0x40000) == UAM_OK, "map code");
+    CHECK(uam_bus_map_ram(uam_machine_bus(m), "xram", UAM_MCS51_XDATA_BASE, 0x10000) == UAM_OK, "map external data");
+    CHECK(uam_bus_map_ram(uam_machine_bus(m), "sfr", UAM_MCS51_SFR_BASE, 0x1000) == UAM_OK, "map the SFR pages");
     for (unsigned n = 0; n < UAM_MCS51_SOURCES; n++) {
         const uint8_t r = RETI;
         code(m, 3 + 8 * n, &r, 1);
@@ -83,117 +87,115 @@ static void machine(uam_machine *m, const uam_mcs51_config *cfg)
     n_acked = 0;
     uam_mcs51_set_irq_ack(uam_machine_hart(m, 0), ack, NULL);
     uam_machine_reset(m, 0x400);
+    return m;
 }
 
 static void test_entry(void)
 {
-    uam_machine m;
-    machine(&m, &uam_mcs51_8051_ref);
-    EQ64(sp(&m), 0x07, "SP after reset");
-    m.cpu.pc = 0x1234;
-    line(&m, 1, 1);
-    CHECK(!take(&m), "nothing taken while IE is 0");
-    CHECK(!wake(&m), "nor does a disabled source wake");
-    sysw(&m, UAM_MCS51_SFR_IE, 0x02);
-    CHECK(!take(&m), "nothing taken without EA");
-    CHECK(wake(&m), "an enabled source wakes the core without EA");
-    sysw(&m, UAM_MCS51_SFR_IE, 0x82);
-    CHECK(take(&m), "Timer 0 taken");
-    EQ64(m.cpu.pc, 0x000B, "source 1's vector");
-    EQ64(sp(&m), 0x09, "two bytes pushed");
-    EQ64(uam_mcs51_iram_read(uam_machine_hart(&m, 0), 0x08), 0x34, "the pc's low byte first");
-    EQ64(uam_mcs51_iram_read(uam_machine_hart(&m, 0), 0x09), 0x12, "then its high byte");
+    uam_machine *m = machine(&uam_mcs51_8051_ref);
+    EQ64(sp(m), 0x07, "SP after reset");
+    uam_machine_cpu(m, 0)->pc = 0x1234;
+    line(m, 1, 1);
+    CHECK(!take(m), "nothing taken while IE is 0");
+    CHECK(!wake(m), "nor does a disabled source wake");
+    sysw(m, UAM_MCS51_SFR_IE, 0x02);
+    CHECK(!take(m), "nothing taken without EA");
+    CHECK(wake(m), "an enabled source wakes the core without EA");
+    sysw(m, UAM_MCS51_SFR_IE, 0x82);
+    CHECK(take(m), "Timer 0 taken");
+    EQ64(uam_machine_cpu(m, 0)->pc, 0x000B, "source 1's vector");
+    EQ64(sp(m), 0x09, "two bytes pushed");
+    EQ64(uam_mcs51_iram_read(uam_machine_hart(m, 0), 0x08), 0x34, "the pc's low byte first");
+    EQ64(uam_mcs51_iram_read(uam_machine_hart(m, 0), 0x09), 0x12, "then its high byte");
     EQ64(n_acked, 1, "acknowledged once");
     EQ64(acked[0], 1, "source 1 acknowledged");
-    CHECK(!take(&m), "a source at the level in progress waits");
-    line(&m, 1, 0);
-    step(&m, 1);                                          /* RETI */
-    EQ64(m.cpu.pc, 0x1234, "RETI returns");
-    EQ64(sp(&m), 0x07, "and pops two bytes");
-    line(&m, 3, 1);
-    line(&m, 0, 1);
-    sysw(&m, UAM_MCS51_SFR_IE, 0x8F);
-    CHECK(take(&m), "taken after RETI");
-    EQ64(m.cpu.pc, 0x0003, "the lowest source first (INT0 over Timer 1)");
+    CHECK(!take(m), "a source at the level in progress waits");
+    line(m, 1, 0);
+    step(m, 1);                                          /* RETI */
+    EQ64(uam_machine_cpu(m, 0)->pc, 0x1234, "RETI returns");
+    EQ64(sp(m), 0x07, "and pops two bytes");
+    line(m, 3, 1);
+    line(m, 0, 1);
+    sysw(m, UAM_MCS51_SFR_IE, 0x8F);
+    CHECK(take(m), "taken after RETI");
+    EQ64(uam_machine_cpu(m, 0)->pc, 0x0003, "the lowest source first (INT0 over Timer 1)");
     /* a high-priority source preempts; the low one cannot preempt it */
-    sysw(&m, UAM_MCS51_SFR_IP, 0x08);
-    CHECK(take(&m), "PT1 preempts INT0's handler");
-    EQ64(m.cpu.pc, 0x001B, "Timer 1's vector");
-    line(&m, 3, 0);
-    line(&m, 2, 1);
-    CHECK(!take(&m), "INT1 (low) waits while a high level runs");
-    uam_machine_fini(&m);
+    sysw(m, UAM_MCS51_SFR_IP, 0x08);
+    CHECK(take(m), "PT1 preempts INT0's handler");
+    EQ64(uam_machine_cpu(m, 0)->pc, 0x001B, "Timer 1's vector");
+    line(m, 3, 0);
+    line(m, 2, 1);
+    CHECK(!take(m), "INT1 (low) waits while a high level runs");
+    tm_free(m);
 }
 
 static void test_levels(void)
 {
     /* 8052: IPH makes four levels */
-    uam_machine m;
-    machine(&m, &uam_mcs51_8052_ref);
-    m.cpu.pc = 0x400;
-    sysw(&m, UAM_MCS51_SFR_IE, 0x8F);
-    sysw(&m, UAM_MCS51_SFR_IP, 0x02);                    /* Timer 0: level 1 */
-    sysw(&m, 0xB7, 0x08);                                /* Timer 1: level 2 (IPH) */
-    sysw(&m, 0xB7, 0x08);
-    line(&m, 1, 1);
-    CHECK(take(&m), "Timer 0 at level 1");
-    line(&m, 1, 0);
-    line(&m, 0, 1);
-    CHECK(!take(&m), "INT0 at level 0 waits");
-    line(&m, 3, 1);
-    CHECK(take(&m), "level 2 preempts level 1");
-    EQ64(m.cpu.pc, 0x001B, "Timer 1's vector");
-    sysw(&m, 0xB7, 0x0A);                                /* Timer 0's source: level 3 */
-    line(&m, 3, 0);
-    line(&m, 1, 1);
-    CHECK(take(&m), "level 3 preempts level 2");
-    uam_machine_fini(&m);
+    uam_machine *m = machine(&uam_mcs51_8052_ref);
+    uam_machine_cpu(m, 0)->pc = 0x400;
+    sysw(m, UAM_MCS51_SFR_IE, 0x8F);
+    sysw(m, UAM_MCS51_SFR_IP, 0x02);                    /* Timer 0: level 1 */
+    sysw(m, 0xB7, 0x08);                                /* Timer 1: level 2 (IPH) */
+    sysw(m, 0xB7, 0x08);
+    line(m, 1, 1);
+    CHECK(take(m), "Timer 0 at level 1");
+    line(m, 1, 0);
+    line(m, 0, 1);
+    CHECK(!take(m), "INT0 at level 0 waits");
+    line(m, 3, 1);
+    CHECK(take(m), "level 2 preempts level 1");
+    EQ64(uam_machine_cpu(m, 0)->pc, 0x001B, "Timer 1's vector");
+    sysw(m, 0xB7, 0x0A);                                /* Timer 0's source: level 3 */
+    line(m, 3, 0);
+    line(m, 1, 1);
+    CHECK(take(m), "level 3 preempts level 2");
+    tm_free(m);
 
     /* CIP-51: sources past 6 have their enables and priorities in EIE1/EIP1 */
-    machine(&m, &uam_mcs51_cip51_ref);
-    m.cpu.pc = 0x400;
-    sysw(&m, UAM_MCS51_SFR_IE, 0x80);
-    line(&m, 7, 1);
-    line(&m, 9, 1);
-    CHECK(!take(&m), "source 7 is not enabled");
-    sysw(&m, 0xE6, 0x05);                                /* EIE1: sources 7 and 9 */
-    sysw(&m, 0xF6, 0x04);                                /* EIP1: source 9 high */
-    CHECK(take(&m), "an extended source");
-    EQ64(m.cpu.pc, 0x0003 + 8 * 9, "the high-priority one first: source 9's vector");
-    line(&m, 9, 0);
-    line(&m, 22, 1);
-    sysw(&m, 0xE7, 0x80);                                /* EIE2 bit 7: source 22 */
-    CHECK(!take(&m), "a low source cannot preempt");
-    uam_machine_fini(&m);
+    m = machine(&uam_mcs51_cip51_ref);
+    uam_machine_cpu(m, 0)->pc = 0x400;
+    sysw(m, UAM_MCS51_SFR_IE, 0x80);
+    line(m, 7, 1);
+    line(m, 9, 1);
+    CHECK(!take(m), "source 7 is not enabled");
+    sysw(m, 0xE6, 0x05);                                /* EIE1: sources 7 and 9 */
+    sysw(m, 0xF6, 0x04);                                /* EIP1: source 9 high */
+    CHECK(take(m), "an extended source");
+    EQ64(uam_machine_cpu(m, 0)->pc, 0x0003 + 8 * 9, "the high-priority one first: source 9's vector");
+    line(m, 9, 0);
+    line(m, 22, 1);
+    sysw(m, 0xE7, 0x80);                                /* EIE2 bit 7: source 22 */
+    CHECK(!take(m), "a low source cannot preempt");
+    tm_free(m);
 }
 
 /* After a write to IE the next instruction runs before the interrupt. */
 static void test_ie_shadow(void)
 {
-    uam_machine m;
-    machine(&m, &uam_mcs51_8051_ref);
+    uam_machine *m = machine(&uam_mcs51_8051_ref);
     const uint8_t prog[] = { 0x75, 0xA8, 0x82,          /* 0x200 MOV IE, #0x82 */
                              NOP,                       /* 0x203 */
                              NOP,                       /* 0x204 */
                              SJMP, 0xFE };              /* 0x205 */
-    code(&m, 0x200, prog, sizeof(prog));
-    m.cpu.pc = 0x200;
-    line(&m, 1, 1);
-    step(&m, 3);                                          /* MOV, NOP, then the entry */
-    EQ64(uam_mcs51_iram_read(uam_machine_hart(&m, 0), 0x08), 0x04, "the return address is the second NOP");
-    uam_machine_fini(&m);
+    code(m, 0x200, prog, sizeof(prog));
+    uam_machine_cpu(m, 0)->pc = 0x200;
+    line(m, 1, 1);
+    step(m, 3);                                          /* MOV, NOP, then the entry */
+    EQ64(uam_mcs51_iram_read(uam_machine_hart(m, 0), 0x08), 0x04, "the return address is the second NOP");
+    tm_free(m);
 
     /* the IE write as a full block's last instruction still takes the next one along */
-    machine(&m, &uam_mcs51_8051_ref);
+    m = machine(&uam_mcs51_8051_ref);
     uint8_t late[31 + 6];
     memset(late, NOP, 31);
     memcpy(late + 31, (const uint8_t[]){ 0x75, 0xA8, 0x82, NOP, SJMP, 0xFE }, 6);
-    code(&m, 0x200, late, sizeof(late));
-    m.cpu.pc = 0x200;
-    line(&m, 1, 1);
-    EQ64(uam_exec_run(&m.exec, 34), UAM_STOP_INSN_LIMIT, "an IE write in the last slot is not an error");
-    EQ64(uam_mcs51_iram_read(uam_machine_hart(&m, 0), 0x08), 0x23, "the return address is after the NOP behind it");
-    uam_machine_fini(&m);
+    code(m, 0x200, late, sizeof(late));
+    uam_machine_cpu(m, 0)->pc = 0x200;
+    line(m, 1, 1);
+    EQ64(uam_exec_run(uam_machine_exec(m, 0), 34), UAM_STOP_INSN_LIMIT, "an IE write in the last slot is not an error");
+    EQ64(uam_mcs51_iram_read(uam_machine_hart(m, 0), 0x08), 0x23, "the return address is after the NOP behind it");
+    tm_free(m);
 }
 
 static unsigned hook_hits;
@@ -208,122 +210,118 @@ static uam_hook_action count_hook(void *ctx, uam_cpu *cpu, uint64_t pc)
  * hook there could never fire, so translation fails with an error instead. */
 static void test_hook_after_ie(void)
 {
-    uam_machine m;
-    machine(&m, &uam_mcs51_8051_ref);
+    uam_machine *m = machine(&uam_mcs51_8051_ref);
     const uint8_t prog[] = { 0x75, 0xA8, 0x82, NOP, SJMP, 0xFE };   /* MOV IE, #0x82; NOP */
-    code(&m, 0x200, prog, sizeof(prog));
-    m.cpu.pc = 0x200;
+    code(m, 0x200, prog, sizeof(prog));
+    uam_machine_cpu(m, 0)->pc = 0x200;
     hook_hits = 0;
-    CHECK(uam_machine_add_pc_hook(&m, 0x203, count_hook, NULL) == UAM_OK, "add");
-    EQ64(uam_exec_run(&m.exec, 10), UAM_STOP_ERROR, "a hook after an IE write is an error");
+    CHECK(uam_machine_add_pc_hook(m, 0x203, count_hook, NULL) == UAM_OK, "add");
+    EQ64(uam_exec_run(uam_machine_exec(m, 0), 10), UAM_STOP_ERROR, "a hook after an IE write is an error");
     EQ64(hook_hits, 0, "it never fired");
-    EQ64(m.cpu.pc, 0x200, "nothing ran");
-    uam_machine_fini(&m);
+    EQ64(uam_machine_cpu(m, 0)->pc, 0x200, "nothing ran");
+    tm_free(m);
 }
 
 static void test_sfr_pages(void)
 {
-    uam_machine m;
-    machine(&m, &uam_mcs51_cip51_ref);
-    m.cpu.pc = 0x400;
-    m.cpu.regfile[REG_SFRPAGE] = 2;
-    uam_mcs51_set_sfr_autopage(uam_machine_hart(&m, 0), true);
-    CHECK(uam_mcs51_set_irq_sfrpage(uam_machine_hart(&m, 0), 3, 0x0F) == UAM_OK, "page of source 3");
-    CHECK(uam_mcs51_set_irq_sfrpage(uam_machine_hart(&m, 0), 32, 0) == UAM_ERR_INVALID, "no source 32");
-    sysw(&m, UAM_MCS51_SFR_IE, 0x88);
-    line(&m, 3, 1);
-    CHECK(take(&m), "Timer 1 taken");
-    EQ64(m.cpu.regfile[REG_SFRPAGE], 0x0F, "its page selected");
-    line(&m, 3, 0);
-    step(&m, 1);                                          /* RETI */
-    EQ64(m.cpu.regfile[REG_SFRPAGE], 2, "RETI restores the page");
+    uam_machine *m = machine(&uam_mcs51_cip51_ref);
+    uam_machine_cpu(m, 0)->pc = 0x400;
+    uam_machine_cpu(m, 0)->regfile[REG_SFRPAGE] = 2;
+    uam_mcs51_set_sfr_autopage(uam_machine_hart(m, 0), true);
+    CHECK(uam_mcs51_set_irq_sfrpage(uam_machine_hart(m, 0), 3, 0x0F) == UAM_OK, "page of source 3");
+    CHECK(uam_mcs51_set_irq_sfrpage(uam_machine_hart(m, 0), 32, 0) == UAM_ERR_INVALID, "no source 32");
+    sysw(m, UAM_MCS51_SFR_IE, 0x88);
+    line(m, 3, 1);
+    CHECK(take(m), "Timer 1 taken");
+    EQ64(uam_machine_cpu(m, 0)->regfile[REG_SFRPAGE], 0x0F, "its page selected");
+    line(m, 3, 0);
+    step(m, 1);                                          /* RETI */
+    EQ64(uam_machine_cpu(m, 0)->regfile[REG_SFRPAGE], 2, "RETI restores the page");
     /* a peripheral SFR access goes to the page selected */
     const uint8_t prog[] = { 0x75, 0x84, 0x05,          /* MOV SFRPAGE, #5 */
                              0x75, 0x99, 0x5A,          /* MOV 0x99, #0x5A */
                              SJMP, 0xFE };
-    code(&m, 0x300, prog, sizeof(prog));
-    m.cpu.pc = 0x300;
-    sysw(&m, UAM_MCS51_SFR_IE, 0x00);
-    step(&m, 2);
+    code(m, 0x300, prog, sizeof(prog));
+    uam_machine_cpu(m, 0)->pc = 0x300;
+    sysw(m, UAM_MCS51_SFR_IE, 0x00);
+    step(m, 2);
     uint64_t v = 0;
-    uam_bus_read(&m.bus, UAM_MCS51_SFR_BASE + 5 * 0x100 + 0x99, 1, UAM_ACC_LE, &v);
+    uam_bus_read(uam_machine_bus(m), UAM_MCS51_SFR_BASE + 5 * 0x100 + 0x99, 1, UAM_ACC_LE, &v);
     EQ64(v, 0x5A, "page 5's SFR 0x99");
-    uam_machine_fini(&m);
+    tm_free(m);
 }
 
 static void test_banks(void)
 {
-    uam_machine m;
-    machine(&m, &uam_mcs51_cip51_ref);
+    uam_machine *m = machine(&uam_mcs51_cip51_ref);
     uam_xlate x;
-    const uam_isa *isa = m.cpu.isa;
-    isa->translate(&m.cpu, 0x8123, UAM_XLATE_FETCH, &x);
+    uam_cpu *c = uam_machine_cpu(m, 0);
+    const uam_isa *isa = c->isa;
+    isa->translate(c, 0x8123, UAM_XLATE_FETCH, &x);
     EQ64(x.paddr, 0x8123, "block 1 after reset: the window's own addresses");
     CHECK(!x.fixed, "a banked mapping can change");
-    isa->translate(&m.cpu, 0x7FFF, UAM_XLATE_FETCH, &x);
+    isa->translate(c, 0x7FFF, UAM_XLATE_FETCH, &x);
     CHECK(x.paddr == 0x7FFF && x.fixed, "the common area is fixed");
-    uam_mcs51_set_code_bank(uam_machine_hart(&m, 0), 3, 0);
-    isa->translate(&m.cpu, 0x8123, UAM_XLATE_FETCH, &x);
+    uam_mcs51_set_code_bank(uam_machine_hart(m, 0), 3, 0);
+    isa->translate(c, 0x8123, UAM_XLATE_FETCH, &x);
     EQ64(x.paddr, 0x18123, "fetch from block 3");
-    isa->translate(&m.cpu, 0x8123, UAM_XLATE_LOAD, &x);
+    isa->translate(c, 0x8123, UAM_XLATE_LOAD, &x);
     EQ64(x.paddr, 0x0123, "MOVC from block 0 (the common area)");
-    isa->translate(&m.cpu, 0x8123, UAM_XLATE_DEBUG, &x);
+    isa->translate(c, 0x8123, UAM_XLATE_DEBUG, &x);
     EQ64(x.paddr, 0x8123, "a debugger sees bus addresses");
-    isa->translate(&m.cpu, UAM_MCS51_XDATA_BASE + 0x8123, UAM_XLATE_LOAD, &x);
+    isa->translate(c, UAM_MCS51_XDATA_BASE + 0x8123, UAM_XLATE_LOAD, &x);
     EQ64(x.paddr, UAM_MCS51_XDATA_BASE + 0x8123, "external data is not banked");
-    uam_machine_reset(&m, 0);
-    isa->translate(&m.cpu, 0x8000, UAM_XLATE_FETCH, &x);
+    uam_machine_reset(m, 0);
+    isa->translate(c, 0x8000, UAM_XLATE_FETCH, &x);
     EQ64(x.paddr, 0x8000, "reset selects block 1 again");
-    uam_machine_fini(&m);
+    tm_free(m);
 }
 
 static void test_priv(void)
 {
-    uam_machine m;
-    machine(&m, &uam_mcs51_8052_ref);
-    EQ64(m.cpu.priv, 0, "bank 0, DPTR0");
-    sysw(&m, UAM_MCS51_SFR_PSW, 0x18);
-    EQ64(m.cpu.priv, 3, "PSW.RS = 3");
-    sysw(&m, 0xA2, 0x01);
-    EQ64(m.cpu.priv, 3 | 4, "DPS = 1");
+    uam_machine *m = machine(&uam_mcs51_8052_ref);
+    EQ64(uam_machine_cpu(m, 0)->priv, 0, "bank 0, DPTR0");
+    sysw(m, UAM_MCS51_SFR_PSW, 0x18);
+    EQ64(uam_machine_cpu(m, 0)->priv, 3, "PSW.RS = 3");
+    sysw(m, 0xA2, 0x01);
+    EQ64(uam_machine_cpu(m, 0)->priv, 3 | 4, "DPS = 1");
     /* the same code runs on the bank it finds */
     const uint8_t prog[] = { 0x7A, 0x11,                /* MOV R2, #0x11 */
                              0x75, 0xD0, 0x08,          /* MOV PSW, #0x08 */
                              0x7A, 0x22,                /* MOV R2, #0x22 */
                              SJMP, 0xFE };
-    code(&m, 0x300, prog, sizeof(prog));
-    sysw(&m, UAM_MCS51_SFR_PSW, 0x00);
-    m.cpu.pc = 0x300;
-    step(&m, 3);
-    EQ64(uam_mcs51_iram_read(uam_machine_hart(&m, 0), 0x02), 0x11, "bank 0's R2");
-    EQ64(uam_mcs51_iram_read(uam_machine_hart(&m, 0), 0x0A), 0x22, "bank 1's R2, same block");
-    uam_machine_fini(&m);
+    code(m, 0x300, prog, sizeof(prog));
+    sysw(m, UAM_MCS51_SFR_PSW, 0x00);
+    uam_machine_cpu(m, 0)->pc = 0x300;
+    step(m, 3);
+    EQ64(uam_mcs51_iram_read(uam_machine_hart(m, 0), 0x02), 0x11, "bank 0's R2");
+    EQ64(uam_mcs51_iram_read(uam_machine_hart(m, 0), 0x0A), 0x22, "bank 1's R2, same block");
+    tm_free(m);
 }
 
 static void test_configure(void)
 {
-    uam_machine m;
-    machine(&m, &uam_mcs51_8051_ref);
+    uam_machine *m = machine(&uam_mcs51_8051_ref);
     uam_mcs51_config c = uam_mcs51_8052_ref;
     c.iram_size = 64;
-    CHECK(uam_mcs51_configure(uam_machine_hart(&m, 0), &c) == UAM_ERR_INVALID, "64 bytes of RAM");
+    CHECK(uam_mcs51_configure(uam_machine_hart(m, 0), &c) == UAM_ERR_INVALID, "64 bytes of RAM");
     c = uam_mcs51_8052_ref;
     c.n_sources = 33;
-    CHECK(uam_mcs51_configure(uam_machine_hart(&m, 0), &c) == UAM_ERR_INVALID, "33 sources");
+    CHECK(uam_mcs51_configure(uam_machine_hart(m, 0), &c) == UAM_ERR_INVALID, "33 sources");
     c = uam_mcs51_8052_ref;
     c.dps = 0;
     c.dpl1 = 0x84;
-    CHECK(uam_mcs51_configure(uam_machine_hart(&m, 0), &c) == UAM_ERR_INVALID, "DPTR1 without DPS");
+    CHECK(uam_mcs51_configure(uam_machine_hart(m, 0), &c) == UAM_ERR_INVALID, "DPTR1 without DPS");
     c = uam_mcs51_cip51_ref;
     c.bank_from = 0x9000;
-    CHECK(uam_mcs51_configure(uam_machine_hart(&m, 0), &c) == UAM_ERR_INVALID, "a window not dividing its start");
+    CHECK(uam_mcs51_configure(uam_machine_hart(m, 0), &c) == UAM_ERR_INVALID, "a window not dividing its start");
     c.bank_from = 0xC000;
-    CHECK(uam_mcs51_configure(uam_machine_hart(&m, 0), &c) == UAM_OK, "a 16 KiB window");
+    CHECK(uam_mcs51_configure(uam_machine_hart(m, 0), &c) == UAM_OK, "a 16 KiB window");
     c.iph = 0x40;
-    CHECK(uam_mcs51_configure(uam_machine_hart(&m, 0), &c) == UAM_ERR_INVALID, "an SFR below 0x80");
-    EQ64(uam_mcs51_config_of(uam_machine_hart(&m, 0))->bank_from, 0xC000, "the last valid model stays");
+    CHECK(uam_mcs51_configure(uam_machine_hart(m, 0), &c) == UAM_ERR_INVALID, "an SFR below 0x80");
+    EQ64(uam_mcs51_config_of(uam_machine_hart(m, 0))->bank_from, 0xC000, "the last valid model stays");
     CHECK(uam_mcs51_config_of(NULL) == NULL, "no cpu");
-    uam_machine_fini(&m);
+    tm_free(m);
 }
 
 /* ---- devices -------------------------------------------------------------------- */
@@ -348,11 +346,10 @@ enum { TCON = 0, TMOD, TL0, TL1, TH0, TH1 };
 
 static void test_timer(void)
 {
-    uam_machine m;
-    machine(&m, &uam_mcs51_8051_ref);
-    uam_device *t = uam_mcs51_timer_create("timer", uam_machine_clock(&m));
+    uam_machine *m = machine(&uam_mcs51_8051_ref);
+    uam_device *t = uam_mcs51_timer_create("timer", uam_machine_clock(m));
     CHECK(t != NULL, "create");
-    CHECK(uam_machine_add_device(&m, t) == UAM_OK, "place the device");
+    CHECK(uam_machine_add_device(m, t) == UAM_OK, "place the device");
     t->brick.type->reset(&t->brick, UAM_RESET_SYSTEM);
     memset(lv, 0, sizeof(lv));
     for (unsigned k = 0; k < 4; k++)
@@ -362,10 +359,10 @@ static void test_timer(void)
     wr(t, TH0, 0xFF);
     wr(t, TL0, 0x1C);
     wr(t, TCON, 0x10);                                   /* TR0 */
-    step(&m, 3);
+    step(m, 3);
     EQ64(rd(t, TL0) & 0x1F, 0x1F, "three ticks");
     EQ64(lv[1], 0, "no overflow yet");
-    step(&m, 1);
+    step(m, 1);
     CHECK((rd(t, TCON) & 0x20) != 0, "TF0 at 0x2000 (a read brings the count up to date)");
     EQ64(lv[1], 1, "TF0 raises its line");
     EQ64(rd(t, TH0), 0x00, "TH0 wrapped");
@@ -377,7 +374,7 @@ static void test_timer(void)
     wr(t, TH1, 0xF0);
     wr(t, TL1, 0xFE);
     wr(t, TCON, 0x40);                                   /* TR1 */
-    step(&m, 2 + 16 * 3 + 5);
+    step(m, 2 + 16 * 3 + 5);
     EQ64(lv[3], 1, "the scheduled overflow raised TF1's line");
     EQ64(rd(t, TL1), 0xF5, "reloaded from TH1 each 16 ticks");
     CHECK((rd(t, TCON) & 0x80) != 0, "TF1");
@@ -386,10 +383,10 @@ static void test_timer(void)
     wr(t, TMOD, 0xA0);                                   /* GATE, mode 2 */
     wr(t, TL1, 0x00);
     uam_mcs51_timer_int_pin(t, 1, 0);
-    step(&m, 10);
+    step(m, 10);
     EQ64(rd(t, TL1), 0x00, "stopped with INT1 low");
     uam_mcs51_timer_int_pin(t, 1, 1);
-    step(&m, 10);
+    step(m, 10);
     EQ64(rd(t, TL1), 10, "counting with INT1 high");
     /* INT0: edge-triggered sets IE0, which the acknowledge clears; level follows the pin */
     wr(t, TCON, 0x01);                                   /* IT0 */
@@ -406,7 +403,7 @@ static void test_timer(void)
     EQ64(lv[0], 1, "the acknowledge leaves a level alone");
     uam_mcs51_timer_int_pin(t, 0, 1);
     EQ64(lv[0], 0, "and the pin going high clears it");
-    uam_machine_fini(&m);
+    tm_free(m);
 }
 
 typedef struct sink_cd {
