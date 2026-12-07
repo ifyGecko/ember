@@ -59,7 +59,7 @@ uam_signal *soc_uart_irq_line(uam_device *dev);                   /* lines for t
 
 The header exports only the create function, the line accessors, input sink functions and a
 `SIZE` constant. (The example's `soc_uart_feed` is used by the ember-fuzz skill; ignore it
-during bring-up.) The board maps it (`uam_bus_map_mmio`), adds it to the machine (so it is
+during bring-up.) The board maps it (`uam_space_map_device`), adds it to the machine (so it is
 reset and destroyed with it) and wires its lines. A device's name is unique in its machine
 and is `[a-z0-9_.-]+`: `uam_machine_add_device` refuses another (`UAM_ERR_EXISTS`, naming
 both), and the processors (`hart0` ..), the address space (`bus`) and the clock (`clock`)
@@ -130,8 +130,8 @@ iteration that adds a register adds it to the stream. `examples/soc_uart.c` and
 - After restoring a receive buffer, call `uam_chardev_accept_input` / `uam_netdev_accept_input`:
   its free space changed.
 - ROM/RAM/ROMD contents and the ROMD mode are memory, restored before `restore` is called.
-  A device that writes a backing store directly reports it (`uam_bus_romd_dirty`,
-  `uam_bus_mark_dirty`) or an incremental restore keeps the change.
+  A device that writes a backing store directly reports it (`uam_space_romd_dirty`,
+  `uam_space_mark_dirty`) or an incremental restore keeps the change.
 - A device that owns another device the machine never sees (`reg_stride`) delegates `save`
   and `restore` to it.
 
@@ -140,7 +140,7 @@ when cut by `--save-snapshot` / `--load-snapshot` at any point.
 
 ### What a device may use
 Only the device-side interfaces: `uam/common.h access.h device.h signal.h clock.h chardev.h
-netdev.h link.h blockdev.h state.h space.h bus.h`, the stock device headers `uam/dev/*.h`, and other device
+netdev.h link.h blockdev.h state.h space.h`, the stock device headers `uam/dev/*.h`, and other device
 headers of the project (`check-layering.sh` enforces this). Everything else comes from the board as a
 parameter:
 
@@ -250,7 +250,7 @@ reset" tricks work as on hardware.
 ## Flash
 | hardware | ember |
 |---|---|
-| read-only/XIP window | `uam_bus_map_rom` (+ `uam_bus_map_alias` for mirrors); a guest write faults |
+| read-only/XIP window | `uam_space_map_rom` (+ `uam_space_map_alias` for mirrors); a guest write faults |
 | NOR with a command interface | ROMD region + a flash device (`examples/nor_flash.c`) |
 | SPI NOR behind a controller | a controller device that decodes the SPI commands the driver sends against a backing buffer; optionally a ROMD/ROM "memory-mapped read" window over the same buffer |
 
@@ -258,18 +258,19 @@ ROMD essentials (`examples/nor_flash.c`, board side in `skills/tests/fixture/tes
 
 ```c
 /* board */
-uam_device *fl = nor_flash_create("flash", &m->bus, 0x1000, 0x000122a8);
+uam_device *fl = nor_flash_create("flash", uam_machine_space(m), 0x1000, 0x000122a8);
 uam_region *flash;
 uam_machine_add_device(m, fl);
-uam_bus_map_romd(&m->bus, "flash", 0x1f000000, size, fl, data, len, NULL, &flash);
-uam_bus_map_alias(&m->bus, "flash.mirror", 0x1f000000 + size, size, flash, 0, NULL);
+uam_space *space = uam_machine_space(m);
+uam_space_map_romd(space, "flash", 0x1f000000, size, fl, data, len, NULL, &flash);
+uam_space_map_alias(space, "flash.mirror", 0x1f000000 + size, size, flash, 0, NULL);
 nor_flash_set_region(fl, flash);
 /* device */
-uam_bus_romd_set_mode(bus, region, false);  /* ID/status mode: reads come to the device */
-uint8_t *mem = uam_bus_romd_backing(region); /* program/erase the array ... */
-uam_bus_romd_dirty(bus, region, off, len);   /* ... then drop code translated from it (and
-                                              * mark the pages dirty for snapshot restore) */
-uam_bus_romd_set_mode(bus, region, true);    /* back to array reads and XIP */
+uam_space_romd_set_mode(space, region, false);  /* ID/status mode: reads come to the device */
+uint8_t *mem = uam_space_romd_backing(region);   /* program/erase the array ... */
+uam_space_romd_dirty(space, region, off, len);   /* ... then drop code translated from it (and
+                                                  * mark the pages dirty for snapshot restore) */
+uam_space_romd_set_mode(space, region, true);    /* back to array reads and XIP */
 ```
 
 Small flashes are usually **mirrored** across a larger window: map aliases, never a second
@@ -282,10 +283,11 @@ the fuzz harness refuses the machine. A snapshot already holds the array, so a d
 
 ## DMA engines and network interfaces
 Ember's `devices/virtio_net.c` is the worked example of a NIC: descriptor rings and frames
-through `uam_bus_dma_read/write`, frames through a `uam_netdev`.
+through `uam_space_dma_read/write`, frames through a `uam_netdev`.
 
 ```c
-/* create(name, bus, nd, mac): the board passes &m->bus and uam_board_config_netdev(cfg, "lan") */
+/* create(name, space, nd, mac): the board passes uam_machine_space(m) and
+ * uam_board_config_netdev(cfg, "lan") */
 uam_netdev_set_frontend(nd, x_can_receive, x_receive, x_link_changed, s);
 uam_netdev_send(nd, frame, len);          /* TX: a whole Ethernet frame, no preamble/FCS */
 uam_netdev_accept_input(nd);              /* the driver returned RX buffers: deliver queued frames */

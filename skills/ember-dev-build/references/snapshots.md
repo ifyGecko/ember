@@ -27,8 +27,8 @@ and anything a board or device keeps outside those. So:
 - **Board-private state the guest can observe** (a latched strap, a counter in `board_data`)
   is registered with `uam_machine_add_state(m, "board", save, restore, ctx)`. Configuration
   fixed at build time (`os_path`, sizes) is not state.
-- **Direct writes to a backing store** (`region->host`, `uam_bus_romd_backing`) are reported
-  with `uam_bus_romd_dirty` / `uam_bus_mark_dirty`. Otherwise an incremental restore (it only
+- **Direct writes to a backing store** (`uam_space_romd_backing`) are reported
+  with `uam_space_romd_dirty` / `uam_space_mark_dirty`. Otherwise an incremental restore (it only
   copies back dirty 4 KiB pages) silently keeps the guest's change.
 - **Link ports** (`links.md`): what waits in a port is saved by ember (in a record named
   after the emulation's `--link-name`), what a device took out of it is the device's own

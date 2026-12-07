@@ -149,7 +149,7 @@ Ember's dependency rules (its `docs/architecture.md`, section 3) apply to your f
 
 | file | may include |
 |---|---|
-| device files | `uam/common.h access.h device.h signal.h clock.h chardev.h netdev.h blockdev.h state.h space.h bus.h`, stock device headers `uam/dev/*.h`, other device headers of the project |
+| device files | `uam/common.h access.h device.h signal.h clock.h chardev.h netdev.h blockdev.h state.h space.h`, stock device headers `uam/dev/*.h`, other device headers of the project |
 | `*_board.[ch]`, `*_hle.[ch]`, `*_heap.[ch]`, `main.c` | any public ember header except `uam/host.h` |
 
 A device never sees the CPU, the ISA, the executor, the machine or the host. What it needs

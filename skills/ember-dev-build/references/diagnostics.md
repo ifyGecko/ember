@@ -293,8 +293,8 @@ them needs a patch to ember.
   board-level file. The hook runs before the instruction at `pc` with the state precise
   and may read registers and memory: use it to print a structure the firmware just
   built, or to decode arguments `--log-pc` can only show as numbers.
-- **A watch of your own**: `uam_bus_add_watch(&m->bus, base, size, UAM_WATCH_READ |
-  UAM_WATCH_WRITE, fn, ctx)` (`uam/bus.h`), in a board-level file, calls `fn` on every
+- **A watch of your own**: `uam_space_add_watch(uam_machine_space(m), base, size,
+  UAM_WATCH_READ | UAM_WATCH_WRITE, fn, ctx)` (`uam/space.h`), in a board-level file, calls `fn` on every
   matching access, for a check `--watch` cannot express (only values with a bit set,
   only after some event).
 - **Guarded heap**: `uam/heap.h` behind a board option (`board-skeleton.md`) for heap

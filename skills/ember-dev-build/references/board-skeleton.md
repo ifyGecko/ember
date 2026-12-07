@@ -127,8 +127,8 @@ static const struct board_reg { ... } board_entry_regs[] = {      /* RECON entry
 
 `build()` then does, in order:
 
-1. `uam_machine_init(m, &uam_isa_mips32be)` (the ISA's descriptor), `m->board_name`,
-   `m->reset_pc = BOARD_RESET_VEC`. Then, where the ISA can have several processors
+1. `uam_machine_init(m, &uam_isa_mips32be)` (the ISA's descriptor),
+   `uam_machine_set_board_name(m, "...")`, `uam_machine_set_reset_pc(m, BOARD_RESET_VEC)`. Then, where the ISA can have several processors
    (`BOARD_MAX_CPUS` over 1), `-o cpus=N`: `uam_machine_add_cpus(m, N - 1)`, before the
    first reset. Processor i is `uam_machine_hart(m, i)` (0 the first); everything per
    processor (the CPU model of step 2, a timer or interrupt line wired to one, a
@@ -164,10 +164,12 @@ static const struct board_reg { ... } board_entry_regs[] = {      /* RECON entry
    PRId/Config compares in RECON. The other ISAs' fields are in their `uam/isa/*.h` (PowerPC
    PVR, BAT pairs, Book E TLB geometry; AVR flash size and features; Xtensa options and
    interrupt table; ...).
-3. Board-private state (`m->board_data`, freed by `m->board_fini`) and the **reset hook**
-   (`m->on_reset`, see below). `board_data` holds configuration; anything in it the guest
+3. Board-private state (`uam_machine_set_board_data(m, b, board_fini)`; read back with
+   `uam_machine_board_data(m)`) and the **reset hook** (`uam_machine_set_reset_hook(m,
+   board_reset, b)`, see below). The board data holds configuration; anything in it the guest
    can observe or change is registered with `uam_machine_add_state` (see "Snapshots").
-4. RAM: `uam_bus_map_ram(&m->bus, "ram", BOARD_RAM_BASE, cfg->ram_size ?: BOARD_RAM_SIZE)`.
+4. RAM: `uam_space_map_ram(uam_machine_space(m), "ram", BOARD_RAM_BASE,
+   cfg->ram_size ?: BOARD_RAM_SIZE)`.
    `--ram SIZE` overrides the size. Then the ISA's other memory (program flash, a boot ROM,
    code memory: `map_flash()` maps a ROM erased to 0xFF that the loader fills).
 5. Catch-all windows: one `uam_unimp` per `board_windows[]` row, mapped with
@@ -243,10 +245,10 @@ contents or you need the loader's hardware setup.
 | need | ember mechanism |
 |---|---|
 | a boot ROM / flash window the CPU only reads and executes (XIP) | `uam_space_map_rom(uam_machine_space(m), "flash", base, size, data, len)`; fill it from a named image (`--image flash=`) with `uam_load_raw(uam_machine_space(m), NULL, path, phys, &info)` (NULL hart: physical address) |
-| flash that also takes commands (CFI/JEDEC writes, erase) | ROMD: `uam_bus_map_romd(...)` with a flash-controller device; see `device-anatomy.md` |
-| the same chip seen at several addresses (kseg0/kseg1 are free; a 8 MiB part mirrored in a 16 MiB window is not) | `uam_bus_map_alias(bus, "flash.mirror", base2, size, uam_bus_region(bus, "flash"), 0, NULL)` |
-| on-chip SRAM that must survive a reset (self-reset tricks) | `uam_bus_map_ram`: RAM is never cleared by a reset |
-| start at the reset vector with the real loader | set `BOARD_RESET_VEC` / `m->reset_pc` to the reset address (MIPS `0xbfc00000`) and give no `os` image; or place the whole flash image as the `os` image at the flash's address, as the microcontroller scaffolds do |
+| flash that also takes commands (CFI/JEDEC writes, erase) | ROMD: `uam_space_map_romd(...)` with a flash-controller device; see `device-anatomy.md` |
+| the same chip seen at several addresses (kseg0/kseg1 are free; a 8 MiB part mirrored in a 16 MiB window is not) | `uam_space_map_alias(bus, "flash.mirror", base2, size, uam_space_region(bus, "flash"), 0, NULL)` |
+| on-chip SRAM that must survive a reset (self-reset tricks) | `uam_space_map_ram`: RAM is never cleared by a reset |
+| start at the reset vector with the real loader | set `BOARD_RESET_VEC` / `uam_machine_set_reset_pc` to the reset address (MIPS `0xbfc00000`) and give no `os` image; or place the whole flash image as the `os` image at the flash's address, as the microcontroller scaffolds do |
 
 A guest **write** to a plain ROM region is a bus fault (MIPS DBE). If the firmware sends flash
 commands, the region must be ROMD.
@@ -266,13 +268,13 @@ device.
 
 ## The reset hook
 A device that resets the chip raises a line wired to `uam_machine_reset_sink`. Between two
-instructions the machine then calls the board's `on_reset` hook, resets every device (their
-`reset` op) and restarts the hart at `m->reset_pc`. **RAM is preserved**, as on hardware.
+instructions the machine then calls the board's reset hook, resets every device (their
+`reset` op) and restarts the hart at the reset pc (`uam_machine_reset_pc`). **RAM is preserved**, as on hardware.
 
 Because the board skips the real boot loader, the generated hook does the loader's job:
-it re-places the `os` image (fresh `.data`) and keeps `reset_pc` at its entry. A board that
-boots through the real loader instead sets `m->reset_pc` to the reset vector and re-places
-nothing.
+it re-places the `os` image (fresh `.data`) and keeps the reset pc at its entry. A board
+that boots through the real loader instead sets the reset pc to the reset vector and
+re-places nothing.
 
 ## Replacing a firmware function (HLE), in `<board>_hle.c`
 A last resort (see `iteration-loop.md`, step 4), kept out of the board and the devices. A PC
@@ -400,7 +402,7 @@ extra state; `snapshots.md` has the whole picture. What the board itself must do
   reset re-places the other image). Load a snapshot only with the board build, `-o`
   options, images, `--ram`, rules and ports it was taken with.
 - The reset hook may re-place images: the loader writes through the bus, so the pages are
-  tracked. A hook that writes a backing store directly calls `uam_bus_mark_dirty`.
+  tracked. A hook that writes a backing store directly calls `uam_space_mark_dirty`.
 
 ## Board options, named images, network ports, link ports
 - `-o key=value` → `uam_board_config_option(cfg, "key")` (NULL if absent). Use options for
@@ -435,7 +437,7 @@ git -C <ember> log --oneline -5                                   # what you pin
 grep -n "UAM_ABI_VERSION" include/uam/common.h                    # bumped on every struct/signature change
 ls include/uam/ include/uam/dev/ include/uam/isa/                 # interfaces, stock devices, ISAs
 grep -n "build\|uam_board_config_\|add_state" include/uam/machine.h  # board API
-grep -n "uam_bus_map_\|uam_map_attrs\|UAM_PRIO_\|dirty" include/uam/bus.h      # mapping, priorities
+grep -n "uam_space_map_\|uam_map_attrs\|UAM_PRIO_\|dirty" include/uam/space.h    # mapping, priorities
 grep -n "impl_min\|write_masked\|endian\|save\|STATELESS" include/uam/device.h  # device ops contract
 grep -n "uam_state_put_\|uam_state_get_" include/uam/state.h       # snapshot streams
 grep -n "uam_board_add_" include/uam/boards.h                     # board helpers (MMIO rules)
@@ -443,7 +445,7 @@ grep -n "uam_monitor_offer_command\|UAM_MONITOR_" include/uam/monitor.h  # board
 grep -n "_configure\|_ref;\|_BASE" include/uam/isa/mips32.h      # CPU models, address spaces (your ISA's header:
                                                                   # the second table of "Per ISA")
 sed -n '/^static uam_status .*build/,/^}/p' boards/mips_ref.c     # how ember wires that ISA (its reference board)
-grep -n "uam_exec_add_pc_hook\|uam_hook_action\|UAM_STOP_" include/uam/exec.h
+grep -n "uam_hart_add_pc_hook\|uam_hook_action\|UAM_STOP_" include/uam/hart.h
 sed -n '/static void usage/,/^}/p' src/runner/runner.c            # the runner's options
 sed -n '/^ \* Exit status/,/\*\//p' src/runner/runner.c             # exit codes (also in uam-run --help)
 sed -n '/Dependency rules/,/^## 4/p' docs/architecture.md          # layering (check-layering.sh mirrors it)
