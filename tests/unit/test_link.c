@@ -225,6 +225,7 @@ static void test_timed(void)
 {
     uint64_t icount = 0;
     uam_sched s;
+    uam_clock clk = { .sched = &s };   /* a clock for the bare scheduler */
     uam_sched_init(&s, &icount);
     uam_link_node *n = uam_link_node_create("n0");
     uam_link_port *a = uam_link_node_add_port(n, "a", "bus0", 2000);
@@ -233,7 +234,7 @@ static void test_timed(void)
     uam_link_port_set_frontend(a, sink_can, sink_rx, sink_ev, &sa);
     uam_link_node_set_transport(n, &fh_driven, &h);
     /* One tick is a nanosecond; the unit is a picosecond. */
-    CHECK(uam_link_node_set_clock(n, &s, 1000000000u) == UAM_OK, "clock");
+    CHECK(uam_link_node_set_clock(n, &clk, 1000000000u) == UAM_OK, "clock");
     CHECK(uam_link_node_to_ticks(n, 5000) == 5 && uam_link_node_to_ticks(n, 5001) == 6,
           "to ticks rounds up");
     CHECK(uam_link_node_from_ticks(n, 7) == 7000, "from ticks");
@@ -313,13 +314,14 @@ static void test_grants(void)
 {
     uint64_t icount = 0;
     uam_sched s;
+    uam_clock clk = { .sched = &s };   /* a clock for the bare scheduler */
     uam_sched_init(&s, &icount);
     uam_link_node *n = uam_link_node_create("n0");
     uam_link_port *a = uam_link_node_add_port(n, "a", "bus0", 1000);
     fake_hub h = { .node = n, .step = 10000 };     /* 10 ns per grant */
     sink sa = { .ready = true };
     uam_link_port_set_frontend(a, sink_can, sink_rx, sink_ev, &sa);
-    uam_link_node_set_clock(n, &s, 1000000000u);
+    uam_link_node_set_clock(n, &clk, 1000000000u);
     uam_link_node_set_transport(n, &fh_waiting, &h);
     CHECK(!uam_link_node_timed(n), "free: no grants");
     CHECK(uam_link_node_grant_tick(n) == UINT64_MAX, "free: no limit");
@@ -403,6 +405,7 @@ static void test_state(void)
 {
     uint64_t icount = 4;
     uam_sched s;
+    uam_clock clk = { .sched = &s };   /* a clock for the bare scheduler */
     uam_sched_init(&s, &icount);
     uam_link_node *n = uam_link_node_create("n0");
     uam_link_port *a = uam_link_node_add_port(n, "a", "bus0", 1000);
@@ -412,7 +415,7 @@ static void test_state(void)
     uam_link_port_set_frontend(b, sink_can, sink_rx, sink_ev, &sb);
     fake_hub h = { .node = n };
     uam_link_node_set_transport(n, &fh_driven, &h);
-    uam_link_node_set_clock(n, &s, 1000000000u);
+    uam_link_node_set_clock(n, &clk, 1000000000u);
     uam_link_node_set_sync(n, UAM_LINK_EXACT, 0);
 
     uam_link_msg m = msg(0, 0, 0, "r");

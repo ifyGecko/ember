@@ -39,6 +39,8 @@ typedef struct uam_sched {
 } uam_sched;
 
 void     uam_sched_init(uam_sched *s, const uint64_t *icount);
+/* The scheduler behind a clock (the machine's: uam_machine_clock). */
+uam_sched *uam_clock_sched(uam_clock *c);
 void     uam_sched_set_kick(uam_sched *s, uam_sched_kick_fn fn, void *ctx);
 
 /* uam_sched_skip_to saturates at UAM_SCHED_TIME_MAX (clock.h). */

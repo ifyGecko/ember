@@ -8,7 +8,6 @@
 
 #include "uam/host.h"
 #include "uam/machine.h"
-#include "uam/machine_core.h"   /* uam_machine_sched: link.h binds a node to a uam_sched */
 
 static void node_save(void *ctx, uam_state_writer *w)
 {
@@ -66,7 +65,7 @@ uam_status uam_link_node_bind(uam_link_node *n, uam_machine *m, uint64_t tick_hz
     }
     if (st != UAM_OK)
         return st;
-    st = uam_link_node_set_clock(n, uam_machine_sched(m), tick_hz ? tick_hz : 100000000u);
+    st = uam_link_node_set_clock(n, uam_machine_clock(m), tick_hz ? tick_hz : 100000000u);
     for (unsigned i = 0; st == UAM_OK && i < uam_link_node_ports(n); i++) {
         uam_link_port *p = uam_link_node_port(n, i);
         if (uam_machine_find_input(m, uam_link_port_name(p)))

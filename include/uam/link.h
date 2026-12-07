@@ -27,7 +27,7 @@
  * emulated second, picoseconds unless the hub says otherwise): the moment it
  * takes effect at the receiver, which is the sender's time plus the port's
  * latency (given in picoseconds whatever the unit). A node converts between that unit and its machine's ticks
- * (uam/sched.h) with the tick rate it was bound with. Three ways of keeping
+ * (uam/clock.h) with the tick rate it was bound with. Three ways of keeping
  * time, chosen on the hub:
  *   UAM_LINK_FREE   (default) time is not kept: a message is delivered when it
  *                   arrives. Costs nothing; not deterministic.
@@ -50,7 +50,7 @@
  * layer registers that with the machine (uam_link_node_bind in uam/host.h), so
  * a machine with a node snapshots it and one without is unchanged.
  *
- * Dependencies: common.h, clock.h, state.h (and the core's scheduler, as an opaque handle).
+ * Dependencies: common.h, clock.h, state.h.
  */
 #ifndef UAM_LINK_H
 #define UAM_LINK_H
@@ -151,10 +151,11 @@ uam_link_port *uam_link_node_find_port(const uam_link_node *n, const char *name)
 unsigned       uam_link_node_ports(const uam_link_node *n);
 uam_link_port *uam_link_node_port(const uam_link_node *n, unsigned index);
 
-/* Give the node its clock: the machine's scheduler and what a tick is worth
- * (ticks per emulated second). Until then messages are delivered on arrival. */
-uam_status     uam_link_node_set_clock(uam_link_node *n, uam_sched *sched, uint64_t tick_hz);
-uam_sched     *uam_link_node_sched(const uam_link_node *n);
+/* Give the node its clock: the machine's clock (uam_machine_clock) and what a tick is
+ * worth (ticks per emulated second). Until then messages are delivered on arrival. The
+ * clock it was given, or NULL. */
+uam_status     uam_link_node_set_clock(uam_link_node *n, uam_clock *clock, uint64_t tick_hz);
+uam_clock     *uam_link_node_clock(const uam_link_node *n);
 /* Let go of the clock (disarm the node's timers) before the machine that owns
  * the scheduler is taken down. */
 void           uam_link_node_clear_clock(uam_link_node *n);

@@ -40,7 +40,8 @@ struct uam_link_node {
     char            name[UAM_LINK_NAME_MAX];
     uam_link_port **ports;
     unsigned        n_ports;
-    uam_sched      *sched;
+    uam_clock      *clock;
+    uam_sched      *sched;         /* clock's scheduler */
     uint64_t        tick_hz, unit_hz;
     uam_link_sync   sync;
     const uam_link_transport *ops;
@@ -462,10 +463,12 @@ static void arm_grant(uam_link_node *n)
         uam_timer_arm(n->sched, &n->grant_t, n->grant_tick);
 }
 
-uam_status uam_link_node_set_clock(uam_link_node *n, uam_sched *sched, uint64_t tick_hz)
+uam_status uam_link_node_set_clock(uam_link_node *n, uam_clock *clock, uint64_t tick_hz)
 {
+    uam_sched *sched = clock ? uam_clock_sched(clock) : NULL;
     if (!n || !sched || !tick_hz || (n->sched && n->sched != sched))
         return UAM_ERR_INVALID;
+    n->clock = clock;
     n->sched = sched;
     n->tick_hz = tick_hz;
     n->grant_tick = uam_link_node_to_ticks(n, n->grant_time);
@@ -473,7 +476,7 @@ uam_status uam_link_node_set_clock(uam_link_node *n, uam_sched *sched, uint64_t 
     return UAM_OK;
 }
 
-uam_sched *uam_link_node_sched(const uam_link_node *n) { return n->sched; }
+uam_clock *uam_link_node_clock(const uam_link_node *n) { return n->clock; }
 
 void uam_link_node_clear_clock(uam_link_node *n)
 {
@@ -483,6 +486,7 @@ void uam_link_node_clear_clock(uam_link_node *n)
     uam_timer_cancel(n->sched, &n->grant_t);
     for (unsigned i = 0; i < n->n_ports; i++)
         uam_timer_cancel(n->sched, &n->ports[i]->retry_t);
+    n->clock = NULL;
     n->sched = NULL;
     n->tick_hz = 0;
 }

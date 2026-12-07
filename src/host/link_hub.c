@@ -25,7 +25,6 @@
 
 #include "uam/host.h"
 #include "uam/machine.h"
-#include "uam/machine_core.h"   /* uam_machine_sched: link.h binds a node to a uam_sched */
 
 typedef struct hport {
     unsigned member, port, bus;
@@ -653,7 +652,7 @@ void uam_link_world_destroy(uam_link_world *w)
 
 uam_status uam_link_world_add(uam_link_world *w, uam_machine *m, uam_link_node *n)
 {
-    if (!m || !n || uam_link_node_sched(n) != uam_machine_sched(m))
+    if (!m || !n || uam_link_node_clock(n) != uam_machine_clock(m))
         return UAM_ERR_INVALID;
     wnode *nn = realloc(w->nodes, (w->n_nodes + 1) * sizeof(*nn));
     if (!nn)

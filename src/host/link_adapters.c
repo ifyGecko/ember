@@ -28,9 +28,9 @@ typedef struct link_cd {
     size_t         rest_len, rest_off;
 } link_cd;
 
-static uam_sched *port_sched(const uam_link_port *p)
+static uam_clock *port_clock(const uam_link_port *p)
 {
-    return uam_link_node_sched(uam_link_port_node(p));
+    return uam_link_node_clock(uam_link_port_node(p));
 }
 
 /* Push what is left of the last message; true once it has all gone. */
@@ -81,7 +81,7 @@ static size_t cd_write(uam_chardev *cd, const void *buf, size_t len)
 static void cd_poll(uam_chardev *cd)
 {
     link_cd *l = UAM_CONTAINER_OF(cd, link_cd, cd);
-    if (!port_sched(l->port))            /* no clock, no timer: look whenever asked */
+    if (!port_clock(l->port))            /* no clock, no timer: look whenever asked */
         uam_link_accept_input(l->port);
 }
 
@@ -190,7 +190,7 @@ static bool nd_send(uam_netdev *nd, const void *frame, size_t len)
 static void nd_poll(uam_netdev *nd)
 {
     link_nd *l = UAM_CONTAINER_OF(nd, link_nd, nd);
-    if (!port_sched(l->port))
+    if (!port_clock(l->port))
         uam_link_accept_input(l->port);
 }
 

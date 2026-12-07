@@ -103,6 +103,5 @@ uam_sched *uam_machine_sched(uam_machine *m);
 uam_exec  *uam_machine_exec(uam_machine *m, unsigned i);   /* NULL beyond the last */
 uam_exec  *uam_hart_exec(uam_hart *h);
 uam_bus   *uam_space_bus(uam_space *s);
-uam_sched *uam_clock_sched(uam_clock *c);
 
 #endif /* UAM_MACHINE_CORE_H */
