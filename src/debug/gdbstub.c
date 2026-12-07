@@ -23,6 +23,7 @@
 #include "uam/debug.h"
 #include "uam/gdbstub.h"
 #include "uam/guard.h"
+#include "uam/machine_core.h"   /* uam_machine_exec: a stop request alone, a status alone */
 
 #define PKT_MAX   0x4000u
 #define MAX_BP    64u
@@ -306,7 +307,7 @@ static void watch_cb(void *ctx, uint64_t addr, unsigned size, bool is_write, uin
         /* the processor whose access this is */
         g->stop_cpu = uam_machine_current_cpu(g->m);
         /* Stop after this instruction, without touching the guest's stop status. */
-        g->m->exec.stop_request = true;
+        uam_machine_exec(g->m, 0)->stop_request = true;
         uam_cpu_request_exit(uam_machine_cpu(g->m, g->stop_cpu));
         return;
     }
@@ -314,7 +315,7 @@ static void watch_cb(void *ctx, uint64_t addr, unsigned size, bool is_write, uin
 
 static uint64_t state_bits(const uam_gdb *g)
 {
-    return uam_isa_pc_state_bits(g->m->cpu.isa);
+    return uam_isa_pc_state_bits(uam_hart_isa(uam_machine_hart(g->m, 0)));
 }
 
 /* A breakpoint at addr in whichever instruction-set state the code there runs in. */
@@ -366,7 +367,7 @@ static bool set_point(uam_gdb *g, int type, uint64_t addr, uint64_t len, bool in
                 return false;
             unsigned kinds = type == 2 ? UAM_WATCH_WRITE : type == 3 ? UAM_WATCH_READ
                                                                      : UAM_WATCH_READ | UAM_WATCH_WRITE;
-            int id = uam_bus_add_watch(&g->m->bus, pa, len ? len : 1, kinds, watch_cb, g);
+            int id = uam_space_add_watch(uam_machine_space(g->m), pa, len ? len : 1, kinds, watch_cb, g);
             if (id < 0)
                 return false;
             *w = (gdb_wp){ .vaddr = addr, .paddr = pa, .len = len ? len : 1, .type = type,
@@ -374,7 +375,7 @@ static bool set_point(uam_gdb *g, int type, uint64_t addr, uint64_t len, bool in
             return true;
         }
         if (!insert && w->used && w->vaddr == addr && w->type == type) {
-            uam_bus_remove_watch(&g->m->bus, w->id);
+            uam_space_remove_watch(uam_machine_space(g->m), w->id);
             w->used = false;
             return true;
         }
@@ -405,9 +406,8 @@ static uint64_t remaining(const uam_gdb *g)
  * their turns, as all-stop mode has it). */
 static uam_stop_reason resume(uam_gdb *g, bool step)
 {
-    uam_exec *x = &g->m->exec;
-    const uam_cpu *cpu = cur_cpu(g);
-    const uint64_t step_from = cpu->icount;
+    const uam_hart *hart = uam_machine_hart(g->m, g->cur);
+    const uint64_t step_from = uam_hart_icount(hart);
     unsigned polls = 0;
     g->bp_hit = g->watch_hit = g->interrupted = false;
     g->stop_cpu = g->cur;
@@ -418,13 +418,13 @@ static uam_stop_reason resume(uam_gdb *g, bool step)
         uint64_t slice = step ? 1 : SLICE, left = g->end_icount - done;
         if (slice > left)
             slice = left;
-        uam_stop_reason why = uam_exec_run(x, slice);
+        uam_stop_reason why = uam_machine_run(g->m, slice);
         if (why == UAM_STOP_REQUEST && g->watch_hit) {
-            x->stop_request = false;
+            uam_machine_cancel_stop(g->m);
             return UAM_STOP_DEBUG;
         }
         if (why == UAM_STOP_INSN_LIMIT && uam_machine_icount(g->m) < g->end_icount) {
-            if (step && cpu->icount != step_from)
+            if (step && uam_hart_icount(hart) != step_from)
                 return why;
             if ((!step || ++polls % 4096 == 0) && ctrl_c_pending(g)) {
                 g->interrupted = true;
@@ -450,7 +450,7 @@ static void report(uam_gdb *g, uam_stop_reason why, bool *done)
     case UAM_STOP_REQUEST:
     case UAM_STOP_HALT: {
         char buf[8];
-        snprintf(buf, sizeof(buf), "W%02x", (unsigned)(g->m->exec.stop_status & 0xFF));
+        snprintf(buf, sizeof(buf), "W%02x", (unsigned)(uam_machine_stop_status(g->m) & 0xFF));
         put_packet(g, buf);
         *done = true;
         return;
@@ -547,7 +547,7 @@ static void thread_info(uam_gdb *g, const char *id)
 
 static void handle_qxfer(uam_gdb *g, const char *args)
 {
-    const uam_gdb_arch *a = g->m->cpu.isa->gdb;
+    const uam_gdb_arch *a = uam_hart_isa(uam_machine_hart(g->m, 0))->gdb;
     const char *prefix = "target.xml:";
     if (strncmp(args, prefix, strlen(prefix)) != 0) {
         put_packet(g, "E00");
@@ -573,7 +573,7 @@ static void handle_rcmd(uam_gdb *g, const char *hex);
 
 uam_stop_reason uam_gdb_serve(uam_gdb *g, uint64_t max_insns)
 {
-    const uam_gdb_arch *a = g->m->cpu.isa->gdb;
+    const uam_gdb_arch *a = uam_hart_isa(uam_machine_hart(g->m, 0))->gdb;
     uam_stop_reason last = UAM_STOP_DEBUG;
     g->end_icount = max_insns ? uam_machine_icount(g->m) + max_insns : UINT64_MAX;
 
@@ -583,7 +583,7 @@ uam_stop_reason uam_gdb_serve(uam_gdb *g, uint64_t max_insns)
         if (n < 0) {
             /* Client vanished: behave like a detach. */
             clear_points(g);
-            return uam_exec_run(&g->m->exec, remaining(g));
+            return uam_machine_run(g->m, remaining(g));
         }
         char *p = g->pkt;
         switch (p[0]) {
@@ -701,14 +701,14 @@ uam_stop_reason uam_gdb_serve(uam_gdb *g, uint64_t max_insns)
         }
         case 'k':
             clear_points(g);
-            g->m->exec.stop_status = 130;
+            uam_machine_exec(g->m, 0)->stop_status = 130;
             return UAM_STOP_REQUEST;
         case 'D':
             put_packet(g, "OK");
             clear_points(g);
             close(g->fd);
             g->fd = -1;
-            return uam_exec_run(&g->m->exec, remaining(g));
+            return uam_machine_run(g->m, remaining(g));
         case 'H': {   /* Hg selects the thread for registers and memory; Hc is all-stop */
             long t = thread_of(g, p + 2);
             if (t == (long)UINT32_MAX) {
@@ -795,8 +795,9 @@ void uam_gdb_set_rcmd(uam_gdb *g, uam_gdb_rcmd_fn fn, void *ctx)
 
 uam_gdb *uam_gdb_create(uam_machine *m)
 {
-    if (!m->cpu.isa->gdb) {
-        uam_log(UAM_LOG_ERROR, "gdb", "ISA %s has no debugger description", m->cpu.isa->name);
+    const uam_isa *isa = uam_hart_isa(uam_machine_hart(m, 0));
+    if (!isa->gdb) {
+        uam_log(UAM_LOG_ERROR, "gdb", "ISA %s has no debugger description", isa->name);
         return NULL;
     }
     uam_gdb *g = calloc(1, sizeof(*g));
@@ -804,7 +805,7 @@ uam_gdb *uam_gdb_create(uam_machine *m)
         return NULL;
     g->m = m;
     g->listen_fd = g->fd = -1;
-    g->big = m->cpu.isa->default_endian & UAM_ACC_BE;
+    g->big = isa->default_endian & UAM_ACC_BE;
     return g;
 }
 
@@ -827,7 +828,7 @@ uam_status uam_gdb_listen(uam_gdb *g, const char *port)
     int c;
     do {
         c = accept(fd, NULL, NULL);
-    } while (c < 0 && errno == EINTR && !g->m->exec.stop_request);
+    } while (c < 0 && errno == EINTR && !uam_machine_stop_pending(g->m));
     if (c < 0)
         return UAM_ERR_INVALID;
     setsockopt(c, IPPROTO_TCP, TCP_NODELAY, &one, sizeof(one));

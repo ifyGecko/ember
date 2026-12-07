@@ -28,18 +28,21 @@ static void say(char *why, size_t why_len, const char *fmt, unsigned long long a
 }
 
 /* Why the bus refused a debug access at pa. */
-static void refused(const uam_machine *m, uint64_t pa, bool write, char *why, size_t why_len)
+static void refused(uam_machine *m, uint64_t pa, bool write, char *why, size_t why_len)
 {
-    const uam_region *r = uam_bus_find(&m->bus, pa);
-    if (!r)
+    const uam_region *found = uam_space_find(uam_machine_space(m), pa);
+    if (!found) {
         say(why, why_len, "nothing is mapped at physical 0x%llx%s%s", (unsigned long long)pa, "", "");
-    else if (!write && r->kind == UAM_REGION_MMIO && r->dev && !uam_device_ops_of(r->dev)->peek)
+        return;
+    }
+    const uam_region_info r = uam_region_info_of(found);
+    if (!write && r.kind == UAM_REGION_MMIO && r.dev && !uam_device_ops_of(r.dev)->peek)
         say(why, why_len, "physical 0x%llx is device region '%s', whose device (%s) has no "
-            "side-effect-free read (uam_device_ops.peek)", (unsigned long long)pa, r->name,
-            r->dev->brick.type->type);
+            "side-effect-free read (uam_device_ops.peek)", (unsigned long long)pa, r.name,
+            r.dev->brick.type->type);
     else
         say(why, why_len, "physical 0x%llx: region '%s' refused a debug %s", (unsigned long long)pa,
-            r->name ? r->name : "?", write ? "write" : "read");
+            r.name ? r.name : "?", write ? "write" : "read");
 }
 
 uint64_t uam_debug_read(uam_machine *m, uam_cpu *cpu, uint64_t addr, bool phys, void *buf,
@@ -53,7 +56,7 @@ uint64_t uam_debug_read(uam_machine *m, uam_cpu *cpu, uint64_t addr, bool phys, 
                 (unsigned long long)(addr + i), "", "");
             return i;
         }
-        if (uam_bus_read(&m->bus, pa, 1, UAM_ACC_LE | UAM_ACC_DEBUG, &b) != UAM_OK) {
+        if (uam_space_read(uam_machine_space(m), pa, 1, UAM_ACC_LE | UAM_ACC_DEBUG, &b) != UAM_OK) {
             refused(m, pa, false, why, why_len);
             return i;
         }
@@ -73,7 +76,7 @@ uint64_t uam_debug_write(uam_machine *m, uam_cpu *cpu, uint64_t addr, bool phys,
                 (unsigned long long)(addr + i), "", "");
             return i;
         }
-        if (uam_bus_write(&m->bus, pa, 1, UAM_ACC_LE | UAM_ACC_DEBUG, in[i]) != UAM_OK) {
+        if (uam_space_write(uam_machine_space(m), pa, 1, UAM_ACC_LE | UAM_ACC_DEBUG, in[i]) != UAM_OK) {
             refused(m, pa, true, why, why_len);
             return i;
         }
