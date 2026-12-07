@@ -21,7 +21,7 @@ uam_clock *uam_machine_clock(uam_machine *m) { return &m->clock; }
 
 uam_bus   *uam_machine_bus(uam_machine *m)   { return &m->bus; }
 uam_sched *uam_machine_sched(uam_machine *m) { return &m->sched; }
-uam_cpu   *uam_hart_cpu(uam_hart *h)         { return h->cpu; }
+uam_cpu   *uam_hart_cpu(uam_hart *h)         { return h ? h->cpu : NULL; }
 uam_exec  *uam_hart_exec(uam_hart *h)        { return h->exec; }
 uam_bus   *uam_space_bus(uam_space *s)       { return s->bus; }
 uam_sched *uam_clock_sched(uam_clock *c)     { return c->sched; }

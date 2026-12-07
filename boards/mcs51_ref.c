@@ -56,9 +56,9 @@ static void irq_ack(void *timer, unsigned source)
         uam_mcs51_timer_ack(timer, source);
 }
 
-static void psbank(void *cpu, uint8_t v)
+static void psbank(void *hart, uint8_t v)
 {
-    uam_mcs51_set_code_bank(cpu, v & 3u, (v >> 4) & 3u);
+    uam_mcs51_set_code_bank(hart, v & 3u, (v >> 4) & 3u);
 }
 
 static uam_status serial_input(void *ctx, uam_machine *m, const uint8_t *data, size_t len)
@@ -112,7 +112,7 @@ static uam_status mcs51_ref_build(uam_machine *m, const uam_board_config *cfg)
         return st;
     m->board_name = "mcs51-ref";
     m->reset_pc = 0;
-    if ((st = uam_mcs51_configure(&m->cpu, md->cfg)) != UAM_OK)
+    if ((st = uam_mcs51_configure(uam_machine_hart(m, 0), md->cfg)) != UAM_OK)
         return st;
 
     /* Program memory, erased (0xFF) until the image is loaded. */
@@ -147,7 +147,7 @@ static uam_status mcs51_ref_build(uam_machine *m, const uam_board_config *cfg)
             return st;
     }
     if (cip) {
-        uam_device *bank = uam_mcs51_reg_create("psbank", 0x11, psbank, &m->cpu);
+        uam_device *bank = uam_mcs51_reg_create("psbank", 0x11, psbank, uam_machine_hart(m, 0));
         uam_device *emi = uam_mcs51_reg_create("emi0cn", 0x00, NULL, NULL);
         if ((st = add(m, bank)) != UAM_OK || (st = add(m, emi)) != UAM_OK
             || (st = map_sfr(m, "psbank", 0xB1, 1, bank, 0, all_pages)) != UAM_OK
@@ -163,9 +163,9 @@ static uam_status mcs51_ref_build(uam_machine *m, const uam_board_config *cfg)
     }
 
     for (unsigned k = 0; k < 4; k++)
-        uam_signal_connect(uam_mcs51_timer_irq(timer, k), uam_cpu_irq_sink, &m->cpu, k);
-    uam_signal_connect(uam_mcs51_serial_irq(serial), uam_cpu_irq_sink, &m->cpu, SERIAL_SOURCE);
-    uam_mcs51_set_irq_ack(&m->cpu, irq_ack, timer);
+        uam_signal_connect(uam_mcs51_timer_irq(timer, k), uam_cpu_irq_sink, uam_machine_hart(m, 0), k);
+    uam_signal_connect(uam_mcs51_serial_irq(serial), uam_cpu_irq_sink, uam_machine_hart(m, 0), SERIAL_SOURCE);
+    uam_mcs51_set_irq_ack(uam_machine_hart(m, 0), irq_ack, timer);
     if ((st = uam_machine_add_input(m, "uart0", serial_input, serial)) != UAM_OK)
         return st;
 

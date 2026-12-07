@@ -33,8 +33,9 @@ const uam_m6502_config uam_m6502_r65c02 = {
     .name = "m6502-r65c02", .cmos = true, .decimal = true, .bitops = true,
 };
 
-uam_status uam_m6502_configure(uam_cpu *cpu, const uam_m6502_config *cfg)
+uam_status uam_m6502_configure(uam_hart *hart, const uam_m6502_config *cfg)
 {
+    uam_cpu *cpu = uam_hart_cpu(hart);
     if (!cpu || !uam_m6502_is(cpu->isa) || !cpu->isa_state || !cfg
         || (!cfg->cmos && (cfg->bitops || cfg->wai_stp)))
         return UAM_ERR_INVALID;
@@ -44,8 +45,9 @@ uam_status uam_m6502_configure(uam_cpu *cpu, const uam_m6502_config *cfg)
     return UAM_OK;
 }
 
-const uam_m6502_config *uam_m6502_config_of(uam_cpu *cpu)
+const uam_m6502_config *uam_m6502_config_of(uam_hart *hart)
 {
+    uam_cpu *cpu = uam_hart_cpu(hart);
     return cpu && uam_m6502_is(cpu->isa) && cpu->isa_state ? &m6502_st(cpu)->cfg : NULL;
 }
 

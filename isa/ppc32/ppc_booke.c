@@ -173,7 +173,7 @@ static void watchdog_reset(uam_cpu *cpu)
     s->bk.tsr = (s->bk.tsr & ~(3u << TSR_WRS_SHIFT)) | (wrc << TSR_WRS_SHIFT);
     s->wrs_latched = (uint8_t)wrc;
     if (s->reset_sink)
-        s->reset_sink(s->reset_ctx, cpu, wrc);
+        s->reset_sink(s->reset_ctx, uam_cpu_hart(cpu), wrc);
 }
 
 /* Bring TSR and the decrementer up to the present. */
@@ -500,9 +500,9 @@ static uam_status board_tlb(uam_cpu *cpu, int op, uint32_t insn, uint32_t ea)
     if (!o)
         return UAM_ERR_INVALID;
     uam_status st = UAM_ERR_INVALID;
-    if (op == 0 && o->tlbwe) st = o->tlbwe(s->tlb_ctx, cpu, insn);
-    if (op == 1 && o->tlbre) st = o->tlbre(s->tlb_ctx, cpu, insn);
-    if (op == 2 && o->tlbsx) st = o->tlbsx(s->tlb_ctx, cpu, insn, ea);
+    if (op == 0 && o->tlbwe) st = o->tlbwe(s->tlb_ctx, uam_cpu_hart(cpu), insn);
+    if (op == 1 && o->tlbre) st = o->tlbre(s->tlb_ctx, uam_cpu_hart(cpu), insn);
+    if (op == 2 && o->tlbsx) st = o->tlbsx(s->tlb_ctx, uam_cpu_hart(cpu), insn, ea);
     if (st == UAM_OK)
         tlb_changed(cpu);
     return st;
@@ -615,7 +615,7 @@ uint64_t ppc_helper_mfdcr(void *env, uint64_t dcrn, uint64_t b, uint64_t c, uam_
     ppc_state *s = ppc_st(cpu);
     uint32_t v = 0;
     if (!s->dcr_ops || !s->dcr_ops->read
-        || s->dcr_ops->read(s->dcr_ctx, cpu, (unsigned)dcrn & 0x3FF, &v) != UAM_OK)
+        || s->dcr_ops->read(s->dcr_ctx, uam_cpu_hart(cpu), (unsigned)dcrn & 0x3FF, &v) != UAM_OK)
         return board_illegal(s, st);
     return v;
 }
@@ -626,7 +626,7 @@ uint64_t ppc_helper_mtdcr(void *env, uint64_t dcrn, uint64_t v, uint64_t c, uam_
     uam_cpu *cpu = env;
     ppc_state *s = ppc_st(cpu);
     if (!s->dcr_ops || !s->dcr_ops->write
-        || s->dcr_ops->write(s->dcr_ctx, cpu, (unsigned)dcrn & 0x3FF, (uint32_t)v) != UAM_OK)
+        || s->dcr_ops->write(s->dcr_ctx, uam_cpu_hart(cpu), (unsigned)dcrn & 0x3FF, (uint32_t)v) != UAM_OK)
         return board_illegal(s, st);
     return 0;
 }
@@ -1079,8 +1079,9 @@ void ppc_booke_reset(uam_cpu *cpu)
         s->bk.fit_tb = s->bk.wdt_tb = ppc_tb_now(cpu);
 }
 
-uam_status uam_ppc_set_dcr_ops(uam_cpu *cpu, const uam_ppc_dcr_ops *ops, void *ctx)
+uam_status uam_ppc_set_dcr_ops(uam_hart *hart, const uam_ppc_dcr_ops *ops, void *ctx)
 {
+    uam_cpu *cpu = uam_hart_cpu(hart);
     if (!cpu || !uam_ppc_is(cpu->isa) || !cpu->isa_state)
         return UAM_ERR_INVALID;
     ppc_st(cpu)->dcr_ops = ops;
@@ -1088,8 +1089,9 @@ uam_status uam_ppc_set_dcr_ops(uam_cpu *cpu, const uam_ppc_dcr_ops *ops, void *c
     return UAM_OK;
 }
 
-uam_status uam_ppc_set_tlb_ops(uam_cpu *cpu, const uam_ppc_tlb_ops *ops, void *ctx)
+uam_status uam_ppc_set_tlb_ops(uam_hart *hart, const uam_ppc_tlb_ops *ops, void *ctx)
 {
+    uam_cpu *cpu = uam_hart_cpu(hart);
     if (!cpu || !uam_ppc_is(cpu->isa) || !cpu->isa_state)
         return UAM_ERR_INVALID;
     ppc_st(cpu)->tlb_ops = ops;
@@ -1097,8 +1099,9 @@ uam_status uam_ppc_set_tlb_ops(uam_cpu *cpu, const uam_ppc_tlb_ops *ops, void *c
     return UAM_OK;
 }
 
-uam_status uam_ppc_set_reset_sink(uam_cpu *cpu, uam_ppc_reset_sink fn, void *ctx)
+uam_status uam_ppc_set_reset_sink(uam_hart *hart, uam_ppc_reset_sink fn, void *ctx)
 {
+    uam_cpu *cpu = uam_hart_cpu(hart);
     if (!cpu || !uam_ppc_is(cpu->isa) || !cpu->isa_state)
         return UAM_ERR_INVALID;
     ppc_st(cpu)->reset_sink = fn;
@@ -1114,34 +1117,46 @@ static bool tlb_slot(uam_cpu *cpu, unsigned a, unsigned k)
     return ppc_booke(s) && k < bcfg(s)->tlb[a].entries;
 }
 
-uam_status uam_ppc_tlb_read(uam_cpu *cpu, unsigned array, unsigned index, uam_ppc_tlbe *out)
+uam_status uam_ppc_tlb_read(uam_hart *hart, unsigned array, unsigned index, uam_ppc_tlbe *out)
 {
+    uam_cpu *cpu = uam_hart_cpu(hart);
     if (!tlb_slot(cpu, array, index))
         return UAM_ERR_INVALID;
     *out = ppc_st(cpu)->tlb[array][index];
     return UAM_OK;
 }
 
-uam_status uam_ppc_tlb_write(uam_cpu *cpu, unsigned array, unsigned index, const uam_ppc_tlbe *e)
+uam_status uam_ppc_tlb_write(uam_hart *hart, unsigned array, unsigned index, const uam_ppc_tlbe *e)
 {
+    uam_cpu *cpu = uam_hart_cpu(hart);
     if (!tlb_slot(cpu, array, index) || !e)
         return UAM_ERR_INVALID;
     tlbe_set(cpu, array, index, e);
     return UAM_OK;
 }
 
-uam_status uam_ppc_tlb_find(uam_cpu *cpu, uint32_t ea, unsigned ts, uint32_t pid,
+uam_status uam_ppc_tlb_find(uam_hart *hart, uint32_t ea, unsigned ts, uint32_t pid,
                             unsigned *array, unsigned *index)
 {
+    uam_cpu *cpu = uam_hart_cpu(hart);
     if (!tlb_slot(cpu, 0, 0) && !tlb_slot(cpu, 1, 0))
         return UAM_ERR_INVALID;
     return lookup(ppc_st(cpu), ea, ts & 1, &pid, 1, array, index) ? UAM_OK : UAM_ERR_XLATE;
 }
 
-uint32_t uam_ppc_gpr(uam_cpu *cpu, unsigned n) { return (uint32_t)uam_cpu_reg_read(cpu, PPC_GPR_OFF(n & 31), 32); }
-void uam_ppc_set_gpr(uam_cpu *cpu, unsigned n, uint32_t v) { uam_cpu_reg_write(cpu, PPC_GPR_OFF(n & 31), 32, v); }
-void uam_ppc_set_cr_field(uam_cpu *cpu, unsigned field, unsigned v)
+uint32_t uam_ppc_gpr(uam_hart *hart, unsigned n)
 {
+    uam_cpu *cpu = uam_hart_cpu(hart);
+    return (uint32_t)uam_cpu_reg_read(cpu, PPC_GPR_OFF(n & 31), 32);
+}
+void uam_ppc_set_gpr(uam_hart *hart, unsigned n, uint32_t v)
+{
+    uam_cpu *cpu = uam_hart_cpu(hart);
+    uam_cpu_reg_write(cpu, PPC_GPR_OFF(n & 31), 32, v);
+}
+void uam_ppc_set_cr_field(uam_hart *hart, unsigned field, unsigned v)
+{
+    uam_cpu *cpu = uam_hart_cpu(hart);
     uam_cpu_reg_write(cpu, PPC_CR_OFF(field & 7), 8, v & 0xF);
 }
 

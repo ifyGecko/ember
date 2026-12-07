@@ -248,9 +248,9 @@ static void x86_reset(uam_cpu *cpu, uint64_t entry)
         enter_wait_sipi(cpu);   /* power_on_state cleared any pending SIPI */
 }
 
-void uam_x86_sipi(void *ctx, uint8_t vector)
+void uam_x86_sipi(void *hart, uint8_t vector)
 {
-    uam_cpu *cpu = ctx;
+    uam_cpu *cpu = uam_hart_cpu(hart);
     x86_state *s = x86_st(cpu);
     if (!s->wait_sipi && !s->init_pending)
         return;                  /* only a processor waiting for one (or about to) takes it */
@@ -927,34 +927,39 @@ uam_status x86_sysreg_write(uam_cpu *cpu, uint32_t id, uint64_t val)
 
 /* ---- configuration ------------------------------------------------------- */
 
-void uam_x86_set_platform(uam_cpu *cpu, const uam_x86_platform *p)
+void uam_x86_set_platform(uam_hart *hart, const uam_x86_platform *p)
 {
+    uam_cpu *cpu = uam_hart_cpu(hart);
     x86_st(cpu)->plat = *p;
 }
 
-void uam_x86_set_msr_policy(uam_cpu *cpu, uam_x86_msr_policy p, bool trace)
+void uam_x86_set_msr_policy(uam_hart *hart, uam_x86_msr_policy p, bool trace)
 {
+    uam_cpu *cpu = uam_hart_cpu(hart);
     x86_state *s = x86_st(cpu);
     s->msr_policy = p;
     s->msr_trace = trace;
 }
 
-void uam_x86_set_cpuid(uam_cpu *cpu, const uam_x86_cpuid_info *info)
+void uam_x86_set_cpuid(uam_hart *hart, const uam_x86_cpuid_info *info)
 {
+    uam_cpu *cpu = uam_hart_cpu(hart);
     x86_state *s = x86_st(cpu);
     s->cpuid = *info;
     s->cpuid.vendor[12] = 0;
     s->cpuid.brand[48] = 0;
 }
 
-void uam_x86_set_smm_map(uam_cpu *cpu, uam_x86_smm_map map)
+void uam_x86_set_smm_map(uam_hart *hart, uam_x86_smm_map map)
 {
+    uam_cpu *cpu = uam_hart_cpu(hart);
     x86_st(cpu)->smm_map = map;
     uam_cpu_xlate_changed(cpu);   /* the TSeg and ASeg apply with the AMD64 map only */
 }
 
-void uam_x86_preset_amd_smm(uam_cpu *cpu, uint64_t smm_addr, uint64_t smm_mask, bool lock)
+void uam_x86_preset_amd_smm(uam_hart *hart, uint64_t smm_addr, uint64_t smm_mask, bool lock)
 {
+    uam_cpu *cpu = uam_hart_cpu(hart);
     x86_state *s = x86_st(cpu);
     s->preset_smm_addr = s->smm_addr = smm_addr & SMM_TSEG_FIELD;
     s->preset_smm_mask = s->smm_mask = smm_mask & SMMMASK_DEFINED;
@@ -963,14 +968,15 @@ void uam_x86_preset_amd_smm(uam_cpu *cpu, uint64_t smm_addr, uint64_t smm_mask, 
     uam_cpu_xlate_changed(cpu);
 }
 
-uam_status uam_x86_set_package(uam_cpu *const *cpus, unsigned n)
+uam_status uam_x86_set_package(uam_hart *const *harts, unsigned n)
 {
     for (unsigned i = 0; i < n; i++) {
-        x86_state *s = x86_st(cpus[i]);
+        x86_state *s = x86_st(uam_hart_cpu(harts[i]));
         uam_cpu **copy = malloc(n * sizeof(*copy));
         if (!copy)
             return UAM_ERR_NOMEM;
-        memcpy(copy, cpus, n * sizeof(*copy));
+        for (unsigned j = 0; j < n; j++)
+            copy[j] = uam_hart_cpu(harts[j]);
         free(s->pkg);
         s->pkg = copy;
         s->n_pkg = n;
@@ -989,9 +995,10 @@ uint64_t x86_smm_blocked(uam_cpu *cpu)
     return v;
 }
 
-void uam_x86_set_smram_window(uam_cpu *cpu, unsigned slot, uint64_t base, uint64_t size,
+void uam_x86_set_smram_window(uam_hart *hart, unsigned slot, uint64_t base, uint64_t size,
                               unsigned flags)
 {
+    uam_cpu *cpu = uam_hart_cpu(hart);
     x86_state *s = x86_st(cpu);
     if (slot >= UAM_X86_SMRAM_WINDOWS)
         return;
@@ -1002,15 +1009,17 @@ void uam_x86_set_smram_window(uam_cpu *cpu, unsigned slot, uint64_t base, uint64
     uam_cpu_xlate_changed(cpu);
 }
 
-void uam_x86_set_smm_confine(uam_cpu *cpu, bool on)
+void uam_x86_set_smm_confine(uam_hart *hart, bool on)
 {
+    uam_cpu *cpu = uam_hart_cpu(hart);
     x86_st(cpu)->smm_confine = on;
     x86_update_priv(cpu);
     uam_cpu_xlate_changed(cpu);
 }
 
-void uam_x86_get_cpuid(uam_cpu *cpu, uam_x86_cpuid_info *info)
+void uam_x86_get_cpuid(uam_hart *hart, uam_x86_cpuid_info *info)
 {
+    uam_cpu *cpu = uam_hart_cpu(hart);
     *info = x86_st(cpu)->cpuid;
 }
 

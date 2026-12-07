@@ -81,10 +81,10 @@ static uam_status rv32_ref_build(uam_machine *m, const uam_board_config *cfg)
 
     /* Interrupt wiring. */
     for (unsigned h = 0; h < ncpu; h++) {
-        uam_cpu *cpu = uam_machine_cpu(m, h);
-        uam_signal_connect(uam_clint_hart_msip_line(clint, h), uam_cpu_irq_sink, cpu, UAM_RV_IRQ_MSI);
-        uam_signal_connect(uam_clint_hart_mtip_line(clint, h), uam_cpu_irq_sink, cpu, UAM_RV_IRQ_MTI);
-        uam_signal_connect(uam_plic_context_line(plic, 2 * h), uam_cpu_irq_sink, cpu, UAM_RV_IRQ_MEI);
+        uam_hart *hart = uam_machine_hart(m, h);
+        uam_signal_connect(uam_clint_hart_msip_line(clint, h), uam_cpu_irq_sink, hart, UAM_RV_IRQ_MSI);
+        uam_signal_connect(uam_clint_hart_mtip_line(clint, h), uam_cpu_irq_sink, hart, UAM_RV_IRQ_MTI);
+        uam_signal_connect(uam_plic_context_line(plic, 2 * h), uam_cpu_irq_sink, hart, UAM_RV_IRQ_MEI);
     }
     uam_signal_connect(uam_uart16550_irq_line(uart), uam_plic_input, plic, RV32REF_UART0_IRQ);
 

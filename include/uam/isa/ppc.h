@@ -144,9 +144,9 @@ extern const uam_ppc_config uam_ppc_ref;
 extern const uam_ppc_config uam_ppc_booke_ref;
 
 /* Select the CPU model of a PowerPC hart. Takes effect at the next reset.
- * Returns UAM_ERR_INVALID if cpu is not a PowerPC hart, cfg is malformed, or the hart has
+ * Returns UAM_ERR_INVALID if hart is not a PowerPC hart, cfg is malformed, or the hart has
  * run (its code was translated for the model in effect). */
-uam_status uam_ppc_configure(uam_cpu *cpu, const uam_ppc_config *cfg);
+uam_status uam_ppc_configure(uam_hart *hart, const uam_ppc_config *cfg);
 
 /*
  * Implementation-specific special purpose registers. mfspr/mtspr of an SPR the
@@ -159,12 +159,12 @@ uam_status uam_ppc_configure(uam_cpu *cpu, const uam_ppc_config *cfg);
  * the architectural one (e.g. 1008 for HID0 on many implementations).
  */
 typedef struct uam_ppc_spr_ops {
-    uam_status (*read)(void *ctx, uam_cpu *cpu, unsigned spr, uint32_t *val);
-    uam_status (*write)(void *ctx, uam_cpu *cpu, unsigned spr, uint32_t val);
+    uam_status (*read)(void *ctx, uam_hart *hart, unsigned spr, uint32_t *val);
+    uam_status (*write)(void *ctx, uam_hart *hart, unsigned spr, uint32_t val);
 } uam_ppc_spr_ops;
 
 /* Install the SPR handlers of one hart (ops NULL: none). Not saved in snapshots. */
-uam_status uam_ppc_set_spr_ops(uam_cpu *cpu, const uam_ppc_spr_ops *ops, void *ctx);
+uam_status uam_ppc_set_spr_ops(uam_hart *hart, const uam_ppc_spr_ops *ops, void *ctx);
 
 /* ---- Book E board interfaces --------------------------------------------------- */
 
@@ -174,11 +174,11 @@ uam_status uam_ppc_set_spr_ops(uam_cpu *cpu, const uam_ppc_spr_ops *ops, void *c
  * every DCR access is illegal.
  */
 typedef struct uam_ppc_dcr_ops {
-    uam_status (*read)(void *ctx, uam_cpu *cpu, unsigned dcrn, uint32_t *val);
-    uam_status (*write)(void *ctx, uam_cpu *cpu, unsigned dcrn, uint32_t val);
+    uam_status (*read)(void *ctx, uam_hart *hart, unsigned dcrn, uint32_t *val);
+    uam_status (*write)(void *ctx, uam_hart *hart, unsigned dcrn, uint32_t val);
 } uam_ppc_dcr_ops;
 
-uam_status uam_ppc_set_dcr_ops(uam_cpu *cpu, const uam_ppc_dcr_ops *ops, void *ctx);
+uam_status uam_ppc_set_dcr_ops(uam_hart *hart, const uam_ppc_dcr_ops *ops, void *ctx);
 
 /*
  * TLB management with another interface than the MAS registers (an implementation
@@ -189,26 +189,26 @@ uam_status uam_ppc_set_dcr_ops(uam_cpu *cpu, const uam_ppc_dcr_ops *ops, void *c
  * let the MAS registers handle it.
  */
 typedef struct uam_ppc_tlb_ops {
-    uam_status (*tlbwe)(void *ctx, uam_cpu *cpu, uint32_t insn);
-    uam_status (*tlbre)(void *ctx, uam_cpu *cpu, uint32_t insn);
-    uam_status (*tlbsx)(void *ctx, uam_cpu *cpu, uint32_t insn, uint32_t ea);
+    uam_status (*tlbwe)(void *ctx, uam_hart *hart, uint32_t insn);
+    uam_status (*tlbre)(void *ctx, uam_hart *hart, uint32_t insn);
+    uam_status (*tlbsx)(void *ctx, uam_hart *hart, uint32_t insn, uint32_t ea);
 } uam_ppc_tlb_ops;
 
-uam_status uam_ppc_set_tlb_ops(uam_cpu *cpu, const uam_ppc_tlb_ops *ops, void *ctx);
+uam_status uam_ppc_set_tlb_ops(uam_hart *hart, const uam_ppc_tlb_ops *ops, void *ctx);
 
 /* TLB entry access by array (0, 1) and index (set * ways + way). A write takes effect
  * for the next access (it invalidates cached translations). */
-uam_status uam_ppc_tlb_read(uam_cpu *cpu, unsigned array, unsigned index, uam_ppc_tlbe *out);
-uam_status uam_ppc_tlb_write(uam_cpu *cpu, unsigned array, unsigned index, const uam_ppc_tlbe *e);
+uam_status uam_ppc_tlb_read(uam_hart *hart, unsigned array, unsigned index, uam_ppc_tlbe *out);
+uam_status uam_ppc_tlb_write(uam_hart *hart, unsigned array, unsigned index, const uam_ppc_tlbe *e);
 /* The entry that translates ea in space ts for process pid (tid 0 entries match any
  * pid): UAM_OK with *array and *index, or UAM_ERR_XLATE. */
-uam_status uam_ppc_tlb_find(uam_cpu *cpu, uint32_t ea, unsigned ts, uint32_t pid,
+uam_status uam_ppc_tlb_find(uam_hart *hart, uint32_t ea, unsigned ts, uint32_t pid,
                             unsigned *array, unsigned *index);
 
 /* Register access for the handlers above. */
-uint32_t uam_ppc_gpr(uam_cpu *cpu, unsigned n);
-void     uam_ppc_set_gpr(uam_cpu *cpu, unsigned n, uint32_t v);
-void     uam_ppc_set_cr_field(uam_cpu *cpu, unsigned field, unsigned lt_gt_eq_so);
+uint32_t uam_ppc_gpr(uam_hart *hart, unsigned n);
+void     uam_ppc_set_gpr(uam_hart *hart, unsigned n, uint32_t v);
+void     uam_ppc_set_cr_field(uam_hart *hart, unsigned field, unsigned lt_gt_eq_so);
 
 /*
  * The watchdog's reset (TCR[WRC] != 0 when the third time-out comes): `kind` is the
@@ -216,7 +216,7 @@ void     uam_ppc_set_cr_field(uam_cpu *cpu, unsigned field, unsigned lt_gt_eq_so
  * reset. The board decides what is reset, usually the machine (uam_machine_reset_sink).
  * Without a sink the reset is only reported in TSR[WRS]. Not saved in snapshots.
  */
-typedef void (*uam_ppc_reset_sink)(void *ctx, uam_cpu *cpu, unsigned kind);
-uam_status uam_ppc_set_reset_sink(uam_cpu *cpu, uam_ppc_reset_sink fn, void *ctx);
+typedef void (*uam_ppc_reset_sink)(void *ctx, uam_hart *hart, unsigned kind);
+uam_status uam_ppc_set_reset_sink(uam_hart *hart, uam_ppc_reset_sink fn, void *ctx);
 
 #endif /* UAM_ISA_PPC_H */

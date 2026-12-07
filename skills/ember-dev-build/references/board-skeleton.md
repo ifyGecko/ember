@@ -130,8 +130,8 @@ static const struct board_reg { ... } board_entry_regs[] = {      /* RECON entry
 1. `uam_machine_init(m, &uam_isa_mips32be)` (the ISA's descriptor), `m->board_name`,
    `m->reset_pc = BOARD_RESET_VEC`. Then, where the ISA can have several processors
    (`BOARD_MAX_CPUS` over 1), `-o cpus=N`: `uam_machine_add_cpus(m, N - 1)`, before the
-   first reset. Processor 0 is `m->cpu`, processor i `uam_machine_cpu(m, i)`; everything
-   per processor (the CPU model of step 2, a timer or interrupt line wired to one, a
+   first reset. Processor i is `uam_machine_hart(m, i)` (0 the first); everything per
+   processor (the CPU model of step 2, a timer or interrupt line wired to one, a
    per-processor device: `uam_machine_current_cpu` tells a device who is asking) is done
    for each. The processors share the bus and the clock and take turns, `--quantum N`
    instructions each (default 4096), deterministically. How the others start is the
@@ -154,7 +154,7 @@ static const struct board_reg { ... } board_entry_regs[] = {      /* RECON entry
    ```c
    uam_mips_config cpu = uam_mips_ref;        /* then change what the firmware checks */
    cpu.name = "74Kc"; cpu.prid = 0x00019750; cpu.tlb_entries = 32;
-   if ((st = uam_mips_configure(&m->cpu, &cpu)) != UAM_OK) return st;
+   if ((st = uam_mips_configure(uam_machine_hart(m, 0), &cpu)) != UAM_OK) return st;
    ```
    Fields: `prid`, `config0`..`config3` (Config.BE is forced to the descriptor's byte order,
    Config1.MMUSize follows `tlb_entries`; Config.MT, Config1.CA/FP and Config3.ISA/VInt/VEIC/
@@ -182,9 +182,10 @@ static const struct board_reg { ... } board_entry_regs[] = {      /* RECON entry
    runner puts its own fallback on the bus that stops the run at the first such access.
 8. A first `uam_machine_reset`, so the processor is in its reset state, then the OS:
    `--image os=PATH` is placed with `uam_load_image()` (ELF segments at their load addresses
-   `p_paddr`, anything else raw at `BOARD_IMAGE_BASE`), passing `&m->cpu` so addresses are
-   translated as the reset processor does (MIPS kseg0/kseg1, AVR32B's P1/P2, the Book E boot
-   page) before the bytes reach the bus. The loader writes ROM too.
+   `p_paddr`, anything else raw at `BOARD_IMAGE_BASE`), passing the space and
+   `uam_machine_hart(m, 0)` so addresses are translated as the reset processor does (MIPS
+   kseg0/kseg1, AVR32B's P1/P2, the Book E boot page) before the bytes reach the address
+   space. The loader writes ROM too.
 9. The entry-register hook, then `uam_machine_reset(m, entry)`.
 
 After `build()` returns, the runner (not the board) maps every `--mmio-rule` and, with
@@ -255,7 +256,7 @@ The board connects every device output with `uam_signal_connect(line, sink, ctx,
 
 | target | sink | input numbers |
 |---|---|---|
-| a CPU | `uam_cpu_irq_sink`, ctx `&m->cpu` (or `uam_machine_cpu(m, i)`) | the ISA's inputs (table at the top; MIPS IP7 is shared with the CP0 timer, which needs no wiring without an external controller) |
+| a CPU | `uam_cpu_irq_sink`, ctx `uam_machine_hart(m, 0)` (or `uam_machine_hart(m, i)`) | the ISA's inputs (table at the top; MIPS IP7 is shared with the CP0 timer, which needs no wiring without an external controller) |
 | an interrupt controller | its input function (`soc_intc_input`, `uam_plic_input`, `uam_avr32_intc_input`, `uam_pic32_intc_input`) | its source numbers |
 | a chip reset | `uam_machine_reset_sink`, ctx `m` | `UAM_RESET_SYSTEM` or `UAM_RESET_CPU` |
 

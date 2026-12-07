@@ -2184,7 +2184,7 @@ static void test_x86_cpuid_hook(void)
         CHECK(uam_bus_load_bytes(&m.bus, 0, prog, sizeof(prog)) == UAM_OK, "load code");
         uam_machine_reset(&m, 0);
         if (hooked)
-            uam_x86_set_platform(&m.cpu, &(uam_x86_platform){ .ctx = &seen, .cpuid = cpuid_hook });
+            uam_x86_set_platform(uam_machine_hart(&m, 0), &(uam_x86_platform){ .ctx = &seen, .cpuid = cpuid_hook });
         uam_exec_add_pc_hook(&m.exec, 14, cpuid_halt, NULL);
         EQ64(uam_exec_run(&m.exec, 100), UAM_STOP_HOOK, "cpuid program ran to its end");
         /* gdb amd64 numbering: rax 0, rbx 1, rcx 2, rdx 3 */

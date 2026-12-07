@@ -190,7 +190,7 @@ static uint32_t sysr(uam_machine *m, uint32_t id)
     CHECK(m->cpu.isa->sysreg_read(&m->cpu, id, &v) == UAM_OK, "read sysreg %u", (unsigned)id);
     return (uint32_t)v;
 }
-static void line(uam_machine *m, unsigned n, int level) { uam_cpu_irq_sink(&m->cpu, n, level); }
+static void line(uam_machine *m, unsigned n, int level) { uam_cpu_irq_sink(uam_machine_hart(m, 0), n, level); }
 static bool take(uam_machine *m) { return m->cpu.isa->irq_take(&m->cpu); }
 static bool wake(uam_machine *m) { return m->cpu.isa->irq_wakeup(&m->cpu); }
 static uint64_t lines_taken(uam_machine *m) { return m->cpu.isa->irq_lines(&m->cpu); }
@@ -202,12 +202,12 @@ static void run(uam_machine *m, uint32_t pc, uint64_t n)
 }
 static uint32_t vec(uam_machine *m, unsigned v)
 {
-    const uam_xtensa_config *c = uam_xtensa_config_of(&m->cpu);
+    const uam_xtensa_config *c = uam_xtensa_config_of(uam_machine_hart(m, 0));
     return c->vecbase + c->vec[v];
 }
 static bool windowed(uam_machine *m)
 {
-    return uam_xtensa_config_of(&m->cpu)->options & UAM_XT_OPT_WINDOWED;
+    return uam_xtensa_config_of(uam_machine_hart(m, 0))->options & UAM_XT_OPT_WINDOWED;
 }
 /* PS as the tests start: no EXCM, level 0, window overflow detection on a windowed core. */
 static uint32_t ps0(uam_machine *m) { return windowed(m) ? PS_WOE : 0; }
@@ -216,7 +216,7 @@ static uint32_t ps0(uam_machine *m) { return windowed(m) ? PS_WOE : 0; }
 static void machine(uam_machine *m, const uam_isa *isa, const uam_xtensa_config *cfg, bool jit)
 {
     CHECK(uam_machine_init(m, isa) == UAM_OK, "machine init");
-    CHECK(uam_xtensa_configure(&m->cpu, cfg) == UAM_OK, "%s: configure", cfg->name);
+    CHECK(uam_xtensa_configure(uam_machine_hart(m, 0), cfg) == UAM_OK, "%s: configure", cfg->name);
     CHECK(uam_bus_map_ram(&m->bus, "ram", RAM, RAM_SIZE) == UAM_OK, "map RAM");
     if (jit)
         CHECK(uam_exec_enable_jit(&m->exec), "JIT");
@@ -248,16 +248,16 @@ static void test_models(void)
     uam_machine m;
     CHECK(uam_machine_init(&m, &uam_isa_xtensa) == UAM_OK, "init");
     CHECK(uam_xtensa_is(m.cpu.isa) && uam_xtensa_is(&uam_isa_xtensaeb), "both descriptors are Xtensa");
-    const uam_xtensa_config *c = uam_xtensa_config_of(&m.cpu);
+    const uam_xtensa_config *c = uam_xtensa_config_of(uam_machine_hart(&m, 0));
     CHECK(c && strcmp(c->name, "lx6") == 0, "without uam_xtensa_configure the hart is an LX6");
-    CHECK(uam_xtensa_configure(&m.cpu, NULL) == UAM_ERR_INVALID, "configure needs a model");
+    CHECK(uam_xtensa_configure(uam_machine_hart(&m, 0), NULL) == UAM_ERR_INVALID, "configure needs a model");
 
     /* inconsistent models are refused, and the one in effect stays */
     uam_xtensa_config b;
 #define BAD(base, stmt, what) do {                                                 \
         b = *(base);                                                               \
         stmt;                                                                      \
-        CHECK(uam_xtensa_configure(&m.cpu, &b) == UAM_ERR_INVALID, "refused: %s", what); \
+        CHECK(uam_xtensa_configure(uam_machine_hart(&m, 0), &b) == UAM_ERR_INVALID, "refused: %s", what); \
     } while (0)
     BAD(&uam_xtensa_lx6, b.nareg = 16, "windows with 16 registers");
     BAD(&uam_xtensa_lx6, b.nareg = 48, "48 physical registers");
@@ -273,21 +273,21 @@ static void test_models(void)
     BAD(&uam_xtensa_lx6, b.nccompare = 4, "four CCOMPAREs");
     BAD(&uam_xtensa_lx6, b.nmisc = 5, "five MISC registers");
 #undef BAD
-    CHECK(strcmp(uam_xtensa_config_of(&m.cpu)->name, "lx6") == 0, "the model is unchanged");
+    CHECK(strcmp(uam_xtensa_config_of(uam_machine_hart(&m, 0))->name, "lx6") == 0, "the model is unchanged");
     /* a model that is not one of the three, but consistent */
     b = uam_xtensa_lx6;
     b.name = "lx6-32";
     b.nareg = 32;
-    CHECK(uam_xtensa_configure(&m.cpu, &b) == UAM_OK, "32 windowed registers are a model");
-    CHECK(strcmp(uam_xtensa_config_of(&m.cpu)->name, "lx6-32") == 0, "and it is in effect");
+    CHECK(uam_xtensa_configure(uam_machine_hart(&m, 0), &b) == UAM_OK, "32 windowed registers are a model");
+    CHECK(strcmp(uam_xtensa_config_of(uam_machine_hart(&m, 0))->name, "lx6-32") == 0, "and it is in effect");
     uam_machine_fini(&m);
 
     /* not an Xtensa hart */
     CHECK(uam_machine_init(&m, &uam_isa_z80) == UAM_OK, "a Z80");
-    CHECK(uam_xtensa_configure(&m.cpu, &uam_xtensa_lx6) == UAM_ERR_INVALID, "an Xtensa model on a Z80");
-    CHECK(uam_xtensa_config_of(&m.cpu) == NULL, "a Z80 has no Xtensa model");
-    uam_xtensa_set_prid(&m.cpu, 1);                    /* ignored, no crash */
-    uam_xtensa_set_eri(&m.cpu, NULL, NULL, NULL);
+    CHECK(uam_xtensa_configure(uam_machine_hart(&m, 0), &uam_xtensa_lx6) == UAM_ERR_INVALID, "an Xtensa model on a Z80");
+    CHECK(uam_xtensa_config_of(uam_machine_hart(&m, 0)) == NULL, "a Z80 has no Xtensa model");
+    uam_xtensa_set_prid(uam_machine_hart(&m, 0), 1);                    /* ignored, no crash */
+    uam_xtensa_set_eri(uam_machine_hart(&m, 0), NULL, NULL, NULL);
     uam_machine_fini(&m);
 
     /* the reset state of each model */
@@ -295,7 +295,7 @@ static void test_models(void)
         const uam_xtensa_config *cfg = models[i];
         const bool win = cfg->options & UAM_XT_OPT_WINDOWED;
         CHECK(uam_machine_init(&m, &uam_isa_xtensa) == UAM_OK, "init");
-        CHECK(uam_xtensa_configure(&m.cpu, cfg) == UAM_OK, "configure %s", cfg->name);
+        CHECK(uam_xtensa_configure(uam_machine_hart(&m, 0), cfg) == UAM_OK, "configure %s", cfg->name);
         uam_machine_reset(&m, cfg->reset_vector);
         CHECK(m.cpu.pc == cfg->reset_vector, "%s: at the reset vector", cfg->name);
         CHECK(sysr(&m, SR_PS) == (PS_EXCM | PS_INTLEVEL), "%s: PS = EXCM, INTLEVEL 15", cfg->name);
@@ -312,7 +312,7 @@ static void test_models(void)
         }
         CHECK(reg(&m, XT_LENDA) == 0xFFFFFFFFu, "%s: no loop-back after reset", cfg->name);
         /* PRID per hart outlives the reset, as a board sets it once */
-        uam_xtensa_set_prid(&m.cpu, 0xABAB);
+        uam_xtensa_set_prid(uam_machine_hart(&m, 0), 0xABAB);
         uam_machine_reset(&m, cfg->reset_vector);
         CHECK(sysr(&m, SR_PRID) == 0xABAB, "%s: PRID set by the board", cfg->name);
         uam_machine_fini(&m);
@@ -925,7 +925,7 @@ static void test_eri(bool jit)
     static uint32_t key = 0x5A5A5A5Au;
     uam_machine m;
     machine(&m, &uam_isa_xtensa, &uam_xtensa_lx6, jit);
-    uam_xtensa_set_eri(&m.cpu, eri_rd, eri_wr, &key);
+    uam_xtensa_set_eri(uam_machine_hart(&m, 0), eri_rd, eri_wr, &key);
     eri_reads = eri_writes = 0;
     uint32_t a = put(&m, CODE, RER(3, 2));
     a = put(&m, a, WER(4, 5));
@@ -1018,7 +1018,7 @@ static void test_snapshot(void)
     sysw(&m, SR_VECBASE, 0x40010000u);
     sysw(&m, SR_CCOMPARE0 + 1, 100);
     sysw(&m, SR_MISC0 + 2, 0x6262);
-    uam_xtensa_set_prid(&m.cpu, 0x1357);
+    uam_xtensa_set_prid(uam_machine_hart(&m, 0), 0x1357);
 
     uam_snapshot *s = NULL;
     CHECK(uam_snapshot_take(&m, &s) == UAM_OK && s, "take");
@@ -1037,7 +1037,7 @@ static void test_snapshot(void)
     sysw(&m, SR_VECBASE, RAM);
     sysw(&m, SR_CCOMPARE0 + 1, 5000);
     sysw(&m, SR_MISC0 + 2, 0);
-    uam_xtensa_set_prid(&m.cpu, 0);
+    uam_xtensa_set_prid(uam_machine_hart(&m, 0), 0);
 
     CHECK(uam_snapshot_restore(&m, s) == UAM_OK, "restore");
     EQ64(sysr(&m, SR_WB), 3, "WINDOWBASE");
@@ -1088,7 +1088,7 @@ static void test_endian(const uam_isa *isa, const uam_xtensa_config *cfg, bool j
     put(&m, put(&m, g, MOVI(10, 0x5A)), RET);
     seta(&m, 2, DATA);
     seta(&m, 3, 0x11223344u);
-    uam_xtensa_set_prid(&m.cpu, 0xC0DE);
+    uam_xtensa_set_prid(uam_machine_hart(&m, 0), 0xC0DE);
     run(&m, CODE, 30);
     CHECK(m.cpu.pc == a, "%s %s: ran to the end (pc 0x%llx want 0x%x)", cfg->name, name,
           (unsigned long long)m.cpu.pc, (unsigned)a);

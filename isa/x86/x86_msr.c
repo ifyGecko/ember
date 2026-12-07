@@ -197,9 +197,9 @@ static bool apic_msr_absent(const x86_state *s, uint32_t msr)
     return false;
 }
 
-uint64_t uam_x86_read_tsc(void *cpu)
+uint64_t uam_x86_read_tsc(void *hart)
 {
-    uam_cpu *c = cpu;
+    uam_cpu *c = uam_hart_cpu(hart);
     return x86_tsc_base(c) + x86_st(c)->tsc_offset;
 }
 

@@ -112,8 +112,9 @@ static bool valid_config(const uam_ppc_config *c)
     return c->model == UAM_PPC_MODEL_OEA && (c->bat_pairs == 4 || c->bat_pairs == 8);
 }
 
-uam_status uam_ppc_configure(uam_cpu *cpu, const uam_ppc_config *cfg)
+uam_status uam_ppc_configure(uam_hart *hart, const uam_ppc_config *cfg)
 {
+    uam_cpu *cpu = uam_hart_cpu(hart);
     if (!cpu || !cfg || !uam_ppc_is(cpu->isa) || !cpu->isa_state || !valid_config(cfg))
         return UAM_ERR_INVALID;
     if (uam_cpu_model_check(cpu, "uam_ppc_configure") != UAM_OK)
@@ -122,8 +123,9 @@ uam_status uam_ppc_configure(uam_cpu *cpu, const uam_ppc_config *cfg)
     return UAM_OK;
 }
 
-uam_status uam_ppc_set_spr_ops(uam_cpu *cpu, const uam_ppc_spr_ops *ops, void *ctx)
+uam_status uam_ppc_set_spr_ops(uam_hart *hart, const uam_ppc_spr_ops *ops, void *ctx)
 {
+    uam_cpu *cpu = uam_hart_cpu(hart);
     if (!cpu || !uam_ppc_is(cpu->isa) || !cpu->isa_state)
         return UAM_ERR_INVALID;
     ppc_st(cpu)->spr_ops = ops;
@@ -484,7 +486,7 @@ uam_status ppc_impl_read(uam_cpu *cpu, unsigned spr, uint64_t *val)
     ppc_state *s = ppc_st(cpu);
     if (s->spr_ops && s->spr_ops->read) {
         uint32_t v = 0;
-        uam_status st = s->spr_ops->read(s->spr_ctx, cpu, spr, &v);
+        uam_status st = s->spr_ops->read(s->spr_ctx, uam_cpu_hart(cpu), spr, &v);
         if (st != UAM_ERR_INVALID) {
             *val = v;
             return st == UAM_OK ? UAM_OK : UAM_ERR_ILLEGAL;
@@ -500,7 +502,7 @@ uam_status ppc_impl_write(uam_cpu *cpu, unsigned spr, uint32_t v)
 {
     ppc_state *s = ppc_st(cpu);
     if (s->spr_ops && s->spr_ops->write) {
-        uam_status st = s->spr_ops->write(s->spr_ctx, cpu, spr, v);
+        uam_status st = s->spr_ops->write(s->spr_ctx, uam_cpu_hart(cpu), spr, v);
         if (st != UAM_ERR_INVALID)
             return st == UAM_OK ? UAM_OK : UAM_ERR_ILLEGAL;
     }

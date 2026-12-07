@@ -101,19 +101,19 @@ extern const uam_pic_config uam_pic_enhanced_ref;  /* 32K words (as PIC16F19197)
 extern const uam_pic_config uam_pic18_ref;         /* 64 KiB (as PIC18F4620), XINST off */
 
 /* Select the CPU model of a PIC hart. Takes effect at the next reset. Returns
- * UAM_ERR_INVALID if cpu is not a PIC hart, cfg is malformed, or
+ * UAM_ERR_INVALID if hart is not a PIC hart, cfg is malformed, or
  * the hart has run (its code was translated for the model in effect). */
-uam_status uam_pic_configure(uam_cpu *cpu, const uam_pic_config *cfg);
-/* The model in effect, or NULL if cpu is not a PIC hart. */
-const uam_pic_config *uam_pic_config_of(uam_cpu *cpu);
+uam_status uam_pic_configure(uam_hart *hart, const uam_pic_config *cfg);
+/* The model in effect, or NULL if hart is not a PIC hart. */
+const uam_pic_config *uam_pic_config_of(uam_hart *hart);
 
 /* Set INTCON flag bits (bits 2-0: TMR0IF, INTF/INT0IF, IOCIF/RBIF), as their sources do. */
-void uam_pic_intcon_set(uam_cpu *cpu, uint8_t flags);
+void uam_pic_intcon_set(uam_hart *hart, uint8_t flags);
 
 /* PIC18 TBLWT hands the board's flash controller TBLPTR and TABLAT; without one it
  * does nothing. */
 typedef void (*uam_pic_tblwt_fn)(void *ctx, uint32_t addr, uint8_t byte);
-void uam_pic_set_tblwt(uam_cpu *cpu, uam_pic_tblwt_fn fn, void *ctx);
+void uam_pic_set_tblwt(uam_hart *hart, uam_pic_tblwt_fn fn, void *ctx);
 
 /* Why the core last reset itself (or UAM_PIC_RESET_POWER_ON). A RESET instruction and,
  * with STVREN, a stack overflow or underflow reset the core and call the board's hook,
@@ -124,8 +124,8 @@ typedef enum uam_pic_reset_cause {
     UAM_PIC_RESET_STACK_UNDERFLOW,
 } uam_pic_reset_cause;
 typedef void (*uam_pic_reset_fn)(void *ctx, uam_pic_reset_cause cause);
-void uam_pic_set_reset_hook(uam_cpu *cpu, uam_pic_reset_fn fn, void *ctx);
-uam_pic_reset_cause uam_pic_last_reset(uam_cpu *cpu);
+void uam_pic_set_reset_hook(uam_hart *hart, uam_pic_reset_fn fn, void *ctx);
+uam_pic_reset_cause uam_pic_last_reset(uam_hart *hart);
 
 /* True if `isa` is the PIC descriptor. */
 static inline bool uam_pic_is(const uam_isa *isa) { return isa == &uam_isa_pic; }

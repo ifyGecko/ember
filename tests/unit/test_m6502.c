@@ -93,7 +93,7 @@ static uint8_t rd8(uam_machine *m, uint32_t a)
 }
 
 static uint8_t *reg(uam_machine *m) { return m->cpu.regfile; }
-static void line(uam_machine *m, unsigned n, int level) { uam_cpu_irq_sink(&m->cpu, n, level); }
+static void line(uam_machine *m, unsigned n, int level) { uam_cpu_irq_sink(uam_machine_hart(m, 0), n, level); }
 static bool take(uam_machine *m) { return m->cpu.isa->irq_take(&m->cpu); }
 static bool wake(uam_machine *m) { return m->cpu.isa->irq_wakeup(&m->cpu); }
 static void step(uam_machine *m, uint64_t n) { uam_exec_run(&m->exec, n); }
@@ -112,7 +112,7 @@ static uint8_t p_of(uam_machine *m)
 static void machine(uam_machine *m, const uam_m6502_config *cfg, bool jit)
 {
     CHECK(uam_machine_init(m, &uam_isa_m6502) == UAM_OK, "machine init");
-    CHECK(uam_m6502_configure(&m->cpu, cfg) == UAM_OK, "%s: configure", cfg->name);
+    CHECK(uam_m6502_configure(uam_machine_hart(m, 0), cfg) == UAM_OK, "%s: configure", cfg->name);
     CHECK(uam_bus_map_ram(&m->bus, "lo", 0, PROBE) == UAM_OK, "map RAM");
     CHECK(uam_bus_map_ram(&m->bus, "hi", PROBE + 0x100, 0x10000 - PROBE - 0x100) == UAM_OK, "map RAM");
     memset(&g_probe, 0, sizeof(g_probe));
@@ -428,10 +428,10 @@ static void test_models(void)
     machine(&m, &uam_m6502_nmos, false);
     uam_m6502_config bad = uam_m6502_nmos;
     bad.bitops = true;
-    EQ64(uam_m6502_configure(&m.cpu, &bad), UAM_ERR_INVALID, "CMOS options on NMOS");
-    EQ64(uam_m6502_configure(&m.cpu, NULL), UAM_ERR_INVALID, "no model");
-    CHECK(uam_m6502_config_of(&m.cpu) == uam_m6502_config_of(&m.cpu)
-          && strcmp(uam_m6502_config_of(&m.cpu)->name, "m6502-nmos") == 0, "the model in effect");
+    EQ64(uam_m6502_configure(uam_machine_hart(&m, 0), &bad), UAM_ERR_INVALID, "CMOS options on NMOS");
+    EQ64(uam_m6502_configure(uam_machine_hart(&m, 0), NULL), UAM_ERR_INVALID, "no model");
+    CHECK(uam_m6502_config_of(uam_machine_hart(&m, 0)) == uam_m6502_config_of(uam_machine_hart(&m, 0))
+          && strcmp(uam_m6502_config_of(uam_machine_hart(&m, 0))->name, "m6502-nmos") == 0, "the model in effect");
     /* SED and CLD change what blocks are translated for, on a model with decimal mode */
     const uint8_t code[] = { 0xF8, 0xEA, 0xD8, 0xEA };
     wr(&m, 0x1000, code, sizeof(code));
@@ -457,8 +457,8 @@ static void test_models(void)
     step(&m, 2);
     EQ64(reg(&m)[R_X], 1, "no RMB0: a 1-byte NOP");
     /* the model is fixed once the hart has run: its code was translated for that model */
-    EQ64(uam_m6502_configure(&m.cpu, &uam_m6502_w65c02), UAM_ERR_INVALID, "no new model after a run");
-    CHECK(!uam_m6502_config_of(&m.cpu)->bitops, "the model in effect stays");
+    EQ64(uam_m6502_configure(uam_machine_hart(&m, 0), &uam_m6502_w65c02), UAM_ERR_INVALID, "no new model after a run");
+    CHECK(!uam_m6502_config_of(uam_machine_hart(&m, 0))->bitops, "the model in effect stays");
     m.cpu.pc = 0x1000;
     step(&m, 2);
     EQ64(reg(&m)[R_X], 2, "and the code runs as that model says");

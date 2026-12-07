@@ -57,25 +57,25 @@ extern const uam_z80_config uam_z80_nmos_ref;   /* the NMOS Z80 */
 extern const uam_z80_config uam_z80_cmos_ref;   /* the CMOS Z80 (Z84C00) */
 
 /* Select the CPU model of a Z80 hart. Takes effect at the next reset. Returns
- * UAM_ERR_INVALID if cpu is not a Z80 hart, or the hart has run (its code was translated
+ * UAM_ERR_INVALID if hart is not a Z80 hart, or the hart has run (its code was translated
  * for the model in effect). */
-uam_status uam_z80_configure(uam_cpu *cpu, const uam_z80_config *cfg);
-/* The model in effect, or NULL if cpu is not a Z80 hart. */
-const uam_z80_config *uam_z80_config_of(uam_cpu *cpu);
+uam_status uam_z80_configure(uam_hart *hart, const uam_z80_config *cfg);
+/* The model in effect, or NULL if hart is not a Z80 hart. */
+const uam_z80_config *uam_z80_config_of(uam_hart *hart);
 
 /* The board's port address decoding: the core ANDs every port address with mask
  * (0xFFFF, the default: all 16 bits; 0x00FF: the low byte only). Set it before the first
- * reset. UAM_ERR_INVALID if cpu is not a Z80 hart, or has run already (translated code
+ * reset. UAM_ERR_INVALID if hart is not a Z80 hart, or has run already (translated code
  * holds the mask). */
-uam_status uam_z80_set_io_decode(uam_cpu *cpu, uint16_t mask);
+uam_status uam_z80_set_io_decode(uam_hart *hart, uint16_t mask);
 
 /* Interrupt acknowledge: byte n (0, then 1 and 2 for an IM 0 CALL) the device on the data
  * bus answers with. */
 typedef uint8_t (*uam_z80_inta_fn)(void *ctx, unsigned n);
-void uam_z80_set_inta(uam_cpu *cpu, uam_z80_inta_fn fn, void *ctx);
+void uam_z80_set_inta(uam_hart *hart, uam_z80_inta_fn fn, void *ctx);
 /* Called each time the core executes RETI. */
 typedef void (*uam_z80_reti_fn)(void *ctx);
-void uam_z80_set_reti(uam_cpu *cpu, uam_z80_reti_fn fn, void *ctx);
+void uam_z80_set_reti(uam_hart *hart, uam_z80_reti_fn fn, void *ctx);
 
 /* True if `isa` is the Z80 descriptor. */
 static inline bool uam_z80_is(const uam_isa *isa) { return isa == &uam_isa_z80; }

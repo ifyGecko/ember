@@ -65,16 +65,18 @@ const uam_arm_config uam_arm_ref = {
     .cntfrq   = 62500000u,
 };
 
-uam_status uam_arm_configure(uam_cpu *cpu, const uam_arm_config *cfg)
+uam_status uam_arm_configure(uam_hart *hart, const uam_arm_config *cfg)
 {
+    uam_cpu *cpu = uam_hart_cpu(hart);
     if (!cpu || !cfg || !uam_arm_is(cpu->isa) || !cpu->isa_state)
         return UAM_ERR_INVALID;
     arm_st(cpu)->cfg = *cfg;
     return UAM_OK;
 }
 
-uam_status uam_arm_set_timer_sink(uam_cpu *cpu, uam_arm_timer_sink fn, void *ctx)
+uam_status uam_arm_set_timer_sink(uam_hart *hart, uam_arm_timer_sink fn, void *ctx)
 {
+    uam_cpu *cpu = uam_hart_cpu(hart);
     if (!cpu || !uam_arm_is(cpu->isa) || !cpu->isa_state)
         return UAM_ERR_INVALID;
     arm_st(cpu)->sink = fn;

@@ -156,7 +156,7 @@ static uint32_t mem32(uam_machine *m, uint32_t a)
     uam_bus_read(&m->bus, a & 0x1FFFFFFFu, 4, UAM_ACC_BE, &v);
     return (uint32_t)v;
 }
-static void line(uam_machine *m, unsigned n, int level) { uam_cpu_irq_sink(&m->cpu, n, level); }
+static void line(uam_machine *m, unsigned n, int level) { uam_cpu_irq_sink(uam_machine_hart(m, 0), n, level); }
 static bool take(uam_machine *m) { return m->cpu.isa->irq_take(&m->cpu); }
 static bool wake(uam_machine *m) { return m->cpu.isa->irq_wakeup(&m->cpu); }
 static uint64_t lines_taken(uam_machine *m) { return m->cpu.isa->irq_lines(&m->cpu); }
@@ -200,11 +200,11 @@ static uint32_t autovector(void *ctx, unsigned level)
 static void machine(uam_machine *m, const uam_avr32_config *cfg, bool jit)
 {
     CHECK(uam_machine_init(m, &uam_isa_avr32) == UAM_OK, "machine init");
-    CHECK(uam_avr32_configure(&m->cpu, cfg) == UAM_OK, "%s: configure", cfg->name);
+    CHECK(uam_avr32_configure(uam_machine_hart(m, 0), cfg) == UAM_OK, "%s: configure", cfg->name);
     CHECK(uam_bus_map_ram(&m->bus, "ram", 0, RAM_SIZE) == UAM_OK, "map RAM");
     if (jit)
         CHECK(uam_exec_enable_jit(&m->exec), "JIT");
-    uam_avr32_set_autovector(&m->cpu, autovector, NULL);
+    uam_avr32_set_autovector(uam_machine_hart(m, 0), autovector, NULL);
     uam_machine_reset(m, (cfg->arch == UAM_AVR32_B ? 0x80000000u : 0) + CODE_OFF);
     static uint8_t table[0x400];
     for (size_t i = 0; i < sizeof(table); i += 2) {
@@ -236,12 +236,12 @@ static void test_models(void)
     CHECK(uam_avr32_is(m.cpu.isa) && !uam_avr32_is(&uam_isa_z80), "the descriptor is AVR32's");
     uam_machine_reset(&m, 0x80000000u);
     EQ64(sysr(&m, A_CONFIG0) >> 13 & 7, 0, "without uam_avr32_configure the hart is an AVR32A");
-    CHECK(uam_avr32_configure(&m.cpu, NULL) == UAM_ERR_INVALID, "configure needs a model");
+    CHECK(uam_avr32_configure(uam_machine_hart(&m, 0), NULL) == UAM_ERR_INVALID, "configure needs a model");
     uam_avr32_config b;
 #define BAD(base_, stmt, what) do {                                                \
         b = *(base_);                                                              \
         stmt;                                                                      \
-        CHECK(uam_avr32_configure(&m.cpu, &b) == UAM_ERR_INVALID, "refused: %s", what); \
+        CHECK(uam_avr32_configure(uam_machine_hart(&m, 0), &b) == UAM_ERR_INVALID, "refused: %s", what); \
     } while (0)
     BAD(&uam_avr32a_ref, b.arch = 2, "architecture 2");
     BAD(&uam_avr32a_ref, b.mmu_entries = 4, "an MPU of 4 regions");
@@ -251,13 +251,13 @@ static void test_models(void)
     EQ64(sysr(&m, A_CONFIG0) >> 13 & 7, 0, "the model is unchanged");
     b = uam_avr32b_ref;
     b.mmu_entries = 64;
-    CHECK(uam_avr32_configure(&m.cpu, &b) == UAM_OK, "64 TLB entries");
+    CHECK(uam_avr32_configure(uam_machine_hart(&m, 0), &b) == UAM_OK, "64 TLB entries");
     uam_machine_fini(&m);
 
     CHECK(uam_machine_init(&m, &uam_isa_z80) == UAM_OK, "a Z80");
-    CHECK(uam_avr32_configure(&m.cpu, &uam_avr32a_ref) == UAM_ERR_INVALID, "an AVR32 model on a Z80");
-    CHECK(uam_avr32_compare_line(&m.cpu) == NULL, "a Z80 has no COMPARE line");
-    uam_avr32_set_autovector(&m.cpu, autovector, NULL);   /* ignored, no crash */
+    CHECK(uam_avr32_configure(uam_machine_hart(&m, 0), &uam_avr32a_ref) == UAM_ERR_INVALID, "an AVR32 model on a Z80");
+    CHECK(uam_avr32_compare_line(uam_machine_hart(&m, 0)) == NULL, "a Z80 has no COMPARE line");
+    uam_avr32_set_autovector(uam_machine_hart(&m, 0), autovector, NULL);   /* ignored, no crash */
     uam_machine_fini(&m);
 
     for (size_t i = 0; i < UAM_ARRAY_LEN(models); i++) {
@@ -581,7 +581,7 @@ static void test_timer(void)
 {
     uam_machine m;
     machine(&m, &uam_avr32a_ref, false);
-    const uam_signal *cl = uam_avr32_compare_line(&m.cpu);
+    const uam_signal *cl = uam_avr32_compare_line(uam_machine_hart(&m, 0));
     CHECK(cl && !cl->level, "the COMPARE request: low");
     tick(&m, 100);
     EQ64(sysr(&m, A_COUNT), 100, "COUNT counts virtual time");
@@ -950,9 +950,9 @@ static void test_snapshot(const uam_avr32_config *cfg)
     sysw(&m, A_SR, MODE(M_APP));
     EQ64(r(&m, 13), USTACK, "SP_APP");
     tick(&m, 399);
-    CHECK(!uam_avr32_compare_line(&m.cpu)->level, "COMPARE not yet");
+    CHECK(!uam_avr32_compare_line(uam_machine_hart(&m, 0))->level, "COMPARE not yet");
     tick(&m, 1);
-    CHECK(uam_avr32_compare_line(&m.cpu)->level, "the COMPARE match restored");
+    CHECK(uam_avr32_compare_line(uam_machine_hart(&m, 0))->level, "the COMPARE match restored");
 
     uam_machine o;
     machine(&o, B ? &uam_avr32a_ref : &uam_avr32b_ref, false);

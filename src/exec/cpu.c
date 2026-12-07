@@ -77,9 +77,9 @@ void uam_cpu_xlate_changed_page(uam_cpu *cpu, uint64_t vaddr)
     uam_cpu_request_exit(cpu);
 }
 
-void uam_cpu_irq_sink(void *ctx, unsigned line, int level)
+void uam_cpu_irq_sink(void *hart, unsigned line, int level)
 {
-    uam_cpu *cpu = ctx;
+    uam_cpu *cpu = uam_hart_cpu(hart);
     uam_cpu_observe_irq_input(cpu, line, level);
     cpu->isa->irq_input(cpu, line, level);
     /* Interrupt state changed: re-evaluate at the next instruction boundary. */

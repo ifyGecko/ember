@@ -95,27 +95,27 @@ extern const uam_mcs51_config uam_mcs51_cip51_ref;  /* 256 B RAM, 23 sources (EI
                                                      * banking from 0x8000 */
 
 /* Select the CPU model of an 8051 hart. Takes effect at the next reset. Returns
- * UAM_ERR_INVALID if cpu is not an 8051 hart, cfg is malformed, or
+ * UAM_ERR_INVALID if hart is not an 8051 hart, cfg is malformed, or
  * the hart has run (its code was translated for the model in effect). */
-uam_status uam_mcs51_configure(uam_cpu *cpu, const uam_mcs51_config *cfg);
-/* The model in effect, or NULL if cpu is not an 8051 hart. */
-const uam_mcs51_config *uam_mcs51_config_of(uam_cpu *cpu);
+uam_status uam_mcs51_configure(uam_hart *hart, const uam_mcs51_config *cfg);
+/* The model in effect, or NULL if hart is not an 8051 hart. */
+const uam_mcs51_config *uam_mcs51_config_of(uam_hart *hart);
 
 /* Called with each source the core takes. */
 typedef void (*uam_mcs51_irq_ack_fn)(void *ctx, unsigned source);
-void uam_mcs51_set_irq_ack(uam_cpu *cpu, uam_mcs51_irq_ack_fn fn, void *ctx);
+void uam_mcs51_set_irq_ack(uam_hart *hart, uam_mcs51_irq_ack_fn fn, void *ctx);
 
 /* Code banking: the banks instruction fetch and MOVC use (see above). */
-void uam_mcs51_set_code_bank(uam_cpu *cpu, unsigned fetch_bank, unsigned movc_bank);
+void uam_mcs51_set_code_bank(uam_hart *hart, unsigned fetch_bank, unsigned movc_bank);
 
 /* SFR paging: with automatic paging on, taking source n saves SFRPAGE on the core's
  * page stack and selects page[n]; RETI restores it. */
-void uam_mcs51_set_sfr_autopage(uam_cpu *cpu, bool on);
-uam_status uam_mcs51_set_irq_sfrpage(uam_cpu *cpu, unsigned source, uint8_t page);
+void uam_mcs51_set_sfr_autopage(uam_hart *hart, bool on);
+uam_status uam_mcs51_set_irq_sfrpage(uam_hart *hart, unsigned source, uint8_t page);
 
 /* Internal RAM, for loaders, tests and fuzz harnesses (side-effect free). */
-uint8_t uam_mcs51_iram_read(uam_cpu *cpu, unsigned addr);
-void    uam_mcs51_iram_write(uam_cpu *cpu, unsigned addr, uint8_t v);
+uint8_t uam_mcs51_iram_read(uam_hart *hart, unsigned addr);
+void    uam_mcs51_iram_write(uam_hart *hart, unsigned addr, uint8_t v);
 
 /* True if `isa` is the 8051 descriptor. */
 static inline bool uam_mcs51_is(const uam_isa *isa) { return isa == &uam_isa_mcs51; }

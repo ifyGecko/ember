@@ -75,13 +75,13 @@ typedef struct uam_arm_config {
 extern const uam_arm_config uam_arm_ref;  /* ARMv7-A reference identity, no FPU */
 
 /* Select the CPU model of an ARM hart. Takes effect at the next reset.
- * Returns UAM_ERR_INVALID if cpu is not an ARM hart or cfg is NULL. */
-uam_status uam_arm_configure(uam_cpu *cpu, const uam_arm_config *cfg);
+ * Returns UAM_ERR_INVALID if hart is not an ARM hart or cfg is NULL. */
+uam_status uam_arm_configure(uam_hart *hart, const uam_arm_config *cfg);
 
 /* Called whenever a generic timer's interrupt output changes level
  * (enum uam_arm_timer). Not saved in snapshots: the receiver saves its own input
  * levels. Pass fn = NULL to disconnect. */
 typedef void (*uam_arm_timer_sink)(void *ctx, unsigned timer, int level);
-uam_status uam_arm_set_timer_sink(uam_cpu *cpu, uam_arm_timer_sink fn, void *ctx);
+uam_status uam_arm_set_timer_sink(uam_hart *hart, uam_arm_timer_sink fn, void *ctx);
 
 #endif /* UAM_ISA_ARM_H */

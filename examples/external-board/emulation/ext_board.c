@@ -74,7 +74,7 @@ static uam_status build(uam_machine *m, const uam_board_config *cfg)
      * feature set under its own name. */
     uam_mips_config cpu = uam_mips_ref;
     cpu.name = "ext-core";
-    if ((st = uam_mips_configure(&m->cpu, &cpu)) != UAM_OK)
+    if ((st = uam_mips_configure(uam_machine_hart(m, 0), &cpu)) != UAM_OK)
         return st;
 
     if ((st = uam_bus_map_ram(&m->bus, "ram", 0, cfg->ram_size ? cfg->ram_size : RAM_SIZE)) != UAM_OK)
@@ -103,7 +103,7 @@ static uam_status build(uam_machine *m, const uam_board_config *cfg)
                                    uam_brick_device(uam_machine_find(m, "id")));
     if (st != UAM_OK)
         return st;
-    uam_signal_connect(uam_uart16550_irq_line(uart), uam_cpu_irq_sink, &m->cpu, UAM_MIPS_IRQ_HW0);
+    uam_signal_connect(uam_uart16550_irq_line(uart), uam_cpu_irq_sink, uam_machine_hart(m, 0), UAM_MIPS_IRQ_HW0);
 
     const char *rom = uam_board_config_image(cfg, "rom");
     if (rom) {

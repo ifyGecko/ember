@@ -67,7 +67,7 @@ static uint64_t gdb(uam_machine *m, unsigned n)
     CHECK(m->cpu.isa->gdb->read_reg(&m->cpu, n, &v), "gdb register %u", n);
     return v;
 }
-static void line(uam_machine *m, unsigned n, int level) { uam_cpu_irq_sink(&m->cpu, n, level); }
+static void line(uam_machine *m, unsigned n, int level) { uam_cpu_irq_sink(uam_machine_hart(m, 0), n, level); }
 static bool take(uam_machine *m) { return m->cpu.isa->irq_take(&m->cpu); }
 static void step(uam_machine *m, uint64_t n) { uam_exec_run(&m->exec, n); }
 
@@ -86,12 +86,12 @@ static void machine(uam_machine *m, const uam_pic_config *base, unsigned feature
     uam_pic_config cfg = *base;
     cfg.features = features;
     CHECK(uam_machine_init(m, &uam_isa_pic) == UAM_OK, "machine init");
-    CHECK(uam_pic_configure(&m->cpu, &cfg) == UAM_OK, "%s: configure", cfg.name);
+    CHECK(uam_pic_configure(uam_machine_hart(m, 0), &cfg) == UAM_OK, "%s: configure", cfg.name);
     CHECK(uam_bus_map_ram(&m->bus, "flash", 0, 0x20000) == UAM_OK, "map program memory");
     CHECK(uam_bus_map_ram(&m->bus, "data", UAM_PIC_DATA_BASE, 0x1000) == UAM_OK, "map the data space");
     hook_calls = 0;
     hook_cause = 99;
-    uam_pic_set_reset_hook(&m->cpu, hook, NULL);
+    uam_pic_set_reset_hook(uam_machine_hart(m, 0), hook, NULL);
     uam_machine_reset(m, entry);
 }
 
@@ -99,18 +99,18 @@ static void test_configure(void)
 {
     uam_machine m;
     CHECK(uam_machine_init(&m, &uam_isa_pic) == UAM_OK, "machine init");
-    EQ64(uam_pic_config_of(&m.cpu)->core, UAM_PIC18, "the default model is PIC18");
+    EQ64(uam_pic_config_of(uam_machine_hart(&m, 0))->core, UAM_PIC18, "the default model is PIC18");
     uam_pic_config c = uam_pic_baseline_ref;
     c.banks = 3;
-    EQ64(uam_pic_configure(&m.cpu, &c), UAM_ERR_INVALID, "baseline banks must be 1, 2, 4 or 8");
+    EQ64(uam_pic_configure(uam_machine_hart(&m, 0), &c), UAM_ERR_INVALID, "baseline banks must be 1, 2, 4 or 8");
     c = uam_pic_mid_ref;
     c.features = UAM_PIC_F_XINST;
-    EQ64(uam_pic_configure(&m.cpu, &c), UAM_ERR_INVALID, "XINST is PIC18's");
+    EQ64(uam_pic_configure(uam_machine_hart(&m, 0), &c), UAM_ERR_INVALID, "XINST is PIC18's");
     c = uam_pic_mid_ref;
     c.prog_words = 16384;
-    EQ64(uam_pic_configure(&m.cpu, &c), UAM_ERR_INVALID, "a mid-range PC has 13 bits");
-    EQ64(uam_pic_configure(&m.cpu, &uam_pic_enhanced_ref), UAM_OK, "enhanced");
-    EQ64(uam_pic_config_of(&m.cpu)->prog_words, 32768, "config_of");
+    EQ64(uam_pic_configure(uam_machine_hart(&m, 0), &c), UAM_ERR_INVALID, "a mid-range PC has 13 bits");
+    EQ64(uam_pic_configure(uam_machine_hart(&m, 0), &uam_pic_enhanced_ref), UAM_OK, "enhanced");
+    EQ64(uam_pic_config_of(uam_machine_hart(&m, 0))->prog_words, 32768, "config_of");
     uam_machine_fini(&m);
 }
 
@@ -156,7 +156,7 @@ static void test_enh_stack(void)
     EQ64(hook_calls, 1, "enhanced: underflow calls the reset hook");
     EQ64(hook_cause, UAM_PIC_RESET_STACK_UNDERFLOW, "enhanced: underflow cause");
     EQ64(m.cpu.pc, 0, "enhanced: at the reset vector");
-    EQ64(uam_pic_last_reset(&m.cpu), UAM_PIC_RESET_STACK_UNDERFLOW, "enhanced: last reset");
+    EQ64(uam_pic_last_reset(uam_machine_hart(&m, 0)), UAM_PIC_RESET_STACK_UNDERFLOW, "enhanced: last reset");
     uam_machine_fini(&m);
 }
 
@@ -209,7 +209,7 @@ static void test_irq_mid(void)
     line(&m, UAM_PIC_IRQ_PERIPH, 0);
     m.cpu.regfile[REG_INTCON] = 0xA0;                                     /* GIE, T0IE */
     CHECK(!take(&m), "mid: T0IE without its flag");
-    uam_pic_intcon_set(&m.cpu, 0x04);                                     /* T0IF */
+    uam_pic_intcon_set(uam_machine_hart(&m, 0), 0x04);                                     /* T0IF */
     CHECK(take(&m), "mid: INTCON's own pair needs no PEIE");
     uam_machine_fini(&m);
 
@@ -276,7 +276,7 @@ static void test_misc(void)
     uam_machine m;
     /* TBLWT*+ hands the board TBLPTR and TABLAT */
     machine(&m, &uam_pic18_ref, 0, 0x200);
-    uam_pic_set_tblwt(&m.cpu, tblwt, NULL);
+    uam_pic_set_tblwt(uam_machine_hart(&m, 0), tblwt, NULL);
     put16(&m, 0x200, 0x000D);                                             /* TBLWT*+ */
     uam_cpu_reg_write(&m.cpu, REG_TBLPTR, 32, 0x301234);
     m.cpu.regfile[REG_TABLAT] = 0xA5;
@@ -295,7 +295,7 @@ static void test_misc(void)
 
     /* the baseline reset vector is the last word */
     uam_pic_config b = uam_pic_baseline_ref;
-    CHECK(uam_machine_init(&m, &uam_isa_pic) == UAM_OK && uam_pic_configure(&m.cpu, &b) == UAM_OK,
+    CHECK(uam_machine_init(&m, &uam_isa_pic) == UAM_OK && uam_pic_configure(uam_machine_hart(&m, 0), &b) == UAM_OK,
           "baseline machine");
     CHECK(uam_bus_map_ram(&m.bus, "flash", 0, 0x1000) == UAM_OK, "map");
     put16(&m, 0xFFE, 0x0004);                                             /* CLRWDT */

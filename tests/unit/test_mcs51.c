@@ -52,7 +52,7 @@ static void sysw(uam_machine *m, uint32_t id, uint32_t v)
 {
     CHECK(m->cpu.isa->sysreg_write(&m->cpu, id, v) == UAM_OK, "write SFR 0x%x", (unsigned)id);
 }
-static void line(uam_machine *m, unsigned n, int level) { uam_cpu_irq_sink(&m->cpu, n, level); }
+static void line(uam_machine *m, unsigned n, int level) { uam_cpu_irq_sink(uam_machine_hart(m, 0), n, level); }
 static bool take(uam_machine *m) { return m->cpu.isa->irq_take(&m->cpu); }
 static bool wake(uam_machine *m) { return m->cpu.isa->irq_wakeup(&m->cpu); }
 static void step(uam_machine *m, uint64_t n) { uam_exec_run(&m->exec, n); }
@@ -70,7 +70,7 @@ static void ack(void *ctx, unsigned source)
 static void machine(uam_machine *m, const uam_mcs51_config *cfg)
 {
     CHECK(uam_machine_init(m, &uam_isa_mcs51) == UAM_OK, "machine init");
-    CHECK(uam_mcs51_configure(&m->cpu, cfg) == UAM_OK, "%s: configure", cfg->name);
+    CHECK(uam_mcs51_configure(uam_machine_hart(m, 0), cfg) == UAM_OK, "%s: configure", cfg->name);
     CHECK(uam_bus_map_ram(&m->bus, "code", 0, 0x40000) == UAM_OK, "map code");
     CHECK(uam_bus_map_ram(&m->bus, "xram", UAM_MCS51_XDATA_BASE, 0x10000) == UAM_OK, "map external data");
     CHECK(uam_bus_map_ram(&m->bus, "sfr", UAM_MCS51_SFR_BASE, 0x1000) == UAM_OK, "map the SFR pages");
@@ -81,7 +81,7 @@ static void machine(uam_machine *m, const uam_mcs51_config *cfg)
     const uint8_t spin[] = { SJMP, 0xFE };
     code(m, 0x400, spin, sizeof(spin));
     n_acked = 0;
-    uam_mcs51_set_irq_ack(&m->cpu, ack, NULL);
+    uam_mcs51_set_irq_ack(uam_machine_hart(m, 0), ack, NULL);
     uam_machine_reset(m, 0x400);
 }
 
@@ -101,8 +101,8 @@ static void test_entry(void)
     CHECK(take(&m), "Timer 0 taken");
     EQ64(m.cpu.pc, 0x000B, "source 1's vector");
     EQ64(sp(&m), 0x09, "two bytes pushed");
-    EQ64(uam_mcs51_iram_read(&m.cpu, 0x08), 0x34, "the pc's low byte first");
-    EQ64(uam_mcs51_iram_read(&m.cpu, 0x09), 0x12, "then its high byte");
+    EQ64(uam_mcs51_iram_read(uam_machine_hart(&m, 0), 0x08), 0x34, "the pc's low byte first");
+    EQ64(uam_mcs51_iram_read(uam_machine_hart(&m, 0), 0x09), 0x12, "then its high byte");
     EQ64(n_acked, 1, "acknowledged once");
     EQ64(acked[0], 1, "source 1 acknowledged");
     CHECK(!take(&m), "a source at the level in progress waits");
@@ -180,7 +180,7 @@ static void test_ie_shadow(void)
     m.cpu.pc = 0x200;
     line(&m, 1, 1);
     step(&m, 3);                                          /* MOV, NOP, then the entry */
-    EQ64(uam_mcs51_iram_read(&m.cpu, 0x08), 0x04, "the return address is the second NOP");
+    EQ64(uam_mcs51_iram_read(uam_machine_hart(&m, 0), 0x08), 0x04, "the return address is the second NOP");
     uam_machine_fini(&m);
 
     /* the IE write as a full block's last instruction still takes the next one along */
@@ -192,7 +192,7 @@ static void test_ie_shadow(void)
     m.cpu.pc = 0x200;
     line(&m, 1, 1);
     EQ64(uam_exec_run(&m.exec, 34), UAM_STOP_INSN_LIMIT, "an IE write in the last slot is not an error");
-    EQ64(uam_mcs51_iram_read(&m.cpu, 0x08), 0x23, "the return address is after the NOP behind it");
+    EQ64(uam_mcs51_iram_read(uam_machine_hart(&m, 0), 0x08), 0x23, "the return address is after the NOP behind it");
     uam_machine_fini(&m);
 }
 
@@ -227,9 +227,9 @@ static void test_sfr_pages(void)
     machine(&m, &uam_mcs51_cip51_ref);
     m.cpu.pc = 0x400;
     m.cpu.regfile[REG_SFRPAGE] = 2;
-    uam_mcs51_set_sfr_autopage(&m.cpu, true);
-    CHECK(uam_mcs51_set_irq_sfrpage(&m.cpu, 3, 0x0F) == UAM_OK, "page of source 3");
-    CHECK(uam_mcs51_set_irq_sfrpage(&m.cpu, 32, 0) == UAM_ERR_INVALID, "no source 32");
+    uam_mcs51_set_sfr_autopage(uam_machine_hart(&m, 0), true);
+    CHECK(uam_mcs51_set_irq_sfrpage(uam_machine_hart(&m, 0), 3, 0x0F) == UAM_OK, "page of source 3");
+    CHECK(uam_mcs51_set_irq_sfrpage(uam_machine_hart(&m, 0), 32, 0) == UAM_ERR_INVALID, "no source 32");
     sysw(&m, UAM_MCS51_SFR_IE, 0x88);
     line(&m, 3, 1);
     CHECK(take(&m), "Timer 1 taken");
@@ -262,7 +262,7 @@ static void test_banks(void)
     CHECK(!x.fixed, "a banked mapping can change");
     isa->translate(&m.cpu, 0x7FFF, UAM_XLATE_FETCH, &x);
     CHECK(x.paddr == 0x7FFF && x.fixed, "the common area is fixed");
-    uam_mcs51_set_code_bank(&m.cpu, 3, 0);
+    uam_mcs51_set_code_bank(uam_machine_hart(&m, 0), 3, 0);
     isa->translate(&m.cpu, 0x8123, UAM_XLATE_FETCH, &x);
     EQ64(x.paddr, 0x18123, "fetch from block 3");
     isa->translate(&m.cpu, 0x8123, UAM_XLATE_LOAD, &x);
@@ -295,8 +295,8 @@ static void test_priv(void)
     sysw(&m, UAM_MCS51_SFR_PSW, 0x00);
     m.cpu.pc = 0x300;
     step(&m, 3);
-    EQ64(uam_mcs51_iram_read(&m.cpu, 0x02), 0x11, "bank 0's R2");
-    EQ64(uam_mcs51_iram_read(&m.cpu, 0x0A), 0x22, "bank 1's R2, same block");
+    EQ64(uam_mcs51_iram_read(uam_machine_hart(&m, 0), 0x02), 0x11, "bank 0's R2");
+    EQ64(uam_mcs51_iram_read(uam_machine_hart(&m, 0), 0x0A), 0x22, "bank 1's R2, same block");
     uam_machine_fini(&m);
 }
 
@@ -306,22 +306,22 @@ static void test_configure(void)
     machine(&m, &uam_mcs51_8051_ref);
     uam_mcs51_config c = uam_mcs51_8052_ref;
     c.iram_size = 64;
-    CHECK(uam_mcs51_configure(&m.cpu, &c) == UAM_ERR_INVALID, "64 bytes of RAM");
+    CHECK(uam_mcs51_configure(uam_machine_hart(&m, 0), &c) == UAM_ERR_INVALID, "64 bytes of RAM");
     c = uam_mcs51_8052_ref;
     c.n_sources = 33;
-    CHECK(uam_mcs51_configure(&m.cpu, &c) == UAM_ERR_INVALID, "33 sources");
+    CHECK(uam_mcs51_configure(uam_machine_hart(&m, 0), &c) == UAM_ERR_INVALID, "33 sources");
     c = uam_mcs51_8052_ref;
     c.dps = 0;
     c.dpl1 = 0x84;
-    CHECK(uam_mcs51_configure(&m.cpu, &c) == UAM_ERR_INVALID, "DPTR1 without DPS");
+    CHECK(uam_mcs51_configure(uam_machine_hart(&m, 0), &c) == UAM_ERR_INVALID, "DPTR1 without DPS");
     c = uam_mcs51_cip51_ref;
     c.bank_from = 0x9000;
-    CHECK(uam_mcs51_configure(&m.cpu, &c) == UAM_ERR_INVALID, "a window not dividing its start");
+    CHECK(uam_mcs51_configure(uam_machine_hart(&m, 0), &c) == UAM_ERR_INVALID, "a window not dividing its start");
     c.bank_from = 0xC000;
-    CHECK(uam_mcs51_configure(&m.cpu, &c) == UAM_OK, "a 16 KiB window");
+    CHECK(uam_mcs51_configure(uam_machine_hart(&m, 0), &c) == UAM_OK, "a 16 KiB window");
     c.iph = 0x40;
-    CHECK(uam_mcs51_configure(&m.cpu, &c) == UAM_ERR_INVALID, "an SFR below 0x80");
-    EQ64(uam_mcs51_config_of(&m.cpu)->bank_from, 0xC000, "the last valid model stays");
+    CHECK(uam_mcs51_configure(uam_machine_hart(&m, 0), &c) == UAM_ERR_INVALID, "an SFR below 0x80");
+    EQ64(uam_mcs51_config_of(uam_machine_hart(&m, 0))->bank_from, 0xC000, "the last valid model stays");
     CHECK(uam_mcs51_config_of(NULL) == NULL, "no cpu");
     uam_machine_fini(&m);
 }

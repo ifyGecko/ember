@@ -138,18 +138,18 @@ extern const uam_xtensa_config uam_xtensa_lx6;    /* LX6 as configured in the ES
 extern const uam_xtensa_config uam_xtensa_lx7;    /* LX7 as configured in the ESP32-S3 */
 
 /* Select the CPU model of an Xtensa hart. Takes effect at the next reset. Returns
- * UAM_ERR_INVALID if cpu is not an Xtensa hart, the configuration is inconsistent, or the
+ * UAM_ERR_INVALID if hart is not an Xtensa hart, the configuration is inconsistent, or the
  * hart has run (its code was translated for the model in effect). */
-uam_status uam_xtensa_configure(uam_cpu *cpu, const uam_xtensa_config *cfg);
-/* The model in effect, or NULL if cpu is not an Xtensa hart. */
-const uam_xtensa_config *uam_xtensa_config_of(uam_cpu *cpu);
+uam_status uam_xtensa_configure(uam_hart *hart, const uam_xtensa_config *cfg);
+/* The model in effect, or NULL if hart is not an Xtensa hart. */
+const uam_xtensa_config *uam_xtensa_config_of(uam_hart *hart);
 /* PRID of this hart (default: the model's), e.g. per processor of a multicore board. */
-void uam_xtensa_set_prid(uam_cpu *cpu, uint32_t prid);
+void uam_xtensa_set_prid(uam_hart *hart, uint32_t prid);
 
 /* The External Register Interface (RER, WER): 32-bit registers at 32-bit addresses. */
 typedef uint32_t (*uam_xtensa_eri_read_fn)(void *ctx, uint32_t addr);
 typedef void (*uam_xtensa_eri_write_fn)(void *ctx, uint32_t addr, uint32_t val);
-void uam_xtensa_set_eri(uam_cpu *cpu, uam_xtensa_eri_read_fn rd, uam_xtensa_eri_write_fn wr,
+void uam_xtensa_set_eri(uam_hart *hart, uam_xtensa_eri_read_fn rd, uam_xtensa_eri_write_fn wr,
                         void *ctx);
 
 /* True if `isa` is one of the Xtensa descriptors. */

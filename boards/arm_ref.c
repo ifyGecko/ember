@@ -108,10 +108,10 @@ static uam_status arm_ref_build_isa(uam_machine *m, const uam_board_config *cfg,
 
     uam_signal_connect(uam_uart16550_irq_line(uart), uam_gic_input, gic, ARM_UART_SPI);
     for (unsigned i = 0; i < ncpu; i++) {
-        uam_cpu *cpu = uam_machine_cpu(m, i);
+        uam_hart *hart = uam_machine_hart(m, i);
         routes[i] = (timer_route){ gic, i };
-        uam_signal_connect(uam_gic_cpu_irq_line(gic, i), uam_cpu_irq_sink, cpu, UAM_ARM_IRQ);
-        if ((st = uam_arm_set_timer_sink(cpu, timer_to_gic, &routes[i])) != UAM_OK)
+        uam_signal_connect(uam_gic_cpu_irq_line(gic, i), uam_cpu_irq_sink, hart, UAM_ARM_IRQ);
+        if ((st = uam_arm_set_timer_sink(hart, timer_to_gic, &routes[i])) != UAM_OK)
             return st;
     }
     if ((st = uam_board_add_uart_input(m, "uart0", uart)) != UAM_OK)

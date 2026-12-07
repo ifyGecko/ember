@@ -75,7 +75,7 @@ enum {
  * removes it. A chipset model calls it for every processor whenever its SMRAM
  * registers change (and at its reset). Kept across processor RESET and saved
  * in snapshots. */
-void uam_x86_set_smram_window(uam_cpu *cpu, unsigned slot, uint64_t base, uint64_t size,
+void uam_x86_set_smram_window(uam_hart *hart, unsigned slot, uint64_t base, uint64_t size,
                               unsigned flags);
 
 /*
@@ -125,7 +125,7 @@ typedef struct uam_x86_platform {
     void (*cpuid)(void *ctx, uint32_t leaf, uint32_t subleaf, uint32_t r[4]);
 } uam_x86_platform;
 
-void uam_x86_set_platform(uam_cpu *cpu, const uam_x86_platform *p);
+void uam_x86_set_platform(uam_hart *hart, const uam_x86_platform *p);
 
 /*
  * What RDMSR/WRMSR of an MSR nobody implements does. Firmware probes many
@@ -137,7 +137,7 @@ typedef enum uam_x86_msr_policy {
     UAM_X86_MSR_GP,         /* raise #GP(0), as hardware does for a missing MSR */
 } uam_x86_msr_policy;
 
-void uam_x86_set_msr_policy(uam_cpu *cpu, uam_x86_msr_policy p, bool trace);
+void uam_x86_set_msr_policy(uam_hart *hart, uam_x86_msr_policy p, bool trace);
 
 /*
  * The time-stamp counter counts virtual-time ticks (TSC frequency = the
@@ -179,7 +179,7 @@ enum {
     UAM_X86_FEAT_SMM_BLOCKED  = 1u << 3,
 };
 
-void uam_x86_set_cpuid(uam_cpu *cpu, const uam_x86_cpuid_info *info);
+void uam_x86_set_cpuid(uam_hart *hart, const uam_x86_cpuid_info *info);
 
 /*
  * The SMRAM save-state map an SMI writes below SMBASE + 0x10000 and RSM reads
@@ -206,14 +206,14 @@ typedef enum uam_x86_smm_map {
     UAM_X86_SMM_MAP_AMD64,
 } uam_x86_smm_map;
 
-void uam_x86_set_smm_map(uam_cpu *cpu, uam_x86_smm_map map);
+void uam_x86_set_smm_map(uam_hart *hart, uam_x86_smm_map map);
 
 /*
  * AMD64 map: the SMM configuration that is in place before the x86 cores run
  * (on AMD platforms the security processor programs it): SMM_ADDR, SMM_MASK
  * and HWCR.SMMLOCK as they read at every RESET from now on. Applied at once.
  */
-void uam_x86_preset_amd_smm(uam_cpu *cpu, uint64_t smm_addr, uint64_t smm_mask, bool lock);
+void uam_x86_preset_amd_smm(uam_hart *hart, uint64_t smm_addr, uint64_t smm_mask, bool lock);
 
 /*
  * SMM code-fetch confinement, a check hardware does not make on every
@@ -225,14 +225,14 @@ void uam_x86_preset_amd_smm(uam_cpu *cpu, uint64_t smm_addr, uint64_t smm_mask, 
  * Kept across RESET. For finding SMM call-outs (a handler calling or jumping
  * into memory the OS controls).
  */
-void uam_x86_set_smm_confine(uam_cpu *cpu, bool on);
+void uam_x86_set_smm_confine(uam_hart *hart, bool on);
 
 /*
  * The logical processors of one physical package, in the bit order of the
  * package-scope MSR_SMM_BLOCKED/MSR_SMM_DELAYED (UAM_X86_FEAT_SMM_BLOCKED).
  * Call once per package after creating its processors; kept across RESET.
  */
-uam_status uam_x86_set_package(uam_cpu *const *cpus, unsigned n);
+uam_status uam_x86_set_package(uam_hart *const *harts, unsigned n);
 
 /*
  * Multiprocessor start-up. Processor 0 (hartid 0) is the bootstrap processor
@@ -243,13 +243,13 @@ uam_status uam_x86_set_package(uam_cpu *const *cpus, unsigned n);
  * startup IPI with `vector` starts it in real mode at vector << 12 (CS =
  * vector << 8). The local APIC model delivers it through this call.
  */
-void uam_x86_sipi(void *cpu, uint8_t vector);   /* `cpu` is the uam_cpu */
+void uam_x86_sipi(void *hart, uint8_t vector);   /* `hart` is the uam_hart */
 /* The identity in effect (the defaults until a board sets one). */
-void uam_x86_get_cpuid(uam_cpu *cpu, uam_x86_cpuid_info *info);
+void uam_x86_get_cpuid(uam_hart *hart, uam_x86_cpuid_info *info);
 
 /* The processor's current TSC (IA32_TSC), for devices that compare against
- * it (a local APIC's TSC-deadline timer: uam_lapic_set_tsc). `cpu` is the
- * uam_cpu. */
-uint64_t uam_x86_read_tsc(void *cpu);
+ * it (a local APIC's TSC-deadline timer: uam_lapic_set_tsc). `hart` is the
+ * uam_hart. */
+uint64_t uam_x86_read_tsc(void *hart);
 
 #endif /* UAM_ISA_X86_H */

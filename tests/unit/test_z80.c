@@ -64,7 +64,7 @@ static uint64_t sysr(uam_machine *m, uint32_t id)
     CHECK(m->cpu.isa->sysreg_read(&m->cpu, id, &v) == UAM_OK, "read sysreg %u", (unsigned)id);
     return v;
 }
-static void line(uam_machine *m, unsigned n, int level) { uam_cpu_irq_sink(&m->cpu, n, level); }
+static void line(uam_machine *m, unsigned n, int level) { uam_cpu_irq_sink(uam_machine_hart(m, 0), n, level); }
 static bool take(uam_machine *m) { return m->cpu.isa->irq_take(&m->cpu); }
 static bool wake(uam_machine *m) { return m->cpu.isa->irq_wakeup(&m->cpu); }
 /* Run n instructions from where the hart is. */
@@ -85,15 +85,15 @@ static void reti(void *ctx) { (void)ctx; n_reti++; }
 static void machine(uam_machine *m, const uam_z80_config *cfg)
 {
     CHECK(uam_machine_init(m, &uam_isa_z80) == UAM_OK, "machine init");
-    CHECK(uam_z80_configure(&m->cpu, cfg) == UAM_OK, "%s: configure", cfg->name);
+    CHECK(uam_z80_configure(uam_machine_hart(m, 0), cfg) == UAM_OK, "%s: configure", cfg->name);
     CHECK(uam_bus_map_ram(&m->bus, "ram", 0, 0x10000) == UAM_OK, "map memory");
     CHECK(uam_bus_map_ram(&m->bus, "io", UAM_Z80_IO_BASE, 0x10000) == UAM_OK, "map the I/O space");
     const uint8_t spin[] = { 0x18, 0xFE };
     code(m, 0x1000, spin, sizeof(spin));
     n_inta = n_reti = 0;
     memset(bus_bytes, 0xFF, sizeof(bus_bytes));
-    uam_z80_set_inta(&m->cpu, inta, NULL);
-    uam_z80_set_reti(&m->cpu, reti, NULL);
+    uam_z80_set_inta(uam_machine_hart(m, 0), inta, NULL);
+    uam_z80_set_reti(uam_machine_hart(m, 0), reti, NULL);
     uam_machine_reset(m, 0x1000);
     w16(m, R_SP, 0x8000);
 }
@@ -106,9 +106,9 @@ static void test_reset_and_models(void)
     EQ64(r16(&m, R_F), 0xFFFF, "AF all ones after reset");
     EQ64(sysr(&m, SYS_IFF), 0, "interrupts disabled after reset");
     EQ64(sysr(&m, SYS_IM), 0, "IM 0 after reset");
-    CHECK(uam_z80_config_of(&m.cpu) && strcmp(uam_z80_config_of(&m.cpu)->name, "z80-nmos-ref") == 0, "model");
+    CHECK(uam_z80_config_of(uam_machine_hart(&m, 0)) && strcmp(uam_z80_config_of(uam_machine_hart(&m, 0))->name, "z80-nmos-ref") == 0, "model");
     CHECK(uam_z80_configure(NULL, &uam_z80_cmos_ref) == UAM_ERR_INVALID, "configure needs a hart");
-    CHECK(uam_z80_configure(&m.cpu, NULL) == UAM_ERR_INVALID, "and a model");
+    CHECK(uam_z80_configure(uam_machine_hart(&m, 0), NULL) == UAM_ERR_INVALID, "and a model");
     /* OUT (C),0: the model's byte */
     const uint8_t outc0[] = { 0xED, 0x71 };
     code(&m, 0x2000, outc0, sizeof(outc0));
@@ -459,7 +459,7 @@ static void test_ports(void)
     EQ64(mem(&m, UAM_Z80_IO_BASE + 0xAB07), 0xAB, "OUT (C),B: B on the high byte");
     uam_machine_fini(&m);
     machine(&m, &uam_z80_nmos_ref);
-    CHECK(uam_z80_set_io_decode(&m.cpu, 0x00FF) == UAM_OK, "decode the low byte");
+    CHECK(uam_z80_set_io_decode(uam_machine_hart(&m, 0), 0x00FF) == UAM_OK, "decode the low byte");
     code(&m, 0x2000, prog, sizeof(prog));
     m.cpu.pc = 0x2000;
     m.cpu.regfile[R_A] = 0x12;
@@ -468,8 +468,8 @@ static void test_ports(void)
     EQ64(mem(&m, UAM_Z80_IO_BASE + 0x34), 0x12, "decoded to the low byte");
     EQ64(mem(&m, UAM_Z80_IO_BASE + 0x07), 0xAB, "OUT (C) decoded too");
     /* translated code holds the mask: it is fixed once the hart has run */
-    EQ64(uam_z80_set_io_decode(&m.cpu, 0xFFFF), UAM_ERR_INVALID, "no new decoding after a run");
-    EQ64(uam_z80_configure(&m.cpu, &uam_z80_cmos_ref), UAM_ERR_INVALID, "no new model after a run");
+    EQ64(uam_z80_set_io_decode(uam_machine_hart(&m, 0), 0xFFFF), UAM_ERR_INVALID, "no new decoding after a run");
+    EQ64(uam_z80_configure(uam_machine_hart(&m, 0), &uam_z80_cmos_ref), UAM_ERR_INVALID, "no new model after a run");
     uam_machine_fini(&m);
 }
 

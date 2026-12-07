@@ -31,7 +31,7 @@
 #define TEST_PORT 0xF0u
 
 typedef struct z80_ref {
-    uam_cpu    *cpu;
+    uam_hart   *hart;
     uam_device *uart, *ctc;
 } z80_ref;
 
@@ -40,7 +40,7 @@ static void int_sink(void *ctx, unsigned input, int level)
 {
     (void)input; (void)level;
     z80_ref *b = ctx;
-    uam_cpu_irq_sink(b->cpu, UAM_Z80_LINE_INT,
+    uam_cpu_irq_sink(b->hart, UAM_Z80_LINE_INT,
                      uam_uart16550_irq_line(b->uart)->level | uam_z80_ctc_irq(b->ctc)->level);
 }
 
@@ -97,8 +97,8 @@ static uam_status z80_ref_build(uam_machine *m, const uam_board_config *cfg)
         return st;
     m->board_name = "z80-ref";
     m->reset_pc = 0;
-    if ((st = uam_z80_configure(&m->cpu, model)) != UAM_OK
-        || (st = uam_z80_set_io_decode(&m->cpu, 0x00FF)) != UAM_OK)
+    if ((st = uam_z80_configure(uam_machine_hart(m, 0), model)) != UAM_OK
+        || (st = uam_z80_set_io_decode(uam_machine_hart(m, 0), 0x00FF)) != UAM_OK)
         return st;
 
     z80_ref *b = calloc(1, sizeof(*b));
@@ -106,7 +106,7 @@ static uam_status z80_ref_build(uam_machine *m, const uam_board_config *cfg)
         return UAM_ERR_NOMEM;
     m->board_data = b;
     m->board_fini = board_fini;
-    b->cpu = &m->cpu;
+    b->hart = uam_machine_hart(m, 0);
 
     if ((st = uam_bus_map_ram(&m->bus, "ram", 0, cfg->ram_size ? cfg->ram_size : 0x10000)) != UAM_OK)
         return st;
@@ -122,8 +122,8 @@ static uam_status z80_ref_build(uam_machine *m, const uam_board_config *cfg)
 
     uam_signal_connect(uam_uart16550_irq_line(b->uart), int_sink, b, 0);
     uam_signal_connect(uam_z80_ctc_irq(b->ctc), int_sink, b, 1);
-    uam_z80_set_inta(&m->cpu, inta, b);
-    uam_z80_set_reti(&m->cpu, reti, b);
+    uam_z80_set_inta(uam_machine_hart(m, 0), inta, b);
+    uam_z80_set_reti(uam_machine_hart(m, 0), reti, b);
     if ((st = uam_machine_add_input(m, "uart0", uart_input, b->uart)) != UAM_OK)
         return st;
 

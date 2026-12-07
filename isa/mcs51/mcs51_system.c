@@ -35,8 +35,9 @@ const uam_mcs51_config uam_mcs51_cip51_ref = {
 
 static bool sfr_ok(uint8_t a) { return a == 0 || a >= 0x80; }
 
-uam_status uam_mcs51_configure(uam_cpu *cpu, const uam_mcs51_config *cfg)
+uam_status uam_mcs51_configure(uam_hart *hart, const uam_mcs51_config *cfg)
 {
+    uam_cpu *cpu = uam_hart_cpu(hart);
     if (!cpu || !uam_mcs51_is(cpu->isa) || !cpu->isa_state || !cfg
         || (cfg->iram_size != 128 && cfg->iram_size != 256)
         || cfg->n_sources == 0 || cfg->n_sources > UAM_MCS51_SOURCES
@@ -53,22 +54,30 @@ uam_status uam_mcs51_configure(uam_cpu *cpu, const uam_mcs51_config *cfg)
     return UAM_OK;
 }
 
-const uam_mcs51_config *uam_mcs51_config_of(uam_cpu *cpu)
+/* The model of a processor of this ISA, or NULL. */
+static const uam_mcs51_config *mcs51_model(uam_cpu *cpu)
 {
     return cpu && uam_mcs51_is(cpu->isa) && cpu->isa_state ? &mcs51_st(cpu)->cfg : NULL;
 }
 
-void uam_mcs51_set_irq_ack(uam_cpu *cpu, uam_mcs51_irq_ack_fn fn, void *ctx)
+const uam_mcs51_config *uam_mcs51_config_of(uam_hart *hart)
 {
-    if (uam_mcs51_config_of(cpu)) {
+    return mcs51_model(uam_hart_cpu(hart));
+}
+
+void uam_mcs51_set_irq_ack(uam_hart *hart, uam_mcs51_irq_ack_fn fn, void *ctx)
+{
+    uam_cpu *cpu = uam_hart_cpu(hart);
+    if (mcs51_model(cpu)) {
         mcs51_st(cpu)->ack = fn;
         mcs51_st(cpu)->ack_ctx = ctx;
     }
 }
 
-void uam_mcs51_set_code_bank(uam_cpu *cpu, unsigned fetch_bank, unsigned movc_bank)
+void uam_mcs51_set_code_bank(uam_hart *hart, unsigned fetch_bank, unsigned movc_bank)
 {
-    if (!uam_mcs51_config_of(cpu))
+    uam_cpu *cpu = uam_hart_cpu(hart);
+    if (!mcs51_model(cpu))
         return;
     mcs51_state *s = mcs51_st(cpu);
     if (s->fetch_bank != fetch_bank || s->movc_bank != movc_bank) {
@@ -79,28 +88,32 @@ void uam_mcs51_set_code_bank(uam_cpu *cpu, unsigned fetch_bank, unsigned movc_ba
     }
 }
 
-void uam_mcs51_set_sfr_autopage(uam_cpu *cpu, bool on)
+void uam_mcs51_set_sfr_autopage(uam_hart *hart, bool on)
 {
-    if (uam_mcs51_config_of(cpu))
+    uam_cpu *cpu = uam_hart_cpu(hart);
+    if (mcs51_model(cpu))
         mcs51_st(cpu)->autopage = on;
 }
 
-uam_status uam_mcs51_set_irq_sfrpage(uam_cpu *cpu, unsigned source, uint8_t page)
+uam_status uam_mcs51_set_irq_sfrpage(uam_hart *hart, unsigned source, uint8_t page)
 {
-    if (!uam_mcs51_config_of(cpu) || source >= UAM_MCS51_SOURCES)
+    uam_cpu *cpu = uam_hart_cpu(hart);
+    if (!mcs51_model(cpu) || source >= UAM_MCS51_SOURCES)
         return UAM_ERR_INVALID;
     mcs51_st(cpu)->irq_page[source] = page;
     return UAM_OK;
 }
 
-uint8_t uam_mcs51_iram_read(uam_cpu *cpu, unsigned addr)
+uint8_t uam_mcs51_iram_read(uam_hart *hart, unsigned addr)
 {
-    return uam_mcs51_config_of(cpu) && addr < mcs51_st(cpu)->cfg.iram_size ? cpu->regfile[MCS51_IRAM(addr)] : 0;
+    uam_cpu *cpu = uam_hart_cpu(hart);
+    return mcs51_model(cpu) && addr < mcs51_st(cpu)->cfg.iram_size ? cpu->regfile[MCS51_IRAM(addr)] : 0;
 }
 
-void uam_mcs51_iram_write(uam_cpu *cpu, unsigned addr, uint8_t v)
+void uam_mcs51_iram_write(uam_hart *hart, unsigned addr, uint8_t v)
 {
-    if (uam_mcs51_config_of(cpu) && addr < mcs51_st(cpu)->cfg.iram_size)
+    uam_cpu *cpu = uam_hart_cpu(hart);
+    if (mcs51_model(cpu) && addr < mcs51_st(cpu)->cfg.iram_size)
         cpu->regfile[MCS51_IRAM(addr)] = v;
 }
 

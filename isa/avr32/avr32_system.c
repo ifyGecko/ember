@@ -897,8 +897,9 @@ const uam_avr32_config uam_avr32b_ref = {
 
 bool uam_avr32_is(const uam_isa *isa) { return isa == &uam_isa_avr32; }
 
-uam_status uam_avr32_configure(uam_cpu *cpu, const uam_avr32_config *cfg)
+uam_status uam_avr32_configure(uam_hart *hart, const uam_avr32_config *cfg)
 {
+    uam_cpu *cpu = uam_hart_cpu(hart);
     if (!cpu || !uam_avr32_is(cpu->isa) || !cfg || cfg->arch > UAM_AVR32_B)
         return UAM_ERR_INVALID;
     if (cfg->arch == UAM_AVR32_A ? (cfg->mmu_entries != 0 && cfg->mmu_entries != A32_MPU_REGIONS)
@@ -912,16 +913,18 @@ uam_status uam_avr32_configure(uam_cpu *cpu, const uam_avr32_config *cfg)
     return UAM_OK;
 }
 
-void uam_avr32_set_autovector(uam_cpu *cpu, uam_avr32_autovector_fn fn, void *ctx)
+void uam_avr32_set_autovector(uam_hart *hart, uam_avr32_autovector_fn fn, void *ctx)
 {
+    uam_cpu *cpu = uam_hart_cpu(hart);
     if (!cpu || !uam_avr32_is(cpu->isa))
         return;
     a32_st(cpu)->autovector = fn;
     a32_st(cpu)->autovector_ctx = ctx;
 }
 
-uam_signal *uam_avr32_compare_line(uam_cpu *cpu)
+uam_signal *uam_avr32_compare_line(uam_hart *hart)
 {
+    uam_cpu *cpu = uam_hart_cpu(hart);
     return cpu && uam_avr32_is(cpu->isa) ? &a32_st(cpu)->compare_line : NULL;
 }
 

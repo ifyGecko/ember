@@ -1136,7 +1136,7 @@ typedef struct irq_route {
 static uam_status raise_irq(void *ctx, uam_machine *m, const uint8_t *data, size_t len)
 {
     (void)data; (void)len;
-    uam_cpu_irq_sink(&m->cpu, ((irq_route *)ctx)->line, 1);
+    uam_cpu_irq_sink(uam_machine_hart(m, 0), ((irq_route *)ctx)->line, 1);
     return UAM_OK;
 }
 
@@ -1233,7 +1233,7 @@ static void test_irq(const target *t)
         enable_irqs(&m, t, &line, &handler);
         ir.count = 0;
         const int irq_id = uam_exec_add_irq_hook(&m.exec, count_irq, &ir);
-        uam_cpu_irq_sink(&m.cpu, line, 1);
+        uam_cpu_irq_sink(uam_machine_hart(&m, 0), line, 1);
         uam_exec_run(&m.exec, 100);
         CHECK(ir.count >= 1 && m.exec.stats.interrupts >= 1, "%s/%s: the observer sees interrupts",
               t->name, bk_name[bk]);

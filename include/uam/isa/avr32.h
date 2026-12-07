@@ -57,17 +57,17 @@ extern const uam_avr32_config uam_avr32b_ref;  /* AVR32B, rev. 2, 32-entry ITLB 
                                                 * INT3 shadow registers, DSP, SIMD */
 
 /* Select the CPU model of an AVR32 hart (before its reset, normally while the board is built).
- * Returns UAM_ERR_INVALID if cpu is not an AVR32 hart, cfg is malformed, or the hart has run
+ * Returns UAM_ERR_INVALID if hart is not an AVR32 hart, cfg is malformed, or the hart has run
  * (its code was translated for the model in effect). */
-uam_status uam_avr32_configure(uam_cpu *cpu, const uam_avr32_config *cfg);
+uam_status uam_avr32_configure(uam_hart *hart, const uam_avr32_config *cfg);
 
 /* The autovector (offset from EVBA, bits 13:0) of the interrupt the controller
  * presents at `level` (0..3), asked when the CPU takes it. */
 typedef uint32_t (*uam_avr32_autovector_fn)(void *ctx, unsigned level);
-void uam_avr32_set_autovector(uam_cpu *cpu, uam_avr32_autovector_fn fn, void *ctx);
+void uam_avr32_set_autovector(uam_hart *hart, uam_avr32_autovector_fn fn, void *ctx);
 
 /* The COUNT == COMPARE interrupt request, high until COMPARE is written. */
-uam_signal *uam_avr32_compare_line(uam_cpu *cpu);
+uam_signal *uam_avr32_compare_line(uam_hart *hart);
 
 /* Whether isa is the AVR32 module. */
 bool uam_avr32_is(const uam_isa *isa);

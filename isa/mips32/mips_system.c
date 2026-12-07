@@ -122,8 +122,9 @@ static bool is_mips(const uam_cpu *cpu)
     return cpu->isa == &uam_isa_mips32be || cpu->isa == &uam_isa_mips32le;
 }
 
-uam_status uam_mips_configure(uam_cpu *cpu, const uam_mips_config *cfg)
+uam_status uam_mips_configure(uam_hart *hart, const uam_mips_config *cfg)
 {
+    uam_cpu *cpu = uam_hart_cpu(hart);
     if (!cpu || !cfg || !is_mips(cpu) || !cpu->isa_state)
         return UAM_ERR_INVALID;
     if (uam_cpu_model_check(cpu, "uam_mips_configure") != UAM_OK)
@@ -261,20 +262,22 @@ static bool ints_enabled(const mips_state *s)
     return (s->c.status & ST_IE) && !(s->c.status & (ST_EXL | ST_ERL));
 }
 
-uam_signal *uam_mips_timer_line(uam_cpu *cpu)
+uam_signal *uam_mips_timer_line(uam_hart *hart)
 {
+    uam_cpu *cpu = uam_hart_cpu(hart);
     return cpu && is_mips(cpu) && cpu->isa_state ? &mips_st(cpu)->timer_line : NULL;
 }
 
-uam_signal *uam_mips_swint_line(uam_cpu *cpu, unsigned n)
+uam_signal *uam_mips_swint_line(uam_hart *hart, unsigned n)
 {
+    uam_cpu *cpu = uam_hart_cpu(hart);
     return cpu && is_mips(cpu) && cpu->isa_state && n < 2 ? &mips_st(cpu)->swint_line[n] : NULL;
 }
 
-void uam_mips_eic_input(void *ctx, unsigned ripl, unsigned vector, uint32_t offset,
+void uam_mips_eic_input(void *hart, unsigned ripl, unsigned vector, uint32_t offset,
                         unsigned shadow_set)
 {
-    uam_cpu *cpu = ctx;
+    uam_cpu *cpu = uam_hart_cpu(hart);
     mips_state *s = mips_st(cpu);
     s->eic = (mips_eic){ .ripl = ripl & 0x3F, .vector = vector, .offset = offset,
                          .ss = shadow_set & 0xF };

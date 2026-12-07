@@ -105,7 +105,7 @@ static uam_status pic32_ref_build(uam_machine *m, const uam_board_config *cfg)
         if (um)
             cpu.config3 |= 1u << 16;   /* ISAOnExc: handlers in microMIPS too */
     }
-    if ((st = uam_mips_configure(&m->cpu, &cpu)) != UAM_OK)
+    if ((st = uam_mips_configure(uam_machine_hart(m, 0), &cpu)) != UAM_OK)
         return st;
     m->reset_pc = 0xBFC00000u;   /* overridden by the loaded image's entry */
 
@@ -142,10 +142,10 @@ static uam_status pic32_ref_build(uam_machine *m, const uam_board_config *cfg)
         || (st = uam_bus_map_mmio(&m->bus, "timer", PIC32_TIMER_BASE, UAM_GPTIMER_SIZE, timer)) != UAM_OK)
         return st;
 
-    uam_pic32_intc_set_eic(intc, uam_mips_eic_input, &m->cpu);
-    uam_signal_connect(uam_mips_timer_line(&m->cpu), uam_pic32_intc_input, intc, IRQ_CORE_TIMER);
-    uam_signal_connect(uam_mips_swint_line(&m->cpu, 0), uam_pic32_intc_input, intc, IRQ_CORE_SW0);
-    uam_signal_connect(uam_mips_swint_line(&m->cpu, 1), uam_pic32_intc_input, intc, IRQ_CORE_SW1);
+    uam_pic32_intc_set_eic(intc, uam_mips_eic_input, uam_machine_hart(m, 0));
+    uam_signal_connect(uam_mips_timer_line(uam_machine_hart(m, 0)), uam_pic32_intc_input, intc, IRQ_CORE_TIMER);
+    uam_signal_connect(uam_mips_swint_line(uam_machine_hart(m, 0), 0), uam_pic32_intc_input, intc, IRQ_CORE_SW0);
+    uam_signal_connect(uam_mips_swint_line(uam_machine_hart(m, 0), 1), uam_pic32_intc_input, intc, IRQ_CORE_SW1);
     uam_signal_connect(uam_uart16550_irq_line(uart), uam_pic32_intc_input, intc, IRQ_UART);
     uam_signal_connect(uam_gptimer_irq(timer), uam_pic32_intc_input, intc, IRQ_TIMER);
     if ((st = uam_board_add_uart_input(m, "uart0", uart)) != UAM_OK)

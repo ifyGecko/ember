@@ -100,6 +100,7 @@ static uam_status place_hart(uam_machine *m, unsigned i, uam_cpu *cpu, uam_exec 
         free(h);
         return st;
     }
+    cpu->hart = h;
     m->harts[i] = h;
     return UAM_OK;
 }

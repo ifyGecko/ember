@@ -100,7 +100,7 @@ static void smi_all(void *ctx, unsigned input, int level)
     (void)input;
     uam_machine *m = ctx;
     for (unsigned i = 0; i < uam_machine_ncpus(m); i++)
-        uam_cpu_irq_sink(uam_machine_cpu(m, i), UAM_X86_IRQ_SMI, level);
+        uam_cpu_irq_sink(uam_machine_hart(m, i), UAM_X86_IRQ_SMI, level);
 }
 
 static void x86_test_fini(uam_machine *m)

@@ -182,7 +182,7 @@ static uint32_t sysr(uam_machine *m, uint32_t id)
     return (uint32_t)v;
 }
 static unsigned exccode(uam_machine *m) { return (sysr(m, CP0_CAUSE) & CAUSE_EXC_MASK) >> CAUSE_EXC_SHIFT; }
-static void line(uam_machine *m, unsigned n, int level) { uam_cpu_irq_sink(&m->cpu, n, level); }
+static void line(uam_machine *m, unsigned n, int level) { uam_cpu_irq_sink(uam_machine_hart(m, 0), n, level); }
 static bool take(uam_machine *m) { return m->cpu.isa->irq_take(&m->cpu); }
 static bool wake(uam_machine *m) { return m->cpu.isa->irq_wakeup(&m->cpu); }
 static uint64_t lines_taken(uam_machine *m) { return m->cpu.isa->irq_lines(&m->cpu); }
@@ -202,7 +202,7 @@ static void machine_bare(uam_machine *m, const uam_isa *isa, const uam_mips_conf
 {
     CHECK(uam_machine_init(m, isa) == UAM_OK, "machine init");
     if (cfg)
-        CHECK(uam_mips_configure(&m->cpu, cfg) == UAM_OK, "%s: configure", cfg->name);
+        CHECK(uam_mips_configure(uam_machine_hart(m, 0), cfg) == UAM_OK, "%s: configure", cfg->name);
     CHECK(uam_bus_map_ram(&m->bus, "ram", 0, 0x100000) == UAM_OK, "map RAM");
     CHECK(uam_bus_map_ram(&m->bus, "boot", 0x1FC00000u, 0x10000) == UAM_OK, "map boot RAM");
     if (jit)
@@ -281,12 +281,12 @@ static void test_models(void)
     uam_machine m;
     CHECK(uam_machine_init(&m, &uam_isa_mips32be) == UAM_OK, "init");
     EQ64(sysr(&m, CP0_PRID), uam_mips_ref.prid, "without uam_mips_configure: the reference identity");
-    CHECK(uam_mips_configure(&m.cpu, NULL) == UAM_ERR_INVALID, "configure needs a model");
+    CHECK(uam_mips_configure(uam_machine_hart(&m, 0), NULL) == UAM_ERR_INVALID, "configure needs a model");
     uam_mips_config b;
 #define BAD(base, stmt, what) do {                                                 \
         b = *(base);                                                               \
         stmt;                                                                      \
-        CHECK(uam_mips_configure(&m.cpu, &b) == UAM_ERR_INVALID, "refused: %s", what); \
+        CHECK(uam_mips_configure(uam_machine_hart(&m, 0), &b) == UAM_ERR_INVALID, "refused: %s", what); \
     } while (0)
     BAD(&uam_mips_ref, b.tlb_entries = 0, "a TLB of no entries");
     BAD(&uam_mips_ref, b.tlb_entries = 65, "65 TLB entries");
@@ -300,10 +300,10 @@ static void test_models(void)
     b = uam_mips_ref;
     b.name = "ref-64";
     b.tlb_entries = 64;
-    CHECK(uam_mips_configure(&m.cpu, &b) == UAM_OK, "a 64-entry TLB is a model");
+    CHECK(uam_mips_configure(uam_machine_hart(&m, 0), &b) == UAM_OK, "a 64-entry TLB is a model");
     uam_machine_reset(&m, CODE);
     EQ64((sysr(&m, CP0_CONFIG1) >> 25) & 0x3F, 63, "Config1.MMUSize 63");
-    CHECK(uam_mips_swint_line(&m.cpu, 2) == NULL, "two software interrupt lines");
+    CHECK(uam_mips_swint_line(uam_machine_hart(&m, 0), 2) == NULL, "two software interrupt lines");
     /* each processor's number in EBase.CPUNum */
     CHECK(uam_machine_add_cpus(&m, 1) == UAM_OK, "a second processor");
     uam_machine_reset(&m, CODE);
@@ -314,8 +314,8 @@ static void test_models(void)
     uam_machine_fini(&m);
 
     CHECK(uam_machine_init(&m, &uam_isa_z80) == UAM_OK, "a Z80");
-    CHECK(uam_mips_configure(&m.cpu, &uam_mips_ref) == UAM_ERR_INVALID, "a MIPS model on a Z80");
-    CHECK(!uam_mips_timer_line(&m.cpu) && !uam_mips_swint_line(&m.cpu, 0), "a Z80 has no MIPS lines");
+    CHECK(uam_mips_configure(uam_machine_hart(&m, 0), &uam_mips_ref) == UAM_ERR_INVALID, "a MIPS model on a Z80");
+    CHECK(!uam_mips_timer_line(uam_machine_hart(&m, 0)) && !uam_mips_swint_line(uam_machine_hart(&m, 0), 0), "a Z80 has no MIPS lines");
     uam_machine_fini(&m);
 
     /* the reset state of each model, both byte orders */
@@ -762,7 +762,7 @@ static void test_irq_compat(void)
     EQ64(sysr(&m, CP0_CAUSE) & CAUSE_IP_MASK, 0, "lines 0, 1 (software) and 8 are not inputs");
     /* software interrupts and Cause.IV, then BEV */
     sysw(&m, CP0_CAUSE, CAUSE_IV | 1u << 9);
-    CHECK(uam_mips_swint_line(&m.cpu, 1)->level == 1 && uam_mips_swint_line(&m.cpu, 0)->level == 0,
+    CHECK(uam_mips_swint_line(uam_machine_hart(&m, 0), 1)->level == 1 && uam_mips_swint_line(uam_machine_hart(&m, 0), 0)->level == 0,
           "the software interrupt lines follow Cause.IP1:0");
     sysw(&m, CP0_STATUS, 0xFF00u | ST_IE);
     m.cpu.pc = CODE;
@@ -860,7 +860,7 @@ static void test_irq_eic(void)
     sysw(&m, CP0_STATUS, ST_IE);
     line(&m, 2, 1);
     CHECK(!wake(&m) && !take(&m), "a controller: the hardware lines are not requests");
-    uam_mips_eic_input(&m.cpu, 3, 10, UAM_MIPS_EIC_NO_OFFSET, 1);
+    uam_mips_eic_input(uam_machine_hart(&m, 0), 3, 10, UAM_MIPS_EIC_NO_OFFSET, 1);
     EQ64((sysr(&m, CP0_CAUSE) >> 10) & 0x3F, 3, "Cause.RIPL");
     EQ64(lines_taken(&m), 1u << 10, "vector 10 reported");
     CHECK(wake(&m) && take(&m), "RIPL 3 above IPL 0: taken");
@@ -869,7 +869,7 @@ static void test_irq_eic(void)
     m.cpu.pc = CODE;
     sysw(&m, CP0_STATUS, ST_IE | 3u << ST_IPL_SHIFT);
     CHECK(!wake(&m) && !take(&m) && !lines_taken(&m), "RIPL 3 at IPL 3: masked");
-    uam_mips_eic_input(&m.cpu, 4, 70, 0x600, 0);
+    uam_mips_eic_input(uam_machine_hart(&m, 0), 4, 70, 0x600, 0);
     EQ64(lines_taken(&m), UINT64_C(1) << 63, "vector 70 reported as line 63");
     CHECK(take(&m), "RIPL 4 above IPL 3");
     EQ64(m.cpu.pc, 0x80000600u, "an explicit offset from EBase");
@@ -880,10 +880,10 @@ static void test_irq_eic(void)
     /* the timer is the controller's input: Cause.TI, not IP7 */
     sysw(&m, CP0_COMPARE, sysr(&m, CP0_COUNT) + 10);
     tick(&m, 22);
-    CHECK(uam_mips_timer_line(&m.cpu)->level == 1, "the timer line is raised");
+    CHECK(uam_mips_timer_line(uam_machine_hart(&m, 0))->level == 1, "the timer line is raised");
     EQ64(sysr(&m, CP0_CAUSE) & (CAUSE_TI | 1u << 15), CAUSE_TI, "Cause.TI; IP7 is RIPL's");
     sysw(&m, CP0_COMPARE, 0);
-    CHECK(uam_mips_timer_line(&m.cpu)->level == 0, "writing Compare lowers it");
+    CHECK(uam_mips_timer_line(uam_machine_hart(&m, 0))->level == 0, "writing Compare lowers it");
     uam_machine_fini(&m);
 }
 
@@ -932,7 +932,7 @@ static void test_timer(void)
     tick(&m, 2);
     EQ64(sysr(&m, CP0_COUNT), 1020, "Count reached Compare");
     EQ64(sysr(&m, CP0_CAUSE) & (CAUSE_TI | 1u << 15), CAUSE_TI | 1u << 15, "the match: Cause.IP7 and TI");
-    CHECK(uam_mips_timer_line(&m.cpu)->level == 1, "the timer line");
+    CHECK(uam_mips_timer_line(uam_machine_hart(&m, 0))->level == 1, "the timer line");
     sysw(&m, CP0_STATUS, 1u << 15 | ST_IE);
     EQ64(lines_taken(&m), 1u << 7, "line 7 reported");
     CHECK(take(&m), "the timer interrupt is taken");
@@ -940,7 +940,7 @@ static void test_timer(void)
     CHECK(sysr(&m, CP0_CAUSE) & 1u << 15, "it stays until Compare is written");
     sysw(&m, CP0_COMPARE, sysr(&m, CP0_COMPARE));
     CHECK(!(sysr(&m, CP0_CAUSE) & (CAUSE_TI | 1u << 15)), "writing Compare clears it, and TI");
-    CHECK(uam_mips_timer_line(&m.cpu)->level == 0, "and the line");
+    CHECK(uam_mips_timer_line(uam_machine_hart(&m, 0))->level == 0, "and the line");
     /* across the wrap of Count */
     sysw(&m, CP0_COUNT, 0xFFFFFFF0u);
     sysw(&m, CP0_COMPARE, 0x10);
@@ -1221,7 +1221,7 @@ static void test_snapshot(void)
     sysw(&m, CP0_STATUS, ST_IE | 2u << ST_IPL_SHIFT | ST_CU1 | ST_FR);
     m.cpu.pc = CODE;
     setr(&m, T0, 0x1111);
-    uam_mips_eic_input(&m.cpu, 4, 3, UAM_MIPS_EIC_NO_OFFSET, 5);
+    uam_mips_eic_input(uam_machine_hart(&m, 0), 4, 3, UAM_MIPS_EIC_NO_OFFSET, 5);
     CHECK(take(&m), "an interrupt into shadow set 5");
     setr(&m, T0, 0x5555);
     sysw(&m, CP0_SRSCTL, (sysr(&m, CP0_SRSCTL) & ~(0xFu << 12)) | 6u << 12);
@@ -1252,7 +1252,7 @@ static void test_snapshot(void)
     CHECK(m.cpu.isa->translate(&m.cpu, 0x00401000u, UAM_XLATE_STORE, &x) == UAM_ERR_XLATE &&
           x.fault == MIPS_XF_MOD, "its odd page clean");
     /* ERET to the previous set; the restored timer fires at Compare */
-    uam_mips_eic_input(&m.cpu, 0, 0, UAM_MIPS_EIC_NO_OFFSET, 0);
+    uam_mips_eic_input(uam_machine_hart(&m, 0), 0, 0, UAM_MIPS_EIC_NO_OFFSET, 0);
     PROG(&m, SCRATCH, ERET);
     run(&m, SCRATCH, 2);
     EQ64(m.cpu.pc, CODE, "ERET");
@@ -1262,7 +1262,7 @@ static void test_snapshot(void)
     tick(&m, 4);
     CHECK(sysr(&m, CP0_CAUSE) & CAUSE_TI, "the restored timer fires at Compare");
     /* the model is fixed once the hart has run; a snapshot of another model is refused */
-    CHECK(uam_mips_configure(&m.cpu, &uam_mips_ref) == UAM_ERR_INVALID, "no new model after a run");
+    CHECK(uam_mips_configure(uam_machine_hart(&m, 0), &uam_mips_ref) == UAM_ERR_INVALID, "no new model after a run");
     uam_machine m2;
     machine(&m2, &uam_isa_mips32le, &uam_mips_ref, false);
     CHECK(uam_snapshot_restore(&m2, s) != UAM_OK, "a snapshot of mz on the reference model is refused");

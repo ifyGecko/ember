@@ -129,8 +129,9 @@ static bool cfg_valid(const uam_xtensa_config *c)
     return true;
 }
 
-uam_status uam_xtensa_configure(uam_cpu *cpu, const uam_xtensa_config *cfg)
+uam_status uam_xtensa_configure(uam_hart *hart, const uam_xtensa_config *cfg)
 {
+    uam_cpu *cpu = uam_hart_cpu(hart);
     if (!uam_xtensa_is(cpu->isa) || !cfg || !cfg_valid(cfg))
         return UAM_ERR_INVALID;
     if (uam_cpu_model_check(cpu, "uam_xtensa_configure") != UAM_OK)
@@ -140,20 +141,23 @@ uam_status uam_xtensa_configure(uam_cpu *cpu, const uam_xtensa_config *cfg)
     return UAM_OK;
 }
 
-const uam_xtensa_config *uam_xtensa_config_of(uam_cpu *cpu)
+const uam_xtensa_config *uam_xtensa_config_of(uam_hart *hart)
 {
+    uam_cpu *cpu = uam_hart_cpu(hart);
     return uam_xtensa_is(cpu->isa) ? &xt_st(cpu)->cfg : NULL;
 }
 
-void uam_xtensa_set_prid(uam_cpu *cpu, uint32_t prid)
+void uam_xtensa_set_prid(uam_hart *hart, uint32_t prid)
 {
+    uam_cpu *cpu = uam_hart_cpu(hart);
     if (uam_xtensa_is(cpu->isa))
         xt_st(cpu)->prid = prid;
 }
 
-void uam_xtensa_set_eri(uam_cpu *cpu, uam_xtensa_eri_read_fn rd, uam_xtensa_eri_write_fn wr,
+void uam_xtensa_set_eri(uam_hart *hart, uam_xtensa_eri_read_fn rd, uam_xtensa_eri_write_fn wr,
                         void *ctx)
 {
+    uam_cpu *cpu = uam_hart_cpu(hart);
     if (!uam_xtensa_is(cpu->isa))
         return;
     xt_state *s = xt_st(cpu);

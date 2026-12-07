@@ -85,7 +85,7 @@ static uam_status avr_ref_build(uam_machine *m, const uam_board_config *cfg)
         return st;
     m->board_name = "avr-ref";
     m->reset_pc = 0;
-    if ((st = uam_avr_configure(&m->cpu, md->cfg)) != UAM_OK)
+    if ((st = uam_avr_configure(uam_machine_hart(m, 0), md->cfg)) != UAM_OK)
         return st;
 
     /* Program memory, erased (0xFF) until the image is loaded. */
@@ -130,13 +130,13 @@ static uam_status avr_ref_build(uam_machine *m, const uam_board_config *cfg)
         || (st = uam_bus_map_mmio(&m->bus, "timer0", dev + 0x10, UAM_GPTIMER_SIZE, timer)) != UAM_OK)
         return st;
 
-    uam_signal_connect(uam_uart16550_irq_line(uart), uam_cpu_irq_sink, &m->cpu, AVR_UART_VECTOR);
-    uam_signal_connect(uam_gptimer_irq(timer), uam_cpu_irq_sink, &m->cpu, AVR_TIMER_VECTOR);
-    uam_avr_set_irq_ack(&m->cpu, timer_ack, timer);
+    uam_signal_connect(uam_uart16550_irq_line(uart), uam_cpu_irq_sink, uam_machine_hart(m, 0), AVR_UART_VECTOR);
+    uam_signal_connect(uam_gptimer_irq(timer), uam_cpu_irq_sink, uam_machine_hart(m, 0), AVR_TIMER_VECTOR);
+    uam_avr_set_irq_ack(uam_machine_hart(m, 0), timer_ack, timer);
     if (md->cfg->core == UAM_AVR_XM || md->cfg->core == UAM_AVR_XT) {
         const unsigned lvl = md->cfg->core == UAM_AVR_XM ? 1 : 0;   /* low level / level 0 */
-        uam_avr_set_irq_level(&m->cpu, AVR_UART_VECTOR, lvl);
-        uam_avr_set_irq_level(&m->cpu, AVR_TIMER_VECTOR, lvl);
+        uam_avr_set_irq_level(uam_machine_hart(m, 0), AVR_UART_VECTOR, lvl);
+        uam_avr_set_irq_level(uam_machine_hart(m, 0), AVR_TIMER_VECTOR, lvl);
     }
     if ((st = uam_board_add_uart_input(m, "uart0", uart)) != UAM_OK)
         return st;

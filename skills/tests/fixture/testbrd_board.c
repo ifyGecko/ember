@@ -160,7 +160,7 @@ static uam_status build(uam_machine *m, const uam_board_config *cfg)
     /* CPU identity the firmware checks: a board-local copy of the reference identity. */
     uam_mips_config cpu_model = uam_mips_ref;
     cpu_model.name = "testbrd-cpu";
-    if ((st = uam_mips_configure(&m->cpu, &cpu_model)) != UAM_OK)
+    if ((st = uam_mips_configure(uam_machine_hart(m, 0), &cpu_model)) != UAM_OK)
         return st;
     board *b = calloc(1, sizeof(*b));
     if (!b)
@@ -209,7 +209,7 @@ static uam_status build(uam_machine *m, const uam_board_config *cfg)
     memset(uam_bus_romd_backing(flash), 0xFF, 0x10000);    /* erased chip (no --image flash=) */
     uam_signal_connect(soc_timer_irq_line(timer), soc_intc_input, intc, 3);
     if (!uam_board_config_option(cfg, "noirq"))      /* -o noirq=1: the deadlock test */
-        uam_signal_connect(soc_intc_output(intc), uam_cpu_irq_sink, &m->cpu, UAM_MIPS_IRQ_HW0);
+        uam_signal_connect(soc_intc_output(intc), uam_cpu_irq_sink, uam_machine_hart(m, 0), UAM_MIPS_IRQ_HW0);
     uam_signal_connect(soc_reset_line(rst), uam_machine_reset_sink, m, UAM_RESET_SYSTEM);
 
     /* Addresses no window covers: fault (default, like a bus error) or log (--unknown-mmio). */

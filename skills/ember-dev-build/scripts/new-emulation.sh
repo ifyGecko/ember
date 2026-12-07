@@ -95,7 +95,7 @@ UNKNOWN_DEFAULT="zero"   # run.sh: unclaimed addresses read 0 and are logged
 INCLUDES=""; HELPERS=""; CPU_MODEL=""; MEMORY=""; PLATFORM=""; DEFAULT_WINDOWS=""
 MEM_NOTE=""; MEM_DEFINES=""; DEVICE_NOTE=""; MAX_CPUS=8; GDB_ENDIAN=little
 RAM_MAP='    st = uam_bus_map_ram(&m->bus, "ram", BOARD_RAM_BASE, cfg->ram_size ? cfg->ram_size : BOARD_RAM_SIZE);'
-irq_cpu() { IRQ_CONNECT="uam_signal_connect(soc_uart_irq_line(uart), uam_cpu_irq_sink, &m->cpu, $1);${2:+
+irq_cpu() { IRQ_CONNECT="uam_signal_connect(soc_uart_irq_line(uart), uam_cpu_irq_sink, uam_machine_hart(m, 0), $1);${2:+
      *       ($2)}"; }
 model_of() {  # default, allowed...: validate --model
     local def="$1"; shift
@@ -134,7 +134,7 @@ case "$ISA" in
     uam_mips_config cpu_model = uam_mips_ref;
     cpu_model.name = \"@BOARD@-cpu\";
     for (unsigned i = 0; i < ncpu; i++)
-        if ((st = uam_mips_configure(uam_machine_cpu(m, i), &cpu_model)) != UAM_OK)
+        if ((st = uam_mips_configure(uam_machine_hart(m, i), &cpu_model)) != UAM_OK)
             return st;
 ";;
     rv32)
@@ -156,12 +156,12 @@ case "$ISA" in
      * board-local copy of ember's reference identity (ARMv7-A, no VFP/NEON). Every processor
      * gets it; each reads its number in MPIDR.Aff0. The generic timer is inside each
      * processor: route its outputs once the interrupt controller exists, e.g. to GIC PPIs
-     * 30/27 with uam_arm_set_timer_sink(uam_machine_cpu(m, i), fn, ctx). A Thumb entry
+     * 30/27 with uam_arm_set_timer_sink(uam_machine_hart(m, i), fn, ctx). A Thumb entry
      * point has bit 0 set (BOARD_ENTRY | 1), as in a Thumb function symbol. */
     uam_arm_config cpu_model = uam_arm_ref;
     cpu_model.name = \"@BOARD@-cpu\";
     for (unsigned i = 0; i < ncpu; i++)
-        if ((st = uam_arm_configure(uam_machine_cpu(m, i), &cpu_model)) != UAM_OK)
+        if ((st = uam_arm_configure(uam_machine_hart(m, i), &cpu_model)) != UAM_OK)
             return st;
 ";;
     ppc|ppc32)
@@ -179,9 +179,9 @@ case "$ISA" in
         if [[ $MODEL == booke ]]; then
             RESET_VEC="${RESET_VEC:-0xfffffffc}"
             HELPERS+='/* The Book E watchdog'"'"'s reset (TCR[WRC]): 1 resets the processors, 2 and 3 the machine. */
-static void watchdog_reset(void *ctx, uam_cpu *cpu, unsigned kind)
+static void watchdog_reset(void *ctx, uam_hart *hart, unsigned kind)
 {
-    (void)cpu;
+    (void)hart;
     uam_machine_reset_sink(ctx, kind == 1 ? UAM_RESET_CPU : UAM_RESET_SYSTEM, 1);
 }
 
@@ -197,8 +197,8 @@ static void watchdog_reset(void *ctx, uam_cpu *cpu, unsigned kind)
     uam_ppc_config cpu_model = uam_ppc_booke_ref;
     cpu_model.name = \"@BOARD@-cpu\";
     for (unsigned i = 0; i < ncpu; i++)
-        if ((st = uam_ppc_configure(uam_machine_cpu(m, i), &cpu_model)) != UAM_OK
-            || (st = uam_ppc_set_reset_sink(uam_machine_cpu(m, i), watchdog_reset, m)) != UAM_OK)
+        if ((st = uam_ppc_configure(uam_machine_hart(m, i), &cpu_model)) != UAM_OK
+            || (st = uam_ppc_set_reset_sink(uam_machine_hart(m, i), watchdog_reset, m)) != UAM_OK)
             return st;
 "
         else
@@ -213,7 +213,7 @@ static void watchdog_reset(void *ctx, uam_cpu *cpu, unsigned kind)
     uam_ppc_config cpu_model = uam_ppc_ref;
     cpu_model.name = \"@BOARD@-cpu\";
     for (unsigned i = 0; i < ncpu; i++)
-        if ((st = uam_ppc_configure(uam_machine_cpu(m, i), &cpu_model)) != UAM_OK)
+        if ((st = uam_ppc_configure(uam_machine_hart(m, i), &cpu_model)) != UAM_OK)
             return st;
 "
         fi
@@ -253,9 +253,9 @@ static void watchdog_reset(void *ctx, uam_cpu *cpu, unsigned kind)
         fi
         levels=""
         [[ $MODEL == xm ]] && levels="
-     * AVRxm: give each vector its PMIC level, uam_avr_set_irq_level(&m->cpu, vector, 1..3)."
+     * AVRxm: give each vector its PMIC level, uam_avr_set_irq_level(uam_machine_hart(m, 0), vector, 1..3)."
         [[ $MODEL == xt ]] && levels="
-     * AVRxt: give each vector its CPUINT level, uam_avr_set_irq_level(&m->cpu, vector, 0|1)."
+     * AVRxt: give each vector its CPUINT level, uam_avr_set_irq_level(uam_machine_hart(m, 0), vector, 0|1)."
         CPU_MODEL="    /* CPU model (RECON: the part, avr-gcc -mmcu=): a board-local copy of ember's
      * reference model of the core family (uam_avr_${MODEL}_ref): flash_size, sp_reset (the end
      * of SRAM), vector_size, features (MUL, JMP/CALL, ELPM, SPM, BREAK). r0-r31 and the
@@ -264,7 +264,7 @@ static void watchdog_reset(void *ctx, uam_cpu *cpu, unsigned kind)
      * self-programming (SPM): uam_avr_set_spm. One processor. */
     uam_avr_config cpu_model = uam_avr_${MODEL}_ref;
     cpu_model.name = \"@BOARD@-cpu\";
-    if ((st = uam_avr_configure(&m->cpu, &cpu_model)) != UAM_OK)
+    if ((st = uam_avr_configure(uam_machine_hart(m, 0), &cpu_model)) != UAM_OK)
         return st;
 "
         DEVICE_NOTE="
@@ -300,7 +300,7 @@ static void watchdog_reset(void *ctx, uam_cpu *cpu, unsigned kind)
      * regions on A, entries per TLB on B), int3_shadow, simd). One processor. */
     uam_avr32_config cpu_model = uam_avr32${MODEL}_ref;
     cpu_model.name = \"@BOARD@-cpu\";
-    if ((st = uam_avr32_configure(&m->cpu, &cpu_model)) != UAM_OK)
+    if ((st = uam_avr32_configure(uam_machine_hart(m, 0), &cpu_model)) != UAM_OK)
         return st;
 "
         PLATFORM='    /* The interrupt controller every AVR32 board has (uam/dev/avr32_intc.h: request line l
@@ -311,10 +311,10 @@ static void watchdog_reset(void *ctx, uam_cpu *cpu, unsigned kind)
     if ((st = attach(m, intc, BOARD_INTC_BASE, UAM_AVR32_INTC_SIZE)) != UAM_OK)
         return st;
     for (unsigned l = 0; l < 4; l++)
-        uam_signal_connect(uam_avr32_intc_level_line(intc, l), uam_cpu_irq_sink, &m->cpu,
+        uam_signal_connect(uam_avr32_intc_level_line(intc, l), uam_cpu_irq_sink, uam_machine_hart(m, 0),
                            UAM_AVR32_IRQ_INT0 + l);
-    uam_avr32_set_autovector(&m->cpu, uam_avr32_intc_autovector, intc);
-    uam_signal_connect(uam_avr32_compare_line(&m->cpu), uam_avr32_intc_input, intc, 0);
+    uam_avr32_set_autovector(uam_machine_hart(m, 0), uam_avr32_intc_autovector, intc);
+    uam_signal_connect(uam_avr32_compare_line(uam_machine_hart(m, 0)), uam_avr32_intc_input, intc, 0);
 ';;
     pic)
         model_of pic18 baseline mid enhanced pic18
@@ -378,9 +378,9 @@ static void core_reset(void *ctx, uam_pic_reset_cause cause)
      * port-change flags: uam_pic_intcon_set; PIC18 TBLWT: uam_pic_set_tblwt. One processor. */
     uam_pic_config cpu_model = uam_pic_${MODEL}_ref;
     cpu_model.name = \"@BOARD@-cpu\";
-    if ((st = uam_pic_configure(&m->cpu, &cpu_model)) != UAM_OK)
+    if ((st = uam_pic_configure(uam_machine_hart(m, 0), &cpu_model)) != UAM_OK)
         return st;
-    uam_pic_set_reset_hook(&m->cpu, core_reset, m);
+    uam_pic_set_reset_hook(uam_machine_hart(m, 0), core_reset, m);
 "
         CPU_MODEL="${CPU_MODEL//uam_pic_pic18_ref/uam_pic18_ref}"
         DEVICE_NOTE="
@@ -419,7 +419,7 @@ static void core_reset(void *ctx, uam_pic_reset_cause cause)
      * controller below), fixed mapping or a TLB, shadow_sets. One processor. */
     uam_mips_config cpu_model = $cpu;
     cpu_model.name = \"@BOARD@-cpu\";
-    if ((st = uam_mips_configure(&m->cpu, &cpu_model)) != UAM_OK)
+    if ((st = uam_mips_configure(uam_machine_hart(m, 0), &cpu_model)) != UAM_OK)
         return st;
 "
         PLATFORM="    /* The interrupt controller every PIC32 has (uam/dev/pic32_intc.h; layout and source
@@ -432,10 +432,10 @@ static void core_reset(void *ctx, uam_pic_reset_cause cause)
     uam_device *intc = uam_pic32_intc_create(\"intc\", &intc_cfg);
     if ((st = attach(m, intc, BOARD_INTC_BASE, UAM_PIC32_INTC_SIZE)) != UAM_OK)
         return st;
-    uam_pic32_intc_set_eic(intc, uam_mips_eic_input, &m->cpu);
-    uam_signal_connect(uam_mips_timer_line(&m->cpu), uam_pic32_intc_input, intc, 0);
-    uam_signal_connect(uam_mips_swint_line(&m->cpu, 0), uam_pic32_intc_input, intc, 1);
-    uam_signal_connect(uam_mips_swint_line(&m->cpu, 1), uam_pic32_intc_input, intc, 2);
+    uam_pic32_intc_set_eic(intc, uam_mips_eic_input, uam_machine_hart(m, 0));
+    uam_signal_connect(uam_mips_timer_line(uam_machine_hart(m, 0)), uam_pic32_intc_input, intc, 0);
+    uam_signal_connect(uam_mips_swint_line(uam_machine_hart(m, 0), 0), uam_pic32_intc_input, intc, 1);
+    uam_signal_connect(uam_mips_swint_line(uam_machine_hart(m, 0), 1), uam_pic32_intc_input, intc, 2);
 "
         DEVICE_NOTE="
      * A stand-in timer while the part's own is not modelled: uam/dev/gptimer.h.";;
@@ -470,7 +470,7 @@ static void core_reset(void *ctx, uam_pic_reset_cause cause)
      * One processor; every instruction is one tick of virtual time. */
     uam_mcs51_config cpu_model = uam_mcs51_${MODEL}_ref;
     cpu_model.name = \"@BOARD@-cpu\";
-    if ((st = uam_mcs51_configure(&m->cpu, &cpu_model)) != UAM_OK)
+    if ((st = uam_mcs51_configure(uam_machine_hart(m, 0), &cpu_model)) != UAM_OK)
         return st;
 "
         DEVICE_NOTE="
@@ -500,7 +500,7 @@ static void core_reset(void *ctx, uam_pic_reset_cause cause)
      * a device clears its own line. One processor; one instruction is one tick. */
     uam_m6502_config cpu_model = $cpu;
     cpu_model.name = \"@BOARD@-cpu\";
-    if ((st = uam_m6502_configure(&m->cpu, &cpu_model)) != UAM_OK)
+    if ((st = uam_m6502_configure(uam_machine_hart(m, 0), &cpu_model)) != UAM_OK)
         return st;
 "
         DEVICE_NOTE="
@@ -523,9 +523,9 @@ static void core_reset(void *ctx, uam_pic_reset_cause cause)
      * are told through uam_z80_set_reti. One processor; one instruction is one tick. */
     uam_z80_config cpu_model = uam_z80_${MODEL}_ref;
     cpu_model.name = \"@BOARD@-cpu\";
-    if ((st = uam_z80_configure(&m->cpu, &cpu_model)) != UAM_OK)
+    if ((st = uam_z80_configure(uam_machine_hart(m, 0), &cpu_model)) != UAM_OK)
         return st;
-    uam_z80_set_io_decode(&m->cpu, 0x00FF);
+    uam_z80_set_io_decode(uam_machine_hart(m, 0), 0x00FF);
 "
         DEVICE_NOTE="
      * Stock Z80 CTC (counter/timer, IM 2 vector, daisy chain): uam/dev/z80_ctc.h.";;
@@ -545,9 +545,9 @@ static void core_reset(void *ctx, uam_pic_reset_cause cause)
     uam_xtensa_config cpu_model = uam_xtensa_$MODEL;
     cpu_model.name = \"@BOARD@-cpu\";
     for (unsigned i = 0; i < ncpu; i++) {
-        if ((st = uam_xtensa_configure(uam_machine_cpu(m, i), &cpu_model)) != UAM_OK)
+        if ((st = uam_xtensa_configure(uam_machine_hart(m, i), &cpu_model)) != UAM_OK)
             return st;
-        uam_xtensa_set_prid(uam_machine_cpu(m, i), i == 0 ? 0xCDCDu : 0xABAAu + i);
+        uam_xtensa_set_prid(uam_machine_hart(m, i), i == 0 ? 0xCDCDu : 0xABAAu + i);
     }
 ";;
     x86_64|x86-64|pc)

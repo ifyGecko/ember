@@ -17,6 +17,7 @@
 
 struct uam_bus;
 struct uam_isa;
+typedef struct uam_hart uam_hart;
 struct uam_sched;
 struct uam_tcache;
 
@@ -280,6 +281,9 @@ typedef struct uam_cpu {
      * invalidation broadcast). uam_machine_init and uam_machine_add_cpus link it; NULL
      * (a processor set up without a machine) means alone. */
     struct uam_cpu       *next_hart;
+    /* The brick that stands for this processor in its machine (hart.h), which the ISA's
+     * callbacks to a board pass on; NULL for a processor set up without a machine. */
+    uam_hart             *hart;
 } uam_cpu;
 
 /*
@@ -406,9 +410,10 @@ static inline void uam_cpu_xlate_changed(uam_cpu *cpu)
  * size (uam_xlate.page_shift) for an ISA that calls this. */
 void uam_cpu_xlate_changed_page(uam_cpu *cpu, uint64_t vaddr);
 
-/* Signal sink that forwards an interrupt line into isa->irq_input().
- * Connect device lines with: uam_signal_connect(&sig, uam_cpu_irq_sink, cpu, line). */
-void uam_cpu_irq_sink(void *cpu, unsigned line, int level);
+/* Signal sink that forwards an interrupt line into isa->irq_input() of the processor a
+ * hart stands for. Connect device lines with:
+ *     uam_signal_connect(&sig, uam_cpu_irq_sink, uam_machine_hart(m, i), line); */
+void uam_cpu_irq_sink(void *hart, unsigned line, int level);
 
 /* Set the pc from outside the guest (a rule, a debugger, a hook that emulates code):
  * when it changes, the ISA drops state carried across a block boundary for the
@@ -425,9 +430,9 @@ uam_status uam_cpu_model_check(const uam_cpu *cpu, const char *setter);
 uam_status uam_cpu_peek(uam_cpu *cpu, uint64_t addr, unsigned size, uint64_t *val);
 
 /* The processor a hart (hart.h) stands for: what an ISA module's public functions, which
- * take the hart, work on. */
-typedef struct uam_hart uam_hart;
+ * take the hart, work on (NULL for NULL). The other way: cpu->hart (uam_cpu_hart). */
 uam_cpu *uam_hart_cpu(uam_hart *h);
+static inline uam_hart *uam_cpu_hart(const uam_cpu *cpu) { return cpu->hart; }
 
 /* Register-file accessors for ISA modules and tools. */
 static inline uint64_t uam_cpu_reg_read(const uam_cpu *cpu, uint32_t off, unsigned width)

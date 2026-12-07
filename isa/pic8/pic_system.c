@@ -37,8 +37,9 @@ const uam_pic_config uam_pic18_ref = {
 
 #define NO_CAUSE 0xFFu
 
-uam_status uam_pic_configure(uam_cpu *cpu, const uam_pic_config *cfg)
+uam_status uam_pic_configure(uam_hart *hart, const uam_pic_config *cfg)
 {
+    uam_cpu *cpu = uam_hart_cpu(hart);
     if (!cpu || !uam_pic_is(cpu->isa) || !cpu->isa_state || !cfg || cfg->core > UAM_PIC18 || cfg->prog_words < 2)
         return UAM_ERR_INVALID;
     const uint32_t max = cfg->core == UAM_PIC_BASELINE ? 4096 : cfg->core == UAM_PIC_MID ? 8192
@@ -55,38 +56,48 @@ uam_status uam_pic_configure(uam_cpu *cpu, const uam_pic_config *cfg)
     return UAM_OK;
 }
 
-const uam_pic_config *uam_pic_config_of(uam_cpu *cpu)
+/* The model of a processor of this ISA, or NULL. */
+static const uam_pic_config *pic_model(uam_cpu *cpu)
 {
     return cpu && uam_pic_is(cpu->isa) && cpu->isa_state ? &pic_st(cpu)->cfg : NULL;
 }
 
-void uam_pic_intcon_set(uam_cpu *cpu, uint8_t flags)
+const uam_pic_config *uam_pic_config_of(uam_hart *hart)
 {
-    if (!uam_pic_config_of(cpu))
+    return pic_model(uam_hart_cpu(hart));
+}
+
+void uam_pic_intcon_set(uam_hart *hart, uint8_t flags)
+{
+    uam_cpu *cpu = uam_hart_cpu(hart);
+    if (!pic_model(cpu))
         return;
     cpu->regfile[PIC_INTCON] |= flags & 7u;
     uam_cpu_request_exit(cpu);
 }
 
-void uam_pic_set_tblwt(uam_cpu *cpu, uam_pic_tblwt_fn fn, void *ctx)
+void uam_pic_set_tblwt(uam_hart *hart, uam_pic_tblwt_fn fn, void *ctx)
 {
-    if (uam_pic_config_of(cpu)) {
+    uam_cpu *cpu = uam_hart_cpu(hart);
+    if (pic_model(cpu)) {
         pic_st(cpu)->tblwt = fn;
         pic_st(cpu)->tblwt_ctx = ctx;
     }
 }
 
-void uam_pic_set_reset_hook(uam_cpu *cpu, uam_pic_reset_fn fn, void *ctx)
+void uam_pic_set_reset_hook(uam_hart *hart, uam_pic_reset_fn fn, void *ctx)
 {
-    if (uam_pic_config_of(cpu)) {
+    uam_cpu *cpu = uam_hart_cpu(hart);
+    if (pic_model(cpu)) {
         pic_st(cpu)->reset_hook = fn;
         pic_st(cpu)->reset_ctx = ctx;
     }
 }
 
-uam_pic_reset_cause uam_pic_last_reset(uam_cpu *cpu)
+uam_pic_reset_cause uam_pic_last_reset(uam_hart *hart)
 {
-    return uam_pic_config_of(cpu) ? (uam_pic_reset_cause)pic_st(cpu)->cause : UAM_PIC_RESET_POWER_ON;
+    uam_cpu *cpu = uam_hart_cpu(hart);
+    return pic_model(cpu) ? (uam_pic_reset_cause)pic_st(cpu)->cause : UAM_PIC_RESET_POWER_ON;
 }
 
 /* ---- registers ------------------------------------------------------------------ */

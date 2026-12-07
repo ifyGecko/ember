@@ -643,7 +643,7 @@ static void run_prog(const prog *p, backend bk, const run_cfg *cfg, run_out *out
     uam_machine m;
     CHECK(uam_machine_init(&m, p->isa) == UAM_OK, "%s: machine init", p->name);
     if (p->mips_cfg)
-        CHECK(uam_mips_configure(&m.cpu, p->mips_cfg) == UAM_OK, "%s: configure", p->name);
+        CHECK(uam_mips_configure(uam_machine_hart(&m, 0), p->mips_cfg) == UAM_OK, "%s: configure", p->name);
     CHECK(uam_bus_map_ram(&m.bus, "ram", 0, 1 << 20) == UAM_OK, "map ram");
     for (unsigned i = 0; i < p->n; i++)
         put_word(&m, p, p->phys + 4 * i, p->w[i]);

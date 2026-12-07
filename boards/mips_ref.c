@@ -69,7 +69,7 @@ static uam_status mips_ref_build_isa(uam_machine *m, const uam_board_config *cfg
         || (st = uam_bus_map_mmio(&m->bus, "test", MIPS_TEST_PHYS, 0x10, test)) != UAM_OK)
         return st;
 
-    uam_signal_connect(uam_uart16550_irq_line(uart), uam_cpu_irq_sink, &m->cpu, MIPS_UART_IRQ);
+    uam_signal_connect(uam_uart16550_irq_line(uart), uam_cpu_irq_sink, uam_machine_hart(m, 0), MIPS_UART_IRQ);
     if (ncpu > 1) {
         uam_device *ipi = uam_ipi_create("ipi", ncpu);
         if (!ipi)
@@ -79,7 +79,7 @@ static uam_status mips_ref_build_isa(uam_machine *m, const uam_board_config *cfg
         if ((st = uam_bus_map_mmio(&m->bus, "ipi", MIPS_IPI_PHYS, UAM_IPI_SIZE, ipi)) != UAM_OK)
             return st;
         for (unsigned i = 0; i < ncpu; i++)
-            uam_signal_connect(uam_ipi_line(ipi, i), uam_cpu_irq_sink, uam_machine_cpu(m, i),
+            uam_signal_connect(uam_ipi_line(ipi, i), uam_cpu_irq_sink, uam_machine_hart(m, i),
                                MIPS_IPI_IRQ);
     }
     if ((st = uam_board_add_uart_input(m, "uart0", uart)) != UAM_OK)

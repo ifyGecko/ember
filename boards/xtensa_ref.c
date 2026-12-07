@@ -81,10 +81,10 @@ static uam_status build(uam_machine *m, const uam_board_config *cfg, const uam_i
     if ((st = uam_machine_add_cpus(m, ncpu - 1)) != UAM_OK)
         return st;
     for (unsigned i = 0; i < ncpu; i++) {
-        uam_cpu *cpu = uam_machine_cpu(m, i);
-        if ((st = uam_xtensa_configure(cpu, model)) != UAM_OK)
+        uam_hart *hart = uam_machine_hart(m, i);
+        if ((st = uam_xtensa_configure(hart, model)) != UAM_OK)
             return st;
-        uam_xtensa_set_prid(cpu, i == 0 ? 0xCDCDu : 0xABAAu + i);
+        uam_xtensa_set_prid(hart, i == 0 ? 0xCDCDu : 0xABAAu + i);
     }
 
     if ((st = uam_bus_map_ram(&m->bus, "ram", RAM_BASE, cfg->ram_size ? cfg->ram_size : RAM_SIZE)) != UAM_OK)
@@ -100,10 +100,10 @@ static uam_status build(uam_machine *m, const uam_board_config *cfg, const uam_i
         return st;
 
     /* The devices interrupt the first processor. */
-    uam_cpu *cpu0 = uam_machine_cpu(m, 0);
-    uam_signal_connect(uam_uart16550_irq_line(uart), uam_cpu_irq_sink, cpu0, UART_IRQ);
-    uam_signal_connect(uam_gptimer_irq(t0), uam_cpu_irq_sink, cpu0, TIMER0_IRQ);
-    uam_signal_connect(uam_gptimer_irq(t1), uam_cpu_irq_sink, cpu0, NMI_IRQ);
+    uam_hart *hart0 = uam_machine_hart(m, 0);
+    uam_signal_connect(uam_uart16550_irq_line(uart), uam_cpu_irq_sink, hart0, UART_IRQ);
+    uam_signal_connect(uam_gptimer_irq(t0), uam_cpu_irq_sink, hart0, TIMER0_IRQ);
+    uam_signal_connect(uam_gptimer_irq(t1), uam_cpu_irq_sink, hart0, NMI_IRQ);
     if ((st = uam_board_add_uart_input(m, "uart0", uart)) != UAM_OK)
         return st;
 

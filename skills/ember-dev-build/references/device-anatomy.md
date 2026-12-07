@@ -223,7 +223,7 @@ LED blink), read the **disassembly**.
 void soc_intc_input(void *ctx, unsigned n, int level);       /* in soc_intc.h */
 /* board: */
 uam_signal_connect(soc_timer_irq_line(timer), soc_intc_input, intc, 3);
-uam_signal_connect(soc_intc_output(intc), uam_cpu_irq_sink, &m->cpu, UAM_MIPS_IRQ_HW0);
+uam_signal_connect(soc_intc_output(intc), uam_cpu_irq_sink, uam_machine_hart(m, 0), UAM_MIPS_IRQ_HW0);
 ```
 
 Sinks are called only when a level changes. `--trace irq` shows every change of a

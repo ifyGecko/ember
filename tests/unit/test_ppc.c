@@ -76,7 +76,7 @@ static void ppc_machine(uam_machine *m, const uam_ppc_config *cfg, uint32_t msr)
     CHECK(uam_machine_init(m, &uam_isa_ppc32) == UAM_OK, "machine init");
     CHECK(uam_bus_map_ram(&m->bus, "ram", 0, 1 << 20) == UAM_OK, "map ram");
     if (cfg)
-        CHECK(uam_ppc_configure(&m->cpu, cfg) == UAM_OK, "configure");
+        CHECK(uam_ppc_configure(uam_machine_hart(m, 0), cfg) == UAM_OK, "configure");
     for (uint32_t v = 0x100; v <= 0xD00; v += 0x100)
         put32(m, v, B_SELF);
     put32(m, 0x1000, B_SELF);
@@ -93,7 +93,7 @@ static void test_pins(void)
     uam_machine m;
     ppc_machine(&m, NULL, MSR_ME);
     run(&m, 10);
-    uam_cpu_irq_sink(&m.cpu, UAM_PPC_IRQ_SRESET, 1);
+    uam_cpu_irq_sink(uam_machine_hart(&m, 0), UAM_PPC_IRQ_SRESET, 1);
     run(&m, 10);
     EQ64(m.cpu.pc, 0x100, "soft reset vector");
     EQ64(sysr(&m, SPR_SRR0), 0x1000, "srr0");
@@ -101,19 +101,19 @@ static void test_pins(void)
     m.cpu.pc = 0x1000;
     run(&m, 10);
     EQ64(m.cpu.pc, 0x1000, "a held pin does not interrupt again");
-    uam_cpu_irq_sink(&m.cpu, UAM_PPC_IRQ_SRESET, 0);
-    uam_cpu_irq_sink(&m.cpu, UAM_PPC_IRQ_SRESET, 1);
+    uam_cpu_irq_sink(uam_machine_hart(&m, 0), UAM_PPC_IRQ_SRESET, 0);
+    uam_cpu_irq_sink(uam_machine_hart(&m, 0), UAM_PPC_IRQ_SRESET, 1);
     run(&m, 10);
     EQ64(m.cpu.pc, 0x100, "a new edge does");
 
     m.cpu.pc = 0x1000;
-    uam_cpu_irq_sink(&m.cpu, UAM_PPC_IRQ_MCP, 1);
+    uam_cpu_irq_sink(uam_machine_hart(&m, 0), UAM_PPC_IRQ_MCP, 1);
     run(&m, 10);
     EQ64(m.cpu.pc, 0x200, "machine check vector");
     EQ64(sysr(&m, SR_MSR) & MSR_ME, 0, "ME cleared");
     EQ64(sysr(&m, SPR_SRR1) & MSR_ME, MSR_ME, "srr1 keeps ME");
-    uam_cpu_irq_sink(&m.cpu, UAM_PPC_IRQ_MCP, 0);
-    uam_cpu_irq_sink(&m.cpu, UAM_PPC_IRQ_MCP, 1);   /* again, with ME = 0: checkstop */
+    uam_cpu_irq_sink(uam_machine_hart(&m, 0), UAM_PPC_IRQ_MCP, 0);
+    uam_cpu_irq_sink(uam_machine_hart(&m, 0), UAM_PPC_IRQ_MCP, 1);   /* again, with ME = 0: checkstop */
     uam_stop_reason why = run(&m, 1000);
     EQ64(why, UAM_STOP_DEADLOCK, "checkstop: nothing runs again");
     uam_machine_fini(&m);
@@ -135,21 +135,21 @@ static void test_external(void)
 {
     uam_machine m;
     ppc_machine(&m, NULL, MSR_ME);
-    uam_cpu_irq_sink(&m.cpu, UAM_PPC_IRQ_INT(0), 1);
-    uam_cpu_irq_sink(&m.cpu, UAM_PPC_IRQ_INT(3), 1);
+    uam_cpu_irq_sink(uam_machine_hart(&m, 0), UAM_PPC_IRQ_INT(0), 1);
+    uam_cpu_irq_sink(uam_machine_hart(&m, 0), UAM_PPC_IRQ_INT(3), 1);
     run(&m, 10);
     EQ64(m.cpu.pc, 0x1000, "masked while EE = 0");
     sysw(&m, SR_MSR, MSR_ME | MSR_EE);
     run(&m, 10);
     EQ64(m.cpu.pc, 0x500, "external vector");
     EQ64(m.cpu.isa->irq_lines(&m.cpu), 0x9, "both sources reported");
-    uam_cpu_irq_sink(&m.cpu, UAM_PPC_IRQ_INT(0), 0);
+    uam_cpu_irq_sink(uam_machine_hart(&m, 0), UAM_PPC_IRQ_INT(0), 0);
     m.cpu.pc = 0x1000;
     sysw(&m, SR_MSR, MSR_ME | MSR_EE);
     run(&m, 10);
     EQ64(m.cpu.pc, 0x500, "wired-OR: one source still high");
     EQ64(m.cpu.isa->irq_lines(&m.cpu), 0x8, "that one");
-    uam_cpu_irq_sink(&m.cpu, UAM_PPC_IRQ_INT(3), 0);
+    uam_cpu_irq_sink(uam_machine_hart(&m, 0), UAM_PPC_IRQ_INT(3), 0);
     m.cpu.pc = 0x1000;
     sysw(&m, SR_MSR, MSR_ME | MSR_EE);
     run(&m, 10);
@@ -203,18 +203,18 @@ typedef struct hooks {
     uint32_t hid0, writes;
 } hooks;
 
-static uam_status spr_read(void *ctx, uam_cpu *cpu, unsigned spr, uint32_t *val)
+static uam_status spr_read(void *ctx, uam_hart *hart, unsigned spr, uint32_t *val)
 {
-    (void)cpu;
+    (void)hart;
     hooks *h = ctx;
     if (spr == 1008) { *val = h->hid0 | 0x1; return UAM_OK; }
     if (spr == 1010) return UAM_ERR_ILLEGAL;
     return UAM_ERR_INVALID;
 }
 
-static uam_status spr_write(void *ctx, uam_cpu *cpu, unsigned spr, uint32_t val)
+static uam_status spr_write(void *ctx, uam_hart *hart, unsigned spr, uint32_t val)
 {
-    (void)cpu;
+    (void)hart;
     hooks *h = ctx;
     if (spr == 1008) { h->hid0 = val; h->writes++; return UAM_OK; }
     if (spr == 1010) return UAM_ERR_ILLEGAL;
@@ -228,7 +228,7 @@ static void test_spr_ops(void)
     uam_machine m;
     hooks h = { 0 };
     ppc_machine(&m, NULL, MSR_ME);
-    CHECK(uam_ppc_set_spr_ops(&m.cpu, &ops, &h) == UAM_OK, "set ops");
+    CHECK(uam_ppc_set_spr_ops(uam_machine_hart(&m, 0), &ops, &h) == UAM_OK, "set ops");
     uam_cpu_reg_write(&m.cpu, 4 * 4, 32, 0x80000000u);
     put32(&m, 0x1000, MTSPR(1008, 4));   /* HID0 = r4: the board's */
     put32(&m, 0x1004, MFSPR(3, 1008));
@@ -247,9 +247,9 @@ static void test_spr_ops(void)
 
     uam_machine mm;
     CHECK(uam_machine_init(&mm, &uam_isa_mips32be) == UAM_OK, "mips init");
-    CHECK(uam_ppc_set_spr_ops(&mm.cpu, &ops, &h) == UAM_ERR_INVALID, "not a PowerPC hart");
+    CHECK(uam_ppc_set_spr_ops(uam_machine_hart(&mm, 0), &ops, &h) == UAM_ERR_INVALID, "not a PowerPC hart");
     uam_ppc_config c = uam_ppc_ref;
-    CHECK(uam_ppc_configure(&mm.cpu, &c) == UAM_ERR_INVALID, "configure: not a PowerPC hart");
+    CHECK(uam_ppc_configure(uam_machine_hart(&mm, 0), &c) == UAM_ERR_INVALID, "configure: not a PowerPC hart");
     uam_machine_fini(&mm);
 }
 
@@ -262,13 +262,13 @@ static void test_config(void)
 
     CHECK(uam_machine_init(&m, &uam_isa_ppc32) == UAM_OK, "init");
     c.cache_block = 24;
-    CHECK(uam_ppc_configure(&m.cpu, &c) == UAM_ERR_INVALID, "cache block not a power of two");
+    CHECK(uam_ppc_configure(uam_machine_hart(&m, 0), &c) == UAM_ERR_INVALID, "cache block not a power of two");
     c = uam_ppc_ref;
     c.bat_pairs = 6;
-    CHECK(uam_ppc_configure(&m.cpu, &c) == UAM_ERR_INVALID, "6 BAT pairs");
+    CHECK(uam_ppc_configure(uam_machine_hart(&m, 0), &c) == UAM_ERR_INVALID, "6 BAT pairs");
     c = uam_ppc_ref;
     c.tb_div = 0;
-    CHECK(uam_ppc_configure(&m.cpu, &c) == UAM_ERR_INVALID, "tb_div 0");
+    CHECK(uam_ppc_configure(uam_machine_hart(&m, 0), &c) == UAM_ERR_INVALID, "tb_div 0");
     uam_machine_fini(&m);
 
     /* No FPU: FP instructions are illegal, MSR[FP] stays clear. */
@@ -337,7 +337,7 @@ static void test_config(void)
     c.reset_ip = false;
     CHECK(uam_machine_init(&m, &uam_isa_ppc32) == UAM_OK, "init");
     CHECK(uam_bus_map_ram(&m.bus, "ram", 0, 1 << 20) == UAM_OK, "ram");
-    CHECK(uam_ppc_configure(&m.cpu, &c) == UAM_OK, "configure");
+    CHECK(uam_ppc_configure(uam_machine_hart(&m, 0), &c) == UAM_OK, "configure");
     put32(&m, 0x1000, B_SELF);
     uam_machine_reset(&m, 0x1000);
     EQ64(sysr(&m, SR_MSR) & MSR_IP, 0, "reset_ip = false");
@@ -370,13 +370,13 @@ static void booke_machine(uam_machine *m, const uam_ppc_config *cfg, uint32_t ms
 {
     CHECK(uam_machine_init(m, &uam_isa_ppc32) == UAM_OK, "machine init");
     CHECK(uam_bus_map_ram(&m->bus, "ram", 0, 1 << 20) == UAM_OK, "map ram");
-    CHECK(uam_ppc_configure(&m->cpu, cfg ? cfg : &uam_ppc_booke_ref) == UAM_OK, "configure");
+    CHECK(uam_ppc_configure(uam_machine_hart(m, 0), cfg ? cfg : &uam_ppc_booke_ref) == UAM_OK, "configure");
     for (uint32_t v = 0x100; v <= 0x1000; v += 0x100)
         put32(m, v, B_SELF);
     put32(m, 0x2000, B_SELF);
     uam_machine_reset(m, 0x2000);
     const uam_ppc_tlbe ram = { .valid = true, .size_log2 = 20, .epn = 0, .rpn = 0, .perm = 0x3F };
-    CHECK(uam_ppc_tlb_write(&m->cpu, 1, 1, &ram) == UAM_OK, "map RAM");
+    CHECK(uam_ppc_tlb_write(uam_machine_hart(m, 0), 1, 1, &ram) == UAM_OK, "map RAM");
     sysw(m, IVPR, 0);
     for (unsigned n = 0; n < 16; n++)
         sysw(m, IVOR(n), 0x100 * (n + 1));
@@ -385,9 +385,9 @@ static void booke_machine(uam_machine *m, const uam_ppc_config *cfg, uint32_t ms
 
 typedef struct resets { unsigned n, kind; uam_machine *m; } resets;
 
-static void on_reset(void *ctx, uam_cpu *cpu, unsigned kind)
+static void on_reset(void *ctx, uam_hart *hart, unsigned kind)
 {
-    (void)cpu;
+    (void)hart;
     resets *r = ctx;
     r->n++;
     r->kind = kind;
@@ -398,7 +398,7 @@ static void test_booke_timers(void)
     uam_machine m;
     resets r = { 0 };
     booke_machine(&m, NULL, MSR_ME);
-    CHECK(uam_ppc_set_reset_sink(&m.cpu, on_reset, &r) == UAM_OK, "reset sink");
+    CHECK(uam_ppc_set_reset_sink(uam_machine_hart(&m, 0), on_reset, &r) == UAM_OK, "reset sink");
     sysw(&m, TCR, 2u << 28);                 /* WRC = 2, WP = 0: time-base bit 16 */
     EQ64(uam_sched_count(&m.sched), 1, "a reset can happen: the watchdog is timed");
     run(&m, 1u << 16);
@@ -446,7 +446,7 @@ static void test_booke_inputs(void)
 {
     uam_machine m;
     booke_machine(&m, NULL, MSR_ME);
-    uam_cpu_irq_sink(&m.cpu, UAM_PPC_IRQ_CINT, 1);
+    uam_cpu_irq_sink(uam_machine_hart(&m, 0), UAM_PPC_IRQ_CINT, 1);
     run(&m, 10);
     EQ64(m.cpu.pc, 0x2000, "critical input masked by CE");
     sysw(&m, SR_MSR, MSR_ME | MSR_CE);
@@ -454,8 +454,8 @@ static void test_booke_inputs(void)
     EQ64(m.cpu.pc, 0x100, "critical input (IVOR0)");
     EQ64(sysr(&m, CSRR0), 0x2000, "CSRR0");
     EQ64(sysr(&m, SR_MSR) & (MSR_CE | MSR_ME), MSR_ME, "CE cleared, ME kept");
-    uam_cpu_irq_sink(&m.cpu, UAM_PPC_IRQ_CINT, 0);
-    uam_cpu_irq_sink(&m.cpu, UAM_PPC_IRQ_SRESET, 1);
+    uam_cpu_irq_sink(uam_machine_hart(&m, 0), UAM_PPC_IRQ_CINT, 0);
+    uam_cpu_irq_sink(uam_machine_hart(&m, 0), UAM_PPC_IRQ_SRESET, 1);
     m.cpu.pc = 0x2000;
     run(&m, 10);
     EQ64(m.cpu.pc, 0x2000, "no soft-reset interrupt in Book E");
@@ -466,7 +466,7 @@ static void test_booke_inputs(void)
         uam_ppc_config c = uam_ppc_booke_ref;
         c.booke.mcheck_mcsrr = mcsrr;
         booke_machine(&m, &c, MSR_ME);
-        uam_cpu_irq_sink(&m.cpu, UAM_PPC_IRQ_MCP, 1);
+        uam_cpu_irq_sink(uam_machine_hart(&m, 0), UAM_PPC_IRQ_MCP, 1);
         run(&m, 10);
         EQ64(m.cpu.pc, 0x200, "machine check (IVOR1)");
         EQ64(sysr(&m, mcsrr ? 570u : CSRR0), 0x2000, mcsrr ? "MCSRR0" : "CSRR0");
@@ -477,18 +477,18 @@ static void test_booke_inputs(void)
     }
 }
 
-static uam_status dcr_read(void *ctx, uam_cpu *cpu, unsigned dcrn, uint32_t *val)
+static uam_status dcr_read(void *ctx, uam_hart *hart, unsigned dcrn, uint32_t *val)
 {
-    (void)ctx; (void)cpu;
+    (void)ctx; (void)hart;
     if (dcrn != 0x10)
         return UAM_ERR_ILLEGAL;
     *val = 0xD0D0;
     return UAM_OK;
 }
 
-static uam_status dcr_write(void *ctx, uam_cpu *cpu, unsigned dcrn, uint32_t val)
+static uam_status dcr_write(void *ctx, uam_hart *hart, unsigned dcrn, uint32_t val)
 {
-    (void)cpu;
+    (void)hart;
     *(uint32_t *)ctx = dcrn << 16 | (val & 0xFFFF);
     return UAM_OK;
 }
@@ -496,12 +496,12 @@ static uam_status dcr_write(void *ctx, uam_cpu *cpu, unsigned dcrn, uint32_t val
 static const uam_ppc_dcr_ops dcr_ops = { .read = dcr_read, .write = dcr_write };
 
 /* A board's own tlbwe: rS holds an EPN, rA an index into TLB1 (the API underneath). */
-static uam_status my_tlbwe(void *ctx, uam_cpu *cpu, uint32_t insn)
+static uam_status my_tlbwe(void *ctx, uam_hart *hart, uint32_t insn)
 {
     (void)ctx;
-    uam_ppc_tlbe e = { .valid = true, .size_log2 = 12, .epn = uam_ppc_gpr(cpu, (insn >> 21) & 31),
+    uam_ppc_tlbe e = { .valid = true, .size_log2 = 12, .epn = uam_ppc_gpr(hart, (insn >> 21) & 31),
                        .rpn = 0x3000, .perm = UAM_PPC_TLB_SR };
-    return uam_ppc_tlb_write(cpu, 1, uam_ppc_gpr(cpu, (insn >> 16) & 31), &e);
+    return uam_ppc_tlb_write(hart, 1, uam_ppc_gpr(hart, (insn >> 16) & 31), &e);
 }
 
 static const uam_ppc_tlb_ops tlb_ops = { .tlbwe = my_tlbwe };
@@ -511,7 +511,7 @@ static void test_booke_board(void)
     uam_machine m;
     uint32_t written = 0;
     booke_machine(&m, NULL, MSR_ME);
-    CHECK(uam_ppc_set_dcr_ops(&m.cpu, &dcr_ops, &written) == UAM_OK, "dcr ops");
+    CHECK(uam_ppc_set_dcr_ops(uam_machine_hart(&m, 0), &dcr_ops, &written) == UAM_OK, "dcr ops");
     uam_cpu_reg_write(&m.cpu, 4 * 4, 32, 0x1234);
     put32(&m, 0x2000, 0x7C700286u);   /* mfdcr r3,0x10 */
     put32(&m, 0x2004, 0x7C900386u);   /* mtdcr 0x10,r4 */
@@ -524,7 +524,7 @@ static void test_booke_board(void)
     uam_machine_fini(&m);
 
     booke_machine(&m, NULL, MSR_ME);
-    CHECK(uam_ppc_set_tlb_ops(&m.cpu, &tlb_ops, NULL) == UAM_OK, "tlb ops");
+    CHECK(uam_ppc_set_tlb_ops(uam_machine_hart(&m, 0), &tlb_ops, NULL) == UAM_OK, "tlb ops");
     put32(&m, 0x3000, 0xCAFEF00Du);
     uam_cpu_reg_write(&m.cpu, 5 * 4, 32, 0x40000000u);   /* EPN */
     uam_cpu_reg_write(&m.cpu, 6 * 4, 32, 7);             /* index */
@@ -535,35 +535,35 @@ static void test_booke_board(void)
     run(&m, 10);
     EQ64(gpr(&m, 3), 0xCAFEF00Du, "the board's tlbwe mapped the page");
     unsigned a = 9, k = 9;
-    CHECK(uam_ppc_tlb_find(&m.cpu, 0x40000123u, 0, 0, &a, &k) == UAM_OK && a == 1 && k == 7,
+    CHECK(uam_ppc_tlb_find(uam_machine_hart(&m, 0), 0x40000123u, 0, 0, &a, &k) == UAM_OK && a == 1 && k == 7,
           "tlb_find: TLB1 entry 7");
     uam_ppc_tlbe e;
-    CHECK(uam_ppc_tlb_read(&m.cpu, 1, 7, &e) == UAM_OK && e.epn == 0x40000000u && e.rpn == 0x3000,
+    CHECK(uam_ppc_tlb_read(uam_machine_hart(&m, 0), 1, 7, &e) == UAM_OK && e.epn == 0x40000000u && e.rpn == 0x3000,
           "tlb_read");
-    CHECK(uam_ppc_tlb_find(&m.cpu, 0x50000000u, 0, 0, &a, &k) == UAM_ERR_XLATE, "nothing there");
-    CHECK(uam_ppc_tlb_read(&m.cpu, 1, 16, &e) == UAM_ERR_INVALID, "past TLB1");
-    CHECK(uam_ppc_tlb_read(&m.cpu, 0, 0, &e) == UAM_OK, "TLB0 entry 0");
+    CHECK(uam_ppc_tlb_find(uam_machine_hart(&m, 0), 0x50000000u, 0, 0, &a, &k) == UAM_ERR_XLATE, "nothing there");
+    CHECK(uam_ppc_tlb_read(uam_machine_hart(&m, 0), 1, 16, &e) == UAM_ERR_INVALID, "past TLB1");
+    CHECK(uam_ppc_tlb_read(uam_machine_hart(&m, 0), 0, 0, &e) == UAM_OK, "TLB0 entry 0");
     uam_machine_fini(&m);
 
     /* Without an override, tlbwe is the MAS registers' (and a classic hart has no TLB API). */
     ppc_machine(&m, NULL, MSR_ME);
-    CHECK(uam_ppc_tlb_read(&m.cpu, 0, 0, &e) == UAM_ERR_INVALID, "classic: no TLB arrays");
+    CHECK(uam_ppc_tlb_read(uam_machine_hart(&m, 0), 0, 0, &e) == UAM_ERR_INVALID, "classic: no TLB arrays");
     uam_machine_fini(&m);
 
     /* Book E configurations that make no sense. */
     CHECK(uam_machine_init(&m, &uam_isa_ppc32) == UAM_OK, "init");
     uam_ppc_config c = uam_ppc_booke_ref;
     c.booke.tlb[0].ways = 3;
-    CHECK(uam_ppc_configure(&m.cpu, &c) == UAM_ERR_INVALID, "512 entries in 3 ways");
+    CHECK(uam_ppc_configure(uam_machine_hart(&m, 0), &c) == UAM_ERR_INVALID, "512 entries in 3 ways");
     c = uam_ppc_booke_ref;
     c.booke.pids = 2;
-    CHECK(uam_ppc_configure(&m.cpu, &c) == UAM_ERR_INVALID, "2 PIDs");
+    CHECK(uam_ppc_configure(uam_machine_hart(&m, 0), &c) == UAM_ERR_INVALID, "2 PIDs");
     c = uam_ppc_booke_ref;
     c.booke.tlb[1].page_sizes = 1u << 10;
-    CHECK(uam_ppc_configure(&m.cpu, &c) == UAM_ERR_INVALID, "1 KiB pages");
+    CHECK(uam_ppc_configure(uam_machine_hart(&m, 0), &c) == UAM_ERR_INVALID, "1 KiB pages");
     c = uam_ppc_booke_ref;
     c.model = (uam_ppc_model)7;
-    CHECK(uam_ppc_configure(&m.cpu, &c) == UAM_ERR_INVALID, "unknown model");
+    CHECK(uam_ppc_configure(uam_machine_hart(&m, 0), &c) == UAM_ERR_INVALID, "unknown model");
     uam_machine_fini(&m);
 }
 
@@ -672,7 +672,7 @@ static void test_booke_mode_switch(bool jit)
     if (jit)
         CHECK(uam_exec_enable_jit(&m.exec), "JIT");
     CHECK(uam_bus_map_ram(&m.bus, "ram", 0, 1 << 20) == UAM_OK, "map ram");
-    CHECK(uam_ppc_configure(&m.cpu, &uam_ppc_booke_ref) == UAM_OK, "configure");
+    CHECK(uam_ppc_configure(uam_machine_hart(&m, 0), &uam_ppc_booke_ref) == UAM_OK, "configure");
     for (uint32_t v = 0x100; v <= 0x1000; v += 0x100)
         put32(&m, v, B_SELF);
     uam_machine_reset(&m, 0x2000);
@@ -681,9 +681,9 @@ static void test_booke_mode_switch(bool jit)
                                .rpn = 0x80000, .perm = 0x3F };
     const uam_ppc_tlbe sup = { .valid = true, .size_log2 = 12, .epn = 0x100000, .rpn = 0x60000,
                                .perm = UAM_PPC_TLB_SR | UAM_PPC_TLB_SW };
-    CHECK(uam_ppc_tlb_write(&m.cpu, 1, 1, &ram) == UAM_OK, "map RAM");
-    CHECK(uam_ppc_tlb_write(&m.cpu, 1, 2, &ds1) == UAM_OK, "map TS 1");
-    CHECK(uam_ppc_tlb_write(&m.cpu, 1, 3, &sup) == UAM_OK, "map the supervisor page");
+    CHECK(uam_ppc_tlb_write(uam_machine_hart(&m, 0), 1, 1, &ram) == UAM_OK, "map RAM");
+    CHECK(uam_ppc_tlb_write(uam_machine_hart(&m, 0), 1, 2, &ds1) == UAM_OK, "map TS 1");
+    CHECK(uam_ppc_tlb_write(uam_machine_hart(&m, 0), 1, 3, &sup) == UAM_OK, "map the supervisor page");
     sysw(&m, IVPR, 0);
     for (unsigned n = 0; n < 16; n++)
         sysw(&m, IVOR(n), 0x100 * (n + 1));

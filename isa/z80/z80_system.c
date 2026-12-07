@@ -22,8 +22,9 @@
 const uam_z80_config uam_z80_nmos_ref = { .name = "z80-nmos-ref", .out_c_zero = 0x00 };
 const uam_z80_config uam_z80_cmos_ref = { .name = "z80-cmos-ref", .out_c_zero = 0xFF };
 
-uam_status uam_z80_configure(uam_cpu *cpu, const uam_z80_config *cfg)
+uam_status uam_z80_configure(uam_hart *hart, const uam_z80_config *cfg)
 {
+    uam_cpu *cpu = uam_hart_cpu(hart);
     if (!cpu || !uam_z80_is(cpu->isa) || !cpu->isa_state || !cfg)
         return UAM_ERR_INVALID;
     if (uam_cpu_model_check(cpu, "uam_z80_configure") != UAM_OK)
@@ -32,14 +33,21 @@ uam_status uam_z80_configure(uam_cpu *cpu, const uam_z80_config *cfg)
     return UAM_OK;
 }
 
-const uam_z80_config *uam_z80_config_of(uam_cpu *cpu)
+/* The model of a processor of this ISA, or NULL. */
+static const uam_z80_config *z80_model(uam_cpu *cpu)
 {
     return cpu && uam_z80_is(cpu->isa) && cpu->isa_state ? &z80_st(cpu)->cfg : NULL;
 }
 
-uam_status uam_z80_set_io_decode(uam_cpu *cpu, uint16_t mask)
+const uam_z80_config *uam_z80_config_of(uam_hart *hart)
 {
-    if (!uam_z80_config_of(cpu))
+    return z80_model(uam_hart_cpu(hart));
+}
+
+uam_status uam_z80_set_io_decode(uam_hart *hart, uint16_t mask)
+{
+    uam_cpu *cpu = uam_hart_cpu(hart);
+    if (!z80_model(cpu))
         return UAM_ERR_INVALID;
     if (uam_cpu_model_check(cpu, "uam_z80_set_io_decode") != UAM_OK)
         return UAM_ERR_INVALID;
@@ -47,17 +55,19 @@ uam_status uam_z80_set_io_decode(uam_cpu *cpu, uint16_t mask)
     return UAM_OK;
 }
 
-void uam_z80_set_inta(uam_cpu *cpu, uam_z80_inta_fn fn, void *ctx)
+void uam_z80_set_inta(uam_hart *hart, uam_z80_inta_fn fn, void *ctx)
 {
-    if (uam_z80_config_of(cpu)) {
+    uam_cpu *cpu = uam_hart_cpu(hart);
+    if (z80_model(cpu)) {
         z80_st(cpu)->inta = fn;
         z80_st(cpu)->inta_ctx = ctx;
     }
 }
 
-void uam_z80_set_reti(uam_cpu *cpu, uam_z80_reti_fn fn, void *ctx)
+void uam_z80_set_reti(uam_hart *hart, uam_z80_reti_fn fn, void *ctx)
 {
-    if (uam_z80_config_of(cpu)) {
+    uam_cpu *cpu = uam_hart_cpu(hart);
+    if (z80_model(cpu)) {
         z80_st(cpu)->reti = fn;
         z80_st(cpu)->reti_ctx = ctx;
     }

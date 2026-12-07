@@ -316,11 +316,11 @@ static void test_cpu_observers(void)
     uam_exec_run(&m.exec, 3);   /* the load fault is delivered (no exception hook) */
     CHECK(a.exceptions == 1 && m.cpu.pc == VECTOR, "a sees the exception (%u), pc 0x%llx",
           a.exceptions, (unsigned long long)m.cpu.pc);
-    uam_cpu_irq_sink(&m.cpu, UAM_MIPS_IRQ_HW0, 1);
+    uam_cpu_irq_sink(uam_machine_hart(&m, 0), UAM_MIPS_IRQ_HW0, 1);
     CHECK(!strcmp(log_buf, "aab"), "exception to a; the input to both, in order: %s", log_buf);
     uam_machine_remove_cpu_observer(&m, ia);
     log_clear();
-    uam_cpu_irq_sink(&m.cpu, UAM_MIPS_IRQ_HW0, 0);
+    uam_cpu_irq_sink(uam_machine_hart(&m, 0), UAM_MIPS_IRQ_HW0, 0);
     CHECK(!strcmp(log_buf, "b"), "removing one leaves the other: %s", log_buf);
     uam_exec_remove_cpu_observer(&m.exec, ib);
     CHECK(!m.cpu.obs.live, "none left");
@@ -436,7 +436,7 @@ static void test_irq_verdicts(void)
         hook b = { .name = 'b', .verdict = cases[i].b, .remove_id = -1 };
         int ia = uam_machine_add_irq_hook(&m, irq_fn, &a);
         int ib = uam_exec_add_irq_hook(&m.exec, irq_fn, &b);
-        uam_cpu_irq_sink(&m.cpu, UAM_MIPS_IRQ_HW0, 1);
+        uam_cpu_irq_sink(uam_machine_hart(&m, 0), UAM_MIPS_IRQ_HW0, 1);
         log_clear();
         uam_stop_reason r = uam_exec_run(&m.exec, 10);
         CHECK(r == cases[i].stop, "case %u: stop %d", i, r);

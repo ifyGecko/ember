@@ -81,23 +81,23 @@ extern const uam_avr_config uam_avr_xt_ref;     /* AVRxt, 48 KiB flash, SRAM to 
 extern const uam_avr_config uam_avr_rc_ref;     /* AVRrc, 4 KiB flash, SRAM to 0x013F */
 
 /* Select the CPU model of an AVR hart. Takes effect at the next reset. Returns
- * UAM_ERR_INVALID if cpu is not an AVR hart, cfg is malformed, or
+ * UAM_ERR_INVALID if hart is not an AVR hart, cfg is malformed, or
  * the hart has run (its code was translated for the model in effect). */
-uam_status uam_avr_configure(uam_cpu *cpu, const uam_avr_config *cfg);
-/* The model in effect, or NULL if cpu is not an AVR hart. */
-const uam_avr_config *uam_avr_config_of(uam_cpu *cpu);
+uam_status uam_avr_configure(uam_hart *hart, const uam_avr_config *cfg);
+/* The model in effect, or NULL if hart is not an AVR hart. */
+const uam_avr_config *uam_avr_config_of(uam_hart *hart);
 
 /* AVRxm/AVRxt: the interrupt level of vector `vector`. */
-uam_status uam_avr_set_irq_level(uam_cpu *cpu, unsigned vector, unsigned level);
+uam_status uam_avr_set_irq_level(uam_hart *hart, unsigned vector, unsigned level);
 
 /* Called with each vector the core takes (a peripheral that clears its flag then). */
 typedef void (*uam_avr_irq_ack_fn)(void *ctx, unsigned vector);
-void uam_avr_set_irq_ack(uam_cpu *cpu, uam_avr_irq_ack_fn fn, void *ctx);
+void uam_avr_set_irq_ack(uam_hart *hart, uam_avr_irq_ack_fn fn, void *ctx);
 
 /* Self-programming: SPM hands the board's flash controller the Z pointer (byte address,
  * with RAMPZ) and the word in r1:r0; without one SPM does nothing. */
 typedef void (*uam_avr_spm_fn)(void *ctx, uint32_t addr, uint16_t word);
-void uam_avr_set_spm(uam_cpu *cpu, uam_avr_spm_fn fn, void *ctx);
+void uam_avr_set_spm(uam_hart *hart, uam_avr_spm_fn fn, void *ctx);
 
 /* True if `isa` is the AVR descriptor. */
 static inline bool uam_avr_is(const uam_isa *isa) { return isa == &uam_isa_avr; }

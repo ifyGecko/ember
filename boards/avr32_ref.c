@@ -55,7 +55,7 @@ static uam_status avr32_ref_build(uam_machine *m, const uam_board_config *cfg)
         uam_log(UAM_LOG_ERROR, m->board_name, "model=%s: a or b", model);
         return UAM_ERR_INVALID;
     }
-    if ((st = uam_avr32_configure(&m->cpu, b ? &uam_avr32b_ref : &uam_avr32a_ref)) != UAM_OK)
+    if ((st = uam_avr32_configure(uam_machine_hart(m, 0), b ? &uam_avr32b_ref : &uam_avr32a_ref)) != UAM_OK)
         return st;
     m->reset_pc = b ? 0xa0000000u : 0x80000000u;   /* overridden by the loaded image's entry */
 
@@ -85,10 +85,10 @@ static uam_status avr32_ref_build(uam_machine *m, const uam_board_config *cfg)
         return st;
 
     for (unsigned l = 0; l < 4; l++)
-        uam_signal_connect(uam_avr32_intc_level_line(intc, l), uam_cpu_irq_sink, &m->cpu,
+        uam_signal_connect(uam_avr32_intc_level_line(intc, l), uam_cpu_irq_sink, uam_machine_hart(m, 0),
                            UAM_AVR32_IRQ_INT0 + l);
-    uam_avr32_set_autovector(&m->cpu, uam_avr32_intc_autovector, intc);
-    uam_signal_connect(uam_avr32_compare_line(&m->cpu), uam_avr32_intc_input, intc, AVR32_COMPARE_IRQ);
+    uam_avr32_set_autovector(uam_machine_hart(m, 0), uam_avr32_intc_autovector, intc);
+    uam_signal_connect(uam_avr32_compare_line(uam_machine_hart(m, 0)), uam_avr32_intc_input, intc, AVR32_COMPARE_IRQ);
     uam_signal_connect(uam_uart16550_irq_line(uart), uam_avr32_intc_input, intc, AVR32_UART_IRQ);
     if ((st = uam_board_add_uart_input(m, "uart0", uart)) != UAM_OK)
         return st;

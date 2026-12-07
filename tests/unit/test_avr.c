@@ -72,7 +72,7 @@ static uint32_t sysr(uam_machine *m, uint32_t id)
     m->cpu.isa->sysreg_read(&m->cpu, id, &v);
     return (uint32_t)v;
 }
-static void line(uam_machine *m, unsigned n, int level) { uam_cpu_irq_sink(&m->cpu, n, level); }
+static void line(uam_machine *m, unsigned n, int level) { uam_cpu_irq_sink(uam_machine_hart(m, 0), n, level); }
 static bool take(uam_machine *m) { return m->cpu.isa->irq_take(&m->cpu); }
 
 static unsigned acked[8], n_acked;
@@ -88,7 +88,7 @@ static void ack(void *ctx, unsigned vector)
 static void machine(uam_machine *m, const uam_avr_config *cfg)
 {
     CHECK(uam_machine_init(m, &uam_isa_avr) == UAM_OK, "machine init");
-    CHECK(uam_avr_configure(&m->cpu, cfg) == UAM_OK, "%s: configure", cfg->name);
+    CHECK(uam_avr_configure(uam_machine_hart(m, 0), cfg) == UAM_OK, "%s: configure", cfg->name);
     CHECK(uam_bus_map_ram(&m->bus, "flash", 0, 0x40000) == UAM_OK, "map program memory");
     CHECK(uam_bus_map_ram(&m->bus, "data", UAM_AVR_DATA_BASE, 0x10000) == UAM_OK, "map the data space");
     for (unsigned a = 0; a < 0x400; a += 2)
@@ -97,7 +97,7 @@ static void machine(uam_machine *m, const uam_avr_config *cfg)
         put16(m, a, (a & 2) ? NOP : RETI);
     put16(m, 0x400, RJMP_SELF);
     n_acked = 0;
-    uam_avr_set_irq_ack(&m->cpu, ack, NULL);
+    uam_avr_set_irq_ack(uam_machine_hart(m, 0), ack, NULL);
     uam_machine_reset(m, 0x400);
 }
 
@@ -169,11 +169,11 @@ static void test_pmic(void)
 {
     uam_machine m;
     machine(&m, &uam_avr_xm_ref);
-    uam_avr_set_irq_level(&m.cpu, 2, 1);                 /* low */
-    uam_avr_set_irq_level(&m.cpu, 3, 1);                 /* low */
-    uam_avr_set_irq_level(&m.cpu, 5, 2);                 /* medium */
-    uam_avr_set_irq_level(&m.cpu, 7, 3);                 /* high */
-    uam_avr_set_irq_level(&m.cpu, 9, UAM_AVR_LEVEL_NMI);
+    uam_avr_set_irq_level(uam_machine_hart(&m, 0), 2, 1);                 /* low */
+    uam_avr_set_irq_level(uam_machine_hart(&m, 0), 3, 1);                 /* low */
+    uam_avr_set_irq_level(uam_machine_hart(&m, 0), 5, 2);                 /* medium */
+    uam_avr_set_irq_level(uam_machine_hart(&m, 0), 7, 3);                 /* high */
+    uam_avr_set_irq_level(uam_machine_hart(&m, 0), 9, UAM_AVR_LEVEL_NMI);
     sysw(&m, SYS_SET_I, 1);
     line(&m, 2, 1);
     CHECK(!take(&m), "xm: no level enabled");
@@ -204,8 +204,8 @@ static void test_pmic(void)
 
     /* Round robin and IVSEL */
     machine(&m, &uam_avr_xm_ref);
-    uam_avr_set_irq_level(&m.cpu, 2, 1);
-    uam_avr_set_irq_level(&m.cpu, 3, 1);
+    uam_avr_set_irq_level(uam_machine_hart(&m, 0), 2, 1);
+    uam_avr_set_irq_level(uam_machine_hart(&m, 0), 3, 1);
     sysw(&m, SYS_SET_I, 1);
     sysw(&m, PMIC_CTRL, 0x80 | 0x40 | 0x01);             /* RREN, IVSEL, LOLVLEN */
     line(&m, 2, 1);
@@ -246,7 +246,7 @@ static void test_cpuint(void)
     line(&m, 8, 1);
     CHECK(take(&m), "cvt: level 1");
     EQ64(m.cpu.pc, 2 * 4, "cvt: level 1 is slot 2");
-    uam_avr_set_irq_level(&m.cpu, 13, UAM_AVR_LEVEL_NMI);
+    uam_avr_set_irq_level(uam_machine_hart(&m, 0), 13, UAM_AVR_LEVEL_NMI);
     line(&m, 13, 1);
     CHECK(take(&m), "cvt: NMI");
     EQ64(m.cpu.pc, 1 * 4, "cvt: NMI is slot 1");
@@ -257,11 +257,11 @@ static void test_configure(void)
 {
     uam_machine m;
     CHECK(uam_machine_init(&m, &uam_isa_avr) == UAM_OK, "init");
-    EQ64(uam_avr_config_of(&m.cpu)->core, UAM_AVR_EPLUS, "the default model is AVRe+");
+    EQ64(uam_avr_config_of(uam_machine_hart(&m, 0))->core, UAM_AVR_EPLUS, "the default model is AVRe+");
     uam_avr_config bad = uam_avr_e_ref;
     bad.vector_size = 3;
-    EQ64(uam_avr_configure(&m.cpu, &bad), UAM_ERR_INVALID, "a vector size of 3 is refused");
-    EQ64(uam_avr_set_irq_level(&m.cpu, 0, 1), UAM_ERR_INVALID, "vector 0 is reset, not an interrupt");
+    EQ64(uam_avr_configure(uam_machine_hart(&m, 0), &bad), UAM_ERR_INVALID, "a vector size of 3 is refused");
+    EQ64(uam_avr_set_irq_level(uam_machine_hart(&m, 0), 0, 1), UAM_ERR_INVALID, "vector 0 is reset, not an interrupt");
     uam_machine_reset(&m, 0);
     EQ64(uam_cpu_reg_read(&m.cpu, REG_SP, 16), uam_avr_eplus_ref.sp_reset, "SP after reset");
     uam_machine_fini(&m);

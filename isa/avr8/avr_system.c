@@ -44,8 +44,9 @@ const uam_avr_config uam_avr_rc_ref = {
 };
 #undef F_E
 
-uam_status uam_avr_configure(uam_cpu *cpu, const uam_avr_config *cfg)
+uam_status uam_avr_configure(uam_hart *hart, const uam_avr_config *cfg)
 {
+    uam_cpu *cpu = uam_hart_cpu(hart);
     if (!cpu || !uam_avr_is(cpu->isa) || !cpu->isa_state || !cfg || cfg->core > UAM_AVR_RC
         || (cfg->vector_size != 2 && cfg->vector_size != 4) || cfg->flash_size < 2
         || cfg->flash_size > (8u << 20))
@@ -56,30 +57,39 @@ uam_status uam_avr_configure(uam_cpu *cpu, const uam_avr_config *cfg)
     return UAM_OK;
 }
 
-const uam_avr_config *uam_avr_config_of(uam_cpu *cpu)
+/* The model of a processor of this ISA, or NULL. */
+static const uam_avr_config *avr_model(uam_cpu *cpu)
 {
     return cpu && uam_avr_is(cpu->isa) && cpu->isa_state ? &avr_st(cpu)->cfg : NULL;
 }
 
-uam_status uam_avr_set_irq_level(uam_cpu *cpu, unsigned vector, unsigned level)
+const uam_avr_config *uam_avr_config_of(uam_hart *hart)
 {
-    if (!uam_avr_config_of(cpu) || vector == 0 || vector >= AVR_VECTORS || level > UAM_AVR_LEVEL_NMI)
+    return avr_model(uam_hart_cpu(hart));
+}
+
+uam_status uam_avr_set_irq_level(uam_hart *hart, unsigned vector, unsigned level)
+{
+    uam_cpu *cpu = uam_hart_cpu(hart);
+    if (!avr_model(cpu) || vector == 0 || vector >= AVR_VECTORS || level > UAM_AVR_LEVEL_NMI)
         return UAM_ERR_INVALID;
     avr_st(cpu)->level[vector] = (uint8_t)level;
     return UAM_OK;
 }
 
-void uam_avr_set_irq_ack(uam_cpu *cpu, uam_avr_irq_ack_fn fn, void *ctx)
+void uam_avr_set_irq_ack(uam_hart *hart, uam_avr_irq_ack_fn fn, void *ctx)
 {
-    if (uam_avr_config_of(cpu)) {
+    uam_cpu *cpu = uam_hart_cpu(hart);
+    if (avr_model(cpu)) {
         avr_st(cpu)->ack = fn;
         avr_st(cpu)->ack_ctx = ctx;
     }
 }
 
-void uam_avr_set_spm(uam_cpu *cpu, uam_avr_spm_fn fn, void *ctx)
+void uam_avr_set_spm(uam_hart *hart, uam_avr_spm_fn fn, void *ctx)
 {
-    if (uam_avr_config_of(cpu)) {
+    uam_cpu *cpu = uam_hart_cpu(hart);
+    if (avr_model(cpu)) {
         avr_st(cpu)->spm = fn;
         avr_st(cpu)->spm_ctx = ctx;
     }

@@ -105,7 +105,7 @@ static uint64_t msr(uam_machine *m, uint32_t n)
     CHECK(x86_rdmsr(&m->cpu, n, &v) == UAM_OK, "rdmsr 0x%x", (unsigned)n);
     return v;
 }
-static void line(uam_machine *m, unsigned n, int level) { uam_cpu_irq_sink(&m->cpu, n, level); }
+static void line(uam_machine *m, unsigned n, int level) { uam_cpu_irq_sink(uam_machine_hart(m, 0), n, level); }
 static bool take(uam_machine *m) { return m->cpu.isa->irq_take(&m->cpu); }
 static bool wake(uam_machine *m) { return m->cpu.isa->irq_wakeup(&m->cpu); }
 static void run(uam_machine *m, uint64_t pc, uint64_t n)
@@ -158,7 +158,7 @@ static void machine(uam_machine *m, plat *p, bool jit)
     if (p) {
         memset(p, 0, sizeof(*p));
         p->vector = -1;
-        uam_x86_set_platform(&m->cpu, &(uam_x86_platform){ .ctx = p, .inta = p_inta, .rdmsr = p_rdmsr,
+        uam_x86_set_platform(uam_machine_hart(m, 0), &(uam_x86_platform){ .ctx = p, .inta = p_inta, .rdmsr = p_rdmsr,
                                                             .wrmsr = p_wrmsr, .smm_changed = p_smm,
                                                             .cpuid = p_cpuid });
     }
@@ -255,10 +255,10 @@ static void test_reset(bool jit)
     uam_machine m;
     machine(&m, NULL, jit);
     uam_x86_cpuid_info id;
-    uam_x86_get_cpuid(&m.cpu, &id);
+    uam_x86_get_cpuid(uam_machine_hart(&m, 0), &id);
     id.signature = 0x000906EA;
-    uam_x86_set_cpuid(&m.cpu, &id);
-    uam_x86_set_smm_map(&m.cpu, UAM_X86_SMM_MAP_AMD64);
+    uam_x86_set_cpuid(uam_machine_hart(&m, 0), &id);
+    uam_x86_set_smm_map(uam_machine_hart(&m, 0), UAM_X86_SMM_MAP_AMD64);
     setgpr(&m, X86_RAX, 0x1234);
     uam_machine_reset(&m, 0xFFFFFFF0u);
     EQ64(m.cpu.pc, 0xFFFFFFF0u, "the first fetch is at FFFFFFF0");
@@ -291,7 +291,7 @@ static void test_reset(bool jit)
     EQ64(msr(&m, MSR_EFER), 0, "EFER 0");
     EQ64(msr(&m, MSR_PAT), 0x0007040600070406ull, "PAT");
     EQ64(msr(&m, MSR_AMD_SMM_BASE), SMBASE, "SMBASE 30000; the AMD64 map outlives the reset");
-    uam_x86_get_cpuid(&m.cpu, &id);
+    uam_x86_get_cpuid(uam_machine_hart(&m, 0), &id);
     EQ64(id.signature, 0x000906EA, "the identity outlives the reset");
 
     /* the hidden base holds until CS is loaded */
@@ -318,14 +318,14 @@ static void test_init_sipi(void)
     line(&m, UAM_X86_IRQ_NMI, 1);
     line(&m, UAM_X86_IRQ_INTR, 1);
     CHECK(!wake(&m) && !take(&m), "AP: NMI and INTR are not recognised");
-    uam_x86_sipi(&m.cpu, 0x12);
+    uam_x86_sipi(uam_machine_hart(&m, 0), 0x12);
     CHECK(wake(&m), "AP: the SIPI wakes it");
     CHECK(take(&m), "AP: and starts it");
     CHECK(!m.cpu.waiting && !st(&m)->wait_sipi, "AP: running");
     EQ64(m.cpu.pc, 0x12000, "AP: at vector << 12");
     CHECK(x86_seg_sel(&m.cpu, X86_SEG_CS) == 0x1200 && x86_seg_base(&m.cpu, X86_SEG_CS) == 0x12000,
           "AP: CS 1200, base 12000");
-    uam_x86_sipi(&m.cpu, 0x34);
+    uam_x86_sipi(uam_machine_hart(&m, 0), 0x34);
     CHECK(!st(&m)->sipi_pending, "a running processor ignores a SIPI");
     line(&m, UAM_X86_IRQ_NMI, 0);
     line(&m, UAM_X86_IRQ_INTR, 0);
@@ -336,7 +336,7 @@ static void test_init_sipi(void)
     line(&m, UAM_X86_IRQ_SMI, 1);
     CHECK(!wake(&m) && !take(&m), "AP: the SMI does not wake it");
     CHECK(st(&m)->wait_sipi && st(&m)->smi_pending && !st(&m)->in_smm, "AP: still waiting, the SMI held");
-    uam_x86_sipi(&m.cpu, 0x12);
+    uam_x86_sipi(uam_machine_hart(&m, 0), 0x12);
     CHECK(take(&m) && st(&m)->in_smm && m.cpu.pc == SMBASE + 0x8000, "AP: the SIPI, then the SMI at once");
     EQ64(rd(&m, SMBASE + 0xFFD8, 8), 0, "save: RIP 0, the SIPI's start");
     EQ64(rd(&m, SMBASE + 0xFFAC, 4), 0x1200, "save: CS 1200");
@@ -357,7 +357,7 @@ static void test_init_sipi(void)
     EQ64(x86_priv_mode(m.cpu.priv), X86_MODE_REAL, "INIT: real mode");
     EQ64(st(&m)->smbase, 0x50000, "INIT keeps SMBASE");
     EQ64(msr(&m, MSR_APIC_BASE), 0xFEE00900u, "INIT keeps the BSP flag");
-    uam_x86_sipi(&m.cpu, 0x20);
+    uam_x86_sipi(uam_machine_hart(&m, 0), 0x20);
     CHECK(take(&m) && m.cpu.pc == 0x20000, "the SIPI starts the BSP at 20000");
     uam_machine_fini(&m);
 }
@@ -650,7 +650,7 @@ static void test_real_exceptions(bool jit)
     CHECK(!(flags(&m) & RFLAGS_IF), "IF cleared");
 
     /* #GP from RDMSR of a missing MSR under the #GP policy: still no error code */
-    uam_x86_set_msr_policy(&m.cpu, UAM_X86_MSR_GP, false);
+    uam_x86_set_msr_policy(uam_machine_hart(&m, 0), UAM_X86_MSR_GP, false);
     PUT(&m, CODE, 0x0F, 0x32);
     setgpr(&m, X86_RCX, 0x1234);
     setgpr(&m, X86_RSP, STACK);
@@ -1098,7 +1098,7 @@ static void test_smm_amd(bool jit)
 {
     uam_machine m;
     machine(&m, NULL, jit);
-    uam_x86_set_smm_map(&m.cpu, UAM_X86_SMM_MAP_AMD64);
+    uam_x86_set_smm_map(uam_machine_hart(&m, 0), UAM_X86_SMM_MAP_AMD64);
     prot32(&m);
     PUT(&m, CODE, SPIN);
     PUT(&m, SMBASE + 0x8000, 0x0F, 0xAA);
@@ -1179,9 +1179,9 @@ static void test_msr(void)
     CHECK(gp(&m, x86_wrmsr(c, MSR_APIC_BASE, 0xFEE00C00u)), "EXTD without x2APIC: #GP");
     CHECK(gp(&m, x86_rdmsr(c, 0x802, &v)), "x2APIC MSR outside x2APIC mode: #GP");
     uam_x86_cpuid_info id;
-    uam_x86_get_cpuid(c, &id);
+    uam_x86_get_cpuid(uam_cpu_hart(c), &id);
     id.features = UAM_X86_FEAT_X2APIC;
-    uam_x86_set_cpuid(c, &id);
+    uam_x86_set_cpuid(uam_cpu_hart(c), &id);
     CHECK(gp(&m, x86_wrmsr(c, MSR_APIC_BASE, 0xFEE00400u)), "EXTD without EN: #GP");
     CHECK(x86_wrmsr(c, MSR_APIC_BASE, 0xFEE00C00u) == UAM_OK, "x2APIC mode");
     CHECK(gp(&m, x86_wrmsr(c, MSR_APIC_BASE, 0xFEE00800u)), "x2APIC to xAPIC directly: #GP");
@@ -1190,7 +1190,7 @@ static void test_msr(void)
     CHECK(x86_wrmsr(c, MSR_TSC, 1000) == UAM_OK, "write TSC");
     m.sched.idle += 25;
     EQ64(msr(&m, MSR_TSC), 1025, "the TSC counts virtual time, idle included");
-    EQ64(uam_x86_read_tsc(c), 1025, "uam_x86_read_tsc");
+    EQ64(uam_x86_read_tsc(uam_cpu_hart(c)), 1025, "uam_x86_read_tsc");
     EQ64(sysr(&m, X86_SR_TSC), 1025, "RDTSC");
     EQ64(msr(&m, MSR_TSC_ADJUST), 1000 - uam_sched_now(&m.sched) + 25, "IA32_TSC_ADJUST: the offset");
     /* lock, read-only, SMM-only */
@@ -1213,7 +1213,7 @@ static void test_msr(void)
     CHECK(x86_wrmsr(c, 0x1234, 0x55) == UAM_OK && msr(&m, 0x1234) == 0x55, "store policy: read back");
     EQ64(msr(&m, 0x1235), 0, "store policy: unwritten reads 0");
     CHECK(x86_wrmsr(c, MSR_EFER, EFER_SCE) == UAM_OK && msr(&m, MSR_EFER) == EFER_SCE, "EFER is the core's");
-    uam_x86_set_msr_policy(c, UAM_X86_MSR_GP, false);
+    uam_x86_set_msr_policy(uam_cpu_hart(c), UAM_X86_MSR_GP, false);
     CHECK(gp(&m, x86_rdmsr(c, 0x1235, &v)), "#GP policy: a missing MSR");
     CHECK(gp(&m, x86_wrmsr(c, 0x1236, 1)), "#GP policy: a missing MSR written");
     EQ64(msr(&m, 0x1234), 0x55, "#GP policy: one stored before still reads");
@@ -1230,7 +1230,7 @@ static void test_msr(void)
     p.mtrrcap = 0x50A;
     EQ64(msr(&m, MSR_MTRRCAP), 0x50A, "MTRRCAP: the board's");
     p.mtrrcap = 0;
-    uam_x86_set_smm_map(c, UAM_X86_SMM_MAP_AMD64);
+    uam_x86_set_smm_map(uam_cpu_hart(c), UAM_X86_SMM_MAP_AMD64);
     EQ64(msr(&m, MSR_MTRRCAP), 0x508, "AMD64 map: MTRRCAP without SMRR");
     st(&m)->in_smm = true;
     CHECK(gp(&m, x86_rdmsr(c, MSR_SMRR_PHYSBASE, &v)), "AMD64 map: no SMRR MSRs (the #GP policy)");
@@ -1262,7 +1262,7 @@ static void test_amd_smram(void)
     EQ64(xl(&m, TSEG + 0x10, UAM_XLATE_LOAD), TSEG + 0x10, "Intel map: no TSeg");
     CHECK(x86_wrmsr(c, MSR_AMD_SMM_MASK, 0) == UAM_OK, "SMM_MASK back to 0");
 
-    uam_x86_set_smm_map(c, UAM_X86_SMM_MAP_AMD64);
+    uam_x86_set_smm_map(uam_cpu_hart(c), UAM_X86_SMM_MAP_AMD64);
     CHECK(x86_wrmsr(c, MSR_AMD_SMM_ADDR, TSEG | 0x1FFFF) == UAM_OK, "SMM_ADDR");
     EQ64(msr(&m, MSR_AMD_SMM_ADDR), TSEG, "SMM_ADDR: bits 51:17");
     CHECK(x86_wrmsr(c, MSR_AMD_SMM_MASK, TSEG_MASK | SMMMASK_TVALID | 0x6000) == UAM_OK, "SMM_MASK");
@@ -1309,7 +1309,7 @@ static void test_amd_smram(void)
     EQ64(msr(&m, MSR_AMD_HWCR), 0, "RESET clears HWCR");
     EQ64(msr(&m, MSR_AMD_SMM_MASK), 0, "RESET clears SMM_MASK");
     /* a preset (the security processor's configuration) is what RESET loads */
-    uam_x86_preset_amd_smm(c, 0x300000, TSEG_MASK | SMMMASK_TVALID, true);
+    uam_x86_preset_amd_smm(uam_cpu_hart(c), 0x300000, TSEG_MASK | SMMMASK_TVALID, true);
     EQ64(xl(&m, 0x300040, UAM_XLATE_LOAD), UAM_X86_SMRR_SINK + 0x40, "the preset applies at once");
     CHECK(x86_wrmsr(c, MSR_AMD_SMM_ADDR, 0) == UAM_OK && msr(&m, MSR_AMD_SMM_ADDR) == 0x300000,
           "the preset is locked");
@@ -1331,7 +1331,7 @@ static void test_smm_view(bool jit)
     /* SMRAM over the default SMBASE, in the SMM view only: the normal decode at the same
      * addresses is ordinary RAM with other contents */
     CHECK(uam_bus_map_ram(&m.bus, "smram", VIEW + SMBASE, 0x10000) == UAM_OK, "SMRAM in the SMM view");
-    uam_x86_set_smram_window(&m.cpu, 0, SMBASE, 0x10000, 0);
+    uam_x86_set_smram_window(uam_machine_hart(&m, 0), 0, SMBASE, 0x10000, 0);
     /* the handler, only in SMRAM: guest loads and stores to SMRAM, then RSM */
     PUT(&m, VIEW + SMBASE + 0x8000,
         0x66, 0xB8, 0xEF, 0xBE, 0xAD, 0xDE,                   /* mov eax, 0xDEADBEEF */
@@ -1357,10 +1357,10 @@ static void test_smm_view(bool jit)
     EQ64(rd(&m, VIEW + SMBASE + 0xFFD8, 8), CODE, "the save state is written to SMRAM");
     EQ64(rd(&m, SMBASE + 0xFFD8, 8), 0x1234, "not to the normal decode");
     /* closed for data (Intel D_CLS): data uses the normal decode, fetches stay SMRAM */
-    uam_x86_set_smram_window(&m.cpu, 0, SMBASE, 0x10000, UAM_X86_SMRAM_DATA_CLOSED);
+    uam_x86_set_smram_window(uam_machine_hart(&m, 0), 0, SMBASE, 0x10000, UAM_X86_SMRAM_DATA_CLOSED);
     EQ64(xl(&m, SMBASE + 0x10, UAM_XLATE_LOAD), SMBASE + 0x10, "closed for data: a load, the normal decode");
     EQ64(xl(&m, SMBASE + 0x10, UAM_XLATE_FETCH), VIEW + SMBASE + 0x10, "closed for data: a fetch, SMRAM");
-    uam_x86_set_smram_window(&m.cpu, 0, SMBASE, 0x10000, 0);
+    uam_x86_set_smram_window(uam_machine_hart(&m, 0), 0, SMBASE, 0x10000, 0);
     /* the handler (fetched from SMRAM) loads and stores SMRAM; RSM reads its save state */
     wr(&m, VIEW + SMBASE + 0xFF5C, 8, 0xABC);        /* the saved RAX */
     uam_exec_run(&m.exec, 5);
@@ -1371,7 +1371,7 @@ static void test_smm_view(bool jit)
     CHECK(rd(&m, SMBASE + 0x20, 4) == 0 && rd(&m, SMBASE + 0x24, 4) == 0, "the normal decode untouched");
     EQ64(xl(&m, SMBASE + 0x10, UAM_XLATE_LOAD), SMBASE + 0x10, "after RSM: the normal decode");
     /* removed: no view in SMM either */
-    uam_x86_set_smram_window(&m.cpu, 0, 0, 0, 0);
+    uam_x86_set_smram_window(uam_machine_hart(&m, 0), 0, 0, 0, 0);
     st(&m)->in_smm = true;
     EQ64(xl(&m, SMBASE + 0x10, UAM_XLATE_LOAD), SMBASE + 0x10, "no window: the normal decode in SMM");
     st(&m)->in_smm = false;
@@ -1389,8 +1389,8 @@ static void test_smm_view_smp(void)
     uam_machine_reset(&m, CODE);
     uam_cpu *c0 = uam_machine_cpu(&m, 0), *c1 = uam_machine_cpu(&m, 1);
     CHECK(c0 && c1, "two processors");
-    uam_x86_set_smram_window(c0, 1, 0x200000, 0x100000, 0);
-    uam_x86_set_smram_window(c1, 1, 0x200000, 0x100000, 0);
+    uam_x86_set_smram_window(uam_cpu_hart(c0), 1, 0x200000, 0x100000, 0);
+    uam_x86_set_smram_window(uam_cpu_hart(c1), 1, 0x200000, 0x100000, 0);
     x86_st(c0)->in_smm = true;
     uam_xlate x0 = { 0 }, x1 = { 0 };
     CHECK(x86_translate(c0, 0x200040, UAM_XLATE_LOAD, &x0) == UAM_OK &&
@@ -1406,7 +1406,7 @@ static void test_amd_aseg(void)
 {
     uam_machine m;
     machine(&m, NULL, false);
-    uam_x86_set_smm_map(&m.cpu, UAM_X86_SMM_MAP_AMD64);
+    uam_x86_set_smm_map(uam_machine_hart(&m, 0), UAM_X86_SMM_MAP_AMD64);
     st(&m)->in_smm = true;
     EQ64(xl(&m, 0xA0010, UAM_XLATE_LOAD), 0xA0010, "AValid clear: in SMM the ASeg is MMIO (VGA)");
     CHECK(x86_wrmsr(&m.cpu, MSR_AMD_SMM_MASK, SMMMASK_AVALID) == UAM_OK, "AValid");
@@ -1418,7 +1418,7 @@ static void test_amd_aseg(void)
     EQ64(xl(&m, 0xA0010, UAM_XLATE_FETCH), VIEW + 0xA0010, "AClose: an SMM fetch stays SMRAM");
     st(&m)->in_smm = false;
     EQ64(xl(&m, 0xA0010, UAM_XLATE_FETCH), 0xA0010, "outside SMM: MMIO");
-    uam_x86_set_smm_map(&m.cpu, UAM_X86_SMM_MAP_INTEL64);
+    uam_x86_set_smm_map(uam_machine_hart(&m, 0), UAM_X86_SMM_MAP_INTEL64);
     st(&m)->in_smm = true;
     EQ64(xl(&m, 0xA0010, UAM_XLATE_LOAD), 0xA0010, "the Intel map has no ASeg of its own");
     st(&m)->in_smm = false;
@@ -1467,9 +1467,9 @@ static void test_smm_code_chk(bool jit)
     machine(&m, NULL, jit);
     uam_exec_add_exc_hook(&m.exec, on_exc, &seen);
     uam_x86_cpuid_info id;
-    uam_x86_get_cpuid(&m.cpu, &id);
+    uam_x86_get_cpuid(uam_machine_hart(&m, 0), &id);
     id.features |= UAM_X86_FEAT_SMM_CODE_CHK;
-    uam_x86_set_cpuid(&m.cpu, &id);
+    uam_x86_set_cpuid(uam_machine_hart(&m, 0), &id);
     CHECK(gp(&m, x86_rdmsr(&m.cpu, MSR_SMM_MCA_CAP, &v)), "MSR_SMM_MCA_CAP outside SMM: #GP");
     CHECK(gp(&m, x86_wrmsr(&m.cpu, MSR_SMM_FEATURE_CONTROL, 4)), "MSR_SMM_FEATURE_CONTROL outside SMM: #GP");
     smi_to_code(&m);
@@ -1491,9 +1491,9 @@ static void test_smm_code_chk(bool jit)
 
     /* ... CR4.MCE set: #MC, through a vector inside SMRAM; a second one shuts down */
     machine(&m, NULL, jit);
-    uam_x86_get_cpuid(&m.cpu, &id);
+    uam_x86_get_cpuid(uam_machine_hart(&m, 0), &id);
     id.features |= UAM_X86_FEAT_SMM_CODE_CHK;
-    uam_x86_set_cpuid(&m.cpu, &id);
+    uam_x86_set_cpuid(uam_machine_hart(&m, 0), &id);
     smi_to_code(&m);
     smrr_over_smbase(&m);
     CHECK(x86_wrmsr(&m.cpu, MSR_SMM_FEATURE_CONTROL, SMM_FC_CODE_CHK_EN) == UAM_OK, "SMM_Code_Chk_En");
@@ -1517,8 +1517,8 @@ static void test_smm_code_chk(bool jit)
     machine(&m, NULL, jit);
     seen = (seen_exc){ 0 };
     uam_exec_add_exc_hook(&m.exec, on_exc, &seen);
-    uam_x86_set_smm_map(&m.cpu, UAM_X86_SMM_MAP_AMD64);
-    uam_x86_set_smm_confine(&m.cpu, true);
+    uam_x86_set_smm_map(uam_machine_hart(&m, 0), UAM_X86_SMM_MAP_AMD64);
+    uam_x86_set_smm_confine(uam_machine_hart(&m, 0), true);
     smi_to_code(&m);
     uam_exec_run(&m.exec, 10);
     CHECK(!st(&m)->shutdown && m.cpu.pc == CODE && seen.n == 0,
@@ -1528,8 +1528,8 @@ static void test_smm_code_chk(bool jit)
     machine(&m, NULL, jit);
     seen = (seen_exc){ 0 };
     uam_exec_add_exc_hook(&m.exec, on_exc, &seen);
-    uam_x86_set_smm_map(&m.cpu, UAM_X86_SMM_MAP_AMD64);
-    uam_x86_set_smm_confine(&m.cpu, true);
+    uam_x86_set_smm_map(uam_machine_hart(&m, 0), UAM_X86_SMM_MAP_AMD64);
+    uam_x86_set_smm_confine(uam_machine_hart(&m, 0), true);
     CHECK(x86_wrmsr(&m.cpu, MSR_AMD_SMM_ADDR, SMBASE & ~0x1FFFFull) == UAM_OK, "TSeg base");
     CHECK(x86_wrmsr(&m.cpu, MSR_AMD_SMM_MASK, 0x000FFFFFFFFE0000ull | SMMMASK_TVALID) == UAM_OK, "TSeg 128 KiB");
     smi_to_code(&m);
@@ -1551,7 +1551,7 @@ static void rsm_bad(bool jit, uam_x86_smm_map map, const ss_field *f, size_t n, 
     uam_machine m;
     plat p;
     machine(&m, &p, jit);
-    uam_x86_set_smm_map(&m.cpu, map);
+    uam_x86_set_smm_map(uam_machine_hart(&m, 0), map);
     prot32(&m);
     PUT(&m, CODE, SPIN);
     PUT(&m, SMBASE + 0x8000, 0x0F, 0xAA);   /* rsm */
@@ -1609,21 +1609,21 @@ static void test_smm_blocked(void)
     uint64_t v = 0;
     machine(&m0, NULL, false);
     machine(&m1, NULL, false);
-    uam_cpu *const pkg[] = { &m0.cpu, &m1.cpu };
+    uam_hart *const pkg[] = { uam_machine_hart(&m0, 0), uam_machine_hart(&m1, 0) };
     CHECK(uam_x86_set_package(pkg, 2) == UAM_OK, "a package of two");
     m1.cpu.hartid = 1;
     uam_machine_reset(&m1, 0xFFFFFFF0u);        /* processor 1 waits for a startup IPI */
     st(&m0)->in_smm = true;
     CHECK(x86_rdmsr(&m0.cpu, MSR_SMM_BLOCKED, &v) == UAM_OK && v == 0, "no feature: 4E3h is storage");
     uam_x86_cpuid_info id;
-    uam_x86_get_cpuid(&m0.cpu, &id);
+    uam_x86_get_cpuid(uam_machine_hart(&m0, 0), &id);
     id.features |= UAM_X86_FEAT_SMM_BLOCKED;
-    uam_x86_set_cpuid(&m0.cpu, &id);
+    uam_x86_set_cpuid(uam_machine_hart(&m0, 0), &id);
     EQ64(msr(&m0, MSR_SMM_BLOCKED), 2, "processor 1 blocks SMIs");
     EQ64(msr(&m0, MSR_SMM_DELAYED), 0, "none delayed");
     EQ64(msr(&m0, MSR_SMM_MCA_CAP), 1ull << 59, "LONG_FLOW_INDICATION, no code check");
     CHECK(gp(&m0, x86_wrmsr(&m0.cpu, MSR_SMM_BLOCKED, 0)), "read-only");
-    uam_x86_sipi(&m1.cpu, 0x10);
+    uam_x86_sipi(uam_machine_hart(&m1, 0), 0x10);
     CHECK(take(&m1), "processor 1 started");
     EQ64(msr(&m0, MSR_SMM_BLOCKED), 0, "then none blocks");
     st(&m0)->in_smm = false;
@@ -1698,7 +1698,7 @@ static void test_cpuid(void)
                               .initial_apic_id = 5, .features = UAM_X86_FEAT_X2APIC | UAM_X86_FEAT_TSC_DEADLINE };
     memcpy(id.vendor, "AuthenticAMDxxxx", 12);
     strcpy(id.brand, "A brand string of more than sixteen characters");
-    uam_x86_set_cpuid(&m.cpu, &id);
+    uam_x86_set_cpuid(uam_machine_hart(&m, 0), &id);
     x86_cpuid(&m.cpu, 0, 0, r);
     memcpy(s, &r[1], 4); memcpy(s + 4, &r[3], 4); memcpy(s + 8, &r[2], 4);
     CHECK(strcmp(s, "AuthenticAMD") == 0, "the board's vendor: %s", s);
@@ -1828,7 +1828,7 @@ static void test_snapshot(void)
     st(&m)->hwcr = HWCR_SMMLOCK;
     st(&m)->smm_fc = SMM_FC_LOCK;
     st(&m)->mcg_status = MCG_MCIP;
-    uam_x86_set_smram_window(c, 3, 0x200000, 0x100000, UAM_X86_SMRAM_DATA_CLOSED);
+    uam_x86_set_smram_window(uam_cpu_hart(c), 3, 0x200000, 0x100000, UAM_X86_SMRAM_DATA_CLOSED);
     st(&m)->fpr[5] = (x86_f80){ 0xC000000000000000ull, 0x4000 };
     st(&m)->fpu_ip = 0x1234;                                     /* FNSTENV's FIP, FDP, FOP */
     st(&m)->fpu_dp = 0x5678;
@@ -1847,7 +1847,7 @@ static void test_snapshot(void)
     line(&m, UAM_X86_IRQ_A20M, 0);
     line(&m, UAM_X86_IRQ_NMI, 0);
     st(&m)->nmi_pending = false;
-    uam_x86_set_smram_window(c, 3, 0, 0, 0);
+    uam_x86_set_smram_window(uam_cpu_hart(c), 3, 0, 0, 0);
     m.sched.idle += 1000;
 
     CHECK(uam_snapshot_restore(&m, s) == UAM_OK, "restore");

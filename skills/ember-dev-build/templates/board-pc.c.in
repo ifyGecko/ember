@@ -209,7 +209,7 @@ static void a20m_all(void *ctx, unsigned input, int level)
     (void)input;
     board *b = ctx;
     for (unsigned i = 0; i < b->ncpu; i++)
-        uam_cpu_irq_sink(uam_machine_cpu(b->m, i), UAM_X86_IRQ_A20M, level);
+        uam_cpu_irq_sink(uam_machine_hart(b->m, i), UAM_X86_IRQ_A20M, level);
 }
 
 static void smi_all(void *ctx, unsigned input, int level)
@@ -217,7 +217,7 @@ static void smi_all(void *ctx, unsigned input, int level)
     (void)input;
     board *b = ctx;
     for (unsigned i = 0; i < b->ncpu; i++)
-        uam_cpu_irq_sink(uam_machine_cpu(b->m, i), UAM_X86_IRQ_SMI, level);
+        uam_cpu_irq_sink(uam_machine_hart(b->m, i), UAM_X86_IRQ_SMI, level);
 }
 
 /* ---- construction helpers ----------------------------------------------------- */
@@ -425,7 +425,7 @@ static uam_status build(uam_machine *m, const uam_board_config *cfg)
     isa->pic = pic;
     isa->ioapic = ioapic;
     for (unsigned i = 0; i < b->ncpu; i++) {
-        uam_cpu *cpu = uam_machine_cpu(m, i);
+        uam_hart *hart = uam_machine_hart(m, i);
         snprintf(b->lapic_name[i], sizeof(b->lapic_name[i]), i ? "lapic%u" : "lapic", i);
         uam_device *l = uam_lapic_create(b->lapic_name[i], uam_machine_clock(m), BOARD_TICK_HZ, apic_hz,
                                          (uint8_t)i);
@@ -434,12 +434,12 @@ static uam_status build(uam_machine *m, const uam_board_config *cfg)
         b->lapic[i] = l;
         b->pcpu[i] = (board_cpu){ b, i };
         uam_lapic_set_eoi_hook(l, uam_ioapic_eoi, ioapic);
-        uam_lapic_set_startup(l, uam_x86_sipi, cpu);
-        uam_lapic_set_tsc(l, uam_x86_read_tsc, cpu);
-        uam_signal_connect(uam_lapic_intr_line(l), uam_cpu_irq_sink, cpu, UAM_X86_IRQ_INTR);
-        uam_signal_connect(uam_lapic_nmi_line(l), uam_cpu_irq_sink, cpu, UAM_X86_IRQ_NMI);
-        uam_signal_connect(uam_lapic_smi_line(l), uam_cpu_irq_sink, cpu, UAM_X86_IRQ_SMI);
-        uam_signal_connect(uam_lapic_init_line(l), uam_cpu_irq_sink, cpu, UAM_X86_IRQ_INIT);
+        uam_lapic_set_startup(l, uam_x86_sipi, hart);
+        uam_lapic_set_tsc(l, uam_x86_read_tsc, hart);
+        uam_signal_connect(uam_lapic_intr_line(l), uam_cpu_irq_sink, hart, UAM_X86_IRQ_INTR);
+        uam_signal_connect(uam_lapic_nmi_line(l), uam_cpu_irq_sink, hart, UAM_X86_IRQ_NMI);
+        uam_signal_connect(uam_lapic_smi_line(l), uam_cpu_irq_sink, hart, UAM_X86_IRQ_SMI);
+        uam_signal_connect(uam_lapic_init_line(l), uam_cpu_irq_sink, hart, UAM_X86_IRQ_INIT);
     }
     /* every processor sees its own APIC at the register page */
     uam_device *lwin = b->ncpu == 1 ? b->lapic[0]
@@ -556,17 +556,17 @@ static uam_status build(uam_machine *m, const uam_board_config *cfg)
     const char *chk = uam_board_config_option(cfg, "smm-code-chk");
     const char *blocked = uam_board_config_option(cfg, "smm-blocked");
     const char *confine = uam_board_config_option(cfg, "smm-confine");
-    uam_cpu *pkg[BOARD_MAX_CPUS];   /* every processor in one package */
+    uam_hart *pkg[BOARD_MAX_CPUS];   /* every processor in one package */
     for (unsigned i = 0; i < b->ncpu; i++) {
-        uam_cpu *cpu = uam_machine_cpu(m, i);
-        pkg[i] = cpu;
+        uam_hart *hart = uam_machine_hart(m, i);
+        pkg[i] = hart;
         uam_x86_platform plat = { .ctx = &b->pcpu[i], .inta = board_inta, .rdmsr = board_rdmsr,
                                   .wrmsr = board_wrmsr, .smm_changed = board_smm_changed };
-        uam_x86_set_platform(cpu, &plat);
-        uam_x86_set_msr_policy(cpu, mp && strcmp(mp, "gp") == 0 ? UAM_X86_MSR_GP : UAM_X86_MSR_STORE,
+        uam_x86_set_platform(hart, &plat);
+        uam_x86_set_msr_policy(hart, mp && strcmp(mp, "gp") == 0 ? UAM_X86_MSR_GP : UAM_X86_MSR_STORE,
                                mt && strcmp(mt, "0") != 0);
         uam_x86_cpuid_info id;
-        uam_x86_get_cpuid(cpu, &id);
+        uam_x86_get_cpuid(hart, &id);
         if (BOARD_CPU_VENDOR[0])
             snprintf(id.vendor, sizeof(id.vendor), "%s", BOARD_CPU_VENDOR);
         if (BOARD_CPU_SIGNATURE)
@@ -579,9 +579,9 @@ static uam_status build(uam_machine *m, const uam_board_config *cfg)
                        (blocked && strcmp(blocked, "0") != 0 ? UAM_X86_FEAT_SMM_BLOCKED : 0);
         id.logical_cpus = b->ncpu;
         id.initial_apic_id = i;
-        uam_x86_set_cpuid(cpu, &id);
-        uam_x86_set_smm_map(cpu, smm_map);
-        uam_x86_set_smm_confine(cpu, confine && strcmp(confine, "0") != 0);
+        uam_x86_set_cpuid(hart, &id);
+        uam_x86_set_smm_map(hart, smm_map);
+        uam_x86_set_smm_confine(hart, confine && strcmp(confine, "0") != 0);
     }
     if ((st = uam_x86_set_package(pkg, b->ncpu)) != UAM_OK)
         return st;

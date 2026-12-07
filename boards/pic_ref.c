@@ -91,7 +91,7 @@ static uam_status pic_ref_build(uam_machine *m, const uam_board_config *cfg)
     if (st != UAM_OK)
         return st;
     m->board_name = "pic-ref";
-    if ((st = uam_pic_configure(&m->cpu, &pc)) != UAM_OK)
+    if ((st = uam_pic_configure(uam_machine_hart(m, 0), &pc)) != UAM_OK)
         return st;
     /* the reset vector: the last word on baseline */
     m->reset_pc = pc.core == UAM_PIC_BASELINE ? 2u * (pc.prog_words - 1u) : 0;
@@ -146,10 +146,10 @@ static uam_status pic_ref_build(uam_machine *m, const uam_board_config *cfg)
     if (timer && (st = uam_bus_map_mmio_ex(&m->bus, "timer0", data + md->timer, UAM_GPTIMER_SIZE, timer, &over)) != UAM_OK)
         return st;
     if (pc.core != UAM_PIC_BASELINE)   /* baseline parts have no interrupts */
-        uam_signal_connect(uam_uart16550_irq_line(uart), uam_cpu_irq_sink, &m->cpu, UAM_PIC_IRQ_LOW);
+        uam_signal_connect(uam_uart16550_irq_line(uart), uam_cpu_irq_sink, uam_machine_hart(m, 0), UAM_PIC_IRQ_LOW);
     if (timer)
-        uam_signal_connect(uam_gptimer_irq(timer), uam_cpu_irq_sink, &m->cpu, UAM_PIC_IRQ_PERIPH);
-    uam_pic_set_reset_hook(&m->cpu, reset_board, m);
+        uam_signal_connect(uam_gptimer_irq(timer), uam_cpu_irq_sink, uam_machine_hart(m, 0), UAM_PIC_IRQ_PERIPH);
+    uam_pic_set_reset_hook(uam_machine_hart(m, 0), reset_board, m);
     if ((st = uam_board_add_uart_input(m, "uart0", uart)) != UAM_OK)
         return st;
 

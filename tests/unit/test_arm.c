@@ -174,7 +174,7 @@ static unsigned mode(uam_machine *m) { return (unsigned)sysr(m, ARM_SR_CPSR) & C
 /* Switch mode (and set A, I, F, E) through the CPSR's control fields. */
 static void to_mode(uam_machine *m, uint32_t cpsr) { sysw(m, CPSR_W, cpsr); }
 static uint32_t cpsr_e(uam_machine *m) { return is_be(m) ? CPSR_E : 0; }
-static void line(uam_machine *m, unsigned n, int level) { uam_cpu_irq_sink(&m->cpu, n, level); }
+static void line(uam_machine *m, unsigned n, int level) { uam_cpu_irq_sink(uam_machine_hart(m, 0), n, level); }
 static bool take(uam_machine *m) { return m->cpu.isa->irq_take(&m->cpu); }
 static bool wake(uam_machine *m) { return m->cpu.isa->irq_wakeup(&m->cpu); }
 static void run(uam_machine *m, uint32_t pc, uint64_t n)
@@ -257,10 +257,10 @@ static void test_reset(void)
     cfg.cntfrq = 24000000u;
     CHECK(uam_machine_init(&m, &uam_isa_arm) == UAM_OK, "init");
     CHECK(uam_machine_add_cpus(&m, 1) == UAM_OK, "a second processor");
-    CHECK(uam_arm_configure(&m.cpu, NULL) == UAM_ERR_INVALID, "configure needs a model");
+    CHECK(uam_arm_configure(uam_machine_hart(&m, 0), NULL) == UAM_ERR_INVALID, "configure needs a model");
     CHECK(uam_arm_configure(NULL, &cfg) == UAM_ERR_INVALID, "and a hart");
     for (unsigned i = 0; i < 2; i++)
-        CHECK(uam_arm_configure(uam_machine_cpu(&m, i), &cfg) == UAM_OK, "configure %u", i);
+        CHECK(uam_arm_configure(uam_machine_hart(&m, i), &cfg) == UAM_OK, "configure %u", i);
     uam_machine_reset(&m, 0);
     EQ64(sysr(&m, MIDR), 0x410FC075u, "the board's MIDR");
     EQ64(sysr(&m, CNTFRQ), 24000000u, "the board's CNTFRQ");
@@ -273,8 +273,8 @@ static void test_reset(void)
     uam_machine_fini(&m);
 
     CHECK(uam_machine_init(&m, &uam_isa_z80) == UAM_OK, "a Z80");
-    CHECK(uam_arm_configure(&m.cpu, &cfg) == UAM_ERR_INVALID, "an ARM model on a Z80");
-    CHECK(uam_arm_set_timer_sink(&m.cpu, NULL, NULL) == UAM_ERR_INVALID, "no timer sink on a Z80");
+    CHECK(uam_arm_configure(uam_machine_hart(&m, 0), &cfg) == UAM_ERR_INVALID, "an ARM model on a Z80");
+    CHECK(uam_arm_set_timer_sink(uam_machine_hart(&m, 0), NULL, NULL) == UAM_ERR_INVALID, "no timer sink on a Z80");
     uam_machine_fini(&m);
 }
 
@@ -637,7 +637,7 @@ static uam_hook_action it_hook_fn(void *ctx, uam_cpu *cpu, uint64_t pc)
     if (!h->hits++)
         h->seen = end_of(hook_m);
     if (h->raise)
-        uam_cpu_irq_sink(cpu, UAM_ARM_IRQ, h->raise == 1);
+        uam_cpu_irq_sink(uam_cpu_hart(cpu), UAM_ARM_IRQ, h->raise == 1);
     if (h->move_to)
         cpu->pc = h->move_to;
     return h->stop ? UAM_HOOK_STOP : UAM_HOOK_CONTINUE;
@@ -883,7 +883,7 @@ static void test_timer(void)
 {
     uam_machine m;
     machine(&m, &uam_isa_arm, false);
-    CHECK(uam_arm_set_timer_sink(&m.cpu, sink, NULL) == UAM_OK, "sink");
+    CHECK(uam_arm_set_timer_sink(uam_machine_hart(&m, 0), sink, NULL) == UAM_OK, "sink");
     sink_calls = 0;
     const uint64_t now = sysr(&m, CNTPCT);
     sysw(&m, CNTP_CVAL, now + 100);
@@ -1077,7 +1077,7 @@ static void test_snapshot(void)
 {
     uam_machine m;
     machine(&m, &uam_isa_arm, false);
-    CHECK(uam_arm_set_timer_sink(&m.cpu, sink, NULL) == UAM_OK, "sink");
+    CHECK(uam_arm_set_timer_sink(uam_machine_hart(&m, 0), sink, NULL) == UAM_OK, "sink");
     to_mode(&m, ARM_MODE_FIQ | CPSR_I | CPSR_F);
     setr(&m, 8, 0xF8);
     setr(&m, 13, 0xF13);
@@ -1149,7 +1149,7 @@ static void test_snapshot(void)
           "map");
     uam_machine_reset(&m2, 0);
     CHECK(uam_snapshot_restore(&m2, s) == UAM_OK, "restores into a machine of the same model");
-    CHECK(uam_arm_configure(&m2.cpu, &other) == UAM_OK, "another model");
+    CHECK(uam_arm_configure(uam_machine_hart(&m2, 0), &other) == UAM_OK, "another model");
     uam_machine_reset(&m2, 0);
     CHECK(uam_snapshot_restore(&m2, s) != UAM_OK, "a different MIDR is refused");
     uam_machine_fini(&m2);

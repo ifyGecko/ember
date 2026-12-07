@@ -82,7 +82,7 @@ static uam_status m6502_ref_build(uam_machine *m, const uam_board_config *cfg)
         return st;
     m->board_name = "6502-ref";
     m->reset_pc = ROM_BASE;
-    if ((st = uam_m6502_configure(&m->cpu, md->cfg)) != UAM_OK)
+    if ((st = uam_m6502_configure(uam_machine_hart(m, 0), md->cfg)) != UAM_OK)
         return st;
 
     /* ROM, erased (0xFF) until the image is loaded. */
@@ -111,9 +111,9 @@ static uam_status m6502_ref_build(uam_machine *m, const uam_board_config *cfg)
         || (st = uam_bus_map_mmio(&m->bus, "timer1", IO_BASE + 0x30, UAM_GPTIMER_SIZE, timer1)) != UAM_OK)
         return st;
 
-    uam_signal_connect(uam_uart16550_irq_line(uart), uam_cpu_irq_sink, &m->cpu, UART_LINE);
-    uam_signal_connect(uam_gptimer_irq(timer0), uam_cpu_irq_sink, &m->cpu, TIMER_LINE);
-    uam_signal_connect(uam_gptimer_irq(timer1), uam_cpu_irq_sink, &m->cpu, UAM_M6502_LINE_NMI);
+    uam_signal_connect(uam_uart16550_irq_line(uart), uam_cpu_irq_sink, uam_machine_hart(m, 0), UART_LINE);
+    uam_signal_connect(uam_gptimer_irq(timer0), uam_cpu_irq_sink, uam_machine_hart(m, 0), TIMER_LINE);
+    uam_signal_connect(uam_gptimer_irq(timer1), uam_cpu_irq_sink, uam_machine_hart(m, 0), UAM_M6502_LINE_NMI);
     if ((st = uam_board_add_uart_input(m, "uart0", uart)) != UAM_OK)
         return st;
 

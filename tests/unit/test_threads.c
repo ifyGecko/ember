@@ -161,7 +161,7 @@ static uint64_t xtensa_work(int idx)
     CHECK(uam_bus_map_ram(&m.bus, "ram", XT_RAM, 1u << 20) == UAM_OK, "xtensa: ram");
     jit_on(&m);
     uam_machine_reset(&m, XT_CODE);
-    const uam_xtensa_config *cfg = uam_xtensa_config_of(&m.cpu);
+    const uam_xtensa_config *cfg = uam_xtensa_config_of(uam_machine_hart(&m, 0));
     for (unsigned v = 0; v < UAM_XT_VEC__COUNT; v++) {
         const uint32_t a = cfg->vecbase + cfg->vec[v];
         xt_put(&m, a, XT_J(a, a));

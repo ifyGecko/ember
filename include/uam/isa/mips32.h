@@ -82,9 +82,9 @@ extern const uam_mips_config uam_mips_umips_ref;
 extern const uam_mips_config uam_mips_mz_ref;
 
 /* Select the CPU model of a MIPS hart. Takes effect at the next reset.
- * Returns UAM_ERR_INVALID if cpu is not a MIPS32 hart, cfg is malformed, or the hart has
+ * Returns UAM_ERR_INVALID if hart is not a MIPS32 hart, cfg is malformed, or the hart has
  * run (its code was translated for the model in effect). */
-uam_status uam_mips_configure(uam_cpu *cpu, const uam_mips_config *cfg);
+uam_status uam_mips_configure(uam_hart *hart, const uam_mips_config *cfg);
 
 /*
  * External interrupt controller (Config3.VEIC). The controller presents its
@@ -93,16 +93,16 @@ uam_status uam_mips_configure(uam_cpu *cpu, const uam_mips_config *cfg);
  * UAM_MIPS_EIC_NO_OFFSET: 0x200 + vector * IntCtl.VS spacing), and the shadow set
  * to use. The hart takes it when RIPL > Status.IPL with interrupts enabled; with
  * Cause.IV = 0 it enters at the general exception vector. Call it whenever the
- * request changes (`cpu` is the uam_cpu, as a signal sink's context is).
+ * request changes (`hart` is the uam_hart, as a signal sink's context is).
  */
 #define UAM_MIPS_EIC_NO_OFFSET 0xFFFFFFFFu
-void uam_mips_eic_input(void *cpu, unsigned ripl, unsigned vector, uint32_t offset,
+void uam_mips_eic_input(void *hart, unsigned ripl, unsigned vector, uint32_t offset,
                         unsigned shadow_set);
 
 /* Requests the processor itself raises, for an external interrupt controller to
  * take as inputs: the Count/Compare timer and the software interrupts Cause.IP0/1.
  * (Without an external controller they are internal and need no wiring.) */
-uam_signal *uam_mips_timer_line(uam_cpu *cpu);
-uam_signal *uam_mips_swint_line(uam_cpu *cpu, unsigned n);
+uam_signal *uam_mips_timer_line(uam_hart *hart);
+uam_signal *uam_mips_swint_line(uam_hart *hart, unsigned n);
 
 #endif /* UAM_ISA_MIPS32_H */

@@ -424,7 +424,7 @@ static void cmd_irq(uam_monitor_call *c, void *ctx)
         return;
     }
     int level = vt[0] == '1';
-    uam_cpu_irq_sink(uam_monitor_cpu(c), (unsigned)line, level);
+    uam_cpu_irq_sink(uam_cpu_hart(uam_monitor_cpu(c)), (unsigned)line, level);
     unsigned k = 0;
     while (k < st->n_irq && !(st->irq[k].cpu == cpu && st->irq[k].line == line))
         k++;

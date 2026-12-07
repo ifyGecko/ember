@@ -162,7 +162,7 @@ static uint32_t csrr(uam_cpu *c, uint32_t csr)
     CHECK(c->isa->sysreg_read(c, csr, &v) == UAM_OK, "read CSR 0x%x", (unsigned)csr);
     return (uint32_t)v;
 }
-static void line(uam_machine *m, unsigned n, int level) { uam_cpu_irq_sink(&m->cpu, n, level); }
+static void line(uam_machine *m, unsigned n, int level) { uam_cpu_irq_sink(uam_machine_hart(m, 0), n, level); }
 static bool take(uam_machine *m) { return m->cpu.isa->irq_take(&m->cpu); }
 static bool wake(uam_machine *m) { return m->cpu.isa->irq_wakeup(&m->cpu); }
 static uint64_t lines_taken(uam_machine *m) { return m->cpu.isa->irq_lines(&m->cpu); }
@@ -606,8 +606,8 @@ static uam_device *add_clint(uam_machine *m, unsigned harts)
     CHECK(d != NULL, "CLINT");
     CHECK(uam_machine_add_device(m, d) == UAM_OK, "place the device");
     CHECK(uam_bus_map_mmio(&m->bus, "clint", CLINT, UAM_CLINT_SIZE, d) == UAM_OK, "map CLINT");
-    uam_signal_connect(uam_clint_msip_line(d), uam_cpu_irq_sink, &m->cpu, MSI);
-    uam_signal_connect(uam_clint_mtip_line(d), uam_cpu_irq_sink, &m->cpu, MTI);
+    uam_signal_connect(uam_clint_msip_line(d), uam_cpu_irq_sink, uam_machine_hart(m, 0), MSI);
+    uam_signal_connect(uam_clint_mtip_line(d), uam_cpu_irq_sink, uam_machine_hart(m, 0), MTI);
     return d;
 }
 

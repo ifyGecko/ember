@@ -47,9 +47,9 @@
 #define PPC_MAX_CPUS   8u
 
 /* The watchdog's reset: WRC 1 resets the processors, 2 and 3 the whole machine. */
-static void watchdog_reset(void *ctx, uam_cpu *cpu, unsigned kind)
+static void watchdog_reset(void *ctx, uam_hart *hart, unsigned kind)
 {
-    (void)cpu;
+    (void)hart;
     uam_machine_reset_sink(ctx, kind == 1 ? UAM_RESET_CPU : UAM_RESET_SYSTEM, 1);
 }
 
@@ -77,9 +77,9 @@ static uam_status ppc_ref_build(uam_machine *m, const uam_board_config *cfg)
     if (booke) {
         m->reset_pc = 0xfffffffcu;
         for (unsigned i = 0; i < ncpu; i++) {
-            uam_cpu *cpu = uam_machine_cpu(m, i);
-            if ((st = uam_ppc_configure(cpu, &uam_ppc_booke_ref)) != UAM_OK
-                || (st = uam_ppc_set_reset_sink(cpu, watchdog_reset, m)) != UAM_OK)
+            uam_hart *hart = uam_machine_hart(m, i);
+            if ((st = uam_ppc_configure(hart, &uam_ppc_booke_ref)) != UAM_OK
+                || (st = uam_ppc_set_reset_sink(hart, watchdog_reset, m)) != UAM_OK)
                 return st;
         }
     }
@@ -102,7 +102,7 @@ static uam_status ppc_ref_build(uam_machine *m, const uam_board_config *cfg)
     if ((st = uam_bus_map_mmio(&m->bus, "uart0", PPC_UART_BASE, 8, uart)) != UAM_OK
         || (st = uam_bus_map_mmio(&m->bus, "test", PPC_TEST_BASE, 0x10, test)) != UAM_OK)
         return st;
-    uam_signal_connect(uam_uart16550_irq_line(uart), uam_cpu_irq_sink, &m->cpu, PPC_UART_IRQ);
+    uam_signal_connect(uam_uart16550_irq_line(uart), uam_cpu_irq_sink, uam_machine_hart(m, 0), PPC_UART_IRQ);
 
     if (ncpu > 1) {
         uam_device *ipi = uam_ipi_create("ipi", ncpu);
@@ -113,7 +113,7 @@ static uam_status ppc_ref_build(uam_machine *m, const uam_board_config *cfg)
         if ((st = uam_bus_map_mmio(&m->bus, "ipi", PPC_IPI_BASE, UAM_IPI_SIZE, ipi)) != UAM_OK)
             return st;
         for (unsigned i = 0; i < ncpu; i++)
-            uam_signal_connect(uam_ipi_line(ipi, i), uam_cpu_irq_sink, uam_machine_cpu(m, i),
+            uam_signal_connect(uam_ipi_line(ipi, i), uam_cpu_irq_sink, uam_machine_hart(m, i),
                                PPC_IPI_IRQ);
     }
     if ((st = uam_board_add_uart_input(m, "uart0", uart)) != UAM_OK)

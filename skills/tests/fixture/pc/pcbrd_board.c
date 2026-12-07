@@ -187,9 +187,9 @@ static bool board_rdmsr(void *ctx, uint32_t msr, uint64_t *val)
 static void board_smram_window(void *ctx, unsigned slot, uint64_t base, uint64_t size,
                                bool data_closed)
 {
-    uam_cpu *c;
-    for (unsigned i = 0; (c = uam_machine_cpu(ctx, i)) != NULL; i++)
-        uam_x86_set_smram_window(c, slot, base, size, data_closed ? UAM_X86_SMRAM_DATA_CLOSED : 0);
+    uam_hart *h;
+    for (unsigned i = 0; (h = uam_machine_hart(ctx, i)) != NULL; i++)
+        uam_x86_set_smram_window(h, slot, base, size, data_closed ? UAM_X86_SMRAM_DATA_CLOSED : 0);
 }
 
 static int pic_inta(void *ctx) { return uam_i8259_inta(ctx); }
@@ -217,7 +217,7 @@ static void a20m_all(void *ctx, unsigned input, int level)
     (void)input;
     board *b = ctx;
     for (unsigned i = 0; i < b->ncpu; i++)
-        uam_cpu_irq_sink(uam_machine_cpu(b->m, i), UAM_X86_IRQ_A20M, level);
+        uam_cpu_irq_sink(uam_machine_hart(b->m, i), UAM_X86_IRQ_A20M, level);
 }
 
 static void smi_all(void *ctx, unsigned input, int level)
@@ -225,7 +225,7 @@ static void smi_all(void *ctx, unsigned input, int level)
     (void)input;
     board *b = ctx;
     for (unsigned i = 0; i < b->ncpu; i++)
-        uam_cpu_irq_sink(uam_machine_cpu(b->m, i), UAM_X86_IRQ_SMI, level);
+        uam_cpu_irq_sink(uam_machine_hart(b->m, i), UAM_X86_IRQ_SMI, level);
 }
 
 /* ---- construction helpers ----------------------------------------------------- */
@@ -467,7 +467,7 @@ static uam_status build(uam_machine *m, const uam_board_config *cfg)
     isa->pic = pic;
     isa->ioapic = ioapic;
     for (unsigned i = 0; i < b->ncpu; i++) {
-        uam_cpu *cpu = uam_machine_cpu(m, i);
+        uam_hart *hart = uam_machine_hart(m, i);
         snprintf(b->lapic_name[i], sizeof(b->lapic_name[i]), i ? "lapic%u" : "lapic", i);
         uam_device *l = uam_lapic_create(b->lapic_name[i], uam_machine_clock(m), BOARD_TICK_HZ, apic_hz,
                                          (uint8_t)i);
@@ -476,12 +476,12 @@ static uam_status build(uam_machine *m, const uam_board_config *cfg)
         b->lapic[i] = l;
         b->pcpu[i] = (board_cpu){ b, i };
         uam_lapic_set_eoi_hook(l, uam_ioapic_eoi, ioapic);
-        uam_lapic_set_startup(l, uam_x86_sipi, cpu);
-        uam_lapic_set_tsc(l, uam_x86_read_tsc, cpu);
-        uam_signal_connect(uam_lapic_intr_line(l), uam_cpu_irq_sink, cpu, UAM_X86_IRQ_INTR);
-        uam_signal_connect(uam_lapic_nmi_line(l), uam_cpu_irq_sink, cpu, UAM_X86_IRQ_NMI);
-        uam_signal_connect(uam_lapic_smi_line(l), uam_cpu_irq_sink, cpu, UAM_X86_IRQ_SMI);
-        uam_signal_connect(uam_lapic_init_line(l), uam_cpu_irq_sink, cpu, UAM_X86_IRQ_INIT);
+        uam_lapic_set_startup(l, uam_x86_sipi, hart);
+        uam_lapic_set_tsc(l, uam_x86_read_tsc, hart);
+        uam_signal_connect(uam_lapic_intr_line(l), uam_cpu_irq_sink, hart, UAM_X86_IRQ_INTR);
+        uam_signal_connect(uam_lapic_nmi_line(l), uam_cpu_irq_sink, hart, UAM_X86_IRQ_NMI);
+        uam_signal_connect(uam_lapic_smi_line(l), uam_cpu_irq_sink, hart, UAM_X86_IRQ_SMI);
+        uam_signal_connect(uam_lapic_init_line(l), uam_cpu_irq_sink, hart, UAM_X86_IRQ_INIT);
     }
     /* every processor sees its own APIC at the register page */
     uam_device *lwin = b->ncpu == 1 ? b->lapic[0]
@@ -618,14 +618,14 @@ static uam_status build(uam_machine *m, const uam_board_config *cfg)
     const char *mt = uam_board_config_option(cfg, "msr-trace");
     const char *mp = uam_board_config_option(cfg, "msr");
     for (unsigned i = 0; i < b->ncpu; i++) {
-        uam_cpu *cpu = uam_machine_cpu(m, i);
+        uam_hart *hart = uam_machine_hart(m, i);
         uam_x86_platform plat = { .ctx = &b->pcpu[i], .inta = board_inta, .rdmsr = board_rdmsr,
                                   .wrmsr = board_wrmsr };
-        uam_x86_set_platform(cpu, &plat);
-        uam_x86_set_msr_policy(cpu, mp && strcmp(mp, "gp") == 0 ? UAM_X86_MSR_GP : UAM_X86_MSR_STORE,
+        uam_x86_set_platform(hart, &plat);
+        uam_x86_set_msr_policy(hart, mp && strcmp(mp, "gp") == 0 ? UAM_X86_MSR_GP : UAM_X86_MSR_STORE,
                                mt && strcmp(mt, "0") != 0);
         uam_x86_cpuid_info id;
-        uam_x86_get_cpuid(cpu, &id);
+        uam_x86_get_cpuid(hart, &id);
         if (BOARD_CPU_VENDOR[0])
             snprintf(id.vendor, sizeof(id.vendor), "%s", BOARD_CPU_VENDOR);
         if (BOARD_CPU_SIGNATURE)
@@ -636,7 +636,7 @@ static uam_status build(uam_machine *m, const uam_board_config *cfg)
         id.features |= UAM_X86_FEAT_X2APIC | UAM_X86_FEAT_TSC_DEADLINE;
         id.logical_cpus = b->ncpu;
         id.initial_apic_id = i;
-        uam_x86_set_cpuid(cpu, &id);
+        uam_x86_set_cpuid(hart, &id);
     }
 
     /* Addresses no region claims: master abort as on a PC (reads all ones, writes dropped),

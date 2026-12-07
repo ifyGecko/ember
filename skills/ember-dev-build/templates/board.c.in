@@ -29,7 +29,7 @@
  * tells them apart by its architectural number (MIPS EBase.CPUNum, RISC-V mhartid, ARM
  * MPIDR.Aff0, PowerPC PIR, Xtensa PRID) and parks the ones it does not use. Per-processor
  * interrupts (an IPI block, per-hart timer lines) are board wiring: one connection per
- * uam_machine_cpu(m, i). 1: an architecture with one processor per board. */
+ * uam_machine_hart(m, i). 1: an architecture with one processor per board. */
 #define BOARD_MAX_CPUS   @MAX_CPUS@u
 
 /* Catch-alls over EVERY RECON MMIO window (physical), mapped under the real devices at
