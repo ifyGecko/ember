@@ -25,6 +25,7 @@
 
 #include "uam/host.h"
 #include "uam/machine.h"
+#include "uam/machine_core.h"   /* uam_machine_sched: link.h binds a node to a uam_sched */
 
 typedef struct hport {
     unsigned member, port, bus;
@@ -652,7 +653,7 @@ void uam_link_world_destroy(uam_link_world *w)
 
 uam_status uam_link_world_add(uam_link_world *w, uam_machine *m, uam_link_node *n)
 {
-    if (!m || !n || uam_link_node_sched(n) != &m->sched)
+    if (!m || !n || uam_link_node_sched(n) != uam_machine_sched(m))
         return UAM_ERR_INVALID;
     wnode *nn = realloc(w->nodes, (w->n_nodes + 1) * sizeof(*nn));
     if (!nn)
@@ -675,7 +676,7 @@ uam_stop_reason uam_link_world_reason(const uam_link_world *w, unsigned index)
 /* The earliest timer of a machine, or UINT64_MAX. */
 static uint64_t next_event(const wnode *wn)
 {
-    return uam_sched_next(&wn->m->sched);
+    return uam_clock_next(uam_machine_clock(wn->m));
 }
 
 bool uam_link_world_run(uam_link_world *w, uint64_t until_time)
@@ -702,7 +703,7 @@ bool uam_link_world_run(uam_link_world *w, uint64_t until_time)
             if (wn->done || wn->parked)
                 continue;
             any = true;
-            uint64_t now = uam_sched_now(&wn->m->sched);
+            uint64_t now = uam_clock_now(uam_machine_clock(wn->m));
             uint64_t t = uam_link_node_time(wn->n);
             if (until_time != UAM_LINK_NEVER && t >= until_time)
                 continue;
@@ -716,22 +717,21 @@ bool uam_link_world_run(uam_link_world *w, uint64_t until_time)
         if (pick < 0)
             return !any;         /* true: every machine stopped or waits for ever */
         wnode *wn = &w->nodes[pick];
-        uam_exec *x = &wn->m->exec;
-        uint64_t saved = x->max_time, limit = uam_link_node_grant_tick(wn->n);
+        uint64_t saved = uam_machine_max_time(wn->m), limit = uam_link_node_grant_tick(wn->n);
         uint64_t until_tick = until_time == UAM_LINK_NEVER ? UINT64_MAX
                                                            : uam_link_node_to_ticks(wn->n, until_time);
         if (until_tick < limit)
             limit = until_tick;
         if (saved && saved < limit)
             limit = saved;
-        x->max_time = limit == UINT64_MAX ? 0 : limit;
-        uam_stop_reason r = uam_exec_run(x, timed ? 0 : w->slice);   /* 0: no instruction budget */
-        x->max_time = saved;
+        uam_machine_set_max_time(wn->m, limit == UINT64_MAX ? 0 : limit);
+        uam_stop_reason r = uam_machine_run(wn->m, timed ? 0 : w->slice);   /* 0: no instruction budget */
+        uam_machine_set_max_time(wn->m, saved);
         switch (r) {
         case UAM_STOP_INSN_LIMIT:
             break;
         case UAM_STOP_TIME_LIMIT:
-            if (saved && uam_sched_now(&wn->m->sched) >= saved) {
+            if (saved && uam_clock_now(uam_machine_clock(wn->m)) >= saved) {
                 wn->done = true;
                 wn->reason = r;
             }
