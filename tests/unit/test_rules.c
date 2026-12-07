@@ -516,8 +516,9 @@ static void test_access(bool jit)
     add(rs, "write=p:0x8004,len=4,name=halt,stop");
     uam_stop_reason why = uam_exec_run(uam_machine_exec(m, 0), 5000);
     uam_rule_stop rsn = { 0 };
-    CHECK(why == UAM_STOP_HOOK && uam_machine_cpu(m, 0)->pc == WAIT && uam_machine_cpu(m, 0)->icount == 5, "%s: access stop: %s at "
-          "0x%llx", md, uam_stop_reason_str(why), (unsigned long long)uam_machine_cpu(m, 0)->pc);
+    CHECK(why == UAM_STOP_HOOK && uam_machine_cpu(m, 0)->pc == WAIT && uam_machine_cpu(m, 0)->icount == 5,
+          "%s: access stop: %s at 0x%llx", md, uam_stop_reason_str(why),
+          (unsigned long long)uam_machine_cpu(m, 0)->pc);
     CHECK(uam_rules_last_stop(rs, &rsn) && !strcmp(rsn.name, "halt") && rsn.pc == 0x10
           && rsn.icount == 5, "%s: access stop's record", md);
     run(m, 100, "after the access stop", jit);
@@ -553,8 +554,10 @@ static void test_access(bool jit)
     run(m, 5000, "unarmed", jit);
     CHECK(reg(m, 0, "s2") == 0 && info(rs, r).arrivals == 0, "%s: an unarmed rule ran", md);
     char err[256] = "";
-    CHECK(uam_rules_arm(rs, err, sizeof(err)) == UAM_OK && uam_machine_bus(m)->n_watches == 1, "%s: arm: %s", md, err);
-    CHECK(uam_rules_arm(rs, err, sizeof(err)) == UAM_OK && uam_machine_bus(m)->n_watches == 1, "%s: arm again", md);
+    CHECK(uam_rules_arm(rs, err, sizeof(err)) == UAM_OK && uam_machine_bus(m)->n_watches == 1,
+          "%s: arm: %s", md, err);
+    CHECK(uam_rules_arm(rs, err, sizeof(err)) == UAM_OK && uam_machine_bus(m)->n_watches == 1,
+          "%s: arm again", md);
     tm_free(m);
     uam_rules_free(rs);
 
@@ -594,7 +597,8 @@ static void test_delay(bool jit)
     while (reg(m, 0, "s2") == 0 && uam_machine_cpu(m, 0)->icount < 200)
         uam_exec_run(uam_machine_exec(m, 0), 1);
     done_at[jit] = uam_machine_cpu(m, 0)->icount;
-    CHECK(uam_machine_cpu(m, 0)->icount > 105 && uam_machine_cpu(m, 0)->icount <= 112 && word(m, WORD_PA, 4) == 0x55,
+    CHECK(uam_machine_cpu(m, 0)->icount > 105 && uam_machine_cpu(m, 0)->icount <= 112
+          && word(m, WORD_PA, 4) == 0x55,
           "%s: the wait ended at instruction %llu", md, (unsigned long long)uam_machine_cpu(m, 0)->icount);
     CHECK(!jit || done_at[0] == done_at[1], "the delay ends at instruction %llu on the "
           "interpreter and %llu on the JIT", (unsigned long long)done_at[0],

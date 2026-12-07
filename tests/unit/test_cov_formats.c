@@ -101,7 +101,8 @@ static uint8_t *run_emits(const emit *e, size_t n, uint32_t map_size, const uam_
     uam_cov_state cs;
     uam_cov_state_init(&cs, map, map_size, h);
     char err[128];
-    CHECK(uam_exec_set_coverage(uam_machine_exec(m, 0), sites, n, &cs, err, sizeof(err)) == UAM_OK, "sites: %s", err);
+    CHECK(uam_exec_set_coverage(uam_machine_exec(m, 0), sites, n, &cs, err, sizeof(err)) == UAM_OK,
+          "sites: %s", err);
     uam_stop_reason why = uam_exec_run(uam_machine_exec(m, 0), 10 * n + 100);
     CHECK(why == UAM_STOP_HOOK && uam_machine_cpu(m, 0)->pc == CODE_BASE + 4 * n, "ran to the end (%s)",
           uam_stop_reason_str(why));

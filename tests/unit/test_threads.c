@@ -228,7 +228,8 @@ static void test_ppc_broadcast(void)
     uam_cpu *a1 = uam_machine_cpu(a, 1);
     a1->pc = PPC_CODE + 0x10;
     const uint64_t a1_moves = xlate_moves(a1);
-    const uint64_t b0_moves = xlate_moves(uam_machine_cpu(b, 0)), b1_moves = xlate_moves(uam_machine_cpu(b, 1));
+    const uint64_t b0_moves = xlate_moves(uam_machine_cpu(b, 0));
+    const uint64_t b1_moves = xlate_moves(uam_machine_cpu(b, 1));
     uam_exec_run(uam_machine_exec(a, 0), 1000);
     CHECK(xlate_moves(a1) != a1_moves, "ppc: tlbie on processor 0 reaches processor 1");
     CHECK(xlate_moves(uam_machine_cpu(b, 0)) == b0_moves && xlate_moves(uam_machine_cpu(b, 1)) == b1_moves,

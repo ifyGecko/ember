@@ -188,7 +188,8 @@ static void test_return_guard(const prog *p, backend bk)
         uam_guard_hit_format(h, line, sizeof(line));
         CHECK(strstr(line, "which no call returns to") != NULL, "%s: report '%s'", tag, line);
     }
-    EQ64(uam_machine_cpu(m, 0)->pc, p->bad_target, tag);   /* the return happened; the run stopped behind it */
+    /* the return happened; the run stopped behind it */
+    EQ64(uam_machine_cpu(m, 0)->pc, p->bad_target, tag);
     const uam_frame_state *fs = uam_machine_frames(m, 0);
     CHECK(fs != NULL, "%s: no frame state", tag);
     if (fs) {
@@ -214,18 +215,21 @@ static void test_return_modes(const prog *p, backend bk)
     {
         uam_machine *m = machine_for(p, bk);
         CHECK(uam_machine_track_calls(m, true) == UAM_OK, "%s: tracking on", tag);
-        CHECK(uam_exec_run(uam_machine_exec(m, 0), 200) == UAM_STOP_INSN_LIMIT, "%s: tracking alone stopped the run", tag);
+        CHECK(uam_exec_run(uam_machine_exec(m, 0), 200) == UAM_STOP_INSN_LIMIT,
+              "%s: tracking alone stopped the run", tag);
         EQ64(uam_machine_guard_hits(m), 0, tag);
         CHECK(uam_machine_frames(m, 0)->bad_returns >= 1, "%s: the bad return was not counted", tag);
         CHECK(uam_machine_track_calls(m, false) == UAM_OK && !uam_machine_frames(m, 0), "%s: off", tag);
-        CHECK(uam_exec_run(uam_machine_exec(m, 0), 200) == UAM_STOP_INSN_LIMIT, "%s: runs on without tracking", tag);
+        CHECK(uam_exec_run(uam_machine_exec(m, 0), 200) == UAM_STOP_INSN_LIMIT,
+              "%s: runs on without tracking", tag);
         tm_free(m);
     }
     {
         uam_machine *m = machine_for(p, bk);
         CHECK(uam_machine_guard_returns(m, true, UAM_GUARD_STOP) == UAM_OK, "%s: guard on", tag);
         CHECK(uam_machine_add_return_site(m, p->bad_target) == UAM_OK, "%s: add site", tag);
-        CHECK(uam_exec_run(uam_machine_exec(m, 0), 200) == UAM_STOP_INSN_LIMIT, "%s: a named target stopped the run", tag);
+        CHECK(uam_exec_run(uam_machine_exec(m, 0), 200) == UAM_STOP_INSN_LIMIT,
+              "%s: a named target stopped the run", tag);
         EQ64(uam_machine_guard_hits(m), 0, tag);
         tm_free(m);
     }
@@ -233,7 +237,8 @@ static void test_return_modes(const prog *p, backend bk)
         uam_machine *m = machine_for(p, bk);
         uam_machine_set_guard_log(m, NULL);
         CHECK(uam_machine_guard_returns(m, true, UAM_GUARD_LOG) == UAM_OK, "%s: log on", tag);
-        CHECK(uam_exec_run(uam_machine_exec(m, 0), 200) == UAM_STOP_INSN_LIMIT, "%s: LOG stopped the run", tag);
+        CHECK(uam_exec_run(uam_machine_exec(m, 0), 200) == UAM_STOP_INSN_LIMIT,
+              "%s: LOG stopped the run", tag);
         EQ64(uam_machine_guard_hits(m), 1, tag);   /* each address once */
         tm_free(m);
     }
@@ -300,7 +305,8 @@ static void test_frames_shapes(backend bk)
         p.n = 12;
         uam_machine *m = machine_for(&p, bk);
         CHECK(uam_machine_guard_returns(m, true, UAM_GUARD_STOP) == UAM_OK, "recursion: guard on");
-        CHECK(uam_exec_run(uam_machine_exec(m, 0), 20000) == UAM_STOP_INSN_LIMIT, "%s: recursion stopped the run", bk_name[bk]);
+        CHECK(uam_exec_run(uam_machine_exec(m, 0), 20000) == UAM_STOP_INSN_LIMIT,
+              "%s: recursion stopped the run", bk_name[bk]);
         EQ64(uam_machine_cpu(m, 0)->pc, p.base + 0x0C, "recursion: back in main");
         const uam_frame_state *fs = uam_machine_frames(m, 0);
         EQ64(uam_machine_guard_hits(m), 0, "recursion: hits");
@@ -327,7 +333,8 @@ static void test_frames_shapes(backend bk)
         uam_frame bt[4];
         EQ64(uam_machine_backtrace(m, 0, bt, 4), 1, "conditional: one frame in f");
         EQ64(bt[0].ret, p.base + 0x0C, "conditional: the taken call's return address");
-        CHECK(uam_exec_run(uam_machine_exec(m, 0), 200) == UAM_STOP_INSN_LIMIT, "%s: conditional stopped the run", bk_name[bk]);
+        CHECK(uam_exec_run(uam_machine_exec(m, 0), 200) == UAM_STOP_INSN_LIMIT,
+              "%s: conditional stopped the run", bk_name[bk]);
         const uam_frame_state *fs = uam_machine_frames(m, 0);
         EQ64(uam_machine_guard_hits(m), 0, "conditional: hits");
         EQ64(fs->bad_returns + fs->resyncs, 0, "conditional: every return matched");
@@ -438,7 +445,8 @@ static void test_checked_watch(void)
     CHECK(m, "init");
     CHECK(uam_bus_map_ram(uam_machine_bus(m), "ram", 0, 1 << 20) == UAM_OK, "ram");
     chk c = { .lo = 0x2010, .hi = 0x2020 };
-    const int id = uam_bus_add_check(uam_machine_bus(m), 0x2000, 0x100, UAM_WATCH_READ | UAM_WATCH_WRITE, chk_fn, &c);
+    const int id = uam_bus_add_check(uam_machine_bus(m), 0x2000, 0x100, UAM_WATCH_READ | UAM_WATCH_WRITE,
+                                     chk_fn, &c);
     CHECK(id > 0, "add check");
     CHECK(uam_bus_add_check(uam_machine_bus(m), 0x2000, 0x100, UAM_WATCH_FAULT, chk_fn, &c) < 0, "bad kinds");
     uint64_t v = 0;
@@ -447,7 +455,8 @@ static void test_checked_watch(void)
     EQ64(c.asked, 2, "asked twice");
     CHECK(uam_bus_write(uam_machine_bus(m), 0x2010, 4, 0, 1) == UAM_ERR_FAULT, "refused write");
     CHECK(uam_bus_read(uam_machine_bus(m), 0x201C, 4, 0, &v) == UAM_ERR_FAULT, "refused read");
-    CHECK(uam_bus_read(uam_machine_bus(m), 0x2010, 4, UAM_ACC_DEBUG, &v) == UAM_OK && v == 0, "debug reads are not asked");
+    CHECK(uam_bus_read(uam_machine_bus(m), 0x2010, 4, UAM_ACC_DEBUG, &v) == UAM_OK && v == 0,
+          "debug reads are not asked");
     EQ64(c.asked, 4, "asked for guest accesses only");
     CHECK(uam_bus_read(uam_machine_bus(m), 0x3000, 4, 0, &v) == UAM_OK, "outside the watch");
     EQ64(c.asked, 4, "not asked outside");
@@ -481,7 +490,8 @@ static bool hits(uam_machine *m, uint64_t addr, unsigned size, bool write, uam_g
 {
     const uint64_t before = uam_machine_guard_hits(m);
     uint64_t v = 0;
-    const uam_status st = write ? uam_bus_write(uam_machine_bus(m), addr, size, 0, 0xA5) : uam_bus_read(uam_machine_bus(m), addr, size, 0, &v);
+    uam_bus *bus = uam_machine_bus(m);
+    const uam_status st = write ? uam_bus_write(bus, addr, size, 0, 0xA5) : uam_bus_read(bus, addr, size, 0, &v);
     if (uam_machine_guard_hits(m) == before)
         return false;
     const uam_guard_hit *h = uam_machine_guard_last_hit(m);
@@ -492,7 +502,8 @@ static bool passes(uam_machine *m, uint64_t addr, unsigned size, bool write)
 {
     const uint64_t before = uam_machine_guard_hits(m);
     uint64_t v = 0;
-    const uam_status st = write ? uam_bus_write(uam_machine_bus(m), addr, size, 0, 0xA5) : uam_bus_read(uam_machine_bus(m), addr, size, 0, &v);
+    uam_bus *bus = uam_machine_bus(m);
+    const uam_status st = write ? uam_bus_write(bus, addr, size, 0, 0xA5) : uam_bus_read(bus, addr, size, 0, &v);
     return st == UAM_OK && uam_machine_guard_hits(m) == before;
 }
 
@@ -683,7 +694,8 @@ static void test_heap_realloc(void)
         const uint64_t f = uam_heap_alloc(h, 8, 0, 0);
         CHECK(uam_bus_read(uam_machine_bus(m), f, 4, 0, &v) == UAM_OK && v == 0xCDCDCDCD, "fill on alloc");
         uam_heap_free(h, f, 0);
-        CHECK(uam_bus_read(uam_machine_bus(m), f, 4, UAM_ACC_DEBUG, &v) == UAM_OK && v == 0xDDDDDDDD, "fill on free");
+        CHECK(uam_bus_read(uam_machine_bus(m), f, 4, UAM_ACC_DEBUG, &v) == UAM_OK && v == 0xDDDDDDDD,
+              "fill on free");
         uam_heap_destroy(h);
     }
     tm_free(m);

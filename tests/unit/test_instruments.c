@@ -387,7 +387,8 @@ static void test_exc_verdicts(void)
             CHECK(uam_machine_cpu(m, 0)->pc == 0x80000004u && uam_machine_exec(m, 0)->stats.exceptions == 0,
                   "case %u: not delivered, pc at the load", i);
         else
-            CHECK(uam_machine_cpu(m, 0)->pc == VECTOR && uam_machine_exec(m, 0)->stats.exceptions == 1, "case %u: delivered", i);
+            CHECK(uam_machine_cpu(m, 0)->pc == VECTOR && uam_machine_exec(m, 0)->stats.exceptions == 1,
+                  "case %u: delivered", i);
         tm_free(m);
     }
 
@@ -413,7 +414,8 @@ static void test_exc_verdicts(void)
     log_clear();
     uam_stop_reason r = uam_exec_run(uam_machine_exec(m, 0), 3);
     CHECK(!strcmp(log_buf, "ab") && r == UAM_STOP_EXC_HOOK, "b, after a, still called: %s", log_buf);
-    CHECK(uam_machine_exec(m, 0)->exc_hooks.live == 1 && uam_machine_exec(m, 0)->exc_hooks.n == 1, "a reclaimed after the round");
+    CHECK(uam_machine_exec(m, 0)->exc_hooks.live == 1 && uam_machine_exec(m, 0)->exc_hooks.n == 1,
+          "a reclaimed after the round");
     r = uam_exec_run(uam_machine_exec(m, 0), 3);
     CHECK(!strcmp(log_buf, "abb") && r == UAM_STOP_EXC_HOOK, "the re-run: b only: %s", log_buf);
     tm_free(m);
