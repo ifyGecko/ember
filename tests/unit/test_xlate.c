@@ -13,12 +13,10 @@
 #include <stdlib.h>
 #include <string.h>
 
-#include "uam/bus.h"
+#include "test_machine.h"
 #include "uam/device.h"
 #include "uam/frames.h"
 #include "uam/isa/riscv.h"
-#include "uam/machine.h"
-#include "uam/sched.h"
 #include "uam/snapshot.h"
 
 static int n_checks, n_failed;
@@ -233,7 +231,7 @@ static uam_status ctl_write(uam_device *d, uint64_t off, unsigned size, uint64_t
 {
     (void)size;
     ctl *c = UAM_CONTAINER_OF(d, ctl, dev);
-    uam_bus *bus = &c->m->bus;
+    uam_bus *bus = uam_machine_bus(c->m);
     switch (off) {
     case DEV_MAP:   /* RAM over Y's page, where Y counts a2 instead of a1 */
         CHECK(uam_bus_map_ram_ex(bus, "overlay", Y, 0x1000, &(uam_map_attrs){ .prio = 1 },
@@ -244,11 +242,11 @@ static uam_status ctl_write(uam_device *d, uint64_t off, unsigned size, uint64_t
         CHECK(uam_bus_add_watch(bus, DATA, 0x100, UAM_WATCH_WRITE, count_watch, c) > 0, "watch");
         break;
     case DEV_HOOK:   /* discards the running hart's translations */
-        CHECK(uam_exec_add_pc_hook(&c->m->exec, (uint32_t)val, count_hook, c) == UAM_OK, "hook");
+        CHECK(uam_exec_add_pc_hook(uam_machine_exec(c->m, 0), (uint32_t)val, count_hook, c) == UAM_OK, "hook");
         break;
     case DEV_REMAP:   /* page 0 of the window to its other frame, as a TLB write would */
         vmap[0] ^= 0x100000u;
-        uam_cpu_xlate_changed_page(&c->m->cpu, VWIN);
+        uam_cpu_xlate_changed_page(uam_machine_cpu(c->m, 0), VWIN);
         break;
     case DEV_ADD_CPU:   /* a hart that starts at val */
         CHECK(uam_machine_add_cpus(c->m, 1) == UAM_OK, "add a hart");
@@ -262,24 +260,28 @@ static const uam_device_ops ctl_ops = {
     .brick = { .kind = UAM_KIND_DEVICE, .type = "test,ctl" }, .read = ctl_read, .write = ctl_write,
 };
 
-static void build_isa(uam_machine *m, ctl *c, bool jit, const uam_isa *isa)
+static uam_machine *build_isa(ctl *c, bool jit, const uam_isa *isa)
 {
-    CHECK(uam_machine_init(m, isa) == UAM_OK, "machine init");
-    CHECK(uam_bus_map_ram(&m->bus, "ram", RAM, RAM_SIZE) == UAM_OK, "map RAM");
+    uam_machine *m = tm_new(isa);
+    CHECK(m, "machine init");
+    if (!m)
+        exit(1);
+    CHECK(uam_bus_map_ram(uam_machine_bus(m), "ram", RAM, RAM_SIZE) == UAM_OK, "map RAM");
     memset(c, 0, sizeof(*c));
     c->m = m;
     uam_device_init(&c->dev, &ctl_ops, "ctl");
-    CHECK(uam_bus_map_mmio(&m->bus, "ctl", DEV, 0x100, &c->dev) == UAM_OK, "map ctl");
+    CHECK(uam_bus_map_mmio(uam_machine_bus(m), "ctl", DEV, 0x100, &c->dev) == UAM_OK, "map ctl");
     uam_machine_reset(m, X);
     if (jit)
-        CHECK(uam_exec_enable_jit(&m->exec), "JIT");
-    setreg(&m->cpu, S0, DEV);
-    setreg(&m->cpu, S1, DATA);
+        CHECK(uam_exec_enable_jit(uam_machine_exec(m, 0)), "JIT");
+    setreg(uam_machine_cpu(m, 0), S0, DEV);
+    setreg(uam_machine_cpu(m, 0), S1, DATA);
+    return m;
 }
 
-static void build(uam_machine *m, ctl *c, bool jit)
+static uam_machine *build(ctl *c, bool jit)
 {
-    build_isa(m, c, jit, &uam_isa_rv32);
+    return build_isa(c, jit, &uam_isa_rv32);
 }
 
 #define MAP 0x80001D00u
@@ -289,42 +291,40 @@ static void build(uam_machine *m, ctl *c, bool jit)
  * code that other blocks link into: the next arrival there runs the new code. */
 static void test_map_mid_run(bool jit)
 {
-    uam_machine m;
     ctl c;
-    build(&m, &c, jit);
-    PUT(&m.bus, X, ADDI(A0, A0, 1), J(X + 4, Y));
-    PUT(&m.bus, Y, ADDI(A1, A1, 1), J(Y + 4, Z));
+    uam_machine *m = build(&c, jit);
+    PUT(uam_machine_bus(m), X, ADDI(A0, A0, 1), J(X + 4, Y));
+    PUT(uam_machine_bus(m), Y, ADDI(A1, A1, 1), J(Y + 4, Z));
     /* Z: after 5 rounds map the overlay, after 10 stop */
-    PUT(&m.bus, Z, BEQ(A0, T1, Z, MAP), BEQ(A0, T2, Z + 4, END), J(Z + 8, X));
-    PUT(&m.bus, MAP, SW(ZERO, DEV_MAP, S0), J(MAP + 4, X));
-    PUT(&m.bus, END, J(END, END));
-    setreg(&m.cpu, T1, 5);
-    setreg(&m.cpu, T2, 10);
-    uam_exec_run(&m.exec, 500);
-    EQ64(m.cpu.pc, END, "the loop ended");
-    EQ64(reg(&m.cpu, A1), 5, "the old Y ran until the overlay was mapped");
-    EQ64(reg(&m.cpu, A2), 5, "then the overlay's Y");
-    uam_machine_fini(&m);
+    PUT(uam_machine_bus(m), Z, BEQ(A0, T1, Z, MAP), BEQ(A0, T2, Z + 4, END), J(Z + 8, X));
+    PUT(uam_machine_bus(m), MAP, SW(ZERO, DEV_MAP, S0), J(MAP + 4, X));
+    PUT(uam_machine_bus(m), END, J(END, END));
+    setreg(uam_machine_cpu(m, 0), T1, 5);
+    setreg(uam_machine_cpu(m, 0), T2, 10);
+    uam_exec_run(uam_machine_exec(m, 0), 500);
+    EQ64(uam_machine_cpu(m, 0)->pc, END, "the loop ended");
+    EQ64(reg(uam_machine_cpu(m, 0), A1), 5, "the old Y ran until the overlay was mapped");
+    EQ64(reg(uam_machine_cpu(m, 0), A2), 5, "then the overlay's Y");
+    tm_free(m);
 }
 
 /* A watch added in the middle of a block (by a device the block writes) sees the block's
  * own later stores to the page, also when the JIT's data TLB held that page. */
 static void test_watch_mid_block(bool jit)
 {
-    uam_machine m;
     ctl c;
-    build(&m, &c, jit);
-    PUT(&m.bus, X, SW(A0, 0x10, S1), J(X + 4, END));   /* a store to DATA's page */
-    PUT(&m.bus, Z, SW(A0, 0x20, S1), SW(ZERO, DEV_WATCH, S0), SW(A0, 0x24, S1), J(Z + 12, END));
-    PUT(&m.bus, END, J(END, END));
-    setreg(&m.cpu, A0, 7);
-    uam_exec_run(&m.exec, 20);
-    EQ64(m.cpu.pc, END, "the first store ran");
-    m.cpu.pc = Z;
-    uam_exec_run(&m.exec, 20);
-    EQ64(m.cpu.pc, END, "the block ran");
+    uam_machine *m = build(&c, jit);
+    PUT(uam_machine_bus(m), X, SW(A0, 0x10, S1), J(X + 4, END));   /* a store to DATA's page */
+    PUT(uam_machine_bus(m), Z, SW(A0, 0x20, S1), SW(ZERO, DEV_WATCH, S0), SW(A0, 0x24, S1), J(Z + 12, END));
+    PUT(uam_machine_bus(m), END, J(END, END));
+    setreg(uam_machine_cpu(m, 0), A0, 7);
+    uam_exec_run(uam_machine_exec(m, 0), 20);
+    EQ64(uam_machine_cpu(m, 0)->pc, END, "the first store ran");
+    uam_machine_cpu(m, 0)->pc = Z;
+    uam_exec_run(uam_machine_exec(m, 0), 20);
+    EQ64(uam_machine_cpu(m, 0)->pc, END, "the block ran");
     EQ64(c.watch_hits, 1, "the store after the watch was added is seen");
-    uam_machine_fini(&m);
+    tm_free(m);
 }
 
 /* A device the running block writes adds a pc hook, which discards every translation
@@ -332,26 +332,25 @@ static void test_watch_mid_block(bool jit)
  * what it was translated to (under AddressSanitizer, a read of freed IR would stop it). */
 static void test_flush_mid_block(bool jit)
 {
-    uam_machine m;
     ctl c;
-    build(&m, &c, jit);
-    PUT(&m.bus, END, J(END, END));
+    uam_machine *m = build(&c, jit);
+    PUT(uam_machine_bus(m), END, J(END, END));
     /* the hook's pc goes to the device through t0 */
-    PUT(&m.bus, X, ADDI(A0, A0, 4), SW(T0, DEV_HOOK, S0), ADDI(A0, A0, 8), ADDI(A0, A0, 16),
+    PUT(uam_machine_bus(m), X, ADDI(A0, A0, 4), SW(T0, DEV_HOOK, S0), ADDI(A0, A0, 8), ADDI(A0, A0, 16),
         SW(A0, 0x48, S1), ADDI(A0, A0, 32), J(X + 24, END));
-    setreg(&m.cpu, T0, END);
-    uam_exec_run(&m.exec, 40);
-    EQ64(m.cpu.pc, END, "ran to the end");
-    EQ64(reg(&m.cpu, A0), 60, "every instruction after the discard ran once");
+    setreg(uam_machine_cpu(m, 0), T0, END);
+    uam_exec_run(uam_machine_exec(m, 0), 40);
+    EQ64(uam_machine_cpu(m, 0)->pc, END, "ran to the end");
+    EQ64(reg(uam_machine_cpu(m, 0), A0), 60, "every instruction after the discard ran once");
     uint64_t v = 0;
-    uam_bus_read(&m.bus, DATA + 0x48, 4, UAM_ACC_LE, &v);
+    uam_bus_read(uam_machine_bus(m), DATA + 0x48, 4, UAM_ACC_LE, &v);
     EQ64(v, 28, "the store after the discard");
     CHECK(c.hook_hits[0] >= 1, "the hook it added fired");
-    CHECK(!m.exec.tc.retired, "nothing retired is kept after the run");   /* BASE-SKIP */
+    CHECK(!uam_machine_exec(m, 0)->tc.retired, "nothing retired is kept after the run");   /* BASE-SKIP */
     /* outside a run, a discard frees at once */
-    uam_exec_remove_pc_hook(&m.exec, END, count_hook, &c);
-    CHECK(!m.exec.tc.retired, "nothing retired is kept outside a run");   /* BASE-SKIP */
-    uam_machine_fini(&m);
+    uam_exec_remove_pc_hook(uam_machine_exec(m, 0), END, count_hook, &c);
+    CHECK(!uam_machine_exec(m, 0)->tc.retired, "nothing retired is kept outside a run");   /* BASE-SKIP */
+    tm_free(m);
 }
 
 #define MAP_SIZE 0x10000u
@@ -373,48 +372,47 @@ static unsigned buckets(const uint8_t *map)
  */
 static void test_hart_added(bool jit, bool mid_run)
 {
-    uam_machine m;
     ctl c;
-    build(&m, &c, jit);
+    uam_machine *m = build(&c, jit);
     static uint8_t map[MAP_SIZE];
     memset(map, 0, sizeof(map));
     uam_cov_state cov;
     uam_cov_state_init(&cov, map, MAP_SIZE, NULL);
-    CHECK(uam_machine_set_block_coverage(&m, &cov) == UAM_OK, "coverage");
-    CHECK(uam_machine_add_pc_hook(&m, X, count_hook, &c) == UAM_OK, "hook");
-    uam_machine_set_quantum(&m, 100);   /* slices short enough for both to run */
-    CHECK(uam_machine_track_calls(&m, true) == UAM_OK, "call tracking");
-    PUT(&m.bus, X, ADDI(A0, A0, 1), J(X + 4, Y));
-    PUT(&m.bus, Y, ADDI(A1, A1, 1), J(Y + 4, X));
-    PUT(&m.bus, Z, SW(T0, DEV_ADD_CPU, S0), J(Z + 4, END));
-    PUT(&m.bus, END, J(END, END));
-    setreg(&m.cpu, T0, X);
+    CHECK(uam_machine_set_block_coverage(m, &cov) == UAM_OK, "coverage");
+    CHECK(uam_machine_add_pc_hook(m, X, count_hook, &c) == UAM_OK, "hook");
+    uam_machine_set_quantum(m, 100);   /* slices short enough for both to run */
+    CHECK(uam_machine_track_calls(m, true) == UAM_OK, "call tracking");
+    PUT(uam_machine_bus(m), X, ADDI(A0, A0, 1), J(X + 4, Y));
+    PUT(uam_machine_bus(m), Y, ADDI(A1, A1, 1), J(Y + 4, X));
+    PUT(uam_machine_bus(m), Z, SW(T0, DEV_ADD_CPU, S0), J(Z + 4, END));
+    PUT(uam_machine_bus(m), END, J(END, END));
+    setreg(uam_machine_cpu(m, 0), T0, X);
     if (mid_run) {
-        m.cpu.pc = Z;
+        uam_machine_cpu(m, 0)->pc = Z;
     } else {
-        m.cpu.pc = END;
-        uam_exec_run(&m.exec, 100);
-        CHECK(uam_machine_add_cpus(&m, 1) == UAM_OK, "add a hart");
-        uam_machine_cpu(&m, 1)->pc = X;
+        uam_machine_cpu(m, 0)->pc = END;
+        uam_exec_run(uam_machine_exec(m, 0), 100);
+        CHECK(uam_machine_add_cpus(m, 1) == UAM_OK, "add a hart");
+        uam_machine_cpu(m, 1)->pc = X;
     }
     const unsigned before = buckets(map);
-    uam_exec_run(&m.exec, 3000);
-    CHECK(uam_machine_ncpus(&m) == 2, "two harts");
-    uam_cpu *cpu1 = uam_machine_cpu(&m, 1);
-    uam_exec *x1 = uam_machine_exec(&m, 1);
+    uam_exec_run(uam_machine_exec(m, 0), 3000);
+    CHECK(uam_machine_ncpus(m) == 2, "two harts");
+    uam_cpu *cpu1 = uam_machine_cpu(m, 1);
+    uam_exec *x1 = uam_machine_exec(m, 1);
     CHECK(cpu1 && reg(cpu1, A0) > 10 && reg(cpu1, A1) > 10, "the new hart ran (a0 %u)",
           cpu1 ? reg(cpu1, A0) : 0);
     CHECK(c.hook_hits[1] > 10, "the hook fired on it (%u times)", c.hook_hits[1]);
     EQ64(c.hook_hits[1], reg(cpu1, A0), "at every arrival");
-    CHECK(uam_machine_cov_state(&m, 1) != NULL, "it has coverage");
+    CHECK(uam_machine_cov_state(m, 1) != NULL, "it has coverage");
     CHECK(buckets(map) > before + 1, "its blocks counted (%u buckets, %u before)", buckets(map),
           before);
-    CHECK(uam_machine_frames(&m, 1) && cpu1->frames == uam_machine_frames(&m, 1),
+    CHECK(uam_machine_frames(m, 1) && cpu1->frames == uam_machine_frames(m, 1),
           "its calls are tracked");
     EQ64(x1->use_jit, jit, "it runs on processor 0's backend");
     if (jit)
         CHECK(x1->stats.blocks_native > 0, "natively");
-    uam_machine_fini(&m);
+    tm_free(m);
 }
 
 /* ---- one page's mapping changed ---------------------------------------------------- */
@@ -426,35 +424,37 @@ static inline uint32_t JALR(unsigned rd, unsigned rs1, int32_t imm)
 
 /* The machine with the paged guest: the window's pages 0..15 at PHYS2 + 4 KiB each, word
  * 0 of page i 0x1000 + i there and 0x2000 + i in its other frame (1 MiB up). */
-static void build_paged(uam_machine *m, ctl *c, bool jit)
+static uam_machine *build_paged(ctl *c, bool jit)
 {
     pg_isa = uam_isa_rv32;
     pg_isa.translate = pg_translate;
     big_base = 0;
     for (uint32_t i = 0; i < 16; i++)
         vmap[i] = PHYS2 + 0x1000u * i;
-    build_isa(m, c, jit, &pg_isa);
-    CHECK(uam_bus_map_ram(&m->bus, "ram2", PHYS2, 0x400000) == UAM_OK, "map RAM 2");
+    uam_machine *m = build_isa(c, jit, &pg_isa);
+    CHECK(uam_bus_map_ram(uam_machine_bus(m), "ram2", PHYS2, 0x400000) == UAM_OK, "map RAM 2");
     for (uint32_t i = 0; i < 16; i++) {
-        PUT(&m->bus, vmap[i], 0x1000u + i);
-        PUT(&m->bus, vmap[i] + 0x100000u, 0x2000u + i);
+        PUT(uam_machine_bus(m), vmap[i], 0x1000u + i);
+        PUT(uam_machine_bus(m), vmap[i] + 0x100000u, 0x2000u + i);
     }
-    PUT(&m->bus, END, J(END, END));
-    setreg(&m->cpu, A3, END);
+    PUT(uam_machine_bus(m), END, J(END, END));
+    setreg(uam_machine_cpu(m, 0), A3, END);
+    return m;
 }
 
 static void run_at(uam_machine *m, uint32_t pc)
 {
-    m->cpu.pc = pc;
-    uam_exec_run(&m->exec, 20);
-    EQ64(m->cpu.pc, END, "ran to the end");
+    uam_machine_cpu(m, 0)->pc = pc;
+    uam_exec_run(uam_machine_exec(m, 0), 20);
+    EQ64(uam_machine_cpu(m, 0)->pc, END, "ran to the end");
 }
 
 typedef struct counts { uint64_t flushes, fills, epochs; uint32_t xgen; } counts;
-static counts counts_of(const uam_machine *m)
+static counts counts_of(uam_machine *m)
 {
-    return (counts){ m->cpu.dtlb_flushes, m->exec.stats.jit_dtlb_fills, m->exec.stats.jit_epochs,
-                     m->cpu.xlate_gen };
+    const uam_cpu *c = uam_machine_cpu(m, 0);
+    const uam_exec *x = uam_machine_exec(m, 0);
+    return (counts){ c->dtlb_flushes, x->stats.jit_dtlb_fills, x->stats.jit_epochs, c->xlate_gen };
 }
 
 /* Data on page 0 remapped, page 1 beside it untouched: the new frame is read, page 1's
@@ -463,81 +463,79 @@ static counts counts_of(const uam_machine *m)
  * the code remapped: translated code keeps its links. */
 static void test_page_remap(bool jit)
 {
-    uam_machine m;
     ctl c;
-    build_paged(&m, &c, jit);
-    PUT(&m.bus, X, LW(A0, 0, S1), LW(A1, 0, T0), J(X + 8, END));
-    setreg(&m.cpu, S1, VWIN);
-    setreg(&m.cpu, T0, VWIN + 0x1000u);
-    run_at(&m, X);
-    run_at(&m, X);
-    EQ64(reg(&m.cpu, A0), 0x1000, "page 0");
-    EQ64(reg(&m.cpu, A1), 0x1001, "page 1");
-    counts k = counts_of(&m);
+    uam_machine *m = build_paged(&c, jit);
+    PUT(uam_machine_bus(m), X, LW(A0, 0, S1), LW(A1, 0, T0), J(X + 8, END));
+    setreg(uam_machine_cpu(m, 0), S1, VWIN);
+    setreg(uam_machine_cpu(m, 0), T0, VWIN + 0x1000u);
+    run_at(m, X);
+    run_at(m, X);
+    EQ64(reg(uam_machine_cpu(m, 0), A0), 0x1000, "page 0");
+    EQ64(reg(uam_machine_cpu(m, 0), A1), 0x1001, "page 1");
+    counts k = counts_of(m);
     vmap[0] += 0x100000u;
-    uam_cpu_xlate_changed_page(&m.cpu, VWIN);
-    run_at(&m, X);
-    EQ64(reg(&m.cpu, A0), 0x2000, "page 0 remapped: its new frame");
-    EQ64(reg(&m.cpu, A1), 0x1001, "page 1 as it was");
-    counts n = counts_of(&m);
+    uam_cpu_xlate_changed_page(uam_machine_cpu(m, 0), VWIN);
+    run_at(m, X);
+    EQ64(reg(uam_machine_cpu(m, 0), A0), 0x2000, "page 0 remapped: its new frame");
+    EQ64(reg(uam_machine_cpu(m, 0), A1), 0x1001, "page 1 as it was");
+    counts n = counts_of(m);
     EQ64(n.flushes, k.flushes, "no data-TLB flush");
     EQ64(n.xgen, k.xgen, "no code behind page 0: translated code kept");
     EQ64(n.epochs, k.epochs, "no epoch move");
     EQ64(n.fills, k.fills + (jit ? 1 : 0), "one fill: page 0's");
 
     /* code on page 2: a2 += 1, then its other frame: a2 += 100 */
-    PUT(&m.bus, vmap[2], ADDI(A2, A2, 1), JALR(ZERO, A3, 0));
-    PUT(&m.bus, vmap[2] + 0x100000u, ADDI(A2, A2, 100), JALR(ZERO, A3, 0));
-    run_at(&m, VWIN + 0x2000u);
-    run_at(&m, VWIN + 0x2000u);
-    EQ64(reg(&m.cpu, A2), 2, "page 2's code");
-    k = counts_of(&m);
+    PUT(uam_machine_bus(m), vmap[2], ADDI(A2, A2, 1), JALR(ZERO, A3, 0));
+    PUT(uam_machine_bus(m), vmap[2] + 0x100000u, ADDI(A2, A2, 100), JALR(ZERO, A3, 0));
+    run_at(m, VWIN + 0x2000u);
+    run_at(m, VWIN + 0x2000u);
+    EQ64(reg(uam_machine_cpu(m, 0), A2), 2, "page 2's code");
+    k = counts_of(m);
     vmap[3] += 0x100000u;
-    uam_cpu_xlate_changed_page(&m.cpu, VWIN + 0x3000u);
-    EQ64(m.cpu.xlate_gen, k.xgen, "page 3 beside the code: translated code kept");
+    uam_cpu_xlate_changed_page(uam_machine_cpu(m, 0), VWIN + 0x3000u);
+    EQ64(uam_machine_cpu(m, 0)->xlate_gen, k.xgen, "page 3 beside the code: translated code kept");
     vmap[2] += 0x100000u;
-    uam_cpu_xlate_changed_page(&m.cpu, VWIN + 0x2000u);
-    EQ64(m.cpu.xlate_gen, k.xgen + 1, "page 2 remapped: its code goes");
-    EQ64(m.cpu.dtlb_flushes, k.flushes, "still no data-TLB flush");
-    run_at(&m, VWIN + 0x2000u);   /* (its new frame becomes a code page: that flushes) */
-    EQ64(reg(&m.cpu, A2), 102, "page 2's new code ran");
+    uam_cpu_xlate_changed_page(uam_machine_cpu(m, 0), VWIN + 0x2000u);
+    EQ64(uam_machine_cpu(m, 0)->xlate_gen, k.xgen + 1, "page 2 remapped: its code goes");
+    EQ64(uam_machine_cpu(m, 0)->dtlb_flushes, k.flushes, "still no data-TLB flush");
+    run_at(m, VWIN + 0x2000u);   /* (its new frame becomes a code page: that flushes) */
+    EQ64(reg(uam_machine_cpu(m, 0), A2), 102, "page 2's new code ran");
 
     /* from inside a block: a load, the remap (a device write), the same load again */
-    PUT(&m.bus, Z, LW(A0, 0, S1), SW(ZERO, DEV_REMAP, S0), LW(A1, 0, S1), J(Z + 12, END));
-    run_at(&m, Z);
-    EQ64(reg(&m.cpu, A0), 0x2000, "before the remap in the block");
-    EQ64(reg(&m.cpu, A1), 0x1000, "after it, in the same block");
-    run_at(&m, Z);
-    EQ64(reg(&m.cpu, A0), 0x1000, "again: before");
-    EQ64(reg(&m.cpu, A1), 0x2000, "again: after");
-    uam_machine_fini(&m);
+    PUT(uam_machine_bus(m), Z, LW(A0, 0, S1), SW(ZERO, DEV_REMAP, S0), LW(A1, 0, S1), J(Z + 12, END));
+    run_at(m, Z);
+    EQ64(reg(uam_machine_cpu(m, 0), A0), 0x2000, "before the remap in the block");
+    EQ64(reg(uam_machine_cpu(m, 0), A1), 0x1000, "after it, in the same block");
+    run_at(m, Z);
+    EQ64(reg(uam_machine_cpu(m, 0), A0), 0x1000, "again: before");
+    EQ64(reg(uam_machine_cpu(m, 0), A1), 0x2000, "again: after");
+    tm_free(m);
 }
 
 /* A 2 MiB mapping changed, its invalidation naming one address: the data-TLB entries of
  * every page of it go (page 1's included), as the whole mapping changed. */
 static void test_page_remap_big(bool jit)
 {
-    uam_machine m;
     ctl c;
-    build_paged(&m, &c, jit);
+    uam_machine *m = build_paged(&c, jit);
     big_base = PHYS2;
-    PUT(&m.bus, PHYS2 + 0x200000u, 0x3000u);
-    PUT(&m.bus, PHYS2 + 0x201000u, 0x3001u);
-    PUT(&m.bus, X, LW(A0, 0, S1), LW(A1, 0, T0), J(X + 8, END));
-    setreg(&m.cpu, S1, VWIN);
-    setreg(&m.cpu, T0, VWIN + 0x1000u);
-    run_at(&m, X);
-    run_at(&m, X);
-    EQ64(reg(&m.cpu, A1), 0x1001, "page 1 of the 2 MiB mapping");
-    const counts k = counts_of(&m);
+    PUT(uam_machine_bus(m), PHYS2 + 0x200000u, 0x3000u);
+    PUT(uam_machine_bus(m), PHYS2 + 0x201000u, 0x3001u);
+    PUT(uam_machine_bus(m), X, LW(A0, 0, S1), LW(A1, 0, T0), J(X + 8, END));
+    setreg(uam_machine_cpu(m, 0), S1, VWIN);
+    setreg(uam_machine_cpu(m, 0), T0, VWIN + 0x1000u);
+    run_at(m, X);
+    run_at(m, X);
+    EQ64(reg(uam_machine_cpu(m, 0), A1), 0x1001, "page 1 of the 2 MiB mapping");
+    const counts k = counts_of(m);
     big_base = PHYS2 + 0x200000u;
-    uam_cpu_xlate_changed_page(&m.cpu, VWIN);
-    run_at(&m, X);
-    EQ64(reg(&m.cpu, A0), 0x3000, "page 0: the new mapping");
-    EQ64(reg(&m.cpu, A1), 0x3001, "page 1: the new mapping too");
-    EQ64(m.cpu.dtlb_flushes, k.flushes, "no data-TLB flush");
+    uam_cpu_xlate_changed_page(uam_machine_cpu(m, 0), VWIN);
+    run_at(m, X);
+    EQ64(reg(uam_machine_cpu(m, 0), A0), 0x3000, "page 0: the new mapping");
+    EQ64(reg(uam_machine_cpu(m, 0), A1), 0x3001, "page 1: the new mapping too");
+    EQ64(uam_machine_cpu(m, 0)->dtlb_flushes, k.flushes, "no data-TLB flush");
     big_base = 0;
-    uam_machine_fini(&m);
+    tm_free(m);
 }
 
 /* A restore to the machine's own snapshot keeps translations while nothing changed them;
@@ -545,26 +543,25 @@ static void test_page_remap_big(bool jit)
  * them all, as the mapping goes back to what it was at the snapshot. */
 static void test_page_snapshot(bool jit)
 {
-    uam_machine m;
     ctl c;
-    build_paged(&m, &c, jit);
-    PUT(&m.bus, X, LW(A0, 0, S1), J(X + 4, END));
-    setreg(&m.cpu, S1, VWIN);
-    run_at(&m, X);
+    uam_machine *m = build_paged(&c, jit);
+    PUT(uam_machine_bus(m), X, LW(A0, 0, S1), J(X + 4, END));
+    setreg(uam_machine_cpu(m, 0), S1, VWIN);
+    run_at(m, X);
     uam_snapshot *snap = NULL;
-    CHECK(uam_snapshot_take(&m, &snap) == UAM_OK, "snapshot");
-    CHECK(uam_snapshot_restore(&m, snap) == UAM_OK, "restore");
-    const uint32_t xgen = m.cpu.xlate_gen;
-    run_at(&m, X);
-    CHECK(uam_snapshot_restore(&m, snap) == UAM_OK, "restore again");
-    EQ64(m.cpu.xlate_gen, xgen, "nothing changed: translations kept");
+    CHECK(uam_snapshot_take(m, &snap) == UAM_OK, "snapshot");
+    CHECK(uam_snapshot_restore(m, snap) == UAM_OK, "restore");
+    const uint32_t xgen = uam_machine_cpu(m, 0)->xlate_gen;
+    run_at(m, X);
+    CHECK(uam_snapshot_restore(m, snap) == UAM_OK, "restore again");
+    EQ64(uam_machine_cpu(m, 0)->xlate_gen, xgen, "nothing changed: translations kept");
     vmap[0] += 0x100000u;
-    uam_cpu_xlate_changed_page(&m.cpu, VWIN);
-    EQ64(m.cpu.xlate_gen, xgen, "no code under page 0");
-    CHECK(uam_snapshot_restore(&m, snap) == UAM_OK, "restore after the page changed");
-    CHECK(m.cpu.xlate_gen != xgen, "a page was invalidated: translations dropped");
+    uam_cpu_xlate_changed_page(uam_machine_cpu(m, 0), VWIN);
+    EQ64(uam_machine_cpu(m, 0)->xlate_gen, xgen, "no code under page 0");
+    CHECK(uam_snapshot_restore(m, snap) == UAM_OK, "restore after the page changed");
+    CHECK(uam_machine_cpu(m, 0)->xlate_gen != xgen, "a page was invalidated: translations dropped");
     uam_snapshot_free(snap);
-    uam_machine_fini(&m);
+    tm_free(m);
 }
 
 int main(void)
