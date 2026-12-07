@@ -16,6 +16,7 @@
 #include <sys/un.h>
 #include <unistd.h>
 
+#include "uam/machine_core.h"   /* uam_machine_exec: the stop status alone */
 #include "uam/monitor.h"
 #include "monitor_int.h"
 
@@ -86,7 +87,7 @@ struct uam_monitor {
     unsigned           n_cmds, cap_cmds;
     run_state          state;
     bool               autostart;
-    bool               in_run;        /* inside uam_exec_run */
+    bool               in_run;        /* inside uam_machine_run */
     bool               stop_wanted;   /* a "stop" asked the executor to stop */
     bool               quit;
     int64_t            quit_code;
@@ -417,7 +418,7 @@ static void ev_broadcast(uam_monitor *mon, const event *e)
 static const uam_cpu *cur_cpu(uam_monitor *mon)
 {
     const uam_cpu *cpu = uam_machine_cpu(mon->m, uam_machine_current_cpu(mon->m));
-    return cpu ? cpu : &mon->m->cpu;
+    return cpu ? cpu : uam_machine_cpu(mon->m, 0);
 }
 
 void mon_event(uam_monitor *mon, const char *kind, ...)
@@ -567,7 +568,7 @@ unsigned uam_monitor_cpu_index(const uam_monitor_call *c)
 uam_cpu *uam_monitor_cpu(const uam_monitor_call *c)
 {
     uam_cpu *cpu = uam_machine_cpu(c->mon->m, uam_monitor_cpu_index(c));
-    return cpu ? cpu : &c->mon->m->cpu;
+    return cpu ? cpu : uam_machine_cpu(c->mon->m, 0);
 }
 
 void uam_monitor_set_symbolizer(uam_monitor *mon, uam_symbolize_fn fn, void *ctx)
@@ -690,7 +691,7 @@ void mon_revive(uam_monitor *mon, const char *why)
 {
     mon->state = ST_STOPPED;
     mon->stop_why = why;
-    mon->m->exec.stop_request = false;
+    uam_machine_cancel_stop(mon->m);
     event e = { .kind = "stopped" };
     ev_add(&e, "reason", "%s", why);
     ev_where(mon, &e);
@@ -1394,15 +1395,17 @@ static void cmd_status(uam_monitor_call *c, void *ctx)
         uam_monitor_field(c, "reason", "%s", uam_stop_reason_str(mon->end_why));
         uam_monitor_field(c, "status", "%lld", (long long)mon->end_status);
     }
-    uam_monitor_field(c, "board", "%s", m->board_name ? m->board_name : "?");
+    const char *board = uam_machine_board_name(m);
+    uam_monitor_field(c, "board", "%s", board ? board : "?");
     uam_monitor_field(c, "icount", "%llu", (unsigned long long)uam_machine_icount(m));
-    uam_monitor_field(c, "time", "%llu", (unsigned long long)uam_sched_now(&m->sched));
+    uam_monitor_field(c, "time", "%llu", (unsigned long long)uam_clock_now(uam_machine_clock(m)));
     unsigned n = uam_machine_ncpus(m);
     uam_monitor_field(c, "cpus", "%u", n);
     for (unsigned i = 0; i < n; i++) {
-        const uam_cpu *cpu = uam_machine_cpu(m, i);
-        uam_monitor_print(c, "cpu %u pc=0x%llx icount=%llu%s", i, (unsigned long long)cpu->pc,
-                          (unsigned long long)cpu->icount, cpu->waiting ? " waiting" : "");
+        uam_hart *h = uam_machine_hart(m, i);
+        uam_monitor_print(c, "cpu %u pc=0x%llx icount=%llu%s", i,
+                          (unsigned long long)uam_hart_pc(h), (unsigned long long)uam_hart_icount(h),
+                          uam_hart_cpu(h)->waiting ? " waiting" : "");
     }
 }
 
@@ -1426,9 +1429,9 @@ static void cmd_stop(uam_monitor_call *c, void *ctx)
     }
     /* A stop already on its way (a signal, a quit, the firmware's own) keeps its status:
      * the client hears whatever it turns out to be. */
-    if (!mon->m->exec.stop_request) {
+    if (!uam_machine_stop_pending(mon->m)) {
         mon->stop_wanted = true;
-        uam_exec_stop(&mon->m->exec, 0);
+        uam_machine_stop(mon->m, 0);
     }
     c->cl->waiting_stop = true;
     c->cl->wait_ok_at_end = false;
@@ -1492,7 +1495,7 @@ static void cmd_quit(uam_monitor_call *c, void *ctx)
     mon->quit = true;
     mon->quit_code = code;
     if (mon->in_run)
-        uam_exec_stop(&mon->m->exec, code);
+        uam_machine_stop(mon->m, code);
 }
 
 static void cmd_json(uam_monitor_call *c, void *ctx)
@@ -1523,7 +1526,7 @@ static uam_hook_action until_hook(void *ctx, uam_cpu *cpu, uint64_t pc)
 
 static void until_hooks(uam_monitor *mon, bool add)
 {
-    const uint64_t sb = uam_isa_pc_state_bits(mon->m->cpu.isa);
+    const uint64_t sb = uam_isa_pc_state_bits(uam_hart_isa(uam_machine_hart(mon->m, 0)));
     if (add) {
         uam_machine_add_pc_hook(mon->m, mon->until_pc, until_hook, mon);
         if (sb)
@@ -1545,7 +1548,7 @@ static void clear_targets(uam_monitor *mon)
     }
     mon->until_hit = false;
     if (mon->runfor_on) {
-        mon->m->exec.max_time = mon->saved_max_time;
+        uam_machine_set_max_time(mon->m, mon->saved_max_time);
         mon->runfor_on = false;
     }
 }
@@ -1610,7 +1613,7 @@ static void cmd_until(uam_monitor_call *c, void *ctx)
     }
     if (!begin_targeted(c, mon))
         return;
-    mon->until_pc = pc & ~uam_isa_pc_state_bits(mon->m->cpu.isa);
+    mon->until_pc = pc & ~uam_isa_pc_state_bits(uam_hart_isa(uam_machine_hart(mon->m, 0)));
     mon->until_from = uam_machine_icount(mon->m);
     mon->until_on = true;
     until_hooks(mon, true);
@@ -1627,14 +1630,13 @@ static void cmd_run_for(uam_monitor_call *c, void *ctx)
     }
     if (!begin_targeted(c, mon))
         return;
-    uam_exec *x = &mon->m->exec;
-    uint64_t now = uam_sched_now(&mon->m->sched);
+    uint64_t now = uam_clock_now(uam_machine_clock(mon->m));
     uint64_t until = ticks < UAM_SCHED_TIME_MAX - now ? now + ticks : UAM_SCHED_TIME_MAX;
-    mon->saved_max_time = x->max_time;
+    mon->saved_max_time = uam_machine_max_time(mon->m);
     mon->runfor_end = until;
     mon->runfor_on = true;
-    if (!x->max_time || until < x->max_time)
-        x->max_time = until;
+    if (!mon->saved_max_time || until < mon->saved_max_time)
+        uam_machine_set_max_time(mon->m, until);
     go_targeted(c, mon);
 }
 
@@ -1948,7 +1950,10 @@ static bool run_timed(uam_monitor *mon)
 
 uam_stop_reason uam_monitor_serve(uam_monitor *mon, uint64_t max_insns)
 {
-    uam_exec *x = &mon->m->exec;
+    uam_machine *m = mon->m;
+    /* The monitor sets the status a run ends with, standing request or not: the
+     * executor's field, through the core's accessor. */
+    uam_exec *x = uam_machine_exec(m, 0);
     const uint64_t end = max_insns ? uam_machine_icount(mon->m) + max_insns : UINT64_MAX;
     mon->served = true;
     run_timed(mon);   /* lines due at the start (and those of a log replayed) */
@@ -1963,7 +1968,7 @@ uam_stop_reason uam_monitor_serve(uam_monitor *mon, uint64_t max_insns)
         bool waited = false;
         /* The waits poll with a bound: a signal that lands just before the poll is seen
          * within a tenth of a second, and output that waits for a slow client goes out. */
-        while (mon->state == ST_STOPPED && !mon->quit && !x->stop_request) {
+        while (mon->state == ST_STOPPED && !mon->quit && !uam_machine_stop_pending(m)) {
             if (!reachable(mon)) {
                 uam_log(UAM_LOG_ERROR, "monitor", "the machine is stopped and nothing can reach "
                         "the monitor to let it go on (a script's stop with no --monitor?)");
@@ -1972,7 +1977,7 @@ uam_stop_reason uam_monitor_serve(uam_monitor *mon, uint64_t max_insns)
             uam_host_poll(mon->h, 100);
             waited = true;
         }
-        if (mon->quit || x->stop_request) {
+        if (mon->quit || uam_machine_stop_pending(m)) {
             /* "quit", or a signal / the console's Ctrl-A x while stopped */
             if (mon->quit)
                 x->stop_status = mon->quit_code;
@@ -1993,12 +1998,12 @@ uam_stop_reason uam_monitor_serve(uam_monitor *mon, uint64_t max_insns)
             why = UAM_STOP_INSN_LIMIT;
         } else {
             mon->in_run = true;
-            why = uam_exec_run(x, limit == UINT64_MAX ? 0 : limit - done);
+            why = uam_machine_run(m, limit == UINT64_MAX ? 0 : limit - done);
             mon->in_run = false;
         }
         if (mon->quit) {
             clear_targets(mon);
-            x->stop_request = false;
+            uam_machine_cancel_stop(m);
             x->stop_status = mon->quit_code;
             answer_stops(mon, "the run was ended");
             return UAM_STOP_REQUEST;
@@ -2007,17 +2012,17 @@ uam_stop_reason uam_monitor_serve(uam_monitor *mon, uint64_t max_insns)
         const bool timed = run_timed(mon);
         if (mon->quit) {
             clear_targets(mon);
-            x->stop_request = false;
+            uam_machine_cancel_stop(m);
             x->stop_status = mon->quit_code;
             return UAM_STOP_REQUEST;
         }
         /* Stopped for the monitor, or for good? */
         const uint64_t icount = uam_machine_icount(mon->m);
-        const uint64_t now = uam_sched_now(&mon->m->sched);
+        const uint64_t now = uam_clock_now(uam_machine_clock(m));
         const char *mine = NULL, *claimed = mon_instr_claim(mon, why);
-        if (why == UAM_STOP_REQUEST && mon->stop_wanted && x->stop_status == 0) {
+        if (why == UAM_STOP_REQUEST && mon->stop_wanted && uam_machine_stop_status(m) == 0) {
             mine = "monitor";
-            x->stop_request = false;
+            uam_machine_cancel_stop(m);
         } else if (why == UAM_STOP_INSN_LIMIT && mon->step_end && icount >= mon->step_end
                    && icount < end) {
             mine = "step";
@@ -2034,24 +2039,24 @@ uam_stop_reason uam_monitor_serve(uam_monitor *mon, uint64_t max_insns)
             continue;   /* only the step over a guard, or a timed line: the run goes on (a
                          * stop asked for meanwhile is still pending, and comes next) */
         clear_targets(mon);
-        if (mine && mon->stop_wanted && x->stop_status == 0)
-            x->stop_request = false;   /* that stop is this one: it must not end the run */
+        if (mine && mon->stop_wanted && uam_machine_stop_status(m) == 0)
+            uam_machine_cancel_stop(m);   /* that stop is this one: it must not end the run */
         mon->stop_wanted = false;
         if (mine) {
             enter_stopped(mon, mine);
             continue;
         }
 
-        const int64_t status = x->stop_status;
+        const int64_t status = uam_machine_stop_status(m);
         enter_ended(mon, why, status, mon->cfg.hold);
         if (!mon->cfg.hold)
             return why;
-        x->stop_request = false;
-        while (mon->state == ST_ENDED && !mon->quit && !x->stop_request)
+        uam_machine_cancel_stop(m);
+        while (mon->state == ST_ENDED && !mon->quit && !uam_machine_stop_pending(m))
             uam_host_poll(mon->h, 100);
-        if (mon->state == ST_STOPPED && !mon->quit && !x->stop_request)
+        if (mon->state == ST_STOPPED && !mon->quit && !uam_machine_stop_pending(m))
             continue;   /* a snapshot or a reset brought the machine back: it goes on */
-        if (x->stop_request && !mon->quit)
+        if (uam_machine_stop_pending(m) && !mon->quit)
             return UAM_STOP_REQUEST;   /* SIGINT (130) or Ctrl-A x (0) while held */
         if (mon->quit && mon->quit_has_code) {
             x->stop_status = mon->quit_code;

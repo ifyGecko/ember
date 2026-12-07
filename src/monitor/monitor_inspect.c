@@ -415,7 +415,7 @@ static void cmd_dump(uam_monitor_call *c, void *ctx)
 
 /* ---- the bus, the history, the call chain -------------------------------------- */
 
-static void map_to(void *ctx, FILE *out) { uam_bus_dump_map(&((uam_machine *)ctx)->bus, out); }
+static void map_to(void *ctx, FILE *out) { uam_space_dump_map(uam_machine_space(ctx), out); }
 
 static void cmd_map(uam_monitor_call *c, void *ctx)
 {
@@ -423,13 +423,13 @@ static void cmd_map(uam_monitor_call *c, void *ctx)
     print_from(c, map_to, uam_monitor_machine(uam_monitor_of(c)), "  ", 0);
 }
 
-static void history_to(void *ctx, FILE *out) { uam_exec_history_print(ctx, out, ""); }
+static void history_to(void *ctx, FILE *out) { uam_hart_history_print(ctx, out, ""); }
 
 static void cmd_history(uam_monitor_call *c, void *ctx)
 {
     (void)ctx;
     uam_machine *m = uam_monitor_machine(uam_monitor_of(c));
-    uam_exec *x = uam_machine_exec(m, uam_monitor_cpu_index(c));
+    uam_hart *h = uam_machine_hart(m, uam_monitor_cpu_index(c));
     uint64_t n = 0;
     const char *sub = uam_monitor_arg(c, 1);
     if (sub && (!strcmp(sub, "on") || !strcmp(sub, "off") || !strcmp(sub, "clear"))) {
@@ -463,11 +463,11 @@ static void cmd_history(uam_monitor_call *c, void *ctx)
             return;
         }
     }
-    if (!x || !x->hist_cap) {
+    if (!h || !uam_hart_history_on(h)) {
         uam_monitor_fail(c, "history: none is kept (history on N, or --history N)");
         return;
     }
-    print_from(c, history_to, x, "  ", (size_t)n);
+    print_from(c, history_to, h, "  ", (size_t)n);
 }
 
 typedef struct bt_args {

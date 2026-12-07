@@ -70,7 +70,7 @@ static uam_hook_action bp_hook(void *ctx, uam_cpu *cpu, uint64_t pc)
     /* Where the run (re)starts does not count: "cont" from a breakpoint goes on. */
     if (uam_machine_icount(in->m) == in->start_icount)
         return UAM_HOOK_CONTINUE;
-    const uint64_t a = pc & ~uam_isa_pc_state_bits(in->m->cpu.isa);
+    const uint64_t a = pc & ~uam_isa_pc_state_bits(uam_hart_isa(uam_machine_hart(in->m, 0)));
     for (unsigned i = 0; i < MAX_BREAKS; i++)
         if (in->bp[i].used && in->bp[i].pc == a) {
             in->bp[i].hits++;
@@ -83,7 +83,7 @@ static uam_hook_action bp_hook(void *ctx, uam_cpu *cpu, uint64_t pc)
 
 static bool bp_hooks(mon_instr *in, uint64_t pc, bool add)
 {
-    const uint64_t sb = uam_isa_pc_state_bits(in->m->cpu.isa);
+    const uint64_t sb = uam_isa_pc_state_bits(uam_hart_isa(uam_machine_hart(in->m, 0)));
     if (!add) {
         uam_machine_remove_pc_hook(in->m, pc, bp_hook, in);
         if (sb)
@@ -126,7 +126,7 @@ static void cmd_break(uam_monitor_call *c, void *ctx)
             uam_monitor_fail(c, "break add PC");
             return;
         }
-        pc &= ~uam_isa_pc_state_bits(in->m->cpu.isa);
+        pc &= ~uam_isa_pc_state_bits(uam_hart_isa(uam_machine_hart(in->m, 0)));
         unsigned slot = MAX_BREAKS;
         for (unsigned i = 0; i < MAX_BREAKS; i++) {
             if (in->bp[i].used && in->bp[i].pc == pc) {

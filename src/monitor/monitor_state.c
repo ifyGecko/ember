@@ -231,14 +231,14 @@ static void cmd_reset(uam_monitor_call *c, void *ctx)
     if (m->on_reset)
         m->on_reset(m, cpu_only ? UAM_RESET_CPU : UAM_RESET_SYSTEM, m->on_reset_ctx);
     if (!cpu_only) {
-        uam_machine_reset(m, m->reset_pc);
+        uam_machine_reset(m, uam_machine_reset_pc(m));
     } else {
         for (unsigned i = 0; i < uam_machine_ncpus(m); i++) {
             uam_cpu *cpu = uam_machine_cpu(m, i);
-            cpu->isa->reset(cpu, m->reset_pc);
+            cpu->isa->reset(cpu, uam_machine_reset_pc(m));
         }
     }
-    uam_monitor_field(c, "pc", "0x%llx", (unsigned long long)m->cpu.pc);
+    uam_monitor_field(c, "pc", "0x%llx", (unsigned long long)uam_hart_pc(uam_machine_hart(m, 0)));
     mon_revive(st->mon, "reset");
 }
 
@@ -278,8 +278,9 @@ static void cmd_bricks(uam_monitor_call *c, void *ctx)
             continue;
         }
         unsigned regions = 0;
-        for (uint32_t i = 0; i < m->bus.n_regions; i++)
-            regions += m->bus.regions[i]->dev == d;
+        uam_space *sp = uam_machine_space(m);
+        for (unsigned i = 0; i < uam_space_nregions(sp); i++)
+            regions += uam_region_info_of(uam_space_region_at(sp, i)).dev == d;
         uam_monitor_print(c, "%s %s %s regions=%u%s%s", uam_kind_name(uam_brick_kind(b)),
                           uam_brick_type_name(b) ? uam_brick_type_name(b) : "?",
                           uam_brick_name(b), regions, uam_device_ops_of(d)->peek ? " peek" : "",
@@ -311,13 +312,13 @@ static void cmd_dev(uam_monitor_call *c, void *ctx)
         return;
     }
     uam_monitor_field(c, "type", "%s", d->brick.type->type ? d->brick.type->type : "?");
-    const uam_bus *bus = &st->m->bus;
-    for (uint32_t i = 0; i < bus->n_regions; i++) {
-        const uam_region *r = bus->regions[i];
-        if (r->dev == d)
-            uam_monitor_print(c, "region %s 0x%llx+0x%llx prio %d%s", r->name ? r->name : "?",
-                              (unsigned long long)r->base, (unsigned long long)r->size, r->prio,
-                              r->disabled ? " (disabled)" : "");
+    uam_space *sp = uam_machine_space(st->m);
+    for (unsigned i = 0; i < uam_space_nregions(sp); i++) {
+        const uam_region_info r = uam_region_info_of(uam_space_region_at(sp, i));
+        if (r.dev == d)
+            uam_monitor_print(c, "region %s 0x%llx+0x%llx prio %d%s", r.name ? r.name : "?",
+                              (unsigned long long)r.base, (unsigned long long)r.size, r.prio,
+                              r.disabled ? " (disabled)" : "");
     }
     if (d->brick.type->describe) {
         line_ctx lc = { c };
@@ -331,14 +332,14 @@ static void cmd_dev(uam_monitor_call *c, void *ctx)
     }
     /* No description: its registers as it shows them without side effects, in the first
      * region it has (the first 64 of them). */
-    for (uint32_t i = 0; i < bus->n_regions; i++) {
-        const uam_region *r = bus->regions[i];
-        if (r->dev != d)
+    for (unsigned i = 0; i < uam_space_nregions(sp); i++) {
+        const uam_region_info r = uam_region_info_of(uam_space_region_at(sp, i));
+        if (r.dev != d)
             continue;
         unsigned w = uam_device_ops_of(d)->impl_min ? uam_device_ops_of(d)->impl_min : 4;
         if (w > 8)
             w = 8;
-        uint64_t n = r->size / w < 64 ? r->size / w : 64;
+        uint64_t n = r.size / w < 64 ? r.size / w : 64;
         for (uint64_t k = 0; k < n; k++) {
             uint64_t v;
             if (uam_device_ops_of(d)->peek(d, k * w, w, &v) == UAM_OK)
