@@ -290,8 +290,10 @@ static uam_status p61_write(uam_device *d, uint64_t off, unsigned size, uint64_t
     return UAM_OK;
 }
 
-static void pit_reset(uam_device *d)
+static void pit_reset(uam_brick *brick, uam_reset_kind kind)
 {
+    uam_device *d = uam_device_of(brick);
+    (void)kind;
     i8254 *p = from_dev(d);
     for (unsigned i = 0; i < 3; i++)
         p->c[i] = (counter){ .gate = i != 2, .rw = 3 };
@@ -299,15 +301,17 @@ static void pit_reset(uam_device *d)
     uam_signal_set(&p->irq, 0);
 }
 
-static void pit_destroy(uam_device *d)
+static void pit_destroy(uam_brick *brick)
 {
+    uam_device *d = uam_device_of(brick);
     i8254 *p = from_dev(d);
     uam_timer_cancel(p->sched, &p->timer);
     free(p);
 }
 
-static void pit_save(uam_device *d, uam_state_writer *w)
+static void pit_save(uam_brick *brick, uam_state_writer *w)
 {
+    uam_device *d = uam_device_of(brick);
     i8254 *p = from_dev(d);
     for (unsigned i = 0; i < 3; i++) {
         const counter *c = &p->c[i];
@@ -325,8 +329,9 @@ static void pit_save(uam_device *d, uam_state_writer *w)
     uam_state_put_signal(w, &p->irq);
 }
 
-static void pit_restore(uam_device *d, uam_state_reader *r)
+static void pit_restore(uam_brick *brick, uam_state_reader *r)
 {
+    uam_device *d = uam_device_of(brick);
     i8254 *p = from_dev(d);
     for (unsigned i = 0; i < 3; i++) {
         counter *c = &p->c[i];
@@ -346,13 +351,13 @@ static void pit_restore(uam_device *d, uam_state_reader *r)
 }
 
 static const uam_device_ops pit_ops = {
-    .type = "pc,8254-pit", .impl_min = 1, .impl_max = 1,
-    .read = pit_read, .write = pit_write, .reset = pit_reset, .destroy = pit_destroy,
-    .save = pit_save, .restore = pit_restore,
+    .brick = { .kind = UAM_KIND_DEVICE, .type = "pc,8254-pit", .reset = pit_reset,
+               .save = pit_save, .restore = pit_restore, .destroy = pit_destroy },
+    .impl_min = 1, .impl_max = 1, .read = pit_read, .write = pit_write,
 };
 static const uam_device_ops p61_ops = {
-    .type = "pc,port61", .impl_min = 1, .impl_max = 1,
-    .read = p61_read, .write = p61_write, .flags = UAM_DEVICE_STATELESS,
+    .brick = { .kind = UAM_KIND_DEVICE, .type = "pc,port61", .flags = UAM_BRICK_STATELESS },
+    .impl_min = 1, .impl_max = 1, .read = p61_read, .write = p61_write,
 };
 
 uam_device *uam_i8254_create(const char *name, uam_sched *sched, uint64_t tick_hz)

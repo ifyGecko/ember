@@ -840,7 +840,8 @@ static uam_status su_write(uam_device *d, uint64_t addr, unsigned size, uint64_t
 }
 
 static const uam_device_ops stop_unmapped_ops = {
-    .type = "uam-run,stop-unmapped", .read = su_read, .write = su_write,
+    .brick = { .kind = UAM_KIND_DEVICE, .type = "uam-run,stop-unmapped" },
+    .read = su_read, .write = su_write,
 };
 
 /* ---- --history ---------------------------------------------------------------- */
@@ -1224,7 +1225,11 @@ static void mon_cmd_mmio_rule(uam_monitor_call *c, void *ctx)
         return;
     }
     char name[48];
-    snprintf(name, sizeof(name), "rule@0x%llx#mon%u", (unsigned long long)rule.addr, r->n_mmio);
+    snprintf(name, sizeof(name), "mon-rule%u-0x%llx", r->n_mmio, (unsigned long long)rule.addr);
+    if (uam_machine_find(r->m, name)) {
+        uam_monitor_fail(c, "mmio-rule: the machine has a brick named %s already", name);
+        return;
+    }
     uam_device *d = uam_mmio_stub_create(name, &rule, NULL);
     if (!d) {
         uam_monitor_fail(c, "mmio-rule: cannot create its device");
@@ -1235,16 +1240,17 @@ static void mon_cmd_mmio_rule(uam_monitor_call *c, void *ctx)
      * nothing behind in the machine. */
     const uam_map_attrs attrs = { .prio = UAM_PRIO_STUB + (int)UAM_MAX_MMIO_RULES + (int)r->n_mmio,
                                   .endian = r->m->cpu.isa->default_endian };
-    if (uam_bus_map_mmio_ex(&r->m->bus, d->name, rule.addr, rule.size, d, &attrs) != UAM_OK) {
-        if (d->ops->destroy)
-            d->ops->destroy(d);
+    if (uam_bus_map_mmio_ex(&r->m->bus, d->brick.name, rule.addr, rule.size, d, &attrs) != UAM_OK) {
+        if (d->brick.type->destroy)
+            d->brick.type->destroy(&d->brick);
         uam_monitor_fail(c, "mmio-rule: cannot map 0x%llx+0x%llx", (unsigned long long)rule.addr,
                          (unsigned long long)rule.size);
         return;
     }
+    /* Cannot be refused: the name is valid and free. */
     uam_machine_add_device(r->m, d);
     r->n_mmio++;
-    uam_monitor_field(c, "device", "%s", d->name);
+    uam_monitor_field(c, "device", "%s", d->brick.name);
 }
 
 /* gdb's "monitor CMD": the monitor's commands, from the debugger's stop. */

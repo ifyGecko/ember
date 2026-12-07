@@ -1175,7 +1175,7 @@ static void test_gic(void)
     uam_machine m;
     uam_board_config cfg = { 0 };
     CHECK(uam_board_arm_ref.build(&m, &cfg) == UAM_OK, "build arm-ref");
-    uam_device *gic = uam_machine_find_device(&m, "gic");
+    uam_device *gic = uam_brick_device(uam_machine_find(&m, "gic"));
     CHECK(gic != NULL, "the GIC");
     if (!gic)
         return;

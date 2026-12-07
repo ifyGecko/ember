@@ -142,6 +142,11 @@ static const struct board_reg { ... } board_entry_regs[] = {      /* RECON entry
    `uam_board_register` are macros that pass the struct layout the board was compiled
    with; if libuam was built from other headers, the run stops at once with `abi:` errors
    and exit 2. Rebuild the library and the board together (`scripts/build-ember.sh`).
+   Every device's name is unique in the machine and `[a-z0-9_.-]+`; the processors are
+   `hart0` .., the bus `bus`, the clock `clock`. `uam_machine_add_device` returns a status:
+   `UAM_ERR_EXISTS` for a name taken (the log names both), so check it like any other.
+   A board built on another finds its parts with `uam_machine_find(m, "name")` and
+   `uam_brick_device`.
 2. **CPU model**: `uam_<isa>_configure(cpu, &cfg)` on every processor, before the first
    reset (it takes effect at a reset); once the processor has run it fails (translated
    code holds the model). The config is copied, so a board-local variation of
@@ -381,7 +386,7 @@ reuse order). Keep the option off for bring-up and on for fuzzing.
 Snapshots save memory, the hart, virtual time, every device's `save` stream and registered
 extra state; `snapshots.md` has the whole picture. What the board itself must do:
 
-- Every device it adds takes part (`save`/`restore` or `UAM_DEVICE_STATELESS`). The stock
+- Every device it adds takes part (`save`/`restore` or `UAM_BRICK_STATELESS`). The stock
   devices already do. A device the machine never sees (wrapped inside another) is saved by
   its owner.
 - Guest-visible board state goes in with `uam_machine_add_state(m, "board", save, restore, b)`

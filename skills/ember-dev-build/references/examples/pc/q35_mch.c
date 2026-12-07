@@ -179,15 +179,17 @@ static const uam_pci_func_ops mch_fn_ops = {
     .reset = mch_func_reset,
 };
 
-static void mch_destroy(uam_device *d) { free(from_dev(d)); }
+static void mch_destroy(uam_brick *brick) { free(from_dev(uam_device_of(brick))); }
 
-static void mch_save(uam_device *d, uam_state_writer *w)
+static void mch_save(uam_brick *brick, uam_state_writer *w)
 {
+    uam_device *d = uam_device_of(brick);
     (void)d; (void)w;   /* everything is in the configuration space, which the PCI bus saves */
 }
 
-static void mch_restore(uam_device *d, uam_state_reader *r)
+static void mch_restore(uam_brick *brick, uam_state_reader *r)
 {
+    uam_device *d = uam_device_of(brick);
     mch *m = from_dev(d);
     (void)r;
     /* the PCI bus restored the configuration space; rebuild the decode */
@@ -197,8 +199,9 @@ static void mch_restore(uam_device *d, uam_state_reader *r)
 }
 
 static const uam_device_ops mch_ops = {
-    .type = "intel,q35-mch", .read = none_read, .write = none_write,
-    .destroy = mch_destroy, .save = mch_save, .restore = mch_restore,
+    .brick = { .kind = UAM_KIND_DEVICE, .type = "intel,q35-mch", .save = mch_save,
+               .restore = mch_restore, .destroy = mch_destroy },
+    .read = none_read, .write = none_write,
 };
 
 uam_device *q35_mch_create(const char *name, const q35_mch_config *cfg)

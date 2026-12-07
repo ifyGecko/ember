@@ -468,7 +468,7 @@ def main(argv=None):
         msg = ln.split("] snapshot: ", 1)[1]
         print("   snapshot: " + msg)
         if "has no save/restore" in msg or "is not saved by its" in msg:
-            print("   -> every device needs save/restore or UAM_DEVICE_STATELESS, and saves the "
+            print("   -> every device needs save/restore or UAM_BRICK_STATELESS, and saves the "
                   "timers it arms (device-anatomy.md)")
         elif "unread" in msg or "ends early" in msg or "saved array" in msg:
             print("   -> a device's save and restore disagree, or its layout changed: fix it, re-take the snapshot")

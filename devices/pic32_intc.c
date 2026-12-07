@@ -241,8 +241,10 @@ static uam_status intc_peek(uam_device *d, uint64_t off, unsigned size, uint64_t
     return intc_read(d, off, size, val);
 }
 
-static void intc_reset(uam_device *d)
+static void intc_reset(uam_brick *brick, uam_reset_kind kind)
 {
+    uam_device *d = uam_device_of(brick);
+    (void)kind;
     pic32_intc *c = to_intc(d);
     c->intcon = c->priss = c->iptmr = 0;
     memset(c->iec, 0, sizeof(c->iec));
@@ -253,10 +255,11 @@ static void intc_reset(uam_device *d)
     recompute(c);
 }
 
-static void intc_destroy(uam_device *d) { free(to_intc(d)); }
+static void intc_destroy(uam_brick *brick) { free(to_intc(uam_device_of(brick))); }
 
-static void intc_save(uam_device *d, uam_state_writer *w)
+static void intc_save(uam_brick *brick, uam_state_writer *w)
 {
+    uam_device *d = uam_device_of(brick);
     pic32_intc *c = to_intc(d);
     uam_state_put_u32(w, c->cfg.n_irqs);
     uam_state_put_u32(w, c->intcon);
@@ -279,8 +282,9 @@ static void intc_save(uam_device *d, uam_state_writer *w)
     uam_state_put_bool(w, c->presented);
 }
 
-static void intc_restore(uam_device *d, uam_state_reader *r)
+static void intc_restore(uam_brick *brick, uam_state_reader *r)
 {
+    uam_device *d = uam_device_of(brick);
     pic32_intc *c = to_intc(d);
     uam_state_expect_u32(r, c->cfg.n_irqs, "PIC32 interrupt controller sources");
     if (!uam_state_ok(r))
@@ -307,15 +311,12 @@ static void intc_restore(uam_device *d, uam_state_reader *r)
 }
 
 static const uam_device_ops intc_ops = {
-    .type = "pic32,intc",
+    .brick = { .kind = UAM_KIND_DEVICE, .type = "pic32,intc", .reset = intc_reset,
+               .save = intc_save, .restore = intc_restore, .destroy = intc_destroy },
     .endian = UAM_ACC_LE,
     .read = intc_read,
     .write = intc_write,
     .peek = intc_peek,
-    .reset = intc_reset,
-    .destroy = intc_destroy,
-    .save = intc_save,
-    .restore = intc_restore,
 };
 
 uam_device *uam_pic32_intc_create(const char *name, const uam_pic32_intc_config *cfg)

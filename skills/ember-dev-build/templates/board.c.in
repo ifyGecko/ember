@@ -65,8 +65,10 @@ typedef struct board {
 {
     if (!dev)
         return UAM_ERR_NOMEM;
-    uam_machine_add_device(m, dev);
-    return uam_bus_map_mmio(&m->bus, dev->name, base, size, dev);
+    uam_status st = uam_machine_add_device(m, dev);
+    if (st != UAM_OK)
+        return st;
+    return uam_bus_map_mmio(&m->bus, dev->brick.name, base, size, dev);
 }
 
 static uam_status map_windows(uam_machine *m)
@@ -75,9 +77,11 @@ static uam_status map_windows(uam_machine *m)
         uam_device *u = uam_unimp_create(w->name, w->base);
         if (!u)
             return UAM_ERR_NOMEM;
-        uam_machine_add_device(m, u);
-        uam_status st = uam_bus_map_mmio_ex(&m->bus, w->name, w->base, w->size, u,
-                                            &(uam_map_attrs){ .prio = UAM_PRIO_BACKGROUND });
+        uam_status st = uam_machine_add_device(m, u);
+        if (st != UAM_OK)
+            return st;
+        st = uam_bus_map_mmio_ex(&m->bus, w->name, w->base, w->size, u,
+                                 &(uam_map_attrs){ .prio = UAM_PRIO_BACKGROUND });
         if (st != UAM_OK)
             return st;
     }
@@ -176,7 +180,7 @@ static uam_status build(uam_machine *m, const uam_board_config *cfg)
      *   if ((st = attach(m, uart, UART_BASE, 0x100)) != UAM_OK)          (UART_BASE: RECON)
      *       return st;
      *   @IRQ_CONNECT@
-     * Every device implements save/restore (or is UAM_DEVICE_STATELESS), or snapshots fail.
+     * Every device implements save/restore (or is UAM_BRICK_STATELESS), or snapshots fail.
      * A register the guest needs before its device exists: --mmio-rule in run.sh (the
      * runner maps rules over the catch-all windows, under every real device).@DEVICE_NOTE@ */
     (void)attach;
@@ -188,7 +192,8 @@ static uam_status build(uam_machine *m, const uam_board_config *cfg)
                                                                   : UAM_UNKNOWN_POLICY_ZERO);
         if (!um)
             return UAM_ERR_NOMEM;
-        uam_machine_add_device(m, um);
+        if ((st = uam_machine_add_device(m, um)) != UAM_OK)
+            return st;
         uam_bus_set_unmapped(&m->bus, um);
     }
 

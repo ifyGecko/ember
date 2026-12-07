@@ -188,8 +188,10 @@ unsigned uam_i8237_transfer(uam_device *d, unsigned chan, uint8_t *buf, unsigned
 
 /* ---- lifecycle -------------------------------------------------------------- */
 
-static void i8237_reset(uam_device *d)
+static void i8237_reset(uam_brick *brick, uam_reset_kind kind)
 {
+    uam_device *d = uam_device_of(brick);
+    (void)kind;
     i8237 *k = from1(d);
     memset(k->c, 0, sizeof(k->c));
     master_clear(&k->c[0]);
@@ -197,10 +199,11 @@ static void i8237_reset(uam_device *d)
     memset(k->page, 0, sizeof(k->page));
 }
 
-static void i8237_destroy(uam_device *d) { free(from1(d)); }
+static void i8237_destroy(uam_brick *brick) { free(from1(uam_device_of(brick))); }
 
-static void i8237_save(uam_device *d, uam_state_writer *w)
+static void i8237_save(uam_brick *brick, uam_state_writer *w)
 {
+    uam_device *d = uam_device_of(brick);
     i8237 *k = from1(d);
     for (unsigned i = 0; i < 2; i++) {
         const dma_ctl *c = &k->c[i];
@@ -217,8 +220,9 @@ static void i8237_save(uam_device *d, uam_state_writer *w)
     uam_state_put_bytes(w, k->page, sizeof(k->page));
 }
 
-static void i8237_restore(uam_device *d, uam_state_reader *r)
+static void i8237_restore(uam_brick *brick, uam_state_reader *r)
 {
+    uam_device *d = uam_device_of(brick);
     i8237 *k = from1(d);
     for (unsigned i = 0; i < 2; i++) {
         dma_ctl *c = &k->c[i];
@@ -238,17 +242,17 @@ static void i8237_restore(uam_device *d, uam_state_reader *r)
 }
 
 static const uam_device_ops dma1_ops = {
-    .type = "pc,8237-dma", .impl_min = 1, .impl_max = 1,
-    .read = dma1_read, .write = dma1_write, .reset = i8237_reset, .destroy = i8237_destroy,
-    .save = i8237_save, .restore = i8237_restore,
+    .brick = { .kind = UAM_KIND_DEVICE, .type = "pc,8237-dma", .reset = i8237_reset,
+               .save = i8237_save, .restore = i8237_restore, .destroy = i8237_destroy },
+    .impl_min = 1, .impl_max = 1, .read = dma1_read, .write = dma1_write,
 };
 static const uam_device_ops dma2_ops = {
-    .type = "pc,8237-dma2", .impl_min = 1, .impl_max = 1,
-    .read = dma2_read, .write = dma2_write, .flags = UAM_DEVICE_STATELESS,
+    .brick = { .kind = UAM_KIND_DEVICE, .type = "pc,8237-dma2", .flags = UAM_BRICK_STATELESS },
+    .impl_min = 1, .impl_max = 1, .read = dma2_read, .write = dma2_write,
 };
 static const uam_device_ops page_ops = {
-    .type = "pc,dma-page", .impl_min = 1, .impl_max = 1,
-    .read = page_read, .write = page_write, .flags = UAM_DEVICE_STATELESS,
+    .brick = { .kind = UAM_KIND_DEVICE, .type = "pc,dma-page", .flags = UAM_BRICK_STATELESS },
+    .impl_min = 1, .impl_max = 1, .read = page_read, .write = page_write,
 };
 
 uam_device *uam_i8237_create(const char *name, uam_bus *bus)
@@ -260,7 +264,7 @@ uam_device *uam_i8237_create(const char *name, uam_bus *bus)
     uam_device_init(&k->dev2, &dma2_ops, name);
     uam_device_init(&k->page_view, &page_ops, name);
     k->bus = bus;
-    i8237_reset(&k->dev);
+    i8237_reset(&k->dev.brick, UAM_RESET_SYSTEM);
     return &k->dev;
 }
 

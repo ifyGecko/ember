@@ -53,8 +53,10 @@ static uam_status rst_write(uam_device *d, uint64_t off, unsigned size, uint64_t
     return UAM_OK;
 }
 
-static void rst_reset(uam_device *d)
+static void rst_reset(uam_brick *brick, uam_reset_kind kind)
 {
+    uam_device *d = uam_device_of(brick);
+    (void)kind;
     soc_reset *r = to_rst(d);
     r->pll_cfg = 0;
     r->clk_ctrl = 0x5u << 2;     /* non-zero divider field: sysClkGet divides by it */
@@ -62,10 +64,11 @@ static void rst_reset(uam_device *d)
     uam_signal_set(&r->reset, 0);    /* lower the line again (the machine is resetting us) */
 }
 
-static void rst_destroy(uam_device *d) { free(to_rst(d)); }
+static void rst_destroy(uam_brick *brick) { free(to_rst(uam_device_of(brick))); }
 
-static void rst_save(uam_device *d, uam_state_writer *w)
+static void rst_save(uam_brick *brick, uam_state_writer *w)
 {
+    uam_device *d = uam_device_of(brick);
     soc_reset *r = to_rst(d);
     uam_state_put_u32(w, r->pll_cfg);
     uam_state_put_u32(w, r->clk_ctrl);
@@ -73,8 +76,9 @@ static void rst_save(uam_device *d, uam_state_writer *w)
     uam_state_put_signal(w, &r->reset);
 }
 
-static void rst_restore(uam_device *d, uam_state_reader *r)
+static void rst_restore(uam_brick *brick, uam_state_reader *r)
 {
+    uam_device *d = uam_device_of(brick);
     soc_reset *s = to_rst(d);
     s->pll_cfg = uam_state_get_u32(r);
     s->clk_ctrl = uam_state_get_u32(r);
@@ -83,15 +87,9 @@ static void rst_restore(uam_device *d, uam_state_reader *r)
 }
 
 static const uam_device_ops soc_reset_ops = {
-    .type = "soc-reset",
-    .endian = UAM_ACC_BE,
-    .impl_min = 4, .impl_max = 4,
-    .read = rst_read,
-    .write = rst_write,
-    .reset = rst_reset,
-    .destroy = rst_destroy,
-    .save = rst_save,
-    .restore = rst_restore,
+    .brick = { .kind = UAM_KIND_DEVICE, .type = "soc-reset", .reset = rst_reset,
+               .save = rst_save, .restore = rst_restore, .destroy = rst_destroy },
+    .endian = UAM_ACC_BE, .impl_min = 4, .impl_max = 4, .read = rst_read, .write = rst_write,
 };
 
 uam_device *soc_reset_create(const char *name)

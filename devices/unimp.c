@@ -45,12 +45,12 @@ static slot *track(unimp *u, uint64_t off, bool is_write, unsigned size, uint64_
             uam_origin_format(at, sizeof(at));   /* the accessing instruction */
             if (is_write)
                 uam_log(UAM_LOG_WARN, "unimp", "%s+0x%llx (0x%llx): first write of %u bytes: 0x%llx%s",
-                        u->dev.name, (unsigned long long)off, (unsigned long long)(u->base + off),
-                        size, (unsigned long long)v, at);
+                        u->dev.brick.name, (unsigned long long)off,
+                        (unsigned long long)(u->base + off), size, (unsigned long long)v, at);
             else
                 uam_log(UAM_LOG_WARN, "unimp", "%s+0x%llx (0x%llx): first read of %u bytes%s",
-                        u->dev.name, (unsigned long long)off, (unsigned long long)(u->base + off),
-                        size, at);
+                        u->dev.brick.name, (unsigned long long)off,
+                        (unsigned long long)(u->base + off), size, at);
             return s;
         }
     }
@@ -76,12 +76,13 @@ static uam_status unimp_write(uam_device *d, uint64_t off, unsigned size, uint64
     return UAM_OK;
 }
 
-static void unimp_destroy(uam_device *d)
+static void unimp_destroy(uam_brick *brick)
 {
+    uam_device *d = uam_device_of(brick);
     unimp *u = to_unimp(d);
     if (u->total) {
         uam_log(UAM_LOG_WARN, "unimp", "%s: %llu accesses to %zu unimplemented offsets; hottest:",
-                d->name, (unsigned long long)u->total, u->n_used);
+                d->brick.name, (unsigned long long)u->total, u->n_used);
         bool shown[TABLE_SIZE] = { false };
         for (unsigned k = 0; k < HOT_LIST; k++) {
             int best = -1;
@@ -96,7 +97,7 @@ static void unimp_destroy(uam_device *d)
             shown[best] = true;
             const slot *s = &u->table[best];
             uam_log(UAM_LOG_WARN, "unimp", "  %s+0x%llx: %llu reads, %llu writes (last 0x%llx)",
-                    d->name, (unsigned long long)s->off, (unsigned long long)s->reads,
+                    d->brick.name, (unsigned long long)s->off, (unsigned long long)s->reads,
                     (unsigned long long)s->writes, (unsigned long long)s->last_write);
         }
     }
@@ -104,12 +105,12 @@ static void unimp_destroy(uam_device *d)
 }
 
 static const uam_device_ops unimp_ops = {
-    .type = "uam,unimp",
+    /* Stateless: reads are always zero, and the table is diagnostics, not guest-visible
+     * state. */
+    .brick = { .kind = UAM_KIND_DEVICE, .type = "uam,unimp", .flags = UAM_BRICK_STATELESS,
+               .destroy = unimp_destroy },
     .read = unimp_read,
     .write = unimp_write,
-    .destroy = unimp_destroy,
-    /* Reads are always zero: the table is diagnostics, not guest-visible state. */
-    .flags = UAM_DEVICE_STATELESS,
 };
 
 uam_device *uam_unimp_create(const char *name, uint64_t base)

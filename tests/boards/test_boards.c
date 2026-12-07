@@ -60,8 +60,7 @@ static uam_status add(uam_machine *m, uam_device *d)
 {
     if (!d)
         return UAM_ERR_NOMEM;
-    uam_machine_add_device(m, d);
-    return UAM_OK;
+    return uam_machine_add_device(m, d);
 }
 
 /* ---- x86_64-test ---------------------------------------------------------- */
@@ -248,10 +247,10 @@ static uam_status x86_test_build(uam_machine *m, const uam_board_config *cfg)
     t->ref_fini = m->board_fini;
     m->board_data = t;
     m->board_fini = x86_test_fini;
-    t->pic = uam_machine_find_device(m, "pic");
-    t->ioapic = uam_machine_find_device(m, "ioapic");
-    uam_device *dma = uam_machine_find_device(m, "dma");
-    uam_pci_bus *pci = uam_pci_bus_of(uam_machine_find_device(m, "pci"));
+    t->pic = uam_brick_device(uam_machine_find(m, "pic"));
+    t->ioapic = uam_brick_device(uam_machine_find(m, "ioapic"));
+    uam_device *dma = uam_brick_device(uam_machine_find(m, "dma"));
+    uam_pci_bus *pci = uam_pci_bus_of(uam_brick_device(uam_machine_find(m, "pci")));
     if (!t->pic || !t->ioapic || !dma || !pci) {
         uam_log(UAM_LOG_ERROR, "x86_64-test", "x86_64-ref has no pic, ioapic, dma or pci device");
         return UAM_ERR_INVALID;
@@ -346,8 +345,9 @@ static uam_status msgport_write(uam_device *dev, uint64_t off, unsigned size, ui
 }
 
 /* What the device has taken is its own state; what still waits in the port is the node's. */
-static void msgport_save(uam_device *dev, uam_state_writer *w)
+static void msgport_save(uam_brick *brick, uam_state_writer *w)
 {
+    uam_device *dev = uam_device_of(brick);
     msgport *d = UAM_CONTAINER_OF(dev, msgport, dev);
     uam_state_put_u32(w, d->head);
     uam_state_put_u32(w, d->len);
@@ -355,8 +355,9 @@ static void msgport_save(uam_device *dev, uam_state_writer *w)
         uam_state_put_u32(w, d->rx[i]);
 }
 
-static void msgport_restore(uam_device *dev, uam_state_reader *r)
+static void msgport_restore(uam_brick *brick, uam_state_reader *r)
 {
+    uam_device *dev = uam_device_of(brick);
     msgport *d = UAM_CONTAINER_OF(dev, msgport, dev);
     d->head = uam_state_get_u32(r) % MSGPORT_DEPTH;
     d->len = uam_state_get_u32(r);
@@ -366,16 +367,18 @@ static void msgport_restore(uam_device *dev, uam_state_reader *r)
         d->rx[i] = uam_state_get_u32(r);
 }
 
-static void msgport_destroy(uam_device *dev)
+static void msgport_destroy(uam_brick *brick)
 {
+    uam_device *dev = uam_device_of(brick);
     msgport *d = UAM_CONTAINER_OF(dev, msgport, dev);
     uam_link_port_set_frontend(d->port, NULL, NULL, NULL, NULL);
     free(d);
 }
 
 static const uam_device_ops msgport_ops = {
-    .type = "test,msgport", .read = msgport_read, .write = msgport_write,
-    .save = msgport_save, .restore = msgport_restore, .destroy = msgport_destroy,
+    .brick = { .kind = UAM_KIND_DEVICE, .type = "test,msgport", .save = msgport_save,
+               .restore = msgport_restore, .destroy = msgport_destroy },
+    .read = msgport_read, .write = msgport_write,
 };
 
 static uam_device *msgport_create(const char *name, uam_link_port *port)
@@ -404,7 +407,7 @@ static uam_status rv32_test_build(uam_machine *m, const uam_board_config *cfg)
     if (st != UAM_OK)
         return st;
     m->board_name = "rv32-test";
-    uam_device *plic = uam_machine_find_device(m, "plic");
+    uam_device *plic = uam_brick_device(uam_machine_find(m, "plic"));
     if (!plic) {
         uam_log(UAM_LOG_ERROR, "rv32-test", "rv32-ref has no plic device");
         return UAM_ERR_INVALID;
@@ -429,7 +432,8 @@ static uam_status rv32_test_build(uam_machine *m, const uam_board_config *cfg)
         }
         uam_device *dev = uam_virtio_net_create(virtio_names[i], &m->bus, nd, mac);
         if ((st = add(m, dev)) != UAM_OK ||
-            (st = uam_bus_map_mmio(&m->bus, dev->name, RV32TEST_VIRTIO_BASE + i * RV32TEST_VIRTIO_STRIDE,
+            (st = uam_bus_map_mmio(&m->bus, dev->brick.name,
+                                   RV32TEST_VIRTIO_BASE + i * RV32TEST_VIRTIO_STRIDE,
                                    UAM_VIRTIO_MMIO_SIZE, dev)) != UAM_OK)
             return st;
         uam_signal_connect(uam_virtio_net_irq_line(dev), uam_plic_input, plic, RV32TEST_VIRTIO_IRQ + i);
@@ -439,7 +443,7 @@ static uam_status rv32_test_build(uam_machine *m, const uam_board_config *cfg)
     if (msg) {
         uam_device *dev = msgport_create("msg0", msg);
         if ((st = add(m, dev)) != UAM_OK
-            || (st = uam_bus_map_mmio(&m->bus, dev->name, MSGPORT_BASE, 0x1000, dev)) != UAM_OK)
+            || (st = uam_bus_map_mmio(&m->bus, dev->brick.name, MSGPORT_BASE, 0x1000, dev)) != UAM_OK)
             return st;
     }
     if ((st = test_heap_hooks_install(m, cfg)) != UAM_OK)

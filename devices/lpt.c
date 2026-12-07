@@ -53,31 +53,36 @@ static uam_status lpt_write(uam_device *d, uint64_t off, unsigned size, uint64_t
     return UAM_OK;
 }
 
-static void lpt_reset(uam_device *d)
+static void lpt_reset(uam_brick *brick, uam_reset_kind kind)
 {
+    uam_device *d = uam_device_of(brick);
+    (void)kind;
     lpt *p = from_dev(d);
     p->data = 0;
     p->ctl = 0x0C;                   /* init high (inactive), select */
     uam_signal_set(&p->irq, 0);
 }
 
-static void lpt_destroy(uam_device *d) { free(from_dev(d)); }
+static void lpt_destroy(uam_brick *brick) { free(from_dev(uam_device_of(brick))); }
 
-static void lpt_save(uam_device *d, uam_state_writer *w)
+static void lpt_save(uam_brick *brick, uam_state_writer *w)
 {
+    uam_device *d = uam_device_of(brick);
     uam_state_put_u8(w, from_dev(d)->data);
     uam_state_put_u8(w, from_dev(d)->ctl);
 }
 
-static void lpt_restore(uam_device *d, uam_state_reader *r)
+static void lpt_restore(uam_brick *brick, uam_state_reader *r)
 {
+    uam_device *d = uam_device_of(brick);
     from_dev(d)->data = uam_state_get_u8(r);
     from_dev(d)->ctl = uam_state_get_u8(r);
 }
 
 static const uam_device_ops lpt_ops = {
-    .type = "pc,parallel", .impl_min = 1, .impl_max = 1, .read = lpt_read, .write = lpt_write,
-    .reset = lpt_reset, .destroy = lpt_destroy, .save = lpt_save, .restore = lpt_restore,
+    .brick = { .kind = UAM_KIND_DEVICE, .type = "pc,parallel", .reset = lpt_reset,
+               .save = lpt_save, .restore = lpt_restore, .destroy = lpt_destroy },
+    .impl_min = 1, .impl_max = 1, .read = lpt_read, .write = lpt_write,
 };
 
 uam_device *uam_lpt_create(const char *name, uam_chardev *out)
@@ -88,7 +93,7 @@ uam_device *uam_lpt_create(const char *name, uam_chardev *out)
     uam_device_init(&p->dev, &lpt_ops, name);
     uam_signal_init(&p->irq);
     p->out = out;
-    lpt_reset(&p->dev);
+    lpt_reset(&p->dev.brick, UAM_RESET_SYSTEM);
     return &p->dev;
 }
 

@@ -455,8 +455,10 @@ static uam_status lapic_write(uam_device *d, uint64_t off, unsigned size, uint64
     return UAM_OK;
 }
 
-static void lapic_reset(uam_device *d)
+static void lapic_reset(uam_brick *brick, uam_reset_kind kind)
 {
+    uam_device *d = uam_device_of(brick);
+    (void)kind;
     lapic *a = from_dev(d);
     bool lint0 = a->lint[0], lint1 = a->lint[1];
     a->tpr = a->ldr = a->esr = a->icr_lo = a->icr_hi = 0;
@@ -478,15 +480,17 @@ static void lapic_reset(uam_device *d)
     update(a);
 }
 
-static void lapic_destroy(uam_device *d)
+static void lapic_destroy(uam_brick *brick)
 {
+    uam_device *d = uam_device_of(brick);
     lapic *a = from_dev(d);
     uam_timer_cancel(a->sched, &a->timer);
     free(a);
 }
 
-static void lapic_save(uam_device *d, uam_state_writer *w)
+static void lapic_save(uam_brick *brick, uam_state_writer *w)
 {
+    uam_device *d = uam_device_of(brick);
     lapic *a = from_dev(d);
     const uint32_t r[] = { a->tpr, a->ldr, a->dfr, a->svr, a->esr, a->icr_lo, a->icr_hi,
                            a->timer_init, a->timer_div };
@@ -510,8 +514,9 @@ static void lapic_save(uam_device *d, uam_state_writer *w)
     uam_state_put_signal(w, &a->smi);
 }
 
-static void lapic_restore(uam_device *d, uam_state_reader *rd)
+static void lapic_restore(uam_brick *brick, uam_state_reader *rd)
 {
+    uam_device *d = uam_device_of(brick);
     lapic *a = from_dev(d);
     uint32_t *const r[] = { &a->tpr, &a->ldr, &a->dfr, &a->svr, &a->esr, &a->icr_lo, &a->icr_hi,
                             &a->timer_init, &a->timer_div };
@@ -536,9 +541,9 @@ static void lapic_restore(uam_device *d, uam_state_reader *rd)
 }
 
 static const uam_device_ops lapic_ops = {
-    .type = "x86,xapic", .impl_min = 4, .impl_max = 4,
-    .read = lapic_read, .write = lapic_write, .reset = lapic_reset, .destroy = lapic_destroy,
-    .save = lapic_save, .restore = lapic_restore,
+    .brick = { .kind = UAM_KIND_DEVICE, .type = "x86,xapic", .reset = lapic_reset,
+               .save = lapic_save, .restore = lapic_restore, .destroy = lapic_destroy },
+    .impl_min = 4, .impl_max = 4, .read = lapic_read, .write = lapic_write,
 };
 
 uam_device *uam_lapic_create(const char *name, uam_sched *sched, uint64_t tick_hz,
@@ -557,7 +562,7 @@ uam_device *uam_lapic_create(const char *name, uam_sched *sched, uint64_t tick_h
     uam_signal_init(&a->smi);
     uam_signal_init(&a->init);
     uam_timer_init(&a->timer, timer_fired, a);
-    lapic_reset(&a->dev);
+    lapic_reset(&a->dev.brick, UAM_RESET_SYSTEM);
     return &a->dev;
 }
 
@@ -595,7 +600,7 @@ void uam_lapic_set_enabled(uam_device *d, bool on)
     a->hw_enabled = on;
     if (!on) {   /* disabling resets the APIC to its power-on register state */
         bool l0 = a->lint[0], l1 = a->lint[1];
-        lapic_reset(d);
+        lapic_reset(&d->brick, UAM_RESET_SYSTEM);
         a->hw_enabled = false;
         a->lint[0] = l0;
         a->lint[1] = l1;
@@ -753,10 +758,11 @@ uam_status uam_apic_bus_add(uam_apic_bus *b, uam_device *d)
     return UAM_OK;
 }
 
-static void bus_destroy(uam_device *d) { free(from_bus_dev(d)); }
+static void bus_destroy(uam_brick *brick) { free(from_bus_dev(uam_device_of(brick))); }
 
 static const uam_device_ops bus_ops = {
-    .type = "apic-bus", .destroy = bus_destroy, .flags = UAM_DEVICE_STATELESS,
+    .brick = { .kind = UAM_KIND_DEVICE, .type = "apic-bus", .flags = UAM_BRICK_STATELESS,
+               .destroy = bus_destroy },
 };
 
 uam_apic_bus *uam_apic_bus_create(const char *name)
@@ -796,17 +802,18 @@ static uam_status window_write(uam_device *d, uint64_t off, unsigned size, uint6
     return lapic_write(window_target(d), off, size, v);
 }
 
-static void window_destroy(uam_device *d)
+static void window_destroy(uam_brick *brick)
 {
+    uam_device *d = uam_device_of(brick);
     lapic_window *w = UAM_CONTAINER_OF(d, lapic_window, dev);
     free(w->lapics);
     free(w);
 }
 
 static const uam_device_ops window_ops = {
-    .type = "x86,xapic-window", .impl_min = 4, .impl_max = 4,
-    .read = window_read, .write = window_write, .destroy = window_destroy,
-    .flags = UAM_DEVICE_STATELESS,
+    .brick = { .kind = UAM_KIND_DEVICE, .type = "x86,xapic-window",
+               .flags = UAM_BRICK_STATELESS, .destroy = window_destroy },
+    .impl_min = 4, .impl_max = 4, .read = window_read, .write = window_write,
 };
 
 uam_device *uam_lapic_window_create(const char *name, uam_device *const *lapics, unsigned n,

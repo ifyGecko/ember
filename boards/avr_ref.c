@@ -115,14 +115,15 @@ static uam_status avr_ref_build(uam_machine *m, const uam_board_config *cfg)
     uam_device *test = uam_test_finisher_create("test", uam_machine_stop_cb, m);
     uam_device *timer = uam_gptimer_create("timer0", &m->sched);
     if (!uart || !test || !timer) {
-        if (uart) uart->ops->destroy(uart);
-        if (test) test->ops->destroy(test);
-        if (timer) timer->ops->destroy(timer);
+        if (uart) uart->brick.type->destroy(&uart->brick);
+        if (test) test->brick.type->destroy(&test->brick);
+        if (timer) timer->brick.type->destroy(&timer->brick);
         return UAM_ERR_NOMEM;
     }
-    uam_machine_add_device(m, uart);
-    uam_machine_add_device(m, test);
-    uam_machine_add_device(m, timer);
+    if ((st = uam_machine_add_device(m, uart)) != UAM_OK
+        || (st = uam_machine_add_device(m, test)) != UAM_OK
+        || (st = uam_machine_add_device(m, timer)) != UAM_OK)
+        return st;
     const uint64_t dev = UAM_AVR_DATA_BASE + md->dev_base;
     if ((st = uam_bus_map_mmio(&m->bus, "uart0", dev, 8, uart)) != UAM_OK
         || (st = uam_bus_map_mmio(&m->bus, "test", dev + 0x08, 4, test)) != UAM_OK
@@ -146,7 +147,8 @@ static uam_status avr_ref_build(uam_machine *m, const uam_board_config *cfg)
                                                                   : UAM_UNKNOWN_POLICY_ZERO);
         if (!um)
             return UAM_ERR_NOMEM;
-        uam_machine_add_device(m, um);
+        if ((st = uam_machine_add_device(m, um)) != UAM_OK)
+            return st;
         uam_bus_set_unmapped(&m->bus, um);
     }
 

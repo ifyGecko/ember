@@ -24,6 +24,7 @@ typedef enum uam_status {
     UAM_ERR_INVALID,    /* malformed input (bad IR, bad image, bad config) */
     UAM_ERR_REJECTED,   /* a fuzz input route cannot deliver this input (too long, wrong
                          * shape): the input's doing, not a harness error (uam/fuzz.h) */
+    UAM_ERR_EXISTS,     /* a brick of that name is in the machine already (uam/brick.h) */
 } uam_status;
 
 const char *uam_status_str(uam_status st);

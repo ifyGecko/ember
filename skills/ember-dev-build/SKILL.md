@@ -250,7 +250,7 @@ HLE hooks and `--mmio-rule`s kept). Use the template in `references/iteration-lo
 - One device per file. The board file only wires. Devices include only ember's device-side
   headers; what they need from the machine comes in as parameters (`check-layering.sh`).
   A chipset device that moves decode windows receives the `uam_bus *` and the regions it owns.
-- Every device implements `save`/`restore` (or is `UAM_DEVICE_STATELESS`) from the day it is
+- Every device implements `save`/`restore` (or is `UAM_BRICK_STATELESS`) from the day it is
   written; one device without it breaks snapshots for the whole board.
 - `--mmio-rule`s are probes. One that outlives its iteration is journaled like an HLE hook
   and replaced by a device when the block gets one.

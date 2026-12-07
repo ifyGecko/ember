@@ -107,8 +107,9 @@ static int by_count(const void *a, const void *b)
     return cx < cy ? 1 : cx > cy ? -1 : (x->base > y->base) - (x->base < y->base);
 }
 
-static void mal_destroy(uam_device *d)
+static void mal_destroy(uam_brick *brick)
 {
+    uam_device *d = uam_device_of(brick);
     master_abort_log *s = to_mal(d);
     if (s->log && s->reads + s->writes) {
         qsort(s->pages, s->npages, sizeof(s->pages[0]), by_count);
@@ -124,8 +125,9 @@ static void mal_destroy(uam_device *d)
 }
 
 static const uam_device_ops mal_ops = {
-    .type = "pc,master-abort-log", .read = mal_read, .write = mal_write, .destroy = mal_destroy,
-    .flags = UAM_DEVICE_STATELESS,
+    .brick = { .kind = UAM_KIND_DEVICE, .type = "pc,master-abort-log",
+               .flags = UAM_BRICK_STATELESS, .destroy = mal_destroy },
+    .read = mal_read, .write = mal_write,
 };
 
 uam_device *master_abort_log_create(const char *name, bool log)

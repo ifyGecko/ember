@@ -113,7 +113,9 @@ streams the guest's output to your client as `! output` events. `expect` sees ou
 arrived before it was issued (since your client last matched), so `send` then `expect` is
 safe. Once a dialog works, write it as the run's `--console script:FILE` for later runs.
 
-**Device state.** `devices` lists them; `dev NAME` prints what a device says about itself.
+**Device state.** `bricks` lists the machine's bricks (harts, the bus, the clock, the
+devices: kind, type, name); `dev NAME` (or `dev main/NAME`) prints what a device says about
+itself.
 Give your device models a `describe` op (`device-anatomy.md`) from the start: it costs a
 few lines and makes every later `dev NAME` an answer instead of a hex dump.
 

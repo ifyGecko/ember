@@ -83,8 +83,7 @@ static uam_status add(uam_machine *m, uam_device *d)
 {
     if (!d)
         return UAM_ERR_NOMEM;
-    uam_machine_add_device(m, d);
-    return UAM_OK;
+    return uam_machine_add_device(m, d);
 }
 
 static uam_status mcs51_ref_build(uam_machine *m, const uam_board_config *cfg)
@@ -176,7 +175,8 @@ static uam_status mcs51_ref_build(uam_machine *m, const uam_board_config *cfg)
                                                                   : UAM_UNKNOWN_POLICY_ZERO);
         if (!um)
             return UAM_ERR_NOMEM;
-        uam_machine_add_device(m, um);
+        if ((st = uam_machine_add_device(m, um)) != UAM_OK)
+            return st;
         uam_bus_set_unmapped(&m->bus, um);
     }
 

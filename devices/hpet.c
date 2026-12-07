@@ -252,8 +252,10 @@ static uam_status hpet_write(uam_device *d, uint64_t off, unsigned size, uint64_
     return UAM_OK;
 }
 
-static void hpet_reset(uam_device *d)
+static void hpet_reset(uam_brick *brick, uam_reset_kind kind)
 {
+    uam_device *d = uam_device_of(brick);
+    (void)kind;
     hpet *h = from_dev(d);
     for (unsigned i = 0; i < UAM_HPET_TIMERS; i++) {
         drive(h, i, false);
@@ -267,16 +269,18 @@ static void hpet_reset(uam_device *d)
     h->counter_start = cycles(h);
 }
 
-static void hpet_destroy(uam_device *d)
+static void hpet_destroy(uam_brick *brick)
 {
+    uam_device *d = uam_device_of(brick);
     hpet *h = from_dev(d);
     for (unsigned i = 0; i < UAM_HPET_TIMERS; i++)
         uam_timer_cancel(h->sched, &h->tm[i].t);
     free(h);
 }
 
-static void hpet_save(uam_device *d, uam_state_writer *w)
+static void hpet_save(uam_brick *brick, uam_state_writer *w)
 {
+    uam_device *d = uam_device_of(brick);
     hpet *h = from_dev(d);
     uam_state_put_u64(w, h->gen_conf);
     uam_state_put_u64(w, h->isr);
@@ -294,8 +298,9 @@ static void hpet_save(uam_device *d, uam_state_writer *w)
     }
 }
 
-static void hpet_restore(uam_device *d, uam_state_reader *r)
+static void hpet_restore(uam_brick *brick, uam_state_reader *r)
 {
+    uam_device *d = uam_device_of(brick);
     hpet *h = from_dev(d);
     h->gen_conf = uam_state_get_u64(r);
     h->isr = uam_state_get_u64(r);
@@ -314,9 +319,9 @@ static void hpet_restore(uam_device *d, uam_state_reader *r)
 }
 
 static const uam_device_ops hpet_ops = {
-    .type = "ia-pc,hpet", .impl_min = 4, .impl_max = 8,
-    .read = hpet_read, .write = hpet_write, .reset = hpet_reset, .destroy = hpet_destroy,
-    .save = hpet_save, .restore = hpet_restore,
+    .brick = { .kind = UAM_KIND_DEVICE, .type = "ia-pc,hpet", .reset = hpet_reset,
+               .save = hpet_save, .restore = hpet_restore, .destroy = hpet_destroy },
+    .impl_min = 4, .impl_max = 8, .read = hpet_read, .write = hpet_write,
 };
 
 uam_device *uam_hpet_create(const char *name, uam_sched *sched, uint64_t tick_hz)
@@ -333,7 +338,7 @@ uam_device *uam_hpet_create(const char *name, uam_sched *sched, uint64_t tick_hz
         h->tm[i].line = -1;
         uam_timer_init(&h->tm[i].t, timer_fired, &h->tm[i]);
     }
-    hpet_reset(&h->dev);
+    hpet_reset(&h->dev.brick, UAM_RESET_SYSTEM);
     return &h->dev;
 }
 

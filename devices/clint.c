@@ -112,8 +112,10 @@ static uam_status clint_write(uam_device *d, uint64_t off, unsigned size, uint64
     return UAM_OK;
 }
 
-static void clint_reset(uam_device *d)
+static void clint_reset(uam_brick *brick, uam_reset_kind kind)
 {
+    uam_device *d = uam_device_of(brick);
+    (void)kind;
     clint *c = to_clint(d);
     c->time_offset = 0;
     for (unsigned i = 0; i < c->n_harts; i++) {
@@ -125,8 +127,9 @@ static void clint_reset(uam_device *d)
     }
 }
 
-static void clint_destroy(uam_device *d)
+static void clint_destroy(uam_brick *brick)
 {
+    uam_device *d = uam_device_of(brick);
     clint *c = to_clint(d);
     for (unsigned i = 0; i < c->n_harts; i++)
         uam_timer_cancel(c->sched, &c->hart[i].timer);
@@ -146,8 +149,9 @@ static void save_hart(clint_hart *h, uam_state_writer *w, bool regs)
     uam_state_put_signal(w, &h->mtip_line);
 }
 
-static void clint_save(uam_device *d, uam_state_writer *w)
+static void clint_save(uam_brick *brick, uam_state_writer *w)
 {
+    uam_device *d = uam_device_of(brick);
     clint *c = to_clint(d);
     save_hart(&c->hart[0], w, true);
     uam_state_put_u64(w, c->time_offset);
@@ -170,8 +174,9 @@ static void restore_hart(clint_hart *h, uam_state_reader *r, bool regs)
     uam_state_get_signal(r, &h->mtip_line);
 }
 
-static void clint_restore(uam_device *d, uam_state_reader *r)
+static void clint_restore(uam_brick *brick, uam_state_reader *r)
 {
+    uam_device *d = uam_device_of(brick);
     clint *c = to_clint(d);
     restore_hart(&c->hart[0], r, true);
     c->time_offset = uam_state_get_u64(r);
@@ -183,13 +188,10 @@ static void clint_restore(uam_device *d, uam_state_reader *r)
 }
 
 static const uam_device_ops clint_ops = {
-    .type = "riscv,aclint",
+    .brick = { .kind = UAM_KIND_DEVICE, .type = "riscv,aclint", .reset = clint_reset,
+               .save = clint_save, .restore = clint_restore, .destroy = clint_destroy },
     .read = clint_read,
     .write = clint_write,
-    .reset = clint_reset,
-    .destroy = clint_destroy,
-    .save = clint_save,
-    .restore = clint_restore,
 };
 
 uam_device *uam_clint_create_harts(const char *name, uam_sched *sched, unsigned n_harts)

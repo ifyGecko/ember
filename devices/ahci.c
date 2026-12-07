@@ -465,20 +465,24 @@ static uam_status ahci_write(uam_device *d, uint64_t off, unsigned size, uint64_
 
 /* ---- device -------------------------------------------------------------- */
 
-static void ahci_reset(uam_device *d)
+static void ahci_reset(uam_brick *brick, uam_reset_kind kind)
 {
+    uam_device *d = uam_device_of(brick);
+    (void)kind;
     hba_reset(from_dev(d));
 }
 
-static void ahci_destroy(uam_device *d)
+static void ahci_destroy(uam_brick *brick)
 {
+    uam_device *d = uam_device_of(brick);
     ahci *h = from_dev(d);
     free(h->buf);
     free(h);
 }
 
-static void ahci_save(uam_device *d, uam_state_writer *w)
+static void ahci_save(uam_brick *brick, uam_state_writer *w)
 {
+    uam_device *d = uam_device_of(brick);
     ahci *h = from_dev(d);
     uam_state_put_u32(w, h->ghc);
     uam_state_put_u32(w, h->is);
@@ -499,8 +503,9 @@ static void ahci_save(uam_device *d, uam_state_writer *w)
         uam_blockdev_save(h->port[i].d.bd, w);
 }
 
-static void ahci_restore(uam_device *d, uam_state_reader *r)
+static void ahci_restore(uam_brick *brick, uam_state_reader *r)
 {
+    uam_device *d = uam_device_of(brick);
     ahci *h = from_dev(d);
     h->ghc = uam_state_get_u32(r);
     h->is = uam_state_get_u32(r);
@@ -522,9 +527,10 @@ static void ahci_restore(uam_device *d, uam_state_reader *r)
 }
 
 static const uam_device_ops ahci_ops = {
-    .type = "ahci", .impl_min = 4, .impl_max = 4,
-    .read = ahci_read, .write = ahci_write, .write_masked = ahci_write_masked,
-    .reset = ahci_reset, .destroy = ahci_destroy, .save = ahci_save, .restore = ahci_restore,
+    .brick = { .kind = UAM_KIND_DEVICE, .type = "ahci", .reset = ahci_reset, .save = ahci_save,
+               .restore = ahci_restore, .destroy = ahci_destroy },
+    .impl_min = 4, .impl_max = 4, .read = ahci_read, .write = ahci_write,
+    .write_masked = ahci_write_masked,
 };
 
 uam_device *uam_ahci_create(const char *name, unsigned nports, uint16_t vendor, uint16_t device,

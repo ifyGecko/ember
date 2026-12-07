@@ -498,9 +498,9 @@ static void test_ctc(void)
     uam_machine m;
     CHECK(uam_machine_init(&m, &uam_isa_z80) == UAM_OK, "init");
     uam_device *t = uam_z80_ctc_create("ctc", &m.sched);
-    uam_machine_add_device(&m, t);
+    CHECK(uam_machine_add_device(&m, t) == UAM_OK, "place the device");
     uam_machine_reset(&m, 0);
-    const uam_device_ops *o = t->ops;
+    const uam_device_ops *o = uam_device_ops_of(t);
     uint64_t v;
     o->write(t, 0, 1, 0x48);                          /* vector 0x48 */
     o->write(t, 1, 1, 0x85);                          /* ch 1: IE, timer /16, TC follows */

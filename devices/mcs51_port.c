@@ -35,25 +35,29 @@ static uam_status byte_write(uam_device *d, uint64_t off, unsigned size, uint64_
     return UAM_OK;
 }
 
-static void byte_reset(uam_device *d)
+static void byte_reset(uam_brick *brick, uam_reset_kind kind)
 {
+    uam_device *d = uam_device_of(brick);
+    (void)kind;
     m51byte *b = to_b(d);
     b->value = b->reset_value;
     if (b->fn)
         b->fn(b->ctx, b->value);
 }
 
-static void byte_destroy(uam_device *d) { free(to_b(d)); }
+static void byte_destroy(uam_brick *brick) { free(to_b(uam_device_of(brick))); }
 
-static void byte_save(uam_device *d, uam_state_writer *w)
+static void byte_save(uam_brick *brick, uam_state_writer *w)
 {
+    uam_device *d = uam_device_of(brick);
     m51byte *b = to_b(d);
     uam_state_put_u8(w, b->value);
     uam_state_put_u8(w, b->pins);
 }
 
-static void byte_restore(uam_device *d, uam_state_reader *r)
+static void byte_restore(uam_brick *brick, uam_state_reader *r)
 {
+    uam_device *d = uam_device_of(brick);
     m51byte *b = to_b(d);
     b->value = uam_state_get_u8(r);
     b->pins = uam_state_get_u8(r);
@@ -62,9 +66,9 @@ static void byte_restore(uam_device *d, uam_state_reader *r)
 }
 
 static const uam_device_ops byte_ops = {
-    .type = "uam,mcs51-sfr-byte", .impl_min = 1, .impl_max = 1,
-    .read = port_read, .peek = port_read, .write = byte_write, .reset = byte_reset,
-    .destroy = byte_destroy, .save = byte_save, .restore = byte_restore,
+    .brick = { .kind = UAM_KIND_DEVICE, .type = "uam,mcs51-sfr-byte", .reset = byte_reset,
+               .save = byte_save, .restore = byte_restore, .destroy = byte_destroy },
+    .impl_min = 1, .impl_max = 1, .read = port_read, .peek = port_read, .write = byte_write,
 };
 
 static uam_device *create(const char *name, uint8_t reset_value, uam_mcs51_reg_fn fn, void *ctx)

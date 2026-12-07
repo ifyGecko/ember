@@ -8,7 +8,7 @@ says why).
 The commands: run control (`stop`, `cont`, `wait`, `step`, `until`, `run-for`, `quit`),
 the machine's state (`status`, `cpu`, `regs`, `reg`, `map`, `history`, `bt`), its memory
 (`x`, `write`, `load`, `dump`), live instrumentation (`break`, `guard`, `watch`, `rule`,
-`trace`, `mmio-rule`), the machine as a whole (`snap`, `reset`, `devices`, `dev`, `heap`,
+`trace`, `mmio-rule`), the machine as a whole (`snap`, `reset`, `bricks`, `dev`, `heap`,
 `irq`, `cpustate`), and its ways in and out (`send`, `expect`, `tap`, `input`, `link`).
 Boards add their own (`uam_monitor_offer_command`, below).
 
@@ -228,8 +228,8 @@ replay the same.
 | `snap load NAME\|FILE` | Puts the machine back to snapshot NAME, or to the snapshot in FILE (`--save-snapshot`'s files). It is stopped there (`reason: snap`); `cont` goes on. This also works after the run has ended under `--monitor-hold`: the run comes back. A snapshot no longer fits once a device (`mmio-rule`) or a rule with `count=` or `delay=` was added after it; uam-run's log says which part. |
 | `snap list \| write NAME FILE \| read NAME FILE \| drop NAME` | The snapshots kept (pc, icount, time, pages), one written to a file, one read from a file (not restored), one forgotten. |
 | `reset [system\|cpu]` | Resets the machine (devices and processors; RAM stays), or the processors only, as a reset the guest asks for would: the board's reset hook first. Stopped there (`reason: reset`), also after the end of the run. |
-| `devices` | Every device: name, type, regions mapped, and whether it can be read without side effects (`peek`) and describe itself (`describe`). |
-| `dev NAME` | One device: its type, its regions, and what it says of its state (`uam_device_ops.describe`); without that, its registers as it shows them without side effects. |
+| `bricks` | Every brick of the machine in the order placed, one line each: its kind (`hart`, `space`, `clock`, `device`), its type and its name (`hart x86-64 hart0`, `space bus bus`, `clock instruction-clock clock`, `device 16550a-uart com1 ...`). A device also shows the regions mapped to it, and whether it can be read without side effects (`peek`); any brick, whether it can describe itself (`describe`). |
+| `dev [MACHINE/]NAME` | One device: its type, its regions, and what it says of its state (its brick type's `describe`); without that, its registers as it shows them without side effects. NAME is the device's name (`bricks` lists them), alone or after the machine's name (`main/com1`; a machine is `main` unless its board names it). |
 | `heap [ADDR]` | The board's guarded heaps (`include/uam/heap.h`): arena and counts. With ADDR, the block it lies in, live or freed, and where it was allocated and freed. |
 | `irq [LINE 0\|1]` | Drives an interrupt input line of the selected processor, as a device would (the next device that drives it decides again). Without arguments, the lines the monitor drove. |
 | `cpustate` | The selected processor's whole state as the ISA dumps it (`-d`): system and control registers too. |
@@ -245,13 +245,15 @@ replay the same.
 
 ## A device's description
 
-A device model can say what state it is in for `dev NAME`: `uam_device_ops.describe` is
-called with a function to call once per line of text (no newline). It must change nothing.
-The 16550 UART has one:
+A device model can say what state it is in for `dev NAME`: the `describe` op of its brick
+type (`uam_device_ops.brick.describe`, `uam/brick.h`) is called with a function to call once
+per line of text (no newline). It must change nothing. The 16550 UART has one:
 
 ```c
-static void uart_describe(uam_device *d, void (*line)(void *ctx, const char *text), void *ctx)
+static void uart_describe(uam_brick *brick, void (*line)(void *ctx, const char *text),
+                          void *ctx)
 {
+    const uart *u = to_uart(uam_device_of(brick));
     char t[160];
     snprintf(t, sizeof(t), "ier=0x%02x lcr=0x%02x ...", ...);
     line(ctx, t);

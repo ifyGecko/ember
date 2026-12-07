@@ -116,23 +116,26 @@ static uam_status tick_write(uam_device *d, uint64_t off, unsigned size, uint64_
     return UAM_OK;
 }
 
-static void tick_destroy(uam_device *d)
+static void tick_destroy(uam_brick *brick)
 {
+    uam_device *d = uam_device_of(brick);
     tickdev *t = UAM_CONTAINER_OF(d, tickdev, dev);
     uam_timer_cancel(t->sched, &t->timer);
     free(t);
 }
 
-static void tick_save(uam_device *d, uam_state_writer *w)
+static void tick_save(uam_brick *brick, uam_state_writer *w)
 {
+    uam_device *d = uam_device_of(brick);
     tickdev *t = UAM_CONTAINER_OF(d, tickdev, dev);
     uam_state_put_u32(w, t->count);
     uam_state_put_u32(w, t->reads);
     uam_state_put_timer(w, &t->timer);
 }
 
-static void tick_restore(uam_device *d, uam_state_reader *r)
+static void tick_restore(uam_brick *brick, uam_state_reader *r)
 {
+    uam_device *d = uam_device_of(brick);
     tickdev *t = UAM_CONTAINER_OF(d, tickdev, dev);
     t->count = uam_state_get_u32(r);
     t->reads = uam_state_get_u32(r);
@@ -140,9 +143,9 @@ static void tick_restore(uam_device *d, uam_state_reader *r)
 }
 
 static const uam_device_ops tick_ops = {
-    .type = "test,tick", .endian = UAM_ACC_BE,
-    .read = tick_read, .write = tick_write, .destroy = tick_destroy,
-    .save = tick_save, .restore = tick_restore,
+    .brick = { .kind = UAM_KIND_DEVICE, .type = "test,tick", .save = tick_save,
+               .restore = tick_restore, .destroy = tick_destroy },
+    .endian = UAM_ACC_BE, .read = tick_read, .write = tick_write,
 };
 
 static void put32(uam_machine *m, uint64_t pa, uint32_t w)
@@ -224,7 +227,7 @@ static tickdev *build(uam_machine *m, mode md)
     uam_device_init(&t->dev, &tick_ops, "tick");
     t->sched = &m->sched;
     uam_timer_init(&t->timer, tick_fire, t);
-    uam_machine_add_device(m, &t->dev);
+    CHECK(uam_machine_add_device(m, &t->dev) == UAM_OK, "place the device");
     CHECK(uam_bus_map_mmio(&m->bus, "tick", TICK_PHYS, 0x100, &t->dev) == UAM_OK, "map tick");
 
     const uint32_t B = 0x80000000u, LOOP = B + 0x1C, SKIP = B + 0x54;

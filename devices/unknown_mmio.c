@@ -69,8 +69,9 @@ static uam_status um_write(uam_device *d, uint64_t addr, unsigned size, uint64_t
     return UAM_OK;
 }
 
-static void um_destroy(uam_device *d)
+static void um_destroy(uam_brick *brick)
 {
+    uam_device *d = uam_device_of(brick);
     unknown_mmio *u = to_um(d);
     if (u->count)
         uam_log(UAM_LOG_WARN, "unknown-mmio", "%zu distinct unmapped addresses were accessed%s",
@@ -79,8 +80,9 @@ static void um_destroy(uam_device *d)
 }
 
 /* The echo policy makes the last value written to each address visible. */
-static void um_save(uam_device *d, uam_state_writer *w)
+static void um_save(uam_brick *brick, uam_state_writer *w)
 {
+    uam_device *d = uam_device_of(brick);
     unknown_mmio *u = to_um(d);
     uam_state_put_u32(w, (uint32_t)u->count);
     for (uint32_t i = 0; i < TABLE_SIZE; i++) {
@@ -93,8 +95,9 @@ static void um_save(uam_device *d, uam_state_writer *w)
     }
 }
 
-static void um_restore(uam_device *d, uam_state_reader *r)
+static void um_restore(uam_brick *brick, uam_state_reader *r)
 {
+    uam_device *d = uam_device_of(brick);
     unknown_mmio *u = to_um(d);
     uint32_t n = uam_state_get_u32(r);
     if (n > TABLE_SIZE)
@@ -118,12 +121,10 @@ static void um_restore(uam_device *d, uam_state_reader *r)
 }
 
 static const uam_device_ops um_ops = {
-    .type = "uam,unknown-mmio",
+    .brick = { .kind = UAM_KIND_DEVICE, .type = "uam,unknown-mmio", .save = um_save,
+               .restore = um_restore, .destroy = um_destroy },
     .read = um_read,
     .write = um_write,
-    .destroy = um_destroy,
-    .save = um_save,
-    .restore = um_restore,
 };
 
 uam_device *uam_unknown_mmio_create(const char *name, uam_unknown_policy policy)

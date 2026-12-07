@@ -70,11 +70,12 @@ static uam_status probe_write(uam_device *d, uint64_t off, unsigned size, uint64
     return UAM_OK;
 }
 
-static void probe_destroy(uam_device *d) { (void)d; }
+static void probe_destroy(uam_brick *brick) { (void)uam_device_of(brick); }
 
 static const uam_device_ops probe_ops = {
-    .type = "probe", .read = probe_read, .write = probe_write, .destroy = probe_destroy,
-    .flags = UAM_DEVICE_STATELESS,
+    .brick = { .kind = UAM_KIND_DEVICE, .type = "probe", .flags = UAM_BRICK_STATELESS,
+               .destroy = probe_destroy },
+    .read = probe_read, .write = probe_write,
 };
 
 static probe g_probe;

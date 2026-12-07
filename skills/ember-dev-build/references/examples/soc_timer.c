@@ -85,8 +85,10 @@ static uam_status timer_write(uam_device *d, uint64_t off, unsigned size, uint64
     return UAM_OK;
 }
 
-static void timer_reset(uam_device *d)
+static void timer_reset(uam_brick *brick, uam_reset_kind kind)
 {
+    uam_device *d = uam_device_of(brick);
+    (void)kind;
     soc_timer *t = to_timer(d);
     t->base = uam_sched_now(t->sched);
     t->compare = UINT32_MAX;
@@ -95,8 +97,9 @@ static void timer_reset(uam_device *d)
     update(t);
 }
 
-static void timer_destroy(uam_device *d)
+static void timer_destroy(uam_brick *brick)
 {
+    uam_device *d = uam_device_of(brick);
     soc_timer *t = to_timer(d);
     uam_timer_cancel(t->sched, &t->match);
     free(t);
@@ -105,8 +108,9 @@ static void timer_destroy(uam_device *d)
 /* Snapshots: the time base is an absolute tick and virtual time is restored with the
  * machine, so COUNT carries on exactly. The armed timer must be saved by its owner (taking
  * a snapshot fails otherwise); restore re-arms it in its original order among ties. */
-static void timer_save(uam_device *d, uam_state_writer *w)
+static void timer_save(uam_brick *brick, uam_state_writer *w)
 {
+    uam_device *d = uam_device_of(brick);
     soc_timer *t = to_timer(d);
     uam_state_put_u64(w, t->base);
     uam_state_put_u32(w, t->compare);
@@ -116,8 +120,9 @@ static void timer_save(uam_device *d, uam_state_writer *w)
     uam_state_put_signal(w, &t->irq);
 }
 
-static void timer_restore(uam_device *d, uam_state_reader *r)
+static void timer_restore(uam_brick *brick, uam_state_reader *r)
 {
+    uam_device *d = uam_device_of(brick);
     soc_timer *t = to_timer(d);
     t->base = uam_state_get_u64(r);
     t->compare = uam_state_get_u32(r);
@@ -128,15 +133,10 @@ static void timer_restore(uam_device *d, uam_state_reader *r)
 }
 
 static const uam_device_ops soc_timer_ops = {
-    .type = "soc-timer",
-    .endian = UAM_ACC_BE,
-    .impl_min = 4, .impl_max = 4,
-    .read = timer_read,
+    .brick = { .kind = UAM_KIND_DEVICE, .type = "soc-timer", .reset = timer_reset,
+               .save = timer_save, .restore = timer_restore, .destroy = timer_destroy },
+    .endian = UAM_ACC_BE, .impl_min = 4, .impl_max = 4, .read = timer_read,
     .write = timer_write,
-    .reset = timer_reset,
-    .destroy = timer_destroy,
-    .save = timer_save,
-    .restore = timer_restore,
 };
 
 uam_device *soc_timer_create(const char *name, uam_sched *sched, uint64_t ticks_per_count)

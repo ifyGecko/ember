@@ -58,12 +58,13 @@ static uam_status mips_ref_build_isa(uam_machine *m, const uam_board_config *cfg
     uam_device *uart = uam_uart16550_create("uart0", cfg->console);
     uam_device *test = uam_test_finisher_create("test", uam_machine_stop_cb, m);
     if (!uart || !test) {
-        if (uart) uart->ops->destroy(uart);
-        if (test) test->ops->destroy(test);
+        if (uart) uart->brick.type->destroy(&uart->brick);
+        if (test) test->brick.type->destroy(&test->brick);
         return UAM_ERR_NOMEM;
     }
-    uam_machine_add_device(m, uart);
-    uam_machine_add_device(m, test);
+    if ((st = uam_machine_add_device(m, uart)) != UAM_OK
+        || (st = uam_machine_add_device(m, test)) != UAM_OK)
+        return st;
     if ((st = uam_bus_map_mmio(&m->bus, "uart0", MIPS_UART_PHYS, 8, uart)) != UAM_OK
         || (st = uam_bus_map_mmio(&m->bus, "test", MIPS_TEST_PHYS, 0x10, test)) != UAM_OK)
         return st;
@@ -73,7 +74,8 @@ static uam_status mips_ref_build_isa(uam_machine *m, const uam_board_config *cfg
         uam_device *ipi = uam_ipi_create("ipi", ncpu);
         if (!ipi)
             return UAM_ERR_NOMEM;
-        uam_machine_add_device(m, ipi);
+        if ((st = uam_machine_add_device(m, ipi)) != UAM_OK)
+            return st;
         if ((st = uam_bus_map_mmio(&m->bus, "ipi", MIPS_IPI_PHYS, UAM_IPI_SIZE, ipi)) != UAM_OK)
             return st;
         for (unsigned i = 0; i < ncpu; i++)
@@ -89,7 +91,8 @@ static uam_status mips_ref_build_isa(uam_machine *m, const uam_board_config *cfg
                                                                   : UAM_UNKNOWN_POLICY_ZERO);
         if (!um)
             return UAM_ERR_NOMEM;
-        uam_machine_add_device(m, um);
+        if ((st = uam_machine_add_device(m, um)) != UAM_OK)
+            return st;
         uam_bus_set_unmapped(&m->bus, um);
     }
 

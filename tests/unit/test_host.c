@@ -84,14 +84,14 @@ static void test_uart_chardev(void)
     uam_chardev *cd = uam_chardev_buffer_create(out, "ok", 2);
     uam_device *u = uam_uart16550_create("uart", cd);
     uint64_t v = 0;
-    u->ops->read(u, 5, 1, &v);
+    uam_device_ops_of(u)->read(u, 5, 1, &v);
     CHECK(v & 1, "LSR.DR set by chardev input");
-    u->ops->read(u, 0, 1, &v);
+    uam_device_ops_of(u)->read(u, 0, 1, &v);
     CHECK(v == 'o', "RBR = first byte");
-    u->ops->read(u, 0, 1, &v);
+    uam_device_ops_of(u)->read(u, 0, 1, &v);
     CHECK(v == 'k', "RBR = second byte");
-    u->ops->write(u, 0, 1, 'Z');
-    u->ops->destroy(u);
+    uam_device_ops_of(u)->write(u, 0, 1, 'Z');
+    u->brick.type->destroy(&u->brick);
     uam_chardev_destroy(cd);   /* flushes */
     rewind(out);
     CHECK(fgetc(out) == 'Z', "THR reaches the chardev output");
@@ -129,7 +129,7 @@ static void test_uart_stride(void)
     const uam_uart16550_cfg big = { .reg_shift = 6 };
     CHECK(!uam_uart16550_create_cfg("x", NULL, &big), "reg_shift 6 does not fit");
     uam_bus_fini(&bus);
-    u->ops->destroy(u);
+    u->brick.type->destroy(&u->brick);
     uam_chardev_destroy(cd);
     rewind(out);
     CHECK(fgetc(out) == 'Y' && fgetc(out) == 'Z', "THR through the word and its byte");
@@ -146,17 +146,17 @@ static void test_console_hold(void)
     uam_chardev_hold(cd, true);
     uam_device *u = uam_uart16550_create("uart", cd);
     uint64_t v = 0;
-    u->ops->read(u, 5, 1, &v);
+    uam_device_ops_of(u)->read(u, 5, 1, &v);
     CHECK(!(v & 1), "held: nothing delivered when the UART attaches");
-    u->ops->write(u, 2, 1, 0x03);        /* FCR: FIFO on, clear RX (what a reset may do) */
+    uam_device_ops_of(u)->write(u, 2, 1, 0x03);        /* FCR: FIFO on, clear RX (what a reset may do) */
     uam_chardev_hold(cd, false);
-    u->ops->read(u, 5, 1, &v);
+    uam_device_ops_of(u)->read(u, 5, 1, &v);
     CHECK(v & 1, "released: input delivered");
-    u->ops->read(u, 0, 1, &v);
+    uam_device_ops_of(u)->read(u, 0, 1, &v);
     CHECK(v == 'o', "first byte after release");
-    u->ops->read(u, 0, 1, &v);
+    uam_device_ops_of(u)->read(u, 0, 1, &v);
     CHECK(v == 'k', "second byte after release");
-    u->ops->destroy(u);
+    u->brick.type->destroy(&u->brick);
     uam_chardev_destroy(cd);
 }
 
@@ -238,31 +238,31 @@ static void test_console_after_prompt(void)
     uam_device *u = uam_uart16550_create("uart", cd);
     uam_chardev_hold(cd, false);
     uint64_t v = 0;
-    u->ops->read(u, 5, 1, &v);
+    uam_device_ops_of(u)->read(u, 5, 1, &v);
     CHECK(!(v & 1), "nothing in the UART at power-on");
     const char *boot = "firmware #1 ready\n";   /* '#' with no space: not the prompt */
     for (const char *p = boot; *p; p++)
-        u->ops->write(u, 0, 1, (uint8_t)*p);
-    u->ops->write(u, 2, 1, 0x07);              /* the driver clears both FIFOs */
-    u->ops->read(u, 5, 1, &v);
+        uam_device_ops_of(u)->write(u, 0, 1, (uint8_t)*p);
+    uam_device_ops_of(u)->write(u, 2, 1, 0x07);              /* the driver clears both FIFOs */
+    uam_device_ops_of(u)->read(u, 5, 1, &v);
     CHECK(!(v & 1), "still nothing before the prompt");
-    u->ops->write(u, 0, 1, '#');
-    u->ops->write(u, 0, 1, ' ');
+    uam_device_ops_of(u)->write(u, 0, 1, '#');
+    uam_device_ops_of(u)->write(u, 0, 1, ' ');
     char got[16];
     size_t n = 0;
-    while (n < sizeof(got) && u->ops->read(u, 5, 1, &v) == UAM_OK && (v & 1)) {
-        u->ops->read(u, 0, 1, &v);
+    while (n < sizeof(got) && uam_device_ops_of(u)->read(u, 5, 1, &v) == UAM_OK && (v & 1)) {
+        uam_device_ops_of(u)->read(u, 0, 1, &v);
         got[n++] = (char)v;
     }
     CHECK(n == 3 && !memcmp(got, "ls\n", 3), "the first line follows the prompt (%zu)", n);
     for (const char *p = "ls\nbin\n# "; *p; p++)   /* echo, output, the next prompt */
-        u->ops->write(u, 0, 1, (uint8_t)*p);
+        uam_device_ops_of(u)->write(u, 0, 1, (uint8_t)*p);
     n = 0;
-    while (n < sizeof(got) && u->ops->read(u, 5, 1, &v) == UAM_OK && (v & 1)) {
-        u->ops->read(u, 0, 1, &v);
+    while (n < sizeof(got) && uam_device_ops_of(u)->read(u, 5, 1, &v) == UAM_OK && (v & 1)) {
+        uam_device_ops_of(u)->read(u, 0, 1, &v);
         got[n++] = (char)v;
     }
-    u->ops->destroy(u);
+    u->brick.type->destroy(&u->brick);
     uam_chardev_destroy(cd);
     quiet(1, false);
     CHECK(n == 8 && !memcmp(got, ",after=\n", 8), "one line per prompt, \\x2c kept (%zu)", n);
@@ -565,10 +565,10 @@ static void irq_sink(void *ctx, unsigned in, int level) { (void)ctx; (void)in; i
 static uint32_t reg(uam_device *d, unsigned off)
 {
     uint64_t v = 0;
-    d->ops->read(d, off, 4, &v);
+    uam_device_ops_of(d)->read(d, off, 4, &v);
     return (uint32_t)v;
 }
-static void wreg(uam_device *d, unsigned off, uint32_t v) { d->ops->write(d, off, 4, v); }
+static void wreg(uam_device *d, unsigned off, uint32_t v) { uam_device_ops_of(d)->write(d, off, 4, v); }
 
 static void put_le16(uam_bus *bus, uint64_t a, uint16_t v)
 {
@@ -619,7 +619,7 @@ static void test_virtio_net(void)
     uam_signal_connect(uam_virtio_net_irq_line(d), irq_sink, NULL, 0);
     CHECK(reg(d, 0x004) == 2 && reg(d, 0x008) == 1, "version 2, net");
     uint64_t mac = 0;
-    d->ops->read(d, 0x100, 1, &mac);
+    uam_device_ops_of(d)->read(d, 0x100, 1, &mac);
     CHECK(mac == 0x02, "config MAC byte 0");
     wreg(d, 0x014, 1);
     CHECK(reg(d, 0x010) & 1, "VERSION_1 offered");
@@ -669,7 +669,7 @@ static void test_virtio_net(void)
     wreg(d, 0x064, 3);
     uam_netdev_set_link(a, false);
     uint64_t st = 1;
-    d->ops->read(d, 0x106, 2, &st);
+    uam_device_ops_of(d)->read(d, 0x106, 2, &st);
     CHECK(st == 0 && (reg(d, 0x060) & 2), "link down reported");
 
     /* A ring pointing outside RAM: the device stops rather than crashing. */
@@ -681,7 +681,7 @@ static void test_virtio_net(void)
     wreg(d, 0x070, 0);
     CHECK(reg(d, 0x070) == 0 && irq_level == 0, "status 0 resets");
 
-    d->ops->destroy(d);
+    d->brick.type->destroy(&d->brick);
     uam_netdev_destroy(a);
     uam_netdev_destroy(b);
     uam_bus_fini(&bus);
@@ -707,9 +707,11 @@ static uam_status wake_read(uam_device *d, uint64_t o, unsigned s, uint64_t *v)
 { (void)d; (void)o; (void)s; *v = 0; return UAM_OK; }
 static uam_status wake_write(uam_device *d, uint64_t o, unsigned s, uint64_t v)
 { (void)d; (void)o; (void)s; (void)v; return UAM_OK; }
-static void wake_destroy(uam_device *d) { free(d); }
-static const uam_device_ops wake_ops = { .type = "test,wake", .read = wake_read,
-                                         .write = wake_write, .destroy = wake_destroy };
+static void wake_destroy(uam_brick *brick) { free(uam_device_of(brick)); }
+static const uam_device_ops wake_ops = {
+    .brick = { .kind = UAM_KIND_DEVICE, .type = "test,wake", .destroy = wake_destroy },
+    .read = wake_read, .write = wake_write,
+};
 
 /* A MIPS machine that executes `wait` forever with no timer armed. */
 static void waiting_machine(uam_machine *m)
@@ -751,7 +753,7 @@ static void test_host_loop(const char *dir)
     wake_dev *w = calloc(1, sizeof(*w));
     uam_device_init(&w->dev, &wake_ops, "wake");
     w->m = &m;
-    uam_machine_add_device(&m, &w->dev);
+    CHECK(uam_machine_add_device(&m, &w->dev) == UAM_OK, "place the device");
     uam_chardev_set_frontend(cd, wake_can, wake_rx, w);
 
     int c = socket(AF_UNIX, SOCK_STREAM, 0);
@@ -847,7 +849,7 @@ static void test_host_stall(const char *dir)
     wake_dev *w = calloc(1, sizeof(*w));
     uam_device_init(&w->dev, &wake_ops, "wake");
     w->m = &m;
-    uam_machine_add_device(&m, &w->dev);
+    CHECK(uam_machine_add_device(&m, &w->dev) == UAM_OK, "place the device");
     uam_chardev_set_frontend(cd, wake_can, wake_rx, w);
     int c = socket(AF_UNIX, SOCK_STREAM, 0);
     struct sockaddr_un a = { .sun_family = AF_UNIX };

@@ -281,34 +281,34 @@ static void test_gptimer(void)
     machine(&m, &uam_avr_eplus_ref);
     uam_device *t = uam_gptimer_create("timer", &m.sched);
     CHECK(t != NULL, "create");
-    uam_machine_add_device(&m, t);
+    CHECK(uam_machine_add_device(&m, t) == UAM_OK, "place the device");
     timer_level = timer_edges = 0;
     uam_signal_connect(uam_gptimer_irq(t), timer_sink, NULL, 0);
-    t->ops->write(t, 0x8, 4, 100);                       /* LOAD */
-    t->ops->write(t, 0x0, 4, 0x7);                       /* EN, PERIODIC, IE */
+    uam_device_ops_of(t)->write(t, 0x8, 4, 100);                       /* LOAD */
+    uam_device_ops_of(t)->write(t, 0x0, 4, 0x7);                       /* EN, PERIODIC, IE */
     uint64_t c = 0;
-    t->ops->read(t, 0xC, 4, &c);
+    uam_device_ops_of(t)->read(t, 0xC, 4, &c);
     EQ64(c, 100, "COUNT starts at LOAD");
     step(&m, 250);
     EQ64(timer_level, 1, "the line is up");
-    t->ops->read(t, 0xC, 4, &c);
+    uam_device_ops_of(t)->read(t, 0xC, 4, &c);
     CHECK(c > 0 && c <= 100, "COUNT counts down (%llu)", (unsigned long long)c);
-    t->ops->write(t, 0x4, 4, 1);                         /* clear IF */
+    uam_device_ops_of(t)->write(t, 0x4, 4, 1);                         /* clear IF */
     EQ64(timer_level, 0, "writing 1 to IF clears it");
     step(&m, 100);
     EQ64(timer_level, 1, "periodic: it fires again");
     uam_gptimer_ack(t);
     EQ64(timer_level, 0, "the acknowledge clears IF");
     /* a byte write leaves the other bytes of a register alone */
-    t->ops->write_masked(t, 0x8, 4, 0x0200, 0xFF00);
+    uam_device_ops_of(t)->write_masked(t, 0x8, 4, 0x0200, 0xFF00);
     uint64_t load = 0;
-    t->ops->read(t, 0x8, 4, &load);
+    uam_device_ops_of(t)->read(t, 0x8, 4, &load);
     EQ64(load, 0x0264, "a byte of LOAD");
-    t->ops->write(t, 0x0, 4, 0x4);                       /* one-shot, stopped */
-    t->ops->write(t, 0x0, 4, 0x5);                       /* one-shot, started */
+    uam_device_ops_of(t)->write(t, 0x0, 4, 0x4);                       /* one-shot, stopped */
+    uam_device_ops_of(t)->write(t, 0x0, 4, 0x5);                       /* one-shot, started */
     step(&m, 700);
     uint64_t ctrl = 0;
-    t->ops->read(t, 0x0, 4, &ctrl);
+    uam_device_ops_of(t)->read(t, 0x0, 4, &ctrl);
     EQ64(ctrl, 0x4, "a one-shot timer clears EN when it expires");
     uam_machine_fini(&m);
 }

@@ -38,27 +38,34 @@ static uam_status sysctl_write(uam_device *d, uint64_t off, unsigned size, uint6
     return UAM_OK;
 }
 
-static void sysctl_reset(uam_device *d)
+static void sysctl_reset(uam_brick *brick, uam_reset_kind kind)
 {
+    uam_device *d = uam_device_of(brick);
+    (void)kind;
     sysctl *s = to_sysctl(d);
     s->val = 0;
     uam_signal_set(&s->reset, 0);
     uam_signal_set(&s->a20, 0);
 }
 
-static void sysctl_save(uam_device *d, uam_state_writer *w) { uam_state_put_u8(w, to_sysctl(d)->val); }
-static void sysctl_restore(uam_device *d, uam_state_reader *r)
+static void sysctl_save(uam_brick *brick, uam_state_writer *w)
 {
+    uam_device *d = uam_device_of(brick);
+    uam_state_put_u8(w, to_sysctl(d)->val);
+}
+static void sysctl_restore(uam_brick *brick, uam_state_reader *r)
+{
+    uam_device *d = uam_device_of(brick);
     sysctl *s = to_sysctl(d);
     s->val = uam_state_get_u8(r);
     s->a20.level = (s->val >> 1) & 1;   /* its receiver keeps its own input level */
 }
-static void free_dev(uam_device *d) { free(d); }
+static void free_dev(uam_brick *brick) { free(uam_device_of(brick)); }
 
 static const uam_device_ops sysctl_ops = {
-    .type = "pc,port92", .impl_min = 1, .impl_max = 1,
-    .read = sysctl_read, .write = sysctl_write, .reset = sysctl_reset, .destroy = free_dev,
-    .save = sysctl_save, .restore = sysctl_restore,
+    .brick = { .kind = UAM_KIND_DEVICE, .type = "pc,port92", .reset = sysctl_reset,
+               .save = sysctl_save, .restore = sysctl_restore, .destroy = free_dev },
+    .impl_min = 1, .impl_max = 1, .read = sysctl_read, .write = sysctl_write,
 };
 
 uam_device *uam_pc_sysctl_create(const char *name)
@@ -94,20 +101,23 @@ void uam_a20_gate_input(void *ctx, unsigned n, int level)
     uam_signal_set(&g->a20m, g->in == 0);   /* masked while no input enables A20 */
 }
 
-static void a20_save(uam_device *d, uam_state_writer *w)
+static void a20_save(uam_brick *brick, uam_state_writer *w)
 {
+    uam_device *d = uam_device_of(brick);
     uam_state_put_u8(w, to_a20(d)->in);
     uam_state_put_signal(w, &to_a20(d)->a20m);
 }
 
-static void a20_restore(uam_device *d, uam_state_reader *r)
+static void a20_restore(uam_brick *brick, uam_state_reader *r)
 {
+    uam_device *d = uam_device_of(brick);
     to_a20(d)->in = uam_state_get_u8(r);
     uam_state_get_signal(r, &to_a20(d)->a20m);
 }
 
 static const uam_device_ops a20_ops = {
-    .type = "pc,a20-gate", .destroy = free_dev, .save = a20_save, .restore = a20_restore,
+    .brick = { .kind = UAM_KIND_DEVICE, .type = "pc,a20-gate", .save = a20_save,
+               .restore = a20_restore, .destroy = free_dev },
 };
 
 uam_device *uam_a20_gate_create(const char *name)
@@ -152,12 +162,21 @@ static uam_status post_write(uam_device *d, uint64_t off, unsigned size, uint64_
     return UAM_OK;
 }
 
-static void post_save(uam_device *d, uam_state_writer *w) { uam_state_put_u8(w, to_post(d)->last); }
-static void post_restore(uam_device *d, uam_state_reader *r) { to_post(d)->last = uam_state_get_u8(r); }
+static void post_save(uam_brick *brick, uam_state_writer *w)
+{
+    uam_device *d = uam_device_of(brick);
+    uam_state_put_u8(w, to_post(d)->last);
+}
+static void post_restore(uam_brick *brick, uam_state_reader *r)
+{
+    uam_device *d = uam_device_of(brick);
+    to_post(d)->last = uam_state_get_u8(r);
+}
 
 static const uam_device_ops post_ops = {
-    .type = "pc,postcode", .read = post_read, .write = post_write, .destroy = free_dev,
-    .save = post_save, .restore = post_restore,
+    .brick = { .kind = UAM_KIND_DEVICE, .type = "pc,postcode", .save = post_save,
+               .restore = post_restore, .destroy = free_dev },
+    .read = post_read, .write = post_write,
 };
 
 uam_device *uam_postcode_create(const char *name)
@@ -199,8 +218,9 @@ static uam_status dc_write(uam_device *d, uint64_t off, unsigned size, uint64_t 
 }
 
 static const uam_device_ops dc_ops = {
-    .type = "debug-console", .impl_min = 1, .impl_max = 1,
-    .read = dc_read, .write = dc_write, .destroy = free_dev, .flags = UAM_DEVICE_STATELESS,
+    .brick = { .kind = UAM_KIND_DEVICE, .type = "debug-console", .flags = UAM_BRICK_STATELESS,
+               .destroy = free_dev },
+    .impl_min = 1, .impl_max = 1, .read = dc_read, .write = dc_write,
 };
 
 uam_device *uam_debugcon_create(const char *name, uam_chardev *out, uint8_t read_val)
@@ -309,8 +329,9 @@ static uam_status abort_write(uam_device *d, uint64_t off, unsigned size, uint64
     return UAM_OK;
 }
 
-static void abort_destroy(uam_device *d)
+static void abort_destroy(uam_brick *brick)
 {
+    uam_device *d = uam_device_of(brick);
     master_abort *a = to_abort(d);
     if (a->total) {
         uam_log(UAM_LOG_WARN, "master-abort", "%llu unclaimed accesses at %zu places%s; most frequent:", (unsigned long long)a->total, a->n_used, a->untracked ? " (and more)" : "");
@@ -339,8 +360,9 @@ static void abort_destroy(uam_device *d)
 }
 
 static const uam_device_ops abort_ops = {
-    .type = "pc,master-abort", .read = abort_read, .write = abort_write, .destroy = abort_destroy,
-    .flags = UAM_DEVICE_STATELESS,
+    .brick = { .kind = UAM_KIND_DEVICE, .type = "pc,master-abort", .flags = UAM_BRICK_STATELESS,
+               .destroy = abort_destroy },
+    .read = abort_read, .write = abort_write,
 };
 
 uam_device *uam_master_abort_create(const char *name)
@@ -390,14 +412,28 @@ static uam_status smi_write(uam_device *d, uint64_t off, unsigned size, uint64_t
     return UAM_OK;
 }
 
-static void smi_reset(uam_device *d) { to_smi(d)->val = 0; }
+static void smi_reset(uam_brick *brick, uam_reset_kind kind)
+{
+    uam_device *d = uam_device_of(brick);
+    (void)kind;
+    to_smi(d)->val = 0;
+}
 
-static void smi_save(uam_device *d, uam_state_writer *w) { uam_state_put_u8(w, to_smi(d)->val); }
-static void smi_restore(uam_device *d, uam_state_reader *r) { to_smi(d)->val = uam_state_get_u8(r); }
+static void smi_save(uam_brick *brick, uam_state_writer *w)
+{
+    uam_device *d = uam_device_of(brick);
+    uam_state_put_u8(w, to_smi(d)->val);
+}
+static void smi_restore(uam_brick *brick, uam_state_reader *r)
+{
+    uam_device *d = uam_device_of(brick);
+    to_smi(d)->val = uam_state_get_u8(r);
+}
 
 static const uam_device_ops smi_ops = {
-    .type = "pc,smi-port", .impl_min = 1, .impl_max = 1, .read = smi_read, .write = smi_write,
-    .reset = smi_reset, .destroy = free_dev, .save = smi_save, .restore = smi_restore,
+    .brick = { .kind = UAM_KIND_DEVICE, .type = "pc,smi-port", .reset = smi_reset,
+               .save = smi_save, .restore = smi_restore, .destroy = free_dev },
+    .impl_min = 1, .impl_max = 1, .read = smi_read, .write = smi_write,
 };
 
 uam_device *uam_smi_port_create(const char *name)

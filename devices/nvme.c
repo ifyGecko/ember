@@ -543,8 +543,10 @@ static uam_status nvme_write(uam_device *d, uint64_t off, unsigned size, uint64_
 
 /* ---- device ----------------------------------------------------------------- */
 
-static void nvme_reset(uam_device *d)
+static void nvme_reset(uam_brick *brick, uam_reset_kind kind)
 {
+    uam_device *d = uam_device_of(brick);
+    (void)kind;
     nvme *c = from_dev(d);
     c->cc = c->csts = c->aqa = c->intms = 0;
     c->asq = c->acq = 0;
@@ -552,8 +554,9 @@ static void nvme_reset(uam_device *d)
     reset_queues(c);
 }
 
-static void nvme_destroy(uam_device *d)
+static void nvme_destroy(uam_brick *brick)
 {
+    uam_device *d = uam_device_of(brick);
     nvme *c = from_dev(d);
     free(c->buf);
     free(c);
@@ -577,8 +580,9 @@ static void get_q(uam_state_reader *r, nq *q)
     q->iv = (uint16_t)e; q->valid = e >> 16 & 1; q->ien = e >> 17 & 1; q->phase = e >> 18 & 1;
 }
 
-static void nvme_save(uam_device *d, uam_state_writer *w)
+static void nvme_save(uam_brick *brick, uam_state_writer *w)
 {
+    uam_device *d = uam_device_of(brick);
     nvme *c = from_dev(d);
     uam_state_put_u32(w, c->cc);
     uam_state_put_u32(w, c->csts);
@@ -595,8 +599,9 @@ static void nvme_save(uam_device *d, uam_state_writer *w)
         uam_blockdev_save(c->ns[i], w);
 }
 
-static void nvme_restore(uam_device *d, uam_state_reader *r)
+static void nvme_restore(uam_brick *brick, uam_state_reader *r)
 {
+    uam_device *d = uam_device_of(brick);
     nvme *c = from_dev(d);
     c->cc = uam_state_get_u32(r);
     c->csts = uam_state_get_u32(r);
@@ -614,9 +619,9 @@ static void nvme_restore(uam_device *d, uam_state_reader *r)
 }
 
 static const uam_device_ops nvme_ops = {
-    .type = "nvme", .impl_min = 4, .impl_max = 8,
-    .read = nvme_read, .write = nvme_write, .reset = nvme_reset, .destroy = nvme_destroy,
-    .save = nvme_save, .restore = nvme_restore,
+    .brick = { .kind = UAM_KIND_DEVICE, .type = "nvme", .reset = nvme_reset, .save = nvme_save,
+               .restore = nvme_restore, .destroy = nvme_destroy },
+    .impl_min = 4, .impl_max = 8, .read = nvme_read, .write = nvme_write,
 };
 
 uam_device *uam_nvme_create(const char *name, uint16_t vendor, uint16_t device, uint8_t revision)
@@ -638,7 +643,7 @@ uam_device *uam_nvme_create(const char *name, uint16_t vendor, uint16_t device, 
     uam_pci_msi_init(f, 0, true, true);
     uam_pci_msix_init(f, NQ, 0, MSIX_TABLE, 0, MSIX_PBA);
     uam_pci_add_pcie_cap(f, UAM_PCIE_ENDPOINT, 0);
-    nvme_reset(&c->dev);
+    nvme_reset(&c->dev.brick, UAM_RESET_SYSTEM);
     return &c->dev;
 }
 

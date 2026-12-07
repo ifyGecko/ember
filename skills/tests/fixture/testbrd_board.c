@@ -72,8 +72,10 @@ static uam_status attach(uam_machine *m, uam_device *dev, uint64_t base, uint64_
 {
     if (!dev)
         return UAM_ERR_NOMEM;
-    uam_machine_add_device(m, dev);
-    return uam_bus_map_mmio(&m->bus, dev->name, base, size, dev);
+    uam_status st = uam_machine_add_device(m, dev);
+    if (st != UAM_OK)
+        return st;
+    return uam_bus_map_mmio(&m->bus, dev->brick.name, base, size, dev);
 }
 
 static uam_status map_windows(uam_machine *m)
@@ -82,9 +84,11 @@ static uam_status map_windows(uam_machine *m)
         uam_device *u = uam_unimp_create(w->name, w->base);
         if (!u)
             return UAM_ERR_NOMEM;
-        uam_machine_add_device(m, u);
-        uam_status st = uam_bus_map_mmio_ex(&m->bus, w->name, w->base, w->size, u,
-                                            &(uam_map_attrs){ .prio = UAM_PRIO_BACKGROUND });
+        uam_status st = uam_machine_add_device(m, u);
+        if (st != UAM_OK)
+            return st;
+        st = uam_bus_map_mmio_ex(&m->bus, w->name, w->base, w->size, u,
+                                 &(uam_map_attrs){ .prio = UAM_PRIO_BACKGROUND });
         if (st != UAM_OK)
             return st;
     }
@@ -175,7 +179,8 @@ static uam_status build(uam_machine *m, const uam_board_config *cfg)
     uam_device *uart1 = reg_stride_create("uart1", u16, 2);
     if (!uart1)
         return UAM_ERR_NOMEM;
-    uam_machine_add_device(m, uart1);
+    if ((st = uam_machine_add_device(m, uart1)) != UAM_OK)
+        return st;
     if ((st = uam_bus_map_mmio_ex(&m->bus, "uart1", 0x18020000, 8 << 2, uart1,
                                   &(uam_map_attrs){ .endian = UAM_ACC_BE })) != UAM_OK)
         return st;
@@ -195,7 +200,8 @@ static uam_status build(uam_machine *m, const uam_board_config *cfg)
     uam_region *flash;
     if (!fl)
         return UAM_ERR_NOMEM;
-    uam_machine_add_device(m, fl);
+    if ((st = uam_machine_add_device(m, fl)) != UAM_OK)
+        return st;
     if ((st = uam_bus_map_romd(&m->bus, "flash", 0x1f000000, 0x10000, fl, NULL, 0, NULL, &flash)) != UAM_OK
         || (st = uam_bus_map_alias(&m->bus, "flash.mirror", 0x1f010000, 0x10000, flash, 0, NULL)) != UAM_OK)
         return st;
@@ -213,7 +219,8 @@ static uam_status build(uam_machine *m, const uam_board_config *cfg)
                                                                   : UAM_UNKNOWN_POLICY_ZERO);
         if (!um)
             return UAM_ERR_NOMEM;
-        uam_machine_add_device(m, um);
+        if ((st = uam_machine_add_device(m, um)) != UAM_OK)
+            return st;
         uam_bus_set_unmapped(&m->bus, um);
     }
 

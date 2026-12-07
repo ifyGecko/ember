@@ -29,7 +29,7 @@ static uam_status rs_read(uam_device *d, uint64_t off, unsigned size, uint64_t *
     reg_stride *r = to_rs(d);
     uint64_t v = 0;
     (void)size;
-    uam_status st = r->inner->ops->read(r->inner, off >> r->shift, 1, &v);
+    uam_status st = uam_device_ops_of(r->inner)->read(r->inner, off >> r->shift, 1, &v);
     *val = v & 0xFF;
     return st;
 }
@@ -38,7 +38,7 @@ static uam_status rs_write(uam_device *d, uint64_t off, unsigned size, uint64_t 
 {
     reg_stride *r = to_rs(d);
     (void)size;
-    return r->inner->ops->write(r->inner, off >> r->shift, 1, v & 0xFF);
+    return uam_device_ops_of(r->inner)->write(r->inner, off >> r->shift, 1, v & 0xFF);
 }
 
 /* A byte store must not read the inner register first (reading RBR pops a byte). */
@@ -50,46 +50,44 @@ static uam_status rs_write_masked(uam_device *d, uint64_t off, unsigned size, ui
     return rs_write(d, off, size, v);
 }
 
-static void rs_reset(uam_device *d)
+static void rs_reset(uam_brick *brick, uam_reset_kind kind)
 {
-    reg_stride *r = to_rs(d);
-    if (r->inner->ops->reset)
-        r->inner->ops->reset(r->inner);
+    reg_stride *r = to_rs(uam_device_of(brick));
+    if (r->inner->brick.type->reset)
+        r->inner->brick.type->reset(&r->inner->brick, kind);
 }
 
-static void rs_destroy(uam_device *d)
+static void rs_destroy(uam_brick *brick)
 {
+    uam_device *d = uam_device_of(brick);
     reg_stride *r = to_rs(d);
-    r->inner->ops->destroy(r->inner);
+    r->inner->brick.type->destroy(&r->inner->brick);
     free(r);
 }
 
 /* Snapshots: the adapter holds no state of its own; the inner device it owns (and the
  * machine never sees) saves and restores through it. */
-static void rs_save(uam_device *d, uam_state_writer *w)
+static void rs_save(uam_brick *brick, uam_state_writer *w)
 {
+    uam_device *d = uam_device_of(brick);
     reg_stride *r = to_rs(d);
-    if (r->inner->ops->save)
-        r->inner->ops->save(r->inner, w);
+    if (r->inner->brick.type->save)
+        r->inner->brick.type->save(&r->inner->brick, w);
 }
 
-static void rs_restore(uam_device *d, uam_state_reader *rd)
+static void rs_restore(uam_brick *brick, uam_state_reader *rd)
 {
+    uam_device *d = uam_device_of(brick);
     reg_stride *r = to_rs(d);
-    if (r->inner->ops->restore)
-        r->inner->ops->restore(r->inner, rd);
+    if (r->inner->brick.type->restore)
+        r->inner->brick.type->restore(&r->inner->brick, rd);
 }
 
 static const uam_device_ops reg_stride_ops = {
-    .type = "reg-stride",
-    .impl_min = 4, .impl_max = 4,
-    .read = rs_read,
-    .write = rs_write,
+    .brick = { .kind = UAM_KIND_DEVICE, .type = "reg-stride", .reset = rs_reset,
+               .save = rs_save, .restore = rs_restore, .destroy = rs_destroy },
+    .impl_min = 4, .impl_max = 4, .read = rs_read, .write = rs_write,
     .write_masked = rs_write_masked,
-    .reset = rs_reset,
-    .destroy = rs_destroy,
-    .save = rs_save,
-    .restore = rs_restore,
 };
 
 uam_device *reg_stride_create(const char *name, uam_device *inner, unsigned shift)
@@ -98,15 +96,15 @@ uam_device *reg_stride_create(const char *name, uam_device *inner, unsigned shif
         return NULL;
     reg_stride *r = shift >= 2 ? calloc(1, sizeof(*r)) : NULL;
     /* rs_save/rs_restore stand in for the inner device: it must take part in snapshots */
-    if (r && !(inner->ops->save && inner->ops->restore)
-          && !(inner->ops->flags & UAM_DEVICE_STATELESS)) {
+    if (r && !(inner->brick.type->save && inner->brick.type->restore)
+          && !(inner->brick.type->flags & UAM_BRICK_STATELESS)) {
         uam_log(UAM_LOG_ERROR, "reg-stride", "%s: inner %s has no save/restore", name,
-                inner->ops->type);
+                inner->brick.type->type);
         free(r);
         r = NULL;
     }
     if (!r) {
-        inner->ops->destroy(inner);
+        inner->brick.type->destroy(&inner->brick);
         return NULL;
     }
     uam_device_init(&r->dev, &reg_stride_ops, name);

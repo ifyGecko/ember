@@ -68,7 +68,7 @@ static int reg_of(const uart *u, uint64_t off, unsigned size)
     if (!u->shift)
         return (int)off;
     const uint64_t w = UINT64_C(1) << u->shift, at = off & (w - 1);
-    bool hit = u->dev.ops->endian == UAM_ACC_BE ? at + size == w : at == 0;
+    bool hit = uam_device_ops_of(&u->dev)->endian == UAM_ACC_BE ? at + size == w : at == 0;
     return hit ? (int)(off >> u->shift) : -1;
 }
 
@@ -147,23 +147,27 @@ static uam_status uart_write(uam_device *d, uint64_t off, unsigned size, uint64_
     return UAM_OK;
 }
 
-static void uart_reset(uam_device *d)
+static void uart_reset(uam_brick *brick, uam_reset_kind kind)
 {
+    uam_device *d = uam_device_of(brick);
+    (void)kind;
     uart *u = to_uart(d);
     u->ier = u->lcr = u->mcr = u->scr = u->fcr = u->dll = u->dlm = 0;
     u->thr_pending = false;
     update_irq(u);
 }
 
-static void uart_destroy(uam_device *d)
+static void uart_destroy(uam_brick *brick)
 {
+    uam_device *d = uam_device_of(brick);
     uart *u = to_uart(d);
     uam_chardev_set_frontend(u->cd, NULL, NULL, NULL);
     free(u);
 }
 
-static void uart_save(uam_device *d, uam_state_writer *w)
+static void uart_save(uam_brick *brick, uam_state_writer *w)
 {
+    uam_device *d = uam_device_of(brick);
     uart *u = to_uart(d);
     const uint8_t regs[] = { u->ier, u->lcr, u->mcr, u->scr, u->fcr, u->dll, u->dlm };
     uam_state_put_bytes(w, regs, sizeof(regs));
@@ -177,8 +181,9 @@ static void uart_save(uam_device *d, uam_state_writer *w)
     uam_state_put_signal(w, &u->irq);
 }
 
-static void uart_restore(uam_device *d, uam_state_reader *r)
+static void uart_restore(uam_brick *brick, uam_state_reader *r)
 {
+    uam_device *d = uam_device_of(brick);
     uart *u = to_uart(d);
     uint8_t regs[7];
     uam_state_get_bytes(r, regs, sizeof(regs));
@@ -197,8 +202,9 @@ static void uart_restore(uam_device *d, uam_state_reader *r)
     uam_chardev_accept_input(u->cd);   /* the FIFO's free space changed */
 }
 
-static void uart_describe(uam_device *d, void (*line)(void *ctx, const char *text), void *ctx)
+static void uart_describe(uam_brick *brick, void (*line)(void *ctx, const char *text), void *ctx)
 {
+    uam_device *d = uam_device_of(brick);
     const uart *u = to_uart(d);
     char t[160];
     snprintf(t, sizeof(t), "ier=0x%02x lcr=0x%02x mcr=0x%02x fcr=0x%02x scr=0x%02x divisor=%u",
@@ -214,25 +220,19 @@ static void uart_describe(uam_device *d, void (*line)(void *ctx, const char *tex
 }
 
 static const uam_device_ops uart_ops = {
-    .type = "16550a-uart",
-    .describe = uart_describe,
+    .brick = { .kind = UAM_KIND_DEVICE, .type = "16550a-uart", .reset = uart_reset,
+               .save = uart_save, .restore = uart_restore, .describe = uart_describe,
+               .destroy = uart_destroy },
     .read = uart_read,
     .write = uart_write,
-    .reset = uart_reset,
-    .destroy = uart_destroy,
-    .save = uart_save,
-    .restore = uart_restore,
 };
 static const uam_device_ops uart_be_ops = {
-    .type = "16550a-uart",
+    .brick = { .kind = UAM_KIND_DEVICE, .type = "16550a-uart", .reset = uart_reset,
+               .save = uart_save, .restore = uart_restore, .describe = uart_describe,
+               .destroy = uart_destroy },
     .endian = UAM_ACC_BE,
-    .describe = uart_describe,
     .read = uart_read,
     .write = uart_write,
-    .reset = uart_reset,
-    .destroy = uart_destroy,
-    .save = uart_save,
-    .restore = uart_restore,
 };
 
 static size_t uart_can_receive(void *ctx)

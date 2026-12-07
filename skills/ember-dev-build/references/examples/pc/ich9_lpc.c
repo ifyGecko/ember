@@ -399,10 +399,10 @@ static uam_status rc_write(uam_device *d, uint64_t off, unsigned size, uint64_t 
 
 /* ---- the device ---------------------------------------------------------- */
 
-static void lpc_reset(uam_device *d)
+static void lpc_reset(uam_brick *brick, uam_reset_kind kind)
 {
-    lpc *l = from_dev(d);
-    l->acpi->ops->reset(l->acpi);
+    lpc *l = from_dev(uam_device_of(brick));
+    l->acpi->brick.type->reset(&l->acpi->brick, kind);
     l->smi_en = l->smi_sts = 0;
     l->smi_lock = false;
     l->smi_active = false;
@@ -413,17 +413,19 @@ static void lpc_reset(uam_device *d)
     uam_signal_set(&l->reset, 0);
 }
 
-static void lpc_destroy(uam_device *d)
+static void lpc_destroy(uam_brick *brick)
 {
+    uam_device *d = uam_device_of(brick);
     lpc *l = from_dev(d);
-    l->acpi->ops->destroy(l->acpi);
+    l->acpi->brick.type->destroy(&l->acpi->brick);
     free(l);
 }
 
-static void lpc_save(uam_device *d, uam_state_writer *w)
+static void lpc_save(uam_brick *brick, uam_state_writer *w)
 {
+    uam_device *d = uam_device_of(brick);
     lpc *l = from_dev(d);
-    l->acpi->ops->save(l->acpi, w);
+    l->acpi->brick.type->save(&l->acpi->brick, w);
     uam_state_put_u32(w, l->smi_en);
     uam_state_put_u32(w, l->smi_sts);
     uam_state_put_bytes(w, l->pm_other, sizeof(l->pm_other));
@@ -442,10 +444,11 @@ static void lpc_save(uam_device *d, uam_state_writer *w)
     uam_state_put_signal(w, &l->reset);
 }
 
-static void lpc_restore(uam_device *d, uam_state_reader *r)
+static void lpc_restore(uam_brick *brick, uam_state_reader *r)
 {
+    uam_device *d = uam_device_of(brick);
     lpc *l = from_dev(d);
-    l->acpi->ops->restore(l->acpi, r);
+    l->acpi->brick.type->restore(&l->acpi->brick, r);
     l->smi_en = uam_state_get_u32(r);
     l->smi_sts = uam_state_get_u32(r);
     uam_state_get_bytes(r, l->pm_other, sizeof(l->pm_other));
@@ -467,20 +470,21 @@ static void lpc_restore(uam_device *d, uam_state_reader *r)
 }
 
 static const uam_device_ops lpc_ops = {
-    .type = "intel,ich9-lpc", .reset = lpc_reset,
-    .destroy = lpc_destroy, .save = lpc_save, .restore = lpc_restore,
+    .brick = { .kind = UAM_KIND_DEVICE, .type = "intel,ich9-lpc", .reset = lpc_reset,
+               .save = lpc_save, .restore = lpc_restore, .destroy = lpc_destroy },
 };
 static const uam_device_ops apm_ops = {
-    .type = "intel,ich9-apm", .impl_min = 1, .impl_max = 1,
-    .read = apm_read, .write = apm_write, .flags = UAM_DEVICE_STATELESS,
+    .brick = { .kind = UAM_KIND_DEVICE, .type = "intel,ich9-apm", .flags = UAM_BRICK_STATELESS },
+    .impl_min = 1, .impl_max = 1, .read = apm_read, .write = apm_write,
 };
 static const uam_device_ops rc_ops = {
-    .type = "intel,ich9-rst-cnt", .read = rc_read, .write = rc_write,
-    .flags = UAM_DEVICE_STATELESS,
+    .brick = { .kind = UAM_KIND_DEVICE, .type = "intel,ich9-rst-cnt",
+               .flags = UAM_BRICK_STATELESS },
+    .read = rc_read, .write = rc_write,
 };
 static const uam_device_ops rcrb_ops = {
-    .type = "intel,ich9-rcrb", .read = rcrb_read, .write = rcrb_write,
-    .flags = UAM_DEVICE_STATELESS,
+    .brick = { .kind = UAM_KIND_DEVICE, .type = "intel,ich9-rcrb", .flags = UAM_BRICK_STATELESS },
+    .read = rcrb_read, .write = rcrb_write,
 };
 
 uam_device *ich9_lpc_create(const char *name, uam_pci_bus *pci, uam_bus *sys,
@@ -533,7 +537,7 @@ uam_device *ich9_lpc_create(const char *name, uam_pci_bus *pci, uam_bus *sys,
     uam_pci_set(f->wmask, LPC_RCBA, 4, 0xFFFFC001);
 
     if (uam_pci_register(pci, f, 31, 0) != UAM_OK) {
-        l->acpi->ops->destroy(l->acpi);
+        l->acpi->brick.type->destroy(&l->acpi->brick);
         free(l);
         return NULL;
     }

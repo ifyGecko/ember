@@ -320,8 +320,10 @@ static uam_status bank1_write(uam_device *d, uint64_t off, unsigned size, uint64
     return UAM_OK;
 }
 
-static void rtc_reset(uam_device *d)
+static void rtc_reset(uam_brick *brick, uam_reset_kind kind)
 {
+    uam_device *d = uam_device_of(brick);
+    (void)kind;
     rtc *r = from_dev(d);
     /* RESET# clears the interrupt enables and flags; the time and RAM survive */
     r->ram[REG_B] &= (uint8_t)~(B_PIE | B_AIE | B_UIE);
@@ -331,16 +333,18 @@ static void rtc_reset(uam_device *d)
     arm_timers(r);
 }
 
-static void rtc_destroy(uam_device *d)
+static void rtc_destroy(uam_brick *brick)
 {
+    uam_device *d = uam_device_of(brick);
     rtc *r = from_dev(d);
     uam_timer_cancel(r->sched, &r->periodic);
     uam_timer_cancel(r->sched, &r->second);
     free(r);
 }
 
-static void rtc_save(uam_device *d, uam_state_writer *w)
+static void rtc_save(uam_brick *brick, uam_state_writer *w)
 {
+    uam_device *d = uam_device_of(brick);
     rtc *r = from_dev(d);
     uam_state_put_bytes(w, r->ram, sizeof(r->ram));
     uam_state_put_u8(w, r->index0);
@@ -353,8 +357,9 @@ static void rtc_save(uam_device *d, uam_state_writer *w)
     uam_state_put_signal(w, &r->irq);
 }
 
-static void rtc_restore(uam_device *d, uam_state_reader *rd)
+static void rtc_restore(uam_brick *brick, uam_state_reader *rd)
 {
+    uam_device *d = uam_device_of(brick);
     rtc *r = from_dev(d);
     uam_state_get_bytes(rd, r->ram, sizeof(r->ram));
     r->index0 = uam_state_get_u8(rd);
@@ -368,13 +373,14 @@ static void rtc_restore(uam_device *d, uam_state_reader *rd)
 }
 
 static const uam_device_ops rtc_ops = {
-    .type = "pc,rtc-cmos", .impl_min = 1, .impl_max = 1,
-    .read = bank0_read, .write = bank0_write, .reset = rtc_reset, .destroy = rtc_destroy,
-    .save = rtc_save, .restore = rtc_restore,
+    .brick = { .kind = UAM_KIND_DEVICE, .type = "pc,rtc-cmos", .reset = rtc_reset,
+               .save = rtc_save, .restore = rtc_restore, .destroy = rtc_destroy },
+    .impl_min = 1, .impl_max = 1, .read = bank0_read, .write = bank0_write,
 };
 static const uam_device_ops bank1_ops = {
-    .type = "pc,rtc-cmos-bank1", .impl_min = 1, .impl_max = 1,
-    .read = bank1_read, .write = bank1_write, .flags = UAM_DEVICE_STATELESS,
+    .brick = { .kind = UAM_KIND_DEVICE, .type = "pc,rtc-cmos-bank1",
+               .flags = UAM_BRICK_STATELESS },
+    .impl_min = 1, .impl_max = 1, .read = bank1_read, .write = bank1_write,
 };
 
 uam_device *uam_mc146818_create(const char *name, uam_sched *sched, uint64_t tick_hz,

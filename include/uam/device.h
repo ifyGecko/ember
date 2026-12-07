@@ -2,11 +2,25 @@
  * uam/device.h - The Device interface.
  *
  * A device is a register file reachable through the bus plus whatever lines
- * (signal.h) and timers (sched.h) it owns. Devices embed `uam_device` as
- * their first member and implement `uam_device_ops`:
+ * (signal.h) and timers (sched.h) it owns. It is a brick (brick.h): `uam_device`
+ * begins with the common base, and `uam_device_ops` begins with the brick type, which
+ * holds what every brick owes (reset, save, restore, describe, destroy, the stateless
+ * flag); what follows it is a device's alone. Devices embed `uam_device` as their first
+ * member and implement `uam_device_ops`:
  *
  *     typedef struct my_uart { uam_device dev; ... } my_uart;
- *     static const uam_device_ops my_uart_ops = { .type = "my-uart", ... };
+ *     static const uam_device_ops my_uart_ops = {
+ *         .brick = { .kind = UAM_KIND_DEVICE, .type = "my-uart", .reset = my_uart_reset, ... },
+ *         .read = my_uart_read, .write = my_uart_write,
+ *     };
+ *
+ * The base ops take the brick; `uam_device_of` gives the device back:
+ *
+ *     static void my_uart_reset(uam_brick *brick, uam_reset_kind kind)
+ *     {
+ *         my_uart *u = UAM_CONTAINER_OF(uam_device_of(brick), my_uart, dev);
+ *         ...
+ *     }
  *
  * Devices never see the CPU, the ISA, or the IR. Offsets passed to read/write
  * are relative to the mapped base (or the absolute address for the bus's
@@ -42,26 +56,21 @@
  *
  * Snapshots (snapshot.h): a device takes part by implementing `save` and
  * `restore` with the state stream in state.h, or by setting
- * UAM_DEVICE_STATELESS when it holds no guest-visible state. Taking a snapshot
- * of a machine with any other device fails, naming the device.
+ * UAM_BRICK_STATELESS when it holds no guest-visible state. Taking a snapshot
+ * of a machine with any other device fails, naming the device. Its record is
+ * "dev/" and its name, which is unique in its machine (brick.h).
  *
- * Dependencies: common.h, state.h.
+ * Dependencies: brick.h, common.h, state.h.
  */
 #ifndef UAM_DEVICE_H
 #define UAM_DEVICE_H
 
+#include "uam/brick.h"
 #include "uam/common.h"
 #include "uam/state.h"
 
-typedef struct uam_device uam_device;
-
-/* uam_device_ops.flags */
-enum uam_device_flag {
-    UAM_DEVICE_STATELESS = 1u << 0,  /* nothing to save: snapshots skip the device */
-};
-
 typedef struct uam_device_ops {
-    const char *type;
+    uam_brick_type brick;            /* .kind = UAM_KIND_DEVICE; reset, save, restore, ... */
     unsigned    endian;              /* UAM_ACC_LE (0 = default) or UAM_ACC_BE */
     unsigned    impl_min, impl_max;  /* implemented access sizes in bytes; 0 = any */
     uam_status (*read)(uam_device *dev, uint64_t off, unsigned size, uint64_t *val);
@@ -70,35 +79,35 @@ typedef struct uam_device_ops {
      * byte, same layout as val) into the register at off. */
     uam_status (*write_masked)(uam_device *dev, uint64_t off, unsigned size, uint64_t val,
                                uint64_t mask);
-    void       (*reset)(uam_device *dev);    /* optional */
-    /* Optional: frees the device, if the machine owns it (a parent-owned
-     * sub-device has none). It first cancels every timer the device owns, so
-     * that destroying one device leaves nothing armed that points into it;
-     * the machine's own teardown does not depend on this. */
-    void       (*destroy)(uam_device *dev);
-    /* Optional, together: write / read back the device's state (state.h). */
-    void       (*save)(uam_device *dev, uam_state_writer *w);
-    void       (*restore)(uam_device *dev, uam_state_reader *r);
-    unsigned    flags;                       /* enum uam_device_flag */
     /* Optional: a read without side effects, for debuggers (see above). */
     uam_status (*peek)(uam_device *dev, uint64_t off, unsigned size, uint64_t *val);
-    /* Optional: what state the device is in, for a person (the monitor's "dev NAME"):
-     * one call of `line` per line of text, no newline. Changes nothing. */
-    void       (*describe)(uam_device *dev, void (*line)(void *ctx, const char *text),
-                           void *ctx);
 } uam_device_ops;
 
 struct uam_device {
-    const uam_device_ops *ops;
-    const char           *name;
-    uam_device           *next;   /* owner's list (machine), not used by the device */
+    uam_brick brick;    /* brick.type is the device's uam_device_ops */
 };
 
+/* The device's ops (its brick type is their first member). */
+static inline const uam_device_ops *uam_device_ops_of(const uam_device *dev)
+{
+    return (const uam_device_ops *)(const void *)dev->brick.type;
+}
+
+/* The device behind the brick a device's own base op is given (no check: the op is only
+ * ever called with its own device; a tool holding any brick uses uam_brick_device). */
+static inline uam_device *uam_device_of(uam_brick *brick)
+{
+    return UAM_CONTAINER_OF(brick, uam_device, brick);
+}
+
+/* Ready a device to be placed in a machine (machine.h: uam_machine_add_device) under
+ * `name`, which the device keeps pointing at. */
 static inline void uam_device_init(uam_device *dev, const uam_device_ops *ops, const char *name)
 {
-    dev->ops = ops;
-    dev->name = name;
-    dev->next = NULL;
+    dev->brick.type = &ops->brick;
+    dev->brick.name = name;
+    dev->brick.machine = NULL;
+    dev->brick.next = NULL;
 }
 
 #endif /* UAM_DEVICE_H */

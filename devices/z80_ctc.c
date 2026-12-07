@@ -132,8 +132,10 @@ static uam_status ctc_write(uam_device *d, uint64_t off, unsigned size, uint64_t
     return UAM_OK;
 }
 
-static void ctc_reset(uam_device *d)
+static void ctc_reset(uam_brick *brick, uam_reset_kind kind)
 {
+    uam_device *d = uam_device_of(brick);
+    (void)kind;
     z80_ctc *t = to_ctc(d);
     for (unsigned i = 0; i < 4; i++) {
         ctc_chan *c = &t->ch[i];
@@ -148,16 +150,18 @@ static void ctc_reset(uam_device *d)
     update_irq(t);
 }
 
-static void ctc_destroy(uam_device *d)
+static void ctc_destroy(uam_brick *brick)
 {
+    uam_device *d = uam_device_of(brick);
     z80_ctc *t = to_ctc(d);
     for (unsigned i = 0; i < 4; i++)
         uam_timer_cancel(t->sched, &t->ch[i].t);
     free(t);
 }
 
-static void ctc_save(uam_device *d, uam_state_writer *w)
+static void ctc_save(uam_brick *brick, uam_state_writer *w)
 {
+    uam_device *d = uam_device_of(brick);
     z80_ctc *t = to_ctc(d);
     uam_state_put_u32(w, t->vector);
     for (unsigned i = 0; i < 4; i++) {
@@ -172,8 +176,9 @@ static void ctc_save(uam_device *d, uam_state_writer *w)
     uam_state_put_signal(w, &t->irq);
 }
 
-static void ctc_restore(uam_device *d, uam_state_reader *r)
+static void ctc_restore(uam_brick *brick, uam_state_reader *r)
 {
+    uam_device *d = uam_device_of(brick);
     z80_ctc *t = to_ctc(d);
     t->vector = (uint8_t)uam_state_get_u32(r);
     for (unsigned i = 0; i < 4; i++) {
@@ -193,9 +198,9 @@ static void ctc_restore(uam_device *d, uam_state_reader *r)
 }
 
 static const uam_device_ops ctc_ops = {
-    .type = "zilog,z80-ctc", .impl_min = 1, .impl_max = 1,
-    .read = ctc_read, .peek = ctc_read, .write = ctc_write,
-    .reset = ctc_reset, .destroy = ctc_destroy, .save = ctc_save, .restore = ctc_restore,
+    .brick = { .kind = UAM_KIND_DEVICE, .type = "zilog,z80-ctc", .reset = ctc_reset,
+               .save = ctc_save, .restore = ctc_restore, .destroy = ctc_destroy },
+    .impl_min = 1, .impl_max = 1, .read = ctc_read, .peek = ctc_read, .write = ctc_write,
 };
 
 uam_device *uam_z80_ctc_create(const char *name, uam_sched *sched)

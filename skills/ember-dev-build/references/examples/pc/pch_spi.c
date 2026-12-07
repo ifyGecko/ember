@@ -145,7 +145,7 @@ static void cycle(pch_spi *s)
         break;
     default:
         ok = false;
-        uam_log(UAM_LOG_WARN, "pch-spi", "%s: flash cycle %u not modelled", s->dev.name, cyc);
+        uam_log(UAM_LOG_WARN, "pch-spi", "%s: flash cycle %u not modelled", s->dev.brick.name, cyc);
     }
     s->hsfs |= HS_FDONE | (ok ? 0 : HS_FCERR);
 }
@@ -239,7 +239,7 @@ static uam_status window_write(uam_device *d, uint64_t off, unsigned size, uint6
     if (!s->warned_window) {
         s->warned_window = true;
         uam_log(UAM_LOG_WARN, "pch-spi", "%s: write of %u bytes (0x%llx) to the BIOS window at +0x%llx "
-                "ignored: SPI flash is written through the controller", s->dev.name, size,
+                "ignored: SPI flash is written through the controller", s->dev.brick.name, size,
                 (unsigned long long)val, (unsigned long long)off);
     }
     return UAM_OK;
@@ -266,8 +266,10 @@ static const uam_pci_func_ops spi_fn_ops = {
 
 /* ---- device lifecycle ------------------------------------------------------------ */
 
-static void spi_reset(uam_device *d)
+static void spi_reset(uam_brick *brick, uam_reset_kind kind)
 {
+    uam_device *d = uam_device_of(brick);
+    (void)kind;
     pch_spi *s = from_dev(d);
     s->hsfs = s->hsfc = s->faddr = s->fdoc = 0;
     memset(s->fpr, 0, sizeof(s->fpr));
@@ -275,15 +277,17 @@ static void spi_reset(uam_device *d)
     memset(s->store, 0, sizeof(s->store));
 }
 
-static void spi_destroy(uam_device *d)
+static void spi_destroy(uam_brick *brick)
 {
+    uam_device *d = uam_device_of(brick);
     pch_spi *s = from_dev(d);
     free(s->image);
     free(s);
 }
 
-static void spi_save(uam_device *d, uam_state_writer *w)
+static void spi_save(uam_brick *brick, uam_state_writer *w)
 {
+    uam_device *d = uam_device_of(brick);
     pch_spi *s = from_dev(d);
     uam_state_put_u32(w, s->hsfs);
     uam_state_put_u32(w, s->hsfc);
@@ -295,8 +299,9 @@ static void spi_save(uam_device *d, uam_state_writer *w)
     uam_state_put_bytes(w, s->store, sizeof(s->store));
 }
 
-static void spi_restore(uam_device *d, uam_state_reader *r)
+static void spi_restore(uam_brick *brick, uam_state_reader *r)
 {
+    uam_device *d = uam_device_of(brick);
     pch_spi *s = from_dev(d);
     s->hsfs = uam_state_get_u32(r);
     s->hsfc = uam_state_get_u32(r);
@@ -309,14 +314,15 @@ static void spi_restore(uam_device *d, uam_state_reader *r)
 }
 
 static const uam_device_ops spi_ops = {
-    .type = "intel,pch-spi", .impl_min = 1, .impl_max = 8,
-    .read = window_read, .write = window_write, .reset = spi_reset, .destroy = spi_destroy,
-    .save = spi_save, .restore = spi_restore,
+    .brick = { .kind = UAM_KIND_DEVICE, .type = "intel,pch-spi", .reset = spi_reset,
+               .save = spi_save, .restore = spi_restore, .destroy = spi_destroy },
+    .impl_min = 1, .impl_max = 8, .read = window_read, .write = window_write,
 };
 static const uam_device_ops regs_ops = {
-    .type = "intel,pch-spi-bar", .impl_min = 4, .impl_max = 4,
+    .brick = { .kind = UAM_KIND_DEVICE, .type = "intel,pch-spi-bar",
+               .flags = UAM_BRICK_STATELESS },                 /* saved by its owner */
+    .impl_min = 4, .impl_max = 4,
     .read = regs_read, .write = regs_write, .write_masked = regs_write_masked,
-    .flags = UAM_DEVICE_STATELESS,                    /* saved by its owner */
 };
 
 /* Regions from the flash descriptor; without one, the whole image is the BIOS region. */
@@ -370,7 +376,7 @@ uam_device *pch_spi_create(const char *name, uam_bus *sys, const uint8_t *image,
     uint32_t bios_size = s->bios_limit - s->bios_base + 1;
     if (uam_bus_map_romd(sys, name, window_top - bios_size, bios_size, &s->dev,
                          s->image + s->bios_base, bios_size, NULL, &s->window) != UAM_OK) {
-        spi_destroy(&s->dev);
+        spi_destroy(&s->dev.brick);
         return NULL;
     }
     uam_pci_func *f = &s->fn;

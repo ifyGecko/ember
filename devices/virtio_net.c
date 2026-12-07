@@ -120,7 +120,7 @@ static void put_le(uint8_t *p, uint64_t v, unsigned n)
 static void broken(vnet *s, const char *why, uint64_t addr)
 {
     if (!(s->status & S_NEEDS_RESET))
-        uam_log(UAM_LOG_WARN, s->dev.name, "%s (0x%llx): device needs reset", why,
+        uam_log(UAM_LOG_WARN, s->dev.brick.name, "%s (0x%llx): device needs reset", why,
                 (unsigned long long)addr);
     s->status |= S_NEEDS_RESET;
     s->isr |= INT_CONFIG;
@@ -212,7 +212,7 @@ static void process_tx(vnet *s)
                 continue;    /* a device-writable buffer has no data to send */
             size_t take = d.len;
             if (take > sizeof(s->buf) - len) {
-                uam_log(UAM_LOG_WARN, s->dev.name, "transmit frame too long; dropped");
+                uam_log(UAM_LOG_WARN, s->dev.brick.name, "transmit frame too long; dropped");
                 ok = false;
                 break;
             }
@@ -270,7 +270,8 @@ static void vnet_receive(void *ctx, const uint8_t *frame, size_t len)
     if (done < total) {
         /* No mergeable buffers: a chain too small for the frame truncates it;
          * the driver sees the short length and drops it. */
-        uam_log(UAM_LOG_DEBUG, s->dev.name, "receive buffer too small (%zu < %zu)", done, total);
+        uam_log(UAM_LOG_DEBUG, s->dev.brick.name, "receive buffer too small (%zu < %zu)", done,
+                total);
     }
     push_used(s, q, head, (uint32_t)done);
     notify_guest(s, q);
@@ -290,8 +291,10 @@ static void vnet_link_changed(void *ctx, bool up)
 
 /* ---- registers ------------------------------------------------------------ */
 
-static void vnet_reset(uam_device *d)
+static void vnet_reset(uam_brick *brick, uam_reset_kind kind)
 {
+    uam_device *d = uam_device_of(brick);
+    (void)kind;
     vnet *s = to_vnet(d);
     s->dev_feat_sel = s->drv_feat_sel = s->queue_sel = s->status = s->isr = 0;
     s->driver_features = 0;
@@ -399,7 +402,7 @@ static uam_status vnet_write(uam_device *d, uint64_t off, unsigned size, uint64_
         break;
     case R_STATUS:
         if (v == 0) {
-            vnet_reset(d);
+            vnet_reset(&d->brick, UAM_RESET_SYSTEM);
         } else {
             bool go = (v & S_DRIVER_OK) && !(s->status & S_DRIVER_OK);
             s->status = v | (s->status & S_NEEDS_RESET);
@@ -415,15 +418,17 @@ static uam_status vnet_write(uam_device *d, uint64_t off, unsigned size, uint64_
     return UAM_OK;
 }
 
-static void vnet_destroy(uam_device *d)
+static void vnet_destroy(uam_brick *brick)
 {
+    uam_device *d = uam_device_of(brick);
     vnet *s = to_vnet(d);
     uam_netdev_set_frontend(s->nd, NULL, NULL, NULL, NULL);
     free(s);
 }
 
-static void vnet_save(uam_device *d, uam_state_writer *w)
+static void vnet_save(uam_brick *brick, uam_state_writer *w)
 {
+    uam_device *d = uam_device_of(brick);
     vnet *s = to_vnet(d);
     const uint32_t regs[] = { s->dev_feat_sel, s->drv_feat_sel, s->queue_sel, s->status, s->isr };
     for (size_t i = 0; i < UAM_ARRAY_LEN(regs); i++)
@@ -443,8 +448,9 @@ static void vnet_save(uam_device *d, uam_state_writer *w)
     uam_state_put_signal(w, &s->irq);
 }
 
-static void vnet_restore(uam_device *d, uam_state_reader *r)
+static void vnet_restore(uam_brick *brick, uam_state_reader *r)
 {
+    uam_device *d = uam_device_of(brick);
     vnet *s = to_vnet(d);
     uint32_t *const regs[] = { &s->dev_feat_sel, &s->drv_feat_sel, &s->queue_sel, &s->status,
                                &s->isr };
@@ -468,15 +474,12 @@ static void vnet_restore(uam_device *d, uam_state_reader *r)
 }
 
 static const uam_device_ops vnet_ops = {
-    .type = "virtio-net-mmio",
+    .brick = { .kind = UAM_KIND_DEVICE, .type = "virtio-net-mmio", .reset = vnet_reset,
+               .save = vnet_save, .restore = vnet_restore, .destroy = vnet_destroy },
     .endian = UAM_ACC_LE,
     .impl_max = 4,
     .read = vnet_read,
     .write = vnet_write,
-    .reset = vnet_reset,
-    .destroy = vnet_destroy,
-    .save = vnet_save,
-    .restore = vnet_restore,
 };
 
 uam_device *uam_virtio_net_create(const char *name, uam_bus *bus, uam_netdev *nd,

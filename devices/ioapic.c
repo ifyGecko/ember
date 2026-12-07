@@ -142,18 +142,21 @@ static uam_status ioapic_write(uam_device *d, uint64_t off, unsigned size, uint6
     return UAM_OK;
 }
 
-static void ioapic_reset(uam_device *d)
+static void ioapic_reset(uam_brick *brick, uam_reset_kind kind)
 {
+    uam_device *d = uam_device_of(brick);
+    (void)kind;
     ioapic *io = from_dev(d);
     io->sel = 0;
     for (unsigned i = 0; i < UAM_IOAPIC_PINS; i++)
         io->rte[i] = RTE_MASKED;
 }
 
-static void ioapic_destroy(uam_device *d) { free(from_dev(d)); }
+static void ioapic_destroy(uam_brick *brick) { free(from_dev(uam_device_of(brick))); }
 
-static void ioapic_save(uam_device *d, uam_state_writer *w)
+static void ioapic_save(uam_brick *brick, uam_state_writer *w)
 {
+    uam_device *d = uam_device_of(brick);
     ioapic *io = from_dev(d);
     uam_state_put_u8(w, io->id);
     uam_state_put_u8(w, io->sel);
@@ -162,8 +165,9 @@ static void ioapic_save(uam_device *d, uam_state_writer *w)
         uam_state_put_u64(w, io->rte[i]);
 }
 
-static void ioapic_restore(uam_device *d, uam_state_reader *r)
+static void ioapic_restore(uam_brick *brick, uam_state_reader *r)
 {
+    uam_device *d = uam_device_of(brick);
     ioapic *io = from_dev(d);
     io->id = uam_state_get_u8(r);
     io->sel = uam_state_get_u8(r);
@@ -173,9 +177,9 @@ static void ioapic_restore(uam_device *d, uam_state_reader *r)
 }
 
 static const uam_device_ops ioapic_ops = {
-    .type = "x86,ioapic", .impl_min = 4, .impl_max = 4,
-    .read = ioapic_read, .write = ioapic_write, .reset = ioapic_reset,
-    .destroy = ioapic_destroy, .save = ioapic_save, .restore = ioapic_restore,
+    .brick = { .kind = UAM_KIND_DEVICE, .type = "x86,ioapic", .reset = ioapic_reset,
+               .save = ioapic_save, .restore = ioapic_restore, .destroy = ioapic_destroy },
+    .impl_min = 4, .impl_max = 4, .read = ioapic_read, .write = ioapic_write,
 };
 
 uam_device *uam_ioapic_create(const char *name, uint8_t id)
@@ -185,7 +189,7 @@ uam_device *uam_ioapic_create(const char *name, uint8_t id)
         return NULL;
     uam_device_init(&io->dev, &ioapic_ops, name);
     io->id = id;
-    ioapic_reset(&io->dev);
+    ioapic_reset(&io->dev.brick, UAM_RESET_SYSTEM);
     return &io->dev;
 }
 

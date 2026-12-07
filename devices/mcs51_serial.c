@@ -57,22 +57,26 @@ static uam_status ser_write(uam_device *d, uint64_t off, unsigned size, uint64_t
     return UAM_OK;
 }
 
-static void ser_reset(uam_device *d)
+static void ser_reset(uam_brick *brick, uam_reset_kind kind)
 {
+    uam_device *d = uam_device_of(brick);
+    (void)kind;
     m51serial *s = to_s(d);
     s->scon = s->rbuf = 0;
     uam_signal_set(&s->irq, 0);
 }
 
-static void ser_destroy(uam_device *d)
+static void ser_destroy(uam_brick *brick)
 {
+    uam_device *d = uam_device_of(brick);
     m51serial *s = to_s(d);
     uam_chardev_set_frontend(s->cd, NULL, NULL, NULL);
     free(s);
 }
 
-static void ser_save(uam_device *d, uam_state_writer *w)
+static void ser_save(uam_brick *brick, uam_state_writer *w)
 {
+    uam_device *d = uam_device_of(brick);
     m51serial *s = to_s(d);
     uam_state_put_u8(w, s->scon);
     uam_state_put_u8(w, s->rbuf);
@@ -84,8 +88,9 @@ static void ser_save(uam_device *d, uam_state_writer *w)
     uam_state_put_signal(w, &s->irq);
 }
 
-static void ser_restore(uam_device *d, uam_state_reader *r)
+static void ser_restore(uam_brick *brick, uam_state_reader *r)
 {
+    uam_device *d = uam_device_of(brick);
     m51serial *s = to_s(d);
     s->scon = uam_state_get_u8(r);
     s->rbuf = uam_state_get_u8(r);
@@ -102,9 +107,9 @@ static void ser_restore(uam_device *d, uam_state_reader *r)
 }
 
 static const uam_device_ops ser_ops = {
-    .type = "uam,mcs51-serial", .impl_min = 1, .impl_max = 1,
-    .read = ser_read, .peek = ser_read, .write = ser_write, .reset = ser_reset,
-    .destroy = ser_destroy, .save = ser_save, .restore = ser_restore,
+    .brick = { .kind = UAM_KIND_DEVICE, .type = "uam,mcs51-serial", .reset = ser_reset,
+               .save = ser_save, .restore = ser_restore, .destroy = ser_destroy },
+    .impl_min = 1, .impl_max = 1, .read = ser_read, .peek = ser_read, .write = ser_write,
 };
 
 static size_t ser_can_receive(void *ctx)

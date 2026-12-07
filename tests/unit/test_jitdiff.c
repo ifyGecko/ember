@@ -135,8 +135,8 @@ static uam_status dev_write(uam_device *d, uint64_t off, unsigned size, uint64_t
     return UAM_OK;
 }
 static const uam_device_ops dev_ops = {
-    .type = "test,observer", .endian = UAM_ACC_LE, .read = dev_read, .write = dev_write,
-    .flags = UAM_DEVICE_STATELESS,
+    .brick = { .kind = UAM_KIND_DEVICE, .type = "test,observer", .flags = UAM_BRICK_STATELESS },
+    .endian = UAM_ACC_LE, .read = dev_read, .write = dev_write,
 };
 
 /* ---- the test ISA: helpers and sysregs ------------------------------------- */

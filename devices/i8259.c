@@ -247,8 +247,10 @@ static uam_status elcr_write(uam_device *d, uint64_t off, unsigned size, uint64_
     return UAM_OK;
 }
 
-static void i8259_reset(uam_device *d)
+static void i8259_reset(uam_brick *brick, uam_reset_kind kind)
 {
+    uam_device *d = uam_device_of(brick);
+    (void)kind;
     i8259 *p = from_master(d);
     for (unsigned i = 0; i < 2; i++) {
         uint8_t lines = p->c[i].lines;
@@ -257,7 +259,7 @@ static void i8259_reset(uam_device *d)
     update(p);
 }
 
-static void i8259_destroy(uam_device *d) { free(from_master(d)); }
+static void i8259_destroy(uam_brick *brick) { free(from_master(uam_device_of(brick))); }
 
 static void save_chip(uam_state_writer *w, const chip *c)
 {
@@ -274,16 +276,18 @@ static void restore_chip(uam_state_reader *r, chip *c)
     *c = (chip){ b[0], b[1], b[2], b[3], b[4], b[5], b[6], b[7], b[8], b[9], b[10], b[11], b[12] };
 }
 
-static void i8259_save(uam_device *d, uam_state_writer *w)
+static void i8259_save(uam_brick *brick, uam_state_writer *w)
 {
+    uam_device *d = uam_device_of(brick);
     i8259 *p = from_master(d);
     save_chip(w, &p->c[0]);
     save_chip(w, &p->c[1]);
     uam_state_put_signal(w, &p->intr);
 }
 
-static void i8259_restore(uam_device *d, uam_state_reader *r)
+static void i8259_restore(uam_brick *brick, uam_state_reader *r)
 {
+    uam_device *d = uam_device_of(brick);
     i8259 *p = from_master(d);
     restore_chip(r, &p->c[0]);
     restore_chip(r, &p->c[1]);
@@ -291,17 +295,18 @@ static void i8259_restore(uam_device *d, uam_state_reader *r)
 }
 
 static const uam_device_ops master_ops = {
-    .type = "pc,8259-pic", .impl_min = 1, .impl_max = 1,
-    .read = master_read, .write = master_write, .reset = i8259_reset, .destroy = i8259_destroy,
-    .save = i8259_save, .restore = i8259_restore,
+    .brick = { .kind = UAM_KIND_DEVICE, .type = "pc,8259-pic", .reset = i8259_reset,
+               .save = i8259_save, .restore = i8259_restore, .destroy = i8259_destroy },
+    .impl_min = 1, .impl_max = 1, .read = master_read, .write = master_write,
 };
 static const uam_device_ops slave_ops = {
-    .type = "pc,8259-pic-slave", .impl_min = 1, .impl_max = 1,
-    .read = slave_read, .write = slave_write, .flags = UAM_DEVICE_STATELESS,
+    .brick = { .kind = UAM_KIND_DEVICE, .type = "pc,8259-pic-slave",
+               .flags = UAM_BRICK_STATELESS },
+    .impl_min = 1, .impl_max = 1, .read = slave_read, .write = slave_write,
 };
 static const uam_device_ops elcr_ops = {
-    .type = "pc,8259-elcr", .impl_min = 1, .impl_max = 1,
-    .read = elcr_read, .write = elcr_write, .flags = UAM_DEVICE_STATELESS,
+    .brick = { .kind = UAM_KIND_DEVICE, .type = "pc,8259-elcr", .flags = UAM_BRICK_STATELESS },
+    .impl_min = 1, .impl_max = 1, .read = elcr_read, .write = elcr_write,
 };
 
 uam_device *uam_i8259_create(const char *name)

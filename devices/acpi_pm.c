@@ -173,8 +173,10 @@ static uam_status pm_write(uam_device *d, uint64_t off, unsigned size, uint64_t 
     return UAM_OK;
 }
 
-static void pm_reset(uam_device *d)
+static void pm_reset(uam_brick *brick, uam_reset_kind kind)
 {
+    uam_device *d = uam_device_of(brick);
+    (void)kind;
     acpi_pm *p = from_dev(d);
     p->pm1_sts = p->pm1_en = p->pm1_cnt = 0;
     memset(p->gpe, 0, sizeof(p->gpe));
@@ -182,15 +184,17 @@ static void pm_reset(uam_device *d)
     update(p);
 }
 
-static void pm_destroy(uam_device *d)
+static void pm_destroy(uam_brick *brick)
 {
+    uam_device *d = uam_device_of(brick);
     acpi_pm *p = from_dev(d);
     uam_timer_cancel(p->sched, &p->timer);
     free(p);
 }
 
-static void pm_save(uam_device *d, uam_state_writer *w)
+static void pm_save(uam_brick *brick, uam_state_writer *w)
 {
+    uam_device *d = uam_device_of(brick);
     acpi_pm *p = from_dev(d);
     uam_state_put_u16(w, p->pm1_sts);
     uam_state_put_u16(w, p->pm1_en);
@@ -201,8 +205,9 @@ static void pm_save(uam_device *d, uam_state_writer *w)
     uam_state_put_signal(w, &p->sci);
 }
 
-static void pm_restore(uam_device *d, uam_state_reader *r)
+static void pm_restore(uam_brick *brick, uam_state_reader *r)
 {
+    uam_device *d = uam_device_of(brick);
     acpi_pm *p = from_dev(d);
     p->pm1_sts = uam_state_get_u16(r);
     p->pm1_en = uam_state_get_u16(r);
@@ -214,8 +219,9 @@ static void pm_restore(uam_device *d, uam_state_reader *r)
 }
 
 static const uam_device_ops pm_ops = {
-    .type = "acpi,pm-registers", .read = pm_read, .write = pm_write, .reset = pm_reset,
-    .destroy = pm_destroy, .save = pm_save, .restore = pm_restore,
+    .brick = { .kind = UAM_KIND_DEVICE, .type = "acpi,pm-registers", .reset = pm_reset,
+               .save = pm_save, .restore = pm_restore, .destroy = pm_destroy },
+    .read = pm_read, .write = pm_write,
 };
 
 uam_device *uam_acpi_pm_create(const char *name, uam_sched *sched, uint64_t tick_hz,

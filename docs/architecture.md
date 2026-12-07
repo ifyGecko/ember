@@ -55,7 +55,8 @@ plus opaque handles. Implementations are selected at run time by the board.
 | `ir.h` | IR types, opcodes, block builder API, verifier, printer | the core (data only) |
 | `isa.h` | `lift`, register descriptor table (and register lookup by the gdb description's names, `uam_isa_reg_by_name`: `--log-pc ADDR,REG`), `take_exception`, `irq_take`/`irq_wakeup`/`irq_input`, `sysreg_read`/`sysreg_write`, `default_endian` (and `fetch_endian` when code and data differ: ARM BE8), optional `translate` (v->p, with fault sub-causes), optional `gdb` register view, `save`/`restore` of ISA-private state, optional `switch_in` (multiprocessor: state the platform keeps once for all processors follows the running one, such as a chipset's SMIACT# tracking), optional `irq_lines` (what an interrupt observer sees). An ISA must request an exit (`uam_cpu_request_exit`) on any change that can make `irq_take` newly succeed. The `gdb` view can name pc bits that select an instruction-set state (`pc_state_bits`: ARM Thumb) | `isa/riscv`, `isa/mips32`, `isa/arm`, `isa/x86`, `isa/ppc32`, `isa/avr8`, `isa/avr32`, `isa/pic8`, `isa/mcs51`, `isa/m6502`, `isa/z80`, `isa/xtensa` |
 | `bus.h` | Region map (RAM / ROM / MMIO / ROMD / alias) with priorities (real devices, then per-register stubs from `UAM_PRIO_STUB`, then catch-all windows at `UAM_PRIO_BACKGROUND`), software TLB, device byte order and access widths, watchpoints, fault reporting, DMA master access (`uam_bus_dma_read`/`_write`), observers of the accesses devices serve and of DMA transfers (`uam_bus_add_dev_observer`, `uam_bus_add_dma_observer`: `--trace mmio`, `--trace dma`), dirty-page tracking for snapshots, a record of the RAM pages ever written and pages that fill themselves with a pattern on first access (`uam_bus_written_*`, `uam_bus_lazy_arm`: `--fuzz-uninit`), a digest of what devices are sent (`uam_bus_set_digest`); a watch with `UAM_WATCH_FAULT` refuses the access instead of observing it (what guards are built on); the last device read (what a polling loop saw) | the core |
-| `device.h` | `read`, `write`, optional `write_masked`, `reset`, `destroy`, `save`/`restore` (or `UAM_DEVICE_STATELESS`), optional `peek` (a side-effect-free read for `--dump-mem` and gdb), optional `describe` (its state as text lines, for the monitor's `dev NAME`); declared `endian` and implemented access sizes (declarative register tables are planned) | one file per device |
+| `brick.h` | The common base of every brick (`uam_brick`, first member of each) and of every brick type (`uam_brick_type`: kind, type name, flags such as `UAM_BRICK_STATELESS`, and the ops every brick owes: `reset`, `save`/`restore`, `describe`, `destroy`; `fit` and `seal` are declared and not called yet); the machine's namespace: every hart (`hart0` ..), the address space (`bus`), the clock (`clock`) and every device has a name unique in its machine (`[a-z0-9_.-]+`, a second one refused with `UAM_ERR_EXISTS`), found with `uam_machine_find` and walked in the order placed with `uam_machine_next`; the per-kind casts (`uam_brick_device`, `_hart`, `_space`, `_clock`) | the core (`src/machine/machine.c`) |
+| `device.h` | A device is a brick: its ops begin with its brick type (`reset`, `destroy`, `save`/`restore` or `UAM_BRICK_STATELESS`, optional `describe`: its state as text lines, for the monitor's `dev NAME`), then what is a device's alone: `read`, `write`, optional `write_masked`, optional `peek` (a side-effect-free read for `--dump-mem` and gdb), declared `endian` and implemented access sizes (declarative register tables are planned) | one file per device |
 | `state.h` | State streams: how a component writes and reads back its state (fixed-width little-endian fields, byte arrays, timers with their tie order, signal levels; sticky errors) | the core |
 | `sched.h` | Instruction-count clock (saturating at a 2^62-tick horizon), event queue with a per-call firing budget, a kick when the earliest deadline moves (the machine turns it into an exit request), cancel-all, list consistency checks | the core |
 | `signal.h` | Interrupt, GPIO and reset lines: connect a line to one sink (moving it drives the old sink low; `uam_signal_disconnect`), set its level (the sink is called on a change; a sink that needs edges detects them) | the core |
@@ -106,7 +107,8 @@ isa/*         → ir, isa.h, state.h      (x86 and PowerPC page-table walks also
                                          ARM, AVR32, MIPS, PowerPC, x86 and Xtensa; signal.h
                                          for the CPU output lines of MIPS and AVR32)
 exec/*        → ir, isa.h, cpu.h, bus.h, sched.h, state.h, exec.h, pass.h, cov.h, cmp.h,
-                frames.h (it wires passes in and holds the state they report to)
+                frames.h (it wires passes in and holds the state they report to), brick.h
+                (the reset kinds)
 analysis/*    → ir, pass.h, cov.h, cmp.h, frames.h (never an ISA or a device)
 core (bus, sched, signal, chardev, netdev, link, state) → their own headers only
                                          (bus: also device.h, whose ops it calls; state.h: also
@@ -114,7 +116,7 @@ core (bus, sched, signal, chardev, netdev, link, state) → their own headers on
                                          sched.h for its clock and timers and state.h for what
                                          it saves)
 machine       → public interfaces        (it composes them; loader → loader.h, isa.h, bus.h)
-devices/*     → device.h, signal.h, sched.h, chardev.h, netdev.h, link.h, blockdev.h, state.h,
+devices/*     → brick.h, device.h, signal.h, sched.h, chardev.h, netdev.h, link.h, blockdev.h, state.h,
                 other uam/dev/*.h,
                 bus.h (DMA, the backing store of a ROMD region it owns, a PCI bus's BAR windows)
                                          (never ir, never an ISA, never the host)
@@ -154,7 +156,7 @@ before touching any of the caller's structs.
 Implemented:
 
 ```
-include/uam/      common.h access.h ir.h isa.h cpu.h bus.h device.h signal.h sched.h exec.h
+include/uam/      common.h access.h ir.h isa.h cpu.h bus.h brick.h device.h signal.h sched.h exec.h
                   loader.h machine.h chardev.h netdev.h link.h host.h debug.h gdbstub.h monitor.h runner.h boards.h
                   state.h snapshot.h pass.h cov.h cmp.h blockdev.h guard.h rules.h frames.h heap.h
                   uninit.h
@@ -375,7 +377,7 @@ devices.
   that architecture has. They are examples and starting points, not models of any real
   board: a board emulator adds its own chipset and peripherals out of tree, on the generic
   components or on top of a reference board (run its build, then wire to the parts
-  `uam_machine_find_device` finds). `rv32-ref`, an RV32IMAC M-mode reference board (CLINT,
+  `uam_machine_find` finds by name). `rv32-ref`, an RV32IMAC M-mode reference board (CLINT,
   PLIC, NS16550A UART, test finisher, RAM at 0x80000000), and `mips-ref` / `mipsel-ref`
   (MIPS32 with a NS16550A UART and a test finisher), and `pic32-ref` (a little-endian MIPS
   microcontroller with the PIC32 memory map: `-o model=mx|mm|mz` picks a reference core
@@ -710,7 +712,7 @@ devices.
   uninitialised-read check still needs it.
   Timers are saved by their owners with their position among equal deadlines, and re-armed in
   that order, so restored runs are bit-identical. A device without `save`/`restore` (and not
-  `UAM_DEVICE_STATELESS`), or an armed timer nobody saved, makes taking a snapshot fail.
+  `UAM_BRICK_STATELESS`), or an armed timer nobody saved, makes taking a snapshot fail.
   Snapshot files are host-independent and checksummed; restore checks the board, ISA, memory
   map and component list before changing anything.
 - **IR passes** (`pass.h`): registered passes see each new block after the optimizer and the

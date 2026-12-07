@@ -769,8 +769,9 @@ static uam_status ping_write(uam_device *dev, uint64_t off, unsigned size, uint6
     return UAM_OK;
 }
 
-static void ping_save(uam_device *dev, uam_state_writer *w)
+static void ping_save(uam_brick *brick, uam_state_writer *w)
 {
+    uam_device *dev = uam_device_of(brick);
     ping_dev *d = UAM_CONTAINER_OF(dev, ping_dev, dev);
     uam_state_put_bytes(w, d->rx, sizeof(d->rx));
     uam_state_put_u32(w, d->rx_head);
@@ -778,8 +779,9 @@ static void ping_save(uam_device *dev, uam_state_writer *w)
     uam_state_put_u32(w, d->n_log);      /* the log goes on from where it stood */
 }
 
-static void ping_restore(uam_device *dev, uam_state_reader *r)
+static void ping_restore(uam_brick *brick, uam_state_reader *r)
 {
+    uam_device *dev = uam_device_of(brick);
     ping_dev *d = UAM_CONTAINER_OF(dev, ping_dev, dev);
     uam_state_get_bytes(r, d->rx, sizeof(d->rx));
     d->rx_head = uam_state_get_u32(r);
@@ -787,8 +789,11 @@ static void ping_restore(uam_device *dev, uam_state_reader *r)
     d->n_log = uam_state_get_u32(r);
 }
 
-static const uam_device_ops ping_ops = { .type = "test,ping", .read = ping_read, .write = ping_write,
-                                         .save = ping_save, .restore = ping_restore };
+static const uam_device_ops ping_ops = {
+    .brick = { .kind = UAM_KIND_DEVICE, .type = "test,ping", .save = ping_save,
+               .restore = ping_restore },
+    .read = ping_read, .write = ping_write,
+};
 
 /* RV32 encoders for the few instructions the guests use. */
 static uint32_t rv_i(unsigned op, unsigned f3, unsigned rd, unsigned rs1, int imm)
@@ -842,7 +847,8 @@ static void pnode_build(pnode *pn, const char *name, bool first, int rounds, boo
     uam_bus_map_ram(&pn->m.bus, "ram", 0, 1u << 16);
     uam_device_init(&pn->dev.dev, &ping_ops, "ping");
     pn->dev.m = &pn->m;
-    uam_machine_add_device(&pn->m, &pn->dev.dev);     /* so its state is in snapshots */
+    /* so its state is in snapshots */
+    CHECK(uam_machine_add_device(&pn->m, &pn->dev.dev) == UAM_OK, "place the device");
     CHECK(uam_bus_map_mmio(&pn->m.bus, "ping", PING_DEV, 0x1000, &pn->dev.dev) == UAM_OK, "map");
     uint32_t prog[11];
     ping_program(prog, first, rounds);

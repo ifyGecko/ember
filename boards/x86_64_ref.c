@@ -176,8 +176,7 @@ static uam_status add(uam_machine *m, uam_device *d)
 {
     if (!d)
         return UAM_ERR_NOMEM;
-    uam_machine_add_device(m, d);
-    return UAM_OK;
+    return uam_machine_add_device(m, d);
 }
 
 static uam_status map_io(uam_machine *m, const char *name, uint64_t port, uint64_t size,
@@ -208,7 +207,8 @@ static uam_status map_flash(uam_machine *m, const uam_board_config *cfg)
     free(data);
     if (!f)
         return UAM_ERR_NOMEM;
-    uam_machine_add_device(m, f);
+    if ((st = uam_machine_add_device(m, f)) != UAM_OK)
+        return st;
     const char *persist = uam_board_config_option(cfg, "persist");
     if (persist && strcmp(persist, "0") != 0) {
         st = uam_cfi_flash_set_backing_file(f, path);
@@ -390,7 +390,8 @@ static uam_status x86_ref_build(uam_machine *m, const uam_board_config *cfg)
     uam_pci_bus *pci = uam_pci_bus_create("pci", &m->bus, UAM_X86_PIO_BASE);
     if (!pci)
         return UAM_ERR_NOMEM;
-    uam_machine_add_device(m, uam_pci_bus_device(pci));
+    if ((st = uam_machine_add_device(m, uam_pci_bus_device(pci))) != UAM_OK)
+        return st;
     if ((st = map_io(m, "pci-cfg", 0xCF8, 8, uam_pci_cam(pci))) != UAM_OK)
         return st;
     uam_pci_set_intx_router(pci, pci_intx, ioapic);

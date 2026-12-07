@@ -58,20 +58,23 @@ static uam_status intc_write(uam_device *d, uint64_t off, unsigned size, uint64_
     return UAM_OK;
 }
 
-static void intc_reset(uam_device *d)
+static void intc_reset(uam_brick *brick, uam_reset_kind kind)
 {
+    uam_device *d = uam_device_of(brick);
+    (void)kind;
     soc_intc *c = to_intc(d);
     c->latched = c->level;  /* inputs keep their level across a reset; their owners reset them */
     c->mask = 0;
     update(c);
 }
 
-static void intc_destroy(uam_device *d) { free(to_intc(d)); }
+static void intc_destroy(uam_brick *brick) { free(to_intc(uam_device_of(brick))); }
 
 /* Snapshots. `level` is saved too: the input lines' owners restore their own outputs
  * without calling this sink again (uam_state_get_signal), so our view must come back here. */
-static void intc_save(uam_device *d, uam_state_writer *w)
+static void intc_save(uam_brick *brick, uam_state_writer *w)
 {
+    uam_device *d = uam_device_of(brick);
     soc_intc *c = to_intc(d);
     uam_state_put_u32(w, c->level);
     uam_state_put_u32(w, c->latched);
@@ -79,8 +82,9 @@ static void intc_save(uam_device *d, uam_state_writer *w)
     uam_state_put_signal(w, &c->out);
 }
 
-static void intc_restore(uam_device *d, uam_state_reader *r)
+static void intc_restore(uam_brick *brick, uam_state_reader *r)
 {
+    uam_device *d = uam_device_of(brick);
     soc_intc *c = to_intc(d);
     c->level = uam_state_get_u32(r);
     c->latched = uam_state_get_u32(r);
@@ -89,15 +93,9 @@ static void intc_restore(uam_device *d, uam_state_reader *r)
 }
 
 static const uam_device_ops soc_intc_ops = {
-    .type = "soc-intc",
-    .endian = UAM_ACC_BE,
-    .impl_min = 4, .impl_max = 4,
-    .read = intc_read,
-    .write = intc_write,
-    .reset = intc_reset,
-    .destroy = intc_destroy,
-    .save = intc_save,
-    .restore = intc_restore,
+    .brick = { .kind = UAM_KIND_DEVICE, .type = "soc-intc", .reset = intc_reset,
+               .save = intc_save, .restore = intc_restore, .destroy = intc_destroy },
+    .endian = UAM_ACC_BE, .impl_min = 4, .impl_max = 4, .read = intc_read, .write = intc_write,
 };
 
 uam_device *soc_intc_create(const char *name)

@@ -258,7 +258,9 @@ static uam_status ctl_write(uam_device *d, uint64_t off, unsigned size, uint64_t
     return UAM_OK;
 }
 
-static const uam_device_ops ctl_ops = { .type = "test,ctl", .read = ctl_read, .write = ctl_write };
+static const uam_device_ops ctl_ops = {
+    .brick = { .kind = UAM_KIND_DEVICE, .type = "test,ctl" }, .read = ctl_read, .write = ctl_write,
+};
 
 static void build_isa(uam_machine *m, ctl *c, bool jit, const uam_isa *isa)
 {

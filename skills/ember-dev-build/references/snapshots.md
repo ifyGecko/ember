@@ -13,7 +13,7 @@ fails, naming the culprit:
 
 | error | fix |
 |---|---|
-| take: `device X (type) has no save/restore` | implement `save`/`restore` in its ops (`device-anatomy.md`, "Snapshots"), or set `.flags = UAM_DEVICE_STATELESS` if it really holds no guest-visible state |
+| take: `device X (type) has no save/restore` | implement `save`/`restore` in its ops (`device-anatomy.md`, "Snapshots"), or set `.flags = UAM_BRICK_STATELESS` if it really holds no guest-visible state |
 | take: `an armed timer (deadline N) is not saved by its owner` | the device that arms it must `uam_state_put_timer` / `uam_state_get_timer` it |
 | restore: `X left N bytes of its saved state unread (save and restore disagree)`, `state ends early`, `saved array is N bytes, expected M`, `... is N in the snapshot but M in this machine` | the device's `save` and `restore` read different fields, or its layout changed since the snapshot was taken: fix the pair, then take a new snapshot |
 | restore: `snapshot is of board ...`, `memory region N differs`, `snapshot holds state for 'X', which this machine ...` | load with the same board build, `-o` options, `--image`s, `--ram`, `--mmio-rule`s, `--nic` ports and `--link` ports the snapshot was taken with |

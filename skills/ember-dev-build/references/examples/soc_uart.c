@@ -55,7 +55,7 @@ static uam_status uart_read(uam_device *d, uint64_t off, unsigned size, uint64_t
     case R_INT:    *val = s->int_stat; break;
     case R_INT_EN: *val = s->int_en; break;
     default:
-        uam_log(UAM_LOG_WARN, "soc-uart", "%s: read of unmodelled +0x%llx", d->name,
+        uam_log(UAM_LOG_WARN, "soc-uart", "%s: read of unmodelled +0x%llx", d->brick.name,
                 (unsigned long long)off);
         *val = 0;
         break;
@@ -74,7 +74,7 @@ static uam_status uart_write(uam_device *d, uint64_t off, unsigned size, uint64_
     case R_INT:    s->int_stat &= ~(uint32_t)v; break;
     case R_INT_EN: s->int_en = (uint32_t)v; break;
     default:
-        uam_log(UAM_LOG_WARN, "soc-uart", "%s: write of unmodelled +0x%llx = 0x%llx", d->name,
+        uam_log(UAM_LOG_WARN, "soc-uart", "%s: write of unmodelled +0x%llx = 0x%llx", d->brick.name,
                 (unsigned long long)off, (unsigned long long)v);
         break;
     }
@@ -90,8 +90,10 @@ static uam_status uart_write_masked(uam_device *d, uint64_t off, unsigned size, 
     return uart_write(d, off, size, v & mask);
 }
 
-static void uart_reset(uam_device *d)
+static void uart_reset(uam_brick *brick, uam_reset_kind kind)
 {
+    uam_device *d = uam_device_of(brick);
+    (void)kind;
     soc_uart *s = to_uart(d);
     s->int_stat = s->int_en = 0;
     s->rx_head = s->rx_count = 0;
@@ -99,8 +101,9 @@ static void uart_reset(uam_device *d)
     update_irq(s);
 }
 
-static void uart_destroy(uam_device *d)
+static void uart_destroy(uam_brick *brick)
 {
+    uam_device *d = uam_device_of(brick);
     soc_uart *s = to_uart(d);
     uam_chardev_set_frontend(s->cd, NULL, NULL, NULL);
     free(s);
@@ -108,8 +111,9 @@ static void uart_destroy(uam_device *d)
 
 /* Snapshots: everything the guest can observe - registers, the RX FIFO (oldest byte
  * first), the line level. Not the chardev: wiring and host side are rebuilt by the board. */
-static void uart_save(uam_device *d, uam_state_writer *w)
+static void uart_save(uam_brick *brick, uam_state_writer *w)
 {
+    uam_device *d = uam_device_of(brick);
     soc_uart *s = to_uart(d);
     uint8_t fifo[RX_CAP];
     for (unsigned i = 0; i < s->rx_count; i++)
@@ -121,8 +125,9 @@ static void uart_save(uam_device *d, uam_state_writer *w)
     uam_state_put_signal(w, &s->irq);
 }
 
-static void uart_restore(uam_device *d, uam_state_reader *r)
+static void uart_restore(uam_brick *brick, uam_state_reader *r)
 {
+    uam_device *d = uam_device_of(brick);
     soc_uart *s = to_uart(d);
     s->int_stat = uam_state_get_u32(r);
     s->int_en = uam_state_get_u32(r);
@@ -139,16 +144,19 @@ static void uart_restore(uam_device *d, uam_state_reader *r)
 }
 
 static const uam_device_ops soc_uart_ops = {
-    .type = "soc-uart",
+    .brick = {
+        .kind = UAM_KIND_DEVICE,
+        .type = "soc-uart",
+        .reset = uart_reset,
+        .destroy = uart_destroy,
+        .save = uart_save,        /* snapshots (uam/state.h); or .flags = UAM_BRICK_STATELESS */
+        .restore = uart_restore,
+    },
     .endian = UAM_ACC_BE,         /* the SoC's register byte order (big-endian MIPS SoC) */
     .impl_min = 4, .impl_max = 4, /* 32-bit registers: the bus narrows/splits other widths */
     .read = uart_read,
     .write = uart_write,
     .write_masked = uart_write_masked,
-    .reset = uart_reset,
-    .destroy = uart_destroy,
-    .save = uart_save,            /* snapshots (uam/state.h); or .flags = UAM_DEVICE_STATELESS */
-    .restore = uart_restore,
 };
 
 static size_t uart_can_receive(void *ctx)

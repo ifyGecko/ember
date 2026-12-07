@@ -64,7 +64,7 @@
  * Take and restore are called between uam_exec_run calls or from a PC hook
  * (a hook that restores a snapshot returns UAM_HOOK_CONTINUE; the run goes on
  * from the restored state). Every device must implement save/restore or be
- * UAM_DEVICE_STATELESS (device.h); otherwise take fails and names it.
+ * UAM_BRICK_STATELESS (device.h); otherwise take fails and names it.
  *
  * Dependencies: machine.h, state.h.
  */

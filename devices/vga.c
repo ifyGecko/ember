@@ -410,8 +410,10 @@ bool uam_vga_render(uam_device *d, uint32_t *rgb, unsigned maxw, unsigned maxh, 
 
 /* ---- lifecycle ------------------------------------------------------------------ */
 
-static void vga_reset(uam_device *d)
+static void vga_reset(uam_brick *brick, uam_reset_kind kind)
 {
+    uam_device *d = uam_device_of(brick);
+    (void)kind;
     vga *v = from_io(d);
     v->misc = v->vss = v->feature = 0;
     v->seq_idx = v->crtc_idx = v->gc_idx = v->attr_idx = 0;
@@ -429,10 +431,11 @@ static void vga_reset(uam_device *d)
     v->status_reads = 0;
 }
 
-static void vga_destroy(uam_device *d) { free(from_io(d)); }
+static void vga_destroy(uam_brick *brick) { free(from_io(uam_device_of(brick))); }
 
-static void vga_save(uam_device *d, uam_state_writer *w)
+static void vga_save(uam_brick *brick, uam_state_writer *w)
 {
+    uam_device *d = uam_device_of(brick);
     vga *v = from_io(d);
     const uint8_t b[] = { v->misc, v->vss, v->feature, v->seq_idx, v->crtc_idx, v->gc_idx,
                           v->attr_idx, v->attr_ff, v->dac_mask, v->dac_state, v->dac_rd,
@@ -448,8 +451,9 @@ static void vga_save(uam_device *d, uam_state_writer *w)
     uam_state_put_bytes(w, v->vram, sizeof(v->vram));
 }
 
-static void vga_restore(uam_device *d, uam_state_reader *r)
+static void vga_restore(uam_brick *brick, uam_state_reader *r)
 {
+    uam_device *d = uam_device_of(brick);
     vga *v = from_io(d);
     uint8_t b[13];
     uam_state_get_bytes(r, b, sizeof(b));
@@ -467,12 +471,13 @@ static void vga_restore(uam_device *d, uam_state_reader *r)
 }
 
 static const uam_device_ops io_ops = {
-    .type = "vga", .impl_min = 1, .impl_max = 1, .read = io_read, .write = io_write,
-    .reset = vga_reset, .destroy = vga_destroy, .save = vga_save, .restore = vga_restore,
+    .brick = { .kind = UAM_KIND_DEVICE, .type = "vga", .reset = vga_reset, .save = vga_save,
+               .restore = vga_restore, .destroy = vga_destroy },
+    .impl_min = 1, .impl_max = 1, .read = io_read, .write = io_write,
 };
 static const uam_device_ops mem_ops = {
-    .type = "vga-memory", .read = mem_read, .write = mem_write,
-    .flags = UAM_DEVICE_STATELESS, .peek = mem_peek,
+    .brick = { .kind = UAM_KIND_DEVICE, .type = "vga-memory", .flags = UAM_BRICK_STATELESS },
+    .read = mem_read, .write = mem_write, .peek = mem_peek,
 };
 
 uam_device *uam_vga_create(const char *name, uint16_t vendor, uint16_t device, uint8_t revision)
@@ -483,7 +488,7 @@ uam_device *uam_vga_create(const char *name, uint16_t vendor, uint16_t device, u
     uam_device_init(&v->io, &io_ops, name);
     uam_device_init(&v->mem, &mem_ops, name);
     uam_pci_func_init(&v->fn, name, vendor, device, 0x03000000u | revision, NULL, v);
-    vga_reset(&v->io);
+    vga_reset(&v->io.brick, UAM_RESET_SYSTEM);
     return &v->io;
 }
 

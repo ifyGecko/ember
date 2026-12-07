@@ -44,21 +44,28 @@ static uam_status id_write(uam_device *d, uint64_t off, unsigned size, uint64_t 
     return UAM_OK;
 }
 
-static void id_reset(uam_device *d) { to_id(d)->scratch = 0; }
-static void id_destroy(uam_device *d) { free(to_id(d)); }
-static void id_save(uam_device *d, uam_state_writer *w) { uam_state_put_u32(w, to_id(d)->scratch); }
-static void id_restore(uam_device *d, uam_state_reader *r) { to_id(d)->scratch = uam_state_get_u32(r); }
+static void id_reset(uam_brick *brick, uam_reset_kind kind)
+{
+    uam_device *d = uam_device_of(brick);
+    (void)kind;
+    to_id(d)->scratch = 0;
+}
+static void id_destroy(uam_brick *brick) { free(to_id(uam_device_of(brick))); }
+static void id_save(uam_brick *brick, uam_state_writer *w)
+{
+    uam_device *d = uam_device_of(brick);
+    uam_state_put_u32(w, to_id(d)->scratch);
+}
+static void id_restore(uam_brick *brick, uam_state_reader *r)
+{
+    uam_device *d = uam_device_of(brick);
+    to_id(d)->scratch = uam_state_get_u32(r);
+}
 
 static const uam_device_ops ext_id_ops = {
-    .type = "ext-id",
-    .endian = UAM_ACC_BE,
-    .impl_min = 4, .impl_max = 4,
-    .read = id_read,
-    .write = id_write,
-    .reset = id_reset,
-    .destroy = id_destroy,
-    .save = id_save,
-    .restore = id_restore,
+    .brick = { .kind = UAM_KIND_DEVICE, .type = "ext-id", .reset = id_reset, .save = id_save,
+               .restore = id_restore, .destroy = id_destroy },
+    .endian = UAM_ACC_BE, .impl_min = 4, .impl_max = 4, .read = id_read, .write = id_write,
 };
 
 uam_device *ext_id_create(const char *name, uint32_t id)

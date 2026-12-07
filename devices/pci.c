@@ -583,11 +583,16 @@ static uam_status rom_write(uam_device *d, uint64_t off, unsigned size, uint64_t
     return UAM_OK;
 }
 
-static void rom_destroy(uam_device *d) { free(UAM_CONTAINER_OF(d, rom_image, dev)); }
+static void rom_destroy(uam_brick *brick)
+{
+    uam_device *d = uam_device_of(brick);
+    free(UAM_CONTAINER_OF(d, rom_image, dev));
+}
 
 static const uam_device_ops rom_ops = {
-    .type = "pci-rom-image", .read = rom_read, .write = rom_write, .destroy = rom_destroy,
-    .flags = UAM_DEVICE_STATELESS, .peek = rom_read,   /* reads are pure */
+    .brick = { .kind = UAM_KIND_DEVICE, .type = "pci-rom-image", .flags = UAM_BRICK_STATELESS,
+               .destroy = rom_destroy },
+    .read = rom_read, .write = rom_write, .peek = rom_read,   /* reads are pure */
 };
 
 uam_device *uam_pci_rom_image_create(const char *name, const uint8_t *data, size_t len)
@@ -690,7 +695,7 @@ static uam_status cam_read(uam_device *d, uint64_t off, unsigned size, uint64_t 
 {
     uam_pci_bus *pb = from_cam(d);
     if (cam_through(pb, off, size))
-        return pb->cam_through->ops->read(pb->cam_through, off, size, val);
+        return uam_device_ops_of(pb->cam_through)->read(pb->cam_through, off, size, val);
     if (off < 4) {
         *val = (pb->addr >> (8 * off)) & (uint32_t)((1ull << (8 * size)) - 1);
         return UAM_OK;
@@ -708,7 +713,7 @@ static uam_status cam_write(uam_device *d, uint64_t off, unsigned size, uint64_t
 {
     uam_pci_bus *pb = from_cam(d);
     if (cam_through(pb, off, size))
-        return pb->cam_through->ops->write(pb->cam_through, off, size, v);
+        return uam_device_ops_of(pb->cam_through)->write(pb->cam_through, off, size, v);
     if (off < 4) {
         if (off == 0 && size == 4)
             pb->addr = (uint32_t)v & 0x80FFFFFCu;
@@ -741,8 +746,10 @@ static uam_status ecam_write(uam_device *d, uint64_t off, unsigned size, uint64_
 
 /* ---- the bus device ------------------------------------------------------ */
 
-static void bus_reset(uam_device *d)
+static void bus_reset(uam_brick *brick, uam_reset_kind kind)
 {
+    uam_device *d = uam_device_of(brick);
+    (void)kind;
     uam_pci_bus *pb = from_cam(d);
     pb->addr = 0;
     for (uam_pci_func *f = pb->funcs; f; f = f->next) {
@@ -762,8 +769,9 @@ static void bus_reset(uam_device *d)
     }
 }
 
-static void bus_destroy(uam_device *d)
+static void bus_destroy(uam_brick *brick)
 {
+    uam_device *d = uam_device_of(brick);
     uam_pci_bus *pb = from_cam(d);
     for (uam_pci_func *f = pb->funcs; f; f = f->next)
         if (f->msix) {
@@ -775,8 +783,9 @@ static void bus_destroy(uam_device *d)
     free(pb);
 }
 
-static void bus_save(uam_device *d, uam_state_writer *w)
+static void bus_save(uam_brick *brick, uam_state_writer *w)
 {
+    uam_device *d = uam_device_of(brick);
     uam_pci_bus *pb = from_cam(d);
     uam_state_put_u32(w, pb->addr);
     for (uam_pci_func *f = pb->funcs; f; f = f->next) {
@@ -790,8 +799,9 @@ static void bus_save(uam_device *d, uam_state_writer *w)
     }
 }
 
-static void bus_restore(uam_device *d, uam_state_reader *r)
+static void bus_restore(uam_brick *brick, uam_state_reader *r)
 {
+    uam_device *d = uam_device_of(brick);
     uam_pci_bus *pb = from_cam(d);
     pb->addr = uam_state_get_u32(r);
     for (uam_pci_func *f = pb->funcs; f; f = f->next) {
@@ -809,13 +819,13 @@ static void bus_restore(uam_device *d, uam_state_reader *r)
 }
 
 static const uam_device_ops cam_ops = {
-    .type = "pci,host-cam", .impl_min = 1, .impl_max = 4,
-    .read = cam_read, .write = cam_write, .reset = bus_reset, .destroy = bus_destroy,
-    .save = bus_save, .restore = bus_restore,
+    .brick = { .kind = UAM_KIND_DEVICE, .type = "pci,host-cam", .reset = bus_reset,
+               .save = bus_save, .restore = bus_restore, .destroy = bus_destroy },
+    .impl_min = 1, .impl_max = 4, .read = cam_read, .write = cam_write,
 };
 static const uam_device_ops ecam_ops = {
-    .type = "pci,host-ecam", .impl_min = 1, .impl_max = 4,
-    .read = ecam_read, .write = ecam_write, .flags = UAM_DEVICE_STATELESS,
+    .brick = { .kind = UAM_KIND_DEVICE, .type = "pci,host-ecam", .flags = UAM_BRICK_STATELESS },
+    .impl_min = 1, .impl_max = 4, .read = ecam_read, .write = ecam_write,
 };
 
 uam_pci_bus *uam_pci_bus_create(const char *name, uam_bus *sys, uint64_t io_base)
@@ -836,7 +846,8 @@ uam_device *uam_pci_ecam(uam_pci_bus *pb)       { return &pb->ecam; }
 
 uam_pci_bus *uam_pci_bus_of(uam_device *cam)
 {
-    return cam && cam->ops == &cam_ops ? (uam_pci_bus *)cam : NULL;   /* cam comes first */
+    /* cam comes first */
+    return cam && cam->brick.type == &cam_ops.brick ? (uam_pci_bus *)cam : NULL;
 }
 
 void uam_pci_cam_passthrough(uam_pci_bus *pb, uam_device *dev)

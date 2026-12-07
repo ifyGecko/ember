@@ -1,0 +1,127 @@
+/*
+ * uam/brick.h - The common base of every brick, and the machine's namespace.
+ *
+ * A machine is built from bricks of a short, closed list of kinds: harts (processors),
+ * address spaces, clocks, devices, and the others below. Every brick begins with a
+ * `uam_brick`, and every brick type begins with a `uam_brick_type`: what kind it is, the
+ * name of its type, and the operations every brick owes the machine (reset, save,
+ * restore, a description for a person, destroy). A device's type is the first member of
+ * its `uam_device_ops` (device.h):
+ *
+ *     static const uam_device_ops my_uart_ops = {
+ *         .brick = { .kind = UAM_KIND_DEVICE, .type = "my-uart", .reset = my_uart_reset,
+ *                    .save = my_uart_save, .restore = my_uart_restore,
+ *                    .destroy = my_uart_destroy },
+ *         .read = my_uart_read, .write = my_uart_write,
+ *     };
+ *
+ * Names. Every brick of a machine has a name, unique in that machine whatever its kind:
+ * the harts are "hart0" .. "hartN-1", the machine's address space is "bus" and its clock
+ * "clock", and a device has the name its board gave it. A name is [a-z0-9_.-]+, so that
+ * `/` and `:` stay free for tools: a tool takes a brick as `machine/brick`, or `brick`
+ * alone where there is one machine. Placing a second brick of a name already taken is
+ * refused (UAM_ERR_EXISTS), with an error line naming both.
+ *
+ * A brick's base is the machine's: an author reads it and never writes it.
+ *
+ * Dependencies: common.h, state.h.
+ */
+#ifndef UAM_BRICK_H
+#define UAM_BRICK_H
+
+#include "uam/common.h"
+#include "uam/state.h"
+
+typedef enum uam_kind {
+    UAM_KIND_MACHINE, UAM_KIND_HART, UAM_KIND_SPACE, UAM_KIND_CLOCK, UAM_KIND_WIRE,
+    UAM_KIND_DEVICE, UAM_KIND_PORT, UAM_KIND_INSTRUMENT, UAM_KIND_RUNNER, UAM_KIND_BACKEND,
+} uam_kind;     /* the world is not in the list: there is one, and it holds the rest */
+
+/* What a reset resets. A brick's reset op is called with the kind of the machine's reset
+ * (devices: UAM_RESET_SYSTEM; a reset of the harts alone resets no device). */
+typedef enum uam_reset_kind {
+    UAM_RESET_SYSTEM,  /* whole machine: devices and harts (RAM is preserved) */
+    UAM_RESET_CPU,     /* the hart only */
+} uam_reset_kind;
+
+typedef struct uam_brick   uam_brick;
+typedef struct uam_fit     uam_fit;
+typedef struct uam_machine uam_machine;
+typedef struct uam_device  uam_device;
+typedef struct uam_hart    uam_hart;
+typedef struct uam_space   uam_space;
+typedef struct uam_clock   uam_clock;
+
+/* uam_brick_type.flags */
+enum uam_brick_flag {
+    UAM_BRICK_STATELESS        = 1u << 0,  /* nothing to save: snapshots skip the brick */
+    UAM_BRICK_NONDETERMINISTIC = 1u << 1,  /* its behaviour depends on more than its inputs */
+};
+
+typedef struct uam_brick_type {
+    uam_kind    kind;
+    const char *type;        /* "uart16550", "rv32", "instruction-clock" */
+    unsigned    flags;       /* enum uam_brick_flag */
+    /* Optional: what the brick needs of its neighbours and what it cannot stand beside
+     * (not called yet). */
+    void (*fit)(uam_brick *b, uam_fit *f);
+    /* Optional: work that needs the brick's neighbours, once they are all placed (not
+     * called yet). */
+    void (*seal)(uam_brick *b);
+    /* Optional: back to the power-on state. */
+    void (*reset)(uam_brick *b, uam_reset_kind kind);
+    /* Optional, together: write / read back the brick's state (state.h). A stateful
+     * brick without them makes a snapshot of its machine fail, naming it; a brick that
+     * holds no guest-visible state sets UAM_BRICK_STATELESS instead. */
+    void (*save)(uam_brick *b, uam_state_writer *w);
+    void (*restore)(uam_brick *b, uam_state_reader *r);
+    /* Optional: what state the brick is in, for a person (the monitor's "dev NAME"): one
+     * call of `line` per line of text, no newline. Changes nothing. */
+    void (*describe)(uam_brick *b, void (*line)(void *ctx, const char *text), void *ctx);
+    /* Optional: frees the brick, if its machine owns it (a part another brick owns has
+     * none). It first cancels every timer the brick owns, so that destroying one brick
+     * leaves nothing armed that points into it. */
+    void (*destroy)(uam_brick *b);
+} uam_brick_type;
+
+struct uam_brick {              /* first member of every brick; authors read, never write */
+    const uam_brick_type *type;
+    const char           *name;
+    uam_machine          *machine;  /* set when the brick is placed */
+    uam_brick            *next;     /* the machine's list, in the order placed */
+};
+
+/* The brick of machine `m` called `name` (any kind), or NULL. */
+uam_brick   *uam_machine_find(uam_machine *m, const char *name);
+/* The machine's bricks in the order placed: the first after `after` (NULL: the first),
+ * NULL after the last. */
+uam_brick   *uam_machine_next(uam_machine *m, uam_brick *after);
+
+static inline uam_kind     uam_brick_kind(const uam_brick *b)      { return b->type->kind; }
+static inline const char  *uam_brick_type_name(const uam_brick *b) { return b->type->type; }
+static inline const char  *uam_brick_name(const uam_brick *b)      { return b->name; }
+static inline uam_machine *uam_brick_machine(const uam_brick *b)   { return b->machine; }
+
+/* The kind name, as tools print it: "hart", "space", "device", ... */
+const char *uam_kind_name(uam_kind kind);
+
+/* The brick as what it is, or NULL if it is not one (or is NULL). Every brick of these
+ * kinds begins with its uam_brick. */
+static inline uam_device *uam_brick_device(uam_brick *b)
+{
+    return b && b->type->kind == UAM_KIND_DEVICE ? (uam_device *)(void *)b : NULL;
+}
+static inline uam_hart *uam_brick_hart(uam_brick *b)
+{
+    return b && b->type->kind == UAM_KIND_HART ? (uam_hart *)(void *)b : NULL;
+}
+static inline uam_space *uam_brick_space(uam_brick *b)
+{
+    return b && b->type->kind == UAM_KIND_SPACE ? (uam_space *)(void *)b : NULL;
+}
+static inline uam_clock *uam_brick_clock(uam_brick *b)
+{
+    return b && b->type->kind == UAM_KIND_CLOCK ? (uam_clock *)(void *)b : NULL;
+}
+
+#endif /* UAM_BRICK_H */

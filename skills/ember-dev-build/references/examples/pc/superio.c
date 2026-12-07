@@ -128,8 +128,10 @@ static uam_status sio_write(uam_device *d, uint64_t off, unsigned size, uint64_t
     return UAM_OK;
 }
 
-static void sio_reset(uam_device *d)
+static void sio_reset(uam_brick *brick, uam_reset_kind kind)
 {
+    uam_device *d = uam_device_of(brick);
+    (void)kind;
     superio *s = to_sio(d);
     s->config_mode = false;
     s->key_pos = 0;
@@ -141,10 +143,11 @@ static void sio_reset(uam_device *d)
     }
 }
 
-static void sio_destroy(uam_device *d) { free(to_sio(d)); }
+static void sio_destroy(uam_brick *brick) { free(to_sio(uam_device_of(brick))); }
 
-static void sio_save(uam_device *d, uam_state_writer *w)
+static void sio_save(uam_brick *brick, uam_state_writer *w)
 {
+    uam_device *d = uam_device_of(brick);
     superio *s = to_sio(d);
     uam_state_put_bool(w, s->config_mode);
     uam_state_put_u32(w, s->key_pos);
@@ -153,8 +156,9 @@ static void sio_save(uam_device *d, uam_state_writer *w)
     uam_state_put_bytes(w, s->regs, sizeof(s->regs));
 }
 
-static void sio_restore(uam_device *d, uam_state_reader *r)
+static void sio_restore(uam_brick *brick, uam_state_reader *r)
 {
+    uam_device *d = uam_device_of(brick);
     superio *s = to_sio(d);
     s->config_mode = uam_state_get_bool(r);
     s->key_pos = uam_state_get_u32(r);
@@ -168,9 +172,9 @@ static void sio_restore(uam_device *d, uam_state_reader *r)
 }
 
 static const uam_device_ops sio_ops = {
-    .type = "superio", .impl_min = 1, .impl_max = 1,
-    .read = sio_read, .write = sio_write, .reset = sio_reset, .destroy = sio_destroy,
-    .save = sio_save, .restore = sio_restore,
+    .brick = { .kind = UAM_KIND_DEVICE, .type = "superio", .reset = sio_reset, .save = sio_save,
+               .restore = sio_restore, .destroy = sio_destroy },
+    .impl_min = 1, .impl_max = 1, .read = sio_read, .write = sio_write,
 };
 
 uam_device *superio_create(const char *name, const superio_config *cfg, uam_bus *sys,

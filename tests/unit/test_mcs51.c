@@ -339,10 +339,10 @@ static void sink(void *ctx, unsigned input, int level)
 static uint8_t rd(uam_device *d, unsigned off)
 {
     uint64_t v = 0;
-    d->ops->read(d, off, 1, &v);
+    uam_device_ops_of(d)->read(d, off, 1, &v);
     return (uint8_t)v;
 }
-static void wr(uam_device *d, unsigned off, uint8_t v) { d->ops->write(d, off, 1, v); }
+static void wr(uam_device *d, unsigned off, uint8_t v) { uam_device_ops_of(d)->write(d, off, 1, v); }
 
 enum { TCON = 0, TMOD, TL0, TL1, TH0, TH1 };
 
@@ -352,8 +352,8 @@ static void test_timer(void)
     machine(&m, &uam_mcs51_8051_ref);
     uam_device *t = uam_mcs51_timer_create("timer", &m.sched);
     CHECK(t != NULL, "create");
-    uam_machine_add_device(&m, t);
-    t->ops->reset(t);
+    CHECK(uam_machine_add_device(&m, t) == UAM_OK, "place the device");
+    t->brick.type->reset(&t->brick, UAM_RESET_SYSTEM);
     memset(lv, 0, sizeof(lv));
     for (unsigned k = 0; k < 4; k++)
         uam_signal_connect(uam_mcs51_timer_irq(t, k), sink, NULL, k);
@@ -449,7 +449,7 @@ static void test_serial(void)
     wr(s, 0, 0x50);                                      /* clear RI */
     EQ64(rd(s, 1), 'b', "the second byte once RI is cleared");
     EQ64(uam_mcs51_serial_feed(s, "xyz", 3), 3, "feed");
-    s->ops->destroy(s);
+    s->brick.type->destroy(&s->brick);
 }
 
 int main(void)

@@ -671,8 +671,10 @@ static uam_status bm_write(uam_device *dv, uint64_t off, unsigned size, uint64_t
 
 /* ---- lifecycle ----------------------------------------------------------------- */
 
-static void ide_reset(uam_device *dv)
+static void ide_reset(uam_brick *brick, uam_reset_kind kind)
 {
+    uam_device *dv = uam_device_of(brick);
+    (void)kind;
     ide *h = from_bm(dv);
     for (unsigned i = 0; i < 2; i++) {
         ide_ch *c = &h->ch[i];
@@ -684,8 +686,9 @@ static void ide_reset(uam_device *dv)
     }
 }
 
-static void ide_destroy(uam_device *dv)
+static void ide_destroy(uam_brick *brick)
 {
+    uam_device *dv = uam_device_of(brick);
     ide *h = from_bm(dv);
     free(h->ch[0].buf);
     free(h->ch[1].buf);
@@ -694,8 +697,9 @@ static void ide_destroy(uam_device *dv)
 }
 
 
-static void ide_save(uam_device *dv, uam_state_writer *w)
+static void ide_save(uam_brick *brick, uam_state_writer *w)
 {
+    uam_device *dv = uam_device_of(brick);
     ide *h = from_bm(dv);
     for (unsigned i = 0; i < 2; i++) {
         ide_ch *c = &h->ch[i];
@@ -733,8 +737,9 @@ static void ide_save(uam_device *dv, uam_state_writer *w)
             uam_blockdev_save(h->ch[i].drv[k].bd, w);
 }
 
-static void ide_restore(uam_device *dv, uam_state_reader *r)
+static void ide_restore(uam_brick *brick, uam_state_reader *r)
 {
+    uam_device *dv = uam_device_of(brick);
     ide *h = from_bm(dv);
     for (unsigned i = 0; i < 2; i++) {
         ide_ch *c = &h->ch[i];
@@ -783,16 +788,17 @@ static void ide_restore(uam_device *dv, uam_state_reader *r)
 }
 
 static const uam_device_ops bm_ops = {
-    .type = "ide-busmaster", .read = bm_read, .write = bm_write, .reset = ide_reset,
-    .destroy = ide_destroy, .save = ide_save, .restore = ide_restore,
+    .brick = { .kind = UAM_KIND_DEVICE, .type = "ide-busmaster", .reset = ide_reset,
+               .save = ide_save, .restore = ide_restore, .destroy = ide_destroy },
+    .read = bm_read, .write = bm_write,
 };
 static const uam_device_ops cmd_ops = {
-    .type = "ide-command", .read = cmd_read, .write = cmd_write,
-    .flags = UAM_DEVICE_STATELESS,
+    .brick = { .kind = UAM_KIND_DEVICE, .type = "ide-command", .flags = UAM_BRICK_STATELESS },
+    .read = cmd_read, .write = cmd_write,
 };
 static const uam_device_ops ctl_ops = {
-    .type = "ide-control", .impl_min = 1, .impl_max = 1, .read = ctl_read, .write = ctl_write,
-    .flags = UAM_DEVICE_STATELESS,
+    .brick = { .kind = UAM_KIND_DEVICE, .type = "ide-control", .flags = UAM_BRICK_STATELESS },
+    .impl_min = 1, .impl_max = 1, .read = ctl_read, .write = ctl_write,
 };
 
 uam_device *uam_ide_create(const char *name, uint16_t vendor, uint16_t device, uint8_t revision)
@@ -804,7 +810,7 @@ uam_device *uam_ide_create(const char *name, uint16_t vendor, uint16_t device, u
     h->ch[0].buf = malloc(PIO_MAX);
     h->ch[1].buf = malloc(PIO_MAX);
     if (!h->bounce || !h->ch[0].buf || !h->ch[1].buf) {
-        ide_destroy(&h->dev);
+        ide_destroy(&h->dev.brick);
         return NULL;
     }
     uam_device_init(&h->dev, &bm_ops, name);
@@ -819,7 +825,7 @@ uam_device *uam_ide_create(const char *name, uint16_t vendor, uint16_t device, u
     uam_pci_func *f = &h->fn;
     uam_pci_func_init(f, name, vendor, device, 0x01018000u | revision, NULL, h);
     uam_pci_func_bar(f, 4, 16, UAM_PCI_BAR_IO, &h->dev);
-    ide_reset(&h->dev);
+    ide_reset(&h->dev.brick, UAM_RESET_SYSTEM);
     return &h->dev;
 }
 

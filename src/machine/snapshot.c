@@ -3,7 +3,7 @@
  *
  * A snapshot is two parts:
  *   - the component state: a state stream (uam/state.h) with one record per
- *     component - "cpu", "isa", "sched", "exec", "dev/<key>", "state/<name>";
+ *     component - "cpu", "isa", "sched", "exec", "dev/<name>", "state/<name>";
  *     a multiprocessor machine adds "cpu/<n>", "isa/<n>" and "exec/<n>" for
  *     processor n >= 1 and "smp" (where the interleaving stands);
  *   - memory: a copy of each RAM/ROM/ROMD backing store, held in an anonymous
@@ -161,16 +161,20 @@ void uam_snapshot_get_info(const uam_snapshot *s, uam_snapshot_info *info)
 
 static bool device_saved(const uam_device *d)
 {
-    return !(d->ops->flags & UAM_DEVICE_STATELESS);
+    return !(d->brick.type->flags & UAM_BRICK_STATELESS);
 }
 
-static const char *device_base(const uam_device *d)
+/* The machine's devices in the order placed: the first after `d` (NULL: the first). */
+static uam_device *next_device(const uam_machine *m, const uam_device *d)
 {
-    return d->name ? d->name : d->ops->type ? d->ops->type : "device";
+    for (uam_brick *b = d ? d->brick.next : m->bricks; b; b = b->next)
+        if (b->type->kind == UAM_KIND_DEVICE)
+            return uam_brick_device(b);
+    return NULL;
 }
 
 /* The devices whose state is saved, in machine order, with their record
- * names: "dev/" + name (else type), "#n" appended for the n-th repeat. */
+ * names: "dev/" + name (unique in the machine). */
 #define KEY_MAX 300
 struct dev_entry {
     uam_device *dev;
@@ -186,26 +190,19 @@ typedef struct dev_table {
 static bool dev_table_build(const uam_machine *m, dev_table *t)
 {
     uint32_t n = 0;
-    for (const uam_device *d = m->devices; d; d = d->next)
+    for (const uam_device *d = next_device(m, NULL); d; d = next_device(m, d))
         n += device_saved(d);
     t->e = calloc(n ? n : 1, sizeof(*t->e));
     t->n = 0;
     t->cursor = 0;
     if (!t->e)
         return false;
-    for (uam_device *d = m->devices; d; d = d->next) {
+    for (uam_device *d = next_device(m, NULL); d; d = next_device(m, d)) {
         if (!device_saved(d))
             continue;
-        const char *base = device_base(d);
-        unsigned dup = 0;
-        for (const uam_device *o = m->devices; o != d; o = o->next)
-            dup += strcmp(device_base(o), base) == 0;
         dev_entry *e = &t->e[t->n++];
         e->dev = d;
-        if (dup)
-            snprintf(e->key, sizeof(e->key), "dev/%s#%u", base, dup);
-        else
-            snprintf(e->key, sizeof(e->key), "dev/%s", base);
+        snprintf(e->key, sizeof(e->key), "dev/%s", d->brick.name);
     }
     return true;
 }
@@ -295,11 +292,11 @@ static bool save_components(uam_machine *m, uam_state_writer *w, dev_table *devs
         uam_log(UAM_LOG_ERROR, "snapshot", "ISA %s does not support snapshots", isa->name);
         return false;
     }
-    for (uam_device *d = m->devices; d; d = d->next) {
-        if (device_saved(d) && (!d->ops->save || !d->ops->restore)) {
+    for (uam_device *d = next_device(m, NULL); d; d = next_device(m, d)) {
+        if (device_saved(d) && (!d->brick.type->save || !d->brick.type->restore)) {
             uam_log(UAM_LOG_ERROR, "snapshot", "device %s (%s) has no save/restore; implement them "
-                    "(uam/state.h) or mark it UAM_DEVICE_STATELESS", str_or_empty(d->name),
-                    str_or_empty(d->ops->type));
+                    "(uam/state.h) or mark it UAM_BRICK_STATELESS", str_or_empty(d->brick.name),
+                    str_or_empty(d->brick.type->type));
             return false;
         }
     }
@@ -346,7 +343,7 @@ static bool save_components(uam_machine *m, uam_state_writer *w, dev_table *devs
     }
     for (uint32_t i = 0; i < devs->n; i++) {
         uam_state_begin(w, devs->e[i].key);
-        devs->e[i].dev->ops->save(devs->e[i].dev, w);
+        devs->e[i].dev->brick.type->save(&devs->e[i].dev->brick, w);
         uam_state_end(w);
     }
     for (uint32_t i = 0; i < m->n_state_parts; i++) {
@@ -560,7 +557,7 @@ static bool compatible(uam_machine *m, const uam_snapshot *s, dev_table *devs)
         case REC_CPU: case REC_ISA: case REC_SCHED: case REC_EXEC: case REC_SMP: n_core++; break;
         case REC_DEV:
             n_dev++;
-            if (!d->ops->restore) {
+            if (!d->brick.type->restore) {
                 uam_log(UAM_LOG_ERROR, "snapshot", "device %s cannot restore its state", name + 4);
                 ok = false;
             }
@@ -624,7 +621,7 @@ static bool restore_components(uam_machine *m, const uam_snapshot *s, dev_table 
             if (m->exec.slice_cpu > m->n_aps)
                 uam_state_fail(r, "smp: processor out of range");
             break;
-        case REC_DEV:   d->ops->restore(d, r); break;
+        case REC_DEV:   d->brick.type->restore(&d->brick, r); break;
         case REC_PART:  p->restore(p->ctx, r); break;
         case REC_UNKNOWN: uam_state_fail(r, "unexpected record"); break;
         }

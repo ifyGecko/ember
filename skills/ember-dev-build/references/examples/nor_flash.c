@@ -84,27 +84,31 @@ static uam_status nf_write(uam_device *d, uint64_t off, unsigned size, uint64_t 
     return UAM_OK;
 }
 
-static void nf_reset(uam_device *d)
+static void nf_reset(uam_brick *brick, uam_reset_kind kind)
 {
+    uam_device *d = uam_device_of(brick);
+    (void)kind;
     nor_flash *f = to_nf(d);
     if (f->region)
         to_read_mode(f);
 }
 
-static void nf_destroy(uam_device *d) { free(to_nf(d)); }
+static void nf_destroy(uam_brick *brick) { free(to_nf(uam_device_of(brick))); }
 
 /* Snapshots: the command state only. The array (the ROMD backing store) and the region's
  * ROM/device mode are memory, which the snapshot saves and restores before calling us -
  * provided every direct write to the backing store was reported (uam_bus_romd_dirty). */
-static void nf_save(uam_device *d, uam_state_writer *w)
+static void nf_save(uam_brick *brick, uam_state_writer *w)
 {
+    uam_device *d = uam_device_of(brick);
     nor_flash *f = to_nf(d);
     uam_state_put_u8(w, (uint8_t)f->state);
     uam_state_put_bool(w, f->erase_armed);
 }
 
-static void nf_restore(uam_device *d, uam_state_reader *r)
+static void nf_restore(uam_brick *brick, uam_state_reader *r)
 {
+    uam_device *d = uam_device_of(brick);
     nor_flash *f = to_nf(d);
     f->state = uam_state_get_u8(r);
     f->erase_armed = uam_state_get_bool(r);
@@ -113,14 +117,11 @@ static void nf_restore(uam_device *d, uam_state_reader *r)
 }
 
 static const uam_device_ops nor_flash_ops = {
-    .type = "nor-flash",
+    .brick = { .kind = UAM_KIND_DEVICE, .type = "nor-flash", .reset = nf_reset, .save = nf_save,
+               .restore = nf_restore, .destroy = nf_destroy },
     .endian = UAM_ACC_BE,
     .read = nf_read,
     .write = nf_write,
-    .reset = nf_reset,
-    .destroy = nf_destroy,
-    .save = nf_save,
-    .restore = nf_restore,
 };
 
 uam_device *nor_flash_create(const char *name, uam_bus *bus, uint64_t sector, uint32_t id)

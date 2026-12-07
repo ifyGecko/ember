@@ -242,23 +242,26 @@ static uam_status tick_write(uam_device *d, uint64_t off, unsigned size, uint64_
     return UAM_OK;
 }
 
-static void tick_destroy(uam_device *d)
+static void tick_destroy(uam_brick *brick)
 {
+    uam_device *d = uam_device_of(brick);
     tickdev *t = UAM_CONTAINER_OF(d, tickdev, dev);
     uam_timer_cancel(t->sched, &t->timer);
     free(t);
 }
 
-static void tick_save(uam_device *d, uam_state_writer *w)
+static void tick_save(uam_brick *brick, uam_state_writer *w)
 {
+    uam_device *d = uam_device_of(brick);
     tickdev *t = UAM_CONTAINER_OF(d, tickdev, dev);
     uam_state_put_u32(w, t->count);
     if (t->save_timer)
         uam_state_put_timer(w, &t->timer);
 }
 
-static void tick_restore(uam_device *d, uam_state_reader *r)
+static void tick_restore(uam_brick *brick, uam_state_reader *r)
 {
+    uam_device *d = uam_device_of(brick);
     tickdev *t = UAM_CONTAINER_OF(d, tickdev, dev);
     t->count = uam_state_get_u32(r);
     if (t->save_timer)
@@ -266,21 +269,21 @@ static void tick_restore(uam_device *d, uam_state_reader *r)
 }
 
 static const uam_device_ops tick_ops = {
-    .type = "test,tick", .endian = UAM_ACC_BE,
-    .read = tick_read, .write = tick_write, .destroy = tick_destroy,
-    .save = tick_save, .restore = tick_restore,
+    .brick = { .kind = UAM_KIND_DEVICE, .type = "test,tick", .save = tick_save,
+               .restore = tick_restore, .destroy = tick_destroy },
+    .endian = UAM_ACC_BE, .read = tick_read, .write = tick_write,
 };
 
 /* The same device type without snapshot support. */
 static const uam_device_ops tick_ops_nosnap = {
-    .type = "test,tick-nosnap", .endian = UAM_ACC_BE,
-    .read = tick_read, .write = tick_write, .destroy = tick_destroy,
+    .brick = { .kind = UAM_KIND_DEVICE, .type = "test,tick-nosnap", .destroy = tick_destroy },
+    .endian = UAM_ACC_BE, .read = tick_read, .write = tick_write,
 };
 
 static const uam_device_ops stateless_ops = {
-    .type = "test,stateless", .endian = UAM_ACC_BE,
-    .read = tick_read, .write = tick_write, .destroy = tick_destroy,
-    .flags = UAM_DEVICE_STATELESS,
+    .brick = { .kind = UAM_KIND_DEVICE, .type = "test,stateless", .flags = UAM_BRICK_STATELESS,
+               .destroy = tick_destroy },
+    .endian = UAM_ACC_BE, .read = tick_read, .write = tick_write,
 };
 
 static void put32(uam_machine *m, uint64_t pa, uint32_t w)
@@ -298,7 +301,7 @@ static tickdev *add_tick(uam_machine *m, const uam_device_ops *ops, const char *
     t->sched = &m->sched;
     t->save_timer = true;
     uam_timer_init(&t->timer, tick_fire, t);
-    uam_machine_add_device(m, &t->dev);
+    CHECK(uam_machine_add_device(m, &t->dev) == UAM_OK, "place the device");
     CHECK(uam_bus_map_mmio(&m->bus, name, base, 0x100, &t->dev) == UAM_OK, "map %s", name);
     return t;
 }
@@ -370,9 +373,9 @@ static uint64_t state_hash(uam_machine *m)
         m->cpu.isa->sysreg_read(&m->cpu, cp0[i], &v);
         MIX(v);
     }
-    for (uam_device *d = m->devices; d; d = d->next)
-        if (d->ops == &tick_ops)
-            MIX(UAM_CONTAINER_OF(d, tickdev, dev)->count);
+    for (uam_brick *b = uam_machine_next(m, NULL); b; b = uam_machine_next(m, b))
+        if (b->type == &tick_ops.brick)
+            MIX(UAM_CONTAINER_OF(uam_brick_device(b), tickdev, dev)->count);
 #undef MIX
     return h;
 }
@@ -688,7 +691,8 @@ static void test_refusals(void)
 
     /* An armed timer nobody saves. */
     build(&m, RAM_SIZE, false);
-    UAM_CONTAINER_OF(m.devices, tickdev, dev)->save_timer = false;
+    uam_device *tick = uam_brick_device(uam_machine_find(&m, "tick"));
+    UAM_CONTAINER_OF(tick, tickdev, dev)->save_timer = false;
     uam_exec_run(&m.exec, 1000);
     CHECK(uam_snapshot_take(&m, &s) == UAM_ERR_INVALID && !s, "unsaved armed timer refused");
     uam_machine_fini(&m);
@@ -851,7 +855,7 @@ static void put_sector(uam_blockdev *bd, uint64_t lba, uint8_t v)
  * written to the disk since the snapshot, and only that. */
 static void disk_round_trip(const char *what, uam_device *dev, uam_blockdev *bd, uam_machine *m)
 {
-    uam_machine_add_device(m, dev);
+    CHECK(uam_machine_add_device(m, dev) == UAM_OK, "place the device");
     put_sector(bd, 3, 0xA3);                 /* before the snapshot: kept */
     uam_snapshot *s = NULL;
     CHECK(uam_snapshot_take(m, &s) == UAM_OK, "%s: take", what);
@@ -905,13 +909,14 @@ static void test_disk_state(void)
             CHECK(uam_ide_attach(dev, 0, 1, bd, false) == UAM_OK, "ide: attach");
         } else if (bd && k == 2) {
             uam_pci_bus *pb = uam_pci_bus_create("pci", &m.bus, 0x10000000000ull);
-            uam_machine_add_device(&m, uam_pci_bus_device(pb));   /* frees the function's tables */
+            /* frees the function's tables */
+            CHECK(uam_machine_add_device(&m, uam_pci_bus_device(pb)) == UAM_OK, "place the bus");
             dev = uam_nvme_create("nvme", 0xFFFE, 2, 0);
             CHECK(uam_nvme_attach(dev, 1, bd) == UAM_OK, "nvme: attach");
             CHECK(uam_pci_register(pb, uam_nvme_func(dev), 3, 0) == UAM_OK, "nvme: register");
         } else if (bd) {
             uam_device *dma = uam_i8237_create("dma", &m.bus);
-            uam_machine_add_device(&m, dma);
+            CHECK(uam_machine_add_device(&m, dma) == UAM_OK, "place the device");
             dev = uam_fdc_create("fdc", dma, 2);
             CHECK(uam_fdc_insert(dev, 1, bd, false) == UAM_OK, "fdc: insert");
         }

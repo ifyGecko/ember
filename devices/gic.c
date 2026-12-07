@@ -374,8 +374,10 @@ static uam_status cpu_write(uam_device *d, uint64_t off, unsigned size, uint64_t
 
 /* ---- lifecycle and snapshots ---- */
 
-static void gic_reset(uam_device *d)
+static void gic_reset(uam_brick *brick, uam_reset_kind kind)
 {
+    uam_device *d = uam_device_of(brick);
+    (void)kind;
     gic *g = from_dist(d);
     unsigned w = g->n / 32;
     for (unsigned i = 0; i < w; i++)
@@ -400,8 +402,9 @@ static void gic_reset(uam_device *d)
     update(g);
 }
 
-static void gic_destroy(uam_device *d)
+static void gic_destroy(uam_brick *brick)
 {
+    uam_device *d = uam_device_of(brick);
     gic *g = from_dist(d);
     free(g->enabled);
     free(g->latch);
@@ -469,8 +472,9 @@ static void get_bank(uam_state_reader *r, gic_cpu *b)
     uam_state_get_signal(r, &b->irq);
 }
 
-static void gic_save(uam_device *d, uam_state_writer *w)
+static void gic_save(uam_brick *brick, uam_state_writer *w)
 {
+    uam_device *d = uam_device_of(brick);
     gic *g = from_dist(d);
     uam_state_put_u32(w, g->n);
     for (int k = ENABLED; k <= EDGE; k++)
@@ -493,8 +497,9 @@ static void gic_save(uam_device *d, uam_state_writer *w)
     uam_state_put_bytes(w, g->owner, g->n);
 }
 
-static void gic_restore(uam_device *d, uam_state_reader *r)
+static void gic_restore(uam_brick *brick, uam_state_reader *r)
 {
+    uam_device *d = uam_device_of(brick);
     gic *g = from_dist(d);
     uam_state_expect_u32(r, g->n, "GIC interrupt count");
     if (!uam_state_ok(r))
@@ -526,22 +531,18 @@ static void gic_restore(uam_device *d, uam_state_reader *r)
 }
 
 static const uam_device_ops dist_ops = {
-    .type = "arm,gicv2-dist",
+    .brick = { .kind = UAM_KIND_DEVICE, .type = "arm,gicv2-dist", .reset = gic_reset,
+               .save = gic_save, .restore = gic_restore, .destroy = gic_destroy },
     .read = dist_read,
     .write = dist_write,
-    .reset = gic_reset,
-    .destroy = gic_destroy,
-    .save = gic_save,
-    .restore = gic_restore,
 };
 
 static const uam_device_ops cpu_ops = {
-    .type = "arm,gicv2-cpu",
+    /* no destroy: owned by the distributor */
+    .brick = { .kind = UAM_KIND_DEVICE, .type = "arm,gicv2-cpu", .flags = UAM_BRICK_STATELESS },
     .impl_min = 4, .impl_max = 4,
     .read = cpu_read,
     .write = cpu_write,
-    /* no destroy: owned by the distributor */
-    .flags = UAM_DEVICE_STATELESS,
 };
 
 uam_device *uam_gic_create_cpus(const char *name, unsigned n_irqs, unsigned n_cpus,
@@ -571,12 +572,12 @@ uam_device *uam_gic_create_cpus(const char *name, unsigned n_irqs, unsigned n_cp
     g->owner = calloc(n_irqs, 1);
     if (!g->enabled || !g->latch || !g->level || !g->active || !g->edge || !g->prio
         || !g->targets || !g->owner) {
-        gic_destroy(&g->dist);
+        gic_destroy(&g->dist.brick);
         return NULL;
     }
     for (unsigned c = 0; c < n_cpus; c++)
         uam_signal_init(&g->c[c].irq);
-    gic_reset(&g->dist);
+    gic_reset(&g->dist.brick, UAM_RESET_SYSTEM);
     return &g->dist;
 }
 

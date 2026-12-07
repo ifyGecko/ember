@@ -89,16 +89,17 @@ static uam_status arm_ref_build_isa(uam_machine *m, const uam_board_config *cfg,
     uam_device *test = uam_test_finisher_create("test", uam_machine_stop_cb, m);
     uam_device *gic = uam_gic_create_cpus("gic", ARM_GIC_IRQS, ncpu, uam_machine_current_cpu, m);
     if (!uart || !test || !gic) {
-        if (uart) uart->ops->destroy(uart);
-        if (test) test->ops->destroy(test);
-        if (gic) gic->ops->destroy(gic);
+        if (uart) uart->brick.type->destroy(&uart->brick);
+        if (test) test->brick.type->destroy(&test->brick);
+        if (gic) gic->brick.type->destroy(&gic->brick);
         return UAM_ERR_NOMEM;
     }
     uam_device *gicc = uam_gic_cpu_iface(gic);
-    uam_machine_add_device(m, uart);
-    uam_machine_add_device(m, test);
-    uam_machine_add_device(m, gic);
-    uam_machine_add_device(m, gicc);
+    if ((st = uam_machine_add_device(m, uart)) != UAM_OK
+        || (st = uam_machine_add_device(m, test)) != UAM_OK
+        || (st = uam_machine_add_device(m, gic)) != UAM_OK
+        || (st = uam_machine_add_device(m, gicc)) != UAM_OK)
+        return st;
     if ((st = uam_bus_map_mmio(&m->bus, "uart0", ARM_UART_BASE, 8, uart)) != UAM_OK
         || (st = uam_bus_map_mmio(&m->bus, "test", ARM_TEST_BASE, 0x10, test)) != UAM_OK
         || (st = uam_bus_map_mmio(&m->bus, "gicd", ARM_GICD_BASE, UAM_GIC_DIST_SIZE, gic)) != UAM_OK
@@ -122,7 +123,8 @@ static uam_status arm_ref_build_isa(uam_machine *m, const uam_board_config *cfg,
                                                                   : UAM_UNKNOWN_POLICY_ZERO);
         if (!um)
             return UAM_ERR_NOMEM;
-        uam_machine_add_device(m, um);
+        if ((st = uam_machine_add_device(m, um)) != UAM_OK)
+            return st;
         uam_bus_set_unmapped(&m->bus, um);
     }
 

@@ -123,26 +123,28 @@ static uam_status regdev_write_masked(uam_device *d, uint64_t off, unsigned size
     return UAM_OK;
 }
 
-static void regdev_destroy(uam_device *d) { free(to_rd(d)); }
+static void regdev_destroy(uam_brick *brick) { free(to_rd(uam_device_of(brick))); }
 
 static const uam_device_ops regdev_be_ops = {
-    .type = "test,regdev-be", .endian = UAM_ACC_BE, .impl_min = 4, .impl_max = 4,
-    .read = regdev_read, .write = regdev_write, .destroy = regdev_destroy,
+    .brick = { .kind = UAM_KIND_DEVICE, .type = "test,regdev-be", .destroy = regdev_destroy },
+    .endian = UAM_ACC_BE, .impl_min = 4, .impl_max = 4, .read = regdev_read,
+    .write = regdev_write,
 };
 static const uam_device_ops regdev_be_masked_ops = {
-    .type = "test,regdev-be-masked", .endian = UAM_ACC_BE, .impl_min = 4, .impl_max = 4,
-    .read = regdev_read, .write = regdev_write, .write_masked = regdev_write_masked,
-    .destroy = regdev_destroy,
+    .brick = { .kind = UAM_KIND_DEVICE, .type = "test,regdev-be-masked",
+               .destroy = regdev_destroy },
+    .endian = UAM_ACC_BE, .impl_min = 4, .impl_max = 4, .read = regdev_read,
+    .write = regdev_write, .write_masked = regdev_write_masked,
 };
 static const uam_device_ops regdev_le_ops = {
-    .type = "test,regdev-le", .impl_min = 4, .impl_max = 4,
-    .read = regdev_read, .write = regdev_write, .destroy = regdev_destroy,
+    .brick = { .kind = UAM_KIND_DEVICE, .type = "test,regdev-le", .destroy = regdev_destroy },
+    .impl_min = 4, .impl_max = 4, .read = regdev_read, .write = regdev_write,
 };
 
 static regdev *regdev_new(const uam_device_ops *ops)
 {
     regdev *r = calloc(1, sizeof(*r));
-    uam_device_init(&r->dev, ops, ops->type);
+    uam_device_init(&r->dev, ops, strchr(ops->brick.type, ',') + 1);   /* "test,regdev-le" */
     return r;
 }
 
@@ -358,9 +360,9 @@ static void test_priority(void)
     CHECK(strstr(buf, "prio -1000") && strstr(buf, "prio     1"), "dump shows priorities:\n%s", buf);
 
     uam_bus_fini(&bus);
-    un->ops->destroy(un);
+    un->brick.type->destroy(&un->brick);
     uam_log_threshold = UAM_LOG_ERROR;   /* its hot list */
-    big->ops->destroy(big);
+    big->brick.type->destroy(&big->brick);
     uam_log_threshold = saved;
     free(reg);
     free(dev);
@@ -795,18 +797,25 @@ static uam_status rst_write(uam_device *d, uint64_t off, unsigned size, uint64_t
     return UAM_OK;
 }
 
-static void rst_reset(uam_device *d)
+static void rst_reset(uam_brick *brick, uam_reset_kind kind)
 {
+    uam_device *d = uam_device_of(brick);
+    (void)kind;
     rstdev *r = UAM_CONTAINER_OF(d, rstdev, dev);
     r->resets++;
     uam_signal_set(&r->rst, 0);
 }
 
-static void rst_destroy(uam_device *d) { free(UAM_CONTAINER_OF(d, rstdev, dev)); }
+static void rst_destroy(uam_brick *brick)
+{
+    uam_device *d = uam_device_of(brick);
+    free(UAM_CONTAINER_OF(d, rstdev, dev));
+}
 
 static const uam_device_ops rst_ops = {
-    .type = "test,reset", .endian = UAM_ACC_BE,
-    .read = rst_read, .write = rst_write, .reset = rst_reset, .destroy = rst_destroy,
+    .brick = { .kind = UAM_KIND_DEVICE, .type = "test,reset", .reset = rst_reset,
+               .destroy = rst_destroy },
+    .endian = UAM_ACC_BE, .read = rst_read, .write = rst_write,
 };
 
 /* destroy is optional: a device whose memory the machine does not own (a parent-owned
@@ -820,8 +829,9 @@ static uam_status nodestroy_write(uam_device *d, uint64_t off, unsigned size, ui
     (void)d; (void)off; (void)size; (void)val; return UAM_OK;
 }
 static const uam_device_ops nodestroy_ops = {
-    .type = "test,nodestroy", .read = nodestroy_read, .write = nodestroy_write,
-    .flags = UAM_DEVICE_STATELESS,     /* no reset, no destroy */
+    /* no reset, no destroy */
+    .brick = { .kind = UAM_KIND_DEVICE, .type = "test,nodestroy", .flags = UAM_BRICK_STATELESS },
+    .read = nodestroy_read, .write = nodestroy_write,
 };
 
 static void test_device_optional_destroy(void)
@@ -830,7 +840,7 @@ static void test_device_optional_destroy(void)
     mips_machine(&m);
     uam_device dev;                    /* lives on the stack: the machine does not free it */
     uam_device_init(&dev, &nodestroy_ops, "nodestroy");
-    uam_machine_add_device(&m, &dev);
+    CHECK(uam_machine_add_device(&m, &dev) == UAM_OK, "place the device");
     CHECK(uam_bus_map_mmio(&m.bus, "nodestroy", 0x1F000000, 0x10, &dev) == UAM_OK,
           "map a device with no destroy");
     uam_machine_fini(&m);              /* must not dereference a NULL destroy op */
@@ -840,15 +850,17 @@ static void test_device_optional_destroy(void)
 /* A second register view inside its parent's allocation, listed after the parent (the
  * GIC's CPU interface): uam_machine_fini must not read it once the parent is destroyed. */
 typedef struct { uam_device dev, view; } parent_dev;
-static void parent_destroy(uam_device *d)
+static void parent_destroy(uam_brick *brick)
 {
+    uam_device *d = uam_device_of(brick);
     parent_dev *p = UAM_CONTAINER_OF(d, parent_dev, dev);
-    p->view.ops = NULL;                /* what the memory may hold once it is freed (the */
-    p->view.next = (uam_device *)(uintptr_t)1;   /* test keeps it, so that this is defined) */
+    p->view.brick.type = NULL;         /* what the memory may hold once it is freed (the */
+    p->view.brick.next = (uam_brick *)(uintptr_t)1;   /* test keeps it, so that this is defined) */
 }
 static const uam_device_ops parent_ops = {
-    .type = "test,parent", .read = nodestroy_read, .write = nodestroy_write,
-    .destroy = parent_destroy, .flags = UAM_DEVICE_STATELESS,
+    .brick = { .kind = UAM_KIND_DEVICE, .type = "test,parent", .flags = UAM_BRICK_STATELESS,
+               .destroy = parent_destroy },
+    .read = nodestroy_read, .write = nodestroy_write,
 };
 
 static void test_device_view_after_parent(void)
@@ -858,10 +870,10 @@ static void test_device_view_after_parent(void)
     parent_dev p;
     uam_device_init(&p.dev, &parent_ops, "parent");
     uam_device_init(&p.view, &nodestroy_ops, "parent-view");
-    uam_machine_add_device(&m, &p.dev);
-    uam_machine_add_device(&m, &p.view);
+    CHECK(uam_machine_add_device(&m, &p.dev) == UAM_OK, "place the device");
+    CHECK(uam_machine_add_device(&m, &p.view) == UAM_OK, "place the device");
     uam_machine_fini(&m);
-    CHECK(p.view.ops == NULL, "fini destroyed the parent and never read its view again");
+    CHECK(p.view.brick.type == NULL, "fini destroyed the parent and never read its view again");
 }
 
 static uam_hook_action count_hook(void *ctx, uam_cpu *cpu, uint64_t pc)
@@ -886,7 +898,7 @@ static void test_device_reset(void)
     uam_device_init(&r->dev, &rst_ops, "rst");
     uam_signal_init(&r->rst);
     r->m = &m;
-    uam_machine_add_device(&m, &r->dev);
+    CHECK(uam_machine_add_device(&m, &r->dev) == UAM_OK, "place the device");
     CHECK(uam_bus_map_mmio(&m.bus, "rst", 0x1F000000, 0x10, &r->dev) == UAM_OK, "map rst");
     uam_signal_connect(&r->rst, uam_machine_reset_sink, &m, UAM_RESET_SYSTEM);
 
@@ -947,7 +959,7 @@ static void test_romd_exec(void)
     uam_machine m;
     mips_machine(&m);
     regdev *ctl = regdev_new(&regdev_be_ops);
-    uam_machine_add_device(&m, &ctl->dev);
+    CHECK(uam_machine_add_device(&m, &ctl->dev) == UAM_OK, "place the device");
     uam_region *flash = NULL;
     CHECK(uam_bus_map_romd(&m.bus, "flash", 0x1FC00000, 0x10000, &ctl->dev, NULL, 0, NULL, &flash)
           == UAM_OK, "map romd");
@@ -1047,7 +1059,7 @@ static void test_cfi_flash(void)
     EQ64(back[0x1000], 0x00, "file: program written through");
     EQ64(back[0x11], 0xFF, "file: refused program not written");
     unlink(path);
-    f->ops->destroy(f);
+    f->brick.type->destroy(&f->brick);
     uam_bus_fini(&bus);
 }
 
@@ -1158,9 +1170,9 @@ static void test_pci(void)
     CHECK(msi_count == 2 && msi_data == 0x55, "unmasking the entry delivers");
     CHECK(!uam_pci_msix_access(&x, 0, 0x100, 4, false, &v), "other offsets go to the model");
 
-    uam_pci_bus_device(pb)->ops->destroy(uam_pci_bus_device(pb));
-    bar_dev->ops->destroy(bar_dev);
-    x_dev->ops->destroy(x_dev);
+    uam_pci_bus_device(pb)->brick.type->destroy(&uam_pci_bus_device(pb)->brick);
+    bar_dev->brick.type->destroy(&bar_dev->brick);
+    x_dev->brick.type->destroy(&x_dev->brick);
     uam_bus_fini(&bus);
 }
 
@@ -1200,8 +1212,9 @@ static void test_pci_cam(void)
     EQ64(rd(&bus, 0xCF9, 1, L), 0x10, "byte read of the address without a pass-through");
 
     static const uam_device_ops through_ops = {
-        .type = "test,cam-through", .read = through_read, .write = through_write,
-        .flags = UAM_DEVICE_STATELESS,
+        .brick = { .kind = UAM_KIND_DEVICE, .type = "test,cam-through",
+                   .flags = UAM_BRICK_STATELESS },
+        .read = through_read, .write = through_write,
     };
     uam_device through;
     uam_device_init(&through, &through_ops, "through");
@@ -1219,7 +1232,7 @@ static void test_pci_cam(void)
     EQ64(through_writes, 2, "no pass-through once removed");
     EQ64(rd(&bus, 0xCF8, 4, L), 0x80000000, "address untouched");
 
-    uam_pci_bus_device(pb)->ops->destroy(uam_pci_bus_device(pb));
+    uam_pci_bus_device(pb)->brick.type->destroy(&uam_pci_bus_device(pb)->brick);
     uam_bus_fini(&bus);
 }
 
@@ -1243,7 +1256,7 @@ static void test_pci_msi_mem(void)
     uam_pci_msi_notify(&f, 0);
     EQ64(rd(&bus, 0x8000, 1, UAM_ACC_LE), 0x34, "message byte 0");
     EQ64(rd(&bus, 0x8001, 1, UAM_ACC_LE), 0x12, "message byte 1");
-    uam_pci_bus_device(pb)->ops->destroy(uam_pci_bus_device(pb));
+    uam_pci_bus_device(pb)->brick.type->destroy(&uam_pci_bus_device(pb)->brick);
     uam_bus_fini(&bus);
 }
 
@@ -1351,8 +1364,8 @@ static void test_nvme(void)
 
     wr32(&bus, R + 0x14, 0);                                  /* disable */
     EQ64(rd(&bus, R + 0x1C, 4, UAM_ACC_LE) & 1, 0, "CSTS.RDY cleared");
-    uam_pci_bus_device(pb)->ops->destroy(uam_pci_bus_device(pb));
-    dev->ops->destroy(dev);
+    uam_pci_bus_device(pb)->brick.type->destroy(&uam_pci_bus_device(pb)->brick);
+    dev->brick.type->destroy(&dev->brick);
     uam_blockdev_close(bd);
     unlink(path);
     uam_bus_fini(&bus);
@@ -1399,8 +1412,8 @@ static void test_ahci(void)
     EQ64(rd(&bus, 0x30000, 1, UAM_ACC_LE), 5, "sector 5");
     EQ64(rd(&bus, 0x30000 + 1023, 1, UAM_ACC_LE), 6, "sector 6");
     EQ64(rd(&bus, P + 0x10, 4, UAM_ACC_LE) & 1, 1, "PxIS.DHRS");
-    uam_pci_bus_device(pb)->ops->destroy(uam_pci_bus_device(pb));
-    dev->ops->destroy(dev);
+    uam_pci_bus_device(pb)->brick.type->destroy(&uam_pci_bus_device(pb)->brick);
+    dev->brick.type->destroy(&dev->brick);
     uam_blockdev_close(bd);
     unlink(path);
     uam_bus_fini(&bus);
@@ -1433,8 +1446,8 @@ static void test_pci_rom(void)
     EQ64(rd(&bus, 0xF0000010, 1, UAM_ACC_LE), 0xFF, "past the image: 0xFF");
     uam_pci_cfg_write(pb, 0, df, 0x30, 4, 0xF0000000u);       /* disabled */
     CHECK(uam_bus_read(&bus, 0xF0000000, 2, UAM_ACC_LE, &v) != UAM_OK, "gone when disabled");
-    uam_pci_bus_device(pb)->ops->destroy(uam_pci_bus_device(pb));
-    rom->ops->destroy(rom);
+    uam_pci_bus_device(pb)->brick.type->destroy(&uam_pci_bus_device(pb)->brick);
+    rom->brick.type->destroy(&rom->brick);
     uam_bus_fini(&bus);
 }
 
@@ -1639,8 +1652,8 @@ static void test_ide(void)
     ob(&bus, IDE_CMD(0) + 6, 0xA0);
     EQ64(ib(&bus, IDE_CMD(0) + 7) & 0x89, 0x01, "read from a drive that is gone: ERR, no DRQ");
 
-    uam_pci_bus_device(pb)->ops->destroy(uam_pci_bus_device(pb));
-    dev->ops->destroy(dev);
+    uam_pci_bus_device(pb)->brick.type->destroy(&uam_pci_bus_device(pb)->brick);
+    dev->brick.type->destroy(&dev->brick);
     uam_blockdev_close(disk);
     uam_blockdev_close(disc);
     unlink(p0);
@@ -1786,7 +1799,7 @@ static void test_vga(void)
     dac_set(&bus, 0x77, 0, 63, 0);
     CHECK(uam_vga_render(dev, rgb, 640, 480, &w, &h) && w == 320 && h == 200, "mode 13h renders 320x200");
     EQ64(rgb[2 * 320 + 5], 0x00FF00, "pixel (5, 2): colour 0x77");
-    dev->ops->destroy(dev);
+    dev->brick.type->destroy(&dev->brick);
     uam_bus_fini(&bus);
 }
 
@@ -1839,7 +1852,7 @@ static void test_i8237(void)
     EQ64(uam_i8237_transfer(dma, 5, got, 4, NULL), 4, "two words");
     EQ64(got[0] | got[1] << 8 | got[2] << 16 | (uint32_t)got[3] << 24, 0xDDCCBBAA,
          "word channel: page bits 17-23, address << 1");
-    dma->ops->destroy(dma);
+    dma->brick.type->destroy(&dma->brick);
     uam_bus_fini(&bus);
 }
 
@@ -2050,15 +2063,17 @@ static uam_status pd_write(uam_device *d, uint64_t off, unsigned size, uint64_t 
     return UAM_OK;
 }
 
-static void pd_destroy(uam_device *d) { (void)d; }
+static void pd_destroy(uam_brick *brick) { (void)uam_device_of(brick); }
 
 static const uam_device_ops pd_plain_ops = {
-    .type = "test,plain", .impl_min = 1, .impl_max = 1, .read = pd_read, .write = pd_write,
-    .destroy = pd_destroy, .flags = UAM_DEVICE_STATELESS,
+    .brick = { .kind = UAM_KIND_DEVICE, .type = "test,plain", .flags = UAM_BRICK_STATELESS,
+               .destroy = pd_destroy },
+    .impl_min = 1, .impl_max = 1, .read = pd_read, .write = pd_write,
 };
 static const uam_device_ops pd_peek_ops = {
-    .type = "test,peek", .impl_min = 1, .impl_max = 1, .read = pd_read, .write = pd_write,
-    .destroy = pd_destroy, .flags = UAM_DEVICE_STATELESS, .peek = pd_peek,
+    .brick = { .kind = UAM_KIND_DEVICE, .type = "test,peek", .flags = UAM_BRICK_STATELESS,
+               .destroy = pd_destroy },
+    .impl_min = 1, .impl_max = 1, .read = pd_read, .write = pd_write, .peek = pd_peek,
 };
 
 /* A debug read of a device region goes to its peek handler, never its read
@@ -2107,7 +2122,7 @@ static void test_master_abort(void)
         CHECK(uam_master_abort_name_window(ma, (uint64_t)i << 32, 0x1000, "w", i & 1), "window %d", i);
     CHECK(!uam_master_abort_name_window(ma, 5ull << 32, 0x1000, "w", false), "no fifth window");
     uam_bus_fini(&bus);
-    ma->ops->destroy(ma);
+    ma->brick.type->destroy(&ma->brick);
     uam_log_threshold = saved;
 }
 
@@ -2225,15 +2240,15 @@ static void destroy_disarms(uam_sched *s, uint64_t *icount, uam_device *d,
     CHECK(d != NULL, "create a device");
     if (!d)
         return;
-    const char *type = d->ops->type;
+    const char *type = d->brick.type->type;
     *icount = 0;   /* each device starts at time 0 (nothing is armed in between) */
-    if (d->ops->reset)
-        d->ops->reset(d);
+    if (d->brick.type->reset)
+        d->brick.type->reset(&d->brick, UAM_RESET_SYSTEM);
     for (unsigned i = 0; i < n; i++)
-        CHECK(d->ops->write(d, w[i].off, w[i].size, w[i].val) == UAM_OK, "%s: write 0x%llx",
+        CHECK(uam_device_ops_of(d)->write(d, w[i].off, w[i].size, w[i].val) == UAM_OK, "%s: write 0x%llx",
               type, (unsigned long long)w[i].off);
     CHECK(uam_sched_count(s) > 0, "%s: programming it arms a timer", type);
-    d->ops->destroy(d);
+    d->brick.type->destroy(&d->brick);
     CHECK(uam_sched_count(s) == 0, "%s: destroy leaves %u timers armed", type, uam_sched_count(s));
     CHECK(uam_sched_check(s), "%s: the timer list is consistent", type);
     *icount += UINT64_C(1) << 40;

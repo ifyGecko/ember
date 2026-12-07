@@ -77,7 +77,7 @@ static void write_through(flash *f, uint64_t off, uint64_t len)
     while (len) {
         ssize_t n = pwrite(f->fd, mem, len, (off_t)off);
         if (n <= 0) {
-            uam_log(UAM_LOG_WARN, "cfi-flash", "%s: write-through failed", f->dev.name);
+            uam_log(UAM_LOG_WARN, "cfi-flash", "%s: write-through failed", f->dev.brick.name);
             return;
         }
         mem += n;
@@ -153,16 +153,19 @@ static uam_status flash_write(uam_device *d, uint64_t off, unsigned size, uint64
     return UAM_OK;
 }
 
-static void flash_reset(uam_device *d)
+static void flash_reset(uam_brick *brick, uam_reset_kind kind)
 {
+    uam_device *d = uam_device_of(brick);
+    (void)kind;
     flash *f = from_dev(d);
     f->pending = PEND_NONE;
     f->status = SR_READY;
     set_mode(f, MODE_ARRAY);
 }
 
-static void flash_destroy(uam_device *d)
+static void flash_destroy(uam_brick *brick)
 {
+    uam_device *d = uam_device_of(brick);
     flash *f = from_dev(d);
     if (f->fd >= 0)
         close(f->fd);
@@ -170,8 +173,9 @@ static void flash_destroy(uam_device *d)
 }
 
 /* The array itself is RAM-like backing store: the bus's snapshot code saves it. */
-static void flash_save(uam_device *d, uam_state_writer *w)
+static void flash_save(uam_brick *brick, uam_state_writer *w)
 {
+    uam_device *d = uam_device_of(brick);
     flash *f = from_dev(d);
     uam_state_put_u8(w, f->mode);
     uam_state_put_u8(w, f->pending);
@@ -179,8 +183,9 @@ static void flash_save(uam_device *d, uam_state_writer *w)
     uam_state_put_bool(w, f->protect);
 }
 
-static void flash_restore(uam_device *d, uam_state_reader *r)
+static void flash_restore(uam_brick *brick, uam_state_reader *r)
 {
+    uam_device *d = uam_device_of(brick);
     flash *f = from_dev(d);
     uint8_t mode = uam_state_get_u8(r);
     f->pending = uam_state_get_u8(r);
@@ -190,8 +195,9 @@ static void flash_restore(uam_device *d, uam_state_reader *r)
 }
 
 static const uam_device_ops flash_ops = {
-    .type = "cfi-flash", .read = flash_read, .write = flash_write, .reset = flash_reset,
-    .destroy = flash_destroy, .save = flash_save, .restore = flash_restore,
+    .brick = { .kind = UAM_KIND_DEVICE, .type = "cfi-flash", .reset = flash_reset,
+               .save = flash_save, .restore = flash_restore, .destroy = flash_destroy },
+    .read = flash_read, .write = flash_write,
 };
 
 static void build_query(flash *f)

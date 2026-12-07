@@ -517,7 +517,7 @@ static bool valid_size(unsigned size)
 
 static bool dev_is_be(const uam_region *r, const uam_device *d)
 {
-    unsigned e = (r && r->endian) ? r->endian : d->ops->endian;
+    unsigned e = (r && r->endian) ? r->endian : uam_device_ops_of(d)->endian;
     return e & UAM_ACC_BE;
 }
 
@@ -535,7 +535,7 @@ typedef uam_status (*dev_reader)(uam_device *dev, uint64_t off, unsigned size, u
 static uam_status dev_read_with(const uam_region *r, uam_device *d, dev_reader rd, uint64_t off,
                                 unsigned size, bool acc_be, uint64_t *val)
 {
-    const uam_device_ops *o = d->ops;
+    const uam_device_ops *o = uam_device_ops_of(d);
     const bool dbe = dev_is_be(r, d);
     const unsigned u = unit_size(o, size);
 
@@ -569,13 +569,13 @@ static uam_status dev_read_with(const uam_region *r, uam_device *d, dev_reader r
 static uam_status dev_read(const uam_region *r, uam_device *d, uint64_t off, unsigned size,
                            bool acc_be, uint64_t *val)
 {
-    return dev_read_with(r, d, d->ops->read, off, size, acc_be, val);
+    return dev_read_with(r, d, uam_device_ops_of(d)->read, off, size, acc_be, val);
 }
 
 static uam_status dev_write(const uam_region *r, uam_device *d, uint64_t off, unsigned size,
                             bool acc_be, uint64_t val)
 {
-    const uam_device_ops *o = d->ops;
+    const uam_device_ops *o = uam_device_ops_of(d);
     const bool dbe = dev_is_be(r, d);
     const unsigned u = unit_size(o, size);
 
@@ -772,10 +772,11 @@ uam_status uam_bus_read(uam_bus *bus, uint64_t addr, unsigned size, unsigned att
         case UAM_REGION_MMIO:
             /* No execution from devices; a debugger reads only what a device
              * can serve without side effects (its peek handler). */
-            if ((attrs & UAM_ACC_FETCH) || (side_effect_free && !h.r->dev->ops->peek))
+            if ((attrs & UAM_ACC_FETCH) || (side_effect_free && !uam_device_ops_of(h.r->dev)->peek))
                 return UAM_ERR_FAULT;
             if (side_effect_free) {
-                st = dev_read_with(h.r, h.r->dev, h.r->dev->ops->peek, h.off, size, be, val);
+                st = dev_read_with(h.r, h.r->dev, uam_device_ops_of(h.r->dev)->peek, h.off, size,
+                                   be, val);
             } else {
                 st = dev_read(h.r, h.r->dev, h.off, size, be, val);
                 dev_read_done(bus, h.r, addr, size, st, val);

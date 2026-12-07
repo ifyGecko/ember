@@ -4,10 +4,105 @@
  * The registry holds no boards of its own: linking the library does not pull
  * in any ISA or device. Programs register the boards they use.
  */
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 
 #include "uam/machine.h"
+
+/* ---- the namespace ---------------------------------------------------------- */
+
+static const uam_brick_type space_type = { .kind = UAM_KIND_SPACE, .type = "bus" };
+static const uam_brick_type clock_type = { .kind = UAM_KIND_CLOCK, .type = "instruction-clock" };
+
+const char *uam_kind_name(uam_kind kind)
+{
+    static const char *const names[] = {
+        [UAM_KIND_MACHINE] = "machine", [UAM_KIND_HART] = "hart", [UAM_KIND_SPACE] = "space",
+        [UAM_KIND_CLOCK] = "clock", [UAM_KIND_WIRE] = "wire", [UAM_KIND_DEVICE] = "device",
+        [UAM_KIND_PORT] = "port", [UAM_KIND_INSTRUMENT] = "instrument",
+        [UAM_KIND_RUNNER] = "runner", [UAM_KIND_BACKEND] = "backend",
+    };
+    return (unsigned)kind < UAM_ARRAY_LEN(names) ? names[kind] : "?";
+}
+
+static bool name_valid(const char *name)
+{
+    if (!name || !*name)
+        return false;
+    for (const char *c = name; *c; c++)
+        if (!((*c >= 'a' && *c <= 'z') || (*c >= '0' && *c <= '9') || *c == '_' || *c == '.'
+              || *c == '-'))
+            return false;
+    return true;
+}
+
+const char *uam_machine_name(const uam_machine *m)
+{
+    return m->name ? m->name : "main";
+}
+
+uam_brick *uam_machine_find(uam_machine *m, const char *name)
+{
+    for (uam_brick *b = m->bricks; name && b; b = b->next)
+        if (!strcmp(b->name, name))
+            return b;
+    return NULL;
+}
+
+uam_brick *uam_machine_next(uam_machine *m, uam_brick *after)
+{
+    return after ? after->next : m->bricks;
+}
+
+/* Put a brick at the end of the machine's list under its name, unless the name is not
+ * one or is taken (logged, naming both bricks). */
+static uam_status place(uam_machine *m, uam_brick *b)
+{
+    const char *type = b->type->type ? b->type->type : "?";
+    if (!name_valid(b->name)) {
+        uam_log(UAM_LOG_ERROR, "machine", "placing %s %s \"%s\" in %s: a name is [a-z0-9_.-]+",
+                uam_kind_name(b->type->kind), type, b->name ? b->name : "", uam_machine_name(m));
+        return UAM_ERR_INVALID;
+    }
+    const uam_brick *o = uam_machine_find(m, b->name);
+    if (o) {
+        uam_log(UAM_LOG_ERROR, "machine", "placing %s %s \"%s\" in %s: the name is taken by %s %s",
+                uam_kind_name(b->type->kind), type, b->name, uam_machine_name(m),
+                uam_kind_name(o->type->kind), o->type->type ? o->type->type : "?");
+        return UAM_ERR_EXISTS;
+    }
+    b->machine = m;
+    b->next = NULL;
+    if (m->bricks_last)
+        m->bricks_last->next = b;
+    else
+        m->bricks = b;
+    m->bricks_last = b;
+    return UAM_OK;
+}
+
+/* The brick of processor `cpu` with executor `x`, named hart<i>: allocated, placed and
+ * added to m->harts[i] (which has room). */
+static uam_status place_hart(uam_machine *m, unsigned i, uam_cpu *cpu, uam_exec *x)
+{
+    uam_hart *h = calloc(1, sizeof(*h));
+    if (!h)
+        return UAM_ERR_NOMEM;
+    h->type = (uam_brick_type){ .kind = UAM_KIND_HART, .type = cpu->isa->name };
+    snprintf(h->name, sizeof(h->name), "hart%u", i);
+    h->brick.type = &h->type;
+    h->brick.name = h->name;
+    h->cpu = cpu;
+    h->exec = x;
+    uam_status st = place(m, &h->brick);
+    if (st != UAM_OK) {
+        free(h);
+        return st;
+    }
+    m->harts[i] = h;
+    return UAM_OK;
+}
 
 /* Scheduler kick: a timer was armed earlier than the current deadline; the
  * processor running now must leave its block. */
@@ -80,6 +175,7 @@ uam_status uam_machine_init_abi(uam_machine *m, const uam_isa *isa, const uam_ab
 {
     abi_require(abi, "uam_machine_init");
     memset(m, 0, sizeof(*m));
+    m->name = "main";
     uam_bus_init(&m->bus);
 
     m->cpu.isa = isa;
@@ -100,6 +196,16 @@ uam_status uam_machine_init_abi(uam_machine *m, const uam_isa *isa, const uam_ab
     if (st != UAM_OK)
         return st;
     uam_exec_set_reset_handler(&m->exec, machine_do_reset, m);
+
+    /* The machine's own bricks: processor 0, the address space, the clock. */
+    if (!(m->harts = calloc(1, sizeof(*m->harts))))
+        return UAM_ERR_NOMEM;
+    if ((st = place_hart(m, 0, &m->cpu, &m->exec)) != UAM_OK)
+        return st;
+    m->space = (uam_space){ .brick = { .type = &space_type, .name = "bus" }, .bus = &m->bus };
+    m->clock = (uam_clock){ .brick = { .type = &clock_type, .name = "clock" }, .sched = &m->sched };
+    if ((st = place(m, &m->space.brick)) != UAM_OK || (st = place(m, &m->clock.brick)) != UAM_OK)
+        return st;
     return UAM_OK;
 }
 
@@ -113,6 +219,7 @@ void uam_machine_fini(uam_machine *m)
 {
     if (!m->cpu.isa)        /* zeroed and never initialized: a board that failed early */
         return;
+    const uint32_t n_harts = m->n_aps + 1;
     /* Nothing fires any more. Disarm every timer while its owner is still there,
      * so that an owner outside the machine (a link node, a host backend) can
      * let go of its own afterwards without walking a list of freed ones. */
@@ -146,23 +253,28 @@ void uam_machine_fini(uam_machine *m)
     m->n_aps = 0;
     m->exec.smp = NULL;
     m->exec.n_smp = 0;
-    /* A device without a destroy op is owned by another one (a second register view
-     * inside its parent's allocation), which may be anywhere in the list: take those
-     * out first, so that no destroy frees a node this walk has yet to read. */
-    for (uam_device **pp = &m->devices; *pp;) {
-        if ((*pp)->ops->destroy)
+    /* A brick without a destroy op is owned by another one (a second register view
+     * inside its parent's allocation; the machine's own harts, space and clock), which
+     * may be anywhere in the list: take those out first, so that no destroy frees a node
+     * this walk has yet to read. */
+    for (uam_brick **pp = &m->bricks; *pp;) {
+        if ((*pp)->type->destroy)
             pp = &(*pp)->next;
         else
             *pp = (*pp)->next;
     }
-    uam_device *d = m->devices;
-    while (d) {
-        uam_device *n = d->next;
-        d->ops->destroy(d);
-        d = n;
+    uam_brick *b = m->bricks;
+    while (b) {
+        uam_brick *n = b->next;
+        b->type->destroy(b);
+        b = n;
     }
-    m->devices = NULL;
+    m->bricks = m->bricks_last = NULL;
     m->devices_gen++;
+    for (uint32_t i = 0; m->harts && i < n_harts; i++)
+        free(m->harts[i]);
+    free(m->harts);
+    m->harts = NULL;
     for (uint32_t i = 0; i < m->n_state_parts; i++)
         free(m->state_parts[i].name);
     free(m->state_parts);
@@ -256,24 +368,23 @@ const uam_machine_input *uam_machine_find_input(const uam_machine *m, const char
     return NULL;
 }
 
-uam_device *uam_machine_find_device(const uam_machine *m, const char *name)
-{
-    for (uam_device *d = m->devices; d; d = d->next)
-        if (d->name && !strcmp(d->name, name))
-            return d;
-    return NULL;
-}
-
-void uam_machine_add_device_abi(uam_machine *m, uam_device *dev, const uam_abi_layout *abi)
+uam_status uam_machine_add_device_abi(uam_machine *m, uam_device *dev, const uam_abi_layout *abi)
 {
     abi_require(abi, "uam_machine_add_device");
-    /* Append, so devices reset in creation order. */
-    uam_device **pp = &m->devices;
-    while (*pp)
-        pp = &(*pp)->next;
-    dev->next = NULL;
-    *pp = dev;
-    m->devices_gen++;
+    if (!dev)
+        return UAM_ERR_INVALID;
+    if (dev->brick.type->kind != UAM_KIND_DEVICE) {
+        const uam_brick_type *t = dev->brick.type;
+        uam_log(UAM_LOG_ERROR, "machine", "placing \"%s\" (%s) as a device: its type is of kind %s",
+                dev->brick.name ? dev->brick.name : "", t->type ? t->type : "?",
+                uam_kind_name(t->kind));
+        return UAM_ERR_INVALID;
+    }
+    /* Appended, so devices reset in creation order. */
+    uam_status st = place(m, &dev->brick);
+    if (st == UAM_OK)
+        m->devices_gen++;
+    return st;
 }
 
 void uam_machine_reset(uam_machine *m, uint64_t entry)
@@ -286,9 +397,9 @@ void uam_machine_reset(uam_machine *m, uint64_t entry)
         m->exec.slice_left = 0;
         m->exec.round_ran = false;
     }
-    for (uam_device *d = m->devices; d; d = d->next)
-        if (d->ops->reset)
-            d->ops->reset(d);
+    for (uam_brick *b = m->bricks; b; b = b->next)
+        if (b->type->reset)
+            b->type->reset(b, UAM_RESET_SYSTEM);
     m->cpu.isa->reset(&m->cpu, entry);
     for (uint32_t i = 0; i < m->n_aps; i++)
         m->aps[i]->isa->reset(m->aps[i], entry);
@@ -339,7 +450,12 @@ uam_status uam_machine_add_cpus(uam_machine *m, unsigned count)
     uam_exec **all = realloc(m->all_execs, sizeof(*all) * (n + 1));
     if (all)
         m->all_execs = all;
-    if (!aps || !xs || !all || cov_grow(m, n) != UAM_OK)
+    uam_hart **harts = realloc(m->harts, sizeof(*harts) * (n + 1));
+    if (harts) {
+        m->harts = harts;
+        memset(&harts[m->n_aps + 1], 0, sizeof(*harts) * count);
+    }
+    if (!aps || !xs || !all || !harts || cov_grow(m, n) != UAM_OK)
         return UAM_ERR_NOMEM;
     const uam_isa *isa = m->cpu.isa;
     while (m->n_aps < n) {
@@ -359,6 +475,8 @@ uam_status uam_machine_add_cpus(uam_machine *m, unsigned count)
         uam_status st = isa->init(cpu);
         if (st == UAM_OK)
             st = uam_exec_init(x, cpu, &m->sched);
+        if (st == UAM_OK && (st = place_hart(m, m->n_aps + 1, cpu, x)) != UAM_OK)
+            uam_exec_fini(x);
         if (st != UAM_OK) {
             if (cpu->isa_state) isa->fini(cpu);
             free(cpu->regfile);

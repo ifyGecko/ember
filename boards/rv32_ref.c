@@ -42,8 +42,10 @@ static uam_status attach(uam_machine *m, uam_device *dev, uint64_t base, uint64_
 {
     if (!dev)
         return UAM_ERR_NOMEM;
-    uam_machine_add_device(m, dev);
-    return uam_bus_map_mmio(&m->bus, dev->name, base, size, dev);
+    uam_status st = uam_machine_add_device(m, dev);
+    if (st != UAM_OK)
+        return st;
+    return uam_bus_map_mmio(&m->bus, dev->brick.name, base, size, dev);
 }
 
 static uam_status rv32_ref_build(uam_machine *m, const uam_board_config *cfg)
@@ -95,7 +97,8 @@ static uam_status rv32_ref_build(uam_machine *m, const uam_board_config *cfg)
                                                                   : UAM_UNKNOWN_POLICY_ZERO);
         if (!um)
             return UAM_ERR_NOMEM;
-        uam_machine_add_device(m, um);
+        if ((st = uam_machine_add_device(m, um)) != UAM_OK)
+            return st;
         uam_bus_set_unmapped(&m->bus, um);
     }
 

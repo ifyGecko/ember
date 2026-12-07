@@ -6,6 +6,11 @@
  * knows concrete ISAs and devices at the same time; they build a machine
  * from a uam_board_config.
  *
+ * Every hart, the address space, the clock and every device of a machine is a
+ * brick (brick.h) with a name unique in the machine: "hart0" .. "hartN-1", "bus",
+ * "clock", and the names the board gives its devices. uam_machine_find finds any
+ * of them, uam_machine_next walks them in the order placed.
+ *
  * Dependencies: everything public (this is the composition layer).
  */
 #ifndef UAM_MACHINE_H
@@ -13,6 +18,7 @@
 
 #include <stdio.h>
 
+#include "uam/brick.h"
 #include "uam/bus.h"
 #include "uam/chardev.h"
 #include "uam/cpu.h"
@@ -92,6 +98,30 @@ struct uam_link_port *uam_board_config_link(const uam_board_config *cfg, const c
 typedef struct uam_machine uam_machine;
 
 /*
+ * A hart, the machine's address space and its clock as bricks: each is a small
+ * descriptor the machine holds, pointing at the core object it stands for. The core
+ * objects stay where they are and keep their layout, so nothing the executor reads
+ * moves or grows.
+ */
+struct uam_hart {
+    uam_brick      brick;
+    uam_brick_type type;       /* kind hart; its type is the ISA's name */
+    char           name[16];   /* "hart0" .. */
+    uam_cpu       *cpu;
+    uam_exec      *exec;
+};
+
+struct uam_space {             /* type "bus", name "bus" */
+    uam_brick brick;
+    uam_bus  *bus;
+};
+
+struct uam_clock {             /* type "instruction-clock", name "clock" */
+    uam_brick  brick;
+    uam_sched *sched;
+};
+
+/*
  * Board hook run when the guest (or the host) requests a reset, before the
  * machine is reset. Typical work: re-load boot images into RAM (a reboot may
  * have overwritten them), or choose m->reset_pc. Devices are reset by their own `reset` op.
@@ -135,12 +165,19 @@ typedef struct uam_machine_input {
 
 struct uam_machine {
     const char *board_name;
+    const char *name;      /* the machine's name: "main" unless the board sets another
+                            * ([a-z0-9_.-]+) after uam_machine_init */
     uam_bus     bus;
     uam_sched   sched;
     uam_cpu     cpu;
     uam_exec    exec;
-    uam_device *devices;   /* owned; destroyed with the machine */
-    uint64_t    devices_gen;  /* bumped by every change to `devices` (uam_machine_add_device) */
+    uam_brick  *bricks;       /* every brick, in the order placed (brick.next); the devices
+                               * are owned and destroyed with the machine */
+    uam_brick  *bricks_last;
+    uam_space   space;        /* the brick of `bus` */
+    uam_clock   clock;        /* the brick of `sched` */
+    uam_hart  **harts;        /* processor i's brick, uam_machine_ncpus of them */
+    uint64_t    devices_gen;  /* bumped by every change to the devices (uam_machine_add_device) */
     uint64_t    reset_pc;  /* where a reset starts: the board vector, then the last entry
                             * passed to uam_machine_reset() (e.g. the image entry) */
     uam_machine_reset_hook on_reset;
@@ -216,8 +253,16 @@ uam_status uam_machine_init_abi(uam_machine *m, const uam_isa *isa, const uam_ab
 #define uam_machine_init(m, isa) uam_machine_init_abi((m), (isa), UAM_ABI_LAYOUT)
 /* Does nothing to a zeroed machine that uam_machine_init never saw. */
 void       uam_machine_fini(uam_machine *m);
-/* Take ownership of a device (reset/destroy with the machine). */
-void       uam_machine_add_device_abi(uam_machine *m, uam_device *dev, const uam_abi_layout *abi);
+/* The machine's name (uam_machine.name). */
+const char *uam_machine_name(const uam_machine *m);
+/*
+ * Place a device under its name (uam_device_init): the machine owns it from then on
+ * (reset, saved and destroyed with the machine). Refused, and the device stays the
+ * caller's: UAM_ERR_INVALID for a brick that is not a device or a name that is not
+ * [a-z0-9_.-]+, UAM_ERR_EXISTS when the machine has a brick of that name already (the
+ * error line names both).
+ */
+uam_status uam_machine_add_device_abi(uam_machine *m, uam_device *dev, const uam_abi_layout *abi);
 #define uam_machine_add_device(m, dev) uam_machine_add_device_abi((m), (dev), UAM_ABI_LAYOUT)
 /* Reset the hart and every device; start executing at `entry` (which becomes
  * the machine's reset_pc). RAM and the translation cache are preserved. */
@@ -226,7 +271,8 @@ void       uam_machine_reset(uam_machine *m, uint64_t entry);
 /*
  * Multiprocessor machines. Add `count` processors of the machine's ISA after
  * uam_machine_init (and before the first reset): processor i has hartid i,
- * its own registers, translation cache and JIT, and shares the bus and the
+ * is the brick "hart<i>" (refused with UAM_ERR_EXISTS if a device has that name),
+ * has its own registers, translation cache and JIT, and shares the bus and the
  * clock. uam_exec_run(&m->exec, n) then runs all of them, interleaved
  * deterministically in slices of `quantum` instructions (0 = default 4096;
  * uam_machine_set_quantum), n counting every processor's instructions. The
@@ -322,9 +368,6 @@ uam_status  uam_machine_note_unrestorable(uam_machine *m, const char *what, cons
 uint32_t    uam_machine_n_unrestorable(const uam_machine *m);
 /* Item i: what it is (and *remedy, if remedy is not NULL), or NULL past the end. */
 const char *uam_machine_unrestorable(const uam_machine *m, uint32_t i, const char **remedy);
-/* The device called `name` that the board added, or NULL. A board built on
- * another (it runs that board's build first) finds the parts to wire to. */
-uam_device *uam_machine_find_device(const uam_machine *m, const char *name);
 /* Stop callback usable by devices: ctx is the machine. */
 void       uam_machine_stop_cb(void *ctx, int64_t status);
 /*

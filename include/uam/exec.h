@@ -27,6 +27,7 @@
 
 #include <stdio.h>
 
+#include "uam/brick.h"
 #include "uam/bus.h"
 #include "uam/cmp.h"
 #include "uam/cov.h"
@@ -193,10 +194,7 @@ typedef struct uam_exec_stats {
 
 /* --- reset requests ------------------------------------------------------- */
 
-typedef enum uam_reset_kind {
-    UAM_RESET_SYSTEM,  /* whole machine: devices and harts (RAM is preserved) */
-    UAM_RESET_CPU,     /* the hart only */
-} uam_reset_kind;
+/* uam_reset_kind is brick.h's. */
 
 /* Performs a requested reset; installed by the machine (machine.h). */
 typedef void (*uam_reset_fn)(void *ctx, uam_reset_kind kind);

@@ -295,8 +295,10 @@ size_t uam_i8042_type(uam_device *d, const char *text, size_t n)
 
 /* ---- device -------------------------------------------------------------- */
 
-static void i8042_reset(uam_device *d)
+static void i8042_reset(uam_brick *brick, uam_reset_kind kind)
 {
+    uam_device *d = uam_device_of(brick);
+    (void)kind;
     i8042 *k = from_dev(d);
     k->qhead = k->qlen = 0;
     k->cfg = CFG_KBD_INT | CFG_SYS | CFG_AUX_OFF | CFG_XLAT;
@@ -313,10 +315,11 @@ static void i8042_reset(uam_device *d)
     uam_signal_set(&k->reset, 0);
 }
 
-static void i8042_destroy(uam_device *d) { free(from_dev(d)); }
+static void i8042_destroy(uam_brick *brick) { free(from_dev(uam_device_of(brick))); }
 
-static void i8042_save(uam_device *d, uam_state_writer *w)
+static void i8042_save(uam_brick *brick, uam_state_writer *w)
 {
+    uam_device *d = uam_device_of(brick);
     i8042 *k = from_dev(d);
     uam_state_put_bytes(w, k->q, sizeof(k->q));
     uam_state_put_bytes(w, k->qsrc, sizeof(k->qsrc));
@@ -331,8 +334,9 @@ static void i8042_save(uam_device *d, uam_state_writer *w)
     uam_state_put_signal(w, &k->reset);
 }
 
-static void i8042_restore(uam_device *d, uam_state_reader *r)
+static void i8042_restore(uam_brick *brick, uam_state_reader *r)
 {
+    uam_device *d = uam_device_of(brick);
     i8042 *k = from_dev(d);
     uam_state_get_bytes(r, k->q, sizeof(k->q));
     uam_state_get_bytes(r, k->qsrc, sizeof(k->qsrc));
@@ -351,13 +355,13 @@ static void i8042_restore(uam_device *d, uam_state_reader *r)
 }
 
 static const uam_device_ops data_ops = {
-    .type = "pc,8042-kbc", .impl_min = 1, .impl_max = 1,
-    .read = data_read, .write = data_wr, .reset = i8042_reset, .destroy = i8042_destroy,
-    .save = i8042_save, .restore = i8042_restore,
+    .brick = { .kind = UAM_KIND_DEVICE, .type = "pc,8042-kbc", .reset = i8042_reset,
+               .save = i8042_save, .restore = i8042_restore, .destroy = i8042_destroy },
+    .impl_min = 1, .impl_max = 1, .read = data_read, .write = data_wr,
 };
 static const uam_device_ops cmd_ops = {
-    .type = "pc,8042-kbc-cmd", .impl_min = 1, .impl_max = 1,
-    .read = cmd_read, .write = cmd_wr, .flags = UAM_DEVICE_STATELESS,
+    .brick = { .kind = UAM_KIND_DEVICE, .type = "pc,8042-kbc-cmd", .flags = UAM_BRICK_STATELESS },
+    .impl_min = 1, .impl_max = 1, .read = cmd_read, .write = cmd_wr,
 };
 
 uam_device *uam_i8042_create(const char *name)
@@ -371,7 +375,7 @@ uam_device *uam_i8042_create(const char *name)
     uam_signal_init(&k->aux_irq);
     uam_signal_init(&k->reset);
     uam_signal_init(&k->a20);
-    i8042_reset(&k->dev);
+    i8042_reset(&k->dev.brick, UAM_RESET_SYSTEM);
     return &k->dev;
 }
 

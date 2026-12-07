@@ -88,18 +88,21 @@ static uam_status intc_write(uam_device *d, uint64_t off, unsigned size, uint64_
     return UAM_OK;   /* IRR and ICR are read-only */
 }
 
-static void intc_reset(uam_device *d)
+static void intc_reset(uam_brick *brick, uam_reset_kind kind)
 {
+    uam_device *d = uam_device_of(brick);
+    (void)kind;
     avr32_intc *c = to_intc(d);
     for (unsigned g = 0; g < c->n_groups; g++)
         c->ipr[g] = 0;   /* the requests are the inputs' levels: they stay */
     update(c);
 }
 
-static void intc_destroy(uam_device *d) { free(to_intc(d)); }
+static void intc_destroy(uam_brick *brick) { free(to_intc(uam_device_of(brick))); }
 
-static void intc_save(uam_device *d, uam_state_writer *w)
+static void intc_save(uam_brick *brick, uam_state_writer *w)
 {
+    uam_device *d = uam_device_of(brick);
     avr32_intc *c = to_intc(d);
     uam_state_put_u32(w, c->n_groups);
     for (unsigned g = 0; g < c->n_groups; g++) {
@@ -110,8 +113,9 @@ static void intc_save(uam_device *d, uam_state_writer *w)
         uam_state_put_signal(w, &c->out[l]);
 }
 
-static void intc_restore(uam_device *d, uam_state_reader *r)
+static void intc_restore(uam_brick *brick, uam_state_reader *r)
 {
+    uam_device *d = uam_device_of(brick);
     avr32_intc *c = to_intc(d);
     uam_state_expect_u32(r, c->n_groups, "AVR32 INTC group count");
     if (!uam_state_ok(r))
@@ -125,14 +129,11 @@ static void intc_restore(uam_device *d, uam_state_reader *r)
 }
 
 static const uam_device_ops intc_ops = {
-    .type = "avr32,intc",
+    .brick = { .kind = UAM_KIND_DEVICE, .type = "avr32,intc", .reset = intc_reset,
+               .save = intc_save, .restore = intc_restore, .destroy = intc_destroy },
     .endian = UAM_ACC_BE,   /* the registers of a big-endian processor's peripheral bus */
     .read = intc_read,
     .write = intc_write,
-    .reset = intc_reset,
-    .destroy = intc_destroy,
-    .save = intc_save,
-    .restore = intc_restore,
 };
 
 uam_device *uam_avr32_intc_create(const char *name, unsigned n_groups)

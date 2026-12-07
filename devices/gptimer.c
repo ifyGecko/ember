@@ -93,8 +93,10 @@ static uam_status gpt_write(uam_device *d, uint64_t off, unsigned size, uint64_t
     return gpt_write_masked(d, off, size, val, 0xFFFFFFFFu);
 }
 
-static void gpt_reset(uam_device *d)
+static void gpt_reset(uam_brick *brick, uam_reset_kind kind)
 {
+    uam_device *d = uam_device_of(brick);
+    (void)kind;
     gptimer *g = to_gpt(d);
     uam_timer_cancel(g->sched, &g->t);
     g->ctrl = g->status = g->load = 0;
@@ -102,15 +104,17 @@ static void gpt_reset(uam_device *d)
     update_irq(g);
 }
 
-static void gpt_destroy(uam_device *d)
+static void gpt_destroy(uam_brick *brick)
 {
+    uam_device *d = uam_device_of(brick);
     gptimer *g = to_gpt(d);
     uam_timer_cancel(g->sched, &g->t);
     free(g);
 }
 
-static void gpt_save(uam_device *d, uam_state_writer *w)
+static void gpt_save(uam_brick *brick, uam_state_writer *w)
 {
+    uam_device *d = uam_device_of(brick);
     gptimer *g = to_gpt(d);
     uam_state_put_u32(w, g->ctrl);
     uam_state_put_u32(w, g->status);
@@ -120,8 +124,9 @@ static void gpt_save(uam_device *d, uam_state_writer *w)
     uam_state_put_timer(w, &g->t);
 }
 
-static void gpt_restore(uam_device *d, uam_state_reader *r)
+static void gpt_restore(uam_brick *brick, uam_state_reader *r)
 {
+    uam_device *d = uam_device_of(brick);
     gptimer *g = to_gpt(d);
     g->ctrl = uam_state_get_u32(r);
     g->status = uam_state_get_u32(r);
@@ -132,9 +137,10 @@ static void gpt_restore(uam_device *d, uam_state_reader *r)
 }
 
 static const uam_device_ops gpt_ops = {
-    .type = "uam,gptimer", .impl_min = 4, .impl_max = 4,
-    .read = gpt_read, .peek = gpt_read, .write = gpt_write, .write_masked = gpt_write_masked,
-    .reset = gpt_reset, .destroy = gpt_destroy, .save = gpt_save, .restore = gpt_restore,
+    .brick = { .kind = UAM_KIND_DEVICE, .type = "uam,gptimer", .reset = gpt_reset,
+               .save = gpt_save, .restore = gpt_restore, .destroy = gpt_destroy },
+    .impl_min = 4, .impl_max = 4, .read = gpt_read, .peek = gpt_read, .write = gpt_write,
+    .write_masked = gpt_write_masked,
 };
 
 uam_device *uam_gptimer_create(const char *name, uam_sched *sched)

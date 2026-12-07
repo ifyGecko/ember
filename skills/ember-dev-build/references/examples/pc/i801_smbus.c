@@ -95,7 +95,8 @@ static void transact(i801 *s)
         }
         default:
             st = ST_FAILED;
-            uam_log(UAM_LOG_WARN, "i801-smbus", "%s: SMBus command %u not modelled", s->dev.name, cmd);
+            uam_log(UAM_LOG_WARN, "i801-smbus", "%s: SMBus command %u not modelled",
+                    s->dev.brick.name, cmd);
         }
     }
     s->regs[HST_CNT] &= (uint8_t)~CNT_START;
@@ -129,32 +130,37 @@ static uam_status io_write(uam_device *d, uint64_t off, unsigned size, uint64_t 
     return UAM_OK;
 }
 
-static void smb_reset(uam_device *d)
+static void smb_reset(uam_brick *brick, uam_reset_kind kind)
 {
+    uam_device *d = uam_device_of(brick);
+    (void)kind;
     i801 *s = from_dev(d);
     memset(s->regs, 0, sizeof(s->regs));
     memset(s->ptr, 0, sizeof(s->ptr));
     s->page = 0;
 }
 
-static void smb_destroy(uam_device *d)
+static void smb_destroy(uam_brick *brick)
 {
+    uam_device *d = uam_device_of(brick);
     i801 *s = from_dev(d);
     for (unsigned i = 0; i < SPD_N; i++)
         free(s->spd[i]);
     free(s);
 }
 
-static void smb_save(uam_device *d, uam_state_writer *w)
+static void smb_save(uam_brick *brick, uam_state_writer *w)
 {
+    uam_device *d = uam_device_of(brick);
     i801 *s = from_dev(d);
     uam_state_put_bytes(w, s->regs, sizeof(s->regs));
     uam_state_put_u8(w, s->page);
     uam_state_put_bytes(w, s->ptr, sizeof(s->ptr));
 }
 
-static void smb_restore(uam_device *d, uam_state_reader *r)
+static void smb_restore(uam_brick *brick, uam_state_reader *r)
 {
+    uam_device *d = uam_device_of(brick);
     i801 *s = from_dev(d);
     uam_state_get_bytes(r, s->regs, sizeof(s->regs));
     s->page = uam_state_get_u8(r) & 1;
@@ -162,12 +168,13 @@ static void smb_restore(uam_device *d, uam_state_reader *r)
 }
 
 static const uam_device_ops smb_ops = {
-    .type = "intel,i801-smbus", .reset = smb_reset, .destroy = smb_destroy,
-    .save = smb_save, .restore = smb_restore,
+    .brick = { .kind = UAM_KIND_DEVICE, .type = "intel,i801-smbus", .reset = smb_reset,
+               .save = smb_save, .restore = smb_restore, .destroy = smb_destroy },
 };
 static const uam_device_ops io_ops = {
-    .type = "intel,i801-smbus-io", .impl_min = 1, .impl_max = 1,
-    .read = io_read, .write = io_write, .flags = UAM_DEVICE_STATELESS,   /* saved by its owner */
+    .brick = { .kind = UAM_KIND_DEVICE, .type = "intel,i801-smbus-io",
+               .flags = UAM_BRICK_STATELESS },                 /* saved by its owner */
+    .impl_min = 1, .impl_max = 1, .read = io_read, .write = io_write,
 };
 
 uam_device *i801_smbus_create(const char *name, uint16_t vendor, uint16_t device)

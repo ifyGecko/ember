@@ -291,7 +291,7 @@ static reg *reg_get(mmio_stub *s, uint64_t off, bool is_write, unsigned size)
         if (!s->full_warned) {
             s->full_warned = true;
             uam_log(UAM_LOG_WARN, "mmio-stub", "%s: more than %u registers used; no longer "
-                    "tracking new ones", s->dev.name, REGS_MAX);
+                    "tracking new ones", s->dev.brick.name, REGS_MAX);
         }
         return NULL;
     }
@@ -306,8 +306,9 @@ static reg *reg_get(mmio_stub *s, uint64_t off, bool is_write, unsigned size)
     uam_mmio_rule_describe(&s->rule, how, sizeof(how));
     char at[80];
     uam_origin_format(at, sizeof(at));   /* the accessing instruction */
-    uam_log(UAM_LOG_INFO, "mmio-stub", "%s (%s): first %s of %u bytes at 0x%llx%s", s->dev.name,
-            how, is_write ? "write" : "read", size, (unsigned long long)(s->rule.addr + off), at);
+    uam_log(UAM_LOG_INFO, "mmio-stub", "%s (%s): first %s of %u bytes at 0x%llx%s",
+            s->dev.brick.name, how, is_write ? "write" : "read", size,
+            (unsigned long long)(s->rule.addr + off), at);
     return r;
 }
 
@@ -346,19 +347,21 @@ static uam_status stub_write(uam_device *d, uint64_t off, unsigned size, uint64_
     return stub_write_masked(d, off, size, v, uam_mask(size * 8));
 }
 
-static void stub_destroy(uam_device *d)
+static void stub_destroy(uam_brick *brick)
 {
+    uam_device *d = uam_device_of(brick);
     mmio_stub *s = to_stub(d);
     if (s->reads || s->writes)
         uam_log(UAM_LOG_INFO, "mmio-stub", "%s: %llu reads, %llu writes, %u registers",
-                s->dev.name, (unsigned long long)s->reads, (unsigned long long)s->writes,
+                s->dev.brick.name, (unsigned long long)s->reads, (unsigned long long)s->writes,
                 (unsigned)s->n_regs);
     free(s->regs);
     free(s);
 }
 
-static void stub_save(uam_device *d, uam_state_writer *w)
+static void stub_save(uam_brick *brick, uam_state_writer *w)
 {
+    uam_device *d = uam_device_of(brick);
     mmio_stub *s = to_stub(d);
     uam_state_put_u64(w, s->reads);
     uam_state_put_u64(w, s->writes);
@@ -371,8 +374,9 @@ static void stub_save(uam_device *d, uam_state_writer *w)
     }
 }
 
-static void stub_restore(uam_device *d, uam_state_reader *r)
+static void stub_restore(uam_brick *brick, uam_state_reader *r)
 {
+    uam_device *d = uam_device_of(brick);
     mmio_stub *s = to_stub(d);
     uint64_t reads = uam_state_get_u64(r), writes = uam_state_get_u64(r);
     uint32_t n = uam_state_get_u32(r);
@@ -407,8 +411,10 @@ static void stub_restore(uam_device *d, uam_state_reader *r)
     }
 }
 
-static void stub_reset(uam_device *d)
+static void stub_reset(uam_brick *brick, uam_reset_kind kind)
 {
+    uam_device *d = uam_device_of(brick);
+    (void)kind;
     /* Power-on: registers forget what was written (the access log is kept). */
     mmio_stub *s = to_stub(d);
     for (uint32_t i = 0; i < s->cap; i++)
@@ -416,10 +422,10 @@ static void stub_reset(uam_device *d)
 }
 
 #define STUB_OPS(w) {                                                           \
-        .type = "uam,mmio-stub", .impl_min = (w), .impl_max = (w),              \
+        .brick = { .kind = UAM_KIND_DEVICE, .type = "uam,mmio-stub", .reset = stub_reset, \
+                   .save = stub_save, .restore = stub_restore, .destroy = stub_destroy }, \
+        .impl_min = (w), .impl_max = (w),                                       \
         .read = stub_read, .write = stub_write, .write_masked = stub_write_masked, \
-        .reset = stub_reset, .destroy = stub_destroy,                           \
-        .save = stub_save, .restore = stub_restore,                             \
     }
 
 static const uam_device_ops stub_ops[4] = { STUB_OPS(1), STUB_OPS(2), STUB_OPS(4), STUB_OPS(8) };

@@ -493,8 +493,10 @@ static uam_status dir_write(uam_device *dv, uint64_t off, unsigned size, uint64_
 
 /* ---- lifecycle -------------------------------------------------------------------- */
 
-static void fdc_reset(uam_device *dv)
+static void fdc_reset(uam_brick *brick, uam_reset_kind kind)
 {
+    uam_device *dv = uam_device_of(brick);
+    (void)kind;
     fdc *f = from_dev(dv);
     f->dor = 0;                                          /* held in reset until the BIOS releases it */
     f->dsr = f->ccr = f->config = f->precomp = f->perp = 0;
@@ -511,10 +513,11 @@ static void fdc_reset(uam_device *dv)
     update_irq(f);
 }
 
-static void fdc_destroy(uam_device *dv) { free(from_dev(dv)); }
+static void fdc_destroy(uam_brick *brick) { free(from_dev(uam_device_of(brick))); }
 
-static void fdc_save(uam_device *dv, uam_state_writer *w)
+static void fdc_save(uam_brick *brick, uam_state_writer *w)
 {
+    uam_device *dv = uam_device_of(brick);
     fdc *f = from_dev(dv);
     const uint8_t b[] = { f->dor, f->dsr, f->ccr, f->specify[0], f->specify[1], f->config,
                           f->precomp, f->perp, f->lock, f->ndma, f->phase, f->ncmd, f->want,
@@ -532,8 +535,9 @@ static void fdc_save(uam_device *dv, uam_state_writer *w)
         uam_blockdev_save(f->d[i].bd, w);
 }
 
-static void fdc_restore(uam_device *dv, uam_state_reader *r)
+static void fdc_restore(uam_brick *brick, uam_state_reader *r)
 {
+    uam_device *dv = uam_device_of(brick);
     fdc *f = from_dev(dv);
     uint8_t b[32];
     uam_state_get_bytes(r, b, sizeof(b));
@@ -555,12 +559,13 @@ static void fdc_restore(uam_device *dv, uam_state_reader *r)
 }
 
 static const uam_device_ops regs_ops = {
-    .type = "pc,82077-fdc", .impl_min = 1, .impl_max = 1, .read = regs_read, .write = regs_write,
-    .reset = fdc_reset, .destroy = fdc_destroy, .save = fdc_save, .restore = fdc_restore,
+    .brick = { .kind = UAM_KIND_DEVICE, .type = "pc,82077-fdc", .reset = fdc_reset,
+               .save = fdc_save, .restore = fdc_restore, .destroy = fdc_destroy },
+    .impl_min = 1, .impl_max = 1, .read = regs_read, .write = regs_write,
 };
 static const uam_device_ops dir_ops = {
-    .type = "pc,82077-fdc-dir", .impl_min = 1, .impl_max = 1, .read = dir_read, .write = dir_write,
-    .flags = UAM_DEVICE_STATELESS,
+    .brick = { .kind = UAM_KIND_DEVICE, .type = "pc,82077-fdc-dir", .flags = UAM_BRICK_STATELESS },
+    .impl_min = 1, .impl_max = 1, .read = dir_read, .write = dir_write,
 };
 
 uam_device *uam_fdc_create(const char *name, uam_device *dma, unsigned dma_channel)
@@ -575,7 +580,7 @@ uam_device *uam_fdc_create(const char *name, uam_device *dma, unsigned dma_chann
     uam_signal_init(&f->irq);
     f->dma = dma;
     f->chan = dma_channel;
-    fdc_reset(&f->dev);
+    fdc_reset(&f->dev.brick, UAM_RESET_SYSTEM);
     return &f->dev;
 }
 

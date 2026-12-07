@@ -30,25 +30,29 @@ static uam_status ipi_write(uam_device *d, uint64_t off, unsigned size, uint64_t
     return UAM_OK;
 }
 
-static void ipi_reset(uam_device *d)
+static void ipi_reset(uam_brick *brick, uam_reset_kind kind)
 {
+    uam_device *d = uam_device_of(brick);
+    (void)kind;
     ipi *p = to_ipi(d);
     for (unsigned i = 0; i < p->n; i++)
         uam_signal_set(&p->line[i], 0);
 }
 
-static void ipi_destroy(uam_device *d) { free(to_ipi(d)); }
+static void ipi_destroy(uam_brick *brick) { free(to_ipi(uam_device_of(brick))); }
 
-static void ipi_save(uam_device *d, uam_state_writer *w)
+static void ipi_save(uam_brick *brick, uam_state_writer *w)
 {
+    uam_device *d = uam_device_of(brick);
     ipi *p = to_ipi(d);
     uam_state_put_u32(w, p->n);
     for (unsigned i = 0; i < p->n; i++)
         uam_state_put_signal(w, &p->line[i]);
 }
 
-static void ipi_restore(uam_device *d, uam_state_reader *r)
+static void ipi_restore(uam_brick *brick, uam_state_reader *r)
 {
+    uam_device *d = uam_device_of(brick);
     ipi *p = to_ipi(d);
     uam_state_expect_u32(r, p->n, "ipi processor count");
     for (unsigned i = 0; i < p->n; i++)
@@ -56,9 +60,9 @@ static void ipi_restore(uam_device *d, uam_state_reader *r)
 }
 
 static const uam_device_ops ipi_ops = {
-    .type = "uam,ipi", .impl_min = 4, .impl_max = 4,
-    .read = ipi_read, .write = ipi_write, .reset = ipi_reset, .destroy = ipi_destroy,
-    .save = ipi_save, .restore = ipi_restore,
+    .brick = { .kind = UAM_KIND_DEVICE, .type = "uam,ipi", .reset = ipi_reset, .save = ipi_save,
+               .restore = ipi_restore, .destroy = ipi_destroy },
+    .impl_min = 4, .impl_max = 4, .read = ipi_read, .write = ipi_write,
 };
 
 uam_device *uam_ipi_create(const char *name, unsigned n_cpus)

@@ -604,7 +604,7 @@ static uam_device *add_clint(uam_machine *m, unsigned harts)
 {
     uam_device *d = uam_clint_create_harts("clint", &m->sched, harts);
     CHECK(d != NULL, "CLINT");
-    uam_machine_add_device(m, d);
+    CHECK(uam_machine_add_device(m, d) == UAM_OK, "place the device");
     CHECK(uam_bus_map_mmio(&m->bus, "clint", CLINT, UAM_CLINT_SIZE, d) == UAM_OK, "map CLINT");
     uam_signal_connect(uam_clint_msip_line(d), uam_cpu_irq_sink, &m->cpu, MSI);
     uam_signal_connect(uam_clint_mtip_line(d), uam_cpu_irq_sink, &m->cpu, MTI);
@@ -614,10 +614,10 @@ static uam_device *add_clint(uam_machine *m, unsigned harts)
 static uint64_t dev_rd(uam_device *d, uint64_t off, unsigned size)
 {
     uint64_t v = 0xBAD;
-    CHECK(d->ops->read(d, off, size, &v) == UAM_OK, "read 0x%llx", (unsigned long long)off);
+    CHECK(uam_device_ops_of(d)->read(d, off, size, &v) == UAM_OK, "read 0x%llx", (unsigned long long)off);
     return v;
 }
-static void dev_wr(uam_device *d, uint64_t off, unsigned size, uint64_t v) { d->ops->write(d, off, size, v); }
+static void dev_wr(uam_device *d, uint64_t off, unsigned size, uint64_t v) { uam_device_ops_of(d)->write(d, off, size, v); }
 
 /* MRET sets MIE again while an interrupt is pending: it is taken at once, also by
  * native code that has linked the MRET's exit to the interrupted loop. The handler
@@ -677,7 +677,7 @@ static void test_clint(void)
     uam_machine m;
     CHECK(uam_machine_init(&m, &uam_isa_rv32) == UAM_OK, "init");
     uam_device *d = uam_clint_create_harts("clint", &m.sched, 2);
-    uam_machine_add_device(&m, d);
+    CHECK(uam_machine_add_device(&m, d) == UAM_OK, "place the device");
     uam_machine_reset(&m, 0);
     uam_signal *msip0 = uam_clint_hart_msip_line(d, 0), *msip1 = uam_clint_hart_msip_line(d, 1);
     uam_signal *mtip0 = uam_clint_hart_mtip_line(d, 0), *mtip1 = uam_clint_hart_mtip_line(d, 1);
@@ -722,7 +722,7 @@ static void test_plic(void)
     CHECK(uam_machine_init(&m, &uam_isa_rv32) == UAM_OK, "init");
     CHECK(uam_plic_create("x", 1, 1) == NULL && uam_plic_create("x", 8, 0) == NULL, "bad PLIC shapes refused");
     uam_device *p = uam_plic_create("plic", 40, 2);
-    uam_machine_add_device(&m, p);
+    CHECK(uam_machine_add_device(&m, p) == UAM_OK, "place the device");
     uam_machine_reset(&m, 0);
     uam_signal *c0 = uam_plic_context_line(p, 0), *c1 = uam_plic_context_line(p, 1);
     CHECK(c0 && c1 && !uam_plic_context_line(p, 2), "two contexts");

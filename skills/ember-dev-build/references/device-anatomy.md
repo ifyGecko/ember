@@ -31,20 +31,27 @@ typedef struct soc_uart {
 } soc_uart;
 
 static const uam_device_ops soc_uart_ops = {
-    .type = "soc-uart",
+    .brick = {                    /* what every brick owes the machine (uam/brick.h) */
+        .kind = UAM_KIND_DEVICE,
+        .type = "soc-uart",
+        .reset = uart_reset,      /* machine reset: back to power-on values */
+        .destroy = uart_destroy,  /* free; detach from chardev/netdev; cancel timers */
+        .save = uart_save,        /* snapshots: write the state (uam/state.h) ... */
+        .restore = uart_restore,  /* ... and read it back in the same order */
+        /* .flags = UAM_BRICK_STATELESS   instead of save/restore, only if it holds no state */
+        /* .describe: optional, its state as text lines, for the monitor's "dev NAME" (below) */
+    },
     .endian = UAM_ACC_BE,         /* the registers' byte order (include "uam/access.h") */
     .impl_min = 4, .impl_max = 4, /* the access sizes the model implements */
     .read = uart_read,            /* (dev, off, size, *val): off is relative to the mapped base */
     .write = uart_write,
     .write_masked = uart_write_masked, /* byte stores into a wider register (see below) */
-    .reset = uart_reset,          /* machine reset: back to power-on values */
-    .destroy = uart_destroy,      /* free; detach from chardev/netdev; cancel timers */
-    .save = uart_save,            /* snapshots: write the state (uam/state.h) ... */
-    .restore = uart_restore,      /* ... and read it back in the same order */
-    /* .flags = UAM_DEVICE_STATELESS   instead of save/restore, only if it holds no state */
     /* .peek: optional side-effect-free read, so --dump-mem and gdb can read the region */
-    /* .describe: optional, its state as text lines, for the monitor's "dev NAME" (below) */
 };
+
+/* The base ops take the brick: uam_device_of(brick) is the device. */
+static void uart_reset(uam_brick *brick, uam_reset_kind kind);
+static void uart_save(uam_brick *brick, uam_state_writer *w);
 
 uam_device *soc_uart_create(const char *name, uam_chardev *cd);   /* calloc + uam_device_init */
 uam_signal *soc_uart_irq_line(uam_device *dev);                   /* lines for the board */
@@ -53,7 +60,10 @@ uam_signal *soc_uart_irq_line(uam_device *dev);                   /* lines for t
 The header exports only the create function, the line accessors, input sink functions and a
 `SIZE` constant. (The example's `soc_uart_feed` is used by the ember-fuzz skill; ignore it
 during bring-up.) The board maps it (`uam_bus_map_mmio`), adds it to the machine (so it is
-reset and destroyed with it) and wires its lines. Read `examples/soc_uart.c` in full once:
+reset and destroyed with it) and wires its lines. A device's name is unique in its machine
+and is `[a-z0-9_.-]+`: `uam_machine_add_device` refuses another (`UAM_ERR_EXISTS`, naming
+both), and the processors (`hart0` ..), the address space (`bus`) and the clock (`clock`)
+hold names too. Its snapshot record is `dev/` and its name. Read `examples/soc_uart.c` in full once:
 every device follows that shape.
 
 Write a device from what the firmware does to it, not from a guess: `--trace mmio
@@ -66,7 +76,7 @@ registers to model at all, which are plain configuration storage, which are poll
 that wants to say which code touched it (a first-access log) appends `uam_origin_format()`
 (`uam/common.h`: " pc=0x... icount=N"); it never asks for the processor itself.
 
-**Give it a `describe`.** `describe(dev, line, ctx)` calls `line(ctx, text)` once per line
+**Give it a `describe`.** `describe(brick, line, ctx)` calls `line(ctx, text)` once per line
 of text saying what state the model is in (registers by name, FIFO fill, what is pending,
 the mode it is in); it must change nothing. The monitor's `dev NAME` prints it
 (`monitor.md`), so on a live run "what does the model think?" is one command instead of a
@@ -97,7 +107,7 @@ print and a rebuild. Ember's 16550 (`devices/uart16550.c`, `uart_describe`) is t
 ### Snapshots: every device saves its state
 Ember snapshots a whole machine (`--save-snapshot`, `--snapshot-at`; ember's fuzz harness
 is built on them), and taking one **fails, naming the device, if any device has neither
-`save`/`restore` nor `UAM_DEVICE_STATELESS`**. Write both when you create the device, not later: the same
+`save`/`restore` nor `UAM_BRICK_STATELESS`**. Write both when you create the device, not later: the same
 iteration that adds a register adds it to the stream. `examples/soc_uart.c` and
 `examples/soc_timer.c` are the patterns.
 

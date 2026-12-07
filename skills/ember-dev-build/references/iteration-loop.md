@@ -118,7 +118,7 @@ trace and probe, and when to use which):
 | `[warn] unimp: win+0xOFF (0xPHYS): first read/write ... pc=0x.. icount=N` | first access to each offset of a catch-all window, with the instruction that made it (decompile it) |
 | `[warn] unimp:   win+0xOFF: R reads, W writes (last 0x..)` | per-window hottest offsets, printed at exit: polls |
 | `[warn] unknown-mmio: first read ... at 0xADDR pc=0x.. icount=N` | an address no window or device covers (a write shows its value), and who touched it |
-| `[info] mmio-stub: rule@0xADDR (fixed:0x1): first read ...` | `-v`: first access to each register an `--mmio-rule` answers; a per-rule summary at exit |
+| `[info] mmio-stub: ruleN-0xADDR (fixed:0x1): first read ...` | `-v`: first access to each register an `--mmio-rule` answers; a per-rule summary at exit |
 | `[error] snapshot: device X ... has no save/restore` | a device that does not take part in snapshots (`device-anatomy.md`) |
 | `[error] abi: ...` (exit 2) | board and libuam built from different ember headers: `scripts/build-ember.sh` |
 | `exc: kind=K (NAME) pc=.. cause=.. tval=.. icount=N` | `--trace exc`: every synchronous exception (kind 0 = `trap`, a guest trap; 2/3 = `load-fault`/`store-fault`; cause is ISA-defined: the MIPS ExcCode, RISC-V mcause, x86 vector, ...; `uam/isa/*.h`) |
@@ -176,7 +176,7 @@ Read in **time order**: `log_summary.py` lists first events top-down, then how t
 | exit 2, no `abi:` line | a setup error before the run: a bad option or value, an unknown trace kind, a `--log-pc` register the ISA does not have, an image that cannot be loaded | the `uam-run:` line says which |
 | exit 1 to 123 | the firmware's own status through a finisher device (a status outside that range is reported as 1) | the firmware's meaning of it |
 | exit 2 with `abi:` errors | the runner was linked against a libuam built from other headers | `scripts/build-ember.sh` (rebuilds both) |
-| `--save-snapshot` fails: `device X has no save/restore` | a device without snapshot support | add `save`/`restore` (or `UAM_DEVICE_STATELESS`) |
+| `--save-snapshot` fails: `device X has no save/restore` | a device without snapshot support | add `save`/`restore` (or `UAM_BRICK_STATELESS`) |
 
 ## (3) Explain it from the firmware
 - Decompile the function at the faulting pc or the polling site (Ghidra MCP

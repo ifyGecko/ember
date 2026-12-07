@@ -47,9 +47,11 @@ static uam_status attach(uam_machine *m, uam_device *dev, uint64_t base, uint64_
 {
     if (!dev)
         return UAM_ERR_NOMEM;
-    uam_machine_add_device(m, dev);
+    uam_status st = uam_machine_add_device(m, dev);
+    if (st != UAM_OK)
+        return st;
     uam_map_attrs attrs = { .endian = m->cpu.isa->default_endian };
-    return uam_bus_map_mmio_ex(&m->bus, dev->name, base, size, dev, &attrs);
+    return uam_bus_map_mmio_ex(&m->bus, dev->brick.name, base, size, dev, &attrs);
 }
 
 static uam_status build(uam_machine *m, const uam_board_config *cfg, const uam_isa *isa,
@@ -111,7 +113,8 @@ static uam_status build(uam_machine *m, const uam_board_config *cfg, const uam_i
                                                                   : UAM_UNKNOWN_POLICY_ZERO);
         if (!um)
             return UAM_ERR_NOMEM;
-        uam_machine_add_device(m, um);
+        if ((st = uam_machine_add_device(m, um)) != UAM_OK)
+            return st;
         uam_bus_set_unmapped(&m->bus, um);
     }
 

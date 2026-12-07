@@ -150,8 +150,10 @@ static uam_status plic_write(uam_device *d, uint64_t off, unsigned size, uint64_
     return UAM_OK;
 }
 
-static void plic_reset(uam_device *d)
+static void plic_reset(uam_brick *brick, uam_reset_kind kind)
 {
+    uam_device *d = uam_device_of(brick);
+    (void)kind;
     plic *p = to_plic(d);
     unsigned w = WORDS(p->n_sources);
     for (unsigned s = 0; s < p->n_sources; s++)
@@ -167,8 +169,9 @@ static void plic_reset(uam_device *d)
     update(p);
 }
 
-static void plic_destroy(uam_device *d)
+static void plic_destroy(uam_brick *brick)
 {
+    uam_device *d = uam_device_of(brick);
     plic *p = to_plic(d);
     free(p->priority);
     free(p->level);
@@ -192,8 +195,9 @@ static void get_words(uam_state_reader *r, uint32_t *v, unsigned n)
         v[i] = uam_state_get_u32(r);
 }
 
-static void plic_save(uam_device *d, uam_state_writer *w)
+static void plic_save(uam_brick *brick, uam_state_writer *w)
 {
+    uam_device *d = uam_device_of(brick);
     plic *p = to_plic(d);
     const unsigned words = WORDS(p->n_sources);
     uam_state_put_u32(w, p->n_sources);
@@ -208,8 +212,9 @@ static void plic_save(uam_device *d, uam_state_writer *w)
         uam_state_put_signal(w, &p->out[c]);
 }
 
-static void plic_restore(uam_device *d, uam_state_reader *r)
+static void plic_restore(uam_brick *brick, uam_state_reader *r)
 {
+    uam_device *d = uam_device_of(brick);
     plic *p = to_plic(d);
     const unsigned words = WORDS(p->n_sources);
     uam_state_expect_u32(r, p->n_sources, "PLIC source count");
@@ -227,13 +232,10 @@ static void plic_restore(uam_device *d, uam_state_reader *r)
 }
 
 static const uam_device_ops plic_ops = {
-    .type = "riscv,plic0",
+    .brick = { .kind = UAM_KIND_DEVICE, .type = "riscv,plic0", .reset = plic_reset,
+               .save = plic_save, .restore = plic_restore, .destroy = plic_destroy },
     .read = plic_read,
     .write = plic_write,
-    .reset = plic_reset,
-    .destroy = plic_destroy,
-    .save = plic_save,
-    .restore = plic_restore,
 };
 
 uam_device *uam_plic_create(const char *name, unsigned n_sources, unsigned n_contexts)
@@ -257,7 +259,7 @@ uam_device *uam_plic_create(const char *name, unsigned n_sources, unsigned n_con
     p->out = calloc(n_contexts, sizeof(uam_signal));
     if (!p->priority || !p->level || !p->pending || !p->in_service || !p->enable
         || !p->threshold || !p->out) {
-        plic_destroy(&p->dev);
+        plic_destroy(&p->dev.brick);
         return NULL;
     }
     for (unsigned c = 0; c < n_contexts; c++)

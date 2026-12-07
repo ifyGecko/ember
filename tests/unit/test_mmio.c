@@ -96,11 +96,12 @@ static uam_status real_write(uam_device *d, uint64_t off, unsigned size, uint64_
     return UAM_OK;
 }
 
-static void real_destroy(uam_device *d) { free(d); }
+static void real_destroy(uam_brick *brick) { free(uam_device_of(brick)); }
 
 static const uam_device_ops real_ops = {
-    .type = "test,real", .endian = UAM_ACC_BE, .read = real_read, .write = real_write,
-    .destroy = real_destroy, .flags = UAM_DEVICE_STATELESS,
+    .brick = { .kind = UAM_KIND_DEVICE, .type = "test,real", .flags = UAM_BRICK_STATELESS,
+               .destroy = real_destroy },
+    .endian = UAM_ACC_BE, .read = real_read, .write = real_write,
 };
 
 static void build(uam_machine *m)
@@ -110,10 +111,10 @@ static void build(uam_machine *m)
     CHECK(uam_bus_map_ram(&m->bus, "ram", 0, 1u << 20) == UAM_OK, "map ram");
     uam_device *real = calloc(1, sizeof(*real));
     uam_device_init(real, &real_ops, "real");
-    uam_machine_add_device(m, real);
+    CHECK(uam_machine_add_device(m, real) == UAM_OK, "place the device");
     CHECK(uam_bus_map_mmio(&m->bus, "real", DEV_PHYS, 0x100, real) == UAM_OK, "map real device");
     uam_device *win = uam_unimp_create("block", BLOCK_PHYS);
-    uam_machine_add_device(m, win);
+    CHECK(uam_machine_add_device(m, win) == UAM_OK, "place the device");
     CHECK(uam_bus_map_mmio_ex(&m->bus, "block", BLOCK_PHYS, 0x10000, win,
                               &(uam_map_attrs){ .prio = UAM_PRIO_BACKGROUND }) == UAM_OK,
           "map catch-all window");
@@ -222,12 +223,14 @@ static void test_policies(void)
     EQ64(rd(&m, 0x1F004002, 1, NULL), 0x11, "a new input starts over");
 
     /* counters */
-    for (uam_device *d = m.devices; d; d = d->next)
-        if (d->ops->type && !strcmp(d->ops->type, "uam,mmio-stub")
+    for (uam_brick *b = uam_machine_next(&m, NULL); b; b = uam_machine_next(&m, b)) {
+        uam_device *d = uam_brick_device(b);
+        if (d && !strcmp(uam_brick_type_name(b), "uam,mmio-stub")
             && uam_mmio_stub_rule(d)->addr == 0x1F001000) {
             EQ64(uam_mmio_stub_reads(d), 5, "reads counted");
             EQ64(uam_mmio_stub_writes(d), 1, "writes counted");
         }
+    }
 
     uam_machine_fini(&m);
     uam_mmio_input_free(in);

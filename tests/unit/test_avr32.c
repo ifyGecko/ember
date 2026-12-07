@@ -639,7 +639,7 @@ static void test_board(void)
         CHECK(uam_board_avr32_ref.build(&m, &cfg) == UAM_OK, "build avr32-ref");
         EQ64(m.cpu.pc, b ? 0xA0000000u : 0x80000000u, "the reset address");
         EQ64(arch_b(&m), b, "-o model");
-        uam_device *intc = uam_machine_find_device(&m, "intc");
+        uam_device *intc = uam_brick_device(uam_machine_find(&m, "intc"));
         CHECK(intc != NULL, "the controller");
         if (!intc) {
             uam_machine_fini(&m);

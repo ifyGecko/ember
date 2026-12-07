@@ -242,18 +242,48 @@ static void cmd_reset(uam_monitor_call *c, void *ctx)
     mon_revive(st->mon, "reset");
 }
 
-/* ---- devices ------------------------------------------------------------------------ */
+/* ---- bricks ------------------------------------------------------------------------- */
 
-static void cmd_devices(uam_monitor_call *c, void *ctx)
+/* The brick a command names: `brick`, or `machine/brick` (the machine part must be this
+ * machine's name). NULL, with the reason given to the client, if there is none. */
+static uam_brick *find_brick(uam_monitor_call *c, uam_machine *m, const char *cmd,
+                             const char *path)
+{
+    const char *name = path, *slash = strchr(path, '/');
+    if (slash) {
+        const char *mname = uam_machine_name(m);
+        if ((size_t)(slash - path) != strlen(mname) || strncmp(path, mname, strlen(mname))) {
+            uam_monitor_fail(c, "%s: no machine '%.*s' (this one is '%s')", cmd,
+                             (int)(slash - path), path, mname);
+            return NULL;
+        }
+        name = slash + 1;
+    }
+    uam_brick *b = uam_machine_find(m, name);
+    if (!b)
+        uam_monitor_fail(c, "%s: no brick '%s' (bricks lists them)", cmd, path);
+    return b;
+}
+
+static void cmd_bricks(uam_monitor_call *c, void *ctx)
 {
     mon_state *st = S(ctx);
-    for (const uam_device *d = st->m->devices; d; d = d->next) {
+    uam_machine *m = st->m;
+    for (uam_brick *b = uam_machine_next(m, NULL); b; b = uam_machine_next(m, b)) {
+        const uam_device *d = uam_brick_device(b);
+        if (!d) {
+            uam_monitor_print(c, "%s %s %s%s", uam_kind_name(uam_brick_kind(b)),
+                              uam_brick_type_name(b), uam_brick_name(b),
+                              b->type->describe ? " describe" : "");
+            continue;
+        }
         unsigned regions = 0;
-        for (uint32_t i = 0; i < st->m->bus.n_regions; i++)
-            regions += st->m->bus.regions[i]->dev == d;
-        uam_monitor_print(c, "%s %s regions=%u%s%s", d->name ? d->name : "?",
-                          d->ops->type ? d->ops->type : "?", regions,
-                          d->ops->peek ? " peek" : "", d->ops->describe ? " describe" : "");
+        for (uint32_t i = 0; i < m->bus.n_regions; i++)
+            regions += m->bus.regions[i]->dev == d;
+        uam_monitor_print(c, "%s %s %s regions=%u%s%s", uam_kind_name(uam_brick_kind(b)),
+                          uam_brick_type_name(b) ? uam_brick_type_name(b) : "?",
+                          uam_brick_name(b), regions, uam_device_ops_of(d)->peek ? " peek" : "",
+                          b->type->describe ? " describe" : "");
     }
 }
 
@@ -267,17 +297,20 @@ static void put_line(void *ctx, const char *text)
 static void cmd_dev(uam_monitor_call *c, void *ctx)
 {
     mon_state *st = S(ctx);
-    const char *name = uam_monitor_arg(c, 1);
     if (uam_monitor_argc(c) != 2) {
-        uam_monitor_fail(c, "dev NAME (devices lists them)");
+        uam_monitor_fail(c, "dev [MACHINE/]NAME (bricks lists them)");
         return;
     }
-    uam_device *d = uam_machine_find_device(st->m, name);
+    uam_brick *b = find_brick(c, st->m, "dev", uam_monitor_arg(c, 1));
+    if (!b)
+        return;
+    uam_device *d = uam_brick_device(b);
     if (!d) {
-        uam_monitor_fail(c, "dev: no device '%s' (devices lists them)", name);
+        uam_monitor_fail(c, "dev: '%s' is a %s, not a device", uam_monitor_arg(c, 1),
+                         uam_kind_name(uam_brick_kind(b)));
         return;
     }
-    uam_monitor_field(c, "type", "%s", d->ops->type ? d->ops->type : "?");
+    uam_monitor_field(c, "type", "%s", d->brick.type->type ? d->brick.type->type : "?");
     const uam_bus *bus = &st->m->bus;
     for (uint32_t i = 0; i < bus->n_regions; i++) {
         const uam_region *r = bus->regions[i];
@@ -286,12 +319,12 @@ static void cmd_dev(uam_monitor_call *c, void *ctx)
                               (unsigned long long)r->base, (unsigned long long)r->size, r->prio,
                               r->disabled ? " (disabled)" : "");
     }
-    if (d->ops->describe) {
+    if (d->brick.type->describe) {
         line_ctx lc = { c };
-        d->ops->describe(d, put_line, &lc);
+        d->brick.type->describe(&d->brick, put_line, &lc);
         return;
     }
-    if (!d->ops->peek) {
+    if (!uam_device_ops_of(d)->peek) {
         uam_monitor_print(c, "(the device can neither describe itself nor be read without "
                           "side effects)");
         return;
@@ -302,13 +335,13 @@ static void cmd_dev(uam_monitor_call *c, void *ctx)
         const uam_region *r = bus->regions[i];
         if (r->dev != d)
             continue;
-        unsigned w = d->ops->impl_min ? d->ops->impl_min : 4;
+        unsigned w = uam_device_ops_of(d)->impl_min ? uam_device_ops_of(d)->impl_min : 4;
         if (w > 8)
             w = 8;
         uint64_t n = r->size / w < 64 ? r->size / w : 64;
         for (uint64_t k = 0; k < n; k++) {
             uint64_t v;
-            if (d->ops->peek(d, k * w, w, &v) == UAM_OK)
+            if (uam_device_ops_of(d)->peek(d, k * w, w, &v) == UAM_OK)
                 uam_monitor_print(c, "+0x%03llx 0x%0*llx", (unsigned long long)(k * w),
                                   (int)(2 * w), (unsigned long long)v);
             else
@@ -451,8 +484,9 @@ uam_status mon_add_state_commands(uam_monitor *mon)
           UAM_MONITOR_CHANGES },
         { "reset", "[system|cpu]", "reset the machine (or the processors only), as the guest "
           "asking would", cmd_reset, UAM_MONITOR_CHANGES },
-        { "devices", "", "the machine's devices: name, type, regions mapped", cmd_devices, 0 },
-        { "dev", "NAME", "one device: its regions, and what state it is in", cmd_dev, 0 },
+        { "bricks", "", "the machine's bricks: kind, type, name; a device's regions", cmd_bricks,
+          0 },
+        { "dev", "[MACHINE/]NAME", "one device: its regions, and what state it is in", cmd_dev, 0 },
         { "heap", "[ADDR]", "the board's guarded heaps; with ADDR, the block it lies in", cmd_heap, 0 },
         { "irq", "[LINE 0|1]", "drive an interrupt input line of the processor (cpu N)", cmd_irq,
           UAM_MONITOR_CHANGES },

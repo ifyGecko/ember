@@ -76,20 +76,21 @@ static uam_status flag_write(uam_device *d, uint64_t off, unsigned size, uint64_
     return UAM_OK;
 }
 
-static void flag_destroy(uam_device *d)
+static void flag_destroy(uam_brick *brick)
 {
+    uam_device *d = uam_device_of(brick);
     flagdev *f = UAM_CONTAINER_OF(d, flagdev, dev);
     uam_timer_cancel(f->sched, &f->timer);
     free(f);
 }
 
 static const uam_device_ops flag_ops_le = {
-    .type = "test,flag", .endian = UAM_ACC_LE,
-    .read = flag_read, .write = flag_write, .destroy = flag_destroy,
+    .brick = { .kind = UAM_KIND_DEVICE, .type = "test,flag", .destroy = flag_destroy },
+    .endian = UAM_ACC_LE, .read = flag_read, .write = flag_write,
 };
 static const uam_device_ops flag_ops_be = {
-    .type = "test,flag", .endian = UAM_ACC_BE,
-    .read = flag_read, .write = flag_write, .destroy = flag_destroy,
+    .brick = { .kind = UAM_KIND_DEVICE, .type = "test,flag", .destroy = flag_destroy },
+    .endian = UAM_ACC_BE, .read = flag_read, .write = flag_write,
 };
 
 /* ---- the guests ----------------------------------------------------------- */
@@ -214,7 +215,7 @@ static flagdev *build(uam_machine *m, guest g, mode md)
     f->bus = &m->bus;
     f->endian = g == MIPS ? UAM_ACC_BE : UAM_ACC_LE;
     uam_timer_init(&f->timer, flag_fire, f);
-    uam_machine_add_device(m, &f->dev);
+    CHECK(uam_machine_add_device(m, &f->dev) == UAM_OK, "place the device");
     const uint32_t dev_pa = g == MIPS ? 0x1F000000u : 0x20000000u;
     CHECK(uam_bus_map_mmio(&m->bus, "flag", dev_pa, 0x100, &f->dev) == UAM_OK, "map flag");
 

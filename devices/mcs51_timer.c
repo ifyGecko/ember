@@ -193,8 +193,10 @@ static uam_status tm_write(uam_device *d, uint64_t off, unsigned size, uint64_t 
     return UAM_OK;
 }
 
-static void tm_reset(uam_device *d)
+static void tm_reset(uam_brick *brick, uam_reset_kind kind)
 {
+    uam_device *d = uam_device_of(brick);
+    (void)kind;
     m51timer *m = to_t(d);
     uam_timer_cancel(m->sched, &m->t);
     m->tcon = m->tmod = 0;
@@ -204,15 +206,17 @@ static void tm_reset(uam_device *d)
     update_irq(m);
 }
 
-static void tm_destroy(uam_device *d)
+static void tm_destroy(uam_brick *brick)
 {
+    uam_device *d = uam_device_of(brick);
     m51timer *m = to_t(d);
     uam_timer_cancel(m->sched, &m->t);
     free(m);
 }
 
-static void tm_save(uam_device *d, uam_state_writer *w)
+static void tm_save(uam_brick *brick, uam_state_writer *w)
 {
+    uam_device *d = uam_device_of(brick);
     m51timer *m = to_t(d);
     const uint8_t b[] = { m->tcon, m->tmod, m->tl[0], m->tl[1], m->th[0], m->th[1], m->pin[0], m->pin[1] };
     uam_state_put_bytes(w, b, sizeof(b));
@@ -222,8 +226,9 @@ static void tm_save(uam_device *d, uam_state_writer *w)
         uam_state_put_signal(w, &m->irq[k]);
 }
 
-static void tm_restore(uam_device *d, uam_state_reader *r)
+static void tm_restore(uam_brick *brick, uam_state_reader *r)
 {
+    uam_device *d = uam_device_of(brick);
     m51timer *m = to_t(d);
     uint8_t b[8];
     uam_state_get_bytes(r, b, sizeof(b));
@@ -236,9 +241,9 @@ static void tm_restore(uam_device *d, uam_state_reader *r)
 }
 
 static const uam_device_ops tm_ops = {
-    .type = "uam,mcs51-timer", .impl_min = 1, .impl_max = 1,
-    .read = tm_read, .peek = tm_peek, .write = tm_write, .reset = tm_reset, .destroy = tm_destroy,
-    .save = tm_save, .restore = tm_restore,
+    .brick = { .kind = UAM_KIND_DEVICE, .type = "uam,mcs51-timer", .reset = tm_reset,
+               .save = tm_save, .restore = tm_restore, .destroy = tm_destroy },
+    .impl_min = 1, .impl_max = 1, .read = tm_read, .peek = tm_peek, .write = tm_write,
 };
 
 uam_device *uam_mcs51_timer_create(const char *name, uam_sched *sched)

@@ -33,10 +33,10 @@ static void refused(const uam_machine *m, uint64_t pa, bool write, char *why, si
     const uam_region *r = uam_bus_find(&m->bus, pa);
     if (!r)
         say(why, why_len, "nothing is mapped at physical 0x%llx%s%s", (unsigned long long)pa, "", "");
-    else if (!write && r->kind == UAM_REGION_MMIO && r->dev && !r->dev->ops->peek)
+    else if (!write && r->kind == UAM_REGION_MMIO && r->dev && !uam_device_ops_of(r->dev)->peek)
         say(why, why_len, "physical 0x%llx is device region '%s', whose device (%s) has no "
             "side-effect-free read (uam_device_ops.peek)", (unsigned long long)pa, r->name,
-            r->dev->ops->type);
+            r->dev->brick.type->type);
     else
         say(why, why_len, "physical 0x%llx: region '%s' refused a debug %s", (unsigned long long)pa,
             r->name ? r->name : "?", write ? "write" : "read");

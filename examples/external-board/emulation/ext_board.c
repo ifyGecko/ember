@@ -36,8 +36,10 @@ static uam_status attach(uam_machine *m, uam_device *dev, uint64_t base, uint64_
 {
     if (!dev)
         return UAM_ERR_NOMEM;
-    uam_machine_add_device(m, dev);
-    return uam_bus_map_mmio(&m->bus, dev->name, base, size, dev);
+    uam_status st = uam_machine_add_device(m, dev);
+    if (st != UAM_OK)
+        return st;
+    return uam_bus_map_mmio(&m->bus, dev->brick.name, base, size, dev);
 }
 
 /* "ext-id [scratch VALUE]" in the monitor: the ID block's registers, and the scratch
@@ -82,7 +84,8 @@ static uam_status build(uam_machine *m, const uam_board_config *cfg)
     uam_device *gaps = uam_unimp_create("periph", PERIPH);
     if (!gaps)
         return UAM_ERR_NOMEM;
-    uam_machine_add_device(m, gaps);
+    if ((st = uam_machine_add_device(m, gaps)) != UAM_OK)
+        return st;
     st = uam_bus_map_mmio_ex(&m->bus, "periph", PERIPH, 0x10000, gaps,
                              &(uam_map_attrs){ .prio = UAM_PRIO_BACKGROUND });
     if (st != UAM_OK)
@@ -97,7 +100,7 @@ static uam_status build(uam_machine *m, const uam_board_config *cfg)
     st = uam_monitor_offer_command(m, "ext-id", "[scratch VALUE]",
                                    "the ID block: its ID, and its scratch register (set it)",
                                    UAM_MONITOR_STOPPED_ONLY | UAM_MONITOR_CHANGES, cmd_ext_id,
-                                   uam_machine_find_device(m, "id"));
+                                   uam_brick_device(uam_machine_find(m, "id")));
     if (st != UAM_OK)
         return st;
     uam_signal_connect(uam_uart16550_irq_line(uart), uam_cpu_irq_sink, &m->cpu, UAM_MIPS_IRQ_HW0);
