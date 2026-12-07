@@ -50,25 +50,54 @@ emulated system leaves the machine through a few explicit **interfaces**. Each a
 Each interface is one public header containing a C vtable (a struct of function pointers)
 plus opaque handles. Implementations are selected at run time by the board.
 
+**Headers: three audiences and the core.** `include/uam` (installed) serves the three
+audiences outside the core, and they reach a machine only through functions taking a handle
+(`uam_machine *`, `uam_hart *`, `uam_space *`, `uam_clock *`), never through its fields:
+
+- boards compose a machine: `machine.h` (setters, the handles, devices, resets), `space.h`,
+  `clock.h`, `hart.h`, the ISA's `isa/*.h` (whose functions take the hart), the devices'
+  `dev/*.h`, `boards.h`, `loader.h`;
+- device and ISA authors write bricks: a device `brick.h`, `device.h`, `signal.h`, `clock.h`,
+  `space.h` (DMA, a region it owns), `state.h`, `chardev.h`, `netdev.h`, `link.h`,
+  `blockdev.h`; an ISA module `isa.h`, `cpu.h` (`uam_cpu` stays an author type: what an ISA
+  module works on; a board passes harts), `ir.h`;
+- tools run and inspect a machine: `machine.h` (`uam_machine_run`, `_stop`, `_set_max_time`,
+  ...), `hart.h` (pc, registers by name, hooks, how a hart runs, statistics, history),
+  `space.h` (regions, reads, watches), `runner.h`, `debug.h`, `gdbstub.h`, `monitor.h`,
+  `host.h`, `guard.h`, `rules.h`, the fuzz headers.
+
+`src/include/uam` is the core's: the layouts of a machine and of its bus,
+scheduler and executor (`machine_core.h`, `bus.h`, `sched.h`, `exec.h`) and the accessors only
+the core uses (`uam_machine_bus`, `uam_machine_sched`, `uam_machine_exec`, `uam_hart_exec`,
+`uam_space_bus`, `uam_clock_sched`). The core (`src/`, `analysis/`) includes them; an in-tree
+ISA module may include `bus.h` and `sched.h` for its own processor's bus and clock (`cpu->bus`,
+`cpu->sched`: page-table walks, CPU timers); unit tests take their machines from
+`tests/unit/test_machine.h` (`tm_new`, `tm_free`) and reach inside through the core's
+accessors. No installed header includes one of them, apart from `machine.h`'s one marked line,
+which still exposes the layouts while code outside the core moves to the functions.
+
 | Interface | Responsibility | Implemented by |
 |---|---|---|
 | `ir.h` | IR types, opcodes, block builder API, verifier, printer | the core (data only) |
 | `isa.h` | `lift`, register descriptor table (and register lookup by the gdb description's names, `uam_isa_reg_by_name`: `--log-pc ADDR,REG`), `take_exception`, `irq_take`/`irq_wakeup`/`irq_input`, `sysreg_read`/`sysreg_write`, `default_endian` (and `fetch_endian` when code and data differ: ARM BE8), optional `translate` (v->p, with fault sub-causes), optional `gdb` register view, `save`/`restore` of ISA-private state, optional `switch_in` (multiprocessor: state the platform keeps once for all processors follows the running one, such as a chipset's SMIACT# tracking), optional `irq_lines` (what an interrupt observer sees). An ISA must request an exit (`uam_cpu_request_exit`) on any change that can make `irq_take` newly succeed. The `gdb` view can name pc bits that select an instruction-set state (`pc_state_bits`: ARM Thumb) | `isa/riscv`, `isa/mips32`, `isa/arm`, `isa/x86`, `isa/ppc32`, `isa/avr8`, `isa/avr32`, `isa/pic8`, `isa/mcs51`, `isa/m6502`, `isa/z80`, `isa/xtensa` |
-| `bus.h` | Region map (RAM / ROM / MMIO / ROMD / alias) with priorities (real devices, then per-register stubs from `UAM_PRIO_STUB`, then catch-all windows at `UAM_PRIO_BACKGROUND`), software TLB, device byte order and access widths, watchpoints, fault reporting, DMA master access (`uam_bus_dma_read`/`_write`), observers of the accesses devices serve and of DMA transfers (`uam_bus_add_dev_observer`, `uam_bus_add_dma_observer`: `--trace mmio`, `--trace dma`), dirty-page tracking for snapshots, a record of the RAM pages ever written and pages that fill themselves with a pattern on first access (`uam_bus_written_*`, `uam_bus_lazy_arm`: `--fuzz-uninit`), a digest of what devices are sent (`uam_bus_set_digest`); a watch with `UAM_WATCH_FAULT` refuses the access instead of observing it (what guards are built on); the last device read (what a polling loop saw) | the core |
+| `space.h` | A machine's address space as boards, devices and tools see it (`uam_space`, `uam_machine_space`): mapping RAM, ROM, devices, ROMD and aliases (`uam_space_map_*`, the priorities), the fallback for unmapped addresses, regions (found, enabled, moved, ROMD mode, `uam_region_info`), reads and writes, DMA, watches and observers; the core's `bus.h` is behind it | the core (`src/machine/handles.c`) |
+| `clock.h` | A machine's clock (`uam_clock`, `uam_machine_clock`): virtual time (`uam_clock_now`), timers (`uam_timer`, `uam_clock_arm`/`_cancel`), the next deadline; the core's `sched.h` is behind it | the core (`src/machine/handles.c`) |
+| `hart.h` | A machine's processors as handles (`uam_hart`, `uam_machine_hart`): index, ISA, pc, icount, registers by the debugger view's names (`uam_hart_reg_read`/`_write`), pc hooks, how it runs (JIT, chaining, optimizer, verification, block size, trace flags, output and range), statistics, history; the stop reasons, hook types and trace flags; the core's `exec.h` is behind it | the core (`src/machine/handles.c`) |
+| `bus.h` | The core's (`src/include/uam`). Region map (RAM / ROM / MMIO / ROMD / alias) with priorities (real devices, then per-register stubs from `UAM_PRIO_STUB`, then catch-all windows at `UAM_PRIO_BACKGROUND`), software TLB, device byte order and access widths, watchpoints, fault reporting, DMA master access (`uam_bus_dma_read`/`_write`), observers of the accesses devices serve and of DMA transfers (`uam_bus_add_dev_observer`, `uam_bus_add_dma_observer`: `--trace mmio`, `--trace dma`), dirty-page tracking for snapshots, a record of the RAM pages ever written and pages that fill themselves with a pattern on first access (`uam_bus_written_*`, `uam_bus_lazy_arm`: `--fuzz-uninit`), a digest of what devices are sent (`uam_bus_set_digest`); a watch with `UAM_WATCH_FAULT` refuses the access instead of observing it (what guards are built on); the last device read (what a polling loop saw) | the core |
 | `brick.h` | The common base of every brick (`uam_brick`, first member of each) and of every brick type (`uam_brick_type`: kind, type name, flags such as `UAM_BRICK_STATELESS`, and the ops every brick owes: `reset`, `save`/`restore`, `describe`, `destroy`; `fit` and `seal` are declared and not called yet); the machine's namespace: every hart (`hart0` ..), the address space (`bus`), the clock (`clock`) and every device has a name unique in its machine (`[a-z0-9_.-]+`, a second one refused with `UAM_ERR_EXISTS`), found with `uam_machine_find` and walked in the order placed with `uam_machine_next`; the per-kind casts (`uam_brick_device`, `_hart`, `_space`, `_clock`) | the core (`src/machine/machine.c`) |
 | `device.h` | A device is a brick: its ops begin with its brick type (`reset`, `destroy`, `save`/`restore` or `UAM_BRICK_STATELESS`, optional `describe`: its state as text lines, for the monitor's `dev NAME`), then what is a device's alone: `read`, `write`, optional `write_masked`, optional `peek` (a side-effect-free read for `--dump-mem` and gdb), declared `endian` and implemented access sizes (declarative register tables are planned) | one file per device |
 | `state.h` | State streams: how a component writes and reads back its state (fixed-width little-endian fields, byte arrays, timers with their tie order, signal levels; sticky errors) | the core |
-| `sched.h` | Instruction-count clock (saturating at a 2^62-tick horizon), event queue with a per-call firing budget, a kick when the earliest deadline moves (the machine turns it into an exit request), cancel-all, list consistency checks | the core |
+| `sched.h` | The core's (`src/include/uam`). Instruction-count clock (saturating at a 2^62-tick horizon), event queue with a per-call firing budget, a kick when the earliest deadline moves (the machine turns it into an exit request), cancel-all, list consistency checks | the core |
 | `signal.h` | Interrupt, GPIO and reset lines: connect a line to one sink (moving it drives the old sink low; `uam_signal_disconnect`), set its level (the sink is called on a change; a sink that needs edges detects them) | the core |
 | `blockdev.h` | Fixed-size sectors between a storage controller (AHCI, NVMe, IDE, floppy) and the host: read, write, flush; read-only and volatile (in-memory overlay) modes; a volatile overlay is saved and restored with its controller's snapshot state | core interface; the file backend in `src/host` |
 | `chardev.h` | Byte streams between a device and the host (UART consoles); input can be held back until the run starts (`uam_chardev_hold`); one tap on guest output, plus a few more observers (`uam_chardev_set_tap`: `--trace console`; `uam_chardev_add_tap`: the monitor's expect and tap) | core plumbing; backends in `src/host` |
 | `netdev.h` | Ethernet frames between a device and the host (NICs, switches, radio "air") | core plumbing; backends in `src/host` |
 | `link.h` | Links: timestamped messages (a payload of exact length, a key, flags, a kind; no protocol) between a device model and whatever it is connected to. Ports with a frontend and an unbounded queue; a node per machine with its clock (ticks to the hub's time unit and back), delivery at a message's time as the last thing at its tick, the grant it may run to and the waiting for more (an idle machine's promise to stay quiet), its saved state; the transport interface a hub connection implements. Three ways of keeping time, the hub's choice: free (default), loose, exact (see [`link.md`](link.md)) | `src/core/link.c`; hubs and transports in `src/host` |
-| `machine.h` | Composition: machine lifecycle, resets (device reset line, board reset hook), board registry, board config (RAM, unknown-MMIO policy, console, options, named images, named network ports, named link ports), extra snapshot state (`uam_machine_add_state`), named inputs a board publishes (`uam_machine_add_input`: a UART FIFO, a DMA buffer), extra processors (`uam_machine_add_cpus`: each with its own translation cache, sharing bus and clock; `uam_machine_current_cpu` for per-processor devices) and observers on all of them (`uam_machine_add_pc_hook`, `_add_exc_hook`, `_add_irq_hook`, `_add_cpu_observer`, `_add_pass`, `_set_coverage` with a coverage history per processor, `_get_stats`), ABI handshake | `src/machine`, `boards/*` |
+| `machine.h` | Composition: machine lifecycle, what a board sets (`uam_machine_set_board_name`, `_set_reset_pc`, `_set_reset_hook`, `_set_board_data`), the handles (`uam_machine_hart`, `_space`, `_clock`), running it (`uam_machine_run`, `_stop`, `_set_max_time`, `_set_max_stall`), resets (device reset line, board reset hook), board registry, board config (RAM, unknown-MMIO policy, console, options, named images, named network ports, named link ports), extra snapshot state (`uam_machine_add_state`), named inputs a board publishes (`uam_machine_add_input`: a UART FIFO, a DMA buffer), extra processors (`uam_machine_add_cpus`: each with its own translation cache, sharing bus and clock; `uam_machine_current_cpu` for per-processor devices) and observers on all of them (`uam_machine_add_pc_hook`, `_add_exc_hook`, `_add_irq_hook`, `_add_cpu_observer`, `_add_pass`, `_set_coverage` with a coverage history per processor, `_get_stats`), ABI handshake | `src/machine`, `boards/*` |
 | `snapshot.h` | Machine snapshots: take / restore in memory (incremental against the last baseline), save / load files | `src/machine` |
 | `cpu.h` | ISA-neutral hart state (including the coverage state `UAM_OP_COV` counts into, and `insn_pc`, the instruction a bus, system register or helper access is made for), the core services ISA modules may call (`uam_cpu_xlate_changed`, ...), and observers of system register accesses, interrupt input lines, exceptions taken and interrupt handlers entered (`uam_cpu_observer`, added with `uam_exec_add_cpu_observer`: `--trace sysreg`, `--trace irq`, the `--trace exc` summary) | the core |
 | `loader.h` | ELF / raw images into guest memory | `src/loader` |
-| `exec.h` | Run a hart: translation cache, block execution (interpreter, or JIT with optional block chaining), result handling, spin-loop skipping, reset requests, PC hooks, IR passes, edge coverage (`uam_exec_set_coverage`), compare logging (`uam_exec_set_cmp`, `uam_exec_cmp_attach`: the compare pass and the state `CMPLOG` reports to), the exception and interrupt observers (`uam_exec_add_exc_hook`, `uam_exec_add_irq_hook`), an execution history ring (`uam_exec_set_history`: `--history N`), stops at the faulting instruction, requested from inside a refused access (`uam_exec_request_fault_stop`, `uam_exec_request_stop_at_fault`: guards with `UAM_STOP_GUARD`, `--unknown-mmio stop`), a callback at the next instruction boundary, requested from inside an access (`uam_exec_request_call`: access rules), the host bridge (polling, idle), instruction / virtual-time / stall (livelock) bounds, statistics, the `uam_origin` provider of its host thread while it runs; with several processors, processor 0's executor interleaves them deterministically in instruction slices on the shared clock (idle skips only when all wait); where the interleaving stands is machine state, so split and restored runs interleave as one run, and a processor's load-reserved reservation ends with its slice | `src/exec/interp`, `src/exec/jit` (code generators `jit_x86`, `jit_a64`) |
+| `exec.h` | The core's (`src/include/uam`). Run a hart: translation cache, block execution (interpreter, or JIT with optional block chaining), result handling, spin-loop skipping, reset requests, PC hooks, IR passes, edge coverage (`uam_exec_set_coverage`), compare logging (`uam_exec_set_cmp`, `uam_exec_cmp_attach`: the compare pass and the state `CMPLOG` reports to), the exception and interrupt observers (`uam_exec_add_exc_hook`, `uam_exec_add_irq_hook`), an execution history ring (`uam_exec_set_history`: `--history N`), stops at the faulting instruction, requested from inside a refused access (`uam_exec_request_fault_stop`, `uam_exec_request_stop_at_fault`: guards with `UAM_STOP_GUARD`, `--unknown-mmio stop`), a callback at the next instruction boundary, requested from inside an access (`uam_exec_request_call`: access rules), the host bridge (polling, idle), instruction / virtual-time / stall (livelock) bounds, statistics, the `uam_origin` provider of its host thread while it runs; with several processors, processor 0's executor interleaves them deterministically in instruction slices on the shared clock (idle skips only when all wait); where the interleaving stands is machine state, so split and restored runs interleave as one run, and a processor's load-reserved reservation ends with its slice | `src/exec/interp`, `src/exec/jit` (code generators `jit_x86`, `jit_a64`) |
 | `host.h` | Host side: chardev/netdev backends, host loop, virtual and real-time pacing; for links: a node's binding to its machine (clock, snapshot state, a named input per port), the hub (buses and their media, granting in the loose and exact modes, members), the connection of a node to a hub in another process and the server side of it, several machines on one thread (`uam_link_world_run`), a port as a chardev or a netdev, the host loop's part (servicing the connection; where an idle machine waits for its grant) | `src/host` |
 | `debug.h` | A debugger's access to a machine: memory read and written without device side effects (virtual through a processor's translation, or physical), the `[p:]ADDR+LEN` range syntax, registers of the ISA's debugger view; used by the gdb stub, `--dump-mem` and the monitor | `src/debug` |
 | `gdbstub.h` | gdb remote protocol server on top of hooks, watchpoints and `isa->gdb`; every processor is a thread (all-stop) | `src/debug` |
@@ -115,12 +144,14 @@ core (bus, sched, signal, chardev, netdev, link, state) → their own headers on
                                          sched.h and signal.h, whose objects it saves; link: also
                                          sched.h for its clock and timers and state.h for what
                                          it saves)
-machine       → public interfaces        (it composes them; loader → loader.h, isa.h, bus.h)
-devices/*     → brick.h, device.h, signal.h, sched.h, chardev.h, netdev.h, link.h, blockdev.h, state.h,
+machine       → public interfaces and the core's (it composes them; loader → loader.h, isa.h,
+                                         space.h, hart.h and the core's machine_core.h)
+devices/*     → brick.h, device.h, signal.h, clock.h, chardev.h, netdev.h, link.h, blockdev.h, state.h,
                 other uam/dev/*.h,
-                bus.h (DMA, the backing store of a ROMD region it owns, a PCI bus's BAR windows)
+                space.h (DMA, the backing store of a ROMD region it owns, a PCI bus's BAR windows)
                                          (never ir, never an ISA, never the host)
-boards/*      → everything public except host.h; the only place concrete modules meet
+boards/*      → everything public except host.h, never src/include/uam; the only place concrete
+                modules meet
 host/, debug/ → public interfaces (chardev, netdev, link, blockdev, exec, machine, guard); never a concrete device
 runner, fuzz/, tools/ → boards + public headers
 ```
@@ -156,7 +187,7 @@ before touching any of the caller's structs.
 Implemented:
 
 ```
-include/uam/      common.h access.h ir.h isa.h cpu.h bus.h brick.h device.h signal.h sched.h exec.h
+include/uam/      common.h access.h ir.h isa.h cpu.h brick.h device.h signal.h clock.h space.h hart.h
                   loader.h machine.h chardev.h netdev.h link.h host.h debug.h gdbstub.h monitor.h runner.h boards.h
                   state.h snapshot.h pass.h cov.h cmp.h blockdev.h guard.h rules.h frames.h heap.h
                   uninit.h
@@ -168,6 +199,7 @@ include/uam/dev/  clint.h plic.h gic.h uart16550.h test_finisher.h unknown_mmio.
                   mcs51_serial.h mcs51_port.h z80_ctc.h pic32_intc.h
 include/uam/isa/  riscv.h mips32.h arm.h x86.h ppc.h avr.h avr32.h pic.h mcs51.h m6502.h z80.h
                   xtensa.h
+src/include/uam/  bus.h sched.h exec.h machine_core.h (the core's)
 src/ir/           builder.c verify.c print.c opt.c pass.c ir_eval.h
 src/core/         bus.c sched.c common.c chardev.c netdev.c state.c link.c (ports, nodes, timed
                   delivery, grants, a node's saved state)
@@ -175,7 +207,7 @@ src/exec/         interp.c tcache.c run.c cpu.c jit.c jit_x86.c jit_a64.c covera
                   jit_impl.h execops.h spin.h
 analysis/         cov.c (the edge-coverage pass) cmp.c (the compare pass) frames.c (the frame pass)
 src/loader/       loader.c
-src/machine/      machine.c snapshot.c guard.c (guards, on bus fault watches) rules.c (rules, on PC
+src/machine/      machine.c handles.c (harts, the space and the clock as handles) snapshot.c guard.c (guards, on bus fault watches) rules.c (rules, on PC
                   hooks) frames.c (call tracking
                   and the return guard for a machine) heap.c (the guarded heap) uninit.c (the
                   written-page record and the fill for --fuzz-uninit)
