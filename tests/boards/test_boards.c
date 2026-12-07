@@ -78,7 +78,7 @@ typedef struct x86_test {
 static uam_status map_io(uam_machine *m, const char *name, uint64_t port, uint64_t size,
                          uam_device *d)
 {
-    return uam_bus_map_mmio(&m->bus, name, UAM_X86_PIO_BASE + port, size, d);
+    return uam_space_map_device(uam_machine_space(m), name, UAM_X86_PIO_BASE + port, size, d);
 }
 
 static bool opt_on(const uam_board_config *cfg, const char *key)
@@ -105,7 +105,7 @@ static void smi_all(void *ctx, unsigned input, int level)
 
 static void x86_test_fini(uam_machine *m)
 {
-    x86_test *t = m->board_data;
+    x86_test *t = uam_machine_board_data(m);
     if (!t)
         return;
     if (t->vga && t->vgadump)
@@ -117,11 +117,11 @@ static void x86_test_fini(uam_machine *m)
         uam_blockdev_close(t->ide[i]);
     for (unsigned i = 0; i < 2; i++)
         uam_blockdev_close(t->floppy[i]);
-    m->board_data = t->ref_data;
-    m->board_fini = t->ref_fini;
+    void (*ref_fini)(uam_machine *m) = t->ref_fini;
+    uam_machine_set_board_data(m, t->ref_data, ref_fini);
     free(t);
-    if (m->board_fini)
-        m->board_fini(m);
+    if (ref_fini)
+        ref_fini(m);
 }
 
 static uam_status add_storage(x86_test *t, const uam_board_config *cfg, uam_pci_bus *pci,
@@ -199,8 +199,9 @@ static uam_status add_display(x86_test *t, const uam_board_config *cfg, uam_pci_
         uam_device *vga = uam_vga_create("vga", TEST_PCI_VENDOR, 0x0004, 0);
         if ((st = add(m, vga)) != UAM_OK ||
             (st = map_io(m, "vga", 0x3B0, UAM_VGA_IO_SIZE, uam_vga_io(vga))) != UAM_OK ||
-            (st = uam_bus_map_mmio_ex(&m->bus, "vga-mem", 0xA0000, UAM_VGA_MEM_SIZE, uam_vga_mem(vga),
-                                      &(uam_map_attrs){ .prio = 1 })) != UAM_OK)
+            (st = uam_space_map_device_ex(uam_machine_space(m), "vga-mem", 0xA0000,
+                                          UAM_VGA_MEM_SIZE, uam_vga_mem(vga),
+                                          &(uam_map_attrs){ .prio = 1 })) != UAM_OK)
             return st;
         if (vgabios) {
             uint8_t *data;
@@ -211,7 +212,8 @@ static uam_status add_display(x86_test *t, const uam_board_config *cfg, uam_pci_
             while (romsz < len)
                 romsz <<= 1;
             uam_device *img = uam_pci_rom_image_create("vgabios", data, len);
-            st = img ? uam_bus_map_rom(&m->bus, "vgabios-isa", 0xC0000, (len + 511) & ~511ull, data, len)
+            st = img ? uam_space_map_rom(uam_machine_space(m), "vgabios-isa", 0xC0000,
+                                         (len + 511) & ~511ull, data, len)
                      : UAM_ERR_NOMEM;
             free(data);
             if (st != UAM_OK || (st = add(m, img)) != UAM_OK)
@@ -237,16 +239,15 @@ static uam_status x86_test_build(uam_machine *m, const uam_board_config *cfg)
     uam_status st = uam_board_x86_64_ref.build(m, cfg);
     if (st != UAM_OK)
         return st;
-    m->board_name = "x86_64-test";
+    uam_machine_set_board_name(m, "x86_64-test");
 
     x86_test *t = calloc(1, sizeof(*t));
     if (!t)
         return UAM_ERR_NOMEM;
     t->m = m;
-    t->ref_data = m->board_data;
+    t->ref_data = uam_machine_board_data(m);
     t->ref_fini = m->board_fini;
-    m->board_data = t;
-    m->board_fini = x86_test_fini;
+    uam_machine_set_board_data(m, t, x86_test_fini);
     t->pic = uam_brick_device(uam_machine_find(m, "pic"));
     t->ioapic = uam_brick_device(uam_machine_find(m, "ioapic"));
     uam_device *dma = uam_brick_device(uam_machine_find(m, "dma"));
@@ -263,7 +264,7 @@ static uam_status x86_test_build(uam_machine *m, const uam_board_config *cfg)
 
     if ((st = add_storage(t, cfg, pci, dma)) != UAM_OK || (st = add_display(t, cfg, pci)) != UAM_OK)
         return st;
-    uam_machine_reset(m, m->reset_pc);
+    uam_machine_reset(m, uam_machine_reset_pc(m));
     return UAM_OK;
 }
 
@@ -406,7 +407,7 @@ static uam_status rv32_test_build(uam_machine *m, const uam_board_config *cfg)
     uam_status st = uam_board_rv32_ref.build(m, cfg);
     if (st != UAM_OK)
         return st;
-    m->board_name = "rv32-test";
+    uam_machine_set_board_name(m, "rv32-test");
     uam_device *plic = uam_brick_device(uam_machine_find(m, "plic"));
     if (!plic) {
         uam_log(UAM_LOG_ERROR, "rv32-test", "rv32-ref has no plic device");
@@ -432,9 +433,9 @@ static uam_status rv32_test_build(uam_machine *m, const uam_board_config *cfg)
         }
         uam_device *dev = uam_virtio_net_create(virtio_names[i], uam_machine_space(m), nd, mac);
         if ((st = add(m, dev)) != UAM_OK ||
-            (st = uam_bus_map_mmio(&m->bus, dev->brick.name,
-                                   RV32TEST_VIRTIO_BASE + i * RV32TEST_VIRTIO_STRIDE,
-                                   UAM_VIRTIO_MMIO_SIZE, dev)) != UAM_OK)
+            (st = uam_space_map_device(uam_machine_space(m), dev->brick.name,
+                                       RV32TEST_VIRTIO_BASE + i * RV32TEST_VIRTIO_STRIDE,
+                                       UAM_VIRTIO_MMIO_SIZE, dev)) != UAM_OK)
             return st;
         uam_signal_connect(uam_virtio_net_irq_line(dev), uam_plic_input, plic, RV32TEST_VIRTIO_IRQ + i);
     }
@@ -443,12 +444,13 @@ static uam_status rv32_test_build(uam_machine *m, const uam_board_config *cfg)
     if (msg) {
         uam_device *dev = msgport_create("msg0", msg);
         if ((st = add(m, dev)) != UAM_OK
-            || (st = uam_bus_map_mmio(&m->bus, dev->brick.name, MSGPORT_BASE, 0x1000, dev)) != UAM_OK)
+            || (st = uam_space_map_device(uam_machine_space(m), dev->brick.name, MSGPORT_BASE,
+                                          0x1000, dev)) != UAM_OK)
             return st;
     }
     if ((st = test_heap_hooks_install(m, cfg)) != UAM_OK)
         return st;
-    uam_machine_reset(m, m->reset_pc);
+    uam_machine_reset(m, uam_machine_reset_pc(m));
     return UAM_OK;
 }
 

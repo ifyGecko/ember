@@ -77,13 +77,13 @@ static uam_hook_action on_realloc(void *ctx, uam_cpu *cpu, uint64_t pc)
 
 static void heap_hooks_fini(uam_machine *m)
 {
-    heap_hooks *hh = m->board_data;
+    heap_hooks *hh = uam_machine_board_data(m);
+    void (*ref_fini)(uam_machine *m) = hh->ref_fini;
     uam_heap_destroy(hh->heap);
-    m->board_data = hh->ref_data;
-    m->board_fini = hh->ref_fini;
+    uam_machine_set_board_data(m, hh->ref_data, ref_fini);
     free(hh);
-    if (m->board_fini)
-        m->board_fini(m);
+    if (ref_fini)
+        ref_fini(m);
 }
 
 uam_status test_heap_hooks_install(uam_machine *m, const uam_board_config *cfg)
@@ -105,13 +105,12 @@ uam_status test_heap_hooks_install(uam_machine *m, const uam_board_config *cfg)
     heap_hooks *hh = calloc(1, sizeof(*hh));
     if (!hh)
         return UAM_ERR_NOMEM;
-    hh->ref_data = m->board_data;
+    hh->ref_data = uam_machine_board_data(m);
     hh->ref_fini = m->board_fini;
-    m->board_data = hh;
-    m->board_fini = heap_hooks_fini;
-    hh->a0 = reg(&m->cpu, "a0");
-    hh->a1 = reg(&m->cpu, "a1");
-    hh->ra = reg(&m->cpu, "ra");
+    uam_machine_set_board_data(m, hh, heap_hooks_fini);
+    hh->a0 = reg(uam_machine_cpu(m, 0), "a0");
+    hh->a1 = reg(uam_machine_cpu(m, 0), "a1");
+    hh->ra = reg(uam_machine_cpu(m, 0), "ra");
     char err[256];
     hh->heap = uam_heap_create(m, &o, err, sizeof(err));
     if (!hh->heap || !hh->a0 || !hh->a1 || !hh->ra) {
