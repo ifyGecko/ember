@@ -2178,7 +2178,8 @@ static int run_main(int argc, char **argv, const ext_set *es)
 
     uam_image_info info = { 0 };
     if (image) {
-        st = uam_load_image(&m.bus, &m.cpu, image, have_raw_base ? raw_base : m.reset_pc, &info);
+        st = uam_load_image(uam_machine_space(&m), uam_machine_hart(&m, 0), image,
+                            have_raw_base ? raw_base : m.reset_pc, &info);
         if (st != UAM_OK) {
             fprintf(stderr, "uam-run: loading %s failed: %s\n", image, uam_status_str(st));
             uam_machine_fini(&m);

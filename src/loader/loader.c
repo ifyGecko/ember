@@ -10,6 +10,7 @@
 
 #include "uam/isa.h"
 #include "uam/loader.h"
+#include "uam/machine_core.h"
 
 static uam_status read_file(const char *path, uint8_t **data, size_t *len)
 {
@@ -150,26 +151,30 @@ static uam_status load_elf_buf(uam_bus *bus, uam_cpu *cpu, const uint8_t *d, siz
     return info->n_segments ? UAM_OK : UAM_ERR_INVALID;
 }
 
-uam_status uam_load_elf(uam_bus *bus, uam_cpu *cpu, const char *path, uam_image_info *info)
+/* The processor whose translation places an image (NULL: none). */
+static uam_cpu *xlate_cpu(uam_hart *hart) { return hart ? uam_hart_cpu(hart) : NULL; }
+
+uam_status uam_load_elf(uam_space *space, uam_hart *hart, const char *path, uam_image_info *info)
 {
     uint8_t *d;
     size_t len;
     uam_status st = read_file(path, &d, &len);
     if (st != UAM_OK)
         return st;
-    st = load_elf_buf(bus, cpu, d, len, info);
+    st = load_elf_buf(uam_space_bus(space), xlate_cpu(hart), d, len, info);
     free(d);
     return st;
 }
 
-uam_status uam_load_raw(uam_bus *bus, uam_cpu *cpu, const char *path, uint64_t base, uam_image_info *info)
+uam_status uam_load_raw(uam_space *space, uam_hart *hart, const char *path, uint64_t base,
+                        uam_image_info *info)
 {
     uint8_t *d;
     size_t len;
     uam_status st = read_file(path, &d, &len);
     if (st != UAM_OK)
         return st;
-    st = load_bytes_xlated(bus, cpu, base, d, len);
+    st = load_bytes_xlated(uam_space_bus(space), xlate_cpu(hart), base, d, len);
     free(d);
     memset(info, 0, sizeof(*info));
     info->entry = base;
@@ -178,7 +183,7 @@ uam_status uam_load_raw(uam_bus *bus, uam_cpu *cpu, const char *path, uint64_t b
     return st;
 }
 
-uam_status uam_load_image(uam_bus *bus, uam_cpu *cpu, const char *path, uint64_t raw_base,
+uam_status uam_load_image(uam_space *space, uam_hart *hart, const char *path, uint64_t raw_base,
                           uam_image_info *info)
 {
     FILE *f = fopen(path, "rb");
@@ -190,8 +195,8 @@ uam_status uam_load_image(uam_bus *bus, uam_cpu *cpu, const char *path, uint64_t
     size_t n = fread(magic, 1, 4, f);
     fclose(f);
     if (n == 4 && memcmp(magic, "\177ELF", 4) == 0)
-        return uam_load_elf(bus, cpu, path, info);
-    return uam_load_raw(bus, cpu, path, raw_base, info);
+        return uam_load_elf(space, hart, path, info);
+    return uam_load_raw(space, hart, path, raw_base, info);
 }
 
 #define SHT_SYMTAB 2

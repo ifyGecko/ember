@@ -110,7 +110,7 @@ static uam_status build(uam_machine *m, const uam_board_config *cfg)
         if ((st = uam_bus_map_rom(&m->bus, "rom", ROM_PHYS, 0x400000, NULL, 0)) != UAM_OK)
             return st;
         uam_image_info info;
-        if ((st = uam_load_raw(&m->bus, NULL, rom, ROM_PHYS, &info)) != UAM_OK)
+        if ((st = uam_load_raw(uam_machine_space(m), NULL, rom, ROM_PHYS, &info)) != UAM_OK)
             return st;
     }
 

@@ -25,10 +25,10 @@
 #ifndef UAM_DEV_I8237_H
 #define UAM_DEV_I8237_H
 
-#include "uam/bus.h"
 #include "uam/device.h"
+#include "uam/space.h"
 
-uam_device *uam_i8237_create(const char *name, uam_bus *bus);
+uam_device *uam_i8237_create(const char *name, uam_space *space);
 uam_device *uam_i8237_dma1(uam_device *dev);   /* the device itself */
 uam_device *uam_i8237_dma2(uam_device *dev);
 uam_device *uam_i8237_page(uam_device *dev);

@@ -603,19 +603,20 @@ static void test_virtio_net(void)
 {
     uam_bus bus;
     uam_bus_init(&bus);
+    uam_space space = { .bus = &bus };   /* the address-space brick on it */
     CHECK(uam_bus_map_ram(&bus, "ram", 0, 0x10000) == UAM_OK, "ram");
     uint8_t x[4] = { 1, 2, 3, 4 }, y[4] = { 0 };
     CHECK(uam_bus_dma_write(&bus, 0xfffe, x, 2) == UAM_OK, "dma write");
     CHECK(uam_bus_dma_read(&bus, 0xfffe, y, 2) == UAM_OK && y[1] == 2, "dma read back");
     CHECK(uam_bus_dma_write(&bus, 0xfffe, x, 4) == UAM_ERR_FAULT, "dma past RAM faults");
 
-    CHECK(uam_virtio_net_create("virtio1", &bus, NULL, NULL) == NULL, "a netdev is required");
+    CHECK(uam_virtio_net_create("virtio1", &space, NULL, NULL) == NULL, "a netdev is required");
 
     uam_netdev *a, *b;
     uam_netdev_pair_create(&a, &b);
     grab peer = { 0 };
     uam_netdev_set_frontend(b, grab_can, grab_rx, NULL, &peer);
-    uam_device *d = uam_virtio_net_create("virtio0", &bus, a, NULL);
+    uam_device *d = uam_virtio_net_create("virtio0", &space, a, NULL);
     uam_signal_connect(uam_virtio_net_irq_line(d), irq_sink, NULL, 0);
     CHECK(reg(d, 0x004) == 2 && reg(d, 0x008) == 1, "version 2, net");
     uint64_t mac = 0;

@@ -17,7 +17,7 @@ typedef struct i8237 {
     uam_device dev;          /* controller 1 */
     uam_device dev2;         /* controller 2 (stateless view) */
     uam_device page_view;    /* page registers (stateless view) */
-    uam_bus   *bus;
+    uam_space *space;
     dma_ctl    c[2];
     uint8_t    page[15];     /* ports 0x81-0x8F */
 } i8237;
@@ -164,9 +164,9 @@ unsigned uam_i8237_transfer(uam_device *d, unsigned chan, uint8_t *buf, unsigned
         uint64_t pa = word ? ((uint64_t)(k->page[page_of[chan]] & 0xFE) << 16) | ((uint64_t)c->cur_addr[n] << 1)
                            : ((uint64_t)k->page[page_of[chan]] << 16) | c->cur_addr[n];
         if (type == MODE_WRITE)
-            uam_bus_dma_write(k->bus, pa, buf + done, unit);
+            uam_space_dma_write(k->space, pa, buf + done, unit);
         else if (type == MODE_READ)
-            uam_bus_dma_read(k->bus, pa, buf + done, unit);
+            uam_space_dma_read(k->space, pa, buf + done, unit);
         done += unit;
         c->cur_addr[n] = (uint16_t)(c->cur_addr[n] + ((mode & MODE_DEC) ? -1 : 1));
         if (c->cur_count[n]-- == 0) {             /* terminal count */
@@ -255,7 +255,7 @@ static const uam_device_ops page_ops = {
     .impl_min = 1, .impl_max = 1, .read = page_read, .write = page_write,
 };
 
-uam_device *uam_i8237_create(const char *name, uam_bus *bus)
+uam_device *uam_i8237_create(const char *name, uam_space *space)
 {
     i8237 *k = calloc(1, sizeof(*k));
     if (!k)
@@ -263,7 +263,7 @@ uam_device *uam_i8237_create(const char *name, uam_bus *bus)
     uam_device_init(&k->dev, &dma1_ops, name);
     uam_device_init(&k->dev2, &dma2_ops, name);
     uam_device_init(&k->page_view, &page_ops, name);
-    k->bus = bus;
+    k->space = space;
     i8237_reset(&k->dev.brick, UAM_RESET_SYSTEM);
     return &k->dev;
 }

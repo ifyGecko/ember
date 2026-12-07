@@ -202,7 +202,7 @@ static uam_status map_flash(uam_machine *m, const uam_board_config *cfg)
         uam_log(UAM_LOG_ERROR, "x86_64-ref", "%s: flash image size %zu not supported", path, len);
         return UAM_ERR_INVALID;
     }
-    uam_device *f = uam_cfi_flash_map(&m->bus, "flash", UINT64_C(0x100000000) - size, size,
+    uam_device *f = uam_cfi_flash_map(uam_machine_space(m), "flash", UINT64_C(0x100000000) - size, size,
                                       FLASH_BLOCK, data, len);
     free(data);
     if (!f)
@@ -387,7 +387,7 @@ static uam_status x86_ref_build(uam_machine *m, const uam_board_config *cfg)
         return st;
 
     /* PCI configuration space: an empty bus 0 behind 0xCF8/0xCFC */
-    uam_pci_bus *pci = uam_pci_bus_create("pci", &m->bus, UAM_X86_PIO_BASE);
+    uam_pci_bus *pci = uam_pci_bus_create("pci", uam_machine_space(m), UAM_X86_PIO_BASE);
     if (!pci)
         return UAM_ERR_NOMEM;
     if ((st = uam_machine_add_device(m, uam_pci_bus_device(pci))) != UAM_OK)
@@ -398,7 +398,7 @@ static uam_status x86_ref_build(uam_machine *m, const uam_board_config *cfg)
     uam_pci_set_msi_sink(pci, uam_apic_bus_msi, abus);
 
     /* the 8237 DMA controllers */
-    uam_device *dma = uam_i8237_create("dma", &m->bus);
+    uam_device *dma = uam_i8237_create("dma", uam_machine_space(m));
     if ((st = add(m, dma)) != UAM_OK ||
         (st = map_io(m, "dma1", 0x00, 16, uam_i8237_dma1(dma))) != UAM_OK ||
         (st = map_io(m, "dma2", 0xC0, 32, uam_i8237_dma2(dma))) != UAM_OK ||

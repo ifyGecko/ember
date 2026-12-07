@@ -430,7 +430,7 @@ static uam_status rv32_test_build(uam_machine *m, const uam_board_config *cfg)
             for (int k = 0; k < 6; k++)
                 mac[k] = (uint8_t)b[k];
         }
-        uam_device *dev = uam_virtio_net_create(virtio_names[i], &m->bus, nd, mac);
+        uam_device *dev = uam_virtio_net_create(virtio_names[i], uam_machine_space(m), nd, mac);
         if ((st = add(m, dev)) != UAM_OK ||
             (st = uam_bus_map_mmio(&m->bus, dev->brick.name,
                                    RV32TEST_VIRTIO_BASE + i * RV32TEST_VIRTIO_STRIDE,

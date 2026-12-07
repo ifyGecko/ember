@@ -140,7 +140,7 @@ when cut by `--save-snapshot` / `--load-snapshot` at any point.
 
 ### What a device may use
 Only the device-side interfaces: `uam/common.h access.h device.h signal.h clock.h chardev.h
-netdev.h link.h blockdev.h state.h bus.h`, the stock device headers `uam/dev/*.h`, and other device
+netdev.h link.h blockdev.h state.h space.h bus.h`, the stock device headers `uam/dev/*.h`, and other device
 headers of the project (`check-layering.sh` enforces this). Everything else comes from the board as a
 parameter:
 
@@ -153,7 +153,7 @@ parameter:
 | console | `uam_chardev *` | `uam_chardev_write`, `uam_chardev_set_frontend`, `uam_chardev_accept_input` |
 | network | `uam_netdev *` | `uam_netdev_send`, `uam_netdev_set_frontend`, `uam_netdev_accept_input` |
 | another emulation, over any channel | `uam_link_port *` | `uam_link_send`, `uam_link_port_set_frontend`, `uam_link_accept_input` (`links.md`) |
-| guest memory (DMA) | `uam_bus *` | `uam_bus_dma_read/write` (physical addresses) |
+| guest memory (DMA) | `uam_space *` (the board passes `uam_machine_space(m)`) | `uam_space_dma_read/write` (physical addresses) |
 | end the run | `uam_finish_fn` + ctx | the board passes `uam_machine_stop_cb, m` |
 | a clock rate | a number | e.g. ticks per counter increment |
 

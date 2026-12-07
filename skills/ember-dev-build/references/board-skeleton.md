@@ -241,7 +241,7 @@ contents or you need the loader's hardware setup.
 
 | need | ember mechanism |
 |---|---|
-| a boot ROM / flash window the CPU only reads and executes (XIP) | `uam_bus_map_rom(bus, "flash", base, size, data, len)`; fill it from a named image (`--image flash=`) with `uam_load_raw(&m->bus, NULL, path, phys, &info)` (NULL cpu: physical address) |
+| a boot ROM / flash window the CPU only reads and executes (XIP) | `uam_space_map_rom(uam_machine_space(m), "flash", base, size, data, len)`; fill it from a named image (`--image flash=`) with `uam_load_raw(uam_machine_space(m), NULL, path, phys, &info)` (NULL hart: physical address) |
 | flash that also takes commands (CFI/JEDEC writes, erase) | ROMD: `uam_bus_map_romd(...)` with a flash-controller device; see `device-anatomy.md` |
 | the same chip seen at several addresses (kseg0/kseg1 are free; a 8 MiB part mirrored in a 16 MiB window is not) | `uam_bus_map_alias(bus, "flash.mirror", base2, size, uam_bus_region(bus, "flash"), 0, NULL)` |
 | on-chip SRAM that must survive a reset (self-reset tricks) | `uam_bus_map_ram`: RAM is never cleared by a reset |

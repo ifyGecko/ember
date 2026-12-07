@@ -1013,6 +1013,7 @@ static void test_cfi_flash(void)
 {
     uam_bus bus;
     uam_bus_init(&bus);
+    uam_space space = { .bus = &bus };   /* the address-space brick on it */
     uint8_t image[0x2000];
     memset(image, 0xFF, sizeof(image));
     image[0x10] = 0xF7;
@@ -1022,7 +1023,7 @@ static void test_cfi_flash(void)
     close(fd);
 
     const uint64_t base = 0x10000000;
-    uam_device *f = uam_cfi_flash_map(&bus, "flash", base, sizeof(image), 0x1000, image, sizeof(image));
+    uam_device *f = uam_cfi_flash_map(&space, "flash", base, sizeof(image), 0x1000, image, sizeof(image));
     CHECK(f != NULL, "map flash");
     CHECK(uam_cfi_flash_set_backing_file(f, path) == UAM_OK, "backing file");
     EQ64(rd(&bus, base + 0x10, 1, UAM_ACC_LE), 0xF7, "array read");
@@ -1083,7 +1084,8 @@ static void test_pci(void)
 {
     uam_bus bus;
     uam_bus_init(&bus);
-    uam_pci_bus *pb = uam_pci_bus_create("pci", &bus, 0x10000000000ull);
+    uam_space space = { .bus = &bus };   /* the address-space brick on it */
+    uam_pci_bus *pb = uam_pci_bus_create("pci", &space, 0x10000000000ull);
     uam_device *bar_dev = uam_unimp_create("ep-regs", 0);
     uam_pci_func br, ep;
     uam_pci_bridge_init(&br, "port", 0x1234, 0x0001, 0x06040000, NULL, NULL);
@@ -1198,7 +1200,8 @@ static void test_pci_cam(void)
 {
     uam_bus bus;
     uam_bus_init(&bus);
-    uam_pci_bus *pb = uam_pci_bus_create("pci", &bus, 0);
+    uam_space space = { .bus = &bus };   /* the address-space brick on it */
+    uam_pci_bus *pb = uam_pci_bus_create("pci", &space, 0);
     uam_pci_func f;
     uam_pci_func_init(&f, "f", 0x1234, 0x0005, 0x01060100, NULL, NULL);
     CHECK(uam_pci_register(pb, &f, 2, 0) == UAM_OK, "register function");
@@ -1241,8 +1244,9 @@ static void test_pci_msi_mem(void)
 {
     uam_bus bus;
     uam_bus_init(&bus);
+    uam_space space = { .bus = &bus };   /* the address-space brick on it */
     CHECK(uam_bus_map_ram(&bus, "ram", 0, 0x10000) == UAM_OK, "map ram");
-    uam_pci_bus *pb = uam_pci_bus_create("pci", &bus, 0);
+    uam_pci_bus *pb = uam_pci_bus_create("pci", &space, 0);
     uam_pci_func f;
     uam_pci_func_init(&f, "f", 0x1234, 0x0006, 0x01060100, NULL, NULL);
     unsigned msi = uam_pci_msi_init(&f, 0, true, true);
@@ -1279,8 +1283,9 @@ static void test_nvme(void)
 {
     uam_bus bus;
     uam_bus_init(&bus);
+    uam_space space = { .bus = &bus };   /* the address-space brick on it */
     uam_bus_map_ram(&bus, "ram", 0, 1u << 20);
-    uam_pci_bus *pb = uam_pci_bus_create("pci", &bus, 0x10000000000ull);
+    uam_pci_bus *pb = uam_pci_bus_create("pci", &space, 0x10000000000ull);
     uam_device *dev = uam_nvme_create("nvme", 0xFFFE, 2, 0);
     char path[] = "/tmp/uam-test-nvme-XXXXXX";
     uam_blockdev *bd = test_disk(path, 512);
@@ -1375,8 +1380,9 @@ static void test_ahci(void)
 {
     uam_bus bus;
     uam_bus_init(&bus);
+    uam_space space = { .bus = &bus };   /* the address-space brick on it */
     uam_bus_map_ram(&bus, "ram", 0, 1u << 20);
-    uam_pci_bus *pb = uam_pci_bus_create("pci", &bus, 0x10000000000ull);
+    uam_pci_bus *pb = uam_pci_bus_create("pci", &space, 0x10000000000ull);
     uam_device *dev = uam_ahci_create("ahci", 2, 0xFFFE, 1, 0);
     char path[] = "/tmp/uam-test-ahci-XXXXXX";
     uam_blockdev *bd = test_disk(path, 512);
@@ -1425,8 +1431,9 @@ static void test_pci_rom(void)
 {
     uam_bus bus;
     uam_bus_init(&bus);
+    uam_space space = { .bus = &bus };   /* the address-space brick on it */
     uam_bus_map_ram(&bus, "ram", 0, 1u << 20);
-    uam_pci_bus *pb = uam_pci_bus_create("pci", &bus, 0x10000000000ull);
+    uam_pci_bus *pb = uam_pci_bus_create("pci", &space, 0x10000000000ull);
     static const uint8_t image[] = { 0x55, 0xAA, 0x04, 0xCB };   /* an option ROM header */
     uam_device *rom = uam_pci_rom_image_create("rom", image, sizeof(image));
     uam_pci_func f;
@@ -1509,8 +1516,9 @@ static void test_ide(void)
 {
     uam_bus bus;
     uam_bus_init(&bus);
+    uam_space space = { .bus = &bus };   /* the address-space brick on it */
     uam_bus_map_ram(&bus, "ram", 0, 1u << 20);
-    uam_pci_bus *pb = uam_pci_bus_create("pci", &bus, 0x10000000000ull);
+    uam_pci_bus *pb = uam_pci_bus_create("pci", &space, 0x10000000000ull);
     uam_device *dev = uam_ide_create("ide", 0xFFFE, 3, 0);
     char p0[] = "/tmp/uam-test-ide0-XXXXXX", p1[] = "/tmp/uam-test-ide1-XXXXXX";
     uam_blockdev *disk = test_disk(p0, 512), *disc = test_disk(p1, 2048);
@@ -1809,8 +1817,9 @@ static void test_i8237(void)
 {
     uam_bus bus;
     uam_bus_init(&bus);
+    uam_space space = { .bus = &bus };   /* the address-space brick on it */
     uam_bus_map_ram(&bus, "ram", 0, 1u << 20);
-    uam_device *dma = uam_i8237_create("dma", &bus);
+    uam_device *dma = uam_i8237_create("dma", &space);
     const uint64_t D1 = 0x200000, D2 = 0x200100, PG = 0x200200;
     uam_bus_map_mmio(&bus, "dma1", D1, 16, uam_i8237_dma1(dma));
     uam_bus_map_mmio(&bus, "dma2", D2, 32, uam_i8237_dma2(dma));
@@ -2213,13 +2222,13 @@ static void test_elf_bounds(void)
     if (fd >= 0)
         close(fd);
     uam_image_info info;
-    EQ64(uam_load_elf(&m.bus, NULL, path, &info), UAM_ERR_INVALID, "a wrapping p_offset + p_filesz is refused");
+    EQ64(uam_load_elf(uam_machine_space(&m), NULL, path, &info), UAM_ERR_INVALID, "a wrapping p_offset + p_filesz is refused");
     memset(e + 32, 0xFF, 8);                        /* e_phoff = 2^64 - 1 */
     fd = open(path, O_WRONLY);
     CHECK(fd >= 0 && write(fd, e, sizeof(e)) == (ssize_t)sizeof(e), "rewrite the image");
     if (fd >= 0)
         close(fd);
-    EQ64(uam_load_elf(&m.bus, NULL, path, &info), UAM_ERR_INVALID, "a wrapping e_phoff is refused");
+    EQ64(uam_load_elf(uam_machine_space(&m), NULL, path, &info), UAM_ERR_INVALID, "a wrapping e_phoff is refused");
     unlink(path);
     uam_machine_fini(&m);
 }

@@ -15,7 +15,7 @@ enum { SR_READY = 0x80, SR_ERASE_ERR = 0x20, SR_PROG_ERR = 0x10, SR_PROTECT = 0x
 
 typedef struct flash {
     uam_device  dev;
-    uam_bus    *bus;
+    uam_space  *space;
     uam_region *region;
     uint64_t    size, block;
     uint8_t     mode, pending, status;
@@ -32,12 +32,12 @@ static flash *from_dev(uam_device *d) { return UAM_CONTAINER_OF(d, flash, dev); 
 static void set_mode(flash *f, uint8_t mode)
 {
     f->mode = mode;
-    uam_bus_romd_set_mode(f->bus, f->region, mode == MODE_ARRAY);
+    uam_space_romd_set_mode(f->space, f->region, mode == MODE_ARRAY);
 }
 
 static uint8_t read_byte(flash *f, uint64_t off)
 {
-    uint8_t *mem = uam_bus_romd_backing(f->region);
+    uint8_t *mem = uam_space_romd_backing(f->region);
     switch (f->mode) {
     case MODE_STATUS: return f->status;
     case MODE_ID:
@@ -73,7 +73,7 @@ static void write_through(flash *f, uint64_t off, uint64_t len)
 {
     if (f->fd < 0)
         return;
-    const uint8_t *mem = uam_bus_romd_backing(f->region) + off;
+    const uint8_t *mem = uam_space_romd_backing(f->region) + off;
     while (len) {
         ssize_t n = pwrite(f->fd, mem, len, (off_t)off);
         if (n <= 0) {
@@ -92,9 +92,9 @@ static void program(flash *f, uint64_t off, uint8_t v)
         f->status |= SR_PROG_ERR | SR_PROTECT;
         return;
     }
-    uint8_t *mem = uam_bus_romd_backing(f->region);
+    uint8_t *mem = uam_space_romd_backing(f->region);
     mem[off] &= v;   /* NOR programming only clears bits */
-    uam_bus_romd_dirty(f->bus, f->region, off, 1);
+    uam_space_romd_dirty(f->space, f->region, off, 1);
     write_through(f, off, 1);
 }
 
@@ -105,8 +105,8 @@ static void erase(flash *f, uint64_t off)
         return;
     }
     uint64_t base = off & ~(f->block - 1);
-    memset(uam_bus_romd_backing(f->region) + base, 0xFF, f->block);
-    uam_bus_romd_dirty(f->bus, f->region, base, f->block);
+    memset(uam_space_romd_backing(f->region) + base, 0xFF, f->block);
+    uam_space_romd_dirty(f->space, f->region, base, f->block);
     write_through(f, base, f->block);
 }
 
@@ -218,7 +218,7 @@ static void build_query(flash *f)
     q[0x2F] = (uint8_t)(f->block >> 8); q[0x30] = (uint8_t)(f->block >> 16);
 }
 
-uam_device *uam_cfi_flash_map(uam_bus *bus, const char *name, uint64_t base, uint64_t size,
+uam_device *uam_cfi_flash_map(uam_space *space, const char *name, uint64_t base, uint64_t size,
                               uint64_t block_size, const void *data, size_t len)
 {
     if (!size || !block_size || (block_size & (block_size - 1)) || size % block_size)
@@ -227,17 +227,17 @@ uam_device *uam_cfi_flash_map(uam_bus *bus, const char *name, uint64_t base, uin
     if (!f)
         return NULL;
     uam_device_init(&f->dev, &flash_ops, name);
-    f->bus = bus;
+    f->space = space;
     f->size = size;
     f->block = block_size;
     f->status = SR_READY;
     f->fd = -1;
     build_query(f);
-    if (uam_bus_map_romd(bus, name, base, size, &f->dev, NULL, 0, NULL, &f->region) != UAM_OK) {
+    if (uam_space_map_romd(space, name, base, size, &f->dev, NULL, 0, NULL, &f->region) != UAM_OK) {
         free(f);
         return NULL;
     }
-    uint8_t *mem = uam_bus_romd_backing(f->region);
+    uint8_t *mem = uam_space_romd_backing(f->region);
     memset(mem, 0xFF, size);
     if (data && len)
         memcpy(mem, data, len < size ? len : size);

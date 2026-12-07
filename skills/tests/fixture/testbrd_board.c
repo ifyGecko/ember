@@ -122,7 +122,7 @@ static uam_hook_action entry_hook(void *ctx, uam_cpu *cpu, uint64_t pc)
 static uam_status place_os(uam_machine *m, const board *b, uint64_t *entry)
 {
     uam_image_info info;
-    uam_status st = uam_load_image(&m->bus, &m->cpu, b->os_path, BOARD_IMAGE_BASE, &info);
+    uam_status st = uam_load_image(uam_machine_space(m), uam_machine_hart(m, 0), b->os_path, BOARD_IMAGE_BASE, &info);
     if (st != UAM_OK) {
         uam_log(UAM_LOG_ERROR, "testbrd", "cannot load %s: %s", b->os_path, uam_status_str(st));
         return st;

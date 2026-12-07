@@ -45,8 +45,8 @@
 #ifndef UAM_DEV_PCI_H
 #define UAM_DEV_PCI_H
 
-#include "uam/bus.h"
 #include "uam/device.h"
+#include "uam/space.h"
 
 #define UAM_PCI_CFG_SIZE 4096u
 #define UAM_PCI_ECAM_SIZE(nbus) ((uint64_t)(nbus) << 20)
@@ -146,7 +146,7 @@ typedef void (*uam_pci_intx_fn)(void *ctx, unsigned slot, unsigned pin, int leve
 /* MSI sink: the message's address and data. */
 typedef void (*uam_pci_msi_fn)(void *ctx, uint64_t addr, uint32_t data);
 
-uam_pci_bus *uam_pci_bus_create(const char *name, uam_bus *sys, uint64_t io_base);
+uam_pci_bus *uam_pci_bus_create(const char *name, uam_space *sys, uint64_t io_base);
 uam_device  *uam_pci_bus_device(uam_pci_bus *pb);   /* = uam_pci_cam */
 uam_device  *uam_pci_cam(uam_pci_bus *pb);
 uam_device  *uam_pci_ecam(uam_pci_bus *pb);

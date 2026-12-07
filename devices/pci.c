@@ -14,7 +14,7 @@
 struct uam_pci_bus {
     uam_device    cam;          /* owns the bus (reset, snapshots) */
     uam_device    ecam;
-    uam_bus      *sys;
+    uam_space    *sys;
     uint64_t      io_base;
     uint32_t      addr;         /* CONFIG_ADDRESS */
     uam_device   *cam_through;  /* other accesses to CONFIG_ADDRESS (uam_pci_cam_passthrough) */
@@ -264,7 +264,7 @@ static void send_msg(uam_pci_func *f, uint64_t addr, uint32_t data)
     } else {
         uint8_t b[4];                /* PCI is little-endian */
         put_le(b, 4, data);
-        (void)uam_bus_dma_write(pb->sys, addr, b, 4);
+        (void)uam_space_dma_write(pb->sys, addr, b, 4);
     }
 }
 
@@ -463,14 +463,14 @@ uam_status uam_pci_dma_read(uam_pci_func *f, uint64_t addr, void *buf, size_t le
 {
     if (!f->bus || !mastering(f))
         return UAM_ERR_FAULT;
-    return uam_bus_dma_read(f->bus->sys, addr, buf, len);
+    return uam_space_dma_read(f->bus->sys, addr, buf, len);
 }
 
 uam_status uam_pci_dma_write(uam_pci_func *f, uint64_t addr, const void *buf, size_t len)
 {
     if (!f->bus || !mastering(f))
         return UAM_ERR_FAULT;
-    return uam_bus_dma_write(f->bus->sys, addr, buf, len);
+    return uam_space_dma_write(f->bus->sys, addr, buf, len);
 }
 
 void uam_pci_func_bar(uam_pci_func *f, unsigned idx, uint64_t size, unsigned flags, uam_device *dev)
@@ -508,15 +508,15 @@ static void decode_bar(uam_pci_func *f, uam_pci_bar *b, const char *what, bool o
             return;
         uam_map_attrs at = { .prio = PCI_BAR_PRIO };
         snprintf(b->rname, sizeof(b->rname), "%s.%s", f->name, what);
-        if (uam_bus_map_mmio_ex(pb->sys, b->rname, sys, b->size, b->dev, &at) == UAM_OK)
-            b->region = uam_bus_region(pb->sys, b->rname);
+        if (uam_space_map_device_ex(pb->sys, b->rname, sys, b->size, b->dev, &at) == UAM_OK)
+            b->region = uam_space_region(pb->sys, b->rname);
         return;
     }
     if (on) {
-        uam_bus_region_move(pb->sys, b->region, sys);
-        uam_bus_region_enable(pb->sys, b->region, true);
+        uam_space_region_move(pb->sys, b->region, sys);
+        uam_space_region_enable(pb->sys, b->region, true);
     } else {
-        uam_bus_region_enable(pb->sys, b->region, false);
+        uam_space_region_enable(pb->sys, b->region, false);
     }
 }
 
@@ -828,7 +828,7 @@ static const uam_device_ops ecam_ops = {
     .impl_min = 1, .impl_max = 4, .read = ecam_read, .write = ecam_write,
 };
 
-uam_pci_bus *uam_pci_bus_create(const char *name, uam_bus *sys, uint64_t io_base)
+uam_pci_bus *uam_pci_bus_create(const char *name, uam_space *sys, uint64_t io_base)
 {
     uam_pci_bus *pb = calloc(1, sizeof(*pb));
     if (!pb)

@@ -281,7 +281,7 @@ static uam_status map_flash(uam_machine *m, const uam_board_config *cfg, uam_reg
             return UAM_ERR_INVALID;
         }
         top -= size;
-        uam_device *f = uam_cfi_flash_map(&m->bus, i == 0 ? "flash-code" : "flash-vars", top, size,
+        uam_device *f = uam_cfi_flash_map(uam_machine_space(m), i == 0 ? "flash-code" : "flash-vars", top, size,
                                           BOARD_FLASH_BLOCK, data, len);
         free(data);
         if ((st = add(m, f)) != UAM_OK)
@@ -363,7 +363,7 @@ static uam_hook_action entry_hook(void *ctx, uam_cpu *cpu, uint64_t pc)
 static uam_status place_os(uam_machine *m, const board *b, uint64_t *entry)
 {
     uam_image_info info;
-    uam_status st = uam_load_image(&m->bus, NULL, b->os_path, BOARD_IMAGE_BASE, &info);
+    uam_status st = uam_load_image(uam_machine_space(m), NULL, b->os_path, BOARD_IMAGE_BASE, &info);
     if (st != UAM_OK) {
         uam_log(UAM_LOG_ERROR, "pcbrd", "cannot load %s: %s", b->os_path, uam_status_str(st));
         return st;
@@ -553,7 +553,7 @@ static uam_status build(uam_machine *m, const uam_board_config *cfg)
     }
 
     /* PCI configuration space: bus 0 behind 0xCF8/0xCFC; MSI to the APIC bus */
-    uam_pci_bus *pci = uam_pci_bus_create("pci", &m->bus, UAM_X86_PIO_BASE);
+    uam_pci_bus *pci = uam_pci_bus_create("pci", uam_machine_space(m), UAM_X86_PIO_BASE);
     if (!pci)
         return UAM_ERR_NOMEM;
     if ((st = uam_machine_add_device(m, uam_pci_bus_device(pci))) != UAM_OK)

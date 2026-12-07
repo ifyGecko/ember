@@ -908,14 +908,14 @@ static void test_disk_state(void)
             dev = uam_ide_create("ide", 0xFFFE, 3, 0);
             CHECK(uam_ide_attach(dev, 0, 1, bd, false) == UAM_OK, "ide: attach");
         } else if (bd && k == 2) {
-            uam_pci_bus *pb = uam_pci_bus_create("pci", &m.bus, 0x10000000000ull);
+            uam_pci_bus *pb = uam_pci_bus_create("pci", uam_machine_space(&m), 0x10000000000ull);
             /* frees the function's tables */
             CHECK(uam_machine_add_device(&m, uam_pci_bus_device(pb)) == UAM_OK, "place the bus");
             dev = uam_nvme_create("nvme", 0xFFFE, 2, 0);
             CHECK(uam_nvme_attach(dev, 1, bd) == UAM_OK, "nvme: attach");
             CHECK(uam_pci_register(pb, uam_nvme_func(dev), 3, 0) == UAM_OK, "nvme: register");
         } else if (bd) {
-            uam_device *dma = uam_i8237_create("dma", &m.bus);
+            uam_device *dma = uam_i8237_create("dma", uam_machine_space(&m));
             CHECK(uam_machine_add_device(&m, dma) == UAM_OK, "place the device");
             dev = uam_fdc_create("fdc", dma, 2);
             CHECK(uam_fdc_insert(dev, 1, bd, false) == UAM_OK, "fdc: insert");
