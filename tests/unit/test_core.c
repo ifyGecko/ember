@@ -2361,12 +2361,11 @@ static void test_abi(void)
     EQ64(uam_abi_version(), UAM_ABI_VERSION, "library ABI version");
     CHECK(uam_abi_check(UAM_ABI_LAYOUT, "test"), "matching layout accepted");
 
-    /* A field added to uam_exec: the case that moved uam_machine.on_reset. */
+    /* A field added to uam_device: every device that embeds it moves. */
     uam_abi_layout grown = *UAM_ABI_LAYOUT;
-    grown.exec += 16;
-    grown.machine += 16;
+    grown.device += 16;
     fprintf(stderr, "(expected ABI errors follow)\n");
-    CHECK(!uam_abi_check(&grown, "test"), "grown uam_exec refused");
+    CHECK(!uam_abi_check(&grown, "test"), "grown uam_device refused");
     uam_abi_layout old = *UAM_ABI_LAYOUT;
     old.version--;
     CHECK(!uam_abi_check(&old, "test"), "other ABI version refused");

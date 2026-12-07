@@ -139,9 +139,9 @@ void uam_machine_reset_sink(void *ctx, unsigned input, int level)
 
 bool uam_abi_check(const uam_abi_layout *caller, const char *entry)
 {
-    static const char *const names[] = { "uam_machine", "uam_exec", "uam_cpu", "uam_bus",
-                                         "uam_sched", "uam_timer", "uam_device", "uam_chardev",
-                                         "uam_netdev", "uam_board", "uam_board_config" };
+    static const char *const names[] = { "uam_brick", "uam_device", "uam_cpu", "uam_timer",
+                                         "uam_chardev", "uam_netdev", "uam_board",
+                                         "uam_board_config" };
     const uam_abi_layout *lib = UAM_ABI_LAYOUT;
     if (caller->version != lib->version || caller->self != lib->self) {
         uam_log(UAM_LOG_ERROR, "abi", "%s: caller compiled against UAM ABI %u, library is ABI %u; "
@@ -149,7 +149,7 @@ bool uam_abi_check(const uam_abi_layout *caller, const char *entry)
                 (unsigned)lib->version);
         return false;
     }
-    const uint32_t *got = &caller->machine, *want = &lib->machine;
+    const uint32_t *got = &caller->brick, *want = &lib->brick;
     bool ok = true;
     for (size_t i = 0; i < UAM_ARRAY_LEN(names); i++) {
         if (got[i] != want[i]) {

@@ -159,18 +159,22 @@ typedef struct uam_machine_input {
  * A board built against headers older than this handshake fails to link.
  */
 #define UAM_ABI_EXIT_STATUS 2
+/* The sizes are those of the installed layouts a caller embeds or reads: the base of
+ * every brick, a device, the hart state an ISA module works on, a timer, the chardev and
+ * netdev a backend fills, a board and its config. A machine, its address space, clock
+ * and executor are the core's: a caller holds them through handles and never sees their
+ * size. */
 typedef struct uam_abi_layout {
     uint32_t version;   /* UAM_ABI_VERSION; always the first member */
     uint32_t self;      /* sizeof(uam_abi_layout) */
-    uint32_t machine, exec, cpu, bus, sched, timer, device, chardev, netdev,
-             board, board_config;
+    uint32_t brick, device, cpu, timer, chardev, netdev, board, board_config;
 } uam_abi_layout;
 
 #define UAM_ABI_LAYOUT (&(const uam_abi_layout){                                  \
-        UAM_ABI_VERSION, sizeof(uam_abi_layout), sizeof(uam_machine),           \
-        sizeof(uam_exec), sizeof(uam_cpu), sizeof(uam_bus), sizeof(uam_sched),  \
-        sizeof(uam_timer), sizeof(uam_device), sizeof(uam_chardev),             \
-        sizeof(uam_netdev), sizeof(uam_board), sizeof(uam_board_config) })
+        UAM_ABI_VERSION, sizeof(uam_abi_layout), sizeof(uam_brick),             \
+        sizeof(uam_device), sizeof(uam_cpu), sizeof(uam_timer),                 \
+        sizeof(uam_chardev), sizeof(uam_netdev), sizeof(uam_board),             \
+        sizeof(uam_board_config) })
 
 /* True if `caller` matches the library; otherwise logs every difference,
  * attributed to `entry`, and returns false. */
