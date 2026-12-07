@@ -107,6 +107,12 @@ void       uam_snapshot_free(uam_snapshot *s);
  * keeps a baseline it never restores stays correct. */
 void       uam_snapshot_forget(uam_machine *m, const uam_snapshot *s);
 void       uam_snapshot_get_info(const uam_snapshot *s, uam_snapshot_info *info);
+/* One number for everything a snapshot holds of the guest: the component state, and every
+ * region's name, place, kind and non-zero pages. Not the board's or the ISA's name, nor
+ * anything of the file format: two machines in the same guest-visible state give the
+ * same digest, on any host. For comparing runs (tools/identity.sh); not a checksum of a
+ * file and not cryptographic. */
+uint64_t   uam_snapshot_digest(const uam_snapshot *s);
 
 /* Files. The format is host-independent and carries a checksum; save writes
  * a temporary file next to `path` and renames it into place. */

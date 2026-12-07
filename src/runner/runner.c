@@ -510,6 +510,8 @@ static void usage(FILE *out)
         "                          --break, SIGINT, ...), unless --snapshot-at saved one\n"
         "      --snapshot-at ADDR  save the --save-snapshot FILE when ADDR is first reached,\n"
         "                          then keep running (add --break ADDR to stop there)\n"
+        "      --state-digest      when the run stops, print one number for the whole guest\n"
+        "                          state (what a snapshot would hold), to compare two runs\n"
         "      --map               print the bus map after building the board\n"
         "      --no-verify         skip IR verification of translated blocks\n"
         "      --no-opt            do not optimize translated blocks\n"
@@ -1258,7 +1260,7 @@ static int run_main(int argc, char **argv, const ext_set *es)
     enum { OPT_RAW_BASE = 256, OPT_RAM, OPT_UNKNOWN, OPT_UART_IN, OPT_NO_VERIFY, OPT_NO_OPT, OPT_JIT, OPT_NO_CHAIN, OPT_BLOCK_INSNS,
            OPT_IMAGE, OPT_CONSOLE, OPT_REALTIME, OPT_TRACE_RANGE, OPT_TRACE_AFTER, OPT_LOG_PC,
            OPT_BREAK, OPT_GUARD, OPT_WATCH, OPT_GDB, OPT_MAP, OPT_NIC, OPT_LINK, OPT_LINK_NAME, OPT_LINK_TICK_HZ, OPT_LINK_STOP_AT, OPT_VIRTUAL_TIME, OPT_MAX_TICKS, OPT_MAX_STALL, OPT_QUANTUM,
-           OPT_LOAD_SNAP, OPT_SAVE_SNAP, OPT_SNAP_AT, OPT_MMIO_RULE, OPT_MMIO_INPUT,
+           OPT_LOAD_SNAP, OPT_SAVE_SNAP, OPT_SNAP_AT, OPT_STATE_DIGEST, OPT_MMIO_RULE, OPT_MMIO_INPUT,
            OPT_COV_BLOCKS, OPT_COV_OUT, OPT_COV_MAP_SIZE,
            OPT_FUZZ_BEGIN, OPT_FUZZ_END, OPT_FUZZ_INPUT, OPT_FUZZ_CRASH_PC, OPT_FUZZ_CRASH_EXC,
            OPT_FUZZ_ITER_INSNS, OPT_FUZZ_REPLAY, OPT_FUZZ_CRASH_IRQ, OPT_ENTRY, OPT_FUZZ_BEGIN_SKIP,
@@ -1316,6 +1318,7 @@ static int run_main(int argc, char **argv, const ext_set *es)
         { "load-snapshot", required_argument, NULL, OPT_LOAD_SNAP },
         { "save-snapshot", required_argument, NULL, OPT_SAVE_SNAP },
         { "snapshot-at", required_argument, NULL, OPT_SNAP_AT },
+        { "state-digest", no_argument, NULL, OPT_STATE_DIGEST },
         { "map", no_argument, NULL, OPT_MAP },
         { "dump-mem", required_argument, NULL, OPT_DUMP_MEM },
         { "no-verify", no_argument, NULL, OPT_NO_VERIFY },
@@ -1388,6 +1391,7 @@ static int run_main(int argc, char **argv, const ext_set *es)
     mem_dump mem_dumps[MAX_LIST];
     unsigned n_mem_dumps = 0;
     bool trace_after_rel = false;
+    bool state_digest = false;
     bool have_raw_base = false, have_entry = false, stats = false, dump = false, verify = true, optimize = true, use_jit = false, chain = true, realtime = false;
     bool show_map = false, virtual_time = false, cov_blocks = false;
     const char *cov_out = NULL;
@@ -1683,6 +1687,7 @@ static int run_main(int argc, char **argv, const ext_set *es)
         case OPT_MONITOR_LOG: monitor_log = optarg; break;
         case OPT_LOAD_SNAP: load_snap = optarg; break;
         case OPT_SAVE_SNAP: save_snap = optarg; break;
+        case OPT_STATE_DIGEST: state_digest = true; break;
         case OPT_SNAP_AT:
             if (!pc_arg(&syms, "snapshot-at", optarg, &snap_at_pc, NULL, 0)) {
                 fprintf(stderr, "uam-run: bad --snapshot-at '%s' (ADDR or SYMBOL[+OFFSET])\n", optarg);
@@ -2729,6 +2734,18 @@ static int run_main(int argc, char **argv, const ext_set *es)
     for (unsigned i = 0; i < n_mem_dumps && !fuzzing; i++)
         if (!dump_memory(&m, &mem_dumps[i]) && rc == 0)
             rc = 2;
+    if (state_digest && !fuzzing) {
+        uam_snapshot *ds = NULL;
+        if (uam_snapshot_take(&m, &ds) == UAM_OK) {
+            fprintf(stderr, "uam-run: state digest %016llx\n",
+                    (unsigned long long)uam_snapshot_digest(ds));
+            uam_snapshot_free(ds);
+        } else {
+            fprintf(stderr, "uam-run: no state digest: the machine cannot be snapshotted\n");
+            if (rc == 0)
+                rc = 2;
+        }
+    }
     if (save_snap && !have_snap_at && !monitor_failed) {
         if (why == UAM_STOP_ERROR || why == UAM_STOP_FAULT_LOOP)
             fprintf(stderr, "uam-run: not saving a snapshot after an internal error\n");

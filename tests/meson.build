@@ -661,6 +661,31 @@ foreach s : snapshots
   test(s[0], sh, args: [snapshot_check, s[1], s[2], s[3]] + s[4], suite: 'snapshot', kwargs: std)
 endforeach
 
+# The identity gate's table (tools/identity.sh): the same rows, each run to its end, for
+# comparing the runner of one commit with another's. The rows of other runners are left out.
+identity_rows = []
+foreach s : snapshots
+  if not s[0].startswith('example-')
+    extra = []
+    past = false
+    foreach a : s[4]
+      if past
+        extra += a
+      elif a == '--'
+        past = true
+      endif
+    endforeach
+    identity_rows += ['::', s[0], s[1].full_path(), s[2], s[3]] + extra
+  endif
+endforeach
+custom_target('identity-list', output: 'identity.list',
+  command: [sh, files('../tools/identity.sh'), 'list', '@OUTPUT@'] + identity_rows,
+  build_by_default: true)
+# The gate's own footing: every row gives the same output, state and digest twice, and the
+# same digest on the interpreter and the JIT.
+test('identity', sh, args: [files('../tools/identity.sh'), 'self', build_root],
+  suite: 'snapshot', kwargs: std)
+
 # Block coverage: identical maps from the interpreter and the JIT (chained or not), and
 # runs that end exactly as without coverage, on every ISA.
 foreach c : covs

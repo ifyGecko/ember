@@ -637,9 +637,21 @@ u64 pc, u64 icount, u64 now
 ### 4.10 How step 2 lands
 
 On main, in stages. After each, the whole tree is converted (every board, test, tool,
-example and skill template), `meson test -C build` passes with the timing suites, and the
-identity gate passes: the hashes and outputs the suites pin for every reference board,
-and the bench within noise.
+example and skill template), and three commands pass:
+
+- `meson test -C build`, the timing suites included;
+- **the identity gate,** `tools/identity.sh base REF`, REF being the commit the stage
+  started from: it builds REF's runners and compares, for every row of the snapshot
+  checks' table on the interpreter and on the JIT (70 runs over every reference board),
+  the console output, the hart state at exit and the digest of the whole guest state
+  (`uam-run --state-digest`: component state and memory). It must say `identical`. The
+  suites alone would not notice a change that both backends make alike;
+- the bench within noise: `tools/xbench.sh --per-kernel --times` and `--os`, against REF's
+  figures taken the same day on the same machine.
+
+A stage that changes what the gate compares on purpose (stage 5 does not: the digest
+leaves out the file format and the board's name) says so in its commit, with the rows that
+moved and why.
 
 1. **The base and the names.** `uam_brick` in devices, harts, spaces and clocks; the
    namespace and the lookups; unique names enforced; tools take `machine/brick` paths.

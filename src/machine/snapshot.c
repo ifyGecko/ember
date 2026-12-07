@@ -800,6 +800,44 @@ static uint64_t hash_final(const hasher *hs)
     return t.h;
 }
 
+static void hash_le(hasher *hs, uint64_t v)
+{
+    uint8_t b[8];
+    for (unsigned i = 0; i < 8; i++)
+        b[i] = (uint8_t)(v >> (8 * i));
+    hash_update(hs, b, 8);
+}
+
+uint64_t uam_snapshot_digest(const uam_snapshot *s)
+{
+    hasher hs = { .h = 0 };
+    hash_le(&hs, s->pc);
+    hash_le(&hs, s->icount);
+    hash_le(&hs, s->now);
+    hash_le(&hs, s->state_len);
+    hash_update(&hs, s->state, s->state_len);
+    hash_le(&hs, s->n_regions);
+    for (uint32_t i = 0; i < s->n_regions; i++) {
+        const snap_region *sr = &s->regions[i];
+        hash_le(&hs, strlen(sr->name));
+        hash_update(&hs, sr->name, strlen(sr->name));
+        hash_le(&hs, sr->base);
+        hash_le(&hs, sr->size);
+        hash_le(&hs, sr->kind);
+        hash_le(&hs, sr->rom_mode);
+        hash_le(&hs, sr->n_present);
+        for (uint64_t p = 0, np = region_pages(sr->size); p < np; p++) {
+            if (!test_bit(sr->present, p))
+                continue;
+            uint64_t off = p << UAM_PAGE_SHIFT;
+            hash_le(&hs, p);
+            hash_update(&hs, sr->data + off, (size_t)(sr->size - off < UAM_PAGE_SIZE ? sr->size - off
+                                                                                     : UAM_PAGE_SIZE));
+        }
+    }
+    return hash_final(&hs);
+}
+
 typedef struct sfile {
     FILE  *f;
     hasher hs;

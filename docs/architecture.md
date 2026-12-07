@@ -940,6 +940,11 @@ Implemented (`meson test -C build`):
   trace on `rv32-test`'s virtio-net; the instruction named by the `unknown-mmio`
   first-access line; `--log-stamp`; nothing extra printed without `--trace`. `test_core`
   checks the history ring (order, bound, clear) and register lookup by name.
+- Identity across commits: `tools/identity.sh base REF` builds REF's runners and compares
+  them with the tree's on every row of the snapshot table, interpreter and JIT: console
+  output, hart state at exit and `--state-digest` (one number for the component state and
+  memory a snapshot would hold). The `identity` test checks that each row repeats and that
+  both backends give one digest.
 - Snapshot determinism: `tests/snapshot/snapshot-check.sh` splits a run with `--save-snapshot`
   / `--load-snapshot` at several points and requires the same console output, pc and icount as
   the uninterrupted run, with the interpreter and the JIT on either side.
