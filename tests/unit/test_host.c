@@ -18,12 +18,12 @@
 #include <sys/wait.h>
 #include <unistd.h>
 
+#include "test_machine.h"
 #include "uam/boards.h"
 #include "uam/dev/uart16550.h"
 #include "uam/dev/virtio_net.h"
 #include "uam/host.h"
 #include "uam/isa/mips32.h"
-#include "uam/machine.h"
 #include "uam/signal.h"
 #include "uam/snapshot.h"
 
@@ -326,20 +326,20 @@ static size_t restored_uart_input(uam_chardev *cd, const uam_snapshot *snap, boo
                                   size_t cap)
 {
     uam_board_config cfg = { .console = cd };
-    uam_machine m;
+    uam_machine *m = calloc(1, sizeof(*m));   /* the board initialises it */
     if (hold)
         uam_chardev_hold(cd, true);
-    CHECK(uam_board_find("rv32-ref")->build(&m, &cfg) == UAM_OK, "build rv32-ref");
-    CHECK(uam_snapshot_restore(&m, snap) == UAM_OK, "restore");
+    CHECK(m && uam_board_find("rv32-ref")->build(m, &cfg) == UAM_OK, "build rv32-ref");
+    CHECK(uam_snapshot_restore(m, snap) == UAM_OK, "restore");
     if (hold)
         uam_chardev_hold(cd, false);
     size_t n = 0;
     uint64_t lsr = 0, c = 0;
-    while (n < cap && uam_bus_read(&m.bus, RV32REF_UART + 5, 1, 0, &lsr) == UAM_OK && (lsr & 1)) {
-        uam_bus_read(&m.bus, RV32REF_UART, 1, 0, &c);
+    while (n < cap && uam_bus_read(uam_machine_bus(m), RV32REF_UART + 5, 1, 0, &lsr) == UAM_OK && (lsr & 1)) {
+        uam_bus_read(uam_machine_bus(m), RV32REF_UART, 1, 0, &c);
         buf[n++] = (char)c;
     }
-    uam_machine_fini(&m);
+    tm_free(m);
     return n;
 }
 
@@ -348,11 +348,11 @@ static void test_console_snapshot(void)
     uam_boards_register_stock();
     uam_chardev *quiet = uam_chardev_buffer_create(NULL, NULL, 0);
     uam_board_config cfg = { .console = quiet };
-    uam_machine m;
-    CHECK(uam_board_find("rv32-ref")->build(&m, &cfg) == UAM_OK, "build rv32-ref");
+    uam_machine *m = calloc(1, sizeof(*m));   /* the board initialises it */
+    CHECK(m && uam_board_find("rv32-ref")->build(m, &cfg) == UAM_OK, "build rv32-ref");
     uam_snapshot *snap = NULL;
-    CHECK(uam_snapshot_take(&m, &snap) == UAM_OK, "take");
-    uam_machine_fini(&m);
+    CHECK(uam_snapshot_take(m, &snap) == UAM_OK, "take");
+    tm_free(m);
     uam_chardev_destroy(quiet);
     if (!snap)
         return;
@@ -715,32 +715,33 @@ static const uam_device_ops wake_ops = {
 };
 
 /* A MIPS machine that executes `wait` forever with no timer armed. */
-static void waiting_machine(uam_machine *m)
+static uam_machine *waiting_machine(void)
 {
-    CHECK(uam_machine_init(m, &uam_isa_mips32be) == UAM_OK, "init");
-    CHECK(uam_bus_map_ram(&m->bus, "ram", 0, 1 << 20) == UAM_OK, "ram");
+    uam_machine *m = tm_new(&uam_isa_mips32be);
+    CHECK(m, "init");
+    CHECK(uam_bus_map_ram(uam_machine_bus(m), "ram", 0, 1 << 20) == UAM_OK, "ram");
     static const uint8_t prog[] = { 0x42, 0x00, 0x00, 0x20,   /* wait */
                                     0x10, 0x00, 0xFF, 0xFE,   /* b wait */
                                     0x00, 0x00, 0x00, 0x00 };
-    uam_bus_load_bytes(&m->bus, 0, prog, sizeof(prog));
+    uam_bus_load_bytes(uam_machine_bus(m), 0, prog, sizeof(prog));
     uam_machine_reset(m, 0x80000000u);
+    return m;
 }
 
 static void test_host_loop(const char *dir)
 {
     /* No host: waiting with nothing pending is a deadlock. */
-    uam_machine m;
-    waiting_machine(&m);
-    CHECK(uam_exec_run(&m.exec, 1000) == UAM_STOP_DEADLOCK, "deadlock without host");
-    uam_machine_fini(&m);
+    uam_machine *m = waiting_machine();
+    CHECK(uam_exec_run(uam_machine_exec(m, 0), 1000) == UAM_STOP_DEADLOCK, "deadlock without host");
+    tm_free(m);
 
     /* A host loop with no fds cannot wake the hart either. */
-    waiting_machine(&m);
+    m = waiting_machine();
     uam_host *h = uam_host_create();
-    uam_host_attach(h, &m);
-    CHECK(uam_exec_run(&m.exec, 1000) == UAM_STOP_DEADLOCK, "deadlock with an fd-less host");
+    uam_host_attach(h, m);
+    CHECK(uam_exec_run(uam_machine_exec(m, 0), 1000) == UAM_STOP_DEADLOCK, "deadlock with an fd-less host");
     uam_host_destroy(h);
-    uam_machine_fini(&m);
+    tm_free(m);
 
     /* A socket chardev: the idle hart blocks in the host loop until input. */
     char path[512], spec[520];
@@ -750,11 +751,11 @@ static void test_host_loop(const char *dir)
     CHECK(cd != NULL, "unix socket chardev");
     if (!cd)
         return;
-    waiting_machine(&m);
+    m = waiting_machine();
     wake_dev *w = calloc(1, sizeof(*w));
     uam_device_init(&w->dev, &wake_ops, "wake");
-    w->m = &m;
-    CHECK(uam_machine_add_device(&m, &w->dev) == UAM_OK, "place the device");
+    w->m = m;
+    CHECK(uam_machine_add_device(m, &w->dev) == UAM_OK, "place the device");
     uam_chardev_set_frontend(cd, wake_can, wake_rx, w);
 
     int c = socket(AF_UNIX, SOCK_STREAM, 0);
@@ -766,13 +767,13 @@ static void test_host_loop(const char *dir)
 
     h = uam_host_create();
     uam_host_add_chardev(h, cd);
-    uam_host_attach(h, &m);
-    uam_stop_reason why = uam_exec_run(&m.exec, 1000);
+    uam_host_attach(h, m);
+    uam_stop_reason why = uam_exec_run(uam_machine_exec(m, 0), 1000);
     CHECK(why == UAM_STOP_REQUEST && w->got == '!', "host input woke the run (why=%d got=%d)",
           why, w->got);
     uam_host_destroy(h);
     uam_chardev_set_frontend(cd, NULL, NULL, NULL);
-    uam_machine_fini(&m);
+    tm_free(m);
     uam_chardev_destroy(cd);
     close(c);
 }
@@ -793,17 +794,18 @@ static void rearm_fire(void *ctx)
     uam_timer_arm(r->s, &r->t, uam_sched_now(r->s) + 100);
 }
 
-static void stalled_machine(uam_machine *m, rearm *r)
+static uam_machine *stalled_machine(rearm *r)
 {
-    waiting_machine(m);
-    m->exec.max_stall = 1000;
-    *r = (rearm){ .s = &m->sched };
+    uam_machine *m = waiting_machine();
+    uam_machine_exec(m, 0)->max_stall = 1000;
+    *r = (rearm){ .s = uam_machine_sched(m) };
     uam_timer_init(&r->t, rearm_fire, r);
-    uam_timer_arm(&m->sched, &r->t, 100);
+    uam_timer_arm(uam_machine_sched(m), &r->t, 100);
+    return m;
 }
 
 static uam_machine *volatile g_sig_machine;
-static void on_sigusr1(int sig) { (void)sig; uam_exec_stop(&g_sig_machine->exec, 130); }
+static void on_sigusr1(int sig) { (void)sig; uam_exec_stop(uam_machine_exec(g_sig_machine, 0), 130); }
 
 /* Fork a child that, after 300 ms, writes '!' to fd (fd >= 0) or signals us. */
 static pid_t later(int fd)
@@ -826,16 +828,15 @@ static pid_t later(int fd)
 static void test_host_stall(const char *dir)
 {
     /* No input source: timers cannot wake the hart, nothing else can. */
-    uam_machine m;
     rearm r;
-    stalled_machine(&m, &r);
+    uam_machine *m = stalled_machine(&r);
     uam_host *h = uam_host_create();
-    uam_host_attach(h, &m);
-    uam_stop_reason why = uam_exec_run(&m.exec, 1000);
+    uam_host_attach(h, m);
+    uam_stop_reason why = uam_exec_run(uam_machine_exec(m, 0), 1000);
     CHECK(why == UAM_STOP_LIVELOCK, "livelock with an fd-less host (why=%d)", why);
     CHECK(r.fires == 1000, "after max_stall timer events (%llu)", (unsigned long long)r.fires);
     uam_host_destroy(h);
-    uam_machine_fini(&m);
+    tm_free(m);
 
     /* A console that may still deliver input: after max_stall timer events
      * the hart stops skipping time and sleeps until input arrives. */
@@ -846,11 +847,11 @@ static void test_host_stall(const char *dir)
     CHECK(cd != NULL, "unix socket chardev");
     if (!cd)
         return;
-    stalled_machine(&m, &r);
+    m = stalled_machine(&r);
     wake_dev *w = calloc(1, sizeof(*w));
     uam_device_init(&w->dev, &wake_ops, "wake");
-    w->m = &m;
-    CHECK(uam_machine_add_device(&m, &w->dev) == UAM_OK, "place the device");
+    w->m = m;
+    CHECK(uam_machine_add_device(m, &w->dev) == UAM_OK, "place the device");
     uam_chardev_set_frontend(cd, wake_can, wake_rx, w);
     int c = socket(AF_UNIX, SOCK_STREAM, 0);
     struct sockaddr_un a = { .sun_family = AF_UNIX };
@@ -859,10 +860,10 @@ static void test_host_stall(const char *dir)
     CHECK(connect(c, (struct sockaddr *)&a, sizeof(a)) == 0, "client connects");
     h = uam_host_create();
     uam_host_add_chardev(h, cd);
-    uam_host_attach(h, &m);
+    uam_host_attach(h, m);
 
     pid_t pid = later(c);
-    why = uam_exec_run(&m.exec, 1000);
+    why = uam_exec_run(uam_machine_exec(m, 0), 1000);
     waitpid(pid, NULL, 0);
     CHECK(why == UAM_STOP_REQUEST && w->got == '!', "late input reached the stalled guest "
           "(why=%d got=%d)", why, w->got);
@@ -872,27 +873,27 @@ static void test_host_stall(const char *dir)
 
     /* A signal interrupts that wait (SIGINT/SIGTERM in the runner). */
     w->got = 0;
-    m.exec.stop_request = false;
+    uam_machine_exec(m, 0)->stop_request = false;
     r.fires = 0;
-    g_sig_machine = &m;
+    g_sig_machine = m;
     struct sigaction sa, old;
     memset(&sa, 0, sizeof(sa));
     sa.sa_handler = on_sigusr1;      /* no SA_RESTART: poll() returns EINTR */
     sigemptyset(&sa.sa_mask);
     sigaction(SIGUSR1, &sa, &old);
     pid = later(-1);
-    why = uam_exec_run(&m.exec, 1000);
+    why = uam_exec_run(uam_machine_exec(m, 0), 1000);
     waitpid(pid, NULL, 0);
     sigaction(SIGUSR1, &old, NULL);
     g_sig_machine = NULL;
-    CHECK(why == UAM_STOP_REQUEST && m.exec.stop_status == 130 && w->got == 0,
+    CHECK(why == UAM_STOP_REQUEST && uam_machine_exec(m, 0)->stop_status == 130 && w->got == 0,
           "a signal ends the wait (why=%d)", why);
     CHECK(r.fires <= 1001, "blocked until the signal (%llu timer events)",
           (unsigned long long)r.fires);
 
     uam_host_destroy(h);
     uam_chardev_set_frontend(cd, NULL, NULL, NULL);
-    uam_machine_fini(&m);
+    tm_free(m);
     uam_chardev_destroy(cd);
     close(c);
 }
