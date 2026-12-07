@@ -27,6 +27,7 @@
 #include <sys/mman.h>
 
 #include "uam/snapshot.h"
+#include "uam/machine_core.h"
 #include "uam/uninit.h"
 
 #define SNAP_MAGIC   "UAMSNAP"   /* 8 bytes with the NUL */

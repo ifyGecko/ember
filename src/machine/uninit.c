@@ -6,6 +6,7 @@
 #include <string.h>
 
 #include "uam/uninit.h"
+#include "uam/machine_core.h"
 
 void uam_machine_uninit_fini(uam_machine *m);   /* machine.c */
 

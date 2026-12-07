@@ -408,8 +408,4 @@ uam_status       uam_board_register_abi(const uam_board *board, const uam_abi_la
 const uam_board *uam_board_find(const char *name);
 void             uam_board_list(FILE *out);
 
-/* TEMPORARY, removed once nothing outside the core reads a machine's fields: the
- * core's layouts (struct uam_machine, uam_bus, uam_sched, uam_exec). */
-#include "uam/machine_core.h"
-
 #endif /* UAM_MACHINE_H */

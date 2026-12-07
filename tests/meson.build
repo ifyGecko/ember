@@ -1,7 +1,8 @@
 # ember's tests: `meson test -C build` runs all of them, `--suite NAME` one group:
 #
 #   unit          the unit tests (tests/unit: one test_<arch>.c per ISA among them), the
-#                 JIT differential test, the fuzz tools' self-tests
+#                 JIT differential test, the fuzz tools' self-tests, what the installed
+#                 headers show outside the core (tests/headers)
 #   firmware      the RISC-V firmware self-tests, interpreter and JIT, and scripted consoles
 #   mips arm x86 ppc avr avr32 pic mcs51 pic32 6502 z80 xtensa
 #                 each ISA's firmware self-test on its reference board, every model,
@@ -117,20 +118,23 @@ uam_test_run = executable('uam-test-run',
 # ---------------------------------------------------------------------------------------
 # unit
 # ---------------------------------------------------------------------------------------
+# Unit tests are the core's tests: they and the ISA modules' own harnesses see the core's
+# headers (src/include) besides include/; everything else here builds with include/ alone.
+core_dep = declare_dependency(include_directories: core_inc, dependencies: uam_dep)
 foreach n : ['ir', 'core', 'host', 'snapshot', 'jit', 'spin', 'codestore', 'mmio', 'cov', 'fuzz',
              'mutate', 'oracles', 'smp', 'ppc', 'avr', 'pic', 'mcs51', 'm6502', 'z80', 'xtensa',
              'arm', 'riscv', 'x86', 'mips', 'avr32', 'f80', 'rules', 'link', 'xlate', 'bricks']
-  test(n, executable('test_' + n, 'unit/test_' + n + '.c', dependencies: uam_dep),
+  test(n, executable('test_' + n, 'unit/test_' + n + '.c', dependencies: core_dep),
     suite: 'unit', kwargs: std)
 endforeach
 # Two host threads, each with its own origin provider.
 test('instruments', executable('test_instruments', 'unit/test_instruments.c',
-    dependencies: [uam_dep, dependency('threads')]),
+    dependencies: [core_dep, dependency('threads')]),
   suite: 'unit', kwargs: std)
 
 # Two machines on two host threads at once.
 test('threads', executable('test_threads', 'unit/test_threads.c',
-    dependencies: [uam_dep, dependency('threads')]),
+    dependencies: [core_dep, dependency('threads')]),
   suite: 'unit', kwargs: std)
 
 # The Xtensa FPU test's vectors are computed with exact arithmetic when it is built.
@@ -143,20 +147,20 @@ xtensa_fpu_vectors = custom_target('xtensa_fpu_vectors.h',
 test('xtensa_fpu',
   executable('test_xtensa_fpu', 'unit/test_xtensa_fpu.c', xtensa_fpu_vectors,
     include_directories: include_directories('../isa/xtensa'),
-    dependencies: uam_dep),
+    dependencies: core_dep),
   suite: 'unit', kwargs: std)
 
 # The PowerPC FPU on this host against the golden hashes every host must produce.
 test('ppc_fpu',
   executable('test_ppc_fpu', 'unit/test_ppc_fpu.c',
     include_directories: include_directories('../isa/ppc32'),
-    dependencies: uam_dep),
+    dependencies: core_dep),
   args: [files('unit/ppc_fpu_golden.txt')],
   suite: 'unit', kwargs: std)
 
 # The JIT differential test: default length, and two more seeds on the baseline code
 # generator and with register allocation forced.
-test_jitdiff = executable('test_jitdiff', 'unit/test_jitdiff.c', dependencies: uam_dep)
+test_jitdiff = executable('test_jitdiff', 'unit/test_jitdiff.c', dependencies: core_dep)
 test('jitdiff', test_jitdiff, suite: 'unit', kwargs: std)
 test('jitdiff-baseline', test_jitdiff, args: ['1000', '2'], env: {'UAM_JIT_BASELINE': '1'},
   suite: 'unit', kwargs: std)
@@ -171,10 +175,18 @@ formats_header_check = static_library('formats-header-check', 'unit/formats_head
   include_directories: [uam_inc, fuzz_inc])
 test('cov_formats',
   executable('test_cov_formats', 'unit/test_cov_formats.c',
-    include_directories: fuzz_inc, dependencies: uam_dep),
+    include_directories: fuzz_inc, dependencies: core_dep),
   args: files('unit/cov_golden.txt'),
   depends: formats_header_check,
   suite: 'unit', kwargs: std)
+
+# What code outside the core sees: every installed header compiles on its own with
+# include/ alone, and a board-side program that names a machine's field does not.
+header_check = files('headers/header-check.sh')
+cc_cmd = meson.get_compiler('c').cmd_array()
+test('headers', sh, args: [header_check, 'headers', src_root] + cc_cmd, suite: 'unit', kwargs: std)
+test('headers-no-layout', sh, args: [header_check, 'layout', src_root] + cc_cmd,
+  should_fail: true, suite: 'unit', kwargs: std)
 
 test('fuzz_dict-selftest', python, args: [files('../fuzz/tools/fuzz_dict.py'), '--selftest'],
   suite: 'unit', kwargs: std)
@@ -441,7 +453,7 @@ if have_pic32
   mips_inc = include_directories('../isa/mips32')   # the decoders' oracle harnesses see the module's internal header
   foreach d : ['mips16', 'umips', 'dsp']
     dec = executable(d + '-dec', 'isa-mips/' + d + '-dec.c',
-      include_directories: mips_inc, dependencies: uam_dep)
+      include_directories: mips_inc, dependencies: core_dep)
     test(d + '-decoder', python,
       args: ['-I', files('isa-mips/' + d + '-check.py'), dec, meson.current_build_dir()],
       env: {'CROSS': get_option('mipsel_cross')},
@@ -603,7 +615,7 @@ if have_xtensa
     xt_tools += m + '=' + xtensa_objdump[m].full_path()
   endforeach
   xt_dec = executable('xt-dec', 'isa-xtensa/xt-dec.c',
-    include_directories: include_directories('../isa/xtensa'), dependencies: uam_dep)
+    include_directories: include_directories('../isa/xtensa'), dependencies: core_dep)
   test('decoder', python,
     args: ['-I', '-B', files('isa-xtensa/xt-check.py'), xt_dec, meson.current_build_dir()] + xt_tools,
     suite: 'xtensa', kwargs: std)

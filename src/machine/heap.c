@@ -17,6 +17,7 @@
 #include <string.h>
 
 #include "uam/heap.h"
+#include "uam/machine_core.h"
 #include "uam/state.h"
 #include "uam/uninit.h"
 

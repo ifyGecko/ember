@@ -8,7 +8,7 @@
 
 #include "uam/frames.h"
 #include "uam/guard.h"
-#include "uam/machine.h"
+#include "uam/machine_core.h"
 #include "uam/state.h"
 
 struct uam_machine_frames {

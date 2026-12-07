@@ -91,16 +91,14 @@ done
 # the scaffold's own check, through meson
 out="$(meson test -C "$T/rv/build" 2>&1)" && echo "$out" | grep -q "registered  *OK" \
     && ok "rv: meson test runs the scaffold's registered check" || { bad "rv: meson test"; echo "$out" | tail -8; }
-# every other CPU model: the generated board compiles warning-free
-# (TEMPORARY, removed with meson.build's uam_inc line: ember's headers still include the
-# core's, from src/include.)
+# every other CPU model: the generated board compiles warning-free, with ember's include/ alone
 for v in "ppc booke" "avr e" "avr xm" "avr xt" "avr rc" "pic baseline" "pic mid" "pic enhanced" \
          "pic32 mm" "pic32 mz" "mcs51 8051" "mcs51 cip51" "m6502 2a03" "m6502 65c02" "m6502 r65c02" \
          "z80 cmos" "xtensa lx106" "xtensa lx7" "xtensaeb lx106" "xtensaeb lx7"; do
     read -r isa model <<< "$v"; d="$T/models/$isa-$model"
     "$SK/scripts/new-emulation.sh" mt --dir "$d" --isa "$isa" --model "$model" --ember-upstream "$UP" >/dev/null \
         && out="$(cc -std=c11 -D_DEFAULT_SOURCE -Wall -Wextra -Wshadow -Wstrict-prototypes -Wmissing-prototypes \
-                  -I"$T/mips/subprojects/ember/include" -I"$T/mips/subprojects/ember/src/include" \
+                  -I"$T/mips/subprojects/ember/include" \
                   -I"$d/emulation" -c "$d/emulation/mt_board.c" -o /dev/null 2>&1)" \
         && [[ -z "$out" ]] && ok "$isa --model $model: board compiles warning-free" \
         || { bad "$isa --model $model: board compiles warning-free"; echo "$out" | head -10; }

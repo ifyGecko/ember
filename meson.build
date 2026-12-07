@@ -50,11 +50,11 @@ add_project_arguments('-D_DEFAULT_SOURCE', platform_args,
   cc.get_supported_arguments('-Wshadow', '-Wstrict-prototypes', '-Wmissing-prototypes'),
   language: 'c')
 
-# include/: what boards, devices, ISA modules and tools include. src/include/: the core's
-# headers (layouts), not installed.
-# TEMPORARY, removed once nothing outside the core reads a machine's fields: every target
-# and dependency sees the core's headers too, and they are installed.
-uam_inc = include_directories('include', 'src/include')
+# include/: what boards, devices, ISA modules and tools include (uam_inc, installed).
+# src/include/: the core's headers (layouts), not installed; only the core's own targets
+# add them (core_inc): the core, the executor, in-tree ISA modules, the host loop, unit tests.
+uam_inc = include_directories('include')
+core_inc = include_directories('include', 'src/include')
 m_dep = cc.find_library('m', required: false)   # the x87 model uses long-double libm functions
 # macOS: the tap backend is a vmnet segment (src/host/netdev_backends.c).
 host_deps = [m_dep]
@@ -113,7 +113,7 @@ modules = {
     'fuzz/cov_scheme.c', 'fuzz/site_list.c', 'fuzz/cov_cli.c', 'fuzz/frontend_net.c',
     'fuzz/cov_region.c', 'fuzz/mutate.c', 'fuzz/campaign.c', 'fuzz/i2s.c'),
   'host': files('src/host/chardev_backends.c', 'src/host/netdev_backends.c',
-    'src/host/blockdev_file.c', 'src/host/hostloop.c', 'src/host/link_node.c',
+    'src/host/blockdev_file.c', 'src/host/link_node.c',
     'src/host/link_hub.c', 'src/host/link_adapters.c', 'src/host/link_wire.c', 'src/debug/gdbstub.c', 'src/debug/debug.c',
     'src/monitor/monitor.c', 'src/monitor/monitor_inspect.c',
     'src/monitor/monitor_instr.c', 'src/monitor/monitor_state.c',
@@ -121,14 +121,31 @@ modules = {
     'src/runner/runner.c', 'src/runner/trace.c'),
 }
 
+# The modules outside the core: built with include/ alone, as an outside board would be.
+outside_modules = ['devices', 'boards', 'fuzz', 'host']
+# The core's part of an outside module (the host loop is the core's side of the host
+# bridge): compiled with the core's headers, archived into that module's library.
+core_parts = {
+  'host': files('src/host/hostloop.c'),
+}
+
 # Every source is compiled once: each module library is built from its sources, and
 # libuam.a is made of the same objects.
 uam_objects = []
 foreach name, src : modules
+  part_objects = []
+  if name in core_parts
+    part_objects = static_library('uam-' + name + '-core', core_parts[name],
+      include_directories: core_inc).extract_all_objects(recursive: false)
+  endif
   module_lib = static_library('uam-' + name, src,
-    include_directories: uam_inc,
+    objects: part_objects,
+    include_directories: name in outside_modules ? uam_inc : core_inc,
     install: true)
   uam_objects += module_lib.extract_all_objects(recursive: false)
+  if name in core_parts
+    uam_objects += part_objects
+  endif
 endforeach
 
 libuam = static_library('uam',
@@ -158,8 +175,6 @@ uam_mon = executable('uam-mon', 'tools/uam-mon.c',
   install: true)
 
 install_subdir('include/uam', install_dir: get_option('includedir'))
-# TEMPORARY, with uam_inc's line above.
-install_subdir('src/include/uam', install_dir: get_option('includedir'))
 
 # uam.pc for an installed ember (and build/meson-uninstalled/uam-uninstalled.pc for a
 # build tree).

@@ -16,6 +16,7 @@
 #include <string.h>
 
 #include "uam/rules.h"
+#include "uam/machine_core.h"
 
 #define EXPR_MAX  64            /* nodes in one expression: the evaluation stack's depth */
 #define DEPTH_MAX 32            /* nesting of ( ) and [ ] */

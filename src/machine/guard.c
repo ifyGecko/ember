@@ -11,6 +11,7 @@
 #include <string.h>
 
 #include "uam/guard.h"
+#include "uam/machine_core.h"
 
 typedef struct guard guard;
 

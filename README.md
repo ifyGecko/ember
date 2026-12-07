@@ -733,7 +733,9 @@ models), with the bring-up helpers on top (`skills/README.md`).
 Ember names no device and no firmware. If a change to ember would mention your board, it
 belongs in your project. Nothing of yours is ever written into the ember tree, and no file
 of ember is copied into yours: you include its public headers (`include/uam/`) and link
-`libuam.a`.
+`libuam.a`. They show you handles and functions, never the layout of a machine, its address
+space, clock or executors (`m->bus` does not compile): a board reaches its machine through
+`uam_machine_space`, `uam_machine_clock` and `uam_machine_hart`.
 
 ### The layout
 
@@ -958,7 +960,8 @@ include/uam/       public interfaces: common.h access.h ir.h isa.h brick.h devic
 include/uam/dev/   one header per device model
 include/uam/isa/   one header per ISA module (riscv.h mips32.h arm.h x86.h ppc.h avr.h avr32.h
                    pic.h mcs51.h m6502.h z80.h xtensa.h)
-src/include/uam/   the core's own: bus.h sched.h exec.h machine_core.h (not for boards or tools)
+src/include/uam/   the core's own: bus.h sched.h exec.h machine_core.h (not installed; not for boards,
+                   devices or tools)
 src/ir/            IR builder, verifier, printer, block optimizer, pass pipeline
 src/core/          bus, scheduler, logging, chardev/netdev plumbing, state streams, links (ports,
                    nodes, timed delivery)
