@@ -13,6 +13,7 @@
 #include <string.h>
 #include <unistd.h>
 
+#include "test_machine.h"
 #include "uam/blockdev.h"
 #include "uam/dev/ahci.h"
 #include "uam/dev/fdc.h"
@@ -21,7 +22,6 @@
 #include "uam/dev/nvme.h"
 #include "uam/dev/pci.h"
 #include "uam/isa/mips32.h"
-#include "uam/machine.h"
 #include "uam/snapshot.h"
 #include "uam/state.h"
 #include "uam/uninit.h"
@@ -289,20 +289,23 @@ static const uam_device_ops stateless_ops = {
 static void put32(uam_machine *m, uint64_t pa, uint32_t w)
 {
     uint8_t b[4] = { (uint8_t)(w >> 24), (uint8_t)(w >> 16), (uint8_t)(w >> 8), (uint8_t)w };
-    CHECK(uam_bus_load_bytes(&m->bus, pa, b, 4) == UAM_OK, "load word");
+    CHECK(uam_bus_load_bytes(uam_machine_bus(m), pa, b, 4) == UAM_OK, "load word");
 }
 
-static uint32_t gpr(uam_machine *m, unsigned r) { return (uint32_t)uam_cpu_reg_read(&m->cpu, r * 4, 32); }
+static uint32_t gpr(uam_machine *m, unsigned r)
+{
+    return (uint32_t)uam_cpu_reg_read(uam_machine_cpu(m, 0), r * 4, 32);
+}
 
 static tickdev *add_tick(uam_machine *m, const uam_device_ops *ops, const char *name, uint64_t base)
 {
     tickdev *t = calloc(1, sizeof(*t));
     uam_device_init(&t->dev, ops, name);
-    t->sched = &m->sched;
+    t->sched = uam_machine_sched(m);
     t->save_timer = true;
     uam_timer_init(&t->timer, tick_fire, t);
     CHECK(uam_machine_add_device(m, &t->dev) == UAM_OK, "place the device");
-    CHECK(uam_bus_map_mmio(&m->bus, name, base, 0x100, &t->dev) == UAM_OK, "map %s", name);
+    CHECK(uam_bus_map_mmio(uam_machine_bus(m), name, base, 0x100, &t->dev) == UAM_OK, "map %s", name);
     return t;
 }
 
@@ -323,11 +326,12 @@ static tickdev *add_tick(uam_machine *m, const uam_device_ops *ops, const char *
  *   0x30 nop
  * CP0 timer handler (0x180): count in k0, re-arm 500 Count cycles ahead.
  */
-static void build(uam_machine *m, uint64_t ram_size, bool jit)
+static uam_machine *build(uint64_t ram_size, bool jit)
 {
-    CHECK(uam_machine_init(m, &uam_isa_mips32be) == UAM_OK, "machine init");
-    m->board_name = "snap-test";
-    CHECK(uam_bus_map_ram(&m->bus, "ram", 0, ram_size) == UAM_OK, "map ram");
+    uam_machine *m = tm_new(&uam_isa_mips32be);
+    CHECK(m, "machine init");
+    uam_machine_set_board_name(m, "snap-test");
+    CHECK(uam_bus_map_ram(uam_machine_bus(m), "ram", 0, ram_size) == UAM_OK, "map ram");
     tickdev *t = add_tick(m, &tick_ops, "tick", TICK_PHYS);
     static const uint32_t prog[] = {
         0x3C098010u, 0x3C0A000Fu, 0x354AF000u, 0x3C0FBF00u,
@@ -342,11 +346,13 @@ static void build(uam_machine *m, uint64_t ram_size, bool jit)
     for (size_t i = 0; i < UAM_ARRAY_LEN(handler); i++)
         put32(m, 0x180 + 4 * i, handler[i]);
     uam_machine_reset(m, 0x80000000u);
-    m->cpu.isa->sysreg_write(&m->cpu, CP0(12, 0), (1u << 15) | 1u);   /* IM7 | IE */
-    m->cpu.isa->sysreg_write(&m->cpu, CP0(11, 0), 700);              /* Compare */
-    uam_timer_arm(&m->sched, &t->timer, 333);
+    uam_cpu *c = uam_machine_cpu(m, 0);
+    c->isa->sysreg_write(c, CP0(12, 0), (1u << 15) | 1u);   /* IM7 | IE */
+    c->isa->sysreg_write(c, CP0(11, 0), 700);              /* Compare */
+    uam_timer_arm(uam_machine_sched(m), &t->timer, 333);
     if (jit)
-        uam_exec_enable_jit(&m->exec);
+        uam_exec_enable_jit(uam_machine_exec(m, 0));
+    return m;
 }
 
 /* Everything observable: memory, registers, CP0, time, the device. */
@@ -354,23 +360,24 @@ static uint64_t state_hash(uam_machine *m)
 {
     uint64_t h = UINT64_C(0xcbf29ce484222325);
 #define MIX(v) (h = (h ^ (uint64_t)(v)) * UINT64_C(0x100000001b3))
-    const uam_region *ram = uam_bus_region(&m->bus, "ram");
+    const uam_region *ram = uam_bus_region(uam_machine_bus(m), "ram");
     for (uint64_t i = 0; i < ram->size; i += 8) {
         uint64_t w;
         memcpy(&w, ram->host + i, 8);
         MIX(w);
     }
-    for (size_t i = 0; i < m->cpu.regfile_size; i++)
-        MIX(m->cpu.regfile[i]);
-    MIX(m->cpu.pc);
-    MIX(m->cpu.icount);
-    MIX(uam_sched_now(&m->sched));
-    MIX(uam_sched_next(&m->sched));
-    MIX(uam_sched_count(&m->sched));
+    uam_cpu *c = uam_machine_cpu(m, 0);
+    for (size_t i = 0; i < c->regfile_size; i++)
+        MIX(c->regfile[i]);
+    MIX(c->pc);
+    MIX(c->icount);
+    MIX(uam_sched_now(uam_machine_sched(m)));
+    MIX(uam_sched_next(uam_machine_sched(m)));
+    MIX(uam_sched_count(uam_machine_sched(m)));
     static const uint32_t cp0[] = { CP0(9, 0), CP0(11, 0), CP0(12, 0), CP0(13, 0), CP0(14, 0) };
     for (size_t i = 0; i < UAM_ARRAY_LEN(cp0); i++) {
         uint64_t v = 0;
-        m->cpu.isa->sysreg_read(&m->cpu, cp0[i], &v);
+        c->isa->sysreg_read(c, cp0[i], &v);
         MIX(v);
     }
     for (uam_brick *b = uam_machine_next(m, NULL); b; b = uam_machine_next(m, b))
@@ -390,41 +397,40 @@ static uint64_t state_hash(uam_machine *m)
 static void test_restore_loop(bool jit)
 {
     const char *mode = jit ? "jit" : "interp";
-    uam_machine m;
-    build(&m, RAM_SIZE, jit);
-    uam_exec_run(&m.exec, 20000);
+    uam_machine *m = build(RAM_SIZE, jit);
+    uam_exec_run(uam_machine_exec(m, 0), 20000);
     uam_snapshot *s = NULL;
-    CHECK(uam_snapshot_take(&m, &s) == UAM_OK && s, "%s: take", mode);
+    CHECK(uam_snapshot_take(m, &s) == UAM_OK && s, "%s: take", mode);
     if (!s) {
-        uam_machine_fini(&m);
+        tm_free(m);
         return;
     }
-    const uint64_t h0 = state_hash(&m);
-    uam_exec_run(&m.exec, 30000);
-    const uint64_t h1 = state_hash(&m);
+    const uint64_t h0 = state_hash(m);
+    uam_exec_run(uam_machine_exec(m, 0), 30000);
+    const uint64_t h1 = state_hash(m);
     CHECK(h1 != h0, "%s: the run changed the state", mode);
-    CHECK(gpr(&m, 26) > 0, "%s: timer interrupts were taken", mode);
+    CHECK(gpr(m, 26) > 0, "%s: timer interrupts were taken", mode);
 
     uint64_t translated = 0;
     for (int i = 0; i < 5; i++) {
-        CHECK(uam_snapshot_restore(&m, s) == UAM_OK, "%s: restore %d", mode, i);
-        CHECK(state_hash(&m) == h0, "%s: state after restore %d matches the snapshot", mode, i);
-        CHECK(uam_sched_check(&m.sched), "%s: timer list well formed", mode);
-        uam_exec_run(&m.exec, 30000);
-        CHECK(state_hash(&m) == h1, "%s: re-run %d is bit-identical", mode, i);
+        CHECK(uam_snapshot_restore(m, s) == UAM_OK, "%s: restore %d", mode, i);
+        CHECK(state_hash(m) == h0, "%s: state after restore %d matches the snapshot", mode, i);
+        CHECK(uam_sched_check(uam_machine_sched(m)), "%s: timer list well formed", mode);
+        uam_exec_run(uam_machine_exec(m, 0), 30000);
+        CHECK(state_hash(m) == h1, "%s: re-run %d is bit-identical", mode, i);
         if (i == 1)
-            translated = m.exec.stats.blocks_translated;
+            translated = uam_machine_exec(m, 0)->stats.blocks_translated;
     }
-    EQ64(m.exec.stats.blocks_translated, translated, "translated code survives restores");
+    EQ64(uam_machine_exec(m, 0)->stats.blocks_translated, translated, "translated code survives restores");
 
     /* A stop requested after the snapshot does not survive the restore. */
-    uam_exec_stop(&m.exec, 3);
-    CHECK(uam_exec_run(&m.exec, 1000) == UAM_STOP_REQUEST, "%s: stop request pending", mode);
-    uam_snapshot_restore(&m, s);
-    uam_exec_run(&m.exec, 30000);
-    CHECK(state_hash(&m) == h1, "%s: runs again after a restore that follows a stop", mode);
+    uam_exec_stop(uam_machine_exec(m, 0), 3);
+    CHECK(uam_exec_run(uam_machine_exec(m, 0), 1000) == UAM_STOP_REQUEST, "%s: stop request pending", mode);
+    uam_snapshot_restore(m, s);
+    uam_exec_run(uam_machine_exec(m, 0), 30000);
+    CHECK(state_hash(m) == h1, "%s: runs again after a restore that follows a stop", mode);
     if (jit)
-        CHECK(m.exec.stats.blocks_native > 0, "jit: blocks ran natively");
+        CHECK(uam_machine_exec(m, 0)->stats.blocks_native > 0, "jit: blocks ran natively");
 
     uam_snapshot_info info;
     uam_snapshot_get_info(s, &info);
@@ -433,7 +439,7 @@ static void test_restore_loop(bool jit)
           (unsigned long long)info.mem_pages);
     CHECK(!strcmp(info.board, "snap-test") && !strcmp(info.isa, "mips32be"), "info: names");
     uam_snapshot_free(s);
-    uam_machine_fini(&m);
+    tm_free(m);
 }
 
 /*
@@ -441,11 +447,12 @@ static void test_restore_loop(bool jit)
  * keeping a private sum (t5) of the values it obtained - which depends on how
  * the two were interleaved - and storing each value into a page of its own.
  */
-static void build_smp(uam_machine *m, bool jit)
+static uam_machine *build_smp(bool jit)
 {
-    CHECK(uam_machine_init(m, &uam_isa_mips32be) == UAM_OK, "smp: machine init");
-    m->board_name = "snap-smp";
-    CHECK(uam_bus_map_ram(&m->bus, "ram", 0, RAM_SIZE) == UAM_OK, "smp: map ram");
+    uam_machine *m = tm_new(&uam_isa_mips32be);
+    CHECK(m, "smp: machine init");
+    uam_machine_set_board_name(m, "snap-smp");
+    CHECK(uam_bus_map_ram(uam_machine_bus(m), "ram", 0, RAM_SIZE) == UAM_OK, "smp: map ram");
     CHECK(uam_machine_add_cpus(m, 1) == UAM_OK, "smp: second processor");
     static const uint32_t prog[] = {
         0x3C098010u, /* lui  t1, 0x8010         shared counter at 0x80100000 */
@@ -470,14 +477,15 @@ static void build_smp(uam_machine *m, bool jit)
     uam_machine_set_quantum(m, 97);
     uam_machine_reset(m, 0x80000000u);
     if (jit)
-        uam_exec_enable_jit(&m->exec);
+        uam_exec_enable_jit(uam_machine_exec(m, 0));
+    return m;
 }
 
 static uint64_t smp_hash(uam_machine *m)
 {
     uint64_t h = UINT64_C(0xcbf29ce484222325);
 #define MIX(v) (h = (h ^ (uint64_t)(v)) * UINT64_C(0x100000001b3))
-    const uam_region *ram = uam_bus_region(&m->bus, "ram");
+    const uam_region *ram = uam_bus_region(uam_machine_bus(m), "ram");
     for (uint64_t i = 0; i < ram->size; i += 8) {
         uint64_t w;
         memcpy(&w, ram->host + i, 8);
@@ -490,7 +498,7 @@ static uint64_t smp_hash(uam_machine *m)
         MIX(cpu->pc);
         MIX(cpu->icount);
     }
-    MIX(uam_sched_now(&m->sched));
+    MIX(uam_sched_now(uam_machine_sched(m)));
 #undef MIX
     return h;
 }
@@ -501,41 +509,40 @@ static uint64_t smp_hash(uam_machine *m)
 static void test_smp(bool jit)
 {
     const char *mode = jit ? "smp jit" : "smp interp";
-    uam_machine m, ref;
-    build_smp(&m, jit);
-    build_smp(&ref, jit);
-    uam_exec_run(&ref.exec, 50000);   /* one uninterrupted run */
-    const uint64_t want = smp_hash(&ref);
-    CHECK(gpr(&ref, 13) != 0 && uam_cpu_reg_read(uam_machine_cpu(&ref, 1), 13 * 4, 32) != 0,
+    uam_machine *m = build_smp(jit);
+    uam_machine *ref = build_smp(jit);
+    uam_exec_run(uam_machine_exec(ref, 0), 50000);   /* one uninterrupted run */
+    const uint64_t want = smp_hash(ref);
+    CHECK(gpr(ref, 13) != 0 && uam_cpu_reg_read(uam_machine_cpu(ref, 1), 13 * 4, 32) != 0,
           "%s: both processors counted", mode);
-    uam_machine_fini(&ref);
+    tm_free(ref);
 
-    uam_exec_run(&m.exec, 20000);
+    uam_exec_run(uam_machine_exec(m, 0), 20000);
     uam_snapshot *s = NULL;
-    CHECK(uam_snapshot_take(&m, &s) == UAM_OK && s, "%s: take", mode);
+    CHECK(uam_snapshot_take(m, &s) == UAM_OK && s, "%s: take", mode);
     if (!s) {
-        uam_machine_fini(&m);
+        tm_free(m);
         return;
     }
-    const uint64_t h0 = smp_hash(&m);
-    uam_exec_run(&m.exec, 30000);
-    CHECK(smp_hash(&m) == want, "%s: a run split in two matches the uninterrupted one", mode);
+    const uint64_t h0 = smp_hash(m);
+    uam_exec_run(uam_machine_exec(m, 0), 30000);
+    CHECK(smp_hash(m) == want, "%s: a run split in two matches the uninterrupted one", mode);
     for (int i = 0; i < 4; i++) {
-        CHECK(uam_snapshot_restore(&m, s) == UAM_OK, "%s: restore %d", mode, i);
-        CHECK(smp_hash(&m) == h0, "%s: state after restore %d matches the snapshot", mode, i);
-        uam_exec_run(&m.exec, 30000);
-        CHECK(smp_hash(&m) == want, "%s: re-run %d is bit-identical", mode, i);
+        CHECK(uam_snapshot_restore(m, s) == UAM_OK, "%s: restore %d", mode, i);
+        CHECK(smp_hash(m) == h0, "%s: state after restore %d matches the snapshot", mode, i);
+        uam_exec_run(uam_machine_exec(m, 0), 30000);
+        CHECK(smp_hash(m) == want, "%s: re-run %d is bit-identical", mode, i);
     }
 
     /* A snapshot only fits a machine with as many processors. */
-    uam_machine one;
-    CHECK(uam_machine_init(&one, &uam_isa_mips32be) == UAM_OK, "smp: uniprocessor init");
-    one.board_name = "snap-smp";
-    uam_bus_map_ram(&one.bus, "ram", 0, RAM_SIZE);
-    CHECK(uam_snapshot_restore(&one, s) == UAM_ERR_INVALID, "%s: refused with one processor", mode);
-    uam_machine_fini(&one);
+    uam_machine *one = tm_new(&uam_isa_mips32be);
+    CHECK(one, "smp: uniprocessor init");
+    uam_machine_set_board_name(one, "snap-smp");
+    uam_bus_map_ram(uam_machine_bus(one), "ram", 0, RAM_SIZE);
+    CHECK(uam_snapshot_restore(one, s) == UAM_ERR_INVALID, "%s: refused with one processor", mode);
+    tm_free(one);
     uam_snapshot_free(s);
-    uam_machine_fini(&m);
+    tm_free(m);
 }
 
 /* Instructions every processor has run (they all start at 0). */
@@ -573,83 +580,81 @@ static uam_hook_action smp_hook_fn(void *ctx, uam_cpu *cpu, uint64_t pc)
 static void test_smp_in_hook(bool jit)
 {
     const char *mode = jit ? "smp hook jit" : "smp hook interp";
-    uam_machine m;
-    build_smp(&m, jit);
-    uam_exec_run(&m.exec, 50000);
-    const uint64_t want = smp_hash(&m);
-    uam_machine_fini(&m);
+    uam_machine *m = build_smp(jit);
+    uam_exec_run(uam_machine_exec(m, 0), 50000);
+    const uint64_t want = smp_hash(m);
+    tm_free(m);
 
     for (unsigned c = 0; c < 2; c++) {
         /* take on processor c's 300th store, mid-slice; finish the run; restore it
          * between runs and run to the same total */
-        build_smp(&m, jit);
-        smp_hook h = { .m = &m, .at = 300 };
-        uam_exec_add_pc_hook(uam_machine_exec(&m, c), 0x80000034u, smp_hook_fn, &h);
-        uam_exec_run(&m.exec, 50000);
+        m = build_smp(jit);
+        smp_hook h = { .m = m, .at = 300 };
+        uam_exec_add_pc_hook(uam_machine_exec(m, c), 0x80000034u, smp_hook_fn, &h);
+        uam_exec_run(uam_machine_exec(m, 0), 50000);
         CHECK(h.done && h.snap, "%s: cpu %u: snapshot taken", mode, c);
-        CHECK(smp_hash(&m) == want, "%s: cpu %u: taking does not disturb the run", mode, c);
+        CHECK(smp_hash(m) == want, "%s: cpu %u: taking does not disturb the run", mode, c);
         if (!h.snap) {
-            uam_machine_fini(&m);
+            tm_free(m);
             continue;
         }
-        uam_exec_remove_pc_hook(uam_machine_exec(&m, c), 0x80000034u, smp_hook_fn, &h);
-        CHECK(uam_snapshot_restore(&m, h.snap) == UAM_OK, "%s: cpu %u: restore", mode, c);
-        uam_exec_run(&m.exec, 50000 - smp_insns(&m));
-        CHECK(smp_hash(&m) == want, "%s: cpu %u: resumed from a mid-slice snapshot", mode, c);
+        uam_exec_remove_pc_hook(uam_machine_exec(m, c), 0x80000034u, smp_hook_fn, &h);
+        CHECK(uam_snapshot_restore(m, h.snap) == UAM_OK, "%s: cpu %u: restore", mode, c);
+        uam_exec_run(uam_machine_exec(m, 0), 50000 - smp_insns(m));
+        CHECK(smp_hash(m) == want, "%s: cpu %u: resumed from a mid-slice snapshot", mode, c);
 
         /* restore that snapshot from a hook, later in another run */
-        smp_hook r = { .m = &m, .at = 500, .snap = h.snap, .restore = true };
+        smp_hook r = { .m = m, .at = 500, .snap = h.snap, .restore = true };
         uam_snapshot *start = NULL;
-        CHECK(uam_snapshot_take(&m, &start) == UAM_OK, "%s: take", mode);
-        uam_snapshot_restore(&m, h.snap);
-        uam_exec_run(&m.exec, 3000);
-        uam_exec_add_pc_hook(uam_machine_exec(&m, 1 - c), 0x80000034u, smp_hook_fn, &r);
-        uam_exec_run(&m.exec, 20000);
+        CHECK(uam_snapshot_take(m, &start) == UAM_OK, "%s: take", mode);
+        uam_snapshot_restore(m, h.snap);
+        uam_exec_run(uam_machine_exec(m, 0), 3000);
+        uam_exec_add_pc_hook(uam_machine_exec(m, 1 - c), 0x80000034u, smp_hook_fn, &r);
+        uam_exec_run(uam_machine_exec(m, 0), 20000);
         CHECK(r.done, "%s: cpu %u: restored from a hook", mode, c);
-        uam_exec_remove_pc_hook(uam_machine_exec(&m, 1 - c), 0x80000034u, smp_hook_fn, &r);
-        uam_exec_run(&m.exec, 50000 - smp_insns(&m));
-        CHECK(smp_hash(&m) == want, "%s: cpu %u: a hook's restore resumes exactly", mode, c);
+        uam_exec_remove_pc_hook(uam_machine_exec(m, 1 - c), 0x80000034u, smp_hook_fn, &r);
+        uam_exec_run(uam_machine_exec(m, 0), 50000 - smp_insns(m));
+        CHECK(smp_hash(m) == want, "%s: cpu %u: a hook's restore resumes exactly", mode, c);
         uam_snapshot_free(start);
         uam_snapshot_free(h.snap);
-        uam_machine_fini(&m);
+        tm_free(m);
     }
 }
 
 /* Restoring a snapshot that is not the baseline (full compare), and files. */
 static void test_full_and_file(void)
 {
-    uam_machine m;
-    build(&m, RAM_SIZE, true);
-    uam_exec_run(&m.exec, 20000);
+    uam_machine *m = build(RAM_SIZE, true);
+    uam_exec_run(uam_machine_exec(m, 0), 20000);
     uam_snapshot *s, *s2;
-    CHECK(uam_snapshot_take(&m, &s) == UAM_OK, "take s");
-    const uint64_t h0 = state_hash(&m);
-    uam_exec_run(&m.exec, 30000);
-    const uint64_t h1 = state_hash(&m);
-    uam_exec_run(&m.exec, 30000);
-    CHECK(uam_snapshot_take(&m, &s2) == UAM_OK, "take s2 (new baseline)");
-    const uint64_t h2 = state_hash(&m);
-    uam_exec_run(&m.exec, 10000);
+    CHECK(uam_snapshot_take(m, &s) == UAM_OK, "take s");
+    const uint64_t h0 = state_hash(m);
+    uam_exec_run(uam_machine_exec(m, 0), 30000);
+    const uint64_t h1 = state_hash(m);
+    uam_exec_run(uam_machine_exec(m, 0), 30000);
+    CHECK(uam_snapshot_take(m, &s2) == UAM_OK, "take s2 (new baseline)");
+    const uint64_t h2 = state_hash(m);
+    uam_exec_run(uam_machine_exec(m, 0), 10000);
 
-    CHECK(uam_snapshot_restore(&m, s) == UAM_OK, "restore an older snapshot");
-    CHECK(state_hash(&m) == h0, "full restore matches");
-    uam_exec_run(&m.exec, 30000);
-    CHECK(state_hash(&m) == h1, "re-run after full restore is identical");
-    CHECK(uam_snapshot_restore(&m, s2) == UAM_OK, "restore the newer one");
-    CHECK(state_hash(&m) == h2, "and back again");
+    CHECK(uam_snapshot_restore(m, s) == UAM_OK, "restore an older snapshot");
+    CHECK(state_hash(m) == h0, "full restore matches");
+    uam_exec_run(uam_machine_exec(m, 0), 30000);
+    CHECK(state_hash(m) == h1, "re-run after full restore is identical");
+    CHECK(uam_snapshot_restore(m, s2) == UAM_OK, "restore the newer one");
+    CHECK(state_hash(m) == h2, "and back again");
 
     char path[512];
     snprintf(path, sizeof(path), "%s/uam-test-%d.snap", scratch_dir(), (int)getpid());
     CHECK(uam_snapshot_save(s, path) == UAM_OK, "save to %s", path);
-    uam_machine_fini(&m);
+    tm_free(m);
 
     /* A fresh machine (interpreter this time) resumes from the file. */
-    build(&m, RAM_SIZE, false);
-    CHECK(uam_machine_load_snapshot(&m, path) == UAM_OK, "load + restore from file");
-    CHECK(state_hash(&m) == h0, "state from file matches");
-    uam_exec_run(&m.exec, 30000);
-    CHECK(state_hash(&m) == h1, "re-run from file is identical (across backends)");
-    uam_machine_fini(&m);
+    m = build(RAM_SIZE, false);
+    CHECK(uam_machine_load_snapshot(m, path) == UAM_OK, "load + restore from file");
+    CHECK(state_hash(m) == h0, "state from file matches");
+    uam_exec_run(uam_machine_exec(m, 0), 30000);
+    CHECK(state_hash(m) == h1, "re-run from file is identical (across backends)");
+    tm_free(m);
 
     /* A corrupted file is refused. */
     FILE *f = fopen(path, "r+b");
@@ -672,53 +677,51 @@ static void test_full_and_file(void)
 
 static void test_refusals(void)
 {
-    uam_machine m;
     uam_snapshot *s = NULL;
 
     /* A device with no save/restore. */
-    build(&m, RAM_SIZE, false);
-    add_tick(&m, &tick_ops_nosnap, "legacy", TICK_PHYS + 0x1000);
-    CHECK(uam_snapshot_take(&m, &s) == UAM_ERR_INVALID && !s, "device without save refused");
-    uam_machine_fini(&m);
+    uam_machine *m = build(RAM_SIZE, false);
+    add_tick(m, &tick_ops_nosnap, "legacy", TICK_PHYS + 0x1000);
+    CHECK(uam_snapshot_take(m, &s) == UAM_ERR_INVALID && !s, "device without save refused");
+    tm_free(m);
 
     /* Stateless devices are fine. */
-    build(&m, RAM_SIZE, false);
-    add_tick(&m, &stateless_ops, "plain", TICK_PHYS + 0x1000);
-    CHECK(uam_snapshot_take(&m, &s) == UAM_OK, "stateless device accepted");
+    m = build(RAM_SIZE, false);
+    add_tick(m, &stateless_ops, "plain", TICK_PHYS + 0x1000);
+    CHECK(uam_snapshot_take(m, &s) == UAM_OK, "stateless device accepted");
     uam_snapshot_free(s);
     s = NULL;
-    uam_machine_fini(&m);
+    tm_free(m);
 
     /* An armed timer nobody saves. */
-    build(&m, RAM_SIZE, false);
-    uam_device *tick = uam_brick_device(uam_machine_find(&m, "tick"));
+    m = build(RAM_SIZE, false);
+    uam_device *tick = uam_brick_device(uam_machine_find(m, "tick"));
     UAM_CONTAINER_OF(tick, tickdev, dev)->save_timer = false;
-    uam_exec_run(&m.exec, 1000);
-    CHECK(uam_snapshot_take(&m, &s) == UAM_ERR_INVALID && !s, "unsaved armed timer refused");
-    uam_machine_fini(&m);
+    uam_exec_run(uam_machine_exec(m, 0), 1000);
+    CHECK(uam_snapshot_take(m, &s) == UAM_ERR_INVALID && !s, "unsaved armed timer refused");
+    tm_free(m);
 
     /* Restore into an incompatible machine changes nothing. */
-    build(&m, RAM_SIZE, false);
-    uam_exec_run(&m.exec, 5000);
-    CHECK(uam_snapshot_take(&m, &s) == UAM_OK, "take");
-    uam_machine_fini(&m);
-    uam_machine other;
-    build(&other, RAM_SIZE * 2, false);
-    uam_exec_run(&other.exec, 100);
-    uint64_t before = state_hash(&other);
-    CHECK(uam_snapshot_restore(&other, s) == UAM_ERR_INVALID, "other RAM size refused");
-    CHECK(state_hash(&other) == before, "refused restore left the machine alone");
-    uam_machine_fini(&other);
+    m = build(RAM_SIZE, false);
+    uam_exec_run(uam_machine_exec(m, 0), 5000);
+    CHECK(uam_snapshot_take(m, &s) == UAM_OK, "take");
+    tm_free(m);
+    uam_machine *other = build(RAM_SIZE * 2, false);
+    uam_exec_run(uam_machine_exec(other, 0), 100);
+    uint64_t before = state_hash(other);
+    CHECK(uam_snapshot_restore(other, s) == UAM_ERR_INVALID, "other RAM size refused");
+    CHECK(state_hash(other) == before, "refused restore left the machine alone");
+    tm_free(other);
 
-    build(&other, RAM_SIZE, false);
-    add_tick(&other, &tick_ops, "extra", TICK_PHYS + 0x1000);
-    CHECK(uam_snapshot_restore(&other, s) == UAM_ERR_INVALID, "extra device refused");
-    uam_machine_fini(&other);
+    other = build(RAM_SIZE, false);
+    add_tick(other, &tick_ops, "extra", TICK_PHYS + 0x1000);
+    CHECK(uam_snapshot_restore(other, s) == UAM_ERR_INVALID, "extra device refused");
+    tm_free(other);
 
-    build(&other, RAM_SIZE, false);
-    other.board_name = "something-else";
-    CHECK(uam_snapshot_restore(&other, s) == UAM_ERR_INVALID, "other board refused");
-    uam_machine_fini(&other);
+    other = build(RAM_SIZE, false);
+    uam_machine_set_board_name(other, "something-else");
+    CHECK(uam_snapshot_restore(other, s) == UAM_ERR_INVALID, "other board refused");
+    tm_free(other);
     uam_snapshot_free(s);
 }
 
@@ -728,94 +731,93 @@ static void test_refusals(void)
  * it: the snapshot has no record for the new device). */
 static void test_device_cache(void)
 {
-    uam_machine m;
-    build(&m, RAM_SIZE, false);
-    uam_exec_run(&m.exec, 5000);
+    uam_machine *m = build(RAM_SIZE, false);
+    uam_exec_run(uam_machine_exec(m, 0), 5000);
     uam_snapshot *s = NULL;
-    CHECK(uam_snapshot_take(&m, &s) == UAM_OK, "cache: take");
-    uam_exec_run(&m.exec, 5000);
-    CHECK(uam_snapshot_restore(&m, s) == UAM_OK, "cache: restore builds the table");
-    CHECK(uam_snapshot_restore(&m, s) == UAM_OK, "cache: restore reuses it");
-    const uint64_t gen = m.devices_gen;
-    add_tick(&m, &tick_ops, "late", TICK_PHYS + 0x1000);
-    CHECK(m.devices_gen != gen, "cache: adding a device moves the generation");
+    CHECK(uam_snapshot_take(m, &s) == UAM_OK, "cache: take");
+    uam_exec_run(uam_machine_exec(m, 0), 5000);
+    CHECK(uam_snapshot_restore(m, s) == UAM_OK, "cache: restore builds the table");
+    CHECK(uam_snapshot_restore(m, s) == UAM_OK, "cache: restore reuses it");
+    const uint64_t gen = m->devices_gen;
+    add_tick(m, &tick_ops, "late", TICK_PHYS + 0x1000);
+    CHECK(m->devices_gen != gen, "cache: adding a device moves the generation");
     fprintf(stderr, "(expected snapshot errors follow)\n");
-    CHECK(uam_snapshot_restore(&m, s) == UAM_ERR_INVALID,
+    CHECK(uam_snapshot_restore(m, s) == UAM_ERR_INVALID,
           "cache: a device added after the table was built is seen");
     uam_snapshot_free(s);
-    uam_machine_fini(&m);
+    tm_free(m);
 }
 
 /* Dirty tracking stops when the machine forgets its baseline: writers get their
  * direct path back, and a later snapshot still round-trips exactly. */
 static void test_dirty_stop(void)
 {
-    uam_machine m;
-    build(&m, RAM_SIZE, true);
-    uam_exec_run(&m.exec, 20000);
+    uam_machine *m = build(RAM_SIZE, true);
+    uam_exec_run(uam_machine_exec(m, 0), 20000);
 
     /* The one-shot helper keeps no baseline. */
     char path[512];
     snprintf(path, sizeof(path), "%s/uam-test-dirty-%d.snap", scratch_dir(), (int)getpid());
-    CHECK(uam_machine_save_snapshot(&m, path) == UAM_OK, "dirty: save to a file");
-    CHECK(!m.bus.track_dirty, "dirty: save to a file leaves no tracking on");
-    CHECK(uam_machine_load_snapshot(&m, path) == UAM_OK, "dirty: load from a file");
-    CHECK(!m.bus.track_dirty, "dirty: load from a file leaves no tracking on");
+    CHECK(uam_machine_save_snapshot(m, path) == UAM_OK, "dirty: save to a file");
+    CHECK(!uam_machine_bus(m)->track_dirty, "dirty: save to a file leaves no tracking on");
+    CHECK(uam_machine_load_snapshot(m, path) == UAM_OK, "dirty: load from a file");
+    CHECK(!uam_machine_bus(m)->track_dirty, "dirty: load from a file leaves no tracking on");
     remove(path);
 
     uam_snapshot *other = NULL, *s = NULL;
-    CHECK(uam_snapshot_take(&m, &other) == UAM_OK, "dirty: take another");
-    CHECK(uam_snapshot_take(&m, &s) == UAM_OK && s, "dirty: take");
+    CHECK(uam_snapshot_take(m, &other) == UAM_OK, "dirty: take another");
+    CHECK(uam_snapshot_take(m, &s) == UAM_OK && s, "dirty: take");
     if (!s) {
         uam_snapshot_free(other);
-        uam_machine_fini(&m);
+        tm_free(m);
         return;
     }
-    const uint64_t h0 = state_hash(&m);
-    CHECK(m.bus.track_dirty, "dirty: tracking is on after a take");
+    const uint64_t h0 = state_hash(m);
+    CHECK(uam_machine_bus(m)->track_dirty, "dirty: tracking is on after a take");
     const uint64_t clean = UINT64_C(0x00100000) + 7 * UAM_PAGE_SIZE;
-    CHECK(uam_bus_page_host(&m.bus, clean, true) == NULL, "dirty: a clean page is withheld from writers");
-    uam_exec_run(&m.exec, 30000);
-    const uint64_t h1 = state_hash(&m);
+    CHECK(uam_bus_page_host(uam_machine_bus(m), clean, true) == NULL,
+          "dirty: a clean page is withheld from writers");
+    uam_exec_run(uam_machine_exec(m, 0), 30000);
+    const uint64_t h1 = state_hash(m);
 
     /* Forgetting a snapshot that is not the baseline changes nothing. */
-    uam_snapshot_forget(&m, other);
-    CHECK(m.bus.track_dirty, "dirty: forgetting another snapshot keeps tracking on");
+    uam_snapshot_forget(m, other);
+    CHECK(uam_machine_bus(m)->track_dirty, "dirty: forgetting another snapshot keeps tracking on");
     uam_snapshot_free(other);
-    CHECK(uam_snapshot_restore(&m, s) == UAM_OK, "dirty: restore the baseline");
-    CHECK(state_hash(&m) == h0, "dirty: restore matches");
-    uam_snapshot_forget(&m, s);
-    CHECK(!m.bus.track_dirty, "dirty: tracking is off once the baseline is forgotten");
-    CHECK(uam_bus_page_host(&m.bus, clean, true) != NULL, "dirty: writers get the page back");
-    uam_exec_run(&m.exec, 30000);
-    CHECK(state_hash(&m) == h1, "dirty: the run is the same without tracking");
+    CHECK(uam_snapshot_restore(m, s) == UAM_OK, "dirty: restore the baseline");
+    CHECK(state_hash(m) == h0, "dirty: restore matches");
+    uam_snapshot_forget(m, s);
+    CHECK(!uam_machine_bus(m)->track_dirty, "dirty: tracking is off once the baseline is forgotten");
+    CHECK(uam_bus_page_host(uam_machine_bus(m), clean, true) != NULL, "dirty: writers get the page back");
+    uam_exec_run(uam_machine_exec(m, 0), 30000);
+    CHECK(state_hash(m) == h1, "dirty: the run is the same without tracking");
 
     /* Restoring the forgotten snapshot compares every page and still lands exactly. */
-    CHECK(uam_snapshot_restore(&m, s) == UAM_OK, "dirty: full restore after a forget");
-    CHECK(state_hash(&m) == h0, "dirty: full restore matches");
-    CHECK(m.bus.track_dirty, "dirty: a restore makes it the baseline again");
+    CHECK(uam_snapshot_restore(m, s) == UAM_OK, "dirty: full restore after a forget");
+    CHECK(state_hash(m) == h0, "dirty: full restore matches");
+    CHECK(uam_machine_bus(m)->track_dirty, "dirty: a restore makes it the baseline again");
 
     /* A new snapshot taken while tracking was off round-trips. */
-    uam_snapshot_forget(&m, NULL);
-    uam_exec_run(&m.exec, 10000);
+    uam_snapshot_forget(m, NULL);
+    uam_exec_run(uam_machine_exec(m, 0), 10000);
     uam_snapshot *s2 = NULL;
-    CHECK(uam_snapshot_take(&m, &s2) == UAM_OK, "dirty: take again");
-    const uint64_t h2 = state_hash(&m);
-    uam_exec_run(&m.exec, 30000);
-    const uint64_t h3 = state_hash(&m);
+    CHECK(uam_snapshot_take(m, &s2) == UAM_OK, "dirty: take again");
+    const uint64_t h2 = state_hash(m);
+    uam_exec_run(uam_machine_exec(m, 0), 30000);
+    const uint64_t h3 = state_hash(m);
     for (int i = 0; i < 3; i++) {
-        CHECK(uam_snapshot_restore(&m, s2) == UAM_OK, "dirty: restore s2 %d", i);
-        CHECK(state_hash(&m) == h2, "dirty: s2 restore %d matches", i);
-        uam_exec_run(&m.exec, 30000);
-        CHECK(state_hash(&m) == h3, "dirty: s2 re-run %d matches", i);
+        CHECK(uam_snapshot_restore(m, s2) == UAM_OK, "dirty: restore s2 %d", i);
+        CHECK(state_hash(m) == h2, "dirty: s2 restore %d matches", i);
+        uam_exec_run(uam_machine_exec(m, 0), 30000);
+        CHECK(state_hash(m) == h3, "dirty: s2 re-run %d matches", i);
     }
     /* The uninitialised-read check needs the tracking: forgetting keeps it on. */
-    CHECK(uam_machine_uninit_enable(&m, 0xA5A5A5A5u) == UAM_OK, "dirty: uninit on");
-    uam_snapshot_forget(&m, NULL);
-    CHECK(m.bus.track_dirty, "dirty: tracking stays on for the uninitialised-read check");
+    CHECK(uam_machine_uninit_enable(m, 0xA5A5A5A5u) == UAM_OK, "dirty: uninit on");
+    uam_snapshot_forget(m, NULL);
+    CHECK(uam_machine_bus(m)->track_dirty, "dirty: tracking stays on for the uninitialised-read check");
     uam_snapshot_free(s2);
     uam_snapshot_free(s);
-    uam_machine_fini(&m);
+    tm_free(m);
 }
 
 /* ------------------------------------------------------------------------ */
@@ -895,8 +897,7 @@ static void test_disk_state(void)
         { "ahci", 65536 }, { "ide", 65536 }, { "nvme", 65536 }, { "fdc", 1474560 },
     };
     for (size_t k = 0; k < UAM_ARRAY_LEN(kinds); k++) {
-        uam_machine m;
-        build(&m, RAM_SIZE, false);
+        uam_machine *m = build(RAM_SIZE, false);
         char path[] = "/tmp/uam-test-disk-XXXXXX";
         uam_blockdev *bd = disk_image(path, kinds[k].bytes, 512, UAM_BLK_VOLATILE);
         CHECK(bd != NULL, "%s: open the image", kinds[k].name);
@@ -908,21 +909,21 @@ static void test_disk_state(void)
             dev = uam_ide_create("ide", 0xFFFE, 3, 0);
             CHECK(uam_ide_attach(dev, 0, 1, bd, false) == UAM_OK, "ide: attach");
         } else if (bd && k == 2) {
-            uam_pci_bus *pb = uam_pci_bus_create("pci", uam_machine_space(&m), 0x10000000000ull);
+            uam_pci_bus *pb = uam_pci_bus_create("pci", uam_machine_space(m), 0x10000000000ull);
             /* frees the function's tables */
-            CHECK(uam_machine_add_device(&m, uam_pci_bus_device(pb)) == UAM_OK, "place the bus");
+            CHECK(uam_machine_add_device(m, uam_pci_bus_device(pb)) == UAM_OK, "place the bus");
             dev = uam_nvme_create("nvme", 0xFFFE, 2, 0);
             CHECK(uam_nvme_attach(dev, 1, bd) == UAM_OK, "nvme: attach");
             CHECK(uam_pci_register(pb, uam_nvme_func(dev), 3, 0) == UAM_OK, "nvme: register");
         } else if (bd) {
-            uam_device *dma = uam_i8237_create("dma", uam_machine_space(&m));
-            CHECK(uam_machine_add_device(&m, dma) == UAM_OK, "place the device");
+            uam_device *dma = uam_i8237_create("dma", uam_machine_space(m));
+            CHECK(uam_machine_add_device(m, dma) == UAM_OK, "place the device");
             dev = uam_fdc_create("fdc", dma, 2);
             CHECK(uam_fdc_insert(dev, 1, bd, false) == UAM_OK, "fdc: insert");
         }
         if (dev)
-            disk_round_trip(kinds[k].name, dev, bd, &m);
-        uam_machine_fini(&m);
+            disk_round_trip(kinds[k].name, dev, bd, m);
+        tm_free(m);
         uam_blockdev_close(bd);
         /* The image file itself never changed. */
         bd = uam_blockdev_open_file(path, 512, UAM_BLK_READONLY);
@@ -979,30 +980,28 @@ static uam_hook_action analysis_hook(void *ctx, uam_cpu *cpu, uint64_t pc)
 
 static void test_extra_state(void)
 {
-    uam_machine m;
     analysis a = { 0 };
-    build(&m, RAM_SIZE, false);
-    CHECK(uam_machine_add_state(&m, "analysis", analysis_save, analysis_restore, &a) == UAM_OK,
+    uam_machine *m = build(RAM_SIZE, false);
+    CHECK(uam_machine_add_state(m, "analysis", analysis_save, analysis_restore, &a) == UAM_OK,
           "add state");
-    CHECK(uam_machine_add_state(&m, "analysis", analysis_save, analysis_restore, &a)
+    CHECK(uam_machine_add_state(m, "analysis", analysis_save, analysis_restore, &a)
               == UAM_ERR_INVALID, "duplicate name refused");
-    uam_exec_add_pc_hook(&m.exec, LOOP_PC, analysis_hook, &a);
-    uam_exec_run(&m.exec, 10000);
+    uam_exec_add_pc_hook(uam_machine_exec(m, 0), LOOP_PC, analysis_hook, &a);
+    uam_exec_run(uam_machine_exec(m, 0), 10000);
     uam_snapshot *s;
-    CHECK(uam_snapshot_take(&m, &s) == UAM_OK, "take");
+    CHECK(uam_snapshot_take(m, &s) == UAM_OK, "take");
     uint64_t at_snap = a.hits;
-    uam_exec_run(&m.exec, 10000);
+    uam_exec_run(uam_machine_exec(m, 0), 10000);
     CHECK(a.hits > at_snap, "hits grew");
-    uam_snapshot_restore(&m, s);
+    uam_snapshot_restore(m, s);
     EQ64(a.hits, at_snap, "extra state restored");
 
     /* A machine without that state cannot take the snapshot. */
-    uam_machine other;
-    build(&other, RAM_SIZE, false);
-    CHECK(uam_snapshot_restore(&other, s) == UAM_ERR_INVALID, "missing extra state refused");
-    uam_machine_fini(&other);
+    uam_machine *other = build(RAM_SIZE, false);
+    CHECK(uam_snapshot_restore(other, s) == UAM_ERR_INVALID, "missing extra state refused");
+    tm_free(other);
     uam_snapshot_free(s);
-    uam_machine_fini(&m);
+    tm_free(m);
 }
 
 /* A PC hook takes a snapshot and later restores it, without leaving the run. */
@@ -1036,28 +1035,27 @@ static uam_hook_action stop_at_hook(void *ctx, uam_cpu *cpu, uint64_t pc)
 
 static void test_hook_restore(bool jit)
 {
-    uam_machine m;
-    build(&m, RAM_SIZE, jit);
-    hook_ctx h = { .m = &m };
-    uam_exec_add_pc_hook(&m.exec, LOOP_PC, snap_hook, &h);
-    uam_stop_reason why = uam_exec_run(&m.exec, 10000000);
+    uam_machine *m = build(RAM_SIZE, jit);
+    hook_ctx h = { .m = m };
+    uam_exec_add_pc_hook(uam_machine_exec(m, 0), LOOP_PC, snap_hook, &h);
+    uam_stop_reason why = uam_exec_run(uam_machine_exec(m, 0), 10000000);
     EQ64(why, UAM_STOP_HOOK, "run ends at the stopping hit");
     EQ64(h.restores, 3, "three restores from the hook");
     /* Arrival k at the loop sees t0 = k - 1; restored to arrival 100, then 50 more. */
-    EQ64(gpr(&m, 8), 149, "guest resumed exactly at the snapshot each time");
+    EQ64(gpr(m, 8), 149, "guest resumed exactly at the snapshot each time");
 
     /* The same as a straight run to arrival 150. */
-    uam_machine ref;
-    build(&ref, RAM_SIZE, jit);
+    uam_machine *ref = build(RAM_SIZE, jit);
     unsigned limit = 150;
-    uam_exec_add_pc_hook(&ref.exec, LOOP_PC, stop_at_hook, &limit);
-    EQ64(uam_exec_run(&ref.exec, 10000000), UAM_STOP_HOOK, "reference run stops");
-    EQ64(gpr(&ref, 8), 149, "reference run");
-    EQ64(ref.cpu.icount, m.cpu.icount, "same instruction count as the reference");
-    EQ64(state_hash(&ref), state_hash(&m), "same state as the reference");
+    uam_exec_add_pc_hook(uam_machine_exec(ref, 0), LOOP_PC, stop_at_hook, &limit);
+    EQ64(uam_exec_run(uam_machine_exec(ref, 0), 10000000), UAM_STOP_HOOK, "reference run stops");
+    EQ64(gpr(ref, 8), 149, "reference run");
+    EQ64(uam_machine_cpu(ref, 0)->icount, uam_machine_cpu(m, 0)->icount,
+         "same instruction count as the reference");
+    EQ64(state_hash(ref), state_hash(m), "same state as the reference");
     uam_snapshot_free(h.s);
-    uam_machine_fini(&ref);
-    uam_machine_fini(&m);
+    tm_free(ref);
+    tm_free(m);
 }
 
 int main(void)
