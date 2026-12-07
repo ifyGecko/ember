@@ -22,13 +22,11 @@
 #include <stdlib.h>
 #include <string.h>
 
+#include "test_machine.h"
 #include "uam/boards.h"
-#include "uam/bus.h"
 #include "uam/dev/clint.h"
 #include "uam/dev/plic.h"
 #include "uam/isa/riscv.h"
-#include "uam/machine.h"
-#include "uam/sched.h"
 #include "uam/snapshot.h"
 
 static int n_checks, n_failed;
@@ -125,12 +123,12 @@ static uint32_t AMOADD_W(unsigned rd, unsigned rs2, unsigned rs1) { return AMO(0
 static void put32(uam_machine *m, uint32_t a, uint32_t w)
 {
     const uint8_t b[4] = { (uint8_t)w, (uint8_t)(w >> 8), (uint8_t)(w >> 16), (uint8_t)(w >> 24) };
-    CHECK(uam_bus_load_bytes(&m->bus, a, b, 4) == UAM_OK, "load at 0x%x", (unsigned)a);
+    CHECK(uam_bus_load_bytes(uam_machine_bus(m), a, b, 4) == UAM_OK, "load at 0x%x", (unsigned)a);
 }
 static void put16(uam_machine *m, uint32_t a, uint16_t h)
 {
     const uint8_t b[2] = { (uint8_t)h, (uint8_t)(h >> 8) };
-    CHECK(uam_bus_load_bytes(&m->bus, a, b, 2) == UAM_OK, "load at 0x%x", (unsigned)a);
+    CHECK(uam_bus_load_bytes(uam_machine_bus(m), a, b, 2) == UAM_OK, "load at 0x%x", (unsigned)a);
 }
 /* The words at a, then a jump to itself; returns the address of that jump. */
 static uint32_t prog(uam_machine *m, uint32_t a, const uint32_t *w, size_t n)
@@ -143,12 +141,12 @@ static uint32_t prog(uam_machine *m, uint32_t a, const uint32_t *w, size_t n)
 static uint64_t mem(uam_machine *m, uint64_t a, unsigned size)
 {
     uint64_t v = 0;
-    uam_bus_read(&m->bus, a, size, UAM_ACC_LE, &v);
+    uam_bus_read(uam_machine_bus(m), a, size, UAM_ACC_LE, &v);
     return v;
 }
 static void poke(uam_machine *m, uint64_t a, unsigned size, uint64_t v)
 {
-    CHECK(uam_bus_write(&m->bus, a, size, UAM_ACC_LE, v) == UAM_OK, "write 0x%llx", (unsigned long long)a);
+    CHECK(uam_bus_write(uam_machine_bus(m), a, size, UAM_ACC_LE, v) == UAM_OK, "write 0x%llx", (unsigned long long)a);
 }
 static uint32_t x(uam_cpu *c, unsigned r) { return (uint32_t)uam_cpu_reg_read(c, 4 * r, 32); }
 static void setx(uam_cpu *c, unsigned r, uint32_t v) { uam_cpu_reg_write(c, 4 * r, 32, v); }
@@ -163,39 +161,47 @@ static uint32_t csrr(uam_cpu *c, uint32_t csr)
     return (uint32_t)v;
 }
 static void line(uam_machine *m, unsigned n, int level) { uam_cpu_irq_sink(uam_machine_hart(m, 0), n, level); }
-static bool take(uam_machine *m) { return m->cpu.isa->irq_take(&m->cpu); }
-static bool wake(uam_machine *m) { return m->cpu.isa->irq_wakeup(&m->cpu); }
-static uint64_t lines_taken(uam_machine *m) { return m->cpu.isa->irq_lines(&m->cpu); }
+static bool take(uam_machine *m) { uam_cpu *c = uam_machine_cpu(m, 0); return c->isa->irq_take(c); }
+static bool wake(uam_machine *m) { uam_cpu *c = uam_machine_cpu(m, 0); return c->isa->irq_wakeup(c); }
+static uint64_t lines_taken(uam_machine *m)
+{
+    uam_cpu *c = uam_machine_cpu(m, 0);
+    return c->isa->irq_lines(c);
+}
 static void run(uam_machine *m, uint32_t pc, uint64_t n)
 {
-    m->cpu.pc = pc;
-    uam_exec_run(&m->exec, n);
+    uam_machine_cpu(m, 0)->pc = pc;
+    uam_exec_run(uam_machine_exec(m, 0), n);
 }
 static void tick(uam_machine *m, uint64_t n)
 {
-    m->sched.idle += n;
-    uam_sched_run_due(&m->sched);
+    uam_machine_sched(m)->idle += n;
+    uam_sched_run_due(uam_machine_sched(m));
 }
 
 /* A machine reset at CODE, mtvec = TVEC (direct), every slot of the table spinning. */
-static void machine(uam_machine *m, bool jit)
+static uam_machine *machine(bool jit)
 {
-    CHECK(uam_machine_init(m, &uam_isa_rv32) == UAM_OK, "machine init");
-    m->board_name = "test-riscv";
-    CHECK(uam_bus_map_ram(&m->bus, "ram", RAM, RAM_SIZE) == UAM_OK, "map RAM");
+    uam_machine *m = tm_new(&uam_isa_rv32);
+    CHECK(m, "machine init");
+    if (!m)
+        exit(1);
+    uam_machine_set_board_name(m, "test-riscv");
+    CHECK(uam_bus_map_ram(uam_machine_bus(m), "ram", RAM, RAM_SIZE) == UAM_OK, "map RAM");
     if (jit)
-        CHECK(uam_exec_enable_jit(&m->exec), "JIT");
+        CHECK(uam_exec_enable_jit(uam_machine_exec(m, 0)), "JIT");
     uam_machine_reset(m, CODE);
     for (unsigned k = 0; k < 16; k++)
         put32(m, TVEC + 4 * k, J_SELF);
-    csrw(&m->cpu, CSR_MTVEC, TVEC);
+    csrw(uam_machine_cpu(m, 0), CSR_MTVEC, TVEC);
+    return m;
 }
 
 /* The hart took a trap of `cause` (mepc, mtval) and sits at `at`. */
 static void expect_trap(uam_machine *m, uint32_t at, uint32_t cause, uint32_t epc, uint32_t tval,
                         const char *what)
 {
-    uam_cpu *c = &m->cpu;
+    uam_cpu *c = uam_machine_cpu(m, 0);
     CHECK(c->pc == at, "%s: at 0x%x (pc 0x%llx)", what, (unsigned)at, (unsigned long long)c->pc);
     CHECK(csrr(c, CSR_MCAUSE) == cause, "%s: mcause 0x%x want 0x%x", what, csrr(c, CSR_MCAUSE), (unsigned)cause);
     CHECK(csrr(c, CSR_MEPC) == epc, "%s: mepc 0x%x want 0x%x", what, csrr(c, CSR_MEPC), (unsigned)epc);
@@ -206,9 +212,8 @@ static void expect_trap(uam_machine *m, uint32_t at, uint32_t cause, uint32_t ep
 
 static void test_reset(void)
 {
-    uam_machine m;
-    machine(&m, false);
-    uam_cpu *c = &m.cpu;
+    uam_machine *m = machine(false);
+    uam_cpu *c = uam_machine_cpu(m, 0);
     csrw(c, CSR_MSTATUS, MS_MIE | MS_MPIE);
     csrw(c, CSR_MIE, 0x888);
     csrw(c, CSR_MSCRATCH, 1);
@@ -219,8 +224,8 @@ static void test_reset(void)
     setx(c, A0, 0x1234);
     c->waiting = true;
     c->resv.valid = true;
-    line(&m, MTI, 1);
-    uam_machine_reset(&m, CODE + 0x100);
+    line(m, MTI, 1);
+    uam_machine_reset(m, CODE + 0x100);
     EQ64(c->pc, CODE + 0x100, "reset: at the entry");
     EQ64(c->priv, 3, "reset: machine mode");
     EQ64(csrr(c, CSR_MSTATUS), MS_MPP, "reset: mstatus MPP = M, interrupts off");
@@ -233,7 +238,7 @@ static void test_reset(void)
     CHECK(!c->waiting && !c->resv.valid, "reset: not waiting, no reservation");
     EQ64(csrr(c, CSR_MIP), 1u << MTI, "reset: a line held high through it stays pending");
     EQ64(csrr(c, CSR_MISA), MISA_RV32IMAC, "misa: RV32 with I, M, A, C and nothing else");
-    uam_machine_fini(&m);
+    tm_free(m);
 }
 
 static void test_csrs(void)
@@ -250,9 +255,8 @@ static void test_csrs(void)
         { CSR_DCSR, false, false, "dcsr (no debug mode)" },   { CSR_FFLAGS, false, false, "fflags (no F)" },
         { CSR_CUSTOM, false, false, "a custom CSR" },
     };
-    uam_machine m;
-    machine(&m, false);
-    uam_cpu *c = &m.cpu;
+    uam_machine *m = machine(false);
+    uam_cpu *c = uam_machine_cpu(m, 0);
     for (size_t i = 0; i < UAM_ARRAY_LEN(exist); i++) {
         uint64_t v = 0;
         CHECK((c->isa->sysreg_read(c, exist[i].csr, &v) == UAM_OK) == exist[i].rd, "%s: read %s",
@@ -271,11 +275,11 @@ static void test_csrs(void)
     EQ64(csrr(c, CSR_MIE), 0x888, "mie: MSIE, MTIE, MEIE only");
     csrw(c, CSR_MIP, 0xFFFFFFFFu);
     EQ64(csrr(c, CSR_MIP), 0, "mip: not writable");
-    line(&m, MSI, 1);
-    line(&m, 5, 1);
-    line(&m, 40, 1);
+    line(m, MSI, 1);
+    line(m, 5, 1);
+    line(m, 40, 1);
     EQ64(csrr(c, CSR_MIP), 1u << MSI, "mip: the lines of MSI, MTI, MEI only");
-    line(&m, MSI, 0);
+    line(m, MSI, 0);
     EQ64(csrr(c, CSR_MIP), 0, "mip: a line falls");
     csrw(c, CSR_MISA, 0);
     EQ64(csrr(c, CSR_MISA), MISA_RV32IMAC, "misa: fixed");
@@ -300,19 +304,19 @@ static void test_csrs(void)
     csrw(c, CSR_PMPADDR0, 0x20000000u);
     EQ64(csrr(c, CSR_PMPCFG0) | csrr(c, CSR_PMPADDR0), 0, "PMP: read as zero, writes ignored");
     /* the 64-bit counters in halves, counting on, carrying into the high half */
-    prog(&m, CODE, NULL, 0);
+    prog(m, CODE, NULL, 0);
     csrw(c, CSR_MCYCLEH, 5);
     csrw(c, CSR_MCYCLE, 0xFFFFFFFEu);
     EQ64(csrr(c, CSR_MCYCLE), 0xFFFFFFFEu, "mcycle written");
     EQ64(csrr(c, CSR_MCYCLEH), 5, "mcycleh kept by a write of mcycle");
     EQ64(csrr(c, CSR_CYCLE), 0xFFFFFFFEu, "cycle shadows mcycle");
     EQ64(csrr(c, CSR_CYCLEH), 5, "cycleh shadows mcycleh");
-    run(&m, CODE, 3);
+    run(m, CODE, 3);
     EQ64(csrr(c, CSR_MCYCLE), 1, "mcycle counted 3");
     EQ64(csrr(c, CSR_MCYCLEH), 6, "the carry into mcycleh");
     csrw(c, CSR_MINSTRETH, 0);
     csrw(c, CSR_MINSTRET, 100);
-    run(&m, CODE, 10);
+    run(m, CODE, 10);
     EQ64(csrr(c, CSR_MINSTRET), 110, "minstret counts instructions");
     EQ64(csrr(c, CSR_INSTRET), 110, "instret shadows it");
     EQ64(csrr(c, CSR_MINSTRETH), 0, "minstreth");
@@ -323,22 +327,22 @@ static void test_csrs(void)
     csrw(c, CSR_MCOUNTINHIBIT, 0xFFFFFFFFu);
     EQ64(csrr(c, CSR_MCOUNTINHIBIT), 5, "mcountinhibit: CY and IR (TM and the hpm bits read 0)");
     csrw(c, CSR_MCOUNTINHIBIT, 1);
-    run(&m, CODE, 10);
+    run(m, CODE, 10);
     EQ64(csrr(c, CSR_MCYCLE), 0x1000, "CY stops mcycle");
     EQ64(csrr(c, CSR_CYCLE), 0x1000, "and cycle");
     EQ64(csrr(c, CSR_MINSTRET), 120, "not minstret");
     csrw(c, CSR_MCYCLE, 0x2000);
     EQ64(csrr(c, CSR_MCYCLE), 0x2000, "a stopped counter is writable");
     csrw(c, CSR_MCOUNTINHIBIT, 4);
-    run(&m, CODE, 10);
+    run(m, CODE, 10);
     EQ64(csrr(c, CSR_MCYCLE), 0x200A, "mcycle counts on from the value written");
     EQ64(csrr(c, CSR_MINSTRET), 120, "IR stops minstret");
     EQ64(csrr(c, CSR_INSTRET), 120, "and instret");
     csrw(c, CSR_MCOUNTINHIBIT, 0);
-    run(&m, CODE, 5);
+    run(m, CODE, 5);
     EQ64(csrr(c, CSR_MINSTRET), 125, "minstret counts again");
     EQ64(csrr(c, CSR_MCYCLE), 0x200F, "mcycle too");
-    uam_machine_fini(&m);
+    tm_free(m);
 }
 
 /* CSR instructions: which ones write (rs1 / zimm field, not value), and the mtval of a refused one. */
@@ -360,102 +364,100 @@ static void test_csr_insns(bool jit)
         CSRRS(A0, CSR_MHARTID, A1), CSRRCI(A0, CSR_MVENDORID, 1), CSRRW(ZERO, CSR_MARCHID, A1),
         CSRRS(A0, CSR_CUSTOM, ZERO), CSRRS(A0, CSR_SATP, ZERO), CSRRW(A0, CSR_MISA, A1),
     };
-    uam_machine m;
-    machine(&m, jit);
-    uam_cpu *c = &m.cpu;
+    uam_machine *m = machine(jit);
+    uam_cpu *c = uam_machine_cpu(m, 0);
     for (size_t i = 0; i < UAM_ARRAY_LEN(cases); i++) {
         const uint32_t at = CODE + 16 * (uint32_t)i;
-        prog(&m, at, &insn[i], 1);
+        prog(m, at, &insn[i], 1);
         setx(c, A0, 0x5555);
         setx(c, A1, 0);
         csrw(c, CSR_MCAUSE, 0x3F);
-        run(&m, at, 8);
+        run(m, at, 8);
         if (cases[i].ok) {
             CHECK(c->pc == at + 4 && csrr(c, CSR_MCAUSE) == 0x3F, "%s: runs (pc 0x%llx)", cases[i].what,
                   (unsigned long long)c->pc);
         } else {
-            expect_trap(&m, TVEC, 2, at, insn[i], cases[i].what);
+            expect_trap(m, TVEC, 2, at, insn[i], cases[i].what);
             EQ64(x(c, A0), 0x5555, "a refused CSR instruction writes no register");
         }
     }
-    uam_machine_fini(&m);
+    tm_free(m);
 }
 
 /* ---- traps ------------------------------------------------------------------------- */
 
 static void test_traps(bool jit)
 {
-    uam_machine m;
-    machine(&m, jit);
-    uam_cpu *c = &m.cpu;
+    uam_machine *m = machine(jit);
+    uam_cpu *c = uam_machine_cpu(m, 0);
     /* entry: MIE into MPIE, MIE clear, MPP = M; an exception is no interrupt line */
-    put32(&m, CODE, ECALL);
+    put32(m, CODE, ECALL);
     csrw(c, CSR_MSTATUS, MS_MIE);
     csrw(c, CSR_MTVAL, 0x1234);
-    run(&m, CODE, 4);
-    expect_trap(&m, TVEC, 11, CODE, 0, "ecall");
+    run(m, CODE, 4);
+    expect_trap(m, TVEC, 11, CODE, 0, "ecall");
     EQ64(csrr(c, CSR_MSTATUS), MS_MPIE | MS_MPP, "trap entry: MPIE = MIE, MIE clear, MPP = M");
-    EQ64(lines_taken(&m), 0, "an exception reports no interrupt line");
+    EQ64(lines_taken(m), 0, "an exception reports no interrupt line");
     /* MRET: MIE = MPIE, MPIE set, to mepc */
-    put32(&m, CODE + 0x100, MRET);
-    put32(&m, CODE + 0x200, J_SELF);
+    put32(m, CODE + 0x100, MRET);
+    put32(m, CODE + 0x200, J_SELF);
     csrw(c, CSR_MEPC, CODE + 0x200);
     csrw(c, CSR_MSTATUS, MS_MPIE);
-    run(&m, CODE + 0x100, 4);
+    run(m, CODE + 0x100, 4);
     EQ64(c->pc, CODE + 0x200, "mret returns to mepc");
     EQ64(csrr(c, CSR_MSTATUS), MS_MIE | MS_MPIE | MS_MPP, "mret: MIE from MPIE, MPIE set");
     csrw(c, CSR_MSTATUS, 0);
-    run(&m, CODE + 0x100, 4);
+    run(m, CODE + 0x100, 4);
     EQ64(csrr(c, CSR_MSTATUS), MS_MPIE | MS_MPP, "mret with MPIE clear: MIE clear, MPIE set");
     /* mepc inside a block: the instruction before it committed */
     const uint32_t ill[] = { ADDI(A0, A0, 1), CUSTOM0 };
-    prog(&m, CODE + 0x300, ill, 2);
+    prog(m, CODE + 0x300, ill, 2);
     setx(c, A0, 41);
-    run(&m, CODE + 0x300, 4);
-    expect_trap(&m, TVEC, 2, CODE + 0x304, CUSTOM0, "illegal after an addi");
+    run(m, CODE + 0x300, 4);
+    expect_trap(m, TVEC, 2, CODE + 0x304, CUSTOM0, "illegal after an addi");
     EQ64(x(c, A0), 42, "the addi before it ran");
     /* c.ebreak: mtval the pc; illegal compressed: mtval the 16 bits alone */
-    put16(&m, CODE + 0x400, C_EBREAK);
-    run(&m, CODE + 0x400, 4);
-    expect_trap(&m, TVEC, 3, CODE + 0x400, CODE + 0x400, "c.ebreak");
-    put16(&m, CODE + 0x410, C_RSVD);
-    put16(&m, CODE + 0x412, C_J_SELF);
-    run(&m, CODE + 0x410, 4);
-    expect_trap(&m, TVEC, 2, CODE + 0x410, C_RSVD, "reserved c.addi4spn");
-    put16(&m, CODE + 0x420, C_FLW);
-    put16(&m, CODE + 0x422, C_J_SELF);
-    run(&m, CODE + 0x420, 4);
-    expect_trap(&m, TVEC, 2, CODE + 0x420, C_FLW, "c.flw without F");
+    put16(m, CODE + 0x400, C_EBREAK);
+    run(m, CODE + 0x400, 4);
+    expect_trap(m, TVEC, 3, CODE + 0x400, CODE + 0x400, "c.ebreak");
+    put16(m, CODE + 0x410, C_RSVD);
+    put16(m, CODE + 0x412, C_J_SELF);
+    run(m, CODE + 0x410, 4);
+    expect_trap(m, TVEC, 2, CODE + 0x410, C_RSVD, "reserved c.addi4spn");
+    put16(m, CODE + 0x420, C_FLW);
+    put16(m, CODE + 0x422, C_J_SELF);
+    run(m, CODE + 0x420, 4);
+    expect_trap(m, TVEC, 2, CODE + 0x420, C_FLW, "c.flw without F");
     /* c.lui x0, nzimm: a HINT, it does nothing; c.lui with nzimm = 0 is reserved */
-    put16(&m, CODE + 0x430, C_LUI_X0);
-    put16(&m, CODE + 0x432, C_J_SELF);
+    put16(m, CODE + 0x430, C_LUI_X0);
+    put16(m, CODE + 0x432, C_J_SELF);
     csrw(c, CSR_MCAUSE, 0x55);
-    run(&m, CODE + 0x430, 4);
+    run(m, CODE + 0x430, 4);
     EQ64(c->pc, CODE + 0x432, "c.lui x0 is a HINT: it runs");
     EQ64(csrr(c, CSR_MCAUSE), 0x55, "and traps nothing");
-    put16(&m, CODE + 0x440, C_LUI_X0_0);
-    put16(&m, CODE + 0x442, C_J_SELF);
-    run(&m, CODE + 0x440, 4);
-    expect_trap(&m, TVEC, 2, CODE + 0x440, C_LUI_X0_0, "c.lui with nzimm = 0");
+    put16(m, CODE + 0x440, C_LUI_X0_0);
+    put16(m, CODE + 0x442, C_J_SELF);
+    run(m, CODE + 0x440, 4);
+    expect_trap(m, TVEC, 2, CODE + 0x440, C_LUI_X0_0, "c.lui with nzimm = 0");
     /* a trap drops the LR reservation: lr; ecall (handler: mepc += 4; mret); sc fails */
     const uint32_t handler[] = { CSRRS(T0, CSR_MEPC, ZERO), ADDI(T0, T0, 4), CSRRW(ZERO, CSR_MEPC, T0), MRET };
     const uint32_t lrsc[] = { LR_W(A0, A1), SC_W(A2, A3, A1) };
     const uint32_t lrtsc[] = { LR_W(A0, A1), ECALL, SC_W(A2, A3, A1) };
-    const uint32_t end1 = prog(&m, CODE + 0x500, lrsc, 2), end2 = prog(&m, CODE + 0x540, lrtsc, 3);
+    const uint32_t end1 = prog(m, CODE + 0x500, lrsc, 2), end2 = prog(m, CODE + 0x540, lrtsc, 3);
     for (size_t i = 0; i < UAM_ARRAY_LEN(handler); i++)
-        put32(&m, TVEC + 0x40 + 4 * (uint32_t)i, handler[i]);
+        put32(m, TVEC + 0x40 + 4 * (uint32_t)i, handler[i]);
     csrw(c, CSR_MTVEC, TVEC + 0x40);
     setx(c, A1, DATA);
     setx(c, A3, 0x77);
-    poke(&m, DATA, 4, 0x11);
-    run(&m, CODE + 0x500, 6);
-    CHECK(c->pc == end1 && x(c, A2) == 0 && mem(&m, DATA, 4) == 0x77, "lr; sc succeeds");
-    poke(&m, DATA, 4, 0x11);
-    run(&m, CODE + 0x540, 12);
+    poke(m, DATA, 4, 0x11);
+    run(m, CODE + 0x500, 6);
+    CHECK(c->pc == end1 && x(c, A2) == 0 && mem(m, DATA, 4) == 0x77, "lr; sc succeeds");
+    poke(m, DATA, 4, 0x11);
+    run(m, CODE + 0x540, 12);
     CHECK(c->pc == end2, "lr; ecall; sc ran to the end (pc 0x%llx)", (unsigned long long)c->pc);
     EQ64(x(c, A2), 1, "sc fails after a trap");
-    EQ64(mem(&m, DATA, 4), 0x11, "and stores nothing");
-    uam_machine_fini(&m);
+    EQ64(mem(m, DATA, 4), 0x11, "and stores nothing");
+    tm_free(m);
 }
 
 static void test_faults(bool jit)
@@ -469,133 +471,130 @@ static void test_faults(bool jit)
     };
     const uint32_t insn[] = { AMOSWAP_W(A0, A2, A1), AMOADD_W(A0, A2, A1), LR_W(A0, A1), SC_W(A0, A2, A1),
                               AMOSWAP_W(A0, A2, A1) };
-    uam_machine m;
-    machine(&m, jit);
-    uam_cpu *c = &m.cpu;
+    uam_machine *m = machine(jit);
+    uam_cpu *c = uam_machine_cpu(m, 0);
     for (size_t i = 0; i < UAM_ARRAY_LEN(amo); i++) {
         const uint32_t at = CODE + 16 * (uint32_t)i;
-        prog(&m, at, &insn[i], 1);
+        prog(m, at, &insn[i], 1);
         setx(c, A0, 0xA0);
         setx(c, A1, amo[i].addr);
-        run(&m, at, 4);
-        expect_trap(&m, TVEC, amo[i].cause, at, amo[i].addr, amo[i].what);
+        run(m, at, 4);
+        expect_trap(m, TVEC, amo[i].cause, at, amo[i].addr, amo[i].what);
         EQ64(x(c, A0), 0xA0, "a faulting atomic writes no register");
     }
     /* plain accesses may be misaligned: done, little-endian */
     const uint32_t mis[] = { LW(A0, A1, 1), SW(A2, A1, 0x11) };
-    const uint32_t end = prog(&m, CODE + 0x100, mis, 2);
+    const uint32_t end = prog(m, CODE + 0x100, mis, 2);
     for (unsigned i = 0; i < 8; i++)
-        poke(&m, DATA + i, 1, 0x10 + i);
+        poke(m, DATA + i, 1, 0x10 + i);
     setx(c, A1, DATA);
     setx(c, A2, 0xAABBCCDDu);
-    run(&m, CODE + 0x100, 4);
+    run(m, CODE + 0x100, 4);
     EQ64(c->pc, end, "misaligned lw and sw raise nothing");
     EQ64(x(c, A0), 0x14131211u, "misaligned lw");
-    EQ64(mem(&m, DATA + 0x11, 1) | mem(&m, DATA + 0x12, 1) << 8 | mem(&m, DATA + 0x13, 2) << 16, 0xAABBCCDDu,
+    EQ64(mem(m, DATA + 0x11, 1) | mem(m, DATA + 0x12, 1) << 8 | mem(m, DATA + 0x13, 2) << 16, 0xAABBCCDDu,
          "misaligned sw");
     /* a 32-bit instruction straddling the end of memory: mepc its start, mtval the missing half */
-    put16(&m, RAM_END - 2, (uint16_t)ADDI(A0, A0, 1));
-    run(&m, RAM_END - 2, 4);
-    expect_trap(&m, TVEC, 1, RAM_END - 2, RAM_END, "fetch across the end of memory");
+    put16(m, RAM_END - 2, (uint16_t)ADDI(A0, A0, 1));
+    run(m, RAM_END - 2, 4);
+    expect_trap(m, TVEC, 1, RAM_END - 2, RAM_END, "fetch across the end of memory");
     /* running off the end: the instruction before it committed */
-    put32(&m, RAM_END - 4, ADDI(A0, ZERO, 7));
-    run(&m, RAM_END - 4, 4);
-    expect_trap(&m, TVEC, 1, RAM_END, RAM_END, "fetch past the end of memory");
+    put32(m, RAM_END - 4, ADDI(A0, ZERO, 7));
+    run(m, RAM_END - 4, 4);
+    expect_trap(m, TVEC, 1, RAM_END, RAM_END, "fetch past the end of memory");
     EQ64(x(c, A0), 7, "the last instruction in memory ran");
-    uam_machine_fini(&m);
+    tm_free(m);
 }
 
 /* ---- interrupts -------------------------------------------------------------------- */
 
 static void test_irq(void)
 {
-    uam_machine m;
-    machine(&m, false);
-    uam_cpu *c = &m.cpu;
+    uam_machine *m = machine(false);
+    uam_cpu *c = uam_machine_cpu(m, 0);
     c->pc = CODE + 0x20;
-    line(&m, MTI, 1);
-    CHECK(!take(&m) && !wake(&m), "MTIP with mie clear: neither taken nor waking");
+    line(m, MTI, 1);
+    CHECK(!take(m) && !wake(m), "MTIP with mie clear: neither taken nor waking");
     csrw(c, CSR_MIE, 1u << MTI);
-    CHECK(wake(&m), "enabled in mie: it wakes WFI");
-    CHECK(!take(&m), "but with mstatus.MIE clear it is not taken");
+    CHECK(wake(m), "enabled in mie: it wakes WFI");
+    CHECK(!take(m), "but with mstatus.MIE clear it is not taken");
     csrw(c, CSR_MSTATUS, MS_MIE);
     csrw(c, CSR_MTVAL, 0x99);
-    CHECK(take(&m), "taken with mstatus.MIE");
-    expect_trap(&m, TVEC, IRQ(MTI), CODE + 0x20, 0, "timer interrupt, direct mtvec");
-    EQ64(lines_taken(&m), 1u << MTI, "the timer line reported");
+    CHECK(take(m), "taken with mstatus.MIE");
+    expect_trap(m, TVEC, IRQ(MTI), CODE + 0x20, 0, "timer interrupt, direct mtvec");
+    EQ64(lines_taken(m), 1u << MTI, "the timer line reported");
     EQ64(csrr(c, CSR_MSTATUS), MS_MPIE | MS_MPP, "interrupt entry: MPIE = MIE, MIE clear");
-    CHECK(!take(&m), "not again with MIE clear");
+    CHECK(!take(m), "not again with MIE clear");
     CHECK(!c->resv.valid, "no reservation after an interrupt");
 
     /* priority MEI > MSI > MTI, each masked by its mie bit */
-    line(&m, MSI, 1);
-    line(&m, MEI, 1);
+    line(m, MSI, 1);
+    line(m, MEI, 1);
     csrw(c, CSR_MIE, 0x888);
     static const unsigned order[] = { MEI, MSI, MTI };
     for (size_t i = 0; i < UAM_ARRAY_LEN(order); i++) {
         csrw(c, CSR_MSTATUS, MS_MIE);
-        CHECK(take(&m), "pending: taken");
+        CHECK(take(m), "pending: taken");
         CHECK(csrr(c, CSR_MCAUSE) == IRQ(order[i]), "priority %zu: mcause 0x%x want 0x%x", i,
               csrr(c, CSR_MCAUSE), (unsigned)IRQ(order[i]));
-        EQ64(lines_taken(&m), 1u << order[i], "the line reported");
-        line(&m, order[i], 0);
+        EQ64(lines_taken(m), 1u << order[i], "the line reported");
+        line(m, order[i], 0);
     }
-    line(&m, MSI, 1);
-    line(&m, MEI, 1);
-    line(&m, MTI, 1);
+    line(m, MSI, 1);
+    line(m, MEI, 1);
+    line(m, MTI, 1);
     csrw(c, CSR_MIE, 1u << MSI | 1u << MTI);
     csrw(c, CSR_MSTATUS, MS_MIE);
-    CHECK(take(&m) && csrr(c, CSR_MCAUSE) == IRQ(MSI), "MEIE clear: MSI first");
+    CHECK(take(m) && csrr(c, CSR_MCAUSE) == IRQ(MSI), "MEIE clear: MSI first");
     csrw(c, CSR_MIE, 1u << MTI);
     csrw(c, CSR_MSTATUS, MS_MIE);
-    CHECK(take(&m) && csrr(c, CSR_MCAUSE) == IRQ(MTI), "MTI alone enabled");
-    line(&m, MTI, 0);
-    CHECK(!take(&m) && !wake(&m), "a line that fell is gone");
+    CHECK(take(m) && csrr(c, CSR_MCAUSE) == IRQ(MTI), "MTI alone enabled");
+    line(m, MTI, 0);
+    CHECK(!take(m) && !wake(m), "a line that fell is gone");
 
     /* vectored: base + 4 * cause; a reserved mode is direct */
     csrw(c, CSR_MIE, 0x888);
     csrw(c, CSR_MTVEC, TVEC | 1);
-    line(&m, MSI, 0);
+    line(m, MSI, 0);
     static const unsigned vec[] = { MEI, MSI, MTI };
     for (size_t i = 0; i < UAM_ARRAY_LEN(vec); i++) {
-        line(&m, vec[i], 1);
+        line(m, vec[i], 1);
         csrw(c, CSR_MSTATUS, MS_MIE);
         c->pc = CODE;
-        CHECK(take(&m) && c->pc == TVEC + 4 * vec[i], "vectored: line %u at base + %u (pc 0x%llx)", vec[i],
+        CHECK(take(m) && c->pc == TVEC + 4 * vec[i], "vectored: line %u at base + %u (pc 0x%llx)", vec[i],
               4 * vec[i], (unsigned long long)c->pc);
         EQ64(csrr(c, CSR_MEPC), CODE, "vectored: mepc");
-        line(&m, vec[i], 0);
+        line(m, vec[i], 0);
     }
     csrw(c, CSR_MTVEC, TVEC | 3);
-    line(&m, MEI, 1);
+    line(m, MEI, 1);
     csrw(c, CSR_MSTATUS, MS_MIE);
-    CHECK(take(&m) && c->pc == TVEC, "mtvec mode 3 is direct");
-    uam_machine_fini(&m);
+    CHECK(take(m) && c->pc == TVEC, "mtvec mode 3 is direct");
+    tm_free(m);
 }
 
 /* WFI waits until an enabled interrupt is pending; taken, it returns after the WFI. */
 static void test_wfi(bool jit)
 {
-    uam_machine m;
-    machine(&m, jit);
-    uam_cpu *c = &m.cpu;
+    uam_machine *m = machine(jit);
+    uam_cpu *c = uam_machine_cpu(m, 0);
     const uint32_t w[] = { WFI };
-    prog(&m, CODE, w, 1);
+    prog(m, CODE, w, 1);
     csrw(c, CSR_MIE, 1u << MTI);
     csrw(c, CSR_MSTATUS, MS_MIE);
-    run(&m, CODE, 20);
+    run(m, CODE, 20);
     CHECK(c->waiting, "WFI waits");
     EQ64(c->pc, CODE + 4, "after the WFI");
-    line(&m, MSI, 1);
-    CHECK(!wake(&m), "a line not enabled in mie does not wake it");
-    uam_exec_run(&m.exec, 20);
+    line(m, MSI, 1);
+    CHECK(!wake(m), "a line not enabled in mie does not wake it");
+    uam_exec_run(uam_machine_exec(m, 0), 20);
     CHECK(c->waiting, "still waiting");
-    line(&m, MTI, 1);
-    CHECK(wake(&m), "an enabled one does");
-    uam_exec_run(&m.exec, 20);
+    line(m, MTI, 1);
+    CHECK(wake(m), "an enabled one does");
+    uam_exec_run(uam_machine_exec(m, 0), 20);
     CHECK(!c->waiting, "no longer waiting");
-    expect_trap(&m, TVEC, IRQ(MTI), CODE + 4, 0, "the interrupt that woke WFI");
-    uam_machine_fini(&m);
+    expect_trap(m, TVEC, IRQ(MTI), CODE + 4, 0, "the interrupt that woke WFI");
+    tm_free(m);
 }
 
 /* ---- CLINT and PLIC ---------------------------------------------------------------- */
@@ -605,7 +604,7 @@ static uam_device *add_clint(uam_machine *m, unsigned harts)
     uam_device *d = uam_clint_create_harts("clint", uam_machine_clock(m), harts);
     CHECK(d != NULL, "CLINT");
     CHECK(uam_machine_add_device(m, d) == UAM_OK, "place the device");
-    CHECK(uam_bus_map_mmio(&m->bus, "clint", CLINT, UAM_CLINT_SIZE, d) == UAM_OK, "map CLINT");
+    CHECK(uam_bus_map_mmio(uam_machine_bus(m), "clint", CLINT, UAM_CLINT_SIZE, d) == UAM_OK, "map CLINT");
     uam_signal_connect(uam_clint_msip_line(d), uam_cpu_irq_sink, uam_machine_hart(m, 0), MSI);
     uam_signal_connect(uam_clint_mtip_line(d), uam_cpu_irq_sink, uam_machine_hart(m, 0), MTI);
     return d;
@@ -625,11 +624,10 @@ static void dev_wr(uam_device *d, uint64_t off, unsigned size, uint64_t v) { uam
  * nothing pending (they link) and the others must not run on into the loop. */
 static void mret_run(int mode, uint32_t *count, uint32_t *entries, uint64_t *icount)
 {
-    uam_machine m;
-    machine(&m, mode != 0);
-    m.exec.chain = mode == 2;
-    uam_cpu *c = &m.cpu;
-    add_clint(&m, 1);
+    uam_machine *m = machine(mode != 0);
+    uam_machine_exec(m, 0)->chain = mode == 2;
+    uam_cpu *c = uam_machine_cpu(m, 0);
+    add_clint(m, 1);
     const uint32_t w[] = {
         0x02000437u,   /*          lui  s0, 0x2000     the CLINT's msip */
         0x00100913u,   /*          addi s2, zero, 1 */
@@ -648,15 +646,15 @@ static void mret_run(int mode, uint32_t *count, uint32_t *entries, uint64_t *ico
         0x01242023u,   /*          sw   s2, 0(s0)      odd entries: raise it again */
         MRET,          /* 1: */
     };
-    prog(&m, CODE, w, sizeof(w) / sizeof(w[0]));
+    prog(m, CODE, w, sizeof(w) / sizeof(w[0]));
     csrw(c, CSR_MTVEC, CODE + 4 * 10);
     for (unsigned r = 19; r <= 20; r++)
         setx(c, r, 0);
-    run(&m, CODE, 40000);
+    run(m, CODE, 40000);
     *count = x(c, 19);
     *entries = x(c, 20);
     *icount = c->icount;
-    uam_machine_fini(&m);
+    tm_free(m);
 }
 
 static void test_mret_pending(void)
@@ -674,56 +672,56 @@ static void test_mret_pending(void)
 
 static void test_clint(void)
 {
-    uam_machine m;
-    CHECK(uam_machine_init(&m, &uam_isa_rv32) == UAM_OK, "init");
-    uam_device *d = uam_clint_create_harts("clint", uam_machine_clock(&m), 2);
-    CHECK(uam_machine_add_device(&m, d) == UAM_OK, "place the device");
-    uam_machine_reset(&m, 0);
+    uam_machine *m = tm_new(&uam_isa_rv32);
+    CHECK(m, "init");
+    uam_device *d = uam_clint_create_harts("clint", uam_machine_clock(m), 2);
+    CHECK(uam_machine_add_device(m, d) == UAM_OK, "place the device");
+    uam_machine_reset(m, 0);
     uam_signal *msip0 = uam_clint_hart_msip_line(d, 0), *msip1 = uam_clint_hart_msip_line(d, 1);
     uam_signal *mtip0 = uam_clint_hart_mtip_line(d, 0), *mtip1 = uam_clint_hart_mtip_line(d, 1);
     CHECK(msip1 && mtip1 && !uam_clint_hart_msip_line(d, 2), "two harts' lines");
-    CHECK(uam_clint_create_harts("x", uam_machine_clock(&m), 0) == NULL, "a CLINT needs a hart");
+    CHECK(uam_clint_create_harts("x", uam_machine_clock(m), 0) == NULL, "a CLINT needs a hart");
     EQ64(dev_rd(d, 0x4000, 4) & dev_rd(d, 0x400C, 4), 0xFFFFFFFFu, "mtimecmp all ones after reset");
     dev_wr(d, 4, 4, 0xFF);
     CHECK(dev_rd(d, 4, 4) == 1 && msip1->level && !msip0->level, "hart 1's msip: bit 0, its line only");
     dev_wr(d, 4, 4, 2);
     CHECK(dev_rd(d, 4, 4) == 0 && !msip1->level, "msip: bit 1 is not msip");
     EQ64(dev_rd(d, 8, 4), 0, "no third hart's msip");
-    tick(&m, 100);
+    tick(m, 100);
     EQ64(dev_rd(d, 0xBFF8, 8), 100, "mtime is virtual time");
     dev_wr(d, 0xBFF8, 4, 1000);
-    tick(&m, 5);
+    tick(m, 5);
     EQ64(dev_rd(d, 0xBFF8, 4) | dev_rd(d, 0xBFFC, 4) << 32, 1005, "mtime written, counting on");
     dev_wr(d, 0x4004, 4, 0);
     dev_wr(d, 0x4000, 4, 1010);
-    tick(&m, 4);
+    tick(m, 4);
     CHECK(!mtip0->level, "mtip low before mtimecmp");
-    tick(&m, 1);
+    tick(m, 1);
     CHECK(mtip0->level && !mtip1->level, "hart 0's mtip at mtimecmp, hart 1's not");
     dev_wr(d, 0xBFF8, 8, 0);
     CHECK(!mtip0->level, "mtime written below mtimecmp: low again");
-    tick(&m, 1009);
+    tick(m, 1009);
     CHECK(!mtip0->level, "not yet");
-    tick(&m, 1);
+    tick(m, 1);
     CHECK(mtip0->level, "and at the match again");
     dev_wr(d, 0x4008, 8, 5);
     CHECK(mtip1->level, "hart 1's mtimecmp below mtime: high at once");
     dev_wr(d, 0x400C, 4, 0xFFFFFFFFu);
     CHECK(!mtip1->level, "its high half set: low");
-    uam_machine_reset(&m, 0);
+    uam_machine_reset(m, 0);
     CHECK(!mtip0->level && !mtip1->level && dev_rd(d, 0x4004, 4) == 0xFFFFFFFFu, "reset disarms the timers");
-    EQ64(dev_rd(d, 0xBFF8, 8), uam_sched_now(&m.sched), "reset: mtime is virtual time again");
-    uam_machine_fini(&m);
+    EQ64(dev_rd(d, 0xBFF8, 8), uam_sched_now(uam_machine_sched(m)), "reset: mtime is virtual time again");
+    tm_free(m);
 }
 
 static void test_plic(void)
 {
-    uam_machine m;
-    CHECK(uam_machine_init(&m, &uam_isa_rv32) == UAM_OK, "init");
+    uam_machine *m = tm_new(&uam_isa_rv32);
+    CHECK(m, "init");
     CHECK(uam_plic_create("x", 1, 1) == NULL && uam_plic_create("x", 8, 0) == NULL, "bad PLIC shapes refused");
     uam_device *p = uam_plic_create("plic", 40, 2);
-    CHECK(uam_machine_add_device(&m, p) == UAM_OK, "place the device");
-    uam_machine_reset(&m, 0);
+    CHECK(uam_machine_add_device(m, p) == UAM_OK, "place the device");
+    uam_machine_reset(m, 0);
     uam_signal *c0 = uam_plic_context_line(p, 0), *c1 = uam_plic_context_line(p, 1);
     CHECK(c0 && c1 && !uam_plic_context_line(p, 2), "two contexts");
     dev_wr(p, 0, 4, 7);
@@ -786,12 +784,12 @@ static void test_plic(void)
     dev_wr(p, 0x200004, 4, 40);                                  /* out of range: ignored */
     EQ64(dev_rd(p, 0x202000, 4), 0, "no third context");
     /* reset: priorities and enables cleared, a still-high input stays pending */
-    uam_machine_reset(&m, 0);
+    uam_machine_reset(m, 0);
     CHECK(dev_rd(p, 4 * 7, 4) == 0 && dev_rd(p, 0x2000, 4) == 0 && dev_rd(p, 0x201000, 4) == 0,
           "reset clears priorities, enables, thresholds");
     EQ64(dev_rd(p, 0x1000, 4), 1u << 7 | 1u << 9, "reset: the high inputs (7, 9) pending");
     CHECK(!c0->level && !c1->level, "reset: no context asks");
-    uam_machine_fini(&m);
+    tm_free(m);
 }
 
 /* ---- rv32-ref with two harts --------------------------------------------------------- */
@@ -800,44 +798,43 @@ static void test_board(void)
 {
     const uam_board_option opt[] = { { "cpus", "2" } };
     const uam_board_config cfg = { .ram_size = 1u << 20, .options = opt, .n_options = 1 };
-    uam_machine m;
-    CHECK(uam_board_rv32_ref.build(&m, &cfg) == UAM_OK, "build rv32-ref, cpus=2");
-    uam_cpu *h0 = &m.cpu, *h1 = uam_machine_cpu(&m, 1);
-    CHECK(h1 && !uam_machine_cpu(&m, 2), "two harts");
+    uam_machine *m = calloc(1, sizeof(*m));   /* the board initialises it */
+    CHECK(m && uam_board_rv32_ref.build(m, &cfg) == UAM_OK, "build rv32-ref, cpus=2");
+    uam_cpu *h0 = uam_machine_cpu(m, 0), *h1 = uam_machine_cpu(m, 1);
+    CHECK(h1 && !uam_machine_cpu(m, 2), "two harts");
     if (!h1)
         return;
     CHECK(h0->pc == RAM && h1->pc == RAM, "both at the reset address");
     CHECK(csrr(h0, CSR_MHARTID) == 0 && csrr(h1, CSR_MHARTID) == 1, "mhartid 0 and 1");
     csrw(h1, CSR_MSCRATCH, 0x11);
     EQ64(csrr(h0, CSR_MSCRATCH), 0, "each hart its own CSRs");
-    poke(&m, CLINT + 4, 4, 1);
+    poke(m, CLINT + 4, 4, 1);
     CHECK(csrr(h1, CSR_MIP) == 1u << MSI && csrr(h0, CSR_MIP) == 0, "CLINT msip 1: hart 1's MSIP");
-    poke(&m, CLINT + 4, 4, 0);
-    poke(&m, CLINT + 0x400C, 4, 0);
-    poke(&m, CLINT + 0x4008, 4, 0);
+    poke(m, CLINT + 4, 4, 0);
+    poke(m, CLINT + 0x400C, 4, 0);
+    poke(m, CLINT + 0x4008, 4, 0);
     CHECK(csrr(h1, CSR_MIP) == 1u << MTI && csrr(h0, CSR_MIP) == 0, "CLINT mtimecmp 1: hart 1's MTIP");
-    poke(&m, CLINT + 0x400C, 4, 0xFFFFFFFFu);
+    poke(m, CLINT + 0x400C, 4, 0xFFFFFFFFu);
     /* the UART (source 10) through the PLIC: context 2h is hart h's, 2h + 1 nobody's */
     const uint32_t plic = 0x0C000000u;
-    poke(&m, plic + 4 * 10, 4, 1);
-    poke(&m, 0x10000001u, 1, 0x02);                              /* UART IER: THR empty */
-    CHECK(mem(&m, plic + 0x1000, 4) >> 10 & 1, "the UART pends source 10");
-    poke(&m, plic + 0x2080, 4, 1u << 10);
+    poke(m, plic + 4 * 10, 4, 1);
+    poke(m, 0x10000001u, 1, 0x02);                              /* UART IER: THR empty */
+    CHECK(mem(m, plic + 0x1000, 4) >> 10 & 1, "the UART pends source 10");
+    poke(m, plic + 0x2080, 4, 1u << 10);
     CHECK(csrr(h0, CSR_MIP) == 0 && csrr(h1, CSR_MIP) == 0, "context 1 reaches no hart");
-    poke(&m, plic + 0x2100, 4, 1u << 10);
+    poke(m, plic + 0x2100, 4, 1u << 10);
     CHECK(csrr(h1, CSR_MIP) == 1u << MEI && csrr(h0, CSR_MIP) == 0, "context 2: hart 1's MEIP");
-    poke(&m, plic + 0x2000, 4, 1u << 10);
+    poke(m, plic + 0x2000, 4, 1u << 10);
     EQ64(csrr(h0, CSR_MIP), 1u << MEI, "context 0: hart 0's MEIP");
-    uam_machine_fini(&m);
+    tm_free(m);
 }
 
 /* ---- the debugger view and the dump -------------------------------------------------- */
 
 static void test_gdb(void)
 {
-    uam_machine m;
-    machine(&m, false);
-    uam_cpu *c = &m.cpu;
+    uam_machine *m = machine(false);
+    uam_cpu *c = uam_machine_cpu(m, 0);
     const uam_gdb_arch *g = c->isa->gdb;
     CHECK(g && g->n_regs == 33 && g->reg_bytes == 4, "33 registers of 4 bytes");
     CHECK(strstr(g->target_xml, "<architecture>riscv:rv32</architecture>")
@@ -861,7 +858,7 @@ static void test_gdb(void)
     CHECK(buf && strstr(buf, "pc=80002000") && strstr(buf, "a0  =0000beef") && strstr(buf, "mcause=8000000b")
           && strstr(buf, "mtval=00007777") && strstr(buf, "mtvec=80000000"), "dump: %s", buf ? buf : "");
     free(buf);
-    uam_machine_fini(&m);
+    tm_free(m);
 }
 
 /* ---- snapshots ----------------------------------------------------------------------- */
@@ -875,38 +872,37 @@ static void test_snapshot(void)
         { CSR_MCYCLE, 0x3456789Au, 0x3456789Au }, { CSR_MCOUNTINHIBIT, 4, 4 },
         { CSR_MINSTRET, 0x777, 0x777 },
     };
-    uam_machine m;
-    machine(&m, false);
-    uam_cpu *c = &m.cpu;
-    add_clint(&m, 1);
+    uam_machine *m = machine(false);
+    uam_cpu *c = uam_machine_cpu(m, 0);
+    add_clint(m, 1);
     for (size_t i = 0; i < UAM_ARRAY_LEN(st); i++)
         csrw(c, st[i][0], st[i][1]);
     setx(c, A0, 0xA0A0);
-    line(&m, MEI, 1);
-    poke(&m, CLINT, 4, 1);                                       /* MSI from the CLINT */
-    poke(&m, CLINT + 0x4004, 4, 0);
-    poke(&m, CLINT + 0x4000, 4, 300);
+    line(m, MEI, 1);
+    poke(m, CLINT, 4, 1);                                       /* MSI from the CLINT */
+    poke(m, CLINT + 0x4004, 4, 0);
+    poke(m, CLINT + 0x4000, 4, 300);
     uam_snapshot *s = NULL;
-    CHECK(uam_snapshot_take(&m, &s) == UAM_OK && s, "take");
+    CHECK(uam_snapshot_take(m, &s) == UAM_OK && s, "take");
     if (!s)
         return;
-    uam_machine_reset(&m, 0);                                    /* the hart's and the CLINT's state gone */
-    line(&m, MEI, 0);
-    CHECK(uam_snapshot_restore(&m, s) == UAM_OK, "restore");
+    uam_machine_reset(m, 0);                                    /* the hart's and the CLINT's state gone */
+    line(m, MEI, 0);
+    CHECK(uam_snapshot_restore(m, s) == UAM_OK, "restore");
     for (size_t i = 0; i < UAM_ARRAY_LEN(st); i++)
         CHECK(csrr(c, st[i][0]) == st[i][2], "restored CSR 0x%x: 0x%x want 0x%x", (unsigned)st[i][0],
               csrr(c, st[i][0]), (unsigned)st[i][2]);
     EQ64(x(c, A0), 0xA0A0, "a0");
     EQ64(c->pc, CODE, "pc");
     EQ64(csrr(c, CSR_MIP), 1u << MEI | 1u << MSI, "mip: the line levels");
-    tick(&m, 299 - uam_sched_now(&m.sched));
+    tick(m, 299 - uam_sched_now(uam_machine_sched(m)));
     EQ64(csrr(c, CSR_MIP) >> MTI & 1, 0, "the CLINT's timer not yet");
-    tick(&m, 1);
+    tick(m, 1);
     EQ64(csrr(c, CSR_MIP) >> MTI & 1, 1, "the CLINT's timer fires at the restored mtimecmp");
     csrw(c, CSR_MSTATUS, MS_MIE);
-    CHECK(take(&m) && c->pc == TVEC + 4 * MEI, "MEI taken through the restored vectored mtvec");
+    CHECK(take(m) && c->pc == TVEC + 4 * MEI, "MEI taken through the restored vectored mtvec");
     uam_snapshot_free(s);
-    uam_machine_fini(&m);
+    tm_free(m);
 }
 
 int main(void)

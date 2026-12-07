@@ -45,7 +45,7 @@ static uam_status attach(uam_machine *m, uam_device *dev, uint64_t base, uint64_
     uam_status st = uam_machine_add_device(m, dev);
     if (st != UAM_OK)
         return st;
-    return uam_bus_map_mmio(&m->bus, dev->brick.name, base, size, dev);
+    return uam_space_map_device(uam_machine_space(m), dev->brick.name, base, size, dev);
 }
 
 static uam_status rv32_ref_build(uam_machine *m, const uam_board_config *cfg)
@@ -53,8 +53,8 @@ static uam_status rv32_ref_build(uam_machine *m, const uam_board_config *cfg)
     uam_status st = uam_machine_init(m, &uam_isa_rv32);
     if (st != UAM_OK)
         return st;
-    m->board_name = "rv32-ref";
-    m->reset_pc = RV32REF_DRAM_BASE;
+    uam_machine_set_board_name(m, "rv32-ref");
+    uam_machine_set_reset_pc(m, RV32REF_DRAM_BASE);
     const char *ncpu_opt = uam_board_config_option(cfg, "cpus");
     unsigned ncpu = ncpu_opt ? (unsigned)strtoul(ncpu_opt, NULL, 0) : 1;
     if (ncpu < 1 || ncpu > RV32REF_MAX_CPUS) {
@@ -64,7 +64,9 @@ static uam_status rv32_ref_build(uam_machine *m, const uam_board_config *cfg)
     if ((st = uam_machine_add_cpus(m, ncpu - 1)) != UAM_OK)
         return st;
 
-    st = uam_bus_map_ram(&m->bus, "dram", RV32REF_DRAM_BASE, cfg->ram_size ? cfg->ram_size : RV32REF_DRAM_SIZE);
+    uam_space *space = uam_machine_space(m);
+    st = uam_space_map_ram(space, "dram", RV32REF_DRAM_BASE,
+                           cfg->ram_size ? cfg->ram_size : RV32REF_DRAM_SIZE);
     if (st != UAM_OK)
         return st;
 
@@ -99,10 +101,10 @@ static uam_status rv32_ref_build(uam_machine *m, const uam_board_config *cfg)
             return UAM_ERR_NOMEM;
         if ((st = uam_machine_add_device(m, um)) != UAM_OK)
             return st;
-        uam_bus_set_unmapped(&m->bus, um);
+        uam_space_set_unmapped(space, um);
     }
 
-    uam_machine_reset(m, m->reset_pc);
+    uam_machine_reset(m, uam_machine_reset_pc(m));
 
     return UAM_OK;
 }
