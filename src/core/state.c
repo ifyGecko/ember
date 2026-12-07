@@ -12,6 +12,7 @@
 #include <stdlib.h>
 #include <string.h>
 
+#include "uam/sched.h"
 #include "uam/state.h"
 
 struct uam_state_writer {

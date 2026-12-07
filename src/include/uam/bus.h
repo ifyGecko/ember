@@ -30,7 +30,10 @@
  * how bytes become a value. Devices see values in their own declared byte
  * order (device.h); the bus converts.
  *
- * Dependencies: common.h, access.h. The bus does not know about CPUs or the IR.
+ * The bus is the address-space brick's implementation (uam_space, space.h: what boards
+ * and devices call). This header is the core's.
+ *
+ * Dependencies: common.h, access.h, space.h. The bus does not know about CPUs or the IR.
  */
 #ifndef UAM_BUS_H
 #define UAM_BUS_H
@@ -39,6 +42,7 @@
 
 #include "uam/access.h"
 #include "uam/common.h"
+#include "uam/space.h"
 
 #define UAM_PAGE_SHIFT 12u
 #define UAM_PAGE_SIZE  (UINT64_C(1) << UAM_PAGE_SHIFT)
@@ -46,24 +50,7 @@
 #define UAM_BUS_TLB_SIZE 64u
 #define UAM_BUS_SUB_SIZE 64u   /* cache of regions smaller than a page (I/O ports, registers) */
 
-/* Priority for catch-all windows such as devices/unimp.c, below every real device. */
-#define UAM_PRIO_BACKGROUND (-1000)
-/* Lowest priority for per-register stubs (devices/mmio_stub.c): above catch-all
- * windows, below every real device. Stubs use UAM_PRIO_STUB .. UAM_PRIO_STUB + 511. */
-#define UAM_PRIO_STUB       (-900)
-
 struct uam_device;
-
-typedef enum uam_region_kind {
-    UAM_REGION_RAM, UAM_REGION_ROM, UAM_REGION_MMIO, UAM_REGION_ROMD, UAM_REGION_ALIAS,
-} uam_region_kind;
-
-/* Optional mapping attributes; a zeroed struct (or NULL) gives the defaults. */
-typedef struct uam_map_attrs {
-    int      prio;    /* overlapping regions: the highest priority wins (default 0) */
-    unsigned endian;  /* MMIO/ROMD: override the device's byte order (0 = device's own) */
-    bool     disabled;/* start disabled (uam_bus_region_enable) */
-} uam_map_attrs;
 
 typedef struct uam_region {
     const char        *name;
@@ -101,30 +88,6 @@ typedef struct uam_code_write_hook {
     void             *ctx;
 } uam_code_write_hook;
 
-/* Watchpoint callback: a guest data access hit a watched physical range. Runs
- * after the access completed; `val` is the value read or written. (A
- * UAM_WATCH_FAULT watch is called before, and instead of, the access.) */
-typedef void (*uam_watch_fn)(void *ctx, uint64_t addr, unsigned size, bool is_write, uint64_t val);
-
-enum { UAM_WATCH_READ = 1u << 0, UAM_WATCH_WRITE = 1u << 1,
-       /* UAM_WATCH_FAULT: turn the watched range into a guard - a matching data access
-        * (READ and/or WRITE, honouring the direction bits) faults like an unmapped page
-        * (UAM_ERR_FAULT) instead of returning or storing data. Fetches, debug accesses
-        * and DMA are exempt. The watch's fn is called BEFORE the access faults, with
-        * `val` the value a write would have stored (0 for a read); it must not add or
-        * remove watches. Guards with a stop/fault/log policy: uam/guard.h. */
-       UAM_WATCH_FAULT = 1u << 2,
-       /* UAM_WATCH_CHECK (uam_bus_add_check): the watch's check function is asked before
-        * each matching access and decides: true refuses it, as a UAM_WATCH_FAULT watch
-        * would; false lets it through. The same accesses are exempt. */
-       UAM_WATCH_CHECK = 1u << 3 };
-
-/* The decision of a UAM_WATCH_CHECK watch: true to refuse the access (it then faults like
- * an unmapped page). `val`: the value a write would store (0 for a read). It must not add
- * or remove watches. */
-typedef bool (*uam_watch_check_fn)(void *ctx, uint64_t addr, unsigned size, bool is_write,
-                                   uint64_t val);
-
 typedef struct uam_watch {
     int          id;
     uint64_t     base, size;
@@ -133,26 +96,6 @@ typedef struct uam_watch {
     void        *ctx;
     uam_watch_check_fn check;   /* UAM_WATCH_CHECK: asked instead of fn */
 } uam_watch;
-
-/*
- * Device access observer, for tracing: called after every guest access a device
- * serves - an MMIO region, a ROMD region in device mode, or the unmapped device
- * (r == NULL) - with the access's absolute address, size, direction, the value read or
- * written (as the CPU sees it) and the device's status. Not for side-effect-free
- * accesses (fetches, debugger and loader peeks) or DMA. uam_origin_get says which
- * instruction made the access.
- */
-typedef void (*uam_dev_access_fn)(void *ctx, const uam_region *r, uint64_t addr, unsigned size,
-                                  bool is_write, uint64_t val, uam_status st);
-
-/*
- * DMA observer, for tracing: called once per uam_bus_dma_read/write with the transfer's
- * start address, length and direction, the region it starts in (NULL if none) and its
- * status. uam_origin_get says which instruction was running when the device moved the
- * data (none when a timer or host input drove it).
- */
-typedef void (*uam_dma_access_fn)(void *ctx, const struct uam_region *r, uint64_t addr, size_t len,
-                                  bool is_write, uam_status st);
 
 typedef struct uam_bus {
     uam_region       **regions;            /* sorted by priority, highest first */

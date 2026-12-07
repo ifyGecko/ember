@@ -50,7 +50,11 @@ add_project_arguments('-D_DEFAULT_SOURCE', platform_args,
   cc.get_supported_arguments('-Wshadow', '-Wstrict-prototypes', '-Wmissing-prototypes'),
   language: 'c')
 
-uam_inc = include_directories('include')
+# include/: what boards, devices, ISA modules and tools include. src/include/: the core's
+# headers (layouts), not installed.
+# TEMPORARY, removed once nothing outside the core reads a machine's fields: every target
+# and dependency sees the core's headers too, and they are installed.
+uam_inc = include_directories('include', 'src/include')
 m_dep = cc.find_library('m', required: false)   # the x87 model uses long-double libm functions
 # macOS: the tap backend is a vmnet segment (src/host/netdev_backends.c).
 host_deps = [m_dep]
@@ -67,7 +71,7 @@ exec_src = files('src/exec/interp.c', 'src/exec/tcache.c', 'src/exec/run.c', 'sr
   'src/exec/cmp.c', 'src/exec/frames.c', 'src/exec/spin.c')
 analysis_src = files('analysis/cov.c', 'analysis/cmp.c', 'analysis/frames.c')
 loader_src = files('src/loader/loader.c')
-machine_src = files('src/machine/machine.c', 'src/machine/snapshot.c', 'src/machine/guard.c',
+machine_src = files('src/machine/machine.c', 'src/machine/handles.c', 'src/machine/snapshot.c', 'src/machine/guard.c',
   'src/machine/frames.c', 'src/machine/heap.c', 'src/machine/uninit.c', 'src/machine/rules.c')
 
 modules = {
@@ -154,6 +158,8 @@ uam_mon = executable('uam-mon', 'tools/uam-mon.c',
   install: true)
 
 install_subdir('include/uam', install_dir: get_option('includedir'))
+# TEMPORARY, with uam_inc's line above.
+install_subdir('src/include/uam', install_dir: get_option('includedir'))
 
 # uam.pc for an installed ember (and build/meson-uninstalled/uam-uninstalled.pc for a
 # build tree).

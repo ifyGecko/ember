@@ -19,14 +19,16 @@
 #include <stdio.h>
 
 #include "uam/brick.h"
-#include "uam/bus.h"
 #include "uam/chardev.h"
-#include "uam/cpu.h"
+#include "uam/clock.h"
+#include "uam/cmp.h"
+#include "uam/cov.h"
 #include "uam/device.h"
-#include "uam/exec.h"
+#include "uam/hart.h"
 #include "uam/isa.h"
 #include "uam/netdev.h"
-#include "uam/sched.h"
+#include "uam/pass.h"
+#include "uam/space.h"
 #include "uam/state.h"
 
 typedef enum uam_unknown_mmio_policy {
@@ -98,33 +100,10 @@ struct uam_link_port *uam_board_config_link(const uam_board_config *cfg, const c
 typedef struct uam_machine uam_machine;
 
 /*
- * A hart, the machine's address space and its clock as bricks: each is a small
- * descriptor the machine holds, pointing at the core object it stands for. The core
- * objects stay where they are and keep their layout, so nothing the executor reads
- * moves or grows.
- */
-struct uam_hart {
-    uam_brick      brick;
-    uam_brick_type type;       /* kind hart; its type is the ISA's name */
-    char           name[16];   /* "hart0" .. */
-    uam_cpu       *cpu;
-    uam_exec      *exec;
-};
-
-struct uam_space {             /* type "bus", name "bus" */
-    uam_brick brick;
-    uam_bus  *bus;
-};
-
-struct uam_clock {             /* type "instruction-clock", name "clock" */
-    uam_brick  brick;
-    uam_sched *sched;
-};
-
-/*
  * Board hook run when the guest (or the host) requests a reset, before the
  * machine is reset. Typical work: re-load boot images into RAM (a reboot may
- * have overwritten them), or choose m->reset_pc. Devices are reset by their own `reset` op.
+ * have overwritten them), or choose the reset pc (uam_machine_set_reset_pc). Devices
+ * are reset by their own `reset` op.
  */
 typedef void (*uam_machine_reset_hook)(uam_machine *m, uam_reset_kind kind, void *ctx);
 
@@ -162,60 +141,6 @@ typedef struct uam_machine_input {
     uam_input_fixup_fn fixup;      /* or NULL */
     void              *fixup_ctx;
 } uam_machine_input;
-
-struct uam_machine {
-    const char *board_name;
-    const char *name;      /* the machine's name: "main" unless the board sets another
-                            * ([a-z0-9_.-]+) after uam_machine_init */
-    uam_bus     bus;
-    uam_sched   sched;
-    uam_cpu     cpu;
-    uam_exec    exec;
-    uam_brick  *bricks;       /* every brick, in the order placed (brick.next); the devices
-                               * are owned and destroyed with the machine */
-    uam_brick  *bricks_last;
-    uam_space   space;        /* the brick of `bus` */
-    uam_clock   clock;        /* the brick of `sched` */
-    uam_hart  **harts;        /* processor i's brick, uam_machine_ncpus of them */
-    uint64_t    devices_gen;  /* bumped by every change to the devices (uam_machine_add_device) */
-    uint64_t    reset_pc;  /* where a reset starts: the board vector, then the last entry
-                            * passed to uam_machine_reset() (e.g. the image entry) */
-    uam_machine_reset_hook on_reset;
-    void                  *on_reset_ctx;
-    void       *board_data;              /* board-private state, if any */
-    void      (*board_fini)(uam_machine *m); /* frees board_data; runs before devices */
-    /* Snapshots (snapshot.h). */
-    uam_state_part *state_parts;         /* registered with uam_machine_add_state */
-    uint32_t        n_state_parts, cap_state_parts;
-    uint64_t        snap_base;           /* snapshot the bus's dirty pages are relative to */
-    /* uam_snapshot_restore's device table for snapshot snap_devs_id, reused by repeat
-     * restores while the device list is the same (devices_gen is snap_devs_gen). The
-     * machine's, so that several machines can restore one snapshot. */
-    void           *snap_devs;
-    uint32_t        snap_devs_n;
-    uint64_t        snap_devs_id, snap_devs_gen;
-    /* Named inputs (uam_machine_add_input). */
-    uam_machine_input *inputs;
-    uint32_t           n_inputs, cap_inputs;
-    /* Further processors (uam_machine_add_cpus): processor i + 1 is
-     * aps[i] / ap_execs[i]; processor 0 is `cpu` / `exec`. */
-    uam_cpu          **aps;
-    uam_exec         **ap_execs;
-    uam_exec         **all_execs;          /* processor 0's first (exec.smp) */
-    uint32_t           n_aps;
-    uam_cov_state     *ap_cov;             /* coverage state of processor i + 1 (uam_machine_set_coverage);
-                                            * moves when processors are added */
-    struct uam_guard_set *guards;          /* guarded and watched memory (guard.h); NULL: none yet */
-    struct uam_machine_frames *frames;     /* call tracking (frames.h); NULL: never turned on */
-    struct uam_uninit *uninit;             /* uninitialised-read support (uninit.h); NULL: off */
-    char             **unrestorable;       /* uam_machine_note_unrestorable: what, remedy, ... */
-    uint32_t           n_unrestorable;
-    struct uam_heap   *heaps;              /* guarded heaps (heap.h), in the order created */
-    /* Commands a board offered a monitor not created yet (uam_monitor_offer_command), and
-     * what frees them with the machine (set by the monitor; NULL: none offered). */
-    void              *monitor_offers;
-    void             (*monitor_offers_fini)(uam_machine *m);
-};
 
 /*
  * ABI handshake. A board is compiled against these headers but may be linked
@@ -265,15 +190,62 @@ const char *uam_machine_name(const uam_machine *m);
 uam_status uam_machine_add_device_abi(uam_machine *m, uam_device *dev, const uam_abi_layout *abi);
 #define uam_machine_add_device(m, dev) uam_machine_add_device_abi((m), (dev), UAM_ABI_LAYOUT)
 /* Reset the hart and every device; start executing at `entry` (which becomes
- * the machine's reset_pc). RAM and the translation cache are preserved. */
+ * the machine's reset pc). RAM and the translation cache are preserved. */
 void       uam_machine_reset(uam_machine *m, uint64_t entry);
+
+/*
+ * What a board sets on its machine. The board's name, for messages (a string that
+ * outlives the machine). The reset pc: where a reset starts (the board's vector, then
+ * the last entry passed to uam_machine_reset, e.g. the image's). The reset hook
+ * (uam_machine_reset_hook; NULL: none). Board-private data, and what frees it when the
+ * machine is finished (fini runs before the devices are destroyed; NULL: nothing).
+ */
+void        uam_machine_set_board_name(uam_machine *m, const char *name);
+const char *uam_machine_board_name(const uam_machine *m);
+void        uam_machine_set_reset_pc(uam_machine *m, uint64_t pc);
+uint64_t    uam_machine_reset_pc(const uam_machine *m);
+void        uam_machine_set_reset_hook(uam_machine *m, uam_machine_reset_hook fn, void *ctx);
+void        uam_machine_set_board_data(uam_machine *m, void *data, void (*fini)(uam_machine *m));
+void       *uam_machine_board_data(const uam_machine *m);
+
+/*
+ * The machine's bricks as handles: its harts (hart.h; NULL beyond the last), its address
+ * space (space.h) and its clock (clock.h).
+ */
+unsigned    uam_machine_nharts(const uam_machine *m);
+uam_hart   *uam_machine_hart(uam_machine *m, unsigned i);
+uam_space  *uam_machine_space(uam_machine *m);
+uam_clock  *uam_machine_clock(uam_machine *m);
+
+/*
+ * Running. uam_machine_run runs every hart, interleaved (uam_machine_add_cpus), until
+ * something stops it, or for max_insns instructions in all (0: no limit).
+ * uam_machine_stop requests a stop with a status (an exit code; what TRAP HALT and a
+ * test finisher report): safe from a device, a hook, or a signal handler. From a device or
+ * a hook the run stops at the next instruction boundary; under the JIT a request from a
+ * signal handler is seen at a block boundary at most a few thousand blocks on.
+ * stop_pending: a stop was requested and is still standing: a run returns
+ * UAM_STOP_REQUEST at once until it is withdrawn (cancel_stop; a snapshot restore
+ * withdraws it too). The time bounds are deterministic (no host time is involved): the run
+ * stops with UAM_STOP_TIME_LIMIT once the clock reaches max_time (0: only at
+ * UAM_SCHED_TIME_MAX), and with UAM_STOP_LIVELOCK after max_stall rounds in which timers
+ * fire and no instruction retires (0: never).
+ */
+uam_stop_reason uam_machine_run(uam_machine *m, uint64_t max_insns);
+void        uam_machine_stop(uam_machine *m, int64_t status);
+int64_t     uam_machine_stop_status(const uam_machine *m);
+bool        uam_machine_stop_pending(const uam_machine *m);
+void        uam_machine_cancel_stop(uam_machine *m);
+void        uam_machine_set_max_time(uam_machine *m, uint64_t tick);
+uint64_t    uam_machine_max_time(const uam_machine *m);
+void        uam_machine_set_max_stall(uam_machine *m, uint64_t rounds);
 
 /*
  * Multiprocessor machines. Add `count` processors of the machine's ISA after
  * uam_machine_init (and before the first reset): processor i has hartid i,
  * is the brick "hart<i>" (refused with UAM_ERR_EXISTS if a device has that name),
  * has its own registers, translation cache and JIT, and shares the bus and the
- * clock. uam_exec_run(&m->exec, n) then runs all of them, interleaved
+ * clock. uam_machine_run(m, n) then runs all of them, interleaved
  * deterministically in slices of `quantum` instructions (0 = default 4096;
  * uam_machine_set_quantum), n counting every processor's instructions. The
  * ISA decides what an extra processor does at reset (x86: waits for a
@@ -286,14 +258,14 @@ void       uam_machine_reset(uam_machine *m, uint64_t entry);
  */
 uam_status uam_machine_add_cpus(uam_machine *m, unsigned count);
 unsigned   uam_machine_ncpus(const uam_machine *m);
-uam_cpu   *uam_machine_cpu(uam_machine *m, unsigned i);    /* NULL beyond the last */
-uam_exec  *uam_machine_exec(uam_machine *m, unsigned i);
+/* Processor i as its ISA module sees it (cpu.h), as hooks and observers receive it;
+ * NULL beyond the last. */
+uam_cpu   *uam_machine_cpu(uam_machine *m, unsigned i);
 void       uam_machine_set_quantum(uam_machine *m, uint32_t insns);
 /*
  * Observers on every processor: each processor's executor gets the same PC
  * hook, exception or interrupt observer, or IR pass, and callbacks receive the
- * processor that ran into them as `cpu` (cpu->hartid). With one processor these
- * are the uam_exec_* calls on m->exec. Processors added later inherit what
+ * processor that ran into them as `cpu` (cpu->hartid). Processors added later inherit what
  * processor 0 has (uam_machine_add_cpus).
  */
 uam_status uam_machine_add_pc_hook(uam_machine *m, uint64_t pc, uam_pc_hook_fn fn, void *ctx);
@@ -396,5 +368,9 @@ uam_status       uam_board_register_abi(const uam_board *board, const uam_abi_la
 #define uam_board_register(board) uam_board_register_abi((board), UAM_ABI_LAYOUT)
 const uam_board *uam_board_find(const char *name);
 void             uam_board_list(FILE *out);
+
+/* TEMPORARY, removed once nothing outside the core reads a machine's fields: the
+ * core's layouts (struct uam_machine, uam_bus, uam_sched, uam_exec). */
+#include "uam/machine_core.h"
 
 #endif /* UAM_MACHINE_H */

@@ -1,0 +1,265 @@
+/*
+ * handles.c - A machine's harts, address space and clock as handles (uam/hart.h,
+ * uam/space.h, uam/clock.h): what boards, devices and tools call, each on the core
+ * object the brick stands for (the processor and its executor, the bus, the scheduler).
+ */
+#include <stdio.h>
+
+#include "uam/machine_core.h"
+
+/* ---- the machine's bricks --------------------------------------------------------- */
+
+unsigned uam_machine_nharts(const uam_machine *m) { return m->n_aps + 1; }
+
+uam_hart *uam_machine_hart(uam_machine *m, unsigned i)
+{
+    return i <= m->n_aps ? m->harts[i] : NULL;
+}
+
+uam_space *uam_machine_space(uam_machine *m) { return &m->space; }
+uam_clock *uam_machine_clock(uam_machine *m) { return &m->clock; }
+
+uam_bus   *uam_machine_bus(uam_machine *m)   { return &m->bus; }
+uam_sched *uam_machine_sched(uam_machine *m) { return &m->sched; }
+uam_cpu   *uam_hart_cpu(uam_hart *h)         { return h->cpu; }
+uam_exec  *uam_hart_exec(uam_hart *h)        { return h->exec; }
+uam_bus   *uam_space_bus(uam_space *s)       { return s->bus; }
+uam_sched *uam_clock_sched(uam_clock *c)     { return c->sched; }
+
+/* ---- harts ------------------------------------------------------------------------- */
+
+uam_brick     *uam_hart_brick(uam_hart *h)        { return &h->brick; }
+unsigned       uam_hart_index(const uam_hart *h)  { return h->cpu->hartid; }
+const uam_isa *uam_hart_isa(const uam_hart *h)    { return h->cpu->isa; }
+uint64_t       uam_hart_pc(const uam_hart *h)     { return h->cpu->pc; }
+void           uam_hart_set_pc(uam_hart *h, uint64_t pc) { uam_cpu_set_pc(h->cpu, pc); }
+uint64_t       uam_hart_icount(const uam_hart *h) { return h->cpu->icount; }
+
+/* The register `name` of the ISA's debugger view, if it is at most 64 bits wide. */
+static const uam_gdb_arch *reg_find(const uam_hart *h, const char *name, unsigned *regno)
+{
+    const uam_gdb_arch *a = h->cpu->isa->gdb;
+    if (!a || !uam_isa_reg_by_name(h->cpu->isa, name, regno) || *regno >= a->n_regs)
+        return NULL;
+    unsigned bytes = a->reg_sizes ? a->reg_sizes[*regno] : a->reg_bytes;
+    return bytes <= 8 ? a : NULL;
+}
+
+uam_status uam_hart_reg_read(uam_hart *h, const char *name, uint64_t *val)
+{
+    unsigned regno;
+    const uam_gdb_arch *a = reg_find(h, name, &regno);
+    if (!a || !a->read_reg)
+        return UAM_ERR_INVALID;
+    uint64_t v = 0;
+    if (!a->read_reg(h->cpu, regno, &v))
+        return UAM_ERR_INVALID;
+    *val = v;
+    return UAM_OK;
+}
+
+uam_status uam_hart_reg_write(uam_hart *h, const char *name, uint64_t val)
+{
+    unsigned regno;
+    const uam_gdb_arch *a = reg_find(h, name, &regno);
+    if (!a || !a->write_reg || !a->write_reg(h->cpu, regno, val))
+        return UAM_ERR_INVALID;
+    return UAM_OK;
+}
+
+uam_status uam_hart_add_pc_hook(uam_hart *h, uint64_t pc, uam_pc_hook_fn fn, void *ctx)
+{
+    return uam_exec_add_pc_hook(h->exec, pc, fn, ctx);
+}
+
+bool uam_hart_remove_pc_hook(uam_hart *h, uint64_t pc, uam_pc_hook_fn fn, void *ctx)
+{
+    return uam_exec_remove_pc_hook(h->exec, pc, fn, ctx);
+}
+
+bool uam_hart_enable_jit(uam_hart *h)                       { return uam_exec_enable_jit(h->exec); }
+void uam_hart_set_chain(uam_hart *h, bool on)               { h->exec->chain = on; }
+void uam_hart_set_optimize(uam_hart *h, bool on)            { h->exec->optimize = on; }
+void uam_hart_set_verify(uam_hart *h, bool on)              { h->exec->verify = on; }
+void uam_hart_set_trace(uam_hart *h, unsigned flags)        { h->exec->trace = flags; }
+unsigned uam_hart_trace(const uam_hart *h)                  { return h->exec->trace; }
+void uam_hart_set_trace_out(uam_hart *h, FILE *out)         { h->exec->trace_out = out; }
+FILE *uam_hart_trace_out(const uam_hart *h)                 { return h->exec->trace_out; }
+
+void uam_hart_set_max_block_insns(uam_hart *h, uint32_t n)
+{
+    if (n)
+        h->exec->max_block_insns = n;
+}
+
+void uam_hart_set_trace_range(uam_hart *h, uint64_t lo, uint64_t hi, uint64_t after)
+{
+    h->exec->trace_lo = lo;
+    h->exec->trace_hi = hi;
+    h->exec->trace_after = after;
+}
+
+void uam_hart_get_stats(const uam_hart *h, uam_exec_stats *out) { *out = h->exec->stats; }
+
+size_t uam_hart_history(const uam_hart *h, uam_hist_entry *out, size_t max)
+{
+    return uam_exec_history(h->exec, out, max);
+}
+
+void uam_hart_history_print(const uam_hart *h, FILE *out, const char *prefix)
+{
+    uam_exec_history_print(h->exec, out, prefix);
+}
+
+/* ---- the address space ------------------------------------------------------------- */
+
+uam_status uam_space_map_ram(uam_space *s, const char *name, uint64_t base, uint64_t size)
+{
+    return uam_bus_map_ram(s->bus, name, base, size);
+}
+
+uam_status uam_space_map_ram_ex(uam_space *s, const char *name, uint64_t base, uint64_t size,
+                                const uam_map_attrs *attrs, uam_region **out)
+{
+    return uam_bus_map_ram_ex(s->bus, name, base, size, attrs, out);
+}
+
+uam_status uam_space_map_rom(uam_space *s, const char *name, uint64_t base, uint64_t size,
+                             const void *data, size_t len)
+{
+    return uam_bus_map_rom(s->bus, name, base, size, data, len);
+}
+
+uam_status uam_space_map_device(uam_space *s, const char *name, uint64_t base, uint64_t size,
+                                uam_device *dev)
+{
+    return uam_bus_map_mmio(s->bus, name, base, size, dev);
+}
+
+uam_status uam_space_map_device_ex(uam_space *s, const char *name, uint64_t base,
+                                   uint64_t size, uam_device *dev, const uam_map_attrs *attrs)
+{
+    return uam_bus_map_mmio_ex(s->bus, name, base, size, dev, attrs);
+}
+
+uam_status uam_space_map_romd(uam_space *s, const char *name, uint64_t base, uint64_t size,
+                              uam_device *dev, const void *data, size_t len,
+                              const uam_map_attrs *attrs, uam_region **out)
+{
+    return uam_bus_map_romd(s->bus, name, base, size, dev, data, len, attrs, out);
+}
+
+uam_status uam_space_map_alias(uam_space *s, const char *name, uint64_t base, uint64_t size,
+                               const uam_region *target, uint64_t offset,
+                               const uam_map_attrs *attrs)
+{
+    return uam_bus_map_alias(s->bus, name, base, size, target, offset, attrs);
+}
+
+void uam_space_set_unmapped(uam_space *s, uam_device *dev) { uam_bus_set_unmapped(s->bus, dev); }
+
+uam_region *uam_space_region(uam_space *s, const char *name) { return uam_bus_region(s->bus, name); }
+unsigned uam_space_nregions(const uam_space *s)              { return s->bus->n_regions; }
+
+uam_region *uam_space_region_at(uam_space *s, unsigned i)
+{
+    return i < s->bus->n_regions ? s->bus->regions[i] : NULL;
+}
+
+const uam_region *uam_space_find(const uam_space *s, uint64_t addr)
+{
+    return uam_bus_find(s->bus, addr);
+}
+
+uam_region_info uam_region_info_of(const uam_region *r)
+{
+    return (uam_region_info){ .name = r->name, .base = r->base, .size = r->size,
+                              .kind = r->kind, .prio = r->prio, .disabled = r->disabled,
+                              .dev = r->dev };
+}
+
+void uam_space_dump_map(const uam_space *s, FILE *out) { uam_bus_dump_map(s->bus, out); }
+
+void uam_space_region_enable(uam_space *s, uam_region *r, bool on)
+{
+    uam_bus_region_enable(s->bus, r, on);
+}
+
+void uam_space_region_move(uam_space *s, uam_region *r, uint64_t base)
+{
+    uam_bus_region_move(s->bus, r, base);
+}
+
+void uam_space_romd_set_mode(uam_space *s, uam_region *r, bool rom)
+{
+    uam_bus_romd_set_mode(s->bus, r, rom);
+}
+
+uint8_t *uam_space_romd_backing(uam_region *r) { return uam_bus_romd_backing(r); }
+
+void uam_space_romd_dirty(uam_space *s, uam_region *r, uint64_t off, uint64_t len)
+{
+    uam_bus_romd_dirty(s->bus, r, off, len);
+}
+
+uam_status uam_space_read(uam_space *s, uint64_t addr, unsigned size, unsigned attrs,
+                          uint64_t *val)
+{
+    return uam_bus_read(s->bus, addr, size, attrs, val);
+}
+
+uam_status uam_space_write(uam_space *s, uint64_t addr, unsigned size, unsigned attrs,
+                           uint64_t val)
+{
+    return uam_bus_write(s->bus, addr, size, attrs, val);
+}
+
+uam_status uam_space_load_bytes(uam_space *s, uint64_t addr, const void *data, size_t len)
+{
+    return uam_bus_load_bytes(s->bus, addr, data, len);
+}
+
+uam_status uam_space_dma_read(uam_space *s, uint64_t addr, void *buf, size_t len)
+{
+    return uam_bus_dma_read(s->bus, addr, buf, len);
+}
+
+uam_status uam_space_dma_write(uam_space *s, uint64_t addr, const void *buf, size_t len)
+{
+    return uam_bus_dma_write(s->bus, addr, buf, len);
+}
+
+int uam_space_add_watch(uam_space *s, uint64_t base, uint64_t size, unsigned kinds,
+                        uam_watch_fn fn, void *ctx)
+{
+    return uam_bus_add_watch(s->bus, base, size, kinds, fn, ctx);
+}
+
+int uam_space_add_check(uam_space *s, uint64_t base, uint64_t size, unsigned kinds,
+                        uam_watch_check_fn check, void *ctx)
+{
+    return uam_bus_add_check(s->bus, base, size, kinds, check, ctx);
+}
+
+bool uam_space_remove_watch(uam_space *s, int id) { return uam_bus_remove_watch(s->bus, id); }
+
+int uam_space_add_dev_observer(uam_space *s, uam_dev_access_fn fn, void *ctx)
+{
+    return uam_bus_add_dev_observer(s->bus, fn, ctx);
+}
+
+void uam_space_remove_dev_observer(uam_space *s, int id) { uam_bus_remove_dev_observer(s->bus, id); }
+
+int uam_space_add_dma_observer(uam_space *s, uam_dma_access_fn fn, void *ctx)
+{
+    return uam_bus_add_dma_observer(s->bus, fn, ctx);
+}
+
+void uam_space_remove_dma_observer(uam_space *s, int id) { uam_bus_remove_dma_observer(s->bus, id); }
+
+/* ---- the clock ----------------------------------------------------------------------- */
+
+uint64_t uam_clock_now(const uam_clock *c)                    { return uam_sched_now(c->sched); }
+void     uam_clock_arm(uam_clock *c, uam_timer *t, uint64_t when) { uam_timer_arm(c->sched, t, when); }
+void     uam_clock_cancel(uam_clock *c, uam_timer *t)         { uam_timer_cancel(c->sched, t); }
+uint64_t uam_clock_next(const uam_clock *c)                   { return uam_sched_next(c->sched); }

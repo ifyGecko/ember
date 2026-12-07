@@ -424,6 +424,11 @@ uam_status uam_cpu_model_check(const uam_cpu *cpu, const char *setter);
 /* Side-effect-free read of guest memory (instruction bits for tval, debugger). */
 uam_status uam_cpu_peek(uam_cpu *cpu, uint64_t addr, unsigned size, uint64_t *val);
 
+/* The processor a hart (hart.h) stands for: what an ISA module's public functions, which
+ * take the hart, work on. */
+typedef struct uam_hart uam_hart;
+uam_cpu *uam_hart_cpu(uam_hart *h);
+
 /* Register-file accessors for ISA modules and tools. */
 static inline uint64_t uam_cpu_reg_read(const uam_cpu *cpu, uint32_t off, unsigned width)
 {

@@ -8,7 +8,7 @@
 #include <stdlib.h>
 #include <string.h>
 
-#include "uam/machine.h"
+#include "uam/machine_core.h"
 
 /* ---- the namespace ---------------------------------------------------------- */
 
@@ -514,6 +514,42 @@ uam_status uam_machine_add_cpus(uam_machine *m, unsigned count)
 }
 
 unsigned uam_machine_ncpus(const uam_machine *m) { return m->n_aps + 1; }
+
+/* ---- what a board sets --------------------------------------------------------- */
+
+void uam_machine_set_board_name(uam_machine *m, const char *name) { m->board_name = name; }
+const char *uam_machine_board_name(const uam_machine *m)          { return m->board_name; }
+void uam_machine_set_reset_pc(uam_machine *m, uint64_t pc)        { m->reset_pc = pc; }
+uint64_t uam_machine_reset_pc(const uam_machine *m)               { return m->reset_pc; }
+
+void uam_machine_set_reset_hook(uam_machine *m, uam_machine_reset_hook fn, void *ctx)
+{
+    m->on_reset = fn;
+    m->on_reset_ctx = ctx;
+}
+
+void uam_machine_set_board_data(uam_machine *m, void *data, void (*fini)(uam_machine *m))
+{
+    m->board_data = data;
+    m->board_fini = fini;
+}
+
+void *uam_machine_board_data(const uam_machine *m) { return m->board_data; }
+
+/* ---- running: processor 0's executor controls the run ------------------------------ */
+
+uam_stop_reason uam_machine_run(uam_machine *m, uint64_t max_insns)
+{
+    return uam_exec_run(&m->exec, max_insns);
+}
+
+void uam_machine_stop(uam_machine *m, int64_t status)        { uam_exec_stop(&m->exec, status); }
+int64_t uam_machine_stop_status(const uam_machine *m)         { return m->exec.stop_status; }
+bool uam_machine_stop_pending(const uam_machine *m)           { return m->exec.stop_request; }
+void uam_machine_cancel_stop(uam_machine *m)                  { m->exec.stop_request = false; }
+void uam_machine_set_max_time(uam_machine *m, uint64_t tick)  { m->exec.max_time = tick; }
+uint64_t uam_machine_max_time(const uam_machine *m)           { return m->exec.max_time; }
+void uam_machine_set_max_stall(uam_machine *m, uint64_t rounds) { m->exec.max_stall = rounds; }
 
 uam_cpu *uam_machine_cpu(uam_machine *m, unsigned i)
 {

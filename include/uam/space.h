@@ -1,0 +1,207 @@
+/*
+ * uam/space.h - A machine's address space, as boards and devices see it.
+ *
+ * The address space (uam_machine_space) holds a map of regions, each under a name:
+ *   RAM    host-backed, read/write
+ *   ROM    host-backed, read-only for guest accesses (the loader may write)
+ *   device dispatched to a device (device.h)
+ *   ROMD   a "ROM device": host-backed and fetchable while in ROM mode, with every
+ *          write (and, out of ROM mode, every read) going to its device. Models
+ *          memory-mapped flash with a command/register interface.
+ *   alias  a window onto (part of) another region, e.g. mirrors of a flash chip;
+ *          accesses behave exactly as on the target.
+ * Accesses that hit no region go to an optional "unmapped" device (the unknown-MMIO
+ * policy, devices/unknown_mmio.c) or fault.
+ *
+ * Regions may overlap when their priorities differ: an access goes to the
+ * highest-priority region containing it (so catch-all windows sit at a low priority
+ * under real devices, and a register can overlay part of a RAM or flash page). Overlap
+ * at equal priority is an error. An access that spans several regions is split into
+ * bytes.
+ *
+ * Byte order: RAM and ROM store guest bytes; the access attributes (access.h) decide
+ * how bytes become a value. Devices see values in their own declared byte order
+ * (device.h); the space converts.
+ *
+ * A region is part of its space, not a brick: a handle (uam_region) that a board or a
+ * device keeps to change the region later (move it, enable it, a ROMD's mode), to alias
+ * it, or to read what it is (uam_region_info_of).
+ *
+ * Dependencies: common.h, access.h.
+ */
+#ifndef UAM_SPACE_H
+#define UAM_SPACE_H
+
+#include <stdio.h>
+
+#include "uam/access.h"
+#include "uam/common.h"
+
+typedef struct uam_space  uam_space;
+typedef struct uam_region uam_region;
+typedef struct uam_device uam_device;
+
+/* Priority for catch-all windows such as devices/unimp.c, below every real device. */
+#define UAM_PRIO_BACKGROUND (-1000)
+/* Lowest priority for per-register stubs (devices/mmio_stub.c): above catch-all
+ * windows, below every real device. Stubs use UAM_PRIO_STUB .. UAM_PRIO_STUB + 511. */
+#define UAM_PRIO_STUB       (-900)
+
+typedef enum uam_region_kind {
+    UAM_REGION_RAM, UAM_REGION_ROM, UAM_REGION_MMIO, UAM_REGION_ROMD, UAM_REGION_ALIAS,
+} uam_region_kind;
+
+/* Optional mapping attributes; a zeroed struct (or NULL) gives the defaults. */
+typedef struct uam_map_attrs {
+    int      prio;    /* overlapping regions: the highest priority wins (default 0) */
+    unsigned endian;  /* device/ROMD: override the device's byte order (0 = device's own) */
+    bool     disabled;/* start disabled (uam_space_region_enable) */
+} uam_map_attrs;
+
+/* What a region is (uam_region_info_of). */
+typedef struct uam_region_info {
+    const char     *name;
+    uint64_t        base, size;
+    uam_region_kind kind;
+    int             prio;
+    bool            disabled;
+    uam_device     *dev;       /* device and ROMD regions: the device; else NULL */
+} uam_region_info;
+
+/* Watchpoint callback: a guest data access hit a watched physical range. Runs
+ * after the access completed; `val` is the value read or written. (A
+ * UAM_WATCH_FAULT watch is called before, and instead of, the access.) */
+typedef void (*uam_watch_fn)(void *ctx, uint64_t addr, unsigned size, bool is_write, uint64_t val);
+
+enum { UAM_WATCH_READ = 1u << 0, UAM_WATCH_WRITE = 1u << 1,
+       /* UAM_WATCH_FAULT: turn the watched range into a guard - a matching data access
+        * (READ and/or WRITE, honouring the direction bits) faults like an unmapped page
+        * (UAM_ERR_FAULT) instead of returning or storing data. Fetches, debug accesses
+        * and DMA are exempt. The watch's fn is called BEFORE the access faults, with
+        * `val` the value a write would have stored (0 for a read); it must not add or
+        * remove watches. Guards with a stop/fault/log policy: uam/guard.h. */
+       UAM_WATCH_FAULT = 1u << 2,
+       /* UAM_WATCH_CHECK (uam_space_add_check): the watch's check function is asked
+        * before each matching access and decides: true refuses it, as a UAM_WATCH_FAULT
+        * watch would; false lets it through. The same accesses are exempt. */
+       UAM_WATCH_CHECK = 1u << 3 };
+
+/* The decision of a UAM_WATCH_CHECK watch: true to refuse the access (it then faults like
+ * an unmapped page). `val`: the value a write would store (0 for a read). It must not add
+ * or remove watches. */
+typedef bool (*uam_watch_check_fn)(void *ctx, uint64_t addr, unsigned size, bool is_write,
+                                   uint64_t val);
+
+/*
+ * Device access observer, for tracing: called after every guest access a device
+ * serves - a device region, a ROMD region in device mode, or the unmapped device
+ * (r == NULL) - with the access's absolute address, size, direction, the value read or
+ * written (as the CPU sees it) and the device's status. Not for side-effect-free
+ * accesses (fetches, debugger and loader peeks) or DMA. uam_origin_get says which
+ * instruction made the access.
+ */
+typedef void (*uam_dev_access_fn)(void *ctx, const uam_region *r, uint64_t addr, unsigned size,
+                                  bool is_write, uint64_t val, uam_status st);
+
+/*
+ * DMA observer, for tracing: called once per uam_space_dma_read/write with the
+ * transfer's start address, length and direction, the region it starts in (NULL if
+ * none) and its status. uam_origin_get says which instruction was running when the
+ * device moved the data (none when a timer or host input drove it).
+ */
+typedef void (*uam_dma_access_fn)(void *ctx, const struct uam_region *r, uint64_t addr, size_t len,
+                                  bool is_write, uam_status st);
+
+/* ---- mapping --------------------------------------------------------------------- */
+
+uam_status uam_space_map_ram(uam_space *s, const char *name, uint64_t base, uint64_t size);
+/* *out (optional) receives the region handle. */
+uam_status uam_space_map_ram_ex(uam_space *s, const char *name, uint64_t base, uint64_t size,
+                                const uam_map_attrs *attrs, uam_region **out);
+uam_status uam_space_map_rom(uam_space *s, const char *name, uint64_t base, uint64_t size,
+                             const void *data, size_t len);
+uam_status uam_space_map_device(uam_space *s, const char *name, uint64_t base, uint64_t size,
+                                uam_device *dev);
+uam_status uam_space_map_device_ex(uam_space *s, const char *name, uint64_t base,
+                                   uint64_t size, uam_device *dev, const uam_map_attrs *attrs);
+/* ROM device. Starts in ROM mode with `data` (may be NULL) as its contents.
+ * *out (optional) receives the region handle, for the device. */
+uam_status uam_space_map_romd(uam_space *s, const char *name, uint64_t base, uint64_t size,
+                              uam_device *dev, const void *data, size_t len,
+                              const uam_map_attrs *attrs, uam_region **out);
+/* Map [base, base+size) onto target's [offset, offset+size). */
+uam_status uam_space_map_alias(uam_space *s, const char *name, uint64_t base, uint64_t size,
+                               const uam_region *target, uint64_t offset,
+                               const uam_map_attrs *attrs);
+/* The device data accesses that hit no region go to (NULL: they fault). */
+void       uam_space_set_unmapped(uam_space *s, uam_device *dev);
+
+/* ---- regions --------------------------------------------------------------------- */
+
+/* Region handle by name (the name given when mapping), or NULL. */
+uam_region     *uam_space_region(uam_space *s, const char *name);
+/* The space's regions in decode order (highest priority first): i from 0 up to
+ * uam_space_nregions - 1. */
+unsigned        uam_space_nregions(const uam_space *s);
+uam_region     *uam_space_region_at(uam_space *s, unsigned i);
+/* The region an access to addr goes to (an alias is returned as itself), or NULL. */
+const uam_region *uam_space_find(const uam_space *s, uint64_t addr);
+uam_region_info uam_region_info_of(const uam_region *r);
+void            uam_space_dump_map(const uam_space *s, FILE *out);
+
+/*
+ * Run-time decode changes, for chipset and bus-bridge models (PCI BARs, shadow RAM,
+ * SMRAM windows): a disabled region is skipped as if unmapped, and a moved region
+ * decodes at its new base. Overlap at equal priority is only checked when mapping;
+ * where enabled regions overlap at one priority, the one mapped first wins. Translated
+ * code is revalidated against the new map.
+ */
+void       uam_space_region_enable(uam_space *s, uam_region *r, bool on);
+void       uam_space_region_move(uam_space *s, uam_region *r, uint64_t base);
+
+/* ROMD control, for the owning device. Leaving ROM mode discards code translated from
+ * the region. After changing the backing store, call uam_space_romd_dirty so translated
+ * code from those bytes is discarded (and a snapshot restore undoes the change). */
+void       uam_space_romd_set_mode(uam_space *s, uam_region *r, bool rom);
+uint8_t   *uam_space_romd_backing(uam_region *r);
+void       uam_space_romd_dirty(uam_space *s, uam_region *r, uint64_t off, uint64_t len);
+
+/* ---- accesses -------------------------------------------------------------------- */
+
+/* Guest-visible accesses, as a processor makes them. size is in bytes: 1, 2, 4 or 8;
+ * attrs are access.h's. */
+uam_status uam_space_read(uam_space *s, uint64_t addr, unsigned size, unsigned attrs,
+                          uint64_t *val);
+uam_status uam_space_write(uam_space *s, uint64_t addr, unsigned size, unsigned attrs,
+                           uint64_t val);
+/* Loader access: copy bytes into RAM/ROM/ROMD, ignoring ROM write protection. */
+uam_status uam_space_load_bytes(uam_space *s, uint64_t addr, const void *data, size_t len);
+/*
+ * DMA master access, for devices (NIC descriptor rings and frame buffers, ...): copy
+ * guest bytes in memory order, with no byte-order conversion. Reads come from RAM, ROM,
+ * or ROMD in ROM mode; writes go to RAM only, and translated code from the written bytes
+ * is discarded. Any other target (a device, unmapped) fails with UAM_ERR_FAULT, possibly
+ * after part of the transfer. Watchpoints are not triggered (they observe processors).
+ */
+uam_status uam_space_dma_read(uam_space *s, uint64_t addr, void *buf, size_t len);
+uam_status uam_space_dma_write(uam_space *s, uint64_t addr, const void *buf, size_t len);
+
+/* ---- watches and observers ------------------------------------------------------- */
+
+/* Watchpoints on physical ranges, for guest data accesses (not fetches or debug
+ * accesses). Returns an id (> 0), or a negative value on failure. */
+int        uam_space_add_watch(uam_space *s, uint64_t base, uint64_t size, unsigned kinds,
+                               uam_watch_fn fn, void *ctx);
+/* A watch that decides per access (UAM_WATCH_CHECK): `kinds` is UAM_WATCH_READ and/or
+ * UAM_WATCH_WRITE. Returns its id, or -1. */
+int        uam_space_add_check(uam_space *s, uint64_t base, uint64_t size, unsigned kinds,
+                               uam_watch_check_fn check, void *ctx);
+bool       uam_space_remove_watch(uam_space *s, int id);
+/* Observers of the accesses devices serve and of DMA transfers: any number, called in
+ * the order added. add returns the id to remove with (>= 0), or -1 when out of memory. */
+int        uam_space_add_dev_observer(uam_space *s, uam_dev_access_fn fn, void *ctx);
+void       uam_space_remove_dev_observer(uam_space *s, int id);
+int        uam_space_add_dma_observer(uam_space *s, uam_dma_access_fn fn, void *ctx);
+void       uam_space_remove_dma_observer(uam_space *s, int id);
+
+#endif /* UAM_SPACE_H */

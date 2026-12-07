@@ -46,14 +46,16 @@
  * Signals: uam_state_get_signal restores an output's level without calling
  * its sink, since the consumer restores its own view of the line.
  *
- * Dependencies: common.h, sched.h, signal.h.
+ * Dependencies: common.h, clock.h, signal.h.
  */
 #ifndef UAM_STATE_H
 #define UAM_STATE_H
 
+#include "uam/clock.h"
 #include "uam/common.h"
-#include "uam/sched.h"
 #include "uam/signal.h"
+
+typedef struct uam_sched uam_sched;   /* the core's (sched.h) */
 
 typedef struct uam_state_writer uam_state_writer;
 typedef struct uam_state_reader uam_state_reader;

@@ -1,0 +1,57 @@
+/*
+ * uam/clock.h - A machine's clock, as boards and devices see it.
+ *
+ * Virtual time is measured in ticks:
+ *
+ *     now = instructions issued + ticks skipped while every hart waits
+ *
+ * No host time is ever consulted, so a run is fully deterministic. A device arms
+ * timers for an absolute tick on its machine's clock (uam_machine_clock); the
+ * executor fires due timers between blocks and stops a block early (at an
+ * instruction boundary) when the next timer comes due. While the harts wait (WFI)
+ * with nothing else to do, time skips forward to the next timer.
+ *
+ * Virtual time never passes UAM_SCHED_TIME_MAX, which leaves ample headroom for the
+ * `now + period` arithmetic devices use to re-arm timers: a deadline computed from
+ * any reachable `now` cannot wrap past 2^64.
+ *
+ * A timer is embedded in its owner (a device) and saved with it (state.h:
+ * uam_state_put_timer / uam_state_get_timer).
+ *
+ * Dependencies: common.h.
+ */
+#ifndef UAM_CLOCK_H
+#define UAM_CLOCK_H
+
+#include "uam/common.h"
+
+typedef struct uam_clock uam_clock;
+typedef struct uam_timer uam_timer;
+typedef void (*uam_timer_fn)(void *ctx);
+
+struct uam_timer {              /* the clock's to link and unlink: owners read nothing here */
+    uint64_t     when;   /* absolute tick */
+    uam_timer_fn fn;
+    void        *ctx;
+    bool         armed;
+    uam_timer   *next;   /* sorted list, owned by the clock */
+};
+
+/* The virtual-time horizon: time saturates here, and a run stops (UAM_STOP_TIME_LIMIT)
+ * instead of going past it. */
+#define UAM_SCHED_TIME_MAX (UINT64_C(1) << 62)
+
+/* Initialise a timer once, when its owner is created. Never re-initialise an
+ * armed timer: cancel it (e.g. in a reset handler) instead. Debug builds abort
+ * when a re-initialised timer that is still linked is armed again. */
+void     uam_timer_init(uam_timer *t, uam_timer_fn fn, void *ctx);
+
+/* The clock's time now, in ticks. */
+uint64_t uam_clock_now(const uam_clock *c);
+/* Arm `t` for the absolute tick `when` (re-arming an armed timer moves it); cancel it. */
+void     uam_clock_arm(uam_clock *c, uam_timer *t, uint64_t when);
+void     uam_clock_cancel(uam_clock *c, uam_timer *t);
+/* The earliest armed deadline, or UINT64_MAX if none. */
+uint64_t uam_clock_next(const uam_clock *c);
+
+#endif /* UAM_CLOCK_H */

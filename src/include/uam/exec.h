@@ -20,7 +20,11 @@
  * interrupt observer each interrupt the ISA takes (uam_exec_add_irq_hook). Any number of
  * each (subscriber lists, common.h).
  *
- * Dependencies: ir.h, isa.h, cpu.h, bus.h, sched.h, pass.h, cov.h.
+ * The executor is the core's: boards, devices and tools reach it through the machine
+ * and its harts (machine.h, hart.h, which also hold the vocabulary of running: stop
+ * reasons, hooks and observers, traces, statistics, the history).
+ *
+ * Dependencies: ir.h, isa.h, cpu.h, bus.h, sched.h, pass.h, cov.h, hart.h.
  */
 #ifndef UAM_EXEC_H
 #define UAM_EXEC_H
@@ -33,6 +37,7 @@
 #include "uam/cov.h"
 #include "uam/cpu.h"
 #include "uam/frames.h"
+#include "uam/hart.h"
 #include "uam/ir.h"
 #include "uam/isa.h"
 #include "uam/pass.h"
@@ -132,66 +137,6 @@ void       uam_tcache_reap(uam_tcache *tc);
 /* Run loop                                                                  */
 /* ------------------------------------------------------------------------ */
 
-typedef enum uam_stop_reason {
-    UAM_STOP_NONE,
-    UAM_STOP_REQUEST,     /* uam_exec_stop() (e.g. test finisher device) */
-    UAM_STOP_HALT,        /* TRAP HALT */
-    UAM_STOP_DEBUG,       /* TRAP DEBUG */
-    UAM_STOP_INSN_LIMIT,  /* instruction budget exhausted */
-    UAM_STOP_DEADLOCK,    /* WAIT with no pending interrupt, no timer and no host input */
-    UAM_STOP_ERROR,       /* internal error (bad IR, lift failure) */
-    UAM_STOP_FAULT_LOOP,  /* a fetch fault re-raised itself with no progress */
-    UAM_STOP_HOOK,        /* a PC hook returned UAM_HOOK_STOP (breakpoint) */
-    UAM_STOP_RESET,       /* reset requested and no reset handler installed */
-    UAM_STOP_TIME_LIMIT,  /* virtual time reached max_time or UAM_SCHED_TIME_MAX */
-    UAM_STOP_LIVELOCK,    /* timers keep firing, no instruction retires, nothing else can wake the hart */
-    UAM_STOP_EXC_HOOK,    /* the exception observer returned UAM_HOOK_STOP */
-    UAM_STOP_IRQ_HOOK,    /* the interrupt observer returned UAM_HOOK_STOP */
-    UAM_STOP_GUARD,       /* uam_exec_request_fault_stop: a guarded access (guard.h) */
-    UAM_STOP_UNMAPPED,    /* uam_exec_request_stop_at_fault: an access nothing decodes */
-} uam_stop_reason;
-
-const char *uam_stop_reason_str(uam_stop_reason r);
-/* "load-fault", "trap", ...: the name the traces and the replay verdicts give a kind. */
-const char *uam_exc_kind_str(uam_exc_kind k);
-
-enum uam_trace_flag {
-    UAM_TRACE_BLOCKS = 1u << 0,  /* each executed block's pc (see trace_lo/hi/after) */
-    UAM_TRACE_IR     = 1u << 1,  /* IR of each translated block */
-    UAM_TRACE_EXC    = 1u << 2,  /* exceptions, interrupts and resets */
-    /* 1u << 3: was UAM_TRACE_POLL. TODO: a trace that detects device polling loops of
-     * any shape (see the TODO at the end of src/exec/spin.c). */
-};
-
-typedef struct uam_exec_stats {
-    uint64_t blocks_translated;
-    uint64_t blocks_executed;
-    uint64_t exceptions;
-    uint64_t interrupts;
-    uint64_t idle_ticks;
-    uint64_t resets;
-    uint64_t hooks;              /* PC hook invocations */
-    uint64_t blocks_native;      /* executed via the JIT */
-    uint64_t blocks_compiled;    /* compiled to native code */
-    uint64_t blocks_interp;      /* marked to run interpreted */
-    uint64_t blocks_chained;     /* native blocks entered straight from another (no dispatch) */
-    /* translation cost */
-    uint64_t translate_ns;       /* host time spent translating (lift, verify, optimize, compile) */
-    uint64_t ir_ops_lifted;      /* IR instructions as lifted */
-    uint64_t ir_ops_final;       /* IR instructions after the optimizer and passes */
-    uint64_t code_bytes;         /* native code emitted by the JIT */
-    /* JIT slow paths taken (calls from native code into C) */
-    uint64_t jit_eval_calls;     /* pure ops evaluated by the shared C evaluator */
-    uint64_t jit_load_calls;     /* loads through the bridge (data-TLB miss, MMIO, special) */
-    uint64_t jit_store_calls;    /* stores through the bridge */
-    /* What translation changes cost (the slow paths that count them) */
-    uint64_t jit_dtlb_fills;     /* data-TLB entries made after a bridge access */
-    uint64_t jit_epochs;         /* times the JIT's link epoch moved (every link dropped) */
-    uint64_t blocks_dropped;     /* stale blocks dropped at lookup (uam_tcache.dropped) */
-    uint64_t dtlb_flushes;       /* data-TLB flushes, whole or one set (uam_cpu.dtlb_flushes) */
-    uint64_t xlate_changes;      /* uam_cpu_xlate_changed calls (uam_cpu.xlate_gen) */
-} uam_exec_stats;
-
 /* --- reset requests ------------------------------------------------------- */
 
 /* uam_reset_kind is brick.h's. */
@@ -201,27 +146,6 @@ typedef void (*uam_reset_fn)(void *ctx, uam_reset_kind kind);
 
 /* --- PC hooks ---------------------------------------------------------- */
 
-typedef enum uam_hook_action {
-    UAM_HOOK_CONTINUE,  /* run on (from cpu->pc, which the hook may have changed) */
-    UAM_HOOK_STOP,      /* return UAM_STOP_HOOK from uam_exec_run */
-} uam_hook_action;
-
-/*
- * Called when the hart arrives at `pc`, before that instruction executes, with
- * the architectural state precise (all earlier instructions retired). The hook
- * may read and write registers and memory, change cpu->pc (to emulate a
- * function, say), or stop the run. On an instruction that continues the one before
- * it (UAM_IMARK_CONT) a hook works where the hardware has that boundary too and the
- * ISA carries the group's state across it (a Thumb instruction in an IT block, the
- * instruction after x86 STI or MOV SS or Z80 EI): the hook sees the instructions
- * before it done (x86, Z80: interrupts still held off; ARM may take one there, IT
- * state saved, as the hardware may). Elsewhere (a MIPS delay slot, AVR after SEI, the
- * 8051 after an IE/IP write, Z80 behind a prefix) translating that code fails with an
- * error naming the pc and the instruction to hook instead, rather than the hook never
- * firing.
- */
-typedef uam_hook_action (*uam_pc_hook_fn)(void *ctx, uam_cpu *cpu, uint64_t pc);
-
 typedef struct uam_pc_hook {
     uint64_t       pc;
     uam_pc_hook_fn fn;
@@ -229,47 +153,6 @@ typedef struct uam_pc_hook {
 } uam_pc_hook;
 
 #define UAM_EXEC_MAX_CALLS 4u   /* uam_exec_request_call: requests waiting per processor */
-
-/* --- exception observer --------------------------------------------------- */
-
-/*
- * Called for every synchronous exception (a fault, a TRAP EXCEPTION, a fetch fault)
- * just before the ISA takes it, with precise state: earlier instructions retired,
- * cpu->pc at the faulting instruction (at its parent_pc if it continues another, as
- * in a delay slot). Returning UAM_HOOK_STOP makes uam_exec_run return
- * UAM_STOP_EXC_HOOK without delivering the exception; resuming re-executes the
- * instruction. Interrupts and resets are not reported.
- */
-typedef uam_hook_action (*uam_exc_hook_fn)(void *ctx, uam_cpu *cpu, const uam_exception *e);
-/*
- * With several exception observers, every one is called, in the order they were added,
- * each seeing the state the earlier ones left (cpu->pc is set once, before the first).
- * If any returns UAM_HOOK_STOP the run stops as above, after the rest have been called:
- * the exception is not delivered, and resuming re-executes the instruction, so every
- * observer sees it again. One observer behaves exactly as described above.
- */
-
-/* --- interrupt observer --------------------------------------------------- */
-
-typedef struct uam_interrupt {
-    uint64_t from_pc;     /* where the hart was interrupted (it resumes there) */
-    uint64_t handler_pc;  /* where the ISA entered the handler */
-    uint64_t lines;       /* the lines that caused it (isa->irq_lines; 0 if unknown) */
-} uam_interrupt;
-
-/*
- * Called each time the ISA takes an interrupt, after it entered the handler (the
- * state is the handler's first instruction; interrupts are only taken between
- * blocks, so all earlier instructions have retired). Returning UAM_HOOK_STOP makes
- * uam_exec_run return UAM_STOP_IRQ_HOOK there; the interrupt has been taken.
- * Synchronous exceptions go to the exception observer instead.
- */
-typedef uam_hook_action (*uam_irq_hook_fn)(void *ctx, uam_cpu *cpu, const uam_interrupt *irq);
-/*
- * With several interrupt observers, every one is called, in the order they were added,
- * with the same uam_interrupt, each seeing the state the earlier ones left. If any returns
- * UAM_HOOK_STOP the run stops there (UAM_STOP_IRQ_HOOK) after the rest have been called.
- */
 
 /* --- host integration ----------------------------------------------------- */
 
@@ -529,14 +412,6 @@ void            uam_exec_remove_cpu_observer(uam_exec *x, int id);
  * loops whose passes the executor skips (spin.h) appear once per round of the run loop.
  * Not snapshot state.
  */
-typedef enum uam_hist_kind { UAM_HIST_BLOCK, UAM_HIST_EXC, UAM_HIST_IRQ } uam_hist_kind;
-typedef struct uam_hist_entry {
-    uam_hist_kind kind;
-    uam_exc_kind  exc;      /* UAM_HIST_EXC */
-    uint64_t      pc;       /* BLOCK: its first pc; EXC: the faulting instruction; IRQ: the handler */
-    uint64_t      icount;   /* the processor's when it happened */
-    uint64_t      a, b;     /* EXC: cause, tval; IRQ: the pc it came from, the pending lines */
-} uam_hist_entry;
 uam_status      uam_exec_set_history(uam_exec *x, uint32_t n);
 void            uam_exec_history_clear(uam_exec *x);
 /* Copy up to max entries, oldest first, into out; returns how many. */

@@ -1,5 +1,5 @@
 /*
- * uam/sched.h - The Time interface: deterministic virtual time and events.
+ * uam/sched.h - The Time interface: deterministic virtual time and events (the core's).
  *
  * Virtual time is measured in ticks:
  *
@@ -15,23 +15,16 @@
  * for the `now + period` arithmetic devices use to re-arm timers: a deadline
  * computed from any reachable `now` cannot wrap past 2^64.
  *
- * Dependencies: common.h.
+ * The scheduler is the clock brick's implementation (uam_clock, clock.h: the timer, the
+ * time horizon and the functions boards and devices call). This header is the core's.
+ *
+ * Dependencies: common.h, clock.h.
  */
 #ifndef UAM_SCHED_H
 #define UAM_SCHED_H
 
+#include "uam/clock.h"
 #include "uam/common.h"
-
-typedef struct uam_timer uam_timer;
-typedef void (*uam_timer_fn)(void *ctx);
-
-struct uam_timer {
-    uint64_t     when;   /* absolute tick */
-    uam_timer_fn fn;
-    void        *ctx;
-    bool         armed;
-    uam_timer   *next;   /* sorted list, owned by the scheduler */
-};
 
 /* Called whenever the earliest deadline may have moved (lets the executor
  * stop the current block early). */
@@ -48,9 +41,7 @@ typedef struct uam_sched {
 void     uam_sched_init(uam_sched *s, const uint64_t *icount);
 void     uam_sched_set_kick(uam_sched *s, uam_sched_kick_fn fn, void *ctx);
 
-/* The virtual-time horizon: uam_sched_skip_to saturates here, and the executor
- * stops (UAM_STOP_TIME_LIMIT) instead of running past it. */
-#define UAM_SCHED_TIME_MAX (UINT64_C(1) << 62)
+/* uam_sched_skip_to saturates at UAM_SCHED_TIME_MAX (clock.h). */
 
 /* At most this many timers fire per uam_sched_run_due call, so that a timer
  * re-arming itself at or before `now` cannot trap the caller. */
@@ -58,10 +49,7 @@ void     uam_sched_set_kick(uam_sched *s, uam_sched_kick_fn fn, void *ctx);
 
 static inline uint64_t uam_sched_now(const uam_sched *s) { return *s->icount + s->idle; }
 
-/* Initialise a timer once, when its owner is created. Never re-initialise an
- * armed timer: cancel it (e.g. in a reset handler) instead. Debug builds abort
- * when a re-initialised timer that is still linked is armed again. */
-void     uam_timer_init(uam_timer *t, uam_timer_fn fn, void *ctx);
+/* uam_timer_init is clock.h's. */
 void     uam_timer_arm(uam_sched *s, uam_timer *t, uint64_t when);
 void     uam_timer_cancel(uam_sched *s, uam_timer *t);
 /* Disarm every timer (snapshot restore: owners re-arm their own). */
