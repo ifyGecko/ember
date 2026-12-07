@@ -11,13 +11,13 @@
  * UAM_AVR_DATA_BASE.
  */
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 
-#include "uam/bus.h"
+#include "test_machine.h"
 #include "uam/dev/gptimer.h"
 #include "uam/guard.h"
 #include "uam/isa/avr.h"
-#include "uam/machine.h"
 
 static int n_checks, n_failed;
 
@@ -55,25 +55,30 @@ static int n_checks, n_failed;
 static void put16(uam_machine *m, uint64_t pa, uint16_t w)
 {
     uint8_t b[2] = { (uint8_t)w, (uint8_t)(w >> 8) };
-    CHECK(uam_bus_load_bytes(&m->bus, pa, b, 2) == UAM_OK, "load at 0x%llx", (unsigned long long)pa);
+    CHECK(uam_bus_load_bytes(uam_machine_bus(m), pa, b, 2) == UAM_OK, "load at 0x%llx", (unsigned long long)pa);
 }
 
 static uint8_t data(uam_machine *m, uint32_t a)
 {
     uint64_t v = 0;
-    uam_bus_read(&m->bus, UAM_AVR_DATA_BASE + a, 1, UAM_ACC_LE, &v);
+    uam_bus_read(uam_machine_bus(m), UAM_AVR_DATA_BASE + a, 1, UAM_ACC_LE, &v);
     return (uint8_t)v;
 }
 
-static void sysw(uam_machine *m, uint32_t id, uint32_t v) { m->cpu.isa->sysreg_write(&m->cpu, id, v); }
+static void sysw(uam_machine *m, uint32_t id, uint32_t v)
+{
+    uam_cpu *c = uam_machine_cpu(m, 0);
+    c->isa->sysreg_write(c, id, v);
+}
 static uint32_t sysr(uam_machine *m, uint32_t id)
 {
     uint64_t v = 0;
-    m->cpu.isa->sysreg_read(&m->cpu, id, &v);
+    uam_cpu *c = uam_machine_cpu(m, 0);
+    c->isa->sysreg_read(c, id, &v);
     return (uint32_t)v;
 }
 static void line(uam_machine *m, unsigned n, int level) { uam_cpu_irq_sink(uam_machine_hart(m, 0), n, level); }
-static bool take(uam_machine *m) { return m->cpu.isa->irq_take(&m->cpu); }
+static bool take(uam_machine *m) { uam_cpu *c = uam_machine_cpu(m, 0); return c->isa->irq_take(c); }
 
 static unsigned acked[8], n_acked;
 static void ack(void *ctx, unsigned vector)
@@ -85,12 +90,15 @@ static void ack(void *ctx, unsigned vector)
 
 /* A machine of model cfg: every vector slot of program memory holds RETI, and the code
  * at 0x400 spins. */
-static void machine(uam_machine *m, const uam_avr_config *cfg)
+static uam_machine *machine(const uam_avr_config *cfg)
 {
-    CHECK(uam_machine_init(m, &uam_isa_avr) == UAM_OK, "machine init");
+    uam_machine *m = tm_new(&uam_isa_avr);
+    CHECK(m, "machine init");
+    if (!m)
+        exit(1);
     CHECK(uam_avr_configure(uam_machine_hart(m, 0), cfg) == UAM_OK, "%s: configure", cfg->name);
-    CHECK(uam_bus_map_ram(&m->bus, "flash", 0, 0x40000) == UAM_OK, "map program memory");
-    CHECK(uam_bus_map_ram(&m->bus, "data", UAM_AVR_DATA_BASE, 0x10000) == UAM_OK, "map the data space");
+    CHECK(uam_bus_map_ram(uam_machine_bus(m), "flash", 0, 0x40000) == UAM_OK, "map program memory");
+    CHECK(uam_bus_map_ram(uam_machine_bus(m), "data", UAM_AVR_DATA_BASE, 0x10000) == UAM_OK, "map the data space");
     for (unsigned a = 0; a < 0x400; a += 2)
         put16(m, a, cfg->vector_size == 4 && (a & 2) ? NOP : RETI);
     for (unsigned a = 0x20000; a < 0x20400; a += 2)
@@ -99,172 +107,172 @@ static void machine(uam_machine *m, const uam_avr_config *cfg)
     n_acked = 0;
     uam_avr_set_irq_ack(uam_machine_hart(m, 0), ack, NULL);
     uam_machine_reset(m, 0x400);
+    return m;
 }
 
 /* Run n instructions from where the cpu is. */
-static void step(uam_machine *m, uint64_t n) { uam_exec_run(&m->exec, n); }
+static void step(uam_machine *m, uint64_t n) { uam_exec_run(uam_machine_exec(m, 0), n); }
 
 static void test_classic(void)
 {
     /* AVRe+: 22-bit PC, three-byte return addresses, 4-byte vectors */
-    uam_machine m;
-    machine(&m, &uam_avr_eplus_ref);
-    m.cpu.pc = 0x1234;
-    line(&m, 5, 1);
-    line(&m, 3, 1);
-    CHECK(!take(&m), "eplus: nothing while I is clear");
-    CHECK(m.cpu.isa->irq_wakeup(&m.cpu), "eplus: but a pending vector wakes SLEEP");
-    sysw(&m, SYS_SET_I, 1);
-    CHECK(take(&m), "eplus: taken with I set");
-    EQ64(m.cpu.pc, 3 * 4, "eplus: the lowest vector, 4 bytes each");
-    EQ64(m.cpu.regfile[REG_I], 0, "eplus: I cleared");
-    EQ64(uam_cpu_reg_read(&m.cpu, REG_SP, 16), 0x21FF - 3, "eplus: three bytes pushed");
-    EQ64(data(&m, 0x21FF), 0x1A, "eplus: PC[7:0] at the old SP");      /* word 0x00091A */
-    EQ64(data(&m, 0x21FE), 0x09, "eplus: PC[15:8]");
-    EQ64(data(&m, 0x21FD), 0x00, "eplus: PC[21:16]");
+    uam_machine *m = machine(&uam_avr_eplus_ref);
+    uam_machine_cpu(m, 0)->pc = 0x1234;
+    line(m, 5, 1);
+    line(m, 3, 1);
+    CHECK(!take(m), "eplus: nothing while I is clear");
+    CHECK(uam_machine_cpu(m, 0)->isa->irq_wakeup(uam_machine_cpu(m, 0)), "eplus: but a pending vector wakes SLEEP");
+    sysw(m, SYS_SET_I, 1);
+    CHECK(take(m), "eplus: taken with I set");
+    EQ64(uam_machine_cpu(m, 0)->pc, 3 * 4, "eplus: the lowest vector, 4 bytes each");
+    EQ64(uam_machine_cpu(m, 0)->regfile[REG_I], 0, "eplus: I cleared");
+    EQ64(uam_cpu_reg_read(uam_machine_cpu(m, 0), REG_SP, 16), 0x21FF - 3, "eplus: three bytes pushed");
+    EQ64(data(m, 0x21FF), 0x1A, "eplus: PC[7:0] at the old SP");      /* word 0x00091A */
+    EQ64(data(m, 0x21FE), 0x09, "eplus: PC[15:8]");
+    EQ64(data(m, 0x21FD), 0x00, "eplus: PC[21:16]");
     EQ64(n_acked == 1 && acked[0] == 3, 1, "eplus: the vector was acknowledged");
-    CHECK(!take(&m), "eplus: I is clear in the handler");
-    line(&m, 3, 0);
-    step(&m, 1);                                                      /* RETI */
-    EQ64(m.cpu.regfile[REG_I], 1, "eplus: RETI sets I");
-    EQ64(uam_cpu_reg_read(&m.cpu, REG_SP, 16), 0x21FF, "eplus: RETI pops three bytes");
-    CHECK(m.cpu.pc == 5 * 4 || m.cpu.pc == 0x1234, "eplus: back (or straight into vector 5): pc 0x%llx",
-          (unsigned long long)m.cpu.pc);
-    uam_machine_fini(&m);
+    CHECK(!take(m), "eplus: I is clear in the handler");
+    line(m, 3, 0);
+    step(m, 1);                                                      /* RETI */
+    EQ64(uam_machine_cpu(m, 0)->regfile[REG_I], 1, "eplus: RETI sets I");
+    EQ64(uam_cpu_reg_read(uam_machine_cpu(m, 0), REG_SP, 16), 0x21FF, "eplus: RETI pops three bytes");
+    CHECK(uam_machine_cpu(m, 0)->pc == 5 * 4 || uam_machine_cpu(m, 0)->pc == 0x1234, "eplus: back (or straight into vector 5): pc 0x%llx",
+          (unsigned long long)uam_machine_cpu(m, 0)->pc);
+    tm_free(m);
 
     /* AVRe: 16-bit PC, two bytes */
-    machine(&m, &uam_avr_e_ref);
-    m.cpu.pc = 0x0400;
-    sysw(&m, SYS_SET_I, 1);
-    line(&m, 2, 1);
-    CHECK(take(&m), "e: taken");
-    EQ64(m.cpu.pc, 2 * 4, "e: vector 2");
-    EQ64(uam_cpu_reg_read(&m.cpu, REG_SP, 16), 0x08FF - 2, "e: two bytes pushed");
-    EQ64(data(&m, 0x08FF) | data(&m, 0x08FE) << 8, 0x0200, "e: the word address, high byte below");
-    uam_machine_fini(&m);
+    m = machine(&uam_avr_e_ref);
+    uam_machine_cpu(m, 0)->pc = 0x0400;
+    sysw(m, SYS_SET_I, 1);
+    line(m, 2, 1);
+    CHECK(take(m), "e: taken");
+    EQ64(uam_machine_cpu(m, 0)->pc, 2 * 4, "e: vector 2");
+    EQ64(uam_cpu_reg_read(uam_machine_cpu(m, 0), REG_SP, 16), 0x08FF - 2, "e: two bytes pushed");
+    EQ64(data(m, 0x08FF) | data(m, 0x08FE) << 8, 0x0200, "e: the word address, high byte below");
+    tm_free(m);
 
     /* AVRrc: 2-byte vectors */
-    machine(&m, &uam_avr_rc_ref);
-    sysw(&m, SYS_SET_I, 1);
-    line(&m, 6, 1);
-    CHECK(take(&m), "rc: taken");
-    EQ64(m.cpu.pc, 6 * 2, "rc: vector 6, 2 bytes each");
-    uam_machine_fini(&m);
+    m = machine(&uam_avr_rc_ref);
+    sysw(m, SYS_SET_I, 1);
+    line(m, 6, 1);
+    CHECK(take(m), "rc: taken");
+    EQ64(uam_machine_cpu(m, 0)->pc, 6 * 2, "rc: vector 6, 2 bytes each");
+    tm_free(m);
 
     /* SEI as a full block's last instruction still takes the next one along */
-    machine(&m, &uam_avr_e_ref);
+    m = machine(&uam_avr_e_ref);
     for (unsigned k = 0; k < 31; k++)
-        put16(&m, 0x1000 + 2 * k, NOP);
-    put16(&m, 0x1000 + 62, 0x9478);                                   /* SEI */
-    put16(&m, 0x1000 + 64, NOP);
-    put16(&m, 0x1000 + 66, RJMP_SELF);
-    m.cpu.pc = 0x1000;
-    line(&m, 2, 1);
-    EQ64(uam_exec_run(&m.exec, 34), UAM_STOP_INSN_LIMIT, "e: SEI in the last slot is not an error");
-    EQ64(data(&m, 0x08FF) | data(&m, 0x08FE) << 8, (0x1000 + 66) / 2, "e: the interrupt came after the instruction behind SEI");
-    uam_machine_fini(&m);
+        put16(m, 0x1000 + 2 * k, NOP);
+    put16(m, 0x1000 + 62, 0x9478);                                   /* SEI */
+    put16(m, 0x1000 + 64, NOP);
+    put16(m, 0x1000 + 66, RJMP_SELF);
+    uam_machine_cpu(m, 0)->pc = 0x1000;
+    line(m, 2, 1);
+    EQ64(uam_exec_run(uam_machine_exec(m, 0), 34), UAM_STOP_INSN_LIMIT, "e: SEI in the last slot is not an error");
+    EQ64(data(m, 0x08FF) | data(m, 0x08FE) << 8, (0x1000 + 66) / 2, "e: the interrupt came after the instruction behind SEI");
+    tm_free(m);
 }
 
 static void test_pmic(void)
 {
-    uam_machine m;
-    machine(&m, &uam_avr_xm_ref);
-    uam_avr_set_irq_level(uam_machine_hart(&m, 0), 2, 1);                 /* low */
-    uam_avr_set_irq_level(uam_machine_hart(&m, 0), 3, 1);                 /* low */
-    uam_avr_set_irq_level(uam_machine_hart(&m, 0), 5, 2);                 /* medium */
-    uam_avr_set_irq_level(uam_machine_hart(&m, 0), 7, 3);                 /* high */
-    uam_avr_set_irq_level(uam_machine_hart(&m, 0), 9, UAM_AVR_LEVEL_NMI);
-    sysw(&m, SYS_SET_I, 1);
-    line(&m, 2, 1);
-    CHECK(!take(&m), "xm: no level enabled");
-    sysw(&m, PMIC_CTRL, 0x07);                           /* HI, MED, LO enabled */
-    CHECK(take(&m), "xm: low level taken");
-    EQ64(m.cpu.pc, 2 * 4, "xm: vector 2");
-    EQ64(sysr(&m, PMIC_STATUS), 0x01, "xm: LOLVLEX");
-    EQ64(m.cpu.regfile[REG_I], 1, "xm: I is left alone");
-    line(&m, 3, 1);
-    CHECK(!take(&m), "xm: low does not preempt low");
-    line(&m, 5, 1);
-    CHECK(take(&m), "xm: medium preempts low");
-    EQ64(m.cpu.pc, 5 * 4, "xm: vector 5");
-    line(&m, 7, 1);
-    CHECK(take(&m), "xm: high preempts medium");
-    EQ64(sysr(&m, PMIC_STATUS), 0x07, "xm: three levels running");
-    sysw(&m, SYS_SET_I, 0);
-    line(&m, 9, 1);
-    CHECK(take(&m), "xm: NMI regardless of I and levels");
-    EQ64(m.cpu.pc, 9 * 4, "xm: vector 9");
-    EQ64(sysr(&m, PMIC_STATUS), 0x87, "xm: NMIEX");
-    line(&m, 9, 0); line(&m, 7, 0); line(&m, 5, 0); line(&m, 3, 0); line(&m, 2, 0);
-    step(&m, 1);                                          /* RETI */
-    EQ64(sysr(&m, PMIC_STATUS), 0x07, "xm: RETI ends NMI first");
-    step(&m, 1);
-    EQ64(sysr(&m, PMIC_STATUS), 0x03, "xm: then high");
-    uam_machine_fini(&m);
+    uam_machine *m = machine(&uam_avr_xm_ref);
+    uam_avr_set_irq_level(uam_machine_hart(m, 0), 2, 1);                 /* low */
+    uam_avr_set_irq_level(uam_machine_hart(m, 0), 3, 1);                 /* low */
+    uam_avr_set_irq_level(uam_machine_hart(m, 0), 5, 2);                 /* medium */
+    uam_avr_set_irq_level(uam_machine_hart(m, 0), 7, 3);                 /* high */
+    uam_avr_set_irq_level(uam_machine_hart(m, 0), 9, UAM_AVR_LEVEL_NMI);
+    sysw(m, SYS_SET_I, 1);
+    line(m, 2, 1);
+    CHECK(!take(m), "xm: no level enabled");
+    sysw(m, PMIC_CTRL, 0x07);                           /* HI, MED, LO enabled */
+    CHECK(take(m), "xm: low level taken");
+    EQ64(uam_machine_cpu(m, 0)->pc, 2 * 4, "xm: vector 2");
+    EQ64(sysr(m, PMIC_STATUS), 0x01, "xm: LOLVLEX");
+    EQ64(uam_machine_cpu(m, 0)->regfile[REG_I], 1, "xm: I is left alone");
+    line(m, 3, 1);
+    CHECK(!take(m), "xm: low does not preempt low");
+    line(m, 5, 1);
+    CHECK(take(m), "xm: medium preempts low");
+    EQ64(uam_machine_cpu(m, 0)->pc, 5 * 4, "xm: vector 5");
+    line(m, 7, 1);
+    CHECK(take(m), "xm: high preempts medium");
+    EQ64(sysr(m, PMIC_STATUS), 0x07, "xm: three levels running");
+    sysw(m, SYS_SET_I, 0);
+    line(m, 9, 1);
+    CHECK(take(m), "xm: NMI regardless of I and levels");
+    EQ64(uam_machine_cpu(m, 0)->pc, 9 * 4, "xm: vector 9");
+    EQ64(sysr(m, PMIC_STATUS), 0x87, "xm: NMIEX");
+    line(m, 9, 0); line(m, 7, 0); line(m, 5, 0); line(m, 3, 0); line(m, 2, 0);
+    step(m, 1);                                          /* RETI */
+    EQ64(sysr(m, PMIC_STATUS), 0x07, "xm: RETI ends NMI first");
+    step(m, 1);
+    EQ64(sysr(m, PMIC_STATUS), 0x03, "xm: then high");
+    tm_free(m);
 
     /* Round robin and IVSEL */
-    machine(&m, &uam_avr_xm_ref);
-    uam_avr_set_irq_level(uam_machine_hart(&m, 0), 2, 1);
-    uam_avr_set_irq_level(uam_machine_hart(&m, 0), 3, 1);
-    sysw(&m, SYS_SET_I, 1);
-    sysw(&m, PMIC_CTRL, 0x80 | 0x40 | 0x01);             /* RREN, IVSEL, LOLVLEN */
-    line(&m, 2, 1);
-    line(&m, 3, 1);
-    CHECK(take(&m), "rr: taken");
-    EQ64(m.cpu.pc, 0x20000 + 2 * 4, "rr: vector 2 at the boot section (IVSEL)");
-    EQ64(sysr(&m, PMIC_INTPRI), 2, "rr: INTPRI is the vector taken");
-    step(&m, 1);                                          /* RETI (takes the next one) */
-    if (sysr(&m, PMIC_STATUS) == 0)
-        CHECK(take(&m), "rr: taken again");
-    EQ64(m.cpu.pc, 0x20000 + 3 * 4, "rr: now vector 3 first");
-    EQ64(sysr(&m, PMIC_INTPRI), 3, "rr: INTPRI follows");
-    uam_machine_fini(&m);
+    m = machine(&uam_avr_xm_ref);
+    uam_avr_set_irq_level(uam_machine_hart(m, 0), 2, 1);
+    uam_avr_set_irq_level(uam_machine_hart(m, 0), 3, 1);
+    sysw(m, SYS_SET_I, 1);
+    sysw(m, PMIC_CTRL, 0x80 | 0x40 | 0x01);             /* RREN, IVSEL, LOLVLEN */
+    line(m, 2, 1);
+    line(m, 3, 1);
+    CHECK(take(m), "rr: taken");
+    EQ64(uam_machine_cpu(m, 0)->pc, 0x20000 + 2 * 4, "rr: vector 2 at the boot section (IVSEL)");
+    EQ64(sysr(m, PMIC_INTPRI), 2, "rr: INTPRI is the vector taken");
+    step(m, 1);                                          /* RETI (takes the next one) */
+    if (sysr(m, PMIC_STATUS) == 0)
+        CHECK(take(m), "rr: taken again");
+    EQ64(uam_machine_cpu(m, 0)->pc, 0x20000 + 3 * 4, "rr: now vector 3 first");
+    EQ64(sysr(m, PMIC_INTPRI), 3, "rr: INTPRI follows");
+    tm_free(m);
 }
 
 static void test_cpuint(void)
 {
-    uam_machine m;
-    machine(&m, &uam_avr_xt_ref);
-    sysw(&m, SYS_SET_I, 1);
-    line(&m, 4, 1);
-    CHECK(take(&m), "xt: level 0 taken");
-    EQ64(m.cpu.pc, 4 * 4, "xt: vector 4");
-    EQ64(sysr(&m, CPUINT_STATUS), 0x01, "xt: LVL0EX");
-    sysw(&m, CPUINT_LVL1VEC, 6);
-    line(&m, 6, 1);
-    CHECK(take(&m), "xt: LVL1VEC preempts level 0");
-    EQ64(sysr(&m, CPUINT_STATUS), 0x03, "xt: LVL1EX");
-    uam_machine_fini(&m);
+    uam_machine *m = machine(&uam_avr_xt_ref);
+    sysw(m, SYS_SET_I, 1);
+    line(m, 4, 1);
+    CHECK(take(m), "xt: level 0 taken");
+    EQ64(uam_machine_cpu(m, 0)->pc, 4 * 4, "xt: vector 4");
+    EQ64(sysr(m, CPUINT_STATUS), 0x01, "xt: LVL0EX");
+    sysw(m, CPUINT_LVL1VEC, 6);
+    line(m, 6, 1);
+    CHECK(take(m), "xt: LVL1VEC preempts level 0");
+    EQ64(sysr(m, CPUINT_STATUS), 0x03, "xt: LVL1EX");
+    tm_free(m);
 
-    machine(&m, &uam_avr_xt_ref);
-    sysw(&m, SYS_SET_I, 1);
-    sysw(&m, CPUINT_CTRLA, 0x20);                        /* CVT */
-    sysw(&m, CPUINT_LVL1VEC, 8);
-    line(&m, 11, 1);
-    CHECK(take(&m), "cvt: taken");
-    EQ64(m.cpu.pc, 3 * 4, "cvt: every level 0 vector is slot 3");
-    line(&m, 8, 1);
-    CHECK(take(&m), "cvt: level 1");
-    EQ64(m.cpu.pc, 2 * 4, "cvt: level 1 is slot 2");
-    uam_avr_set_irq_level(uam_machine_hart(&m, 0), 13, UAM_AVR_LEVEL_NMI);
-    line(&m, 13, 1);
-    CHECK(take(&m), "cvt: NMI");
-    EQ64(m.cpu.pc, 1 * 4, "cvt: NMI is slot 1");
-    uam_machine_fini(&m);
+    m = machine(&uam_avr_xt_ref);
+    sysw(m, SYS_SET_I, 1);
+    sysw(m, CPUINT_CTRLA, 0x20);                        /* CVT */
+    sysw(m, CPUINT_LVL1VEC, 8);
+    line(m, 11, 1);
+    CHECK(take(m), "cvt: taken");
+    EQ64(uam_machine_cpu(m, 0)->pc, 3 * 4, "cvt: every level 0 vector is slot 3");
+    line(m, 8, 1);
+    CHECK(take(m), "cvt: level 1");
+    EQ64(uam_machine_cpu(m, 0)->pc, 2 * 4, "cvt: level 1 is slot 2");
+    uam_avr_set_irq_level(uam_machine_hart(m, 0), 13, UAM_AVR_LEVEL_NMI);
+    line(m, 13, 1);
+    CHECK(take(m), "cvt: NMI");
+    EQ64(uam_machine_cpu(m, 0)->pc, 1 * 4, "cvt: NMI is slot 1");
+    tm_free(m);
 }
 
 static void test_configure(void)
 {
-    uam_machine m;
-    CHECK(uam_machine_init(&m, &uam_isa_avr) == UAM_OK, "init");
-    EQ64(uam_avr_config_of(uam_machine_hart(&m, 0))->core, UAM_AVR_EPLUS, "the default model is AVRe+");
+    uam_machine *m = tm_new(&uam_isa_avr);
+    CHECK(m, "init");
+    if (!m)
+        exit(1);
+    EQ64(uam_avr_config_of(uam_machine_hart(m, 0))->core, UAM_AVR_EPLUS, "the default model is AVRe+");
     uam_avr_config bad = uam_avr_e_ref;
     bad.vector_size = 3;
-    EQ64(uam_avr_configure(uam_machine_hart(&m, 0), &bad), UAM_ERR_INVALID, "a vector size of 3 is refused");
-    EQ64(uam_avr_set_irq_level(uam_machine_hart(&m, 0), 0, 1), UAM_ERR_INVALID, "vector 0 is reset, not an interrupt");
-    uam_machine_reset(&m, 0);
-    EQ64(uam_cpu_reg_read(&m.cpu, REG_SP, 16), uam_avr_eplus_ref.sp_reset, "SP after reset");
-    uam_machine_fini(&m);
+    EQ64(uam_avr_configure(uam_machine_hart(m, 0), &bad), UAM_ERR_INVALID, "a vector size of 3 is refused");
+    EQ64(uam_avr_set_irq_level(uam_machine_hart(m, 0), 0, 1), UAM_ERR_INVALID, "vector 0 is reset, not an interrupt");
+    uam_machine_reset(m, 0);
+    EQ64(uam_cpu_reg_read(uam_machine_cpu(m, 0), REG_SP, 16), uam_avr_eplus_ref.sp_reset, "SP after reset");
+    tm_free(m);
 }
 
 static unsigned timer_level, timer_edges;
@@ -277,11 +285,10 @@ static void timer_sink(void *ctx, unsigned input, int level)
 
 static void test_gptimer(void)
 {
-    uam_machine m;
-    machine(&m, &uam_avr_eplus_ref);
-    uam_device *t = uam_gptimer_create("timer", uam_machine_clock(&m));
+    uam_machine *m = machine(&uam_avr_eplus_ref);
+    uam_device *t = uam_gptimer_create("timer", uam_machine_clock(m));
     CHECK(t != NULL, "create");
-    CHECK(uam_machine_add_device(&m, t) == UAM_OK, "place the device");
+    CHECK(uam_machine_add_device(m, t) == UAM_OK, "place the device");
     timer_level = timer_edges = 0;
     uam_signal_connect(uam_gptimer_irq(t), timer_sink, NULL, 0);
     uam_device_ops_of(t)->write(t, 0x8, 4, 100);                       /* LOAD */
@@ -289,13 +296,13 @@ static void test_gptimer(void)
     uint64_t c = 0;
     uam_device_ops_of(t)->read(t, 0xC, 4, &c);
     EQ64(c, 100, "COUNT starts at LOAD");
-    step(&m, 250);
+    step(m, 250);
     EQ64(timer_level, 1, "the line is up");
     uam_device_ops_of(t)->read(t, 0xC, 4, &c);
     CHECK(c > 0 && c <= 100, "COUNT counts down (%llu)", (unsigned long long)c);
     uam_device_ops_of(t)->write(t, 0x4, 4, 1);                         /* clear IF */
     EQ64(timer_level, 0, "writing 1 to IF clears it");
-    step(&m, 100);
+    step(m, 100);
     EQ64(timer_level, 1, "periodic: it fires again");
     uam_gptimer_ack(t);
     EQ64(timer_level, 0, "the acknowledge clears IF");
@@ -306,39 +313,38 @@ static void test_gptimer(void)
     EQ64(load, 0x0264, "a byte of LOAD");
     uam_device_ops_of(t)->write(t, 0x0, 4, 0x4);                       /* one-shot, stopped */
     uam_device_ops_of(t)->write(t, 0x0, 4, 0x5);                       /* one-shot, started */
-    step(&m, 700);
+    step(m, 700);
     uint64_t ctrl = 0;
     uam_device_ops_of(t)->read(t, 0x0, 4, &ctrl);
     EQ64(ctrl, 0x4, "a one-shot timer clears EN when it expires");
-    uam_machine_fini(&m);
+    tm_free(m);
 }
 
 /* A guard's address is a data-space address, as the firmware stores to it (and as the
  * fuzz harness writes a mem: route's input): it must not land in program memory. */
 static void test_guard(void)
 {
-    uam_machine m;
-    machine(&m, &uam_avr_e_ref);
-    put16(&m, 0x400, 0xE50A);              /* LDI r16, 0x5A */
-    put16(&m, 0x402, 0x9300);              /* STS 0x0201, r16 */
-    put16(&m, 0x404, 0x0201);
-    put16(&m, 0x406, RJMP_SELF);
+    uam_machine *m = machine(&uam_avr_e_ref);
+    put16(m, 0x400, 0xE50A);              /* LDI r16, 0x5A */
+    put16(m, 0x402, 0x9300);              /* STS 0x0201, r16 */
+    put16(m, 0x404, 0x0201);
+    put16(m, 0x406, RJMP_SELF);
     char err[256] = "";
-    CHECK(uam_machine_add_guard_text(&m, "0x200+4:w,log", UAM_GUARD_STOP, err, sizeof(err)) > 0,
+    CHECK(uam_machine_add_guard_text(m, "0x200+4:w,log", UAM_GUARD_STOP, err, sizeof(err)) > 0,
           "%s", err);
     FILE *quiet = fopen("/dev/null", "w");
-    uam_machine_set_guard_log(&m, quiet);
-    step(&m, 3);
-    EQ64(uam_machine_guard_hits(&m), 1, "guard: the data store hit it");
-    const uam_guard_hit *h = uam_machine_guard_last_hit(&m);
+    uam_machine_set_guard_log(m, quiet);
+    step(m, 3);
+    EQ64(uam_machine_guard_hits(m), 1, "guard: the data store hit it");
+    const uam_guard_hit *h = uam_machine_guard_last_hit(m);
     CHECK(h != NULL, "guard: a hit recorded");
     if (h) {
         EQ64(h->addr, 0x201, "guard: data address");
         EQ64(h->paddr, UAM_AVR_DATA_BASE + 0x201, "guard: in the data space");
         EQ64(h->val, 0x5A, "guard: value");
     }
-    EQ64(data(&m, 0x201), 0x5A, "guard: a log guard lets the store happen");
-    uam_machine_fini(&m);
+    EQ64(data(m, 0x201), 0x5A, "guard: a log guard lets the store happen");
+    tm_free(m);
     if (quiet)
         fclose(quiet);
 }
@@ -357,23 +363,22 @@ static uam_hook_action count_hook(void *ctx, uam_cpu *cpu, uint64_t pc)
 static void test_hook_after_sei(void)
 {
     for (int on_sei = 0; on_sei < 2; on_sei++) {
-        uam_machine m;
-        machine(&m, &uam_avr_e_ref);
-        put16(&m, 0x400, 0x9478);              /* SEI */
-        put16(&m, 0x402, NOP);
-        put16(&m, 0x404, RJMP_SELF);
+        uam_machine *m = machine(&uam_avr_e_ref);
+        put16(m, 0x400, 0x9478);              /* SEI */
+        put16(m, 0x402, NOP);
+        put16(m, 0x404, RJMP_SELF);
         hook_hits = 0;
-        CHECK(uam_machine_add_pc_hook(&m, on_sei ? 0x400 : 0x402, count_hook, NULL) == UAM_OK, "add");
-        uam_stop_reason why = uam_exec_run(&m.exec, 10);
+        CHECK(uam_machine_add_pc_hook(m, on_sei ? 0x400 : 0x402, count_hook, NULL) == UAM_OK, "add");
+        uam_stop_reason why = uam_exec_run(uam_machine_exec(m, 0), 10);
         if (on_sei) {
             EQ64(why, UAM_STOP_INSN_LIMIT, "a hook on SEI runs");
             EQ64(hook_hits, 1, "and fires");
         } else {
             EQ64(why, UAM_STOP_ERROR, "a hook on the instruction after SEI is an error");
             EQ64(hook_hits, 0, "it never fired");
-            EQ64(m.cpu.pc, 0x400, "nothing ran");
+            EQ64(uam_machine_cpu(m, 0)->pc, 0x400, "nothing ran");
         }
-        uam_machine_fini(&m);
+        tm_free(m);
     }
 }
 
