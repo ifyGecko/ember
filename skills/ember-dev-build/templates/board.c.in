@@ -68,7 +68,7 @@ typedef struct board {
     uam_status st = uam_machine_add_device(m, dev);
     if (st != UAM_OK)
         return st;
-    return uam_bus_map_mmio(&m->bus, dev->brick.name, base, size, dev);
+    return uam_space_map_device(uam_machine_space(m), dev->brick.name, base, size, dev);
 }
 
 static uam_status map_windows(uam_machine *m)
@@ -80,8 +80,8 @@ static uam_status map_windows(uam_machine *m)
         uam_status st = uam_machine_add_device(m, u);
         if (st != UAM_OK)
             return st;
-        st = uam_bus_map_mmio_ex(&m->bus, w->name, w->base, w->size, u,
-                                 &(uam_map_attrs){ .prio = UAM_PRIO_BACKGROUND });
+        st = uam_space_map_device_ex(uam_machine_space(m), w->name, w->base, w->size, u,
+                                     &(uam_map_attrs){ .prio = UAM_PRIO_BACKGROUND });
         if (st != UAM_OK)
             return st;
     }
@@ -131,16 +131,16 @@ static void board_reset(uam_machine *m, uam_reset_kind kind, void *ctx)
     board *b = ctx;
     uint64_t entry;
     if (kind == UAM_RESET_SYSTEM && b->os_path && place_os(m, b, &entry) == UAM_OK)
-        m->reset_pc = entry;
+        uam_machine_set_reset_pc(m, entry);
 }
 
 static void board_fini(uam_machine *m)
 {
-    board *b = m->board_data;
+    board *b = uam_machine_board_data(m);
     if (b)
         free(b->os_path);
     free(b);
-    m->board_data = NULL;
+    uam_machine_set_board_data(m, NULL, NULL);
 }
 
 static uam_status build(uam_machine *m, const uam_board_config *cfg)
@@ -148,8 +148,8 @@ static uam_status build(uam_machine *m, const uam_board_config *cfg)
     uam_status st = uam_machine_init(m, &@ISA_DESC@);
     if (st != UAM_OK)
         return st;
-    m->board_name = "@BOARD@";
-    m->reset_pc = BOARD_RESET_VEC;
+    uam_machine_set_board_name(m, "@BOARD@");
+    uam_machine_set_reset_pc(m, BOARD_RESET_VEC);
     /* More processors are added before the first reset; each gets the CPU model below. */
     const char *ncpu_opt = uam_board_config_option(cfg, "cpus");
     unsigned ncpu = ncpu_opt ? (unsigned)strtoul(ncpu_opt, NULL, 0) : 1;
@@ -163,10 +163,8 @@ static uam_status build(uam_machine *m, const uam_board_config *cfg)
     board *b = calloc(1, sizeof(*b));
     if (!b)
         return UAM_ERR_NOMEM;
-    m->board_data = b;
-    m->board_fini = board_fini;
-    m->on_reset = board_reset;
-    m->on_reset_ctx = b;
+    uam_machine_set_board_data(m, b, board_fini);
+    uam_machine_set_reset_hook(m, board_reset, b);
 
 @RAM_MAP@
     if (st != UAM_OK)
@@ -194,7 +192,7 @@ static uam_status build(uam_machine *m, const uam_board_config *cfg)
             return UAM_ERR_NOMEM;
         if ((st = uam_machine_add_device(m, um)) != UAM_OK)
             return st;
-        uam_bus_set_unmapped(&m->bus, um);
+        uam_space_set_unmapped(uam_machine_space(m), um);
     }
 
     /* The reset state first: the loader translates image addresses as the processor does
@@ -208,9 +206,9 @@ static uam_status build(uam_machine *m, const uam_board_config *cfg)
         if ((st = place_os(m, b, &entry)) != UAM_OK)
             return st;
     }
-    /* Entry registers are processor 0's (m->exec); hooks every processor must see (HLE,
+    /* Entry registers are processor 0's (hart 0); hooks every processor must see (HLE,
      * probes) go in with uam_machine_add_pc_hook instead. */
-    if (board_entry_regs[0].name && (st = uam_exec_add_pc_hook(&m->exec, entry, entry_hook, b)) != UAM_OK)
+    if (board_entry_regs[0].name && (st = uam_hart_add_pc_hook(uam_machine_hart(m, 0), entry, entry_hook, b)) != UAM_OK)
         return st;
 
     uam_machine_reset(m, entry);

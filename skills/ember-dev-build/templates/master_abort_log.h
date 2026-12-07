@@ -10,7 +10,7 @@
 
 #include "uam/device.h"
 
-/* Install with uam_bus_set_unmapped(); it sees absolute addresses. log = false is the
+/* Install with uam_space_set_unmapped(); it sees absolute addresses. log = false is the
  * silent uam_master_abort behaviour (the board's -o abort-log=0). */
 uam_device *master_abort_log_create(const char *name, bool log);
 

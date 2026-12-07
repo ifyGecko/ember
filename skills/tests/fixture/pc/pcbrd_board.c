@@ -165,9 +165,10 @@ static bool board_wrmsr(void *ctx, uint32_t msr, uint64_t val)
     uam_device *lapic = b->lapic[c->i];
     if (msr == 0x1B) {   /* IA32_APIC_BASE: move the register page, enable this APIC */
         bool en = (val >> 11) & 1, x2 = (val >> 10) & 1;
-        uam_bus_region_move(&b->m->bus, b->lapic_region, val & 0xFFFFFFFFFF000ull);
+        uam_space *space = uam_machine_space(b->m);
+        uam_space_region_move(space, b->lapic_region, val & 0xFFFFFFFFFF000ull);
         if (b->ncpu == 1)
-            uam_bus_region_enable(&b->m->bus, b->lapic_region, en && !x2);
+            uam_space_region_enable(space, b->lapic_region, en && !x2);
         uam_lapic_set_enabled(lapic, en);
         uam_lapic_set_x2apic(lapic, x2);
         return false;    /* the processor keeps IA32_APIC_BASE itself */
@@ -240,7 +241,7 @@ static uam_status add(uam_machine *m, uam_device *d)
 static uam_status map_io(uam_machine *m, const char *name, uint64_t port, uint64_t size,
                          uam_device *d)
 {
-    return uam_bus_map_mmio(&m->bus, name, pio(port), size, d);
+    return uam_space_map_device(uam_machine_space(m), name, pio(port), size, d);
 }
 
 static uam_status map_windows(uam_machine *m)
@@ -249,8 +250,8 @@ static uam_status map_windows(uam_machine *m)
         uam_device *u = uam_unimp_create(w->name, w->base);
         uam_status st = add(m, u);
         if (st != UAM_OK ||
-            (st = uam_bus_map_mmio_ex(&m->bus, w->name, w->base, w->size, u,
-                                      &(uam_map_attrs){ .prio = UAM_PRIO_BACKGROUND })) != UAM_OK)
+            (st = uam_space_map_device_ex(uam_machine_space(m), w->name, w->base, w->size, u,
+                                          &(uam_map_attrs){ .prio = UAM_PRIO_BACKGROUND })) != UAM_OK)
             return st;
     }
     return UAM_OK;
@@ -373,22 +374,22 @@ static uam_status place_os(uam_machine *m, const board *b, uint64_t *entry)
 }
 
 /* A system reset (port 92h, the 8042, the chipset's 0xCF9) restarts every processor at
- * m->reset_pc with RAM preserved. A raw stage is placed again, as its loader would. */
+ * the reset pc with RAM preserved. A raw stage is placed again, as its loader would. */
 static void board_reset(uam_machine *m, uam_reset_kind kind, void *ctx)
 {
     board *b = ctx;
     uint64_t entry;
     if (kind == UAM_RESET_SYSTEM && b->os_path && place_os(m, b, &entry) == UAM_OK)
-        m->reset_pc = entry;
+        uam_machine_set_reset_pc(m, entry);
 }
 
 static void board_fini(uam_machine *m)
 {
-    board *b = m->board_data;
+    board *b = uam_machine_board_data(m);
     if (b)
         free(b->os_path);
     free(b);
-    m->board_data = NULL;
+    uam_machine_set_board_data(m, NULL, NULL);
 }
 
 /* ---- the board ---------------------------------------------------------------- */
@@ -398,17 +399,15 @@ static uam_status build(uam_machine *m, const uam_board_config *cfg)
     uam_status st = uam_machine_init(m, &uam_isa_x86_64);
     if (st != UAM_OK)
         return st;
-    m->board_name = "pcbrd";
-    m->reset_pc = BOARD_RESET_VEC;
+    uam_machine_set_board_name(m, "pcbrd");
+    uam_machine_set_reset_pc(m, BOARD_RESET_VEC);
 
     board *b = calloc(1, sizeof(*b));
     if (!b)
         return UAM_ERR_NOMEM;
     b->m = m;
-    m->board_data = b;
-    m->board_fini = board_fini;
-    m->on_reset = board_reset;
-    m->on_reset_ctx = b;
+    uam_machine_set_board_data(m, b, board_fini);
+    uam_machine_set_reset_hook(m, board_reset, b);
     const char *ncpu = uam_board_config_option(cfg, "cpus");
     b->ncpu = ncpu ? (unsigned)strtoul(ncpu, NULL, 0) : 1;
     if (b->ncpu < 1 || b->ncpu > BOARD_MAX_CPUS) {
@@ -422,16 +421,17 @@ static uam_status build(uam_machine *m, const uam_board_config *cfg)
     /* RAM: below the MMIO hole, the rest above 4 GiB */
     uint64_t ram = cfg->ram_size ? cfg->ram_size : BOARD_RAM_SIZE;
     uint64_t low = ram < BOARD_LOW_RAM_MAX ? ram : BOARD_LOW_RAM_MAX, high = ram - low;
-    if ((st = uam_bus_map_ram(&m->bus, "ram", 0, low)) != UAM_OK)
+    uam_space *space = uam_machine_space(m);
+    if ((st = uam_space_map_ram(space, "ram", 0, low)) != UAM_OK)
         return st;
-    if (high && (st = uam_bus_map_ram(&m->bus, "ram-high", BOARD_HIGH_RAM_BASE, high)) != UAM_OK)
+    if (high && (st = uam_space_map_ram(space, "ram-high", BOARD_HIGH_RAM_BASE, high)) != UAM_OK)
         return st;
 
     /* the port space: catch-all first, real devices on top; then the MMIO catch-alls */
     uam_device *iowin = uam_unimp_create("io", UAM_X86_PIO_BASE);
     if ((st = add(m, iowin)) != UAM_OK ||
-        (st = uam_bus_map_mmio_ex(&m->bus, "io", UAM_X86_PIO_BASE, UAM_X86_PIO_SIZE, iowin,
-                                  &(uam_map_attrs){ .prio = UAM_PRIO_BACKGROUND })) != UAM_OK ||
+        (st = uam_space_map_device_ex(space, "io", UAM_X86_PIO_BASE, UAM_X86_PIO_SIZE, iowin,
+                                      &(uam_map_attrs){ .prio = UAM_PRIO_BACKGROUND })) != UAM_OK ||
         (st = map_windows(m)) != UAM_OK)
         return st;
     /* boot flash: CFI (OVMF), or the SPI controller's BIOS window (-o flash=spi) */
@@ -445,7 +445,7 @@ static uam_status build(uam_machine *m, const uam_board_config *cfg)
         static const uint8_t jedec[3] = { 0xEF, 0x40, 0x14 };   /* a 1 MiB SPI NOR part */
         if (!img || (st = uam_load_file(img, &data, &len)) != UAM_OK)
             return img ? st : UAM_ERR_INVALID;
-        spi = pch_spi_create("spi", &m->bus, data, len, UINT64_C(0x100000000), 0x8086, 0xA324,
+        spi = pch_spi_create("spi", space, data, len, UINT64_C(0x100000000), 0x8086, 0xA324,
                              jedec);
         free(data);
         if ((st = add(m, spi)) != UAM_OK)
@@ -492,10 +492,10 @@ static uam_status build(uam_machine *m, const uam_board_config *cfg)
     if ((st = map_io(m, "pic-master", 0x20, 2, uam_i8259_master(pic))) != UAM_OK ||
         (st = map_io(m, "pic-slave", 0xA0, 2, uam_i8259_slave(pic))) != UAM_OK ||
         (st = map_io(m, "elcr", 0x4D0, 2, uam_i8259_elcr(pic))) != UAM_OK ||
-        (st = uam_bus_map_mmio(&m->bus, "lapic", BOARD_LAPIC_BASE, UAM_LAPIC_SIZE, lwin)) != UAM_OK ||
-        (st = uam_bus_map_mmio(&m->bus, "ioapic", BOARD_IOAPIC_BASE, UAM_IOAPIC_SIZE, ioapic)) != UAM_OK)
+        (st = uam_space_map_device(space, "lapic", BOARD_LAPIC_BASE, UAM_LAPIC_SIZE, lwin)) != UAM_OK ||
+        (st = uam_space_map_device(space, "ioapic", BOARD_IOAPIC_BASE, UAM_IOAPIC_SIZE, ioapic)) != UAM_OK)
         return st;
-    b->lapic_region = uam_bus_region(&m->bus, "lapic");
+    b->lapic_region = uam_space_region(space, "lapic");
     uam_signal_connect(uam_i8259_intr_line(pic), uam_lapic_lint, b->lapic[0], 0);
     uam_lapic_set_extint(b->lapic[0], pic_inta, pic);
     uam_ioapic_set_target(ioapic, uam_apic_bus_deliver, abus);
@@ -510,7 +510,7 @@ static uam_status build(uam_machine *m, const uam_board_config *cfg)
         (st = map_io(m, "port61", 0x61, 1, uam_i8254_port61(pit))) != UAM_OK ||
         (st = map_io(m, "rtc", 0x70, 2, uam_mc146818_bank0(rtc))) != UAM_OK ||
         (st = map_io(m, "rtc-bank1", 0x72, 2, uam_mc146818_bank1(rtc))) != UAM_OK ||
-        (st = uam_bus_map_mmio(&m->bus, "hpet", BOARD_HPET_BASE, UAM_HPET_SIZE, hpet)) != UAM_OK ||
+        (st = uam_space_map_device(space, "hpet", BOARD_HPET_BASE, UAM_HPET_SIZE, hpet)) != UAM_OK ||
         (st = cmos_init(rtc, cfg, low)) != UAM_OK)
         return st;
     uam_signal_connect(uam_i8254_irq_line(pit), isa_sink, isa, 0);
@@ -530,8 +530,8 @@ static uam_status build(uam_machine *m, const uam_board_config *cfg)
         return st;
     if ((st = map_io(m, "kbc-data", 0x60, 1, uam_i8042_data(kbc))) != UAM_OK ||
         (st = map_io(m, "kbc-cmd", 0x64, 1, uam_i8042_cmd(kbc))) != UAM_OK ||
-        (st = uam_bus_map_mmio_ex(&m->bus, "com1", pio(0x3F8), 8, uart,
-                                  &(uam_map_attrs){ .disabled = sio_on })) != UAM_OK ||
+        (st = uam_space_map_device_ex(space, "com1", pio(0x3F8), 8, uart,
+                                      &(uam_map_attrs){ .disabled = sio_on })) != UAM_OK ||
         (st = map_io(m, "post", 0x80, 1, post)) != UAM_OK ||
         (st = map_io(m, "sysctl", 0x92, 1, sysctl)) != UAM_OK ||
         (st = uam_board_add_uart_input(m, "com1", uart)) != UAM_OK)
@@ -553,7 +553,7 @@ static uam_status build(uam_machine *m, const uam_board_config *cfg)
     }
 
     /* PCI configuration space: bus 0 behind 0xCF8/0xCFC; MSI to the APIC bus */
-    uam_pci_bus *pci = uam_pci_bus_create("pci", uam_machine_space(m), UAM_X86_PIO_BASE);
+    uam_pci_bus *pci = uam_pci_bus_create("pci", space, UAM_X86_PIO_BASE);
     if (!pci)
         return UAM_ERR_NOMEM;
     if ((st = uam_machine_add_device(m, uam_pci_bus_device(pci))) != UAM_OK)
@@ -565,12 +565,12 @@ static uam_status build(uam_machine *m, const uam_board_config *cfg)
 
     /* the chipset: Q35 MCH 00:00.0 and ICH9 LPC 00:1f.0 */
     /* SMRAM is decoded per access through the SMM view: no smm_changed hook needed */
-    q35_mch_config mc = { .sys = &m->bus, .pci = pci,
-                          .low_ram = uam_bus_region(&m->bus, "ram"), .low_ram_top = low,
+    q35_mch_config mc = { .sys = space, .pci = pci,
+                          .low_ram = uam_space_region(space, "ram"), .low_ram_top = low,
                           .boot_flash = boot, .smm_view = UAM_X86_SMM_VIEW,
                           .smram_window = board_smram_window, .smram_ctx = m };
     uam_device *mch = q35_mch_create("mch", &mc);
-    uam_device *lpc = ich9_lpc_create("lpc", pci, &m->bus, uam_machine_clock(m), BOARD_TICK_HZ, UAM_X86_PIO_BASE);
+    uam_device *lpc = ich9_lpc_create("lpc", pci, space, uam_machine_clock(m), BOARD_TICK_HZ, UAM_X86_PIO_BASE);
     if ((st = add(m, mch)) != UAM_OK || (st = add(m, lpc)) != UAM_OK ||
         (st = map_io(m, "apm", 0xB2, 2, ich9_apm(lpc))) != UAM_OK)
         return st;
@@ -603,9 +603,9 @@ static uam_status build(uam_machine *m, const uam_board_config *cfg)
     if (sio_on) {
         superio_config sc = { .enter_key = { 0x87, 0x87 }, .enter_len = 2, .exit_key = 0xAA,
                               .chip_id = 0x0C11 };
-        uam_device *sio = superio_create("superio", &sc, &m->bus, UAM_X86_PIO_BASE);
+        uam_device *sio = superio_create("superio", &sc, space, UAM_X86_PIO_BASE);
         if ((st = add(m, sio)) != UAM_OK || (st = map_io(m, "superio", 0x2E, SUPERIO_SIZE, sio)) != UAM_OK ||
-            (st = superio_add_ldn(sio, 2, uam_bus_region(&m->bus, "com1"), 0x3F8, 4, false)) != UAM_OK)
+            (st = superio_add_ldn(sio, 2, uam_space_region(space, "com1"), 0x3F8, 4, false)) != UAM_OK)
             return st;
     }
 
@@ -650,7 +650,7 @@ static uam_status build(uam_machine *m, const uam_board_config *cfg)
                                                       : UAM_UNKNOWN_POLICY_ZERO);
     if ((st = add(m, um)) != UAM_OK)
         return st;
-    uam_bus_set_unmapped(&m->bus, um);
+    uam_space_set_unmapped(space, um);
 
     uint64_t entry = BOARD_RESET_VEC;
     const char *os = uam_board_config_image(cfg, "os");
@@ -660,7 +660,7 @@ static uam_status build(uam_machine *m, const uam_board_config *cfg)
         if ((st = place_os(m, b, &entry)) != UAM_OK)
             return st;
     }
-    if (board_entry_regs[0].name && (st = uam_exec_add_pc_hook(&m->exec, entry, entry_hook, b)) != UAM_OK)
+    if (board_entry_regs[0].name && (st = uam_hart_add_pc_hook(uam_machine_hart(m, 0), entry, entry_hook, b)) != UAM_OK)
         return st;
 
     uam_machine_reset(m, entry);

@@ -94,7 +94,7 @@ UNKNOWN_DEFAULT="zero"   # run.sh: unclaimed addresses read 0 and are logged
 # architecture has, default catch-all windows, notes. The defaults follow boards/<isa>_ref.c.
 INCLUDES=""; HELPERS=""; CPU_MODEL=""; MEMORY=""; PLATFORM=""; DEFAULT_WINDOWS=""
 MEM_NOTE=""; MEM_DEFINES=""; DEVICE_NOTE=""; MAX_CPUS=8; GDB_ENDIAN=little
-RAM_MAP='    st = uam_bus_map_ram(&m->bus, "ram", BOARD_RAM_BASE, cfg->ram_size ? cfg->ram_size : BOARD_RAM_SIZE);'
+RAM_MAP='    st = uam_space_map_ram(uam_machine_space(m), "ram", BOARD_RAM_BASE, cfg->ram_size ? cfg->ram_size : BOARD_RAM_SIZE);'
 irq_cpu() { IRQ_CONNECT="uam_signal_connect(soc_uart_irq_line(uart), uam_cpu_irq_sink, uam_machine_hart(m, 0), $1);${2:+
      *       ($2)}"; }
 model_of() {  # default, allowed...: validate --model
@@ -113,7 +113,7 @@ static uam_status map_flash(uam_machine *m, const char *name, uint64_t base, uin
     if (!erased)
         return UAM_ERR_NOMEM;
     memset(erased, 0xFF, (size_t)size);
-    uam_status st = uam_bus_map_rom(&m->bus, name, base, size, erased, (size_t)size);
+    uam_status st = uam_space_map_rom(uam_machine_space(m), name, base, size, erased, (size_t)size);
     free(erased);
     return st;
 }
@@ -245,9 +245,10 @@ static void watchdog_reset(void *ctx, uam_hart *hart, unsigned kind)
 '
         if [[ $MODEL == xt || $MODEL == rc ]]; then
             MEMORY+='    /* AVRxt and AVRrc parts also see program memory in the data space at 0x4000. */
-    if ((st = uam_bus_map_alias(&m->bus, "flash-data", UAM_AVR_DATA_BASE + 0x4000,
-                                cpu_model.flash_size < 0xC000 ? cpu_model.flash_size : 0xC000,
-                                uam_bus_region(&m->bus, "flash"), 0, NULL)) != UAM_OK)
+    uam_space *space = uam_machine_space(m);
+    if ((st = uam_space_map_alias(space, "flash-data", UAM_AVR_DATA_BASE + 0x4000,
+                                  cpu_model.flash_size < 0xC000 ? cpu_model.flash_size : 0xC000,
+                                  uam_space_region(space, "flash"), 0, NULL)) != UAM_OK)
         return st;
 '
         fi
@@ -292,7 +293,7 @@ static void watchdog_reset(void *ctx, uam_hart *hart, unsigned kind)
 "
         MEMORY='    /* Code memory, writable as on avr32-ref (internal flash is written through its own
      * page buffer; a part whose firmware never writes it can make this a ROM). */
-    if ((st = uam_bus_map_ram(&m->bus, "code", BOARD_CODE_BASE, BOARD_CODE_SIZE)) != UAM_OK)
+    if ((st = uam_space_map_ram(uam_machine_space(m), "code", BOARD_CODE_BASE, BOARD_CODE_SIZE)) != UAM_OK)
         return st;
 '
         CPU_MODEL="    /* CPU model (RECON: CONFIG0/CONFIG1 reads, the part): a board-local copy of ember's
@@ -338,8 +339,9 @@ static void watchdog_reset(void *ctx, uam_hart *hart, unsigned kind)
         RAM_MAP='    /* Data RAM as pic-ref lays it out, mapped UNDER everything: the part'"'"'s peripheral
      * SFRs sit in the banks among the general-purpose bytes, so a device, an --mmio-rule or a
      * board_windows[] catch-all over an SFR range wins over it. */
-    st = uam_bus_map_ram_ex(&m->bus, "ram", BOARD_RAM_BASE, cfg->ram_size ? cfg->ram_size : BOARD_RAM_SIZE,
-                            &(uam_map_attrs){ .prio = BOARD_RAM_PRIO }, NULL);'
+    st = uam_space_map_ram_ex(uam_machine_space(m), "ram", BOARD_RAM_BASE,
+                              cfg->ram_size ? cfg->ram_size : BOARD_RAM_SIZE,
+                              &(uam_map_attrs){ .prio = BOARD_RAM_PRIO }, NULL);'
         HELPERS="$FLASH_HELPER"'/* A RESET instruction, or a stack overflow/underflow with STVREN, reset the core: reset
  * the rest of the device too. */
 static void core_reset(void *ctx, uam_pic_reset_cause cause)
@@ -359,9 +361,10 @@ static void core_reset(void *ctx, uam_pic_reset_cause cause)
     for (unsigned bank = 1; bank < $common; bank++) {
         char name[24];
         snprintf(name, sizeof(name), \"common%u\", bank);
-        if ((st = uam_bus_map_alias(&m->bus, name, BOARD_RAM_BASE + bank * 0x80u + 0x70u, 0x10,
-                                    uam_bus_region(&m->bus, \"ram\"), 0x70,
-                                    &(uam_map_attrs){ .prio = BOARD_RAM_PRIO + 1 })) != UAM_OK)
+        uam_space *space = uam_machine_space(m);
+        if ((st = uam_space_map_alias(space, name, BOARD_RAM_BASE + bank * 0x80u + 0x70u, 0x10,
+                                      uam_space_region(space, \"ram\"), 0x70,
+                                      &(uam_map_attrs){ .prio = BOARD_RAM_PRIO + 1 })) != UAM_OK)
             return st;
     }
 "

@@ -75,7 +75,7 @@ static uam_status attach(uam_machine *m, uam_device *dev, uint64_t base, uint64_
     uam_status st = uam_machine_add_device(m, dev);
     if (st != UAM_OK)
         return st;
-    return uam_bus_map_mmio(&m->bus, dev->brick.name, base, size, dev);
+    return uam_space_map_device(uam_machine_space(m), dev->brick.name, base, size, dev);
 }
 
 static uam_status map_windows(uam_machine *m)
@@ -87,8 +87,8 @@ static uam_status map_windows(uam_machine *m)
         uam_status st = uam_machine_add_device(m, u);
         if (st != UAM_OK)
             return st;
-        st = uam_bus_map_mmio_ex(&m->bus, w->name, w->base, w->size, u,
-                                 &(uam_map_attrs){ .prio = UAM_PRIO_BACKGROUND });
+        st = uam_space_map_device_ex(uam_machine_space(m), w->name, w->base, w->size, u,
+                                     &(uam_map_attrs){ .prio = UAM_PRIO_BACKGROUND });
         if (st != UAM_OK)
             return st;
     }
@@ -138,16 +138,16 @@ static void board_reset(uam_machine *m, uam_reset_kind kind, void *ctx)
     board *b = ctx;
     uint64_t entry;
     if (kind == UAM_RESET_SYSTEM && b->os_path && place_os(m, b, &entry) == UAM_OK)
-        m->reset_pc = entry;
+        uam_machine_set_reset_pc(m, entry);
 }
 
 static void board_fini(uam_machine *m)
 {
-    board *b = m->board_data;
+    board *b = uam_machine_board_data(m);
     if (b)
         free(b->os_path);
     free(b);
-    m->board_data = NULL;
+    uam_machine_set_board_data(m, NULL, NULL);
 }
 
 static uam_status build(uam_machine *m, const uam_board_config *cfg)
@@ -155,8 +155,8 @@ static uam_status build(uam_machine *m, const uam_board_config *cfg)
     uam_status st = uam_machine_init(m, &uam_isa_mips32be);
     if (st != UAM_OK)
         return st;
-    m->board_name = "testbrd";
-    m->reset_pc = BOARD_RESET_VEC;
+    uam_machine_set_board_name(m, "testbrd");
+    uam_machine_set_reset_pc(m, BOARD_RESET_VEC);
     /* CPU identity the firmware checks: a board-local copy of the reference identity. */
     uam_mips_config cpu_model = uam_mips_ref;
     cpu_model.name = "testbrd-cpu";
@@ -165,12 +165,11 @@ static uam_status build(uam_machine *m, const uam_board_config *cfg)
     board *b = calloc(1, sizeof(*b));
     if (!b)
         return UAM_ERR_NOMEM;
-    m->board_data = b;
-    m->board_fini = board_fini;
-    m->on_reset = board_reset;
-    m->on_reset_ctx = b;
+    uam_machine_set_board_data(m, b, board_fini);
+    uam_machine_set_reset_hook(m, board_reset, b);
 
-    st = uam_bus_map_ram(&m->bus, "ram", BOARD_RAM_BASE, cfg->ram_size ? cfg->ram_size : BOARD_RAM_SIZE);
+    uam_space *space = uam_machine_space(m);
+    st = uam_space_map_ram(space, "ram", BOARD_RAM_BASE, cfg->ram_size ? cfg->ram_size : BOARD_RAM_SIZE);
     if (st != UAM_OK || (st = map_windows(m)) != UAM_OK)
         return st;
 
@@ -181,8 +180,8 @@ static uam_status build(uam_machine *m, const uam_board_config *cfg)
         return UAM_ERR_NOMEM;
     if ((st = uam_machine_add_device(m, uart1)) != UAM_OK)
         return st;
-    if ((st = uam_bus_map_mmio_ex(&m->bus, "uart1", 0x18020000, 8 << 2, uart1,
-                                  &(uam_map_attrs){ .endian = UAM_ACC_BE })) != UAM_OK)
+    if ((st = uam_space_map_device_ex(space, "uart1", 0x18020000, 8 << 2, uart1,
+                                      &(uam_map_attrs){ .endian = UAM_ACC_BE })) != UAM_OK)
         return st;
     uam_device *uart = soc_uart_create("uart0", con_soc ? cfg->console : NULL);
     uam_device *timer = soc_timer_create("timer", uam_machine_clock(m), 4);
@@ -196,17 +195,17 @@ static uam_status build(uam_machine *m, const uam_board_config *cfg)
         || (st = uam_machine_add_input(m, "uart0", uart_input, uart)) != UAM_OK)
         return st;
     /* 64 KiB NOR flash at phys 0x1f000000 (4 KiB sectors), mirrored once above itself. */
-    uam_device *fl = nor_flash_create("flash", &m->bus, 0x1000, 0x000122a8);
+    uam_device *fl = nor_flash_create("flash", space, 0x1000, 0x000122a8);
     uam_region *flash;
     if (!fl)
         return UAM_ERR_NOMEM;
     if ((st = uam_machine_add_device(m, fl)) != UAM_OK)
         return st;
-    if ((st = uam_bus_map_romd(&m->bus, "flash", 0x1f000000, 0x10000, fl, NULL, 0, NULL, &flash)) != UAM_OK
-        || (st = uam_bus_map_alias(&m->bus, "flash.mirror", 0x1f010000, 0x10000, flash, 0, NULL)) != UAM_OK)
+    if ((st = uam_space_map_romd(space, "flash", 0x1f000000, 0x10000, fl, NULL, 0, NULL, &flash)) != UAM_OK
+        || (st = uam_space_map_alias(space, "flash.mirror", 0x1f010000, 0x10000, flash, 0, NULL)) != UAM_OK)
         return st;
     nor_flash_set_region(fl, flash);
-    memset(uam_bus_romd_backing(flash), 0xFF, 0x10000);    /* erased chip (no --image flash=) */
+    memset(uam_space_romd_backing(flash), 0xFF, 0x10000);  /* erased chip (no --image flash=) */
     uam_signal_connect(soc_timer_irq_line(timer), soc_intc_input, intc, 3);
     if (!uam_board_config_option(cfg, "noirq"))      /* -o noirq=1: the deadlock test */
         uam_signal_connect(soc_intc_output(intc), uam_cpu_irq_sink, uam_machine_hart(m, 0), UAM_MIPS_IRQ_HW0);
@@ -221,7 +220,7 @@ static uam_status build(uam_machine *m, const uam_board_config *cfg)
             return UAM_ERR_NOMEM;
         if ((st = uam_machine_add_device(m, um)) != UAM_OK)
             return st;
-        uam_bus_set_unmapped(&m->bus, um);
+        uam_space_set_unmapped(space, um);
     }
 
     uint64_t entry = BOARD_RESET_VEC;
@@ -232,7 +231,7 @@ static uam_status build(uam_machine *m, const uam_board_config *cfg)
         if ((st = place_os(m, b, &entry)) != UAM_OK)
             return st;
     }
-    if (board_entry_regs[0].name && (st = uam_exec_add_pc_hook(&m->exec, entry, entry_hook, b)) != UAM_OK)
+    if (board_entry_regs[0].name && (st = uam_hart_add_pc_hook(uam_machine_hart(m, 0), entry, entry_hook, b)) != UAM_OK)
         return st;
 
     if ((st = testbrd_hle_install(m, cfg)) != UAM_OK)
