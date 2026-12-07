@@ -239,6 +239,10 @@ void        uam_machine_cancel_stop(uam_machine *m);
 void        uam_machine_set_max_time(uam_machine *m, uint64_t tick);
 uint64_t    uam_machine_max_time(const uam_machine *m);
 void        uam_machine_set_max_stall(uam_machine *m, uint64_t rounds);
+/* From inside an access the machine refuses (an unmapped address, a device's fault): the
+ * run stops with `why` at the faulting instruction of the processor making it, before it
+ * takes any exception. */
+void        uam_machine_stop_at_fault(uam_machine *m, uam_stop_reason why);
 
 /*
  * Multiprocessor machines. Add `count` processors of the machine's ISA after

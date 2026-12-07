@@ -220,5 +220,14 @@ void           uam_hart_get_stats(const uam_hart *h, uam_exec_stats *out);
  * a heading, then one line per event, each starting with prefix. */
 size_t         uam_hart_history(const uam_hart *h, uam_hist_entry *out, size_t max);
 void           uam_hart_history_print(const uam_hart *h, FILE *out, const char *prefix);
+bool           uam_hart_history_on(const uam_hart *h);   /* a history ring is kept */
+/* Drop the code translated for the hart: it is translated again as it runs (after a
+ * change of what is translated, such as trace flags). */
+void           uam_hart_flush(uam_hart *h);
+/* The pc hooks at the hart's current pc and icount count as run: when it starts there,
+ * they do not run again (a run that resumes where a hook stopped it). */
+void           uam_hart_skip_hooks_here(uam_hart *h);
+/* The coverage pass the hart runs (cov.h; NULL: none). */
+struct uam_cov_pass *uam_hart_cov_pass(uam_hart *h);
 
 #endif /* UAM_HART_H */

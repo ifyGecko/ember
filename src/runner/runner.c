@@ -2459,7 +2459,7 @@ static int run_main(int argc, char **argv, const ext_set *es)
             rc = 2;
             goto out_host;
         }
-    uam_host_attach(host, &m.exec);
+    uam_host_attach(host, &m);
     uam_chardev_set_quit_handler(console, on_console_quit, &m);
 
     /* SIGINT/SIGTERM stop the guest at the next instruction boundary, so the

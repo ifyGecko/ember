@@ -737,7 +737,7 @@ static void test_host_loop(const char *dir)
     /* A host loop with no fds cannot wake the hart either. */
     waiting_machine(&m);
     uam_host *h = uam_host_create();
-    uam_host_attach(h, &m.exec);
+    uam_host_attach(h, &m);
     CHECK(uam_exec_run(&m.exec, 1000) == UAM_STOP_DEADLOCK, "deadlock with an fd-less host");
     uam_host_destroy(h);
     uam_machine_fini(&m);
@@ -766,7 +766,7 @@ static void test_host_loop(const char *dir)
 
     h = uam_host_create();
     uam_host_add_chardev(h, cd);
-    uam_host_attach(h, &m.exec);
+    uam_host_attach(h, &m);
     uam_stop_reason why = uam_exec_run(&m.exec, 1000);
     CHECK(why == UAM_STOP_REQUEST && w->got == '!', "host input woke the run (why=%d got=%d)",
           why, w->got);
@@ -830,7 +830,7 @@ static void test_host_stall(const char *dir)
     rearm r;
     stalled_machine(&m, &r);
     uam_host *h = uam_host_create();
-    uam_host_attach(h, &m.exec);
+    uam_host_attach(h, &m);
     uam_stop_reason why = uam_exec_run(&m.exec, 1000);
     CHECK(why == UAM_STOP_LIVELOCK, "livelock with an fd-less host (why=%d)", why);
     CHECK(r.fires == 1000, "after max_stall timer events (%llu)", (unsigned long long)r.fires);
@@ -859,7 +859,7 @@ static void test_host_stall(const char *dir)
     CHECK(connect(c, (struct sockaddr *)&a, sizeof(a)) == 0, "client connects");
     h = uam_host_create();
     uam_host_add_chardev(h, cd);
-    uam_host_attach(h, &m.exec);
+    uam_host_attach(h, &m);
 
     pid_t pid = later(c);
     why = uam_exec_run(&m.exec, 1000);

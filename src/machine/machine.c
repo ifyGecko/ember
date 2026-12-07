@@ -552,6 +552,11 @@ void uam_machine_set_max_time(uam_machine *m, uint64_t tick)  { m->exec.max_time
 uint64_t uam_machine_max_time(const uam_machine *m)           { return m->exec.max_time; }
 void uam_machine_set_max_stall(uam_machine *m, uint64_t rounds) { m->exec.max_stall = rounds; }
 
+void uam_machine_stop_at_fault(uam_machine *m, uam_stop_reason why)
+{
+    uam_exec_request_stop_at_fault(uam_machine_exec(m, uam_machine_current_cpu(m)), NULL, why);
+}
+
 uam_cpu *uam_machine_cpu(uam_machine *m, unsigned i)
 {
     return i == 0 ? &m->cpu : i <= m->n_aps ? m->aps[i - 1] : NULL;

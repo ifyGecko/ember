@@ -30,7 +30,6 @@
 #include "uam/netdev.h"
 
 struct uam_machine;
-typedef struct uam_exec uam_exec;   /* the core's executor (exec.h) */
 
 /* ---- chardev backends ---- */
 uam_chardev *uam_chardev_null_create(void);
@@ -313,8 +312,8 @@ void       uam_host_set_tick(uam_host *h, void (*fn)(void *ctx), void *ctx);
 /* Real-time pacing: start again from the host clock now (after the machine was held
  * still, so the pause is not made up for). */
 void       uam_host_resync(uam_host *h);
-/* Install the host loop as the executor's host bridge (uam_exec_set_host). */
-void       uam_host_attach(uam_host *h, uam_exec *x);
+/* Install the host loop as the machine's host bridge (on the executor that runs it). */
+void       uam_host_attach(uam_host *h, struct uam_machine *m);
 /* Service host I/O once, waiting up to timeout_ms (-1: until something happens). */
 void       uam_host_poll(uam_host *h, int timeout_ms);
 

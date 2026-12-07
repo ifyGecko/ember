@@ -111,6 +111,18 @@ void uam_hart_history_print(const uam_hart *h, FILE *out, const char *prefix)
     uam_exec_history_print(h->exec, out, prefix);
 }
 
+bool uam_hart_history_on(const uam_hart *h) { return h->exec->hist != NULL; }
+void uam_hart_flush(uam_hart *h) { uam_exec_flush(h->exec); }
+
+void uam_hart_skip_hooks_here(uam_hart *h)
+{
+    h->exec->hook_fired = true;
+    h->exec->hook_fired_pc = h->cpu->pc;
+    h->exec->hook_fired_icount = h->cpu->icount;
+}
+
+struct uam_cov_pass *uam_hart_cov_pass(uam_hart *h) { return h->exec->cov_pass; }
+
 /* ---- the address space ------------------------------------------------------------- */
 
 uam_status uam_space_map_ram(uam_space *s, const char *name, uint64_t base, uint64_t size)
@@ -227,6 +239,13 @@ uam_status uam_space_dma_read(uam_space *s, uint64_t addr, void *buf, size_t len
 uam_status uam_space_dma_write(uam_space *s, uint64_t addr, const void *buf, size_t len)
 {
     return uam_bus_dma_write(s->bus, addr, buf, len);
+}
+
+void uam_space_set_digest(uam_space *s, bool on) { uam_bus_set_digest(s->bus, on); }
+uint64_t uam_space_digest(const uam_space *s) { return s->bus->dev_digest; }
+void uam_space_mark_dirty(uam_space *s, uint64_t addr, uint64_t len)
+{
+    uam_bus_mark_dirty(s->bus, addr, len);
 }
 
 int uam_space_add_watch(uam_space *s, uint64_t base, uint64_t size, unsigned kinds,

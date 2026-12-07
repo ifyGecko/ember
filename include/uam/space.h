@@ -165,6 +165,10 @@ void       uam_space_region_move(uam_space *s, uam_region *r, uint64_t base);
 void       uam_space_romd_set_mode(uam_space *s, uam_region *r, bool rom);
 uint8_t   *uam_space_romd_backing(uam_region *r);
 void       uam_space_romd_dirty(uam_space *s, uam_region *r, uint64_t off, uint64_t len);
+/* Code that writes a RAM or ROM backing store directly (a hook, a board's helper) reports
+ * the physical range it wrote, as a guest store would be: translated code from it is
+ * discarded and a snapshot restore undoes the change. */
+void       uam_space_mark_dirty(uam_space *s, uint64_t addr, uint64_t len);
 
 /* ---- accesses -------------------------------------------------------------------- */
 
@@ -185,6 +189,11 @@ uam_status uam_space_load_bytes(uam_space *s, uint64_t addr, const void *data, s
  */
 uam_status uam_space_dma_read(uam_space *s, uint64_t addr, void *buf, size_t len);
 uam_status uam_space_dma_write(uam_space *s, uint64_t addr, const void *buf, size_t len);
+/* Fold the writes devices receive (address, size, value, in order) into one number: two
+ * runs that program the hardware the same way end with the same digest. Turning it on
+ * (again) or off zeroes it. */
+void       uam_space_set_digest(uam_space *s, bool on);
+uint64_t   uam_space_digest(const uam_space *s);
 
 /* ---- watches and observers ------------------------------------------------------- */
 

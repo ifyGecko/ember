@@ -8,9 +8,8 @@
 #include <stdlib.h>
 #include <time.h>
 
-#include "uam/exec.h"
 #include "uam/host.h"
-#include "uam/sched.h"
+#include "uam/machine_core.h"
 
 #define MAX_SOURCES 32u
 
@@ -334,8 +333,9 @@ static bool bridge_idle(void *ctx, uint64_t ticks, uint64_t *skip)
     return true;
 }
 
-void uam_host_attach(uam_host *h, uam_exec *x)
+void uam_host_attach(uam_host *h, struct uam_machine *m)
 {
+    uam_exec *x = uam_machine_exec(m, 0);
     h->x = x;
     h->started = false;
     uam_exec_host bridge = { .poll = bridge_poll, .idle = bridge_idle, .ctx = h,
