@@ -18,7 +18,7 @@
 #include <sys/wait.h>
 #include <unistd.h>
 
-#include "uam/bus.h"
+#include "test_machine.h"
 #include "uam/dev/acpi_pm.h"
 #include "uam/dev/apic.h"
 #include "uam/dev/clint.h"
@@ -43,7 +43,6 @@
 #include "uam/isa/mips32.h"
 #include "uam/isa/x86.h"
 #include "uam/loader.h"
-#include "uam/machine.h"
 #include "uam/signal.h"
 
 static int n_checks, n_failed;
@@ -506,23 +505,34 @@ static void test_subpage_cache(void)
 static void put32(uam_machine *m, uint64_t pa, uint32_t w)
 {
     uint8_t b[4] = { (uint8_t)(w >> 24), (uint8_t)(w >> 16), (uint8_t)(w >> 8), (uint8_t)w };
-    CHECK(uam_bus_load_bytes(&m->bus, pa, b, 4) == UAM_OK, "load word at 0x%llx", (unsigned long long)pa);
+    CHECK(uam_bus_load_bytes(uam_machine_bus(m), pa, b, 4) == UAM_OK,
+          "load word at 0x%llx", (unsigned long long)pa);
 }
 
-static uint32_t gpr(uam_machine *m, unsigned r) { return (uint32_t)uam_cpu_reg_read(&m->cpu, r * 4, 32); }
+static uint32_t gpr(uam_machine *m, unsigned r)
+{
+    return (uint32_t)uam_cpu_reg_read(uam_machine_cpu(m, 0), r * 4, 32);
+}
 
-static void sysw(uam_machine *m, uint32_t id, uint32_t v) { m->cpu.isa->sysreg_write(&m->cpu, id, v); }
+static void sysw(uam_machine *m, uint32_t id, uint32_t v)
+{
+    uam_cpu *c = uam_machine_cpu(m, 0);
+    c->isa->sysreg_write(c, id, v);
+}
 static uint32_t sysr(uam_machine *m, uint32_t id)
 {
+    uam_cpu *c = uam_machine_cpu(m, 0);
     uint64_t v = 0;
-    m->cpu.isa->sysreg_read(&m->cpu, id, &v);
+    c->isa->sysreg_read(c, id, &v);
     return (uint32_t)v;
 }
 
-static void mips_machine(uam_machine *m)
+static uam_machine *mips_machine(void)
 {
-    CHECK(uam_machine_init(m, &uam_isa_mips32be) == UAM_OK, "machine init");
-    CHECK(uam_bus_map_ram(&m->bus, "ram", 0, 32 << 20) == UAM_OK, "map ram");
+    uam_machine *m = tm_new(&uam_isa_mips32be);
+    CHECK(m, "machine init");
+    CHECK(uam_bus_map_ram(uam_machine_bus(m), "ram", 0, 32 << 20) == UAM_OK, "map ram");
+    return m;
 }
 
 /* ------------------------------------------------------------------------ */
@@ -565,11 +575,11 @@ static uam_hook_action stop_on_exc(void *ctx, uam_cpu *cpu, const uam_exception 
 }
 
 /* At 0x80000000 (physical 0): lw t1, 0x1000; sw t1, 0x1004; lw t2, 0xffc; b . */
-static void guard_program(uam_machine *m, bool jit)
+static uam_machine *guard_program(bool jit)
 {
-    mips_machine(m);
+    uam_machine *m = mips_machine();
     if (jit)
-        CHECK(uam_exec_enable_jit(&m->exec), "jit available");
+        CHECK(uam_exec_enable_jit(uam_machine_exec(m, 0)), "jit available");
     put32(m, 0x00, 0x3C088000u);   /* lui t0, 0x8000 */
     put32(m, 0x04, 0x8D091000u);   /* lw  t1, 0x1000(t0) */
     put32(m, 0x08, 0xAD091004u);   /* sw  t1, 0x1004(t0) */
@@ -580,116 +590,118 @@ static void guard_program(uam_machine *m, bool jit)
     put32(m, 0xffc, 0x55667788u);
     uam_machine_set_guard_log(m, NULL);
     uam_machine_reset(m, 0x80000000u);
+    return m;
 }
 
 static void test_guards(bool jit)
 {
     const char *bk = jit ? "jit" : "interp";
-    uam_machine m;
     char err[256];
     uint64_t v;
 
     /* STOP on a write: the store does not happen, the run stops at it; resuming
      * without the guard re-executes it. */
-    guard_program(&m, jit);
+    uam_machine *m = guard_program(jit);
     uam_guard_spec g = { .addr = 0x1004, .len = 4, .phys = true, .dir = UAM_GUARD_WRITE,
                          .action = UAM_GUARD_STOP, .name = "w" };
-    int id = uam_machine_add_guard(&m, &g, err, sizeof(err));
+    int id = uam_machine_add_guard(m, &g, err, sizeof(err));
     CHECK(id > 0, "%s: add: %s", bk, err);
-    EQ64(uam_exec_run(&m.exec, 100), UAM_STOP_GUARD, "write guard stops");
-    EQ64(m.cpu.pc, 0x80000008u, "at the store");
-    const uam_guard_hit *h = uam_machine_guard_last_hit(&m);
+    EQ64(uam_exec_run(uam_machine_exec(m, 0), 100), UAM_STOP_GUARD, "write guard stops");
+    EQ64(uam_machine_cpu(m, 0)->pc, 0x80000008u, "at the store");
+    const uam_guard_hit *h = uam_machine_guard_last_hit(m);
     CHECK(h && h->id == id && !strcmp(h->name, "w") && h->is_write && h->size == 4
           && h->addr == 0x1004 && h->paddr == 0x1004 && h->val == 0x11223344u
           && h->pc == 0x80000008u && h->cpu == 0 && h->action == UAM_GUARD_STOP, "%s: the hit", bk);
-    EQ64(uam_machine_guard_hits(&m), 1, "one hit");
-    uam_bus_read(&m.bus, 0x1004, 4, UAM_ACC_BE | UAM_ACC_DEBUG, &v);
+    EQ64(uam_machine_guard_hits(m), 1, "one hit");
+    uam_bus_read(uam_machine_bus(m), 0x1004, 4, UAM_ACC_BE | UAM_ACC_DEBUG, &v);
     EQ64(v, 0, "the store was refused");
-    EQ64(gpr(&m, 9), 0x11223344u, "the load before it ran");
+    EQ64(gpr(m, 9), 0x11223344u, "the load before it ran");
     /* Exempt: debug accesses and DMA. */
-    CHECK(uam_bus_read(&m.bus, 0x1004, 4, UAM_ACC_BE | UAM_ACC_DEBUG, &v) == UAM_OK, "debug read");
-    CHECK(uam_bus_write(&m.bus, 0x1004, 4, UAM_ACC_BE | UAM_ACC_DEBUG, 0) == UAM_OK, "debug write");
+    CHECK(uam_bus_read(uam_machine_bus(m), 0x1004, 4, UAM_ACC_BE | UAM_ACC_DEBUG, &v) == UAM_OK,
+          "debug read");
+    CHECK(uam_bus_write(uam_machine_bus(m), 0x1004, 4, UAM_ACC_BE | UAM_ACC_DEBUG, 0) == UAM_OK,
+          "debug write");
     uint8_t z[4] = { 0 };
-    CHECK(uam_bus_dma_write(&m.bus, 0x1004, z, 4) == UAM_OK, "dma");
-    EQ64(uam_machine_guard_hits(&m), 1, "exempt accesses do not hit");
-    CHECK(uam_machine_remove_guard(&m, id) && !uam_machine_remove_guard(&m, id), "remove once");
-    EQ64(m.bus.n_watches, 0, "its watch is gone");
-    EQ64(uam_exec_run(&m.exec, 3), UAM_STOP_INSN_LIMIT, "resumes");
-    uam_bus_read(&m.bus, 0x1004, 4, UAM_ACC_BE | UAM_ACC_DEBUG, &v);
+    CHECK(uam_bus_dma_write(uam_machine_bus(m), 0x1004, z, 4) == UAM_OK, "dma");
+    EQ64(uam_machine_guard_hits(m), 1, "exempt accesses do not hit");
+    CHECK(uam_machine_remove_guard(m, id) && !uam_machine_remove_guard(m, id), "remove once");
+    EQ64(uam_machine_bus(m)->n_watches, 0, "its watch is gone");
+    EQ64(uam_exec_run(uam_machine_exec(m, 0), 3), UAM_STOP_INSN_LIMIT, "resumes");
+    uam_bus_read(uam_machine_bus(m), 0x1004, 4, UAM_ACC_BE | UAM_ACC_DEBUG, &v);
     EQ64(v, 0x11223344u, "and the store happens");
-    uam_machine_fini(&m);
+    tm_free(m);
 
     /* A read guard in front of an address (0x1000-4, virtual): only the under-read hits;
      * the load at 0x1000 and the store do not. */
-    guard_program(&m, jit);
-    CHECK(uam_machine_add_guard_text(&m, "0x80001000-4:r", UAM_GUARD_STOP, err, sizeof(err)) > 0,
+    m = guard_program(jit);
+    CHECK(uam_machine_add_guard_text(m, "0x80001000-4:r", UAM_GUARD_STOP, err, sizeof(err)) > 0,
           "%s: text: %s", bk, err);
-    EQ64(uam_exec_run(&m.exec, 100), UAM_STOP_GUARD, "under-read stops");
-    EQ64(m.cpu.pc, 0x8000000cu, "at the under-read");
-    h = uam_machine_guard_last_hit(&m);
+    EQ64(uam_exec_run(uam_machine_exec(m, 0), 100), UAM_STOP_GUARD, "under-read stops");
+    EQ64(uam_machine_cpu(m, 0)->pc, 0x8000000cu, "at the under-read");
+    h = uam_machine_guard_last_hit(m);
     CHECK(h && !h->is_write && h->addr == 0x80000ffcu && h->paddr == 0xffc && h->start == 0x80000ffcu
           && h->len == 4, "%s: virtual hit", bk);
-    uam_bus_read(&m.bus, 0x1004, 4, UAM_ACC_BE | UAM_ACC_DEBUG, &v);
+    uam_bus_read(uam_machine_bus(m), 0x1004, 4, UAM_ACC_BE | UAM_ACC_DEBUG, &v);
     EQ64(v, 0x11223344u, "the store before it ran");
-    EQ64(gpr(&m, 10), 0, "the guarded load did not");
-    uam_machine_fini(&m);
+    EQ64(gpr(m, 10), 0, "the guarded load did not");
+    tm_free(m);
 
     /* A range over both sides that only catches writes; an access overlapping a guard
      * partly hits it (the 4-byte store at 0x1004 against [0x1006, 0x1007)). */
-    guard_program(&m, jit);
-    CHECK(uam_machine_add_guard_text(&m, "p:0x1000-4+4:w", UAM_GUARD_STOP, err, sizeof(err)) > 0,
+    m = guard_program(jit);
+    CHECK(uam_machine_add_guard_text(m, "p:0x1000-4+4:w", UAM_GUARD_STOP, err, sizeof(err)) > 0,
           "%s: %s", bk, err);
-    EQ64(uam_exec_run(&m.exec, 100), UAM_STOP_INSN_LIMIT, "reads pass a write guard");
-    uam_machine_remove_guards(&m);
-    uam_machine_reset(&m, 0x80000000u);
-    CHECK(uam_machine_add_guard_text(&m, "p:0x1006", UAM_GUARD_STOP, err, sizeof(err)) > 0, "%s", err);
-    EQ64(uam_exec_run(&m.exec, 100), UAM_STOP_GUARD, "a partly overlapping access hits");
-    h = uam_machine_guard_last_hit(&m);
+    EQ64(uam_exec_run(uam_machine_exec(m, 0), 100), UAM_STOP_INSN_LIMIT, "reads pass a write guard");
+    uam_machine_remove_guards(m);
+    uam_machine_reset(m, 0x80000000u);
+    CHECK(uam_machine_add_guard_text(m, "p:0x1006", UAM_GUARD_STOP, err, sizeof(err)) > 0, "%s", err);
+    EQ64(uam_exec_run(uam_machine_exec(m, 0), 100), UAM_STOP_GUARD, "a partly overlapping access hits");
+    h = uam_machine_guard_last_hit(m);
     CHECK(h && h->addr == 0x1004 && (int64_t)(h->addr - h->start) == -2, "%s: it starts 2 before", bk);
-    uam_machine_fini(&m);
+    tm_free(m);
 
     /* FAULT: the guest takes the bus fault (seen here by the exception observer). */
-    guard_program(&m, jit);
-    CHECK(uam_machine_add_guard_text(&m, "p:0x1000+4:r,fault", UAM_GUARD_STOP, err, sizeof(err)) > 0,
+    m = guard_program(jit);
+    CHECK(uam_machine_add_guard_text(m, "p:0x1000+4:r,fault", UAM_GUARD_STOP, err, sizeof(err)) > 0,
           "%s", err);
     uam_exception e = { 0 };
-    uam_machine_add_exc_hook(&m, stop_on_exc, &e);
-    EQ64(uam_exec_run(&m.exec, 100), UAM_STOP_EXC_HOOK, "fault guard raises an exception");
+    uam_machine_add_exc_hook(m, stop_on_exc, &e);
+    EQ64(uam_exec_run(uam_machine_exec(m, 0), 100), UAM_STOP_EXC_HOOK, "fault guard raises an exception");
     EQ64(e.kind, UAM_EXC_LOAD_FAULT, "a load bus fault");
     EQ64(e.pc, 0x80000004u, "at the load");
-    h = uam_machine_guard_last_hit(&m);
+    h = uam_machine_guard_last_hit(m);
     CHECK(h && h->action == UAM_GUARD_FAULT && !h->is_write, "%s: recorded", bk);
-    uam_machine_fini(&m);
+    tm_free(m);
 
     /* LOG: the access happens and is recorded, with the value; a virtual range across a
      * page boundary that kseg0 maps contiguously is one watch. */
-    guard_program(&m, jit);
-    CHECK(uam_machine_add_guard_text(&m, "0x80000ff0+32,log", UAM_GUARD_STOP, err, sizeof(err)) > 0,
+    m = guard_program(jit);
+    CHECK(uam_machine_add_guard_text(m, "0x80000ff0+32,log", UAM_GUARD_STOP, err, sizeof(err)) > 0,
           "%s", err);
-    EQ64(m.bus.n_watches, 1, "one physically contiguous piece");
-    EQ64(uam_exec_run(&m.exec, 100), UAM_STOP_INSN_LIMIT, "log does not stop");
-    EQ64(uam_machine_guard_hits(&m), 3, "all three accesses logged");
-    h = uam_machine_guard_last_hit(&m);
+    EQ64(uam_machine_bus(m)->n_watches, 1, "one physically contiguous piece");
+    EQ64(uam_exec_run(uam_machine_exec(m, 0), 100), UAM_STOP_INSN_LIMIT, "log does not stop");
+    EQ64(uam_machine_guard_hits(m), 3, "all three accesses logged");
+    h = uam_machine_guard_last_hit(m);
     CHECK(h && h->action == UAM_GUARD_LOG && !h->is_write && h->paddr == 0xffc && h->val == 0x55667788u,
           "%s: the last, with the value read", bk);
-    EQ64(gpr(&m, 10), 0x55667788u, "the load happened");
+    EQ64(gpr(m, 10), 0x55667788u, "the load happened");
     char line[256];
     uam_guard_hit_format(h, line, sizeof(line));
     CHECK(strstr(line, "read 4 at 0x80000ffc") && strstr(line, "physical 0xffc")
           && strstr(line, "value 0x55667788"), "format: %s", line);
-    uam_machine_fini(&m);
+    tm_free(m);
 
     /* Errors: an unmapped virtual range, bad specs. */
-    guard_program(&m, jit);
-    CHECK(uam_machine_add_guard_text(&m, "0xC0000000+4", UAM_GUARD_STOP, err, sizeof(err)) < 0
+    m = guard_program(jit);
+    CHECK(uam_machine_add_guard_text(m, "0xC0000000+4", UAM_GUARD_STOP, err, sizeof(err)) < 0
           && strstr(err, "does not map"), "kseg2 without a TLB entry: %s", err);
     g = (uam_guard_spec){ .addr = 0, .len = 0, .phys = true, .dir = UAM_GUARD_RW };
-    CHECK(uam_machine_add_guard(&m, &g, err, sizeof(err)) < 0, "len 0");
+    CHECK(uam_machine_add_guard(m, &g, err, sizeof(err)) < 0, "len 0");
     g.len = 4;
     g.dir = 0;
-    CHECK(uam_machine_add_guard(&m, &g, err, sizeof(err)) < 0, "no direction");
-    EQ64(m.bus.n_watches, 0, "nothing left behind");
-    uam_machine_fini(&m);
+    CHECK(uam_machine_add_guard(m, &g, err, sizeof(err)) < 0, "no direction");
+    EQ64(uam_machine_bus(m)->n_watches, 0, "nothing left behind");
+    tm_free(m);
 }
 
 /* Execution history: oldest first, bounded by its size, cleared on request, and the
@@ -697,34 +709,34 @@ static void test_guards(bool jit)
 static void test_history(bool jit)
 {
     const char *bk = jit ? "jit" : "interp";
-    uam_machine m;
     uam_hist_entry h[16];
 
-    guard_program(&m, jit);
-    EQ64(uam_machine_set_history(&m, 16), UAM_OK, "history on");
-    EQ64(uam_exec_run(&m.exec, 40), UAM_STOP_INSN_LIMIT, "run");
-    size_t n = uam_exec_history(&m.exec, h, 16);
+    uam_machine *m = guard_program(jit);
+    EQ64(uam_machine_set_history(m, 16), UAM_OK, "history on");
+    EQ64(uam_exec_run(uam_machine_exec(m, 0), 40), UAM_STOP_INSN_LIMIT, "run");
+    size_t n = uam_exec_history(uam_machine_exec(m, 0), h, 16);
     CHECK(n >= 2, "%s: %zu events", bk, n);
     CHECK(h[0].kind == UAM_HIST_BLOCK && h[0].pc == 0x80000000u && h[0].icount == 0,
           "%s: the first block first (0x%llx at %llu)", bk, (unsigned long long)h[0].pc,
           (unsigned long long)h[0].icount);
     for (size_t i = 1; i < n; i++)
         CHECK(h[i].icount >= h[i - 1].icount, "%s: oldest first", bk);
-    uam_machine_fini(&m);
+    tm_free(m);
 
-    guard_program(&m, jit);
-    EQ64(uam_machine_set_history(&m, 2), UAM_OK, "a short history");
-    EQ64(uam_exec_run(&m.exec, 40), UAM_STOP_INSN_LIMIT, "run");
-    n = uam_exec_history(&m.exec, h, 16);
+    m = guard_program(jit);
+    EQ64(uam_machine_set_history(m, 2), UAM_OK, "a short history");
+    EQ64(uam_exec_run(uam_machine_exec(m, 0), 40), UAM_STOP_INSN_LIMIT, "run");
+    n = uam_exec_history(uam_machine_exec(m, 0), h, 16);
     EQ64(n, 2, "only the last two kept");
     CHECK(h[0].icount <= h[1].icount && h[1].pc == 0x80000010u, "%s: the newest is the loop", bk);
-    EQ64(uam_exec_history(&m.exec, h, 1), 1, "max bounds the copy");
-    CHECK(h[0].icount == m.exec.hist[(m.exec.hist_pos + 1) % 2].icount, "%s: max 1 gives the newest", bk);
-    uam_machine_history_clear(&m);
-    EQ64(uam_exec_history(&m.exec, h, 16), 0, "cleared");
-    EQ64(uam_machine_set_history(&m, 0), UAM_OK, "off");
-    CHECK(!m.exec.hist, "off frees the ring");
-    uam_machine_fini(&m);
+    EQ64(uam_exec_history(uam_machine_exec(m, 0), h, 1), 1, "max bounds the copy");
+    CHECK(h[0].icount == uam_machine_exec(m, 0)->hist[(uam_machine_exec(m, 0)->hist_pos + 1) % 2].icount,
+          "%s: max 1 gives the newest", bk);
+    uam_machine_history_clear(m);
+    EQ64(uam_exec_history(uam_machine_exec(m, 0), h, 16), 0, "cleared");
+    EQ64(uam_machine_set_history(m, 0), UAM_OK, "off");
+    CHECK(!uam_machine_exec(m, 0)->hist, "off frees the ring");
+    tm_free(m);
 
     if (!jit) {
         unsigned r = 0;
@@ -740,32 +752,31 @@ static void test_history(bool jit)
 
 static void test_timer_reset(void)
 {
-    uam_machine m;
-    mips_machine(&m);
-    put32(&m, 0x000, 0x1000FFFFu);   /* b . */
-    put32(&m, 0x004, 0x00000000u);   /* nop */
-    put32(&m, 0x180, 0x275A0001u);   /* addiu k0, k0, 1 */
-    put32(&m, 0x184, 0x40805800u);   /* mtc0 zero, Compare (clears the interrupt) */
-    put32(&m, 0x188, 0x42000018u);   /* eret */
-    uam_machine_reset(&m, 0x80000000u);
+    uam_machine *m = mips_machine();
+    put32(m, 0x000, 0x1000FFFFu);   /* b . */
+    put32(m, 0x004, 0x00000000u);   /* nop */
+    put32(m, 0x180, 0x275A0001u);   /* addiu k0, k0, 1 */
+    put32(m, 0x184, 0x40805800u);   /* mtc0 zero, Compare (clears the interrupt) */
+    put32(m, 0x188, 0x42000018u);   /* eret */
+    uam_machine_reset(m, 0x80000000u);
 
     /* Arm Compare, then reset twice while it is armed. */
-    sysw(&m, CP0(11, 0), sysr(&m, CP0(9, 0)) + 1000);
-    EQ64(uam_sched_count(&m.sched), 1, "compare armed");
-    uam_machine_reset(&m, 0x80000000u);
-    uam_machine_reset(&m, 0x80000000u);
-    CHECK(uam_sched_check(&m.sched), "timer list well formed after resets");
-    EQ64(uam_sched_count(&m.sched), 0, "reset cancels the timer");
+    sysw(m, CP0(11, 0), sysr(m, CP0(9, 0)) + 1000);
+    EQ64(uam_sched_count(uam_machine_sched(m)), 1, "compare armed");
+    uam_machine_reset(m, 0x80000000u);
+    uam_machine_reset(m, 0x80000000u);
+    CHECK(uam_sched_check(uam_machine_sched(m)), "timer list well formed after resets");
+    EQ64(uam_sched_count(uam_machine_sched(m)), 0, "reset cancels the timer");
 
-    sysw(&m, CP0(12, 0), (1u << 15) | 1u);          /* IM7 | IE, BEV/ERL clear */
-    sysw(&m, CP0(11, 0), sysr(&m, CP0(9, 0)) + 1000);
-    EQ64(uam_sched_count(&m.sched), 1, "one timer after re-arm");
-    uam_exec_run(&m.exec, 5000);
-    CHECK(uam_sched_check(&m.sched), "timer list well formed after run");
-    EQ64(gpr(&m, 26), 1, "exactly one timer interrupt");
-    uam_exec_run(&m.exec, 5000);
-    EQ64(gpr(&m, 26), 1, "no spurious second interrupt");
-    uam_machine_fini(&m);
+    sysw(m, CP0(12, 0), (1u << 15) | 1u);          /* IM7 | IE, BEV/ERL clear */
+    sysw(m, CP0(11, 0), sysr(m, CP0(9, 0)) + 1000);
+    EQ64(uam_sched_count(uam_machine_sched(m)), 1, "one timer after re-arm");
+    uam_exec_run(uam_machine_exec(m, 0), 5000);
+    CHECK(uam_sched_check(uam_machine_sched(m)), "timer list well formed after run");
+    EQ64(gpr(m, 26), 1, "exactly one timer interrupt");
+    uam_exec_run(uam_machine_exec(m, 0), 5000);
+    EQ64(gpr(m, 26), 1, "no spurious second interrupt");
+    tm_free(m);
 }
 
 /* ------------------------------------------------------------------------ */
@@ -836,14 +847,13 @@ static const uam_device_ops nodestroy_ops = {
 
 static void test_device_optional_destroy(void)
 {
-    uam_machine m;
-    mips_machine(&m);
+    uam_machine *m = mips_machine();
     uam_device dev;                    /* lives on the stack: the machine does not free it */
     uam_device_init(&dev, &nodestroy_ops, "nodestroy");
-    CHECK(uam_machine_add_device(&m, &dev) == UAM_OK, "place the device");
-    CHECK(uam_bus_map_mmio(&m.bus, "nodestroy", 0x1F000000, 0x10, &dev) == UAM_OK,
+    CHECK(uam_machine_add_device(m, &dev) == UAM_OK, "place the device");
+    CHECK(uam_bus_map_mmio(uam_machine_bus(m), "nodestroy", 0x1F000000, 0x10, &dev) == UAM_OK,
           "map a device with no destroy");
-    uam_machine_fini(&m);              /* must not dereference a NULL destroy op */
+    tm_free(m);              /* must not dereference a NULL destroy op */
     CHECK(true, "fini a machine holding a device with no destroy op");
 }
 
@@ -865,14 +875,13 @@ static const uam_device_ops parent_ops = {
 
 static void test_device_view_after_parent(void)
 {
-    uam_machine m;
-    mips_machine(&m);
+    uam_machine *m = mips_machine();
     parent_dev p;
     uam_device_init(&p.dev, &parent_ops, "parent");
     uam_device_init(&p.view, &nodestroy_ops, "parent-view");
-    CHECK(uam_machine_add_device(&m, &p.dev) == UAM_OK, "place the device");
-    CHECK(uam_machine_add_device(&m, &p.view) == UAM_OK, "place the device");
-    uam_machine_fini(&m);
+    CHECK(uam_machine_add_device(m, &p.dev) == UAM_OK, "place the device");
+    CHECK(uam_machine_add_device(m, &p.view) == UAM_OK, "place the device");
+    tm_free(m);
     CHECK(p.view.brick.type == NULL, "fini destroyed the parent and never read its view again");
 }
 
@@ -892,15 +901,14 @@ static uam_hook_action stop_hook(void *ctx, uam_cpu *cpu, uint64_t pc)
 
 static void test_device_reset(void)
 {
-    uam_machine m;
-    mips_machine(&m);
+    uam_machine *m = mips_machine();
     rstdev *r = calloc(1, sizeof(*r));
     uam_device_init(&r->dev, &rst_ops, "rst");
     uam_signal_init(&r->rst);
-    r->m = &m;
-    CHECK(uam_machine_add_device(&m, &r->dev) == UAM_OK, "place the device");
-    CHECK(uam_bus_map_mmio(&m.bus, "rst", 0x1F000000, 0x10, &r->dev) == UAM_OK, "map rst");
-    uam_signal_connect(&r->rst, uam_machine_reset_sink, &m, UAM_RESET_SYSTEM);
+    r->m = m;
+    CHECK(uam_machine_add_device(m, &r->dev) == UAM_OK, "place the device");
+    CHECK(uam_bus_map_mmio(uam_machine_bus(m), "rst", 0x1F000000, 0x10, &r->dev) == UAM_OK, "map rst");
+    uam_signal_connect(&r->rst, uam_machine_reset_sink, m, UAM_RESET_SYSTEM);
 
     static const uint32_t prog[] = {
         0x3C088000u, /* 00 lui   t0, 0x8000 */
@@ -913,41 +921,42 @@ static void test_device_reset(void)
         0x00000000u, /* 1c nop */
     };
     for (unsigned i = 0; i < UAM_ARRAY_LEN(prog); i++)
-        put32(&m, 4 * i, prog[i]);
-    uam_machine_reset(&m, 0x80000000u);
+        put32(m, 4 * i, prog[i]);
+    uam_machine_reset(m, 0x80000000u);
     unsigned resets_at_start = r->resets;
 
     unsigned hook_hits = 0;
-    CHECK(uam_exec_add_pc_hook(&m.exec, 0x80000010u, count_hook, &hook_hits) == UAM_OK, "add hook");
+    CHECK(uam_exec_add_pc_hook(uam_machine_exec(m, 0), 0x80000010u, count_hook, &hook_hits) == UAM_OK,
+          "add hook");
     watch_log w = { 0 };
-    CHECK(uam_bus_add_watch(&m.bus, 0x1000, 4, UAM_WATCH_WRITE, watch_cb, &w) > 0, "add watch");
+    CHECK(uam_bus_add_watch(uam_machine_bus(m), 0x1000, 4, UAM_WATCH_WRITE, watch_cb, &w) > 0, "add watch");
 
-    uam_stop_reason why = uam_exec_run(&m.exec, 100000);
+    uam_stop_reason why = uam_exec_run(uam_machine_exec(m, 0), 100000);
     EQ64(why, UAM_STOP_REQUEST, "stopped by the device, in one run");
-    EQ64(m.exec.stop_status, 3, "third pass stops");
-    EQ64(m.exec.stats.resets, 2, "two system resets");
+    EQ64(uam_machine_exec(m, 0)->stop_status, 3, "third pass stops");
+    EQ64(uam_machine_exec(m, 0)->stats.resets, 2, "two system resets");
     EQ64(r->resets - resets_at_start, 2, "device reset by each system reset");
     uint64_t counter = 0;
-    uam_bus_read(&m.bus, 0x1000, 4, UAM_ACC_BE, &counter);
+    uam_bus_read(uam_machine_bus(m), 0x1000, 4, UAM_ACC_BE, &counter);
     EQ64(counter, 3, "RAM preserved across resets");
     EQ64(hook_hits, 3, "hook ran once per pass (mid-block pc)");
     EQ64(w.n, 3, "watch saw every counter store");
     EQ64(w.val, 3, "watch value");
 
     /* A stopping hook: run returns at the hooked pc, then resumes past it. */
-    uam_exec_remove_pc_hook(&m.exec, 0x80000010u, count_hook, &hook_hits);
+    uam_exec_remove_pc_hook(uam_machine_exec(m, 0), 0x80000010u, count_hook, &hook_hits);
     unsigned stops = 0;
-    uam_exec_add_pc_hook(&m.exec, 0x80000014u, stop_hook, &stops);
-    m.exec.stop_request = false;
-    uam_machine_reset(&m, 0x80000000u);
-    why = uam_exec_run(&m.exec, 1000);
+    uam_exec_add_pc_hook(uam_machine_exec(m, 0), 0x80000014u, stop_hook, &stops);
+    uam_machine_exec(m, 0)->stop_request = false;
+    uam_machine_reset(m, 0x80000000u);
+    why = uam_exec_run(uam_machine_exec(m, 0), 1000);
     EQ64(why, UAM_STOP_HOOK, "stopping hook");
-    EQ64(m.cpu.pc, 0x80000014u, "stopped before the hooked instruction");
-    why = uam_exec_run(&m.exec, 1000);
+    EQ64(uam_machine_cpu(m, 0)->pc, 0x80000014u, "stopped before the hooked instruction");
+    why = uam_exec_run(uam_machine_exec(m, 0), 1000);
     EQ64(why, UAM_STOP_REQUEST, "resumes past the hook (counter 4 stops the device)");
     EQ64(stops, 1, "hook not re-run on resume");
 
-    uam_machine_fini(&m);
+    tm_free(m);
 }
 
 /* ------------------------------------------------------------------------ */
@@ -956,53 +965,51 @@ static void test_device_reset(void)
 
 static void test_romd_exec(void)
 {
-    uam_machine m;
-    mips_machine(&m);
+    uam_machine *m = mips_machine();
     regdev *ctl = regdev_new(&regdev_be_ops);
-    CHECK(uam_machine_add_device(&m, &ctl->dev) == UAM_OK, "place the device");
+    CHECK(uam_machine_add_device(m, &ctl->dev) == UAM_OK, "place the device");
     uam_region *flash = NULL;
-    CHECK(uam_bus_map_romd(&m.bus, "flash", 0x1FC00000, 0x10000, &ctl->dev, NULL, 0, NULL, &flash)
+    CHECK(uam_bus_map_romd(uam_machine_bus(m), "flash", 0x1FC00000, 0x10000, &ctl->dev, NULL, 0, NULL, &flash)
           == UAM_OK, "map romd");
     uint8_t prog[] = { 0x24, 0x02, 0x00, 0x05,  /* addiu v0, zero, 5 */
                        0x10, 0x00, 0xFF, 0xFF,  /* b . */
                        0x00, 0x00, 0x00, 0x00 };
     memcpy(uam_bus_romd_backing(flash), prog, sizeof(prog));
-    uam_machine_reset(&m, 0xBFC00000u);
-    uam_exec_run(&m.exec, 10);
-    EQ64(gpr(&m, 2), 5, "executes in place from ROMD");
+    uam_machine_reset(m, 0xBFC00000u);
+    uam_exec_run(uam_machine_exec(m, 0), 10);
+    EQ64(gpr(m, 2), 5, "executes in place from ROMD");
 
     uam_bus_romd_backing(flash)[3] = 7;          /* "program" the flash */
-    uam_bus_romd_dirty(&m.bus, flash, 0, 4);
-    uam_machine_reset(&m, 0xBFC00000u);
-    uam_exec_run(&m.exec, 10);
-    EQ64(gpr(&m, 2), 7, "new code after romd_dirty");
-    uam_machine_fini(&m);
+    uam_bus_romd_dirty(uam_machine_bus(m), flash, 0, 4);
+    uam_machine_reset(m, 0xBFC00000u);
+    uam_exec_run(uam_machine_exec(m, 0), 10);
+    EQ64(gpr(m, 2), 7, "new code after romd_dirty");
+    tm_free(m);
 }
 
 /* Code is tracked in 64-byte lines: data sharing a page with code keeps the
  * translation; a write into the code's line replaces it. */
 static void test_code_lines(void)
 {
-    uam_machine m;
-    mips_machine(&m);
-    put32(&m, 0x1000, 0x24020001u);              /* addiu v0, zero, 1 */
-    put32(&m, 0x1004, 0x1000FFFFu);              /* b . */
-    put32(&m, 0x1008, 0x00000000u);
-    uam_machine_reset(&m, 0x80001000u);
-    uam_exec_run(&m.exec, 10);
-    EQ64(gpr(&m, 2), 1, "first run");
-    uint64_t translated = m.exec.stats.blocks_translated;
+    uam_machine *m = mips_machine();
+    put32(m, 0x1000, 0x24020001u);              /* addiu v0, zero, 1 */
+    put32(m, 0x1004, 0x1000FFFFu);              /* b . */
+    put32(m, 0x1008, 0x00000000u);
+    uam_machine_reset(m, 0x80001000u);
+    uam_exec_run(uam_machine_exec(m, 0), 10);
+    EQ64(gpr(m, 2), 1, "first run");
+    uint64_t translated = uam_machine_exec(m, 0)->stats.blocks_translated;
 
-    uam_bus_write(&m.bus, 0x1800, 4, UAM_ACC_BE, 0x12345678);   /* data, same page */
-    uam_machine_reset(&m, 0x80001000u);
-    uam_exec_run(&m.exec, 10);
-    EQ64(m.exec.stats.blocks_translated, translated, "data write kept the translation");
+    uam_bus_write(uam_machine_bus(m), 0x1800, 4, UAM_ACC_BE, 0x12345678);   /* data, same page */
+    uam_machine_reset(m, 0x80001000u);
+    uam_exec_run(uam_machine_exec(m, 0), 10);
+    EQ64(uam_machine_exec(m, 0)->stats.blocks_translated, translated, "data write kept the translation");
 
-    uam_bus_write(&m.bus, 0x1000, 4, UAM_ACC_BE, 0x24020002u);  /* the code itself */
-    uam_machine_reset(&m, 0x80001000u);
-    uam_exec_run(&m.exec, 10);
-    EQ64(gpr(&m, 2), 2, "code write: the new instruction runs");
-    uam_machine_fini(&m);
+    uam_bus_write(uam_machine_bus(m), 0x1000, 4, UAM_ACC_BE, 0x24020002u);  /* the code itself */
+    uam_machine_reset(m, 0x80001000u);
+    uam_exec_run(uam_machine_exec(m, 0), 10);
+    EQ64(gpr(m, 2), 2, "code write: the new instruction runs");
+    tm_free(m);
 }
 
 /* CFI flash: program, erase, the write gate, and write-through to a file. */
@@ -1869,40 +1876,39 @@ static void test_i8237(void)
  * (disabled, or moved away) must not run, and must run again when it returns. */
 static void test_region_remap(void)
 {
-    uam_machine m;
-    mips_machine(&m);
-    put32(&m, 0x1000, 0x24020001u);              /* RAM:     addiu v0, zero, 1 */
-    put32(&m, 0x1004, 0x1000FFFFu);              /*          b . */
-    put32(&m, 0x1008, 0x00000000u);
+    uam_machine *m = mips_machine();
+    put32(m, 0x1000, 0x24020001u);              /* RAM:     addiu v0, zero, 1 */
+    put32(m, 0x1004, 0x1000FFFFu);              /*          b . */
+    put32(m, 0x1008, 0x00000000u);
     uam_region *ov = NULL;
-    CHECK(uam_bus_map_ram_ex(&m.bus, "overlay", 0x1000, 0x1000, &(uam_map_attrs){ .prio = 1 }, &ov)
-          == UAM_OK, "map overlay");
+    CHECK(uam_bus_map_ram_ex(uam_machine_bus(m), "overlay", 0x1000, 0x1000, &(uam_map_attrs){ .prio = 1 },
+                             &ov) == UAM_OK, "map overlay");
     uint32_t prog[] = { 0x24020002u, 0x1000FFFFu, 0 };   /* addiu v0, zero, 2; b . */
     for (unsigned i = 0; i < 3; i++)
-        uam_bus_write(&m.bus, 0x1000 + i * 4, 4, UAM_ACC_BE, prog[i]);
+        uam_bus_write(uam_machine_bus(m), 0x1000 + i * 4, 4, UAM_ACC_BE, prog[i]);
 
-    uam_machine_reset(&m, 0x80001000u);
-    uam_exec_run(&m.exec, 10);
-    EQ64(gpr(&m, 2), 2, "overlay decodes over RAM");
+    uam_machine_reset(m, 0x80001000u);
+    uam_exec_run(uam_machine_exec(m, 0), 10);
+    EQ64(gpr(m, 2), 2, "overlay decodes over RAM");
 
-    uam_bus_region_enable(&m.bus, ov, false);
-    uam_machine_reset(&m, 0x80001000u);
-    uam_exec_run(&m.exec, 10);
-    EQ64(gpr(&m, 2), 1, "disabled overlay: RAM code, not the cached overlay block");
+    uam_bus_region_enable(uam_machine_bus(m), ov, false);
+    uam_machine_reset(m, 0x80001000u);
+    uam_exec_run(uam_machine_exec(m, 0), 10);
+    EQ64(gpr(m, 2), 1, "disabled overlay: RAM code, not the cached overlay block");
 
-    uam_bus_region_enable(&m.bus, ov, true);
-    uam_machine_reset(&m, 0x80001000u);
-    uam_exec_run(&m.exec, 10);
-    EQ64(gpr(&m, 2), 2, "re-enabled overlay");
+    uam_bus_region_enable(uam_machine_bus(m), ov, true);
+    uam_machine_reset(m, 0x80001000u);
+    uam_exec_run(uam_machine_exec(m, 0), 10);
+    EQ64(gpr(m, 2), 2, "re-enabled overlay");
 
-    uam_bus_region_move(&m.bus, ov, 0x3000);
-    uam_machine_reset(&m, 0x80001000u);
-    uam_exec_run(&m.exec, 10);
-    EQ64(gpr(&m, 2), 1, "moved overlay leaves RAM visible");
-    uam_machine_reset(&m, 0x80003000u);
-    uam_exec_run(&m.exec, 10);
-    EQ64(gpr(&m, 2), 2, "moved overlay decodes at its new base");
-    uam_machine_fini(&m);
+    uam_bus_region_move(uam_machine_bus(m), ov, 0x3000);
+    uam_machine_reset(m, 0x80001000u);
+    uam_exec_run(uam_machine_exec(m, 0), 10);
+    EQ64(gpr(m, 2), 1, "moved overlay leaves RAM visible");
+    uam_machine_reset(m, 0x80003000u);
+    uam_exec_run(uam_machine_exec(m, 0), 10);
+    EQ64(gpr(m, 2), 2, "moved overlay decodes at its new base");
+    tm_free(m);
 }
 
 /* ------------------------------------------------------------------------ */
@@ -1929,98 +1935,98 @@ static void rearm_fire(void *ctx)
 }
 
 /* A hart parked in WAIT with interrupts enabled but no line ever raised. */
-static void wait_machine(uam_machine *m, rearm_timer *r, uint64_t period)
+static uam_machine *wait_machine(rearm_timer *r, uint64_t period)
 {
-    mips_machine(m);
+    uam_machine *m = mips_machine();
     put32(m, 0x000, 0x42000020u);    /* wait */
     put32(m, 0x004, 0x1000FFFFu);    /* b . */
     put32(m, 0x008, 0x00000000u);    /* nop */
     uam_machine_reset(m, 0x80000000u);
     sysw(m, CP0(12, 0), (1u << 10) | 1u);   /* IM2 | IE: enabled, never pending */
-    *r = (rearm_timer){ .s = &m->sched, .x = &m->exec, .period = period };
+    *r = (rearm_timer){ .s = uam_machine_sched(m), .x = uam_machine_exec(m, 0), .period = period };
     uam_timer_init(&r->t, rearm_fire, r);
-    uam_timer_arm(&m->sched, &r->t, uam_sched_now(&m->sched) + period);
+    uam_timer_arm(uam_machine_sched(m), &r->t, uam_sched_now(uam_machine_sched(m)) + period);
+    return m;
 }
 
 static void test_wait_livelock(void)
 {
-    uam_machine m;
     rearm_timer r;
 
     /* Livelock: with no host bridge nothing but the timers could wake the
      * hart. Stall rounds are counted per idle skip, without host time. */
-    wait_machine(&m, &r, 100);
-    m.exec.max_stall = 1000;
-    uam_stop_reason why = uam_exec_run(&m.exec, 1000000);
+    uam_machine *m = wait_machine(&r, 100);
+    uam_machine_exec(m, 0)->max_stall = 1000;
+    uam_stop_reason why = uam_exec_run(uam_machine_exec(m, 0), 1000000);
     EQ64(why, UAM_STOP_LIVELOCK, "WAIT + unwired re-arming timer is a livelock");
-    EQ64(m.cpu.icount, 1, "only the WAIT retired");
+    EQ64(uam_machine_cpu(m, 0)->icount, 1, "only the WAIT retired");
     EQ64(r.fires, 1000, "timer fired after each idle skip");
-    EQ64(m.exec.stats.idle_ticks, 1000 * 100 - 1, "idle time skipped (WAIT took one tick)");
-    CHECK(m.cpu.waiting, "still waiting");
-    CHECK(uam_sched_check(&m.sched), "timer list well formed");
+    EQ64(uam_machine_exec(m, 0)->stats.idle_ticks, 1000 * 100 - 1, "idle time skipped (WAIT took one tick)");
+    CHECK(uam_machine_cpu(m, 0)->waiting, "still waiting");
+    CHECK(uam_sched_check(uam_machine_sched(m)), "timer list well formed");
     /* Deterministic: the same machine stops at the same point again. */
-    uam_machine_fini(&m);
-    wait_machine(&m, &r, 100);
-    m.exec.max_stall = 1000;
-    uam_exec_run(&m.exec, 1000000);
+    tm_free(m);
+    m = wait_machine(&r, 100);
+    uam_machine_exec(m, 0)->max_stall = 1000;
+    uam_exec_run(uam_machine_exec(m, 0), 1000000);
     EQ64(r.fires, 1000, "same stop point on a second run");
-    uam_machine_fini(&m);
+    tm_free(m);
 
     /* Default bound: the run ends without any limit set by the caller. */
-    wait_machine(&m, &r, 7);
-    why = uam_exec_run(&m.exec, 0);
+    m = wait_machine(&r, 7);
+    why = uam_exec_run(uam_machine_exec(m, 0), 0);
     EQ64(why, UAM_STOP_LIVELOCK, "default max_stall ends an unbounded run");
     EQ64(r.fires, UAM_EXEC_DEFAULT_MAX_STALL, "after the default stall budget");
-    uam_machine_fini(&m);
+    tm_free(m);
 
     /* A virtual-time budget stops exactly at max_time. */
-    wait_machine(&m, &r, 100);
-    m.exec.max_stall = 0;
-    m.exec.max_time = 12345;
-    why = uam_exec_run(&m.exec, 0);
+    m = wait_machine(&r, 100);
+    uam_machine_exec(m, 0)->max_stall = 0;
+    uam_machine_exec(m, 0)->max_time = 12345;
+    why = uam_exec_run(uam_machine_exec(m, 0), 0);
     EQ64(why, UAM_STOP_TIME_LIMIT, "virtual-time budget");
-    EQ64(uam_sched_now(&m.sched), 12345, "stopped at max_time");
+    EQ64(uam_sched_now(uam_machine_sched(m)), 12345, "stopped at max_time");
     EQ64(r.fires, 123, "timer fires up to the limit");
-    uam_machine_fini(&m);
+    tm_free(m);
 
     /* With no bound at all, time saturates at the horizon instead of wrapping. */
-    wait_machine(&m, &r, UINT64_C(1) << 60);
-    m.exec.max_stall = 0;
-    why = uam_exec_run(&m.exec, 0);
+    m = wait_machine(&r, UINT64_C(1) << 60);
+    uam_machine_exec(m, 0)->max_stall = 0;
+    why = uam_exec_run(uam_machine_exec(m, 0), 0);
     EQ64(why, UAM_STOP_TIME_LIMIT, "time horizon");
-    EQ64(uam_sched_now(&m.sched), UAM_SCHED_TIME_MAX, "stopped at UAM_SCHED_TIME_MAX");
+    EQ64(uam_sched_now(uam_machine_sched(m)), UAM_SCHED_TIME_MAX, "stopped at UAM_SCHED_TIME_MAX");
     EQ64(r.fires, 3, "fires below the horizon");
-    EQ64(uam_sched_next(&m.sched), UAM_SCHED_TIME_MAX, "re-armed deadline did not wrap");
-    uam_sched_skip_to(&m.sched, UINT64_MAX);
-    EQ64(uam_sched_now(&m.sched), UAM_SCHED_TIME_MAX, "skip_to saturates");
-    uam_machine_fini(&m);
+    EQ64(uam_sched_next(uam_machine_sched(m)), UAM_SCHED_TIME_MAX, "re-armed deadline did not wrap");
+    uam_sched_skip_to(uam_machine_sched(m), UINT64_MAX);
+    EQ64(uam_sched_now(uam_machine_sched(m)), UAM_SCHED_TIME_MAX, "skip_to saturates");
+    tm_free(m);
 
     /* A stop request (what SIGINT/SIGTERM send) from a timer while idling. */
-    wait_machine(&m, &r, 1);
-    m.exec.max_stall = 0;
+    m = wait_machine(&r, 1);
+    uam_machine_exec(m, 0)->max_stall = 0;
     r.stop_at = 5000;
-    why = uam_exec_run(&m.exec, 0);
+    why = uam_exec_run(uam_machine_exec(m, 0), 0);
     EQ64(why, UAM_STOP_REQUEST, "stop request while idling");
     EQ64(r.fires, 5000, "stopped at the requesting fire");
-    uam_machine_fini(&m);
+    tm_free(m);
 
     /* A timer storm (re-arms at now): run_due returns after its firing budget,
      * so a stop request is seen, and the stall bound still ends the run. */
-    wait_machine(&m, &r, 0);
-    m.exec.max_stall = 0;
+    m = wait_machine(&r, 0);
+    uam_machine_exec(m, 0)->max_stall = 0;
     r.stop_at = 10000;
-    why = uam_exec_run(&m.exec, 0);
+    why = uam_exec_run(uam_machine_exec(m, 0), 0);
     EQ64(why, UAM_STOP_REQUEST, "stop request during a timer storm");
     CHECK(r.fires >= 10000 && r.fires < 10000 + UAM_SCHED_MAX_FIRE,
           "stopped within one firing budget (%llu fires)", (unsigned long long)r.fires);
-    uam_machine_fini(&m);
+    tm_free(m);
 
-    wait_machine(&m, &r, 0);
-    m.exec.max_stall = 3;
-    why = uam_exec_run(&m.exec, 0);
+    m = wait_machine(&r, 0);
+    uam_machine_exec(m, 0)->max_stall = 3;
+    why = uam_exec_run(uam_machine_exec(m, 0), 0);
     EQ64(why, UAM_STOP_LIVELOCK, "timer storm is a livelock");
     EQ64(r.fires, 3 * UAM_SCHED_MAX_FIRE, "three firing budgets");
-    uam_machine_fini(&m);
+    tm_free(m);
 }
 
 /* ------------------------------------------------------------------------ */
@@ -2034,8 +2040,8 @@ static bool init_refused(const uam_abi_layout *abi)
     fflush(NULL);
     pid_t pid = fork();
     if (pid == 0) {
-        uam_machine m;
-        uam_machine_init_abi(&m, &uam_isa_mips32be, abi);
+        uam_machine *m = calloc(1, sizeof(*m));
+        uam_machine_init_abi(m, &uam_isa_mips32be, abi);
         _exit(0);
     }
     int ws = 0;
@@ -2161,8 +2167,9 @@ static uam_hook_action cpuid_halt(void *ctx, uam_cpu *cpu, uint64_t pc)
 
 static uint64_t x86_reg(uam_machine *m, unsigned gdb_regno)
 {
+    uam_cpu *c = uam_machine_cpu(m, 0);
     uint64_t v = 0;
-    m->cpu.isa->gdb->read_reg(&m->cpu, gdb_regno, &v);
+    c->isa->gdb->read_reg(c, gdb_regno, &v);
     return v;
 }
 
@@ -2177,34 +2184,33 @@ static void test_x86_cpuid_hook(void)
         0xEB, 0xFE,                           /* 14: jmp $ */
     };
     for (int hooked = 0; hooked <= 1; hooked++) {
-        uam_machine m;
         cpuid_seen seen = { 0 };
-        CHECK(uam_machine_init(&m, &uam_isa_x86_64) == UAM_OK, "x86 machine init");
-        CHECK(uam_bus_map_ram(&m.bus, "ram", 0, 1 << 20) == UAM_OK, "map ram");
-        CHECK(uam_bus_load_bytes(&m.bus, 0, prog, sizeof(prog)) == UAM_OK, "load code");
-        uam_machine_reset(&m, 0);
+        uam_machine *m = tm_new(&uam_isa_x86_64);
+        CHECK(m, "x86 machine init");
+        CHECK(uam_bus_map_ram(uam_machine_bus(m), "ram", 0, 1 << 20) == UAM_OK, "map ram");
+        CHECK(uam_bus_load_bytes(uam_machine_bus(m), 0, prog, sizeof(prog)) == UAM_OK, "load code");
+        uam_machine_reset(m, 0);
         if (hooked)
-            uam_x86_set_platform(uam_machine_hart(&m, 0), &(uam_x86_platform){ .ctx = &seen, .cpuid = cpuid_hook });
-        uam_exec_add_pc_hook(&m.exec, 14, cpuid_halt, NULL);
-        EQ64(uam_exec_run(&m.exec, 100), UAM_STOP_HOOK, "cpuid program ran to its end");
+            uam_x86_set_platform(uam_machine_hart(m, 0), &(uam_x86_platform){ .ctx = &seen, .cpuid = cpuid_hook });
+        uam_exec_add_pc_hook(uam_machine_exec(m, 0), 14, cpuid_halt, NULL);
+        EQ64(uam_exec_run(uam_machine_exec(m, 0), 100), UAM_STOP_HOOK, "cpuid program ran to its end");
         /* gdb amd64 numbering: rax 0, rbx 1, rcx 2, rdx 3 */
-        EQ64(x86_reg(&m, 1), hooked ? 0x12345678 : 0, hooked ? "hooked EBX of leaf 0x80000001" : "module EBX of leaf 0x80000001");
-        EQ64(x86_reg(&m, 3) & (1u << 29), 1u << 29, "module's long-mode bit kept");
+        EQ64(x86_reg(m, 1), hooked ? 0x12345678 : 0, hooked ? "hooked EBX of leaf 0x80000001" : "module EBX of leaf 0x80000001");
+        EQ64(x86_reg(m, 3) & (1u << 29), 1u << 29, "module's long-mode bit kept");
         if (hooked) {
             EQ64(seen.calls, 1, "hook called once");
             EQ64(seen.leaf, 0x80000001, "hook saw the leaf");
             EQ64(seen.sub, 7, "hook saw the subleaf");
             EQ64(seen.module_ebx, 0, "hook saw the module's answer");
         }
-        uam_machine_fini(&m);
+        tm_free(m);
     }
 }
 
 /* An ELF64 program header whose offset and size wrap past the end of the file. */
 static void test_elf_bounds(void)
 {
-    uam_machine m;
-    mips_machine(&m);
+    uam_machine *m = mips_machine();
     uint8_t e[64 + 56] = { 0x7F, 'E', 'L', 'F', 2 /* ELFCLASS64 */, 1 /* little-endian */, 1 };
     e[32] = 64;                                     /* e_phoff */
     e[54] = 56;                                     /* e_phentsize */
@@ -2222,15 +2228,15 @@ static void test_elf_bounds(void)
     if (fd >= 0)
         close(fd);
     uam_image_info info;
-    EQ64(uam_load_elf(uam_machine_space(&m), NULL, path, &info), UAM_ERR_INVALID, "a wrapping p_offset + p_filesz is refused");
+    EQ64(uam_load_elf(uam_machine_space(m), NULL, path, &info), UAM_ERR_INVALID, "a wrapping p_offset + p_filesz is refused");
     memset(e + 32, 0xFF, 8);                        /* e_phoff = 2^64 - 1 */
     fd = open(path, O_WRONLY);
     CHECK(fd >= 0 && write(fd, e, sizeof(e)) == (ssize_t)sizeof(e), "rewrite the image");
     if (fd >= 0)
         close(fd);
-    EQ64(uam_load_elf(uam_machine_space(&m), NULL, path, &info), UAM_ERR_INVALID, "a wrapping e_phoff is refused");
+    EQ64(uam_load_elf(uam_machine_space(m), NULL, path, &info), UAM_ERR_INVALID, "a wrapping e_phoff is refused");
     unlink(path);
-    uam_machine_fini(&m);
+    tm_free(m);
 }
 
 /* ------------------------------------------------------------------------ */
