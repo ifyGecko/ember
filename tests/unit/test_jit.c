@@ -22,8 +22,8 @@
 #include <sys/time.h>
 #include <unistd.h>
 
+#include "test_machine.h"
 #include "uam/isa/mips32.h"
-#include "uam/machine.h"
 #include "uam/snapshot.h"
 
 static int n_checks, n_failed;
@@ -151,7 +151,7 @@ static const uam_device_ops tick_ops = {
 static void put32(uam_machine *m, uint64_t pa, uint32_t w)
 {
     uint8_t b[4] = { (uint8_t)(w >> 24), (uint8_t)(w >> 16), (uint8_t)(w >> 8), (uint8_t)w };
-    CHECK(uam_bus_load_bytes(&m->bus, pa, b, 4) == UAM_OK, "load word");
+    CHECK(uam_bus_load_bytes(uam_machine_bus(m), pa, b, 4) == UAM_OK, "load word");
 }
 
 static void put_prog(uam_machine *m, uint32_t at, const uint32_t *w, size_t n)
@@ -218,17 +218,20 @@ static const char *const mode_name[] = { "interp", "jit (no chain)", "jit", "jit
  *       addiu v0, v0, k + 1
  * CP0 timer handler (0x180): count in k0, re-arm Compare 300 cycles ahead.
  */
-static tickdev *build(uam_machine *m, mode md)
+static tickdev *build(uam_machine **out, mode md)
 {
-    CHECK(uam_machine_init(m, &uam_isa_mips32be) == UAM_OK, "machine init");
-    m->board_name = "jit-test";
-    CHECK(uam_bus_map_ram(&m->bus, "ram", 0, 4u << 20) == UAM_OK, "map ram");
+    uam_machine *m = *out = tm_new(&uam_isa_mips32be);
+    CHECK(m, "machine init");
+    if (!m)
+        exit(1);
+    uam_machine_set_board_name(m, "jit-test");
+    CHECK(uam_bus_map_ram(uam_machine_bus(m), "ram", 0, 4u << 20) == UAM_OK, "map ram");
     tickdev *t = calloc(1, sizeof(*t));
     uam_device_init(&t->dev, &tick_ops, "tick");
-    t->sched = &m->sched;
+    t->sched = uam_machine_sched(m);
     uam_timer_init(&t->timer, tick_fire, t);
     CHECK(uam_machine_add_device(m, &t->dev) == UAM_OK, "place the device");
-    CHECK(uam_bus_map_mmio(&m->bus, "tick", TICK_PHYS, 0x100, &t->dev) == UAM_OK, "map tick");
+    CHECK(uam_bus_map_mmio(uam_machine_bus(m), "tick", TICK_PHYS, 0x100, &t->dev) == UAM_OK, "map tick");
 
     const uint32_t B = 0x80000000u, LOOP = B + 0x1C, SKIP = B + 0x54;
     const uint32_t main_prog[] = {
@@ -260,9 +263,10 @@ static tickdev *build(uam_machine *m, mode md)
     put_prog(m, 0x180, handler, UAM_ARRAY_LEN(handler));
 
     uam_machine_reset(m, 0x80000000u);
-    m->cpu.isa->sysreg_write(&m->cpu, CP0(12, 0), (1u << 15) | 1u);   /* IM7 | IE */
-    m->cpu.isa->sysreg_write(&m->cpu, CP0(11, 0), 500);              /* Compare */
-    uam_timer_arm(&m->sched, &t->timer, 777);
+    uam_cpu *c = uam_machine_cpu(m, 0);
+    c->isa->sysreg_write(c, CP0(12, 0), (1u << 15) | 1u);   /* IM7 | IE */
+    c->isa->sysreg_write(c, CP0(11, 0), 500);              /* Compare */
+    uam_timer_arm(uam_machine_sched(m), &t->timer, 777);
     if (md != INTERP) {
         if (md == JIT_TAB1)
             setenv("UAM_JIT_JTAB_BITS", "1", 1);
@@ -271,37 +275,41 @@ static tickdev *build(uam_machine *m, mode md)
             snprintf(v, sizeof(v), "%u", SMALL_ARENA);
             setenv("UAM_JIT_ARENA", v, 1);
         }
-        CHECK(uam_exec_enable_jit(&m->exec), "jit available");
+        CHECK(uam_exec_enable_jit(uam_machine_exec(m, 0)), "jit available");
         unsetenv("UAM_JIT_JTAB_BITS");
         unsetenv("UAM_JIT_ARENA");
-        m->exec.chain = md >= JIT_CHAIN;
+        uam_machine_exec(m, 0)->chain = md >= JIT_CHAIN;
     }
     return t;
 }
 
-static uint32_t gpr(uam_machine *m, unsigned r) { return (uint32_t)uam_cpu_reg_read(&m->cpu, r * 4, 32); }
+static uint32_t gpr(uam_machine *m, unsigned r)
+{
+    return (uint32_t)uam_cpu_reg_read(uam_machine_cpu(m, 0), r * 4, 32);
+}
 
 /* Everything observable: memory, registers, CP0, time, the device. */
 static uint64_t state_hash(uam_machine *m, const tickdev *t)
 {
     uint64_t h = UINT64_C(0xcbf29ce484222325);
 #define MIX(v) (h = (h ^ (uint64_t)(v)) * UINT64_C(0x100000001b3))
-    const uam_region *ram = uam_bus_region(&m->bus, "ram");
+    const uam_region *ram = uam_bus_region(uam_machine_bus(m), "ram");
     for (uint64_t i = 0; i < ram->size; i += 8) {
         uint64_t w;
         memcpy(&w, ram->host + i, 8);
         MIX(w);
     }
-    for (size_t i = 0; i < m->cpu.regfile_size; i++)
-        MIX(m->cpu.regfile[i]);
-    MIX(m->cpu.pc);
-    MIX(m->cpu.icount);
-    MIX(uam_sched_now(&m->sched));
-    MIX(uam_sched_next(&m->sched));
+    uam_cpu *c = uam_machine_cpu(m, 0);
+    for (size_t i = 0; i < c->regfile_size; i++)
+        MIX(c->regfile[i]);
+    MIX(c->pc);
+    MIX(c->icount);
+    MIX(uam_sched_now(uam_machine_sched(m)));
+    MIX(uam_sched_next(uam_machine_sched(m)));
     static const uint32_t cp0[] = { CP0(9, 0), CP0(11, 0), CP0(12, 0), CP0(13, 0), CP0(14, 0) };
     for (size_t i = 0; i < UAM_ARRAY_LEN(cp0); i++) {
         uint64_t v = 0;
-        m->cpu.isa->sysreg_read(&m->cpu, cp0[i], &v);
+        c->isa->sysreg_read(c, cp0[i], &v);
         MIX(v);
     }
     MIX(t->count);
@@ -338,7 +346,7 @@ static void note(outcome *o, uam_machine *m, const tickdev *t)
 
 static void run(uam_machine *m, uint64_t n, const char *what, mode md)
 {
-    uam_stop_reason why = uam_exec_run(&m->exec, n);
+    uam_stop_reason why = uam_exec_run(uam_machine_exec(m, 0), n);
     CHECK(why == UAM_STOP_INSN_LIMIT, "%s: %s: stopped by %s", mode_name[md], what,
           uam_stop_reason_str(why));
 }
@@ -346,62 +354,63 @@ static void run(uam_machine *m, uint64_t n, const char *what, mode md)
 static outcome scenario(mode md)
 {
     outcome o = { 0 };
-    uam_machine m;
+    uam_machine *m;
     tickdev *t = build(&m, md);
 
     /* 1. Plain run, no host bridge (long chains): links form, the guest rewrites
      * FUNC+4 now and then. */
-    run(&m, 200000, "run", md);
-    note(&o, &m, t);
+    run(m, 200000, "run", md);
+    note(&o, m, t);
 
     /* From here on the host is polled every 16 blocks, chained or not. */
     uam_exec_host host = { .poll = count_poll, .ctx = &o.polls, .poll_interval = 16 };
-    uam_exec_set_host(&m.exec, &host);
+    uam_exec_set_host(uam_machine_exec(m, 0), &host);
 
     /* 2. The host rewrites code that linked blocks jump into. */
-    put32(&m, PATCH, ADDIU(T4, T4, 1000));
-    run(&m, 50000, "after host patch", md);
-    note(&o, &m, t);
+    put32(m, PATCH, ADDIU(T4, T4, 1000));
+    run(m, 50000, "after host patch", md);
+    note(&o, m, t);
 
     /* 3. A hook on a chain target (FUNC entry) and on the return target. */
     uint64_t hits = 0;
-    CHECK(uam_exec_add_pc_hook(&m.exec, 0x80000000u + FUNC, count_hook, &hits) == UAM_OK, "hook");
-    CHECK(uam_exec_add_pc_hook(&m.exec, RET_PC, count_hook, &hits) == UAM_OK, "hook 2");
-    run(&m, 50000, "with hooks", md);
+    uam_exec *x = uam_machine_exec(m, 0);
+    CHECK(uam_exec_add_pc_hook(x, 0x80000000u + FUNC, count_hook, &hits) == UAM_OK, "hook");
+    CHECK(uam_exec_add_pc_hook(x, RET_PC, count_hook, &hits) == UAM_OK, "hook 2");
+    run(m, 50000, "with hooks", md);
     CHECK(hits > 1000, "%s: hooks fired on chain targets (%llu)", mode_name[md],
           (unsigned long long)hits);
-    uam_exec_remove_pc_hook(&m.exec, 0x80000000u + FUNC, count_hook, &hits);
-    uam_exec_remove_pc_hook(&m.exec, RET_PC, count_hook, &hits);
+    uam_exec_remove_pc_hook(x, 0x80000000u + FUNC, count_hook, &hits);
+    uam_exec_remove_pc_hook(x, RET_PC, count_hook, &hits);
     o.hook_hits = hits;
-    run(&m, 50000, "hooks removed", md);
-    note(&o, &m, t);
+    run(m, 50000, "hooks removed", md);
+    note(&o, m, t);
 
     /* 4. Snapshot, run (the guest rewrites code), restore (code comes back), run. */
     uam_snapshot *s = NULL;
-    CHECK(uam_snapshot_take(&m, &s) == UAM_OK, "take");
-    uint64_t h0 = state_hash(&m, t);
-    run(&m, 100000, "after snapshot", md);
-    uint64_t h1 = state_hash(&m, t);
+    CHECK(uam_snapshot_take(m, &s) == UAM_OK, "take");
+    uint64_t h0 = state_hash(m, t);
+    run(m, 100000, "after snapshot", md);
+    uint64_t h1 = state_hash(m, t);
     for (int i = 0; i < 3; i++) {
-        CHECK(uam_snapshot_restore(&m, s) == UAM_OK, "restore");
-        CHECK(state_hash(&m, t) == h0, "%s: restore %d matches the snapshot", mode_name[md], i);
-        run(&m, 100000, "re-run", md);
-        CHECK(state_hash(&m, t) == h1, "%s: re-run %d is identical", mode_name[md], i);
+        CHECK(uam_snapshot_restore(m, s) == UAM_OK, "restore");
+        CHECK(state_hash(m, t) == h0, "%s: restore %d matches the snapshot", mode_name[md], i);
+        run(m, 100000, "re-run", md);
+        CHECK(state_hash(m, t) == h1, "%s: re-run %d is identical", mode_name[md], i);
     }
-    note(&o, &m, t);
+    note(&o, m, t);
     uam_snapshot_free(s);
 
     /* 5. Short budgets: every stop lands on the same instruction. */
     for (int i = 1; i < 40; i++)
-        run(&m, (uint64_t)i * 7, "short run", md);
-    note(&o, &m, t);
+        run(m, (uint64_t)i * 7, "short run", md);
+    note(&o, m, t);
 
-    o.blocks = m.exec.stats.blocks_executed;
-    o.chained = m.exec.stats.blocks_chained;
-    o.code_bytes = m.exec.stats.code_bytes;
-    o.interrupts = m.exec.stats.interrupts;
-    CHECK(gpr(&m, K0) > 100, "%s: timer interrupts were taken (%u)", mode_name[md], gpr(&m, K0));
-    uam_machine_fini(&m);
+    o.blocks = uam_machine_exec(m, 0)->stats.blocks_executed;
+    o.chained = uam_machine_exec(m, 0)->stats.blocks_chained;
+    o.code_bytes = uam_machine_exec(m, 0)->stats.code_bytes;
+    o.interrupts = uam_machine_exec(m, 0)->stats.interrupts;
+    CHECK(gpr(m, K0) > 100, "%s: timer interrupts were taken (%u)", mode_name[md], gpr(m, K0));
+    tm_free(m);
     return o;
 }
 
@@ -441,18 +450,18 @@ static void test_equivalence(void)
 /* Block tracing reports every block, so nothing is chained while it is on. */
 static void test_trace_disables(void)
 {
-    uam_machine m;
+    uam_machine *m;
     build(&m, JIT_CHAIN);
     FILE *devnull = fopen("/dev/null", "w");
     CHECK(devnull != NULL, "open /dev/null");
-    m.exec.trace = UAM_TRACE_BLOCKS;
-    m.exec.trace_out = devnull;
-    uam_exec_run(&m.exec, 20000);
-    CHECK(m.exec.stats.blocks_chained == 0, "no chaining while tracing blocks");
-    m.exec.trace = 0;
-    uam_exec_run(&m.exec, 20000);
-    CHECK(m.exec.stats.blocks_chained > 0, "chaining resumes when tracing stops");
-    uam_machine_fini(&m);
+    uam_machine_exec(m, 0)->trace = UAM_TRACE_BLOCKS;
+    uam_machine_exec(m, 0)->trace_out = devnull;
+    uam_exec_run(uam_machine_exec(m, 0), 20000);
+    CHECK(uam_machine_exec(m, 0)->stats.blocks_chained == 0, "no chaining while tracing blocks");
+    uam_machine_exec(m, 0)->trace = 0;
+    uam_exec_run(uam_machine_exec(m, 0), 20000);
+    CHECK(uam_machine_exec(m, 0)->stats.blocks_chained > 0, "chaining resumes when tracing stops");
+    tm_free(m);
     fclose(devnull);
 }
 
@@ -469,15 +478,15 @@ static void test_stop_in_chain(void)
 {
     uint64_t at[3];
     for (mode md = INTERP; md <= JIT_CHAIN; md++) {
-        uam_machine m;
+        uam_machine *m;
         build(&m, md);
-        uam_exec_run(&m.exec, 123457);
+        uam_exec_run(uam_machine_exec(m, 0), 123457);
         /* a hook that requests a stop: the run ends right there */
-        uam_exec_add_pc_hook(&m.exec, 0x80000030u, stop_hook, &m.exec);
-        CHECK(uam_exec_run(&m.exec, 0) == UAM_STOP_REQUEST, "%s: stop requested",
+        uam_exec_add_pc_hook(uam_machine_exec(m, 0), 0x80000030u, stop_hook, uam_machine_exec(m, 0));
+        CHECK(uam_exec_run(uam_machine_exec(m, 0), 0) == UAM_STOP_REQUEST, "%s: stop requested",
               mode_name[md]);
-        at[md] = m.cpu.icount;
-        uam_machine_fini(&m);
+        at[md] = uam_machine_cpu(m, 0)->icount;
+        tm_free(m);
     }
     CHECK(at[1] == at[0] && at[2] == at[0], "stop at the same instruction (%llu %llu %llu)",
           (unsigned long long)at[0], (unsigned long long)at[1], (unsigned long long)at[2]);
@@ -514,19 +523,21 @@ static void test_store_to_new_code_page(void)
         BEQ(ZERO, ZERO, p + 44, p + 44), 0,          /* p+44 */
     };
     for (mode md = INTERP; md <= JIT_CHAIN; md++) {
-        uam_machine m;
-        CHECK(uam_machine_init(&m, &uam_isa_mips32be) == UAM_OK, "machine init");
-        CHECK(uam_bus_map_ram(&m.bus, "ram", 0, 1 << 20) == UAM_OK, "map ram");
-        put_prog(&m, p & 0x1FFFFFFFu, prog, UAM_ARRAY_LEN(prog));
-        uam_machine_reset(&m, p);
+        uam_machine *m = tm_new(&uam_isa_mips32be);
+        CHECK(m, "machine init");
+        if (!m)
+            exit(1);
+        CHECK(uam_bus_map_ram(uam_machine_bus(m), "ram", 0, 1 << 20) == UAM_OK, "map ram");
+        put_prog(m, p & 0x1FFFFFFFu, prog, UAM_ARRAY_LEN(prog));
+        uam_machine_reset(m, p);
         if (md != INTERP)
-            CHECK(uam_exec_enable_jit(&m.exec), "jit");
-        m.exec.chain = md == JIT_CHAIN;
-        uam_exec_add_pc_hook(&m.exec, p + 44, halt_hook, &m.exec);
-        uam_exec_run(&m.exec, 1000);
-        CHECK(gpr(&m, T1) == 3, "%s: the rewritten instruction ran (t1 = %u)", mode_name[md],
-              gpr(&m, T1));
-        uam_machine_fini(&m);
+            CHECK(uam_exec_enable_jit(uam_machine_exec(m, 0)), "jit");
+        uam_machine_exec(m, 0)->chain = md == JIT_CHAIN;
+        uam_exec_add_pc_hook(uam_machine_exec(m, 0), p + 44, halt_hook, uam_machine_exec(m, 0));
+        uam_exec_run(uam_machine_exec(m, 0), 1000);
+        CHECK(gpr(m, T1) == 3, "%s: the rewritten instruction ran (t1 = %u)", mode_name[md],
+              gpr(m, T1));
+        tm_free(m);
     }
 }
 
@@ -555,19 +566,21 @@ static void on_alarm(int sig)
 static void test_async_stop(void)
 {
     for (mode md = INTERP; md <= JIT_CHAIN; md++) {
-        uam_machine m;
-        CHECK(uam_machine_init(&m, &uam_isa_mips32be) == UAM_OK, "machine init");
-        m.board_name = "jit-test";
-        CHECK(uam_bus_map_ram(&m.bus, "ram", 0, 1u << 20) == UAM_OK, "map ram");
+        uam_machine *m = tm_new(&uam_isa_mips32be);
+        CHECK(m, "machine init");
+        if (!m)
+            exit(1);
+        uam_machine_set_board_name(m, "jit-test");
+        CHECK(uam_bus_map_ram(uam_machine_bus(m), "ram", 0, 1u << 20) == UAM_OK, "map ram");
         const uint32_t B = 0x80000000u;
         const uint32_t prog[] = { ADDIU(T0, T0, 1), BEQ(ZERO, ZERO, B + 4, B), ADDIU(T1, T1, 3) };
-        put_prog(&m, 0, prog, UAM_ARRAY_LEN(prog));
-        uam_machine_reset(&m, B);
+        put_prog(m, 0, prog, UAM_ARRAY_LEN(prog));
+        uam_machine_reset(m, B);
         if (md != INTERP) {
-            CHECK(uam_exec_enable_jit(&m.exec), "jit available");
-            m.exec.chain = md >= JIT_CHAIN;
+            CHECK(uam_exec_enable_jit(uam_machine_exec(m, 0)), "jit available");
+            uam_machine_exec(m, 0)->chain = md >= JIT_CHAIN;
         }
-        alarm_exec = &m.exec;
+        alarm_exec = uam_machine_exec(m, 0);
         alarms = 0;
         struct sigaction sa, old;
         memset(&sa, 0, sizeof(sa));
@@ -577,16 +590,16 @@ static void test_async_stop(void)
         const struct itimerval every = { .it_interval = { 0, 20000 }, .it_value = { 0, 20000 } };
         const struct itimerval never = { { 0, 0 }, { 0, 0 } };
         setitimer(ITIMER_REAL, &every, NULL);
-        const uam_stop_reason why = uam_exec_run(&m.exec, 0);
+        const uam_stop_reason why = uam_exec_run(uam_machine_exec(m, 0), 0);
         setitimer(ITIMER_REAL, &never, NULL);
         sigaction(SIGALRM, &old, NULL);
-        CHECK(why == UAM_STOP_REQUEST && m.exec.stop_status == 9,
+        CHECK(why == UAM_STOP_REQUEST && uam_machine_exec(m, 0)->stop_status == 9,
               "%s: a signal handler's stop ends the run (why=%d)", mode_name[md], (int)why);
         CHECK(alarms <= 10, "%s: the stop is seen soon (after %d requests)", mode_name[md], (int)alarms);
         /* at an instruction boundary: maybe before the last pass's delay slot */
-        CHECK(gpr(&m, T0) > 0 && (gpr(&m, T1) == 3 * gpr(&m, T0) || gpr(&m, T1) + 3 == 3 * gpr(&m, T0)),
-              "%s: the loop ran up to the stop (%u, %u)", mode_name[md], gpr(&m, T0), gpr(&m, T1));
-        uam_machine_fini(&m);
+        CHECK(gpr(m, T0) > 0 && (gpr(m, T1) == 3 * gpr(m, T0) || gpr(m, T1) + 3 == 3 * gpr(m, T0)),
+              "%s: the loop ran up to the stop (%u, %u)", mode_name[md], gpr(m, T0), gpr(m, T1));
+        tm_free(m);
     }
 }
 
@@ -602,15 +615,15 @@ static void test_arena_recycle(void)
     uint64_t h[2] = { 0, 0 }, code = 0, chained = 0;
     for (int k = 0; k < 2; k++) {
         const mode md = k ? JIT_SMALL : INTERP;
-        uam_machine m;
+        uam_machine *m;
         tickdev *t = build(&m, md);
-        uam_exec_run(&m.exec, 30000000);
-        h[k] = state_hash(&m, t);
+        uam_exec_run(uam_machine_exec(m, 0), 30000000);
+        h[k] = state_hash(m, t);
         if (md == JIT_SMALL) {
-            code = m.exec.stats.code_bytes;
-            chained = m.exec.stats.blocks_chained;
+            code = uam_machine_exec(m, 0)->stats.code_bytes;
+            chained = uam_machine_exec(m, 0)->stats.blocks_chained;
         }
-        uam_machine_fini(&m);
+        tm_free(m);
     }
     CHECK(h[1] == h[0], "small arena: the same state as the interpreter");
     CHECK(code > 20 * (uint64_t)SMALL_ARENA, "small arena: recycled about %llu times",
