@@ -421,7 +421,7 @@ void cf_bounds_free(cf_bounds *bd)
 size_t cf_check_sites(uam_machine *m, const cf_sites *p, const uam_cov_site *sites,
                       FILE *log, unsigned max_report)
 {
-    uam_cpu *cpu = &m->cpu;
+    uam_cpu *cpu = uam_machine_cpu(m, 0);
     size_t match = 0, bad = 0;
     for (uint32_t i = 0; i < p->count; i++) {
         const cf_site *r = &p->rec[i];
@@ -436,7 +436,7 @@ size_t cf_check_sites(uam_machine *m, const cf_sites *p, const uam_cov_site *sit
                 ok = cpu->isa->translate(cpu, va, UAM_XLATE_DEBUG, &xl) == UAM_OK;
                 pa = xl.paddr;
             }
-            ok = ok && uam_bus_read(&m->bus, pa, 1, UAM_ACC_LE | UAM_ACC_DEBUG, &v) == UAM_OK;
+            ok = ok && uam_space_read(uam_machine_space(m), pa, 1, UAM_ACC_LE | UAM_ACC_DEBUG, &v) == UAM_OK;
             got[k] = (uint8_t)v;
         }
         if (ok && !memcmp(got, r->orig, r->len)) {

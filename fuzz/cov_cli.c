@@ -351,7 +351,8 @@ static uam_status cli_setup(void *st, uam_runner_setup *s, char *err, size_t err
         }
         return connect_brain(c, s, err, errlen);
     }
-    const unsigned aw = s->m->cpu.isa->addr_width;
+    const uam_isa *isa = uam_hart_isa(uam_machine_hart(s->m, 0));
+    const unsigned aw = isa->addr_width;
     const bool have_base0 = s->have_image || s->have_raw_base;
     const uint64_t image_base = s->have_image ? s->image.link_base : s->raw_base;
     uint64_t base0 = image_base;
@@ -377,7 +378,7 @@ static uam_status cli_setup(void *st, uam_runner_setup *s, char *err, size_t err
         if (c->scheme.model == CF_MODEL_SITE && c->pl.count > c->scheme.map_size)
             uam_log(UAM_LOG_WARN, "cov", "%u sites in a %u-byte map: site ids collide",
                     c->pl.count, c->scheme.map_size);
-        bool ok = cf_build_sites(&c->pl, bases, &c->scheme, aw, uam_isa_pc_state_bits(s->m->cpu.isa),
+        bool ok = cf_build_sites(&c->pl, bases, &c->scheme, aw, uam_isa_pc_state_bits(isa),
                                  &c->sites, err, errlen);
         ok = ok && cf_namer_init(&c->namer, &c->pl, c->sites);
         free(bases);
@@ -405,7 +406,7 @@ static uam_status cli_setup(void *st, uam_runner_setup *s, char *err, size_t err
             snprintf(err, errlen, "%s: %s", c->boundary_path, e);
             return UAM_ERR_INVALID;
         }
-        bool ok = cf_bounds_apply(&b, base0, aw, uam_isa_pc_state_bits(s->m->cpu.isa), &c->bounds,
+        bool ok = cf_bounds_apply(&b, base0, aw, uam_isa_pc_state_bits(isa), &c->bounds,
                                   e, sizeof(e));
         cf_markers_free(&b);
         if (!ok) {
@@ -444,7 +445,7 @@ static uam_status cli_attach(void *st, uam_machine *m, uam_fuzz *f)
 {
     cli *c = st;
     if (c->net)
-        cf_net_attach(c->net, f, m->cpu.isa->default_endian == UAM_ACC_BE);
+        cf_net_attach(c->net, f, uam_hart_isa(uam_machine_hart(m, 0))->default_endian == UAM_ACC_BE);
     if (c->loaded)
         uam_fuzz_set_boot_hook(f, boot_check, c);
     if (c->shm_path) {

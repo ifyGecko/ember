@@ -324,7 +324,7 @@ static void reset_hook(uam_machine *m, uam_reset_kind kind, void *ctx)
         f->prev_reset(m, kind, f->prev_reset_ctx);
     if (f->ph == PH_ITER) {
         f->reset = true;
-        uam_exec_stop(&m->exec, 0);
+        uam_machine_stop(m, 0);
     }
 }
 
@@ -429,7 +429,7 @@ uam_fuzz *uam_fuzz_create(uam_machine *m, const uam_fuzz_config *cfg, char *err,
             uam_fuzz_destroy(f);
             return NULL;
         }
-        uam_bus_set_digest(&m->bus, true);
+        uam_space_set_digest(uam_machine_space(m), true);
     }
     f->ncpus = uam_machine_ncpus(m);
     f->snap_last_pc = malloc(sizeof(uint64_t) * f->ncpus);
@@ -465,8 +465,7 @@ uam_fuzz *uam_fuzz_create(uam_machine *m, const uam_fuzz_config *cfg, char *err,
     }
     f->prev_reset = m->on_reset;
     f->prev_reset_ctx = m->on_reset_ctx;
-    m->on_reset = reset_hook;
-    m->on_reset_ctx = f;
+    uam_machine_set_reset_hook(m, reset_hook, f);
     return f;
 }
 
@@ -483,10 +482,8 @@ void uam_fuzz_destroy(uam_fuzz *f)
         uam_machine_remove_pc_hook(m, f->crash_pcs[i], crash_hook, f);
     uam_machine_remove_exc_hook(m, f->exc_hook_id);   /* only its own: a board's stay */
     uam_machine_remove_irq_hook(m, f->irq_hook_id);
-    if (m->on_reset == reset_hook) {
-        m->on_reset = f->prev_reset;
-        m->on_reset_ctx = f->prev_reset_ctx;
-    }
+    if (m->on_reset == reset_hook)
+        uam_machine_set_reset_hook(m, f->prev_reset, f->prev_reset_ctx);
     if (f->has_cov)
         uam_machine_set_coverage(m, NULL, 0, NULL, NULL, 0);
     if (f->cmp_modes)
@@ -513,7 +510,7 @@ void uam_fuzz_destroy(uam_fuzz *f)
     free(f->uninit_seen);
     if (f->uninit) {
         uam_machine_uninit_disarm(m);
-        uam_bus_set_digest(&m->bus, false);
+        uam_space_set_digest(uam_machine_space(m), false);
     }
     free(f);
 }
@@ -630,7 +627,7 @@ uam_status uam_fuzz_mmio_deliver(void *ctx, uam_machine *m, const uint8_t *data,
 /* Copy bytes to guest virtual memory, a page at a time through the ISA's translation. */
 static uam_status write_virt(uam_machine *m, uint64_t va, const uint8_t *data, size_t len)
 {
-    uam_cpu *cpu = &m->cpu;
+    uam_cpu *cpu = uam_machine_cpu(m, 0);
     while (len) {
         size_t chunk = UAM_PAGE_SIZE - (va & (UAM_PAGE_SIZE - 1));
         if (chunk > len)
@@ -642,7 +639,7 @@ static uam_status write_virt(uam_machine *m, uint64_t va, const uint8_t *data, s
                 return UAM_ERR_XLATE;
             pa = xl.paddr;
         }
-        uam_status st = uam_bus_dma_write(&m->bus, pa, data, chunk);
+        uam_status st = uam_space_dma_write(uam_machine_space(m), pa, data, chunk);
         if (st != UAM_OK)
             return st;
         va += chunk;
@@ -680,7 +677,7 @@ static void mem_disarm(mem_route *r, uam_machine *m)
 
 /* The input's legitimate extent: its length, or what its length field says. false: the
  * field is not in the input (no after zone this time). */
-static bool extent(const mem_route *r, const uam_machine *m, const uint8_t *data, size_t len,
+static bool extent(const mem_route *r, uam_machine *m, const uint8_t *data, size_t len,
                    uint64_t *L)
 {
     if (!r->extent) {
@@ -690,7 +687,8 @@ static bool extent(const mem_route *r, const uam_machine *m, const uint8_t *data
     if (r->ext_off + r->ext_sz > len)
         return false;
     bool be = r->ext_order == ORDER_BE
-           || (r->ext_order == ORDER_CPU && (m->cpu.isa->default_endian & UAM_ACC_BE));
+           || (r->ext_order == ORDER_CPU
+               && (uam_hart_isa(uam_machine_hart(m, 0))->default_endian & UAM_ACC_BE));
     uint64_t field = 0;
     for (unsigned i = 0; i < r->ext_sz; i++)
         field |= (uint64_t)data[r->ext_off + i] << (be ? 8 * (r->ext_sz - 1 - i) : 8 * i);
@@ -737,7 +735,7 @@ static uam_status mem_deliver(void *ctx, uam_machine *m, const uint8_t *data, si
     uam_status st = write_virt(m, r->addr, data, len);
     if (st == UAM_OK && r->has_len) {
         uint8_t w[4];
-        bool be = m->cpu.isa->default_endian & UAM_ACC_BE;
+        bool be = uam_hart_isa(uam_machine_hart(m, 0))->default_endian & UAM_ACC_BE;
         for (int i = 0; i < 4; i++)
             w[i] = (uint8_t)((uint32_t)len >> (be ? 24 - 8 * i : 8 * i));
         st = write_virt(m, r->len_addr, w, 4);
@@ -922,23 +920,22 @@ uam_status uam_fuzz_boot(uam_fuzz *f, uam_fuzz_result *r)
     clear_flags(f);
     f->boot_arrivals = 0;
     uint64_t ic0 = uam_machine_icount(m);
-    f->hit_cpu = &m->cpu;
-    if (is_begin(f, m->cpu.pc)) {
+    uam_hart *hart0 = uam_machine_hart(m, 0);
+    f->hit_cpu = uam_machine_cpu(m, 0);
+    if (is_begin(f, uam_hart_pc(hart0))) {
         /* Already there (e.g. resumed from a snapshot taken at begin): an arrival whose
          * hook must not run again when the hart starts. */
-        count_marker(f, &m->cpu, m->cpu.pc);
+        count_marker(f, uam_machine_cpu(m, 0), uam_hart_pc(hart0));
         if (f->boot_arrivals++ >= f->cfg.begin_skip) {
             f->at_begin = true;
             r->stop = UAM_STOP_HOOK;
         } else {
-            m->exec.hook_fired = true;
-            m->exec.hook_fired_pc = m->cpu.pc;
-            m->exec.hook_fired_icount = m->cpu.icount;
+            uam_hart_skip_hooks_here(hart0);
         }
     }
     if (!f->at_begin) {
         f->ph = PH_BOOT;
-        r->stop = uam_exec_run(&m->exec, f->cfg.boot_insns);
+        r->stop = uam_machine_run(m, f->cfg.boot_insns);
         f->ph = PH_IDLE;
     }
     r->pc = f->hit_cpu->pc;
@@ -954,10 +951,7 @@ uam_status uam_fuzz_boot(uam_fuzz *f, uam_fuzz_result *r)
     }
     /* The hooks have run for this arrival at begin: iterations start past them, in the
      * snapshot as well, so begin-only mode does not end an iteration at its first pc. */
-    uam_exec *hx = uam_machine_exec(m, f->hit_cpu->hartid);
-    hx->hook_fired = true;
-    hx->hook_fired_pc = f->hit_cpu->pc;
-    hx->hook_fired_icount = f->hit_cpu->icount;
+    uam_hart_skip_hooks_here(uam_machine_hart(m, f->hit_cpu->hartid));
     uam_status st = f->boot_fn ? f->boot_fn(f->boot_ctx, f, m) : UAM_OK;
     if (st != UAM_OK)
         return st;
@@ -1033,9 +1027,9 @@ static void classify(uam_fuzz *f, uam_fuzz_result *r)
     case UAM_STOP_HALT:
         /* The firmware stopped the machine (a test finisher, a halt): a clean end of
          * the iteration with status 0, an assertion otherwise. */
-        if (m->exec.stop_status != 0) {
+        if (uam_machine_stop_status(m) != 0) {
             r->verdict = UAM_FUZZ_CRASH_ORACLE;
-            r->detail = (uint64_t)m->exec.stop_status;
+            r->detail = (uint64_t)uam_machine_stop_status(m);
         }
         return;
     case UAM_STOP_INSN_LIMIT:
@@ -1077,7 +1071,7 @@ static uint64_t fp_mix(uint64_t h, uint64_t v)
  * order it set them, with their counts. */
 static uninit_fp fingerprint(const uam_fuzz *f, const uam_fuzz_result *r)
 {
-    uninit_fp fp = { r->verdict, r->detail, r->insns, 0, f->m->bus.dev_digest };
+    uninit_fp fp = { r->verdict, r->detail, r->insns, 0, uam_space_digest(uam_machine_space(f->m)) };
     uint64_t h = UINT64_C(0x1337c0d3);
     if (!f->touched.overflow) {
         for (uint32_t i = 0; i < f->touched.n; i++)
@@ -1189,13 +1183,13 @@ static void uninit_check(uam_fuzz *f, const uint8_t *data, size_t len, uam_fuzz_
             }
         }
         clear_flags(f);
-        uam_bus_set_digest(&m->bus, true);
+        uam_space_set_digest(uam_machine_space(m), true);
         if (f->deliver(f->deliver_ctx, m, data, len) == UAM_OK) {
             const uint64_t ic0 = uam_machine_icount(m);
-            f->hit_cpu = &m->cpu;
+            f->hit_cpu = uam_machine_cpu(m, 0);
             f->guard_hits0 = uam_machine_guard_hits(m);
             f->ph = PH_ITER;
-            r2.stop = uam_exec_run(&m->exec, f->cfg.iter_insns);
+            r2.stop = uam_machine_run(m, f->cfg.iter_insns);
             f->ph = PH_IDLE;
             if (r2.stop == UAM_STOP_GUARD && uam_machine_guard_last_hit(m))
                 f->hit_cpu = uam_machine_cpu(m, uam_machine_guard_last_hit(m)->cpu);
@@ -1270,7 +1264,7 @@ uam_status uam_fuzz_run_one(uam_fuzz *f, const uint8_t *data, size_t len, uam_fu
         return st;
     }
     if (f->uninit)
-        uam_bus_set_digest(&m->bus, true);   /* what the devices are sent, from here on */
+        uam_space_set_digest(uam_machine_space(m), true);   /* what the devices are sent, from here on */
     clear_map(f);
     uam_cov_reset_prev(&f->cov);
     f->cov.last_pc = f->snap_last_pc[0];
@@ -1294,7 +1288,7 @@ uam_status uam_fuzz_run_one(uam_fuzz *f, const uint8_t *data, size_t len, uam_fu
     if (st == UAM_ERR_REJECTED) {
         /* The input's fault, not the harness's: nothing ran, the next input goes on. */
         r->verdict = UAM_FUZZ_REJECTED;
-        r->pc = m->cpu.pc;
+        r->pc = uam_hart_pc(uam_machine_hart(m, 0));
         if (log_cmp) {
             uam_cmp_set_logging(f->cmp, false);
             uam_machine_cmp_attach(m, false);
@@ -1311,10 +1305,10 @@ uam_status uam_fuzz_run_one(uam_fuzz *f, const uint8_t *data, size_t len, uam_fu
         return st;
     }
     uint64_t ic0 = uam_machine_icount(m);
-    f->hit_cpu = &m->cpu;
+    f->hit_cpu = uam_machine_cpu(m, 0);
     f->guard_hits0 = uam_machine_guard_hits(m);
     f->ph = PH_ITER;
-    r->stop = uam_exec_run(&m->exec, f->cfg.iter_insns);
+    r->stop = uam_machine_run(m, f->cfg.iter_insns);
     f->ph = PH_IDLE;
     if (log_cmp) {
         uam_cmp_set_logging(f->cmp, false);
@@ -1388,7 +1382,8 @@ const uam_cmp_entry *uam_fuzz_cmp_log(const uam_fuzz *f, size_t *n, uint64_t *dr
 void uam_fuzz_get_info(const uam_fuzz *f, uam_fuzz_info *info)
 {
     *info = (uam_fuzz_info){ .map_size = f->cfg.map_size, .scheme = f->scheme,
-                             .arch = f->m->cpu.isa->name, .isa = f->m->cpu.isa->name };
+                             .arch = uam_hart_isa(uam_machine_hart(f->m, 0))->name,
+                             .isa = uam_hart_isa(uam_machine_hart(f->m, 0))->name };
 }
 
 uam_status uam_fuzz_run(uam_fuzz *f, const uam_fuzz_frontend *fe, void *ctx)
@@ -1546,7 +1541,7 @@ const uam_fuzz_stats  *uam_fuzz_get_stats(const uam_fuzz *f) { return &f->stats;
 void uam_fuzz_abort(uam_fuzz *f)
 {
     f->aborted = 1;
-    uam_exec_stop(&f->m->exec, 130);
+    uam_machine_stop(f->m, 130);
 }
 
 bool uam_fuzz_aborted(const uam_fuzz *f) { return f->aborted; }
