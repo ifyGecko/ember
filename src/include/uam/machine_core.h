@@ -63,7 +63,7 @@ struct uam_machine {
     uam_machine_reset_hook on_reset;
     void                  *on_reset_ctx;
     void       *board_data;              /* board-private state, if any */
-    void      (*board_fini)(uam_machine *m); /* frees board_data; runs before devices */
+    uam_board_fini_fn board_fini;        /* frees board_data; runs before devices */
     /* Snapshots (snapshot.h). */
     uam_state_part *state_parts;         /* registered with uam_machine_add_state */
     uint32_t        n_state_parts, cap_state_parts;
@@ -94,7 +94,7 @@ struct uam_machine {
     /* Commands a board offered a monitor not created yet (uam_monitor_offer_command), and
      * what frees them with the machine (set by the monitor; NULL: none offered). */
     void              *monitor_offers;
-    void             (*monitor_offers_fini)(uam_machine *m);
+    uam_board_fini_fn  monitor_offers_fini;
 };
 
 /* The core objects behind the machine's bricks. */

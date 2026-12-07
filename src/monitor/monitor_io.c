@@ -465,8 +465,8 @@ static void cmd_input(uam_monitor_call *c, void *ctx)
     mon_io *io = IO(ctx);
     uam_machine *m = io->m;
     if (uam_monitor_argc(c) == 1) {
-        for (uint32_t i = 0; i < m->n_inputs; i++)
-            uam_monitor_print(c, "%s", m->inputs[i].name);
+        for (uint32_t i = 0; i < uam_machine_ninputs(m); i++)
+            uam_monitor_print(c, "%s", uam_machine_input_at(m, i)->name);
         return;
     }
     if (uam_monitor_argc(c) != 3) {

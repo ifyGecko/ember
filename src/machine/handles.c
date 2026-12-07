@@ -34,6 +34,7 @@ const uam_isa *uam_hart_isa(const uam_hart *h)    { return h->cpu->isa; }
 uint64_t       uam_hart_pc(const uam_hart *h)     { return h->cpu->pc; }
 void           uam_hart_set_pc(uam_hart *h, uint64_t pc) { uam_cpu_set_pc(h->cpu, pc); }
 uint64_t       uam_hart_icount(const uam_hart *h) { return h->cpu->icount; }
+bool           uam_hart_waiting(const uam_hart *h) { return h->cpu->waiting; }
 
 /* The register `name` of the ISA's debugger view, if it is at most 64 bits wide. */
 static const uam_gdb_arch *reg_find(const uam_hart *h, const char *name, unsigned *regno)

@@ -42,6 +42,10 @@ typedef enum uam_stop_reason {
     UAM_STOP_UNMAPPED,    /* an access nothing decodes (the unknown-MMIO stop policy) */
 } uam_stop_reason;
 
+/* The livelock bound a machine starts with (uam_machine_set_max_stall): rounds in which
+ * timers fire and no instruction retires before a run stops with UAM_STOP_LIVELOCK. */
+#define UAM_DEFAULT_MAX_STALL (UINT64_C(1) << 22)
+
 const char *uam_stop_reason_str(uam_stop_reason r);
 /* "load-fault", "trap", ...: the name the traces and the replay verdicts give a kind. */
 const char *uam_exc_kind_str(uam_exc_kind k);
@@ -175,6 +179,9 @@ uint64_t       uam_hart_pc(const uam_hart *h);
 void           uam_hart_set_pc(uam_hart *h, uint64_t pc);
 /* Instructions the hart has issued. */
 uint64_t       uam_hart_icount(const uam_hart *h);
+/* The hart waits for an interrupt (WFI, HLT, ...; an x86 application processor before
+ * its startup IPI). */
+bool           uam_hart_waiting(const uam_hart *h);
 /* A register by the name the ISA's debugger view gives it ("a0", "r3", "eax", "pc": see
  * uam_isa_reg_by_name), up to 64 bits wide. UAM_ERR_INVALID: the ISA has no such
  * register, or it is wider. */

@@ -23,7 +23,6 @@
 #include "uam/debug.h"
 #include "uam/gdbstub.h"
 #include "uam/guard.h"
-#include "uam/machine_core.h"   /* uam_machine_exec: a stop request alone, a status alone */
 
 #define PKT_MAX   0x4000u
 #define MAX_BP    64u
@@ -307,7 +306,7 @@ static void watch_cb(void *ctx, uint64_t addr, unsigned size, bool is_write, uin
         /* the processor whose access this is */
         g->stop_cpu = uam_machine_current_cpu(g->m);
         /* Stop after this instruction, without touching the guest's stop status. */
-        uam_machine_exec(g->m, 0)->stop_request = true;
+        uam_machine_request_stop(g->m);
         uam_cpu_request_exit(uam_machine_cpu(g->m, g->stop_cpu));
         return;
     }
@@ -531,9 +530,9 @@ static void thread_info(uam_gdb *g, const char *id)
         put_packet(g, "E01");
         return;
     }
-    const uam_cpu *cpu = uam_machine_cpu(g->m, (unsigned)t);
+    const uam_hart *h = uam_machine_hart(g->m, (unsigned)t);
     char text[48];
-    snprintf(text, sizeof(text), "cpu %ld%s", t, cpu->waiting ? " (waiting)" : "");
+    snprintf(text, sizeof(text), "cpu %ld%s", t, uam_hart_waiting(h) ? " (waiting)" : "");
     char *o = g->out;
     for (const char *c = text; *c; c++) {
         *o++ = hexd[(*c >> 4) & 15];
@@ -701,7 +700,7 @@ uam_stop_reason uam_gdb_serve(uam_gdb *g, uint64_t max_insns)
         }
         case 'k':
             clear_points(g);
-            uam_machine_exec(g->m, 0)->stop_status = 130;
+            uam_machine_set_stop_status(g->m, 130);
             return UAM_STOP_REQUEST;
         case 'D':
             put_packet(g, "OK");

@@ -1976,7 +1976,7 @@ static void test_wait_livelock(void)
     m = wait_machine(&r, 7);
     why = uam_exec_run(uam_machine_exec(m, 0), 0);
     EQ64(why, UAM_STOP_LIVELOCK, "default max_stall ends an unbounded run");
-    EQ64(r.fires, UAM_EXEC_DEFAULT_MAX_STALL, "after the default stall budget");
+    EQ64(r.fires, UAM_DEFAULT_MAX_STALL, "after the default stall budget");
     tm_free(m);
 
     /* A virtual-time budget stops exactly at max_time. */

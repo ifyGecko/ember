@@ -1377,7 +1377,7 @@ static int run_main(int argc, char **argv, const ext_set *es)
     bool have_snap_at = false;
     char *uart_input_spec = NULL;
     uint64_t raw_base = 0, entry = 0, max_insns = 0, trace_lo = 0, trace_hi = 0, trace_after = 0;
-    uint64_t max_ticks = 0, max_stall = UAM_EXEC_DEFAULT_MAX_STALL;
+    uint64_t max_ticks = 0, max_stall = UAM_DEFAULT_MAX_STALL;
     uint32_t quantum = 0;
     uint64_t realtime_tps = 0;
     log_pc_ctx *log_hits = NULL;
@@ -2087,38 +2087,41 @@ static int run_main(int argc, char **argv, const ext_set *es)
     }
 
     /* Zeroed, because a board may refuse its options before uam_machine_init. */
-    uam_machine m;
-    memset(&m, 0, sizeof(m));
-    uam_status st = board->build(&m, &cfg);
+    uam_machine *m = uam_machine_new();
+    if (!m) {
+        fprintf(stderr, "uam-run: out of memory\n");
+        goto out_host;
+    }
+    uam_status st = board->build(m, &cfg);
     if (st != UAM_OK) {
         fprintf(stderr, "uam-run: building board '%s' failed: %s\n", board_name, uam_status_str(st));
-        uam_machine_fini(&m);
+        uam_machine_free(m);
         goto out_host;
     }
     /* The nodes get the machine's clock, and their state a place in its snapshots,
      * before anything runs or a snapshot is loaded. */
     for (unsigned k = 0; k < n_link_nodes; k++) {
-        uam_status ls = uam_link_node_bind(link_nodes[k], &m, link_tick_hz ? link_tick_hz
+        uam_status ls = uam_link_node_bind(link_nodes[k], m, link_tick_hz ? link_tick_hz
                                                                            : realtime_tps);
         if (ls != UAM_OK) {
             fprintf(stderr, "uam-run: cannot set up link node %s: %s\n",
                     uam_link_node_name(link_nodes[k]), uam_status_str(ls));
-            uam_machine_fini(&m);
+            uam_machine_free(m);
             goto out_host;
         }
-        uam_link_node_set_lost_handler(link_nodes[k], on_link_lost, &m);
+        uam_link_node_set_lost_handler(link_nodes[k], on_link_lost, m);
     }
     if (fuzz_uninit) {
         /* Before anything runs or a snapshot is loaded: the written-page record is part of a
          * snapshot made with it, and the first stores to each page have to be seen. */
-        uam_status us = uam_machine_uninit_enable(&m, fuzz_uninit_pattern);
+        uam_status us = uam_machine_uninit_enable(m, fuzz_uninit_pattern);
         if (us != UAM_OK) {
             fprintf(stderr, "uam-run: cannot turn --fuzz-uninit on: %s\n", uam_status_str(us));
-            uam_machine_fini(&m);
+            uam_machine_free(m);
             goto out_host;
         }
         for (unsigned i = 0; i < n_uninit_excl; i++)
-            uam_machine_uninit_exclude(&m, uninit_excl[i].lo, uninit_excl[i].len);
+            uam_machine_uninit_exclude(m, uninit_excl[i].lo, uninit_excl[i].len);
     }
     /* An option the board never asked for is a mistake (a misspelt key, one of another
      * board's): refuse it, as a run that ignores it would be taken for one that honours it. */
@@ -2126,7 +2129,7 @@ static int run_main(int argc, char **argv, const ext_set *es)
         if (!opt_read[i]) {
             fprintf(stderr, "uam-run: board '%s' has no option '%s' (-o %s=%s)\n", board_name,
                     options[i].key, options[i].key, options[i].value);
-            uam_machine_fini(&m);
+            uam_machine_free(m);
             rc = 2;
             goto out_host;
         }
@@ -2142,17 +2145,17 @@ static int run_main(int argc, char **argv, const ext_set *es)
     if (unknown_stop) {
         /* Not one of the machine's devices: no snapshot state, and the runner frees it. */
         if (!(su = calloc(1, sizeof(*su)))) {
-            uam_machine_fini(&m);
+            uam_machine_free(m);
             goto out_host;
         }
         uam_device_init(&su->dev, &stop_unmapped_ops, "unmapped");
-        su->m = &m;
-        uam_space_set_unmapped(uam_machine_space(&m), &su->dev);
+        su->m = m;
+        uam_space_set_unmapped(uam_machine_space(m), &su->dev);
     }
     if (mmio_input_path || mmio_input_rule) {
         if (mmio_input_path && !read_file(mmio_input_path, &mmio_input_data, &mmio_input_len)) {
             fprintf(stderr, "uam-run: cannot read --mmio-input %s\n", mmio_input_path);
-            uam_machine_fini(&m);
+            uam_machine_free(m);
             goto out_host;
         }
         if (!mmio_input_path && !fuzzing)
@@ -2161,7 +2164,7 @@ static int run_main(int argc, char **argv, const ext_set *es)
             fprintf(stderr, "uam-run: --mmio-input is unused: no --mmio-rule has policy 'input'\n");
         mmio_input = uam_mmio_input_create();
         if (!mmio_input) {
-            uam_machine_fini(&m);
+            uam_machine_free(m);
             goto out_host;
         }
         uam_mmio_input_set(mmio_input, mmio_input_data, mmio_input_len);
@@ -2169,39 +2172,39 @@ static int run_main(int argc, char **argv, const ext_set *es)
             uam_mmio_input_on_exhausted(mmio_input, on_mmio_input_exhausted, mmio_input);
     }
     if (n_mmio_rules || mmio_input) {
-        st = uam_board_add_mmio_rules(&m, mmio_rules, n_mmio_rules, mmio_input);
+        st = uam_board_add_mmio_rules(m, mmio_rules, n_mmio_rules, mmio_input);
         if (st != UAM_OK) {
             fprintf(stderr, "uam-run: --mmio-rule: %s\n", uam_status_str(st));
-            uam_machine_fini(&m);
+            uam_machine_free(m);
             goto out_host;
         }
     }
     if (show_map) {
         fprintf(stderr, "bus map of '%s':\n", board_name);
-        uam_space_dump_map(uam_machine_space(&m), stderr);
+        uam_space_dump_map(uam_machine_space(m), stderr);
     }
 
     uam_image_info info = { 0 };
     if (image) {
-        st = uam_load_image(uam_machine_space(&m), uam_machine_hart(&m, 0), image,
-                            have_raw_base ? raw_base : uam_machine_reset_pc(&m), &info);
+        st = uam_load_image(uam_machine_space(m), uam_machine_hart(m, 0), image,
+                            have_raw_base ? raw_base : uam_machine_reset_pc(m), &info);
         if (st != UAM_OK) {
             fprintf(stderr, "uam-run: loading %s failed: %s\n", image, uam_status_str(st));
-            uam_machine_fini(&m);
+            uam_machine_free(m);
             goto out_host;
         }
-        uam_machine_reset(&m, have_entry ? entry : info.entry);
+        uam_machine_reset(m, have_entry ? entry : info.entry);
     } else if (have_entry) {
-        uam_machine_reset(&m, entry);
+        uam_machine_reset(m, entry);
     }
     if (!resolve_syms(&syms, image)) {
-        uam_machine_fini(&m);
+        uam_machine_free(m);
         goto out_host;
     }
     /* The --on rules, before a snapshot is loaded: it may hold their counts. */
     if (n_rule_args) {
         char rerr[768];
-        bool ok = (rules = uam_rules_create(&m, "run")) != NULL;
+        bool ok = (rules = uam_rules_create(m, "run")) != NULL;
         if (!ok)
             fprintf(stderr, "uam-run: out of memory\n");
         else
@@ -2220,7 +2223,7 @@ static int run_main(int argc, char **argv, const ext_set *es)
             }
         }
         if (!ok) {
-            uam_machine_fini(&m);
+            uam_machine_free(m);
             goto out_host;
         }
     }
@@ -2228,18 +2231,18 @@ static int run_main(int argc, char **argv, const ext_set *es)
     if (n_return_ok && !guard_returns)
         fprintf(stderr, "uam-run: --return-ok does nothing without --guard-returns\n");
     if (guard_returns || backtrace) {
-        st = guard_returns ? uam_machine_guard_returns(&m, true, returns_action)
-                           : uam_machine_track_calls(&m, true);
+        st = guard_returns ? uam_machine_guard_returns(m, true, returns_action)
+                           : uam_machine_track_calls(m, true);
         for (unsigned i = 0; st == UAM_OK && guard_returns && i < n_return_ok; i++)
-            st = uam_machine_add_return_site(&m, return_ok[i]);
+            st = uam_machine_add_return_site(m, return_ok[i]);
         if (st != UAM_OK) {
             fprintf(stderr, "uam-run: cannot turn call tracking on\n");
-            uam_machine_fini(&m);
+            uam_machine_free(m);
             goto out_host;
         }
         if (backtrace) {
             g_bt.on = true;
-            g_bt.mask = ~uam_isa_pc_state_bits(uam_hart_isa(uam_machine_hart(&m, 0)));
+            g_bt.mask = ~uam_isa_pc_state_bits(uam_hart_isa(uam_machine_hart(m, 0)));
             g_bt.tab = image ? uam_elf_symtab(image) : NULL;
         }
     }
@@ -2249,11 +2252,11 @@ static int run_main(int argc, char **argv, const ext_set *es)
         if (st == UAM_OK) {
             uam_snapshot_info si;
             uam_snapshot_get_info(snap, &si);
-            st = uam_snapshot_restore(&m, snap);
+            st = uam_snapshot_restore(m, snap);
             if (st == UAM_OK)
                 fprintf(stderr, "uam-run: resumed from %s at pc 0x%llx (icount %llu)\n", load_snap,
                         (unsigned long long)si.pc, (unsigned long long)si.icount);
-            uam_snapshot_forget(&m, snap);
+            uam_snapshot_forget(m, snap);
             uam_snapshot_free(snap);
         }
         if (st != UAM_OK) {
@@ -2266,63 +2269,63 @@ static int run_main(int argc, char **argv, const ext_set *es)
                             "with)\n");
                     break;
                 }
-            uam_machine_fini(&m);
+            uam_machine_free(m);
             goto out_host;
         }
     }
 
     if (trace_fp) {
-        uam_hart_set_trace_out(uam_machine_hart(&m, 0), trace_fp);
-        uam_machine_set_guard_log(&m, trace_fp);
+        uam_hart_set_trace_out(uam_machine_hart(m, 0), trace_fp);
+        uam_machine_set_guard_log(m, trace_fp);
         if (rules)
             uam_rules_set_log(rules, trace_fp);
     }
-    if (history && uam_machine_set_history(&m, history) != UAM_OK) {
+    if (history && uam_machine_set_history(m, history) != UAM_OK) {
         fprintf(stderr, "uam-run: out of memory for --history %u\n", (unsigned)history);
-        uam_machine_fini(&m);
+        uam_machine_free(m);
         goto out_host;
     }
-    uam_hart_set_trace(uam_machine_hart(&m, 0), trace);
+    uam_hart_set_trace(uam_machine_hart(m, 0), trace);
     /* --trace-after compares with the absolute instruction count, which a snapshot
      * restores; +N is relative to where this run starts. */
-    uint64_t start_icount = uam_hart_icount(uam_machine_hart(&m, 0));
+    uint64_t start_icount = uam_hart_icount(uam_machine_hart(m, 0));
     if (trace_after_rel)
         trace_after += start_icount;
     else if (load_snap && (trace || rt.flags) && trace_after && trace_after <= start_icount)
         fprintf(stderr, "uam-run: --trace-after %llu is before the snapshot (icount %llu): tracing "
                 "starts at once; --trace-after +N counts from the snapshot\n",
                 (unsigned long long)trace_after, (unsigned long long)start_icount);
-    uam_hart_set_trace_range(uam_machine_hart(&m, 0), trace_lo, trace_hi, trace_after);
+    uam_hart_set_trace_range(uam_machine_hart(m, 0), trace_lo, trace_hi, trace_after);
     rt.after = (trace_after || trace_after_rel) ? trace_after : 0;
-    rtrace_attach(&rt, &m, console, uam_hart_trace_out(uam_machine_hart(&m, 0)));
+    rtrace_attach(&rt, m, console, uam_hart_trace_out(uam_machine_hart(m, 0)));
     if (rt.flags & RT_LINK)
         for (unsigned k = 0; k < n_link_nodes; k++)
             uam_link_node_set_tap(link_nodes[k], rtrace_link, &rt);
-    uam_hart_set_verify(uam_machine_hart(&m, 0), verify);
-    uam_hart_set_optimize(uam_machine_hart(&m, 0), optimize);
-    uam_hart_set_chain(uam_machine_hart(&m, 0), chain);
-    if (use_jit && !uam_hart_enable_jit(uam_machine_hart(&m, 0)))
+    uam_hart_set_verify(uam_machine_hart(m, 0), verify);
+    uam_hart_set_optimize(uam_machine_hart(m, 0), optimize);
+    uam_hart_set_chain(uam_machine_hart(m, 0), chain);
+    if (use_jit && !uam_hart_enable_jit(uam_machine_hart(m, 0)))
         fprintf(stderr, "uam-run: the JIT is unavailable on this host; using the interpreter\n");
-    uam_hart_set_max_block_insns(uam_machine_hart(&m, 0), block_insns);   /* 0: the default */
+    uam_hart_set_max_block_insns(uam_machine_hart(m, 0), block_insns);   /* 0: the default */
     log_hits = calloc(log_pcs.n ? log_pcs.n : 1, sizeof(*log_hits));
     bool hooks_ok = log_hits != NULL;
     for (unsigned i = 0; hooks_ok && i < log_pcs.n; i++) {
-        if (log_pc_regs_text[i] && !log_pc_regs(&log_hits[i], uam_hart_isa(uam_machine_hart(&m, 0)),
+        if (log_pc_regs_text[i] && !log_pc_regs(&log_hits[i], uam_hart_isa(uam_machine_hart(m, 0)),
                                                 log_pc_regs_text[i], log_pcs.pc[i])) {
-            uam_machine_fini(&m);
+            uam_machine_free(m);
             rc = 2;
             goto out_host;
         }
-        hooks_ok = uam_machine_add_pc_hook(&m, log_pcs.pc[i], log_pc_hook, &log_hits[i]) == UAM_OK;
+        hooks_ok = uam_machine_add_pc_hook(m, log_pcs.pc[i], log_pc_hook, &log_hits[i]) == UAM_OK;
     }
-    snap_at snap_hook = { .m = &m, .path = save_snap };
+    snap_at snap_hook = { .m = m, .path = save_snap };
     if (hooks_ok && have_snap_at)
-        hooks_ok = uam_machine_add_pc_hook(&m, snap_at_pc, snapshot_at_hook, &snap_hook) == UAM_OK;
+        hooks_ok = uam_machine_add_pc_hook(m, snap_at_pc, snapshot_at_hook, &snap_hook) == UAM_OK;
     for (unsigned i = 0; hooks_ok && i < break_pcs.n; i++)
-        hooks_ok = uam_machine_add_pc_hook(&m, break_pcs.pc[i], break_hook, NULL) == UAM_OK;
+        hooks_ok = uam_machine_add_pc_hook(m, break_pcs.pc[i], break_hook, NULL) == UAM_OK;
     if (!hooks_ok) {
         fprintf(stderr, "uam-run: cannot install the --log-pc/--break/--snapshot-at hooks\n");
-        uam_machine_fini(&m);
+        uam_machine_free(m);
         goto out_host;
     }
     if (rules) {
@@ -2330,19 +2333,19 @@ static int run_main(int argc, char **argv, const ext_set *es)
         char rerr[512];
         if (uam_rules_arm(rules, rerr, sizeof(rerr)) != UAM_OK) {
             fprintf(stderr, "uam-run: --on: %s\n", rerr);
-            uam_machine_fini(&m);
+            uam_machine_free(m);
             goto out_host;
         }
     }
     for (unsigned i = 0; i < n_guards; i++) {
         char gerr[256];
-        if (uam_machine_add_guard_text(&m, guard_texts[i], guard_dflt[i], gerr, sizeof(gerr)) < 0) {
+        if (uam_machine_add_guard_text(m, guard_texts[i], guard_dflt[i], gerr, sizeof(gerr)) < 0) {
             fprintf(stderr, "uam-run: cannot arm '%s': %s\n", guard_texts[i], gerr);
-            uam_machine_fini(&m);
+            uam_machine_free(m);
             goto out_host;
         }
     }
-    uam_runner_setup xs = { .m = &m, .have_image = image != NULL, .image = info,
+    uam_runner_setup xs = { .m = m, .have_image = image != NULL, .image = info,
                             .have_raw_base = have_raw_base, .raw_base = raw_base,
                             .image_path = image, .cov_blocks = cov_blocks,
                             .map_size_option = cov_map_size_given ? (uint32_t)cov_map_size : 0 };
@@ -2353,7 +2356,7 @@ static int run_main(int argc, char **argv, const ext_set *es)
         char err[512] = "";
         if (es->ext[e]->setup(es->st[e], &one, err, sizeof(err)) != UAM_OK) {
             fprintf(stderr, "uam-run: %s: %s\n", es->ext[e]->name, err);
-            uam_machine_fini(&m);
+            uam_machine_free(m);
             goto out_host;
         }
         if (one.sites) {
@@ -2399,14 +2402,14 @@ static int run_main(int argc, char **argv, const ext_set *es)
         cov_map = calloc(1, cov_map_size);
         uam_cov_state_init(&cov_state, cov_map, (uint32_t)cov_map_size, &xs.history);
         cov_state.skip_repeat = xs.skip_repeats;
-        if (!cov_map || uam_machine_set_coverage(&m, xs.sites, xs.n_sites, &cov_state, err,
+        if (!cov_map || uam_machine_set_coverage(m, xs.sites, xs.n_sites, &cov_state, err,
                                                  sizeof(err)) != UAM_OK) {
             fprintf(stderr, "uam-run: cannot enable coverage: %s\n", err);
-            uam_machine_fini(&m);
+            uam_machine_free(m);
             goto out_host;
         }
-        for (unsigned i = 0; xs.namer && i < uam_machine_ncpus(&m); i++)
-            uam_cov_pass_set_namer(uam_hart_cov_pass(uam_machine_hart(&m, i)), xs.namer,
+        for (unsigned i = 0; xs.namer && i < uam_machine_ncpus(m); i++)
+            uam_cov_pass_set_namer(uam_hart_cov_pass(uam_machine_hart(m, i)), xs.namer,
                                    xs.namer_ctx);
     }
     if (cov_blocks && !fuzzing) {
@@ -2417,10 +2420,10 @@ static int run_main(int argc, char **argv, const ext_set *es)
         const uam_cov_block_opts bo = { .mask = (uint32_t)cov_map_size - 1, .ranges = xs.ranges,
                                         .n_ranges = xs.n_ranges, .splits = true,
                                         .contexts = xs.contexts };
-        if (!cov_map || (xs.block_scheme ? uam_machine_set_block_coverage_ex(&m, &cov_state, &bo)
-                                         : uam_machine_set_block_coverage(&m, &cov_state)) != UAM_OK) {
+        if (!cov_map || (xs.block_scheme ? uam_machine_set_block_coverage_ex(m, &cov_state, &bo)
+                                         : uam_machine_set_block_coverage(m, &cov_state)) != UAM_OK) {
             fprintf(stderr, "uam-run: cannot enable coverage\n");
-            uam_machine_fini(&m);
+            uam_machine_free(m);
             goto out_host;
         }
     }
@@ -2434,20 +2437,20 @@ static int run_main(int argc, char **argv, const ext_set *es)
         realtime = true;
     }
     uam_host_set_pacing(host, realtime ? UAM_PACE_REALTIME : UAM_PACE_VIRTUAL, realtime_tps, 0);
-    uam_machine_set_max_stall(&m, max_stall);
+    uam_machine_set_max_stall(m, max_stall);
     if (quantum)
-        uam_machine_set_quantum(&m, quantum);
+        uam_machine_set_quantum(m, quantum);
     if (max_ticks) {
-        uint64_t now = uam_clock_now(uam_machine_clock(&m));
-        uam_machine_set_max_time(&m, max_ticks < UAM_SCHED_TIME_MAX - now ? now + max_ticks
+        uint64_t now = uam_clock_now(uam_machine_clock(m));
+        uam_machine_set_max_time(m, max_ticks < UAM_SCHED_TIME_MAX - now ? now + max_ticks
                                                                          : UAM_SCHED_TIME_MAX);
     }
     if (have_link_stop) {
         const uam_link_node *ln = link_nodes[0];
         link_stop_tick = uam_link_node_to_ticks(ln, ps_to_units(link_stop_ps, uam_link_node_unit_hz(ln)));
-        const uint64_t max_time = uam_machine_max_time(&m);
+        const uint64_t max_time = uam_machine_max_time(m);
         if (link_stop_tick && (!max_time || link_stop_tick < max_time))
-            uam_machine_set_max_time(&m, link_stop_tick);
+            uam_machine_set_max_time(m, link_stop_tick);
     }
     /* Each input starts from the snapshot, and what is at the other end of a hub does
      * not go back with it: a run that fuzzes has its link ports unconnected, and the
@@ -2461,17 +2464,17 @@ static int run_main(int argc, char **argv, const ext_set *es)
             uam_host_destroy(host);
             host = NULL;
             rtrace_detach(&rt);
-            uam_machine_fini(&m);
+            uam_machine_free(m);
             rc = 2;
             goto out_host;
         }
-    uam_host_attach(host, &m);
-    uam_chardev_set_quit_handler(console, on_console_quit, &m);
+    uam_host_attach(host, m);
+    uam_chardev_set_quit_handler(console, on_console_quit, m);
 
     /* SIGINT/SIGTERM stop the guest at the next instruction boundary, so the
      * normal shutdown (device destroy hooks, statistics) always runs. No
      * SA_RESTART: a host poll() returns early. */
-    g_machine = &m;
+    g_machine = m;
     struct sigaction sa, old_int, old_term;
     memset(&sa, 0, sizeof(sa));
     sa.sa_handler = on_signal;
@@ -2484,7 +2487,7 @@ static int run_main(int argc, char **argv, const ext_set *es)
      * not fuzzing or under gdb. Without one the run below is the plain uam_machine_run. */
     uam_monitor *mon = NULL;
     if (!fuzzing) {
-        mon = uam_monitor_create(&m, host, &(uam_monitor_config){ .wait = monitor_wait,
+        mon = uam_monitor_create(m, host, &(uam_monitor_config){ .wait = monitor_wait,
                                                                   .hold = monitor_hold });
         if (mon)   /* a client that goes away must not take the run with it (SIGPIPE) */
             signal(SIGPIPE, SIG_IGN);
@@ -2517,7 +2520,7 @@ static int run_main(int argc, char **argv, const ext_set *es)
             uam_monitor_set_symbolizer(mon, bt_name, &g_bt);   /* "bt" names what --backtrace does */
             if (image)
                 uam_monitor_set_rule_symbols(mon, rule_symbol, (void *)image);
-            mrun = (mon_run){ .m = &m, .rt = &rt, .console = console, .rules = rules };
+            mrun = (mon_run){ .m = m, .rt = &rt, .console = console, .rules = rules };
             uam_monitor_add_command(mon, "trace", "[on LIST | off LIST | file PATH|-]",
                                     "the -t traces on or off (LIST as -t takes it), and where "
                                     "they go", 0, mon_cmd_trace, &mrun);
@@ -2556,15 +2559,15 @@ static int run_main(int argc, char **argv, const ext_set *es)
     const bool monitor_failed = why == UAM_STOP_ERROR;
     uam_chardev_hold(console, false);   /* the machine is set up: input may flow */
     struct timespec run_t0, run_t1;
-    const uint64_t run_icount0 = uam_machine_icount(&m);
+    const uint64_t run_icount0 = uam_machine_icount(m);
     clock_gettime(CLOCK_MONOTONIC, &run_t0);
     if (monitor_failed) {
         /* the monitor could not be set up: rc 2, below */
     } else if (fuzzing) {
-        rc = run_fuzz(&m, &fz, cov_blocks, fuzz_input, mmio_input, fuzz_replay, cov_out,
+        rc = run_fuzz(m, &fz, cov_blocks, fuzz_input, mmio_input, fuzz_replay, cov_out,
                       cov_map_size, stats, &xs, es, &rt);
     } else if (gdb_port) {
-        uam_gdb *g = uam_gdb_create(&m);
+        uam_gdb *g = uam_gdb_create(m);
         if (!g || uam_gdb_listen(g, gdb_port) != UAM_OK) {
             fprintf(stderr, "uam-run: cannot start the gdb server on %s\n", gdb_port);
             uam_gdb_destroy(g);
@@ -2578,7 +2581,7 @@ static int run_main(int argc, char **argv, const ext_set *es)
     } else if (mon) {
         why = uam_monitor_serve(mon, max_insns);
     } else {
-        why = uam_machine_run(&m, max_insns);
+        why = uam_machine_run(m, max_insns);
     }
     uam_monitor_destroy(mon);
     mon = NULL;
@@ -2593,7 +2596,7 @@ static int run_main(int argc, char **argv, const ext_set *es)
      * snapshot saved below is then one state of them all. */
     bool link_stopped = false;
     if (!fuzzing && have_link_stop && why == UAM_STOP_TIME_LIMIT
-        && uam_clock_now(uam_machine_clock(&m)) >= link_stop_tick) {
+        && uam_clock_now(uam_machine_clock(m)) >= link_stop_tick) {
         link_stopped = true;
         for (unsigned k = 0; k < n_link_nodes; k++)
             link_stopped &= uam_link_node_barrier(link_nodes[k],
@@ -2609,12 +2612,12 @@ static int run_main(int argc, char **argv, const ext_set *es)
     case UAM_STOP_REQUEST:
     case UAM_STOP_HALT:
         /* Pass the firmware's status through when it fits the 1..123 range. */
-        if (uam_machine_stop_status(&m) == 0)
+        if (uam_machine_stop_status(m) == 0)
             rc = 0;
-        else if (uam_machine_stop_status(&m) == 130)
+        else if (uam_machine_stop_status(m) == 130)
             rc = 130;
-        else if (uam_machine_stop_status(&m) > 0 && uam_machine_stop_status(&m) < 124)
-            rc = (int)uam_machine_stop_status(&m);
+        else if (uam_machine_stop_status(m) > 0 && uam_machine_stop_status(m) < 124)
+            rc = (int)uam_machine_stop_status(m);
         else
             rc = 1;
         break;
@@ -2633,9 +2636,9 @@ static int run_main(int argc, char **argv, const ext_set *es)
     if (monitor_failed)
         rc = 2;
 
-    if (!fuzzing && why == UAM_STOP_GUARD && uam_machine_guard_last_hit(&m)) {
+    if (!fuzzing && why == UAM_STOP_GUARD && uam_machine_guard_last_hit(m)) {
         char line[320];
-        uam_guard_hit_format(uam_machine_guard_last_hit(&m), line, sizeof(line));
+        uam_guard_hit_format(uam_machine_guard_last_hit(m), line, sizeof(line));
         fprintf(stderr, "uam-run: %s\n", line);
     }
 
@@ -2665,18 +2668,18 @@ static int run_main(int argc, char **argv, const ext_set *es)
                     (unsigned long long)rinfo.failed);
     if (!fuzzing && !monitor_failed)
         fprintf(stderr, "uam-run: %s (status %lld) at pc=0x%llx after %llu instructions\n",
-                uam_stop_reason_str(why), (long long)uam_machine_stop_status(&m),
-                (unsigned long long)uam_hart_pc(uam_machine_hart(&m, 0)),
-                (unsigned long long)uam_machine_icount(&m));
+                uam_stop_reason_str(why), (long long)uam_machine_stop_status(m),
+                (unsigned long long)uam_hart_pc(uam_machine_hart(m, 0)),
+                (unsigned long long)uam_machine_icount(m));
     if (!fuzzing && history)
-        print_history(&m, uam_hart_trace_out(uam_machine_hart(&m, 0)));
+        print_history(m, uam_hart_trace_out(uam_machine_hart(m, 0)));
     if (!fuzzing && backtrace)
-        print_backtrace(&m, uam_hart_trace_out(uam_machine_hart(&m, 0)));
+        print_backtrace(m, uam_hart_trace_out(uam_machine_hart(m, 0)));
     if (!fuzzing)
         rtrace_finish(&rt);
     if (stats) {
         uam_exec_stats sum;
-        uam_machine_get_stats(&m, &sum);
+        uam_machine_get_stats(m, &sum);
         const uam_exec_stats *s = &sum;
         fprintf(stderr,
                 "stats: blocks translated=%llu executed=%llu exceptions=%llu interrupts=%llu "
@@ -2684,7 +2687,7 @@ static int run_main(int argc, char **argv, const ext_set *es)
                 (unsigned long long)s->blocks_translated, (unsigned long long)s->blocks_executed,
                 (unsigned long long)s->exceptions, (unsigned long long)s->interrupts,
                 (unsigned long long)s->resets, (unsigned long long)s->idle_ticks,
-                (unsigned long long)uam_clock_now(uam_machine_clock(&m)));
+                (unsigned long long)uam_clock_now(uam_machine_clock(m)));
         fprintf(stderr, "stats: blocks native=%llu (chained=%llu) interp=%llu  compiled=%llu "
                 "interp-marked=%llu\n",
                 (unsigned long long)s->blocks_native, (unsigned long long)s->blocks_chained,
@@ -2692,7 +2695,7 @@ static int run_main(int argc, char **argv, const ext_set *es)
                 (unsigned long long)s->blocks_compiled, (unsigned long long)s->blocks_interp);
         const double secs = (double)(run_t1.tv_sec - run_t0.tv_sec)
                           + (double)(run_t1.tv_nsec - run_t0.tv_nsec) / 1e9;
-        const uint64_t ran = uam_machine_icount(&m) - run_icount0;
+        const uint64_t ran = uam_machine_icount(m) - run_icount0;
         fprintf(stderr, "stats: time=%.3fs instructions=%llu MIPS=%.1f translate=%.3fs "
                 "ir ops lifted=%llu final=%llu code bytes=%llu\n",
                 secs, (unsigned long long)ran, secs > 0 ? (double)ran / secs / 1e6 : 0.0,
@@ -2700,7 +2703,7 @@ static int run_main(int argc, char **argv, const ext_set *es)
                 (unsigned long long)s->ir_ops_final, (unsigned long long)s->code_bytes);
         if (n_guards)
             fprintf(stderr, "stats: guard hits=%llu\n",
-                    (unsigned long long)uam_machine_guard_hits(&m));
+                    (unsigned long long)uam_machine_guard_hits(m));
         for (size_t i = 0; rules && uam_rules_get(rules, i, &rinfo); i++)
             fprintf(stderr, "stats: rule %s: arrivals=%llu fired=%llu failed=%llu\n", rinfo.name,
                     (unsigned long long)rinfo.arrivals, (unsigned long long)rinfo.fired,
@@ -2737,21 +2740,21 @@ static int run_main(int argc, char **argv, const ext_set *es)
         }
     }
     if (dump) {
-        for (unsigned i = 0, n = uam_machine_ncpus(&m); i < n; i++) {
-            uam_hart *h = uam_machine_hart(&m, i);
+        for (unsigned i = 0, n = uam_machine_ncpus(m); i < n; i++) {
+            uam_hart *h = uam_machine_hart(m, i);
             if (n > 1)
                 fprintf(stderr, "cpu %u: icount=%llu%s\n", i,
                         (unsigned long long)uam_hart_icount(h),
-                        uam_hart_cpu(h)->waiting ? " waiting" : "");
-            uam_hart_isa(uam_machine_hart(&m, 0))->dump_state(uam_hart_cpu(h), stderr);
+                        uam_hart_waiting(h) ? " waiting" : "");
+            uam_hart_isa(uam_machine_hart(m, 0))->dump_state(uam_hart_cpu(h), stderr);
         }
     }
     for (unsigned i = 0; i < n_mem_dumps && !fuzzing; i++)
-        if (!dump_memory(&m, &mem_dumps[i]) && rc == 0)
+        if (!dump_memory(m, &mem_dumps[i]) && rc == 0)
             rc = 2;
     if (state_digest && !fuzzing) {
         uam_snapshot *ds = NULL;
-        if (uam_snapshot_take(&m, &ds) == UAM_OK) {
+        if (uam_snapshot_take(m, &ds) == UAM_OK) {
             fprintf(stderr, "uam-run: state digest %016llx\n",
                     (unsigned long long)uam_snapshot_digest(ds));
             uam_snapshot_free(ds);
@@ -2764,7 +2767,7 @@ static int run_main(int argc, char **argv, const ext_set *es)
     if (save_snap && !have_snap_at && !monitor_failed) {
         if (why == UAM_STOP_ERROR || why == UAM_STOP_FAULT_LOOP)
             fprintf(stderr, "uam-run: not saving a snapshot after an internal error\n");
-        else if (uam_machine_save_snapshot(&m, save_snap) == UAM_OK)
+        else if (uam_machine_save_snapshot(m, save_snap) == UAM_OK)
             fprintf(stderr, "uam-run: snapshot saved to %s\n", save_snap);
         else {
             fprintf(stderr, "uam-run: saving a snapshot to %s failed\n", save_snap);
@@ -2778,12 +2781,12 @@ static int run_main(int argc, char **argv, const ext_set *es)
 
     for (size_t e = 0; e < es->n; e++)
         if (es->ext[e]->finish)
-            rc = es->ext[e]->finish(es->st[e], &m, fuzzing, rc);
+            rc = es->ext[e]->finish(es->st[e], m, fuzzing, rc);
 
     uam_host_destroy(host);  /* detach from the executor before it goes away */
     host = NULL;
     rtrace_detach(&rt);
-    uam_machine_fini(&m);
+    uam_machine_free(m);
 out_host:
     uam_symtab_free(g_bt.tab);
     g_bt = (bt_syms){ 0 };

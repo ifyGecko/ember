@@ -491,7 +491,7 @@ void rtrace_finish(rtrace *t)
             uam_cpu *cpu = uam_machine_cpu(m, c);
             if (cpu->isa->irq_wakeup && cpu->isa->irq_wakeup(cpu))
                 fprintf(t->out, "irq-in: at the stop cpu%u has an interrupt pending and enabled%s\n", c,
-                        cpu->waiting ? " (waiting: it wakes)" : " (it is taken at the next instruction "
+                        uam_hart_waiting(uam_cpu_hart(cpu)) ? " (waiting: it wakes)" : " (it is taken at the next instruction "
                         "boundary unless interrupts are globally off)");
         }
     }

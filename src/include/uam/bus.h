@@ -44,8 +44,6 @@
 #include "uam/common.h"
 #include "uam/space.h"
 
-#define UAM_PAGE_SHIFT 12u
-#define UAM_PAGE_SIZE  (UINT64_C(1) << UAM_PAGE_SHIFT)
 #define UAM_PAGE_MASK  (~(UAM_PAGE_SIZE - 1))
 #define UAM_BUS_TLB_SIZE 64u
 #define UAM_BUS_SUB_SIZE 64u   /* cache of regions smaller than a page (I/O ports, registers) */

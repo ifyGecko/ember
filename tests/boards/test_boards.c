@@ -246,7 +246,7 @@ static uam_status x86_test_build(uam_machine *m, const uam_board_config *cfg)
         return UAM_ERR_NOMEM;
     t->m = m;
     t->ref_data = uam_machine_board_data(m);
-    t->ref_fini = m->board_fini;
+    t->ref_fini = uam_machine_board_fini(m);
     uam_machine_set_board_data(m, t, x86_test_fini);
     t->pic = uam_brick_device(uam_machine_find(m, "pic"));
     t->ioapic = uam_brick_device(uam_machine_find(m, "ioapic"));

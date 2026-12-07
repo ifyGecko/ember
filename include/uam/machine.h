@@ -106,6 +106,8 @@ typedef struct uam_machine uam_machine;
  * are reset by their own `reset` op.
  */
 typedef void (*uam_machine_reset_hook)(uam_machine *m, uam_reset_kind kind, void *ctx);
+/* What frees a board's private data when its machine is finished (uam_machine_set_board_data). */
+typedef void (*uam_board_fini_fn)(uam_machine *m);
 
 /* Extra state saved in snapshots (uam_machine_add_state). */
 typedef void (*uam_state_save_fn)(void *ctx, uam_state_writer *w);
@@ -178,6 +180,15 @@ uam_status uam_machine_init_abi(uam_machine *m, const uam_isa *isa, const uam_ab
 #define uam_machine_init(m, isa) uam_machine_init_abi((m), (isa), UAM_ABI_LAYOUT)
 /* Does nothing to a zeroed machine that uam_machine_init never saw. */
 void       uam_machine_fini(uam_machine *m);
+/*
+ * A machine for a program that builds one from a board (uam_board.build) or initialises
+ * it itself (uam_machine_init): allocated zeroed, the state both expect, and not yet
+ * initialised; NULL when out of memory. uam_machine_free finishes it (uam_machine_fini)
+ * and frees it; NULL: nothing. A plain allocation and nothing more: the caller never
+ * learns the machine's size.
+ */
+uam_machine *uam_machine_new(void);
+void        uam_machine_free(uam_machine *m);
 /* The machine's name (uam_machine.name). */
 const char *uam_machine_name(const uam_machine *m);
 /*
@@ -205,8 +216,18 @@ const char *uam_machine_board_name(const uam_machine *m);
 void        uam_machine_set_reset_pc(uam_machine *m, uint64_t pc);
 uint64_t    uam_machine_reset_pc(const uam_machine *m);
 void        uam_machine_set_reset_hook(uam_machine *m, uam_machine_reset_hook fn, void *ctx);
-void        uam_machine_set_board_data(uam_machine *m, void *data, void (*fini)(uam_machine *m));
+void        uam_machine_set_board_data(uam_machine *m, void *data, uam_board_fini_fn fini);
 void       *uam_machine_board_data(const uam_machine *m);
+/* What is set now, for code that wraps it (a board on top of another, a harness that
+ * chains the board's reset hook): the reset hook (and its context in *ctx, if ctx is not
+ * NULL), and the board data's fini. */
+uam_machine_reset_hook uam_machine_get_reset_hook(const uam_machine *m, void **ctx);
+uam_board_fini_fn      uam_machine_board_fini(const uam_machine *m);
+/* The commands a board offers a monitor that does not exist yet
+ * (uam_monitor_offer_command): the monitor's list, kept with the machine, and what frees
+ * it when the machine is finished (before its devices; NULL: nothing). */
+void       *uam_machine_monitor_offers(const uam_machine *m);
+void        uam_machine_set_monitor_offers(uam_machine *m, void *offers, uam_board_fini_fn fini);
 
 /*
  * The machine's bricks as handles: its harts (hart.h; NULL beyond the last), its address
@@ -236,6 +257,13 @@ void        uam_machine_stop(uam_machine *m, int64_t status);
 int64_t     uam_machine_stop_status(const uam_machine *m);
 bool        uam_machine_stop_pending(const uam_machine *m);
 void        uam_machine_cancel_stop(uam_machine *m);
+/* The two halves of uam_machine_stop, for a tool that owns the run (a debugger, the
+ * monitor): set_stop_status sets the status a run reports and requests nothing;
+ * request_stop makes a stop pending and leaves the status as it is. request_stop does not
+ * interrupt the processor running now: uam_cpu_request_exit makes it see the request at
+ * once. */
+void        uam_machine_set_stop_status(uam_machine *m, int64_t status);
+void        uam_machine_request_stop(uam_machine *m);
 void        uam_machine_set_max_time(uam_machine *m, uint64_t tick);
 uint64_t    uam_machine_max_time(const uam_machine *m);
 void        uam_machine_set_max_stall(uam_machine *m, uint64_t rounds);
@@ -332,6 +360,9 @@ uam_status uam_machine_set_input_fixup(uam_machine *m, const char *name, uam_inp
                                        void *ctx);
 /* The input called `name`, or NULL. */
 const uam_machine_input *uam_machine_find_input(const uam_machine *m, const char *name);
+/* The inputs, in the order published: how many, and input i (NULL beyond the last). */
+uint32_t                 uam_machine_ninputs(const uam_machine *m);
+const uam_machine_input *uam_machine_input_at(const uam_machine *m, uint32_t i);
 /*
  * Host state that a snapshot restore does not undo - a disk image written through to
  * its file, a flash written back to its image - is named here by whoever creates it,

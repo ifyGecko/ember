@@ -228,8 +228,10 @@ static void cmd_reset(uam_monitor_call *c, void *ctx)
         return;
     }
     /* As a reset the guest asks for: the board's hook first, then the reset. */
-    if (m->on_reset)
-        m->on_reset(m, cpu_only ? UAM_RESET_CPU : UAM_RESET_SYSTEM, m->on_reset_ctx);
+    void *hook_ctx;
+    uam_machine_reset_hook hook = uam_machine_get_reset_hook(m, &hook_ctx);
+    if (hook)
+        hook(m, cpu_only ? UAM_RESET_CPU : UAM_RESET_SYSTEM, hook_ctx);
     if (!cpu_only) {
         uam_machine_reset(m, uam_machine_reset_pc(m));
     } else {

@@ -106,7 +106,7 @@ uam_status test_heap_hooks_install(uam_machine *m, const uam_board_config *cfg)
     if (!hh)
         return UAM_ERR_NOMEM;
     hh->ref_data = uam_machine_board_data(m);
-    hh->ref_fini = m->board_fini;
+    hh->ref_fini = uam_machine_board_fini(m);
     uam_machine_set_board_data(m, hh, heap_hooks_fini);
     hh->a0 = reg(uam_machine_cpu(m, 0), "a0");
     hh->a1 = reg(uam_machine_cpu(m, 0), "a1");

@@ -102,7 +102,7 @@ uam_status uam_exec_init(uam_exec *x, uam_cpu *cpu, uam_sched *sched)
     x->chain = true;
     x->trace_out = stderr;
     x->host.poll_interval = 1024;
-    x->max_stall = UAM_EXEC_DEFAULT_MAX_STALL;
+    x->max_stall = UAM_DEFAULT_MAX_STALL;
     uam_builder_init(&x->b, cpu->isa->addr_width);
     uam_status st = uam_tcache_init(&x->tc, cpu->bus);
     x->tc.remap = block_still_mapped;

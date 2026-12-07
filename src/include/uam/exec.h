@@ -172,8 +172,6 @@ typedef struct uam_exec_host {
     uint32_t poll_interval;
 } uam_exec_host;
 
-#define UAM_EXEC_DEFAULT_MAX_STALL (UINT64_C(1) << 22)
-
 typedef struct uam_exec {
     uam_cpu         *cpu;
     uam_sched       *sched;
@@ -246,7 +244,7 @@ typedef struct uam_exec {
      *              instead of skipping time; if nothing could deliver input
      *              (no host bridge, or it reports a deadlock), and for a
      *              timer storm, the run stops with UAM_STOP_LIVELOCK.
-     *              0 = never. Default UAM_EXEC_DEFAULT_MAX_STALL. */
+     *              0 = never. Default UAM_DEFAULT_MAX_STALL (hart.h). */
     uint64_t         max_time;
     uint64_t         max_stall;
     uint64_t         stall, stall_icount;

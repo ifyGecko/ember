@@ -17,21 +17,14 @@
 
 static inline uam_machine *tm_new(const uam_isa *isa)
 {
-    uam_machine *m = calloc(1, sizeof(*m));
+    uam_machine *m = uam_machine_new();
     if (m && uam_machine_init(m, isa) != UAM_OK) {
-        uam_machine_fini(m);
-        free(m);
+        uam_machine_free(m);
         m = NULL;
     }
     return m;
 }
 
-static inline void tm_free(uam_machine *m)
-{
-    if (m) {
-        uam_machine_fini(m);
-        free(m);
-    }
-}
+static inline void tm_free(uam_machine *m) { uam_machine_free(m); }
 
 #endif /* TEST_MACHINE_H */

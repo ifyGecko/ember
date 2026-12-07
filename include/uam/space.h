@@ -37,6 +37,12 @@
 #include "uam/access.h"
 #include "uam/common.h"
 
+/* The page: the granule of the space's dirty tracking and translation caches, and the
+ * most of a guest virtual range one translation covers (a range is translated a page at
+ * a time). */
+#define UAM_PAGE_SHIFT 12u
+#define UAM_PAGE_SIZE  (UINT64_C(1) << UAM_PAGE_SHIFT)
+
 typedef struct uam_space  uam_space;
 typedef struct uam_region uam_region;
 typedef struct uam_device uam_device;

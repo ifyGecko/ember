@@ -298,6 +298,16 @@ void uam_machine_fini(uam_machine *m)
     uam_bus_fini(&m->bus);
 }
 
+uam_machine *uam_machine_new(void) { return calloc(1, sizeof(uam_machine)); }
+
+void uam_machine_free(uam_machine *m)
+{
+    if (m) {
+        uam_machine_fini(m);
+        free(m);
+    }
+}
+
 uam_status uam_machine_note_unrestorable(uam_machine *m, const char *what, const char *remedy)
 {
     if (!what || !remedy)
@@ -367,6 +377,13 @@ const uam_machine_input *uam_machine_find_input(const uam_machine *m, const char
         if (!strcmp(m->inputs[i].name, name))
             return &m->inputs[i];
     return NULL;
+}
+
+uint32_t uam_machine_ninputs(const uam_machine *m) { return m->n_inputs; }
+
+const uam_machine_input *uam_machine_input_at(const uam_machine *m, uint32_t i)
+{
+    return i < m->n_inputs ? &m->inputs[i] : NULL;
 }
 
 uam_status uam_machine_add_device_abi(uam_machine *m, uam_device *dev, const uam_abi_layout *abi)
@@ -529,13 +546,28 @@ void uam_machine_set_reset_hook(uam_machine *m, uam_machine_reset_hook fn, void 
     m->on_reset_ctx = ctx;
 }
 
-void uam_machine_set_board_data(uam_machine *m, void *data, void (*fini)(uam_machine *m))
+void uam_machine_set_board_data(uam_machine *m, void *data, uam_board_fini_fn fini)
 {
     m->board_data = data;
     m->board_fini = fini;
 }
 
 void *uam_machine_board_data(const uam_machine *m) { return m->board_data; }
+uam_board_fini_fn uam_machine_board_fini(const uam_machine *m) { return m->board_fini; }
+void *uam_machine_monitor_offers(const uam_machine *m) { return m->monitor_offers; }
+
+void uam_machine_set_monitor_offers(uam_machine *m, void *offers, uam_board_fini_fn fini)
+{
+    m->monitor_offers = offers;
+    m->monitor_offers_fini = fini;
+}
+
+uam_machine_reset_hook uam_machine_get_reset_hook(const uam_machine *m, void **ctx)
+{
+    if (ctx)
+        *ctx = m->on_reset_ctx;
+    return m->on_reset;
+}
 
 /* ---- running: processor 0's executor controls the run ------------------------------ */
 
@@ -548,6 +580,8 @@ void uam_machine_stop(uam_machine *m, int64_t status)        { uam_exec_stop(&m-
 int64_t uam_machine_stop_status(const uam_machine *m)         { return m->exec.stop_status; }
 bool uam_machine_stop_pending(const uam_machine *m)           { return m->exec.stop_request; }
 void uam_machine_cancel_stop(uam_machine *m)                  { m->exec.stop_request = false; }
+void uam_machine_set_stop_status(uam_machine *m, int64_t status) { m->exec.stop_status = status; }
+void uam_machine_request_stop(uam_machine *m)                 { m->exec.stop_request = true; }
 void uam_machine_set_max_time(uam_machine *m, uint64_t tick)  { m->exec.max_time = tick; }
 uint64_t uam_machine_max_time(const uam_machine *m)           { return m->exec.max_time; }
 void uam_machine_set_max_stall(uam_machine *m, uint64_t rounds) { m->exec.max_stall = rounds; }

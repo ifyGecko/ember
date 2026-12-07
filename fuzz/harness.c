@@ -463,8 +463,7 @@ uam_fuzz *uam_fuzz_create(uam_machine *m, const uam_fuzz_config *cfg, char *err,
         set_err(err, errlen, "out of memory");
         return NULL;
     }
-    f->prev_reset = m->on_reset;
-    f->prev_reset_ctx = m->on_reset_ctx;
+    f->prev_reset = uam_machine_get_reset_hook(m, &f->prev_reset_ctx);
     uam_machine_set_reset_hook(m, reset_hook, f);
     return f;
 }
@@ -482,7 +481,7 @@ void uam_fuzz_destroy(uam_fuzz *f)
         uam_machine_remove_pc_hook(m, f->crash_pcs[i], crash_hook, f);
     uam_machine_remove_exc_hook(m, f->exc_hook_id);   /* only its own: a board's stay */
     uam_machine_remove_irq_hook(m, f->irq_hook_id);
-    if (m->on_reset == reset_hook)
+    if (uam_machine_get_reset_hook(m, NULL) == reset_hook)
         uam_machine_set_reset_hook(m, f->prev_reset, f->prev_reset_ctx);
     if (f->has_cov)
         uam_machine_set_coverage(m, NULL, 0, NULL, NULL, 0);
@@ -895,8 +894,8 @@ uam_status uam_fuzz_select_route(uam_fuzz *f, const char *spec, char *err, size_
         int k = snprintf(err, errlen, "unknown input route '%s' (known: mem:ADDR", spec);
         for (size_t i = 0; i < f->n_routes && k > 0 && (size_t)k < errlen; i++)
             k += snprintf(err + k, errlen - (size_t)k, ", %s", f->routes[i].name);
-        for (uint32_t i = 0; i < f->m->n_inputs && k > 0 && (size_t)k < errlen; i++)
-            k += snprintf(err + k, errlen - (size_t)k, ", %s", f->m->inputs[i].name);
+        for (uint32_t i = 0; i < uam_machine_ninputs(f->m) && k > 0 && (size_t)k < errlen; i++)
+            k += snprintf(err + k, errlen - (size_t)k, ", %s", uam_machine_input_at(f->m, i)->name);
         if (k > 0 && (size_t)k < errlen)
             snprintf(err + k, errlen - (size_t)k, ")");
     }

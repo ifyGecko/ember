@@ -16,7 +16,7 @@
 #include <sys/un.h>
 #include <unistd.h>
 
-#include "uam/machine_core.h"   /* uam_machine_exec: the stop status alone */
+#include "uam/machine.h"
 #include "uam/monitor.h"
 #include "monitor_int.h"
 
@@ -118,8 +118,8 @@ struct uam_monitor {
     client            *timed_cl;      /* runs them: a script client that lives on (its cpu) */
 };
 
-/* uam_monitor_offer_command: offered per machine (m->monitor_offers), before a monitor
- * exists. */
+/* uam_monitor_offer_command: offered per machine (uam_machine_monitor_offers), before a
+ * monitor exists. */
 typedef struct offered {
     char          *name, *usage, *help;
     unsigned       flags;
@@ -1405,7 +1405,7 @@ static void cmd_status(uam_monitor_call *c, void *ctx)
         uam_hart *h = uam_machine_hart(m, i);
         uam_monitor_print(c, "cpu %u pc=0x%llx icount=%llu%s", i,
                           (unsigned long long)uam_hart_pc(h), (unsigned long long)uam_hart_icount(h),
-                          uam_hart_cpu(h)->waiting ? " waiting" : "");
+                          uam_hart_waiting(h) ? " waiting" : "");
     }
 }
 
@@ -1872,21 +1872,21 @@ uam_status uam_monitor_offer_command(uam_machine *m, const char *name, const cha
         free(o);
         return UAM_ERR_NOMEM;
     }
-    offered *last = m->monitor_offers;
+    offered *first = uam_machine_monitor_offers(m), *last = first;
     while (last && last->next)
         last = last->next;
     if (last)
         last->next = o;
     else
-        m->monitor_offers = o;
-    m->monitor_offers_fini = forget_offered;
+        first = o;
+    uam_machine_set_monitor_offers(m, first, forget_offered);
     return UAM_OK;
 }
 
 /* The board's offered commands, once the monitor's own are in (a board may replace one). */
 static uam_status take_offered(uam_monitor *mon)
 {
-    for (offered *o = mon->m->monitor_offers; o; o = o->next) {
+    for (offered *o = uam_machine_monitor_offers(mon->m); o; o = o->next) {
         uam_status st = uam_monitor_add_command(mon, o->name, o->usage, o->help, o->flags,
                                                 o->fn, o->ctx);
         if (st != UAM_OK)
@@ -1898,15 +1898,14 @@ static uam_status take_offered(uam_monitor *mon)
 /* The machine's offered commands go with its monitor (or with the machine). */
 static void forget_offered(uam_machine *m)
 {
-    for (offered *o = m->monitor_offers, *next; o; o = next) {
+    for (offered *o = uam_machine_monitor_offers(m), *next; o; o = next) {
         next = o->next;
         free(o->name);
         free(o->usage);
         free(o->help);
         free(o);
     }
-    m->monitor_offers = NULL;
-    m->monitor_offers_fini = NULL;
+    uam_machine_set_monitor_offers(m, NULL, NULL);
 }
 
 /* The next timed line's instruction count (UINT64_MAX: none). */
@@ -1951,9 +1950,8 @@ static bool run_timed(uam_monitor *mon)
 uam_stop_reason uam_monitor_serve(uam_monitor *mon, uint64_t max_insns)
 {
     uam_machine *m = mon->m;
-    /* The monitor sets the status a run ends with, standing request or not: the
-     * executor's field, through the core's accessor. */
-    uam_exec *x = uam_machine_exec(m, 0);
+    /* The monitor sets the status a run ends with, standing request or not
+     * (uam_machine_set_stop_status). */
     const uint64_t end = max_insns ? uam_machine_icount(mon->m) + max_insns : UINT64_MAX;
     mon->served = true;
     run_timed(mon);   /* lines due at the start (and those of a log replayed) */
@@ -1980,7 +1978,7 @@ uam_stop_reason uam_monitor_serve(uam_monitor *mon, uint64_t max_insns)
         if (mon->quit || uam_machine_stop_pending(m)) {
             /* "quit", or a signal / the console's Ctrl-A x while stopped */
             if (mon->quit)
-                x->stop_status = mon->quit_code;
+                uam_machine_set_stop_status(m, mon->quit_code);
             return UAM_STOP_REQUEST;
         }
         if (waited)
@@ -2004,7 +2002,7 @@ uam_stop_reason uam_monitor_serve(uam_monitor *mon, uint64_t max_insns)
         if (mon->quit) {
             clear_targets(mon);
             uam_machine_cancel_stop(m);
-            x->stop_status = mon->quit_code;
+            uam_machine_set_stop_status(m, mon->quit_code);
             answer_stops(mon, "the run was ended");
             return UAM_STOP_REQUEST;
         }
@@ -2013,7 +2011,7 @@ uam_stop_reason uam_monitor_serve(uam_monitor *mon, uint64_t max_insns)
         if (mon->quit) {
             clear_targets(mon);
             uam_machine_cancel_stop(m);
-            x->stop_status = mon->quit_code;
+            uam_machine_set_stop_status(m, mon->quit_code);
             return UAM_STOP_REQUEST;
         }
         /* Stopped for the monitor, or for good? */
@@ -2059,10 +2057,10 @@ uam_stop_reason uam_monitor_serve(uam_monitor *mon, uint64_t max_insns)
         if (uam_machine_stop_pending(m) && !mon->quit)
             return UAM_STOP_REQUEST;   /* SIGINT (130) or Ctrl-A x (0) while held */
         if (mon->quit && mon->quit_has_code) {
-            x->stop_status = mon->quit_code;
+            uam_machine_set_stop_status(m, mon->quit_code);
             return UAM_STOP_REQUEST;
         }
-        x->stop_status = status;
+        uam_machine_set_stop_status(m, status);
         return why;
     }
 }
