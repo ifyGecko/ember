@@ -23,13 +23,11 @@
 #include <string.h>
 
 #include "../../isa/avr32/avr32_op.h"
+#include "test_machine.h"
 #include "uam/boards.h"
-#include "uam/bus.h"
 #include "uam/dev/avr32_intc.h"
 #include "uam/isa/avr32.h"
 #include "uam/isa/z80.h"
-#include "uam/machine.h"
-#include "uam/sched.h"
 #include "uam/snapshot.h"
 
 static int n_checks, n_failed;
@@ -125,12 +123,14 @@ static void test_encodings(void)
 static uint32_t sysr(uam_machine *m, uint32_t a)
 {
     uint64_t v = 0;
-    CHECK(m->cpu.isa->sysreg_read(&m->cpu, a / 4, &v) == UAM_OK, "read sysreg 0x%x", (unsigned)a);
+    uam_cpu *c = uam_machine_cpu(m, 0);
+    CHECK(c->isa->sysreg_read(c, a / 4, &v) == UAM_OK, "read sysreg 0x%x", (unsigned)a);
     return (uint32_t)v;
 }
 static void sysw(uam_machine *m, uint32_t a, uint32_t v)
 {
-    CHECK(m->cpu.isa->sysreg_write(&m->cpu, a / 4, v) == UAM_OK, "write sysreg 0x%x", (unsigned)a);
+    uam_cpu *c = uam_machine_cpu(m, 0);
+    CHECK(c->isa->sysreg_write(c, a / 4, v) == UAM_OK, "write sysreg 0x%x", (unsigned)a);
 }
 static bool arch_b(uam_machine *m) { return (sysr(m, A_CONFIG0) >> 13 & 7) == 1; }
 /* The privileged view of the bare machine's memory: P1 on AVR32B. */
@@ -138,14 +138,14 @@ static uint32_t base(uam_machine *m) { return arch_b(m) ? 0x80000000u : 0; }
 static uint32_t ev(uam_machine *m, uint32_t off) { return base(m) + EVBA_OFF + off; }
 
 /* The module's register file (isa/avr32/avr32.h): R0-R15 at 4 * n. */
-static uint32_t r(uam_machine *m, unsigned n) { return (uint32_t)uam_cpu_reg_read(&m->cpu, 4 * n, 32); }
-static void setr(uam_machine *m, unsigned n, uint32_t v) { uam_cpu_reg_write(&m->cpu, 4 * n, 32, v); }
+static uint32_t r(uam_machine *m, unsigned n) { return (uint32_t)uam_cpu_reg_read(uam_machine_cpu(m, 0), 4 * n, 32); }
+static void setr(uam_machine *m, unsigned n, uint32_t v) { uam_cpu_reg_write(uam_machine_cpu(m, 0), 4 * n, 32, v); }
 static uint32_t put(uam_machine *m, uint32_t a, uint32_t w, unsigned len)
 {
     uint8_t b[4];
     for (unsigned i = 0; i < len; i++)
         b[i] = (uint8_t)(w >> (8 * (len - 1 - i)));
-    CHECK(uam_bus_load_bytes(&m->bus, a & 0x1FFFFFFFu, b, len) == UAM_OK, "load at 0x%x", (unsigned)a);
+    CHECK(uam_bus_load_bytes(uam_machine_bus(m), a & 0x1FFFFFFFu, b, len) == UAM_OK, "load at 0x%x", (unsigned)a);
     return a + len;
 }
 static uint32_t p16(uam_machine *m, uint32_t a, uint32_t w) { return put(m, a, w, 2); }
@@ -153,27 +153,32 @@ static uint32_t p32(uam_machine *m, uint32_t a, uint32_t w) { return put(m, a, w
 static uint32_t mem32(uam_machine *m, uint32_t a)
 {
     uint64_t v = 0;
-    uam_bus_read(&m->bus, a & 0x1FFFFFFFu, 4, UAM_ACC_BE, &v);
+    uam_bus_read(uam_machine_bus(m), a & 0x1FFFFFFFu, 4, UAM_ACC_BE, &v);
     return (uint32_t)v;
 }
 static void line(uam_machine *m, unsigned n, int level) { uam_cpu_irq_sink(uam_machine_hart(m, 0), n, level); }
-static bool take(uam_machine *m) { return m->cpu.isa->irq_take(&m->cpu); }
-static bool wake(uam_machine *m) { return m->cpu.isa->irq_wakeup(&m->cpu); }
-static uint64_t lines_taken(uam_machine *m) { return m->cpu.isa->irq_lines(&m->cpu); }
+static bool take(uam_machine *m) { uam_cpu *c = uam_machine_cpu(m, 0); return c->isa->irq_take(c); }
+static bool wake(uam_machine *m) { uam_cpu *c = uam_machine_cpu(m, 0); return c->isa->irq_wakeup(c); }
+static uint64_t lines_taken(uam_machine *m)
+{
+    uam_cpu *c = uam_machine_cpu(m, 0);
+    return c->isa->irq_lines(c);
+}
 static void run(uam_machine *m, uint32_t pc, uint64_t n)
 {
-    m->cpu.pc = pc;
-    uam_exec_run(&m->exec, n);
+    uam_machine_cpu(m, 0)->pc = pc;
+    uam_exec_run(uam_machine_exec(m, 0), n);
 }
 static void tick(uam_machine *m, uint64_t n)
 {
-    m->sched.idle += n;
-    uam_sched_run_due(&m->sched);
+    uam_machine_sched(m)->idle += n;
+    uam_sched_run_due(uam_machine_sched(m));
 }
 static bool xlate(uam_machine *m, uint32_t va, uam_xlate_kind k, uint32_t *pa)
 {
     uam_xlate x = { 0 };
-    bool ok = m->cpu.isa->translate(&m->cpu, va, k, &x) == UAM_OK;
+    uam_cpu *c = uam_machine_cpu(m, 0);
+    bool ok = c->isa->translate(c, va, k, &x) == UAM_OK;
     if (pa)
         *pa = (uint32_t)x.paddr;
     return ok;
@@ -197,13 +202,16 @@ static uint32_t autovector(void *ctx, unsigned level)
 
 /* A machine of model cfg, reset (SR as reset leaves it), every event spinning, SP the
  * system stack. */
-static void machine(uam_machine *m, const uam_avr32_config *cfg, bool jit)
+static uam_machine *machine(const uam_avr32_config *cfg, bool jit)
 {
-    CHECK(uam_machine_init(m, &uam_isa_avr32) == UAM_OK, "machine init");
+    uam_machine *m = tm_new(&uam_isa_avr32);
+    CHECK(m, "machine init");
+    if (!m)
+        exit(1);
     CHECK(uam_avr32_configure(uam_machine_hart(m, 0), cfg) == UAM_OK, "%s: configure", cfg->name);
-    CHECK(uam_bus_map_ram(&m->bus, "ram", 0, RAM_SIZE) == UAM_OK, "map RAM");
+    CHECK(uam_bus_map_ram(uam_machine_bus(m), "ram", 0, RAM_SIZE) == UAM_OK, "map RAM");
     if (jit)
-        CHECK(uam_exec_enable_jit(&m->exec), "JIT");
+        CHECK(uam_exec_enable_jit(uam_machine_exec(m, 0)), "JIT");
     uam_avr32_set_autovector(uam_machine_hart(m, 0), autovector, NULL);
     uam_machine_reset(m, (cfg->arch == UAM_AVR32_B ? 0x80000000u : 0) + CODE_OFF);
     static uint8_t table[0x400];
@@ -211,17 +219,18 @@ static void machine(uam_machine *m, const uam_avr32_config *cfg, bool jit)
         table[i] = SPIN >> 8;
         table[i + 1] = SPIN & 0xFF;
     }
-    CHECK(uam_bus_load_bytes(&m->bus, EVBA_OFF, table, sizeof(table)) == UAM_OK, "the event table");
+    CHECK(uam_bus_load_bytes(uam_machine_bus(m), EVBA_OFF, table, sizeof(table)) == UAM_OK, "the event table");
     sysw(m, A_EVBA, ev(m, 0));
     setr(m, 13, base(m) + SSTACK);
+    return m;
 }
 
 /* The end of a test that executed code: under the JIT, it ran natively. */
 static void done(uam_machine *m, bool jit)
 {
     if (jit)
-        CHECK(m->exec.stats.blocks_native > 0, "the JIT ran the code");
-    uam_machine_fini(m);
+        CHECK(uam_machine_exec(m, 0)->stats.blocks_native > 0, "the JIT ran the code");
+    tm_free(m);
 }
 
 static const uam_avr32_config *const models[] = { &uam_avr32a_ref, &uam_avr32b_ref };
@@ -231,74 +240,80 @@ static const unsigned saved_regs[6] = { 8, 9, 10, 11, 12, 14 };   /* R8-R12, LR 
 
 static void test_models(void)
 {
-    uam_machine m;
-    CHECK(uam_machine_init(&m, &uam_isa_avr32) == UAM_OK, "init");
-    CHECK(uam_avr32_is(m.cpu.isa) && !uam_avr32_is(&uam_isa_z80), "the descriptor is AVR32's");
-    uam_machine_reset(&m, 0x80000000u);
-    EQ64(sysr(&m, A_CONFIG0) >> 13 & 7, 0, "without uam_avr32_configure the hart is an AVR32A");
-    CHECK(uam_avr32_configure(uam_machine_hart(&m, 0), NULL) == UAM_ERR_INVALID, "configure needs a model");
+    uam_machine *m = tm_new(&uam_isa_avr32);
+    CHECK(m, "init");
+    if (!m)
+        exit(1);
+    CHECK(uam_avr32_is(uam_machine_cpu(m, 0)->isa) && !uam_avr32_is(&uam_isa_z80), "the descriptor is AVR32's");
+    uam_machine_reset(m, 0x80000000u);
+    EQ64(sysr(m, A_CONFIG0) >> 13 & 7, 0, "without uam_avr32_configure the hart is an AVR32A");
+    CHECK(uam_avr32_configure(uam_machine_hart(m, 0), NULL) == UAM_ERR_INVALID, "configure needs a model");
     uam_avr32_config b;
 #define BAD(base_, stmt, what) do {                                                \
         b = *(base_);                                                              \
         stmt;                                                                      \
-        CHECK(uam_avr32_configure(uam_machine_hart(&m, 0), &b) == UAM_ERR_INVALID, "refused: %s", what); \
+        CHECK(uam_avr32_configure(uam_machine_hart(m, 0), &b) == UAM_ERR_INVALID, "refused: %s", what); \
     } while (0)
     BAD(&uam_avr32a_ref, b.arch = 2, "architecture 2");
     BAD(&uam_avr32a_ref, b.mmu_entries = 4, "an MPU of 4 regions");
     BAD(&uam_avr32b_ref, b.mmu_entries = 65, "65 TLB entries");
     BAD(&uam_avr32a_ref, b.simd = true, "SIMD on AVR32A");
 #undef BAD
-    EQ64(sysr(&m, A_CONFIG0) >> 13 & 7, 0, "the model is unchanged");
+    EQ64(sysr(m, A_CONFIG0) >> 13 & 7, 0, "the model is unchanged");
     b = uam_avr32b_ref;
     b.mmu_entries = 64;
-    CHECK(uam_avr32_configure(uam_machine_hart(&m, 0), &b) == UAM_OK, "64 TLB entries");
-    uam_machine_fini(&m);
+    CHECK(uam_avr32_configure(uam_machine_hart(m, 0), &b) == UAM_OK, "64 TLB entries");
+    tm_free(m);
 
-    CHECK(uam_machine_init(&m, &uam_isa_z80) == UAM_OK, "a Z80");
-    CHECK(uam_avr32_configure(uam_machine_hart(&m, 0), &uam_avr32a_ref) == UAM_ERR_INVALID, "an AVR32 model on a Z80");
-    CHECK(uam_avr32_compare_line(uam_machine_hart(&m, 0)) == NULL, "a Z80 has no COMPARE line");
-    uam_avr32_set_autovector(uam_machine_hart(&m, 0), autovector, NULL);   /* ignored, no crash */
-    uam_machine_fini(&m);
+    m = tm_new(&uam_isa_z80);
+    CHECK(m, "a Z80");
+    if (!m)
+        exit(1);
+    CHECK(uam_avr32_configure(uam_machine_hart(m, 0), &uam_avr32a_ref) == UAM_ERR_INVALID, "an AVR32 model on a Z80");
+    CHECK(uam_avr32_compare_line(uam_machine_hart(m, 0)) == NULL, "a Z80 has no COMPARE line");
+    uam_avr32_set_autovector(uam_machine_hart(m, 0), autovector, NULL);   /* ignored, no crash */
+    tm_free(m);
 
     for (size_t i = 0; i < UAM_ARRAY_LEN(models); i++) {
         const bool B = models[i]->arch == UAM_AVR32_B;
         const uint32_t rst = B ? 0xA0000000u : 0x80000000u;
-        machine(&m, models[i], false);
-        setr(&m, 8, 0x1234);
-        sysw(&m, A_COMPARE, 77);
-        line(&m, UAM_AVR32_IRQ_INT2, 1);
-        uam_machine_reset(&m, rst);
-        EQ64(m.cpu.pc, rst, "at the entry");
-        EQ64(sysr(&m, A_SR), SR_GM | SR_EM | MODE(M_SUP), "SR: supervisor mode, GM and EM");
-        EQ64(sysr(&m, A_EVBA), 0, "EVBA 0");
-        EQ64(sysr(&m, A_COUNT) | sysr(&m, A_COMPARE) | sysr(&m, A_ECR), 0, "COUNT, COMPARE, ECR 0");
-        EQ64(r(&m, 8), 0, "the registers cleared");
-        EQ64(sysr(&m, A_MMUCR), B ? 0x10 : 0, "MMUCR: AVR32B segmented, paging off");
-        const uint32_t c0 = sysr(&m, A_CONFIG0);
+        m = machine(models[i], false);
+        setr(m, 8, 0x1234);
+        sysw(m, A_COMPARE, 77);
+        line(m, UAM_AVR32_IRQ_INT2, 1);
+        uam_machine_reset(m, rst);
+        EQ64(uam_machine_cpu(m, 0)->pc, rst, "at the entry");
+        EQ64(sysr(m, A_SR), SR_GM | SR_EM | MODE(M_SUP), "SR: supervisor mode, GM and EM");
+        EQ64(sysr(m, A_EVBA), 0, "EVBA 0");
+        EQ64(sysr(m, A_COUNT) | sysr(m, A_COMPARE) | sysr(m, A_ECR), 0, "COUNT, COMPARE, ECR 0");
+        EQ64(r(m, 8), 0, "the registers cleared");
+        EQ64(sysr(m, A_MMUCR), B ? 0x10 : 0, "MMUCR: AVR32B segmented, paging off");
+        const uint32_t c0 = sysr(m, A_CONFIG0);
         EQ64(c0 >> 13 & 7, B, "CONFIG0.AT");
         EQ64(c0 >> 10 & 7, 2, "CONFIG0.AR: revision 2");
         EQ64(c0 >> 7 & 7, B ? 1 : 3, "CONFIG0.MMUT: ITLB and DTLB (B), MPU (A)");
         EQ64(c0 & 7, B ? 7 : 3, "CONFIG0.S (B only), D, R");
         if (B)
-            EQ64(sysr(&m, A_CONFIG1) >> 20, 31u << 6 | 31u, "CONFIG1: IMMUSZ, DMMUSZ 31 (32 entries)");
+            EQ64(sysr(m, A_CONFIG1) >> 20, 31u << 6 | 31u, "CONFIG1: IMMUSZ, DMMUSZ 31 (32 entries)");
         /* the input lines and the board's autovector outlive the reset */
-        sysw(&m, A_SR, MODE(M_SUP));
-        sysw(&m, A_EVBA, ev(&m, 0));
-        CHECK(take(&m), "the INT2 line held across the reset is taken");
-        EQ64(m.cpu.pc, ev(&m, VEC_INT(2)), "through the board's autovector");
-        uam_machine_fini(&m);
+        sysw(m, A_SR, MODE(M_SUP));
+        sysw(m, A_EVBA, ev(m, 0));
+        CHECK(take(m), "the INT2 line held across the reset is taken");
+        EQ64(uam_machine_cpu(m, 0)->pc, ev(m, VEC_INT(2)), "through the board's autovector");
+        tm_free(m);
     }
 
     /* an AVR32A without an MPU: addresses are physical, and fixed */
     b = uam_avr32a_ref;
     b.name = "avr32a-nompu";
     b.mmu_entries = 0;
-    machine(&m, &b, false);
-    EQ64(sysr(&m, A_CONFIG0) >> 7 & 7, 0, "no MPU: MMUT 0");
+    m = machine(&b, false);
+    EQ64(sysr(m, A_CONFIG0) >> 7 & 7, 0, "no MPU: MMUT 0");
     uam_xlate x = { 0 };
-    CHECK(m.cpu.isa->translate(&m.cpu, 0x12345678u, UAM_XLATE_STORE, &x) == UAM_OK && x.fixed
+    uam_cpu *c = uam_machine_cpu(m, 0);
+    CHECK(c->isa->translate(c, 0x12345678u, UAM_XLATE_STORE, &x) == UAM_OK && x.fixed
           && x.paddr == 0x12345678u, "no MPU: identity, fixed");
-    uam_machine_fini(&m);
+    tm_free(m);
 }
 
 /* ---- interrupts through the board's API ---------------------------------------------- */
@@ -306,313 +321,307 @@ static void test_models(void)
 /* The autovector is bits 13:0 of what the board answers, all of them. */
 static void test_autovector_bits(const uam_avr32_config *cfg)
 {
-    uam_machine m;
-    machine(&m, cfg, false);
-    sysw(&m, A_SR, MODE(M_SUP));
-    line(&m, UAM_AVR32_IRQ_INT0, 1);
+    uam_machine *m = machine(cfg, false);
+    sysw(m, A_SR, MODE(M_SUP));
+    line(m, UAM_AVR32_IRQ_INT0, 1);
     av_wide = true;
-    CHECK(take(&m), "%s: INT0 taken", cfg->name);
+    CHECK(take(m), "%s: INT0 taken", cfg->name);
     av_wide = false;
-    EQ64(m.cpu.pc, ev(&m, 0x3FFE), "EVBA + autovector 0x3FFE (bits 13:1)");
-    uam_machine_fini(&m);
+    EQ64(uam_machine_cpu(m, 0)->pc, ev(m, 0x3FFE), "EVBA + autovector 0x3FFE (bits 13:1)");
+    tm_free(m);
 }
 
 static void test_irq(const uam_avr32_config *cfg)
 {
-    uam_machine m;
-    machine(&m, cfg, false);
-    const bool B = arch_b(&m), shadow = B && cfg->int3_shadow;
-    const uint32_t S = base(&m) + SSTACK, pc0 = (uint32_t)m.cpu.pc;
+    uam_machine *m = machine(cfg, false);
+    const bool B = arch_b(m), shadow = B && cfg->int3_shadow;
+    const uint32_t S = base(m) + SSTACK, pc0 = (uint32_t)uam_machine_cpu(m, 0)->pc;
     const uint32_t all = IM(0) | IM(1) | IM(2) | IM(3);
     for (unsigned i = 0; i < 6; i++)
-        setr(&m, saved_regs[i], 0x80 + saved_regs[i]);
-    sysw(&m, A_SR, SR_GM | MODE(M_SUP) | SR_C);
-    line(&m, UAM_AVR32_IRQ_INT0, 1);
-    CHECK(!take(&m), "GM masks INT0");
-    EQ64(lines_taken(&m), 0, "no line reported in supervisor mode");
-    sysw(&m, A_SR, MODE(M_SUP) | SR_C);
+        setr(m, saved_regs[i], 0x80 + saved_regs[i]);
+    sysw(m, A_SR, SR_GM | MODE(M_SUP) | SR_C);
+    line(m, UAM_AVR32_IRQ_INT0, 1);
+    CHECK(!take(m), "GM masks INT0");
+    EQ64(lines_taken(m), 0, "no line reported in supervisor mode");
+    sysw(m, A_SR, MODE(M_SUP) | SR_C);
     av_asked = 0;
-    CHECK(wake(&m) && take(&m), "INT0 wakes and is taken");
+    CHECK(wake(m) && take(m), "INT0 wakes and is taken");
     CHECK(av_asked == 1 && av_level == 0, "the autovector asked for level 0");
-    EQ64(m.cpu.pc, ev(&m, VEC_INT(0)), "INT0: EVBA + the autovector's bits 13:0");
-    EQ64(sysr(&m, A_SR), MODE(M_INT0) | IM(0) | SR_C, "INT0 mode, I0M set, GM and EM not");
-    EQ64(lines_taken(&m), 1u << 0, "line INT0 reported");
+    EQ64(uam_machine_cpu(m, 0)->pc, ev(m, VEC_INT(0)), "INT0: EVBA + the autovector's bits 13:0");
+    EQ64(sysr(m, A_SR), MODE(M_INT0) | IM(0) | SR_C, "INT0 mode, I0M set, GM and EM not");
+    EQ64(lines_taken(m), 1u << 0, "line INT0 reported");
     if (B) {
-        EQ64(sysr(&m, RSR(M_INT0)), MODE(M_SUP) | SR_C, "RSR_INT0");
-        EQ64(sysr(&m, RAR(M_INT0)), pc0, "RAR_INT0");
-        EQ64(r(&m, 13), S, "AVR32B stacks nothing");
+        EQ64(sysr(m, RSR(M_INT0)), MODE(M_SUP) | SR_C, "RSR_INT0");
+        EQ64(sysr(m, RAR(M_INT0)), pc0, "RAR_INT0");
+        EQ64(r(m, 13), S, "AVR32B stacks nothing");
     } else {
-        EQ64(r(&m, 13), S - 32, "AVR32A: eight words on the system stack");
-        EQ64(mem32(&m, S - 32), MODE(M_SUP) | SR_C, "stacked SR");
-        EQ64(mem32(&m, S - 28), pc0, "stacked PC");
+        EQ64(r(m, 13), S - 32, "AVR32A: eight words on the system stack");
+        EQ64(mem32(m, S - 32), MODE(M_SUP) | SR_C, "stacked SR");
+        EQ64(mem32(m, S - 28), pc0, "stacked PC");
         for (unsigned i = 0; i < 6; i++)
-            EQ64(mem32(&m, S - 24 + 4 * i), 0x80 + saved_regs[5 - i], "stacked LR, R12 .. R8");
+            EQ64(mem32(m, S - 24 + 4 * i), 0x80 + saved_regs[5 - i], "stacked LR, R12 .. R8");
     }
-    CHECK(!take(&m), "I0M masks INT0 in its handler");
+    CHECK(!take(m), "I0M masks INT0 in its handler");
 
-    line(&m, UAM_AVR32_IRQ_INT1, 1);
-    CHECK(take(&m), "INT1 interrupts the INT0 handler");
-    EQ64(m.cpu.pc, ev(&m, VEC_INT(1)), "INT1's autovector");
-    EQ64(sysr(&m, A_SR), MODE(M_INT1) | IM(0) | IM(1) | SR_C, "INT1 masks its level and those below");
-    EQ64(lines_taken(&m), 1u << 1, "line INT1 reported");
+    line(m, UAM_AVR32_IRQ_INT1, 1);
+    CHECK(take(m), "INT1 interrupts the INT0 handler");
+    EQ64(uam_machine_cpu(m, 0)->pc, ev(m, VEC_INT(1)), "INT1's autovector");
+    EQ64(sysr(m, A_SR), MODE(M_INT1) | IM(0) | IM(1) | SR_C, "INT1 masks its level and those below");
+    EQ64(lines_taken(m), 1u << 1, "line INT1 reported");
     if (B) {
-        EQ64(sysr(&m, RSR(M_INT1)), MODE(M_INT0) | IM(0) | SR_C, "RSR_INT1: the INT0 handler's SR");
-        EQ64(sysr(&m, RAR(M_INT1)), ev(&m, VEC_INT(0)), "RAR_INT1");
-        EQ64(sysr(&m, RSR(M_INT0)), MODE(M_SUP) | SR_C, "RSR_INT0 kept");
+        EQ64(sysr(m, RSR(M_INT1)), MODE(M_INT0) | IM(0) | SR_C, "RSR_INT1: the INT0 handler's SR");
+        EQ64(sysr(m, RAR(M_INT1)), ev(m, VEC_INT(0)), "RAR_INT1");
+        EQ64(sysr(m, RSR(M_INT0)), MODE(M_SUP) | SR_C, "RSR_INT0 kept");
     } else {
-        EQ64(r(&m, 13), S - 64, "a second frame");
-        EQ64(mem32(&m, S - 64), MODE(M_INT0) | IM(0) | SR_C, "its SR");
-        EQ64(mem32(&m, S - 60), ev(&m, VEC_INT(0)), "its PC");
+        EQ64(r(m, 13), S - 64, "a second frame");
+        EQ64(mem32(m, S - 64), MODE(M_INT0) | IM(0) | SR_C, "its SR");
+        EQ64(mem32(m, S - 60), ev(m, VEC_INT(0)), "its PC");
     }
 
-    line(&m, UAM_AVR32_IRQ_INT2, 1);
-    line(&m, UAM_AVR32_IRQ_INT3, 1);
-    CHECK(take(&m), "INT3 and INT2 pending: INT3 taken");
-    EQ64(m.cpu.pc, ev(&m, VEC_INT(3)), "INT3's autovector");
-    EQ64(sysr(&m, A_SR), MODE(M_INT3) | all | SR_C, "INT3 masks the four levels");
-    EQ64(lines_taken(&m), 1u << 3, "line INT3 reported");
-    CHECK(!take(&m) && !wake(&m), "INT2 waits");
-    CHECK((r(&m, 8) == 0x88 && r(&m, 14) == 0x8E) == !shadow,
+    line(m, UAM_AVR32_IRQ_INT2, 1);
+    line(m, UAM_AVR32_IRQ_INT3, 1);
+    CHECK(take(m), "INT3 and INT2 pending: INT3 taken");
+    EQ64(uam_machine_cpu(m, 0)->pc, ev(m, VEC_INT(3)), "INT3's autovector");
+    EQ64(sysr(m, A_SR), MODE(M_INT3) | all | SR_C, "INT3 masks the four levels");
+    EQ64(lines_taken(m), 1u << 3, "line INT3 reported");
+    CHECK(!take(m) && !wake(m), "INT2 waits");
+    CHECK((r(m, 8) == 0x88 && r(m, 14) == 0x8E) == !shadow,
           shadow ? "INT3: R8-R12 and LR are its shadow registers" : "INT3: R8 and LR as they were");
 
     /* NMI: not maskable */
-    sysw(&m, A_SR, sysr(&m, A_SR) | SR_GM);
-    line(&m, UAM_AVR32_IRQ_NMI, 1);
+    sysw(m, A_SR, sysr(m, A_SR) | SR_GM);
+    line(m, UAM_AVR32_IRQ_NMI, 1);
     av_asked = 0;
-    CHECK(take(&m), "NMI taken with GM and every IxM set");
+    CHECK(take(m), "NMI taken with GM and every IxM set");
     EQ64(av_asked, 0, "no autovector for the NMI");
-    EQ64(m.cpu.pc, ev(&m, EV_NMI), "NMI: EVBA + 0x10");
-    EQ64(sysr(&m, A_SR), MODE(M_NMI) | all | SR_GM | SR_EM | SR_C, "NMI mode, EM and GM set");
-    EQ64(lines_taken(&m), 1u << UAM_AVR32_IRQ_NMI, "line NMI reported");
+    EQ64(uam_machine_cpu(m, 0)->pc, ev(m, EV_NMI), "NMI: EVBA + 0x10");
+    EQ64(sysr(m, A_SR), MODE(M_NMI) | all | SR_GM | SR_EM | SR_C, "NMI mode, EM and GM set");
+    EQ64(lines_taken(m), 1u << UAM_AVR32_IRQ_NMI, "line NMI reported");
     if (B) {
-        EQ64(sysr(&m, RSR(M_NMI)), MODE(M_INT3) | all | SR_GM | SR_C, "RSR_NMI");
-        EQ64(sysr(&m, RAR(M_NMI)), ev(&m, VEC_INT(3)), "RAR_NMI");
-        EQ64(r(&m, 8), 0x88, "leaving INT3: R8 of the normal bank");
+        EQ64(sysr(m, RSR(M_NMI)), MODE(M_INT3) | all | SR_GM | SR_C, "RSR_NMI");
+        EQ64(sysr(m, RAR(M_NMI)), ev(m, VEC_INT(3)), "RAR_NMI");
+        EQ64(r(m, 8), 0x88, "leaving INT3: R8 of the normal bank");
     } else {
-        EQ64(r(&m, 13), S - 104, "AVR32A NMI: SR and PC only");
-        EQ64(mem32(&m, S - 104), MODE(M_INT3) | all | SR_GM | SR_C, "stacked SR");
-        EQ64(mem32(&m, S - 100), ev(&m, VEC_INT(3)), "stacked PC");
+        EQ64(r(m, 13), S - 104, "AVR32A NMI: SR and PC only");
+        EQ64(mem32(m, S - 104), MODE(M_INT3) | all | SR_GM | SR_C, "stacked SR");
+        EQ64(mem32(m, S - 100), ev(m, VEC_INT(3)), "stacked PC");
     }
-    CHECK(!take(&m), "the NMI is not taken again in its handler");
+    CHECK(!take(m), "the NMI is not taken again in its handler");
 
     /* a level masked by its IxM alone: a lower one is taken, the entry's masks add up */
-    line(&m, UAM_AVR32_IRQ_NMI, 0);
-    line(&m, UAM_AVR32_IRQ_INT3, 0);
-    line(&m, UAM_AVR32_IRQ_INT2, 0);
-    sysw(&m, A_SR, MODE(M_SUP) | IM(1));
-    CHECK(take(&m), "INT1 masked: INT0 taken");
-    EQ64(sysr(&m, A_SR), MODE(M_INT0) | IM(0) | IM(1), "I1M kept, I0M set");
-    line(&m, UAM_AVR32_IRQ_NMI, 1);
-    CHECK(take(&m), "NMI from the INT0 handler");
-    EQ64(sysr(&m, A_SR), MODE(M_NMI) | IM(0) | IM(1) | SR_GM | SR_EM, "the NMI sets GM and EM");
-    uam_machine_fini(&m);
+    line(m, UAM_AVR32_IRQ_NMI, 0);
+    line(m, UAM_AVR32_IRQ_INT3, 0);
+    line(m, UAM_AVR32_IRQ_INT2, 0);
+    sysw(m, A_SR, MODE(M_SUP) | IM(1));
+    CHECK(take(m), "INT1 masked: INT0 taken");
+    EQ64(sysr(m, A_SR), MODE(M_INT0) | IM(0) | IM(1), "I1M kept, I0M set");
+    line(m, UAM_AVR32_IRQ_NMI, 1);
+    CHECK(take(m), "NMI from the INT0 handler");
+    EQ64(sysr(m, A_SR), MODE(M_NMI) | IM(0) | IM(1) | SR_GM | SR_EM, "the NMI sets GM and EM");
+    tm_free(m);
 }
 
 /* Interrupted application code, rete back to it; AVR32B's INT3 bank across rete. */
 static void test_rete(const uam_avr32_config *cfg, bool jit)
 {
-    uam_machine m;
-    machine(&m, cfg, jit);
-    const bool B = arch_b(&m);
-    const uint32_t S = base(&m) + SSTACK, code = base(&m) + CODE_OFF;
-    sysw(&m, A_SR, MODE(M_APP) | SR_C);
-    EQ64(r(&m, 13), 0, "application mode: SP_APP");
-    setr(&m, 13, USTACK);
+    uam_machine *m = machine(cfg, jit);
+    const bool B = arch_b(m);
+    const uint32_t S = base(m) + SSTACK, code = base(m) + CODE_OFF;
+    sysw(m, A_SR, MODE(M_APP) | SR_C);
+    EQ64(r(m, 13), 0, "application mode: SP_APP");
+    setr(m, 13, USTACK);
     for (unsigned i = 0; i < 6; i++)
-        setr(&m, saved_regs[i], 0x80 + saved_regs[i]);
-    p16(&m, UCODE, SPIN);
-    m.cpu.pc = UCODE;
-    line(&m, UAM_AVR32_IRQ_INT1, 1);
-    CHECK(take(&m), "INT1 from application mode");
-    line(&m, UAM_AVR32_IRQ_INT1, 0);
-    EQ64(r(&m, 13), B ? S : S - 32, "the handler runs on SP_SYS");
+        setr(m, saved_regs[i], 0x80 + saved_regs[i]);
+    p16(m, UCODE, SPIN);
+    uam_machine_cpu(m, 0)->pc = UCODE;
+    line(m, UAM_AVR32_IRQ_INT1, 1);
+    CHECK(take(m), "INT1 from application mode");
+    line(m, UAM_AVR32_IRQ_INT1, 0);
+    EQ64(r(m, 13), B ? S : S - 32, "the handler runs on SP_SYS");
     if (B) {
-        EQ64(sysr(&m, RSR(M_INT1)), MODE(M_APP) | SR_C, "RSR_INT1");
-        sysw(&m, RSR(M_INT1), MODE(M_APP) | SR_C | SR_L);
+        EQ64(sysr(m, RSR(M_INT1)), MODE(M_APP) | SR_C, "RSR_INT1");
+        sysw(m, RSR(M_INT1), MODE(M_APP) | SR_C | SR_L);
     } else {
-        EQ64(mem32(&m, S - 32), MODE(M_APP) | SR_C, "stacked SR on the system stack");
-        EQ64(mem32(&m, S - 28), UCODE, "stacked PC");
-        p32(&m, S - 32, MODE(M_APP) | SR_C | SR_L);
+        EQ64(mem32(m, S - 32), MODE(M_APP) | SR_C, "stacked SR on the system stack");
+        EQ64(mem32(m, S - 28), UCODE, "stacked PC");
+        p32(m, S - 32, MODE(M_APP) | SR_C | SR_L);
     }
     /* the handler: R8, R9 changed, rete */
-    p16(&m, p16(&m, p16(&m, ev(&m, VEC_INT(1)), MOVI(8, 0x55)), MOVI(9, 0x66)), RETE);
-    uam_exec_run(&m.exec, 10);
-    EQ64(m.cpu.pc, UCODE, "rete: back at the interrupted instruction");
-    EQ64(sysr(&m, A_SR), MODE(M_APP) | SR_C, "SR restored, L cleared");
-    EQ64(r(&m, 13), USTACK, "SP_APP again");
-    EQ64(r(&m, 8), B ? 0x55 : 0x88, B ? "AVR32B: R8 as the handler left it" : "AVR32A: R8 popped");
-    EQ64(r(&m, 9), B ? 0x66 : 0x89, "R9");
-    EQ64(r(&m, 14), 0x8E, "LR");
-    sysw(&m, A_SR, MODE(M_SUP));
-    EQ64(r(&m, 13), S, "SP_SYS: the frame popped");
+    p16(m, p16(m, p16(m, ev(m, VEC_INT(1)), MOVI(8, 0x55)), MOVI(9, 0x66)), RETE);
+    uam_exec_run(uam_machine_exec(m, 0), 10);
+    EQ64(uam_machine_cpu(m, 0)->pc, UCODE, "rete: back at the interrupted instruction");
+    EQ64(sysr(m, A_SR), MODE(M_APP) | SR_C, "SR restored, L cleared");
+    EQ64(r(m, 13), USTACK, "SP_APP again");
+    EQ64(r(m, 8), B ? 0x55 : 0x88, B ? "AVR32B: R8 as the handler left it" : "AVR32A: R8 popped");
+    EQ64(r(m, 9), B ? 0x66 : 0x89, "R9");
+    EQ64(r(m, 14), 0x8E, "LR");
+    sysw(m, A_SR, MODE(M_SUP));
+    EQ64(r(m, 13), S, "SP_SYS: the frame popped");
 
     if (B && cfg->int3_shadow) {
-        setr(&m, 8, 0x11);
-        p16(&m, p16(&m, ev(&m, VEC_INT(3)), MOVI(8, 0x77)), RETE);
-        p16(&m, code, SPIN);
-        m.cpu.pc = code;
-        line(&m, UAM_AVR32_IRQ_INT3, 1);
-        CHECK(take(&m), "INT3");
-        line(&m, UAM_AVR32_IRQ_INT3, 0);
-        CHECK(r(&m, 8) != 0x11, "INT3: the shadow R8");
-        uam_exec_run(&m.exec, 10);
-        EQ64(m.cpu.pc, code, "rete from INT3");
-        EQ64(r(&m, 8), 0x11, "the normal R8 again");
-        line(&m, UAM_AVR32_IRQ_INT3, 1);
-        CHECK(take(&m), "INT3 again");
-        EQ64(r(&m, 8), 0x77, "the shadow R8 kept what the handler wrote");
+        setr(m, 8, 0x11);
+        p16(m, p16(m, ev(m, VEC_INT(3)), MOVI(8, 0x77)), RETE);
+        p16(m, code, SPIN);
+        uam_machine_cpu(m, 0)->pc = code;
+        line(m, UAM_AVR32_IRQ_INT3, 1);
+        CHECK(take(m), "INT3");
+        line(m, UAM_AVR32_IRQ_INT3, 0);
+        CHECK(r(m, 8) != 0x11, "INT3: the shadow R8");
+        uam_exec_run(uam_machine_exec(m, 0), 10);
+        EQ64(uam_machine_cpu(m, 0)->pc, code, "rete from INT3");
+        EQ64(r(m, 8), 0x11, "the normal R8 again");
+        line(m, UAM_AVR32_IRQ_INT3, 1);
+        CHECK(take(m), "INT3 again");
+        EQ64(r(m, 8), 0x77, "the shadow R8 kept what the handler wrote");
     }
-    done(&m, jit);
+    done(m, jit);
 }
 
 /* ---- exceptions ------------------------------------------------------------------------ */
 
 static void test_exceptions(const uam_avr32_config *cfg, bool jit)
 {
-    uam_machine m;
-    machine(&m, cfg, jit);
-    const bool B = arch_b(&m);
-    const uint32_t S = base(&m) + SSTACK, code = base(&m) + CODE_OFF, x = base(&m) + 0x3000;
-    p16(&m, p16(&m, code, LDW(0, 1, 0)), SPIN);
-    setr(&m, 1, base(&m) + DATA_OFF + 2);
+    uam_machine *m = machine(cfg, jit);
+    const bool B = arch_b(m);
+    const uint32_t S = base(m) + SSTACK, code = base(m) + CODE_OFF, x = base(m) + 0x3000;
+    p16(m, p16(m, code, LDW(0, 1, 0)), SPIN);
+    setr(m, 1, base(m) + DATA_OFF + 2);
     /* EM set, as after reset */
-    run(&m, code, 10);
-    EQ64(m.cpu.pc, ev(&m, EV_UNREC), "an exception while EM is set: unrecoverable");
-    EQ64(sysr(&m, A_ECR), 0, "ECR 0");
-    EQ64(MODE_OF(sysr(&m, A_SR)), M_EX, "exception mode");
-    EQ64(B ? sysr(&m, RAR(M_EX)) : mem32(&m, S - 4), code, "the faulting instruction saved");
+    run(m, code, 10);
+    EQ64(uam_machine_cpu(m, 0)->pc, ev(m, EV_UNREC), "an exception while EM is set: unrecoverable");
+    EQ64(sysr(m, A_ECR), 0, "ECR 0");
+    EQ64(MODE_OF(sysr(m, A_SR)), M_EX, "exception mode");
+    EQ64(B ? sysr(m, RAR(M_EX)) : mem32(m, S - 4), code, "the faulting instruction saved");
 
-    sysw(&m, A_SR, MODE(M_SUP) | IM(2) | SR_C);
-    setr(&m, 13, S);
-    run(&m, code, 10);
-    EQ64(m.cpu.pc, ev(&m, EV_ADDR_R), "misaligned ld.w: data address (read)");
-    EQ64(sysr(&m, A_ECR), EV_ADDR_R >> 2, "ECR");
-    EQ64(sysr(&m, A_SR), MODE(M_EX) | SR_EM | SR_GM | IM(2) | SR_C, "EX mode, EM and GM set, the rest kept");
-    EQ64(lines_taken(&m), 0, "no interrupt line reported");
+    sysw(m, A_SR, MODE(M_SUP) | IM(2) | SR_C);
+    setr(m, 13, S);
+    run(m, code, 10);
+    EQ64(uam_machine_cpu(m, 0)->pc, ev(m, EV_ADDR_R), "misaligned ld.w: data address (read)");
+    EQ64(sysr(m, A_ECR), EV_ADDR_R >> 2, "ECR");
+    EQ64(sysr(m, A_SR), MODE(M_EX) | SR_EM | SR_GM | IM(2) | SR_C, "EX mode, EM and GM set, the rest kept");
+    EQ64(lines_taken(m), 0, "no interrupt line reported");
     if (B) {
-        EQ64(sysr(&m, RSR(M_EX)), MODE(M_SUP) | IM(2) | SR_C, "RSR_EX");
-        EQ64(sysr(&m, RAR(M_EX)), code, "RAR_EX");
-        EQ64(r(&m, 13), S, "nothing stacked");
-        sysw(&m, RAR(M_EX), code + 2);
+        EQ64(sysr(m, RSR(M_EX)), MODE(M_SUP) | IM(2) | SR_C, "RSR_EX");
+        EQ64(sysr(m, RAR(M_EX)), code, "RAR_EX");
+        EQ64(r(m, 13), S, "nothing stacked");
+        sysw(m, RAR(M_EX), code + 2);
     } else {
-        EQ64(r(&m, 13), S - 8, "SR and PC stacked, not R8-R12 and LR");
-        EQ64(mem32(&m, S - 8), MODE(M_SUP) | IM(2) | SR_C, "stacked SR");
-        EQ64(mem32(&m, S - 4), code, "stacked PC");
-        p32(&m, S - 4, code + 2);
+        EQ64(r(m, 13), S - 8, "SR and PC stacked, not R8-R12 and LR");
+        EQ64(mem32(m, S - 8), MODE(M_SUP) | IM(2) | SR_C, "stacked SR");
+        EQ64(mem32(m, S - 4), code, "stacked PC");
+        p32(m, S - 4, code + 2);
     }
-    p16(&m, x, RETE);
-    run(&m, x, 10);
-    EQ64(m.cpu.pc, code + 2, "rete: at the address saved");
-    EQ64(sysr(&m, A_SR), MODE(M_SUP) | IM(2) | SR_C, "SR restored");
-    EQ64(r(&m, 13), S, "SP");
+    p16(m, x, RETE);
+    run(m, x, 10);
+    EQ64(uam_machine_cpu(m, 0)->pc, code + 2, "rete: at the address saved");
+    EQ64(sysr(m, A_SR), MODE(M_SUP) | IM(2) | SR_C, "SR restored");
+    EQ64(r(m, 13), S, "SP");
 
     /* from application mode: the frame on the system stack */
-    p16(&m, p32(&m, UCODE, MFSR(0, A_EVBA)), SPIN);
-    sysw(&m, A_SR, MODE(M_APP));
-    setr(&m, 13, USTACK);
-    run(&m, UCODE, 10);
-    EQ64(m.cpu.pc, ev(&m, EV_PRIV), "mfsr in application mode: privilege violation");
-    EQ64(sysr(&m, A_ECR), EV_PRIV >> 2, "ECR");
-    EQ64(r(&m, 13), B ? S : S - 8, "the handler on SP_SYS");
-    EQ64(B ? sysr(&m, RSR(M_EX)) : mem32(&m, S - 8), MODE(M_APP), "saved SR: application mode");
-    EQ64(B ? sysr(&m, RAR(M_EX)) : mem32(&m, S - 4), UCODE, "saved PC");
-    setr(&m, 13, S);
-    p16(&m, UCODE + 0x10, RETE);
-    sysw(&m, A_SR, MODE(M_APP));
-    run(&m, UCODE + 0x10, 10);
-    EQ64(m.cpu.pc, ev(&m, EV_PRIV), "rete in application mode: privilege violation");
-    EQ64(B ? sysr(&m, RAR(M_EX)) : mem32(&m, S - 4), UCODE + 0x10, "at the rete");
+    p16(m, p32(m, UCODE, MFSR(0, A_EVBA)), SPIN);
+    sysw(m, A_SR, MODE(M_APP));
+    setr(m, 13, USTACK);
+    run(m, UCODE, 10);
+    EQ64(uam_machine_cpu(m, 0)->pc, ev(m, EV_PRIV), "mfsr in application mode: privilege violation");
+    EQ64(sysr(m, A_ECR), EV_PRIV >> 2, "ECR");
+    EQ64(r(m, 13), B ? S : S - 8, "the handler on SP_SYS");
+    EQ64(B ? sysr(m, RSR(M_EX)) : mem32(m, S - 8), MODE(M_APP), "saved SR: application mode");
+    EQ64(B ? sysr(m, RAR(M_EX)) : mem32(m, S - 4), UCODE, "saved PC");
+    setr(m, 13, S);
+    p16(m, UCODE + 0x10, RETE);
+    sysw(m, A_SR, MODE(M_APP));
+    run(m, UCODE + 0x10, 10);
+    EQ64(uam_machine_cpu(m, 0)->pc, ev(m, EV_PRIV), "rete in application mode: privilege violation");
+    EQ64(B ? sysr(m, RAR(M_EX)) : mem32(m, S - 4), UCODE + 0x10, "at the rete");
 
     /* breakpoint: debug entry, a no-op while DM is set */
-    p16(&m, p16(&m, x + 0x10, BKPT), SPIN);
-    setr(&m, 13, S);
-    sysw(&m, A_SR, MODE(M_SUP) | SR_DM);
-    run(&m, x + 0x10, 10);
-    EQ64(m.cpu.pc, x + 0x12, "breakpoint with DM set: nothing");
-    sysw(&m, A_SR, MODE(M_SUP) | SR_C);
-    run(&m, x + 0x10, 10);
-    EQ64(m.cpu.pc, ev(&m, EV_BKPT), "breakpoint: EVBA + 0x1C");
-    EQ64(sysr(&m, A_RAR_DBG), x + 0x10, "RAR_DBG: the breakpoint");
-    EQ64(sysr(&m, A_RSR_DBG), MODE(M_SUP) | SR_C, "RSR_DBG");
-    EQ64(sysr(&m, A_SR) & (SR_D | SR_DM), SR_D | SR_DM, "debug state, debug masked");
-    EQ64(r(&m, 13), S, "nothing stacked");
-    done(&m, jit);
+    p16(m, p16(m, x + 0x10, BKPT), SPIN);
+    setr(m, 13, S);
+    sysw(m, A_SR, MODE(M_SUP) | SR_DM);
+    run(m, x + 0x10, 10);
+    EQ64(uam_machine_cpu(m, 0)->pc, x + 0x12, "breakpoint with DM set: nothing");
+    sysw(m, A_SR, MODE(M_SUP) | SR_C);
+    run(m, x + 0x10, 10);
+    EQ64(uam_machine_cpu(m, 0)->pc, ev(m, EV_BKPT), "breakpoint: EVBA + 0x1C");
+    EQ64(sysr(m, A_RAR_DBG), x + 0x10, "RAR_DBG: the breakpoint");
+    EQ64(sysr(m, A_RSR_DBG), MODE(M_SUP) | SR_C, "RSR_DBG");
+    EQ64(sysr(m, A_SR) & (SR_D | SR_DM), SR_D | SR_DM, "debug state, debug masked");
+    EQ64(r(m, 13), S, "nothing stacked");
+    done(m, jit);
 }
 
 /* ---- SLEEP --------------------------------------------------------------------------- */
 
 static void test_sleep(const uam_avr32_config *cfg, bool jit)
 {
-    uam_machine m;
-    machine(&m, cfg, jit);
-    const bool B = arch_b(&m);
-    const uint32_t code = base(&m) + CODE_OFF;
-    p16(&m, p32(&m, code, SLEEP(0)), SPIN);
-    sysw(&m, A_SR, MODE(M_SUP) | IM(0));
-    line(&m, UAM_AVR32_IRQ_INT0, 1);
-    run(&m, code, 20);
-    CHECK(m.cpu.waiting, "sleep: waiting");
-    EQ64(m.cpu.pc, code + 4, "after the sleep");
-    CHECK(!wake(&m), "INT0, masked by I0M, does not wake it");
-    line(&m, UAM_AVR32_IRQ_INT1, 1);
-    CHECK(wake(&m), "INT1 does");
-    uam_exec_run(&m.exec, 20);
-    CHECK(!m.cpu.waiting, "awake");
-    EQ64(m.cpu.pc, ev(&m, VEC_INT(1)), "in the INT1 handler");
-    EQ64(B ? sysr(&m, RAR(M_INT1)) : mem32(&m, base(&m) + SSTACK - 28), code + 4, "returning after the sleep");
-    done(&m, jit);
+    uam_machine *m = machine(cfg, jit);
+    const bool B = arch_b(m);
+    const uint32_t code = base(m) + CODE_OFF;
+    p16(m, p32(m, code, SLEEP(0)), SPIN);
+    sysw(m, A_SR, MODE(M_SUP) | IM(0));
+    line(m, UAM_AVR32_IRQ_INT0, 1);
+    run(m, code, 20);
+    CHECK(uam_machine_cpu(m, 0)->waiting, "sleep: waiting");
+    EQ64(uam_machine_cpu(m, 0)->pc, code + 4, "after the sleep");
+    CHECK(!wake(m), "INT0, masked by I0M, does not wake it");
+    line(m, UAM_AVR32_IRQ_INT1, 1);
+    CHECK(wake(m), "INT1 does");
+    uam_exec_run(uam_machine_exec(m, 0), 20);
+    CHECK(!uam_machine_cpu(m, 0)->waiting, "awake");
+    EQ64(uam_machine_cpu(m, 0)->pc, ev(m, VEC_INT(1)), "in the INT1 handler");
+    EQ64(B ? sysr(m, RAR(M_INT1)) : mem32(m, base(m) + SSTACK - 28), code + 4, "returning after the sleep");
+    done(m, jit);
 
     /* sleep 0x80 clears GM as it starts waiting */
-    machine(&m, cfg, jit);
-    p16(&m, p32(&m, code, SLEEP(0x80)), SPIN);
-    sysw(&m, A_SR, MODE(M_SUP) | SR_GM);
-    run(&m, code, 20);
-    CHECK(m.cpu.waiting, "sleep 0x80: waiting");
-    EQ64(sysr(&m, A_SR), MODE(M_SUP), "sleep 0x80: GM cleared");
-    line(&m, UAM_AVR32_IRQ_INT0, 1);
-    uam_exec_run(&m.exec, 20);
-    EQ64(m.cpu.pc, ev(&m, VEC_INT(0)), "INT0 taken");
-    done(&m, jit);
+    m = machine(cfg, jit);
+    p16(m, p32(m, code, SLEEP(0x80)), SPIN);
+    sysw(m, A_SR, MODE(M_SUP) | SR_GM);
+    run(m, code, 20);
+    CHECK(uam_machine_cpu(m, 0)->waiting, "sleep 0x80: waiting");
+    EQ64(sysr(m, A_SR), MODE(M_SUP), "sleep 0x80: GM cleared");
+    line(m, UAM_AVR32_IRQ_INT0, 1);
+    uam_exec_run(uam_machine_exec(m, 0), 20);
+    EQ64(uam_machine_cpu(m, 0)->pc, ev(m, VEC_INT(0)), "INT0 taken");
+    done(m, jit);
 }
 
 /* ---- COUNT and COMPARE --------------------------------------------------------------- */
 
 static void test_timer(void)
 {
-    uam_machine m;
-    machine(&m, &uam_avr32a_ref, false);
-    const uam_signal *cl = uam_avr32_compare_line(uam_machine_hart(&m, 0));
+    uam_machine *m = machine(&uam_avr32a_ref, false);
+    const uam_signal *cl = uam_avr32_compare_line(uam_machine_hart(m, 0));
     CHECK(cl && !cl->level, "the COMPARE request: low");
-    tick(&m, 100);
-    EQ64(sysr(&m, A_COUNT), 100, "COUNT counts virtual time");
+    tick(m, 100);
+    EQ64(sysr(m, A_COUNT), 100, "COUNT counts virtual time");
     CHECK(!cl->level, "COMPARE 0: no request");
-    sysw(&m, A_COUNT, 1000);
-    tick(&m, 5);
-    EQ64(sysr(&m, A_COUNT), 1005, "COUNT written");
-    sysw(&m, A_COMPARE, 1010);
-    tick(&m, 4);
+    sysw(m, A_COUNT, 1000);
+    tick(m, 5);
+    EQ64(sysr(m, A_COUNT), 1005, "COUNT written");
+    sysw(m, A_COMPARE, 1010);
+    tick(m, 4);
     CHECK(!cl->level, "not before COUNT == COMPARE");
-    tick(&m, 1);
+    tick(m, 1);
     CHECK(cl->level, "requested at COUNT == COMPARE");
-    EQ64(sysr(&m, A_COUNT), 0, "COUNT cleared by the match");
-    tick(&m, 3);
+    EQ64(sysr(m, A_COUNT), 0, "COUNT cleared by the match");
+    tick(m, 3);
     CHECK(cl->level, "the request stays");
-    sysw(&m, A_COMPARE, 1010);
+    sysw(m, A_COMPARE, 1010);
     CHECK(!cl->level, "writing COMPARE clears it");
-    tick(&m, 1006);
+    tick(m, 1006);
     CHECK(!cl->level, "COUNT 1009");
-    tick(&m, 1);
+    tick(m, 1);
     CHECK(cl->level, "the next match, COMPARE ticks after the last");
-    sysw(&m, A_COMPARE, 0);
-    tick(&m, 5000);
+    sysw(m, A_COMPARE, 0);
+    tick(m, 5000);
     CHECK(!cl->level, "COMPARE 0 stops it");
-    sysw(&m, A_COUNT, 0);
-    sysw(&m, A_COMPARE, 5);
-    tick(&m, 5);
+    sysw(m, A_COUNT, 0);
+    sysw(m, A_COMPARE, 5);
+    tick(m, 5);
     CHECK(cl->level, "requested");
-    uam_machine_reset(&m, CODE_OFF);
+    uam_machine_reset(m, CODE_OFF);
     CHECK(!cl->level, "reset clears the request");
-    uam_machine_fini(&m);
+    tm_free(m);
 }
 
 /* ---- the avr32-ref board's interrupt controller --------------------------------------- */
@@ -625,67 +634,67 @@ static void test_timer(void)
 static uint32_t rd32(uam_machine *m, uint32_t a)
 {
     uint64_t v = 0;
-    CHECK(uam_bus_read(&m->bus, a, 4, UAM_ACC_BE, &v) == UAM_OK, "read 0x%x", (unsigned)a);
+    CHECK(uam_bus_read(uam_machine_bus(m), a, 4, UAM_ACC_BE, &v) == UAM_OK, "read 0x%x", (unsigned)a);
     return (uint32_t)v;
 }
-static void wr32(uam_machine *m, uint32_t a, uint32_t v) { uam_bus_write(&m->bus, a, 4, UAM_ACC_BE, v); }
+static void wr32(uam_machine *m, uint32_t a, uint32_t v) { uam_bus_write(uam_machine_bus(m), a, 4, UAM_ACC_BE, v); }
 
 static void test_board(void)
 {
     for (int b = 0; b < 2; b++) {
         const uam_board_option opt = { "model", "b" };
         const uam_board_config cfg = { .options = b ? &opt : NULL, .n_options = b ? 1u : 0u };
-        uam_machine m;
-        CHECK(uam_board_avr32_ref.build(&m, &cfg) == UAM_OK, "build avr32-ref");
-        EQ64(m.cpu.pc, b ? 0xA0000000u : 0x80000000u, "the reset address");
-        EQ64(arch_b(&m), b, "-o model");
-        uam_device *intc = uam_brick_device(uam_machine_find(&m, "intc"));
+        uam_machine *m = calloc(1, sizeof(*m));   /* the board initialises it */
+        CHECK(m && uam_board_avr32_ref.build(m, &cfg) == UAM_OK, "build avr32-ref");
+        EQ64(uam_machine_cpu(m, 0)->pc, b ? 0xA0000000u : 0x80000000u, "the reset address");
+        EQ64(arch_b(m), b, "-o model");
+        uam_device *intc = uam_brick_device(uam_machine_find(m, "intc"));
         CHECK(intc != NULL, "the controller");
         if (!intc) {
-            uam_machine_fini(&m);
+            tm_free(m);
             continue;
         }
-        const uint32_t pc0 = (uint32_t)m.cpu.pc, evba = 0x80000000u;
-        wr32(&m, IPR(3), 0xFFFFFFFFu);
-        EQ64(rd32(&m, IPR(3)), 0xC0003FFFu, "IPR: INTLEVEL and AUTOVECTOR");
-        wr32(&m, IPR(3), 1u << 30 | 0x130);
-        wr32(&m, IPR(5), 1u << 30 | 0x150);
-        wr32(&m, IPR(2), 3u << 30 | 0x120);
+        const uint32_t pc0 = (uint32_t)uam_machine_cpu(m, 0)->pc, evba = 0x80000000u;
+        wr32(m, IPR(3), 0xFFFFFFFFu);
+        EQ64(rd32(m, IPR(3)), 0xC0003FFFu, "IPR: INTLEVEL and AUTOVECTOR");
+        wr32(m, IPR(3), 1u << 30 | 0x130);
+        wr32(m, IPR(5), 1u << 30 | 0x150);
+        wr32(m, IPR(2), 3u << 30 | 0x120);
         uam_avr32_intc_input(intc, 5 * 32 + 7, 1);
-        EQ64(rd32(&m, IRR(5)), 1u << 7, "IRR5: its line 7");
-        wr32(&m, IRR(5), 0);
-        EQ64(rd32(&m, IRR(5)), 1u << 7, "IRR is read-only");
+        EQ64(rd32(m, IRR(5)), 1u << 7, "IRR5: its line 7");
+        wr32(m, IRR(5), 0);
+        EQ64(rd32(m, IRR(5)), 1u << 7, "IRR is read-only");
         uam_avr32_intc_input(intc, 3 * 32, 1);
-        EQ64(rd32(&m, ICR(1)), 3, "ICR1: the lowest-numbered group requesting level 1");
-        EQ64(rd32(&m, ICR(3)), 0, "ICR3: none");
-        sysw(&m, A_EVBA, evba);
-        sysw(&m, A_SR, MODE(M_SUP));
-        CHECK(take(&m), "the level-1 output drives INT1");
-        EQ64(m.cpu.pc, evba + 0x130, "group 3's autovector");
-        EQ64(MODE_OF(sysr(&m, A_SR)), M_INT1, "INT1 mode");
+        EQ64(rd32(m, ICR(1)), 3, "ICR1: the lowest-numbered group requesting level 1");
+        EQ64(rd32(m, ICR(3)), 0, "ICR3: none");
+        sysw(m, A_EVBA, evba);
+        sysw(m, A_SR, MODE(M_SUP));
+        CHECK(take(m), "the level-1 output drives INT1");
+        EQ64(uam_machine_cpu(m, 0)->pc, evba + 0x130, "group 3's autovector");
+        EQ64(MODE_OF(sysr(m, A_SR)), M_INT1, "INT1 mode");
         uam_avr32_intc_input(intc, 3 * 32, 0);
-        EQ64(rd32(&m, ICR(1)), 5, "then group 5");
+        EQ64(rd32(m, ICR(1)), 5, "then group 5");
         uam_avr32_intc_input(intc, 2 * 32 + 31, 1);
-        CHECK(take(&m), "level 3 interrupts the level-1 handler");
-        EQ64(m.cpu.pc, evba + 0x120, "group 2's autovector");
+        CHECK(take(m), "level 3 interrupts the level-1 handler");
+        EQ64(uam_machine_cpu(m, 0)->pc, evba + 0x120, "group 2's autovector");
         /* COUNT == COMPARE is group 0, line 0 */
-        sysw(&m, A_COUNT, 0);
-        sysw(&m, A_COMPARE, 10);
-        tick(&m, 10);
-        EQ64(rd32(&m, IRR(0)), 1, "COMPARE: group 0, line 0");
-        sysw(&m, A_COMPARE, 0);
-        EQ64(rd32(&m, IRR(0)), 0, "writing COMPARE withdraws it");
+        sysw(m, A_COUNT, 0);
+        sysw(m, A_COMPARE, 10);
+        tick(m, 10);
+        EQ64(rd32(m, IRR(0)), 1, "COMPARE: group 0, line 0");
+        sysw(m, A_COMPARE, 0);
+        EQ64(rd32(m, IRR(0)), 0, "writing COMPARE withdraws it");
         /* the controller's snapshot and reset */
         uam_snapshot *s = NULL;
-        CHECK(uam_snapshot_take(&m, &s) == UAM_OK && s, "take");
-        uam_machine_reset(&m, pc0);
-        EQ64(rd32(&m, IPR(2)), 0, "reset clears the priorities");
-        EQ64(rd32(&m, IRR(2)), 1u << 31, "the requests are the inputs': they stay");
-        CHECK(s && uam_snapshot_restore(&m, s) == UAM_OK, "restore");
-        EQ64(rd32(&m, IPR(2)), 3u << 30 | 0x120, "IPR2 restored");
-        EQ64(MODE_OF(sysr(&m, A_SR)), M_INT3, "the processor's mode restored");
+        CHECK(uam_snapshot_take(m, &s) == UAM_OK && s, "take");
+        uam_machine_reset(m, pc0);
+        EQ64(rd32(m, IPR(2)), 0, "reset clears the priorities");
+        EQ64(rd32(m, IRR(2)), 1u << 31, "the requests are the inputs': they stay");
+        CHECK(s && uam_snapshot_restore(m, s) == UAM_OK, "restore");
+        EQ64(rd32(m, IPR(2)), 3u << 30 | 0x120, "IPR2 restored");
+        EQ64(MODE_OF(sysr(m, A_SR)), M_INT3, "the processor's mode restored");
         uam_snapshot_free(s);
-        uam_machine_fini(&m);
+        tm_free(m);
     }
 }
 
@@ -693,54 +702,53 @@ static void test_board(void)
 
 static void test_mpu(bool jit)
 {
-    uam_machine m;
-    machine(&m, &uam_avr32a_ref, jit);
+    uam_machine *m = machine(&uam_avr32a_ref, jit);
     const uint32_t NO = 0xFFFFFFFFu;
-    EQ64(pa_of(&m, 0x00050000u, UAM_XLATE_STORE), 0x00050000u, "MPU off: everything accessible");
-    sysw(&m, A_MPUAR0 + 28, 0xFFFFFFFFu);
-    EQ64(sysr(&m, A_MPUAR0 + 28), 0xFFFFF03Fu, "MPUAR7: BASE, SIZE, V");
-    sysw(&m, A_MPUAR0 + 28, 0);
-    sysw(&m, A_MPUPSR0 + 28, 0xFFFFFFFFu);
-    EQ64(sysr(&m, A_MPUPSR0 + 28), 0xFFFF, "MPUPSR7: 16 subregions");
-    sysw(&m, A_MPUPSR0 + 28, 0);
+    EQ64(pa_of(m, 0x00050000u, UAM_XLATE_STORE), 0x00050000u, "MPU off: everything accessible");
+    sysw(m, A_MPUAR0 + 28, 0xFFFFFFFFu);
+    EQ64(sysr(m, A_MPUAR0 + 28), 0xFFFFF03Fu, "MPUAR7: BASE, SIZE, V");
+    sysw(m, A_MPUAR0 + 28, 0);
+    sysw(m, A_MPUPSR0 + 28, 0xFFFFFFFFu);
+    EQ64(sysr(m, A_MPUPSR0 + 28), 0xFFFF, "MPUPSR7: 16 subregions");
+    sysw(m, A_MPUPSR0 + 28, 0);
     /* 0: 64 KB at 0, RWX for both; 1: 4 KB at 0x20000, privileged RW, application R;
      * 2: 64 KB at 0x40000, privileged R only, but subregion 3 (MPUAPRB) RW for both;
      * 3: 4 KB at 0x60000, not valid */
-    sysw(&m, A_MPUAR0 + 0, 0x00000000u | 15u << 1 | 1);
-    sysw(&m, A_MPUAR0 + 4, 0x00020000u | 11u << 1 | 1);
-    sysw(&m, A_MPUAR0 + 8, 0x00040000u | 15u << 1 | 1);
-    sysw(&m, A_MPUAR0 + 12, 0x00060000u | 11u << 1);
-    sysw(&m, A_MPUPSR0 + 8, 1u << 3);
-    sysw(&m, A_MPUAPRA, 7u | 8u << 4 | 0u << 8 | 7u << 12);
-    sysw(&m, A_MPUAPRB, 6u << 8);
-    sysw(&m, A_MPUCR, 1);
-    EQ64(pa_of(&m, 0x00020010u, UAM_XLATE_STORE), 0x00020010u, "AP 8: privileged store");
-    EQ64(pa_of(&m, 0x00020010u, UAM_XLATE_FETCH), NO, "AP 8: no execute");
-    EQ64(pa_of(&m, 0x00040010u, UAM_XLATE_LOAD), 0x00040010u, "AP 0: privileged load");
-    EQ64(pa_of(&m, 0x00040010u, UAM_XLATE_STORE), NO, "AP 0: no privileged store");
-    EQ64(pa_of(&m, 0x00043010u, UAM_XLATE_STORE), 0x00043010u, "subregion 3 (MPUAPRB, AP 6): store");
-    EQ64(pa_of(&m, 0x00044000u, UAM_XLATE_STORE), NO, "subregion 4: MPUAPRA");
-    EQ64(pa_of(&m, 0x00060000u, UAM_XLATE_LOAD), NO, "an invalid region maps nothing");
-    EQ64(pa_of(&m, 0x00060000u, UAM_XLATE_DEBUG), 0x00060000u, "the debugger's view: no MPU");
-    sysw(&m, A_SR, MODE(M_APP));
-    EQ64(pa_of(&m, 0x00020010u, UAM_XLATE_LOAD), 0x00020010u, "AP 8: application load");
-    EQ64(pa_of(&m, 0x00020010u, UAM_XLATE_STORE), NO, "AP 8: no application store");
-    EQ64(pa_of(&m, 0x00040010u, UAM_XLATE_LOAD), NO, "AP 0: nothing for application");
-    EQ64(pa_of(&m, 0x00043010u, UAM_XLATE_STORE), 0x00043010u, "subregion 3: application store");
-    EQ64(pa_of(&m, UCODE, UAM_XLATE_FETCH), UCODE, "region 0: application fetch");
+    sysw(m, A_MPUAR0 + 0, 0x00000000u | 15u << 1 | 1);
+    sysw(m, A_MPUAR0 + 4, 0x00020000u | 11u << 1 | 1);
+    sysw(m, A_MPUAR0 + 8, 0x00040000u | 15u << 1 | 1);
+    sysw(m, A_MPUAR0 + 12, 0x00060000u | 11u << 1);
+    sysw(m, A_MPUPSR0 + 8, 1u << 3);
+    sysw(m, A_MPUAPRA, 7u | 8u << 4 | 0u << 8 | 7u << 12);
+    sysw(m, A_MPUAPRB, 6u << 8);
+    sysw(m, A_MPUCR, 1);
+    EQ64(pa_of(m, 0x00020010u, UAM_XLATE_STORE), 0x00020010u, "AP 8: privileged store");
+    EQ64(pa_of(m, 0x00020010u, UAM_XLATE_FETCH), NO, "AP 8: no execute");
+    EQ64(pa_of(m, 0x00040010u, UAM_XLATE_LOAD), 0x00040010u, "AP 0: privileged load");
+    EQ64(pa_of(m, 0x00040010u, UAM_XLATE_STORE), NO, "AP 0: no privileged store");
+    EQ64(pa_of(m, 0x00043010u, UAM_XLATE_STORE), 0x00043010u, "subregion 3 (MPUAPRB, AP 6): store");
+    EQ64(pa_of(m, 0x00044000u, UAM_XLATE_STORE), NO, "subregion 4: MPUAPRA");
+    EQ64(pa_of(m, 0x00060000u, UAM_XLATE_LOAD), NO, "an invalid region maps nothing");
+    EQ64(pa_of(m, 0x00060000u, UAM_XLATE_DEBUG), 0x00060000u, "the debugger's view: no MPU");
+    sysw(m, A_SR, MODE(M_APP));
+    EQ64(pa_of(m, 0x00020010u, UAM_XLATE_LOAD), 0x00020010u, "AP 8: application load");
+    EQ64(pa_of(m, 0x00020010u, UAM_XLATE_STORE), NO, "AP 8: no application store");
+    EQ64(pa_of(m, 0x00040010u, UAM_XLATE_LOAD), NO, "AP 0: nothing for application");
+    EQ64(pa_of(m, 0x00043010u, UAM_XLATE_STORE), 0x00043010u, "subregion 3: application store");
+    EQ64(pa_of(m, UCODE, UAM_XLATE_FETCH), UCODE, "region 0: application fetch");
     /* executed in application mode: a load and a store in region 1 */
-    p32(&m, 0x00020010u, 0xCAFEF00Du);
-    p16(&m, p16(&m, p16(&m, UCODE, LDW(0, 1, 0)), STW(1, 0, 0)), SPIN);
-    setr(&m, 1, 0x00020010u);
-    setr(&m, 13, USTACK);
-    run(&m, UCODE, 10);
-    EQ64(r(&m, 0), 0xCAFEF00Du, "application load from AP 8");
-    EQ64(m.cpu.pc, ev(&m, EV_DPROT_W), "application store to AP 8: DTLB protection (write)");
-    EQ64(sysr(&m, A_ECR), EV_DPROT_W >> 2, "ECR");
-    EQ64(sysr(&m, A_TLBEAR), 0x00020010u, "TLBEAR");
-    EQ64(mem32(&m, SSTACK - 4), UCODE + 2, "the store's address saved");
-    EQ64(mem32(&m, 0x00020010u), 0xCAFEF00Du, "nothing stored");
-    done(&m, jit);
+    p32(m, 0x00020010u, 0xCAFEF00Du);
+    p16(m, p16(m, p16(m, UCODE, LDW(0, 1, 0)), STW(1, 0, 0)), SPIN);
+    setr(m, 1, 0x00020010u);
+    setr(m, 13, USTACK);
+    run(m, UCODE, 10);
+    EQ64(r(m, 0), 0xCAFEF00Du, "application load from AP 8");
+    EQ64(uam_machine_cpu(m, 0)->pc, ev(m, EV_DPROT_W), "application store to AP 8: DTLB protection (write)");
+    EQ64(sysr(m, A_ECR), EV_DPROT_W >> 2, "ECR");
+    EQ64(sysr(m, A_TLBEAR), 0x00020010u, "TLBEAR");
+    EQ64(mem32(m, SSTACK - 4), UCODE + 2, "the store's address saved");
+    EQ64(mem32(m, 0x00020010u), 0xCAFEF00Du, "nothing stored");
+    done(m, jit);
 }
 
 /* ---- the MMU (AVR32B) ------------------------------------------------------------------ */
@@ -760,81 +768,80 @@ static void tlb_write(uam_machine *m, bool itlb, unsigned idx, uint32_t hi, uint
 
 static void test_mmu(bool jit)
 {
-    uam_machine m;
-    machine(&m, &uam_avr32b_ref, jit);
+    uam_machine *m = machine(&uam_avr32b_ref, jit);
     const uint32_t NO = 0xFFFFFFFFu, code = 0x80000000u + CODE_OFF;
-    sysw(&m, A_SR, MODE(M_SUP));
-    EQ64(pa_of(&m, 0x80001234u, UAM_XLATE_LOAD), 0x1234, "P1");
-    EQ64(pa_of(&m, 0xA0001234u, UAM_XLATE_STORE), 0x1234, "P2");
-    EQ64(pa_of(&m, 0xC0001234u, UAM_XLATE_LOAD), 0x1234, "P3 without paging");
-    EQ64(pa_of(&m, 0xFFFF0800u, UAM_XLATE_LOAD), 0xFFFF0800u, "P4: untranslated");
-    EQ64(pa_of(&m, 0x00001234u, UAM_XLATE_FETCH), 0x1234, "P0 without paging");
-    sysw(&m, A_MMUCR, 0);
-    EQ64(pa_of(&m, 0x80001234u, UAM_XLATE_LOAD), 0x80001234u, "MMUCR.S = 0: no segments");
-    sysw(&m, A_MMUCR, 0x10);
-    sysw(&m, A_SR, MODE(M_APP));
-    EQ64(pa_of(&m, 0x80001234u, UAM_XLATE_LOAD), NO, "application mode: P1 refused");
-    EQ64(pa_of(&m, 0xFFFF0800u, UAM_XLATE_LOAD), NO, "and P4");
-    EQ64(pa_of(&m, 0x00001234u, UAM_XLATE_LOAD), 0x1234, "U0 allowed");
-    sysw(&m, A_SR, MODE(M_SUP));
+    sysw(m, A_SR, MODE(M_SUP));
+    EQ64(pa_of(m, 0x80001234u, UAM_XLATE_LOAD), 0x1234, "P1");
+    EQ64(pa_of(m, 0xA0001234u, UAM_XLATE_STORE), 0x1234, "P2");
+    EQ64(pa_of(m, 0xC0001234u, UAM_XLATE_LOAD), 0x1234, "P3 without paging");
+    EQ64(pa_of(m, 0xFFFF0800u, UAM_XLATE_LOAD), 0xFFFF0800u, "P4: untranslated");
+    EQ64(pa_of(m, 0x00001234u, UAM_XLATE_FETCH), 0x1234, "P0 without paging");
+    sysw(m, A_MMUCR, 0);
+    EQ64(pa_of(m, 0x80001234u, UAM_XLATE_LOAD), 0x80001234u, "MMUCR.S = 0: no segments");
+    sysw(m, A_MMUCR, 0x10);
+    sysw(m, A_SR, MODE(M_APP));
+    EQ64(pa_of(m, 0x80001234u, UAM_XLATE_LOAD), NO, "application mode: P1 refused");
+    EQ64(pa_of(m, 0xFFFF0800u, UAM_XLATE_LOAD), NO, "and P4");
+    EQ64(pa_of(m, 0x00001234u, UAM_XLATE_LOAD), 0x1234, "U0 allowed");
+    sysw(m, A_SR, MODE(M_SUP));
 
-    tlb_write(&m, false, 0, 0x00400000u | 5, LO(0x00030000u, 0, 2, 1));   /* ASID 5, 4 KB, priv RW */
-    tlb_write(&m, false, 1, 0x00500000u, LO(0x00040000u, 1, 6, 2));       /* global, 64 KB, RW/RW */
-    tlb_write(&m, false, 2, 0x00600000u, LO(0x00050400u, 1, 0, 0));       /* global, 1 KB, priv R */
-    tlb_write(&m, false, 3, 0x00700000u, LO(0x00200000u, 1, 6, 3));       /* global, 1 MB */
-    tlb_write(&m, false, 4, 0x00800000u, LO(0x00060000u, 1, 2, 1));
-    tlb_write(&m, false, 5, 0x00800000u, LO(0x00070000u, 1, 2, 1));       /* the same page again */
-    tlb_write(&m, true, 0, 0x00900000u, LO(0x00001000u, 1, 5, 1));        /* ITLB: RX for both */
-    sysw(&m, A_MMUCR, sysr(&m, A_MMUCR) | 1);
-    sysw(&m, A_TLBEHI, 5);
-    EQ64(pa_of(&m, 0x00400123u, UAM_XLATE_LOAD), 0x00030123u, "ASID 5: its private page");
-    sysw(&m, A_TLBEHI, 6);
-    EQ64(pa_of(&m, 0x00400123u, UAM_XLATE_LOAD), NO, "ASID 6: not its page");
-    sysw(&m, A_MMUCR, sysr(&m, A_MMUCR) | 2);
-    EQ64(pa_of(&m, 0x00400123u, UAM_XLATE_LOAD), 0x00030123u, "MMUCR.M (shared virtual memory): no ASIDs");
-    sysw(&m, A_MMUCR, sysr(&m, A_MMUCR) & ~2u);
-    EQ64(pa_of(&m, 0x0050ABCDu, UAM_XLATE_LOAD), 0x0004ABCDu, "a global 64 KB page");
-    EQ64(pa_of(&m, 0x00600123u, UAM_XLATE_LOAD), 0x00050523u, "a 1 KB page");
-    EQ64(pa_of(&m, 0x00600400u, UAM_XLATE_LOAD), NO, "past it");
-    EQ64(pa_of(&m, 0x007ABCDEu, UAM_XLATE_STORE), 0x002ABCDEu, "a 1 MB page");
-    EQ64(pa_of(&m, 0x00600123u, UAM_XLATE_STORE), NO, "AP 0: read-only");
-    EQ64(pa_of(&m, 0x00500000u, UAM_XLATE_FETCH), NO, "the DTLB does not map instructions");
-    EQ64(pa_of(&m, 0x00900010u, UAM_XLATE_FETCH), 0x1010, "the ITLB does");
-    EQ64(pa_of(&m, 0x00900010u, UAM_XLATE_LOAD), NO, "and not data");
-    EQ64(pa_of(&m, 0x00500000u, UAM_XLATE_DEBUG), 0x00040000u, "the debugger: the DTLB");
-    EQ64(pa_of(&m, 0x00900010u, UAM_XLATE_DEBUG), 0x1010, "and the ITLB");
-    EQ64(pa_of(&m, 0x80001234u, UAM_XLATE_LOAD), 0x1234, "P1 untranslated with paging");
-    EQ64(pa_of(&m, 0xC0500000u, UAM_XLATE_LOAD), NO, "P3 paged");
-    sysw(&m, A_SR, MODE(M_APP));
-    EQ64(pa_of(&m, 0x0050ABCDu, UAM_XLATE_STORE), 0x0004ABCDu, "application: an RW/RW page");
-    EQ64(pa_of(&m, 0x00600123u, UAM_XLATE_LOAD), NO, "application: a privileged page");
-    sysw(&m, A_SR, MODE(M_SUP));
+    tlb_write(m, false, 0, 0x00400000u | 5, LO(0x00030000u, 0, 2, 1));   /* ASID 5, 4 KB, priv RW */
+    tlb_write(m, false, 1, 0x00500000u, LO(0x00040000u, 1, 6, 2));       /* global, 64 KB, RW/RW */
+    tlb_write(m, false, 2, 0x00600000u, LO(0x00050400u, 1, 0, 0));       /* global, 1 KB, priv R */
+    tlb_write(m, false, 3, 0x00700000u, LO(0x00200000u, 1, 6, 3));       /* global, 1 MB */
+    tlb_write(m, false, 4, 0x00800000u, LO(0x00060000u, 1, 2, 1));
+    tlb_write(m, false, 5, 0x00800000u, LO(0x00070000u, 1, 2, 1));       /* the same page again */
+    tlb_write(m, true, 0, 0x00900000u, LO(0x00001000u, 1, 5, 1));        /* ITLB: RX for both */
+    sysw(m, A_MMUCR, sysr(m, A_MMUCR) | 1);
+    sysw(m, A_TLBEHI, 5);
+    EQ64(pa_of(m, 0x00400123u, UAM_XLATE_LOAD), 0x00030123u, "ASID 5: its private page");
+    sysw(m, A_TLBEHI, 6);
+    EQ64(pa_of(m, 0x00400123u, UAM_XLATE_LOAD), NO, "ASID 6: not its page");
+    sysw(m, A_MMUCR, sysr(m, A_MMUCR) | 2);
+    EQ64(pa_of(m, 0x00400123u, UAM_XLATE_LOAD), 0x00030123u, "MMUCR.M (shared virtual memory): no ASIDs");
+    sysw(m, A_MMUCR, sysr(m, A_MMUCR) & ~2u);
+    EQ64(pa_of(m, 0x0050ABCDu, UAM_XLATE_LOAD), 0x0004ABCDu, "a global 64 KB page");
+    EQ64(pa_of(m, 0x00600123u, UAM_XLATE_LOAD), 0x00050523u, "a 1 KB page");
+    EQ64(pa_of(m, 0x00600400u, UAM_XLATE_LOAD), NO, "past it");
+    EQ64(pa_of(m, 0x007ABCDEu, UAM_XLATE_STORE), 0x002ABCDEu, "a 1 MB page");
+    EQ64(pa_of(m, 0x00600123u, UAM_XLATE_STORE), NO, "AP 0: read-only");
+    EQ64(pa_of(m, 0x00500000u, UAM_XLATE_FETCH), NO, "the DTLB does not map instructions");
+    EQ64(pa_of(m, 0x00900010u, UAM_XLATE_FETCH), 0x1010, "the ITLB does");
+    EQ64(pa_of(m, 0x00900010u, UAM_XLATE_LOAD), NO, "and not data");
+    EQ64(pa_of(m, 0x00500000u, UAM_XLATE_DEBUG), 0x00040000u, "the debugger: the DTLB");
+    EQ64(pa_of(m, 0x00900010u, UAM_XLATE_DEBUG), 0x1010, "and the ITLB");
+    EQ64(pa_of(m, 0x80001234u, UAM_XLATE_LOAD), 0x1234, "P1 untranslated with paging");
+    EQ64(pa_of(m, 0xC0500000u, UAM_XLATE_LOAD), NO, "P3 paged");
+    sysw(m, A_SR, MODE(M_APP));
+    EQ64(pa_of(m, 0x0050ABCDu, UAM_XLATE_STORE), 0x0004ABCDu, "application: an RW/RW page");
+    EQ64(pa_of(m, 0x00600123u, UAM_XLATE_LOAD), NO, "application: a privileged page");
+    sysw(m, A_SR, MODE(M_SUP));
 
-    run(&m, 0x00A00000u, 10);
-    EQ64(m.cpu.pc, ev(&m, EV_ITLB_MISS), "a fetch nothing maps: ITLB miss");
-    EQ64(sysr(&m, A_ECR), EV_ITLB_MISS >> 2, "ECR");
-    EQ64(sysr(&m, A_TLBEAR), 0x00A00000u, "TLBEAR");
-    EQ64(sysr(&m, A_TLBEHI) & 0xFFFFFC00u, 0x00A00000u, "TLBEHI.VPN");
-    CHECK(sysr(&m, A_TLBEHI) & 1u << 8, "TLBEHI.I: the ITLB");
-    EQ64(sysr(&m, RAR(M_EX)), 0x00A00000u, "RAR_EX");
-    sysw(&m, A_SR, MODE(M_SUP));
-    p16(&m, p16(&m, code, LDW(0, 1, 0)), SPIN);
-    setr(&m, 1, 0x00800000u);
-    run(&m, code, 10);
-    EQ64(m.cpu.pc, ev(&m, EV_MULTI), "two DTLB entries match: TLB multiple hit");
-    EQ64(sysr(&m, A_ECR), EV_MULTI >> 2, "ECR");
+    run(m, 0x00A00000u, 10);
+    EQ64(uam_machine_cpu(m, 0)->pc, ev(m, EV_ITLB_MISS), "a fetch nothing maps: ITLB miss");
+    EQ64(sysr(m, A_ECR), EV_ITLB_MISS >> 2, "ECR");
+    EQ64(sysr(m, A_TLBEAR), 0x00A00000u, "TLBEAR");
+    EQ64(sysr(m, A_TLBEHI) & 0xFFFFFC00u, 0x00A00000u, "TLBEHI.VPN");
+    CHECK(sysr(m, A_TLBEHI) & 1u << 8, "TLBEHI.I: the ITLB");
+    EQ64(sysr(m, RAR(M_EX)), 0x00A00000u, "RAR_EX");
+    sysw(m, A_SR, MODE(M_SUP));
+    p16(m, p16(m, code, LDW(0, 1, 0)), SPIN);
+    setr(m, 1, 0x00800000u);
+    run(m, code, 10);
+    EQ64(uam_machine_cpu(m, 0)->pc, ev(m, EV_MULTI), "two DTLB entries match: TLB multiple hit");
+    EQ64(sysr(m, A_ECR), EV_MULTI >> 2, "ECR");
 
     /* application mode reaching for P1 (paging off) */
-    sysw(&m, A_MMUCR, sysr(&m, A_MMUCR) & ~1u);
-    sysw(&m, A_SR, MODE(M_APP));
-    p16(&m, p16(&m, UCODE, LDW(0, 1, 0)), SPIN);
-    setr(&m, 1, 0x80008000u);
-    run(&m, UCODE, 10);
-    EQ64(m.cpu.pc, ev(&m, EV_DPROT_R), "application load from P1: DTLB protection (read)");
-    EQ64(sysr(&m, A_ECR), EV_DPROT_R >> 2, "ECR");
-    EQ64(sysr(&m, A_TLBEAR), 0x80008000u, "TLBEAR");
-    EQ64(sysr(&m, RAR(M_EX)), UCODE, "RAR_EX");
-    done(&m, jit);
+    sysw(m, A_MMUCR, sysr(m, A_MMUCR) & ~1u);
+    sysw(m, A_SR, MODE(M_APP));
+    p16(m, p16(m, UCODE, LDW(0, 1, 0)), SPIN);
+    setr(m, 1, 0x80008000u);
+    run(m, UCODE, 10);
+    EQ64(uam_machine_cpu(m, 0)->pc, ev(m, EV_DPROT_R), "application load from P1: DTLB protection (read)");
+    EQ64(sysr(m, A_ECR), EV_DPROT_R >> 2, "ECR");
+    EQ64(sysr(m, A_TLBEAR), 0x80008000u, "TLBEAR");
+    EQ64(sysr(m, RAR(M_EX)), UCODE, "RAR_EX");
+    done(m, jit);
 }
 
 /* ---- the debugger view --------------------------------------------------------------- */
@@ -846,7 +853,8 @@ static bool dump_has(uam_machine *m, const char *a, const char *b)
     char *buf = NULL;
     size_t len = 0;
     FILE *f = open_memstream(&buf, &len);
-    m->cpu.isa->dump_state(&m->cpu, f);
+    uam_cpu *c = uam_machine_cpu(m, 0);
+    c->isa->dump_state(c, f);
     fclose(f);
     bool ok = buf && strstr(buf, a) && strstr(buf, b);
     free(buf);
@@ -855,111 +863,108 @@ static bool dump_has(uam_machine *m, const char *a, const char *b)
 
 static void test_gdb(void)
 {
-    uam_machine m;
-    machine(&m, &uam_avr32b_ref, false);
+    uam_machine *m = machine(&uam_avr32b_ref, false);
     const uint32_t S = 0x80000000u + SSTACK;
-    const uam_gdb_arch *g = m.cpu.isa->gdb;
+    const uam_gdb_arch *g = uam_machine_cpu(m, 0)->isa->gdb;
     CHECK(g && g->n_regs == G_N && g->reg_bytes == 4, "17 registers of 4 bytes");
     CHECK(strstr(g->target_xml, "<architecture>avr32</architecture>") && strstr(g->target_xml, "name=\"sr\""),
           "target description");
     uint64_t v = 0;
-    setr(&m, 5, 0x55555555u);
-    setr(&m, 14, 0x1414);
-    sysw(&m, A_SR, MODE(M_SUP) | SR_GM | SR_Z | SR_C);
-    CHECK(g->read_reg(&m.cpu, 5, &v) && v == 0x55555555u, "gdb r5");
-    CHECK(g->read_reg(&m.cpu, G_SP, &v) && v == S, "gdb sp");
-    CHECK(g->read_reg(&m.cpu, G_LR, &v) && v == 0x1414, "gdb lr");
-    CHECK(g->read_reg(&m.cpu, G_PC, &v) && v == m.cpu.pc, "gdb pc");
-    CHECK(g->read_reg(&m.cpu, G_SR, &v) && v == (MODE(M_SUP) | SR_GM | SR_Z | SR_C), "gdb sr: flags and the rest");
-    CHECK(!g->read_reg(&m.cpu, G_N, &v), "no register 17");
+    setr(m, 5, 0x55555555u);
+    setr(m, 14, 0x1414);
+    sysw(m, A_SR, MODE(M_SUP) | SR_GM | SR_Z | SR_C);
+    CHECK(g->read_reg(uam_machine_cpu(m, 0), 5, &v) && v == 0x55555555u, "gdb r5");
+    CHECK(g->read_reg(uam_machine_cpu(m, 0), G_SP, &v) && v == S, "gdb sp");
+    CHECK(g->read_reg(uam_machine_cpu(m, 0), G_LR, &v) && v == 0x1414, "gdb lr");
+    CHECK(g->read_reg(uam_machine_cpu(m, 0), G_PC, &v) && v == uam_machine_cpu(m, 0)->pc, "gdb pc");
+    CHECK(g->read_reg(uam_machine_cpu(m, 0), G_SR, &v) && v == (MODE(M_SUP) | SR_GM | SR_Z | SR_C), "gdb sr: flags and the rest");
+    CHECK(!g->read_reg(uam_machine_cpu(m, 0), G_N, &v), "no register 17");
     /* writing SR changes the mode, and with it the SP */
-    CHECK(g->write_reg(&m.cpu, G_SR, MODE(M_APP) | SR_N), "gdb write sr");
-    EQ64(sysr(&m, A_SR), MODE(M_APP) | SR_N, "SR");
-    CHECK(g->read_reg(&m.cpu, G_SP, &v) && v == 0, "gdb sp: SP_APP");
-    CHECK(!xlate(&m, 0x80001000u, UAM_XLATE_LOAD, NULL), "application mode in effect: P1 refused");
-    CHECK(g->write_reg(&m.cpu, G_SP, USTACK) && g->write_reg(&m.cpu, G_SR, MODE(M_SUP)), "gdb write sp, sr");
-    CHECK(g->read_reg(&m.cpu, G_SP, &v) && v == S, "gdb sp: SP_SYS again");
-    sysw(&m, A_SR, MODE(M_APP));
-    EQ64(r(&m, 13), USTACK, "SP_APP as gdb wrote it");
-    sysw(&m, A_SR, MODE(M_SUP));
-    CHECK(g->write_reg(&m.cpu, G_PC, 0x80001235u) && m.cpu.pc == 0x80001234u, "gdb pc: halfword aligned");
-    CHECK(g->write_reg(&m.cpu, 7, 0x77) && r(&m, 7) == 0x77, "gdb write r7");
-    CHECK(!g->write_reg(&m.cpu, G_N, 0), "no register 17 to write");
-    CHECK(dump_has(&m, "arch=AVR32B mode=sup", "mmucr=00000010"), "dump: AVR32B, its mode, the MMU");
-    uam_machine_fini(&m);
+    CHECK(g->write_reg(uam_machine_cpu(m, 0), G_SR, MODE(M_APP) | SR_N), "gdb write sr");
+    EQ64(sysr(m, A_SR), MODE(M_APP) | SR_N, "SR");
+    CHECK(g->read_reg(uam_machine_cpu(m, 0), G_SP, &v) && v == 0, "gdb sp: SP_APP");
+    CHECK(!xlate(m, 0x80001000u, UAM_XLATE_LOAD, NULL), "application mode in effect: P1 refused");
+    CHECK(g->write_reg(uam_machine_cpu(m, 0), G_SP, USTACK) && g->write_reg(uam_machine_cpu(m, 0), G_SR, MODE(M_SUP)), "gdb write sp, sr");
+    CHECK(g->read_reg(uam_machine_cpu(m, 0), G_SP, &v) && v == S, "gdb sp: SP_SYS again");
+    sysw(m, A_SR, MODE(M_APP));
+    EQ64(r(m, 13), USTACK, "SP_APP as gdb wrote it");
+    sysw(m, A_SR, MODE(M_SUP));
+    CHECK(g->write_reg(uam_machine_cpu(m, 0), G_PC, 0x80001235u) && uam_machine_cpu(m, 0)->pc == 0x80001234u, "gdb pc: halfword aligned");
+    CHECK(g->write_reg(uam_machine_cpu(m, 0), 7, 0x77) && r(m, 7) == 0x77, "gdb write r7");
+    CHECK(!g->write_reg(uam_machine_cpu(m, 0), G_N, 0), "no register 17 to write");
+    CHECK(dump_has(m, "arch=AVR32B mode=sup", "mmucr=00000010"), "dump: AVR32B, its mode, the MMU");
+    tm_free(m);
 
-    machine(&m, &uam_avr32a_ref, false);
-    sysw(&m, A_SR, MODE(M_INT2));
-    CHECK(dump_has(&m, "arch=AVR32A mode=int2", "mpucr="), "dump: AVR32A, its mode, the MPU");
-    uam_machine_fini(&m);
+    m = machine(&uam_avr32a_ref, false);
+    sysw(m, A_SR, MODE(M_INT2));
+    CHECK(dump_has(m, "arch=AVR32A mode=int2", "mpucr="), "dump: AVR32A, its mode, the MPU");
+    tm_free(m);
 }
 
 /* ---- snapshots ------------------------------------------------------------------------- */
 
 static void test_snapshot(const uam_avr32_config *cfg)
 {
-    uam_machine m;
-    machine(&m, cfg, false);
-    const bool B = arch_b(&m);
-    const uint32_t S = base(&m) + SSTACK;
+    uam_machine *m = machine(cfg, false);
+    const bool B = arch_b(m);
+    const uint32_t S = base(m) + SSTACK;
     if (B) {
-        tlb_write(&m, false, 7, 0x00400000u | 7, LO(0x00030000u, 0, 2, 1));
-        sysw(&m, A_MMUCR, sysr(&m, A_MMUCR) | 1);
-        sysw(&m, A_TLBEHI, 7);
-        sysw(&m, RSR(M_INT2), 0x1234);
-        sysw(&m, RAR(M_INT2), 0x5678);
+        tlb_write(m, false, 7, 0x00400000u | 7, LO(0x00030000u, 0, 2, 1));
+        sysw(m, A_MMUCR, sysr(m, A_MMUCR) | 1);
+        sysw(m, A_TLBEHI, 7);
+        sysw(m, RSR(M_INT2), 0x1234);
+        sysw(m, RAR(M_INT2), 0x5678);
     } else {
-        sysw(&m, A_MPUAR0, 0x00000000u | 15u << 1 | 1);
-        sysw(&m, A_MPUAPRA, 8);
-        sysw(&m, A_MPUCR, 1);
+        sysw(m, A_MPUAR0, 0x00000000u | 15u << 1 | 1);
+        sysw(m, A_MPUAPRA, 8);
+        sysw(m, A_MPUCR, 1);
     }
-    sysw(&m, A_SR, MODE(M_APP));
-    setr(&m, 13, USTACK);
-    sysw(&m, A_SR, MODE(M_INT1) | IM(0) | IM(1) | SR_C);
-    setr(&m, 8, 0x88);
-    sysw(&m, A_ACBA, 0x1230);
-    sysw(&m, A_ECR, 0x0D);
-    sysw(&m, A_COUNT, 100);
-    sysw(&m, A_COMPARE, 500);
-    line(&m, UAM_AVR32_IRQ_INT3, 1);
+    sysw(m, A_SR, MODE(M_APP));
+    setr(m, 13, USTACK);
+    sysw(m, A_SR, MODE(M_INT1) | IM(0) | IM(1) | SR_C);
+    setr(m, 8, 0x88);
+    sysw(m, A_ACBA, 0x1230);
+    sysw(m, A_ECR, 0x0D);
+    sysw(m, A_COUNT, 100);
+    sysw(m, A_COMPARE, 500);
+    line(m, UAM_AVR32_IRQ_INT3, 1);
 
     uam_snapshot *s = NULL;
-    CHECK(uam_snapshot_take(&m, &s) == UAM_OK && s, "take");
-    uam_machine_reset(&m, 0);
-    line(&m, UAM_AVR32_IRQ_INT3, 0);
-    tick(&m, 50);
-    CHECK(s && uam_snapshot_restore(&m, s) == UAM_OK, "restore");
-    EQ64(sysr(&m, A_SR), MODE(M_INT1) | IM(0) | IM(1) | SR_C, "SR");
-    EQ64(r(&m, 13), S, "SP_SYS");
-    EQ64(r(&m, 8), 0x88, "R8");
-    EQ64(sysr(&m, A_EVBA), ev(&m, 0), "EVBA");
-    EQ64(sysr(&m, A_ACBA), 0x1230, "ACBA");
-    EQ64(sysr(&m, A_ECR), 0x0D, "ECR");
-    EQ64(sysr(&m, A_COUNT), 100, "COUNT");
-    EQ64(sysr(&m, A_COMPARE), 500, "COMPARE");
+    CHECK(uam_snapshot_take(m, &s) == UAM_OK && s, "take");
+    uam_machine_reset(m, 0);
+    line(m, UAM_AVR32_IRQ_INT3, 0);
+    tick(m, 50);
+    CHECK(s && uam_snapshot_restore(m, s) == UAM_OK, "restore");
+    EQ64(sysr(m, A_SR), MODE(M_INT1) | IM(0) | IM(1) | SR_C, "SR");
+    EQ64(r(m, 13), S, "SP_SYS");
+    EQ64(r(m, 8), 0x88, "R8");
+    EQ64(sysr(m, A_EVBA), ev(m, 0), "EVBA");
+    EQ64(sysr(m, A_ACBA), 0x1230, "ACBA");
+    EQ64(sysr(m, A_ECR), 0x0D, "ECR");
+    EQ64(sysr(m, A_COUNT), 100, "COUNT");
+    EQ64(sysr(m, A_COMPARE), 500, "COMPARE");
     if (B) {
-        EQ64(pa_of(&m, 0x00400123u, UAM_XLATE_LOAD), 0x00030123u, "the TLB entry, its ASID, paging on");
-        EQ64(sysr(&m, RSR(M_INT2)), 0x1234, "RSR_INT2");
-        EQ64(sysr(&m, RAR(M_INT2)), 0x5678, "RAR_INT2");
+        EQ64(pa_of(m, 0x00400123u, UAM_XLATE_LOAD), 0x00030123u, "the TLB entry, its ASID, paging on");
+        EQ64(sysr(m, RSR(M_INT2)), 0x1234, "RSR_INT2");
+        EQ64(sysr(m, RAR(M_INT2)), 0x5678, "RAR_INT2");
     } else {
-        EQ64(pa_of(&m, 0x00000100u, UAM_XLATE_STORE), 0x100, "MPU region 0");
-        EQ64(pa_of(&m, 0x00020000u, UAM_XLATE_LOAD), 0xFFFFFFFFu, "the MPU enabled");
+        EQ64(pa_of(m, 0x00000100u, UAM_XLATE_STORE), 0x100, "MPU region 0");
+        EQ64(pa_of(m, 0x00020000u, UAM_XLATE_LOAD), 0xFFFFFFFFu, "the MPU enabled");
     }
-    CHECK(take(&m), "the INT3 line");
-    EQ64(m.cpu.pc, ev(&m, VEC_INT(3)), "INT3 taken");
-    sysw(&m, A_SR, MODE(M_APP));
-    EQ64(r(&m, 13), USTACK, "SP_APP");
-    tick(&m, 399);
-    CHECK(!uam_avr32_compare_line(uam_machine_hart(&m, 0))->level, "COMPARE not yet");
-    tick(&m, 1);
-    CHECK(uam_avr32_compare_line(uam_machine_hart(&m, 0))->level, "the COMPARE match restored");
+    CHECK(take(m), "the INT3 line");
+    EQ64(uam_machine_cpu(m, 0)->pc, ev(m, VEC_INT(3)), "INT3 taken");
+    sysw(m, A_SR, MODE(M_APP));
+    EQ64(r(m, 13), USTACK, "SP_APP");
+    tick(m, 399);
+    CHECK(!uam_avr32_compare_line(uam_machine_hart(m, 0))->level, "COMPARE not yet");
+    tick(m, 1);
+    CHECK(uam_avr32_compare_line(uam_machine_hart(m, 0))->level, "the COMPARE match restored");
 
-    uam_machine o;
-    machine(&o, B ? &uam_avr32a_ref : &uam_avr32b_ref, false);
-    CHECK(!s || uam_snapshot_restore(&o, s) != UAM_OK, "the other microarchitecture refuses it");
-    uam_machine_fini(&o);
+    uam_machine *o = machine(B ? &uam_avr32a_ref : &uam_avr32b_ref, false);
+    CHECK(!s || uam_snapshot_restore(o, s) != UAM_OK, "the other microarchitecture refuses it");
+    tm_free(o);
     uam_snapshot_free(s);
-    uam_machine_fini(&m);
+    tm_free(m);
 }
 
 int main(void)
