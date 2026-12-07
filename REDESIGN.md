@@ -1,6 +1,8 @@
 # REDESIGN: a framework of bricks
 
-Status: design, not started. This document replaces every earlier version of itself.
+Status: design. Step 1 of section 12 is done (2026-12-06), along with the latent faults this
+document met on the way; nothing else is started. This document replaces every earlier
+version of itself.
 
 Ember has been used for emulating and fuzzing embedded firmware, and its defaults lean that
 way. The goal is wider: a framework that is the first step of an emulator for anything, a
@@ -19,7 +21,10 @@ cycles, and its build holds no code for them.
 Ember as it is today is the set of default bricks. A board that places nothing special gets
 today's ember, byte for byte and at today's speed.
 
-Out-of-tree boards will have to be ported; that is accepted and not a constraint here.
+Nothing written against today's interfaces is a constraint here. The interfaces change as
+far as the design needs; no compatibility layer is kept, and no board, machine or
+architecture is the one the design is shaped for. The boards in the tree are converted with
+each change; they are tests of the framework, not its purpose.
 
 ---
 
@@ -86,7 +91,7 @@ asks for schedule variation, 5.8) a seed. Promised to be identical:
 | interpreter and both JITs | always (today, `test_jitdiff`) |
 | how a run is cut: stops, snapshots, grants | always (today) |
 | number of host threads | always (new; rule 9) |
-| x86-64 and AArch64 hosts | always, native float and vectors included (5.2). Today: tested for the x87's software format; the PowerPC FPU helpers compute on the host's FPU and are to be checked |
+| x86-64 and AArch64 hosts | always, native float and vectors included (5.2). Today: tested for the x87's software format, and for the PowerPC FPU helpers, which compute on the host's FPU and are pinned by a vector file that passes on both (`tests/unit/test_ppc_fpu.c`). The MIPS FPU and x86 SSE float, which also compute on the host's FPU, are not checked |
 | versions of ember | not promised; a snapshot names its version and its machine's bricks |
 
 Identical means the guest's state and everything the guest observes. Where blocks are cut,
@@ -164,8 +169,9 @@ Structure:
 - **Topology is fixed when the board is built.** No hot-plug path was found.
 - **The tools address one machine:** runner, monitor, gdb stub, rules, guards, traces.
   Fuzzing is refused on hubs.
-- **The core was written for one thread,** but little of it is process-global (audited;
-  5.8 lists what is).
+- **The core was written for one thread,** but next to nothing in it is process-global any
+  more: two machines run on two host threads today (`tests/unit/test_threads.c`; 5.8 lists
+  what is left). One machine is still one thread.
 
 Speed:
 
@@ -173,21 +179,25 @@ Speed:
   defined. Float and SIMD go through `HELPER`: a C call with spills, opaque to the
   optimiser. Helper-heavy guests run at about half the speed of the others.
 - **Block-at-a-time translation,** guest registers in memory between blocks.
-- **A guest operating system throws cached work away all the time** (audited; the cost is
-  not measured):
-  - every address-space switch calls `uam_cpu_xlate_changed`: the data TLB (2 x 1024
-    entries) is cleared, every chain link is unpatched one by one, the ISA's walk cache is
-    dropped, and each translated block re-runs `isa->translate` at its next lookup. Nothing
-    is tagged with an address-space id; x86 has no PCID, ARM models no ASID;
-  - **every change of privilege level clears the data TLB** on the next JIT entry
-    (`src/exec/jit.c`, `key_priv`), with no change of address space: each system call and
-    interrupt;
-  - on PowerPC, exception entry and return change MSR bits through the full invalidation:
-    two per interrupt;
-  - invalidating one page invalidates everything (x86 `INVLPG`, ARM's per-address and
-    per-ASID operations, a MIPS TLB write);
-  - translated blocks are keyed by virtual pc alone: two processes with different code at
-    one address evict each other at every switch.
+- **A guest operating system throws cached work away** (audited, and measured since on
+  `tools/xbench.sh --os`; `docs/jit-perf.md`, "Changes of translation"). Three of the
+  losses first listed here are fixed (5.2). What stands:
+  - every address-space switch calls `uam_cpu_xlate_changed`: the data TLB (4 sets of
+    2 x 1024 entries, a set per privilege class) is cleared, every chain link is unpatched
+    one by one, the ISA's walk cache is dropped, and each translated block re-runs
+    `isa->translate` at its next lookup. Nothing is tagged with an address-space id; x86
+    has no PCID, ARM models no ASID;
+  - **every change of privilege unlinks the chained blocks** (the link epoch moves): each
+    system call and interrupt. 4.66 M epochs on MIPS in the workload;
+  - a block whose mapping went away is dropped at its next lookup and lifted again when the
+    mapping returns: 336 016 times on MIPS in the workload, most of what that guest still
+    pays;
+  - some invalidations that name an address still drop everything (Book E, AVR32, Xtensa,
+    MIPS pages larger than 4 KiB), and so do mode changes outside PowerPC (MIPS
+    `Status.ERL`, ARM `SCTLR.M`, x86 CR0/CR4/`EFER.NXE`, SMM entry and exit);
+  - translated blocks are keyed by virtual pc, one block per pc: two processes with
+    different code at one address evict each other at every switch, and so does code run
+    under two privilege keys.
 - **A translation cache per processor.** 64 processors translate one kernel 64 times.
 - **Reloaded code is retranslated** (overlays, programs copied into place again and again).
 - **Time is skipped only when every processor waits.** A waiting processor gives up its
@@ -291,15 +301,16 @@ Construction is in two passes, so that the order in which a board creates bricks
 mattering: first every brick is created and given its parameters, with no side effects;
 then, at sealing, each brick is finished and may call its neighbours. (Today boards carry
 ordering rules by hand: configure a CPU model after the machine exists and before the first
-reset, add machine-wide hooks only after the harts, bind a link node before the first
-snapshot.)
+run, which the setters now enforce by refusing later calls, ARM's excepted; bind a link
+node before the first snapshot. A hart added after machine-wide hooks now inherits
+processor 0's instruments.)
 
 **What is fixed when.** From an audit of what emitted code and executor state hold:
 
 | When | What | Why |
 |---|---|---|
-| when ember is built | page size; size and layout of the data TLB | immediates in every emitted memory access |
-| at sealing | a hart's ISA, its CPU model and features | lifters read them at translate time and nothing flushes; register-file offsets and helper ids are immediates |
+| when ember is built | page size; size and layout of the data TLB, the number of its sets included | immediates in every emitted memory access |
+| at sealing | a hart's ISA, its CPU model and features | lifters read them at translate time and nothing flushes (today the model setters refuse a call after the first run, `uam_cpu_model_check`; ARM's does not); register-file offsets and helper ids are immediates |
 | at sealing | byte order of a hart (where the ISA does not switch it at run time) | a swap is emitted or not |
 | at sealing | which clock brick a hart counts on, and its tick scheme | the count per instruction is emitted code |
 | at sealing | the most harts a machine can hold | a hart added later is a parked one enabled (5.1) |
@@ -360,15 +371,17 @@ slot), or **switched** among alternatives all present from the start (a banked r
 region that firmware enables and moves; this exists today). Only the last two change after
 sealing.
 
-- A plug or unplug happens between blocks, never from inside a device access: discarding
-  translations while a block runs frees what the interpreter is reading.
-- **Unplugging is the hard half.** A device's timers are cancelled, its wires are driven to
-  their idle level and disconnected, its regions are removed. What has no generic answer
+- A plug or unplug happens between blocks, never from inside a device access. (Discarding
+  translations while a block runs no longer frees what the interpreter is reading: blocks
+  are retired and reaped between blocks. The rule stays, for the device's own state.)
+- **Unplugging is the hard half.** A device's timers are cancelled (its `destroy` op owes
+  that today), its wires are driven to their idle level and disconnected
+  (`uam_signal_disconnect` exists), its regions are removed. What has no generic answer
   today is one device holding a raw pointer to another. So a device in a slot reaches other
   bricks only through wires and ports (5.5, 5.7), which the machine knows and can cut.
-- **The address space must learn two things:** removing a region (no such call exists; a
-  region can only be disabled), and adding one with the same invalidation enabling one has
-  (today adding flushes the bus caches but does not unlink chained translations).
+- **The address space must learn one thing:** removing a region (no such call exists; a
+  region can only be disabled). Adding one has the invalidation enabling one has, and ends
+  the running block, since 2026-12-06.
 - A hart is never created while running. No translated code of another hart depends on the
   count, but the executor, the tools and several devices size themselves by it once.
 - A hot-plug event a person causes is recorded in the input log (5.9).
@@ -389,7 +402,8 @@ cannot be two).
 - **Execution is per processor already** (audited): lifting, the translation cache, the JIT,
   the interpreter, reservations, the loader and the bus's byte-order handling use each
   processor's own ISA and bus.
-- **About forty places lean on processor 0.** Nine only need the processor's own pointer
+- **About forty places lean on processor 0** (counted at `e53571e`; count again before
+  planning, the list below has moved). Nine only need the processor's own pointer
   (snapshot save and restore call processor 0's ISA for every processor; `uam_debug_read`
   translates with the given processor and then reads the machine's bus). About thirty need
   something to become per processor:
@@ -403,7 +417,7 @@ cannot be two).
     processor (or address space) it applies to;
   - guards, the guarded heap, the uninitialised-read check, traces and MMIO rules watch
     the machine's one bus;
-  - the bus has one code-write hook, which the last executor initialised on it wins;
+  - (done: the bus's code-write hook is a list, one subscriber per executor;)
   - the snapshot header names one ISA.
 - **Three are structural:** one bus per machine (5.3 lifts it: snapshots and every tool
   then walk the machine's address spaces); the gdb stub serves one target description for
@@ -421,28 +435,40 @@ cannot be two).
   become address spaces private to the hart (5.3), as x86 port I/O and the 8051's SFRs are
   apertures already. Either can then be named, traced and connected like any other.
 - **The CPU model is a parameter of the hart, fixed at sealing** (4.3): the model setters
-  change what lifters emit and flush nothing.
-- A latent fault to fix on the way: `run_smp` tests the slice's processor for `switch_in`
-  and then calls processor 0's (`src/exec/run.c`). Harmless while every processor has one
-  ISA.
+  change what lifters emit and flush nothing. Until sealing exists they refuse a call after
+  the hart's first run; ARM's does not, as boards reconfigure it on purpose, which sealing
+  has to settle.
+- **A block's key is (pc, privilege key, code key).** The code key is a second word an ISA
+  module may fill with state its lifter bakes into a block that is neither pc nor privilege
+  (x86: the CS base outside 64-bit code). What tagging (below) adds joins this key.
 
-**Before any new brick: stop discarding what is still valid**
+**Before any new brick: stop discarding what is still valid (done)**
 
-Three of the losses of 3.2 only throw caches away. Fixing them changes no guest-visible
-result, so they belong in the default hart and need no choice from anyone:
+Three of the losses first listed in 3.2 only threw caches away. Fixing them changed no
+guest-visible result, so they are in the default hart and need no choice from anyone:
 
-1. **A data TLB per privilege level,** so a system call or an interrupt clears nothing. A
-   block is translated for one level already (the translation cache checks it), so the
-   emitted probe can address its level's table as a constant: no instruction is added to
-   the inline path. The cost is memory per level in use.
-2. **Invalidating one page drops one page:** a second entry point beside
-   `uam_cpu_xlate_changed` that names an address, for `INVLPG`, per-address TLB operations
-   and single TLB-entry writes.
-3. **Mode changes that leave the mappings alone do not invalidate.** PowerPC's exception
-   entry and return flip MSR[PR], [IR] and [DR]; with a table per translation mode, as in
-   item 1, nothing has to be discarded.
+1. **A data-TLB set per privilege class,** so a system call or an interrupt clears nothing.
+   A block is translated for one privilege key, so its emitted probe addresses its class's
+   set as a constant. The ISA module says which bits of the key matter to data access
+   (`isa->xlate_class`). Four sets, fixed when ember is built; a hart's state grew from
+   33 KB to 131 KB for them. On an AArch64 host a probe of a far set costs one more
+   instruction.
+2. **Invalidating one page drops one page:** `uam_cpu_xlate_changed_page`, beside
+   `uam_cpu_xlate_changed`. Translated code is disturbed only if the translation cache
+   holds code fetched through that page (a counting filter over the pages of mapped
+   blocks). Used by x86 `INVLPG`, a MIPS TLB write of 4 KiB pages, PowerPC `tlbie` and
+   ARM's operations by address. A mapping larger than a page must report its size
+   (`uam_xlate.page_shift`).
+3. **Mode changes that leave the mappings alone do not invalidate.** PowerPC's MSR[PR],
+   [IR] and [DR] (Book E: IS and DS) are in the privilege key, and the write of them calls
+   nothing else.
 
-Measure an operating-system guest before and after each; they may be most of the gain.
+Measured on a guest that behaves like an operating system (`tools/xbench.sh --os`:
+paging, system calls, timer interrupts, single-page invalidations, address-space
+switches), JIT, before and after the three: MIPS 3.30 s to 2.36 s (1.40x), x86-64 0.613 s
+to 0.094 s (6.5x), PowerPC 0.492 s to 0.073 s (6.7x). The bare-metal bench and the fuzz
+throughput stayed within noise. What is left for the bricks below is in 3.2: links that do
+not survive a privilege change, blocks dropped and lifted again, one block per pc.
 
 **Bricks: the translator**
 
@@ -485,7 +511,8 @@ again. This gates every operating-system guest: a router's, a server's.
   cache's key (pc and id; global and fixed mappings exempt), so two processes' code at one
   address coexist; the JIT's link epoch and jump table; the ISA's own walk caches.
 - `xlate_gen` splits in two: "the mappings of this id changed" and "the current id
-  changed".
+  changed". (A third signal exists already: `xlate_pages`, "one page's mapping changed",
+  which a snapshot restore reads.)
 - The bus TLB and the per-page code generations are physical and need no tag.
 - Invalidation by the guest drops what it names.
 
@@ -660,8 +687,9 @@ tri-state buses and lines between machines need more.
   its own value.
 - Inside one machine a wire is a direct call. Between two machines a wire has a latency of
   at least one tick and is delivered as a timed message (5.7).
-- A wire can be disconnected: the sink is driven to the idle level first. (Today a signal
-  can only be connected again elsewhere, and the old sink keeps its last level.)
+- A wire can be disconnected: the sink is driven to the idle level first. (`uam_signal`
+  does this today: connecting elsewhere lowers the old sink, and `uam_signal_disconnect`
+  exists.)
 - The machine knows every wire by name, so boards stop writing glue sinks by hand (a
   wired-OR computed from two levels, a line fanned out to every processor).
 
@@ -787,18 +815,14 @@ in hot paths:
   interpreter, translation cache, devices, boards, analysis passes, the fuzz library. Each
   JIT owns its code arena, and its write protection switch is per thread. The snapshot id
   counter is atomic.
-- **To move into the machine:**
-  - the origin provider (`src/core/common.c`): one slot per process that each run saves and
-    restores; access rules ask it whether a guest access is in progress, so two threads
-    would make rules misfire;
-  - the list of every PowerPC hart in the process, which `tlbie` walks (it skips other
-    buses, so only the list itself races);
-  - the list of guarded heaps; the monitor's offered commands and its scratch cursor;
-  - the network backends' static receive buffers.
-- **Lazily built tables to build once:** the Xtensa decoder's index (a race can give a
-  wrong decode); cached `getenv` answers in the JIT.
-- **Shared by intent, to synchronise:** the log threshold and stamp, and a log line written
-  in several calls; `strtok` in the rule parser.
+- **Moved into the machine or the thread** (2026-12-06; `tests/unit/test_threads.c` runs
+  two machines on two host threads): the origin provider is per host thread; a machine's
+  harts are a ring through `cpu->next_hart`, which PowerPC's `tlbie` walks; guarded heaps
+  and the monitor's offered commands hang off their machine; a network backend owns its
+  receive buffer; the Xtensa decoder's index is a table made at build time; the JIT's
+  cached `getenv` answer is atomic; the rule parser uses `strtok_r`.
+- **Shared by intent, still to synchronise:** the log threshold and stamp, and a log line
+  written in several calls.
 - **`uam_run_main` stays one per process** (its signal handler, `getopt`, static tables):
   a world is run by one runner.
 - **The in-process hub delivers into a peer's node from the sender's thread** with no
@@ -936,10 +960,11 @@ Two contracts, because a backend is one of two things:
   it, as a timed event. Output only ever leaves; nothing of it returns, so it cannot
   disturb determinism.
 - **A store** (a disk image, a flash backing file). The guest reads back what it wrote, so
-  a store is guest-visible state. Today a store's contents are outside snapshots, and a
-  run repeats only if the image is opened volatile. A store brick says which it is:
-  *volatile* (writes kept in memory, inside snapshots and fuzz restores) or *persistent*
-  (writes reach the host file; refused by fuzzing).
+  a store is guest-visible state. A store brick says which it is: *volatile* (writes kept
+  in memory, inside snapshots and fuzz restores) or *persistent* (writes reach the host
+  file; refused by fuzzing). Both halves hold today for block devices and flash: a
+  volatile overlay is saved with a snapshot, and a board names what a restore cannot undo
+  (`uam_machine_note_unrestorable`), which the fuzz harness refuses.
 - Input a tool injects (a fuzz input route, a named board input, a frame injected into a
   port) is a stream backend whose source is the tool, so it obeys the same rule.
 - Anything read back from a host GPU depends on the host's driver: a board that feeds
@@ -1008,10 +1033,11 @@ is (4.4), and the fit table of section 7 already has to speak of them.
 - **It says which it is: observing or altering.** A machine with only observing instruments
   computes what it computes without them. An altering one is part of the machine's
   identity and of its snapshots.
-- **Several can share a place.** Today the bus has one device observer and one DMA
-  observer, the hart one observer, one exception hook and one interrupt hook, and the
-  process one origin provider: the second instrument to want one loses. Each becomes a
-  list.
+- **Several can share a place.** Done for the bus's device and DMA observers, the hart's
+  observer, the exception hook and the interrupt hook: each is a list of subscribers, added
+  and removed by id (`uam_subs`), called in the order added, with a written rule for
+  combining verdicts. Still one owner each: the guard observer, the chardev tap, the
+  machine's reset hook.
 - A new instrument is off until placed (rule 12).
 
 **Bricks:** the ones named above, each as it is today.
@@ -1061,6 +1087,8 @@ Raw NAND with spare area, bad blocks and ECC hooks; eMMC with its partitions; on
 One core for binary32/64, the 80-bit format (from `x86_f80.c`), and the oddities ISAs need
 as parameters (default NaN, flush to zero, tininess detection, no-denormal single
 precision). The reference for the F profile and the replacement for the per-ISA copies.
+The PowerPC helpers' vector file (`tests/unit/ppc_fpu_golden.txt`) is a ready test for
+that ISA's parameters.
 
 ### 6.5 Device bases
 
@@ -1216,7 +1244,9 @@ Each step leaves a board of default bricks byte-identical and is useful alone.
 
 1. **The default hart's cache fixes** (5.2): a data TLB per privilege level, single-page
    invalidation, mode changes that keep the mappings; measured one by one on an
-   operating-system guest. Touches no contract and can start at once.
+   operating-system guest. **Done** (2026-12-06), with the latent faults this document
+   listed: region adds, the code-write hook, `run_smp`'s `switch_in`, signal reconnects,
+   stores in snapshots, instruments sharing a place, the process-global state of 5.8.
 2. **The model** (section 4): a world holds machines, machines hold named bricks; two-pass
    construction; sealing with default fill, the fit check and the brick list in snapshots.
    With today's bricks only, so nothing a guest sees changes.
@@ -1228,7 +1258,8 @@ Each step leaves a board of default bricks byte-identical and is useful alone.
    domains (5.1); the thread rules (5.8). Everything after stands on this.
 4. **Register tables** (6.1) and the **software float core** (6.4). Independent of the
    rest; can run beside steps 1 to 3.
-5. **Tagged caches** (5.2), after step 1 has shown how much is left to gain.
+5. **Tagged caches** (5.2). Step 1 has shown what is left (3.2). The workload switches
+   address space too rarely to size this step; it needs a heavier one first.
 6. **Cycle clock** (5.4): a clock per hart, cost tables, costs in both JITs, per-hart idle
    and spin skipping; the clock tree. Needed by steps 10 and 13; steps 8 and 9 do not wait
    for it.
@@ -1278,8 +1309,11 @@ Left out on purpose until the bricks exist:
   ISA?
 - Which host instructions are bit-exact for which guest float modes (x87, a non-IEEE vector
   mode, single precision without denormals)?
-- How much do the three cache fixes of 5.2 recover on an OS guest, and how much is left for
-  tagging?
+- The three cache fixes of 5.2 recovered 1.4x (MIPS) to 6.7x (PowerPC) on the OS workload.
+  How much is left for tagging on a guest that switches address space as often as a busy
+  operating system does? The workload does not show it.
+- Does the number of data-TLB sets stay a build-time constant, or become what a hart
+  allocates for the classes its ISA has?
 - Bus timing: how many real machines need the stepped interpreter, and is the offset
   scheme's interrupt sample point enough for the rest?
 - How does the fuzz harness treat a board of several machines: every machine restored, or
