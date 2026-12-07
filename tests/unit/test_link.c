@@ -6,10 +6,10 @@
 #include <stdlib.h>
 #include <string.h>
 
+#include "test_machine.h"
 #include "uam/host.h"
 #include "uam/isa/riscv.h"
 #include "uam/link.h"
-#include "uam/machine.h"
 #include "uam/snapshot.h"
 
 static int n_checks, n_failed;
@@ -748,7 +748,7 @@ static uam_status ping_read(uam_device *dev, uint64_t off, unsigned size, uint64
         d->rx_head = (d->rx_head + 1) % 64;
         d->rx_len--;
         if (d->n_log < PING_LOG) {
-            d->log[d->n_log].tick = uam_sched_now(&d->m->sched);
+            d->log[d->n_log].tick = uam_sched_now(uam_machine_sched(d->m));
             d->log[d->n_log].value = (uint32_t)*val;
         }
         d->n_log++;
@@ -765,7 +765,7 @@ static uam_status ping_write(uam_device *dev, uint64_t off, unsigned size, uint6
     if (off == 0)
         uam_link_send(d->port, v, 0, UAM_LINK_DATA, &v, 4);
     else if (off == 12)
-        uam_exec_stop(&d->m->exec, 0);
+        uam_exec_stop(uam_machine_exec(d->m, 0), 0);
     return UAM_OK;
 }
 
@@ -833,7 +833,7 @@ static void ping_program(uint32_t *p, bool first, int rounds)
 }
 
 typedef struct pnode {
-    uam_machine    m;
+    uam_machine   *m;
     ping_dev       dev;
     uam_link_node *node;
 } pnode;
@@ -842,30 +842,31 @@ static void pnode_build(pnode *pn, const char *name, bool first, int rounds, boo
                         uint64_t latency, uint64_t tick_hz)
 {
     memset(pn, 0, sizeof(*pn));
-    CHECK(uam_machine_init(&pn->m, &uam_isa_rv32) == UAM_OK, "machine init");
-    pn->m.board_name = "link-test";
-    uam_bus_map_ram(&pn->m.bus, "ram", 0, 1u << 16);
+    pn->m = tm_new(&uam_isa_rv32);
+    CHECK(pn->m, "machine init");
+    uam_machine_set_board_name(pn->m, "link-test");
+    uam_bus_map_ram(uam_machine_bus(pn->m), "ram", 0, 1u << 16);
     uam_device_init(&pn->dev.dev, &ping_ops, "ping");
-    pn->dev.m = &pn->m;
+    pn->dev.m = pn->m;
     /* so its state is in snapshots */
-    CHECK(uam_machine_add_device(&pn->m, &pn->dev.dev) == UAM_OK, "place the device");
-    CHECK(uam_bus_map_mmio(&pn->m.bus, "ping", PING_DEV, 0x1000, &pn->dev.dev) == UAM_OK, "map");
+    CHECK(uam_machine_add_device(pn->m, &pn->dev.dev) == UAM_OK, "place the device");
+    CHECK(uam_bus_map_mmio(uam_machine_bus(pn->m), "ping", PING_DEV, 0x1000, &pn->dev.dev) == UAM_OK, "map");
     uint32_t prog[11];
     ping_program(prog, first, rounds);
-    memcpy(uam_bus_region(&pn->m.bus, "ram")->host + 0x1000, prog, sizeof(prog));
-    uam_machine_reset(&pn->m, 0x1000);
+    memcpy(uam_bus_region(uam_machine_bus(pn->m), "ram")->host + 0x1000, prog, sizeof(prog));
+    uam_machine_reset(pn->m, 0x1000);
     if (jit)
-        CHECK(uam_exec_enable_jit(&pn->m.exec), "jit available");
+        CHECK(uam_exec_enable_jit(uam_machine_exec(pn->m, 0)), "jit available");
     pn->node = uam_link_node_create(name);
     pn->dev.port = uam_link_node_add_port(pn->node, "p0", "wire", latency);
     uam_link_port_set_frontend(pn->dev.port, ping_can, ping_rx, NULL, &pn->dev);
-    CHECK(uam_link_node_bind(pn->node, &pn->m, tick_hz) == UAM_OK, "bind");
+    CHECK(uam_link_node_bind(pn->node, pn->m, tick_hz) == UAM_OK, "bind");
 }
 
 static void pnode_free(pnode *pn)
 {
     uam_link_node_destroy(pn->node);
-    uam_machine_fini(&pn->m);
+    tm_free(pn->m);
 }
 
 /* Run a pair to the end; the two receive logs go to `out` (a then b). */
@@ -881,8 +882,8 @@ static unsigned run_pair(uam_link_sync sync, bool jit_a, bool jit_b, uint64_t sl
     CHECK(uam_link_hub_attach(h, a.node) == UAM_OK && uam_link_hub_attach(h, b.node) == UAM_OK,
           "attach");
     uam_link_world *w = uam_link_world_create(h);
-    uam_link_world_add(w, &a.m, a.node);
-    uam_link_world_add(w, &b.m, b.node);
+    uam_link_world_add(w, a.m, a.node);
+    uam_link_world_add(w, b.m, b.node);
     uam_link_world_set_slice(w, slice);
     bool done = false;
     if (in_steps)       /* stopping at arbitrary times on the way changes nothing */
@@ -964,11 +965,11 @@ static void test_world_snapshot(void)
     uam_link_hub_attach(h, a.node);
     uam_link_hub_attach(h, b.node);
     uam_link_world *w = uam_link_world_create(h);
-    uam_link_world_add(w, &a.m, a.node);
-    uam_link_world_add(w, &b.m, b.node);
+    uam_link_world_add(w, a.m, a.node);
+    uam_link_world_add(w, b.m, b.node);
     CHECK(!uam_link_world_run(w, 1000000), "stopped on the way, at 1 us");
     uam_snapshot *sa = NULL, *sb = NULL;
-    CHECK(uam_snapshot_take(&a.m, &sa) == UAM_OK && uam_snapshot_take(&b.m, &sb) == UAM_OK,
+    CHECK(uam_snapshot_take(a.m, &sa) == UAM_OK && uam_snapshot_take(b.m, &sb) == UAM_OK,
           "a snapshot of each machine, its node in it");
     unsigned at_snap = a.dev.n_log + b.dev.n_log;
     CHECK(at_snap > 4 && at_snap < 41, "taken in the middle: %u words so far", at_snap);
@@ -982,15 +983,15 @@ static void test_world_snapshot(void)
     uam_link_node_set_transport(a.node, NULL, NULL);
     uam_link_node_set_transport(b.node, NULL, NULL);
     uam_link_hub_destroy(h);
-    CHECK(uam_snapshot_restore(&a.m, sa) == UAM_OK && uam_snapshot_restore(&b.m, sb) == UAM_OK,
+    CHECK(uam_snapshot_restore(a.m, sa) == UAM_OK && uam_snapshot_restore(b.m, sb) == UAM_OK,
           "both restored");
     CHECK(a.dev.n_log + b.dev.n_log == at_snap, "the devices are back where they were");
     h = uam_link_hub_create(&cfg);
     CHECK(uam_link_hub_attach(h, a.node) == UAM_OK && uam_link_hub_attach(h, b.node) == UAM_OK,
           "attached to a new hub");
     w = uam_link_world_create(h);
-    uam_link_world_add(w, &a.m, a.node);
-    uam_link_world_add(w, &b.m, b.node);
+    uam_link_world_add(w, a.m, a.node);
+    uam_link_world_add(w, b.m, b.node);
     CHECK(uam_link_world_run(w, UAM_LINK_NEVER), "the restored pair ran to the end");
     CHECK(same_log(&ref_a, &a.dev) && same_log(&ref_b, &b.dev),
           "and ended as the uninterrupted pair did (%u + %u words)", a.dev.n_log, b.dev.n_log);
