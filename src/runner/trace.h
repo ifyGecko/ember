@@ -1,7 +1,7 @@
 /*
  * trace.h - The runner's bring-up traces (internal to src/runner): what the guest does
  * to devices, system registers, interrupt lines and the console, on top of the
- * observers the core offers (bus.h uam_bus_add_dev_observer, cpu.h uam_cpu_observer,
+ * observers the core offers (space.h uam_space_add_dev_observer, cpu.h uam_cpu_observer,
  * chardev.h uam_chardev_set_tap). Everything here is off unless a
  * --trace kind asks for it.
  */

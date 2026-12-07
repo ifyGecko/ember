@@ -4,7 +4,7 @@
 #include <stdlib.h>
 #include <string.h>
 
-#include "uam/exec.h"
+#include "uam/cpu.h"
 #include "uam/isa.h"
 #include "uam/link.h"
 
@@ -68,8 +68,9 @@ static void reg_count(rtrace *t, const uam_region *r, uint64_t addr, bool is_wri
         return;
     }
     if (!e->reads && !e->writes) {
-        e->region = r ? r->name : NULL;
-        e->off = r ? addr - r->base : 0;
+        const uam_region_info ri = r ? uam_region_info_of(r) : (uam_region_info){ 0 };
+        e->region = r ? ri.name : NULL;
+        e->off = r ? addr - ri.base : 0;
         e->first_pc = ok ? o->pc : 0;
     }
     if (st != UAM_OK)
@@ -100,13 +101,15 @@ static void on_dev(void *ctx, const uam_region *r, uint64_t addr, unsigned size,
     reg_count(t, r, addr, is_write, val, st, &o, ok);
     if (!(t->flags & RT_MMIO))
         return;
-    if (r)
+    if (r) {
+        const uam_region_info ri = uam_region_info_of(r);
         fprintf(t->out, "mmio: %c %u 0x%llx %s+0x%llx = 0x%0*llx", is_write ? 'w' : 'r', size,
-                (unsigned long long)addr, r->name ? r->name : "?",
-                (unsigned long long)(addr - r->base), (int)size * 2, (unsigned long long)val);
-    else
+                (unsigned long long)addr, ri.name ? ri.name : "?",
+                (unsigned long long)(addr - ri.base), (int)size * 2, (unsigned long long)val);
+    } else {
         fprintf(t->out, "mmio: %c %u 0x%llx unmapped = 0x%0*llx", is_write ? 'w' : 'r', size,
                 (unsigned long long)addr, (int)size * 2, (unsigned long long)val);
+    }
     if (st != UAM_OK)
         fprintf(t->out, " (%s)", uam_status_str(st));
     put_origin(t->out, ok, &o);
@@ -247,8 +250,10 @@ static void on_dma(void *ctx, const uam_region *r, uint64_t addr, size_t len, bo
     if (!in_window(t, &ok, &o))
         return;
     fprintf(t->out, "dma: %c %zu 0x%llx", is_write ? 'w' : 'r', len, (unsigned long long)addr);
-    if (r)
-        fprintf(t->out, " %s+0x%llx", r->name ? r->name : "?", (unsigned long long)(addr - r->base));
+    if (r) {
+        const uam_region_info ri = uam_region_info_of(r);
+        fprintf(t->out, " %s+0x%llx", ri.name ? ri.name : "?", (unsigned long long)(addr - ri.base));
+    }
     if (st != UAM_OK)
         fprintf(t->out, " (%s)", uam_status_str(st));
     put_origin(t->out, ok, &o);
@@ -334,9 +339,9 @@ void rtrace_attach(rtrace *t, uam_machine *m, uam_chardev *console, FILE *out)
     t->dev_id = t->dma_id = t->obs_id = -1;
     t->console = console;
     if (t->flags & (RT_MMIO | RT_MMIO_SUM))
-        t->dev_id = uam_bus_add_dev_observer(&m->bus, on_dev, t);
+        t->dev_id = uam_space_add_dev_observer(uam_machine_space(m), on_dev, t);
     if (t->flags & RT_DMA)
-        t->dma_id = uam_bus_add_dma_observer(&m->bus, on_dma, t);
+        t->dma_id = uam_space_add_dma_observer(uam_machine_space(m), on_dma, t);
     if (t->flags & (RT_SYSREG | RT_SYSREG_ALL | RT_IRQ | RT_EXC_SUM)) {
         t->obs = (uam_cpu_observer){
             .sysreg = (t->flags & (RT_SYSREG | RT_SYSREG_ALL)) ? on_sysreg : NULL,
@@ -516,9 +521,9 @@ void rtrace_detach(rtrace *t)
     if (!t->m)
         return;
     if (t->flags & (RT_MMIO | RT_MMIO_SUM))
-        uam_bus_remove_dev_observer(&t->m->bus, t->dev_id);
+        uam_space_remove_dev_observer(uam_machine_space(t->m), t->dev_id);
     if (t->flags & RT_DMA)
-        uam_bus_remove_dma_observer(&t->m->bus, t->dma_id);
+        uam_space_remove_dma_observer(uam_machine_space(t->m), t->dma_id);
     if (t->flags & (RT_SYSREG | RT_SYSREG_ALL | RT_IRQ | RT_EXC_SUM))
         uam_machine_remove_cpu_observer(t->m, t->obs_id);
     if ((t->flags & RT_CONSOLE) && t->console)

@@ -27,6 +27,7 @@
 
 #include "uam/boards.h"
 #include "uam/debug.h"
+#include "uam/frames.h"
 #include "uam/fuzz.h"
 #include "uam/gdbstub.h"
 #include "uam/guard.h"
@@ -681,7 +682,7 @@ static uint64_t ps_to_units(uint64_t ps, uint64_t unit_hz)
 static void on_link_lost(void *ctx)
 {
     uam_machine *m = ctx;
-    uam_exec_stop(&m->exec, 0);
+    uam_machine_stop(m, 0);
 }
 
 static bool split_kv(char *s, const char **k, const char **v)
@@ -706,12 +707,12 @@ static void on_signal(int sig)
     if (g_fuzz)
         uam_fuzz_abort(g_fuzz);
     else if (g_machine)
-        uam_exec_stop(&g_machine->exec, 130);
+        uam_machine_stop(g_machine, 130);
 }
 
 static void on_console_quit(void *ctx)
 {
-    uam_exec_stop(&((uam_machine *)ctx)->exec, 0);
+    uam_machine_stop((uam_machine *)ctx, 0);
 }
 
 /* ---- PC hooks from the command line --------------------------------------- */
@@ -823,8 +824,7 @@ static uam_status su_access(uam_device *d, uint64_t addr, unsigned size, bool is
         s->val = val;
         s->at_ok = uam_origin_get(&s->at);
     }
-    uam_exec_request_stop_at_fault(uam_machine_exec(s->m, uam_machine_current_cpu(s->m)), NULL,
-                                   UAM_STOP_UNMAPPED);
+    uam_machine_stop_at_fault(s->m, UAM_STOP_UNMAPPED);
     return UAM_ERR_FAULT;
 }
 
@@ -849,7 +849,7 @@ static const uam_device_ops stop_unmapped_ops = {
 static void print_history(uam_machine *m, FILE *out)
 {
     for (unsigned i = 0, n = uam_machine_ncpus(m); i < n; i++)
-        uam_exec_history_print(uam_machine_exec(m, i), out, "history: ");
+        uam_hart_history_print(uam_machine_hart(m, i), out, "history: ");
 }
 
 /* ---- --backtrace -------------------------------------------------------------- */
@@ -1022,8 +1022,9 @@ static int run_fuzz(uam_machine *m, const uam_fuzz_config *fz, bool cov_blocks, 
             fprintf(stderr, "uam-run: coverage sites: %s\n", err);
             goto out;
         }
-        if (xs->namer && m->exec.cov_pass)
-            uam_cov_pass_set_namer(m->exec.cov_pass, xs->namer, xs->namer_ctx);
+        if (xs->namer && uam_hart_cov_pass(uam_machine_hart(m, 0)))
+            uam_cov_pass_set_namer(uam_hart_cov_pass(uam_machine_hart(m, 0)), xs->namer,
+                                   xs->namer_ctx);
     }
     for (size_t i = 0; i < es->n; i++)
         if (es->ext[i]->attach && es->ext[i]->attach(es->st[i], m, f) != UAM_OK)
@@ -1045,11 +1046,13 @@ static int run_fuzz(uam_machine *m, const uam_fuzz_config *fz, bool cov_blocks, 
         .ctx = xs->frontend ? xs->frontend_ctx : r,
         .rt = rt,
         .m = m,
-        .history = m->exec.hist != NULL,
+        .history = uam_hart_history_on(uam_machine_hart(m, 0)),
         .backtrace = g_bt.on,
     };
-    uam_status st = rt->flags || m->exec.trace || tfe.history || tfe.backtrace ? uam_fuzz_run(f, &trace_frontend, &tfe)
-                              : uam_fuzz_run(f, tfe.fe, tfe.ctx);
+    const bool traced = rt->flags || uam_hart_trace(uam_machine_hart(m, 0)) || tfe.history
+                        || tfe.backtrace;
+    uam_status st = traced ? uam_fuzz_run(f, &trace_frontend, &tfe)
+                           : uam_fuzz_run(f, tfe.fe, tfe.ctx);
     g_fuzz = NULL;
     fflush(stdout);
     const uam_fuzz_stats *fs = uam_fuzz_get_stats(f);
@@ -1126,13 +1129,14 @@ static void mon_trace_apply(mon_run *r, unsigned exec_t, unsigned rt_t)
 {
     rtrace_detach(r->rt);
     r->rt->flags = rt_t;
-    rtrace_attach(r->rt, r->m, r->console, r->m->exec.trace_out);
-    bool retranslate = (exec_t ^ r->m->exec.trace) & (UAM_TRACE_BLOCKS | UAM_TRACE_IR);
+    rtrace_attach(r->rt, r->m, r->console, uam_hart_trace_out(uam_machine_hart(r->m, 0)));
+    bool retranslate = (exec_t ^ uam_hart_trace(uam_machine_hart(r->m, 0)))
+                       & (UAM_TRACE_BLOCKS | UAM_TRACE_IR);
     for (unsigned i = 0; i < uam_machine_ncpus(r->m); i++) {
-        uam_exec *x = uam_machine_exec(r->m, i);
-        x->trace = exec_t;
+        uam_hart *h = uam_machine_hart(r->m, i);
+        uam_hart_set_trace(h, exec_t);
         if (retranslate)   /* blocks are chained, and ir printed, as they are translated */
-            uam_exec_flush(x);
+            uam_hart_flush(h);
     }
 }
 
@@ -1140,7 +1144,7 @@ static void mon_cmd_trace(uam_monitor_call *c, void *ctx)
 {
     mon_run *r = ctx;
     const char *sub = uam_monitor_arg(c, 1);
-    unsigned cur_t = r->m->exec.trace, cur_rt = r->rt->flags;
+    unsigned cur_t = uam_hart_trace(uam_machine_hart(r->m, 0)), cur_rt = r->rt->flags;
     if (sub && (!strcmp(sub, "on") || !strcmp(sub, "off")) && uam_monitor_argc(c) == 3) {
         unsigned t = 0, rtf = 0;
         char err[200];
@@ -1178,9 +1182,8 @@ static void mon_cmd_trace(uam_monitor_call *c, void *ctx)
             return;
         }
         FILE *out = f ? f : stderr;
-        r->m->exec.trace_out = out;
         for (unsigned i = 0; i < uam_machine_ncpus(r->m); i++)
-            uam_machine_exec(r->m, i)->trace_out = out;
+            uam_hart_set_trace_out(uam_machine_hart(r->m, i), out);
         uam_machine_set_guard_log(r->m, out);
         if (r->rules)
             uam_rules_set_log(r->rules, out);
@@ -1238,9 +1241,11 @@ static void mon_cmd_mmio_rule(uam_monitor_call *c, void *ctx)
     /* Above every --mmio-rule (UAM_PRIO_STUB + 0..511), later ones above earlier ones,
      * still below every real device. Mapped first: a rule that cannot be mapped leaves
      * nothing behind in the machine. */
+    const uam_isa *isa = uam_hart_isa(uam_machine_hart(r->m, 0));
     const uam_map_attrs attrs = { .prio = UAM_PRIO_STUB + (int)UAM_MAX_MMIO_RULES + (int)r->n_mmio,
-                                  .endian = r->m->cpu.isa->default_endian };
-    if (uam_bus_map_mmio_ex(&r->m->bus, d->brick.name, rule.addr, rule.size, d, &attrs) != UAM_OK) {
+                                  .endian = isa->default_endian };
+    if (uam_space_map_device_ex(uam_machine_space(r->m), d->brick.name, rule.addr, rule.size, d,
+                                &attrs) != UAM_OK) {
         if (d->brick.type->destroy)
             d->brick.type->destroy(&d->brick);
         uam_monitor_fail(c, "mmio-rule: cannot map 0x%llx+0x%llx", (unsigned long long)rule.addr,
@@ -2142,7 +2147,7 @@ static int run_main(int argc, char **argv, const ext_set *es)
         }
         uam_device_init(&su->dev, &stop_unmapped_ops, "unmapped");
         su->m = &m;
-        uam_bus_set_unmapped(&m.bus, &su->dev);
+        uam_space_set_unmapped(uam_machine_space(&m), &su->dev);
     }
     if (mmio_input_path || mmio_input_rule) {
         if (mmio_input_path && !read_file(mmio_input_path, &mmio_input_data, &mmio_input_len)) {
@@ -2173,13 +2178,13 @@ static int run_main(int argc, char **argv, const ext_set *es)
     }
     if (show_map) {
         fprintf(stderr, "bus map of '%s':\n", board_name);
-        uam_bus_dump_map(&m.bus, stderr);
+        uam_space_dump_map(uam_machine_space(&m), stderr);
     }
 
     uam_image_info info = { 0 };
     if (image) {
         st = uam_load_image(uam_machine_space(&m), uam_machine_hart(&m, 0), image,
-                            have_raw_base ? raw_base : m.reset_pc, &info);
+                            have_raw_base ? raw_base : uam_machine_reset_pc(&m), &info);
         if (st != UAM_OK) {
             fprintf(stderr, "uam-run: loading %s failed: %s\n", image, uam_status_str(st));
             uam_machine_fini(&m);
@@ -2234,7 +2239,7 @@ static int run_main(int argc, char **argv, const ext_set *es)
         }
         if (backtrace) {
             g_bt.on = true;
-            g_bt.mask = ~uam_isa_pc_state_bits(m.cpu.isa);
+            g_bt.mask = ~uam_isa_pc_state_bits(uam_hart_isa(uam_machine_hart(&m, 0)));
             g_bt.tab = image ? uam_elf_symtab(image) : NULL;
         }
     }
@@ -2267,7 +2272,7 @@ static int run_main(int argc, char **argv, const ext_set *es)
     }
 
     if (trace_fp) {
-        m.exec.trace_out = trace_fp;
+        uam_hart_set_trace_out(uam_machine_hart(&m, 0), trace_fp);
         uam_machine_set_guard_log(&m, trace_fp);
         if (rules)
             uam_rules_set_log(rules, trace_fp);
@@ -2277,35 +2282,33 @@ static int run_main(int argc, char **argv, const ext_set *es)
         uam_machine_fini(&m);
         goto out_host;
     }
-    m.exec.trace = trace;
-    m.exec.trace_lo = trace_lo;
-    m.exec.trace_hi = trace_hi;
+    uam_hart_set_trace(uam_machine_hart(&m, 0), trace);
     /* --trace-after compares with the absolute instruction count, which a snapshot
      * restores; +N is relative to where this run starts. */
-    uint64_t start_icount = uam_machine_cpu(&m, 0)->icount;
+    uint64_t start_icount = uam_hart_icount(uam_machine_hart(&m, 0));
     if (trace_after_rel)
         trace_after += start_icount;
     else if (load_snap && (trace || rt.flags) && trace_after && trace_after <= start_icount)
         fprintf(stderr, "uam-run: --trace-after %llu is before the snapshot (icount %llu): tracing "
                 "starts at once; --trace-after +N counts from the snapshot\n",
                 (unsigned long long)trace_after, (unsigned long long)start_icount);
-    m.exec.trace_after = trace_after;
+    uam_hart_set_trace_range(uam_machine_hart(&m, 0), trace_lo, trace_hi, trace_after);
     rt.after = (trace_after || trace_after_rel) ? trace_after : 0;
-    rtrace_attach(&rt, &m, console, m.exec.trace_out);
+    rtrace_attach(&rt, &m, console, uam_hart_trace_out(uam_machine_hart(&m, 0)));
     if (rt.flags & RT_LINK)
         for (unsigned k = 0; k < n_link_nodes; k++)
             uam_link_node_set_tap(link_nodes[k], rtrace_link, &rt);
-    m.exec.verify = verify;
-    m.exec.optimize = optimize;
-    m.exec.chain = chain;
-    if (use_jit && !uam_exec_enable_jit(&m.exec))
+    uam_hart_set_verify(uam_machine_hart(&m, 0), verify);
+    uam_hart_set_optimize(uam_machine_hart(&m, 0), optimize);
+    uam_hart_set_chain(uam_machine_hart(&m, 0), chain);
+    if (use_jit && !uam_hart_enable_jit(uam_machine_hart(&m, 0)))
         fprintf(stderr, "uam-run: the JIT is unavailable on this host; using the interpreter\n");
-    if (block_insns)
-        m.exec.max_block_insns = block_insns;
+    uam_hart_set_max_block_insns(uam_machine_hart(&m, 0), block_insns);   /* 0: the default */
     log_hits = calloc(log_pcs.n ? log_pcs.n : 1, sizeof(*log_hits));
     bool hooks_ok = log_hits != NULL;
     for (unsigned i = 0; hooks_ok && i < log_pcs.n; i++) {
-        if (log_pc_regs_text[i] && !log_pc_regs(&log_hits[i], m.cpu.isa, log_pc_regs_text[i], log_pcs.pc[i])) {
+        if (log_pc_regs_text[i] && !log_pc_regs(&log_hits[i], uam_hart_isa(uam_machine_hart(&m, 0)),
+                                                log_pc_regs_text[i], log_pcs.pc[i])) {
             uam_machine_fini(&m);
             rc = 2;
             goto out_host;
@@ -2403,7 +2406,8 @@ static int run_main(int argc, char **argv, const ext_set *es)
             goto out_host;
         }
         for (unsigned i = 0; xs.namer && i < uam_machine_ncpus(&m); i++)
-            uam_cov_pass_set_namer(uam_machine_exec(&m, i)->cov_pass, xs.namer, xs.namer_ctx);
+            uam_cov_pass_set_namer(uam_hart_cov_pass(uam_machine_hart(&m, i)), xs.namer,
+                                   xs.namer_ctx);
     }
     if (cov_blocks && !fuzzing) {
         cov_map = calloc(1, cov_map_size);
@@ -2430,18 +2434,20 @@ static int run_main(int argc, char **argv, const ext_set *es)
         realtime = true;
     }
     uam_host_set_pacing(host, realtime ? UAM_PACE_REALTIME : UAM_PACE_VIRTUAL, realtime_tps, 0);
-    m.exec.max_stall = max_stall;
+    uam_machine_set_max_stall(&m, max_stall);
     if (quantum)
         uam_machine_set_quantum(&m, quantum);
     if (max_ticks) {
-        uint64_t now = uam_sched_now(&m.sched);
-        m.exec.max_time = max_ticks < UAM_SCHED_TIME_MAX - now ? now + max_ticks : UAM_SCHED_TIME_MAX;
+        uint64_t now = uam_clock_now(uam_machine_clock(&m));
+        uam_machine_set_max_time(&m, max_ticks < UAM_SCHED_TIME_MAX - now ? now + max_ticks
+                                                                         : UAM_SCHED_TIME_MAX);
     }
     if (have_link_stop) {
         const uam_link_node *ln = link_nodes[0];
         link_stop_tick = uam_link_node_to_ticks(ln, ps_to_units(link_stop_ps, uam_link_node_unit_hz(ln)));
-        if (link_stop_tick && (!m.exec.max_time || link_stop_tick < m.exec.max_time))
-            m.exec.max_time = link_stop_tick;
+        const uint64_t max_time = uam_machine_max_time(&m);
+        if (link_stop_tick && (!max_time || link_stop_tick < max_time))
+            uam_machine_set_max_time(&m, link_stop_tick);
     }
     /* Each input starts from the snapshot, and what is at the other end of a hub does
      * not go back with it: a run that fuzzes has its link ports unconnected, and the
@@ -2475,7 +2481,7 @@ static int run_main(int argc, char **argv, const ext_set *es)
 
     uam_stop_reason why = UAM_STOP_NONE;
     /* The monitor: asked for, or on a raw stdio console (Ctrl-A m) of any run that is
-     * not fuzzing or under gdb. Without one the run below is the plain uam_exec_run. */
+     * not fuzzing or under gdb. Without one the run below is the plain uam_machine_run. */
     uam_monitor *mon = NULL;
     if (!fuzzing) {
         mon = uam_monitor_create(&m, host, &(uam_monitor_config){ .wait = monitor_wait,
@@ -2572,7 +2578,7 @@ static int run_main(int argc, char **argv, const ext_set *es)
     } else if (mon) {
         why = uam_monitor_serve(mon, max_insns);
     } else {
-        why = uam_exec_run(&m.exec, max_insns);
+        why = uam_machine_run(&m, max_insns);
     }
     uam_monitor_destroy(mon);
     mon = NULL;
@@ -2587,7 +2593,7 @@ static int run_main(int argc, char **argv, const ext_set *es)
      * snapshot saved below is then one state of them all. */
     bool link_stopped = false;
     if (!fuzzing && have_link_stop && why == UAM_STOP_TIME_LIMIT
-        && uam_sched_now(&m.sched) >= link_stop_tick) {
+        && uam_clock_now(uam_machine_clock(&m)) >= link_stop_tick) {
         link_stopped = true;
         for (unsigned k = 0; k < n_link_nodes; k++)
             link_stopped &= uam_link_node_barrier(link_nodes[k],
@@ -2603,12 +2609,12 @@ static int run_main(int argc, char **argv, const ext_set *es)
     case UAM_STOP_REQUEST:
     case UAM_STOP_HALT:
         /* Pass the firmware's status through when it fits the 1..123 range. */
-        if (m.exec.stop_status == 0)
+        if (uam_machine_stop_status(&m) == 0)
             rc = 0;
-        else if (m.exec.stop_status == 130)
+        else if (uam_machine_stop_status(&m) == 130)
             rc = 130;
-        else if (m.exec.stop_status > 0 && m.exec.stop_status < 124)
-            rc = (int)m.exec.stop_status;
+        else if (uam_machine_stop_status(&m) > 0 && uam_machine_stop_status(&m) < 124)
+            rc = (int)uam_machine_stop_status(&m);
         else
             rc = 1;
         break;
@@ -2659,12 +2665,13 @@ static int run_main(int argc, char **argv, const ext_set *es)
                     (unsigned long long)rinfo.failed);
     if (!fuzzing && !monitor_failed)
         fprintf(stderr, "uam-run: %s (status %lld) at pc=0x%llx after %llu instructions\n",
-                uam_stop_reason_str(why), (long long)m.exec.stop_status,
-                (unsigned long long)m.cpu.pc, (unsigned long long)uam_machine_icount(&m));
+                uam_stop_reason_str(why), (long long)uam_machine_stop_status(&m),
+                (unsigned long long)uam_hart_pc(uam_machine_hart(&m, 0)),
+                (unsigned long long)uam_machine_icount(&m));
     if (!fuzzing && history)
-        print_history(&m, m.exec.trace_out);
+        print_history(&m, uam_hart_trace_out(uam_machine_hart(&m, 0)));
     if (!fuzzing && backtrace)
-        print_backtrace(&m, m.exec.trace_out);
+        print_backtrace(&m, uam_hart_trace_out(uam_machine_hart(&m, 0)));
     if (!fuzzing)
         rtrace_finish(&rt);
     if (stats) {
@@ -2677,7 +2684,7 @@ static int run_main(int argc, char **argv, const ext_set *es)
                 (unsigned long long)s->blocks_translated, (unsigned long long)s->blocks_executed,
                 (unsigned long long)s->exceptions, (unsigned long long)s->interrupts,
                 (unsigned long long)s->resets, (unsigned long long)s->idle_ticks,
-                (unsigned long long)uam_sched_now(&m.sched));
+                (unsigned long long)uam_clock_now(uam_machine_clock(&m)));
         fprintf(stderr, "stats: blocks native=%llu (chained=%llu) interp=%llu  compiled=%llu "
                 "interp-marked=%llu\n",
                 (unsigned long long)s->blocks_native, (unsigned long long)s->blocks_chained,
@@ -2731,11 +2738,12 @@ static int run_main(int argc, char **argv, const ext_set *es)
     }
     if (dump) {
         for (unsigned i = 0, n = uam_machine_ncpus(&m); i < n; i++) {
+            uam_hart *h = uam_machine_hart(&m, i);
             if (n > 1)
                 fprintf(stderr, "cpu %u: icount=%llu%s\n", i,
-                        (unsigned long long)uam_machine_cpu(&m, i)->icount,
-                        uam_machine_cpu(&m, i)->waiting ? " waiting" : "");
-            m.cpu.isa->dump_state(uam_machine_cpu(&m, i), stderr);
+                        (unsigned long long)uam_hart_icount(h),
+                        uam_hart_cpu(h)->waiting ? " waiting" : "");
+            uam_hart_isa(uam_machine_hart(&m, 0))->dump_state(uam_hart_cpu(h), stderr);
         }
     }
     for (unsigned i = 0; i < n_mem_dumps && !fuzzing; i++)
