@@ -8,6 +8,7 @@
 #include <string.h>
 
 #include "uam/link.h"
+#include "uam/sched.h"
 
 typedef struct qmsg {
     uam_link_msg m;       /* m.data is owned */

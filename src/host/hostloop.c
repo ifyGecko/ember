@@ -8,7 +8,9 @@
 #include <stdlib.h>
 #include <time.h>
 
+#include "uam/exec.h"
 #include "uam/host.h"
+#include "uam/sched.h"
 
 #define MAX_SOURCES 32u
 

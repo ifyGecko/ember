@@ -50,13 +50,13 @@
  * layer registers that with the machine (uam_link_node_bind in uam/host.h), so
  * a machine with a node snapshots it and one without is unchanged.
  *
- * Dependencies: common.h, sched.h, state.h.
+ * Dependencies: common.h, clock.h, state.h (and the core's scheduler, as an opaque handle).
  */
 #ifndef UAM_LINK_H
 #define UAM_LINK_H
 
+#include "uam/clock.h"
 #include "uam/common.h"
-#include "uam/sched.h"
 #include "uam/state.h"
 
 /* The default time unit: picoseconds. */

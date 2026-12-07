@@ -7,7 +7,7 @@
  */
 #include <stdlib.h>
 
-#include "uam/bus.h"
+#include "uam/access.h"
 #include "uam/dev/avr32_intc.h"
 
 #define OFF_IPR 0x000u

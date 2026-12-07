@@ -9,7 +9,7 @@
 #include <stdlib.h>
 #include <string.h>
 
-#include "uam/bus.h"
+#include "uam/access.h"
 #include "uam/dev/pic32_intc.h"
 
 #define NREG_MAX (UAM_PIC32_INTC_MAX_IRQS / 32)

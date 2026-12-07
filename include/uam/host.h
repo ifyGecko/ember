@@ -25,11 +25,12 @@
 #include <stdio.h>
 
 #include "uam/chardev.h"
-#include "uam/exec.h"
+#include "uam/hart.h"
 #include "uam/link.h"
 #include "uam/netdev.h"
 
 struct uam_machine;
+typedef struct uam_exec uam_exec;   /* the core's executor (exec.h) */
 
 /* ---- chardev backends ---- */
 uam_chardev *uam_chardev_null_create(void);
