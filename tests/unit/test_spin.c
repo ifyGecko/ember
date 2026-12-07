@@ -19,9 +19,9 @@
 #include <stdlib.h>
 #include <string.h>
 
+#include "test_machine.h"
 #include "uam/isa/mips32.h"
 #include "uam/isa/riscv.h"
-#include "uam/machine.h"
 
 #include "../../src/exec/spin.h"
 
@@ -192,7 +192,7 @@ static void put_words(uam_machine *m, uint32_t pa, const uint32_t *w, size_t n, 
             uint8_t r[4] = { b[3], b[2], b[1], b[0] };
             memcpy(b, r, 4);
         }
-        CHECK(uam_bus_load_bytes(&m->bus, pa + 4 * i, b, 4) == UAM_OK, "load word");
+        CHECK(uam_bus_load_bytes(uam_machine_bus(m), pa + 4 * i, b, 4) == UAM_OK, "load word");
     }
 }
 
@@ -203,21 +203,23 @@ static bool skips(mode md) { return md != INTERP_NOSKIP && md != JIT_NOSKIP; }
 
 static uint64_t base_of(guest g) { return g == MIPS ? 0x80000000u : 0; }
 
-static flagdev *build(uam_machine *m, guest g, mode md)
+static flagdev *build(uam_machine **out, guest g, mode md)
 {
-    CHECK(uam_machine_init(m, g == MIPS ? &uam_isa_mips32be : &uam_isa_rv32) == UAM_OK,
-          "machine init");
-    m->board_name = "spin-test";
-    CHECK(uam_bus_map_ram(&m->bus, "ram", 0, 1u << 20) == UAM_OK, "map ram");
+    uam_machine *m = *out = tm_new(g == MIPS ? &uam_isa_mips32be : &uam_isa_rv32);
+    CHECK(m, "machine init");
+    if (!m)
+        exit(1);
+    uam_machine_set_board_name(m, "spin-test");
+    CHECK(uam_bus_map_ram(uam_machine_bus(m), "ram", 0, 1u << 20) == UAM_OK, "map ram");
     flagdev *f = calloc(1, sizeof(*f));
     uam_device_init(&f->dev, g == MIPS ? &flag_ops_be : &flag_ops_le, "flag");
-    f->sched = &m->sched;
-    f->bus = &m->bus;
+    f->sched = uam_machine_sched(m);
+    f->bus = uam_machine_bus(m);
     f->endian = g == MIPS ? UAM_ACC_BE : UAM_ACC_LE;
     uam_timer_init(&f->timer, flag_fire, f);
     CHECK(uam_machine_add_device(m, &f->dev) == UAM_OK, "place the device");
     const uint32_t dev_pa = g == MIPS ? 0x1F000000u : 0x20000000u;
-    CHECK(uam_bus_map_mmio(&m->bus, "flag", dev_pa, 0x100, &f->dev) == UAM_OK, "map flag");
+    CHECK(uam_bus_map_mmio(uam_machine_bus(m), "flag", dev_pa, 0x100, &f->dev) == UAM_OK, "map flag");
 
     if (g == RV32) {
         const uint32_t p[] = {
@@ -252,13 +254,14 @@ static flagdev *build(uam_machine *m, guest g, mode md)
         };
         put_words(m, 0x180, h, UAM_ARRAY_LEN(h), true);
         uam_machine_reset(m, B);
-        m->cpu.isa->sysreg_write(&m->cpu, CP0(12, 0), (1u << 15) | 1u);   /* IM7 | IE */
-        m->cpu.isa->sysreg_write(&m->cpu, CP0(11, 0), 900);              /* Compare */
+        uam_cpu *c = uam_machine_cpu(m, 0);
+        c->isa->sysreg_write(c, CP0(12, 0), (1u << 15) | 1u);   /* IM7 | IE */
+        c->isa->sysreg_write(c, CP0(11, 0), 900);              /* Compare */
     }
-    uam_timer_arm(&m->sched, &f->timer, PERIOD);
+    uam_timer_arm(uam_machine_sched(m), &f->timer, PERIOD);
     if (md >= JIT_NOSKIP) {
-        CHECK(uam_exec_enable_jit(&m->exec), "jit available");
-        m->exec.chain = md != JIT_NOCHAIN;
+        CHECK(uam_exec_enable_jit(uam_machine_exec(m, 0)), "jit available");
+        uam_machine_exec(m, 0)->chain = md != JIT_NOCHAIN;
     }
     return f;
 }
@@ -268,23 +271,24 @@ static uint64_t state_hash(uam_machine *m, guest g, const flagdev *f)
 {
     uint64_t h = UINT64_C(0xcbf29ce484222325);
 #define MIX(v) (h = (h ^ (uint64_t)(v)) * UINT64_C(0x100000001b3))
-    const uam_region *ram = uam_bus_region(&m->bus, "ram");
+    const uam_region *ram = uam_bus_region(uam_machine_bus(m), "ram");
     for (uint64_t i = 0; i < 0x20000; i += 8) {
         uint64_t w;
         memcpy(&w, ram->host + i, 8);
         MIX(w);
     }
-    for (size_t i = 0; i < m->cpu.regfile_size; i++)
-        MIX(m->cpu.regfile[i]);
-    MIX(m->cpu.pc);
-    MIX(m->cpu.icount);
-    MIX(uam_sched_now(&m->sched));
-    MIX(uam_sched_next(&m->sched));
+    uam_cpu *c = uam_machine_cpu(m, 0);
+    for (size_t i = 0; i < c->regfile_size; i++)
+        MIX(c->regfile[i]);
+    MIX(c->pc);
+    MIX(c->icount);
+    MIX(uam_sched_now(uam_machine_sched(m)));
+    MIX(uam_sched_next(uam_machine_sched(m)));
     if (g == MIPS) {
         static const uint32_t cp0[] = { CP0(9, 0), CP0(11, 0), CP0(12, 0), CP0(13, 0), CP0(14, 0) };
         for (size_t i = 0; i < UAM_ARRAY_LEN(cp0); i++) {
             uint64_t v = 0;
-            m->cpu.isa->sysreg_read(&m->cpu, cp0[i], &v);
+            c->isa->sysreg_read(c, cp0[i], &v);
             MIX(v);
         }
     }
@@ -304,7 +308,7 @@ static void count_poll(void *ctx) { (*(uint64_t *)ctx)++; }
 
 static void run(uam_machine *m, uint64_t n, guest g, mode md)
 {
-    uam_stop_reason why = uam_exec_run(&m->exec, n);
+    uam_stop_reason why = uam_exec_run(uam_machine_exec(m, 0), n);
     CHECK(why == UAM_STOP_INSN_LIMIT, "%s %s: stopped by %s", guest_name[g], mode_name[md],
           uam_stop_reason_str(why));
 }
@@ -312,7 +316,8 @@ static void run(uam_machine *m, uint64_t n, guest g, mode md)
 static int8_t spin_state(uam_machine *m, uint64_t pc)
 {
     int8_t *s = NULL;
-    if (!uam_tcache_find(&m->exec.tc, pc, m->cpu.priv, m->cpu.xlate_gen, &s) || !s)
+    const uam_cpu *c = uam_machine_cpu(m, 0);
+    if (!uam_tcache_find(&uam_machine_exec(m, 0)->tc, pc, c->priv, c->xlate_gen, &s) || !s)
         return 0;
     return *s;
 }
@@ -322,36 +327,36 @@ static outcome scenario(guest g, mode md)
     outcome o = { 0 };
     if (!skips(md))
         setenv("UAM_SPIN_SKIP", "0", 1);
-    uam_machine m;
+    uam_machine *m;
     flagdev *f = build(&m, g, md);
 
     /* No host polling: chains run long. */
-    run(&m, 400000, g, md);
-    o.hash[0] = state_hash(&m, g, f);
+    run(m, 400000, g, md);
+    o.hash[0] = state_hash(m, g, f);
     /* The host polled every 7 blocks: a skip must stop short of the next poll. */
     uam_exec_host host = { .poll = count_poll, .ctx = &o.polls, .poll_interval = 7 };
-    uam_exec_set_host(&m.exec, &host);
-    run(&m, 400000, g, md);
+    uam_exec_set_host(uam_machine_exec(m, 0), &host);
+    run(m, 400000, g, md);
     /* Short budgets: every stop, inside skipped passes too, lands on the same insn. */
-    o.hash[1] = state_hash(&m, g, f);
+    o.hash[1] = state_hash(m, g, f);
     for (int i = 1; i < 60; i++)
-        run(&m, (uint64_t)i * 37, g, md);
-    o.hash[2] = state_hash(&m, g, f);
+        run(m, (uint64_t)i * 37, g, md);
+    o.hash[2] = state_hash(m, g, f);
 
     const uint64_t b = base_of(g);
-    o.spin[0] = spin_state(&m, b + LOOP);
-    o.spin[1] = spin_state(&m, b + COUNT);
-    o.spin[2] = spin_state(&m, b + mmio_at[g]);
-    o.spin[3] = spin_state(&m, b + store_at[g]);
-    o.blocks = m.exec.stats.blocks_executed;
-    o.chained = m.exec.stats.blocks_chained;
-    o.interrupts = m.exec.stats.interrupts;
+    o.spin[0] = spin_state(m, b + LOOP);
+    o.spin[1] = spin_state(m, b + COUNT);
+    o.spin[2] = spin_state(m, b + mmio_at[g]);
+    o.spin[3] = spin_state(m, b + store_at[g]);
+    o.blocks = uam_machine_exec(m, 0)->stats.blocks_executed;
+    o.chained = uam_machine_exec(m, 0)->stats.blocks_chained;
+    o.interrupts = uam_machine_exec(m, 0)->stats.interrupts;
     o.reads = f->reads;
     CHECK(f->fires > 100, "%s %s: the flag changed (%u)", guest_name[g], mode_name[md], f->fires);
     if (g == MIPS)
         CHECK(o.interrupts > 100, "%s %s: interrupts were taken (%llu)", guest_name[g],
               mode_name[md], (unsigned long long)o.interrupts);
-    uam_machine_fini(&m);
+    tm_free(m);
     unsetenv("UAM_SPIN_SKIP");
     return o;
 }

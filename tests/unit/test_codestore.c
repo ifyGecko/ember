@@ -18,8 +18,8 @@
 #include <stdlib.h>
 #include <string.h>
 
+#include "test_machine.h"
 #include "uam/isa/riscv.h"
-#include "uam/machine.h"
 #include "uam/snapshot.h"
 
 static int n_checks, n_failed;
@@ -114,16 +114,17 @@ static uint64_t state_hash(uam_machine *m)
 {
     uint64_t h = UINT64_C(0xcbf29ce484222325);
 #define MIX(v) (h = (h ^ (uint64_t)(v)) * UINT64_C(0x100000001b3))
-    const uam_region *ram = uam_bus_region(&m->bus, "ram");
+    const uam_region *ram = uam_bus_region(uam_machine_bus(m), "ram");
     for (uint64_t i = 0; i < 0x8000; i += 8) {
         uint64_t w;
         memcpy(&w, ram->host + i, 8);
         MIX(w);
     }
-    for (size_t i = 0; i < m->cpu.regfile_size; i++)
-        MIX(m->cpu.regfile[i]);
-    MIX(m->cpu.pc);
-    MIX(m->cpu.icount);
+    const uam_cpu *c = uam_machine_cpu(m, 0);
+    for (size_t i = 0; i < c->regfile_size; i++)
+        MIX(c->regfile[i]);
+    MIX(c->pc);
+    MIX(c->icount);
 #undef MIX
     return h;
 }
@@ -135,7 +136,7 @@ typedef struct outcome {
 
 static void run(uam_machine *m, uint64_t n, mode md)
 {
-    uam_stop_reason why = uam_exec_run(&m->exec, n);
+    uam_stop_reason why = uam_exec_run(uam_machine_exec(m, 0), n);
     CHECK(why == UAM_STOP_INSN_LIMIT, "%s: stopped by %s", mode_name[md],
           uam_stop_reason_str(why));
 }
@@ -143,38 +144,40 @@ static void run(uam_machine *m, uint64_t n, mode md)
 static outcome scenario(mode md)
 {
     outcome o = { 0 };
-    uam_machine m;
-    CHECK(uam_machine_init(&m, &uam_isa_rv32) == UAM_OK, "machine init");
-    m.board_name = "codestore-test";
-    CHECK(uam_bus_map_ram(&m.bus, "ram", 0, 1u << 20) == UAM_OK, "map ram");
-    const uam_region *ram = uam_bus_region(&m.bus, "ram");
+    uam_machine *m = tm_new(&uam_isa_rv32);
+    CHECK(m, "machine init");
+    if (!m)
+        exit(1);
+    uam_machine_set_board_name(m, "codestore-test");
+    CHECK(uam_bus_map_ram(uam_machine_bus(m), "ram", 0, 1u << 20) == UAM_OK, "map ram");
+    const uam_region *ram = uam_bus_region(uam_machine_bus(m), "ram");
     put_prog(ram->host + CODE);
-    uam_machine_reset(&m, CODE);
+    uam_machine_reset(m, CODE);
     if (md != INTERP) {
-        CHECK(uam_exec_enable_jit(&m.exec), "jit available");
-        m.exec.chain = md == JIT;
+        CHECK(uam_exec_enable_jit(uam_machine_exec(m, 0)), "jit available");
+        uam_machine_exec(m, 0)->chain = md == JIT;
     }
 
-    run(&m, 300000, md);
-    o.hash[0] = state_hash(&m);
+    run(m, 300000, md);
+    o.hash[0] = state_hash(m);
     /* A snapshot cleans every page: stores must go through the bus again first. */
     uam_snapshot *s = NULL;
-    CHECK(uam_snapshot_take(&m, &s) == UAM_OK, "take");
-    run(&m, 100000, md);
-    o.hash[1] = state_hash(&m);
-    CHECK(uam_snapshot_restore(&m, s) == UAM_OK, "restore");
-    run(&m, 100000, md);
-    CHECK(state_hash(&m) == o.hash[1], "%s: the run after restore repeats", mode_name[md]);
+    CHECK(uam_snapshot_take(m, &s) == UAM_OK, "take");
+    run(m, 100000, md);
+    o.hash[1] = state_hash(m);
+    CHECK(uam_snapshot_restore(m, s) == UAM_OK, "restore");
+    run(m, 100000, md);
+    CHECK(state_hash(m) == o.hash[1], "%s: the run after restore repeats", mode_name[md]);
     for (int i = 1; i < 40; i++)
-        run(&m, (uint64_t)i * 13, md);
-    o.hash[2] = state_hash(&m);
+        run(m, (uint64_t)i * 13, md);
+    o.hash[2] = state_hash(m);
     uam_snapshot_free(s);
 
-    o.blocks = m.exec.stats.blocks_executed;
-    o.store_calls = m.exec.stats.jit_store_calls;
-    o.t0 = (uint32_t)uam_cpu_reg_read(&m.cpu, T0 * 4, 32);
-    o.t1 = (uint32_t)uam_cpu_reg_read(&m.cpu, T1 * 4, 32);
-    uam_machine_fini(&m);
+    o.blocks = uam_machine_exec(m, 0)->stats.blocks_executed;
+    o.store_calls = uam_machine_exec(m, 0)->stats.jit_store_calls;
+    o.t0 = (uint32_t)uam_cpu_reg_read(uam_machine_cpu(m, 0), T0 * 4, 32);
+    o.t1 = (uint32_t)uam_cpu_reg_read(uam_machine_cpu(m, 0), T1 * 4, 32);
+    tm_free(m);
     return o;
 }
 

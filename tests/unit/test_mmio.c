@@ -9,10 +9,10 @@
 #include <stdlib.h>
 #include <string.h>
 
+#include "test_machine.h"
 #include "uam/boards.h"
 #include "uam/dev/unimp.h"
 #include "uam/isa/mips32.h"
-#include "uam/machine.h"
 #include "uam/snapshot.h"
 
 static int n_checks, n_failed;
@@ -104,27 +104,31 @@ static const uam_device_ops real_ops = {
     .endian = UAM_ACC_BE, .read = real_read, .write = real_write,
 };
 
-static void build(uam_machine *m)
+static uam_machine *build(void)
 {
-    CHECK(uam_machine_init(m, &uam_isa_mips32be) == UAM_OK, "machine init");
-    m->board_name = "mmio-test";
-    CHECK(uam_bus_map_ram(&m->bus, "ram", 0, 1u << 20) == UAM_OK, "map ram");
+    uam_machine *m = tm_new(&uam_isa_mips32be);
+    CHECK(m, "machine init");
+    if (!m)
+        exit(1);
+    uam_machine_set_board_name(m, "mmio-test");
+    CHECK(uam_bus_map_ram(uam_machine_bus(m), "ram", 0, 1u << 20) == UAM_OK, "map ram");
     uam_device *real = calloc(1, sizeof(*real));
     uam_device_init(real, &real_ops, "real");
     CHECK(uam_machine_add_device(m, real) == UAM_OK, "place the device");
-    CHECK(uam_bus_map_mmio(&m->bus, "real", DEV_PHYS, 0x100, real) == UAM_OK, "map real device");
+    CHECK(uam_bus_map_mmio(uam_machine_bus(m), "real", DEV_PHYS, 0x100, real) == UAM_OK, "map real device");
     uam_device *win = uam_unimp_create("block", BLOCK_PHYS);
     CHECK(uam_machine_add_device(m, win) == UAM_OK, "place the device");
-    CHECK(uam_bus_map_mmio_ex(&m->bus, "block", BLOCK_PHYS, 0x10000, win,
+    CHECK(uam_bus_map_mmio_ex(uam_machine_bus(m), "block", BLOCK_PHYS, 0x10000, win,
                               &(uam_map_attrs){ .prio = UAM_PRIO_BACKGROUND }) == UAM_OK,
           "map catch-all window");
+    return m;
 }
 
 /* What a big-endian CPU reads (the bus adapts device byte order for it). */
 static uint64_t rd(uam_machine *m, uint64_t pa, unsigned size, uam_status *st)
 {
     uint64_t v = 0;
-    uam_status s = uam_bus_read(&m->bus, pa, size, UAM_ACC_BE, &v);
+    uam_status s = uam_bus_read(uam_machine_bus(m), pa, size, UAM_ACC_BE, &v);
     if (st)
         *st = s;
     return v;
@@ -132,7 +136,7 @@ static uint64_t rd(uam_machine *m, uint64_t pa, unsigned size, uam_status *st)
 
 static uam_status wr(uam_machine *m, uint64_t pa, unsigned size, uint64_t v)
 {
-    return uam_bus_write(&m->bus, pa, size, UAM_ACC_BE, v);
+    return uam_bus_write(uam_machine_bus(m), pa, size, UAM_ACC_BE, v);
 }
 
 static void parse_all(const char *const *specs, size_t n, uam_mmio_rule *out)
@@ -148,8 +152,7 @@ static void on_exhausted(void *ctx) { (void)ctx; exhausted_calls++; }
 
 static void test_policies(void)
 {
-    uam_machine m;
-    build(&m);
+    uam_machine *m = build();
     static const char *const specs[] = {
         "0x1F001000=fixed:0x12345678",              /* 0: in the catch-all window */
         "0x1F002000+0x10=echo,set=0x1",             /* 1 */
@@ -167,63 +170,63 @@ static void test_policies(void)
     static const uint8_t bytes[] = { 0x11, 0x22, 0x33, 0x44, 0x55, 0x66, 0x77 };
     uam_mmio_input_set(in, bytes, sizeof(bytes));
     uam_mmio_input_on_exhausted(in, on_exhausted, NULL);
-    CHECK(uam_board_add_mmio_rules(&m, rules, UAM_ARRAY_LEN(rules), in) == UAM_OK, "add rules");
+    CHECK(uam_board_add_mmio_rules(m, rules, UAM_ARRAY_LEN(rules), in) == UAM_OK, "add rules");
 
     uam_status st;
     /* FIXED, as the CPU sees it, whole and in parts (big-endian byte lanes) */
-    EQ64(rd(&m, 0x1F001000, 4, &st), 0x12345678, "fixed word");
+    EQ64(rd(m, 0x1F001000, 4, &st), 0x12345678, "fixed word");
     CHECK(st == UAM_OK, "fixed read ok");
-    EQ64(rd(&m, 0x1F001000, 1, NULL), 0x12, "fixed: byte 0 is the most significant (BE)");
-    EQ64(rd(&m, 0x1F001003, 1, NULL), 0x78, "fixed: byte 3");
-    EQ64(rd(&m, 0x1F001002, 2, NULL), 0x5678, "fixed: low halfword");
-    CHECK(wr(&m, 0x1F001000, 4, 0) == UAM_OK, "write to fixed is dropped");
-    EQ64(rd(&m, 0x1F001000, 4, NULL), 0x12345678, "fixed unchanged");
-    EQ64(rd(&m, 0x1F001004, 4, NULL), 0, "next to the rule: the catch-all window (RAZ)");
+    EQ64(rd(m, 0x1F001000, 1, NULL), 0x12, "fixed: byte 0 is the most significant (BE)");
+    EQ64(rd(m, 0x1F001003, 1, NULL), 0x78, "fixed: byte 3");
+    EQ64(rd(m, 0x1F001002, 2, NULL), 0x5678, "fixed: low halfword");
+    CHECK(wr(m, 0x1F001000, 4, 0) == UAM_OK, "write to fixed is dropped");
+    EQ64(rd(m, 0x1F001000, 4, NULL), 0x12345678, "fixed unchanged");
+    EQ64(rd(m, 0x1F001004, 4, NULL), 0, "next to the rule: the catch-all window (RAZ)");
 
     /* ECHO with set, per register, narrow writes merging */
-    EQ64(rd(&m, 0x1F002000, 4, NULL), 1, "echo before any write: set bit only");
-    wr(&m, 0x1F002000, 4, 0xF0);
-    EQ64(rd(&m, 0x1F002000, 4, NULL), 0xF1, "echo + set");
-    wr(&m, 0x1F002004, 4, 0xAABBCC00);
-    wr(&m, 0x1F002005, 1, 0x99);
-    EQ64(rd(&m, 0x1F002004, 4, NULL), 0xAA99CC01, "narrow write merges into its register");
-    EQ64(rd(&m, 0x1F002000, 4, NULL), 0xF1, "registers are separate");
-    wr(&m, 0x1F002008, 4, 0x1234);
-    EQ64(rd(&m, 0x1F002008, 4, NULL), 0, "later rule wins where rules overlap");
-    wr(&m, 0x1F00200C, 4, 0x1234);
-    EQ64(rd(&m, 0x1F00200C, 4, NULL), 0x1235, "the earlier rule still answers elsewhere");
+    EQ64(rd(m, 0x1F002000, 4, NULL), 1, "echo before any write: set bit only");
+    wr(m, 0x1F002000, 4, 0xF0);
+    EQ64(rd(m, 0x1F002000, 4, NULL), 0xF1, "echo + set");
+    wr(m, 0x1F002004, 4, 0xAABBCC00);
+    wr(m, 0x1F002005, 1, 0x99);
+    EQ64(rd(m, 0x1F002004, 4, NULL), 0xAA99CC01, "narrow write merges into its register");
+    EQ64(rd(m, 0x1F002000, 4, NULL), 0xF1, "registers are separate");
+    wr(m, 0x1F002008, 4, 0x1234);
+    EQ64(rd(m, 0x1F002008, 4, NULL), 0, "later rule wins where rules overlap");
+    wr(m, 0x1F00200C, 4, 0x1234);
+    EQ64(rd(m, 0x1F00200C, 4, NULL), 0x1235, "the earlier rule still answers elsewhere");
 
     /* priorities against real devices */
-    EQ64(rd(&m, 0x1F000000, 4, NULL), 0xDEC0DE, "a real device wins over a rule");
+    EQ64(rd(m, 0x1F000000, 4, NULL), 0xDEC0DE, "a real device wins over a rule");
 
     /* FAULT */
-    rd(&m, 0x1F003010, 4, &st);
+    rd(m, 0x1F003010, 4, &st);
     CHECK(st != UAM_OK, "fault rule: read is a bus error");
-    CHECK(wr(&m, 0x1F003010, 4, 1) != UAM_OK, "fault rule: write is a bus error");
+    CHECK(wr(m, 0x1F003010, 4, 1) != UAM_OK, "fault rule: write is a bus error");
 
     /* an unmapped hole, 2-byte registers */
-    EQ64(rd(&m, 0x10000000, 2, NULL), 0xA5A5, "rule fills an unmapped hole");
-    rd(&m, 0x10000004, 4, &st);
+    EQ64(rd(m, 0x10000000, 2, NULL), 0xA5A5, "rule fills an unmapped hole");
+    rd(m, 0x10000004, 4, &st);
     CHECK(st != UAM_OK, "beyond the rule the hole still faults");
 
     /* set and clear */
-    EQ64(rd(&m, 0x1F005000, 4, NULL), 0x0F03, "(value & ~clear) | set");
+    EQ64(rd(m, 0x1F005000, 4, NULL), 0x0F03, "(value & ~clear) | set");
 
     /* INPUT: width 1 takes one byte per register read, width 4 takes four (LE order) */
-    EQ64(rd(&m, 0x1F004000, 1, NULL), 0x11, "input byte 0");
-    EQ64(rd(&m, 0x1F004001, 1, NULL), 0x22, "input byte 1");
-    EQ64(rd(&m, 0x1F004010, 4, NULL), 0x66554433, "input word: first byte least significant");
+    EQ64(rd(m, 0x1F004000, 1, NULL), 0x11, "input byte 0");
+    EQ64(rd(m, 0x1F004001, 1, NULL), 0x22, "input byte 1");
+    EQ64(rd(m, 0x1F004010, 4, NULL), 0x66554433, "input word: first byte least significant");
     EQ64(uam_mmio_input_pos(in), 6, "six bytes consumed");
     CHECK(exhausted_calls == 0 && !uam_mmio_input_exhausted(in), "not exhausted yet");
-    EQ64(rd(&m, 0x1F004010, 4, NULL), 0x77, "last byte, then zeros");
+    EQ64(rd(m, 0x1F004010, 4, NULL), 0x77, "last byte, then zeros");
     CHECK(exhausted_calls == 1 && uam_mmio_input_exhausted(in), "exhaustion reported once");
-    EQ64(rd(&m, 0x1F004000, 1, NULL), 0, "exhausted: 0");
+    EQ64(rd(m, 0x1F004000, 1, NULL), 0, "exhausted: 0");
     CHECK(exhausted_calls == 1, "and only once");
     uam_mmio_input_set(in, bytes, 2);
-    EQ64(rd(&m, 0x1F004002, 1, NULL), 0x11, "a new input starts over");
+    EQ64(rd(m, 0x1F004002, 1, NULL), 0x11, "a new input starts over");
 
     /* counters */
-    for (uam_brick *b = uam_machine_next(&m, NULL); b; b = uam_machine_next(&m, b)) {
+    for (uam_brick *b = uam_machine_next(m, NULL); b; b = uam_machine_next(m, b)) {
         uam_device *d = uam_brick_device(b);
         if (d && !strcmp(uam_brick_type_name(b), "uam,mmio-stub")
             && uam_mmio_stub_rule(d)->addr == 0x1F001000) {
@@ -232,67 +235,64 @@ static void test_policies(void)
         }
     }
 
-    uam_machine_fini(&m);
+    tm_free(m);
     uam_mmio_input_free(in);
 }
 
 /* Echo values and the input position come back with a snapshot. */
 static void test_snapshot(void)
 {
-    uam_machine m;
-    build(&m);
+    uam_machine *m = build();
     static const char *const specs[] = { "0x1F002000+0x10=echo", "0x1F004000=input,width=1" };
     uam_mmio_rule rules[2];
     parse_all(specs, 2, rules);
     uam_mmio_input *in = uam_mmio_input_create();
     static const uint8_t bytes[] = { 1, 2, 3, 4, 5, 6, 7, 8 };
     uam_mmio_input_set(in, bytes, sizeof(bytes));
-    CHECK(uam_board_add_mmio_rules(&m, rules, 2, in) == UAM_OK, "add rules");
-    uam_machine_reset(&m, 0x80000000u);
+    CHECK(uam_board_add_mmio_rules(m, rules, 2, in) == UAM_OK, "add rules");
+    uam_machine_reset(m, 0x80000000u);
 
-    wr(&m, 0x1F002004, 4, 0x1111);
-    rd(&m, 0x1F004000, 1, NULL);
+    wr(m, 0x1F002004, 4, 0x1111);
+    rd(m, 0x1F004000, 1, NULL);
     uam_snapshot *s = NULL;
-    CHECK(uam_snapshot_take(&m, &s) == UAM_OK, "take (stubs and the input stream save state)");
-    wr(&m, 0x1F002004, 4, 0x2222);
-    wr(&m, 0x1F002008, 4, 0x3333);
-    uint64_t a = rd(&m, 0x1F004000, 1, NULL), b = rd(&m, 0x1F004000, 1, NULL);
-    CHECK(uam_snapshot_restore(&m, s) == UAM_OK, "restore");
-    EQ64(rd(&m, 0x1F002004, 4, NULL), 0x1111, "echo value restored");
-    EQ64(rd(&m, 0x1F002008, 4, NULL), 0, "register written after the snapshot forgotten");
+    CHECK(uam_snapshot_take(m, &s) == UAM_OK, "take (stubs and the input stream save state)");
+    wr(m, 0x1F002004, 4, 0x2222);
+    wr(m, 0x1F002008, 4, 0x3333);
+    uint64_t a = rd(m, 0x1F004000, 1, NULL), b = rd(m, 0x1F004000, 1, NULL);
+    CHECK(uam_snapshot_restore(m, s) == UAM_OK, "restore");
+    EQ64(rd(m, 0x1F002004, 4, NULL), 0x1111, "echo value restored");
+    EQ64(rd(m, 0x1F002008, 4, NULL), 0, "register written after the snapshot forgotten");
     EQ64(uam_mmio_input_pos(in), 1, "input position restored");
-    EQ64(rd(&m, 0x1F004000, 1, NULL), a, "same input again");
-    EQ64(rd(&m, 0x1F004000, 1, NULL), b, "and the next");
+    EQ64(rd(m, 0x1F004000, 1, NULL), a, "same input again");
+    EQ64(rd(m, 0x1F004000, 1, NULL), b, "and the next");
 
     /* fuzz loop shape: restore, feed a new input, run */
     static const uint8_t other[] = { 0x7F };
-    CHECK(uam_snapshot_restore(&m, s) == UAM_OK, "restore again");
+    CHECK(uam_snapshot_restore(m, s) == UAM_OK, "restore again");
     uam_mmio_input_set(in, other, 1);
-    EQ64(rd(&m, 0x1F004000, 1, NULL), 0x7F, "input set after a restore is read from the start");
+    EQ64(rd(m, 0x1F004000, 1, NULL), 0x7F, "input set after a restore is read from the start");
 
     /* a machine without the same rules refuses the snapshot */
-    uam_machine other_m;
-    build(&other_m);
-    CHECK(uam_snapshot_restore(&other_m, s) == UAM_ERR_INVALID, "rules are part of the machine");
-    uam_machine_fini(&other_m);
+    uam_machine *other_m = build();
+    CHECK(uam_snapshot_restore(other_m, s) == UAM_ERR_INVALID, "rules are part of the machine");
+    tm_free(other_m);
 
     uam_snapshot_free(s);
-    uam_machine_fini(&m);
+    tm_free(m);
     uam_mmio_input_free(in);
 }
 
 static void test_refusals(void)
 {
-    uam_machine m;
-    build(&m);
+    uam_machine *m = build();
     uam_mmio_rule r = { .addr = 0x1F006000, .size = 4, .policy = UAM_MMIO_INPUT };
     fprintf(stderr, "(expected rule errors follow)\n");
-    CHECK(uam_board_add_mmio_rules(&m, &r, 1, NULL) == UAM_ERR_INVALID, "input rule needs a stream");
+    CHECK(uam_board_add_mmio_rules(m, &r, 1, NULL) == UAM_ERR_INVALID, "input rule needs a stream");
     uam_mmio_rule odd = { .addr = 0x1F006001, .size = 4, .policy = UAM_MMIO_ZERO };
-    CHECK(uam_board_add_mmio_rules(&m, &odd, 1, NULL) == UAM_ERR_INVALID, "misaligned rule refused");
-    CHECK(uam_board_add_mmio_rules(&m, &odd, UAM_MAX_MMIO_RULES + 1, NULL) == UAM_ERR_INVALID,
+    CHECK(uam_board_add_mmio_rules(m, &odd, 1, NULL) == UAM_ERR_INVALID, "misaligned rule refused");
+    CHECK(uam_board_add_mmio_rules(m, &odd, UAM_MAX_MMIO_RULES + 1, NULL) == UAM_ERR_INVALID,
           "too many rules refused");
-    uam_machine_fini(&m);
+    tm_free(m);
 }
 
 /*
@@ -304,11 +304,10 @@ static void test_refusals(void)
 static void test_guest(void)
 {
     for (int jit = 0; jit < 2; jit++) {
-        uam_machine m;
-        build(&m);
+        uam_machine *m = build();
         uam_mmio_rule r;
         CHECK(uam_mmio_rule_parse("0x1F001000=fixed:0x12345678", &r, NULL, 0) == UAM_OK, "parse");
-        CHECK(uam_board_add_mmio_rules(&m, &r, 1, NULL) == UAM_OK, "add rule");
+        CHECK(uam_board_add_mmio_rules(m, &r, 1, NULL) == UAM_OK, "add rule");
         static const uint32_t prog[] = {
             0x3C08BF00u, 0x8D091000u, 0x910A1003u, 0x3C0B8001u,
             0xAD690000u, 0xAD6A0004u, 0x1000FFFFu, 0x00000000u,
@@ -316,15 +315,15 @@ static void test_guest(void)
         for (size_t i = 0; i < UAM_ARRAY_LEN(prog); i++) {
             uint8_t b[4] = { (uint8_t)(prog[i] >> 24), (uint8_t)(prog[i] >> 16),
                              (uint8_t)(prog[i] >> 8), (uint8_t)prog[i] };
-            uam_bus_load_bytes(&m.bus, 4 * i, b, 4);
+            uam_bus_load_bytes(uam_machine_bus(m), 4 * i, b, 4);
         }
-        uam_machine_reset(&m, 0x80000000u);
+        uam_machine_reset(m, 0x80000000u);
         if (jit)
-            CHECK(uam_exec_enable_jit(&m.exec), "jit");
-        uam_exec_run(&m.exec, 100);
-        EQ64(rd(&m, 0x10000, 4, NULL), 0x12345678, jit ? "jit: lw of the rule" : "interp: lw of the rule");
-        EQ64(rd(&m, 0x10004, 4, NULL), 0x78, jit ? "jit: lbu of byte 3" : "interp: lbu of byte 3");
-        uam_machine_fini(&m);
+            CHECK(uam_exec_enable_jit(uam_machine_exec(m, 0)), "jit");
+        uam_exec_run(uam_machine_exec(m, 0), 100);
+        EQ64(rd(m, 0x10000, 4, NULL), 0x12345678, jit ? "jit: lw of the rule" : "interp: lw of the rule");
+        EQ64(rd(m, 0x10004, 4, NULL), 0x78, jit ? "jit: lbu of byte 3" : "interp: lbu of byte 3");
+        tm_free(m);
     }
 }
 
