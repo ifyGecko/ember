@@ -17,6 +17,7 @@
 #include <string.h>
 #include <unistd.h>
 
+#include "test_machine.h"
 #include "uam/boards.h"
 #include "uam/dev/ahci.h"
 #include "uam/fuzz.h"
@@ -285,20 +286,22 @@ static target ppc_target(void)
 typedef enum { BK_INTERP, BK_JIT, BK_JIT_NOCHAIN } backend;
 static const char *const bk_name[] = { "interp", "jit", "jit-nochain" };
 
-static void machine_for(uam_machine *m, const target *t, backend bk)
+static uam_machine *machine_for(const target *t, backend bk)
 {
-    CHECK(uam_machine_init(m, t->isa) == UAM_OK, "machine init");
-    CHECK(uam_bus_map_ram(&m->bus, "ram", 0, 1 << 20) == UAM_OK, "map ram");
+    uam_machine *m = tm_new(t->isa);
+    CHECK(m, "machine init");
+    CHECK(uam_bus_map_ram(uam_machine_bus(m), "ram", 0, 1 << 20) == UAM_OK, "map ram");
     for (unsigned i = 0; i < t->n; i++) {
         uint8_t b[4];
         for (int k = 0; k < 4; k++)
             b[k] = (uint8_t)(t->be ? t->w[i] >> (24 - 8 * k) : t->w[i] >> (8 * k));
-        uam_bus_load_bytes(&m->bus, t->phys + 4 * i, b, 4);
+        uam_bus_load_bytes(uam_machine_bus(m), t->phys + 4 * i, b, 4);
     }
     uam_machine_reset(m, t->base);
     if (bk != BK_INTERP)
-        CHECK(uam_exec_enable_jit(&m->exec), "jit");
-    m->exec.chain = bk == BK_JIT;
+        CHECK(uam_exec_enable_jit(uam_machine_exec(m, 0)), "jit");
+    uam_machine_exec(m, 0)->chain = bk == BK_JIT;
+    return m;
 }
 
 static uam_fuzz *harness_for(uam_machine *m, const target *t, const uint64_t *ends, size_t n_ends,
@@ -338,9 +341,8 @@ typedef struct outcome {
 
 static void run_inputs(const target *t, backend bk, outcome *o)
 {
-    uam_machine m;
-    machine_for(&m, t, bk);
-    uam_fuzz *f = harness_for(&m, t, NULL, 0, UAM_FUZZ_EXC_DEFAULT | UAM_FUZZ_EXC_TRAP);
+    uam_machine *m = machine_for(t, bk);
+    uam_fuzz *f = harness_for(m, t, NULL, 0, UAM_FUZZ_EXC_DEFAULT | UAM_FUZZ_EXC_TRAP);
     uam_fuzz_result br;
     CHECK(uam_fuzz_boot(f, &br) == UAM_OK, "%s/%s: boot", t->name, bk_name[bk]);
     EQ64(br.pc, t->begin, "boot stops at begin");
@@ -348,21 +350,22 @@ static void run_inputs(const target *t, backend bk, outcome *o)
     memcpy(o->init, uam_fuzz_map(f, &sz), MAP_SIZE);
     EQ64(sz, MAP_SIZE, "map size");
     CHECK(nonzero(o->init) > 0, "%s/%s: the INIT map holds the boot's coverage", t->name, bk_name[bk]);
-    uint32_t s0_boot = (uint32_t)uam_cpu_reg_read(&m.cpu, t->s0, 32);
+    uint32_t s0_boot = (uint32_t)uam_cpu_reg_read(uam_machine_cpu(m, 0), t->s0, 32);
 
     for (int i = 0; i < N_INPUTS; i++) {
         CHECK(uam_fuzz_run_one(f, (const uint8_t *)inputs[i], strlen(inputs[i]), &o->r[i]) == UAM_OK,
               "run '%s'", inputs[i]);
         memcpy(o->map[i], uam_fuzz_map(f, NULL), MAP_SIZE);
         if (o->r[i].verdict == UAM_FUZZ_OK)
-            EQ64(uam_cpu_reg_read(&m.cpu, t->s0, 32), s0_boot + 1,
+            EQ64(uam_cpu_reg_read(uam_machine_cpu(m, 0), t->s0, 32), s0_boot + 1,
                  "every iteration starts from the snapshot");
     }
     const uam_fuzz_stats *st = uam_fuzz_get_stats(f);
     EQ64(st->iterations, N_INPUTS, "iterations counted");
     uam_fuzz_destroy(f);
-    CHECK(!m.exec.exc_hooks.live && m.cpu.cov == NULL, "destroy detaches the harness");
-    uam_machine_fini(&m);
+    CHECK(!uam_machine_exec(m, 0)->exc_hooks.live && uam_machine_cpu(m, 0)->cov == NULL,
+          "destroy detaches the harness");
+    tm_free(m);
 }
 
 static void test_verdicts(const target *t)
@@ -408,9 +411,8 @@ static void test_hits(const target *t)
 {
     static outcome ref;
     run_inputs(t, BK_INTERP, &ref);
-    uam_machine m;
-    machine_for(&m, t, BK_INTERP);
-    uam_fuzz *f = harness_for(&m, t, NULL, 0, UAM_FUZZ_EXC_DEFAULT | UAM_FUZZ_EXC_TRAP);
+    uam_machine *m = machine_for(t, BK_INTERP);
+    uam_fuzz *f = harness_for(m, t, NULL, 0, UAM_FUZZ_EXC_DEFAULT | UAM_FUZZ_EXC_TRAP);
     uam_fuzz_result r;
     CHECK(uam_fuzz_boot(f, &r) == UAM_OK, "%s: hits: boot", t->name);
     for (int round = 0; round < 3; round++) {
@@ -438,7 +440,7 @@ static void test_hits(const target *t)
         }
     }
     uam_fuzz_destroy(f);
-    uam_machine_fini(&m);
+    tm_free(m);
 }
 
 /* Compare logging (uam_fuzz_set_cmp): only armed iterations log, each its own compares; the
@@ -450,14 +452,13 @@ static void test_cmp(const target *t)
     uam_cmp_entry first[N_INPUTS][64];
     size_t first_n[N_INPUTS] = { 0 };
     for (int bk = BK_INTERP; bk <= BK_JIT_NOCHAIN; bk++) {
-        uam_machine m;
-        machine_for(&m, t, (backend)bk);
-        uam_fuzz *f = harness_for(&m, t, NULL, 0, UAM_FUZZ_EXC_DEFAULT | UAM_FUZZ_EXC_TRAP);
-        const uint32_t passes0 = m.exec.n_passes;
+        uam_machine *m = machine_for(t, (backend)bk);
+        uam_fuzz *f = harness_for(m, t, NULL, 0, UAM_FUZZ_EXC_DEFAULT | UAM_FUZZ_EXC_TRAP);
+        const uint32_t passes0 = uam_machine_exec(m, 0)->n_passes;
         CHECK(uam_fuzz_set_cmp(f, 0x80) == UAM_ERR_INVALID, "%s: cmp: unknown mode refused", t->name);
         CHECK(!uam_fuzz_cmp_arm(f), "%s: cmp: arming without logging fails", t->name);
         CHECK(uam_fuzz_set_cmp(f, UAM_FUZZ_CMP_LOG) == UAM_OK && uam_fuzz_cmp_modes(f) == UAM_FUZZ_CMP_LOG
-              && m.exec.n_passes == passes0 + 1 && m.cpu.cmp == NULL,
+              && uam_machine_exec(m, 0)->n_passes == passes0 + 1 && uam_machine_cpu(m, 0)->cmp == NULL,
               "%s: cmp: the pass on, the state detached", t->name);
         uam_fuzz_result r;
         CHECK(uam_fuzz_boot(f, &r) == UAM_OK, "%s: cmp: boot", t->name);
@@ -475,8 +476,8 @@ static void test_cmp(const target *t)
             const uam_cmp_entry *e = uam_fuzz_cmp_log(f, &n, &dropped);
             CHECK(e && dropped == 0 && n <= 64, "%s: cmp: an armed iteration has its log", t->name);
             CHECK(!memcmp(uam_fuzz_map(f, NULL), ref.map[i], MAP_SIZE) && r.verdict == ref.r[i].verdict
-                  && m.cpu.cmp == NULL, "%s/%d: cmp: '%s' logged: the same run, detached after",
-                  t->name, bk, inputs[i]);
+                  && uam_machine_cpu(m, 0)->cmp == NULL,
+                  "%s/%d: cmp: '%s' logged: the same run, detached after", t->name, bk, inputs[i]);
             if (e && n <= 64) {
                 if (bk == BK_INTERP) {
                     memcpy(first[i], e, n * sizeof(*e));
@@ -496,19 +497,18 @@ static void test_cmp(const target *t)
             CHECK(uam_fuzz_cmp_log(f, &n, NULL) == NULL, "%s: cmp: armed for one iteration only",
                   t->name);
         }
-        CHECK(uam_fuzz_set_cmp(f, 0) == UAM_OK && m.exec.n_passes == passes0,
+        CHECK(uam_fuzz_set_cmp(f, 0) == UAM_OK && uam_machine_exec(m, 0)->n_passes == passes0,
               "%s: cmp: off removes the pass", t->name);
         uam_fuzz_destroy(f);
-        uam_machine_fini(&m);
+        tm_free(m);
     }
 }
 
 static void test_modes(const target *t)
 {
     /* Paired: the iteration ends at END, before the jump back. */
-    uam_machine m;
-    machine_for(&m, t, BK_INTERP);
-    uam_fuzz *f = harness_for(&m, t, &t->end, 1, UAM_FUZZ_EXC_DEFAULT);
+    uam_machine *m = machine_for(t, BK_INTERP);
+    uam_fuzz *f = harness_for(m, t, &t->end, 1, UAM_FUZZ_EXC_DEFAULT);
     uam_fuzz_result r, bo;
     CHECK(uam_fuzz_boot(f, &r) == UAM_OK, "boot");
     uam_fuzz_run_one(f, (const uint8_t *)"AA", 2, &r);
@@ -519,13 +519,13 @@ static void test_modes(const target *t)
     CHECK(!(r.verdict == UAM_FUZZ_CRASH_FAULT && r.exc.kind == UAM_EXC_TRAP),
           "%s: trap class off: not a trap crash (%s)", t->name, uam_fuzz_verdict_str(r.verdict));
     uam_fuzz_destroy(f);
-    uam_machine_fini(&m);
+    tm_free(m);
 
     /* Several end pcs: whichever is reached first ends the iteration. With the bus
      * fault's pc as a second end, 'B' ends cleanly there instead of crashing. */
     const uint64_t ends[3] = { t->end, t->fault_pc, t->end /* a duplicate: one hook */ };
-    machine_for(&m, t, BK_INTERP);
-    f = harness_for(&m, t, ends, 3, UAM_FUZZ_EXC_DEFAULT);
+    m = machine_for(t, BK_INTERP);
+    f = harness_for(m, t, ends, 3, UAM_FUZZ_EXC_DEFAULT);
     CHECK(uam_fuzz_boot(f, &r) == UAM_OK, "boot");
     uam_fuzz_run_one(f, (const uint8_t *)"AA", 2, &r);
     CHECK(r.verdict == UAM_FUZZ_OK && r.pc == t->end, "%s: two ends: 'AA' ends at END", t->name);
@@ -533,24 +533,24 @@ static void test_modes(const target *t)
     CHECK(r.verdict == UAM_FUZZ_OK && r.pc == t->fault_pc, "%s: two ends: 'B' ends at the second (%s)",
           t->name, uam_fuzz_verdict_str(r.verdict));
     uam_fuzz_destroy(f);
-    uam_machine_fini(&m);
+    tm_free(m);
 
-    machine_for(&m, t, BK_INTERP);
-    f = harness_for(&m, t, NULL, 0, UAM_FUZZ_EXC_DEFAULT);
+    m = machine_for(t, BK_INTERP);
+    f = harness_for(m, t, NULL, 0, UAM_FUZZ_EXC_DEFAULT);
     uam_fuzz_boot(f, &bo);
     uam_fuzz_run_one(f, (const uint8_t *)"AA", 2, &bo);
     CHECK(bo.insns > 0 && bo.verdict == UAM_FUZZ_OK, "begin-only: ok");
     uam_fuzz_destroy(f);
-    uam_machine_fini(&m);
+    tm_free(m);
 
     /* Boot that never reaches begin. */
-    machine_for(&m, t, BK_INTERP);
+    m = machine_for(t, BK_INTERP);
     uam_fuzz_config cfg = { .begin_pc = 0x12340, .boot_insns = 1000 };
-    f = uam_fuzz_create(&m, &cfg, NULL, 0);
+    f = uam_fuzz_create(m, &cfg, NULL, 0);
     fprintf(stderr, "(expected boot error follows)\n");
     CHECK(uam_fuzz_boot(f, &r) != UAM_OK && r.stop == UAM_STOP_INSN_LIMIT, "boot failure reported");
     uam_fuzz_destroy(f);
-    uam_machine_fini(&m);
+    tm_free(m);
 }
 
 /* ---- routes ------------------------------------------------------------- */
@@ -569,7 +569,7 @@ static uam_status log_route(void *ctx, uam_machine *m, const uint8_t *data, size
     l->calls++;
     l->len = len;
     if (l->reset)
-        uam_exec_request_reset(&m->exec, UAM_RESET_SYSTEM);
+        uam_exec_request_reset(uam_machine_exec(m, 0), UAM_RESET_SYSTEM);
     if (l->abort)
         uam_fuzz_abort(l->f);
     (void)data;
@@ -578,12 +578,11 @@ static uam_status log_route(void *ctx, uam_machine *m, const uint8_t *data, size
 
 static void test_routes(const target *t)
 {
-    uam_machine m;
-    machine_for(&m, t, BK_INTERP);
+    uam_machine *m = machine_for(t, BK_INTERP);
     route_log mine = { 0 }, board = { 0 };
-    CHECK(uam_machine_add_input(&m, "board0", log_route, &board) == UAM_OK, "machine input");
-    CHECK(uam_machine_add_input(&m, "board0", log_route, &board) == UAM_ERR_INVALID, "unique names");
-    uam_fuzz *f = harness_for(&m, t, NULL, 0, UAM_FUZZ_EXC_DEFAULT);
+    CHECK(uam_machine_add_input(m, "board0", log_route, &board) == UAM_OK, "machine input");
+    CHECK(uam_machine_add_input(m, "board0", log_route, &board) == UAM_ERR_INVALID, "unique names");
+    uam_fuzz *f = harness_for(m, t, NULL, 0, UAM_FUZZ_EXC_DEFAULT);
     CHECK(uam_fuzz_add_route(f, "mine", log_route, &mine) == UAM_OK, "route");
     char err[256];
     CHECK(uam_fuzz_select_route(f, "nope", err, sizeof(err)) == UAM_ERR_INVALID
@@ -617,7 +616,7 @@ static void test_routes(const target *t)
     uam_fuzz_run_one(f, big, sizeof(big), &r);
     uint64_t len = 0;
     /* physical 0x7ffc on every target, in the CPU's (data) byte order */
-    uam_bus_read(&m.bus, 0x7ffc, 4, t->isa->default_endian | UAM_ACC_DEBUG, &len);
+    uam_bus_read(uam_machine_bus(m), 0x7ffc, 4, t->isa->default_endian | UAM_ACC_DEBUG, &len);
     EQ64(len, 64, "the length word is the truncated length");
 
     /* mem:...,reject refuses an input over max: nothing runs, the campaign goes on. */
@@ -646,7 +645,7 @@ static void test_routes(const target *t)
     CHECK(uam_fuzz_run_one(f, (const uint8_t *)"x", 1, &r) == UAM_OK && r.verdict == UAM_FUZZ_OK,
           "and an accepted input runs");
     uam_fuzz_destroy(f);
-    uam_machine_fini(&m);
+    tm_free(m);
 }
 
 /* ---- redzones (mem: before/after/extent) and guards ----------------------- */
@@ -660,12 +659,13 @@ static uam_fuzz_verdict one(uam_fuzz *f, const char *spec, const char *in, size_
 }
 
 /* The STOP guard watches the harness has armed whose range starts at physical `pa`. */
-static unsigned zones_at(const uam_machine *m, uint64_t pa, uint64_t size)
+static unsigned zones_at(uam_machine *m, uint64_t pa, uint64_t size)
 {
+    const uam_bus *bus = uam_machine_bus(m);
     unsigned n = 0;
-    for (uint32_t i = 0; i < m->bus.n_watches; i++)
-        n += (m->bus.watches[i].kinds & UAM_WATCH_FAULT) && m->bus.watches[i].base == pa
-             && m->bus.watches[i].size == size;
+    for (uint32_t i = 0; i < bus->n_watches; i++)
+        n += (bus->watches[i].kinds & UAM_WATCH_FAULT) && bus->watches[i].base == pa
+             && bus->watches[i].size == size;
     return n;
 }
 
@@ -675,9 +675,8 @@ static void test_redzones(const target *t, backend bk)
 {
     const char *tn = t->name, *bn = bk_name[bk];
     const uint64_t buf = strtoull(t->route + 4, NULL, 0);
-    uam_machine m;
-    machine_for(&m, t, bk);
-    uam_fuzz *f = harness_for(&m, t, NULL, 0, UAM_FUZZ_EXC_DEFAULT);
+    uam_machine *m = machine_for(t, bk);
+    uam_fuzz *f = harness_for(m, t, NULL, 0, UAM_FUZZ_EXC_DEFAULT);
     uam_fuzz_result r;
     CHECK(uam_fuzz_boot(f, &r) == UAM_OK, "boot");
     char spec[256], err[256];
@@ -702,26 +701,26 @@ static void test_redzones(const target *t, backend bk)
           && r.guard.addr == buf && r.guard.start == buf && r.guard.len == 64, "%s %s: the after hit",
           tn, bn);
     EQ64(one(f, spec, "A", 1, &r), UAM_FUZZ_OK, "one byte: fine");
-    EQ64(zones_at(&m, 0x8001, 63), 1, "the zone is the unused rest of the buffer");
+    EQ64(zones_at(m, 0x8001, 63), 1, "the zone is the unused rest of the buffer");
     snprintf(spec, sizeof(spec), "%s,after=16:w", t->route);
     EQ64(one(f, spec, "", 0, &r), UAM_FUZZ_OK, "reads pass a write zone");
-    EQ64(zones_at(&m, 0x8000, 64 + 16), 1, "after=16 reaches 16 past the buffer");
+    EQ64(zones_at(m, 0x8000, 64 + 16), 1, "after=16 reaches 16 past the buffer");
     EQ64(one(f, spec, "ABCD", 4, &r), UAM_FUZZ_OK, "re-armed for each input");
-    EQ64(zones_at(&m, 0x8004, 60 + 16), 1, "behind the input");
-    EQ64(zones_at(&m, 0x8000, 64 + 16), 0, "the previous zone is gone");
+    EQ64(zones_at(m, 0x8004, 60 + 16), 1, "behind the input");
+    EQ64(zones_at(m, 0x8000, 64 + 16), 0, "the previous zone is gone");
 
     /* extent: the length field places the after zone (never before the field's end). */
     snprintf(spec, sizeof(spec), "%s,after,extent=@1:2:be", t->route);
     EQ64(one(f, spec, "A\x00\x05", 3, &r), UAM_FUZZ_OK, "field 5 (be)");
-    EQ64(zones_at(&m, 0x8005, 59), 1, "from the field's extent");
+    EQ64(zones_at(m, 0x8005, 59), 1, "from the field's extent");
     snprintf(spec, sizeof(spec), "%s,after,extent=@1:2:le", t->route);
     EQ64(one(f, spec, "A\x00\x05", 3, &r), UAM_FUZZ_OK, "field 0x500 (le)");
-    EQ64(zones_at(&m, 0x8005, 59) + zones_at(&m, 0x8003, 61), 0, "past the buffer: no zone");
+    EQ64(zones_at(m, 0x8005, 59) + zones_at(m, 0x8003, 61), 0, "past the buffer: no zone");
     snprintf(spec, sizeof(spec), "%s,after,extent=@1:2:be-5", t->route);
     EQ64(one(f, spec, "A\x00\x05", 3, &r), UAM_FUZZ_OK, "field 5 - 5");
-    EQ64(zones_at(&m, 0x8003, 61), 1, "not before the end of the field");
+    EQ64(zones_at(m, 0x8003, 61), 1, "not before the end of the field");
     EQ64(one(f, spec, "A", 1, &r), UAM_FUZZ_OK, "no field: no zone");
-    EQ64(zones_at(&m, 0x8003, 61), 0, "removed");
+    EQ64(zones_at(m, 0x8003, 61), 0, "removed");
 
     /* The older forms. */
     snprintf(spec, sizeof(spec), "%s,guard", t->route);
@@ -741,21 +740,22 @@ static void test_redzones(const target *t, backend bk)
     /* Another route takes the zones away. */
     snprintf(spec, sizeof(spec), "%s,before=4,after", t->route);
     one(f, spec, "AA", 2, &r);
-    CHECK(m.bus.n_watches == 2, "%s %s: both zones armed (%u)", tn, bn, m.bus.n_watches);
+    CHECK(uam_machine_bus(m)->n_watches == 2,
+          "%s %s: both zones armed (%u)", tn, bn, uam_machine_bus(m)->n_watches);
     route_log mine = { 0 };
     CHECK(uam_fuzz_add_route(f, "mine", log_route, &mine) == UAM_OK, "route");
     CHECK(uam_fuzz_select_route(f, "mine", err, sizeof(err)) == UAM_OK, "select mine");
-    EQ64(m.bus.n_watches, 0, "gone with the mem: route");
+    EQ64(uam_machine_bus(m)->n_watches, 0, "gone with the mem: route");
 
     /* A machine guard: STOP is crash-guard, FAULT a crash-fault that names it. */
     CHECK(uam_fuzz_select_route(f, t->route, err, sizeof(err)) == UAM_OK, "plain mem");
-    int id = uam_machine_add_guard_text(&m, "p:0x7ffc+4:r,fault,name=lenword", UAM_GUARD_STOP, err,
+    int id = uam_machine_add_guard_text(m, "p:0x7ffc+4:r,fault,name=lenword", UAM_GUARD_STOP, err,
                                         sizeof(err));
     CHECK(id > 0, "machine guard: %s", err);
     EQ64(one(f, t->route, "AA", 2, &r), UAM_FUZZ_CRASH_FAULT, "fault guard: crash-fault");
     CHECK(r.exc_valid && r.exc.kind == UAM_EXC_LOAD_FAULT && r.guard_valid
           && !strcmp(r.guard.name, "lenword") && r.detail == pc_len, "%s %s: names the guard", tn, bn);
-    uam_machine_remove_guard(&m, id);
+    uam_machine_remove_guard(m, id);
     EQ64(one(f, t->route, "AA", 2, &r), UAM_FUZZ_OK, "and without it");
     CHECK(!r.guard_valid, "no guard on an ok iteration");
 
@@ -765,16 +765,16 @@ static void test_redzones(const target *t, backend bk)
     EQ64(uam_fuzz_exit_status(UAM_FUZZ_CRASH_GUARD), UAM_FUZZ_EXIT_CRASH_GUARD, "exit code");
     CHECK(!strcmp(uam_fuzz_verdict_str(UAM_FUZZ_CRASH_GUARD), "crash-guard"), "name");
     uam_fuzz_destroy(f);
-    EQ64(m.bus.n_watches, 0, "destroy leaves no zone");
-    uam_machine_fini(&m);
+    EQ64(uam_machine_bus(m)->n_watches, 0, "destroy leaves no zone");
+    tm_free(m);
 }
 
 /* ---- begin_skip: snapshot at a later arrival ----------------------------- */
 
-static uint32_t reg32(const uam_machine *m, uint32_t off)
+static uint32_t reg32(uam_machine *m, uint32_t off)
 {
     uint32_t v;
-    memcpy(&v, m->cpu.regfile + off, 4);
+    memcpy(&v, uam_machine_cpu(m, 0)->regfile + off, 4);
     return v;
 }
 
@@ -820,59 +820,59 @@ static void test_begins(const target *t)
 {
     const uint64_t count = t->end - 4, boot_loop = t->begin - (t->isa == &uam_isa_rv32 ? 8 : 12);
     for (int bk = BK_INTERP; bk <= BK_JIT; bk++) {
-        uam_machine m;
         uam_fuzz_result r;
         /* The boot stops at the first begin it reaches, wherever that is. */
-        machine_for(&m, t, (backend)bk);
-        uam_fuzz *f = begins_harness(&m, t, &boot_loop, 1, NULL, 0, false, 0);
-        CHECK(uam_fuzz_boot(f, &r) == UAM_OK && m.cpu.pc == boot_loop, "%s: snapshot at the first "
-              "begin reached (pc 0x%llx)", t->name, (unsigned long long)m.cpu.pc);
+        uam_machine *m = machine_for(t, (backend)bk);
+        uam_fuzz *f = begins_harness(m, t, &boot_loop, 1, NULL, 0, false, 0);
+        CHECK(uam_fuzz_boot(f, &r) == UAM_OK && uam_machine_cpu(m, 0)->pc == boot_loop,
+              "%s: snapshot at the first begin reached (pc 0x%llx)", t->name,
+              (unsigned long long)uam_machine_cpu(m, 0)->pc);
         uam_fuzz_destroy(f);
-        uam_machine_fini(&m);
+        tm_free(m);
 
         /* Begin-only: reaching another begin ends the iteration (before the count). */
-        machine_for(&m, t, (backend)bk);
-        f = begins_harness(&m, t, &count, 1, NULL, 0, false, 0);
-        CHECK(uam_fuzz_boot(f, &r) == UAM_OK && m.cpu.pc == t->begin, "%s: snapshot at BEGIN", t->name);
+        m = machine_for(t, (backend)bk);
+        f = begins_harness(m, t, &count, 1, NULL, 0, false, 0);
+        CHECK(uam_fuzz_boot(f, &r) == UAM_OK && uam_machine_cpu(m, 0)->pc == t->begin,
+              "%s: snapshot at BEGIN", t->name);
         CHECK(uam_fuzz_run_one(f, (const uint8_t *)"AA", 2, &r) == UAM_OK && r.verdict == UAM_FUZZ_OK
               && r.pc == count, "%s: the second begin ends the iteration (pc 0x%llx)", t->name,
               (unsigned long long)r.pc);
-        EQ64(reg32(&m, t->s0), 0, "stopped before the count");
+        EQ64(reg32(m, t->s0), 0, "stopped before the count");
         uam_fuzz_destroy(f);
-        uam_machine_fini(&m);
+        tm_free(m);
 
         /* begin_skip counts arrivals at every begin: the boot loop's 5 passes, then BEGIN. */
-        machine_for(&m, t, (backend)bk);
-        f = begins_harness(&m, t, &boot_loop, 1, NULL, 0, false, 5);
-        CHECK(uam_fuzz_boot(f, &r) == UAM_OK && m.cpu.pc == t->begin,
+        m = machine_for(t, (backend)bk);
+        f = begins_harness(m, t, &boot_loop, 1, NULL, 0, false, 5);
+        CHECK(uam_fuzz_boot(f, &r) == UAM_OK && uam_machine_cpu(m, 0)->pc == t->begin,
               "%s: five arrivals in the boot loop, the sixth at BEGIN (pc 0x%llx)", t->name,
-              (unsigned long long)m.cpu.pc);
+              (unsigned long long)uam_machine_cpu(m, 0)->pc);
         uam_fuzz_destroy(f);
-        uam_machine_fini(&m);
+        tm_free(m);
 
         /* Paired and nested: another begin opens a level, so END no longer closes the
          * iteration and it runs out of budget; not nested, END ends it. */
         for (int nested = 0; nested <= 1; nested++) {
-            machine_for(&m, t, (backend)bk);
-            f = begins_harness(&m, t, &count, 1, &t->end, 1, nested, 0);
+            m = machine_for(t, (backend)bk);
+            f = begins_harness(m, t, &count, 1, &t->end, 1, nested, 0);
             uam_fuzz_boot(f, &r);
             CHECK(uam_fuzz_run_one(f, (const uint8_t *)"AA", 2, &r) == UAM_OK, "run");
             EQ64(r.verdict, nested ? UAM_FUZZ_TIMEOUT : UAM_FUZZ_OK,
                  nested ? "nested: a begin inside the iteration opens a level"
                         : "not nested: END ends the iteration");
             uam_fuzz_destroy(f);
-            uam_machine_fini(&m);
+            tm_free(m);
         }
     }
     /* An end may not be any begin. */
-    uam_machine m;
-    machine_for(&m, t, BK_INTERP);
+    uam_machine *m = machine_for(t, BK_INTERP);
     uam_fuzz_config cfg = { .begin_pc = t->begin, .more_begin_pcs = &count, .n_more_begin_pcs = 1,
                             .end_pcs = &count, .n_end_pcs = 1 };
     char err[128] = "";
-    CHECK(uam_fuzz_create(&m, &cfg, err, sizeof(err)) == NULL && strstr(err, "begin"),
+    CHECK(uam_fuzz_create(m, &cfg, err, sizeof(err)) == NULL && strstr(err, "begin"),
           "an end equal to another begin is refused (%s)", err);
-    uam_machine_fini(&m);
+    tm_free(m);
 }
 
 /* The target's boot finds an empty input (count, END, back to BEGIN), so each skipped
@@ -882,13 +882,12 @@ static void test_begin_skip(const target *t)
     uint8_t init0[MAP_SIZE];
     for (uint32_t skip = 0; skip <= 3; skip++) {
         for (int bk = BK_INTERP; bk <= BK_JIT; bk++) {
-            uam_machine m;
-            machine_for(&m, t, (backend)bk);
-            uam_fuzz *f = skip_harness(&m, t, skip, 100000);
+            uam_machine *m = machine_for(t, (backend)bk);
+            uam_fuzz *f = skip_harness(m, t, skip, 100000);
             uam_fuzz_result r;
             CHECK(uam_fuzz_boot(f, &r) == UAM_OK, "%s: boot with begin_skip %u", t->name, skip);
-            EQ64(reg32(&m, t->s0), skip, "the handler ran once per skipped arrival");
-            EQ64(m.cpu.pc, t->begin, "snapshot at begin");
+            EQ64(reg32(m, t->s0), skip, "the handler ran once per skipped arrival");
+            EQ64(uam_machine_cpu(m, 0)->pc, t->begin, "snapshot at begin");
             size_t n;
             const uint8_t *map = uam_fuzz_map(f, &n);
             if (skip == 0)
@@ -897,32 +896,31 @@ static void test_begin_skip(const target *t)
                 CHECK(nonzero(map) > nonzero(init0), "the skipped passes are in INIT");
             CHECK(uam_fuzz_run_one(f, (const uint8_t *)"AA", 2, &r) == UAM_OK && r.verdict == UAM_FUZZ_OK,
                   "inputs run from the later snapshot");
-            EQ64(reg32(&m, t->s0), skip + 1, "from the state at that arrival");
+            EQ64(reg32(m, t->s0), skip + 1, "from the state at that arrival");
             uam_fuzz_destroy(f);
-            uam_machine_fini(&m);
+            tm_free(m);
         }
     }
     /* Not reached often enough within the boot budget: the boot fails. */
-    uam_machine m;
-    machine_for(&m, t, BK_INTERP);
-    uam_fuzz *f = skip_harness(&m, t, 1000000, 5000);
+    uam_machine *m = machine_for(t, BK_INTERP);
+    uam_fuzz *f = skip_harness(m, t, 1000000, 5000);
     uam_fuzz_result r;
     fprintf(stderr, "(expected boot error follows)\n");
     CHECK(uam_fuzz_boot(f, &r) != UAM_OK, "too few arrivals fail the boot");
     uam_fuzz_destroy(f);
-    uam_machine_fini(&m);
+    tm_free(m);
 
     /* Starting at the begin pc is one arrival, counted once (its hook does not fire again
      * when the hart starts). */
-    machine_for(&m, t, BK_INTERP);
-    f = skip_harness(&m, t, 0, 100000);
+    m = machine_for(t, BK_INTERP);
+    f = skip_harness(m, t, 0, 100000);
     CHECK(uam_fuzz_boot(f, &r) == UAM_OK, "first boot");
     uam_fuzz_destroy(f);
-    f = skip_harness(&m, t, 1, 100000);
+    f = skip_harness(m, t, 1, 100000);
     CHECK(uam_fuzz_boot(f, &r) == UAM_OK, "boot from begin with begin_skip 1");
-    EQ64(reg32(&m, t->s0), 1, "one more pass, not none");
+    EQ64(reg32(m, t->s0), 1, "one more pass, not none");
     uam_fuzz_destroy(f);
-    uam_machine_fini(&m);
+    tm_free(m);
 }
 
 /* ---- the frontend loop and replay ------------------------------------- */
@@ -974,9 +972,8 @@ static const uam_fuzz_frontend array_frontend = { fe_hello, fe_next, fe_report, 
 
 static void test_frontend(const target *t)
 {
-    uam_machine m;
-    machine_for(&m, t, BK_JIT);
-    uam_fuzz *f = harness_for(&m, t, NULL, 0, UAM_FUZZ_EXC_DEFAULT);
+    uam_machine *m = machine_for(t, BK_JIT);
+    uam_fuzz *f = harness_for(m, t, NULL, 0, UAM_FUZZ_EXC_DEFAULT);
     static const char *const in[3] = { "AA", "B", "AA" };
     array_fe a = { .in = in, .n = 3 };
     CHECK(uam_fuzz_run(f, &array_frontend, &a) == UAM_OK, "run");
@@ -990,11 +987,11 @@ static void test_frontend(const target *t)
     CHECK(a.v[1] == UAM_FUZZ_OK && a.v[2] == UAM_FUZZ_CRASH_FAULT && a.v[3] == UAM_FUZZ_OK, "verdicts");
     EQ64(a.byes, 1, "bye once");
     uam_fuzz_destroy(f);
-    uam_machine_fini(&m);
+    tm_free(m);
 
     /* Abort: a route that aborts stops the loop after that input. */
-    machine_for(&m, t, BK_INTERP);
-    f = harness_for(&m, t, NULL, 0, UAM_FUZZ_EXC_DEFAULT);
+    m = machine_for(t, BK_INTERP);
+    f = harness_for(m, t, NULL, 0, UAM_FUZZ_EXC_DEFAULT);
     route_log ab = { .abort = true, .f = f };
     uam_fuzz_add_route(f, "abort", log_route, &ab);
     uam_fuzz_select_route(f, "abort", NULL, 0);
@@ -1003,7 +1000,7 @@ static void test_frontend(const target *t)
     EQ64(a.reports, 1, "only INIT reported");
     EQ64(a.byes, 1, "bye still called");
     uam_fuzz_destroy(f);
-    uam_machine_fini(&m);
+    tm_free(m);
 }
 
 static void write_file(const char *dir, const char *name, const char *data)
@@ -1028,9 +1025,8 @@ static void test_replay(const target *t)
 
     char buf[2048] = "";
     for (int pass = 0; pass < 2; pass++) {
-        uam_machine m;
-        machine_for(&m, t, pass ? BK_JIT : BK_INTERP);
-        uam_fuzz *f = harness_for(&m, t, NULL, 0, UAM_FUZZ_EXC_DEFAULT);
+        uam_machine *m = machine_for(t, pass ? BK_JIT : BK_INTERP);
+        uam_fuzz *f = harness_for(m, t, NULL, 0, UAM_FUZZ_EXC_DEFAULT);
         FILE *out = fmemopen(buf, sizeof(buf), "w");
         uam_fuzz_replay *r = uam_fuzz_replay_create(dir, f, out);
         CHECK(r && uam_fuzz_replay_count(r) == 3, "three files");
@@ -1047,13 +1043,13 @@ static void test_replay(const target *t)
         uam_fuzz_replay_destroy(r);
 
         uam_fuzz_destroy(f);
-        uam_machine_fini(&m);
+        tm_free(m);
 
         /* One file. */
         char p[512];
         snprintf(p, sizeof(p), "%s/2-oracle", dir);
-        machine_for(&m, t, BK_INTERP);
-        f = harness_for(&m, t, NULL, 0, UAM_FUZZ_EXC_DEFAULT);
+        m = machine_for(t, BK_INTERP);
+        f = harness_for(m, t, NULL, 0, UAM_FUZZ_EXC_DEFAULT);
         out = fmemopen(buf, sizeof(buf), "w");
         r = uam_fuzz_replay_create(p, f, out);
         CHECK(uam_fuzz_run(f, &uam_fuzz_replay_frontend, r) == UAM_OK, "replay one");
@@ -1061,7 +1057,7 @@ static void test_replay(const target *t)
         EQ64(uam_fuzz_replay_exit_status(r), UAM_FUZZ_EXIT_CRASH_ORACLE, "single file status");
         uam_fuzz_replay_destroy(r);
         uam_fuzz_destroy(f);
-        uam_machine_fini(&m);
+        tm_free(m);
     }
     fprintf(stderr, "(expected replay error follows)\n");
     CHECK(uam_fuzz_replay_create("/nonexistent/x", NULL, stdout) == NULL, "missing path");
@@ -1115,14 +1111,14 @@ static void test_misc(void)
     CHECK(uam_fuzz_parse_exc_classes("none", &c) && c == 0, "none");
     CHECK(!uam_fuzz_parse_exc_classes("fetch,bogus", &c), "unknown class");
     EQ64(uam_fuzz_exit_status(UAM_FUZZ_HANG), UAM_FUZZ_EXIT_HANG, "exit codes");
-    uam_machine m;
-    CHECK(uam_machine_init(&m, &uam_isa_rv32) == UAM_OK, "init");
+    uam_machine *m = tm_new(&uam_isa_rv32);
+    CHECK(m, "init");
     uam_fuzz_config cfg = { .begin_pc = 0x100, .map_size = 1000 };
-    CHECK(uam_fuzz_create(&m, &cfg, NULL, 0) == NULL, "map size must be a power of two");
+    CHECK(uam_fuzz_create(m, &cfg, NULL, 0) == NULL, "map size must be a power of two");
     const uint64_t ends[2] = { 0x200, 0x100 };
     cfg = (uam_fuzz_config){ .begin_pc = 0x100, .end_pcs = ends, .n_end_pcs = 2 };
-    CHECK(uam_fuzz_create(&m, &cfg, NULL, 0) == NULL, "no end may equal the begin");
-    uam_machine_fini(&m);
+    CHECK(uam_fuzz_create(m, &cfg, NULL, 0) == NULL, "no end may equal the begin");
+    tm_free(m);
 }
 
 /* ---- crashing interrupts ------------------------------------------------- */
@@ -1151,52 +1147,53 @@ static uam_hook_action count_irq(void *ctx, uam_cpu *cpu, const uam_interrupt *i
  * handler pc). Returns the wired line and the handler address. */
 static void enable_irqs(uam_machine *m, const target *t, unsigned *line, uint64_t *handler)
 {
+    uam_cpu *c = uam_machine_cpu(m, 0);
+    uam_bus *bus = uam_machine_bus(m);
     if (t->isa == &uam_isa_rv32) {
         *line = UAM_RV_IRQ_MEI;
         *handler = 0x1800;
-        m->cpu.isa->sysreg_write(&m->cpu, 0x305, *handler);              /* mtvec */
-        m->cpu.isa->sysreg_write(&m->cpu, 0x304, 1u << UAM_RV_IRQ_MEI);  /* mie.MEIE */
-        m->cpu.isa->sysreg_write(&m->cpu, 0x300, 1u << 3);               /* mstatus.MIE */
+        c->isa->sysreg_write(c, 0x305, *handler);                        /* mtvec */
+        c->isa->sysreg_write(c, 0x304, 1u << UAM_RV_IRQ_MEI);            /* mie.MEIE */
+        c->isa->sysreg_write(c, 0x300, 1u << 3);                         /* mstatus.MIE */
         const uint8_t spin[4] = { 0x6f, 0, 0, 0 };                       /* jal x0, 0 */
-        uam_bus_load_bytes(&m->bus, 0x1800, spin, 4);
+        uam_bus_load_bytes(bus, 0x1800, spin, 4);
     } else if (uam_arm_is(t->isa)) {
         *line = UAM_ARM_IRQ;
         *handler = 0x18;                                                 /* the IRQ vector */
-        m->cpu.isa->sysreg_write(&m->cpu, 0x00200001u, 0x13);            /* CPSR_c: SVC, I = F = 0 */
+        c->isa->sysreg_write(c, 0x00200001u, 0x13);                      /* CPSR_c: SVC, I = F = 0 */
         /* the vector's code is little-endian on both harts (BE8) */
         const uint8_t spin[4] = { 0xfe, 0xff, 0xff, 0xea };              /* b . */
-        uam_bus_load_bytes(&m->bus, 0x18, spin, 4);
+        uam_bus_load_bytes(bus, 0x18, spin, 4);
     } else if (uam_ppc_is(t->isa)) {
         *line = UAM_PPC_IRQ_INT(0);
         *handler = 0x500;                                                /* MSR[IP] = 0 */
-        m->cpu.isa->sysreg_write(&m->cpu, 0x1000, 0x8000);               /* MSR: EE only */
+        c->isa->sysreg_write(c, 0x1000, 0x8000);                         /* MSR: EE only */
         const uint8_t spin[4] = { 0x48, 0, 0, 0 };                       /* b . */
-        uam_bus_load_bytes(&m->bus, 0x500, spin, 4);
+        uam_bus_load_bytes(bus, 0x500, spin, 4);
     } else {
         *line = UAM_MIPS_IRQ_HW0;
         *handler = 0x80000180u;                                          /* BEV=0, EBase 0x80000000 */
-        m->cpu.isa->sysreg_write(&m->cpu, 12 * 8, 1u | (1u << (8 + UAM_MIPS_IRQ_HW0))); /* Status: IE, IM2 */
+        c->isa->sysreg_write(c, 12 * 8, 1u | (1u << (8 + UAM_MIPS_IRQ_HW0))); /* Status: IE, IM2 */
         const uint8_t spin[8] = { 0x10, 0x00, 0xff, 0xff, 0, 0, 0, 0 };   /* b . ; nop (big-endian) */
         uint8_t w[8];
         for (int i = 0; i < 8; i++)
             w[i] = t->be ? spin[i] : spin[(i & ~3) + 3 - (i & 3)];
-        uam_bus_load_bytes(&m->bus, 0x180, w, 8);
+        uam_bus_load_bytes(bus, 0x180, w, 8);
     }
 }
 
 static void test_irq(const target *t)
 {
     for (int bk = 0; bk < 3; bk++) {
-        uam_machine m;
-        machine_for(&m, t, (backend)bk);
+        uam_machine *m = machine_for(t, (backend)bk);
         unsigned line;
         uint64_t handler;
-        enable_irqs(&m, t, &line, &handler);
+        enable_irqs(m, t, &line, &handler);
         irq_route ir;
         /* A crashing line. */
         uam_fuzz_config cfg = { .begin_pc = t->begin, .iter_insns = 2000, .boot_insns = 100000,
                                 .crash_irq_lines = UINT64_C(1) << line };
-        uam_fuzz *f = uam_fuzz_create(&m, &cfg, NULL, 0);
+        uam_fuzz *f = uam_fuzz_create(m, &cfg, NULL, 0);
         ir = (irq_route){ .line = line };
         uam_fuzz_add_route(f, "irq", raise_irq, &ir);
         uam_fuzz_select_route(f, "irq", NULL, 0);
@@ -1210,14 +1207,14 @@ static void test_irq(const target *t)
               "%s/%s: interrupted at begin, handler 0x%llx, lines 0x%llx", t->name, bk_name[bk],
               (unsigned long long)r.irq.handler_pc, (unsigned long long)r.irq.lines);
         uam_fuzz_destroy(f);
-        CHECK(!m.exec.irq_hooks.live, "destroy removes the interrupt observer");
-        uam_machine_fini(&m);   /* it stopped in the handler: boot a fresh one */
+        CHECK(!uam_machine_exec(m, 0)->irq_hooks.live, "destroy removes the interrupt observer");
+        tm_free(m);   /* it stopped in the handler: boot a fresh one */
 
         /* Another line is not: the interrupt is delivered and the handler spins. */
-        machine_for(&m, t, (backend)bk);
-        enable_irqs(&m, t, &line, &handler);
+        m = machine_for(t, (backend)bk);
+        enable_irqs(m, t, &line, &handler);
         cfg.crash_irq_lines = UINT64_C(1) << (line + 1);
-        f = uam_fuzz_create(&m, &cfg, NULL, 0);
+        f = uam_fuzz_create(m, &cfg, NULL, 0);
         uam_fuzz_add_route(f, "irq", raise_irq, &ir);
         uam_fuzz_select_route(f, "irq", NULL, 0);
         uam_fuzz_boot(f, &r);
@@ -1226,19 +1223,20 @@ static void test_irq(const target *t)
               "%s/%s: another line's interrupt is delivered (%s at 0x%llx)", t->name, bk_name[bk],
               uam_fuzz_verdict_str(r.verdict), (unsigned long long)r.pc);
         uam_fuzz_destroy(f);
-        uam_machine_fini(&m);
+        tm_free(m);
 
         /* The executor's observer on its own, continuing. */
-        machine_for(&m, t, (backend)bk);
-        enable_irqs(&m, t, &line, &handler);
+        m = machine_for(t, (backend)bk);
+        enable_irqs(m, t, &line, &handler);
         ir.count = 0;
-        const int irq_id = uam_exec_add_irq_hook(&m.exec, count_irq, &ir);
-        uam_cpu_irq_sink(uam_machine_hart(&m, 0), line, 1);
-        uam_exec_run(&m.exec, 100);
-        CHECK(ir.count >= 1 && m.exec.stats.interrupts >= 1, "%s/%s: the observer sees interrupts",
+        const int irq_id = uam_exec_add_irq_hook(uam_machine_exec(m, 0), count_irq, &ir);
+        uam_cpu_irq_sink(uam_machine_hart(m, 0), line, 1);
+        uam_exec_run(uam_machine_exec(m, 0), 100);
+        CHECK(ir.count >= 1 && uam_machine_exec(m, 0)->stats.interrupts >= 1,
+              "%s/%s: the observer sees interrupts",
               t->name, bk_name[bk]);
-        uam_exec_remove_irq_hook(&m.exec, irq_id);
-        uam_machine_fini(&m);
+        uam_exec_remove_irq_hook(uam_machine_exec(m, 0), irq_id);
+        tm_free(m);
     }
 }
 
@@ -1272,26 +1270,26 @@ static void run_nested(bool nested, const uint64_t *ends, size_t n_ends, uam_fuz
         0xfe54cee3u,                    /* blt  s1, t0, -4 */
         0x0000006fu,                    /* jal  x0, 0 */
     };
-    uam_machine m;
-    CHECK(uam_machine_init(&m, &uam_isa_rv32) == UAM_OK, "machine");
-    uam_bus_map_ram(&m.bus, "ram", 0, 1 << 16);
+    uam_machine *m = tm_new(&uam_isa_rv32);
+    CHECK(m, "machine");
+    uam_bus_map_ram(uam_machine_bus(m), "ram", 0, 1 << 16);
     for (unsigned i = 0; i < 6; i++) {
         uint8_t b[4] = { (uint8_t)code[i], (uint8_t)(code[i] >> 8), (uint8_t)(code[i] >> 16),
                          (uint8_t)(code[i] >> 24) };
-        uam_bus_load_bytes(&m.bus, 0x1000 + 4 * i, b, 4);
+        uam_bus_load_bytes(uam_machine_bus(m), 0x1000 + 4 * i, b, 4);
     }
-    uam_machine_reset(&m, 0x1000);
+    uam_machine_reset(m, 0x1000);
     uam_fuzz_config cfg = { .begin_pc = 0x1004, .end_pcs = ends, .n_end_pcs = n_ends,
                             .nested = nested, .iter_insns = 1000 };
-    uam_fuzz *f = uam_fuzz_create(&m, &cfg, NULL, 0);
+    uam_fuzz *f = uam_fuzz_create(m, &cfg, NULL, 0);
     uam_fuzz_add_route(f, "none", no_input, NULL);
     uam_fuzz_select_route(f, "none", NULL, 0);
     CHECK(uam_fuzz_boot(f, r) == UAM_OK, "nested: boot");
     CHECK(uam_fuzz_run_one(f, NULL, 0, r) == UAM_OK, "nested: run");
-    *s1 = (uint32_t)uam_cpu_reg_read(&m.cpu, S1 * 4, 32);
+    *s1 = (uint32_t)uam_cpu_reg_read(uam_machine_cpu(m, 0), S1 * 4, 32);
     (void)S0;
     uam_fuzz_destroy(f);
-    uam_machine_fini(&m);
+    tm_free(m);
 }
 
 static void test_nested(void)
@@ -1330,14 +1328,13 @@ static void test_markers(const target *t)
     for (int bk = 0; bk < 3; bk++) {
         for (int paired = 0; paired < 2; paired++) {
             for (int skip = 0; skip < 2; skip++) {
-                uam_machine m;
-                machine_for(&m, t, (backend)bk);
+                uam_machine *m = machine_for(t, (backend)bk);
                 uam_fuzz_config cfg = { .begin_pc = t->begin, .end_pcs = &t->end,
                                         .n_end_pcs = paired ? 1 : 0, .iter_insns = 20000,
                                         .boot_insns = 100000, .map_size = MAP_SIZE,
                                         .skip_repeats = skip };
                 char err[256];
-                uam_fuzz *f = uam_fuzz_create(&m, &cfg, err, sizeof(err));
+                uam_fuzz *f = uam_fuzz_create(m, &cfg, err, sizeof(err));
                 CHECK(f != NULL, "create: %s", err);
                 CHECK(uam_fuzz_set_sites(f, sites, 4, "test", err, sizeof(err)) == UAM_OK,
                       "sites: %s", err);
@@ -1363,7 +1360,7 @@ static void test_markers(const target *t)
                     }
                 }
                 uam_fuzz_destroy(f);
-                uam_machine_fini(&m);
+                tm_free(m);
             }
         }
     }
@@ -1374,12 +1371,11 @@ static void test_markers(const target *t)
 static void test_internal_error(const target *t)
 {
     const uam_cov_site site = { t->begin + 24, 1, 0 };   /* b+6: the first beq's delay slot */
-    uam_machine m;
-    machine_for(&m, t, BK_INTERP);
+    uam_machine *m = machine_for(t, BK_INTERP);
     uam_fuzz_config cfg = { .begin_pc = t->begin, .end_pcs = &t->end, .n_end_pcs = 1,
                             .iter_insns = 20000, .boot_insns = 100000, .map_size = MAP_SIZE };
     char err[256];
-    uam_fuzz *f = uam_fuzz_create(&m, &cfg, err, sizeof(err));
+    uam_fuzz *f = uam_fuzz_create(m, &cfg, err, sizeof(err));
     CHECK(f && uam_fuzz_set_sites(f, &site, 1, "test", err, sizeof(err)) == UAM_OK, "sites: %s", err);
     CHECK(uam_fuzz_select_route(f, t->route, err, sizeof(err)) == UAM_OK, "route");
     uam_fuzz_result r;
@@ -1390,7 +1386,7 @@ static void test_internal_error(const target *t)
     EQ64(r.stop, UAM_STOP_ERROR, "the stop reason says so");
     EQ64(uam_fuzz_get_stats(f)->iterations, 0, "and it is not counted as a result");
     uam_fuzz_destroy(f);
-    uam_machine_fini(&m);
+    tm_free(m);
 }
 
 /* ---- the campaign engine (uam/fuzz_campaign.h) ---------------------------- */
@@ -1428,9 +1424,8 @@ static void run_batch(uam_fuzz *f, uam_fuzz_campaign *c, uint32_t n, uint64_t se
 
 static void test_campaign(const target *t, backend bk)
 {
-    uam_machine m;
-    machine_for(&m, t, bk);
-    uam_fuzz *f = harness_for(&m, t, NULL, 0, UAM_FUZZ_EXC_DEFAULT);
+    uam_machine *m = machine_for(t, bk);
+    uam_fuzz *f = harness_for(m, t, NULL, 0, UAM_FUZZ_EXC_DEFAULT);
     uam_fuzz_campaign *c = uam_fuzz_campaign_create(f);
     CHECK(c != NULL, "campaign");
     uam_fuzz_result r;
@@ -1571,13 +1566,13 @@ static void test_campaign(const target *t, backend bk)
           "%s: 10 timeouts, 3 reported (%u)", t->name, rep2);
     uam_fuzz_campaign_destroy(c);
     uam_fuzz_destroy(f);
-    uam_machine_fini(&m);
+    tm_free(m);
 
     /* The same seed in a fresh campaign: the same batch. */
     uint32_t again[2];
     for (int k = 0; k < 2; k++) {
-        machine_for(&m, t, bk);
-        f = harness_for(&m, t, NULL, 0, UAM_FUZZ_EXC_DEFAULT);
+        m = machine_for(t, bk);
+        f = harness_for(m, t, NULL, 0, UAM_FUZZ_EXC_DEFAULT);
         c = uam_fuzz_campaign_create(f);
         uam_fuzz_boot(f, &r);
         uam_mutator_set_max_size(uam_fuzz_campaign_mutator(c), 64);
@@ -1585,7 +1580,7 @@ static void test_campaign(const target *t, backend bk)
         run_batch(f, c, 200, 99, 0, &again[k]);
         uam_fuzz_campaign_destroy(c);
         uam_fuzz_destroy(f);
-        uam_machine_fini(&m);
+        tm_free(m);
     }
     CHECK(again[0] == again[1] && again[0] > 0, "%s %s: a batch is reproducible (%u, %u reports)",
           t->name, bk_name[bk], again[0], again[1]);
@@ -1624,9 +1619,8 @@ static size_t cut_tail(void *ctx, uint8_t *data, size_t len, size_t cap)
 
 static void test_stages(const target *t, backend bk)
 {
-    uam_machine m;
-    machine_for(&m, t, bk);
-    uam_fuzz *f = harness_for(&m, t, NULL, 0, UAM_FUZZ_EXC_DEFAULT);
+    uam_machine *m = machine_for(t, bk);
+    uam_fuzz *f = harness_for(m, t, NULL, 0, UAM_FUZZ_EXC_DEFAULT);
     uam_fuzz_campaign *c = uam_fuzz_campaign_create(f);
     uam_fuzz_result r;
     uam_fuzz_boot(f, &r);
@@ -1721,7 +1715,7 @@ static void test_stages(const target *t, backend bk)
 
     uam_fuzz_campaign_destroy(c);
     uam_fuzz_destroy(f);
-    uam_machine_fini(&m);
+    tm_free(m);
 }
 
 /* ---- what a restore keeps of translations ---------------------------------- */
@@ -1731,27 +1725,28 @@ static void test_stages(const target *t, backend bk)
  * and the runs are what they were. */
 static void test_restore_keeps(const target *t)
 {
-    uam_machine m;
-    machine_for(&m, t, BK_JIT);
-    uam_fuzz *f = harness_for(&m, t, &t->end, 1, UAM_FUZZ_EXC_ALL);
+    uam_machine *m = machine_for(t, BK_JIT);
+    uam_fuzz *f = harness_for(m, t, &t->end, 1, UAM_FUZZ_EXC_ALL);
     uam_fuzz_result r, first;
     CHECK(uam_fuzz_boot(f, &r) == UAM_OK, "%s: keeps: boot", t->name);
     CHECK(uam_fuzz_run_one(f, (const uint8_t *)"AA", 2, &first) == UAM_OK, "run");
-    const uint32_t gen = m.cpu.xlate_gen;
-    CHECK(!m.cpu.xlate_tables, "%s: nothing translated through tables in memory", t->name);
+    const uint32_t gen = uam_machine_cpu(m, 0)->xlate_gen;
+    CHECK(!uam_machine_cpu(m, 0)->xlate_tables, "%s: nothing translated through tables in memory", t->name);
     uint64_t chained = 0;
     for (int k = 0; k < 4; k++) {
-        const uint64_t c0 = m.exec.stats.blocks_chained;
+        const uint64_t c0 = uam_machine_exec(m, 0)->stats.blocks_chained;
         CHECK(uam_fuzz_run_one(f, (const uint8_t *)"AA", 2, &r) == UAM_OK, "run");
         CHECK(r.verdict == first.verdict && r.insns == first.insns && r.pc == first.pc,
               "%s: run %d is the first run again", t->name, k);
         if (k && t->end != t->begin)
-            CHECK(m.exec.stats.blocks_chained - c0 >= chained, "%s: links survive the restore "
+            CHECK(uam_machine_exec(m, 0)->stats.blocks_chained - c0 >= chained,
+                  "%s: links survive the restore "
                   "(%llu blocks chained, %llu the run before)", t->name,
-                  (unsigned long long)(m.exec.stats.blocks_chained - c0), (unsigned long long)chained);
-        chained = m.exec.stats.blocks_chained - c0;
+                  (unsigned long long)(uam_machine_exec(m, 0)->stats.blocks_chained - c0),
+                  (unsigned long long)chained);
+        chained = uam_machine_exec(m, 0)->stats.blocks_chained - c0;
     }
-    EQ64(m.cpu.xlate_gen, gen, "xlate_gen unmoved by restores");
+    EQ64(uam_machine_cpu(m, 0)->xlate_gen, gen, "xlate_gen unmoved by restores");
     /* a crash in between (an exception: the privilege and the registers move) and the
      * same input again */
     CHECK(uam_fuzz_run_one(f, (const uint8_t *)"B", 1, &r) == UAM_OK
@@ -1760,7 +1755,7 @@ static void test_restore_keeps(const target *t)
           && r.verdict == first.verdict && r.insns == first.insns, "%s: the same after a crash",
           t->name);
     uam_fuzz_destroy(f);
-    uam_machine_fini(&m);
+    tm_free(m);
 }
 
 /*
@@ -1814,31 +1809,31 @@ static void test_restore_tables(backend bk)
     const uint64_t crash = 0x1000 + 4 * i;
     w[i++] = 0xEAFFFFFEu;                         /* crash: b . */
 
-    uam_machine m;
-    CHECK(uam_machine_init(&m, &uam_isa_arm) == UAM_OK, "machine init");
-    CHECK(uam_bus_map_ram(&m.bus, "ram", 0, 4 << 20) == UAM_OK, "map ram");
+    uam_machine *m = tm_new(&uam_isa_arm);
+    CHECK(m, "machine init");
+    CHECK(uam_bus_map_ram(uam_machine_bus(m), "ram", 0, 4 << 20) == UAM_OK, "map ram");
     for (unsigned k = 0; k < i; k++) {
         const uint8_t bytes[4] = { (uint8_t)w[k], (uint8_t)(w[k] >> 8), (uint8_t)(w[k] >> 16),
                                    (uint8_t)(w[k] >> 24) };
-        uam_bus_load_bytes(&m.bus, 0x1000 + 4 * k, bytes, 4);
+        uam_bus_load_bytes(uam_machine_bus(m), 0x1000 + 4 * k, bytes, 4);
     }
-    uam_machine_reset(&m, 0x1000);
+    uam_machine_reset(m, 0x1000);
     if (bk != BK_INTERP)
-        CHECK(uam_exec_enable_jit(&m.exec), "jit");
-    m.exec.chain = bk == BK_JIT;
+        CHECK(uam_exec_enable_jit(uam_machine_exec(m, 0)), "jit");
+    uam_machine_exec(m, 0)->chain = bk == BK_JIT;
     const uint64_t end_pc = 0x1000 + 4 * end;
     uam_fuzz_config cfg = { .begin_pc = 0x1000 + 4 * b, .end_pcs = &end_pc, .n_end_pcs = 1,
                             .iter_insns = 20000, .boot_insns = 100000, .crash_exc = UAM_FUZZ_EXC_ALL,
                             .crash_pcs = &crash, .n_crash_pcs = 1, .map_size = MAP_SIZE };
     char err[256];
-    uam_fuzz *f = uam_fuzz_create(&m, &cfg, err, sizeof(err));
+    uam_fuzz *f = uam_fuzz_create(m, &cfg, err, sizeof(err));
     CHECK(f != NULL, "tables: create: %s", err);
     CHECK(uam_fuzz_set_block_coverage(f) == UAM_OK, "coverage");
     CHECK(uam_fuzz_select_route(f, "mem:0x8000,len=0x7ffc,max=64", err, sizeof(err)) == UAM_OK,
           "route: %s", err);
     uam_fuzz_result r;
     CHECK(uam_fuzz_boot(f, &r) == UAM_OK, "tables/%s: boot (stop %d at 0x%llx)", bk_name[bk],
-          (int)r.stop, (unsigned long long)m.cpu.pc);
+          (int)r.stop, (unsigned long long)uam_machine_cpu(m, 0)->pc);
     static const char seq[] = "xRxxRRx";
     for (unsigned k = 0; seq[k]; k++) {
         CHECK(uam_fuzz_run_one(f, (const uint8_t *)&seq[k], 1, &r) == UAM_OK, "run");
@@ -1848,7 +1843,7 @@ static void test_restore_tables(backend bk)
               (int)r.verdict);
     }
     uam_fuzz_destroy(f);
-    uam_machine_fini(&m);
+    tm_free(m);
 }
 
 /* ------------------------------------------------------------------------ */
@@ -1893,34 +1888,33 @@ static void test_disks(const target *t)
     /* A disk written through to its file: the harness will not start. */
     char path[] = "/tmp/uam-test-fuzz-disk-XXXXXX";
     disk_file(path);
-    uam_machine m;
-    machine_for(&m, t, BK_INTERP);
+    uam_machine *m = machine_for(t, BK_INTERP);
     uam_board_option rw[] = { { "disk", path } };
     uam_board_config bc = { .options = rw, .n_options = 1 };
     uam_blockdev *bd = NULL;
-    CHECK(uam_board_open_disk(&m, &bc, "disk", 512, &bd) == UAM_OK && bd, "open the disk rw");
-    EQ64(uam_machine_n_unrestorable(&m), 1, "an rw disk is noted");
+    CHECK(uam_board_open_disk(m, &bc, "disk", 512, &bd) == UAM_OK && bd, "open the disk rw");
+    EQ64(uam_machine_n_unrestorable(m), 1, "an rw disk is noted");
     uam_fuzz_config cfg = { .begin_pc = t->begin, .iter_insns = 20000, .boot_insns = 100000,
                             .map_size = MAP_SIZE };
     char err[512];
-    CHECK(uam_fuzz_create(&m, &cfg, err, sizeof(err)) == NULL, "a write-through disk is refused");
+    CHECK(uam_fuzz_create(m, &cfg, err, sizeof(err)) == NULL, "a write-through disk is refused");
     CHECK(strstr(err, path) && strstr(err, "disk-mode=volatile") && !strchr(err, '\n'),
           "one line naming the disk and the remedy: %s", err);
-    uam_machine_fini(&m);
+    tm_free(m);
     uam_blockdev_close(bd);
 
     /* The same disk opened volatile: in the snapshot, so every input sees the disk the
      * boot left. */
-    machine_for(&m, t, BK_INTERP);
+    m = machine_for(t, BK_INTERP);
     uam_board_option vol[] = { { "disk", path }, { "disk-mode", "volatile" } };
     bc = (uam_board_config){ .options = vol, .n_options = 2 };
     bd = NULL;
-    CHECK(uam_board_open_disk(&m, &bc, "disk", 512, &bd) == UAM_OK && bd, "open the disk volatile");
-    EQ64(uam_machine_n_unrestorable(&m), 0, "a volatile disk is not noted");
+    CHECK(uam_board_open_disk(m, &bc, "disk", 512, &bd) == UAM_OK && bd, "open the disk volatile");
+    EQ64(uam_machine_n_unrestorable(m), 0, "a volatile disk is not noted");
     uam_device *ahci = uam_ahci_create("ahci", 1, 0xFFFE, 1, 0);
     CHECK(uam_ahci_attach(ahci, 0, bd, false) == UAM_OK, "attach");
-    CHECK(uam_machine_add_device(&m, ahci) == UAM_OK, "place the device");
-    uam_fuzz *f = uam_fuzz_create(&m, &cfg, err, sizeof(err));
+    CHECK(uam_machine_add_device(m, ahci) == UAM_OK, "place the device");
+    uam_fuzz *f = uam_fuzz_create(m, &cfg, err, sizeof(err));
     CHECK(f != NULL, "volatile disk accepted: %s", err);
     disk_route d = { .bd = bd };
     if (f) {
@@ -1937,7 +1931,7 @@ static void test_disks(const target *t)
                   d.seen[i]);
         uam_fuzz_destroy(f);
     }
-    uam_machine_fini(&m);
+    tm_free(m);
     uam_blockdev_close(bd);
     unlink(path);
 }
