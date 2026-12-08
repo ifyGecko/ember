@@ -25,6 +25,8 @@ typedef enum uam_status {
     UAM_ERR_REJECTED,   /* a fuzz input route cannot deliver this input (too long, wrong
                          * shape): the input's doing, not a harness error (uam/fuzz.h) */
     UAM_ERR_EXISTS,     /* a brick of that name is in the machine already (uam/brick.h) */
+    UAM_ERR_SEALED,     /* the world is sealed: no brick is placed and nothing joined any
+                         * more (uam/world.h) */
 } uam_status;
 
 const char *uam_status_str(uam_status st);

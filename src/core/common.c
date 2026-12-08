@@ -119,6 +119,7 @@ const char *uam_status_str(uam_status st)
     case UAM_ERR_INVALID:    return "invalid";
     case UAM_ERR_REJECTED:   return "input rejected";
     case UAM_ERR_EXISTS:     return "name taken";
+    case UAM_ERR_SEALED:     return "sealed";
     }
     return "?";
 }
