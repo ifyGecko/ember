@@ -99,8 +99,8 @@ static uam_status m6502_ref_build(uam_machine *m, const uam_board_config *cfg)
     if ((st = uam_space_map_ram(space, "ram", 0, cfg->ram_size ? cfg->ram_size : IO_BASE)) != UAM_OK)
         return st;
 
-    uam_device *uart = uam_uart16550_create("uart0", cfg->console);
-    uam_device *test = uam_test_finisher_create("test", uam_machine_stop_cb, m);
+    uam_device *uart = uam_uart16550_create_unplaced("uart0", cfg->console);
+    uam_device *test = uam_test_finisher_create_unplaced("test", uam_machine_stop_cb, m);
     uam_device *timer0 = uam_gptimer_create("timer0", uam_machine_clock(m));
     uam_device *timer1 = uam_gptimer_create("timer1", uam_machine_clock(m));
     if ((st = add(m, uart)) != UAM_OK || (st = add(m, test)) != UAM_OK || (st = add(m, timer0)) != UAM_OK
@@ -119,7 +119,7 @@ static uam_status m6502_ref_build(uam_machine *m, const uam_board_config *cfg)
         return st;
 
     if (cfg->unknown_mmio != UAM_UNKNOWN_FAULT) {
-        uam_device *um = uam_unknown_mmio_create(
+        uam_device *um = uam_unknown_mmio_create_unplaced(
             "unknown-mmio", cfg->unknown_mmio == UAM_UNKNOWN_ECHO ? UAM_UNKNOWN_POLICY_ECHO
                                                                   : UAM_UNKNOWN_POLICY_ZERO);
         if (!um)

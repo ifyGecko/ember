@@ -12,6 +12,7 @@
 #include "uam/access.h"
 #include "uam/chardev.h"
 #include "uam/device.h"
+#include "uam/machine.h"
 #include "uam/signal.h"
 
 #define UAM_UART16550_SIZE 0x100u
@@ -28,11 +29,15 @@ typedef struct uam_uart16550_cfg {
     unsigned endian;    /* UAM_ACC_LE (0) or UAM_ACC_BE */
 } uam_uart16550_cfg;
 
-/* cd may be NULL: output is discarded and only feed() supplies input. */
-uam_device *uam_uart16550_create(const char *name, uam_chardev *cd);
+/* A UART in m (NULL with the reason logged). cd may be NULL: output is discarded and only
+ * feed() supplies input. */
+uam_device *uam_uart16550_create(uam_machine *m, const char *name, uam_chardev *cd);
 /* With a register layout (NULL: the PC's). NULL if reg_shift is above 5. */
-uam_device *uam_uart16550_create_cfg(const char *name, uam_chardev *cd,
+uam_device *uam_uart16550_create_cfg(uam_machine *m, const char *name, uam_chardev *cd,
                                      const uam_uart16550_cfg *cfg);
+/* TEMPORARY (stage 3b): a UART of the PC's layout that is not placed in a machine
+ * (uam_machine_add_device places it). */
+uam_device *uam_uart16550_create_unplaced(const char *name, uam_chardev *cd);
 uam_signal *uam_uart16550_irq_line(uam_device *dev);
 /* Queue bytes for the guest to receive. Returns how many were accepted. */
 size_t      uam_uart16550_feed(uam_device *dev, const void *data, size_t len);

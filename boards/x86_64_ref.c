@@ -381,7 +381,7 @@ static uam_status x86_ref_build(uam_machine *m, const uam_board_config *cfg)
     uam_signal_connect(uam_i8042_reset_line(kbc), uam_machine_reset_sink, m, UAM_RESET_SYSTEM);
 
     /* COM1 */
-    uam_device *uart = uam_uart16550_create("com1", cfg->console);
+    uam_device *uart = uam_uart16550_create_unplaced("com1", cfg->console);
     if ((st = add(m, uart)) != UAM_OK || (st = map_io(m, "com1", 0x3F8, 8, uart)) != UAM_OK)
         return st;
     uam_signal_connect(uam_uart16550_irq_line(uart), isa_sink, isa, 4);
@@ -410,7 +410,7 @@ static uam_status x86_ref_build(uam_machine *m, const uam_board_config *cfg)
     /* small platform registers */
     uam_device *sysctl = uam_pc_sysctl_create("sysctl");
     uam_device *post = uam_postcode_create("post");
-    uam_device *test = uam_test_finisher_create("test", uam_machine_stop_cb, m);
+    uam_device *test = uam_test_finisher_create_unplaced("test", uam_machine_stop_cb, m);
     if ((st = add(m, sysctl)) != UAM_OK || (st = add(m, post)) != UAM_OK || (st = add(m, test)) != UAM_OK)
         return st;
     if ((st = map_io(m, "sysctl", 0x92, 1, sysctl)) != UAM_OK ||
@@ -467,7 +467,7 @@ static uam_status x86_ref_build(uam_machine *m, const uam_board_config *cfg)
      * asked for the zero/echo policies. */
     uam_device *um = cfg->unknown_mmio == UAM_UNKNOWN_FAULT
         ? uam_master_abort_create("master-abort")
-        : uam_unknown_mmio_create("unknown-mmio", cfg->unknown_mmio == UAM_UNKNOWN_ECHO
+        : uam_unknown_mmio_create_unplaced("unknown-mmio", cfg->unknown_mmio == UAM_UNKNOWN_ECHO
                                                       ? UAM_UNKNOWN_POLICY_ECHO
                                                       : UAM_UNKNOWN_POLICY_ZERO);
     if ((st = add(m, um)) != UAM_OK)

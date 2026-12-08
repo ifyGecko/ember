@@ -12,16 +12,16 @@
 #define UAM_DEV_CLINT_H
 
 #include "uam/device.h"
-#include "uam/clock.h"
+#include "uam/machine.h"
 #include "uam/signal.h"
 
 #define UAM_CLINT_SIZE 0x10000u
 
 #define UAM_CLINT_MAX_HARTS 4095u
 
-/* One hart (uam_clint_create) or n_harts. */
-uam_device *uam_clint_create(const char *name, uam_clock *clock);
-uam_device *uam_clint_create_harts(const char *name, uam_clock *clock, unsigned n_harts);
+/* A CLINT for n_harts harts (1..UAM_CLINT_MAX_HARTS) in m, on m's clock; NULL with the
+ * reason logged. */
+uam_device *uam_clint_create(uam_machine *m, const char *name, unsigned n_harts);
 /* Hart h's lines (NULL beyond the last); the first two are hart 0's. */
 uam_signal *uam_clint_msip_line(uam_device *dev);
 uam_signal *uam_clint_mtip_line(uam_device *dev);

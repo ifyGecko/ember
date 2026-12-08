@@ -121,8 +121,8 @@ static uam_status pic32_ref_build(uam_machine *m, const uam_board_config *cfg)
         .variable_offset = md->variable_offset, .srs_priority = md->variable_offset ? 0 : 7,
     };
     uam_device *intc = uam_pic32_intc_create("intc", &icfg);
-    uam_device *uart = uam_uart16550_create("uart0", cfg->console);
-    uam_device *test = uam_test_finisher_create("test", uam_machine_stop_cb, m);
+    uam_device *uart = uam_uart16550_create_unplaced("uart0", cfg->console);
+    uam_device *test = uam_test_finisher_create_unplaced("test", uam_machine_stop_cb, m);
     uam_device *timer = uam_gptimer_create("timer", uam_machine_clock(m));
     if (!intc || !uart || !test || !timer) {
         if (intc) intc->brick.type->destroy(&intc->brick);
@@ -153,7 +153,7 @@ static uam_status pic32_ref_build(uam_machine *m, const uam_board_config *cfg)
         return st;
 
     if (cfg->unknown_mmio != UAM_UNKNOWN_FAULT) {
-        uam_device *um = uam_unknown_mmio_create(
+        uam_device *um = uam_unknown_mmio_create_unplaced(
             "unknown-mmio", cfg->unknown_mmio == UAM_UNKNOWN_ECHO ? UAM_UNKNOWN_POLICY_ECHO
                                                                   : UAM_UNKNOWN_POLICY_ZERO);
         if (!um)

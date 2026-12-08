@@ -14,13 +14,15 @@
 #define UAM_DEV_PLIC_H
 
 #include "uam/device.h"
+#include "uam/machine.h"
 #include "uam/signal.h"
 
 #define UAM_PLIC_SIZE        0x400000u
 #define UAM_PLIC_MAX_SOURCES 1024u
 #define UAM_PLIC_MAX_CONTEXTS 16u
 
-uam_device *uam_plic_create(const char *name, unsigned n_sources, unsigned n_contexts);
+uam_device *uam_plic_create(uam_machine *m, const char *name, unsigned n_sources,
+                            unsigned n_contexts);
 /* Output line of a context (connect to a hart's external interrupt input). */
 uam_signal *uam_plic_context_line(uam_device *dev, unsigned ctx);
 /* Signal sink for source inputs: uam_signal_connect(&dev_irq, uam_plic_input, plic, src). */

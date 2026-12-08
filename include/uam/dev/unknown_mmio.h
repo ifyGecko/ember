@@ -17,10 +17,13 @@
 #define UAM_DEV_UNKNOWN_MMIO_H
 
 #include "uam/device.h"
+#include "uam/machine.h"
 
 typedef enum uam_unknown_policy { UAM_UNKNOWN_POLICY_ZERO, UAM_UNKNOWN_POLICY_ECHO } uam_unknown_policy;
 
-uam_device *uam_unknown_mmio_create(const char *name, uam_unknown_policy policy);
+uam_device *uam_unknown_mmio_create(uam_machine *m, const char *name, uam_unknown_policy policy);
+/* TEMPORARY (stage 3b): one not placed in a machine (uam_machine_add_device). */
+uam_device *uam_unknown_mmio_create_unplaced(const char *name, uam_unknown_policy policy);
 /* Number of distinct unmapped addresses touched so far. */
 size_t      uam_unknown_mmio_count(uam_device *dev);
 

@@ -85,8 +85,8 @@ static uam_status arm_ref_build_isa(uam_machine *m, const uam_board_config *cfg,
     if (st != UAM_OK)
         return st;
 
-    uam_device *uart = uam_uart16550_create("uart0", cfg->console);
-    uam_device *test = uam_test_finisher_create("test", uam_machine_stop_cb, m);
+    uam_device *uart = uam_uart16550_create_unplaced("uart0", cfg->console);
+    uam_device *test = uam_test_finisher_create_unplaced("test", uam_machine_stop_cb, m);
     uam_device *gic = uam_gic_create_cpus("gic", ARM_GIC_IRQS, ncpu, uam_machine_current_cpu, m);
     if (!uart || !test || !gic) {
         if (uart) uart->brick.type->destroy(&uart->brick);
@@ -118,7 +118,7 @@ static uam_status arm_ref_build_isa(uam_machine *m, const uam_board_config *cfg,
         return st;
 
     if (cfg->unknown_mmio != UAM_UNKNOWN_FAULT) {
-        uam_device *um = uam_unknown_mmio_create(
+        uam_device *um = uam_unknown_mmio_create_unplaced(
             "unknown-mmio", cfg->unknown_mmio == UAM_UNKNOWN_ECHO ? UAM_UNKNOWN_POLICY_ECHO
                                                                   : UAM_UNKNOWN_POLICY_ZERO);
         if (!um)

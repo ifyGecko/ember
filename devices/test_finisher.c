@@ -71,7 +71,19 @@ static const uam_device_ops test_ops = {
     .write = test_write,
 };
 
-uam_device *uam_test_finisher_create(const char *name, uam_finish_fn finish, void *ctx)
+uam_device *uam_test_finisher_create(uam_machine *m, const char *name, uam_finish_fn finish,
+                                     void *ctx)
+{
+    finisher *t = uam_device_new(m, name, sizeof(*t), &test_ops);
+    if (!t)
+        return NULL;
+    t->finish = finish;
+    t->ctx = ctx;
+    return &t->dev;
+}
+
+/* TEMPORARY (stage 3b) */
+uam_device *uam_test_finisher_create_unplaced(const char *name, uam_finish_fn finish, void *ctx)
 {
     finisher *t = calloc(1, sizeof(*t));
     if (!t)

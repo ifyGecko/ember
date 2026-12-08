@@ -127,7 +127,17 @@ static const uam_device_ops um_ops = {
     .write = um_write,
 };
 
-uam_device *uam_unknown_mmio_create(const char *name, uam_unknown_policy policy)
+uam_device *uam_unknown_mmio_create(uam_machine *m, const char *name, uam_unknown_policy policy)
+{
+    unknown_mmio *u = uam_device_new(m, name, sizeof(*u), &um_ops);
+    if (!u)
+        return NULL;
+    u->policy = policy;
+    return &u->dev;
+}
+
+/* TEMPORARY (stage 3b) */
+uam_device *uam_unknown_mmio_create_unplaced(const char *name, uam_unknown_policy policy)
 {
     unknown_mmio *u = calloc(1, sizeof(*u));
     if (!u)

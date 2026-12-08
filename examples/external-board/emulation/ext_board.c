@@ -92,9 +92,9 @@ static uam_status build(uam_machine *m, const uam_board_config *cfg)
     if (st != UAM_OK)
         return st;
 
-    uam_device *uart = uam_uart16550_create("uart0", cfg->console);
+    uam_device *uart = uam_uart16550_create_unplaced("uart0", cfg->console);
     if ((st = attach(m, uart, UART_PHYS, 8)) != UAM_OK
-        || (st = attach(m, uam_test_finisher_create("test", uam_machine_stop_cb, m), TEST_PHYS, 0x10))
+        || (st = attach(m, uam_test_finisher_create_unplaced("test", uam_machine_stop_cb, m), TEST_PHYS, 0x10))
                != UAM_OK
         || (st = attach(m, ext_id_create("id", 0x45585431 /* "EXT1" */), ID_PHYS, EXT_ID_SIZE)) != UAM_OK)
         return st;

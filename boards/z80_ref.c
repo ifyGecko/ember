@@ -110,9 +110,9 @@ static uam_status z80_ref_build(uam_machine *m, const uam_board_config *cfg)
     uam_space *space = uam_machine_space(m);
     if ((st = uam_space_map_ram(space, "ram", 0, cfg->ram_size ? cfg->ram_size : 0x10000)) != UAM_OK)
         return st;
-    b->uart = uam_uart16550_create("uart0", cfg->console);
+    b->uart = uam_uart16550_create_unplaced("uart0", cfg->console);
     b->ctc = uam_z80_ctc_create("ctc", uam_machine_clock(m));
-    uam_device *test = uam_test_finisher_create("test", uam_machine_stop_cb, m);
+    uam_device *test = uam_test_finisher_create_unplaced("test", uam_machine_stop_cb, m);
     if ((st = add(m, b->uart)) != UAM_OK || (st = add(m, b->ctc)) != UAM_OK || (st = add(m, test)) != UAM_OK)
         return st;
     if ((st = uam_space_map_device(space, "uart0", UAM_Z80_IO_BASE + UART_PORT, UAM_UART16550_REGS, b->uart)) != UAM_OK
@@ -128,7 +128,7 @@ static uam_status z80_ref_build(uam_machine *m, const uam_board_config *cfg)
         return st;
 
     if (cfg->unknown_mmio != UAM_UNKNOWN_FAULT) {
-        uam_device *um = uam_unknown_mmio_create(
+        uam_device *um = uam_unknown_mmio_create_unplaced(
             "unknown-mmio", cfg->unknown_mmio == UAM_UNKNOWN_ECHO ? UAM_UNKNOWN_POLICY_ECHO
                                                                   : UAM_UNKNOWN_POLICY_ZERO);
         if (!um)

@@ -521,7 +521,7 @@ static uam_status build(uam_machine *m, const uam_board_config *cfg)
     const char *sio_opt = uam_board_config_option(cfg, "superio");
     bool sio_on = sio_opt && strcmp(sio_opt, "0") != 0;
     uam_device *kbc = uam_i8042_create("i8042");
-    uam_device *uart = uam_uart16550_create("com1", cfg->console);
+    uam_device *uart = uam_uart16550_create_unplaced("com1", cfg->console);
     uam_device *post = uam_postcode_create("post");
     uam_device *sysctl = uam_pc_sysctl_create("sysctl");
     uam_device *a20 = uam_a20_gate_create("a20");
@@ -610,7 +610,7 @@ static uam_status build(uam_machine *m, const uam_board_config *cfg)
     }
 
     /* the test finisher (fixture firmware) */
-    uam_device *test = uam_test_finisher_create("test", uam_machine_stop_cb, m);
+    uam_device *test = uam_test_finisher_create_unplaced("test", uam_machine_stop_cb, m);
     if ((st = add(m, test)) != UAM_OK || (st = map_io(m, "test", 0x700, 0x10, test)) != UAM_OK)
         return st;
 
@@ -645,7 +645,7 @@ static uam_status build(uam_machine *m, const uam_board_config *cfg)
     const char *al = uam_board_config_option(cfg, "abort-log");
     uam_device *um = cfg->unknown_mmio == UAM_UNKNOWN_FAULT
         ? master_abort_log_create("master-abort", !al || strcmp(al, "0") != 0)
-        : uam_unknown_mmio_create("unknown-mmio", cfg->unknown_mmio == UAM_UNKNOWN_ECHO
+        : uam_unknown_mmio_create_unplaced("unknown-mmio", cfg->unknown_mmio == UAM_UNKNOWN_ECHO
                                                       ? UAM_UNKNOWN_POLICY_ECHO
                                                       : UAM_UNKNOWN_POLICY_ZERO);
     if ((st = add(m, um)) != UAM_OK)

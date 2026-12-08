@@ -39,14 +39,12 @@
 #define RV32REF_PLIC_SOURCES 96u
 #define RV32REF_MAX_CPUS   8u      /* two PLIC contexts each */
 
-static uam_status attach(uam_machine *m, uam_device *dev, uint64_t base, uint64_t size)
+/* Map a device the machine has created (NULL: its create function failed, logged). */
+static uam_status map(uam_machine *m, uam_device *dev, uint64_t base, uint64_t size)
 {
     if (!dev)
-        return UAM_ERR_NOMEM;
-    uam_status st = uam_machine_add_device(m, dev);
-    if (st != UAM_OK)
-        return st;
-    return uam_space_map_device(uam_machine_space(m), dev->brick.name, base, size, dev);
+        return UAM_ERR_INVALID;
+    return uam_space_map_device(uam_machine_space(m), uam_brick_name(&dev->brick), base, size, dev);
 }
 
 static uam_status rv32_ref_build(uam_world *w, const uam_board_config *cfg)
@@ -72,15 +70,15 @@ static uam_status rv32_ref_build(uam_world *w, const uam_board_config *cfg)
     if (st != UAM_OK)
         return st;
 
-    uam_device *test = uam_test_finisher_create("test", uam_machine_stop_cb, m);
-    uam_device *clint = uam_clint_create_harts("clint", uam_machine_clock(m), ncpu);
-    uam_device *plic = uam_plic_create("plic", RV32REF_PLIC_SOURCES, 2 * ncpu);
-    uam_device *uart = uam_uart16550_create("uart0", cfg->console);
+    uam_device *test = uam_test_finisher_create(m, "test", uam_machine_stop_cb, m);
+    uam_device *clint = uam_clint_create(m, "clint", ncpu);
+    uam_device *plic = uam_plic_create(m, "plic", RV32REF_PLIC_SOURCES, 2 * ncpu);
+    uam_device *uart = uam_uart16550_create(m, "uart0", cfg->console);
 
-    if ((st = attach(m, test, RV32REF_TEST_BASE, UAM_TEST_FINISHER_SIZE)) != UAM_OK
-        || (st = attach(m, clint, RV32REF_CLINT_BASE, UAM_CLINT_SIZE)) != UAM_OK
-        || (st = attach(m, plic, RV32REF_PLIC_BASE, UAM_PLIC_SIZE)) != UAM_OK
-        || (st = attach(m, uart, RV32REF_UART0_BASE, UAM_UART16550_SIZE)) != UAM_OK)
+    if ((st = map(m, test, RV32REF_TEST_BASE, UAM_TEST_FINISHER_SIZE)) != UAM_OK
+        || (st = map(m, clint, RV32REF_CLINT_BASE, UAM_CLINT_SIZE)) != UAM_OK
+        || (st = map(m, plic, RV32REF_PLIC_BASE, UAM_PLIC_SIZE)) != UAM_OK
+        || (st = map(m, uart, RV32REF_UART0_BASE, UAM_UART16550_SIZE)) != UAM_OK)
         return st;
 
     /* Interrupt wiring. */
@@ -97,12 +95,10 @@ static uam_status rv32_ref_build(uam_world *w, const uam_board_config *cfg)
 
     if (cfg->unknown_mmio != UAM_UNKNOWN_FAULT) {
         uam_device *um = uam_unknown_mmio_create(
-            "unknown-mmio", cfg->unknown_mmio == UAM_UNKNOWN_ECHO ? UAM_UNKNOWN_POLICY_ECHO
-                                                                  : UAM_UNKNOWN_POLICY_ZERO);
+            m, "unknown-mmio", cfg->unknown_mmio == UAM_UNKNOWN_ECHO ? UAM_UNKNOWN_POLICY_ECHO
+                                                                     : UAM_UNKNOWN_POLICY_ZERO);
         if (!um)
-            return UAM_ERR_NOMEM;
-        if ((st = uam_machine_add_device(m, um)) != UAM_OK)
-            return st;
+            return UAM_ERR_INVALID;
         uam_space_set_unmapped(space, um);
     }
 

@@ -194,15 +194,17 @@ static const uam_device_ops clint_ops = {
     .write = clint_write,
 };
 
-uam_device *uam_clint_create_harts(const char *name, uam_clock *clock, unsigned n_harts)
+uam_device *uam_clint_create(uam_machine *m, const char *name, unsigned n_harts)
 {
-    if (n_harts < 1 || n_harts > UAM_CLINT_MAX_HARTS)
+    if (n_harts < 1 || n_harts > UAM_CLINT_MAX_HARTS) {
+        uam_log(UAM_LOG_ERROR, "clint", "%s: %u harts (1..%u)", name ? name : "", n_harts,
+                UAM_CLINT_MAX_HARTS);
         return NULL;
-    clint *c = calloc(1, sizeof(*c) + n_harts * sizeof(clint_hart));
+    }
+    clint *c = uam_device_new(m, name, sizeof(*c) + n_harts * sizeof(clint_hart), &clint_ops);
     if (!c)
         return NULL;
-    uam_device_init(&c->dev, &clint_ops, name);
-    c->clock = clock;
+    c->clock = uam_machine_clock(m);
     c->n_harts = n_harts;
     for (unsigned i = 0; i < n_harts; i++) {
         clint_hart *h = &c->hart[i];
@@ -213,11 +215,6 @@ uam_device *uam_clint_create_harts(const char *name, uam_clock *clock, unsigned 
         h->mtimecmp = UINT64_MAX;
     }
     return &c->dev;
-}
-
-uam_device *uam_clint_create(const char *name, uam_clock *clock)
-{
-    return uam_clint_create_harts(name, clock, 1);
 }
 
 uam_signal *uam_clint_hart_msip_line(uam_device *d, unsigned hart)

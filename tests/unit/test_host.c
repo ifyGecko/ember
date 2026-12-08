@@ -82,7 +82,7 @@ static void test_uart_chardev(void)
 {
     FILE *out = tmpfile();
     uam_chardev *cd = uam_chardev_buffer_create(out, "ok", 2);
-    uam_device *u = uam_uart16550_create("uart", cd);
+    uam_device *u = uam_uart16550_create_unplaced("uart", cd);
     uint64_t v = 0;
     uam_device_ops_of(u)->read(u, 5, 1, &v);
     CHECK(v & 1, "LSR.DR set by chardev input");
@@ -105,10 +105,11 @@ static void test_uart_stride(void)
     FILE *out = tmpfile();
     uam_chardev *cd = uam_chardev_buffer_create(out, "ok", 2);
     const uam_uart16550_cfg cfg = { .reg_shift = 2, .endian = UAM_ACC_BE };
-    uam_device *u = uam_uart16550_create_cfg("uart", cd, &cfg);
+    uam_machine *m = tm_new(&uam_isa_mips32be);
+    uam_device *u = uam_uart16550_create_cfg(m, "uart", cd, &cfg);
     uam_bus bus;
     uam_bus_init(&bus);
-    CHECK(uam_bus_map_mmio(&bus, "uart", 0x1000, UAM_UART16550_SIZE, u) == UAM_OK, "map");
+    CHECK(u && uam_bus_map_mmio(&bus, "uart", 0x1000, UAM_UART16550_SIZE, u) == UAM_OK, "map");
     uint64_t v = 0;
     uam_bus_read(&bus, 0x1000 + 5 * 4, 4, UAM_ACC_BE, &v);
     CHECK((v & 0xFFFFFF00) == 0 && (v & 1), "LSR as a big-endian word (0x%llx)", (unsigned long long)v);
@@ -127,9 +128,9 @@ static void test_uart_stride(void)
     uam_bus_write(&bus, 0x1000, 4, UAM_ACC_BE, 'Y');
     uam_bus_write(&bus, 0x1003, 1, UAM_ACC_BE, 'Z');
     const uam_uart16550_cfg big = { .reg_shift = 6 };
-    CHECK(!uam_uart16550_create_cfg("x", NULL, &big), "reg_shift 6 does not fit");
+    CHECK(!uam_uart16550_create_cfg(m, "x", NULL, &big), "reg_shift 6 does not fit");
     uam_bus_fini(&bus);
-    u->brick.type->destroy(&u->brick);
+    tm_free(m);
     uam_chardev_destroy(cd);
     rewind(out);
     CHECK(fgetc(out) == 'Y' && fgetc(out) == 'Z', "THR through the word and its byte");
@@ -144,7 +145,7 @@ static void test_console_hold(void)
 {
     uam_chardev *cd = uam_chardev_buffer_create(NULL, "ok", 2);
     uam_chardev_hold(cd, true);
-    uam_device *u = uam_uart16550_create("uart", cd);
+    uam_device *u = uam_uart16550_create_unplaced("uart", cd);
     uint64_t v = 0;
     uam_device_ops_of(u)->read(u, 5, 1, &v);
     CHECK(!(v & 1), "held: nothing delivered when the UART attaches");
@@ -235,7 +236,7 @@ static void test_console_after_prompt(void)
         return;
     }
     uam_chardev_hold(cd, true);
-    uam_device *u = uam_uart16550_create("uart", cd);
+    uam_device *u = uam_uart16550_create_unplaced("uart", cd);
     uam_chardev_hold(cd, false);
     uint64_t v = 0;
     uam_device_ops_of(u)->read(u, 5, 1, &v);

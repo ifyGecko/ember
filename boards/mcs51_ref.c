@@ -133,7 +133,7 @@ static uam_status mcs51_ref_build(uam_machine *m, const uam_board_config *cfg)
     const unsigned all_pages = cip ? 16 : 1;
     uam_device *timer = uam_mcs51_timer_create("timer", uam_machine_clock(m));
     uam_device *serial = uam_mcs51_serial_create("serial0", cfg->console);
-    uam_device *test = uam_test_finisher_create("test", uam_machine_stop_cb, m);
+    uam_device *test = uam_test_finisher_create_unplaced("test", uam_machine_stop_cb, m);
     if ((st = add(m, timer)) != UAM_OK || (st = add(m, serial)) != UAM_OK || (st = add(m, test)) != UAM_OK)
         return st;
     if ((st = map_sfr(m, "timer", UAM_MCS51_SFR_TCON, UAM_MCS51_TIMER_SIZE, timer, 0, 1)) != UAM_OK
@@ -171,7 +171,7 @@ static uam_status mcs51_ref_build(uam_machine *m, const uam_board_config *cfg)
         return st;
 
     if (cfg->unknown_mmio != UAM_UNKNOWN_FAULT) {
-        uam_device *um = uam_unknown_mmio_create(
+        uam_device *um = uam_unknown_mmio_create_unplaced(
             "unknown-mmio", cfg->unknown_mmio == UAM_UNKNOWN_ECHO ? UAM_UNKNOWN_POLICY_ECHO
                                                                   : UAM_UNKNOWN_POLICY_ZERO);
         if (!um)

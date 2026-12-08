@@ -246,28 +246,45 @@ static void uart_receive(void *ctx, const uint8_t *buf, size_t len)
     uam_uart16550_feed(&((uart *)ctx)->dev, buf, len);
 }
 
-uam_device *uam_uart16550_create(const char *name, uam_chardev *cd)
+/* What a new UART is: its layout, its chardev, its line. */
+static uam_device *uart_setup(uart *u, uam_chardev *cd, const uam_uart16550_cfg *cfg)
 {
-    return uam_uart16550_create_cfg(name, cd, NULL);
-}
-
-uam_device *uam_uart16550_create_cfg(const char *name, uam_chardev *cd,
-                                     const uam_uart16550_cfg *cfg)
-{
-    const uam_uart16550_cfg none = { 0 };
-    if (!cfg)
-        cfg = &none;
-    if ((UAM_UART16550_REGS << cfg->reg_shift) > UAM_UART16550_SIZE)
-        return NULL;
-    uart *u = calloc(1, sizeof(*u));
-    if (!u)
-        return NULL;
-    uam_device_init(&u->dev, cfg->endian == UAM_ACC_BE ? &uart_be_ops : &uart_ops, name);
     u->shift = cfg->reg_shift;
     u->cd = cd;
     uam_signal_init(&u->irq);
     uam_chardev_set_frontend(cd, uart_can_receive, uart_receive, u);
     return &u->dev;
+}
+
+uam_device *uam_uart16550_create(uam_machine *m, const char *name, uam_chardev *cd)
+{
+    return uam_uart16550_create_cfg(m, name, cd, NULL);
+}
+
+uam_device *uam_uart16550_create_cfg(uam_machine *m, const char *name, uam_chardev *cd,
+                                     const uam_uart16550_cfg *cfg)
+{
+    const uam_uart16550_cfg none = { 0 };
+    if (!cfg)
+        cfg = &none;
+    if ((UAM_UART16550_REGS << cfg->reg_shift) > UAM_UART16550_SIZE) {
+        uam_log(UAM_LOG_ERROR, "uart16550", "%s: reg_shift %u does not fit (0..5)",
+                name ? name : "", cfg->reg_shift);
+        return NULL;
+    }
+    uart *u = uam_device_new(m, name, sizeof(*u), cfg->endian == UAM_ACC_BE ? &uart_be_ops : &uart_ops);
+    return u ? uart_setup(u, cd, cfg) : NULL;
+}
+
+/* TEMPORARY (stage 3b) */
+uam_device *uam_uart16550_create_unplaced(const char *name, uam_chardev *cd)
+{
+    static const uam_uart16550_cfg none = { 0 };
+    uart *u = calloc(1, sizeof(*u));
+    if (!u)
+        return NULL;
+    uam_device_init(&u->dev, &uart_ops, name);
+    return uart_setup(u, cd, &none);
 }
 
 uam_signal *uam_uart16550_irq_line(uam_device *d) { return &to_uart(d)->irq; }

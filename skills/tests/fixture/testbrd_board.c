@@ -174,7 +174,7 @@ static uam_status build(uam_machine *m, const uam_board_config *cfg)
         return st;
 
     bool con_soc = uam_board_config_option(cfg, "con") && !strcmp(uam_board_config_option(cfg, "con"), "soc");
-    uam_device *u16 = uam_uart16550_create("uart1.inner", con_soc ? NULL : cfg->console);
+    uam_device *u16 = uam_uart16550_create_unplaced("uart1.inner", con_soc ? NULL : cfg->console);
     uam_device *uart1 = reg_stride_create("uart1", u16, 2);
     if (!uart1)
         return UAM_ERR_NOMEM;
@@ -191,7 +191,7 @@ static uam_status build(uam_machine *m, const uam_board_config *cfg)
         || (st = attach(m, timer, 0x18040000, SOC_TIMER_SIZE)) != UAM_OK
         || (st = attach(m, intc, 0x18050000, SOC_INTC_SIZE)) != UAM_OK
         || (st = attach(m, rst, 0x18060000, SOC_RESET_SIZE)) != UAM_OK
-        || (st = attach(m, uam_test_finisher_create("test", uam_machine_stop_cb, m), 0x1fd00010, 0x10)) != UAM_OK
+        || (st = attach(m, uam_test_finisher_create_unplaced("test", uam_machine_stop_cb, m), 0x1fd00010, 0x10)) != UAM_OK
         || (st = uam_machine_add_input(m, "uart0", uart_input, uart)) != UAM_OK)
         return st;
     /* 64 KiB NOR flash at phys 0x1f000000 (4 KiB sectors), mirrored once above itself. */
@@ -213,7 +213,7 @@ static uam_status build(uam_machine *m, const uam_board_config *cfg)
 
     /* Addresses no window covers: fault (default, like a bus error) or log (--unknown-mmio). */
     if (cfg->unknown_mmio != UAM_UNKNOWN_FAULT) {
-        uam_device *um = uam_unknown_mmio_create(
+        uam_device *um = uam_unknown_mmio_create_unplaced(
             "unknown-mmio", cfg->unknown_mmio == UAM_UNKNOWN_ECHO ? UAM_UNKNOWN_POLICY_ECHO
                                                                   : UAM_UNKNOWN_POLICY_ZERO);
         if (!um)

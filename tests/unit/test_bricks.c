@@ -148,8 +148,8 @@ static uam_machine *build(unsigned *destroyed)
     uam_machine_set_board_name(m, "bricks-test");
     CHECK(uam_bus_map_ram(uam_machine_bus(m), "ram", RAM, 1 << 16) == UAM_OK, "ram");
     CHECK(uam_machine_add_cpus(m, 2) == UAM_OK, "two more harts");
-    uam_device *uart = uam_uart16550_create("uart0", NULL);
-    uam_device *fin = uam_test_finisher_create("test", uam_machine_stop_cb, m);
+    uam_device *uart = uam_uart16550_create_unplaced("uart0", NULL);
+    uam_device *fin = uam_test_finisher_create_unplaced("test", uam_machine_stop_cb, m);
     probe *p = probe_new("probe", destroyed);
     CHECK(uam_machine_add_device(m, uart) == UAM_OK, "place uart0");
     CHECK(uam_machine_add_device(m, fin) == UAM_OK, "place test");

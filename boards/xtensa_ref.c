@@ -90,10 +90,10 @@ static uam_status build(uam_machine *m, const uam_board_config *cfg, const uam_i
     uam_space *space = uam_machine_space(m);
     if ((st = uam_space_map_ram(space, "ram", RAM_BASE, cfg->ram_size ? cfg->ram_size : RAM_SIZE)) != UAM_OK)
         return st;
-    uam_device *uart = uam_uart16550_create("uart0", cfg->console);
+    uam_device *uart = uam_uart16550_create_unplaced("uart0", cfg->console);
     uam_device *t0 = uam_gptimer_create("timer0", uam_machine_clock(m));
     uam_device *t1 = uam_gptimer_create("timer1", uam_machine_clock(m));
-    uam_device *test = uam_test_finisher_create("test", uam_machine_stop_cb, m);
+    uam_device *test = uam_test_finisher_create_unplaced("test", uam_machine_stop_cb, m);
     if ((st = attach(m, uart, UART_BASE, UAM_UART16550_SIZE)) != UAM_OK
         || (st = attach(m, t0, TIMER0_BASE, UAM_GPTIMER_SIZE)) != UAM_OK
         || (st = attach(m, t1, TIMER1_BASE, UAM_GPTIMER_SIZE)) != UAM_OK
@@ -109,7 +109,7 @@ static uam_status build(uam_machine *m, const uam_board_config *cfg, const uam_i
         return st;
 
     if (cfg->unknown_mmio != UAM_UNKNOWN_FAULT) {
-        uam_device *um = uam_unknown_mmio_create(
+        uam_device *um = uam_unknown_mmio_create_unplaced(
             "unknown-mmio", cfg->unknown_mmio == UAM_UNKNOWN_ECHO ? UAM_UNKNOWN_POLICY_ECHO
                                                                   : UAM_UNKNOWN_POLICY_ZERO);
         if (!um)

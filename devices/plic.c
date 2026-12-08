@@ -238,30 +238,41 @@ static const uam_device_ops plic_ops = {
     .write = plic_write,
 };
 
-uam_device *uam_plic_create(const char *name, unsigned n_sources, unsigned n_contexts)
+uam_device *uam_plic_create(uam_machine *m, const char *name, unsigned n_sources,
+                            unsigned n_contexts)
 {
     if (n_sources < 2 || n_sources > UAM_PLIC_MAX_SOURCES || n_contexts == 0
-        || n_contexts > UAM_PLIC_MAX_CONTEXTS)
-        return NULL;
-    plic *p = calloc(1, sizeof(*p));
-    if (!p)
-        return NULL;
-    uam_device_init(&p->dev, &plic_ops, name);
-    p->n_sources = n_sources;
-    p->n_contexts = n_contexts;
-    unsigned w = WORDS(n_sources);
-    p->priority = calloc(n_sources, sizeof(uint32_t));
-    p->level = calloc(w, sizeof(uint32_t));
-    p->pending = calloc(w, sizeof(uint32_t));
-    p->in_service = calloc(w, sizeof(uint32_t));
-    p->enable = calloc((size_t)w * n_contexts, sizeof(uint32_t));
-    p->threshold = calloc(n_contexts, sizeof(uint32_t));
-    p->out = calloc(n_contexts, sizeof(uam_signal));
-    if (!p->priority || !p->level || !p->pending || !p->in_service || !p->enable
-        || !p->threshold || !p->out) {
-        plic_destroy(&p->dev.brick);
+        || n_contexts > UAM_PLIC_MAX_CONTEXTS) {
+        uam_log(UAM_LOG_ERROR, "plic", "%s: %u sources (2..%u), %u contexts (1..%u)",
+                name ? name : "", n_sources, UAM_PLIC_MAX_SOURCES, n_contexts,
+                UAM_PLIC_MAX_CONTEXTS);
         return NULL;
     }
+    /* Its arrays first, so that only a whole PLIC is placed. */
+    plic t = { .n_sources = n_sources, .n_contexts = n_contexts };
+    unsigned w = WORDS(n_sources);
+    t.priority = calloc(n_sources, sizeof(uint32_t));
+    t.level = calloc(w, sizeof(uint32_t));
+    t.pending = calloc(w, sizeof(uint32_t));
+    t.in_service = calloc(w, sizeof(uint32_t));
+    t.enable = calloc((size_t)w * n_contexts, sizeof(uint32_t));
+    t.threshold = calloc(n_contexts, sizeof(uint32_t));
+    t.out = calloc(n_contexts, sizeof(uam_signal));
+    plic *p = NULL;
+    if (t.priority && t.level && t.pending && t.in_service && t.enable && t.threshold && t.out)
+        p = uam_device_new(m, name, sizeof(*p), &plic_ops);
+    if (!p) {
+        free(t.priority);
+        free(t.level);
+        free(t.pending);
+        free(t.in_service);
+        free(t.enable);
+        free(t.threshold);
+        free(t.out);
+        return NULL;
+    }
+    t.dev = p->dev;
+    *p = t;
     for (unsigned c = 0; c < n_contexts; c++)
         uam_signal_init(&p->out[c]);
     return &p->dev;

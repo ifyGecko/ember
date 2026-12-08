@@ -112,8 +112,8 @@ static uam_status avr_ref_build(uam_machine *m, const uam_board_config *cfg)
     if ((st = uam_space_map_ram(space, "sram", UAM_AVR_DATA_BASE + md->sram_lo, sram)) != UAM_OK)
         return st;
 
-    uam_device *uart = uam_uart16550_create("uart0", cfg->console);
-    uam_device *test = uam_test_finisher_create("test", uam_machine_stop_cb, m);
+    uam_device *uart = uam_uart16550_create_unplaced("uart0", cfg->console);
+    uam_device *test = uam_test_finisher_create_unplaced("test", uam_machine_stop_cb, m);
     uam_device *timer = uam_gptimer_create("timer0", uam_machine_clock(m));
     if (!uart || !test || !timer) {
         if (uart) uart->brick.type->destroy(&uart->brick);
@@ -143,7 +143,7 @@ static uam_status avr_ref_build(uam_machine *m, const uam_board_config *cfg)
         return st;
 
     if (cfg->unknown_mmio != UAM_UNKNOWN_FAULT) {
-        uam_device *um = uam_unknown_mmio_create(
+        uam_device *um = uam_unknown_mmio_create_unplaced(
             "unknown-mmio", cfg->unknown_mmio == UAM_UNKNOWN_ECHO ? UAM_UNKNOWN_POLICY_ECHO
                                                                   : UAM_UNKNOWN_POLICY_ZERO);
         if (!um)

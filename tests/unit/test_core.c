@@ -2278,8 +2278,6 @@ static void test_destroy_cancels_timers(void)
 
     destroy_disarms(&s, &icount, uam_gptimer_create("gpt", &clock),
                     (const dev_write[]){ { 0x8, 4, 100 }, { 0x0, 4, 1 } }, 2);
-    destroy_disarms(&s, &icount, uam_clint_create_harts("clint", &clock, 2),
-                    (const dev_write[]){ { 0x4000, 8, 1u << 20 }, { 0x4008, 8, 1u << 21 } }, 2);
     destroy_disarms(&s, &icount, uam_hpet_create("hpet", &clock, 1000000000u),
                     (const dev_write[]){ { 0x108, 8, 1000 }, { 0x128, 8, 2000 }, { 0x10, 8, 1 } }, 3);
     destroy_disarms(&s, &icount, uam_i8254_create("pit", &clock, 1000000000u),
