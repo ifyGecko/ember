@@ -23,6 +23,9 @@
  * address is 0xfffffffc, inside the boot page the reference identity maps at reset
  * (TLB1 entry 0, 0xfffff000), and a watchdog reset resets the machine (a core
  * reset, TCR[WRC] = 1, only the processors). -o model=classic is the default.
+ *
+ * The board places and records; the caller seals the world, which maps the devices,
+ * connects the lines and resets the machine (uam/world.h).
  */
 #include <stdlib.h>
 #include <string.h>
@@ -96,20 +99,22 @@ static uam_status ppc_ref_build(uam_world *w, const uam_board_config *cfg)
     uam_device *test = uam_test_finisher_create(m, "test", uam_machine_stop_cb, m);
     if (!uart || !test)
         return UAM_ERR_INVALID;
-    if ((st = uam_space_map_device(space, "uart0", PPC_UART_BASE, 8, uart)) != UAM_OK
-        || (st = uam_space_map_device(space, "test", PPC_TEST_BASE, 0x10, test)) != UAM_OK)
+    if ((st = uam_space_map_device(space, uart, PPC_UART_BASE, 8, NULL)) != UAM_OK
+        || (st = uam_space_map_device(space, test, PPC_TEST_BASE, 0x10, NULL)) != UAM_OK
+        || (st = uam_connect(uart, uam_uart16550_irq_line(uart), uam_cpu_irq_sink,
+                             uam_machine_hart(m, 0), PPC_UART_IRQ)) != UAM_OK)
         return st;
-    uam_signal_connect(uam_uart16550_irq_line(uart), uam_cpu_irq_sink, uam_machine_hart(m, 0), PPC_UART_IRQ);
 
     if (ncpu > 1) {
         uam_device *ipi = uam_ipi_create(m, "ipi", ncpu);
         if (!ipi)
             return UAM_ERR_INVALID;
-        if ((st = uam_space_map_device(space, "ipi", PPC_IPI_BASE, UAM_IPI_SIZE, ipi)) != UAM_OK)
+        if ((st = uam_space_map_device(space, ipi, PPC_IPI_BASE, UAM_IPI_SIZE, NULL)) != UAM_OK)
             return st;
         for (unsigned i = 0; i < ncpu; i++)
-            uam_signal_connect(uam_ipi_line(ipi, i), uam_cpu_irq_sink, uam_machine_hart(m, i),
-                               PPC_IPI_IRQ);
+            if ((st = uam_connect(ipi, uam_ipi_line(ipi, i), uam_cpu_irq_sink,
+                                  uam_machine_hart(m, i), PPC_IPI_IRQ)) != UAM_OK)
+                return st;
     }
     if ((st = uam_board_add_uart_input(m, "uart0", uart)) != UAM_OK)
         return st;
@@ -120,10 +125,8 @@ static uam_status ppc_ref_build(uam_world *w, const uam_board_config *cfg)
                                                                      : UAM_UNKNOWN_POLICY_ZERO);
         if (!um)
             return UAM_ERR_INVALID;
-        uam_space_set_unmapped(space, um);
+        return uam_space_set_unmapped(space, um);
     }
-
-    uam_machine_reset(m, uam_machine_reset_pc(m));
     return UAM_OK;
 }
 
