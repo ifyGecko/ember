@@ -18,6 +18,10 @@
  * The COUNT/COMPARE request is interrupt controller group 0, line 0; the UART is
  * group 1, line 0. The controller's level outputs drive INT0..INT3 and it supplies
  * the autovectors.
+ *
+ * The board places and records; the caller seals the world, which maps the devices,
+ * connects the lines and resets the machine (uam/world.h). The COUNT/COMPARE line is the
+ * processor's own and is connected at once (uam_connect joins a device's lines).
  */
 #include "uam/boards.h"
 #include <string.h>
@@ -76,17 +80,20 @@ static uam_status avr32_ref_build(uam_world *w, const uam_board_config *cfg)
     uam_device *test = uam_test_finisher_create(m, "test", uam_machine_stop_cb, m);
     if (!intc || !uart || !test)
         return UAM_ERR_INVALID;
-    if ((st = uam_space_map_device(space, "intc", AVR32_INTC_BASE, UAM_AVR32_INTC_SIZE, intc)) != UAM_OK
-        || (st = uam_space_map_device(space, "uart0", AVR32_UART_BASE, 8, uart)) != UAM_OK
-        || (st = uam_space_map_device(space, "test", AVR32_TEST_BASE, 0x10, test)) != UAM_OK)
+    if ((st = uam_space_map_device(space, intc, AVR32_INTC_BASE, UAM_AVR32_INTC_SIZE, NULL)) != UAM_OK
+        || (st = uam_space_map_device(space, uart, AVR32_UART_BASE, 8, NULL)) != UAM_OK
+        || (st = uam_space_map_device(space, test, AVR32_TEST_BASE, 0x10, NULL)) != UAM_OK)
         return st;
 
     for (unsigned l = 0; l < 4; l++)
-        uam_signal_connect(uam_avr32_intc_level_line(intc, l), uam_cpu_irq_sink, uam_machine_hart(m, 0),
-                           UAM_AVR32_IRQ_INT0 + l);
+        if ((st = uam_connect(intc, uam_avr32_intc_level_line(intc, l), uam_cpu_irq_sink,
+                              uam_machine_hart(m, 0), UAM_AVR32_IRQ_INT0 + l)) != UAM_OK)
+            return st;
     uam_avr32_set_autovector(uam_machine_hart(m, 0), uam_avr32_intc_autovector, intc);
     uam_signal_connect(uam_avr32_compare_line(uam_machine_hart(m, 0)), uam_avr32_intc_input, intc, AVR32_COMPARE_IRQ);
-    uam_signal_connect(uam_uart16550_irq_line(uart), uam_avr32_intc_input, intc, AVR32_UART_IRQ);
+    if ((st = uam_connect(uart, uam_uart16550_irq_line(uart), uam_avr32_intc_input, intc,
+                          AVR32_UART_IRQ)) != UAM_OK)
+        return st;
     if ((st = uam_board_add_uart_input(m, "uart0", uart)) != UAM_OK)
         return st;
 
@@ -96,10 +103,8 @@ static uam_status avr32_ref_build(uam_world *w, const uam_board_config *cfg)
                                                                      : UAM_UNKNOWN_POLICY_ZERO);
         if (!um)
             return UAM_ERR_INVALID;
-        uam_space_set_unmapped(space, um);
+        return uam_space_set_unmapped(space, um);
     }
-
-    uam_machine_reset(m, uam_machine_reset_pc(m));
     return UAM_OK;
 }
 
