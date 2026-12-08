@@ -62,6 +62,8 @@ static uint64_t rd(const uint8_t *p, unsigned size, bool be)
 static uam_status load_bytes_xlated(uam_bus *bus, uam_cpu *cpu, uint64_t vaddr,
                                     const void *data, size_t len)
 {
+    if (!bus)
+        return UAM_OK;             /* reading the headers only */
     if (!cpu || !cpu->isa || !cpu->isa->translate)
         return uam_bus_load_bytes(bus, vaddr, data, len);
     /* Translate per page, since a segment could in principle cross a mapping
@@ -142,7 +144,8 @@ static uam_status load_elf_buf(uam_bus *bus, uam_cpu *cpu, const uint8_t *d, siz
         }
         if (st != UAM_OK)
             return st;
-        uam_log(UAM_LOG_INFO, "loader", "segment %u: 0x%llx (%llu bytes)", i,
+        if (bus)
+            uam_log(UAM_LOG_INFO, "loader", "segment %u: 0x%llx (%llu bytes)", i,
                 (unsigned long long)paddr, (unsigned long long)memsz);
         if (!info->n_segments || vaddr < info->link_base)
             info->link_base = vaddr;
@@ -151,11 +154,25 @@ static uam_status load_elf_buf(uam_bus *bus, uam_cpu *cpu, const uint8_t *d, siz
     return info->n_segments ? UAM_OK : UAM_ERR_INVALID;
 }
 
+/* Whether a load may translate through `hart` (NULL: none, physical): only once its
+ * machine has been reset, so that the translation is the reset state's and not whatever
+ * the processor was created with. Refused with an error line. */
+static bool hart_ready(uam_hart *hart)
+{
+    if (!hart || hart->brick.machine->was_reset)
+        return true;
+    uam_log(UAM_LOG_ERROR, "loader", "%s has not been reset: load through it after sealing, or "
+            "with uam_machine_add_image", hart->name);
+    return false;
+}
+
 /* The processor whose translation places an image (NULL: none). */
 static uam_cpu *xlate_cpu(uam_hart *hart) { return hart ? uam_hart_cpu(hart) : NULL; }
 
 uam_status uam_load_elf(uam_space *space, uam_hart *hart, const char *path, uam_image_info *info)
 {
+    if (!hart_ready(hart))
+        return UAM_ERR_INVALID;
     uint8_t *d;
     size_t len;
     uam_status st = read_file(path, &d, &len);
@@ -169,6 +186,8 @@ uam_status uam_load_elf(uam_space *space, uam_hart *hart, const char *path, uam_
 uam_status uam_load_raw(uam_space *space, uam_hart *hart, const char *path, uint64_t base,
                         uam_image_info *info)
 {
+    if (!hart_ready(hart))
+        return UAM_ERR_INVALID;
     uint8_t *d;
     size_t len;
     uam_status st = read_file(path, &d, &len);
@@ -197,6 +216,60 @@ uam_status uam_load_image(uam_space *space, uam_hart *hart, const char *path, ui
     if (n == 4 && memcmp(magic, "\177ELF", 4) == 0)
         return uam_load_elf(space, hart, path, info);
     return uam_load_raw(space, hart, path, raw_base, info);
+}
+
+uam_status uam_machine_add_image(uam_machine *m, uam_hart *hart, const char *path,
+                                 uint64_t raw_base, uam_image_info *info)
+{
+    if (uam_world_closed(m->world)) {
+        uam_log(UAM_LOG_ERROR, "loader", "%s: images are added before sealing", path);
+        return UAM_ERR_SEALED;
+    }
+    if (hart && hart->brick.machine != m) {
+        uam_log(UAM_LOG_ERROR, "loader", "%s: %s is not a hart of machine '%s'", path,
+                hart->name, m->name);
+        return UAM_ERR_INVALID;
+    }
+    uint8_t *d;
+    size_t len;
+    uam_status st = read_file(path, &d, &len);
+    if (st != UAM_OK)
+        return st;
+    if (len >= 4 && memcmp(d, "\177ELF", 4) == 0) {
+        st = load_elf_buf(NULL, NULL, d, len, info);
+    } else {
+        memset(info, 0, sizeof(*info));
+        info->entry = raw_base;
+        info->link_base = raw_base;
+        info->n_segments = 1;
+    }
+    free(d);
+    if (st != UAM_OK) {
+        uam_log(UAM_LOG_ERROR, "loader", "%s: not an image the loader places", path);
+        return st;
+    }
+    uam_machine_image *grown = realloc(m->images, (m->n_images + 1) * sizeof(*grown));
+    char *copy = strdup(path);
+    if (grown)
+        m->images = grown;
+    if (!grown || !copy) {
+        free(copy);
+        return UAM_ERR_NOMEM;
+    }
+    m->images[m->n_images++] = (uam_machine_image){ .path = copy, .hart = hart, .raw_base = raw_base };
+    return UAM_OK;
+}
+
+void uam_machine_load_images(uam_machine *m)
+{
+    for (uint32_t i = 0; i < m->n_images; i++) {
+        const uam_machine_image *im = &m->images[i];
+        uam_image_info info;
+        uam_status st = uam_load_image(uam_machine_space(m), im->hart, im->path, im->raw_base, &info);
+        if (st != UAM_OK)
+            uam_log(UAM_LOG_ERROR, "loader", "cannot place %s after the reset: %s", im->path,
+                    uam_status_str(st));
+    }
 }
 
 #define SHT_SYMTAB 2

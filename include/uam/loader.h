@@ -27,13 +27,28 @@ typedef struct uam_image_info {
  * translation, each load address is translated to a physical address before
  * the bytes are written to the space - so a MIPS image linked at kseg0/kseg1
  * lands in physical RAM. A NULL `hart` loads at the addresses as given.
- * `info->entry` is always the untranslated (virtual) entry.
+ * `info->entry` is always the untranslated (virtual) entry. The translation is the reset
+ * state's: a hart whose machine has not been reset yet (its world not sealed) is refused
+ * (UAM_ERR_INVALID, an error line). A board that places an image while it builds uses
+ * uam_machine_add_image.
  */
 uam_status uam_load_elf(uam_space *space, uam_hart *hart, const char *path, uam_image_info *info);
 uam_status uam_load_raw(uam_space *space, uam_hart *hart, const char *path, uint64_t base,
                         uam_image_info *info);
 uam_status uam_load_image(uam_space *space, uam_hart *hart, const char *path, uint64_t raw_base,
                           uam_image_info *info);
+
+/*
+ * An image machine m places at every system reset, the first being sealing's: once its
+ * harts are reset, as uam_load_image would through `hart` (NULL: physical), so that a
+ * translation is always the reset state's; the harts are then reset again, so that what a
+ * reset reads from memory (a 6502's vector) is the image's. Fills *info now from the image's
+ * headers (as uam_load_image would; entry is raw_base for a raw image). Before sealing:
+ * UAM_ERR_SEALED after it; UAM_ERR_INVALID for a file that cannot be read or parsed, or a
+ * hart of another machine. Each refusal with an error line.
+ */
+uam_status uam_machine_add_image(uam_machine *m, uam_hart *hart, const char *path,
+                                 uint64_t raw_base, uam_image_info *info);
 
 /* Read a whole file into a malloc'd buffer the caller frees (for boards that
  * place images themselves, e.g. into a flash device). */

@@ -26,6 +26,7 @@
 #include "uam/isa/riscv.h"
 #include "uam/isa/xtensa.h"
 #include "uam/isa/z80.h"
+#include "uam/loader.h"
 #include "uam/snapshot.h"
 #include "uam/state.h"
 
@@ -531,6 +532,98 @@ static void test_after(void)
     tm_free(m);
 }
 
+/* ---- joins of every form, and what decodes at run time ----------------------------------- */
+
+static void test_joins(void)
+{
+    uam_machine *m = tm_new(&uam_isa_rv32);
+    uam_space *as = uam_machine_space(m);
+    probe *a = probe_new(m, "a"), *w = probe_new(m, "w"), *x = probe_new(m, "x");
+    probe *r = probe_new(m, "r");
+    uam_hart *h = uam_machine_hart(m, 0);
+    static const uint8_t prog[4] = { 0x11, 0x22, 0x33, 0x44 };
+    CHECK(uam_space_map_device(as, &a->dev, 0x1000, 0x100, NULL) == UAM_OK
+          && uam_space_map_device(as, &a->dev, 0x3000, 0x100, &(uam_map_attrs){ .name = "a-hi" }) == UAM_OK
+          && uam_space_map_device(as, &w->dev, 0x5000, 0x100, &(uam_map_attrs){ .disabled = true }) == UAM_OK
+          && uam_space_map_device(as, &x->dev, 0x6000, 0x100, NULL) == UAM_OK
+          && uam_space_map_romd(as, &r->dev, 0x8000, 0x1000, prog, sizeof(prog),
+                                &(uam_map_attrs){ .name = "rom" }) == UAM_OK, "maps recorded");
+    static uam_signal hl;
+    uam_signal_init(&hl);
+    uam_signal_set(&hl, 1);
+    sunk[2] = -1;
+    CHECK(uam_connect_hart(h, &hl, sink, NULL, 2) == UAM_OK, "a hart's line recorded");
+    CHECK(!uam_space_region(as, "a") && !uam_space_region(as, "rom") && sunk[2] == -1,
+          "nothing joined before sealing");
+
+    /* A loader translating through a hart not reset yet is refused; an image the machine
+     * places after its resets is not. */
+    char path[] = "/tmp/test_seal_imgXXXXXX";
+    int fd = mkstemp(path);
+    static const uint8_t img[4] = { 0xde, 0xad, 0xbe, 0xef };
+    CHECK(fd >= 0 && write(fd, img, sizeof(img)) == (ssize_t)sizeof(img), "image written");
+    if (fd >= 0)
+        close(fd);
+    CHECK(uam_space_map_ram(as, "ram", 0x80000000u, 0x10000) == UAM_OK, "RAM");
+    uam_image_info info;
+    log_capture();
+    uam_status st = uam_load_image(as, h, path, 0x80000000u, &info);
+    const char *log = log_release();
+    CHECK(st == UAM_ERR_INVALID && count_lines(log, "\n") == 1 && strstr(log, "hart0 has not been reset"),
+          "a load through a hart not reset refused: %s", log);
+    CHECK(uam_machine_add_image(m, h, path, 0x80000000u, &info) == UAM_OK && info.entry == 0x80000000u,
+          "an image added, its entry read now");
+
+    CHECK(tm_seal(m), "sealed");
+    uam_region_info ai = uam_region_info_of(uam_space_region(as, "a"));
+    uam_region_info hi = uam_region_info_of(uam_space_region(as, "a-hi"));
+    CHECK(ai.base == 0x1000 && ai.dev == &a->dev && hi.base == 0x3000 && hi.dev == &a->dev,
+          "one device under two names, each found");
+    uam_region *rr = uam_space_region(as, "rom");
+    CHECK(rr && uam_region_info_of(rr).kind == UAM_REGION_ROMD && uam_region_info_of(rr).dev == &r->dev
+          && !memcmp(uam_space_romd_backing(rr), prog, sizeof(prog)) && uam_space_romd_backing(rr)[4] == 0,
+          "the ROM device mapped at sealing with its first contents");
+    CHECK(sunk[2] == 1, "the hart's line joined at sealing with its level");
+    uint64_t v = 0;
+    CHECK(uam_space_read(as, 0x80000000u, 4, 0, &v) == UAM_OK && v == 0xefbeadde,
+          "the image placed after sealing's reset (%llx)", (unsigned long long)v);
+    remove(path);
+
+    /* Run-time decoding: enable and move, refused where mapping would be. */
+    uam_region *wr = uam_space_region(as, "w");
+    CHECK(wr && uam_region_info_of(wr).disabled, "mapped disabled");
+    CHECK(uam_space_region_enable(as, wr, true) == UAM_OK && !uam_region_info_of(wr).disabled, "enabled");
+    log_capture();
+    st = uam_space_region_move(as, wr, 0x6080);
+    log = log_release();
+    CHECK(st == UAM_ERR_INVALID && HAS_LINE(log, "region w overlaps x"), "a move onto x refused: %s", log);
+    CHECK(uam_region_info_of(wr).base == 0x5000, "and the region left where it was");
+    CHECK(uam_space_region_enable(as, wr, false) == UAM_OK
+          && uam_space_region_move(as, wr, 0x6080) == UAM_OK, "a disabled region moves anywhere");
+    log_capture();
+    st = uam_space_region_enable(as, wr, true);
+    log = log_release();
+    CHECK(st == UAM_ERR_INVALID && HAS_LINE(log, "region w overlaps x") && uam_region_info_of(wr).disabled,
+          "enabling it over x refused: %s", log);
+    CHECK(uam_space_region_move(as, wr, 0x7000) == UAM_OK && uam_space_region_enable(as, wr, true) == UAM_OK
+          && uam_space_find(as, 0x7010) == wr, "moved clear and enabled, it decodes");
+
+    log_capture();
+    st = uam_space_map_romd(as, &r->dev, 0x9000, 0x1000, prog, sizeof(prog), NULL);
+    log = log_release();
+    refused_after(st, log, "a ROM device map", "mapping r at 0x9000");
+    log_capture();
+    st = uam_connect_hart(h, &hl, sink, NULL, 2);
+    log = log_release();
+    refused_after(st, log, "a hart's line", "hart0");
+    log_capture();
+    st = uam_machine_add_image(m, h, "img", 0, &info);
+    log = log_release();
+    CHECK(st == UAM_ERR_SEALED && count_lines(log, "\n") == 1 && strstr(log, "before sealing"),
+          "an image after sealing refused: %s", log);
+    tm_free(m);
+}
+
 /* ---- CPU models: set before sealing, refused after, for every ISA with a setter ------- */
 
 #define CONFIGURE(fn, cfg) \
@@ -600,6 +693,7 @@ int main(void)
     test_fit_rules();
     test_refused();
     test_after();
+    test_joins();
     test_models();
     printf("test_seal: %d checks, %d failed\n", n_checks, n_failed);
     return n_failed ? 1 : 0;

@@ -447,6 +447,11 @@ void uam_machine_destroy(uam_machine *m)
     for (uint32_t i = 0; i < m->n_joins; i++)
         free(m->joins[i].data);
     free(m->joins);
+    for (uint32_t i = 0; i < m->n_images; i++)
+        free(m->images[i].path);
+    free(m->images);
+    m->images = NULL;
+    m->n_images = 0;
     m->joins = NULL;
     m->n_joins = m->cap_joins = 0;
     free(m->list);
@@ -622,6 +627,14 @@ void uam_machine_reset(uam_machine *m, uint64_t entry)
             b->type->reset(b, UAM_RESET_SYSTEM);
     for (uint32_t i = 0; i < m->nharts; i++)
         m->harts[i]->cpu->isa->reset(m->harts[i]->cpu, entry);
+    m->was_reset = true;
+    if (m->n_images) {
+        /* The images go in through the harts' reset state; the harts are reset once more
+         * so that what a reset reads from memory (a vector) finds them. */
+        uam_machine_load_images(m);
+        for (uint32_t i = 0; i < m->nharts; i++)
+            m->harts[i]->cpu->isa->reset(m->harts[i]->cpu, entry);
+    }
 }
 
 unsigned uam_machine_ncpus(const uam_machine *m) { return m->nharts; }

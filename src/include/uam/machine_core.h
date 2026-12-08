@@ -103,6 +103,13 @@ typedef struct uam_join {
     unsigned        input;
 } uam_join;
 
+/* An image the machine places after every system reset (uam_machine_add_image). */
+typedef struct uam_machine_image {
+    char     *path;
+    uam_hart *hart;       /* whose reset state translates it (NULL: physical) */
+    uint64_t  raw_base;
+} uam_machine_image;
+
 struct uam_machine {
     uam_world  *world;
     char       *name;      /* unique in the world, [a-z0-9_.-]+ */
@@ -170,7 +177,15 @@ struct uam_machine {
     bool               reset_before_seal;
     uam_brick        **list;
     uint32_t           nlist;
+    /* Images placed after every system reset (loader.c), and whether the machine has been
+     * reset (its harts are in a state a loader may translate through). */
+    uam_machine_image *images;
+    uint32_t           n_images;
+    bool               was_reset;
 };
+
+/* Place machine m's images (uam_machine_add_image), its harts just reset (loader.c). */
+void uam_machine_load_images(uam_machine *m);
 
 /* Whether the world takes no more bricks and joins: sealed, or its sealing refused. */
 static inline bool uam_world_closed(const uam_world *w)
