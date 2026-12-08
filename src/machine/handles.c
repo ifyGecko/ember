@@ -140,13 +140,6 @@ uam_status uam_space_map_rom(uam_space *s, const char *name, uint64_t base, uint
     return uam_bus_map_rom(s->bus, name, base, size, data, len);
 }
 
-/* TEMPORARY (stage 4b): the immediate form (space.h). */
-uam_status uam_space_map_device_ex(uam_space *s, const char *name, uint64_t base,
-                                   uint64_t size, uam_device *dev, const uam_map_attrs *attrs)
-{
-    return uam_bus_map_mmio_ex(s->bus, name, base, size, dev, attrs);
-}
-
 uam_status uam_space_map_alias(uam_space *s, const char *name, uint64_t base, uint64_t size,
                                const uam_region *target, uint64_t offset,
                                const uam_map_attrs *attrs)

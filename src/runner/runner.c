@@ -1115,7 +1115,7 @@ typedef struct mon_run {
     uam_chardev *console;
     uam_rules   *rules;     /* --on: their log follows the trace output */
     FILE        *own_fp;    /* "trace file": opened here, closed at the end */
-    unsigned     n_mmio;    /* "mmio-rule" stubs added */
+    unsigned     n_mmio;    /* "mmio-rule" rules attached */
 } mon_run;
 
 static const struct { const char *name; unsigned exec, rt; } trace_names[] = {
@@ -1230,30 +1230,17 @@ static void mon_cmd_mmio_rule(uam_monitor_call *c, void *ctx)
     }
     char name[48];
     snprintf(name, sizeof(name), "mon-rule%u-0x%llx", r->n_mmio, (unsigned long long)rule.addr);
-    if (uam_machine_find(r->m, name)) {
-        uam_monitor_fail(c, "mmio-rule: the machine has a brick named %s already", name);
-        return;
-    }
-    uam_device *d = uam_mmio_stub_create(r->m, name, &rule, NULL);
-    if (!d) {
-        uam_monitor_fail(c, "mmio-rule: cannot create its device");
-        return;
-    }
     /* Above every --mmio-rule (UAM_PRIO_STUB + 0..511), later ones above earlier ones,
-     * still below every real device. A rule that cannot be mapped leaves its device in the
-     * machine, unmapped (it answers nothing). */
-    const uam_isa *isa = uam_hart_isa(uam_machine_hart(r->m, 0));
-    const uam_map_attrs attrs = { .prio = UAM_PRIO_STUB + (int)UAM_MAX_MMIO_RULES + (int)r->n_mmio,
-                                  .endian = isa->default_endian };
-    if (uam_space_map_device_ex(uam_machine_space(r->m), d->brick.name, rule.addr, rule.size, d,
-                                &attrs) != UAM_OK) {
-        r->n_mmio++;   /* the name stays taken */
-        uam_monitor_fail(c, "mmio-rule: cannot map 0x%llx+0x%llx", (unsigned long long)rule.addr,
+     * still below every real device. A rule that cannot be attached still takes its
+     * number. */
+    const int prio = UAM_PRIO_STUB + (int)UAM_MAX_MMIO_RULES + (int)r->n_mmio;
+    r->n_mmio++;
+    if (uam_space_attach_mmio_rule(uam_machine_space(r->m), name, &rule, prio, NULL) != UAM_OK) {
+        uam_monitor_fail(c, "mmio-rule: cannot attach 0x%llx+0x%llx", (unsigned long long)rule.addr,
                          (unsigned long long)rule.size);
         return;
     }
-    r->n_mmio++;
-    uam_monitor_field(c, "device", "%s", d->brick.name);
+    uam_monitor_field(c, "rule", "%s", name);
 }
 
 /* gdb's "monitor CMD": the monitor's commands, from the debugger's stop. */
@@ -2808,7 +2795,7 @@ out_host:
     uam_chardev_destroy(console);
     for (unsigned k = 0; k < n_link_nodes; k++)
         uam_link_node_destroy(link_nodes[k]);   /* after what sits on their ports */
-    uam_mmio_input_free(mmio_input);   /* after the machine: its stubs read it */
+    uam_mmio_input_free(mmio_input);   /* after the machine: its rules read it */
     free(mmio_input_data);
     free(cov_map);   /* after the machine: the hart pointed at it */
     free(uart_input_spec);

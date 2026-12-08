@@ -364,11 +364,13 @@ list, with what each core does on a bad instruction.
 --load-snapshot FILE                        start from it (same board and options)
 ```
 "Same options" includes the `--unknown-mmio` policy, `--backtrace`, `--guard-returns`,
-`--fuzz-uninit`, `--link` ports and rules with `count=` or `delay=`: each adds state to
-the machine. Two errors say so: `snapshot has N core records, state for N devices and N
-extra parts; the machine needs ...` (you gave an option the snapshot was saved without)
-and `snapshot holds state for 'state/frames', which this machine does not have` (the
-snapshot was saved with one you left out; `frames` is `--backtrace`).
+`--fuzz-uninit`, `--link` ports, `--mmio-rule` rules and rules with `count=` or `delay=`:
+each adds state to the machine. Two errors say so: `the machine has state 'state/...',
+which the snapshot does not hold` (you gave an option the snapshot was saved without;
+`snapshot has N core records, state for N devices and N extra parts; the machine needs
+...` when something else differs too) and `snapshot holds state for 'state/frames', which
+this machine does not have` (the snapshot was saved with one you left out; `frames` is
+`--backtrace`, `mmio:rule0-0x...` a `--mmio-rule`).
 ADDR may be a symbol. Saving at the begin pc gives the state every fuzz input starts from
 (SKILL.md step 6). You can also save one a little before the crash (`--snapshot-at` a
 function on the way) and start each debugging run there.

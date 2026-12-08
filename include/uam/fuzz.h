@@ -32,7 +32,7 @@
  * keep being called; a stop from any of them stops the run), and removes only its own on
  * destroy. It wraps the machine's reset hook, and owns the coverage map.
  *
- * Dependencies: machine.h, snapshot.h, exec.h, guard.h, dev/mmio_stub.h (the input
+ * Dependencies: machine.h, snapshot.h, exec.h, guard.h, mmio_rule.h (the input
  * stream type).
  */
 #ifndef UAM_FUZZ_H
@@ -40,7 +40,7 @@
 
 #include <stdio.h>
 
-#include "uam/dev/mmio_stub.h"
+#include "uam/mmio_rule.h"
 #include "uam/guard.h"
 #include "uam/machine.h"
 #include "uam/uninit.h"

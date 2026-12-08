@@ -94,7 +94,7 @@ alone, and a board-side program that names `m->bus` fails to compile
 | `space.h` | A machine's address space as boards, devices and tools see it (`uam_space`, `uam_machine_space`): mapping RAM, ROM, ROMD and aliases (`uam_space_map_*`, the priorities; at once), devices (`uam_space_map_device(as, dev, base, size, attrs)`, recorded and carried out at sealing), the fallback for unmapped addresses (`uam_space_set_unmapped`, recorded), regions (found, enabled, moved, ROMD mode, `uam_region_info`), reads and writes, DMA, watches and observers; the core's `bus.h` is behind it | the core (`src/machine/handles.c`, `src/machine/seal.c`) |
 | `clock.h` | A machine's clock (`uam_clock`, `uam_machine_clock`): virtual time (`uam_clock_now`), timers (`uam_timer`, `uam_clock_arm`/`_cancel`), the next deadline; the core's `sched.h` is behind it | the core (`src/machine/handles.c`, `src/machine/seal.c`) |
 | `hart.h` | A machine's processors as handles (`uam_hart`, `uam_machine_hart`): index, ISA, pc, icount, whether it waits, registers by the debugger view's names (`uam_hart_reg_read`/`_write`), pc hooks, how it runs (JIT, chaining, optimizer, verification, block size, trace flags, output and range), statistics, history; the stop reasons, hook types and trace flags; the core's `exec.h` is behind it | the core (`src/machine/handles.c`) |
-| `bus.h` | The core's (`src/include/uam`). Region map (RAM / ROM / MMIO / ROMD / alias) with priorities (real devices, then per-register stubs from `UAM_PRIO_STUB`, then catch-all windows at `UAM_PRIO_BACKGROUND`), software TLB, device byte order and access widths, watchpoints, fault reporting, DMA master access (`uam_bus_dma_read`/`_write`), observers of the accesses devices serve and of DMA transfers (`uam_bus_add_dev_observer`, `uam_bus_add_dma_observer`: `--trace mmio`, `--trace dma`), dirty-page tracking for snapshots, a record of the RAM pages ever written and pages that fill themselves with a pattern on first access (`uam_bus_written_*`, `uam_bus_lazy_arm`: `--fuzz-uninit`), a digest of what devices are sent (`uam_bus_set_digest`); a watch with `UAM_WATCH_FAULT` refuses the access instead of observing it (what guards are built on); the last device read (what a polling loop saw) | the core |
+| `bus.h` | The core's (`src/include/uam`). Region map (RAM / ROM / MMIO / ROMD / alias) with priorities (real devices, then per-register MMIO rules from `UAM_PRIO_STUB`, then catch-all windows at `UAM_PRIO_BACKGROUND`), regions removed at run time (`uam_bus_unmap_mmio`, for a rule detached), software TLB, device byte order and access widths, watchpoints, fault reporting, DMA master access (`uam_bus_dma_read`/`_write`), observers of the accesses devices serve and of DMA transfers (`uam_bus_add_dev_observer`, `uam_bus_add_dma_observer`: `--trace mmio`, `--trace dma`), dirty-page tracking for snapshots, a record of the RAM pages ever written and pages that fill themselves with a pattern on first access (`uam_bus_written_*`, `uam_bus_lazy_arm`: `--fuzz-uninit`), a digest of what devices are sent (`uam_bus_set_digest`); a watch with `UAM_WATCH_FAULT` refuses the access instead of observing it (what guards are built on); the last device read (what a polling loop saw) | the core |
 | `brick.h` | The common base of every brick (`uam_brick`, first member of each) and of every brick type (`uam_brick_type`: kind, type name, flags such as `UAM_BRICK_STATELESS`, and the ops every brick owes: `reset`, `save`/`restore`, `describe`, `destroy`; `fit` and `seal`, which sealing calls (`uam/world.h`); a fit op looks over the machine with `uam_fit_next`, `uam_fit_world_next`, `uam_fit_joined` and refuses with `uam_fit_refuse`, naming both bricks); the machine's namespace: every hart (`hart0` ..), the address space (`bus`), the clock (`clock`) and every device has a name unique in its machine (`[a-z0-9_.-]+`, a second one refused with `UAM_ERR_EXISTS`), found with `uam_machine_find` and walked in the order placed with `uam_machine_next`; the per-kind casts (`uam_brick_device`, `_hart`, `_space`, `_clock`) | the core (`src/machine/machine.c`) |
 | `device.h` | A device is a brick: its ops begin with its brick type (`reset`, `destroy`, `save`/`restore` or `UAM_BRICK_STATELESS`, optional `describe`: its state as text lines, for the monitor's `dev NAME`), then what is a device's alone: `read`, `write`, optional `write_masked`, optional `peek` (a side-effect-free read for `--dump-mem` and gdb), declared `endian` and implemented access sizes (declarative register tables are planned) | one file per device |
 | `state.h` | State streams: how a component writes and reads back its state (fixed-width little-endian fields, byte arrays, timers with their tie order, signal levels; sticky errors) | the core |
@@ -118,6 +118,7 @@ alone, and a board-side program that names `m->bus` fails to compile
 | `boards.h` | The stock boards and their registration, and board helpers (`uam_board_add_mmio_rules`, `uam_board_add_uart_input`, `uam_board_open_disk`) | `boards/stock.c`, `boards/mmio_rules.c` |
 | `pass.h` | IR → IR transformations run on every new block, after the optimizer and before native compilation (instrumentation); block editing helpers | `analysis/*`; registered with `uam_exec_add_pass` |
 | `guard.h` | Guarded and watched guest memory: byte ranges (virtual or physical, around an anchor) whose data accesses stop the run at the instruction (`UAM_STOP_GUARD`), become a bus fault for the guest, or are logged; hit records and an observer; the text form `--guard`/`--watch` and fuzz redzones use | `src/machine` (on bus fault watches and `uam_exec_request_fault_stop`) |
+| `mmio_rule.h` | Per-register MMIO rules (`zero`, `echo`, `fixed:VALUE`, `fault`, `input`, with `set`/`clear` masks and a register width), their text form (`uam_mmio_rule_parse`), the input stream `input` rules read (`uam_mmio_input`), and rules attached to an address space and detached again at any time (`uam_space_attach_mmio_rule`, `_detach_mmio_rule`, `_mmio_rule_info`): an instrument that alters what the guest computes, not a device of the machine, its state the machine's state part `mmio:NAME` | `src/machine/mmio_rule.c` |
 | `rules.h` | Rules: at a guest pc or after a data access to a range, an optional condition on the processor's registers and memory, and actions (store into a register or RAM, at once or a number of ticks later; log values; dump memory; stop), written as text (`pc=ADDR,if COND,set DST=EXPR,...`, `write=p:ADDR,len=N,...`) with C's expressions; rule sets, per-rule counts, rules turned off and on again (`uam_rules_enable`: the monitor's `rule off`), and what a snapshot must keep (the fire counts of `count=N` rules, the pending stores of `delay=N` rules). What `--on`/`--on-file` use, and what a board can carry to stand in for something it does not model | `src/machine/rules.c` (on PC hooks, bus watches with `uam_exec_request_call`, scheduler timers and debug accesses) |
 | `frames.h` | Call tracking: the frame pass (`UAM_OP_FRAME` before every exit a lifter marked a call, a return or an exception return), the per-processor stack of frames it keeps, the set of return addresses, and the machine-level switch and backtrace; the return guard on top is `guard.h`'s `uam_machine_guard_returns` | `analysis/frames.c` (the pass), `src/exec/frames.c` (the state), `src/machine/frames.c` (machines, snapshots, the guard) |
 | `uninit.h` | The check for reads of memory nothing wrote (`--fuzz-uninit`, opt-in): which RAM pages the boot wrote (a bitmap per RAM region on the bus, saved in snapshots as extra state `uninit`), exclusions, and arming the bus's lazily filled pages for a second run of an input; the fuzz harness does the comparison (`uam_fuzz_result.uninit`), the guarded heap fills fresh allocations while it is armed | `src/machine/uninit.c` (on `bus.h`: `uam_bus_written_*`, `uam_bus_lazy_arm`, and `uam_bus_set_digest` for what the devices were sent) |
@@ -211,10 +212,10 @@ Implemented:
 include/uam/      common.h access.h ir.h isa.h cpu.h brick.h device.h signal.h clock.h space.h hart.h
                   loader.h machine.h world.h chardev.h netdev.h link.h host.h debug.h gdbstub.h monitor.h runner.h boards.h
                   state.h snapshot.h pass.h cov.h cmp.h blockdev.h guard.h rules.h frames.h heap.h
-                  uninit.h
+                  uninit.h mmio_rule.h
                   fuzz.h fuzz_campaign.h fuzz_mutate.h fuzz_i2s.h
 include/uam/dev/  clint.h plic.h gic.h uart16550.h test_finisher.h unknown_mmio.h unimp.h
-                  mmio_stub.h virtio_net.h clock.h i8259.h i8254.h mc146818.h apic.h hpet.h
+                  virtio_net.h clock.h i8259.h i8254.h mc146818.h apic.h hpet.h
                   i8042.h acpi_pm.h pc_misc.h pci.h ahci.h nvme.h cfi_flash.h ipi.h
                   i8237.h ide.h fdc.h vga.h lpt.h gptimer.h avr32_intc.h mcs51_timer.h
                   mcs51_serial.h mcs51_port.h z80_ctc.h pic32_intc.h
@@ -262,7 +263,7 @@ isa/x86/          x86_decode.c x86_decode.h x86_lift*.[ch] x86_string.c x86_sse*
                   x86_mmu.c x86_seg.c x86_task.c x86_msr.c x86_smm.c x86_gdb.c x86_system.c
                   x86.h (private)
 devices/          clint.c plic.c gic.c uart16550.c test_finisher.c unknown_mmio.c unimp.c
-                  mmio_stub.c virtio_net.c i8259.c i8254.c mc146818.c lapic.c ioapic.c hpet.c
+                  virtio_net.c i8259.c i8254.c mc146818.c lapic.c ioapic.c hpet.c
                   i8042.c acpi_pm.c pc_misc.c pci.c ata_core.c ahci.c ide.c nvme.c cfi_flash.c
                   ipi.c i8237.c fdc.c vga.c lpt.c gptimer.c avr32_intc.c mcs51_timer.c
                   mcs51_serial.c mcs51_port.c z80_ctc.c pic32_intc.c ata_core.h (private)
@@ -407,17 +408,22 @@ devices.
   - Per-block catch-alls (`devices/unimp.c`), mapped at `UAM_PRIO_BACKGROUND` under real
     devices. They are read-as-zero, write-ignored, and report offsets relative to the block
     (the first access to each with its instruction).
-  - Per-register rules (`devices/mmio_stub.c`, `--mmio-rule`, `uam_board_add_mmio_rules`).
+  - Per-register rules (`uam/mmio_rule.h`, `--mmio-rule`, the monitor's `mmio-rule`,
+    `uam_board_add_mmio_rules`).
     Each rule is a range of `width`-byte registers with a policy: `zero`, `echo`,
     `fixed:VALUE`, `fault` (bus error), or `input`. An `input` register takes its next
     `width` bytes from an input stream (`--mmio-input`, `uam_mmio_input`), which is how fuzz
     input reaches firmware through MMIO reads. Every read can then be adjusted by `set` /
     `clear` masks.
 
-    A rule is its own small region at `UAM_PRIO_STUB + i`: it beats catch-alls and holes,
-    real devices beat it, and later rules beat earlier ones. It is mapped in the CPU's byte
-    order, so a fixed value reads as written. Stubs log the first access to each register
-    (`-v`), take part in snapshots, and so does the input position.
+    A rule is attached to the address space, not placed as a device: its own small region
+    at `UAM_PRIO_STUB + i`, added at once, before or after sealing, and removed again when
+    it is detached. It beats catch-alls and holes, real devices beat it, and later rules
+    beat earlier ones. It answers in the CPU's byte order, so a fixed value reads as
+    written. Rules log the first access to each register (`-v`). A rule alters what the
+    guest computes, so its state (counts, registers, echo values) is the machine's state
+    part `mmio:NAME`, and so is the input position: a snapshot taken with a rule is refused
+    by a machine without it, and the other way round, each with one line.
 - **Flash**: memory-mapped NOR with a command interface is a ROMD region: fetchable in ROM
   mode, writes go to the controller device, which updates the backing store and marks it
   dirty (translated code from it is dropped). Mirrors are aliases of one backing store.

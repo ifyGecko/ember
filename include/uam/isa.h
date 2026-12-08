@@ -145,7 +145,7 @@ typedef struct uam_isa {
     unsigned                addr_width;    /* 32 or 64 */
     /* UAM_ACC_LE or UAM_ACC_BE: the CPU's byte order - instruction fetch (unless
      * fetch_endian says otherwise), the data order a board, the debugger's register
-     * view, MMIO stubs and fuzz routes assume. */
+     * view, MMIO rules and fuzz routes assume. */
     unsigned                default_endian;
     /* Optional: the byte order of instruction fetch when it differs from
      * default_endian (ARM BE8: little-endian code, big-endian data). 0: the same. */

@@ -1,9 +1,10 @@
 /*
- * test_mmio.c - Per-register MMIO rules (uam/dev/mmio_stub.h, uam_board_add_mmio_rules):
+ * test_mmio.c - Per-register MMIO rules (uam/mmio_rule.h, uam_board_add_mmio_rules):
  * rule parsing, every policy, set/clear masks, register width and narrow accesses,
  * priorities (over catch-all windows and holes, under real devices, later rules
- * winning), the input stream, snapshots, and a guest reading a rule through the
- * interpreter and the JIT on a big-endian CPU.
+ * winning), the input stream, snapshots, rules attached and detached after sealing and
+ * between snapshots, and a guest reading a rule through the interpreter and the JIT on a
+ * big-endian CPU.
  */
 #include <stdio.h>
 #include <stdlib.h>
@@ -224,14 +225,13 @@ static void test_policies(void)
     EQ64(rd(m, 0x1F004002, 1, NULL), 0x11, "a new input starts over");
 
     /* counters */
-    for (uam_brick *b = uam_machine_next(m, NULL); b; b = uam_machine_next(m, b)) {
-        uam_device *d = uam_brick_device(b);
-        if (d && !strcmp(uam_brick_type_name(b), "uam,mmio-stub")
-            && uam_mmio_stub_rule(d)->addr == 0x1F001000) {
-            EQ64(uam_mmio_stub_reads(d), 5, "reads counted");
-            EQ64(uam_mmio_stub_writes(d), 1, "writes counted");
-        }
-    }
+    uam_mmio_rule got;
+    uint64_t reads = 0, writes = 0;
+    CHECK(uam_space_mmio_rule_info(uam_machine_space(m), "rule0-0x1f001000", &got, &reads, &writes)
+          && got.addr == 0x1F001000, "rule 0 found by its name");
+    EQ64(reads, 5, "reads counted");
+    EQ64(writes, 1, "writes counted");
+    CHECK(!uam_machine_find(m, "rule0-0x1f001000"), "a rule is no brick of the machine");
 
     tm_free(m);
     uam_mmio_input_free(in);
@@ -253,7 +253,7 @@ static void test_snapshot(void)
     wr(m, 0x1F002004, 4, 0x1111);
     rd(m, 0x1F004000, 1, NULL);
     uam_snapshot *s = NULL;
-    CHECK(uam_snapshot_take(m, &s) == UAM_OK, "take (stubs and the input stream save state)");
+    CHECK(uam_snapshot_take(m, &s) == UAM_OK, "take (rules and the input stream save state)");
     wr(m, 0x1F002004, 4, 0x2222);
     wr(m, 0x1F002008, 4, 0x3333);
     uint64_t a = rd(m, 0x1F004000, 1, NULL), b = rd(m, 0x1F004000, 1, NULL);
@@ -278,6 +278,46 @@ static void test_snapshot(void)
     uam_snapshot_free(s);
     tm_free(m);
     uam_mmio_input_free(in);
+}
+
+/* Rules attached and detached once sealed, at the priority given; a snapshot knows them. */
+static void test_attach(void)
+{
+    uam_machine *m = tm_seal_at(build(), 0x80000000u);
+    uam_space *as = uam_machine_space(m);
+    uam_mmio_rule r;
+    CHECK(uam_mmio_rule_parse("0x1F001000=fixed:0x42", &r, NULL, 0) == UAM_OK, "parse");
+    EQ64(rd(m, 0x1F001000, 4, NULL), 0, "before: the catch-all window");
+    CHECK(uam_space_attach_mmio_rule(as, "late", &r, UAM_PRIO_STUB, NULL) == UAM_OK,
+          "attached after sealing");
+    EQ64(rd(m, 0x1F001000, 4, NULL), 0x42, "it answers at once");
+    CHECK(uam_space_region(as, "late") && uam_region_info_of(uam_space_region(as, "late")).prio
+          == UAM_PRIO_STUB, "as a region of its name and priority");
+    fprintf(stderr, "(expected rule errors follow)\n");
+    CHECK(uam_space_attach_mmio_rule(as, "late", &r, UAM_PRIO_STUB + 1, NULL) == UAM_ERR_INVALID,
+          "a name attached already refused");
+    CHECK(uam_space_attach_mmio_rule(as, "ram", &r, UAM_PRIO_STUB + 1, NULL) == UAM_ERR_INVALID,
+          "a region's name refused");
+    CHECK(uam_space_attach_mmio_rule(as, "late2", &r, UAM_PRIO_STUB, NULL) == UAM_ERR_INVALID,
+          "an overlap at its priority refused");
+
+    uam_snapshot *with = NULL, *without = NULL;
+    CHECK(uam_snapshot_take(m, &with) == UAM_OK, "a snapshot with the rule");
+    CHECK(uam_space_detach_mmio_rule(as, "late") == UAM_OK, "detached");
+    CHECK(uam_space_detach_mmio_rule(as, "late") == UAM_ERR_INVALID, "and gone");
+    EQ64(rd(m, 0x1F001000, 4, NULL), 0, "the window answers again");
+    CHECK(!uam_space_region(as, "late") && !uam_space_mmio_rule_info(as, "late", NULL, NULL, NULL),
+          "no region, no rule");
+    CHECK(uam_snapshot_take(m, &without) == UAM_OK, "a snapshot without it");
+    CHECK(uam_snapshot_restore(m, with) == UAM_ERR_INVALID, "a snapshot with a rule the machine "
+          "does not have refused");
+    CHECK(uam_space_attach_mmio_rule(as, "late", &r, UAM_PRIO_STUB, NULL) == UAM_OK, "attached again");
+    CHECK(uam_snapshot_restore(m, without) == UAM_ERR_INVALID, "a snapshot without a rule the "
+          "machine has refused");
+    CHECK(uam_snapshot_restore(m, with) == UAM_OK, "the snapshot with it restores");
+    uam_snapshot_free(with);
+    uam_snapshot_free(without);
+    tm_free(m);
 }
 
 static void test_refusals(void)
@@ -330,6 +370,7 @@ int main(void)
     test_parse();
     test_policies();
     test_snapshot();
+    test_attach();
     test_refusals();
     test_guest();
     printf("test_mmio: %d/%d checks passed\n", n_checks - n_failed, n_checks);

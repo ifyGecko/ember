@@ -9,11 +9,11 @@
  * the bring-up to-do list for that block.
  *
  *     uam_device *u = uam_unimp_create(m, "gpio", 0x18040000);
- *     uam_space_map_device_ex(space, "gpio", 0x18040000, 0x10000, u,
- *                             &(uam_map_attrs){ .prio = UAM_PRIO_BACKGROUND });
+ *     uam_space_map_device(space, u, 0x18040000, 0x10000,
+ *                          &(uam_map_attrs){ .prio = UAM_PRIO_BACKGROUND });
  *
  * The global fallback for addresses no window covers stays unknown_mmio.h.
- * Per-register rules (uam/dev/mmio_stub.h) are mapped above windows, so a rule
+ * Per-register rules (uam/mmio_rule.h) are attached above windows, so a rule
  * can answer one register inside a window without changing the board.
  */
 #ifndef UAM_DEV_UNIMP_H

@@ -394,8 +394,11 @@ zero, for example a status register that must read "ready". The syntax is
 `--mmio-input FILE` (for fuzzing). Rules sit over a board's catch-all windows and unmapped
 holes and under its real devices; later rules win where they overlap. Values are what the
 CPU reads, on either byte order. Registers are 4 bytes unless `width=` says otherwise. `-v`
-logs each rule's first access to each register and an access summary. A snapshot taken with
-rules is restored with the same rules.
+logs each rule's first access to each register and an access summary. A rule is attached to
+the address space, not a device of the board: it is no brick (`bricks` in the monitor), and
+the monitor's `mmio-rule` attaches one while the machine runs. A snapshot holds each rule's
+state, so one taken with rules is restored with the same rules; a different set is refused,
+with a line naming the rule.
 
 ```bash
 build/uam-run --mmio-rule 0x18040000=fixed:0x1 fw.elf                 # a status register reads 1
@@ -970,7 +973,8 @@ src/exec/          interpreter, translation cache, run loop, the JIT (jit.c: ana
                    skipping
 src/loader/        ELF / raw loaders
 src/machine/       machine lifecycle, the world and the links between its machines, resets,
-                   board registry, snapshots, guards, call tracking, the guarded heap
+                   board registry, snapshots, guards, call tracking, the guarded heap, MMIO
+                   rules
 src/host/          chardev/netdev/block-device backends, host loop, real-time pacing; links
                    between processes (link_wire.c), a port as a chardev or netdev
                    (link_adapters.c)
@@ -1025,7 +1029,7 @@ isa/xtensa/        Xtensa: the decoder (xtensa_decode.c over xtensa_opc.h, gener
                    and LX7 models, XEA2 exceptions and interrupts, register windows,
                    CCOUNT/CCOMPARE, Region Protection) and the FPU (xtensa_fpu.c: single
                    precision in software, the divide and square-root steps)
-devices/           clint, plic, gic, uart16550, test_finisher, unknown_mmio, unimp, mmio_stub,
+devices/           clint, plic, gic, uart16550, test_finisher, unknown_mmio, unimp,
                    virtio_net; PC architecture: i8259, i8254, mc146818, lapic, ioapic, hpet,
                    i8042, acpi_pm, pc_misc (port 92, A20 gate, POST codes), i8237 DMA, fdc
                    (82077), ide (PIO + bus master), lpt, vga; pci (bridges, MSI/MSI-X,

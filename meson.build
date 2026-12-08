@@ -73,7 +73,8 @@ analysis_src = files('analysis/cov.c', 'analysis/cmp.c', 'analysis/frames.c')
 loader_src = files('src/loader/loader.c')
 machine_src = files('src/machine/machine.c', 'src/machine/world.c', 'src/machine/world_link.c',
   'src/machine/handles.c', 'src/machine/seal.c', 'src/machine/snapshot.c', 'src/machine/guard.c',
-  'src/machine/frames.c', 'src/machine/heap.c', 'src/machine/uninit.c', 'src/machine/rules.c')
+  'src/machine/frames.c', 'src/machine/heap.c', 'src/machine/uninit.c', 'src/machine/rules.c',
+  'src/machine/mmio_rule.c')
 
 modules = {
   'core': ir_src + core_src + exec_src + analysis_src + loader_src + machine_src,
@@ -99,7 +100,7 @@ modules = {
     'isa/xtensa/xtensa_system.c', 'isa/xtensa/xtensa_fpu.c'),
   'devices': files('devices/clint.c', 'devices/plic.c', 'devices/uart16550.c',
     'devices/test_finisher.c', 'devices/unknown_mmio.c', 'devices/unimp.c', 'devices/virtio_net.c',
-    'devices/mmio_stub.c', 'devices/gic.c', 'devices/i8259.c', 'devices/i8254.c',
+    'devices/gic.c', 'devices/i8259.c', 'devices/i8254.c',
     'devices/mc146818.c', 'devices/lapic.c', 'devices/ioapic.c', 'devices/pci.c',
     'devices/ata_core.c', 'devices/ahci.c', 'devices/ide.c', 'devices/nvme.c',
     'devices/cfi_flash.c', 'devices/pc_misc.c', 'devices/acpi_pm.c', 'devices/ipi.c',

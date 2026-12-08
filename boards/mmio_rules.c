@@ -1,6 +1,6 @@
 /*
- * mmio_rules.c - Per-register stubs for any board (uam_board_add_mmio_rules, uam/boards.h).
- * Each stub is placed at once and its mapping recorded: sealing maps it (uam/world.h).
+ * mmio_rules.c - Per-register rules for any board (uam_board_add_mmio_rules, uam/boards.h),
+ * attached to the machine's space.
  */
 #include <stdio.h>
 
@@ -15,18 +15,12 @@ uam_status uam_board_add_mmio_rules(uam_machine *m, const uam_mmio_rule *rules, 
         return UAM_ERR_INVALID;
     }
     for (size_t i = 0; i < n; i++) {
-        /* Rule i's device, and its region: "rule<i>-0x<addr>" (two rules may share an
+        /* Rule i's name, and its region's: "rule<i>-0x<addr>" (two rules may share an
          * address). */
         char name[48];
         snprintf(name, sizeof(name), "rule%zu-0x%llx", i, (unsigned long long)rules[i].addr);
-        uam_device *d = uam_mmio_stub_create(m, name, &rules[i], in);
-        if (!d)
-            return UAM_ERR_INVALID;
-        const uam_isa *isa = uam_hart_isa(uam_machine_hart(m, 0));
-        const uam_map_attrs attrs = { .prio = UAM_PRIO_STUB + (int)i,
-                                      .endian = isa->default_endian };
-        uam_status st = uam_space_map_device(uam_machine_space(m), d, rules[i].addr,
-                                             rules[i].size, &attrs);
+        uam_status st = uam_space_attach_mmio_rule(uam_machine_space(m), name, &rules[i],
+                                                   UAM_PRIO_STUB + (int)i, in);
         if (st != UAM_OK)
             return st;
     }

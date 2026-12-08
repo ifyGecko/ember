@@ -441,7 +441,9 @@ for jit in ([], ["--jit"]):
     check(ok is False and "unknown trace" in err, "%s: an unknown trace" % name)
     ok, out, _ = m.cmd("mmio-rule 0x90000000+8=fixed:0x55")
     ok2, out2, _ = m.cmd("map")
-    check(ok and any("mon-rule0-0x90000000" in l for l in out2), "%s: mmio-rule maps a stub" % name)
+    check(ok and fields(out).get("rule") == "mon-rule0-0x90000000"
+          and any("mon-rule0-0x90000000" in l for l in out2),
+          "%s: mmio-rule attaches a rule, a region of the map" % name)
     ok, _, err = m.cmd("mmio-rule 0x90000000=input")
     check(ok is False and "input" in err, "%s: mmio-rule refuses input" % name)
     m.cmd("cont")
@@ -556,6 +558,7 @@ for jit in ([], ["--jit"]):
     check(ok and "hart x86-64 hart0" in out and "space bus bus" in out
           and "clock instruction-clock clock" in out and out.index("hart x86-64 hart0") == 0,
           "%s: bricks lists the hart, the space and the clock first" % name)
+    check(ok and not any("mon-rule" in l for l in out), "%s: an mmio-rule is no brick" % name)
     ok, out, _ = m.cmd("dev com1")
     check(ok and fields(out).get("type") == "16550a-uart" and any(l.startswith("region com1 ") for l in out)
           and any(l.startswith("ier=0x00 lcr=") for l in out), "%s: dev com1 describes it" % name)

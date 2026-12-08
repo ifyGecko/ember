@@ -1060,6 +1060,25 @@ uam_status uam_bus_region_move(uam_bus *bus, uam_region *r, uint64_t base)
     return UAM_OK;
 }
 
+void uam_bus_unmap_mmio(uam_bus *bus, uam_region *r)
+{
+    if (!r || r->kind != UAM_REGION_MMIO)
+        return;
+    for (uint32_t i = 0; i < bus->n_regions; i++)
+        if (bus->regions[i]->kind == UAM_REGION_ALIAS && bus->regions[i]->target == r)
+            return;
+    for (uint32_t i = 0; i < bus->n_regions; i++) {
+        if (bus->regions[i] != r)
+            continue;
+        memmove(&bus->regions[i], &bus->regions[i + 1],
+                sizeof(*bus->regions) * (bus->n_regions - i - 1));
+        bus->n_regions--;
+        map_changed(bus, r->base & UAM_PAGE_MASK);
+        free(r);
+        return;
+    }
+}
+
 /* ---- ROMD -------------------------------------------------------------- */
 
 /* Bytes [off, off+len) of r's backing store were replaced from outside the guest: like a

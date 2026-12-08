@@ -251,12 +251,14 @@ FUZZ --backtrace --fuzz-snapshot begin.snap --fuzz-replay INPUT < /dev/null
 ```
 
 > **A snapshot loads only with the options it was saved with.** `--backtrace`,
-> `--guard-returns`, `--fuzz-uninit`, the `--unknown-mmio` policy, `--link` ports, and
-> `--on` rules with `count=` or `delay=` are part of the saved state. The error reads
-> `snapshot has N core records ... the machine needs ...` (an option is missing from the
-> snapshot; the hint about a processor count is only a guess) or `snapshot holds state for
-> '...', which this machine does not have` (the snapshot has one you did not give). Save
-> the snapshot again with the option, or load it with the same ones.
+> `--guard-returns`, `--fuzz-uninit`, the `--unknown-mmio` policy, `--link` ports,
+> `--mmio-rule` rules and `--on` rules with `count=` or `delay=` are part of the saved
+> state. The error reads `the machine has state '...', which the snapshot does not hold`
+> (an option is missing from the snapshot), `snapshot has N core records ... the machine
+> needs ...` (something else differs; the hint about a processor count is only a guess) or
+> `snapshot holds state for '...', which this machine does not have` (the snapshot has one
+> you did not give). Save the snapshot again with the option, or load it with the same
+> ones.
 
 **6b. Run the input from the snapshot.** How depends on the campaign's `--fuzz-input`:
 

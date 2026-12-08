@@ -166,8 +166,8 @@ arrived" feed function, which the board publishes.
 
 Reuse ember's stock models (`include/uam/dev/`) instead of re-implementing them:
 `uam_uart16550` (`uam_uart16550_create_cfg` for word-spaced registers and big-endian slots), `uam_unimp`
-(catch-all windows), `uam_unknown_mmio`, `uam_mmio_stub` (per-register rules; use
-`--mmio-rule`), `uam_cfi_flash`, `uam_gptimer` (a generic down-counter), `uam_ipi`
+(catch-all windows), `uam_unknown_mmio`, per-register rules (`uam/mmio_rule.h`, attached to
+the space rather than placed; use `--mmio-rule`), `uam_cfi_flash`, `uam_gptimer` (a generic down-counter), `uam_ipi`
 (doorbells between processors), `uam_clint` / `uam_plic` (SiFive layouts), `uam_gic`,
 `uam_avr32_intc`, `uam_pic32_intc`, the 8051's `uam_mcs51_timer` / `_serial` / `_port`, the
 `uam_z80_ctc`, the PC devices (`pc-platform.md`), `uam_virtio_net`, `uam_test_finisher`

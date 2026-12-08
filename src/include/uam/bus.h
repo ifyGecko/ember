@@ -183,6 +183,9 @@ uam_region *uam_bus_region(uam_bus *bus, const char *name);
  */
 uam_status uam_bus_region_enable(uam_bus *bus, uam_region *r, bool on);
 uam_status uam_bus_region_move(uam_bus *bus, uam_region *r, uint64_t base);
+/* Take device region r (MMIO, no alias targets it) off the bus and free it, revalidating
+ * translated code as above. For what is attached at run time (an MMIO rule). */
+void       uam_bus_unmap_mmio(uam_bus *bus, uam_region *r);
 
 /* ROMD control, for the owning device. Leaving ROM mode discards code
  * translated from the region. After changing the backing store, call

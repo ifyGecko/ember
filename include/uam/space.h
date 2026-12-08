@@ -49,8 +49,8 @@ typedef struct uam_device uam_device;
 
 /* Priority for catch-all windows such as devices/unimp.c, below every real device. */
 #define UAM_PRIO_BACKGROUND (-1000)
-/* Lowest priority for per-register stubs (devices/mmio_stub.c): above catch-all
- * windows, below every real device. Stubs use UAM_PRIO_STUB .. UAM_PRIO_STUB + 511. */
+/* Lowest priority for per-register MMIO rules (uam/mmio_rule.h): above catch-all
+ * windows, below every real device. Rules use UAM_PRIO_STUB .. UAM_PRIO_STUB + 811. */
 #define UAM_PRIO_STUB       (-900)
 
 typedef enum uam_region_kind {
@@ -140,9 +140,6 @@ uam_status uam_space_map_rom(uam_space *s, const char *name, uint64_t base, uint
  */
 uam_status uam_space_map_device(uam_space *s, uam_device *dev, uint64_t base, uint64_t size,
                                 const uam_map_attrs *attrs);
-/* TEMPORARY (stage 4b): the immediate form the runner's run-time rule calls. */
-uam_status uam_space_map_device_ex(uam_space *s, const char *name, uint64_t base,
-                                   uint64_t size, uam_device *dev, const uam_map_attrs *attrs);
 /*
  * Map ROM device `dev` at [base, base+size): a ROMD region (above) in ROM mode, its
  * backing store holding the first `len` bytes of `data` (copied now; NULL: none) and

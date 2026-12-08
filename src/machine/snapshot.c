@@ -518,6 +518,20 @@ static rec_kind classify(uam_machine *m, dev_table *devs, const char *name, uam_
     return REC_UNKNOWN;
 }
 
+/* Whether snapshot s holds the record `name`. */
+static bool holds_record(const uam_snapshot *s, const char *name)
+{
+    uam_state_reader *rd = uam_state_reader_new(s->state, s->state_len, NULL);
+    bool found = false;
+    const char *n;
+    while (rd && !found && (n = uam_state_next(rd))) {
+        found = !strcmp(n, name);
+        uam_state_skip(rd);
+    }
+    uam_state_reader_free(rd);
+    return found;
+}
+
 /* Everything that can be checked without changing the machine. */
 static bool compatible(uam_machine *m, const uam_snapshot *s, dev_table *devs)
 {
@@ -589,6 +603,17 @@ static bool compatible(uam_machine *m, const uam_snapshot *s, dev_table *devs)
     unsigned want_dev = devs->n;
     /* cpu, isa and exec per processor, sched, and smp with several */
     unsigned want_core = 3 * m->nharts + 1 + (m->nharts > 1 ? 1 : 0);
+    if (n_core == want_core && n_dev == want_dev && n_part < m->n_state_parts) {
+        for (uint32_t i = 0; i < m->n_state_parts; i++) {
+            char rec[160];
+            snprintf(rec, sizeof(rec), "state/%s", m->state_parts[i].name);
+            if (!holds_record(s, rec)) {
+                uam_log(UAM_LOG_ERROR, "snapshot", "the machine has state '%s', which the "
+                        "snapshot does not hold", rec);
+                return false;
+            }
+        }
+    }
     if (n_core != want_core || n_dev != want_dev || n_part != m->n_state_parts) {
         uam_log(UAM_LOG_ERROR, "snapshot", "snapshot has %u core records, state for %u devices and "
                 "%u extra parts; the machine needs %u, %u and %u (a different processor count?)",

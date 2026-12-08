@@ -431,6 +431,7 @@ void uam_machine_destroy(uam_machine *m)
      * ahead of it, which it may have been given): each one's destroy op, if it has one,
      * then the machine frees the allocation uam_device_new made. The harts, the space and
      * the clock are the machine's own and go below. */
+    uam_machine_mmio_rules_fini(m);
     uam_brick *rev = NULL;
     for (uam_brick *b = m->bricks, *n; b; b = n) {
         n = b->next;
@@ -625,6 +626,7 @@ void uam_machine_reset(uam_machine *m, uint64_t entry)
     for (uam_brick *b = m->bricks; b; b = b->next)
         if (b->type->reset)
             b->type->reset(b, UAM_RESET_SYSTEM);
+    uam_machine_mmio_rules_reset(m);
     for (uint32_t i = 0; i < m->nharts; i++)
         m->harts[i]->cpu->isa->reset(m->harts[i]->cpu, entry);
     m->was_reset = true;

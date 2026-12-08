@@ -18,7 +18,7 @@ Prints, in order:
      at one vector usually means the vectors are not installed yet: the FIRST one is real);
      MIPS ExcCodes, RISC-V mcause, x86 vectors (#UD, #GP, #PF, INT n) and ARM causes
      (UNDEF, SVC, aborts) by name; other ISAs' causes as numbers (their uam/isa/*.h)
-  6. interrupt entries, resets, --log-pc hits, --mmio-rule stubs (their accesses need -v),
+  6. interrupt entries, resets, --log-pc hits, --mmio-rule rules (their accesses need -v),
      --guard/--watch hits, scripted console input never sent, x86 MSRs no device answered
      (board option -o msr-trace=1), POST codes (-v -v), and the processors involved on a
      multiprocessor run (cpu=N)
@@ -512,7 +512,7 @@ def main(argv=None):
     if len(cpus) > 1 or (cpus and 0 not in cpus):
         print("== exceptions per processor (cpu: count): %s" % dict(sorted(cpus.items())))
     if stubs:
-        print("== --mmio-rule stubs (name: reads, writes, registers): %s" % stubs)
+        print("== --mmio-rule rules (name: reads, writes, registers): %s" % stubs)
     for pc, (hits, ic) in logpc.items():
         print("== --log-pc 0x%s: %d hits, last at icount %d%s" % (
             pc, hits, ic, "; registers then: " + logpc_regs[pc] if pc in logpc_regs else ""))
