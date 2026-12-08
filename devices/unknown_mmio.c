@@ -136,15 +136,4 @@ uam_device *uam_unknown_mmio_create(uam_machine *m, const char *name, uam_unknow
     return &u->dev;
 }
 
-/* TEMPORARY (stage 3b) */
-uam_device *uam_unknown_mmio_create_unplaced(const char *name, uam_unknown_policy policy)
-{
-    unknown_mmio *u = calloc(1, sizeof(*u));
-    if (!u)
-        return NULL;
-    uam_device_init(&u->dev, &um_ops, name);
-    u->policy = policy;
-    return &u->dev;
-}
-
 size_t uam_unknown_mmio_count(uam_device *d) { return to_um(d)->count; }
