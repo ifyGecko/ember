@@ -166,15 +166,12 @@ struct uam_machine {
     uint64_t           turn_seen;          /* messages it had received when it parked */
     uam_stop_reason    turn_reason;
     /* Sealing (seal.c): the joins recorded, in order; whether they have been carried out
-     * (phase 3, or a reset before sealing); the last brick whose seal op has run; the
+     * (phase 3); the last brick whose seal op has run; the
      * brick list of phase 6. */
     uam_join          *joins;
     uint32_t           n_joins, cap_joins;
     bool               joined;
     uam_brick         *sealed_upto;
-    /* TEMPORARY (stage 4b): the machine was reset before its world was sealed (a board
-     * that ends its build with a reset), so sealing does not reset it again. */
-    bool               reset_before_seal;
     uam_brick        **list;
     uint32_t           nlist;
     /* Images placed after every system reset (loader.c), and whether the machine has been
@@ -200,10 +197,6 @@ static inline bool uam_world_closed(const uam_world *w)
     return w->phase == UAM_SEAL_FIXED || w->phase == UAM_SEAL_REFUSED;
 }
 
-/* Carry out machine m's recorded joins and run the seal ops of the bricks placed since the
- * last time (seal.c): sealing's phases 3 and 4 for one machine. TEMPORARY (stage 4b): a
- * reset before sealing calls it. The links are the world's and wait for sealing. */
-uam_status uam_machine_join(uam_machine *m);
 /* Bind the machines' link nodes and attach them to the world's hub (world_link.c): the
  * link joins of sealing's phase 3. */
 uam_status uam_world_bind_nodes(uam_world *w);

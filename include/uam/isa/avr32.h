@@ -57,9 +57,8 @@ extern const uam_avr32_config uam_avr32b_ref;  /* AVR32B, rev. 2, 32-entry ITLB 
                                                 * INT3 shadow registers, DSP, SIMD */
 
 /* Select the CPU model of an AVR32 hart (before its reset, normally while the board is
- * built). Returns UAM_ERR_INVALID if hart is not an AVR32 hart, cfg is malformed, or the
- * hart has run in a world not sealed [TEMPORARY (stage 4b)]; UAM_ERR_SEALED once the world
- * is sealed (the model stands). */
+ * built). Returns UAM_ERR_INVALID if hart is not an AVR32 hart or cfg is malformed;
+ * UAM_ERR_SEALED once the world is sealed (the model stands). */
 uam_status uam_avr32_configure(uam_hart *hart, const uam_avr32_config *cfg);
 
 /* The autovector (offset from EVBA, bits 13:0) of the interrupt the controller

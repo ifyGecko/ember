@@ -101,16 +101,11 @@ uam_status uam_cpu_model_check(const uam_cpu *cpu, const char *setter)
     if (!cpu->model_fixed)
         return UAM_OK;
     uam_machine *m = cpu->hart ? uam_brick_machine(uam_hart_brick(cpu->hart)) : NULL;
-    if (m && uam_world_sealed(uam_machine_world(m))) {
-        const uam_brick *b = uam_hart_brick(cpu->hart);
-        uam_log(UAM_LOG_ERROR, "fit", "%s/%s (%s) and %s: a CPU model is set before sealing",
-                uam_machine_name(m), uam_brick_name(b), uam_brick_type_name(b), setter);
-        return UAM_ERR_SEALED;
-    }
-    /* TEMPORARY (stage 4b): a world that runs unsealed fixes the model at the first run. */
-    uam_log(UAM_LOG_ERROR, "cpu", "%s on cpu%u after it ran: the CPU model must be set before "
-            "the first instruction", setter, cpu->hartid);
-    return UAM_ERR_INVALID;
+    const uam_brick *b = cpu->hart ? uam_hart_brick(cpu->hart) : NULL;
+    uam_log(UAM_LOG_ERROR, "fit", "%s/%s (%s) and %s: a CPU model is set before sealing",
+            m ? uam_machine_name(m) : "?", b ? uam_brick_name(b) : "?",
+            b ? uam_brick_type_name(b) : "?", setter);
+    return UAM_ERR_SEALED;
 }
 
 uam_status uam_cpu_peek(uam_cpu *cpu, uint64_t addr, unsigned size, uint64_t *val)

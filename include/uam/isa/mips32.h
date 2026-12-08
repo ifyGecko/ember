@@ -82,9 +82,8 @@ extern const uam_mips_config uam_mips_umips_ref;
 extern const uam_mips_config uam_mips_mz_ref;
 
 /* Select the CPU model of a MIPS hart. Takes effect at the next reset; set before sealing.
- * Returns UAM_ERR_INVALID if hart is not a MIPS32 hart, cfg is malformed, or the hart has
- * run in a world not sealed [TEMPORARY (stage 4b)]; UAM_ERR_SEALED once the world is sealed
- * (the model stands). */
+ * Returns UAM_ERR_INVALID if hart is not a MIPS32 hart or cfg is malformed; UAM_ERR_SEALED
+ * once the world is sealed (the model stands). */
 uam_status uam_mips_configure(uam_hart *hart, const uam_mips_config *cfg);
 
 /*

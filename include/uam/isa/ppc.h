@@ -144,9 +144,8 @@ extern const uam_ppc_config uam_ppc_ref;
 extern const uam_ppc_config uam_ppc_booke_ref;
 
 /* Select the CPU model of a PowerPC hart. Takes effect at the next reset; set before
- * sealing. Returns UAM_ERR_INVALID if hart is not a PowerPC hart, cfg is malformed, or the
- * hart has run in a world not sealed [TEMPORARY (stage 4b)]; UAM_ERR_SEALED once the world
- * is sealed (the model stands). */
+ * sealing. Returns UAM_ERR_INVALID if hart is not a PowerPC hart or cfg is malformed;
+ * UAM_ERR_SEALED once the world is sealed (the model stands). */
 uam_status uam_ppc_configure(uam_hart *hart, const uam_ppc_config *cfg);
 
 /*

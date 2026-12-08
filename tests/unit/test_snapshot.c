@@ -305,13 +305,8 @@ static tickdev *add_tick(uam_machine *m, const uam_device_ops *ops, const char *
     t->sched = uam_machine_sched(m);
     t->save_timer = true;
     uam_timer_init(&t->timer, tick_fire, t);
-    /* Mapped at sealing; a device placed in a sealed machine (test_device_cache) at once. */
-    if (uam_world_sealed(uam_machine_world(m)))
-        CHECK(uam_bus_map_mmio(uam_machine_bus(m), name, base, 0x100, &t->dev) == UAM_OK, "map %s",
-              name);
-    else
-        CHECK(uam_space_map_device(uam_machine_space(m), &t->dev, base, 0x100, NULL) == UAM_OK,
-              "map %s", name);
+    CHECK(uam_space_map_device(uam_machine_space(m), &t->dev, base, 0x100, NULL) == UAM_OK,
+          "map %s", name);
     return t;
 }
 
@@ -749,13 +744,15 @@ static void test_refusals(void)
     uam_snapshot_free(s);
 }
 
-/* The device table a restore keeps for repeat restores is rebuilt when the
- * device list changes: a device added after the snapshot was restored once
- * makes the next restore of that snapshot check the machine again (and refuse
- * it: the snapshot has no record for the new device). */
+/* The device table a restore keeps for repeat restores is rebuilt when the device list
+ * changes. Nothing is placed after sealing; a device taken out (uam_machine_remove_device,
+ * for the core's tests) makes the next restore of that snapshot check the machine again
+ * (and refuse it: the snapshot holds a record for the device gone). */
 static void test_device_cache(void)
 {
-    uam_machine *m = build(RAM_SIZE, false);
+    uam_machine *m = build_open(RAM_SIZE);
+    tickdev *late = add_tick(m, &tick_ops, "late", TICK_PHYS + 0x1000);
+    build_ready(m, false);
     uam_exec_run(uam_machine_exec(m, 0), 5000);
     uam_snapshot *s = NULL;
     CHECK(uam_snapshot_take(m, &s) == UAM_OK, "cache: take");
@@ -763,11 +760,12 @@ static void test_device_cache(void)
     CHECK(uam_snapshot_restore(m, s) == UAM_OK, "cache: restore builds the table");
     CHECK(uam_snapshot_restore(m, s) == UAM_OK, "cache: restore reuses it");
     CHECK(m->snap_devs != NULL, "cache: the table is kept");
-    add_tick(m, &tick_ops, "late", TICK_PHYS + 0x1000);
-    CHECK(m->snap_devs == NULL, "cache: adding a device drops the table");
+    uam_bus_unmap_mmio(uam_machine_bus(m), uam_bus_region(uam_machine_bus(m), "late"));
+    CHECK(uam_machine_remove_device(m, &late->dev) == UAM_OK, "cache: a device taken out");
+    CHECK(m->snap_devs == NULL, "cache: taking a device out drops the table");
     fprintf(stderr, "(expected snapshot errors follow)\n");
     CHECK(uam_snapshot_restore(m, s) == UAM_ERR_INVALID,
-          "cache: a device added after the table was built is seen");
+          "cache: a device taken out after the table was built is seen");
     uam_snapshot_free(s);
     tm_free(m);
 }

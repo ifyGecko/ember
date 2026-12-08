@@ -936,10 +936,6 @@ static uam_stop_reason run_loop(uam_exec *x, uint64_t limit, uint64_t tlimit, bo
     uam_cpu *cpu = x->cpu;
     const uam_isa *isa = cpu->isa;
     uam_exec *c = x->ctl ? x->ctl : x;
-    /* Translated code depends on the CPU model from here on. Sealing fixes it before;
-     * TEMPORARY (stage 4b): a world that runs unsealed fixes it here. */
-    cpu->model_fixed = true;
-
     for (;;) {
         /* No block of this processor runs here: free what a flush retired. */
         if (x->tc.retired)

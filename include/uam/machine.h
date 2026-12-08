@@ -218,8 +218,8 @@ const char *uam_machine_name(const uam_machine *m);
  * open file), never the device; then the machine frees the allocation uam_device_new
  * made. A register view inside the device's allocation (uam_device_init) is not placed:
  * it is the device's own and goes with it. NULL, with the reason logged: the name is not [a-z0-9_.-]+, the machine has a
- * brick of that name already (the line names both), `ops` is not a device's, or out of
- * memory. Once it returns, the device is the machine's: a create function that fails
+ * brick of that name already (the line names both), `ops` is not a device's, the world
+ * is sealed (nothing is placed after sealing), or out of memory. Once it returns, the device is the machine's: a create function that fails
  * after it returns NULL and leaves the device placed, so its destroy op copes with the
  * parts it did not make. A macro: it passes the layout the caller was compiled with.
  */
@@ -230,11 +230,8 @@ void *uam_device_new_abi(uam_machine *m, const char *name, size_t size,
 /* Reset the hart and every device; start executing at `entry` (which becomes
  * the machine's reset pc). RAM and the translation cache are preserved. Sealing performs
  * the first reset (world.h); a caller that loads an image resets again at its entry.
- * TEMPORARY (stage 4b): on a machine of a world not sealed yet (a board that still ends
- * its build with a reset, a unit test that does not seal), it first carries out what the
- * machine's joins and seal ops would do at sealing, and sealing then resets that machine
- * no more. */
-void       uam_machine_reset(uam_machine *m, uint64_t entry);
+ * UAM_ERR_INVALID with an error line, the machine untouched, in a world not sealed. */
+uam_status uam_machine_reset(uam_machine *m, uint64_t entry);
 
 /*
  * Joining a device's output line to a sink (signal.h): recorded, and connected when the
@@ -304,7 +301,8 @@ uam_clock  *uam_machine_clock(uam_machine *m);
  * withdraws it too). The time bounds are deterministic (no host time is involved): the run
  * stops with UAM_STOP_TIME_LIMIT once the clock reaches max_time (0: only at
  * UAM_SCHED_TIME_MAX), and with UAM_STOP_LIVELOCK after max_stall rounds in which timers
- * fire and no instruction retires (0: never).
+ * fire and no instruction retires (0: never). A machine of a world not sealed does not
+ * run: UAM_STOP_ERROR with an error line.
  */
 uam_stop_reason uam_machine_run(uam_machine *m, uint64_t max_insns);
 void        uam_machine_stop(uam_machine *m, int64_t status);
@@ -339,8 +337,8 @@ void        uam_machine_stop_at_fault(uam_machine *m, uam_stop_reason why);
  * interleaves exactly as the original would.
  * Refused, with an error line: a name taken or not a name (UAM_ERR_EXISTS when taken,
  * from add_harts), a hart placed once the world is sealed (UAM_ERR_SEALED from add_harts),
- * after the machine has run or after an instrument is on its harts (a hook, an observer, a
- * pass, coverage, a history): harts are placed first. The harts of a machine have one ISA:
+ * or after an instrument is on its harts (a hook, an observer, a pass, coverage, a
+ * history): harts are placed first. The harts of a machine have one ISA:
  * sealing refuses a machine whose harts differ (fit, naming both).
  */
 uam_hart  *uam_machine_add_hart(uam_machine *m, const char *name, const uam_isa *isa);

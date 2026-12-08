@@ -55,8 +55,7 @@ uam_brick *uam_machine_next(uam_machine *m, uam_brick *after)
 }
 
 /* The device table a snapshot restore keeps (snapshot.c) is the device list's: a device
- * placed or removed drops it. TEMPORARY (stage 4b): only a world that runs unsealed
- * changes its list after a restore. */
+ * removed (uam_machine_remove_device) drops it. */
 static void drop_snap_devs(uam_machine *m)
 {
     free(m->snap_devs);
@@ -74,6 +73,12 @@ static uam_status place(uam_machine *m, uam_brick *b)
                 uam_kind_name(b->type->kind), type, b->name ? b->name : "", uam_machine_name(m));
         return UAM_ERR_INVALID;
     }
+    if (uam_world_closed(m->world)) {
+        uam_log(UAM_LOG_ERROR, "machine", "placing %s %s \"%s\" in %s: the world is %s",
+                uam_kind_name(b->type->kind), type, b->name, uam_machine_name(m),
+                uam_world_sealed(m->world) ? "sealed" : "refused at sealing");
+        return UAM_ERR_SEALED;
+    }
     const uam_brick *o = uam_machine_find(m, b->name);
     if (o) {
         uam_log(UAM_LOG_ERROR, "machine", "placing %s %s \"%s\" in %s: the name is taken by %s %s",
@@ -88,7 +93,6 @@ static uam_status place(uam_machine *m, uam_brick *b)
     else
         m->bricks = b;
     m->bricks_last = b;
-    drop_snap_devs(m);
     return UAM_OK;
 }
 
@@ -215,16 +219,6 @@ uam_clock *uam_machine_clock(uam_machine *m)
     return &m->clock;
 }
 
-/* Whether a hart of the machine has run: translated code, the interleaving and every
- * hart's instruments are fixed from then on. */
-static bool machine_ran(const uam_machine *m)
-{
-    for (uint32_t i = 0; i < m->nharts; i++)
-        if (m->harts[i]->cpu->model_fixed)
-            return true;
-    return false;
-}
-
 /* A hart's processor and executor, allocated together (the run loop and the JIT reach
  * both on every block), in an allocation that begins a page, the processor
  * HART_CORE_OFFSET bytes into it. Not at the page's start: the processor's first bytes,
@@ -283,11 +277,6 @@ uam_hart *uam_machine_add_hart(uam_machine *m, const char *name, const uam_isa *
         return NULL;
     }
     uam_hart *first = uam_machine_first_hart(m);
-    if (first && machine_ran(m)) {
-        uam_log(UAM_LOG_ERROR, "machine", "placing hart %s \"%s\" in %s: the machine has run; "
-                "harts are placed before the first run", isa->name, name ? name : "", mname);
-        return NULL;
-    }
     if (first && uam_exec_instrumented(first->exec)) {
         uam_log(UAM_LOG_ERROR, "machine", "placing hart %s \"%s\" in %s: its harts have "
                 "instruments (hooks, observers, passes, coverage, history); place every hart "
@@ -605,14 +594,12 @@ uam_status uam_machine_remove_device(uam_machine *m, uam_device *dev)
     return UAM_OK;
 }
 
-void uam_machine_reset(uam_machine *m, uint64_t entry)
+uam_status uam_machine_reset(uam_machine *m, uint64_t entry)
 {
-    if (m->world->phase == UAM_SEAL_OPEN) {
-        /* TEMPORARY (stage 4b): a board that ends its build with a reset, or a unit test
-         * that does not seal: what sealing would do for this machine first, as the
-         * machine was joined before its first reset; sealing then does not reset it. */
-        uam_machine_join(m);
-        m->reset_before_seal = true;
+    if (!uam_world_sealed(m->world)) {
+        uam_log(UAM_LOG_ERROR, "machine", "resetting %s: its world is not sealed (uam_world_seal "
+                "performs the first reset)", uam_machine_name(m));
+        return UAM_ERR_INVALID;
     }
     m->reset_pc = entry;
     uam_exec *c = m->nharts ? ctl(m) : NULL;
@@ -637,6 +624,7 @@ void uam_machine_reset(uam_machine *m, uint64_t entry)
         for (uint32_t i = 0; i < m->nharts; i++)
             m->harts[i]->cpu->isa->reset(m->harts[i]->cpu, entry);
     }
+    return UAM_OK;
 }
 
 unsigned uam_machine_ncpus(const uam_machine *m) { return m->nharts; }
@@ -681,6 +669,11 @@ uam_machine_reset_hook uam_machine_get_reset_hook(const uam_machine *m, void **c
 
 uam_stop_reason uam_machine_run(uam_machine *m, uint64_t max_insns)
 {
+    if (!uam_world_sealed(m->world)) {
+        uam_log(UAM_LOG_ERROR, "machine", "running %s: its world is not sealed (uam_world_seal)",
+                uam_machine_name(m));
+        return UAM_STOP_ERROR;
+    }
     return uam_exec_run(ctl(m), max_insns);
 }
 

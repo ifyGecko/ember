@@ -96,9 +96,8 @@ extern const uam_mcs51_config uam_mcs51_cip51_ref;  /* 256 B RAM, 23 sources (EI
                                                      * banking from 0x8000 */
 
 /* Select the CPU model of an 8051 hart. Takes effect at the next reset; set before sealing.
- * Returns UAM_ERR_INVALID if hart is not an 8051 hart, cfg is malformed, or the hart has
- * run in a world not sealed [TEMPORARY (stage 4b)]; UAM_ERR_SEALED once the world is sealed
- * (the model stands). */
+ * Returns UAM_ERR_INVALID if hart is not an 8051 hart or cfg is malformed; UAM_ERR_SEALED
+ * once the world is sealed (the model stands). */
 uam_status uam_mcs51_configure(uam_hart *hart, const uam_mcs51_config *cfg);
 /* The model in effect, or NULL if hart is not an 8051 hart. */
 const uam_mcs51_config *uam_mcs51_config_of(uam_hart *hart);

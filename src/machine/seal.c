@@ -432,24 +432,6 @@ uam_clock *uam_device_clock(const uam_device *dev)
     return uam_machine_clock(m);
 }
 
-/* Phase 3 for one machine, the links aside: its joins not carried out yet, kind by kind,
- * in the order recorded within a kind. */
-static uam_status machine_connect(uam_machine *m)
-{
-    uam_status st = UAM_OK;
-    for (unsigned kind = 0; kind < UAM_JOIN_KINDS; kind++)
-        for (uint32_t k = 0; k < m->n_joins; k++) {
-            uam_join *j = &m->joins[k];
-            if (!j->done && j->kind == kind) {
-                uam_status s = join_do(j);
-                if (st == UAM_OK)
-                    st = s;
-            }
-        }
-    m->joined = true;
-    return st;
-}
-
 /* Phase 4 for one machine: the seal op of every brick placed since the last time. */
 static void machine_seal_ops(uam_machine *m)
 {
@@ -458,16 +440,6 @@ static void machine_seal_ops(uam_machine *m)
             b->type->seal(b);
         m->sealed_upto = b;
     }
-}
-
-uam_status uam_machine_join(uam_machine *m)
-{
-    uam_seal_phase was = m->world->phase;
-    m->world->phase = UAM_SEAL_JOINING;
-    uam_status st = machine_connect(m);
-    machine_seal_ops(m);
-    m->world->phase = was;
-    return st;
 }
 
 /* ---- sealing --------------------------------------------------------------------------- */
@@ -566,8 +538,7 @@ uam_status uam_world_seal(uam_world *w)
     /* 7. Reset: each machine at its reset address, the first reset it sees. */
     for (unsigned i = 0; i < w->n; i++) {
         uam_machine *m = w->machines[i];
-        if (!m->reset_before_seal)
-            uam_machine_reset(m, m->reset_pc);
+        uam_machine_reset(m, m->reset_pc);
     }
     return UAM_OK;
 }

@@ -3,8 +3,11 @@
  * an order that does not depend on the order of the calls, fit (uam/brick.h) and the
  * world's rules each refusing with a line that names both bricks, every refusal of one
  * sealing reported, a refused world joining nothing, every placement of a hart and every
- * join refused after sealing, a line's level reaching its sink at sealing, a device's
- * clock, and the CPU model setters of every ISA that has one refused after sealing.
+ * join and every device refused after sealing, a machine of a world not sealed neither
+ * resetting nor running, a line's level reaching its sink at sealing, a device's clock,
+ * every join form (named maps, a ROM device, a hart's line) and run-time decoding, a load
+ * through a hart not reset refused and an image placed after the reset, and the CPU model
+ * setters of every ISA that has one refused after sealing.
  */
 #include <stdio.h>
 #include <stdlib.h>
@@ -528,7 +531,38 @@ static void test_after(void)
     st = uam_world_seal(uam_machine_world(m));
     log = log_release();
     refused_after(st, log, "sealing", "sealing the world");
-    CHECK(uam_machine_nharts(m) == 1 && !uam_space_region(as, "a"), "nothing placed or joined");
+    log_capture();
+    probe *late = probe_new(m, "late");
+    log = log_release();
+    refused_after(late ? UAM_OK : UAM_ERR_SEALED, log, "a device", "placing device");
+    CHECK(strstr(log, "\"late\""), "the line names it: %s", log);
+    CHECK(uam_machine_nharts(m) == 1 && !uam_space_region(as, "a") && !uam_machine_find(m, "late"),
+          "nothing placed or joined");
+    tm_free(m);
+}
+
+/* ---- a machine of a world not sealed neither resets nor runs -------------------------- */
+
+static void test_unsealed(void)
+{
+    uam_machine *m = tm_new(&uam_isa_rv32);
+    events[0] = 0;
+    probe_new(m, "a");
+    log_capture();
+    uam_status st = uam_machine_reset(m, 0x1000);
+    const char *log = log_release();
+    CHECK(st == UAM_ERR_INVALID && count_lines(log, "\n") == 1 && strstr(log, "not sealed"),
+          "a reset refused: %s", log);
+    CHECK(!strstr(events, "reset") && !strstr(events, "seal"), "nothing reset, nothing sealed: %s",
+          events);
+    log_capture();
+    uam_stop_reason r = uam_machine_run(m, 10);
+    log = log_release();
+    CHECK(r == UAM_STOP_ERROR && count_lines(log, "\n") == 1 && strstr(log, "not sealed"),
+          "a run refused: %s", log);
+    CHECK(uam_hart_icount(uam_machine_hart(m, 0)) == 0, "no instruction ran");
+    CHECK(tm_seal(m) && strstr(events, "reset"), "sealing resets it, once: %s", events);
+    CHECK(uam_machine_reset(m, 0x1000) == UAM_OK, "and from then on a reset is taken");
     tm_free(m);
 }
 
@@ -693,6 +727,7 @@ int main(void)
     test_fit_rules();
     test_refused();
     test_after();
+    test_unsealed();
     test_joins();
     test_models();
     printf("test_seal: %d checks, %d failed\n", n_checks, n_failed);

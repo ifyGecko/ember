@@ -274,8 +274,7 @@ typedef struct uam_cpu {
      * restored the state (keep what came with it) from one that moved the pc (pc_moved). */
     uint32_t              restores;
     /* Set when the processor's world is sealed (uam/world.h): from then on the CPU model,
-     * which decides what the lifter emits, is fixed (uam_cpu_model_check). The executor
-     * sets it too when it first runs the processor of a world not sealed. */
+     * which decides what the lifter emits, is fixed (uam_cpu_model_check). */
     bool                  model_fixed;
     /* The processors of one machine form a ring through next_hart (a lone one points at
      * itself), for what an instruction does to every processor of its machine (a TLB
@@ -424,8 +423,7 @@ void uam_cpu_set_pc(uam_cpu *cpu, uint64_t pc);
 /* For an ISA's CPU model setter (uam_<isa>_configure and the like), before it changes
  * anything: UAM_OK until the processor's world is sealed. From then on translated code
  * reflects the model, so the setter must fail: this logs one "fit:" error naming the hart
- * and `setter` and returns UAM_ERR_SEALED. (A processor that runs in a world not sealed
- * has its model fixed at its first run: UAM_ERR_INVALID then.) */
+ * and `setter` and returns UAM_ERR_SEALED. */
 uam_status uam_cpu_model_check(const uam_cpu *cpu, const char *setter);
 
 /* Side-effect-free read of guest memory (instruction bits for tval, debugger). */

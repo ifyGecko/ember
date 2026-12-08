@@ -82,9 +82,8 @@ extern const uam_avr_config uam_avr_xt_ref;     /* AVRxt, 48 KiB flash, SRAM to 
 extern const uam_avr_config uam_avr_rc_ref;     /* AVRrc, 4 KiB flash, SRAM to 0x013F */
 
 /* Select the CPU model of an AVR hart. Takes effect at the next reset; set before sealing.
- * Returns UAM_ERR_INVALID if hart is not an AVR hart, cfg is malformed, or the hart has run
- * in a world not sealed [TEMPORARY (stage 4b)]; UAM_ERR_SEALED once the world is sealed (the
- * model stands). */
+ * Returns UAM_ERR_INVALID if hart is not an AVR hart or cfg is malformed; UAM_ERR_SEALED
+ * once the world is sealed (the model stands). */
 uam_status uam_avr_configure(uam_hart *hart, const uam_avr_config *cfg);
 /* The model in effect, or NULL if hart is not an AVR hart. */
 const uam_avr_config *uam_avr_config_of(uam_hart *hart);

@@ -138,9 +138,8 @@ extern const uam_xtensa_config uam_xtensa_lx6;    /* LX6 as configured in the ES
 extern const uam_xtensa_config uam_xtensa_lx7;    /* LX7 as configured in the ESP32-S3 */
 
 /* Select the CPU model of an Xtensa hart. Takes effect at the next reset; set before
- * sealing. Returns UAM_ERR_INVALID if hart is not an Xtensa hart, the configuration is
- * inconsistent, or the hart has run in a world not sealed [TEMPORARY (stage 4b)];
- * UAM_ERR_SEALED once the world is sealed (the model stands). */
+ * sealing. Returns UAM_ERR_INVALID if hart is not an Xtensa hart or the configuration is
+ * inconsistent; UAM_ERR_SEALED once the world is sealed (the model stands). */
 uam_status uam_xtensa_configure(uam_hart *hart, const uam_xtensa_config *cfg);
 /* The model in effect, or NULL if hart is not an Xtensa hart. */
 const uam_xtensa_config *uam_xtensa_config_of(uam_hart *hart);

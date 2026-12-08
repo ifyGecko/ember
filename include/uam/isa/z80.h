@@ -57,17 +57,16 @@ extern const uam_z80_config uam_z80_nmos_ref;   /* the NMOS Z80 */
 extern const uam_z80_config uam_z80_cmos_ref;   /* the CMOS Z80 (Z84C00) */
 
 /* Select the CPU model of a Z80 hart. Takes effect at the next reset; set before sealing.
- * Returns UAM_ERR_INVALID if hart is not a Z80 hart, or the hart has run in a world not
- * sealed [TEMPORARY (stage 4b)]; UAM_ERR_SEALED once the world is sealed (the model stands). */
+ * Returns UAM_ERR_INVALID if hart is not a Z80 hart; UAM_ERR_SEALED once the world is
+ * sealed (the model stands). */
 uam_status uam_z80_configure(uam_hart *hart, const uam_z80_config *cfg);
 /* The model in effect, or NULL if hart is not a Z80 hart. */
 const uam_z80_config *uam_z80_config_of(uam_hart *hart);
 
 /* The board's port address decoding: the core ANDs every port address with mask
  * (0xFFFF, the default: all 16 bits; 0x00FF: the low byte only). Set it before sealing
- * (part of the model). UAM_ERR_INVALID if hart is not a Z80 hart, or has run in a world not
- * sealed [TEMPORARY (stage 4b)] (translated code holds the mask); UAM_ERR_SEALED once the
- * world is sealed. */
+ * (part of the model). UAM_ERR_INVALID if hart is not a Z80 hart; UAM_ERR_SEALED once the
+ * world is sealed (translated code holds the mask). */
 uam_status uam_z80_set_io_decode(uam_hart *hart, uint16_t mask);
 
 /* Interrupt acknowledge: byte n (0, then 1 and 2 for an IM 0 CALL) the device on the data

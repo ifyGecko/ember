@@ -101,9 +101,8 @@ extern const uam_pic_config uam_pic_enhanced_ref;  /* 32K words (as PIC16F19197)
 extern const uam_pic_config uam_pic18_ref;         /* 64 KiB (as PIC18F4620), XINST off */
 
 /* Select the CPU model of a PIC hart. Takes effect at the next reset; set before sealing.
- * Returns UAM_ERR_INVALID if hart is not a PIC hart, cfg is malformed, or the hart has run
- * in a world not sealed [TEMPORARY (stage 4b)]; UAM_ERR_SEALED once the world is sealed (the
- * model stands). */
+ * Returns UAM_ERR_INVALID if hart is not a PIC hart or cfg is malformed; UAM_ERR_SEALED
+ * once the world is sealed (the model stands). */
 uam_status uam_pic_configure(uam_hart *hart, const uam_pic_config *cfg);
 /* The model in effect, or NULL if hart is not a PIC hart. */
 const uam_pic_config *uam_pic_config_of(uam_hart *hart);
