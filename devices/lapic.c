@@ -484,7 +484,14 @@ static void lapic_destroy(uam_brick *brick)
 {
     uam_device *d = uam_device_of(brick);
     lapic *a = from_dev(d);
-    uam_clock_cancel(a->clock, &a->timer);
+    if (a->clock)   /* no clock: never sealed, never armed */
+        uam_clock_cancel(a->clock, &a->timer);
+}
+
+/* The timer counts on the device's clock: its machine's unless the board set another. */
+static void lapic_seal(uam_brick *brick)
+{
+    from_dev(uam_device_of(brick))->clock = uam_device_clock(uam_device_of(brick));
 }
 
 static void lapic_save(uam_brick *brick, uam_state_writer *w)
@@ -540,7 +547,8 @@ static void lapic_restore(uam_brick *brick, uam_state_reader *rd)
 }
 
 static const uam_device_ops lapic_ops = {
-    .brick = { .kind = UAM_KIND_DEVICE, .type = "x86,xapic", .reset = lapic_reset,
+    .brick = { .kind = UAM_KIND_DEVICE, .type = "x86,xapic", .seal = lapic_seal,
+               .reset = lapic_reset,
                .save = lapic_save, .restore = lapic_restore, .destroy = lapic_destroy },
     .impl_min = 4, .impl_max = 4, .read = lapic_read, .write = lapic_write,
 };
@@ -551,7 +559,6 @@ uam_device *uam_lapic_create(uam_machine *m, const char *name, uint64_t tick_hz,
     lapic *a = uam_device_new(m, name, sizeof(*a), &lapic_ops);
     if (!a)
         return NULL;
-    a->clock = uam_machine_clock(m);
     a->tick_hz = tick_hz ? tick_hz : 1000000000u;
     a->bus_hz = bus_hz ? bus_hz : 100000000u;
     a->id = apic_id;
@@ -560,7 +567,6 @@ uam_device *uam_lapic_create(uam_machine *m, const char *name, uint64_t tick_hz,
     uam_signal_init(&a->smi);
     uam_signal_init(&a->init);
     uam_timer_init(&a->timer, timer_fired, a);
-    lapic_reset(&a->dev.brick, UAM_RESET_SYSTEM);
     return &a->dev;
 }
 

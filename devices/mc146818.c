@@ -337,8 +337,16 @@ static void rtc_destroy(uam_brick *brick)
 {
     uam_device *d = uam_device_of(brick);
     rtc *r = from_dev(d);
+    if (!r->clock)   /* never sealed, never armed */
+        return;
     uam_clock_cancel(r->clock, &r->periodic);
     uam_clock_cancel(r->clock, &r->second);
+}
+
+/* The time runs on the device's clock: its machine's unless the board set another. */
+static void rtc_seal(uam_brick *brick)
+{
+    from_dev(uam_device_of(brick))->clock = uam_device_clock(uam_device_of(brick));
 }
 
 static void rtc_save(uam_brick *brick, uam_state_writer *w)
@@ -372,7 +380,8 @@ static void rtc_restore(uam_brick *brick, uam_state_reader *rd)
 }
 
 static const uam_device_ops rtc_ops = {
-    .brick = { .kind = UAM_KIND_DEVICE, .type = "pc,rtc-cmos", .reset = rtc_reset,
+    .brick = { .kind = UAM_KIND_DEVICE, .type = "pc,rtc-cmos", .seal = rtc_seal,
+               .reset = rtc_reset,
                .save = rtc_save, .restore = rtc_restore, .destroy = rtc_destroy },
     .impl_min = 1, .impl_max = 1, .read = bank0_read, .write = bank0_write,
 };
@@ -389,7 +398,6 @@ uam_device *uam_mc146818_create(uam_machine *m, const char *name, uint64_t tick_
     if (!r)
         return NULL;
     uam_device_init(&r->bank1, &bank1_ops, uam_brick_name(&r->dev.brick));
-    r->clock = uam_machine_clock(m);
     r->tick_hz = tick_hz ? tick_hz : 1000000000u;
     r->epoch = epoch;
     uam_signal_init(&r->irq);

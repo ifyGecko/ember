@@ -154,8 +154,14 @@ static void ctc_destroy(uam_brick *brick)
 {
     uam_device *d = uam_device_of(brick);
     z80_ctc *t = to_ctc(d);
-    for (unsigned i = 0; i < 4; i++)
+    for (unsigned i = 0; t->clock && i < 4; i++)   /* no clock: never sealed, never armed */
         uam_clock_cancel(t->clock, &t->ch[i].t);
+}
+
+/* The channels count on the device's clock: its machine's unless the board set another. */
+static void ctc_seal(uam_brick *brick)
+{
+    to_ctc(uam_device_of(brick))->clock = uam_device_clock(uam_device_of(brick));
 }
 
 static void ctc_save(uam_brick *brick, uam_state_writer *w)
@@ -197,7 +203,8 @@ static void ctc_restore(uam_brick *brick, uam_state_reader *r)
 }
 
 static const uam_device_ops ctc_ops = {
-    .brick = { .kind = UAM_KIND_DEVICE, .type = "zilog,z80-ctc", .reset = ctc_reset,
+    .brick = { .kind = UAM_KIND_DEVICE, .type = "zilog,z80-ctc", .seal = ctc_seal,
+               .reset = ctc_reset,
                .save = ctc_save, .restore = ctc_restore, .destroy = ctc_destroy },
     .impl_min = 1, .impl_max = 1, .read = ctc_read, .peek = ctc_read, .write = ctc_write,
 };
@@ -207,7 +214,6 @@ uam_device *uam_z80_ctc_create(uam_machine *m, const char *name)
     z80_ctc *t = uam_device_new(m, name, sizeof(*t), &ctc_ops);
     if (!t)
         return NULL;
-    t->clock = uam_machine_clock(m);
     static void (*const fns[4])(void *) = { fired0, fired1, fired2, fired3 };
     for (unsigned i = 0; i < 4; i++) {
         uam_timer_init(&t->ch[i].t, fns[i], t);

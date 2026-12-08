@@ -210,7 +210,17 @@ static void tm_destroy(uam_brick *brick)
 {
     uam_device *d = uam_device_of(brick);
     m51timer *m = to_t(d);
-    uam_clock_cancel(m->clock, &m->t);
+    if (m->clock)   /* no clock: never sealed, never armed */
+        uam_clock_cancel(m->clock, &m->t);
+}
+
+/* The timers count on the device's clock (its machine's unless the board set another),
+ * from the time of sealing. */
+static void tm_seal(uam_brick *brick)
+{
+    m51timer *m = to_t(uam_device_of(brick));
+    m->clock = uam_device_clock(uam_device_of(brick));
+    m->last = uam_clock_now(m->clock);
 }
 
 static void tm_save(uam_brick *brick, uam_state_writer *w)
@@ -240,7 +250,8 @@ static void tm_restore(uam_brick *brick, uam_state_reader *r)
 }
 
 static const uam_device_ops tm_ops = {
-    .brick = { .kind = UAM_KIND_DEVICE, .type = "uam,mcs51-timer", .reset = tm_reset,
+    .brick = { .kind = UAM_KIND_DEVICE, .type = "uam,mcs51-timer", .seal = tm_seal,
+               .reset = tm_reset,
                .save = tm_save, .restore = tm_restore, .destroy = tm_destroy },
     .impl_min = 1, .impl_max = 1, .read = tm_read, .peek = tm_peek, .write = tm_write,
 };
@@ -250,12 +261,10 @@ uam_device *uam_mcs51_timer_create(uam_machine *m, const char *name)
     m51timer *t = uam_device_new(m, name, sizeof(*t), &tm_ops);
     if (!t)
         return NULL;
-    t->clock = uam_machine_clock(m);
     uam_timer_init(&t->t, fired, t);
     for (unsigned k = 0; k < 4; k++)
         uam_signal_init(&t->irq[k]);
     t->pin[0] = t->pin[1] = 1;
-    t->last = uam_clock_now(t->clock);
     return &t->dev;
 }
 

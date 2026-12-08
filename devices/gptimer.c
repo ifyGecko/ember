@@ -108,7 +108,14 @@ static void gpt_destroy(uam_brick *brick)
 {
     uam_device *d = uam_device_of(brick);
     gptimer *g = to_gpt(d);
-    uam_clock_cancel(g->clock, &g->t);
+    if (g->clock)   /* no clock: never sealed, never armed */
+        uam_clock_cancel(g->clock, &g->t);
+}
+
+/* The timer counts on the device's clock: its machine's unless the board set another. */
+static void gpt_seal(uam_brick *brick)
+{
+    to_gpt(uam_device_of(brick))->clock = uam_device_clock(uam_device_of(brick));
 }
 
 static void gpt_save(uam_brick *brick, uam_state_writer *w)
@@ -136,7 +143,8 @@ static void gpt_restore(uam_brick *brick, uam_state_reader *r)
 }
 
 static const uam_device_ops gpt_ops = {
-    .brick = { .kind = UAM_KIND_DEVICE, .type = "uam,gptimer", .reset = gpt_reset,
+    .brick = { .kind = UAM_KIND_DEVICE, .type = "uam,gptimer", .seal = gpt_seal,
+               .reset = gpt_reset,
                .save = gpt_save, .restore = gpt_restore, .destroy = gpt_destroy },
     .impl_min = 4, .impl_max = 4, .read = gpt_read, .peek = gpt_read, .write = gpt_write,
     .write_masked = gpt_write_masked,
@@ -147,7 +155,6 @@ uam_device *uam_gptimer_create(uam_machine *m, const char *name)
     gptimer *g = uam_device_new(m, name, sizeof(*g), &gpt_ops);
     if (!g)
         return NULL;
-    g->clock = uam_machine_clock(m);
     uam_timer_init(&g->t, fired, g);
     uam_signal_init(&g->irq);
     return &g->dev;

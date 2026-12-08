@@ -273,8 +273,14 @@ static void hpet_destroy(uam_brick *brick)
 {
     uam_device *d = uam_device_of(brick);
     hpet *h = from_dev(d);
-    for (unsigned i = 0; i < UAM_HPET_TIMERS; i++)
+    for (unsigned i = 0; h->clock && i < UAM_HPET_TIMERS; i++)   /* no clock: never sealed */
         uam_clock_cancel(h->clock, &h->tm[i].t);
+}
+
+/* The counter runs on the device's clock: its machine's unless the board set another. */
+static void hpet_seal(uam_brick *brick)
+{
+    from_dev(uam_device_of(brick))->clock = uam_device_clock(uam_device_of(brick));
 }
 
 static void hpet_save(uam_brick *brick, uam_state_writer *w)
@@ -318,7 +324,8 @@ static void hpet_restore(uam_brick *brick, uam_state_reader *r)
 }
 
 static const uam_device_ops hpet_ops = {
-    .brick = { .kind = UAM_KIND_DEVICE, .type = "ia-pc,hpet", .reset = hpet_reset,
+    .brick = { .kind = UAM_KIND_DEVICE, .type = "ia-pc,hpet", .seal = hpet_seal,
+               .reset = hpet_reset,
                .save = hpet_save, .restore = hpet_restore, .destroy = hpet_destroy },
     .impl_min = 4, .impl_max = 8, .read = hpet_read, .write = hpet_write,
 };
@@ -328,7 +335,6 @@ uam_device *uam_hpet_create(uam_machine *m, const char *name, uint64_t tick_hz)
     hpet *h = uam_device_new(m, name, sizeof(*h), &hpet_ops);
     if (!h)
         return NULL;
-    h->clock = uam_machine_clock(m);
     h->tick_hz = tick_hz ? tick_hz : 1000000000u;
     for (unsigned i = 0; i < UAM_HPET_TIMERS; i++) {
         h->tm[i].h = h;
@@ -336,7 +342,6 @@ uam_device *uam_hpet_create(uam_machine *m, const char *name, uint64_t tick_hz)
         h->tm[i].line = -1;
         uam_timer_init(&h->tm[i].t, timer_fired, &h->tm[i]);
     }
-    hpet_reset(&h->dev.brick, UAM_RESET_SYSTEM);
     return &h->dev;
 }
 

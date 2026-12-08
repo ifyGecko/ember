@@ -305,7 +305,14 @@ static void pit_destroy(uam_brick *brick)
 {
     uam_device *d = uam_device_of(brick);
     i8254 *p = from_dev(d);
-    uam_clock_cancel(p->clock, &p->timer);
+    if (p->clock)   /* no clock: never sealed, never armed */
+        uam_clock_cancel(p->clock, &p->timer);
+}
+
+/* The counters count on the device's clock: its machine's unless the board set another. */
+static void pit_seal(uam_brick *brick)
+{
+    from_dev(uam_device_of(brick))->clock = uam_device_clock(uam_device_of(brick));
 }
 
 static void pit_save(uam_brick *brick, uam_state_writer *w)
@@ -350,7 +357,8 @@ static void pit_restore(uam_brick *brick, uam_state_reader *r)
 }
 
 static const uam_device_ops pit_ops = {
-    .brick = { .kind = UAM_KIND_DEVICE, .type = "pc,8254-pit", .reset = pit_reset,
+    .brick = { .kind = UAM_KIND_DEVICE, .type = "pc,8254-pit", .seal = pit_seal,
+               .reset = pit_reset,
                .save = pit_save, .restore = pit_restore, .destroy = pit_destroy },
     .impl_min = 1, .impl_max = 1, .read = pit_read, .write = pit_write,
 };
@@ -365,7 +373,6 @@ uam_device *uam_i8254_create(uam_machine *m, const char *name, uint64_t tick_hz)
     if (!p)
         return NULL;
     uam_device_init(&p->p61, &p61_ops, uam_brick_name(&p->dev.brick));
-    p->clock = uam_machine_clock(m);
     p->tick_hz = tick_hz ? tick_hz : 1000000000u;
     uam_signal_init(&p->irq);
     uam_timer_init(&p->timer, timer_fired, p);

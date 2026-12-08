@@ -188,7 +188,14 @@ static void pm_destroy(uam_brick *brick)
 {
     uam_device *d = uam_device_of(brick);
     acpi_pm *p = from_dev(d);
-    uam_clock_cancel(p->clock, &p->timer);
+    if (p->clock)   /* no clock: never sealed, never armed */
+        uam_clock_cancel(p->clock, &p->timer);
+}
+
+/* The PM timer counts on the device's clock: its machine's unless the board set another. */
+static void pm_seal(uam_brick *brick)
+{
+    from_dev(uam_device_of(brick))->clock = uam_device_clock(uam_device_of(brick));
 }
 
 static void pm_save(uam_brick *brick, uam_state_writer *w)
@@ -218,7 +225,8 @@ static void pm_restore(uam_brick *brick, uam_state_reader *r)
 }
 
 static const uam_device_ops pm_ops = {
-    .brick = { .kind = UAM_KIND_DEVICE, .type = "acpi,pm-registers", .reset = pm_reset,
+    .brick = { .kind = UAM_KIND_DEVICE, .type = "acpi,pm-registers", .seal = pm_seal,
+               .reset = pm_reset,
                .save = pm_save, .restore = pm_restore, .destroy = pm_destroy },
     .read = pm_read, .write = pm_write,
 };
@@ -234,7 +242,6 @@ uam_device *uam_acpi_pm_create(uam_machine *m, const char *name, uint64_t tick_h
     acpi_pm *p = uam_device_new(m, name, sizeof(*p), &pm_ops);
     if (!p)
         return NULL;
-    p->clock = uam_machine_clock(m);
     p->tick_hz = tick_hz ? tick_hz : 1000000000u;
     p->lay = *layout;
     if (p->lay.gpe0 == UAM_ACPI_PM_ABSENT)
