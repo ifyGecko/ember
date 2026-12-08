@@ -1,8 +1,8 @@
 /*
  * ext_id.c - the identification block of the "ext-mips" board: one hardware component,
- * one file. It includes only ember's device-side interfaces (never the CPU, the machine
- * or the board); what it needs from the board arrives as a parameter of its create
- * function.
+ * one file. It includes only ember's device-side interfaces (never the CPU or the board);
+ * its create function places it in the machine it is given, and what it needs from the
+ * board arrives as a parameter of that function.
  *
  *   0x0  ID       read-only: the value the board gave
  *   0x4  SCRATCH  read/write, cleared by a reset
@@ -68,12 +68,11 @@ static const uam_device_ops ext_id_ops = {
     .endian = UAM_ACC_BE, .impl_min = 4, .impl_max = 4, .read = id_read, .write = id_write,
 };
 
-uam_device *ext_id_create(const char *name, uint32_t id)
+uam_device *ext_id_create(uam_machine *m, const char *name, uint32_t id)
 {
-    ext_id *s = calloc(1, sizeof(*s));
+    ext_id *s = uam_device_new(m, name, sizeof(*s), &ext_id_ops);
     if (!s)
         return NULL;
-    uam_device_init(&s->dev, &ext_id_ops, name);
     s->id = id;
     return &s->dev;
 }

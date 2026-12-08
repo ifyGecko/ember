@@ -8,8 +8,8 @@
  * (-o banner=TEXT), a named image slot (--image rom=FILE, loaded at the reset vector) and
  * a monitor command of the board's own ("ext-id", for uam-run --monitor).
  *
- * The board wires: it creates the processor, maps memory, places images, instantiates
- * devices and connects their lines. Device behaviour lives in the device files.
+ * The board wires: it creates its machine and processor, maps memory, places images,
+ * creates devices in the machine and connects their lines. Device behaviour lives in the device files.
  */
 #include <stdio.h>
 #include <stdlib.h>
@@ -21,6 +21,7 @@
 #include "uam/isa/mips32.h"
 #include "uam/loader.h"
 #include "uam/monitor.h"
+#include "uam/world.h"
 
 #include "ext_board.h"
 #include "ext_id.h"
@@ -32,14 +33,12 @@
 #define ID_PHYS    UINT64_C(0x1fd00100)
 #define ROM_PHYS   UINT64_C(0x1fc00000)
 
-static uam_status attach(uam_machine *m, uam_device *dev, uint64_t base, uint64_t size)
+/* Maps a device just created in m (NULL: its creation failed, the reason logged). */
+static uam_status map(uam_machine *m, uam_device *dev, uint64_t base, uint64_t size)
 {
     if (!dev)
-        return UAM_ERR_NOMEM;
-    uam_status st = uam_machine_add_device(m, dev);
-    if (st != UAM_OK)
-        return st;
-    return uam_space_map_device(uam_machine_space(m), dev->brick.name, base, size, dev);
+        return UAM_ERR_INVALID;
+    return uam_space_map_device(uam_machine_space(m), uam_brick_name(&dev->brick), base, size, dev);
 }
 
 /* "ext-id [scratch VALUE]" in the monitor: the ID block's registers, and the scratch
@@ -63,9 +62,12 @@ static void cmd_ext_id(uam_monitor_call *c, void *ctx)
     uam_monitor_field(c, "scratch", "0x%08x", (unsigned)ext_id_scratch(id));
 }
 
-static uam_status build(uam_machine *m, const uam_board_config *cfg)
+static uam_status build(uam_world *w, const uam_board_config *cfg)
 {
-    uam_status st = uam_machine_init(m, &uam_isa_mips32be);
+    uam_machine *m = uam_machine_new(w, "main");
+    if (!m)
+        return UAM_ERR_NOMEM;
+    uam_status st = uam_machine_add_harts(m, &uam_isa_mips32be, 1);
     if (st != UAM_OK)
         return st;
     uam_machine_set_board_name(m, "ext-mips");
@@ -82,21 +84,19 @@ static uam_status build(uam_machine *m, const uam_board_config *cfg)
         return st;
 
     /* Everything in the peripheral block that is not modelled reads as zero. */
-    uam_device *gaps = uam_unimp_create("periph", PERIPH);
+    uam_device *gaps = uam_unimp_create(m, "periph", PERIPH);
     if (!gaps)
-        return UAM_ERR_NOMEM;
-    if ((st = uam_machine_add_device(m, gaps)) != UAM_OK)
-        return st;
+        return UAM_ERR_INVALID;
     st = uam_space_map_device_ex(space, "periph", PERIPH, 0x10000, gaps,
                                  &(uam_map_attrs){ .prio = UAM_PRIO_BACKGROUND });
     if (st != UAM_OK)
         return st;
 
-    uam_device *uart = uam_uart16550_create_unplaced("uart0", cfg->console);
-    if ((st = attach(m, uart, UART_PHYS, 8)) != UAM_OK
-        || (st = attach(m, uam_test_finisher_create_unplaced("test", uam_machine_stop_cb, m), TEST_PHYS, 0x10))
+    uam_device *uart = uam_uart16550_create(m, "uart0", cfg->console);
+    if ((st = map(m, uart, UART_PHYS, 8)) != UAM_OK
+        || (st = map(m, uam_test_finisher_create(m, "test", uam_machine_stop_cb, m), TEST_PHYS, 0x10))
                != UAM_OK
-        || (st = attach(m, ext_id_create("id", 0x45585431 /* "EXT1" */), ID_PHYS, EXT_ID_SIZE)) != UAM_OK)
+        || (st = map(m, ext_id_create(m, "id", 0x45585431 /* "EXT1" */), ID_PHYS, EXT_ID_SIZE)) != UAM_OK)
         return st;
     st = uam_monitor_offer_command(m, "ext-id", "[scratch VALUE]",
                                    "the ID block: its ID, and its scratch register (set it)",
@@ -126,5 +126,5 @@ static uam_status build(uam_machine *m, const uam_board_config *cfg)
 const uam_board ext_board_mips = {
     .name = "ext-mips",
     .description = "out-of-tree example: MIPS32 BE, mips-ref-like map",
-    .build_machine = build,
+    .build = build,
 };
