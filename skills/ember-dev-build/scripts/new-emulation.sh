@@ -318,7 +318,9 @@ static void watchdog_reset(void *ctx, uam_hart *hart, unsigned kind)
                               uam_machine_hart(m, 0), UAM_AVR32_IRQ_INT0 + l)) != UAM_OK)
             return st;
     uam_avr32_set_autovector(uam_machine_hart(m, 0), uam_avr32_intc_autovector, intc);
-    uam_signal_connect(uam_avr32_compare_line(uam_machine_hart(m, 0)), uam_avr32_intc_input, intc, 0);
+    if ((st = uam_connect_hart(uam_machine_hart(m, 0), uam_avr32_compare_line(uam_machine_hart(m, 0)),
+                               uam_avr32_intc_input, intc, 0)) != UAM_OK)
+        return st;
 ';;
     pic)
         model_of pic18 baseline mid enhanced pic18
@@ -440,9 +442,11 @@ static void core_reset(void *ctx, uam_pic_reset_cause cause)
     if ((st = attach(m, intc, BOARD_INTC_BASE, UAM_PIC32_INTC_SIZE)) != UAM_OK)
         return st;
     uam_pic32_intc_set_eic(intc, uam_mips_eic_input, uam_machine_hart(m, 0));
-    uam_signal_connect(uam_mips_timer_line(uam_machine_hart(m, 0)), uam_pic32_intc_input, intc, 0);
-    uam_signal_connect(uam_mips_swint_line(uam_machine_hart(m, 0), 0), uam_pic32_intc_input, intc, 1);
-    uam_signal_connect(uam_mips_swint_line(uam_machine_hart(m, 0), 1), uam_pic32_intc_input, intc, 2);
+    uam_hart *h0 = uam_machine_hart(m, 0);
+    if ((st = uam_connect_hart(h0, uam_mips_timer_line(h0), uam_pic32_intc_input, intc, 0)) != UAM_OK
+        || (st = uam_connect_hart(h0, uam_mips_swint_line(h0, 0), uam_pic32_intc_input, intc, 1)) != UAM_OK
+        || (st = uam_connect_hart(h0, uam_mips_swint_line(h0, 1), uam_pic32_intc_input, intc, 2)) != UAM_OK)
+        return st;
 "
         DEVICE_NOTE="
      * A stand-in timer while the part's own is not modelled: uam/dev/gptimer.h.";;

@@ -276,8 +276,8 @@ commands, the region must be ROMD.
 The board connects every device output with `uam_connect(dev, line, sink, ctx, input)`
 (`dev`: the device whose line it is; recorded, connected at sealing, check the status). A
 line of a processor itself (the AVR32 COUNT/COMPARE request, the PIC32 core timer and
-software interrupts) is connected at once with `uam_signal_connect(line, sink, ctx, input)`.
-Inside a device, between the device and its own parts, `uam_signal_connect` stays too:
+software interrupts) is recorded the same way with `uam_connect_hart(hart, line, sink, ctx,
+input)`. Inside a device, between the device and its own parts, `uam_signal_connect` stays:
 
 | target | sink | input numbers |
 |---|---|---|
