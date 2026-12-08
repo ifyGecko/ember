@@ -100,8 +100,10 @@ static inline uam_device *uam_device_of(uam_brick *brick)
     return UAM_CONTAINER_OF(brick, uam_device, brick);
 }
 
-/* Ready a device to be placed in a machine (machine.h: uam_machine_add_device) under
- * `name`, which the device keeps pointing at. */
+/* Ready a device under `name`, which the device keeps pointing at. uam_device_new
+ * (machine.h) does this for the device it creates in a machine; a device in storage of
+ * its own that only a bus maps, never placed in a machine (a register view inside
+ * another device, a test's), is readied with this alone. */
 static inline void uam_device_init(uam_device *dev, const uam_device_ops *ops, const char *name)
 {
     dev->brick.type = &ops->brick;

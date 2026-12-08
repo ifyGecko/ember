@@ -181,13 +181,6 @@ void uam_machine_setup(uam_machine *m, uam_world *w, char *name)
     m->clock = (uam_clock){ .brick = { .type = &clock_type, .name = "clock" }, .sched = &m->sched };
 }
 
-/* TEMPORARY (stage 3b): the first hart of a machine a board's build_machine was given. */
-uam_status uam_machine_init_abi(uam_machine *m, const uam_isa *isa, const uam_abi_layout *abi)
-{
-    uam_abi_require(abi, "uam_machine_init");
-    return uam_machine_add_hart(m, "hart0", isa) ? UAM_OK : UAM_ERR_INVALID;
-}
-
 uam_space *uam_machine_space(uam_machine *m)
 {
     if (!m->space_placed) {
@@ -502,25 +495,6 @@ const uam_machine_input *uam_machine_input_at(const uam_machine *m, uint32_t i)
     return i < m->n_inputs ? &m->inputs[i] : NULL;
 }
 
-uam_status uam_machine_add_device_abi(uam_machine *m, uam_device *dev, const uam_abi_layout *abi)
-{
-    uam_abi_require(abi, "uam_machine_add_device");
-    if (!dev)
-        return UAM_ERR_INVALID;
-    if (dev->brick.type->kind != UAM_KIND_DEVICE) {
-        const uam_brick_type *t = dev->brick.type;
-        uam_log(UAM_LOG_ERROR, "machine", "placing \"%s\" (%s) as a device: its type is of kind %s",
-                dev->brick.name ? dev->brick.name : "", t->type ? t->type : "?",
-                uam_kind_name(t->kind));
-        return UAM_ERR_INVALID;
-    }
-    /* Appended, so devices reset in creation order. */
-    uam_status st = place(m, &dev->brick);
-    if (st == UAM_OK)
-        m->devices_gen++;
-    return st;
-}
-
 void *uam_device_new_abi(uam_machine *m, const char *name, size_t size,
                          const uam_device_ops *ops, const uam_abi_layout *abi)
 {
@@ -577,12 +551,6 @@ void uam_machine_reset(uam_machine *m, uint64_t entry)
             b->type->reset(b, UAM_RESET_SYSTEM);
     for (uint32_t i = 0; i < m->nharts; i++)
         m->harts[i]->cpu->isa->reset(m->harts[i]->cpu, entry);
-}
-
-uam_status uam_machine_add_cpus(uam_machine *m, unsigned count)
-{
-    const uam_hart *first = uam_machine_first_hart(m);
-    return first ? uam_machine_add_harts(m, first->cpu->isa, count) : UAM_ERR_INVALID;
 }
 
 unsigned uam_machine_ncpus(const uam_machine *m) { return m->nharts; }
@@ -1005,7 +973,7 @@ static size_t n_registered;
 uam_status uam_board_register_abi(const uam_board *board, const uam_abi_layout *abi)
 {
     uam_abi_require(abi, "uam_board_register");
-    if (!board || !board->name || (!board->build && !board->build_machine))
+    if (!board || !board->name || !board->build)
         return UAM_ERR_INVALID;
     for (size_t i = 0; i < n_registered; i++) {
         if (strcmp(registry[i]->name, board->name) == 0) {

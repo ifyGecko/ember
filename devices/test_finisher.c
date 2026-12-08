@@ -81,15 +81,3 @@ uam_device *uam_test_finisher_create(uam_machine *m, const char *name, uam_finis
     t->ctx = ctx;
     return &t->dev;
 }
-
-/* TEMPORARY (stage 3b) */
-uam_device *uam_test_finisher_create_unplaced(const char *name, uam_finish_fn finish, void *ctx)
-{
-    finisher *t = calloc(1, sizeof(*t));
-    if (!t)
-        return NULL;
-    uam_device_init(&t->dev, &test_ops, name);
-    t->finish = finish;
-    t->ctx = ctx;
-    return &t->dev;
-}

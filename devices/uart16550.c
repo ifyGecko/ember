@@ -276,17 +276,6 @@ uam_device *uam_uart16550_create_cfg(uam_machine *m, const char *name, uam_chard
     return u ? uart_setup(u, cd, cfg) : NULL;
 }
 
-/* TEMPORARY (stage 3b) */
-uam_device *uam_uart16550_create_unplaced(const char *name, uam_chardev *cd)
-{
-    static const uam_uart16550_cfg none = { 0 };
-    uart *u = calloc(1, sizeof(*u));
-    if (!u)
-        return NULL;
-    uam_device_init(&u->dev, &uart_ops, name);
-    return uart_setup(u, cd, &none);
-}
-
 uam_signal *uam_uart16550_irq_line(uam_device *d) { return &to_uart(d)->irq; }
 
 size_t uam_uart16550_feed(uam_device *d, const void *data, size_t len)

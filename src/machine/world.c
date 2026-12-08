@@ -86,12 +86,3 @@ uam_brick *uam_world_find(uam_world *w, const char *path)
     }
     return NULL;
 }
-
-/* TEMPORARY (stage 3b): the dispatch to a board's build_machine. */
-uam_status uam_board_build(const uam_board *board, uam_world *w, const uam_board_config *cfg)
-{
-    if (board->build)
-        return board->build(w, cfg);
-    uam_machine *m = uam_machine_new(w, "main");
-    return m ? board->build_machine(m, cfg) : UAM_ERR_INVALID;
-}

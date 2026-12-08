@@ -74,8 +74,7 @@ the core uses (`uam_machine_bus`, `uam_machine_sched`, `uam_machine_exec`, `uam_
 includes them; an in-tree ISA module may include `bus.h` and `sched.h` for its own processor's
 bus and clock (`cpu->bus`, `cpu->sched`: page-table walks, CPU timers); the host loop
 (`src/host/hostloop.c`) is the core's side of the host bridge; unit tests take their machines
-from `tests/unit/test_machine.h` (`tm_new`: a world of one machine and one hart; `tm_board`:
-the machine of a board's world; `tm_free`) and reach inside through the core's
+from `tests/unit/test_machine.h` (`tm_new`: a world of one machine and one hart; `tm_free`) and reach inside through the core's
 accessors. No installed header includes one of them, and they are not installed.
 
 The build holds to it: the targets outside the core (`devices/`, `boards/`, `fuzz/`, the

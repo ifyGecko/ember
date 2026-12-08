@@ -180,10 +180,6 @@ typedef struct uam_abi_layout {
  * attributed to `entry`, and returns false. */
 bool uam_abi_check(const uam_abi_layout *caller, const char *entry);
 
-/* TEMPORARY (stage 3b): uam_machine_add_hart(m, "hart0", isa), for a board's
- * build_machine. */
-uam_status uam_machine_init_abi(uam_machine *m, const uam_isa *isa, const uam_abi_layout *abi);
-#define uam_machine_init(m, isa) uam_machine_init_abi((m), (isa), UAM_ABI_LAYOUT)
 /* The machine's name, unique in its world (uam_machine_new, world.h). */
 const char *uam_machine_name(const uam_machine *m);
 /*
@@ -216,14 +212,6 @@ void *uam_device_new_abi(uam_machine *m, const char *name, size_t size,
                          const uam_device_ops *ops, const uam_abi_layout *abi);
 #define uam_device_new(m, name, size, ops) \
     uam_device_new_abi((m), (name), (size), (ops), UAM_ABI_LAYOUT)
-/*
- * TEMPORARY (stage 3b): place a device made by a create function that does not take its
- * machine. Refused, and the device stays the caller's: UAM_ERR_INVALID for a brick that
- * is not a device or a name that is not [a-z0-9_.-]+, UAM_ERR_EXISTS when the machine
- * has a brick of that name already (the error line names both).
- */
-uam_status uam_machine_add_device_abi(uam_machine *m, uam_device *dev, const uam_abi_layout *abi);
-#define uam_machine_add_device(m, dev) uam_machine_add_device_abi((m), (dev), UAM_ABI_LAYOUT)
 /* Reset the hart and every device; start executing at `entry` (which becomes
  * the machine's reset pc). RAM and the translation cache are preserved. */
 void       uam_machine_reset(uam_machine *m, uint64_t entry);
@@ -317,8 +305,6 @@ void        uam_machine_stop_at_fault(uam_machine *m, uam_stop_reason why);
  */
 uam_hart  *uam_machine_add_hart(uam_machine *m, const char *name, const uam_isa *isa);
 uam_status uam_machine_add_harts(uam_machine *m, const uam_isa *isa, unsigned count);
-/* TEMPORARY (stage 3b): uam_machine_add_harts with the first hart's ISA. */
-uam_status uam_machine_add_cpus(uam_machine *m, unsigned count);
 unsigned   uam_machine_ncpus(const uam_machine *m);
 /* Processor i as its ISA module sees it (cpu.h), as hooks and observers receive it;
  * NULL beyond the last. */
@@ -423,14 +409,7 @@ typedef struct uam_board {
     const char *name;
     const char *description;
     uam_status (*build)(uam_world *w, const uam_board_config *cfg);
-    /* TEMPORARY (stage 3b): a board not yet converted: build is NULL, and the caller
-     * creates the machine "main" in its world and hands it to build_machine. */
-    uam_status (*build_machine)(uam_machine *m, const uam_board_config *cfg);
 } uam_board;
-
-/* TEMPORARY (stage 3b): board->build(w, cfg), or for a board with build_machine, that on
- * a machine "main" made in w. */
-uam_status uam_board_build(const uam_board *board, uam_world *w, const uam_board_config *cfg);
 
 /*
  * Board registry. The library contains no boards; a program registers the

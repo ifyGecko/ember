@@ -837,7 +837,7 @@ static void ping_program(uint32_t *p, bool first, int rounds)
 
 typedef struct pnode {
     uam_machine   *m;
-    ping_dev       dev;
+    ping_dev      *dev;
     uam_link_node *node;
 } pnode;
 
@@ -849,11 +849,12 @@ static void pnode_build(pnode *pn, const char *name, bool first, int rounds, boo
     CHECK(pn->m, "machine init");
     uam_machine_set_board_name(pn->m, "link-test");
     uam_bus_map_ram(uam_machine_bus(pn->m), "ram", 0, 1u << 16);
-    uam_device_init(&pn->dev.dev, &ping_ops, "ping");
-    pn->dev.m = pn->m;
-    /* so its state is in snapshots */
-    CHECK(uam_machine_add_device(pn->m, &pn->dev.dev) == UAM_OK, "place the device");
-    CHECK(uam_bus_map_mmio(uam_machine_bus(pn->m), "ping", PING_DEV, 0x1000, &pn->dev.dev) == UAM_OK, "map");
+    pn->dev = uam_device_new(pn->m, "ping", sizeof(*pn->dev), &ping_ops);  /* in snapshots */
+    CHECK(pn->dev != NULL, "place the device");
+    if (!pn->dev)
+        exit(1);
+    pn->dev->m = pn->m;
+    CHECK(uam_bus_map_mmio(uam_machine_bus(pn->m), "ping", PING_DEV, 0x1000, &pn->dev->dev) == UAM_OK, "map");
     uint32_t prog[11];
     ping_program(prog, first, rounds);
     memcpy(uam_bus_region(uam_machine_bus(pn->m), "ram")->host + 0x1000, prog, sizeof(prog));
@@ -861,8 +862,8 @@ static void pnode_build(pnode *pn, const char *name, bool first, int rounds, boo
     if (jit)
         CHECK(uam_exec_enable_jit(uam_machine_exec(pn->m, 0)), "jit available");
     pn->node = uam_link_node_create(name);
-    pn->dev.port = uam_link_node_add_port(pn->node, "p0", "wire", latency);
-    uam_link_port_set_frontend(pn->dev.port, ping_can, ping_rx, NULL, &pn->dev);
+    pn->dev->port = uam_link_node_add_port(pn->node, "p0", "wire", latency);
+    uam_link_port_set_frontend(pn->dev->port, ping_can, ping_rx, NULL, pn->dev);
     CHECK(uam_link_node_bind(pn->node, pn->m, tick_hz) == UAM_OK, "bind");
 }
 
@@ -897,9 +898,9 @@ static unsigned run_pair(uam_link_sync sync, bool jit_a, bool jit_b, uint64_t sl
     CHECK(done, "the pair ran to the end");
     CHECK(uam_link_world_reason(w, 0) == UAM_STOP_REQUEST
           && uam_link_world_reason(w, 1) == UAM_STOP_REQUEST, "both stopped themselves");
-    *out_a = a.dev;
-    *out_b = b.dev;
-    unsigned total = a.dev.n_log + b.dev.n_log;
+    *out_a = *a.dev;
+    *out_b = *b.dev;
+    unsigned total = a.dev->n_log + b.dev->n_log;
     uam_link_world_destroy(w);
     pnode_free(&a);
     pnode_free(&b);
@@ -974,11 +975,11 @@ static void test_world_snapshot(void)
     uam_snapshot *sa = NULL, *sb = NULL;
     CHECK(uam_snapshot_take(a.m, &sa) == UAM_OK && uam_snapshot_take(b.m, &sb) == UAM_OK,
           "a snapshot of each machine, its node in it");
-    unsigned at_snap = a.dev.n_log + b.dev.n_log;
+    unsigned at_snap = a.dev->n_log + b.dev->n_log;
     CHECK(at_snap > 4 && at_snap < 41, "taken in the middle: %u words so far", at_snap);
     CHECK(uam_link_world_run(w, UAM_LINK_NEVER), "ran on to the end");
-    first_a = a.dev;
-    first_b = b.dev;
+    first_a = *a.dev;
+    first_b = *b.dev;
     CHECK(same_log(&ref_a, &first_a) && same_log(&ref_b, &first_b), "stopping changed nothing");
     uam_link_world_destroy(w);
 
@@ -988,7 +989,7 @@ static void test_world_snapshot(void)
     uam_link_hub_destroy(h);
     CHECK(uam_snapshot_restore(a.m, sa) == UAM_OK && uam_snapshot_restore(b.m, sb) == UAM_OK,
           "both restored");
-    CHECK(a.dev.n_log + b.dev.n_log == at_snap, "the devices are back where they were");
+    CHECK(a.dev->n_log + b.dev->n_log == at_snap, "the devices are back where they were");
     h = uam_link_hub_create(&cfg);
     CHECK(uam_link_hub_attach(h, a.node) == UAM_OK && uam_link_hub_attach(h, b.node) == UAM_OK,
           "attached to a new hub");
@@ -996,8 +997,8 @@ static void test_world_snapshot(void)
     uam_link_world_add(w, a.m, a.node);
     uam_link_world_add(w, b.m, b.node);
     CHECK(uam_link_world_run(w, UAM_LINK_NEVER), "the restored pair ran to the end");
-    CHECK(same_log(&ref_a, &a.dev) && same_log(&ref_b, &b.dev),
-          "and ended as the uninterrupted pair did (%u + %u words)", a.dev.n_log, b.dev.n_log);
+    CHECK(same_log(&ref_a, a.dev) && same_log(&ref_b, b.dev),
+          "and ended as the uninterrupted pair did (%u + %u words)", a.dev->n_log, b.dev->n_log);
     uam_link_world_destroy(w);
     uam_snapshot_free(sa);
     uam_snapshot_free(sb);

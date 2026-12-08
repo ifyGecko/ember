@@ -24,7 +24,7 @@ X="$RUN -b x86_64-test --raw-base 0 --entry 0"
 fail() { echo "runner-check: FAIL: $*" >&2; exit 1; }
 
 # a board that refuses its options is a setup error (exit 2), whether it fails before
-# uam_machine_init (most of these) or after it (pic32-ref)
+# it places its first hart (most of these) or after (pic32-ref)
 for bad in "avr-ref -o model=none" "avr-ref -o cpus=2" "pic-ref -o cpus=2" "mcs51-ref -o cpus=2" \
            "6502-ref -o cpus=2" "z80-ref -o cpus=2" "xtensa-ref -o cpus=99" "xtensaeb-ref -o cpus=99" \
            "z80-ref --ram 0x20000" "mcs51-ref --ram 0x20000" "rv32-ref -o cpus=99" "pic32-ref -o model=none"; do

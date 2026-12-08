@@ -25,7 +25,5 @@ typedef void (*uam_finish_fn)(void *ctx, int64_t status);
 
 uam_device *uam_test_finisher_create(uam_machine *m, const char *name, uam_finish_fn finish,
                                      void *ctx);
-/* TEMPORARY (stage 3b): a finisher not placed in a machine (uam_machine_add_device). */
-uam_device *uam_test_finisher_create_unplaced(const char *name, uam_finish_fn finish, void *ctx);
 
 #endif /* UAM_DEV_TEST_FINISHER_H */

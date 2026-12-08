@@ -68,7 +68,7 @@ struct uam_machine {
     uint32_t    nharts;
     uam_exec  **all_execs;    /* every hart's executor, the first's first (exec.smp); NULL
                                * with one hart */
-    uint64_t    devices_gen;  /* bumped by every change to the devices (uam_machine_add_device) */
+    uint64_t    devices_gen;  /* bumped by every change to the devices (placed, removed) */
     uint64_t    reset_pc;  /* where a reset starts: the board vector, then the last entry
                             * passed to uam_machine_reset() (e.g. the image entry) */
     uam_machine_reset_hook on_reset;

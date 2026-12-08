@@ -2089,7 +2089,7 @@ static int run_main(int argc, char **argv, const ext_set *es)
         fprintf(stderr, "uam-run: out of memory\n");
         goto out_host;
     }
-    uam_status st = uam_board_build(board, w, &cfg);   /* TEMPORARY (stage 3b): board->build */
+    uam_status st = board->build(w, &cfg);
     if (st != UAM_OK) {
         fprintf(stderr, "uam-run: building board '%s' failed: %s\n", board_name, uam_status_str(st));
         uam_world_free(w);
