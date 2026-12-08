@@ -21,7 +21,9 @@
  *          transport). A node with no transport is local: what it sends goes
  *          nowhere, what it receives is injected (uam_link_port_inject).
  *   hub    connects nodes: it routes messages over named buses and, if asked,
- *          keeps the nodes' clocks together (uam/host.h).
+ *          keeps the nodes' clocks together (below). A world holds one for the
+ *          nodes of its machines (world.h); one in another process is reached
+ *          over a socket (uam/host.h).
  *
  * Time. Every message carries a time in the hub's unit (unit_hz units per
  * emulated second, picoseconds unless the hub says otherwise): the moment it
@@ -46,8 +48,8 @@
  * happened to read it. `receive` is never called from inside uam_link_send on
  * the same node.
  *
- * State. A node saves its queues and timers (uam_link_node_save); the board
- * layer registers that with the machine (uam_link_node_bind in uam/host.h), so
+ * State. A node saves its queues and timers (uam_link_node_save); binding it to
+ * its machine registers that with the machine (uam_link_node_bind, world.h), so
  * a machine with a node snapshots it and one without is unchanged.
  *
  * Dependencies: common.h, clock.h, state.h.
@@ -265,5 +267,82 @@ void     uam_link_node_set_waiter(uam_link_node *n, bool (*wait)(void *ctx, uam_
  *        -1: nothing will ever happen (every node is quiet).
  */
 int      uam_link_node_idle(uam_link_node *n, uint64_t limit, bool promise);
+
+/* ---- the hub ---------------------------------------------------------------- */
+
+/* How a bus shares its medium. */
+typedef enum uam_link_medium {
+    UAM_LINK_BROADCAST,        /* every other port on the bus gets every message */
+    UAM_LINK_POINT_TO_POINT,   /* the same, and a third port is refused */
+    UAM_LINK_ARBITRATED,       /* messages for the same time contend: the lowest key takes
+                                * the bus, the others return to their senders with
+                                * UAM_LINK_F_LOST. Times are rounded up to the bus's slot. With
+                                * no time kept (free) every message has the bus to itself. */
+    UAM_LINK_CUSTOM,           /* uam_link_hub_set_medium */
+} uam_link_medium;
+
+typedef struct uam_link_hub uam_link_hub;
+
+typedef struct uam_link_hub_config {
+    uam_link_sync sync;            /* UAM_LINK_FREE unless set */
+    uint64_t      unit_hz;         /* time units per emulated second; 0: picoseconds */
+    uint64_t      skew;            /* loose: how far a node may run ahead, in units */
+    unsigned      start_members;   /* start together: grant nothing (timed modes), and let no
+                                    * node of another process go (any mode), until this
+                                    * many have joined */
+} uam_link_hub_config;
+
+uam_link_hub *uam_link_hub_create(const uam_link_hub_config *cfg);
+void          uam_link_hub_destroy(uam_link_hub *h);
+/* Configure a hub no member has joined yet (NULL: the defaults). UAM_ERR_INVALID once one
+ * has. */
+uam_status    uam_link_hub_set_config(uam_link_hub *h, const uam_link_hub_config *cfg);
+const uam_link_hub_config *uam_link_hub_get_config(const uam_link_hub *h);
+/* Forget the members that have left, their ports and the messages held for them, keeping
+ * the configuration and the buses: the hub is as new, for the same nodes to join again
+ * (machines restored from a snapshot). UAM_ERR_INVALID while a member is still joined. */
+uam_status    uam_link_hub_reset(uam_link_hub *h);
+/* Members that have joined and not left. */
+unsigned      uam_link_hub_members(const uam_link_hub *h);
+/* A bus is created as a broadcast bus the first time a port names it; declare
+ * it first to give it another medium. `slot` is an arbitrated bus's time grid
+ * in units (0 or 1: messages contend only at exactly the same time). */
+uam_status    uam_link_hub_add_bus(uam_link_hub *h, const char *name, uam_link_medium medium,
+                                   uint64_t slot);
+/* A medium of the caller's own: called for each message sent on the bus, it
+ * hands it on with uam_link_hub_deliver (to whom, when and changed how is its
+ * business; in a timed mode never earlier than the message's own time). */
+typedef void (*uam_link_medium_fn)(void *ctx, uam_link_hub *h, const char *bus, unsigned member,
+                                   unsigned port, const uam_link_msg *m);
+uam_status    uam_link_hub_set_medium(uam_link_hub *h, const char *bus, uam_link_medium_fn fn,
+                                      void *ctx);
+void          uam_link_hub_deliver(uam_link_hub *h, unsigned member, unsigned port,
+                                   const uam_link_msg *m);
+/* Connect a node in this process (its ports join their buses). The node is
+ * then driven by its owner: see uam_world_run (world.h). UAM_ERR_REJECTED: a port
+ * the hub will not have (latency 0 in a timed mode, a third end). */
+uam_status    uam_link_hub_attach(uam_link_hub *h, uam_link_node *n);
+/* Stop waiting for start_members: grant with whoever has joined. */
+void          uam_link_hub_start(uam_link_hub *h);
+
+/* Members: what the hub routes between. A transport joins on behalf of a node
+ * it reaches some other way. */
+typedef struct uam_link_member_ops {
+    void (*msg)(void *ctx, unsigned port, const uam_link_msg *m);
+    void (*grant)(void *ctx, uint64_t time);
+    void (*quiescent)(void *ctx);        /* optional */
+} uam_link_member_ops;
+/* Returns the member's id (>= 0), or -1. `time` is where the member stands. */
+int           uam_link_hub_join(uam_link_hub *h, const char *name, const uam_link_member_ops *ops,
+                                void *ctx, uint64_t time);
+uam_status    uam_link_hub_add_port(uam_link_hub *h, unsigned member, unsigned port,
+                                    const char *bus, uint64_t latency);
+void          uam_link_hub_leave(uam_link_hub *h, unsigned member);
+bool          uam_link_hub_msg(uam_link_hub *h, unsigned member, unsigned port,
+                               const uam_link_msg *m);
+/* `received`: how many messages the member had taken from the hub when it said
+ * so (UINT64_MAX: all of them). */
+void          uam_link_hub_report(uam_link_hub *h, unsigned member, uint64_t reached,
+                                  uint64_t quiet, uint64_t received);
 
 #endif /* UAM_LINK_H */

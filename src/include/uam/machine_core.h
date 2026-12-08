@@ -7,7 +7,7 @@
  * hold the handles and call the functions of machine.h, hart.h, space.h and clock.h; the
  * core and its unit tests include this.
  *
- * Dependencies: world.h, machine.h, bus.h, sched.h, cpu.h, exec.h.
+ * Dependencies: world.h (and link.h), machine.h, bus.h, sched.h, cpu.h, exec.h.
  */
 #ifndef UAM_MACHINE_CORE_H
 #define UAM_MACHINE_CORE_H
@@ -44,10 +44,14 @@ struct uam_clock {             /* type "instruction-clock", name "clock" */
     uam_sched *sched;
 };
 
-/* The world: its machines, in the order created. */
+/* The world: its machines, in the order created, and the hub their nodes are attached to
+ * (NULL until asked for). */
 struct uam_world {
     uam_machine **machines;
     unsigned      n;
+    uam_link_hub *hub;
+    bool          links_bound;
+    uint64_t      slice;        /* uam_world_set_slice; 0: the default */
 };
 
 struct uam_machine {
@@ -99,6 +103,13 @@ struct uam_machine {
      * what frees them with the machine (set by the monitor; NULL: none offered). */
     void              *monitor_offers;
     uam_board_fini_fn  monitor_offers_fini;
+    /* Its node in the world (uam_machine_add_link_port; NULL: no link port), what a tick
+     * is worth on it, and where the world's turns left it (uam_world_run). */
+    uam_link_node     *link_node;
+    uint64_t           link_tick_hz;
+    bool               turn_done, turn_parked;
+    uint64_t           turn_seen;          /* messages it had received when it parked */
+    uam_stop_reason    turn_reason;
 };
 
 /*

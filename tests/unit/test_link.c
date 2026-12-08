@@ -836,17 +836,19 @@ static void ping_program(uint32_t *p, bool first, int rounds)
 }
 
 typedef struct pnode {
-    uam_machine   *m;
-    ping_dev      *dev;
-    uam_link_node *node;
+    uam_machine *m;
+    ping_dev    *dev;
 } pnode;
 
-static void pnode_build(pnode *pn, const char *name, bool first, int rounds, bool jit,
-                        uint64_t latency, uint64_t tick_hz)
+/* Machine `name` of w: the ping program, its device on port p0 of bus "wire". */
+static void pnode_build(pnode *pn, uam_world *w, const char *name, bool first, int rounds,
+                        bool jit, uint64_t latency, uint64_t tick_hz)
 {
     memset(pn, 0, sizeof(*pn));
-    pn->m = tm_new(&uam_isa_rv32);
-    CHECK(pn->m, "machine init");
+    pn->m = uam_machine_new(w, name);
+    CHECK(pn->m && uam_machine_add_hart(pn->m, "hart0", &uam_isa_rv32), "machine init");
+    if (!pn->m)
+        exit(1);
     uam_machine_set_board_name(pn->m, "link-test");
     uam_bus_map_ram(uam_machine_bus(pn->m), "ram", 0, 1u << 16);
     pn->dev = uam_device_new(pn->m, "ping", sizeof(*pn->dev), &ping_ops);  /* in snapshots */
@@ -861,50 +863,40 @@ static void pnode_build(pnode *pn, const char *name, bool first, int rounds, boo
     uam_machine_reset(pn->m, 0x1000);
     if (jit)
         CHECK(uam_exec_enable_jit(uam_machine_exec(pn->m, 0)), "jit available");
-    pn->node = uam_link_node_create(name);
-    pn->dev->port = uam_link_node_add_port(pn->node, "p0", "wire", latency);
+    pn->dev->port = uam_machine_add_link_port(pn->m, "p0", "wire", latency);
+    CHECK(pn->dev->port != NULL, "a link port");
     uam_link_port_set_frontend(pn->dev->port, ping_can, ping_rx, NULL, pn->dev);
-    CHECK(uam_link_node_bind(pn->node, pn->m, tick_hz) == UAM_OK, "bind");
+    uam_machine_set_link_tick_hz(pn->m, tick_hz);
 }
 
-static void pnode_free(pnode *pn)
-{
-    uam_link_node_destroy(pn->node);
-    tm_free(pn->m);
-}
-
-/* Run a pair to the end; the two receive logs go to `out` (a then b). */
+/* Run a pair, machines a and b of one world, to the end; the two receive logs go to
+ * `out` (a then b). */
 static unsigned run_pair(uam_link_sync sync, bool jit_a, bool jit_b, uint64_t slice,
                          uint64_t tick_hz_b, bool in_steps, ping_dev *out_a, ping_dev *out_b)
 {
     static pnode a, b;
+    uam_world *w = uam_world_new();
+    uam_link_hub *h = uam_world_link_hub(w);
     uam_link_hub_config cfg = { .sync = sync, .skew = 200000 };
-    uam_link_hub *h = uam_link_hub_create(&cfg);
+    uam_link_hub_set_config(h, &cfg);
     uam_link_hub_add_bus(h, "wire", UAM_LINK_POINT_TO_POINT, 0);
-    pnode_build(&a, "a", true, 40, jit_a, 50000, 1000000000u);
-    pnode_build(&b, "b", false, 40, jit_b, 50000, tick_hz_b);
-    CHECK(uam_link_hub_attach(h, a.node) == UAM_OK && uam_link_hub_attach(h, b.node) == UAM_OK,
-          "attach");
-    uam_link_world *w = uam_link_world_create(h);
-    uam_link_world_add(w, a.m, a.node);
-    uam_link_world_add(w, b.m, b.node);
-    uam_link_world_set_slice(w, slice);
+    pnode_build(&a, w, "a", true, 40, jit_a, 50000, 1000000000u);
+    pnode_build(&b, w, "b", false, 40, jit_b, 50000, tick_hz_b);
+    CHECK(uam_world_bind_links(w) == UAM_OK, "bind and attach");
+    uam_world_set_slice(w, slice);
     bool done = false;
     if (in_steps)       /* stopping at arbitrary times on the way changes nothing */
         for (uint64_t t = 777777; !done && t < UINT64_C(4000000000); t += 777777)
-            done = uam_link_world_run(w, t);
+            done = uam_world_run(w, t);
     else
-        done = uam_link_world_run(w, UAM_LINK_NEVER);
+        done = uam_world_run(w, UAM_LINK_NEVER);
     CHECK(done, "the pair ran to the end");
-    CHECK(uam_link_world_reason(w, 0) == UAM_STOP_REQUEST
-          && uam_link_world_reason(w, 1) == UAM_STOP_REQUEST, "both stopped themselves");
+    CHECK(uam_world_reason(w, 0) == UAM_STOP_REQUEST
+          && uam_world_reason(w, 1) == UAM_STOP_REQUEST, "both stopped themselves");
     *out_a = *a.dev;
     *out_b = *b.dev;
     unsigned total = a.dev->n_log + b.dev->n_log;
-    uam_link_world_destroy(w);
-    pnode_free(&a);
-    pnode_free(&b);
-    uam_link_hub_destroy(h);
+    uam_world_free(w);
     return total;
 }
 
@@ -953,58 +945,43 @@ static void test_world(void)
 }
 
 /* One snapshot of both machines, taken between two runs of the world, and gone
- * back to: the nodes let go of the hub, the machines are restored, a new hub
- * takes them, and the run ends as it did the first time. (The hub itself keeps
- * nothing that could be restored: it is replaced.) */
+ * back to: the nodes let go of the world's hub, the machines are restored, the hub
+ * takes them again, and the run ends as it did the first time. (The hub itself keeps
+ * nothing that could be restored: it forgets them in between.) */
 static void test_world_snapshot(void)
 {
     static ping_dev ref_a, ref_b, first_a, first_b;
     static pnode a, b;
     run_pair(UAM_LINK_EXACT, false, false, 4096, 1000000000u, false, &ref_a, &ref_b);
 
-    uam_link_hub_config cfg = { .sync = UAM_LINK_EXACT };
-    uam_link_hub *h = uam_link_hub_create(&cfg);
-    pnode_build(&a, "a", true, 40, false, 50000, 1000000000u);
-    pnode_build(&b, "b", false, 40, false, 50000, 1000000000u);
-    uam_link_hub_attach(h, a.node);
-    uam_link_hub_attach(h, b.node);
-    uam_link_world *w = uam_link_world_create(h);
-    uam_link_world_add(w, a.m, a.node);
-    uam_link_world_add(w, b.m, b.node);
-    CHECK(!uam_link_world_run(w, 1000000), "stopped on the way, at 1 us");
+    uam_world *w = uam_world_new();
+    uam_link_hub_set_config(uam_world_link_hub(w), &(uam_link_hub_config){ .sync = UAM_LINK_EXACT });
+    pnode_build(&a, w, "a", true, 40, false, 50000, 1000000000u);
+    pnode_build(&b, w, "b", false, 40, false, 50000, 1000000000u);
+    uam_world_bind_links(w);
+    CHECK(!uam_world_run(w, 1000000), "stopped on the way, at 1 us");
     uam_snapshot *sa = NULL, *sb = NULL;
     CHECK(uam_snapshot_take(a.m, &sa) == UAM_OK && uam_snapshot_take(b.m, &sb) == UAM_OK,
           "a snapshot of each machine, its node in it");
     unsigned at_snap = a.dev->n_log + b.dev->n_log;
     CHECK(at_snap > 4 && at_snap < 41, "taken in the middle: %u words so far", at_snap);
-    CHECK(uam_link_world_run(w, UAM_LINK_NEVER), "ran on to the end");
+    CHECK(uam_world_run(w, UAM_LINK_NEVER), "ran on to the end");
     first_a = *a.dev;
     first_b = *b.dev;
     CHECK(same_log(&ref_a, &first_a) && same_log(&ref_b, &first_b), "stopping changed nothing");
-    uam_link_world_destroy(w);
 
-    /* Back, onto a new hub. */
-    uam_link_node_set_transport(a.node, NULL, NULL);
-    uam_link_node_set_transport(b.node, NULL, NULL);
-    uam_link_hub_destroy(h);
+    /* Back, and onto the hub again. */
+    uam_world_unlink(w);
     CHECK(uam_snapshot_restore(a.m, sa) == UAM_OK && uam_snapshot_restore(b.m, sb) == UAM_OK,
           "both restored");
     CHECK(a.dev->n_log + b.dev->n_log == at_snap, "the devices are back where they were");
-    h = uam_link_hub_create(&cfg);
-    CHECK(uam_link_hub_attach(h, a.node) == UAM_OK && uam_link_hub_attach(h, b.node) == UAM_OK,
-          "attached to a new hub");
-    w = uam_link_world_create(h);
-    uam_link_world_add(w, a.m, a.node);
-    uam_link_world_add(w, b.m, b.node);
-    CHECK(uam_link_world_run(w, UAM_LINK_NEVER), "the restored pair ran to the end");
+    CHECK(uam_world_relink(w) == UAM_OK, "attached to the hub again");
+    CHECK(uam_world_run(w, UAM_LINK_NEVER), "the restored pair ran to the end");
     CHECK(same_log(&ref_a, a.dev) && same_log(&ref_b, b.dev),
           "and ended as the uninterrupted pair did (%u + %u words)", a.dev->n_log, b.dev->n_log);
-    uam_link_world_destroy(w);
     uam_snapshot_free(sa);
     uam_snapshot_free(sb);
-    pnode_free(&a);
-    pnode_free(&b);
-    uam_link_hub_destroy(h);
+    uam_world_free(w);
 }
 
 /* A block of bytes as messages (a port's named input): every byte is used. */

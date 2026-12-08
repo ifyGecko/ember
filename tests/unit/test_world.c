@@ -3,7 +3,7 @@
  * names, harts placed alike and the refusals that guard them, the default address space
  * and clock placed once, devices created in their machine (uam_device_new), and a world
  * freed with its machines (run under AddressSanitizer by the sanitizer build) while
- * devices hold armed timers.
+ * devices hold armed timers, and two machines exchanging frames over the world's hub.
  */
 #include <stdio.h>
 #include <stdlib.h>
@@ -312,6 +312,168 @@ static void test_board(void)
     uam_world_free(w);
 }
 
+/* ---- machines that talk over the world's hub ------------------------------------------- */
+
+/* A device that sends BEACON_FRAMES frames over its link port, one every `period` ticks,
+ * logs what it receives with the tick it arrived at, and stops its machine once it has
+ * sent and received them all. */
+#define BEACON_FRAMES 8u
+
+typedef struct beacon {
+    uam_device     dev;
+    uam_machine   *m;
+    uam_clock     *clock;
+    uam_link_port *port;
+    uam_timer      t;
+    uint64_t       period;
+    unsigned       id, sent, got;
+    struct { uint64_t tick; uint8_t from, seq; } log[BEACON_FRAMES];
+} beacon;
+
+static void beacon_done(beacon *b)
+{
+    if (b->sent == BEACON_FRAMES && b->got == BEACON_FRAMES)
+        uam_machine_stop(b->m, 0);
+}
+
+static void beacon_tick(void *ctx)
+{
+    beacon *b = ctx;
+    const uint8_t frame[2] = { (uint8_t)b->id, (uint8_t)b->sent };
+    uam_link_send(b->port, b->sent, 0, UAM_LINK_DATA, frame, sizeof(frame));
+    if (++b->sent < BEACON_FRAMES)
+        uam_clock_arm(b->clock, &b->t, uam_clock_now(b->clock) + b->period);
+    beacon_done(b);
+}
+
+static bool beacon_can(void *ctx) { (void)ctx; return true; }
+
+static void beacon_rx(void *ctx, const uam_link_msg *msg)
+{
+    beacon *b = ctx;
+    if (b->got < BEACON_FRAMES && msg->len == 2) {
+        b->log[b->got].tick = uam_clock_now(b->clock);
+        b->log[b->got].from = msg->data[0];
+        b->log[b->got].seq = msg->data[1];
+    }
+    b->got++;
+    beacon_done(b);
+}
+
+static void beacon_reset(uam_brick *brick, uam_reset_kind kind)
+{
+    (void)kind;
+    beacon *b = UAM_CONTAINER_OF(uam_device_of(brick), beacon, dev);
+    uam_clock_arm(b->clock, &b->t, uam_clock_now(b->clock) + b->period);
+}
+
+static void beacon_destroy(uam_brick *brick)
+{
+    beacon *b = UAM_CONTAINER_OF(uam_device_of(brick), beacon, dev);
+    uam_clock_cancel(b->clock, &b->t);
+}
+
+static const uam_device_ops beacon_ops = {
+    .brick = { .kind = UAM_KIND_DEVICE, .type = "test-beacon", .flags = UAM_BRICK_STATELESS,
+               .reset = beacon_reset, .destroy = beacon_destroy },
+};
+
+/* Machine `name` of w: one rv32 hart spinning in place, and a beacon on link port "net"
+ * of bus "wire". */
+static beacon *beacon_machine(uam_world *w, const char *name, unsigned id, uint64_t period)
+{
+    uam_machine *m = uam_machine_new(w, name);
+    if (!m || !uam_machine_add_hart(m, "hart0", &uam_isa_rv32)
+        || uam_space_map_ram(uam_machine_space(m), "ram", 0, 1u << 16) != UAM_OK)
+        return NULL;
+    static const uint8_t spin[4] = { 0x6F, 0, 0, 0 };   /* j . */
+    memcpy(uam_bus_region(uam_machine_bus(m), "ram")->host + 0x1000, spin, sizeof(spin));
+    beacon *b = uam_device_new(m, "beacon", sizeof(*b), &beacon_ops);
+    if (!b)
+        return NULL;
+    b->m = m;
+    b->clock = uam_machine_clock(m);
+    b->period = period;
+    b->id = id;
+    uam_timer_init(&b->t, beacon_tick, b);
+    if (!(b->port = uam_machine_add_link_port(m, "net", "wire", 50000)))   /* 50 ns */
+        return NULL;
+    uam_link_port_set_frontend(b->port, beacon_can, beacon_rx, NULL, b);
+    uam_machine_set_link_tick_hz(m, 1000000000u);                          /* 1 ns ticks */
+    uam_machine_reset(m, 0x1000);
+    return b;
+}
+
+/* Two machines exchange frames over the world's hub, keeping exact time: every frame
+ * arrives one latency after it was sent, and a second world does all of it again. */
+static void exchange(beacon *out_a, beacon *out_b, bool refusals)
+{
+    uam_world *w = uam_world_new();
+    CHECK(uam_link_hub_set_config(uam_world_link_hub(w),
+                                  &(uam_link_hub_config){ .sync = UAM_LINK_EXACT }) == UAM_OK,
+          "the hub keeps exact time");
+    beacon *a = beacon_machine(w, "a", 0, 1000), *b = beacon_machine(w, "b", 1, 1300);
+    CHECK(a && b, "two machines with a beacon each");
+    if (!a || !b)
+        exit(1);
+    CHECK(uam_machine_link_node(a->m) && !strcmp(uam_link_node_name(uam_machine_link_node(a->m)), "a"),
+          "the node is named after its machine");
+    if (refusals) {
+        log_capture();
+        bool ran = uam_world_run(w, UAM_LINK_NEVER);
+        const char *log = log_release();
+        CHECK(ran && strstr(log, "not bound"), "a world whose links are not bound does not "
+              "run: %s", log);
+    }
+    CHECK(uam_world_bind_links(w) == UAM_OK, "bind the links");
+    if (refusals) {
+        log_capture();
+        uam_link_port *late = uam_machine_add_link_port(a->m, "late", "wire", 50000);
+        const char *log = log_release();
+        CHECK(!late && strstr(log, "bound already"), "a port after binding is refused: %s", log);
+        CHECK(uam_world_bind_links(w) != UAM_OK, "binding twice is refused");
+        CHECK(uam_link_hub_set_config(uam_world_link_hub(w), NULL) != UAM_OK,
+              "the hub's configuration is fixed once nodes joined");
+    }
+    CHECK(uam_world_run(w, UAM_LINK_NEVER), "both ran to the end");
+    CHECK(uam_world_reason(w, 0) == UAM_STOP_REQUEST && uam_world_reason(w, 1) == UAM_STOP_REQUEST,
+          "both stopped themselves");
+    *out_a = *a;
+    *out_b = *b;
+    uam_world_free(w);
+}
+
+static void test_links(void)
+{
+    static beacon a0, b0, a1, b1;
+    exchange(&a0, &b0, true);
+    CHECK(a0.got == BEACON_FRAMES && b0.got == BEACON_FRAMES, "every frame arrived: %u, %u",
+          a0.got, b0.got);
+    bool in_order = true;
+    for (unsigned i = 0; i < BEACON_FRAMES; i++)
+        in_order &= a0.log[i].from == 1 && a0.log[i].seq == i && b0.log[i].from == 0
+                    && b0.log[i].seq == i;
+    CHECK(in_order, "from the other machine, in the order sent");
+    CHECK(b0.log[0].tick >= 1050 && b0.log[0].tick < 1060 && a0.log[0].tick >= 1350
+          && a0.log[0].tick < 1360, "one latency after it was sent: ticks %llu, %llu",
+          (unsigned long long)b0.log[0].tick, (unsigned long long)a0.log[0].tick);
+    exchange(&a1, &b1, false);
+    CHECK(!memcmp(a0.log, a1.log, sizeof(a0.log)) && !memcmp(b0.log, b1.log, sizeof(b0.log)),
+          "a second world received the same frames at the same ticks");
+
+    /* A machine with no link port does not take part. */
+    uam_world *w = uam_world_new();
+    beacon *a = beacon_machine(w, "a", 0, 1000);
+    uam_machine *lone = uam_machine_new(w, "lone");
+    CHECK(a && lone && uam_machine_add_hart(lone, "hart0", &uam_isa_rv32), "a machine without a port");
+    CHECK(uam_world_bind_links(w) == UAM_OK, "binding skips it");
+    log_capture();
+    bool ran = uam_world_run(w, UAM_LINK_NEVER);
+    const char *log = log_release();
+    CHECK(ran && strstr(log, "lone") && strstr(log, "no link port"), "the world refuses to run: %s", log);
+    uam_world_free(w);
+}
+
 int main(void)
 {
     test_machines();
@@ -320,6 +482,7 @@ int main(void)
     test_devices();
     test_free_with_timers();
     test_board();
+    test_links();
     printf("test_world: %d/%d checks passed\n", n_checks - n_failed, n_checks);
     return n_failed ? 1 : 0;
 }

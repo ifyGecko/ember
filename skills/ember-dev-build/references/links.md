@@ -24,8 +24,8 @@ time.
 
 A board has **one** console; a second UART that should talk over a link is "anything
 else": give that UART model a link port (`uam/link.h`) instead of a chardev. Boards and
-devices never include `uam/host.h`, where the hub and the chardev and netdev adapters
-live; those are the runner's.
+devices never include `uam/host.h`, where the socket transport and the chardev and
+netdev adapters live; those are the runner's.
 
 ## 2. A device on a link
 

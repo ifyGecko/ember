@@ -2102,6 +2102,14 @@ static int run_main(int argc, char **argv, const ext_set *es)
         goto out_host;
     }
     uam_machine *m = uam_world_machine(w, 0);
+    /* The link ports the board gave its machine join the world's hub; the runner's own
+     * --link nodes are bound below. Both before anything runs or a snapshot is loaded. */
+    if ((st = uam_world_bind_links(w)) != UAM_OK) {
+        fprintf(stderr, "uam-run: board '%s': cannot bind its link ports: %s\n", board_name,
+                uam_status_str(st));
+        uam_world_free(w);
+        goto out_host;
+    }
     /* The nodes get the machine's clock, and their state a place in its snapshots,
      * before anything runs or a snapshot is loaded. */
     for (unsigned k = 0; k < n_link_nodes; k++) {

@@ -920,3 +920,25 @@ bool uam_link_node_barrier(uam_link_node *n, uint64_t time)
         }
     return true;
 }
+
+/* ---- times on a command line ------------------------------------------------- */
+
+bool uam_link_parse_time(const char *text, uint64_t *ps)
+{
+    static const struct { const char *unit; uint64_t mul; } units[] = {
+        { "ps", 1 }, { "ns", 1000 }, { "us", 1000000 }, { "ms", 1000000000 },
+        { "s", UINT64_C(1000000000000) },
+    };
+    char *end;
+    unsigned long long v = strtoull(text, &end, 10);
+    if (end == text)
+        return false;
+    for (size_t i = 0; i < UAM_ARRAY_LEN(units); i++)
+        if (!strcmp(end, units[i].unit)) {
+            if (v > UINT64_MAX / units[i].mul)
+                return false;
+            *ps = v * units[i].mul;
+            return true;
+        }
+    return false;
+}

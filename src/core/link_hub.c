@@ -1,11 +1,12 @@
 /*
- * link_hub.c - The link hub (uam/host.h): routes messages between nodes over
+ * link_hub.c - The link hub (uam/link.h): routes messages between nodes over
  * named buses and, in the timed modes, grants each node the time it may run to.
  *
  * The hub knows members, not machines: something that takes messages and
  * grants (uam_link_member_ops). A node in the same process is one kind of
  * member (uam_link_hub_attach, below); a connection to another process is the
- * other (link_wire.c).
+ * other (the host library's link_wire.c). A world holds one hub for the nodes of
+ * its machines (world.h); a hub of its own serves other processes (uam-link-hub).
  *
  * Granting. Each member says where it stands (`reached`) and how long it stays
  * quiet if left alone (`quiet`). The earliest time member j can next act is
@@ -23,8 +24,7 @@
 #include <stdlib.h>
 #include <string.h>
 
-#include "uam/host.h"
-#include "uam/machine.h"
+#include "uam/link.h"
 
 typedef struct hport {
     unsigned member, port, bus;
@@ -102,6 +102,28 @@ void uam_link_hub_destroy(uam_link_hub *h)
     free(h->ports);
     free(h->buses);
     free(h);
+}
+
+uam_status uam_link_hub_set_config(uam_link_hub *h, const uam_link_hub_config *cfg)
+{
+    if (!h || h->n_members)
+        return UAM_ERR_INVALID;
+    h->cfg = cfg ? *cfg : (uam_link_hub_config){ .sync = UAM_LINK_FREE };
+    if (!h->cfg.unit_hz)
+        h->cfg.unit_hz = UAM_LINK_UNIT_HZ;
+    return UAM_OK;
+}
+
+uam_status uam_link_hub_reset(uam_link_hub *h)
+{
+    if (!h || h->n_alive)
+        return UAM_ERR_INVALID;
+    for (unsigned i = 0; i < h->n_held; i++)
+        free((uint8_t *)(uintptr_t)h->held[i].m.data);
+    for (unsigned i = 0; i < h->n_members; i++)
+        free(h->members[i].unseen);
+    h->n_held = h->n_members = h->n_ports = 0;
+    return UAM_OK;
 }
 
 const uam_link_hub_config *uam_link_hub_get_config(const uam_link_hub *h) { return &h->cfg; }
@@ -579,7 +601,7 @@ static void local_close(void *ctx)
     free(l);
 }
 
-/* No poll: the owner drives the nodes (uam_link_world_run), nothing waits. */
+/* No poll: the owner drives the nodes (uam_world_run), nothing waits. */
 static const uam_link_transport local_transport = { .type = "hub", .send = local_send,
                                                     .report = local_report, .close = local_close };
 
@@ -614,135 +636,4 @@ uam_status uam_link_hub_attach(uam_link_hub *h, uam_link_node *n)
     }
     uam_link_node_set_transport(n, &local_transport, l);
     return UAM_OK;
-}
-
-/* ---- several machines in one process ----------------------------------------- */
-
-typedef struct wnode {
-    uam_machine    *m;
-    uam_link_node  *n;
-    bool            done, parked;
-    uint64_t        seen;        /* messages it had received when it parked */
-    uam_stop_reason reason;
-} wnode;
-
-struct uam_link_world {
-    uam_link_hub *hub;
-    wnode        *nodes;
-    unsigned      n_nodes;
-    uint64_t      slice;
-};
-
-uam_link_world *uam_link_world_create(uam_link_hub *hub)
-{
-    uam_link_world *w = calloc(1, sizeof(*w));
-    if (w) {
-        w->hub = hub;
-        w->slice = 4096;
-    }
-    return w;
-}
-
-void uam_link_world_destroy(uam_link_world *w)
-{
-    if (w)
-        free(w->nodes);
-    free(w);
-}
-
-uam_status uam_link_world_add(uam_link_world *w, uam_machine *m, uam_link_node *n)
-{
-    if (!m || !n || uam_link_node_clock(n) != uam_machine_clock(m))
-        return UAM_ERR_INVALID;
-    wnode *nn = realloc(w->nodes, (w->n_nodes + 1) * sizeof(*nn));
-    if (!nn)
-        return UAM_ERR_NOMEM;
-    w->nodes = nn;
-    nn[w->n_nodes++] = (wnode){ .m = m, .n = n };
-    return UAM_OK;
-}
-
-void uam_link_world_set_slice(uam_link_world *w, uint64_t insns)
-{
-    w->slice = insns ? insns : 4096;
-}
-
-uam_stop_reason uam_link_world_reason(const uam_link_world *w, unsigned index)
-{
-    return index < w->n_nodes && w->nodes[index].done ? w->nodes[index].reason : UAM_STOP_NONE;
-}
-
-/* The earliest timer of a machine, or UINT64_MAX. */
-static uint64_t next_event(const wnode *wn)
-{
-    return uam_clock_next(uam_machine_clock(wn->m));
-}
-
-bool uam_link_world_run(uam_link_world *w, uint64_t until_time)
-{
-    bool timed = w->hub->cfg.sync != UAM_LINK_FREE;
-    uam_link_hub_start(w->hub);
-    for (;;) {
-        /* Tell the hub where everyone stands; a parked machine does nothing
-         * until a message (which arms its delivery timer) wakes it. */
-        int pick = -1;
-        uint64_t pick_time = UINT64_MAX;
-        bool any = false;
-        for (unsigned i = 0; i < w->n_nodes; i++) {
-            wnode *wn = &w->nodes[i];
-            if (!wn->done && wn->parked
-                && (next_event(wn) != UINT64_MAX || uam_link_node_received(wn->n) != wn->seen))
-                wn->parked = false;
-            uint64_t t = uam_link_node_time(wn->n);
-            if (timed)   /* a machine that has stopped holds nobody back */
-                uam_link_node_report(wn->n, t, wn->done || wn->parked ? UAM_LINK_NEVER : t);
-        }
-        for (unsigned i = 0; i < w->n_nodes; i++) {
-            wnode *wn = &w->nodes[i];
-            if (wn->done || wn->parked)
-                continue;
-            any = true;
-            uint64_t now = uam_clock_now(uam_machine_clock(wn->m));
-            uint64_t t = uam_link_node_time(wn->n);
-            if (until_time != UAM_LINK_NEVER && t >= until_time)
-                continue;
-            if (uam_link_node_grant_tick(wn->n) <= now)
-                continue;
-            if (t < pick_time) {
-                pick_time = t;
-                pick = (int)i;
-            }
-        }
-        if (pick < 0)
-            return !any;         /* true: every machine stopped or waits for ever */
-        wnode *wn = &w->nodes[pick];
-        uint64_t saved = uam_machine_max_time(wn->m), limit = uam_link_node_grant_tick(wn->n);
-        uint64_t until_tick = until_time == UAM_LINK_NEVER ? UINT64_MAX
-                                                           : uam_link_node_to_ticks(wn->n, until_time);
-        if (until_tick < limit)
-            limit = until_tick;
-        if (saved && saved < limit)
-            limit = saved;
-        uam_machine_set_max_time(wn->m, limit == UINT64_MAX ? 0 : limit);
-        uam_stop_reason r = uam_machine_run(wn->m, timed ? 0 : w->slice);   /* 0: no instruction budget */
-        uam_machine_set_max_time(wn->m, saved);
-        switch (r) {
-        case UAM_STOP_INSN_LIMIT:
-            break;
-        case UAM_STOP_TIME_LIMIT:
-            if (saved && uam_clock_now(uam_machine_clock(wn->m)) >= saved) {
-                wn->done = true;
-                wn->reason = r;
-            }
-            break;
-        case UAM_STOP_DEADLOCK:
-            wn->parked = true;   /* only a message can wake it */
-            wn->seen = uam_link_node_received(wn->n);
-            break;
-        default:
-            wn->done = true;
-            wn->reason = r;
-            break;
-        }
-    }
 }

@@ -1,6 +1,6 @@
 /*
  * world.c - The world and its machines (uam/world.h): a machine is allocated by its
- * world, named in it, and freed with it.
+ * world, named in it, and freed with it. Links between them: world_link.c.
  */
 #include <stdlib.h>
 #include <string.h>
@@ -17,11 +17,21 @@ void uam_world_free(uam_world *w)
 {
     if (!w)
         return;
+    /* The nodes leave the hub while every machine is whole (what the hub hands the ones
+     * still there on a leave reaches a live device). Then the machines, the last created
+     * first: their devices may still let go of a port, and their clocks disarm the nodes'
+     * timers. Then the nodes, the hub, and what is left of the machines. */
+    for (unsigned i = w->n; i-- > 0;)
+        if (w->machines[i]->link_node)
+            uam_link_node_set_transport(w->machines[i]->link_node, NULL, NULL);
+    for (unsigned i = w->n; i-- > 0;)
+        uam_machine_destroy(w->machines[i]);
+    for (unsigned i = w->n; i-- > 0;)
+        uam_link_node_destroy(w->machines[i]->link_node);
+    uam_link_hub_destroy(w->hub);
     for (unsigned i = w->n; i-- > 0;) {
-        uam_machine *m = w->machines[i];
-        uam_machine_destroy(m);
-        free(m->name);
-        free(m);
+        free(w->machines[i]->name);
+        free(w->machines[i]);
     }
     free(w->machines);
     free(w);

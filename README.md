@@ -702,8 +702,8 @@ The hub decides how time is kept between the emulations (`uam-link-hub --sync MO
 `uam-link-hub --bus NAME=p2p|broadcast|arbitrated[,slot=TIME]` gives a bus its medium
 (broadcast unless declared; on an arbitrated bus messages for the same time contend and
 the lowest key wins). A fuzz run is not connected to a hub; it leaves the port unconnected
-and feeds it: `--link bus0=none --fuzz-input bus0`. Several machines can also share a hub
-inside one process (`uam_link_world_run`). `uam-run` exits 132 when its hub goes away.
+and feeds it: `--link bus0=none --fuzz-input bus0`. The machines of one world share the
+world's hub inside one process (`uam_world_run`). `uam-run` exits 132 when its hub goes away.
 `meson test -C build --suite link-throughput` measures what a message costs in each mode.
 
 ## Building a board on ember
@@ -964,16 +964,16 @@ src/include/uam/   the core's own: bus.h sched.h exec.h machine_core.h (not inst
                    devices or tools)
 src/ir/            IR builder, verifier, printer, block optimizer, pass pipeline
 src/core/          bus, scheduler, logging, chardev/netdev plumbing, state streams, links (ports,
-                   nodes, timed delivery)
+                   nodes, timed delivery, the hub)
 src/exec/          interpreter, translation cache, run loop, the JIT (jit.c: analyses, arena,
                    linking; code generators jit_x86.c and jit_a64.c), coverage, spin-loop
                    skipping
 src/loader/        ELF / raw loaders
-src/machine/       machine lifecycle, resets, board registry, snapshots, guards, call tracking,
-                   the guarded heap
-src/host/          chardev/netdev/block-device backends, host loop, real-time pacing; the link hub
-                   (link_hub.c), links between processes (link_wire.c), a port as a chardev or
-                   netdev (link_adapters.c), a node in its machine (link_node.c)
+src/machine/       machine lifecycle, the world and the links between its machines, resets,
+                   board registry, snapshots, guards, call tracking, the guarded heap
+src/host/          chardev/netdev/block-device backends, host loop, real-time pacing; links
+                   between processes (link_wire.c), a port as a chardev or netdev
+                   (link_adapters.c)
 src/debug/         gdb remote stub
 src/runner/        the command-line runner as a library (uam_run_main)
 analysis/          IR passes (cov.c: coverage; cmp.c: compare logging; frames.c: call tracking)

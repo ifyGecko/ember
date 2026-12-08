@@ -11,8 +11,8 @@
 # revision - or, installed, through pkg-config (`uam`).
 #
 # Libraries, one per module group (each is also contained in libuam.a):
-#   libuam-core.a     IR, bus, scheduler, signals/chardev/netdev plumbing, links (ports and
-#                     nodes), executor, analysis passes, loader, machine
+#   libuam-core.a     IR, bus, scheduler, signals/chardev/netdev plumbing, links (ports,
+#                     nodes, the hub), executor, analysis passes, loader, machine, world
 #   libuam-riscv.a    RISC-V ISA module          libuam-mips.a   MIPS32 ISA module
 #   libuam-arm.a      ARM (AArch32) ISA module   libuam-ppc.a    32-bit PowerPC ISA module
 #   libuam-x86.a      x86-64 ISA module
@@ -23,7 +23,7 @@
 #   libuam-xtensa.a   Xtensa (LX106, LX6, LX7; little- and big-endian) ISA module
 #   libuam-devices.a  stock device models        libuam-boards.a stock boards (rv32-ref, mips-ref, ...)
 #   libuam-fuzz.a     the fuzz harness and its frontends (fuzz/)
-#   libuam-host.a     host backends, the link hub and its transports, gdb stub, the stock
+#   libuam-host.a     host backends, links to hubs in other processes, gdb stub, the stock
 #                     runner (uam_run_main; uses libuam-fuzz)
 
 project('ember', 'c',
@@ -65,13 +65,14 @@ endif
 # One list per module, mirroring the dependency rules in docs/architecture.md.
 ir_src = files('src/ir/builder.c', 'src/ir/verify.c', 'src/ir/print.c', 'src/ir/opt.c', 'src/ir/pass.c')
 core_src = files('src/core/common.c', 'src/core/bus.c', 'src/core/sched.c', 'src/core/chardev.c',
-  'src/core/netdev.c', 'src/core/state.c', 'src/core/link.c')
+  'src/core/netdev.c', 'src/core/state.c', 'src/core/link.c', 'src/core/link_hub.c')
 exec_src = files('src/exec/interp.c', 'src/exec/tcache.c', 'src/exec/run.c', 'src/exec/cpu.c',
   'src/exec/jit.c', 'src/exec/jit_x86.c', 'src/exec/jit_a64.c', 'src/exec/coverage.c',
   'src/exec/cmp.c', 'src/exec/frames.c', 'src/exec/spin.c')
 analysis_src = files('analysis/cov.c', 'analysis/cmp.c', 'analysis/frames.c')
 loader_src = files('src/loader/loader.c')
-machine_src = files('src/machine/machine.c', 'src/machine/world.c', 'src/machine/handles.c', 'src/machine/snapshot.c', 'src/machine/guard.c',
+machine_src = files('src/machine/machine.c', 'src/machine/world.c', 'src/machine/world_link.c',
+  'src/machine/handles.c', 'src/machine/snapshot.c', 'src/machine/guard.c',
   'src/machine/frames.c', 'src/machine/heap.c', 'src/machine/uninit.c', 'src/machine/rules.c')
 
 modules = {
@@ -113,8 +114,7 @@ modules = {
     'fuzz/cov_scheme.c', 'fuzz/site_list.c', 'fuzz/cov_cli.c', 'fuzz/frontend_net.c',
     'fuzz/cov_region.c', 'fuzz/mutate.c', 'fuzz/campaign.c', 'fuzz/i2s.c'),
   'host': files('src/host/chardev_backends.c', 'src/host/netdev_backends.c',
-    'src/host/blockdev_file.c', 'src/host/link_node.c',
-    'src/host/link_hub.c', 'src/host/link_adapters.c', 'src/host/link_wire.c', 'src/debug/gdbstub.c', 'src/debug/debug.c',
+    'src/host/blockdev_file.c', 'src/host/link_adapters.c', 'src/host/link_wire.c', 'src/debug/gdbstub.c', 'src/debug/debug.c',
     'src/monitor/monitor.c', 'src/monitor/monitor_inspect.c',
     'src/monitor/monitor_instr.c', 'src/monitor/monitor_state.c',
     'src/monitor/monitor_io.c',

@@ -84,8 +84,9 @@ About the hub:
 - **Node**: one machine's ports, its clock, and its connection to a hub. Its
   name identifies it on the hub and must be unique there.
 - **Hub**: connects nodes. It routes messages over named **buses** and decides
-  how time is kept. `uam-link-hub` is a hub as a process; a program can also
-  hold one itself (`uam_link_hub_create`).
+  how time is kept. `uam-link-hub` is a hub as a process; a world holds one for
+  the nodes of its machines (`uam_world_link_hub`), and a program can hold one
+  of its own (`uam_link_hub_create`).
 - **Latency**: how long a port's messages take to reach the far end. Each
   message is stamped with the sender's time plus its port's latency: that is
   when it takes effect at the receiver.
@@ -243,36 +244,55 @@ A program that holds the hub itself declares a bus with
 
 ## Several machines in one process
 
-A program can build several machines, attach each one's node to a hub it
-created, and let `uam_link_world_run` drive them on one thread
-(`uam/host.h`, `uam/machine.h`):
+The machines of one world (`uam/world.h`) talk over the world's hub. A board
+gives a machine its link ports through the machine, which makes the machine's
+node (named after the machine, held by the world); it configures the hub
+through the world. The caller binds the nodes once the board is built, and
+`uam_world_run` drives the machines on one thread:
 
 ```c
-uam_link_hub *hub = uam_link_hub_create(&(uam_link_hub_config){ .sync = UAM_LINK_EXACT });
-uam_link_node *na = uam_link_node_create("a");
-uam_link_port *pa = uam_link_node_add_port(na, "p0", "wire", 50 * 1000 * 1000 /* ps */);
-/* ... build machine A, hand pa to its device, then: */
-uam_link_node_bind(na, &machine_a, 0);
-uam_link_hub_attach(hub, na);
-/* ... the same for B ... */
-uam_link_world *w = uam_link_world_create(hub);
-uam_link_world_add(w, &machine_a, na);
-uam_link_world_add(w, &machine_b, nb);
-uam_link_world_run(w, UAM_LINK_NEVER);
+static uam_status build(uam_world *w, const uam_board_config *cfg)
+{
+    uam_link_hub *hub = uam_world_link_hub(w);
+    uam_link_hub_set_config(hub, &(uam_link_hub_config){ .sync = UAM_LINK_EXACT });
+    uam_link_hub_add_bus(hub, "wire", UAM_LINK_POINT_TO_POINT, 0);
+    uam_machine *a = uam_machine_new(w, "a");
+    /* ... harts, memory, a device ... */
+    uam_link_port *pa = uam_machine_add_link_port(a, "p0", "wire", 50 * 1000 * 1000 /* ps */);
+    uam_machine_set_link_tick_hz(a, 1000000000);  /* what a tick is worth; default 100 M */
+    /* ... hand pa to the device (uam_link_port_set_frontend); the same for "b" ... */
+    return UAM_OK;
+}
+
+uam_world *w = uam_world_new();
+board->build(w, &cfg);
+uam_world_bind_links(w);
+uam_world_run(w, UAM_LINK_NEVER);
+uam_world_free(w);                                 /* the machines, their nodes, the hub */
 ```
 
 No sockets and no waiting: in a timed mode the world runs each machine up to
 its grant, the one furthest behind first; under `free`, a slice of
-instructions at a time (`uam_link_world_set_slice`, 4096 unless set) — so the
-result is deterministic in every mode. `uam-run` itself runs one machine.
+instructions at a time (`uam_world_set_slice`, 4096 unless set) — so the
+result is deterministic in every mode. `uam-run` itself runs a board of one
+machine.
 
-- Bind each node to its machine (`uam_link_node_bind`) before adding it to the
-  world.
-- `uam_link_world_run(w, until)` returns true when every machine has stopped
+- Configure the hub and add the ports before `uam_world_bind_links`, which
+  binds each node to its machine (`uam_link_node_bind`: the clock at the
+  machine's tick rate, the node's record in the machine's snapshots, a named
+  input per port) and attaches it to the hub, in the order the machines were
+  created. A port added after it is refused.
+- `uam_world_run(w, until)` returns true when every machine has stopped
   or waits for a message that cannot come, and false when all have reached
   `until` (a time in the hub's unit; `UAM_LINK_NEVER` for no bound). It can be
-  called again. `uam_link_world_reason(w, i)` says why machine `i` stopped.
+  called again. `uam_world_reason(w, i)` says why machine `i` stopped. Every
+  machine of the world takes part, so each needs a link port; a machine alone
+  runs with `uam_machine_run`.
 - The machines must not have a host loop that blocks waiting for input.
+- A machine's node in its world and a node of the caller's own are separate:
+  the runner's `--link` ports are on a node it makes, connects to a hub in
+  another process and binds to the machine itself (`uam_link_node_bind`), and
+  a board finds them with `uam_board_config_link`. A machine may have both.
 
 ## Snapshots
 
@@ -292,11 +312,12 @@ link. Rules:
   sees its line drop and come back), so a protocol can resynchronise as after
   a pulled cable.
 - **Several machines in one process, `exact`**: take a snapshot of each
-  machine between two calls of `uam_link_world_run`. To go back, disconnect
-  every node (`uam_link_node_set_transport(node, NULL, NULL)`), restore the
-  machines, and attach the nodes to a **new** hub and world: a hub's own
-  record of where its members stand only moves forward. The run then ends as
-  the uninterrupted one would have (`test_link`, `test_world_snapshot`).
+  machine between two calls of `uam_world_run`. To go back, detach the nodes
+  (`uam_world_unlink`: the hub forgets them, keeping its configuration and
+  buses, since its record of where its members stand only moves forward),
+  restore the machines, and attach them again (`uam_world_relink`). The run
+  then ends as the uninterrupted one would have (`test_link`,
+  `test_world_snapshot`).
 - **Connected to an `exact` hub**: take one consistent snapshot of every node
   by stopping them all at the same link time:
 
@@ -460,13 +481,15 @@ a tool that only sends and receives messages belongs on a `free` hub.
 
 | Header | What |
 |---|---|
-| `uam/link.h` | messages; ports (`uam_link_send`, `uam_link_port_set_frontend`, `uam_link_accept_input`, `uam_link_port_retry`, `uam_link_port_inject`, `uam_link_port_set_state`, `uam_link_port_stats`); nodes (`uam_link_node_create`, `_add_port`, `_set_tap`, `_save`, `_restore`); the transport interface a hub connection implements |
-| `uam/host.h` | `uam_link_node_bind`, the hub (`uam_link_hub_create`, `_add_bus`, `_set_medium`, `_deliver`, `_attach`), `uam_link_node_connect` (it waits while the hub holds the node for `--nodes`), the server (`uam_link_server_*`), `uam_link_world_*`, `uam_chardev_link_create`, `uam_netdev_link_create`, `uam_host_add_link`, `uam_link_node_barrier`, `uam_link_parse_time` |
+| `uam/link.h` | messages; ports (`uam_link_send`, `uam_link_port_set_frontend`, `uam_link_accept_input`, `uam_link_port_retry`, `uam_link_port_inject`, `uam_link_port_set_state`, `uam_link_port_stats`); nodes (`uam_link_node_create`, `_add_port`, `_set_tap`, `_save`, `_restore`); the transport interface a hub connection implements; the hub (`uam_link_hub_create`, `_set_config`, `_add_bus`, `_set_medium`, `_deliver`, `_attach`, `_reset`, members) |
+| `uam/world.h` | a machine's link ports (`uam_machine_add_link_port`, `_set_link_tick_hz`, `_link_node`), the world's hub (`uam_world_link_hub`), `uam_world_bind_links`, `_unlink`, `_relink`, `uam_world_run`, `_set_slice`, `_reason`; `uam_link_node_bind`, `uam_link_input_deliver` |
+| `uam/host.h` | `uam_link_node_connect` (it waits while the hub holds the node for `--nodes`), the server (`uam_link_server_*`), `uam_chardev_link_create`, `uam_netdev_link_create`, `uam_host_add_link`, `uam_link_node_barrier`, `uam_link_parse_time` |
 | `uam/machine.h` | `uam_board_config.links`, `uam_board_config_link` |
 
 Sources: `src/core/link.c` (ports, nodes, timed delivery, grants, saved
-state), `src/host/link_hub.c` (routing, granting, the in-process world),
-`src/host/link_wire.c` (protocol, transport, server), `src/host/link_adapters.c`
-(chardev and netdev on a port), `src/host/link_node.c` (binding to a machine),
-`tools/uam-link-hub.c`. Tests: `tests/unit/test_link.c`,
+state), `src/core/link_hub.c` (routing, granting), `src/machine/world_link.c`
+(a node bound to its machine, the world's hub, running a world's machines in
+turn), `src/host/link_wire.c` (protocol, transport, server, times on a command
+line), `src/host/link_adapters.c` (chardev and netdev on a port),
+`tools/uam-link-hub.c`. Tests: `tests/unit/test_link.c`, `tests/unit/test_world.c`,
 `tests/link/link-check.sh`, `tests/link/throughput.py`.
