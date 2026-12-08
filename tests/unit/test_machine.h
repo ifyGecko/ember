@@ -10,10 +10,20 @@
  * the machine's world (uam_world_seal) once the test has placed and joined what it
  * places: joins carried out, seal ops run, the machine reset at its reset pc (unless it
  * was reset before). It returns the machine, or NULL if sealing failed.
+ *
+ * A test goes: tm_new, place and join (devices with uam_space_map_device and uam_connect,
+ * CPU models set), then seal, then run. RAM and ROM may be mapped at any time. Most tests
+ * start their code at an entry of their own: tm_seal_at(m, entry) makes entry the reset
+ * pc and seals, so that the machine's first reset, sealing's, is at entry; a test resets
+ * again (uam_machine_reset) only where it did before, to start over. tm_sealed seals at
+ * the reset pc the machine has: a machine that only holds devices a test maps on a bus of
+ * its own is sealed with it once they are placed, before the test drives them. With either,
+ * a machine that does not seal ends the test there (exit status 1, the reason logged).
  */
 #ifndef TEST_MACHINE_H
 #define TEST_MACHINE_H
 
+#include <stdio.h>
 #include <stdlib.h>
 
 #include "uam/machine_core.h"
@@ -38,6 +48,22 @@ static inline void tm_free(uam_machine *m)
 static inline uam_machine *tm_seal(uam_machine *m)
 {
     return m && uam_world_seal(uam_machine_world(m)) == UAM_OK ? m : NULL;
+}
+
+static inline uam_machine *tm_sealed(uam_machine *m)
+{
+    if (!tm_seal(m)) {
+        fprintf(stderr, "FAIL: sealing the test's machine\n");
+        exit(1);
+    }
+    return m;
+}
+
+static inline uam_machine *tm_seal_at(uam_machine *m, uint64_t entry)
+{
+    if (m)
+        uam_machine_set_reset_pc(m, entry);
+    return tm_sealed(m);
 }
 
 #endif /* TEST_MACHINE_H */
