@@ -211,6 +211,36 @@ static bool machine_ran(const uam_machine *m)
     return false;
 }
 
+/* A hart's processor and executor, allocated together (the run loop and the JIT reach
+ * both on every block), in an allocation that begins a page, the processor
+ * HART_CORE_OFFSET bytes into it. Not at the page's start: the processor's first bytes,
+ * which translated code reads and writes on every block, would then share their low
+ * twelve address bits with the first bytes of everything else that begins a page (guest
+ * memory, the bus's tables), and the host holds a load from one behind a store to the
+ * other (4K aliasing): some guests ran several per cent slower so. */
+typedef struct hart_core {
+    uam_cpu  cpu;
+    uam_exec exec;
+} hart_core;
+
+#define HART_CORE_OFFSET 0xEC0u
+#define HART_CORE_ALLOC  ((HART_CORE_OFFSET + sizeof(hart_core) + 4095u) & ~(size_t)4095u)
+
+static hart_core *hart_core_new(void)
+{
+    char *p = aligned_alloc(4096, HART_CORE_ALLOC);
+    if (!p)
+        return NULL;
+    memset(p, 0, HART_CORE_ALLOC);
+    return (hart_core *)(void *)(p + HART_CORE_OFFSET);
+}
+
+static void hart_core_free(hart_core *c)
+{
+    if (c)
+        free((char *)c - HART_CORE_OFFSET);
+}
+
 static void hart_free(uam_hart *h)
 {
     if (!h)
@@ -220,8 +250,7 @@ static void hart_free(uam_hart *h)
             h->cpu->isa->fini(h->cpu);
         free(h->cpu->regfile);
     }
-    free(h->cpu);
-    free(h->exec);
+    hart_core_free((hart_core *)(void *)h->cpu);   /* cpu is the core's first member */
     free(h->name);
     free(h);
 }
@@ -266,20 +295,20 @@ uam_hart *uam_machine_add_hart(uam_machine *m, const char *name, const uam_isa *
             first->exec->smp = all;
     }
     uam_hart *h = calloc(1, sizeof(*h));
-    uam_cpu *cpu = calloc(1, sizeof(*cpu));
-    uam_exec *x = calloc(1, sizeof(*x));
+    hart_core *core = hart_core_new();
+    uam_cpu *cpu = core ? &core->cpu : NULL;
+    uam_exec *x = core ? &core->exec : NULL;
     char *nm = name ? strdup(name) : NULL;
     if (h) {
         h->cpu = cpu;
         h->exec = x;
         h->name = nm;
     }
-    if (!h || !cpu || !x || (name && !nm) || !(cpu->regfile = calloc(1, isa->regfile_size))) {
+    if (!h || !core || (name && !nm) || !(cpu->regfile = calloc(1, isa->regfile_size))) {
         if (h)
             hart_free(h);
         else {
-            free(cpu);
-            free(x);
+            hart_core_free(core);
             free(nm);
         }
         uam_log(UAM_LOG_ERROR, "machine", "placing hart %s in %s: out of memory", isa->name, mname);
