@@ -403,6 +403,7 @@ static uam_status rc_write(uam_device *d, uint64_t off, unsigned size, uint64_t 
 static void lpc_reset(uam_brick *brick, uam_reset_kind kind)
 {
     lpc *l = from_dev(uam_device_of(brick));
+    (void)kind;
     l->smi_en = l->smi_sts = 0;
     l->smi_lock = false;
     l->smi_active = false;
