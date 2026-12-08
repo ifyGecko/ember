@@ -66,8 +66,13 @@ own arrays, then calls `uam_device_new`, which allocates the device (zeroed; `ua
 its first member), copies the name and places it in the machine, so it is reset, saved and
 destroyed with it (the last placed first): its `destroy`, if it has one, cancels its timers,
 lets go of what it was given and frees what it allocated itself, then the machine frees the
-device. A device with nothing of that kind has no `destroy`. The board maps it (`uam_space_map_device`) and
-wires its lines. A device's name is unique in its machine and is `[a-z0-9_.-]+`:
+device. A device with nothing of that kind has no `destroy`. The create function only
+allocates and records its parameters: what needs the device's neighbours (its clock, the
+console or network it was given) goes in its `seal` op, which sealing calls once every
+mapping and line is in place, and its power-on state is set by its `reset` op (sealing
+resets the machine; a create function never calls its own reset). The board maps it
+(`uam_space_map_device`) and wires its lines (`uam_connect`); both are recorded and carried
+out at sealing. A device's name is unique in its machine and is `[a-z0-9_.-]+`:
 `uam_device_new` refuses another (NULL, the clash logged), and the processors (`hart0` ..),
 the address space (`bus`) and the clock (`clock`) hold names too. Once placed, a device stays:
 a create function that fails after `uam_device_new` returns NULL and leaves it in the machine,
@@ -151,19 +156,19 @@ when cut by `--save-snapshot` / `--load-snapshot` at any point.
 ### What a device may use
 Only the device-side interfaces: `uam/common.h access.h device.h signal.h clock.h chardev.h
 netdev.h link.h blockdev.h state.h space.h`, `uam/machine.h` for its create function
-(`uam_device_new`, `uam_machine_clock`), the stock device headers `uam/dev/*.h`, and other
+(`uam_device_new`), `uam_device_clock` (`uam/device.h`) in its seal op, the stock device headers `uam/dev/*.h`, and other
 device headers of the project (`check-layering.sh` enforces this). Everything else comes from
 the board as a parameter:
 
 | need | parameter | use |
 |---|---|---|
-| time | its machine's clock (`uam_machine_clock(m)` in its create function) | `uam_clock_now`, `uam_timer_init`, `uam_clock_arm/cancel` |
+| time | its clock (`s->clock = uam_device_clock(&s->dev)` in its `seal` op; NULL before) | `uam_clock_now`, `uam_timer_init`, `uam_clock_arm/cancel` |
 | snapshot state | the `save`/`restore` ops | `uam_state_put_*` / `uam_state_get_*` (`uam/state.h`) |
 | an interrupt / GPIO / reset output | a `uam_signal` it owns | `uam_signal_set(&s->irq, level)`; the board connects it |
 | an input (interrupt controller, GPIO) | a sink function in its header | `void x_input(void *ctx, unsigned n, int level)` |
-| console | `uam_chardev *` | `uam_chardev_write`, `uam_chardev_set_frontend`, `uam_chardev_accept_input` |
-| network | `uam_netdev *` | `uam_netdev_send`, `uam_netdev_set_frontend`, `uam_netdev_accept_input` |
-| another emulation, over any channel | `uam_link_port *` | `uam_link_send`, `uam_link_port_set_frontend`, `uam_link_accept_input` (`links.md`) |
+| console | `uam_chardev *` | `uam_chardev_write`, `uam_chardev_set_frontend` (in `seal`), `uam_chardev_accept_input` |
+| network | `uam_netdev *` | `uam_netdev_send`, `uam_netdev_set_frontend` (in `seal`), `uam_netdev_accept_input` |
+| another emulation, over any channel | `uam_link_port *` | `uam_link_send`, `uam_link_port_set_frontend` (in `seal`), `uam_link_accept_input` (`links.md`) |
 | guest memory (DMA) | `uam_space *` (the board passes `uam_machine_space(m)`) | `uam_space_dma_read/write` (physical addresses) |
 | end the run | `uam_finish_fn` + ctx | the board passes `uam_machine_stop_cb, m` |
 | a clock rate | a number | e.g. ticks per counter increment |
@@ -233,8 +238,8 @@ LED blink), read the **disassembly**.
 ```c
 void soc_intc_input(void *ctx, unsigned n, int level);       /* in soc_intc.h */
 /* board: */
-uam_signal_connect(soc_timer_irq_line(timer), soc_intc_input, intc, 3);
-uam_signal_connect(soc_intc_output(intc), uam_cpu_irq_sink, uam_machine_hart(m, 0), UAM_MIPS_IRQ_HW0);
+uam_connect(timer, soc_timer_irq_line(timer), soc_intc_input, intc, 3);
+uam_connect(intc, soc_intc_output(intc), uam_cpu_irq_sink, uam_machine_hart(m, 0), UAM_MIPS_IRQ_HW0);
 ```
 
 Sinks are called only when a level changes. `--trace irq` shows every change of a
@@ -297,11 +302,11 @@ through `uam_space_dma_read/write`, frames through a `uam_netdev`.
 
 ```c
 /* create(name, space, nd, mac): the board passes uam_machine_space(m) and
- * uam_board_config_netdev(cfg, "lan") */
-uam_netdev_set_frontend(nd, x_can_receive, x_receive, x_link_changed, s);
+ * uam_board_config_netdev(cfg, "lan"); create keeps nd */
+/* seal: */ uam_netdev_set_frontend(s->nd, x_can_receive, x_receive, x_link_changed, s);
 uam_netdev_send(nd, frame, len);          /* TX: a whole Ethernet frame, no preamble/FCS */
 uam_netdev_accept_input(nd);              /* the driver returned RX buffers: deliver queued frames */
-/* destroy: */ uam_netdev_set_frontend(nd, NULL, NULL, NULL, NULL);
+/* destroy: */ uam_netdev_set_frontend(s->nd, NULL, NULL, NULL, NULL);
 ```
 
 - When the guest has no free RX buffer, `can_receive` returns false: ember queues (and the

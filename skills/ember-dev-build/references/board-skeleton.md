@@ -151,9 +151,9 @@ order:
    (a name taken: the log names both), so check it like any other. A board built on
    another (its `.build` first, then `uam_world_machine(w, 0)`) finds its parts with
    `uam_machine_find(m, "name")` and `uam_brick_device`.
-2. **CPU model**: `uam_<isa>_configure(cpu, &cfg)` on every processor, before the first
-   reset (it takes effect at a reset); once the processor has run it fails (translated
-   code holds the model). The config is copied, so a board-local variation of
+2. **CPU model**: `uam_<isa>_configure(cpu, &cfg)` on every processor, in `build` (it
+   takes effect at a reset); once the world is sealed it fails with `UAM_ERR_SEALED`
+   (translated code holds the model). The config is copied, so a board-local variation of
    the reference model is fine. MIPS:
    ```c
    uam_mips_config cpu = uam_mips_ref;        /* then change what the firmware checks */
@@ -180,23 +180,36 @@ order:
    `&(uam_map_attrs){ .prio = UAM_PRIO_BACKGROUND }`. Real devices mapped later (priority 0)
    win where they overlap; the window keeps logging the gaps.
 6. Devices, each created in m (so it is reset, saved and destroyed with the machine) and
-   mapped with one `attach(m, dev, base, size)`, and their lines. AVR32 and PIC32 boards start with the
-   architecture's stock interrupt controller already wired.
+   mapped with one `attach(m, dev, base, size)` (`uam_space_map_device(space, dev, base,
+   size, attrs)`: the region takes the device's name), and their lines (`uam_connect`).
+   Mappings and lines are joins: `build` records them and sealing carries them out (see
+   "Sealing" below). AVR32 and PIC32 boards start with the architecture's stock interrupt
+   controller already wired.
 7. The unknown-MMIO fallback for addresses no region covers (`--unknown-mmio zero|echo`;
    `fault`, the runner's default, makes them bus errors). `run.sh` passes `zero`.
    `--unknown-mmio stop` needs nothing from the board: the board sees `fault`, and the
    runner puts its own fallback on the bus that stops the run at the first such access.
-8. A first `uam_machine_reset`, so the processor is in its reset state, then the OS:
-   `--image os=PATH` is placed with `uam_load_image()` (ELF segments at their load addresses
-   `p_paddr`, anything else raw at `BOARD_IMAGE_BASE`), passing the space and
-   `uam_machine_hart(m, 0)` so addresses are translated as the reset processor does (MIPS
-   kseg0/kseg1, AVR32B's P1/P2, the Book E boot page) before the bytes reach the address
-   space. The loader writes ROM too.
-9. The entry-register hook, then `uam_machine_reset(m, entry)`.
+8. The OS: `--image os=PATH` is placed with `uam_load_image()` (ELF segments at their load
+   addresses `p_paddr`, anything else raw at `BOARD_IMAGE_BASE`), passing the space and
+   `uam_machine_hart(m, 0)` so addresses are translated as the processor does (MIPS
+   kseg0/kseg1, AVR32B's P1/P2) before the bytes reach the address space; an address the
+   processor cannot translate yet is taken as physical. The loader writes ROM too.
+9. The entry-register hook, then `uam_machine_set_reset_pc(m, entry)`: where the processors
+   start.
 
-After `build()` returns, the runner (not the board) maps every `--mmio-rule` and, with
-`--load-snapshot`, restores the snapshot over the freshly built machine. Who answers an
-address, highest priority first:
+## Sealing
+`build` places bricks and records what joins them; it runs nothing. After `build()` returns,
+the runner (not the board) places its own bricks (every `--mmio-rule`), then seals the world
+(`uam_world_seal`, `uam/world.h`): the recorded mappings are added, the unmapped fallback set,
+the lines connected (each sink gets its line's level then), each device's `seal` op runs (a
+device takes its clock and attaches to its console there), and the machine is reset at its
+reset pc, the first reset it sees. With `--load-snapshot` the snapshot is restored over the
+sealed machine. After sealing, a mapping or a line (`uam_space_map_device`, `uam_connect`,
+`uam_space_set_unmapped`) and a CPU model setter fail with `UAM_ERR_SEALED`; enabling, moving
+and disabling regions (`uam_space_region_enable/_move`), hooks and resets work as before. A
+region handle of a device mapping exists from sealing on: look it up
+(`uam_space_region(space, name)`) when it is first needed. Who answers an address, highest
+priority first:
 
 | layer | priority | from |
 |---|---|---|
@@ -258,7 +271,11 @@ A guest **write** to a plain ROM region is a bus fault (MIPS DBE). If the firmwa
 commands, the region must be ROMD.
 
 ## Interrupt lines
-The board connects every device output with `uam_signal_connect(line, sink, ctx, input)`:
+The board connects every device output with `uam_connect(dev, line, sink, ctx, input)`
+(`dev`: the device whose line it is; recorded, connected at sealing, check the status). A
+line of a processor itself (the AVR32 COUNT/COMPARE request, the PIC32 core timer and
+software interrupts) is connected at once with `uam_signal_connect(line, sink, ctx, input)`.
+Inside a device, between the device and its own parts, `uam_signal_connect` stays too:
 
 | target | sink | input numbers |
 |---|---|---|
@@ -311,7 +328,7 @@ uam_status board_hle_install(uam_machine *m, const uam_board_config *cfg)
 (`reg()` looks a name up in `cpu->isa->regs`, the ISA module's own register table: MIPS has
 `v0`, `a0`, `ra` there. `--log-pc` and gdb use other names, `r2`, `r4`, `r31`.) Hook a function's first instruction, never a
 branch delay slot (that is an error: hook the branch). Adding a hook discards translated code once; it costs nothing afterwards.
-The board calls the install function before `uam_machine_reset`.
+The board calls the install function in `build`, before the runner seals the world.
 
 ## A guarded heap behind the firmware's allocator, in `<board>_heap.c`
 For fuzzing (ember-fuzz, "Memory oracles"): on flat memory a heap overflow or a use after
@@ -331,7 +348,7 @@ above: put it in `<board>_hle.c` beside them, or declare the two in `<board>_hle
    `memPartAlloc`, a pool's `get`/`put`), their arguments, and the arena: the memory range
    the firmware's allocator was given (a linker symbol, an array, the range its init is
    called with). Hook the innermost functions every caller goes through.
-2. **Create the heap and hook them**, before `uam_machine_reset`:
+2. **Create the heap and hook them**, in `build`:
 
 ```c
 /* The heap is the hooks' context: each machine has its own, nothing is process-global. */

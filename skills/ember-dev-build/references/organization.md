@@ -153,8 +153,8 @@ Ember's dependency rules (its `docs/architecture.md`, section 3) apply to your f
 | `*_board.[ch]`, `*_hle.[ch]`, `*_heap.[ch]`, `main.c` | any public ember header except `uam/host.h` |
 
 A device is created in its machine: its create function takes the machine and a name
-first and calls `uam_device_new` (allocate, name, place), and a device with timers takes the
-machine's clock (`uam_machine_clock`). That is all it uses of the machine; it never sees the
+first and calls `uam_device_new` (allocate, name, place), and a device with timers takes its
+clock in its `seal` op (`uam_device_clock`). That is all it uses of the machine; it never sees the
 CPU, the ISA, the executor or the host. What else it needs arrives as a **parameter from the
 board**: a `uam_space *` for DMA, a `uam_chardev *` / `uam_netdev *` for host I/O, a callback
 (`uam_finish_fn`) to end the run, a `uam_signal` it raises for interrupts and chip resets, a

@@ -52,7 +52,7 @@ static void ctl_receive(void *ctx, const uam_link_msg *m)
     uam_signal_set(&s->irq, irq_level(s));
 }
 
-/* create: */  if (port) uam_link_port_set_frontend(port, ctl_can_receive, ctl_receive, NULL, s);
+/* seal: */    if (s->port) uam_link_port_set_frontend(s->port, ctl_can_receive, ctl_receive, NULL, s);
 /* guest wrote the transmit register: */
 uam_link_send(s->port, identifier, 0, UAM_LINK_DATA, s->tx_buf, s->tx_len);
 /* guest read the receive FIFO, there is room again (also at the end of restore): */
