@@ -26,6 +26,9 @@
  *
  * On AVRxm both vectors are low level (PMIC.CTRL's LOLVLEN enables them), on AVRxt
  * level 0. An AVR has one processor: -o cpus is 1.
+ *
+ * The board places and records; the caller seals the world, which maps the devices,
+ * connects the lines and resets the machine (uam/world.h).
  */
 #include "uam/boards.h"
 #include <stdlib.h>
@@ -122,13 +125,14 @@ static uam_status avr_ref_build(uam_world *w, const uam_board_config *cfg)
     if (!uart || !test || !timer)
         return UAM_ERR_INVALID;
     const uint64_t dev = UAM_AVR_DATA_BASE + md->dev_base;
-    if ((st = uam_space_map_device(space, "uart0", dev, 8, uart)) != UAM_OK
-        || (st = uam_space_map_device(space, "test", dev + 0x08, 4, test)) != UAM_OK
-        || (st = uam_space_map_device(space, "timer0", dev + 0x10, UAM_GPTIMER_SIZE, timer)) != UAM_OK)
+    if ((st = uam_space_map_device(space, uart, dev, 8, NULL)) != UAM_OK
+        || (st = uam_space_map_device(space, test, dev + 0x08, 4, NULL)) != UAM_OK
+        || (st = uam_space_map_device(space, timer, dev + 0x10, UAM_GPTIMER_SIZE, NULL)) != UAM_OK
+        || (st = uam_connect(uart, uam_uart16550_irq_line(uart), uam_cpu_irq_sink,
+                             uam_machine_hart(m, 0), AVR_UART_VECTOR)) != UAM_OK
+        || (st = uam_connect(timer, uam_gptimer_irq(timer), uam_cpu_irq_sink,
+                             uam_machine_hart(m, 0), AVR_TIMER_VECTOR)) != UAM_OK)
         return st;
-
-    uam_signal_connect(uam_uart16550_irq_line(uart), uam_cpu_irq_sink, uam_machine_hart(m, 0), AVR_UART_VECTOR);
-    uam_signal_connect(uam_gptimer_irq(timer), uam_cpu_irq_sink, uam_machine_hart(m, 0), AVR_TIMER_VECTOR);
     uam_avr_set_irq_ack(uam_machine_hart(m, 0), timer_ack, timer);
     if (md->cfg->core == UAM_AVR_XM || md->cfg->core == UAM_AVR_XT) {
         const unsigned lvl = md->cfg->core == UAM_AVR_XM ? 1 : 0;   /* low level / level 0 */
@@ -144,10 +148,8 @@ static uam_status avr_ref_build(uam_world *w, const uam_board_config *cfg)
                                                                      : UAM_UNKNOWN_POLICY_ZERO);
         if (!um)
             return UAM_ERR_INVALID;
-        uam_space_set_unmapped(space, um);
+        return uam_space_set_unmapped(space, um);
     }
-
-    uam_machine_reset(m, uam_machine_reset_pc(m));
     return UAM_OK;
 }
 
