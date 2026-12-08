@@ -82,7 +82,8 @@ static void test_uart_chardev(void)
 {
     FILE *out = tmpfile();
     uam_chardev *cd = uam_chardev_buffer_create(out, "ok", 2);
-    uam_device *u = uam_uart16550_create_unplaced("uart", cd);
+    uam_machine *m = tm_new(&uam_isa_mips32be);
+    uam_device *u = uam_uart16550_create(m, "uart", cd);
     uint64_t v = 0;
     uam_device_ops_of(u)->read(u, 5, 1, &v);
     CHECK(v & 1, "LSR.DR set by chardev input");
@@ -91,7 +92,7 @@ static void test_uart_chardev(void)
     uam_device_ops_of(u)->read(u, 0, 1, &v);
     CHECK(v == 'k', "RBR = second byte");
     uam_device_ops_of(u)->write(u, 0, 1, 'Z');
-    u->brick.type->destroy(&u->brick);
+    tm_free(m);
     uam_chardev_destroy(cd);   /* flushes */
     rewind(out);
     CHECK(fgetc(out) == 'Z', "THR reaches the chardev output");
@@ -145,7 +146,8 @@ static void test_console_hold(void)
 {
     uam_chardev *cd = uam_chardev_buffer_create(NULL, "ok", 2);
     uam_chardev_hold(cd, true);
-    uam_device *u = uam_uart16550_create_unplaced("uart", cd);
+    uam_machine *m = tm_new(&uam_isa_mips32be);
+    uam_device *u = uam_uart16550_create(m, "uart", cd);
     uint64_t v = 0;
     uam_device_ops_of(u)->read(u, 5, 1, &v);
     CHECK(!(v & 1), "held: nothing delivered when the UART attaches");
@@ -157,7 +159,7 @@ static void test_console_hold(void)
     CHECK(v == 'o', "first byte after release");
     uam_device_ops_of(u)->read(u, 0, 1, &v);
     CHECK(v == 'k', "second byte after release");
-    u->brick.type->destroy(&u->brick);
+    tm_free(m);
     uam_chardev_destroy(cd);
 }
 
@@ -236,7 +238,8 @@ static void test_console_after_prompt(void)
         return;
     }
     uam_chardev_hold(cd, true);
-    uam_device *u = uam_uart16550_create_unplaced("uart", cd);
+    uam_machine *m = tm_new(&uam_isa_mips32be);
+    uam_device *u = uam_uart16550_create(m, "uart", cd);
     uam_chardev_hold(cd, false);
     uint64_t v = 0;
     uam_device_ops_of(u)->read(u, 5, 1, &v);
@@ -263,7 +266,7 @@ static void test_console_after_prompt(void)
         uam_device_ops_of(u)->read(u, 0, 1, &v);
         got[n++] = (char)v;
     }
-    u->brick.type->destroy(&u->brick);
+    tm_free(m);
     uam_chardev_destroy(cd);
     quiet(1, false);
     CHECK(n == 8 && !memcmp(got, ",after=\n", 8), "one line per prompt, \\x2c kept (%zu)", n);
@@ -329,8 +332,14 @@ static size_t restored_uart_input(uam_chardev *cd, const uam_snapshot *snap, boo
     uam_board_config cfg = { .console = cd };
     if (hold)
         uam_chardev_hold(cd, true);
-    uam_machine *m = tm_board(uam_board_find("rv32-ref"), &cfg);
+    uam_world *w = uam_world_new();
+    uam_machine *m = w && uam_board_find("rv32-ref")->build(w, &cfg) == UAM_OK
+                     ? uam_world_machine(w, 0) : NULL;
     CHECK(m, "build rv32-ref");
+    if (!m) {
+        uam_world_free(w);
+        return 0;
+    }
     CHECK(uam_snapshot_restore(m, snap) == UAM_OK, "restore");
     if (hold)
         uam_chardev_hold(cd, false);
@@ -349,8 +358,15 @@ static void test_console_snapshot(void)
     uam_boards_register_stock();
     uam_chardev *quiet = uam_chardev_buffer_create(NULL, NULL, 0);
     uam_board_config cfg = { .console = quiet };
-    uam_machine *m = tm_board(uam_board_find("rv32-ref"), &cfg);
+    uam_world *w = uam_world_new();
+    uam_machine *m = w && uam_board_find("rv32-ref")->build(w, &cfg) == UAM_OK
+                     ? uam_world_machine(w, 0) : NULL;
     CHECK(m, "build rv32-ref");
+    if (!m) {
+        uam_world_free(w);
+        uam_chardev_destroy(quiet);
+        return;
+    }
     uam_snapshot *snap = NULL;
     CHECK(uam_snapshot_take(m, &snap) == UAM_OK, "take");
     tm_free(m);
@@ -753,10 +769,9 @@ static void test_host_loop(const char *dir)
     if (!cd)
         return;
     m = waiting_machine();
-    wake_dev *w = calloc(1, sizeof(*w));
-    uam_device_init(&w->dev, &wake_ops, "wake");
+    wake_dev *w = uam_device_new(m, "wake", sizeof(*w), &wake_ops);
+    CHECK(w, "place the device");
     w->m = m;
-    CHECK(uam_machine_add_device(m, &w->dev) == UAM_OK, "place the device");
     uam_chardev_set_frontend(cd, wake_can, wake_rx, w);
 
     int c = socket(AF_UNIX, SOCK_STREAM, 0);
@@ -849,10 +864,9 @@ static void test_host_stall(const char *dir)
     if (!cd)
         return;
     m = stalled_machine(&r);
-    wake_dev *w = calloc(1, sizeof(*w));
-    uam_device_init(&w->dev, &wake_ops, "wake");
+    wake_dev *w = uam_device_new(m, "wake", sizeof(*w), &wake_ops);
+    CHECK(w, "place the device");
     w->m = m;
-    CHECK(uam_machine_add_device(m, &w->dev) == UAM_OK, "place the device");
     uam_chardev_set_frontend(cd, wake_can, wake_rx, w);
     int c = socket(AF_UNIX, SOCK_STREAM, 0);
     struct sockaddr_un a = { .sun_family = AF_UNIX };
