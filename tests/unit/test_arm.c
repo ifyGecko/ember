@@ -258,7 +258,7 @@ static void test_reset(void)
     cfg.cntfrq = 24000000u;
     uam_machine *m = tm_new(&uam_isa_arm);
     CHECK(m, "init");
-    CHECK(uam_machine_add_cpus(m, 1) == UAM_OK, "a second processor");
+    CHECK(uam_machine_add_harts(m, &uam_isa_arm, 1) == UAM_OK, "a second processor");
     CHECK(uam_arm_configure(uam_machine_hart(m, 0), NULL) == UAM_ERR_INVALID, "configure needs a model");
     CHECK(uam_arm_configure(NULL, &cfg) == UAM_ERR_INVALID, "and a hart");
     for (unsigned i = 0; i < 2; i++)
@@ -1162,8 +1162,14 @@ static uint32_t gr(uam_machine *m, uint32_t a)
 static void test_gic(void)
 {
     uam_board_config cfg = { 0 };
-    uam_machine *m = tm_board(&uam_board_arm_ref, &cfg);
+    uam_world *w = uam_world_new();
+    uam_machine *m = w && uam_board_build(&uam_board_arm_ref, w, &cfg) == UAM_OK
+                     ? uam_world_machine(w, 0) : NULL;
     CHECK(m, "build arm-ref");
+    if (!m) {
+        uam_world_free(w);
+        return;
+    }
     uam_device *gic = uam_brick_device(uam_machine_find(m, "gic"));
     CHECK(gic != NULL, "the GIC");
     if (!gic) {

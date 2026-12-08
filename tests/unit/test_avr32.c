@@ -644,8 +644,14 @@ static void test_board(void)
     for (int b = 0; b < 2; b++) {
         const uam_board_option opt = { "model", "b" };
         const uam_board_config cfg = { .options = b ? &opt : NULL, .n_options = b ? 1u : 0u };
-        uam_machine *m = tm_board(&uam_board_avr32_ref, &cfg);
+        uam_world *w = uam_world_new();
+        uam_machine *m = w && uam_board_build(&uam_board_avr32_ref, w, &cfg) == UAM_OK
+                         ? uam_world_machine(w, 0) : NULL;
         CHECK(m, "build avr32-ref");
+        if (!m) {
+            uam_world_free(w);
+            continue;
+        }
         EQ64(uam_machine_cpu(m, 0)->pc, b ? 0xA0000000u : 0x80000000u, "the reset address");
         EQ64(arch_b(m), b, "-o model");
         uam_device *intc = uam_brick_device(uam_machine_find(m, "intc"));

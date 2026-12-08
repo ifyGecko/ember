@@ -800,8 +800,14 @@ static void test_board(void)
 {
     const uam_board_option opt[] = { { "cpus", "2" } };
     const uam_board_config cfg = { .ram_size = 1u << 20, .options = opt, .n_options = 1 };
-    uam_machine *m = tm_board(&uam_board_rv32_ref, &cfg);
+    uam_world *w = uam_world_new();
+    uam_machine *m = w && uam_board_rv32_ref.build(w, &cfg) == UAM_OK
+                     ? uam_world_machine(w, 0) : NULL;
     CHECK(m, "build rv32-ref, cpus=2");
+    if (!m) {
+        uam_world_free(w);
+        return;
+    }
     uam_cpu *h0 = uam_machine_cpu(m, 0), *h1 = uam_machine_cpu(m, 1);
     CHECK(h1 && !uam_machine_cpu(m, 2), "two harts");
     if (!h1)
