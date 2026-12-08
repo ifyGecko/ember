@@ -130,7 +130,7 @@ static uam_machine *machine(const uam_m6502_config *cfg, bool jit)
     wr(m, IRQ_H, h, sizeof(h));
     if (jit)
         CHECK(uam_exec_enable_jit(uam_machine_exec(m, 0)), "JIT");
-    uam_machine_reset(m, 0);
+    tm_seal_at(m, 0);
     return m;
 }
 
@@ -152,7 +152,7 @@ static void test_reset(void)
     if (!m)
         exit(1);
     CHECK(uam_bus_map_ram(uam_machine_bus(m), "ram", 0, 0x8000) == UAM_OK, "map");
-    uam_machine_reset(m, 0x1234);
+    tm_seal_at(m, 0x1234);
     EQ64(uam_machine_cpu(m, 0)->pc, 0x1234, "reset with no vector: the entry");
     done(m);
 }
@@ -456,8 +456,8 @@ static void test_models(void)
     wr(m, 0x1000, rmb, sizeof(rmb));
     step(m, 2);
     EQ64(reg(m)[R_X], 1, "no RMB0: a 1-byte NOP");
-    /* the model is fixed once the hart has run: its code was translated for that model */
-    EQ64(uam_m6502_configure(uam_machine_hart(m, 0), &uam_m6502_w65c02), UAM_ERR_INVALID, "no new model after a run");
+    /* the model is fixed once the machine is sealed: its code is translated for that model */
+    EQ64(uam_m6502_configure(uam_machine_hart(m, 0), &uam_m6502_w65c02), UAM_ERR_SEALED, "no new model after sealing");
     CHECK(!uam_m6502_config_of(uam_machine_hart(m, 0))->bitops, "the model in effect stays");
     uam_machine_cpu(m, 0)->pc = 0x1000;
     step(m, 2);

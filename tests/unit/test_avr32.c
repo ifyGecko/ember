@@ -213,7 +213,7 @@ static uam_machine *machine(const uam_avr32_config *cfg, bool jit)
     if (jit)
         CHECK(uam_exec_enable_jit(uam_machine_exec(m, 0)), "JIT");
     uam_avr32_set_autovector(uam_machine_hart(m, 0), autovector, NULL);
-    uam_machine_reset(m, (cfg->arch == UAM_AVR32_B ? 0x80000000u : 0) + CODE_OFF);
+    tm_seal_at(m, (cfg->arch == UAM_AVR32_B ? 0x80000000u : 0) + CODE_OFF);
     static uint8_t table[0x400];
     for (size_t i = 0; i < sizeof(table); i += 2) {
         table[i] = SPIN >> 8;
@@ -245,7 +245,7 @@ static void test_models(void)
     if (!m)
         exit(1);
     CHECK(uam_avr32_is(uam_machine_cpu(m, 0)->isa) && !uam_avr32_is(&uam_isa_z80), "the descriptor is AVR32's");
-    uam_machine_reset(m, 0x80000000u);
+    tm_seal_at(m, 0x80000000u);
     EQ64(sysr(m, A_CONFIG0) >> 13 & 7, 0, "without uam_avr32_configure the hart is an AVR32A");
     CHECK(uam_avr32_configure(uam_machine_hart(m, 0), NULL) == UAM_ERR_INVALID, "configure needs a model");
     uam_avr32_config b;
@@ -260,6 +260,10 @@ static void test_models(void)
     BAD(&uam_avr32a_ref, b.simd = true, "SIMD on AVR32A");
 #undef BAD
     EQ64(sysr(m, A_CONFIG0) >> 13 & 7, 0, "the model is unchanged");
+    tm_free(m);
+    /* A model is set before sealing. */
+    if (!(m = tm_new(&uam_isa_avr32)))
+        exit(1);
     b = uam_avr32b_ref;
     b.mmu_entries = 64;
     CHECK(uam_avr32_configure(uam_machine_hart(m, 0), &b) == UAM_OK, "64 TLB entries");
@@ -646,8 +650,8 @@ static void test_board(void)
         const uam_board_config cfg = { .options = b ? &opt : NULL, .n_options = b ? 1u : 0u };
         uam_world *w = uam_world_new();
         uam_machine *m = w && uam_board_avr32_ref.build(w, &cfg) == UAM_OK
-                         ? uam_world_machine(w, 0) : NULL;
-        CHECK(m, "build avr32-ref");
+                         && uam_world_seal(w) == UAM_OK ? uam_world_machine(w, 0) : NULL;
+        CHECK(m, "build and seal avr32-ref");
         if (!m) {
             uam_world_free(w);
             continue;

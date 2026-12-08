@@ -208,7 +208,7 @@ static uam_machine *machine_bare(const uam_isa *isa, const uam_mips_config *cfg,
     CHECK(uam_bus_map_ram(uam_machine_bus(m), "boot", 0x1FC00000u, 0x10000) == UAM_OK, "map boot RAM");
     if (jit)
         CHECK(uam_exec_enable_jit(uam_machine_exec(m, 0)), "JIT");
-    uam_machine_reset(m, CODE);
+    tm_seal_at(m, CODE);
     return m;
 }
 
@@ -304,11 +304,11 @@ static void test_models(void)
     b.name = "ref-64";
     b.tlb_entries = 64;
     CHECK(uam_mips_configure(uam_machine_hart(m, 0), &b) == UAM_OK, "a 64-entry TLB is a model");
-    uam_machine_reset(m, CODE);
+    /* each processor's number in EBase.CPUNum: harts are placed before sealing */
+    CHECK(uam_machine_add_harts(m, &uam_isa_mips32be, 1) == UAM_OK, "a second processor");
+    tm_seal_at(m, CODE);
     EQ64((sysr(m, CP0_CONFIG1) >> 25) & 0x3F, 63, "Config1.MMUSize 63");
     CHECK(uam_mips_swint_line(uam_machine_hart(m, 0), 2) == NULL, "two software interrupt lines");
-    /* each processor's number in EBase.CPUNum */
-    CHECK(uam_machine_add_harts(m, &uam_isa_mips32be, 1) == UAM_OK, "a second processor");
     uam_machine_reset(m, CODE);
     uint64_t v = 0;
     uam_cpu *c1 = uam_machine_cpu(m, 1);
@@ -1245,8 +1245,8 @@ static void test_snapshot(void)
     CHECK(!(sysr(m, CP0_CAUSE) & CAUSE_TI), "the restored timer: not before Compare");
     tick(m, 4);
     CHECK(sysr(m, CP0_CAUSE) & CAUSE_TI, "the restored timer fires at Compare");
-    /* the model is fixed once the hart has run; a snapshot of another model is refused */
-    CHECK(uam_mips_configure(uam_machine_hart(m, 0), &uam_mips_ref) == UAM_ERR_INVALID, "no new model after a run");
+    /* the model is fixed once the machine is sealed; a snapshot of another model is refused */
+    CHECK(uam_mips_configure(uam_machine_hart(m, 0), &uam_mips_ref) == UAM_ERR_SEALED, "no new model after sealing");
     uam_machine *m2 = machine(&uam_isa_mips32le, &uam_mips_ref, false);
     CHECK(uam_snapshot_restore(m2, s) != UAM_OK, "a snapshot of mz on the reference model is refused");
     tm_free(m2);

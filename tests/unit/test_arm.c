@@ -203,7 +203,7 @@ static uam_machine *machine(const uam_isa *isa, bool jit)
     CHECK(uam_bus_map_ram(uam_machine_bus(m), "hivec", HIVEC, 0x10000) == UAM_OK, "map the high vectors");
     if (jit)
         CHECK(uam_exec_enable_jit(uam_machine_exec(m, 0)), "JIT");
-    uam_machine_reset(m, CODE);
+    tm_seal_at(m, CODE);
     vectors(m, 0, false);
     vectors(m, HIVEC, false);
     to_mode(m, ARM_MODE_SYS | cpsr_e(m));
@@ -236,7 +236,7 @@ static void test_reset(void)
         uam_machine *m = tm_new(isas[k]);
         CHECK(m, "init");
         CHECK(uam_arm_is(uam_machine_cpu(m, 0)->isa), "an ARM descriptor");
-        uam_machine_reset(m, 0x8001);
+        tm_seal_at(m, 0x8001);
         EQ64(uam_machine_cpu(m, 0)->pc, 0x8001, "an entry with bit 0 starts in Thumb state");
         EQ64(sysr(m, ARM_SR_CPSR), ARM_MODE_SVC | CPSR_A | CPSR_I | CPSR_F | (be ? CPSR_E : 0),
              "reset CPSR: SVC, A I F masked, E = CFGEND");
@@ -263,7 +263,7 @@ static void test_reset(void)
     CHECK(uam_arm_configure(NULL, &cfg) == UAM_ERR_INVALID, "and a hart");
     for (unsigned i = 0; i < 2; i++)
         CHECK(uam_arm_configure(uam_machine_hart(m, i), &cfg) == UAM_OK, "configure %u", i);
-    uam_machine_reset(m, 0);
+    tm_seal_at(m, 0);
     EQ64(sysr(m, MIDR), 0x410FC075u, "the board's MIDR");
     EQ64(sysr(m, CNTFRQ), 24000000u, "the board's CNTFRQ");
     uint64_t v = 0;
@@ -1136,10 +1136,16 @@ static void test_snapshot(void)
     CHECK(m2, "init");
     CHECK(uam_bus_map_ram(uam_machine_bus(m2), "ram", 0, RAM_SIZE) == UAM_OK && uam_bus_map_ram(uam_machine_bus(m2), "hivec", HIVEC, 0x10000) == UAM_OK,
           "map");
-    uam_machine_reset(m2, 0);
+    tm_seal_at(m2, 0);
     CHECK(uam_snapshot_restore(m2, s) == UAM_OK, "restores into a machine of the same model");
+    tm_free(m2);
+    /* The model is set before sealing: the same machine of the other model. */
+    m2 = tm_new(&uam_isa_arm);
+    if (!m2 || uam_bus_map_ram(uam_machine_bus(m2), "ram", 0, RAM_SIZE) != UAM_OK
+        || uam_bus_map_ram(uam_machine_bus(m2), "hivec", HIVEC, 0x10000) != UAM_OK)
+        exit(1);
     CHECK(uam_arm_configure(uam_machine_hart(m2, 0), &other) == UAM_OK, "another model");
-    uam_machine_reset(m2, 0);
+    tm_seal_at(m2, 0);
     CHECK(uam_snapshot_restore(m2, s) != UAM_OK, "a different MIDR is refused");
     tm_free(m2);
     uam_snapshot_free(s);
@@ -1163,9 +1169,9 @@ static void test_gic(void)
 {
     uam_board_config cfg = { 0 };
     uam_world *w = uam_world_new();
-    uam_machine *m = w && uam_board_arm_ref.build(w, &cfg) == UAM_OK
+    uam_machine *m = w && uam_board_arm_ref.build(w, &cfg) == UAM_OK && uam_world_seal(w) == UAM_OK
                      ? uam_world_machine(w, 0) : NULL;
-    CHECK(m, "build arm-ref");
+    CHECK(m, "build and seal arm-ref");
     if (!m) {
         uam_world_free(w);
         return;

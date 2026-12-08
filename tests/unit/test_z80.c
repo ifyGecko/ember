@@ -87,8 +87,8 @@ static uint8_t inta(void *ctx, unsigned n)
 }
 static void reti(void *ctx) { (void)ctx; n_reti++; }
 
-/* A machine of model cfg, the code at 0x1000 spinning (JR $). */
-static uam_machine *machine(const uam_z80_config *cfg)
+/* A machine of model cfg before sealing, the code at 0x1000 spinning (JR $). */
+static uam_machine *machine_open(const uam_z80_config *cfg)
 {
     uam_machine *m = tm_new(&uam_isa_z80);
     CHECK(m, "machine init");
@@ -103,9 +103,20 @@ static uam_machine *machine(const uam_z80_config *cfg)
     memset(bus_bytes, 0xFF, sizeof(bus_bytes));
     uam_z80_set_inta(uam_machine_hart(m, 0), inta, NULL);
     uam_z80_set_reti(uam_machine_hart(m, 0), reti, NULL);
-    uam_machine_reset(m, 0x1000);
+    return m;
+}
+
+/* m sealed (reset at 0x1000), the stack at 0x8000. */
+static uam_machine *machine_ready(uam_machine *m)
+{
+    tm_seal_at(m, 0x1000);
     w16(m, R_SP, 0x8000);
     return m;
+}
+
+static uam_machine *machine(const uam_z80_config *cfg)
+{
+    return machine_ready(machine_open(cfg));
 }
 
 static void test_reset_and_models(void)
@@ -458,8 +469,9 @@ static void test_ports(void)
     EQ64(mem(m, UAM_Z80_IO_BASE + 0x1234), 0x12, "OUT (n),A: A on the high byte");
     EQ64(mem(m, UAM_Z80_IO_BASE + 0xAB07), 0xAB, "OUT (C),B: B on the high byte");
     tm_free(m);
-    m = machine(&uam_z80_nmos_ref);
+    m = machine_open(&uam_z80_nmos_ref);
     CHECK(uam_z80_set_io_decode(uam_machine_hart(m, 0), 0x00FF) == UAM_OK, "decode the low byte");
+    machine_ready(m);
     code(m, 0x2000, prog, sizeof(prog));
     uam_machine_cpu(m, 0)->pc = 0x2000;
     uam_machine_cpu(m, 0)->regfile[R_A] = 0x12;
@@ -467,9 +479,9 @@ static void test_ports(void)
     step(m, 2);
     EQ64(mem(m, UAM_Z80_IO_BASE + 0x34), 0x12, "decoded to the low byte");
     EQ64(mem(m, UAM_Z80_IO_BASE + 0x07), 0xAB, "OUT (C) decoded too");
-    /* translated code holds the mask: it is fixed once the hart has run */
-    EQ64(uam_z80_set_io_decode(uam_machine_hart(m, 0), 0xFFFF), UAM_ERR_INVALID, "no new decoding after a run");
-    EQ64(uam_z80_configure(uam_machine_hart(m, 0), &uam_z80_cmos_ref), UAM_ERR_INVALID, "no new model after a run");
+    /* translated code holds the mask: it is fixed once the machine is sealed */
+    EQ64(uam_z80_set_io_decode(uam_machine_hart(m, 0), 0xFFFF), UAM_ERR_SEALED, "no new decoding after sealing");
+    EQ64(uam_z80_configure(uam_machine_hart(m, 0), &uam_z80_cmos_ref), UAM_ERR_SEALED, "no new model after sealing");
     tm_free(m);
 }
 
@@ -500,7 +512,7 @@ static void test_ctc(void)
         exit(1);
     uam_device *t = uam_z80_ctc_create(m, "ctc");
     CHECK(t != NULL, "place the device");
-    uam_machine_reset(m, 0);
+    tm_seal_at(m, 0);
     const uam_device_ops *o = uam_device_ops_of(t);
     uint64_t v;
     o->write(t, 0, 1, 0x48);                          /* vector 0x48 */
