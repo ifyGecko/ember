@@ -380,7 +380,7 @@ ended still blocked, say so and carry the problem forward.
 - Modeling devices the guest hasn't needed yet (you will guess the semantics wrong).
 - Fixing the loudest symptom instead of the first failure.
 - One giant `devices.c`, or device code in the board file (see `organization.md`).
-- A device that includes `uam/machine.h` to reach the CPU or stop the run.
+- A device that reaches the CPU (`uam/hart.h`, an ISA header) or stops the run itself.
 - A device without `save`/`restore` (snapshots then fail for the whole board), or
   one that saves too little (split runs diverge).
 - Writing a device model for a hypothesis an `--mmio-rule` could have tested in one run; and

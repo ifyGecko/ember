@@ -588,7 +588,7 @@ exception the harness stopped on is in the replay line, not in the history).
 ```c
 uam_fuzz_config cfg = { .begin_pc = BEGIN, .crash_pcs = &panic_pc, .n_crash_pcs = 1,
                         .crash_exc = UAM_FUZZ_EXC_DEFAULT };
-uam_fuzz *f = uam_fuzz_create(&m, &cfg, err, sizeof(err));
+uam_fuzz *f = uam_fuzz_create(m, &cfg, err, sizeof(err));   /* m: the board's machine */
 uam_fuzz_set_block_coverage(f);                  /* plain edges; see below */
 uam_fuzz_select_route(f, "uart0", err, sizeof(err));
 uam_fuzz_boot(f, &r);

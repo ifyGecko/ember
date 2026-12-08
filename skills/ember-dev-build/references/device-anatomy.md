@@ -10,7 +10,7 @@ compiled and run against ember by `skills/tests/run-tests.sh` (in the ember repo
 | `soc_timer.c/.h` | a counter derived from virtual time, a one-shot `uam_timer` for compare-match, saving an armed timer |
 | `soc_intc.c/.h` | an interrupt controller: an input sink function + one output line; saving input levels |
 | `soc_reset.c/.h` | a reset/clock block: lock bits, self-clearing bits, non-zero dividers, a chip-reset line |
-| `reg_stride.c/.h` | wrapping a byte-register device for a word-spaced SoC bus (the stock 16550 has this built in, below); delegating snapshots to the inner device |
+| `reg_stride.c/.h` | putting a byte-register device for a word-spaced SoC bus behind an adapter (the stock 16550 has this built in, below); a device reaching another device of its machine |
 | `nor_flash.c/.h` | flash as a ROMD region: XIP reads from the array, commands to the device; the array is memory, so snapshots cover it |
 
 Copy one into `emulation/`, rename, and change it to the semantics the firmware shows.
@@ -53,17 +53,22 @@ static const uam_device_ops soc_uart_ops = {
 static void uart_reset(uam_brick *brick, uam_reset_kind kind);
 static void uart_save(uam_brick *brick, uam_state_writer *w);
 
-uam_device *soc_uart_create(const char *name, uam_chardev *cd);   /* calloc + uam_device_init */
+/* uam_device_new(m, name, sizeof(soc_uart), &soc_uart_ops): allocated, named, placed in m */
+uam_device *soc_uart_create(uam_machine *m, const char *name, uam_chardev *cd);
 uam_signal *soc_uart_irq_line(uam_device *dev);                   /* lines for the board */
 ```
 
 The header exports only the create function, the line accessors, input sink functions and a
 `SIZE` constant. (The example's `soc_uart_feed` is used by the ember-fuzz skill; ignore it
-during bring-up.) The board maps it (`uam_space_map_device`), adds it to the machine (so it is
-reset and destroyed with it) and wires its lines. A device's name is unique in its machine
-and is `[a-z0-9_.-]+`: `uam_machine_add_device` refuses another (`UAM_ERR_EXISTS`, naming
-both), and the processors (`hart0` ..), the address space (`bus`) and the clock (`clock`)
-hold names too. Its snapshot record is `dev/` and its name. Read `examples/soc_uart.c` in full once:
+during bring-up.) Its create function takes the machine and the name first, allocates its
+own arrays, then calls `uam_device_new`, which allocates the device (zeroed; `uam_device` is
+its first member), copies the name and places it in the machine, so it is reset, saved and
+destroyed with it (the last placed first). The board maps it (`uam_space_map_device`) and
+wires its lines. A device's name is unique in its machine and is `[a-z0-9_.-]+`:
+`uam_device_new` refuses another (NULL, the clash logged), and the processors (`hart0` ..),
+the address space (`bus`) and the clock (`clock`) hold names too. Once placed, a device stays:
+a create function that fails after `uam_device_new` returns NULL and leaves it in the machine,
+in a state its `destroy` copes with. Its snapshot record is `dev/` and its name. Read `examples/soc_uart.c` in full once:
 every device follows that shape.
 
 Write a device from what the firmware does to it, not from a guess: `--trace mmio
@@ -97,7 +102,7 @@ print and a rebuild. Ember's 16550 (`devices/uart16550.c`, `uart_describe`) is t
   read-merge-write, which **reads the register first**. Any register with read side effects
   (an RX FIFO pop, read-to-clear status) needs `write_masked`.
 - Ember's `uam_uart16550` defaults to byte registers at consecutive offsets. Many MIPS SoCs
-  space them 4 bytes apart ("reg-shift 2"): create it with `uam_uart16550_create_cfg(name, cd,
+  space them 4 bytes apart ("reg-shift 2"): create it with `uam_uart16550_create_cfg(m, name, cd,
   &(uam_uart16550_cfg){ .reg_shift = 2, .endian = UAM_ACC_BE })` and map
   `UAM_UART16550_REGS << reg_shift` bytes (`UAM_UART16550_SIZE` holds shifts up to 5). A
   whole-slot access or a byte access to the register's low byte reaches it; the slot's other
@@ -132,21 +137,24 @@ iteration that adds a register adds it to the stream. `examples/soc_uart.c` and
 - ROM/RAM/ROMD contents and the ROMD mode are memory, restored before `restore` is called.
   A device that writes a backing store directly reports it (`uam_space_romd_dirty`,
   `uam_space_mark_dirty`) or an incremental restore keeps the change.
-- A device that owns another device the machine never sees (`reg_stride`) delegates `save`
-  and `restore` to it.
+- A device that reaches another device of the machine (`reg_stride` forwards to the 16550
+  in front of which it sits) saves nothing of it: the machine saves every device it holds.
+  A register view inside a device's own allocation (`uam_device_init`, no `destroy`) is part
+  of that device and saved by it.
 
 Check a device with a split run (`snapshots.md`): the run must be identical
 when cut by `--save-snapshot` / `--load-snapshot` at any point.
 
 ### What a device may use
 Only the device-side interfaces: `uam/common.h access.h device.h signal.h clock.h chardev.h
-netdev.h link.h blockdev.h state.h space.h`, the stock device headers `uam/dev/*.h`, and other device
-headers of the project (`check-layering.sh` enforces this). Everything else comes from the board as a
-parameter:
+netdev.h link.h blockdev.h state.h space.h`, `uam/machine.h` for its create function
+(`uam_device_new`, `uam_machine_clock`), the stock device headers `uam/dev/*.h`, and other
+device headers of the project (`check-layering.sh` enforces this). Everything else comes from
+the board as a parameter:
 
 | need | parameter | use |
 |---|---|---|
-| time | `uam_clock *` (the board passes `uam_machine_clock(m)`) | `uam_clock_now`, `uam_timer_init`, `uam_clock_arm/cancel` |
+| time | its machine's clock (`uam_machine_clock(m)` in its create function) | `uam_clock_now`, `uam_timer_init`, `uam_clock_arm/cancel` |
 | snapshot state | the `save`/`restore` ops | `uam_state_put_*` / `uam_state_get_*` (`uam/state.h`) |
 | an interrupt / GPIO / reset output | a `uam_signal` it owns | `uam_signal_set(&s->irq, level)`; the board connects it |
 | an input (interrupt controller, GPIO) | a sink function in its header | `void x_input(void *ctx, unsigned n, int level)` |
@@ -258,10 +266,9 @@ ROMD essentials (`examples/nor_flash.c`, board side in `skills/tests/fixture/tes
 
 ```c
 /* board */
-uam_device *fl = nor_flash_create("flash", uam_machine_space(m), 0x1000, 0x000122a8);
-uam_region *flash;
-uam_machine_add_device(m, fl);
 uam_space *space = uam_machine_space(m);
+uam_device *fl = nor_flash_create(m, "flash", space, 0x1000, 0x000122a8);
+uam_region *flash;
 uam_space_map_romd(space, "flash", 0x1f000000, size, fl, data, len, NULL, &flash);
 uam_space_map_alias(space, "flash.mirror", 0x1f000000 + size, size, flash, 0, NULL);
 nor_flash_set_region(fl, flash);

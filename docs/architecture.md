@@ -59,7 +59,8 @@ audiences outside the core, and they reach a machine only through functions taki
   `dev/*.h`, `boards.h`, `loader.h`;
 - device and ISA authors write bricks: a device `brick.h`, `device.h`, `signal.h`, `clock.h`,
   `space.h` (DMA, a region it owns), `state.h`, `chardev.h`, `netdev.h`, `link.h`,
-  `blockdev.h`; an ISA module `isa.h`, `cpu.h` (`uam_cpu` stays an author type: what an ISA
+  `blockdev.h`, and `machine.h` for its create function (`uam_device_new`, the machine's
+  clock); an ISA module `isa.h`, `cpu.h` (`uam_cpu` stays an author type: what an ISA
   module works on; a board passes harts), `ir.h`;
 - tools run and inspect a machine: `machine.h` (`uam_machine_run`, `_stop`, `_set_max_time`,
   ...), `hart.h` (pc, registers by name, hooks, how a hart runs, statistics, history),
@@ -160,7 +161,9 @@ machine       → public interfaces and the core's (it composes them; loader →
                                          space.h, hart.h and the core's machine_core.h)
 devices/*     → brick.h, device.h, signal.h, clock.h, chardev.h, netdev.h, link.h, blockdev.h, state.h,
                 other uam/dev/*.h,
-                space.h (DMA, the backing store of a ROMD region it owns, a PCI bus's BAR windows)
+                space.h (DMA, the backing store of a ROMD region it owns, a PCI bus's BAR windows),
+                machine.h (its create function: uam_device_new, the machine's clock and, for a
+                                         per-processor device, uam_machine_current_cpu)
                                          (never ir, never an ISA, never the host)
 boards/*      → everything public except host.h, never src/include/uam; the only place concrete
                 modules meet

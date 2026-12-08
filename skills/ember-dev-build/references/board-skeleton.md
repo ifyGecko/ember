@@ -1,8 +1,8 @@
 # Board skeleton
 
-The board file is the only place where an ISA, memory and devices meet. It creates the hart,
-maps RAM, places the firmware, makes the hart start at the entry point, instantiates each
-peripheral, maps it at its MMIO address and connects its lines. **It wires things; it does
+The board file is the only place where an ISA, memory and devices meet. It creates its
+machine and harts, maps RAM, places the firmware, makes the hart start at the entry point,
+creates each peripheral in the machine, maps it at its MMIO address and connects its lines. **It wires things; it does
 not implement devices.** One board file per target: `emulation/<board>_board.c`.
 
 ## Where the board file sits: the project and its meson files
@@ -125,12 +125,14 @@ static const struct board_reg { ... } board_entry_regs[] = {      /* RECON entry
 };
 ```
 
-`build()` then does, in order:
+`build(uam_world *w, const uam_board_config *cfg)` (the board's `.build`) then does, in
+order:
 
-1. `uam_machine_init(m, &uam_isa_mips32be)` (the ISA's descriptor),
-   `uam_machine_set_board_name(m, "...")`, `uam_machine_set_reset_pc(m, BOARD_RESET_VEC)`. Then, where the ISA can have several processors
-   (`BOARD_MAX_CPUS` over 1), `-o cpus=N`: `uam_machine_add_cpus(m, N - 1)`, before the
-   first reset. Processor i is `uam_machine_hart(m, i)` (0 the first); everything per
+1. `uam_machine *m = uam_machine_new(w, "main")`, its processors with
+   `uam_machine_add_harts(m, &uam_isa_mips32be, N)` (the ISA's descriptor; named `hart0` ..;
+   N is 1, or `-o cpus=N` where the ISA can have several processors, `BOARD_MAX_CPUS` over
+   1), then `uam_machine_set_board_name(m, "...")`, `uam_machine_set_reset_pc(m,
+   BOARD_RESET_VEC)`. Processor i is `uam_machine_hart(m, i)` (0 the first); everything per
    processor (the CPU model of step 2, a timer or interrupt line wired to one, a
    per-processor device: `uam_machine_current_cpu` tells a device who is asking) is done
    for each. The processors share the bus and the clock and take turns, `--quantum N`
@@ -138,15 +140,17 @@ static const struct board_reg { ... } board_entry_regs[] = {      /* RECON entry
    board's to model, as the hardware does it: held in reset or parked in a loop until the
    boot processor releases them (a register of your reset block, an IPI device; a PC's
    wait for SIPI is in `pc-platform.md`). Hooks for all processors are added after
-   `uam_machine_add_cpus`, with `uam_machine_add_pc_hook`. `uam_machine_init`, `uam_machine_add_device` and
-   `uam_board_register` are macros that pass the struct layout the board was compiled
-   with; if libuam was built from other headers, the run stops at once with `abi:` errors
-   and exit 2. Rebuild the library and the board together (`scripts/build-ember.sh`).
-   Every device's name is unique in the machine and `[a-z0-9_.-]+`; the processors are
-   `hart0` .., the bus `bus`, the clock `clock`. `uam_machine_add_device` returns a status:
-   `UAM_ERR_EXISTS` for a name taken (the log names both), so check it like any other.
-   A board built on another finds its parts with `uam_machine_find(m, "name")` and
-   `uam_brick_device`.
+   `uam_machine_add_harts`, with `uam_machine_add_pc_hook`. `uam_world_new`,
+   `uam_machine_new`, `uam_device_new` and `uam_board_register` are macros that pass the
+   struct layout the board was compiled with; if libuam was built from other headers, the
+   run stops at once with `abi:` errors and exit 2. Rebuild the library and the board
+   together (`scripts/build-ember.sh`). Every device's name is unique in the machine and
+   `[a-z0-9_.-]+`; the processors are `hart0` .., the bus `bus`, the clock `clock`. A device
+   is created in its machine (`soc_uart_create(m, "uart0", ...)`, every stock
+   `uam_<dev>_create(m, name, ...)`), and a create function returns NULL when it cannot
+   (a name taken: the log names both), so check it like any other. A board built on
+   another (its `.build` first, then `uam_world_machine(w, 0)`) finds its parts with
+   `uam_machine_find(m, "name")` and `uam_brick_device`.
 2. **CPU model**: `uam_<isa>_configure(cpu, &cfg)` on every processor, before the first
    reset (it takes effect at a reset); once the processor has run it fails (translated
    code holds the model). The config is copied, so a board-local variation of
@@ -175,8 +179,8 @@ static const struct board_reg { ... } board_entry_regs[] = {      /* RECON entry
 5. Catch-all windows: one `uam_unimp` per `board_windows[]` row, mapped with
    `&(uam_map_attrs){ .prio = UAM_PRIO_BACKGROUND }`. Real devices mapped later (priority 0)
    win where they overlap; the window keeps logging the gaps.
-6. Devices, one `attach(m, dev, base, size)` each (adds to the machine so it is reset and
-   destroyed with it, then maps it), and their lines. AVR32 and PIC32 boards start with the
+6. Devices, each created in m (so it is reset, saved and destroyed with the machine) and
+   mapped with one `attach(m, dev, base, size)`, and their lines. AVR32 and PIC32 boards start with the
    architecture's stock interrupt controller already wired.
 7. The unknown-MMIO fallback for addresses no region covers (`--unknown-mmio zero|echo`;
    `fault`, the runner's default, makes them bus errors). `run.sh` passes `zero`.
@@ -330,49 +334,53 @@ above: put it in `<board>_hle.c` beside them, or declare the two in `<board>_hle
 2. **Create the heap and hook them**, before `uam_machine_reset`:
 
 ```c
-static uam_heap *g_heap;
-
+/* The heap is the hooks' context: each machine has its own, nothing is process-global. */
 static uam_hook_action on_malloc(void *ctx, uam_cpu *cpu, uint64_t pc)   /* void *malloc(size) */
 {
-    (void)ctx; (void)pc;
+    uam_heap *heap = ctx;
+    (void)pc;
     const uam_regdesc *a0 = reg(cpu, "a0"), *ra = reg(cpu, "ra");   /* this ISA's convention */
     uint64_t caller = uam_cpu_reg_read(cpu, ra->offset, ra->width);
-    hle_return(cpu, uam_heap_alloc(g_heap, uam_cpu_reg_read(cpu, a0->offset, a0->width), 0, caller));
+    hle_return(cpu, uam_heap_alloc(heap, uam_cpu_reg_read(cpu, a0->offset, a0->width), 0, caller));
     return UAM_HOOK_CONTINUE;
 }
 
 static uam_hook_action on_free(void *ctx, uam_cpu *cpu, uint64_t pc)     /* void free(ptr) */
 {
-    (void)ctx; (void)pc;
+    uam_heap *heap = ctx;
+    (void)pc;
     const uam_regdesc *a0 = reg(cpu, "a0"), *ra = reg(cpu, "ra");
-    uam_heap_free(g_heap, uam_cpu_reg_read(cpu, a0->offset, a0->width),
+    uam_heap_free(heap, uam_cpu_reg_read(cpu, a0->offset, a0->width),
                   uam_cpu_reg_read(cpu, ra->offset, ra->width));    /* a bad free is reported */
     hle_return(cpu, 0);
     return UAM_HOOK_CONTINUE;
 }
 
-uam_status board_heap_install(uam_machine *m, const uam_board_config *cfg)
+/* The board calls it from build() with &b->heap, a field of its board data, so later code
+ * of the board (a free-space hook, a statistics dump) finds the heap of its machine. */
+uam_status board_heap_install(uam_machine *m, const uam_board_config *cfg, uam_heap **heap)
 {
+    *heap = NULL;
     if (!uam_board_config_option(cfg, "guard-heap"))      /* opt-in: -o guard-heap=1 */
         return UAM_OK;
     uam_heap_opts o = UAM_HEAP_OPTS_INIT;
     char err[256];
     o.base = 0x80200000;   /* the firmware's heap, guest-virtual (o.phys = true: physical) */
     o.size = 0x00100000;
-    if (!(g_heap = uam_heap_create(m, &o, err, sizeof(err)))) {
+    if (!(*heap = uam_heap_create(m, &o, err, sizeof(err)))) {
         uam_log(UAM_LOG_ERROR, "board", "guarded heap: %s", err);
         return UAM_ERR_INVALID;
     }
-    uam_status st = uam_machine_add_pc_hook(m, 0x80012340 /* malloc */, on_malloc, NULL);
-    return st != UAM_OK ? st : uam_machine_add_pc_hook(m, 0x800123a0 /* free */, on_free, NULL);
+    uam_status st = uam_machine_add_pc_hook(m, 0x80012340 /* malloc */, on_malloc, *heap);
+    return st != UAM_OK ? st : uam_machine_add_pc_hook(m, 0x800123a0 /* free */, on_free, *heap);
 }
 ```
 
    `uam_heap_realloc(h, ptr, size, site)` and `uam_heap_calloc(h, n, size, site)` are there
    for those variants, `uam_heap_alloc`'s third argument for an aligned one, and
    `uam_heap_block` for a "size of this block" function. The last argument of each is what
-   reports call the allocation or free site; pass the caller's return address. Free the heap
-   in the board's `board_fini` (`uam_heap_destroy`).
+   reports call the allocation or free site; pass the caller's return address. The heap
+   belongs to its machine and is freed with it; `board_fini` need not free it.
 3. **Check the boot still passes** with the option on. Checking starts with the first
    allocation, so start-up code clearing the arena is fine. A hit during the boot after that
    is firmware code touching its old heap structures: the allocator's init, a heap walker,
@@ -389,9 +397,9 @@ reuse order). Keep the option off for bring-up and on for fuzzing.
 Snapshots save memory, the hart, virtual time, every device's `save` stream and registered
 extra state; `snapshots.md` has the whole picture. What the board itself must do:
 
-- Every device it adds takes part (`save`/`restore` or `UAM_BRICK_STATELESS`). The stock
-  devices already do. A device the machine never sees (wrapped inside another) is saved by
-  its owner.
+- Every device it creates takes part (`save`/`restore` or `UAM_BRICK_STATELESS`). The
+  stock devices already do. A register view inside another device's allocation is saved by
+  that device.
 - Guest-visible board state goes in with `uam_machine_add_state(m, "board", save, restore, b)`
   (same `uam_state_put_*` stream as a device). The generated board has none: `os_path` is
   configuration.
