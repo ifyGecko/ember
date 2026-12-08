@@ -99,8 +99,10 @@ static uam_status arm_ref_build_isa(uam_world *w, const uam_board_config *cfg, c
     uam_device *gicc = uam_gic_cpu_iface(gic);
     if ((st = uam_space_map_device(space, uart, ARM_UART_BASE, 8, NULL)) != UAM_OK
         || (st = uam_space_map_device(space, test, ARM_TEST_BASE, 0x10, NULL)) != UAM_OK
-        || (st = uam_space_map_device(space, gic, ARM_GICD_BASE, UAM_GIC_DIST_SIZE, NULL)) != UAM_OK
-        || (st = uam_space_map_device(space, gicc, ARM_GICC_BASE, UAM_GIC_CPU_SIZE, NULL)) != UAM_OK
+        || (st = uam_space_map_device(space, gic, ARM_GICD_BASE, UAM_GIC_DIST_SIZE,
+                                      &(uam_map_attrs){ .name = "gicd" })) != UAM_OK
+        || (st = uam_space_map_device(space, gicc, ARM_GICC_BASE, UAM_GIC_CPU_SIZE,
+                                      &(uam_map_attrs){ .name = "gicc" })) != UAM_OK
         || (st = uam_connect(uart, uam_uart16550_irq_line(uart), uam_gic_input, gic,
                              ARM_UART_SPI)) != UAM_OK)
         return st;

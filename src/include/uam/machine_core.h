@@ -75,10 +75,10 @@ struct uam_world {
 
 /* A join recorded by a board (world.h), carried out at sealing. */
 typedef enum uam_join_kind {
-    UAM_JOIN_MAP,        /* uam_space_map_device */
+    UAM_JOIN_MAP,        /* uam_space_map_device, uam_space_map_romd */
     UAM_JOIN_UNMAPPED,   /* uam_space_set_unmapped */
     UAM_JOIN_CLOCK,      /* uam_device_set_clock */
-    UAM_JOIN_LINE,       /* uam_connect */
+    UAM_JOIN_LINE,       /* uam_connect, uam_connect_hart */
 } uam_join_kind;
 
 #define UAM_JOIN_KINDS 4u
@@ -86,11 +86,16 @@ typedef enum uam_join_kind {
 typedef struct uam_join {
     uam_join_kind   kind;
     bool            done;       /* carried out */
-    uam_device     *dev;        /* the device mapped, the fallback (may be NULL), the
-                                 * device clocked, the device whose line it is */
+    uam_brick      *from;       /* the brick the join starts at: the device mapped, the
+                                 * fallback (NULL: none), the device clocked, the brick
+                                 * (device or hart) whose line it is */
+    uam_device     *dev;        /* MAP, UNMAPPED, CLOCK: the device (NULL: no fallback) */
     uam_space      *space;      /* MAP, UNMAPPED */
     uint64_t        base, size; /* MAP */
-    uam_map_attrs   attrs;      /* MAP */
+    uam_map_attrs   attrs;      /* MAP; attrs.name is the region's name, always set */
+    bool            romd;       /* MAP: a ROM device, its first contents in data[0, len) */
+    uint8_t        *data;       /*      (owned by the join, freed once carried out) */
+    size_t          len;
     uam_clock      *clock;      /* CLOCK */
     uam_signal     *line;       /* LINE: the line, its sink */
     uam_signal_sink sink;

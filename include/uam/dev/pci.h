@@ -4,9 +4,12 @@
  * A PCI device model embeds a uam_pci_func: its 4 KiB configuration space
  * with per-byte write masks, and up to six BARs, each naming the uam_device
  * that serves it. uam_pci_register puts the function on the bus at
- * device:function; from then on the bus maps each BAR on the system bus at
- * the address software programs, while the command register enables I/O or
- * memory decoding, and unmaps it otherwise. I/O BARs decode at
+ * device:function, and maps each BAR (and the expansion ROM) on the system bus,
+ * disabled, as a region named "<function>.bar<n>" ("<function>.rom"): a join,
+ * carried out when the world is sealed. From then on the bus enables each BAR's
+ * region at the address software programs, while the command register enables
+ * I/O or memory decoding, and disables it otherwise; a BAR programmed over
+ * another region of its priority decodes nowhere. I/O BARs decode at
  * `io_base + port`.
  *
  * Configuration access:
@@ -113,7 +116,7 @@ typedef struct uam_pci_bar {
     uint64_t    size;      /* power of two; 0 = unused */
     unsigned    flags;
     uam_device *dev;       /* serves accesses (offsets relative to the BAR) */
-    uam_region *region;    /* mapping on the system bus, once decoded */
+    uam_region *region;    /* its region on the system bus, from the first decode on */
     char        rname[48]; /* the mapping's name: "<function>.bar<n>" */
 } uam_pci_bar;
 
@@ -184,6 +187,8 @@ void         uam_pci_func_rom(uam_pci_func *f, uint64_t size, uam_device *dev);
  * reading as 0xFF beyond them; NULL with the reason logged. */
 uam_device  *uam_pci_rom_image_create(uam_machine *m, const char *name, const uint8_t *data,
                                       size_t len);
+/* Before sealing (UAM_ERR_SEALED after it: its BARs are joins), after the function's BARs
+ * and ROM are described. */
 uam_status   uam_pci_register(uam_pci_bus *pb, uam_pci_func *f, unsigned dev, unsigned fn);
 /* Register behind `bridge` (NULL: the root bus). */
 uam_status   uam_pci_register_at(uam_pci_bus *pb, uam_pci_func *bridge, uam_pci_func *f,

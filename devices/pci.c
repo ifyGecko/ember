@@ -509,25 +509,43 @@ void uam_pci_func_rom(uam_pci_func *f, uint64_t size, uam_device *dev)
     uam_pci_set(f->wmask, 0x30, 4, ((uint32_t)~(size - 1) & 0xFFFFF800u) | 1u);
 }
 
-/* Map, move or unmap one BAR's region as decoding says. */
-static void decode_bar(uam_pci_func *f, uam_pci_bar *b, const char *what, bool on, uint64_t sys)
+/* Enable, move or disable one BAR's region as decoding says. The region is mapped
+ * disabled when the function is registered (record_bars), and is there from sealing on.
+ * Where it cannot decode at the address software programmed (it would overlap another
+ * region of its priority), it decodes nowhere. */
+static void decode_bar(uam_pci_func *f, uam_pci_bar *b, bool on, uint64_t sys)
 {
     uam_pci_bus *pb = f->bus;
-    if (!b->region) {
-        if (!on)
-            return;
-        uam_map_attrs at = { .prio = PCI_BAR_PRIO };
-        snprintf(b->rname, sizeof(b->rname), "%s.%s", f->name, what);
-        if (uam_space_map_device_ex(pb->sys, b->rname, sys, b->size, b->dev, &at) == UAM_OK)
-            b->region = uam_space_region(pb->sys, b->rname);
+    if (!b->region && !(b->region = uam_space_region(pb->sys, b->rname)))
         return;
-    }
-    if (on) {
-        uam_space_region_move(pb->sys, b->region, sys);
-        uam_space_region_enable(pb->sys, b->region, true);
-    } else {
+    if (on && (uam_space_region_move(pb->sys, b->region, sys) != UAM_OK
+               || uam_space_region_enable(pb->sys, b->region, true) != UAM_OK))
+        on = false;
+    if (!on)
         uam_space_region_enable(pb->sys, b->region, false);
+}
+
+/* Map one BAR's region on the system bus, disabled, named "<function>.<what>": a join
+ * (uam_space_map_device), carried out when the world is sealed. */
+static uam_status record_bar(uam_pci_func *f, uam_pci_bar *b, const char *what)
+{
+    if (!b->size || !b->dev)
+        return UAM_OK;
+    snprintf(b->rname, sizeof(b->rname), "%s.%s", f->name, what);
+    b->region = NULL;
+    uam_map_attrs at = { .prio = PCI_BAR_PRIO, .disabled = true, .name = b->rname };
+    return uam_space_map_device(f->bus->sys, b->dev, 0, b->size, &at);
+}
+
+static uam_status record_bars(uam_pci_func *f)
+{
+    uam_status st = UAM_OK;
+    for (unsigned i = 0; i < (f->bridge ? 2u : 6u) && st == UAM_OK; i++) {
+        char what[8];
+        snprintf(what, sizeof(what), "bar%u", i);
+        st = record_bar(f, &f->bar[i], what);
     }
+    return st == UAM_OK && f->rom.size ? record_bar(f, &f->rom, "rom") : st;
 }
 
 static uint64_t bar_addr(const uam_pci_func *f, unsigned i)
@@ -557,16 +575,14 @@ void uam_pci_update_bars(uam_pci_func *f)
         bool on = (cmd & (io ? UAM_PCI_CMD_IO : UAM_PCI_CMD_MEM)) && a != 0
                   && a + b->size - 1 > a && (!io || a + b->size <= 0x10000)
                   && reach && forwarded(f, a, b->size, io);
-        char what[8];
-        snprintf(what, sizeof(what), "bar%u", i);
-        decode_bar(f, b, what, on, io ? pb->io_base + a : a);
+        decode_bar(f, b, on, io ? pb->io_base + a : a);
     }
     if (f->rom.size && f->rom.dev) {   /* the expansion ROM: enabled by bit 0 */
         uint32_t r = uam_pci_get(f->cfg, 0x30, 4);
         uint64_t a = r & 0xFFFFF800u;
         bool on = (cmd & UAM_PCI_CMD_MEM) && (r & 1) && a != 0 && reach &&
                   forwarded(f, a, f->rom.size, false);
-        decode_bar(f, &f->rom, "rom", on, a);
+        decode_bar(f, &f->rom, on, a);
     }
 }
 
@@ -627,6 +643,11 @@ uam_status uam_pci_register_at(uam_pci_bus *pb, uam_pci_func *bridge, uam_pci_fu
     f->bus = pb;
     f->parent = bridge;
     f->devfn = devfn;
+    uam_status st = record_bars(f);
+    if (st != UAM_OK) {
+        f->bus = NULL;
+        return st;
+    }
     memcpy(f->init, f->cfg, sizeof(f->cfg));
     f->next = pb->funcs;
     pb->funcs = f;

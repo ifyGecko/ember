@@ -246,6 +246,10 @@ void       uam_machine_reset(uam_machine *m, uint64_t entry);
  */
 uam_status uam_connect(uam_device *dev, uam_signal *line, uam_signal_sink sink, void *ctx,
                        unsigned input);
+/* The same for a line a hart owns (an ISA's timer or software-interrupt line, hart.h):
+ * recorded in h's machine, connected at sealing. */
+uam_status uam_connect_hart(uam_hart *h, uam_signal *line, uam_signal_sink sink, void *ctx,
+                            unsigned input);
 /* The clock a device counts on (uam_device_clock, device.h): recorded, and set when the
  * world is sealed; without it the device counts on its machine's. The clock must be of
  * the device's machine (fit). UAM_ERR_SEALED after sealing. */

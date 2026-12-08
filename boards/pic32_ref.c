@@ -142,9 +142,14 @@ static uam_status pic32_ref_build(uam_world *w, const uam_board_config *cfg)
         return st;
 
     uam_pic32_intc_set_eic(intc, uam_mips_eic_input, uam_machine_hart(m, 0));
-    uam_signal_connect(uam_mips_timer_line(uam_machine_hart(m, 0)), uam_pic32_intc_input, intc, IRQ_CORE_TIMER);
-    uam_signal_connect(uam_mips_swint_line(uam_machine_hart(m, 0), 0), uam_pic32_intc_input, intc, IRQ_CORE_SW0);
-    uam_signal_connect(uam_mips_swint_line(uam_machine_hart(m, 0), 1), uam_pic32_intc_input, intc, IRQ_CORE_SW1);
+    uam_hart *h0 = uam_machine_hart(m, 0);
+    if ((st = uam_connect_hart(h0, uam_mips_timer_line(h0), uam_pic32_intc_input, intc,
+                               IRQ_CORE_TIMER)) != UAM_OK
+        || (st = uam_connect_hart(h0, uam_mips_swint_line(h0, 0), uam_pic32_intc_input, intc,
+                                  IRQ_CORE_SW0)) != UAM_OK
+        || (st = uam_connect_hart(h0, uam_mips_swint_line(h0, 1), uam_pic32_intc_input, intc,
+                                  IRQ_CORE_SW1)) != UAM_OK)
+        return st;
     if ((st = uam_connect(uart, uam_uart16550_irq_line(uart), uam_pic32_intc_input, intc,
                           IRQ_UART)) != UAM_OK
         || (st = uam_connect(timer, uam_gptimer_irq(timer), uam_pic32_intc_input, intc,

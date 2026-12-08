@@ -444,6 +444,8 @@ void uam_machine_destroy(uam_machine *m)
         device_free(b);
     }
     m->bricks = m->bricks_last = m->sealed_upto = NULL;
+    for (uint32_t i = 0; i < m->n_joins; i++)
+        free(m->joins[i].data);
     free(m->joins);
     m->joins = NULL;
     m->n_joins = m->cap_joins = 0;
@@ -585,9 +587,12 @@ uam_status uam_machine_remove_device(uam_machine *m, uam_device *dev)
         return UAM_ERR_INVALID;
     /* Its joins not carried out yet go with it. */
     uint32_t k = 0;
-    for (uint32_t i = 0; i < m->n_joins; i++)
-        if (m->joins[i].done || m->joins[i].dev != dev)
+    for (uint32_t i = 0; i < m->n_joins; i++) {
+        if (m->joins[i].done || m->joins[i].from != &dev->brick)
             m->joins[k++] = m->joins[i];
+        else
+            free(m->joins[i].data);
+    }
     m->n_joins = k;
     unplace(m, &dev->brick);
     device_free(&dev->brick);

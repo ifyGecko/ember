@@ -79,9 +79,12 @@ typedef struct x86_test {
     bool          vgadump;
 } x86_test;
 
-static uam_status map_io(uam_machine *m, uint64_t port, uint64_t size, uam_device *d)
+/* A device's ports, as region `name` (a device with several port ranges names each). */
+static uam_status map_io(uam_machine *m, const char *name, uint64_t port, uint64_t size,
+                         uam_device *d)
 {
-    return uam_space_map_device(uam_machine_space(m), d, UAM_X86_PIO_BASE + port, size, NULL);
+    return uam_space_map_device(uam_machine_space(m), d, UAM_X86_PIO_BASE + port, size,
+                                &(uam_map_attrs){ .name = name });
 }
 
 static bool opt_on(const uam_board_config *cfg, const char *key)
@@ -161,10 +164,10 @@ static uam_status add_storage(x86_test *t, const uam_board_config *cfg, uam_pci_
         uam_device *ide = uam_ide_create(m, "ide", TEST_PCI_VENDOR, 0x0003, 0);
         if ((st = made(ide)) != UAM_OK ||
             (st = uam_pci_register(pci, uam_ide_func(ide), 4, 0)) != UAM_OK ||
-            (st = map_io(m, 0x1F0, 8, uam_ide_cmd(ide, 0))) != UAM_OK ||
-            (st = map_io(m, 0x3F6, 1, uam_ide_ctl(ide, 0))) != UAM_OK ||
-            (st = map_io(m, 0x170, 8, uam_ide_cmd(ide, 1))) != UAM_OK ||
-            (st = map_io(m, 0x376, 1, uam_ide_ctl(ide, 1))) != UAM_OK)
+            (st = map_io(m, "ide0", 0x1F0, 8, uam_ide_cmd(ide, 0))) != UAM_OK ||
+            (st = map_io(m, "ide0-ctl", 0x3F6, 1, uam_ide_ctl(ide, 0))) != UAM_OK ||
+            (st = map_io(m, "ide1", 0x170, 8, uam_ide_cmd(ide, 1))) != UAM_OK ||
+            (st = map_io(m, "ide1-ctl", 0x376, 1, uam_ide_ctl(ide, 1))) != UAM_OK)
             return st;
         if ((t->ide[0] && (st = uam_ide_attach(ide, 0, 0, t->ide[0], false)) != UAM_OK) ||
             (t->ide[1] && (st = uam_ide_attach(ide, 0, 1, t->ide[1], false)) != UAM_OK) ||
@@ -181,8 +184,8 @@ static uam_status add_storage(x86_test *t, const uam_board_config *cfg, uam_pci_
     if (t->floppy[0] || t->floppy[1]) {
         uam_device *fdc = uam_fdc_create(m, "fdc", dma, 2);
         if ((st = made(fdc)) != UAM_OK ||
-            (st = map_io(m, 0x3F0, 6, uam_fdc_regs(fdc))) != UAM_OK ||
-            (st = map_io(m, 0x3F7, 1, uam_fdc_dir(fdc))) != UAM_OK)
+            (st = map_io(m, "fdc", 0x3F0, 6, uam_fdc_regs(fdc))) != UAM_OK ||
+            (st = map_io(m, "fdc-dir", 0x3F7, 1, uam_fdc_dir(fdc))) != UAM_OK)
             return st;
         for (unsigned i = 0; i < 2; i++)
             if (t->floppy[i] && (st = uam_fdc_insert(fdc, i, t->floppy[i], false)) != UAM_OK) {
@@ -203,9 +206,9 @@ static uam_status add_display(x86_test *t, const uam_board_config *cfg, uam_pci_
     if (opt_on(cfg, "vga") || vgabios) {
         uam_device *vga = uam_vga_create(m, "vga", TEST_PCI_VENDOR, 0x0004, 0);
         if ((st = made(vga)) != UAM_OK ||
-            (st = map_io(m, 0x3B0, UAM_VGA_IO_SIZE, uam_vga_io(vga))) != UAM_OK ||
+            (st = map_io(m, "vga", 0x3B0, UAM_VGA_IO_SIZE, uam_vga_io(vga))) != UAM_OK ||
             (st = uam_space_map_device(uam_machine_space(m), uam_vga_mem(vga), 0xA0000,
-                                       UAM_VGA_MEM_SIZE, &(uam_map_attrs){ .prio = 1 })) != UAM_OK)
+                                       UAM_VGA_MEM_SIZE, &(uam_map_attrs){ .prio = 1, .name = "vga-mem" })) != UAM_OK)
             return st;
         if (vgabios) {
             uint8_t *data;
@@ -231,7 +234,7 @@ static uam_status add_display(x86_test *t, const uam_board_config *cfg, uam_pci_
     }
     if (opt_on(cfg, "lpt")) {
         uam_device *lpt = uam_lpt_create(m, "lpt1", cfg->console);
-        if ((st = made(lpt)) != UAM_OK || (st = map_io(m, 0x378, 3, lpt)) != UAM_OK ||
+        if ((st = made(lpt)) != UAM_OK || (st = map_io(m, "lpt1", 0x378, 3, lpt)) != UAM_OK ||
             (st = uam_connect(lpt, uam_lpt_irq_line(lpt), isa_sink, t, 7)) != UAM_OK)
             return st;
     }
@@ -263,7 +266,7 @@ static uam_status x86_test_build(uam_world *w, const uam_board_config *cfg)
     }
 
     uam_device *smip = uam_smi_port_create(m, "smi-port");
-    if ((st = made(smip)) != UAM_OK || (st = map_io(m, 0xB2, 1, smip)) != UAM_OK ||
+    if ((st = made(smip)) != UAM_OK || (st = map_io(m, "smi-port", 0xB2, 1, smip)) != UAM_OK ||
         (st = uam_connect(smip, uam_smi_port_line(smip), smi_all, m, 0)) != UAM_OK)
         return st;
 

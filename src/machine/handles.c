@@ -140,24 +140,11 @@ uam_status uam_space_map_rom(uam_space *s, const char *name, uint64_t base, uint
     return uam_bus_map_rom(s->bus, name, base, size, data, len);
 }
 
-/* TEMPORARY (stage 4b): the immediate forms (space.h). */
-uam_status uam_space_map_device_named(uam_space *s, const char *name, uint64_t base,
-                                      uint64_t size, uam_device *dev)
-{
-    return uam_bus_map_mmio(s->bus, name, base, size, dev);
-}
-
+/* TEMPORARY (stage 4b): the immediate form (space.h). */
 uam_status uam_space_map_device_ex(uam_space *s, const char *name, uint64_t base,
                                    uint64_t size, uam_device *dev, const uam_map_attrs *attrs)
 {
     return uam_bus_map_mmio_ex(s->bus, name, base, size, dev, attrs);
-}
-
-uam_status uam_space_map_romd(uam_space *s, const char *name, uint64_t base, uint64_t size,
-                              uam_device *dev, const void *data, size_t len,
-                              const uam_map_attrs *attrs, uam_region **out)
-{
-    return uam_bus_map_romd(s->bus, name, base, size, dev, data, len, attrs, out);
 }
 
 uam_status uam_space_map_alias(uam_space *s, const char *name, uint64_t base, uint64_t size,
@@ -189,14 +176,14 @@ uam_region_info uam_region_info_of(const uam_region *r)
 
 void uam_space_dump_map(const uam_space *s, FILE *out) { uam_bus_dump_map(s->bus, out); }
 
-void uam_space_region_enable(uam_space *s, uam_region *r, bool on)
+uam_status uam_space_region_enable(uam_space *s, uam_region *r, bool on)
 {
-    uam_bus_region_enable(s->bus, r, on);
+    return uam_bus_region_enable(s->bus, r, on);
 }
 
-void uam_space_region_move(uam_space *s, uam_region *r, uint64_t base)
+uam_status uam_space_region_move(uam_space *s, uam_region *r, uint64_t base)
 {
-    uam_bus_region_move(s->bus, r, base);
+    return uam_bus_region_move(s->bus, r, base);
 }
 
 void uam_space_romd_set_mode(uam_space *s, uam_region *r, bool rom)

@@ -98,11 +98,12 @@ uam_brick *uam_fit_world_next(uam_fit *f, uam_brick *after, uam_kind kind)
     return NULL;
 }
 
-/* The two bricks a join joins: the device, and the space, the clock, or a line's sink
- * when its context is a brick (a hart, a device). */
+/* The two bricks a join joins: the brick it starts at (a device, or a hart for a line),
+ * and the space, the clock, or a line's sink when its context is a brick (a hart, a
+ * device). */
 static bool join_joins(const uam_join *j, const uam_brick *a, const uam_brick *b)
 {
-    const uam_brick *x = j->dev ? &j->dev->brick : NULL, *y = NULL;
+    const uam_brick *x = j->from, *y = NULL;
     switch (j->kind) {
     case UAM_JOIN_MAP:
     case UAM_JOIN_UNMAPPED: y = &j->space->brick; break;
@@ -264,8 +265,12 @@ static uam_status join_do(uam_join *j)
     j->done = true;
     switch (j->kind) {
     case UAM_JOIN_MAP:
-        st = uam_bus_map_mmio_ex(j->space->bus, j->dev->brick.name, j->base, j->size, j->dev,
-                                 &j->attrs);
+        st = j->romd ? uam_bus_map_romd(j->space->bus, j->attrs.name, j->base, j->size, j->dev,
+                                        j->data, j->len, &j->attrs, NULL)
+                     : uam_bus_map_mmio_ex(j->space->bus, j->attrs.name, j->base, j->size, j->dev,
+                                           &j->attrs);
+        free(j->data);
+        j->data = NULL;
         if (st != UAM_OK) {
             char a[200];
             uam_log(UAM_LOG_ERROR, "machine", "mapping %s at 0x%llx+0x%llx: %s",
@@ -286,12 +291,14 @@ static uam_status join_do(uam_join *j)
 }
 
 /* Record a join in m (what: what was tried, for the line of a refusal). While sealing
- * carries out the joins and runs the seal ops, one is carried out at once. */
+ * carries out the joins and runs the seal ops, one is carried out at once. The join takes
+ * j->data, freeing it if it is refused. */
 static uam_status record(uam_machine *m, const uam_join *j, const char *what)
 {
     uam_world *w = m->world;
     if (uam_world_closed(w)) {
         uam_log(UAM_LOG_ERROR, "machine", "%s: %s: %s", uam_machine_name(m), what, closed_why(w));
+        free(j->data);
         return UAM_ERR_SEALED;
     }
     if (m->n_joins == m->cap_joins) {
@@ -299,6 +306,7 @@ static uam_status record(uam_machine *m, const uam_join *j, const char *what)
         uam_join *n = realloc(m->joins, sizeof(*n) * cap);
         if (!n) {
             uam_log(UAM_LOG_ERROR, "machine", "%s: %s: out of memory", uam_machine_name(m), what);
+            free(j->data);
             return UAM_ERR_NOMEM;
         }
         m->joins = n;
@@ -310,21 +318,49 @@ static uam_status record(uam_machine *m, const uam_join *j, const char *what)
     return w->phase == UAM_SEAL_JOINING ? join_do(r) : UAM_OK;
 }
 
-uam_status (uam_space_map_device)(uam_space *s, uam_device *dev, uint64_t base, uint64_t size,
-                                  const uam_map_attrs *attrs)
+/* A device mapping, recorded: uam_space_map_device and uam_space_map_romd. */
+static uam_status map_join(uam_space *s, uam_device *dev, uint64_t base, uint64_t size,
+                           const uam_map_attrs *attrs, bool romd, const void *data, size_t len)
 {
     char what[200];
-    snprintf(what, sizeof(what), "mapping %s at 0x%llx+0x%llx", dev ? dev->brick.name : "no device",
+    uam_map_attrs at = attrs ? *attrs : (uam_map_attrs){ 0 };
+    if (!at.name && dev)
+        at.name = dev->brick.name;
+    snprintf(what, sizeof(what), "mapping %s%s%s at 0x%llx+0x%llx", dev ? dev->brick.name : "no device",
+             at.name && dev && strcmp(at.name, dev->brick.name) ? " as " : "",
+             at.name && dev && strcmp(at.name, dev->brick.name) ? at.name : "",
              (unsigned long long)base, (unsigned long long)size);
-    if (!s || !s->brick.machine || !dev || !size || base + size - 1 < base) {
+    if (!s || !s->brick.machine || !dev || !at.name || !size || base + size - 1 < base) {
         uam_log(UAM_LOG_ERROR, "machine", "%s: %s", what, !s || !s->brick.machine
-                ? "no address space" : !dev ? "no device" : "not a range");
+                ? "no address space" : !dev ? "no device" : !at.name ? "no name" : "not a range");
         return UAM_ERR_INVALID;
     }
-    return record(s->brick.machine, &(uam_join){ .kind = UAM_JOIN_MAP, .dev = dev, .space = s,
-                                                 .base = base, .size = size,
-                                                 .attrs = attrs ? *attrs : (uam_map_attrs){ 0 } },
+    uint8_t *copy = NULL;
+    if (data && len) {
+        len = len < size ? len : (size_t)size;
+        if (!(copy = malloc(len))) {
+            uam_log(UAM_LOG_ERROR, "machine", "%s: out of memory", what);
+            return UAM_ERR_NOMEM;
+        }
+        memcpy(copy, data, len);
+    }
+    return record(s->brick.machine, &(uam_join){ .kind = UAM_JOIN_MAP, .from = &dev->brick,
+                                                 .dev = dev, .space = s, .base = base,
+                                                 .size = size, .attrs = at, .romd = romd,
+                                                 .data = copy, .len = copy ? len : 0 },
                   what);
+}
+
+uam_status uam_space_map_device(uam_space *s, uam_device *dev, uint64_t base, uint64_t size,
+                                const uam_map_attrs *attrs)
+{
+    return map_join(s, dev, base, size, attrs, false, NULL, 0);
+}
+
+uam_status uam_space_map_romd(uam_space *s, uam_device *dev, uint64_t base, uint64_t size,
+                              const void *data, size_t len, const uam_map_attrs *attrs)
+{
+    return map_join(s, dev, base, size, attrs, true, data, len);
 }
 
 uam_status uam_space_set_unmapped(uam_space *s, uam_device *dev)
@@ -335,24 +371,38 @@ uam_status uam_space_set_unmapped(uam_space *s, uam_device *dev)
         uam_log(UAM_LOG_ERROR, "machine", "%s: no address space", what);
         return UAM_ERR_INVALID;
     }
-    return record(s->brick.machine, &(uam_join){ .kind = UAM_JOIN_UNMAPPED, .dev = dev,
+    return record(s->brick.machine, &(uam_join){ .kind = UAM_JOIN_UNMAPPED,
+                                                 .from = dev ? &dev->brick : NULL, .dev = dev,
                                                  .space = s }, what);
+}
+
+/* A line of brick `from` (a device or a hart), recorded in from's machine. */
+static uam_status line_join(uam_brick *from, uam_signal *line, uam_signal_sink sink, void *ctx,
+                            unsigned input)
+{
+    char what[200];
+    snprintf(what, sizeof(what), "connecting a line of %s", from && from->name ? from->name
+             : "no brick");
+    if (!from || !from->machine || !line) {
+        uam_log(UAM_LOG_ERROR, "machine", "%s: %s", what, !line ? "no line"
+                : "the line's brick is not placed in a machine");
+        return UAM_ERR_INVALID;
+    }
+    return record(from->machine, &(uam_join){ .kind = UAM_JOIN_LINE, .from = from, .line = line,
+                                              .sink = sink, .ctx = ctx, .input = input },
+                  what);
 }
 
 uam_status uam_connect(uam_device *dev, uam_signal *line, uam_signal_sink sink, void *ctx,
                        unsigned input)
 {
-    char what[200];
-    snprintf(what, sizeof(what), "connecting a line of %s", dev && dev->brick.name
-             ? dev->brick.name : "no device");
-    if (!dev || !dev->brick.machine || !line) {
-        uam_log(UAM_LOG_ERROR, "machine", "%s: %s", what, !line ? "no line"
-                : "the line's device is not placed in a machine");
-        return UAM_ERR_INVALID;
-    }
-    return record(dev->brick.machine, &(uam_join){ .kind = UAM_JOIN_LINE, .dev = dev, .line = line,
-                                                   .sink = sink, .ctx = ctx, .input = input },
-                  what);
+    return line_join(dev ? &dev->brick : NULL, line, sink, ctx, input);
+}
+
+uam_status uam_connect_hart(uam_hart *h, uam_signal *line, uam_signal_sink sink, void *ctx,
+                            unsigned input)
+{
+    return line_join(h ? &h->brick : NULL, line, sink, ctx, input);
 }
 
 uam_status uam_device_set_clock(uam_device *dev, uam_clock *clock)
@@ -365,8 +415,8 @@ uam_status uam_device_set_clock(uam_device *dev, uam_clock *clock)
                 : "the device is not placed in a machine");
         return UAM_ERR_INVALID;
     }
-    return record(dev->brick.machine, &(uam_join){ .kind = UAM_JOIN_CLOCK, .dev = dev,
-                                                   .clock = clock }, what);
+    return record(dev->brick.machine, &(uam_join){ .kind = UAM_JOIN_CLOCK, .from = &dev->brick,
+                                                   .dev = dev, .clock = clock }, what);
 }
 
 uam_clock *uam_device_clock(const uam_device *dev)

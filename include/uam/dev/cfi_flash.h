@@ -17,10 +17,11 @@
 #include "uam/machine.h"
 #include "uam/space.h"
 
-/* Create the device in m and map it in `space` (a region named as the device) at
- * [base, base+size) with `data` as contents. `block_size` is the erase block (a power of
- * two dividing size). NULL with the reason logged; a flash that cannot be mapped stays in m,
- * unmapped. */
+/* Create the device in m and map it in `space` (a ROMD region named as the device,
+ * uam_space_map_romd) at [base, base+size) with `data` as contents, the rest erased (0xFF).
+ * `block_size` is the erase block (a power of two dividing size). NULL with the reason
+ * logged; a flash that cannot be mapped stays in m, unmapped. uam_cfi_flash_region: the
+ * array's region, from sealing on (NULL before). */
 uam_device *uam_cfi_flash_create(uam_machine *m, const char *name, uam_space *space,
                                  uint64_t base, uint64_t size, uint64_t block_size,
                                  const void *data, size_t len);

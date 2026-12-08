@@ -174,14 +174,15 @@ uam_region *uam_bus_region(uam_bus *bus, const char *name);
 /*
  * Run-time decode changes, for chipset and bus-bridge models (PCI BARs, shadow
  * RAM, SMRAM windows): a disabled region is skipped as if unmapped, and a moved
- * region decodes at its new base. Overlap at equal priority is only checked
- * when mapping; where enabled regions overlap at one priority, the one mapped
- * first wins. Translated code is revalidated against the new map (page
+ * region decodes at its new base. Enabling a region, or moving an enabled one,
+ * where it would overlap another enabled region of its priority is refused as
+ * mapping there is (UAM_ERR_INVALID, logged; the region stays as it was); a
+ * move that would wrap is refused too. Translated code is revalidated against the new map (page
  * generations are unique across regions), and direct host-page answers are
  * withdrawn.
  */
-void       uam_bus_region_enable(uam_bus *bus, uam_region *r, bool on);
-void       uam_bus_region_move(uam_bus *bus, uam_region *r, uint64_t base);
+uam_status uam_bus_region_enable(uam_bus *bus, uam_region *r, bool on);
+uam_status uam_bus_region_move(uam_bus *bus, uam_region *r, uint64_t base);
 
 /* ROMD control, for the owning device. Leaving ROM mode discards code
  * translated from the region. After changing the backing store, call

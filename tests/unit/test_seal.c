@@ -427,7 +427,8 @@ static void test_fit_rules(void)
     CHECK(uam_space_map_device(as, &p->dev, 0x1000, 0x100, NULL) == UAM_OK
           && uam_space_map_device(as, &q->dev, 0x1080, 0x100, NULL) == UAM_OK
           && uam_space_map_device(as, &r->dev, 0x8800, 0x100, NULL) == UAM_OK
-          && uam_space_map_device(as, &r->dev, 0x1080, 0x80, &(uam_map_attrs){ .prio = 1 }) == UAM_OK,
+          && uam_space_map_device(as, &r->dev, 0x1080, 0x80,
+                                  &(uam_map_attrs){ .prio = 1, .name = "r-high" }) == UAM_OK,
           "overlaps recorded");
     log = seal_refused(uam_machine_world(m), "overlaps");
     CHECK(HAS_LINE(log, "fit:", "main/q (test-probe)", "main/p (test-probe)", "overlapping"), "%s", log);

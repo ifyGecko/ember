@@ -967,14 +967,17 @@ static void test_romd_exec(void)
     uam_machine *m = mips_machine();
     regdev *ctl = uam_device_new(m, "regdev-be", sizeof(*ctl), &regdev_be_ops);
     CHECK(ctl, "place the device");
-    uam_region *flash = NULL;
-    CHECK(uam_bus_map_romd(uam_machine_bus(m), "flash", 0x1FC00000, 0x10000, &ctl->dev, NULL, 0, NULL, &flash)
-          == UAM_OK, "map romd");
     uint8_t prog[] = { 0x24, 0x02, 0x00, 0x05,  /* addiu v0, zero, 5 */
                        0x10, 0x00, 0xFF, 0xFF,  /* b . */
                        0x00, 0x00, 0x00, 0x00 };
-    memcpy(uam_bus_romd_backing(flash), prog, sizeof(prog));
+    CHECK(uam_space_map_romd(uam_machine_space(m), &ctl->dev, 0x1FC00000, 0x10000, prog,
+                             sizeof(prog), &(uam_map_attrs){ .name = "flash" }) == UAM_OK,
+          "map romd (recorded)");
+    CHECK(!uam_space_region(uam_machine_space(m), "flash"), "no region before sealing");
     tm_seal_at(m, 0xBFC00000u);
+    uam_region *flash = uam_space_region(uam_machine_space(m), "flash");
+    CHECK(flash && uam_region_info_of(flash).kind == UAM_REGION_ROMD
+          && uam_region_info_of(flash).dev == &ctl->dev, "the ROMD region, from sealing on");
     uam_exec_run(uam_machine_exec(m, 0), 10);
     EQ64(gpr(m, 2), 5, "executes in place from ROMD");
 
@@ -1017,9 +1020,6 @@ static bool flash_gate(void *ctx, uint64_t off) { (void)ctx; (void)off; return g
 
 static void test_cfi_flash(void)
 {
-    uam_bus bus;
-    uam_bus_init(&bus);
-    uam_space space = { .bus = &bus };   /* the address-space brick on it */
     uint8_t image[0x2000];
     memset(image, 0xFF, sizeof(image));
     image[0x10] = 0xF7;
@@ -1029,36 +1029,37 @@ static void test_cfi_flash(void)
     close(fd);
 
     const uint64_t base = 0x10000000;
-    uam_machine *dm = tm_new(&uam_isa_mips32be);   /* holds the devices */
-    uam_device *f = uam_cfi_flash_create(dm, "flash", &space, base, sizeof(image), 0x1000, image, sizeof(image));
+    uam_machine *dm = tm_new(&uam_isa_mips32be);   /* holds the flash, mapped on its space */
+    uam_bus *bus = uam_machine_bus(dm);
+    uam_device *f = uam_cfi_flash_create(dm, "flash", uam_machine_space(dm), base, sizeof(image), 0x1000, image, sizeof(image));
     CHECK(f != NULL, "map flash");
     CHECK(uam_cfi_flash_set_backing_file(f, path) == UAM_OK, "backing file");
     tm_sealed(dm);
-    EQ64(rd(&bus, base + 0x10, 1, UAM_ACC_LE), 0xF7, "array read");
+    EQ64(rd(bus, base + 0x10, 1, UAM_ACC_LE), 0xF7, "array read");
 
-    uam_bus_write(&bus, base + 0x10, 1, UAM_ACC_LE, 0x40);   /* program */
-    uam_bus_write(&bus, base + 0x10, 1, UAM_ACC_LE, 0x5A);
-    EQ64(rd(&bus, base + 0x10, 1, UAM_ACC_LE), 0x80, "status after program: ready");
-    uam_bus_write(&bus, base, 1, UAM_ACC_LE, 0xFF);
-    EQ64(rd(&bus, base + 0x10, 1, UAM_ACC_LE), 0x52, "programming only clears bits");
+    uam_bus_write(bus, base + 0x10, 1, UAM_ACC_LE, 0x40);   /* program */
+    uam_bus_write(bus, base + 0x10, 1, UAM_ACC_LE, 0x5A);
+    EQ64(rd(bus, base + 0x10, 1, UAM_ACC_LE), 0x80, "status after program: ready");
+    uam_bus_write(bus, base, 1, UAM_ACC_LE, 0xFF);
+    EQ64(rd(bus, base + 0x10, 1, UAM_ACC_LE), 0x52, "programming only clears bits");
 
     gate_open = false;
     uam_cfi_flash_set_write_gate(f, flash_gate, NULL);
-    uam_bus_write(&bus, base + 0x11, 1, UAM_ACC_LE, 0x40);
-    uam_bus_write(&bus, base + 0x11, 1, UAM_ACC_LE, 0x00);
-    EQ64(rd(&bus, base, 1, UAM_ACC_LE), 0x92, "gated program: ready, program error, protected");
-    uam_bus_write(&bus, base, 1, UAM_ACC_LE, 0x50);              /* clear status */
-    uam_bus_write(&bus, base, 1, UAM_ACC_LE, 0xFF);
-    EQ64(rd(&bus, base + 0x11, 1, UAM_ACC_LE), 0xFF, "gated program left the byte");
+    uam_bus_write(bus, base + 0x11, 1, UAM_ACC_LE, 0x40);
+    uam_bus_write(bus, base + 0x11, 1, UAM_ACC_LE, 0x00);
+    EQ64(rd(bus, base, 1, UAM_ACC_LE), 0x92, "gated program: ready, program error, protected");
+    uam_bus_write(bus, base, 1, UAM_ACC_LE, 0x50);              /* clear status */
+    uam_bus_write(bus, base, 1, UAM_ACC_LE, 0xFF);
+    EQ64(rd(bus, base + 0x11, 1, UAM_ACC_LE), 0xFF, "gated program left the byte");
 
     gate_open = true;
-    uam_bus_write(&bus, base + 0x1000, 1, UAM_ACC_LE, 0x40);
-    uam_bus_write(&bus, base + 0x1000, 1, UAM_ACC_LE, 0x00);
-    uam_bus_write(&bus, base, 1, UAM_ACC_LE, 0x20);              /* erase block 0 */
-    uam_bus_write(&bus, base, 1, UAM_ACC_LE, 0xD0);
-    uam_bus_write(&bus, base, 1, UAM_ACC_LE, 0xFF);
-    EQ64(rd(&bus, base + 0x10, 1, UAM_ACC_LE), 0xFF, "erased block");
-    EQ64(rd(&bus, base + 0x1000, 1, UAM_ACC_LE), 0x00, "the next block keeps its program");
+    uam_bus_write(bus, base + 0x1000, 1, UAM_ACC_LE, 0x40);
+    uam_bus_write(bus, base + 0x1000, 1, UAM_ACC_LE, 0x00);
+    uam_bus_write(bus, base, 1, UAM_ACC_LE, 0x20);              /* erase block 0 */
+    uam_bus_write(bus, base, 1, UAM_ACC_LE, 0xD0);
+    uam_bus_write(bus, base, 1, UAM_ACC_LE, 0xFF);
+    EQ64(rd(bus, base + 0x10, 1, UAM_ACC_LE), 0xFF, "erased block");
+    EQ64(rd(bus, base + 0x1000, 1, UAM_ACC_LE), 0x00, "the next block keeps its program");
 
     uint8_t back[0x2000] = { 0 };
     fd = open(path, O_RDONLY);
@@ -1069,7 +1070,6 @@ static void test_cfi_flash(void)
     EQ64(back[0x11], 0xFF, "file: refused program not written");
     unlink(path);
     tm_free(dm);
-    uam_bus_fini(&bus);
 }
 
 static unsigned intx_slot, intx_pin;
@@ -1090,11 +1090,9 @@ static void pci_msi(void *ctx, uint64_t addr, uint32_t data)
 
 static void test_pci(void)
 {
-    uam_bus bus;
-    uam_bus_init(&bus);
-    uam_space space = { .bus = &bus };   /* the address-space brick on it */
-    uam_machine *dm = tm_new(&uam_isa_mips32be);   /* holds the devices */
-    uam_pci_bus *pb = uam_pci_bus_create(dm, "pci", &space, 0x10000000000ull);
+    uam_machine *dm = tm_new(&uam_isa_mips32be);   /* holds the devices; its space is the bus */
+    uam_bus *bus = uam_machine_bus(dm);
+    uam_pci_bus *pb = uam_pci_bus_create(dm, "pci", uam_machine_space(dm), 0x10000000000ull);
     uam_device *bar_dev = uam_unimp_create(dm, "ep-regs", 0);
     uam_device *x_dev = uam_unimp_create(dm, "x-regs", 0);
     uam_pci_func br, ep;
@@ -1106,6 +1104,11 @@ static void test_pci(void)
     unsigned msi = uam_pci_msi_init(&ep, 0, true, true);
     CHECK(uam_pci_register(pb, &br, 1, 0) == UAM_OK, "register bridge");
     CHECK(uam_pci_register_at(pb, &br, &ep, 2, 0) == UAM_OK, "register endpoint");
+    uam_pci_func x;   /* MSI-X, below */
+    uam_pci_func_init(&x, "x", 0x1234, 0x0003, 0x01080200, NULL, NULL);
+    uam_pci_func_bar(&x, 0, 0x4000, UAM_PCI_BAR_MEM, x_dev);
+    unsigned mx = uam_pci_msix_init(&x, 4, 0, 0x2000, 0, 0x3000);
+    CHECK(mx != 0 && uam_pci_register(pb, &x, 3, 0) == UAM_OK, "MSI-X function");
     uam_pci_set_intx_router(pb, pci_router, NULL);
     uam_pci_set_msi_sink(pb, pci_msi, NULL);
     tm_sealed(dm);
@@ -1123,11 +1126,11 @@ static void test_pci(void)
     /* the BAR decodes only inside the bridge's memory window */
     uam_pci_cfg_write(pb, 1, ep_devfn, UAM_PCI_BAR0, 4, 0xC0001000);
     uam_pci_cfg_write(pb, 1, ep_devfn, UAM_PCI_COMMAND, 2, UAM_PCI_CMD_MEM | UAM_PCI_CMD_MASTER);
-    uam_region *r = uam_bus_region(&bus, "ep.bar0");
+    uam_region *r = uam_bus_region(bus, "ep.bar0");
     CHECK(!r || r->disabled, "BAR closed off by the bridge");
     uam_pci_cfg_write(pb, 0, 1 << 3, UAM_PCI_MEM_BASE, 4, 0xC000C000);
     uam_pci_cfg_write(pb, 0, 1 << 3, UAM_PCI_COMMAND, 2, UAM_PCI_CMD_MEM | UAM_PCI_CMD_MASTER);
-    r = uam_bus_region(&bus, "ep.bar0");
+    r = uam_bus_region(bus, "ep.bar0");
     CHECK(r && !r->disabled && r->base == 0xC0001000, "BAR decodes inside the window");
     uam_pci_cfg_write(pb, 0, 1 << 3, UAM_PCI_MEM_BASE, 4, 0xD000D000);
     CHECK(r->disabled, "moving the window away closes the BAR");
@@ -1161,11 +1164,6 @@ static void test_pci(void)
     CHECK(uam_pci_dma_read(&ep, 0, &b, 1) != UAM_OK, "no DMA either");
 
     /* MSI-X on a second endpoint */
-    uam_pci_func x;
-    uam_pci_func_init(&x, "x", 0x1234, 0x0003, 0x01080200, NULL, NULL);
-    uam_pci_func_bar(&x, 0, 0x4000, UAM_PCI_BAR_MEM, x_dev);
-    unsigned mx = uam_pci_msix_init(&x, 4, 0, 0x2000, 0, 0x3000);
-    CHECK(mx != 0 && uam_pci_register(pb, &x, 3, 0) == UAM_OK, "MSI-X function");
     unsigned xd = 3 << 3;
     uam_pci_cfg_write(pb, 0, xd, UAM_PCI_COMMAND, 2, UAM_PCI_CMD_MEM | UAM_PCI_CMD_MASTER);
     uam_pci_cfg_write(pb, 0, xd, mx + 2, 2, 0x8000);
@@ -1184,7 +1182,6 @@ static void test_pci(void)
 
     uam_pci_func_fini(&x);
     tm_free(dm);
-    uam_bus_fini(&bus);
 }
 
 /* Configuration mechanism #1: only a dword access to CONFIG_ADDRESS is one; others go
@@ -1207,23 +1204,22 @@ static uam_status through_write(uam_device *d, uint64_t off, unsigned size, uint
 }
 static void test_pci_cam(void)
 {
-    uam_bus bus;
-    uam_bus_init(&bus);
-    uam_space space = { .bus = &bus };   /* the address-space brick on it */
-    uam_machine *dm = tm_new(&uam_isa_mips32be);   /* holds the devices */
-    uam_pci_bus *pb = uam_pci_bus_create(dm, "pci", &space, 0);
+    uam_machine *dm = tm_new(&uam_isa_mips32be);   /* holds the devices; its space is the bus */
+    uam_bus *bus = uam_machine_bus(dm);
+    uam_pci_bus *pb = uam_pci_bus_create(dm, "pci", uam_machine_space(dm), 0);
     uam_pci_func f;
     uam_pci_func_init(&f, "f", 0x1234, 0x0005, 0x01060100, NULL, NULL);
     CHECK(uam_pci_register(pb, &f, 2, 0) == UAM_OK, "register function");
-    CHECK(uam_bus_map_mmio(&bus, "cam", 0xCF8, 8, uam_pci_cam(pb)) == UAM_OK, "map CAM");
+    CHECK(uam_space_map_device(uam_machine_space(dm), uam_pci_cam(pb), 0xCF8, 8,
+                               &(uam_map_attrs){ .name = "cam" }) == UAM_OK, "map CAM");
     tm_sealed(dm);
     const unsigned L = UAM_ACC_LE;
 
-    wr(&bus, 0xCF8, 4, L, 0x80001000);
-    EQ64(rd(&bus, 0xCFC, 4, L), 0x00051234, "dword address selects device 2");
-    wr(&bus, 0xCF9, 1, L, 0x06);
-    EQ64(rd(&bus, 0xCF8, 4, L), 0x80001000, "byte write alone is not an address write");
-    EQ64(rd(&bus, 0xCF9, 1, L), 0x10, "byte read of the address without a pass-through");
+    wr(bus, 0xCF8, 4, L, 0x80001000);
+    EQ64(rd(bus, 0xCFC, 4, L), 0x00051234, "dword address selects device 2");
+    wr(bus, 0xCF9, 1, L, 0x06);
+    EQ64(rd(bus, 0xCF8, 4, L), 0x80001000, "byte write alone is not an address write");
+    EQ64(rd(bus, 0xCF9, 1, L), 0x10, "byte read of the address without a pass-through");
 
     static const uam_device_ops through_ops = {
         .brick = { .kind = UAM_KIND_DEVICE, .type = "test,cam-through",
@@ -1233,32 +1229,29 @@ static void test_pci_cam(void)
     uam_device through;
     uam_device_init(&through, &through_ops, "through");
     uam_pci_cam_passthrough(pb, &through);
-    wr(&bus, 0xCF9, 1, L, 0x06);
+    wr(bus, 0xCF9, 1, L, 0x06);
     CHECK(through_writes == 1 && through_off == 1 && through_val == 0x06, "byte write passed through");
-    EQ64(rd(&bus, 0xCF9, 1, L), 0xA1, "byte read passed through");
-    wr(&bus, 0xCF8, 4, L, 0x80000000);
+    EQ64(rd(bus, 0xCF9, 1, L), 0xA1, "byte read passed through");
+    wr(bus, 0xCF8, 4, L, 0x80000000);
     EQ64(through_writes, 1, "dword address write not passed through");
-    EQ64(rd(&bus, 0xCF8, 4, L), 0x80000000, "dword address read");
-    wr(&bus, 0xCFA, 2, L, 0x1234);
+    EQ64(rd(bus, 0xCF8, 4, L), 0x80000000, "dword address read");
+    wr(bus, 0xCFA, 2, L, 0x1234);
     CHECK(through_writes == 2 && through_off == 2 && through_val == 0x1234, "word write passed through");
     uam_pci_cam_passthrough(pb, NULL);
-    wr(&bus, 0xCF9, 1, L, 0x06);
+    wr(bus, 0xCF9, 1, L, 0x06);
     EQ64(through_writes, 2, "no pass-through once removed");
-    EQ64(rd(&bus, 0xCF8, 4, L), 0x80000000, "address untouched");
+    EQ64(rd(bus, 0xCF8, 4, L), 0x80000000, "address untouched");
 
     tm_free(dm);
-    uam_bus_fini(&bus);
 }
 
 /* Without an MSI sink, a message is a little-endian dword write to memory. */
 static void test_pci_msi_mem(void)
 {
-    uam_bus bus;
-    uam_bus_init(&bus);
-    uam_space space = { .bus = &bus };   /* the address-space brick on it */
-    CHECK(uam_bus_map_ram(&bus, "ram", 0, 0x10000) == UAM_OK, "map ram");
-    uam_machine *dm = tm_new(&uam_isa_mips32be);   /* holds the devices */
-    uam_pci_bus *pb = uam_pci_bus_create(dm, "pci", &space, 0);
+    uam_machine *dm = tm_new(&uam_isa_mips32be);   /* holds the devices; its space is the bus */
+    uam_bus *bus = uam_machine_bus(dm);
+    CHECK(uam_bus_map_ram(bus, "ram", 0, 0x10000) == UAM_OK, "map ram");
+    uam_pci_bus *pb = uam_pci_bus_create(dm, "pci", uam_machine_space(dm), 0);
     uam_pci_func f;
     uam_pci_func_init(&f, "f", 0x1234, 0x0006, 0x01060100, NULL, NULL);
     unsigned msi = uam_pci_msi_init(&f, 0, true, true);
@@ -1271,10 +1264,9 @@ static void test_pci_msi_mem(void)
     uam_pci_cfg_write(pb, 0, d, msi + 0x0C, 2, 0x1234);
     uam_pci_cfg_write(pb, 0, d, msi + 2, 2, 1);
     uam_pci_msi_notify(&f, 0);
-    EQ64(rd(&bus, 0x8000, 1, UAM_ACC_LE), 0x34, "message byte 0");
-    EQ64(rd(&bus, 0x8001, 1, UAM_ACC_LE), 0x12, "message byte 1");
+    EQ64(rd(bus, 0x8000, 1, UAM_ACC_LE), 0x34, "message byte 0");
+    EQ64(rd(bus, 0x8001, 1, UAM_ACC_LE), 0x12, "message byte 1");
     tm_free(dm);
-    uam_bus_fini(&bus);
 }
 
 /* A 64 KiB disk image whose every byte is its sector number. */
@@ -1294,12 +1286,10 @@ static void wr64(uam_bus *b, uint64_t a, uint64_t v) { uam_bus_write(b, a, 8, UA
 
 static void test_nvme(void)
 {
-    uam_bus bus;
-    uam_bus_init(&bus);
-    uam_space space = { .bus = &bus };   /* the address-space brick on it */
-    uam_bus_map_ram(&bus, "ram", 0, 1u << 20);
-    uam_machine *dm = tm_new(&uam_isa_mips32be);   /* holds the devices */
-    uam_pci_bus *pb = uam_pci_bus_create(dm, "pci", &space, 0x10000000000ull);
+    uam_machine *dm = tm_new(&uam_isa_mips32be);   /* holds the devices; its space is the bus */
+    uam_bus *bus = uam_machine_bus(dm);
+    uam_bus_map_ram(bus, "ram", 0, 1u << 20);
+    uam_pci_bus *pb = uam_pci_bus_create(dm, "pci", uam_machine_space(dm), 0x10000000000ull);
     uam_device *dev = uam_nvme_create(dm, "nvme", 0xFFFE, 2, 0);
     char path[] = "/tmp/uam-test-nvme-XXXXXX";
     uam_blockdev *bd = test_disk(path, 512);
@@ -1312,92 +1302,89 @@ static void test_nvme(void)
     uam_pci_cfg_write(pb, 0, df, UAM_PCI_BAR0, 4, (uint32_t)R);
     uam_pci_cfg_write(pb, 0, df, UAM_PCI_BAR0 + 4, 4, 0);
     uam_pci_cfg_write(pb, 0, df, UAM_PCI_COMMAND, 2, UAM_PCI_CMD_MEM | UAM_PCI_CMD_MASTER);
-    EQ64(rd(&bus, R + 0x08, 4, UAM_ACC_LE), 0x00010400, "VS 1.4");
+    EQ64(rd(bus, R + 0x08, 4, UAM_ACC_LE), 0x00010400, "VS 1.4");
 
     /* admin queues: 4 entries at 0x10000 / 0x11000 */
-    wr32(&bus, R + 0x24, 3u << 16 | 3);
-    wr64(&bus, R + 0x28, 0x10000);
-    wr64(&bus, R + 0x30, 0x11000);
-    wr32(&bus, R + 0x14, 1 | 6u << 16 | 4u << 20);
-    EQ64(rd(&bus, R + 0x1C, 4, UAM_ACC_LE) & 1, 1, "CSTS.RDY");
+    wr32(bus, R + 0x24, 3u << 16 | 3);
+    wr64(bus, R + 0x28, 0x10000);
+    wr64(bus, R + 0x30, 0x11000);
+    wr32(bus, R + 0x14, 1 | 6u << 16 | 4u << 20);
+    EQ64(rd(bus, R + 0x1C, 4, UAM_ACC_LE) & 1, 1, "CSTS.RDY");
 
     unsigned sq0 = 0, sq1 = 0;
     #define ADMIN(op, cid, prp1, c10, c11) do {                                  \
         uint64_t e_ = 0x10000 + sq0 * 64u;                                      \
-        for (unsigned k_ = 0; k_ < 64; k_ += 8) wr64(&bus, e_ + k_, 0);          \
-        wr32(&bus, e_, (op) | (uint32_t)(cid) << 16);                            \
-        wr64(&bus, e_ + 24, (prp1));                                             \
-        wr32(&bus, e_ + 40, (c10));                                              \
-        wr32(&bus, e_ + 44, (c11));                                              \
+        for (unsigned k_ = 0; k_ < 64; k_ += 8) wr64(bus, e_ + k_, 0);          \
+        wr32(bus, e_, (op) | (uint32_t)(cid) << 16);                            \
+        wr64(bus, e_ + 24, (prp1));                                             \
+        wr32(bus, e_ + 40, (c10));                                              \
+        wr32(bus, e_ + 44, (c11));                                              \
         sq0 = (sq0 + 1) & 3;                                                     \
-        wr32(&bus, R + 0x1000, sq0);                                             \
+        wr32(bus, R + 0x1000, sq0);                                             \
     } while (0)
 
     ADMIN(0x06, 7, 0x20000, 1, 0);                            /* identify controller */
     uint64_t cqe = 0x11000;
-    EQ64(rd(&bus, cqe + 12, 4, UAM_ACC_LE), 7u | 1u << 16, "identify: CID 7, phase 1, success");
-    EQ64(rd(&bus, 0x20000 + 24, 4, UAM_ACC_LE), 0x204D4155, "model number \"UAM \"");
+    EQ64(rd(bus, cqe + 12, 4, UAM_ACC_LE), 7u | 1u << 16, "identify: CID 7, phase 1, success");
+    EQ64(rd(bus, 0x20000 + 24, 4, UAM_ACC_LE), 0x204D4155, "model number \"UAM \"");
     /* I/O queues: CQ 1 (4 entries, 0x12000), SQ 1 (4 entries, 0x13000) */
     ADMIN(0x05, 10, 0x12000, 3u << 16 | 1, 1);
-    EQ64(rd(&bus, cqe + 16 + 12, 4, UAM_ACC_LE), 10u | 1u << 16, "create CQ");
+    EQ64(rd(bus, cqe + 16 + 12, 4, UAM_ACC_LE), 10u | 1u << 16, "create CQ");
     ADMIN(0x01, 11, 0x13000, 3u << 16 | 1, 1u << 16 | 1);
-    EQ64(rd(&bus, cqe + 32 + 12, 4, UAM_ACC_LE), 11u | 1u << 16, "create SQ");
+    EQ64(rd(bus, cqe + 32 + 12, 4, UAM_ACC_LE), 11u | 1u << 16, "create SQ");
     ADMIN(0x01, 12, 0x14000, 3u << 16 | 2, 5u << 16 | 1);
-    EQ64(rd(&bus, cqe + 48 + 12, 4, UAM_ACC_LE) >> 17, 0x100, "SQ on a missing CQ refused");
+    EQ64(rd(bus, cqe + 48 + 12, 4, UAM_ACC_LE) >> 17, 0x100, "SQ on a missing CQ refused");
 
     #define IO(op, cid, prp1, prp2, slba, nlb) do {                              \
         uint64_t e_ = 0x13000 + sq1 * 64u;                                      \
-        for (unsigned k_ = 0; k_ < 64; k_ += 8) wr64(&bus, e_ + k_, 0);          \
-        wr32(&bus, e_, (op) | (uint32_t)(cid) << 16);                            \
-        wr32(&bus, e_ + 4, 1);                                                   \
-        wr64(&bus, e_ + 24, (prp1));                                             \
-        wr64(&bus, e_ + 32, (prp2));                                             \
-        wr64(&bus, e_ + 40, (slba));                                             \
-        wr32(&bus, e_ + 48, (nlb) - 1);                                          \
+        for (unsigned k_ = 0; k_ < 64; k_ += 8) wr64(bus, e_ + k_, 0);          \
+        wr32(bus, e_, (op) | (uint32_t)(cid) << 16);                            \
+        wr32(bus, e_ + 4, 1);                                                   \
+        wr64(bus, e_ + 24, (prp1));                                             \
+        wr64(bus, e_ + 32, (prp2));                                             \
+        wr64(bus, e_ + 40, (slba));                                             \
+        wr32(bus, e_ + 48, (nlb) - 1);                                          \
         sq1 = (sq1 + 1) & 3;                                                     \
-        wr32(&bus, R + 0x1008, sq1);                                             \
+        wr32(bus, R + 0x1008, sq1);                                             \
     } while (0)
 
     /* read 24 sectors from LBA 3 into 0x40000 (PRP1) + a PRP list of two pages */
-    wr64(&bus, 0x50000, 0x41000);
-    wr64(&bus, 0x50008, 0x42000);
+    wr64(bus, 0x50000, 0x41000);
+    wr64(bus, 0x50008, 0x42000);
     IO(0x02, 20, 0x40000, 0x50000, 3, 24);
-    EQ64(rd(&bus, 0x12000 + 12, 4, UAM_ACC_LE), 20u | 1u << 16, "read: success");
-    EQ64(rd(&bus, 0x40000, 1, UAM_ACC_LE), 3, "first sector");
-    EQ64(rd(&bus, 0x42000 + 0xFFF, 1, UAM_ACC_LE), 26, "last sector, through the list");
+    EQ64(rd(bus, 0x12000 + 12, 4, UAM_ACC_LE), 20u | 1u << 16, "read: success");
+    EQ64(rd(bus, 0x40000, 1, UAM_ACC_LE), 3, "first sector");
+    EQ64(rd(bus, 0x42000 + 0xFFF, 1, UAM_ACC_LE), 26, "last sector, through the list");
     /* write one sector, read it back elsewhere */
     for (unsigned k = 0; k < 512; k += 4)
-        wr32(&bus, 0x60000 + k, 0xA5A5A5A5u);
+        wr32(bus, 0x60000 + k, 0xA5A5A5A5u);
     IO(0x01, 21, 0x60000, 0, 100, 1);
     IO(0x02, 22, 0x61000, 0, 100, 1);
-    EQ64(rd(&bus, 0x12000 + 2 * 16 + 12, 4, UAM_ACC_LE), 22u | 1u << 16, "read back: success");
-    EQ64(rd(&bus, 0x61000 + 508, 4, UAM_ACC_LE), 0xA5A5A5A5u, "written data read back");
+    EQ64(rd(bus, 0x12000 + 2 * 16 + 12, 4, UAM_ACC_LE), 22u | 1u << 16, "read back: success");
+    EQ64(rd(bus, 0x61000 + 508, 4, UAM_ACC_LE), 0xA5A5A5A5u, "written data read back");
     IO(0x02, 23, 0x61000, 0, 128, 1);
-    EQ64(rd(&bus, 0x12000 + 3 * 16 + 12, 4, UAM_ACC_LE) >> 17, 0x80, "LBA out of range");
+    EQ64(rd(bus, 0x12000 + 3 * 16 + 12, 4, UAM_ACC_LE) >> 17, 0x80, "LBA out of range");
     /* a PRP list whose last slot names its own page is refused, not followed for ever */
-    wr64(&bus, 0x70FF8, 0x70FF8);
+    wr64(bus, 0x70FF8, 0x70FF8);
     IO(0x02, 24, 0x40000, 0x70FF8, 3, 24);
-    EQ64(rd(&bus, 0x12000 + 12, 4, UAM_ACC_LE) & 0xFFFF, 24, "a looping PRP list: the command completes");
-    CHECK(rd(&bus, 0x12000 + 12, 4, UAM_ACC_LE) >> 17, "a looping PRP list: with an error");
+    EQ64(rd(bus, 0x12000 + 12, 4, UAM_ACC_LE) & 0xFFFF, 24, "a looping PRP list: the command completes");
+    CHECK(rd(bus, 0x12000 + 12, 4, UAM_ACC_LE) >> 17, "a looping PRP list: with an error");
     #undef ADMIN
     #undef IO
 
-    wr32(&bus, R + 0x14, 0);                                  /* disable */
-    EQ64(rd(&bus, R + 0x1C, 4, UAM_ACC_LE) & 1, 0, "CSTS.RDY cleared");
+    wr32(bus, R + 0x14, 0);                                  /* disable */
+    EQ64(rd(bus, R + 0x1C, 4, UAM_ACC_LE) & 1, 0, "CSTS.RDY cleared");
     tm_free(dm);
     uam_blockdev_close(bd);
     unlink(path);
-    uam_bus_fini(&bus);
 }
 
 static void test_ahci(void)
 {
-    uam_bus bus;
-    uam_bus_init(&bus);
-    uam_space space = { .bus = &bus };   /* the address-space brick on it */
-    uam_bus_map_ram(&bus, "ram", 0, 1u << 20);
-    uam_machine *dm = tm_new(&uam_isa_mips32be);   /* holds the devices */
-    uam_pci_bus *pb = uam_pci_bus_create(dm, "pci", &space, 0x10000000000ull);
+    uam_machine *dm = tm_new(&uam_isa_mips32be);   /* holds the devices; its space is the bus */
+    uam_bus *bus = uam_machine_bus(dm);
+    uam_bus_map_ram(bus, "ram", 0, 1u << 20);
+    uam_pci_bus *pb = uam_pci_bus_create(dm, "pci", uam_machine_space(dm), 0x10000000000ull);
     uam_device *dev = uam_ahci_create(dm, "ahci", 2, 0xFFFE, 1, 0);
     char path[] = "/tmp/uam-test-ahci-XXXXXX";
     uam_blockdev *bd = test_disk(path, 512);
@@ -1408,48 +1395,45 @@ static void test_ahci(void)
     const uint64_t A = 0xF0001000, P = A + 0x100;
     uam_pci_cfg_write(pb, 0, df, UAM_PCI_BAR0 + 20, 4, (uint32_t)A);
     uam_pci_cfg_write(pb, 0, df, UAM_PCI_COMMAND, 2, UAM_PCI_CMD_MEM | UAM_PCI_CMD_MASTER);
-    EQ64(rd(&bus, A + 0x0C, 4, UAM_ACC_LE), 3, "PI: two ports");
-    EQ64(rd(&bus, P + 0x28, 4, UAM_ACC_LE), 0x123, "port 0: link up");
-    EQ64(rd(&bus, P + 0x24, 4, UAM_ACC_LE), 0x101, "port 0: ATA signature");
-    EQ64(rd(&bus, P + 0x80 + 0x28, 4, UAM_ACC_LE), 0, "port 1: empty");
+    EQ64(rd(bus, A + 0x0C, 4, UAM_ACC_LE), 3, "PI: two ports");
+    EQ64(rd(bus, P + 0x28, 4, UAM_ACC_LE), 0x123, "port 0: link up");
+    EQ64(rd(bus, P + 0x24, 4, UAM_ACC_LE), 0x101, "port 0: ATA signature");
+    EQ64(rd(bus, P + 0x80 + 0x28, 4, UAM_ACC_LE), 0, "port 1: empty");
 
-    wr32(&bus, P + 0x00, 0x10000);                            /* command list */
-    wr32(&bus, P + 0x08, 0x11000);                            /* received FIS */
-    wr32(&bus, P + 0x18, (1u << 4) | 1);                      /* FRE, ST */
-    EQ64(rd(&bus, 0x11000 + 0x40, 1, UAM_ACC_LE), 0x34, "signature FIS posted");
+    wr32(bus, P + 0x00, 0x10000);                            /* command list */
+    wr32(bus, P + 0x08, 0x11000);                            /* received FIS */
+    wr32(bus, P + 0x18, (1u << 4) | 1);                      /* FRE, ST */
+    EQ64(rd(bus, 0x11000 + 0x40, 1, UAM_ACC_LE), 0x34, "signature FIS posted");
     /* slot 0: READ DMA EXT, LBA 5, 2 sectors, one PRD to 0x30000 */
-    wr32(&bus, 0x10000, 5 | 1u << 16);                        /* CFL 5 dwords, 1 PRD */
-    wr32(&bus, 0x10004, 0);
-    wr64(&bus, 0x10008, 0x20000);                             /* command table */
-    wr32(&bus, 0x20000, 0x27 | 0x80u << 8 | 0x25u << 16);     /* H2D, C, READ DMA EXT */
-    wr32(&bus, 0x20004, 5 | 0x40u << 24);                     /* LBA 5, LBA mode */
-    wr32(&bus, 0x20008, 0);
-    wr32(&bus, 0x2000C, 2);                                   /* count */
-    wr64(&bus, 0x20080, 0x30000);
-    wr32(&bus, 0x2008C, 1023);                                /* 1024 bytes */
-    wr32(&bus, P + 0x38, 1);                                  /* issue */
-    EQ64(rd(&bus, P + 0x38, 4, UAM_ACC_LE), 0, "command completed");
-    EQ64(rd(&bus, P + 0x20, 4, UAM_ACC_LE) & 0xFF, 0x50, "TFD: ready");
-    EQ64(rd(&bus, 0x10004, 4, UAM_ACC_LE), 1024, "PRDBC");
-    EQ64(rd(&bus, 0x30000, 1, UAM_ACC_LE), 5, "sector 5");
-    EQ64(rd(&bus, 0x30000 + 1023, 1, UAM_ACC_LE), 6, "sector 6");
-    EQ64(rd(&bus, P + 0x10, 4, UAM_ACC_LE) & 1, 1, "PxIS.DHRS");
+    wr32(bus, 0x10000, 5 | 1u << 16);                        /* CFL 5 dwords, 1 PRD */
+    wr32(bus, 0x10004, 0);
+    wr64(bus, 0x10008, 0x20000);                             /* command table */
+    wr32(bus, 0x20000, 0x27 | 0x80u << 8 | 0x25u << 16);     /* H2D, C, READ DMA EXT */
+    wr32(bus, 0x20004, 5 | 0x40u << 24);                     /* LBA 5, LBA mode */
+    wr32(bus, 0x20008, 0);
+    wr32(bus, 0x2000C, 2);                                   /* count */
+    wr64(bus, 0x20080, 0x30000);
+    wr32(bus, 0x2008C, 1023);                                /* 1024 bytes */
+    wr32(bus, P + 0x38, 1);                                  /* issue */
+    EQ64(rd(bus, P + 0x38, 4, UAM_ACC_LE), 0, "command completed");
+    EQ64(rd(bus, P + 0x20, 4, UAM_ACC_LE) & 0xFF, 0x50, "TFD: ready");
+    EQ64(rd(bus, 0x10004, 4, UAM_ACC_LE), 1024, "PRDBC");
+    EQ64(rd(bus, 0x30000, 1, UAM_ACC_LE), 5, "sector 5");
+    EQ64(rd(bus, 0x30000 + 1023, 1, UAM_ACC_LE), 6, "sector 6");
+    EQ64(rd(bus, P + 0x10, 4, UAM_ACC_LE) & 1, 1, "PxIS.DHRS");
     tm_free(dm);
     uam_blockdev_close(bd);
     unlink(path);
-    uam_bus_fini(&bus);
 }
 
 /* ---- PCI expansion ROM ------------------------------------------------------ */
 
 static void test_pci_rom(void)
 {
-    uam_bus bus;
-    uam_bus_init(&bus);
-    uam_space space = { .bus = &bus };   /* the address-space brick on it */
-    uam_bus_map_ram(&bus, "ram", 0, 1u << 20);
-    uam_machine *dm = tm_new(&uam_isa_mips32be);   /* holds the devices */
-    uam_pci_bus *pb = uam_pci_bus_create(dm, "pci", &space, 0x10000000000ull);
+    uam_machine *dm = tm_new(&uam_isa_mips32be);   /* holds the devices; its space is the bus */
+    uam_bus *bus = uam_machine_bus(dm);
+    uam_bus_map_ram(bus, "ram", 0, 1u << 20);
+    uam_pci_bus *pb = uam_pci_bus_create(dm, "pci", uam_machine_space(dm), 0x10000000000ull);
     static const uint8_t image[] = { 0x55, 0xAA, 0x04, 0xCB };   /* an option ROM header */
     uam_device *rom = uam_pci_rom_image_create(dm, "rom", image, sizeof(image));
     uam_pci_func f;
@@ -1463,15 +1447,14 @@ static void test_pci_rom(void)
     uam_pci_cfg_write(pb, 0, df, 0x30, 4, 0xE0000);           /* address, not enabled */
     uam_pci_cfg_write(pb, 0, df, UAM_PCI_COMMAND, 2, UAM_PCI_CMD_MEM);
     uint64_t v = 0;
-    CHECK(uam_bus_read(&bus, 0xF0000000, 2, UAM_ACC_LE, &v) != UAM_OK, "nothing at the BAR before");
+    CHECK(uam_bus_read(bus, 0xF0000000, 2, UAM_ACC_LE, &v) != UAM_OK, "nothing at the BAR before");
     uam_pci_cfg_write(pb, 0, df, 0x30, 4, 0xF0000001u);       /* enabled */
-    EQ64(rd(&bus, 0xF0000000, 2, UAM_ACC_LE), 0xAA55, "ROM signature through the BAR");
-    EQ64(rd(&bus, 0xF0000003, 1, UAM_ACC_LE), 0xCB, "ROM byte 3");
-    EQ64(rd(&bus, 0xF0000010, 1, UAM_ACC_LE), 0xFF, "past the image: 0xFF");
+    EQ64(rd(bus, 0xF0000000, 2, UAM_ACC_LE), 0xAA55, "ROM signature through the BAR");
+    EQ64(rd(bus, 0xF0000003, 1, UAM_ACC_LE), 0xCB, "ROM byte 3");
+    EQ64(rd(bus, 0xF0000010, 1, UAM_ACC_LE), 0xFF, "past the image: 0xFF");
     uam_pci_cfg_write(pb, 0, df, 0x30, 4, 0xF0000000u);       /* disabled */
-    CHECK(uam_bus_read(&bus, 0xF0000000, 2, UAM_ACC_LE, &v) != UAM_OK, "gone when disabled");
+    CHECK(uam_bus_read(bus, 0xF0000000, 2, UAM_ACC_LE, &v) != UAM_OK, "gone when disabled");
     tm_free(dm);
-    uam_bus_fini(&bus);
 }
 
 /* ---- IDE ----------------------------------------------------------------- */
@@ -1530,12 +1513,10 @@ static unsigned ide_packet(uam_bus *b, const uint8_t cdb[12], uint16_t limit, ui
 
 static void test_ide(void)
 {
-    uam_bus bus;
-    uam_bus_init(&bus);
-    uam_space space = { .bus = &bus };   /* the address-space brick on it */
-    uam_bus_map_ram(&bus, "ram", 0, 1u << 20);
-    uam_machine *dm = tm_new(&uam_isa_mips32be);   /* holds the devices */
-    uam_pci_bus *pb = uam_pci_bus_create(dm, "pci", &space, 0x10000000000ull);
+    uam_machine *dm = tm_new(&uam_isa_mips32be);   /* holds the devices; its space is the bus */
+    uam_bus *bus = uam_machine_bus(dm);
+    uam_bus_map_ram(bus, "ram", 0, 1u << 20);
+    uam_pci_bus *pb = uam_pci_bus_create(dm, "pci", uam_machine_space(dm), 0x10000000000ull);
     uam_device *dev = uam_ide_create(dm, "ide", 0xFFFE, 3, 0);
     char p0[] = "/tmp/uam-test-ide0-XXXXXX", p1[] = "/tmp/uam-test-ide1-XXXXXX";
     uam_blockdev *disk = test_disk(p0, 512), *disc = test_disk(p1, 2048);
@@ -1543,8 +1524,10 @@ static void test_ide(void)
     CHECK(uam_ide_attach(dev, 1, 0, disc, true) == UAM_OK, "attach disc");
     CHECK(uam_ide_attach(dev, 0, 0, disk, false) != UAM_OK, "drive taken");
     for (unsigned ch = 0; ch < 2; ch++) {
-        uam_bus_map_mmio(&bus, ch ? "ide-cmd1" : "ide-cmd0", IDE_CMD(ch), 8, uam_ide_cmd(dev, ch));
-        uam_bus_map_mmio(&bus, ch ? "ide-ctl1" : "ide-ctl0", IDE_CTL(ch), 1, uam_ide_ctl(dev, ch));
+        uam_space_map_device(uam_machine_space(dm), uam_ide_cmd(dev, ch), IDE_CMD(ch), 8,
+                             &(uam_map_attrs){ .name = ch ? "ide-cmd1" : "ide-cmd0" });
+        uam_space_map_device(uam_machine_space(dm), uam_ide_ctl(dev, ch), IDE_CTL(ch), 1,
+                             &(uam_map_attrs){ .name = ch ? "ide-ctl1" : "ide-ctl0" });
     }
     CHECK(uam_pci_register(pb, uam_ide_func(dev), 1, 1) == UAM_OK, "register");
     uam_connect(dev, uam_ide_irq_line(dev, 0), irq_sink, NULL, 0);
@@ -1555,135 +1538,134 @@ static void test_ide(void)
     const uint64_t BM = 0x10000000000ull + 0xC000;
 
     /* signatures */
-    EQ64(ib(&bus, IDE_CMD(0) + 7), 0x50, "ch0: disk ready");
-    EQ64(ib(&bus, IDE_CMD(1) + 4) | ib(&bus, IDE_CMD(1) + 5) << 8, 0xEB14, "ch1: ATAPI signature");
-    ob(&bus, IDE_CMD(0) + 6, 0xB0);                 /* slave: absent */
-    EQ64(ib(&bus, IDE_CMD(0) + 7), 0, "ch0 slave: no device");
+    EQ64(ib(bus, IDE_CMD(0) + 7), 0x50, "ch0: disk ready");
+    EQ64(ib(bus, IDE_CMD(1) + 4) | ib(bus, IDE_CMD(1) + 5) << 8, 0xEB14, "ch1: ATAPI signature");
+    ob(bus, IDE_CMD(0) + 6, 0xB0);                 /* slave: absent */
+    EQ64(ib(bus, IDE_CMD(0) + 7), 0, "ch0 slave: no device");
 
     /* IDENTIFY */
     uint8_t b[4096];
-    ob(&bus, IDE_CMD(0) + 6, 0xA0);
-    ob(&bus, IDE_CMD(0) + 7, 0xEC);
+    ob(bus, IDE_CMD(0) + 6, 0xA0);
+    ob(bus, IDE_CMD(0) + 7, 0xEC);
     CHECK(irq_level == 1, "IDENTIFY raises INTRQ");
-    EQ64(ib(&bus, IDE_CTL(0)), 0x58, "DRQ (alternate status)");
+    EQ64(ib(bus, IDE_CTL(0)), 0x58, "DRQ (alternate status)");
     CHECK(irq_level == 1, "alternate status leaves INTRQ");
-    EQ64(ib(&bus, IDE_CMD(0) + 7), 0x58, "DRQ");
+    EQ64(ib(bus, IDE_CMD(0) + 7), 0x58, "DRQ");
     CHECK(irq_level == 0, "status read acknowledges");
-    ide_in(&bus, 0, b, 512);
+    ide_in(bus, 0, b, 512);
     EQ64(b[120] | b[121] << 8 | (uint32_t)(b[122] | b[123] << 8) << 16, 128, "IDENTIFY: 128 sectors");
-    EQ64(ib(&bus, IDE_CMD(0) + 7), 0x50, "IDENTIFY done");
+    EQ64(ib(bus, IDE_CMD(0) + 7), 0x50, "IDENTIFY done");
 
     /* PIO reads: LBA, then CHS (cylinder 0, head 0, sector 2 = LBA 1) */
-    ide_lba(&bus, 0, 2, 2, 0x20);
-    ide_in(&bus, 0, b, 512);
+    ide_lba(bus, 0, 2, 2, 0x20);
+    ide_in(bus, 0, b, 512);
     EQ64(b[0], 2, "READ SECTORS: sector 2");
-    CHECK(ib(&bus, IDE_CMD(0) + 7) & 0x08, "second sector follows");
-    ide_in(&bus, 0, b, 512);
+    CHECK(ib(bus, IDE_CMD(0) + 7) & 0x08, "second sector follows");
+    ide_in(bus, 0, b, 512);
     EQ64(b[511], 3, "sector 3");
-    EQ64(ib(&bus, IDE_CMD(0) + 7), 0x50, "read done");
-    ob(&bus, IDE_CMD(0) + 6, 0xA0);
-    ob(&bus, IDE_CMD(0) + 2, 1);
-    ob(&bus, IDE_CMD(0) + 3, 2);
-    ob(&bus, IDE_CMD(0) + 4, 0);
-    ob(&bus, IDE_CMD(0) + 5, 0);
-    ob(&bus, IDE_CMD(0) + 7, 0x20);
-    ide_in(&bus, 0, b, 512);
+    EQ64(ib(bus, IDE_CMD(0) + 7), 0x50, "read done");
+    ob(bus, IDE_CMD(0) + 6, 0xA0);
+    ob(bus, IDE_CMD(0) + 2, 1);
+    ob(bus, IDE_CMD(0) + 3, 2);
+    ob(bus, IDE_CMD(0) + 4, 0);
+    ob(bus, IDE_CMD(0) + 5, 0);
+    ob(bus, IDE_CMD(0) + 7, 0x20);
+    ide_in(bus, 0, b, 512);
     EQ64(b[0], 1, "CHS 0/0/2 is LBA 1");
 
     /* PIO write, read back */
-    ide_lba(&bus, 0, 10, 1, 0x30);
-    EQ64(ib(&bus, IDE_CMD(0) + 7), 0x58, "WRITE SECTORS: DRQ for data");
+    ide_lba(bus, 0, 10, 1, 0x30);
+    EQ64(ib(bus, IDE_CMD(0) + 7), 0x58, "WRITE SECTORS: DRQ for data");
     for (unsigned i = 0; i < 256; i++)
-        uam_bus_write(&bus, IDE_CMD(0), 2, UAM_ACC_LE, 0xABAB);
-    EQ64(ib(&bus, IDE_CMD(0) + 7), 0x50, "written");
-    ide_lba(&bus, 0, 10, 1, 0x20);
-    ide_in(&bus, 0, b, 512);
+        uam_bus_write(bus, IDE_CMD(0), 2, UAM_ACC_LE, 0xABAB);
+    EQ64(ib(bus, IDE_CMD(0) + 7), 0x50, "written");
+    ide_lba(bus, 0, 10, 1, 0x20);
+    ide_in(bus, 0, b, 512);
     EQ64(b[300], 0xAB, "read back");
 
     /* READ MULTIPLE in blocks of 4 */
-    ob(&bus, IDE_CMD(0) + 2, 4);
-    ob(&bus, IDE_CMD(0) + 7, 0xC6);
-    EQ64(ib(&bus, IDE_CMD(0) + 7), 0x50, "SET MULTIPLE MODE 4");
-    ide_lba(&bus, 0, 0, 8, 0xC4);
+    ob(bus, IDE_CMD(0) + 2, 4);
+    ob(bus, IDE_CMD(0) + 7, 0xC6);
+    EQ64(ib(bus, IDE_CMD(0) + 7), 0x50, "SET MULTIPLE MODE 4");
+    ide_lba(bus, 0, 0, 8, 0xC4);
     CHECK(irq_level == 1, "first block: INTRQ");
-    (void)ib(&bus, IDE_CMD(0) + 7);
-    ide_in(&bus, 0, b, 2048);
+    (void)ib(bus, IDE_CMD(0) + 7);
+    ide_in(bus, 0, b, 2048);
     EQ64(b[2047], 3, "first block: sectors 0-3");
-    CHECK(irq_level == 1 && (ib(&bus, IDE_CMD(0) + 7) & 0x08), "second block: INTRQ and DRQ");
-    ide_in(&bus, 0, b, 2048);
+    CHECK(irq_level == 1 && (ib(bus, IDE_CMD(0) + 7) & 0x08), "second block: INTRQ and DRQ");
+    ide_in(bus, 0, b, 2048);
     EQ64(b[0], 4, "second block: from sector 4");
-    EQ64(ib(&bus, IDE_CMD(0) + 7), 0x50, "READ MULTIPLE done");
+    EQ64(ib(bus, IDE_CMD(0) + 7), 0x50, "READ MULTIPLE done");
 
     /* READ SECTORS EXT: the HOB bytes first */
-    ob(&bus, IDE_CMD(0) + 6, 0x40);
-    ob(&bus, IDE_CMD(0) + 2, 0);  ob(&bus, IDE_CMD(0) + 2, 1);
-    ob(&bus, IDE_CMD(0) + 3, 0);  ob(&bus, IDE_CMD(0) + 3, 20);
-    ob(&bus, IDE_CMD(0) + 4, 0);  ob(&bus, IDE_CMD(0) + 4, 0);
-    ob(&bus, IDE_CMD(0) + 5, 0);  ob(&bus, IDE_CMD(0) + 5, 0);
-    ob(&bus, IDE_CMD(0) + 7, 0x24);
-    ide_in(&bus, 0, b, 512);
+    ob(bus, IDE_CMD(0) + 6, 0x40);
+    ob(bus, IDE_CMD(0) + 2, 0);  ob(bus, IDE_CMD(0) + 2, 1);
+    ob(bus, IDE_CMD(0) + 3, 0);  ob(bus, IDE_CMD(0) + 3, 20);
+    ob(bus, IDE_CMD(0) + 4, 0);  ob(bus, IDE_CMD(0) + 4, 0);
+    ob(bus, IDE_CMD(0) + 5, 0);  ob(bus, IDE_CMD(0) + 5, 0);
+    ob(bus, IDE_CMD(0) + 7, 0x24);
+    ide_in(bus, 0, b, 512);
     EQ64(b[0], 20, "READ SECTORS EXT: sector 20");
-    ob(&bus, IDE_CMD(0) + 3, 1);  ob(&bus, IDE_CMD(0) + 3, 20);   /* LBA 2^24 + 20: past the end */
-    ob(&bus, IDE_CMD(0) + 7, 0x24);
-    EQ64(ib(&bus, IDE_CMD(0) + 7), 0x41, "READ SECTORS EXT: the HOB byte counts (ID not found)");
+    ob(bus, IDE_CMD(0) + 3, 1);  ob(bus, IDE_CMD(0) + 3, 20);   /* LBA 2^24 + 20: past the end */
+    ob(bus, IDE_CMD(0) + 7, 0x24);
+    EQ64(ib(bus, IDE_CMD(0) + 7), 0x41, "READ SECTORS EXT: the HOB byte counts (ID not found)");
 
     /* bus-master READ DMA: LBA 5, two sectors, one PRD */
-    wr32(&bus, 0x8000, 0x30000);
-    wr32(&bus, 0x8004, 1024 | 0x80000000u);
-    wr32(&bus, BM + 4, 0x8000);
-    ide_lba(&bus, 0, 5, 2, 0xC8);
-    EQ64(rd(&bus, 0x30000, 1, UAM_ACC_LE), 0, "nothing before the bus master starts");
-    ob(&bus, BM, 0x09);                             /* start, to memory */
-    EQ64(rd(&bus, 0x30000, 1, UAM_ACC_LE), 5, "DMA: sector 5");
-    EQ64(rd(&bus, 0x30000 + 1023, 1, UAM_ACC_LE), 6, "DMA: sector 6");
-    EQ64(ib(&bus, BM + 2) & 0x07, 0x04, "bus master: interrupt, not active");
-    EQ64(ib(&bus, IDE_CMD(0) + 7), 0x50, "DMA done");
-    ob(&bus, BM + 2, 0x04);
-    EQ64(ib(&bus, BM + 2) & 0x04, 0, "interrupt bit cleared");
+    wr32(bus, 0x8000, 0x30000);
+    wr32(bus, 0x8004, 1024 | 0x80000000u);
+    wr32(bus, BM + 4, 0x8000);
+    ide_lba(bus, 0, 5, 2, 0xC8);
+    EQ64(rd(bus, 0x30000, 1, UAM_ACC_LE), 0, "nothing before the bus master starts");
+    ob(bus, BM, 0x09);                             /* start, to memory */
+    EQ64(rd(bus, 0x30000, 1, UAM_ACC_LE), 5, "DMA: sector 5");
+    EQ64(rd(bus, 0x30000 + 1023, 1, UAM_ACC_LE), 6, "DMA: sector 6");
+    EQ64(ib(bus, BM + 2) & 0x07, 0x04, "bus master: interrupt, not active");
+    EQ64(ib(bus, IDE_CMD(0) + 7), 0x50, "DMA done");
+    ob(bus, BM + 2, 0x04);
+    EQ64(ib(bus, BM + 2) & 0x04, 0, "interrupt bit cleared");
 
     /* ATAPI: INQUIRY in 16-byte pieces; the first other command sees UNIT ATTENTION */
-    ob(&bus, IDE_CMD(1) + 6, 0xA0);
+    ob(bus, IDE_CMD(1) + 6, 0xA0);
     const uint8_t inq[12] = { 0x12, 0, 0, 0, 36 };
-    EQ64(ide_packet(&bus, inq, 16, b, sizeof(b)), 36, "INQUIRY: 36 bytes");
+    EQ64(ide_packet(bus, inq, 16, b, sizeof(b)), 36, "INQUIRY: 36 bytes");
     EQ64(b[0], 0x05, "INQUIRY: CD/DVD");
     const uint8_t tur[12] = { 0x00 };
-    ide_packet(&bus, tur, 0xFFFE, b, sizeof(b));
-    CHECK(ib(&bus, IDE_CMD(1) + 7) & 0x01, "TEST UNIT READY: unit attention");
+    ide_packet(bus, tur, 0xFFFE, b, sizeof(b));
+    CHECK(ib(bus, IDE_CMD(1) + 7) & 0x01, "TEST UNIT READY: unit attention");
     const uint8_t rd10[12] = { 0x28, 0, 0, 0, 0, 3, 0, 0, 1 };
-    EQ64(ide_packet(&bus, rd10, 0xFFFE, b, sizeof(b)), 2048, "READ(10): one block");
+    EQ64(ide_packet(bus, rd10, 0xFFFE, b, sizeof(b)), 2048, "READ(10): one block");
     EQ64(b[0], 3, "READ(10): block 3");
-    ob(&bus, IDE_CMD(1) + 7, 0x20);                 /* an ATA read on a packet device */
-    CHECK(ib(&bus, IDE_CMD(1) + 7) & 0x01, "ATA command aborts on ATAPI");
-    EQ64(ib(&bus, IDE_CMD(1) + 5), 0xEB, "with the signature");
+    ob(bus, IDE_CMD(1) + 7, 0x20);                 /* an ATA read on a packet device */
+    CHECK(ib(bus, IDE_CMD(1) + 7) & 0x01, "ATA command aborts on ATAPI");
+    EQ64(ib(bus, IDE_CMD(1) + 5), 0xEB, "with the signature");
 
     /* software reset, nIEN */
-    ob(&bus, IDE_CTL(0), 0x04);
-    ob(&bus, IDE_CTL(0), 0x02);                     /* release SRST, interrupts off */
-    EQ64(ib(&bus, IDE_CMD(0) + 7), 0x50, "after SRST: ready");
-    EQ64(ib(&bus, IDE_CMD(0) + 3), 1, "after SRST: signature");
-    ob(&bus, IDE_CMD(0) + 7, 0xEC);
+    ob(bus, IDE_CTL(0), 0x04);
+    ob(bus, IDE_CTL(0), 0x02);                     /* release SRST, interrupts off */
+    EQ64(ib(bus, IDE_CMD(0) + 7), 0x50, "after SRST: ready");
+    EQ64(ib(bus, IDE_CMD(0) + 3), 1, "after SRST: signature");
+    ob(bus, IDE_CMD(0) + 7, 0xEC);
     CHECK(irq_level == 0, "nIEN masks INTRQ");
-    ide_in(&bus, 0, b, 512);
+    ide_in(bus, 0, b, 512);
 
     /* the absent slave selected in the middle of a command: the command is aborted */
-    ide_lba(&bus, 0, 5, 1, 0x30);                   /* WRITE SECTORS */
-    ob(&bus, IDE_CMD(0) + 6, 0xB0);
+    ide_lba(bus, 0, 5, 1, 0x30);                   /* WRITE SECTORS */
+    ob(bus, IDE_CMD(0) + 6, 0xB0);
     for (unsigned i = 0; i < 512; i += 2)
-        uam_bus_write(&bus, IDE_CMD(0), 2, UAM_ACC_LE, 0x5A5A);
-    ob(&bus, IDE_CMD(0) + 6, 0xA0);
-    EQ64(ib(&bus, IDE_CMD(0) + 7) & 0x89, 0x01, "write to a drive that is gone: ERR, no DRQ");
-    ide_lba(&bus, 0, 5, 2, 0x20);                   /* READ SECTORS, two */
-    ob(&bus, IDE_CMD(0) + 6, 0xB0);
-    ide_in(&bus, 0, b, 512);                        /* the second sector would be loaded */
-    ob(&bus, IDE_CMD(0) + 6, 0xA0);
-    EQ64(ib(&bus, IDE_CMD(0) + 7) & 0x89, 0x01, "read from a drive that is gone: ERR, no DRQ");
+        uam_bus_write(bus, IDE_CMD(0), 2, UAM_ACC_LE, 0x5A5A);
+    ob(bus, IDE_CMD(0) + 6, 0xA0);
+    EQ64(ib(bus, IDE_CMD(0) + 7) & 0x89, 0x01, "write to a drive that is gone: ERR, no DRQ");
+    ide_lba(bus, 0, 5, 2, 0x20);                   /* READ SECTORS, two */
+    ob(bus, IDE_CMD(0) + 6, 0xB0);
+    ide_in(bus, 0, b, 512);                        /* the second sector would be loaded */
+    ob(bus, IDE_CMD(0) + 6, 0xA0);
+    EQ64(ib(bus, IDE_CMD(0) + 7) & 0x89, 0x01, "read from a drive that is gone: ERR, no DRQ");
 
     tm_free(dm);
     uam_blockdev_close(disk);
     uam_blockdev_close(disc);
     unlink(p0);
     unlink(p1);
-    uam_bus_fini(&bus);
 }
 
 /* ---- VGA -------------------------------------------------------------------- */

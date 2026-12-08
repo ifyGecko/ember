@@ -163,6 +163,13 @@ static void flash_reset(uam_brick *brick, uam_reset_kind kind)
     set_mode(f, MODE_ARRAY);
 }
 
+/* The array's region is there from sealing on (uam_space_map_romd). */
+static void flash_seal(uam_brick *brick)
+{
+    flash *f = from_dev(uam_device_of(brick));
+    f->region = uam_space_region(f->space, uam_brick_name(brick));
+}
+
 static void flash_destroy(uam_brick *brick)
 {
     uam_device *d = uam_device_of(brick);
@@ -194,7 +201,8 @@ static void flash_restore(uam_brick *brick, uam_state_reader *r)
 }
 
 static const uam_device_ops flash_ops = {
-    .brick = { .kind = UAM_KIND_DEVICE, .type = "cfi-flash", .reset = flash_reset,
+    .brick = { .kind = UAM_KIND_DEVICE, .type = "cfi-flash", .seal = flash_seal,
+               .reset = flash_reset,
                .save = flash_save, .restore = flash_restore, .destroy = flash_destroy },
     .read = flash_read, .write = flash_write,
 };
@@ -236,15 +244,19 @@ uam_device *uam_cfi_flash_create(uam_machine *m, const char *name, uam_space *sp
     f->status = SR_READY;
     f->fd = -1;
     build_query(f);
-    /* Placed already: a flash that cannot be mapped stays in the machine, unmapped. */
-    if (uam_space_map_romd(space, uam_brick_name(&f->dev.brick), base, size, &f->dev, NULL, 0, NULL,
-                           &f->region) != UAM_OK)
+    /* Placed already: a flash that cannot be mapped stays in the machine, unmapped. The
+     * array starts erased, with `data` over its first bytes. */
+    uint8_t *mem = malloc(size);
+    if (!mem) {
+        uam_log(UAM_LOG_ERROR, "cfi-flash", "%s: out of memory", uam_brick_name(&f->dev.brick));
         return NULL;
-    uint8_t *mem = uam_space_romd_backing(f->region);
+    }
     memset(mem, 0xFF, size);
     if (data && len)
         memcpy(mem, data, len < size ? len : size);
-    return &f->dev;
+    uam_status st = uam_space_map_romd(space, &f->dev, base, size, mem, size, NULL);
+    free(mem);
+    return st == UAM_OK ? &f->dev : NULL;
 }
 
 uam_region *uam_cfi_flash_region(uam_device *d) { return from_dev(d)->region; }

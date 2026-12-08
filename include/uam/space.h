@@ -59,9 +59,12 @@ typedef enum uam_region_kind {
 
 /* Optional mapping attributes; a zeroed struct (or NULL) gives the defaults. */
 typedef struct uam_map_attrs {
-    int      prio;    /* overlapping regions: the highest priority wins (default 0) */
-    unsigned endian;  /* device/ROMD: override the device's byte order (0 = device's own) */
-    bool     disabled;/* start disabled (uam_space_region_enable) */
+    int         prio;     /* overlapping regions: the highest priority wins (default 0) */
+    unsigned    endian;   /* device/ROMD: override the device's byte order (0 = device's own) */
+    bool        disabled; /* start disabled (uam_space_region_enable) */
+    const char *name;     /* device/ROMD: the region's name (NULL: the device's), which the
+                           * space keeps pointing at; a device mapped more than once gives
+                           * each mapping its own, so uam_space_region finds each */
 } uam_map_attrs;
 
 /* What a region is (uam_region_info_of). */
@@ -127,29 +130,28 @@ uam_status uam_space_map_ram_ex(uam_space *s, const char *name, uint64_t base, u
 uam_status uam_space_map_rom(uam_space *s, const char *name, uint64_t base, uint64_t size,
                              const void *data, size_t len);
 /*
- * Map device `dev` at [base, base+size) under its own name (attrs: NULL for the defaults).
- * A join (world.h): recorded, and the region added when the world is sealed, so the
- * region is there (uam_space_region) from then on. UAM_ERR_INVALID: no device, a size of 0;
- * UAM_ERR_SEALED after sealing. Each with an error line. Two mappings at one priority
- * that overlap are refused at sealing (fit).
+ * Map device `dev` at [base, base+size), the region named as attrs->name says or as the
+ * device (attrs: NULL for the defaults). A join (world.h): recorded, and the region added
+ * when the world is sealed, so the region is there (uam_space_region, by its name) from
+ * then on: a device that needs it takes it in its seal op. UAM_ERR_INVALID: no device, a
+ * size of 0; UAM_ERR_SEALED after sealing. Each with an error line. Two enabled mappings
+ * at one priority that overlap are refused at sealing (fit). A region name may repeat (a
+ * device mirrored at several places under one name): uam_space_region finds the first.
  */
-uam_status (uam_space_map_device)(uam_space *s, uam_device *dev, uint64_t base, uint64_t size,
-                                  const uam_map_attrs *attrs);
-/* TEMPORARY (stage 4b): the immediate forms boards not converted yet call, mapping at once
- * under the name given, at any time; uam_space_map_device with a name as its second
- * argument is uam_space_map_device_named. */
-uam_status uam_space_map_device_named(uam_space *s, const char *name, uint64_t base,
-                                      uint64_t size, uam_device *dev);
+uam_status uam_space_map_device(uam_space *s, uam_device *dev, uint64_t base, uint64_t size,
+                                const uam_map_attrs *attrs);
+/* TEMPORARY (stage 4b): the immediate form the runner's run-time rule calls. */
 uam_status uam_space_map_device_ex(uam_space *s, const char *name, uint64_t base,
                                    uint64_t size, uam_device *dev, const uam_map_attrs *attrs);
-#define uam_space_map_device(s, a, ...)                                                     \
-    _Generic((a), uam_device *: uam_space_map_device,                                     \
-                  default: uam_space_map_device_named)((s), (a), __VA_ARGS__)
-/* ROM device. Starts in ROM mode with `data` (may be NULL) as its contents.
- * *out (optional) receives the region handle, for the device. */
-uam_status uam_space_map_romd(uam_space *s, const char *name, uint64_t base, uint64_t size,
-                              uam_device *dev, const void *data, size_t len,
-                              const uam_map_attrs *attrs, uam_region **out);
+/*
+ * Map ROM device `dev` at [base, base+size): a ROMD region (above) in ROM mode, its
+ * backing store holding the first `len` bytes of `data` (copied now; NULL: none) and
+ * zeros after them. A join, recorded and carried out as uam_space_map_device is; the
+ * device takes its region (uam_space_region) in its seal op, to change its mode and
+ * backing store.
+ */
+uam_status uam_space_map_romd(uam_space *s, uam_device *dev, uint64_t base, uint64_t size,
+                              const void *data, size_t len, const uam_map_attrs *attrs);
 /* Map [base, base+size) onto target's [offset, offset+size). */
 uam_status uam_space_map_alias(uam_space *s, const char *name, uint64_t base, uint64_t size,
                                const uam_region *target, uint64_t offset,
@@ -175,12 +177,15 @@ void            uam_space_dump_map(const uam_space *s, FILE *out);
 /*
  * Run-time decode changes, for chipset and bus-bridge models (PCI BARs, shadow RAM,
  * SMRAM windows): a disabled region is skipped as if unmapped, and a moved region
- * decodes at its new base. Overlap at equal priority is only checked when mapping;
- * where enabled regions overlap at one priority, the one mapped first wins. Translated
+ * decodes at its new base. A region that decodes at run time is mapped disabled
+ * (uam_map_attrs.disabled) and enabled and moved here: the space never gains a device
+ * region after sealing. Enabling a region, or moving an enabled one, where it would
+ * overlap another enabled region of its priority is refused as mapping there is
+ * (UAM_ERR_INVALID, an error line naming both): the region stays as it was. Translated
  * code is revalidated against the new map.
  */
-void       uam_space_region_enable(uam_space *s, uam_region *r, bool on);
-void       uam_space_region_move(uam_space *s, uam_region *r, uint64_t base);
+uam_status uam_space_region_enable(uam_space *s, uam_region *r, bool on);
+uam_status uam_space_region_move(uam_space *s, uam_region *r, uint64_t base);
 
 /* ROMD control, for the owning device. Leaving ROM mode discards code translated from
  * the region. After changing the backing store, call uam_space_romd_dirty so translated

@@ -90,7 +90,9 @@ static uam_status avr32_ref_build(uam_world *w, const uam_board_config *cfg)
                               uam_machine_hart(m, 0), UAM_AVR32_IRQ_INT0 + l)) != UAM_OK)
             return st;
     uam_avr32_set_autovector(uam_machine_hart(m, 0), uam_avr32_intc_autovector, intc);
-    uam_signal_connect(uam_avr32_compare_line(uam_machine_hart(m, 0)), uam_avr32_intc_input, intc, AVR32_COMPARE_IRQ);
+    if ((st = uam_connect_hart(uam_machine_hart(m, 0), uam_avr32_compare_line(uam_machine_hart(m, 0)),
+                               uam_avr32_intc_input, intc, AVR32_COMPARE_IRQ)) != UAM_OK)
+        return st;
     if ((st = uam_connect(uart, uam_uart16550_irq_line(uart), uam_avr32_intc_input, intc,
                           AVR32_UART_IRQ)) != UAM_OK)
         return st;

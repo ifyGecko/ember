@@ -1015,20 +1015,49 @@ void uam_bus_remove_dma_observer(uam_bus *bus, int id)
 
 /* ---- run-time decode changes ------------------------------------------ */
 
-void uam_bus_region_enable(uam_bus *bus, uam_region *r, bool on)
+/* The enabled region other than r at r's priority that [base, base+size) would overlap. */
+static const uam_region *same_prio_overlap(const uam_bus *bus, const uam_region *r, uint64_t base)
 {
-    if (r->disabled == !on)
-        return;
-    r->disabled = !on;
-    map_changed(bus, r->base & UAM_PAGE_MASK);
+    for (uint32_t i = 0; i < bus->n_regions; i++) {
+        const uam_region *o = bus->regions[i];
+        if (o != r && o->prio == r->prio && !o->disabled && overlaps(base, r->size, o->base, o->size))
+            return o;
+    }
+    return NULL;
 }
 
-void uam_bus_region_move(uam_bus *bus, uam_region *r, uint64_t base)
+/* Refuse a decode change that overlaps o, as mapping there is refused. */
+static uam_status refuse_overlap(const uam_region *r, const uam_region *o)
 {
-    if (r->base == base || base + r->size - 1 < base)
-        return;
+    uam_log(UAM_LOG_ERROR, "bus", "region %s overlaps %s at the same priority (%d)", r->name,
+            o->name, o->prio);
+    return UAM_ERR_INVALID;
+}
+
+uam_status uam_bus_region_enable(uam_bus *bus, uam_region *r, bool on)
+{
+    if (r->disabled == !on)
+        return UAM_OK;
+    const uam_region *o = on ? same_prio_overlap(bus, r, r->base) : NULL;
+    if (o)
+        return refuse_overlap(r, o);
+    r->disabled = !on;
+    map_changed(bus, r->base & UAM_PAGE_MASK);
+    return UAM_OK;
+}
+
+uam_status uam_bus_region_move(uam_bus *bus, uam_region *r, uint64_t base)
+{
+    if (r->base == base)
+        return UAM_OK;
+    if (base + r->size - 1 < base)
+        return UAM_ERR_INVALID;
+    const uam_region *o = !r->disabled ? same_prio_overlap(bus, r, base) : NULL;
+    if (o)
+        return refuse_overlap(r, o);
     r->base = base;
     map_changed(bus, base & UAM_PAGE_MASK);
+    return UAM_OK;
 }
 
 /* ---- ROMD -------------------------------------------------------------- */
