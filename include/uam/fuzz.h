@@ -204,7 +204,8 @@ size_t     uam_fuzz_fixup(uam_fuzz *f, uint8_t *data, size_t len, size_t cap);
  * goes on. Any other error is the harness's and stops it. */
 typedef uam_input_fn uam_fuzz_deliver_fn;
 
-/* NULL on a bad configuration (err says why). */
+/* NULL on a bad configuration (err says why), and for a machine whose world holds
+ * others (world.h): a restore undoes one machine. */
 uam_fuzz  *uam_fuzz_create(uam_machine *m, const uam_fuzz_config *cfg, char *err, size_t errlen);
 void       uam_fuzz_destroy(uam_fuzz *f);
 

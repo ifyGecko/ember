@@ -14,6 +14,7 @@
 #include "uam/fuzz.h"
 #include "uam/guard.h"
 #include "uam/snapshot.h"
+#include "uam/world.h"
 
 typedef enum { PH_IDLE, PH_BOOT, PH_ITER } phase;
 
@@ -340,6 +341,13 @@ uam_fuzz *uam_fuzz_create(uam_machine *m, const uam_fuzz_config *cfg, char *err,
 {
     if (err && errlen)
         err[0] = '\0';
+    /* A restore undoes one machine: another in its world would run on. */
+    if (uam_world_nmachines(uam_machine_world(m)) != 1) {
+        if (err && errlen)
+            snprintf(err, errlen, "the machine's world has %u machines; fuzzing takes a world of "
+                     "one", uam_world_nmachines(uam_machine_world(m)));
+        return NULL;
+    }
     /* Every iteration starts from a restore, which must undo everything the last one
      * did: host state outside the snapshot would carry over. */
     const char *remedy;

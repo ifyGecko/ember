@@ -269,6 +269,8 @@ uam_hart *uam_machine_add_hart(uam_machine *m, const char *name, const uam_isa *
         if (!all)
             return NULL;
         m->all_execs = all;
+        if (first->exec->smp)   /* the list the first hart's executor runs moved */
+            first->exec->smp = all;
     }
     uam_hart *h = calloc(1, sizeof(*h));
     uam_cpu *cpu = calloc(1, sizeof(*cpu));
