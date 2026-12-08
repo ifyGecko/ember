@@ -9,7 +9,9 @@
  * a monitor command of the board's own ("ext-id", for uam-run --monitor).
  *
  * The board wires: it creates its machine and processor, maps memory, places images,
- * creates devices in the machine and connects their lines. Device behaviour lives in the device files.
+ * creates devices in the machine and records their mappings and lines. Device behaviour
+ * lives in the device files. Its caller seals the world, which maps the devices, connects
+ * the lines and resets the machine (uam/world.h).
  */
 #include <stdio.h>
 #include <stdlib.h>
@@ -38,7 +40,7 @@ static uam_status map(uam_machine *m, uam_device *dev, uint64_t base, uint64_t s
 {
     if (!dev)
         return UAM_ERR_INVALID;
-    return uam_space_map_device(uam_machine_space(m), uam_brick_name(&dev->brick), base, size, dev);
+    return uam_space_map_device(uam_machine_space(m), dev, base, size, NULL);
 }
 
 /* "ext-id [scratch VALUE]" in the monitor: the ID block's registers, and the scratch
@@ -87,8 +89,8 @@ static uam_status build(uam_world *w, const uam_board_config *cfg)
     uam_device *gaps = uam_unimp_create(m, "periph", PERIPH);
     if (!gaps)
         return UAM_ERR_INVALID;
-    st = uam_space_map_device_ex(space, "periph", PERIPH, 0x10000, gaps,
-                                 &(uam_map_attrs){ .prio = UAM_PRIO_BACKGROUND });
+    st = uam_space_map_device(space, gaps, PERIPH, 0x10000,
+                              &(uam_map_attrs){ .prio = UAM_PRIO_BACKGROUND });
     if (st != UAM_OK)
         return st;
 
@@ -102,9 +104,10 @@ static uam_status build(uam_world *w, const uam_board_config *cfg)
                                    "the ID block: its ID, and its scratch register (set it)",
                                    UAM_MONITOR_STOPPED_ONLY | UAM_MONITOR_CHANGES, cmd_ext_id,
                                    uam_brick_device(uam_machine_find(m, "id")));
-    if (st != UAM_OK)
+    if (st != UAM_OK
+        || (st = uam_connect(uart, uam_uart16550_irq_line(uart), uam_cpu_irq_sink,
+                             uam_machine_hart(m, 0), UAM_MIPS_IRQ_HW0)) != UAM_OK)
         return st;
-    uam_signal_connect(uam_uart16550_irq_line(uart), uam_cpu_irq_sink, uam_machine_hart(m, 0), UAM_MIPS_IRQ_HW0);
 
     const char *rom = uam_board_config_image(cfg, "rom");
     if (rom) {
@@ -118,8 +121,6 @@ static uam_status build(uam_world *w, const uam_board_config *cfg)
     const char *banner = uam_board_config_option(cfg, "banner");
     if (banner)
         fprintf(stderr, "ext-mips: %s\n", banner);
-
-    uam_machine_reset(m, uam_machine_reset_pc(m));
     return UAM_OK;
 }
 
