@@ -78,6 +78,7 @@
 #include "uam/isa/x86.h"
 #include "uam/loader.h"
 #include "uam/machine.h"
+#include "uam/world.h"
 
 #define TICK_HZ        UINT64_C(1000000000)
 #define DEFAULT_RAM    (UINT64_C(512) << 20)
@@ -173,11 +174,10 @@ static void board_fini(uam_machine *m)
 
 /* ---- construction -------------------------------------------------------- */
 
-static uam_status add(uam_machine *m, uam_device *d)
+/* A device the machine has created (NULL: its create function failed, logged). */
+static uam_status made(const uam_device *d)
 {
-    if (!d)
-        return UAM_ERR_NOMEM;
-    return uam_machine_add_device(m, d);
+    return d ? UAM_OK : UAM_ERR_INVALID;
 }
 
 static uam_status map_io(uam_machine *m, const char *name, uint64_t port, uint64_t size,
@@ -203,13 +203,11 @@ static uam_status map_flash(uam_machine *m, const uam_board_config *cfg)
         uam_log(UAM_LOG_ERROR, "x86_64-ref", "%s: flash image size %zu not supported", path, len);
         return UAM_ERR_INVALID;
     }
-    uam_device *f = uam_cfi_flash_map(uam_machine_space(m), "flash", UINT64_C(0x100000000) - size, size,
-                                      FLASH_BLOCK, data, len);
+    uam_device *f = uam_cfi_flash_create(m, "flash", uam_machine_space(m),
+                                         UINT64_C(0x100000000) - size, size, FLASH_BLOCK, data, len);
     free(data);
     if (!f)
-        return UAM_ERR_NOMEM;
-    if ((st = uam_machine_add_device(m, f)) != UAM_OK)
-        return st;
+        return UAM_ERR_INVALID;
     const char *persist = uam_board_config_option(cfg, "persist");
     if (persist && strcmp(persist, "0") != 0) {
         st = uam_cfi_flash_set_backing_file(f, path);
@@ -260,9 +258,16 @@ static void cmos_memory(uam_device *rtc, uint64_t low)
     uam_mc146818_nvram_set(rtc, 0x31, (uint8_t)(ext_kb >> 8));
 }
 
-static uam_status x86_ref_build(uam_machine *m, const uam_board_config *cfg)
+static uam_status x86_ref_build(uam_world *w, const uam_board_config *cfg)
 {
-    uam_status st = uam_machine_init(m, &uam_isa_x86_64);
+    const char *ncpu = uam_board_config_option(cfg, "cpus");
+    unsigned n = ncpu ? (unsigned)strtoul(ncpu, NULL, 0) : 1;
+    if (n < 1 || n > MAX_CPUS)
+        return UAM_ERR_INVALID;
+    uam_machine *m = uam_machine_new(w, "main");
+    if (!m)
+        return UAM_ERR_NOMEM;
+    uam_status st = uam_machine_add_harts(m, &uam_isa_x86_64, n);
     if (st != UAM_OK)
         return st;
     uam_machine_set_board_name(m, "x86_64-ref");
@@ -272,13 +277,8 @@ static uam_status x86_ref_build(uam_machine *m, const uam_board_config *cfg)
     if (!b)
         return UAM_ERR_NOMEM;
     b->m = m;
+    b->ncpu = n;
     uam_machine_set_board_data(m, b, board_fini);
-    const char *ncpu = uam_board_config_option(cfg, "cpus");
-    b->ncpu = ncpu ? (unsigned)strtoul(ncpu, NULL, 0) : 1;
-    if (b->ncpu < 1 || b->ncpu > MAX_CPUS)
-        return UAM_ERR_INVALID;
-    if ((st = uam_machine_add_cpus(m, b->ncpu - 1)) != UAM_OK)
-        return st;
     isa_irq *isa = &b->isa;
 
     /* RAM */
@@ -291,8 +291,8 @@ static uam_status x86_ref_build(uam_machine *m, const uam_board_config *cfg)
         return st;
 
     /* the port space: catch-all first, real devices on top */
-    uam_device *iowin = uam_unimp_create("io", UAM_X86_PIO_BASE);
-    if ((st = add(m, iowin)) != UAM_OK ||
+    uam_device *iowin = uam_unimp_create(m, "io", UAM_X86_PIO_BASE);
+    if ((st = made(iowin)) != UAM_OK ||
         (st = uam_space_map_device_ex(space, "io", UAM_X86_PIO_BASE, UAM_X86_PIO_SIZE, iowin,
                                       &(uam_map_attrs){ .prio = UAM_PRIO_BACKGROUND })) != UAM_OK)
         return st;
@@ -304,13 +304,13 @@ static uam_status x86_ref_build(uam_machine *m, const uam_board_config *cfg)
         return st;
 
     /* interrupt controllers */
-    uam_device *pic = uam_i8259_create("pic");
+    uam_device *pic = uam_i8259_create(m, "pic");
     const char *ahz = uam_board_config_option(cfg, "apic-hz");
     uint64_t apic_hz = ahz ? strtoull(ahz, NULL, 0) : 1000000000u;
-    uam_device *ioapic = uam_ioapic_create("ioapic", (uint8_t)b->ncpu);
-    uam_apic_bus *abus = uam_apic_bus_create("apic-bus");
-    if ((st = add(m, pic)) != UAM_OK || (st = add(m, ioapic)) != UAM_OK ||
-        (st = add(m, abus ? uam_apic_bus_device(abus) : NULL)) != UAM_OK)
+    uam_device *ioapic = uam_ioapic_create(m, "ioapic", (uint8_t)b->ncpu);
+    uam_apic_bus *abus = uam_apic_bus_create(m, "apic-bus");
+    if ((st = made(pic)) != UAM_OK || (st = made(ioapic)) != UAM_OK ||
+        (st = made(abus ? uam_apic_bus_device(abus) : NULL)) != UAM_OK)
         return st;
     isa->pic = pic;
     isa->ioapic = ioapic;
@@ -318,8 +318,8 @@ static uam_status x86_ref_build(uam_machine *m, const uam_board_config *cfg)
     for (unsigned i = 0; i < b->ncpu; i++) {
         uam_hart *hart = uam_machine_hart(m, i);
         snprintf(b->lapic_name[i], sizeof(b->lapic_name[i]), i ? "lapic%u" : "lapic", i);
-        uam_device *l = uam_lapic_create(b->lapic_name[i], uam_machine_clock(m), TICK_HZ, apic_hz, (uint8_t)i);
-        if ((st = add(m, l)) != UAM_OK || (st = uam_apic_bus_add(abus, l)) != UAM_OK)
+        uam_device *l = uam_lapic_create(m, b->lapic_name[i], TICK_HZ, apic_hz, (uint8_t)i);
+        if ((st = made(l)) != UAM_OK || (st = uam_apic_bus_add(abus, l)) != UAM_OK)
             return st;
         b->lapic[i] = l;
         b->pcpu[i] = (ref_cpu){ b, i };
@@ -333,9 +333,8 @@ static uam_status x86_ref_build(uam_machine *m, const uam_board_config *cfg)
     }
     /* every processor sees its own APIC at the register page */
     uam_device *lwin = b->ncpu == 1 ? b->lapic[0]
-                     : uam_lapic_window_create("lapic-window", b->lapic, b->ncpu,
-                                               uam_machine_current_cpu, m);
-    if (b->ncpu > 1 && (st = add(m, lwin)) != UAM_OK)
+                     : uam_lapic_window_create(m, "lapic-window", b->lapic, b->ncpu);
+    if (b->ncpu > 1 && (st = made(lwin)) != UAM_OK)
         return st;
     if ((st = map_io(m, "pic-master", 0x20, 2, uam_i8259_master(pic))) != UAM_OK ||
         (st = map_io(m, "pic-slave", 0xA0, 2, uam_i8259_slave(pic))) != UAM_OK ||
@@ -350,9 +349,9 @@ static uam_status x86_ref_build(uam_machine *m, const uam_board_config *cfg)
     uam_ioapic_set_target(ioapic, uam_apic_bus_deliver, abus);
 
     /* timers, RTC/CMOS */
-    uam_device *pit = uam_i8254_create("pit", uam_machine_clock(m), TICK_HZ);
-    uam_device *rtc = uam_mc146818_create("rtc", uam_machine_clock(m), TICK_HZ, RTC_EPOCH);
-    if ((st = add(m, pit)) != UAM_OK || (st = add(m, rtc)) != UAM_OK)
+    uam_device *pit = uam_i8254_create(m, "pit", TICK_HZ);
+    uam_device *rtc = uam_mc146818_create(m, "rtc", TICK_HZ, RTC_EPOCH);
+    if ((st = made(pit)) != UAM_OK || (st = made(rtc)) != UAM_OK)
         return st;
     if ((st = map_io(m, "pit", 0x40, 4, uam_i8254_ports(pit))) != UAM_OK ||
         (st = map_io(m, "port61", 0x61, 1, uam_i8254_port61(pit))) != UAM_OK ||
@@ -364,15 +363,15 @@ static uam_status x86_ref_build(uam_machine *m, const uam_board_config *cfg)
     cmos_memory(rtc, low);
 
     /* HPET: comparators route to any I/O APIC pin, or replace IRQ 0/8 */
-    uam_device *hpet = uam_hpet_create("hpet", uam_machine_clock(m), TICK_HZ);
-    if ((st = add(m, hpet)) != UAM_OK ||
+    uam_device *hpet = uam_hpet_create(m, "hpet", TICK_HZ);
+    if ((st = made(hpet)) != UAM_OK ||
         (st = uam_space_map_device(space, "hpet", HPET_BASE, UAM_HPET_SIZE, hpet)) != UAM_OK)
         return st;
     uam_hpet_set_sinks(hpet, uam_ioapic_input, ioapic, isa_sink, isa, (1u << UAM_IOAPIC_PINS) - 1);
 
     /* PS/2 controller */
-    uam_device *kbc = uam_i8042_create("i8042");
-    if ((st = add(m, kbc)) != UAM_OK ||
+    uam_device *kbc = uam_i8042_create(m, "i8042");
+    if ((st = made(kbc)) != UAM_OK ||
         (st = map_io(m, "kbc-data", 0x60, 1, uam_i8042_data(kbc))) != UAM_OK ||
         (st = map_io(m, "kbc-cmd", 0x64, 1, uam_i8042_cmd(kbc))) != UAM_OK)
         return st;
@@ -381,37 +380,35 @@ static uam_status x86_ref_build(uam_machine *m, const uam_board_config *cfg)
     uam_signal_connect(uam_i8042_reset_line(kbc), uam_machine_reset_sink, m, UAM_RESET_SYSTEM);
 
     /* COM1 */
-    uam_device *uart = uam_uart16550_create_unplaced("com1", cfg->console);
-    if ((st = add(m, uart)) != UAM_OK || (st = map_io(m, "com1", 0x3F8, 8, uart)) != UAM_OK)
+    uam_device *uart = uam_uart16550_create(m, "com1", cfg->console);
+    if ((st = made(uart)) != UAM_OK || (st = map_io(m, "com1", 0x3F8, 8, uart)) != UAM_OK)
         return st;
     uam_signal_connect(uam_uart16550_irq_line(uart), isa_sink, isa, 4);
     if ((st = uam_board_add_uart_input(m, "com1", uart)) != UAM_OK)
         return st;
 
     /* PCI configuration space: an empty bus 0 behind 0xCF8/0xCFC */
-    uam_pci_bus *pci = uam_pci_bus_create("pci", space, UAM_X86_PIO_BASE);
+    uam_pci_bus *pci = uam_pci_bus_create(m, "pci", space, UAM_X86_PIO_BASE);
     if (!pci)
-        return UAM_ERR_NOMEM;
-    if ((st = uam_machine_add_device(m, uam_pci_bus_device(pci))) != UAM_OK)
-        return st;
+        return UAM_ERR_INVALID;
     if ((st = map_io(m, "pci-cfg", 0xCF8, 8, uam_pci_cam(pci))) != UAM_OK)
         return st;
     uam_pci_set_intx_router(pci, pci_intx, ioapic);
     uam_pci_set_msi_sink(pci, uam_apic_bus_msi, abus);
 
     /* the 8237 DMA controllers */
-    uam_device *dma = uam_i8237_create("dma", space);
-    if ((st = add(m, dma)) != UAM_OK ||
+    uam_device *dma = uam_i8237_create(m, "dma", space);
+    if ((st = made(dma)) != UAM_OK ||
         (st = map_io(m, "dma1", 0x00, 16, uam_i8237_dma1(dma))) != UAM_OK ||
         (st = map_io(m, "dma2", 0xC0, 32, uam_i8237_dma2(dma))) != UAM_OK ||
         (st = map_io(m, "dma-page", 0x81, 15, uam_i8237_page(dma))) != UAM_OK)
         return st;
 
     /* small platform registers */
-    uam_device *sysctl = uam_pc_sysctl_create("sysctl");
-    uam_device *post = uam_postcode_create("post");
-    uam_device *test = uam_test_finisher_create_unplaced("test", uam_machine_stop_cb, m);
-    if ((st = add(m, sysctl)) != UAM_OK || (st = add(m, post)) != UAM_OK || (st = add(m, test)) != UAM_OK)
+    uam_device *sysctl = uam_pc_sysctl_create(m, "sysctl");
+    uam_device *post = uam_postcode_create(m, "post");
+    uam_device *test = uam_test_finisher_create(m, "test", uam_machine_stop_cb, m);
+    if ((st = made(sysctl)) != UAM_OK || (st = made(post)) != UAM_OK || (st = made(test)) != UAM_OK)
         return st;
     if ((st = map_io(m, "sysctl", 0x92, 1, sysctl)) != UAM_OK ||
         (st = map_io(m, "post", 0x80, 1, post)) != UAM_OK ||
@@ -419,8 +416,8 @@ static uam_status x86_ref_build(uam_machine *m, const uam_board_config *cfg)
         return st;
     uam_signal_connect(uam_pc_sysctl_reset_line(sysctl), uam_machine_reset_sink, m, UAM_RESET_SYSTEM);
     /* A20: enabled by the 8042's output port or by port 0x92 */
-    uam_device *a20 = uam_a20_gate_create("a20");
-    if ((st = add(m, a20)) != UAM_OK)
+    uam_device *a20 = uam_a20_gate_create(m, "a20");
+    if ((st = made(a20)) != UAM_OK)
         return st;
     uam_signal_connect(uam_i8042_a20_line(kbc), uam_a20_gate_input, a20, 0);
     uam_signal_connect(uam_pc_sysctl_a20_line(sysctl), uam_a20_gate_input, a20, 1);
@@ -466,11 +463,11 @@ static uam_status x86_ref_build(uam_machine *m, const uam_board_config *cfg)
     /* Unclaimed accesses master-abort (all ones), as on a PC, unless the user
      * asked for the zero/echo policies. */
     uam_device *um = cfg->unknown_mmio == UAM_UNKNOWN_FAULT
-        ? uam_master_abort_create("master-abort")
-        : uam_unknown_mmio_create_unplaced("unknown-mmio", cfg->unknown_mmio == UAM_UNKNOWN_ECHO
-                                                      ? UAM_UNKNOWN_POLICY_ECHO
-                                                      : UAM_UNKNOWN_POLICY_ZERO);
-    if ((st = add(m, um)) != UAM_OK)
+        ? uam_master_abort_create(m, "master-abort")
+        : uam_unknown_mmio_create(m, "unknown-mmio", cfg->unknown_mmio == UAM_UNKNOWN_ECHO
+                                                         ? UAM_UNKNOWN_POLICY_ECHO
+                                                         : UAM_UNKNOWN_POLICY_ZERO);
+    if ((st = made(um)) != UAM_OK)
         return st;
     if (cfg->unknown_mmio == UAM_UNKNOWN_FAULT) {
         uam_master_abort_name_window(um, UAM_X86_PIO_BASE, UAM_X86_PIO_SIZE, "I/O port", true);
@@ -488,5 +485,5 @@ static uam_status x86_ref_build(uam_machine *m, const uam_board_config *cfg)
 const uam_board uam_board_x86_64_ref = {
     .name = "x86_64-ref",
     .description = "x86-64 PC of generic components: 8259/8254/RTC, APICs, PCI config, CFI flash",
-    .build_machine = x86_ref_build,
+    .build = x86_ref_build,
 };

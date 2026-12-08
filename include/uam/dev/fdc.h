@@ -23,9 +23,13 @@
 
 #include "uam/blockdev.h"
 #include "uam/device.h"
+#include "uam/machine.h"
 #include "uam/signal.h"
 
-uam_device *uam_fdc_create(const char *name, uam_device *dma, unsigned dma_channel);
+/* A controller in m doing its transfers on `dma`'s channel dma_channel (an i8237, required);
+ * NULL with the reason logged. */
+uam_device *uam_fdc_create(uam_machine *m, const char *name, uam_device *dma,
+                           unsigned dma_channel);
 uam_device *uam_fdc_regs(uam_device *fdc);   /* the device itself */
 uam_device *uam_fdc_dir(uam_device *fdc);
 uam_signal *uam_fdc_irq_line(uam_device *fdc);

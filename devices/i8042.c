@@ -364,13 +364,12 @@ static const uam_device_ops cmd_ops = {
     .impl_min = 1, .impl_max = 1, .read = cmd_read, .write = cmd_wr,
 };
 
-uam_device *uam_i8042_create(const char *name)
+uam_device *uam_i8042_create(uam_machine *m, const char *name)
 {
-    i8042 *k = calloc(1, sizeof(*k));
+    i8042 *k = uam_device_new(m, name, sizeof(*k), &data_ops);
     if (!k)
         return NULL;
-    uam_device_init(&k->dev, &data_ops, name);
-    uam_device_init(&k->cmd_view, &cmd_ops, name);
+    uam_device_init(&k->cmd_view, &cmd_ops, uam_brick_name(&k->dev.brick));
     uam_signal_init(&k->kbd_irq);
     uam_signal_init(&k->aux_irq);
     uam_signal_init(&k->reset);

@@ -8,7 +8,7 @@
  * accesses per offset, and prints the most-accessed offsets when destroyed -
  * the bring-up to-do list for that block.
  *
- *     uam_device *u = uam_unimp_create("gpio", 0x18040000);
+ *     uam_device *u = uam_unimp_create(m, "gpio", 0x18040000);
  *     uam_space_map_device_ex(space, "gpio", 0x18040000, 0x10000, u,
  *                             &(uam_map_attrs){ .prio = UAM_PRIO_BACKGROUND });
  *
@@ -20,9 +20,10 @@
 #define UAM_DEV_UNIMP_H
 
 #include "uam/device.h"
+#include "uam/machine.h"
 
 /* `base` is used only to print absolute addresses next to offsets. */
-uam_device *uam_unimp_create(const char *name, uint64_t base);
+uam_device *uam_unimp_create(uam_machine *m, const char *name, uint64_t base);
 /* Accesses so far (all offsets), and distinct offsets touched. */
 uint64_t    uam_unimp_accesses(uam_device *dev);
 size_t      uam_unimp_offsets(uam_device *dev);

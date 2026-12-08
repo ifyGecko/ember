@@ -568,15 +568,17 @@ static const uam_device_ops dir_ops = {
     .impl_min = 1, .impl_max = 1, .read = dir_read, .write = dir_write,
 };
 
-uam_device *uam_fdc_create(const char *name, uam_device *dma, unsigned dma_channel)
+uam_device *uam_fdc_create(uam_machine *m, const char *name, uam_device *dma,
+                           unsigned dma_channel)
 {
-    if (!dma)
+    if (!dma) {
+        uam_log(UAM_LOG_ERROR, "fdc", "%s: a DMA controller is required", name ? name : "");
         return NULL;
-    fdc *f = calloc(1, sizeof(*f));
+    }
+    fdc *f = uam_device_new(m, name, sizeof(*f), &regs_ops);
     if (!f)
         return NULL;
-    uam_device_init(&f->dev, &regs_ops, name);
-    uam_device_init(&f->dirv, &dir_ops, name);
+    uam_device_init(&f->dirv, &dir_ops, uam_brick_name(&f->dev.brick));
     uam_signal_init(&f->irq);
     f->dma = dma;
     f->chan = dma_channel;

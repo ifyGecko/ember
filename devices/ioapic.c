@@ -182,12 +182,11 @@ static const uam_device_ops ioapic_ops = {
     .impl_min = 4, .impl_max = 4, .read = ioapic_read, .write = ioapic_write,
 };
 
-uam_device *uam_ioapic_create(const char *name, uint8_t id)
+uam_device *uam_ioapic_create(uam_machine *m, const char *name, uint8_t id)
 {
-    ioapic *io = calloc(1, sizeof(*io));
+    ioapic *io = uam_device_new(m, name, sizeof(*io), &ioapic_ops);
     if (!io)
         return NULL;
-    uam_device_init(&io->dev, &ioapic_ops, name);
     io->id = id;
     ioapic_reset(&io->dev.brick, UAM_RESET_SYSTEM);
     return &io->dev;

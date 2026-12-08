@@ -14,10 +14,12 @@
 #define UAM_DEV_MC146818_H
 
 #include "uam/device.h"
-#include "uam/clock.h"
+#include "uam/machine.h"
 #include "uam/signal.h"
 
-uam_device *uam_mc146818_create(const char *name, uam_clock *clock, uint64_t tick_hz,
+/* An RTC in m, on m's clock (tick_hz: the clock's ticks per second); NULL with the reason
+ * logged. */
+uam_device *uam_mc146818_create(uam_machine *m, const char *name, uint64_t tick_hz,
                                 uint64_t epoch);
 uam_device *uam_mc146818_bank0(uam_device *dev);   /* the device itself */
 uam_device *uam_mc146818_bank1(uam_device *dev);

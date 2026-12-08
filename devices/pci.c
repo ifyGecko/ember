@@ -296,6 +296,16 @@ static void msi_retry(uam_pci_func *f)
 
 /* ---- MSI-X --------------------------------------------------------------- */
 
+void uam_pci_func_fini(uam_pci_func *f)
+{
+    if (f->msix) {
+        free(f->msix->table);
+        free(f->msix->pba);
+        free(f->msix);
+        f->msix = NULL;
+    }
+}
+
 unsigned uam_pci_msix_init(uam_pci_func *f, unsigned n, unsigned table_bar, uint32_t table_off,
                            unsigned pba_bar, uint32_t pba_off)
 {
@@ -320,7 +330,7 @@ unsigned uam_pci_msix_init(uam_pci_func *f, unsigned n, unsigned table_bar, uint
     x->pba_bar = pba_bar; x->pba_off = pba_off;
     for (unsigned i = 0; i < n; i++)
         x->table[i * 16 + 12] = 1;           /* vector control: masked */
-    f->msix = x;
+    f->msix = x;   /* freed by uam_pci_func_fini */
     f->msix_cap = o;
     uam_pci_set(f->cfg, o + 2, 2, n - 1);
     uam_pci_set(f->wmask, o + 2, 2, 0xC000);
@@ -595,13 +605,12 @@ static const uam_device_ops rom_ops = {
     .read = rom_read, .write = rom_write, .peek = rom_read,   /* reads are pure */
 };
 
-uam_device *uam_pci_rom_image_create(const char *name, const uint8_t *data, size_t len)
+uam_device *uam_pci_rom_image_create(uam_machine *m, const char *name, const uint8_t *data,
+                                     size_t len)
 {
-    rom_image *r = malloc(sizeof(*r) + len);
+    rom_image *r = uam_device_new(m, name, sizeof(*r) + len, &rom_ops);
     if (!r)
         return NULL;
-    memset(r, 0, sizeof(*r));
-    uam_device_init(&r->dev, &rom_ops, name);
     r->len = len;
     memcpy(r->data, data, len);
     return &r->dev;
@@ -769,18 +778,11 @@ static void bus_reset(uam_brick *brick, uam_reset_kind kind)
     }
 }
 
+/* The bus frees only itself: each function's model frees what its function holds
+ * (uam_pci_func_fini), whichever goes first. */
 static void bus_destroy(uam_brick *brick)
 {
-    uam_device *d = uam_device_of(brick);
-    uam_pci_bus *pb = from_cam(d);
-    for (uam_pci_func *f = pb->funcs; f; f = f->next)
-        if (f->msix) {
-            free(f->msix->table);
-            free(f->msix->pba);
-            free(f->msix);
-            f->msix = NULL;
-        }
-    free(pb);
+    free(from_cam(uam_device_of(brick)));
 }
 
 static void bus_save(uam_brick *brick, uam_state_writer *w)
@@ -828,13 +830,13 @@ static const uam_device_ops ecam_ops = {
     .impl_min = 1, .impl_max = 4, .read = ecam_read, .write = ecam_write,
 };
 
-uam_pci_bus *uam_pci_bus_create(const char *name, uam_space *sys, uint64_t io_base)
+uam_pci_bus *uam_pci_bus_create(uam_machine *m, const char *name, uam_space *sys,
+                                 uint64_t io_base)
 {
-    uam_pci_bus *pb = calloc(1, sizeof(*pb));
+    uam_pci_bus *pb = uam_device_new(m, name, sizeof(*pb), &cam_ops);
     if (!pb)
         return NULL;
-    uam_device_init(&pb->cam, &cam_ops, name);
-    uam_device_init(&pb->ecam, &ecam_ops, name);
+    uam_device_init(&pb->ecam, &ecam_ops, uam_brick_name(&pb->cam.brick));
     pb->sys = sys;
     pb->io_base = io_base;
     return pb;

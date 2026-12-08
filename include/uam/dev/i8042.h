@@ -23,9 +23,11 @@
 #define UAM_DEV_I8042_H
 
 #include "uam/device.h"
+#include "uam/machine.h"
 #include "uam/signal.h"
 
-uam_device *uam_i8042_create(const char *name);
+/* A controller in m (NULL with the reason logged). */
+uam_device *uam_i8042_create(uam_machine *m, const char *name);
 uam_device *uam_i8042_data(uam_device *dev);   /* the device itself */
 uam_device *uam_i8042_cmd(uam_device *dev);
 uam_signal *uam_i8042_kbd_irq(uam_device *dev);     /* PC: IRQ 1 */

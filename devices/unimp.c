@@ -113,12 +113,11 @@ static const uam_device_ops unimp_ops = {
     .write = unimp_write,
 };
 
-uam_device *uam_unimp_create(const char *name, uint64_t base)
+uam_device *uam_unimp_create(uam_machine *m, const char *name, uint64_t base)
 {
-    unimp *u = calloc(1, sizeof(*u));
+    unimp *u = uam_device_new(m, name, sizeof(*u), &unimp_ops);
     if (!u)
         return NULL;
-    uam_device_init(&u->dev, &unimp_ops, name);
     u->base = base;
     return &u->dev;
 }

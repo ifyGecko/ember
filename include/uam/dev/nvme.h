@@ -30,7 +30,9 @@
 #define UAM_NVME_MAX_NS     8u
 #define UAM_NVME_MAX_QUEUES 16u    /* I/O queue pairs */
 
-uam_device   *uam_nvme_create(const char *name, uint16_t vendor, uint16_t device, uint8_t revision);
+/* A controller in m, its PCI function named as the device; NULL with the reason logged. */
+uam_device   *uam_nvme_create(uam_machine *m, const char *name, uint16_t vendor, uint16_t device,
+                              uint8_t revision);
 uam_pci_func *uam_nvme_func(uam_device *nvme);
 /* Attach `bd` (sector size 512) as namespace `nsid` (1..UAM_NVME_MAX_NS). The
  * controller does not take ownership of `bd`. */

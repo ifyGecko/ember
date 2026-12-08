@@ -24,28 +24,32 @@
  *                          character device; reads return `read_val`. The
  *                          board maps it where its firmware writes debug
  *                          output, if anywhere.
+ * Each creates its device in the machine it is given, under the name given (NULL with
+ * the reason logged).
  */
 #ifndef UAM_DEV_PC_MISC_H
 #define UAM_DEV_PC_MISC_H
 
 #include "uam/chardev.h"
 #include "uam/device.h"
+#include "uam/machine.h"
 #include "uam/signal.h"
 
-uam_device *uam_pc_sysctl_create(const char *name);
+uam_device *uam_pc_sysctl_create(uam_machine *m, const char *name);
 uam_signal *uam_pc_sysctl_reset_line(uam_device *dev);
 uam_signal *uam_pc_sysctl_a20_line(uam_device *dev);
 
-uam_device *uam_a20_gate_create(const char *name);
+uam_device *uam_a20_gate_create(uam_machine *m, const char *name);
 void        uam_a20_gate_input(void *gate, unsigned n, int level);   /* signal sink, n < 8 */
 uam_signal *uam_a20_gate_a20m_line(uam_device *dev);
 
-uam_device *uam_postcode_create(const char *name);
+uam_device *uam_postcode_create(uam_machine *m, const char *name);
 uint8_t     uam_postcode_last(uam_device *dev);
 
-uam_device *uam_debugcon_create(const char *name, uam_chardev *out, uint8_t read_val);
+uam_device *uam_debugcon_create(uam_machine *m, const char *name, uam_chardev *out,
+                                uint8_t read_val);
 
-uam_device *uam_smi_port_create(const char *name);
+uam_device *uam_smi_port_create(uam_machine *m, const char *name);
 uam_signal *uam_smi_port_line(uam_device *dev);
 
 /* Master abort: what a PC returns for an access no device claims. Reads are
@@ -55,7 +59,7 @@ uam_signal *uam_smi_port_line(uam_device *dev);
  * I/O port - is logged as a warning, and the most frequent places are listed
  * when the device is destroyed (the end of the run). Up to 256 places are
  * reported; further ones are only counted. */
-uam_device *uam_master_abort_create(const char *name);
+uam_device *uam_master_abort_create(uam_machine *m, const char *name);
 /* Name the window [base, base + size) in the log: an access there is reported
  * as "<what> +offset", e.g. what = "I/O port" for a PC board's port space.
  * `per_address`: each address is its own place (ports), else each 4 KiB page.

@@ -31,7 +31,9 @@
 #include "uam/dev/pci.h"
 #include "uam/signal.h"
 
-uam_device   *uam_ide_create(const char *name, uint16_t vendor, uint16_t device, uint8_t revision);
+/* A controller in m, its PCI function named as the device; NULL with the reason logged. */
+uam_device   *uam_ide_create(uam_machine *m, const char *name, uint16_t vendor, uint16_t device,
+                             uint8_t revision);
 uam_device   *uam_ide_cmd(uam_device *ide, unsigned channel);
 uam_device   *uam_ide_ctl(uam_device *ide, unsigned channel);
 uam_device   *uam_ide_bm(uam_device *ide);

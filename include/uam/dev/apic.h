@@ -35,7 +35,7 @@
 #define UAM_DEV_APIC_H
 
 #include "uam/device.h"
-#include "uam/clock.h"
+#include "uam/machine.h"
 #include "uam/signal.h"
 
 #define UAM_LAPIC_SIZE   0x1000u
@@ -55,7 +55,9 @@ typedef void (*uam_apic_msg_fn)(void *ctx, uint8_t vector, unsigned mode, bool l
 typedef void (*uam_apic_eoi_fn)(void *ctx, uint8_t vector);
 
 /* ---- local APIC ---- */
-uam_device *uam_lapic_create(const char *name, uam_clock *clock, uint64_t tick_hz,
+/* A local APIC in m, its timer on m's clock (tick_hz: the clock's ticks per second);
+ * NULL with the reason logged. */
+uam_device *uam_lapic_create(uam_machine *m, const char *name, uint64_t tick_hz,
                              uint64_t bus_hz, uint8_t apic_id);
 uam_signal *uam_lapic_intr_line(uam_device *dev);
 uam_signal *uam_lapic_nmi_line(uam_device *dev);
@@ -95,8 +97,8 @@ void        uam_lapic_set_tsc(uam_device *dev, uint64_t (*read)(void *ctx), void
 
 /* ---- APIC bus ---- */
 typedef struct uam_apic_bus uam_apic_bus;
-/* A stateless device (add it to the machine so it is freed with it). */
-uam_apic_bus *uam_apic_bus_create(const char *name);
+/* A stateless device of m, placed like any other (NULL with the reason logged). */
+uam_apic_bus *uam_apic_bus_create(uam_machine *m, const char *name);
 uam_device   *uam_apic_bus_device(uam_apic_bus *bus);
 uam_status    uam_apic_bus_add(uam_apic_bus *bus, uam_device *lapic);
 /* uam_apic_msg_fn: an I/O APIC's (or chipset's) interrupt message. */
@@ -106,16 +108,17 @@ void          uam_apic_bus_deliver(void *bus, uint8_t vector, unsigned mode, boo
 void          uam_apic_bus_msi(void *bus, uint64_t addr, uint32_t data);
 
 /*
- * The local APIC register page as every processor sees it at one address:
- * accesses go to the APIC of the processor running (current(ctx) returns its
- * index into `lapics`, e.g. uam_machine_current_cpu). Map this instead of a
- * single APIC on a multiprocessor board.
+ * The local APIC register page as every processor sees it at one address, a device of m:
+ * accesses go to the APIC of m's processor running (uam_machine_current_cpu: its index
+ * into `lapics`, which is copied). Map this instead of a single APIC on a multiprocessor
+ * board.
  */
-uam_device   *uam_lapic_window_create(const char *name, uam_device *const *lapics, unsigned n,
-                                      unsigned (*current)(void *ctx), void *ctx);
+uam_device   *uam_lapic_window_create(uam_machine *m, const char *name,
+                                      uam_device *const *lapics, unsigned n);
 
 /* ---- I/O APIC ---- */
-uam_device *uam_ioapic_create(const char *name, uint8_t id);
+/* An I/O APIC in m (NULL with the reason logged). */
+uam_device *uam_ioapic_create(uam_machine *m, const char *name, uint8_t id);
 void        uam_ioapic_set_target(uam_device *dev, uam_apic_msg_fn fn, void *ctx);
 void        uam_ioapic_input(void *ioapic, unsigned pin, int level);   /* signal sink */
 void        uam_ioapic_eoi(void *ioapic, uint8_t vector);              /* uam_apic_eoi_fn */

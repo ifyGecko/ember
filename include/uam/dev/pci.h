@@ -19,9 +19,10 @@
  *   uam_pci_ecam(bus)  enhanced configuration window: bus << 20 |
  *                      device << 15 | function << 12 | register.
  *
- * The bus device (uam_pci_bus_device) owns the configuration spaces: add it
- * to the machine for reset and snapshots. Function models keep any other
- * state themselves.
+ * The bus device (uam_pci_bus_device) owns the configuration spaces: it is
+ * created in the machine, which resets and saves it. Function models keep any
+ * other state themselves, and free what their function holds when they are
+ * destroyed (uam_pci_func_fini).
  *
  * Hierarchy: functions registered with uam_pci_register sit on the root bus
  * (bus 0). A PCI-to-PCI bridge is a function set up with
@@ -46,6 +47,7 @@
 #define UAM_DEV_PCI_H
 
 #include "uam/device.h"
+#include "uam/machine.h"
 #include "uam/space.h"
 
 #define UAM_PCI_CFG_SIZE 4096u
@@ -146,7 +148,10 @@ typedef void (*uam_pci_intx_fn)(void *ctx, unsigned slot, unsigned pin, int leve
 /* MSI sink: the message's address and data. */
 typedef void (*uam_pci_msi_fn)(void *ctx, uint64_t addr, uint32_t data);
 
-uam_pci_bus *uam_pci_bus_create(const char *name, uam_space *sys, uint64_t io_base);
+/* A bus in m whose BARs decode in `sys` (I/O BARs at io_base + port); NULL with the reason
+ * logged. Its device is uam_pci_bus_device. */
+uam_pci_bus *uam_pci_bus_create(uam_machine *m, const char *name, uam_space *sys,
+                                 uint64_t io_base);
 uam_device  *uam_pci_bus_device(uam_pci_bus *pb);   /* = uam_pci_cam */
 uam_device  *uam_pci_cam(uam_pci_bus *pb);
 uam_device  *uam_pci_ecam(uam_pci_bus *pb);
@@ -166,15 +171,19 @@ void         uam_pci_cam_passthrough(uam_pci_bus *pb, uam_device *dev);
 void         uam_pci_func_init(uam_pci_func *f, const char *name, uint16_t vendor,
                                uint16_t device, uint32_t class_rev,
                                const uam_pci_func_ops *ops, void *ctx);
+/* Free what the function holds (its MSI-X table): the model's destroy op calls it, before or
+ * after the bus is destroyed. */
+void         uam_pci_func_fini(uam_pci_func *f);
 void         uam_pci_func_bar(uam_pci_func *f, unsigned idx, uint64_t size, unsigned flags,
                               uam_device *dev);
 /* An expansion ROM (configuration offset 0x30): `size` a power of two of at
  * least 2 KiB, served by `dev` (offsets relative to the ROM) while software
  * enables it (bit 0) and memory decoding. Firmware finds option ROMs there. */
 void         uam_pci_func_rom(uam_pci_func *f, uint64_t size, uam_device *dev);
-/* A read-only device holding a copy of `len` bytes (an option ROM image),
- * reading as 0xFF beyond them. Add it to the machine for its lifetime. */
-uam_device  *uam_pci_rom_image_create(const char *name, const uint8_t *data, size_t len);
+/* A read-only device of m holding a copy of `len` bytes (an option ROM image),
+ * reading as 0xFF beyond them; NULL with the reason logged. */
+uam_device  *uam_pci_rom_image_create(uam_machine *m, const char *name, const uint8_t *data,
+                                      size_t len);
 uam_status   uam_pci_register(uam_pci_bus *pb, uam_pci_func *f, unsigned dev, unsigned fn);
 /* Register behind `bridge` (NULL: the root bus). */
 uam_status   uam_pci_register_at(uam_pci_bus *pb, uam_pci_func *bridge, uam_pci_func *f,

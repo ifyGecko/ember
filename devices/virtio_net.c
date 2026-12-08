@@ -482,16 +482,17 @@ static const uam_device_ops vnet_ops = {
     .write = vnet_write,
 };
 
-uam_device *uam_virtio_net_create(const char *name, uam_space *space, uam_netdev *nd,
-                                  const uint8_t mac[6])
+uam_device *uam_virtio_net_create(uam_machine *m, const char *name, uam_space *space,
+                                  uam_netdev *nd, const uint8_t mac[6])
 {
     static const uint8_t default_mac[6] = { 0x02, 0x75, 0x61, 0x6d, 0x01, 0x00 };
-    if (!nd)
+    if (!nd) {
+        uam_log(UAM_LOG_ERROR, "virtio-net", "%s: a netdev is required", name ? name : "");
         return NULL;
-    vnet *s = calloc(1, sizeof(*s));
+    }
+    vnet *s = uam_device_new(m, name, sizeof(*s), &vnet_ops);
     if (!s)
         return NULL;
-    uam_device_init(&s->dev, &vnet_ops, name);
     s->space = space;
     s->nd = nd;
     memcpy(s->mac, mac ? mac : default_mac, 6);

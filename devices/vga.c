@@ -431,7 +431,12 @@ static void vga_reset(uam_brick *brick, uam_reset_kind kind)
     v->status_reads = 0;
 }
 
-static void vga_destroy(uam_brick *brick) { free(from_io(uam_device_of(brick))); }
+static void vga_destroy(uam_brick *brick)
+{
+    vga *v = from_io(uam_device_of(brick));
+    uam_pci_func_fini(&v->fn);
+    free(v);
+}
 
 static void vga_save(uam_brick *brick, uam_state_writer *w)
 {
@@ -480,14 +485,15 @@ static const uam_device_ops mem_ops = {
     .read = mem_read, .write = mem_write, .peek = mem_peek,
 };
 
-uam_device *uam_vga_create(const char *name, uint16_t vendor, uint16_t device, uint8_t revision)
+uam_device *uam_vga_create(uam_machine *m, const char *name, uint16_t vendor, uint16_t device,
+                           uint8_t revision)
 {
-    vga *v = calloc(1, sizeof(*v));
+    vga *v = uam_device_new(m, name, sizeof(*v), &io_ops);
     if (!v)
         return NULL;
-    uam_device_init(&v->io, &io_ops, name);
-    uam_device_init(&v->mem, &mem_ops, name);
-    uam_pci_func_init(&v->fn, name, vendor, device, 0x03000000u | revision, NULL, v);
+    const char *nm = uam_brick_name(&v->io.brick);
+    uam_device_init(&v->mem, &mem_ops, nm);
+    uam_pci_func_init(&v->fn, nm, vendor, device, 0x03000000u | revision, NULL, v);
     vga_reset(&v->io.brick, UAM_RESET_SYSTEM);
     return &v->io;
 }

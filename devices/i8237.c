@@ -255,14 +255,13 @@ static const uam_device_ops page_ops = {
     .impl_min = 1, .impl_max = 1, .read = page_read, .write = page_write,
 };
 
-uam_device *uam_i8237_create(const char *name, uam_space *space)
+uam_device *uam_i8237_create(uam_machine *m, const char *name, uam_space *space)
 {
-    i8237 *k = calloc(1, sizeof(*k));
+    i8237 *k = uam_device_new(m, name, sizeof(*k), &dma1_ops);
     if (!k)
         return NULL;
-    uam_device_init(&k->dev, &dma1_ops, name);
-    uam_device_init(&k->dev2, &dma2_ops, name);
-    uam_device_init(&k->page_view, &page_ops, name);
+    uam_device_init(&k->dev2, &dma2_ops, uam_brick_name(&k->dev.brick));
+    uam_device_init(&k->page_view, &page_ops, uam_brick_name(&k->dev.brick));
     k->space = space;
     i8237_reset(&k->dev.brick, UAM_RESET_SYSTEM);
     return &k->dev;

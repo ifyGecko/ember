@@ -15,9 +15,11 @@
 #define UAM_DEV_I8259_H
 
 #include "uam/device.h"
+#include "uam/machine.h"
 #include "uam/signal.h"
 
-uam_device *uam_i8259_create(const char *name);
+/* The pair in m (NULL with the reason logged). */
+uam_device *uam_i8259_create(uam_machine *m, const char *name);
 uam_device *uam_i8259_master(uam_device *dev);   /* the device itself */
 uam_device *uam_i8259_slave(uam_device *dev);
 uam_device *uam_i8259_elcr(uam_device *dev);

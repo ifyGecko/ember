@@ -383,15 +383,14 @@ static const uam_device_ops bank1_ops = {
     .impl_min = 1, .impl_max = 1, .read = bank1_read, .write = bank1_write,
 };
 
-uam_device *uam_mc146818_create(const char *name, uam_clock *clock, uint64_t tick_hz,
+uam_device *uam_mc146818_create(uam_machine *m, const char *name, uint64_t tick_hz,
                                 uint64_t epoch)
 {
-    rtc *r = calloc(1, sizeof(*r));
+    rtc *r = uam_device_new(m, name, sizeof(*r), &rtc_ops);
     if (!r)
         return NULL;
-    uam_device_init(&r->dev, &rtc_ops, name);
-    uam_device_init(&r->bank1, &bank1_ops, name);
-    r->clock = clock;
+    uam_device_init(&r->bank1, &bank1_ops, uam_brick_name(&r->dev.brick));
+    r->clock = uam_machine_clock(m);
     r->tick_hz = tick_hz ? tick_hz : 1000000000u;
     r->epoch = epoch;
     uam_signal_init(&r->irq);

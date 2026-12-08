@@ -218,25 +218,29 @@ static void build_query(flash *f)
     q[0x2F] = (uint8_t)(f->block >> 8); q[0x30] = (uint8_t)(f->block >> 16);
 }
 
-uam_device *uam_cfi_flash_map(uam_space *space, const char *name, uint64_t base, uint64_t size,
-                              uint64_t block_size, const void *data, size_t len)
+uam_device *uam_cfi_flash_create(uam_machine *m, const char *name, uam_space *space,
+                                 uint64_t base, uint64_t size, uint64_t block_size,
+                                 const void *data, size_t len)
 {
-    if (!size || !block_size || (block_size & (block_size - 1)) || size % block_size)
+    if (!size || !block_size || (block_size & (block_size - 1)) || size % block_size) {
+        uam_log(UAM_LOG_ERROR, "cfi-flash", "%s: size 0x%llx in blocks of 0x%llx (a power of two "
+                "dividing it)", name ? name : "", (unsigned long long)size,
+                (unsigned long long)block_size);
         return NULL;
-    flash *f = calloc(1, sizeof(*f));
+    }
+    flash *f = uam_device_new(m, name, sizeof(*f), &flash_ops);
     if (!f)
         return NULL;
-    uam_device_init(&f->dev, &flash_ops, name);
     f->space = space;
     f->size = size;
     f->block = block_size;
     f->status = SR_READY;
     f->fd = -1;
     build_query(f);
-    if (uam_space_map_romd(space, name, base, size, &f->dev, NULL, 0, NULL, &f->region) != UAM_OK) {
-        free(f);
+    /* Placed already: a flash that cannot be mapped stays in the machine, unmapped. */
+    if (uam_space_map_romd(space, uam_brick_name(&f->dev.brick), base, size, &f->dev, NULL, 0, NULL,
+                           &f->region) != UAM_OK)
         return NULL;
-    }
     uint8_t *mem = uam_space_romd_backing(f->region);
     memset(mem, 0xFF, size);
     if (data && len)

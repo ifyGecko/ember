@@ -29,8 +29,10 @@
 
 #define UAM_AHCI_MAX_PORTS 32u
 
-uam_device   *uam_ahci_create(const char *name, unsigned nports, uint16_t vendor,
-                              uint16_t device, uint8_t revision);
+/* An HBA of nports ports (1..UAM_AHCI_MAX_PORTS) in m, its PCI function named as the
+ * device; NULL with the reason logged. */
+uam_device   *uam_ahci_create(uam_machine *m, const char *name, unsigned nports,
+                              uint16_t vendor, uint16_t device, uint8_t revision);
 uam_pci_func *uam_ahci_func(uam_device *ahci);
 /* Attach a disk (sector size 512) or, with `atapi`, a disc (sector size
  * 2048) to an empty port. The HBA does not take ownership of `bd`. */

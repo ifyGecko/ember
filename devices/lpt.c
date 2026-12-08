@@ -85,12 +85,11 @@ static const uam_device_ops lpt_ops = {
     .impl_min = 1, .impl_max = 1, .read = lpt_read, .write = lpt_write,
 };
 
-uam_device *uam_lpt_create(const char *name, uam_chardev *out)
+uam_device *uam_lpt_create(uam_machine *m, const char *name, uam_chardev *out)
 {
-    lpt *p = calloc(1, sizeof(*p));
+    lpt *p = uam_device_new(m, name, sizeof(*p), &lpt_ops);
     if (!p)
         return NULL;
-    uam_device_init(&p->dev, &lpt_ops, name);
     uam_signal_init(&p->irq);
     p->out = out;
     lpt_reset(&p->dev.brick, UAM_RESET_SYSTEM);

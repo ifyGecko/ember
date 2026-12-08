@@ -477,6 +477,7 @@ static void ahci_destroy(uam_brick *brick)
     uam_device *d = uam_device_of(brick);
     ahci *h = from_dev(d);
     free(h->buf);
+    uam_pci_func_fini(&h->fn);
     free(h);
 }
 
@@ -533,23 +534,29 @@ static const uam_device_ops ahci_ops = {
     .write_masked = ahci_write_masked,
 };
 
-uam_device *uam_ahci_create(const char *name, unsigned nports, uint16_t vendor, uint16_t device,
-                            uint8_t revision)
+uam_device *uam_ahci_create(uam_machine *m, const char *name, unsigned nports, uint16_t vendor,
+                            uint16_t device, uint8_t revision)
 {
-    if (nports == 0 || nports > UAM_AHCI_MAX_PORTS)
-        return NULL;
-    ahci *h = calloc(1, sizeof(*h));
-    if (!h || !(h->buf = malloc(ATA_XFER_MAX))) {
-        free(h);
+    if (nports == 0 || nports > UAM_AHCI_MAX_PORTS) {
+        uam_log(UAM_LOG_ERROR, "ahci", "%s: %u ports (1..%u)", name ? name : "", nports,
+                UAM_AHCI_MAX_PORTS);
         return NULL;
     }
-    uam_device_init(&h->dev, &ahci_ops, name);
+    /* Its buffer first, so that only a whole controller is placed. */
+    uint8_t *buf = malloc(ATA_XFER_MAX);
+    ahci *h = buf ? uam_device_new(m, name, sizeof(*h), &ahci_ops) : NULL;
+    if (!h) {
+        free(buf);
+        return NULL;
+    }
+    h->buf = buf;
     h->nports = nports;
     h->cap = 1u << 31 /* S64A */ | 1u << 24 /* SCLO */ | 2u << 20 /* Gen2 */ |
              1u << 18 /* AHCI only */ | 31u << 8 /* 32 slots */ | (nports - 1);
     h->cap2 = 0;
     uam_pci_func *f = &h->fn;
-    uam_pci_func_init(f, name, vendor, device, 0x01060100u | revision, NULL, h);
+    uam_pci_func_init(f, uam_brick_name(&h->dev.brick), vendor, device, 0x01060100u | revision,
+                      NULL, h);
     uam_pci_func_bar(f, 5, nports > 30 ? 0x2000 : 0x1000, UAM_PCI_BAR_MEM, &h->dev);
     f->cfg[UAM_PCI_INT_PIN] = 1;
     unsigned pm = uam_pci_add_cap(f, UAM_PCI_CAP_PM, 8);

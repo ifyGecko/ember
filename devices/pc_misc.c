@@ -68,12 +68,11 @@ static const uam_device_ops sysctl_ops = {
     .impl_min = 1, .impl_max = 1, .read = sysctl_read, .write = sysctl_write,
 };
 
-uam_device *uam_pc_sysctl_create(const char *name)
+uam_device *uam_pc_sysctl_create(uam_machine *m, const char *name)
 {
-    sysctl *s = calloc(1, sizeof(*s));
+    sysctl *s = uam_device_new(m, name, sizeof(*s), &sysctl_ops);
     if (!s)
         return NULL;
-    uam_device_init(&s->dev, &sysctl_ops, name);
     uam_signal_init(&s->reset);
     uam_signal_init(&s->a20);
     return &s->dev;
@@ -120,12 +119,11 @@ static const uam_device_ops a20_ops = {
                .restore = a20_restore, .destroy = free_dev },
 };
 
-uam_device *uam_a20_gate_create(const char *name)
+uam_device *uam_a20_gate_create(uam_machine *m, const char *name)
 {
-    a20gate *g = calloc(1, sizeof(*g));
+    a20gate *g = uam_device_new(m, name, sizeof(*g), &a20_ops);
     if (!g)
         return NULL;
-    uam_device_init(&g->dev, &a20_ops, name);
     uam_signal_init(&g->a20m);
     g->a20m.level = 1;   /* no input enables A20 yet */
     return &g->dev;
@@ -179,12 +177,11 @@ static const uam_device_ops post_ops = {
     .read = post_read, .write = post_write,
 };
 
-uam_device *uam_postcode_create(const char *name)
+uam_device *uam_postcode_create(uam_machine *m, const char *name)
 {
-    postcode *p = calloc(1, sizeof(*p));
+    postcode *p = uam_device_new(m, name, sizeof(*p), &post_ops);
     if (!p)
         return NULL;
-    uam_device_init(&p->dev, &post_ops, name);
     return &p->dev;
 }
 
@@ -223,12 +220,12 @@ static const uam_device_ops dc_ops = {
     .impl_min = 1, .impl_max = 1, .read = dc_read, .write = dc_write,
 };
 
-uam_device *uam_debugcon_create(const char *name, uam_chardev *out, uint8_t read_val)
+uam_device *uam_debugcon_create(uam_machine *m, const char *name, uam_chardev *out,
+                                uint8_t read_val)
 {
-    debugcon *c = calloc(1, sizeof(*c));
+    debugcon *c = uam_device_new(m, name, sizeof(*c), &dc_ops);
     if (!c)
         return NULL;
-    uam_device_init(&c->dev, &dc_ops, name);
     c->out = out;
     c->read_val = read_val;
     return &c->dev;
@@ -365,12 +362,11 @@ static const uam_device_ops abort_ops = {
     .read = abort_read, .write = abort_write,
 };
 
-uam_device *uam_master_abort_create(const char *name)
+uam_device *uam_master_abort_create(uam_machine *m, const char *name)
 {
-    master_abort *a = calloc(1, sizeof(*a));
+    master_abort *a = uam_device_new(m, name, sizeof(*a), &abort_ops);
     if (!a)
         return NULL;
-    uam_device_init(&a->dev, &abort_ops, name);
     return &a->dev;
 }
 
@@ -436,12 +432,11 @@ static const uam_device_ops smi_ops = {
     .impl_min = 1, .impl_max = 1, .read = smi_read, .write = smi_write,
 };
 
-uam_device *uam_smi_port_create(const char *name)
+uam_device *uam_smi_port_create(uam_machine *m, const char *name)
 {
-    smi_port *p = calloc(1, sizeof(*p));
+    smi_port *p = uam_device_new(m, name, sizeof(*p), &smi_ops);
     if (!p)
         return NULL;
-    uam_device_init(&p->dev, &smi_ops, name);
     uam_signal_init(&p->line);
     return &p->dev;
 }

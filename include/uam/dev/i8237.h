@@ -26,9 +26,12 @@
 #define UAM_DEV_I8237_H
 
 #include "uam/device.h"
+#include "uam/machine.h"
 #include "uam/space.h"
 
-uam_device *uam_i8237_create(const char *name, uam_space *space);
+/* The controllers in m, moving data to and from `space` (the memory they master; NULL with
+ * the reason logged). */
+uam_device *uam_i8237_create(uam_machine *m, const char *name, uam_space *space);
 uam_device *uam_i8237_dma1(uam_device *dev);   /* the device itself */
 uam_device *uam_i8237_dma2(uam_device *dev);
 uam_device *uam_i8237_page(uam_device *dev);

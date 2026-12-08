@@ -693,6 +693,7 @@ static void ide_destroy(uam_brick *brick)
     free(h->ch[0].buf);
     free(h->ch[1].buf);
     free(h->bounce);
+    uam_pci_func_fini(&h->fn);
     free(h);
 }
 
@@ -801,29 +802,32 @@ static const uam_device_ops ctl_ops = {
     .impl_min = 1, .impl_max = 1, .read = ctl_read, .write = ctl_write,
 };
 
-uam_device *uam_ide_create(const char *name, uint16_t vendor, uint16_t device, uint8_t revision)
+uam_device *uam_ide_create(uam_machine *m, const char *name, uint16_t vendor, uint16_t device,
+                           uint8_t revision)
 {
-    ide *h = calloc(1, sizeof(*h));
-    if (!h)
-        return NULL;
-    h->bounce = malloc(ATA_XFER_MAX);
-    h->ch[0].buf = malloc(PIO_MAX);
-    h->ch[1].buf = malloc(PIO_MAX);
-    if (!h->bounce || !h->ch[0].buf || !h->ch[1].buf) {
-        ide_destroy(&h->dev.brick);
+    /* Its buffers first, so that only a whole controller is placed. */
+    uint8_t *bounce = malloc(ATA_XFER_MAX), *buf0 = malloc(PIO_MAX), *buf1 = malloc(PIO_MAX);
+    ide *h = bounce && buf0 && buf1 ? uam_device_new(m, name, sizeof(*h), &bm_ops) : NULL;
+    if (!h) {
+        free(bounce);
+        free(buf0);
+        free(buf1);
         return NULL;
     }
-    uam_device_init(&h->dev, &bm_ops, name);
+    h->bounce = bounce;
+    h->ch[0].buf = buf0;
+    h->ch[1].buf = buf1;
+    const char *nm = uam_brick_name(&h->dev.brick);
     for (unsigned i = 0; i < 2; i++) {
-        uam_device_init(&h->cmdv[i].dev, &cmd_ops, name);
-        uam_device_init(&h->ctlv[i].dev, &ctl_ops, name);
+        uam_device_init(&h->cmdv[i].dev, &cmd_ops, nm);
+        uam_device_init(&h->ctlv[i].dev, &ctl_ops, nm);
         h->cmdv[i].c = h->ctlv[i].c = &h->ch[i];
         h->ch[i].h = h;
         h->ch[i].idx = i;
         uam_signal_init(&h->ch[i].irq);
     }
     uam_pci_func *f = &h->fn;
-    uam_pci_func_init(f, name, vendor, device, 0x01018000u | revision, NULL, h);
+    uam_pci_func_init(f, nm, vendor, device, 0x01018000u | revision, NULL, h);
     uam_pci_func_bar(f, 4, 16, UAM_PCI_BAR_IO, &h->dev);
     ide_reset(&h->dev.brick, UAM_RESET_SYSTEM);
     return &h->dev;

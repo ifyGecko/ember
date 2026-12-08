@@ -38,7 +38,9 @@
 #define UAM_VGA_MEM_SIZE  0x20000u
 #define UAM_VGA_VRAM_SIZE 0x40000u
 
-uam_device   *uam_vga_create(const char *name, uint16_t vendor, uint16_t device, uint8_t revision);
+/* An adapter in m, its PCI function named as the device; NULL with the reason logged. */
+uam_device   *uam_vga_create(uam_machine *m, const char *name, uint16_t vendor, uint16_t device,
+                             uint8_t revision);
 uam_device   *uam_vga_io(uam_device *vga);
 uam_device   *uam_vga_mem(uam_device *vga);
 uam_pci_func *uam_vga_func(uam_device *vga);

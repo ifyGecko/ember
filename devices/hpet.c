@@ -324,13 +324,12 @@ static const uam_device_ops hpet_ops = {
     .impl_min = 4, .impl_max = 8, .read = hpet_read, .write = hpet_write,
 };
 
-uam_device *uam_hpet_create(const char *name, uam_clock *clock, uint64_t tick_hz)
+uam_device *uam_hpet_create(uam_machine *m, const char *name, uint64_t tick_hz)
 {
-    hpet *h = calloc(1, sizeof(*h));
+    hpet *h = uam_device_new(m, name, sizeof(*h), &hpet_ops);
     if (!h)
         return NULL;
-    uam_device_init(&h->dev, &hpet_ops, name);
-    h->clock = clock;
+    h->clock = uam_machine_clock(m);
     h->tick_hz = tick_hz ? tick_hz : 1000000000u;
     for (unsigned i = 0; i < UAM_HPET_TIMERS; i++) {
         h->tm[i].h = h;

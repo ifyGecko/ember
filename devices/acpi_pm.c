@@ -224,16 +224,18 @@ static const uam_device_ops pm_ops = {
     .read = pm_read, .write = pm_write,
 };
 
-uam_device *uam_acpi_pm_create(const char *name, uam_clock *clock, uint64_t tick_hz,
+uam_device *uam_acpi_pm_create(uam_machine *m, const char *name, uint64_t tick_hz,
                                const uam_acpi_pm_layout *layout, const uam_acpi_pm_hooks *hooks)
 {
-    if (layout->gpe0 != UAM_ACPI_PM_ABSENT && (layout->gpe0_len > 16 || (layout->gpe0_len & 1)))
+    if (layout->gpe0 != UAM_ACPI_PM_ABSENT && (layout->gpe0_len > 16 || (layout->gpe0_len & 1))) {
+        uam_log(UAM_LOG_ERROR, "acpi-pm", "%s: a GPE0 block of %u bytes (an even number up to 16)",
+                name ? name : "", (unsigned)layout->gpe0_len);
         return NULL;
-    acpi_pm *p = calloc(1, sizeof(*p));
+    }
+    acpi_pm *p = uam_device_new(m, name, sizeof(*p), &pm_ops);
     if (!p)
         return NULL;
-    uam_device_init(&p->dev, &pm_ops, name);
-    p->clock = clock;
+    p->clock = uam_machine_clock(m);
     p->tick_hz = tick_hz ? tick_hz : 1000000000u;
     p->lay = *layout;
     if (p->lay.gpe0 == UAM_ACPI_PM_ABSENT)

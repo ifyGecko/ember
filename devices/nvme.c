@@ -559,6 +559,7 @@ static void nvme_destroy(uam_brick *brick)
     uam_device *d = uam_device_of(brick);
     nvme *c = from_dev(d);
     free(c->buf);
+    uam_pci_func_fini(&c->fn);
     free(c);
 }
 
@@ -624,17 +625,21 @@ static const uam_device_ops nvme_ops = {
     .impl_min = 4, .impl_max = 8, .read = nvme_read, .write = nvme_write,
 };
 
-uam_device *uam_nvme_create(const char *name, uint16_t vendor, uint16_t device, uint8_t revision)
+uam_device *uam_nvme_create(uam_machine *m, const char *name, uint16_t vendor, uint16_t device,
+                            uint8_t revision)
 {
-    nvme *c = calloc(1, sizeof(*c));
-    if (!c || !(c->buf = malloc(1u << 22))) {
-        free(c);
+    /* Its buffer first, so that only a whole controller is placed. */
+    uint8_t *buf = malloc(1u << 22);
+    nvme *c = buf ? uam_device_new(m, name, sizeof(*c), &nvme_ops) : NULL;
+    if (!c) {
+        free(buf);
         return NULL;
     }
-    uam_device_init(&c->dev, &nvme_ops, name);
-    snprintf(c->serial, sizeof(c->serial), "UAM-%.16s", name ? name : "nvme");
+    c->buf = buf;
+    const char *nm = uam_brick_name(&c->dev.brick);
+    snprintf(c->serial, sizeof(c->serial), "UAM-%.16s", nm);
     uam_pci_func *f = &c->fn;
-    uam_pci_func_init(f, name, vendor, device, 0x01080200u | revision, NULL, c);
+    uam_pci_func_init(f, nm, vendor, device, 0x01080200u | revision, NULL, c);
     uam_pci_func_bar(f, 0, BAR_SIZE, UAM_PCI_BAR_MEM | UAM_PCI_BAR_64, &c->dev);
     f->cfg[UAM_PCI_INT_PIN] = 1;
     unsigned pm = uam_pci_add_cap(f, UAM_PCI_CAP_PM, 8);

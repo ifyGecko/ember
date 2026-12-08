@@ -546,14 +546,13 @@ static const uam_device_ops lapic_ops = {
     .impl_min = 4, .impl_max = 4, .read = lapic_read, .write = lapic_write,
 };
 
-uam_device *uam_lapic_create(const char *name, uam_clock *clock, uint64_t tick_hz,
+uam_device *uam_lapic_create(uam_machine *m, const char *name, uint64_t tick_hz,
                              uint64_t bus_hz, uint8_t apic_id)
 {
-    lapic *a = calloc(1, sizeof(*a));
+    lapic *a = uam_device_new(m, name, sizeof(*a), &lapic_ops);
     if (!a)
         return NULL;
-    uam_device_init(&a->dev, &lapic_ops, name);
-    a->clock = clock;
+    a->clock = uam_machine_clock(m);
     a->tick_hz = tick_hz ? tick_hz : 1000000000u;
     a->bus_hz = bus_hz ? bus_hz : 100000000u;
     a->id = apic_id;
@@ -765,12 +764,9 @@ static const uam_device_ops bus_ops = {
                .destroy = bus_destroy },
 };
 
-uam_apic_bus *uam_apic_bus_create(const char *name)
+uam_apic_bus *uam_apic_bus_create(uam_machine *m, const char *name)
 {
-    uam_apic_bus *b = calloc(1, sizeof(*b));
-    if (b)
-        uam_device_init(&b->dev, &bus_ops, name);
-    return b;
+    return uam_device_new(m, name, sizeof(uam_apic_bus), &bus_ops);
 }
 
 uam_device *uam_apic_bus_device(uam_apic_bus *b) { return &b->dev; }
@@ -781,14 +777,13 @@ typedef struct lapic_window {
     uam_device   dev;
     uam_device **lapics;
     unsigned     n;
-    unsigned   (*current)(void *ctx);
-    void        *ctx;
+    uam_machine *m;     /* whose processor running now picks the APIC */
 } lapic_window;
 
 static uam_device *window_target(uam_device *d)
 {
     lapic_window *w = UAM_CONTAINER_OF(d, lapic_window, dev);
-    unsigned i = w->current(w->ctx);
+    unsigned i = uam_machine_current_cpu(w->m);
     return w->lapics[i < w->n ? i : 0];
 }
 
@@ -816,18 +811,23 @@ static const uam_device_ops window_ops = {
     .impl_min = 4, .impl_max = 4, .read = window_read, .write = window_write,
 };
 
-uam_device *uam_lapic_window_create(const char *name, uam_device *const *lapics, unsigned n,
-                                    unsigned (*current)(void *ctx), void *ctx)
+uam_device *uam_lapic_window_create(uam_machine *m, const char *name, uam_device *const *lapics,
+                                    unsigned n)
 {
-    lapic_window *w = calloc(1, sizeof(*w));
-    if (!w || !n || !(w->lapics = calloc(n, sizeof(*w->lapics)))) {
-        free(w);
+    if (!n) {
+        uam_log(UAM_LOG_ERROR, "lapic-window", "%s: no local APIC", name ? name : "");
         return NULL;
     }
-    memcpy(w->lapics, lapics, n * sizeof(*lapics));
+    /* Its list first, so that only a whole window is placed. */
+    uam_device **list = calloc(n, sizeof(*list));
+    lapic_window *w = list ? uam_device_new(m, name, sizeof(*w), &window_ops) : NULL;
+    if (!w) {
+        free(list);
+        return NULL;
+    }
+    memcpy(list, lapics, n * sizeof(*lapics));
+    w->lapics = list;
     w->n = n;
-    w->current = current;
-    w->ctx = ctx;
-    uam_device_init(&w->dev, &window_ops, name);
+    w->m = m;
     return &w->dev;
 }

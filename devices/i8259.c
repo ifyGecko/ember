@@ -309,14 +309,13 @@ static const uam_device_ops elcr_ops = {
     .impl_min = 1, .impl_max = 1, .read = elcr_read, .write = elcr_write,
 };
 
-uam_device *uam_i8259_create(const char *name)
+uam_device *uam_i8259_create(uam_machine *m, const char *name)
 {
-    i8259 *p = calloc(1, sizeof(*p));
+    i8259 *p = uam_device_new(m, name, sizeof(*p), &master_ops);
     if (!p)
         return NULL;
-    uam_device_init(&p->dev, &master_ops, name);
-    uam_device_init(&p->slave_view, &slave_ops, name);
-    uam_device_init(&p->elcr_view, &elcr_ops, name);
+    uam_device_init(&p->slave_view, &slave_ops, uam_brick_name(&p->dev.brick));
+    uam_device_init(&p->elcr_view, &elcr_ops, uam_brick_name(&p->dev.brick));
     uam_signal_init(&p->intr);
     p->c[0].lowest = p->c[1].lowest = 7;
     return &p->dev;

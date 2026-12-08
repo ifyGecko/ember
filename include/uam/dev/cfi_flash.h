@@ -14,12 +14,16 @@
 #define UAM_DEV_CFI_FLASH_H
 
 #include "uam/device.h"
+#include "uam/machine.h"
 #include "uam/space.h"
 
-/* Create the device and map it at [base, base+size) with `data` as contents.
- * `block_size` is the erase block (a power of two dividing size). */
-uam_device *uam_cfi_flash_map(uam_space *space, const char *name, uint64_t base, uint64_t size,
-                              uint64_t block_size, const void *data, size_t len);
+/* Create the device in m and map it in `space` (a region named as the device) at
+ * [base, base+size) with `data` as contents. `block_size` is the erase block (a power of
+ * two dividing size). NULL with the reason logged; a flash that cannot be mapped stays in m,
+ * unmapped. */
+uam_device *uam_cfi_flash_create(uam_machine *m, const char *name, uam_space *space,
+                                 uint64_t base, uint64_t size, uint64_t block_size,
+                                 const void *data, size_t len);
 uam_region *uam_cfi_flash_region(uam_device *dev);
 /* Write-protect the whole array (programs and erases fail with a status error). */
 void        uam_cfi_flash_set_protected(uam_device *dev, bool on);

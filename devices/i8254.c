@@ -360,14 +360,13 @@ static const uam_device_ops p61_ops = {
     .impl_min = 1, .impl_max = 1, .read = p61_read, .write = p61_write,
 };
 
-uam_device *uam_i8254_create(const char *name, uam_clock *clock, uint64_t tick_hz)
+uam_device *uam_i8254_create(uam_machine *m, const char *name, uint64_t tick_hz)
 {
-    i8254 *p = calloc(1, sizeof(*p));
+    i8254 *p = uam_device_new(m, name, sizeof(*p), &pit_ops);
     if (!p)
         return NULL;
-    uam_device_init(&p->dev, &pit_ops, name);
-    uam_device_init(&p->p61, &p61_ops, name);
-    p->clock = clock;
+    uam_device_init(&p->p61, &p61_ops, uam_brick_name(&p->dev.brick));
+    p->clock = uam_machine_clock(m);
     p->tick_hz = tick_hz ? tick_hz : 1000000000u;
     uam_signal_init(&p->irq);
     uam_timer_init(&p->timer, timer_fired, p);
