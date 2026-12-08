@@ -38,7 +38,7 @@
  * virtual ticks.
  *
  * What differs between implementations is chosen by the board: the CPU model
- * (uam_ppc_configure, after uam_machine_init and before the first
+ * (uam_ppc_configure, after uam_machine_add_hart and before the first
  * uam_machine_reset; without it the hart is uam_ppc_ref, a classic reference
  * identity that names no implementation; uam_ppc_booke_ref is the Book E one), the
  * implementation-specific special purpose registers (HID0, L2CR, the performance

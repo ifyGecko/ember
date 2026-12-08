@@ -8,7 +8,7 @@
  *
  * The CPU identity (PRId, Config registers, TLB size, writable Status bits) is
  * a property of the SoC, so the board selects it with uam_mips_configure()
- * after uam_machine_init() and before the first uam_machine_reset(). Without
+ * after uam_machine_add_hart() and before the first uam_machine_reset(). Without
  * that call the hart is uam_mips_ref, a MIPS32 release 2 reference identity
  * that names no company; a board for a specific SoC defines that SoC's
  * identity in its own uam_mips_config.

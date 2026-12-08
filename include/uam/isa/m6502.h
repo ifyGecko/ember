@@ -9,7 +9,7 @@
  * documented ones, decimal mode, a handful of bugs the 65C02 fixed and the extra
  * instructions of the Rockwell and WDC 65C02s. Those are the CPU model,
  * uam_m6502_config, which the board selects with uam_m6502_configure() after
- * uam_machine_init() and before the first uam_machine_reset() (without that call the
+ * uam_machine_add_hart() and before the first uam_machine_reset() (without that call the
  * hart is uam_m6502_nmos). Everything else - RAM, ROM, timers, serial ports, video and
  * sound chips, bank switching - is the board's: a 6502 has no on-chip peripheral.
  *

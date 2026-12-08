@@ -21,7 +21,7 @@
  *
  * The CPU identity (MIDR and the other identification registers, counter
  * frequency) is a property of the SoC, so the board selects it with
- * uam_arm_configure() after uam_machine_init() and before the first
+ * uam_arm_configure() after uam_machine_add_hart() and before the first
  * uam_machine_reset(). Without that call the hart is uam_arm_ref, an ARMv7-A
  * reference identity that names no implementer; a board for a specific SoC
  * defines that SoC's identity in its own uam_arm_config.

@@ -116,14 +116,14 @@ typedef bool (*uam_rule_symbol_fn)(void *ctx, const char *name, uint64_t *value)
 /*
  * A rule set for machine m, empty. `name` tells the machine's rule sets apart (a board's
  * and a tool's): it names the set's counts in snapshots and must be unique per machine.
- * Create it once the machine has its processors (after uam_machine_add_cpus). NULL: out
+ * Create it once the machine has its processors (after uam_machine_add_harts). NULL: out
  * of memory.
  */
 uam_rules *uam_rules_create(uam_machine *m, const char *name);
 /* Take the set's hooks and state out of the machine, which must still exist. The rules
  * stay readable (uam_rules_get); they no longer run. */
 void       uam_rules_detach(uam_rules *rs);
-/* Free the set: after uam_rules_detach, or once the machine is gone (uam_machine_fini). */
+/* Free the set: after uam_rules_detach, or once the machine is gone (uam_world_free). */
 void       uam_rules_free(uam_rules *rs);
 
 /*

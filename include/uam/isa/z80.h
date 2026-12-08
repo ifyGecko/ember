@@ -3,7 +3,7 @@
  *
  * One descriptor, uam_isa_z80, for cores that run the Zilog Z80 instruction set. The CPU
  * model, uam_z80_config, says what differs between them; the board selects it with
- * uam_z80_configure() after uam_machine_init() and before the first uam_machine_reset()
+ * uam_z80_configure() after uam_machine_add_hart() and before the first uam_machine_reset()
  * (without that call the hart is uam_z80_nmos_ref). Today the models are the NMOS and
  * CMOS Z80; the structure leaves room for relatives (8080, Z180) as further models.
  * Everything outside the core - the CTC, PIO, SIO, memory banking - is a device the board

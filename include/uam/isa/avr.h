@@ -3,7 +3,7 @@
  *
  * One descriptor, uam_isa_avr, for every 8-bit AVR core family the AVR Instruction Set
  * Manual describes; the family and the core's options are the CPU model, which the board
- * selects with uam_avr_configure() after uam_machine_init() and before the first
+ * selects with uam_avr_configure() after uam_machine_add_hart() and before the first
  * uam_machine_reset() (without that call the hart is uam_avr_eplus_ref).
  *
  *   UAM_AVR_E      AVRe: 32 registers, MUL/MOVW/LPM Rd,Z+, 16-bit PC (up to 128 KiB)

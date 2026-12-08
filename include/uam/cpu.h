@@ -278,7 +278,7 @@ typedef struct uam_cpu {
     bool                  model_fixed;
     /* The processors of one machine form a ring through next_hart (a lone one points at
      * itself), for what an instruction does to every processor of its machine (a TLB
-     * invalidation broadcast). uam_machine_init and uam_machine_add_cpus link it; NULL
+     * invalidation broadcast). uam_machine_add_hart links it; NULL
      * (a processor set up without a machine) means alone. */
     struct uam_cpu       *next_hart;
     /* The brick that stands for this processor in its machine (hart.h), which the ISA's

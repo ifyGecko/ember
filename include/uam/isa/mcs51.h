@@ -8,7 +8,7 @@
  * function registers (SFRs) at fixed addresses; they differ in the size of the internal
  * RAM, the interrupt system, the number of data pointers, how MOVX @Ri forms its address,
  * SFR paging and code banking. Those are the CPU model, uam_mcs51_config, which the
- * board selects with uam_mcs51_configure() after uam_machine_init() and before the first
+ * board selects with uam_mcs51_configure() after uam_machine_add_hart() and before the first
  * uam_machine_reset() (without that call the hart is uam_mcs51_8051_ref). Every other
  * SFR - timers, serial ports, I/O ports, CAN, ADCs - is a peripheral: a device the board
  * maps in the SFR space.

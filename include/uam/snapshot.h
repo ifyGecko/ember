@@ -6,7 +6,7 @@
  *   - every RAM, ROM and ROMD backing store (and each ROMD region's mode),
  *   - every hart (pc, registers, instruction count, WAIT, privilege,
  *     reservation) and the ISA module's private state (isa->save); with
- *     several processors (uam_machine_add_cpus), also where their
+ *     several processors (uam_machine_add_harts), also where their
  *     interleaving stands, so the restored machine interleaves exactly as
  *     the original would (it fits only a machine with as many processors),
  *   - virtual time and every armed timer,

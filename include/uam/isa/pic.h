@@ -3,7 +3,7 @@
  *
  * One descriptor, uam_isa_pic, for the four 8-bit PIC core families; the family and its
  * options are the CPU model, which the board selects with uam_pic_configure() after
- * uam_machine_init() and before the first uam_machine_reset() (without that call the hart
+ * uam_machine_add_hart() and before the first uam_machine_reset() (without that call the hart
  * is uam_pic18_ref).
  *
  *   UAM_PIC_BASELINE  12-bit instructions (PIC10F, PIC12F5xx, PIC16F5x): 2-level stack,

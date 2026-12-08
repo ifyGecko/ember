@@ -6,7 +6,7 @@
  * built little- or big-endian, and big-endian cores lay instruction fields out in the
  * opposite order); the CPU model, uam_xtensa_config, says which options a hart has and
  * how its interrupts and vectors are configured. The board selects it with
- * uam_xtensa_configure() after uam_machine_init() and before the first
+ * uam_xtensa_configure() after uam_machine_add_hart() and before the first
  * uam_machine_reset() (without that call the hart is uam_xtensa_lx6).
  *
  * The options ember implements (UAM_XT_OPT_*): Code Density, Windowed Registers (32 or 64

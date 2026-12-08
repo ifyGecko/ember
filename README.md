@@ -879,9 +879,9 @@ architecture maps, then describe your hardware. `examples/external-board/emulati
 1. **The project is out of tree and pins ember.** It builds against the ember revision in
    `subprojects/ember.wrap`, compiled as its subproject with its own options: the library
    and the runner are always built together, from the same headers. (A runner linked
-   against a libuam from other headers stops at `uam_board_register` / `uam_machine_init`
-   with an `abi:` error that names each struct whose size differs, exit status 2, instead
-   of corrupting memory.) Move the pin deliberately: change `revision`, update
+   against a libuam from other headers stops at `uam_board_register`, `uam_world_new` or
+   `uam_machine_new` with an `abi:` error that names each struct whose size differs, exit
+   status 2, instead of corrupting memory.) Move the pin deliberately: change `revision`, update
    `subprojects/ember` (`meson subprojects update ember`), rebuild, re-run `meson test`,
    and note the move in the README.
 2. **The board file wires; it does not implement.** `<board>_board.c` creates the
