@@ -261,7 +261,6 @@ uam_device *uam_i8237_create(uam_machine *m, const char *name, uam_space *space)
     uam_device_init(&k->dev2, &dma2_ops, uam_brick_name(&k->dev.brick));
     uam_device_init(&k->page_view, &page_ops, uam_brick_name(&k->dev.brick));
     k->space = space;
-    i8237_reset(&k->dev.brick, UAM_RESET_SYSTEM);
     return &k->dev;
 }
 

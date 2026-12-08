@@ -564,7 +564,6 @@ uam_device *uam_ahci_create(uam_machine *m, const char *name, unsigned nports, u
     uam_pci_msi_init(f, 0, true, false);
     for (unsigned i = 0; i < nports; i++)
         h->port[i].sig = 0xFFFFFFFFu;
-    hba_reset(h);
     return &h->dev;
 }
 

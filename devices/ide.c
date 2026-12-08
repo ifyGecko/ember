@@ -828,7 +828,6 @@ uam_device *uam_ide_create(uam_machine *m, const char *name, uint16_t vendor, ui
     uam_pci_func *f = &h->fn;
     uam_pci_func_init(f, nm, vendor, device, 0x01018000u | revision, NULL, h);
     uam_pci_func_bar(f, 4, 16, UAM_PCI_BAR_IO, &h->dev);
-    ide_reset(&h->dev.brick, UAM_RESET_SYSTEM);
     return &h->dev;
 }
 

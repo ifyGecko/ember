@@ -580,7 +580,6 @@ uam_device *uam_fdc_create(uam_machine *m, const char *name, uam_device *dma,
     uam_signal_init(&f->irq);
     f->dma = dma;
     f->chan = dma_channel;
-    fdc_reset(&f->dev.brick, UAM_RESET_SYSTEM);
     return &f->dev;
 }
 

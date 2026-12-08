@@ -647,7 +647,6 @@ uam_device *uam_nvme_create(uam_machine *m, const char *name, uint16_t vendor, u
     uam_pci_msi_init(f, 0, true, true);
     uam_pci_msix_init(f, NQ, 0, MSIX_TABLE, 0, MSIX_PBA);
     uam_pci_add_pcie_cap(f, UAM_PCIE_ENDPOINT, 0);
-    nvme_reset(&c->dev.brick, UAM_RESET_SYSTEM);
     return &c->dev;
 }
 

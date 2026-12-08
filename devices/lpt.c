@@ -90,7 +90,6 @@ uam_device *uam_lpt_create(uam_machine *m, const char *name, uam_chardev *out)
         return NULL;
     uam_signal_init(&p->irq);
     p->out = out;
-    lpt_reset(&p->dev.brick, UAM_RESET_SYSTEM);
     return &p->dev;
 }
 

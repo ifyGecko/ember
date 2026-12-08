@@ -186,7 +186,6 @@ uam_device *uam_ioapic_create(uam_machine *m, const char *name, uint8_t id)
     if (!io)
         return NULL;
     io->id = id;
-    ioapic_reset(&io->dev.brick, UAM_RESET_SYSTEM);
     return &io->dev;
 }
 

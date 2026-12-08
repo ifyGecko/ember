@@ -589,7 +589,6 @@ uam_device *uam_gic_create(uam_machine *m, const char *name, unsigned n_irqs, un
     g->owner = owner;
     for (unsigned c = 0; c < n_cpus; c++)
         uam_signal_init(&g->c[c].irq);
-    gic_reset(&g->dist.brick, UAM_RESET_SYSTEM);
     /* The CPU interface, placed next. */
     char cpu_name[80];
     snprintf(cpu_name, sizeof(cpu_name), "%s-cpu", uam_brick_name(&g->dist.brick));

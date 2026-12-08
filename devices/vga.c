@@ -493,7 +493,6 @@ uam_device *uam_vga_create(uam_machine *m, const char *name, uint16_t vendor, ui
     const char *nm = uam_brick_name(&v->io.brick);
     uam_device_init(&v->mem, &mem_ops, nm);
     uam_pci_func_init(&v->fn, nm, vendor, device, 0x03000000u | revision, NULL, v);
-    vga_reset(&v->io.brick, UAM_RESET_SYSTEM);
     return &v->io;
 }
 

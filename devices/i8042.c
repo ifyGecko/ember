@@ -372,7 +372,6 @@ uam_device *uam_i8042_create(uam_machine *m, const char *name)
     uam_signal_init(&k->aux_irq);
     uam_signal_init(&k->reset);
     uam_signal_init(&k->a20);
-    i8042_reset(&k->dev.brick, UAM_RESET_SYSTEM);
     return &k->dev;
 }
 
