@@ -26,6 +26,9 @@
  * and the UART low. A RESET instruction, or a stack overflow or underflow with STVREN (on
  * for the enhanced and PIC18 models), resets the board. A PIC has one processor: -o cpus
  * is 1.
+ *
+ * The board places and records; the caller seals the world, which maps the devices,
+ * connects the lines and resets the machine (uam/world.h).
  */
 #include "uam/boards.h"
 #include <stdlib.h>
@@ -136,15 +139,18 @@ static uam_status pic_ref_build(uam_world *w, const uam_board_config *cfg)
     if (!uart || !test || (md->timer && !timer))
         return UAM_ERR_INVALID;
     const uint64_t dev = data + md->dev_base;
-    if ((st = uam_space_map_device_ex(space, "uart0", dev, 8, uart, &over)) != UAM_OK
-        || (st = uam_space_map_device_ex(space, "test", dev + 0x08, 4, test, &over)) != UAM_OK)
+    if ((st = uam_space_map_device(space, uart, dev, 8, &over)) != UAM_OK
+        || (st = uam_space_map_device(space, test, dev + 0x08, 4, &over)) != UAM_OK)
         return st;
-    if (timer && (st = uam_space_map_device_ex(space, "timer0", data + md->timer, UAM_GPTIMER_SIZE, timer, &over)) != UAM_OK)
+    if (timer && (st = uam_space_map_device(space, timer, data + md->timer, UAM_GPTIMER_SIZE, &over)) != UAM_OK)
         return st;
-    if (pc.core != UAM_PIC_BASELINE)   /* baseline parts have no interrupts */
-        uam_signal_connect(uam_uart16550_irq_line(uart), uam_cpu_irq_sink, uam_machine_hart(m, 0), UAM_PIC_IRQ_LOW);
-    if (timer)
-        uam_signal_connect(uam_gptimer_irq(timer), uam_cpu_irq_sink, uam_machine_hart(m, 0), UAM_PIC_IRQ_PERIPH);
+    if (pc.core != UAM_PIC_BASELINE   /* baseline parts have no interrupts */
+        && (st = uam_connect(uart, uam_uart16550_irq_line(uart), uam_cpu_irq_sink,
+                             uam_machine_hart(m, 0), UAM_PIC_IRQ_LOW)) != UAM_OK)
+        return st;
+    if (timer && (st = uam_connect(timer, uam_gptimer_irq(timer), uam_cpu_irq_sink,
+                                   uam_machine_hart(m, 0), UAM_PIC_IRQ_PERIPH)) != UAM_OK)
+        return st;
     uam_pic_set_reset_hook(uam_machine_hart(m, 0), reset_board, m);
     if ((st = uam_board_add_uart_input(m, "uart0", uart)) != UAM_OK)
         return st;
@@ -155,10 +161,8 @@ static uam_status pic_ref_build(uam_world *w, const uam_board_config *cfg)
                                                                      : UAM_UNKNOWN_POLICY_ZERO);
         if (!um)
             return UAM_ERR_INVALID;
-        uam_space_set_unmapped(space, um);
+        return uam_space_set_unmapped(space, um);
     }
-
-    uam_machine_reset(m, uam_machine_reset_pc(m));
     return UAM_OK;
 }
 
