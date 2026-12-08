@@ -9,9 +9,11 @@
 #include <stdbool.h>
 
 #include "uam/device.h"
+#include "uam/machine.h"
 
-/* Install with uam_space_set_unmapped(); it sees absolute addresses. log = false is the
- * silent uam_master_abort behaviour (the board's -o abort-log=0). */
-uam_device *master_abort_log_create(const char *name, bool log);
+/* Created in m; install it with uam_space_set_unmapped(), it sees absolute addresses.
+ * log = false is the silent uam_master_abort behaviour (the board's -o abort-log=0). NULL
+ * with the reason logged. */
+uam_device *master_abort_log_create(uam_machine *m, const char *name, bool log);
 
 #endif

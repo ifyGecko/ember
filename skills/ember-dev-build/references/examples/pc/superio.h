@@ -14,6 +14,7 @@
 
 #include "uam/space.h"
 #include "uam/device.h"
+#include "uam/machine.h"
 
 #define SUPERIO_SIZE    2u    /* index, data */
 #define SUPERIO_MAX_LDN 16u
@@ -28,9 +29,10 @@ typedef struct superio_config {
     uint16_t chip_id;          /* registers 0x20 (high byte) and 0x21 (low byte) */
 } superio_config;
 
-/* io_base: where the I/O port space sits on `sys` (UAM_X86_PIO_BASE). */
-uam_device *superio_create(const char *name, const superio_config *cfg, uam_space *sys,
-                           uint64_t io_base);
+/* The chip, created in m. io_base: where the I/O port space sits on `sys`
+ * (UAM_X86_PIO_BASE). NULL with the reason logged. */
+uam_device *superio_create(uam_machine *m, const char *name, const superio_config *cfg,
+                           uam_space *sys, uint64_t io_base);
 /* Logical device `ldn` decodes `io` (mapped disabled by the board) at the base in its
  * 0x60/0x61 registers while bit 0 of its 0x30 register is set. reset_base / reset_irq are
  * the power-on values of 0x60/0x61 and 0x70; active says whether it powers on enabled. */

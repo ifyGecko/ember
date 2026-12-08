@@ -6,6 +6,8 @@
  */
 #include <stdlib.h>
 
+#include "uam/clock.h"
+
 #include "soc_timer.h"
 
 #define R_COUNT   0x0u
@@ -139,13 +141,12 @@ static const uam_device_ops soc_timer_ops = {
     .write = timer_write,
 };
 
-uam_device *soc_timer_create(const char *name, uam_clock *clock, uint64_t ticks_per_count)
+uam_device *soc_timer_create(uam_machine *m, const char *name, uint64_t ticks_per_count)
 {
-    soc_timer *t = calloc(1, sizeof(*t));
+    soc_timer *t = uam_device_new(m, name, sizeof(*t), &soc_timer_ops);
     if (!t)
         return NULL;
-    uam_device_init(&t->dev, &soc_timer_ops, name);
-    t->clock = clock;
+    t->clock = uam_machine_clock(m);
     t->ticks_per_count = ticks_per_count ? ticks_per_count : 1;
     uam_signal_init(&t->irq);
     uam_timer_init(&t->match, match_fired, t);

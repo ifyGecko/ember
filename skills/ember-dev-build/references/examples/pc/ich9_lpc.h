@@ -24,15 +24,17 @@
 #include "uam/space.h"
 #include "uam/dev/pci.h"
 #include "uam/device.h"
-#include "uam/clock.h"
+#include "uam/machine.h"
 #include "uam/signal.h"
 
 #define ICH9_LPC_DID  0x2918u
 #define ICH9_AHCI_DID 0x2922u   /* ICH9R 6-port SATA AHCI controller, 00:1f.2 */
 
-/* io_base: where the I/O port space is on the system bus (UAM_X86_PIO_BASE). */
-uam_device *ich9_lpc_create(const char *name, uam_pci_bus *pci, uam_space *sys,
-                            uam_clock *clock, uint64_t tick_hz, uint64_t io_base);
+/* The bridge, created in m and registered on `pci` as 00:1f.0; its ACPI block is a device of
+ * m named "<name>-acpi", timed on m's clock. io_base: where the I/O port space is on the
+ * system bus (UAM_X86_PIO_BASE). NULL with the reason logged. */
+uam_device *ich9_lpc_create(uam_machine *m, const char *name, uam_pci_bus *pci, uam_space *sys,
+                            uint64_t tick_hz, uint64_t io_base);
 uam_device *ich9_apm(uam_device *lpc);                 /* 2 bytes: APM_CNT, APM_STS */
 /* RST_CNT at 0xCF9: give it to uam_pci_cam_passthrough, which passes it the accesses to
  * CONFIG_ADDRESS (0xCF8-0xCFB) other than a dword. */

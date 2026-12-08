@@ -204,21 +204,20 @@ static const uam_device_ops mch_ops = {
     .read = none_read, .write = none_write,
 };
 
-uam_device *q35_mch_create(const char *name, const q35_mch_config *cfg)
+uam_device *q35_mch_create(uam_machine *m, const char *name, const q35_mch_config *cfg)
 {
-    mch *m = calloc(1, sizeof(*m));
-    if (!m)
+    mch *h = uam_device_new(m, name, sizeof(*h), &mch_ops);
+    if (!h)
         return NULL;
-    uam_device_init(&m->dev, &mch_ops, name);
-    m->sys = cfg->sys;
-    m->pci = cfg->pci;
-    m->smram_window = cfg->smram_window;
-    m->smram_ctx = cfg->smram_ctx;
-    m->flash = cfg->boot_flash;
-    m->low_ram_top = cfg->low_ram_top;
+    h->sys = cfg->sys;
+    h->pci = cfg->pci;
+    h->smram_window = cfg->smram_window;
+    h->smram_ctx = cfg->smram_ctx;
+    h->flash = cfg->boot_flash;
+    h->low_ram_top = cfg->low_ram_top;
 
-    uam_pci_func *f = &m->fn;
-    uam_pci_func_init(f, "mch", 0x8086, Q35_MCH_DID, 0x06000002, &mch_fn_ops, m);
+    uam_pci_func *f = &h->fn;
+    uam_pci_func_init(f, "mch", 0x8086, Q35_MCH_DID, 0x06000002, &mch_fn_ops, h);
     uam_pci_set(f->wmask, UAM_PCI_COMMAND, 2, 0);       /* the host bridge decodes nothing */
     uam_pci_set(f->cfg, UAM_PCI_COMMAND, 2, 0x0006);
     uam_pci_set(f->cfg, UAM_PCI_SUBSYS_VENDOR, 2, 0x8086);
@@ -251,38 +250,32 @@ uam_device *q35_mch_create(const char *name, const q35_mch_config *cfg)
 
     /* overlays: created disabled, switched by the registers */
     uam_map_attrs at = { .prio = OVERLAY_PRIO, .disabled = true };
-    uam_status st = uam_space_map_device_ex(m->sys, "mch.aseg", 0xA0000, 0x20000, &m->dev, &at);
+    uam_status st = uam_space_map_device_ex(h->sys, "mch.aseg", 0xA0000, 0x20000, &h->dev, &at);
     static const char *const tname[3] = { "mch.tseg1m", "mch.tseg2m", "mch.tseg8m" };
     static const uint64_t tsz[3] = { 1u << 20, 2u << 20, 8u << 20 };
     for (unsigned i = 0; i < 3 && st == UAM_OK; i++)
-        st = uam_space_map_device_ex(m->sys, tname[i], cfg->low_ram_top - tsz[i], tsz[i], &m->dev, &at);
-    if (st != UAM_OK) {
-        free(m);
-        return NULL;
-    }
-    m->aseg = uam_space_region(m->sys, "mch.aseg");
+        st = uam_space_map_device_ex(h->sys, tname[i], cfg->low_ram_top - tsz[i], tsz[i], &h->dev, &at);
+    if (st != UAM_OK)
+        return NULL;   /* it stays in m */
+    h->aseg = uam_space_region(h->sys, "mch.aseg");
     for (unsigned i = 0; i < 3; i++)
-        m->tseg[i] = uam_space_region(m->sys, tname[i]);
+        h->tseg[i] = uam_space_region(h->sys, tname[i]);
     /* the SMM view: low RAM as a processor in SMM reaches it (the windows pick where) */
-    if (uam_space_map_alias(m->sys, "mch.smm-view", cfg->smm_view, cfg->low_ram_top, cfg->low_ram,
-                            0, NULL) != UAM_OK) {
-        free(m);
+    if (uam_space_map_alias(h->sys, "mch.smm-view", cfg->smm_view, cfg->low_ram_top, cfg->low_ram,
+                            0, NULL) != UAM_OK)
         return NULL;
-    }
-    if (m->flash && uam_region_info_of(m->flash).size >= 0x20000) {
+    if (h->flash && uam_region_info_of(h->flash).size >= 0x20000) {
         static const char *const pname[N_PAM] = { "pam.e0000", "pam.e4000", "pam.e8000",
                                                   "pam.ec000", "pam.f0000" };
         for (unsigned i = 0; i < N_PAM; i++) {
-            uint64_t off = uam_region_info_of(m->flash).size - 0x20000 + (pam_seg[i].base - 0xE0000);
-            if (uam_space_map_alias(m->sys, pname[i], pam_seg[i].base, pam_seg[i].size, m->flash,
+            uint64_t off = uam_region_info_of(h->flash).size - 0x20000 + (pam_seg[i].base - 0xE0000);
+            if (uam_space_map_alias(h->sys, pname[i], pam_seg[i].base, pam_seg[i].size, h->flash,
                                     off, &at) == UAM_OK)
-                m->pam[i] = uam_space_region(m->sys, pname[i]);
+                h->pam[i] = uam_space_region(h->sys, pname[i]);
         }
     }
-    if (uam_pci_register(m->pci, f, 0, 0) != UAM_OK) {
-        free(m);
+    if (uam_pci_register(h->pci, f, 0, 0) != UAM_OK)
         return NULL;
-    }
     mch_func_reset(f);
-    return &m->dev;
+    return &h->dev;
 }

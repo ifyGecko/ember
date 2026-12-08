@@ -177,15 +177,17 @@ static const uam_device_ops sio_ops = {
     .impl_min = 1, .impl_max = 1, .read = sio_read, .write = sio_write,
 };
 
-uam_device *superio_create(const char *name, const superio_config *cfg, uam_space *sys,
-                           uint64_t io_base)
+uam_device *superio_create(uam_machine *m, const char *name, const superio_config *cfg,
+                           uam_space *sys, uint64_t io_base)
 {
-    if (!cfg->enter_len || cfg->enter_len > sizeof(cfg->enter_key))
+    if (!cfg->enter_len || cfg->enter_len > sizeof(cfg->enter_key)) {
+        uam_log(UAM_LOG_ERROR, "superio", "%s: an entry key of 1..%zu bytes", name ? name : "",
+                sizeof(cfg->enter_key));
         return NULL;
-    superio *s = calloc(1, sizeof(*s));
+    }
+    superio *s = uam_device_new(m, name, sizeof(*s), &sio_ops);
     if (!s)
         return NULL;
-    uam_device_init(&s->dev, &sio_ops, name);
     s->cfg = *cfg;
     s->sys = sys;
     s->io_base = io_base;

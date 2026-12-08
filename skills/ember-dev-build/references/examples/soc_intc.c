@@ -98,12 +98,11 @@ static const uam_device_ops soc_intc_ops = {
     .endian = UAM_ACC_BE, .impl_min = 4, .impl_max = 4, .read = intc_read, .write = intc_write,
 };
 
-uam_device *soc_intc_create(const char *name)
+uam_device *soc_intc_create(uam_machine *m, const char *name)
 {
-    soc_intc *c = calloc(1, sizeof(*c));
+    soc_intc *c = uam_device_new(m, name, sizeof(*c), &soc_intc_ops);
     if (!c)
         return NULL;
-    uam_device_init(&c->dev, &soc_intc_ops, name);
     uam_signal_init(&c->out);
     return &c->dev;
 }

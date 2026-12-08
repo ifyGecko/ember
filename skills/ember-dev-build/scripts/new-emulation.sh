@@ -308,7 +308,7 @@ static void watchdog_reset(void *ctx, uam_hart *hart, unsigned kind)
      * of group g is input g * 32 + l; IPRg gives each group a level and an autovector). It
      * drives INT0..INT3 and answers the autovector; the COUNT/COMPARE request is an output
      * of the processor, routed to it (group 0, line 0, as on avr32-ref). Base: RECON. */
-    uam_device *intc = uam_avr32_intc_create("intc", 32);
+    uam_device *intc = uam_avr32_intc_create(m, "intc", 32);
     if ((st = attach(m, intc, BOARD_INTC_BASE, UAM_AVR32_INTC_SIZE)) != UAM_OK)
         return st;
     for (unsigned l = 0; l < 4; l++)
@@ -432,7 +432,7 @@ static void core_reset(void *ctx, uam_pic_reset_cause cause)
     const uam_pic32_intc_config intc_cfg = {
         .n_irqs = $nirq, .n_vectors = $nvec, .variable_offset = $vo, .srs_priority = $srs,
     };
-    uam_device *intc = uam_pic32_intc_create(\"intc\", &intc_cfg);
+    uam_device *intc = uam_pic32_intc_create(m, \"intc\", &intc_cfg);
     if ((st = attach(m, intc, BOARD_INTC_BASE, UAM_PIC32_INTC_SIZE)) != UAM_OK)
         return st;
     uam_pic32_intc_set_eic(intc, uam_mips_eic_input, uam_machine_hart(m, 0));

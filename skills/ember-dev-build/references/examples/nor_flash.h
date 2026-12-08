@@ -9,9 +9,12 @@
 #include "uam/access.h"
 #include "uam/space.h"
 #include "uam/device.h"
+#include "uam/machine.h"
 
-/* sector: erase block size. id: manufacturer << 16 | device id, as the driver compares it. */
-uam_device *nor_flash_create(const char *name, uam_space *space, uint64_t sector, uint32_t id);
+/* The flash, created in m. sector: erase block size. id: manufacturer << 16 | device id,
+ * as the driver compares it. NULL with the reason logged. */
+uam_device *nor_flash_create(uam_machine *m, const char *name, uam_space *space, uint64_t sector,
+                             uint32_t id);
 /* The board maps the ROMD region (uam_space_map_romd(..., &region)) and hands it back. */
 void        nor_flash_set_region(uam_device *dev, uam_region *region);
 

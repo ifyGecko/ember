@@ -1,6 +1,6 @@
 /*
- * @CNAME@_board.c - the "@BOARD@" board: creates the hart, maps memory, places the
- * firmware, instantiates the devices and wires their lines. It implements no device:
+ * @CNAME@_board.c - the "@BOARD@" board: creates its machine and harts, maps memory,
+ * places the firmware, creates the devices in the machine and wires their lines. It implements no device:
  * each hardware component is its own file in emulation/.
  *
  * Addresses and evidence: RECON.md. Cite the iter-XX.md that introduced each change.
@@ -14,6 +14,7 @@
 #include "uam/dev/unknown_mmio.h"
 #include "uam/loader.h"
 #include "uam/machine.h"
+#include "uam/world.h"
 
 #include "@CNAME@_board.h"
 
@@ -61,26 +62,21 @@ typedef struct board {
     char *os_path;   /* --image os=PATH; re-placed on every system reset */
 } board;
 
-@HELPERS@static uam_status attach(uam_machine *m, uam_device *dev, uint64_t base, uint64_t size)
+@HELPERS@/* Maps a device just created in m (NULL: its creation failed, the reason logged). */
+static uam_status attach(uam_machine *m, uam_device *dev, uint64_t base, uint64_t size)
 {
     if (!dev)
-        return UAM_ERR_NOMEM;
-    uam_status st = uam_machine_add_device(m, dev);
-    if (st != UAM_OK)
-        return st;
-    return uam_space_map_device(uam_machine_space(m), dev->brick.name, base, size, dev);
+        return UAM_ERR_INVALID;
+    return uam_space_map_device(uam_machine_space(m), uam_brick_name(&dev->brick), base, size, dev);
 }
 
 static uam_status map_windows(uam_machine *m)
 {
     for (const struct board_window *w = board_windows; w->name; w++) {
-        uam_device *u = uam_unimp_create(w->name, w->base);
+        uam_device *u = uam_unimp_create(m, w->name, w->base);
         if (!u)
-            return UAM_ERR_NOMEM;
-        uam_status st = uam_machine_add_device(m, u);
-        if (st != UAM_OK)
-            return st;
-        st = uam_space_map_device_ex(uam_machine_space(m), w->name, w->base, w->size, u,
+            return UAM_ERR_INVALID;
+        uam_status st = uam_space_map_device_ex(uam_machine_space(m), w->name, w->base, w->size, u,
                                      &(uam_map_attrs){ .prio = UAM_PRIO_BACKGROUND });
         if (st != UAM_OK)
             return st;
@@ -143,22 +139,23 @@ static void board_fini(uam_machine *m)
     uam_machine_set_board_data(m, NULL, NULL);
 }
 
-static uam_status build(uam_machine *m, const uam_board_config *cfg)
+static uam_status build(uam_world *w, const uam_board_config *cfg)
 {
-    uam_status st = uam_machine_init(m, &@ISA_DESC@);
-    if (st != UAM_OK)
-        return st;
-    uam_machine_set_board_name(m, "@BOARD@");
-    uam_machine_set_reset_pc(m, BOARD_RESET_VEC);
-    /* More processors are added before the first reset; each gets the CPU model below. */
+    /* Every processor is created with the machine; each gets the CPU model below. */
     const char *ncpu_opt = uam_board_config_option(cfg, "cpus");
     unsigned ncpu = ncpu_opt ? (unsigned)strtoul(ncpu_opt, NULL, 0) : 1;
     if (ncpu < 1 || ncpu > BOARD_MAX_CPUS) {
         uam_log(UAM_LOG_ERROR, "@BOARD@", "cpus=%s: 1..%u", ncpu_opt, BOARD_MAX_CPUS);
         return UAM_ERR_INVALID;
     }
-    if ((st = uam_machine_add_cpus(m, ncpu - 1)) != UAM_OK)
+    uam_machine *m = uam_machine_new(w, "main");
+    if (!m)
+        return UAM_ERR_NOMEM;
+    uam_status st = uam_machine_add_harts(m, &@ISA_DESC@, ncpu);
+    if (st != UAM_OK)
         return st;
+    uam_machine_set_board_name(m, "@BOARD@");
+    uam_machine_set_reset_pc(m, BOARD_RESET_VEC);
 @CPU_MODEL@
     board *b = calloc(1, sizeof(*b));
     if (!b)
@@ -173,8 +170,9 @@ static uam_status build(uam_machine *m, const uam_board_config *cfg)
         return st;
 
 @PLATFORM@
-    /* Devices, one file each, added iteration by iteration. The console UART comes first:
-     *   uam_device *uart = soc_uart_create("uart0", cfg->console);       (emulation/soc_uart.c)
+    /* Devices, one file each, added iteration by iteration, each created in m. The console
+     * UART comes first:
+     *   uam_device *uart = soc_uart_create(m, "uart0", cfg->console);    (emulation/soc_uart.c)
      *   if ((st = attach(m, uart, UART_BASE, 0x100)) != UAM_OK)          (UART_BASE: RECON)
      *       return st;
      *   @IRQ_CONNECT@
@@ -185,13 +183,11 @@ static uam_status build(uam_machine *m, const uam_board_config *cfg)
 
     /* Addresses no window covers: fault (default, like a bus error) or log (--unknown-mmio). */
     if (cfg->unknown_mmio != UAM_UNKNOWN_FAULT) {
-        uam_device *um = uam_unknown_mmio_create_unplaced(
-            "unknown-mmio", cfg->unknown_mmio == UAM_UNKNOWN_ECHO ? UAM_UNKNOWN_POLICY_ECHO
-                                                                  : UAM_UNKNOWN_POLICY_ZERO);
+        uam_device *um = uam_unknown_mmio_create(
+            m, "unknown-mmio", cfg->unknown_mmio == UAM_UNKNOWN_ECHO ? UAM_UNKNOWN_POLICY_ECHO
+                                                                     : UAM_UNKNOWN_POLICY_ZERO);
         if (!um)
-            return UAM_ERR_NOMEM;
-        if ((st = uam_machine_add_device(m, um)) != UAM_OK)
-            return st;
+            return UAM_ERR_INVALID;
         uam_space_set_unmapped(uam_machine_space(m), um);
     }
 
@@ -218,5 +214,5 @@ static uam_status build(uam_machine *m, const uam_board_config *cfg)
 const uam_board @CNAME@_board = {
     .name = "@BOARD@",
     .description = "@DESC@",
-    .build_machine = build,   /* TEMPORARY (stage 3b): .build takes the world */
+    .build = build,
 };

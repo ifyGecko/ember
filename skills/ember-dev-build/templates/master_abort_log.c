@@ -130,12 +130,11 @@ static const uam_device_ops mal_ops = {
     .read = mal_read, .write = mal_write,
 };
 
-uam_device *master_abort_log_create(const char *name, bool log)
+uam_device *master_abort_log_create(uam_machine *m, const char *name, bool log)
 {
-    master_abort_log *s = calloc(1, sizeof(*s));
+    master_abort_log *s = uam_device_new(m, name, sizeof(*s), &mal_ops);
     if (!s)
         return NULL;
-    uam_device_init(&s->dev, &mal_ops, name);
     s->log = log;
     return &s->dev;
 }

@@ -33,8 +33,8 @@
 #      interpreter and JIT; snapshot splits; x86 fuzz replay through the board's com1 input
 #      (an oracle crash and a #UD); gdb_trace_calls.py on 32-bit code; and, when OVMF is
 #      installed, OVMF boots to the UEFI shell on the same board
-#   5. layering: a device may include uam/state.h and uam/blockdev.h; check-layering.sh
-#      rejects one including uam/machine.h. Guardrails: rebuild.sh rejects uncaptured ember
+#   5. layering: a device may include uam/state.h, uam/blockdev.h and uam/machine.h;
+#      check-layering.sh rejects one including uam/hart.h. Guardrails: rebuild.sh rejects uncaptured ember
 #      edits; regen-patches.sh exports them as a format-patch file that build-ember.sh applies
 #      as a commit on the pin and `git am` lands upstream; repin.sh rebases it onto a newer
 #      upstream and drops it once upstream has it; build-ember.sh refuses a dirty working copy
@@ -464,10 +464,10 @@ grep -q "AR9331: AP121 Board" "$T/strs-near.txt" && ! grep -q "bootdelay" "$T/st
     && ok "strings_scan.py: --near by address" || bad "strings_scan.py --near"
 
 # 5. layering and guardrails
-printf '#include "uam/state.h"\n#include "uam/blockdev.h"\nint ok_dev_x;\n' > "$P/emulation/ok_dev.c"
-check "device may include uam/state.h and uam/blockdev.h" "$P/scripts/check-layering.sh"
+printf '#include "uam/state.h"\n#include "uam/blockdev.h"\n#include "uam/machine.h"\nint ok_dev_x;\n' > "$P/emulation/ok_dev.c"
+check "device may include uam/state.h, uam/blockdev.h and uam/machine.h" "$P/scripts/check-layering.sh"
 rm -f "$P/emulation/ok_dev.c"
-printf '#include "uam/machine.h"\nint bad_dev_x;\n' > "$P/emulation/bad_dev.c"
+printf '#include "uam/hart.h"\nint bad_dev_x;\n' > "$P/emulation/bad_dev.c"
 cp "$P/emulation/meson.build" "$T/sources.keep"; list_sources "$P"
 if "$P/scripts/rebuild.sh" >/dev/null 2>&1; then bad "layering violation rejected"; else ok "layering violation rejected"; fi
 rm -f "$P/emulation/bad_dev.c"; cp "$T/sources.keep" "$P/emulation/meson.build"

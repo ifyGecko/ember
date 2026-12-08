@@ -177,12 +177,12 @@ static const uam_device_ops io_ops = {
     .impl_min = 1, .impl_max = 1, .read = io_read, .write = io_write,
 };
 
-uam_device *i801_smbus_create(const char *name, uint16_t vendor, uint16_t device)
+uam_device *i801_smbus_create(uam_machine *m, const char *name, uint16_t vendor, uint16_t device)
 {
-    i801 *s = calloc(1, sizeof(*s));
+    i801 *s = uam_device_new(m, name, sizeof(*s), &smb_ops);
     if (!s)
         return NULL;
-    uam_device_init(&s->dev, &smb_ops, name);
+    name = uam_brick_name(&s->dev.brick);
     uam_device_init(&s->io, &io_ops, name);
     uam_pci_func *f = &s->fn;
     uam_pci_func_init(f, name, vendor, device, 0x0C050000, NULL, s);

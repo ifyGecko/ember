@@ -12,6 +12,7 @@
  * GBL_SMI_EN and itself until the next platform reset.
  * Adapted from q35_uefi_emu; local emulation model, not part of ember.
  */
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 
@@ -37,11 +38,11 @@ typedef struct lpc {
     uam_device   apm_view, rc_view, rcrb_view;
     uam_pci_func fn;
     uam_space   *sys;
-    uam_clock   *clock;
     uint64_t     tick_hz, io_base;
     uam_signal   smi, reset;
     uam_region  *pm_region, *rcrb_region;
-    uam_device  *acpi;               /* the ACPI registers of the PMBASE window */
+    uam_device  *acpi;               /* the ACPI registers of the PMBASE window: a device of
+                                      * the machine, "<name>-acpi" */
 
     uint32_t     smi_en, smi_sts;
     uint8_t      pm_other[PM_SIZE];   /* chipset registers kept as storage (TCO, ...) */
@@ -402,7 +403,6 @@ static uam_status rc_write(uam_device *d, uint64_t off, unsigned size, uint64_t 
 static void lpc_reset(uam_brick *brick, uam_reset_kind kind)
 {
     lpc *l = from_dev(uam_device_of(brick));
-    l->acpi->brick.type->reset(&l->acpi->brick, kind);
     l->smi_en = l->smi_sts = 0;
     l->smi_lock = false;
     l->smi_active = false;
@@ -416,16 +416,13 @@ static void lpc_reset(uam_brick *brick, uam_reset_kind kind)
 static void lpc_destroy(uam_brick *brick)
 {
     uam_device *d = uam_device_of(brick);
-    lpc *l = from_dev(d);
-    l->acpi->brick.type->destroy(&l->acpi->brick);
-    free(l);
+    free(from_dev(d));
 }
 
 static void lpc_save(uam_brick *brick, uam_state_writer *w)
 {
     uam_device *d = uam_device_of(brick);
     lpc *l = from_dev(d);
-    l->acpi->brick.type->save(&l->acpi->brick, w);
     uam_state_put_u32(w, l->smi_en);
     uam_state_put_u32(w, l->smi_sts);
     uam_state_put_bytes(w, l->pm_other, sizeof(l->pm_other));
@@ -448,7 +445,6 @@ static void lpc_restore(uam_brick *brick, uam_state_reader *r)
 {
     uam_device *d = uam_device_of(brick);
     lpc *l = from_dev(d);
-    l->acpi->brick.type->restore(&l->acpi->brick, r);
     l->smi_en = uam_state_get_u32(r);
     l->smi_sts = uam_state_get_u32(r);
     uam_state_get_bytes(r, l->pm_other, sizeof(l->pm_other));
@@ -487,28 +483,27 @@ static const uam_device_ops rcrb_ops = {
     .read = rcrb_read, .write = rcrb_write,
 };
 
-uam_device *ich9_lpc_create(const char *name, uam_pci_bus *pci, uam_space *sys,
-                                uam_clock *clock, uint64_t tick_hz, uint64_t io_base)
+uam_device *ich9_lpc_create(uam_machine *m, const char *name, uam_pci_bus *pci, uam_space *sys,
+                            uint64_t tick_hz, uint64_t io_base)
 {
-    lpc *l = calloc(1, sizeof(*l));
+    lpc *l = uam_device_new(m, name, sizeof(*l), &lpc_ops);
     if (!l)
         return NULL;
-    uam_device_init(&l->dev, &lpc_ops, name);
+    name = uam_brick_name(&l->dev.brick);
     uam_device_init(&l->apm_view, &apm_ops, name);
     uam_device_init(&l->rc_view, &rc_ops, name);
     uam_device_init(&l->rcrb_view, &rcrb_ops, name);
     l->sys = sys;
-    l->clock = clock;
     l->tick_hz = tick_hz ? tick_hz : 1000000000u;
     l->io_base = io_base;
     uam_signal_init(&l->smi);
     uam_acpi_pm_hooks hooks = { .ctx = l, .sleep = ich9_sleep, .read = ich9_pm_read,
                                 .write = ich9_pm_write };
-    l->acpi = uam_acpi_pm_create(name, clock, l->tick_hz, &ich9_acpi_layout, &hooks);
-    if (!l->acpi) {
-        free(l);
-        return NULL;
-    }
+    char acpi_name[64];
+    snprintf(acpi_name, sizeof(acpi_name), "%s-acpi", name);
+    l->acpi = uam_acpi_pm_create(m, acpi_name, l->tick_hz, &ich9_acpi_layout, &hooks);
+    if (!l->acpi)
+        return NULL;   /* the LPC stays in m */
     uam_signal_init(&l->reset);
 
     uam_pci_func *f = &l->fn;
@@ -536,11 +531,8 @@ uam_device *ich9_lpc_create(const char *name, uam_pci_bus *pci, uam_space *sys,
     f->cfg[LPC_BIOS_CNTL] = 0x02 | 0x08;                 /* BLE, TSS defaults */
     uam_pci_set(f->wmask, LPC_RCBA, 4, 0xFFFFC001);
 
-    if (uam_pci_register(pci, f, 31, 0) != UAM_OK) {
-        l->acpi->brick.type->destroy(&l->acpi->brick);
-        free(l);
-        return NULL;
-    }
+    if (uam_pci_register(pci, f, 31, 0) != UAM_OK)
+        return NULL;   /* the LPC and its ACPI block stay in m */
     return &l->dev;
 }
 

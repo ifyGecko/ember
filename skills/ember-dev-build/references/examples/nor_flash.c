@@ -124,12 +124,12 @@ static const uam_device_ops nor_flash_ops = {
     .write = nf_write,
 };
 
-uam_device *nor_flash_create(const char *name, uam_space *space, uint64_t sector, uint32_t id)
+uam_device *nor_flash_create(uam_machine *m, const char *name, uam_space *space, uint64_t sector,
+                             uint32_t id)
 {
-    nor_flash *f = calloc(1, sizeof(*f));
+    nor_flash *f = uam_device_new(m, name, sizeof(*f), &nor_flash_ops);
     if (!f)
         return NULL;
-    uam_device_init(&f->dev, &nor_flash_ops, name);
     f->space = space;
     f->sector = sector;
     f->id = id;

@@ -18,10 +18,13 @@
 
 #include "uam/dev/pci.h"
 #include "uam/device.h"
+#include "uam/machine.h"
 
 #define I801_SMBUS_IO_SIZE 32u
 
-uam_device   *i801_smbus_create(const char *name, uint16_t vendor, uint16_t device);
+/* The controller, created in m, its PCI function named as the device; NULL with the reason
+ * logged. */
+uam_device   *i801_smbus_create(uam_machine *m, const char *name, uint16_t vendor, uint16_t device);
 uam_pci_func *i801_smbus_func(uam_device *smb);   /* the board registers it (00:1f.3) */
 /* An SPD EEPROM at 7-bit address 0x50-0x57 holding `len` bytes (copied; up to 512). */
 uam_status    i801_smbus_add_spd(uam_device *smb, uint8_t addr, const uint8_t *data, size_t len);

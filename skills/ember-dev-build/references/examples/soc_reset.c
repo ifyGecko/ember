@@ -92,12 +92,11 @@ static const uam_device_ops soc_reset_ops = {
     .endian = UAM_ACC_BE, .impl_min = 4, .impl_max = 4, .read = rst_read, .write = rst_write,
 };
 
-uam_device *soc_reset_create(const char *name)
+uam_device *soc_reset_create(uam_machine *m, const char *name)
 {
-    soc_reset *r = calloc(1, sizeof(*r));
+    soc_reset *r = uam_device_new(m, name, sizeof(*r), &soc_reset_ops);
     if (!r)
         return NULL;
-    uam_device_init(&r->dev, &soc_reset_ops, name);
     uam_signal_init(&r->reset);
     return &r->dev;
 }

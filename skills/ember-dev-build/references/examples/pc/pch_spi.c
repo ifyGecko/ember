@@ -355,30 +355,35 @@ no_descriptor:
     s->freg[1] = (s->bios_limit >> 12) << 16;
 }
 
-uam_device *pch_spi_create(const char *name, uam_space *sys, const uint8_t *image, size_t len,
-                           uint64_t window_top, uint16_t vendor, uint16_t device,
+uam_device *pch_spi_create(uam_machine *m, const char *name, uam_space *sys, const uint8_t *image,
+                           size_t len, uint64_t window_top, uint16_t vendor, uint16_t device,
                            const uint8_t jedec_id[3])
 {
-    if (!len || (len & 0xFFF) || len > 0x8000000)
-        return NULL;
-    pch_spi *s = calloc(1, sizeof(*s));
-    if (!s || !(s->image = malloc(len))) {
-        free(s);
+    if (!len || (len & 0xFFF) || len > 0x8000000) {
+        uam_log(UAM_LOG_ERROR, "pch-spi", "%s: a flash of %zu bytes (4 KiB multiples up to 128 MiB)",
+                name ? name : "", len);
         return NULL;
     }
-    memcpy(s->image, image, len);
+    uint8_t *copy = malloc(len);
+    if (!copy)
+        return NULL;
+    memcpy(copy, image, len);
+    pch_spi *s = uam_device_new(m, name, sizeof(*s), &spi_ops);
+    if (!s) {
+        free(copy);
+        return NULL;
+    }
+    name = uam_brick_name(&s->dev.brick);
+    s->image = copy;
     s->len = len;
-    uam_device_init(&s->dev, &spi_ops, name);
     uam_device_init(&s->regs, &regs_ops, name);
     s->sys = sys;
     memcpy(s->jedec, jedec_id, 3);
     parse_descriptor(s);
     uint32_t bios_size = s->bios_limit - s->bios_base + 1;
     if (uam_space_map_romd(sys, name, window_top - bios_size, bios_size, &s->dev,
-                           s->image + s->bios_base, bios_size, NULL, &s->window) != UAM_OK) {
-        spi_destroy(&s->dev.brick);
-        return NULL;
-    }
+                           s->image + s->bios_base, bios_size, NULL, &s->window) != UAM_OK)
+        return NULL;   /* it stays in m, unmapped */
     uam_pci_func *f = &s->fn;
     uam_pci_func_init(f, name, vendor, device, 0x0C800000, &spi_fn_ops, s);
     uam_pci_func_bar(f, 0, PCH_SPI_BAR_SIZE, UAM_PCI_BAR_MEM, &s->regs);

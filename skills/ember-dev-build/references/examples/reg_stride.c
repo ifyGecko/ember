@@ -1,8 +1,9 @@
 /*
  * reg_stride.c - adapter that puts a byte-register device (e.g. ember's uam_uart16550)
  * behind a SoC bus that spaces its registers 1 << shift bytes apart ("reg-shift 2": one
- * 8-bit register per 32-bit word). It owns the inner device: resets, snapshots and
- * destroys it (the machine only knows the adapter).
+ * 8-bit register per 32-bit word). The inner device is a device of the same machine,
+ * which resets, saves and destroys it; the adapter only forwards accesses, and holds no
+ * state of its own.
  *
  * The bus does the lane work: the adapter implements 4-byte accesses only, so a byte
  * load from any lane of a word reaches it as that word, and the board picks the word's
@@ -10,7 +11,7 @@
  * base+3 lands in the low byte, as on the hardware.
  *
  * Ember's 16550 has this layout built in (uam_uart16550_create_cfg): use the adapter for
- * a byte-register device with no spacing option. It also shows a device owning another.
+ * a byte-register device with no spacing option. It also shows a device reaching another.
  */
 #include <stdlib.h>
 
@@ -50,64 +51,25 @@ static uam_status rs_write_masked(uam_device *d, uint64_t off, unsigned size, ui
     return rs_write(d, off, size, v);
 }
 
-static void rs_reset(uam_brick *brick, uam_reset_kind kind)
-{
-    reg_stride *r = to_rs(uam_device_of(brick));
-    if (r->inner->brick.type->reset)
-        r->inner->brick.type->reset(&r->inner->brick, kind);
-}
-
-static void rs_destroy(uam_brick *brick)
-{
-    uam_device *d = uam_device_of(brick);
-    reg_stride *r = to_rs(d);
-    r->inner->brick.type->destroy(&r->inner->brick);
-    free(r);
-}
-
-/* Snapshots: the adapter holds no state of its own; the inner device it owns (and the
- * machine never sees) saves and restores through it. */
-static void rs_save(uam_brick *brick, uam_state_writer *w)
-{
-    uam_device *d = uam_device_of(brick);
-    reg_stride *r = to_rs(d);
-    if (r->inner->brick.type->save)
-        r->inner->brick.type->save(&r->inner->brick, w);
-}
-
-static void rs_restore(uam_brick *brick, uam_state_reader *rd)
-{
-    uam_device *d = uam_device_of(brick);
-    reg_stride *r = to_rs(d);
-    if (r->inner->brick.type->restore)
-        r->inner->brick.type->restore(&r->inner->brick, rd);
-}
+static void rs_destroy(uam_brick *brick) { free(to_rs(uam_device_of(brick))); }
 
 static const uam_device_ops reg_stride_ops = {
-    .brick = { .kind = UAM_KIND_DEVICE, .type = "reg-stride", .reset = rs_reset,
-               .save = rs_save, .restore = rs_restore, .destroy = rs_destroy },
+    .brick = { .kind = UAM_KIND_DEVICE, .type = "reg-stride", .flags = UAM_BRICK_STATELESS,
+               .destroy = rs_destroy },
     .impl_min = 4, .impl_max = 4, .read = rs_read, .write = rs_write,
     .write_masked = rs_write_masked,
 };
 
-uam_device *reg_stride_create(const char *name, uam_device *inner, unsigned shift)
+uam_device *reg_stride_create(uam_machine *m, const char *name, uam_device *inner, unsigned shift)
 {
-    if (!inner)
-        return NULL;
-    reg_stride *r = shift >= 2 ? calloc(1, sizeof(*r)) : NULL;
-    /* rs_save/rs_restore stand in for the inner device: it must take part in snapshots */
-    if (r && !(inner->brick.type->save && inner->brick.type->restore)
-          && !(inner->brick.type->flags & UAM_BRICK_STATELESS)) {
-        uam_log(UAM_LOG_ERROR, "reg-stride", "%s: inner %s has no save/restore", name,
-                inner->brick.type->type);
-        free(r);
-        r = NULL;
-    }
-    if (!r) {
-        inner->brick.type->destroy(&inner->brick);
+    if (!inner || shift < 2) {
+        uam_log(UAM_LOG_ERROR, "reg-stride", "%s: %s", name ? name : "",
+                inner ? "a shift of 2 or more" : "no inner device");
         return NULL;
     }
-    uam_device_init(&r->dev, &reg_stride_ops, name);
+    reg_stride *r = uam_device_new(m, name, sizeof(*r), &reg_stride_ops);
+    if (!r)
+        return NULL;
     r->inner = inner;
     r->shift = shift;
     return &r->dev;

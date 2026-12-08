@@ -10,6 +10,7 @@
 #include "uam/dev/unknown_mmio.h"
 #include "uam/loader.h"
 #include "uam/machine.h"
+#include "uam/world.h"
 
 #include "uam/dev/test_finisher.h"
 #include "uam/dev/uart16550.h"
@@ -68,26 +69,21 @@ static uam_status uart_input(void *ctx, uam_machine *m, const uint8_t *data, siz
     return UAM_OK;
 }
 
+/* Maps a device just created in m (NULL: its creation failed, the reason logged). */
 static uam_status attach(uam_machine *m, uam_device *dev, uint64_t base, uint64_t size)
 {
     if (!dev)
-        return UAM_ERR_NOMEM;
-    uam_status st = uam_machine_add_device(m, dev);
-    if (st != UAM_OK)
-        return st;
-    return uam_space_map_device(uam_machine_space(m), dev->brick.name, base, size, dev);
+        return UAM_ERR_INVALID;
+    return uam_space_map_device(uam_machine_space(m), uam_brick_name(&dev->brick), base, size, dev);
 }
 
 static uam_status map_windows(uam_machine *m)
 {
     for (const struct board_window *w = board_windows; w->name; w++) {
-        uam_device *u = uam_unimp_create(w->name, w->base);
+        uam_device *u = uam_unimp_create(m, w->name, w->base);
         if (!u)
-            return UAM_ERR_NOMEM;
-        uam_status st = uam_machine_add_device(m, u);
-        if (st != UAM_OK)
-            return st;
-        st = uam_space_map_device_ex(uam_machine_space(m), w->name, w->base, w->size, u,
+            return UAM_ERR_INVALID;
+        uam_status st = uam_space_map_device_ex(uam_machine_space(m), w->name, w->base, w->size, u,
                                      &(uam_map_attrs){ .prio = UAM_PRIO_BACKGROUND });
         if (st != UAM_OK)
             return st;
@@ -150,9 +146,12 @@ static void board_fini(uam_machine *m)
     uam_machine_set_board_data(m, NULL, NULL);
 }
 
-static uam_status build(uam_machine *m, const uam_board_config *cfg)
+static uam_status build(uam_world *w, const uam_board_config *cfg)
 {
-    uam_status st = uam_machine_init(m, &uam_isa_mips32be);
+    uam_machine *m = uam_machine_new(w, "main");
+    if (!m)
+        return UAM_ERR_NOMEM;
+    uam_status st = uam_machine_add_harts(m, &uam_isa_mips32be, 1);
     if (st != UAM_OK)
         return st;
     uam_machine_set_board_name(m, "testbrd");
@@ -174,33 +173,29 @@ static uam_status build(uam_machine *m, const uam_board_config *cfg)
         return st;
 
     bool con_soc = uam_board_config_option(cfg, "con") && !strcmp(uam_board_config_option(cfg, "con"), "soc");
-    uam_device *u16 = uam_uart16550_create_unplaced("uart1.inner", con_soc ? NULL : cfg->console);
-    uam_device *uart1 = reg_stride_create("uart1", u16, 2);
+    uam_device *u16 = uam_uart16550_create(m, "uart1.inner", con_soc ? NULL : cfg->console);
+    uam_device *uart1 = reg_stride_create(m, "uart1", u16, 2);
     if (!uart1)
-        return UAM_ERR_NOMEM;
-    if ((st = uam_machine_add_device(m, uart1)) != UAM_OK)
-        return st;
+        return UAM_ERR_INVALID;
     if ((st = uam_space_map_device_ex(space, "uart1", 0x18020000, 8 << 2, uart1,
                                       &(uam_map_attrs){ .endian = UAM_ACC_BE })) != UAM_OK)
         return st;
-    uam_device *uart = soc_uart_create("uart0", con_soc ? cfg->console : NULL);
-    uam_device *timer = soc_timer_create("timer", uam_machine_clock(m), 4);
-    uam_device *intc = soc_intc_create("intc");
-    uam_device *rst = soc_reset_create("rst");
+    uam_device *uart = soc_uart_create(m, "uart0", con_soc ? cfg->console : NULL);
+    uam_device *timer = soc_timer_create(m, "timer", 4);
+    uam_device *intc = soc_intc_create(m, "intc");
+    uam_device *rst = soc_reset_create(m, "rst");
     if ((st = attach(m, uart, 0x18030000, SOC_UART_SIZE)) != UAM_OK
         || (st = attach(m, timer, 0x18040000, SOC_TIMER_SIZE)) != UAM_OK
         || (st = attach(m, intc, 0x18050000, SOC_INTC_SIZE)) != UAM_OK
         || (st = attach(m, rst, 0x18060000, SOC_RESET_SIZE)) != UAM_OK
-        || (st = attach(m, uam_test_finisher_create_unplaced("test", uam_machine_stop_cb, m), 0x1fd00010, 0x10)) != UAM_OK
+        || (st = attach(m, uam_test_finisher_create(m, "test", uam_machine_stop_cb, m), 0x1fd00010, 0x10)) != UAM_OK
         || (st = uam_machine_add_input(m, "uart0", uart_input, uart)) != UAM_OK)
         return st;
     /* 64 KiB NOR flash at phys 0x1f000000 (4 KiB sectors), mirrored once above itself. */
-    uam_device *fl = nor_flash_create("flash", space, 0x1000, 0x000122a8);
+    uam_device *fl = nor_flash_create(m, "flash", space, 0x1000, 0x000122a8);
     uam_region *flash;
     if (!fl)
-        return UAM_ERR_NOMEM;
-    if ((st = uam_machine_add_device(m, fl)) != UAM_OK)
-        return st;
+        return UAM_ERR_INVALID;
     if ((st = uam_space_map_romd(space, "flash", 0x1f000000, 0x10000, fl, NULL, 0, NULL, &flash)) != UAM_OK
         || (st = uam_space_map_alias(space, "flash.mirror", 0x1f010000, 0x10000, flash, 0, NULL)) != UAM_OK)
         return st;
@@ -213,13 +208,11 @@ static uam_status build(uam_machine *m, const uam_board_config *cfg)
 
     /* Addresses no window covers: fault (default, like a bus error) or log (--unknown-mmio). */
     if (cfg->unknown_mmio != UAM_UNKNOWN_FAULT) {
-        uam_device *um = uam_unknown_mmio_create_unplaced(
-            "unknown-mmio", cfg->unknown_mmio == UAM_UNKNOWN_ECHO ? UAM_UNKNOWN_POLICY_ECHO
-                                                                  : UAM_UNKNOWN_POLICY_ZERO);
+        uam_device *um = uam_unknown_mmio_create(
+            m, "unknown-mmio", cfg->unknown_mmio == UAM_UNKNOWN_ECHO ? UAM_UNKNOWN_POLICY_ECHO
+                                                                     : UAM_UNKNOWN_POLICY_ZERO);
         if (!um)
-            return UAM_ERR_NOMEM;
-        if ((st = uam_machine_add_device(m, um)) != UAM_OK)
-            return st;
+            return UAM_ERR_INVALID;
         uam_space_set_unmapped(space, um);
     }
 
@@ -243,5 +236,5 @@ static uam_status build(uam_machine *m, const uam_board_config *cfg)
 const uam_board testbrd_board = {
     .name = "testbrd",
     .description = "testbrd firmware emulation (mips32be)",
-    .build_machine = build,
+    .build = build,
 };

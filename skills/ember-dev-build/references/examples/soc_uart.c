@@ -173,12 +173,11 @@ static void uart_receive(void *ctx, const uint8_t *buf, size_t len)
     update_irq(s);
 }
 
-uam_device *soc_uart_create(const char *name, uam_chardev *cd)
+uam_device *soc_uart_create(uam_machine *m, const char *name, uam_chardev *cd)
 {
-    soc_uart *s = calloc(1, sizeof(*s));
+    soc_uart *s = uam_device_new(m, name, sizeof(*s), &soc_uart_ops);
     if (!s)
         return NULL;
-    uam_device_init(&s->dev, &soc_uart_ops, name);
     s->cd = cd;
     uam_signal_init(&s->irq);
     uam_chardev_set_frontend(cd, uart_can_receive, uart_receive, s);

@@ -25,6 +25,7 @@
 #include "uam/space.h"
 #include "uam/dev/pci.h"
 #include "uam/device.h"
+#include "uam/machine.h"
 
 #define Q35_MCH_DID 0x29C0u
 
@@ -42,6 +43,8 @@ typedef struct q35_mch_config {
     void        *smram_ctx;
 } q35_mch_config;
 
-uam_device *q35_mch_create(const char *name, const q35_mch_config *cfg);
+/* The host bridge, created in m and registered on cfg->pci as 00:00.0. NULL with the reason
+ * logged. */
+uam_device *q35_mch_create(uam_machine *m, const char *name, const q35_mch_config *cfg);
 
 #endif
