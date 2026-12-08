@@ -18,6 +18,9 @@
  * reads its number in MPIDR.Aff0; each has its own generic timer (its PPIs) and
  * GIC CPU interface (banked at the same address), and they interrupt each other
  * with SGIs. SPIs reach the processors their ITARGETSR byte names.
+ *
+ * The board places and records; the caller seals the world, which maps the devices,
+ * connects the lines and resets the machine (uam/world.h).
  */
 #include <stdlib.h>
 
@@ -94,18 +97,19 @@ static uam_status arm_ref_build_isa(uam_world *w, const uam_board_config *cfg, c
     if (!uart || !test || !gic)
         return UAM_ERR_INVALID;
     uam_device *gicc = uam_gic_cpu_iface(gic);
-    if ((st = uam_space_map_device(space, "uart0", ARM_UART_BASE, 8, uart)) != UAM_OK
-        || (st = uam_space_map_device(space, "test", ARM_TEST_BASE, 0x10, test)) != UAM_OK
-        || (st = uam_space_map_device(space, "gicd", ARM_GICD_BASE, UAM_GIC_DIST_SIZE, gic)) != UAM_OK
-        || (st = uam_space_map_device(space, "gicc", ARM_GICC_BASE, UAM_GIC_CPU_SIZE, gicc)) != UAM_OK)
+    if ((st = uam_space_map_device(space, uart, ARM_UART_BASE, 8, NULL)) != UAM_OK
+        || (st = uam_space_map_device(space, test, ARM_TEST_BASE, 0x10, NULL)) != UAM_OK
+        || (st = uam_space_map_device(space, gic, ARM_GICD_BASE, UAM_GIC_DIST_SIZE, NULL)) != UAM_OK
+        || (st = uam_space_map_device(space, gicc, ARM_GICC_BASE, UAM_GIC_CPU_SIZE, NULL)) != UAM_OK
+        || (st = uam_connect(uart, uam_uart16550_irq_line(uart), uam_gic_input, gic,
+                             ARM_UART_SPI)) != UAM_OK)
         return st;
-
-    uam_signal_connect(uam_uart16550_irq_line(uart), uam_gic_input, gic, ARM_UART_SPI);
     for (unsigned i = 0; i < ncpu; i++) {
         uam_hart *hart = uam_machine_hart(m, i);
         routes[i] = (timer_route){ gic, i };
-        uam_signal_connect(uam_gic_cpu_irq_line(gic, i), uam_cpu_irq_sink, hart, UAM_ARM_IRQ);
-        if ((st = uam_arm_set_timer_sink(hart, timer_to_gic, &routes[i])) != UAM_OK)
+        if ((st = uam_connect(gic, uam_gic_cpu_irq_line(gic, i), uam_cpu_irq_sink, hart,
+                              UAM_ARM_IRQ)) != UAM_OK
+            || (st = uam_arm_set_timer_sink(hart, timer_to_gic, &routes[i])) != UAM_OK)
             return st;
     }
     if ((st = uam_board_add_uart_input(m, "uart0", uart)) != UAM_OK)
@@ -117,10 +121,8 @@ static uam_status arm_ref_build_isa(uam_world *w, const uam_board_config *cfg, c
                                                                      : UAM_UNKNOWN_POLICY_ZERO);
         if (!um)
             return UAM_ERR_INVALID;
-        uam_space_set_unmapped(space, um);
+        return uam_space_set_unmapped(space, um);
     }
-
-    uam_machine_reset(m, uam_machine_reset_pc(m));
     return UAM_OK;
 }
 
