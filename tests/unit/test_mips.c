@@ -308,7 +308,7 @@ static void test_models(void)
     EQ64((sysr(m, CP0_CONFIG1) >> 25) & 0x3F, 63, "Config1.MMUSize 63");
     CHECK(uam_mips_swint_line(uam_machine_hart(m, 0), 2) == NULL, "two software interrupt lines");
     /* each processor's number in EBase.CPUNum */
-    CHECK(uam_machine_add_cpus(m, 1) == UAM_OK, "a second processor");
+    CHECK(uam_machine_add_harts(m, &uam_isa_mips32be, 1) == UAM_OK, "a second processor");
     uam_machine_reset(m, CODE);
     uint64_t v = 0;
     uam_cpu *c1 = uam_machine_cpu(m, 1);

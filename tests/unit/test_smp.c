@@ -1,5 +1,5 @@
 /*
- * test_smp.c - Observers on a multiprocessor machine (uam_machine_add_cpus).
+ * test_smp.c - Observers on a multiprocessor machine (uam_machine_add_harts).
  *
  * Two RV32 harts run different loops (they branch on mhartid). The machine-level
  * observers (machine.h) must see both: PC hooks report the hart that arrived, the
@@ -63,7 +63,7 @@ static uam_machine *build(backend bk, uint32_t quantum)
         exit(1);
     uam_machine_set_board_name(m, "smp-test");
     CHECK(uam_bus_map_ram(uam_machine_bus(m), "ram", 0, 1u << 20) == UAM_OK, "map ram");
-    CHECK(uam_machine_add_cpus(m, 1) == UAM_OK, "second hart");
+    CHECK(uam_machine_add_harts(m, &uam_isa_rv32, 1) == UAM_OK, "second hart");
     const uam_region *ram = uam_bus_region(uam_machine_bus(m), "ram");
     for (size_t i = 0; i < UAM_ARRAY_LEN(prog); i++)
         memcpy(ram->host + BASE + 4 * i, &prog[i], 4);

@@ -1369,7 +1369,7 @@ static void test_smm_view_smp(void)
     CHECK(m, "machine init");
     CHECK(uam_bus_map_ram(uam_machine_bus(m), "ram", 0, RAM_SIZE) == UAM_OK, "RAM");
     CHECK(uam_bus_map_ram(uam_machine_bus(m), "smram", VIEW + 0x200000, 0x100000) == UAM_OK, "SMRAM in the view");
-    CHECK(uam_machine_add_cpus(m, 1) == UAM_OK, "a second processor");
+    CHECK(uam_machine_add_harts(m, &uam_isa_x86_64, 1) == UAM_OK, "a second processor");
     uam_machine_reset(m, CODE);
     uam_cpu *c0 = uam_machine_cpu(m, 0), *c1 = uam_machine_cpu(m, 1);
     CHECK(c0 && c1, "two processors");

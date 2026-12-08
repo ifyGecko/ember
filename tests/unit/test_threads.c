@@ -185,7 +185,7 @@ static uam_machine *ppc_machine(int idx)
     uam_machine *m = tm_new(&uam_isa_ppc32);
     CHECK(m, "ppc: init");
     CHECK(uam_bus_map_ram(uam_machine_bus(m), "ram", 0, 1u << 20) == UAM_OK, "ppc: ram");
-    CHECK(uam_machine_add_cpus(m, 1) == UAM_OK, "ppc: a second processor");
+    CHECK(uam_machine_add_harts(m, &uam_isa_ppc32, 1) == UAM_OK, "ppc: a second processor");
     jit_on(m);
     for (uint32_t v = 0x100; v <= 0x1F00; v += 0x100)
         load(m, v, &(uint32_t){ 0x48000000u }, 1, true);   /* b . */

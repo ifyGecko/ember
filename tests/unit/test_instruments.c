@@ -454,7 +454,7 @@ static void test_machine_ids(void)
 {
     uam_machine *m = tm_new(&uam_isa_rv32);
     CHECK(m, "rv32 init");
-    CHECK(uam_machine_add_cpus(m, 1) == UAM_OK, "a second processor");
+    CHECK(uam_machine_add_harts(m, &uam_isa_rv32, 1) == UAM_OK, "a second processor");
     uam_exec *x0 = uam_machine_exec(m, 0), *x1 = uam_machine_exec(m, 1);
     hook h = { .name = 'h', .remove_id = -1 };
     int own0 = uam_exec_add_exc_hook(x0, exc_fn, &h);

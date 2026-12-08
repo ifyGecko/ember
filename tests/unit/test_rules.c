@@ -107,7 +107,7 @@ static uam_machine *build(bool jit, unsigned more_cpus)
     uam_machine_set_board_name(m, "rules-test");
     CHECK(uam_bus_map_ram(uam_machine_bus(m), "ram", 0, 1u << 20) == UAM_OK, "map ram");
     if (more_cpus)
-        CHECK(uam_machine_add_cpus(m, more_cpus) == UAM_OK, "more processors");
+        CHECK(uam_machine_add_harts(m, &uam_isa_rv32, more_cpus) == UAM_OK, "more processors");
     const uint32_t p[] = {
         LUI(RSP, 0x8), LUI(RT0, 0x10), SW(RT0, 0, RSP), ADDI(RT1, RZ, 0x55), SW(RT1, 4, RSP),
         LW(RT2, 0, RSP), LW(RT3, 0, RT2), LW(RT4, 4, RSP), BNE(RT3, RT4, 0x20, WAIT),
