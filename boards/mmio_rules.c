@@ -1,5 +1,6 @@
 /*
  * mmio_rules.c - Per-register stubs for any board (uam_board_add_mmio_rules, uam/boards.h).
+ * Each stub is placed at once and its mapping recorded: sealing maps it (uam/world.h).
  */
 #include <stdio.h>
 
@@ -24,8 +25,8 @@ uam_status uam_board_add_mmio_rules(uam_machine *m, const uam_mmio_rule *rules, 
         const uam_isa *isa = uam_hart_isa(uam_machine_hart(m, 0));
         const uam_map_attrs attrs = { .prio = UAM_PRIO_STUB + (int)i,
                                       .endian = isa->default_endian };
-        uam_status st = uam_space_map_device_ex(uam_machine_space(m), uam_brick_name(&d->brick),
-                                                rules[i].addr, rules[i].size, d, &attrs);
+        uam_status st = uam_space_map_device(uam_machine_space(m), d, rules[i].addr,
+                                             rules[i].size, &attrs);
         if (st != UAM_OK)
             return st;
     }
