@@ -27,8 +27,9 @@ uam_status uam_z80_configure(uam_hart *hart, const uam_z80_config *cfg)
     uam_cpu *cpu = uam_hart_cpu(hart);
     if (!cpu || !uam_z80_is(cpu->isa) || !cpu->isa_state || !cfg)
         return UAM_ERR_INVALID;
-    if (uam_cpu_model_check(cpu, "uam_z80_configure") != UAM_OK)
-        return UAM_ERR_INVALID;
+    uam_status model = uam_cpu_model_check(cpu, "uam_z80_configure");
+    if (model != UAM_OK)
+        return model;
     z80_st(cpu)->cfg = *cfg;
     return UAM_OK;
 }
@@ -49,8 +50,9 @@ uam_status uam_z80_set_io_decode(uam_hart *hart, uint16_t mask)
     uam_cpu *cpu = uam_hart_cpu(hart);
     if (!z80_model(cpu))
         return UAM_ERR_INVALID;
-    if (uam_cpu_model_check(cpu, "uam_z80_set_io_decode") != UAM_OK)
-        return UAM_ERR_INVALID;
+    uam_status model = uam_cpu_model_check(cpu, "uam_z80_set_io_decode");
+    if (model != UAM_OK)
+        return model;
     z80_st(cpu)->io_mask = mask;
     return UAM_OK;
 }

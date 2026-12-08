@@ -50,8 +50,9 @@ uam_status uam_pic_configure(uam_hart *hart, const uam_pic_config *cfg)
         return UAM_ERR_INVALID;
     if (cfg->core != UAM_PIC18 && (cfg->features & UAM_PIC_F_XINST))
         return UAM_ERR_INVALID;
-    if (uam_cpu_model_check(cpu, "uam_pic_configure") != UAM_OK)
-        return UAM_ERR_INVALID;
+    uam_status model = uam_cpu_model_check(cpu, "uam_pic_configure");
+    if (model != UAM_OK)
+        return model;
     pic_st(cpu)->cfg = *cfg;
     return UAM_OK;
 }

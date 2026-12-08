@@ -51,8 +51,9 @@ uam_status uam_avr_configure(uam_hart *hart, const uam_avr_config *cfg)
         || (cfg->vector_size != 2 && cfg->vector_size != 4) || cfg->flash_size < 2
         || cfg->flash_size > (8u << 20))
         return UAM_ERR_INVALID;
-    if (uam_cpu_model_check(cpu, "uam_avr_configure") != UAM_OK)
-        return UAM_ERR_INVALID;
+    uam_status model = uam_cpu_model_check(cpu, "uam_avr_configure");
+    if (model != UAM_OK)
+        return model;
     avr_st(cpu)->cfg = *cfg;
     return UAM_OK;
 }

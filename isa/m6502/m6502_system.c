@@ -39,8 +39,9 @@ uam_status uam_m6502_configure(uam_hart *hart, const uam_m6502_config *cfg)
     if (!cpu || !uam_m6502_is(cpu->isa) || !cpu->isa_state || !cfg
         || (!cfg->cmos && (cfg->bitops || cfg->wai_stp)))
         return UAM_ERR_INVALID;
-    if (uam_cpu_model_check(cpu, "uam_m6502_configure") != UAM_OK)
-        return UAM_ERR_INVALID;
+    uam_status model = uam_cpu_model_check(cpu, "uam_m6502_configure");
+    if (model != UAM_OK)
+        return model;
     m6502_st(cpu)->cfg = *cfg;
     return UAM_OK;
 }

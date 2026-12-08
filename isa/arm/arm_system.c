@@ -70,6 +70,9 @@ uam_status uam_arm_configure(uam_hart *hart, const uam_arm_config *cfg)
     uam_cpu *cpu = uam_hart_cpu(hart);
     if (!cpu || !cfg || !uam_arm_is(cpu->isa) || !cpu->isa_state)
         return UAM_ERR_INVALID;
+    uam_status st = uam_cpu_model_check(cpu, "uam_arm_configure");
+    if (st != UAM_OK)
+        return st;
     arm_st(cpu)->cfg = *cfg;
     return UAM_OK;
 }
