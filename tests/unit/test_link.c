@@ -856,7 +856,8 @@ static void pnode_build(pnode *pn, uam_world *w, const char *name, bool first, i
     if (!pn->dev)
         exit(1);
     pn->dev->m = pn->m;
-    CHECK(uam_bus_map_mmio(uam_machine_bus(pn->m), "ping", PING_DEV, 0x1000, &pn->dev->dev) == UAM_OK, "map");
+    CHECK(uam_space_map_device(uam_machine_space(pn->m), &pn->dev->dev, PING_DEV, 0x1000, NULL)
+          == UAM_OK, "map");
     uint32_t prog[11];
     ping_program(prog, first, rounds);
     memcpy(uam_bus_region(uam_machine_bus(pn->m), "ram")->host + 0x1000, prog, sizeof(prog));

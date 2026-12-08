@@ -164,7 +164,7 @@ static uam_machine *machine_for(const prog *p, backend bk)
             b[k] = (uint8_t)(p->be ? p->w[i] >> (24 - 8 * k) : p->w[i] >> (8 * k));
         uam_bus_load_bytes(uam_machine_bus(m), p->phys + 4 * i, b, 4);
     }
-    uam_machine_reset(m, p->base);
+    tm_seal_at(m, p->base);
     if (bk != BK_INTERP)
         CHECK(uam_exec_enable_jit(uam_machine_exec(m, 0)), "jit");
     uam_machine_exec(m, 0)->chain = bk == BK_JIT;
@@ -797,8 +797,7 @@ static void test_heap_actions(void)
 /* The heap's blocks follow a snapshot: what a fuzz harness's restore relies on. */
 static void test_heap_snapshot(void)
 {
-    uam_machine *m = heap_machine();
-    uam_machine_reset(m, 0x1000);
+    uam_machine *m = tm_seal_at(heap_machine(), 0x1000);
     uam_heap *h = heap_for(m, 4096, UAM_GUARD_STOP, NULL);
     if (!h) {
         tm_free(m);

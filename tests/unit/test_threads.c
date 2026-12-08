@@ -159,7 +159,7 @@ static uint64_t xtensa_work(int idx)
     CHECK(m, "xtensa: init");
     CHECK(uam_bus_map_ram(uam_machine_bus(m), "ram", XT_RAM, 1u << 20) == UAM_OK, "xtensa: ram");
     jit_on(m);
-    uam_machine_reset(m, XT_CODE);
+    tm_seal_at(m, XT_CODE);
     const uam_xtensa_config *cfg = uam_xtensa_config_of(uam_machine_hart(m, 0));
     for (unsigned v = 0; v < UAM_XT_VEC__COUNT; v++) {
         const uint32_t a = cfg->vecbase + cfg->vec[v];
@@ -197,7 +197,7 @@ static uam_machine *ppc_machine(int idx)
         0x48000000u,                         /* b . (PPC_CODE + 0x10) */
     };
     load(m, PPC_CODE, p, UAM_ARRAY_LEN(p), true);
-    uam_machine_reset(m, PPC_CODE);
+    tm_seal_at(m, PPC_CODE);
     return m;
 }
 
@@ -261,8 +261,9 @@ static uam_machine *rv_machine(int idx)
     const uint32_t p[] = { RV_ADDI(RA0, RA0, 1 + idx), RV_ADDI(RT5, RT5, 3), RV_J(8, 0) };
     load(m, 0, p, UAM_ARRAY_LEN(p), false);
     jit_on(m);
-    uam_machine_reset(m, 0);
+    tm_seal_at(m, 0);
     return m;
+
 }
 
 #define ARENA      0x10000u

@@ -231,7 +231,8 @@ static tickdev *build(uam_machine **out, mode md)
         exit(1);
     t->sched = uam_machine_sched(m);
     uam_timer_init(&t->timer, tick_fire, t);
-    CHECK(uam_bus_map_mmio(uam_machine_bus(m), "tick", TICK_PHYS, 0x100, &t->dev) == UAM_OK, "map tick");
+    CHECK(uam_space_map_device(uam_machine_space(m), &t->dev, TICK_PHYS, 0x100, NULL) == UAM_OK,
+          "map tick");
 
     const uint32_t B = 0x80000000u, LOOP = B + 0x1C, SKIP = B + 0x54;
     const uint32_t main_prog[] = {
@@ -262,7 +263,7 @@ static tickdev *build(uam_machine **out, mode md)
     };
     put_prog(m, 0x180, handler, UAM_ARRAY_LEN(handler));
 
-    uam_machine_reset(m, 0x80000000u);
+    tm_seal_at(m, 0x80000000u);
     uam_cpu *c = uam_machine_cpu(m, 0);
     c->isa->sysreg_write(c, CP0(12, 0), (1u << 15) | 1u);   /* IM7 | IE */
     c->isa->sysreg_write(c, CP0(11, 0), 500);              /* Compare */
@@ -529,7 +530,7 @@ static void test_store_to_new_code_page(void)
             exit(1);
         CHECK(uam_bus_map_ram(uam_machine_bus(m), "ram", 0, 1 << 20) == UAM_OK, "map ram");
         put_prog(m, p & 0x1FFFFFFFu, prog, UAM_ARRAY_LEN(prog));
-        uam_machine_reset(m, p);
+        tm_seal_at(m, p);
         if (md != INTERP)
             CHECK(uam_exec_enable_jit(uam_machine_exec(m, 0)), "jit");
         uam_machine_exec(m, 0)->chain = md == JIT_CHAIN;
@@ -575,7 +576,7 @@ static void test_async_stop(void)
         const uint32_t B = 0x80000000u;
         const uint32_t prog[] = { ADDIU(T0, T0, 1), BEQ(ZERO, ZERO, B + 4, B), ADDIU(T1, T1, 3) };
         put_prog(m, 0, prog, UAM_ARRAY_LEN(prog));
-        uam_machine_reset(m, B);
+        tm_seal_at(m, B);
         if (md != INTERP) {
             CHECK(uam_exec_enable_jit(uam_machine_exec(m, 0)), "jit available");
             uam_machine_exec(m, 0)->chain = md >= JIT_CHAIN;

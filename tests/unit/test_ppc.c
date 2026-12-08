@@ -82,7 +82,7 @@ static uam_machine *ppc_machine(const uam_ppc_config *cfg, uint32_t msr)
     for (uint32_t v = 0x100; v <= 0xD00; v += 0x100)
         put32(m, v, B_SELF);
     put32(m, 0x1000, B_SELF);
-    uam_machine_reset(m, 0x1000);
+    tm_seal_at(m, 0x1000);
     sysw(m, SR_MSR, msr);
     return m;
 }
@@ -340,7 +340,7 @@ static void test_config(void)
     CHECK(uam_bus_map_ram(uam_machine_bus(m), "ram", 0, 1 << 20) == UAM_OK, "ram");
     CHECK(uam_ppc_configure(uam_machine_hart(m, 0), &c) == UAM_OK, "configure");
     put32(m, 0x1000, B_SELF);
-    uam_machine_reset(m, 0x1000);
+    tm_seal_at(m, 0x1000);
     EQ64(sysr(m, SR_MSR) & MSR_IP, 0, "reset_ip = false");
     run(m, 400);
     uint32_t tb = sysr(m, 268);
@@ -378,7 +378,7 @@ static uam_machine *booke_machine(const uam_ppc_config *cfg, uint32_t msr)
     for (uint32_t v = 0x100; v <= 0x1000; v += 0x100)
         put32(m, v, B_SELF);
     put32(m, 0x2000, B_SELF);
-    uam_machine_reset(m, 0x2000);
+    tm_seal_at(m, 0x2000);
     const uam_ppc_tlbe ram = { .valid = true, .size_log2 = 20, .epn = 0, .rpn = 0, .perm = 0x3F };
     CHECK(uam_ppc_tlb_write(uam_machine_hart(m, 0), 1, 1, &ram) == UAM_OK, "map RAM");
     sysw(m, IVPR, 0);
@@ -592,7 +592,7 @@ static void test_mode_switch(bool jit)
     CHECK(uam_bus_map_ram(uam_machine_bus(m), "ram", 0, 1 << 20) == UAM_OK, "map ram");
     for (uint32_t v = 0x100; v <= 0xD00; v += 0x100)
         put32(m, v, B_SELF);
-    uam_machine_reset(m, 0x1000);
+    tm_seal_at(m, 0x1000);
     sysw(m, 536, 0x00040000u | 0x3u);   /* DBAT0: EA 0x40000 (128 KiB), Vs and Vp ... */
     sysw(m, 537, 0x00080000u | 0x2u);   /* ... -> 0x80000, read/write */
     sysw(m, 538, 0x00060000u | 0x2u);   /* DBAT1: EA 0x60000, Vs only, identity, read/write */
@@ -678,7 +678,7 @@ static void test_booke_mode_switch(bool jit)
     CHECK(uam_ppc_configure(uam_machine_hart(m, 0), &uam_ppc_booke_ref) == UAM_OK, "configure");
     for (uint32_t v = 0x100; v <= 0x1000; v += 0x100)
         put32(m, v, B_SELF);
-    uam_machine_reset(m, 0x2000);
+    tm_seal_at(m, 0x2000);
     const uam_ppc_tlbe ram = { .valid = true, .size_log2 = 20, .epn = 0, .rpn = 0, .perm = 0x3F };
     const uam_ppc_tlbe ds1 = { .valid = true, .ts = 1, .size_log2 = 12, .epn = 0x40000,
                                .rpn = 0x80000, .perm = 0x3F };

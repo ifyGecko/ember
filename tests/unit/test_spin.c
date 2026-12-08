@@ -219,7 +219,8 @@ static flagdev *build(uam_machine **out, guest g, mode md)
     f->endian = g == MIPS ? UAM_ACC_BE : UAM_ACC_LE;
     uam_timer_init(&f->timer, flag_fire, f);
     const uint32_t dev_pa = g == MIPS ? 0x1F000000u : 0x20000000u;
-    CHECK(uam_bus_map_mmio(uam_machine_bus(m), "flag", dev_pa, 0x100, &f->dev) == UAM_OK, "map flag");
+    CHECK(uam_space_map_device(uam_machine_space(m), &f->dev, dev_pa, 0x100, NULL) == UAM_OK,
+          "map flag");
 
     if (g == RV32) {
         const uint32_t p[] = {
@@ -233,7 +234,7 @@ static flagdev *build(uam_machine **out, guest g, mode md)
             ADDI(RS2, RT5, 0), ADDI(RT6, RZ, 0), RJ(0x48, LOOP),
         };
         put_words(m, 0, p, UAM_ARRAY_LEN(p), false);
-        uam_machine_reset(m, 0);
+        tm_seal_at(m, 0);
     } else {
         const uint32_t B = 0x80000000u;
         const uint32_t p[] = {
@@ -253,7 +254,7 @@ static flagdev *build(uam_machine **out, guest g, mode md)
             MFC0(K1, 9), ADDIU(K1, K1, 700), MTC0(K1, 11), ERET,
         };
         put_words(m, 0x180, h, UAM_ARRAY_LEN(h), true);
-        uam_machine_reset(m, B);
+        tm_seal_at(m, B);
         uam_cpu *c = uam_machine_cpu(m, 0);
         c->isa->sysreg_write(c, CP0(12, 0), (1u << 15) | 1u);   /* IM7 | IE */
         c->isa->sysreg_write(c, CP0(11, 0), 900);              /* Compare */

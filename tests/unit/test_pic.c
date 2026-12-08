@@ -96,7 +96,7 @@ static uam_machine *machine(const uam_pic_config *base, unsigned features, uint6
     hook_calls = 0;
     hook_cause = 99;
     uam_pic_set_reset_hook(uam_machine_hart(m, 0), hook, NULL);
-    uam_machine_reset(m, entry);
+    tm_seal_at(m, entry);
     return m;
 }
 
@@ -306,7 +306,7 @@ static void test_misc(void)
     CHECK(uam_bus_map_ram(uam_machine_bus(m), "flash", 0, 0x1000) == UAM_OK, "map");
     put16(m, 0xFFE, 0x0004);                                             /* CLRWDT */
     put16(m, 0x000, 0x0A00);                                             /* GOTO 0 */
-    uam_machine_reset(m, 0xFFE);
+    tm_seal_at(m, 0xFFE);
     step(m, 2);
     EQ64(uam_machine_cpu(m, 0)->pc, 0, "baseline: the PC wraps from the last word to 0");
     tm_free(m);

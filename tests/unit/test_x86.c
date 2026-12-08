@@ -163,7 +163,7 @@ static uam_machine *machine(plat *p, bool jit)
                                                             .wrmsr = p_wrmsr, .smm_changed = p_smm,
                                                             .cpuid = p_cpuid });
     }
-    uam_machine_reset(m, CODE);
+    tm_seal_at(m, CODE);
     for (unsigned v = 0; v < 256; v++) {
         wr(m, handler(v), 2, 0xFEEB);            /* jmp $ */
         wr(m, 4 * v, 4, handler(v));            /* IVT: 0000:handler */
@@ -1370,7 +1370,7 @@ static void test_smm_view_smp(void)
     CHECK(uam_bus_map_ram(uam_machine_bus(m), "ram", 0, RAM_SIZE) == UAM_OK, "RAM");
     CHECK(uam_bus_map_ram(uam_machine_bus(m), "smram", VIEW + 0x200000, 0x100000) == UAM_OK, "SMRAM in the view");
     CHECK(uam_machine_add_harts(m, &uam_isa_x86_64, 1) == UAM_OK, "a second processor");
-    uam_machine_reset(m, CODE);
+    tm_seal_at(m, CODE);
     uam_cpu *c0 = uam_machine_cpu(m, 0), *c1 = uam_machine_cpu(m, 1);
     CHECK(c0 && c1, "two processors");
     uam_x86_set_smram_window(uam_cpu_hart(c0), 1, 0x200000, 0x100000, 0);

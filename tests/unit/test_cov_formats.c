@@ -93,7 +93,7 @@ static uint8_t *run_emits(const emit *e, size_t n, uint32_t map_size, const uam_
         }
     }
     uam_exec_add_pc_hook(uam_machine_exec(m, 0), CODE_BASE + 4 * n, stop_hook, NULL);
-    uam_machine_reset(m, CODE_BASE);
+    tm_seal_at(m, CODE_BASE);
     if (backend)
         CHECK(uam_exec_enable_jit(uam_machine_exec(m, 0)), "jit");
     uam_machine_exec(m, 0)->chain = backend == 1;

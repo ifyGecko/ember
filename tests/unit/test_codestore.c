@@ -152,7 +152,7 @@ static outcome scenario(mode md)
     CHECK(uam_bus_map_ram(uam_machine_bus(m), "ram", 0, 1u << 20) == UAM_OK, "map ram");
     const uam_region *ram = uam_bus_region(uam_machine_bus(m), "ram");
     put_prog(ram->host + CODE);
-    uam_machine_reset(m, CODE);
+    tm_seal_at(m, CODE);
     if (md != INTERP) {
         CHECK(uam_exec_enable_jit(uam_machine_exec(m, 0)), "jit available");
         uam_machine_exec(m, 0)->chain = md == JIT;

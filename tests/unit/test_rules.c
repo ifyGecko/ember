@@ -115,7 +115,7 @@ static uam_machine *build(bool jit, unsigned more_cpus)
         ADDI(RA0, RA0, 1), ADDI(RT5, RT5, 1), J(0x30, COUNT),
     };
     put_words(m, 0, p, UAM_ARRAY_LEN(p), false);
-    uam_machine_reset(m, 0);
+    tm_seal_at(m, 0);
     if (jit)
         for (unsigned i = 0; i < uam_machine_ncpus(m); i++)
             CHECK(uam_exec_enable_jit(uam_machine_exec(m, i)), "jit available");
@@ -722,7 +722,8 @@ static void test_mips_be(bool jit)
     const uint32_t p[] = { 0x3C098001u /* lui r9, 0x8001 */, 0xAD290020u /* sw r9, 0x20(r9) */,
                            0x08000002u /* j 0x80000008 */, 0 /* nop */ };
     put_words(m, 0, p, UAM_ARRAY_LEN(p), true);
-    uam_machine_reset(m, 0x80000000u);
+    tm_seal_at(m, 0x80000000u);
+
     uam_cpu *c = uam_machine_cpu(m, 0);
     c->isa->sysreg_write(c, 12 * 8 + 0, 0);   /* Status.ERL off: kuseg goes through the TLB */
     if (jit)

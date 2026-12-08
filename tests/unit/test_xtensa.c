@@ -221,7 +221,7 @@ static uam_machine *machine(const uam_isa *isa, const uam_xtensa_config *cfg, bo
     CHECK(uam_bus_map_ram(uam_machine_bus(m), "ram", RAM, RAM_SIZE) == UAM_OK, "map RAM");
     if (jit)
         CHECK(uam_exec_enable_jit(uam_machine_exec(m, 0)), "JIT");
-    uam_machine_reset(m, CODE);
+    tm_seal_at(m, CODE);
     for (unsigned v = 0; v < UAM_XT_VEC__COUNT; v++)
         spin(m, cfg->vecbase + cfg->vec[v]);
     sysw(m, SR_PS, ps0(m));
@@ -300,7 +300,7 @@ static void test_models(void)
         m = tm_new(&uam_isa_xtensa);
         CHECK(m, "init");
         CHECK(uam_xtensa_configure(uam_machine_hart(m, 0), cfg) == UAM_OK, "configure %s", cfg->name);
-        uam_machine_reset(m, cfg->reset_vector);
+        tm_seal_at(m, cfg->reset_vector);
         CHECK(uam_machine_cpu(m, 0)->pc == cfg->reset_vector, "%s: at the reset vector", cfg->name);
         CHECK(sysr(m, SR_PS) == (PS_EXCM | PS_INTLEVEL), "%s: PS = EXCM, INTLEVEL 15", cfg->name);
         CHECK(sysr(m, SR_VECBASE) == cfg->vecbase, "%s: VECBASE", cfg->name);

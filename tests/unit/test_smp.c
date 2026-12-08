@@ -68,7 +68,7 @@ static uam_machine *build(backend bk, uint32_t quantum)
     for (size_t i = 0; i < UAM_ARRAY_LEN(prog); i++)
         memcpy(ram->host + BASE + 4 * i, &prog[i], 4);
     uam_machine_set_quantum(m, quantum);
-    uam_machine_reset(m, BASE);
+    tm_seal_at(m, BASE);
     if (bk != INTERP)
         CHECK(uam_exec_enable_jit(uam_machine_exec(m, 0)), "jit available");
     uam_machine_exec(m, 0)->chain = bk != JIT_NOCHAIN;

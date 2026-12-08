@@ -598,7 +598,7 @@ int main(int argc, char **argv)
         return 1;
     }
     cpu = uam_machine_cpu(m, 0);
-    uam_machine_reset(m, 0);
+    tm_seal_at(m, 0);
 
     if (!dump && !out)
         check_spots();

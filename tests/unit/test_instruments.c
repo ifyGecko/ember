@@ -55,7 +55,7 @@ static uam_machine *mips_machine(void)
     put32(m, 0x0c, 0);
     put32(m, 0x180, 0x1000FFFFu);  /* b . */
     put32(m, 0x184, 0);
-    uam_machine_reset(m, 0x80000000u);
+    tm_seal_at(m, 0x80000000u);
     uam_cpu *c = uam_machine_cpu(m, 0);
     c->isa->sysreg_write(c, 12 * 8, 1u | (1u << (8 + UAM_MIPS_IRQ_HW0)));
     return m;
