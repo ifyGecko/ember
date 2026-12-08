@@ -829,8 +829,8 @@ static const uam_device_ops rst_ops = {
     .endian = UAM_ACC_BE, .read = rst_read, .write = rst_write,
 };
 
-/* destroy is optional: a device whose memory the machine does not own (a parent-owned
- * sub-device, or a static one) leaves it NULL. uam_machine_fini must not call through it. */
+/* destroy is optional: a device with nothing to free leaves it NULL. Freeing the machine
+ * must not call through it, and frees nothing of such a device. */
 static uam_status nodestroy_read(uam_device *d, uint64_t off, unsigned size, uint64_t *val)
 {
     (void)d; (void)off; (void)size; *val = 0; return UAM_OK;
@@ -848,13 +848,13 @@ static const uam_device_ops nodestroy_ops = {
 static void test_device_optional_destroy(void)
 {
     uam_machine *m = mips_machine();
-    uam_device dev;                    /* lives on the stack: the machine does not free it */
-    uam_device_init(&dev, &nodestroy_ops, "nodestroy");
-    CHECK(uam_machine_add_device(m, &dev) == UAM_OK, "place the device");
-    CHECK(uam_bus_map_mmio(uam_machine_bus(m), "nodestroy", 0x1F000000, 0x10, &dev) == UAM_OK,
+    uam_device *dev = uam_device_new(m, "nodestroy", sizeof(*dev), &nodestroy_ops);
+    CHECK(dev, "place the device");
+    CHECK(uam_bus_map_mmio(uam_machine_bus(m), "nodestroy", 0x1F000000, 0x10, dev) == UAM_OK,
           "map a device with no destroy");
     tm_free(m);              /* must not dereference a NULL destroy op */
     CHECK(true, "fini a machine holding a device with no destroy op");
+    free(dev);               /* with no destroy op, nothing freed it */
 }
 
 /* A second register view inside its parent's allocation, listed after the parent (the
@@ -902,11 +902,12 @@ static uam_hook_action stop_hook(void *ctx, uam_cpu *cpu, uint64_t pc)
 static void test_device_reset(void)
 {
     uam_machine *m = mips_machine();
-    rstdev *r = calloc(1, sizeof(*r));
-    uam_device_init(&r->dev, &rst_ops, "rst");
+    rstdev *r = uam_device_new(m, "rst", sizeof(*r), &rst_ops);
+    CHECK(r, "place the device");
+    if (!r)
+        return;
     uam_signal_init(&r->rst);
     r->m = m;
-    CHECK(uam_machine_add_device(m, &r->dev) == UAM_OK, "place the device");
     CHECK(uam_bus_map_mmio(uam_machine_bus(m), "rst", 0x1F000000, 0x10, &r->dev) == UAM_OK, "map rst");
     uam_signal_connect(&r->rst, uam_machine_reset_sink, m, UAM_RESET_SYSTEM);
 
@@ -966,8 +967,8 @@ static void test_device_reset(void)
 static void test_romd_exec(void)
 {
     uam_machine *m = mips_machine();
-    regdev *ctl = regdev_new(&regdev_be_ops);
-    CHECK(uam_machine_add_device(m, &ctl->dev) == UAM_OK, "place the device");
+    regdev *ctl = uam_device_new(m, "regdev-be", sizeof(*ctl), &regdev_be_ops);
+    CHECK(ctl, "place the device");
     uam_region *flash = NULL;
     CHECK(uam_bus_map_romd(uam_machine_bus(m), "flash", 0x1FC00000, 0x10000, &ctl->dev, NULL, 0, NULL, &flash)
           == UAM_OK, "map romd");
