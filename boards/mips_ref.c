@@ -15,6 +15,9 @@
  * IPI doorbells (uam/dev/ipi.h) at phys 0x1fd01000 (kseg1 0xbfd01000), processor
  * n's line on its hardware interrupt 1 (Cause.IP3). The UART interrupts
  * processor 0.
+ *
+ * The board places and records; the caller seals the world, which maps the devices,
+ * connects the lines and resets the machine (uam/world.h).
  */
 #include "uam/boards.h"
 #include <stdlib.h>
@@ -63,20 +66,21 @@ static uam_status mips_ref_build_isa(uam_world *w, const uam_board_config *cfg, 
     uam_device *test = uam_test_finisher_create(m, "test", uam_machine_stop_cb, m);
     if (!uart || !test)
         return UAM_ERR_INVALID;
-    if ((st = uam_space_map_device(space, "uart0", MIPS_UART_PHYS, 8, uart)) != UAM_OK
-        || (st = uam_space_map_device(space, "test", MIPS_TEST_PHYS, 0x10, test)) != UAM_OK)
+    if ((st = uam_space_map_device(space, uart, MIPS_UART_PHYS, 8, NULL)) != UAM_OK
+        || (st = uam_space_map_device(space, test, MIPS_TEST_PHYS, 0x10, NULL)) != UAM_OK
+        || (st = uam_connect(uart, uam_uart16550_irq_line(uart), uam_cpu_irq_sink,
+                             uam_machine_hart(m, 0), MIPS_UART_IRQ)) != UAM_OK)
         return st;
-
-    uam_signal_connect(uam_uart16550_irq_line(uart), uam_cpu_irq_sink, uam_machine_hart(m, 0), MIPS_UART_IRQ);
     if (ncpu > 1) {
         uam_device *ipi = uam_ipi_create(m, "ipi", ncpu);
         if (!ipi)
             return UAM_ERR_INVALID;
-        if ((st = uam_space_map_device(space, "ipi", MIPS_IPI_PHYS, UAM_IPI_SIZE, ipi)) != UAM_OK)
+        if ((st = uam_space_map_device(space, ipi, MIPS_IPI_PHYS, UAM_IPI_SIZE, NULL)) != UAM_OK)
             return st;
         for (unsigned i = 0; i < ncpu; i++)
-            uam_signal_connect(uam_ipi_line(ipi, i), uam_cpu_irq_sink, uam_machine_hart(m, i),
-                               MIPS_IPI_IRQ);
+            if ((st = uam_connect(ipi, uam_ipi_line(ipi, i), uam_cpu_irq_sink,
+                                  uam_machine_hart(m, i), MIPS_IPI_IRQ)) != UAM_OK)
+                return st;
     }
     if ((st = uam_board_add_uart_input(m, "uart0", uart)) != UAM_OK)
         return st;
@@ -87,10 +91,8 @@ static uam_status mips_ref_build_isa(uam_world *w, const uam_board_config *cfg, 
                                                                      : UAM_UNKNOWN_POLICY_ZERO);
         if (!um)
             return UAM_ERR_INVALID;
-        uam_space_set_unmapped(space, um);
+        return uam_space_set_unmapped(space, um);
     }
-
-    uam_machine_reset(m, uam_machine_reset_pc(m));
     return UAM_OK;
 }
 
