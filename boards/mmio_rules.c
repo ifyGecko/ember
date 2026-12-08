@@ -18,19 +18,14 @@ uam_status uam_board_add_mmio_rules(uam_machine *m, const uam_mmio_rule *rules, 
          * address). */
         char name[48];
         snprintf(name, sizeof(name), "rule%zu-0x%llx", i, (unsigned long long)rules[i].addr);
-        uam_device *d = uam_mmio_stub_create(name, &rules[i], in);
+        uam_device *d = uam_mmio_stub_create(m, name, &rules[i], in);
         if (!d)
             return UAM_ERR_INVALID;
-        uam_status st = uam_machine_add_device(m, d);
-        if (st != UAM_OK) {
-            d->brick.type->destroy(&d->brick);
-            return st;
-        }
         const uam_isa *isa = uam_hart_isa(uam_machine_hart(m, 0));
         const uam_map_attrs attrs = { .prio = UAM_PRIO_STUB + (int)i,
                                       .endian = isa->default_endian };
-        st = uam_space_map_device_ex(uam_machine_space(m), d->brick.name, rules[i].addr,
-                                     rules[i].size, d, &attrs);
+        uam_status st = uam_space_map_device_ex(uam_machine_space(m), uam_brick_name(&d->brick),
+                                                rules[i].addr, rules[i].size, d, &attrs);
         if (st != UAM_OK)
             return st;
     }

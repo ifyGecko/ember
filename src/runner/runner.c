@@ -1234,27 +1234,24 @@ static void mon_cmd_mmio_rule(uam_monitor_call *c, void *ctx)
         uam_monitor_fail(c, "mmio-rule: the machine has a brick named %s already", name);
         return;
     }
-    uam_device *d = uam_mmio_stub_create(name, &rule, NULL);
+    uam_device *d = uam_mmio_stub_create(r->m, name, &rule, NULL);
     if (!d) {
         uam_monitor_fail(c, "mmio-rule: cannot create its device");
         return;
     }
     /* Above every --mmio-rule (UAM_PRIO_STUB + 0..511), later ones above earlier ones,
-     * still below every real device. Mapped first: a rule that cannot be mapped leaves
-     * nothing behind in the machine. */
+     * still below every real device. A rule that cannot be mapped leaves its device in the
+     * machine, unmapped (it answers nothing). */
     const uam_isa *isa = uam_hart_isa(uam_machine_hart(r->m, 0));
     const uam_map_attrs attrs = { .prio = UAM_PRIO_STUB + (int)UAM_MAX_MMIO_RULES + (int)r->n_mmio,
                                   .endian = isa->default_endian };
     if (uam_space_map_device_ex(uam_machine_space(r->m), d->brick.name, rule.addr, rule.size, d,
                                 &attrs) != UAM_OK) {
-        if (d->brick.type->destroy)
-            d->brick.type->destroy(&d->brick);
+        r->n_mmio++;   /* the name stays taken */
         uam_monitor_fail(c, "mmio-rule: cannot map 0x%llx+0x%llx", (unsigned long long)rule.addr,
                          (unsigned long long)rule.size);
         return;
     }
-    /* Cannot be refused: the name is valid and free. */
-    uam_machine_add_device(r->m, d);
     r->n_mmio++;
     uam_monitor_field(c, "device", "%s", d->brick.name);
 }

@@ -239,7 +239,6 @@ typedef struct reg {
 
 typedef struct mmio_stub {
     uam_device      dev;
-    char            name[48];      /* dev.name points here */
     uam_mmio_rule   rule;
     unsigned        width;
     uam_mmio_input *in;
@@ -430,7 +429,8 @@ static void stub_reset(uam_brick *brick, uam_reset_kind kind)
 
 static const uam_device_ops stub_ops[4] = { STUB_OPS(1), STUB_OPS(2), STUB_OPS(4), STUB_OPS(8) };
 
-uam_device *uam_mmio_stub_create(const char *name, const uam_mmio_rule *rule, uam_mmio_input *in)
+uam_device *uam_mmio_stub_create(uam_machine *m, const char *name, const uam_mmio_rule *rule,
+                                 uam_mmio_input *in)
 {
     char err[128];
     if (uam_mmio_rule_check(rule, err, sizeof(err)) != UAM_OK) {
@@ -441,16 +441,15 @@ uam_device *uam_mmio_stub_create(const char *name, const uam_mmio_rule *rule, ua
         uam_log(UAM_LOG_ERROR, "mmio-stub", "%s: an input rule needs an input stream", name);
         return NULL;
     }
-    mmio_stub *s = calloc(1, sizeof(*s));
+    const unsigned width = rule_width(rule);
+    const unsigned idx = width == 1 ? 0 : width == 2 ? 1 : width == 4 ? 2 : 3;
+    mmio_stub *s = uam_device_new(m, name, sizeof(*s), &stub_ops[idx]);
     if (!s)
         return NULL;
     s->rule = *rule;
-    s->width = rule_width(rule);
-    s->rule.width = s->width;
+    s->width = width;
+    s->rule.width = width;
     s->in = in;
-    unsigned idx = s->width == 1 ? 0 : s->width == 2 ? 1 : s->width == 4 ? 2 : 3;
-    snprintf(s->name, sizeof(s->name), "%s", name);
-    uam_device_init(&s->dev, &stub_ops[idx], s->name);
     return &s->dev;
 }
 

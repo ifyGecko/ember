@@ -35,6 +35,7 @@
 #define UAM_DEV_MMIO_STUB_H
 
 #include "uam/device.h"
+#include "uam/machine.h"
 #include "uam/state.h"
 
 typedef enum uam_mmio_policy {
@@ -91,11 +92,12 @@ void            uam_mmio_input_restore(void *in, uam_state_reader *r);
 
 /* ---- the stub device ---------------------------------------------------- */
 
-/* A stub for `rule` (copied; checked with uam_mmio_rule_check), named `name`
- * (copied, up to 47 characters). Map it over
- * exactly [rule->addr, rule->addr + rule->size). `in` is required for INPUT and
- * must outlive the device. NULL on an invalid rule or out of memory. */
-uam_device *uam_mmio_stub_create(const char *name, const uam_mmio_rule *rule, uam_mmio_input *in);
+/* A stub in m for `rule` (copied; checked with uam_mmio_rule_check), named `name`. Map it
+ * over exactly [rule->addr, rule->addr + rule->size). `in` is required for INPUT and must
+ * outlive the device. NULL with the reason logged (an invalid rule, a name clash, out of
+ * memory). */
+uam_device *uam_mmio_stub_create(uam_machine *m, const char *name, const uam_mmio_rule *rule,
+                                 uam_mmio_input *in);
 const uam_mmio_rule *uam_mmio_stub_rule(uam_device *dev);
 uint64_t    uam_mmio_stub_reads(uam_device *dev);
 uint64_t    uam_mmio_stub_writes(uam_device *dev);
