@@ -14,6 +14,9 @@
  * interrupt acknowledge with its vector; the UART has none (the bus reads 0xFF, RST 38h
  * in IM 0). RETI ends the CTC channel in service. A Z80 board has one processor: -o cpus
  * is 1.
+ *
+ * The board places and records; the caller seals the world, which maps the devices,
+ * connects the lines and resets the machine (uam/world.h).
  */
 #include "uam/boards.h"
 #include <stdlib.h>
@@ -118,13 +121,12 @@ static uam_status z80_ref_build(uam_world *w, const uam_board_config *cfg)
     uam_device *test = uam_test_finisher_create(m, "test", uam_machine_stop_cb, m);
     if ((st = made(b->uart)) != UAM_OK || (st = made(b->ctc)) != UAM_OK || (st = made(test)) != UAM_OK)
         return st;
-    if ((st = uam_space_map_device(space, "uart0", UAM_Z80_IO_BASE + UART_PORT, UAM_UART16550_REGS, b->uart)) != UAM_OK
-        || (st = uam_space_map_device(space, "ctc", UAM_Z80_IO_BASE + CTC_PORT, UAM_Z80_CTC_SIZE, b->ctc)) != UAM_OK
-        || (st = uam_space_map_device(space, "test", UAM_Z80_IO_BASE + TEST_PORT, 0x10, test)) != UAM_OK)
+    if ((st = uam_space_map_device(space, b->uart, UAM_Z80_IO_BASE + UART_PORT, UAM_UART16550_REGS, NULL)) != UAM_OK
+        || (st = uam_space_map_device(space, b->ctc, UAM_Z80_IO_BASE + CTC_PORT, UAM_Z80_CTC_SIZE, NULL)) != UAM_OK
+        || (st = uam_space_map_device(space, test, UAM_Z80_IO_BASE + TEST_PORT, 0x10, NULL)) != UAM_OK
+        || (st = uam_connect(b->uart, uam_uart16550_irq_line(b->uart), int_sink, b, 0)) != UAM_OK
+        || (st = uam_connect(b->ctc, uam_z80_ctc_irq(b->ctc), int_sink, b, 1)) != UAM_OK)
         return st;
-
-    uam_signal_connect(uam_uart16550_irq_line(b->uart), int_sink, b, 0);
-    uam_signal_connect(uam_z80_ctc_irq(b->ctc), int_sink, b, 1);
     uam_z80_set_inta(uam_machine_hart(m, 0), inta, b);
     uam_z80_set_reti(uam_machine_hart(m, 0), reti, b);
     if ((st = uam_machine_add_input(m, "uart0", uart_input, b->uart)) != UAM_OK)
@@ -136,10 +138,8 @@ static uam_status z80_ref_build(uam_world *w, const uam_board_config *cfg)
                                                                      : UAM_UNKNOWN_POLICY_ZERO);
         if (!um)
             return UAM_ERR_INVALID;
-        uam_space_set_unmapped(space, um);
+        return uam_space_set_unmapped(space, um);
     }
-
-    uam_machine_reset(m, uam_machine_reset_pc(m));
     return UAM_OK;
 }
 
