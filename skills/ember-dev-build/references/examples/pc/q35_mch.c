@@ -2,7 +2,8 @@
  * q35_mch.c - Q35-class memory controller hub, PCI 00:00.0 (q35_mch.h).
  *
  * The pattern for any chipset decode: the device owns its regions (mapped disabled at
- * create), and a configuration-space write moves or switches them with
+ * create, each under a name of its own; there from sealing on, when its seal op takes
+ * them), and a configuration-space write moves or switches them with
  * uam_space_region_move / uam_space_region_enable; restore rebuilds the decode from the
  * restored configuration space (the PCI bus device saves cfg[]). Translated code is
  * revalidated by ember after every decode change.
@@ -38,9 +39,9 @@ typedef struct mch {
     void         (*smram_window)(void *ctx, unsigned slot, uint64_t base, uint64_t size,
                                  bool data_closed);
     void          *smram_ctx;
-    uam_region    *flash;
+    const char    *flash;      /* the boot flash's region name (cfg->boot_flash) */
     uint64_t       low_ram_top;
-    uam_region    *ecam;
+    uam_region    *ecam[3];    /* the ECAM window per length: 256, 128, 64 MiB */
     uam_region    *pam[N_PAM];
     uam_region    *aseg;
     uam_region    *tseg[3];    /* 1, 2, 8 MiB */
@@ -69,25 +70,27 @@ static uam_status none_write(uam_device *d, uint64_t off, unsigned size, uint64_
 
 /* ---- decode updates ------------------------------------------------------ */
 
+static const char *const ecam_name[3] = { "mch.ecam256m", "mch.ecam128m", "mch.ecam64m" };
+static const uint64_t ecam_size[3] = { 256ull << 20, 128ull << 20, 64ull << 20 };
+
 static void update_ecam(mch *m)
 {
     uint64_t bar = uam_pci_get(m->fn.cfg, MCH_PCIEXBAR, 4) |
                    (uint64_t)uam_pci_get(m->fn.cfg, MCH_PCIEXBAR + 4, 4) << 32;
     bool en = bar & 1;
     unsigned len = (bar >> 1) & 3;
-    uint64_t size = len == 1 ? (128ull << 20) : len == 2 ? (64ull << 20) : (256ull << 20);
-    uint64_t base = bar & 0xFFFFFFFFFull & ~(size - 1);   /* bits 35:26..28 */
-    if (!m->ecam) {
-        if (!en)
-            return;
-        uam_map_attrs at = { .prio = OVERLAY_PRIO };
-        if (uam_space_map_device_ex(m->sys, "mch.ecam", base, size, uam_pci_ecam(m->pci), &at) == UAM_OK)
-            m->ecam = uam_space_region(m->sys, "mch.ecam");
-        return;
+    unsigned sel = len == 1 ? 1 : len == 2 ? 2 : 0;
+    uint64_t base = bar & 0xFFFFFFFFFull & ~(ecam_size[sel] - 1);   /* bits 35:26..28 */
+    /* One window per length, the one PCIEXBAR selects enabled where it says; a window
+     * that would overlap another overlay decodes nowhere. */
+    for (unsigned i = 0; i < 3; i++) {
+        bool on = en && i == sel;
+        if (on && (uam_space_region_move(m->sys, m->ecam[i], base) != UAM_OK
+                   || uam_space_region_enable(m->sys, m->ecam[i], true) != UAM_OK))
+            on = false;
+        if (!on)
+            uam_space_region_enable(m->sys, m->ecam[i], false);
     }
-    if (en)
-        uam_space_region_move(m->sys, m->ecam, base);
-    uam_space_region_enable(m->sys, m->ecam, en);
 }
 
 static void update_pam(mch *m)
@@ -196,9 +199,34 @@ static void mch_restore(uam_brick *brick, uam_state_reader *r)
     update_smram(m);
 }
 
+/* Sealing mapped the overlays: take their regions, and shadow the boot flash's last
+ * 128 KiB behind PAM (aliases of the flash's region, which is there from now on). */
+static void mch_seal(uam_brick *brick)
+{
+    mch *h = from_dev(uam_device_of(brick));
+    static const char *const tname[3] = { "mch.tseg1m", "mch.tseg2m", "mch.tseg8m" };
+    h->aseg = uam_space_region(h->sys, "mch.aseg");
+    for (unsigned i = 0; i < 3; i++) {
+        h->tseg[i] = uam_space_region(h->sys, tname[i]);
+        h->ecam[i] = uam_space_region(h->sys, ecam_name[i]);
+    }
+    const uam_region *flash = h->flash ? uam_space_region(h->sys, h->flash) : NULL;
+    if (flash && uam_region_info_of(flash).size >= 0x20000) {
+        static const char *const pname[N_PAM] = { "pam.e0000", "pam.e4000", "pam.e8000",
+                                                  "pam.ec000", "pam.f0000" };
+        uam_map_attrs at = { .prio = OVERLAY_PRIO, .disabled = true };
+        for (unsigned i = 0; i < N_PAM; i++) {
+            uint64_t off = uam_region_info_of(flash).size - 0x20000 + (pam_seg[i].base - 0xE0000);
+            if (uam_space_map_alias(h->sys, pname[i], pam_seg[i].base, pam_seg[i].size, flash,
+                                    off, &at) == UAM_OK)
+                h->pam[i] = uam_space_region(h->sys, pname[i]);
+        }
+    }
+}
+
 static const uam_device_ops mch_ops = {
-    .brick = { .kind = UAM_KIND_DEVICE, .type = "intel,q35-mch", .save = mch_save,
-               .restore = mch_restore },
+    .brick = { .kind = UAM_KIND_DEVICE, .type = "intel,q35-mch", .seal = mch_seal,
+               .save = mch_save, .restore = mch_restore },
     .read = none_read, .write = none_write,
 };
 
@@ -246,32 +274,25 @@ uam_device *q35_mch_create(uam_machine *m, const char *name, const q35_mch_confi
     uam_pci_set(f->cfg, MCH_TOLUD, 2, (uint32_t)(cfg->low_ram_top >> 20) << 4);
     uam_pci_set(f->cfg, MCH_TSEGMB, 4, (uint32_t)cfg->low_ram_top & 0xFFF00000);
 
-    /* overlays: created disabled, switched by the registers */
-    uam_map_attrs at = { .prio = OVERLAY_PRIO, .disabled = true };
-    uam_status st = uam_space_map_device_ex(h->sys, "mch.aseg", 0xA0000, 0x20000, &h->dev, &at);
+    /* overlays: mapped disabled, each under its own name, switched by the registers */
+    uam_map_attrs at = { .prio = OVERLAY_PRIO, .disabled = true, .name = "mch.aseg" };
+    uam_status st = uam_space_map_device(h->sys, &h->dev, 0xA0000, 0x20000, &at);
     static const char *const tname[3] = { "mch.tseg1m", "mch.tseg2m", "mch.tseg8m" };
     static const uint64_t tsz[3] = { 1u << 20, 2u << 20, 8u << 20 };
-    for (unsigned i = 0; i < 3 && st == UAM_OK; i++)
-        st = uam_space_map_device_ex(h->sys, tname[i], cfg->low_ram_top - tsz[i], tsz[i], &h->dev, &at);
+    for (unsigned i = 0; i < 3 && st == UAM_OK; i++) {
+        at.name = tname[i];
+        st = uam_space_map_device(h->sys, &h->dev, cfg->low_ram_top - tsz[i], tsz[i], &at);
+    }
+    for (unsigned i = 0; i < 3 && st == UAM_OK; i++) {
+        at.name = ecam_name[i];
+        st = uam_space_map_device(h->sys, uam_pci_ecam(h->pci), 0, ecam_size[i], &at);
+    }
     if (st != UAM_OK)
         return NULL;   /* it stays in m */
-    h->aseg = uam_space_region(h->sys, "mch.aseg");
-    for (unsigned i = 0; i < 3; i++)
-        h->tseg[i] = uam_space_region(h->sys, tname[i]);
     /* the SMM view: low RAM as a processor in SMM reaches it (the windows pick where) */
     if (uam_space_map_alias(h->sys, "mch.smm-view", cfg->smm_view, cfg->low_ram_top, cfg->low_ram,
                             0, NULL) != UAM_OK)
         return NULL;
-    if (h->flash && uam_region_info_of(h->flash).size >= 0x20000) {
-        static const char *const pname[N_PAM] = { "pam.e0000", "pam.e4000", "pam.e8000",
-                                                  "pam.ec000", "pam.f0000" };
-        for (unsigned i = 0; i < N_PAM; i++) {
-            uint64_t off = uam_region_info_of(h->flash).size - 0x20000 + (pam_seg[i].base - 0xE0000);
-            if (uam_space_map_alias(h->sys, pname[i], pam_seg[i].base, pam_seg[i].size, h->flash,
-                                    off, &at) == UAM_OK)
-                h->pam[i] = uam_space_region(h->sys, pname[i]);
-        }
-    }
     if (uam_pci_register(h->pci, f, 0, 0) != UAM_OK)
         return NULL;
     return &h->dev;

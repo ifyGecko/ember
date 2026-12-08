@@ -34,7 +34,8 @@ typedef struct q35_mch_config {
     uam_pci_bus *pci;
     uam_region  *low_ram;       /* the RAM region at 0, mirrored in the SMM view */
     uint64_t     low_ram_top;   /* end of RAM below 4 GiB (TOLUD's reset value) */
-    uam_region  *boot_flash;    /* the flash ending at 4 GiB, for the PAM alias; may be NULL */
+    const char  *boot_flash;    /* the name of the flash's region ending at 4 GiB, for the PAM
+                                 * alias (a ROM device's, there from sealing on); may be NULL */
     uint64_t     smm_view;      /* the processors' SMM view aperture (UAM_X86_SMM_VIEW) */
     /* Set SMRAM window `slot` of the SMM view on every processor (the board calls
      * uam_x86_set_smram_window; data_closed: UAM_X86_SMRAM_DATA_CLOSED). size 0: none. */

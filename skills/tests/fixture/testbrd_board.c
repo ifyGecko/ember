@@ -58,7 +58,7 @@ static const struct board_reg {
 };
 
 typedef struct board {
-    char *os_path;   /* --image os=PATH; re-placed on every system reset */
+    char *os_path;   /* --image os=PATH; placed after every system reset */
 } board;
 
 /* The soc_uart's RX FIFO as the machine input "uart0" (--fuzz-input uart0). */
@@ -113,28 +113,20 @@ static uam_hook_action entry_hook(void *ctx, uam_cpu *cpu, uint64_t pc)
     return UAM_HOOK_CONTINUE;
 }
 
-/* Place the OS image (raw at BOARD_IMAGE_BASE, or ELF by its own headers) and return where
- * the hart should start. */
+/* The OS image (raw at BOARD_IMAGE_BASE, or ELF by its own headers): the machine places
+ * it after every system reset, sealing's first, as the reset processor 0 translates it, so
+ * a guest reset finds a fresh copy (the real boot loader is skipped). Returns where the
+ * hart should start. */
 static uam_status place_os(uam_machine *m, const board *b, uint64_t *entry)
 {
     uam_image_info info;
-    uam_status st = uam_load_image(uam_machine_space(m), uam_machine_hart(m, 0), b->os_path, BOARD_IMAGE_BASE, &info);
+    uam_status st = uam_machine_add_image(m, uam_machine_hart(m, 0), b->os_path, BOARD_IMAGE_BASE, &info);
     if (st != UAM_OK) {
         uam_log(UAM_LOG_ERROR, "testbrd", "cannot load %s: %s", b->os_path, uam_status_str(st));
         return st;
     }
     *entry = info.elf_class ? info.entry : BOARD_ENTRY;
     return UAM_OK;
-}
-
-/* A device asked for a system reset (RAM is preserved, devices are reset afterwards). We
- * skip the real boot loader, so do its job: put a fresh copy of the OS in place. */
-static void board_reset(uam_machine *m, uam_reset_kind kind, void *ctx)
-{
-    board *b = ctx;
-    uint64_t entry;
-    if (kind == UAM_RESET_SYSTEM && b->os_path && place_os(m, b, &entry) == UAM_OK)
-        uam_machine_set_reset_pc(m, entry);
 }
 
 static void board_fini(uam_machine *m)
@@ -165,7 +157,6 @@ static uam_status build(uam_world *w, const uam_board_config *cfg)
     if (!b)
         return UAM_ERR_NOMEM;
     uam_machine_set_board_data(m, b, board_fini);
-    uam_machine_set_reset_hook(m, board_reset, b);
 
     uam_space *space = uam_machine_space(m);
     st = uam_space_map_ram(space, "ram", BOARD_RAM_BASE, cfg->ram_size ? cfg->ram_size : BOARD_RAM_SIZE);
@@ -192,15 +183,10 @@ static uam_status build(uam_world *w, const uam_board_config *cfg)
         || (st = uam_machine_add_input(m, "uart0", uart_input, uart)) != UAM_OK)
         return st;
     /* 64 KiB NOR flash at phys 0x1f000000 (4 KiB sectors), mirrored once above itself. */
-    uam_device *fl = nor_flash_create(m, "flash", space, 0x1000, 0x000122a8);
-    uam_region *flash;
+    uam_device *fl = nor_flash_create(m, "flash", space, 0x1f000000, 0x10000, 0x1000, 0x000122a8);
     if (!fl)
         return UAM_ERR_INVALID;
-    if ((st = uam_space_map_romd(space, "flash", 0x1f000000, 0x10000, fl, NULL, 0, NULL, &flash)) != UAM_OK
-        || (st = uam_space_map_alias(space, "flash.mirror", 0x1f010000, 0x10000, flash, 0, NULL)) != UAM_OK)
-        return st;
-    nor_flash_set_region(fl, flash);
-    memset(uam_space_romd_backing(flash), 0xFF, 0x10000);  /* erased chip (no --image flash=) */
+    nor_flash_set_mirror(fl, 0x1f010000);
     if ((st = uam_connect(timer, soc_timer_irq_line(timer), soc_intc_input, intc, 3)) != UAM_OK)
         return st;
     if (!uam_board_config_option(cfg, "noirq")       /* -o noirq=1: the deadlock test */

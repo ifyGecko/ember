@@ -301,37 +301,30 @@ void ich9_pirq(void *ctx, unsigned pirq, int level)
 
 /* ---- configuration space ------------------------------------------------- */
 
+/* Switch one of the LPC's run-time windows: mapped disabled at create, enabled and moved
+ * here. A window that would overlap another region of its priority decodes nowhere. */
+static void decode(lpc *l, uam_region **r, const char *rname, bool on, uint64_t base)
+{
+    if (!*r && !(*r = uam_space_region(l->sys, rname)))
+        return;
+    if (on && (uam_space_region_move(l->sys, *r, base) != UAM_OK
+               || uam_space_region_enable(l->sys, *r, true) != UAM_OK))
+        on = false;
+    if (!on)
+        uam_space_region_enable(l->sys, *r, false);
+}
+
 static void update_pm_decode(lpc *l)
 {
     uint32_t base = uam_pci_get(l->fn.cfg, LPC_PMBASE, 4) & 0xFF80;
     bool on = (l->fn.cfg[LPC_ACPI_CNTL] & ACPI_EN) && base;
-    if (!l->pm_region) {
-        if (!on)
-            return;
-        if (uam_space_map_device(l->sys, "ich9.acpi", l->io_base + base, PM_SIZE, l->acpi) == UAM_OK)
-            l->pm_region = uam_space_region(l->sys, "ich9.acpi");
-        return;
-    }
-    if (on)
-        uam_space_region_move(l->sys, l->pm_region, l->io_base + base);
-    uam_space_region_enable(l->sys, l->pm_region, on);
+    decode(l, &l->pm_region, "ich9.acpi", on, l->io_base + base);
 }
 
 static void update_rcba(lpc *l)
 {
     uint32_t r = uam_pci_get(l->fn.cfg, LPC_RCBA, 4);
-    bool on = r & 1;
-    uint64_t base = r & 0xFFFFC000u;
-    if (!l->rcrb_region) {
-        if (!on)
-            return;
-        if (uam_space_map_device(l->sys, "ich9.rcrb", base, RCRB_SIZE, &l->rcrb_view) == UAM_OK)
-            l->rcrb_region = uam_space_region(l->sys, "ich9.rcrb");
-        return;
-    }
-    if (on)
-        uam_space_region_move(l->sys, l->rcrb_region, base);
-    uam_space_region_enable(l->sys, l->rcrb_region, on);
+    decode(l, &l->rcrb_region, "ich9.rcrb", r & 1, r & 0xFFFFC000u);
 }
 
 static void lpc_config_write(uam_pci_func *f, unsigned off, unsigned size, uint32_t val)
@@ -526,6 +519,15 @@ uam_device *ich9_lpc_create(uam_machine *m, const char *name, uam_pci_bus *pci, 
     f->cfg[LPC_BIOS_CNTL] = 0x02 | 0x08;                 /* BLE, TSS defaults */
     uam_pci_set(f->wmask, LPC_RCBA, 4, 0xFFFFC001);
 
+    /* The ACPI I/O block and the root complex register block decode where the
+     * configuration space says: mapped disabled now, switched by update_pm_decode and
+     * update_rcba. */
+    uam_map_attrs at = { .disabled = true, .name = "ich9.acpi" };
+    if (uam_space_map_device(sys, l->acpi, 0, PM_SIZE, &at) != UAM_OK)
+        return NULL;
+    at.name = "ich9.rcrb";
+    if (uam_space_map_device(sys, &l->rcrb_view, 0, RCRB_SIZE, &at) != UAM_OK)
+        return NULL;
     if (uam_pci_register(pci, f, 31, 0) != UAM_OK)
         return NULL;   /* the LPC and its ACPI block stay in m */
     return &l->dev;

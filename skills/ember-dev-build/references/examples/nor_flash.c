@@ -3,6 +3,7 @@
  * flashProgram 0x........ (AA/55/A0 then data, polls DQ7), flashErase 0x........
  * (AA/55/80/AA/55/30), flashId 0x........ (AA/55/90, reads +0 / +2).
  */
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 
@@ -13,8 +14,10 @@ enum { ST_READ, ST_UNLOCK1, ST_UNLOCK2, ST_PROGRAM, ST_ERASE1, ST_ERASE2, ST_ID 
 typedef struct nor_flash {
     uam_device  dev;
     uam_space  *space;
-    uam_region *region;
-    uint64_t    sector;
+    uam_region *region;      /* from sealing on */
+    uint64_t    sector, size;
+    uint64_t    mirror;      /* nor_flash_set_mirror (0: none) */
+    char        mirror_name[64];
     uint32_t    id;
     int         state;
     bool        erase_armed;
@@ -114,24 +117,45 @@ static void nf_restore(uam_brick *brick, uam_state_reader *r)
         uam_state_fail(r, "unknown command state %d", f->state);
 }
 
+/* Sealing mapped the array: take its region, and mirror it where the board said. */
+static void nf_seal(uam_brick *brick)
+{
+    nor_flash *f = to_nf(uam_device_of(brick));
+    f->region = uam_space_region(f->space, uam_brick_name(brick));
+    if (f->region && f->mirror)
+        uam_space_map_alias(f->space, f->mirror_name, f->mirror, f->size, f->region, 0, NULL);
+}
+
 static const uam_device_ops nor_flash_ops = {
-    .brick = { .kind = UAM_KIND_DEVICE, .type = "nor-flash", .reset = nf_reset, .save = nf_save,
-               .restore = nf_restore },
+    .brick = { .kind = UAM_KIND_DEVICE, .type = "nor-flash", .seal = nf_seal, .reset = nf_reset,
+               .save = nf_save, .restore = nf_restore },
     .endian = UAM_ACC_BE,
     .read = nf_read,
     .write = nf_write,
 };
 
-uam_device *nor_flash_create(uam_machine *m, const char *name, uam_space *space, uint64_t sector,
-                             uint32_t id)
+uam_device *nor_flash_create(uam_machine *m, const char *name, uam_space *space, uint64_t base,
+                             uint64_t size, uint64_t sector, uint32_t id)
 {
     nor_flash *f = uam_device_new(m, name, sizeof(*f), &nor_flash_ops);
     if (!f)
         return NULL;
     f->space = space;
+    f->size = size;
     f->sector = sector;
     f->id = id;
-    return &f->dev;
+    uint8_t *erased = malloc(size);   /* the chip as shipped */
+    if (!erased)
+        return NULL;
+    memset(erased, 0xFF, size);
+    uam_status st = uam_space_map_romd(space, &f->dev, base, size, erased, size, NULL);
+    free(erased);
+    return st == UAM_OK ? &f->dev : NULL;   /* a flash that cannot be mapped stays in m */
 }
 
-void nor_flash_set_region(uam_device *d, uam_region *region) { to_nf(d)->region = region; }
+void nor_flash_set_mirror(uam_device *d, uint64_t base)
+{
+    nor_flash *f = to_nf(d);
+    f->mirror = base;
+    snprintf(f->mirror_name, sizeof(f->mirror_name), "%s.mirror", uam_brick_name(&d->brick));
+}

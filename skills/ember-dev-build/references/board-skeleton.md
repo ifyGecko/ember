@@ -169,8 +169,7 @@ order:
    PVR, BAT pairs, Book E TLB geometry; AVR flash size and features; Xtensa options and
    interrupt table; ...).
 3. Board-private state (`uam_machine_set_board_data(m, b, board_fini)`; read back with
-   `uam_machine_board_data(m)`) and the **reset hook** (`uam_machine_set_reset_hook(m,
-   board_reset, b)`, see below). The board data holds configuration; anything in it the guest
+   `uam_machine_board_data(m)`). The board data holds configuration; anything in it the guest
    can observe or change is registered with `uam_machine_add_state` (see "Snapshots").
 4. RAM: `uam_space_map_ram(uam_machine_space(m), "ram", BOARD_RAM_BASE,
    cfg->ram_size ?: BOARD_RAM_SIZE)`.
@@ -189,11 +188,14 @@ order:
    `fault`, the runner's default, makes them bus errors). `run.sh` passes `zero`.
    `--unknown-mmio stop` needs nothing from the board: the board sees `fault`, and the
    runner puts its own fallback on the bus that stops the run at the first such access.
-8. The OS: `--image os=PATH` is placed with `uam_load_image()` (ELF segments at their load
-   addresses `p_paddr`, anything else raw at `BOARD_IMAGE_BASE`), passing the space and
-   `uam_machine_hart(m, 0)` so addresses are translated as the processor does (MIPS
-   kseg0/kseg1, AVR32B's P1/P2) before the bytes reach the address space; an address the
-   processor cannot translate yet is taken as physical. The loader writes ROM too.
+8. The OS: `--image os=PATH` is recorded with `uam_machine_add_image()` (ELF segments at
+   their load addresses `p_paddr`, anything else raw at `BOARD_IMAGE_BASE`), which reads the
+   entry from the headers now and places the image after every system reset, sealing's
+   first. Passing `uam_machine_hart(m, 0)` translates the addresses as the processor does
+   right after its reset (MIPS kseg0/kseg1, AVR32B's P1/P2) before the bytes reach the
+   address space; an address the reset processor cannot translate is taken as physical. The
+   loader writes ROM too. `uam_load_image()` through a hart is refused before sealing (the
+   processor has not been reset yet).
 9. The entry-register hook, then `uam_machine_set_reset_pc(m, entry)`: where the processors
    start.
 
@@ -289,13 +291,15 @@ device.
 
 ## The reset hook
 A device that resets the chip raises a line wired to `uam_machine_reset_sink`. Between two
-instructions the machine then calls the board's reset hook, resets every device (their
-`reset` op) and restarts the hart at the reset pc (`uam_machine_reset_pc`). **RAM is preserved**, as on hardware.
+instructions the machine then calls the board's reset hook, if it set one
+(`uam_machine_set_reset_hook`), resets every device (their `reset` op), restarts the hart
+at the reset pc (`uam_machine_reset_pc`) and places the images added with
+`uam_machine_add_image`. **RAM is preserved**, as on hardware.
 
-Because the board skips the real boot loader, the generated hook does the loader's job:
-it re-places the `os` image (fresh `.data`) and keeps the reset pc at its entry. A board
-that boots through the real loader instead sets the reset pc to the reset vector and
-re-places nothing.
+Because the board skips the real boot loader, the generated board does the loader's job
+with `uam_machine_add_image`: every system reset places a fresh `os` image (fresh `.data`)
+and the reset pc stays at its entry; it needs no hook. A board that boots through the real
+loader instead sets the reset pc to the reset vector and adds no image.
 
 ## Replacing a firmware function (HLE), in `<board>_hle.c`
 A last resort (see `iteration-loop.md`, step 4), kept out of the board and the devices. A PC
@@ -426,8 +430,9 @@ extra state; `snapshots.md` has the whole picture. What the board itself must do
   builds the same devices: such a restore succeeds and then runs inconsistently (a guest
   reset re-places the other image). Load a snapshot only with the board build, `-o`
   options, images, `--ram`, rules and ports it was taken with.
-- The reset hook may re-place images: the loader writes through the bus, so the pages are
-  tracked. A hook that writes a backing store directly calls `uam_space_mark_dirty`.
+- Images placed after a reset (and a reset hook that writes memory) go through the bus, so
+  the pages are tracked. A hook that writes a backing store directly calls
+  `uam_space_mark_dirty`.
 
 ## Board options, named images, network ports, link ports
 - `-o key=value` → `uam_board_config_option(cfg, "key")` (NULL if absent). Use options for

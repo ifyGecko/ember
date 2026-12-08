@@ -26,13 +26,13 @@
 #define PCH_SPI_BAR_SIZE 0x1000u
 
 /* The controller, created in m. `image` is the whole flash (copied). The BIOS window is
- * mapped on `sys` at window_top - BIOS region size. JEDEC ID: the 3 bytes a read-ID cycle
+ * mapped on `sys` at window_top - BIOS region size, a ROMD region named as the device
+ * (there from sealing on: a PAM alias finds it by that name). JEDEC ID: the 3 bytes a read-ID cycle
  * returns. NULL with the reason logged; a controller whose window cannot be mapped stays in
  * m, unmapped. */
 uam_device   *pch_spi_create(uam_machine *m, const char *name, uam_space *sys, const uint8_t *image,
                              size_t len, uint64_t window_top, uint16_t vendor, uint16_t device,
                              const uint8_t jedec_id[3]);
 uam_pci_func *pch_spi_func(uam_device *spi);      /* the board registers it (00:1f.5) */
-uam_region   *pch_spi_window(uam_device *spi);    /* the BIOS window (e.g. for PAM aliases) */
 
 #endif

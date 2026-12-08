@@ -312,8 +312,16 @@ static void spi_restore(uam_brick *brick, uam_state_reader *r)
     uam_state_get_bytes(r, s->store, sizeof(s->store));
 }
 
+/* The BIOS window's region is there from sealing on (uam_space_map_romd). */
+static void spi_seal(uam_brick *brick)
+{
+    pch_spi *s = from_dev(uam_device_of(brick));
+    s->window = uam_space_region(s->sys, uam_brick_name(brick));
+}
+
 static const uam_device_ops spi_ops = {
-    .brick = { .kind = UAM_KIND_DEVICE, .type = "intel,pch-spi", .reset = spi_reset,
+    .brick = { .kind = UAM_KIND_DEVICE, .type = "intel,pch-spi", .seal = spi_seal,
+               .reset = spi_reset,
                .save = spi_save, .restore = spi_restore, .destroy = spi_destroy },
     .impl_min = 1, .impl_max = 8, .read = window_read, .write = window_write,
 };
@@ -380,8 +388,8 @@ uam_device *pch_spi_create(uam_machine *m, const char *name, uam_space *sys, con
     memcpy(s->jedec, jedec_id, 3);
     parse_descriptor(s);
     uint32_t bios_size = s->bios_limit - s->bios_base + 1;
-    if (uam_space_map_romd(sys, name, window_top - bios_size, bios_size, &s->dev,
-                           s->image + s->bios_base, bios_size, NULL, &s->window) != UAM_OK)
+    if (uam_space_map_romd(sys, &s->dev, window_top - bios_size, bios_size,
+                           s->image + s->bios_base, bios_size, NULL) != UAM_OK)
         return NULL;   /* it stays in m, unmapped */
     uam_pci_func *f = &s->fn;
     uam_pci_func_init(f, name, vendor, device, 0x0C800000, &spi_fn_ops, s);
@@ -390,4 +398,3 @@ uam_device *pch_spi_create(uam_machine *m, const char *name, uam_space *sys, con
 }
 
 uam_pci_func *pch_spi_func(uam_device *d)   { return &from_dev(d)->fn; }
-uam_region   *pch_spi_window(uam_device *d) { return from_dev(d)->window; }

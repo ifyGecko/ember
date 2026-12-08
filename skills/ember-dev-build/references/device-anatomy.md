@@ -275,12 +275,14 @@ ROMD essentials (`examples/nor_flash.c`, board side in `skills/tests/fixture/tes
 ```c
 /* board */
 uam_space *space = uam_machine_space(m);
-uam_device *fl = nor_flash_create(m, "flash", space, 0x1000, 0x000122a8);
-uam_region *flash;
-uam_space_map_romd(space, "flash", 0x1f000000, size, fl, data, len, NULL, &flash);
-uam_space_map_alias(space, "flash.mirror", 0x1f000000 + size, size, flash, 0, NULL);
-nor_flash_set_region(fl, flash);
-/* device */
+uam_device *fl = nor_flash_create(m, "flash", space, 0x1f000000, size, 0x1000, 0x000122a8);
+nor_flash_set_mirror(fl, 0x1f000000 + size);    /* the decode repeats the chip */
+/* device, at create: a join, carried out at sealing (data copied now) */
+uam_space_map_romd(space, &f->dev, base, size, data, len, NULL);
+/* device, seal op: the region is there from sealing on; aliases of it now */
+f->region = uam_space_region(space, uam_brick_name(&f->dev.brick));
+uam_space_map_alias(space, "flash.mirror", mirror, size, f->region, 0, NULL);
+/* device, at run time */
 uam_space_romd_set_mode(space, region, false);  /* ID/status mode: reads come to the device */
 uint8_t *mem = uam_space_romd_backing(region);   /* program/erase the array ... */
 uam_space_romd_dirty(space, region, off, len);   /* ... then drop code translated from it (and

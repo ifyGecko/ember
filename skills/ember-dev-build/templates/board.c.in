@@ -61,7 +61,7 @@ static const struct board_reg {
 /* Configuration only. Anything here the guest can observe or that changes while it runs
  * must also be registered with uam_machine_add_state, or snapshots will not restore it. */
 typedef struct board {
-    char *os_path;   /* --image os=PATH; re-placed on every system reset */
+    char *os_path;   /* --image os=PATH; placed after every system reset */
 } board;
 
 @HELPERS@/* Maps a device just created in m (NULL: its creation failed, the reason logged). */
@@ -108,28 +108,20 @@ static uam_hook_action entry_hook(void *ctx, uam_cpu *cpu, uint64_t pc)
     return UAM_HOOK_CONTINUE;
 }
 
-/* Place the OS image (raw at BOARD_IMAGE_BASE, or ELF by its own headers) and return where
- * the hart should start. */
+/* The OS image (raw at BOARD_IMAGE_BASE, or ELF by its own headers): the machine places
+ * it after every system reset, sealing's first, as the reset processor 0 translates it, so
+ * a guest reset finds a fresh copy (the real boot loader is skipped). Returns where the
+ * hart should start. */
 static uam_status place_os(uam_machine *m, const board *b, uint64_t *entry)
 {
     uam_image_info info;
-    uam_status st = uam_load_image(uam_machine_space(m), uam_machine_hart(m, 0), b->os_path, BOARD_IMAGE_BASE, &info);
+    uam_status st = uam_machine_add_image(m, uam_machine_hart(m, 0), b->os_path, BOARD_IMAGE_BASE, &info);
     if (st != UAM_OK) {
         uam_log(UAM_LOG_ERROR, "@BOARD@", "cannot load %s: %s", b->os_path, uam_status_str(st));
         return st;
     }
     *entry = info.elf_class ? info.entry : BOARD_ENTRY;
     return UAM_OK;
-}
-
-/* A device asked for a system reset (RAM is preserved, devices are reset afterwards). We
- * skip the real boot loader, so do its job: put a fresh copy of the OS in place. */
-static void board_reset(uam_machine *m, uam_reset_kind kind, void *ctx)
-{
-    board *b = ctx;
-    uint64_t entry;
-    if (kind == UAM_RESET_SYSTEM && b->os_path && place_os(m, b, &entry) == UAM_OK)
-        uam_machine_set_reset_pc(m, entry);
 }
 
 static void board_fini(uam_machine *m)
@@ -163,7 +155,6 @@ static uam_status build(uam_world *w, const uam_board_config *cfg)
     if (!b)
         return UAM_ERR_NOMEM;
     uam_machine_set_board_data(m, b, board_fini);
-    uam_machine_set_reset_hook(m, board_reset, b);
 
 @RAM_MAP@
     if (st != UAM_OK)
