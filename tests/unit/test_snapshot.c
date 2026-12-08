@@ -305,7 +305,13 @@ static tickdev *add_tick(uam_machine *m, const uam_device_ops *ops, const char *
     t->sched = uam_machine_sched(m);
     t->save_timer = true;
     uam_timer_init(&t->timer, tick_fire, t);
-    CHECK(uam_bus_map_mmio(uam_machine_bus(m), name, base, 0x100, &t->dev) == UAM_OK, "map %s", name);
+    /* Mapped at sealing; a device placed in a sealed machine (test_device_cache) at once. */
+    if (uam_world_sealed(uam_machine_world(m)))
+        CHECK(uam_bus_map_mmio(uam_machine_bus(m), name, base, 0x100, &t->dev) == UAM_OK, "map %s",
+              name);
+    else
+        CHECK(uam_space_map_device(uam_machine_space(m), &t->dev, base, 0x100, NULL) == UAM_OK,
+              "map %s", name);
     return t;
 }
 
@@ -325,14 +331,17 @@ static tickdev *add_tick(uam_machine *m, const uam_device_ops *ops, const char *
  *   0x2c b    loop
  *   0x30 nop
  * CP0 timer handler (0x180): count in k0, re-arm 500 Count cycles ahead.
+ *
+ * build_open places what the machine has, a test may place more, and build_ready seals it
+ * and starts the timers; build does both.
  */
-static uam_machine *build(uint64_t ram_size, bool jit)
+static uam_machine *build_open(uint64_t ram_size)
 {
     uam_machine *m = tm_new(&uam_isa_mips32be);
     CHECK(m, "machine init");
     uam_machine_set_board_name(m, "snap-test");
     CHECK(uam_bus_map_ram(uam_machine_bus(m), "ram", 0, ram_size) == UAM_OK, "map ram");
-    tickdev *t = add_tick(m, &tick_ops, "tick", TICK_PHYS);
+    add_tick(m, &tick_ops, "tick", TICK_PHYS);
     static const uint32_t prog[] = {
         0x3C098010u, 0x3C0A000Fu, 0x354AF000u, 0x3C0FBF00u,
         0x25080001u, 0x00085B00u, 0x016A5824u, 0x01695821u,
@@ -345,7 +354,13 @@ static uam_machine *build(uint64_t ram_size, bool jit)
     };
     for (size_t i = 0; i < UAM_ARRAY_LEN(handler); i++)
         put32(m, 0x180 + 4 * i, handler[i]);
-    uam_machine_reset(m, 0x80000000u);
+    return m;
+}
+
+static uam_machine *build_ready(uam_machine *m, bool jit)
+{
+    tickdev *t = UAM_CONTAINER_OF(uam_brick_device(uam_machine_find(m, "tick")), tickdev, dev);
+    tm_seal_at(m, 0x80000000u);
     uam_cpu *c = uam_machine_cpu(m, 0);
     c->isa->sysreg_write(c, CP0(12, 0), (1u << 15) | 1u);   /* IM7 | IE */
     c->isa->sysreg_write(c, CP0(11, 0), 700);              /* Compare */
@@ -353,6 +368,11 @@ static uam_machine *build(uint64_t ram_size, bool jit)
     if (jit)
         uam_exec_enable_jit(uam_machine_exec(m, 0));
     return m;
+}
+
+static uam_machine *build(uint64_t ram_size, bool jit)
+{
+    return build_ready(build_open(ram_size), jit);
 }
 
 /* Everything observable: memory, registers, CP0, time, the device. */
@@ -475,7 +495,7 @@ static uam_machine *build_smp(bool jit)
     for (size_t i = 0; i < UAM_ARRAY_LEN(prog); i++)
         put32(m, 4 * i, prog[i]);
     uam_machine_set_quantum(m, 97);
-    uam_machine_reset(m, 0x80000000u);
+    tm_seal_at(m, 0x80000000u);
     if (jit)
         uam_exec_enable_jit(uam_machine_exec(m, 0));
     return m;
@@ -539,6 +559,7 @@ static void test_smp(bool jit)
     CHECK(one, "smp: uniprocessor init");
     uam_machine_set_board_name(one, "snap-smp");
     uam_bus_map_ram(uam_machine_bus(one), "ram", 0, RAM_SIZE);
+    tm_seal_at(one, 0x80000000u);
     CHECK(uam_snapshot_restore(one, s) == UAM_ERR_INVALID, "%s: refused with one processor", mode);
     tm_free(one);
     uam_snapshot_free(s);
@@ -680,14 +701,16 @@ static void test_refusals(void)
     uam_snapshot *s = NULL;
 
     /* A device with no save/restore. */
-    uam_machine *m = build(RAM_SIZE, false);
+    uam_machine *m = build_open(RAM_SIZE);
     add_tick(m, &tick_ops_nosnap, "legacy", TICK_PHYS + 0x1000);
+    build_ready(m, false);
     CHECK(uam_snapshot_take(m, &s) == UAM_ERR_INVALID && !s, "device without save refused");
     tm_free(m);
 
     /* Stateless devices are fine. */
-    m = build(RAM_SIZE, false);
+    m = build_open(RAM_SIZE);
     add_tick(m, &stateless_ops, "plain", TICK_PHYS + 0x1000);
+    build_ready(m, false);
     CHECK(uam_snapshot_take(m, &s) == UAM_OK, "stateless device accepted");
     uam_snapshot_free(s);
     s = NULL;
@@ -713,8 +736,9 @@ static void test_refusals(void)
     CHECK(state_hash(other) == before, "refused restore left the machine alone");
     tm_free(other);
 
-    other = build(RAM_SIZE, false);
+    other = build_open(RAM_SIZE);
     add_tick(other, &tick_ops, "extra", TICK_PHYS + 0x1000);
+    build_ready(other, false);
     CHECK(uam_snapshot_restore(other, s) == UAM_ERR_INVALID, "extra device refused");
     tm_free(other);
 
@@ -897,7 +921,7 @@ static void test_disk_state(void)
         { "ahci", 65536 }, { "ide", 65536 }, { "nvme", 65536 }, { "fdc", 1474560 },
     };
     for (size_t k = 0; k < UAM_ARRAY_LEN(kinds); k++) {
-        uam_machine *m = build(RAM_SIZE, false);
+        uam_machine *m = build_open(RAM_SIZE);
         char path[] = "/tmp/uam-test-disk-XXXXXX";
         uam_blockdev *bd = disk_image(path, kinds[k].bytes, 512, UAM_BLK_VOLATILE);
         CHECK(bd != NULL, "%s: open the image", kinds[k].name);
@@ -920,6 +944,7 @@ static void test_disk_state(void)
             dev = uam_fdc_create(m, "fdc", dma, 2);
             CHECK(uam_fdc_insert(dev, 1, bd, false) == UAM_OK, "fdc: insert");
         }
+        build_ready(m, false);
         if (dev)
             disk_round_trip(kinds[k].name, dev, bd, m);
         tm_free(m);

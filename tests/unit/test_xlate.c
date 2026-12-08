@@ -260,7 +260,8 @@ static const uam_device_ops ctl_ops = {
     .brick = { .kind = UAM_KIND_DEVICE, .type = "test,ctl" }, .read = ctl_read, .write = ctl_write,
 };
 
-static uam_machine *build_isa(ctl *c, bool jit, const uam_isa *isa)
+/* The machine before sealing: RAM and the control device. */
+static uam_machine *build_open(ctl *c, const uam_isa *isa)
 {
     uam_machine *m = tm_new(isa);
     CHECK(m, "machine init");
@@ -271,11 +272,22 @@ static uam_machine *build_isa(ctl *c, bool jit, const uam_isa *isa)
     c->m = m;
     uam_device_init(&c->dev, &ctl_ops, "ctl");
     CHECK(uam_bus_map_mmio(uam_machine_bus(m), "ctl", DEV, 0x100, &c->dev) == UAM_OK, "map ctl");
-    uam_machine_reset(m, X);
+    return m;
+}
+
+/* The JIT if asked for, and the registers the programs use. */
+static void build_ready(uam_machine *m, bool jit)
+{
     if (jit)
         CHECK(uam_exec_enable_jit(uam_machine_exec(m, 0)), "JIT");
     setreg(uam_machine_cpu(m, 0), S0, DEV);
     setreg(uam_machine_cpu(m, 0), S1, DATA);
+}
+
+static uam_machine *build_isa(ctl *c, bool jit, const uam_isa *isa)
+{
+    uam_machine *m = tm_seal_at(build_open(c, isa), X);
+    build_ready(m, jit);
     return m;
 }
 
@@ -380,8 +392,9 @@ static void test_hart_late(bool jit, bool mid_run)
     CHECK(uam_exec_run(uam_machine_exec(m, 0), 100) == UAM_STOP_INSN_LIMIT, "it runs on");
     tm_free(m);
 
-    /* An instrument first: the hart would not have it. */
-    m = build(&c, jit);
+    /* An instrument first: the hart would not have it. Harts are placed before sealing. */
+    m = build_open(&c, &uam_isa_rv32);
+    build_ready(m, jit);
     CHECK(uam_machine_add_pc_hook(m, X, count_hook, &c) == UAM_OK, "hook");
     CHECK(uam_machine_add_harts(m, &uam_isa_rv32, 1) != UAM_OK, "a hart after a hook is refused");
     CHECK(uam_machine_remove_pc_hook(m, X, count_hook, &c), "the hook removed");

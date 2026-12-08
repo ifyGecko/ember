@@ -286,7 +286,8 @@ static target ppc_target(void)
 typedef enum { BK_INTERP, BK_JIT, BK_JIT_NOCHAIN } backend;
 static const char *const bk_name[] = { "interp", "jit", "jit-nochain" };
 
-static uam_machine *machine_for(const target *t, backend bk)
+/* The target's program in RAM, before sealing. */
+static uam_machine *machine_open_for(const target *t)
 {
     uam_machine *m = tm_new(t->isa);
     CHECK(m, "machine init");
@@ -297,11 +298,22 @@ static uam_machine *machine_for(const target *t, backend bk)
             b[k] = (uint8_t)(t->be ? t->w[i] >> (24 - 8 * k) : t->w[i] >> (8 * k));
         uam_bus_load_bytes(uam_machine_bus(m), t->phys + 4 * i, b, 4);
     }
-    uam_machine_reset(m, t->base);
+    return m;
+}
+
+/* m sealed, reset at the target's base, on backend bk. */
+static uam_machine *machine_ready(uam_machine *m, const target *t, backend bk)
+{
+    tm_seal_at(m, t->base);
     if (bk != BK_INTERP)
         CHECK(uam_exec_enable_jit(uam_machine_exec(m, 0)), "jit");
     uam_machine_exec(m, 0)->chain = bk == BK_JIT;
     return m;
+}
+
+static uam_machine *machine_for(const target *t, backend bk)
+{
+    return machine_ready(machine_open_for(t), t, bk);
 }
 
 static uam_fuzz *harness_for(uam_machine *m, const target *t, const uint64_t *ends, size_t n_ends,
@@ -1278,7 +1290,7 @@ static void run_nested(bool nested, const uint64_t *ends, size_t n_ends, uam_fuz
                          (uint8_t)(code[i] >> 24) };
         uam_bus_load_bytes(uam_machine_bus(m), 0x1000 + 4 * i, b, 4);
     }
-    uam_machine_reset(m, 0x1000);
+    tm_seal_at(m, 0x1000);
     uam_fuzz_config cfg = { .begin_pc = 0x1004, .end_pcs = ends, .n_end_pcs = n_ends,
                             .nested = nested, .iter_insns = 1000 };
     uam_fuzz *f = uam_fuzz_create(m, &cfg, NULL, 0);
@@ -1817,7 +1829,7 @@ static void test_restore_tables(backend bk)
                                    (uint8_t)(w[k] >> 24) };
         uam_bus_load_bytes(uam_machine_bus(m), 0x1000 + 4 * k, bytes, 4);
     }
-    uam_machine_reset(m, 0x1000);
+    tm_seal_at(m, 0x1000);
     if (bk != BK_INTERP)
         CHECK(uam_exec_enable_jit(uam_machine_exec(m, 0)), "jit");
     uam_machine_exec(m, 0)->chain = bk == BK_JIT;
@@ -1888,12 +1900,13 @@ static void test_disks(const target *t)
     /* A disk written through to its file: the harness will not start. */
     char path[] = "/tmp/uam-test-fuzz-disk-XXXXXX";
     disk_file(path);
-    uam_machine *m = machine_for(t, BK_INTERP);
+    uam_machine *m = machine_open_for(t);
     uam_board_option rw[] = { { "disk", path } };
     uam_board_config bc = { .options = rw, .n_options = 1 };
     uam_blockdev *bd = NULL;
     CHECK(uam_board_open_disk(m, &bc, "disk", 512, &bd) == UAM_OK && bd, "open the disk rw");
     EQ64(uam_machine_n_unrestorable(m), 1, "an rw disk is noted");
+    machine_ready(m, t, BK_INTERP);
     uam_fuzz_config cfg = { .begin_pc = t->begin, .iter_insns = 20000, .boot_insns = 100000,
                             .map_size = MAP_SIZE };
     char err[512];
@@ -1905,7 +1918,7 @@ static void test_disks(const target *t)
 
     /* The same disk opened volatile: in the snapshot, so every input sees the disk the
      * boot left. */
-    m = machine_for(t, BK_INTERP);
+    m = machine_open_for(t);
     uam_board_option vol[] = { { "disk", path }, { "disk-mode", "volatile" } };
     bc = (uam_board_config){ .options = vol, .n_options = 2 };
     bd = NULL;
@@ -1914,7 +1927,9 @@ static void test_disks(const target *t)
     uam_device *ahci = uam_ahci_create(m, "ahci", 1, 0xFFFE, 1, 0);
     CHECK(ahci != NULL, "create the device");
     CHECK(uam_ahci_attach(ahci, 0, bd, false) == UAM_OK, "attach");
+    machine_ready(m, t, BK_INTERP);
     uam_fuzz *f = uam_fuzz_create(m, &cfg, err, sizeof(err));
+
     CHECK(f != NULL, "volatile disk accepted: %s", err);
     disk_route d = { .bd = bd };
     if (f) {
