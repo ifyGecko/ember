@@ -19,6 +19,9 @@
  * The interrupt numbers are those both interrupt tables configure alike. CCOUNT and the
  * CCOMPARE timers are the core's own. On xtensaeb-ref the devices' registers are
  * big-endian, as the core is.
+ *
+ * The board places and records; the caller seals the world, which maps the devices,
+ * connects the lines and resets the machine (uam/world.h).
  */
 #include "uam/boards.h"
 #include <stdlib.h>
@@ -50,8 +53,7 @@ static uam_status map(uam_machine *m, uam_device *dev, uint64_t base, uint64_t s
     if (!dev)
         return UAM_ERR_INVALID;
     uam_map_attrs attrs = { .endian = uam_hart_isa(uam_machine_hart(m, 0))->default_endian };
-    return uam_space_map_device_ex(uam_machine_space(m), uam_brick_name(&dev->brick), base, size,
-                                   dev, &attrs);
+    return uam_space_map_device(uam_machine_space(m), dev, base, size, &attrs);
 }
 
 static uam_status build(uam_world *w, const uam_board_config *cfg, const uam_isa *isa,
@@ -103,10 +105,11 @@ static uam_status build(uam_world *w, const uam_board_config *cfg, const uam_isa
 
     /* The devices interrupt the first processor. */
     uam_hart *hart0 = uam_machine_hart(m, 0);
-    uam_signal_connect(uam_uart16550_irq_line(uart), uam_cpu_irq_sink, hart0, UART_IRQ);
-    uam_signal_connect(uam_gptimer_irq(t0), uam_cpu_irq_sink, hart0, TIMER0_IRQ);
-    uam_signal_connect(uam_gptimer_irq(t1), uam_cpu_irq_sink, hart0, NMI_IRQ);
-    if ((st = uam_board_add_uart_input(m, "uart0", uart)) != UAM_OK)
+    if ((st = uam_connect(uart, uam_uart16550_irq_line(uart), uam_cpu_irq_sink, hart0,
+                          UART_IRQ)) != UAM_OK
+        || (st = uam_connect(t0, uam_gptimer_irq(t0), uam_cpu_irq_sink, hart0, TIMER0_IRQ)) != UAM_OK
+        || (st = uam_connect(t1, uam_gptimer_irq(t1), uam_cpu_irq_sink, hart0, NMI_IRQ)) != UAM_OK
+        || (st = uam_board_add_uart_input(m, "uart0", uart)) != UAM_OK)
         return st;
 
     if (cfg->unknown_mmio != UAM_UNKNOWN_FAULT) {
@@ -115,10 +118,8 @@ static uam_status build(uam_world *w, const uam_board_config *cfg, const uam_isa
                                                                      : UAM_UNKNOWN_POLICY_ZERO);
         if (!um)
             return UAM_ERR_INVALID;
-        uam_space_set_unmapped(space, um);
+        return uam_space_set_unmapped(space, um);
     }
-
-    uam_machine_reset(m, uam_machine_reset_pc(m));
     return UAM_OK;
 }
 
