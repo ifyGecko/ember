@@ -88,9 +88,9 @@ static void ack(void *ctx, unsigned vector)
         acked[n_acked++] = vector;
 }
 
-/* A machine of model cfg: every vector slot of program memory holds RETI, and the code
- * at 0x400 spins. */
-static uam_machine *machine(const uam_avr_config *cfg)
+/* A machine of model cfg before sealing: every vector slot of program memory holds RETI,
+ * and the code at 0x400 spins. */
+static uam_machine *machine_open(const uam_avr_config *cfg)
 {
     uam_machine *m = tm_new(&uam_isa_avr);
     CHECK(m, "machine init");
@@ -106,8 +106,13 @@ static uam_machine *machine(const uam_avr_config *cfg)
     put16(m, 0x400, RJMP_SELF);
     n_acked = 0;
     uam_avr_set_irq_ack(uam_machine_hart(m, 0), ack, NULL);
-    uam_machine_reset(m, 0x400);
     return m;
+}
+
+/* The same machine sealed: reset at 0x400. */
+static uam_machine *machine(const uam_avr_config *cfg)
+{
+    return tm_seal_at(machine_open(cfg), 0x400);
 }
 
 /* Run n instructions from where the cpu is. */
@@ -270,7 +275,7 @@ static void test_configure(void)
     bad.vector_size = 3;
     EQ64(uam_avr_configure(uam_machine_hart(m, 0), &bad), UAM_ERR_INVALID, "a vector size of 3 is refused");
     EQ64(uam_avr_set_irq_level(uam_machine_hart(m, 0), 0, 1), UAM_ERR_INVALID, "vector 0 is reset, not an interrupt");
-    uam_machine_reset(m, 0);
+    tm_seal_at(m, 0);
     EQ64(uam_cpu_reg_read(uam_machine_cpu(m, 0), REG_SP, 16), uam_avr_eplus_ref.sp_reset, "SP after reset");
     tm_free(m);
 }
@@ -285,12 +290,14 @@ static void timer_sink(void *ctx, unsigned input, int level)
 
 static void test_gptimer(void)
 {
-    uam_machine *m = machine(&uam_avr_eplus_ref);
+    uam_machine *m = machine_open(&uam_avr_eplus_ref);
     uam_device *t = uam_gptimer_create(m, "timer");
     CHECK(t != NULL, "create");
     CHECK(t && uam_machine_find(m, "timer") == &t->brick, "placed in the machine");
     timer_level = timer_edges = 0;
-    uam_signal_connect(uam_gptimer_irq(t), timer_sink, NULL, 0);
+    if (t)
+        uam_connect(t, uam_gptimer_irq(t), timer_sink, NULL, 0);
+    tm_seal_at(m, 0x400);
     uam_device_ops_of(t)->write(t, 0x8, 4, 100);                       /* LOAD */
     uam_device_ops_of(t)->write(t, 0x0, 4, 0x7);                       /* EN, PERIODIC, IE */
     uint64_t c = 0;

@@ -179,8 +179,8 @@ static void tick(uam_machine *m, uint64_t n)
     uam_sched_run_due(uam_machine_sched(m));
 }
 
-/* A machine reset at CODE, mtvec = TVEC (direct), every slot of the table spinning. */
-static uam_machine *machine(bool jit)
+/* The machine before sealing: RAM, the JIT if asked for, the reset pc CODE. */
+static uam_machine *machine_open(bool jit)
 {
     uam_machine *m = tm_new(&uam_isa_rv32);
     CHECK(m, "machine init");
@@ -190,11 +190,23 @@ static uam_machine *machine(bool jit)
     CHECK(uam_bus_map_ram(uam_machine_bus(m), "ram", RAM, RAM_SIZE) == UAM_OK, "map RAM");
     if (jit)
         CHECK(uam_exec_enable_jit(uam_machine_exec(m, 0)), "JIT");
-    uam_machine_reset(m, CODE);
+    uam_machine_set_reset_pc(m, CODE);
+    return m;
+}
+
+/* A sealed machine (reset at CODE): mtvec = TVEC (direct), every slot of the table spinning. */
+static uam_machine *machine_ready(uam_machine *m)
+{
     for (unsigned k = 0; k < 16; k++)
         put32(m, TVEC + 4 * k, J_SELF);
     csrw(uam_machine_cpu(m, 0), CSR_MTVEC, TVEC);
     return m;
+}
+
+/* A machine reset at CODE, mtvec = TVEC (direct), every slot of the table spinning. */
+static uam_machine *machine(bool jit)
+{
+    return machine_ready(tm_seal_at(machine_open(jit), CODE));
 }
 
 /* The hart took a trap of `cause` (mepc, mtval) and sits at `at`. */
@@ -599,14 +611,17 @@ static void test_wfi(bool jit)
 
 /* ---- CLINT and PLIC ---------------------------------------------------------------- */
 
+/* A CLINT for hart 0 in m (machine_open's), then m sealed and made ready (machine_ready). */
 static uam_device *add_clint(uam_machine *m, unsigned harts)
 {
     uam_device *d = uam_clint_create(m, "clint", harts);
     CHECK(d != NULL, "CLINT");
-    CHECK(uam_bus_map_mmio(uam_machine_bus(m), "clint", CLINT, UAM_CLINT_SIZE, d) == UAM_OK, "map CLINT");
-    uam_signal_connect(uam_clint_msip_line(d), uam_cpu_irq_sink, uam_machine_hart(m, 0), MSI);
-    uam_signal_connect(uam_clint_mtip_line(d), uam_cpu_irq_sink, uam_machine_hart(m, 0), MTI);
+    CHECK(uam_space_map_device(uam_machine_space(m), d, CLINT, UAM_CLINT_SIZE, NULL) == UAM_OK,
+          "map CLINT");
+    uam_connect(d, uam_clint_msip_line(d), uam_cpu_irq_sink, uam_machine_hart(m, 0), MSI);
+    uam_connect(d, uam_clint_mtip_line(d), uam_cpu_irq_sink, uam_machine_hart(m, 0), MTI);
     CHECK(tm_seal(m), "seal");   /* the CLINT's seal op: its clock */
+    machine_ready(m);
     return d;
 }
 
@@ -624,7 +639,7 @@ static void dev_wr(uam_device *d, uint64_t off, unsigned size, uint64_t v) { uam
  * nothing pending (they link) and the others must not run on into the loop. */
 static void mret_run(int mode, uint32_t *count, uint32_t *entries, uint64_t *icount)
 {
-    uam_machine *m = machine(mode != 0);
+    uam_machine *m = machine_open(mode != 0);
     uam_machine_exec(m, 0)->chain = mode == 2;
     uam_cpu *c = uam_machine_cpu(m, 0);
     add_clint(m, 1);
@@ -676,12 +691,12 @@ static void test_clint(void)
     CHECK(m, "init");
     uam_device *d = uam_clint_create(m, "clint", 2);
     CHECK(d != NULL, "create the device");
-    uam_machine_reset(m, 0);
+    CHECK(uam_clint_create(m, "x", 0) == NULL, "a CLINT needs a hart");
+    CHECK(uam_clint_create(m, "clint", 1) == NULL, "a second brick called clint is refused");
+    tm_seal_at(m, 0);
     uam_signal *msip0 = uam_clint_hart_msip_line(d, 0), *msip1 = uam_clint_hart_msip_line(d, 1);
     uam_signal *mtip0 = uam_clint_hart_mtip_line(d, 0), *mtip1 = uam_clint_hart_mtip_line(d, 1);
     CHECK(msip1 && mtip1 && !uam_clint_hart_msip_line(d, 2), "two harts' lines");
-    CHECK(uam_clint_create(m, "x", 0) == NULL, "a CLINT needs a hart");
-    CHECK(uam_clint_create(m, "clint", 1) == NULL, "a second brick called clint is refused");
     EQ64(dev_rd(d, 0x4000, 4) & dev_rd(d, 0x400C, 4), 0xFFFFFFFFu, "mtimecmp all ones after reset");
     dev_wr(d, 4, 4, 0xFF);
     CHECK(dev_rd(d, 4, 4) == 1 && msip1->level && !msip0->level, "hart 1's msip: bit 0, its line only");
@@ -724,7 +739,7 @@ static void test_plic(void)
     CHECK(uam_machine_find(m, "x") == NULL, "and not placed");
     uam_device *p = uam_plic_create(m, "plic", 40, 2);
     CHECK(p != NULL, "create the device");
-    uam_machine_reset(m, 0);
+    tm_seal_at(m, 0);
     uam_signal *c0 = uam_plic_context_line(p, 0), *c1 = uam_plic_context_line(p, 1);
     CHECK(c0 && c1 && !uam_plic_context_line(p, 2), "two contexts");
     dev_wr(p, 0, 4, 7);
@@ -882,7 +897,7 @@ static void test_snapshot(void)
         { CSR_MCYCLE, 0x3456789Au, 0x3456789Au }, { CSR_MCOUNTINHIBIT, 4, 4 },
         { CSR_MINSTRET, 0x777, 0x777 },
     };
-    uam_machine *m = machine(false);
+    uam_machine *m = machine_open(false);
     uam_cpu *c = uam_machine_cpu(m, 0);
     add_clint(m, 1);
     for (size_t i = 0; i < UAM_ARRAY_LEN(st); i++)

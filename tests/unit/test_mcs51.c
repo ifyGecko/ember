@@ -67,8 +67,9 @@ static void ack(void *ctx, unsigned source)
         acked[n_acked++] = source;
 }
 
-/* A machine of model cfg: every vector slot holds RETI, and the code at 0x400 spins. */
-static uam_machine *machine(const uam_mcs51_config *cfg)
+/* A machine of model cfg before sealing: every vector slot holds RETI, and the code at
+ * 0x400 spins. */
+static uam_machine *machine_open(const uam_mcs51_config *cfg)
 {
     uam_machine *m = tm_new(&uam_isa_mcs51);
     CHECK(m, "machine init");
@@ -86,8 +87,13 @@ static uam_machine *machine(const uam_mcs51_config *cfg)
     code(m, 0x400, spin, sizeof(spin));
     n_acked = 0;
     uam_mcs51_set_irq_ack(uam_machine_hart(m, 0), ack, NULL);
-    uam_machine_reset(m, 0x400);
     return m;
+}
+
+/* The same machine sealed: reset at 0x400. */
+static uam_machine *machine(const uam_mcs51_config *cfg)
+{
+    return tm_seal_at(machine_open(cfg), 0x400);
 }
 
 static void test_entry(void)
@@ -301,7 +307,7 @@ static void test_priv(void)
 
 static void test_configure(void)
 {
-    uam_machine *m = machine(&uam_mcs51_8051_ref);
+    uam_machine *m = machine_open(&uam_mcs51_8051_ref);
     uam_mcs51_config c = uam_mcs51_8052_ref;
     c.iram_size = 64;
     CHECK(uam_mcs51_configure(uam_machine_hart(m, 0), &c) == UAM_ERR_INVALID, "64 bytes of RAM");
@@ -346,14 +352,14 @@ enum { TCON = 0, TMOD, TL0, TL1, TH0, TH1 };
 
 static void test_timer(void)
 {
-    uam_machine *m = machine(&uam_mcs51_8051_ref);
+    uam_machine *m = machine_open(&uam_mcs51_8051_ref);
     uam_device *t = uam_mcs51_timer_create(m, "timer");
     CHECK(t != NULL, "create");
     CHECK(t && uam_machine_find(m, "timer") == &t->brick, "placed in the machine");
-    t->brick.type->reset(&t->brick, UAM_RESET_SYSTEM);
     memset(lv, 0, sizeof(lv));
-    for (unsigned k = 0; k < 4; k++)
-        uam_signal_connect(uam_mcs51_timer_irq(t, k), sink, NULL, k);
+    for (unsigned k = 0; t && k < 4; k++)
+        uam_connect(t, uam_mcs51_timer_irq(t, k), sink, NULL, k);
+    tm_seal_at(m, 0x400);   /* its reset resets the timer */
     /* mode 0: 13 bits, TL0's low five */
     wr(t, TMOD, 0x00);
     wr(t, TH0, 0xFF);
@@ -431,7 +437,9 @@ static void test_serial(void)
     uam_device *s = uam_mcs51_serial_create(m, "serial0", &cd.cd);
     CHECK(s != NULL, "create");
     memset(lv, 0, sizeof(lv));
-    uam_signal_connect(uam_mcs51_serial_irq(s), sink, NULL, 4);
+    if (s)
+        uam_connect(s, uam_mcs51_serial_irq(s), sink, NULL, 4);
+    tm_sealed(m);
     wr(s, 1, 'h');
     EQ64(cd.n, 1, "a byte out");
     EQ64(rd(s, 0) & 0x02, 0x02, "TI");
