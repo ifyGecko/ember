@@ -299,12 +299,13 @@ static uint32_t gpr(uam_machine *m, unsigned r)
 
 static tickdev *add_tick(uam_machine *m, const uam_device_ops *ops, const char *name, uint64_t base)
 {
-    tickdev *t = calloc(1, sizeof(*t));
-    uam_device_init(&t->dev, ops, name);
+    tickdev *t = uam_device_new(m, name, sizeof(*t), ops);
+    CHECK(t, "place the device");
+    if (!t)
+        exit(1);
     t->sched = uam_machine_sched(m);
     t->save_timer = true;
     uam_timer_init(&t->timer, tick_fire, t);
-    CHECK(uam_machine_add_device(m, &t->dev) == UAM_OK, "place the device");
     CHECK(uam_bus_map_mmio(uam_machine_bus(m), name, base, 0x100, &t->dev) == UAM_OK, "map %s", name);
     return t;
 }
@@ -453,7 +454,7 @@ static uam_machine *build_smp(bool jit)
     CHECK(m, "smp: machine init");
     uam_machine_set_board_name(m, "snap-smp");
     CHECK(uam_bus_map_ram(uam_machine_bus(m), "ram", 0, RAM_SIZE) == UAM_OK, "smp: map ram");
-    CHECK(uam_machine_add_cpus(m, 1) == UAM_OK, "smp: second processor");
+    CHECK(uam_machine_add_harts(m, &uam_isa_mips32be, 1) == UAM_OK, "smp: second processor");
     static const uint32_t prog[] = {
         0x3C098010u, /* lui  t1, 0x8010         shared counter at 0x80100000 */
         0x3C0A000Fu, /* lui  t2, 0x000f */
