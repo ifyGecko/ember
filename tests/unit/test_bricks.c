@@ -60,7 +60,6 @@ static const char *log_release(void)
 
 typedef struct probe {
     uam_device dev;
-    char       name[16];
     unsigned   resets, saves, restores;
     uam_reset_kind last_kind;
     uint32_t   value;
@@ -125,12 +124,13 @@ static const uam_device_ops not_a_device_ops = {
     .read = probe_read, .write = probe_write,
 };
 
-static probe *probe_new(const char *name, unsigned *destroyed)
+/* A probe created in m (NULL: refused, with the reason logged). */
+static probe *probe_new(uam_machine *m, const char *name, const uam_device_ops *ops,
+                        unsigned *destroyed)
 {
-    probe *p = calloc(1, sizeof(*p));
-    snprintf(p->name, sizeof(p->name), "%s", name);
-    uam_device_init(&p->dev, &probe_ops, p->name);
-    p->destroyed = destroyed;
+    probe *p = uam_device_new(m, name, sizeof(*p), ops);
+    if (p)
+        p->destroyed = destroyed;
     return p;
 }
 
@@ -147,13 +147,13 @@ static uam_machine *build(unsigned *destroyed)
         exit(1);
     uam_machine_set_board_name(m, "bricks-test");
     CHECK(uam_bus_map_ram(uam_machine_bus(m), "ram", RAM, 1 << 16) == UAM_OK, "ram");
-    CHECK(uam_machine_add_cpus(m, 2) == UAM_OK, "two more harts");
-    uam_device *uart = uam_uart16550_create_unplaced("uart0", NULL);
-    uam_device *fin = uam_test_finisher_create_unplaced("test", uam_machine_stop_cb, m);
-    probe *p = probe_new("probe", destroyed);
-    CHECK(uam_machine_add_device(m, uart) == UAM_OK, "place uart0");
-    CHECK(uam_machine_add_device(m, fin) == UAM_OK, "place test");
-    CHECK(uam_machine_add_device(m, &p->dev) == UAM_OK, "place probe");
+    CHECK(uam_machine_add_harts(m, &uam_isa_rv32, 2) == UAM_OK, "two more harts");
+    CHECK(uam_uart16550_create(m, "uart0", NULL), "place uart0");
+    CHECK(uam_test_finisher_create(m, "test", uam_machine_stop_cb, m), "place test");
+    probe *p = probe_new(m, "probe", &probe_ops, destroyed);
+    CHECK(p, "place probe");
+    if (!p)
+        exit(1);
     CHECK(uam_bus_map_mmio(uam_machine_bus(m), "probe", 0x10000000, 0x10, &p->dev) == UAM_OK, "map probe");
     return m;
 }
@@ -219,33 +219,29 @@ static void test_clashes(void)
     uam_machine *m = build(&destroyed);
 
     /* A second device of a name: refused, the line names both. */
-    probe *p = probe_new("uart0", &destroyed);
     log_capture();
-    uam_status st = uam_machine_add_device(m, &p->dev);
+    probe *p = probe_new(m, "uart0", &probe_ops, &destroyed);
     const char *log = log_release();
-    CHECK(st == UAM_ERR_EXISTS, "a second uart0 is refused (%s)", uam_status_str(st));
+    CHECK(!p && strstr(log, "the name is taken"), "a second uart0 is refused: %s", log);
     CHECK(strstr(log, "device test-probe \"uart0\"") && strstr(log, "device 16550a-uart"),
           "the refusal names both bricks: %s", log);
-    CHECK(uam_machine_find(m, "uart0") != &p->dev.brick, "uart0 is still the UART");
+    CHECK(!strcmp(uam_brick_type_name(uam_machine_find(m, "uart0")), "16550a-uart"),
+          "uart0 is still the UART");
 
     /* A device of a hart's name, and of the clock's. */
-    snprintf(p->name, sizeof(p->name), "hart1");
     log_capture();
-    st = uam_machine_add_device(m, &p->dev);
+    p = probe_new(m, "hart1", &probe_ops, &destroyed);
     log = log_release();
-    CHECK(st == UAM_ERR_EXISTS && strstr(log, "hart rv32imac"), "a device called hart1: %s", log);
-    snprintf(p->name, sizeof(p->name), "clock");
+    CHECK(!p && strstr(log, "hart rv32imac"), "a device called hart1: %s", log);
     log_capture();
-    st = uam_machine_add_device(m, &p->dev);
+    p = probe_new(m, "clock", &probe_ops, &destroyed);
     log = log_release();
-    CHECK(st == UAM_ERR_EXISTS && strstr(log, "clock instruction-clock"),
-          "a device called clock: %s", log);
+    CHECK(!p && strstr(log, "clock instruction-clock"), "a device called clock: %s", log);
 
     /* A hart of a device's name: hart3 is taken, so adding a processor is refused. */
-    snprintf(p->name, sizeof(p->name), "hart3");
-    CHECK(uam_machine_add_device(m, &p->dev) == UAM_OK, "a device may be called hart3");
+    CHECK(probe_new(m, "hart3", &probe_ops, &destroyed), "a device may be called hart3");
     log_capture();
-    st = uam_machine_add_cpus(m, 1);
+    uam_status st = uam_machine_add_harts(m, &uam_isa_rv32, 1);
     log = log_release();
     CHECK(st == UAM_ERR_EXISTS && strstr(log, "hart rv32imac \"hart3\"")
           && strstr(log, "device test-probe"), "a fourth hart clashes with the device: %s", log);
@@ -254,26 +250,19 @@ static void test_clashes(void)
     /* Names that are not names. */
     static const char *const bad[] = { "Uart0", "a/b", "main:x", "", "two words", "\xc3\xa9" };
     for (size_t i = 0; i < UAM_ARRAY_LEN(bad); i++) {
-        probe *q = probe_new(bad[i], &destroyed);
         log_capture();
-        st = uam_machine_add_device(m, &q->dev);
+        probe *q = probe_new(m, bad[i], &probe_ops, &destroyed);
         log = log_release();
-        CHECK(st == UAM_ERR_INVALID && strstr(log, "[a-z0-9_.-]+"), "the name \"%s\" is refused",
-              bad[i]);
-        q->dev.brick.type->destroy(&q->dev.brick);
+        CHECK(!q && strstr(log, "[a-z0-9_.-]+"), "the name \"%s\" is refused", bad[i]);
     }
-    probe *ok = probe_new("a-b_c.9", &destroyed);
-    CHECK(uam_machine_add_device(m, &ok->dev) == UAM_OK, "a-b_c.9 is a name");
+    CHECK(probe_new(m, "a-b_c.9", &probe_ops, &destroyed), "a-b_c.9 is a name");
 
     /* A brick of another kind is not placed as a device. */
-    probe *imp = probe_new("impostor", &destroyed);
-    uam_device_init(&imp->dev, &not_a_device_ops, imp->name);
     log_capture();
-    st = uam_machine_add_device(m, &imp->dev);
+    probe *imp = probe_new(m, "impostor", &not_a_device_ops, &destroyed);
     log = log_release();
-    CHECK(st == UAM_ERR_INVALID && strstr(log, "of kind hart"), "a hart's type as a device: %s",
-          log);
-    imp->dev.brick.type->destroy(&imp->dev.brick);
+    CHECK(!imp && strstr(log, "\"impostor\" (test-impostor)") && strstr(log, "not a device"),
+          "a hart's type as a device: %s", log);
 
     /* The refused probes were never the machine's; the placed ones are destroyed with it. */
     unsigned before = destroyed;
@@ -319,8 +308,14 @@ static void test_base_ops(void)
 static void test_stock_board(void)
 {
     uam_board_config cfg = { 0 };
-    uam_machine *m = tm_board(&uam_board_x86_64_ref, &cfg);
+    uam_world *w = uam_world_new();
+    uam_machine *m = w && uam_board_build(&uam_board_x86_64_ref, w, &cfg) == UAM_OK
+                     ? uam_world_machine(w, 0) : NULL;
     CHECK(m, "build x86_64-ref");
+    if (!m) {
+        uam_world_free(w);
+        return;
+    }
     unsigned n = 0, devices = 0;
     for (uam_brick *b = uam_machine_next(m, NULL); b; b = uam_machine_next(m, b)) {
         n++;
