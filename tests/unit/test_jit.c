@@ -226,11 +226,12 @@ static tickdev *build(uam_machine **out, mode md)
         exit(1);
     uam_machine_set_board_name(m, "jit-test");
     CHECK(uam_bus_map_ram(uam_machine_bus(m), "ram", 0, 4u << 20) == UAM_OK, "map ram");
-    tickdev *t = calloc(1, sizeof(*t));
-    uam_device_init(&t->dev, &tick_ops, "tick");
+    tickdev *t = uam_device_new(m, "tick", sizeof(*t), &tick_ops);
+    CHECK(t, "place the device");
+    if (!t)
+        exit(1);
     t->sched = uam_machine_sched(m);
     uam_timer_init(&t->timer, tick_fire, t);
-    CHECK(uam_machine_add_device(m, &t->dev) == UAM_OK, "place the device");
     CHECK(uam_bus_map_mmio(uam_machine_bus(m), "tick", TICK_PHYS, 0x100, &t->dev) == UAM_OK, "map tick");
 
     const uint32_t B = 0x80000000u, LOOP = B + 0x1C, SKIP = B + 0x54;

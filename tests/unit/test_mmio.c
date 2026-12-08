@@ -112,9 +112,8 @@ static uam_machine *build(void)
         exit(1);
     uam_machine_set_board_name(m, "mmio-test");
     CHECK(uam_bus_map_ram(uam_machine_bus(m), "ram", 0, 1u << 20) == UAM_OK, "map ram");
-    uam_device *real = calloc(1, sizeof(*real));
-    uam_device_init(real, &real_ops, "real");
-    CHECK(uam_machine_add_device(m, real) == UAM_OK, "place the device");
+    uam_device *real = uam_device_new(m, "real", sizeof(*real), &real_ops);
+    CHECK(real, "place the device");
     CHECK(uam_bus_map_mmio(uam_machine_bus(m), "real", DEV_PHYS, 0x100, real) == UAM_OK, "map real device");
     uam_device *win = uam_unimp_create("block", BLOCK_PHYS);
     CHECK(uam_machine_add_device(m, win) == UAM_OK, "place the device");

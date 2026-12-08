@@ -211,13 +211,14 @@ static flagdev *build(uam_machine **out, guest g, mode md)
         exit(1);
     uam_machine_set_board_name(m, "spin-test");
     CHECK(uam_bus_map_ram(uam_machine_bus(m), "ram", 0, 1u << 20) == UAM_OK, "map ram");
-    flagdev *f = calloc(1, sizeof(*f));
-    uam_device_init(&f->dev, g == MIPS ? &flag_ops_be : &flag_ops_le, "flag");
+    flagdev *f = uam_device_new(m, "flag", sizeof(*f), g == MIPS ? &flag_ops_be : &flag_ops_le);
+    CHECK(f, "place the device");
+    if (!f)
+        exit(1);
     f->sched = uam_machine_sched(m);
     f->bus = uam_machine_bus(m);
     f->endian = g == MIPS ? UAM_ACC_BE : UAM_ACC_LE;
     uam_timer_init(&f->timer, flag_fire, f);
-    CHECK(uam_machine_add_device(m, &f->dev) == UAM_OK, "place the device");
     const uint32_t dev_pa = g == MIPS ? 0x1F000000u : 0x20000000u;
     CHECK(uam_bus_map_mmio(uam_machine_bus(m), "flag", dev_pa, 0x100, &f->dev) == UAM_OK, "map flag");
 
