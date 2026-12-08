@@ -254,7 +254,7 @@ static void free_guard(uam_machine *m, guard *g)
 static bool split(uam_machine *m, guard *g, char *err, size_t errlen)
 {
     const uam_guard_spec *s = &g->spec;
-    uam_cpu *cpu = uam_machine_cpu(m, 0);
+    uam_cpu *cpu = uam_machine_first_hart(m)->cpu;
     const bool virt = !s->phys && cpu->isa->translate;
     const uam_xlate_kind kind = s->dir == UAM_GUARD_WRITE ? UAM_XLATE_STORE : UAM_XLATE_LOAD;
     uint64_t cap = virt ? s->len / UAM_PAGE_SIZE + 2 : 1;

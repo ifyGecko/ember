@@ -105,29 +105,6 @@ static void apply(struct uam_machine_frames *f)
     }
 }
 
-uam_status uam_machine_frames_add_cpu(uam_machine *m, uam_frame_state **out);
-
-/* A processor was added (uam_machine_add_cpus): while calls are tracked, a frame state
- * for it (*out; NULL when nothing is tracked). */
-uam_status uam_machine_frames_add_cpu(uam_machine *m, uam_frame_state **out)
-{
-    struct uam_machine_frames *f = m->frames;
-    *out = NULL;
-    if (!f || !f->on)
-        return UAM_OK;
-    uam_frame_state **st = realloc(f->st, sizeof(*st) * (f->n + 1));
-    if (!st)
-        return UAM_ERR_NOMEM;
-    f->st = st;
-    if (!(st[f->n] = calloc(1, sizeof(*st[f->n]))))
-        return UAM_ERR_NOMEM;
-    uam_frame_state_init(st[f->n]);
-    st[f->n]->sites = f->sites;
-    *out = st[f->n++];
-    apply(f);
-    return UAM_OK;
-}
-
 uam_status uam_machine_track_calls(uam_machine *m, bool on)
 {
     struct uam_machine_frames *f = on ? get(m) : m->frames;
@@ -139,7 +116,7 @@ uam_status uam_machine_track_calls(uam_machine *m, bool on)
         off(m, f);
         return UAM_OK;
     }
-    const uint32_t n = m->n_aps + 1;
+    const uint32_t n = m->nharts;
     f->st = calloc(n, sizeof(*f->st));
     if (!f->st)
         return UAM_ERR_NOMEM;
@@ -186,7 +163,7 @@ uam_status uam_machine_add_return_site(uam_machine *m, uint64_t pc)
     struct uam_machine_frames *f = get(m);
     if (!f)
         return UAM_ERR_NOMEM;
-    pc &= ~uam_isa_pc_state_bits(m->cpu.isa);
+    pc &= ~uam_isa_pc_state_bits(uam_machine_first_hart(m)->cpu->isa);
     return uam_ret_sites_add(f->sites, pc) ? UAM_OK : UAM_ERR_NOMEM;
 }
 

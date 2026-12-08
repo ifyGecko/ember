@@ -28,8 +28,8 @@
 struct uam_hart {
     uam_brick      brick;
     uam_brick_type type;       /* kind hart; its type is the ISA's name */
-    char           name[16];   /* "hart0" .. */
-    uam_cpu       *cpu;
+    char          *name;       /* the name it was placed under ("hart0" ..) */
+    uam_cpu       *cpu;        /* the hart's own, allocated with it */
     uam_exec      *exec;
 };
 
@@ -49,14 +49,18 @@ struct uam_machine {
                             * ([a-z0-9_.-]+) after uam_machine_init */
     uam_bus     bus;
     uam_sched   sched;
-    uam_cpu     cpu;
-    uam_exec    exec;
     uam_brick  *bricks;       /* every brick, in the order placed (brick.next); the devices
                                * are owned and destroyed with the machine */
     uam_brick  *bricks_last;
-    uam_space   space;        /* the brick of `bus` */
-    uam_clock   clock;        /* the brick of `sched` */
-    uam_hart  **harts;        /* processor i's brick, uam_machine_ncpus of them */
+    uam_space   space;        /* the brick of `bus`, placed when first asked for */
+    uam_clock   clock;        /* the brick of `sched`, likewise */
+    bool        space_placed, clock_placed;
+    /* The harts, in the order placed, each held alike: its brick, processor and executor
+     * allocated together (uam_machine_add_hart). Hart i has hartid i. */
+    uam_hart  **harts;
+    uint32_t    nharts;
+    uam_exec  **all_execs;    /* every hart's executor, the first's first (exec.smp); NULL
+                               * with one hart */
     uint64_t    devices_gen;  /* bumped by every change to the devices (uam_machine_add_device) */
     uint64_t    reset_pc;  /* where a reset starts: the board vector, then the last entry
                             * passed to uam_machine_reset() (e.g. the image entry) */
@@ -77,14 +81,7 @@ struct uam_machine {
     /* Named inputs (uam_machine_add_input). */
     uam_machine_input *inputs;
     uint32_t           n_inputs, cap_inputs;
-    /* Further processors (uam_machine_add_cpus): processor i + 1 is
-     * aps[i] / ap_execs[i]; processor 0 is `cpu` / `exec`. */
-    uam_cpu          **aps;
-    uam_exec         **ap_execs;
-    uam_exec         **all_execs;          /* processor 0's first (exec.smp) */
-    uint32_t           n_aps;
-    uam_cov_state     *ap_cov;             /* coverage state of processor i + 1 (uam_machine_set_coverage);
-                                            * moves when processors are added */
+    uam_cov_state     *ap_cov;             /* coverage state of hart i + 1 (uam_machine_set_coverage) */
     struct uam_guard_set *guards;          /* guarded and watched memory (guard.h); NULL: none yet */
     struct uam_machine_frames *frames;     /* call tracking (frames.h); NULL: never turned on */
     struct uam_uninit *uninit;             /* uninitialised-read support (uninit.h); NULL: off */
@@ -96,6 +93,26 @@ struct uam_machine {
     void              *monitor_offers;
     uam_board_fini_fn  monitor_offers_fini;
 };
+
+/*
+ * The machine's first hart (NULL before one is placed). Every hart is held alike; what
+ * still reads this one is what is the machine's and not yet any hart's own:
+ *   - its executor controls a run of every hart (the interleaving, stop and reset
+ *     requests, the time bounds, the quantum, the host bridge) until the runner is a
+ *     brick of its own;
+ *   - the clock counts its instructions (sched.icount; a snapshot saves time as its
+ *     offset) until the clock keeps its own time;
+ *   - its ISA is the machine's (the snapshot's ISA, the byte order of a fill pattern, how
+ *     a rule expression names registers, the pc state bits of a return site) until harts
+ *     of unlike ISAs exist;
+ *   - its view translates a virtual range for a guard, a heap or a rule without a hart
+ *     (and is the platform view between slices) until a view is per hart;
+ *   - its pc and icount stand in a snapshot's header until the header lists the bricks.
+ */
+static inline uam_hart *uam_machine_first_hart(const uam_machine *m)
+{
+    return m->nharts ? m->harts[0] : NULL;
+}
 
 /* The core objects behind the machine's bricks. */
 uam_bus   *uam_machine_bus(uam_machine *m);

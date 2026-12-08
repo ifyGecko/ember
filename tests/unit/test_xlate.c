@@ -205,6 +205,7 @@ typedef struct ctl {
     uam_machine *m;
     unsigned     watch_hits;
     unsigned     hook_hits[4];   /* by hart */
+    int          add_cpu;        /* DEV_ADD_CPU: -1 not asked, else the uam_status */
 } ctl;
 
 static void count_watch(void *ctx, uint64_t addr, unsigned size, bool is_write, uint64_t val)
@@ -248,9 +249,8 @@ static uam_status ctl_write(uam_device *d, uint64_t off, unsigned size, uint64_t
         vmap[0] ^= 0x100000u;
         uam_cpu_xlate_changed_page(uam_machine_cpu(c->m, 0), VWIN);
         break;
-    case DEV_ADD_CPU:   /* a hart that starts at val */
-        CHECK(uam_machine_add_cpus(c->m, 1) == UAM_OK, "add a hart");
-        uam_machine_cpu(c->m, uam_machine_ncpus(c->m) - 1)->pc = (uint32_t)val;
+    case DEV_ADD_CPU:   /* a hart, during the run: refused */
+        c->add_cpu = uam_machine_add_hart(c->m, "hart1", &uam_isa_rv32) ? UAM_OK : UAM_ERR_INVALID;
         break;
     }
     return UAM_OK;
@@ -353,65 +353,39 @@ static void test_flush_mid_block(bool jit)
     tm_free(m);
 }
 
-#define MAP_SIZE 0x10000u
-
-static unsigned buckets(const uint8_t *map)
-{
-    unsigned n = 0;
-    for (uint32_t i = 0; i < MAP_SIZE; i++)
-        n += map[i] != 0;
-    return n;
-}
-
 /*
- * Processor 0 spins at END (after an optional store to the device), the added one counts
- * through X and Y: a0 += 1 at X, a1 += 1 at Y. The machine has a pc hook at X and block
- * coverage, both set while it had one processor; with `mid_run` the processor is added
- * from inside processor 0's first block, else between two runs. The new hart must run
- * with the hook, the coverage and the backend processor 0 has.
+ * A hart is placed before the machine runs and before an instrument is on its harts:
+ * placing one from a device during a run, between two runs, or after a hook was set is
+ * refused, and the machine runs on with the harts it has.
  */
-static void test_hart_added(bool jit, bool mid_run)
+static void test_hart_late(bool jit, bool mid_run)
 {
     ctl c;
     uam_machine *m = build(&c, jit);
-    static uint8_t map[MAP_SIZE];
-    memset(map, 0, sizeof(map));
-    uam_cov_state cov;
-    uam_cov_state_init(&cov, map, MAP_SIZE, NULL);
-    CHECK(uam_machine_set_block_coverage(m, &cov) == UAM_OK, "coverage");
-    CHECK(uam_machine_add_pc_hook(m, X, count_hook, &c) == UAM_OK, "hook");
-    uam_machine_set_quantum(m, 100);   /* slices short enough for both to run */
-    CHECK(uam_machine_track_calls(m, true) == UAM_OK, "call tracking");
-    PUT(uam_machine_bus(m), X, ADDI(A0, A0, 1), J(X + 4, Y));
-    PUT(uam_machine_bus(m), Y, ADDI(A1, A1, 1), J(Y + 4, X));
+    c.add_cpu = -1;
     PUT(uam_machine_bus(m), Z, SW(T0, DEV_ADD_CPU, S0), J(Z + 4, END));
     PUT(uam_machine_bus(m), END, J(END, END));
-    setreg(uam_machine_cpu(m, 0), T0, X);
     if (mid_run) {
         uam_machine_cpu(m, 0)->pc = Z;
+        uam_exec_run(uam_machine_exec(m, 0), 100);
+        EQ64(c.add_cpu, UAM_ERR_INVALID, "a hart placed during a run is refused");
     } else {
         uam_machine_cpu(m, 0)->pc = END;
         uam_exec_run(uam_machine_exec(m, 0), 100);
-        CHECK(uam_machine_add_cpus(m, 1) == UAM_OK, "add a hart");
-        uam_machine_cpu(m, 1)->pc = X;
+        CHECK(!uam_machine_add_hart(m, "hart1", &uam_isa_rv32), "a hart placed after a run is refused");
     }
-    const unsigned before = buckets(map);
-    uam_exec_run(uam_machine_exec(m, 0), 3000);
-    CHECK(uam_machine_ncpus(m) == 2, "two harts");
-    uam_cpu *cpu1 = uam_machine_cpu(m, 1);
-    uam_exec *x1 = uam_machine_exec(m, 1);
-    CHECK(cpu1 && reg(cpu1, A0) > 10 && reg(cpu1, A1) > 10, "the new hart ran (a0 %u)",
-          cpu1 ? reg(cpu1, A0) : 0);
-    CHECK(c.hook_hits[1] > 10, "the hook fired on it (%u times)", c.hook_hits[1]);
-    EQ64(c.hook_hits[1], reg(cpu1, A0), "at every arrival");
-    CHECK(uam_machine_cov_state(m, 1) != NULL, "it has coverage");
-    CHECK(buckets(map) > before + 1, "its blocks counted (%u buckets, %u before)", buckets(map),
-          before);
-    CHECK(uam_machine_frames(m, 1) && cpu1->frames == uam_machine_frames(m, 1),
-          "its calls are tracked");
-    EQ64(x1->use_jit, jit, "it runs on processor 0's backend");
-    if (jit)
-        CHECK(x1->stats.blocks_native > 0, "natively");
+    EQ64(uam_machine_nharts(m), 1, "the machine keeps one hart");
+    CHECK(uam_machine_find(m, "hart1") == NULL, "and no brick of the name");
+    uam_machine_cpu(m, 0)->pc = END;
+    CHECK(uam_exec_run(uam_machine_exec(m, 0), 100) == UAM_STOP_INSN_LIMIT, "it runs on");
+    tm_free(m);
+
+    /* An instrument first: the hart would not have it. */
+    m = build(&c, jit);
+    CHECK(uam_machine_add_pc_hook(m, X, count_hook, &c) == UAM_OK, "hook");
+    CHECK(uam_machine_add_harts(m, &uam_isa_rv32, 1) != UAM_OK, "a hart after a hook is refused");
+    CHECK(uam_machine_remove_pc_hook(m, X, count_hook, &c), "the hook removed");
+    CHECK(uam_machine_add_harts(m, &uam_isa_rv32, 1) == UAM_OK, "then the hart is placed");
     tm_free(m);
 }
 
@@ -571,8 +545,8 @@ int main(void)
         test_map_mid_run(jit);
         test_watch_mid_block(jit);
         test_flush_mid_block(jit);
-        test_hart_added(jit, false);
-        test_hart_added(jit, true);
+        test_hart_late(jit, false);
+        test_hart_late(jit, true);
         test_page_remap(jit);
         test_page_remap_big(jit);
         test_page_snapshot(jit);

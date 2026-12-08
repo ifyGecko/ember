@@ -78,7 +78,8 @@ uam_status uam_machine_uninit_enable(uam_machine *m, uint32_t pattern)
         return UAM_ERR_NOMEM;
     u->m = m;
     u->pattern = pattern;
-    const bool be = m->cpu.isa && (m->cpu.isa->default_endian & UAM_ACC_BE);
+    const uam_hart *first = uam_machine_first_hart(m);
+    const bool be = first && (first->cpu->isa->default_endian & UAM_ACC_BE);
     for (unsigned i = 0; i < 4; i++)
         u->pat[i] = (uint8_t)(pattern >> (be ? 24 - 8 * i : 8 * i));
     uam_status st = uam_bus_written_track(&m->bus);
@@ -121,7 +122,7 @@ static void observe(void *ctx, const uam_region *r, uint64_t off, bool write)
     if (u->n_touch < UAM_UNINIT_TOUCHES) {
         uam_uninit_touch *t = &u->touch[u->n_touch];
         const uam_machine *m = u->m;
-        const uam_cpu *cpu = m->exec.running ? m->exec.running : &m->cpu;
+        const uam_cpu *cpu = uam_machine_cpu((uam_machine *)m, uam_machine_current_cpu((uam_machine *)m));
         t->cpu = cpu->hartid;
         t->pc = cpu->insn_pc;   /* a device's DMA shows the last instruction its processor ran */
         t->paddr = r->base + off;

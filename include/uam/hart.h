@@ -195,8 +195,8 @@ uam_status     uam_hart_add_pc_hook(uam_hart *h, uint64_t pc, uam_pc_hook_fn fn,
 bool           uam_hart_remove_pc_hook(uam_hart *h, uint64_t pc, uam_pc_hook_fn fn, void *ctx);
 
 /*
- * How the hart runs. Each hart has its own settings; harts a machine adds after these
- * calls take processor 0's (uam_machine_add_cpus).
+ * How the hart runs. Each hart has its own settings; a run of a machine of several
+ * harts brings the others' in line with its first hart's.
  *   jit:          compile blocks to native code; false (and the interpreter stays) where
  *                 code generation is unavailable on this host. Before running.
  *   chain:        native code jumps straight from block to block (default on)

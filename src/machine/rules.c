@@ -202,7 +202,7 @@ static void p_lor(parser *ps);
 static void p_primary(parser *ps)
 {
     ws(ps);
-    const uam_isa *isa = ps->rs->m->cpu.isa;
+    const uam_isa *isa = uam_machine_first_hart(ps->rs->m)->cpu->isa;
     if (isdigit((unsigned char)*ps->p)) {
         char *end;
         uint64_t v = strtoull(ps->p, &end, 0);
@@ -810,7 +810,7 @@ static void disarm(rule *r)
 static bool arm(rule *r, char *err, size_t errlen)
 {
     uam_machine *m = r->set->m;
-    uam_cpu *cpu = uam_machine_cpu(m, r->cpu >= 0 ? (unsigned)r->cpu : 0);
+    uam_cpu *cpu = r->cpu >= 0 ? uam_machine_cpu(m, (unsigned)r->cpu) : uam_machine_first_hart(m)->cpu;
     const bool virt = !r->phys && cpu->isa->translate;
     const uam_xlate_kind kind = r->dir == UAM_WATCH_WRITE ? UAM_XLATE_STORE : UAM_XLATE_LOAD;
     disarm(r);

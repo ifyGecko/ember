@@ -544,7 +544,7 @@ static void restore(void *ctx, uam_state_reader *r)
  * pages are physically contiguous (as a guard's range is split, guard.c). */
 static bool split(uam_heap *h, bool phys, char *err, size_t errlen)
 {
-    uam_cpu *cpu = uam_machine_cpu(h->m, 0);
+    uam_cpu *cpu = uam_machine_first_hart(h->m)->cpu;
     const bool virt = !phys && cpu->isa->translate;
     const uint64_t cap = virt ? h->size / UAM_PAGE_SIZE + 2 : 1;
     h->pieces = calloc(cap, sizeof(*h->pieces));

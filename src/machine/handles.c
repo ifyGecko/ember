@@ -9,15 +9,12 @@
 
 /* ---- the machine's bricks --------------------------------------------------------- */
 
-unsigned uam_machine_nharts(const uam_machine *m) { return m->n_aps + 1; }
+unsigned uam_machine_nharts(const uam_machine *m) { return m->nharts; }
 
 uam_hart *uam_machine_hart(uam_machine *m, unsigned i)
 {
-    return i <= m->n_aps ? m->harts[i] : NULL;
+    return i < m->nharts ? m->harts[i] : NULL;
 }
-
-uam_space *uam_machine_space(uam_machine *m) { return &m->space; }
-uam_clock *uam_machine_clock(uam_machine *m) { return &m->clock; }
 
 uam_bus   *uam_machine_bus(uam_machine *m)   { return &m->bus; }
 uam_sched *uam_machine_sched(uam_machine *m) { return &m->sched; }

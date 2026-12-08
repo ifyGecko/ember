@@ -235,7 +235,10 @@ void        uam_machine_set_monitor_offers(uam_machine *m, void *offers, uam_boa
 
 /*
  * The machine's bricks as handles: its harts (hart.h; NULL beyond the last), its address
- * space (space.h) and its clock (clock.h).
+ * space (space.h, named "bus") and its clock (clock.h, named "clock"). Asking for the
+ * space or the clock places the default one when the board placed none (the first hart
+ * asks for both), and returns the one there otherwise; a machine has one of each. NULL:
+ * the name is taken by another brick (logged).
  */
 unsigned    uam_machine_nharts(const uam_machine *m);
 uam_hart   *uam_machine_hart(uam_machine *m, unsigned i);
@@ -243,7 +246,7 @@ uam_space  *uam_machine_space(uam_machine *m);
 uam_clock  *uam_machine_clock(uam_machine *m);
 
 /*
- * Running. uam_machine_run runs every hart, interleaved (uam_machine_add_cpus), until
+ * Running. uam_machine_run runs every hart, interleaved (uam_machine_add_harts), until
  * something stops it, or for max_insns instructions in all (0: no limit).
  * uam_machine_stop requests a stop with a status (an exit code; what TRAP HALT and a
  * test finisher report): safe from a device, a hook, or a signal handler. From a device or
@@ -277,21 +280,24 @@ void        uam_machine_set_max_stall(uam_machine *m, uint64_t rounds);
 void        uam_machine_stop_at_fault(uam_machine *m, uam_stop_reason why);
 
 /*
- * Multiprocessor machines. Add `count` processors of the machine's ISA after
- * uam_machine_init (and before the first reset): processor i has hartid i,
- * is the brick "hart<i>" (refused with UAM_ERR_EXISTS if a device has that name),
- * has its own registers, translation cache and JIT, and shares the bus and the
- * clock. uam_machine_run(m, n) then runs all of them, interleaved
- * deterministically in slices of `quantum` instructions (0 = default 4096;
- * uam_machine_set_quantum), n counting every processor's instructions. The
- * ISA decides what an extra processor does at reset (x86: waits for a
- * startup IPI). Snapshots hold every processor and where the interleaving
- * stands, so a restored machine interleaves exactly as the original would.
- * A processor added later - after a run, or from a device or hook during one -
- * gets processor 0's executor settings and instruments (uam_exec_inherit: the
- * JIT, traces, PC hooks, passes, coverage, compare logging, call tracking and
- * the observers); added during a run, it runs from the next round on.
+ * Harts. Every hart of a machine is equal: placed by name (uam_machine_add_hart, NULL with
+ * the reason logged) or `count` at a time (uam_machine_add_harts, named "hart<i>" from the
+ * number placed so far). Hart i has hartid i (the architectural id a guest reads), its own
+ * registers, translation cache and JIT, and shares the machine's address space and clock,
+ * which the first hart places when the board has placed neither. uam_machine_run(m, n)
+ * runs all of them, interleaved deterministically in slices of `quantum` instructions
+ * (0 = default 4096; uam_machine_set_quantum), n counting every hart's instructions. The
+ * ISA decides what a further hart does at reset (x86: waits for a startup IPI).
+ * Snapshots hold every hart and where the interleaving stands, so a restored machine
+ * interleaves exactly as the original would.
+ * Refused, with an error line: a name taken or not a name (UAM_ERR_EXISTS when taken,
+ * from add_harts), a hart of another ISA than the machine's first (naming both), and a
+ * hart placed after the machine has run or after an instrument is on its harts (a hook,
+ * an observer, a pass, coverage, a history): harts are placed first.
  */
+uam_hart  *uam_machine_add_hart(uam_machine *m, const char *name, const uam_isa *isa);
+uam_status uam_machine_add_harts(uam_machine *m, const uam_isa *isa, unsigned count);
+/* TEMPORARY (stage 3b): uam_machine_add_harts with the first hart's ISA. */
 uam_status uam_machine_add_cpus(uam_machine *m, unsigned count);
 unsigned   uam_machine_ncpus(const uam_machine *m);
 /* Processor i as its ISA module sees it (cpu.h), as hooks and observers receive it;
@@ -301,8 +307,8 @@ void       uam_machine_set_quantum(uam_machine *m, uint32_t insns);
 /*
  * Observers on every processor: each processor's executor gets the same PC
  * hook, exception or interrupt observer, or IR pass, and callbacks receive the
- * processor that ran into them as `cpu` (cpu->hartid). Processors added later inherit what
- * processor 0 has (uam_machine_add_cpus).
+ * processor that ran into them as `cpu` (cpu->hartid). Every hart is placed before
+ * them (uam_machine_add_hart).
  */
 uam_status uam_machine_add_pc_hook(uam_machine *m, uint64_t pc, uam_pc_hook_fn fn, void *ctx);
 bool       uam_machine_remove_pc_hook(uam_machine *m, uint64_t pc, uam_pc_hook_fn fn, void *ctx);

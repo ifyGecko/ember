@@ -288,7 +288,7 @@ static const char *cpu_key(char *buf, size_t n, const char *base, uint32_t i)
 /* Write every component's record. Returns false (logged) if one cannot be saved. */
 static bool save_components(uam_machine *m, uam_state_writer *w, dev_table *devs)
 {
-    const uam_isa *isa = m->cpu.isa;
+    const uam_isa *isa = uam_machine_first_hart(m)->cpu->isa;
     if (!isa->save || !isa->restore) {
         uam_log(UAM_LOG_ERROR, "snapshot", "ISA %s does not support snapshots", isa->name);
         return false;
@@ -302,28 +302,28 @@ static bool save_components(uam_machine *m, uam_state_writer *w, dev_table *devs
         }
     }
 
-    for (uint32_t i = 0; i <= m->n_aps; i++) {
+    for (uint32_t i = 0; i < m->nharts; i++) {
         uam_cpu *cpu = uam_machine_cpu(m, i);
         char key[32];
         uam_state_begin(w, cpu_key(key, sizeof(key), "cpu", i));
         save_cpu(cpu, w);
         uam_state_end(w);
         uam_state_begin(w, cpu_key(key, sizeof(key), "isa", i));
-        isa->save(cpu, w);
+        cpu->isa->save(cpu, w);
         uam_state_end(w);
         uam_state_begin(w, cpu_key(key, sizeof(key), "exec", i));
         save_exec(uam_machine_exec(m, i), w);
         uam_state_end(w);
     }
-    /* Virtual time, as processor 0's offset (the clock follows the processor
+    /* Virtual time, as the first hart's offset (the clock follows the processor
      * running, which a PC hook taking this snapshot mid-slice may not be). */
     uam_state_begin(w, "sched");
-    uam_state_put_u64(w, uam_sched_now(&m->sched) - m->cpu.icount);
+    uam_state_put_u64(w, uam_sched_now(&m->sched) - uam_machine_first_hart(m)->cpu->icount);
     uam_state_end(w);
-    if (m->n_aps) {
+    if (m->nharts > 1) {
         /* Where the interleaving stands. Mid-slice (a PC hook), the running
          * processor has used part of its slice since slice_left was set. */
-        const uam_exec *x = &m->exec;
+        const uam_exec *x = uam_machine_first_hart(m)->exec;
         uint32_t cpu = x->slice_cpu;
         uint64_t left = x->slice_left;
         bool ran = x->round_ran;
@@ -331,7 +331,7 @@ static bool save_components(uam_machine *m, uam_state_writer *w, dev_table *devs
             uint64_t used = x->running->icount - x->slice_base;
             left = used < left ? left - used : 0;
             ran |= used != 0;
-            if (!left && ++cpu == m->n_aps + 1) {
+            if (!left && ++cpu == m->nharts) {
                 cpu = 0;
                 ran = false;
             }
@@ -391,7 +391,7 @@ static void set_baseline(uam_machine *m, const uam_snapshot *s)
 {
     uam_bus_dirty_reset(&m->bus);   /* bus->write_gen moves: cached write access to the
                                      * now-clean pages goes before the next block runs */
-    for (uint32_t i = 0; i <= m->n_aps; i++) {
+    for (uint32_t i = 0; i < m->nharts; i++) {
         uam_machine_exec(m, i)->base_xgen = uam_machine_cpu(m, i)->xlate_gen;
         uam_machine_exec(m, i)->base_xpages = uam_machine_cpu(m, i)->xlate_pages;
     }
@@ -401,6 +401,10 @@ static void set_baseline(uam_machine *m, const uam_snapshot *s)
 uam_status uam_snapshot_take(uam_machine *m, uam_snapshot **out)
 {
     *out = NULL;
+    if (!m->nharts) {
+        uam_log(UAM_LOG_ERROR, "snapshot", "machine %s has no hart", uam_machine_name(m));
+        return UAM_ERR_INVALID;
+    }
     uam_snapshot *s = calloc(1, sizeof(*s));
     uam_state_writer *w = uam_state_writer_new(&m->sched);
     dev_table devs = { 0 };
@@ -430,9 +434,10 @@ uam_status uam_snapshot_take(uam_machine *m, uam_snapshot **out)
     uam_state_writer_free(w);
 
     s->board = strdup(str_or_empty(m->board_name));
-    s->isa = strdup(m->cpu.isa->name);
-    s->pc = m->cpu.pc;
-    s->icount = m->cpu.icount;
+    const uam_cpu *first = uam_machine_first_hart(m)->cpu;
+    s->isa = strdup(first->isa->name);
+    s->pc = first->pc;
+    s->icount = first->icount;
     s->now = uam_sched_now(&m->sched);
     s->n_regions = n_backed_regions(&m->bus);
     s->regions = calloc(s->n_regions ? s->n_regions : 1, sizeof(*s->regions));
@@ -485,7 +490,7 @@ static bool per_cpu(const uam_machine *m, const char *name, const char *base, ui
         return false;
     char *end;
     unsigned long v = strtoul(name + n + 1, &end, 10);
-    if (*end || v > m->n_aps)
+    if (*end || v >= m->nharts)
         return false;
     *idx = (uint32_t)v;
     return true;
@@ -499,7 +504,7 @@ static rec_kind classify(uam_machine *m, dev_table *devs, const char *name, uam_
     if (per_cpu(m, name, "isa", idx))  return REC_ISA;
     if (per_cpu(m, name, "exec", idx)) return REC_EXEC;
     if (!strcmp(name, "sched")) return REC_SCHED;
-    if (!strcmp(name, "smp") && m->n_aps) return REC_SMP;
+    if (!strcmp(name, "smp") && m->nharts > 1) return REC_SMP;
     if (!strncmp(name, "dev/", 4) && (*dev = dev_table_find(devs, name)))
         return REC_DEV;
     if (!strncmp(name, "state/", 6)) {
@@ -516,13 +521,14 @@ static rec_kind classify(uam_machine *m, dev_table *devs, const char *name, uam_
 /* Everything that can be checked without changing the machine. */
 static bool compatible(uam_machine *m, const uam_snapshot *s, dev_table *devs)
 {
-    if (strcmp(s->board, str_or_empty(m->board_name)) || strcmp(s->isa, m->cpu.isa->name)) {
+    const uam_isa *isa = uam_machine_first_hart(m)->cpu->isa;
+    if (strcmp(s->board, str_or_empty(m->board_name)) || strcmp(s->isa, isa->name)) {
         uam_log(UAM_LOG_ERROR, "snapshot", "snapshot is of board '%s' (%s), the machine is '%s' (%s)",
-                s->board, s->isa, str_or_empty(m->board_name), m->cpu.isa->name);
+                s->board, s->isa, str_or_empty(m->board_name), isa->name);
         return false;
     }
-    if (!m->cpu.isa->restore) {
-        uam_log(UAM_LOG_ERROR, "snapshot", "ISA %s does not support snapshots", m->cpu.isa->name);
+    if (!isa->restore) {
+        uam_log(UAM_LOG_ERROR, "snapshot", "ISA %s does not support snapshots", isa->name);
         return false;
     }
     if (s->n_regions != n_backed_regions(&m->bus)) {
@@ -582,7 +588,7 @@ static bool compatible(uam_machine *m, const uam_snapshot *s, dev_table *devs)
 
     unsigned want_dev = devs->n;
     /* cpu, isa and exec per processor, sched, and smp with several */
-    unsigned want_core = 3 * (m->n_aps + 1) + 1 + (m->n_aps ? 1 : 0);
+    unsigned want_core = 3 * m->nharts + 1 + (m->nharts > 1 ? 1 : 0);
     if (n_core != want_core || n_dev != want_dev || n_part != m->n_state_parts) {
         uam_log(UAM_LOG_ERROR, "snapshot", "snapshot has %u core records, state for %u devices and "
                 "%u extra parts; the machine needs %u, %u and %u (a different processor count?)",
@@ -600,6 +606,7 @@ static bool restore_components(uam_machine *m, const uam_snapshot *s, dev_table 
         return false;
     }
     uam_state_reader_set_id(r, s->id);
+    uam_exec *ctl = uam_machine_first_hart(m)->exec;
     /* Owners re-arm their own timers; anything they do not re-arm stays idle. */
     uam_sched_cancel_all(&m->sched);
     const char *name;
@@ -609,17 +616,18 @@ static bool restore_components(uam_machine *m, const uam_snapshot *s, dev_table 
         uint32_t i = 0;
         switch (classify(m, devs, name, &d, &p, &i)) {
         case REC_CPU:   restore_cpu(uam_machine_cpu(m, i), r); break;
-        case REC_ISA:   m->cpu.isa->restore(uam_machine_cpu(m, i), r); break;
+        case REC_ISA:   uam_machine_cpu(m, i)->isa->restore(uam_machine_cpu(m, i), r); break;
         case REC_SCHED:
-            m->sched.icount = &m->cpu.icount;   /* saved as processor 0's offset */
+            /* saved as the first hart's offset */
+            m->sched.icount = &uam_machine_first_hart(m)->cpu->icount;
             m->sched.idle = uam_state_get_u64(r);
             break;
         case REC_EXEC:  restore_exec(uam_machine_exec(m, i), r); break;
         case REC_SMP:
-            m->exec.slice_cpu = uam_state_get_u32(r);
-            m->exec.slice_left = uam_state_get_u64(r);
-            m->exec.round_ran = uam_state_get_bool(r);
-            if (m->exec.slice_cpu > m->n_aps)
+            ctl->slice_cpu = uam_state_get_u32(r);
+            ctl->slice_left = uam_state_get_u64(r);
+            ctl->round_ran = uam_state_get_bool(r);
+            if (ctl->slice_cpu >= m->nharts)
                 uam_state_fail(r, "smp: processor out of range");
             break;
         case REC_DEV:   d->brick.type->restore(&d->brick, r); break;
@@ -690,6 +698,8 @@ uam_status uam_snapshot_restore(uam_machine *m, const uam_snapshot *s)
     /* The device table and the compatibility check are the same for every restore of
      * one snapshot into one unchanged machine (a fuzz harness restores one snapshot
      * every iteration): done once, kept in the machine, then reused. */
+    if (!m->nharts)
+        return UAM_ERR_INVALID;
     const bool cached = m->snap_devs && m->snap_devs_id == s->id
                      && m->snap_devs_gen == m->devices_gen;
     dev_table devs;
@@ -726,8 +736,9 @@ uam_status uam_snapshot_restore(uam_machine *m, const uam_snapshot *s)
     }
     /* A stop requested after the snapshot (the firmware finishing, SIGINT)
      * belongs to the run that is being undone: the restored machine runs. */
-    m->exec.stop_request = false;
-    m->exec.stop_status = 0;
+    uam_exec *ctl = uam_machine_first_hart(m)->exec;
+    ctl->stop_request = false;
+    ctl->stop_status = 0;
     /* TLB contents and page tables may differ from what translations were made with: drop
      * them, and stop any block in flight at the next boundary. Not when they cannot
      * differ: this machine was at this snapshot before, the processor's translation state
@@ -736,7 +747,7 @@ uam_status uam_snapshot_restore(uam_machine *m, const uam_snapshot *s)
      * other contents. Then translated code keeps its links and the data-TLB its entries
      * for loads, which a fuzz harness restoring before every input would otherwise
      * rebuild each time. */
-    for (uint32_t i = 0; i <= m->n_aps; i++) {
+    for (uint32_t i = 0; i < m->nharts; i++) {
         uam_cpu *cpu = uam_machine_cpu(m, i);
         if (same_base && !cpu->xlate_tables && cpu->xlate_gen == uam_machine_exec(m, i)->base_xgen
             && cpu->xlate_pages == uam_machine_exec(m, i)->base_xpages)
@@ -747,8 +758,8 @@ uam_status uam_snapshot_restore(uam_machine *m, const uam_snapshot *s)
     set_baseline(m, s);
     /* Restored from a PC hook in the middle of a slice: the scheduler resumes
      * from the restored slice state rather than the one in flight. */
-    if (m->n_aps && m->exec.running)
-        m->exec.smp_resync = true;
+    if (m->nharts > 1 && ctl->running)
+        ctl->smp_resync = true;
     return UAM_OK;
 }
 
