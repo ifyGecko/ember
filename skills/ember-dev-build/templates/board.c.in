@@ -185,7 +185,7 @@ static uam_status build(uam_machine *m, const uam_board_config *cfg)
 
     /* Addresses no window covers: fault (default, like a bus error) or log (--unknown-mmio). */
     if (cfg->unknown_mmio != UAM_UNKNOWN_FAULT) {
-        uam_device *um = uam_unknown_mmio_create(
+        uam_device *um = uam_unknown_mmio_create_unplaced(
             "unknown-mmio", cfg->unknown_mmio == UAM_UNKNOWN_ECHO ? UAM_UNKNOWN_POLICY_ECHO
                                                                   : UAM_UNKNOWN_POLICY_ZERO);
         if (!um)
@@ -218,5 +218,5 @@ static uam_status build(uam_machine *m, const uam_board_config *cfg)
 const uam_board @CNAME@_board = {
     .name = "@BOARD@",
     .description = "@DESC@",
-    .build = build,
+    .build_machine = build,   /* TEMPORARY (stage 3b): .build takes the world */
 };
