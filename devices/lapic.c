@@ -485,7 +485,6 @@ static void lapic_destroy(uam_brick *brick)
     uam_device *d = uam_device_of(brick);
     lapic *a = from_dev(d);
     uam_clock_cancel(a->clock, &a->timer);
-    free(a);
 }
 
 static void lapic_save(uam_brick *brick, uam_state_writer *w)
@@ -680,8 +679,6 @@ struct uam_apic_bus {
     unsigned   n;
 };
 
-static uam_apic_bus *from_bus_dev(uam_device *d) { return UAM_CONTAINER_OF(d, uam_apic_bus, dev); }
-
 /* Does `a` accept destination `dest` (physical or logical)? */
 static bool dest_match(const lapic *a, uint32_t dest, bool logical)
 {
@@ -757,11 +754,8 @@ uam_status uam_apic_bus_add(uam_apic_bus *b, uam_device *d)
     return UAM_OK;
 }
 
-static void bus_destroy(uam_brick *brick) { free(from_bus_dev(uam_device_of(brick))); }
-
 static const uam_device_ops bus_ops = {
-    .brick = { .kind = UAM_KIND_DEVICE, .type = "apic-bus", .flags = UAM_BRICK_STATELESS,
-               .destroy = bus_destroy },
+    .brick = { .kind = UAM_KIND_DEVICE, .type = "apic-bus", .flags = UAM_BRICK_STATELESS },
 };
 
 uam_apic_bus *uam_apic_bus_create(uam_machine *m, const char *name)
@@ -802,7 +796,6 @@ static void window_destroy(uam_brick *brick)
     uam_device *d = uam_device_of(brick);
     lapic_window *w = UAM_CONTAINER_OF(d, lapic_window, dev);
     free(w->lapics);
-    free(w);
 }
 
 static const uam_device_ops window_ops = {

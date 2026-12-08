@@ -199,8 +199,6 @@ static void i8237_reset(uam_brick *brick, uam_reset_kind kind)
     memset(k->page, 0, sizeof(k->page));
 }
 
-static void i8237_destroy(uam_brick *brick) { free(from1(uam_device_of(brick))); }
-
 static void i8237_save(uam_brick *brick, uam_state_writer *w)
 {
     uam_device *d = uam_device_of(brick);
@@ -243,7 +241,7 @@ static void i8237_restore(uam_brick *brick, uam_state_reader *r)
 
 static const uam_device_ops dma1_ops = {
     .brick = { .kind = UAM_KIND_DEVICE, .type = "pc,8237-dma", .reset = i8237_reset,
-               .save = i8237_save, .restore = i8237_restore, .destroy = i8237_destroy },
+               .save = i8237_save, .restore = i8237_restore },
     .impl_min = 1, .impl_max = 1, .read = dma1_read, .write = dma1_write,
 };
 static const uam_device_ops dma2_ops = {

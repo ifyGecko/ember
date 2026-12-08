@@ -339,7 +339,6 @@ static void rtc_destroy(uam_brick *brick)
     rtc *r = from_dev(d);
     uam_clock_cancel(r->clock, &r->periodic);
     uam_clock_cancel(r->clock, &r->second);
-    free(r);
 }
 
 static void rtc_save(uam_brick *brick, uam_state_writer *w)

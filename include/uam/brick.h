@@ -79,9 +79,12 @@ typedef struct uam_brick_type {
     /* Optional: what state the brick is in, for a person (the monitor's "dev NAME"): one
      * call of `line` per line of text, no newline. Changes nothing. */
     void (*describe)(uam_brick *b, void (*line)(void *ctx, const char *text), void *ctx);
-    /* Optional: frees the brick, if its machine owns it (a part another brick owns has
-     * none). It first cancels every timer the brick owns, so that destroying one brick
-     * leaves nothing armed that points into it. */
+    /* Optional: takes the brick down before its machine frees it. It cancels every timer
+     * the brick owns, so that destroying one brick leaves nothing armed that points into
+     * it, lets go of what it was given (a chardev's frontend), and frees what the brick
+     * allocated itself (its arrays, a file it opened); never the brick itself, which the
+     * machine frees afterwards (a device: uam_device_new, machine.h). A brick with
+     * nothing of that kind has none. */
     void (*destroy)(uam_brick *b);
 } uam_brick_type;
 

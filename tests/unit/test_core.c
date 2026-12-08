@@ -122,21 +122,18 @@ static uam_status regdev_write_masked(uam_device *d, uint64_t off, unsigned size
     return UAM_OK;
 }
 
-static void regdev_destroy(uam_brick *brick) { free(to_rd(uam_device_of(brick))); }
-
 static const uam_device_ops regdev_be_ops = {
-    .brick = { .kind = UAM_KIND_DEVICE, .type = "test,regdev-be", .destroy = regdev_destroy },
+    .brick = { .kind = UAM_KIND_DEVICE, .type = "test,regdev-be" },
     .endian = UAM_ACC_BE, .impl_min = 4, .impl_max = 4, .read = regdev_read,
     .write = regdev_write,
 };
 static const uam_device_ops regdev_be_masked_ops = {
-    .brick = { .kind = UAM_KIND_DEVICE, .type = "test,regdev-be-masked",
-               .destroy = regdev_destroy },
+    .brick = { .kind = UAM_KIND_DEVICE, .type = "test,regdev-be-masked" },
     .endian = UAM_ACC_BE, .impl_min = 4, .impl_max = 4, .read = regdev_read,
     .write = regdev_write, .write_masked = regdev_write_masked,
 };
 static const uam_device_ops regdev_le_ops = {
-    .brick = { .kind = UAM_KIND_DEVICE, .type = "test,regdev-le", .destroy = regdev_destroy },
+    .brick = { .kind = UAM_KIND_DEVICE, .type = "test,regdev-le" },
     .impl_min = 4, .impl_max = 4, .read = regdev_read, .write = regdev_write,
 };
 
@@ -819,20 +816,14 @@ static void rst_reset(uam_brick *brick, uam_reset_kind kind)
     uam_signal_set(&r->rst, 0);
 }
 
-static void rst_destroy(uam_brick *brick)
-{
-    uam_device *d = uam_device_of(brick);
-    free(UAM_CONTAINER_OF(d, rstdev, dev));
-}
-
 static const uam_device_ops rst_ops = {
-    .brick = { .kind = UAM_KIND_DEVICE, .type = "test,reset", .reset = rst_reset,
-               .destroy = rst_destroy },
+    .brick = { .kind = UAM_KIND_DEVICE, .type = "test,reset", .reset = rst_reset },
     .endian = UAM_ACC_BE, .read = rst_read, .write = rst_write,
 };
 
-/* destroy is optional: a device with nothing to free leaves it NULL. Freeing the machine
- * must not call through it, and frees nothing of such a device. */
+/* destroy is optional: a device with nothing of its own to free leaves it NULL. Freeing
+ * the machine must not call through it, and frees the device (AddressSanitizer sees a
+ * leak otherwise). */
 static uam_status nodestroy_read(uam_device *d, uint64_t off, unsigned size, uint64_t *val)
 {
     (void)d; (void)off; (void)size; *val = 0; return UAM_OK;
@@ -854,14 +845,13 @@ static void test_device_optional_destroy(void)
     CHECK(dev, "place the device");
     CHECK(uam_bus_map_mmio(uam_machine_bus(m), "nodestroy", 0x1F000000, 0x10, dev) == UAM_OK,
           "map a device with no destroy");
-    tm_free(m);              /* must not dereference a NULL destroy op */
+    tm_free(m);              /* must not dereference a NULL destroy op; frees dev */
     CHECK(true, "fini a machine holding a device with no destroy op");
-    free(dev);               /* with no destroy op, nothing freed it */
 }
 
-/* A second register view inside its parent's allocation (the GIC's CPU interface) is the
- * parent's: it is not placed, so the machine never reaches it but through the parent,
- * whose destroy runs with the view still whole. */
+/* A second register view inside its parent's allocation is the parent's: it is not
+ * placed, so the machine never reaches it but through the parent, whose destroy runs
+ * with the view still whole, before the machine frees the parent. */
 typedef struct { uam_device dev, view; } parent_dev;
 static bool parent_saw_view;
 static void parent_destroy(uam_brick *brick)
@@ -869,7 +859,6 @@ static void parent_destroy(uam_brick *brick)
     uam_device *d = uam_device_of(brick);
     parent_dev *p = UAM_CONTAINER_OF(d, parent_dev, dev);
     parent_saw_view = uam_device_ops_of(&p->view) == &nodestroy_ops;
-    free(p);
 }
 static const uam_device_ops parent_ops = {
     .brick = { .kind = UAM_KIND_DEVICE, .type = "test,parent", .flags = UAM_BRICK_STATELESS,

@@ -81,7 +81,6 @@ static void flag_destroy(uam_brick *brick)
     uam_device *d = uam_device_of(brick);
     flagdev *f = UAM_CONTAINER_OF(d, flagdev, dev);
     uam_timer_cancel(f->sched, &f->timer);
-    free(f);
 }
 
 static const uam_device_ops flag_ops_le = {

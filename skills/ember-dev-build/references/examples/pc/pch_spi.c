@@ -282,7 +282,6 @@ static void spi_destroy(uam_brick *brick)
     uam_device *d = uam_device_of(brick);
     pch_spi *s = from_dev(d);
     free(s->image);
-    free(s);
 }
 
 static void spi_save(uam_brick *brick, uam_state_writer *w)

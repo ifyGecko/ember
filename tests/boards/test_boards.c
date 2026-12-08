@@ -374,7 +374,6 @@ static void msgport_destroy(uam_brick *brick)
     uam_device *dev = uam_device_of(brick);
     msgport *d = UAM_CONTAINER_OF(dev, msgport, dev);
     uam_link_port_set_frontend(d->port, NULL, NULL, NULL, NULL);
-    free(d);
 }
 
 static const uam_device_ops msgport_ops = {

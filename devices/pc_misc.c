@@ -60,11 +60,9 @@ static void sysctl_restore(uam_brick *brick, uam_state_reader *r)
     s->val = uam_state_get_u8(r);
     s->a20.level = (s->val >> 1) & 1;   /* its receiver keeps its own input level */
 }
-static void free_dev(uam_brick *brick) { free(uam_device_of(brick)); }
-
 static const uam_device_ops sysctl_ops = {
     .brick = { .kind = UAM_KIND_DEVICE, .type = "pc,port92", .reset = sysctl_reset,
-               .save = sysctl_save, .restore = sysctl_restore, .destroy = free_dev },
+               .save = sysctl_save, .restore = sysctl_restore },
     .impl_min = 1, .impl_max = 1, .read = sysctl_read, .write = sysctl_write,
 };
 
@@ -116,7 +114,7 @@ static void a20_restore(uam_brick *brick, uam_state_reader *r)
 
 static const uam_device_ops a20_ops = {
     .brick = { .kind = UAM_KIND_DEVICE, .type = "pc,a20-gate", .save = a20_save,
-               .restore = a20_restore, .destroy = free_dev },
+               .restore = a20_restore },
 };
 
 uam_device *uam_a20_gate_create(uam_machine *m, const char *name)
@@ -173,7 +171,7 @@ static void post_restore(uam_brick *brick, uam_state_reader *r)
 
 static const uam_device_ops post_ops = {
     .brick = { .kind = UAM_KIND_DEVICE, .type = "pc,postcode", .save = post_save,
-               .restore = post_restore, .destroy = free_dev },
+               .restore = post_restore },
     .read = post_read, .write = post_write,
 };
 
@@ -215,8 +213,7 @@ static uam_status dc_write(uam_device *d, uint64_t off, unsigned size, uint64_t 
 }
 
 static const uam_device_ops dc_ops = {
-    .brick = { .kind = UAM_KIND_DEVICE, .type = "debug-console", .flags = UAM_BRICK_STATELESS,
-               .destroy = free_dev },
+    .brick = { .kind = UAM_KIND_DEVICE, .type = "debug-console", .flags = UAM_BRICK_STATELESS },
     .impl_min = 1, .impl_max = 1, .read = dc_read, .write = dc_write,
 };
 
@@ -353,7 +350,6 @@ static void abort_destroy(uam_brick *brick)
                     (unsigned long long)p->writes);
         }
     }
-    free(a);
 }
 
 static const uam_device_ops abort_ops = {
@@ -428,7 +424,7 @@ static void smi_restore(uam_brick *brick, uam_state_reader *r)
 
 static const uam_device_ops smi_ops = {
     .brick = { .kind = UAM_KIND_DEVICE, .type = "pc,smi-port", .reset = smi_reset,
-               .save = smi_save, .restore = smi_restore, .destroy = free_dev },
+               .save = smi_save, .restore = smi_restore },
     .impl_min = 1, .impl_max = 1, .read = smi_read, .write = smi_write,
 };
 

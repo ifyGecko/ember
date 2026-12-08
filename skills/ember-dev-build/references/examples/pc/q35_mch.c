@@ -179,8 +179,6 @@ static const uam_pci_func_ops mch_fn_ops = {
     .reset = mch_func_reset,
 };
 
-static void mch_destroy(uam_brick *brick) { free(from_dev(uam_device_of(brick))); }
-
 static void mch_save(uam_brick *brick, uam_state_writer *w)
 {
     uam_device *d = uam_device_of(brick);
@@ -200,7 +198,7 @@ static void mch_restore(uam_brick *brick, uam_state_reader *r)
 
 static const uam_device_ops mch_ops = {
     .brick = { .kind = UAM_KIND_DEVICE, .type = "intel,q35-mch", .save = mch_save,
-               .restore = mch_restore, .destroy = mch_destroy },
+               .restore = mch_restore },
     .read = none_read, .write = none_write,
 };
 

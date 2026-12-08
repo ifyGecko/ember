@@ -45,8 +45,6 @@ static void byte_reset(uam_brick *brick, uam_reset_kind kind)
         b->fn(b->ctx, b->value);
 }
 
-static void byte_destroy(uam_brick *brick) { free(to_b(uam_device_of(brick))); }
-
 static void byte_save(uam_brick *brick, uam_state_writer *w)
 {
     uam_device *d = uam_device_of(brick);
@@ -67,7 +65,7 @@ static void byte_restore(uam_brick *brick, uam_state_reader *r)
 
 static const uam_device_ops byte_ops = {
     .brick = { .kind = UAM_KIND_DEVICE, .type = "uam,mcs51-sfr-byte", .reset = byte_reset,
-               .save = byte_save, .restore = byte_restore, .destroy = byte_destroy },
+               .save = byte_save, .restore = byte_restore },
     .impl_min = 1, .impl_max = 1, .read = port_read, .peek = port_read, .write = byte_write,
 };
 

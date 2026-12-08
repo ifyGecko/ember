@@ -694,7 +694,6 @@ static void ide_destroy(uam_brick *brick)
     free(h->ch[1].buf);
     free(h->bounce);
     uam_pci_func_fini(&h->fn);
-    free(h);
 }
 
 

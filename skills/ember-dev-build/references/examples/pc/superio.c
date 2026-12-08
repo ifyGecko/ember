@@ -143,8 +143,6 @@ static void sio_reset(uam_brick *brick, uam_reset_kind kind)
     }
 }
 
-static void sio_destroy(uam_brick *brick) { free(to_sio(uam_device_of(brick))); }
-
 static void sio_save(uam_brick *brick, uam_state_writer *w)
 {
     uam_device *d = uam_device_of(brick);
@@ -173,7 +171,7 @@ static void sio_restore(uam_brick *brick, uam_state_reader *r)
 
 static const uam_device_ops sio_ops = {
     .brick = { .kind = UAM_KIND_DEVICE, .type = "superio", .reset = sio_reset, .save = sio_save,
-               .restore = sio_restore, .destroy = sio_destroy },
+               .restore = sio_restore },
     .impl_min = 1, .impl_max = 1, .read = sio_read, .write = sio_write,
 };
 

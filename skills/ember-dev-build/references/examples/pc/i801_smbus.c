@@ -146,7 +146,6 @@ static void smb_destroy(uam_brick *brick)
     i801 *s = from_dev(d);
     for (unsigned i = 0; i < SPD_N; i++)
         free(s->spd[i]);
-    free(s);
 }
 
 static void smb_save(uam_brick *brick, uam_state_writer *w)

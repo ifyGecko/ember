@@ -226,16 +226,8 @@ typedef struct probe {
     int        tag;
 } probe;
 
-static const uam_device_ops probe_ops = {
-    .brick = { .kind = UAM_KIND_DEVICE, .type = "test-probe", .flags = UAM_BRICK_STATELESS,
-               .destroy = NULL },
-};
-
-static void probe_destroy(uam_brick *b) { free(uam_device_of(b)); }
-
-static const uam_device_ops probe_owned_ops = {
-    .brick = { .kind = UAM_KIND_DEVICE, .type = "test-probe", .flags = UAM_BRICK_STATELESS,
-               .destroy = probe_destroy },
+static const uam_device_ops probe_ops = {   /* no destroy: its machine frees it */
+    .brick = { .kind = UAM_KIND_DEVICE, .type = "test-probe", .flags = UAM_BRICK_STATELESS },
 };
 
 static const uam_brick_type not_a_device = { .kind = UAM_KIND_HART, .type = "x" };
@@ -244,7 +236,7 @@ static void test_devices(void)
 {
     uam_machine *m = tm_new(&uam_isa_rv32);
     char name[] = "probe0";
-    probe *p = uam_device_new(m, name, sizeof(probe), &probe_owned_ops);
+    probe *p = uam_device_new(m, name, sizeof(probe), &probe_ops);
     CHECK(p && p->tag == 0, "a device, zeroed");
     name[0] = 'X';   /* the name is the device's own copy */
     CHECK(p && !strcmp(uam_brick_name(&p->dev.brick), "probe0"), "its name copied");

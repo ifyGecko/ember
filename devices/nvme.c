@@ -560,7 +560,6 @@ static void nvme_destroy(uam_brick *brick)
     nvme *c = from_dev(d);
     free(c->buf);
     uam_pci_func_fini(&c->fn);
-    free(c);
 }
 
 static void put_q(uam_state_writer *w, const nq *q)

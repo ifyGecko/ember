@@ -726,9 +726,8 @@ static uam_status wake_read(uam_device *d, uint64_t o, unsigned s, uint64_t *v)
 { (void)d; (void)o; (void)s; *v = 0; return UAM_OK; }
 static uam_status wake_write(uam_device *d, uint64_t o, unsigned s, uint64_t v)
 { (void)d; (void)o; (void)s; (void)v; return UAM_OK; }
-static void wake_destroy(uam_brick *brick) { free(uam_device_of(brick)); }
 static const uam_device_ops wake_ops = {
-    .brick = { .kind = UAM_KIND_DEVICE, .type = "test,wake", .destroy = wake_destroy },
+    .brick = { .kind = UAM_KIND_DEVICE, .type = "test,wake" },
     .read = wake_read, .write = wake_write,
 };
 

@@ -121,7 +121,6 @@ static void mal_destroy(uam_brick *brick)
                     (unsigned long long)s->pages[i].base, (unsigned long long)s->pages[i].reads,
                     (unsigned long long)s->pages[i].writes);
     }
-    free(s);
 }
 
 static const uam_device_ops mal_ops = {

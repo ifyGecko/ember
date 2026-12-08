@@ -101,7 +101,6 @@ static void unimp_destroy(uam_brick *brick)
                     (unsigned long long)s->writes, (unsigned long long)s->last_write);
         }
     }
-    free(u);
 }
 
 static const uam_device_ops unimp_ops = {

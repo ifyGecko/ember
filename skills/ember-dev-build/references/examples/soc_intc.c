@@ -68,8 +68,6 @@ static void intc_reset(uam_brick *brick, uam_reset_kind kind)
     update(c);
 }
 
-static void intc_destroy(uam_brick *brick) { free(to_intc(uam_device_of(brick))); }
-
 /* Snapshots. `level` is saved too: the input lines' owners restore their own outputs
  * without calling this sink again (uam_state_get_signal), so our view must come back here. */
 static void intc_save(uam_brick *brick, uam_state_writer *w)
@@ -94,7 +92,7 @@ static void intc_restore(uam_brick *brick, uam_state_reader *r)
 
 static const uam_device_ops soc_intc_ops = {
     .brick = { .kind = UAM_KIND_DEVICE, .type = "soc-intc", .reset = intc_reset,
-               .save = intc_save, .restore = intc_restore, .destroy = intc_destroy },
+               .save = intc_save, .restore = intc_restore },
     .endian = UAM_ACC_BE, .impl_min = 4, .impl_max = 4, .read = intc_read, .write = intc_write,
 };
 

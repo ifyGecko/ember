@@ -189,7 +189,6 @@ static void pm_destroy(uam_brick *brick)
     uam_device *d = uam_device_of(brick);
     acpi_pm *p = from_dev(d);
     uam_clock_cancel(p->clock, &p->timer);
-    free(p);
 }
 
 static void pm_save(uam_brick *brick, uam_state_writer *w)

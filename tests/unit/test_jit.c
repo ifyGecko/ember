@@ -121,7 +121,6 @@ static void tick_destroy(uam_brick *brick)
     uam_device *d = uam_device_of(brick);
     tickdev *t = UAM_CONTAINER_OF(d, tickdev, dev);
     uam_timer_cancel(t->sched, &t->timer);
-    free(t);
 }
 
 static void tick_save(uam_brick *brick, uam_state_writer *w)

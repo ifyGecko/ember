@@ -63,8 +63,6 @@ static void lpt_reset(uam_brick *brick, uam_reset_kind kind)
     uam_signal_set(&p->irq, 0);
 }
 
-static void lpt_destroy(uam_brick *brick) { free(from_dev(uam_device_of(brick))); }
-
 static void lpt_save(uam_brick *brick, uam_state_writer *w)
 {
     uam_device *d = uam_device_of(brick);
@@ -81,7 +79,7 @@ static void lpt_restore(uam_brick *brick, uam_state_reader *r)
 
 static const uam_device_ops lpt_ops = {
     .brick = { .kind = UAM_KIND_DEVICE, .type = "pc,parallel", .reset = lpt_reset,
-               .save = lpt_save, .restore = lpt_restore, .destroy = lpt_destroy },
+               .save = lpt_save, .restore = lpt_restore },
     .impl_min = 1, .impl_max = 1, .read = lpt_read, .write = lpt_write,
 };
 

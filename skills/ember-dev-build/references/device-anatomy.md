@@ -35,7 +35,8 @@ static const uam_device_ops soc_uart_ops = {
         .kind = UAM_KIND_DEVICE,
         .type = "soc-uart",
         .reset = uart_reset,      /* machine reset: back to power-on values */
-        .destroy = uart_destroy,  /* free; detach from chardev/netdev; cancel timers */
+        .destroy = uart_destroy,  /* cancel timers; detach from chardev/netdev; free its own
+                                   * arrays - never the device: the machine frees that */
         .save = uart_save,        /* snapshots: write the state (uam/state.h) ... */
         .restore = uart_restore,  /* ... and read it back in the same order */
         /* .flags = UAM_BRICK_STATELESS   instead of save/restore, only if it holds no state */
@@ -63,7 +64,9 @@ The header exports only the create function, the line accessors, input sink func
 during bring-up.) Its create function takes the machine and the name first, allocates its
 own arrays, then calls `uam_device_new`, which allocates the device (zeroed; `uam_device` is
 its first member), copies the name and places it in the machine, so it is reset, saved and
-destroyed with it (the last placed first). The board maps it (`uam_space_map_device`) and
+destroyed with it (the last placed first): its `destroy`, if it has one, cancels its timers,
+lets go of what it was given and frees what it allocated itself, then the machine frees the
+device. A device with nothing of that kind has no `destroy`. The board maps it (`uam_space_map_device`) and
 wires its lines. A device's name is unique in its machine and is `[a-z0-9_.-]+`:
 `uam_device_new` refuses another (NULL, the clash logged), and the processors (`hart0` ..),
 the address space (`bus`) and the clock (`clock`) hold names too. Once placed, a device stays:
@@ -139,8 +142,8 @@ iteration that adds a register adds it to the stream. `examples/soc_uart.c` and
   `uam_space_mark_dirty`) or an incremental restore keeps the change.
 - A device that reaches another device of the machine (`reg_stride` forwards to the 16550
   in front of which it sits) saves nothing of it: the machine saves every device it holds.
-  A register view inside a device's own allocation (`uam_device_init`, no `destroy`) is part
-  of that device and saved by it.
+  A register view inside a device's own allocation (`uam_device_init`, not placed) is part
+  of that device: saved by it and freed with it.
 
 Check a device with a split run (`snapshots.md`): the run must be identical
 when cut by `--save-snapshot` / `--load-snapshot` at any point.

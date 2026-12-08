@@ -513,8 +513,6 @@ static void fdc_reset(uam_brick *brick, uam_reset_kind kind)
     update_irq(f);
 }
 
-static void fdc_destroy(uam_brick *brick) { free(from_dev(uam_device_of(brick))); }
-
 static void fdc_save(uam_brick *brick, uam_state_writer *w)
 {
     uam_device *dv = uam_device_of(brick);
@@ -560,7 +558,7 @@ static void fdc_restore(uam_brick *brick, uam_state_reader *r)
 
 static const uam_device_ops regs_ops = {
     .brick = { .kind = UAM_KIND_DEVICE, .type = "pc,82077-fdc", .reset = fdc_reset,
-               .save = fdc_save, .restore = fdc_restore, .destroy = fdc_destroy },
+               .save = fdc_save, .restore = fdc_restore },
     .impl_min = 1, .impl_max = 1, .read = regs_read, .write = regs_write,
 };
 static const uam_device_ops dir_ops = {

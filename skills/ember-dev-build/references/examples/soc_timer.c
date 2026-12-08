@@ -104,7 +104,6 @@ static void timer_destroy(uam_brick *brick)
     uam_device *d = uam_device_of(brick);
     soc_timer *t = to_timer(d);
     uam_clock_cancel(t->clock, &t->match);
-    free(t);
 }
 
 /* Snapshots: the time base is an absolute tick and virtual time is restored with the

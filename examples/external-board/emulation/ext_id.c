@@ -50,7 +50,6 @@ static void id_reset(uam_brick *brick, uam_reset_kind kind)
     (void)kind;
     to_id(d)->scratch = 0;
 }
-static void id_destroy(uam_brick *brick) { free(to_id(uam_device_of(brick))); }
 static void id_save(uam_brick *brick, uam_state_writer *w)
 {
     uam_device *d = uam_device_of(brick);
@@ -64,7 +63,7 @@ static void id_restore(uam_brick *brick, uam_state_reader *r)
 
 static const uam_device_ops ext_id_ops = {
     .brick = { .kind = UAM_KIND_DEVICE, .type = "ext-id", .reset = id_reset, .save = id_save,
-               .restore = id_restore, .destroy = id_destroy },
+               .restore = id_restore },
     .endian = UAM_ACC_BE, .impl_min = 4, .impl_max = 4, .read = id_read, .write = id_write,
 };
 

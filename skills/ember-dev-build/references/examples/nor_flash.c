@@ -93,8 +93,6 @@ static void nf_reset(uam_brick *brick, uam_reset_kind kind)
         to_read_mode(f);
 }
 
-static void nf_destroy(uam_brick *brick) { free(to_nf(uam_device_of(brick))); }
-
 /* Snapshots: the command state only. The array (the ROMD backing store) and the region's
  * ROM/device mode are memory, which the snapshot saves and restores before calling us -
  * provided every direct write to the backing store was reported (uam_space_romd_dirty). */
@@ -118,7 +116,7 @@ static void nf_restore(uam_brick *brick, uam_state_reader *r)
 
 static const uam_device_ops nor_flash_ops = {
     .brick = { .kind = UAM_KIND_DEVICE, .type = "nor-flash", .reset = nf_reset, .save = nf_save,
-               .restore = nf_restore, .destroy = nf_destroy },
+               .restore = nf_restore },
     .endian = UAM_ACC_BE,
     .read = nf_read,
     .write = nf_write,

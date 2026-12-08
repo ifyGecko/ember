@@ -211,7 +211,6 @@ static void tm_destroy(uam_brick *brick)
     uam_device *d = uam_device_of(brick);
     m51timer *m = to_t(d);
     uam_clock_cancel(m->clock, &m->t);
-    free(m);
 }
 
 static void tm_save(uam_brick *brick, uam_state_writer *w)

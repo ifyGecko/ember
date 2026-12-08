@@ -275,7 +275,6 @@ static void hpet_destroy(uam_brick *brick)
     hpet *h = from_dev(d);
     for (unsigned i = 0; i < UAM_HPET_TIMERS; i++)
         uam_clock_cancel(h->clock, &h->tm[i].t);
-    free(h);
 }
 
 static void hpet_save(uam_brick *brick, uam_state_writer *w)

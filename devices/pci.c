@@ -593,15 +593,8 @@ static uam_status rom_write(uam_device *d, uint64_t off, unsigned size, uint64_t
     return UAM_OK;
 }
 
-static void rom_destroy(uam_brick *brick)
-{
-    uam_device *d = uam_device_of(brick);
-    free(UAM_CONTAINER_OF(d, rom_image, dev));
-}
-
 static const uam_device_ops rom_ops = {
-    .brick = { .kind = UAM_KIND_DEVICE, .type = "pci-rom-image", .flags = UAM_BRICK_STATELESS,
-               .destroy = rom_destroy },
+    .brick = { .kind = UAM_KIND_DEVICE, .type = "pci-rom-image", .flags = UAM_BRICK_STATELESS },
     .read = rom_read, .write = rom_write, .peek = rom_read,   /* reads are pure */
 };
 
@@ -778,13 +771,6 @@ static void bus_reset(uam_brick *brick, uam_reset_kind kind)
     }
 }
 
-/* The bus frees only itself: each function's model frees what its function holds
- * (uam_pci_func_fini), whichever goes first. */
-static void bus_destroy(uam_brick *brick)
-{
-    free(from_cam(uam_device_of(brick)));
-}
-
 static void bus_save(uam_brick *brick, uam_state_writer *w)
 {
     uam_device *d = uam_device_of(brick);
@@ -820,9 +806,11 @@ static void bus_restore(uam_brick *brick, uam_state_reader *r)
     update_all(pb);
 }
 
+/* No destroy: the bus allocates nothing beyond itself, which its machine frees; each
+ * function's model frees what its function holds (uam_pci_func_fini). */
 static const uam_device_ops cam_ops = {
     .brick = { .kind = UAM_KIND_DEVICE, .type = "pci,host-cam", .reset = bus_reset,
-               .save = bus_save, .restore = bus_restore, .destroy = bus_destroy },
+               .save = bus_save, .restore = bus_restore },
     .impl_min = 1, .impl_max = 4, .read = cam_read, .write = cam_write,
 };
 static const uam_device_ops ecam_ops = {

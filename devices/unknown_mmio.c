@@ -76,7 +76,6 @@ static void um_destroy(uam_brick *brick)
     if (u->count)
         uam_log(UAM_LOG_WARN, "unknown-mmio", "%zu distinct unmapped addresses were accessed%s",
                 u->count, u->untracked ? " (and more that were not tracked)" : "");
-    free(u);
 }
 
 /* The echo policy makes the last value written to each address visible. */

@@ -419,7 +419,6 @@ static void gic_destroy(uam_brick *brick)
     free(g->prio);
     free(g->targets);
     free(g->owner);
-    free(g);
 }
 
 
@@ -542,14 +541,8 @@ static const uam_device_ops dist_ops = {
     .write = dist_write,
 };
 
-static void view_destroy(uam_brick *brick)
-{
-    free(UAM_CONTAINER_OF(uam_device_of(brick), gic_view, dev));
-}
-
 static const uam_device_ops cpu_ops = {
-    .brick = { .kind = UAM_KIND_DEVICE, .type = "arm,gicv2-cpu", .flags = UAM_BRICK_STATELESS,
-               .destroy = view_destroy },
+    .brick = { .kind = UAM_KIND_DEVICE, .type = "arm,gicv2-cpu", .flags = UAM_BRICK_STATELESS },
     .impl_min = 4, .impl_max = 4,
     .read = cpu_read,
     .write = cpu_write,

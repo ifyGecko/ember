@@ -162,7 +162,6 @@ static void uart_destroy(uam_brick *brick)
     uam_device *d = uam_device_of(brick);
     uart *u = to_uart(d);
     uam_chardev_set_frontend(u->cd, NULL, NULL, NULL);
-    free(u);
 }
 
 static void uart_save(uam_brick *brick, uam_state_writer *w)

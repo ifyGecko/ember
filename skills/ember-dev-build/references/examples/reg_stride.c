@@ -51,11 +51,8 @@ static uam_status rs_write_masked(uam_device *d, uint64_t off, unsigned size, ui
     return rs_write(d, off, size, v);
 }
 
-static void rs_destroy(uam_brick *brick) { free(to_rs(uam_device_of(brick))); }
-
 static const uam_device_ops reg_stride_ops = {
-    .brick = { .kind = UAM_KIND_DEVICE, .type = "reg-stride", .flags = UAM_BRICK_STATELESS,
-               .destroy = rs_destroy },
+    .brick = { .kind = UAM_KIND_DEVICE, .type = "reg-stride", .flags = UAM_BRICK_STATELESS },
     .impl_min = 4, .impl_max = 4, .read = rs_read, .write = rs_write,
     .write_masked = rs_write_masked,
 };

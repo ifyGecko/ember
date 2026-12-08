@@ -423,7 +423,6 @@ static void vnet_destroy(uam_brick *brick)
     uam_device *d = uam_device_of(brick);
     vnet *s = to_vnet(d);
     uam_netdev_set_frontend(s->nd, NULL, NULL, NULL, NULL);
-    free(s);
 }
 
 static void vnet_save(uam_brick *brick, uam_state_writer *w)

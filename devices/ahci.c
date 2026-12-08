@@ -478,7 +478,6 @@ static void ahci_destroy(uam_brick *brick)
     ahci *h = from_dev(d);
     free(h->buf);
     uam_pci_func_fini(&h->fn);
-    free(h);
 }
 
 static void ahci_save(uam_brick *brick, uam_state_writer *w)

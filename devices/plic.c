@@ -180,7 +180,6 @@ static void plic_destroy(uam_brick *brick)
     free(p->enable);
     free(p->threshold);
     free(p->out);
-    free(p);
 }
 
 static void put_words(uam_state_writer *w, const uint32_t *v, unsigned n)

@@ -348,6 +348,15 @@ uam_status uam_machine_add_harts(uam_machine *m, const uam_isa *isa, unsigned co
     return UAM_OK;
 }
 
+/* A device placed by uam_device_new, taken down: its destroy op frees what the device
+ * allocated itself, then the allocation uam_device_new made goes. */
+static void device_free(uam_brick *b)
+{
+    if (b->type->destroy)
+        b->type->destroy(b);
+    free(uam_device_of(b));
+}
+
 void uam_machine_guards_fini(uam_machine *m);   /* guard.c */
 void uam_machine_frames_fini(uam_machine *m);   /* frames.c */
 void uam_machine_uninit_fini(uam_machine *m);   /* uninit.c */
@@ -375,22 +384,21 @@ void uam_machine_destroy(uam_machine *m)
     free(m->ap_cov);
     m->ap_cov = NULL;
     m->all_execs = NULL;
-    /* A brick without a destroy op is owned by another one (a second register view
-     * inside its parent's allocation; the machine's own harts, space and clock), which
-     * may be anywhere in the list: leave those out, so that no destroy frees a node this
-     * walk has yet to read. The rest are destroyed in the reverse of the order placed:
-     * a brick goes before the ones placed ahead of it, which it may have been given. */
+    /* The devices go in the reverse of the order placed (a device before the ones placed
+     * ahead of it, which it may have been given): each one's destroy op, if it has one,
+     * then the machine frees the allocation uam_device_new made. The harts, the space and
+     * the clock are the machine's own and go below. */
     uam_brick *rev = NULL;
     for (uam_brick *b = m->bricks, *n; b; b = n) {
         n = b->next;
-        if (b->type->destroy) {
+        if (b->type->kind == UAM_KIND_DEVICE) {
             b->next = rev;
             rev = b;
         }
     }
     for (uam_brick *b = rev, *n; b; b = n) {
         n = b->next;
-        b->type->destroy(b);
+        device_free(b);
     }
     m->bricks = m->bricks_last = NULL;
     m->devices_gen++;
@@ -530,8 +538,7 @@ uam_status uam_machine_remove_device(uam_machine *m, uam_device *dev)
         return UAM_ERR_INVALID;
     unplace(m, &dev->brick);
     m->devices_gen++;
-    if (dev->brick.type->destroy)
-        dev->brick.type->destroy(&dev->brick);
+    device_free(&dev->brick);
     return UAM_OK;
 }
 

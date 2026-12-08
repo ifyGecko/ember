@@ -169,7 +169,6 @@ static void flash_destroy(uam_brick *brick)
     flash *f = from_dev(d);
     if (f->fd >= 0)
         close(f->fd);
-    free(f);
 }
 
 /* The array itself is RAM-like backing store: the bus's snapshot code saves it. */

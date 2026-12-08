@@ -133,7 +133,6 @@ static void clint_destroy(uam_brick *brick)
     clint *c = to_clint(d);
     for (unsigned i = 0; i < c->n_harts; i++)
         uam_clock_cancel(c->clock, &c->hart[i].timer);
-    free(c);
 }
 
 /* Hart 0 first, as a one-hart CLINT always saved itself, then the others. */

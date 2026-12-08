@@ -106,7 +106,6 @@ static void uart_destroy(uam_brick *brick)
     uam_device *d = uam_device_of(brick);
     soc_uart *s = to_uart(d);
     uam_chardev_set_frontend(s->cd, NULL, NULL, NULL);
-    free(s);
 }
 
 /* Snapshots: everything the guest can observe - registers, the RX FIFO (oldest byte

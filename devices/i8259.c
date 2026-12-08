@@ -259,8 +259,6 @@ static void i8259_reset(uam_brick *brick, uam_reset_kind kind)
     update(p);
 }
 
-static void i8259_destroy(uam_brick *brick) { free(from_master(uam_device_of(brick))); }
-
 static void save_chip(uam_state_writer *w, const chip *c)
 {
     const uint8_t b[] = { c->irr, c->imr, c->isr, c->lines, c->elcr, c->base, c->lowest,
@@ -296,7 +294,7 @@ static void i8259_restore(uam_brick *brick, uam_state_reader *r)
 
 static const uam_device_ops master_ops = {
     .brick = { .kind = UAM_KIND_DEVICE, .type = "pc,8259-pic", .reset = i8259_reset,
-               .save = i8259_save, .restore = i8259_restore, .destroy = i8259_destroy },
+               .save = i8259_save, .restore = i8259_restore },
     .impl_min = 1, .impl_max = 1, .read = master_read, .write = master_write,
 };
 static const uam_device_ops slave_ops = {

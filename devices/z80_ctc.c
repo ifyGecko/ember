@@ -156,7 +156,6 @@ static void ctc_destroy(uam_brick *brick)
     z80_ctc *t = to_ctc(d);
     for (unsigned i = 0; i < 4; i++)
         uam_clock_cancel(t->clock, &t->ch[i].t);
-    free(t);
 }
 
 static void ctc_save(uam_brick *brick, uam_state_writer *w)

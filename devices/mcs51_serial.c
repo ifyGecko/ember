@@ -71,7 +71,6 @@ static void ser_destroy(uam_brick *brick)
     uam_device *d = uam_device_of(brick);
     m51serial *s = to_s(d);
     uam_chardev_set_frontend(s->cd, NULL, NULL, NULL);
-    free(s);
 }
 
 static void ser_save(uam_brick *brick, uam_state_writer *w)

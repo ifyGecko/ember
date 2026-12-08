@@ -414,12 +414,6 @@ static void lpc_reset(uam_brick *brick, uam_reset_kind kind)
     uam_signal_set(&l->reset, 0);
 }
 
-static void lpc_destroy(uam_brick *brick)
-{
-    uam_device *d = uam_device_of(brick);
-    free(from_dev(d));
-}
-
 static void lpc_save(uam_brick *brick, uam_state_writer *w)
 {
     uam_device *d = uam_device_of(brick);
@@ -468,7 +462,7 @@ static void lpc_restore(uam_brick *brick, uam_state_reader *r)
 
 static const uam_device_ops lpc_ops = {
     .brick = { .kind = UAM_KIND_DEVICE, .type = "intel,ich9-lpc", .reset = lpc_reset,
-               .save = lpc_save, .restore = lpc_restore, .destroy = lpc_destroy },
+               .save = lpc_save, .restore = lpc_restore },
 };
 static const uam_device_ops apm_ops = {
     .brick = { .kind = UAM_KIND_DEVICE, .type = "intel,ich9-apm", .flags = UAM_BRICK_STATELESS },

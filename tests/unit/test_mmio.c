@@ -96,11 +96,8 @@ static uam_status real_write(uam_device *d, uint64_t off, unsigned size, uint64_
     return UAM_OK;
 }
 
-static void real_destroy(uam_brick *brick) { free(uam_device_of(brick)); }
-
 static const uam_device_ops real_ops = {
-    .brick = { .kind = UAM_KIND_DEVICE, .type = "test,real", .flags = UAM_BRICK_STATELESS,
-               .destroy = real_destroy },
+    .brick = { .kind = UAM_KIND_DEVICE, .type = "test,real", .flags = UAM_BRICK_STATELESS },
     .endian = UAM_ACC_BE, .read = real_read, .write = real_write,
 };
 

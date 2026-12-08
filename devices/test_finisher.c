@@ -58,15 +58,9 @@ static uam_status test_write(uam_device *d, uint64_t off, unsigned size, uint64_
     return UAM_OK;
 }
 
-static void test_destroy(uam_brick *brick)
-{
-    uam_device *d = uam_device_of(brick);
-    free(UAM_CONTAINER_OF(d, finisher, dev));
-}
-
 static const uam_device_ops test_ops = {
     .brick = { .kind = UAM_KIND_DEVICE, .type = "uam,test-finisher",
-               .flags = UAM_BRICK_STATELESS, .destroy = test_destroy },
+               .flags = UAM_BRICK_STATELESS },
     .read = test_read,
     .write = test_write,
 };

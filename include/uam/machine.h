@@ -199,10 +199,14 @@ const char *uam_machine_name(const uam_machine *m);
  *     }
  *
  * uam_device_new does the common part: it allocates `size` bytes, zeroed, which begin
- * with the device's uam_device (the name is copied into the same allocation, so `free`
- * of the device frees it), gives the device `ops` and `name`, and places it in m, which
- * owns it from then on (reset, saved and destroyed with the machine, in the order
- * placed). NULL, with the reason logged: the name is not [a-z0-9_.-]+, the machine has a
+ * with the device's uam_device (the name is copied into the same allocation), gives the
+ * device `ops` and `name`, and places it in m, which owns it from then on: reset and
+ * saved with the machine in the order placed, and freed with it in the reverse order.
+ * Freeing a device is two steps: its destroy op, if its type has one, cancels its timers,
+ * lets go of what it was given and frees what the device allocated itself (an array, an
+ * open file), never the device; then the machine frees the allocation uam_device_new
+ * made. A register view inside the device's allocation (uam_device_init) is not placed:
+ * it is the device's own and goes with it. NULL, with the reason logged: the name is not [a-z0-9_.-]+, the machine has a
  * brick of that name already (the line names both), `ops` is not a device's, or out of
  * memory. Once it returns, the device is the machine's: a create function that fails
  * after it returns NULL and leaves the device placed, so its destroy op copes with the

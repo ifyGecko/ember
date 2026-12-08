@@ -39,8 +39,6 @@ static void ipi_reset(uam_brick *brick, uam_reset_kind kind)
         uam_signal_set(&p->line[i], 0);
 }
 
-static void ipi_destroy(uam_brick *brick) { free(to_ipi(uam_device_of(brick))); }
-
 static void ipi_save(uam_brick *brick, uam_state_writer *w)
 {
     uam_device *d = uam_device_of(brick);
@@ -61,7 +59,7 @@ static void ipi_restore(uam_brick *brick, uam_state_reader *r)
 
 static const uam_device_ops ipi_ops = {
     .brick = { .kind = UAM_KIND_DEVICE, .type = "uam,ipi", .reset = ipi_reset, .save = ipi_save,
-               .restore = ipi_restore, .destroy = ipi_destroy },
+               .restore = ipi_restore },
     .impl_min = 4, .impl_max = 4, .read = ipi_read, .write = ipi_write,
 };
 

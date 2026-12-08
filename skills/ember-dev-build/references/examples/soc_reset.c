@@ -64,8 +64,6 @@ static void rst_reset(uam_brick *brick, uam_reset_kind kind)
     uam_signal_set(&r->reset, 0);    /* lower the line again (the machine is resetting us) */
 }
 
-static void rst_destroy(uam_brick *brick) { free(to_rst(uam_device_of(brick))); }
-
 static void rst_save(uam_brick *brick, uam_state_writer *w)
 {
     uam_device *d = uam_device_of(brick);
@@ -88,7 +86,7 @@ static void rst_restore(uam_brick *brick, uam_state_reader *r)
 
 static const uam_device_ops soc_reset_ops = {
     .brick = { .kind = UAM_KIND_DEVICE, .type = "soc-reset", .reset = rst_reset,
-               .save = rst_save, .restore = rst_restore, .destroy = rst_destroy },
+               .save = rst_save, .restore = rst_restore },
     .endian = UAM_ACC_BE, .impl_min = 4, .impl_max = 4, .read = rst_read, .write = rst_write,
 };
 

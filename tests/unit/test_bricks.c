@@ -109,7 +109,6 @@ static void probe_destroy(uam_brick *b)
     probe *p = to_probe(b);
     if (p->destroyed)
         (*p->destroyed)++;
-    free(p);
 }
 
 static const uam_device_ops probe_ops = {

@@ -98,8 +98,6 @@ static void intc_reset(uam_brick *brick, uam_reset_kind kind)
     update(c);
 }
 
-static void intc_destroy(uam_brick *brick) { free(to_intc(uam_device_of(brick))); }
-
 static void intc_save(uam_brick *brick, uam_state_writer *w)
 {
     uam_device *d = uam_device_of(brick);
@@ -130,7 +128,7 @@ static void intc_restore(uam_brick *brick, uam_state_reader *r)
 
 static const uam_device_ops intc_ops = {
     .brick = { .kind = UAM_KIND_DEVICE, .type = "avr32,intc", .reset = intc_reset,
-               .save = intc_save, .restore = intc_restore, .destroy = intc_destroy },
+               .save = intc_save, .restore = intc_restore },
     .endian = UAM_ACC_BE,   /* the registers of a big-endian processor's peripheral bus */
     .read = intc_read,
     .write = intc_write,

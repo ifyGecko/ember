@@ -435,7 +435,6 @@ static void vga_destroy(uam_brick *brick)
 {
     vga *v = from_io(uam_device_of(brick));
     uam_pci_func_fini(&v->fn);
-    free(v);
 }
 
 static void vga_save(uam_brick *brick, uam_state_writer *w)

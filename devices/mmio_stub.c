@@ -355,7 +355,6 @@ static void stub_destroy(uam_brick *brick)
                 s->dev.brick.name, (unsigned long long)s->reads, (unsigned long long)s->writes,
                 (unsigned)s->n_regs);
     free(s->regs);
-    free(s);
 }
 
 static void stub_save(uam_brick *brick, uam_state_writer *w)

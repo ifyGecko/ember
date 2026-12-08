@@ -306,7 +306,6 @@ static void pit_destroy(uam_brick *brick)
     uam_device *d = uam_device_of(brick);
     i8254 *p = from_dev(d);
     uam_clock_cancel(p->clock, &p->timer);
-    free(p);
 }
 
 static void pit_save(uam_brick *brick, uam_state_writer *w)

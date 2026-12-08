@@ -109,7 +109,6 @@ static void gpt_destroy(uam_brick *brick)
     uam_device *d = uam_device_of(brick);
     gptimer *g = to_gpt(d);
     uam_clock_cancel(g->clock, &g->t);
-    free(g);
 }
 
 static void gpt_save(uam_brick *brick, uam_state_writer *w)
