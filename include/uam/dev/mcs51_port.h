@@ -15,11 +15,14 @@
 #define UAM_DEV_MCS51_PORT_H
 
 #include "uam/device.h"
+#include "uam/machine.h"
 
-uam_device *uam_mcs51_port_create(const char *name);
+/* A port latch in m (NULL with the reason logged). */
+uam_device *uam_mcs51_port_create(uam_machine *m, const char *name);
 void        uam_mcs51_port_set_pins(uam_device *dev, uint8_t pins);
 
 typedef void (*uam_mcs51_reg_fn)(void *ctx, uint8_t value);
-uam_device *uam_mcs51_reg_create(const char *name, uint8_t reset_value, uam_mcs51_reg_fn fn, void *ctx);
+uam_device *uam_mcs51_reg_create(uam_machine *m, const char *name, uint8_t reset_value,
+                                 uam_mcs51_reg_fn fn, void *ctx);
 
 #endif /* UAM_DEV_MCS51_PORT_H */

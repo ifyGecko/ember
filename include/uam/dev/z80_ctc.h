@@ -24,12 +24,13 @@
 #define UAM_DEV_Z80_CTC_H
 
 #include "uam/device.h"
-#include "uam/clock.h"
+#include "uam/machine.h"
 #include "uam/signal.h"
 
 #define UAM_Z80_CTC_SIZE 4u
 
-uam_device *uam_z80_ctc_create(const char *name, uam_clock *clock);
+/* A CTC in m, counting on m's clock (NULL with the reason logged). */
+uam_device *uam_z80_ctc_create(uam_machine *m, const char *name);
 uam_signal *uam_z80_ctc_irq(uam_device *dev);
 /* True while the CTC asks for the interrupt (its line is high). */
 bool        uam_z80_ctc_pending(uam_device *dev);

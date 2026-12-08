@@ -17,12 +17,13 @@
 #define UAM_DEV_GPTIMER_H
 
 #include "uam/device.h"
-#include "uam/clock.h"
+#include "uam/machine.h"
 #include "uam/signal.h"
 
 #define UAM_GPTIMER_SIZE 0x10u
 
-uam_device *uam_gptimer_create(const char *name, uam_clock *clock);
+/* A timer in m, counting on m's clock; NULL with the reason logged. */
+uam_device *uam_gptimer_create(uam_machine *m, const char *name);
 uam_signal *uam_gptimer_irq(uam_device *dev);
 /* Clear IF, as a CPU that acknowledges the interrupt in hardware does (AVR vectors). */
 void        uam_gptimer_ack(uam_device *dev);

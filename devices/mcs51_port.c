@@ -71,12 +71,12 @@ static const uam_device_ops byte_ops = {
     .impl_min = 1, .impl_max = 1, .read = port_read, .peek = port_read, .write = byte_write,
 };
 
-static uam_device *create(const char *name, uint8_t reset_value, uam_mcs51_reg_fn fn, void *ctx)
+static uam_device *create(uam_machine *m, const char *name, uint8_t reset_value,
+                          uam_mcs51_reg_fn fn, void *ctx)
 {
-    m51byte *b = calloc(1, sizeof(*b));
+    m51byte *b = uam_device_new(m, name, sizeof(*b), &byte_ops);
     if (!b)
         return NULL;
-    uam_device_init(&b->dev, &byte_ops, name);
     b->value = b->reset_value = reset_value;
     b->pins = 0xFF;
     b->fn = fn;
@@ -84,11 +84,15 @@ static uam_device *create(const char *name, uint8_t reset_value, uam_mcs51_reg_f
     return &b->dev;
 }
 
-uam_device *uam_mcs51_port_create(const char *name) { return create(name, 0xFF, NULL, NULL); }
+uam_device *uam_mcs51_port_create(uam_machine *m, const char *name)
+{
+    return create(m, name, 0xFF, NULL, NULL);
+}
 
 void uam_mcs51_port_set_pins(uam_device *d, uint8_t pins) { to_b(d)->pins = pins; }
 
-uam_device *uam_mcs51_reg_create(const char *name, uint8_t reset_value, uam_mcs51_reg_fn fn, void *ctx)
+uam_device *uam_mcs51_reg_create(uam_machine *m, const char *name, uint8_t reset_value,
+                                 uam_mcs51_reg_fn fn, void *ctx)
 {
-    return create(name, reset_value, fn, ctx);
+    return create(m, name, reset_value, fn, ctx);
 }

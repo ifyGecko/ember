@@ -28,6 +28,7 @@
 #include "uam/dev/unknown_mmio.h"
 #include "uam/isa/arm.h"
 #include "uam/machine.h"
+#include "uam/world.h"
 
 #define ARM_RAM_BASE   UINT64_C(0x00000000)
 #define ARM_RAM_SIZE   (UINT64_C(64) << 20)
@@ -60,21 +61,23 @@ static void free_board(uam_machine *m)
     uam_machine_set_board_data(m, NULL, NULL);
 }
 
-static uam_status arm_ref_build_isa(uam_machine *m, const uam_board_config *cfg, const uam_isa *isa)
+static uam_status arm_ref_build_isa(uam_world *w, const uam_board_config *cfg, const uam_isa *isa)
 {
-    uam_status st = uam_machine_init(m, isa);
-    if (st != UAM_OK)
-        return st;
-    uam_machine_set_board_name(m, isa == &uam_isa_armeb ? "armeb-ref" : "arm-ref");
-    uam_machine_set_reset_pc(m, 0);   /* the reset vector; overridden by the loaded image's entry */
+    const char *board = isa == &uam_isa_armeb ? "armeb-ref" : "arm-ref";
     const char *ncpu_opt = uam_board_config_option(cfg, "cpus");
     unsigned ncpu = ncpu_opt ? (unsigned)strtoul(ncpu_opt, NULL, 0) : 1;
     if (ncpu < 1 || ncpu > ARM_MAX_CPUS) {
-        uam_log(UAM_LOG_ERROR, uam_machine_board_name(m), "cpus=%s: 1..%u", ncpu_opt, ARM_MAX_CPUS);
+        uam_log(UAM_LOG_ERROR, board, "cpus=%s: 1..%u", ncpu_opt, ARM_MAX_CPUS);
         return UAM_ERR_INVALID;
     }
-    if ((st = uam_machine_add_cpus(m, ncpu - 1)) != UAM_OK)
+    uam_machine *m = uam_machine_new(w, "main");
+    if (!m)
+        return UAM_ERR_NOMEM;
+    uam_status st = uam_machine_add_harts(m, isa, ncpu);
+    if (st != UAM_OK)
         return st;
+    uam_machine_set_board_name(m, board);
+    uam_machine_set_reset_pc(m, 0);   /* the reset vector; overridden by the loaded image's entry */
     timer_route *routes = calloc(ncpu, sizeof(*routes));
     if (!routes)
         return UAM_ERR_NOMEM;
@@ -85,21 +88,12 @@ static uam_status arm_ref_build_isa(uam_machine *m, const uam_board_config *cfg,
     if (st != UAM_OK)
         return st;
 
-    uam_device *uart = uam_uart16550_create_unplaced("uart0", cfg->console);
-    uam_device *test = uam_test_finisher_create_unplaced("test", uam_machine_stop_cb, m);
-    uam_device *gic = uam_gic_create_cpus("gic", ARM_GIC_IRQS, ncpu, uam_machine_current_cpu, m);
-    if (!uart || !test || !gic) {
-        if (uart) uart->brick.type->destroy(&uart->brick);
-        if (test) test->brick.type->destroy(&test->brick);
-        if (gic) gic->brick.type->destroy(&gic->brick);
-        return UAM_ERR_NOMEM;
-    }
+    uam_device *uart = uam_uart16550_create(m, "uart0", cfg->console);
+    uam_device *test = uam_test_finisher_create(m, "test", uam_machine_stop_cb, m);
+    uam_device *gic = uam_gic_create(m, "gic", ARM_GIC_IRQS, ncpu);   /* and "gic-cpu" */
+    if (!uart || !test || !gic)
+        return UAM_ERR_INVALID;
     uam_device *gicc = uam_gic_cpu_iface(gic);
-    if ((st = uam_machine_add_device(m, uart)) != UAM_OK
-        || (st = uam_machine_add_device(m, test)) != UAM_OK
-        || (st = uam_machine_add_device(m, gic)) != UAM_OK
-        || (st = uam_machine_add_device(m, gicc)) != UAM_OK)
-        return st;
     if ((st = uam_space_map_device(space, "uart0", ARM_UART_BASE, 8, uart)) != UAM_OK
         || (st = uam_space_map_device(space, "test", ARM_TEST_BASE, 0x10, test)) != UAM_OK
         || (st = uam_space_map_device(space, "gicd", ARM_GICD_BASE, UAM_GIC_DIST_SIZE, gic)) != UAM_OK
@@ -118,13 +112,11 @@ static uam_status arm_ref_build_isa(uam_machine *m, const uam_board_config *cfg,
         return st;
 
     if (cfg->unknown_mmio != UAM_UNKNOWN_FAULT) {
-        uam_device *um = uam_unknown_mmio_create_unplaced(
-            "unknown-mmio", cfg->unknown_mmio == UAM_UNKNOWN_ECHO ? UAM_UNKNOWN_POLICY_ECHO
-                                                                  : UAM_UNKNOWN_POLICY_ZERO);
+        uam_device *um = uam_unknown_mmio_create(
+            m, "unknown-mmio", cfg->unknown_mmio == UAM_UNKNOWN_ECHO ? UAM_UNKNOWN_POLICY_ECHO
+                                                                     : UAM_UNKNOWN_POLICY_ZERO);
         if (!um)
-            return UAM_ERR_NOMEM;
-        if ((st = uam_machine_add_device(m, um)) != UAM_OK)
-            return st;
+            return UAM_ERR_INVALID;
         uam_space_set_unmapped(space, um);
     }
 
@@ -132,26 +124,26 @@ static uam_status arm_ref_build_isa(uam_machine *m, const uam_board_config *cfg,
     return UAM_OK;
 }
 
-static uam_status arm_ref_build(uam_machine *m, const uam_board_config *cfg)
+static uam_status arm_ref_build(uam_world *w, const uam_board_config *cfg)
 {
-    return arm_ref_build_isa(m, cfg, &uam_isa_arm);
+    return arm_ref_build_isa(w, cfg, &uam_isa_arm);
 }
 
-static uam_status armeb_ref_build(uam_machine *m, const uam_board_config *cfg)
+static uam_status armeb_ref_build(uam_world *w, const uam_board_config *cfg)
 {
-    return arm_ref_build_isa(m, cfg, &uam_isa_armeb);
+    return arm_ref_build_isa(w, cfg, &uam_isa_armeb);
 }
 
 const uam_board uam_board_arm_ref = {
     .name = "arm-ref",
     .description = "ARMv7-A reference board (GIC, generic timer, NS16550A UART, test finisher; "
                    "-o cpus=N)",
-    .build_machine = arm_ref_build,
+    .build = arm_ref_build,
 };
 
 const uam_board uam_board_armeb_ref = {
     .name = "armeb-ref",
     .description = "ARMv7-A big-endian (BE8) reference board (GIC, generic timer, NS16550A UART, "
                    "test finisher; -o cpus=N)",
-    .build_machine = armeb_ref_build,
+    .build = armeb_ref_build,
 };

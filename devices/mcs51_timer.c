@@ -246,21 +246,18 @@ static const uam_device_ops tm_ops = {
     .impl_min = 1, .impl_max = 1, .read = tm_read, .peek = tm_peek, .write = tm_write,
 };
 
-uam_device *uam_mcs51_timer_create(const char *name, uam_clock *clock)
+uam_device *uam_mcs51_timer_create(uam_machine *m, const char *name)
 {
-    if (!clock)
+    m51timer *t = uam_device_new(m, name, sizeof(*t), &tm_ops);
+    if (!t)
         return NULL;
-    m51timer *m = calloc(1, sizeof(*m));
-    if (!m)
-        return NULL;
-    uam_device_init(&m->dev, &tm_ops, name);
-    m->clock = clock;
-    uam_timer_init(&m->t, fired, m);
+    t->clock = uam_machine_clock(m);
+    uam_timer_init(&t->t, fired, t);
     for (unsigned k = 0; k < 4; k++)
-        uam_signal_init(&m->irq[k]);
-    m->pin[0] = m->pin[1] = 1;
-    m->last = uam_clock_now(clock);
-    return &m->dev;
+        uam_signal_init(&t->irq[k]);
+    t->pin[0] = t->pin[1] = 1;
+    t->last = uam_clock_now(t->clock);
+    return &t->dev;
 }
 
 uam_signal *uam_mcs51_timer_irq(uam_device *d, unsigned k) { return &to_t(d)->irq[k & 3]; }

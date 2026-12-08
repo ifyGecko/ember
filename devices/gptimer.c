@@ -143,15 +143,12 @@ static const uam_device_ops gpt_ops = {
     .write_masked = gpt_write_masked,
 };
 
-uam_device *uam_gptimer_create(const char *name, uam_clock *clock)
+uam_device *uam_gptimer_create(uam_machine *m, const char *name)
 {
-    if (!clock)
-        return NULL;
-    gptimer *g = calloc(1, sizeof(*g));
+    gptimer *g = uam_device_new(m, name, sizeof(*g), &gpt_ops);
     if (!g)
         return NULL;
-    uam_device_init(&g->dev, &gpt_ops, name);
-    g->clock = clock;
+    g->clock = uam_machine_clock(m);
     uam_timer_init(&g->t, fired, g);
     uam_signal_init(&g->irq);
     return &g->dev;

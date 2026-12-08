@@ -319,27 +319,35 @@ static const uam_device_ops intc_ops = {
     .peek = intc_peek,
 };
 
-uam_device *uam_pic32_intc_create(const char *name, const uam_pic32_intc_config *cfg)
+uam_device *uam_pic32_intc_create(uam_machine *m, const char *name,
+                                  const uam_pic32_intc_config *cfg)
 {
-    if (!cfg || !cfg->n_irqs || cfg->n_irqs % 32 || cfg->n_irqs > UAM_PIC32_INTC_MAX_IRQS)
+    if (!cfg || !cfg->n_irqs || cfg->n_irqs % 32 || cfg->n_irqs > UAM_PIC32_INTC_MAX_IRQS
+        || (!cfg->variable_offset && (!cfg->n_vectors || cfg->n_vectors > 64))) {
+        uam_log(UAM_LOG_ERROR, "pic32-intc", "%s: not a configuration (interrupts a multiple of "
+                "32 up to %u; fixed offsets: 1..64 vectors)", name ? name : "",
+                UAM_PIC32_INTC_MAX_IRQS);
         return NULL;
-    if (!cfg->variable_offset && (!cfg->n_vectors || cfg->n_vectors > 64))
-        return NULL;
-    pic32_intc *c = calloc(1, sizeof(*c));
+    }
+    /* The vector of each interrupt first, so that only a whole controller is placed. */
+    const unsigned nvec = cfg->variable_offset ? cfg->n_irqs : cfg->n_vectors;
+    uint8_t vec_of[UAM_PIC32_INTC_MAX_IRQS];
+    for (unsigned i = 0; i < cfg->n_irqs; i++) {
+        unsigned v = cfg->variable_offset ? i : cfg->irq_vector ? cfg->irq_vector[i] : i % cfg->n_vectors;
+        if (v >= nvec) {
+            uam_log(UAM_LOG_ERROR, "pic32-intc", "%s: interrupt %u has vector %u (0..%u)",
+                    name ? name : "", i, v, nvec - 1);
+            return NULL;
+        }
+        vec_of[i] = (uint8_t)v;
+    }
+    pic32_intc *c = uam_device_new(m, name, sizeof(*c), &intc_ops);
     if (!c)
         return NULL;
-    uam_device_init(&c->dev, &intc_ops, name);
     c->cfg = *cfg;
     c->cfg.irq_vector = NULL;   /* copied below */
     c->nreg = cfg->n_irqs / 32;
-    for (unsigned i = 0; i < cfg->n_irqs; i++) {
-        unsigned v = cfg->variable_offset ? i : cfg->irq_vector ? cfg->irq_vector[i] : i % cfg->n_vectors;
-        if (v >= n_vectors(c)) {
-            free(c);
-            return NULL;
-        }
-        c->vec_of[i] = (uint8_t)v;
-    }
+    memcpy(c->vec_of, vec_of, cfg->n_irqs);
     c->offset = NO_OFFSET;
     return &c->dev;
 }

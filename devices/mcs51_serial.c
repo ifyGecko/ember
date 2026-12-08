@@ -123,12 +123,11 @@ static void ser_receive(void *ctx, const uint8_t *buf, size_t len)
     uam_mcs51_serial_feed(&((m51serial *)ctx)->dev, buf, len);
 }
 
-uam_device *uam_mcs51_serial_create(const char *name, uam_chardev *cd)
+uam_device *uam_mcs51_serial_create(uam_machine *m, const char *name, uam_chardev *cd)
 {
-    m51serial *s = calloc(1, sizeof(*s));
+    m51serial *s = uam_device_new(m, name, sizeof(*s), &ser_ops);
     if (!s)
         return NULL;
-    uam_device_init(&s->dev, &ser_ops, name);
     s->cd = cd;
     uam_signal_init(&s->irq);
     uam_chardev_set_frontend(cd, ser_can_receive, ser_receive, s);

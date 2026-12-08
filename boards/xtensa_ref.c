@@ -30,6 +30,7 @@
 #include "uam/dev/unknown_mmio.h"
 #include "uam/isa/xtensa.h"
 #include "uam/machine.h"
+#include "uam/world.h"
 
 #define RAM_BASE   0x40000000u
 #define RAM_SIZE   (4u << 20)
@@ -42,19 +43,18 @@
 #define NMI_IRQ    14u
 #define MAX_CPUS   4u
 
-/* Map a device; its registers in the core's byte order (the timers' are little-endian). */
-static uam_status attach(uam_machine *m, uam_device *dev, uint64_t base, uint64_t size)
+/* Map a device the machine has created (NULL: its create function failed, logged); its
+ * registers in the core's byte order (the timers' are little-endian). */
+static uam_status map(uam_machine *m, uam_device *dev, uint64_t base, uint64_t size)
 {
     if (!dev)
-        return UAM_ERR_NOMEM;
-    uam_status st = uam_machine_add_device(m, dev);
-    if (st != UAM_OK)
-        return st;
+        return UAM_ERR_INVALID;
     uam_map_attrs attrs = { .endian = uam_hart_isa(uam_machine_hart(m, 0))->default_endian };
-    return uam_space_map_device_ex(uam_machine_space(m), dev->brick.name, base, size, dev, &attrs);
+    return uam_space_map_device_ex(uam_machine_space(m), uam_brick_name(&dev->brick), base, size,
+                                   dev, &attrs);
 }
 
-static uam_status build(uam_machine *m, const uam_board_config *cfg, const uam_isa *isa,
+static uam_status build(uam_world *w, const uam_board_config *cfg, const uam_isa *isa,
                         const char *name)
 {
     const char *mname = uam_board_config_option(cfg, "model");
@@ -73,13 +73,14 @@ static uam_status build(uam_machine *m, const uam_board_config *cfg, const uam_i
         return UAM_ERR_INVALID;
     }
 
-    uam_status st = uam_machine_init(m, isa);
+    uam_machine *m = uam_machine_new(w, "main");
+    if (!m)
+        return UAM_ERR_NOMEM;
+    uam_status st = uam_machine_add_harts(m, isa, ncpu);
     if (st != UAM_OK)
         return st;
     uam_machine_set_board_name(m, name);
     uam_machine_set_reset_pc(m, model->reset_vector);
-    if ((st = uam_machine_add_cpus(m, ncpu - 1)) != UAM_OK)
-        return st;
     for (unsigned i = 0; i < ncpu; i++) {
         uam_hart *hart = uam_machine_hart(m, i);
         if ((st = uam_xtensa_configure(hart, model)) != UAM_OK)
@@ -90,14 +91,14 @@ static uam_status build(uam_machine *m, const uam_board_config *cfg, const uam_i
     uam_space *space = uam_machine_space(m);
     if ((st = uam_space_map_ram(space, "ram", RAM_BASE, cfg->ram_size ? cfg->ram_size : RAM_SIZE)) != UAM_OK)
         return st;
-    uam_device *uart = uam_uart16550_create_unplaced("uart0", cfg->console);
-    uam_device *t0 = uam_gptimer_create("timer0", uam_machine_clock(m));
-    uam_device *t1 = uam_gptimer_create("timer1", uam_machine_clock(m));
-    uam_device *test = uam_test_finisher_create_unplaced("test", uam_machine_stop_cb, m);
-    if ((st = attach(m, uart, UART_BASE, UAM_UART16550_SIZE)) != UAM_OK
-        || (st = attach(m, t0, TIMER0_BASE, UAM_GPTIMER_SIZE)) != UAM_OK
-        || (st = attach(m, t1, TIMER1_BASE, UAM_GPTIMER_SIZE)) != UAM_OK
-        || (st = attach(m, test, TEST_BASE, UAM_TEST_FINISHER_SIZE)) != UAM_OK)
+    uam_device *uart = uam_uart16550_create(m, "uart0", cfg->console);
+    uam_device *t0 = uam_gptimer_create(m, "timer0");
+    uam_device *t1 = uam_gptimer_create(m, "timer1");
+    uam_device *test = uam_test_finisher_create(m, "test", uam_machine_stop_cb, m);
+    if ((st = map(m, uart, UART_BASE, UAM_UART16550_SIZE)) != UAM_OK
+        || (st = map(m, t0, TIMER0_BASE, UAM_GPTIMER_SIZE)) != UAM_OK
+        || (st = map(m, t1, TIMER1_BASE, UAM_GPTIMER_SIZE)) != UAM_OK
+        || (st = map(m, test, TEST_BASE, UAM_TEST_FINISHER_SIZE)) != UAM_OK)
         return st;
 
     /* The devices interrupt the first processor. */
@@ -109,13 +110,11 @@ static uam_status build(uam_machine *m, const uam_board_config *cfg, const uam_i
         return st;
 
     if (cfg->unknown_mmio != UAM_UNKNOWN_FAULT) {
-        uam_device *um = uam_unknown_mmio_create_unplaced(
-            "unknown-mmio", cfg->unknown_mmio == UAM_UNKNOWN_ECHO ? UAM_UNKNOWN_POLICY_ECHO
-                                                                  : UAM_UNKNOWN_POLICY_ZERO);
+        uam_device *um = uam_unknown_mmio_create(
+            m, "unknown-mmio", cfg->unknown_mmio == UAM_UNKNOWN_ECHO ? UAM_UNKNOWN_POLICY_ECHO
+                                                                     : UAM_UNKNOWN_POLICY_ZERO);
         if (!um)
-            return UAM_ERR_NOMEM;
-        if ((st = uam_machine_add_device(m, um)) != UAM_OK)
-            return st;
+            return UAM_ERR_INVALID;
         uam_space_set_unmapped(space, um);
     }
 
@@ -123,26 +122,26 @@ static uam_status build(uam_machine *m, const uam_board_config *cfg, const uam_i
     return UAM_OK;
 }
 
-static uam_status xtensa_ref_build(uam_machine *m, const uam_board_config *cfg)
+static uam_status xtensa_ref_build(uam_world *w, const uam_board_config *cfg)
 {
-    return build(m, cfg, &uam_isa_xtensa, "xtensa-ref");
+    return build(w, cfg, &uam_isa_xtensa, "xtensa-ref");
 }
 
-static uam_status xtensaeb_ref_build(uam_machine *m, const uam_board_config *cfg)
+static uam_status xtensaeb_ref_build(uam_world *w, const uam_board_config *cfg)
 {
-    return build(m, cfg, &uam_isa_xtensaeb, "xtensaeb-ref");
+    return build(w, cfg, &uam_isa_xtensaeb, "xtensaeb-ref");
 }
 
 const uam_board uam_board_xtensa_ref = {
     .name = "xtensa-ref",
     .description = "Xtensa reference board, little-endian (-o model=lx106|lx6|lx7, -o cpus=N; "
                    "RAM, a 16550, two timers and a test finisher)",
-    .build_machine = xtensa_ref_build,
+    .build = xtensa_ref_build,
 };
 
 const uam_board uam_board_xtensaeb_ref = {
     .name = "xtensaeb-ref",
     .description = "Xtensa reference board, big-endian (-o model=lx106|lx6|lx7, -o cpus=N; "
                    "RAM, a 16550, two timers and a test finisher)",
-    .build_machine = xtensaeb_ref_build,
+    .build = xtensaeb_ref_build,
 };

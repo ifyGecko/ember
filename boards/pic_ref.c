@@ -37,6 +37,7 @@
 #include "uam/dev/unknown_mmio.h"
 #include "uam/isa/pic.h"
 #include "uam/machine.h"
+#include "uam/world.h"
 
 typedef struct pic_model {
     const char           *name;
@@ -60,7 +61,7 @@ static void reset_board(void *ctx, uam_pic_reset_cause cause)
     uam_machine_reset_sink(ctx, UAM_RESET_SYSTEM, 1);
 }
 
-static uam_status pic_ref_build(uam_machine *m, const uam_board_config *cfg)
+static uam_status pic_ref_build(uam_world *w, const uam_board_config *cfg)
 {
     const char *mname = uam_board_config_option(cfg, "model");
     const pic_model *md = NULL;
@@ -87,7 +88,10 @@ static uam_status pic_ref_build(uam_machine *m, const uam_board_config *cfg)
         pc.name = "pic18-xinst-ref";
     }
 
-    uam_status st = uam_machine_init(m, &uam_isa_pic);
+    uam_machine *m = uam_machine_new(w, "main");
+    if (!m)
+        return UAM_ERR_NOMEM;
+    uam_status st = uam_machine_add_harts(m, &uam_isa_pic, 1);
     if (st != UAM_OK)
         return st;
     uam_machine_set_board_name(m, "pic-ref");
@@ -126,20 +130,11 @@ static uam_status pic_ref_build(uam_machine *m, const uam_board_config *cfg)
             return st;
     }
 
-    uam_device *uart = uam_uart16550_create_unplaced("uart0", cfg->console);
-    uam_device *test = uam_test_finisher_create_unplaced("test", uam_machine_stop_cb, m);
-    uam_device *timer = md->timer ? uam_gptimer_create("timer0", uam_machine_clock(m)) : NULL;
-    if (!uart || !test || (md->timer && !timer)) {
-        if (uart) uart->brick.type->destroy(&uart->brick);
-        if (test) test->brick.type->destroy(&test->brick);
-        if (timer) timer->brick.type->destroy(&timer->brick);
-        return UAM_ERR_NOMEM;
-    }
-    if ((st = uam_machine_add_device(m, uart)) != UAM_OK
-        || (st = uam_machine_add_device(m, test)) != UAM_OK)
-        return st;
-    if (timer && (st = uam_machine_add_device(m, timer)) != UAM_OK)
-        return st;
+    uam_device *uart = uam_uart16550_create(m, "uart0", cfg->console);
+    uam_device *test = uam_test_finisher_create(m, "test", uam_machine_stop_cb, m);
+    uam_device *timer = md->timer ? uam_gptimer_create(m, "timer0") : NULL;
+    if (!uart || !test || (md->timer && !timer))
+        return UAM_ERR_INVALID;
     const uint64_t dev = data + md->dev_base;
     if ((st = uam_space_map_device_ex(space, "uart0", dev, 8, uart, &over)) != UAM_OK
         || (st = uam_space_map_device_ex(space, "test", dev + 0x08, 4, test, &over)) != UAM_OK)
@@ -155,13 +150,11 @@ static uam_status pic_ref_build(uam_machine *m, const uam_board_config *cfg)
         return st;
 
     if (cfg->unknown_mmio != UAM_UNKNOWN_FAULT) {
-        uam_device *um = uam_unknown_mmio_create_unplaced(
-            "unknown-mmio", cfg->unknown_mmio == UAM_UNKNOWN_ECHO ? UAM_UNKNOWN_POLICY_ECHO
-                                                                  : UAM_UNKNOWN_POLICY_ZERO);
+        uam_device *um = uam_unknown_mmio_create(
+            m, "unknown-mmio", cfg->unknown_mmio == UAM_UNKNOWN_ECHO ? UAM_UNKNOWN_POLICY_ECHO
+                                                                     : UAM_UNKNOWN_POLICY_ZERO);
         if (!um)
-            return UAM_ERR_NOMEM;
-        if ((st = uam_machine_add_device(m, um)) != UAM_OK)
-            return st;
+            return UAM_ERR_INVALID;
         uam_space_set_unmapped(space, um);
     }
 
@@ -173,5 +166,5 @@ const uam_board uam_board_pic_ref = {
     .name = "pic-ref",
     .description = "8-bit PIC reference board (-o model=baseline|mid|enhanced|pic18, xinst=1; "
                    "NS16550A UART, timer, test finisher)",
-    .build_machine = pic_ref_build,
+    .build = pic_ref_build,
 };

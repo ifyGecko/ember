@@ -34,6 +34,7 @@
 #include "uam/dev/unknown_mmio.h"
 #include "uam/isa/mcs51.h"
 #include "uam/machine.h"
+#include "uam/world.h"
 
 #define SERIAL_SOURCE 4u
 #define XDATA_DEV     0xFF00u
@@ -79,14 +80,13 @@ static uam_status map_sfr(uam_machine *m, const char *name, unsigned sfr, uint64
     return st;
 }
 
-static uam_status add(uam_machine *m, uam_device *d)
+/* A device the machine has created (NULL: its create function failed, logged). */
+static uam_status made(const uam_device *d)
 {
-    if (!d)
-        return UAM_ERR_NOMEM;
-    return uam_machine_add_device(m, d);
+    return d ? UAM_OK : UAM_ERR_INVALID;
 }
 
-static uam_status mcs51_ref_build(uam_machine *m, const uam_board_config *cfg)
+static uam_status mcs51_ref_build(uam_world *w, const uam_board_config *cfg)
 {
     const char *mname = uam_board_config_option(cfg, "model");
     const mcs51_model *md = NULL;
@@ -107,7 +107,10 @@ static uam_status mcs51_ref_build(uam_machine *m, const uam_board_config *cfg)
         return UAM_ERR_INVALID;
     }
 
-    uam_status st = uam_machine_init(m, &uam_isa_mcs51);
+    uam_machine *m = uam_machine_new(w, "main");
+    if (!m)
+        return UAM_ERR_NOMEM;
+    uam_status st = uam_machine_add_harts(m, &uam_isa_mcs51, 1);
     if (st != UAM_OK)
         return st;
     uam_machine_set_board_name(m, "mcs51-ref");
@@ -131,10 +134,10 @@ static uam_status mcs51_ref_build(uam_machine *m, const uam_board_config *cfg)
 
     const bool cip = md->cfg->sfrpage != 0;
     const unsigned all_pages = cip ? 16 : 1;
-    uam_device *timer = uam_mcs51_timer_create("timer", uam_machine_clock(m));
-    uam_device *serial = uam_mcs51_serial_create("serial0", cfg->console);
-    uam_device *test = uam_test_finisher_create_unplaced("test", uam_machine_stop_cb, m);
-    if ((st = add(m, timer)) != UAM_OK || (st = add(m, serial)) != UAM_OK || (st = add(m, test)) != UAM_OK)
+    uam_device *timer = uam_mcs51_timer_create(m, "timer");
+    uam_device *serial = uam_mcs51_serial_create(m, "serial0", cfg->console);
+    uam_device *test = uam_test_finisher_create(m, "test", uam_machine_stop_cb, m);
+    if ((st = made(timer)) != UAM_OK || (st = made(serial)) != UAM_OK || (st = made(test)) != UAM_OK)
         return st;
     if ((st = map_sfr(m, "timer", UAM_MCS51_SFR_TCON, UAM_MCS51_TIMER_SIZE, timer, 0, 1)) != UAM_OK
         || (st = map_sfr(m, "serial0", UAM_MCS51_SFR_SCON, UAM_MCS51_SERIAL_SIZE, serial, 0, 1)) != UAM_OK
@@ -142,22 +145,22 @@ static uam_status mcs51_ref_build(uam_machine *m, const uam_board_config *cfg)
         return st;
     static const char *const port_names[4] = { "p0", "p1", "p2", "p3" };
     for (unsigned i = 0; i < 4; i++) {
-        uam_device *p = uam_mcs51_port_create(port_names[i]);
-        if ((st = add(m, p)) != UAM_OK
+        uam_device *p = uam_mcs51_port_create(m, port_names[i]);
+        if ((st = made(p)) != UAM_OK
             || (st = map_sfr(m, port_names[i], UAM_MCS51_SFR_P0 + 0x10u * i, 1, p, 0, all_pages)) != UAM_OK)
             return st;
     }
     if (cip) {
-        uam_device *bank = uam_mcs51_reg_create("psbank", 0x11, psbank, uam_machine_hart(m, 0));
-        uam_device *emi = uam_mcs51_reg_create("emi0cn", 0x00, NULL, NULL);
-        if ((st = add(m, bank)) != UAM_OK || (st = add(m, emi)) != UAM_OK
+        uam_device *bank = uam_mcs51_reg_create(m, "psbank", 0x11, psbank, uam_machine_hart(m, 0));
+        uam_device *emi = uam_mcs51_reg_create(m, "emi0cn", 0x00, NULL, NULL);
+        if ((st = made(bank)) != UAM_OK || (st = made(emi)) != UAM_OK
             || (st = map_sfr(m, "psbank", 0xB1, 1, bank, 0, all_pages)) != UAM_OK
             || (st = map_sfr(m, "emi0cn", md->cfg->xpage, 1, emi, 0, all_pages)) != UAM_OK)
             return st;
         static const char *const hi_ports[4] = { "p4", "p5", "p6", "p7" };
         for (unsigned i = 0; i < 4; i++) {
-            uam_device *p = uam_mcs51_port_create(hi_ports[i]);
-            if ((st = add(m, p)) != UAM_OK
+            uam_device *p = uam_mcs51_port_create(m, hi_ports[i]);
+            if ((st = made(p)) != UAM_OK
                 || (st = map_sfr(m, hi_ports[i], 0xC8 + 0x10u * i, 1, p, 0x0F, 1)) != UAM_OK)
                 return st;
         }
@@ -171,13 +174,11 @@ static uam_status mcs51_ref_build(uam_machine *m, const uam_board_config *cfg)
         return st;
 
     if (cfg->unknown_mmio != UAM_UNKNOWN_FAULT) {
-        uam_device *um = uam_unknown_mmio_create_unplaced(
-            "unknown-mmio", cfg->unknown_mmio == UAM_UNKNOWN_ECHO ? UAM_UNKNOWN_POLICY_ECHO
-                                                                  : UAM_UNKNOWN_POLICY_ZERO);
+        uam_device *um = uam_unknown_mmio_create(
+            m, "unknown-mmio", cfg->unknown_mmio == UAM_UNKNOWN_ECHO ? UAM_UNKNOWN_POLICY_ECHO
+                                                                     : UAM_UNKNOWN_POLICY_ZERO);
         if (!um)
-            return UAM_ERR_NOMEM;
-        if ((st = uam_machine_add_device(m, um)) != UAM_OK)
-            return st;
+            return UAM_ERR_INVALID;
         uam_space_set_unmapped(space, um);
     }
 
@@ -188,5 +189,5 @@ static uam_status mcs51_ref_build(uam_machine *m, const uam_board_config *cfg)
 const uam_board uam_board_mcs51_ref = {
     .name = "mcs51-ref",
     .description = "8051 reference board (-o model=8051|8052|cip51; timers, serial port, ports, test finisher)",
-    .build_machine = mcs51_ref_build,
+    .build = mcs51_ref_build,
 };

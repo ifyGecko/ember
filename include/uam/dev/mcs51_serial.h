@@ -18,11 +18,13 @@
 
 #include "uam/chardev.h"
 #include "uam/device.h"
+#include "uam/machine.h"
 #include "uam/signal.h"
 
 #define UAM_MCS51_SERIAL_SIZE 2u
 
-uam_device *uam_mcs51_serial_create(const char *name, uam_chardev *cd);
+/* A serial port in m (NULL with the reason logged). */
+uam_device *uam_mcs51_serial_create(uam_machine *m, const char *name, uam_chardev *cd);
 uam_signal *uam_mcs51_serial_irq(uam_device *dev);
 /* Queue bytes as if received on the line; returns how many fit the FIFO (the rest
  * are dropped). For machine inputs (fuzzing). */

@@ -36,6 +36,7 @@
 #include "uam/dev/unknown_mmio.h"
 #include "uam/isa/mips32.h"
 #include "uam/machine.h"
+#include "uam/world.h"
 
 #define PIC32_RAM_BASE    UINT64_C(0x00000000)
 #define PIC32_FLASH_BASE  UINT64_C(0x1d000000)
@@ -74,9 +75,12 @@ static uam_status map_flash(uam_machine *m, const char *name, uint64_t base, uin
     return st;
 }
 
-static uam_status pic32_ref_build(uam_machine *m, const uam_board_config *cfg)
+static uam_status pic32_ref_build(uam_world *w, const uam_board_config *cfg)
 {
-    uam_status st = uam_machine_init(m, &uam_isa_mips32le);
+    uam_machine *m = uam_machine_new(w, "main");
+    if (!m)
+        return UAM_ERR_NOMEM;
+    uam_status st = uam_machine_add_harts(m, &uam_isa_mips32le, 1);
     if (st != UAM_OK)
         return st;
     uam_machine_set_board_name(m, "pic32-ref");
@@ -120,22 +124,12 @@ static uam_status pic32_ref_build(uam_machine *m, const uam_board_config *cfg)
         .n_irqs = md->n_irqs, .n_vectors = md->n_vectors,
         .variable_offset = md->variable_offset, .srs_priority = md->variable_offset ? 0 : 7,
     };
-    uam_device *intc = uam_pic32_intc_create("intc", &icfg);
-    uam_device *uart = uam_uart16550_create_unplaced("uart0", cfg->console);
-    uam_device *test = uam_test_finisher_create_unplaced("test", uam_machine_stop_cb, m);
-    uam_device *timer = uam_gptimer_create("timer", uam_machine_clock(m));
-    if (!intc || !uart || !test || !timer) {
-        if (intc) intc->brick.type->destroy(&intc->brick);
-        if (uart) uart->brick.type->destroy(&uart->brick);
-        if (test) test->brick.type->destroy(&test->brick);
-        if (timer) timer->brick.type->destroy(&timer->brick);
-        return UAM_ERR_NOMEM;
-    }
-    if ((st = uam_machine_add_device(m, intc)) != UAM_OK
-        || (st = uam_machine_add_device(m, uart)) != UAM_OK
-        || (st = uam_machine_add_device(m, test)) != UAM_OK
-        || (st = uam_machine_add_device(m, timer)) != UAM_OK)
-        return st;
+    uam_device *intc = uam_pic32_intc_create(m, "intc", &icfg);
+    uam_device *uart = uam_uart16550_create(m, "uart0", cfg->console);
+    uam_device *test = uam_test_finisher_create(m, "test", uam_machine_stop_cb, m);
+    uam_device *timer = uam_gptimer_create(m, "timer");
+    if (!intc || !uart || !test || !timer)
+        return UAM_ERR_INVALID;
     if ((st = uam_space_map_device(space, "intc", md->variable_offset ? PIC32_INTC_VO : PIC32_INTC_CO,
                                    UAM_PIC32_INTC_SIZE, intc)) != UAM_OK
         || (st = uam_space_map_device(space, "uart0", PIC32_UART_BASE, 8, uart)) != UAM_OK
@@ -153,13 +147,11 @@ static uam_status pic32_ref_build(uam_machine *m, const uam_board_config *cfg)
         return st;
 
     if (cfg->unknown_mmio != UAM_UNKNOWN_FAULT) {
-        uam_device *um = uam_unknown_mmio_create_unplaced(
-            "unknown-mmio", cfg->unknown_mmio == UAM_UNKNOWN_ECHO ? UAM_UNKNOWN_POLICY_ECHO
-                                                                  : UAM_UNKNOWN_POLICY_ZERO);
+        uam_device *um = uam_unknown_mmio_create(
+            m, "unknown-mmio", cfg->unknown_mmio == UAM_UNKNOWN_ECHO ? UAM_UNKNOWN_POLICY_ECHO
+                                                                     : UAM_UNKNOWN_POLICY_ZERO);
         if (!um)
-            return UAM_ERR_NOMEM;
-        if ((st = uam_machine_add_device(m, um)) != UAM_OK)
-            return st;
+            return UAM_ERR_INVALID;
         uam_space_set_unmapped(space, um);
     }
 
@@ -172,5 +164,5 @@ const uam_board uam_board_pic32_ref = {
     .description = "PIC32 reference board (vectored interrupt controller, NS16550A UART, timer, "
                    "test finisher; -o model=mx|mm|mz: MIPS16e, microMIPS-only, or microMIPS "
                    "with FPU and DSP)",
-    .build_machine = pic32_ref_build,
+    .build = pic32_ref_build,
 };

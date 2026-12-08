@@ -39,6 +39,7 @@
 #define UAM_DEV_PIC32_INTC_H
 
 #include "uam/device.h"
+#include "uam/machine.h"
 
 #define UAM_PIC32_INTC_SIZE     0x1000u
 #define UAM_PIC32_INTC_MAX_IRQS 256u
@@ -55,7 +56,9 @@ typedef struct uam_pic32_intc_config {
 typedef void (*uam_pic32_intc_eic_fn)(void *ctx, unsigned ripl, unsigned vector,
                                       uint32_t offset, unsigned shadow_set);
 
-uam_device *uam_pic32_intc_create(const char *name, const uam_pic32_intc_config *cfg);
+/* A controller in m; NULL with the reason logged (a configuration it cannot be). */
+uam_device *uam_pic32_intc_create(uam_machine *m, const char *name,
+                                  const uam_pic32_intc_config *cfg);
 /* Where the request goes (connect to uam_mips_eic_input with the processor). */
 void        uam_pic32_intc_set_eic(uam_device *dev, uam_pic32_intc_eic_fn fn, void *ctx);
 /* Signal sink for source lines: uam_signal_connect(&irq, uam_pic32_intc_input, intc, n). */

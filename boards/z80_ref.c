@@ -25,6 +25,7 @@
 #include "uam/dev/z80_ctc.h"
 #include "uam/isa/z80.h"
 #include "uam/machine.h"
+#include "uam/world.h"
 
 #define UART_PORT 0x00u
 #define CTC_PORT  0x10u
@@ -65,14 +66,13 @@ static void board_fini(uam_machine *m)
     uam_machine_set_board_data(m, NULL, NULL);
 }
 
-static uam_status add(uam_machine *m, uam_device *d)
+/* A device the machine has created (NULL: its create function failed, logged). */
+static uam_status made(const uam_device *d)
 {
-    if (!d)
-        return UAM_ERR_NOMEM;
-    return uam_machine_add_device(m, d);
+    return d ? UAM_OK : UAM_ERR_INVALID;
 }
 
-static uam_status z80_ref_build(uam_machine *m, const uam_board_config *cfg)
+static uam_status z80_ref_build(uam_world *w, const uam_board_config *cfg)
 {
     const char *mname = uam_board_config_option(cfg, "model");
     const uam_z80_config *model = !mname || strcmp(mname, "nmos") == 0 ? &uam_z80_nmos_ref
@@ -92,7 +92,10 @@ static uam_status z80_ref_build(uam_machine *m, const uam_board_config *cfg)
         return UAM_ERR_INVALID;
     }
 
-    uam_status st = uam_machine_init(m, &uam_isa_z80);
+    uam_machine *m = uam_machine_new(w, "main");
+    if (!m)
+        return UAM_ERR_NOMEM;
+    uam_status st = uam_machine_add_harts(m, &uam_isa_z80, 1);
     if (st != UAM_OK)
         return st;
     uam_machine_set_board_name(m, "z80-ref");
@@ -110,10 +113,10 @@ static uam_status z80_ref_build(uam_machine *m, const uam_board_config *cfg)
     uam_space *space = uam_machine_space(m);
     if ((st = uam_space_map_ram(space, "ram", 0, cfg->ram_size ? cfg->ram_size : 0x10000)) != UAM_OK)
         return st;
-    b->uart = uam_uart16550_create_unplaced("uart0", cfg->console);
-    b->ctc = uam_z80_ctc_create("ctc", uam_machine_clock(m));
-    uam_device *test = uam_test_finisher_create_unplaced("test", uam_machine_stop_cb, m);
-    if ((st = add(m, b->uart)) != UAM_OK || (st = add(m, b->ctc)) != UAM_OK || (st = add(m, test)) != UAM_OK)
+    b->uart = uam_uart16550_create(m, "uart0", cfg->console);
+    b->ctc = uam_z80_ctc_create(m, "ctc");
+    uam_device *test = uam_test_finisher_create(m, "test", uam_machine_stop_cb, m);
+    if ((st = made(b->uart)) != UAM_OK || (st = made(b->ctc)) != UAM_OK || (st = made(test)) != UAM_OK)
         return st;
     if ((st = uam_space_map_device(space, "uart0", UAM_Z80_IO_BASE + UART_PORT, UAM_UART16550_REGS, b->uart)) != UAM_OK
         || (st = uam_space_map_device(space, "ctc", UAM_Z80_IO_BASE + CTC_PORT, UAM_Z80_CTC_SIZE, b->ctc)) != UAM_OK
@@ -128,13 +131,11 @@ static uam_status z80_ref_build(uam_machine *m, const uam_board_config *cfg)
         return st;
 
     if (cfg->unknown_mmio != UAM_UNKNOWN_FAULT) {
-        uam_device *um = uam_unknown_mmio_create_unplaced(
-            "unknown-mmio", cfg->unknown_mmio == UAM_UNKNOWN_ECHO ? UAM_UNKNOWN_POLICY_ECHO
-                                                                  : UAM_UNKNOWN_POLICY_ZERO);
+        uam_device *um = uam_unknown_mmio_create(
+            m, "unknown-mmio", cfg->unknown_mmio == UAM_UNKNOWN_ECHO ? UAM_UNKNOWN_POLICY_ECHO
+                                                                     : UAM_UNKNOWN_POLICY_ZERO);
         if (!um)
-            return UAM_ERR_NOMEM;
-        if ((st = uam_machine_add_device(m, um)) != UAM_OK)
-            return st;
+            return UAM_ERR_INVALID;
         uam_space_set_unmapped(space, um);
     }
 
@@ -145,5 +146,5 @@ static uam_status z80_ref_build(uam_machine *m, const uam_board_config *cfg)
 const uam_board uam_board_z80_ref = {
     .name = "z80-ref",
     .description = "Z80 reference board (-o model=nmos|cmos; 64 KiB RAM, a 16550, a CTC and a test finisher on I/O ports)",
-    .build_machine = z80_ref_build,
+    .build = z80_ref_build,
 };

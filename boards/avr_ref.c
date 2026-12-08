@@ -37,6 +37,7 @@
 #include "uam/dev/unknown_mmio.h"
 #include "uam/isa/avr.h"
 #include "uam/machine.h"
+#include "uam/world.h"
 
 #define AVR_UART_VECTOR  1u
 #define AVR_TIMER_VECTOR 2u
@@ -63,7 +64,7 @@ static void timer_ack(void *ctx, unsigned vector)
         uam_gptimer_ack(ctx);
 }
 
-static uam_status avr_ref_build(uam_machine *m, const uam_board_config *cfg)
+static uam_status avr_ref_build(uam_world *w, const uam_board_config *cfg)
 {
     const char *mname = uam_board_config_option(cfg, "model");
     const avr_model *md = NULL;
@@ -80,7 +81,10 @@ static uam_status avr_ref_build(uam_machine *m, const uam_board_config *cfg)
         return UAM_ERR_INVALID;
     }
 
-    uam_status st = uam_machine_init(m, &uam_isa_avr);
+    uam_machine *m = uam_machine_new(w, "main");
+    if (!m)
+        return UAM_ERR_NOMEM;
+    uam_status st = uam_machine_add_harts(m, &uam_isa_avr, 1);
     if (st != UAM_OK)
         return st;
     uam_machine_set_board_name(m, "avr-ref");
@@ -112,19 +116,11 @@ static uam_status avr_ref_build(uam_machine *m, const uam_board_config *cfg)
     if ((st = uam_space_map_ram(space, "sram", UAM_AVR_DATA_BASE + md->sram_lo, sram)) != UAM_OK)
         return st;
 
-    uam_device *uart = uam_uart16550_create_unplaced("uart0", cfg->console);
-    uam_device *test = uam_test_finisher_create_unplaced("test", uam_machine_stop_cb, m);
-    uam_device *timer = uam_gptimer_create("timer0", uam_machine_clock(m));
-    if (!uart || !test || !timer) {
-        if (uart) uart->brick.type->destroy(&uart->brick);
-        if (test) test->brick.type->destroy(&test->brick);
-        if (timer) timer->brick.type->destroy(&timer->brick);
-        return UAM_ERR_NOMEM;
-    }
-    if ((st = uam_machine_add_device(m, uart)) != UAM_OK
-        || (st = uam_machine_add_device(m, test)) != UAM_OK
-        || (st = uam_machine_add_device(m, timer)) != UAM_OK)
-        return st;
+    uam_device *uart = uam_uart16550_create(m, "uart0", cfg->console);
+    uam_device *test = uam_test_finisher_create(m, "test", uam_machine_stop_cb, m);
+    uam_device *timer = uam_gptimer_create(m, "timer0");
+    if (!uart || !test || !timer)
+        return UAM_ERR_INVALID;
     const uint64_t dev = UAM_AVR_DATA_BASE + md->dev_base;
     if ((st = uam_space_map_device(space, "uart0", dev, 8, uart)) != UAM_OK
         || (st = uam_space_map_device(space, "test", dev + 0x08, 4, test)) != UAM_OK
@@ -143,13 +139,11 @@ static uam_status avr_ref_build(uam_machine *m, const uam_board_config *cfg)
         return st;
 
     if (cfg->unknown_mmio != UAM_UNKNOWN_FAULT) {
-        uam_device *um = uam_unknown_mmio_create_unplaced(
-            "unknown-mmio", cfg->unknown_mmio == UAM_UNKNOWN_ECHO ? UAM_UNKNOWN_POLICY_ECHO
-                                                                  : UAM_UNKNOWN_POLICY_ZERO);
+        uam_device *um = uam_unknown_mmio_create(
+            m, "unknown-mmio", cfg->unknown_mmio == UAM_UNKNOWN_ECHO ? UAM_UNKNOWN_POLICY_ECHO
+                                                                     : UAM_UNKNOWN_POLICY_ZERO);
         if (!um)
-            return UAM_ERR_NOMEM;
-        if ((st = uam_machine_add_device(m, um)) != UAM_OK)
-            return st;
+            return UAM_ERR_INVALID;
         uam_space_set_unmapped(space, um);
     }
 
@@ -160,5 +154,5 @@ static uam_status avr_ref_build(uam_machine *m, const uam_board_config *cfg)
 const uam_board uam_board_avr_ref = {
     .name = "avr-ref",
     .description = "8-bit AVR reference board (-o model=e|eplus|xm|xt|rc; NS16550A UART, timer, test finisher)",
-    .build_machine = avr_ref_build,
+    .build = avr_ref_build,
 };

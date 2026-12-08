@@ -12,7 +12,7 @@
  * With several CPUs, ids 0-31 are banked per CPU (enable, pending, active,
  * priority, configuration; their PPIs are fed through uam_gic_ppi_input), the
  * CPU interface is banked, and an access goes to the bank of the CPU making it,
- * which the `who` callback names (uam_machine_current_cpu). SGIs remember their
+ * which the machine names (uam_machine_current_cpu). SGIs remember their
  * senders (GICC_IAR reports the source CPU in bits 10-12; GICD_SGIR's target
  * list, all-but-self and self filters all work), and SPIs reach the CPUs in
  * their ITARGETSR byte (0 at reset: firmware routes them).
@@ -30,6 +30,7 @@
 #define UAM_DEV_GIC_H
 
 #include "uam/device.h"
+#include "uam/machine.h"
 #include "uam/signal.h"
 
 #define UAM_GIC_DIST_SIZE 0x1000u
@@ -37,12 +38,12 @@
 #define UAM_GIC_MAX_IRQS  992u   /* ids 1020-1023 are special */
 #define UAM_GIC_MAX_CPUS  8u
 
-/* n_irqs: a multiple of 32, from 64 up to UAM_GIC_MAX_IRQS. One CPU. */
-uam_device *uam_gic_create(const char *name, unsigned n_irqs);
-/* n_cpus CPUs; who(who_ctx) is the CPU making an access (required with more than one). */
-uam_device *uam_gic_create_cpus(const char *name, unsigned n_irqs, unsigned n_cpus,
-                                unsigned (*who)(void *ctx), void *who_ctx);
-/* The CPU interface frame of a GIC (map it as its own region). */
+/* A GIC in m for n_cpus CPUs (1..UAM_GIC_MAX_CPUS; CPU i is the machine's processor i, the
+ * one making an access is uam_machine_current_cpu's) and n_irqs interrupt ids (a multiple of
+ * 32, from 64 up to UAM_GIC_MAX_IRQS); NULL with the reason logged. */
+uam_device *uam_gic_create(uam_machine *m, const char *name, unsigned n_irqs, unsigned n_cpus);
+/* The CPU interface frame of a GIC: a device of m called "<name>-cpu", placed right after
+ * the GIC (map it as its own region). */
 uam_device *uam_gic_cpu_iface(uam_device *gic);
 /* The IRQ output of CPU 0 / of CPU `cpu` (connect to that CPU's IRQ input). */
 uam_signal *uam_gic_irq_line(uam_device *gic);

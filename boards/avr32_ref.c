@@ -28,6 +28,7 @@
 #include "uam/dev/unknown_mmio.h"
 #include "uam/isa/avr32.h"
 #include "uam/machine.h"
+#include "uam/world.h"
 
 #define AVR32A_RAM_BASE   UINT64_C(0x00000000)
 #define AVR32A_RAM_SIZE   (UINT64_C(16) << 20)
@@ -43,9 +44,12 @@
 #define AVR32_COMPARE_IRQ 0u          /* group 0, line 0 */
 #define AVR32_UART_IRQ    (1u * 32)   /* group 1, line 0 */
 
-static uam_status avr32_ref_build(uam_machine *m, const uam_board_config *cfg)
+static uam_status avr32_ref_build(uam_world *w, const uam_board_config *cfg)
 {
-    uam_status st = uam_machine_init(m, &uam_isa_avr32);
+    uam_machine *m = uam_machine_new(w, "main");
+    if (!m)
+        return UAM_ERR_NOMEM;
+    uam_status st = uam_machine_add_harts(m, &uam_isa_avr32, 1);
     if (st != UAM_OK)
         return st;
     uam_machine_set_board_name(m, "avr32-ref");
@@ -67,19 +71,11 @@ static uam_status avr32_ref_build(uam_machine *m, const uam_board_config *cfg)
                                    AVR32_CODE_SIZE)) != UAM_OK)
         return st;
 
-    uam_device *intc = uam_avr32_intc_create("intc", AVR32_INTC_GROUPS);
-    uam_device *uart = uam_uart16550_create_unplaced("uart0", cfg->console);
-    uam_device *test = uam_test_finisher_create_unplaced("test", uam_machine_stop_cb, m);
-    if (!intc || !uart || !test) {
-        if (intc) intc->brick.type->destroy(&intc->brick);
-        if (uart) uart->brick.type->destroy(&uart->brick);
-        if (test) test->brick.type->destroy(&test->brick);
-        return UAM_ERR_NOMEM;
-    }
-    if ((st = uam_machine_add_device(m, intc)) != UAM_OK
-        || (st = uam_machine_add_device(m, uart)) != UAM_OK
-        || (st = uam_machine_add_device(m, test)) != UAM_OK)
-        return st;
+    uam_device *intc = uam_avr32_intc_create(m, "intc", AVR32_INTC_GROUPS);
+    uam_device *uart = uam_uart16550_create(m, "uart0", cfg->console);
+    uam_device *test = uam_test_finisher_create(m, "test", uam_machine_stop_cb, m);
+    if (!intc || !uart || !test)
+        return UAM_ERR_INVALID;
     if ((st = uam_space_map_device(space, "intc", AVR32_INTC_BASE, UAM_AVR32_INTC_SIZE, intc)) != UAM_OK
         || (st = uam_space_map_device(space, "uart0", AVR32_UART_BASE, 8, uart)) != UAM_OK
         || (st = uam_space_map_device(space, "test", AVR32_TEST_BASE, 0x10, test)) != UAM_OK)
@@ -95,13 +91,11 @@ static uam_status avr32_ref_build(uam_machine *m, const uam_board_config *cfg)
         return st;
 
     if (cfg->unknown_mmio != UAM_UNKNOWN_FAULT) {
-        uam_device *um = uam_unknown_mmio_create_unplaced(
-            "unknown-mmio", cfg->unknown_mmio == UAM_UNKNOWN_ECHO ? UAM_UNKNOWN_POLICY_ECHO
-                                                                  : UAM_UNKNOWN_POLICY_ZERO);
+        uam_device *um = uam_unknown_mmio_create(
+            m, "unknown-mmio", cfg->unknown_mmio == UAM_UNKNOWN_ECHO ? UAM_UNKNOWN_POLICY_ECHO
+                                                                     : UAM_UNKNOWN_POLICY_ZERO);
         if (!um)
-            return UAM_ERR_NOMEM;
-        if ((st = uam_machine_add_device(m, um)) != UAM_OK)
-            return st;
+            return UAM_ERR_INVALID;
         uam_space_set_unmapped(space, um);
     }
 
@@ -113,5 +107,5 @@ const uam_board uam_board_avr32_ref = {
     .name = "avr32-ref",
     .description = "AVR32 reference board (interrupt controller, NS16550A UART, test finisher; "
                    "-o model=a|b: AVR32A with MPU or AVR32B with MMU)",
-    .build_machine = avr32_ref_build,
+    .build = avr32_ref_build,
 };

@@ -32,6 +32,7 @@
 #include "uam/dev/unknown_mmio.h"
 #include "uam/isa/m6502.h"
 #include "uam/machine.h"
+#include "uam/world.h"
 
 #define IO_BASE   0x7F00u
 #define ROM_BASE  0x8000u
@@ -49,14 +50,7 @@ static const m6502_model models[] = {
     { "65c02", &uam_m6502_w65c02 },
 };
 
-static uam_status add(uam_machine *m, uam_device *d)
-{
-    if (!d)
-        return UAM_ERR_NOMEM;
-    return uam_machine_add_device(m, d);
-}
-
-static uam_status m6502_ref_build(uam_machine *m, const uam_board_config *cfg)
+static uam_status m6502_ref_build(uam_world *w, const uam_board_config *cfg)
 {
     const char *mname = uam_board_config_option(cfg, "model");
     const m6502_model *md = NULL;
@@ -77,7 +71,10 @@ static uam_status m6502_ref_build(uam_machine *m, const uam_board_config *cfg)
         return UAM_ERR_INVALID;
     }
 
-    uam_status st = uam_machine_init(m, &uam_isa_m6502);
+    uam_machine *m = uam_machine_new(w, "main");
+    if (!m)
+        return UAM_ERR_NOMEM;
+    uam_status st = uam_machine_add_harts(m, &uam_isa_m6502, 1);
     if (st != UAM_OK)
         return st;
     uam_machine_set_board_name(m, "6502-ref");
@@ -99,13 +96,12 @@ static uam_status m6502_ref_build(uam_machine *m, const uam_board_config *cfg)
     if ((st = uam_space_map_ram(space, "ram", 0, cfg->ram_size ? cfg->ram_size : IO_BASE)) != UAM_OK)
         return st;
 
-    uam_device *uart = uam_uart16550_create_unplaced("uart0", cfg->console);
-    uam_device *test = uam_test_finisher_create_unplaced("test", uam_machine_stop_cb, m);
-    uam_device *timer0 = uam_gptimer_create("timer0", uam_machine_clock(m));
-    uam_device *timer1 = uam_gptimer_create("timer1", uam_machine_clock(m));
-    if ((st = add(m, uart)) != UAM_OK || (st = add(m, test)) != UAM_OK || (st = add(m, timer0)) != UAM_OK
-        || (st = add(m, timer1)) != UAM_OK)
-        return st;
+    uam_device *uart = uam_uart16550_create(m, "uart0", cfg->console);
+    uam_device *test = uam_test_finisher_create(m, "test", uam_machine_stop_cb, m);
+    uam_device *timer0 = uam_gptimer_create(m, "timer0");
+    uam_device *timer1 = uam_gptimer_create(m, "timer1");
+    if (!uart || !test || !timer0 || !timer1)
+        return UAM_ERR_INVALID;
     if ((st = uam_space_map_device(space, "uart0", IO_BASE, 8, uart)) != UAM_OK
         || (st = uam_space_map_device(space, "test", IO_BASE + 0x10, 0x10, test)) != UAM_OK
         || (st = uam_space_map_device(space, "timer0", IO_BASE + 0x20, UAM_GPTIMER_SIZE, timer0)) != UAM_OK
@@ -119,13 +115,11 @@ static uam_status m6502_ref_build(uam_machine *m, const uam_board_config *cfg)
         return st;
 
     if (cfg->unknown_mmio != UAM_UNKNOWN_FAULT) {
-        uam_device *um = uam_unknown_mmio_create_unplaced(
-            "unknown-mmio", cfg->unknown_mmio == UAM_UNKNOWN_ECHO ? UAM_UNKNOWN_POLICY_ECHO
-                                                                  : UAM_UNKNOWN_POLICY_ZERO);
+        uam_device *um = uam_unknown_mmio_create(
+            m, "unknown-mmio", cfg->unknown_mmio == UAM_UNKNOWN_ECHO ? UAM_UNKNOWN_POLICY_ECHO
+                                                                     : UAM_UNKNOWN_POLICY_ZERO);
         if (!um)
-            return UAM_ERR_NOMEM;
-        if ((st = uam_machine_add_device(m, um)) != UAM_OK)
-            return st;
+            return UAM_ERR_INVALID;
         uam_space_set_unmapped(space, um);
     }
 
@@ -136,5 +130,5 @@ static uam_status m6502_ref_build(uam_machine *m, const uam_board_config *cfg)
 const uam_board uam_board_m6502_ref = {
     .name = "6502-ref",
     .description = "6502 reference board (-o model=nmos|2a03|65c02; NS16550A UART, timers, test finisher)",
-    .build_machine = m6502_ref_build,
+    .build = m6502_ref_build,
 };

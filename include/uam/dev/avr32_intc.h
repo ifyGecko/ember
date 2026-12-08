@@ -20,12 +20,15 @@
 #define UAM_DEV_AVR32_INTC_H
 
 #include "uam/device.h"
+#include "uam/machine.h"
 #include "uam/signal.h"
 
 #define UAM_AVR32_INTC_SIZE       0x400u
 #define UAM_AVR32_INTC_MAX_GROUPS 64u
 
-uam_device *uam_avr32_intc_create(const char *name, unsigned n_groups);
+/* A controller of n_groups groups (1..UAM_AVR32_INTC_MAX_GROUPS) in m; NULL with the reason
+ * logged. */
+uam_device *uam_avr32_intc_create(uam_machine *m, const char *name, unsigned n_groups);
 /* The output for interrupt level 0..3 (connect to the processor's INTn input). */
 uam_signal *uam_avr32_intc_level_line(uam_device *dev, unsigned level);
 /* Signal sink for request lines: uam_signal_connect(&irq, uam_avr32_intc_input, intc, g * 32 + l). */

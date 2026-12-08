@@ -16,10 +16,11 @@
  * EOI makes it inactive, after which a still-high level input is pending again.
  *
  * Banked registers (the CPU interface, and the distributor's for ids 0-31)
- * answer the CPU making the access, which the board's `who` callback names.
+ * answer the CPU making the access: the machine's processor running now.
  *
- * The distributor device owns all state; the CPU interface is a second device
- * over the same object (stateless for snapshots, destroyed with the distributor).
+ * The distributor device owns all state; the CPU interface is a second device,
+ * "<name>-cpu", placed after it in the same machine: a view of the distributor's
+ * state (stateless for snapshots) that the machine frees on its own.
  */
 #include <stdio.h>
 #include <stdlib.h>
@@ -40,26 +41,30 @@ typedef struct gic_cpu {
 
 typedef struct gic {
     uam_device  dist;
-    uam_device  cpu;
-    char        cpu_name[64];
+    uam_device *cpu;            /* the CPU interface (gic_view) */
     unsigned    n;              /* interrupt ids */
     unsigned    ncpu;
     /* SPIs (ids 32 up): bitmaps of n/32 words, word 0 unused (banked) */
     uint32_t   *enabled, *latch, *level, *active, *edge;
     uint8_t    *prio, *targets, *owner;   /* [n]; owner: the CPU an active SPI is active on */
     bool        dist_en;
-    unsigned  (*who)(void *ctx);
-    void       *who_ctx;
+    uam_machine *m;             /* its processor making an access (with more than one CPU) */
     gic_cpu     c[];
 } gic;
 
 static gic *from_dist(uam_device *d) { return UAM_CONTAINER_OF(d, gic, dist); }
-static gic *from_cpu(uam_device *d) { return UAM_CONTAINER_OF(d, gic, cpu); }
+/* The CPU interface: a device of its own that reaches into the distributor. */
+typedef struct gic_view {
+    uam_device  dev;
+    gic        *g;
+} gic_view;
+
+static gic *from_cpu(uam_device *d) { return UAM_CONTAINER_OF(d, gic_view, dev)->g; }
 
 /* The CPU making the current access. */
 static unsigned cur(const gic *g)
 {
-    unsigned c = g->who && g->ncpu > 1 ? g->who(g->who_ctx) : 0;
+    unsigned c = g->ncpu > 1 ? uam_machine_current_cpu(g->m) : 0;
     return c < g->ncpu ? c : 0;
 }
 
@@ -537,56 +542,73 @@ static const uam_device_ops dist_ops = {
     .write = dist_write,
 };
 
+static void view_destroy(uam_brick *brick)
+{
+    free(UAM_CONTAINER_OF(uam_device_of(brick), gic_view, dev));
+}
+
 static const uam_device_ops cpu_ops = {
-    /* no destroy: owned by the distributor */
-    .brick = { .kind = UAM_KIND_DEVICE, .type = "arm,gicv2-cpu", .flags = UAM_BRICK_STATELESS },
+    .brick = { .kind = UAM_KIND_DEVICE, .type = "arm,gicv2-cpu", .flags = UAM_BRICK_STATELESS,
+               .destroy = view_destroy },
     .impl_min = 4, .impl_max = 4,
     .read = cpu_read,
     .write = cpu_write,
 };
 
-uam_device *uam_gic_create_cpus(const char *name, unsigned n_irqs, unsigned n_cpus,
-                                unsigned (*who)(void *ctx), void *who_ctx)
+uam_device *uam_gic_create(uam_machine *m, const char *name, unsigned n_irqs, unsigned n_cpus)
 {
     if (n_irqs < 64 || n_irqs > UAM_GIC_MAX_IRQS || n_irqs % 32 || n_cpus < 1
-        || n_cpus > UAM_GIC_MAX_CPUS || (n_cpus > 1 && !who))
-        return NULL;
-    gic *g = calloc(1, sizeof(*g) + n_cpus * sizeof(gic_cpu));
-    if (!g)
-        return NULL;
-    uam_device_init(&g->dist, &dist_ops, name);
-    snprintf(g->cpu_name, sizeof(g->cpu_name), "%s-cpu", name);
-    uam_device_init(&g->cpu, &cpu_ops, g->cpu_name);
-    g->n = n_irqs;
-    g->ncpu = n_cpus;
-    g->who = who;
-    g->who_ctx = who_ctx;
-    unsigned w = n_irqs / 32;
-    g->enabled = calloc(w, sizeof(uint32_t));
-    g->latch = calloc(w, sizeof(uint32_t));
-    g->level = calloc(w, sizeof(uint32_t));
-    g->active = calloc(w, sizeof(uint32_t));
-    g->edge = calloc(w, sizeof(uint32_t));
-    g->prio = calloc(n_irqs, 1);
-    g->targets = calloc(n_irqs, 1);
-    g->owner = calloc(n_irqs, 1);
-    if (!g->enabled || !g->latch || !g->level || !g->active || !g->edge || !g->prio
-        || !g->targets || !g->owner) {
-        gic_destroy(&g->dist.brick);
+        || n_cpus > UAM_GIC_MAX_CPUS) {
+        uam_log(UAM_LOG_ERROR, "gic", "%s: %u interrupts (64..%u, a multiple of 32), %u CPUs "
+                "(1..%u)", name ? name : "", n_irqs, UAM_GIC_MAX_IRQS, n_cpus, UAM_GIC_MAX_CPUS);
         return NULL;
     }
+    /* Its arrays first, so that only a whole GIC is placed. */
+    unsigned w = n_irqs / 32;
+    uint32_t *enabled = calloc(w, sizeof(uint32_t)), *latch = calloc(w, sizeof(uint32_t));
+    uint32_t *level = calloc(w, sizeof(uint32_t)), *active = calloc(w, sizeof(uint32_t));
+    uint32_t *edge = calloc(w, sizeof(uint32_t));
+    uint8_t *prio = calloc(n_irqs, 1), *targets = calloc(n_irqs, 1), *owner = calloc(n_irqs, 1);
+    gic *g = NULL;
+    if (enabled && latch && level && active && edge && prio && targets && owner)
+        g = uam_device_new(m, name, sizeof(*g) + n_cpus * sizeof(gic_cpu), &dist_ops);
+    if (!g) {
+        free(enabled);
+        free(latch);
+        free(level);
+        free(active);
+        free(edge);
+        free(prio);
+        free(targets);
+        free(owner);
+        return NULL;
+    }
+    g->n = n_irqs;
+    g->ncpu = n_cpus;
+    g->m = m;
+    g->enabled = enabled;
+    g->latch = latch;
+    g->level = level;
+    g->active = active;
+    g->edge = edge;
+    g->prio = prio;
+    g->targets = targets;
+    g->owner = owner;
     for (unsigned c = 0; c < n_cpus; c++)
         uam_signal_init(&g->c[c].irq);
     gic_reset(&g->dist.brick, UAM_RESET_SYSTEM);
+    /* The CPU interface, placed next. */
+    char cpu_name[80];
+    snprintf(cpu_name, sizeof(cpu_name), "%s-cpu", uam_brick_name(&g->dist.brick));
+    gic_view *v = uam_device_new(m, cpu_name, sizeof(*v), &cpu_ops);
+    if (!v)
+        return NULL;
+    v->g = g;
+    g->cpu = &v->dev;
     return &g->dist;
 }
 
-uam_device *uam_gic_create(const char *name, unsigned n_irqs)
-{
-    return uam_gic_create_cpus(name, n_irqs, 1, NULL, NULL);
-}
-
-uam_device *uam_gic_cpu_iface(uam_device *d) { return &from_dist(d)->cpu; }
+uam_device *uam_gic_cpu_iface(uam_device *d) { return from_dist(d)->cpu; }
 uam_signal *uam_gic_irq_line(uam_device *d) { return &from_dist(d)->c[0].irq; }
 
 uam_signal *uam_gic_cpu_irq_line(uam_device *d, unsigned cpu)

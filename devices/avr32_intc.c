@@ -136,14 +136,16 @@ static const uam_device_ops intc_ops = {
     .write = intc_write,
 };
 
-uam_device *uam_avr32_intc_create(const char *name, unsigned n_groups)
+uam_device *uam_avr32_intc_create(uam_machine *m, const char *name, unsigned n_groups)
 {
-    if (n_groups == 0 || n_groups > UAM_AVR32_INTC_MAX_GROUPS)
+    if (n_groups == 0 || n_groups > UAM_AVR32_INTC_MAX_GROUPS) {
+        uam_log(UAM_LOG_ERROR, "avr32-intc", "%s: %u groups (1..%u)", name ? name : "", n_groups,
+                UAM_AVR32_INTC_MAX_GROUPS);
         return NULL;
-    avr32_intc *c = calloc(1, sizeof(*c));
+    }
+    avr32_intc *c = uam_device_new(m, name, sizeof(*c), &intc_ops);
     if (!c)
         return NULL;
-    uam_device_init(&c->dev, &intc_ops, name);
     c->n_groups = n_groups;
     for (unsigned l = 0; l < 4; l++)
         uam_signal_init(&c->out[l]);

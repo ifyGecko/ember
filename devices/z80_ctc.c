@@ -203,15 +203,12 @@ static const uam_device_ops ctc_ops = {
     .impl_min = 1, .impl_max = 1, .read = ctc_read, .peek = ctc_read, .write = ctc_write,
 };
 
-uam_device *uam_z80_ctc_create(const char *name, uam_clock *clock)
+uam_device *uam_z80_ctc_create(uam_machine *m, const char *name)
 {
-    if (!clock)
-        return NULL;
-    z80_ctc *t = calloc(1, sizeof(*t));
+    z80_ctc *t = uam_device_new(m, name, sizeof(*t), &ctc_ops);
     if (!t)
         return NULL;
-    uam_device_init(&t->dev, &ctc_ops, name);
-    t->clock = clock;
+    t->clock = uam_machine_clock(m);
     static void (*const fns[4])(void *) = { fired0, fired1, fired2, fired3 };
     for (unsigned i = 0; i < 4; i++) {
         uam_timer_init(&t->ch[i].t, fns[i], t);
