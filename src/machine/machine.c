@@ -384,20 +384,20 @@ void uam_machine_destroy(uam_machine *m)
     m->all_execs = NULL;
     /* A brick without a destroy op is owned by another one (a second register view
      * inside its parent's allocation; the machine's own harts, space and clock), which
-     * may be anywhere in the list: take those out first, so that no destroy frees a node
-     * this walk has yet to read. The rest are destroyed in the order placed: a parent
-     * goes before the parts it reaches into (a PCI bus frees what its functions hold). */
-    for (uam_brick **pp = &m->bricks; *pp;) {
-        if ((*pp)->type->destroy)
-            pp = &(*pp)->next;
-        else
-            *pp = (*pp)->next;
+     * may be anywhere in the list: leave those out, so that no destroy frees a node this
+     * walk has yet to read. The rest are destroyed in the reverse of the order placed:
+     * a brick goes before the ones placed ahead of it, which it may have been given. */
+    uam_brick *rev = NULL;
+    for (uam_brick *b = m->bricks, *n; b; b = n) {
+        n = b->next;
+        if (b->type->destroy) {
+            b->next = rev;
+            rev = b;
+        }
     }
-    uam_brick *b = m->bricks;
-    while (b) {
-        uam_brick *n = b->next;
+    for (uam_brick *b = rev, *n; b; b = n) {
+        n = b->next;
         b->type->destroy(b);
-        b = n;
     }
     m->bricks = m->bricks_last = NULL;
     m->devices_gen++;

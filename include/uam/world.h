@@ -37,7 +37,7 @@
 uam_world   *uam_world_new_abi(const uam_abi_layout *abi);
 #define uam_world_new() uam_world_new_abi(UAM_ABI_LAYOUT)
 /* Free the world: its machines in the reverse order they were created, each with every
- * brick it holds. NULL: nothing. */
+ * brick it holds, the last placed first. NULL: nothing. */
 void         uam_world_free(uam_world *w);
 
 /*
