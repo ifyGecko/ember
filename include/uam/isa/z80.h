@@ -3,11 +3,11 @@
  *
  * One descriptor, uam_isa_z80, for cores that run the Zilog Z80 instruction set. The CPU
  * model, uam_z80_config, says what differs between them; the board selects it with
- * uam_z80_configure() after uam_machine_add_hart() and before the first uam_machine_reset()
- * (without that call the hart is uam_z80_nmos_ref). Today the models are the NMOS and
- * CMOS Z80; the structure leaves room for relatives (8080, Z180) as further models.
- * Everything outside the core - the CTC, PIO, SIO, memory banking - is a device the board
- * wires.
+ * uam_z80_configure() after uam_machine_add_hart() and before the world is sealed
+ * (uam_world_seal, which resets first; without that call the hart is uam_z80_nmos_ref).
+ * Today the models are the NMOS and CMOS Z80; the structure leaves room for relatives
+ * (8080, Z180) as further models. Everything outside the core - the CTC, PIO, SIO, memory
+ * banking - is a device the board wires.
  *
  * The instruction set is the whole Z80, documented and undocumented: IXH/IXL/IYH/IYL,
  * SLL, the DDCB/FDCB forms that also copy their result to a register, the flags' bits 3
@@ -56,17 +56,18 @@ typedef struct uam_z80_config {
 extern const uam_z80_config uam_z80_nmos_ref;   /* the NMOS Z80 */
 extern const uam_z80_config uam_z80_cmos_ref;   /* the CMOS Z80 (Z84C00) */
 
-/* Select the CPU model of a Z80 hart. Takes effect at the next reset. Returns
- * UAM_ERR_INVALID if hart is not a Z80 hart, or the hart has run (its code was translated
- * for the model in effect). */
+/* Select the CPU model of a Z80 hart. Takes effect at the next reset; set before sealing.
+ * Returns UAM_ERR_INVALID if hart is not a Z80 hart, or the hart has run in a world not
+ * sealed [TEMPORARY (stage 4b)]; UAM_ERR_SEALED once the world is sealed (the model stands). */
 uam_status uam_z80_configure(uam_hart *hart, const uam_z80_config *cfg);
 /* The model in effect, or NULL if hart is not a Z80 hart. */
 const uam_z80_config *uam_z80_config_of(uam_hart *hart);
 
 /* The board's port address decoding: the core ANDs every port address with mask
- * (0xFFFF, the default: all 16 bits; 0x00FF: the low byte only). Set it before the first
- * reset. UAM_ERR_INVALID if hart is not a Z80 hart, or has run already (translated code
- * holds the mask). */
+ * (0xFFFF, the default: all 16 bits; 0x00FF: the low byte only). Set it before sealing
+ * (part of the model). UAM_ERR_INVALID if hart is not a Z80 hart, or has run in a world not
+ * sealed [TEMPORARY (stage 4b)] (translated code holds the mask); UAM_ERR_SEALED once the
+ * world is sealed. */
 uam_status uam_z80_set_io_decode(uam_hart *hart, uint16_t mask);
 
 /* Interrupt acknowledge: byte n (0, then 1 and 2 for an IM 0 CALL) the device on the data

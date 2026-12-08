@@ -3,8 +3,8 @@
  *
  * One descriptor, uam_isa_pic, for the four 8-bit PIC core families; the family and its
  * options are the CPU model, which the board selects with uam_pic_configure() after
- * uam_machine_add_hart() and before the first uam_machine_reset() (without that call the hart
- * is uam_pic18_ref).
+ * uam_machine_add_hart() and before the world is sealed (uam_world_seal, which resets
+ * first; without that call the hart is uam_pic18_ref).
  *
  *   UAM_PIC_BASELINE  12-bit instructions (PIC10F, PIC12F5xx, PIC16F5x): 2-level stack,
  *                     no interrupts, OPTION/TRIS, data banks selected by FSR<7:5>,
@@ -100,9 +100,10 @@ extern const uam_pic_config uam_pic_mid_ref;       /* 8K words (as PIC16F877) */
 extern const uam_pic_config uam_pic_enhanced_ref;  /* 32K words (as PIC16F19197) */
 extern const uam_pic_config uam_pic18_ref;         /* 64 KiB (as PIC18F4620), XINST off */
 
-/* Select the CPU model of a PIC hart. Takes effect at the next reset. Returns
- * UAM_ERR_INVALID if hart is not a PIC hart, cfg is malformed, or
- * the hart has run (its code was translated for the model in effect). */
+/* Select the CPU model of a PIC hart. Takes effect at the next reset; set before sealing.
+ * Returns UAM_ERR_INVALID if hart is not a PIC hart, cfg is malformed, or the hart has run
+ * in a world not sealed [TEMPORARY (stage 4b)]; UAM_ERR_SEALED once the world is sealed (the
+ * model stands). */
 uam_status uam_pic_configure(uam_hart *hart, const uam_pic_config *cfg);
 /* The model in effect, or NULL if hart is not a PIC hart. */
 const uam_pic_config *uam_pic_config_of(uam_hart *hart);

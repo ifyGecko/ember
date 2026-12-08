@@ -1,17 +1,17 @@
 /*
  * uam/isa/m6502.h - Public face of the 6502 ISA module.
  *
- * One descriptor, uam_isa_m6502, for the cores that run the 6502 instruction set: the
- * NMOS 6502 (and the parts built on it, the 6510 and the 2A03 among them) and the CMOS
- * 65C02. They share the registers (A, X, Y, the stack pointer S, the status P), the
- * 64 KiB address space with its zero page and the stack in page 1, the addressing
- * modes and the vectors; they differ in the instructions defined beyond the 151
- * documented ones, decimal mode, a handful of bugs the 65C02 fixed and the extra
- * instructions of the Rockwell and WDC 65C02s. Those are the CPU model,
- * uam_m6502_config, which the board selects with uam_m6502_configure() after
- * uam_machine_add_hart() and before the first uam_machine_reset() (without that call the
- * hart is uam_m6502_nmos). Everything else - RAM, ROM, timers, serial ports, video and
- * sound chips, bank switching - is the board's: a 6502 has no on-chip peripheral.
+ * One descriptor, uam_isa_m6502, for the cores that run the 6502 instruction set: the NMOS
+ * 6502 (and the parts built on it, the 6510 and the 2A03 among them) and the CMOS 65C02.
+ * They share the registers (A, X, Y, the stack pointer S, the status P), the 64 KiB address
+ * space with its zero page and the stack in page 1, the addressing modes and the vectors;
+ * they differ in the instructions defined beyond the 151 documented ones, decimal mode, a
+ * handful of bugs the 65C02 fixed and the extra instructions of the Rockwell and WDC
+ * 65C02s. Those are the CPU model, uam_m6502_config, which the board selects with
+ * uam_m6502_configure() after uam_machine_add_hart() and before the world is sealed
+ * (uam_world_seal, which resets first; without that call the hart is uam_m6502_nmos).
+ * Everything else - RAM, ROM, timers, serial ports, video and sound chips, bank switching -
+ * is the board's: a 6502 has no on-chip peripheral.
  *
  * Memory. Address a is bus address a: there is one 16-bit space for code, data, the
  * zero page and the stack (0x0100-0x01FF). Effective addresses wrap at 64 KiB, and
@@ -81,9 +81,10 @@ extern const uam_m6502_config uam_m6502_2a03;     /* NMOS without decimal mode *
 extern const uam_m6502_config uam_m6502_w65c02;   /* WDC W65C02S: bit operations, WAI, STP */
 extern const uam_m6502_config uam_m6502_r65c02;   /* Rockwell R65C02: bit operations */
 
-/* Select the CPU model of a 6502 hart. Takes effect at the next reset. Returns
- * UAM_ERR_INVALID if hart is not a 6502 hart, cfg is malformed (CMOS options on an
- * NMOS model), or the hart has run (its code was translated for the model in effect). */
+/* Select the CPU model of a 6502 hart. Takes effect at the next reset; set before sealing.
+ * Returns UAM_ERR_INVALID if hart is not a 6502 hart, cfg is malformed (CMOS options on an
+ * NMOS model), or the hart has run in a world not sealed [TEMPORARY (stage 4b)];
+ * UAM_ERR_SEALED once the world is sealed (the model stands). */
 uam_status uam_m6502_configure(uam_hart *hart, const uam_m6502_config *cfg);
 /* The model in effect, or NULL if hart is not a 6502 hart. */
 const uam_m6502_config *uam_m6502_config_of(uam_hart *hart);

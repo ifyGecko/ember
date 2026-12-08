@@ -6,12 +6,12 @@
  * interrupt inputs; line numbers are Cause.IP bit positions (2..6 are the
  * six hardware interrupts; 7 is the timer; 0..1 are software).
  *
- * The CPU identity (PRId, Config registers, TLB size, writable Status bits) is
- * a property of the SoC, so the board selects it with uam_mips_configure()
- * after uam_machine_add_hart() and before the first uam_machine_reset(). Without
- * that call the hart is uam_mips_ref, a MIPS32 release 2 reference identity
- * that names no company; a board for a specific SoC defines that SoC's
- * identity in its own uam_mips_config.
+ * The CPU identity (PRId, Config registers, TLB size, writable Status bits) is a property
+ * of the SoC, so the board selects it with uam_mips_configure() after
+ * uam_machine_add_hart() and before the world is sealed (uam_world_seal, which resets
+ * first). Without that call the hart is uam_mips_ref, a MIPS32 release 2 reference identity
+ * that names no company; a board for a specific SoC defines that SoC's identity in its own
+ * uam_mips_config.
  *
  * What a processor implements is read from its Config registers, so they always
  * report exactly that:
@@ -81,9 +81,10 @@ extern const uam_mips_config uam_mips_m16_ref;
 extern const uam_mips_config uam_mips_umips_ref;
 extern const uam_mips_config uam_mips_mz_ref;
 
-/* Select the CPU model of a MIPS hart. Takes effect at the next reset.
+/* Select the CPU model of a MIPS hart. Takes effect at the next reset; set before sealing.
  * Returns UAM_ERR_INVALID if hart is not a MIPS32 hart, cfg is malformed, or the hart has
- * run (its code was translated for the model in effect). */
+ * run in a world not sealed [TEMPORARY (stage 4b)]; UAM_ERR_SEALED once the world is sealed
+ * (the model stands). */
 uam_status uam_mips_configure(uam_hart *hart, const uam_mips_config *cfg);
 
 /*

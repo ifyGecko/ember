@@ -3,8 +3,9 @@
  *
  * One descriptor, uam_isa_avr, for every 8-bit AVR core family the AVR Instruction Set
  * Manual describes; the family and the core's options are the CPU model, which the board
- * selects with uam_avr_configure() after uam_machine_add_hart() and before the first
- * uam_machine_reset() (without that call the hart is uam_avr_eplus_ref).
+ * selects with uam_avr_configure() after uam_machine_add_hart() and before the world is
+ * sealed (uam_world_seal, which resets first; without that call the hart is
+ * uam_avr_eplus_ref).
  *
  *   UAM_AVR_E      AVRe: 32 registers, MUL/MOVW/LPM Rd,Z+, 16-bit PC (up to 128 KiB)
  *   UAM_AVR_EPLUS  AVRe+: AVRe with a 22-bit PC (EIND, EIJMP/EICALL, ELPM, RAMPZ)
@@ -80,9 +81,10 @@ extern const uam_avr_config uam_avr_xm_ref;     /* AVRxm, 128+8 KiB flash, SRAM 
 extern const uam_avr_config uam_avr_xt_ref;     /* AVRxt, 48 KiB flash, SRAM to 0x3FFF */
 extern const uam_avr_config uam_avr_rc_ref;     /* AVRrc, 4 KiB flash, SRAM to 0x013F */
 
-/* Select the CPU model of an AVR hart. Takes effect at the next reset. Returns
- * UAM_ERR_INVALID if hart is not an AVR hart, cfg is malformed, or
- * the hart has run (its code was translated for the model in effect). */
+/* Select the CPU model of an AVR hart. Takes effect at the next reset; set before sealing.
+ * Returns UAM_ERR_INVALID if hart is not an AVR hart, cfg is malformed, or the hart has run
+ * in a world not sealed [TEMPORARY (stage 4b)]; UAM_ERR_SEALED once the world is sealed (the
+ * model stands). */
 uam_status uam_avr_configure(uam_hart *hart, const uam_avr_config *cfg);
 /* The model in effect, or NULL if hart is not an AVR hart. */
 const uam_avr_config *uam_avr_config_of(uam_hart *hart);

@@ -266,7 +266,7 @@ static uam_status build(uam_world *w, const uam_board_config *cfg)
 
 uam_world *w = uam_world_new();
 board->build(w, &cfg);
-uam_world_bind_links(w);
+uam_world_seal(w);                                 /* joins, the nodes bound, the first reset */
 uam_world_run(w, UAM_LINK_NEVER);
 uam_world_free(w);                                 /* the machines, their nodes, the hub */
 ```
@@ -277,11 +277,11 @@ instructions at a time (`uam_world_set_slice`, 4096 unless set) — so the
 result is deterministic in every mode. `uam-run` itself runs a board of one
 machine.
 
-- Configure the hub and add the ports before `uam_world_bind_links`, which
-  binds each node to its machine (`uam_link_node_bind`: the clock at the
+- Configure the hub and add the ports before sealing the world
+  (`uam_world_seal`, uam/world.h), which binds each node to its machine (`uam_link_node_bind`: the clock at the
   machine's tick rate, the node's record in the machine's snapshots, a named
   input per port) and attaches it to the hub, in the order the machines were
-  created. A port added after it is refused.
+  created. A port added after it is refused (`UAM_ERR_SEALED`).
 - `uam_world_run(w, until)` returns true when every machine has stopped
   or waits for a message that cannot come, and false when all have reached
   `until` (a time in the hub's unit; `UAM_LINK_NEVER` for no bound). It can be
@@ -482,7 +482,7 @@ a tool that only sends and receives messages belongs on a `free` hub.
 | Header | What |
 |---|---|
 | `uam/link.h` | messages; ports (`uam_link_send`, `uam_link_port_set_frontend`, `uam_link_accept_input`, `uam_link_port_retry`, `uam_link_port_inject`, `uam_link_port_set_state`, `uam_link_port_stats`); nodes (`uam_link_node_create`, `_add_port`, `_set_tap`, `_save`, `_restore`); the transport interface a hub connection implements; the hub (`uam_link_hub_create`, `_set_config`, `_add_bus`, `_set_medium`, `_deliver`, `_attach`, `_reset`, members) |
-| `uam/world.h` | a machine's link ports (`uam_machine_add_link_port`, `_set_link_tick_hz`, `_link_node`), the world's hub (`uam_world_link_hub`), `uam_world_bind_links`, `_unlink`, `_relink`, `uam_world_run`, `_set_slice`, `_reason`; `uam_link_node_bind`, `uam_link_input_deliver` |
+| `uam/world.h` | a machine's link ports (`uam_machine_add_link_port`, `_set_link_tick_hz`, `_link_node`), the world's hub (`uam_world_link_hub`), `uam_world_seal` (binds the nodes), `_unlink`, `_relink`, `uam_world_run`, `_set_slice`, `_reason`; `uam_link_node_bind`, `uam_link_input_deliver` |
 | `uam/host.h` | `uam_link_node_connect` (it waits while the hub holds the node for `--nodes`), the server (`uam_link_server_*`), `uam_chardev_link_create`, `uam_netdev_link_create`, `uam_host_add_link`, `uam_link_node_barrier`, `uam_link_parse_time` |
 | `uam/machine.h` | `uam_board_config.links`, `uam_board_config_link` |
 

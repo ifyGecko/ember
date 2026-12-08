@@ -2,12 +2,12 @@
  * uam/isa/xtensa.h - Public face of the Xtensa ISA module.
  *
  * Xtensa is a configurable processor: every core is the base instruction set plus the
- * options its designer chose. Two descriptors, one per byte order (an Xtensa core is
- * built little- or big-endian, and big-endian cores lay instruction fields out in the
- * opposite order); the CPU model, uam_xtensa_config, says which options a hart has and
- * how its interrupts and vectors are configured. The board selects it with
- * uam_xtensa_configure() after uam_machine_add_hart() and before the first
- * uam_machine_reset() (without that call the hart is uam_xtensa_lx6).
+ * options its designer chose. Two descriptors, one per byte order (an Xtensa core is built
+ * little- or big-endian, and big-endian cores lay instruction fields out in the opposite
+ * order); the CPU model, uam_xtensa_config, says which options a hart has and how its
+ * interrupts and vectors are configured. The board selects it with uam_xtensa_configure()
+ * after uam_machine_add_hart() and before the world is sealed (uam_world_seal, which resets
+ * first; without that call the hart is uam_xtensa_lx6).
  *
  * The options ember implements (UAM_XT_OPT_*): Code Density, Windowed Registers (32 or 64
  * physical address registers), Loops, Booleans, MUL16, MUL32 and its high half, 32-bit
@@ -137,9 +137,10 @@ extern const uam_xtensa_config uam_xtensa_lx106;  /* LX106: ESP8266 */
 extern const uam_xtensa_config uam_xtensa_lx6;    /* LX6 as configured in the ESP32 */
 extern const uam_xtensa_config uam_xtensa_lx7;    /* LX7 as configured in the ESP32-S3 */
 
-/* Select the CPU model of an Xtensa hart. Takes effect at the next reset. Returns
- * UAM_ERR_INVALID if hart is not an Xtensa hart, the configuration is inconsistent, or the
- * hart has run (its code was translated for the model in effect). */
+/* Select the CPU model of an Xtensa hart. Takes effect at the next reset; set before
+ * sealing. Returns UAM_ERR_INVALID if hart is not an Xtensa hart, the configuration is
+ * inconsistent, or the hart has run in a world not sealed [TEMPORARY (stage 4b)];
+ * UAM_ERR_SEALED once the world is sealed (the model stands). */
 uam_status uam_xtensa_configure(uam_hart *hart, const uam_xtensa_config *cfg);
 /* The model in effect, or NULL if hart is not an Xtensa hart. */
 const uam_xtensa_config *uam_xtensa_config_of(uam_hart *hart);
