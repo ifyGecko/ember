@@ -57,11 +57,10 @@
  * class code. */
 #define TEST_PCI_VENDOR 0xFFFEu
 
-static uam_status add(uam_machine *m, uam_device *d)
+/* A device created in its machine, or why not (the create function logged it). */
+static uam_status made(const uam_device *d)
 {
-    if (!d)
-        return UAM_ERR_NOMEM;
-    return uam_machine_add_device(m, d);
+    return d ? UAM_OK : UAM_ERR_INVALID;
 }
 
 /* ---- x86_64-test ---------------------------------------------------------- */
@@ -134,8 +133,8 @@ static uam_status add_storage(x86_test *t, const uam_board_config *cfg, uam_pci_
         (st = uam_board_open_disk(m, cfg, "cdrom", 2048, &t->cdrom)) != UAM_OK)
         return st;
     if (t->disk || t->cdrom) {
-        uam_device *ahci = uam_ahci_create("ahci", 2, TEST_PCI_VENDOR, 0x0001, 0);
-        if ((st = add(m, ahci)) != UAM_OK ||
+        uam_device *ahci = uam_ahci_create(m, "ahci", 2, TEST_PCI_VENDOR, 0x0001, 0);
+        if ((st = made(ahci)) != UAM_OK ||
             (st = uam_pci_register(pci, uam_ahci_func(ahci), 2, 0)) != UAM_OK)
             return st;
         if ((t->disk && (st = uam_ahci_attach(ahci, 0, t->disk, false)) != UAM_OK) ||
@@ -145,8 +144,8 @@ static uam_status add_storage(x86_test *t, const uam_board_config *cfg, uam_pci_
     if ((st = uam_board_open_disk(m, cfg, "nvme", 512, &t->nvme)) != UAM_OK)
         return st;
     if (t->nvme) {
-        uam_device *nvme = uam_nvme_create("nvme", TEST_PCI_VENDOR, 0x0002, 0);
-        if ((st = add(m, nvme)) != UAM_OK ||
+        uam_device *nvme = uam_nvme_create(m, "nvme", TEST_PCI_VENDOR, 0x0002, 0);
+        if ((st = made(nvme)) != UAM_OK ||
             (st = uam_pci_register(pci, uam_nvme_func(nvme), 3, 0)) != UAM_OK ||
             (st = uam_nvme_attach(nvme, 1, t->nvme)) != UAM_OK)
             return st;
@@ -156,8 +155,8 @@ static uam_status add_storage(x86_test *t, const uam_board_config *cfg, uam_pci_
         if ((st = uam_board_open_disk(m, cfg, ide_keys[i], i == 2 ? 2048 : 512, &t->ide[i])) != UAM_OK)
             return st;
     if (t->ide[0] || t->ide[1] || t->ide[2]) {
-        uam_device *ide = uam_ide_create("ide", TEST_PCI_VENDOR, 0x0003, 0);
-        if ((st = add(m, ide)) != UAM_OK ||
+        uam_device *ide = uam_ide_create(m, "ide", TEST_PCI_VENDOR, 0x0003, 0);
+        if ((st = made(ide)) != UAM_OK ||
             (st = uam_pci_register(pci, uam_ide_func(ide), 4, 0)) != UAM_OK ||
             (st = map_io(m, "ide0", 0x1F0, 8, uam_ide_cmd(ide, 0))) != UAM_OK ||
             (st = map_io(m, "ide0-ctl", 0x3F6, 1, uam_ide_ctl(ide, 0))) != UAM_OK ||
@@ -176,8 +175,8 @@ static uam_status add_storage(x86_test *t, const uam_board_config *cfg, uam_pci_
         if ((st = uam_board_open_disk(m, cfg, fd_keys[i], 512, &t->floppy[i])) != UAM_OK)
             return st;
     if (t->floppy[0] || t->floppy[1]) {
-        uam_device *fdc = uam_fdc_create("fdc", dma, 2);
-        if ((st = add(m, fdc)) != UAM_OK ||
+        uam_device *fdc = uam_fdc_create(m, "fdc", dma, 2);
+        if ((st = made(fdc)) != UAM_OK ||
             (st = map_io(m, "fdc", 0x3F0, 6, uam_fdc_regs(fdc))) != UAM_OK ||
             (st = map_io(m, "fdc-dir", 0x3F7, 1, uam_fdc_dir(fdc))) != UAM_OK)
             return st;
@@ -197,8 +196,8 @@ static uam_status add_display(x86_test *t, const uam_board_config *cfg, uam_pci_
     uam_status st;
     const char *vgabios = uam_board_config_image(cfg, "vgabios");
     if (opt_on(cfg, "vga") || vgabios) {
-        uam_device *vga = uam_vga_create("vga", TEST_PCI_VENDOR, 0x0004, 0);
-        if ((st = add(m, vga)) != UAM_OK ||
+        uam_device *vga = uam_vga_create(m, "vga", TEST_PCI_VENDOR, 0x0004, 0);
+        if ((st = made(vga)) != UAM_OK ||
             (st = map_io(m, "vga", 0x3B0, UAM_VGA_IO_SIZE, uam_vga_io(vga))) != UAM_OK ||
             (st = uam_space_map_device_ex(uam_machine_space(m), "vga-mem", 0xA0000,
                                           UAM_VGA_MEM_SIZE, uam_vga_mem(vga),
@@ -212,12 +211,12 @@ static uam_status add_display(x86_test *t, const uam_board_config *cfg, uam_pci_
             uint64_t romsz = 2048;
             while (romsz < len)
                 romsz <<= 1;
-            uam_device *img = uam_pci_rom_image_create("vgabios", data, len);
+            uam_device *img = uam_pci_rom_image_create(m, "vgabios", data, len);
             st = img ? uam_space_map_rom(uam_machine_space(m), "vgabios-isa", 0xC0000,
                                          (len + 511) & ~511ull, data, len)
                      : UAM_ERR_NOMEM;
             free(data);
-            if (st != UAM_OK || (st = add(m, img)) != UAM_OK)
+            if (st != UAM_OK)
                 return st;
             uam_pci_func_rom(uam_vga_func(vga), romsz, img);
         }
@@ -227,8 +226,8 @@ static uam_status add_display(x86_test *t, const uam_board_config *cfg, uam_pci_
         t->vgadump = opt_on(cfg, "vgadump");
     }
     if (opt_on(cfg, "lpt")) {
-        uam_device *lpt = uam_lpt_create("lpt1", cfg->console);
-        if ((st = add(m, lpt)) != UAM_OK || (st = map_io(m, "lpt1", 0x378, 3, lpt)) != UAM_OK)
+        uam_device *lpt = uam_lpt_create(m, "lpt1", cfg->console);
+        if ((st = made(lpt)) != UAM_OK || (st = map_io(m, "lpt1", 0x378, 3, lpt)) != UAM_OK)
             return st;
         uam_signal_connect(uam_lpt_irq_line(lpt), isa_sink, t, 7);
     }
@@ -237,7 +236,7 @@ static uam_status add_display(x86_test *t, const uam_board_config *cfg, uam_pci_
 
 static uam_status x86_test_build(uam_world *w, const uam_board_config *cfg)
 {
-    uam_status st = uam_board_build(&uam_board_x86_64_ref, w, cfg);
+    uam_status st = uam_board_x86_64_ref.build(w, cfg);
     if (st != UAM_OK)
         return st;
     uam_machine *m = uam_world_machine(w, 0);
@@ -259,8 +258,8 @@ static uam_status x86_test_build(uam_world *w, const uam_board_config *cfg)
         return UAM_ERR_INVALID;
     }
 
-    uam_device *smip = uam_smi_port_create("smi-port");
-    if ((st = add(m, smip)) != UAM_OK || (st = map_io(m, "smi-port", 0xB2, 1, smip)) != UAM_OK)
+    uam_device *smip = uam_smi_port_create(m, "smi-port");
+    if ((st = made(smip)) != UAM_OK || (st = map_io(m, "smi-port", 0xB2, 1, smip)) != UAM_OK)
         return st;
     uam_signal_connect(uam_smi_port_line(smip), smi_all, m, 0);
 
@@ -433,8 +432,8 @@ static uam_status rv32_test_build(uam_world *w, const uam_board_config *cfg)
             for (int k = 0; k < 6; k++)
                 mac[k] = (uint8_t)b[k];
         }
-        uam_device *dev = uam_virtio_net_create(virtio_names[i], uam_machine_space(m), nd, mac);
-        if ((st = add(m, dev)) != UAM_OK ||
+        uam_device *dev = uam_virtio_net_create(m, virtio_names[i], uam_machine_space(m), nd, mac);
+        if ((st = made(dev)) != UAM_OK ||
             (st = uam_space_map_device(uam_machine_space(m), dev->brick.name,
                                        RV32TEST_VIRTIO_BASE + i * RV32TEST_VIRTIO_STRIDE,
                                        UAM_VIRTIO_MMIO_SIZE, dev)) != UAM_OK)

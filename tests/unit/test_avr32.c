@@ -645,7 +645,7 @@ static void test_board(void)
         const uam_board_option opt = { "model", "b" };
         const uam_board_config cfg = { .options = b ? &opt : NULL, .n_options = b ? 1u : 0u };
         uam_world *w = uam_world_new();
-        uam_machine *m = w && uam_board_build(&uam_board_avr32_ref, w, &cfg) == UAM_OK
+        uam_machine *m = w && uam_board_avr32_ref.build(w, &cfg) == UAM_OK
                          ? uam_world_machine(w, 0) : NULL;
         CHECK(m, "build avr32-ref");
         if (!m) {

@@ -1911,9 +1911,9 @@ static void test_disks(const target *t)
     bd = NULL;
     CHECK(uam_board_open_disk(m, &bc, "disk", 512, &bd) == UAM_OK && bd, "open the disk volatile");
     EQ64(uam_machine_n_unrestorable(m), 0, "a volatile disk is not noted");
-    uam_device *ahci = uam_ahci_create("ahci", 1, 0xFFFE, 1, 0);
+    uam_device *ahci = uam_ahci_create(m, "ahci", 1, 0xFFFE, 1, 0);
+    CHECK(ahci != NULL, "create the device");
     CHECK(uam_ahci_attach(ahci, 0, bd, false) == UAM_OK, "attach");
-    CHECK(uam_machine_add_device(m, ahci) == UAM_OK, "place the device");
     uam_fuzz *f = uam_fuzz_create(m, &cfg, err, sizeof(err));
     CHECK(f != NULL, "volatile disk accepted: %s", err);
     disk_route d = { .bd = bd };

@@ -81,8 +81,8 @@ static uam_status place(uam_machine *m, uam_brick *b)
     return UAM_OK;
 }
 
-/* Take the last brick placed off the list again (a placing that failed after it). */
-static void unplace_last(uam_machine *m, uam_brick *b)
+/* Take a brick off the list again (a placing that failed after it, a device removed). */
+static void unplace(uam_machine *m, uam_brick *b)
 {
     uam_brick **pp = &m->bricks;
     uam_brick *prev = NULL;
@@ -302,7 +302,7 @@ uam_hart *uam_machine_add_hart(uam_machine *m, const char *name, const uam_isa *
     /* What a hart works on: the machine's address space and clock, placed after the
      * first hart when the board placed neither. */
     if (!uam_machine_space(m) || !uam_machine_clock(m)) {
-        unplace_last(m, &h->brick);
+        unplace(m, &h->brick);
         hart_free(h);
         return NULL;
     }
@@ -318,7 +318,7 @@ uam_hart *uam_machine_add_hart(uam_machine *m, const char *name, const uam_isa *
     if (st != UAM_OK) {
         uam_log(UAM_LOG_ERROR, "machine", "placing hart %s \"%s\" in %s: %s", isa->name, h->name,
                 mname, uam_status_str(st));
-        unplace_last(m, &h->brick);
+        unplace(m, &h->brick);
         hart_free(h);
         return NULL;
     }
@@ -548,6 +548,17 @@ void *uam_device_new_abi(uam_machine *m, const char *name, size_t size,
     }
     m->devices_gen++;
     return dev;
+}
+
+uam_status uam_machine_remove_device(uam_machine *m, uam_device *dev)
+{
+    if (!dev || dev->brick.machine != m || dev->brick.type->kind != UAM_KIND_DEVICE)
+        return UAM_ERR_INVALID;
+    unplace(m, &dev->brick);
+    m->devices_gen++;
+    if (dev->brick.type->destroy)
+        dev->brick.type->destroy(&dev->brick);
+    return UAM_OK;
 }
 
 void uam_machine_reset(uam_machine *m, uint64_t entry)

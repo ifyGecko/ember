@@ -132,6 +132,13 @@ bool       uam_brick_name_valid(const char *name);
  * an error line per difference and exits (UAM_ABI_EXIT_STATUS). */
 void       uam_abi_require(const uam_abi_layout *caller, const char *entry);
 
+/* Take device `dev` out of its machine m and destroy it now, as uam_world_free would
+ * (its destroy op, if any), leaving the rest of the machine as it is; whoever maps it
+ * unmaps it first. For the core's unit tests, which check what one device's destroy
+ * leaves behind (a timer still armed) on a machine that keeps running. UAM_ERR_INVALID:
+ * dev is not one of m's devices. */
+uam_status uam_machine_remove_device(uam_machine *m, uam_device *dev);
+
 /* The core objects behind the machine's bricks. */
 uam_bus   *uam_machine_bus(uam_machine *m);
 uam_sched *uam_machine_sched(uam_machine *m);

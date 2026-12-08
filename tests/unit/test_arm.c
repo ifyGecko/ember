@@ -1163,7 +1163,7 @@ static void test_gic(void)
 {
     uam_board_config cfg = { 0 };
     uam_world *w = uam_world_new();
-    uam_machine *m = w && uam_board_build(&uam_board_arm_ref, w, &cfg) == UAM_OK
+    uam_machine *m = w && uam_board_arm_ref.build(w, &cfg) == UAM_OK
                      ? uam_world_machine(w, 0) : NULL;
     CHECK(m, "build arm-ref");
     if (!m) {

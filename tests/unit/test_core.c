@@ -321,7 +321,8 @@ static void test_priority(void)
     EQ64(rd(&bus, 0x11000, 4, L), 0, "other ram page is cacheable");
 
     /* A catch-all window under a device sees only the gaps. */
-    uam_device *un = uam_unimp_create("blk", 0x20000);
+    uam_machine *dm = tm_new(&uam_isa_mips32be);   /* holds the devices */
+    uam_device *un = uam_unimp_create(dm, "blk", 0x20000);
     regdev *dev = regdev_new(&regdev_le_ops);
     CHECK(uam_bus_map_mmio_ex(&bus, "blk", 0x20000, 0x1000, un,
                               &(uam_map_attrs){ .prio = UAM_PRIO_BACKGROUND }) == UAM_OK, "map unimp");
@@ -336,7 +337,7 @@ static void test_priority(void)
 
     /* More offsets than the table holds: every access still counts, and the untracked
      * ones (probed a bounded number of slots) stay RAZ/WI. */
-    uam_device *big = uam_unimp_create("big", 0x30000);
+    uam_device *big = uam_unimp_create(dm, "big", 0x30000);
     CHECK(uam_bus_map_mmio_ex(&bus, "big", 0x30000, 0x2000, big,
                               &(uam_map_attrs){ .prio = UAM_PRIO_BACKGROUND }) == UAM_OK, "map big unimp");
     uam_log_level saved = uam_log_threshold;
@@ -359,9 +360,8 @@ static void test_priority(void)
     CHECK(strstr(buf, "prio -1000") && strstr(buf, "prio     1"), "dump shows priorities:\n%s", buf);
 
     uam_bus_fini(&bus);
-    un->brick.type->destroy(&un->brick);
     uam_log_threshold = UAM_LOG_ERROR;   /* its hot list */
-    big->brick.type->destroy(&big->brick);
+    tm_free(dm);
     uam_log_threshold = saved;
     free(reg);
     free(dev);
@@ -466,7 +466,8 @@ static void test_subpage_cache(void)
     uam_bus bus;
     uam_bus_init(&bus);
     const unsigned L = UAM_ACC_LE;
-    uam_device *win = uam_unimp_create("win", 0x5000);
+    uam_machine *dm = tm_new(&uam_isa_mips32be);   /* holds the devices */
+    uam_device *win = uam_unimp_create(dm, "win", 0x5000);
     regdev *a = regdev_new(&regdev_le_ops), *b = regdev_new(&regdev_le_ops);
     CHECK(uam_bus_map_mmio_ex(&bus, "win", 0x5000, 0x1000, win,
                               &(uam_map_attrs){ .prio = UAM_PRIO_BACKGROUND }) == UAM_OK, "map window");
@@ -491,6 +492,7 @@ static void test_subpage_cache(void)
     uam_bus_region_move(&bus, (uam_region *)uam_bus_find(&bus, 0x5004), 0x5100);
     EQ64(rd(&bus, 0x5004, 4, L), 0, "the old place is the window again");
     EQ64(rd(&bus, 0x5100, 4, L), 0x11223344u, "the register at its new place");
+    tm_free(dm);
     uam_bus_fini(&bus);
     free(a);
     free(b);
@@ -857,15 +859,17 @@ static void test_device_optional_destroy(void)
     free(dev);               /* with no destroy op, nothing freed it */
 }
 
-/* A second register view inside its parent's allocation, listed after the parent (the
- * GIC's CPU interface): uam_machine_fini must not read it once the parent is destroyed. */
+/* A second register view inside its parent's allocation (the GIC's CPU interface) is the
+ * parent's: it is not placed, so the machine never reaches it but through the parent,
+ * whose destroy runs with the view still whole. */
 typedef struct { uam_device dev, view; } parent_dev;
+static bool parent_saw_view;
 static void parent_destroy(uam_brick *brick)
 {
     uam_device *d = uam_device_of(brick);
     parent_dev *p = UAM_CONTAINER_OF(d, parent_dev, dev);
-    p->view.brick.type = NULL;         /* what the memory may hold once it is freed (the */
-    p->view.brick.next = (uam_brick *)(uintptr_t)1;   /* test keeps it, so that this is defined) */
+    parent_saw_view = uam_device_ops_of(&p->view) == &nodestroy_ops;
+    free(p);
 }
 static const uam_device_ops parent_ops = {
     .brick = { .kind = UAM_KIND_DEVICE, .type = "test,parent", .flags = UAM_BRICK_STATELESS,
@@ -873,16 +877,17 @@ static const uam_device_ops parent_ops = {
     .read = nodestroy_read, .write = nodestroy_write,
 };
 
-static void test_device_view_after_parent(void)
+static void test_device_view_in_parent(void)
 {
     uam_machine *m = mips_machine();
-    parent_dev p;
-    uam_device_init(&p.dev, &parent_ops, "parent");
-    uam_device_init(&p.view, &nodestroy_ops, "parent-view");
-    CHECK(uam_machine_add_device(m, &p.dev) == UAM_OK, "place the device");
-    CHECK(uam_machine_add_device(m, &p.view) == UAM_OK, "place the device");
+    parent_dev *p = uam_device_new(m, "parent", sizeof(*p), &parent_ops);
+    CHECK(p != NULL, "place the parent");
+    if (p)
+        uam_device_init(&p->view, &nodestroy_ops, "parent.view");
+    CHECK(!uam_machine_find(m, "parent.view"), "a view inside its parent is not placed");
+    parent_saw_view = false;
     tm_free(m);
-    CHECK(p.view.brick.type == NULL, "fini destroyed the parent and never read its view again");
+    CHECK(parent_saw_view, "the parent's destroy ran with its view whole");
 }
 
 static uam_hook_action count_hook(void *ctx, uam_cpu *cpu, uint64_t pc)
@@ -1031,7 +1036,8 @@ static void test_cfi_flash(void)
     close(fd);
 
     const uint64_t base = 0x10000000;
-    uam_device *f = uam_cfi_flash_map(&space, "flash", base, sizeof(image), 0x1000, image, sizeof(image));
+    uam_machine *dm = tm_new(&uam_isa_mips32be);   /* holds the devices */
+    uam_device *f = uam_cfi_flash_create(dm, "flash", &space, base, sizeof(image), 0x1000, image, sizeof(image));
     CHECK(f != NULL, "map flash");
     CHECK(uam_cfi_flash_set_backing_file(f, path) == UAM_OK, "backing file");
     EQ64(rd(&bus, base + 0x10, 1, UAM_ACC_LE), 0xF7, "array read");
@@ -1068,7 +1074,7 @@ static void test_cfi_flash(void)
     EQ64(back[0x1000], 0x00, "file: program written through");
     EQ64(back[0x11], 0xFF, "file: refused program not written");
     unlink(path);
-    f->brick.type->destroy(&f->brick);
+    tm_free(dm);
     uam_bus_fini(&bus);
 }
 
@@ -1093,8 +1099,9 @@ static void test_pci(void)
     uam_bus bus;
     uam_bus_init(&bus);
     uam_space space = { .bus = &bus };   /* the address-space brick on it */
-    uam_pci_bus *pb = uam_pci_bus_create("pci", &space, 0x10000000000ull);
-    uam_device *bar_dev = uam_unimp_create("ep-regs", 0);
+    uam_machine *dm = tm_new(&uam_isa_mips32be);   /* holds the devices */
+    uam_pci_bus *pb = uam_pci_bus_create(dm, "pci", &space, 0x10000000000ull);
+    uam_device *bar_dev = uam_unimp_create(dm, "ep-regs", 0);
     uam_pci_func br, ep;
     uam_pci_bridge_init(&br, "port", 0x1234, 0x0001, 0x06040000, NULL, NULL);
     uam_pci_add_pcie_cap(&br, UAM_PCIE_ROOT_PORT, 1);
@@ -1158,7 +1165,7 @@ static void test_pci(void)
     CHECK(uam_pci_dma_read(&ep, 0, &b, 1) != UAM_OK, "no DMA either");
 
     /* MSI-X on a second endpoint */
-    uam_device *x_dev = uam_unimp_create("x-regs", 0);
+    uam_device *x_dev = uam_unimp_create(dm, "x-regs", 0);
     uam_pci_func x;
     uam_pci_func_init(&x, "x", 0x1234, 0x0003, 0x01080200, NULL, NULL);
     uam_pci_func_bar(&x, 0, 0x4000, UAM_PCI_BAR_MEM, x_dev);
@@ -1180,9 +1187,8 @@ static void test_pci(void)
     CHECK(msi_count == 2 && msi_data == 0x55, "unmasking the entry delivers");
     CHECK(!uam_pci_msix_access(&x, 0, 0x100, 4, false, &v), "other offsets go to the model");
 
-    uam_pci_bus_device(pb)->brick.type->destroy(&uam_pci_bus_device(pb)->brick);
-    bar_dev->brick.type->destroy(&bar_dev->brick);
-    x_dev->brick.type->destroy(&x_dev->brick);
+    uam_pci_func_fini(&x);
+    tm_free(dm);
     uam_bus_fini(&bus);
 }
 
@@ -1209,7 +1215,8 @@ static void test_pci_cam(void)
     uam_bus bus;
     uam_bus_init(&bus);
     uam_space space = { .bus = &bus };   /* the address-space brick on it */
-    uam_pci_bus *pb = uam_pci_bus_create("pci", &space, 0);
+    uam_machine *dm = tm_new(&uam_isa_mips32be);   /* holds the devices */
+    uam_pci_bus *pb = uam_pci_bus_create(dm, "pci", &space, 0);
     uam_pci_func f;
     uam_pci_func_init(&f, "f", 0x1234, 0x0005, 0x01060100, NULL, NULL);
     CHECK(uam_pci_register(pb, &f, 2, 0) == UAM_OK, "register function");
@@ -1243,7 +1250,7 @@ static void test_pci_cam(void)
     EQ64(through_writes, 2, "no pass-through once removed");
     EQ64(rd(&bus, 0xCF8, 4, L), 0x80000000, "address untouched");
 
-    uam_pci_bus_device(pb)->brick.type->destroy(&uam_pci_bus_device(pb)->brick);
+    tm_free(dm);
     uam_bus_fini(&bus);
 }
 
@@ -1254,7 +1261,8 @@ static void test_pci_msi_mem(void)
     uam_bus_init(&bus);
     uam_space space = { .bus = &bus };   /* the address-space brick on it */
     CHECK(uam_bus_map_ram(&bus, "ram", 0, 0x10000) == UAM_OK, "map ram");
-    uam_pci_bus *pb = uam_pci_bus_create("pci", &space, 0);
+    uam_machine *dm = tm_new(&uam_isa_mips32be);   /* holds the devices */
+    uam_pci_bus *pb = uam_pci_bus_create(dm, "pci", &space, 0);
     uam_pci_func f;
     uam_pci_func_init(&f, "f", 0x1234, 0x0006, 0x01060100, NULL, NULL);
     unsigned msi = uam_pci_msi_init(&f, 0, true, true);
@@ -1268,7 +1276,7 @@ static void test_pci_msi_mem(void)
     uam_pci_msi_notify(&f, 0);
     EQ64(rd(&bus, 0x8000, 1, UAM_ACC_LE), 0x34, "message byte 0");
     EQ64(rd(&bus, 0x8001, 1, UAM_ACC_LE), 0x12, "message byte 1");
-    uam_pci_bus_device(pb)->brick.type->destroy(&uam_pci_bus_device(pb)->brick);
+    tm_free(dm);
     uam_bus_fini(&bus);
 }
 
@@ -1293,8 +1301,9 @@ static void test_nvme(void)
     uam_bus_init(&bus);
     uam_space space = { .bus = &bus };   /* the address-space brick on it */
     uam_bus_map_ram(&bus, "ram", 0, 1u << 20);
-    uam_pci_bus *pb = uam_pci_bus_create("pci", &space, 0x10000000000ull);
-    uam_device *dev = uam_nvme_create("nvme", 0xFFFE, 2, 0);
+    uam_machine *dm = tm_new(&uam_isa_mips32be);   /* holds the devices */
+    uam_pci_bus *pb = uam_pci_bus_create(dm, "pci", &space, 0x10000000000ull);
+    uam_device *dev = uam_nvme_create(dm, "nvme", 0xFFFE, 2, 0);
     char path[] = "/tmp/uam-test-nvme-XXXXXX";
     uam_blockdev *bd = test_disk(path, 512);
     CHECK(bd && uam_nvme_attach(dev, 1, bd) == UAM_OK, "attach namespace");
@@ -1377,8 +1386,7 @@ static void test_nvme(void)
 
     wr32(&bus, R + 0x14, 0);                                  /* disable */
     EQ64(rd(&bus, R + 0x1C, 4, UAM_ACC_LE) & 1, 0, "CSTS.RDY cleared");
-    uam_pci_bus_device(pb)->brick.type->destroy(&uam_pci_bus_device(pb)->brick);
-    dev->brick.type->destroy(&dev->brick);
+    tm_free(dm);
     uam_blockdev_close(bd);
     unlink(path);
     uam_bus_fini(&bus);
@@ -1390,8 +1398,9 @@ static void test_ahci(void)
     uam_bus_init(&bus);
     uam_space space = { .bus = &bus };   /* the address-space brick on it */
     uam_bus_map_ram(&bus, "ram", 0, 1u << 20);
-    uam_pci_bus *pb = uam_pci_bus_create("pci", &space, 0x10000000000ull);
-    uam_device *dev = uam_ahci_create("ahci", 2, 0xFFFE, 1, 0);
+    uam_machine *dm = tm_new(&uam_isa_mips32be);   /* holds the devices */
+    uam_pci_bus *pb = uam_pci_bus_create(dm, "pci", &space, 0x10000000000ull);
+    uam_device *dev = uam_ahci_create(dm, "ahci", 2, 0xFFFE, 1, 0);
     char path[] = "/tmp/uam-test-ahci-XXXXXX";
     uam_blockdev *bd = test_disk(path, 512);
     CHECK(bd && uam_ahci_attach(dev, 0, bd, false) == UAM_OK, "attach disk");
@@ -1426,8 +1435,7 @@ static void test_ahci(void)
     EQ64(rd(&bus, 0x30000, 1, UAM_ACC_LE), 5, "sector 5");
     EQ64(rd(&bus, 0x30000 + 1023, 1, UAM_ACC_LE), 6, "sector 6");
     EQ64(rd(&bus, P + 0x10, 4, UAM_ACC_LE) & 1, 1, "PxIS.DHRS");
-    uam_pci_bus_device(pb)->brick.type->destroy(&uam_pci_bus_device(pb)->brick);
-    dev->brick.type->destroy(&dev->brick);
+    tm_free(dm);
     uam_blockdev_close(bd);
     unlink(path);
     uam_bus_fini(&bus);
@@ -1441,9 +1449,10 @@ static void test_pci_rom(void)
     uam_bus_init(&bus);
     uam_space space = { .bus = &bus };   /* the address-space brick on it */
     uam_bus_map_ram(&bus, "ram", 0, 1u << 20);
-    uam_pci_bus *pb = uam_pci_bus_create("pci", &space, 0x10000000000ull);
+    uam_machine *dm = tm_new(&uam_isa_mips32be);   /* holds the devices */
+    uam_pci_bus *pb = uam_pci_bus_create(dm, "pci", &space, 0x10000000000ull);
     static const uint8_t image[] = { 0x55, 0xAA, 0x04, 0xCB };   /* an option ROM header */
-    uam_device *rom = uam_pci_rom_image_create("rom", image, sizeof(image));
+    uam_device *rom = uam_pci_rom_image_create(dm, "rom", image, sizeof(image));
     uam_pci_func f;
     uam_pci_func_init(&f, "vga", 0xFFFE, 4, 0x03000000, NULL, NULL);
     uam_pci_func_rom(&f, 64 << 10, rom);
@@ -1461,8 +1470,7 @@ static void test_pci_rom(void)
     EQ64(rd(&bus, 0xF0000010, 1, UAM_ACC_LE), 0xFF, "past the image: 0xFF");
     uam_pci_cfg_write(pb, 0, df, 0x30, 4, 0xF0000000u);       /* disabled */
     CHECK(uam_bus_read(&bus, 0xF0000000, 2, UAM_ACC_LE, &v) != UAM_OK, "gone when disabled");
-    uam_pci_bus_device(pb)->brick.type->destroy(&uam_pci_bus_device(pb)->brick);
-    rom->brick.type->destroy(&rom->brick);
+    tm_free(dm);
     uam_bus_fini(&bus);
 }
 
@@ -1526,8 +1534,9 @@ static void test_ide(void)
     uam_bus_init(&bus);
     uam_space space = { .bus = &bus };   /* the address-space brick on it */
     uam_bus_map_ram(&bus, "ram", 0, 1u << 20);
-    uam_pci_bus *pb = uam_pci_bus_create("pci", &space, 0x10000000000ull);
-    uam_device *dev = uam_ide_create("ide", 0xFFFE, 3, 0);
+    uam_machine *dm = tm_new(&uam_isa_mips32be);   /* holds the devices */
+    uam_pci_bus *pb = uam_pci_bus_create(dm, "pci", &space, 0x10000000000ull);
+    uam_device *dev = uam_ide_create(dm, "ide", 0xFFFE, 3, 0);
     char p0[] = "/tmp/uam-test-ide0-XXXXXX", p1[] = "/tmp/uam-test-ide1-XXXXXX";
     uam_blockdev *disk = test_disk(p0, 512), *disc = test_disk(p1, 2048);
     CHECK(uam_ide_attach(dev, 0, 0, disk, false) == UAM_OK, "attach disk");
@@ -1668,8 +1677,7 @@ static void test_ide(void)
     ob(&bus, IDE_CMD(0) + 6, 0xA0);
     EQ64(ib(&bus, IDE_CMD(0) + 7) & 0x89, 0x01, "read from a drive that is gone: ERR, no DRQ");
 
-    uam_pci_bus_device(pb)->brick.type->destroy(&uam_pci_bus_device(pb)->brick);
-    dev->brick.type->destroy(&dev->brick);
+    tm_free(dm);
     uam_blockdev_close(disk);
     uam_blockdev_close(disc);
     unlink(p0);
@@ -1710,7 +1718,8 @@ static void test_vga(void)
 {
     uam_bus bus;
     uam_bus_init(&bus);
-    uam_device *dev = uam_vga_create("vga", 0xFFFE, 5, 0);
+    uam_machine *dm = tm_new(&uam_isa_mips32be);   /* holds the devices */
+    uam_device *dev = uam_vga_create(dm, "vga", 0xFFFE, 5, 0);
     uam_bus_map_mmio(&bus, "vga-io", VGA_IO, UAM_VGA_IO_SIZE, uam_vga_io(dev));
     uam_bus_map_mmio(&bus, "vga-mem", VGA_MEM, UAM_VGA_MEM_SIZE, uam_vga_mem(dev));
     static uint32_t rgb[640 * 480];
@@ -1815,7 +1824,7 @@ static void test_vga(void)
     dac_set(&bus, 0x77, 0, 63, 0);
     CHECK(uam_vga_render(dev, rgb, 640, 480, &w, &h) && w == 320 && h == 200, "mode 13h renders 320x200");
     EQ64(rgb[2 * 320 + 5], 0x00FF00, "pixel (5, 2): colour 0x77");
-    dev->brick.type->destroy(&dev->brick);
+    tm_free(dm);
     uam_bus_fini(&bus);
 }
 
@@ -1827,7 +1836,8 @@ static void test_i8237(void)
     uam_bus_init(&bus);
     uam_space space = { .bus = &bus };   /* the address-space brick on it */
     uam_bus_map_ram(&bus, "ram", 0, 1u << 20);
-    uam_device *dma = uam_i8237_create("dma", &space);
+    uam_machine *dm = tm_new(&uam_isa_mips32be);   /* holds the devices */
+    uam_device *dma = uam_i8237_create(dm, "dma", &space);
     const uint64_t D1 = 0x200000, D2 = 0x200100, PG = 0x200200;
     uam_bus_map_mmio(&bus, "dma1", D1, 16, uam_i8237_dma1(dma));
     uam_bus_map_mmio(&bus, "dma2", D2, 32, uam_i8237_dma2(dma));
@@ -1869,7 +1879,7 @@ static void test_i8237(void)
     EQ64(uam_i8237_transfer(dma, 5, got, 4, NULL), 4, "two words");
     EQ64(got[0] | got[1] << 8 | got[2] << 16 | (uint32_t)got[3] << 24, 0xDDCCBBAA,
          "word channel: page bits 17-23, address << 1");
-    dma->brick.type->destroy(&dma->brick);
+    tm_free(dm);
     uam_bus_fini(&bus);
 }
 
@@ -2121,7 +2131,8 @@ static void test_device_peek(void)
  * to 4 windows. */
 static void test_master_abort(void)
 {
-    uam_device *ma = uam_master_abort_create("ma");
+    uam_machine *dm = tm_new(&uam_isa_mips32be);   /* holds the devices */
+    uam_device *ma = uam_master_abort_create(dm, "ma");
     uam_bus bus;
     uam_bus_init(&bus);
     uam_bus_set_unmapped(&bus, ma);
@@ -2137,7 +2148,7 @@ static void test_master_abort(void)
         CHECK(uam_master_abort_name_window(ma, (uint64_t)i << 32, 0x1000, "w", i & 1), "window %d", i);
     CHECK(!uam_master_abort_name_window(ma, 5ull << 32, 0x1000, "w", false), "no fifth window");
     uam_bus_fini(&bus);
-    ma->brick.type->destroy(&ma->brick);
+    tm_free(dm);
     uam_log_threshold = saved;
 }
 
@@ -2245,56 +2256,62 @@ static void test_elf_bounds(void)
 
 typedef struct dev_write { uint64_t off; unsigned size; uint64_t val; } dev_write;
 
-/* Reset `d`, program it with `w` (straight through its ops, no bus), check a
- * timer is armed, destroy it, and check nothing is armed any more and that
- * running time far ahead touches nothing (AddressSanitizer sees a dangling
- * timer here). */
-static void destroy_disarms(uam_sched *s, uint64_t *icount, uam_device *d,
-                            const dev_write *w, unsigned n)
+/* Reset `d`, a device of m, program it with `w` (straight through its ops, no bus),
+ * check a timer is armed, take it out of m and destroy it alone, and check nothing is
+ * armed any more and that running m's time far ahead touches nothing (AddressSanitizer
+ * sees a dangling timer here). Then free m. */
+static void destroy_disarms(uam_machine *m, uam_device *d, const dev_write *w, unsigned n)
 {
     CHECK(d != NULL, "create a device");
-    if (!d)
+    if (!d) {
+        tm_free(m);
         return;
+    }
+    uam_sched *s = uam_machine_sched(m);
     const char *type = d->brick.type->type;
-    *icount = 0;   /* each device starts at time 0 (nothing is armed in between) */
     if (d->brick.type->reset)
         d->brick.type->reset(&d->brick, UAM_RESET_SYSTEM);
     for (unsigned i = 0; i < n; i++)
         CHECK(uam_device_ops_of(d)->write(d, w[i].off, w[i].size, w[i].val) == UAM_OK, "%s: write 0x%llx",
               type, (unsigned long long)w[i].off);
     CHECK(uam_sched_count(s) > 0, "%s: programming it arms a timer", type);
-    d->brick.type->destroy(&d->brick);
+    uam_machine_remove_device(m, d);
     CHECK(uam_sched_count(s) == 0, "%s: destroy leaves %u timers armed", type, uam_sched_count(s));
     CHECK(uam_sched_check(s), "%s: the timer list is consistent", type);
-    *icount += UINT64_C(1) << 40;
+    uam_machine_cpu(m, 0)->icount += UINT64_C(1) << 40;   /* the clock counts hart 0's */
     uam_sched_run_due(s);
+    tm_free(m);
 }
 
 static void test_destroy_cancels_timers(void)
 {
-    uint64_t icount = 0;
-    uam_sched s;
-    uam_sched_init(&s, &icount);
-    uam_clock clock = { .sched = &s };   /* a clock brick on s, outside any machine */
-
-    destroy_disarms(&s, &icount, uam_gptimer_create("gpt", &clock),
+    uam_machine *m;
+    m = tm_new(&uam_isa_mips32be);
+    destroy_disarms(m, uam_gptimer_create(m, "gpt"),
                     (const dev_write[]){ { 0x8, 4, 100 }, { 0x0, 4, 1 } }, 2);
-    destroy_disarms(&s, &icount, uam_hpet_create("hpet", &clock, 1000000000u),
+    m = tm_new(&uam_isa_mips32be);
+    destroy_disarms(m, uam_hpet_create(m, "hpet", 1000000000u),
                     (const dev_write[]){ { 0x108, 8, 1000 }, { 0x128, 8, 2000 }, { 0x10, 8, 1 } }, 3);
-    destroy_disarms(&s, &icount, uam_i8254_create("pit", &clock, 1000000000u),
+    m = tm_new(&uam_isa_mips32be);
+    destroy_disarms(m, uam_i8254_create(m, "pit", 1000000000u),
                     (const dev_write[]){ { 3, 1, 0x34 }, { 0, 1, 0x00 }, { 0, 1, 0x10 } }, 3);
-    destroy_disarms(&s, &icount, uam_lapic_create("lapic", &clock, 1000000000u, 100000000u, 0),
+    m = tm_new(&uam_isa_mips32be);
+    destroy_disarms(m, uam_lapic_create(m, "lapic", 1000000000u, 100000000u, 0),
                     (const dev_write[]){ { 0xF0, 4, 0x1FF }, { 0x320, 4, 0x20 }, { 0x380, 4, 1000 } }, 3);
-    destroy_disarms(&s, &icount, uam_mc146818_create("rtc", &clock, 1000000000u, 0),
+    m = tm_new(&uam_isa_mips32be);
+    destroy_disarms(m, uam_mc146818_create(m, "rtc", 1000000000u, 0),
                     (const dev_write[]){ { 0, 1, 0x0B }, { 1, 1, 0x40 | 0x10 | 0x02 } }, 2);
-    destroy_disarms(&s, &icount, uam_mcs51_timer_create("t51", &clock),
+    m = tm_new(&uam_isa_mips32be);
+    destroy_disarms(m, uam_mcs51_timer_create(m, "t51"),
                     (const dev_write[]){ { 1, 1, 0x11 }, { 0, 1, 0x50 } }, 2);
-    destroy_disarms(&s, &icount, uam_z80_ctc_create("ctc", &clock),
+    m = tm_new(&uam_isa_mips32be);
+    destroy_disarms(m, uam_z80_ctc_create(m, "ctc"),
                     (const dev_write[]){ { 0, 1, 0x85 }, { 0, 1, 10 }, { 3, 1, 0x05 }, { 3, 1, 20 } }, 4);
     static const uam_acpi_pm_layout pm_lay = {
         .size = 0x20, .pm1_evt = 0, .pm1_cnt = 4, .pm_tmr = 8, .gpe0 = 0x10, .gpe0_len = 4,
     };
-    destroy_disarms(&s, &icount, uam_acpi_pm_create("pm", &clock, 1000000000u, &pm_lay, NULL),
+    m = tm_new(&uam_isa_mips32be);
+    destroy_disarms(m, uam_acpi_pm_create(m, "pm", 1000000000u, &pm_lay, NULL),
                     (const dev_write[]){ { 2, 2, 1 } }, 1);
 }
 
@@ -2389,7 +2406,7 @@ int main(void)
     test_timer_reset();
     test_device_reset();
     test_device_optional_destroy();
-    test_device_view_after_parent();
+    test_device_view_in_parent();
     test_romd_exec();
     test_region_remap();
     test_cfi_flash();

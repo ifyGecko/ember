@@ -309,7 +309,7 @@ static void test_stock_board(void)
 {
     uam_board_config cfg = { 0 };
     uam_world *w = uam_world_new();
-    uam_machine *m = w && uam_board_build(&uam_board_x86_64_ref, w, &cfg) == UAM_OK
+    uam_machine *m = w && uam_board_x86_64_ref.build(w, &cfg) == UAM_OK
                      ? uam_world_machine(w, 0) : NULL;
     CHECK(m, "build x86_64-ref");
     if (!m) {

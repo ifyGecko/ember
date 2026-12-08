@@ -286,9 +286,9 @@ static void timer_sink(void *ctx, unsigned input, int level)
 static void test_gptimer(void)
 {
     uam_machine *m = machine(&uam_avr_eplus_ref);
-    uam_device *t = uam_gptimer_create("timer", uam_machine_clock(m));
+    uam_device *t = uam_gptimer_create(m, "timer");
     CHECK(t != NULL, "create");
-    CHECK(uam_machine_add_device(m, t) == UAM_OK, "place the device");
+    CHECK(t && uam_machine_find(m, "timer") == &t->brick, "placed in the machine");
     timer_level = timer_edges = 0;
     uam_signal_connect(uam_gptimer_irq(t), timer_sink, NULL, 0);
     uam_device_ops_of(t)->write(t, 0x8, 4, 100);                       /* LOAD */

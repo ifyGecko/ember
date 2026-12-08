@@ -115,8 +115,8 @@ static uam_machine *build(void)
     uam_device *real = uam_device_new(m, "real", sizeof(*real), &real_ops);
     CHECK(real, "place the device");
     CHECK(uam_bus_map_mmio(uam_machine_bus(m), "real", DEV_PHYS, 0x100, real) == UAM_OK, "map real device");
-    uam_device *win = uam_unimp_create("block", BLOCK_PHYS);
-    CHECK(uam_machine_add_device(m, win) == UAM_OK, "place the device");
+    uam_device *win = uam_unimp_create(m, "block", BLOCK_PHYS);
+    CHECK(win != NULL, "place the device");
     CHECK(uam_bus_map_mmio_ex(uam_machine_bus(m), "block", BLOCK_PHYS, 0x10000, win,
                               &(uam_map_attrs){ .prio = UAM_PRIO_BACKGROUND }) == UAM_OK,
           "map catch-all window");

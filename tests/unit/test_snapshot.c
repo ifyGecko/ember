@@ -858,7 +858,7 @@ static void put_sector(uam_blockdev *bd, uint64_t lba, uint8_t v)
  * written to the disk since the snapshot, and only that. */
 static void disk_round_trip(const char *what, uam_device *dev, uam_blockdev *bd, uam_machine *m)
 {
-    CHECK(uam_machine_add_device(m, dev) == UAM_OK, "place the device");
+    CHECK(dev != NULL, "place the device");
     put_sector(bd, 3, 0xA3);                 /* before the snapshot: kept */
     uam_snapshot *s = NULL;
     CHECK(uam_snapshot_take(m, &s) == UAM_OK, "%s: take", what);
@@ -904,22 +904,21 @@ static void test_disk_state(void)
         CHECK(bd != NULL, "%s: open the image", kinds[k].name);
         uam_device *dev = NULL;
         if (bd && k == 0) {
-            dev = uam_ahci_create("ahci", 2, 0xFFFE, 1, 0);
+            dev = uam_ahci_create(m, "ahci", 2, 0xFFFE, 1, 0);
             CHECK(uam_ahci_attach(dev, 0, bd, false) == UAM_OK, "ahci: attach");
         } else if (bd && k == 1) {
-            dev = uam_ide_create("ide", 0xFFFE, 3, 0);
+            dev = uam_ide_create(m, "ide", 0xFFFE, 3, 0);
             CHECK(uam_ide_attach(dev, 0, 1, bd, false) == UAM_OK, "ide: attach");
         } else if (bd && k == 2) {
-            uam_pci_bus *pb = uam_pci_bus_create("pci", uam_machine_space(m), 0x10000000000ull);
-            /* frees the function's tables */
-            CHECK(uam_machine_add_device(m, uam_pci_bus_device(pb)) == UAM_OK, "place the bus");
-            dev = uam_nvme_create("nvme", 0xFFFE, 2, 0);
+            uam_pci_bus *pb = uam_pci_bus_create(m, "pci", uam_machine_space(m), 0x10000000000ull);
+            CHECK(pb != NULL, "place the bus");
+            dev = uam_nvme_create(m, "nvme", 0xFFFE, 2, 0);
             CHECK(uam_nvme_attach(dev, 1, bd) == UAM_OK, "nvme: attach");
             CHECK(uam_pci_register(pb, uam_nvme_func(dev), 3, 0) == UAM_OK, "nvme: register");
         } else if (bd) {
-            uam_device *dma = uam_i8237_create("dma", uam_machine_space(m));
-            CHECK(uam_machine_add_device(m, dma) == UAM_OK, "place the device");
-            dev = uam_fdc_create("fdc", dma, 2);
+            uam_device *dma = uam_i8237_create(m, "dma", uam_machine_space(m));
+            CHECK(dma != NULL, "place the device");
+            dev = uam_fdc_create(m, "fdc", dma, 2);
             CHECK(uam_fdc_insert(dev, 1, bd, false) == UAM_OK, "fdc: insert");
         }
         if (dev)

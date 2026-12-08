@@ -347,9 +347,9 @@ enum { TCON = 0, TMOD, TL0, TL1, TH0, TH1 };
 static void test_timer(void)
 {
     uam_machine *m = machine(&uam_mcs51_8051_ref);
-    uam_device *t = uam_mcs51_timer_create("timer", uam_machine_clock(m));
+    uam_device *t = uam_mcs51_timer_create(m, "timer");
     CHECK(t != NULL, "create");
-    CHECK(uam_machine_add_device(m, t) == UAM_OK, "place the device");
+    CHECK(t && uam_machine_find(m, "timer") == &t->brick, "placed in the machine");
     t->brick.type->reset(&t->brick, UAM_RESET_SYSTEM);
     memset(lv, 0, sizeof(lv));
     for (unsigned k = 0; k < 4; k++)
@@ -427,7 +427,8 @@ static void test_serial(void)
 {
     sink_cd cd = { .n = 0 };
     uam_chardev_init(&cd.cd, &sink_ops);
-    uam_device *s = uam_mcs51_serial_create("serial0", &cd.cd);
+    uam_machine *m = tm_new(&uam_isa_mcs51);
+    uam_device *s = uam_mcs51_serial_create(m, "serial0", &cd.cd);
     CHECK(s != NULL, "create");
     memset(lv, 0, sizeof(lv));
     uam_signal_connect(uam_mcs51_serial_irq(s), sink, NULL, 4);
@@ -446,7 +447,7 @@ static void test_serial(void)
     wr(s, 0, 0x50);                                      /* clear RI */
     EQ64(rd(s, 1), 'b', "the second byte once RI is cleared");
     EQ64(uam_mcs51_serial_feed(s, "xyz", 3), 3, "feed");
-    s->brick.type->destroy(&s->brick);
+    tm_free(m);
 }
 
 int main(void)

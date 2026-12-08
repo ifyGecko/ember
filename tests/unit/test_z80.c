@@ -498,8 +498,8 @@ static void test_ctc(void)
     CHECK(m, "init");
     if (!m)
         exit(1);
-    uam_device *t = uam_z80_ctc_create("ctc", uam_machine_clock(m));
-    CHECK(uam_machine_add_device(m, t) == UAM_OK, "place the device");
+    uam_device *t = uam_z80_ctc_create(m, "ctc");
+    CHECK(t != NULL, "place the device");
     uam_machine_reset(m, 0);
     const uam_device_ops *o = uam_device_ops_of(t);
     uint64_t v;
