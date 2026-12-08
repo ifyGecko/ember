@@ -22,6 +22,9 @@
  * External data: RAM at 0x0000-0xFEFF (--ram sets its size), and at 0xFF00 the test
  * finisher (byte commands: uam/dev/test_finisher.h). An 8051 has one processor:
  * -o cpus is 1.
+ *
+ * The board places and records; the caller seals the world, which maps the devices,
+ * connects the lines and resets the machine (uam/world.h).
  */
 #include "uam/boards.h"
 #include <stdlib.h>
@@ -71,12 +74,13 @@ static uam_status serial_input(void *ctx, uam_machine *m, const uint8_t *data, s
 
 /* Map a device at SFR `sfr` on pages first..first+pages-1 (page 0 alone without
  * paging). */
-static uam_status map_sfr(uam_machine *m, const char *name, unsigned sfr, uint64_t size, uam_device *d,
+static uam_status map_sfr(uam_machine *m, unsigned sfr, uint64_t size, uam_device *d,
                           unsigned first, unsigned pages)
 {
     uam_status st = UAM_OK;
     for (unsigned p = first; p < first + pages && st == UAM_OK; p++)
-        st = uam_space_map_device(uam_machine_space(m), name, UAM_MCS51_SFR_BASE + p * 0x100u + sfr, size, d);
+        st = uam_space_map_device(uam_machine_space(m), d, UAM_MCS51_SFR_BASE + p * 0x100u + sfr, size,
+                                  NULL);
     return st;
 }
 
@@ -139,36 +143,40 @@ static uam_status mcs51_ref_build(uam_world *w, const uam_board_config *cfg)
     uam_device *test = uam_test_finisher_create(m, "test", uam_machine_stop_cb, m);
     if ((st = made(timer)) != UAM_OK || (st = made(serial)) != UAM_OK || (st = made(test)) != UAM_OK)
         return st;
-    if ((st = map_sfr(m, "timer", UAM_MCS51_SFR_TCON, UAM_MCS51_TIMER_SIZE, timer, 0, 1)) != UAM_OK
-        || (st = map_sfr(m, "serial0", UAM_MCS51_SFR_SCON, UAM_MCS51_SERIAL_SIZE, serial, 0, 1)) != UAM_OK
-        || (st = uam_space_map_device(space, "test", UAM_MCS51_XDATA_BASE + XDATA_DEV, 0x10, test)) != UAM_OK)
+    if ((st = map_sfr(m, UAM_MCS51_SFR_TCON, UAM_MCS51_TIMER_SIZE, timer, 0, 1)) != UAM_OK
+        || (st = map_sfr(m, UAM_MCS51_SFR_SCON, UAM_MCS51_SERIAL_SIZE, serial, 0, 1)) != UAM_OK
+        || (st = uam_space_map_device(space, test, UAM_MCS51_XDATA_BASE + XDATA_DEV, 0x10, NULL)) != UAM_OK)
         return st;
     static const char *const port_names[4] = { "p0", "p1", "p2", "p3" };
     for (unsigned i = 0; i < 4; i++) {
         uam_device *p = uam_mcs51_port_create(m, port_names[i]);
         if ((st = made(p)) != UAM_OK
-            || (st = map_sfr(m, port_names[i], UAM_MCS51_SFR_P0 + 0x10u * i, 1, p, 0, all_pages)) != UAM_OK)
+            || (st = map_sfr(m, UAM_MCS51_SFR_P0 + 0x10u * i, 1, p, 0, all_pages)) != UAM_OK)
             return st;
     }
     if (cip) {
         uam_device *bank = uam_mcs51_reg_create(m, "psbank", 0x11, psbank, uam_machine_hart(m, 0));
         uam_device *emi = uam_mcs51_reg_create(m, "emi0cn", 0x00, NULL, NULL);
         if ((st = made(bank)) != UAM_OK || (st = made(emi)) != UAM_OK
-            || (st = map_sfr(m, "psbank", 0xB1, 1, bank, 0, all_pages)) != UAM_OK
-            || (st = map_sfr(m, "emi0cn", md->cfg->xpage, 1, emi, 0, all_pages)) != UAM_OK)
+            || (st = map_sfr(m, 0xB1, 1, bank, 0, all_pages)) != UAM_OK
+            || (st = map_sfr(m, md->cfg->xpage, 1, emi, 0, all_pages)) != UAM_OK)
             return st;
         static const char *const hi_ports[4] = { "p4", "p5", "p6", "p7" };
         for (unsigned i = 0; i < 4; i++) {
             uam_device *p = uam_mcs51_port_create(m, hi_ports[i]);
             if ((st = made(p)) != UAM_OK
-                || (st = map_sfr(m, hi_ports[i], 0xC8 + 0x10u * i, 1, p, 0x0F, 1)) != UAM_OK)
+                || (st = map_sfr(m, 0xC8 + 0x10u * i, 1, p, 0x0F, 1)) != UAM_OK)
                 return st;
         }
     }
 
     for (unsigned k = 0; k < 4; k++)
-        uam_signal_connect(uam_mcs51_timer_irq(timer, k), uam_cpu_irq_sink, uam_machine_hart(m, 0), k);
-    uam_signal_connect(uam_mcs51_serial_irq(serial), uam_cpu_irq_sink, uam_machine_hart(m, 0), SERIAL_SOURCE);
+        if ((st = uam_connect(timer, uam_mcs51_timer_irq(timer, k), uam_cpu_irq_sink,
+                              uam_machine_hart(m, 0), k)) != UAM_OK)
+            return st;
+    if ((st = uam_connect(serial, uam_mcs51_serial_irq(serial), uam_cpu_irq_sink,
+                          uam_machine_hart(m, 0), SERIAL_SOURCE)) != UAM_OK)
+        return st;
     uam_mcs51_set_irq_ack(uam_machine_hart(m, 0), irq_ack, timer);
     if ((st = uam_machine_add_input(m, "uart0", serial_input, serial)) != UAM_OK)
         return st;
@@ -179,10 +187,8 @@ static uam_status mcs51_ref_build(uam_world *w, const uam_board_config *cfg)
                                                                      : UAM_UNKNOWN_POLICY_ZERO);
         if (!um)
             return UAM_ERR_INVALID;
-        uam_space_set_unmapped(space, um);
+        return uam_space_set_unmapped(space, um);
     }
-
-    uam_machine_reset(m, uam_machine_reset_pc(m));
     return UAM_OK;
 }
 
