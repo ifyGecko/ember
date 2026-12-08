@@ -158,6 +158,7 @@ static void test_ir_semantics(void)
 {
     uam_machine *m = tm_new(&uam_isa_rv32);
     CHECK(m, "machine init");
+    tm_sealed(m);
     uint8_t map[MAP_SIZE] = { 0 };
     uam_cov_state cs = { .map = map, .mask = MAP_SIZE - 1 };
     uint64_t temps[8];
@@ -649,7 +650,7 @@ static void run_prog(const prog *p, backend bk, const run_cfg *cfg, run_out *out
         put_word(m, p, p->phys + 4 * i, p->w[i]);
     if (cfg->illegal_at_s3)
         put_word(m, p, p->phys + (p->site[3] - p->base), (uint32_t)p->illegal);
-    uam_machine_reset(m, p->base);
+    tm_seal_at(m, p->base);
     if (bk != BK_INTERP)
         CHECK(uam_exec_enable_jit(uam_machine_exec(m, 0)), "jit available");
     uam_machine_exec(m, 0)->chain = bk == BK_JIT;

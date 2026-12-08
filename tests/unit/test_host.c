@@ -641,7 +641,8 @@ static void test_virtio_net(void)
     grab peer = { 0 };
     uam_netdev_set_frontend(b, grab_can, grab_rx, NULL, &peer);
     uam_device *d = uam_virtio_net_create(dm, "virtio0", &space, a, NULL);
-    uam_signal_connect(uam_virtio_net_irq_line(d), irq_sink, NULL, 0);
+    uam_connect(d, uam_virtio_net_irq_line(d), irq_sink, NULL, 0);
+    tm_sealed(dm);
     CHECK(reg(d, 0x004) == 2 && reg(d, 0x008) == 1, "version 2, net");
     uint64_t mac = 0;
     uam_device_ops_of(d)->read(d, 0x100, 1, &mac);
@@ -737,8 +738,9 @@ static const uam_device_ops wake_ops = {
     .read = wake_read, .write = wake_write,
 };
 
-/* A MIPS machine that executes `wait` forever with no timer armed. */
-static uam_machine *waiting_machine(void)
+/* A MIPS machine that executes `wait` forever with no timer armed; with a wake device
+ * placed in it (*wake) when wake is not NULL. */
+static uam_machine *waiting_machine(wake_dev **wake)
 {
     uam_machine *m = tm_new(&uam_isa_mips32be);
     CHECK(m, "init");
@@ -747,19 +749,21 @@ static uam_machine *waiting_machine(void)
                                     0x10, 0x00, 0xFF, 0xFE,   /* b wait */
                                     0x00, 0x00, 0x00, 0x00 };
     uam_bus_load_bytes(uam_machine_bus(m), 0, prog, sizeof(prog));
-    uam_machine_reset(m, 0x80000000u);
+    if (wake)
+        *wake = uam_device_new(m, "wake", sizeof(**wake), &wake_ops);
+    tm_seal_at(m, 0x80000000u);
     return m;
 }
 
 static void test_host_loop(const char *dir)
 {
     /* No host: waiting with nothing pending is a deadlock. */
-    uam_machine *m = waiting_machine();
+    uam_machine *m = waiting_machine(NULL);
     CHECK(uam_exec_run(uam_machine_exec(m, 0), 1000) == UAM_STOP_DEADLOCK, "deadlock without host");
     tm_free(m);
 
     /* A host loop with no fds cannot wake the hart either. */
-    m = waiting_machine();
+    m = waiting_machine(NULL);
     uam_host *h = uam_host_create();
     uam_host_attach(h, m);
     CHECK(uam_exec_run(uam_machine_exec(m, 0), 1000) == UAM_STOP_DEADLOCK, "deadlock with an fd-less host");
@@ -774,8 +778,8 @@ static void test_host_loop(const char *dir)
     CHECK(cd != NULL, "unix socket chardev");
     if (!cd)
         return;
-    m = waiting_machine();
-    wake_dev *w = uam_device_new(m, "wake", sizeof(*w), &wake_ops);
+    wake_dev *w;
+    m = waiting_machine(&w);
     CHECK(w, "place the device");
     w->m = m;
     uam_chardev_set_frontend(cd, wake_can, wake_rx, w);
@@ -816,9 +820,9 @@ static void rearm_fire(void *ctx)
     uam_timer_arm(r->s, &r->t, uam_sched_now(r->s) + 100);
 }
 
-static uam_machine *stalled_machine(rearm *r)
+static uam_machine *stalled_machine(rearm *r, wake_dev **wake)
 {
-    uam_machine *m = waiting_machine();
+    uam_machine *m = waiting_machine(wake);
     uam_machine_exec(m, 0)->max_stall = 1000;
     *r = (rearm){ .s = uam_machine_sched(m) };
     uam_timer_init(&r->t, rearm_fire, r);
@@ -851,7 +855,7 @@ static void test_host_stall(const char *dir)
 {
     /* No input source: timers cannot wake the hart, nothing else can. */
     rearm r;
-    uam_machine *m = stalled_machine(&r);
+    uam_machine *m = stalled_machine(&r, NULL);
     uam_host *h = uam_host_create();
     uam_host_attach(h, m);
     uam_stop_reason why = uam_exec_run(uam_machine_exec(m, 0), 1000);
@@ -869,8 +873,8 @@ static void test_host_stall(const char *dir)
     CHECK(cd != NULL, "unix socket chardev");
     if (!cd)
         return;
-    m = stalled_machine(&r);
-    wake_dev *w = uam_device_new(m, "wake", sizeof(*w), &wake_ops);
+    wake_dev *w;
+    m = stalled_machine(&r, &w);
     CHECK(w, "place the device");
     w->m = m;
     uam_chardev_set_frontend(cd, wake_can, wake_rx, w);

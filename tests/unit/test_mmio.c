@@ -111,11 +111,12 @@ static uam_machine *build(void)
     CHECK(uam_bus_map_ram(uam_machine_bus(m), "ram", 0, 1u << 20) == UAM_OK, "map ram");
     uam_device *real = uam_device_new(m, "real", sizeof(*real), &real_ops);
     CHECK(real, "place the device");
-    CHECK(uam_bus_map_mmio(uam_machine_bus(m), "real", DEV_PHYS, 0x100, real) == UAM_OK, "map real device");
+    CHECK(uam_space_map_device(uam_machine_space(m), real, DEV_PHYS, 0x100, NULL) == UAM_OK,
+          "map real device");
     uam_device *win = uam_unimp_create(m, "block", BLOCK_PHYS);
     CHECK(win != NULL, "place the device");
-    CHECK(uam_bus_map_mmio_ex(uam_machine_bus(m), "block", BLOCK_PHYS, 0x10000, win,
-                              &(uam_map_attrs){ .prio = UAM_PRIO_BACKGROUND }) == UAM_OK,
+    CHECK(uam_space_map_device(uam_machine_space(m), win, BLOCK_PHYS, 0x10000,
+                               &(uam_map_attrs){ .prio = UAM_PRIO_BACKGROUND }) == UAM_OK,
           "map catch-all window");
     return m;
 }
@@ -167,6 +168,7 @@ static void test_policies(void)
     uam_mmio_input_set(in, bytes, sizeof(bytes));
     uam_mmio_input_on_exhausted(in, on_exhausted, NULL);
     CHECK(uam_board_add_mmio_rules(m, rules, UAM_ARRAY_LEN(rules), in) == UAM_OK, "add rules");
+    tm_seal_at(m, 0x80000000u);
 
     uam_status st;
     /* FIXED, as the CPU sees it, whole and in parts (big-endian byte lanes) */
@@ -246,7 +248,7 @@ static void test_snapshot(void)
     static const uint8_t bytes[] = { 1, 2, 3, 4, 5, 6, 7, 8 };
     uam_mmio_input_set(in, bytes, sizeof(bytes));
     CHECK(uam_board_add_mmio_rules(m, rules, 2, in) == UAM_OK, "add rules");
-    uam_machine_reset(m, 0x80000000u);
+    tm_seal_at(m, 0x80000000u);
 
     wr(m, 0x1F002004, 4, 0x1111);
     rd(m, 0x1F004000, 1, NULL);
@@ -269,7 +271,7 @@ static void test_snapshot(void)
     EQ64(rd(m, 0x1F004000, 1, NULL), 0x7F, "input set after a restore is read from the start");
 
     /* a machine without the same rules refuses the snapshot */
-    uam_machine *other_m = build();
+    uam_machine *other_m = tm_seal_at(build(), 0x80000000u);
     CHECK(uam_snapshot_restore(other_m, s) == UAM_ERR_INVALID, "rules are part of the machine");
     tm_free(other_m);
 
@@ -313,7 +315,7 @@ static void test_guest(void)
                              (uint8_t)(prog[i] >> 8), (uint8_t)prog[i] };
             uam_bus_load_bytes(uam_machine_bus(m), 4 * i, b, 4);
         }
-        uam_machine_reset(m, 0x80000000u);
+        tm_seal_at(m, 0x80000000u);
         if (jit)
             CHECK(uam_exec_enable_jit(uam_machine_exec(m, 0)), "jit");
         uam_exec_run(uam_machine_exec(m, 0), 100);

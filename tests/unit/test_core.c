@@ -320,6 +320,8 @@ static void test_priority(void)
     /* A catch-all window under a device sees only the gaps. */
     uam_machine *dm = tm_new(&uam_isa_mips32be);   /* holds the devices */
     uam_device *un = uam_unimp_create(dm, "blk", 0x20000);
+    uam_device *big = uam_unimp_create(dm, "big", 0x30000);
+    tm_sealed(dm);
     regdev *dev = regdev_new(&regdev_le_ops);
     CHECK(uam_bus_map_mmio_ex(&bus, "blk", 0x20000, 0x1000, un,
                               &(uam_map_attrs){ .prio = UAM_PRIO_BACKGROUND }) == UAM_OK, "map unimp");
@@ -334,7 +336,6 @@ static void test_priority(void)
 
     /* More offsets than the table holds: every access still counts, and the untracked
      * ones (probed a bounded number of slots) stay RAZ/WI. */
-    uam_device *big = uam_unimp_create(dm, "big", 0x30000);
     CHECK(uam_bus_map_mmio_ex(&bus, "big", 0x30000, 0x2000, big,
                               &(uam_map_attrs){ .prio = UAM_PRIO_BACKGROUND }) == UAM_OK, "map big unimp");
     uam_log_level saved = uam_log_threshold;
@@ -465,6 +466,7 @@ static void test_subpage_cache(void)
     const unsigned L = UAM_ACC_LE;
     uam_machine *dm = tm_new(&uam_isa_mips32be);   /* holds the devices */
     uam_device *win = uam_unimp_create(dm, "win", 0x5000);
+    tm_sealed(dm);
     regdev *a = regdev_new(&regdev_le_ops), *b = regdev_new(&regdev_le_ops);
     CHECK(uam_bus_map_mmio_ex(&bus, "win", 0x5000, 0x1000, win,
                               &(uam_map_attrs){ .prio = UAM_PRIO_BACKGROUND }) == UAM_OK, "map window");
@@ -588,7 +590,7 @@ static uam_machine *guard_program(bool jit)
     put32(m, 0x1000, 0x11223344u);
     put32(m, 0xffc, 0x55667788u);
     uam_machine_set_guard_log(m, NULL);
-    uam_machine_reset(m, 0x80000000u);
+    tm_seal_at(m, 0x80000000u);
     return m;
 }
 
@@ -757,7 +759,7 @@ static void test_timer_reset(void)
     put32(m, 0x180, 0x275A0001u);   /* addiu k0, k0, 1 */
     put32(m, 0x184, 0x40805800u);   /* mtc0 zero, Compare (clears the interrupt) */
     put32(m, 0x188, 0x42000018u);   /* eret */
-    uam_machine_reset(m, 0x80000000u);
+    tm_seal_at(m, 0x80000000u);
 
     /* Arm Compare, then reset twice while it is armed. */
     sysw(m, CP0(11, 0), sysr(m, CP0(9, 0)) + 1000);
@@ -843,8 +845,9 @@ static void test_device_optional_destroy(void)
     uam_machine *m = mips_machine();
     uam_device *dev = uam_device_new(m, "nodestroy", sizeof(*dev), &nodestroy_ops);
     CHECK(dev, "place the device");
-    CHECK(uam_bus_map_mmio(uam_machine_bus(m), "nodestroy", 0x1F000000, 0x10, dev) == UAM_OK,
+    CHECK(uam_space_map_device(uam_machine_space(m), dev, 0x1F000000, 0x10, NULL) == UAM_OK,
           "map a device with no destroy");
+    tm_sealed(m);
     tm_free(m);              /* must not dereference a NULL destroy op; frees dev */
     CHECK(true, "fini a machine holding a device with no destroy op");
 }
@@ -902,8 +905,9 @@ static void test_device_reset(void)
         return;
     uam_signal_init(&r->rst);
     r->m = m;
-    CHECK(uam_bus_map_mmio(uam_machine_bus(m), "rst", 0x1F000000, 0x10, &r->dev) == UAM_OK, "map rst");
-    uam_signal_connect(&r->rst, uam_machine_reset_sink, m, UAM_RESET_SYSTEM);
+    CHECK(uam_space_map_device(uam_machine_space(m), &r->dev, 0x1F000000, 0x10, NULL) == UAM_OK,
+          "map rst");
+    uam_connect(&r->dev, &r->rst, uam_machine_reset_sink, m, UAM_RESET_SYSTEM);
 
     static const uint32_t prog[] = {
         0x3C088000u, /* 00 lui   t0, 0x8000 */
@@ -917,7 +921,7 @@ static void test_device_reset(void)
     };
     for (unsigned i = 0; i < UAM_ARRAY_LEN(prog); i++)
         put32(m, 4 * i, prog[i]);
-    uam_machine_reset(m, 0x80000000u);
+    tm_seal_at(m, 0x80000000u);
     unsigned resets_at_start = r->resets;
 
     unsigned hook_hits = 0;
@@ -970,7 +974,7 @@ static void test_romd_exec(void)
                        0x10, 0x00, 0xFF, 0xFF,  /* b . */
                        0x00, 0x00, 0x00, 0x00 };
     memcpy(uam_bus_romd_backing(flash), prog, sizeof(prog));
-    uam_machine_reset(m, 0xBFC00000u);
+    tm_seal_at(m, 0xBFC00000u);
     uam_exec_run(uam_machine_exec(m, 0), 10);
     EQ64(gpr(m, 2), 5, "executes in place from ROMD");
 
@@ -990,7 +994,7 @@ static void test_code_lines(void)
     put32(m, 0x1000, 0x24020001u);              /* addiu v0, zero, 1 */
     put32(m, 0x1004, 0x1000FFFFu);              /* b . */
     put32(m, 0x1008, 0x00000000u);
-    uam_machine_reset(m, 0x80001000u);
+    tm_seal_at(m, 0x80001000u);
     uam_exec_run(uam_machine_exec(m, 0), 10);
     EQ64(gpr(m, 2), 1, "first run");
     uint64_t translated = uam_machine_exec(m, 0)->stats.blocks_translated;
@@ -1029,6 +1033,7 @@ static void test_cfi_flash(void)
     uam_device *f = uam_cfi_flash_create(dm, "flash", &space, base, sizeof(image), 0x1000, image, sizeof(image));
     CHECK(f != NULL, "map flash");
     CHECK(uam_cfi_flash_set_backing_file(f, path) == UAM_OK, "backing file");
+    tm_sealed(dm);
     EQ64(rd(&bus, base + 0x10, 1, UAM_ACC_LE), 0xF7, "array read");
 
     uam_bus_write(&bus, base + 0x10, 1, UAM_ACC_LE, 0x40);   /* program */
@@ -1091,6 +1096,7 @@ static void test_pci(void)
     uam_machine *dm = tm_new(&uam_isa_mips32be);   /* holds the devices */
     uam_pci_bus *pb = uam_pci_bus_create(dm, "pci", &space, 0x10000000000ull);
     uam_device *bar_dev = uam_unimp_create(dm, "ep-regs", 0);
+    uam_device *x_dev = uam_unimp_create(dm, "x-regs", 0);
     uam_pci_func br, ep;
     uam_pci_bridge_init(&br, "port", 0x1234, 0x0001, 0x06040000, NULL, NULL);
     uam_pci_add_pcie_cap(&br, UAM_PCIE_ROOT_PORT, 1);
@@ -1102,6 +1108,7 @@ static void test_pci(void)
     CHECK(uam_pci_register_at(pb, &br, &ep, 2, 0) == UAM_OK, "register endpoint");
     uam_pci_set_intx_router(pb, pci_router, NULL);
     uam_pci_set_msi_sink(pb, pci_msi, NULL);
+    tm_sealed(dm);
     unsigned ep_devfn = 2 << 3;
 
     EQ64(uam_pci_cfg_read(pb, 0, 1 << 3, 0, 4), 0x00011234, "bridge on bus 0");
@@ -1154,7 +1161,6 @@ static void test_pci(void)
     CHECK(uam_pci_dma_read(&ep, 0, &b, 1) != UAM_OK, "no DMA either");
 
     /* MSI-X on a second endpoint */
-    uam_device *x_dev = uam_unimp_create(dm, "x-regs", 0);
     uam_pci_func x;
     uam_pci_func_init(&x, "x", 0x1234, 0x0003, 0x01080200, NULL, NULL);
     uam_pci_func_bar(&x, 0, 0x4000, UAM_PCI_BAR_MEM, x_dev);
@@ -1210,6 +1216,7 @@ static void test_pci_cam(void)
     uam_pci_func_init(&f, "f", 0x1234, 0x0005, 0x01060100, NULL, NULL);
     CHECK(uam_pci_register(pb, &f, 2, 0) == UAM_OK, "register function");
     CHECK(uam_bus_map_mmio(&bus, "cam", 0xCF8, 8, uam_pci_cam(pb)) == UAM_OK, "map CAM");
+    tm_sealed(dm);
     const unsigned L = UAM_ACC_LE;
 
     wr(&bus, 0xCF8, 4, L, 0x80001000);
@@ -1256,6 +1263,7 @@ static void test_pci_msi_mem(void)
     uam_pci_func_init(&f, "f", 0x1234, 0x0006, 0x01060100, NULL, NULL);
     unsigned msi = uam_pci_msi_init(&f, 0, true, true);
     CHECK(uam_pci_register(pb, &f, 1, 0) == UAM_OK, "register function");
+    tm_sealed(dm);
     unsigned d = 1 << 3;
     uam_pci_cfg_write(pb, 0, d, UAM_PCI_COMMAND, 2, UAM_PCI_CMD_MASTER);
     uam_pci_cfg_write(pb, 0, d, msi + 4, 4, 0x8000);
@@ -1297,6 +1305,7 @@ static void test_nvme(void)
     uam_blockdev *bd = test_disk(path, 512);
     CHECK(bd && uam_nvme_attach(dev, 1, bd) == UAM_OK, "attach namespace");
     CHECK(uam_pci_register(pb, uam_nvme_func(dev), 3, 0) == UAM_OK, "register");
+    tm_sealed(dm);
     const unsigned df = 3 << 3;
     const uint64_t R = 0xF0000000;
     EQ64(uam_pci_cfg_read(pb, 0, df, UAM_PCI_REVISION, 4) >> 8, 0x010802, "class: NVMe");
@@ -1394,6 +1403,7 @@ static void test_ahci(void)
     uam_blockdev *bd = test_disk(path, 512);
     CHECK(bd && uam_ahci_attach(dev, 0, bd, false) == UAM_OK, "attach disk");
     CHECK(uam_pci_register(pb, uam_ahci_func(dev), 2, 0) == UAM_OK, "register");
+    tm_sealed(dm);
     const unsigned df = 2 << 3;
     const uint64_t A = 0xF0001000, P = A + 0x100;
     uam_pci_cfg_write(pb, 0, df, UAM_PCI_BAR0 + 20, 4, (uint32_t)A);
@@ -1446,6 +1456,7 @@ static void test_pci_rom(void)
     uam_pci_func_init(&f, "vga", 0xFFFE, 4, 0x03000000, NULL, NULL);
     uam_pci_func_rom(&f, 64 << 10, rom);
     CHECK(uam_pci_register(pb, &f, 3, 0) == UAM_OK, "register");
+    tm_sealed(dm);
     const unsigned df = 3 << 3;
     uam_pci_cfg_write(pb, 0, df, 0x30, 4, 0xFFFFFFFFu);
     EQ64(uam_pci_cfg_read(pb, 0, df, 0x30, 4), 0xFFFF0001u, "ROM BAR sizes to 64 KiB");
@@ -1536,11 +1547,12 @@ static void test_ide(void)
         uam_bus_map_mmio(&bus, ch ? "ide-ctl1" : "ide-ctl0", IDE_CTL(ch), 1, uam_ide_ctl(dev, ch));
     }
     CHECK(uam_pci_register(pb, uam_ide_func(dev), 1, 1) == UAM_OK, "register");
+    uam_connect(dev, uam_ide_irq_line(dev, 0), irq_sink, NULL, 0);
+    tm_sealed(dm);
     const unsigned df = 1 << 3 | 1;
     uam_pci_cfg_write(pb, 0, df, UAM_PCI_BAR0 + 16, 4, 0xC001);
     uam_pci_cfg_write(pb, 0, df, UAM_PCI_COMMAND, 2, UAM_PCI_CMD_IO | UAM_PCI_CMD_MASTER);
     const uint64_t BM = 0x10000000000ull + 0xC000;
-    uam_signal_connect(uam_ide_irq_line(dev, 0), irq_sink, NULL, 0);
 
     /* signatures */
     EQ64(ib(&bus, IDE_CMD(0) + 7), 0x50, "ch0: disk ready");
@@ -1711,6 +1723,7 @@ static void test_vga(void)
     uam_device *dev = uam_vga_create(dm, "vga", 0xFFFE, 5, 0);
     uam_bus_map_mmio(&bus, "vga-io", VGA_IO, UAM_VGA_IO_SIZE, uam_vga_io(dev));
     uam_bus_map_mmio(&bus, "vga-mem", VGA_MEM, UAM_VGA_MEM_SIZE, uam_vga_mem(dev));
+    tm_sealed(dm);
     static uint32_t rgb[640 * 480];
     unsigned w = 0, h = 0, cols = 0, rows = 0;
 
@@ -1831,6 +1844,7 @@ static void test_i8237(void)
     uam_bus_map_mmio(&bus, "dma1", D1, 16, uam_i8237_dma1(dma));
     uam_bus_map_mmio(&bus, "dma2", D2, 32, uam_i8237_dma2(dma));
     uam_bus_map_mmio(&bus, "page", PG, 15, uam_i8237_page(dma));
+    tm_sealed(dm);
 
     /* channel 2: write 4 bytes to 0x51234 */
     uint8_t buf[8] = { 1, 2, 3, 4, 5, 6, 7, 8 };
@@ -1887,7 +1901,7 @@ static void test_region_remap(void)
     for (unsigned i = 0; i < 3; i++)
         uam_bus_write(uam_machine_bus(m), 0x1000 + i * 4, 4, UAM_ACC_BE, prog[i]);
 
-    uam_machine_reset(m, 0x80001000u);
+    tm_seal_at(m, 0x80001000u);
     uam_exec_run(uam_machine_exec(m, 0), 10);
     EQ64(gpr(m, 2), 2, "overlay decodes over RAM");
 
@@ -1941,7 +1955,7 @@ static uam_machine *wait_machine(rearm_timer *r, uint64_t period)
     put32(m, 0x000, 0x42000020u);    /* wait */
     put32(m, 0x004, 0x1000FFFFu);    /* b . */
     put32(m, 0x008, 0x00000000u);    /* nop */
-    uam_machine_reset(m, 0x80000000u);
+    tm_seal_at(m, 0x80000000u);
     sysw(m, CP0(12, 0), (1u << 10) | 1u);   /* IM2 | IE: enabled, never pending */
     *r = (rearm_timer){ .s = uam_machine_sched(m), .x = uam_machine_exec(m, 0), .period = period };
     uam_timer_init(&r->t, rearm_fire, r);
@@ -2122,6 +2136,7 @@ static void test_master_abort(void)
 {
     uam_machine *dm = tm_new(&uam_isa_mips32be);   /* holds the devices */
     uam_device *ma = uam_master_abort_create(dm, "ma");
+    tm_sealed(dm);
     uam_bus bus;
     uam_bus_init(&bus);
     uam_bus_set_unmapped(&bus, ma);
@@ -2189,7 +2204,7 @@ static void test_x86_cpuid_hook(void)
         CHECK(m, "x86 machine init");
         CHECK(uam_bus_map_ram(uam_machine_bus(m), "ram", 0, 1 << 20) == UAM_OK, "map ram");
         CHECK(uam_bus_load_bytes(uam_machine_bus(m), 0, prog, sizeof(prog)) == UAM_OK, "load code");
-        uam_machine_reset(m, 0);
+        tm_seal_at(m, 0);
         if (hooked)
             uam_x86_set_platform(uam_machine_hart(m, 0), &(uam_x86_platform){ .ctx = &seen, .cpuid = cpuid_hook });
         uam_exec_add_pc_hook(uam_machine_exec(m, 0), 14, cpuid_halt, NULL);
@@ -2245,9 +2260,9 @@ static void test_elf_bounds(void)
 
 typedef struct dev_write { uint64_t off; unsigned size; uint64_t val; } dev_write;
 
-/* Reset `d`, a device of m, program it with `w` (straight through its ops, no bus),
- * check a timer is armed, take it out of m and destroy it alone, and check nothing is
- * armed any more and that running m's time far ahead touches nothing (AddressSanitizer
+/* Seal m (sealing's reset resets `d`, a device of m), program d with `w` (straight through
+ * its ops, no bus), check a timer is armed, take it out of m and destroy it alone, and
+ * check nothing is armed any more and that running m's time far ahead touches nothing (AddressSanitizer
  * sees a dangling timer here). Then free m. */
 static void destroy_disarms(uam_machine *m, uam_device *d, const dev_write *w, unsigned n)
 {
@@ -2258,8 +2273,7 @@ static void destroy_disarms(uam_machine *m, uam_device *d, const dev_write *w, u
     }
     uam_sched *s = uam_machine_sched(m);
     const char *type = d->brick.type->type;
-    if (d->brick.type->reset)
-        d->brick.type->reset(&d->brick, UAM_RESET_SYSTEM);
+    tm_sealed(m);
     for (unsigned i = 0; i < n; i++)
         CHECK(uam_device_ops_of(d)->write(d, w[i].off, w[i].size, w[i].val) == UAM_OK, "%s: write 0x%llx",
               type, (unsigned long long)w[i].off);

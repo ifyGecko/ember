@@ -153,7 +153,8 @@ static uam_machine *build(unsigned *destroyed)
     CHECK(p, "place probe");
     if (!p)
         exit(1);
-    CHECK(uam_bus_map_mmio(uam_machine_bus(m), "probe", 0x10000000, 0x10, &p->dev) == UAM_OK, "map probe");
+    CHECK(uam_space_map_device(uam_machine_space(m), &p->dev, 0x10000000, 0x10, NULL) == UAM_OK,
+          "map probe");
     return m;
 }
 
@@ -274,6 +275,7 @@ static void test_base_ops(void)
 {
     uam_machine *m = build(NULL);
     probe *p = to_probe(uam_machine_find(m, "probe"));
+    tm_seal_at(m, RAM);
     p->resets = 0;
     uam_machine_reset(m, RAM);
     CHECK(p->resets == 1 && p->last_kind == UAM_RESET_SYSTEM, "a machine reset reaches the probe");
@@ -309,8 +311,8 @@ static void test_stock_board(void)
     uam_board_config cfg = { 0 };
     uam_world *w = uam_world_new();
     uam_machine *m = w && uam_board_x86_64_ref.build(w, &cfg) == UAM_OK
-                     ? uam_world_machine(w, 0) : NULL;
-    CHECK(m, "build x86_64-ref");
+                     && uam_world_seal(w) == UAM_OK ? uam_world_machine(w, 0) : NULL;
+    CHECK(m, "build and seal x86_64-ref");
     if (!m) {
         uam_world_free(w);
         return;
