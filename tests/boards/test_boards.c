@@ -235,11 +235,12 @@ static uam_status add_display(x86_test *t, const uam_board_config *cfg, uam_pci_
     return UAM_OK;
 }
 
-static uam_status x86_test_build(uam_machine *m, const uam_board_config *cfg)
+static uam_status x86_test_build(uam_world *w, const uam_board_config *cfg)
 {
-    uam_status st = uam_board_x86_64_ref.build_machine(m, cfg);
+    uam_status st = uam_board_build(&uam_board_x86_64_ref, w, cfg);
     if (st != UAM_OK)
         return st;
+    uam_machine *m = uam_world_machine(w, 0);
     uam_machine_set_board_name(m, "x86_64-test");
 
     x86_test *t = calloc(1, sizeof(*t));
@@ -272,7 +273,7 @@ static uam_status x86_test_build(uam_machine *m, const uam_board_config *cfg)
 const uam_board test_board_x86_64 = {
     .name = "x86_64-test",
     .description = "x86_64-ref plus the 0xB2 SMI port, storage, VGA and printer options (tests only)",
-    .build_machine = x86_test_build,
+    .build = x86_test_build,
 };
 
 /* ---- rv32-test ------------------------------------------------------------ */
@@ -383,12 +384,11 @@ static const uam_device_ops msgport_ops = {
     .read = msgport_read, .write = msgport_write,
 };
 
-static uam_device *msgport_create(const char *name, uam_link_port *port)
+static uam_device *msgport_create(uam_machine *m, const char *name, uam_link_port *port)
 {
-    msgport *d = calloc(1, sizeof(*d));
+    msgport *d = uam_device_new(m, name, sizeof(*d), &msgport_ops);
     if (!d)
         return NULL;
-    uam_device_init(&d->dev, &msgport_ops, name);
     d->port = port;
     uam_link_port_set_frontend(port, msgport_can_receive, msgport_receive, msgport_event, d);
     return &d->dev;
@@ -444,10 +444,11 @@ static uam_status rv32_test_build(uam_world *w, const uam_board_config *cfg)
     /* --link msg0=...: a device of the board's own on a link port. */
     uam_link_port *msg = uam_board_config_link(cfg, "msg0");
     if (msg) {
-        uam_device *dev = msgport_create("msg0", msg);
-        if ((st = add(m, dev)) != UAM_OK
-            || (st = uam_space_map_device(uam_machine_space(m), dev->brick.name, MSGPORT_BASE,
-                                          0x1000, dev)) != UAM_OK)
+        uam_device *dev = msgport_create(m, "msg0", msg);
+        if (!dev)
+            return UAM_ERR_INVALID;
+        if ((st = uam_space_map_device(uam_machine_space(m), dev->brick.name, MSGPORT_BASE,
+                                       0x1000, dev)) != UAM_OK)
             return st;
     }
     if ((st = test_heap_hooks_install(m, cfg)) != UAM_OK)
