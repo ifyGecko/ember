@@ -54,6 +54,16 @@ uam_brick *uam_machine_next(uam_machine *m, uam_brick *after)
     return after ? after->next : m->bricks;
 }
 
+/* The device table a snapshot restore keeps (snapshot.c) is the device list's: a device
+ * placed or removed drops it. TEMPORARY (stage 4b): only a world that runs unsealed
+ * changes its list after a restore. */
+static void drop_snap_devs(uam_machine *m)
+{
+    free(m->snap_devs);
+    m->snap_devs = NULL;
+    m->snap_devs_n = 0;
+}
+
 /* Put a brick at the end of the machine's list under its name, unless the name is not
  * one or is taken (logged, naming both bricks). */
 static uam_status place(uam_machine *m, uam_brick *b)
@@ -78,6 +88,7 @@ static uam_status place(uam_machine *m, uam_brick *b)
     else
         m->bricks = b;
     m->bricks_last = b;
+    drop_snap_devs(m);
     return UAM_OK;
 }
 
@@ -95,8 +106,11 @@ static void unplace(uam_machine *m, uam_brick *b)
     *pp = b->next;
     if (m->bricks_last == b)
         m->bricks_last = prev;
+    if (m->sealed_upto == b)
+        m->sealed_upto = prev;
     b->machine = NULL;
     b->next = NULL;
+    drop_snap_devs(m);
 }
 
 /* Scheduler kick: a timer was armed earlier than the current deadline; the
@@ -263,13 +277,12 @@ uam_hart *uam_machine_add_hart(uam_machine *m, const char *name, const uam_isa *
                 mname);
         return NULL;
     }
-    uam_hart *first = uam_machine_first_hart(m);
-    if (first && first->cpu->isa != isa) {
-        uam_log(UAM_LOG_ERROR, "machine", "placing hart %s \"%s\" in %s: its harts are %s "
-                "(hart %s \"%s\"); the harts of a machine have one ISA", isa->name,
-                name ? name : "", mname, first->cpu->isa->name, first->cpu->isa->name, first->name);
+    if (uam_world_closed(m->world)) {
+        uam_log(UAM_LOG_ERROR, "machine", "placing hart %s \"%s\" in %s: the world is sealed",
+                isa->name, name ? name : "", mname);
         return NULL;
     }
+    uam_hart *first = uam_machine_first_hart(m);
     if (first && machine_ran(m)) {
         uam_log(UAM_LOG_ERROR, "machine", "placing hart %s \"%s\" in %s: the machine has run; "
                 "harts are placed before the first run", isa->name, name ? name : "", mname);
@@ -371,7 +384,8 @@ uam_status uam_machine_add_harts(uam_machine *m, const uam_isa *isa, unsigned co
         snprintf(name, sizeof(name), "hart%u", (unsigned)m->nharts);
         if (!uam_machine_add_hart(m, name, isa)) {
             const uam_brick *o = uam_machine_find(m, name);
-            return o && o->type->kind != UAM_KIND_HART ? UAM_ERR_EXISTS : UAM_ERR_INVALID;
+            return uam_world_closed(m->world) ? UAM_ERR_SEALED
+                 : o && o->type->kind != UAM_KIND_HART ? UAM_ERR_EXISTS : UAM_ERR_INVALID;
         }
     }
     return UAM_OK;
@@ -429,8 +443,13 @@ void uam_machine_destroy(uam_machine *m)
         n = b->next;
         device_free(b);
     }
-    m->bricks = m->bricks_last = NULL;
-    m->devices_gen++;
+    m->bricks = m->bricks_last = m->sealed_upto = NULL;
+    free(m->joins);
+    m->joins = NULL;
+    m->n_joins = m->cap_joins = 0;
+    free(m->list);
+    m->list = NULL;
+    m->nlist = 0;
     for (uint32_t i = 0; i < m->nharts; i++)
         hart_free(m->harts[i]);
     free(m->harts);
@@ -557,7 +576,6 @@ void *uam_device_new_abi(uam_machine *m, const char *name, size_t size,
         free(dev);
         return NULL;
     }
-    m->devices_gen++;
     return dev;
 }
 
@@ -565,14 +583,26 @@ uam_status uam_machine_remove_device(uam_machine *m, uam_device *dev)
 {
     if (!dev || dev->brick.machine != m || dev->brick.type->kind != UAM_KIND_DEVICE)
         return UAM_ERR_INVALID;
+    /* Its joins not carried out yet go with it. */
+    uint32_t k = 0;
+    for (uint32_t i = 0; i < m->n_joins; i++)
+        if (m->joins[i].done || m->joins[i].dev != dev)
+            m->joins[k++] = m->joins[i];
+    m->n_joins = k;
     unplace(m, &dev->brick);
-    m->devices_gen++;
     device_free(&dev->brick);
     return UAM_OK;
 }
 
 void uam_machine_reset(uam_machine *m, uint64_t entry)
 {
+    if (m->world->phase == UAM_SEAL_OPEN) {
+        /* TEMPORARY (stage 4b): a board that ends its build with a reset, or a unit test
+         * that does not seal: what sealing would do for this machine first, as the
+         * machine was joined before its first reset; sealing then does not reset it. */
+        uam_machine_join(m);
+        m->reset_before_seal = true;
+    }
     m->reset_pc = entry;
     uam_exec *c = m->nharts ? ctl(m) : NULL;
     if (c && !c->running) {

@@ -606,6 +606,7 @@ static uam_device *add_clint(uam_machine *m, unsigned harts)
     CHECK(uam_bus_map_mmio(uam_machine_bus(m), "clint", CLINT, UAM_CLINT_SIZE, d) == UAM_OK, "map CLINT");
     uam_signal_connect(uam_clint_msip_line(d), uam_cpu_irq_sink, uam_machine_hart(m, 0), MSI);
     uam_signal_connect(uam_clint_mtip_line(d), uam_cpu_irq_sink, uam_machine_hart(m, 0), MTI);
+    CHECK(tm_seal(m), "seal");   /* the CLINT's seal op: its clock */
     return d;
 }
 
@@ -802,6 +803,7 @@ static void test_board(void)
     const uam_board_config cfg = { .ram_size = 1u << 20, .options = opt, .n_options = 1 };
     uam_world *w = uam_world_new();
     uam_machine *m = w && uam_board_rv32_ref.build(w, &cfg) == UAM_OK
+                     && uam_world_seal(w) == UAM_OK
                      ? uam_world_machine(w, 0) : NULL;
     CHECK(m, "build rv32-ref, cpus=2");
     if (!m) {

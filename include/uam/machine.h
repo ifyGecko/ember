@@ -28,6 +28,7 @@
 #include "uam/isa.h"
 #include "uam/netdev.h"
 #include "uam/pass.h"
+#include "uam/signal.h"
 #include "uam/space.h"
 #include "uam/state.h"
 
@@ -194,8 +195,18 @@ const char *uam_machine_name(const uam_machine *m);
  *             return NULL;
  *         u->cd = cd;
  *         uam_timer_init(&u->timer, my_uart_tick, u);
- *         u->clock = uam_machine_clock(m);      (a device with timers takes its machine's)
  *         return &u->dev;
+ *     }
+ *
+ * A create function only allocates and records its parameters: nothing runs before the
+ * world is sealed (world.h). What needs the device's neighbours goes in its seal op, what
+ * sets its power-on state in its reset op:
+ *
+ *     static void my_uart_seal(uam_brick *b)
+ *     {
+ *         my_uart *u = UAM_CONTAINER_OF(uam_device_of(b), my_uart, dev);
+ *         u->clock = uam_device_clock(&u->dev);           (device.h)
+ *         uam_chardev_set_frontend(u->cd, my_uart_can_rx, my_uart_rx, u);
  *     }
  *
  * uam_device_new does the common part: it allocates `size` bytes, zeroed, which begin
@@ -217,8 +228,28 @@ void *uam_device_new_abi(uam_machine *m, const char *name, size_t size,
 #define uam_device_new(m, name, size, ops) \
     uam_device_new_abi((m), (name), (size), (ops), UAM_ABI_LAYOUT)
 /* Reset the hart and every device; start executing at `entry` (which becomes
- * the machine's reset pc). RAM and the translation cache are preserved. */
+ * the machine's reset pc). RAM and the translation cache are preserved. Sealing performs
+ * the first reset (world.h); a caller that loads an image resets again at its entry.
+ * TEMPORARY (stage 4b): on a machine of a world not sealed yet (a board that still ends
+ * its build with a reset, a unit test that does not seal), it first carries out what the
+ * machine's joins and seal ops would do at sealing, and sealing then resets that machine
+ * no more. */
 void       uam_machine_reset(uam_machine *m, uint64_t entry);
+
+/*
+ * Joining a device's output line to a sink (signal.h): recorded, and connected when the
+ * world is sealed (uam_signal_connect, which hands the sink the line's level then; world.h).
+ * `dev` is the device whose line it is, which places the join in dev's machine. Inside a
+ * device, and between a device and its own parts, uam_signal_connect stays: a join is what
+ * a board makes between two bricks. UAM_ERR_INVALID: no device, a device not placed, no
+ * line; UAM_ERR_SEALED after sealing. Each with an error line.
+ */
+uam_status uam_connect(uam_device *dev, uam_signal *line, uam_signal_sink sink, void *ctx,
+                       unsigned input);
+/* The clock a device counts on (uam_device_clock, device.h): recorded, and set when the
+ * world is sealed; without it the device counts on its machine's. The clock must be of
+ * the device's machine (fit). UAM_ERR_SEALED after sealing. */
+uam_status uam_device_set_clock(uam_device *dev, uam_clock *clock);
 
 /*
  * What a board sets on its machine. The board's name, for messages (a string that
@@ -303,9 +334,10 @@ void        uam_machine_stop_at_fault(uam_machine *m, uam_stop_reason why);
  * Snapshots hold every hart and where the interleaving stands, so a restored machine
  * interleaves exactly as the original would.
  * Refused, with an error line: a name taken or not a name (UAM_ERR_EXISTS when taken,
- * from add_harts), a hart of another ISA than the machine's first (naming both), and a
- * hart placed after the machine has run or after an instrument is on its harts (a hook,
- * an observer, a pass, coverage, a history): harts are placed first.
+ * from add_harts), a hart placed once the world is sealed (UAM_ERR_SEALED from add_harts),
+ * after the machine has run or after an instrument is on its harts (a hook, an observer, a
+ * pass, coverage, a history): harts are placed first. The harts of a machine have one ISA:
+ * sealing refuses a machine whose harts differ (fit, naming both).
  */
 uam_hart  *uam_machine_add_hart(uam_machine *m, const char *name, const uam_isa *isa);
 uam_status uam_machine_add_harts(uam_machine *m, const uam_isa *isa, unsigned count);
@@ -387,8 +419,9 @@ const uam_machine_input *uam_machine_input_at(const uam_machine *m, uint32_t i);
  * Host state that a snapshot restore does not undo - a disk image written through to
  * its file, a flash written back to its image - is named here by whoever creates it,
  * with what to do instead (`remedy`, e.g. the option that avoids it). Snapshots of the
- * machine are taken and restored as usual, without that state; the fuzz harness, whose
- * iterations a restore must undo, refuses such a machine and prints both.
+ * machine are taken and restored as usual, without that state; a tool whose runs a restore
+ * must undo (the fuzz harness: uam_world_require with UAM_NEED_RESTORABLE, world.h)
+ * refuses such a machine and prints both.
  */
 uam_status  uam_machine_note_unrestorable(uam_machine *m, const char *what, const char *remedy);
 uint32_t    uam_machine_n_unrestorable(const uam_machine *m);

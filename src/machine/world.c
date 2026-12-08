@@ -34,6 +34,7 @@ void uam_world_free(uam_world *w)
         free(w->machines[i]);
     }
     free(w->machines);
+    free(w->needs);
     free(w);
 }
 

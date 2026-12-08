@@ -341,22 +341,14 @@ uam_fuzz *uam_fuzz_create(uam_machine *m, const uam_fuzz_config *cfg, char *err,
 {
     if (err && errlen)
         err[0] = '\0';
-    /* A restore undoes one machine: another in its world would run on. */
-    if (uam_world_nmachines(uam_machine_world(m)) != 1) {
-        if (err && errlen)
-            snprintf(err, errlen, "the machine's world has %u machines; fuzzing takes a world of "
-                     "one", uam_world_nmachines(uam_machine_world(m)));
-        return NULL;
-    }
-    /* Every iteration starts from a restore, which must undo everything the last one
-     * did: host state outside the snapshot would carry over. */
-    const char *remedy;
-    const char *what = uam_machine_unrestorable(m, 0, &remedy);
-    if (what) {
-        const uint32_t more = uam_machine_n_unrestorable(m) - 1;
-        if (err && errlen)
-            snprintf(err, errlen, "%s, which a snapshot restore does not undo: %s%s", what, remedy,
-                     more ? " (and more like it)" : "");
+    /* A restore undoes one machine (another in its world would run on), and must undo
+     * everything an iteration did (host state outside the snapshot would carry over);
+     * every iteration starts from a snapshot of it. */
+    uam_world *w = uam_machine_world(m);
+    if (uam_world_require(w, UAM_NEED_ONE_MACHINE | UAM_NEED_RESTORABLE | UAM_NEED_SNAPSHOT,
+                          "the fuzz harness") != UAM_OK) {
+        set_err(err, errlen, uam_world_fit_error(w) ? uam_world_fit_error(w)
+                                                    : "the world does not fit the fuzz harness");
         return NULL;
     }
     uint32_t map_size = cfg->map_size ? cfg->map_size : 1u << 16;

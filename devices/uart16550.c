@@ -157,6 +157,17 @@ static void uart_reset(uam_brick *brick, uam_reset_kind kind)
     update_irq(u);
 }
 
+static size_t uart_can_receive(void *ctx);
+static void   uart_receive(void *ctx, const uint8_t *buf, size_t len);
+
+/* The console's input reaches the UART from sealing on: attaching to it delivers what the
+ * console holds already. */
+static void uart_seal(uam_brick *brick)
+{
+    uart *u = to_uart(uam_device_of(brick));
+    uam_chardev_set_frontend(u->cd, uart_can_receive, uart_receive, u);
+}
+
 static void uart_destroy(uam_brick *brick)
 {
     uam_device *d = uam_device_of(brick);
@@ -219,14 +230,16 @@ static void uart_describe(uam_brick *brick, void (*line)(void *ctx, const char *
 }
 
 static const uam_device_ops uart_ops = {
-    .brick = { .kind = UAM_KIND_DEVICE, .type = "16550a-uart", .reset = uart_reset,
+    .brick = { .kind = UAM_KIND_DEVICE, .type = "16550a-uart", .seal = uart_seal,
+               .reset = uart_reset,
                .save = uart_save, .restore = uart_restore, .describe = uart_describe,
                .destroy = uart_destroy },
     .read = uart_read,
     .write = uart_write,
 };
 static const uam_device_ops uart_be_ops = {
-    .brick = { .kind = UAM_KIND_DEVICE, .type = "16550a-uart", .reset = uart_reset,
+    .brick = { .kind = UAM_KIND_DEVICE, .type = "16550a-uart", .seal = uart_seal,
+               .reset = uart_reset,
                .save = uart_save, .restore = uart_restore, .describe = uart_describe,
                .destroy = uart_destroy },
     .endian = UAM_ACC_BE,
@@ -245,13 +258,12 @@ static void uart_receive(void *ctx, const uint8_t *buf, size_t len)
     uam_uart16550_feed(&((uart *)ctx)->dev, buf, len);
 }
 
-/* What a new UART is: its layout, its chardev, its line. */
+/* What a new UART is: its layout, its chardev (attached at sealing), its line. */
 static uam_device *uart_setup(uart *u, uam_chardev *cd, const uam_uart16550_cfg *cfg)
 {
     u->shift = cfg->reg_shift;
     u->cd = cd;
     uam_signal_init(&u->irq);
-    uam_chardev_set_frontend(cd, uart_can_receive, uart_receive, u);
     return &u->dev;
 }
 

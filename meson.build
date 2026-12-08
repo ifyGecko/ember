@@ -72,7 +72,7 @@ exec_src = files('src/exec/interp.c', 'src/exec/tcache.c', 'src/exec/run.c', 'sr
 analysis_src = files('analysis/cov.c', 'analysis/cmp.c', 'analysis/frames.c')
 loader_src = files('src/loader/loader.c')
 machine_src = files('src/machine/machine.c', 'src/machine/world.c', 'src/machine/world_link.c',
-  'src/machine/handles.c', 'src/machine/snapshot.c', 'src/machine/guard.c',
+  'src/machine/handles.c', 'src/machine/seal.c', 'src/machine/snapshot.c', 'src/machine/guard.c',
   'src/machine/frames.c', 'src/machine/heap.c', 'src/machine/uninit.c', 'src/machine/rules.c')
 
 modules = {

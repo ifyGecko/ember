@@ -63,11 +63,14 @@ typedef struct uam_brick_type {
     uam_kind    kind;
     const char *type;        /* "uart16550", "rv32", "instruction-clock" */
     unsigned    flags;       /* enum uam_brick_flag */
-    /* Optional: what the brick needs of its neighbours and what it cannot stand beside
-     * (not called yet). */
+    /* Optional: what the brick needs of its neighbours and what it cannot stand beside.
+     * Sealing calls it before it joins anything (uam_world_seal, world.h); it looks
+     * around with uam_fit_next / uam_fit_joined and refuses with uam_fit_refuse. */
     void (*fit)(uam_brick *b, uam_fit *f);
-    /* Optional: work that needs the brick's neighbours, once they are all placed (not
-     * called yet). */
+    /* Optional: work that needs the brick's neighbours, once every join of the world is
+     * carried out: a device takes its clock (uam_device_clock, device.h) and attaches the
+     * backends it was given here. Called once, by sealing, in the order placed, before
+     * the first reset. A joining call made here is carried out at once. */
     void (*seal)(uam_brick *b);
     /* Optional: back to the power-on state. */
     void (*reset)(uam_brick *b, uam_reset_kind kind);
@@ -108,6 +111,31 @@ static inline uam_machine *uam_brick_machine(const uam_brick *b)   { return b->m
 
 /* The kind name, as tools print it: "hart", "space", "device", ... */
 const char *uam_kind_name(uam_kind kind);
+
+/*
+ * Fit: what a brick needs of the bricks around it, checked once, when the world is sealed
+ * (uam_world_seal, world.h), over what the board placed and joined, before anything is
+ * joined. A brick type's `fit` op looks around and refuses what it cannot stand:
+ *
+ *     static void my_dma_fit(uam_brick *b, uam_fit *f)
+ *     {
+ *         if (!uam_fit_next(f, NULL, UAM_KIND_SPACE))
+ *             uam_fit_refuse(f, b, NULL, "needs an address space to move data in");
+ *     }
+ *
+ * uam_fit_next walks the bricks of kind `kind` of the machine of the brick being fitted
+ * (after `after`; NULL: from the first), uam_fit_world_next those of every machine of the
+ * world. uam_fit_joined says whether the board joined a and b (a device mapped in a space,
+ * a device's line to a brick, a device's clock), either way round. A refusal is one error
+ * line naming both bricks, "fit: main/uart0 (16550a-uart) and main/clock
+ * (instruction-clock): REASON" (`other` may be NULL), and every refusal of one sealing is
+ * reported before sealing fails.
+ */
+uam_brick *uam_fit_next(uam_fit *f, uam_brick *after, uam_kind kind);
+uam_brick *uam_fit_world_next(uam_fit *f, uam_brick *after, uam_kind kind);
+bool       uam_fit_joined(uam_fit *f, const uam_brick *a, const uam_brick *b);
+void       uam_fit_refuse(uam_fit *f, const uam_brick *who, const uam_brick *other,
+                          const char *fmt, ...) __attribute__((format(printf, 4, 5)));
 
 /* The brick as what it is, or NULL if it is not one (or is NULL). Every brick of these
  * kinds begins with its uam_brick. */

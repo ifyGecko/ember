@@ -2102,39 +2102,6 @@ static int run_main(int argc, char **argv, const ext_set *es)
         goto out_host;
     }
     uam_machine *m = uam_world_machine(w, 0);
-    /* The link ports the board gave its machine join the world's hub; the runner's own
-     * --link nodes are bound below. Both before anything runs or a snapshot is loaded. */
-    if ((st = uam_world_bind_links(w)) != UAM_OK) {
-        fprintf(stderr, "uam-run: board '%s': cannot bind its link ports: %s\n", board_name,
-                uam_status_str(st));
-        uam_world_free(w);
-        goto out_host;
-    }
-    /* The nodes get the machine's clock, and their state a place in its snapshots,
-     * before anything runs or a snapshot is loaded. */
-    for (unsigned k = 0; k < n_link_nodes; k++) {
-        uam_status ls = uam_link_node_bind(link_nodes[k], m, link_tick_hz ? link_tick_hz
-                                                                           : realtime_tps);
-        if (ls != UAM_OK) {
-            fprintf(stderr, "uam-run: cannot set up link node %s: %s\n",
-                    uam_link_node_name(link_nodes[k]), uam_status_str(ls));
-            uam_world_free(w);
-            goto out_host;
-        }
-        uam_link_node_set_lost_handler(link_nodes[k], on_link_lost, m);
-    }
-    if (fuzz_uninit) {
-        /* Before anything runs or a snapshot is loaded: the written-page record is part of a
-         * snapshot made with it, and the first stores to each page have to be seen. */
-        uam_status us = uam_machine_uninit_enable(m, fuzz_uninit_pattern);
-        if (us != UAM_OK) {
-            fprintf(stderr, "uam-run: cannot turn --fuzz-uninit on: %s\n", uam_status_str(us));
-            uam_world_free(w);
-            goto out_host;
-        }
-        for (unsigned i = 0; i < n_uninit_excl; i++)
-            uam_machine_uninit_exclude(m, uninit_excl[i].lo, uninit_excl[i].len);
-    }
     /* An option the board never asked for is a mistake (a misspelt key, one of another
      * board's): refuse it, as a run that ignores it would be taken for one that honours it. */
     for (size_t i = 0; i < cfg.n_options; i++)
@@ -2145,15 +2112,6 @@ static int run_main(int argc, char **argv, const ext_set *es)
             rc = 2;
             goto out_host;
         }
-    for (size_t i = 0; i < cfg.n_links; i++)
-        if (!uam_link_port_attached(links[i].port))
-            fprintf(stderr, "uam-run: nothing uses link port '%s' (board '%s' has no such port, "
-                    "and no --console link:%s or --nic P=link:%s takes it)\n", links[i].name,
-                    board_name, links[i].name, links[i].name);
-    for (size_t i = 0; i < cfg.n_netdevs; i++)
-        if (!nics[i].nd->receive)
-            fprintf(stderr, "uam-run: board '%s' has no network port '%s'; --nic %s=... is unused\n",
-                    board_name, nics[i].name, nics[i].name);
     if (unknown_stop) {
         /* Not one of the machine's devices: no snapshot state, and the runner frees it. */
         if (!(su = calloc(1, sizeof(*su)))) {
@@ -2191,6 +2149,48 @@ static int run_main(int argc, char **argv, const ext_set *es)
             goto out_host;
         }
     }
+    /* Sealing joins what the board and the runner placed (the board's link ports join the
+     * world's hub) and performs the machine's first reset; the image is loaded after it. */
+    if ((st = uam_world_seal(w)) != UAM_OK) {
+        fprintf(stderr, "uam-run: board '%s': sealing its world failed: %s\n", board_name,
+                uam_status_str(st));
+        uam_world_free(w);
+        goto out_host;
+    }
+    /* The runner's own --link nodes get the machine's clock, and their state a place in
+     * its snapshots, before anything runs or a snapshot is loaded. */
+    for (unsigned k = 0; k < n_link_nodes; k++) {
+        uam_status ls = uam_link_node_bind(link_nodes[k], m, link_tick_hz ? link_tick_hz
+                                                                           : realtime_tps);
+        if (ls != UAM_OK) {
+            fprintf(stderr, "uam-run: cannot set up link node %s: %s\n",
+                    uam_link_node_name(link_nodes[k]), uam_status_str(ls));
+            uam_world_free(w);
+            goto out_host;
+        }
+        uam_link_node_set_lost_handler(link_nodes[k], on_link_lost, m);
+    }
+    if (fuzz_uninit) {
+        /* Before anything runs or a snapshot is loaded: the written-page record is part of a
+         * snapshot made with it, and the first stores to each page have to be seen. */
+        uam_status us = uam_machine_uninit_enable(m, fuzz_uninit_pattern);
+        if (us != UAM_OK) {
+            fprintf(stderr, "uam-run: cannot turn --fuzz-uninit on: %s\n", uam_status_str(us));
+            uam_world_free(w);
+            goto out_host;
+        }
+        for (unsigned i = 0; i < n_uninit_excl; i++)
+            uam_machine_uninit_exclude(m, uninit_excl[i].lo, uninit_excl[i].len);
+    }
+    for (size_t i = 0; i < cfg.n_links; i++)
+        if (!uam_link_port_attached(links[i].port))
+            fprintf(stderr, "uam-run: nothing uses link port '%s' (board '%s' has no such port, "
+                    "and no --console link:%s or --nic P=link:%s takes it)\n", links[i].name,
+                    board_name, links[i].name, links[i].name);
+    for (size_t i = 0; i < cfg.n_netdevs; i++)
+        if (!nics[i].nd->receive)
+            fprintf(stderr, "uam-run: board '%s' has no network port '%s'; --nic %s=... is unused\n",
+                    board_name, nics[i].name, nics[i].name);
     if (show_map) {
         fprintf(stderr, "bus map of '%s':\n", board_name);
         uam_space_dump_map(uam_machine_space(m), stderr);

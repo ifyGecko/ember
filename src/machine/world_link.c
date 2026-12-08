@@ -84,8 +84,8 @@ uam_link_port *uam_machine_add_link_port(uam_machine *m, const char *name, const
                                          uint64_t latency)
 {
     const char *mname = uam_machine_name(m);
-    if (m->world->links_bound) {
-        uam_log(UAM_LOG_ERROR, "link", "%s: link port %s: the links are bound already", mname,
+    if (uam_world_closed(m->world)) {
+        uam_log(UAM_LOG_ERROR, "link", "%s: link port %s: the world is sealed", mname,
                 name ? name : "");
         return NULL;
     }
@@ -120,12 +120,8 @@ uam_link_hub *uam_world_link_hub(uam_world *w)
     return w->hub;
 }
 
-uam_status uam_world_bind_links(uam_world *w)
+uam_status uam_world_bind_nodes(uam_world *w)
 {
-    if (w->links_bound) {
-        uam_log(UAM_LOG_ERROR, "link", "binding a world's links: they are bound already");
-        return UAM_ERR_INVALID;
-    }
     bool any = false;
     for (unsigned i = 0; i < w->n; i++)
         any |= w->machines[i]->link_node != NULL;
@@ -133,7 +129,6 @@ uam_status uam_world_bind_links(uam_world *w)
         return UAM_OK;
     if (!uam_world_link_hub(w))
         return UAM_ERR_NOMEM;
-    w->links_bound = true;
     for (unsigned i = 0; i < w->n; i++) {
         uam_machine *m = w->machines[i];
         if (!m->link_node)
@@ -161,7 +156,7 @@ void uam_world_unlink(uam_world *w)
 
 uam_status uam_world_relink(uam_world *w)
 {
-    if (!w->links_bound)
+    if (w->phase != UAM_SEAL_FIXED)
         return UAM_ERR_INVALID;
     for (unsigned i = 0; i < w->n; i++) {
         uam_machine *m = w->machines[i];
@@ -188,11 +183,11 @@ uam_stop_reason uam_world_reason(const uam_world *w, unsigned i)
 bool uam_world_run(uam_world *w, uint64_t until_time)
 {
     for (unsigned i = 0; i < w->n; i++) {
-        if (!w->links_bound || !w->machines[i]->link_node) {
+        if (w->phase != UAM_SEAL_FIXED || !w->machines[i]->link_node) {
             uam_log(UAM_LOG_ERROR, "link", "running a world: machine %s %s",
-                    uam_machine_name(w->machines[i]), w->links_bound
+                    uam_machine_name(w->machines[i]), w->phase == UAM_SEAL_FIXED
                     ? "has no link port (a machine alone runs with uam_machine_run)"
-                    : "is not bound to its link node yet (uam_world_bind_links)");
+                    : "is in a world not sealed yet (uam_world_seal)");
             return true;
         }
     }

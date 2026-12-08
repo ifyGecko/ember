@@ -700,8 +700,7 @@ uam_status uam_snapshot_restore(uam_machine *m, const uam_snapshot *s)
      * every iteration): done once, kept in the machine, then reused. */
     if (!m->nharts)
         return UAM_ERR_INVALID;
-    const bool cached = m->snap_devs && m->snap_devs_id == s->id
-                     && m->snap_devs_gen == m->devices_gen;
+    const bool cached = m->snap_devs && m->snap_devs_id == s->id;
     dev_table devs;
     if (cached) {
         devs = (dev_table){ .e = m->snap_devs, .n = m->snap_devs_n };
@@ -721,7 +720,6 @@ uam_status uam_snapshot_restore(uam_machine *m, const uam_snapshot *s)
     if (!cached) {
         m->snap_devs = devs.e;
         m->snap_devs_id = s->id;
-        m->snap_devs_gen = m->devices_gen;
         m->snap_devs_n = devs.n;
     }
     /* Memory first, so that device and extra-state restore callbacks see the

@@ -15,6 +15,9 @@
  * Every hart starts at the reset address; firmware tells them apart by
  * mhartid (and parks the ones it does not use).
  *
+ * The board places and records; the caller seals the world, which maps the devices,
+ * connects the lines and resets the machine at RV32REF_DRAM_BASE (uam/world.h).
+ *
  * This is the only file that knows both the ISA and the concrete devices.
  */
 #include "uam/boards.h"
@@ -44,7 +47,7 @@ static uam_status map(uam_machine *m, uam_device *dev, uint64_t base, uint64_t s
 {
     if (!dev)
         return UAM_ERR_INVALID;
-    return uam_space_map_device(uam_machine_space(m), uam_brick_name(&dev->brick), base, size, dev);
+    return uam_space_map_device(uam_machine_space(m), dev, base, size, NULL);
 }
 
 static uam_status rv32_ref_build(uam_world *w, const uam_board_config *cfg)
@@ -82,13 +85,19 @@ static uam_status rv32_ref_build(uam_world *w, const uam_board_config *cfg)
         return st;
 
     /* Interrupt wiring. */
-    for (unsigned h = 0; h < ncpu; h++) {
+    for (unsigned h = 0; h < ncpu && st == UAM_OK; h++) {
         uam_hart *hart = uam_machine_hart(m, h);
-        uam_signal_connect(uam_clint_hart_msip_line(clint, h), uam_cpu_irq_sink, hart, UAM_RV_IRQ_MSI);
-        uam_signal_connect(uam_clint_hart_mtip_line(clint, h), uam_cpu_irq_sink, hart, UAM_RV_IRQ_MTI);
-        uam_signal_connect(uam_plic_context_line(plic, 2 * h), uam_cpu_irq_sink, hart, UAM_RV_IRQ_MEI);
+        if ((st = uam_connect(clint, uam_clint_hart_msip_line(clint, h), uam_cpu_irq_sink, hart,
+                              UAM_RV_IRQ_MSI)) == UAM_OK
+            && (st = uam_connect(clint, uam_clint_hart_mtip_line(clint, h), uam_cpu_irq_sink, hart,
+                                 UAM_RV_IRQ_MTI)) == UAM_OK)
+            st = uam_connect(plic, uam_plic_context_line(plic, 2 * h), uam_cpu_irq_sink, hart,
+                             UAM_RV_IRQ_MEI);
     }
-    uam_signal_connect(uam_uart16550_irq_line(uart), uam_plic_input, plic, RV32REF_UART0_IRQ);
+    if (st != UAM_OK
+        || (st = uam_connect(uart, uam_uart16550_irq_line(uart), uam_plic_input, plic,
+                             RV32REF_UART0_IRQ)) != UAM_OK)
+        return st;
 
     if ((st = uam_board_add_uart_input(m, "uart0", uart)) != UAM_OK)
         return st;
@@ -99,11 +108,8 @@ static uam_status rv32_ref_build(uam_world *w, const uam_board_config *cfg)
                                                                      : UAM_UNKNOWN_POLICY_ZERO);
         if (!um)
             return UAM_ERR_INVALID;
-        uam_space_set_unmapped(space, um);
+        return uam_space_set_unmapped(space, um);
     }
-
-    uam_machine_reset(m, uam_machine_reset_pc(m));
-
     return UAM_OK;
 }
 

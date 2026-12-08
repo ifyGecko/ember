@@ -2,12 +2,15 @@
  * uam/world.h - The world: the machines a board builds.
  *
  * A board fills a world (uam_board.build): it creates its machines in it, by name
- * (uam_machine_new; a board of one machine names it "main"), and places their bricks.
- * Whoever asked for the board makes the world, hands it to `build`, and frees it whatever
+ * (uam_machine_new; a board of one machine names it "main"), places their bricks and says
+ * what joins them. Whoever asked for the board makes the world, hands it to `build`,
+ * places what it wants itself, seals the world (uam_world_seal), and frees it whatever
  * `build` returned:
  *
  *     uam_world   *w = uam_world_new();
  *     uam_status   st = board->build(w, &cfg);
+ *     if (st == UAM_OK)
+ *         st = uam_world_seal(w);
  *     ...                                   (st == UAM_OK: run uam_world_machine(w, 0))
  *     uam_world_free(w);
  *
@@ -17,24 +20,70 @@
  *     uam_machine *m = uam_machine_new(w, "main");
  *     uam_hart    *h = uam_machine_add_hart(m, "hart0", &uam_isa_rv32);
  *     uam_space_map_ram(uam_machine_space(m), "ram", 0x80000000, 1 << 20);
- *     uam_machine_reset(m, 0x80000000);
- *     uam_machine_run(m, 1000);
+ *     uam_machine_set_reset_pc(m, 0x80000000);
+ *     if (uam_world_seal(w) == UAM_OK)
+ *         uam_machine_run(m, 1000);
  *     uam_world_free(w);
  *
  * Names. A machine's name is unique in its world and follows the brick name rule
  * ([a-z0-9_.-]+). A brick's path is "machine/brick"; where the world has one machine,
  * "brick" alone names a brick of it.
  *
+ * Joins and sealing. A brick is created, allocated and given its parameters when the
+ * board places it. What joins two bricks is only recorded when the board says it, and
+ * carried out when the world is sealed:
+ *
+ *   uam_space_map_device(as, dev, base, size, attrs)   the device's region is added
+ *   uam_space_set_unmapped(as, dev)                    the fallback device is set
+ *   uam_device_set_clock(dev, clock)                   the device's clock (default: its
+ *                                                      machine's)
+ *   uam_connect(dev, line, sink, ctx, input)           the line is connected
+ *                                                      (uam_signal_connect: the sink gets
+ *                                                      the line's level then)
+ *   uam_machine_add_link_port(m, name, bus, latency)   the machine's node is bound and
+ *                                                      attached to the world's hub
+ *
+ * Mapping RAM, ROM and aliases, a brick's own parameters (a hart's CPU model among them),
+ * the function pointers a board hands an ISA module, inputs, state parts and the reset
+ * hook are not joins: they happen at once and call no neighbour.
+ *
+ * Before sealing nothing runs: no brick is reset, no timer is armed, no line level reaches
+ * a sink and no brick writes guest memory. Sealing does, for the whole world, in order:
+ *
+ *   1. fill:     a machine without an address space or a clock gets the default one; a
+ *                machine without a hart is refused;
+ *   2. fit:      every brick's fit op, in the order placed, then the world's rules (one ISA
+ *                among a machine's harts, a device's clock and space its own machine's,
+ *                no two mappings at one priority overlapping, and what a tool asked for
+ *                with uam_world_require). Every refusal is logged ("fit: ..."), then
+ *                sealing fails having joined nothing: the world can only be freed;
+ *   3. connect:  the recorded joins, kind by kind in the order of the table above, the
+ *                clocks before the lines, and in the order recorded within a kind; so a
+ *                line is connected only once every device is mapped and has its clock;
+ *   4. seal ops: each brick's seal op, in the order placed;
+ *   5. fix:      a hart's ISA and CPU model, which machine a brick belongs to, the bricks
+ *                themselves: placing a hart and every joining call now fail with
+ *                UAM_ERR_SEALED and one error line saying what was tried, and a CPU model
+ *                setter is refused (uam_cpu_model_check);
+ *   6. list:     each machine's bricks, in the order placed, are listed;
+ *   7. reset:    each machine is reset at its reset address (uam_machine_reset_pc): the
+ *                first reset the machine sees.
+ *
+ * Within a phase the order is that of placing or recording, whatever order the board
+ * wrote its calls in across kinds. After sealing, as at any time: enabling, disabling and
+ * moving regions, instruments, hooks, a hart's mode and mappings, resets (a caller that
+ * loads an image and resets at its entry does so after sealing).
+ *
  * Links. The machines of a world talk over the world's hub (uam/link.h): a board gives a
  * machine link ports (uam_machine_add_link_port), which makes the machine's node, named
  * after the machine and held by the world, and configures the hub through
- * uam_world_link_hub (time mode, buses and their media). Once the board is built, the
- * caller binds the nodes to their machines and attaches them to the hub
- * (uam_world_bind_links), then runs the machines in turn (uam_world_run):
+ * uam_world_link_hub (time mode, buses and their media). Sealing binds the nodes to their
+ * machines and attaches them to the hub; the caller then runs the machines in turn
+ * (uam_world_run):
  *
  *     uam_world *w = uam_world_new();
  *     board->build(w, &cfg);                    (ports: uam_machine_add_link_port)
- *     uam_world_bind_links(w);
+ *     uam_world_seal(w);
  *     uam_world_run(w, UAM_LINK_NEVER);
  *     uam_world_free(w);
  *
@@ -76,32 +125,60 @@ uam_world   *uam_machine_world(const uam_machine *m);
 /* The brick at `path`: "machine/brick", or "brick" in a world of one machine. NULL: none. */
 uam_brick   *uam_world_find(uam_world *w, const char *path);
 
+/* ---- sealing and fit ---------------------------------------------------------------- */
+
+/*
+ * Seal the world (the phases above), once, after `build` and after the caller placed what
+ * it places itself. UAM_OK: every machine is joined and reset, ready to run.
+ * UAM_ERR_INVALID: refused (every refusal logged as a "fit:" line) or a join could not be
+ * carried out (logged); the world can only be freed. UAM_ERR_SEALED: sealed already.
+ */
+uam_status uam_world_seal(uam_world *w);
+bool       uam_world_sealed(const uam_world *w);
+
+/* What a tool needs of a world (uam_world_require). */
+enum uam_world_need {
+    UAM_NEED_DETERMINISTIC = 1u << 0,  /* no brick is UAM_BRICK_NONDETERMINISTIC */
+    UAM_NEED_RESTORABLE    = 1u << 1,  /* a snapshot restore undoes everything: nothing is
+                                        * noted unrestorable (uam_machine_note_unrestorable) */
+    UAM_NEED_SNAPSHOT      = 1u << 2,  /* every device saves and restores (or is stateless) */
+    UAM_NEED_ONE_MACHINE   = 1u << 3,  /* the world has one machine */
+};
+
+/*
+ * A tool states what it needs of the world before it starts: `needs` (enum uam_world_need)
+ * are checked now, and every one that does not hold is refused as at sealing, one "fit:"
+ * line each naming the bricks and `who` (the tool, "the fuzz harness"). Before sealing they
+ * are also checked again when the world is sealed. UAM_OK, or UAM_ERR_INVALID.
+ */
+uam_status  uam_world_require(uam_world *w, unsigned needs, const char *who);
+/* The first refusal of the world's last sealing or uam_world_require that failed, without
+ * its "fit: " (for a tool that reports in its own words); NULL: none. */
+const char *uam_world_fit_error(const uam_world *w);
+
 /* ---- links between the machines of a world ---------------------------------------- */
 
 /*
  * A link port of machine m called `name`, on bus `bus` of the world's hub, its messages
  * taking `latency` picoseconds to arrive (uam_link_node_add_port): the first one makes
  * m's node, named after m (the hub's ties are broken by it) and freed with the world.
- * A device takes the port with uam_link_port_set_frontend. NULL, with the reason logged:
- * a port of that name already, a name too long, the links already bound.
+ * A device takes the port with uam_link_port_set_frontend. Sealing binds the node to m
+ * (uam_link_node_bind, at m's tick rate) and attaches it to the world's hub, in the order
+ * the machines were created. NULL, with the reason logged: a port of that name already, a
+ * name too long, the world sealed.
  */
 uam_link_port *uam_machine_add_link_port(uam_machine *m, const char *name, const char *bus,
                                          uint64_t latency);
 /* What one of m's ticks is worth on its links: ticks per emulated second (0, the default:
- * 100 M). Set before the links are bound. */
+ * 100 M). Set before sealing. */
 void           uam_machine_set_link_tick_hz(uam_machine *m, uint64_t tick_hz);
 /* m's node in its world (NULL: m has no link port). */
 uam_link_node *uam_machine_link_node(const uam_machine *m);
 
 /* The world's hub, made when first asked for with the defaults (no time kept): configure
- * it (uam_link_hub_set_config, _add_bus, _set_medium) before the links are bound. NULL
- * when out of memory. */
+ * it (uam_link_hub_set_config, _add_bus, _set_medium) before sealing. NULL when out of
+ * memory. */
 uam_link_hub  *uam_world_link_hub(uam_world *w);
-/* Bind every machine's node to its machine (uam_link_node_bind, at the machine's tick
- * rate) and attach it to the world's hub, in the order the machines were created. Once,
- * after `build` and before the first run or snapshot; a world without link ports has
- * nothing to do. An error stops at the machine it names. */
-uam_status     uam_world_bind_links(uam_world *w);
 /*
  * To go back to a snapshot of every machine (each taken between two runs of the world):
  * uam_world_unlink detaches the nodes from the hub, which forgets them and keeps its
@@ -118,8 +195,8 @@ uam_status     uam_world_relink(uam_world *w);
  * (uam_world_set_slice; 4096 unless set), so the result is deterministic in every mode.
  * Until every machine has stopped or waits for a message that cannot come (true), or until
  * all have reached `until_time` in the hub's unit (UAM_LINK_NEVER: no bound; false). Can
- * be called again. Every machine takes part and needs a link port and the links bound;
- * otherwise nothing runs (an error line, true). uam_world_reason: why machine i stopped
+ * be called again. Every machine takes part and needs a link port, and the world must be
+ * sealed; otherwise nothing runs (an error line, true). uam_world_reason: why machine i stopped
  * (UAM_STOP_NONE while it runs or waits).
  */
 bool            uam_world_run(uam_world *w, uint64_t until_time);
@@ -137,7 +214,7 @@ uam_stop_reason uam_world_reason(const uam_world *w, unsigned i);
  * built and before the first snapshot. The node must outlive the machine's devices
  * (free the world first, then the node). For a node of the caller's own (the runner's
  * --link node, which reaches a hub in another process); a machine's node in its world
- * is bound by uam_world_bind_links.
+ * is bound by sealing.
  */
 uam_status uam_link_node_bind(uam_link_node *n, uam_machine *m, uint64_t tick_hz);
 /* The named input of a port (ctx is the uam_link_port): the bytes are records,

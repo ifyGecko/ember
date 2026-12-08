@@ -131,7 +131,7 @@ static void clint_destroy(uam_brick *brick)
 {
     uam_device *d = uam_device_of(brick);
     clint *c = to_clint(d);
-    for (unsigned i = 0; i < c->n_harts; i++)
+    for (unsigned i = 0; c->clock && i < c->n_harts; i++)   /* no clock: never sealed, never armed */
         uam_clock_cancel(c->clock, &c->hart[i].timer);
 }
 
@@ -186,8 +186,15 @@ static void clint_restore(uam_brick *brick, uam_state_reader *r)
     }
 }
 
+/* mtime counts on the CLINT's clock: its machine's unless the board set another. */
+static void clint_seal(uam_brick *brick)
+{
+    to_clint(uam_device_of(brick))->clock = uam_device_clock(uam_device_of(brick));
+}
+
 static const uam_device_ops clint_ops = {
-    .brick = { .kind = UAM_KIND_DEVICE, .type = "riscv,aclint", .reset = clint_reset,
+    .brick = { .kind = UAM_KIND_DEVICE, .type = "riscv,aclint", .seal = clint_seal,
+               .reset = clint_reset,
                .save = clint_save, .restore = clint_restore, .destroy = clint_destroy },
     .read = clint_read,
     .write = clint_write,
@@ -203,7 +210,6 @@ uam_device *uam_clint_create(uam_machine *m, const char *name, unsigned n_harts)
     clint *c = uam_device_new(m, name, sizeof(*c) + n_harts * sizeof(clint_hart), &clint_ops);
     if (!c)
         return NULL;
-    c->clock = uam_machine_clock(m);
     c->n_harts = n_harts;
     for (unsigned i = 0; i < n_harts; i++) {
         clint_hart *h = &c->hart[i];

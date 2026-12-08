@@ -1,0 +1,523 @@
+/*
+ * seal.c - What joins two bricks, recorded and carried out when the world is sealed
+ * (uam/world.h): mapping a device, the unmapped fallback, a device's clock, a device's
+ * line; sealing's phases; fit (uam/brick.h) and what a tool requires of a world.
+ */
+#include <stdarg.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+#include "uam/machine_core.h"
+
+struct uam_fit {
+    uam_world   *w;
+    uam_machine *m;          /* the machine of the brick being fitted; NULL: none */
+    unsigned     refusals;
+};
+
+/* ---- names in lines -------------------------------------------------------------------- */
+
+const char *uam_brick_path(const uam_brick *b, char *buf, size_t n)
+{
+    if (b->machine)
+        snprintf(buf, n, "%s/%s", uam_machine_name(b->machine), b->name ? b->name : "");
+    else
+        snprintf(buf, n, "%s", b->name ? b->name : "");
+    return buf;
+}
+
+/* "main/uart0 (16550a-uart)" */
+static const char *brick_text(const uam_brick *b, char *buf, size_t n)
+{
+    char path[160];
+    snprintf(buf, n, "%s (%s)", uam_brick_path(b, path, sizeof(path)),
+             b->type->type ? b->type->type : uam_kind_name(b->type->kind));
+    return buf;
+}
+
+static const char *machine_text(const uam_machine *m, char *buf, size_t n)
+{
+    snprintf(buf, n, "%s (machine)", uam_machine_name(m));
+    return buf;
+}
+
+/* Why the world takes nothing more, for a refusal's line. */
+static const char *closed_why(const uam_world *w)
+{
+    return w->phase == UAM_SEAL_REFUSED ? "the world's sealing failed" : "the world is sealed";
+}
+
+/* One refusal: an error line, "fit: WHO and OTHER: REASON", and the first of a check kept
+ * as the world's fit error. */
+static void refuse_text(uam_world *w, unsigned *count, const char *who, const char *other,
+                        const char *reason)
+{
+    char line[sizeof(w->fit_error)];
+    if (other)
+        snprintf(line, sizeof(line), "%s and %s: %s", who, other, reason);
+    else
+        snprintf(line, sizeof(line), "%s: %s", who, reason);
+    uam_log(UAM_LOG_ERROR, "fit", "%s", line);
+    if (!*count)
+        snprintf(w->fit_error, sizeof(w->fit_error), "%s", line);
+    (*count)++;
+}
+
+/* ---- fit ------------------------------------------------------------------------------- */
+
+uam_brick *uam_fit_next(uam_fit *f, uam_brick *after, uam_kind kind)
+{
+    if (!f->m)
+        return NULL;
+    for (uam_brick *b = after ? after->next : f->m->bricks; b; b = b->next)
+        if (b->type->kind == kind)
+            return b;
+    return NULL;
+}
+
+uam_brick *uam_fit_world_next(uam_fit *f, uam_brick *after, uam_kind kind)
+{
+    uam_world *w = f->w;
+    unsigned i = 0;
+    uam_brick *b = NULL;
+    if (after) {
+        while (i < w->n && w->machines[i] != after->machine)
+            i++;
+        b = after->next;
+    } else if (w->n) {
+        b = w->machines[0]->bricks;
+    }
+    while (i < w->n) {
+        for (; b; b = b->next)
+            if (b->type->kind == kind)
+                return b;
+        if (++i < w->n)
+            b = w->machines[i]->bricks;
+    }
+    return NULL;
+}
+
+/* The two bricks a join joins: the device, and the space, the clock, or a line's sink
+ * when its context is a brick (a hart, a device). */
+static bool join_joins(const uam_join *j, const uam_brick *a, const uam_brick *b)
+{
+    const uam_brick *x = j->dev ? &j->dev->brick : NULL, *y = NULL;
+    switch (j->kind) {
+    case UAM_JOIN_MAP:
+    case UAM_JOIN_UNMAPPED: y = &j->space->brick; break;
+    case UAM_JOIN_CLOCK:    y = &j->clock->brick; break;
+    case UAM_JOIN_LINE:     y = j->ctx; break;
+    }
+    return x && y && ((x == a && y == b) || (x == b && y == a));
+}
+
+bool uam_fit_joined(uam_fit *f, const uam_brick *a, const uam_brick *b)
+{
+    for (unsigned i = 0; a && b && i < f->w->n; i++) {
+        const uam_machine *m = f->w->machines[i];
+        for (uint32_t k = 0; k < m->n_joins; k++)
+            if (join_joins(&m->joins[k], a, b))
+                return true;
+    }
+    return false;
+}
+
+void uam_fit_refuse(uam_fit *f, const uam_brick *who, const uam_brick *other, const char *fmt, ...)
+{
+    char reason[256], a[200], b[200];
+    va_list ap;
+    va_start(ap, fmt);
+    vsnprintf(reason, sizeof(reason), fmt, ap);
+    va_end(ap);
+    refuse_text(f->w, &f->refusals, who ? brick_text(who, a, sizeof(a)) : "the world",
+                other ? brick_text(other, b, sizeof(b)) : NULL, reason);
+}
+
+/* What a tool needs (enum uam_world_need), each that does not hold refused. */
+static void check_needs(uam_world *w, unsigned needs, const char *who, unsigned *count)
+{
+    char a[200], b[200], reason[256];
+    if (needs & UAM_NEED_ONE_MACHINE && w->n != 1) {
+        snprintf(reason, sizeof(reason), "%s takes a world of one machine; this world has %u "
+                 "machines", who, w->n);
+        if (w->n)
+            refuse_text(w, count, machine_text(w->machines[0], a, sizeof(a)),
+                        w->n > 1 ? machine_text(w->machines[1], b, sizeof(b)) : NULL, reason);
+        else
+            refuse_text(w, count, "the world", NULL, reason);
+    }
+    for (unsigned i = 0; i < w->n; i++) {
+        uam_machine *m = w->machines[i];
+        for (uint32_t k = 0; needs & UAM_NEED_RESTORABLE && k < m->n_unrestorable; k++) {
+            const char *remedy;
+            const char *what = uam_machine_unrestorable(m, k, &remedy);
+            snprintf(reason, sizeof(reason), "%s, which a snapshot restore does not undo: %s",
+                     what, remedy);
+            refuse_text(w, count, machine_text(m, a, sizeof(a)), who, reason);
+        }
+        for (uam_brick *br = m->bricks; br; br = br->next) {
+            const uam_brick_type *t = br->type;
+            if (needs & UAM_NEED_DETERMINISTIC && t->flags & UAM_BRICK_NONDETERMINISTIC)
+                refuse_text(w, count, brick_text(br, a, sizeof(a)), who,
+                            "is nondeterministic, and determinism is needed");
+            /* The harts, the space and the clock are saved by the machine itself. */
+            if (needs & UAM_NEED_SNAPSHOT && t->kind == UAM_KIND_DEVICE
+                && !(t->flags & UAM_BRICK_STATELESS) && !(t->save && t->restore))
+                refuse_text(w, count, brick_text(br, a, sizeof(a)), who,
+                            "has no save/restore; implement them (uam/state.h) or mark it "
+                            "UAM_BRICK_STATELESS");
+        }
+    }
+}
+
+uam_status uam_world_require(uam_world *w, unsigned needs, const char *who)
+{
+    unsigned count = 0;
+    who = who ? who : "a tool";
+    check_needs(w, needs, who, &count);
+    if (w->phase == UAM_SEAL_OPEN) {
+        uam_world_need_rec *n = realloc(w->needs, sizeof(*n) * (w->n_needs + 1));
+        if (!n)
+            return UAM_ERR_NOMEM;
+        w->needs = n;
+        w->needs[w->n_needs++] = (uam_world_need_rec){ .needs = needs, .who = who };
+    }
+    return count ? UAM_ERR_INVALID : UAM_OK;
+}
+
+const char *uam_world_fit_error(const uam_world *w)
+{
+    return w->fit_error[0] ? w->fit_error : NULL;
+}
+
+static bool overlap(uint64_t a, uint64_t an, uint64_t b, uint64_t bn)
+{
+    return a <= b + bn - 1 && b <= a + an - 1;
+}
+
+/* The world's own rules over what was placed and recorded. */
+static void fit_rules(uam_world *w, uam_fit *f)
+{
+    char a[200], b[200], reason[256];
+    for (unsigned i = 0; i < w->n; i++) {
+        uam_machine *m = w->machines[i];
+        for (uint32_t h = 1; h < m->nharts; h++)
+            if (m->harts[h]->cpu->isa != m->harts[0]->cpu->isa)
+                uam_fit_refuse(f, &m->harts[h]->brick, &m->harts[0]->brick,
+                               "the harts of a machine have one ISA (%s is not %s)",
+                               m->harts[h]->cpu->isa->name, m->harts[0]->cpu->isa->name);
+        for (uint32_t k = 0; k < m->n_joins; k++) {
+            const uam_join *j = &m->joins[k];
+            if (j->done)
+                continue;
+            if (j->kind == UAM_JOIN_CLOCK && j->clock->brick.machine != m)
+                uam_fit_refuse(f, &j->dev->brick, &j->clock->brick,
+                               "a device counts on a clock of its own machine");
+            if (j->kind != UAM_JOIN_MAP)
+                continue;
+            if (j->dev->brick.machine && j->dev->brick.machine != m)
+                uam_fit_refuse(f, &j->dev->brick, &j->space->brick,
+                               "a device is mapped in its own machine's address space");
+            if (j->attrs.disabled)
+                continue;
+            /* Two enabled regions at one priority may not overlap: against what the space
+             * holds, and against the mappings recorded before this one. */
+            const uam_bus *bus = j->space->bus;
+            for (uint32_t r = 0; r < bus->n_regions; r++) {
+                const uam_region *o = bus->regions[r];
+                if (o->prio == j->attrs.prio && !o->disabled
+                    && overlap(j->base, j->size, o->base, o->size)) {
+                    snprintf(reason, sizeof(reason), "mapped at 0x%llx+0x%llx, overlapping "
+                             "region %s at the same priority (%d)",
+                             (unsigned long long)j->base, (unsigned long long)j->size,
+                             o->name ? o->name : "?", o->prio);
+                    if (o->dev && o->dev->brick.type)
+                        uam_fit_refuse(f, &j->dev->brick, &o->dev->brick, "%s", reason);
+                    else
+                        refuse_text(w, &f->refusals, brick_text(&j->dev->brick, a, sizeof(a)),
+                                    brick_text(&j->space->brick, b, sizeof(b)), reason);
+                }
+            }
+            for (uint32_t e = 0; e < k; e++) {
+                const uam_join *o = &m->joins[e];
+                if (o->kind == UAM_JOIN_MAP && !o->done && o->space == j->space
+                    && !o->attrs.disabled && o->attrs.prio == j->attrs.prio
+                    && overlap(j->base, j->size, o->base, o->size))
+                    uam_fit_refuse(f, &j->dev->brick, &o->dev->brick, "mapped at 0x%llx+0x%llx "
+                                   "and 0x%llx+0x%llx, overlapping at the same priority (%d)",
+                                   (unsigned long long)j->base, (unsigned long long)j->size,
+                                   (unsigned long long)o->base, (unsigned long long)o->size,
+                                   j->attrs.prio);
+            }
+        }
+    }
+    for (unsigned i = 0; i < w->n_needs; i++)
+        check_needs(w, w->needs[i].needs, w->needs[i].who, &f->refusals);
+}
+
+/* ---- joins ----------------------------------------------------------------------------- */
+
+static uam_status join_do(uam_join *j)
+{
+    uam_status st = UAM_OK;
+    j->done = true;
+    switch (j->kind) {
+    case UAM_JOIN_MAP:
+        st = uam_bus_map_mmio_ex(j->space->bus, j->dev->brick.name, j->base, j->size, j->dev,
+                                 &j->attrs);
+        if (st != UAM_OK) {
+            char a[200];
+            uam_log(UAM_LOG_ERROR, "machine", "mapping %s at 0x%llx+0x%llx: %s",
+                    brick_text(&j->dev->brick, a, sizeof(a)), (unsigned long long)j->base,
+                    (unsigned long long)j->size, uam_status_str(st));
+        }
+        break;
+    case UAM_JOIN_UNMAPPED:
+        uam_bus_set_unmapped(j->space->bus, j->dev);
+        break;
+    case UAM_JOIN_CLOCK:   /* uam_device_clock reads it */
+        break;
+    case UAM_JOIN_LINE:
+        uam_signal_connect(j->line, j->sink, j->ctx, j->input);
+        break;
+    }
+    return st;
+}
+
+/* Record a join in m (what: what was tried, for the line of a refusal). While sealing
+ * carries out the joins and runs the seal ops, one is carried out at once. */
+static uam_status record(uam_machine *m, const uam_join *j, const char *what)
+{
+    uam_world *w = m->world;
+    if (uam_world_closed(w)) {
+        uam_log(UAM_LOG_ERROR, "machine", "%s: %s: %s", uam_machine_name(m), what, closed_why(w));
+        return UAM_ERR_SEALED;
+    }
+    if (m->n_joins == m->cap_joins) {
+        uint32_t cap = m->cap_joins ? 2 * m->cap_joins : 16;
+        uam_join *n = realloc(m->joins, sizeof(*n) * cap);
+        if (!n) {
+            uam_log(UAM_LOG_ERROR, "machine", "%s: %s: out of memory", uam_machine_name(m), what);
+            return UAM_ERR_NOMEM;
+        }
+        m->joins = n;
+        m->cap_joins = cap;
+    }
+    uam_join *r = &m->joins[m->n_joins++];
+    *r = *j;
+    r->done = false;
+    return w->phase == UAM_SEAL_JOINING ? join_do(r) : UAM_OK;
+}
+
+uam_status (uam_space_map_device)(uam_space *s, uam_device *dev, uint64_t base, uint64_t size,
+                                  const uam_map_attrs *attrs)
+{
+    char what[200];
+    snprintf(what, sizeof(what), "mapping %s at 0x%llx+0x%llx", dev ? dev->brick.name : "no device",
+             (unsigned long long)base, (unsigned long long)size);
+    if (!s || !s->brick.machine || !dev || !size || base + size - 1 < base) {
+        uam_log(UAM_LOG_ERROR, "machine", "%s: %s", what, !s || !s->brick.machine
+                ? "no address space" : !dev ? "no device" : "not a range");
+        return UAM_ERR_INVALID;
+    }
+    return record(s->brick.machine, &(uam_join){ .kind = UAM_JOIN_MAP, .dev = dev, .space = s,
+                                                 .base = base, .size = size,
+                                                 .attrs = attrs ? *attrs : (uam_map_attrs){ 0 } },
+                  what);
+}
+
+uam_status uam_space_set_unmapped(uam_space *s, uam_device *dev)
+{
+    char what[200];
+    snprintf(what, sizeof(what), "setting the unmapped device to %s", dev ? dev->brick.name : "none");
+    if (!s || !s->brick.machine) {
+        uam_log(UAM_LOG_ERROR, "machine", "%s: no address space", what);
+        return UAM_ERR_INVALID;
+    }
+    return record(s->brick.machine, &(uam_join){ .kind = UAM_JOIN_UNMAPPED, .dev = dev,
+                                                 .space = s }, what);
+}
+
+uam_status uam_connect(uam_device *dev, uam_signal *line, uam_signal_sink sink, void *ctx,
+                       unsigned input)
+{
+    char what[200];
+    snprintf(what, sizeof(what), "connecting a line of %s", dev && dev->brick.name
+             ? dev->brick.name : "no device");
+    if (!dev || !dev->brick.machine || !line) {
+        uam_log(UAM_LOG_ERROR, "machine", "%s: %s", what, !line ? "no line"
+                : "the line's device is not placed in a machine");
+        return UAM_ERR_INVALID;
+    }
+    return record(dev->brick.machine, &(uam_join){ .kind = UAM_JOIN_LINE, .dev = dev, .line = line,
+                                                   .sink = sink, .ctx = ctx, .input = input },
+                  what);
+}
+
+uam_status uam_device_set_clock(uam_device *dev, uam_clock *clock)
+{
+    char what[200];
+    snprintf(what, sizeof(what), "setting the clock of %s", dev && dev->brick.name
+             ? dev->brick.name : "no device");
+    if (!dev || !dev->brick.machine || !clock) {
+        uam_log(UAM_LOG_ERROR, "machine", "%s: %s", what, !clock ? "no clock"
+                : "the device is not placed in a machine");
+        return UAM_ERR_INVALID;
+    }
+    return record(dev->brick.machine, &(uam_join){ .kind = UAM_JOIN_CLOCK, .dev = dev,
+                                                   .clock = clock }, what);
+}
+
+uam_clock *uam_device_clock(const uam_device *dev)
+{
+    uam_machine *m = dev ? dev->brick.machine : NULL;
+    if (!m || !m->joined)
+        return NULL;
+    for (uint32_t k = m->n_joins; k-- > 0;) {
+        const uam_join *j = &m->joins[k];
+        if (j->kind == UAM_JOIN_CLOCK && j->done && j->dev == dev)
+            return j->clock;
+    }
+    return uam_machine_clock(m);
+}
+
+/* Phase 3 for one machine, the links aside: its joins not carried out yet, kind by kind,
+ * in the order recorded within a kind. */
+static uam_status machine_connect(uam_machine *m)
+{
+    uam_status st = UAM_OK;
+    for (unsigned kind = 0; kind < UAM_JOIN_KINDS; kind++)
+        for (uint32_t k = 0; k < m->n_joins; k++) {
+            uam_join *j = &m->joins[k];
+            if (!j->done && j->kind == kind) {
+                uam_status s = join_do(j);
+                if (st == UAM_OK)
+                    st = s;
+            }
+        }
+    m->joined = true;
+    return st;
+}
+
+/* Phase 4 for one machine: the seal op of every brick placed since the last time. */
+static void machine_seal_ops(uam_machine *m)
+{
+    for (uam_brick *b = m->sealed_upto ? m->sealed_upto->next : m->bricks; b; b = b->next) {
+        if (b->type->seal)
+            b->type->seal(b);
+        m->sealed_upto = b;
+    }
+}
+
+uam_status uam_machine_join(uam_machine *m)
+{
+    uam_seal_phase was = m->world->phase;
+    m->world->phase = UAM_SEAL_JOINING;
+    uam_status st = machine_connect(m);
+    machine_seal_ops(m);
+    m->world->phase = was;
+    return st;
+}
+
+/* ---- sealing --------------------------------------------------------------------------- */
+
+bool uam_world_sealed(const uam_world *w) { return w->phase == UAM_SEAL_FIXED; }
+
+uam_status uam_world_seal(uam_world *w)
+{
+    if (w->phase != UAM_SEAL_OPEN) {
+        uam_log(UAM_LOG_ERROR, "world", "sealing the world: %s", closed_why(w));
+        return w->phase == UAM_SEAL_FIXED ? UAM_ERR_SEALED : UAM_ERR_INVALID;
+    }
+    uam_fit f = { .w = w };
+    char a[200];
+
+    /* 1. Fill: the default address space and clock where the board placed none. */
+    for (unsigned i = 0; i < w->n; i++) {
+        uam_machine *m = w->machines[i];
+        if (!m->nharts)
+            refuse_text(w, &f.refusals, machine_text(m, a, sizeof(a)), NULL,
+                        "a machine has a hart at least (uam_machine_add_hart)");
+        else if (!uam_machine_space(m) || !uam_machine_clock(m))
+            refuse_text(w, &f.refusals, machine_text(m, a, sizeof(a)), NULL,
+                        "its default address space or clock cannot be placed");
+    }
+
+    /* 2. Fit: every brick's fit op in the order placed, then the world's rules. Every
+     * refusal is reported, then sealing fails with nothing joined. */
+    for (unsigned i = 0; i < w->n; i++) {
+        f.m = w->machines[i];
+        for (uam_brick *b = f.m->bricks; b; b = b->next)
+            if (b->type->fit)
+                b->type->fit(b, &f);
+    }
+    f.m = NULL;
+    fit_rules(w, &f);
+    if (f.refusals) {
+        w->phase = UAM_SEAL_REFUSED;
+        uam_log(UAM_LOG_ERROR, "world", "sealing the world: %u refusal%s", f.refusals,
+                f.refusals == 1 ? "" : "s");
+        return UAM_ERR_INVALID;
+    }
+
+    /* 3. Connect: kind by kind across the world (maps, the unmapped fallbacks, clocks,
+     * lines), then the links. */
+    w->phase = UAM_SEAL_JOINING;
+    uam_status st = UAM_OK;
+    for (unsigned kind = 0; kind < UAM_JOIN_KINDS; kind++)
+        for (unsigned i = 0; i < w->n; i++) {
+            uam_machine *m = w->machines[i];
+            for (uint32_t k = 0; k < m->n_joins; k++) {
+                uam_join *j = &m->joins[k];
+                if (!j->done && j->kind == kind) {
+                    uam_status s = join_do(j);
+                    if (st == UAM_OK)
+                        st = s;
+                }
+            }
+        }
+    for (unsigned i = 0; i < w->n; i++)
+        w->machines[i]->joined = true;
+    if (st == UAM_OK)
+        st = uam_world_bind_nodes(w);
+    if (st != UAM_OK) {
+        w->phase = UAM_SEAL_REFUSED;
+        return UAM_ERR_INVALID;
+    }
+
+    /* 4. Seal ops, in the order placed. */
+    for (unsigned i = 0; i < w->n; i++)
+        machine_seal_ops(w->machines[i]);
+
+    /* 5. Fix: no more bricks or joins; the CPU models stand. */
+    w->phase = UAM_SEAL_FIXED;
+    for (unsigned i = 0; i < w->n; i++)
+        for (uint32_t h = 0; h < w->machines[i]->nharts; h++)
+            w->machines[i]->harts[h]->cpu->model_fixed = true;
+
+    /* 6. List: each machine's bricks in the order placed. */
+    for (unsigned i = 0; i < w->n; i++) {
+        uam_machine *m = w->machines[i];
+        uint32_t n = 0;
+        for (uam_brick *b = m->bricks; b; b = b->next)
+            n++;
+        free(m->list);
+        m->list = calloc(n ? n : 1, sizeof(*m->list));
+        if (!m->list) {
+            w->phase = UAM_SEAL_REFUSED;
+            return UAM_ERR_NOMEM;
+        }
+        m->nlist = 0;
+        for (uam_brick *b = m->bricks; b; b = b->next)
+            m->list[m->nlist++] = b;
+    }
+
+    /* 7. Reset: each machine at its reset address, the first reset it sees. */
+    for (unsigned i = 0; i < w->n; i++) {
+        uam_machine *m = w->machines[i];
+        if (!m->reset_before_seal)
+            uam_machine_reset(m, m->reset_pc);
+    }
+    return UAM_OK;
+}

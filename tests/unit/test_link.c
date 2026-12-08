@@ -860,7 +860,7 @@ static void pnode_build(pnode *pn, uam_world *w, const char *name, bool first, i
     uint32_t prog[11];
     ping_program(prog, first, rounds);
     memcpy(uam_bus_region(uam_machine_bus(pn->m), "ram")->host + 0x1000, prog, sizeof(prog));
-    uam_machine_reset(pn->m, 0x1000);
+    uam_machine_set_reset_pc(pn->m, 0x1000);   /* sealing resets it there */
     if (jit)
         CHECK(uam_exec_enable_jit(uam_machine_exec(pn->m, 0)), "jit available");
     pn->dev->port = uam_machine_add_link_port(pn->m, "p0", "wire", latency);
@@ -882,7 +882,7 @@ static unsigned run_pair(uam_link_sync sync, bool jit_a, bool jit_b, uint64_t sl
     uam_link_hub_add_bus(h, "wire", UAM_LINK_POINT_TO_POINT, 0);
     pnode_build(&a, w, "a", true, 40, jit_a, 50000, 1000000000u);
     pnode_build(&b, w, "b", false, 40, jit_b, 50000, tick_hz_b);
-    CHECK(uam_world_bind_links(w) == UAM_OK, "bind and attach");
+    CHECK(uam_world_seal(w) == UAM_OK, "seal: bind and attach");
     uam_world_set_slice(w, slice);
     bool done = false;
     if (in_steps)       /* stopping at arbitrary times on the way changes nothing */
@@ -958,7 +958,7 @@ static void test_world_snapshot(void)
     uam_link_hub_set_config(uam_world_link_hub(w), &(uam_link_hub_config){ .sync = UAM_LINK_EXACT });
     pnode_build(&a, w, "a", true, 40, false, 50000, 1000000000u);
     pnode_build(&b, w, "b", false, 40, false, 50000, 1000000000u);
-    uam_world_bind_links(w);
+    CHECK(uam_world_seal(w) == UAM_OK, "sealed");
     CHECK(!uam_world_run(w, 1000000), "stopped on the way, at 1 us");
     uam_snapshot *sa = NULL, *sb = NULL;
     CHECK(uam_snapshot_take(a.m, &sa) == UAM_OK && uam_snapshot_take(b.m, &sb) == UAM_OK,

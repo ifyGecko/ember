@@ -126,10 +126,25 @@ uam_status uam_space_map_ram_ex(uam_space *s, const char *name, uint64_t base, u
                                 const uam_map_attrs *attrs, uam_region **out);
 uam_status uam_space_map_rom(uam_space *s, const char *name, uint64_t base, uint64_t size,
                              const void *data, size_t len);
-uam_status uam_space_map_device(uam_space *s, const char *name, uint64_t base, uint64_t size,
-                                uam_device *dev);
+/*
+ * Map device `dev` at [base, base+size) under its own name (attrs: NULL for the defaults).
+ * A join (world.h): recorded, and the region added when the world is sealed, so the
+ * region is there (uam_space_region) from then on. UAM_ERR_INVALID: no device, a size of 0;
+ * UAM_ERR_SEALED after sealing. Each with an error line. Two mappings at one priority
+ * that overlap are refused at sealing (fit).
+ */
+uam_status (uam_space_map_device)(uam_space *s, uam_device *dev, uint64_t base, uint64_t size,
+                                  const uam_map_attrs *attrs);
+/* TEMPORARY (stage 4b): the immediate forms boards not converted yet call, mapping at once
+ * under the name given, at any time; uam_space_map_device with a name as its second
+ * argument is uam_space_map_device_named. */
+uam_status uam_space_map_device_named(uam_space *s, const char *name, uint64_t base,
+                                      uint64_t size, uam_device *dev);
 uam_status uam_space_map_device_ex(uam_space *s, const char *name, uint64_t base,
                                    uint64_t size, uam_device *dev, const uam_map_attrs *attrs);
+#define uam_space_map_device(s, a, ...)                                                     \
+    _Generic((a), uam_device *: uam_space_map_device,                                     \
+                  default: uam_space_map_device_named)((s), (a), __VA_ARGS__)
 /* ROM device. Starts in ROM mode with `data` (may be NULL) as its contents.
  * *out (optional) receives the region handle, for the device. */
 uam_status uam_space_map_romd(uam_space *s, const char *name, uint64_t base, uint64_t size,
@@ -139,8 +154,10 @@ uam_status uam_space_map_romd(uam_space *s, const char *name, uint64_t base, uin
 uam_status uam_space_map_alias(uam_space *s, const char *name, uint64_t base, uint64_t size,
                                const uam_region *target, uint64_t offset,
                                const uam_map_attrs *attrs);
-/* The device data accesses that hit no region go to (NULL: they fault). */
-void       uam_space_set_unmapped(uam_space *s, uam_device *dev);
+/* The device data accesses that hit no region go to (NULL: they fault). A join (world.h):
+ * recorded, and set when the world is sealed; the last one recorded wins. UAM_ERR_SEALED
+ * after sealing (an error line). */
+uam_status uam_space_set_unmapped(uam_space *s, uam_device *dev);
 
 /* ---- regions --------------------------------------------------------------------- */
 

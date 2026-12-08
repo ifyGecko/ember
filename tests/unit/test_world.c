@@ -4,6 +4,7 @@
  * and clock placed once, devices created in their machine (uam_device_new), and a world
  * freed with its machines (run under AddressSanitizer by the sanitizer build) while
  * devices hold armed timers, and two machines exchanging frames over the world's hub.
+ * Sealing itself: test_seal.c.
  */
 #include <stdio.h>
 #include <stdlib.h>
@@ -156,31 +157,36 @@ static void test_harts(void)
     }
     CHECK(!uam_machine_next(m, b), "and no more");
 
-    /* Refused: a name taken, another ISA, no ISA. */
+    /* Refused: a name taken, no ISA. */
     log_capture();
     uam_hart *h = uam_machine_add_hart(m, "hart1", &uam_isa_rv32);
     const char *log = log_release();
     CHECK(!h && strstr(log, "\"hart1\"") && strstr(log, "taken by hart"), "hart1 again: %s", log);
-    log_capture();
-    h = uam_machine_add_hart(m, "dsp", &uam_isa_mips32be);
-    log = log_release();
-    CHECK(!h && strstr(log, uam_isa_mips32be.name) && strstr(log, uam_isa_rv32.name)
-          && strstr(log, "\"dsp\"") && strstr(log, "\"boot\""),
-          "a hart of another ISA, naming both: %s", log);
-    CHECK(!uam_machine_find(m, "dsp"), "not placed");
     CHECK(!uam_machine_add_hart(m, "none", NULL), "no ISA");
     CHECK(uam_machine_nharts(m) == 3, "still three harts");
 
-    /* After the first run: refused, and the machine runs on as it was. */
+    /* After sealing: refused, and the machine runs on as it was. */
     uam_space_map_ram(uam_machine_space(m), "ram", 0, 0x1000);
-    uam_machine_reset(m, 0);
+    CHECK(uam_world_seal(w) == UAM_OK, "sealed");
     uam_machine_run(m, 10);
     log_capture();
     h = uam_machine_add_hart(m, "late", &uam_isa_rv32);
     log = log_release();
-    CHECK(!h && strstr(log, "has run"), "a hart after the first run: %s", log);
-    CHECK(uam_machine_add_harts(m, &uam_isa_rv32, 1) != UAM_OK, "add_harts too");
+    CHECK(!h && strstr(log, "\"late\"") && strstr(log, "sealed"), "a hart after sealing: %s", log);
+    CHECK(uam_machine_add_harts(m, &uam_isa_rv32, 1) == UAM_ERR_SEALED, "add_harts too");
     CHECK(uam_machine_nharts(m) == 3 && !uam_machine_find(m, "late"), "nothing placed");
+    uam_world_free(w);
+
+    /* A hart of another ISA is placed, and sealing refuses the machine, naming both. */
+    w = uam_world_new();
+    m = uam_machine_new(w, "main");
+    CHECK(uam_machine_add_hart(m, "boot", &uam_isa_rv32), "a hart");
+    CHECK(uam_machine_add_hart(m, "dsp", &uam_isa_mips32be), "a hart of another ISA");
+    log_capture();
+    uam_status st = uam_world_seal(w);
+    log = log_release();
+    CHECK(st == UAM_ERR_INVALID && strstr(log, "fit: main/dsp (") && strstr(log, "main/boot (")
+          && strstr(log, "one ISA"), "refused at sealing, naming both: %s", log);
     uam_world_free(w);
 }
 
@@ -269,17 +275,22 @@ static void test_devices(void)
 
 static void test_free_with_timers(void)
 {
+    uam_device *clint[2];
     uam_world *w = uam_world_new();
     for (int k = 0; k < 2; k++) {
         uam_machine *m = uam_machine_new(w, k ? "b" : "a");
         CHECK(m && uam_machine_add_harts(m, &uam_isa_rv32, 2) == UAM_OK, "two harts");
-        uam_device *c = uam_clint_create(m, "clint", 2);
-        CHECK(c != NULL, "a CLINT");
-        uam_machine_reset(m, 0);
+        clint[k] = uam_clint_create(m, "clint", 2);
+        CHECK(clint[k] != NULL, "a CLINT");
+    }
+    CHECK(uam_world_seal(w) == UAM_OK, "sealed");
+    for (int k = 0; k < 2; k++) {
+        uam_device *c = clint[k];
         /* both harts' mtimecmp a little ahead: two timers armed */
         CHECK(uam_device_ops_of(c)->write(c, 0x4000, 8, 100) == UAM_OK
               && uam_device_ops_of(c)->write(c, 0x4008, 8, 200) == UAM_OK, "program it");
-        CHECK(uam_clock_next(uam_machine_clock(m)) == 100, "a timer armed");
+        CHECK(uam_clock_next(uam_machine_clock(uam_world_machine(w, (unsigned)k))) == 100,
+              "a timer armed");
     }
     uam_world_free(w);   /* AddressSanitizer: nothing armed points into a freed device */
     CHECK(true, "freed");
@@ -299,6 +310,10 @@ static void test_board(void)
     CHECK(uam_machine_nharts(m) == 3, "three harts");
     CHECK(uam_world_find(w, "main/uart0") && uam_world_find(w, "plic") && uam_world_find(w, "hart2"),
           "its bricks by path");
+    CHECK(!uam_space_region(uam_machine_space(m), "uart0"), "its devices are mapped at sealing");
+    CHECK(uam_world_seal(w) == UAM_OK && uam_space_region(uam_machine_space(m), "uart0"),
+          "sealed: mapped");
+    CHECK(uam_hart_pc(uam_machine_hart(m, 2)) == 0x80000000u, "and reset at the reset address");
     uam_world_free(w);
 
     /* A failed build: the caller frees the world all the same. */
@@ -400,7 +415,7 @@ static beacon *beacon_machine(uam_world *w, const char *name, unsigned id, uint6
         return NULL;
     uam_link_port_set_frontend(b->port, beacon_can, beacon_rx, NULL, b);
     uam_machine_set_link_tick_hz(m, 1000000000u);                          /* 1 ns ticks */
-    uam_machine_reset(m, 0x1000);
+    uam_machine_set_reset_pc(m, 0x1000);                                    /* sealing resets */
     return b;
 }
 
@@ -422,16 +437,17 @@ static void exchange(beacon *out_a, beacon *out_b, bool refusals)
         log_capture();
         bool ran = uam_world_run(w, UAM_LINK_NEVER);
         const char *log = log_release();
-        CHECK(ran && strstr(log, "not bound"), "a world whose links are not bound does not "
-              "run: %s", log);
+        CHECK(ran && strstr(log, "not sealed"), "a world not sealed does not run: %s", log);
     }
-    CHECK(uam_world_bind_links(w) == UAM_OK, "bind the links");
+    CHECK(uam_world_seal(w) == UAM_OK, "seal: the links are bound");
     if (refusals) {
         log_capture();
         uam_link_port *late = uam_machine_add_link_port(a->m, "late", "wire", 50000);
         const char *log = log_release();
-        CHECK(!late && strstr(log, "bound already"), "a port after binding is refused: %s", log);
-        CHECK(uam_world_bind_links(w) != UAM_OK, "binding twice is refused");
+        CHECK(!late && strstr(log, "sealed"), "a port after sealing is refused: %s", log);
+        log_capture();
+        CHECK(uam_world_seal(w) == UAM_ERR_SEALED, "sealing twice is refused");
+        log_release();
         CHECK(uam_link_hub_set_config(uam_world_link_hub(w), NULL) != UAM_OK,
               "the hub's configuration is fixed once nodes joined");
     }
@@ -466,7 +482,7 @@ static void test_links(void)
     beacon *a = beacon_machine(w, "a", 0, 1000);
     uam_machine *lone = uam_machine_new(w, "lone");
     CHECK(a && lone && uam_machine_add_hart(lone, "hart0", &uam_isa_rv32), "a machine without a port");
-    CHECK(uam_world_bind_links(w) == UAM_OK, "binding skips it");
+    CHECK(uam_world_seal(w) == UAM_OK, "binding skips it");
     log_capture();
     bool ran = uam_world_run(w, UAM_LINK_NEVER);
     const char *log = log_release();

@@ -17,6 +17,7 @@
 #include "uam/exec.h"
 #include "uam/machine.h"
 #include "uam/sched.h"
+#include "uam/signal.h"
 #include "uam/world.h"
 
 /*
@@ -44,15 +45,58 @@ struct uam_clock {             /* type "instruction-clock", name "clock" */
     uam_sched *sched;
 };
 
+/* What a tool asked of the world before it was sealed (uam_world_require), checked again
+ * at sealing. */
+typedef struct uam_world_need_rec {
+    unsigned    needs;
+    const char *who;
+} uam_world_need_rec;
+
+/* Where sealing stands (uam_world_seal). */
+typedef enum uam_seal_phase {
+    UAM_SEAL_OPEN,       /* not sealed: joins are recorded */
+    UAM_SEAL_JOINING,    /* phases 3 and 4: a joining call is carried out at once */
+    UAM_SEAL_FIXED,      /* phase 5 on: sealed */
+    UAM_SEAL_REFUSED,    /* refused, or a join failed: the world can only be freed */
+} uam_seal_phase;
+
 /* The world: its machines, in the order created, and the hub their nodes are attached to
  * (NULL until asked for). */
 struct uam_world {
     uam_machine **machines;
     unsigned      n;
     uam_link_hub *hub;
-    bool          links_bound;
+    uam_seal_phase phase;
     uint64_t      slice;        /* uam_world_set_slice; 0: the default */
+    uam_world_need_rec *needs;  /* uam_world_require before sealing */
+    unsigned      n_needs;
+    char          fit_error[320];   /* the first refusal of the last failed check */
 };
+
+/* A join recorded by a board (world.h), carried out at sealing. */
+typedef enum uam_join_kind {
+    UAM_JOIN_MAP,        /* uam_space_map_device */
+    UAM_JOIN_UNMAPPED,   /* uam_space_set_unmapped */
+    UAM_JOIN_CLOCK,      /* uam_device_set_clock */
+    UAM_JOIN_LINE,       /* uam_connect */
+} uam_join_kind;
+
+#define UAM_JOIN_KINDS 4u
+
+typedef struct uam_join {
+    uam_join_kind   kind;
+    bool            done;       /* carried out */
+    uam_device     *dev;        /* the device mapped, the fallback (may be NULL), the
+                                 * device clocked, the device whose line it is */
+    uam_space      *space;      /* MAP, UNMAPPED */
+    uint64_t        base, size; /* MAP */
+    uam_map_attrs   attrs;      /* MAP */
+    uam_clock      *clock;      /* CLOCK */
+    uam_signal     *line;       /* LINE: the line, its sink */
+    uam_signal_sink sink;
+    void           *ctx;
+    unsigned        input;
+} uam_join;
 
 struct uam_machine {
     uam_world  *world;
@@ -72,7 +116,6 @@ struct uam_machine {
     uint32_t    nharts;
     uam_exec  **all_execs;    /* every hart's executor, the first's first (exec.smp); NULL
                                * with one hart */
-    uint64_t    devices_gen;  /* bumped by every change to the devices (placed, removed) */
     uint64_t    reset_pc;  /* where a reset starts: the board vector, then the last entry
                             * passed to uam_machine_reset() (e.g. the image entry) */
     uam_machine_reset_hook on_reset;
@@ -84,11 +127,11 @@ struct uam_machine {
     uint32_t        n_state_parts, cap_state_parts;
     uint64_t        snap_base;           /* snapshot the bus's dirty pages are relative to */
     /* uam_snapshot_restore's device table for snapshot snap_devs_id, reused by repeat
-     * restores while the device list is the same (devices_gen is snap_devs_gen). The
-     * machine's, so that several machines can restore one snapshot. */
+     * restores (placing or removing a device drops it). The machine's, so that several
+     * machines can restore one snapshot. */
     void           *snap_devs;
     uint32_t        snap_devs_n;
-    uint64_t        snap_devs_id, snap_devs_gen;
+    uint64_t        snap_devs_id;
     /* Named inputs (uam_machine_add_input). */
     uam_machine_input *inputs;
     uint32_t           n_inputs, cap_inputs;
@@ -110,7 +153,35 @@ struct uam_machine {
     bool               turn_done, turn_parked;
     uint64_t           turn_seen;          /* messages it had received when it parked */
     uam_stop_reason    turn_reason;
+    /* Sealing (seal.c): the joins recorded, in order; whether they have been carried out
+     * (phase 3, or a reset before sealing); the last brick whose seal op has run; the
+     * brick list of phase 6. */
+    uam_join          *joins;
+    uint32_t           n_joins, cap_joins;
+    bool               joined;
+    uam_brick         *sealed_upto;
+    /* TEMPORARY (stage 4b): the machine was reset before its world was sealed (a board
+     * that ends its build with a reset), so sealing does not reset it again. */
+    bool               reset_before_seal;
+    uam_brick        **list;
+    uint32_t           nlist;
 };
+
+/* Whether the world takes no more bricks and joins: sealed, or its sealing refused. */
+static inline bool uam_world_closed(const uam_world *w)
+{
+    return w->phase == UAM_SEAL_FIXED || w->phase == UAM_SEAL_REFUSED;
+}
+
+/* Carry out machine m's recorded joins and run the seal ops of the bricks placed since the
+ * last time (seal.c): sealing's phases 3 and 4 for one machine. TEMPORARY (stage 4b): a
+ * reset before sealing calls it. The links are the world's and wait for sealing. */
+uam_status uam_machine_join(uam_machine *m);
+/* Bind the machines' link nodes and attach them to the world's hub (world_link.c): the
+ * link joins of sealing's phase 3. */
+uam_status uam_world_bind_nodes(uam_world *w);
+/* "machine/brick" (or the name alone for a brick of no machine) into buf. */
+const char *uam_brick_path(const uam_brick *b, char *buf, size_t n);
 
 /*
  * The machine's first hart (NULL before one is placed). Every hart is held alike; what

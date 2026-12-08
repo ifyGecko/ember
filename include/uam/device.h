@@ -100,6 +100,11 @@ static inline uam_device *uam_device_of(uam_brick *brick)
     return UAM_CONTAINER_OF(brick, uam_device, brick);
 }
 
+/* The clock the device counts on: the one the board set (uam_device_set_clock, machine.h)
+ * or its machine's. Known from sealing on (world.h): a device asks in its seal op, the
+ * first place it may, and keeps it. NULL before. */
+uam_clock *uam_device_clock(const uam_device *dev);
+
 /* Ready a device under `name`, which the device keeps pointing at. uam_device_new
  * (machine.h) does this for the device it creates in a machine; a device in storage of
  * its own that only a bus maps, never placed in a machine (a register view inside

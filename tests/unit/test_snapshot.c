@@ -738,9 +738,9 @@ static void test_device_cache(void)
     uam_exec_run(uam_machine_exec(m, 0), 5000);
     CHECK(uam_snapshot_restore(m, s) == UAM_OK, "cache: restore builds the table");
     CHECK(uam_snapshot_restore(m, s) == UAM_OK, "cache: restore reuses it");
-    const uint64_t gen = m->devices_gen;
+    CHECK(m->snap_devs != NULL, "cache: the table is kept");
     add_tick(m, &tick_ops, "late", TICK_PHYS + 0x1000);
-    CHECK(m->devices_gen != gen, "cache: adding a device moves the generation");
+    CHECK(m->snap_devs == NULL, "cache: adding a device drops the table");
     fprintf(stderr, "(expected snapshot errors follow)\n");
     CHECK(uam_snapshot_restore(m, s) == UAM_ERR_INVALID,
           "cache: a device added after the table was built is seen");

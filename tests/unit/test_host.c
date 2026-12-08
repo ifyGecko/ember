@@ -84,6 +84,7 @@ static void test_uart_chardev(void)
     uam_chardev *cd = uam_chardev_buffer_create(out, "ok", 2);
     uam_machine *m = tm_new(&uam_isa_mips32be);
     uam_device *u = uam_uart16550_create(m, "uart", cd);
+    CHECK(tm_seal(m), "seal");   /* the UART attaches to its chardev */
     uint64_t v = 0;
     uam_device_ops_of(u)->read(u, 5, 1, &v);
     CHECK(v & 1, "LSR.DR set by chardev input");
@@ -108,6 +109,7 @@ static void test_uart_stride(void)
     const uam_uart16550_cfg cfg = { .reg_shift = 2, .endian = UAM_ACC_BE };
     uam_machine *m = tm_new(&uam_isa_mips32be);
     uam_device *u = uam_uart16550_create_cfg(m, "uart", cd, &cfg);
+    CHECK(tm_seal(m), "seal");
     uam_bus bus;
     uam_bus_init(&bus);
     CHECK(u && uam_bus_map_mmio(&bus, "uart", 0x1000, UAM_UART16550_SIZE, u) == UAM_OK, "map");
@@ -148,6 +150,7 @@ static void test_console_hold(void)
     uam_chardev_hold(cd, true);
     uam_machine *m = tm_new(&uam_isa_mips32be);
     uam_device *u = uam_uart16550_create(m, "uart", cd);
+    CHECK(tm_seal(m), "seal");   /* the UART attaches to its chardev */
     uint64_t v = 0;
     uam_device_ops_of(u)->read(u, 5, 1, &v);
     CHECK(!(v & 1), "held: nothing delivered when the UART attaches");
@@ -240,6 +243,7 @@ static void test_console_after_prompt(void)
     uam_chardev_hold(cd, true);
     uam_machine *m = tm_new(&uam_isa_mips32be);
     uam_device *u = uam_uart16550_create(m, "uart", cd);
+    CHECK(tm_seal(m), "seal");
     uam_chardev_hold(cd, false);
     uint64_t v = 0;
     uam_device_ops_of(u)->read(u, 5, 1, &v);
@@ -334,6 +338,7 @@ static size_t restored_uart_input(uam_chardev *cd, const uam_snapshot *snap, boo
         uam_chardev_hold(cd, true);
     uam_world *w = uam_world_new();
     uam_machine *m = w && uam_board_find("rv32-ref")->build(w, &cfg) == UAM_OK
+                     && uam_world_seal(w) == UAM_OK
                      ? uam_world_machine(w, 0) : NULL;
     CHECK(m, "build rv32-ref");
     if (!m) {
@@ -360,6 +365,7 @@ static void test_console_snapshot(void)
     uam_board_config cfg = { .console = quiet };
     uam_world *w = uam_world_new();
     uam_machine *m = w && uam_board_find("rv32-ref")->build(w, &cfg) == UAM_OK
+                     && uam_world_seal(w) == UAM_OK
                      ? uam_world_machine(w, 0) : NULL;
     CHECK(m, "build rv32-ref");
     if (!m) {

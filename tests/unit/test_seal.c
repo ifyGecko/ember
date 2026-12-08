@@ -1,0 +1,605 @@
+/*
+ * test_seal.c - Sealing a world (uam/world.h): joins recorded and carried out at sealing in
+ * an order that does not depend on the order of the calls, fit (uam/brick.h) and the
+ * world's rules each refusing with a line that names both bricks, every refusal of one
+ * sealing reported, a refused world joining nothing, every placement of a hart and every
+ * join refused after sealing, a line's level reaching its sink at sealing, a device's
+ * clock, and the CPU model setters of every ISA that has one refused after sealing.
+ */
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <unistd.h>
+
+#include "test_machine.h"
+#include "uam/dev/clint.h"
+#include "uam/dev/plic.h"
+#include "uam/dev/uart16550.h"
+#include "uam/isa/arm.h"
+#include "uam/isa/avr.h"
+#include "uam/isa/avr32.h"
+#include "uam/isa/m6502.h"
+#include "uam/isa/mcs51.h"
+#include "uam/isa/mips32.h"
+#include "uam/isa/pic.h"
+#include "uam/isa/ppc.h"
+#include "uam/isa/riscv.h"
+#include "uam/isa/xtensa.h"
+#include "uam/isa/z80.h"
+#include "uam/snapshot.h"
+#include "uam/state.h"
+
+static int n_checks, n_failed;
+
+#define CHECK(cond, ...) do {                                              \
+        n_checks++;                                                        \
+        if (!(cond)) {                                                     \
+            n_failed++;                                                    \
+            fprintf(stderr, "FAIL %s:%d: ", __FILE__, __LINE__);           \
+            fprintf(stderr, __VA_ARGS__);                                  \
+            fputc('\n', stderr);                                           \
+        }                                                                  \
+    } while (0)
+
+/* ---- what the log said ---------------------------------------------------------------- */
+
+static FILE *log_file;
+static int   saved_stderr = -1;
+
+static void log_capture(void)
+{
+    fflush(stderr);
+    log_file = tmpfile();
+    saved_stderr = dup(2);
+    dup2(fileno(log_file), 2);
+}
+
+/* The text logged since log_capture (static buffer). */
+static const char *log_release(void)
+{
+    static char buf[8192];
+    fflush(stderr);
+    dup2(saved_stderr, 2);
+    close(saved_stderr);
+    rewind(log_file);
+    size_t n = fread(buf, 1, sizeof(buf) - 1, log_file);
+    buf[n] = 0;
+    fclose(log_file);
+    return buf;
+}
+
+/* The log has a line containing every one of the strings (NULL-terminated). */
+static bool has_line(const char *log, const char *const *parts)
+{
+    for (const char *line = log; line && *line;) {
+        const char *end = strchr(line, '\n');
+        size_t len = end ? (size_t)(end - line) : strlen(line);
+        bool all = true;
+        for (const char *const *p = parts; *p && all; p++) {
+            const char *hit = strstr(line, *p);
+            all = hit && hit + strlen(*p) <= line + len;
+        }
+        if (all)
+            return true;
+        line = end ? end + 1 : NULL;
+    }
+    return false;
+}
+#define HAS_LINE(log, ...) has_line((log), (const char *const[]){ __VA_ARGS__, NULL })
+
+static unsigned count_lines(const char *log, const char *part)
+{
+    unsigned n = 0;
+    for (const char *p = log; (p = strstr(p, part)); p += strlen(part))
+        n++;
+    return n;
+}
+
+/* ---- a probe device ------------------------------------------------------------------- */
+
+/* What happened, in order: "seal NAME;", "reset NAME;", "sink LEVEL;", "fit NAME;". */
+static char events[1024];
+
+static void note(const char *what, const char *name)
+{
+    size_t n = strlen(events);
+    snprintf(events + n, sizeof(events) - n, "%s %s;", what, name);
+}
+
+typedef struct probe {
+    uam_device  dev;
+    uam_signal  line;
+    uam_clock  *clock;      /* uam_device_clock at its seal op */
+    uint32_t    reg;
+    bool        refuse;     /* its fit op refuses, naming the first other device joined to it */
+} probe;
+
+static uam_status probe_read(uam_device *d, uint64_t off, unsigned size, uint64_t *v)
+{
+    (void)off, (void)size;
+    *v = ((probe *)d)->reg;
+    return UAM_OK;
+}
+
+static uam_status probe_write(uam_device *d, uint64_t off, unsigned size, uint64_t v)
+{
+    (void)off, (void)size;
+    ((probe *)d)->reg = (uint32_t)v;
+    return UAM_OK;
+}
+
+static void probe_seal(uam_brick *b)
+{
+    probe *p = (probe *)uam_device_of(b);
+    p->clock = uam_device_clock(&p->dev);
+    note("seal", b->name);
+}
+
+static void probe_reset(uam_brick *b, uam_reset_kind kind)
+{
+    (void)kind;
+    note("reset", b->name);
+}
+
+static void probe_save(uam_brick *b, uam_state_writer *w)
+{
+    uam_state_put_u32(w, ((probe *)uam_device_of(b))->reg);
+}
+
+static void probe_restore(uam_brick *b, uam_state_reader *r)
+{
+    ((probe *)uam_device_of(b))->reg = uam_state_get_u32(r);
+}
+
+static void probe_fit(uam_brick *b, uam_fit *f)
+{
+    probe *p = (probe *)uam_device_of(b);
+    note("fit", b->name);
+    if (!p->refuse)
+        return;
+    for (uam_brick *o = uam_fit_next(f, NULL, UAM_KIND_DEVICE); o; o = uam_fit_next(f, o, UAM_KIND_DEVICE))
+        if (o != b && uam_fit_joined(f, b, o)) {
+            uam_fit_refuse(f, b, o, "a probe refuses what it is joined to");
+            return;
+        }
+}
+
+static const uam_device_ops probe_ops = {
+    .brick = { .kind = UAM_KIND_DEVICE, .type = "test-probe", .fit = probe_fit, .seal = probe_seal,
+               .reset = probe_reset, .save = probe_save, .restore = probe_restore },
+    .read = probe_read, .write = probe_write,
+};
+
+/* A device with state but neither save nor restore, and one that is nondeterministic. */
+static const uam_device_ops nosave_ops = {
+    .brick = { .kind = UAM_KIND_DEVICE, .type = "test-nosave" },
+    .read = probe_read, .write = probe_write,
+};
+static const uam_device_ops wild_ops = {
+    .brick = { .kind = UAM_KIND_DEVICE, .type = "test-wild", .flags = UAM_BRICK_NONDETERMINISTIC
+                                                                      | UAM_BRICK_STATELESS },
+    .read = probe_read, .write = probe_write,
+};
+
+static probe *probe_new(uam_machine *m, const char *name)
+{
+    probe *p = uam_device_new(m, name, sizeof(*p), &probe_ops);
+    if (p)
+        uam_signal_init(&p->line);
+    return p;
+}
+
+/* A line's sink: the level it was given. */
+static int sunk[4] = { -1, -1, -1, -1 };
+
+static void sink(void *ctx, unsigned input, int level)
+{
+    (void)ctx;
+    char what[16];
+    snprintf(what, sizeof(what), "%d", level);
+    note("sink", what);
+    if (input < 4)
+        sunk[input] = level;
+}
+
+/* ---- the order of the calls ------------------------------------------------------------ */
+
+#define CLINT 0x02000000u
+#define PLIC  0x0C000000u
+#define UART  0x10000000u
+#define RAM   0x80000000u
+
+/* One machine: RAM, a CLINT, a PLIC and a UART, placed in one order; their joins recorded
+ * in the order `order` gives (0: maps first; 1: lines first, everything backwards). The
+ * snapshot's digest once sealed and run for a little. */
+static uint64_t digest_of(int order)
+{
+    uam_machine *m = tm_new(&uam_isa_rv32);
+    CHECK(m, "machine");
+    if (!m)
+        return 0;
+    uam_space *as = uam_machine_space(m);
+    uam_hart *h = uam_machine_hart(m, 0);
+    CHECK(uam_space_map_ram(as, "ram", RAM, 0x10000) == UAM_OK, "RAM");
+    uam_device *clint = uam_clint_create(m, "clint", 1);
+    uam_device *plic = uam_plic_create(m, "plic", 8, 2);
+    uam_device *uart = uam_uart16550_create(m, "uart0", NULL);
+    CHECK(clint && plic && uart, "the devices");
+    uam_machine_set_reset_pc(m, RAM);
+    uam_status st = UAM_OK;
+#define J(x) do { if (st == UAM_OK) st = (x); } while (0)
+    if (order == 0) {
+        J(uam_space_map_device(as, clint, CLINT, UAM_CLINT_SIZE, NULL));
+        J(uam_space_map_device(as, plic, PLIC, UAM_PLIC_SIZE, NULL));
+        J(uam_space_map_device(as, uart, UART, UAM_UART16550_SIZE, NULL));
+        J(uam_connect(clint, uam_clint_hart_msip_line(clint, 0), uam_cpu_irq_sink, h, 3));
+        J(uam_connect(clint, uam_clint_hart_mtip_line(clint, 0), uam_cpu_irq_sink, h, 7));
+        J(uam_connect(plic, uam_plic_context_line(plic, 0), uam_cpu_irq_sink, h, 11));
+        J(uam_connect(uart, uam_uart16550_irq_line(uart), uam_plic_input, plic, 1));
+    } else {
+        J(uam_connect(uart, uam_uart16550_irq_line(uart), uam_plic_input, plic, 1));
+        J(uam_connect(plic, uam_plic_context_line(plic, 0), uam_cpu_irq_sink, h, 11));
+        J(uam_connect(clint, uam_clint_hart_mtip_line(clint, 0), uam_cpu_irq_sink, h, 7));
+        J(uam_connect(clint, uam_clint_hart_msip_line(clint, 0), uam_cpu_irq_sink, h, 3));
+        J(uam_space_map_device(as, uart, UART, UAM_UART16550_SIZE, NULL));
+        J(uam_space_map_device(as, plic, PLIC, UAM_PLIC_SIZE, NULL));
+        J(uam_space_map_device(as, clint, CLINT, UAM_CLINT_SIZE, NULL));
+    }
+#undef J
+    CHECK(st == UAM_OK, "order %d: the joins recorded", order);
+    CHECK(!uam_space_region(as, "clint"), "order %d: no region before sealing", order);
+    CHECK(tm_seal(m), "order %d: sealed", order);
+    CHECK(uam_space_region(as, "clint") && uam_space_region(as, "plic")
+          && uam_space_region(as, "uart0"), "order %d: the regions, under the devices' names", order);
+    /* The guest raises the CLINT's software interrupt and arms its timer. */
+    uint64_t v = 0;
+    CHECK(uam_space_write(as, CLINT, 4, UAM_ACC_LE, 1) == UAM_OK
+          && uam_space_write(as, CLINT + 0x4000, 4, UAM_ACC_LE, 50) == UAM_OK
+          && uam_space_write(as, CLINT + 0x4004, 4, UAM_ACC_LE, 0) == UAM_OK
+          && uam_space_read(as, CLINT, 4, UAM_ACC_LE, &v) == UAM_OK && v == 1,
+          "order %d: the CLINT answers at its address", order);
+    uam_snapshot *s = NULL;
+    CHECK(uam_snapshot_take(m, &s) == UAM_OK && s, "order %d: snapshot", order);
+    uint64_t d = s ? uam_snapshot_digest(s) : 0;
+    uam_snapshot_free(s);
+    tm_free(m);
+    return d;
+}
+
+static void test_order(void)
+{
+    uint64_t a = digest_of(0), b = digest_of(1);
+    CHECK(a && a == b, "two orders of the same calls, one digest (%016llx, %016llx)",
+          (unsigned long long)a, (unsigned long long)b);
+}
+
+/* ---- the phases ------------------------------------------------------------------------ */
+
+static void test_phases(void)
+{
+    events[0] = 0;
+    uam_machine *m = tm_new(&uam_isa_rv32);
+    probe *a = probe_new(m, "a"), *b = probe_new(m, "b");
+    CHECK(a && b, "two probes");
+    uam_machine_set_reset_pc(m, RAM);
+    /* A level set before sealing: recorded, not delivered. */
+    uam_signal_set(&b->line, 1);
+    CHECK(uam_connect(&b->dev, &b->line, sink, NULL, 2) == UAM_OK, "b's line recorded");
+    CHECK(uam_connect(&a->dev, &a->line, sink, NULL, 1) == UAM_OK, "a's line recorded");
+    CHECK(uam_space_map_device(uam_machine_space(m), &b->dev, 0x1000, 0x100, NULL) == UAM_OK, "b mapped");
+    CHECK(sunk[2] == -1 && sunk[1] == -1 && !strstr(events, "sink"), "no level reached a sink before sealing");
+    CHECK(!uam_device_clock(&a->dev), "no clock before sealing");
+    CHECK(!strstr(events, "reset") && !strstr(events, "seal"), "nothing reset or sealed: %s", events);
+    CHECK(!uam_world_sealed(uam_machine_world(m)), "not sealed");
+    CHECK(tm_seal(m), "sealed");
+    CHECK(uam_world_sealed(uam_machine_world(m)), "sealed, it says");
+    CHECK(sunk[2] == 1 && sunk[1] == 0, "the levels at sealing: b's 1, a's 0 (%d, %d)", sunk[2], sunk[1]);
+    /* Fit in the order placed, the lines in the order recorded, the seal ops in the order
+     * placed, then the one reset. */
+    CHECK(!strcmp(events, "fit a;fit b;sink 1;sink 0;seal a;seal b;reset a;reset b;"),
+          "the phases in order: %s", events);
+    CHECK(uam_machine_cpu(m, 0)->pc == RAM, "reset at the reset address");
+    CHECK(a->clock == uam_machine_clock(m) && uam_device_clock(&a->dev) == uam_machine_clock(m),
+          "a device's clock is its machine's");
+    uint64_t v = 0;
+    a->reg = 0;
+    b->reg = 0x55;
+    CHECK(uam_space_read(uam_machine_space(m), 0x1000, 4, UAM_ACC_LE, &v) == UAM_OK && v == 0x55,
+          "b answers at its address");
+    tm_free(m);
+
+    /* A device's clock set to its machine's: the same. */
+    m = tm_new(&uam_isa_rv32);
+    a = probe_new(m, "a");
+    CHECK(uam_device_set_clock(&a->dev, uam_machine_clock(m)) == UAM_OK, "a's clock set");
+    CHECK(tm_seal(m) && a->clock == uam_machine_clock(m), "a's clock, set");
+    tm_free(m);
+}
+
+/* ---- fit ------------------------------------------------------------------------------ */
+
+/* Seal w, expecting a refusal; the log. */
+static const char *seal_refused(uam_world *w, const char *what)
+{
+    log_capture();
+    uam_status st = uam_world_seal(w);
+    const char *log = log_release();
+    CHECK(st == UAM_ERR_INVALID && !uam_world_sealed(w), "%s: refused (%s)", what, uam_status_str(st));
+    return log;
+}
+
+static void test_fit_rules(void)
+{
+    /* A brick's own fit op, with what it is joined to. */
+    uam_machine *m = tm_new(&uam_isa_rv32);
+    probe *a = probe_new(m, "a"), *b = probe_new(m, "b");
+    a->refuse = true;
+    CHECK(uam_connect(&a->dev, &a->line, sink, &b->dev, 0) == UAM_OK, "a's line to b");
+    const char *log = seal_refused(uam_machine_world(m), "a fit op");
+    CHECK(HAS_LINE(log, "fit:", "main/a (test-probe)", "main/b (test-probe)", "refuses"), "%s", log);
+    tm_free(m);
+
+    /* Snapshots: a device with state and no save/restore. */
+    m = tm_new(&uam_isa_rv32);
+    CHECK(uam_device_new(m, "plain", sizeof(probe), &nosave_ops), "a device without save");
+    log_capture();
+    uam_status st = uam_world_require(uam_machine_world(m), UAM_NEED_SNAPSHOT, "the test tool");
+    log = log_release();
+    CHECK(st == UAM_ERR_INVALID && HAS_LINE(log, "fit:", "main/plain (test-nosave)", "the test tool",
+                                            "save/restore"), "snapshot need, at once: %s", log);
+    CHECK(uam_world_fit_error(uam_machine_world(m))
+          && strstr(uam_world_fit_error(uam_machine_world(m)), "main/plain"), "the fit error kept");
+    log = seal_refused(uam_machine_world(m), "a snapshot need, at sealing");
+    CHECK(HAS_LINE(log, "fit:", "main/plain (test-nosave)", "the test tool"), "%s", log);
+    tm_free(m);
+
+    /* Fuzzing: an unrestorable store. */
+    m = tm_new(&uam_isa_rv32);
+    uam_machine_note_unrestorable(m, "a disk written in place", "give it a copy");
+    log_capture();
+    st = uam_world_require(uam_machine_world(m), UAM_NEED_RESTORABLE, "the test tool");
+    log = log_release();
+    CHECK(st == UAM_ERR_INVALID && HAS_LINE(log, "fit:", "main (machine)", "the test tool",
+                                            "a disk written in place", "give it a copy"),
+          "restorable need: %s", log);
+    tm_free(m);
+
+    /* Fuzzing: one machine. */
+    uam_world *w = uam_world_new();
+    uam_machine *x = uam_machine_new(w, "x"), *y = uam_machine_new(w, "y");
+    uam_machine_add_hart(x, "hart0", &uam_isa_rv32);
+    uam_machine_add_hart(y, "hart0", &uam_isa_rv32);
+    log_capture();
+    st = uam_world_require(w, UAM_NEED_ONE_MACHINE, "the test tool");
+    log = log_release();
+    CHECK(st == UAM_ERR_INVALID && HAS_LINE(log, "fit:", "x (machine)", "y (machine)", "the test tool",
+                                            "2 machines"), "one machine: %s", log);
+    uam_world_free(w);
+
+    /* Determinism. */
+    m = tm_new(&uam_isa_rv32);
+    CHECK(uam_device_new(m, "noise", sizeof(probe), &wild_ops), "a nondeterministic device");
+    log_capture();
+    st = uam_world_require(uam_machine_world(m), UAM_NEED_DETERMINISTIC | UAM_NEED_SNAPSHOT, "the test tool");
+    log = log_release();
+    CHECK(st == UAM_ERR_INVALID && HAS_LINE(log, "fit:", "main/noise (test-wild)", "the test tool",
+                                            "nondeterministic"), "deterministic need: %s", log);
+    CHECK(!strstr(log, "save/restore"), "a stateless device needs no save/restore: %s", log);
+    tm_free(m);
+
+    /* One ISA among a machine's harts. */
+    m = tm_new(&uam_isa_rv32);
+    CHECK(uam_machine_add_hart(m, "dsp", &uam_isa_mips32be), "another ISA's hart placed");
+    log = seal_refused(uam_machine_world(m), "two ISAs");
+    CHECK(HAS_LINE(log, "fit:", "main/dsp (", "main/hart0 (", "one ISA"), "%s", log);
+    tm_free(m);
+
+    /* A device's clock and space are its own machine's; overlapping maps. */
+    w = uam_world_new();
+    x = uam_machine_new(w, "x");
+    y = uam_machine_new(w, "y");
+    uam_machine_add_hart(x, "hart0", &uam_isa_rv32);
+    uam_machine_add_hart(y, "hart0", &uam_isa_rv32);
+    probe *p = probe_new(x, "p"), *q = probe_new(x, "q");
+    CHECK(uam_device_set_clock(&p->dev, uam_machine_clock(y)) == UAM_OK, "another machine's clock, recorded");
+    log = seal_refused(w, "another machine's clock");
+    CHECK(HAS_LINE(log, "fit:", "x/p (test-probe)", "y/clock (", "own machine"), "%s", log);
+    uam_world_free(w);
+
+    w = uam_world_new();
+    x = uam_machine_new(w, "x");
+    y = uam_machine_new(w, "y");
+    uam_machine_add_hart(x, "hart0", &uam_isa_rv32);
+    uam_machine_add_hart(y, "hart0", &uam_isa_rv32);
+    p = probe_new(x, "p");
+    CHECK(uam_space_map_device(uam_machine_space(y), &p->dev, 0x1000, 0x100, NULL) == UAM_OK,
+          "mapped in another machine, recorded");
+    log = seal_refused(w, "another machine's space");
+    CHECK(HAS_LINE(log, "fit:", "x/p (test-probe)", "y/", "own machine"), "%s", log);
+    uam_world_free(w);
+
+    m = tm_new(&uam_isa_rv32);
+    p = probe_new(m, "p");
+    q = probe_new(m, "q");
+    probe *r = probe_new(m, "r");
+    uam_space *as = uam_machine_space(m);
+    CHECK(uam_space_map_ram(as, "ram", 0x8000, 0x1000) == UAM_OK, "RAM");
+    CHECK(uam_space_map_device(as, &p->dev, 0x1000, 0x100, NULL) == UAM_OK
+          && uam_space_map_device(as, &q->dev, 0x1080, 0x100, NULL) == UAM_OK
+          && uam_space_map_device(as, &r->dev, 0x8800, 0x100, NULL) == UAM_OK
+          && uam_space_map_device(as, &r->dev, 0x1080, 0x80, &(uam_map_attrs){ .prio = 1 }) == UAM_OK,
+          "overlaps recorded");
+    log = seal_refused(uam_machine_world(m), "overlaps");
+    CHECK(HAS_LINE(log, "fit:", "main/q (test-probe)", "main/p (test-probe)", "overlapping"), "%s", log);
+    CHECK(HAS_LINE(log, "fit:", "main/r (test-probe)", "ram", "overlapping"), "against RAM: %s", log);
+    CHECK(count_lines(log, "fit:") == 2, "a higher priority overlaps freely: %s", log);
+    tm_free(m);
+}
+
+/* Several refusals, all reported; a refused world joined nothing, ran nothing, and takes
+ * nothing more. */
+static void test_refused(void)
+{
+    events[0] = 0;
+    sunk[0] = -1;
+    uam_machine *m = tm_new(&uam_isa_rv32);
+    probe *a = probe_new(m, "a"), *b = probe_new(m, "b");
+    CHECK(uam_device_new(m, "plain", sizeof(probe), &nosave_ops), "a device without save");
+    CHECK(uam_machine_add_hart(m, "dsp", &uam_isa_mips32be), "another ISA");
+    uam_space *as = uam_machine_space(m);
+    uam_signal_set(&a->line, 1);
+    CHECK(uam_connect(&a->dev, &a->line, sink, NULL, 0) == UAM_OK
+          && uam_space_map_device(as, &a->dev, 0x1000, 0x100, NULL) == UAM_OK
+          && uam_space_map_device(as, &b->dev, 0x1000, 0x100, NULL) == UAM_OK, "recorded");
+    log_capture();
+    uam_status need = uam_world_require(uam_machine_world(m), UAM_NEED_SNAPSHOT, "the test tool");
+    log_release();
+    CHECK(need != UAM_OK, "the need refused at once too");
+    const char *log = seal_refused(uam_machine_world(m), "three rules broken");
+    CHECK(HAS_LINE(log, "fit:", "main/dsp (") && HAS_LINE(log, "fit:", "main/b (", "main/a (")
+          && HAS_LINE(log, "fit:", "main/plain (", "the test tool"), "each reported: %s", log);
+    CHECK(strstr(log, "3 refusals"), "counted: %s", log);
+    CHECK(!uam_space_region(as, "a") && !uam_space_region(as, "b"), "no region added");
+    CHECK(sunk[0] == -1, "no line connected");
+    CHECK(!strstr(events, "seal") && !strstr(events, "reset"), "no seal op, no reset: %s", events);
+    CHECK(!uam_device_clock(&a->dev), "no clock");
+
+    log_capture();
+    uam_status st = uam_space_map_device(as, &b->dev, 0x2000, 0x100, NULL);
+    log = log_release();
+    CHECK(st == UAM_ERR_SEALED && strstr(log, "mapping b") && strstr(log, "sealing failed"),
+          "a join after a refused sealing: %s", log);
+    log_capture();
+    st = uam_world_seal(uam_machine_world(m));
+    log = log_release();
+    CHECK(st == UAM_ERR_INVALID && strstr(log, "sealing failed"), "sealed again: %s", log);
+    tm_free(m);
+}
+
+/* ---- after sealing ------------------------------------------------------------------- */
+
+static void refused_after(uam_status st, const char *log, const char *what, const char *says)
+{
+    CHECK(st == UAM_ERR_SEALED, "%s after sealing: %s", what, uam_status_str(st));
+    CHECK(count_lines(log, "\n") == 1 && strstr(log, says) && strstr(log, "sealed"),
+          "%s: one line saying what was tried: %s", what, log);
+}
+
+static void test_after(void)
+{
+    uam_machine *m = tm_new(&uam_isa_rv32);
+    probe *a = probe_new(m, "a");
+    uam_space *as = uam_machine_space(m);
+    CHECK(tm_seal(m), "sealed");
+    uam_status st;
+    const char *log;
+
+    log_capture();
+    uam_hart *h = uam_machine_add_hart(m, "hart1", &uam_isa_rv32);
+    log = log_release();
+    refused_after(h ? UAM_OK : UAM_ERR_SEALED, log, "a hart", "hart1");
+    log_capture();
+    st = uam_machine_add_harts(m, &uam_isa_rv32, 2);
+    log = log_release();
+    refused_after(st, log, "harts", "hart");
+    log_capture();
+    st = uam_space_map_device(as, &a->dev, 0x1000, 0x100, NULL);
+    log = log_release();
+    refused_after(st, log, "a map", "mapping a at 0x1000");
+    log_capture();
+    st = uam_space_set_unmapped(as, &a->dev);
+    log = log_release();
+    refused_after(st, log, "the unmapped device", "unmapped device to a");
+    log_capture();
+    st = uam_connect(&a->dev, &a->line, sink, NULL, 0);
+    log = log_release();
+    refused_after(st, log, "a line", "connecting a line of a");
+    log_capture();
+    st = uam_device_set_clock(&a->dev, uam_machine_clock(m));
+    log = log_release();
+    refused_after(st, log, "a clock", "the clock of a");
+    log_capture();
+    uam_link_port *port = uam_machine_add_link_port(m, "eth0", "lan", 0);
+    log = log_release();
+    refused_after(port ? UAM_OK : UAM_ERR_SEALED, log, "a link port", "eth0");
+    log_capture();
+    st = uam_world_seal(uam_machine_world(m));
+    log = log_release();
+    refused_after(st, log, "sealing", "sealing the world");
+    CHECK(uam_machine_nharts(m) == 1 && !uam_space_region(as, "a"), "nothing placed or joined");
+    tm_free(m);
+}
+
+/* ---- CPU models: set before sealing, refused after, for every ISA with a setter ------- */
+
+#define CONFIGURE(fn, cfg) \
+    static uam_status cfg_##fn(uam_hart *h) { return fn(h, &(cfg)); }
+CONFIGURE(uam_mips_configure, uam_mips_ref)
+CONFIGURE(uam_arm_configure, uam_arm_ref)
+CONFIGURE(uam_ppc_configure, uam_ppc_booke_ref)
+CONFIGURE(uam_avr_configure, uam_avr_xm_ref)
+CONFIGURE(uam_avr32_configure, uam_avr32b_ref)
+CONFIGURE(uam_pic_configure, uam_pic18_ref)
+CONFIGURE(uam_mcs51_configure, uam_mcs51_8052_ref)
+CONFIGURE(uam_m6502_configure, uam_m6502_w65c02)
+CONFIGURE(uam_z80_configure, uam_z80_cmos_ref)
+CONFIGURE(uam_xtensa_configure, uam_xtensa_lx7)
+
+static void test_models(void)
+{
+    static const struct {
+        const uam_isa *isa;
+        uam_status   (*set)(uam_hart *);
+        const char    *setter;
+    } t[] = {
+        { &uam_isa_mips32be, cfg_uam_mips_configure,   "uam_mips_configure" },
+        { &uam_isa_arm,      cfg_uam_arm_configure,    "uam_arm_configure" },
+        { &uam_isa_armeb,    cfg_uam_arm_configure,    "uam_arm_configure" },
+        { &uam_isa_ppc32,    cfg_uam_ppc_configure,    "uam_ppc_configure" },
+        { &uam_isa_avr,      cfg_uam_avr_configure,    "uam_avr_configure" },
+        { &uam_isa_avr32,    cfg_uam_avr32_configure,  "uam_avr32_configure" },
+        { &uam_isa_pic,      cfg_uam_pic_configure,    "uam_pic_configure" },
+        { &uam_isa_mcs51,    cfg_uam_mcs51_configure,  "uam_mcs51_configure" },
+        { &uam_isa_m6502,    cfg_uam_m6502_configure,  "uam_m6502_configure" },
+        { &uam_isa_z80,      cfg_uam_z80_configure,    "uam_z80_configure" },
+        { &uam_isa_xtensa,   cfg_uam_xtensa_configure, "uam_xtensa_configure" },
+    };
+    for (size_t i = 0; i < UAM_ARRAY_LEN(t); i++) {
+        uam_machine *m = tm_new(t[i].isa);
+        CHECK(m, "%s machine", t[i].isa->name);
+        if (!m)
+            continue;
+        uam_hart *h = uam_machine_hart(m, 0);
+        CHECK(t[i].set(h) == UAM_OK, "%s: a model set before sealing", t[i].isa->name);
+        CHECK(t[i].set(h) == UAM_OK, "%s: and set again", t[i].isa->name);
+        CHECK(tm_seal(m), "%s: sealed", t[i].isa->name);
+        log_capture();
+        uam_status st = t[i].set(h);
+        const char *log = log_release();
+        CHECK(st == UAM_ERR_SEALED && HAS_LINE(log, "fit:", "main/hart0 (", t[i].setter, "before sealing"),
+              "%s: a model after sealing refused, naming the hart and the setter (%s): %s",
+              t[i].isa->name, uam_status_str(st), log);
+        tm_free(m);
+    }
+    /* The Z80's I/O decode is part of its model too. */
+    uam_machine *m = tm_new(&uam_isa_z80);
+    CHECK(uam_z80_set_io_decode(uam_machine_hart(m, 0), 0xFF) == UAM_OK, "Z80 I/O decode before sealing");
+    CHECK(tm_seal(m), "sealed");
+    log_capture();
+    uam_status st = uam_z80_set_io_decode(uam_machine_hart(m, 0), 0xFFFF);
+    const char *log = log_release();
+    CHECK(st == UAM_ERR_SEALED && strstr(log, "uam_z80_set_io_decode"), "after: %s", log);
+    tm_free(m);
+}
+
+int main(void)
+{
+    test_order();
+    test_phases();
+    test_fit_rules();
+    test_refused();
+    test_after();
+    test_models();
+    printf("test_seal: %d checks, %d failed\n", n_checks, n_failed);
+    return n_failed ? 1 : 0;
+}

@@ -140,8 +140,9 @@ uam_status uam_space_map_rom(uam_space *s, const char *name, uint64_t base, uint
     return uam_bus_map_rom(s->bus, name, base, size, data, len);
 }
 
-uam_status uam_space_map_device(uam_space *s, const char *name, uint64_t base, uint64_t size,
-                                uam_device *dev)
+/* TEMPORARY (stage 4b): the immediate forms (space.h). */
+uam_status uam_space_map_device_named(uam_space *s, const char *name, uint64_t base,
+                                      uint64_t size, uam_device *dev)
 {
     return uam_bus_map_mmio(s->bus, name, base, size, dev);
 }
@@ -165,8 +166,6 @@ uam_status uam_space_map_alias(uam_space *s, const char *name, uint64_t base, ui
 {
     return uam_bus_map_alias(s->bus, name, base, size, target, offset, attrs);
 }
-
-void uam_space_set_unmapped(uam_space *s, uam_device *dev) { uam_bus_set_unmapped(s->bus, dev); }
 
 uam_region *uam_space_region(uam_space *s, const char *name) { return uam_bus_region(s->bus, name); }
 unsigned uam_space_nregions(const uam_space *s)              { return s->bus->n_regions; }
