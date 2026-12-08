@@ -21,6 +21,9 @@
  * The timers' flags stay set until the program clears them (STATUS), as a 6502
  * peripheral's do: the core does not acknowledge interrupts. A 6502 has one
  * processor: -o cpus is 1.
+ *
+ * The board places and records; the caller seals the world, which maps the devices,
+ * connects the lines and resets the machine (uam/world.h).
  */
 #include "uam/boards.h"
 #include <stdlib.h>
@@ -102,15 +105,18 @@ static uam_status m6502_ref_build(uam_world *w, const uam_board_config *cfg)
     uam_device *timer1 = uam_gptimer_create(m, "timer1");
     if (!uart || !test || !timer0 || !timer1)
         return UAM_ERR_INVALID;
-    if ((st = uam_space_map_device(space, "uart0", IO_BASE, 8, uart)) != UAM_OK
-        || (st = uam_space_map_device(space, "test", IO_BASE + 0x10, 0x10, test)) != UAM_OK
-        || (st = uam_space_map_device(space, "timer0", IO_BASE + 0x20, UAM_GPTIMER_SIZE, timer0)) != UAM_OK
-        || (st = uam_space_map_device(space, "timer1", IO_BASE + 0x30, UAM_GPTIMER_SIZE, timer1)) != UAM_OK)
+    uam_hart *hart = uam_machine_hart(m, 0);
+    if ((st = uam_space_map_device(space, uart, IO_BASE, 8, NULL)) != UAM_OK
+        || (st = uam_space_map_device(space, test, IO_BASE + 0x10, 0x10, NULL)) != UAM_OK
+        || (st = uam_space_map_device(space, timer0, IO_BASE + 0x20, UAM_GPTIMER_SIZE, NULL)) != UAM_OK
+        || (st = uam_space_map_device(space, timer1, IO_BASE + 0x30, UAM_GPTIMER_SIZE, NULL)) != UAM_OK
+        || (st = uam_connect(uart, uam_uart16550_irq_line(uart), uam_cpu_irq_sink, hart,
+                             UART_LINE)) != UAM_OK
+        || (st = uam_connect(timer0, uam_gptimer_irq(timer0), uam_cpu_irq_sink, hart,
+                             TIMER_LINE)) != UAM_OK
+        || (st = uam_connect(timer1, uam_gptimer_irq(timer1), uam_cpu_irq_sink, hart,
+                             UAM_M6502_LINE_NMI)) != UAM_OK)
         return st;
-
-    uam_signal_connect(uam_uart16550_irq_line(uart), uam_cpu_irq_sink, uam_machine_hart(m, 0), UART_LINE);
-    uam_signal_connect(uam_gptimer_irq(timer0), uam_cpu_irq_sink, uam_machine_hart(m, 0), TIMER_LINE);
-    uam_signal_connect(uam_gptimer_irq(timer1), uam_cpu_irq_sink, uam_machine_hart(m, 0), UAM_M6502_LINE_NMI);
     if ((st = uam_board_add_uart_input(m, "uart0", uart)) != UAM_OK)
         return st;
 
@@ -120,10 +126,8 @@ static uam_status m6502_ref_build(uam_world *w, const uam_board_config *cfg)
                                                                      : UAM_UNKNOWN_POLICY_ZERO);
         if (!um)
             return UAM_ERR_INVALID;
-        uam_space_set_unmapped(space, um);
+        return uam_space_set_unmapped(space, um);
     }
-
-    uam_machine_reset(m, uam_machine_reset_pc(m));
     return UAM_OK;
 }
 
