@@ -74,7 +74,7 @@ static uam_status attach(uam_machine *m, uam_device *dev, uint64_t base, uint64_
 {
     if (!dev)
         return UAM_ERR_INVALID;
-    return uam_space_map_device(uam_machine_space(m), uam_brick_name(&dev->brick), base, size, dev);
+    return uam_space_map_device(uam_machine_space(m), dev, base, size, NULL);
 }
 
 static uam_status map_windows(uam_machine *m)
@@ -83,8 +83,8 @@ static uam_status map_windows(uam_machine *m)
         uam_device *u = uam_unimp_create(m, w->name, w->base);
         if (!u)
             return UAM_ERR_INVALID;
-        uam_status st = uam_space_map_device_ex(uam_machine_space(m), w->name, w->base, w->size, u,
-                                     &(uam_map_attrs){ .prio = UAM_PRIO_BACKGROUND });
+        uam_status st = uam_space_map_device(uam_machine_space(m), u, w->base, w->size,
+                                             &(uam_map_attrs){ .prio = UAM_PRIO_BACKGROUND });
         if (st != UAM_OK)
             return st;
     }
@@ -177,8 +177,8 @@ static uam_status build(uam_world *w, const uam_board_config *cfg)
     uam_device *uart1 = reg_stride_create(m, "uart1", u16, 2);
     if (!uart1)
         return UAM_ERR_INVALID;
-    if ((st = uam_space_map_device_ex(space, "uart1", 0x18020000, 8 << 2, uart1,
-                                      &(uam_map_attrs){ .endian = UAM_ACC_BE })) != UAM_OK)
+    if ((st = uam_space_map_device(space, uart1, 0x18020000, 8 << 2,
+                                   &(uam_map_attrs){ .endian = UAM_ACC_BE })) != UAM_OK)
         return st;
     uam_device *uart = soc_uart_create(m, "uart0", con_soc ? cfg->console : NULL);
     uam_device *timer = soc_timer_create(m, "timer", 4);
@@ -201,10 +201,14 @@ static uam_status build(uam_world *w, const uam_board_config *cfg)
         return st;
     nor_flash_set_region(fl, flash);
     memset(uam_space_romd_backing(flash), 0xFF, 0x10000);  /* erased chip (no --image flash=) */
-    uam_signal_connect(soc_timer_irq_line(timer), soc_intc_input, intc, 3);
-    if (!uam_board_config_option(cfg, "noirq"))      /* -o noirq=1: the deadlock test */
-        uam_signal_connect(soc_intc_output(intc), uam_cpu_irq_sink, uam_machine_hart(m, 0), UAM_MIPS_IRQ_HW0);
-    uam_signal_connect(soc_reset_line(rst), uam_machine_reset_sink, m, UAM_RESET_SYSTEM);
+    if ((st = uam_connect(timer, soc_timer_irq_line(timer), soc_intc_input, intc, 3)) != UAM_OK)
+        return st;
+    if (!uam_board_config_option(cfg, "noirq")       /* -o noirq=1: the deadlock test */
+        && (st = uam_connect(intc, soc_intc_output(intc), uam_cpu_irq_sink, uam_machine_hart(m, 0),
+                             UAM_MIPS_IRQ_HW0)) != UAM_OK)
+        return st;
+    if ((st = uam_connect(rst, soc_reset_line(rst), uam_machine_reset_sink, m, UAM_RESET_SYSTEM)) != UAM_OK)
+        return st;
 
     /* Addresses no window covers: fault (default, like a bus error) or log (--unknown-mmio). */
     if (cfg->unknown_mmio != UAM_UNKNOWN_FAULT) {
@@ -213,9 +217,11 @@ static uam_status build(uam_world *w, const uam_board_config *cfg)
                                                                      : UAM_UNKNOWN_POLICY_ZERO);
         if (!um)
             return UAM_ERR_INVALID;
-        uam_space_set_unmapped(space, um);
+        if ((st = uam_space_set_unmapped(space, um)) != UAM_OK)
+            return st;
     }
 
+    /* The OS image, and where the processor starts: sealing resets the machine there. */
     uint64_t entry = BOARD_RESET_VEC;
     const char *os = uam_board_config_image(cfg, "os");
     if (os) {
@@ -229,7 +235,7 @@ static uam_status build(uam_world *w, const uam_board_config *cfg)
 
     if ((st = testbrd_hle_install(m, cfg)) != UAM_OK)
         return st;
-    uam_machine_reset(m, entry);
+    uam_machine_set_reset_pc(m, entry);
     return UAM_OK;
 }
 

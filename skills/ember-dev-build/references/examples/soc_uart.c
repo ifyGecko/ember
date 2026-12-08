@@ -101,6 +101,17 @@ static void uart_reset(uam_brick *brick, uam_reset_kind kind)
     update_irq(s);
 }
 
+static size_t uart_can_receive(void *ctx);
+static void   uart_receive(void *ctx, const uint8_t *buf, size_t len);
+
+/* Sealing: the console's input reaches the UART from then on (attaching delivers what the
+ * console holds already). */
+static void uart_seal(uam_brick *brick)
+{
+    soc_uart *s = to_uart(uam_device_of(brick));
+    uam_chardev_set_frontend(s->cd, uart_can_receive, uart_receive, s);
+}
+
 static void uart_destroy(uam_brick *brick)
 {
     uam_device *d = uam_device_of(brick);
@@ -146,6 +157,7 @@ static const uam_device_ops soc_uart_ops = {
     .brick = {
         .kind = UAM_KIND_DEVICE,
         .type = "soc-uart",
+        .seal = uart_seal,
         .reset = uart_reset,
         .destroy = uart_destroy,
         .save = uart_save,        /* snapshots (uam/state.h); or .flags = UAM_BRICK_STATELESS */
@@ -179,7 +191,6 @@ uam_device *soc_uart_create(uam_machine *m, const char *name, uam_chardev *cd)
         return NULL;
     s->cd = cd;
     uam_signal_init(&s->irq);
-    uam_chardev_set_frontend(cd, uart_can_receive, uart_receive, s);
     return &s->dev;
 }
 

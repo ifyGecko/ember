@@ -22,7 +22,8 @@
 #define GLOBALS  0x30u            /* 0x00-0x2F are global, the rest per logical device */
 
 typedef struct sio_ldn {
-    uam_region *io;               /* NULL: no function behind this logical device */
+    uam_device *fn;               /* NULL: no function behind this logical device */
+    uam_region *io;               /* fn's region, from sealing on */
     uint8_t     reset_regs[0x100 - GLOBALS];
 } sio_ldn;
 
@@ -169,9 +170,18 @@ static void sio_restore(uam_brick *brick, uam_state_reader *r)
         update_decode(s, n);                       /* the decode follows the registers */
 }
 
+/* The functions' regions exist once the world's mappings are made: look them up. */
+static void sio_seal(uam_brick *brick)
+{
+    superio *s = to_sio(uam_device_of(brick));
+    for (unsigned n = 0; n < SUPERIO_MAX_LDN; n++)
+        if (s->ldn[n].fn)
+            s->ldn[n].io = uam_space_region(s->sys, uam_brick_name(&s->ldn[n].fn->brick));
+}
+
 static const uam_device_ops sio_ops = {
-    .brick = { .kind = UAM_KIND_DEVICE, .type = "superio", .reset = sio_reset, .save = sio_save,
-               .restore = sio_restore },
+    .brick = { .kind = UAM_KIND_DEVICE, .type = "superio", .seal = sio_seal, .reset = sio_reset,
+               .save = sio_save, .restore = sio_restore },
     .impl_min = 1, .impl_max = 1, .read = sio_read, .write = sio_write,
 };
 
@@ -189,23 +199,20 @@ uam_device *superio_create(uam_machine *m, const char *name, const superio_confi
     s->cfg = *cfg;
     s->sys = sys;
     s->io_base = io_base;
-    global_defaults(s);
     return &s->dev;
 }
 
-uam_status superio_add_ldn(uam_device *d, unsigned ldn, uam_region *io, uint16_t reset_base,
+uam_status superio_add_ldn(uam_device *d, unsigned ldn, uam_device *fn, uint16_t reset_base,
                            uint8_t reset_irq, bool active)
 {
     superio *s = to_sio(d);
-    if (ldn >= SUPERIO_MAX_LDN || !io)
+    if (ldn >= SUPERIO_MAX_LDN || !fn)
         return UAM_ERR_INVALID;
     sio_ldn *l = &s->ldn[ldn];
-    l->io = io;
+    l->fn = fn;
     l->reset_regs[R_ACT - GLOBALS] = active;
     l->reset_regs[R_BASE - GLOBALS] = (uint8_t)(reset_base >> 8);
     l->reset_regs[R_BASE + 1 - GLOBALS] = (uint8_t)reset_base;
     l->reset_regs[R_IRQ - GLOBALS] = reset_irq;
-    memcpy(s->regs[ldn], l->reset_regs, sizeof(s->regs[ldn]));
-    update_decode(s, ldn);
     return UAM_OK;
 }

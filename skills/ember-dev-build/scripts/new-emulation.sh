@@ -95,7 +95,7 @@ UNKNOWN_DEFAULT="zero"   # run.sh: unclaimed addresses read 0 and are logged
 INCLUDES=""; HELPERS=""; CPU_MODEL=""; MEMORY=""; PLATFORM=""; DEFAULT_WINDOWS=""
 MEM_NOTE=""; MEM_DEFINES=""; DEVICE_NOTE=""; MAX_CPUS=8; GDB_ENDIAN=little
 RAM_MAP='    st = uam_space_map_ram(uam_machine_space(m), "ram", BOARD_RAM_BASE, cfg->ram_size ? cfg->ram_size : BOARD_RAM_SIZE);'
-irq_cpu() { IRQ_CONNECT="uam_signal_connect(soc_uart_irq_line(uart), uam_cpu_irq_sink, uam_machine_hart(m, 0), $1);${2:+
+irq_cpu() { IRQ_CONNECT="uam_connect(uart, soc_uart_irq_line(uart), uam_cpu_irq_sink, uam_machine_hart(m, 0), $1);${2:+
      *       ($2)}"; }
 model_of() {  # default, allowed...: validate --model
     local def="$1"; shift
@@ -285,7 +285,7 @@ static void watchdog_reset(void *ctx, uam_hart *hart, unsigned kind)
             IMAGE_BASE="${IMAGE_BASE:-0x80000000}"; RESET_VEC="${RESET_VEC:-0x80000000}"
         fi
         ENTRY="${ENTRY:-$RESET_VEC}"
-        IRQ_CONNECT="uam_signal_connect(soc_uart_irq_line(uart), uam_avr32_intc_input, intc, 1 * 32);
+        IRQ_CONNECT="uam_connect(uart, soc_uart_irq_line(uart), uam_avr32_intc_input, intc, 1 * 32);
      *       (group 1, line 0)"
         MEM_DEFINES="#define BOARD_CODE_BASE  UINT64_C($code)  /* code memory: the reset address */
 #define BOARD_CODE_SIZE  UINT64_C(0x800000)
@@ -307,13 +307,16 @@ static void watchdog_reset(void *ctx, uam_hart *hart, unsigned kind)
         PLATFORM='    /* The interrupt controller every AVR32 board has (uam/dev/avr32_intc.h: request line l
      * of group g is input g * 32 + l; IPRg gives each group a level and an autovector). It
      * drives INT0..INT3 and answers the autovector; the COUNT/COMPARE request is an output
-     * of the processor, routed to it (group 0, line 0, as on avr32-ref). Base: RECON. */
+     * of the processor, routed to it (group 0, line 0, as on avr32-ref). A line of the
+     * processor itself is connected at once; uam_connect records the lines of devices.
+     * Base: RECON. */
     uam_device *intc = uam_avr32_intc_create(m, "intc", 32);
     if ((st = attach(m, intc, BOARD_INTC_BASE, UAM_AVR32_INTC_SIZE)) != UAM_OK)
         return st;
     for (unsigned l = 0; l < 4; l++)
-        uam_signal_connect(uam_avr32_intc_level_line(intc, l), uam_cpu_irq_sink, uam_machine_hart(m, 0),
-                           UAM_AVR32_IRQ_INT0 + l);
+        if ((st = uam_connect(intc, uam_avr32_intc_level_line(intc, l), uam_cpu_irq_sink,
+                              uam_machine_hart(m, 0), UAM_AVR32_IRQ_INT0 + l)) != UAM_OK)
+            return st;
     uam_avr32_set_autovector(uam_machine_hart(m, 0), uam_avr32_intc_autovector, intc);
     uam_signal_connect(uam_avr32_compare_line(uam_machine_hart(m, 0)), uam_avr32_intc_input, intc, 0);
 ';;
@@ -399,7 +402,7 @@ static void core_reset(void *ctx, uam_pic_reset_cause cause)
         esac
         RAM_BASE="${RAM_BASE:-0x0}"; RAM_SIZE="${RAM_SIZE:-$ram}"
         IMAGE_BASE="${IMAGE_BASE:-0xbfc00000}"; RESET_VEC="${RESET_VEC:-0xbfc00000}"; ENTRY="${ENTRY:-$RESET_VEC}"
-        IRQ_CONNECT="uam_signal_connect(soc_uart_irq_line(uart), uam_pic32_intc_input, intc, 3);
+        IRQ_CONNECT="uam_connect(uart, soc_uart_irq_line(uart), uam_pic32_intc_input, intc, 3);
      *       (source 3)"
         MEM_NOTE="
  * PIC32: kseg0 = physical + 0x80000000, kseg1 = physical + 0xA0000000 (fixed mapping or TLB)."
@@ -428,7 +431,8 @@ static void core_reset(void *ctx, uam_pic_reset_cause cause)
         PLATFORM="    /* The interrupt controller every PIC32 has (uam/dev/pic32_intc.h; layout and source
      * counts as pic32-ref's \"$MODEL\"): it presents its request to the core's external
      * interrupt controller interface (Config3.VEIC), so the core timer and the software
-     * interrupts are its sources 0-2, not Cause.IP bits. */
+     * interrupts are its sources 0-2, not Cause.IP bits. Lines of the processor itself are
+     * connected at once; uam_connect records the lines of devices. */
     const uam_pic32_intc_config intc_cfg = {
         .n_irqs = $nirq, .n_vectors = $nvec, .variable_offset = $vo, .srs_priority = $srs,
     };

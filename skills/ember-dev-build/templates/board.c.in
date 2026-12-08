@@ -1,7 +1,9 @@
 /*
  * @CNAME@_board.c - the "@BOARD@" board: creates its machine and harts, maps memory,
- * places the firmware, creates the devices in the machine and wires their lines. It implements no device:
- * each hardware component is its own file in emulation/.
+ * places the firmware, creates the devices in the machine and records their mappings and
+ * lines. It implements no device: each hardware component is its own file in emulation/.
+ * The runner seals the world after `build`: the devices are mapped, the lines connected
+ * and the machine reset at its reset pc then (uam/world.h).
  *
  * Addresses and evidence: RECON.md. Cite the iter-XX.md that introduced each change.
  * Local emulation for analysis; not part of ember.
@@ -67,7 +69,7 @@ static uam_status attach(uam_machine *m, uam_device *dev, uint64_t base, uint64_
 {
     if (!dev)
         return UAM_ERR_INVALID;
-    return uam_space_map_device(uam_machine_space(m), uam_brick_name(&dev->brick), base, size, dev);
+    return uam_space_map_device(uam_machine_space(m), dev, base, size, NULL);
 }
 
 static uam_status map_windows(uam_machine *m)
@@ -76,8 +78,8 @@ static uam_status map_windows(uam_machine *m)
         uam_device *u = uam_unimp_create(m, w->name, w->base);
         if (!u)
             return UAM_ERR_INVALID;
-        uam_status st = uam_space_map_device_ex(uam_machine_space(m), w->name, w->base, w->size, u,
-                                     &(uam_map_attrs){ .prio = UAM_PRIO_BACKGROUND });
+        uam_status st = uam_space_map_device(uam_machine_space(m), u, w->base, w->size,
+                                             &(uam_map_attrs){ .prio = UAM_PRIO_BACKGROUND });
         if (st != UAM_OK)
             return st;
     }
@@ -188,12 +190,11 @@ static uam_status build(uam_world *w, const uam_board_config *cfg)
                                                                      : UAM_UNKNOWN_POLICY_ZERO);
         if (!um)
             return UAM_ERR_INVALID;
-        uam_space_set_unmapped(uam_machine_space(m), um);
+        if ((st = uam_space_set_unmapped(uam_machine_space(m), um)) != UAM_OK)
+            return st;
     }
 
-    /* The reset state first: the loader translates image addresses as the processor does
-     * after a reset (configured CPU model, AVR32B segments, the Book E boot page). */
-    uam_machine_reset(m, BOARD_RESET_VEC);
+    /* The OS image, and where the processors start: sealing resets the machine there. */
     uint64_t entry = BOARD_RESET_VEC;
     const char *os = uam_board_config_image(cfg, "os");
     if (os) {
@@ -207,7 +208,7 @@ static uam_status build(uam_world *w, const uam_board_config *cfg)
     if (board_entry_regs[0].name && (st = uam_hart_add_pc_hook(uam_machine_hart(m, 0), entry, entry_hook, b)) != UAM_OK)
         return st;
 
-    uam_machine_reset(m, entry);
+    uam_machine_set_reset_pc(m, entry);
     return UAM_OK;
 }
 

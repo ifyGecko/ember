@@ -2,8 +2,9 @@
  * pcbrd_board.c - the "pcbrd" board: an x86-64 PC. It creates its machine and the
  * processors, maps RAM and the boot flash, creates ember's generic PC devices and the
  * platform's own chipset devices (one file each in emulation/) in the machine, and wires
- * their lines. It implements no
- * device. Bring-up guide: ember-dev-build references/pc-platform.md.
+ * records their mappings and lines. It implements no device. The runner seals the world
+ * after `build`: the devices are mapped, the lines connected and the machine reset at its
+ * reset pc then (uam/world.h). Bring-up guide: ember-dev-build references/pc-platform.md.
  *
  * Regression fixture for tests/run-tests.sh: the board new-emulation.sh --isa x86_64
  * generates, with the PC example devices of ember-dev-build (references/examples/pc) wired
@@ -144,7 +145,8 @@ struct board {
     uam_device  *lapic[BOARD_MAX_CPUS];
     board_cpu    pcpu[BOARD_MAX_CPUS];
     char         lapic_name[BOARD_MAX_CPUS][12];
-    uam_region  *lapic_region;
+    const char  *lapic_window;   /* the name of the device at the register page, */
+    uam_region  *lapic_region;   /* and its region, looked up when first moved */
     isa_irq      isa;
     char        *os_path;
     uam_device  *mch;
@@ -168,6 +170,8 @@ static bool board_wrmsr(void *ctx, uint32_t msr, uint64_t val)
     if (msr == 0x1B) {   /* IA32_APIC_BASE: move the register page, enable this APIC */
         bool en = (val >> 11) & 1, x2 = (val >> 10) & 1;
         uam_space *space = uam_machine_space(b->m);
+        if (!b->lapic_region)
+            b->lapic_region = uam_space_region(space, b->lapic_window);
         uam_space_region_move(space, b->lapic_region, val & 0xFFFFFFFFFF000ull);
         if (b->ncpu == 1)
             uam_space_region_enable(space, b->lapic_region, en && !x2);
@@ -239,10 +243,9 @@ static uam_status made(const uam_device *d)
     return d ? UAM_OK : UAM_ERR_INVALID;
 }
 
-static uam_status map_io(uam_machine *m, const char *name, uint64_t port, uint64_t size,
-                         uam_device *d)
+static uam_status map_io(uam_machine *m, uint64_t port, uint64_t size, uam_device *d)
 {
-    return uam_space_map_device(uam_machine_space(m), name, pio(port), size, d);
+    return uam_space_map_device(uam_machine_space(m), d, pio(port), size, NULL);
 }
 
 static uam_status map_windows(uam_machine *m)
@@ -251,8 +254,8 @@ static uam_status map_windows(uam_machine *m)
         uam_device *u = uam_unimp_create(m, w->name, w->base);
         uam_status st = made(u);
         if (st != UAM_OK ||
-            (st = uam_space_map_device_ex(uam_machine_space(m), w->name, w->base, w->size, u,
-                                          &(uam_map_attrs){ .prio = UAM_PRIO_BACKGROUND })) != UAM_OK)
+            (st = uam_space_map_device(uam_machine_space(m), u, w->base, w->size,
+                                       &(uam_map_attrs){ .prio = UAM_PRIO_BACKGROUND })) != UAM_OK)
             return st;
     }
     return UAM_OK;
@@ -430,11 +433,11 @@ static uam_status build(uam_world *w, const uam_board_config *cfg)
     if (high && (st = uam_space_map_ram(space, "ram-high", BOARD_HIGH_RAM_BASE, high)) != UAM_OK)
         return st;
 
-    /* the port space: catch-all first, real devices on top; then the MMIO catch-alls */
+    /* the port space: a catch-all under the real devices; then the MMIO catch-alls */
     uam_device *iowin = uam_unimp_create(m, "io", UAM_X86_PIO_BASE);
     if ((st = made(iowin)) != UAM_OK ||
-        (st = uam_space_map_device_ex(space, "io", UAM_X86_PIO_BASE, UAM_X86_PIO_SIZE, iowin,
-                                      &(uam_map_attrs){ .prio = UAM_PRIO_BACKGROUND })) != UAM_OK ||
+        (st = uam_space_map_device(space, iowin, UAM_X86_PIO_BASE, UAM_X86_PIO_SIZE,
+                                   &(uam_map_attrs){ .prio = UAM_PRIO_BACKGROUND })) != UAM_OK ||
         (st = map_windows(m)) != UAM_OK)
         return st;
     /* boot flash: CFI (OVMF), or the SPI controller's BIOS window (-o flash=spi) */
@@ -480,24 +483,30 @@ static uam_status build(uam_world *w, const uam_board_config *cfg)
         uam_lapic_set_eoi_hook(l, uam_ioapic_eoi, ioapic);
         uam_lapic_set_startup(l, uam_x86_sipi, hart);
         uam_lapic_set_tsc(l, uam_x86_read_tsc, hart);
-        uam_signal_connect(uam_lapic_intr_line(l), uam_cpu_irq_sink, hart, UAM_X86_IRQ_INTR);
-        uam_signal_connect(uam_lapic_nmi_line(l), uam_cpu_irq_sink, hart, UAM_X86_IRQ_NMI);
-        uam_signal_connect(uam_lapic_smi_line(l), uam_cpu_irq_sink, hart, UAM_X86_IRQ_SMI);
-        uam_signal_connect(uam_lapic_init_line(l), uam_cpu_irq_sink, hart, UAM_X86_IRQ_INIT);
+        if ((st = uam_connect(l, uam_lapic_intr_line(l), uam_cpu_irq_sink, hart,
+                              UAM_X86_IRQ_INTR)) != UAM_OK ||
+            (st = uam_connect(l, uam_lapic_nmi_line(l), uam_cpu_irq_sink, hart,
+                              UAM_X86_IRQ_NMI)) != UAM_OK ||
+            (st = uam_connect(l, uam_lapic_smi_line(l), uam_cpu_irq_sink, hart,
+                              UAM_X86_IRQ_SMI)) != UAM_OK ||
+            (st = uam_connect(l, uam_lapic_init_line(l), uam_cpu_irq_sink, hart,
+                              UAM_X86_IRQ_INIT)) != UAM_OK)
+            return st;
     }
     /* every processor sees its own APIC at the register page */
     uam_device *lwin = b->ncpu == 1 ? b->lapic[0]
                      : uam_lapic_window_create(m, "lapic-window", b->lapic, b->ncpu);
     if (b->ncpu > 1 && (st = made(lwin)) != UAM_OK)
         return st;
-    if ((st = map_io(m, "pic-master", 0x20, 2, uam_i8259_master(pic))) != UAM_OK ||
-        (st = map_io(m, "pic-slave", 0xA0, 2, uam_i8259_slave(pic))) != UAM_OK ||
-        (st = map_io(m, "elcr", 0x4D0, 2, uam_i8259_elcr(pic))) != UAM_OK ||
-        (st = uam_space_map_device(space, "lapic", BOARD_LAPIC_BASE, UAM_LAPIC_SIZE, lwin)) != UAM_OK ||
-        (st = uam_space_map_device(space, "ioapic", BOARD_IOAPIC_BASE, UAM_IOAPIC_SIZE, ioapic)) != UAM_OK)
+    if ((st = map_io(m, 0x20, 2, uam_i8259_master(pic))) != UAM_OK ||
+        (st = map_io(m, 0xA0, 2, uam_i8259_slave(pic))) != UAM_OK ||
+        (st = map_io(m, 0x4D0, 2, uam_i8259_elcr(pic))) != UAM_OK ||
+        (st = uam_space_map_device(space, lwin, BOARD_LAPIC_BASE, UAM_LAPIC_SIZE, NULL)) != UAM_OK ||
+        (st = uam_space_map_device(space, ioapic, BOARD_IOAPIC_BASE, UAM_IOAPIC_SIZE, NULL)) != UAM_OK)
         return st;
-    b->lapic_region = uam_space_region(space, "lapic");
-    uam_signal_connect(uam_i8259_intr_line(pic), uam_lapic_lint, b->lapic[0], 0);
+    b->lapic_window = uam_brick_name(&lwin->brick);
+    if ((st = uam_connect(pic, uam_i8259_intr_line(pic), uam_lapic_lint, b->lapic[0], 0)) != UAM_OK)
+        return st;
     uam_lapic_set_extint(b->lapic[0], pic_inta, pic);
     uam_ioapic_set_target(ioapic, uam_apic_bus_deliver, abus);
 
@@ -507,15 +516,16 @@ static uam_status build(uam_world *w, const uam_board_config *cfg)
     uam_device *hpet = uam_hpet_create(m, "hpet", BOARD_TICK_HZ);
     if ((st = made(pit)) != UAM_OK || (st = made(rtc)) != UAM_OK || (st = made(hpet)) != UAM_OK)
         return st;
-    if ((st = map_io(m, "pit", 0x40, 4, uam_i8254_ports(pit))) != UAM_OK ||
-        (st = map_io(m, "port61", 0x61, 1, uam_i8254_port61(pit))) != UAM_OK ||
-        (st = map_io(m, "rtc", 0x70, 2, uam_mc146818_bank0(rtc))) != UAM_OK ||
-        (st = map_io(m, "rtc-bank1", 0x72, 2, uam_mc146818_bank1(rtc))) != UAM_OK ||
-        (st = uam_space_map_device(space, "hpet", BOARD_HPET_BASE, UAM_HPET_SIZE, hpet)) != UAM_OK ||
+    if ((st = map_io(m, 0x40, 4, uam_i8254_ports(pit))) != UAM_OK ||
+        (st = map_io(m, 0x61, 1, uam_i8254_port61(pit))) != UAM_OK ||
+        (st = map_io(m, 0x70, 2, uam_mc146818_bank0(rtc))) != UAM_OK ||
+        (st = map_io(m, 0x72, 2, uam_mc146818_bank1(rtc))) != UAM_OK ||
+        (st = uam_space_map_device(space, hpet, BOARD_HPET_BASE, UAM_HPET_SIZE, NULL)) != UAM_OK ||
         (st = cmos_init(rtc, cfg, low)) != UAM_OK)
         return st;
-    uam_signal_connect(uam_i8254_irq_line(pit), isa_sink, isa, 0);
-    uam_signal_connect(uam_mc146818_irq_line(rtc), isa_sink, isa, 8);
+    if ((st = uam_connect(pit, uam_i8254_irq_line(pit), isa_sink, isa, 0)) != UAM_OK ||
+        (st = uam_connect(rtc, uam_mc146818_irq_line(rtc), isa_sink, isa, 8)) != UAM_OK)
+        return st;
     uam_hpet_set_sinks(hpet, uam_ioapic_input, ioapic, isa_sink, isa, (1u << UAM_IOAPIC_PINS) - 1);
 
     /* keyboard controller, COM1 (the console), POST codes, port 92h and the A20 gate */
@@ -529,27 +539,31 @@ static uam_status build(uam_world *w, const uam_board_config *cfg)
     if ((st = made(kbc)) != UAM_OK || (st = made(uart)) != UAM_OK || (st = made(post)) != UAM_OK ||
         (st = made(sysctl)) != UAM_OK || (st = made(a20)) != UAM_OK)
         return st;
-    if ((st = map_io(m, "kbc-data", 0x60, 1, uam_i8042_data(kbc))) != UAM_OK ||
-        (st = map_io(m, "kbc-cmd", 0x64, 1, uam_i8042_cmd(kbc))) != UAM_OK ||
-        (st = uam_space_map_device_ex(space, "com1", pio(0x3F8), 8, uart,
-                                      &(uam_map_attrs){ .disabled = sio_on })) != UAM_OK ||
-        (st = map_io(m, "post", 0x80, 1, post)) != UAM_OK ||
-        (st = map_io(m, "sysctl", 0x92, 1, sysctl)) != UAM_OK ||
+    if ((st = map_io(m, 0x60, 1, uam_i8042_data(kbc))) != UAM_OK ||
+        (st = map_io(m, 0x64, 1, uam_i8042_cmd(kbc))) != UAM_OK ||
+        (st = uam_space_map_device(space, uart, pio(0x3F8), 8,
+                                   &(uam_map_attrs){ .disabled = sio_on })) != UAM_OK ||
+        (st = map_io(m, 0x80, 1, post)) != UAM_OK ||
+        (st = map_io(m, 0x92, 1, sysctl)) != UAM_OK ||
         (st = uam_board_add_uart_input(m, "com1", uart)) != UAM_OK)
         return st;
-    uam_signal_connect(uam_i8042_kbd_irq(kbc), isa_sink, isa, 1);
-    uam_signal_connect(uam_i8042_aux_irq(kbc), isa_sink, isa, 12);
-    uam_signal_connect(uam_uart16550_irq_line(uart), isa_sink, isa, 4);
-    uam_signal_connect(uam_i8042_reset_line(kbc), uam_machine_reset_sink, m, UAM_RESET_SYSTEM);
-    uam_signal_connect(uam_pc_sysctl_reset_line(sysctl), uam_machine_reset_sink, m, UAM_RESET_SYSTEM);
-    uam_signal_connect(uam_i8042_a20_line(kbc), uam_a20_gate_input, a20, 0);
-    uam_signal_connect(uam_pc_sysctl_a20_line(sysctl), uam_a20_gate_input, a20, 1);
-    uam_signal_connect(uam_a20_gate_a20m_line(a20), a20m_all, b, 0);
+    if ((st = uam_connect(kbc, uam_i8042_kbd_irq(kbc), isa_sink, isa, 1)) != UAM_OK ||
+        (st = uam_connect(kbc, uam_i8042_aux_irq(kbc), isa_sink, isa, 12)) != UAM_OK ||
+        (st = uam_connect(uart, uam_uart16550_irq_line(uart), isa_sink, isa, 4)) != UAM_OK ||
+        (st = uam_connect(kbc, uam_i8042_reset_line(kbc), uam_machine_reset_sink, m,
+                          UAM_RESET_SYSTEM)) != UAM_OK ||
+        (st = uam_connect(sysctl, uam_pc_sysctl_reset_line(sysctl), uam_machine_reset_sink, m,
+                          UAM_RESET_SYSTEM)) != UAM_OK ||
+        (st = uam_connect(kbc, uam_i8042_a20_line(kbc), uam_a20_gate_input, a20, 0)) != UAM_OK ||
+        (st = uam_connect(sysctl, uam_pc_sysctl_a20_line(sysctl), uam_a20_gate_input, a20,
+                          1)) != UAM_OK ||
+        (st = uam_connect(a20, uam_a20_gate_a20m_line(a20), a20m_all, b, 0)) != UAM_OK)
+        return st;
     const char *dc = uam_board_config_option(cfg, "debugcon");
     if (dc) {
         uam_device *con = uam_debugcon_create(m, "debugcon", cfg->console, 0xFF);
         if ((st = made(con)) != UAM_OK ||
-            (st = map_io(m, "debugcon", strtoull(dc, NULL, 0) & 0xFFFF, 1, con)) != UAM_OK)
+            (st = map_io(m, strtoull(dc, NULL, 0) & 0xFFFF, 1, con)) != UAM_OK)
             return st;
     }
 
@@ -557,7 +571,7 @@ static uam_status build(uam_world *w, const uam_board_config *cfg)
     uam_pci_bus *pci = uam_pci_bus_create(m, "pci", space, UAM_X86_PIO_BASE);
     if (!pci)
         return UAM_ERR_INVALID;
-    if ((st = map_io(m, "pci-cfg", 0xCF8, 8, uam_pci_cam(pci))) != UAM_OK)
+    if ((st = map_io(m, 0xCF8, 8, uam_pci_cam(pci))) != UAM_OK)
         return st;
     uam_pci_set_intx_router(pci, pci_intx, ioapic);
     uam_pci_set_msi_sink(pci, uam_apic_bus_msi, abus);
@@ -571,16 +585,18 @@ static uam_status build(uam_world *w, const uam_board_config *cfg)
     uam_device *mch = q35_mch_create(m, "mch", &mc);
     uam_device *lpc = ich9_lpc_create(m, "lpc", pci, space, BOARD_TICK_HZ, UAM_X86_PIO_BASE);
     if ((st = made(mch)) != UAM_OK || (st = made(lpc)) != UAM_OK ||
-        (st = map_io(m, "apm", 0xB2, 2, ich9_apm(lpc))) != UAM_OK)
+        (st = map_io(m, 0xB2, 2, ich9_apm(lpc))) != UAM_OK)
         return st;
     b->mch = mch;
     uam_pci_cam_passthrough(pci, ich9_reset_control(lpc));      /* RST_CNT at 0xCF9 */
     uam_pci_set_intx_router(pci, ich9_pci_intx, lpc);           /* replaces the swizzle */
     ich9_set_irq_targets(lpc, uam_i8259_input, pic, uam_ioapic_input, ioapic);
     ich9_set_poweroff(lpc, power_off, m);
-    uam_signal_connect(ich9_smi_line(lpc), smi_all, b, 0);
-    uam_signal_connect(ich9_sci_line(lpc), isa_sink, isa, 9);
-    uam_signal_connect(ich9_reset_line(lpc), uam_machine_reset_sink, m, UAM_RESET_SYSTEM);
+    if ((st = uam_connect(lpc, ich9_smi_line(lpc), smi_all, b, 0)) != UAM_OK ||
+        (st = uam_connect(lpc, ich9_sci_line(lpc), isa_sink, isa, 9)) != UAM_OK ||
+        (st = uam_connect(lpc, ich9_reset_line(lpc), uam_machine_reset_sink, m,
+                          UAM_RESET_SYSTEM)) != UAM_OK)
+        return st;
     if (spi && (st = uam_pci_register(pci, pch_spi_func(spi), 31, 5)) != UAM_OK)
         return st;
 
@@ -603,14 +619,14 @@ static uam_status build(uam_world *w, const uam_board_config *cfg)
         superio_config sc = { .enter_key = { 0x87, 0x87 }, .enter_len = 2, .exit_key = 0xAA,
                               .chip_id = 0x0C11 };
         uam_device *sio = superio_create(m, "superio", &sc, space, UAM_X86_PIO_BASE);
-        if ((st = made(sio)) != UAM_OK || (st = map_io(m, "superio", 0x2E, SUPERIO_SIZE, sio)) != UAM_OK ||
-            (st = superio_add_ldn(sio, 2, uam_space_region(space, "com1"), 0x3F8, 4, false)) != UAM_OK)
+        if ((st = made(sio)) != UAM_OK || (st = map_io(m, 0x2E, SUPERIO_SIZE, sio)) != UAM_OK ||
+            (st = superio_add_ldn(sio, 2, uart, 0x3F8, 4, false)) != UAM_OK)
             return st;
     }
 
     /* the test finisher (fixture firmware) */
     uam_device *test = uam_test_finisher_create(m, "test", uam_machine_stop_cb, m);
-    if ((st = made(test)) != UAM_OK || (st = map_io(m, "test", 0x700, 0x10, test)) != UAM_OK)
+    if ((st = made(test)) != UAM_OK || (st = map_io(m, 0x700, 0x10, test)) != UAM_OK)
         return st;
 
     /* each processor's view of the platform */
@@ -649,7 +665,8 @@ static uam_status build(uam_world *w, const uam_board_config *cfg)
                                                          : UAM_UNKNOWN_POLICY_ZERO);
     if ((st = made(um)) != UAM_OK)
         return st;
-    uam_space_set_unmapped(space, um);
+    if ((st = uam_space_set_unmapped(space, um)) != UAM_OK)
+        return st;
 
     uint64_t entry = BOARD_RESET_VEC;
     const char *os = uam_board_config_image(cfg, "os");
@@ -662,7 +679,7 @@ static uam_status build(uam_world *w, const uam_board_config *cfg)
     if (board_entry_regs[0].name && (st = uam_hart_add_pc_hook(uam_machine_hart(m, 0), entry, entry_hook, b)) != UAM_OK)
         return st;
 
-    uam_machine_reset(m, entry);
+    uam_machine_set_reset_pc(m, entry);   /* sealing resets the machine there */
     return UAM_OK;
 }
 

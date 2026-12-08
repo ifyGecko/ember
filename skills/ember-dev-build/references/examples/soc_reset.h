@@ -13,7 +13,7 @@
 
 /* The block, created in m; NULL with the reason logged. */
 uam_device *soc_reset_create(uam_machine *m, const char *name);
-/* Raised when the guest resets the chip. Board: uam_signal_connect(line,
+/* Raised when the guest resets the chip. Board: uam_connect(dev, line,
  * uam_machine_reset_sink, m, UAM_RESET_SYSTEM). */
 uam_signal *soc_reset_line(uam_device *dev);
 

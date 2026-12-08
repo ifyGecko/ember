@@ -103,7 +103,15 @@ static void timer_destroy(uam_brick *brick)
 {
     uam_device *d = uam_device_of(brick);
     soc_timer *t = to_timer(d);
-    uam_clock_cancel(t->clock, &t->match);
+    if (t->clock)   /* no clock: never sealed, never armed */
+        uam_clock_cancel(t->clock, &t->match);
+}
+
+/* Sealing: the timer counts on the device's clock (its machine's unless the board set
+ * another). Nothing runs before it: the first reset comes after. */
+static void timer_seal(uam_brick *brick)
+{
+    to_timer(uam_device_of(brick))->clock = uam_device_clock(uam_device_of(brick));
 }
 
 /* Snapshots: the time base is an absolute tick and virtual time is restored with the
@@ -134,7 +142,8 @@ static void timer_restore(uam_brick *brick, uam_state_reader *r)
 }
 
 static const uam_device_ops soc_timer_ops = {
-    .brick = { .kind = UAM_KIND_DEVICE, .type = "soc-timer", .reset = timer_reset,
+    .brick = { .kind = UAM_KIND_DEVICE, .type = "soc-timer", .seal = timer_seal,
+               .reset = timer_reset,
                .save = timer_save, .restore = timer_restore, .destroy = timer_destroy },
     .endian = UAM_ACC_BE, .impl_min = 4, .impl_max = 4, .read = timer_read,
     .write = timer_write,
@@ -145,7 +154,6 @@ uam_device *soc_timer_create(uam_machine *m, const char *name, uint64_t ticks_pe
     soc_timer *t = uam_device_new(m, name, sizeof(*t), &soc_timer_ops);
     if (!t)
         return NULL;
-    t->clock = uam_machine_clock(m);
     t->ticks_per_count = ticks_per_count ? ticks_per_count : 1;
     uam_signal_init(&t->irq);
     uam_timer_init(&t->match, match_fired, t);

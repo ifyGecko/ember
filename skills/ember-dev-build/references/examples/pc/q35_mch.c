@@ -274,6 +274,5 @@ uam_device *q35_mch_create(uam_machine *m, const char *name, const q35_mch_confi
     }
     if (uam_pci_register(h->pci, f, 0, 0) != UAM_OK)
         return NULL;
-    mch_func_reset(f);
     return &h->dev;
 }

@@ -386,7 +386,6 @@ uam_device *pch_spi_create(uam_machine *m, const char *name, uam_space *sys, con
     uam_pci_func *f = &s->fn;
     uam_pci_func_init(f, name, vendor, device, 0x0C800000, &spi_fn_ops, s);
     uam_pci_func_bar(f, 0, PCH_SPI_BAR_SIZE, UAM_PCI_BAR_MEM, &s->regs);
-    spi_func_reset(f);
     return &s->dev;
 }
 

@@ -5,9 +5,10 @@
  * registers 0x30-0xFF (0x30 activate, 0x60/0x61 I/O base, 0x70 IRQ).
  *
  * The chip's functions (its UARTs, keyboard controller, hardware monitor, GPIO) are other
- * devices - a UART is ember's uam_uart16550 - whose I/O regions the board maps disabled
- * and hands over with superio_add_ldn: the Super I/O moves and enables each one where the
- * firmware programs its logical device, exactly as the chip's address decoder would.
+ * devices - a UART is ember's uam_uart16550 - which the board maps disabled, once each,
+ * and hands over with superio_add_ldn: the Super I/O moves and enables each one's region
+ * where the firmware programs its logical device, exactly as the chip's address decoder
+ * would.
  */
 #ifndef SUPERIO_H
 #define SUPERIO_H
@@ -33,10 +34,11 @@ typedef struct superio_config {
  * (UAM_X86_PIO_BASE). NULL with the reason logged. */
 uam_device *superio_create(uam_machine *m, const char *name, const superio_config *cfg,
                            uam_space *sys, uint64_t io_base);
-/* Logical device `ldn` decodes `io` (mapped disabled by the board) at the base in its
- * 0x60/0x61 registers while bit 0 of its 0x30 register is set. reset_base / reset_irq are
- * the power-on values of 0x60/0x61 and 0x70; active says whether it powers on enabled. */
-uam_status  superio_add_ldn(uam_device *sio, unsigned ldn, uam_region *io, uint16_t reset_base,
+/* Logical device `ldn` decodes the region of `fn` (a device the board maps once, disabled,
+ * on the Super I/O's `sys`) at the base in its 0x60/0x61 registers while bit 0 of its 0x30
+ * register is set. reset_base / reset_irq are the power-on values of 0x60/0x61 and 0x70;
+ * active says whether it powers on enabled. Called in the board's build. */
+uam_status  superio_add_ldn(uam_device *sio, unsigned ldn, uam_device *fn, uint16_t reset_base,
                             uint8_t reset_irq, bool active);
 
 #endif
