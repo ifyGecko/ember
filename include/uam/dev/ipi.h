@@ -13,12 +13,14 @@
 #define UAM_DEV_IPI_H
 
 #include "uam/device.h"
+#include "uam/machine.h"
 #include "uam/signal.h"
 
 #define UAM_IPI_SIZE     0x1000u
 #define UAM_IPI_MAX_CPUS 1024u
 
-uam_device *uam_ipi_create(const char *name, unsigned n_cpus);
+/* Doorbells for n_cpus processors (1..UAM_IPI_MAX_CPUS) in m; NULL with the reason logged. */
+uam_device *uam_ipi_create(uam_machine *m, const char *name, unsigned n_cpus);
 /* Processor n's line (NULL beyond the last). */
 uam_signal *uam_ipi_line(uam_device *dev, unsigned n);
 

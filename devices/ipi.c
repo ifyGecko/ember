@@ -65,14 +65,16 @@ static const uam_device_ops ipi_ops = {
     .impl_min = 4, .impl_max = 4, .read = ipi_read, .write = ipi_write,
 };
 
-uam_device *uam_ipi_create(const char *name, unsigned n_cpus)
+uam_device *uam_ipi_create(uam_machine *m, const char *name, unsigned n_cpus)
 {
-    if (n_cpus < 1 || n_cpus > UAM_IPI_MAX_CPUS)
+    if (n_cpus < 1 || n_cpus > UAM_IPI_MAX_CPUS) {
+        uam_log(UAM_LOG_ERROR, "ipi", "%s: %u processors (1..%u)", name ? name : "", n_cpus,
+                UAM_IPI_MAX_CPUS);
         return NULL;
-    ipi *p = calloc(1, sizeof(*p) + n_cpus * sizeof(uam_signal));
+    }
+    ipi *p = uam_device_new(m, name, sizeof(*p) + n_cpus * sizeof(uam_signal), &ipi_ops);
     if (!p)
         return NULL;
-    uam_device_init(&p->dev, &ipi_ops, name);
     p->n = n_cpus;
     for (unsigned i = 0; i < n_cpus; i++)
         uam_signal_init(&p->line[i]);

@@ -34,6 +34,7 @@
 #include "uam/dev/unknown_mmio.h"
 #include "uam/isa/ppc.h"
 #include "uam/machine.h"
+#include "uam/world.h"
 
 #define PPC_RAM_BASE   UINT64_C(0x00000000)
 #define PPC_RAM_SIZE   (UINT64_C(64) << 20)
@@ -53,21 +54,22 @@ static void watchdog_reset(void *ctx, uam_hart *hart, unsigned kind)
     uam_machine_reset_sink(ctx, kind == 1 ? UAM_RESET_CPU : UAM_RESET_SYSTEM, 1);
 }
 
-static uam_status ppc_ref_build(uam_machine *m, const uam_board_config *cfg)
+static uam_status ppc_ref_build(uam_world *w, const uam_board_config *cfg)
 {
-    uam_status st = uam_machine_init(m, &uam_isa_ppc32);
+    const char *ncpu_opt = uam_board_config_option(cfg, "cpus");
+    unsigned ncpu = ncpu_opt ? (unsigned)strtoul(ncpu_opt, NULL, 0) : 1;
+    if (ncpu < 1 || ncpu > PPC_MAX_CPUS) {
+        uam_log(UAM_LOG_ERROR, "ppc-ref", "cpus=%s: 1..%u", ncpu_opt, PPC_MAX_CPUS);
+        return UAM_ERR_INVALID;
+    }
+    uam_machine *m = uam_machine_new(w, "main");
+    if (!m)
+        return UAM_ERR_NOMEM;
+    uam_status st = uam_machine_add_harts(m, &uam_isa_ppc32, ncpu);
     if (st != UAM_OK)
         return st;
     uam_machine_set_board_name(m, "ppc-ref");
     uam_machine_set_reset_pc(m, PPC_ROM_BASE + 0x100);   /* overridden by the loaded image's entry */
-    const char *ncpu_opt = uam_board_config_option(cfg, "cpus");
-    unsigned ncpu = ncpu_opt ? (unsigned)strtoul(ncpu_opt, NULL, 0) : 1;
-    if (ncpu < 1 || ncpu > PPC_MAX_CPUS) {
-        uam_log(UAM_LOG_ERROR, uam_machine_board_name(m), "cpus=%s: 1..%u", ncpu_opt, PPC_MAX_CPUS);
-        return UAM_ERR_INVALID;
-    }
-    if ((st = uam_machine_add_cpus(m, ncpu - 1)) != UAM_OK)
-        return st;
     const char *model = uam_board_config_option(cfg, "model");
     bool booke = model && !strcmp(model, "booke");
     if (model && !booke && strcmp(model, "classic")) {
@@ -90,27 +92,19 @@ static uam_status ppc_ref_build(uam_machine *m, const uam_board_config *cfg)
         || (st = uam_space_map_rom(space, "boot-rom", PPC_ROM_BASE, PPC_ROM_SIZE, NULL, 0)) != UAM_OK)
         return st;
 
-    uam_device *uart = uam_uart16550_create_unplaced("uart0", cfg->console);
-    uam_device *test = uam_test_finisher_create_unplaced("test", uam_machine_stop_cb, m);
-    if (!uart || !test) {
-        if (uart) uart->brick.type->destroy(&uart->brick);
-        if (test) test->brick.type->destroy(&test->brick);
-        return UAM_ERR_NOMEM;
-    }
-    if ((st = uam_machine_add_device(m, uart)) != UAM_OK
-        || (st = uam_machine_add_device(m, test)) != UAM_OK)
-        return st;
+    uam_device *uart = uam_uart16550_create(m, "uart0", cfg->console);
+    uam_device *test = uam_test_finisher_create(m, "test", uam_machine_stop_cb, m);
+    if (!uart || !test)
+        return UAM_ERR_INVALID;
     if ((st = uam_space_map_device(space, "uart0", PPC_UART_BASE, 8, uart)) != UAM_OK
         || (st = uam_space_map_device(space, "test", PPC_TEST_BASE, 0x10, test)) != UAM_OK)
         return st;
     uam_signal_connect(uam_uart16550_irq_line(uart), uam_cpu_irq_sink, uam_machine_hart(m, 0), PPC_UART_IRQ);
 
     if (ncpu > 1) {
-        uam_device *ipi = uam_ipi_create("ipi", ncpu);
+        uam_device *ipi = uam_ipi_create(m, "ipi", ncpu);
         if (!ipi)
-            return UAM_ERR_NOMEM;
-        if ((st = uam_machine_add_device(m, ipi)) != UAM_OK)
-            return st;
+            return UAM_ERR_INVALID;
         if ((st = uam_space_map_device(space, "ipi", PPC_IPI_BASE, UAM_IPI_SIZE, ipi)) != UAM_OK)
             return st;
         for (unsigned i = 0; i < ncpu; i++)
@@ -121,13 +115,11 @@ static uam_status ppc_ref_build(uam_machine *m, const uam_board_config *cfg)
         return st;
 
     if (cfg->unknown_mmio != UAM_UNKNOWN_FAULT) {
-        uam_device *um = uam_unknown_mmio_create_unplaced(
-            "unknown-mmio", cfg->unknown_mmio == UAM_UNKNOWN_ECHO ? UAM_UNKNOWN_POLICY_ECHO
-                                                                  : UAM_UNKNOWN_POLICY_ZERO);
+        uam_device *um = uam_unknown_mmio_create(
+            m, "unknown-mmio", cfg->unknown_mmio == UAM_UNKNOWN_ECHO ? UAM_UNKNOWN_POLICY_ECHO
+                                                                     : UAM_UNKNOWN_POLICY_ZERO);
         if (!um)
-            return UAM_ERR_NOMEM;
-        if ((st = uam_machine_add_device(m, um)) != UAM_OK)
-            return st;
+            return UAM_ERR_INVALID;
         uam_space_set_unmapped(space, um);
     }
 
@@ -139,5 +131,5 @@ const uam_board uam_board_ppc_ref = {
     .name = "ppc-ref",
     .description = "32-bit PowerPC reference board (NS16550A UART, test finisher, boot ROM; "
                    "-o cpus=N, -o model=classic|booke)",
-    .build_machine = ppc_ref_build,
+    .build = ppc_ref_build,
 };
