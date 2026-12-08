@@ -66,6 +66,17 @@ static void ser_reset(uam_brick *brick, uam_reset_kind kind)
     uam_signal_set(&s->irq, 0);
 }
 
+static size_t ser_can_receive(void *ctx);
+static void   ser_receive(void *ctx, const uint8_t *buf, size_t len);
+
+/* The console's input reaches the port from sealing on: attaching to it delivers what the
+ * console holds already. */
+static void ser_seal(uam_brick *brick)
+{
+    m51serial *s = to_s(uam_device_of(brick));
+    uam_chardev_set_frontend(s->cd, ser_can_receive, ser_receive, s);
+}
+
 static void ser_destroy(uam_brick *brick)
 {
     uam_device *d = uam_device_of(brick);
@@ -106,7 +117,8 @@ static void ser_restore(uam_brick *brick, uam_state_reader *r)
 }
 
 static const uam_device_ops ser_ops = {
-    .brick = { .kind = UAM_KIND_DEVICE, .type = "uam,mcs51-serial", .reset = ser_reset,
+    .brick = { .kind = UAM_KIND_DEVICE, .type = "uam,mcs51-serial", .seal = ser_seal,
+               .reset = ser_reset,
                .save = ser_save, .restore = ser_restore, .destroy = ser_destroy },
     .impl_min = 1, .impl_max = 1, .read = ser_read, .peek = ser_read, .write = ser_write,
 };
@@ -129,7 +141,6 @@ uam_device *uam_mcs51_serial_create(uam_machine *m, const char *name, uam_charde
         return NULL;
     s->cd = cd;
     uam_signal_init(&s->irq);
-    uam_chardev_set_frontend(cd, ser_can_receive, ser_receive, s);
     return &s->dev;
 }
 

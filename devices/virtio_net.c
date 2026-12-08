@@ -418,6 +418,13 @@ static uam_status vnet_write(uam_device *d, uint64_t off, unsigned size, uint64_
     return UAM_OK;
 }
 
+/* The network backend's frames and link state reach the device from sealing on. */
+static void vnet_seal(uam_brick *brick)
+{
+    vnet *s = to_vnet(uam_device_of(brick));
+    uam_netdev_set_frontend(s->nd, vnet_can_receive, vnet_receive, vnet_link_changed, s);
+}
+
 static void vnet_destroy(uam_brick *brick)
 {
     uam_device *d = uam_device_of(brick);
@@ -473,7 +480,8 @@ static void vnet_restore(uam_brick *brick, uam_state_reader *r)
 }
 
 static const uam_device_ops vnet_ops = {
-    .brick = { .kind = UAM_KIND_DEVICE, .type = "virtio-net-mmio", .reset = vnet_reset,
+    .brick = { .kind = UAM_KIND_DEVICE, .type = "virtio-net-mmio", .seal = vnet_seal,
+               .reset = vnet_reset,
                .save = vnet_save, .restore = vnet_restore, .destroy = vnet_destroy },
     .endian = UAM_ACC_LE,
     .impl_max = 4,
@@ -497,7 +505,6 @@ uam_device *uam_virtio_net_create(uam_machine *m, const char *name, uam_space *s
     memcpy(s->mac, mac ? mac : default_mac, 6);
     uam_signal_init(&s->irq);
     s->link_up = true;
-    uam_netdev_set_frontend(nd, vnet_can_receive, vnet_receive, vnet_link_changed, s);
     return &s->dev;
 }
 
