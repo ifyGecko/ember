@@ -798,8 +798,8 @@ static void test_board(void)
 {
     const uam_board_option opt[] = { { "cpus", "2" } };
     const uam_board_config cfg = { .ram_size = 1u << 20, .options = opt, .n_options = 1 };
-    uam_machine *m = calloc(1, sizeof(*m));   /* the board initialises it */
-    CHECK(m && uam_board_rv32_ref.build(m, &cfg) == UAM_OK, "build rv32-ref, cpus=2");
+    uam_machine *m = tm_board(&uam_board_rv32_ref, &cfg);
+    CHECK(m, "build rv32-ref, cpus=2");
     uam_cpu *h0 = uam_machine_cpu(m, 0), *h1 = uam_machine_cpu(m, 1);
     CHECK(h1 && !uam_machine_cpu(m, 2), "two harts");
     if (!h1)

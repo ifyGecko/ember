@@ -188,5 +188,5 @@ static uam_status mcs51_ref_build(uam_machine *m, const uam_board_config *cfg)
 const uam_board uam_board_mcs51_ref = {
     .name = "mcs51-ref",
     .description = "8051 reference board (-o model=8051|8052|cip51; timers, serial port, ports, test finisher)",
-    .build = mcs51_ref_build,
+    .build_machine = mcs51_ref_build,
 };

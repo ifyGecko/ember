@@ -318,9 +318,9 @@ static void test_base_ops(void)
 /* A stock board: its bricks are all found, names valid and unique by construction. */
 static void test_stock_board(void)
 {
-    uam_machine *m = calloc(1, sizeof(*m));
     uam_board_config cfg = { 0 };
-    CHECK(uam_board_x86_64_ref.build(m, &cfg) == UAM_OK, "build x86_64-ref");
+    uam_machine *m = tm_board(&uam_board_x86_64_ref, &cfg);
+    CHECK(m, "build x86_64-ref");
     unsigned n = 0, devices = 0;
     for (uam_brick *b = uam_machine_next(m, NULL); b; b = uam_machine_next(m, b)) {
         n++;

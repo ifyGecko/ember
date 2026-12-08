@@ -137,12 +137,12 @@ const uam_board uam_board_xtensa_ref = {
     .name = "xtensa-ref",
     .description = "Xtensa reference board, little-endian (-o model=lx106|lx6|lx7, -o cpus=N; "
                    "RAM, a 16550, two timers and a test finisher)",
-    .build = xtensa_ref_build,
+    .build_machine = xtensa_ref_build,
 };
 
 const uam_board uam_board_xtensaeb_ref = {
     .name = "xtensaeb-ref",
     .description = "Xtensa reference board, big-endian (-o model=lx106|lx6|lx7, -o cpus=N; "
                    "RAM, a 16550, two timers and a test finisher)",
-    .build = xtensaeb_ref_build,
+    .build_machine = xtensaeb_ref_build,
 };

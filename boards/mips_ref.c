@@ -114,11 +114,11 @@ static uam_status mips_ref_build_le(uam_machine *m, const uam_board_config *cfg)
 const uam_board uam_board_mips_ref = {
     .name = "mips-ref",
     .description = "MIPS32 big-endian reference board (NS16550A UART, test finisher; -o cpus=N)",
-    .build = mips_ref_build_be,
+    .build_machine = mips_ref_build_be,
 };
 
 const uam_board uam_board_mipsel_ref = {
     .name = "mipsel-ref",
     .description = "MIPS32 little-endian reference board (NS16550A UART, test finisher; -o cpus=N)",
-    .build = mips_ref_build_le,
+    .build_machine = mips_ref_build_le,
 };

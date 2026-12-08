@@ -126,5 +126,5 @@ static uam_status build(uam_machine *m, const uam_board_config *cfg)
 const uam_board ext_board_mips = {
     .name = "ext-mips",
     .description = "out-of-tree example: MIPS32 BE, mips-ref-like map",
-    .build = build,
+    .build_machine = build,
 };

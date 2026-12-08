@@ -243,5 +243,5 @@ static uam_status build(uam_machine *m, const uam_board_config *cfg)
 const uam_board testbrd_board = {
     .name = "testbrd",
     .description = "testbrd firmware emulation (mips32be)",
-    .build = build,
+    .build_machine = build,
 };

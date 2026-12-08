@@ -160,5 +160,5 @@ static uam_status avr_ref_build(uam_machine *m, const uam_board_config *cfg)
 const uam_board uam_board_avr_ref = {
     .name = "avr-ref",
     .description = "8-bit AVR reference board (-o model=e|eplus|xm|xt|rc; NS16550A UART, timer, test finisher)",
-    .build = avr_ref_build,
+    .build_machine = avr_ref_build,
 };

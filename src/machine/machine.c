@@ -37,10 +37,9 @@ static bool name_valid(const char *name)
     return true;
 }
 
-const char *uam_machine_name(const uam_machine *m)
-{
-    return m->name ? m->name : "main";
-}
+const char *uam_machine_name(const uam_machine *m) { return m->name; }
+
+bool uam_brick_name_valid(const char *name) { return name_valid(name); }
 
 uam_brick *uam_machine_find(uam_machine *m, const char *name)
 {
@@ -162,7 +161,7 @@ bool uam_abi_check(const uam_abi_layout *caller, const char *entry)
     return ok;
 }
 
-static void abi_require(const uam_abi_layout *caller, const char *entry)
+void uam_abi_require(const uam_abi_layout *caller, const char *entry)
 {
     /* Nothing has touched the caller's structs yet: a plain error exit is safe. */
     if (!uam_abi_check(caller, entry))
@@ -172,11 +171,9 @@ static void abi_require(const uam_abi_layout *caller, const char *entry)
 /* The clock's count before the machine has a hart. */
 static const uint64_t no_icount;
 
-/* A machine of no brick yet: its bus and scheduler ready, the space and clock bricks
- * described (placed when first asked for). */
-static void machine_setup(uam_machine *m, const char *name)
+void uam_machine_setup(uam_machine *m, uam_world *w, char *name)
 {
-    memset(m, 0, sizeof(*m));
+    m->world = w;
     m->name = name;
     uam_bus_init(&m->bus);
     uam_sched_init(&m->sched, &no_icount);
@@ -184,10 +181,10 @@ static void machine_setup(uam_machine *m, const char *name)
     m->clock = (uam_clock){ .brick = { .type = &clock_type, .name = "clock" }, .sched = &m->sched };
 }
 
+/* TEMPORARY (stage 3b): the first hart of a machine a board's build_machine was given. */
 uam_status uam_machine_init_abi(uam_machine *m, const uam_isa *isa, const uam_abi_layout *abi)
 {
-    abi_require(abi, "uam_machine_init");
-    machine_setup(m, "main");
+    uam_abi_require(abi, "uam_machine_init");
     return uam_machine_add_hart(m, "hart0", isa) ? UAM_OK : UAM_ERR_INVALID;
 }
 
@@ -361,10 +358,8 @@ void uam_machine_frames_fini(uam_machine *m);   /* frames.c */
 void uam_machine_uninit_fini(uam_machine *m);   /* uninit.c */
 void uam_machine_heaps_fini(uam_machine *m);    /* heap.c */
 
-void uam_machine_fini(uam_machine *m)
+void uam_machine_destroy(uam_machine *m)
 {
-    if (!m->bricks && !m->nharts)   /* zeroed and never initialized: a board that failed early */
-        return;
     /* Nothing fires any more. Disarm every timer while its owner is still there,
      * so that an owner outside the machine (a link node, a host backend) can
      * let go of its own afterwards without walking a list of freed ones. */
@@ -425,16 +420,6 @@ void uam_machine_fini(uam_machine *m)
     m->unrestorable = NULL;
     m->n_unrestorable = 0;
     uam_bus_fini(&m->bus);
-}
-
-uam_machine *uam_machine_new(void) { return calloc(1, sizeof(uam_machine)); }
-
-void uam_machine_free(uam_machine *m)
-{
-    if (m) {
-        uam_machine_fini(m);
-        free(m);
-    }
 }
 
 uam_status uam_machine_note_unrestorable(uam_machine *m, const char *what, const char *remedy)
@@ -517,7 +502,7 @@ const uam_machine_input *uam_machine_input_at(const uam_machine *m, uint32_t i)
 
 uam_status uam_machine_add_device_abi(uam_machine *m, uam_device *dev, const uam_abi_layout *abi)
 {
-    abi_require(abi, "uam_machine_add_device");
+    uam_abi_require(abi, "uam_machine_add_device");
     if (!dev)
         return UAM_ERR_INVALID;
     if (dev->brick.type->kind != UAM_KIND_DEVICE) {
@@ -532,6 +517,35 @@ uam_status uam_machine_add_device_abi(uam_machine *m, uam_device *dev, const uam
     if (st == UAM_OK)
         m->devices_gen++;
     return st;
+}
+
+void *uam_device_new_abi(uam_machine *m, const char *name, size_t size,
+                         const uam_device_ops *ops, const uam_abi_layout *abi)
+{
+    uam_abi_require(abi, "uam_device_new");
+    const char *type = ops && ops->brick.type ? ops->brick.type : "?";
+    if (!ops || ops->brick.kind != UAM_KIND_DEVICE || size < sizeof(uam_device)) {
+        uam_log(UAM_LOG_ERROR, "machine", "creating \"%s\" (%s) in %s: not a device's type",
+                name ? name : "", type, uam_machine_name(m));
+        return NULL;
+    }
+    const size_t len = name ? strlen(name) + 1 : 1;
+    uam_device *dev = calloc(1, size + len);
+    if (!dev) {
+        uam_log(UAM_LOG_ERROR, "machine", "creating %s \"%s\" in %s: out of memory", type,
+                name ? name : "", uam_machine_name(m));
+        return NULL;
+    }
+    char *nm = (char *)dev + size;
+    if (name)
+        memcpy(nm, name, len);
+    uam_device_init(dev, ops, nm);
+    if (place(m, &dev->brick) != UAM_OK) {
+        free(dev);
+        return NULL;
+    }
+    m->devices_gen++;
+    return dev;
 }
 
 void uam_machine_reset(uam_machine *m, uint64_t entry)
@@ -977,8 +991,8 @@ static size_t n_registered;
 
 uam_status uam_board_register_abi(const uam_board *board, const uam_abi_layout *abi)
 {
-    abi_require(abi, "uam_board_register");
-    if (!board || !board->name || !board->build)
+    uam_abi_require(abi, "uam_board_register");
+    if (!board || !board->name || (!board->build && !board->build_machine))
         return UAM_ERR_INVALID;
     for (size_t i = 0; i < n_registered; i++) {
         if (strcmp(registry[i]->name, board->name) == 0) {

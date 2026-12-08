@@ -136,5 +136,5 @@ static uam_status m6502_ref_build(uam_machine *m, const uam_board_config *cfg)
 const uam_board uam_board_m6502_ref = {
     .name = "6502-ref",
     .description = "6502 reference board (-o model=nmos|2a03|65c02; NS16550A UART, timers, test finisher)",
-    .build = m6502_ref_build,
+    .build_machine = m6502_ref_build,
 };

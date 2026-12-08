@@ -139,5 +139,5 @@ const uam_board uam_board_ppc_ref = {
     .name = "ppc-ref",
     .description = "32-bit PowerPC reference board (NS16550A UART, test finisher, boot ROM; "
                    "-o cpus=N, -o model=classic|booke)",
-    .build = ppc_ref_build,
+    .build_machine = ppc_ref_build,
 };

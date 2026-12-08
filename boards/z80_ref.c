@@ -145,5 +145,5 @@ static uam_status z80_ref_build(uam_machine *m, const uam_board_config *cfg)
 const uam_board uam_board_z80_ref = {
     .name = "z80-ref",
     .description = "Z80 reference board (-o model=nmos|cmos; 64 KiB RAM, a 16550, a CTC and a test finisher on I/O ports)",
-    .build = z80_ref_build,
+    .build_machine = z80_ref_build,
 };

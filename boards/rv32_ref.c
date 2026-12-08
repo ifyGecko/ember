@@ -25,6 +25,7 @@
 #include "uam/dev/unknown_mmio.h"
 #include "uam/isa/riscv.h"
 #include "uam/machine.h"
+#include "uam/world.h"
 
 #include <stdlib.h>
 
@@ -48,21 +49,22 @@ static uam_status attach(uam_machine *m, uam_device *dev, uint64_t base, uint64_
     return uam_space_map_device(uam_machine_space(m), dev->brick.name, base, size, dev);
 }
 
-static uam_status rv32_ref_build(uam_machine *m, const uam_board_config *cfg)
+static uam_status rv32_ref_build(uam_world *w, const uam_board_config *cfg)
 {
-    uam_status st = uam_machine_init(m, &uam_isa_rv32);
-    if (st != UAM_OK)
-        return st;
-    uam_machine_set_board_name(m, "rv32-ref");
-    uam_machine_set_reset_pc(m, RV32REF_DRAM_BASE);
     const char *ncpu_opt = uam_board_config_option(cfg, "cpus");
     unsigned ncpu = ncpu_opt ? (unsigned)strtoul(ncpu_opt, NULL, 0) : 1;
     if (ncpu < 1 || ncpu > RV32REF_MAX_CPUS) {
         uam_log(UAM_LOG_ERROR, "rv32-ref", "cpus=%s: 1..%u", ncpu_opt, RV32REF_MAX_CPUS);
         return UAM_ERR_INVALID;
     }
-    if ((st = uam_machine_add_cpus(m, ncpu - 1)) != UAM_OK)
+    uam_machine *m = uam_machine_new(w, "main");
+    if (!m)
+        return UAM_ERR_INVALID;
+    uam_status st = uam_machine_add_harts(m, &uam_isa_rv32, ncpu);
+    if (st != UAM_OK)
         return st;
+    uam_machine_set_board_name(m, "rv32-ref");
+    uam_machine_set_reset_pc(m, RV32REF_DRAM_BASE);
 
     uam_space *space = uam_machine_space(m);
     st = uam_space_map_ram(space, "dram", RV32REF_DRAM_BASE,

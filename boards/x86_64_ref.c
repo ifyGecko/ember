@@ -488,5 +488,5 @@ static uam_status x86_ref_build(uam_machine *m, const uam_board_config *cfg)
 const uam_board uam_board_x86_64_ref = {
     .name = "x86_64-ref",
     .description = "x86-64 PC of generic components: 8259/8254/RTC, APICs, PCI config, CFI flash",
-    .build = x86_ref_build,
+    .build_machine = x86_ref_build,
 };

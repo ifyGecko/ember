@@ -148,9 +148,9 @@ typedef struct uam_machine_input {
  * ABI handshake. A board is compiled against these headers but may be linked
  * against a libuam built from other ones; if the struct layouts differ, the
  * two sides disagree on field offsets and memory is silently corrupted. So
- * the entry points a board calls first (uam_board_register, uam_machine_init,
- * uam_machine_add_device) are macros that pass the layout the caller was
- * compiled with. On a mismatch the library logs each differing item and
+ * the entry points a program, a board or a device calls first (uam_world_new,
+ * uam_machine_new, uam_board_register, uam_device_new) are macros that pass the
+ * layout the caller was compiled with. On a mismatch the library logs each differing item and
  * exits with UAM_ABI_EXIT_STATUS (the runner's status for setup errors): a
  * mixed build is never usable, and an error status could be ignored. The check
  * runs before the library touches any of the caller's structs, so nothing is
@@ -180,27 +180,47 @@ typedef struct uam_abi_layout {
  * attributed to `entry`, and returns false. */
 bool uam_abi_check(const uam_abi_layout *caller, const char *entry);
 
+/* TEMPORARY (stage 3b): uam_machine_add_hart(m, "hart0", isa), for a board's
+ * build_machine. */
 uam_status uam_machine_init_abi(uam_machine *m, const uam_isa *isa, const uam_abi_layout *abi);
 #define uam_machine_init(m, isa) uam_machine_init_abi((m), (isa), UAM_ABI_LAYOUT)
-/* Does nothing to a zeroed machine that uam_machine_init never saw. */
-void       uam_machine_fini(uam_machine *m);
-/*
- * A machine for a program that builds one from a board (uam_board.build) or initialises
- * it itself (uam_machine_init): allocated zeroed, the state both expect, and not yet
- * initialised; NULL when out of memory. uam_machine_free finishes it (uam_machine_fini)
- * and frees it; NULL: nothing. A plain allocation and nothing more: the caller never
- * learns the machine's size.
- */
-uam_machine *uam_machine_new(void);
-void        uam_machine_free(uam_machine *m);
-/* The machine's name (uam_machine.name). */
+/* The machine's name, unique in its world (uam_machine_new, world.h). */
 const char *uam_machine_name(const uam_machine *m);
 /*
- * Place a device under its name (uam_device_init): the machine owns it from then on
- * (reset, saved and destroyed with the machine). Refused, and the device stays the
- * caller's: UAM_ERR_INVALID for a brick that is not a device or a name that is not
- * [a-z0-9_.-]+, UAM_ERR_EXISTS when the machine has a brick of that name already (the
- * error line names both).
+ * Devices are created in their machine: creating is placing. A device's create function
+ * takes the machine and the device's name first, then its own parameters, and returns
+ * the device or NULL with the reason logged:
+ *
+ *     uam_device *uam_my_uart_create(uam_machine *m, const char *name, uam_chardev *cd)
+ *     {
+ *         my_uart *u = uam_device_new(m, name, sizeof(*u), &my_uart_ops);
+ *         if (!u)
+ *             return NULL;
+ *         u->cd = cd;
+ *         uam_timer_init(&u->timer, my_uart_tick, u);
+ *         u->clock = uam_machine_clock(m);      (a device with timers takes its machine's)
+ *         return &u->dev;
+ *     }
+ *
+ * uam_device_new does the common part: it allocates `size` bytes, zeroed, which begin
+ * with the device's uam_device (the name is copied into the same allocation, so `free`
+ * of the device frees it), gives the device `ops` and `name`, and places it in m, which
+ * owns it from then on (reset, saved and destroyed with the machine, in the order
+ * placed). NULL, with the reason logged: the name is not [a-z0-9_.-]+, the machine has a
+ * brick of that name already (the line names both), `ops` is not a device's, or out of
+ * memory. Once it returns, the device is the machine's: a create function that fails
+ * after it returns NULL and leaves the device placed, so its destroy op copes with the
+ * parts it did not make. A macro: it passes the layout the caller was compiled with.
+ */
+void *uam_device_new_abi(uam_machine *m, const char *name, size_t size,
+                         const uam_device_ops *ops, const uam_abi_layout *abi);
+#define uam_device_new(m, name, size, ops) \
+    uam_device_new_abi((m), (name), (size), (ops), UAM_ABI_LAYOUT)
+/*
+ * TEMPORARY (stage 3b): place a device made by a create function that does not take its
+ * machine. Refused, and the device stays the caller's: UAM_ERR_INVALID for a brick that
+ * is not a device or a name that is not [a-z0-9_.-]+, UAM_ERR_EXISTS when the machine
+ * has a brick of that name already (the error line names both).
  */
 uam_status uam_machine_add_device_abi(uam_machine *m, uam_device *dev, const uam_abi_layout *abi);
 #define uam_machine_add_device(m, dev) uam_machine_add_device_abi((m), (dev), UAM_ABI_LAYOUT)
@@ -381,7 +401,6 @@ const uam_machine_input *uam_machine_input_at(const uam_machine *m, uint32_t i);
  * iterations a restore must undo, refuses such a machine and prints both.
  */
 uam_status  uam_machine_note_unrestorable(uam_machine *m, const char *what, const char *remedy);
-/* (Called after uam_machine_init, which starts the list empty.) */
 uint32_t    uam_machine_n_unrestorable(const uam_machine *m);
 /* Item i: what it is (and *remedy, if remedy is not NULL), or NULL past the end. */
 const char *uam_machine_unrestorable(const uam_machine *m, uint32_t i, const char **remedy);
@@ -395,13 +414,23 @@ void       uam_machine_stop_cb(void *ctx, int64_t status);
  */
 void       uam_machine_reset_sink(void *machine, unsigned input, int level);
 
+/*
+ * A board fills a world (world.h): `build` creates the board's machines in w, by name (a
+ * board of one machine names it "main"), and places their bricks. The caller made w and
+ * frees it whatever build returns, so build may fail at any point.
+ */
 typedef struct uam_board {
     const char *name;
     const char *description;
-    /* m is zeroed. On failure the caller calls uam_machine_fini, so build may fail
-     * before or after uam_machine_init. */
-    uam_status (*build)(uam_machine *m, const uam_board_config *cfg);
+    uam_status (*build)(uam_world *w, const uam_board_config *cfg);
+    /* TEMPORARY (stage 3b): a board not yet converted: build is NULL, and the caller
+     * creates the machine "main" in its world and hands it to build_machine. */
+    uam_status (*build_machine)(uam_machine *m, const uam_board_config *cfg);
 } uam_board;
+
+/* TEMPORARY (stage 3b): board->build(w, cfg), or for a board with build_machine, that on
+ * a machine "main" made in w. */
+uam_status uam_board_build(const uam_board *board, uam_world *w, const uam_board_config *cfg);
 
 /*
  * Board registry. The library contains no boards; a program registers the

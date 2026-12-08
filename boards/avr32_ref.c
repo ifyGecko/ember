@@ -113,5 +113,5 @@ const uam_board uam_board_avr32_ref = {
     .name = "avr32-ref",
     .description = "AVR32 reference board (interrupt controller, NS16550A UART, test finisher; "
                    "-o model=a|b: AVR32A with MPU or AVR32B with MMU)",
-    .build = avr32_ref_build,
+    .build_machine = avr32_ref_build,
 };

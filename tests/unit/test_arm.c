@@ -1161,9 +1161,9 @@ static uint32_t gr(uam_machine *m, uint32_t a)
 
 static void test_gic(void)
 {
-    uam_machine *m = calloc(1, sizeof(*m));   /* the board initialises it */
     uam_board_config cfg = { 0 };
-    CHECK(m && uam_board_arm_ref.build(m, &cfg) == UAM_OK, "build arm-ref");
+    uam_machine *m = tm_board(&uam_board_arm_ref, &cfg);
+    CHECK(m, "build arm-ref");
     uam_device *gic = uam_brick_device(uam_machine_find(m, "gic"));
     CHECK(gic != NULL, "the GIC");
     if (!gic) {

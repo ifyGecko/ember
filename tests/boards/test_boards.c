@@ -49,6 +49,7 @@
 #include "uam/isa/x86.h"
 #include "uam/loader.h"
 #include "uam/machine.h"
+#include "uam/world.h"
 
 #include "test_boards.h"
 
@@ -236,7 +237,7 @@ static uam_status add_display(x86_test *t, const uam_board_config *cfg, uam_pci_
 
 static uam_status x86_test_build(uam_machine *m, const uam_board_config *cfg)
 {
-    uam_status st = uam_board_x86_64_ref.build(m, cfg);
+    uam_status st = uam_board_x86_64_ref.build_machine(m, cfg);
     if (st != UAM_OK)
         return st;
     uam_machine_set_board_name(m, "x86_64-test");
@@ -271,7 +272,7 @@ static uam_status x86_test_build(uam_machine *m, const uam_board_config *cfg)
 const uam_board test_board_x86_64 = {
     .name = "x86_64-test",
     .description = "x86_64-ref plus the 0xB2 SMI port, storage, VGA and printer options (tests only)",
-    .build = x86_test_build,
+    .build_machine = x86_test_build,
 };
 
 /* ---- rv32-test ------------------------------------------------------------ */
@@ -402,11 +403,12 @@ static const char *const virtio_names[RV32TEST_VIRTIO_COUNT] = {
     "virtio0", "virtio1", "virtio2", "virtio3", "virtio4", "virtio5", "virtio6", "virtio7",
 };
 
-static uam_status rv32_test_build(uam_machine *m, const uam_board_config *cfg)
+static uam_status rv32_test_build(uam_world *w, const uam_board_config *cfg)
 {
-    uam_status st = uam_board_rv32_ref.build(m, cfg);
+    uam_status st = uam_board_rv32_ref.build(w, cfg);
     if (st != UAM_OK)
         return st;
+    uam_machine *m = uam_world_machine(w, 0);
     uam_machine_set_board_name(m, "rv32-test");
     uam_device *plic = uam_brick_device(uam_machine_find(m, "plic"));
     if (!plic) {

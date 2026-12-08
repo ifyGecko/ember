@@ -51,6 +51,7 @@ typedef struct uam_device  uam_device;
 typedef struct uam_hart    uam_hart;
 typedef struct uam_space   uam_space;
 typedef struct uam_clock   uam_clock;
+typedef struct uam_world   uam_world;
 
 /* uam_brick_type.flags */
 enum uam_brick_flag {

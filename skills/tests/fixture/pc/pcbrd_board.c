@@ -670,5 +670,5 @@ static uam_status build(uam_machine *m, const uam_board_config *cfg)
 const uam_board pcbrd_board = {
     .name = "pcbrd",
     .description = "pcbrd firmware emulation (x86_64)",
-    .build = build,
+    .build_machine = build,
 };

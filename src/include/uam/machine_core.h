@@ -7,7 +7,7 @@
  * hold the handles and call the functions of machine.h, hart.h, space.h and clock.h; the
  * core and its unit tests include this.
  *
- * Dependencies: machine.h, bus.h, sched.h, cpu.h, exec.h.
+ * Dependencies: world.h, machine.h, bus.h, sched.h, cpu.h, exec.h.
  */
 #ifndef UAM_MACHINE_CORE_H
 #define UAM_MACHINE_CORE_H
@@ -17,6 +17,7 @@
 #include "uam/exec.h"
 #include "uam/machine.h"
 #include "uam/sched.h"
+#include "uam/world.h"
 
 /*
  * A hart, the machine's address space and its clock as bricks: each is a small
@@ -43,10 +44,16 @@ struct uam_clock {             /* type "instruction-clock", name "clock" */
     uam_sched *sched;
 };
 
+/* The world: its machines, in the order created. */
+struct uam_world {
+    uam_machine **machines;
+    unsigned      n;
+};
+
 struct uam_machine {
+    uam_world  *world;
+    char       *name;      /* unique in the world, [a-z0-9_.-]+ */
     const char *board_name;
-    const char *name;      /* the machine's name: "main" unless the board sets another
-                            * ([a-z0-9_.-]+) after uam_machine_init */
     uam_bus     bus;
     uam_sched   sched;
     uam_brick  *bricks;       /* every brick, in the order placed (brick.next); the devices
@@ -113,6 +120,17 @@ static inline uam_hart *uam_machine_first_hart(const uam_machine *m)
 {
     return m->nharts ? m->harts[0] : NULL;
 }
+
+/* Set up a machine the world has allocated (zeroed): its bus and scheduler, the space
+ * and clock bricks described, no brick placed. Finish it with uam_machine_destroy, which
+ * frees every brick it holds and leaves the allocation to the world. */
+void       uam_machine_setup(uam_machine *m, uam_world *w, char *name);
+void       uam_machine_destroy(uam_machine *m);
+/* Whether `name` is a brick's (or a machine's) name: [a-z0-9_.-]+. */
+bool       uam_brick_name_valid(const char *name);
+/* The ABI handshake of an entry point: a caller built from other headers is refused with
+ * an error line per difference and exits (UAM_ABI_EXIT_STATUS). */
+void       uam_abi_require(const uam_abi_layout *caller, const char *entry);
 
 /* The core objects behind the machine's bricks. */
 uam_bus   *uam_machine_bus(uam_machine *m);

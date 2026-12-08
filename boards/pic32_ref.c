@@ -172,5 +172,5 @@ const uam_board uam_board_pic32_ref = {
     .description = "PIC32 reference board (vectored interrupt controller, NS16550A UART, timer, "
                    "test finisher; -o model=mx|mm|mz: MIPS16e, microMIPS-only, or microMIPS "
                    "with FPU and DSP)",
-    .build = pic32_ref_build,
+    .build_machine = pic32_ref_build,
 };

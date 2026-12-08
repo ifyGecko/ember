@@ -173,5 +173,5 @@ const uam_board uam_board_pic_ref = {
     .name = "pic-ref",
     .description = "8-bit PIC reference board (-o model=baseline|mid|enhanced|pic18, xinst=1; "
                    "NS16550A UART, timer, test finisher)",
-    .build = pic_ref_build,
+    .build_machine = pic_ref_build,
 };

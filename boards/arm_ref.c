@@ -146,12 +146,12 @@ const uam_board uam_board_arm_ref = {
     .name = "arm-ref",
     .description = "ARMv7-A reference board (GIC, generic timer, NS16550A UART, test finisher; "
                    "-o cpus=N)",
-    .build = arm_ref_build,
+    .build_machine = arm_ref_build,
 };
 
 const uam_board uam_board_armeb_ref = {
     .name = "armeb-ref",
     .description = "ARMv7-A big-endian (BE8) reference board (GIC, generic timer, NS16550A UART, "
                    "test finisher; -o cpus=N)",
-    .build = armeb_ref_build,
+    .build_machine = armeb_ref_build,
 };

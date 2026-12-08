@@ -326,10 +326,10 @@ static size_t restored_uart_input(uam_chardev *cd, const uam_snapshot *snap, boo
                                   size_t cap)
 {
     uam_board_config cfg = { .console = cd };
-    uam_machine *m = calloc(1, sizeof(*m));   /* the board initialises it */
     if (hold)
         uam_chardev_hold(cd, true);
-    CHECK(m && uam_board_find("rv32-ref")->build(m, &cfg) == UAM_OK, "build rv32-ref");
+    uam_machine *m = tm_board(uam_board_find("rv32-ref"), &cfg);
+    CHECK(m, "build rv32-ref");
     CHECK(uam_snapshot_restore(m, snap) == UAM_OK, "restore");
     if (hold)
         uam_chardev_hold(cd, false);
@@ -348,8 +348,8 @@ static void test_console_snapshot(void)
     uam_boards_register_stock();
     uam_chardev *quiet = uam_chardev_buffer_create(NULL, NULL, 0);
     uam_board_config cfg = { .console = quiet };
-    uam_machine *m = calloc(1, sizeof(*m));   /* the board initialises it */
-    CHECK(m && uam_board_find("rv32-ref")->build(m, &cfg) == UAM_OK, "build rv32-ref");
+    uam_machine *m = tm_board(uam_board_find("rv32-ref"), &cfg);
+    CHECK(m, "build rv32-ref");
     uam_snapshot *snap = NULL;
     CHECK(uam_snapshot_take(m, &snap) == UAM_OK, "take");
     tm_free(m);
