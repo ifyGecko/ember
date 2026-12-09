@@ -472,8 +472,11 @@ def main(argv=None):
                   "timers it arms (device-anatomy.md)")
         elif "unread" in msg or "ends early" in msg or "saved array" in msg:
             print("   -> a device's save and restore disagree, or its layout changed: fix it, re-take the snapshot")
-        elif "differs" in msg or "is of board" in msg or "holds state for" in msg:
+        elif ("differs" in msg or "is of board" in msg or "holds state for" in msg
+              or "the machine has" in msg or "bricks, the" in msg):
             print("   -> load with the same board build, options, images, --ram, rules and ports")
+        elif "older ember" in msg or "format version" in msg:
+            print("   -> the file is from another ember: take the snapshot again with this one")
 
     print("\n== first distinct events (log line: event)")
     for n, t in first:
