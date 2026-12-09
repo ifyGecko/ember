@@ -1,8 +1,9 @@
 # REDESIGN: a framework of bricks
 
-Status: design. Step 1 of section 12 is done (2026-12-06), along with the latent faults this
-document met on the way; nothing else is started. This document replaces every earlier
-version of itself.
+Status: steps 1 and 2 of section 12 are done (2026-12-06 and 2026-12-08): the cache fixes
+of the default hart, and the model of section 4, which is what the tree is built on now.
+Sections 4.5 to 4.10 describe the model as it landed. Step 3 is specified in section 16.
+This document replaces every earlier version of itself.
 
 Ember has been used for emulating and fuzzing embedded firmware, and its defaults lean that
 way. The goal is wider: a framework that is the first step of an emulator for anything, a
@@ -139,7 +140,7 @@ shortcuts only that machine allows. The aim is to be within a small factor, not 
   conservative synchronisation in virtual time: a machine runs only up to the earliest
   moment a neighbour's message could arrive, a port's latency being the lookahead, and a
   waiting machine promises how long it stays quiet. Several machines run on one thread with
-  one consistent snapshot (`uam_link_world_run`).
+  one consistent snapshot (`uam_world_run`).
 - **Single-processor scalar speed is good:** about 1300 to 2200 M guest instructions per
   second across guests (`docs/jit-perf.md`, "Parity across ISAs").
 - **Opt-in at no cost is practised:** coverage, compare logging, guards, traces.
@@ -302,11 +303,9 @@ it (4.7 has the call and its phases). Sealing:
 Construction is in two passes, so that the order in which a board creates bricks stops
 mattering: first every brick is created and given its parameters, and what joins two
 bricks is only recorded; then, at sealing, the joins are carried out and each brick may
-call its neighbours (4.7). (Today boards carry
+call its neighbours (4.7). (Before the model, boards carried
 ordering rules by hand: configure a CPU model after the machine exists and before the first
-run, which the setters now enforce by refusing later calls, ARM's excepted; bind a link
-node before the first snapshot. A hart added after machine-wide hooks now inherits
-processor 0's instruments.)
+run; bind a link node before the first snapshot; place hooks before or after harts.)
 
 **What is fixed when.** From an audit of what emitted code and executor state hold:
 
@@ -334,16 +333,19 @@ processor 0's instruments.)
 
 ### 4.5 The model as an interface
 
-Sections 4.1 to 4.4 say what the model is. This section and the four after it say what is
-written, for step 2 of section 12. They were decided on 2026-12-07 and replace the sketch
-of 4.2 wherever the two differ.
+Sections 4.1 to 4.4 say what the model is. This section and the four after it say what was
+written for step 2 of section 12. They were decided on 2026-12-07, landed on 2026-12-08,
+and are kept in step with the tree; they replace the sketch of 4.2 wherever the two
+differ.
 
-**What step 2 covers.** The model, with today's bricks behind it: a guest sees nothing
-change (rule 1). The bricks that get the common base and a name in step 2 are the ones a
-machine holds today: **harts, address spaces, clocks, devices**, and the **machines** of a
-world. Wires, ports, instruments, backends and the runner keep today's form inside the
-model and get the base when their contract is written (step 3): a signal is still a field
-of its device, an instrument is still placed by today's calls.
+**What step 2 covered.** The model, with today's bricks behind it: a guest sees nothing
+change (rule 1). The bricks that have the common base and a name are the ones a machine
+held before: **harts, address spaces, clocks, devices**. A machine has a name that is
+unique in its world and is the first part of a brick's path, but it is not itself in a
+brick list and is not found as a brick. Wires, ports, instruments, backends and the
+runner keep their earlier form inside the model and get the base when their contract is
+written (step 3, section 16): a signal is still a field of its device, an instrument is
+still placed by the calls it had.
 
 **Three audiences, three sets of headers.**
 
@@ -456,11 +458,19 @@ uam_clock *uam_machine_clock(uam_machine *m);
 
 /* A device is created in its machine: creating is placing. */
 uam_device *uam_uart16550_create(uam_machine *m, const char *name, uam_chardev *console);
+void       *uam_device_new(uam_machine *m, const char *name, size_t size,
+                           const uam_device_ops *ops);     /* what a create function calls */
 ```
 
 - A device's create function takes the machine and the name first, then its own
   parameters. It no longer takes the scheduler: a device's clock is attached at sealing
   (4.7), the machine's unless the board says otherwise.
+- `uam_device_new` allocates the device, names it and places it; the machine owns it from
+  then on and frees it, in the reverse of the order placed. A device's `destroy` op
+  cancels its timers and frees what the device allocated itself, never the device.
+- The space and the clock are placed right after the first hart unless the board asked
+  for them earlier, so the usual order of a machine's list is `hart0`, `bus`, `clock`,
+  then the further harts and the devices as placed.
 - `uam_machine_add_device` goes (creating is placing), and with it the device-list
   generation: the list cannot change after sealing.
 - Until unlike harts exist (5.2), the fit check refuses a machine whose harts differ in ISA.
@@ -470,11 +480,16 @@ uam_device *uam_uart16550_create(uam_machine *m, const char *name, uam_chardev *
 **What a board may ask of a handle** is functions, among them: a hart's registers by name
 (`uam_hart_reg_read`, `uam_hart_reg_write`, over `uam_isa_reg_by_name`), its pc, its
 ISA-specific setters (which take the `uam_hart *`); a space's mapping calls
-(`uam_space_map_ram`, `_map_rom`, `_map_device`, `_map_alias`, `_set_unmapped`: today's
-`uam_bus_map_*` with the handle in place of `&m->bus`); a clock's time. The machine keeps
-`uam_machine_set_reset_pc`, the reset subscribers (a list: today's single hook is one of
-the slots TODO.md names), named inputs, state parts, what cannot be restored, and
-`uam_machine_set_board_data`.
+(`uam_space_map_ram`, `_map_rom`, `_map_device`, `_map_romd`, `_map_alias`,
+`_set_unmapped`); a clock's time. The machine keeps `uam_machine_set_reset_pc`, its reset
+hook (one hook still; a list of subscribers comes with reset domains, 16.9), named
+inputs, state parts, what cannot be restored, and `uam_machine_set_board_data`.
+
+**Images.** A board that places an image while it builds calls `uam_machine_add_image`:
+the machine places it at every system reset, the first being sealing's. The harts are
+reset, the image is placed through the reset state's translation, and the harts are reset
+again, so that what a reset reads from memory (a vector) is the image's. A caller that
+loads an image after sealing (`uam_load_image`) and resets at its entry is unchanged.
 
 **A program without a board** (a unit test) is the same few lines:
 
@@ -502,12 +517,23 @@ machine is run with it, and the tools that step a machine (the gdb stub, the mon
 it. `uam_world_run` runs the machines of a world in turn. The runner becoming a brick is
 step 3.
 
-**Several machines** are today's link world moved under the world: the world owns the hub
-and one node per machine, and the board declares each machine's link ports. The port
-functions keep the signatures of `uam/link.h` until 5.7 rewrites them. Binding a node to
-its machine, which today must precede the first snapshot, is carried out by sealing.
-(The plan for this stage has to read `uam/link.h` and `uam/host.h` closely: this
-paragraph fixes the ownership, not every call.)
+**Several machines** are the link world moved under the world (decided 2026-12-08). The
+in-process hub is part of the core (`src/core/link_hub.c`) and the world owns it
+(`uam_world_link_hub`, made when first asked for) with one node per machine. A board
+declares a machine's link ports and its tick rate through the machine:
+
+```c
+uam_link_port *uam_machine_add_link_port(uam_machine *m, const char *name, const char *bus,
+                                         uint64_t latency);
+void           uam_machine_set_link_tick_hz(uam_machine *m, uint64_t tick_hz);
+void           uam_world_unlink(uam_world *w);     /* around restoring every machine */
+uam_status     uam_world_relink(uam_world *w);
+```
+
+The port functions keep the signatures of `uam/link.h` until 16.5 rewrites them. Binding a
+node to its machine and attaching it to the hub is carried out by sealing. `uam_world_run`
+needs every machine of the world to have a link port. A node of the caller's own still
+reaches a hub in another process (`uam/host.h`, the runner's `--link`).
 
 ### 4.7 Connections are recorded, sealing carries them out
 
@@ -516,11 +542,17 @@ today. What **joins two bricks** is recorded and done at sealing:
 
 | Joining call | Recorded | Done at sealing |
 |---|---|---|
-| `uam_space_map_device(as, dev, base, size, attrs)` | device, space, range | the region is added |
+| `uam_space_map_device(as, dev, base, size, attrs)` | device, space, range; `attrs` names the region (default: the device's name) and may map it disabled | the region is added |
+| `uam_space_map_romd(as, dev, base, size, data, len, attrs)` | the same for a ROM a device can switch to its registers | the region is added |
 | `uam_space_set_unmapped(as, dev)` | device, space | the fallback is set |
-| `uam_connect(line, sink, ctx, input)` | a device's output line and its sink | `uam_signal_connect`, which replays the level |
 | `uam_device_set_clock(dev, clock)` | device, clock | the device's clock is set (default: its machine's) |
-| a link port of a machine | machine, bus, latency | the node is bound and attached |
+| `uam_connect(dev, line, sink, ctx, input)` | the output line of `dev` and its sink | `uam_signal_connect`, which replays the level |
+| `uam_connect_hart(h, line, sink, ctx, input)` | the same for a line a hart owns (an ISA's timer line) | the same |
+| `uam_machine_add_link_port(m, name, bus, latency)` | machine, bus, latency | the node is bound and attached to the world's hub |
+
+`uam_connect` takes the device whose line it is, which says which machine the join belongs
+to. Inside a device, and between a device and its own parts, `uam_signal_connect` stays: a
+join is what a board makes between two bricks.
 
 What is **not** a connection and happens at once: mapping RAM, ROM and aliases (regions
 are parts of their space, and a board may hold their handles); a brick's own parameters,
@@ -548,10 +580,13 @@ It does, for the whole world and in this order:
    A machine without a hart is refused.
 2. **Fit.** Every brick's `fit` op, then the world's own rules (4.8), over what was
    recorded. A refusal ends sealing with nothing connected: the world can only be freed.
-3. **Connect.** The recorded joins, kind by kind in the order of the table above, and
-   inside a kind in the order they were recorded. So a line is connected only when every
-   device is mapped and has its clock, whatever order the board wrote them in.
-4. **Seal ops.** Each brick's `seal`, in the order placed: work that needs neighbours.
+3. **Connect.** The recorded joins, kind by kind in the order of the table above (maps,
+   the fallback, clocks, lines, link nodes), and inside a kind in the order they were
+   recorded. So a line is connected only when every device is mapped and has its clock,
+   whatever order the board wrote them in. A join that cannot be carried out (two device
+   regions that overlap) ends sealing like a refusal.
+4. **Seal ops.** Each brick's `seal`, in the order placed: work that needs neighbours (a
+   device reads its clock with `uam_device_clock` and takes its backend's frontend here).
 5. **Fix.** What 4.3's table lists as fixed at sealing; placing a hart, a space, a clock
    or a device now returns a new status, `UAM_ERR_SEALED`, and so does a joining call.
 6. **List.** The brick list is made (4.9).
@@ -563,14 +598,19 @@ that is one fixed order, and it is today's, which rule 1 needs (devices reset an
 list order now). What two passes remove is the rules *between* kinds: hooks before or
 after harts, a model before the first reset, a node before the first snapshot.
 
-After sealing, as today and at any time: enabling, disabling and moving regions; placing
-and removing instruments; a hart's mode, privilege and mappings; resets. A hart can no
-longer be added after the first run: the path the tree has for that
-(`uam_exec_inherit`) leaves with step 2, and parked harts (5.1) bring the capability back
-in the form the design means it to have.
+After sealing, at any time: enabling, disabling and moving regions (each returns a status
+and refuses a place that overlaps another enabled region of the same priority, as mapping
+does; a PCI BAR is a device region mapped disabled at sealing and enabled and moved by the
+guest); mapping RAM, ROM and aliases; placing and removing instruments, run-time MMIO
+rules among them (5.11); publishing a state part; a hart's mode, privilege and mappings;
+resets. A hart cannot be added after sealing; parked harts (5.1) bring that capability
+back in the form the design means it to have.
 
-A caller that loads an image and resets at its entry does so after sealing, as the runner
-does after `build` today: the sequence of resets a machine sees is unchanged.
+Before sealing a machine neither resets nor runs: `uam_machine_reset` returns an error
+and `uam_machine_run` stops with `UAM_STOP_ERROR`, each with a line saying why.
+
+A caller that loads an image and resets at its entry does so after sealing: the sequence
+of resets a machine sees is the one it saw before the model.
 
 ### 4.8 Fit
 
@@ -585,8 +625,8 @@ void       uam_fit_refuse(uam_fit *f, const uam_brick *who, const uam_brick *oth
 
 A refusal is one log line, `fit: main/uart0 (uart16550) and main/clock
 (instruction-clock): <reason>`, and every refusal of a sealing is reported before it
-fails. The monitor's brick listing prints a type's rules from a short text each brick type
-carries beside its `fit` op.
+fails. `uam_world_fit_error` returns the first refusal of the last sealing or requirement
+that failed, for a tool that reports in its own words.
 
 A tool states what it needs of a world the same way, before it starts:
 
@@ -595,19 +635,17 @@ uam_status uam_world_require(uam_world *w, unsigned needs, const char *who);
 /* UAM_NEED_DETERMINISTIC, UAM_NEED_RESTORABLE, UAM_NEED_SNAPSHOT, UAM_NEED_ONE_MACHINE */
 ```
 
-The rules that exist in the tree today, each moved here in step 2 and each with a test
-that the refusal fires and names its bricks:
+The rules the tree had before the model, each a fit rule or a requirement now and each
+with a test that the refusal fires and names its bricks (`tests/unit/test_seal.c`):
 
-| Rule | Today |
+| Rule | Where |
 |---|---|
-| a snapshot needs every stateful brick to have `save` and `restore` | `uam_snapshot_take` fails, naming the device |
-| fuzzing needs every store to be restorable | `uam_machine_note_unrestorable`, read by the fuzz harness |
-| fuzzing needs one machine | refused on hubs |
-| the harts of a machine have one ISA | implied by `uam_machine_add_cpus` |
-| a CPU model is set before sealing | `uam_cpu_model_check`, after the first run |
-
-The last settles ARM, whose setter is the one not refused today (TODO.md): it is a
-parameter call like the others and is refused after sealing.
+| a snapshot needs every stateful brick to have `save` and `restore` | `UAM_NEED_SNAPSHOT` |
+| fuzzing needs every store to be restorable | `UAM_NEED_RESTORABLE`, over `uam_machine_note_unrestorable` |
+| fuzzing needs one machine | `UAM_NEED_ONE_MACHINE` |
+| the harts of a machine have one ISA | the world's own rule, until unlike harts (16.7) |
+| a device's clock is of its own machine | the world's own rule |
+| a CPU model is set before sealing | the setters return `UAM_ERR_SEALED` after it, ARM's included |
 
 ### 4.9 The brick list in a snapshot
 
@@ -625,19 +663,32 @@ u64 pc, u64 icount, u64 now
 
 - Restore compares the whole list with the sealed machine's and refuses at the first
   difference, naming it: `snapshot: brick 7 is uart16550 "uart0", the machine has
-  test-finisher "uart0"`. The separate ISA string goes: a hart's type is its ISA.
+  test-finisher "uart0"` (bricks count from 0); a different count names the first brick
+  one side lacks. The separate ISA string is gone: a hart's type is its ISA.
+- The board's name is compared. The machine's name is written and reported
+  (`uam_snapshot_get_info`, with `uam_snapshot_brick_at` to walk the list) and not
+  compared: a snapshot goes into a machine built the same way under another name.
+- A machine of an unsealed world is neither captured nor restored into.
+- Every length and count read from a file is bounded by the bytes the file still holds
+  before anything is allocated. `uam_snapshot_error` returns the last refusal in the
+  calling thread, for a tool that shows it elsewhere than the log.
 - Parameters are not compared. A brick whose parameter changes the layout of its state
   writes that parameter first in its own record and checks it in `restore`.
 - **The state stream does not change in step 2:** the same records under the same names
   (`cpu`, `isa`, `sched`, `exec`, `dev/<name>`, `state/<name>`, the multiprocessor ones),
   in the same order. Whatever a test hashes today hashes the same. Renaming the records
   after the bricks waits for a step that changes state anyway.
-- An altering instrument joins the list when instruments get the base (5.11).
+- An altering instrument joins the list when instruments get the base (5.11, 16.8).
+  Until then the one that exists as an attachment, a run-time MMIO rule on an address
+  space (`uam/mmio_rule.h`), is a named state part (`mmio:NAME`): a snapshot taken with
+  it is refused by a machine without it, by the state-part check.
 
-### 4.10 How step 2 lands
+### 4.10 How step 2 landed
 
-On main, in stages. After each, the whole tree is converted (every board, test, tool,
-example and skill template), and three commands pass:
+On main, in five stages (2026-12-07 and 2026-12-08). After each, the whole tree was
+converted (every board, test, tool,
+example and skill template), and three commands passed; the same three are the bar for
+every stage of step 3 (16.12):
 
 - `meson test -C build`, the timing suites included;
 - **the identity gate,** `tools/identity.sh base REF`, REF being the commit the stage
@@ -780,9 +831,8 @@ cannot be two).
   become address spaces private to the hart (5.3), as x86 port I/O and the 8051's SFRs are
   apertures already. Either can then be named, traced and connected like any other.
 - **The CPU model is a parameter of the hart, fixed at sealing** (4.3): the model setters
-  change what lifters emit and flush nothing. Until sealing exists they refuse a call after
-  the hart's first run; ARM's does not, as boards reconfigure it on purpose, which sealing
-  has to settle.
+  change what lifters emit and flush nothing, and every one of them, ARM's included,
+  refuses a call after sealing (4.8).
 - **Byte order is what the ISA module declares it to be** (decided 2026-12-07): *fixed*
   or *switchable*. Fixed, it is a parameter of the hart, set before sealing like the CPU
   model, and one ISA module serves both orders: the pairs of ISA objects (MIPS, Xtensa,
@@ -1220,8 +1270,8 @@ never shows under one order. The run stays a function of (inputs, seed).
 
 #### The turn runner
 
-Today's `run_smp` for one machine and `uam_link_world_run` for several, under one name. A
-board of one machine sees no change.
+`run_smp` for one machine (`uam_machine_run`) and the world's turns for several
+(`uam_world_run`), under one name. A board of one machine sees no change.
 
 #### The threaded runner: grants without a round trip
 
@@ -1365,8 +1415,8 @@ The table the machines stand on. One world per process run.
 
 *Why:* several machines need something that is none of them: the media their ports share,
 the messages in flight, the common virtual time a snapshot stops at, and the thing a runner
-runs. Ember has it as `uam_link_world` and the hub; this document's earlier drafts called
-it "board", which is also the name of the code that builds it.
+runs. It is `uam_world` (4.6), which owns the in-process hub; this document's earlier
+drafts called it "board", which is also the name of the code that builds it.
 
 - A world holds machines, the ports and wires between them, and their media.
 - Sealing (4.3), snapshots, the runner and every tool act on a world.
@@ -1625,14 +1675,15 @@ Each step leaves a board of default bricks byte-identical and is useful alone.
    stores in snapshots, instruments sharing a place, the process-global state of 5.8.
 2. **The model** (section 4): a world holds machines, machines hold named bricks; two-pass
    construction; sealing with default fill, the fit check and the brick list in snapshots.
-   With today's bricks only, so nothing a guest sees changes. Specified in 4.5 to 4.9;
-   lands in the five stages of 4.10.
+   With today's bricks only, so nothing a guest sees changes. **Done** (2026-12-08), as
+   4.5 to 4.10 describe it.
 3. **Contracts, one kind at a time,** default bricks only: clocks as objects and time of
    access (5.4); address spaces and attributes (5.3); wires (5.5); device `sync` and stall
    cycles (5.6); in-machine ports in place of hand-wired function pointers (5.7); `uam_exec`
    cut into translator and runner, and unlike harts (5.2); instruments as placed bricks
    with shared places (5.11); the two backend contracts (5.9); names in the tools and reset
-   domains (5.1); the thread rules (5.8). Everything after stands on this.
+   domains (5.1); the thread rules (5.8). Everything after stands on this. Specified in
+   section 16.
 4. **Register tables** (6.1) and the **software float core** (6.4). Independent of the
    rest; can run beside steps 1 to 3.
 5. **Tagged caches** (5.2). Step 1 has shown what is left (3.2). The workload switches
