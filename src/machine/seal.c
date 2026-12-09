@@ -208,6 +208,12 @@ static void fit_rules(uam_world *w, uam_fit *f)
                 uam_fit_refuse(f, &m->harts[h]->brick, &m->harts[0]->brick,
                                "the harts of a machine have one ISA (%s is not %s)",
                                m->harts[h]->cpu->isa->name, m->harts[0]->cpu->isa->name);
+        for (uint32_t h = 0; h < m->nharts; h++) {
+            const uam_hart *hart = m->harts[h];
+            if (hart->space && hart->space->brick.machine != m)
+                uam_fit_refuse(f, &hart->brick, &hart->space->brick,
+                               "a hart executes in an address space of its own machine");
+        }
         for (uint32_t k = 0; k < m->n_joins; k++) {
             const uam_join *j = &m->joins[k];
             if (j->done)
@@ -507,10 +513,23 @@ uam_status uam_world_seal(uam_world *w)
         return UAM_ERR_INVALID;
     }
 
+    /* Each hart executes in its space from here: what its executor binds to a bus (the
+     * translation cache, the code-write subscription) is that space's. */
+    uam_status st = UAM_OK;
+    for (unsigned i = 0; i < w->n && st == UAM_OK; i++)
+        for (uint32_t h = 0; h < w->machines[i]->nharts && st == UAM_OK; h++) {
+            const uam_hart *hart = w->machines[i]->harts[h];
+            if (hart->space)
+                st = uam_exec_set_bus(hart->exec, hart->space->bus);
+        }
+    if (st != UAM_OK) {
+        w->phase = UAM_SEAL_REFUSED;
+        return st;
+    }
+
     /* 3. Connect: kind by kind across the world (maps, the unmapped fallbacks, clocks,
      * lines), then the links. */
     w->phase = UAM_SEAL_JOINING;
-    uam_status st = UAM_OK;
     for (unsigned kind = 0; kind < UAM_JOIN_KINDS; kind++)
         for (unsigned i = 0; i < w->n; i++) {
             uam_machine *m = w->machines[i];

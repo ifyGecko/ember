@@ -115,6 +115,24 @@ uam_status uam_exec_init(uam_exec *x, uam_cpu *cpu, uam_sched *sched)
     return st;
 }
 
+uam_status uam_exec_set_bus(uam_exec *x, uam_bus *bus)
+{
+    uam_cpu *cpu = x->cpu;
+    if (cpu->bus == bus)
+        return UAM_OK;
+    uam_status st = uam_bus_add_code_write_hook(bus, on_code_write, x);
+    if (st != UAM_OK)
+        return st;
+    uam_bus_remove_code_write_hook(cpu->bus, on_code_write, x);
+    cpu->bus = bus;
+    x->tc.bus = bus;
+    uam_exec_flush(x);   /* what was translated was checked against the other bus */
+    uam_cpu_dtlb_flush(cpu);
+    x->seen_dgen = bus->direct_gen;
+    x->seen_wgen = bus->write_gen;
+    return UAM_OK;
+}
+
 void uam_exec_fini(uam_exec *x)
 {
     uam_bus_remove_code_write_hook(x->cpu->bus, on_code_write, x);

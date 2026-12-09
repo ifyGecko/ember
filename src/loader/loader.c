@@ -265,7 +265,9 @@ void uam_machine_load_images(uam_machine *m)
     for (uint32_t i = 0; i < m->n_images; i++) {
         const uam_machine_image *im = &m->images[i];
         uam_image_info info;
-        uam_status st = uam_load_image(uam_machine_space(m), im->hart, im->path, im->raw_base, &info);
+        /* Into the space of the hart whose view translates it (the first, physical). */
+        uam_space *sp = im->hart ? uam_hart_space(im->hart) : uam_machine_space(m);
+        uam_status st = uam_load_image(sp, im->hart, im->path, im->raw_base, &info);
         if (st != UAM_OK)
             uam_log(UAM_LOG_ERROR, "loader", "cannot place %s after the reset: %s", im->path,
                     uam_status_str(st));

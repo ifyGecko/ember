@@ -282,10 +282,11 @@ void       *uam_machine_monitor_offers(const uam_machine *m);
 void        uam_machine_set_monitor_offers(uam_machine *m, void *offers, uam_board_fini_fn fini);
 
 /*
- * The machine's bricks as handles: its harts (hart.h; NULL beyond the last), its address
- * space (space.h, named "bus") and its clock (clock.h, named "clock"). Asking for the
- * space or the clock places the default one when the board placed none (the first hart
- * asks for both), and returns the one there otherwise; a machine has one of each. NULL:
+ * The machine's bricks as handles: its harts (hart.h; NULL beyond the last), its first
+ * address space (space.h, named "bus") and its clock (clock.h, named "clock"). Asking for
+ * the space or the clock places the default one when the board placed none (the first
+ * hart asks for both), and returns the one there otherwise; a machine has one clock, and
+ * further spaces only where its board places them (uam_space_new, space.h). NULL:
  * the name is taken by another brick (logged). A board that wants a tick to be worth other
  * than 10 ns sets the clock's rate once, before sealing (uam_clock_set_hz, clock.h): every
  * device and link node that counts on the clock converts with it.

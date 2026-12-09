@@ -208,6 +208,25 @@ void uam_abi_require(const uam_abi_layout *caller, const char *entry)
 /* The clock's count before the machine has a hart. */
 static const uint64_t no_icount;
 
+/*
+ * The master of an access a processor makes through space ctx (the bus's master op): the
+ * hart running now, or, outside a run, the first hart that executes in the space. Asked
+ * only on the way to a device.
+ */
+static uam_brick *space_master(void *ctx, unsigned *state)
+{
+    const uam_space *s = ctx;
+    const uam_machine *m = s->brick.machine;
+    *state = 0;
+    if (!m || !m->nharts)
+        return NULL;
+    const uam_exec *x = ctl(m);
+    const uam_cpu *cpu = x->in_run ? (x->running ? x->running : x->cpu) : NULL;
+    for (uint32_t i = 0; (!cpu || cpu->bus != s->bus) && i < m->nharts; i++)
+        cpu = m->harts[i]->cpu->bus == s->bus ? m->harts[i]->cpu : NULL;
+    return cpu && cpu->bus == s->bus ? &cpu->hart->brick : NULL;
+}
+
 void uam_machine_setup(uam_machine *m, uam_world *w, char *name)
 {
     m->world = w;
@@ -215,8 +234,21 @@ void uam_machine_setup(uam_machine *m, uam_world *w, char *name)
     uam_bus_init(&m->bus);
     uam_sched_init(&m->sched, &no_icount);
     m->space = (uam_space){ .brick = { .type = &space_type, .name = "bus" }, .bus = &m->bus };
+    m->bus.master = space_master;
+    m->bus.master_ctx = &m->space;
     m->clock = (uam_clock){ .brick = { .type = &clock_type, .name = "clock" }, .sched = &m->sched,
                             .hz = UAM_CLOCK_DEFAULT_HZ };
+}
+
+/* Add space s, placed, to the machine's list of spaces. */
+static uam_status add_space(uam_machine *m, uam_space *s)
+{
+    uam_space **n = realloc(m->spaces, sizeof(*n) * (m->nspaces + 1));
+    if (!n)
+        return UAM_ERR_NOMEM;
+    m->spaces = n;
+    n[m->nspaces++] = s;
+    return UAM_OK;
 }
 
 uam_space *uam_machine_space(uam_machine *m)
@@ -224,9 +256,66 @@ uam_space *uam_machine_space(uam_machine *m)
     if (!m->space_placed) {
         if (place(m, &m->space.brick) != UAM_OK)
             return NULL;
+        if (add_space(m, &m->space) != UAM_OK) {
+            unplace(m, &m->space.brick);
+            return NULL;
+        }
         m->space_placed = true;
     }
     return &m->space;
+}
+
+static void space_free(uam_space *s)
+{
+    if (!s)
+        return;
+    if (s->bus)
+        uam_bus_fini(s->bus);
+    free(s->bus);
+    free(s->name);
+    free(s);
+}
+
+uam_space *uam_space_new(uam_machine *m, const char *name)
+{
+    /* The machine's first space is its default one, placed ahead of any other. */
+    if (!uam_machine_space(m))
+        return NULL;
+    uam_space *s = calloc(1, sizeof(*s));
+    char *nm = name ? strdup(name) : NULL;
+    uam_bus *bus = calloc(1, sizeof(*bus));
+    if (!s || !bus || (name && !nm)) {
+        free(s);
+        free(nm);
+        free(bus);
+        uam_log(UAM_LOG_ERROR, "machine", "placing space \"%s\" in %s: out of memory",
+                name ? name : "", uam_machine_name(m));
+        return NULL;
+    }
+    uam_bus_init(bus);
+    bus->seq = m->bus.seq;   /* page generations unique across the machine's spaces */
+    bus->master = space_master;
+    bus->master_ctx = s;
+    *s = (uam_space){ .brick = { .type = &space_type, .name = nm }, .bus = bus, .name = nm };
+    if (place(m, &s->brick) != UAM_OK) {
+        space_free(s);
+        return NULL;
+    }
+    if (add_space(m, s) != UAM_OK) {
+        unplace(m, &s->brick);
+        space_free(s);
+        uam_log(UAM_LOG_ERROR, "machine", "placing space \"%s\" in %s: out of memory", nm,
+                uam_machine_name(m));
+        return NULL;
+    }
+    return s;
+}
+
+unsigned uam_machine_nspaces(const uam_machine *m) { return m->nspaces; }
+
+uam_space *uam_machine_space_at(uam_machine *m, unsigned i)
+{
+    return i < m->nspaces ? m->spaces[i] : NULL;
 }
 
 uam_clock *uam_machine_clock(uam_machine *m)
@@ -487,6 +576,14 @@ void uam_machine_destroy(uam_machine *m)
     free(m->unrestorable);
     m->unrestorable = NULL;
     m->n_unrestorable = 0;
+    for (uint32_t i = 1; i < m->nspaces; i++)
+        space_free(m->spaces[i]);
+    free(m->spaces);
+    m->spaces = NULL;
+    m->nspaces = 0;
+    free(m->access_bits);
+    m->access_bits = NULL;
+    m->n_access_bits = 0;
     uam_bus_fini(&m->bus);
 }
 

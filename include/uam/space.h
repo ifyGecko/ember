@@ -25,7 +25,15 @@
  *
  * A region is part of its space, not a brick: a handle (uam_region) that a board or a
  * device keeps to change the region later (move it, enable it, a ROMD's mode), to alias
- * it, or to read what it is (uam_region_info_of).
+ * it, or to read what it is (uam_region_info_of). Its name is unique in its space, not in
+ * the machine.
+ *
+ * Spaces. A machine has one address space unless its board places more: the first,
+ * named "bus", placed by default (uam_machine_space, machine.h), and further ones placed
+ * with uam_space_new, each a map of its own. A hart executes in one space
+ * (uam_hart_set_space, hart.h; by default the first). One RAM or ROM store can be seen
+ * from two spaces (uam_space_map_shared): a write through either is a write to the
+ * other's memory, the code translated from it included.
  *
  * Dependencies: common.h, access.h.
  */
@@ -43,9 +51,10 @@
 #define UAM_PAGE_SHIFT 12u
 #define UAM_PAGE_SIZE  (UINT64_C(1) << UAM_PAGE_SHIFT)
 
-typedef struct uam_space  uam_space;
-typedef struct uam_region uam_region;
-typedef struct uam_device uam_device;
+typedef struct uam_space   uam_space;
+typedef struct uam_region  uam_region;
+typedef struct uam_device  uam_device;
+typedef struct uam_machine uam_machine;
 
 /* Priority for catch-all windows such as devices/unimp.c, below every real device. */
 #define UAM_PRIO_BACKGROUND (-1000)
@@ -121,6 +130,18 @@ typedef void (*uam_dev_access_fn)(void *ctx, const uam_region *r, uint64_t addr,
 typedef void (*uam_dma_access_fn)(void *ctx, const struct uam_region *r, uint64_t addr, size_t len,
                                   bool is_write, uam_status st);
 
+/* ---- spaces ---------------------------------------------------------------------- */
+
+/* Place a further address space in machine m, named `name` (unique in the machine, as
+ * every brick's name is), with no region: before sealing. The machine's first space is
+ * placed ahead of it if it was not yet. NULL with an error line: a name that is not one
+ * or is taken, a sealed world. */
+uam_space *uam_space_new(uam_machine *m, const char *name);
+/* The machine's spaces in the order placed, the first being uam_machine_space's: i from 0
+ * up to uam_machine_nspaces - 1 (NULL beyond the last). */
+unsigned   uam_machine_nspaces(const uam_machine *m);
+uam_space *uam_machine_space_at(uam_machine *m, unsigned i);
+
 /* ---- mapping --------------------------------------------------------------------- */
 
 uam_status uam_space_map_ram(uam_space *s, const char *name, uint64_t base, uint64_t size);
@@ -149,6 +170,18 @@ uam_status uam_space_map_device(uam_space *s, uam_device *dev, uint64_t base, ui
  */
 uam_status uam_space_map_romd(uam_space *s, uam_device *dev, uint64_t base, uint64_t size,
                               const void *data, size_t len, const uam_map_attrs *attrs);
+/*
+ * Map the store of RAM or ROM region `from_name` of space `from` (of s's machine; s
+ * itself allowed) at [base, base+size) of s, named `name`, as a region of its kind: one
+ * store seen from both. The whole store: size is the region's. A write through either
+ * region is a write to the other's memory: a hart running code from it in one space runs
+ * the new bytes after a write through the other. A snapshot saves the store once.
+ * UAM_ERR_INVALID with an error line: no such region, not a RAM or ROM region, another
+ * size, a space of another machine (naming both).
+ */
+uam_status uam_space_map_shared(uam_space *s, const char *name, uint64_t base, uint64_t size,
+                                uam_space *from, const char *from_name,
+                                const uam_map_attrs *attrs);
 /* Map [base, base+size) onto target's [offset, offset+size). */
 uam_status uam_space_map_alias(uam_space *s, const char *name, uint64_t base, uint64_t size,
                                const uam_region *target, uint64_t offset,

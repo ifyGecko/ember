@@ -40,7 +40,8 @@ uam_status uam_load_image(uam_space *space, uam_hart *hart, const char *path, ui
 
 /*
  * An image machine m places at every system reset, the first being sealing's: once its
- * harts are reset, as uam_load_image would through `hart` (NULL: physical), so that a
+ * harts are reset, into the space `hart` executes in (uam_hart_space; NULL: the machine's
+ * first), as uam_load_image would through `hart` (NULL: physical), so that a
  * translation is always the reset state's; the harts are then reset again, so that what a
  * reset reads from memory (a 6502's vector) is the image's. Fills *info now from the image's
  * headers (as uam_load_image would; entry is raw_base for a raw image). Before sealing:

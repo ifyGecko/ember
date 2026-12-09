@@ -33,11 +33,14 @@ struct uam_hart {
     char          *name;       /* the name it was placed under ("hart0" ..) */
     uam_cpu       *cpu;        /* the hart's own, allocated with it */
     uam_exec      *exec;
+    uam_space     *space;      /* the space it executes in (uam_hart_set_space); NULL: the
+                                * machine's first. cpu->bus is filled from it at sealing */
 };
 
-struct uam_space {             /* type "bus", name "bus" */
+struct uam_space {             /* type "bus"; the machine's first is named "bus" */
     uam_brick brick;
     uam_bus  *bus;
+    char     *name;            /* a further space's (uam_space_new), owned with its bus */
 };
 
 struct uam_clock {             /* type "instruction-clock", name "clock" */
@@ -123,6 +126,13 @@ struct uam_machine {
     uam_space   space;        /* the brick of `bus`, placed when first asked for */
     uam_clock   clock;        /* the brick of `sched`, likewise */
     bool        space_placed, clock_placed;
+    /* Its address spaces in the order placed: `space` first, then those of uam_space_new
+     * (each allocated with its bus). */
+    uam_space **spaces;
+    uint32_t    nspaces;
+    /* The UAM_ACC_BOARD bits devices' accesses carry (uam_device_set_access_bits). */
+    struct uam_access_bits *access_bits;
+    uint32_t    n_access_bits;
     /* The harts, in the order placed, each held alike: its brick, processor and executor
      * allocated together (uam_machine_add_hart). Hart i has hartid i. */
     uam_hart  **harts;

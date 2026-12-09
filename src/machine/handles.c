@@ -32,6 +32,30 @@ uint64_t       uam_hart_pc(const uam_hart *h)     { return h->cpu->pc; }
 void           uam_hart_set_pc(uam_hart *h, uint64_t pc) { uam_cpu_set_pc(h->cpu, pc); }
 uint64_t       uam_hart_icount(const uam_hart *h) { return h->cpu->icount; }
 uam_clock     *uam_hart_clock(const uam_hart *h)  { return h->cpu->clock; }
+
+uam_status uam_hart_set_space(uam_hart *h, uam_space *s)
+{
+    uam_machine *m = h ? h->brick.machine : NULL;
+    if (!h || !s || !m) {
+        uam_log(UAM_LOG_ERROR, "machine", "setting the space of hart %s: %s",
+                h && h->name ? h->name : "?", !h ? "no hart" : !s ? "no space"
+                : "the hart is not placed in a machine");
+        return UAM_ERR_INVALID;
+    }
+    if (uam_world_closed(m->world)) {
+        uam_log(UAM_LOG_ERROR, "machine", "%s/%s: setting its space: the world is %s",
+                uam_machine_name(m), h->name, uam_world_sealed(m->world) ? "sealed"
+                : "refused at sealing");
+        return UAM_ERR_SEALED;
+    }
+    h->space = s;   /* checked (fit) and bound when the world is sealed */
+    return UAM_OK;
+}
+
+uam_space *uam_hart_space(const uam_hart *h)
+{
+    return h->space ? h->space : &h->brick.machine->space;
+}
 bool           uam_hart_waiting(const uam_hart *h) { return h->cpu->waiting; }
 
 /* The register `name` of the ISA's debugger view, if it is at most 64 bits wide. */
@@ -146,6 +170,32 @@ uam_status uam_space_map_alias(uam_space *s, const char *name, uint64_t base, ui
                                const uam_map_attrs *attrs)
 {
     return uam_bus_map_alias(s->bus, name, base, size, target, offset, attrs);
+}
+
+uam_status uam_space_map_shared(uam_space *s, const char *name, uint64_t base, uint64_t size,
+                                uam_space *from, const char *from_name,
+                                const uam_map_attrs *attrs)
+{
+    char a[160], b[160];
+    if (!s || !from || !from_name) {
+        uam_log(UAM_LOG_ERROR, "machine", "sharing a store into region %s: no %s",
+                name ? name : "?", !s ? "space" : !from ? "space to share from" : "region name");
+        return UAM_ERR_INVALID;
+    }
+    if (s->brick.machine != from->brick.machine) {
+        uam_log(UAM_LOG_ERROR, "machine", "%s and %s: region %s shares a store of a space of "
+                "its own machine", uam_brick_path(&s->brick, a, sizeof(a)),
+                uam_brick_path(&from->brick, b, sizeof(b)), name ? name : "?");
+        return UAM_ERR_INVALID;
+    }
+    uam_region *r = uam_bus_region(from->bus, from_name);
+    if (!r) {
+        uam_log(UAM_LOG_ERROR, "machine", "%s: region %s shares region %s of %s, which it does "
+                "not have", uam_brick_path(&s->brick, a, sizeof(a)), name ? name : "?",
+                from_name, uam_brick_path(&from->brick, b, sizeof(b)));
+        return UAM_ERR_INVALID;
+    }
+    return uam_bus_map_shared(s->bus, name, base, size, r, attrs, NULL);
 }
 
 uam_region *uam_space_region(uam_space *s, const char *name) { return uam_bus_region(s->bus, name); }

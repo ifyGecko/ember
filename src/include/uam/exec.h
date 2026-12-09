@@ -292,6 +292,10 @@ typedef struct uam_exec {
 
 uam_status      uam_exec_init(uam_exec *x, uam_cpu *cpu, uam_sched *sched);
 void            uam_exec_fini(uam_exec *x);
+/* Bind the executor and its processor to `bus` (the hart's address space), before it
+ * runs: cpu->bus, the translation cache and the code-write subscription move to it, and
+ * what was translated or cached for the other bus goes. */
+uam_status      uam_exec_set_bus(uam_exec *x, uam_bus *bus);
 /* Run until something stops the hart. max_insns = 0 means no limit. */
 uam_stop_reason uam_exec_run(uam_exec *x, uint64_t max_insns);
 /* Request a stop. Safe to call from a device, a hook, or a signal handler. From
