@@ -256,6 +256,7 @@ void uam_machine_setup(uam_machine *m, uam_world *w, char *name)
     m->space = (uam_space){ .brick = { .type = &space_type, .name = "bus" }, .bus = &m->bus };
     m->bus.master = space_master;
     m->bus.master_ctx = &m->space;
+    m->bus.machine = m;
     m->clock = (uam_clock){ .brick = { .type = &clock_type, .name = "clock" }, .sched = &m->sched,
                             .hz = UAM_CLOCK_DEFAULT_HZ };
 }
@@ -316,6 +317,7 @@ uam_space *uam_space_new(uam_machine *m, const char *name)
     bus->seq = m->bus.seq;   /* page generations unique across the machine's spaces */
     bus->master = space_master;
     bus->master_ctx = s;
+    bus->machine = m;
     *s = (uam_space){ .brick = { .type = &space_type, .name = nm }, .bus = bus, .name = nm };
     if (place(m, &s->brick) != UAM_OK) {
         space_free(s);
@@ -696,12 +698,12 @@ unsigned uam_device_access_bits(const uam_device *dev)
 
 /* The access a bus of dev's machine has dev serving: the first space's bus, then the
  * others in the order placed (register spaces among them). A device placed in no machine
- * (a device's register view) is looked for in the buses that map it. */
+ * (a register view): those of the machine whose spaces map it. */
 const uam_access *uam_device_access(const uam_device *dev)
 {
-    uam_machine *m = dev ? dev->brick.machine : NULL;
+    uam_machine *m = !dev ? NULL : dev->brick.machine ? dev->brick.machine : dev->home;
     if (!m)
-        return dev ? uam_bus_view_serving(dev) : NULL;
+        return NULL;
     if (m->bus.serving == dev)
         return uam_bus_serving(&m->bus, dev);
     for (uint32_t i = 0; i < m->nspaces; i++)

@@ -2,7 +2,6 @@
  * bus.c - Region map, priorities, device byte order, ROMD, aliases, software
  * TLB, watchpoints, code-page tracking (uam/bus.h).
  */
-#include <stdatomic.h>
 #include <stdlib.h>
 #include <string.h>
 #include <sys/mman.h>
@@ -10,73 +9,21 @@
 #include "uam/bus.h"
 #include "uam/device.h"
 
-/*
- * The buses that map a device placed in no machine (a device's register view, a test's):
- * such a device names no machine whose spaces uam_device_access could walk, so the record
- * of an access to it is found through here (uam_bus_view_serving). Written when a bus maps
- * one and when a bus is finished, read only when such a device asks; behind a lock, as
- * buses of several worlds may be built on several threads at once. Nothing on the path to
- * a device reads it.
- */
-typedef struct view_map {
-    const uam_device *dev;
-    uam_bus          *bus;
-} view_map;
-
-static view_map   *views;
-static uint32_t    n_views, cap_views;
-static atomic_flag views_lock = ATOMIC_FLAG_INIT;
-
-static void views_take(void)
+/* bus maps dev. A device placed in no machine (a register view) learns the machine whose
+ * spaces map it, where uam_device_access looks for its record; buses of a second machine
+ * mapping it are refused. A bus outside any machine teaches it nothing. */
+static uam_status adopt(const uam_bus *bus, uam_device *dev)
 {
-    while (atomic_flag_test_and_set_explicit(&views_lock, memory_order_acquire))
-        ;
-}
-
-static void views_give(void) { atomic_flag_clear_explicit(&views_lock, memory_order_release); }
-
-/* bus maps dev: note it if dev is placed in no machine. */
-static uam_status views_add(uam_bus *bus, const uam_device *dev)
-{
-    if (!dev || dev->brick.machine)
+    if (!dev || dev->brick.machine || !bus->machine)
         return UAM_OK;
-    uam_status st = UAM_OK;
-    views_take();
-    uint32_t i = 0;
-    while (i < n_views && (views[i].dev != dev || views[i].bus != bus))
-        i++;
-    if (i == n_views) {
-        if (n_views == cap_views) {
-            uint32_t ncap = cap_views ? cap_views * 2 : 8;
-            view_map *n = realloc(views, sizeof(*n) * ncap);
-            if (n) {
-                views = n;
-                cap_views = ncap;
-            }
-        }
-        if (n_views < cap_views)
-            views[n_views++] = (view_map){ dev, bus };
-        else
-            st = UAM_ERR_NOMEM;
+    if (dev->home && dev->home != bus->machine) {
+        uam_log(UAM_LOG_ERROR, "bus", "%s: mapped in the spaces of one machine already; a "
+                "device placed in no machine is mapped by one machine's spaces only",
+                dev->brick.name ? dev->brick.name : "?");
+        return UAM_ERR_INVALID;
     }
-    views_give();
-    return st;
-}
-
-static void views_drop(const uam_bus *bus)
-{
-    views_take();
-    uint32_t k = 0;
-    for (uint32_t i = 0; i < n_views; i++)
-        if (views[i].bus != bus)
-            views[k++] = views[i];
-    n_views = k;
-    if (!n_views) {
-        free(views);
-        views = NULL;
-        cap_views = 0;
-    }
-    views_give();
+    dev->home = bus->machine;
+    return UAM_OK;
 }
 
 void uam_bus_init(uam_bus *bus)
@@ -162,7 +109,6 @@ void uam_bus_fini(uam_bus *bus)
     uam_subs_free(&bus->dev_obs);
     uam_subs_free(&bus->dma_obs);
     free(bus->code_hooks);
-    views_drop(bus);
     memset(bus, 0, sizeof(*bus));
 }
 
@@ -228,11 +174,12 @@ static uam_status add_region(uam_bus *bus, const uam_region *proto, uam_region *
         bus->regions = nr;
         bus->cap_regions = ncap;
     }
+    uam_status st = adopt(bus, proto->dev);
+    if (st != UAM_OK)
+        return st;
     uam_region *r = malloc(sizeof(*r));
-    if (!r || views_add(bus, proto->dev) != UAM_OK) {
-        free(r);
+    if (!r)
         return UAM_ERR_NOMEM;
-    }
     *r = *proto;
     memmove(&bus->regions[pos + 1], &bus->regions[pos], sizeof(*bus->regions) * (bus->n_regions - pos));
     bus->regions[pos] = r;
@@ -407,9 +354,8 @@ uam_status uam_bus_map_alias(uam_bus *bus, const char *name, uint64_t base, uint
 
 void uam_bus_set_unmapped(uam_bus *bus, uam_device *dev)
 {
-    if (views_add(bus, dev) != UAM_OK)
-        uam_log(UAM_LOG_ERROR, "bus", "%s answers unmapped accesses, but an access to it "
-                "will have no record: out of memory", dev->brick.name ? dev->brick.name : "?");
+    if (adopt(bus, dev) != UAM_OK)
+        return;   /* refused, logged: the bus keeps what it had */
     bus->unmapped = dev;
 }
 
@@ -740,17 +686,6 @@ const uam_access *uam_bus_serving(uam_bus *bus, const struct uam_device *dev)
         master = bus->master(bus->master_ctx, &state);
     bus->acc = (uam_access){ .master = master, .attrs = (attrs & ~UAM_ACC_STATE) | state };
     return &bus->acc;
-}
-
-const uam_access *uam_bus_view_serving(const uam_device *dev)
-{
-    uam_bus *bus = NULL;
-    views_take();
-    for (uint32_t i = 0; i < n_views && !bus; i++)
-        if (views[i].dev == dev && views[i].bus->serving == dev)
-            bus = views[i].bus;
-    views_give();
-    return bus ? uam_bus_serving(bus, dev) : NULL;
 }
 
 uam_status uam_bus_tool_read(uam_bus *bus, uint64_t addr, unsigned size, unsigned attrs,

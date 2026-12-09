@@ -581,6 +581,47 @@ static void test_access(void)
     tm_free(m);
 }
 
+/* A device placed in no machine (a register view): its record comes through the machine
+ * whose spaces map it; a second machine's space mapping it is refused; a bus outside any
+ * machine teaches it nothing. */
+static void test_view(void)
+{
+    uam_machine *m = tm_new(&uam_isa_rv32);
+    uam_machine *other = tm_new(&uam_isa_rv32);
+    static rec_dev view;
+    uam_device_init(&view.dev, &rec_ops, "view");
+    CHECK(!view.dev.home, "view: no machine before it is mapped");
+    uam_bus bare;
+    uam_bus_init(&bare);
+    CHECK(uam_bus_map_mmio(&bare, "view", DEV, 0x1000, &view.dev) == UAM_OK && !view.dev.home,
+          "view: a bus outside any machine maps it and teaches it nothing");
+    uint64_t v = 0;
+    memset(&view.read, 0, sizeof(view.read));
+    CHECK(uam_bus_read(&bare, DEV, 4, UAM_ACC_LE, &v) == UAM_OK && view.read.n == 1
+          && !view.read.got, "view: through that bus, no record");
+    uam_bus_fini(&bare);
+
+    CHECK(uam_bus_map_mmio(uam_machine_bus(m), "view", DEV, 0x1000, &view.dev) == UAM_OK
+          && view.dev.home == m, "view: a space of a machine maps it: that machine");
+    memset(&view.read, 0, sizeof(view.read));
+    CHECK(uam_space_read(uam_machine_space(m), DEV, 4, UAM_ACC_LE, &v) == UAM_OK
+          && view.read.n == 1 && view.read.got && !view.read.master,
+          "view: its record, through its machine's space");
+    CHECK(!uam_device_access(&view.dev), "view: no record outside an access");
+    log_capture();
+    uam_status st = uam_bus_map_mmio(uam_machine_bus(other), "view", DEV, 0x1000, &view.dev);
+    const char *log = log_release();
+    CHECK(st == UAM_ERR_INVALID && strstr(log, "view") && view.dev.home == m,
+          "view: a second machine's space mapping it is refused: %s", log);
+    log_capture();
+    uam_bus_set_unmapped(uam_machine_bus(other), &view.dev);
+    log = log_release();
+    CHECK(uam_machine_bus(other)->unmapped != &view.dev && strstr(log, "view"),
+          "view: nor answers another machine's unmapped accesses: %s", log);
+    tm_free(other);
+    tm_free(m);
+}
+
 int main(void)
 {
     test_place();
@@ -589,6 +630,7 @@ int main(void)
     two_spaces(JIT);
     test_snapshot();
     test_access();
+    test_view();
     printf("test_space: %d checks, %d failed\n", n_checks, n_failed);
     return n_failed ? 1 : 0;
 }

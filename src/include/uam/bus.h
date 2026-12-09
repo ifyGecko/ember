@@ -187,6 +187,8 @@ typedef struct uam_bus {
     void              *lazy_ctx;
     uam_subs           dev_obs;            /* uam_bus_add_dev_observer: uam_dev_access_fn */
     uam_subs           dma_obs;            /* uam_bus_add_dma_observer: uam_dma_access_fn */
+    struct uam_machine *machine;           /* the machine whose space it is; NULL: a bus
+                                            * outside any machine (a core test's) */
 } uam_bus;
 
 void       uam_bus_init(uam_bus *bus);
@@ -278,9 +280,6 @@ uam_status uam_bus_tool_write(uam_bus *bus, uint64_t addr, unsigned size, unsign
  * asked, in bus->acc: valid until the access ends or the bus serves another. NULL when bus
  * is not serving dev. */
 const uam_access *uam_bus_serving(uam_bus *bus, const struct uam_device *dev);
-/* The same for a device placed in no machine (a device's register view): through the
- * buses that map it. */
-const uam_access *uam_bus_view_serving(const struct uam_device *dev);
 
 /* Loader access: copy bytes into RAM/ROM/ROMD, ignoring ROM write protection. */
 uam_status uam_bus_load_bytes(uam_bus *bus, uint64_t addr, const void *data, size_t len);

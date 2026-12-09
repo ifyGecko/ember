@@ -100,7 +100,10 @@ typedef struct uam_device_ops {
 } uam_device_ops;
 
 struct uam_device {
-    uam_brick brick;    /* brick.type is the device's uam_device_ops */
+    uam_brick    brick; /* brick.type is the device's uam_device_ops */
+    uam_machine *home;  /* placed in no machine (a register view): the machine whose spaces
+                         * map it, set when the first of them does; NULL until then, and
+                         * unused for a placed device (brick.machine is its machine) */
 };
 
 /* The device's ops (its brick type is their first member). */
@@ -137,7 +140,9 @@ uint64_t   uam_device_now(const uam_device *dev);
  * (UAM_ACC_USER, UAM_ACC_SECURE). Most devices never ask, and an access no device asks
  * about costs nothing to record: the record is worked out when asked. It is the address
  * space's: valid until the op returns or the device makes an access of its own through
- * that space (ask again after it).
+ * that space (ask again after it). A device placed in no machine (a register view) is
+ * found through the machine whose spaces map it; one only a bus outside any machine maps
+ * (a core test's) gets NULL.
  */
 const uam_access *uam_device_access(const uam_device *dev);
 
@@ -160,6 +165,7 @@ static inline void uam_device_init(uam_device *dev, const uam_device_ops *ops, c
     dev->brick.name = name;
     dev->brick.machine = NULL;
     dev->brick.next = NULL;
+    dev->home = NULL;
 }
 
 #endif /* UAM_DEVICE_H */
