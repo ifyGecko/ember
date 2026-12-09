@@ -729,7 +729,8 @@ static uam_status build(uam_world *w, const uam_board_config *cfg)
     uam_pci_cam_passthrough(pci, ich9_reset_control(lpc));      /* RST_CNT at 0xCF9 */
     /* the PIRQ router replaces the swizzle; ACPI S5 stops the machine (status 0) */
     if ((st = uam_port_join_named(m, "pci:intx", "lpc:pci-intx")) != UAM_OK ||
-        (st = uam_port_join_named(m, "lpc:poweroff", "stop:status")) != UAM_OK)
+        (st = uam_port_join(uam_port_of(&lpc->brick, "poweroff"),
+                            uam_port_of(uam_machine_stops(m), "status"))) != UAM_OK)
         return st;
     /* the routed PIRQs to the 8259's and the I/O APIC's ORs */
     for (unsigned irq = 0; irq < 16; irq++)
