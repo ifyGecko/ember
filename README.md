@@ -888,15 +888,16 @@ architecture maps, then describe your hardware. `examples/external-board/emulati
    `subprojects/ember` (`meson subprojects update ember`), rebuild, re-run `meson test`,
    and note the move in the README.
 2. **The board file wires; it does not implement.** `<board>_board.c` creates the
-   processor, maps memory, places images, instantiates devices, maps them and connects
-   their lines. Register behaviour, state machines and timing live in device files.
+   processor, maps memory, places images, instantiates devices, maps them and joins
+   their lines and ports. Register behaviour, state machines and timing live in device files.
 3. **One hardware component, one file.** Each device is a `.c` with a `.h` for its create
    function and its lines. A device includes only ember's device-side interfaces
-   (`uam/common.h access.h device.h signal.h wire.h clock.h chardev.h netdev.h blockdev.h state.h
-   space.h`, stock device headers `uam/dev/*.h`): never the CPU, an ISA, the machine or the
-   board. What it needs from them the board passes to its create function (the machine's
-   clock, its address space for DMA, a character device, a callback) or connects as a
-   signal. That keeps a
+   (`uam/common.h access.h device.h signal.h wire.h port.h clock.h chardev.h netdev.h
+   blockdev.h state.h space.h`, stock device headers `uam/dev/*.h`): never the CPU, an ISA,
+   the machine or the board. What it needs from them the board passes to its create
+   function (the machine's clock, its address space for DMA, a character device, a
+   callback), wires to one of its lines, or joins to one of its ports (a call with a
+   reply: an interrupt acknowledge, a reset or stop request to the machine). That keeps a
    device reusable on the next board and testable alone.
 4. **Reuse before writing.** If `include/uam/dev/` has the part, use it; write a device
    only for what is specific to your hardware.
@@ -956,7 +957,7 @@ into Claude Code and Qwen Code (`--claude`, `--qwen`, or `--agents` for `~/.agen
 
 ```
 include/uam/       public interfaces: common.h access.h ir.h isa.h brick.h device.h signal.h wire.h
-                   clock.h space.h hart.h cpu.h loader.h machine.h state.h snapshot.h chardev.h
+                   port.h clock.h space.h hart.h cpu.h loader.h machine.h state.h snapshot.h chardev.h
                    netdev.h link.h blockdev.h host.h gdbstub.h runner.h boards.h pass.h cov.h
                    cmp.h guard.h rules.h frames.h heap.h fuzz.h fuzz_campaign.h fuzz_mutate.h
                    fuzz_i2s.h

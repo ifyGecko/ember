@@ -28,6 +28,7 @@
 #include "uam/isa.h"
 #include "uam/netdev.h"
 #include "uam/pass.h"
+#include "uam/port.h"
 #include "uam/signal.h"
 #include "uam/space.h"
 #include "uam/state.h"
@@ -440,15 +441,29 @@ void       uam_machine_stop_cb(void *ctx, int64_t status);
  */
 void       uam_machine_reset_sink(void *machine, unsigned input, int level);
 /*
- * The machine's reset requests as line ends (wire.h): a brick named "reset", placed the
- * first time it is asked for, with the inputs "system" and "cpu". A rising level on a wire
- * into one requests a reset of that kind, as uam_machine_reset_sink does; each input takes
- * any number of wires, every one a request of its own. The brick holds no state.
+ * The machine's reset requests as line ends (wire.h) and ports (port.h): a brick named
+ * "reset", placed the first time it is asked for, with the inputs "system" and "cpu", and
+ * notify offers of the same names. A rising level on a wire into an input requests a reset
+ * of that kind, as uam_machine_reset_sink does, and so does each call through a port
+ * joined to an offer (its argument is not read); each input takes any number of wires and
+ * each offer any number of ports, every one a request of its own. The brick holds no
+ * state.
  *     uam_wire(uam_line_of(&kbc->brick, "reset"), uam_line_of(uam_machine_resets(m), "system"));
  *     uam_wire_named(m, "kbc:reset", "reset:system");      // after the first call
+ *     uam_port_join_named(m, "wdt:reset", "reset:system"); // a notify port
  * NULL, logged, as for any placing (a brick named "reset" already, the world sealed).
  */
 uam_brick *uam_machine_resets(uam_machine *m);
+/*
+ * The machine's stop request as a port (port.h): a brick named "stop", placed the first
+ * time it is asked for, with a notify offer "status": each call through a port joined to
+ * it stops the run as uam_machine_stop does, its argument the exit status (an int64_t
+ * passed as uint64_t). The offer takes any number of ports; the brick holds no state.
+ *     uam_machine_stops(m);
+ *     uam_port_join_named(m, "finisher:finish", "stop:status");
+ * NULL, logged, as for any placing (a brick named "stop" already, the world sealed).
+ */
+uam_brick *uam_machine_stops(uam_machine *m);
 
 /*
  * A board fills a world (world.h): `build` creates the board's machines in w, by name (a

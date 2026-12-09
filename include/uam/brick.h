@@ -97,6 +97,7 @@ struct uam_brick {              /* first member of every brick; authors read, ne
     uam_machine          *machine;  /* set when the brick is placed */
     uam_brick            *next;     /* the machine's list, in the order placed */
     struct uam_line_set  *lines;    /* its line ends (wire.h); NULL: none published */
+    struct uam_port_set  *ports;    /* its port ends (port.h); NULL: none declared */
 };
 
 /* The brick of machine `m` called `name` (any kind), or NULL. */
@@ -127,8 +128,8 @@ const char *uam_kind_name(uam_kind kind);
  * uam_fit_next walks the bricks of kind `kind` of the machine of the brick being fitted
  * (after `after`; NULL: from the first), uam_fit_world_next those of every machine of the
  * world. uam_fit_joined says whether the board joined a and b (a device mapped in a space,
- * a wire between their line ends (wire.h), a device's line to a brick, a device's clock),
- * either way round. A refusal is one error
+ * a wire between their line ends (wire.h), a device's line to a brick, a port between their
+ * port ends (port.h), a device's clock), either way round. A refusal is one error
  * line naming both bricks, "fit: main/uart0 (16550a-uart) and main/clock
  * (instruction-clock): REASON" (`other` may be NULL), and every refusal of one sealing is
  * reported before sealing fails.

@@ -16,6 +16,7 @@
 #include "uam/cpu.h"
 #include "uam/exec.h"
 #include "uam/machine.h"
+#include "uam/port.h"
 #include "uam/sched.h"
 #include "uam/signal.h"
 #include "uam/wire.h"
@@ -89,9 +90,10 @@ typedef enum uam_join_kind {
     UAM_JOIN_UNMAPPED,   /* uam_space_set_unmapped */
     UAM_JOIN_CLOCK,      /* uam_device_set_clock */
     UAM_JOIN_LINE,       /* uam_wire */
+    UAM_JOIN_PORT,       /* uam_port_join */
 } uam_join_kind;
 
-#define UAM_JOIN_KINDS 4u
+#define UAM_JOIN_KINDS 5u
 
 typedef struct uam_join {
     uam_join_kind   kind;
@@ -108,6 +110,7 @@ typedef struct uam_join {
     size_t          len;
     uam_clock      *clock;      /* CLOCK */
     uam_line       *out, *in;   /* LINE: the wire's two ends (`from` is out's brick) */
+    uam_port       *need, *offer;   /* PORT: its two ends (`from` is need's brick) */
 } uam_join;
 
 /*
@@ -159,6 +162,38 @@ const char *uam_line_world_path(const uam_line *l, char *buf, size_t n);
 void       uam_machine_lines_release(uam_machine *m, bool call_sinks);
 void       uam_machine_lines_fini(uam_machine *m);
 
+/*
+ * A port end (port.h), owned by its brick: an offering end holds its type's functions and
+ * their context, a needing end the brick's reference, which a join fills at sealing.
+ */
+struct uam_port {
+    uam_brick           *brick;
+    char                *name;
+    const uam_port_type *type;
+    bool                 offer;
+    unsigned             flags;     /* a need's: UAM_PORT_REQUIRED */
+    const void          *ops;       /* an offer's */
+    void                *ctx;
+    uam_port_ref        *ref;       /* a need's */
+};
+
+typedef struct uam_port_set {   /* a brick's ports, in the order declared */
+    uam_port **v;
+    unsigned   n, cap;
+} uam_port_set;
+
+/* Port ends (port.c). */
+void       uam_brick_ports_free(uam_brick *b);
+/* Carry out a port join: the needing end's reference gets the offer's functions and
+ * context. UAM_ERR_INVALID (logged) for ends the wrong way round, of unlike types or of
+ * two machines, which only a join drawn while sealing runs the seal ops reaches. */
+uam_status uam_port_carry_out(uam_join *j);
+/* Device b is leaving machine m (uam_machine_remove_device): every port join to or from
+ * its ends goes, and each reference joined to one of its offers reads NULL. */
+void       uam_machine_ports_drop(uam_machine *m, uam_brick *b);
+/* "machine/brick:port" into buf. */
+const char *uam_port_world_path(const uam_port *p, char *buf, size_t n);
+
 /* An image the machine places after every system reset (uam_machine_add_image). */
 typedef struct uam_machine_image {
     char     *path;
@@ -177,8 +212,10 @@ struct uam_machine {
     uam_brick  *bricks_last;
     uam_space   space;        /* the brick of `bus`, placed when first asked for */
     uam_clock   clock;        /* the brick of `sched`, likewise */
-    uam_brick   resets;       /* "reset": its reset requests as line ends, likewise */
-    bool        space_placed, clock_placed, resets_placed;
+    uam_brick   resets;       /* "reset": its reset requests as line ends and notify
+                               * offers, likewise */
+    uam_brick   stops;        /* "stop": its stop request as a notify offer, likewise */
+    bool        space_placed, clock_placed, resets_placed, stops_placed;
     /* Its address spaces in the order placed: `space` first, then those of uam_space_new
      * (each allocated with its bus). */
     uam_space **spaces;

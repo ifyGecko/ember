@@ -40,12 +40,15 @@
  *   uam_wire(out, in), uam_wire_named(m, out, in)      the output end drives the input
  *                                                      end (wire.h; the input gets the
  *                                                      output's level then)
+ *   uam_port_join(need, offer),                        the needing end's reference gets
+ *   uam_port_join_named(m, need, offer)                the offer's functions (port.h)
  *   uam_machine_add_link_port(m, name, bus, latency)   the machine's node is bound and
  *                                                      attached to the world's hub
  *
  * Mapping RAM, ROM and aliases, a brick's own parameters (a hart's CPU model among them),
- * the function pointers a board hands an ISA module, inputs, state parts and the reset
- * hook are not joins: they happen at once and call no neighbour.
+ * the function pointers a board hands an ISA module or a device by a setter, inputs,
+ * state parts and the reset hook are not joins: they happen at once and call no
+ * neighbour.
  *
  * Before sealing nothing runs: no brick is reset, no timer is armed, no line level reaches
  * a sink and no brick writes guest memory. Sealing does, for the whole world, in order:
@@ -54,12 +57,14 @@
  *                machine without a hart is refused;
  *   2. fit:      every brick's fit op, in the order placed, then the world's rules (one ISA
  *                among a machine's harts, a device's clock and space its own machine's,
- *                no two mappings at one priority overlapping, and what a tool asked for
- *                with uam_world_require). Every refusal is logged ("fit: ..."), then
- *                sealing fails having joined nothing: the world can only be freed;
+ *                no two mappings at one priority overlapping, the wires and ports
+ *                (wire.h, port.h), and what a tool asked for with uam_world_require).
+ *                Every refusal is logged ("fit: ..."), then sealing fails having joined
+ *                nothing: the world can only be freed;
  *   3. connect:  the recorded joins, kind by kind in the order of the table above, the
- *                clocks before the lines, and in the order recorded within a kind; so a
- *                line is connected only once every device is mapped and has its clock;
+ *                clocks before the lines and the lines before the ports, and in the
+ *                order recorded within a kind; so a line is connected only once every
+ *                device is mapped and has its clock;
  *   4. seal ops: each brick's seal op, in the order placed;
  *   5. fix:      a hart's ISA and CPU model, which machine a brick belongs to, the bricks
  *                themselves: placing a hart and every joining call now fail with

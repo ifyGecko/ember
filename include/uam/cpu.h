@@ -454,8 +454,9 @@ uam_cpu *uam_hart_cpu(uam_hart *h);
 static inline uam_hart *uam_cpu_hart(const uam_cpu *cpu) { return cpu->hart; }
 /* The hart's brick (a hart begins with its uam_brick), where an ISA module's init
  * publishes the hart's line ends (wire.h): its interrupt inputs, each into
- * uam_cpu_irq_sink with the hart as context, and the lines the module drives. NULL for a
- * processor of no hart, which publishes nothing. */
+ * uam_cpu_irq_sink with the hart as context, and the lines the module drives; and declares
+ * its port ends (port.h), the references it calls through kept in its ISA state. NULL for
+ * a processor of no hart, which publishes nothing. */
 static inline uam_brick *uam_cpu_brick(const uam_cpu *cpu)
 {
     return cpu->hart ? (uam_brick *)(void *)cpu->hart : NULL;

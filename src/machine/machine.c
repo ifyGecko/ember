@@ -173,6 +173,22 @@ void uam_machine_reset_sink(void *ctx, unsigned input, int level)
 static const uam_brick_type resets_type = { .kind = UAM_KIND_MACHINE, .type = "machine-reset",
                                             .flags = UAM_BRICK_STATELESS };
 
+/* The reset brick's notify offers: each call requests a reset of the offer's kind. */
+static void request_system(void *ctx, uint64_t arg)
+{
+    (void)arg;
+    uam_machine_reset_sink(ctx, UAM_RESET_SYSTEM, 1);
+}
+
+static void request_cpu(void *ctx, uint64_t arg)
+{
+    (void)arg;
+    uam_machine_reset_sink(ctx, UAM_RESET_CPU, 1);
+}
+
+static const uam_port_notify_ops request_system_ops = { .notify = request_system };
+static const uam_port_notify_ops request_cpu_ops = { .notify = request_cpu };
+
 uam_brick *uam_machine_resets(uam_machine *m)
 {
     if (!m)
@@ -183,13 +199,37 @@ uam_brick *uam_machine_resets(uam_machine *m)
             return NULL;
         m->resets_placed = true;
         /* Any number of devices may request a reset: each input takes many wires, every
-         * one a request of its own into the sink. */
+         * one a request of its own into the sink; each offer any number of ports. */
         uam_line_in(&m->resets, "system", uam_machine_reset_sink, m, UAM_RESET_SYSTEM);
         uam_line_in(&m->resets, "cpu", uam_machine_reset_sink, m, UAM_RESET_CPU);
         for (unsigned i = 0; i < uam_brick_nlines(&m->resets); i++)
             m->resets.lines->v[i]->many = true;
+        uam_port_offer_notify(&m->resets, "system", &request_system_ops, m);
+        uam_port_offer_notify(&m->resets, "cpu", &request_cpu_ops, m);
     }
     return &m->resets;
+}
+
+static const uam_brick_type stops_type = { .kind = UAM_KIND_MACHINE, .type = "machine-stop",
+                                           .flags = UAM_BRICK_STATELESS };
+
+/* The stop brick's notify offer: the run stops with the argument as its exit status. */
+static void request_stop(void *ctx, uint64_t arg) { uam_machine_stop(ctx, (int64_t)arg); }
+
+static const uam_port_notify_ops request_stop_ops = { .notify = request_stop };
+
+uam_brick *uam_machine_stops(uam_machine *m)
+{
+    if (!m)
+        return NULL;
+    if (!m->stops_placed) {
+        m->stops = (uam_brick){ .type = &stops_type, .name = "stop" };
+        if (place(m, &m->stops) != UAM_OK)
+            return NULL;
+        m->stops_placed = true;
+        uam_port_offer_notify(&m->stops, "status", &request_stop_ops, m);
+    }
+    return &m->stops;
 }
 
 /* ---- ABI handshake ------------------------------------------------------ */
@@ -457,6 +497,7 @@ static void hart_free(uam_hart *h)
     }
     hart_core_free((hart_core *)(void *)h->cpu);   /* cpu is the core's first member */
     uam_brick_lines_free(&h->brick);
+    uam_brick_ports_free(&h->brick);
     free(h->reg_spaces);   /* the spaces are the machine's */
     free(h->name);
     free(h);
@@ -587,6 +628,7 @@ static void device_free(uam_brick *b)
     if (b->type->destroy)
         b->type->destroy(b);
     uam_brick_lines_free(b);
+    uam_brick_ports_free(b);
     free(uam_device_of(b));
 }
 
@@ -634,6 +676,7 @@ void uam_machine_destroy(uam_machine *m)
             wires = b;
         } else {
             uam_brick_lines_free(b);
+            uam_brick_ports_free(b);
         }
     }
     for (uam_brick *b = rev, *n; b; b = n) {
@@ -871,6 +914,7 @@ uam_status uam_machine_remove_device(uam_machine *m, uam_device *dev)
     }
     m->n_joins = k;
     uam_machine_wires_drop(m, &dev->brick);
+    uam_machine_ports_drop(m, &dev->brick);
     unplace(m, &dev->brick);
     device_free(&dev->brick);
     return UAM_OK;

@@ -1,7 +1,7 @@
 /*
  * seal.c - What joins two bricks, recorded and carried out when the world is sealed
- * (uam/world.h): mapping a device, the unmapped fallback, a device's clock, a device's
- * line; sealing's phases; fit (uam/brick.h) and what a tool requires of a world.
+ * (uam/world.h): mapping a device, the unmapped fallback, a device's clock, a wire between
+ * line ends, a port between port ends; sealing's phases; fit (uam/brick.h) and what a tool requires of a world.
  */
 #include <stdarg.h>
 #include <stdio.h>
@@ -98,8 +98,9 @@ uam_brick *uam_fit_world_next(uam_fit *f, uam_brick *after, uam_kind kind)
     return NULL;
 }
 
-/* The two bricks a join joins: the brick it starts at (a device, or the brick of a wire's
- * output), and the space, the clock or the brick of a wire's input. */
+/* The two bricks a join joins: the brick it starts at (a device, the brick of a wire's
+ * output or of a port's needing end), and the space, the clock, the brick of a wire's
+ * input or of a port's offering end. */
 static bool join_joins(const uam_join *j, const uam_brick *a, const uam_brick *b)
 {
     const uam_brick *x = j->from, *y = NULL;
@@ -108,6 +109,7 @@ static bool join_joins(const uam_join *j, const uam_brick *a, const uam_brick *b
     case UAM_JOIN_UNMAPPED: y = &j->space->brick; break;
     case UAM_JOIN_CLOCK:    y = &j->clock->brick; break;
     case UAM_JOIN_LINE:     y = j->in->brick; break;
+    case UAM_JOIN_PORT:     y = j->offer->brick; break;
     }
     return x && y && ((x == a && y == b) || (x == b && y == a));
 }
@@ -245,6 +247,79 @@ static void fit_wires(uam_machine *m, uam_fit *f)
     }
 }
 
+/* A port's refusal: "fit: main/hart0:inta and main/ctc:inta: REASON". */
+static void refuse_port(uam_fit *f, const uam_port *a, const uam_port *b, const char *fmt, ...)
+    __attribute__((format(printf, 4, 5)));
+static void refuse_port(uam_fit *f, const uam_port *a, const uam_port *b, const char *fmt, ...)
+{
+    char reason[256], x[200], y[200];
+    va_list ap;
+    va_start(ap, fmt);
+    vsnprintf(reason, sizeof(reason), fmt, ap);
+    va_end(ap);
+    refuse_text(f->w, &f->refusals, uam_port_world_path(a, x, sizeof(x)),
+                b ? uam_port_world_path(b, y, sizeof(y)) : NULL, reason);
+}
+
+/* Is needing end p joined by a join of the world? */
+static bool port_joined(const uam_world *w, const uam_port *p)
+{
+    for (unsigned i = 0; i < w->n; i++) {
+        const uam_machine *m = w->machines[i];
+        for (uint32_t k = 0; k < m->n_joins; k++)
+            if (m->joins[k].kind == UAM_JOIN_PORT && m->joins[k].need == p)
+                return true;
+    }
+    return false;
+}
+
+/* The port joins of machine m (recorded in the machine of their needing end): from a
+ * needing end to an offering end of one type and one machine, one join per needing end,
+ * and per offering end where its type takes one peer; and m's required ends joined. */
+static void fit_ports(uam_machine *m, uam_fit *f)
+{
+    char p[200];
+    for (uint32_t k = 0; k < m->n_joins; k++) {
+        const uam_join *j = &m->joins[k];
+        if (j->done || j->kind != UAM_JOIN_PORT)
+            continue;
+        const uam_port *need = j->need, *offer = j->offer;
+        if (need->offer || !offer->offer) {
+            refuse_port(f, need, offer, "a port joins a needing end to an offering end; %s",
+                        need->offer && !offer->offer ? "these ends are the other way round"
+                        : need->offer ? "the first offers" : "the second needs");
+            continue;
+        }
+        if (offer->brick->machine != m) {
+            refuse_port(f, need, offer, "a port joins two ends of one machine");
+            continue;
+        }
+        if (need->type != offer->type) {
+            refuse_port(f, need, offer, "the ends are of unlike types (%s and %s)",
+                        need->type->name, offer->type->name);
+            continue;
+        }
+        for (uint32_t e = 0; e < k; e++) {
+            const uam_join *x = &m->joins[e];
+            if (x->kind != UAM_JOIN_PORT)
+                continue;
+            if (x->need == need)
+                refuse_port(f, need, offer, "the needing end is joined twice (also to %s)",
+                            uam_port_world_path(x->offer, p, sizeof(p)));
+            if (x->offer == offer && !(offer->type->flags & UAM_PORT_MANY))
+                refuse_port(f, need, offer, "the offering end is joined twice (also from %s); "
+                            "its type, %s, takes one need",
+                            uam_port_world_path(x->need, p, sizeof(p)), offer->type->name);
+        }
+    }
+    for (uam_brick *b = m->bricks; b; b = b->next)
+        for (unsigned i = 0; i < uam_brick_nports(b); i++) {
+            const uam_port *q = b->ports->v[i];
+            if (!q->offer && q->flags & UAM_PORT_REQUIRED && !port_joined(f->w, q))
+                refuse_port(f, q, NULL, "a required %s port is left open", q->type->name);
+        }
+}
+
 /* The world's own rules over what was placed and recorded. */
 static void fit_rules(uam_world *w, uam_fit *f)
 {
@@ -252,6 +327,7 @@ static void fit_rules(uam_world *w, uam_fit *f)
     for (unsigned i = 0; i < w->n; i++) {
         uam_machine *m = w->machines[i];
         fit_wires(m, f);
+        fit_ports(m, f);
         for (uint32_t h = 1; h < m->nharts; h++)
             if (m->harts[h]->cpu->isa != m->harts[0]->cpu->isa)
                 uam_fit_refuse(f, &m->harts[h]->brick, &m->harts[0]->brick,
@@ -340,6 +416,9 @@ static uam_status join_do(uam_join *j)
         break;
     case UAM_JOIN_LINE:
         st = uam_wire_carry_out(j);
+        break;
+    case UAM_JOIN_PORT:
+        st = uam_port_carry_out(j);
         break;
     }
     return st;
@@ -447,25 +526,32 @@ uam_status uam_wire(uam_line *out, uam_line *in)
                                                     .out = out, .in = in }, what);
 }
 
-/* The end at `path` ("brick:line", or "machine/brick:line" in m's world), or NULL. */
-static uam_line *line_at(uam_machine *m, const char *path)
+/* The brick of an end's path ("brick:end", or "machine/brick:end" in m's world), and in
+ * *end the end's name; NULL, logged, if none. what: "line" or "port", for the line. */
+static uam_brick *end_brick(uam_machine *m, const char *path, const char *what, const char **end)
 {
     char brick[200];
     const char *colon = path ? strrchr(path, ':') : NULL;
     if (!colon || (size_t)(colon - path) >= sizeof(brick)) {
-        uam_log(UAM_LOG_ERROR, "machine", "%s: \"%s\" is not a line's path (brick:line)",
-                uam_machine_name(m), path ? path : "");
+        uam_log(UAM_LOG_ERROR, "machine", "%s: \"%s\" is not a %s's path (brick:%s)",
+                uam_machine_name(m), path ? path : "", what, what);
         return NULL;
     }
     memcpy(brick, path, (size_t)(colon - path));
     brick[colon - path] = 0;
     uam_brick *b = strchr(brick, '/') ? uam_world_find(m->world, brick) : uam_machine_find(m, brick);
-    if (!b) {
-        uam_log(UAM_LOG_ERROR, "machine", "%s: no brick \"%s\" (line %s)", uam_machine_name(m),
-                brick, path);
-        return NULL;
-    }
-    return uam_line_of(b, colon + 1);
+    if (!b)
+        uam_log(UAM_LOG_ERROR, "machine", "%s: no brick \"%s\" (%s %s)", uam_machine_name(m),
+                brick, what, path);
+    *end = colon + 1;
+    return b;
+}
+
+static uam_line *line_at(uam_machine *m, const char *path)
+{
+    const char *name;
+    uam_brick *b = end_brick(m, path, "line", &name);
+    return b ? uam_line_of(b, name) : NULL;
 }
 
 uam_status uam_wire_named(uam_machine *m, const char *out, const char *in)
@@ -474,6 +560,36 @@ uam_status uam_wire_named(uam_machine *m, const char *out, const char *in)
         return UAM_ERR_INVALID;
     uam_line *o = line_at(m, out), *i = line_at(m, in);
     return o && i ? uam_wire(o, i) : UAM_ERR_INVALID;
+}
+
+uam_status uam_port_join(uam_port *need, uam_port *offer)
+{
+    char what[440], a[200], b[200];
+    snprintf(what, sizeof(what), "joining port %s to %s",
+             need ? uam_port_world_path(need, a, sizeof(a)) : "none",
+             offer ? uam_port_world_path(offer, b, sizeof(b)) : "none");
+    if (!need || !offer || !need->brick->machine) {
+        uam_log(UAM_LOG_ERROR, "machine", "%s: %s", what, !need || !offer ? "an end is missing"
+                : "the needing end's brick is not placed in a machine");
+        return UAM_ERR_INVALID;
+    }
+    return record(need->brick->machine, &(uam_join){ .kind = UAM_JOIN_PORT, .from = need->brick,
+                                                     .need = need, .offer = offer }, what);
+}
+
+static uam_port *port_at(uam_machine *m, const char *path)
+{
+    const char *name;
+    uam_brick *b = end_brick(m, path, "port", &name);
+    return b ? uam_port_of(b, name) : NULL;
+}
+
+uam_status uam_port_join_named(uam_machine *m, const char *need, const char *offer)
+{
+    if (!m)
+        return UAM_ERR_INVALID;
+    uam_port *n = port_at(m, need), *o = port_at(m, offer);
+    return n && o ? uam_port_join(n, o) : UAM_ERR_INVALID;
 }
 
 uam_status uam_device_set_clock(uam_device *dev, uam_clock *clock)
@@ -593,7 +709,7 @@ uam_status uam_world_seal(uam_world *w)
     }
 
     /* 3. Connect: kind by kind across the world (maps, the unmapped fallbacks, clocks,
-     * lines), then the links. */
+     * lines, ports), then the links. */
     w->phase = UAM_SEAL_JOINING;
     for (unsigned kind = 0; kind < UAM_JOIN_KINDS; kind++)
         for (unsigned i = 0; i < w->n; i++) {
