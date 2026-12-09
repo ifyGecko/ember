@@ -457,6 +457,23 @@ static bool sinks_into(const uam_brick *b, const uam_signal *sig)
 
 void uam_machine_wires_drop(uam_machine *m, uam_brick *b)
 {
+    /* Level wires carried out: another brick's output connected into one of b's inputs
+     * is disconnected without a call (its sink is going), and an input b's output drove
+     * high reads low. The wire bricks' own ends are seen to below. */
+    for (uint32_t i = 0; i < m->n_joins; i++) {
+        const uam_join *j = &m->joins[i];
+        if (j->kind != UAM_JOIN_LINE || !j->in || !j->done || j->out->brick == j->in->brick)
+            continue;
+        uam_signal *s = j->out->signal;
+        if (j->in->brick == b && s && s->sink == j->in->sink && s->ctx == j->in->ctx
+            && s->input == j->in->input) {
+            s->sink = NULL;
+            s->ctx = NULL;
+        } else if (j->out->brick == b && s && s->level && s->sink == j->in->sink
+                   && !as_or(j->in->brick) && !as_fanout(j->in->brick)) {
+            j->in->sink(j->in->ctx, j->in->input, 0);
+        }
+    }
     uint32_t k = 0;
     for (uint32_t i = 0; i < m->n_joins; i++) {
         const uam_join *j = &m->joins[i];

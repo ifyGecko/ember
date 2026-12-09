@@ -174,7 +174,8 @@ struct uam_machine {
     uam_brick  *bricks_last;
     uam_space   space;        /* the brick of `bus`, placed when first asked for */
     uam_clock   clock;        /* the brick of `sched`, likewise */
-    bool        space_placed, clock_placed;
+    uam_brick   resets;       /* "reset": its reset requests as line ends, likewise */
+    bool        space_placed, clock_placed, resets_placed;
     /* Its address spaces in the order placed: `space` first, then those of uam_space_new
      * (each allocated with its bus). */
     uam_space **spaces;

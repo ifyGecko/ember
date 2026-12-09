@@ -597,6 +597,58 @@ static void test_remove(void)
     CHECK(uam_line_npeers(uam_line_of(uam_machine_find(m, "fan"), "out")) == 1,
           "the removed device's wires are gone");
     tm_free(m);
+
+    /* Level wires: an output into a removed device's input is left unconnected (nothing
+     * calls into the freed device), and an input a removed device drove high reads low. */
+    m = machine();
+    b = src_new(m, "b");
+    d = dst_new(m, "d");
+    gone = dst_new(m, "gone");
+    src *c = src_new(m, "c");
+    uam_wire_named(m, "b:o1", "gone:in1");
+    uam_wire_named(m, "c:o2", "d:in2");
+    tm_sealed(m);
+    uam_signal_set(&b->o[1], 1);
+    uam_signal_set(&c->o[2], 1);
+    CHECK(gone->level[1] == 1 && d->level[2] == 1, "both wires high");
+    CHECK(uam_machine_remove_device(m, &gone->dev) == UAM_OK, "remove gone");
+    CHECK(b->o[1].sink == NULL && b->o[1].ctx == NULL, "b:o1 points at nothing");
+    calls[0] = 0;
+    uam_signal_set(&b->o[1], 0);
+    uam_signal_set(&b->o[1], 1);
+    CHECK(!calls[0], "nothing called (%s)", calls);
+    CHECK(uam_machine_remove_device(m, &c->dev) == UAM_OK, "remove c");
+    CHECK(!strcmp(calls, "d:2=0;") && d->level[2] == 0, "d:in2 reads low with c gone (%s)", calls);
+    tm_free(m);
+}
+
+/* The machine's reset requests: a brick "reset" with inputs "system" and "cpu", each
+ * taking several wires, every one connected into uam_machine_reset_sink. */
+static void test_resets(void)
+{
+    uam_machine *m = machine();
+    src *a = src_new(m, "a"), *b = src_new(m, "b");
+    uam_brick *r = uam_machine_resets(m);
+    CHECK(r && r == uam_machine_resets(m) && uam_machine_find(m, "reset") == r
+          && r->type->kind == UAM_KIND_MACHINE, "one reset brick, placed once");
+    CHECK(uam_brick_nlines(r) == 2 && uam_line_of(r, "system") && uam_line_of(r, "cpu"),
+          "inputs system and cpu");
+    CHECK(uam_wire_named(m, "a:irq", "reset:system") == UAM_OK
+          && uam_wire_named(m, "b:irq", "reset:system") == UAM_OK
+          && uam_wire_named(m, "a:o0", "reset:cpu") == UAM_OK, "three requests wired");
+    CHECK(tm_sealed(m), "two wires into one reset input are fit");
+    CHECK(a->irq.sink == uam_machine_reset_sink && a->irq.ctx == m
+          && a->irq.input == UAM_RESET_SYSTEM && b->irq.sink == uam_machine_reset_sink
+          && a->o[0].input == UAM_RESET_CPU, "each a signal into uam_machine_reset_sink");
+    tm_free(m);
+
+    m = machine();
+    CHECK(dst_new(m, "reset"), "a device named reset");
+    log_capture();
+    uam_brick *none = uam_machine_resets(m);
+    const char *log = log_release();
+    CHECK(!none && HAS_LINE(log, "\"reset\"", "taken"), "the name taken: NULL, logged:\n%s", log);
+    tm_free(m);
 }
 
 /* fit's "joined": a wire joins the bricks of its two ends. */
@@ -622,6 +674,7 @@ int main(void)
     test_fanout();
     test_chain();
     test_remove();
+    test_resets();
     test_joined();
     printf("test_wire: %d checks, %d failed\n", n_checks, n_failed);
     return n_failed ? 1 : 0;

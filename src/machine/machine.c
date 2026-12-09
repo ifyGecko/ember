@@ -170,6 +170,28 @@ void uam_machine_reset_sink(void *ctx, unsigned input, int level)
         uam_exec_request_reset(ctl(m), input == UAM_RESET_CPU ? UAM_RESET_CPU : UAM_RESET_SYSTEM);
 }
 
+static const uam_brick_type resets_type = { .kind = UAM_KIND_MACHINE, .type = "machine-reset",
+                                            .flags = UAM_BRICK_STATELESS };
+
+uam_brick *uam_machine_resets(uam_machine *m)
+{
+    if (!m)
+        return NULL;
+    if (!m->resets_placed) {
+        m->resets = (uam_brick){ .type = &resets_type, .name = "reset" };
+        if (place(m, &m->resets) != UAM_OK)
+            return NULL;
+        m->resets_placed = true;
+        /* Any number of devices may request a reset: each input takes many wires, every
+         * one a request of its own into the sink. */
+        uam_line_in(&m->resets, "system", uam_machine_reset_sink, m, UAM_RESET_SYSTEM);
+        uam_line_in(&m->resets, "cpu", uam_machine_reset_sink, m, UAM_RESET_CPU);
+        for (unsigned i = 0; i < uam_brick_nlines(&m->resets); i++)
+            m->resets.lines->v[i]->many = true;
+    }
+    return &m->resets;
+}
+
 /* ---- ABI handshake ------------------------------------------------------ */
 
 bool uam_abi_check(const uam_abi_layout *caller, const char *entry)

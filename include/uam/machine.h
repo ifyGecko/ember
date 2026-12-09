@@ -454,6 +454,16 @@ void       uam_machine_stop_cb(void *ctx, int64_t status);
  *     uam_signal_connect(&rst->sys_reset, uam_machine_reset_sink, m, UAM_RESET_SYSTEM);
  */
 void       uam_machine_reset_sink(void *machine, unsigned input, int level);
+/*
+ * The machine's reset requests as line ends (wire.h): a brick named "reset", placed the
+ * first time it is asked for, with the inputs "system" and "cpu". A rising level on a wire
+ * into one requests a reset of that kind, as uam_machine_reset_sink does; each input takes
+ * any number of wires, every one a request of its own. The brick holds no state.
+ *     uam_wire(uam_line_of(&kbc->brick, "reset"), uam_line_of(uam_machine_resets(m), "system"));
+ *     uam_wire_named(m, "kbc:reset", "reset:system");      // after the first call
+ * NULL, logged, as for any placing (a brick named "reset" already, the world sealed).
+ */
+uam_brick *uam_machine_resets(uam_machine *m);
 
 /*
  * A board fills a world (world.h): `build` creates the board's machines in w, by name (a
