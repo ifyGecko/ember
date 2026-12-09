@@ -954,7 +954,7 @@ static void arm_reset(uam_cpu *cpu, uint64_t entry)
         cpu->regfile[i] = 0;
     a->s.cpsr = ARM_MODE_SVC | CPSR_A | CPSR_I | CPSR_F;
     a->s.sctlr = 0x00C50078u;
-    if (cpu->isa->default_endian & UAM_ACC_BE) {    /* CFGEND: big-endian (BE8) reset */
+    if (cpu->endian & UAM_ACC_BE) {    /* CFGEND: big-endian (BE8) reset */
         a->s.sctlr |= SCTLR_EE;
         a->s.cpsr |= CPSR_E;
     }
@@ -1163,10 +1163,10 @@ static unsigned arm_access_state(const uam_cpu *cpu)
     .access_state   = arm_access_state
 
 const uam_isa uam_isa_arm = {
-    .name = "armv7", .default_endian = UAM_ACC_LE, ARM_COMMON,
+    .name = "armv7", .byte_order = UAM_ORDER_LITTLE, ARM_COMMON,
 };
 
 /* BE8: big-endian data, little-endian instructions. */
 const uam_isa uam_isa_armeb = {
-    .name = "armv7be", .default_endian = UAM_ACC_BE, .fetch_endian = UAM_ACC_LE, ARM_COMMON,
+    .name = "armv7be", .byte_order = UAM_ORDER_BIG, .fetch_endian = UAM_ACC_LE, ARM_COMMON,
 };

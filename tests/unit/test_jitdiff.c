@@ -191,7 +191,7 @@ static uam_status sys_wr(uam_cpu *c, uint32_t id, uint64_t v)
 }
 
 static const uam_isa test_isa = {
-    .name = "jitdiff", .addr_width = 64, .default_endian = UAM_ACC_LE, .regfile_size = REGFILE,
+    .name = "jitdiff", .addr_width = 64, .byte_order = UAM_ORDER_LITTLE, .regfile_size = REGFILE,
     .helpers = { helper_desc, UAM_ARRAY_LEN(helper_desc) },
     .sysreg_read = sys_rd, .sysreg_write = sys_wr,
 };

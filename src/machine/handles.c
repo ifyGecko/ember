@@ -56,6 +56,31 @@ void uam_hart_set_arch_id(uam_hart *h, uint64_t id)
     h->arch_id = id;
 }
 
+uam_status uam_hart_set_big_endian(uam_hart *h, bool big)
+{
+    uam_machine *m = h->brick.machine;
+    const uam_isa *isa = h->cpu->isa;
+    if (m && uam_world_closed(m->world)) {
+        uam_log(UAM_LOG_ERROR, "machine", "%s/%s: setting its byte order: the world is %s",
+                uam_machine_name(m), h->name, uam_world_sealed(m->world) ? "sealed"
+                : "refused at sealing");
+        return UAM_ERR_SEALED;
+    }
+    if ((isa->byte_order == UAM_ORDER_LITTLE && big) || (isa->byte_order == UAM_ORDER_BIG && !big)) {
+        uam_log(UAM_LOG_ERROR, "machine", "%s/%s: setting its byte order to %s-endian: %s is "
+                "%s-endian only", m ? uam_machine_name(m) : "?", h->name, big ? "big" : "little",
+                isa->name, big ? "little" : "big");
+        return UAM_ERR_INVALID;
+    }
+    uam_cpu_set_order(h->cpu, big);
+    return UAM_OK;
+}
+
+bool uam_hart_big_endian(const uam_hart *h)
+{
+    return h->cpu->endian & UAM_ACC_BE;
+}
+
 void uam_hart_set_reset_pc(uam_hart *h, uint64_t pc)
 {
     h->reset_pc = pc;

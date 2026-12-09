@@ -628,7 +628,7 @@ static void test_routes(const target *t)
     uam_fuzz_run_one(f, big, sizeof(big), &r);
     uint64_t len = 0;
     /* physical 0x7ffc on every target, in the CPU's (data) byte order */
-    uam_bus_read(uam_machine_bus(m), 0x7ffc, 4, t->isa->default_endian | UAM_ACC_DEBUG, &len);
+    uam_bus_read(uam_machine_bus(m), 0x7ffc, 4, (uam_hart_big_endian(uam_machine_hart(m, 0)) ? UAM_ACC_BE : UAM_ACC_LE) | UAM_ACC_DEBUG, &len);
     EQ64(len, 64, "the length word is the truncated length");
 
     /* mem:...,reject refuses an input over max: nothing runs, the campaign goes on. */

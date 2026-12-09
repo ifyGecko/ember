@@ -431,7 +431,7 @@ static unsigned rv_access_state(const uam_cpu *cpu)
 const uam_isa uam_isa_rv32 = {
     .name           = "rv32imac",
     .addr_width     = 32,
-    .default_endian = UAM_ACC_LE,
+    .byte_order = UAM_ORDER_LITTLE,
     .regfile_size   = RV_REGFILE_SIZE,
     .regs           = rv_regs,
     .n_regs         = UAM_ARRAY_LEN(rv_regs),

@@ -1187,7 +1187,7 @@ static unsigned x86_access_state(const uam_cpu *cpu)
 const uam_isa uam_isa_x86_64 = {
     .name           = "x86-64",
     .addr_width     = 64,
-    .default_endian = UAM_ACC_LE,
+    .byte_order = UAM_ORDER_LITTLE,
     .regfile_size   = X86_REGFILE_SIZE,
     .regs           = x86_regs,
     .n_regs         = UAM_ARRAY_LEN(x86_regs),

@@ -153,15 +153,33 @@ typedef struct uam_isa_reg_space {
     unsigned    width;        /* bytes: 1, 2, 4 or 8 */
 } uam_isa_reg_space;
 
+/*
+ * The byte order an ISA module declares. A hart's order (uam_hart_big_endian, and
+ * cpu->endian for the module) is what instruction fetch (unless the module fixes the
+ * fetch order, fetch_endian), the data order a board, the debugger's register view,
+ * MMIO rules and fuzz routes assume.
+ *   LITTLE, BIG: fixed; every hart of the ISA has it.
+ *   CHOSEN:      either, a parameter of the hart set before sealing
+ *                (uam_hart_set_big_endian; little-endian unless the board says big) and
+ *                fixed from then on: the module reads cpu->endian at reset and bakes it
+ *                into what it lifts.
+ *   SWITCHABLE:  the guest may change it while it runs; the module keeps the current
+ *                order in its privilege key (cpu->priv), and the hart's parameter is the
+ *                order the module resets to.
+ */
+typedef enum uam_byte_order {
+    UAM_ORDER_LITTLE,
+    UAM_ORDER_BIG,
+    UAM_ORDER_CHOSEN,
+    UAM_ORDER_SWITCHABLE,
+} uam_byte_order;
+
 typedef struct uam_isa {
     const char             *name;
     unsigned                addr_width;    /* 32 or 64 */
-    /* UAM_ACC_LE or UAM_ACC_BE: the CPU's byte order - instruction fetch (unless
-     * fetch_endian says otherwise), the data order a board, the debugger's register
-     * view, MMIO rules and fuzz routes assume. */
-    unsigned                default_endian;
-    /* Optional: the byte order of instruction fetch when it differs from
-     * default_endian (ARM BE8: little-endian code, big-endian data). 0: the same. */
+    uam_byte_order          byte_order;
+    /* Optional: the byte order of instruction fetch whatever the hart's order (ARM BE8:
+     * little-endian code under big-endian data). 0: the hart's order. */
     unsigned                fetch_endian;
     size_t                  regfile_size;  /* bytes */
     const uam_regdesc      *regs;

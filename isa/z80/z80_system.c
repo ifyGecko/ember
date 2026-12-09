@@ -387,7 +387,7 @@ static void z80_restore(uam_cpu *cpu, uam_state_reader *r)
 const uam_isa uam_isa_z80 = {
     .name           = "z80",
     .addr_width     = 32,
-    .default_endian = UAM_ACC_LE,
+    .byte_order = UAM_ORDER_LITTLE,
     .regfile_size   = Z80_REGFILE_SIZE,
     .regs           = z80_regs,
     .n_regs         = UAM_ARRAY_LEN(z80_regs),

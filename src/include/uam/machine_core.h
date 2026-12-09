@@ -343,6 +343,14 @@ void       uam_world_drop_host(uam_world *w, void *host);
 /* "machine/brick" (or the name alone for a brick of no machine) into buf. */
 const char *uam_brick_path(const uam_brick *b, char *buf, size_t n);
 
+/* Give a processor the byte order big (or little): its data order, and its fetch order
+ * unless its ISA fixes that (isa->fetch_endian). */
+static inline void uam_cpu_set_order(uam_cpu *cpu, bool big)
+{
+    cpu->endian = big ? UAM_ACC_BE : UAM_ACC_LE;
+    cpu->fetch_endian = (uint8_t)(cpu->isa->fetch_endian ? cpu->isa->fetch_endian : cpu->endian);
+}
+
 /*
  * The machine's first hart (NULL before one is placed). Every hart is held alike, of
  * whatever ISA; what reads this one is the state stream's, which keeps its bytes: a

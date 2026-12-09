@@ -1076,7 +1076,7 @@ static unsigned ppc_access_state(const uam_cpu *cpu)
 const uam_isa uam_isa_ppc32 = {
     .name           = "ppc32",
     .addr_width     = 32,
-    .default_endian = UAM_ACC_BE,
+    .byte_order = UAM_ORDER_BIG,
     .regfile_size   = PPC_REGFILE_SIZE,
     .regs           = ppc_regs,
     .n_regs         = UAM_ARRAY_LEN(ppc_regs),

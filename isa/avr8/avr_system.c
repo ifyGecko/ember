@@ -587,7 +587,7 @@ static void avr_restore(uam_cpu *cpu, uam_state_reader *r)
 const uam_isa uam_isa_avr = {
     .name           = "avr",
     .addr_width     = 32,
-    .default_endian = UAM_ACC_LE,
+    .byte_order = UAM_ORDER_LITTLE,
     .regfile_size   = AVR_REGFILE_SIZE,
     .regs           = avr_regs,
     .n_regs         = UAM_ARRAY_LEN(avr_regs),

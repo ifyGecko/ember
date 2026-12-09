@@ -709,7 +709,7 @@ static bool extent(const mem_route *r, uam_machine *m, const uint8_t *data, size
         return false;
     bool be = r->ext_order == ORDER_BE
            || (r->ext_order == ORDER_CPU
-               && (uam_hart_isa(uam_machine_default_hart(m))->default_endian & UAM_ACC_BE));
+               && uam_hart_big_endian(uam_machine_default_hart(m)));
     uint64_t field = 0;
     for (unsigned i = 0; i < r->ext_sz; i++)
         field |= (uint64_t)data[r->ext_off + i] << (be ? 8 * (r->ext_sz - 1 - i) : 8 * i);
@@ -756,7 +756,7 @@ static uam_status mem_deliver(void *ctx, uam_machine *m, const uint8_t *data, si
     uam_status st = write_virt(m, r->addr, data, len);
     if (st == UAM_OK && r->has_len) {
         uint8_t w[4];
-        bool be = uam_hart_isa(uam_machine_default_hart(m))->default_endian & UAM_ACC_BE;
+        bool be = uam_hart_big_endian(uam_machine_default_hart(m));
         for (int i = 0; i < 4; i++)
             w[i] = (uint8_t)((uint32_t)len >> (be ? 24 - 8 * i : 8 * i));
         st = write_virt(m, r->len_addr, w, 4);

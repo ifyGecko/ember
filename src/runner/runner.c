@@ -497,7 +497,8 @@ static void usage(FILE *out)
         "                          raw to FILE (repeatable). ADDR is virtual, translated as\n"
         "                          processor 0 sees it (as gdb does; x86: linear); p: physical\n"
         "      --gdb PORT          wait for a gdb connection on localhost:PORT (a machine of\n"
-        "                          several ISAs: one per ISA, on PORT, PORT+1, ..., named)\n"
+        "                          several ISAs or byte orders: one per ISA and order, on\n"
+        "                          PORT, PORT+1, ..., named)\n"
         "      --monitor SPEC      a live command channel into the run (repeatable): unix:PATH,\n"
         "                          tcp:PORT (127.0.0.1) or stdio (console elsewhere); connect\n"
         "                          with uam-mon. --console stdio-raw has it on Ctrl-A m anyway.\n"
@@ -824,24 +825,26 @@ static bool log_pc_regs(log_pc_ctx *l, uam_machine *m, const uam_isa *isa, const
 
 /* ---- --gdb ------------------------------------------------------------------ */
 
-/* Serve gdb: a stub on port for a machine of one ISA, waiting for its client; for a
- * machine of several, a stub per ISA, in the order the ISAs first appear among the
- * harts, on port, port + 1, ..., each named as it opens, served together. */
+/* Serve gdb: a stub on port for a machine of one ISA in one byte order, waiting for its
+ * client; for a machine of several, a stub per ISA and order, in the order they first
+ * appear among the harts, on port, port + 1, ..., each named as it opens, served
+ * together. */
 static char *gdb_monitor_cmd(void *ctx, const char *cmd);
 
 static uam_stop_reason run_gdb(uam_machine *m, const char *port, uam_monitor *mon,
                                uint64_t max_insns)
 {
     enum { MAX_STUBS = 16 };
-    const uam_isa *isas[MAX_STUBS];
+    uam_hart *kinds[MAX_STUBS];   /* the first hart of each ISA and order */
     unsigned n = 0;
     for (unsigned i = 0; i < uam_machine_ncpus(m); i++) {
-        const uam_isa *isa = uam_hart_isa(uam_machine_hart(m, i));
+        uam_hart *h = uam_machine_hart(m, i);
         unsigned k = 0;
-        while (k < n && isas[k] != isa)
+        while (k < n && (uam_hart_isa(kinds[k]) != uam_hart_isa(h)
+                         || uam_hart_big_endian(kinds[k]) != uam_hart_big_endian(h)))
             k++;
         if (k == n && n < MAX_STUBS)
-            isas[n++] = isa;
+            kinds[n++] = h;
     }
     uam_gdb *g[MAX_STUBS] = { 0 };
     const unsigned long base = strtoul(port, NULL, 10);
@@ -849,7 +852,7 @@ static uam_stop_reason run_gdb(uam_machine *m, const char *port, uam_monitor *mo
     for (unsigned k = 0; ok && k < n; k++) {
         char p[16];
         snprintf(p, sizeof(p), "%lu", base + k);
-        ok = (g[k] = uam_gdb_create(m, n == 1 ? NULL : isas[k])) != NULL
+        ok = (g[k] = uam_gdb_create(m, n == 1 ? NULL : kinds[k])) != NULL
              && (n == 1 ? uam_gdb_listen(g[k], p) : uam_gdb_open(g[k], p)) == UAM_OK;
         if (ok && mon)
             uam_gdb_set_rcmd(g[k], gdb_monitor_cmd, mon);

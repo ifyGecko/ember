@@ -445,8 +445,7 @@ static uam_status cli_attach(void *st, uam_machine *m, uam_fuzz *f)
 {
     cli *c = st;
     if (c->net)
-        cf_net_attach(c->net, f,
-                      uam_hart_isa(uam_machine_default_hart(m))->default_endian == UAM_ACC_BE);
+        cf_net_attach(c->net, f, uam_hart_big_endian(uam_machine_default_hart(m)));
     if (c->loaded)
         uam_fuzz_set_boot_hook(f, boot_check, c);
     if (c->shm_path) {

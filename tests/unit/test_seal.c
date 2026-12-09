@@ -745,9 +745,44 @@ static void test_models(void)
     tm_free(m);
 }
 
+/* A hart's byte order: what its ISA declares; a board chooses it before sealing where the
+ * ISA lets it, never after. */
+static void test_byte_order(void)
+{
+    uam_machine *m = tm_new(&uam_isa_rv32);
+    uam_hart *h = uam_machine_hart(m, 0);
+    CHECK(!uam_hart_big_endian(h) && uam_machine_cpu(m, 0)->endian == UAM_ACC_LE
+          && uam_machine_cpu(m, 0)->fetch_endian == UAM_ACC_LE, "RV32: little-endian");
+    log_capture();
+    uam_status st = uam_hart_set_big_endian(h, true);
+    const char *log = log_release();
+    CHECK(st == UAM_ERR_INVALID && HAS_LINE(log, "main/hart0", "big-endian", "rv32imac", "little-endian only"),
+          "a fixed little-endian ISA refuses big-endian, naming the hart and the ISA: %s", log);
+    CHECK(!uam_hart_big_endian(h), "and stays little-endian");
+    CHECK(uam_hart_set_big_endian(h, false) == UAM_OK, "its own order is accepted");
+    tm_free(m);
+
+    m = tm_new(&uam_isa_ppc32);
+    h = uam_machine_hart(m, 0);
+    CHECK(uam_hart_big_endian(h) && uam_machine_cpu(m, 0)->fetch_endian == UAM_ACC_BE, "PowerPC: big-endian");
+    log_capture();
+    st = uam_hart_set_big_endian(h, false);
+    log = log_release();
+    CHECK(st == UAM_ERR_INVALID && HAS_LINE(log, "little-endian", "big-endian only"),
+          "a fixed big-endian ISA refuses little-endian: %s", log);
+    CHECK(tm_seal(m), "sealed");
+    log_capture();
+    st = uam_hart_set_big_endian(h, true);
+    log = log_release();
+    CHECK(st == UAM_ERR_SEALED && HAS_LINE(log, "main/hart0", "byte order", "sealed"),
+          "after sealing refused: %s", log);
+    tm_free(m);
+}
+
 int main(void)
 {
     test_order();
+    test_byte_order();
     test_phases();
     test_fit_rules();
     test_refused();

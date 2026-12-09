@@ -568,6 +568,7 @@ uam_hart *uam_machine_add_hart(uam_machine *m, const char *name, const uam_isa *
     cpu->regfile_size = isa->regfile_size;
     cpu->index = i;
     h->arch_id = i;
+    uam_cpu_set_order(cpu, isa->byte_order == UAM_ORDER_BIG);  /* little unless fixed big */
     cpu->next_hart = cpu;
     cpu->hart = h;     /* the module's init publishes the hart's line ends on it */
     uam_status st = isa->init(cpu);

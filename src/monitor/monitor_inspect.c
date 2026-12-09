@@ -20,7 +20,7 @@
 
 static bool big_endian(const uam_cpu *cpu)
 {
-    return (cpu->isa->default_endian & UAM_ACC_BE) != 0;
+    return (cpu->endian & UAM_ACC_BE) != 0;
 }
 
 /* Lines a FILE-writing function produced, as output lines of the call. */

@@ -1027,7 +1027,7 @@ static void mips_reset(uam_cpu *cpu, uint64_t entry)
     if (cpu->clock)
         uam_clock_cancel(cpu->clock, &s->timer);
     memset(&s->c, 0, sizeof(s->c));
-    s->endian = (uint8_t)cpu->isa->default_endian;
+    s->endian = cpu->endian;   /* the hart's order, fixed at sealing */
     /* Reset state: ERL and BEV set, interrupts off (MIPS cold reset). */
     s->c.status = ST_BEV | ST_ERL;
     s->c.ebase = 0x80000000u;
@@ -1315,8 +1315,8 @@ static unsigned mips_access_state(const uam_cpu *cpu)
     .access_state   = mips_access_state
 
 const uam_isa uam_isa_mips32be = {
-    .name = "mips32be", .default_endian = UAM_ACC_BE, MIPS_COMMON,
+    .name = "mips32be", .byte_order = UAM_ORDER_BIG, MIPS_COMMON,
 };
 const uam_isa uam_isa_mips32le = {
-    .name = "mips32le", .default_endian = UAM_ACC_LE, MIPS_COMMON,
+    .name = "mips32le", .byte_order = UAM_ORDER_LITTLE, MIPS_COMMON,
 };

@@ -54,7 +54,8 @@ static uam_status map(uam_machine *m, uam_device *dev, uint64_t base, uint64_t s
 {
     if (!dev)
         return UAM_ERR_INVALID;
-    uam_map_attrs attrs = { .endian = uam_hart_isa(uam_machine_hart(m, 0))->default_endian };
+    uam_map_attrs attrs = { .endian = uam_hart_big_endian(uam_machine_hart(m, 0)) ? UAM_ACC_BE
+                                                                              : UAM_ACC_LE };
     return uam_space_map_device(uam_machine_space(m), dev, base, size, &attrs);
 }
 

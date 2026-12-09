@@ -41,10 +41,11 @@ or in one line: `gdb-multiarch fw.elf -ex 'target remote :1234'`.
   `ssh -L 1234:localhost:1234 HOST`.
 - `--gdb` does not combine with `--fuzz-begin` / `--fuzz-replay`. Debug the plain run
   (SKILL.md step 6).
-- **Processors of several ISAs in one machine** (a board that mixes them): one gdb serves
-  one ISA, so `--gdb PORT` opens a stub per ISA on PORT, PORT+1, ... in the order the ISAs
-  first appear among the processors, and prints which is which (`waiting for gdb on
-  localhost:1235 for the mips32be harts (cpu 1)`). Connect a gdb to each, each with its own
+- **Processors of several ISAs in one machine** (a board that mixes them, or one ISA in
+  both byte orders): one gdb serves one ISA in one byte order, so `--gdb PORT` opens a stub
+  per ISA and order on PORT, PORT+1, ... in the order they first appear among the
+  processors, and prints which is which (`waiting for gdb on localhost:1235 for the mips32be
+  harts (cpu 1)`). Connect a gdb to each, each with its own
   ELF. The machine runs only while every connected gdb has said `continue` (or `stepi`); a
   breakpoint or watchpoint stops it for the gdb of the processor that hit it, the others
   wait (Ctrl-C in theirs shows nothing new); `kill` in one ends the run for all.

@@ -639,7 +639,6 @@ static uam_status lift_fetch(uam_lift_ctx *lc, uint64_t addr, unsigned size, uin
 {
     lift_core *core = lc->core;
     uam_exec *x = core->x;
-    const uam_isa *isa = x->cpu->isa;
     uint64_t pa0, pa1;
     /* Translate both ends of the access when they lie on different pages; code
      * pages are tracked physically so that self-modifying-code invalidation
@@ -653,8 +652,7 @@ static uam_status lift_fetch(uam_lift_ctx *lc, uint64_t addr, unsigned size, uin
     if (!uam_builder_add_page(lc->b, pa0 & UAM_PAGE_MASK)
         || !uam_builder_add_page(lc->b, pa1 & UAM_PAGE_MASK))
         return UAM_ERR_INVALID;
-    const unsigned order = isa->fetch_endian ? isa->fetch_endian : isa->default_endian;
-    st = uam_bus_read(x->cpu->bus, pa0, size, order | UAM_ACC_FETCH, val);
+    st = uam_bus_read(x->cpu->bus, pa0, size, x->cpu->fetch_endian | UAM_ACC_FETCH, val);
     if (st != UAM_OK && core->fault_st == UAM_OK) {
         core->fault_st = UAM_ERR_FAULT;
         core->fault_addr = addr;

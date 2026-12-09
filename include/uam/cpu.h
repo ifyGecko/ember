@@ -283,6 +283,13 @@ typedef struct uam_cpu {
     /* Set when the processor's world is sealed (uam/world.h): from then on the CPU model,
      * which decides what the lifter emits, is fixed (uam_cpu_model_check). */
     bool                  model_fixed;
+    /* The hart's byte order, UAM_ACC_LE or UAM_ACC_BE (uam_hart_big_endian: its ISA's
+     * fixed order, or the one its board chose; of a switchable ISA, the order it resets
+     * to), and that of its instruction fetch (fetch_endian: the ISA's fixed fetch order,
+     * else the same). Set before sealing and fixed thereafter; a module reads them where
+     * it sets up (its reset), never per instruction. */
+    uint8_t               endian;
+    uint8_t               fetch_endian;
     /* The processors of one machine form a ring through next_hart (a lone one points at
      * itself), for what an instruction does to every processor of its machine (a TLB
      * invalidation broadcast). uam_machine_add_hart links it; NULL

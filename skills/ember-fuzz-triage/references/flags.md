@@ -352,7 +352,7 @@ The samples on this page are RV32, where an address is an address. Elsewhere:
 | **8051** | external data (MOVX) is at 0x1000000 + address. Internal RAM is not on the bus: it cannot be watched or guarded. |
 | **AVR after `SEI`, 8051 after an `IE`/`IP` write, Z80 behind a prefix, MIPS delay slots** | the instruction runs as part of the one before it and cannot be stopped at: a `--break`, rule, `--log-pc` or fuzz pc on it ends the run, when execution first reaches that code, with `a pc hook at 0x... is on an instruction that continues the one before it ...: hook 0x... instead` (exit status 126; a replay or campaign: 2). Use the address it names. (x86 after `STI`/`MOV SS` and Z80 after `EI` can be stopped at.) |
 | **Z80** | I/O ports are at 0x10000 + port, for `-t mmio` and `--mmio-rule`. |
-| **Several processors** (`-o cpus=N`) | every line names its processor (`cpu 1`, `cpu1:`); `--history`, `--backtrace` and `-d` print one section each. A rule takes `cpu=N` (and needs it to name a register when the processors are of unlike ISAs). In gdb each processor is a thread; with processors of several ISAs `--gdb PORT` opens a stub per ISA on PORT, PORT+1, ... and names each. |
+| **Several processors** (`-o cpus=N`) | every line names its processor (`cpu 1`, `cpu1:`); `--history`, `--backtrace` and `-d` print one section each. A rule takes `cpu=N` (and needs it to name a register when the processors are of unlike ISAs). In gdb each processor is a thread; with processors of several ISAs (or one ISA in both byte orders) `--gdb PORT` opens a stub per ISA and order on PORT, PORT+1, ... and names each. |
 
 The ember-fuzz skill's `references/harness.md` ("Boundaries", "Per ISA") has the full
 list, with what each core does on a bad instruction.

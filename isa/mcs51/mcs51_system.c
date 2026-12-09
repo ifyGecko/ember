@@ -612,7 +612,7 @@ static void mcs51_restore(uam_cpu *cpu, uam_state_reader *r)
 const uam_isa uam_isa_mcs51 = {
     .name           = "mcs51",
     .addr_width     = 32,
-    .default_endian = UAM_ACC_LE,   /* the stack holds the pc low byte first; SDCC is little-endian */
+    .byte_order = UAM_ORDER_LITTLE,   /* the stack holds the pc low byte first; SDCC is little-endian */
     .regfile_size   = MCS51_REGFILE_SIZE,
     .regs           = mcs51_regs,
     .n_regs         = UAM_ARRAY_LEN(mcs51_regs),

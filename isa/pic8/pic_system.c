@@ -941,7 +941,7 @@ static void pic_restore(uam_cpu *cpu, uam_state_reader *r)
 const uam_isa uam_isa_pic = {
     .name           = "pic",
     .addr_width     = 32,
-    .default_endian = UAM_ACC_LE,
+    .byte_order = UAM_ORDER_LITTLE,
     .regfile_size   = PIC_REGFILE_SIZE,
     .regs           = pic_regs,
     .n_regs         = UAM_ARRAY_LEN(pic_regs),

@@ -483,7 +483,7 @@ static void m6502_restore(uam_cpu *cpu, uam_state_reader *r)
 const uam_isa uam_isa_m6502 = {
     .name           = "m6502",
     .addr_width     = 32,
-    .default_endian = UAM_ACC_LE,   /* addresses are stored low byte first */
+    .byte_order = UAM_ORDER_LITTLE,   /* addresses are stored low byte first */
     .regfile_size   = M6502_REGFILE_SIZE,
     .regs           = m6502_regs,
     .n_regs         = UAM_ARRAY_LEN(m6502_regs),

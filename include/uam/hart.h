@@ -177,6 +177,15 @@ const uam_isa *uam_hart_isa(const uam_hart *h);
  * in one machine number their cores apart: each may read 0. */
 void           uam_hart_set_arch_id(uam_hart *h, uint64_t id);
 uint64_t       uam_hart_arch_id(const uam_hart *h);
+/* The hart's byte order (isa.h, uam_byte_order). For an ISA whose order is chosen or
+ * switchable, the board sets it before sealing: big-endian or little (the default); of a
+ * switchable ISA it is the order the hart resets to, which its guest may change as it
+ * runs. UAM_ERR_INVALID (logged) for the order an ISA of a fixed order does not have (its
+ * own is accepted and changes nothing); UAM_ERR_SEALED after sealing. */
+uam_status     uam_hart_set_big_endian(uam_hart *h, bool big);
+/* The hart's order: its ISA's fixed one, else the one its board set (a switchable ISA's
+ * reset order, whatever its guest has switched to since). */
+bool           uam_hart_big_endian(const uam_hart *h);
 /* Where a reset starts the hart: the machine's reset pc (uam_machine_set_reset_pc, or the
  * entry passed to uam_machine_reset) unless the board gives the hart its own, which every
  * later reset of the hart uses instead. Takes effect at the next reset (sealing's is the

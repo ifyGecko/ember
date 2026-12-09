@@ -494,7 +494,7 @@ static bool mem_where(uam_cpu *cpu, uint64_t addr, bool phys, unsigned size, uin
 static bool mem_read(uam_cpu *cpu, uint64_t addr, bool phys, unsigned size, uint64_t *val,
                      char *why, size_t n)
 {
-    const bool be = cpu->isa->default_endian == UAM_ACC_BE;
+    const bool be = cpu->endian == UAM_ACC_BE;
     uint64_t pa[8], v = 0;
     if (!mem_where(cpu, addr, phys, size, pa, why, n))
         return false;
@@ -514,7 +514,7 @@ static bool mem_read(uam_cpu *cpu, uint64_t addr, bool phys, unsigned size, uint
 static bool mem_write(uam_cpu *cpu, const uint64_t *pa, unsigned size, uint64_t val, char *why,
                       size_t n)
 {
-    const bool be = cpu->isa->default_endian == UAM_ACC_BE;
+    const bool be = cpu->endian == UAM_ACC_BE;
     for (unsigned i = 0; i < size; i++) {
         const uint64_t b = val >> 8 * (be ? size - 1 - i : i) & 0xFF;
         if (uam_bus_write(cpu->bus, pa[i], 1, UAM_ACC_LE | UAM_ACC_DEBUG, b) != UAM_OK) {

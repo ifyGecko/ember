@@ -625,10 +625,16 @@ all are ISA-neutral and unused by ISAs that do not need them.
   before that instruction; PC hooks and debugger breakpoints use it to run at a
   precise instruction boundary without per-instruction checks.
 
-The ISA also declares `default_endian`, the CPU's byte order, so the executor
-reads instructions in the guest's order (MIPS is bi-endian), and optionally
-`fetch_endian` when code and data differ (ARM BE8: little-endian instructions,
-big-endian data; the lifter puts the data order on each memory op).
+The ISA also declares its byte order (`byte_order`): fixed little or big, **chosen**
+(a parameter of the hart, `uam_hart_set_big_endian` before sealing: MIPS and Xtensa
+serve both orders from one module) or **switchable** (the guest changes it as it runs;
+the module keeps the current order in `cpu->priv` and takes the hart's parameter as its
+reset state: ARM's CPSR.E). The core turns it into the hart's order, `cpu->endian`, so
+the executor reads instructions in the guest's order, and the fetch order
+`cpu->fetch_endian`, which an ISA may fix with `fetch_endian` when code and data differ
+(ARM BE8: little-endian instructions, big-endian data). A lifter puts the data order on
+each memory op; a module of a chosen order reads `cpu->endian` at reset into its own
+state, which its lifter reads once per block, never per instruction.
 
 Later MIPS conventions (`isa/mips32`, for PIC32-class cores), again without new IR:
 

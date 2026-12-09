@@ -119,7 +119,7 @@ stopped, and shows its reply:
 Run control stays gdb's: `stop`, `cont`, `step`, `until`, `run-for`, `wait`, `quit`,
 `break`, `guard`, `watch`, `expect` and `tap` answer that they are not available from
 there (use gdb's own `continue`, `stepi`, `break`, `watch`). On a machine of several ISAs every
-stub (one per ISA) takes `monitor CMD`. After a command that changes
+stub (one per ISA and byte order) takes `monitor CMD`. After a command that changes
 registers behind gdb's back (`reg`, `snap load`, `reset`), tell gdb to read them again:
 `maintenance flush register-cache`.
 

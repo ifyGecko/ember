@@ -483,7 +483,7 @@ uam_status uam_space_attach_mmio_rule(uam_space *s, const char *name, const uam_
                     st->name);
     /* The rule's values in the byte order of the hart a tool means. */
     const uam_hart *h = uam_machine_default_hart(m);
-    const uam_map_attrs attrs = { .prio = prio, .endian = h ? uam_hart_isa(h)->default_endian : 0 };
+    const uam_map_attrs attrs = { .prio = prio, .endian = h && uam_hart_big_endian(h) ? UAM_ACC_BE : UAM_ACC_LE };
     uam_bus *bus = uam_space_bus(s);
     uam_status ret = uam_bus_map_mmio_ex(bus, st->name, rule->addr, rule->size, &st->dev, &attrs);
     if (ret == UAM_OK && (ret = uam_machine_add_state(m, st->state_name, rule_save, rule_restore, st))

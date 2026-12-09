@@ -15,8 +15,10 @@
  * detaches, the guest keeps running to completion; when it kills, serve
  * returns UAM_STOP_REQUEST.
  *
- * A stub serves the harts of one ISA, each a thread (id: its index + 1). A machine of
- * harts of several ISAs takes a stub per ISA (uam_gdb_create with each), each opened on
+ * A stub serves the harts of one ISA in one byte order, each a thread (id: its index + 1):
+ * gdb takes one target description and one register byte order per connection. A machine
+ * of harts of several ISAs, or of one ISA in both orders, takes a stub per ISA and order
+ * (uam_gdb_create with a hart of each), each opened on
  * its own port (uam_gdb_open: its client connects while they are served) and all served
  * together (uam_gdb_serve_all). The machine runs while every connected client has let it
  * run (continue or step); a breakpoint, watchpoint or guard stops it for the client of
@@ -31,12 +33,14 @@
 
 typedef struct uam_gdb uam_gdb;
 
-/* A stub for machine m's harts of ISA isa; NULL: the machine's one ISA (refused, with an
- * error line, when its harts are of several). NULL also when no hart is of isa or the ISA
- * has no debugger description (logged). */
-uam_gdb        *uam_gdb_create(uam_machine *m, const uam_isa *isa);
-/* Listen on localhost:port (logged, naming the stub's ISA and processors on a machine of
- * several ISAs); serving accepts the client. */
+/* A stub for machine m's harts of the ISA and byte order of `of`, one of them; NULL: the
+ * machine's one kind of hart (refused, with an error line, when its harts are of several
+ * ISAs or orders). NULL also when `of` is not m's or its ISA has no debugger description
+ * (logged). */
+uam_gdb        *uam_gdb_create(uam_machine *m, uam_hart *of);
+/* Listen on localhost:port (logged, naming the stub's harts - their ISA, and their byte
+ * order where the ISA has either - and processors on a machine of several kinds);
+ * serving accepts the client. */
 uam_status      uam_gdb_open(uam_gdb *g, const char *port);
 /* uam_gdb_open, then wait for the client. */
 uam_status      uam_gdb_listen(uam_gdb *g, const char *port);

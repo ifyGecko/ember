@@ -804,7 +804,7 @@ static uam_status xt_translate(uam_cpu *cpu, uint64_t va, uam_xlate_kind kind, u
 /* Lifecycle                                                                 */
 /* ------------------------------------------------------------------------ */
 
-static uam_status xt_init_endian(uam_cpu *cpu, unsigned endian)
+static uam_status xt_init(uam_cpu *cpu)
 {
     xt_state *s = calloc(1, sizeof(*s));
     if (!s)
@@ -812,7 +812,7 @@ static uam_status xt_init_endian(uam_cpu *cpu, unsigned endian)
     cpu->isa_state = s;
     s->cfg = uam_xtensa_lx6;
     s->prid = s->cfg.prid;
-    s->endian = endian;
+    s->endian = cpu->endian;
     for (unsigned i = 0; i < 3; i++) {
         s->tctx[i] = (struct xt_timer_ctx){ cpu, i };
         uam_timer_init(&s->timer[i], timer_fire, &s->tctx[i]);
@@ -823,8 +823,6 @@ static uam_status xt_init_endian(uam_cpu *cpu, unsigned endian)
     return UAM_OK;
 }
 
-static uam_status xt_init_le(uam_cpu *cpu) { return xt_init_endian(cpu, UAM_ACC_LE); }
-static uam_status xt_init_be(uam_cpu *cpu) { return xt_init_endian(cpu, UAM_ACC_BE); }
 
 static void cancel_timers(uam_cpu *cpu)
 {
@@ -845,6 +843,7 @@ static void xt_reset(uam_cpu *cpu, uint64_t entry)
 {
     xt_state *s = xt_st(cpu);
     cancel_timers(cpu);
+    s->endian = cpu->endian;   /* the hart's order, fixed at sealing */
     memset(cpu->regfile, 0, cpu->regfile_size);
     s->ps = PS_EXCM | (s->cfg.ninterrupt ? PS_INTLEVEL : 0);
     s->wb = 0;
@@ -1106,12 +1105,12 @@ static const uam_isa_reg_space xt_reg_spaces[] = {
     [XT_REG_SPACE_ERI] = { "eri", 4 },
 };
 
-#define XT_DESC(sym, nm, endian, initfn)                                               \
+#define XT_DESC(sym, nm, order)                                                        \
     const uam_isa sym = {                                                            \
-        .name = nm, .addr_width = 32, .default_endian = endian,                      \
+        .name = nm, .addr_width = 32, .byte_order = order,                           \
         .regfile_size = XT_REGFILE_SIZE, .regs = xt_regs, .n_regs = UAM_ARRAY_LEN(xt_regs), \
         .helpers = { xt_helper_desc, XT_H__COUNT },                                  \
-        .init = initfn, .fini = xt_fini, .reset = xt_reset, .lift = xt_lift,           \
+        .init = xt_init, .fini = xt_fini, .reset = xt_reset, .lift = xt_lift,           \
         .take_exception = xt_take_exception, .irq_take = xt_irq_take,                \
         .irq_wakeup = xt_irq_wakeup, .irq_input = xt_irq_input,                      \
         .sysreg_read = xt_sysreg_read, .sysreg_write = xt_sysreg_write,              \
@@ -1120,5 +1119,5 @@ static const uam_isa_reg_space xt_reg_spaces[] = {
         .reg_spaces = xt_reg_spaces, .n_reg_spaces = UAM_ARRAY_LEN(xt_reg_spaces),   \
     }
 
-XT_DESC(uam_isa_xtensa, "xtensa", UAM_ACC_LE, xt_init_le);
-XT_DESC(uam_isa_xtensaeb, "xtensaeb", UAM_ACC_BE, xt_init_be);
+XT_DESC(uam_isa_xtensa, "xtensa", UAM_ORDER_LITTLE);
+XT_DESC(uam_isa_xtensaeb, "xtensaeb", UAM_ORDER_BIG);

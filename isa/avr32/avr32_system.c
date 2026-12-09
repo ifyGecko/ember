@@ -1130,7 +1130,7 @@ static unsigned avr32_access_state(const uam_cpu *cpu)
 const uam_isa uam_isa_avr32 = {
     .name           = "avr32",
     .addr_width     = 32,
-    .default_endian = UAM_ACC_BE,
+    .byte_order = UAM_ORDER_BIG,
     .regfile_size   = A32_REGFILE_SIZE,
     .regs           = avr32_regs,
     .n_regs         = UAM_ARRAY_LEN(avr32_regs),

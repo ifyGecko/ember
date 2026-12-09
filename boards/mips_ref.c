@@ -44,7 +44,7 @@
 
 static uam_status mips_ref_build_isa(uam_world *w, const uam_board_config *cfg, const uam_isa *isa)
 {
-    const char *board = isa->default_endian & UAM_ACC_BE ? "mips-ref" : "mipsel-ref";
+    const char *board = isa->byte_order == UAM_ORDER_BIG ? "mips-ref" : "mipsel-ref";
     const char *ncpu_opt = uam_board_config_option(cfg, "cpus");
     unsigned ncpu = ncpu_opt ? (unsigned)strtoul(ncpu_opt, NULL, 0) : 1;
     if (ncpu < 1 || ncpu > MIPS_MAX_CPUS) {

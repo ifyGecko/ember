@@ -47,11 +47,12 @@ typedef struct gdb_wp {
 
 struct uam_gdb {
     uam_machine *m;
-    const uam_isa *isa;          /* its threads are the harts of this ISA */
+    const uam_isa *isa;          /* its threads are the harts of this ISA and order (big) */
     int          listen_fd, fd;
     uint8_t      rbuf[512];
     size_t       rpos, rlen;
-    bool         big;            /* target byte order for registers */
+    bool         big;            /* its harts' byte order, the registers' order for gdb */
+    char         kind[48];       /* "mips32", "mips32 big-endian": what its harts are */
     uam_gdb_rcmd_fn rcmd;        /* "monitor CMD" */
     void        *rcmd_ctx;
     gdb_bp       bp[MAX_BP];
@@ -212,10 +213,11 @@ static bool get_reg(uam_gdb *g, const char **pp, unsigned bytes, uint64_t *v)
 
 static uam_cpu *cur_cpu(uam_gdb *g) { return uam_machine_cpu(g->m, g->cur); }
 
-/* Is processor i one of the stub's threads (a hart of its ISA)? */
+/* Is processor i one of the stub's threads (a hart of its ISA and byte order)? */
 static bool own(const uam_gdb *g, unsigned i)
 {
-    return i < uam_machine_ncpus(g->m) && uam_hart_isa(uam_machine_hart(g->m, i)) == g->isa;
+    const uam_hart *h = uam_machine_hart(g->m, i);
+    return h && uam_hart_isa(h) == g->isa && uam_hart_big_endian(h) == g->big;
 }
 
 static unsigned reg_size(const uam_gdb_arch *a, unsigned r)
@@ -819,7 +821,7 @@ static uam_stop_reason wait_clients(uam_gdb *const *gs, unsigned n)
                 int one = 1;
                 setsockopt(c, IPPROTO_TCP, TCP_NODELAY, &one, sizeof(one));
                 g->fd = c;
-                uam_log(UAM_LOG_WARN, "gdb", "gdb connected (%s)", g->isa->name);
+                uam_log(UAM_LOG_WARN, "gdb", "gdb connected (%s)", g->kind);
             }
             continue;
         }
@@ -965,26 +967,43 @@ void uam_gdb_set_rcmd(uam_gdb *g, uam_gdb_rcmd_fn fn, void *ctx)
 
 /* ---- lifecycle ------------------------------------------------------------- */
 
-uam_gdb *uam_gdb_create(uam_machine *m, const uam_isa *isa)
+/* What a hart is to a stub: its ISA's name, and its byte order where the ISA has either. */
+static const char *hart_kind(const uam_hart *h, char *buf, size_t n)
+{
+    const uam_isa *isa = uam_hart_isa(h);
+    if (isa->byte_order == UAM_ORDER_CHOSEN || isa->byte_order == UAM_ORDER_SWITCHABLE)
+        snprintf(buf, n, "%s %s-endian", isa->name, uam_hart_big_endian(h) ? "big" : "little");
+    else
+        snprintf(buf, n, "%s", isa->name);
+    return buf;
+}
+
+uam_gdb *uam_gdb_create(uam_machine *m, uam_hart *of)
 {
     const uam_hart *first = uam_machine_default_hart(m);
-    bool found = false;
-    for (unsigned i = 0; first && i < uam_machine_ncpus(m); i++) {
-        const uam_isa *of = uam_hart_isa(uam_machine_hart(m, i));
-        if (!isa && of != uam_hart_isa(first)) {
-            uam_log(UAM_LOG_ERROR, "gdb", "machine %s has harts of %s and %s: a stub serves "
-                    "one ISA", uam_machine_name(m), uam_hart_isa(first)->name, of->name);
-            return NULL;
-        }
-        found |= of == isa;
-    }
-    if (!first || (isa && !found)) {
-        uam_log(UAM_LOG_ERROR, "gdb", "machine %s has no hart%s%s", uam_machine_name(m),
-                isa ? " of " : "", isa ? isa->name : "");
+    if (!first) {
+        uam_log(UAM_LOG_ERROR, "gdb", "machine %s has no hart", uam_machine_name(m));
         return NULL;
     }
-    if (!isa)
-        isa = uam_hart_isa(first);
+    const uam_hart *like = of ? of : first;
+    for (unsigned i = 0; !of && i < uam_machine_ncpus(m); i++) {
+        const uam_hart *h = uam_machine_hart(m, i);
+        if (uam_hart_isa(h) != uam_hart_isa(first) || uam_hart_big_endian(h) != uam_hart_big_endian(first)) {
+            char a[48], b[48];
+            uam_log(UAM_LOG_ERROR, "gdb", "machine %s has harts of %s and %s: a stub serves "
+                    "one ISA in one byte order", uam_machine_name(m),
+                    hart_kind(first, a, sizeof(a)), hart_kind(h, b, sizeof(b)));
+            return NULL;
+        }
+    }
+    bool found = !of;
+    for (unsigned i = 0; !found && i < uam_machine_ncpus(m); i++)
+        found = uam_machine_hart(m, i) == of;
+    if (!found) {
+        uam_log(UAM_LOG_ERROR, "gdb", "the hart is not of machine %s", uam_machine_name(m));
+        return NULL;
+    }
+    const uam_isa *isa = uam_hart_isa(like);
     if (!isa->gdb) {
         uam_log(UAM_LOG_ERROR, "gdb", "ISA %s has no debugger description", isa->name);
         return NULL;
@@ -995,7 +1014,8 @@ uam_gdb *uam_gdb_create(uam_machine *m, const uam_isa *isa)
     g->m = m;
     g->isa = isa;
     g->listen_fd = g->fd = -1;
-    g->big = isa->default_endian & UAM_ACC_BE;
+    g->big = uam_hart_big_endian(like);
+    hart_kind(like, g->kind, sizeof(g->kind));
     while (!own(g, g->cur))   /* the first thread selected */
         g->cur++;
     return g;
@@ -1035,7 +1055,7 @@ uam_status uam_gdb_open(uam_gdb *g, const char *port)
         uam_log(UAM_LOG_WARN, "gdb", "waiting for gdb on localhost:%s", port);
     else
         uam_log(UAM_LOG_WARN, "gdb", "waiting for gdb on localhost:%s for the %s harts (%s)", port,
-                g->isa->name, cpu_list(g, cpus, sizeof(cpus)));
+                g->kind, cpu_list(g, cpus, sizeof(cpus)));
     return UAM_OK;
 }
 
