@@ -1,28 +1,31 @@
 /*
- * uam/dev/clock.h - Converting virtual time to a device clock.
+ * uam/dev/clock.h - Converting a clock's ticks to a device's own clock.
  *
- * Virtual time (sched.h) counts ticks; a board decides what a tick is worth
- * by giving its timer devices `tick_hz`, the number of ticks per emulated
- * second (e.g. 1000000000: one instruction is a nanosecond). A device with
- * its own input clock (an 8254 at 1.193182 MHz, an ACPI timer at 3.579545
- * MHz) converts with these helpers, exactly and without drift.
+ * Virtual time counts ticks; a clock's rate (uam_clock_hz, clock.h) says what a tick is
+ * worth, the number of ticks per emulated second (e.g. 1000000000: one instruction is a
+ * nanosecond), and the board states it once on its clock. A device with its own input
+ * clock (an 8254 at 1.193182 MHz, an ACPI timer at 3.579545 MHz) converts with these
+ * helpers through the clock it counts on, exactly and without drift.
  */
 #ifndef UAM_DEV_CLOCK_H
 #define UAM_DEV_CLOCK_H
 
+#include "uam/clock.h"
 #include "uam/common.h"
 
-/* Device-clock cycles elapsed by virtual tick `t`. */
-static inline uint64_t uam_clock_from_ticks(uint64_t t, uint64_t tick_hz, uint64_t dev_hz)
+/* Device-clock cycles, at `dev_hz`, elapsed by tick `ticks` of clock `c`. */
+static inline uint64_t uam_clock_cycles(const uam_clock *c, uint64_t ticks, uint64_t dev_hz)
 {
-    return (uint64_t)((unsigned __int128)t * dev_hz / tick_hz);
+    return (uint64_t)((unsigned __int128)ticks * dev_hz / uam_clock_hz(c));
 }
 
-/* The first virtual tick at which `cycles` device-clock cycles have elapsed;
- * UINT64_MAX (never) when that lies beyond the range of virtual time. */
-static inline uint64_t uam_clock_to_ticks(uint64_t cycles, uint64_t tick_hz, uint64_t dev_hz)
+/* The first tick of clock `c` at which `cycles` device-clock cycles, at `dev_hz`, have
+ * elapsed (the ceiling); UINT64_MAX (never) when that lies beyond the range of virtual
+ * time. */
+static inline uint64_t uam_clock_ticks(const uam_clock *c, uint64_t cycles, uint64_t dev_hz)
 {
-    unsigned __int128 t = ((unsigned __int128)cycles * tick_hz + dev_hz - 1) / dev_hz;
+    const uint64_t hz = uam_clock_hz(c);
+    unsigned __int128 t = ((unsigned __int128)cycles * hz + dev_hz - 1) / dev_hz;
     return t > UINT64_MAX ? UINT64_MAX : (uint64_t)t;
 }
 

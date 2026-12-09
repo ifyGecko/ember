@@ -279,6 +279,9 @@ static uam_status x86_ref_build(uam_world *w, const uam_board_config *cfg)
     uam_status st = uam_machine_add_harts(m, &uam_isa_x86_64, n);
     if (st != UAM_OK)
         return st;
+    /* One tick is a nanosecond: the rate every timer device converts with. */
+    if ((st = uam_clock_set_hz(uam_machine_clock(m), TICK_HZ)) != UAM_OK)
+        return st;
     uam_machine_set_board_name(m, "x86_64-ref");
     uam_machine_set_reset_pc(m, 0xFFFFFFF0ull);
 
@@ -327,7 +330,7 @@ static uam_status x86_ref_build(uam_world *w, const uam_board_config *cfg)
     for (unsigned i = 0; i < b->ncpu; i++) {
         uam_hart *hart = uam_machine_hart(m, i);
         snprintf(b->lapic_name[i], sizeof(b->lapic_name[i]), i ? "lapic%u" : "lapic", i);
-        uam_device *l = uam_lapic_create(m, b->lapic_name[i], TICK_HZ, apic_hz, (uint8_t)i);
+        uam_device *l = uam_lapic_create(m, b->lapic_name[i], apic_hz, (uint8_t)i);
         if ((st = made(l)) != UAM_OK || (st = uam_apic_bus_add(abus, l)) != UAM_OK)
             return st;
         b->lapic[i] = l;
@@ -364,8 +367,8 @@ static uam_status x86_ref_build(uam_world *w, const uam_board_config *cfg)
     uam_ioapic_set_target(ioapic, uam_apic_bus_deliver, abus);
 
     /* timers, RTC/CMOS */
-    uam_device *pit = uam_i8254_create(m, "pit", TICK_HZ);
-    uam_device *rtc = uam_mc146818_create(m, "rtc", TICK_HZ, RTC_EPOCH);
+    uam_device *pit = uam_i8254_create(m, "pit");
+    uam_device *rtc = uam_mc146818_create(m, "rtc", RTC_EPOCH);
     if ((st = made(pit)) != UAM_OK || (st = made(rtc)) != UAM_OK)
         return st;
     if ((st = map_io(m, "pit", 0x40, 4, uam_i8254_ports(pit))) != UAM_OK ||
@@ -379,7 +382,7 @@ static uam_status x86_ref_build(uam_world *w, const uam_board_config *cfg)
     cmos_memory(rtc, low);
 
     /* HPET: comparators route to any I/O APIC pin, or replace IRQ 0/8 */
-    uam_device *hpet = uam_hpet_create(m, "hpet", TICK_HZ);
+    uam_device *hpet = uam_hpet_create(m, "hpet");
     if ((st = made(hpet)) != UAM_OK ||
         (st = uam_space_map_device(space, hpet, HPET_BASE, UAM_HPET_SIZE, NULL)) != UAM_OK)
         return st;

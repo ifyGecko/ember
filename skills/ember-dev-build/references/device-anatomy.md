@@ -162,7 +162,7 @@ the board as a parameter:
 
 | need | parameter | use |
 |---|---|---|
-| time | its clock (`s->clock = uam_device_clock(&s->dev)` in its `seal` op; NULL before) | `uam_clock_now`, `uam_timer_init`, `uam_clock_arm/cancel` |
+| time | its clock (`s->clock = uam_device_clock(&s->dev)` in its `seal` op; NULL before) | `uam_device_now(&s->dev)` while serving an access, `uam_clock_now` in a timer callback or `reset`; `uam_clock_hz`, `uam_timer_init`, `uam_clock_arm/cancel` |
 | snapshot state | the `save`/`restore` ops | `uam_state_put_*` / `uam_state_get_*` (`uam/state.h`) |
 | an interrupt / GPIO / reset output | a `uam_signal` it owns | `uam_signal_set(&s->irq, level)`; the board connects it |
 | an input (interrupt controller, GPIO) | a sink function in its header | `void x_input(void *ctx, unsigned n, int level)` |
@@ -207,15 +207,22 @@ stores to "memory" as dead stores). For drivers built from loops (bit-banged SPI
 LED blink), read the **disassembly**.
 
 ## Time: virtual ticks, never host time
-- Ember's clock is **ticks = guest instructions issued + ticks skipped while idle**. There is
-  no Hz. A device that counts converts with a rate the **board** chooses: define one
-  `BOARD_TICKS_PER_US` (ember's `--realtime` default paces 100 M ticks/s, i.e. 100) and derive
-  every device's `ticks_per_count` from the counter's clock. The MIPS CP0 Count advances at
+- Ember's clock is **ticks = guest instructions issued + ticks skipped while idle**, and the
+  clock has a rate, ticks per emulated second (`uam_clock_hz`; 100 M unless the **board** sets
+  another with `uam_clock_set_hz(uam_machine_clock(m), hz)` before sealing). A device that
+  counts at its own frequency converts through its clock: `uam_clock_cycles(clock, ticks,
+  dev_hz)` and `uam_clock_ticks(clock, cycles, dev_hz)` (`uam/dev/clock.h`), or derives its
+  `ticks_per_count` from `uam_clock_hz` in its `seal` op. The MIPS CP0 Count advances at
   ticks/2, the PowerPC time base and decrementer every `tb_div` ticks, Xtensa CCOUNT, the ARM
   generic timer's count, AVR32 COUNT, the CLINT's `mtime` and the 8051 timers one per tick (one
   per instruction), the Z80 CTC one per 16 or 256 ticks.
-- Derive counters from `uam_clock_now()` (`examples/soc_timer.c`: `(now - base) /
-  ticks_per_count`); never tick them in a loop.
+- Derive counters from the time of the access, `uam_device_now(&s->dev)`, in `read`,
+  `write` and what they call (`examples/soc_timer.c`: `(now - base) / ticks_per_count`);
+  never tick them in a loop. A device whose state moves with time may instead catch up
+  lazily in an optional `sync(dev, time)` op, which the address space calls with the time
+  of the access before every `read` and `write` (not `peek`); its timer callback calls the
+  same catch-up first. `uam_device_stall(dev, cycles)` in an access op states a wait state;
+  ember's instruction clock ignores it.
 - `uam_timer_init` once at create; `uam_clock_arm(clock, &t, absolute_tick)` to (re)arm;
   `uam_clock_cancel` in `reset` and `destroy`; save it in `save`. Never re-initialise an
   armed timer.

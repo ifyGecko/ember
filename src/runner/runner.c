@@ -2145,10 +2145,13 @@ static int run_main(int argc, char **argv, const ext_set *es)
         goto out_host;
     }
     /* The runner's own --link nodes get the machine's clock, and their state a place in
-     * its snapshots, before anything runs or a snapshot is loaded. */
+     * its snapshots, before anything runs or a snapshot is loaded. What a tick is worth on
+     * them is --link-tick-hz, else --realtime's rate, else 100 M, whatever the board's
+     * clock says. */
+    const uint64_t node_hz = link_tick_hz ? link_tick_hz : realtime_tps ? realtime_tps
+                                                                        : UINT64_C(100000000);
     for (unsigned k = 0; k < n_link_nodes; k++) {
-        uam_status ls = uam_link_node_bind(link_nodes[k], m, link_tick_hz ? link_tick_hz
-                                                                           : realtime_tps);
+        uam_status ls = uam_link_node_bind(link_nodes[k], m, node_hz);
         if (ls != UAM_OK) {
             fprintf(stderr, "uam-run: cannot set up link node %s: %s\n",
                     uam_link_node_name(link_nodes[k]), uam_status_str(ls));

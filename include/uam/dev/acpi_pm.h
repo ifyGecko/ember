@@ -52,9 +52,9 @@ typedef struct uam_acpi_pm_hooks {
     uam_status (*write)(void *ctx, uint64_t off, unsigned size, uint64_t val);
 } uam_acpi_pm_hooks;
 
-/* The block in m, its timer on m's clock (tick_hz: the clock's ticks per second); NULL with
- * the reason logged. */
-uam_device *uam_acpi_pm_create(uam_machine *m, const char *name, uint64_t tick_hz,
+/* The block in m, its timer on its clock (m's unless the board sets another) at that
+ * clock's rate (uam_clock_hz); NULL with the reason logged. */
+uam_device *uam_acpi_pm_create(uam_machine *m, const char *name,
                                const uam_acpi_pm_layout *layout, const uam_acpi_pm_hooks *hooks);
 uam_signal *uam_acpi_pm_sci_line(uam_device *dev);
 /* Set PM1 status bits (power button, RTC alarm, wake). */

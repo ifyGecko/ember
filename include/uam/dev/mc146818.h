@@ -17,10 +17,9 @@
 #include "uam/machine.h"
 #include "uam/signal.h"
 
-/* An RTC in m, on m's clock (tick_hz: the clock's ticks per second); NULL with the reason
- * logged. */
-uam_device *uam_mc146818_create(uam_machine *m, const char *name, uint64_t tick_hz,
-                                uint64_t epoch);
+/* An RTC in m, on its clock (m's unless the board sets another), a second being that
+ * clock's rate in ticks (uam_clock_hz); NULL with the reason logged. */
+uam_device *uam_mc146818_create(uam_machine *m, const char *name, uint64_t epoch);
 uam_device *uam_mc146818_bank0(uam_device *dev);   /* the device itself */
 uam_device *uam_mc146818_bank1(uam_device *dev);
 uam_signal *uam_mc146818_irq_line(uam_device *dev);

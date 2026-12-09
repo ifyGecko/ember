@@ -34,7 +34,6 @@ typedef struct hpet_timer {
 typedef struct hpet {
     uam_device dev;
     uam_clock *clock;
-    uint64_t   tick_hz;
     uint64_t   gen_conf, isr;
     uint64_t   counter_base;   /* counter value at counter_start (while enabled) or frozen */
     uint64_t   counter_start;  /* device cycle the counter last started */
@@ -47,9 +46,11 @@ typedef struct hpet {
 
 static hpet *from_dev(uam_device *d) { return UAM_CONTAINER_OF(d, hpet, dev); }
 
+/* The counter's input clock now: at the time of the access while one is served, at the
+ * clock's now in a timer's callback. */
 static uint64_t cycles(hpet *h)
 {
-    return uam_clock_from_ticks(uam_clock_now(h->clock), h->tick_hz, UAM_HPET_HZ);
+    return uam_clock_cycles(h->clock, uam_device_now(&h->dev), UAM_HPET_HZ);
 }
 
 static uint64_t counter(hpet *h)
@@ -126,7 +127,7 @@ static void arm(hpet *h, unsigned i)
     uint64_t now_c = cycles(h);
     if (delta > UINT64_MAX - now_c)
         return;                               /* beyond the end of virtual time */
-    uint64_t at = uam_clock_to_ticks(now_c + delta, h->tick_hz, UAM_HPET_HZ);
+    uint64_t at = uam_clock_ticks(h->clock, now_c + delta, UAM_HPET_HZ);
     if (at != UINT64_MAX)
         uam_clock_arm(h->clock, &t->t, at);
 }
@@ -330,12 +331,11 @@ static const uam_device_ops hpet_ops = {
     .impl_min = 4, .impl_max = 8, .read = hpet_read, .write = hpet_write,
 };
 
-uam_device *uam_hpet_create(uam_machine *m, const char *name, uint64_t tick_hz)
+uam_device *uam_hpet_create(uam_machine *m, const char *name)
 {
     hpet *h = uam_device_new(m, name, sizeof(*h), &hpet_ops);
     if (!h)
         return NULL;
-    h->tick_hz = tick_hz ? tick_hz : 1000000000u;
     for (unsigned i = 0; i < UAM_HPET_TIMERS; i++) {
         h->tm[i].h = h;
         h->tm[i].idx = i;

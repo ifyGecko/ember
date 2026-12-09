@@ -39,7 +39,6 @@ typedef struct i8254 {
     uam_device dev;
     uam_device p61;
     uam_clock *clock;
-    uint64_t   tick_hz;
     uam_signal irq;
     uam_timer  timer;      /* counter 0 output edges */
     counter    c[3];
@@ -48,9 +47,11 @@ typedef struct i8254 {
 static i8254 *from_dev(uam_device *d) { return UAM_CONTAINER_OF(d, i8254, dev); }
 static i8254 *from_p61(uam_device *d) { return UAM_CONTAINER_OF(d, i8254, p61); }
 
+/* The counters' input clock now: at the time of the access while one is served (port 61h
+ * included, a view of this device), at the clock's now in the timer's callback. */
 static uint64_t cycles_now(i8254 *p)
 {
-    return uam_clock_from_ticks(uam_clock_now(p->clock), p->tick_hz, UAM_I8254_HZ);
+    return uam_clock_cycles(p->clock, uam_device_now(&p->dev), UAM_I8254_HZ);
 }
 
 static uint64_t elapsed(i8254 *p, const counter *c)
@@ -115,7 +116,7 @@ static void update_irq(i8254 *p)
         next = c->start + c->n;
         break;
     }
-    uam_clock_arm(p->clock, &p->timer, uam_clock_to_ticks(next, p->tick_hz, UAM_I8254_HZ));
+    uam_clock_arm(p->clock, &p->timer, uam_clock_ticks(p->clock, next, UAM_I8254_HZ));
 }
 
 static void timer_fired(void *ctx)
@@ -309,7 +310,8 @@ static void pit_destroy(uam_brick *brick)
         uam_clock_cancel(p->clock, &p->timer);
 }
 
-/* The counters count on the device's clock: its machine's unless the board set another. */
+/* The counters count on the device's clock (its machine's unless the board set another),
+ * converted to their input clock at the clock's rate. */
 static void pit_seal(uam_brick *brick)
 {
     from_dev(uam_device_of(brick))->clock = uam_device_clock(uam_device_of(brick));
@@ -367,13 +369,12 @@ static const uam_device_ops p61_ops = {
     .impl_min = 1, .impl_max = 1, .read = p61_read, .write = p61_write,
 };
 
-uam_device *uam_i8254_create(uam_machine *m, const char *name, uint64_t tick_hz)
+uam_device *uam_i8254_create(uam_machine *m, const char *name)
 {
     i8254 *p = uam_device_new(m, name, sizeof(*p), &pit_ops);
     if (!p)
         return NULL;
     uam_device_init(&p->p61, &p61_ops, uam_brick_name(&p->dev.brick));
-    p->tick_hz = tick_hz ? tick_hz : 1000000000u;
     uam_signal_init(&p->irq);
     uam_timer_init(&p->timer, timer_fired, p);
     for (unsigned i = 0; i < 3; i++)

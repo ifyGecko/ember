@@ -35,7 +35,7 @@
  * the bootstrap processor's LINT0; each local APIC drives its processor. PCI INTx: the
  * standard swizzle onto I/O APIC pins 16-19 until the chipset's PIRQ router replaces it;
  * MSI writes are interrupt messages on the APIC bus.
- * Virtual time: one tick (instruction) is one nanosecond (BOARD_TICK_HZ).
+ * Virtual time: one tick (instruction) is one nanosecond (BOARD_TICK_HZ, the clock's rate).
  *
  * Options:
  *   -o cpus=N          processors (1..BOARD_MAX_CPUS); the others wait for INIT/SIPI
@@ -415,6 +415,9 @@ static uam_status build(uam_world *w, const uam_board_config *cfg)
     uam_status st = uam_machine_add_harts(m, &uam_isa_x86_64, n);
     if (st != UAM_OK)
         return st;
+    /* The rate every timer device converts with, stated once on the machine's clock. */
+    if ((st = uam_clock_set_hz(uam_machine_clock(m), BOARD_TICK_HZ)) != UAM_OK)
+        return st;
     uam_machine_set_board_name(m, "pcbrd");
     uam_machine_set_reset_pc(m, BOARD_RESET_VEC);
 
@@ -478,7 +481,7 @@ static uam_status build(uam_world *w, const uam_board_config *cfg)
     for (unsigned i = 0; i < b->ncpu; i++) {
         uam_hart *hart = uam_machine_hart(m, i);
         snprintf(b->lapic_name[i], sizeof(b->lapic_name[i]), i ? "lapic%u" : "lapic", i);
-        uam_device *l = uam_lapic_create(m, b->lapic_name[i], BOARD_TICK_HZ, apic_hz, (uint8_t)i);
+        uam_device *l = uam_lapic_create(m, b->lapic_name[i], apic_hz, (uint8_t)i);
         if ((st = made(l)) != UAM_OK || (st = uam_apic_bus_add(abus, l)) != UAM_OK)
             return st;
         b->lapic[i] = l;
@@ -514,9 +517,9 @@ static uam_status build(uam_world *w, const uam_board_config *cfg)
     uam_ioapic_set_target(ioapic, uam_apic_bus_deliver, abus);
 
     /* timers and the RTC/CMOS */
-    uam_device *pit = uam_i8254_create(m, "pit", BOARD_TICK_HZ);
-    uam_device *rtc = uam_mc146818_create(m, "rtc", BOARD_TICK_HZ, BOARD_RTC_EPOCH);
-    uam_device *hpet = uam_hpet_create(m, "hpet", BOARD_TICK_HZ);
+    uam_device *pit = uam_i8254_create(m, "pit");
+    uam_device *rtc = uam_mc146818_create(m, "rtc", BOARD_RTC_EPOCH);
+    uam_device *hpet = uam_hpet_create(m, "hpet");
     if ((st = made(pit)) != UAM_OK || (st = made(rtc)) != UAM_OK || (st = made(hpet)) != UAM_OK)
         return st;
     if ((st = map_io(m, "pit", 0x40, 4, uam_i8254_ports(pit))) != UAM_OK ||
@@ -586,7 +589,7 @@ static uam_status build(uam_world *w, const uam_board_config *cfg)
                           .boot_flash = boot, .smm_view = UAM_X86_SMM_VIEW,
                           .smram_window = board_smram_window, .smram_ctx = m };
     uam_device *mch = q35_mch_create(m, "mch", &mc);
-    uam_device *lpc = ich9_lpc_create(m, "lpc", pci, space, BOARD_TICK_HZ, UAM_X86_PIO_BASE);
+    uam_device *lpc = ich9_lpc_create(m, "lpc", pci, space, UAM_X86_PIO_BASE);
     if ((st = made(mch)) != UAM_OK || (st = made(lpc)) != UAM_OK ||
         (st = map_io(m, "apm", 0xB2, 2, ich9_apm(lpc))) != UAM_OK)
         return st;

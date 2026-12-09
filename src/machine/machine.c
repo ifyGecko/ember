@@ -13,7 +13,19 @@
 /* ---- the namespace ---------------------------------------------------------- */
 
 static const uam_brick_type space_type = { .kind = UAM_KIND_SPACE, .type = "bus" };
-static const uam_brick_type clock_type = { .kind = UAM_KIND_CLOCK, .type = "instruction-clock" };
+
+/* The clock's rate, and where it stands. */
+static void clock_describe(uam_brick *b, void (*line)(void *ctx, const char *text), void *ctx)
+{
+    const uam_clock *c = UAM_CONTAINER_OF(b, uam_clock, brick);
+    char t[96];
+    snprintf(t, sizeof(t), "%llu ticks per second; now %llu", (unsigned long long)c->hz,
+             (unsigned long long)uam_clock_now(c));
+    line(ctx, t);
+}
+
+static const uam_brick_type clock_type = { .kind = UAM_KIND_CLOCK, .type = "instruction-clock",
+                                           .describe = clock_describe };
 
 const char *uam_kind_name(uam_kind kind)
 {
@@ -203,7 +215,8 @@ void uam_machine_setup(uam_machine *m, uam_world *w, char *name)
     uam_bus_init(&m->bus);
     uam_sched_init(&m->sched, &no_icount);
     m->space = (uam_space){ .brick = { .type = &space_type, .name = "bus" }, .bus = &m->bus };
-    m->clock = (uam_clock){ .brick = { .type = &clock_type, .name = "clock" }, .sched = &m->sched };
+    m->clock = (uam_clock){ .brick = { .type = &clock_type, .name = "clock" }, .sched = &m->sched,
+                            .hz = UAM_CLOCK_DEFAULT_HZ };
 }
 
 uam_space *uam_machine_space(uam_machine *m)

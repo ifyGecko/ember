@@ -257,9 +257,9 @@ HLE hooks and `--mmio-rule`s kept). Use the template in `references/iteration-lo
 - Model the minimum that unblocks the guest; a logging stub is a valid milestone.
 - Label what isn't real: synthetic calibration/NVRAM/SPD/CMOS data, values chosen rather than
   observed (a CPUID signature, a chipset revision), every HLE hook.
-- Never read host time in a device; derive everything from `uam_clock_now()` (a board's
-  `tick_hz` and `uam/dev/clock.h` convert to a device clock) so runs stay deterministic. Arm
-  timers only when the guest programs them.
+- Never read host time in a device; derive everything from `uam_device_now()` (the clock's
+  rate, set once by the board with `uam_clock_set_hz`, and `uam/dev/clock.h` convert to a
+  device clock) so runs stay deterministic. Arm timers only when the guest programs them.
 - Rename understood functions in Ghidra as you go, and cite addresses in code comments and
   journals.
 - Run every emulator invocation with `-n` and `timeout -k`, stdin from `/dev/null`; never

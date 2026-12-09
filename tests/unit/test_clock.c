@@ -1,5 +1,8 @@
 /*
- * test_clock.c - The time of an access (uam/device.h): a device's sync op called by the
+ * test_clock.c - A clock's rate and the time of an access (uam/clock.h, uam/device.h): the
+ * rate a machine's clock has unless its board sets one, set before sealing and refused
+ * after it, read by a device in its seal op and by a link node bound at sealing; the
+ * conversions to a device's own rate; a hart's clock; a device's sync op called by the
  * address space before a read and a write with the time of the access, and not before a
  * peek nor for a device without one; and a stall inside an access that leaves time, the
  * instruction count and the guest state where they were under the instruction clock.
@@ -7,8 +10,10 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <unistd.h>
 
 #include "test_machine.h"
+#include "uam/dev/clock.h"
 #include "uam/isa/riscv.h"
 #include "uam/snapshot.h"
 
@@ -24,10 +29,38 @@ static int n_checks, n_failed;
         }                                                                  \
     } while (0)
 
+/* ---- what the log said ---------------------------------------------------------------- */
+
+static FILE *log_file;
+static int   saved_stderr = -1;
+
+static void log_capture(void)
+{
+    fflush(stderr);
+    log_file = tmpfile();
+    saved_stderr = dup(2);
+    dup2(fileno(log_file), 2);
+}
+
+/* The text logged since log_capture (static buffer). */
+static const char *log_release(void)
+{
+    static char buf[4096];
+    fflush(stderr);
+    dup2(saved_stderr, 2);
+    close(saved_stderr);
+    rewind(log_file);
+    size_t n = fread(buf, 1, sizeof(buf) - 1, log_file);
+    buf[n] = '\0';
+    fclose(log_file);
+    return buf;
+}
+
 /* ---- a device that notes what it is asked ---------------------------------------------- */
 
 typedef struct tdev {
     uam_device dev;
+    uint64_t   hz;          /* its clock's rate, read in its seal op */
 } tdev;
 
 static char     events[512];
@@ -78,17 +111,72 @@ static void t_sync(uam_device *d, uint64_t time)
     note("sync@%llu ", (unsigned long long)time);
 }
 
+static void t_seal(uam_brick *b)
+{
+    tdev *t = UAM_CONTAINER_OF(uam_device_of(b), tdev, dev);
+    t->hz = uam_clock_hz(uam_device_clock(&t->dev));
+}
+
 static const uam_device_ops sync_ops = {
-    .brick = { .kind = UAM_KIND_DEVICE, .type = "test,sync", .flags = UAM_BRICK_STATELESS },
+    .brick = { .kind = UAM_KIND_DEVICE, .type = "test,sync", .flags = UAM_BRICK_STATELESS,
+               .seal = t_seal },
     .impl_min = 4, .impl_max = 4,
     .read = t_read, .write = t_write, .write_masked = t_write_masked, .peek = t_peek,
     .sync = t_sync,
 };
 
 static const uam_device_ops plain_ops = {
-    .brick = { .kind = UAM_KIND_DEVICE, .type = "test,plain", .flags = UAM_BRICK_STATELESS },
+    .brick = { .kind = UAM_KIND_DEVICE, .type = "test,plain", .flags = UAM_BRICK_STATELESS,
+               .seal = t_seal },
     .read = t_read, .write = t_write, .peek = t_peek,
 };
+
+/* ---- the rate ---------------------------------------------------------------------------- */
+
+static void test_rate(void)
+{
+    /* A board that sets no rate: 100 M, and a device reads it. */
+    uam_machine *m = tm_new(&uam_isa_rv32);
+    tdev *d = uam_device_new(m, "dev", sizeof(*d), &plain_ops);
+    CHECK(uam_clock_hz(uam_machine_clock(m)) == UINT64_C(100000000), "100 M by default");
+    tm_sealed(m);
+    CHECK(d && d->hz == UINT64_C(100000000), "a device reads the default rate: %llu",
+          d ? (unsigned long long)d->hz : 0ull);
+    CHECK(uam_hart_clock(uam_machine_hart(m, 0)) == uam_machine_clock(m),
+          "a hart counts on its machine's clock");
+    tm_free(m);
+
+    /* A board that sets one: the device and the link node read it. */
+    m = tm_new(&uam_isa_rv32);
+    uam_clock *c = uam_machine_clock(m);
+    log_capture();
+    uam_status st = uam_clock_set_hz(c, 0);
+    const char *log = log_release();
+    CHECK(st == UAM_ERR_INVALID && strstr(log, "rate"), "a rate of 0 is refused: %s", log);
+    CHECK(uam_clock_set_hz(c, UINT64_C(1000000000)) == UAM_OK, "set the rate");
+    d = uam_device_new(m, "dev", sizeof(*d), &plain_ops);
+    uam_link_port *p = uam_machine_add_link_port(m, "p0", "wire", 0);
+    CHECK(p != NULL, "a link port");
+    tm_sealed(m);
+    CHECK(d && d->hz == UINT64_C(1000000000), "a device reads its clock's rate");
+    CHECK(uam_link_node_to_ticks(uam_machine_link_node(m), UINT64_C(1000000)) == 1000,
+          "the link node is bound at the clock's rate (1 us is 1000 ticks): %llu",
+          (unsigned long long)uam_link_node_to_ticks(uam_machine_link_node(m),
+                                                     UINT64_C(1000000)));
+    /* Conversions through the clock. */
+    CHECK(uam_clock_cycles(c, UINT64_C(1000000000), 1193182) == 1193182, "a second of cycles");
+    CHECK(uam_clock_cycles(c, 999, 1000000) == 0, "cycles round down");
+    CHECK(uam_clock_ticks(c, 1, 3) == 333333334, "ticks round up");
+    CHECK(uam_clock_ticks(c, UINT64_MAX, 1) == UINT64_MAX, "ticks saturate");
+    /* After sealing: refused, the line naming the clock, the rate kept. */
+    log_capture();
+    st = uam_clock_set_hz(c, 5);
+    log = log_release();
+    CHECK(st == UAM_ERR_SEALED && strstr(log, "main/clock") && strstr(log, "sealed"),
+          "the rate is refused after sealing: %s", log);
+    CHECK(uam_clock_hz(c) == UINT64_C(1000000000), "and kept");
+    tm_free(m);
+}
 
 /* ---- sync -------------------------------------------------------------------------------- */
 
@@ -190,6 +278,7 @@ static void test_stall(void)
 
 int main(void)
 {
+    test_rate();
     test_sync();
     test_stall();
     printf("test_clock: %d checks, %d failed\n", n_checks, n_failed);

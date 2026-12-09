@@ -414,7 +414,8 @@ static beacon *beacon_machine(uam_world *w, const char *name, unsigned id, uint6
     if (!(b->port = uam_machine_add_link_port(m, "net", "wire", 50000)))   /* 50 ns */
         return NULL;
     uam_link_port_set_frontend(b->port, beacon_can, beacon_rx, NULL, b);
-    uam_machine_set_link_tick_hz(m, 1000000000u);                          /* 1 ns ticks */
+    if (uam_clock_set_hz(uam_machine_clock(m), 1000000000u) != UAM_OK)     /* 1 ns ticks */
+        return NULL;
     uam_machine_set_reset_pc(m, 0x1000);                                    /* sealing resets */
     return b;
 }

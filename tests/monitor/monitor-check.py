@@ -565,7 +565,7 @@ for jit in ([], ["--jit"]):
                      for l in out) and any(l.startswith("device ") and " pit " in l for l in out),
           "%s: bricks lists the devices" % name)
     check(ok and "hart x86-64 hart0" in out and "space bus bus" in out
-          and "clock instruction-clock clock" in out and out.index("hart x86-64 hart0") == 0,
+          and "clock instruction-clock clock describe" in out and out.index("hart x86-64 hart0") == 0,
           "%s: bricks lists the hart, the space and the clock first" % name)
     check(ok and not any("mon-rule" in l for l in out), "%s: an mmio-rule is no brick" % name)
     ok, out, _ = m.cmd("dev com1")

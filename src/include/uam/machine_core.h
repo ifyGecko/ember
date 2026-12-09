@@ -43,6 +43,7 @@ struct uam_space {             /* type "bus", name "bus" */
 struct uam_clock {             /* type "instruction-clock", name "clock" */
     uam_brick  brick;
     uam_sched *sched;
+    uint64_t   hz;             /* ticks per emulated second (uam_clock_set_hz) */
 };
 
 /* What a tool asked of the world before it was sealed (uam_world_require), checked again
@@ -158,10 +159,9 @@ struct uam_machine {
      * what frees them with the machine (set by the monitor; NULL: none offered). */
     void              *monitor_offers;
     uam_board_fini_fn  monitor_offers_fini;
-    /* Its node in the world (uam_machine_add_link_port; NULL: no link port), what a tick
-     * is worth on it, and where the world's turns left it (uam_world_run). */
+    /* Its node in the world (uam_machine_add_link_port; NULL: no link port), bound at its
+     * clock's rate, and where the world's turns left it (uam_world_run). */
     uam_link_node     *link_node;
-    uint64_t           link_tick_hz;
     bool               turn_done, turn_parked;
     uint64_t           turn_seen;          /* messages it had received when it parked */
     uam_stop_reason    turn_reason;

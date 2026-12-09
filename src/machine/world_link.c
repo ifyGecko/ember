@@ -66,7 +66,8 @@ uam_status uam_link_node_bind(uam_link_node *n, uam_machine *m, uint64_t tick_hz
     }
     if (st != UAM_OK)
         return st;
-    st = uam_link_node_set_clock(n, uam_machine_clock(m), tick_hz ? tick_hz : 100000000u);
+    uam_clock *c = uam_machine_clock(m);
+    st = uam_link_node_set_clock(n, c, tick_hz ? tick_hz : uam_clock_hz(c));
     for (unsigned i = 0; st == UAM_OK && i < uam_link_node_ports(n); i++) {
         uam_link_port *p = uam_link_node_port(n, i);
         if (uam_machine_find_input(m, uam_link_port_name(p)))
@@ -109,8 +110,6 @@ uam_link_port *uam_machine_add_link_port(uam_machine *m, const char *name, const
     return p;
 }
 
-void uam_machine_set_link_tick_hz(uam_machine *m, uint64_t tick_hz) { m->link_tick_hz = tick_hz; }
-
 uam_link_node *uam_machine_link_node(const uam_machine *m) { return m->link_node; }
 
 uam_link_hub *uam_world_link_hub(uam_world *w)
@@ -133,7 +132,7 @@ uam_status uam_world_bind_nodes(uam_world *w)
         uam_machine *m = w->machines[i];
         if (!m->link_node)
             continue;
-        uam_status st = uam_link_node_bind(m->link_node, m, m->link_tick_hz);
+        uam_status st = uam_link_node_bind(m->link_node, m, 0);   /* at its clock's rate */
         if (st == UAM_OK)
             st = uam_link_hub_attach(w->hub, m->link_node);
         if (st != UAM_OK) {

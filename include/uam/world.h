@@ -163,15 +163,13 @@ const char *uam_world_fit_error(const uam_world *w);
  * taking `latency` picoseconds to arrive (uam_link_node_add_port): the first one makes
  * m's node, named after m (the hub's ties are broken by it) and freed with the world.
  * A device takes the port with uam_link_port_set_frontend. Sealing binds the node to m
- * (uam_link_node_bind, at m's tick rate) and attaches it to the world's hub, in the order
- * the machines were created. NULL, with the reason logged: a port of that name already, a
- * name too long, the world sealed.
+ * (uam_link_node_bind, at the rate of m's clock: uam_clock_set_hz says what one of m's
+ * ticks is worth, on its links as to its devices) and attaches it to the world's hub, in
+ * the order the machines were created. NULL, with the reason logged: a port of that name
+ * already, a name too long, the world sealed.
  */
 uam_link_port *uam_machine_add_link_port(uam_machine *m, const char *name, const char *bus,
                                          uint64_t latency);
-/* What one of m's ticks is worth on its links: ticks per emulated second (0, the default:
- * 100 M). Set before sealing. */
-void           uam_machine_set_link_tick_hz(uam_machine *m, uint64_t tick_hz);
 /* m's node in its world (NULL: m has no link port). */
 uam_link_node *uam_machine_link_node(const uam_machine *m);
 
@@ -205,7 +203,7 @@ uam_stop_reason uam_world_reason(const uam_world *w, unsigned i);
 
 /*
  * Give a node its machine: the machine's clock at `tick_hz` ticks per emulated
- * second (0: 100 M, the host loop's default rate), the node's state in the
+ * second (0: the clock's rate, uam_clock_hz), the node's state in the
  * machine's snapshots (as "link-NAME", NAME being the node's; a further node
  * of the same name as "link-NAME#2", in the order bound), and one named input
  * per port, unless the machine already has an input of that name

@@ -256,6 +256,26 @@ void uam_space_remove_dma_observer(uam_space *s, int id) { uam_bus_remove_dma_ob
 
 /* ---- the clock ----------------------------------------------------------------------- */
 
+uam_status uam_clock_set_hz(uam_clock *c, uint64_t hz)
+{
+    uam_machine *m = c ? c->brick.machine : NULL;
+    if (!c || !hz) {
+        uam_log(UAM_LOG_ERROR, "machine", "setting a clock's rate: %s", !c ? "no clock"
+                : "a rate is at least 1 tick per second");
+        return UAM_ERR_INVALID;
+    }
+    if (m && uam_world_closed(m->world)) {
+        uam_log(UAM_LOG_ERROR, "machine", "%s/%s: setting its rate: the world is %s",
+                uam_machine_name(m), c->brick.name, uam_world_sealed(m->world) ? "sealed"
+                : "refused at sealing");
+        return UAM_ERR_SEALED;
+    }
+    c->hz = hz;
+    return UAM_OK;
+}
+
+uint64_t uam_clock_hz(const uam_clock *c) { return c->hz; }
+
 uint64_t uam_clock_now(const uam_clock *c)                    { return uam_sched_now(c->sched); }
 void     uam_clock_arm(uam_clock *c, uam_timer *t, uint64_t when) { uam_timer_arm(c->sched, t, when); }
 void     uam_clock_cancel(uam_clock *c, uam_timer *t)         { uam_timer_cancel(c->sched, t); }

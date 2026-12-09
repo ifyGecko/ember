@@ -38,7 +38,7 @@ enum { LVT_TIMER = 0, LVT_THERM, LVT_PERF, LVT_LINT0, LVT_LINT1, LVT_ERR, LVT_CM
 typedef struct lapic {
     uam_device dev;
     uam_clock *clock;
-    uint64_t   tick_hz, bus_hz;
+    uint64_t   bus_hz;
     uam_signal intr, nmi, smi, init;
     struct uam_apic_bus *bus;
     void     (*startup)(void *ctx, uint8_t vector);
@@ -255,16 +255,18 @@ static unsigned divisor(const lapic *a)
     return 1u << ((v + 1) & 7);
 }
 
+/* The APIC bus clock now: at the time of the access while one is served, at the clock's
+ * now in the timer's callback (uam_device_now). */
 static uint64_t bus_now(lapic *a)
 {
-    return uam_clock_from_ticks(uam_clock_now(a->clock), a->tick_hz, a->bus_hz);
+    return uam_clock_cycles(a->clock, uam_device_now(&a->dev), a->bus_hz);
 }
 
 static unsigned timer_mode(const lapic *a) { return (a->lvt[LVT_TIMER] >> 17) & 3; }
 
 static uint64_t tsc_now(lapic *a)
 {
-    return a->tsc ? a->tsc(a->tsc_ctx) : uam_clock_now(a->clock);
+    return a->tsc ? a->tsc(a->tsc_ctx) : uam_device_now(&a->dev);
 }
 
 static uint32_t timer_current(lapic *a)
@@ -284,7 +286,7 @@ static void arm_timer(lapic *a)
     if (timer_mode(a) == TMODE_DEADLINE) {
         if (!a->deadline)
             return;
-        uint64_t now = uam_clock_now(a->clock), tsc = tsc_now(a);
+        uint64_t now = uam_device_now(&a->dev), tsc = tsc_now(a);
         uint64_t wait = a->deadline > tsc ? a->deadline - tsc : 0;   /* the TSC counts ticks */
         uam_clock_arm(a->clock, &a->timer, wait > UINT64_MAX - now ? UINT64_MAX : now + wait);
         return;
@@ -294,7 +296,7 @@ static void arm_timer(lapic *a)
     uint64_t period = (uint64_t)a->timer_init * divisor(a);
     uint64_t done = bus_now(a) - a->timer_start;
     uint64_t next = a->timer_start + (done / period + 1) * period;
-    uam_clock_arm(a->clock, &a->timer, uam_clock_to_ticks(next, a->tick_hz, a->bus_hz));
+    uam_clock_arm(a->clock, &a->timer, uam_clock_ticks(a->clock, next, a->bus_hz));
 }
 
 static void timer_fired(void *ctx)
@@ -553,13 +555,12 @@ static const uam_device_ops lapic_ops = {
     .impl_min = 4, .impl_max = 4, .read = lapic_read, .write = lapic_write,
 };
 
-uam_device *uam_lapic_create(uam_machine *m, const char *name, uint64_t tick_hz,
-                             uint64_t bus_hz, uint8_t apic_id)
+uam_device *uam_lapic_create(uam_machine *m, const char *name, uint64_t bus_hz,
+                             uint8_t apic_id)
 {
     lapic *a = uam_device_new(m, name, sizeof(*a), &lapic_ops);
     if (!a)
         return NULL;
-    a->tick_hz = tick_hz ? tick_hz : 1000000000u;
     a->bus_hz = bus_hz ? bus_hz : 100000000u;
     a->id = apic_id;
     uam_signal_init(&a->intr);

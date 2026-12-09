@@ -55,10 +55,10 @@ typedef void (*uam_apic_msg_fn)(void *ctx, uint8_t vector, unsigned mode, bool l
 typedef void (*uam_apic_eoi_fn)(void *ctx, uint8_t vector);
 
 /* ---- local APIC ---- */
-/* A local APIC in m, its timer on m's clock (tick_hz: the clock's ticks per second);
- * NULL with the reason logged. */
-uam_device *uam_lapic_create(uam_machine *m, const char *name, uint64_t tick_hz,
-                             uint64_t bus_hz, uint8_t apic_id);
+/* A local APIC in m, its timer on its clock (m's unless the board sets another) at that
+ * clock's rate (uam_clock_hz), counting at bus_hz; NULL with the reason logged. */
+uam_device *uam_lapic_create(uam_machine *m, const char *name, uint64_t bus_hz,
+                             uint8_t apic_id);
 uam_signal *uam_lapic_intr_line(uam_device *dev);
 uam_signal *uam_lapic_nmi_line(uam_device *dev);
 uam_signal *uam_lapic_smi_line(uam_device *dev);   /* SMI messages */

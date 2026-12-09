@@ -38,7 +38,7 @@ typedef struct lpc {
     uam_device   apm_view, rc_view, rcrb_view;
     uam_pci_func fn;
     uam_space   *sys;
-    uint64_t     tick_hz, io_base;
+    uint64_t     io_base;
     uam_signal   smi, reset;
     uam_region  *pm_region, *rcrb_region;
     uam_device  *acpi;               /* the ACPI registers of the PMBASE window: a device of
@@ -472,7 +472,7 @@ static const uam_device_ops rcrb_ops = {
 };
 
 uam_device *ich9_lpc_create(uam_machine *m, const char *name, uam_pci_bus *pci, uam_space *sys,
-                            uint64_t tick_hz, uint64_t io_base)
+                            uint64_t io_base)
 {
     lpc *l = uam_device_new(m, name, sizeof(*l), &lpc_ops);
     if (!l)
@@ -482,14 +482,13 @@ uam_device *ich9_lpc_create(uam_machine *m, const char *name, uam_pci_bus *pci, 
     uam_device_init(&l->rc_view, &rc_ops, name);
     uam_device_init(&l->rcrb_view, &rcrb_ops, name);
     l->sys = sys;
-    l->tick_hz = tick_hz ? tick_hz : 1000000000u;
     l->io_base = io_base;
     uam_signal_init(&l->smi);
     uam_acpi_pm_hooks hooks = { .ctx = l, .sleep = ich9_sleep, .read = ich9_pm_read,
                                 .write = ich9_pm_write };
     char acpi_name[64];
     snprintf(acpi_name, sizeof(acpi_name), "%s-acpi", name);
-    l->acpi = uam_acpi_pm_create(m, acpi_name, l->tick_hz, &ich9_acpi_layout, &hooks);
+    l->acpi = uam_acpi_pm_create(m, acpi_name, &ich9_acpi_layout, &hooks);
     if (!l->acpi)
         return NULL;   /* the LPC stays in m */
     uam_signal_init(&l->reset);

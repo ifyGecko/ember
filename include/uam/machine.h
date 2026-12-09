@@ -206,8 +206,12 @@ const char *uam_machine_name(const uam_machine *m);
  *     {
  *         my_uart *u = UAM_CONTAINER_OF(uam_device_of(b), my_uart, dev);
  *         u->clock = uam_device_clock(&u->dev);           (device.h)
+ *         u->tick_hz = uam_clock_hz(u->clock);             (clock.h: ticks per second)
  *         uam_chardev_set_frontend(u->cd, my_uart_can_rx, my_uart_rx, u);
  *     }
+ *
+ * Serving an access (its read and write ops) the device takes the time of that access,
+ * uam_device_now(&u->dev); in its timer callback it reads its clock, uam_clock_now.
  *
  * uam_device_new does the common part: it allocates `size` bytes, zeroed, which begin
  * with the device's uam_device (the name is copied into the same allocation), gives the
@@ -282,7 +286,9 @@ void        uam_machine_set_monitor_offers(uam_machine *m, void *offers, uam_boa
  * space (space.h, named "bus") and its clock (clock.h, named "clock"). Asking for the
  * space or the clock places the default one when the board placed none (the first hart
  * asks for both), and returns the one there otherwise; a machine has one of each. NULL:
- * the name is taken by another brick (logged).
+ * the name is taken by another brick (logged). A board that wants a tick to be worth other
+ * than 10 ns sets the clock's rate once, before sealing (uam_clock_set_hz, clock.h): every
+ * device and link node that counts on the clock converts with it.
  */
 unsigned    uam_machine_nharts(const uam_machine *m);
 uam_hart   *uam_machine_hart(uam_machine *m, unsigned i);

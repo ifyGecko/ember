@@ -21,9 +21,9 @@
 #define UAM_HPET_HZ     14318180u
 #define UAM_HPET_TIMERS 3u
 
-/* An HPET in m, counting on m's clock (tick_hz: the clock's ticks per second); NULL with the
- * reason logged. */
-uam_device *uam_hpet_create(uam_machine *m, const char *name, uint64_t tick_hz);
+/* An HPET in m, counting on its clock (m's unless the board sets another) at that clock's
+ * rate (uam_clock_hz); NULL with the reason logged. */
+uam_device *uam_hpet_create(uam_machine *m, const char *name);
 /* Interrupt sinks: `route(ctx, ioapic_pin, level)` and `legacy(ctx, isa_irq, level)`.
  * `route_cap` is the set of I/O APIC pins the board wired (bit n = pin n). */
 void        uam_hpet_set_sinks(uam_device *dev, uam_signal_sink route, void *route_ctx,

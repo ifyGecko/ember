@@ -2268,23 +2268,31 @@ static void destroy_disarms(uam_machine *m, uam_device *d, const dev_write *w, u
     tm_free(m);
 }
 
+/* A machine whose clock ticks once a nanosecond, as a PC board's does. */
+static uam_machine *tm_new_ns(const uam_isa *isa)
+{
+    uam_machine *m = tm_new(isa);
+    CHECK(uam_clock_set_hz(uam_machine_clock(m), 1000000000u) == UAM_OK, "a 1 GHz clock");
+    return m;
+}
+
 static void test_destroy_cancels_timers(void)
 {
     uam_machine *m;
     m = tm_new(&uam_isa_mips32be);
     destroy_disarms(m, uam_gptimer_create(m, "gpt"),
                     (const dev_write[]){ { 0x8, 4, 100 }, { 0x0, 4, 1 } }, 2);
-    m = tm_new(&uam_isa_mips32be);
-    destroy_disarms(m, uam_hpet_create(m, "hpet", 1000000000u),
+    m = tm_new_ns(&uam_isa_mips32be);
+    destroy_disarms(m, uam_hpet_create(m, "hpet"),
                     (const dev_write[]){ { 0x108, 8, 1000 }, { 0x128, 8, 2000 }, { 0x10, 8, 1 } }, 3);
-    m = tm_new(&uam_isa_mips32be);
-    destroy_disarms(m, uam_i8254_create(m, "pit", 1000000000u),
+    m = tm_new_ns(&uam_isa_mips32be);
+    destroy_disarms(m, uam_i8254_create(m, "pit"),
                     (const dev_write[]){ { 3, 1, 0x34 }, { 0, 1, 0x00 }, { 0, 1, 0x10 } }, 3);
-    m = tm_new(&uam_isa_mips32be);
-    destroy_disarms(m, uam_lapic_create(m, "lapic", 1000000000u, 100000000u, 0),
+    m = tm_new_ns(&uam_isa_mips32be);
+    destroy_disarms(m, uam_lapic_create(m, "lapic", 100000000u, 0),
                     (const dev_write[]){ { 0xF0, 4, 0x1FF }, { 0x320, 4, 0x20 }, { 0x380, 4, 1000 } }, 3);
-    m = tm_new(&uam_isa_mips32be);
-    destroy_disarms(m, uam_mc146818_create(m, "rtc", 1000000000u, 0),
+    m = tm_new_ns(&uam_isa_mips32be);
+    destroy_disarms(m, uam_mc146818_create(m, "rtc", 0),
                     (const dev_write[]){ { 0, 1, 0x0B }, { 1, 1, 0x40 | 0x10 | 0x02 } }, 2);
     m = tm_new(&uam_isa_mips32be);
     destroy_disarms(m, uam_mcs51_timer_create(m, "t51"),
@@ -2295,8 +2303,8 @@ static void test_destroy_cancels_timers(void)
     static const uam_acpi_pm_layout pm_lay = {
         .size = 0x20, .pm1_evt = 0, .pm1_cnt = 4, .pm_tmr = 8, .gpe0 = 0x10, .gpe0_len = 4,
     };
-    m = tm_new(&uam_isa_mips32be);
-    destroy_disarms(m, uam_acpi_pm_create(m, "pm", 1000000000u, &pm_lay, NULL),
+    m = tm_new_ns(&uam_isa_mips32be);
+    destroy_disarms(m, uam_acpi_pm_create(m, "pm", &pm_lay, NULL),
                     (const dev_write[]){ { 2, 2, 1 } }, 1);
 }
 
