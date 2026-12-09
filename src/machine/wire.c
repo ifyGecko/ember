@@ -333,7 +333,7 @@ static uam_line *peer(const uam_line *l, unsigned i, unsigned *count)
         const uam_machine *m = home->world->machines[w];
         for (uint32_t k = 0; k < m->n_joins; k++) {
             const uam_join *j = &m->joins[k];
-            if (j->kind != UAM_JOIN_LINE || !j->in || (j->out != l && j->in != l))
+            if (j->kind != UAM_JOIN_LINE || (j->out != l && j->in != l))
                 continue;
             if (c++ == i && !count)
                 return j->out == l ? j->in : j->out;
@@ -462,7 +462,7 @@ void uam_machine_wires_drop(uam_machine *m, uam_brick *b)
      * high reads low. The wire bricks' own ends are seen to below. */
     for (uint32_t i = 0; i < m->n_joins; i++) {
         const uam_join *j = &m->joins[i];
-        if (j->kind != UAM_JOIN_LINE || !j->in || !j->done || j->out->brick == j->in->brick)
+        if (j->kind != UAM_JOIN_LINE || !j->done || j->out->brick == j->in->brick)
             continue;
         uam_signal *s = j->out->signal;
         if (j->in->brick == b && s && s->sink == j->in->sink && s->ctx == j->in->ctx
@@ -477,7 +477,7 @@ void uam_machine_wires_drop(uam_machine *m, uam_brick *b)
     uint32_t k = 0;
     for (uint32_t i = 0; i < m->n_joins; i++) {
         const uam_join *j = &m->joins[i];
-        if (!(j->kind == UAM_JOIN_LINE && j->in && (j->out->brick == b || j->in->brick == b)))
+        if (!(j->kind == UAM_JOIN_LINE && (j->out->brick == b || j->in->brick == b)))
             m->joins[k++] = m->joins[i];
     }
     m->n_joins = k;

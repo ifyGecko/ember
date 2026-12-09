@@ -88,7 +88,7 @@ typedef enum uam_join_kind {
     UAM_JOIN_MAP,        /* uam_space_map_device, uam_space_map_romd */
     UAM_JOIN_UNMAPPED,   /* uam_space_set_unmapped */
     UAM_JOIN_CLOCK,      /* uam_device_set_clock */
-    UAM_JOIN_LINE,       /* uam_wire; uam_connect, uam_connect_hart */
+    UAM_JOIN_LINE,       /* uam_wire */
 } uam_join_kind;
 
 #define UAM_JOIN_KINDS 4u
@@ -97,8 +97,8 @@ typedef struct uam_join {
     uam_join_kind   kind;
     bool            done;       /* carried out */
     uam_brick      *from;       /* the brick the join starts at: the device mapped, the
-                                 * fallback (NULL: none), the device clocked, the brick
-                                 * (device or hart) whose line it is */
+                                 * fallback (NULL: none), the device clocked, the brick of
+                                 * the wire's output */
     uam_device     *dev;        /* MAP, UNMAPPED, CLOCK: the device (NULL: no fallback) */
     uam_space      *space;      /* MAP, UNMAPPED */
     uint64_t        base, size; /* MAP */
@@ -107,11 +107,7 @@ typedef struct uam_join {
     uint8_t        *data;       /*      (owned by the join, freed once carried out) */
     size_t          len;
     uam_clock      *clock;      /* CLOCK */
-    uam_signal     *line;       /* LINE of uam_connect: the line, its sink */
-    uam_signal_sink sink;
-    void           *ctx;
-    unsigned        input;
-    uam_line       *out, *in;   /* LINE of uam_wire: the two ends (`from` is out's brick) */
+    uam_line       *out, *in;   /* LINE: the wire's two ends (`from` is out's brick) */
 } uam_join;
 
 /*

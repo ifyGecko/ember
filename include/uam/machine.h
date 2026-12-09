@@ -238,21 +238,6 @@ void *uam_device_new_abi(uam_machine *m, const char *name, size_t size,
  * UAM_ERR_INVALID with an error line, the machine untouched, in a world not sealed. */
 uam_status uam_machine_reset(uam_machine *m, uint64_t entry);
 
-/*
- * Joining a device's output line to a sink (signal.h) by its signal and sink, for a line
- * not published as a named end (a board wires named ends with uam_wire, wire.h): recorded, and connected when the
- * world is sealed (uam_signal_connect, which hands the sink the line's level then; world.h).
- * `dev` is the device whose line it is, which places the join in dev's machine. Inside a
- * device, and between a device and its own parts, uam_signal_connect stays: a join is what
- * a board makes between two bricks. UAM_ERR_INVALID: no device, a device not placed, no
- * line; UAM_ERR_SEALED after sealing. Each with an error line.
- */
-uam_status uam_connect(uam_device *dev, uam_signal *line, uam_signal_sink sink, void *ctx,
-                       unsigned input);
-/* The same for a line a hart owns (an ISA's timer or software-interrupt line, hart.h):
- * recorded in h's machine, connected at sealing. */
-uam_status uam_connect_hart(uam_hart *h, uam_signal *line, uam_signal_sink sink, void *ctx,
-                            unsigned input);
 /* The clock a device counts on (uam_device_clock, device.h): recorded, and set when the
  * world is sealed; without it the device counts on its machine's. The clock must be of
  * the device's machine (fit). UAM_ERR_SEALED after sealing. */

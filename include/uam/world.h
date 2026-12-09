@@ -37,9 +37,9 @@
  *   uam_space_set_unmapped(as, dev)                    the fallback device is set
  *   uam_device_set_clock(dev, clock)                   the device's clock (default: its
  *                                                      machine's)
- *   uam_connect(dev, line, sink, ctx, input)           the line is connected
- *                                                      (uam_signal_connect: the sink gets
- *                                                      the line's level then)
+ *   uam_wire(out, in), uam_wire_named(m, out, in)      the output end drives the input
+ *                                                      end (wire.h; the input gets the
+ *                                                      output's level then)
  *   uam_machine_add_link_port(m, name, bus, latency)   the machine's node is bound and
  *                                                      attached to the world's hub
  *
