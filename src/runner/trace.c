@@ -236,11 +236,11 @@ static void on_irq_input(void *ctx, uam_cpu *cpu, unsigned line, int level)
     t->wired_in = NULL;
     if (!in_window(t, &ok, &o))
         return;
-    irq_count(t, in, cpu->hartid, line, level);
+    irq_count(t, in, cpu->index, line, level);
     if (printed)
         return;
     char path[200];
-    rt_irq_line l = { .in = in, .cpu = cpu->hartid, .line = line };
+    rt_irq_line l = { .in = in, .cpu = cpu->index, .line = line };
     fprintf(t->out, "irq-in: %s = %d", irq_path(t, &l, path, sizeof(path)), level);
     irq_origin(t, ok, &o);
 }
@@ -293,7 +293,7 @@ static void on_exception(void *ctx, uam_cpu *cpu, const struct uam_exception *ex
     bool ok;
     if (!in_window(t, &ok, &o))
         return;
-    exc_count(t, exc->kind, cpu->hartid, exc->cause, exc->pc, exc->tval, cpu->icount);
+    exc_count(t, exc->kind, cpu->index, exc->cause, exc->pc, exc->tval, cpu->icount);
 }
 
 static void on_interrupt(void *ctx, uam_cpu *cpu, uint64_t from_pc, uint64_t handler_pc,
@@ -305,7 +305,7 @@ static void on_interrupt(void *ctx, uam_cpu *cpu, uint64_t from_pc, uint64_t han
     (void)from_pc;
     if (!in_window(t, &ok, &o))
         return;
-    exc_count(t, RT_EXC_IRQ, cpu->hartid, 0, handler_pc, lines, cpu->icount);
+    exc_count(t, RT_EXC_IRQ, cpu->index, 0, handler_pc, lines, cpu->icount);
 }
 
 /* ---- DMA -------------------------------------------------------------------------- */

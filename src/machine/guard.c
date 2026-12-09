@@ -279,7 +279,7 @@ static bool split(uam_space *sp, guard *g, char *err, size_t errlen)
             uam_xlate xl = { 0 };
             if (cpu->isa->translate(cpu, va, kind, &xl) != UAM_OK
                 && cpu->isa->translate(cpu, va, UAM_XLATE_DEBUG, &xl) != UAM_OK) {
-                set_err(err, errlen, "processor %u does not map virtual 0x%llx", cpu->hartid,
+                set_err(err, errlen, "processor %u does not map virtual 0x%llx", cpu->index,
                         (unsigned long long)va);
                 return false;
             }

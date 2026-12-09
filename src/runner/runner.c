@@ -721,8 +721,8 @@ static void on_console_quit(void *ctx)
 /* " cpu N" for processors other than 0, as the trace marks them. */
 static const char *cpu_tag(const uam_cpu *cpu, char *buf, size_t n)
 {
-    if (cpu->hartid)
-        snprintf(buf, n, ", cpu %u", cpu->hartid);
+    if (cpu->index)
+        snprintf(buf, n, ", cpu %u", cpu->index);
     else
         buf[0] = '\0';
     return buf;

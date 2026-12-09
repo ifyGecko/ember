@@ -935,7 +935,7 @@ uam_status ppc_booke_sysreg_read(uam_cpu *cpu, uint32_t id, uint64_t *val)
     case SPR_DBCR0:   *val = b->dbcr0; break;
     case SPR_DBSR:    *val = b->dbsr; break;
     case SPR_USPRG0:  *val = b->usprg0; break;
-    case SPR_PIR_BOOKE: *val = cpu->hartid; break;
+    case SPR_PIR_BOOKE: *val = (uint32_t)uam_cpu_arch_id(cpu); break;
     case SPR_MAS7:    *val = b->mas[7]; break;
     case SPR_MMUCSR0: *val = 0; break;
     case SPR_MMUCFG:  *val = mmucfg(s); break;

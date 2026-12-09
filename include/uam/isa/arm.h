@@ -67,8 +67,8 @@ typedef struct uam_arm_config {
     const char *name;
     uint32_t    midr;         /* Main ID */
     uint32_t    ctr;          /* Cache Type */
-    uint32_t    mpidr;        /* Multiprocessor Affinity; each processor reads its number
-                               * (uam_cpu.hartid) ORed into Aff0 */
+    uint32_t    mpidr;        /* Multiprocessor Affinity; each processor reads its
+                               * architectural id (uam_hart_arch_id) ORed into Aff0 */
     uint32_t    id_pfr0, id_pfr1;
     uint32_t    id_mmfr0;
     uint32_t    id_isar0;

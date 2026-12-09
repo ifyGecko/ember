@@ -40,6 +40,11 @@ struct uam_hart {
     uam_space    **reg_spaces; /* its register spaces (uam_hart_reg_space), one per entry
                                 * of isa->reg_spaces, NULL where none was asked for; NULL
                                 * until the first is */
+    uint64_t       arch_id;    /* the id its guest reads (uam_hart_set_arch_id): its index
+                                * unless the board set another */
+    uint64_t       reset_pc;   /* where a reset starts it (uam_hart_set_reset_pc), if
+                                * own_reset_pc; otherwise the machine's reset pc */
+    bool           own_reset_pc;
 };
 
 struct uam_space {             /* type "bus"; the machine's first is named "bus" */
@@ -240,7 +245,7 @@ struct uam_machine {
     struct uam_access_bits *access_bits;
     uint32_t    n_access_bits;
     /* The harts, in the order placed, each held alike: its brick, processor and executor
-     * allocated together (uam_machine_add_hart). Hart i has hartid i. */
+     * allocated together (uam_machine_add_hart). Hart i has index i. */
     uam_hart  **harts;
     uint32_t    nharts;
     uam_run     run;          /* what runs the harts (exec.h): requests, bounds, slices */

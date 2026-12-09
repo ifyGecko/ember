@@ -155,7 +155,7 @@ static void observe(void *ctx, const uam_region *r, uint64_t off, bool write)
         uam_uninit_touch *t = &u->touch[u->n_touch];
         const uam_machine *m = u->m;
         const uam_cpu *cpu = uam_machine_cpu((uam_machine *)m, uam_machine_current_cpu((uam_machine *)m));
-        t->cpu = cpu->hartid;
+        t->cpu = cpu->index;
         t->pc = cpu->insn_pc;   /* a device's DMA shows the last instruction its processor ran */
         t->paddr = r->base + off;
     }

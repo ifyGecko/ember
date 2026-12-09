@@ -329,7 +329,8 @@ void        uam_machine_stop_at_fault(uam_machine *m, uam_stop_reason why);
 /*
  * Harts. Every hart of a machine is equal: placed by name (uam_machine_add_hart, NULL with
  * the reason logged) or `count` at a time (uam_machine_add_harts, named "hart<i>" from the
- * number placed so far). Hart i has hartid i (the architectural id a guest reads), its own
+ * number placed so far). Hart i has index i (and, unless the board gives another with
+ * uam_hart_set_arch_id, the architectural id i its guest reads), its own
  * registers, translation cache and JIT, and shares the machine's address space and clock,
  * which the first hart places when the board has placed neither. uam_machine_run(m, n)
  * runs all of them, interleaved deterministically in slices of `quantum` instructions
@@ -360,7 +361,7 @@ void       uam_machine_set_max_block(uam_machine *m, uint32_t n);
 /*
  * Observers on every processor: each processor's executor gets the same PC
  * hook, exception or interrupt observer, or IR pass, and callbacks receive the
- * processor that ran into them as `cpu` (cpu->hartid). Every hart is placed before
+ * processor that ran into them as `cpu` (cpu->index). Every hart is placed before
  * them (uam_machine_add_hart).
  */
 uam_status uam_machine_add_pc_hook(uam_machine *m, uint64_t pc, uam_pc_hook_fn fn, void *ctx);
@@ -404,7 +405,7 @@ void       uam_machine_cmp_attach(uam_machine *m, bool on);
 void       uam_machine_get_stats(const uam_machine *m, uam_exec_stats *out);
 /* Instructions every processor has retired (their icounts added up). */
 uint64_t   uam_machine_icount(const uam_machine *m);
-/* The processor running now (its hartid; 0 between runs and with one), for diagnostics
+/* The processor running now (its index; 0 between runs and with one), for diagnostics
  * and tools. A device that answers each processor differently asks who makes the access
  * it serves (uam_device_access, device.h). Takes the machine. */
 unsigned   uam_machine_current_cpu(void *machine);

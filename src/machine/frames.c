@@ -26,7 +26,7 @@ static void bad_return(void *ctx, uam_cpu *cpu, uint64_t pc, uint64_t target)
 {
     struct uam_machine_frames *f = ctx;
     const uam_guard_hit hit = { .kind = UAM_GUARD_RETURN, .name = "return", .action = f->action,
-                                .cpu = cpu->hartid, .pc = pc, .addr = target, .paddr = target };
+                                .cpu = cpu->index, .pc = pc, .addr = target, .paddr = target };
     uam_machine_guard_report(f->m, &hit, false);
     if (f->action == UAM_GUARD_LOG)   /* once per address */
         uam_ret_sites_add(f->sites, target & ~uam_isa_pc_state_bits(cpu->isa));

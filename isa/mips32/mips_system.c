@@ -781,7 +781,7 @@ static uam_status mips_sysreg_read(uam_cpu *cpu, uint32_t id, uint64_t *val)
     case CP0_COUNT:    *val = mips_count_now(cpu); break;
     case CP0_COMPARE:  *val = s->c.compare; break;
     case CP0_EBASE:    /* bit 31 reads 1; CPUNum (bits 9..0) is the processor number */
-        *val = s->c.ebase | (1u << 31) | (cpu->hartid & 0x3FFu);
+        *val = s->c.ebase | (1u << 31) | (uint32_t)(uam_cpu_arch_id(cpu) & 0x3FFu);
         break;
     case CP0_INTCTL:   *val = intctl_read(s); break;
     case CP0_SRSCTL:   *val = srsctl_read(s); break;

@@ -236,7 +236,8 @@ void uam_x86_set_smm_confine(uam_hart *hart, bool on);
 uam_status uam_x86_set_package(uam_hart *const *harts, unsigned n);
 
 /*
- * Multiprocessor start-up. Processor 0 (hartid 0) is the bootstrap processor
+ * Multiprocessor start-up. The processor of architectural id 0 (uam_hart_arch_id: the
+ * first unless the board says otherwise) is the bootstrap processor
  * (IA32_APIC_BASE.BSP); every other processor leaves reset, and INIT, in the
  * wait-for-SIPI state, where only INIT and a startup IPI are recognised; an
  * SMI stays pending until the startup IPI, as on hardware (MSR_SMM_BLOCKED

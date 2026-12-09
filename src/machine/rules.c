@@ -578,7 +578,7 @@ static void note_failure(rule *r, const uam_cpu *cpu, const char *what, const ch
         return;
     r->told = true;
     uam_log(UAM_LOG_INFO, "rules", "rule %s: %s failed: %s (cpu %u pc 0x%llx icount %llu); "
-            "its later failures are only counted", r->name, what, why, cpu->hartid,
+            "its later failures are only counted", r->name, what, why, cpu->index,
             (unsigned long long)cpu->pc, (unsigned long long)cpu->icount);
 }
 
@@ -621,7 +621,7 @@ static void apply(rule *r, const action *a, const held *h, uam_cpu *cpu)
 /* "rule NAME: cpu N pc 0x..", and the access of an access rule. */
 static void log_head(const rule *r, const fire *f, FILE *out)
 {
-    fprintf(out, "rule %s: cpu %u pc 0x%llx", r->name, f->cpu->hartid, (unsigned long long)f->pc);
+    fprintf(out, "rule %s: cpu %u pc 0x%llx", r->name, f->cpu->index, (unsigned long long)f->pc);
     if (f->acc)
         fprintf(out, " %s %u at 0x%llx value 0x%llx", f->acc->is_write ? "write" : "read",
                 f->acc->size, (unsigned long long)f->acc->addr, (unsigned long long)f->acc->val);
@@ -721,7 +721,7 @@ static uam_hook_action fire_rule(rule *r, const fire *f)
         case A_DUMP: do_dump(r, a, f); break;
         case A_STOP:
             rs->stopped = true;
-            rs->stop = (uam_rule_stop){ .name = r->name, .cpu = f->cpu->hartid, .pc = f->pc,
+            rs->stop = (uam_rule_stop){ .name = r->name, .cpu = f->cpu->index, .pc = f->pc,
                                         .icount = f->cpu->icount };
             ret = UAM_HOOK_STOP;
             break;
@@ -729,7 +729,7 @@ static uam_hook_action fire_rule(rule *r, const fire *f)
     }
     if (r->delay) {
         r->waiting = true;
-        r->wait_cpu = f->cpu->hartid;
+        r->wait_cpu = f->cpu->index;
         uam_timer_arm(&rs->m->sched, &r->timer, uam_sched_now(&rs->m->sched) + r->delay);
     }
     return ret;
@@ -749,7 +749,7 @@ static void deliver(void *ctx)
 static uam_hook_action pc_hook(void *ctx, uam_cpu *cpu, uint64_t pc)
 {
     rule *r = ctx;
-    if (r->cpu >= 0 && cpu->hartid != (unsigned)r->cpu)
+    if (r->cpu >= 0 && cpu->index != (unsigned)r->cpu)
         return UAM_HOOK_CONTINUE;
     return fire_rule(r, &(fire){ .cpu = cpu, .pc = pc });
 }
@@ -762,7 +762,7 @@ static uam_hook_action accessed(void *ctx, uam_cpu *cpu, uint64_t pc)
     (void)pc;
     for (uint32_t i = 0; i < rs->n; i++) {
         rule *r = rs->r[i];
-        if (!r->hit || r->hit_cpu != cpu->hartid)
+        if (!r->hit || r->hit_cpu != cpu->index)
             continue;
         r->hit = false;
         if (fire_rule(r, &(fire){ .cpu = cpu, .pc = r->acc.pc, .acc = &r->acc }) == UAM_HOOK_STOP)
@@ -842,7 +842,7 @@ static bool arm(rule *r, char *err, size_t errlen)
             if (cpu->isa->translate(cpu, va, kind, &xl) != UAM_OK
                 && cpu->isa->translate(cpu, va, UAM_XLATE_DEBUG, &xl) != UAM_OK) {
                 set_err(err, errlen, "rule %s: processor %u does not map virtual 0x%llx (p: gives "
-                        "a physical address)", r->name, cpu->hartid, (unsigned long long)va);
+                        "a physical address)", r->name, cpu->index, (unsigned long long)va);
                 disarm(r);
                 return false;
             }

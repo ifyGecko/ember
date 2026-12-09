@@ -355,7 +355,7 @@ static void test_init_sipi(void)
 {
     uam_machine *m = machine(NULL, false);
     /* an application processor leaves reset waiting for a startup IPI */
-    uam_machine_cpu(m, 0)->hartid = 1;
+    uam_machine_hart(m, 0)->arch_id = 1;   /* as an application processor reads it */
     uam_machine_reset(m, 0xFFFFFFF0u);
     CHECK(uam_machine_cpu(m, 0)->waiting && st(m)->wait_sipi, "AP: waiting for SIPI");
     EQ64(msr(m, MSR_APIC_BASE), 0xFEE00800u, "AP: no BSP flag");
@@ -388,7 +388,7 @@ static void test_init_sipi(void)
 
     /* INIT on the BSP in protected mode: back to the reset state, waiting for a SIPI;
      * SMBASE, the APIC base and the BSP flag stay */
-    uam_machine_cpu(m, 0)->hartid = 0;
+    uam_machine_hart(m, 0)->arch_id = 0;
     uam_machine_reset(m, CODE);
     prot32(m);
     st(m)->smbase = 0x50000;
@@ -1635,7 +1635,7 @@ static void test_smm_blocked(void)
     uam_machine *m1 = machine(NULL, false);
     uam_hart *const pkg[] = { uam_machine_hart(m0, 0), uam_machine_hart(m1, 0) };
     CHECK(uam_x86_set_package(pkg, 2) == UAM_OK, "a package of two");
-    uam_machine_cpu(m1, 0)->hartid = 1;
+    uam_machine_hart(m1, 0)->arch_id = 1;
     uam_machine_reset(m1, 0xFFFFFFF0u);        /* processor 1 waits for a startup IPI */
     st(m0)->in_smm = true;
     CHECK(x86_rdmsr(uam_machine_cpu(m0, 0), MSR_SMM_BLOCKED, &v) == UAM_OK && v == 0, "no feature: 4E3h is storage");

@@ -167,10 +167,22 @@ typedef struct uam_hist_entry {
 
 /* Its brick (its name: "hart0" ..). */
 uam_brick     *uam_hart_brick(uam_hart *h);
-/* Its index in its machine (uam_machine_hart), which is also the architectural id the
- * guest reads (mhartid and the like). */
+/* Its index in its machine (uam_machine_hart): the order it was placed in, which names it
+ * in traces and tools ("cpu 1"). */
 unsigned       uam_hart_index(const uam_hart *h);
 const uam_isa *uam_hart_isa(const uam_hart *h);
+/* The id its guest reads as its own (mhartid, MPIDR's Aff0, EBase.CPUNum, PIR; on x86 id 0
+ * is the bootstrap processor): its index unless the board sets another, before sealing
+ * (after it the call is refused with an error line and changes nothing). Harts of two ISAs
+ * in one machine number their cores apart: each may read 0. */
+void           uam_hart_set_arch_id(uam_hart *h, uint64_t id);
+uint64_t       uam_hart_arch_id(const uam_hart *h);
+/* Where a reset starts the hart: the machine's reset pc (uam_machine_set_reset_pc, or the
+ * entry passed to uam_machine_reset) unless the board gives the hart its own, which every
+ * later reset of the hart uses instead. Takes effect at the next reset (sealing's is the
+ * first). */
+void           uam_hart_set_reset_pc(uam_hart *h, uint64_t pc);
+uint64_t       uam_hart_reset_pc(const uam_hart *h);
 
 /* The pc: the next instruction to run. Setting it from outside the guest (a hook that
  * emulates code, a debugger) is uam_cpu_set_pc's: the ISA drops state it carried across

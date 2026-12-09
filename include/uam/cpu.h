@@ -246,7 +246,10 @@ typedef struct uam_cpu {
      * is cached holds until the next uam_cpu_xlate_changed, and a snapshot restore that
      * finds xlate_gen unmoved keeps it (snapshot.c). */
     bool                  xlate_tables;
-    unsigned              hartid;
+    /* The hart's index in its machine (uam_hart_index; 0 for a processor set up without a
+     * machine), which names it in traces and tools. The id its guest reads (mhartid, MPIDR,
+     * PIR, ...) is another value: uam_cpu_arch_id. */
+    unsigned              index;
     uam_reservation       resv;
     struct uam_bus       *bus;
     /* The clock the hart counts on (uam_hart_clock): an ISA module reads time and arms its
@@ -452,6 +455,11 @@ uam_status uam_cpu_peek(uam_cpu *cpu, uint64_t addr, unsigned size, uint64_t *va
  * take the hart, work on (NULL for NULL). The other way: cpu->hart (uam_cpu_hart). */
 uam_cpu *uam_hart_cpu(uam_hart *h);
 static inline uam_hart *uam_cpu_hart(const uam_cpu *cpu) { return cpu->hart; }
+/* The id the processor's guest reads as its own (mhartid, MPIDR's Aff0, EBase.CPUNum, PIR,
+ * the x86 bootstrap processor being id 0): its hart's (uam_hart_arch_id), which is the
+ * hart's index unless the board set another; cpu->index for a processor of no hart. For an
+ * ISA module's system register reads and resets, never on a per-instruction path. */
+uint64_t uam_cpu_arch_id(const uam_cpu *cpu);
 /* The hart's brick (a hart begins with its uam_brick), where an ISA module's init
  * publishes the hart's line ends (wire.h): its interrupt inputs, each into
  * uam_cpu_irq_sink with the hart as context, and the lines the module drives; and declares

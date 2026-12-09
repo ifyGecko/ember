@@ -285,7 +285,7 @@ static uam_hook_action bp_hook(void *ctx, uam_cpu *cpu, uint64_t pc)
     (void)pc;
     uam_gdb *g = ctx;
     if (!g->bp_hit)
-        g->stop_cpu = cpu->hartid;
+        g->stop_cpu = cpu->index;
     g->bp_hit = true;
     return UAM_HOOK_STOP;
 }

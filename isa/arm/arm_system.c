@@ -641,7 +641,7 @@ static uam_status cp15_read(uam_cpu *cpu, uint32_t id, uint64_t *val)
     switch (id) {
     case CP15(0, 0, 0, 0): *val = a->cfg.midr; break;
     case CP15(0, 0, 0, 1): *val = a->cfg.ctr; break;
-    case CP15(0, 0, 0, 5): *val = a->cfg.mpidr | (cpu->hartid & 0xFFu); break;   /* Aff0 */
+    case CP15(0, 0, 0, 5): *val = a->cfg.mpidr | (uint32_t)(uam_cpu_arch_id(cpu) & 0xFFu); break;   /* Aff0 */
     case CP15(0, 0, 1, 0): *val = a->cfg.id_pfr0; break;
     case CP15(0, 0, 1, 1): *val = a->cfg.id_pfr1; break;
     case CP15(0, 0, 1, 4): *val = a->cfg.id_mmfr0; break;

@@ -26,12 +26,41 @@ uam_sched *uam_clock_sched(uam_clock *c)     { return c->sched; }
 /* ---- harts ------------------------------------------------------------------------- */
 
 uam_brick     *uam_hart_brick(uam_hart *h)        { return &h->brick; }
-unsigned       uam_hart_index(const uam_hart *h)  { return h->cpu->hartid; }
+unsigned       uam_hart_index(const uam_hart *h)  { return h->cpu->index; }
 const uam_isa *uam_hart_isa(const uam_hart *h)    { return h->cpu->isa; }
 uint64_t       uam_hart_pc(const uam_hart *h)     { return h->cpu->pc; }
 void           uam_hart_set_pc(uam_hart *h, uint64_t pc) { uam_cpu_set_pc(h->cpu, pc); }
 uint64_t       uam_hart_icount(const uam_hart *h) { return h->cpu->icount; }
 uam_clock     *uam_hart_clock(const uam_hart *h)  { return h->cpu->clock; }
+uint64_t       uam_hart_arch_id(const uam_hart *h) { return h->arch_id; }
+
+uint64_t uam_cpu_arch_id(const uam_cpu *cpu)
+{
+    return cpu->hart ? cpu->hart->arch_id : cpu->index;
+}
+
+void uam_hart_set_arch_id(uam_hart *h, uint64_t id)
+{
+    uam_machine *m = h->brick.machine;
+    if (m && uam_world_closed(m->world)) {
+        uam_log(UAM_LOG_ERROR, "machine", "%s/%s: setting its architectural id: the world is "
+                "%s", uam_machine_name(m), h->name, uam_world_sealed(m->world) ? "sealed"
+                : "refused at sealing");
+        return;
+    }
+    h->arch_id = id;
+}
+
+void uam_hart_set_reset_pc(uam_hart *h, uint64_t pc)
+{
+    h->reset_pc = pc;
+    h->own_reset_pc = true;
+}
+
+uint64_t uam_hart_reset_pc(const uam_hart *h)
+{
+    return h->own_reset_pc ? h->reset_pc : h->brick.machine->reset_pc;
+}
 
 uam_status uam_hart_set_space(uam_hart *h, uam_space *s)
 {

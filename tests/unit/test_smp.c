@@ -91,9 +91,9 @@ static uam_hook_action count_hook(void *ctx, uam_cpu *cpu, uint64_t pc)
 {
     (void)pc;
     hits *h = ctx;
-    if (cpu->hartid < 2)
-        h->per_hart[cpu->hartid]++;
-    return h->stop_after && cpu->hartid == h->stop_hart && h->per_hart[cpu->hartid] == h->stop_after
+    if (cpu->index < 2)
+        h->per_hart[cpu->index]++;
+    return h->stop_after && cpu->index == h->stop_hart && h->per_hart[cpu->index] == h->stop_after
          ? UAM_HOOK_STOP : UAM_HOOK_CONTINUE;
 }
 
@@ -106,7 +106,7 @@ static uam_hook_action exc_fn(void *ctx, uam_cpu *cpu, const uam_exception *e)
 {
     exc_seen *s = ctx;
     if (s->n++ == 0) {
-        s->hart = cpu->hartid;
+        s->hart = cpu->index;
         s->e = *e;
     }
     return UAM_HOOK_STOP;
@@ -249,7 +249,7 @@ static unsigned switched[64], n_switched;
 static void record_switch_in(uam_cpu *cpu)
 {
     if (n_switched < UAM_ARRAY_LEN(switched))
-        switched[n_switched] = cpu->hartid;
+        switched[n_switched] = cpu->index;
     n_switched++;
 }
 
@@ -389,6 +389,52 @@ static void test_fuzz(backend bk)
     tm_free(m);
 }
 
+/* ---- each hart's id and reset pc -------------------------------------------------- */
+
+/* Each hart stores the id it reads (mhartid) and parks: hart 0 at 0x2000 into 0x100,
+ * hart 1, from a reset pc of its own, at 0x3000 into 0x104. */
+static void test_ids_and_reset_pcs(void)
+{
+    static const uint32_t code0[] = { 0xF14022F3u /* csrr t0, mhartid */,
+                                      0x10502023u /* sw t0, 0x100(zero) */, 0x0000006Fu /* j . */ };
+    static const uint32_t code1[] = { 0xF14022F3u, 0x10502223u /* sw t0, 0x104(zero) */,
+                                      0x0000006Fu };
+    uam_machine *m = tm_new(&uam_isa_rv32);
+    CHECK(m && uam_machine_add_harts(m, &uam_isa_rv32, 1) == UAM_OK, "two harts");
+    if (!m)
+        exit(1);
+    uam_hart *h0 = uam_machine_hart(m, 0), *h1 = uam_machine_hart(m, 1);
+    CHECK(uam_hart_arch_id(h0) == 0 && uam_hart_arch_id(h1) == 1, "the ids are the indexes");
+    uam_hart_set_arch_id(h0, 3);
+    uam_hart_set_arch_id(h1, 7);
+    uam_hart_set_reset_pc(h1, 0x3000);
+    CHECK(uam_bus_map_ram(uam_machine_bus(m), "ram", 0, 1u << 16) == UAM_OK, "map ram");
+    const uam_region *ram = uam_bus_region(uam_machine_bus(m), "ram");
+    memcpy(ram->host + 0x2000, code0, sizeof(code0));
+    memcpy(ram->host + 0x3000, code1, sizeof(code1));
+    uam_machine_set_quantum(m, 10);
+    tm_seal_at(m, 0x2000);
+    CHECK(uam_hart_pc(h0) == 0x2000 && uam_hart_pc(h1) == 0x3000,
+          "sealing's reset: each hart at its reset pc (0x%llx, 0x%llx)",
+          (unsigned long long)uam_hart_pc(h0), (unsigned long long)uam_hart_pc(h1));
+    CHECK(uam_hart_reset_pc(h0) == 0x2000 && uam_hart_reset_pc(h1) == 0x3000, "the reset pcs");
+    uam_machine_run(m, 100);
+    uint64_t v0 = 0, v1 = 0;
+    uam_space_read(uam_machine_space(m), 0x100, 4, 0, &v0);
+    uam_space_read(uam_machine_space(m), 0x104, 4, 0, &v1);
+    CHECK(v0 == 3 && v1 == 7, "each hart read its own id (%llu, %llu)", (unsigned long long)v0,
+          (unsigned long long)v1);
+    CHECK(uam_hart_index(h1) == 1 && uam_machine_cpu(m, 1)->index == 1, "the index stays 1");
+    uam_hart_set_arch_id(h1, 9);   /* refused: the world is sealed */
+    CHECK(uam_hart_arch_id(h1) == 7, "an id set after sealing is refused");
+    /* A reset at another entry moves the harts that have no reset pc of their own. */
+    uam_machine_reset(m, 0x2004);
+    CHECK(uam_hart_pc(h0) == 0x2004 && uam_hart_pc(h1) == 0x3000,
+          "a reset at 0x2004: hart 0 there, hart 1 at its own (0x%llx, 0x%llx)",
+          (unsigned long long)uam_hart_pc(h0), (unsigned long long)uam_hart_pc(h1));
+    tm_free(m);
+}
+
 int main(void)
 {
     for (int bk = INTERP; bk <= JIT; bk++) {
@@ -400,6 +446,7 @@ int main(void)
     test_settings_per_hart();
     test_switch_in();
     test_coverage();
+    test_ids_and_reset_pcs();
     printf("test_smp: %d/%d checks passed\n", n_checks - n_failed, n_checks);
     return n_failed ? 1 : 0;
 }

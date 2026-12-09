@@ -220,7 +220,7 @@ static void count_watch(void *ctx, uint64_t addr, unsigned size, bool is_write, 
 static uam_hook_action count_hook(void *ctx, uam_cpu *cpu, uint64_t pc)
 {
     (void)pc;
-    ((ctl *)ctx)->hook_hits[cpu->hartid & 3]++;
+    ((ctl *)ctx)->hook_hits[cpu->index & 3]++;
     return UAM_HOOK_CONTINUE;
 }
 

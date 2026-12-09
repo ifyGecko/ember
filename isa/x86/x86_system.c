@@ -238,7 +238,7 @@ static void power_on_state(uam_cpu *cpu, uint64_t entry)
     s->dr[6] = 0xFFFF0FF0u;
     s->dr[7] = 0x400;
     s->smbase = 0x30000;
-    s->apic_base = 0xFEE00000ull | (1u << 11) | (cpu->hartid == 0 ? (1u << 8) : 0);
+    s->apic_base = 0xFEE00000ull | (1u << 11) | (uam_cpu_arch_id(cpu) == 0 ? (1u << 8) : 0);
     s->misc_enable = 1;
     s->xcr0 = 1;
     x86_set_rflags(cpu, RFLAGS_ALWAYS_1);
@@ -254,7 +254,7 @@ static void power_on_state(uam_cpu *cpu, uint64_t entry)
     uam_cpu_xlate_changed(cpu);
 }
 
-/* An application processor (hartid > 0) leaves reset, and INIT, waiting for
+/* An application processor (architectural id not 0) leaves reset, and INIT, waiting for
  * a startup IPI; the bootstrap processor starts at `entry`. */
 static void enter_wait_sipi(uam_cpu *cpu)
 {
@@ -266,7 +266,7 @@ static void enter_wait_sipi(uam_cpu *cpu)
 static void x86_reset(uam_cpu *cpu, uint64_t entry)
 {
     power_on_state(cpu, entry);
-    if (cpu->hartid != 0)
+    if (uam_cpu_arch_id(cpu) != 0)
         enter_wait_sipi(cpu);   /* power_on_state cleared any pending SIPI */
 }
 

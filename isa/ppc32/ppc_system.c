@@ -273,7 +273,7 @@ void ppc_checkstop(uam_cpu *cpu, uint32_t pc)
 {
     ppc_state *s = ppc_st(cpu);
     uam_log(UAM_LOG_ERROR, "ppc32", "cpu %u: checkstop (machine check with MSR[ME] = 0) at 0x%08x",
-            cpu->hartid, pc);
+            cpu->index, pc);
     s->s.checkstop = true;
     cpu->pc = pc;                /* stopped at the instruction (or boundary) concerned */
     cpu->waiting = true;
@@ -544,7 +544,7 @@ static uam_status ppc_sysreg_read(uam_cpu *cpu, uint32_t id, uint64_t *val)
     case SPR_TBL_R: case SPR_TBL_W: *val = (uint32_t)tb_now(cpu); break;
     case SPR_TBU_R: case SPR_TBU_W: *val = (uint32_t)(tb_now(cpu) >> 32); break;
     case SPR_PVR:   *val = s->cfg.pvr; break;
-    case SPR_PIR:   *val = cpu->hartid; break;
+    case SPR_PIR:   *val = (uint32_t)uam_cpu_arch_id(cpu); break;
     default:        return ppc_impl_read(cpu, id, val);
     }
     return UAM_OK;

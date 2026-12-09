@@ -207,7 +207,7 @@ static uam_status rv_sysreg_read(uam_cpu *cpu, uint32_t csr, uint64_t *val)
     case CSR_MVENDORID: case CSR_MARCHID: case CSR_MIMPID: case CSR_MCONFIGPTR:
         *val = 0;
         break;
-    case CSR_MHARTID:    *val = cpu->hartid; break;
+    case CSR_MHARTID:    *val = (uint32_t)uam_cpu_arch_id(cpu); break;
     default:
         /* PMP is accepted as read-as-zero / write-ignored so that firmware
          * which configures it at boot keeps running. */

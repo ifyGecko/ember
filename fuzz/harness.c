@@ -970,7 +970,7 @@ uam_status uam_fuzz_boot(uam_fuzz *f, uam_fuzz_result *r)
     }
     /* The hooks have run for this arrival at begin: iterations start past them, in the
      * snapshot as well, so begin-only mode does not end an iteration at its first pc. */
-    uam_hart_skip_hooks_here(uam_machine_hart(m, f->hit_cpu->hartid));
+    uam_hart_skip_hooks_here(uam_machine_hart(m, f->hit_cpu->index));
     uam_status st = f->boot_fn ? f->boot_fn(f->boot_ctx, f, m) : UAM_OK;
     if (st != UAM_OK)
         return st;

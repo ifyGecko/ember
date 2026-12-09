@@ -87,7 +87,7 @@ typedef struct uam_guard_hit {
     int              id;          /* the guard's (0: not a guard added here) */
     const char      *name;        /* valid while the guard exists */
     uam_guard_action action;
-    unsigned         cpu;         /* the processor that made the access (hartid) */
+    unsigned         cpu;         /* the processor that made the access (index) */
     uint64_t         pc;          /* STOP, once uam_machine_run has returned: the faulting
                                    * instruction. Otherwise the processor's pc when the
                                    * access was made (the start of its block, which may

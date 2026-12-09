@@ -153,7 +153,7 @@ void uam_log(uam_log_level lvl, const char *module, const char *fmt, ...)
  * false.
  */
 typedef struct uam_origin {
-    unsigned cpu;      /* processor number (hartid) */
+    unsigned cpu;      /* processor number (its index in its machine) */
     uint64_t pc;       /* the instruction */
     uint64_t icount;   /* that processor's instruction count */
 } uam_origin;

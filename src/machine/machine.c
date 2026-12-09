@@ -157,7 +157,7 @@ static void machine_do_reset(void *ctx, uam_reset_kind kind)
         uam_machine_reset(m, m->reset_pc);
     } else {
         for (uint32_t i = 0; i < m->nharts; i++)
-            m->harts[i]->cpu->isa->reset(m->harts[i]->cpu, m->reset_pc);
+            m->harts[i]->cpu->isa->reset(m->harts[i]->cpu, uam_hart_reset_pc(m->harts[i]));
     }
 }
 
@@ -564,7 +564,8 @@ uam_hart *uam_machine_add_hart(uam_machine *m, const char *name, const uam_isa *
     cpu->bus = &m->bus;
     cpu->clock = &m->clock;
     cpu->regfile_size = isa->regfile_size;
-    cpu->hartid = i;
+    cpu->index = i;
+    h->arch_id = i;
     cpu->next_hart = cpu;
     cpu->hart = h;     /* the module's init publishes the hart's line ends on it */
     uam_status st = isa->init(cpu);
@@ -924,14 +925,14 @@ uam_status uam_machine_reset(uam_machine *m, uint64_t entry)
             b->type->reset(b, UAM_RESET_SYSTEM);
     uam_machine_mmio_rules_reset(m);
     for (uint32_t i = 0; i < m->nharts; i++)
-        m->harts[i]->cpu->isa->reset(m->harts[i]->cpu, entry);
+        m->harts[i]->cpu->isa->reset(m->harts[i]->cpu, uam_hart_reset_pc(m->harts[i]));
     m->was_reset = true;
     if (m->n_images) {
         /* The images go in through the harts' reset state; the harts are reset once more
          * so that what a reset reads from memory (a vector) finds them. */
         uam_machine_load_images(m);
         for (uint32_t i = 0; i < m->nharts; i++)
-            m->harts[i]->cpu->isa->reset(m->harts[i]->cpu, entry);
+            m->harts[i]->cpu->isa->reset(m->harts[i]->cpu, uam_hart_reset_pc(m->harts[i]));
     }
     return UAM_OK;
 }
@@ -1005,7 +1006,7 @@ uam_exec *uam_machine_exec(uam_machine *m, unsigned i)
 unsigned uam_machine_current_cpu(void *ctx)
 {
     uam_machine *m = ctx;
-    return m->run.running ? m->run.running->hartid : 0;
+    return m->run.running ? m->run.running->index : 0;
 }
 
 void uam_machine_set_quantum(uam_machine *m, uint32_t insns)

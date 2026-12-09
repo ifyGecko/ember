@@ -197,7 +197,7 @@ static void test_names_and_walk(void)
         snprintf(name, sizeof(name), "hart%u", h);
         uam_hart *hart = uam_brick_hart(uam_machine_find(m, name));
         CHECK(hart && hart->cpu == uam_machine_cpu(m, h) && hart->exec == uam_machine_exec(m, h)
-              && hart->cpu->hartid == h, "%s is processor %u", name, h);
+              && hart->cpu->index == h, "%s is processor %u", name, h);
     }
     uam_space *bus = uam_brick_space(uam_machine_find(m, "bus"));
     uam_clock *clk = uam_brick_clock(uam_machine_find(m, "clock"));

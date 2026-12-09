@@ -311,7 +311,7 @@ void uam_exec_history_print(const uam_exec *x, FILE *out, const char *prefix)
     if (!x->hist)
         return;
     fprintf(out, "%scpu%u: the last %u events before the stop (oldest first):\n", prefix,
-            x->cpu->hartid, x->hist_n);
+            x->cpu->index, x->hist_n);
     for (uint32_t i = 0; i < x->hist_n; i++) {
         const uam_hist_entry *e = &x->hist[(x->hist_pos + x->hist_cap - x->hist_n + i) % x->hist_cap];
         switch (e->kind) {
@@ -836,8 +836,8 @@ static bool trace_event(const uam_exec *x)
 /* End a trace line: the processor, when it is not processor 0, as every trace marks it. */
 static void trace_cpu_end(FILE *out, const uam_cpu *cpu)
 {
-    if (cpu->hartid)
-        fprintf(out, " cpu=%u", cpu->hartid);
+    if (cpu->index)
+        fprintf(out, " cpu=%u", cpu->index);
     fputc('\n', out);
 }
 
@@ -1437,7 +1437,7 @@ static bool exec_origin(void *ctx, uam_origin *out)
 {
     const uam_run *x = ctx;
     const uam_cpu *cpu = x->running ? x->running : x->harts[0]->cpu;
-    out->cpu = cpu->hartid;
+    out->cpu = cpu->index;
     out->pc = cpu->insn_pc;
     out->icount = cpu->icount;
     return true;
