@@ -240,10 +240,10 @@ static void cmd_reset(uam_monitor_call *c, void *ctx)
     } else {
         for (unsigned i = 0; i < uam_machine_ncpus(m); i++) {
             uam_cpu *cpu = uam_machine_cpu(m, i);
-            cpu->isa->reset(cpu, uam_machine_reset_pc(m));
+            cpu->isa->reset(cpu, uam_hart_reset_pc(uam_machine_hart(m, i)));
         }
     }
-    uam_monitor_field(c, "pc", "0x%llx", (unsigned long long)uam_hart_pc(uam_machine_hart(m, 0)));
+    uam_monitor_field(c, "pc", "0x%llx", (unsigned long long)uam_monitor_cpu(c)->pc);
     mon_revive(st->mon, "reset");
 }
 

@@ -1432,7 +1432,9 @@ static uam_stop_reason run_smp(uam_run *x, uint64_t max_insns)
     return why;
 }
 
-/* uam_origin provider while the harts run: the processor running. */
+/* uam_origin provider while the harts run: the processor running; while every hart
+ * waits (a timer's device acting between rounds), the first, which a tool takes when it
+ * cannot name one. */
 static bool exec_origin(void *ctx, uam_origin *out)
 {
     const uam_run *x = ctx;

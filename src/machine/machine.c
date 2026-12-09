@@ -514,8 +514,10 @@ uam_hart *uam_machine_add_hart(uam_machine *m, const char *name, const uam_isa *
                 isa->name, name ? name : "", mname);
         return NULL;
     }
-    uam_hart *first = uam_machine_first_hart(m);
-    if (first && uam_exec_instrumented(first->exec)) {
+    bool instrumented = false;
+    for (uint32_t k = 0; k < m->nharts; k++)
+        instrumented |= uam_exec_instrumented(m->harts[k]->exec);
+    if (instrumented) {
         uam_log(UAM_LOG_ERROR, "machine", "placing hart %s \"%s\" in %s: its harts have "
                 "instruments (hooks, observers, passes, coverage, history); place every hart "
                 "before them", isa->name, name ? name : "", mname);
@@ -585,7 +587,7 @@ uam_hart *uam_machine_add_hart(uam_machine *m, const char *name, const uam_isa *
     m->nharts = i + 1;
     if (!i)
         return h;
-    cpu->next_hart = first->cpu;                  /* the last processor of the ring */
+    cpu->next_hart = m->harts[0]->cpu;                 /* the last processor of the ring */
     m->harts[i - 1]->cpu->next_hart = cpu;
     return h;
 }

@@ -351,7 +351,7 @@ static uam_status cli_setup(void *st, uam_runner_setup *s, char *err, size_t err
         }
         return connect_brain(c, s, err, errlen);
     }
-    const uam_isa *isa = uam_hart_isa(uam_machine_hart(s->m, 0));
+    const uam_isa *isa = uam_hart_isa(uam_machine_default_hart(s->m));   /* the image's */
     const unsigned aw = isa->addr_width;
     const bool have_base0 = s->have_image || s->have_raw_base;
     const uint64_t image_base = s->have_image ? s->image.link_base : s->raw_base;
@@ -445,7 +445,8 @@ static uam_status cli_attach(void *st, uam_machine *m, uam_fuzz *f)
 {
     cli *c = st;
     if (c->net)
-        cf_net_attach(c->net, f, uam_hart_isa(uam_machine_hart(m, 0))->default_endian == UAM_ACC_BE);
+        cf_net_attach(c->net, f,
+                      uam_hart_isa(uam_machine_default_hart(m))->default_endian == UAM_ACC_BE);
     if (c->loaded)
         uam_fuzz_set_boot_hook(f, boot_check, c);
     if (c->shm_path) {

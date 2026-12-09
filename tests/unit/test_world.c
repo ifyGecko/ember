@@ -177,16 +177,15 @@ static void test_harts(void)
     CHECK(uam_machine_nharts(m) == 3 && !uam_machine_find(m, "late"), "nothing placed");
     uam_world_free(w);
 
-    /* A hart of another ISA is placed, and sealing refuses the machine, naming both. */
+    /* A hart of another ISA is placed and sealed; each hart's type is its ISA's name. */
     w = uam_world_new();
     m = uam_machine_new(w, "main");
     CHECK(uam_machine_add_hart(m, "boot", &uam_isa_rv32), "a hart");
     CHECK(uam_machine_add_hart(m, "dsp", &uam_isa_mips32be), "a hart of another ISA");
-    log_capture();
-    uam_status st = uam_world_seal(w);
-    log = log_release();
-    CHECK(st == UAM_ERR_INVALID && strstr(log, "fit: main/dsp (") && strstr(log, "main/boot (")
-          && strstr(log, "one ISA"), "refused at sealing, naming both: %s", log);
+    CHECK(uam_world_seal(w) == UAM_OK, "harts of two ISAs seal");
+    CHECK(!strcmp(uam_brick_type_name(uam_machine_find(m, "boot")), uam_isa_rv32.name)
+          && !strcmp(uam_brick_type_name(uam_machine_find(m, "dsp")), uam_isa_mips32be.name),
+          "each hart's type is its ISA");
     uam_world_free(w);
 }
 

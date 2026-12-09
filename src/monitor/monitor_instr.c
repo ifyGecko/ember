@@ -66,13 +66,12 @@ static mon_instr *I(uam_monitor *mon) { return *mon_instr_slot(mon); }
 static uam_hook_action bp_hook(void *ctx, uam_cpu *cpu, uint64_t pc)
 {
     mon_instr *in = ctx;
-    (void)cpu;
     /* Where the run (re)starts does not count: "cont" from a breakpoint goes on. */
     if (uam_machine_icount(in->m) == in->start_icount)
         return UAM_HOOK_CONTINUE;
-    const uint64_t a = pc & ~uam_isa_pc_state_bits(uam_hart_isa(uam_machine_hart(in->m, 0)));
+    const uint64_t sb = uam_isa_pc_state_bits(cpu->isa), a = pc & ~sb;
     for (unsigned i = 0; i < MAX_BREAKS; i++)
-        if (in->bp[i].used && in->bp[i].pc == a) {
+        if (in->bp[i].used && (in->bp[i].pc & ~sb) == a) {
             in->bp[i].hits++;
             if (!in->bp_hit)
                 in->bp_hit = in->bp[i].id;
@@ -83,20 +82,7 @@ static uam_hook_action bp_hook(void *ctx, uam_cpu *cpu, uint64_t pc)
 
 static bool bp_hooks(mon_instr *in, uint64_t pc, bool add)
 {
-    const uint64_t sb = uam_isa_pc_state_bits(uam_hart_isa(uam_machine_hart(in->m, 0)));
-    if (!add) {
-        uam_machine_remove_pc_hook(in->m, pc, bp_hook, in);
-        if (sb)
-            uam_machine_remove_pc_hook(in->m, pc | sb, bp_hook, in);
-        return true;
-    }
-    if (uam_machine_add_pc_hook(in->m, pc, bp_hook, in) != UAM_OK)
-        return false;
-    if (sb && uam_machine_add_pc_hook(in->m, pc | sb, bp_hook, in) != UAM_OK) {
-        uam_machine_remove_pc_hook(in->m, pc, bp_hook, in);
-        return false;
-    }
-    return true;
+    return mon_pc_hooks(in->m, pc, bp_hook, in, add);
 }
 
 static bool number(const char *s, uint64_t *v)
@@ -126,7 +112,7 @@ static void cmd_break(uam_monitor_call *c, void *ctx)
             uam_monitor_fail(c, "break add PC");
             return;
         }
-        pc &= ~uam_isa_pc_state_bits(uam_hart_isa(uam_machine_hart(in->m, 0)));
+        pc = mon_code_pc(c, pc);
         unsigned slot = MAX_BREAKS;
         for (unsigned i = 0; i < MAX_BREAKS; i++) {
             if (in->bp[i].used && in->bp[i].pc == pc) {

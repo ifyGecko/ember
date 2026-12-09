@@ -334,6 +334,12 @@ static void test_phases(void)
 /* ---- fit ------------------------------------------------------------------------------ */
 
 /* Seal w, expecting a refusal; the log. */
+static uam_hook_action no_hook(void *ctx, uam_cpu *cpu, uint64_t pc)
+{
+    (void)ctx; (void)cpu; (void)pc;
+    return UAM_HOOK_CONTINUE;
+}
+
 static const char *seal_refused(uam_world *w, const char *what)
 {
     log_capture();
@@ -402,11 +408,17 @@ static void test_fit_rules(void)
     CHECK(!strstr(log, "save/restore"), "a stateless device needs no save/restore: %s", log);
     tm_free(m);
 
-    /* One ISA among a machine's harts. */
+    /* Harts of unlike ISAs fit; a hart placed once any hart has an instrument (here a pc
+     * hook on the second alone) is refused. */
     m = tm_new(&uam_isa_rv32);
-    CHECK(uam_machine_add_hart(m, "dsp", &uam_isa_mips32be), "another ISA's hart placed");
-    log = seal_refused(uam_machine_world(m), "two ISAs");
-    CHECK(HAS_LINE(log, "fit:", "main/dsp (", "main/hart0 (", "one ISA"), "%s", log);
+    uam_hart *dsp = uam_machine_add_hart(m, "dsp", &uam_isa_mips32be);
+    CHECK(dsp, "another ISA's hart placed");
+    CHECK(uam_hart_add_pc_hook(dsp, 0x100, no_hook, NULL) == UAM_OK, "a hook on it alone");
+    log_capture();
+    CHECK(!uam_machine_add_hart(m, "late", &uam_isa_rv32), "no hart after an instrument");
+    log = log_release();
+    CHECK(strstr(log, "\"late\"") && strstr(log, "instruments"), "refused: %s", log);
+    CHECK(uam_world_seal(uam_machine_world(m)) == UAM_OK, "harts of two ISAs seal");
     tm_free(m);
 
     /* A device's clock and space are its own machine's; overlapping maps. */
@@ -461,7 +473,10 @@ static void test_refused(void)
     uam_machine *m = tm_new(&uam_isa_rv32);
     probe *a = probe_new(m, "a"), *b = probe_new(m, "b");
     CHECK(uam_device_new(m, "plain", sizeof(probe), &nosave_ops), "a device without save");
-    CHECK(uam_machine_add_hart(m, "dsp", &uam_isa_mips32be), "another ISA");
+    uam_machine *o = uam_machine_new(uam_machine_world(m), "other");
+    CHECK(o && uam_machine_add_hart(o, "hart0", &uam_isa_rv32)
+          && uam_hart_set_space(uam_machine_hart(m, 0), uam_machine_space(o)) == UAM_OK,
+          "a hart in another machine's space");
     uam_space *as = uam_machine_space(m);
     uam_signal_set(&a->line, 1);
     CHECK(uam_wire(end(a, "line"), end(b, "in0")) == UAM_OK
@@ -472,7 +487,7 @@ static void test_refused(void)
     log_release();
     CHECK(need != UAM_OK, "the need refused at once too");
     const char *log = seal_refused(uam_machine_world(m), "three rules broken");
-    CHECK(HAS_LINE(log, "fit:", "main/dsp (") && HAS_LINE(log, "fit:", "main/b (", "main/a (")
+    CHECK(HAS_LINE(log, "fit:", "main/hart0 (", "other/bus (") && HAS_LINE(log, "fit:", "main/b (", "main/a (")
           && HAS_LINE(log, "fit:", "main/plain (", "the test tool"), "each reported: %s", log);
     CHECK(strstr(log, "3 refusals"), "counted: %s", log);
     CHECK(!uam_space_region(as, "a") && !uam_space_region(as, "b"), "no region added");

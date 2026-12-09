@@ -17,6 +17,13 @@ uam_symbolize_fn mon_symbolizer(const uam_monitor *mon, void **ctx);
 
 /* An event to every client: kind, then key/value string pairs, then NULL. */
 void             mon_event(uam_monitor *mon, const char *kind, ...);
+/* Hook pc on every hart in whichever instruction-set state the code there runs in: each
+ * hart at pc with its ISA's pc state bits clear and, where the ISA has some, set too
+ * (add false: remove those hooks). false: out of memory, nothing added. */
+bool             mon_pc_hooks(uam_machine *m, uint64_t pc, uam_pc_hook_fn fn, void *ctx, bool add);
+/* pc without the state bits of the ISA of client c's processor ("cpu N"): how a command
+ * that takes a pc names code. */
+uint64_t         mon_code_pc(const uam_monitor_call *c, uint64_t pc);
 
 /* monitor_instr.c: break, guard, watch, rule */
 typedef struct mon_instr mon_instr;

@@ -18,6 +18,7 @@
  */
 #include <getopt.h>
 #include <errno.h>
+#include <limits.h>
 #include <signal.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -238,12 +239,13 @@ static bool parse_mem_dump(char *s, mem_dump *d)
     return uam_debug_parse_range(s, d);
 }
 
-/* Read d's bytes the way a debugger does (no device side effects), as processor 0
+/* Read d's bytes the way a debugger does (no device side effects), as the first processor
  * sees a virtual address. */
 static uint64_t read_mem_dump(uam_machine *m, const mem_dump *d, uint8_t *buf, char *why,
                               size_t why_len)
 {
-    return uam_debug_read(uam_machine_hart(m, 0), d->addr, d->phys, buf, d->len, why, why_len);
+    return uam_debug_read(uam_machine_default_hart(m), d->addr, d->phys, buf, d->len, why,
+                          why_len);
 }
 
 static bool dump_memory(uam_machine *m, const mem_dump *d)
@@ -728,13 +730,21 @@ static const char *cpu_tag(const uam_cpu *cpu, char *buf, size_t n)
     return buf;
 }
 
-/* --log-pc ADDR[,REG...]: the hit count and the registers to show. */
+/* Is `name` a register of ISA isa's debugger view (its number in *r)? */
+static bool isa_reg(const uam_isa *isa, const char *name, unsigned *r)
+{
+    return isa->gdb && isa->gdb->read_reg && uam_isa_reg_by_name(isa, name, r);
+}
+
+/* --log-pc ADDR[,REG...]: the hit count and the registers to show, by name and, for a
+ * processor of ISA isa, by number (UINT_MAX: isa has no such register). */
 #define LOG_PC_REGS 16
 typedef struct log_pc_ctx {
-    uint64_t hits;
-    unsigned n_regs;
-    unsigned regno[LOG_PC_REGS];
-    char     name[LOG_PC_REGS][24];
+    uint64_t       hits;
+    unsigned       n_regs;
+    const uam_isa *isa;
+    unsigned       regno[LOG_PC_REGS];
+    char           name[LOG_PC_REGS][24];
 } log_pc_ctx;
 
 static uam_hook_action log_pc_hook(void *ctx, uam_cpu *cpu, uint64_t pc)
@@ -746,7 +756,9 @@ static uam_hook_action log_pc_hook(void *ctx, uam_cpu *cpu, uint64_t pc)
             (unsigned long long)l->hits, (unsigned long long)cpu->icount, cpu_tag(cpu, tag, sizeof(tag)));
     for (unsigned i = 0; i < l->n_regs; i++) {
         uint64_t v;
-        if (cpu->isa->gdb->read_reg(cpu, l->regno[i], &v))
+        unsigned r = l->regno[i];
+        const bool have = cpu->isa == l->isa ? r != UINT_MAX : isa_reg(cpu->isa, l->name[i], &r);
+        if (have && cpu->isa->gdb->read_reg(cpu, r, &v))
             fprintf(stderr, " %s=0x%llx", l->name[i], (unsigned long long)v);
         else
             fprintf(stderr, " %s=?", l->name[i]);
@@ -767,20 +779,30 @@ static void put_reg_name(void *ctx, const char *name, unsigned regno)
     fprintf(l->out, "%s%s", l->n++ ? " " : "", name);
 }
 
-/* Resolve "REG,REG,..." (as the ISA's debugger view names them) into l. */
-static bool log_pc_regs(log_pc_ctx *l, const uam_isa *isa, const char *list, uint64_t pc)
+/* Resolve "REG,REG,..." (as the ISA's debugger view names them) into l, for the processors
+ * of ISA isa; a name another ISA of machine m has is taken too (its processors resolve
+ * it when they arrive). */
+static bool log_pc_regs(log_pc_ctx *l, uam_machine *m, const uam_isa *isa, const char *list,
+                        uint64_t pc)
 {
     char *copy = strdup(list);
     bool ok = copy != NULL;
     char *save = NULL;
+    l->isa = isa;
     for (char *tok = ok ? strtok_r(copy, ",", &save) : NULL; ok && tok;
          tok = strtok_r(NULL, ",", &save)) {
-        unsigned r;
+        unsigned r = 0;
+        bool other = false;
+        for (unsigned i = 0; i < uam_machine_ncpus(m) && !other; i++) {
+            unsigned ignored;
+            other = uam_hart_isa(uam_machine_hart(m, i)) != isa
+                    && isa_reg(uam_hart_isa(uam_machine_hart(m, i)), tok, &ignored);
+        }
         if (l->n_regs == LOG_PC_REGS || strlen(tok) >= sizeof(l->name[0])) {
             fprintf(stderr, "uam-run: --log-pc 0x%llx: at most %d registers\n", (unsigned long long)pc,
                     LOG_PC_REGS);
             ok = false;
-        } else if (!isa->gdb || !isa->gdb->read_reg || !uam_isa_reg_by_name(isa, tok, &r)) {
+        } else if (!isa_reg(isa, tok, &r) && !other) {
             fprintf(stderr, "uam-run: --log-pc 0x%llx: no register '%s'", (unsigned long long)pc, tok);
             if (isa->gdb) {
                 name_list nl = { .out = stderr };
@@ -791,7 +813,7 @@ static bool log_pc_regs(log_pc_ctx *l, const uam_isa *isa, const char *list, uin
             fputc('\n', stderr);
             ok = false;
         } else {
-            l->regno[l->n_regs] = r;
+            l->regno[l->n_regs] = isa_reg(isa, tok, &r) ? r : UINT_MAX;
             strcpy(l->name[l->n_regs++], tok);
         }
     }
@@ -847,6 +869,24 @@ static const uam_device_ops stop_unmapped_ops = {
 
 /* ---- --history ---------------------------------------------------------------- */
 
+/* The trace flags of any hart (the runner sets every hart's alike), and whether any keeps
+ * a history. */
+static unsigned harts_trace(uam_machine *m)
+{
+    unsigned t = 0;
+    for (unsigned i = 0; i < uam_machine_ncpus(m); i++)
+        t |= uam_hart_trace(uam_machine_hart(m, i));
+    return t;
+}
+
+static bool any_history(uam_machine *m)
+{
+    bool on = false;
+    for (unsigned i = 0; i < uam_machine_ncpus(m); i++)
+        on |= uam_hart_history_on(uam_machine_hart(m, i));
+    return on;
+}
+
 static void print_history(uam_machine *m, FILE *out)
 {
     for (unsigned i = 0, n = uam_machine_ncpus(m); i < n; i++)
@@ -885,7 +925,9 @@ static void print_backtrace(uam_machine *m, FILE *out)
             snprintf(prefix, sizeof(prefix), "backtrace: cpu%u ", i);
         else
             snprintf(prefix, sizeof(prefix), "backtrace: ");
-        uam_machine_backtrace_print(m, i, out, prefix, bt_name, &g_bt);
+        bt_syms b = g_bt;   /* the pcs are processor i's, with its ISA's state bits */
+        b.mask = ~uam_isa_pc_state_bits(uam_hart_isa(uam_machine_hart(m, i)));
+        uam_machine_backtrace_print(m, i, out, prefix, bt_name, &b);
     }
 }
 
@@ -1023,9 +1065,10 @@ static int run_fuzz(uam_machine *m, const uam_fuzz_config *fz, bool cov_blocks, 
             fprintf(stderr, "uam-run: coverage sites: %s\n", err);
             goto out;
         }
-        if (xs->namer && uam_hart_cov_pass(uam_machine_hart(m, 0)))
-            uam_cov_pass_set_namer(uam_hart_cov_pass(uam_machine_hart(m, 0)), xs->namer,
-                                   xs->namer_ctx);
+        for (unsigned i = 0; xs->namer && i < uam_machine_ncpus(m); i++)
+            if (uam_hart_cov_pass(uam_machine_hart(m, i)))
+                uam_cov_pass_set_namer(uam_hart_cov_pass(uam_machine_hart(m, i)), xs->namer,
+                                       xs->namer_ctx);
     }
     for (size_t i = 0; i < es->n; i++)
         if (es->ext[i]->attach && es->ext[i]->attach(es->st[i], m, f) != UAM_OK)
@@ -1047,11 +1090,10 @@ static int run_fuzz(uam_machine *m, const uam_fuzz_config *fz, bool cov_blocks, 
         .ctx = xs->frontend ? xs->frontend_ctx : r,
         .rt = rt,
         .m = m,
-        .history = uam_hart_history_on(uam_machine_hart(m, 0)),
+        .history = any_history(m),
         .backtrace = g_bt.on,
     };
-    const bool traced = rt->flags || uam_hart_trace(uam_machine_hart(m, 0)) || tfe.history
-                        || tfe.backtrace;
+    const bool traced = rt->flags || harts_trace(m) || tfe.history || tfe.backtrace;
     uam_status st = traced ? uam_fuzz_run(f, &trace_frontend, &tfe)
                            : uam_fuzz_run(f, tfe.fe, tfe.ctx);
     g_fuzz = NULL;
@@ -1130,11 +1172,10 @@ static void mon_trace_apply(mon_run *r, unsigned exec_t, unsigned rt_t)
 {
     rtrace_detach(r->rt);
     r->rt->flags = rt_t;
-    rtrace_attach(r->rt, r->m, r->console, uam_hart_trace_out(uam_machine_hart(r->m, 0)));
-    bool retranslate = (exec_t ^ uam_hart_trace(uam_machine_hart(r->m, 0)))
-                       & (UAM_TRACE_BLOCKS | UAM_TRACE_IR);
+    rtrace_attach(r->rt, r->m, r->console, uam_hart_trace_out(uam_machine_default_hart(r->m)));
     for (unsigned i = 0; i < uam_machine_ncpus(r->m); i++) {
         uam_hart *h = uam_machine_hart(r->m, i);
+        const bool retranslate = (exec_t ^ uam_hart_trace(h)) & (UAM_TRACE_BLOCKS | UAM_TRACE_IR);
         uam_hart_set_trace(h, exec_t);
         if (retranslate)   /* blocks are chained, and ir printed, as they are translated */
             uam_hart_flush(h);
@@ -1145,7 +1186,7 @@ static void mon_cmd_trace(uam_monitor_call *c, void *ctx)
 {
     mon_run *r = ctx;
     const char *sub = uam_monitor_arg(c, 1);
-    unsigned cur_t = uam_hart_trace(uam_machine_hart(r->m, 0)), cur_rt = r->rt->flags;
+    unsigned cur_t = harts_trace(r->m), cur_rt = r->rt->flags;
     if (sub && (!strcmp(sub, "on") || !strcmp(sub, "off")) && uam_monitor_argc(c) == 3) {
         unsigned t = 0, rtf = 0;
         char err[200];
@@ -2194,7 +2235,8 @@ static int run_main(int argc, char **argv, const ext_set *es)
 
     uam_image_info info = { 0 };
     if (image) {
-        st = uam_load_image(uam_hart_space(uam_machine_hart(m, 0)), uam_machine_hart(m, 0), image,
+        uam_hart *ih = uam_machine_default_hart(m);   /* the image is the first hart's */
+        st = uam_load_image(uam_hart_space(ih), ih, image,
                             have_raw_base ? raw_base : uam_machine_reset_pc(m), &info);
         if (st != UAM_OK) {
             fprintf(stderr, "uam-run: loading %s failed: %s\n", image, uam_status_str(st));
@@ -2250,7 +2292,7 @@ static int run_main(int argc, char **argv, const ext_set *es)
         }
         if (backtrace) {
             g_bt.on = true;
-            g_bt.mask = ~uam_isa_pc_state_bits(uam_hart_isa(uam_machine_hart(m, 0)));
+            g_bt.mask = ~uam_isa_pc_state_bits(uam_hart_isa(uam_machine_default_hart(m)));
             g_bt.tab = image ? uam_elf_symtab(image) : NULL;
         }
     }
@@ -2298,7 +2340,7 @@ static int run_main(int argc, char **argv, const ext_set *es)
         uam_hart_set_trace(uam_machine_hart(m, i), trace);
     /* --trace-after compares with the absolute instruction count, which a snapshot
      * restores; +N is relative to where this run starts. */
-    uint64_t start_icount = uam_hart_icount(uam_machine_hart(m, 0));
+    uint64_t start_icount = uam_hart_icount(uam_machine_default_hart(m));
     if (trace_after_rel)
         trace_after += start_icount;
     else if (load_snap && (trace || rt.flags) && trace_after && trace_after <= start_icount)
@@ -2308,7 +2350,7 @@ static int run_main(int argc, char **argv, const ext_set *es)
     for (unsigned i = 0; i < uam_machine_ncpus(m); i++)
         uam_hart_set_trace_range(uam_machine_hart(m, i), trace_lo, trace_hi, trace_after);
     rt.after = (trace_after || trace_after_rel) ? trace_after : 0;
-    rtrace_attach(&rt, m, console, uam_hart_trace_out(uam_machine_hart(m, 0)));
+    rtrace_attach(&rt, m, console, uam_hart_trace_out(uam_machine_default_hart(m)));
     if (rt.flags & RT_LINK)
         for (unsigned k = 0; k < n_link_nodes; k++)
             uam_link_node_set_tap(link_nodes[k], rtrace_link, &rt);
@@ -2321,8 +2363,9 @@ static int run_main(int argc, char **argv, const ext_set *es)
     log_hits = calloc(log_pcs.n ? log_pcs.n : 1, sizeof(*log_hits));
     bool hooks_ok = log_hits != NULL;
     for (unsigned i = 0; hooks_ok && i < log_pcs.n; i++) {
-        if (log_pc_regs_text[i] && !log_pc_regs(&log_hits[i], uam_hart_isa(uam_machine_hart(m, 0)),
-                                                log_pc_regs_text[i], log_pcs.pc[i])) {
+        if (log_pc_regs_text[i]
+            && !log_pc_regs(&log_hits[i], m, uam_hart_isa(uam_machine_default_hart(m)),
+                            log_pc_regs_text[i], log_pcs.pc[i])) {
             uam_world_free(w);
             rc = 2;
             goto out_host;
@@ -2687,12 +2730,12 @@ static int run_main(int argc, char **argv, const ext_set *es)
     if (!fuzzing && !monitor_failed)
         fprintf(stderr, "uam-run: %s (status %lld) at pc=0x%llx after %llu instructions\n",
                 uam_stop_reason_str(why), (long long)uam_machine_stop_status(m),
-                (unsigned long long)uam_hart_pc(uam_machine_hart(m, 0)),
+                (unsigned long long)uam_hart_pc(uam_machine_default_hart(m)),
                 (unsigned long long)uam_machine_icount(m));
     if (!fuzzing && history)
-        print_history(m, uam_hart_trace_out(uam_machine_hart(m, 0)));
+        print_history(m, uam_hart_trace_out(uam_machine_default_hart(m)));
     if (!fuzzing && backtrace)
-        print_backtrace(m, uam_hart_trace_out(uam_machine_hart(m, 0)));
+        print_backtrace(m, uam_hart_trace_out(uam_machine_default_hart(m)));
     if (!fuzzing)
         rtrace_finish(&rt);
     if (stats) {
@@ -2764,7 +2807,7 @@ static int run_main(int argc, char **argv, const ext_set *es)
                 fprintf(stderr, "cpu %u: icount=%llu%s\n", i,
                         (unsigned long long)uam_hart_icount(h),
                         uam_hart_waiting(h) ? " waiting" : "");
-            uam_hart_isa(uam_machine_hart(m, 0))->dump_state(uam_hart_cpu(h), stderr);
+            uam_hart_isa(h)->dump_state(uam_hart_cpu(h), stderr);
         }
     }
     for (unsigned i = 0; i < n_mem_dumps && !fuzzing; i++)

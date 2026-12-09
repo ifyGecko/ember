@@ -137,6 +137,7 @@ struct uam_rules {
     FILE              *log;
     bool               stopped;
     uam_rule_stop      stop;
+    int                parse_cpu;    /* the cpu=N of the rule being parsed (-1: none) */
 };
 
 /* ---- parsing ---------------------------------------------------------------- */
@@ -200,10 +201,25 @@ static bool name_char(char c)  { return name_start(c) || isdigit((unsigned char)
 
 static void p_lor(parser *ps);
 
+/* The ISA a rule's register names are of: its processor's (cpu=N), else that of the hart
+ * a tool means. *alone: every hart the rule reaches is of that ISA. */
+static const uam_isa *rule_isa(uam_rules *rs, bool *alone)
+{
+    uam_machine *m = rs->m;
+    const uam_hart *h = rs->parse_cpu >= 0 ? uam_machine_hart(m, (unsigned)rs->parse_cpu)
+                                           : uam_machine_default_hart(m);
+    const uam_isa *isa = uam_hart_isa(h);
+    *alone = true;
+    for (unsigned i = 0; rs->parse_cpu < 0 && i < uam_machine_ncpus(m); i++)
+        *alone &= uam_hart_isa(uam_machine_hart(m, i)) == isa;
+    return isa;
+}
+
 static void p_primary(parser *ps)
 {
     ws(ps);
-    const uam_isa *isa = uam_machine_first_hart(ps->rs->m)->cpu->isa;
+    bool alone;
+    const uam_isa *isa = rule_isa(ps->rs, &alone);
     if (isdigit((unsigned char)*ps->p)) {
         char *end;
         uint64_t v = strtoull(ps->p, &end, 0);
@@ -269,6 +285,11 @@ static void p_primary(parser *ps)
         unsigned regno;
         uint64_t v;
         const bool is_reg = isa->gdb && isa->gdb->read_reg && uam_isa_reg_by_name(isa, name, &regno);
+        if (is_reg && !alone) {
+            fail(ps, "register '%s': the machine's harts have unlike ISAs; name the processor "
+                 "the rule is for with cpu=N", name);
+            return;
+        }
         if (is_reg || !strcmp(name, "pc")) {
             if (!ps->state) {
                 fail(ps, "register '%s' cannot be read here: the value must be a constant", name);
@@ -969,6 +990,7 @@ uam_rules *uam_rules_create(uam_machine *m, const char *name)
     if (!rs || !name)
         goto bad;
     rs->m = m;
+    rs->parse_cpu = -1;
     const size_t n = strlen(name) + sizeof("rules-");
     if (!(rs->state_name = malloc(n)))
         goto bad;
@@ -1317,6 +1339,19 @@ int uam_rules_add(uam_rules *rs, const char *text, char *err, size_t errlen)
         for (const char *c = text; *c; c++)
             r->id = (r->id ^ (uint8_t)*c) * UINT64_C(0x100000001b3);
     }
+    /* Its cpu=N first, wherever it stands: the rule's registers are that processor's. */
+    rs->parse_cpu = -1;
+    char *scan = ok ? strdup(text) : NULL;
+    for (char *item = scan, *next; item; item = next) {
+        next = strchr(item, ',');
+        if (next)
+            *next++ = '\0';
+        const char *val = value_of(trim(item), "cpu");
+        uint64_t v;
+        if (val && whole_number(val, &v) && v < uam_machine_ncpus(rs->m))
+            rs->parse_cpu = (int)v;
+    }
+    free(scan);
     /* The items, split at the commas (no expression holds one). */
     bool first = true;
     for (char *item = copy, *next; ok && item; item = next, first = false) {

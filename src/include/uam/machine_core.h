@@ -344,15 +344,11 @@ void       uam_world_drop_host(uam_world *w, void *host);
 const char *uam_brick_path(const uam_brick *b, char *buf, size_t n);
 
 /*
- * The machine's first hart (NULL before one is placed). Every hart is held alike; what
- * still reads this one is what is the machine's and not yet any hart's own:
- *   - a snapshot saves virtual time as the offset from its instruction count;
- *   - its ISA is the machine's (whether a snapshot can be taken, the byte order of a
- *     fill pattern, how a rule expression names registers, the pc state bits of a
- *     return site) until harts of unlike ISAs exist;
- *   - its view translates a virtual range for a guard, a heap or a rule without a hart
- *     until a view is per hart;
- *   - its pc and icount stand in a snapshot's header.
+ * The machine's first hart (NULL before one is placed). Every hart is held alike, of
+ * whatever ISA; what reads this one is the state stream's, which keeps its bytes: a
+ * snapshot saves virtual time as the offset from its instruction count, and its pc and
+ * icount stand in a snapshot's header. A tool that has no way to name a hart takes
+ * uam_machine_default_hart (machine.h), the same hart under a name that says why.
  */
 static inline uam_hart *uam_machine_first_hart(const uam_machine *m)
 {

@@ -163,8 +163,17 @@ uam_status uam_machine_add_return_site(uam_machine *m, uint64_t pc)
     struct uam_machine_frames *f = get(m);
     if (!f)
         return UAM_ERR_NOMEM;
-    pc &= ~uam_isa_pc_state_bits(uam_machine_first_hart(m)->cpu->isa);
-    return uam_ret_sites_add(f->sites, pc) ? UAM_OK : UAM_ERR_NOMEM;
+    /* As each hart compares a return target: without its ISA's pc state bits. Harts of
+     * one ISA add one site. */
+    for (uint32_t i = 0; i < m->nharts; i++) {
+        const uam_isa *isa = m->harts[i]->cpu->isa;
+        bool seen = false;
+        for (uint32_t k = 0; k < i && !seen; k++)
+            seen = m->harts[k]->cpu->isa == isa;
+        if (!seen && !uam_ret_sites_add(f->sites, pc & ~uam_isa_pc_state_bits(isa)))
+            return UAM_ERR_NOMEM;
+    }
+    return UAM_OK;
 }
 
 uam_frame_state *uam_machine_frames(const uam_machine *m, unsigned cpu)

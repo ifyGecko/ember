@@ -56,9 +56,9 @@
  *   1. fill:     a machine without an address space or a clock gets the default one; a
  *                machine without a hart is refused; a world without a runner gets the
  *                turn runner;
- *   2. fit:      every brick's fit op, in the order placed, then the world's rules (one ISA
- *                among a machine's harts, a device's clock and space its own machine's,
- *                no two mappings at one priority overlapping, the wires and ports
+ *   2. fit:      every brick's fit op, in the order placed, then the world's rules (a
+ *                device's clock and space its own machine's, a hart's space its own
+ *                machine's, no two mappings at one priority overlapping, the wires and ports
  *                (wire.h, port.h), and what a tool asked for with uam_world_require).
  *                Every refusal is logged ("fit: ..."), then sealing fails having joined
  *                nothing: the world can only be freed;

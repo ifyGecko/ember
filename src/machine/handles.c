@@ -16,6 +16,11 @@ uam_hart *uam_machine_hart(uam_machine *m, unsigned i)
     return i < m->nharts ? m->harts[i] : NULL;
 }
 
+uam_hart *uam_machine_default_hart(uam_machine *m)
+{
+    return m->nharts ? m->harts[0] : NULL;
+}
+
 uam_bus   *uam_machine_bus(uam_machine *m)   { return &m->bus; }
 uam_sched *uam_machine_sched(uam_machine *m) { return &m->sched; }
 uam_cpu   *uam_hart_cpu(uam_hart *h)         { return h ? h->cpu : NULL; }

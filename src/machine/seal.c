@@ -328,11 +328,6 @@ static void fit_rules(uam_world *w, uam_fit *f)
         uam_machine *m = w->machines[i];
         fit_wires(m, f);
         fit_ports(m, f);
-        for (uint32_t h = 1; h < m->nharts; h++)
-            if (m->harts[h]->cpu->isa != m->harts[0]->cpu->isa)
-                uam_fit_refuse(f, &m->harts[h]->brick, &m->harts[0]->brick,
-                               "the harts of a machine have one ISA (%s is not %s)",
-                               m->harts[h]->cpu->isa->name, m->harts[0]->cpu->isa->name);
         for (uint32_t h = 0; h < m->nharts; h++) {
             const uam_hart *hart = m->harts[h];
             if (hart->space && hart->space->brick.machine != m)

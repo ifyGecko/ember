@@ -640,12 +640,14 @@ uam_status uam_fuzz_mmio_deliver(void *ctx, uam_machine *m, const uint8_t *data,
     return UAM_OK;
 }
 
-/* Copy bytes to guest virtual memory of processor 0, in the space it executes in, a page
- * at a time through its translation. */
+/* Copy bytes to guest virtual memory of the first processor (the fuzz target's: its
+ * byte order is the input's), in the space it executes in, a page at a time through its
+ * translation. */
 static uam_status write_virt(uam_machine *m, uint64_t va, const uint8_t *data, size_t len)
 {
-    uam_cpu *cpu = uam_machine_cpu(m, 0);
-    uam_space *sp = uam_hart_space(uam_machine_hart(m, 0));
+    uam_hart *h = uam_machine_default_hart(m);
+    uam_cpu *cpu = uam_hart_cpu(h);
+    uam_space *sp = uam_hart_space(h);
     while (len) {
         size_t chunk = UAM_PAGE_SIZE - (va & (UAM_PAGE_SIZE - 1));
         if (chunk > len)
@@ -672,7 +674,7 @@ static int arm_zone(uam_machine *m, const char *name, uint64_t lo, uint64_t hi, 
 {
     char err[256];
     uam_guard_spec g = { .addr = lo, .len = hi - lo, .dir = dir, .action = UAM_GUARD_STOP,
-                         .name = name, .space = uam_hart_space(uam_machine_hart(m, 0)) };
+                         .name = name, .space = uam_hart_space(uam_machine_default_hart(m)) };
     int id = uam_machine_add_guard(m, &g, err, sizeof(err));
     if (id < 0)
         uam_log(UAM_LOG_ERROR, "fuzz", "cannot arm the %s redzone [0x%llx, 0x%llx): %s", name,
@@ -707,7 +709,7 @@ static bool extent(const mem_route *r, uam_machine *m, const uint8_t *data, size
         return false;
     bool be = r->ext_order == ORDER_BE
            || (r->ext_order == ORDER_CPU
-               && (uam_hart_isa(uam_machine_hart(m, 0))->default_endian & UAM_ACC_BE));
+               && (uam_hart_isa(uam_machine_default_hart(m))->default_endian & UAM_ACC_BE));
     uint64_t field = 0;
     for (unsigned i = 0; i < r->ext_sz; i++)
         field |= (uint64_t)data[r->ext_off + i] << (be ? 8 * (r->ext_sz - 1 - i) : 8 * i);
@@ -754,7 +756,7 @@ static uam_status mem_deliver(void *ctx, uam_machine *m, const uint8_t *data, si
     uam_status st = write_virt(m, r->addr, data, len);
     if (st == UAM_OK && r->has_len) {
         uint8_t w[4];
-        bool be = uam_hart_isa(uam_machine_hart(m, 0))->default_endian & UAM_ACC_BE;
+        bool be = uam_hart_isa(uam_machine_default_hart(m))->default_endian & UAM_ACC_BE;
         for (int i = 0; i < 4; i++)
             w[i] = (uint8_t)((uint32_t)len >> (be ? 24 - 8 * i : 8 * i));
         st = write_virt(m, r->len_addr, w, 4);
@@ -939,17 +941,19 @@ uam_status uam_fuzz_boot(uam_fuzz *f, uam_fuzz_result *r)
     clear_flags(f);
     f->boot_arrivals = 0;
     uint64_t ic0 = uam_machine_icount(m);
-    uam_hart *hart0 = uam_machine_hart(m, 0);
-    f->hit_cpu = uam_machine_cpu(m, 0);
-    if (is_begin(f, uam_hart_pc(hart0))) {
+    /* Until a boundary hook names the hart that arrived: the first, which a snapshot
+     * taken at begin stands at. */
+    uam_hart *first = uam_machine_default_hart(m);
+    f->hit_cpu = uam_hart_cpu(first);
+    if (is_begin(f, uam_hart_pc(first))) {
         /* Already there (e.g. resumed from a snapshot taken at begin): an arrival whose
          * hook must not run again when the hart starts. */
-        count_marker(f, uam_machine_cpu(m, 0), uam_hart_pc(hart0));
+        count_marker(f, f->hit_cpu, uam_hart_pc(first));
         if (f->boot_arrivals++ >= f->cfg.begin_skip) {
             f->at_begin = true;
             r->stop = UAM_STOP_HOOK;
         } else {
-            uam_hart_skip_hooks_here(hart0);
+            uam_hart_skip_hooks_here(first);
         }
     }
     if (!f->at_begin) {
@@ -1205,7 +1209,7 @@ static void uninit_check(uam_fuzz *f, const uint8_t *data, size_t len, uam_fuzz_
         set_digest(m, true);
         if (f->deliver(f->deliver_ctx, m, data, len) == UAM_OK) {
             const uint64_t ic0 = uam_machine_icount(m);
-            f->hit_cpu = uam_machine_cpu(m, 0);
+            f->hit_cpu = uam_hart_cpu(uam_machine_default_hart(m));
             f->guard_hits0 = uam_machine_guard_hits(m);
             f->ph = PH_ITER;
             r2.stop = uam_machine_run(m, f->cfg.iter_insns);
@@ -1307,7 +1311,7 @@ uam_status uam_fuzz_run_one(uam_fuzz *f, const uint8_t *data, size_t len, uam_fu
     if (st == UAM_ERR_REJECTED) {
         /* The input's fault, not the harness's: nothing ran, the next input goes on. */
         r->verdict = UAM_FUZZ_REJECTED;
-        r->pc = uam_hart_pc(uam_machine_hart(m, 0));
+        r->pc = uam_hart_pc(uam_machine_default_hart(m));
         if (log_cmp) {
             uam_cmp_set_logging(f->cmp, false);
             uam_machine_cmp_attach(m, false);
@@ -1324,7 +1328,7 @@ uam_status uam_fuzz_run_one(uam_fuzz *f, const uint8_t *data, size_t len, uam_fu
         return st;
     }
     uint64_t ic0 = uam_machine_icount(m);
-    f->hit_cpu = uam_machine_cpu(m, 0);
+    f->hit_cpu = uam_hart_cpu(uam_machine_default_hart(m));
     f->guard_hits0 = uam_machine_guard_hits(m);
     f->ph = PH_ITER;
     r->stop = uam_machine_run(m, f->cfg.iter_insns);
@@ -1401,8 +1405,8 @@ const uam_cmp_entry *uam_fuzz_cmp_log(const uam_fuzz *f, size_t *n, uint64_t *dr
 void uam_fuzz_get_info(const uam_fuzz *f, uam_fuzz_info *info)
 {
     *info = (uam_fuzz_info){ .map_size = f->cfg.map_size, .scheme = f->scheme,
-                             .arch = uam_hart_isa(uam_machine_hart(f->m, 0))->name,
-                             .isa = uam_hart_isa(uam_machine_hart(f->m, 0))->name };
+                             .arch = uam_hart_isa(uam_machine_default_hart(f->m))->name,
+                             .isa = uam_hart_isa(uam_machine_default_hart(f->m))->name };
 }
 
 uam_status uam_fuzz_run(uam_fuzz *f, const uam_fuzz_frontend *fe, void *ctx)

@@ -102,8 +102,9 @@ uam_status uam_machine_uninit_enable(uam_machine *m, uint32_t pattern)
         return UAM_ERR_NOMEM;
     u->m = m;
     u->pattern = pattern;
-    const uam_hart *first = uam_machine_first_hart(m);
-    const bool be = first && (first->cpu->isa->default_endian & UAM_ACC_BE);
+    /* One pattern for every space: in the byte order of the hart a tool means. */
+    const uam_hart *h = uam_machine_default_hart(m);
+    const bool be = h && (uam_hart_isa(h)->default_endian & UAM_ACC_BE);
     for (unsigned i = 0; i < 4; i++)
         u->pat[i] = (uint8_t)(pattern >> (be ? 24 - 8 * i : 8 * i));
     uam_status st = UAM_OK;

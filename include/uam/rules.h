@@ -50,7 +50,9 @@
  * unsigned 64-bit values:
  *
  *   0x1f, 42          numbers
- *   a0, rsp, pc       registers, as the ISA's debugger view names them (uam_isa_reg_by_name);
+ *   a0, rsp, pc       registers, as the ISA's debugger view names them (uam_isa_reg_by_name):
+ *                     the ISA of processor N with cpu=N, else the first processor's (a
+ *                     rule without cpu=N on a machine of unlike ISAs names no register);
  *                     pc is the processor's pc where the ISA names no such register
  *   addr, value       in an access rule: the address accessed (in the space the rule's
  *                     range was given in) and the value stored or loaded

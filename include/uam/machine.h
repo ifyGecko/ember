@@ -287,6 +287,11 @@ void        uam_machine_set_monitor_offers(uam_machine *m, void *offers, uam_boa
  */
 unsigned    uam_machine_nharts(const uam_machine *m);
 uam_hart   *uam_machine_hart(uam_machine *m, unsigned i);
+/* The hart a tool acts on when it has no way to name one: the first placed (NULL before
+ * one is). Its ISA, view and pc stand for the machine where a tool takes one hart's
+ * (loading the runner's image, a fuzz input buffer, --dump-mem, the stop line); a tool
+ * that can name a hart takes that one instead. */
+uam_hart   *uam_machine_default_hart(uam_machine *m);
 uam_space  *uam_machine_space(uam_machine *m);
 uam_clock  *uam_machine_clock(uam_machine *m);
 
@@ -341,8 +346,8 @@ void        uam_machine_stop_at_fault(uam_machine *m, uam_stop_reason why);
  * Refused, with an error line: a name taken or not a name (UAM_ERR_EXISTS when taken,
  * from add_harts), a hart placed once the world is sealed (UAM_ERR_SEALED from add_harts),
  * or after an instrument is on its harts (a hook, an observer, a pass, coverage, a
- * history): harts are placed first. The harts of a machine have one ISA:
- * sealing refuses a machine whose harts differ (fit, naming both).
+ * history) on any hart: harts are placed first. The harts of a machine may be of unlike
+ * ISAs, each with its own reset pc and architectural id (hart.h).
  */
 uam_hart  *uam_machine_add_hart(uam_machine *m, const char *name, const uam_isa *isa);
 uam_status uam_machine_add_harts(uam_machine *m, const uam_isa *isa, unsigned count);

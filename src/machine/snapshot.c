@@ -475,10 +475,12 @@ static const char *cpu_key(char *buf, size_t n, const char *base, uint32_t i)
 /* Write every component's record. Returns false (logged) if one cannot be saved. */
 static bool save_components(uam_machine *m, uam_state_writer *w, dev_table *devs)
 {
-    const uam_isa *isa = uam_machine_first_hart(m)->cpu->isa;
-    if (!isa->save || !isa->restore) {
-        snap_err("ISA %s does not support snapshots", isa->name);
-        return false;
+    for (uint32_t i = 0; i < m->nharts; i++) {
+        const uam_isa *isa = m->harts[i]->cpu->isa;
+        if (!isa->save || !isa->restore) {
+            snap_err("ISA %s does not support snapshots", isa->name);
+            return false;
+        }
     }
     for (uam_device *d = next_device(m, NULL); d; d = next_device(m, d)) {
         if (device_saved(d) && (!d->brick.type->save || !d->brick.type->restore)) {
@@ -741,7 +743,6 @@ static bool holds_record(const uam_snapshot *s, const char *name)
 /* Everything that can be checked without changing the machine. */
 static bool compatible(uam_machine *m, const uam_snapshot *s, dev_table *devs)
 {
-    const uam_isa *isa = uam_machine_first_hart(m)->cpu->isa;
     if (strcmp(s->board, str_or_empty(m->board_name))) {
         snap_err("snapshot is of board '%s', the machine is '%s'", s->board,
                  str_or_empty(m->board_name));
@@ -753,9 +754,12 @@ static bool compatible(uam_machine *m, const uam_snapshot *s, dev_table *devs)
     }
     if (!same_list(m, s))
         return false;
-    if (!isa->restore) {
-        snap_err("ISA %s does not support snapshots", isa->name);
-        return false;
+    for (uint32_t i = 0; i < m->nharts; i++) {
+        const uam_isa *isa = m->harts[i]->cpu->isa;
+        if (!isa->restore) {
+            snap_err("ISA %s does not support snapshots", isa->name);
+            return false;
+        }
     }
     mem_list ml;
     if (!mem_list_build(m, &ml)) {

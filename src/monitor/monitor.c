@@ -418,7 +418,7 @@ static void ev_broadcast(uam_monitor *mon, const event *e)
 static const uam_cpu *cur_cpu(uam_monitor *mon)
 {
     const uam_cpu *cpu = uam_machine_cpu(mon->m, uam_machine_current_cpu(mon->m));
-    return cpu ? cpu : uam_machine_cpu(mon->m, 0);
+    return cpu ? cpu : uam_hart_cpu(uam_machine_default_hart(mon->m));
 }
 
 void mon_event(uam_monitor *mon, const char *kind, ...)
@@ -568,7 +568,7 @@ unsigned uam_monitor_cpu_index(const uam_monitor_call *c)
 uam_cpu *uam_monitor_cpu(const uam_monitor_call *c)
 {
     uam_cpu *cpu = uam_machine_cpu(c->mon->m, uam_monitor_cpu_index(c));
-    return cpu ? cpu : uam_machine_cpu(c->mon->m, 0);
+    return cpu ? cpu : uam_hart_cpu(uam_machine_default_hart(c->mon->m));
 }
 
 void uam_monitor_set_symbolizer(uam_monitor *mon, uam_symbolize_fn fn, void *ctx)
@@ -1524,18 +1524,39 @@ static uam_hook_action until_hook(void *ctx, uam_cpu *cpu, uint64_t pc)
     return UAM_HOOK_STOP;
 }
 
+/* mon_pc_hooks on hart h alone. */
+static bool hart_pc_hooks(uam_hart *h, uint64_t pc, uam_pc_hook_fn fn, void *ctx, bool add)
+{
+    const uint64_t sb = uam_isa_pc_state_bits(uam_hart_isa(h)), at = pc & ~sb;
+    if (add && uam_hart_add_pc_hook(h, at, fn, ctx) == UAM_OK
+        && (!sb || uam_hart_add_pc_hook(h, at | sb, fn, ctx) == UAM_OK))
+        return true;
+    uam_hart_remove_pc_hook(h, at, fn, ctx);
+    if (sb)
+        uam_hart_remove_pc_hook(h, at | sb, fn, ctx);
+    return !add;
+}
+
+bool mon_pc_hooks(uam_machine *m, uint64_t pc, uam_pc_hook_fn fn, void *ctx, bool add)
+{
+    for (unsigned i = 0; i < uam_machine_ncpus(m); i++) {
+        if (hart_pc_hooks(uam_machine_hart(m, i), pc, fn, ctx, add))
+            continue;
+        while (i--)
+            hart_pc_hooks(uam_machine_hart(m, i), pc, fn, ctx, false);
+        return false;
+    }
+    return true;
+}
+
+uint64_t mon_code_pc(const uam_monitor_call *c, uint64_t pc)
+{
+    return pc & ~uam_isa_pc_state_bits(uam_monitor_cpu(c)->isa);
+}
+
 static void until_hooks(uam_monitor *mon, bool add)
 {
-    const uint64_t sb = uam_isa_pc_state_bits(uam_hart_isa(uam_machine_hart(mon->m, 0)));
-    if (add) {
-        uam_machine_add_pc_hook(mon->m, mon->until_pc, until_hook, mon);
-        if (sb)
-            uam_machine_add_pc_hook(mon->m, mon->until_pc | sb, until_hook, mon);
-    } else {
-        uam_machine_remove_pc_hook(mon->m, mon->until_pc, until_hook, mon);
-        if (sb)
-            uam_machine_remove_pc_hook(mon->m, mon->until_pc | sb, until_hook, mon);
-    }
+    mon_pc_hooks(mon->m, mon->until_pc, until_hook, mon, add);
 }
 
 /* The run that was for a step, an until or a run-for is over, however it ended. */
@@ -1613,7 +1634,7 @@ static void cmd_until(uam_monitor_call *c, void *ctx)
     }
     if (!begin_targeted(c, mon))
         return;
-    mon->until_pc = pc & ~uam_isa_pc_state_bits(uam_hart_isa(uam_machine_hart(mon->m, 0)));
+    mon->until_pc = mon_code_pc(c, pc);
     mon->until_from = uam_machine_icount(mon->m);
     mon->until_on = true;
     until_hooks(mon, true);
