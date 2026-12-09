@@ -184,8 +184,9 @@ static uam_status add_storage(x86_test *t, const uam_board_config *cfg, uam_pci_
         if ((st = uam_board_open_disk(m, cfg, fd_keys[i], 512, &t->floppy[i])) != UAM_OK)
             return st;
     if (t->floppy[0] || t->floppy[1]) {
-        uam_device *fdc = uam_fdc_create(m, "fdc", dma, 2);
+        uam_device *fdc = uam_fdc_create(m, "fdc");
         if ((st = made(fdc)) != UAM_OK ||
+            (st = uam_port_join(uam_port_of(&fdc->brick, "dma"), uam_port_of(&dma->brick, "ch2"))) != UAM_OK ||
             (st = map_io(m, "fdc", 0x3F0, 6, uam_fdc_regs(fdc))) != UAM_OK ||
             (st = map_io(m, "fdc-dir", 0x3F7, 1, uam_fdc_dir(fdc))) != UAM_OK)
             return st;

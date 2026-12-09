@@ -1252,7 +1252,8 @@ static void test_disk_state(void)
         } else if (bd) {
             uam_device *dma = uam_i8237_create(m, "dma", uam_machine_space(m));
             CHECK(dma != NULL, "place the device");
-            dev = uam_fdc_create(m, "fdc", dma, 2);
+            dev = uam_fdc_create(m, "fdc");
+            CHECK(uam_port_join_named(m, "fdc:dma", "dma:ch2") == UAM_OK, "fdc: join channel 2");
             CHECK(uam_fdc_insert(dev, 1, bd, false) == UAM_OK, "fdc: insert");
         }
         build_ready(m, false);

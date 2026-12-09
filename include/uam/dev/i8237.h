@@ -19,13 +19,16 @@
  * registers give address bits 16-23 (channels 5-7: bits 17-23, the word
  * address taking bit 16 from the address register).
  *
- * Devices move data with uam_i8237_transfer when their DREQ would be active;
- * DREQ itself and the bus timing are not modelled.
+ * Devices move data when their DREQ would be active, through the port the
+ * controller offers per channel (uam/port.h): "ch0" .. "ch3", "ch5" .. "ch7", of the
+ * type "i8237-dma" below, whose transfer is uam_i8237_transfer on that channel. DREQ
+ * itself and the bus timing are not modelled.
  */
 #ifndef UAM_DEV_I8237_H
 #define UAM_DEV_I8237_H
 
 #include "uam/device.h"
+#include "uam/port.h"
 #include "uam/machine.h"
 #include "uam/space.h"
 
@@ -46,6 +49,32 @@ uam_device *uam_i8237_page(uam_device *dev);
  * is masked. *tc, if given, says whether terminal count was reached.
  */
 unsigned    uam_i8237_transfer(uam_device *dev, unsigned chan, uint8_t *buf, unsigned len, bool *tc);
+
+/* "i8237-dma": a DMA channel's transfer, as uam_i8237_transfer on the channel offered. */
+extern const uam_port_type uam_i8237_port_dma;
+
+typedef struct uam_i8237_port_dma_ops {
+    unsigned (*transfer)(void *ctx, uint8_t *buf, unsigned len, bool *tc);
+} uam_i8237_port_dma_ops;
+
+typedef struct uam_i8237_port_dma_ref { uam_port_ref ref; } uam_i8237_port_dma_ref;
+
+static inline void uam_i8237_offer_dma(uam_brick *b, const char *name,
+                                       const uam_i8237_port_dma_ops *ops, void *ctx)
+{
+    uam_port_offer(b, name, &uam_i8237_port_dma, ops, ctx);
+}
+static inline void uam_i8237_need_dma(uam_brick *b, const char *name,
+                                      uam_i8237_port_dma_ref *r, unsigned flags)
+{
+    uam_port_need(b, name, &uam_i8237_port_dma, &r->ref, flags);
+}
+static inline unsigned uam_i8237_call_dma(const uam_i8237_port_dma_ref *r, uint8_t *buf,
+                                          unsigned len, bool *tc)
+{
+    return ((const uam_i8237_port_dma_ops *)r->ref.ops)->transfer(r->ref.ctx, buf, len, tc);
+}
+
 /* Whether the channel's mode is a write transfer (device to memory). */
 bool        uam_i8237_writes_memory(uam_device *dev, unsigned chan);
 

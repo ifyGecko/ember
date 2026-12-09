@@ -33,8 +33,7 @@ typedef struct fdrive {
 typedef struct fdc {
     uam_device  dev;
     uam_device  dirv;
-    uam_device *dma;
-    unsigned    chan;
+    uam_i8237_port_dma_ref dma;   /* port "dma" */
     uam_signal  irq;
     fdrive      d[2];
     uint8_t     dor, dsr, ccr, specify[2], config, precomp, perp;
@@ -161,7 +160,7 @@ static void rw_dma(fdc *f)
         bool tc = false;
         uint8_t sec[512];
         if (f->x_write) {
-            unsigned n = uam_i8237_transfer(f->dma, f->chan, sec, 512, &tc);
+            unsigned n = uam_i8237_call_dma(&f->dma, sec, 512, &tc);
             if (n < 512 || uam_blockdev_write(d->bd, lba, sec, 1) != UAM_OK) {
                 rw_result(f, 0x40, 0x10, 0x00);       /* overrun */
                 return;
@@ -171,7 +170,7 @@ static void rw_dma(fdc *f)
                 rw_result(f, 0x40, 0x20, 0x20);       /* data error */
                 return;
             }
-            unsigned n = uam_i8237_transfer(f->dma, f->chan, sec, 512, &tc);
+            unsigned n = uam_i8237_call_dma(&f->dma, sec, 512, &tc);
             if (n < 512 && !tc) {
                 rw_result(f, 0x40, 0x10, 0x00);
                 return;
@@ -347,7 +346,7 @@ static void execute(fdc *f)
         memset(sec, fill, sizeof(sec));
         for (unsigned i = 0; i < n; i++) {
             uint8_t id[4];
-            if (uam_i8237_transfer(f->dma, f->chan, id, 4, NULL) < 4)
+            if (uam_i8237_call_dma(&f->dma, id, 4, NULL) < 4)
                 break;
             if (id[2] >= 1 && id[2] <= d->spt && id[0] < d->tracks && id[1] < d->heads)
                 uam_blockdev_write(d->bd, lba_of(d, id[0], id[1], id[2]), sec, 1);
@@ -566,21 +565,15 @@ static const uam_device_ops dir_ops = {
     .impl_min = 1, .impl_max = 1, .read = dir_read, .write = dir_write,
 };
 
-uam_device *uam_fdc_create(uam_machine *m, const char *name, uam_device *dma,
-                           unsigned dma_channel)
+uam_device *uam_fdc_create(uam_machine *m, const char *name)
 {
-    if (!dma) {
-        uam_log(UAM_LOG_ERROR, "fdc", "%s: a DMA controller is required", name ? name : "");
-        return NULL;
-    }
     fdc *f = uam_device_new(m, name, sizeof(*f), &regs_ops);
     if (!f)
         return NULL;
     uam_device_init(&f->dirv, &dir_ops, uam_brick_name(&f->dev.brick));
     uam_signal_init(&f->irq);
     uam_line_out(&f->dev.brick, "irq", &f->irq);
-    f->dma = dma;
-    f->chan = dma_channel;
+    uam_i8237_need_dma(&f->dev.brick, "dma", &f->dma, UAM_PORT_REQUIRED);
     return &f->dev;
 }
 

@@ -13,14 +13,24 @@ typedef struct dma_ctl {
     bool     flip;           /* byte pointer: the next access is the high byte */
 } dma_ctl;
 
-typedef struct i8237 {
+typedef struct i8237 i8237;
+
+typedef struct dma_chan {   /* a channel's port: the controller and the channel number */
+    i8237   *k;
+    unsigned n;
+} dma_chan;
+
+struct i8237 {
     uam_device dev;          /* controller 1 */
     uam_device dev2;         /* controller 2 (stateless view) */
     uam_device page_view;    /* page registers (stateless view) */
     uam_space *space;
     dma_ctl    c[2];
     uint8_t    page[15];     /* ports 0x81-0x8F */
-} i8237;
+    dma_chan   chan[8];      /* ports "ch<n>" (not 4, the cascade) */
+};
+
+const uam_port_type uam_i8237_port_dma = { .name = "i8237-dma" };
 
 /* page register (port - 0x81) of each channel */
 static const uint8_t page_of[8] = { 0x6, 0x2, 0x0, 0x1, 0xE, 0xA, 0x8, 0x9 };
@@ -186,6 +196,14 @@ unsigned uam_i8237_transfer(uam_device *d, unsigned chan, uint8_t *buf, unsigned
     return done;
 }
 
+static unsigned chan_transfer(void *ctx, uint8_t *buf, unsigned len, bool *tc)
+{
+    dma_chan *ch = ctx;
+    return uam_i8237_transfer(&ch->k->dev, ch->n, buf, len, tc);
+}
+
+static const uam_i8237_port_dma_ops chan_ops = { .transfer = chan_transfer };
+
 /* ---- lifecycle -------------------------------------------------------------- */
 
 static void i8237_reset(uam_brick *brick, uam_reset_kind kind)
@@ -261,6 +279,13 @@ uam_device *uam_i8237_create(uam_machine *m, const char *name, uam_space *space)
     uam_device_init(&k->dev2, &dma2_ops, uam_brick_name(&k->dev.brick));
     uam_device_init(&k->page_view, &page_ops, uam_brick_name(&k->dev.brick));
     k->space = space;
+    for (unsigned n = 0; n < 8; n++) {
+        if (n == 4)
+            continue;
+        char port[4] = { 'c', 'h', (char)('0' + n), 0 };
+        k->chan[n] = (dma_chan){ .k = k, .n = n };
+        uam_i8237_offer_dma(&k->dev.brick, port, &chan_ops, &k->chan[n]);
+    }
     return &k->dev;
 }
 

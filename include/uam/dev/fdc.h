@@ -19,6 +19,8 @@
  * to 2.88 MB formats); seeks and rotation take no time.
  *
  * Line ends (uam/wire.h): output "irq", the controller's INT.
+ * Port ends (uam/port.h): needs "dma", required, of the type "i8237-dma"
+ * (uam/dev/i8237.h): the DMA channel its transfers go through (PC: "dma:ch2").
  */
 #ifndef UAM_DEV_FDC_H
 #define UAM_DEV_FDC_H
@@ -28,10 +30,8 @@
 #include "uam/machine.h"
 #include "uam/signal.h"
 
-/* A controller in m doing its transfers on `dma`'s channel dma_channel (an i8237, required);
- * NULL with the reason logged. */
-uam_device *uam_fdc_create(uam_machine *m, const char *name, uam_device *dma,
-                           unsigned dma_channel);
+/* A controller in m; NULL with the reason logged. */
+uam_device *uam_fdc_create(uam_machine *m, const char *name);
 uam_device *uam_fdc_regs(uam_device *fdc);   /* the device itself */
 uam_device *uam_fdc_dir(uam_device *fdc);
 /* Insert a disk image (512-byte sectors) in drive 0 or 1; NULL ejects it.
