@@ -36,9 +36,13 @@
  * windows.
  *
  * Interrupts: a function raises INTx with uam_pci_set_intx. The pin is
- * swizzled at each bridge ((pin + device) mod 4) and the result goes to the
- * board's router as (root-bus device, pin 0-3 = INTA-INTD), wired-OR over
- * every function sharing it. MSI (uam_pci_msi_init) and MSI-X
+ * swizzled at each bridge ((pin + device) mod 4). Without a router the bus
+ * drives its four lines, the line ends (uam/wire.h) "inta" .. "intd" of the bus
+ * device: root-bus device S's pin P (0 = INTA) is on line (S + P) mod 4, the
+ * standard swizzle, wired-OR over every function on it. A chipset that routes
+ * by its own rules sets a router (uam_pci_set_intx_router), which takes
+ * (root-bus device, pin 0-3 = INTA-INTD), wired-OR over every function sharing
+ * it, in place of the lines. MSI (uam_pci_msi_init) and MSI-X
  * (uam_pci_msix_init) messages go to the bus's MSI sink, the platform's
  * interrupt-message decoder, or are written to memory when there is none;
  * either one, when enabled, takes over from INTx.

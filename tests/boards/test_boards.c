@@ -93,20 +93,22 @@ static bool opt_on(const uam_board_config *cfg, const char *key)
     return v && strcmp(v, "0") != 0;
 }
 
-/* An ISA IRQ other than 0: to the 8259 and to the I/O APIC pin of the same number. */
-static void isa_sink(void *ctx, unsigned irq, int level)
+/* An ISA IRQ other than 0 from output `from`: a fan-out "isa<irq>" to the 8259 and to
+ * x86_64-ref's wired-OR in front of the I/O APIC pin of the same number. */
+static uam_status isa_line(uam_machine *m, uam_line *from, unsigned irq)
 {
-    x86_test *t = ctx;
-    uam_i8259_input(t->pic, irq, level);
-    uam_ioapic_input(t->ioapic, irq, level);
-}
-
-static void smi_all(void *ctx, unsigned input, int level)
-{
-    (void)input;
-    uam_machine *m = ctx;
-    for (unsigned i = 0; i < uam_machine_ncpus(m); i++)
-        uam_cpu_irq_sink(uam_machine_hart(m, i), UAM_X86_IRQ_SMI, level);
+    char name[16], pic[16], gsi[16];
+    snprintf(name, sizeof(name), "isa%u", irq);
+    snprintf(pic, sizeof(pic), "in%u", irq);
+    snprintf(gsi, sizeof(gsi), "gsi%u", irq);
+    uam_brick *fan = uam_wire_fanout(m, name);
+    uam_status st;
+    if (!fan)
+        return UAM_ERR_INVALID;
+    if ((st = uam_wire(from, uam_line_of(fan, "in"))) != UAM_OK
+        || (st = uam_wire(uam_line_of(fan, "out"), uam_line_of(uam_machine_find(m, "pic"), pic))) != UAM_OK)
+        return st;
+    return uam_wire(uam_line_of(fan, "out"), uam_line_of(uam_machine_find(m, gsi), "in"));
 }
 
 static void x86_test_fini(uam_machine *m)
@@ -173,8 +175,8 @@ static uam_status add_storage(x86_test *t, const uam_board_config *cfg, uam_pci_
             (t->ide[1] && (st = uam_ide_attach(ide, 0, 1, t->ide[1], false)) != UAM_OK) ||
             (t->ide[2] && (st = uam_ide_attach(ide, 1, 0, t->ide[2], true)) != UAM_OK))
             return st;
-        if ((st = uam_connect(ide, uam_ide_irq_line(ide, 0), isa_sink, t, 14)) != UAM_OK ||
-            (st = uam_connect(ide, uam_ide_irq_line(ide, 1), isa_sink, t, 15)) != UAM_OK)
+        if ((st = isa_line(m, uam_line_of(&ide->brick, "irq0"), 14)) != UAM_OK ||
+            (st = isa_line(m, uam_line_of(&ide->brick, "irq1"), 15)) != UAM_OK)
             return st;
     }
     static const char *const fd_keys[2] = { "floppy", "floppyb" };
@@ -192,7 +194,7 @@ static uam_status add_storage(x86_test *t, const uam_board_config *cfg, uam_pci_
                 uam_log(UAM_LOG_ERROR, "x86_64-test", "%s: not a floppy image size", fd_keys[i]);
                 return st;
             }
-        if ((st = uam_connect(fdc, uam_fdc_irq_line(fdc), isa_sink, t, 6)) != UAM_OK)
+        if ((st = isa_line(m, uam_line_of(&fdc->brick, "irq"), 6)) != UAM_OK)
             return st;
     }
     return UAM_OK;
@@ -235,7 +237,7 @@ static uam_status add_display(x86_test *t, const uam_board_config *cfg, uam_pci_
     if (opt_on(cfg, "lpt")) {
         uam_device *lpt = uam_lpt_create(m, "lpt1", cfg->console);
         if ((st = made(lpt)) != UAM_OK || (st = map_io(m, "lpt1", 0x378, 3, lpt)) != UAM_OK ||
-            (st = uam_connect(lpt, uam_lpt_irq_line(lpt), isa_sink, t, 7)) != UAM_OK)
+            (st = isa_line(m, uam_line_of(&lpt->brick, "irq"), 7)) != UAM_OK)
             return st;
     }
     return UAM_OK;
@@ -265,10 +267,19 @@ static uam_status x86_test_build(uam_world *w, const uam_board_config *cfg)
         return UAM_ERR_INVALID;
     }
 
+    /* the SMI port to every processor's SMI#: a fan-out into x86_64-ref's wired-OR
+     * "smi<i>" in front of each */
     uam_device *smip = uam_smi_port_create(m, "smi-port");
+    uam_brick *smi_all = uam_wire_fanout(m, "smi-all");
     if ((st = made(smip)) != UAM_OK || (st = map_io(m, "smi-port", 0xB2, 1, smip)) != UAM_OK ||
-        (st = uam_connect(smip, uam_smi_port_line(smip), smi_all, m, 0)) != UAM_OK)
-        return st;
+        !smi_all || (st = uam_wire_named(m, "smi-port:smi", "smi-all:in")) != UAM_OK)
+        return st ? st : UAM_ERR_INVALID;
+    for (unsigned i = 0; i < uam_machine_ncpus(m); i++) {
+        char smi[24];
+        snprintf(smi, sizeof(smi), "smi%u:in", i);
+        if ((st = uam_wire_named(m, "smi-all:out", smi)) != UAM_OK)
+            return st;
+    }
 
     if ((st = add_storage(t, cfg, pci, dma)) != UAM_OK || (st = add_display(t, cfg, pci)) != UAM_OK)
         return st;

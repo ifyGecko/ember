@@ -317,14 +317,19 @@ static void test_stock_board(void)
         uam_world_free(w);
         return;
     }
-    unsigned n = 0, devices = 0;
+    unsigned n = 0, devices = 0, wires = 0;
     for (uam_brick *b = uam_machine_next(m, NULL); b; b = uam_machine_next(m, b)) {
         n++;
         devices += uam_brick_device(b) != NULL;
+        wires += uam_brick_kind(b) == UAM_KIND_WIRE;
         CHECK(uam_machine_find(m, uam_brick_name(b)) == b, "%s found", uam_brick_name(b));
     }
-    /* hart0, its space "bus", the clock, hart0's MSRs ("hart0.msr") and the devices */
-    CHECK(n == devices + 4 && devices > 10, "x86_64-ref: %u bricks, %u devices", n, devices);
+    /* hart0, its space "bus", the clock, hart0's MSRs ("hart0.msr"), the machine's resets
+     * ("reset"), the devices and the wire bricks (an OR per I/O APIC pin among them) */
+    CHECK(n == devices + wires + 5 && devices > 10 && wires > 24,
+          "x86_64-ref: %u bricks, %u devices, %u wires", n, devices, wires);
+    CHECK(uam_brick_kind(uam_machine_find(m, "reset")) == UAM_KIND_MACHINE,
+          "x86_64-ref's machine resets");
     CHECK(uam_brick_kind(uam_machine_find(m, "hart0.msr")) == UAM_KIND_SPACE,
           "x86_64-ref's processor has its msr space");
     CHECK(uam_brick_device(uam_machine_find(m, "com1")) != NULL, "x86_64-ref has com1");

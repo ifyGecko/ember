@@ -44,6 +44,7 @@
 #include "uam/isa/x86.h"
 #include "uam/loader.h"
 #include "uam/signal.h"
+#include "uam/snapshot.h"
 
 static int n_checks, n_failed;
 
@@ -1181,6 +1182,56 @@ static void test_pci(void)
     CHECK(!uam_pci_msix_access(&x, 0, 0x100, 4, false, &v), "other offsets go to the model");
 
     uam_pci_func_fini(&x);
+    tm_free(dm);
+}
+
+/* Without a router the bus drives its lines "inta" .. "intd": device S's pin P on line
+ * (S + P) mod 4, wired-OR over the functions on it, levels kept by a snapshot. */
+static unsigned line_calls;
+static int line_level = -1;
+static void line_sink(void *ctx, unsigned input, int level)
+{
+    (void)ctx; (void)input;
+    line_calls++;
+    line_level = level;
+}
+
+static void test_pci_lines(void)
+{
+    uam_machine *dm = tm_new(&uam_isa_mips32be);
+    uam_pci_bus *pb = uam_pci_bus_create(dm, "pci", uam_machine_space(dm), 0x10000000000ull);
+    uam_pci_func a, b;
+    uam_pci_func_init(&a, "a", 0x1234, 0x0002, 0x01060100, NULL, NULL);
+    uam_pci_func_init(&b, "b", 0x1234, 0x0003, 0x01060100, NULL, NULL);
+    a.cfg[UAM_PCI_INT_PIN] = 1;   /* INTA of device 2: line (2 + 0) mod 4 = INTC */
+    b.cfg[UAM_PCI_INT_PIN] = 3;   /* INTC of device 4: line (4 + 2) mod 4 = INTC */
+    CHECK(uam_pci_register(pb, &a, 2, 0) == UAM_OK && uam_pci_register(pb, &b, 4, 0) == UAM_OK,
+          "register two functions");
+    uam_brick *bus = &uam_pci_bus_device(pb)->brick;
+    static const char *const names[4] = { "inta", "intb", "intc", "intd" };
+    for (unsigned k = 0; k < 4; k++)
+        CHECK(uam_line_of(bus, names[k]) && uam_line_is_out(uam_line_of(bus, names[k])),
+              "the bus publishes %s", names[k]);
+    tm_sealed(dm);
+    uam_line *intc = uam_line_of(bus, "intc"), *intb = uam_line_of(bus, "intb");
+    uam_signal_connect(intc->signal, line_sink, NULL, 0);
+    line_calls = 0;
+
+    uam_pci_set_intx(&a, 1);
+    CHECK(line_level == 1 && line_calls == 1, "device 2's INTA raises INTC");
+    uam_pci_set_intx(&b, 1);
+    EQ64(line_calls, 1, "a second function on INTC leaves it high, no call");
+    uam_pci_set_intx(&a, 0);
+    CHECK(line_level == 1 && line_calls == 1, "INTC stays high while one function drives it");
+    EQ64(intb->signal->level, 0, "INTB untouched");
+
+    uam_snapshot *s = NULL;
+    CHECK(uam_snapshot_take(dm, &s) == UAM_OK, "take a snapshot");
+    uam_pci_set_intx(&b, 0);
+    CHECK(line_level == 0 && line_calls == 2, "the last function lowers INTC");
+    CHECK(s && uam_snapshot_restore(dm, s) == UAM_OK, "restore");
+    EQ64(intc->signal->level, 1, "a restore brings INTC's level back");
+    uam_snapshot_free(s);
     tm_free(dm);
 }
 
@@ -2404,6 +2455,7 @@ int main(void)
     test_region_remap();
     test_cfi_flash();
     test_pci();
+    test_pci_lines();
     test_pci_cam();
     test_pci_msi_mem();
     test_nvme();

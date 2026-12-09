@@ -21,6 +21,7 @@ struct uam_pci_bus {
     uam_pci_func *funcs;
     uam_pci_intx_fn intx;
     void         *intx_ctx;
+    uam_signal    intx_line[4]; /* "inta" .. "intd": the lines without a router */
     uam_pci_msi_fn msi;
     void         *msi_ctx;
 };
@@ -422,6 +423,21 @@ static void intx_route(const uam_pci_func *f, unsigned *slot, unsigned *pin)
     *pin = p;
 }
 
+/* The level of the bus's line k: a wired-OR of the functions whose root-bus device and
+ * pin swizzle onto it. */
+static int intx_line_level(const uam_pci_bus *pb, unsigned k)
+{
+    for (const uam_pci_func *g = pb->funcs; g; g = g->next) {
+        unsigned s, p;
+        if (!g->intx_out)
+            continue;
+        intx_route(g, &s, &p);
+        if (((s + p) & 3) == k)
+            return 1;
+    }
+    return 0;
+}
+
 static void intx_update(uam_pci_func *f)
 {
     uam_pci_bus *pb = f->bus;
@@ -434,9 +450,13 @@ static void intx_update(uam_pci_func *f)
     if (!pb || out == f->intx_out)
         return;
     f->intx_out = out;
-    if (!pb->intx)
-        return;
     unsigned slot, pin;
+    if (!pb->intx) {
+        intx_route(f, &slot, &pin);
+        unsigned k = (slot + pin) & 3;
+        uam_signal_set(&pb->intx_line[k], intx_line_level(pb, k));
+        return;
+    }
     intx_route(f, &slot, &pin);
     bool any = false;                         /* wired-OR with the other functions */
     for (uam_pci_func *g = pb->funcs; g && !any; g = g->next) {
@@ -808,6 +828,8 @@ static void bus_reset(uam_brick *brick, uam_reset_kind kind)
         uam_pci_update_bars(f);
         intx_update(f);
     }
+    for (unsigned k = 0; k < 4 && !pb->intx; k++)
+        uam_signal_set(&pb->intx_line[k], 0);
 }
 
 static void bus_save(uam_brick *brick, uam_state_writer *w)
@@ -842,6 +864,9 @@ static void bus_restore(uam_brick *brick, uam_state_reader *r)
             uam_state_get_bytes(r, f->msix->pba, (f->msix->n + 63) / 64 * 8ull);
         }
     }
+    /* The lines' levels follow the functions' (their receivers restored their inputs). */
+    for (unsigned k = 0; k < 4; k++)
+        pb->intx_line[k].level = pb->intx ? 0 : intx_line_level(pb, k);
     update_all(pb);
 }
 
@@ -866,6 +891,11 @@ uam_pci_bus *uam_pci_bus_create(uam_machine *m, const char *name, uam_space *sys
     uam_device_init(&pb->ecam, &ecam_ops, uam_brick_name(&pb->cam.brick));
     pb->sys = sys;
     pb->io_base = io_base;
+    static const char *const names[4] = { "inta", "intb", "intc", "intd" };
+    for (unsigned k = 0; k < 4; k++) {
+        uam_signal_init(&pb->intx_line[k]);
+        uam_line_out(&pb->cam.brick, names[k], &pb->intx_line[k]);
+    }
     return pb;
 }
 

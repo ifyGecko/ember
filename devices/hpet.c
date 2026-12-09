@@ -6,6 +6,7 @@
  * a periodic comparator then advances by its period. Level-triggered
  * interrupts hold their line until software clears the timer's status bit.
  */
+#include <stdio.h>
 #include <stdlib.h>
 
 #include "uam/dev/clock.h"
@@ -20,6 +21,8 @@ enum {
 };
 #define TN_ROUTE_SHIFT 9
 #define TN_RW_MASK (TN_LEVEL | TN_INT_ENB | TN_PERIODIC | TN_VAL_SET | TN_32BIT | (0x1Fu << TN_ROUTE_SHIFT))
+
+#define HPET_ROUTES 32u   /* the route field's values */
 
 typedef struct hpet_timer {
     uint64_t  config, cmp, period;
@@ -38,9 +41,9 @@ typedef struct hpet {
     uint64_t   counter_base;   /* counter value at counter_start (while enabled) or frozen */
     uint64_t   counter_start;  /* device cycle the counter last started */
     hpet_timer tm[UAM_HPET_TIMERS];
-    uam_signal_sink route, legacy;
-    void      *route_ctx, *legacy_ctx;
-    uint32_t   route_cap;
+    uam_signal route[HPET_ROUTES];   /* "route<n>": I/O APIC pin n */
+    uam_signal legacy[2];            /* "legacy-irq0", "legacy-irq8" */
+    uint32_t   route_cap;            /* the routes wired (bit n: route<n>), found at sealing */
     uint16_t   vendor;         /* VENDOR_ID field of the capabilities register */
 } hpet;
 
@@ -72,22 +75,32 @@ static int timer_line(hpet *h, unsigned i, bool *legacy)
     return (int)((h->tm[i].config >> TN_ROUTE_SHIFT) & 0x1F);
 }
 
+/* The output a timer drives on `line`: a route (an I/O APIC pin), or with legacy
+ * replacement IRQ 0 or 8. */
+static uam_signal *out_of(hpet *h, int line, bool legacy)
+{
+    if (legacy)
+        return &h->legacy[line ? 1 : 0];
+    return line >= 0 && (unsigned)line < HPET_ROUTES ? &h->route[line] : NULL;
+}
+
 static void drive(hpet *h, unsigned i, bool level)
 {
     hpet_timer *t = &h->tm[i];
     bool legacy;
     int line = timer_line(h, i, &legacy);
     if (t->level_out && (line != t->line || legacy != t->line_legacy || !level)) {
-        uam_signal_sink os = t->line_legacy ? h->legacy : h->route;
-        if (os)
-            os(t->line_legacy ? h->legacy_ctx : h->route_ctx, (unsigned)t->line, 0);
+        uam_signal *o = out_of(h, t->line, t->line_legacy);
+        if (o)
+            uam_signal_set(o, 0);
         t->level_out = false;
     }
     t->line = line;
     t->line_legacy = legacy;
-    uam_signal_sink sink = legacy ? h->legacy : h->route;
-    if (level && !t->level_out && sink) {
-        sink(legacy ? h->legacy_ctx : h->route_ctx, (unsigned)line, 1);
+    if (level && !t->level_out) {
+        uam_signal *o = out_of(h, line, legacy);
+        if (o)
+            uam_signal_set(o, 1);
         t->level_out = true;
     }
 }
@@ -281,7 +294,16 @@ static void hpet_destroy(uam_brick *brick)
 /* The counter runs on the device's clock: its machine's unless the board set another. */
 static void hpet_seal(uam_brick *brick)
 {
-    from_dev(uam_device_of(brick))->clock = uam_device_clock(uam_device_of(brick));
+    hpet *h = from_dev(uam_device_of(brick));
+    h->clock = uam_device_clock(&h->dev);
+    /* The pins a comparator may be routed to (Tn_INT_ROUTE_CAP): the routes wired. */
+    h->route_cap = 0;
+    for (unsigned n = 0; n < HPET_ROUTES; n++) {
+        char nm[16];
+        snprintf(nm, sizeof(nm), "route%u", n);
+        if (uam_line_npeers(uam_line_of(brick, nm)))
+            h->route_cap |= 1u << n;
+    }
 }
 
 static void hpet_save(uam_brick *brick, uam_state_writer *w)
@@ -322,6 +344,15 @@ static void hpet_restore(uam_brick *brick, uam_state_reader *r)
         t->level_out = uam_state_get_bool(r);
         uam_state_get_timer(r, &t->t);
     }
+    /* The outputs' levels follow the timers' (their receivers restored their own inputs). */
+    for (unsigned n = 0; n < HPET_ROUTES; n++)
+        h->route[n].level = 0;
+    h->legacy[0].level = h->legacy[1].level = 0;
+    for (unsigned i = 0; i < UAM_HPET_TIMERS; i++) {
+        uam_signal *o = h->tm[i].level_out ? out_of(h, h->tm[i].line, h->tm[i].line_legacy) : NULL;
+        if (o)
+            o->level = 1;
+    }
 }
 
 static const uam_device_ops hpet_ops = {
@@ -342,18 +373,14 @@ uam_device *uam_hpet_create(uam_machine *m, const char *name)
         h->tm[i].line = -1;
         uam_timer_init(&h->tm[i].t, timer_fired, &h->tm[i]);
     }
+    for (unsigned n = 0; n < HPET_ROUTES; n++)
+        uam_signal_init(&h->route[n]);
+    uam_signal_init(&h->legacy[0]);
+    uam_signal_init(&h->legacy[1]);
+    uam_line_outs(&h->dev.brick, "route", h->route, HPET_ROUTES);
+    uam_line_out(&h->dev.brick, "legacy-irq0", &h->legacy[0]);
+    uam_line_out(&h->dev.brick, "legacy-irq8", &h->legacy[1]);
     return &h->dev;
-}
-
-void uam_hpet_set_sinks(uam_device *d, uam_signal_sink route, void *route_ctx,
-                        uam_signal_sink legacy, void *legacy_ctx, uint32_t route_cap)
-{
-    hpet *h = from_dev(d);
-    h->route = route;
-    h->route_ctx = route_ctx;
-    h->legacy = legacy;
-    h->legacy_ctx = legacy_ctx;
-    h->route_cap = route_cap;
 }
 
 bool uam_hpet_legacy(uam_device *d) { return (from_dev(d)->gen_conf & CFG_LEGACY) != 0; }
