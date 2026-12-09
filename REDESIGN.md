@@ -546,12 +546,10 @@ today. What **joins two bricks** is recorded and done at sealing:
 | `uam_space_map_romd(as, dev, base, size, data, len, attrs)` | the same for a ROM a device can switch to its registers | the region is added |
 | `uam_space_set_unmapped(as, dev)` | device, space | the fallback is set |
 | `uam_device_set_clock(dev, clock)` | device, clock | the device's clock is set (default: its machine's) |
-| `uam_connect(dev, line, sink, ctx, input)` | the output line of `dev` and its sink | `uam_signal_connect`, which replays the level |
-| `uam_connect_hart(h, line, sink, ctx, input)` | the same for a line a hart owns (an ISA's timer line) | the same |
+| `uam_wire(out, in)`, `uam_wire_named(m, "brick:line", "brick:line")` | two named line ends (16.4) | `uam_signal_connect` to the input's sink, which replays the level |
 | `uam_machine_add_link_port(m, name, bus, latency)` | machine, bus, latency | the node is bound and attached to the world's hub |
 
-`uam_connect` takes the device whose line it is, which says which machine the join belongs
-to. Inside a device, and between a device and its own parts, `uam_signal_connect` stays: a
+A wire belongs to the machine of its output end. Inside a device, and between a device and its own parts, `uam_signal_connect` stays: a
 join is what a board makes between two bricks.
 
 What is **not** a connection and happens at once: mapping RAM, ROM and aliases (regions
