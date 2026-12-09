@@ -250,14 +250,24 @@ static void power_off(void *ctx) { uam_machine_stop_cb(ctx, 0); }
  * chipset device wires its outputs into these: "irq<n>:in", "gsi<n>:in",
  * "chipset-smi:in", "reset:system". */
 
-/* A wire between the ends at two paths, each written from a format and a number (a path
- * with no number in it is a format with no conversion). */
+/* A name from a pattern and a number: the number in place of the pattern's "%u", if it has
+ * one. */
+static void fill(char *buf, size_t size, const char *pat, unsigned n)
+{
+    const char *p = strstr(pat, "%u");
+    if (p)
+        snprintf(buf, size, "%.*s%u%s", (int)(p - pat), pat, n, p + 2);
+    else
+        snprintf(buf, size, "%s", pat);
+}
+
+/* A wire between the ends at two paths, each a pattern and its number (fill). */
 static uam_status wire(uam_machine *m, const char *out, unsigned o, const char *in, unsigned i)
 {
-    char a[48], c[48];
-    snprintf(a, sizeof(a), out, o);
-    snprintf(c, sizeof(c), in, i);
-    return uam_wire_named(m, a, c);
+    char a[48], b[48];
+    fill(a, sizeof(a), out, o);
+    fill(b, sizeof(b), in, i);
+    return uam_wire_named(m, a, b);
 }
 
 /* A wire brick the board places (NULL: its placing failed, logged). */
@@ -266,11 +276,11 @@ static uam_status placed(const uam_brick *w)
     return w ? UAM_OK : UAM_ERR_INVALID;
 }
 
-/* A wire brick named from a format and a number. */
-static uam_status place(uam_machine *m, bool or, const char *fmt, unsigned n)
+/* A wire brick named from a pattern and its number (fill). */
+static uam_status place(uam_machine *m, bool or, const char *pat, unsigned n)
 {
     char name[24];
-    snprintf(name, sizeof(name), fmt, n);
+    fill(name, sizeof(name), pat, n);
     return placed(or ? uam_wire_or(m, name) : uam_wire_fanout(m, name));
 }
 

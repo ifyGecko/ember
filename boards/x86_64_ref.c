@@ -190,13 +190,23 @@ static uam_status map_msrs(ref_board *b, unsigned i)
 
 static int pic_inta(void *ctx) { return uam_i8259_inta(ctx); }
 
-/* A wire between the ends at two paths, each written from a format and a number (a path
- * with no number in it is a format with no conversion). */
+/* A name from a pattern and a number: the number in place of the pattern's "%u", if it has
+ * one. */
+static void fill(char *buf, size_t size, const char *pat, unsigned n)
+{
+    const char *p = strstr(pat, "%u");
+    if (p)
+        snprintf(buf, size, "%.*s%u%s", (int)(p - pat), pat, n, p + 2);
+    else
+        snprintf(buf, size, "%s", pat);
+}
+
+/* A wire between the ends at two paths, each a pattern and its number (fill). */
 static uam_status wire(uam_machine *m, const char *out, unsigned o, const char *in, unsigned i)
 {
     char a[48], b[48];
-    snprintf(a, sizeof(a), out, o);
-    snprintf(b, sizeof(b), in, i);
+    fill(a, sizeof(a), out, o);
+    fill(b, sizeof(b), in, i);
     return uam_wire_named(m, a, b);
 }
 
