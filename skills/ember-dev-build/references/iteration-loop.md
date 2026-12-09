@@ -128,7 +128,7 @@ trace and probe, and when to use which):
 | `[warn] chardev: console input: N byte(s) never sent, waiting for '...'` | scripted console input whose prompt never came |
 | `irq: entered handler at .. from pc=.. lines=0x.. icount=N`, `reset: system icount=N` | `--trace exc`: interrupt entries (the lines pending), device-requested resets |
 | `mmio: r\|w SIZE 0xADDR dev+0xOFF = 0xVAL pc=.. icount=N` | `--trace mmio`: every access a device served (x86 ports at `0x10000000000 + port`) |
-| `irq-in: cpuN line L = 0\|1 icount=..`; `irq-in: cpuN line L: R rises, F falls, level V at the stop`; `irq-in: at the stop cpuN has an interrupt pending and enabled ...` | `--trace irq`: a processor's interrupt inputs |
+| `irq-in: OUT -> IN = 0\|1 icount=..` (a wire, both ends by path: `plic:ctx0 -> hart0:mei`); `irq-in: hart0:mei = 0\|1 ..` (a hart input no wire changed); `irq-in: PATH: R rises, F falls, level V at the stop`; `irq-in: at the stop hart0 has an interrupt pending and enabled ...` | `--trace irq`: every wire, and the harts' interrupt inputs |
 | `sysreg: first read 0xID = 0xVAL pc=..`, `sysreg: first write 0xID <- 0xVAL pc=..`, `sysreg:   0xID: R reads, W writes` | `--trace sysreg`: system registers (ids as `uam/isa/<arch>.h` numbers them); a faulting access says so |
 | `console: icount=N pc=.. "text"` | `--trace console`: each console line and where in the run it was printed |
 | `mmio:   0xADDR dev+0xOFF: R reads (always\|last 0xV), W writes (last 0xV), first pc=..`; `mmio: most accessed: ..` | `--trace mmio` / `mmio-summary`, at the stop: each device register the firmware used; "always" on a hot register is what a polling loop keeps getting |

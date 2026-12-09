@@ -7,6 +7,7 @@
 #include "uam/cpu.h"
 #include "uam/isa.h"
 #include "uam/link.h"
+#include "uam/wire.h"
 
 #include "trace.h"
 
@@ -176,34 +177,92 @@ static void on_sysreg(void *ctx, uam_cpu *cpu, uint32_t id, bool write, uint64_t
     fputc('\n', t->out);
 }
 
-/* ---- interrupt inputs --------------------------------------------------------- */
+/* ---- interrupt inputs and wires --------------------------------------------------
+ *
+ * A hart's interrupt inputs are seen at the hart (the processor observer), whatever drives
+ * them: a wire, a board's own sink, a tool. Every other line is seen on the wire that
+ * carries it: while this trace is on, the machine taps its wires (wire.h); off, the wires
+ * are plain signals again. A hart input a wire changes is printed once, as the wire.
+ */
 
-static void on_irq_input(void *ctx, uam_cpu *cpu, unsigned line, int level)
+static rt_irq_line *irq_slot(rtrace *t, const uam_line *in, unsigned cpu, unsigned line)
 {
-    rtrace *t = ctx;
-    uam_origin o;
-    bool ok;
-    if (!in_window(t, &ok, &o))
-        return;
-    rt_irq_line *l = NULL;
     for (uint32_t i = 0; i < t->n_irq; i++)
-        if (t->irq[i].cpu == cpu->hartid && t->irq[i].line == line)
-            l = &t->irq[i];
-    if (!l && t->n_irq < UAM_ARRAY_LEN(t->irq)) {
-        l = &t->irq[t->n_irq++];
-        *l = (rt_irq_line){ .cpu = cpu->hartid, .line = line };
-    }
+        if (in ? t->irq[i].in == in : !t->irq[i].in && t->irq[i].cpu == cpu && t->irq[i].line == line)
+            return &t->irq[i];
+    if (t->n_irq == UAM_ARRAY_LEN(t->irq))
+        return NULL;
+    rt_irq_line *l = &t->irq[t->n_irq++];
+    *l = (rt_irq_line){ .in = in, .cpu = cpu, .line = line };
+    return l;
+}
+
+static void irq_count(rtrace *t, const uam_line *in, unsigned cpu, unsigned line, int level)
+{
+    rt_irq_line *l = irq_slot(t, in, cpu, line);
     if (l) {
         if (level) l->rises++; else l->falls++;
         l->level = level;
     } else {
         t->irq_dropped++;
     }
-    fprintf(t->out, "irq-in: cpu%u line %u = %d", cpu->hartid, line, level);
+}
+
+/* An input's path; a hart input number its ISA publishes no end for: "hart0:#N". */
+static const char *irq_path(const rtrace *t, const rt_irq_line *l, char *buf, size_t n)
+{
+    if (l->in)
+        return uam_line_path(l->in, buf, n);
+    snprintf(buf, n, "%s:#%u", uam_brick_name(uam_hart_brick(uam_machine_hart(t->m, l->cpu))),
+             l->line);
+    return buf;
+}
+
+static void irq_origin(rtrace *t, bool ok, const uam_origin *o)
+{
     if (ok)
-        fprintf(t->out, " icount=%llu (cpu%u at pc=0x%llx)", (unsigned long long)o.icount, o.cpu,
-                (unsigned long long)o.pc);
+        fprintf(t->out, " icount=%llu (cpu%u at pc=0x%llx)", (unsigned long long)o->icount, o->cpu,
+                (unsigned long long)o->pc);
     fputc('\n', t->out);
+}
+
+static void on_irq_input(void *ctx, uam_cpu *cpu, unsigned line, int level)
+{
+    rtrace *t = ctx;
+    uam_origin o;
+    bool ok;
+    const uam_line *in = uam_brick_input_line(uam_cpu_brick(cpu), line);
+    const bool printed = in && in == t->wired_in;
+    t->wired_in = NULL;
+    if (!in_window(t, &ok, &o))
+        return;
+    irq_count(t, in, cpu->hartid, line, level);
+    if (printed)
+        return;
+    char path[200];
+    rt_irq_line l = { .in = in, .cpu = cpu->hartid, .line = line };
+    fprintf(t->out, "irq-in: %s = %d", irq_path(t, &l, path, sizeof(path)), level);
+    irq_origin(t, ok, &o);
+}
+
+static void on_wire(void *ctx, const uam_line *out, const uam_line *in, int level)
+{
+    rtrace *t = ctx;
+    uam_origin o;
+    bool ok;
+    const bool hart = uam_brick_kind(uam_line_brick(in)) == UAM_KIND_HART;
+    /* The hart's observer counts it, next, if the change reaches the hart. */
+    t->wired_in = hart && !uam_line_driven(in) ? in : NULL;
+    if (!in_window(t, &ok, &o))
+        return;
+    if (!hart)
+        irq_count(t, in, 0, 0, level);
+    char a[200], b[200];
+    fprintf(t->out, "irq-in: %s -> %s = %d", uam_line_path(out, a, sizeof(a)),
+            uam_line_path(in, b, sizeof(b)), level);
+    if (uam_line_driven(in))
+        fputs(" (held high by a tool)", t->out);
+    irq_origin(t, ok, &o);
 }
 
 /* ---- exceptions and interrupt entries ------------------------------------------- */
@@ -364,6 +423,8 @@ void rtrace_attach(rtrace *t, uam_machine *m, uam_chardev *console, FILE *out)
         if (t->flags & RT_DMA)
             sp->dma_id = uam_space_add_dma_observer(sp->space, on_dma, sp);
     }
+    t->line_obs_id = (t->flags & RT_IRQ) ? uam_machine_add_line_observer(m, on_wire, t) : -1;
+    t->wired_in = NULL;
     if (t->flags & (RT_SYSREG | RT_SYSREG_ALL | RT_IRQ | RT_EXC_SUM)) {
         t->obs = (uam_cpu_observer){
             .sysreg = (t->flags & (RT_SYSREG | RT_SYSREG_ALL)) ? on_sysreg : NULL,
@@ -505,19 +566,21 @@ void rtrace_finish(rtrace *t)
         free(list);
     }
     if (t->flags & RT_IRQ) {
+        char path[200];
         for (uint32_t i = 0; i < t->n_irq; i++)
-            fprintf(t->out, "irq-in: cpu%u line %u: %llu rises, %llu falls, level %d at the stop\n",
-                    t->irq[i].cpu, t->irq[i].line, (unsigned long long)t->irq[i].rises,
+            fprintf(t->out, "irq-in: %s: %llu rises, %llu falls, level %d at the stop\n",
+                    irq_path(t, &t->irq[i], path, sizeof(path)), (unsigned long long)t->irq[i].rises,
                     (unsigned long long)t->irq[i].falls, t->irq[i].level);
         if (t->irq_dropped)
             fprintf(t->out, "irq-in: %llu changes on lines beyond the first %u not counted\n",
                     (unsigned long long)t->irq_dropped, (unsigned)UAM_ARRAY_LEN(t->irq));
         if (!t->n_irq)
-            fprintf(t->out, "irq-in: no interrupt input line of a processor changed level\n");
+            fprintf(t->out, "irq-in: no hart input and no wire changed level\n");
         for (unsigned c = 0; c < uam_machine_ncpus(m); c++) {
             uam_cpu *cpu = uam_machine_cpu(m, c);
             if (cpu->isa->irq_wakeup && cpu->isa->irq_wakeup(cpu))
-                fprintf(t->out, "irq-in: at the stop cpu%u has an interrupt pending and enabled%s\n", c,
+                fprintf(t->out, "irq-in: at the stop %s has an interrupt pending and enabled%s\n",
+                        uam_brick_name(uam_cpu_brick(cpu)),
                         uam_hart_waiting(uam_cpu_hart(cpu)) ? " (waiting: it wakes)" : " (it is taken at the next instruction "
                         "boundary unless interrupts are globally off)");
         }
@@ -558,6 +621,9 @@ void rtrace_detach(rtrace *t)
     t->n_spaces = 0;
     if (t->flags & (RT_SYSREG | RT_SYSREG_ALL | RT_IRQ | RT_EXC_SUM))
         uam_machine_remove_cpu_observer(t->m, t->obs_id);
+    if (t->line_obs_id >= 0)
+        uam_machine_remove_line_observer(t->m, t->line_obs_id);
+    t->line_obs_id = -1;
     if ((t->flags & RT_CONSOLE) && t->console)
         uam_chardev_set_tap(t->console, NULL, NULL);
     t->m = NULL;

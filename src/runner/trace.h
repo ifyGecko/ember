@@ -17,7 +17,7 @@ enum {
     RT_MMIO       = 1u << 0,   /* every access a device serves */
     RT_SYSREG     = 1u << 1,   /* the first read and write of each system register, and failures */
     RT_SYSREG_ALL = 1u << 2,   /* every system register access */
-    RT_IRQ        = 1u << 3,   /* interrupt input lines of the processors */
+    RT_IRQ        = 1u << 3,   /* the harts' interrupt inputs, and every wire's changes */
     RT_CONSOLE    = 1u << 4,   /* console output lines, stamped */
     RT_MMIO_SUM   = 1u << 5,   /* a per-register summary of device accesses at the stop */
     RT_EXC_SUM    = 1u << 6,   /* exceptions and interrupt entries counted, summed at the stop */
@@ -59,7 +59,10 @@ typedef struct rt_exc {
 } rt_exc;
 #define RT_EXC_IRQ 0xffu
 
+/* An input whose level changed: a hart's (in NULL: an input number its ISA publishes no end
+ * for), or the input end a wire runs to. */
 typedef struct rt_irq_line {
+    const struct uam_line *in;
     unsigned cpu, line;
     uint64_t rises, falls;
     int      level;
@@ -84,6 +87,9 @@ typedef struct rtrace {
     rt_space         *spaces;             /* one per space of the machine, in its order */
     unsigned          n_spaces;
     int               obs_id;             /* the subscriptions rtrace_attach made */
+    int               line_obs_id;        /* RT_IRQ: the wires' observer (-1: none) */
+    const struct uam_line *wired_in;      /* a hart input a wire is changing (printed by
+                                           * the wire's observer, counted by the hart's) */
     rt_sysreg         sr[RT_SYSREG_SLOTS];
     uint32_t          n_sr;
     uint64_t          sr_dropped;         /* accesses to registers the table had no room for */
@@ -93,7 +99,7 @@ typedef struct rtrace {
     rt_exc            exc[RT_EXC_SLOTS];
     uint32_t          n_exc;
     uint64_t          exc_dropped;
-    rt_irq_line       irq[64];
+    rt_irq_line       irq[128];
     uint32_t          n_irq;
     uint64_t          irq_dropped;        /* changes on lines the table had no room for */
     char              line[200];          /* RT_CONSOLE: the line being printed */

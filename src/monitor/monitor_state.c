@@ -1,6 +1,6 @@
 /*
  * monitor_state.c - The monitor's commands on the machine as a whole: snapshots, reset,
- * devices, heaps, interrupt lines, a processor's whole state.
+ * devices, heaps, line ends and interrupt inputs, a processor's whole state.
  *
  * Snapshots (uam/snapshot.h) are kept in memory by name, and can be written to and read
  * from files. Restoring one (or resetting) also brings back a run that had ended under
@@ -15,10 +15,10 @@
 
 #include "uam/heap.h"
 #include "uam/snapshot.h"
+#include "uam/wire.h"
 #include "monitor_int.h"
 
 #define MAX_SNAPS 32u
-#define MAX_IRQ   64u
 
 typedef struct mon_snap {
     char         *name;
@@ -29,9 +29,6 @@ struct mon_state {
     uam_monitor *mon;
     uam_machine *m;
     mon_snap     snap[MAX_SNAPS];
-    /* "irq LINE LEVEL": what the monitor drove, per processor */
-    struct { unsigned cpu, line; int level; } irq[MAX_IRQ];
-    unsigned     n_irq;
 };
 
 static mon_state *S(uam_monitor *mon) { return *mon_state_slot(mon); }
@@ -429,37 +426,104 @@ static void cmd_heap(uam_monitor_call *c, void *ctx)
     }
 }
 
-/* ---- interrupt lines ------------------------------------------------------------------ */
+/* ---- line ends -------------------------------------------------------------------- */
 
+/* One end: "PATH in|out LEVEL", then what it is wired to ("-> a, b" from an output, "<- a"
+ * into an input), and "held" where the monitor holds the input high. */
+static void put_end(uam_monitor_call *c, const uam_line *l)
+{
+    char path[200], peer[200];
+    char text[1024];
+    const bool out = uam_line_is_out(l);
+    int n = snprintf(text, sizeof(text), "%s %s %d", uam_line_path(l, path, sizeof(path)),
+                     out ? "out" : "in", uam_line_level(l));
+    for (unsigned i = 0, np = uam_line_npeers(l); i < np && n > 0 && (size_t)n < sizeof(text); i++)
+        n += snprintf(text + n, sizeof(text) - (size_t)n, "%s%s", i ? ", " : out ? " -> " : " <- ",
+                      uam_line_path(uam_line_peer(l, i), peer, sizeof(peer)));
+    if (uam_line_driven(l) && n > 0 && (size_t)n < sizeof(text))
+        snprintf(text + n, sizeof(text) - (size_t)n, " (held by irq)");
+    uam_monitor_print(c, "%s", text);
+}
+
+static void cmd_lines(uam_monitor_call *c, void *ctx)
+{
+    mon_state *st = S(ctx);
+    if (uam_monitor_argc(c) > 2) {
+        uam_monitor_fail(c, "lines [[MACHINE/]BRICK]");
+        return;
+    }
+    uam_brick *only = NULL;
+    if (uam_monitor_argc(c) == 2 && !(only = find_brick(c, st->m, "lines", uam_monitor_arg(c, 1))))
+        return;
+    for (uam_brick *b = only ? only : uam_machine_next(st->m, NULL); b;
+         b = only ? NULL : uam_machine_next(st->m, b))
+        for (unsigned i = 0; i < uam_brick_nlines(b); i++)
+            put_end(c, uam_brick_line_at(b, i));
+    if (only && !uam_brick_nlines(only))
+        uam_monitor_print(c, "(%s has no line ends)", uam_monitor_arg(c, 1));
+}
+
+/* The end a command names: [MACHINE/]BRICK:LINE. NULL, the reason given, if none. */
+static uam_line *find_end(uam_monitor_call *c, uam_machine *m, const char *cmd, const char *path)
+{
+    const char *colon = strrchr(path, ':');
+    if (!colon || colon == path || !colon[1]) {
+        uam_monitor_fail(c, "%s: '%s' is no line (BRICK:LINE; lines lists them)", cmd, path);
+        return NULL;
+    }
+    char brick[160];
+    if ((size_t)(colon - path) >= sizeof(brick)) {
+        uam_monitor_fail(c, "%s: no brick '%.*s'", cmd, (int)(colon - path), path);
+        return NULL;
+    }
+    memcpy(brick, path, (size_t)(colon - path));
+    brick[colon - path] = 0;
+    uam_brick *b = find_brick(c, m, cmd, brick);
+    for (unsigned i = 0; b && i < uam_brick_nlines(b); i++)
+        if (!strcmp(uam_line_name(uam_brick_line_at(b, i)), colon + 1))
+            return uam_brick_line_at(b, i);
+    if (b)
+        uam_monitor_fail(c, "%s: %s has no line '%s' (lines %s lists them)", cmd, brick, colon + 1,
+                         brick);
+    return NULL;
+}
+
+/* "irq PATH 0|1": the monitor's own driver on an input, ORed with the wires into it (1
+ * holds it high, 0 hands it back to them). "irq": the inputs it holds. */
 static void cmd_irq(uam_monitor_call *c, void *ctx)
 {
     mon_state *st = S(ctx);
-    unsigned cpu = uam_monitor_cpu_index(c);
     if (uam_monitor_argc(c) == 1) {
-        for (unsigned i = 0; i < st->n_irq; i++)
-            uam_monitor_print(c, "cpu %u line %u level %d", st->irq[i].cpu, st->irq[i].line,
-                              st->irq[i].level);
+        char path[200];
+        for (uam_brick *b = uam_machine_next(st->m, NULL); b; b = uam_machine_next(st->m, b))
+            for (unsigned i = 0; i < uam_brick_nlines(b); i++)
+                if (uam_line_driven(uam_brick_line_at(b, i)))
+                    uam_monitor_print(c, "%s", uam_line_path(uam_brick_line_at(b, i), path,
+                                                             sizeof(path)));
         return;
     }
-    char *end;
-    const char *lt = uam_monitor_arg(c, 1), *vt = uam_monitor_arg(c, 2);
-    unsigned long line = strtoul(lt, &end, 0);
-    if (uam_monitor_argc(c) != 3 || end == lt || *end || line > 1023 || !vt
-        || (strcmp(vt, "0") && strcmp(vt, "1"))) {
-        uam_monitor_fail(c, "irq [LINE 0|1]");
+    const char *vt = uam_monitor_arg(c, 2);
+    if (uam_monitor_argc(c) != 3 || (strcmp(vt, "0") && strcmp(vt, "1"))) {
+        uam_monitor_fail(c, "irq [[MACHINE/]BRICK:LINE 0|1]");
         return;
     }
-    int level = vt[0] == '1';
-    uam_cpu_irq_sink(uam_cpu_hart(uam_monitor_cpu(c)), (unsigned)line, level);
-    unsigned k = 0;
-    while (k < st->n_irq && !(st->irq[k].cpu == cpu && st->irq[k].line == line))
-        k++;
-    if (k == st->n_irq && k < MAX_IRQ)
-        st->n_irq++;
-    if (k < MAX_IRQ)
-        st->irq[k].cpu = cpu, st->irq[k].line = (unsigned)line, st->irq[k].level = level;
-    uam_monitor_field(c, "line", "%lu", line);
-    uam_monitor_field(c, "level", "%d", level);
+    uam_line *l = find_end(c, st->m, "irq", uam_monitor_arg(c, 1));
+    if (!l)
+        return;
+    if (uam_line_is_out(l)) {
+        uam_monitor_fail(c, "irq: %s is an output (its brick drives it); drive the input it is "
+                         "wired to", uam_monitor_arg(c, 1));
+        return;
+    }
+    if (uam_line_drive(l, vt[0] == '1') != UAM_OK) {
+        uam_monitor_fail(c, "irq: %s takes many wires, each a driver of its own; drive the input "
+                         "of one of them", uam_monitor_arg(c, 1));
+        return;
+    }
+    char path[200];
+    uam_monitor_field(c, "line", "%s", uam_line_path(l, path, sizeof(path)));
+    uam_monitor_field(c, "held", "%d", uam_line_driven(l));
+    uam_monitor_field(c, "level", "%d", uam_line_level(l));
 }
 
 /* ---- a processor's whole state (the ISA's own dump, as -d prints it) ------------------- */
@@ -514,8 +578,10 @@ uam_status mon_add_state_commands(uam_monitor *mon)
           0 },
         { "dev", "[MACHINE/]NAME", "one device: its regions, and what state it is in", cmd_dev, 0 },
         { "heap", "[ADDR]", "the board's guarded heaps; with ADDR, the block it lies in", cmd_heap, 0 },
-        { "irq", "[LINE 0|1]", "drive an interrupt input line of the processor (cpu N)", cmd_irq,
-          UAM_MONITOR_CHANGES },
+        { "lines", "[[MACHINE/]BRICK]", "line ends (a brick's, or every one): level, and what "
+          "each is wired to", cmd_lines, 0 },
+        { "irq", "[[MACHINE/]BRICK:LINE 0|1]", "hold an input high (1) on top of its wires, or "
+          "hand it back to them (0); alone, the inputs held", cmd_irq, UAM_MONITOR_CHANGES },
         { "cpustate", "", "the processor's whole state, system registers too, as -d dumps it",
           cmd_cpustate, 0 },
     };

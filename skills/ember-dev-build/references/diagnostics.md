@@ -102,7 +102,7 @@ instruction that made it (`pc=0x.. icount=N`): decompile that pc.
 | `mmio` | `mmio: r\|w SIZE 0xADDR DEV+0xOFF = 0xVAL pc=.. icount=N` for every access a device serves (MMIO, a ROM device in device mode, unmapped addresses, x86 ports at `0x10000000000 + port`); `(fault)` when it failed; `space=NAME` before `pc=` on a machine of more than one address space (a hart's register spaces count: an x86 board's MSR devices show as `space=hart0.msr`) | the per-register summary (next row) | the register protocol a driver speaks: order, values, which pc |
 | `mmio-summary` | nothing | `mmio:   0xADDR DEV+0xOFF: R reads (always\|last 0xV), W writes (last 0xV), first pc=..` (and `space=NAME` as above) for every register touched, sorted by space and address, then `mmio: most accessed: ...` | the register map the firmware uses (cheap even on a long boot); the register a stalled run polls ("always" on a hot register is the value it keeps getting) |
 | `exc` | `exc: kind=K (NAME) pc=.. cause=.. tval=.. icount=N`; `irq: entered handler at 0xH from pc=0xF lines=0xL icount=N`; `reset: system\|cpu icount=N` | `exc:   NAME cause=.. pc=..: N times, last tval=.., first icount=..` per (kind, cause, pc); `irq:   0xH: N times, last lines=..` per handler | where control went; an exception storm in one line; which interrupts the firmware actually takes and how often |
-| `irq` | `irq-in: cpuN line L = 0\|1 icount=N (cpuM at pc=..)` for every change of a processor's interrupt input | each line's rises and falls and its level; `irq-in: at the stop cpuN has an interrupt pending and enabled ...` | did the device raise its line, did it reach the CPU, is it masked |
+| `irq` | `irq-in: OUT -> IN = 0\|1 icount=N (cpuM at pc=..)` for every change a wire carries, both ends by path (`uart0:irq -> plic:in10`, `plic:ctx0 -> hart0:mei`); `irq-in: hart0:mei = 0\|1 ...` for a change of a hart's input that no wire made (a board's own sink, the monitor's `irq`) | each input's rises and falls and its level (`irq-in: plic:in10: 1 rises, 1 falls, level 0 at the stop`); `irq-in: at the stop hart0 has an interrupt pending and enabled ...` | did the device raise its line, did it reach the interrupt controller and the hart, is it masked |
 | `sysreg` | `sysreg: first read 0xID = 0xV pc=.. icount=N`, `sysreg: first write 0xID <- 0xV pc=..` (the first of each register, and every access that faults: the guest then takes an exception) | `sysreg:   0xID: R reads, W writes, first at pc=..` | which core and implementation registers the firmware relies on (ids as `uam/isa/<arch>.h` numbers them): CPU identity, caches, MMU, timers |
 | `sysreg-all` | every system register access | as `sysreg` | a register whose value sequence matters |
 | `console` | `console: icount=N pc=.. "text"` per line the guest prints | | where in the run a message was printed: aim `--trace-after`, `-n N -d` and `--snapshot-at` at a console line |
@@ -195,8 +195,10 @@ address up first (`nm`, Ghidra). `--backtrace` names its frames from the same sy
   next to it) when one fixed handshake is all there is.
 
 **Deadlock (125) or livelock (128): interrupts.**
-- `-t irq,exc`: does any CPU input line rise (`irq-in:` lines), and at the stop is an
-  interrupt pending and enabled? Are handlers entered (`irq:` summary) and how often?
+- `-t irq,exc`: does the device's line rise (`irq-in: uart0:irq -> plic:in10 = 1`), does
+  the controller's output to the hart follow (`irq-in: plic:ctx0 -> hart0:mei = 1`), and at
+  the stop is an interrupt pending and enabled? Are handlers entered (`irq:` summary) and how
+  often? The monitor's `lines BRICK` shows each end's level and wires at a stop.
 - No line ever rose: the timer or device never asserts, or is not wired: `-t mmio` on the
   timer and the interrupt controller shows what the guest programmed and unmasked.
 - A line rose but no handler entry: masked in the CPU (`-t sysreg` shows the status/mask

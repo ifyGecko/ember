@@ -124,9 +124,9 @@ RE_GUARD = re.compile(r"^(?:\S+: )?guard (\S+) \((stop|fault|log)\): cpu (\d+) p
 RE_AT = re.compile(r" pc=0x([0-9a-f]+) icount=(\d+)(?: cpu=(\d+))?")
 RE_STAMP = re.compile(r"^@\d+(?::cpu\d+)? ")      # --log-stamp
 RE_MMIO = re.compile(r"^mmio: ([rw]) (\d) 0x([0-9a-f]+) (\S+?)(?:\+0x([0-9a-f]+))? = (0x[0-9a-f]+)")
-RE_IRQ_SUM = re.compile(r"^irq-in: cpu(\d+) line (\d+): (\d+) rises, (\d+) falls, level (-?\d+) at the stop")
-RE_IRQ_NONE = re.compile(r"^irq-in: no interrupt input line")
-RE_IRQ_PEND = re.compile(r"^irq-in: at the stop (cpu\d+) has an interrupt pending and enabled(.*)")
+RE_IRQ_SUM = re.compile(r"^irq-in: (\S+): (\d+) rises, (\d+) falls, level (-?\d+) at the stop")
+RE_IRQ_NONE = re.compile(r"^irq-in: no hart input and no wire changed level")
+RE_IRQ_PEND = re.compile(r"^irq-in: at the stop (\S+) has an interrupt pending and enabled(.*)")
 RE_SYSREG_FAULT = re.compile(r"^sysreg: (?:first )?(read|write) (0x[0-9a-f]+) .*system register exception.*?(?: pc=0x([0-9a-f]+))?")
 RE_UNMAPPED_STOP = re.compile(r"^\S+: unmapped (read|write) of (\d+) bytes at 0x([0-9a-f]+)(?:: (0x[0-9a-f]+))?"
                               r"(?: by cpu (\d+) pc 0x([0-9a-f]+) \(icount (\d+)\))?")
@@ -388,7 +388,7 @@ def main(argv=None):
             continue
         m = RE_IRQ_SUM.match(ln)
         if m:
-            irq_lines.append(tuple(int(x) for x in m.groups()))
+            irq_lines.append((m.group(1),) + tuple(int(x) for x in m.groups()[1:]))
             continue
         if RE_IRQ_NONE.match(ln):
             irq_none = True
@@ -538,11 +538,11 @@ def main(argv=None):
         for d in names[:a.top]:
             print("   %-24s %d R / %d W" % (d, mmio_dev[(d, 'r')], mmio_dev[(d, 'w')]))
     if irq_lines or irq_none or irq_pending:
-        print("\n== --trace irq: processor interrupt inputs")
+        print("\n== --trace irq: hart inputs and wired inputs (by path)")
         if irq_none:
-            print("   no input line ever changed: nothing reached a CPU (unwired, or the controller never asserts)")
-        for cpu, line, r, f, lvl in irq_lines:
-            print("   cpu%d line %d: %d rises, %d falls, level %d at the stop" % (cpu, line, r, f, lvl))
+            print("   no hart input and no wire ever changed: nothing reached a hart (unwired, or the controller never asserts)")
+        for path, r, f, lvl in irq_lines:
+            print("   %s: %d rises, %d falls, level %d at the stop" % (path, r, f, lvl))
         for p_ in irq_pending:
             print("   %s: an interrupt pending and enabled at the stop%s" % (p_.split()[0], p_[len(p_.split()[0]):]))
     if unmapped_stop:

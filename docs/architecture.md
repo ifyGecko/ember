@@ -102,7 +102,7 @@ alone, and a board-side program that names `m->bus` fails to compile
 | `state.h` | State streams: how a component writes and reads back its state (fixed-width little-endian fields, byte arrays, timers with their tie order, signal levels; sticky errors) | the core |
 | `sched.h` | The core's (`src/include/uam`). Instruction-count clock (saturating at a 2^62-tick horizon), event queue with a per-call firing budget, a kick when the earliest deadline moves (the machine turns it into an exit request), cancel-all, list consistency checks | the core |
 | `signal.h` | Interrupt, GPIO and reset lines: connect a line to one sink (moving it drives the old sink low; `uam_signal_disconnect`), set its level (the sink is called on a change; a sink that needs edges detects them) | the core |
-| `wire.h` | Line ends and wires: a brick publishes its named outputs (a signal it drives) and inputs (a sink) while it is created (`uam_line_out`, `_in`, `_outs`, `_ins`; a hart's are published by its ISA module's init), a board draws wires between them by handle or path (`uam_line_of`, `uam_wire`, `uam_wire_named(m, "uart0:irq", "plic:in10")`; recorded, carried out at sealing as a direct signal connection, refused at sealing when an output or an input is wired twice, an end is of another machine, or a wire runs the wrong way), the wired-OR and fan-out wire bricks (`uam_wire_or`, `uam_wire_fanout`: no state of their own, their outputs set from the drivers after a restore), and listing a brick's ends with their levels and peers (`uam_brick_nlines`, `uam_brick_line_at`, `uam_line_level`, `uam_line_peer`, `uam_line_path`) | `src/machine/wire.c`, `src/machine/seal.c` |
+| `wire.h` | Line ends and wires: a brick publishes its named outputs (a signal it drives) and inputs (a sink) while it is created (`uam_line_out`, `_in`, `_outs`, `_ins`; a hart's are published by its ISA module's init), a board draws wires between them by handle or path (`uam_line_of`, `uam_wire`, `uam_wire_named(m, "uart0:irq", "plic:in10")`; recorded, carried out at sealing as a direct signal connection, refused at sealing when an output or an input is wired twice, an end is of another machine, or a wire runs the wrong way), the wired-OR and fan-out wire bricks (`uam_wire_or`, `uam_wire_fanout`: no state of their own, their outputs set from the drivers after a restore), listing a brick's ends with their levels and peers (`uam_brick_nlines`, `uam_brick_line_at`, `uam_brick_input_line`, `uam_line_level`, `uam_line_peer`, `uam_line_path`), and for tools an observer of every change a wire carries (`uam_machine_add_line_observer`: `--trace irq`) and an input a tool holds high, ORed with its wires (`uam_line_drive`: the monitor's `irq`); either one taps the machine's wires (each signal's sink swapped for one that tells the observers and forwards) while it is there, and the wires are plain signals again once none is | `src/machine/wire.c`, `src/machine/seal.c` |
 | `blockdev.h` | Fixed-size sectors between a storage controller (AHCI, NVMe, IDE, floppy) and the host: read, write, flush; read-only and volatile (in-memory overlay) modes; a volatile overlay is saved and restored with its controller's snapshot state | core interface; the file backend in `src/host` |
 | `chardev.h` | Byte streams between a device and the host (UART consoles); input can be held back until the run starts (`uam_chardev_hold`); one tap on guest output, plus a few more observers (`uam_chardev_set_tap`: `--trace console`; `uam_chardev_add_tap`: the monitor's expect and tap) | core plumbing; backends in `src/host` |
 | `netdev.h` | Ethernet frames between a device and the host (NICs, switches, radio "air") | core plumbing; backends in `src/host` |
@@ -248,7 +248,7 @@ src/debug/        gdbstub.c debug.c (memory and registers as a debugger sees the
 src/monitor/      monitor.c (clients, ways in, the protocol, the run loop and run control)
                   monitor_inspect.c (registers, memory, map, history, bt) monitor_instr.c
                   (breakpoints, guards, watches, rules) monitor_state.c (snapshots, reset,
-                  devices, heaps, interrupt lines) monitor_io.c (consoles, inputs, links)
+                  devices, heaps, line ends and held inputs) monitor_io.c (consoles, inputs, links)
                   monitor_int.h
 src/runner/       runner.c trace.c trace.h (the --trace kinds, --history, the summaries)
 isa/riscv/        rv_lift.c rv_system.c rv.h (private)
@@ -470,6 +470,11 @@ devices.
   Each input goes into `uam_cpu_irq_sink` with the hart and the ISA's line number, as
   `uam/isa/*.h` lists them. Every device publishes its ends, and the header of each names
   them: wires are the only way a board joins lines.
+  The monitor lists every end with its level and wires (`lines`) and holds an input high
+  by path (`irq hart0:mei 1`), and `--trace irq` prints each change a wire carries by its
+  ends' paths (`irq-in: uart0:irq -> plic:in10 = 1`); both work through taps the machine
+  puts on its wires only while a tool asks (`uam_machine_add_line_observer`,
+  `uam_line_drive`), so a run without them calls the input's sink straight from the signal.
 - **Resets**: a device asserts a reset line wired to the machine's `reset:system` (or
   `reset:cpu`), the inputs of the brick `uam_machine_resets` places; the executor
   resets the machine between instructions and keeps running (RAM preserved, board reset
@@ -862,12 +867,14 @@ devices.
 - **Diagnostics** (`src/runner/trace.c`, `--trace`, `--history`, `--log-pc`,
   `--unknown-mmio stop`; the user's guide is the build skill's `references/diagnostics.md`):
   all off by default, built on the observers above (device accesses, DMA, the processors'
-  system registers, interrupt inputs, exceptions and interrupt entries, the console tap) and
+  system registers, the harts' interrupt inputs, exceptions and interrupt entries, the
+  console tap; the wires through a line observer, which taps them only while `irq` is on) and
   `uam_origin`, so every line carries the icount (and `cpu=N` off processor 0) and lines from
   different traces form one timeline. The device and DMA traces observe every address space
   of the machine, its harts' register spaces included, and name the space (`space=NAME`)
   when there is more than one. The runner keeps the summaries printed at the stop
-  (device registers, system registers, exceptions and handlers, interrupt lines) and, in
+  (device registers, system registers, exceptions and handlers, wired and hart inputs by
+  path) and, in
   `--fuzz-replay`, one section per input. `--history` is the executor's ring of the last
   events per processor (blocks entered, exceptions, interrupt entries; native code is not
   chained while it is on). `--unknown-mmio stop` installs a fallback in every space of memory that refuses the

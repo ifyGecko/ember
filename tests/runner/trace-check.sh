@@ -4,7 +4,8 @@
 #   default      a run without --trace prints none of the new trace lines
 #   mmio, sysreg, irq, console
 #                on the RISC-V self-test: the lines are there (the UART's LSR read and THR
-#                writes, the first write of mtvec, timer line 7 rising, the banner) and every
+#                writes, the first write of mtvec, the wire clint:mtip0 -> hart0:mti rising
+#                and uart0:irq -> plic:in10, the banner) and every
 #                one is identical under the interpreter, --jit and --jit --no-chain
 #   --trace-mmio-range, --trace-after  narrow the mmio trace
 #   catch-alls   the unknown-mmio first-access line names the instruction (pc, icount);
@@ -59,8 +60,12 @@ grep -Eq '^mmio: w 1 0x10000000 uart0\+0x0 = 0x55 pc=0x[0-9a-f]+ icount=[0-9]+$'
 grep -Eq '^sysreg: first write 0x305 <- 0x[0-9a-f]+ pc=0x[0-9a-f]+ icount=' "$tr" || fail "no first write of mtvec"
 grep -Eq '^sysreg: first write 0xc00 <- .*system register exception' "$tr" || fail "faulting CSR write not reported"
 grep -Eq '^sysreg:   0x300: [0-9]+ reads, [0-9]+ writes' "$tr" || fail "no sysreg summary"
-grep -Eq '^irq-in: cpu0 line 7 = 1 icount=[0-9]+ ' "$tr" || fail "timer line rise not traced"
-grep -Eq '^irq-in: cpu0 line 7: [1-9][0-9]* rises, [1-9][0-9]* falls, level 0 at the stop$' "$tr" || fail "no irq line summary"
+grep -Eq '^irq-in: clint:mtip0 -> hart0:mti = 1 icount=[0-9]+ ' "$tr" || fail "timer line rise not traced"
+grep -Eq '^irq-in: uart0:irq -> plic:in10 = 1 icount=[0-9]+ ' "$tr" || fail "a device-to-device wire not traced"
+grep -Eq '^irq-in: hart0:mti: [1-9][0-9]* rises, [1-9][0-9]* falls, level 0 at the stop$' "$tr" || fail "no irq line summary"
+grep -Eq '^irq-in: plic:in10: 1 rises, 1 falls, level 0 at the stop$' "$tr" || fail "no summary of a wired device input"
+[ "$(grep -c -- '-> hart0:mti = ' "$tr")" -eq "$(grep -c '^irq-in: .*hart0:mti = ' "$tr")" ] ||
+    fail "a hart input a wire changes is printed once, as the wire"
 grep -Eq '^console: icount=[0-9]+ pc=0x[0-9a-f]+ "UAM self-test \(rv32imac, rv32-ref\)"$' "$tr" || fail "banner not in the console trace"
 # the first console byte is the THR write the mmio trace shows at the same icount
 ci=$(sed -n 's/^console: icount=\([0-9]*\) .*"UAM self-test.*/\1/p' "$tr")

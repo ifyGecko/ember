@@ -499,7 +499,7 @@ for jit in ([], ["--jit"]):
     m.cmd("quit")
     finish(p)
 
-# ---- phase 3: snap, reset, devices, dev, heap, irq, cpustate -----------------------------
+# ---- phase 3: snap, reset, devices, dev, heap, lines, irq, cpustate -----------------------------
 for jit in ([], ["--jit"]):
     name = "jit" if jit else "interp"
     snapf = os.path.join(tmp, "s-%s.snap" % name)
@@ -583,10 +583,47 @@ for jit in ([], ["--jit"]):
     check(ok is False and "no brick" in err, "%s: dev of none" % name)
     ok, out, _ = m.cmd("heap")
     check(ok and out == ["(the board has no guarded heap)"], "%s: heap with none" % name)
-    ok, out, _ = m.cmd("irq 4 1")
+    ok, out, _ = m.cmd("lines hart0")
+    check(ok and len(out) == 5 and out[0] == "hart0:intr in 0 <- lapic:intr"
+          and "hart0:a20m in 0 <- a20m:out" in out,
+          "%s: lines lists a brick's ends, level and wire (%s)" % (name, out))
+    ok, out, _ = m.cmd("lines com1")
+    check(ok and out == ["com1:irq out 0 -> isa4:in"], "%s: lines of a device (%s)" % (name, out))
+    ok, out, _ = m.cmd("lines main/isa0")
+    check(ok and "isa0:out out 0 -> pic:in0, gsi2:in" in out,
+          "%s: an output wired to two inputs, in the order drawn (%s)" % (name, out))
+    ok, out, _ = m.cmd("lines")
+    check(ok and "com1:irq out 0 -> isa4:in" in out and "hart0:intr in 0 <- lapic:intr" in out
+          and out.index("hart0:intr in 0 <- lapic:intr") == 0,
+          "%s: lines alone lists every end of the machine, in brick order" % name)
+    ok, out, _ = m.cmd("lines io")
+    check(ok and out == ["(io has no line ends)"], "%s: lines of a brick without ends" % name)
+    ok, out, _ = m.cmd("irq main/pic:in4 1")
     ok2, out2, _ = m.cmd("irq")
-    check(ok and out2 == ["cpu 0 line 4 level 1"], "%s: irq drives a line, and lists it" % name)
-    m.cmd("irq 4 0")
+    ok3, out3, _ = m.cmd("lines pic")
+    held = [l for l in out3 if l.startswith("pic:in4 ")]
+    check(ok and fields(out) == {"line": "pic:in4", "held": "1", "level": "1"} and out2 == ["pic:in4"]
+          and held and held[0].startswith("pic:in4 in 1 <- ") and held[0].endswith(" (held by irq)"),
+          "%s: irq holds an input by path, and lists it (%s %s %s)" % (name, out, out2, held))
+    ok, out, _ = m.cmd("irq pic:in4 0")
+    ok2, out2, _ = m.cmd("irq")
+    check(ok and fields(out).get("held") == "0" and fields(out).get("level") == "0" and out2 == [],
+          "%s: irq PATH 0 hands it back to its wire" % name)
+    for cmd, why in (("irq 4 1", "is no line"), ("irq com1:irq 1", "is an output"),
+                     ("irq isa0-or:in 1", "takes many wires"), ("irq hart0:nosuch 1", "has no line"),
+                     ("irq other/pic:in4 1", "no machine 'other'"), ("irq pic:in4 2", "irq [")):
+        ok, _, err = m.cmd(cmd)
+        check(ok is False and why in err, "%s: %s is refused (%s)" % (name, cmd, err))
+    m.cmd("irq hart0:nmi 1")
+    m.cmd("snap load a")
+    ok, out, _ = m.cmd("irq")
+    ok2, out2, _ = m.cmd("lines hart0")
+    check(ok and out == [] and "hart0:nmi in 0 <- lapic:nmi" in out2,
+          "%s: a snapshot restore lets go of what irq held (%s)" % (name, out2))
+    m.cmd("irq hart0:nmi 1")
+    m.cmd("reset")
+    ok, out, _ = m.cmd("irq")
+    check(ok and out == [], "%s: so does a reset" % name)
     ok, out, _ = m.cmd("cpustate")
     check(ok and any(l.startswith("cr0=") for l in out), "%s: cpustate (system registers)" % name)
     m.cmd("quit")
@@ -884,8 +921,8 @@ ok, _, err = m.cmd("send console hex:0x41")
 check(ok is False and "digits" in err, "hex: takes digits only")
 ok, _, err = m.cmd('send console "\\x-1"')
 check(ok is False, "\\x takes hex digits only")
-ok, _, _ = m.cmd("irq 40 1")
-check(ok, "irq on a line the ISA has not is harmless")
+ok, _, err = m.cmd("irq hart0:line40 1")
+check(ok is False and "has no line 'line40'" in err, "irq on a line the hart has not is refused")
 m.cmd("quit")
 finish(p)
 

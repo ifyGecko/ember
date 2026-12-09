@@ -144,7 +144,7 @@ before this instruction". ADDR may be an ELF symbol (`--break parse`, `--break m
 | `mmio` | access a device serves, with the value | `mmio: r 1 0x10000005 uart0+0x5 = 0x60 pc=0x80000424 icount=294` |
 | `mmio-summary` | (at the stop) register touched: counts and values | `mmio:   0x10000005 uart0+0x5: 18 reads (always 0x60), 0 writes, first pc=0x80000424` |
 | `sysreg` | first read and first write of each system register; `sysreg-all`: every one | `sysreg: first write 0x305 <- 0x8000004c pc=0x80000010 icount=5` |
-| `irq` | change of an interrupt line into a processor | `irq-in: cpu0 line 7 = 1 icount=...` |
+| `irq` | change of a wired line (both ends by path) or of a hart's interrupt input | `irq-in: clint:mtip0 -> hart0:mti = 1 icount=...` |
 | `console` | line the firmware prints, with when and from where | `console: icount=312 pc=0x8000042e "ready"` |
 | `dma` | transfer a device makes into or out of guest memory | `dma: w 64 0x80001720 dram+0x1720 by eth0 pc=.. icount=N` |
 | `link` | message on a `--link` port | `link p0 rx time=.. key=0x0 len=17 data=.. pc=.. icount=N` |

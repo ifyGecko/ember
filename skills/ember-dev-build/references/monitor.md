@@ -119,6 +119,13 @@ itself.
 Give your device models a `describe` op (`device-anatomy.md`) from the start: it costs a
 few lines and makes every later `dev NAME` an answer instead of a hex dump.
 
+**Lines.** `lines NAME` lists a brick's line ends with their levels and what each is wired
+to (`uart0:irq out 1 -> plic:in10`, `hart0:mei in 0 <- plic:ctx0`); `lines` alone, every
+end of the machine. A line that should be high and is not, or an end wired to nothing,
+shows there. `irq PATH 1` holds an input high on top of its wires (`irq hart0:mei 1`,
+`irq plic:in10 1`: does the firmware's handler run when the interrupt does arrive?),
+`irq PATH 0` hands it back; a snapshot load or a reset lets go of it.
+
 **Record what you did.** `--monitor-log build/session.log` records every command that
 changed the machine with the instruction count it took effect at (`@N write ...`); give
 the file to `--monitor-script` on the same command line and the run repeats exactly, the
