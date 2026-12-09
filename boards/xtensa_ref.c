@@ -59,8 +59,7 @@ static uam_status map(uam_machine *m, uam_device *dev, uint64_t base, uint64_t s
     return uam_space_map_device(uam_machine_space(m), dev, base, size, &attrs);
 }
 
-static uam_status build(uam_world *w, const uam_board_config *cfg, const uam_isa *isa,
-                        const char *name)
+static uam_status build(uam_world *w, const uam_board_config *cfg, bool big, const char *name)
 {
     const char *mname = uam_board_config_option(cfg, "model");
     const uam_xtensa_config *model = !mname || strcmp(mname, "lx6") == 0 ? &uam_xtensa_lx6
@@ -81,7 +80,9 @@ static uam_status build(uam_world *w, const uam_board_config *cfg, const uam_isa
     uam_machine *m = uam_machine_new(w, "main");
     if (!m)
         return UAM_ERR_NOMEM;
-    uam_status st = uam_machine_add_harts(m, isa, ncpu);
+    uam_status st = uam_machine_add_harts(m, &uam_isa_xtensa, ncpu);
+    for (unsigned i = 0; st == UAM_OK && i < ncpu; i++)
+        st = uam_hart_set_big_endian(uam_machine_hart(m, i), big);
     if (st != UAM_OK)
         return st;
     uam_machine_set_board_name(m, name);
@@ -128,12 +129,12 @@ static uam_status build(uam_world *w, const uam_board_config *cfg, const uam_isa
 
 static uam_status xtensa_ref_build(uam_world *w, const uam_board_config *cfg)
 {
-    return build(w, cfg, &uam_isa_xtensa, "xtensa-ref");
+    return build(w, cfg, false, "xtensa-ref");
 }
 
 static uam_status xtensaeb_ref_build(uam_world *w, const uam_board_config *cfg)
 {
-    return build(w, cfg, &uam_isa_xtensaeb, "xtensaeb-ref");
+    return build(w, cfg, true, "xtensaeb-ref");
 }
 
 const uam_board uam_board_xtensa_ref = {

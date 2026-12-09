@@ -798,9 +798,9 @@ devices.
   vector and ends its interrupt at RETI. A Z80 has no exceptions: an access nothing answers halts the core. Not
   modelled: instruction timing (one tick per instruction), R while HALT waits, IM 0 with an
   instruction other than RST or CALL on the bus, and the NMOS LD A,I/R IFF2 race.
-- **Xtensa** (`isa/xtensa`, `uam/isa/xtensa.h`): a configurable core, two descriptors (little-
-  and big-endian; a big-endian core reverses the fields of each instruction format, which the
-  decoder puts back first). The CPU model (`uam_xtensa_config`) lists the options, the
+- **Xtensa** (`isa/xtensa`, `uam/isa/xtensa.h`): a configurable core, one descriptor of either
+  byte order, the hart's (`uam_hart_set_big_endian`; a big-endian core reverses the fields of
+  each instruction format, which the decoder puts back first). The CPU model (`uam_xtensa_config`) lists the options, the
   interrupt table (type and level per interrupt), the levels, the vectors and the region
   attributes' rights; the models are the cores of the ESP8266 (LX106: CALL0 only, Extended
   L32R, alignment exceptions), the ESP32 (LX6) and the ESP32-S3 (LX7), from their published
@@ -1211,7 +1211,8 @@ Implemented (`meson test -C build`):
   COUNT/COMPARE, the MPU and the MMU, the interrupt controller on `avr32-ref`), `test_pic`,
   `test_mcs51`, `test_m6502`, `test_z80` and `test_xtensa` (special registers per model, one
   privilege ring, interrupt lines and levels, CCOMPARE, window exceptions, faults, BREAK, the
-  ERI, big-endian layout). Those of RISC-V, MIPS, ARM, x86, AVR32 and Xtensa run their
+  ERI, big-endian layout, and the `xtensa-ref` and `xtensaeb-ref` boards themselves: the
+  hart's order, devices in the core's order, a snapshot of one refused on the other). Those of RISC-V, MIPS, ARM, x86, AVR32 and Xtensa run their
   programs interpreted and under the JIT and also check the debugger view and a snapshot of
   the ISA state.
 - PowerPC board interface (`test_ppc`): the soft-reset and machine-check pins and checkstop,

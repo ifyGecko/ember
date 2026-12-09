@@ -23,6 +23,7 @@
 
 #include "../../isa/xtensa/xtensa.h"
 #include "test_machine.h"
+#include "uam/boards.h"
 #include "uam/isa/xtensa.h"
 #include "uam/isa/z80.h"
 #include "uam/snapshot.h"
@@ -134,7 +135,7 @@ static uint32_t le_to_be(uint32_t w, unsigned len)
 
 /* ---- the machine ----------------------------------------------------------------- */
 
-static bool is_be(uam_machine *m) { return uam_machine_cpu(m, 0)->isa == &uam_isa_xtensaeb; }
+static bool is_be(uam_machine *m) { return uam_hart_big_endian(uam_machine_hart(m, 0)); }
 
 static void code(uam_machine *m, uint32_t a, const uint8_t *b, size_t n)
 {
@@ -215,9 +216,12 @@ static uint32_t ps0(uam_machine *m) { return windowed(m) ? PS_WOE : 0; }
 /* Called by machine() just before sealing (NULL: nothing): what a test maps. */
 static void (*pre_seal)(uam_machine *m);
 
-static uam_machine *machine(const uam_isa *isa, const uam_xtensa_config *cfg, bool jit)
+/* The hart's byte order: big-endian (BE) or little (LE). */
+enum { LE = false, BE = true };
+
+static uam_machine *machine(bool be, const uam_xtensa_config *cfg, bool jit)
 {
-    uam_machine *m = tm_new(isa);
+    uam_machine *m = tm_new_order(&uam_isa_xtensa, be);
     CHECK(m, "machine init");
     if (!m)
         exit(1);
@@ -255,7 +259,6 @@ static void test_models(void)
 {
     uam_machine *m = tm_new(&uam_isa_xtensa);
     CHECK(m, "init");
-    CHECK(uam_xtensa_is(uam_machine_cpu(m, 0)->isa) && uam_xtensa_is(&uam_isa_xtensaeb), "both descriptors are Xtensa");
     const uam_xtensa_config *c = uam_xtensa_config_of(uam_machine_hart(m, 0));
     CHECK(c && strcmp(c->name, "lx6") == 0, "without uam_xtensa_configure the hart is an LX6");
     CHECK(uam_xtensa_configure(uam_machine_hart(m, 0), NULL) == UAM_ERR_INVALID, "configure needs a model");
@@ -364,7 +367,7 @@ static void test_special_registers(bool jit)
         { OP_RSR, 100,          { false, false, false }, "special register 100" },
     };
     for (size_t k = 0; k < UAM_ARRAY_LEN(models); k++) {
-        uam_machine *m = machine(&uam_isa_xtensa, models[k], jit);
+        uam_machine *m = machine(LE, models[k], jit);
         for (size_t i = 0; i < UAM_ARRAY_LEN(cases); i++) {
             const uint32_t at = CODE + 16 * (uint32_t)i;
             const unsigned sr = cases[i].sr;
@@ -394,7 +397,7 @@ static void test_one_ring(bool jit)
 {
     for (size_t k = 0; k < UAM_ARRAY_LEN(models); k++) {
         const uam_xtensa_config *cfg = models[k];
-        uam_machine *m = machine(&uam_isa_xtensa, cfg, jit);
+        uam_machine *m = machine(LE, cfg, jit);
         uint32_t a = put(m, CODE, WSR(2, SR_INTENABLE));
         a = put(m, a, RSR(3, SR_EPC1));
         a = put(m, a, RSIL(4, 0));
@@ -427,7 +430,7 @@ static void test_missing_option(bool jit)
     uam_xtensa_config b = uam_xtensa_lx6;
     b.name = "lx6-no-eri";
     b.options &= ~UAM_XT_OPT_EXTERN_REGS;
-    uam_machine *m = machine(&uam_isa_xtensa, &b, jit);
+    uam_machine *m = machine(LE, &b, jit);
     spin(m, put(m, CODE, RER(3, 2)));
     run(m, CODE, 8);
     expect_exc(m, XT_EXC_ILLEGAL, CODE, "RER without the External Registers option");
@@ -437,7 +440,7 @@ static void test_missing_option(bool jit)
     b.name = "lx6-no-windows";
     b.options &= ~UAM_XT_OPT_WINDOWED;
     b.nareg = 16;
-    m = machine(&uam_isa_xtensa, &b, jit);
+    m = machine(LE, &b, jit);
     spin(m, put(m, CODE, ENTRY(1, 32)));
     run(m, CODE, 8);
     expect_exc(m, XT_EXC_ILLEGAL, CODE, "ENTRY without the Windowed Registers option");
@@ -450,7 +453,7 @@ static void test_missing_option(bool jit)
 
 static void test_irq_lines(void)
 {
-    uam_machine *m = machine(&uam_isa_xtensa, &uam_xtensa_lx6, false);
+    uam_machine *m = machine(LE, &uam_xtensa_lx6, false);
     /* level line 4 */
     line(m, 4, 1);
     EQ64(sysr(m, SR_INTERRUPT), 1u << 4, "a level line reads as it is");
@@ -482,7 +485,7 @@ static void test_irq_lines(void)
     tm_free(m);
 
     /* LX106: 15 interrupts, the NMI at level 3 */
-    m = machine(&uam_isa_xtensa, &uam_xtensa_lx106, false);
+    m = machine(LE, &uam_xtensa_lx106, false);
     sysw(m, SR_INTENABLE, 0xFFFFFFFFu);
     EQ64(sysr(m, SR_INTENABLE), 0x7FFF, "lx106: INTENABLE has 15 bits");
     line(m, 20, 1);
@@ -503,7 +506,7 @@ static void test_irq_lines(void)
 static void test_irq_level1(void)
 {
     for (int um = 0; um < 2; um++) {
-        uam_machine *m = machine(&uam_isa_xtensa, &uam_xtensa_lx6, false);
+        uam_machine *m = machine(LE, &uam_xtensa_lx6, false);
         sysw(m, SR_PS, PS_WOE | (um ? PS_UM : 0));
         sysw(m, SR_INTENABLE, 1u << 4);
         line(m, 4, 1);
@@ -522,7 +525,7 @@ static void test_irq_level1(void)
 
 static void test_irq_levels(void)
 {
-    uam_machine *m = machine(&uam_isa_xtensa, &uam_xtensa_lx6, false);
+    uam_machine *m = machine(LE, &uam_xtensa_lx6, false);
     sysw(m, SR_INTENABLE, 0xFFFFFFFFu);
     line(m, 4, 1);    /* level 1 */
     line(m, 19, 1);   /* level 2 */
@@ -558,7 +561,7 @@ static void test_irq_levels(void)
     tm_free(m);
 
     /* EXCMLEVEL 3: with PS.EXCM, levels up to 3 wait, 4 is taken */
-    m = machine(&uam_isa_xtensa, &uam_xtensa_lx6, false);
+    m = machine(LE, &uam_xtensa_lx6, false);
     sysw(m, SR_PS, PS_WOE | PS_EXCM);
     sysw(m, SR_INTENABLE, 1u << 23 | 1u << 24);
     line(m, 23, 1);
@@ -572,7 +575,7 @@ static void test_irq_levels(void)
 /* WAITI sets PS.INTLEVEL and waits; only an interrupt above it wakes the hart. */
 static void test_waiti(bool jit)
 {
-    uam_machine *m = machine(&uam_isa_xtensa, &uam_xtensa_lx6, jit);
+    uam_machine *m = machine(LE, &uam_xtensa_lx6, jit);
     spin(m, put(m, CODE, WAITI(1)));
     sysw(m, SR_INTENABLE, 1u << 4 | 1u << 19);
     run(m, CODE, 20);
@@ -602,7 +605,7 @@ static bool pending(uam_machine *m, unsigned n) { return sysr(m, SR_INTERRUPT) >
 
 static void test_timers(void)
 {
-    uam_machine *m = machine(&uam_isa_xtensa, &uam_xtensa_lx6, false);
+    uam_machine *m = machine(LE, &uam_xtensa_lx6, false);
     EQ64(sysr(m, SR_CCOUNT), 0, "CCOUNT 0 after reset");
     sysw(m, SR_CCOUNT, 1000);
     EQ64(sysr(m, SR_CCOUNT), 1000, "CCOUNT written");
@@ -636,7 +639,7 @@ static void test_timers(void)
     tm_free(m);
 
     /* LX106: one CCOMPARE, interrupt 6 */
-    m = machine(&uam_isa_xtensa, &uam_xtensa_lx106, false);
+    m = machine(LE, &uam_xtensa_lx106, false);
     sysw(m, SR_CCOMPARE0, 50);
     tick(m, 50);
     CHECK(pending(m, 6), "lx106: CCOMPARE0 raises interrupt 6");
@@ -647,7 +650,7 @@ static void test_timers(void)
 
 static void test_window_file(void)
 {
-    uam_machine *m = machine(&uam_isa_xtensa, &uam_xtensa_lx6, false);
+    uam_machine *m = machine(LE, &uam_xtensa_lx6, false);
     seta(m, 0, 0x1000);
     seta(m, 4, 0x44);
     seta(m, 8, 0x88);
@@ -686,7 +689,7 @@ static void test_window_file(void)
 /* CALL4, ENTRY, RETW: the callee runs in the window four registers on. */
 static void test_window_call(bool jit)
 {
-    uam_machine *m = machine(&uam_isa_xtensa, &uam_xtensa_lx6, jit);
+    uam_machine *m = machine(LE, &uam_xtensa_lx6, jit);
     const uint32_t f = CODE + 0x40;
     spin(m, put(m, CODE, CALLn(1, CODE, f)));
     uint32_t a = put(m, f, ENTRY(1, 32));
@@ -716,7 +719,7 @@ static void test_window_exceptions(bool jit)
         { 3, 0x09, UAM_XT_VEC_WO12, 3, "CALL12 over frame 3" },
     };
     for (size_t i = 0; i < UAM_ARRAY_LEN(ovf); i++) {
-        uam_machine *m = machine(&uam_isa_xtensa, &uam_xtensa_lx6, jit);
+        uam_machine *m = machine(LE, &uam_xtensa_lx6, jit);
         spin(m, put(m, CODE, ENTRY(1, 32)));
         sysw(m, SR_WS, ovf[i].ws);
         sysw(m, SR_PS, PS_WOE | ovf[i].callinc << PS_CALLINC_SH);
@@ -730,7 +733,7 @@ static void test_window_exceptions(bool jit)
     }
     /* ENTRY with nothing live in the way: no overflow */
     {
-        uam_machine *m = machine(&uam_isa_xtensa, &uam_xtensa_lx6, jit);
+        uam_machine *m = machine(LE, &uam_xtensa_lx6, jit);
         spin(m, put(m, CODE, ENTRY(1, 32)));
         sysw(m, SR_WS, 0x11);                    /* frame 4 live: past the three CALL12 checks */
         sysw(m, SR_PS, PS_WOE | 3u << PS_CALLINC_SH);
@@ -748,7 +751,7 @@ static void test_window_exceptions(bool jit)
         { 3u << 30, UAM_XT_VEC_WU12, 15 },
     };
     for (size_t i = 0; i < UAM_ARRAY_LEN(unf); i++) {
-        uam_machine *m = machine(&uam_isa_xtensa, &uam_xtensa_lx6, jit);
+        uam_machine *m = machine(LE, &uam_xtensa_lx6, jit);
         sysw(m, SR_WB, 2);
         sysw(m, SR_WS, 1u << 2);
         spin(m, put(m, CODE, RETW));
@@ -763,7 +766,7 @@ static void test_window_exceptions(bool jit)
     }
     /* RETW returning: the top bits of the target are the RETW's own */
     {
-        uam_machine *m = machine(&uam_isa_xtensa, &uam_xtensa_lx6, jit);
+        uam_machine *m = machine(LE, &uam_xtensa_lx6, jit);
         sysw(m, SR_WB, 2);
         sysw(m, SR_WS, 1u << 1 | 1u << 2);
         spin(m, CODE + 0x100);
@@ -781,7 +784,7 @@ static void test_window_exceptions(bool jit)
         { 1u << 1 | 1u << 2, 0x00001100, "a0 says CALL0" },
     };
     for (size_t i = 0; i < UAM_ARRAY_LEN(ill); i++) {
-        uam_machine *m = machine(&uam_isa_xtensa, &uam_xtensa_lx6, jit);
+        uam_machine *m = machine(LE, &uam_xtensa_lx6, jit);
         sysw(m, SR_WB, 2);
         sysw(m, SR_WS, ill[i].ws);
         spin(m, put(m, CODE, RETW));
@@ -800,7 +803,7 @@ static void test_faults(bool jit)
         const uam_xtensa_config *cfg = models[k];
         char what[96];
         /* a load from nothing: LoadStoreError, EXCVADDR the address */
-        uam_machine *m = machine(&uam_isa_xtensa, cfg, jit);
+        uam_machine *m = machine(LE, cfg, jit);
         spin(m, put(m, CODE, L32I(3, 2, 8)));
         seta(m, 2, 0x20000000u);
         run(m, CODE, 4);
@@ -809,7 +812,7 @@ static void test_faults(bool jit)
         CHECK(sysr(m, SR_EXCVADDR) == 0x20000008u, "%s: EXCVADDR", what);
         tm_free(m);
         /* a store */
-        m = machine(&uam_isa_xtensa, cfg, jit);
+        m = machine(LE, cfg, jit);
         spin(m, put(m, CODE, S32I(3, 2, 0)));
         seta(m, 2, 0x20000100u);
         run(m, CODE, 4);
@@ -818,7 +821,7 @@ static void test_faults(bool jit)
         CHECK(sysr(m, SR_EXCVADDR) == 0x20000100u, "%s: EXCVADDR", what);
         tm_free(m);
         /* a jump to nothing: InstFetchError at the target */
-        m = machine(&uam_isa_xtensa, cfg, jit);
+        m = machine(LE, cfg, jit);
         put(m, CODE, JX(2));
         seta(m, 2, 0x50000000u);
         run(m, CODE, 4);
@@ -827,7 +830,7 @@ static void test_faults(bool jit)
         CHECK(sysr(m, SR_EXCVADDR) == 0x50000000u, "%s: EXCVADDR", what);
         tm_free(m);
         /* a misaligned word: the LX106 raises LoadStoreAlignment, the others load it */
-        m = machine(&uam_isa_xtensa, cfg, jit);
+        m = machine(LE, cfg, jit);
         const uint8_t bytes[] = { 0x10, 0x11, 0x12, 0x13, 0x14, 0x15, 0x16, 0x17 };
         code(m, DATA, bytes, sizeof(bytes));
         spin(m, put(m, CODE, L32I(3, 2, 0)));
@@ -845,7 +848,7 @@ static void test_faults(bool jit)
         }
         tm_free(m);
         /* an exception with PS.EXCM set: the double vector, DEPC */
-        m = machine(&uam_isa_xtensa, cfg, jit);
+        m = machine(LE, cfg, jit);
         spin(m, put(m, CODE, ILL));
         sysw(m, SR_PS, ps0(m) | PS_EXCM);
         sysw(m, SR_EPC1, 0x1234);
@@ -865,7 +868,7 @@ static void test_break(bool jit)
     for (size_t k = 0; k < UAM_ARRAY_LEN(models); k++) {
         const uam_xtensa_config *cfg = models[k];
         const unsigned dl = cfg->debug_level;
-        uam_machine *m = machine(&uam_isa_xtensa, cfg, jit);
+        uam_machine *m = machine(LE, cfg, jit);
         spin(m, put(m, CODE, BREAK(1, 2)));
         run(m, CODE, 4);
         CHECK(uam_machine_cpu(m, 0)->pc == vec(m, UAM_XT_VEC_LEVEL2 + dl - 2), "%s: BREAK: the DEBUGLEVEL vector", cfg->name);
@@ -875,7 +878,7 @@ static void test_break(bool jit)
         CHECK((sysr(m, SR_PS) & (PS_INTLEVEL | PS_EXCM)) == (dl | PS_EXCM), "%s: PS.INTLEVEL DEBUGLEVEL", cfg->name);
         tm_free(m);
 
-        m = machine(&uam_isa_xtensa, cfg, jit);
+        m = machine(LE, cfg, jit);
         spin(m, put_n(m, CODE, BREAK_N(3)));
         run(m, CODE, 4);
         CHECK(uam_machine_cpu(m, 0)->pc == vec(m, UAM_XT_VEC_LEVEL2 + dl - 2), "%s: BREAK.N", cfg->name);
@@ -883,7 +886,7 @@ static void test_break(bool jit)
         tm_free(m);
 
         /* at DEBUGLEVEL nothing happens: the instruction is skipped */
-        m = machine(&uam_isa_xtensa, cfg, jit);
+        m = machine(LE, cfg, jit);
         uint32_t a = put(m, CODE, BREAK(1, 2));
         spin(m, put_n(m, a, BREAK_N(3)));
         sysw(m, SR_PS, ps0(m) | dl);
@@ -949,7 +952,7 @@ static void map_eri(uam_machine *m)
 static void test_eri(bool jit)
 {
     pre_seal = map_eri;
-    uam_machine *m = machine(&uam_isa_xtensa, &uam_xtensa_lx6, jit);
+    uam_machine *m = machine(LE, &uam_xtensa_lx6, jit);
     pre_seal = NULL;
     CHECK(uam_hart_reg_space(uam_machine_hart(m, 0), "eri") != NULL, "after sealing: the space placed before");
     eri_reads = eri_writes = 0;
@@ -979,7 +982,7 @@ static void test_eri(bool jit)
     EQ64(a_(m, 3), 0x3FF00100u ^ ERI_KEY, "after a reset RER still reaches the board");
     tm_free(m);
 
-    m = machine(&uam_isa_xtensa, &uam_xtensa_lx6, jit);
+    m = machine(LE, &uam_xtensa_lx6, jit);
     CHECK(uam_hart_reg_space(uam_machine_hart(m, 0), "eri") == NULL, "after sealing a new space is refused");
     spin(m, put(m, CODE, RER(3, 2)));
     seta(m, 2, 0x3FF00010u);
@@ -996,7 +999,7 @@ enum { G_PC = 0, G_A0 = 1, G_SAR = 17, G_PS = 18, G_WB = 19, G_WS = 20, G_LBEG =
 
 static void test_gdb(void)
 {
-    uam_machine *m = machine(&uam_isa_xtensa, &uam_xtensa_lx6, false);
+    uam_machine *m = machine(LE, &uam_xtensa_lx6, false);
     const uam_gdb_arch *g = uam_machine_cpu(m, 0)->isa->gdb;
     CHECK(g && g->n_regs == G_N && g->reg_bytes == 4, "51 registers of 4 bytes");
     CHECK(strstr(g->target_xml, "<architecture>xtensa</architecture>"), "target description");
@@ -1043,7 +1046,7 @@ static void test_gdb(void)
 
 static void test_snapshot(void)
 {
-    uam_machine *m = machine(&uam_isa_xtensa, &uam_xtensa_lx6, false);
+    uam_machine *m = machine(LE, &uam_xtensa_lx6, false);
     sysw(m, SR_WS, 0x0909);
     seta(m, 4, 0x4444);
     sysw(m, SR_WB, 3);
@@ -1106,11 +1109,10 @@ static void test_snapshot(void)
 
 /* The same program on a little- and a big-endian core: the instructions in each layout,
  * the data in each byte order. */
-static void test_endian(const uam_isa *isa, const uam_xtensa_config *cfg, bool jit)
+static void test_endian(bool be, const uam_xtensa_config *cfg, bool jit)
 {
-    const bool be = isa == &uam_isa_xtensaeb;
     const char *name = be ? "big-endian" : "little-endian";
-    uam_machine *m = machine(isa, cfg, jit);
+    uam_machine *m = machine(be, cfg, jit);
     const uint32_t g = CODE + 0x80;
     uint32_t a = CODE;
     a = put(m, a, S32I(3, 2, 0));
@@ -1151,6 +1153,72 @@ static void test_endian(const uam_isa *isa, const uam_xtensa_config *cfg, bool j
     tm_free(m);
 }
 
+/* The reference boards of each byte order, xtensa-ref and xtensaeb-ref (the identity gate
+ * runs no big-endian Xtensa image): the hart's order is the board's, the lifter lays out
+ * and loads in it, and the devices take the core's order, so a word stored to a timer
+ * register is the value the timer holds. A snapshot of one board is refused on the other. */
+static void test_boards(bool jit)
+{
+    static const uam_board *const boards[2] = { &uam_board_xtensa_ref, &uam_board_xtensaeb_ref };
+    uam_world *w[2] = { NULL, NULL };
+    uam_machine *mm[2] = { NULL, NULL };
+    for (int k = 0; k < 2; k++) {
+        const uam_board_option opt[] = { { "model", "lx106" } };
+        const uam_board_config bc = { .options = opt, .n_options = 1 };
+        const char *name = boards[k]->name;
+        w[k] = uam_world_new();
+        uam_machine *m = w[k] && boards[k]->build(w[k], &bc) == UAM_OK ? uam_world_machine(w[k], 0) : NULL;
+        CHECK(m, "%s builds", name);
+        if (!m)
+            continue;
+        if (jit)
+            CHECK(uam_machine_set_jit(m, true), "%s: JIT", name);
+        uam_machine_set_reset_pc(m, CODE);
+        CHECK(uam_world_seal(w[k]) == UAM_OK, "%s: sealed", name);
+        mm[k] = m;
+        CHECK(is_be(m) == (k == 1), "%s: %s-endian", name, k ? "big" : "little");
+        uint32_t a = CODE;
+        a = put(m, a, S32I(3, 2, 0));
+        a = put(m, a, L32I(4, 2, 0));
+        a = put(m, a, L8UI(5, 6, 0));
+        spin(m, a);
+        seta(m, 2, 0x60001008u);           /* timer0 LOAD */
+        seta(m, 3, 0x00012345u);
+        seta(m, 6, DATA);
+        uint8_t word[4] = { 0x11, 0x22, 0x33, 0x44 };
+        code(m, DATA, word, 4);
+        run(m, CODE, 10);
+        CHECK(uam_machine_cpu(m, 0)->pc == a, "%s: ran to the end (pc 0x%llx)", name,
+              (unsigned long long)uam_machine_cpu(m, 0)->pc);
+        uam_device *t0 = uam_brick_device(uam_machine_find(m, "timer0"));
+        uint64_t load = 0;
+        CHECK(t0 && uam_device_ops_of(t0)->read(t0, 8, 4, &load) == UAM_OK && load == 0x12345,
+              "%s: the timer holds the word the core stored (0x%llx)", name, (unsigned long long)load);
+        CHECK(a_(m, 4) == 0x12345, "%s: and the core reads it back", name);
+        CHECK(a_(m, 5) == 0x11, "%s: a byte load is the byte at its address", name);
+        char *buf = NULL;
+        size_t len = 0;
+        FILE *f = open_memstream(&buf, &len);
+        uam_machine_cpu(m, 0)->isa->dump_state(uam_machine_cpu(m, 0), f);
+        fclose(f);
+        CHECK(buf && strstr(buf, k ? "big-endian" : "little-endian"), "%s: the dump says so", name);
+        free(buf);
+    }
+    if (mm[0] && mm[1]) {
+        CHECK(uam_machine_cpu(mm[0], 0)->isa == uam_machine_cpu(mm[1], 0)->isa, "one ISA on both boards");
+        for (int k = 0; k < 2; k++) {
+            uam_snapshot *s = NULL;
+            CHECK(uam_snapshot_take(mm[k], &s) == UAM_OK, "%s: a snapshot", boards[k]->name);
+            CHECK(s && uam_snapshot_restore(mm[!k], s) != UAM_OK, "a snapshot of %s on %s is refused",
+                  boards[k]->name, boards[!k]->name);
+            CHECK(s && uam_snapshot_restore(mm[k], s) == UAM_OK, "and restores on %s", boards[k]->name);
+            uam_snapshot_free(s);
+        }
+    }
+    uam_world_free(w[0]);
+    uam_world_free(w[1]);
+}
+
 int main(void)
 {
     test_models();
@@ -1172,9 +1240,10 @@ int main(void)
         test_break(jit);
         test_eri(jit);
         for (size_t k = 0; k < UAM_ARRAY_LEN(models); k++) {
-            test_endian(&uam_isa_xtensa, models[k], jit);
-            test_endian(&uam_isa_xtensaeb, models[k], jit);
+            test_endian(LE, models[k], jit);
+            test_endian(BE, models[k], jit);
         }
+        test_boards(jit);
     }
     printf("test_xtensa: %d/%d checks passed\n", n_checks - n_failed, n_checks);
     return n_failed ? 1 : 0;

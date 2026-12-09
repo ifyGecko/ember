@@ -83,7 +83,7 @@ bus (physical) addresses; RECON's numbers replace them.
 | `mcs51` (8052, 8051, cip51) | `uam_isa_mcs51`; `uam_mcs51_configure` (`uam_mcs51_<m>_ref`) | code (ROM) at 0; XDATA RAM at `UAM_MCS51_XDATA_BASE`; an `sfr` catch-all at `UAM_MCS51_SFR_BASE` (+ page * 0x100) | 0 | input `irq<n>` = source n (vector 0x03 + 8n); port `ack<n>` (notify, joined to the peripheral); bank select: offer `code-bank` |
 | `m6502` (nmos, 2a03, 65c02, r65c02) | `uam_isa_m6502`; `uam_m6502_configure` | RAM 0-0x7FFF, ROM 0x8000-0xFFFF | the reset vector at 0xFFFC | inputs `irq0`..`irq29` wired-OR into IRQ, `nmi`, `so`; devices clear their own lines |
 | `z80` (nmos, cmos) | `uam_isa_z80`; `uam_z80_configure` + `uam_z80_set_io_decode` | RAM 0-0xFFFF; an `io` catch-all over the ports at `UAM_Z80_IO_BASE` | 0 | inputs `int`, `nmi`; ports (`uam/port.h`) `inta` (IM 0/2 data-bus bytes, irq-ack) and `reti` (notify): `uam_port_join_named(m, "hart0:inta", "ctc:inta")` |
-| `xtensa`, `xtensaeb` (lx6, lx106, lx7) | `uam_isa_xtensa`/`xtensaeb`; `uam_xtensa_configure` (`uam_xtensa_<m>`) + `uam_xtensa_set_prid` | RAM at 0x40000000 (4 MiB; VECBASE resets there) | the model's reset vector (0x40000400; LX106 0x40000080) | input `irq<n>` = interrupt n as the model's table types it (level, edge, NMI); CCOMPARE timers are the core's |
+| `xtensa`, `xtensaeb` (lx6, lx106, lx7) | `uam_isa_xtensa`, `uam_hart_set_big_endian` (true for `xtensaeb`); `uam_xtensa_configure` (`uam_xtensa_<m>`) + `uam_xtensa_set_prid` | RAM at 0x40000000 (4 MiB; VECBASE resets there) | the model's reset vector (0x40000400; LX106 0x40000080) | input `irq<n>` = interrupt n as the model's table types it (level, edge, NMI); CCOMPARE timers are the core's |
 
 Where each `--isa` lives in ember, and the name RECON.md gives the architecture
 (ember-dev-recon's `--arch` and its "Architecture" line), which is not always the `--isa`:
@@ -142,7 +142,7 @@ order:
    wait for SIPI is in `pc-platform.md`). A processor that starts elsewhere takes
    `uam_hart_set_reset_pc(h, ADDR)`; its architectural number (what `mhartid`, EBase.CPUNum,
    MPIDR.Aff0 or PIR reads) is its index unless `uam_hart_set_arch_id(h, ID)` gives another.
-   Where the ISA serves both byte orders (MIPS),
+   Where the ISA serves both byte orders (MIPS, Xtensa),
    `uam_hart_set_big_endian(h, true)` on each processor makes it big-endian (little is the
    default; an ISA of one order refuses the other).
    A SoC of unlike cores (an application core and a DSP or microcontroller beside it) adds

@@ -2,9 +2,10 @@
  * uam/isa/xtensa.h - Public face of the Xtensa ISA module.
  *
  * Xtensa is a configurable processor: every core is the base instruction set plus the
- * options its designer chose. Two descriptors, one per byte order (an Xtensa core is built
- * little- or big-endian, and big-endian cores lay instruction fields out in the opposite
- * order); the CPU model, uam_xtensa_config, says which options a hart has and how its
+ * options its designer chose. One descriptor for both byte orders: a core is built little-
+ * or big-endian (big-endian cores lay instruction fields out in the opposite order), so the
+ * order is a parameter of the hart (uam_hart_set_big_endian, uam/hart.h, before sealing;
+ * little-endian unless the board says big); the CPU model, uam_xtensa_config, says which options a hart has and how its
  * interrupts and vectors are configured. The board selects it with uam_xtensa_configure()
  * after uam_machine_add_hart() and before the world is sealed (uam_world_seal, which resets
  * first; without that call the hart is uam_xtensa_lx6).
@@ -44,8 +45,7 @@
 
 #include "uam/isa.h"
 
-extern const uam_isa uam_isa_xtensa;     /* little-endian */
-extern const uam_isa uam_isa_xtensaeb;   /* big-endian */
+extern const uam_isa uam_isa_xtensa;
 
 /* Options (uam_xtensa_config.options). */
 enum {
@@ -148,11 +148,5 @@ uam_status uam_xtensa_configure(uam_hart *hart, const uam_xtensa_config *cfg);
 const uam_xtensa_config *uam_xtensa_config_of(uam_hart *hart);
 /* PRID of this hart (default: the model's), e.g. per processor of a multicore board. */
 void uam_xtensa_set_prid(uam_hart *hart, uint32_t prid);
-
-/* True if `isa` is one of the Xtensa descriptors. */
-static inline bool uam_xtensa_is(const uam_isa *isa)
-{
-    return isa == &uam_isa_xtensa || isa == &uam_isa_xtensaeb;
-}
 
 #endif /* UAM_ISA_XTENSA_H */

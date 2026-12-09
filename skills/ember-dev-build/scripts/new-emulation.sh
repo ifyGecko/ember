@@ -24,7 +24,7 @@
 #                      mcs51 (8051)          8052 | 8051 | cip51
 #                      m6502 (6502)          nmos | 2a03 | 65c02 | r65c02
 #                      z80                   nmos | cmos
-#                      xtensa | xtensaeb     Xtensa, little-/big-endian: lx6 | lx106 | lx7
+#                      xtensa | xtensaeb     Xtensa, little-/big-endian (uam_isa_xtensa): lx6 | lx106 | lx7
 #                      x86_64                an x86-64 PC (uam_isa_x86_64): the board comes from
 #                                            templates/board-pc.c.in - ember's generic PC devices,
 #                                            boot flash ending at 4 GiB, chipset left to add
@@ -557,13 +557,14 @@ case "$ISA" in
      * Stock Z80 CTC (counter/timer, IM 2 vector, daisy chain): uam/dev/z80_ctc.h.";;
     xtensa|xtensaeb)
         model_of lx6 lx106 lx6 lx7
-        ISA_HEADER="uam/isa/xtensa.h"; ISA_DESC="uam_isa_$ISA"; MAX_CPUS=4
+        ISA_HEADER="uam/isa/xtensa.h"; ISA_DESC="uam_isa_xtensa"; MAX_CPUS=4
         [[ $ISA == xtensaeb ]] && GDB_ENDIAN=big
         rv=0x40000400; [[ $MODEL == lx106 ]] && rv=0x40000080
         RAM_BASE="${RAM_BASE:-0x40000000}"; RAM_SIZE="${RAM_SIZE:-0x400000}"
         IMAGE_BASE="${IMAGE_BASE:-0x40000000}"; RESET_VEC="${RESET_VEC:-$rv}"; ENTRY="${ENTRY:-$RESET_VEC}"
         irq_cpu irq5 "interrupt 5: external, level 1, in every model's table"
-        CPU_MODEL="    /* CPU model (RECON: the chip): a board-local copy of ember's uam_xtensa_$MODEL (the
+        CPU_MODEL="$(byte_order "$GDB_ENDIAN")
+    /* CPU model (RECON: the chip): a board-local copy of ember's uam_xtensa_$MODEL (the
      * options, interrupt table, vectors, VECBASE and reset vector of that core as its chip
      * configures it); every processor gets it, PRID 0xCDCD, then 0xABAB, 0xABAC, ... (the
      * ESP32's two cores answer 0xCDCD and 0xABAB). CCOUNT/CCOMPARE are the core's own.

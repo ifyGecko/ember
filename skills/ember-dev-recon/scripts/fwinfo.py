@@ -54,8 +54,8 @@ ARCH = {
     "6502/le":     ("uam_isa_m6502", "6502-ref", "6502:LE:16:default"),
     "65c02/le":    ("uam_isa_m6502", "6502-ref -o model=65c02", "65C02:LE:16:default"),
     "z80/le":      ("uam_isa_z80", "z80-ref", "z80:LE:16:default"),
-    "xtensa/le":   ("uam_isa_xtensa", "xtensa-ref", "Xtensa:LE:32:default"),
-    "xtensaeb/be": ("uam_isa_xtensaeb", "xtensaeb-ref", "Xtensa:BE:32:default"),
+    "xtensa/le":   ("uam_isa_xtensa, little-endian", "xtensa-ref", "Xtensa:LE:32:default"),
+    "xtensaeb/be": ("uam_isa_xtensa, big-endian", "xtensaeb-ref", "Xtensa:BE:32:default"),
 }
 
 # ELF e_machine -> (name, recon arch or None when ember has no ISA module for it)

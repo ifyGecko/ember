@@ -22,7 +22,7 @@ bug. Device labels are hypotheses for the build phase to confirm.
 ## Ember support
 - ISA descriptor: <uam_isa_mips32 (+ big-endian or not) | uam_isa_rv32 | uam_isa_arm | uam_isa_armeb | uam_isa_x86_64 |
   uam_isa_ppc32 | uam_isa_avr | uam_isa_avr32 | uam_isa_pic | uam_isa_mcs51 | uam_isa_m6502 | uam_isa_z80 |
-  uam_isa_xtensa | uam_isa_xtensaeb>; closest reference board: <e.g. pic32-ref -o model=mz, avr-ref -o model=eplus>
+  uam_isa_xtensa (+ big-endian or not)>; closest reference board: <e.g. pic32-ref -o model=mz, avr-ref -o model=eplus>
 - gaps: <FPU/NEON used by ...? MIPS64/R6? SSE3+/AVX? AltiVec/SPE? TIE instructions (where)? Timer 2? none>
 - CPU model the code checks and uses -> the `uam_<isa>_config` the board selects (start from the reference
   model named, change what the code shows):

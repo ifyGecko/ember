@@ -133,7 +133,7 @@ static bool cfg_valid(const uam_xtensa_config *c)
 uam_status uam_xtensa_configure(uam_hart *hart, const uam_xtensa_config *cfg)
 {
     uam_cpu *cpu = uam_hart_cpu(hart);
-    if (!uam_xtensa_is(cpu->isa) || !cfg || !cfg_valid(cfg))
+    if (cpu->isa != &uam_isa_xtensa || !cfg || !cfg_valid(cfg))
         return UAM_ERR_INVALID;
     uam_status model = uam_cpu_model_check(cpu, "uam_xtensa_configure");
     if (model != UAM_OK)
@@ -146,13 +146,13 @@ uam_status uam_xtensa_configure(uam_hart *hart, const uam_xtensa_config *cfg)
 const uam_xtensa_config *uam_xtensa_config_of(uam_hart *hart)
 {
     uam_cpu *cpu = uam_hart_cpu(hart);
-    return uam_xtensa_is(cpu->isa) ? &xt_st(cpu)->cfg : NULL;
+    return cpu->isa == &uam_isa_xtensa ? &xt_st(cpu)->cfg : NULL;
 }
 
 void uam_xtensa_set_prid(uam_hart *hart, uint32_t prid)
 {
     uam_cpu *cpu = uam_hart_cpu(hart);
-    if (uam_xtensa_is(cpu->isa))
+    if (cpu->isa == &uam_isa_xtensa)
         xt_st(cpu)->prid = prid;
 }
 
@@ -1105,19 +1105,17 @@ static const uam_isa_reg_space xt_reg_spaces[] = {
     [XT_REG_SPACE_ERI] = { "eri", 4 },
 };
 
-#define XT_DESC(sym, nm, order)                                                        \
-    const uam_isa sym = {                                                            \
-        .name = nm, .addr_width = 32, .byte_order = order,                           \
-        .regfile_size = XT_REGFILE_SIZE, .regs = xt_regs, .n_regs = UAM_ARRAY_LEN(xt_regs), \
-        .helpers = { xt_helper_desc, XT_H__COUNT },                                  \
-        .init = xt_init, .fini = xt_fini, .reset = xt_reset, .lift = xt_lift,           \
-        .take_exception = xt_take_exception, .irq_take = xt_irq_take,                \
-        .irq_wakeup = xt_irq_wakeup, .irq_input = xt_irq_input,                      \
-        .sysreg_read = xt_sysreg_read, .sysreg_write = xt_sysreg_write,              \
-        .translate = xt_translate, .gdb = &xt_gdb, .dump_state = xt_dump_state,      \
-        .save = xt_save, .restore = xt_restore, .irq_lines = xt_irq_lines,           \
-        .reg_spaces = xt_reg_spaces, .n_reg_spaces = UAM_ARRAY_LEN(xt_reg_spaces),   \
-    }
-
-XT_DESC(uam_isa_xtensa, "xtensa", UAM_ORDER_LITTLE);
-XT_DESC(uam_isa_xtensaeb, "xtensaeb", UAM_ORDER_BIG);
+/* Either byte order, the hart's (uam_hart_set_big_endian): read at reset into s->endian,
+ * which the lifter takes for the instruction layout and every access. */
+const uam_isa uam_isa_xtensa = {
+    .name = "xtensa", .addr_width = 32, .byte_order = UAM_ORDER_CHOSEN,
+    .regfile_size = XT_REGFILE_SIZE, .regs = xt_regs, .n_regs = UAM_ARRAY_LEN(xt_regs),
+    .helpers = { xt_helper_desc, XT_H__COUNT },
+    .init = xt_init, .fini = xt_fini, .reset = xt_reset, .lift = xt_lift,
+    .take_exception = xt_take_exception, .irq_take = xt_irq_take,
+    .irq_wakeup = xt_irq_wakeup, .irq_input = xt_irq_input,
+    .sysreg_read = xt_sysreg_read, .sysreg_write = xt_sysreg_write,
+    .translate = xt_translate, .gdb = &xt_gdb, .dump_state = xt_dump_state,
+    .save = xt_save, .restore = xt_restore, .irq_lines = xt_irq_lines,
+    .reg_spaces = xt_reg_spaces, .n_reg_spaces = UAM_ARRAY_LEN(xt_reg_spaces),
+};
