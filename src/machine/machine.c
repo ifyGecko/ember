@@ -208,10 +208,18 @@ void uam_abi_require(const uam_abi_layout *caller, const char *entry)
 /* The clock's count before the machine has a hart. */
 static const uint64_t no_icount;
 
+/* The state a processor makes its accesses in (UAM_ACC_USER, UAM_ACC_SECURE), as its ISA
+ * module reports it. */
+static unsigned cpu_access_state(const uam_cpu *cpu)
+{
+    return cpu->isa->access_state ? cpu->isa->access_state(cpu) & (UAM_ACC_USER | UAM_ACC_SECURE)
+                                  : 0;
+}
+
 /*
  * The master of an access a processor makes through space ctx (the bus's master op): the
- * hart running now, or, outside a run, the first hart that executes in the space. Asked
- * only on the way to a device.
+ * hart running now, or, outside a run, the first hart that executes in the space; and
+ * the state it is in. Asked only on the way to a device.
  */
 static uam_brick *space_master(void *ctx, unsigned *state)
 {
@@ -224,7 +232,19 @@ static uam_brick *space_master(void *ctx, unsigned *state)
     const uam_cpu *cpu = x->in_run ? (x->running ? x->running : x->cpu) : NULL;
     for (uint32_t i = 0; (!cpu || cpu->bus != s->bus) && i < m->nharts; i++)
         cpu = m->harts[i]->cpu->bus == s->bus ? m->harts[i]->cpu : NULL;
-    return cpu && cpu->bus == s->bus ? &cpu->hart->brick : NULL;
+    if (!cpu || cpu->bus != s->bus)
+        return NULL;
+    *state = cpu_access_state(cpu);
+    return &cpu->hart->brick;
+}
+
+/* The master of an access through a hart's register space ctx: that hart, which is the
+ * only one that reaches it (its ISA module, for one of its instructions). */
+static uam_brick *reg_space_master(void *ctx, unsigned *state)
+{
+    const uam_space *s = ctx;
+    *state = cpu_access_state(s->regs_of->cpu);
+    return &s->regs_of->brick;
 }
 
 void uam_machine_setup(uam_machine *m, uam_world *w, char *name)
@@ -311,6 +331,48 @@ uam_space *uam_space_new(uam_machine *m, const char *name)
     return s;
 }
 
+uam_space *uam_hart_reg_space(uam_hart *h, const char *which)
+{
+    uam_machine *m = h ? h->brick.machine : NULL;
+    if (!h || !which || !m) {
+        uam_log(UAM_LOG_ERROR, "machine", "a register space of hart %s: %s",
+                h && h->name ? h->name : "?", !h ? "no hart" : !which ? "no name"
+                : "the hart is not placed in a machine");
+        return NULL;
+    }
+    const uam_isa *isa = h->cpu->isa;
+    unsigned i = 0;
+    while (i < isa->n_reg_spaces && strcmp(isa->reg_spaces[i].name, which) != 0)
+        i++;
+    if (i == isa->n_reg_spaces) {
+        uam_log(UAM_LOG_ERROR, "machine", "%s/%s: %s has no register space \"%s\"",
+                uam_machine_name(m), h->name, isa->name, which);
+        return NULL;
+    }
+    if (h->reg_spaces && h->reg_spaces[i])
+        return h->reg_spaces[i];
+    if (uam_world_closed(m->world)) {
+        uam_log(UAM_LOG_ERROR, "machine", "%s/%s: placing its register space \"%s\": the world "
+                "is %s", uam_machine_name(m), h->name, which,
+                uam_world_sealed(m->world) ? "sealed" : "refused at sealing");
+        return NULL;
+    }
+    if (!h->reg_spaces && !(h->reg_spaces = calloc(isa->n_reg_spaces, sizeof(*h->reg_spaces)))) {
+        uam_log(UAM_LOG_ERROR, "machine", "%s/%s: placing its register space \"%s\": out of "
+                "memory", uam_machine_name(m), h->name, which);
+        return NULL;
+    }
+    char name[128];
+    snprintf(name, sizeof(name), "%s.%s", h->name ? h->name : "", which);
+    uam_space *s = uam_space_new(m, name);
+    if (!s)
+        return NULL;
+    s->regs_of = h;
+    s->bus->master = reg_space_master;
+    h->reg_spaces[i] = s;
+    return s;
+}
+
 unsigned uam_machine_nspaces(const uam_machine *m) { return m->nspaces; }
 
 uam_space *uam_machine_space_at(uam_machine *m, unsigned i)
@@ -368,6 +430,7 @@ static void hart_free(uam_hart *h)
         free(h->cpu->regfile);
     }
     hart_core_free((hart_core *)(void *)h->cpu);   /* cpu is the core's first member */
+    free(h->reg_spaces);   /* the spaces are the machine's */
     free(h->name);
     free(h);
 }

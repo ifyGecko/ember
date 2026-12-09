@@ -140,6 +140,19 @@ static inline bool uam_lift_hooked(uam_lift_ctx *lc, uint64_t pc)
     return lc->hooked && lc->hooked(lc, pc);
 }
 
+/*
+ * A register space of the hart that is not memory (x86's MSRs, PowerPC's SPRs and DCRs,
+ * Xtensa's external registers): the hart's own address space, placed when a board first
+ * asks for it (uam_hart_reg_space, hart.h), holding the device regions the board maps
+ * there. Register n is at address n * width and is accessed `width` bytes wide,
+ * little-endian. The module reaches it with uam_cpu_reg_space_read / _write (cpu.h),
+ * passing the index of the space in its table.
+ */
+typedef struct uam_isa_reg_space {
+    const char *name;         /* "msr": the space is named "<hart>.msr" */
+    unsigned    width;        /* bytes: 1, 2, 4 or 8 */
+} uam_isa_reg_space;
+
 typedef struct uam_isa {
     const char             *name;
     unsigned                addr_width;    /* 32 or 64 */
@@ -227,6 +240,18 @@ typedef struct uam_isa {
      * IT state): the group does not continue there.
      * A snapshot restore does not call it (the state is restored with the pc). */
     void       (*pc_moved)(uam_cpu *cpu);
+
+    /* Optional: the state the hart makes an access in, as the record of the access a
+     * device asks for sees it (uam_device_access, device.h): UAM_ACC_USER in the
+     * architecture's least privileged mode, UAM_ACC_SECURE in its secure state (x86:
+     * system-management mode). Called only on the way to a device, never on the inline
+     * memory path. NULL: an ISA without privilege levels (0). */
+    unsigned   (*access_state)(const uam_cpu *cpu);
+
+    /* Optional: the hart's register spaces (uam_isa_reg_space above), n_reg_spaces of
+     * them. A board asks for one by name; any other name is refused. */
+    const uam_isa_reg_space *reg_spaces;
+    unsigned                 n_reg_spaces;
 } uam_isa;
 
 /* The bits of a pc that select an instruction-set state rather than an address

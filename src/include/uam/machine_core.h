@@ -35,12 +35,17 @@ struct uam_hart {
     uam_exec      *exec;
     uam_space     *space;      /* the space it executes in (uam_hart_set_space); NULL: the
                                 * machine's first. cpu->bus is filled from it at sealing */
+    uam_space    **reg_spaces; /* its register spaces (uam_hart_reg_space), one per entry
+                                * of isa->reg_spaces, NULL where none was asked for; NULL
+                                * until the first is */
 };
 
 struct uam_space {             /* type "bus"; the machine's first is named "bus" */
     uam_brick brick;
     uam_bus  *bus;
     char     *name;            /* a further space's (uam_space_new), owned with its bus */
+    uam_hart *regs_of;         /* a register space: the hart it belongs to (device regions
+                                * only; the hart is the master of every access) */
 };
 
 struct uam_clock {             /* type "instruction-clock", name "clock" */
@@ -241,6 +246,9 @@ void       uam_machine_setup(uam_machine *m, uam_world *w, char *name);
 void       uam_machine_destroy(uam_machine *m);
 /* Whether `name` is a brick's (or a machine's) name: [a-z0-9_.-]+. */
 bool       uam_brick_name_valid(const char *name);
+/* Is s a hart's register space, which holds device regions only? Then log that mapping
+ * `what` `name` there is refused and say so. */
+bool       uam_space_refuses_memory(const uam_space *s, const char *what, const char *name);
 /* The ABI handshake of an entry point: a caller built from other headers is refused with
  * an error line per difference and exits (UAM_ABI_EXIT_STATUS). */
 void       uam_abi_require(const uam_abi_layout *caller, const char *entry);

@@ -188,6 +188,19 @@ uam_clock     *uam_hart_clock(const uam_hart *h);
  * sealing checks, a refusal naming both). Fixed from sealing on. */
 uam_status     uam_hart_set_space(uam_hart *h, uam_space *s);
 uam_space     *uam_hart_space(const uam_hart *h);
+/* The hart's register space `which` ("msr" on x86; "spr" and "dcr" on PowerPC; "eri" on
+ * Xtensa: the names its ISA module declares, isa.h), an address space of its own that no
+ * hart executes in. Placed in the machine when first asked for, before sealing, named
+ * "<hart>.<which>" ("hart0.msr"); later calls return the same space, and after sealing
+ * one that was not asked for is refused. NULL, with the reason logged: the ISA has no
+ * such space, or it cannot be placed. Register n is at n times the register width (an
+ * MSR at 8 * its index; a PowerPC SPR or DCR at 4 * its number; an Xtensa external
+ * register at its own address). It holds device regions only (uam_space_map_device and
+ * uam_space_set_unmapped; RAM, ROM and aliases are refused) and adds nothing to a
+ * snapshot's memory. The ISA module reads and writes it for the instructions that reach
+ * those registers, the hart as master; what nothing maps there is the module's own
+ * policy, as before the space existed (uam/isa/<isa>.h says which). */
+uam_space     *uam_hart_reg_space(uam_hart *h, const char *which);
 /* The hart waits for an interrupt (WFI, HLT, ...; an x86 application processor before
  * its startup IPI). */
 bool           uam_hart_waiting(const uam_hart *h);

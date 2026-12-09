@@ -48,6 +48,13 @@ uam_status uam_hart_set_space(uam_hart *h, uam_space *s)
                 : "refused at sealing");
         return UAM_ERR_SEALED;
     }
+    if (s->regs_of) {
+        char a[160];
+        uam_log(UAM_LOG_ERROR, "machine", "%s/%s: setting its space: %s is a register space, "
+                "which no hart executes in", uam_machine_name(m), h->name,
+                uam_brick_path(&s->brick, a, sizeof(a)));
+        return UAM_ERR_INVALID;
+    }
     h->space = s;   /* checked (fit) and bound when the world is sealed */
     return UAM_OK;
 }
@@ -55,6 +62,36 @@ uam_status uam_hart_set_space(uam_hart *h, uam_space *s)
 uam_space *uam_hart_space(const uam_hart *h)
 {
     return h->space ? h->space : &h->brick.machine->space;
+}
+
+/* The bus of register space `which` of cpu's hart, and the address of register n there;
+ * NULL when nothing can serve it (no such space was placed, nothing is mapped there). */
+static uam_bus *reg_bus(const uam_cpu *cpu, unsigned which, uint64_t n, uint64_t *addr,
+                        unsigned *width)
+{
+    const uam_hart *h = cpu->hart;
+    if (!h || !h->reg_spaces || which >= cpu->isa->n_reg_spaces || !h->reg_spaces[which])
+        return NULL;
+    uam_bus *bus = h->reg_spaces[which]->bus;
+    *width = cpu->isa->reg_spaces[which].width;
+    *addr = n * *width;
+    return bus->unmapped || uam_bus_find(bus, *addr) ? bus : NULL;
+}
+
+uam_status uam_cpu_reg_space_read(uam_cpu *cpu, unsigned which, uint64_t n, uint64_t *val)
+{
+    uint64_t addr;
+    unsigned width;
+    uam_bus *bus = reg_bus(cpu, which, n, &addr, &width);
+    return bus ? uam_bus_read(bus, addr, width, UAM_ACC_LE | UAM_ACC_PHYS, val) : UAM_ERR_INVALID;
+}
+
+uam_status uam_cpu_reg_space_write(uam_cpu *cpu, unsigned which, uint64_t n, uint64_t val)
+{
+    uint64_t addr;
+    unsigned width;
+    uam_bus *bus = reg_bus(cpu, which, n, &addr, &width);
+    return bus ? uam_bus_write(bus, addr, width, UAM_ACC_LE | UAM_ACC_PHYS, val) : UAM_ERR_INVALID;
 }
 bool           uam_hart_waiting(const uam_hart *h) { return h->cpu->waiting; }
 
@@ -148,20 +185,37 @@ struct uam_cov_pass *uam_hart_cov_pass(uam_hart *h) { return h->exec->cov_pass; 
 
 /* ---- the address space ------------------------------------------------------------- */
 
+/* A hart's register space holds device regions only: memory and aliases are refused. */
+bool uam_space_refuses_memory(const uam_space *s, const char *what, const char *name)
+{
+    if (!s || !s->regs_of)
+        return false;
+    char a[160];
+    uam_log(UAM_LOG_ERROR, "machine", "%s: mapping %s %s: a register space holds device "
+            "regions only", uam_brick_path(&s->brick, a, sizeof(a)), what, name ? name : "?");
+    return true;
+}
+
 uam_status uam_space_map_ram(uam_space *s, const char *name, uint64_t base, uint64_t size)
 {
+    if (uam_space_refuses_memory(s, "RAM", name))
+        return UAM_ERR_INVALID;
     return uam_bus_map_ram(s->bus, name, base, size);
 }
 
 uam_status uam_space_map_ram_ex(uam_space *s, const char *name, uint64_t base, uint64_t size,
                                 const uam_map_attrs *attrs, uam_region **out)
 {
+    if (uam_space_refuses_memory(s, "RAM", name))
+        return UAM_ERR_INVALID;
     return uam_bus_map_ram_ex(s->bus, name, base, size, attrs, out);
 }
 
 uam_status uam_space_map_rom(uam_space *s, const char *name, uint64_t base, uint64_t size,
                              const void *data, size_t len)
 {
+    if (uam_space_refuses_memory(s, "ROM", name))
+        return UAM_ERR_INVALID;
     return uam_bus_map_rom(s->bus, name, base, size, data, len);
 }
 
@@ -169,6 +223,8 @@ uam_status uam_space_map_alias(uam_space *s, const char *name, uint64_t base, ui
                                const uam_region *target, uint64_t offset,
                                const uam_map_attrs *attrs)
 {
+    if (uam_space_refuses_memory(s, "alias", name))
+        return UAM_ERR_INVALID;
     return uam_bus_map_alias(s->bus, name, base, size, target, offset, attrs);
 }
 
@@ -182,6 +238,8 @@ uam_status uam_space_map_shared(uam_space *s, const char *name, uint64_t base, u
                 name ? name : "?", !s ? "space" : !from ? "space to share from" : "region name");
         return UAM_ERR_INVALID;
     }
+    if (uam_space_refuses_memory(s, "a shared store as", name))
+        return UAM_ERR_INVALID;
     if (s->brick.machine != from->brick.machine) {
         uam_log(UAM_LOG_ERROR, "machine", "%s and %s: region %s shares a store of a space of "
                 "its own machine", uam_brick_path(&s->brick, a, sizeof(a)),

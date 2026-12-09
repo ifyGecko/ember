@@ -414,6 +414,12 @@ static void rv_restore(uam_cpu *cpu, uam_state_reader *r)
     s->mcountinhibit &= COUNTINHIBIT_MASK;
 }
 
+/* U-mode is the user state. */
+static unsigned rv_access_state(const uam_cpu *cpu)
+{
+    return cpu->priv == RV_PRIV_U ? UAM_ACC_USER : 0;
+}
+
 const uam_isa uam_isa_rv32 = {
     .name           = "rv32imac",
     .addr_width     = 32,
@@ -437,4 +443,5 @@ const uam_isa uam_isa_rv32 = {
     .save           = rv_save,
     .restore        = rv_restore,
     .irq_lines      = rv_irq_lines,
+    .access_state   = rv_access_state,
 };

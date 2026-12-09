@@ -195,7 +195,10 @@ out keeps every backend smaller. A peephole pass can always fuse common patterns
 The executor translates an address through `isa->translate`, which sees the hart's privilege
 (`cpu->priv`, a value the ISA module defines and keeps: its privilege level and whatever
 else selects how code is translated). The bus then decodes the physical address, and uses only the byte order,
-`ALIGNED` and the core-only fetch and debug attributes.
+`ALIGNED` and the core-only fetch and debug attributes. On the way to a device (never on the
+inline path) the record of the access a device may ask for (`uam_device_access`) also carries
+the hart's state, which the ISA module reports with its optional `access_state` op:
+`UAM_ACC_USER` in its least privileged mode, `UAM_ACC_SECURE` in its secure state (x86 SMM).
 
 Address operands have the hart's **address width** (AW = 32 or 64), which the ISA module declares.
 
@@ -308,6 +311,12 @@ effect ∈ { PURE, READS_STATE, WRITES_STATE, MAY_FAULT }   (a bitmask)
   on every instrumented instruction and must stay inline in native code, and a compare
   record must cost next to nothing while nothing is logging, which a helper (a pass cannot
   add one to an ISA's table, and a call flushes the instruction count) does not.
+
+A helper for an instruction that reaches registers a board serves (x86 `RDMSR`/`WRMSR`, the
+implementation SPRs and DCRs of PowerPC, Xtensa `RER`/`WER`) reads and writes the hart's
+register space (`uam_isa.reg_spaces`: a name and a register width) with
+`uam_cpu_reg_space_read`/`_write`: register n is at n times the width, the hart is the master,
+`UAM_ERR_INVALID` means nothing serves it there and the module applies its own policy.
 
 Helpers are the pressure valve for complex semantics (floating point, crypto, `mret`-style mode
 switches). The rule of thumb: **if an operation can be expressed in fewer than ~10 core ops, do

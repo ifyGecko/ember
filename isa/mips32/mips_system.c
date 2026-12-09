@@ -1283,6 +1283,12 @@ static const uam_gdb_arch mips_gdb = {
 /* Descriptors                                                               */
 /* ------------------------------------------------------------------------ */
 
+/* User mode (KSU user, neither EXL nor ERL) is the user state. */
+static unsigned mips_access_state(const uam_cpu *cpu)
+{
+    return effective_mode(cpu->isa_state) == MIPS_USER ? UAM_ACC_USER : 0;
+}
+
 #define MIPS_COMMON                                   \
     .addr_width     = 32,                             \
     .regfile_size   = MIPS_REGFILE_SIZE,              \
@@ -1305,7 +1311,8 @@ static const uam_gdb_arch mips_gdb = {
     .dump_state     = mips_dump_state,                \
     .save           = mips_save,                      \
     .restore        = mips_restore,                   \
-    .irq_lines      = mips_irq_lines
+    .irq_lines      = mips_irq_lines,                 \
+    .access_state   = mips_access_state
 
 const uam_isa uam_isa_mips32be = {
     .name = "mips32be", .default_endian = UAM_ACC_BE, MIPS_COMMON,

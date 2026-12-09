@@ -413,6 +413,21 @@ static inline void uam_cpu_xlate_changed(uam_cpu *cpu)
  * size (uam_xlate.page_shift) for an ISA that calls this. */
 void uam_cpu_xlate_changed_page(uam_cpu *cpu, uint64_t vaddr);
 
+/*
+ * Register n of the hart's register space `which` (an index into isa->reg_spaces, isa.h),
+ * read or written through that space as an access the hart makes (the device serving it
+ * sees the hart as master, with its state): `width` bytes at n * width, little-endian.
+ *   UAM_OK           a device served it;
+ *   UAM_ERR_INVALID  nothing is there: the board placed no such space, mapped nothing at
+ *                    that register, or the device declined it (returned UAM_ERR_INVALID).
+ *                    The module's own policy for a register nobody implements applies;
+ *   another status   the device refused the access: the module treats the register as
+ *                    missing (x86: #GP, PowerPC: an illegal instruction).
+ * For a module's helpers (system instructions): never on the inline memory path.
+ */
+uam_status uam_cpu_reg_space_read(uam_cpu *cpu, unsigned which, uint64_t n, uint64_t *val);
+uam_status uam_cpu_reg_space_write(uam_cpu *cpu, unsigned which, uint64_t n, uint64_t val);
+
 /* Signal sink that forwards an interrupt line into isa->irq_input() of the processor a
  * hart stands for. Connect device lines with:
  *     uam_signal_connect(&sig, uam_cpu_irq_sink, uam_machine_hart(m, i), line); */

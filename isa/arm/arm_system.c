@@ -1133,6 +1133,12 @@ static void arm_pc_moved(uam_cpu *cpu)
 /* Descriptor                                                                */
 /* ------------------------------------------------------------------------ */
 
+/* User mode is the user state (cpu->priv's User bit follows CPSR.M). */
+static unsigned arm_access_state(const uam_cpu *cpu)
+{
+    return (cpu->priv & ARM_PRIV_USER) ? UAM_ACC_USER : 0;
+}
+
 #define ARM_COMMON                                    \
     .addr_width     = 32,                             \
     .regfile_size   = ARM_REGFILE_SIZE,               \
@@ -1156,7 +1162,8 @@ static void arm_pc_moved(uam_cpu *cpu)
     .save           = arm_save,                       \
     .restore        = arm_restore,                    \
     .irq_lines      = arm_irq_lines,                  \
-    .pc_moved       = arm_pc_moved
+    .pc_moved       = arm_pc_moved,                   \
+    .access_state   = arm_access_state
 
 const uam_isa uam_isa_arm = {
     .name = "armv7", .default_endian = UAM_ACC_LE, ARM_COMMON,

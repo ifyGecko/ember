@@ -1129,6 +1129,12 @@ static void avr32_restore(uam_cpu *cpu, uam_state_reader *r)
     cpu->priv = a32_mode(s) == A32_MODE_APP ? A32_PRIV_APP : A32_PRIV_SYS;
 }
 
+/* Application mode is the user state. */
+static unsigned avr32_access_state(const uam_cpu *cpu)
+{
+    return cpu->priv == A32_PRIV_APP ? UAM_ACC_USER : 0;
+}
+
 const uam_isa uam_isa_avr32 = {
     .name           = "avr32",
     .addr_width     = 32,
@@ -1153,4 +1159,5 @@ const uam_isa uam_isa_avr32 = {
     .save           = avr32_save,
     .restore        = avr32_restore,
     .irq_lines      = avr32_irq_lines,
+    .access_state   = avr32_access_state,
 };

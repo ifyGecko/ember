@@ -366,6 +366,8 @@ uam_status uam_space_map_device(uam_space *s, uam_device *dev, uint64_t base, ui
 uam_status uam_space_map_romd(uam_space *s, uam_device *dev, uint64_t base, uint64_t size,
                               const void *data, size_t len, const uam_map_attrs *attrs)
 {
+    if (uam_space_refuses_memory(s, "the ROM of", dev ? dev->brick.name : NULL))
+        return UAM_ERR_INVALID;
     return map_join(s, dev, base, size, attrs, true, data, len);
 }
 
