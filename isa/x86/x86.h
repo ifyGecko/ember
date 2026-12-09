@@ -438,7 +438,10 @@ typedef struct x86_state {
     uint64_t    mm[8];
     bool        mmx;
 
-    uam_x86_platform   plat;
+    /* ports (uam/isa/x86.h): INTA, SMIACT#, the platform's CPUID */
+    uam_port_irq_ack_ref   inta;
+    uam_port_notify_ref    smm_port;
+    uam_x86_port_cpuid_ref cpuid_port;
     uam_x86_cpuid_info cpuid;
     uam_x86_smm_map    smm_map;   /* the SMRAM save-state map (board-selected) */
     /* board-selected, kept across RESET: the AMD SMM configuration RESET loads

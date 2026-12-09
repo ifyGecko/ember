@@ -18,6 +18,7 @@
 
 #include "uam/dev/apic.h"
 #include "uam/dev/clock.h"
+#include "uam/port.h"
 
 enum {
     R_ID = 0x02, R_VER = 0x03, R_TPR = 0x08, R_APR = 0x09, R_PPR = 0x0A, R_EOI = 0x0B,
@@ -40,8 +41,10 @@ typedef struct lapic {
     uint64_t   bus_hz;
     uam_signal intr, nmi, smi, init;
     struct uam_apic_bus *bus;
-    void     (*startup)(void *ctx, uint8_t vector);
-    void      *startup_ctx;
+    uam_port_notify_ref startup;   /* ports "startup", "tsc", "extint", "eoi" */
+    uam_port_value_ref  tsc;
+    uam_port_irq_ack_ref extint;
+    uam_port_notify_ref eoi_port;
     uam_timer  timer;
     bool       hw_enabled;
     uint8_t    id;
@@ -52,15 +55,8 @@ typedef struct lapic {
     uint64_t   timer_start;     /* bus cycle the count (re)started */
     bool       timer_running;
     bool       x2apic;
-    bool       tsc_deadline_ok; /* a TSC source was given: the mode exists */
     uint64_t   deadline;        /* IA32_TSC_DEADLINE, 0 = disarmed */
-    uint64_t (*tsc)(void *ctx);
-    void      *tsc_ctx;
     bool       lint[2];         /* pin levels */
-    int      (*extint)(void *ctx);
-    void      *extint_ctx;
-    uam_apic_eoi_fn eoi_fn;
-    void      *eoi_ctx;
     uam_device x2apic_msrs;     /* the register views of its MSRs (uam_lapic_x2apic_msrs, */
     uam_device deadline_msr;    /* uam_lapic_tsc_deadline_msr) */
 } lapic;
@@ -163,8 +159,8 @@ void uam_lapic_deliver(void *ctx, uint8_t vector, unsigned mode, bool level, uin
         pulse(&a->init);
         break;
     case UAM_APIC_SIPI:
-        if (a->startup)
-            a->startup(a->startup_ctx, vector);
+        if (uam_port_joined(&a->startup.ref))
+            uam_port_call_notify(&a->startup, vector);
         break;
     default:
         break;
@@ -218,24 +214,28 @@ static void lint_input(void *ctx, unsigned pin, int level)
         lvt_fire(a, pin ? LVT_LINT1 : LVT_LINT0);
 }
 
-int uam_lapic_inta(uam_device *d)
+/* The port "inta": the processor's acknowledge cycle. */
+static uint32_t lapic_inta(void *ctx, unsigned arg)
 {
-    lapic *a = from_dev(d);
+    (void)arg;
+    lapic *a = ctx;
     int v = deliverable(a);
     if (v >= 0) {
         clear_bit(a->irr, (unsigned)v);
         set_bit(a->isr, (unsigned)v);
         update(a);
-        return v;
+        return (uint32_t)v;
     }
-    if (lint0_extint(a) && a->lint[0] && a->extint) {
-        int ev = a->extint(a->extint_ctx);
+    if (lint0_extint(a) && a->lint[0] && uam_port_joined(&a->extint.ref)) {
+        uint32_t ev = uam_port_call_ack(&a->extint, 0);
         update(a);
         return ev;
     }
     update(a);
-    return (int)(a->svr & 0xFF);   /* spurious */
+    return a->svr & 0xFF;   /* spurious */
 }
+
+static const uam_port_irq_ack_ops inta_ops = { .ack = lapic_inta };
 
 static void eoi(lapic *a)
 {
@@ -243,8 +243,8 @@ static void eoi(lapic *a)
     if (v < 0)
         return;
     clear_bit(a->isr, (unsigned)v);
-    if (test_bit(a->tmr, (unsigned)v) && !(a->svr & (1u << 12)) && a->eoi_fn)
-        a->eoi_fn(a->eoi_ctx, (uint8_t)v);
+    if (test_bit(a->tmr, (unsigned)v) && !(a->svr & (1u << 12)) && uam_port_joined(&a->eoi_port.ref))
+        uam_port_call_notify(&a->eoi_port, (uint8_t)v);
     update(a);
 }
 
@@ -267,7 +267,7 @@ static unsigned timer_mode(const lapic *a) { return (a->lvt[LVT_TIMER] >> 17) & 
 
 static uint64_t tsc_now(lapic *a)
 {
-    return a->tsc ? a->tsc(a->tsc_ctx) : uam_device_now(&a->dev);
+    return uam_port_joined(&a->tsc.ref) ? uam_port_call_read(&a->tsc) : uam_device_now(&a->dev);
 }
 
 static uint32_t timer_current(lapic *a)
@@ -390,7 +390,7 @@ static void reg_write(lapic *a, unsigned r, uint32_t v)
         if (!sw_enabled(a))
             a->lvt[li] |= LVT_MASKED;
         if (li == LVT_TIMER) {
-            if (timer_mode(a) == 3 || (timer_mode(a) == TMODE_DEADLINE && !a->tsc_deadline_ok))
+            if (timer_mode(a) == 3 || (timer_mode(a) == TMODE_DEADLINE && !uam_port_joined(&a->tsc.ref)))
                 a->lvt[li] &= ~(3u << 17);              /* reserved: one-shot */
             if (timer_mode(a) != old_mode) {            /* a mode change disarms */
                 a->deadline = 0;
@@ -655,31 +655,15 @@ uam_device *uam_lapic_create(uam_machine *m, const char *name, uint64_t bus_hz,
     uam_line_out(&a->dev.brick, "smi", &a->smi);
     uam_line_out(&a->dev.brick, "init", &a->init);
     uam_line_ins(&a->dev.brick, "lint", lint_input, &a->dev, 0, 2);
+    uam_port_offer_irq_ack(&a->dev.brick, "inta", &inta_ops, a);
+    uam_port_need_irq_ack(&a->dev.brick, "extint", &a->extint, 0);
+    uam_port_need_notify(&a->dev.brick, "eoi", &a->eoi_port, 0);
+    uam_port_need_notify(&a->dev.brick, "startup", &a->startup, 0);
+    uam_port_need_value(&a->dev.brick, "tsc", &a->tsc, 0);
     uam_timer_init(&a->timer, timer_fired, a);
     uam_device_init(&a->x2apic_msrs, &x2apic_msrs_ops, uam_brick_name(&a->dev.brick));
     uam_device_init(&a->deadline_msr, &deadline_ops, uam_brick_name(&a->dev.brick));
     return &a->dev;
-}
-
-void uam_lapic_set_startup(uam_device *d, void (*fn)(void *ctx, uint8_t vector), void *ctx)
-{
-    lapic *a = from_dev(d);
-    a->startup = fn;
-    a->startup_ctx = ctx;
-}
-
-void uam_lapic_set_extint(uam_device *d, int (*inta)(void *ctx), void *ctx)
-{
-    lapic *a = from_dev(d);
-    a->extint = inta;
-    a->extint_ctx = ctx;
-}
-
-void uam_lapic_set_eoi_hook(uam_device *d, uam_apic_eoi_fn fn, void *ctx)
-{
-    lapic *a = from_dev(d);
-    a->eoi_fn = fn;
-    a->eoi_ctx = ctx;
 }
 
 void uam_lapic_set_enabled(uam_device *d, bool on)
@@ -703,14 +687,6 @@ void uam_lapic_set_enabled(uam_device *d, bool on)
 void uam_lapic_set_x2apic(uam_device *d, bool on)
 {
     from_dev(d)->x2apic = on;
-}
-
-void uam_lapic_set_tsc(uam_device *d, uint64_t (*read)(void *ctx), void *ctx)
-{
-    lapic *a = from_dev(d);
-    a->tsc = read;
-    a->tsc_ctx = ctx;
-    a->tsc_deadline_ok = true;
 }
 
 uam_device *uam_lapic_x2apic_msrs(uam_device *d)     { return &from_dev(d)->x2apic_msrs; }

@@ -10,6 +10,7 @@
 
 #include "uam/bus.h"
 #include "x86.h"
+#include "uam/port.h"
 #include "uam/wire.h"
 
 /* ---- register descriptors ------------------------------------------------ */
@@ -159,6 +160,12 @@ uam_status x86_raise(uam_cpu *cpu, unsigned vec, bool has_err, uint32_t err)
 
 /* ---- lifecycle ----------------------------------------------------------- */
 
+const uam_port_type uam_x86_port_cpuid = { .name = "x86-cpuid" };
+
+static void sipi_notify(void *hart, uint64_t vector) { uam_x86_sipi(hart, (uint8_t)vector); }
+static const uam_port_notify_ops sipi_ops = { .notify = sipi_notify };
+static const uam_port_value_ops tsc_ops = { .read = uam_x86_read_tsc };
+
 static uam_status x86_init(uam_cpu *cpu)
 {
     x86_state *s = calloc(1, sizeof(x86_state));
@@ -173,6 +180,12 @@ static uam_status x86_init(uam_cpu *cpu)
     uam_line_in(b, "smi", uam_cpu_irq_sink, uam_cpu_hart(cpu), UAM_X86_IRQ_SMI);
     uam_line_in(b, "init", uam_cpu_irq_sink, uam_cpu_hart(cpu), UAM_X86_IRQ_INIT);
     uam_line_in(b, "a20m", uam_cpu_irq_sink, uam_cpu_hart(cpu), UAM_X86_IRQ_A20M);
+    /* Its ports: what it needs of the platform, and the startup IPI and TSC it offers. */
+    uam_port_need_irq_ack(b, "inta", &s->inta, 0);
+    uam_port_need_notify(b, "smm", &s->smm_port, 0);
+    uam_x86_need_cpuid(b, "cpuid", &s->cpuid_port, 0);
+    uam_port_offer_notify(b, "sipi", &sipi_ops, uam_cpu_hart(cpu));
+    uam_port_offer_value(b, "tsc", &tsc_ops, uam_cpu_hart(cpu));
     return UAM_OK;
 }
 
@@ -187,7 +200,7 @@ static void x86_fini(uam_cpu *cpu)
     cpu->isa_state = NULL;
 }
 
-/* Power-on / INIT state. INIT keeps the MSRs, the platform hooks and the
+/* Power-on / INIT state. INIT keeps the MSRs, the ports and the
  * CPUID configuration (and, on hardware, caches and MTRRs). */
 static void power_on_state(uam_cpu *cpu, uint64_t entry)
 {
@@ -196,7 +209,8 @@ static void power_on_state(uam_cpu *cpu, uint64_t entry)
     memset(s, 0, sizeof(*s));
     s->msrs = keep.msrs; s->n_msrs = keep.n_msrs; s->cap_msrs = keep.cap_msrs;
     s->msr_policy = keep.msr_policy; s->msr_trace = keep.msr_trace;
-    s->plat = keep.plat; s->cpuid = keep.cpuid; s->smm_map = keep.smm_map;
+    s->inta = keep.inta; s->smm_port = keep.smm_port; s->cpuid_port = keep.cpuid_port;
+    s->cpuid = keep.cpuid; s->smm_map = keep.smm_map;
     s->smm_confine = keep.smm_confine;
     s->pkg = keep.pkg; s->n_pkg = keep.n_pkg;
     memcpy(s->smram_win, keep.smram_win, sizeof(s->smram_win));
@@ -271,8 +285,8 @@ void uam_x86_sipi(void *hart, uint8_t vector)
 static void x86_switch_in(uam_cpu *cpu)
 {
     x86_state *s = x86_st(cpu);
-    if (s->plat.smm_changed)
-        s->plat.smm_changed(s->plat.ctx, s->in_smm);
+    if (uam_port_joined(&s->smm_port.ref))
+        uam_port_call_notify(&s->smm_port, s->in_smm);
 }
 
 /* ---- exception and interrupt delivery ------------------------------------ */
@@ -755,12 +769,12 @@ static bool x86_irq_take(uam_cpu *cpu)
     }
     if (s->shutdown)             /* INTR does not end it */
         return false;
-    if (intr_ready(cpu) && s->plat.inta) {
-        int vec = s->plat.inta(s->plat.ctx);
-        if (vec < 0)
+    if (intr_ready(cpu) && uam_port_joined(&s->inta.ref)) {
+        uint32_t vec = uam_port_call_ack(&s->inta, 0);
+        if (vec > 0xFF)
             return false;   /* withdrawn before the acknowledge */
         cpu->waiting = false;
-        x86_deliver(cpu, (unsigned)vec & 0xFF, false, 0, false, cpu->pc, false);
+        x86_deliver(cpu, vec, false, 0, false, cpu->pc, false);
         return true;
     }
     return false;
@@ -934,12 +948,6 @@ uam_status x86_sysreg_write(uam_cpu *cpu, uint32_t id, uint64_t val)
 }
 
 /* ---- configuration ------------------------------------------------------- */
-
-void uam_x86_set_platform(uam_hart *hart, const uam_x86_platform *p)
-{
-    uam_cpu *cpu = uam_hart_cpu(hart);
-    x86_st(cpu)->plat = *p;
-}
 
 void uam_x86_set_msr_policy(uam_hart *hart, uam_x86_msr_policy p, bool trace)
 {

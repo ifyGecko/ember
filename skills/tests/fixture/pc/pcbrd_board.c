@@ -159,14 +159,6 @@ struct board {
 
 static uint64_t pio(uint64_t port) { return UAM_X86_PIO_BASE + port; }
 
-/* ---- platform hooks for the processors ---------------------------------------- */
-
-static int board_inta(void *ctx)
-{
-    board_cpu *c = ctx;
-    return uam_lapic_inta(c->b->lapic[c->i]);
-}
-
 /* ---- the processors' MSRs ------------------------------------------------------ */
 
 /* IA32_APIC_BASE, as the processor took it (it keeps the register itself): move the
@@ -233,8 +225,6 @@ static void board_smram_window(void *ctx, unsigned slot, uint64_t base, uint64_t
     for (unsigned i = 0; (h = uam_machine_hart(ctx, i)) != NULL; i++)
         uam_x86_set_smram_window(h, slot, base, size, data_closed ? UAM_X86_SMRAM_DATA_CLOSED : 0);
 }
-
-static int pic_inta(void *ctx) { return uam_i8259_inta(ctx); }
 
 /* ACPI S5: the chipset powers the machine off. */
 static void power_off(void *ctx) { uam_machine_stop_cb(ctx, 0); }
@@ -586,11 +576,15 @@ static uam_status build(uam_world *w, const uam_board_config *cfg)
             return st;
         b->lapic[i] = l;
         b->pcpu[i] = (board_cpu){ .b = b, .i = i };
-        uam_lapic_set_eoi_hook(l, uam_ioapic_eoi, ioapic);
-        uam_lapic_set_startup(l, uam_x86_sipi, hart);
-        uam_lapic_set_tsc(l, uam_x86_read_tsc, hart);
-        /* its outputs to the processor's pins; SMI messages through "smi<i>" */
+        /* the processor acknowledges at its APIC, which starts it (startup IPIs), reads
+         * its TSC and broadcasts EOIs to the I/O APIC */
         uam_brick *lb = &l->brick, *hb = uam_hart_brick(hart);
+        if ((st = uam_port_join(uam_port_of(hb, "inta"), uam_port_of(lb, "inta"))) != UAM_OK ||
+            (st = uam_port_join(uam_port_of(lb, "startup"), uam_port_of(hb, "sipi"))) != UAM_OK ||
+            (st = uam_port_join(uam_port_of(lb, "tsc"), uam_port_of(hb, "tsc"))) != UAM_OK ||
+            (st = uam_port_join(uam_port_of(lb, "eoi"), uam_port_of(&ioapic->brick, "eoi"))) != UAM_OK)
+            return st;
+        /* its outputs to the processor's pins; SMI messages through "smi<i>" */
         char smi[16];
         snprintf(smi, sizeof(smi), "smi%u", i);
         if ((st = uam_wire(uam_line_of(lb, "intr"), uam_line_of(hb, "intr"))) != UAM_OK ||
@@ -612,9 +606,10 @@ static uam_status build(uam_world *w, const uam_board_config *cfg)
                                    &(uam_map_attrs){ .name = "lapic" })) != UAM_OK ||
         (st = uam_space_map_device(space, ioapic, BOARD_IOAPIC_BASE, UAM_IOAPIC_SIZE, NULL)) != UAM_OK)
         return st;
-    if ((st = uam_wire_named(m, "pic:intr", "lapic:lint0")) != UAM_OK)
+    /* the 8259 on the bootstrap processor's LINT0, acknowledged through its APIC */
+    if ((st = uam_wire_named(m, "pic:intr", "lapic:lint0")) != UAM_OK ||
+        (st = uam_port_join_named(m, "lapic:extint", "pic:inta")) != UAM_OK)
         return st;
-    uam_lapic_set_extint(b->lapic[0], pic_inta, pic);
     uam_ioapic_set_target(ioapic, uam_apic_bus_deliver, abus);
 
     /* timers and the RTC/CMOS */
@@ -693,7 +688,7 @@ static uam_status build(uam_world *w, const uam_board_config *cfg)
     uam_pci_set_msi_sink(pci, uam_apic_bus_msi, abus);
 
     /* the chipset: Q35 MCH 00:00.0 and ICH9 LPC 00:1f.0 */
-    /* SMRAM is decoded per access through the SMM view: no smm_changed hook needed */
+    /* SMRAM is decoded per access through the SMM view: nothing joined to the processors' "smm" port */
     q35_mch_config mc = { .sys = space, .pci = pci,
                           .low_ram = uam_space_region(space, "ram"), .low_ram_top = low,
                           .boot_flash = boot, .smm_view = UAM_X86_SMM_VIEW,
@@ -757,8 +752,6 @@ static uam_status build(uam_world *w, const uam_board_config *cfg)
     const char *mp = uam_board_config_option(cfg, "msr");
     for (unsigned i = 0; i < b->ncpu; i++) {
         uam_hart *hart = uam_machine_hart(m, i);
-        uam_x86_platform plat = { .ctx = &b->pcpu[i], .inta = board_inta };
-        uam_x86_set_platform(hart, &plat);
         if ((st = map_msrs(b, i)) != UAM_OK)
             return st;
         uam_x86_set_msr_policy(hart, mp && strcmp(mp, "gp") == 0 ? UAM_X86_MSR_GP : UAM_X86_MSR_STORE,

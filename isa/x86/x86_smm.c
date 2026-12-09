@@ -19,9 +19,9 @@
  * trap dword and the I/O RIP/RCX/RSI/RDI); if the handler leaves FFh in the
  * I/O restart field, RSM re-executes the instruction - for a string
  * instruction, the iteration that was trapped (rCX, rSI and rDI as before
- * it). The platform's smm_changed hook is called before the save state is
- * written on entry and after it is read on RSM, so a chipset model can open
- * and close SMRAM for the processor.
+ * it). The hart's port "smm" is called (1 in SMM, 0 out) before the save state
+ * is written on entry and after it is read on RSM, so a chipset model can
+ * track SMIACT#.
  *
  * RSM first checks the saved CR0, CR4, EFER and CS for a state no processor
  * could be in (PG without PE, NW without CD, reserved bits - for CR4 those of
@@ -370,8 +370,8 @@ void x86_smm_enter(uam_cpu *cpu)
     x86_state *s = x86_st(cpu);
     bool halted = s->halted_in_smm;   /* set by the caller: the SMI woke a HLT */
     s->in_smm = true;
-    if (s->plat.smm_changed)
-        s->plat.smm_changed(s->plat.ctx, true);
+    if (uam_port_joined(&s->smm_port.ref))
+        uam_port_call_notify(&s->smm_port, true);
 
     s->smm_io = s->smi_io;           /* the I/O instruction behind this SMI, if any */
     s->io_smm = s->io_smi;
@@ -430,8 +430,8 @@ uam_status x86_smm_rsm(uam_cpu *cpu, uint64_t rsm_rip, uint64_t *new_pc)
     s->smm_io = false;
 
     s->in_smm = false;
-    if (s->plat.smm_changed)
-        s->plat.smm_changed(s->plat.ctx, false);
+    if (uam_port_joined(&s->smm_port.ref))
+        uam_port_call_notify(&s->smm_port, false);
     s->smbase = ri.smbase;   /* the handler may relocate SMBASE */
     x86_tlb_flush(cpu);
     x86_update_priv(cpu);

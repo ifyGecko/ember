@@ -8,11 +8,14 @@
  *   uam_i8259_elcr(dev)     2 bytes (ELCR1, ELCR2)    PC: ports 0x4D0-0x4D1
  *
  * Inputs 0-15 (8-15 on the slave, cascaded on master input 2). The INTR output
- * goes to the processor (or the local APIC's LINT0); the processor's interrupt
- * acknowledge cycle is uam_i8259_inta.
+ * goes to the processor (or the local APIC's LINT0).
  *
  * Line ends (uam/wire.h): output "intr"; inputs "in0" .. "in15" but "in2" (the
  * slave's INTR drives master input 2 inside the pair).
+ * Port ends (uam/port.h): offers "inta", an irq-ack, the interrupt acknowledge cycle
+ * (joined to the processor's "inta", or to a local APIC's "extint"): the vector of the
+ * highest-priority request (spurious IRQ 7 / 15 if it went away), which moves to
+ * in-service.
  */
 #ifndef UAM_DEV_I8259_H
 #define UAM_DEV_I8259_H
@@ -26,8 +29,5 @@ uam_device *uam_i8259_create(uam_machine *m, const char *name);
 uam_device *uam_i8259_master(uam_device *dev);   /* the device itself */
 uam_device *uam_i8259_slave(uam_device *dev);
 uam_device *uam_i8259_elcr(uam_device *dev);
-/* Interrupt acknowledge: the vector of the highest-priority request (spurious
- * IRQ 7 / 15 if it went away), which moves to in-service. */
-int         uam_i8259_inta(uam_device *dev);
 
 #endif /* UAM_DEV_I8259_H */

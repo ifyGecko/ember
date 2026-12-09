@@ -132,8 +132,8 @@ typedef struct plat {
     unsigned  msr_accesses;   /* the device served (or declined) */
     bool      msr_by_hart;    /* each of them named the hart as master */
 } plat;
-static int p_inta(void *c) { ((plat *)c)->inta++; return ((plat *)c)->vector; }
-static void p_smm(void *c, bool on) { if (on) ((plat *)c)->smm_on++; else ((plat *)c)->smm_off++; }
+static uint32_t p_inta(void *c, unsigned arg) { (void)arg; ((plat *)c)->inta++; return (uint32_t)((plat *)c)->vector; }
+static void p_smm(void *c, uint64_t on) { if (on) ((plat *)c)->smm_on++; else ((plat *)c)->smm_off++; }
 static uam_status p_rdmsr(uam_device *d, uint64_t off, unsigned size, uint64_t *v)
 {
     plat *c = UAM_CONTAINER_OF(d, plat, msrs);
@@ -164,6 +164,9 @@ static uam_status p_wrmsr(uam_device *d, uint64_t off, unsigned size, uint64_t v
     c->wr_val = v;
     return UAM_OK;
 }
+static const uam_port_irq_ack_ops p_inta_ops = { .ack = p_inta };
+static const uam_port_notify_ops p_smm_ops = { .notify = p_smm };
+static const uam_x86_port_cpuid_ops p_cpuid_ops = { .cpuid = p_cpuid };
 static const uam_device_ops p_msr_ops = {
     .brick = { .kind = UAM_KIND_DEVICE, .type = "test-msrs", .flags = UAM_BRICK_STATELESS },
     .impl_min = 8, .impl_max = 8, .read = p_rdmsr, .write = p_wrmsr,
@@ -190,8 +193,14 @@ static uam_machine *machine(plat *p, bool jit)
         p->vector = -1;
         p->hart = uam_machine_hart(m, 0);
         p->msr_by_hart = true;
-        uam_x86_set_platform(uam_machine_hart(m, 0), &(uam_x86_platform){ .ctx = p, .inta = p_inta,
-                                                            .smm_changed = p_smm, .cpuid = p_cpuid });
+        /* the board's ports: the acknowledge, SMIACT#, CPUID */
+        uam_brick *pb = tm_receiver(m, "plat", NULL, NULL, 0);
+        uam_port_offer_irq_ack(pb, "inta", &p_inta_ops, p);
+        uam_port_offer_notify(pb, "smm", &p_smm_ops, p);
+        uam_x86_offer_cpuid(pb, "cpuid", &p_cpuid_ops, p);
+        CHECK(uam_port_join_named(m, "hart0:inta", "plat:inta") == UAM_OK
+              && uam_port_join_named(m, "hart0:smm", "plat:smm") == UAM_OK
+              && uam_port_join_named(m, "hart0:cpuid", "plat:cpuid") == UAM_OK, "join the board's ports");
         uam_device_init(&p->msrs, &p_msr_ops, "msrs");
         CHECK(uam_space_map_device(uam_hart_reg_space(uam_machine_hart(m, 0), "msr"), &p->msrs, 0,
                                    8 * PLAT_MSRS, NULL) == UAM_OK, "map the board's MSRs");

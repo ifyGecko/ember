@@ -11,6 +11,7 @@
 #include <stdlib.h>
 
 #include "uam/dev/apic.h"
+#include "uam/port.h"
 
 #define RTE_VECTOR   0xFFull
 #define RTE_MODE(e)  ((unsigned)((e) >> 8) & 7)
@@ -77,9 +78,8 @@ static void pin_input(void *ctx, unsigned pin, int level)
         deliver(io, pin);
 }
 
-void uam_ioapic_eoi(void *ctx, uint8_t vector)
+static void ioapic_eoi(ioapic *io, uint8_t vector)
 {
-    ioapic *io = from_dev(ctx);
     for (unsigned pin = 0; pin < UAM_IOAPIC_PINS; pin++) {
         if ((io->rte[pin] & RTE_VECTOR) == vector && (io->rte[pin] & RTE_RIRR)) {
             io->rte[pin] &= ~RTE_RIRR;
@@ -87,6 +87,10 @@ void uam_ioapic_eoi(void *ctx, uint8_t vector)
         }
     }
 }
+
+/* The port "eoi": a local APIC's EOI broadcast for a level-triggered vector. */
+static void eoi_notify(void *ctx, uint64_t vector) { ioapic_eoi(ctx, (uint8_t)vector); }
+static const uam_port_notify_ops eoi_ops = { .notify = eoi_notify };
 
 static uint32_t reg_read(ioapic *io, unsigned r)
 {
@@ -138,7 +142,7 @@ static uam_status ioapic_write(uam_device *d, uint64_t off, unsigned size, uint6
     ioapic *io = from_dev(d);
     if (off == 0x00)      io->sel = (uint8_t)v;
     else if (off == 0x10) reg_write(io, io->sel, (uint32_t)v);
-    else if (off == 0x40) uam_ioapic_eoi(io, (uint8_t)v);
+    else if (off == 0x40) ioapic_eoi(io, (uint8_t)v);
     return UAM_OK;
 }
 
@@ -187,6 +191,7 @@ uam_device *uam_ioapic_create(uam_machine *m, const char *name, uint8_t id)
         return NULL;
     io->id = id;
     uam_line_ins(&io->dev.brick, "in", pin_input, &io->dev, 0, UAM_IOAPIC_PINS);
+    uam_port_offer_notify(&io->dev.brick, "eoi", &eoi_ops, io);
     return &io->dev;
 }
 

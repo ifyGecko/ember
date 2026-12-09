@@ -11,6 +11,7 @@
 #include <stdlib.h>
 
 #include "uam/dev/i8259.h"
+#include "uam/port.h"
 
 typedef struct chip {
     uint8_t irr, imr, isr;
@@ -103,9 +104,11 @@ static void ack(chip *c, int n)
         c->isr |= bit;
 }
 
-int uam_i8259_inta(uam_device *d)
+/* The port "inta": the acknowledge cycle. */
+static uint32_t inta(void *ctx, unsigned arg)
 {
-    i8259 *p = from_master(d);
+    (void)arg;
+    i8259 *p = ctx;
     int vec;
     int m = pending(&p->c[0]);
     if (m < 0) {
@@ -124,8 +127,10 @@ int uam_i8259_inta(uam_device *d)
         vec = p->c[0].base + m;
     }
     update(p);
-    return vec;
+    return (uint32_t)vec;
 }
+
+static const uam_port_irq_ack_ops inta_ops = { .ack = inta };
 
 static void eoi(chip *c, uint8_t cmd)
 {
@@ -324,6 +329,7 @@ uam_device *uam_i8259_create(uam_machine *m, const char *name)
         if (i != 2)
             uam_line_in(&p->dev.brick, nm, pic_input, &p->dev, i);
     }
+    uam_port_offer_irq_ack(&p->dev.brick, "inta", &inta_ops, p);
     p->c[0].lowest = p->c[1].lowest = 7;
     return &p->dev;
 }

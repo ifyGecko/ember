@@ -9,12 +9,12 @@
  * It owns the processor's INTR and NMI inputs:
  *   - its INTR line goes high while an accepted interrupt outranks the
  *     processor priority, or while LINT0 passes an 8259 request through
- *     (ExtINT, or the APIC disabled); uam_lapic_inta is the acknowledge;
+ *     (ExtINT, or the APIC disabled); its port "inta" is the acknowledge;
  *   - its NMI line pulses for NMI deliveries and LINT1;
  *   - the LVT timer counts at `bus_hz` (before the divide register), or in
  *     TSC-deadline mode fires when the processor's TSC reaches
- *     IA32_TSC_DEADLINE (the TSC counts one per virtual tick; the board
- *     supplies the processor's value with uam_lapic_set_tsc).
+ *     IA32_TSC_DEADLINE (the processor's value, from its port "tsc"; the mode
+ *     exists only with that port joined).
  *
  * I/O APIC: 24 redirection entries behind an index/data window (PC:
  * 0xFEC00000, 0x20 bytes plus the EOI register at 0x40). Input lines are
@@ -23,6 +23,14 @@
  * Line ends (uam/wire.h): a local APIC's outputs "intr", "nmi", "smi" and "init" (to its
  * processor's inputs of those names) and inputs "lint0" and "lint1" (its LINT pins); an
  * I/O APIC's inputs "in0" .. "in23" (its pins).
+ *
+ * Port ends (uam/port.h). A local APIC offers "inta" (irq-ack: the acknowledge, for its
+ * processor's "inta") and needs "extint" (irq-ack: the 8259's acknowledge, for ExtINT and
+ * pass-through), "eoi" (notify: the EOI of a level-triggered vector, with the vector, for
+ * the I/O APIC's "eoi"), "startup" (notify: a startup IPI, with the vector, for its
+ * processor's "sipi") and "tsc" (value: its processor's TSC, its "tsc"). An I/O APIC
+ * offers "eoi", which any number of local APICs join. Open ends do nothing (an open
+ * "inta" asks nobody, an open "tsc" is virtual time with no TSC-deadline mode).
  *
  * Messages between them use uam_apic_msg_fn, so a board can put a chipset
  * model in between (SMI delivery, MSI).
@@ -33,9 +41,9 @@
  * the first matching APIC -, NMI, SMI, INIT and startup), I/O APIC
  * messages (uam_apic_bus_deliver as the I/O APIC's target) and MSI writes
  * (uam_apic_bus_msi as the PCI bus's MSI sink). Each local APIC drives its
- * processor's INIT# input (its end "init") and hands startup IPIs to
- * the callback set with uam_lapic_set_startup. Without a bus, a local APIC
- * takes every message itself (one processor).
+ * processor's INIT# input (its end "init") and hands startup IPIs to its port
+ * "startup". Without a bus, a local APIC takes every message itself (one
+ * processor).
  */
 #ifndef UAM_DEV_APIC_H
 #define UAM_DEV_APIC_H
@@ -57,20 +65,12 @@ enum uam_apic_mode {
 /* An interrupt message: vector, delivery mode, level-triggered, destination. */
 typedef void (*uam_apic_msg_fn)(void *ctx, uint8_t vector, unsigned mode, bool level,
                                 uint8_t dest, bool logical);
-/* End of interrupt for a level-triggered vector (local APIC -> I/O APICs). */
-typedef void (*uam_apic_eoi_fn)(void *ctx, uint8_t vector);
 
 /* ---- local APIC ---- */
 /* A local APIC in m, its timer on its clock (m's unless the board sets another) at that
  * clock's rate (uam_clock_hz), counting at bus_hz; NULL with the reason logged. */
 uam_device *uam_lapic_create(uam_machine *m, const char *name, uint64_t bus_hz,
                              uint8_t apic_id);
-/* Startup IPIs (x86: uam_x86_sipi with the processor). */
-void        uam_lapic_set_startup(uam_device *dev, void (*fn)(void *ctx, uint8_t vector),
-                                  void *ctx);
-/* Interrupt acknowledge; asks the 8259 (`extint`) for ExtINT/pass-through. */
-void        uam_lapic_set_extint(uam_device *dev, int (*inta)(void *ctx), void *ctx);
-int         uam_lapic_inta(uam_device *dev);
 /* Message sink (uam_apic_msg_fn) for I/O APICs, MSI and IPIs. */
 void        uam_lapic_deliver(void *lapic, uint8_t vector, unsigned mode, bool level,
                               uint8_t dest, bool logical);
@@ -79,7 +79,6 @@ void        uam_lapic_deliver(void *lapic, uint8_t vector, unsigned mode, bool l
  * delivery mode (8-10) and trigger mode (15). Other addresses are ignored.
  * Matches uam_pci_msi_fn. */
 void        uam_lapic_msi(void *lapic, uint64_t addr, uint32_t data);
-void        uam_lapic_set_eoi_hook(uam_device *dev, uam_apic_eoi_fn fn, void *ctx);
 /* IA32_APIC_BASE changed: the board moves/enables the register page; this
  * tells the APIC whether it is globally enabled. */
 void        uam_lapic_set_enabled(uam_device *dev, bool enabled);
@@ -102,8 +101,6 @@ void        uam_lapic_set_x2apic(uam_device *dev, bool on);
 #define UAM_LAPIC_TSC_DEADLINE_MSR 0x6E0u
 uam_device *uam_lapic_x2apic_msrs(uam_device *dev);
 uam_device *uam_lapic_tsc_deadline_msr(uam_device *dev);
-/* The processor's TSC, read by the TSC-deadline timer (default: virtual time). */
-void        uam_lapic_set_tsc(uam_device *dev, uint64_t (*read)(void *ctx), void *ctx);
 
 /* ---- APIC bus ---- */
 typedef struct uam_apic_bus uam_apic_bus;
@@ -130,6 +127,5 @@ uam_device   *uam_lapic_window_create(uam_machine *m, const char *name,
 /* An I/O APIC in m (NULL with the reason logged). */
 uam_device *uam_ioapic_create(uam_machine *m, const char *name, uint8_t id);
 void        uam_ioapic_set_target(uam_device *dev, uam_apic_msg_fn fn, void *ctx);
-void        uam_ioapic_eoi(void *ioapic, uint8_t vector);              /* uam_apic_eoi_fn */
 
 #endif /* UAM_DEV_APIC_H */

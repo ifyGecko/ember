@@ -17,6 +17,7 @@
 #define UAM_ISA_X86_H
 
 #include "uam/isa.h"
+#include "uam/isa/x86_port.h"
 
 /* x86-64 (IA-32e capable), starting in real mode at the reset vector. */
 extern const uam_isa uam_isa_x86_64;
@@ -96,10 +97,23 @@ enum uam_x86_irq_line {
 };
 
 /*
- * Platform hooks: the few places the core reaches out to the chipset. All are
- * optional (NULL: the default noted). A board sets them once after creating
- * the hart, typically pointing them at its interrupt controller and chipset
- * models. They run synchronously on the hart's thread.
+ * Ports (uam/port.h): the few places the core reaches out to the chipset, and what it
+ * offers the chipset. The board joins them before sealing; they run synchronously on the
+ * hart's thread. The hart needs:
+ *   "inta"   irq-ack: INTR acknowledge (the INTA cycle), called with 0: the vector of the
+ *            highest-priority pending interrupt, marked in service by the controller; a
+ *            value above 0xFF if nothing is pending any more (a spurious INTR). Left
+ *            open, INTR is never taken.
+ *   "smm"    notify: the hart entered (1) or left (0) SMM - SMIACT#; also called when a
+ *            processor is switched in (several processors). SMRAM decode does not need
+ *            it - map SMRAM in the SMM view (UAM_X86_SMM_VIEW) - but a chipset may track
+ *            SMIACT# for its own registers.
+ *   "cpuid"  x86-cpuid (uam/isa/x86_port.h): the platform's changes to CPUID's answer.
+ * and offers:
+ *   "sipi"   notify: a startup IPI with the argument as vector (uam_x86_sipi), which a
+ *            local APIC's "startup" needs;
+ *   "tsc"    value: the processor's TSC (uam_x86_read_tsc), which a local APIC's "tsc"
+ *            needs for its TSC-deadline timer.
  *
  * MSRs are not among them: RDMSR/WRMSR of an MSR the core does not implement
  * itself (x2APIC, chipset and vendor MSRs) go to the hart's "msr" register
@@ -113,26 +127,6 @@ enum uam_x86_irq_line {
  * and a write of IA32_APIC_BASE is written there after the core took it, with
  * the value the register now holds (the board moves and enables its APIC).
  */
-typedef struct uam_x86_platform {
-    void *ctx;
-    /* INTR acknowledge (the INTA cycle): the vector of the highest-priority
-     * pending interrupt, marked in service by the controller. Return -1 if
-     * nothing is pending any more (a spurious INTR). Default: -1. */
-    int  (*inta)(void *ctx);
-    /* The hart entered (true) or left (false) SMM - SMIACT#; also called when
-     * a processor is switched in (several processors). SMRAM decode no longer
-     * needs it - map SMRAM in the SMM view (UAM_X86_SMM_VIEW) - but a chipset
-     * may still track SMIACT# for its own registers. */
-    void (*smm_changed)(void *ctx, bool in_smm);
-    /* CPUID: called after the module has computed its answer r[0..3] (EAX,
-     * EBX, ECX, EDX) for (leaf, subleaf); the board may change any of it. For
-     * what the module does not describe itself: vendor-specific leaves (an
-     * extended signature in 0x80000001, topology, cache descriptors) or a
-     * raised maximum leaf. Default: the module's answer. */
-    void (*cpuid)(void *ctx, uint32_t leaf, uint32_t subleaf, uint32_t r[4]);
-} uam_x86_platform;
-
-void uam_x86_set_platform(uam_hart *hart, const uam_x86_platform *p);
 
 /*
  * What RDMSR/WRMSR of an MSR nobody implements does. Firmware probes many
@@ -248,15 +242,15 @@ uam_status uam_x86_set_package(uam_hart *const *harts, unsigned n);
  * SMI stays pending until the startup IPI, as on hardware (MSR_SMM_BLOCKED
  * reports such processors), and is taken before the first instruction. A
  * startup IPI with `vector` starts it in real mode at vector << 12 (CS =
- * vector << 8). The local APIC model delivers it through this call.
+ * vector << 8). The hart's port "sipi" makes this call; a local APIC's
+ * "startup" is joined to it.
  */
 void uam_x86_sipi(void *hart, uint8_t vector);   /* `hart` is the uam_hart */
 /* The identity in effect (the defaults until a board sets one). */
 void uam_x86_get_cpuid(uam_hart *hart, uam_x86_cpuid_info *info);
 
 /* The processor's current TSC (IA32_TSC), for devices that compare against
- * it (a local APIC's TSC-deadline timer: uam_lapic_set_tsc). `hart` is the
- * uam_hart. */
+ * it (what the hart's port "tsc" offers). `hart` is the uam_hart. */
 uint64_t uam_x86_read_tsc(void *hart);
 
 #endif /* UAM_ISA_X86_H */

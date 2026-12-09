@@ -128,13 +128,7 @@ struct ref_board {
 
 static uint64_t pio(uint64_t port) { return UAM_X86_PIO_BASE + port; }
 
-/* ---- platform hooks for the processor ------------------------------------ */
-
-static int ref_inta(void *ctx)
-{
-    ref_cpu *c = ctx;
-    return uam_lapic_inta(c->b->lapic[c->i]);
-}
+/* ---- the processor's APIC base ------------------------------------------- */
 
 /* IA32_APIC_BASE, as the processor took it: move the register page, enable this APIC. */
 static uam_status apic_base_write(uam_device *d, uint64_t off, unsigned size, uint64_t val)
@@ -188,8 +182,6 @@ static uam_status map_msrs(ref_board *b, unsigned i)
                                   &(uam_map_attrs){ .name = "apic-base" });
     return st;
 }
-
-static int pic_inta(void *ctx) { return uam_i8259_inta(ctx); }
 
 /* A name from a pattern and a number: the number in place of the pattern's "%u", if it has
  * one. */
@@ -405,11 +397,15 @@ static uam_status x86_ref_build(uam_world *w, const uam_board_config *cfg)
             return st;
         b->lapic[i] = l;
         b->pcpu[i] = (ref_cpu){ .b = b, .i = i };
-        uam_lapic_set_eoi_hook(l, uam_ioapic_eoi, ioapic);
-        uam_lapic_set_startup(l, uam_x86_sipi, hart);
-        uam_lapic_set_tsc(l, uam_x86_read_tsc, hart);
-        /* its outputs to the processor's pins, SMI messages through the wired-OR "smi<i>" */
+        /* the processor acknowledges at its APIC, which starts it (startup IPIs), reads
+         * its TSC and broadcasts EOIs to the I/O APIC */
         uam_brick *lb = &l->brick, *hb = uam_hart_brick(hart);
+        if ((st = uam_port_join(uam_port_of(hb, "inta"), uam_port_of(lb, "inta"))) != UAM_OK
+            || (st = uam_port_join(uam_port_of(lb, "startup"), uam_port_of(hb, "sipi"))) != UAM_OK
+            || (st = uam_port_join(uam_port_of(lb, "tsc"), uam_port_of(hb, "tsc"))) != UAM_OK
+            || (st = uam_port_join(uam_port_of(lb, "eoi"), uam_port_of(&ioapic->brick, "eoi"))) != UAM_OK)
+            return st;
+        /* its outputs to the processor's pins, SMI messages through the wired-OR "smi<i>" */
         char smi[16];
         snprintf(smi, sizeof(smi), "smi%u", i);
         uam_brick *smi_or = uam_wire_or(m, smi);
@@ -444,7 +440,9 @@ static uam_status x86_ref_build(uam_world *w, const uam_board_config *cfg)
             || (st = wire(m, "gsi%u:out", p, "ioapic:in%u", p)) != UAM_OK)
             return st;
     }
-    uam_lapic_set_extint(b->lapic[0], pic_inta, pic);
+    /* ExtINT and pass-through: the bootstrap processor's APIC acknowledges at the 8259 */
+    if ((st = uam_port_join_named(m, "lapic:extint", "pic:inta")) != UAM_OK)
+        return st;
     uam_ioapic_set_target(ioapic, uam_apic_bus_deliver, abus);
 
     /* timers, RTC/CMOS */
@@ -558,8 +556,6 @@ static uam_status x86_ref_build(uam_world *w, const uam_board_config *cfg)
     for (unsigned i = 0; i < b->ncpu; i++) {
         uam_hart *hart = uam_machine_hart(m, i);
         pkg[i] = hart;
-        uam_x86_platform plat = { .ctx = &b->pcpu[i], .inta = ref_inta };
-        uam_x86_set_platform(hart, &plat);
         if ((st = map_msrs(b, i)) != UAM_OK)
             return st;
         uam_x86_cpuid_info id;

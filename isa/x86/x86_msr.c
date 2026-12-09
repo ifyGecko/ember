@@ -92,13 +92,13 @@ static void cpuid_module(uam_cpu *cpu, uint32_t leaf, uint32_t sub, uint32_t r[4
     }
 }
 
-/* The module's answer, then the platform's changes (uam_x86_platform.cpuid). */
+/* The module's answer, then the platform's changes (the port "cpuid"). */
 void x86_cpuid(uam_cpu *cpu, uint32_t leaf, uint32_t sub, uint32_t r[4])
 {
     const x86_state *s = x86_st(cpu);
     cpuid_module(cpu, leaf, sub, r);
-    if (s->plat.cpuid)
-        s->plat.cpuid(s->plat.ctx, leaf, sub, r);
+    if (uam_port_joined(&s->cpuid_port.ref))
+        uam_x86_call_cpuid(&s->cpuid_port, leaf, sub, r);
 }
 
 /* The CR4 bits this processor has: those of the features CPUID reports (the
