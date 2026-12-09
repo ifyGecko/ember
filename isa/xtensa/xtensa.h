@@ -120,13 +120,13 @@ typedef struct xt_state {
     uint32_t pend_cause, pend_vaddr;
     unsigned pend_n;                 /* XT_TRAP_WUNF: the caller's window increment */
     uint64_t taken_lines;            /* irq_lines */
-    uam_xtensa_eri_read_fn  eri_rd;
-    uam_xtensa_eri_write_fn eri_wr;
-    void    *eri_ctx;
     struct xt_timer_ctx { uam_cpu *cpu; unsigned n; } tctx[3];
 } xt_state;
 
 static inline xt_state *xt_st(uam_cpu *cpu) { return (xt_state *)cpu->isa_state; }
+
+/* The hart's register spaces (uam_isa.reg_spaces): the external registers, 4 bytes each. */
+enum { XT_REG_SPACE_ERI };
 
 static inline uint32_t xt_reg(const uam_cpu *cpu, uint32_t off)
 {

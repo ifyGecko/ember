@@ -33,8 +33,11 @@
  * Espressif cores do (their RING field has no bits), so every instruction is allowed in
  * every mode and PS.UM only selects the user or the kernel exception vector.
  *
- * External registers (RER/WER) reach the board's ERI bus through uam_xtensa_set_eri();
- * without it RER reads 0 and WER does nothing.
+ * External registers (RER/WER) are the hart's "eri" register space
+ * (uam_hart_reg_space(hart, "eri"), uam/hart.h): the register at address a is the 4 bytes
+ * at a, read and written through the device the board maps there, the hart as master.
+ * What nothing maps (or a device refuses), and an address that is not a multiple of 4,
+ * reads 0 and ignores writes.
  */
 #ifndef UAM_ISA_XTENSA_H
 #define UAM_ISA_XTENSA_H
@@ -145,12 +148,6 @@ uam_status uam_xtensa_configure(uam_hart *hart, const uam_xtensa_config *cfg);
 const uam_xtensa_config *uam_xtensa_config_of(uam_hart *hart);
 /* PRID of this hart (default: the model's), e.g. per processor of a multicore board. */
 void uam_xtensa_set_prid(uam_hart *hart, uint32_t prid);
-
-/* The External Register Interface (RER, WER): 32-bit registers at 32-bit addresses. */
-typedef uint32_t (*uam_xtensa_eri_read_fn)(void *ctx, uint32_t addr);
-typedef void (*uam_xtensa_eri_write_fn)(void *ctx, uint32_t addr, uint32_t val);
-void uam_xtensa_set_eri(uam_hart *hart, uam_xtensa_eri_read_fn rd, uam_xtensa_eri_write_fn wr,
-                        void *ctx);
 
 /* True if `isa` is one of the Xtensa descriptors. */
 static inline bool uam_xtensa_is(const uam_isa *isa)

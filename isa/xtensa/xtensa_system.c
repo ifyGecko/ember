@@ -155,18 +155,6 @@ void uam_xtensa_set_prid(uam_hart *hart, uint32_t prid)
         xt_st(cpu)->prid = prid;
 }
 
-void uam_xtensa_set_eri(uam_hart *hart, uam_xtensa_eri_read_fn rd, uam_xtensa_eri_write_fn wr,
-                        void *ctx)
-{
-    uam_cpu *cpu = uam_hart_cpu(hart);
-    if (!uam_xtensa_is(cpu->isa))
-        return;
-    xt_state *s = xt_st(cpu);
-    s->eri_rd = rd;
-    s->eri_wr = wr;
-    s->eri_ctx = ctx;
-}
-
 /* ------------------------------------------------------------------------ */
 /* Register windows and the state lifted code reads                          */
 /* ------------------------------------------------------------------------ */
@@ -760,19 +748,23 @@ static uint64_t h_tlb(void *env, uint64_t a, uint64_t at, uint64_t as, uam_statu
     }
 }
 
+/* RER and WER: the external register at address a, through the hart's "eri" space (the
+ * register at its own address, 4 bytes wide). What nothing serves, and an address that is
+ * not a register's (not a multiple of 4), reads 0 and ignores writes. */
 static uint64_t h_eri_rd(void *env, uint64_t a, uint64_t b, uint64_t c, uam_status *st)
 {
     (void)b; (void)c; (void)st;
-    xt_state *s = xt_st(env);
-    return s->eri_rd ? s->eri_rd(s->eri_ctx, (uint32_t)a) : 0;
+    uint64_t v = 0;
+    if ((a & 3) || uam_cpu_reg_space_read(env, XT_REG_SPACE_ERI, (uint32_t)a >> 2, &v) != UAM_OK)
+        return 0;
+    return (uint32_t)v;
 }
 
 static uint64_t h_eri_wr(void *env, uint64_t a, uint64_t b, uint64_t c, uam_status *st)
 {
     (void)c; (void)st;
-    xt_state *s = xt_st(env);
-    if (s->eri_wr)
-        s->eri_wr(s->eri_ctx, (uint32_t)a, (uint32_t)b);
+    if (!(a & 3))
+        (void)uam_cpu_reg_space_write(env, XT_REG_SPACE_ERI, (uint32_t)a >> 2, (uint32_t)b);
     return 0;
 }
 
@@ -1104,6 +1096,12 @@ static const uam_regdesc xt_regs[] = {
     { "cpenable", XT_CPENABLE, 32, UAM_REG_SYS_SHADOW }, { "loopen", XT_LOOPEN, 32, UAM_REG_SYS_SHADOW },
 };
 
+/* The external registers a board serves (uam_hart_reg_space(h, "eri")): each at its own
+ * address, 4 bytes. */
+static const uam_isa_reg_space xt_reg_spaces[] = {
+    [XT_REG_SPACE_ERI] = { "eri", 4 },
+};
+
 #define XT_DESC(sym, nm, endian, initfn)                                               \
     const uam_isa sym = {                                                            \
         .name = nm, .addr_width = 32, .default_endian = endian,                      \
@@ -1115,6 +1113,7 @@ static const uam_regdesc xt_regs[] = {
         .sysreg_read = xt_sysreg_read, .sysreg_write = xt_sysreg_write,              \
         .translate = xt_translate, .gdb = &xt_gdb, .dump_state = xt_dump_state,      \
         .save = xt_save, .restore = xt_restore, .irq_lines = xt_irq_lines,           \
+        .reg_spaces = xt_reg_spaces, .n_reg_spaces = UAM_ARRAY_LEN(xt_reg_spaces),   \
     }
 
 XT_DESC(uam_isa_xtensa, "xtensa", UAM_ACC_LE, xt_init_le);

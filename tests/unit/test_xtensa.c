@@ -8,7 +8,8 @@
  * level chosen, EPCn/EPSn, EXCMLEVEL, the user vector, RFI, the lines reported), WAITI,
  * CCOUNT and CCOMPARE in virtual time, the window exceptions' vector choice and the
  * register file behind A0-A15, bus errors and misaligned accesses per model, BREAK below
- * and at DEBUGLEVEL, the ERI hook, the debugger view, a snapshot of the ISA state, and
+ * and at DEBUGLEVEL, the external registers (a device in the hart's "eri" register space),
+ * the debugger view, a snapshot of the ISA state, and
  * one program run little- and big-endian (the big-endian layout made here and checked
  * against the decoder's converter).
  *
@@ -211,6 +212,9 @@ static bool windowed(uam_machine *m)
 static uint32_t ps0(uam_machine *m) { return windowed(m) ? PS_WOE : 0; }
 
 /* A machine of model cfg, reset at CODE, each vector spinning, PS = ps0, a1 the stack. */
+/* Called by machine() just before sealing (NULL: nothing): what a test maps. */
+static void (*pre_seal)(uam_machine *m);
+
 static uam_machine *machine(const uam_isa *isa, const uam_xtensa_config *cfg, bool jit)
 {
     uam_machine *m = tm_new(isa);
@@ -221,6 +225,8 @@ static uam_machine *machine(const uam_isa *isa, const uam_xtensa_config *cfg, bo
     CHECK(uam_bus_map_ram(uam_machine_bus(m), "ram", RAM, RAM_SIZE) == UAM_OK, "map RAM");
     if (jit)
         CHECK(uam_exec_enable_jit(uam_machine_exec(m, 0)), "JIT");
+    if (pre_seal)
+        pre_seal(m);
     tm_seal_at(m, CODE);
     for (unsigned v = 0; v < UAM_XT_VEC__COUNT; v++)
         spin(m, cfg->vecbase + cfg->vec[v]);
@@ -290,7 +296,7 @@ static void test_models(void)
     CHECK(uam_xtensa_configure(uam_machine_hart(m, 0), &uam_xtensa_lx6) == UAM_ERR_INVALID, "an Xtensa model on a Z80");
     CHECK(uam_xtensa_config_of(uam_machine_hart(m, 0)) == NULL, "a Z80 has no Xtensa model");
     uam_xtensa_set_prid(uam_machine_hart(m, 0), 1);                    /* ignored, no crash */
-    uam_xtensa_set_eri(uam_machine_hart(m, 0), NULL, NULL, NULL);
+    CHECK(uam_hart_reg_space(uam_machine_hart(m, 0), "eri") == NULL, "a Z80 has no eri space");
     tm_free(m);
 
     /* the reset state of each model */
@@ -891,46 +897,95 @@ static void test_break(bool jit)
 
 /* ---- the External Register Interface --------------------------------------------------- */
 
+/* The board's external registers: a device over 0x3FF00000 to 0x3FF03FFF of the "eri"
+ * space; a read answers the address xor a key. */
+#define ERI_BASE 0x3FF00000u
+#define ERI_KEY  0x5A5A5A5Au
 static uint32_t eri_last_addr, eri_last_val;
 static unsigned eri_reads, eri_writes;
-static uint32_t eri_rd(void *ctx, uint32_t addr)
+static bool eri_from_hart;   /* every access named hart0 as its master */
+static uam_device eri_dev;
+static uam_hart *eri_hart;
+
+static void eri_seen(uam_device *d)
 {
-    eri_reads++;
-    eri_last_addr = addr;
-    return addr ^ *(uint32_t *)ctx;
+    const uam_access *a = uam_device_access(d);
+    if (!a || a->master != uam_hart_brick(eri_hart))
+        eri_from_hart = false;
 }
-static void eri_wr(void *ctx, uint32_t addr, uint32_t val)
+static uam_status eri_rd(uam_device *d, uint64_t off, unsigned size, uint64_t *val)
 {
-    (void)ctx;
+    (void)size;
+    eri_seen(d);
+    eri_reads++;
+    eri_last_addr = ERI_BASE + (uint32_t)off;
+    *val = eri_last_addr ^ ERI_KEY;
+    return UAM_OK;
+}
+static uam_status eri_wr(uam_device *d, uint64_t off, unsigned size, uint64_t val)
+{
+    (void)size;
+    eri_seen(d);
     eri_writes++;
-    eri_last_addr = addr;
-    eri_last_val = val;
+    eri_last_addr = ERI_BASE + (uint32_t)off;
+    eri_last_val = (uint32_t)val;
+    return UAM_OK;
+}
+static const uam_device_ops eri_ops = {
+    .brick = { .kind = UAM_KIND_DEVICE, .type = "test-eri", .flags = UAM_BRICK_STATELESS },
+    .impl_min = 4, .impl_max = 4, .read = eri_rd, .write = eri_wr,
+};
+
+static void map_eri(uam_machine *m)
+{
+    eri_hart = uam_machine_hart(m, 0);
+    uam_device_init(&eri_dev, &eri_ops, "eri-regs");
+    uam_space *eri = uam_hart_reg_space(eri_hart, "eri");
+    CHECK(eri && !strcmp(uam_brick_name(&eri->brick), "hart0.eri"), "the eri space, hart0.eri");
+    CHECK(uam_hart_reg_space(eri_hart, "msr") == NULL, "no msr space on Xtensa");
+    CHECK(uam_space_map_device(eri, &eri_dev, ERI_BASE, 0x4000, NULL) == UAM_OK, "map the registers");
 }
 
 static void test_eri(bool jit)
 {
-    static uint32_t key = 0x5A5A5A5Au;
+    pre_seal = map_eri;
     uam_machine *m = machine(&uam_isa_xtensa, &uam_xtensa_lx6, jit);
-    uam_xtensa_set_eri(uam_machine_hart(m, 0), eri_rd, eri_wr, &key);
+    pre_seal = NULL;
+    CHECK(uam_hart_reg_space(uam_machine_hart(m, 0), "eri") != NULL, "after sealing: the space placed before");
     eri_reads = eri_writes = 0;
+    eri_from_hart = true;
     uint32_t a = put(m, CODE, RER(3, 2));
     a = put(m, a, WER(4, 5));
+    a = put(m, a, RER(6, 7));
     spin(m, a);
     seta(m, 2, 0x3FF00010u);
     seta(m, 4, 0xCAFEF00Du);
     seta(m, 5, 0x3FF02000u);
-    run(m, CODE, 6);
+    seta(m, 6, 0x1234);
+    seta(m, 7, 0x10);           /* nothing mapped there */
+    run(m, CODE, 8);
     EQ64(eri_reads, 1, "RER reads the board once");
-    EQ64(a_(m, 3), 0x3FF00010u ^ key, "RER: the board's value");
+    EQ64(a_(m, 3), 0x3FF00010u ^ ERI_KEY, "RER: the board's value");
     EQ64(eri_writes, 1, "WER writes once");
     EQ64(eri_last_addr, 0x3FF02000u, "WER: the address from as");
     EQ64(eri_last_val, 0xCAFEF00Du, "WER: the value from at");
-    /* the hook outlives a reset */
+    EQ64(a_(m, 6), 0, "RER of an unmapped register: 0");
+    CHECK(eri_from_hart, "the device saw hart0 as master");
+    /* the space outlives a reset */
     uam_machine_reset(m, CODE);
     sysw(m, SR_PS, PS_WOE);
-    seta(m, 2, 0x100);
+    seta(m, 2, 0x3FF00100u);
     run(m, CODE, 6);
-    EQ64(a_(m, 3), 0x100 ^ key, "after a reset RER still reaches the board");
+    EQ64(a_(m, 3), 0x3FF00100u ^ ERI_KEY, "after a reset RER still reaches the board");
+    tm_free(m);
+
+    m = machine(&uam_isa_xtensa, &uam_xtensa_lx6, jit);
+    CHECK(uam_hart_reg_space(uam_machine_hart(m, 0), "eri") == NULL, "after sealing a new space is refused");
+    spin(m, put(m, CODE, RER(3, 2)));
+    seta(m, 2, 0x3FF00010u);
+    seta(m, 3, 77);
+    run(m, CODE, 4);
+    EQ64(a_(m, 3), 0, "no eri space: RER reads 0");
     tm_free(m);
 }
 
