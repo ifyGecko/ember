@@ -27,10 +27,10 @@ static void say(char *why, size_t why_len, const char *fmt, unsigned long long a
         snprintf(why, why_len, fmt, a, s1, s2);
 }
 
-/* Why the bus refused a debug access at pa. */
-static void refused(uam_machine *m, uint64_t pa, bool write, char *why, size_t why_len)
+/* Why space sp refused a debug access at pa. */
+static void refused(const uam_space *sp, uint64_t pa, bool write, char *why, size_t why_len)
 {
-    const uam_region *found = uam_space_find(uam_machine_space(m), pa);
+    const uam_region *found = uam_space_find(sp, pa);
     if (!found) {
         say(why, why_len, "nothing is mapped at physical 0x%llx%s%s", (unsigned long long)pa, "", "");
         return;
@@ -45,9 +45,11 @@ static void refused(uam_machine *m, uint64_t pa, bool write, char *why, size_t w
             r.name ? r.name : "?", write ? "write" : "read");
 }
 
-uint64_t uam_debug_read(uam_machine *m, uam_cpu *cpu, uint64_t addr, bool phys, void *buf,
-                        uint64_t len, char *why, size_t why_len)
+uint64_t uam_debug_read(uam_hart *h, uint64_t addr, bool phys, void *buf, uint64_t len,
+                        char *why, size_t why_len)
 {
+    uam_cpu *cpu = uam_hart_cpu(h);
+    uam_space *sp = uam_hart_space(h);
     uint8_t *out = buf;
     for (uint64_t i = 0; i < len; i++) {
         uint64_t pa = addr + i, b;
@@ -56,8 +58,8 @@ uint64_t uam_debug_read(uam_machine *m, uam_cpu *cpu, uint64_t addr, bool phys, 
                 (unsigned long long)(addr + i), "", "");
             return i;
         }
-        if (uam_space_read(uam_machine_space(m), pa, 1, UAM_ACC_LE | UAM_ACC_DEBUG, &b) != UAM_OK) {
-            refused(m, pa, false, why, why_len);
+        if (uam_space_read(sp, pa, 1, UAM_ACC_LE | UAM_ACC_DEBUG, &b) != UAM_OK) {
+            refused(sp, pa, false, why, why_len);
             return i;
         }
         out[i] = (uint8_t)b;
@@ -65,9 +67,11 @@ uint64_t uam_debug_read(uam_machine *m, uam_cpu *cpu, uint64_t addr, bool phys, 
     return len;
 }
 
-uint64_t uam_debug_write(uam_machine *m, uam_cpu *cpu, uint64_t addr, bool phys,
-                         const void *buf, uint64_t len, char *why, size_t why_len)
+uint64_t uam_debug_write(uam_hart *h, uint64_t addr, bool phys, const void *buf,
+                         uint64_t len, char *why, size_t why_len)
 {
+    uam_cpu *cpu = uam_hart_cpu(h);
+    uam_space *sp = uam_hart_space(h);
     const uint8_t *in = buf;
     for (uint64_t i = 0; i < len; i++) {
         uint64_t pa = addr + i;
@@ -76,8 +80,8 @@ uint64_t uam_debug_write(uam_machine *m, uam_cpu *cpu, uint64_t addr, bool phys,
                 (unsigned long long)(addr + i), "", "");
             return i;
         }
-        if (uam_space_write(uam_machine_space(m), pa, 1, UAM_ACC_LE | UAM_ACC_DEBUG, in[i]) != UAM_OK) {
-            refused(m, pa, true, why, why_len);
+        if (uam_space_write(sp, pa, 1, UAM_ACC_LE | UAM_ACC_DEBUG, in[i]) != UAM_OK) {
+            refused(sp, pa, true, why, why_len);
             return i;
         }
     }

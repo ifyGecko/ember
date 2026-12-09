@@ -9,8 +9,10 @@
  * the firmware never wrote (the fuzz harness does the comparison: uam_fuzz_check_uninit,
  * fuzz.h).
  *
- * What "nothing wrote" means: the pages of RAM that no write has reached between the
- * machine being built and the begin snapshot (the boot's), leaving out what was excluded.
+ * What "nothing wrote" means: the pages of RAM, in every address space of the machine,
+ * that no write has reached between the machine being built and the begin snapshot (the
+ * boot's), leaving out what was excluded. A store two spaces share (uam_space_map_shared)
+ * is one set of pages; a hart's register spaces hold no RAM and take no part.
  * The boot runs on ordinary zeroed RAM, so a firmware that relies on zeros during its own
  * start-up is not disturbed. In the filled run each such page fills itself with the
  * pattern when it is first touched (bus.h, uam_bus_lazy_arm), so nothing is paid for RAM
@@ -53,9 +55,9 @@ uam_status uam_machine_uninit_enable(uam_machine *m, uint32_t pattern);
 bool       uam_machine_uninit_enabled(const uam_machine *m);
 uint32_t   uam_machine_uninit_pattern(const uam_machine *m);
 
-/* Leave [addr, addr + len) (physical) out: memory the hardware zeroes, or that the
- * firmware reads on purpose before writing. */
-void       uam_machine_uninit_exclude(uam_machine *m, uint64_t addr, uint64_t len);
+/* Leave [addr, addr + len) (physical, in space s; NULL: the machine's first) out: memory
+ * the hardware zeroes, or that the firmware reads on purpose before writing. */
+void       uam_machine_uninit_exclude(uam_machine *m, uam_space *s, uint64_t addr, uint64_t len);
 
 /* Call once the boot is over, before the begin snapshot is taken: every page written so
  * far counts as written. */

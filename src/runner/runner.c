@@ -243,7 +243,7 @@ static bool parse_mem_dump(char *s, mem_dump *d)
 static uint64_t read_mem_dump(uam_machine *m, const mem_dump *d, uint8_t *buf, char *why,
                               size_t why_len)
 {
-    return uam_debug_read(m, uam_machine_cpu(m, 0), d->addr, d->phys, buf, d->len, why, why_len);
+    return uam_debug_read(uam_machine_hart(m, 0), d->addr, d->phys, buf, d->len, why, why_len);
 }
 
 static bool dump_memory(uam_machine *m, const mem_dump *d)
@@ -2170,7 +2170,7 @@ static int run_main(int argc, char **argv, const ext_set *es)
             goto out_host;
         }
         for (unsigned i = 0; i < n_uninit_excl; i++)
-            uam_machine_uninit_exclude(m, uninit_excl[i].lo, uninit_excl[i].len);
+            uam_machine_uninit_exclude(m, NULL, uninit_excl[i].lo, uninit_excl[i].len);
     }
     for (size_t i = 0; i < cfg.n_links; i++)
         if (!uam_link_port_attached(links[i].port))

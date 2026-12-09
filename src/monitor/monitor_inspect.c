@@ -236,7 +236,6 @@ static bool get_addr(uam_monitor_call *c, int i, uint64_t *addr, bool *phys)
 static void cmd_x(uam_monitor_call *c, void *ctx)
 {
     (void)ctx;
-    uam_machine *m = uam_monitor_machine(uam_monitor_of(c));
     uam_cpu *cpu = uam_monitor_cpu(c);
     int argc = uam_monitor_argc(c);
     uint64_t addr, len = 64;
@@ -275,7 +274,7 @@ static void cmd_x(uam_monitor_call *c, void *ctx)
         return;
     }
     char why[256] = "";
-    uint64_t got = uam_debug_read(m, cpu, addr, phys, buf, len, why, sizeof(why));
+    uint64_t got = uam_debug_read(uam_cpu_hart(cpu), addr, phys, buf, len, why, sizeof(why));
     got -= got % w;
     if (!got)
         uam_monitor_fail(c, "x: %s", why);
@@ -291,7 +290,6 @@ static void cmd_x(uam_monitor_call *c, void *ctx)
 static void cmd_write(uam_monitor_call *c, void *ctx)
 {
     (void)ctx;
-    uam_machine *m = uam_monitor_machine(uam_monitor_of(c));
     uam_cpu *cpu = uam_monitor_cpu(c);
     int argc = uam_monitor_argc(c);
     uint64_t addr;
@@ -324,7 +322,7 @@ static void cmd_write(uam_monitor_call *c, void *ctx)
             p[k] = (uint8_t)(v >> (8 * (big ? w - 1 - k : k)));
     }
     char why[256] = "";
-    uint64_t done = uam_debug_write(m, cpu, addr, phys, buf, n, why, sizeof(why));
+    uint64_t done = uam_debug_write(uam_cpu_hart(cpu), addr, phys, buf, n, why, sizeof(why));
     free(buf);
     if (done < n)
         uam_monitor_fail(c, "write: %llu of %zu bytes written: %s", (unsigned long long)done, n,
@@ -336,7 +334,6 @@ static void cmd_write(uam_monitor_call *c, void *ctx)
 static void cmd_load(uam_monitor_call *c, void *ctx)
 {
     (void)ctx;
-    uam_machine *m = uam_monitor_machine(uam_monitor_of(c));
     uam_cpu *cpu = uam_monitor_cpu(c);
     uint64_t addr;
     bool phys;
@@ -362,7 +359,7 @@ static void cmd_load(uam_monitor_call *c, void *ctx)
         return;
     }
     char why[256] = "";
-    uint64_t done = uam_debug_write(m, cpu, addr, phys, buf, n, why, sizeof(why));
+    uint64_t done = uam_debug_write(uam_cpu_hart(cpu), addr, phys, buf, n, why, sizeof(why));
     free(buf);
     if (done < n)
         uam_monitor_fail(c, "load: %llu of %zu bytes written: %s", (unsigned long long)done, n, why);
@@ -373,7 +370,6 @@ static void cmd_load(uam_monitor_call *c, void *ctx)
 static void cmd_dump(uam_monitor_call *c, void *ctx)
 {
     (void)ctx;
-    uam_machine *m = uam_monitor_machine(uam_monitor_of(c));
     uam_cpu *cpu = uam_monitor_cpu(c);
     uam_debug_range r;
     if (uam_monitor_argc(c) != 2 || !uam_debug_parse_range(uam_monitor_arg(c, 1), &r)) {
@@ -390,7 +386,7 @@ static void cmd_dump(uam_monitor_call *c, void *ctx)
         return;
     }
     char why[256] = "";
-    uint64_t got = uam_debug_read(m, cpu, r.addr, r.phys, buf, r.len, why, sizeof(why));
+    uint64_t got = uam_debug_read(uam_cpu_hart(cpu), r.addr, r.phys, buf, r.len, why, sizeof(why));
     if (!got) {
         uam_monitor_fail(c, "dump: %s", why);
     } else if (r.file) {
@@ -415,7 +411,7 @@ static void cmd_dump(uam_monitor_call *c, void *ctx)
 
 /* ---- the bus, the history, the call chain -------------------------------------- */
 
-static void map_to(void *ctx, FILE *out) { uam_space_dump_map(uam_machine_space(ctx), out); }
+static void map_to(void *ctx, FILE *out) { uam_machine_dump_map(ctx, out); }
 
 static void cmd_map(uam_monitor_call *c, void *ctx)
 {
@@ -518,7 +514,7 @@ uam_status mon_add_inspect_commands(uam_monitor *mon)
           UAM_MONITOR_STOPPED_ONLY | UAM_MONITOR_CHANGES, cmd_load },
         { "dump", "[p:]ADDR+LEN[=FILE]", "memory as --dump-mem: shown, or raw to FILE",
           UAM_MONITOR_STOPPED_ONLY, cmd_dump },
-        { "map", "", "the bus: every region, its kind, priority and name", 0, cmd_map },
+        { "map", "", "the address spaces: every region, its kind, priority and name", 0, cmd_map },
         { "history", "[N] | on [N] | off | clear",
           "the last N blocks, exceptions and interrupts; keep them (on), or not",
           UAM_MONITOR_STOPPED_ONLY, cmd_history },

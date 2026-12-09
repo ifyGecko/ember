@@ -34,10 +34,12 @@ typedef struct gdb_bp {
 } gdb_bp;
 
 typedef struct gdb_wp {
-    uint64_t vaddr, paddr, len;
-    int      type;     /* 2 write, 3 read, 4 access */
-    int      id;
-    bool     used;
+    uint64_t   vaddr, paddr, len;
+    int        type;     /* 2 write, 3 read, 4 access */
+    int        id;
+    bool       used;
+    uam_space *space;    /* the space of the thread selected when it was set */
+    struct uam_gdb *g;
 } gdb_wp;
 
 struct uam_gdb {
@@ -249,7 +251,7 @@ static void read_mem(uam_gdb *g, uint64_t addr, uint64_t len)
     uint8_t buf[(PKT_MAX - 4) / 2];
     if (len > sizeof(buf))
         len = sizeof(buf);
-    uint64_t got = uam_debug_read(g->m, cur_cpu(g), addr, false, buf, len, NULL, 0);
+    uint64_t got = uam_debug_read(uam_machine_hart(g->m, g->cur), addr, false, buf, len, NULL, 0);
     if (!got) {
         put_packet(g, "E14");
         return;
@@ -268,7 +270,7 @@ static void write_mem(uam_gdb *g, uint64_t addr, uint64_t len, const char *hex)
     for (uint64_t i = 0; i < len; i++) {
         int h = hexval(hex[2 * i]), l = hexval(hex[2 * i + 1]);
         uint8_t b = (uint8_t)((h << 4) | l);
-        if (h < 0 || l < 0 || uam_debug_write(g->m, cur_cpu(g), addr + i, false, &b, 1, NULL, 0) != 1) {
+        if (h < 0 || l < 0 || uam_debug_write(uam_machine_hart(g->m, g->cur), addr + i, false, &b, 1, NULL, 0) != 1) {
             put_packet(g, "E14");
             return;
         }
@@ -288,13 +290,17 @@ static uam_hook_action bp_hook(void *ctx, uam_cpu *cpu, uint64_t pc)
     return UAM_HOOK_STOP;
 }
 
+/* A watch of watchpoint ctx fired: the first watchpoint of its space that the access
+ * matches is the one reported. */
 static void watch_cb(void *ctx, uint64_t addr, unsigned size, bool is_write, uint64_t val)
 {
     (void)size; (void)val;
-    uam_gdb *g = ctx;
+    const gdb_wp *fired = ctx;
+    uam_gdb *g = fired->g;
     for (unsigned i = 0; i < MAX_BP; i++) {
         gdb_wp *w = &g->wp[i];
-        if (!w->used || addr + size <= w->paddr || addr >= w->paddr + w->len)
+        if (!w->used || w->space != fired->space || addr + size <= w->paddr
+            || addr >= w->paddr + w->len)
             continue;
         if (w->type == 2 && !is_write)
             continue;
@@ -366,15 +372,18 @@ static bool set_point(uam_gdb *g, int type, uint64_t addr, uint64_t len, bool in
                 return false;
             unsigned kinds = type == 2 ? UAM_WATCH_WRITE : type == 3 ? UAM_WATCH_READ
                                                                      : UAM_WATCH_READ | UAM_WATCH_WRITE;
-            int id = uam_space_add_watch(uam_machine_space(g->m), pa, len ? len : 1, kinds, watch_cb, g);
+            uam_space *sp = uam_hart_space(uam_machine_hart(g->m, g->cur));
+            *w = (gdb_wp){ .vaddr = addr, .paddr = pa, .len = len ? len : 1, .type = type,
+                           .space = sp, .g = g };
+            int id = uam_space_add_watch(sp, pa, len ? len : 1, kinds, watch_cb, w);
             if (id < 0)
                 return false;
-            *w = (gdb_wp){ .vaddr = addr, .paddr = pa, .len = len ? len : 1, .type = type,
-                           .id = id, .used = true };
+            w->id = id;
+            w->used = true;
             return true;
         }
         if (!insert && w->used && w->vaddr == addr && w->type == type) {
-            uam_space_remove_watch(uam_machine_space(g->m), w->id);
+            uam_space_remove_watch(w->space, w->id);
             w->used = false;
             return true;
         }
