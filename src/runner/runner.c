@@ -496,7 +496,8 @@ static void usage(FILE *out)
         "                          LEN bytes of guest memory at ADDR to stderr, or write them\n"
         "                          raw to FILE (repeatable). ADDR is virtual, translated as\n"
         "                          processor 0 sees it (as gdb does; x86: linear); p: physical\n"
-        "      --gdb PORT          wait for a gdb connection on localhost:PORT\n"
+        "      --gdb PORT          wait for a gdb connection on localhost:PORT (a machine of\n"
+        "                          several ISAs: one per ISA, on PORT, PORT+1, ..., named)\n"
         "      --monitor SPEC      a live command channel into the run (repeatable): unix:PATH,\n"
         "                          tcp:PORT (127.0.0.1) or stdio (console elsewhere); connect\n"
         "                          with uam-mon. --console stdio-raw has it on Ctrl-A m anyway.\n"
@@ -819,6 +820,46 @@ static bool log_pc_regs(log_pc_ctx *l, uam_machine *m, const uam_isa *isa, const
     }
     free(copy);
     return ok;
+}
+
+/* ---- --gdb ------------------------------------------------------------------ */
+
+/* Serve gdb: a stub on port for a machine of one ISA, waiting for its client; for a
+ * machine of several, a stub per ISA, in the order the ISAs first appear among the
+ * harts, on port, port + 1, ..., each named as it opens, served together. */
+static char *gdb_monitor_cmd(void *ctx, const char *cmd);
+
+static uam_stop_reason run_gdb(uam_machine *m, const char *port, uam_monitor *mon,
+                               uint64_t max_insns)
+{
+    enum { MAX_STUBS = 16 };
+    const uam_isa *isas[MAX_STUBS];
+    unsigned n = 0;
+    for (unsigned i = 0; i < uam_machine_ncpus(m); i++) {
+        const uam_isa *isa = uam_hart_isa(uam_machine_hart(m, i));
+        unsigned k = 0;
+        while (k < n && isas[k] != isa)
+            k++;
+        if (k == n && n < MAX_STUBS)
+            isas[n++] = isa;
+    }
+    uam_gdb *g[MAX_STUBS] = { 0 };
+    const unsigned long base = strtoul(port, NULL, 10);
+    bool ok = n > 0;
+    for (unsigned k = 0; ok && k < n; k++) {
+        char p[16];
+        snprintf(p, sizeof(p), "%lu", base + k);
+        ok = (g[k] = uam_gdb_create(m, n == 1 ? NULL : isas[k])) != NULL
+             && (n == 1 ? uam_gdb_listen(g[k], p) : uam_gdb_open(g[k], p)) == UAM_OK;
+        if (ok && mon)
+            uam_gdb_set_rcmd(g[k], gdb_monitor_cmd, mon);
+        if (!ok)
+            fprintf(stderr, "uam-run: cannot start the gdb server on %s\n", p);
+    }
+    uam_stop_reason why = ok ? uam_gdb_serve_all(g, n, max_insns) : UAM_STOP_ERROR;
+    for (unsigned k = 0; k < n; k++)
+        uam_gdb_destroy(g[k]);
+    return why;
 }
 
 /* ---- --unknown-mmio stop --------------------------------------------------- */
@@ -2628,17 +2669,7 @@ static int run_main(int argc, char **argv, const ext_set *es)
         rc = run_fuzz(m, &fz, cov_blocks, fuzz_input, mmio_input, fuzz_replay, cov_out,
                       cov_map_size, stats, &xs, es, &rt);
     } else if (gdb_port) {
-        uam_gdb *g = uam_gdb_create(m);
-        if (!g || uam_gdb_listen(g, gdb_port) != UAM_OK) {
-            fprintf(stderr, "uam-run: cannot start the gdb server on %s\n", gdb_port);
-            uam_gdb_destroy(g);
-            why = UAM_STOP_ERROR;
-        } else {
-            if (mon)
-                uam_gdb_set_rcmd(g, gdb_monitor_cmd, mon);
-            why = uam_gdb_serve(g, max_insns);
-            uam_gdb_destroy(g);
-        }
+        why = run_gdb(m, gdb_port, mon, max_insns);
     } else if (mon) {
         why = uam_monitor_serve(mon, max_insns);
     } else {

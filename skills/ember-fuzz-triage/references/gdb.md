@@ -41,6 +41,13 @@ or in one line: `gdb-multiarch fw.elf -ex 'target remote :1234'`.
   `ssh -L 1234:localhost:1234 HOST`.
 - `--gdb` does not combine with `--fuzz-begin` / `--fuzz-replay`. Debug the plain run
   (SKILL.md step 6).
+- **Processors of several ISAs in one machine** (a board that mixes them): one gdb serves
+  one ISA, so `--gdb PORT` opens a stub per ISA on PORT, PORT+1, ... in the order the ISAs
+  first appear among the processors, and prints which is which (`waiting for gdb on
+  localhost:1235 for the mips32be harts (cpu 1)`). Connect a gdb to each, each with its own
+  ELF. The machine runs only while every connected gdb has said `continue` (or `stepi`); a
+  breakpoint or watchpoint stops it for the gdb of the processor that hit it, the others
+  wait (Ctrl-C in theirs shows nothing new); `kill` in one ends the run for all.
 
 When you are done: `kill` ends the emulation; `detach` lets it run on without gdb.
 
@@ -188,7 +195,7 @@ Addresses are virtual, as the processor currently maps them (on x86, linear).
 | `info address parse` | where a symbol is |
 | `list *0x800003a6` | the source around an address |
 | `disassemble` | the current function; `disassemble /s` with source; `disassemble 0xA,0xB` a range |
-| `info threads`, `thread N` | the processors of a multiprocessor machine (each is a thread) |
+| `info threads`, `thread N` | the processors of a multiprocessor machine (each is a thread; with several ISAs, those of this gdb's ISA) |
 
 gdb's `bt` reads the stack, so it fails when the stack is corrupt, in hand-written
 assembly, and often in firmware without debug info ("Backtrace stopped"). ember's own

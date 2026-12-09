@@ -6,7 +6,7 @@
  * set), single-stepping by instruction budget, and the ISA's register view
  * (uam_isa.gdb, with a target description so gdb needs no configuration).
  *
- *     uam_gdb *g = uam_gdb_create(&m);
+ *     uam_gdb *g = uam_gdb_create(m, NULL);
  *     uam_gdb_listen(g, "1234");              blocks until gdb connects
  *     uam_stop_reason why = uam_gdb_serve(g, 0);
  *     uam_gdb_destroy(g);
@@ -14,6 +14,15 @@
  * gdb: `target remote :1234`. Ctrl-C interrupts a running guest. When gdb
  * detaches, the guest keeps running to completion; when it kills, serve
  * returns UAM_STOP_REQUEST.
+ *
+ * A stub serves the harts of one ISA, each a thread (id: its index + 1). A machine of
+ * harts of several ISAs takes a stub per ISA (uam_gdb_create with each), each opened on
+ * its own port (uam_gdb_open: its client connects while they are served) and all served
+ * together (uam_gdb_serve_all). The machine runs while every connected client has let it
+ * run (continue or step); a breakpoint, watchpoint or guard stops it for the client of
+ * the processor concerned, any other stop is told to every client, and a client that
+ * detaches no longer holds the machine. A kill ends the run for all (the others hear
+ * X09).
  */
 #ifndef UAM_GDBSTUB_H
 #define UAM_GDBSTUB_H
@@ -22,11 +31,20 @@
 
 typedef struct uam_gdb uam_gdb;
 
-uam_gdb        *uam_gdb_create(uam_machine *m);
-/* Listen on localhost:port and wait for one client. */
+/* A stub for machine m's harts of ISA isa; NULL: the machine's one ISA (refused, with an
+ * error line, when its harts are of several). NULL also when no hart is of isa or the ISA
+ * has no debugger description (logged). */
+uam_gdb        *uam_gdb_create(uam_machine *m, const uam_isa *isa);
+/* Listen on localhost:port (logged, naming the stub's ISA and processors on a machine of
+ * several ISAs); serving accepts the client. */
+uam_status      uam_gdb_open(uam_gdb *g, const char *port);
+/* uam_gdb_open, then wait for the client. */
 uam_status      uam_gdb_listen(uam_gdb *g, const char *port);
-/* Serve the session; returns how the guest finally stopped. */
+/* Serve the session; returns how the guest finally stopped. max_insns: the most
+ * instructions every hart runs in all (0: no limit). */
 uam_stop_reason uam_gdb_serve(uam_gdb *g, uint64_t max_insns);
+/* Serve n stubs of one machine (at most 16) together, as above. */
+uam_stop_reason uam_gdb_serve_all(uam_gdb *const *g, unsigned n, uint64_t max_insns);
 void            uam_gdb_destroy(uam_gdb *g);
 /* gdb's "monitor CMD" (qRcmd): fn gets CMD and returns the text to show (malloc'd, the
  * stub frees it; NULL: nothing). Without one, gdb hears the packet is not supported.

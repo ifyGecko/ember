@@ -1,10 +1,13 @@
 /*
  * gdbstub.c - gdb remote serial protocol server (uam/gdbstub.h).
  *
- * One client. Every processor of the machine is a thread (id = processor
- * number + 1) in all-stop mode: the whole machine runs or stops together, a
- * stop reply names the thread that caused it, and registers, memory
- * translation and single steps act on the thread gdb selected (Hg).
+ * A stub serves one client and the harts of one ISA of a machine. Each of those
+ * processors is a thread (id = processor number + 1) in all-stop mode: the whole
+ * machine runs or stops together, a stop reply names the thread that caused it, and
+ * registers, memory translation and single steps act on the thread gdb selected (Hg).
+ * A machine of several ISAs has a stub per ISA, served together (uam_gdb_serve_all):
+ * the machine runs while every client lets it, and a stop goes to the stub whose
+ * processor caused it.
  * Packets supported: ? g G p P m M c s vCont vCont? Z0-Z4 z0-z4 k D
  * qSupported qXfer:features:read qAttached qC qfThreadInfo qsThreadInfo
  * qThreadExtraInfo H T. Anything else gets the empty reply, which gdb treats
@@ -44,6 +47,7 @@ typedef struct gdb_wp {
 
 struct uam_gdb {
     uam_machine *m;
+    const uam_isa *isa;          /* its threads are the harts of this ISA */
     int          listen_fd, fd;
     uint8_t      rbuf[512];
     size_t       rpos, rlen;
@@ -60,6 +64,11 @@ struct uam_gdb {
     uint64_t     end_icount;     /* overall instruction limit, all processors (UINT64_MAX: none) */
     unsigned     cur;            /* the selected thread's processor (Hg; a stop selects its own) */
     unsigned     stop_cpu;       /* the processor that hit a breakpoint or watchpoint */
+    bool         resumed;        /* the client continued or stepped and waits for a stop */
+    bool         step;           /* ... a step of processor cur, from icount step_from */
+    uint64_t     step_from;
+    unsigned     polls;          /* slices stepped since the last look for a Ctrl-C */
+    bool         gone;           /* the client detached or went away: it holds nothing */
     char         pkt[PKT_MAX];
     char         out[PKT_MAX];
 };
@@ -203,6 +212,12 @@ static bool get_reg(uam_gdb *g, const char **pp, unsigned bytes, uint64_t *v)
 
 static uam_cpu *cur_cpu(uam_gdb *g) { return uam_machine_cpu(g->m, g->cur); }
 
+/* Is processor i one of the stub's threads (a hart of its ISA)? */
+static bool own(const uam_gdb *g, unsigned i)
+{
+    return i < uam_machine_ncpus(g->m) && uam_hart_isa(uam_machine_hart(g->m, i)) == g->isa;
+}
+
 static unsigned reg_size(const uam_gdb_arch *a, unsigned r)
 {
     return a->reg_sizes ? a->reg_sizes[r] : a->reg_bytes;
@@ -309,36 +324,54 @@ static void watch_cb(void *ctx, uint64_t addr, unsigned size, bool is_write, uin
         g->watch_hit = true;
         g->watch_type = w->type;
         g->watch_addr = w->vaddr + (addr > w->paddr ? addr - w->paddr : 0);
-        /* the processor whose access this is */
-        g->stop_cpu = uam_machine_current_cpu(g->m);
+        /* the processor whose access this is (or the selected one, when a processor of
+         * another stub's ISA made it) */
+        const unsigned by = uam_machine_current_cpu(g->m);
+        g->stop_cpu = own(g, by) ? by : g->cur;
         /* Stop after this instruction, without touching the guest's stop status. */
         uam_machine_request_stop(g->m);
-        uam_cpu_request_exit(uam_machine_cpu(g->m, g->stop_cpu));
+        uam_cpu_request_exit(uam_machine_cpu(g->m, by));
         return;
     }
 }
 
 static uint64_t state_bits(const uam_gdb *g)
 {
-    return uam_isa_pc_state_bits(uam_hart_isa(uam_machine_hart(g->m, 0)));
+    return uam_isa_pc_state_bits(g->isa);
 }
 
-/* A breakpoint at addr in whichever instruction-set state the code there runs in. */
+/* A breakpoint at addr in whichever instruction-set state the code there runs in, on
+ * every processor of the stub's ISA. */
+static void bp_unhook(uam_gdb *g, uint64_t addr, unsigned upto)
+{
+    const uint64_t sb = state_bits(g);
+    for (unsigned i = 0; i < upto; i++) {
+        if (!own(g, i))
+            continue;
+        uam_hart_remove_pc_hook(uam_machine_hart(g->m, i), addr, bp_hook, g);
+        if (sb)
+            uam_hart_remove_pc_hook(uam_machine_hart(g->m, i), addr | sb, bp_hook, g);
+    }
+}
+
 static bool bp_hooks(uam_gdb *g, uint64_t addr, bool insert)
 {
     const uint64_t sb = state_bits(g);
-    if (insert) {   /* on every processor */
-        if (uam_machine_add_pc_hook(g->m, addr, bp_hook, g) != UAM_OK)
-            return false;
-        if (sb && uam_machine_add_pc_hook(g->m, addr | sb, bp_hook, g) != UAM_OK) {
-            uam_machine_remove_pc_hook(g->m, addr, bp_hook, g);
-            return false;
-        }
+    const unsigned n = uam_machine_ncpus(g->m);
+    if (!insert) {
+        bp_unhook(g, addr, n);
         return true;
     }
-    uam_machine_remove_pc_hook(g->m, addr, bp_hook, g);
-    if (sb)
-        uam_machine_remove_pc_hook(g->m, addr | sb, bp_hook, g);
+    for (unsigned i = 0; i < n; i++) {
+        uam_hart *h = uam_machine_hart(g->m, i);
+        if (!own(g, i))
+            continue;
+        if (uam_hart_add_pc_hook(h, addr, bp_hook, g) == UAM_OK
+            && (!sb || uam_hart_add_pc_hook(h, addr | sb, bp_hook, g) == UAM_OK))
+            continue;
+        bp_unhook(g, addr, i + 1);
+        return false;
+    }
     return true;
 }
 
@@ -407,41 +440,6 @@ static void clear_points(uam_gdb *g)
 static uint64_t remaining(const uam_gdb *g)
 {
     return g->end_icount == UINT64_MAX ? 0 : g->end_icount - uam_machine_icount(g->m);
-}
-
-/* Run (or step) until something gdb should hear about. A step runs the machine
- * until the selected processor has retired one instruction (the others run on in
- * their turns, as all-stop mode has it). */
-static uam_stop_reason resume(uam_gdb *g, bool step)
-{
-    const uam_hart *hart = uam_machine_hart(g->m, g->cur);
-    const uint64_t step_from = uam_hart_icount(hart);
-    unsigned polls = 0;
-    g->bp_hit = g->watch_hit = g->interrupted = false;
-    g->stop_cpu = g->cur;
-    for (;;) {
-        uint64_t done = uam_machine_icount(g->m);
-        if (done >= g->end_icount)
-            return UAM_STOP_INSN_LIMIT;
-        uint64_t slice = step ? 1 : SLICE, left = g->end_icount - done;
-        if (slice > left)
-            slice = left;
-        uam_stop_reason why = uam_machine_run(g->m, slice);
-        if (why == UAM_STOP_REQUEST && g->watch_hit) {
-            uam_machine_cancel_stop(g->m);
-            return UAM_STOP_DEBUG;
-        }
-        if (why == UAM_STOP_INSN_LIMIT && uam_machine_icount(g->m) < g->end_icount) {
-            if (step && uam_hart_icount(hart) != step_from)
-                return why;
-            if ((!step || ++polls % 4096 == 0) && ctrl_c_pending(g)) {
-                g->interrupted = true;
-                return UAM_STOP_DEBUG;
-            }
-            continue;
-        }
-        return why;
-    }
 }
 
 /* The stop reply's "thread:" field, with a trailing ';'. */
@@ -516,7 +514,7 @@ static long thread_of(uam_gdb *g, const char *s)
         return -1;
     char *end;
     unsigned long t = strtoul(s, &end, 16);
-    if (*end || t == 0 || t > uam_machine_ncpus(g->m))
+    if (*end || t == 0 || t > uam_machine_ncpus(g->m) || !own(g, (unsigned)(t - 1)))
         return (long)UINT32_MAX;
     return (long)(t - 1);
 }
@@ -525,8 +523,9 @@ static void thread_list(uam_gdb *g)
 {
     char *o = g->out;
     *o++ = 'm';
-    for (unsigned i = 0, n = uam_machine_ncpus(g->m); i < n; i++)
-        o += snprintf(o, 16, i ? ",%x" : "%x", i + 1);
+    for (unsigned i = 0, n = uam_machine_ncpus(g->m), k = 0; i < n; i++)
+        if (own(g, i))
+            o += snprintf(o, 16, k++ ? ",%x" : "%x", i + 1);
     *o = 0;
     put_packet(g, g->out);
 }
@@ -555,7 +554,7 @@ static void thread_info(uam_gdb *g, const char *id)
 
 static void handle_qxfer(uam_gdb *g, const char *args)
 {
-    const uam_gdb_arch *a = uam_hart_isa(uam_machine_hart(g->m, 0))->gdb;
+    const uam_gdb_arch *a = g->isa->gdb;
     const char *prefix = "target.xml:";
     if (strncmp(args, prefix, strlen(prefix)) != 0) {
         put_packet(g, "E00");
@@ -579,187 +578,352 @@ static void handle_qxfer(uam_gdb *g, const char *args)
 
 static void handle_rcmd(uam_gdb *g, const char *hex);
 
-uam_stop_reason uam_gdb_serve(uam_gdb *g, uint64_t max_insns)
-{
-    const uam_gdb_arch *a = uam_hart_isa(uam_machine_hart(g->m, 0))->gdb;
-    uam_stop_reason last = UAM_STOP_DEBUG;
-    g->end_icount = max_insns ? uam_machine_icount(g->m) + max_insns : UINT64_MAX;
+/* What a packet asks of the serving loop. */
+typedef enum { ACT_NONE, ACT_RESUME, ACT_KILL, ACT_DETACH } gdb_act;
 
-    for (;;) {
-        uam_cpu *cpu = cur_cpu(g);
-        int n = get_packet(g);
-        if (n < 0) {
-            /* Client vanished: behave like a detach. */
-            clear_points(g);
-            return uam_machine_run(g->m, remaining(g));
+/* The client resumes the machine: a continue, or a step of processor g->cur. */
+static gdb_act resume_as(uam_gdb *g, bool step)
+{
+    g->resumed = true;
+    g->step = step;
+    g->step_from = uam_hart_icount(uam_machine_hart(g->m, g->cur));
+    g->polls = 0;
+    g->bp_hit = g->watch_hit = g->interrupted = false;
+    g->stop_cpu = g->cur;
+    return ACT_RESUME;
+}
+
+/* Read one packet from g's client and answer it; ACT_DETACH also when the client went
+ * away. */
+static gdb_act handle_packet(uam_gdb *g)
+{
+    const uam_gdb_arch *a = g->isa->gdb;
+    uam_cpu *cpu = cur_cpu(g);
+    if (get_packet(g) < 0)
+        return ACT_DETACH;   /* the client vanished: as a detach */
+    char *p = g->pkt;
+    switch (p[0]) {
+    case '?': {
+        char buf[32];
+        snprintf(buf, sizeof(buf), "T05thread:%x;", g->cur + 1);
+        put_packet(g, buf);
+        break;
+    }
+    case 'g': {
+        char *o = g->out;
+        for (unsigned r = 0; r < a->n_regs; r++) {
+            char *next = read_one(g, cpu, o, r);
+            if (!next) {   /* unreadable: zeros */
+                next = o;
+                for (unsigned i = 0; i < 2 * reg_size(a, r); i++)
+                    *next++ = '0';
+            }
+            o = next;
         }
-        char *p = g->pkt;
-        switch (p[0]) {
-        case '?': {
-            char buf[32];
-            snprintf(buf, sizeof(buf), "T05thread:%x;", g->cur + 1);
+        *o = 0;
+        put_packet(g, g->out);
+        break;
+    }
+    case 'G': {
+        /* Registers that cannot be written (x86 selectors) keep their value. */
+        const char *q = p + 1;
+        for (unsigned r = 0; r < a->n_regs && strlen(q) >= 2 * reg_size(a, r); r++) {
+            const char *at = q;
+            if (!write_one(g, cpu, &q, r))
+                q = at + 2 * reg_size(a, r);
+        }
+        put_packet(g, "OK");
+        break;
+    }
+    case 'p': {
+        unsigned r = (unsigned)strtoul(p + 1, NULL, 16);
+        char *o = r < a->n_regs ? read_one(g, cpu, g->out, r) : NULL;
+        if (!o) {
+            put_packet(g, "E01");
+            break;
+        }
+        *o = 0;
+        put_packet(g, g->out);
+        break;
+    }
+    case 'P': {
+        char *eq = strchr(p, '=');
+        unsigned r = (unsigned)strtoul(p + 1, NULL, 16);
+        const char *q = eq ? eq + 1 : "";
+        put_packet(g, eq && r < a->n_regs && write_one(g, cpu, &q, r) ? "OK" : "E01");
+        break;
+    }
+    case 'm': {
+        unsigned long long addr = 0, len = 0;
+        sscanf(p + 1, "%llx,%llx", &addr, &len);
+        read_mem(g, addr, len);
+        break;
+    }
+    case 'M': {
+        unsigned long long addr = 0, len = 0;
+        char *colon = strchr(p, ':');
+        sscanf(p + 1, "%llx,%llx", &addr, &len);
+        if (!colon || strlen(colon + 1) < 2 * len)
+            put_packet(g, "E01");
+        else
+            write_mem(g, addr, len, colon + 1);
+        break;
+    }
+    case 'c':
+    case 's': {
+        if (p[1])   /* an address, in the current instruction-set state */
+            uam_cpu_set_pc(cpu, (strtoull(p + 1, NULL, 16) & ~state_bits(g))
+                                | (cpu->pc & state_bits(g)));
+        return resume_as(g, p[0] == 's');
+    }
+    case 'v':
+        if (!strcmp(p, "vCont?")) {
+            put_packet(g, "vCont;c;C;s;S");
+        } else if (!strncmp(p, "vCont;", 6)) {
+            /* The first action: all-stop, so the machine runs as a whole; a
+             * step steps the thread it names (or the selected one). */
+            char act = p[6];
+            if (act == 's' || act == 'S') {
+                const char *colon = strchr(p + 6, ':');
+                if (colon) {
+                    char id[16];
+                    snprintf(id, sizeof(id), "%.*s", (int)strcspn(colon + 1, ";"), colon + 1);
+                    long t = thread_of(g, id);
+                    if (t >= 0 && t != (long)UINT32_MAX)
+                        g->cur = (unsigned)t;
+                }
+            }
+            return resume_as(g, act == 's' || act == 'S');
+        } else {
+            put_packet(g, "");
+        }
+        break;
+    case 'Z':
+    case 'z': {
+        int type = p[1] - '0';
+        unsigned long long addr = 0, len = 0;
+        sscanf(p + 3, "%llx,%llx", &addr, &len);
+        put_packet(g, set_point(g, type, addr, len, p[0] == 'Z') ? "OK" : "E01");
+        break;
+    }
+    case 'k':
+        return ACT_KILL;
+    case 'D':
+        put_packet(g, "OK");
+        return ACT_DETACH;
+    case 'H': {   /* Hg selects the thread for registers and memory; Hc is all-stop */
+        long t = thread_of(g, p + 2);
+        if (t == (long)UINT32_MAX) {
+            put_packet(g, "E01");
+            break;
+        }
+        if (p[1] == 'g' && t >= 0)
+            g->cur = (unsigned)t;
+        put_packet(g, "OK");
+        break;
+    }
+    case 'T': {
+        long t = thread_of(g, p + 1);
+        put_packet(g, t >= 0 && t != (long)UINT32_MAX ? "OK" : "E01");
+        break;
+    }
+    case 'q':
+        if (!strncmp(p, "qSupported", 10))
+            put_packet(g, "PacketSize=3fff;qXfer:features:read+;swbreak+;hwbreak+");
+        else if (!strncmp(p, "qXfer:features:read:", 20))
+            handle_qxfer(g, p + 20);
+        else if (!strcmp(p, "qAttached"))
+            put_packet(g, "1");
+        else if (!strcmp(p, "qC")) {
+            char buf[16];
+            snprintf(buf, sizeof(buf), "QC%x", g->cur + 1);
             put_packet(g, buf);
-            break;
-        }
-        case 'g': {
-            char *o = g->out;
-            for (unsigned r = 0; r < a->n_regs; r++) {
-                char *next = read_one(g, cpu, o, r);
-                if (!next) {   /* unreadable: zeros */
-                    next = o;
-                    for (unsigned i = 0; i < 2 * reg_size(a, r); i++)
-                        *next++ = '0';
-                }
-                o = next;
+        } else if (!strcmp(p, "qfThreadInfo"))
+            thread_list(g);
+        else if (!strncmp(p, "qThreadExtraInfo,", 17))
+            thread_info(g, p + 17);
+        else if (!strncmp(p, "qRcmd,", 6) && g->rcmd)
+            handle_rcmd(g, p + 6);
+        else if (!strcmp(p, "qsThreadInfo"))
+            put_packet(g, "l");
+        else
+            put_packet(g, "");
+        break;
+    default:
+        put_packet(g, "");
+        break;
+    }
+    return ACT_NONE;
+}
+
+/* The stub takes no part any more: its points go, its client is let go. */
+static void let_go(uam_gdb *g)
+{
+    clear_points(g);
+    if (g->fd >= 0)
+        close(g->fd);
+    g->fd = -1;
+    g->gone = true;
+    g->resumed = false;
+}
+
+/* g's client gets the stop: it is stopped, with its points kept. */
+static bool tell(uam_gdb *g, uam_stop_reason why)
+{
+    bool done;
+    report(g, why, &done);
+    g->resumed = false;
+    return done;
+}
+
+/* The stub of processor i (NULL: none serves it). */
+static uam_gdb *stub_of(uam_gdb *const *gs, unsigned n, unsigned i)
+{
+    for (unsigned k = 0; k < n; k++)
+        if (!gs[k]->gone && own(gs[k], i))
+            return gs[k];
+    return NULL;
+}
+
+/* Wait for what the clients send while one of them holds the machine stopped: a new
+ * client, a packet, a Ctrl-C. Returns how the session ended (UAM_STOP_NONE: it goes on). */
+static uam_stop_reason wait_clients(uam_gdb *const *gs, unsigned n)
+{
+    struct pollfd pf[16];
+    unsigned k = 0, of[16];
+    int timeout = -1;
+    for (unsigned i = 0; i < n && k < 16; i++) {
+        uam_gdb *g = gs[i];
+        if (g->gone)
+            continue;
+        if (g->fd >= 0 && g->rpos < g->rlen)
+            timeout = 0;   /* bytes already read wait in its buffer */
+        pf[k] = (struct pollfd){ .fd = g->fd >= 0 ? g->fd : g->listen_fd, .events = POLLIN };
+        of[k++] = i;
+    }
+    if (poll(pf, k, timeout) < 0) {
+        if (errno != EINTR)
+            return UAM_STOP_ERROR;
+        if (uam_machine_stop_pending(gs[0]->m))
+            return UAM_STOP_REQUEST;   /* a signal asked the run to end */
+    }
+    for (unsigned j = 0; j < k; j++) {
+        uam_gdb *g = gs[of[j]];
+        const bool ready = (pf[j].revents & (POLLIN | POLLHUP | POLLERR))
+                           || (g->fd >= 0 && g->rpos < g->rlen);
+        if (!ready)
+            continue;
+        if (g->fd < 0) {
+            int c = accept(g->listen_fd, NULL, NULL);
+            if (c >= 0) {
+                int one = 1;
+                setsockopt(c, IPPROTO_TCP, TCP_NODELAY, &one, sizeof(one));
+                g->fd = c;
+                uam_log(UAM_LOG_WARN, "gdb", "gdb connected (%s)", g->isa->name);
             }
-            *o = 0;
-            put_packet(g, g->out);
-            break;
+            continue;
         }
-        case 'G': {
-            /* Registers that cannot be written (x86 selectors) keep their value. */
-            const char *q = p + 1;
-            for (unsigned r = 0; r < a->n_regs && strlen(q) >= 2 * reg_size(a, r); r++) {
-                const char *at = q;
-                if (!write_one(g, cpu, &q, r))
-                    q = at + 2 * reg_size(a, r);
+        if (g->resumed) {   /* it waits for a stop another client holds back */
+            if (ctrl_c_pending(g)) {
+                g->interrupted = true;
+                g->stop_cpu = g->cur;
+                tell(g, UAM_STOP_DEBUG);
             }
-            put_packet(g, "OK");
-            break;
+            continue;
         }
-        case 'p': {
-            unsigned r = (unsigned)strtoul(p + 1, NULL, 16);
-            char *o = r < a->n_regs ? read_one(g, cpu, g->out, r) : NULL;
-            if (!o) {
-                put_packet(g, "E01");
-                break;
+        switch (handle_packet(g)) {
+        case ACT_KILL:
+            for (unsigned i = 0; i < n; i++) {
+                if (gs[i] != g && gs[i]->resumed && gs[i]->fd >= 0)
+                    put_packet(gs[i], "X09");
+                clear_points(gs[i]);
             }
-            *o = 0;
-            put_packet(g, g->out);
-            break;
-        }
-        case 'P': {
-            char *eq = strchr(p, '=');
-            unsigned r = (unsigned)strtoul(p + 1, NULL, 16);
-            const char *q = eq ? eq + 1 : "";
-            put_packet(g, eq && r < a->n_regs && write_one(g, cpu, &q, r) ? "OK" : "E01");
-            break;
-        }
-        case 'm': {
-            unsigned long long addr = 0, len = 0;
-            sscanf(p + 1, "%llx,%llx", &addr, &len);
-            read_mem(g, addr, len);
-            break;
-        }
-        case 'M': {
-            unsigned long long addr = 0, len = 0;
-            char *colon = strchr(p, ':');
-            sscanf(p + 1, "%llx,%llx", &addr, &len);
-            if (!colon || strlen(colon + 1) < 2 * len)
-                put_packet(g, "E01");
-            else
-                write_mem(g, addr, len, colon + 1);
-            break;
-        }
-        case 'c':
-        case 's': {
-            if (p[1])   /* an address, in the current instruction-set state */
-                uam_cpu_set_pc(cpu, (strtoull(p + 1, NULL, 16) & ~state_bits(g))
-                                    | (cpu->pc & state_bits(g)));
-            bool done;
-            last = resume(g, p[0] == 's');
-            report(g, last, &done);
-            if (done)
-                return last;
-            break;
-        }
-        case 'v':
-            if (!strcmp(p, "vCont?")) {
-                put_packet(g, "vCont;c;C;s;S");
-            } else if (!strncmp(p, "vCont;", 6)) {
-                /* The first action: all-stop, so the machine runs as a whole; a
-                 * step steps the thread it names (or the selected one). */
-                char act = p[6];
-                if (act == 's' || act == 'S') {
-                    const char *colon = strchr(p + 6, ':');
-                    if (colon) {
-                        char id[16];
-                        snprintf(id, sizeof(id), "%.*s", (int)strcspn(colon + 1, ";"), colon + 1);
-                        long t = thread_of(g, id);
-                        if (t >= 0 && t != (long)UINT32_MAX)
-                            g->cur = (unsigned)t;
-                    }
-                }
-                bool done;
-                last = resume(g, act == 's' || act == 'S');
-                report(g, last, &done);
-                if (done)
-                    return last;
-            } else {
-                put_packet(g, "");
-            }
-            break;
-        case 'Z':
-        case 'z': {
-            int type = p[1] - '0';
-            unsigned long long addr = 0, len = 0;
-            sscanf(p + 3, "%llx,%llx", &addr, &len);
-            put_packet(g, set_point(g, type, addr, len, p[0] == 'Z') ? "OK" : "E01");
-            break;
-        }
-        case 'k':
-            clear_points(g);
             uam_machine_set_stop_status(g->m, 130);
             return UAM_STOP_REQUEST;
-        case 'D':
-            put_packet(g, "OK");
-            clear_points(g);
-            close(g->fd);
-            g->fd = -1;
-            return uam_machine_run(g->m, remaining(g));
-        case 'H': {   /* Hg selects the thread for registers and memory; Hc is all-stop */
-            long t = thread_of(g, p + 2);
-            if (t == (long)UINT32_MAX) {
-                put_packet(g, "E01");
-                break;
-            }
-            if (p[1] == 'g' && t >= 0)
-                g->cur = (unsigned)t;
-            put_packet(g, "OK");
-            break;
-        }
-        case 'T': {
-            long t = thread_of(g, p + 1);
-            put_packet(g, t >= 0 && t != (long)UINT32_MAX ? "OK" : "E01");
-            break;
-        }
-        case 'q':
-            if (!strncmp(p, "qSupported", 10))
-                put_packet(g, "PacketSize=3fff;qXfer:features:read+;swbreak+;hwbreak+");
-            else if (!strncmp(p, "qXfer:features:read:", 20))
-                handle_qxfer(g, p + 20);
-            else if (!strcmp(p, "qAttached"))
-                put_packet(g, "1");
-            else if (!strcmp(p, "qC")) {
-                char buf[16];
-                snprintf(buf, sizeof(buf), "QC%x", g->cur + 1);
-                put_packet(g, buf);
-            } else if (!strcmp(p, "qfThreadInfo"))
-                thread_list(g);
-            else if (!strncmp(p, "qThreadExtraInfo,", 17))
-                thread_info(g, p + 17);
-            else if (!strncmp(p, "qRcmd,", 6) && g->rcmd)
-                handle_rcmd(g, p + 6);
-            else if (!strcmp(p, "qsThreadInfo"))
-                put_packet(g, "l");
-            else
-                put_packet(g, "");
+        case ACT_DETACH:
+            let_go(g);
             break;
         default:
-            put_packet(g, "");
             break;
         }
     }
+    return UAM_STOP_NONE;
+}
+
+uam_stop_reason uam_gdb_serve_all(uam_gdb *const *gs, unsigned n, uint64_t max_insns)
+{
+    if (!n || n > 16)
+        return UAM_STOP_ERROR;
+    uam_machine *m = gs[0]->m;
+    const uint64_t end = max_insns ? uam_machine_icount(m) + max_insns : UINT64_MAX;
+    for (unsigned i = 0; i < n; i++) {
+        gs[i]->end_icount = end;
+        gs[i]->resumed = gs[i]->gone = false;
+    }
+    for (;;) {
+        /* The machine runs while every client still there has let it. */
+        bool any = false, all = true, step = false;
+        for (unsigned i = 0; i < n; i++) {
+            if (gs[i]->gone)
+                continue;
+            any = true;
+            all &= gs[i]->fd >= 0 && gs[i]->resumed;
+            step |= gs[i]->step;
+        }
+        if (!any)
+            return uam_machine_run(m, remaining(gs[0]));   /* every client let go */
+        if (!all) {
+            uam_stop_reason why = wait_clients(gs, n);
+            if (why != UAM_STOP_NONE)
+                return why;
+            continue;
+        }
+        const uint64_t done = uam_machine_icount(m);
+        uam_stop_reason why = UAM_STOP_INSN_LIMIT;
+        if (done < end) {
+            uint64_t slice = step ? 1 : SLICE;
+            if (slice > end - done)
+                slice = end - done;
+            why = uam_machine_run(m, slice);
+        }
+        uam_gdb *by = NULL;   /* the stub a breakpoint or watchpoint is of */
+        for (unsigned i = 0; i < n && !by; i++)
+            if (!gs[i]->gone && (gs[i]->bp_hit || gs[i]->watch_hit))
+                by = gs[i];
+        if (why == UAM_STOP_REQUEST && by && by->watch_hit) {
+            uam_machine_cancel_stop(m);
+            why = UAM_STOP_DEBUG;
+        }
+        if (why == UAM_STOP_INSN_LIMIT && uam_machine_icount(m) < end) {
+            /* A slice ended: a step done, or a Ctrl-C, is told to its client alone. */
+            for (unsigned i = 0; i < n; i++) {
+                uam_gdb *g = gs[i];
+                if (g->gone || !g->resumed)
+                    continue;
+                if (g->step && uam_hart_icount(uam_machine_hart(m, g->cur)) != g->step_from)
+                    tell(g, why);
+                else if ((!step || ++g->polls % 4096 == 0) && ctrl_c_pending(g)) {
+                    g->interrupted = true;
+                    tell(g, UAM_STOP_DEBUG);
+                }
+            }
+            continue;
+        }
+        if (why == UAM_STOP_GUARD && uam_machine_guard_last_hit(m))
+            by = stub_of(gs, n, uam_machine_guard_last_hit(m)->cpu);
+        /* A stop of one stub's making goes to it; any other stop to every client. */
+        bool ended = false;
+        for (unsigned i = 0; i < n; i++)
+            if (!gs[i]->gone && (!by || gs[i] == by))
+                ended |= tell(gs[i], why);
+        if (ended)
+            return why;
+    }
+}
+
+uam_stop_reason uam_gdb_serve(uam_gdb *g, uint64_t max_insns)
+{
+    return uam_gdb_serve_all(&g, 1, max_insns);
 }
 
 /* "monitor CMD": the hex-encoded command to the handler, its text back as O packets. */
@@ -801,9 +965,26 @@ void uam_gdb_set_rcmd(uam_gdb *g, uam_gdb_rcmd_fn fn, void *ctx)
 
 /* ---- lifecycle ------------------------------------------------------------- */
 
-uam_gdb *uam_gdb_create(uam_machine *m)
+uam_gdb *uam_gdb_create(uam_machine *m, const uam_isa *isa)
 {
-    const uam_isa *isa = uam_hart_isa(uam_machine_hart(m, 0));
+    const uam_hart *first = uam_machine_default_hart(m);
+    bool found = false;
+    for (unsigned i = 0; first && i < uam_machine_ncpus(m); i++) {
+        const uam_isa *of = uam_hart_isa(uam_machine_hart(m, i));
+        if (!isa && of != uam_hart_isa(first)) {
+            uam_log(UAM_LOG_ERROR, "gdb", "machine %s has harts of %s and %s: a stub serves "
+                    "one ISA", uam_machine_name(m), uam_hart_isa(first)->name, of->name);
+            return NULL;
+        }
+        found |= of == isa;
+    }
+    if (!first || (isa && !found)) {
+        uam_log(UAM_LOG_ERROR, "gdb", "machine %s has no hart%s%s", uam_machine_name(m),
+                isa ? " of " : "", isa ? isa->name : "");
+        return NULL;
+    }
+    if (!isa)
+        isa = uam_hart_isa(first);
     if (!isa->gdb) {
         uam_log(UAM_LOG_ERROR, "gdb", "ISA %s has no debugger description", isa->name);
         return NULL;
@@ -812,12 +993,26 @@ uam_gdb *uam_gdb_create(uam_machine *m)
     if (!g)
         return NULL;
     g->m = m;
+    g->isa = isa;
     g->listen_fd = g->fd = -1;
     g->big = isa->default_endian & UAM_ACC_BE;
+    while (!own(g, g->cur))   /* the first thread selected */
+        g->cur++;
     return g;
 }
 
-uam_status uam_gdb_listen(uam_gdb *g, const char *port)
+/* "cpu 0, 2" (the stub's processors) into buf. */
+static const char *cpu_list(const uam_gdb *g, char *buf, size_t n)
+{
+    size_t k = 0;
+    buf[0] = 0;
+    for (unsigned i = 0; i < uam_machine_ncpus(g->m) && k < n; i++)
+        if (own(g, i))
+            k += (size_t)snprintf(buf + k, n - k, "%s%u", k ? ", " : "cpu ", i);
+    return buf;
+}
+
+uam_status uam_gdb_open(uam_gdb *g, const char *port)
 {
     int fd = socket(AF_INET, SOCK_STREAM, 0);
     int one = 1;
@@ -832,10 +1027,26 @@ uam_status uam_gdb_listen(uam_gdb *g, const char *port)
         return UAM_ERR_INVALID;
     }
     g->listen_fd = fd;
-    uam_log(UAM_LOG_WARN, "gdb", "waiting for gdb on localhost:%s", port);
-    int c;
+    bool alone = true;
+    for (unsigned i = 0; i < uam_machine_ncpus(g->m); i++)
+        alone &= own(g, i);
+    char cpus[128];
+    if (alone)
+        uam_log(UAM_LOG_WARN, "gdb", "waiting for gdb on localhost:%s", port);
+    else
+        uam_log(UAM_LOG_WARN, "gdb", "waiting for gdb on localhost:%s for the %s harts (%s)", port,
+                g->isa->name, cpu_list(g, cpus, sizeof(cpus)));
+    return UAM_OK;
+}
+
+uam_status uam_gdb_listen(uam_gdb *g, const char *port)
+{
+    uam_status st = uam_gdb_open(g, port);
+    if (st != UAM_OK)
+        return st;
+    int c, one = 1;
     do {
-        c = accept(fd, NULL, NULL);
+        c = accept(g->listen_fd, NULL, NULL);
     } while (c < 0 && errno == EINTR && !uam_machine_stop_pending(g->m));
     if (c < 0)
         return UAM_ERR_INVALID;

@@ -118,7 +118,8 @@ stopped, and shows its reply:
 
 Run control stays gdb's: `stop`, `cont`, `step`, `until`, `run-for`, `wait`, `quit`,
 `break`, `guard`, `watch`, `expect` and `tap` answer that they are not available from
-there (use gdb's own `continue`, `stepi`, `break`, `watch`). After a command that changes
+there (use gdb's own `continue`, `stepi`, `break`, `watch`). On a machine of several ISAs every
+stub (one per ISA) takes `monitor CMD`. After a command that changes
 registers behind gdb's back (`reg`, `snap load`, `reset`), tell gdb to read them again:
 `maintenance flush register-cache`.
 
@@ -205,7 +206,7 @@ replay the same.
 | `cont` | A stopped machine goes on. Refused once the run has ended. |
 | `wait` | Replies once the machine stops (a breakpoint, a guard, a rule, another client's `stop`) or the run ends (with or without `--monitor-hold`; `state: ended` and how), with the same fields as `stop`. At once if it is not running. For scripts: `cont; wait; regs`. |
 | `step [N]` | Runs N instructions (default 1) in all, across every processor, then stops. Replies once it has stopped (`reason: step`). Needs the machine stopped; not in a script. |
-| `until PC` | Runs until a processor reaches PC again (where one stands now does not count), then stops (`reason: until`). An ARM Thumb address can be given with or without bit 0. |
+| `until PC` | Runs until a processor reaches PC again (where one stands now does not count), then stops (`reason: until`). An ARM Thumb address can be given with or without bit 0. On a machine of harts of several ISAs, PC is read as the selected processor's ISA reads it and each processor is watched with its own ISA's pc bits. |
 | `run-for TICKS` | Runs for TICKS of virtual time (scheduler ticks, as `status` shows `time`), then stops (`reason: run-for`). A `--max-ticks` limit still ends the run. |
 | `cpu [N]` | Selects the processor that `regs`, `reg`, the memory commands and `bt` look at, for this client (0 unless chosen): the memory commands reach the address space it executes in. Shows the selection. |
 | `regs` | Every register in the ISA's debugger view, as `name: 0x...`, padded to the register's width. In JSON, the members of `data`. |
@@ -218,7 +219,7 @@ replay the same.
 | `history [N]` | The last N events (all kept, by default) of the selected processor: blocks, exceptions, interrupts. Needs a history: `--history N`, or `history on`. |
 | `history on [N] \| off \| clear` | Keep the last N events per processor (64 by default), keep none, or forget what is kept. |
 | `bt` | The selected processor's call chain, innermost first, named from an ELF image's symbols as `--backtrace` names them. Needs `--backtrace`. |
-| `break add PC \| del ID\|all \| list` | Breakpoints: the run stops into the monitor when a processor reaches PC (`reason: break ID`), and `cont` goes on from there. `list` shows each with its hits. |
+| `break add PC \| del ID\|all \| list` | Breakpoints: the run stops into the monitor when a processor reaches PC (`reason: break ID`; PC read as for `until`), and `cont` goes on from there. `list` shows each with its hits. |
 | `guard add SPEC \| del ID\|all \| list` | Guards as `--guard` takes them (`[p:]ADDR[-BEFORE][+AFTER][:r\|w\|rw][,stop\|,fault\|,log][,name=NAME]`). A hit stops the run into the monitor at the access, before it happens (`reason: guard ID`). `cont` lets that one access happen: the guard is lifted for one instruction, then it is back. (With several processors that one instruction is the machine's next; if another processor's slice comes first, the guard stops once more at the same access, and `cont` again goes on.) An action in SPEC decides: `,log` makes it report like a watch. |
 | `watch add SPEC \| del ID\|all \| list` | Watches as `--watch` takes them: every access is an event, `! watch id=ID pc=0x... what=...`, and the run goes on (`,stop` in SPEC makes it stop like a guard). |
 | `rule add TEXT \| load FILE \| list \| on ID \| off ID \| del ID` | Rules as `--on` and `--on-file` take them (`include/uam/rules.h`), with the image's symbols. A rule's `stop` stops the run into the monitor (`reason: rule NAME`). `list` shows each rule's id, name, whether it is on, and its counts. A deleted rule keeps its id. `off` and `del` also drop the stores of a `delay=` rule still on their way. Rules with `count=` or `delay=` become part of the snapshot state (as `rules-monitor`). |
