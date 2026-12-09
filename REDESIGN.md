@@ -730,7 +730,8 @@ boards, devices and tests (several).
 ## 5. The bricks
 
 Each section gives: the **contract** (what changes once, for every board, and why), the
-**bricks** of that kind, and the **default**, which is always today's behaviour.
+**bricks** of that kind, and the **default**, which is always today's behaviour. What is
+written for each contract, name by name, is section 16.
 
 ### 5.1 Machine
 
@@ -1727,8 +1728,9 @@ Left out on purpose until the bricks exist:
 - (Answered 2026-12-07, and written where they belong: in-machine ports are typed, the
   set of types open, 5.7; instruments are one kind with a declared flag, 5.11; byte order
   is fixed or switchable as the ISA module declares, 5.2.)
-- Which port types does ember ship, exactly? The three named in 5.7 come from the pointers
-  in the tree today; settle the list when the stage is planned, from a full inventory.
+- (Answered 2026-12-08: the port types ember ships are in 16.5, from a full inventory;
+  gdb serves unlike harts with a stub per ISA, 16.7; step 3 ships the wired-OR and
+  fan-out wires, 16.4.)
 - Shared regions between machines: is an owner answering timed requests enough, or do some
   boards need versioned pages so the owner can run ahead of a reader?
 - How small can the V profile stay and still cover SSE, NEON, AltiVec and a vector-only
@@ -1747,7 +1749,6 @@ Left out on purpose until the bricks exist:
 - Speculative hart runner: is the read set complete (page-table walks, code pages,
   interrupt state), and how is that tested? Page or line granularity? What does a
   kernel-heavy guest lose?
-- gdb with unlike harts: one inferior per ISA, or a stub per ISA?
 
 ---
 
@@ -1803,3 +1804,643 @@ Figures quoted above are the papers' own, on their workloads; none was reproduce
   Private pages committed at synchronisation points; not the sequential interleaving.
 - Lee et al. *Respec.* ASPLOS 2010; Veeraraghavan et al. *DoublePlay.* ASPLOS 2011.
   Speculative epochs with rollback; repeated rollbacks and how they were ended.
+
+---
+
+## 16. Step 3: the contracts as interfaces
+
+Section 5 says what each contract is and why. This section says what is written for
+step 3 of section 12, as 4.5 to 4.10 did for step 2. It was written on 2026-12-08 from
+five inventories of the tree (every way a device takes the time; everything that assumes
+one address space; every hand-wired callback and glue sink; `uam_exec` field by field and
+every place that leans on the first hart; every instrument, backend and tool option), and
+it replaces section 5 wherever the two differ. Each such place is named.
+
+### 16.1 What step 3 covers
+
+Every kind gets its contract and, where it lacked one, the common base. The bricks behind
+the contracts are the ones the tree has: a guest sees nothing change (rule 1), and the
+state stream of a machine of default bricks stays byte for byte what it is, so the
+identity gate of 4.10 holds through every stage. Where a stage moves what the gate
+compares on purpose, 16.12 says which rows and why.
+
+What step 3 adds beyond contracts is only what the contracts need to be exercised and
+what replaces code boards write by hand today:
+
+- a second address space in a machine, and harts of unlike ISAs (the contract of 5.2 and
+  5.3 is exactly that these can be placed);
+- the wired-OR and fan-out wires, which replace the eleven glue sinks in the tree
+  (decided 2026-12-08);
+- reset domains.
+
+What step 3 does **not** build, each left to the step of section 12 that owns it: a
+cycle clock, bus timing and the clock tree (steps 6 and 10); an address space chosen by a
+hart's state, host-mapped spaces and word-addressed regions (below, 16.3, and step 12);
+open-drain, value and level-shifter wires (with the first board that needs one);
+cross-machine wires, shared regions, the tools on several machines and fuzzing them
+(step 8); a bus with children as a port type, slots and unplugging (step 11); the
+threaded runner (step 9); the recorder, video, audio and input (step 10); tagged caches
+(step 5).
+
+Three rules hold in every stage, beside those of section 1:
+
+- **Nothing on a hot path moves.** The JIT's emitted code, the interpreter's per-op loop,
+  the inline memory path and the run loop's per-block work gain no instruction and no
+  indirection. Every new mechanism of this section sits on a slow path: a device access,
+  an interrupt delivery, a helper for a system instruction, sealing.
+- **No signature of a device's `read` and `write` changes.** What an access carries
+  beyond address, size and value (who made it, in what state, at what time, and what it
+  cost) is asked for by the device that cares, through the functions of 16.2, 16.3 and
+  16.6. The many devices that never care are not touched.
+- **Record names in the state stream stay** (`cpu`, `isa`, `sched`, `exec`, `smp`,
+  `dev/<name>`, `state/<name>` and the multiprocessor ones), and their bytes with them. A
+  struct that is cut in two writes the record it wrote whole. Renaming waits for a step
+  that changes state.
+
+### 16.2 Clocks
+
+*Contract (5.4): a clock is an object with a rate; a device asks its own clock, and asks
+for the time of the access.*
+
+Where the tree stands: `uam_clock` is a handle on the machine's one scheduler; a device
+takes it in its seal op (`uam_device_clock`); nine devices use it. Boards pass a tick
+rate to five device create functions by hand and another to their links, ISA modules
+reach the scheduler through `cpu->sched` (73 uses), and nothing but the machine's clock
+can be made.
+
+```c
+/* A clock's rate: ticks per emulated second. A parameter, set before sealing; the
+ * machine's clock has 100 M unless the board says otherwise. */
+uam_status uam_clock_set_hz(uam_clock *c, uint64_t hz);
+uint64_t   uam_clock_hz(const uam_clock *c);
+
+/* Conversions between a clock's ticks and a device's own rate (uam/dev/clock.h): the
+ * clock in place of the tick rate a board used to pass. */
+uint64_t   uam_clock_cycles(const uam_clock *c, uint64_t ticks, uint64_t dev_hz);
+uint64_t   uam_clock_ticks(const uam_clock *c, uint64_t cycles, uint64_t dev_hz);  /* ceiling */
+
+/* The time a device acts at: inside one of its access ops, the time of that access;
+ * anywhere else, its clock's now. */
+uint64_t   uam_device_now(const uam_device *dev);
+
+/* The clock a hart counts on. */
+uam_clock *uam_hart_clock(const uam_hart *h);
+```
+
+- **The rate belongs to the clock.** The `tick_hz` parameter leaves every device create
+  function, and `uam_machine_set_link_tick_hz` goes: a device and a link node read the
+  rate of the clock they count on. A board states its rate once, on its clock. A board
+  that today states two different rates (one to its devices, another to its links) cannot
+  be converted without changing what a guest sees: the stage stops and reports it.
+- **Inside an access a device calls `uam_device_now`,** never `uam_clock_now` on a clock
+  it holds. Under the instruction clock the two are the same number, so nothing moves;
+  under bus timing (step 10) the first is the cycle inside the instruction. In a timer
+  callback and in a seal or reset op a device reads its clock as before.
+- **An ISA module reaches time through its hart's clock** (`cpu->clock`, with
+  `uam_clock_now`, `uam_clock_arm`, `uam_clock_cancel`), not through the scheduler. The
+  dividers an architecture fixes (a counter at half the rate, a time-base divider) stay
+  parameters of the ISA module.
+- **Timers are armed on a clock,** in that clock's ticks. One machine has one timeline:
+  when a machine holds several clocks (step 6), the scheduler orders all their timers on
+  it. Step 3 writes the functions so that nothing a device calls names the scheduler;
+  what stands behind a second kind of clock is step 6's.
+- The public clock functions are the contract. The core's run loop keeps reading the
+  default clock's fields directly (the deadline per block, the count written back before
+  a bridge): that is the hot path, and a cycle clock changes emitted code, not these
+  calls.
+- With several harts the instruction clock follows whichever hart runs, as before; a
+  hart's own clock is the cycle clock's business.
+
+What stays as it is: the `sched` record, timers saved by their owners with their rank,
+`UAM_SCHED_TIME_MAX`, the fit rule that a device counts on a clock of its own machine.
+
+### 16.3 Address spaces and the access record
+
+*Contract (5.3): an address space per master; an access says who made it and in what
+state.*
+
+Where the tree stands: a machine embeds one bus and one space brick; a hart's `cpu->bus`
+is set to it when the hart is placed and the executor, the translation cache and the JIT
+read that one pointer; the bus reads four of the access flags and a device is told
+nothing about who is asking; a DMA call names no master.
+
+**Further spaces.**
+
+```c
+uam_space *uam_space_new(uam_machine *m, const char *name);       /* before sealing */
+unsigned   uam_machine_nspaces(const uam_machine *m);
+uam_space *uam_machine_space_at(uam_machine *m, unsigned i);
+
+uam_status uam_hart_set_space(uam_hart *h, uam_space *s);         /* before sealing */
+uam_space *uam_hart_space(const uam_hart *h);
+```
+
+- `uam_machine_space` is the machine's first space, placed by default and named `bus`,
+  as now. A further space is the same brick placed again under another name. Shared
+  backing is one RAM mapped into two spaces: `uam_space_map_shared(s, name, base, size,
+  from_space, from_name)`, which maps the store of a RAM or ROM region of another space
+  of the same machine.
+- A hart executes in the space it names, the machine's first unless the board says
+  otherwise. It is fixed at sealing (4.3): `cpu->bus` is filled from it once and nothing
+  the hot path reads changes.
+- A fit rule: a hart's space, and a space a device masters, are of the brick's own
+  machine.
+- Everything that walks "the machine's bus" walks the machine's spaces in the order
+  placed: snapshots (the regions of every space; with one space the file's regions are
+  the ones it had), dirty tracking, the uninitialised-read check, sealing's maps. A
+  region is named inside its space, and a snapshot's region record names its space, so
+  the file's version moves (16.12).
+- The library calls that attach to an address space take the space, where they took the
+  machine and meant its bus: guards and watches (a `space` in `uam_guard_spec`; NULL is
+  the first space), the guarded heap, the uninitialised-read check, rule sets' access
+  rules, traces' device and DMA observers, `uam_debug_read` and `_write` (which take a
+  hart and read through that hart's space). How a tool's option names a space is 16.9.
+
+**The access record.** While a device's `read`, `write`, `write_masked` or `peek` op
+runs, the device may ask about the access:
+
+```c
+typedef struct uam_access {
+    uam_brick *master;      /* the hart or the device that made it; NULL: a tool */
+    unsigned   attrs;       /* UAM_ACC_* as the bus saw them, with the state bits below */
+} uam_access;
+
+const uam_access *uam_device_access(const uam_device *dev);     /* NULL outside an access */
+
+/* State bits (uam/access.h), set on the slow path only. */
+#define UAM_ACC_USER    (1u << 10)   /* the master's least privileged mode */
+#define UAM_ACC_SECURE  (1u << 11)   /* the master's secure state */
+#define UAM_ACC_BOARD   (0xFu << 12) /* four bits the board defines, for its own masters */
+```
+
+- The space keeps the record of the access in progress; the cost is two stores on the
+  path to a device and nothing on the inline path, which never reaches a device.
+- An ISA module says what state its hart is in with one optional op,
+  `unsigned (*access_state)(const uam_cpu *cpu)`, returning `UAM_ACC_USER` and
+  `UAM_ACC_SECURE` as they apply. It is called on the slow path. Step 3 gives it to the
+  ISA modules that have a user mode, and to x86 for system-management mode as the secure
+  state.
+- A device that masters the bus says so: `uam_space_dma_read(s, dev, addr, buf, len)`
+  and `_write` take the mastering device, which becomes the record's master and is what
+  a DMA observer and a trace name. The PCI library passes the function's device.
+  `UAM_ACC_BOARD` bits are set by a master that has them
+  (`uam_device_set_access_bits(dev, bits)`, a parameter).
+- `uam_origin` and `uam_machine_current_cpu` stay for diagnostics; a device's behaviour
+  never depends on them.
+
+**Register spaces of a hart.** The register spaces that are not memory and that a board
+serves today through function pointers (x86 MSRs; PowerPC SPRs the architecture leaves
+to the implementation, and DCRs; Xtensa's external registers) become address spaces
+private to the hart:
+
+```c
+uam_space *uam_hart_reg_space(uam_hart *h, const char *which);   /* "msr", "spr", "dcr", "eri" */
+```
+
+- The space is placed when first asked for, named `<hart>.<which>`, and holds device
+  regions only. A register's address is its number times its width in bytes (an MSR at
+  8 times its index; an external register at its own address), and a board maps a device
+  or a device's register view there with `uam_space_map_device`.
+- The ISA module reads and writes it through the slow path where it called the function
+  pointer; an unmapped register is the module's own policy, as a `false` from the
+  callback was.
+- The setters `rdmsr`/`wrmsr` of `uam_x86_platform`, `uam_ppc_set_spr_ops`,
+  `uam_ppc_set_dcr_ops` and `uam_xtensa_set_eri` go. A space with no backed region adds
+  nothing to a snapshot.
+
+**What stays an aperture, and why.** x86 port I/O, the system-management view of memory,
+the data space of the AVR and PIC cores and the 8051's SFRs are ranges of the hart's one
+space today, at fixed offsets. Making each a space of its own moves regions, which is a
+change of state (a snapshot names each region and its place). They stay as they are in
+step 3 and move with a step that changes state. For the same reason **a hart's space
+chosen by its state** (5.3: secure, SMM) is not built in step 3: its one user in the
+tree is the x86 view, which cannot move yet. The contract leaves room for it (a hart
+names its space through one function), and it lands with that conversion.
+
+### 16.4 Wires
+
+*Contract (5.5): the machine knows every line by name; a wire joins named ends.*
+
+Where the tree stands: an output is an unnamed `uam_signal` field reached through one
+accessor per device; an input is a sink function, a context and a number; a board joins
+them with `uam_connect`; eleven sinks in boards exist only to OR or fan out levels; the
+monitor and `--trace irq` can name only a hart's input number.
+
+**Named ends.** A brick publishes its line ends when it is created; the names are part
+of its header.
+
+```c
+/* In a brick's create function (a device, or a hart's ISA module). */
+void uam_line_out(uam_brick *b, const char *name, uam_signal *line);
+void uam_line_in(uam_brick *b, const char *name, uam_signal_sink sink, void *ctx,
+                 unsigned input);
+void uam_line_outs(uam_brick *b, const char *stem, uam_signal *lines, unsigned n);
+void uam_line_ins(uam_brick *b, const char *stem, uam_signal_sink sink, void *ctx,
+                  unsigned first, unsigned n);          /* "irq0" .. "irq<n-1>" */
+
+/* For a board. */
+uam_line  *uam_line_of(uam_brick *b, const char *name);        /* NULL, logged */
+uam_status uam_wire(uam_line *out, uam_line *in);              /* a recorded join */
+uam_status uam_wire_named(uam_machine *m, const char *out, const char *in);
+                                                               /* "uart0:irq", "plic:in10" */
+```
+
+- A line's path is `brick:line` inside a machine, `machine/brick:line` in a world.
+- `uam_wire` records the join; sealing carries it out with `uam_signal_connect`, in the
+  place lines have in 4.7's order. One output into one input is the **level** wire: a
+  direct call, no object, the cost it has now.
+- `uam_connect`, `uam_connect_hart` and the per-device line accessors
+  (`uam_uart16550_irq_line` and the like) go. A hart's interrupt inputs and the lines an
+  ISA module drives (a timer line, the four outputs of ARM's generic timer, which a
+  callback carries today) are ends of the hart.
+- Sealing refuses, as fit refusals naming both ends: an output joined twice; an input
+  joined twice; an end of another machine.
+- Wherever a hand-wired callback carries only a level, it becomes a line (the HPET's
+  routes, ARM's timer outputs). What carries more is a port (16.5).
+
+**The two wires that replace glue.**
+
+```c
+uam_brick *uam_wire_or(uam_machine *m, const char *name);       /* ends "in" (many), "out" */
+uam_brick *uam_wire_fanout(uam_machine *m, const char *name);   /* ends "in", "out" (many) */
+```
+
+- A wired-OR's output is high while any output joined to its `in` is high; a fan-out
+  drives every input joined to its `out` with its input's level, in the order joined.
+  Both are bricks of kind wire with a name, and both hold no state of their own: each
+  computes from the levels its drivers hold, so a machine that uses one saves what it
+  saved when a board's sink did the same work.
+- The glue sinks in the reference boards, the test boards and the skills' fixtures are
+  converted to them. Routing that is arithmetic (a PCI interrupt pin onto four inputs by
+  slot) stays with the library that owns the rule.
+- Open-drain, value and level-shifter wires, a wire with a latency between machines, and
+  disconnecting a wire while a machine runs are not built in step 3.
+
+The monitor lists a brick's line ends, each with its level and what it is joined to, and
+`--trace irq` names a line by its path.
+
+### 16.5 Ports
+
+*Contract (5.7): a typed, named connection that carries a call and its reply.*
+
+Where the tree stands: about thirty function pointers with a context, installed by
+boards into ISA modules and devices (the inventory is in the plan of the stage). None
+has a name; none can be listed.
+
+```c
+/* A port type: a named struct of functions. Declared in a header, by ember or by an ISA
+ * module or a library for itself. */
+typedef struct uam_port_type {
+    const char *name;        /* "irq-ack" */
+    unsigned    flags;       /* UAM_PORT_MANY: the offering end takes several peers */
+} uam_port_type;
+
+/* The end a brick calls through. ops is NULL while nothing is joined. */
+typedef struct uam_port_ref { const void *ops; void *ctx; } uam_port_ref;
+
+/* In a brick's create function. */
+void uam_port_offer(uam_brick *b, const char *name, const uam_port_type *type,
+                    const void *ops, void *ctx);
+void uam_port_need(uam_brick *b, const char *name, const uam_port_type *type,
+                   uam_port_ref *ref, unsigned flags);      /* UAM_PORT_REQUIRED */
+
+/* For a board. */
+uam_port  *uam_port_of(uam_brick *b, const char *name);
+uam_status uam_port_join(uam_port *need, uam_port *offer);     /* a recorded join */
+uam_status uam_port_join_named(uam_machine *m, const char *need, const char *offer);
+```
+
+- A brick that needs a service declares the end and keeps a `uam_port_ref`; a brick that
+  gives it offers its functions. The board joins the two; sealing checks the types and
+  fills the reference, after lines in 4.7's order. The caller then makes one indirect
+  call, `ref.ops->fn(ref.ctx, ...)`: what the function pointer cost.
+- Sealing refuses, naming both bricks: two ends of unlike types; a needing end joined
+  twice; an offering end joined twice unless its type says `UAM_PORT_MANY`; a required
+  end left open. An optional end left open reads as NULL, and the brick does what it did
+  when the callback was not set.
+- **The types ember ships** (`uam/port.h`), from the shapes the inventory found:
+
+  | Type | Function | Replaces |
+  |---|---|---|
+  | `irq-ack` | `uint32_t ack(ctx, unsigned arg)` | x86 and Z80 interrupt acknowledge, AVR32's autovector, the local APIC's external-interrupt acknowledge |
+  | `notify` | `void notify(ctx, uint64_t arg)` | the vector-taken notices of AVR and the 8051, Z80's RETI, end-of-interrupt, a startup vector, a reset or power-off request, the test finisher's exit status, a mode change |
+  | `value` | `uint64_t read(ctx)` | a device reading a hart's counter |
+
+- **Types their owners declare,** in the owner's header: a vectored interrupt request of
+  several fields (MIPS); an interrupt message between interrupt controllers (the APIC
+  bus); PCI's message-signalled interrupt and its pin router; CPUID (x86); the software
+  TLB operations of a Book E core; flash self-programming (AVR, PIC18); a flash write
+  gate; an 8-bit DMA transfer between a device and a DMA controller, which a device
+  reaches today through a pointer to the controller.
+- The setters these replace go (`uam_x86_set_platform`'s `inta`, `cpuid` and
+  `smm_changed`; `uam_z80_set_inta` and `_set_reti`; `uam_avr32_set_autovector`; the
+  acknowledge setters of AVR and the 8051; the local APIC's five; the I/O APIC's target;
+  PCI's two; the reset hooks of PIC and PowerPC; and the rest of the inventory). A board
+  adapter that only forwarded a call disappears with them.
+- The monitor lists a brick's port ends, each with its type and what it is joined to.
+- **Not in step 3,** and a departure from 5.7: a trace placed on a port end. It needs a
+  type to describe its arguments, which no type does yet. **A bus with children** (PCI
+  functions, drives on a controller) is not made a port type here either: its worth is
+  unplugging, and it lands with slots (step 11). The stage that brings ports shows the
+  interrupt-heavy rows of the bench unmoved before the old setters go.
+
+### 16.6 Device: sync and stall
+
+*Contract (5.6): a device can be brought up to a time, and an access can cost cycles.*
+
+```c
+/* In uam_device_ops, after peek. Optional. */
+void (*sync)(uam_device *dev, uint64_t time);
+
+/* Inside an access op: this access costs the master `cycles` more of its clock. */
+void uam_device_stall(uam_device *dev, uint64_t cycles);
+```
+
+- The address space calls `sync` with the time of the access before `read`, `write` and
+  `write_masked` of a device that has one (not before `peek`, which changes nothing).
+  One test of a pointer on the path to a device; nothing for a device without it.
+- **A departure from 5.6:** the scheduler does not call `sync` before a device's own
+  timers. A timer does not know its device, and a device's timer callback is the
+  device's own code: it brings itself up to date first, by calling what its `sync` op
+  calls.
+- `uam_device_stall` adds to the clock of the hart that made the access where that clock
+  counts cycles. The instruction clock ignores it: the call is the contract, and its
+  effect arrives with the cycle clock (step 6).
+- The one device in the tree that already catches up by hand (the 8051's timers) is
+  converted to `sync`, with nothing a guest sees changing.
+
+The rest of 5.6 is met by other sections: the time of the access (16.2), who asks
+(16.3), reaching another device through a line or a port (16.4, 16.5), sitting under a
+reset domain (16.9).
+
+### 16.7 Harts, and what runs them
+
+*Contract (5.2, 5.8): a hart carries its own ISA, space and translator; what decides who
+runs when is not a hart's.*
+
+Where the tree stands: each hart has a `uam_cpu` and a `uam_exec` in one allocation; the
+first hart's `uam_exec` is the controller (stop and reset requests, limits, the slice
+state, the host bridge, the clock's count); the others copy its translator settings;
+about seventy places outside boards lean on the first hart, twenty-two of them
+structurally; a fit rule refuses harts of two ISAs.
+
+**The cut.** `uam_exec` becomes two structs of the core:
+
+- **the translator,** one per hart: the translation cache, the block being built, the
+  JIT, its settings (`verify`, `optimize`, `use_jit`, `chain`, the block limit), the
+  data-TLB coherence counters, the snapshot baseline of translations, pc hooks, passes
+  and the coverage, compare and frame attachments, the exception and interrupt
+  subscribers, history, the trace settings, the deferred calls and the fault stop of
+  that hart, and the translation counters of the statistics;
+- **the run state,** one per machine: the harts in order, the quantum and where the
+  round stands, which hart runs, stop and reset requests and the reset handler, the time
+  and stall limits, the count of instructions retired, the host bridge, and the idle and
+  reset counters of the statistics.
+
+No hart is the controller. A stop request ends the block of whichever hart runs. The
+records `exec`, `exec/<n>` and `smp` are written with the bytes they have.
+
+- **Translator settings are a hart's.** `uam_hart_set_jit`, `_set_verify`,
+  `_set_optimize`, `_set_chain`, `_set_max_block` (the machine-wide calls set every
+  hart); nothing is copied from the first hart at the start of a run, and the runner
+  sets every hart it means.
+- `isa->switch_in` is called for the hart that is about to run whenever the running hart
+  changes, the first hart like any other; the run loop no longer returns to the first
+  hart's view between slices.
+
+**Unlike harts.** The fit rule that a machine's harts have one ISA goes. What that
+takes, from the inventory:
+
+```c
+void     uam_hart_set_reset_pc(uam_hart *h, uint64_t pc);    /* default: the machine's */
+void     uam_hart_set_arch_id(uam_hart *h, uint64_t id);     /* default: its index */
+uint64_t uam_hart_arch_id(const uam_hart *h);
+```
+
+- A hart's index in its machine and the id its guest reads are two fields; the id is the
+  index unless the board says otherwise, so every board in the tree reads what it read.
+- Everything that resolved a register name, a byte order, an address width, the state
+  bits of a pc or a translation against the first hart's ISA takes the hart it is about
+  (16.9 gives the tools their way of naming one). Snapshot capability is checked per
+  hart. The snapshot header's pc and count stay the first hart's.
+- Machine-wide placing of hooks and instruments still reaches every hart; each has a
+  per-hart form (16.8).
+- **gdb: a stub per ISA** (decided 2026-12-08). A stub serves the harts of one ISA as
+  threads, as now. For a machine of two ISAs the runner starts two, on consecutive ports
+  in the order the ISAs first appear, and says which is which.
+- A test board in `tests/` holds two harts of unlike ISAs that share RAM, each with its
+  reset address, and is run on the interpreter and the JIT, through a snapshot, and
+  under two stubs.
+
+**Byte order** (decided 2026-12-07, 5.2). An ISA module declares its order: fixed
+little, fixed big, **chosen** (a parameter of the hart, `uam_hart_set_big_endian`,
+before sealing) or **switchable** (it keeps the bit in its privilege key and takes the
+parameter as its reset state). The pairs merge: one `uam_isa_mips32`, one
+`uam_isa_xtensa`, one `uam_isa_arm`. A hart's type in a snapshot's brick list is then the
+merged name; the board's name still tells a little-endian board from a big-endian one.
+
+**The runner.** The world owns one runner, a brick of kind runner and type
+`turn-runner`, made at sealing if none was placed (rule 6); it is no part of any
+machine's list. It owns what is the world's: the host event loop (`uam_host` attaches to
+the world, not to the first hart's executor) and the turns between machines.
+`uam_machine_run` and `uam_world_run` are its two entries and keep their meaning. The
+threaded and speculative runners are other bricks behind it (steps 9 and 13).
+
+### 16.8 Instruments
+
+*Contract (5.11): an instrument is a brick placed on a hart or a space, observing or
+altering, and several can share a place.*
+
+Where the tree stands: fourteen instruments, each with its own placing call on the
+machine; most go to every hart or the one bus; five save state as named state parts;
+four alter the guest; none has the base, and the kind is unused.
+
+```c
+typedef struct uam_instrument { uam_brick brick; } uam_instrument;
+typedef struct uam_instrument_ops {
+    uam_brick_type brick;       /* .kind = UAM_KIND_INSTRUMENT; UAM_BRICK_ALTERING if always */
+    bool (*altering)(const uam_instrument *i);      /* optional: per instance */
+} uam_instrument_ops;
+
+/* What an instrument's own create function calls. target: a hart, a space, or NULL for
+ * the whole machine (every hart, the first space). At any time, sealed or not. */
+void *uam_instrument_new(uam_machine *m, const char *name, size_t size,
+                         const uam_instrument_ops *ops, uam_brick *target);
+void  uam_instrument_remove(uam_instrument *i);
+uam_brick *uam_instrument_target(const uam_instrument *i);
+```
+
+- **Every instrument ember ships is one,** created by its own function, which takes the
+  target and a name and returns the brick:
+
+  | Instrument | Target | State part | Alters |
+  |---|---|---|---|
+  | coverage (sites, blocks, n-grams) | hart or machine | none | no |
+  | compare logging | hart or machine | none | no |
+  | call tracking and the return guard | hart or machine | `frames` | no |
+  | a guard set (guards, watches, redzones) | space | none | no |
+  | the guarded heap | machine | `heap/NAME` | yes |
+  | a rule set | machine | `rules-NAME` | if a rule stores |
+  | a run-time MMIO rule | space | `mmio:NAME` | yes |
+  | the uninitialised-read check | space | `uninit` | yes, when it fills |
+  | history | hart or machine | none | no |
+  | a trace | hart, space or machine | none | no |
+
+- **The brick is the holder, not each entry.** A guard set is placed once; adding and
+  removing a guard in it is not placing, and costs what it costs now (the fuzz harness
+  moves redzones for every input).
+- **Hooks are places, not instruments.** The lists a hart and a space keep (pc hooks,
+  exception and interrupt hooks, observers, IR passes, watches) are what instruments and
+  tools are made of, and keep their calls, each with a per-hart or per-space form beside
+  the machine-wide one. A board whose own hook alters the guest (a function it replaces)
+  wraps it in an instrument of its own with `UAM_BRICK_ALTERING`, so that the machine's
+  identity says so; ember does this for every altering instrument it ships.
+- **An instrument's state keeps its record,** under the name it has, written by the
+  brick's `save` op.
+- **The brick list of a snapshot** (4.9) is the sealed list followed by the altering
+  instruments placed when it was taken, in the order placed. Restore compares both
+  parts; a machine without an altering instrument the snapshot was taken with refuses
+  it, naming the instrument. Observing instruments are never in the list. The file's
+  version moves.
+- **Shared places.** The places that still have one owner become subscriber lists
+  (`uam_subs`): the guard observer, a chardev's tap, a netdev's tap, the host's tick,
+  and the machine's reset hook (`uam_machine_add_reset_hook` returning an id, and
+  `_remove_reset_hook`; `uam_machine_set_reset_hook` goes, and the fuzz harness stops
+  chaining by hand).
+- The monitor's brick listing shows instruments with their targets. The fuzz throughput
+  suite must not move.
+
+### 16.9 Names in the tools, and reset domains
+
+*Contract (5.1, 8.1): every tool can say which machine, which hart, which space; reset
+reaches part of a machine.*
+
+**Names.** One grammar for every tool:
+
+```
+[MACHINE/]BRICK[:END]        a brick, or a line or port end of it
+hart=NAME    space=NAME      on an option or a command that acts on one
+```
+
+- With one machine the machine part is optional, and with one hart or one space so is
+  the selector: every command line that works today works unchanged, except the two
+  spellings below.
+- What takes `hart=`: breakpoints, `--log-pc`, `--snapshot-at`, the fuzz boundaries and
+  crash pcs, pc rules, register names in rules and dumps, `--backtrace`, history, the
+  executor traces. Without it they apply to every hart, as now.
+- What takes `space=`: guards and watches, access rules, `--mmio-rule`, `--dump-mem`,
+  the MMIO and DMA traces, the map. A virtual address is translated through the hart
+  named by `hart=`, the first of that space's harts otherwise.
+- **Two spellings change:** a rule's `cpu=N` becomes `hart=NAME`, and the monitor's
+  `cpu [N]` becomes `hart [NAME]`. No second spelling is kept.
+- `uam_origin` names the machine and the hart; a log stamp prints the hart's name where
+  it printed `cpuN`.
+- `uam-run` still runs a world of one machine (step 8 lifts that) and accepts the
+  machine prefix.
+
+**Reset domains.**
+
+```c
+uam_brick *uam_reset_domain(uam_machine *m, const char *name, uam_brick *parent);
+                                            /* parent NULL: under the machine */
+uam_status uam_reset_domain_add(uam_brick *domain, uam_brick *member);   /* a recorded join */
+void       uam_reset_domain_pulse(uam_brick *domain);
+```
+
+- A domain is a brick of kind machine and type `reset-domain`, with one line end,
+  `reset`: a rising edge resets what is under it. A brick is under one domain, the
+  machine itself unless joined to another; a device or a hart can be a member.
+- Resetting a domain calls the `reset` op of every member below it, in the order placed,
+  with a new kind, `UAM_RESET_DOMAIN`; a hart member is reset at its reset address. A
+  system reset is unchanged: every brick in the order placed, whatever domain it is in.
+- A reset requested from inside a device access is carried out between blocks, as a
+  system reset is.
+- A test board holds a domain and shows that the members reset and the others do not.
+- Power domains (a reset that also drops state) are not built in step 3: they come with
+  the first board that needs one.
+
+### 16.10 Backends
+
+*Contract (5.9): input enters a machine only through a backend, stamped with a virtual
+time; a store says whether its writes can be undone.*
+
+Where the tree stands: chardevs, netdevs and blockdevs are plain objects the runner or a
+board opens and frees; none has a name a tool can list, none is flagged, input is
+delivered at whatever virtual time a poll happens to run, and what is queued in a
+backend is in no snapshot.
+
+- **A backend is a brick of the world** (kind backend): `uam_chardev`, `uam_netdev` and
+  `uam_blockdev` begin with a `uam_brick`, are opened in a world under a name
+  (`uam_chardev_open(w, name, spec)` and the like), are freed by the world after its
+  machines, and are found by the path `/name`. `uam_board_config` keeps handing a board
+  the ones meant for it.
+- **Stream** (console, network): output only leaves. Input passes one function,
+  `uam_stream_input(backend, time, data, len)`, which stamps it with the virtual time it
+  is delivered at; every source (a file, a script, a host descriptor, a tool) goes
+  through it. That function is where a recorder sits (step 10). A stream whose input
+  comes from the host while it runs is **live**: its brick says
+  `UAM_BRICK_NONDETERMINISTIC` while its input is open, and not while it is held or was
+  opened for output only, so `UAM_NEED_DETERMINISTIC` refuses exactly the runs that
+  could differ.
+- **What a stream holds undelivered is state.** A chardev's receive ring and a netdev's
+  queue are saved with the machine of the device that took the backend's frontend, as a
+  state part named after the backend, and only when not empty: a machine with nothing
+  queued saves the stream it saved before.
+- **Store** (a disk image, a flash backing file): a brick that says which it is.
+  *Read-only* and *volatile* (writes in memory, saved by the controller with its own
+  state, as now) are deterministic. *Persistent* writes reach the host file; the store
+  notes that itself when it is opened, so `UAM_NEED_RESTORABLE` refuses it without the
+  board calling `uam_machine_note_unrestorable` (which stays for what is a board's own).
+- A device takes a backend in its seal op, as now.
+
+### 16.11 Thread rules
+
+*Contract (5.8): a machine is touched by one thread at a time; what is shared is
+synchronised.*
+
+Most of this is done (5.8 lists it). What is left:
+
+- **The log.** The threshold is atomic. A line is built in one buffer and written with
+  one call, so lines from two threads never interleave. The stamp's provider is per
+  thread already.
+- **The board registry** and the stdio backend's process-wide state are written before
+  any world runs and read-only after; the headers say so, and a registration while a
+  world runs is refused.
+- **The runner program's own statics** stay one per process; `uam_run_main` says so.
+- `docs/` gains the rule in one place: what a thread may touch, what a brick's author
+  must not do (a file-scope variable written at run time), and how to run the threads
+  test under the thread sanitizer.
+- `tests/unit/test_threads.c` gains two machines logging at once, and two worlds sealed
+  and freed at once.
+
+The in-process hub still delivers into a peer's node from the sender's thread; that path
+is replaced by the threaded runner (step 9), not here.
+
+### 16.12 How step 3 lands
+
+On main, in nine stages, each under the three commands of 4.10 with the commit it
+started from as the reference, and each converting the whole tree: boards, devices, ISA
+modules, tests, tools, examples, the skills' templates and `docs/`.
+
+| Stage | Section | Moves what the gate compares? | File format |
+|---|---|---|---|
+| 1. Clocks, time of the access, `sync` and stall | 16.2, 16.6 | no | |
+| 2. Address spaces and the access record | 16.3 | no | snapshot 3: a region names its space |
+| 3. Wires | 16.4 | no | |
+| 4. Ports | 16.5 | no | |
+| 5. Harts and what runs them; byte order | 16.7 | no | |
+| 6. Instruments | 16.8 | no | snapshot 4: altering instruments in the list |
+| 7. Backends | 16.10 | only rows that stop with console input queued, which gain a record | |
+| 8. Names in the tools; reset domains | 16.9 | no | |
+| 9. Thread rules; the world's runner | 16.11, 16.7 | no | |
+
+The order follows what stands on what: ports need named ends, which wires bring; the
+hart's register spaces and its own space come before harts differ; instruments are
+placed on harts and spaces, so both are settled first; the tools name what every earlier
+stage made nameable. Stages 3 and 4 convert every board twice over and divide by
+directory as stages 3 and 4 of step 2 did; stage 5 divides into the cut, unlike harts
+and the byte-order merge; the others are one or two pieces of work.
+
+The gate does not run the AVR32 and big-endian Xtensa boards (no image of theirs is in
+its table). Stages that touch their ISA modules or boards check them by hand with the
+images the unit tests build, and say so.
