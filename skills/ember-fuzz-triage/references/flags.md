@@ -146,7 +146,7 @@ before this instruction". ADDR may be an ELF symbol (`--break parse`, `--break m
 | `sysreg` | first read and first write of each system register; `sysreg-all`: every one | `sysreg: first write 0x305 <- 0x8000004c pc=0x80000010 icount=5` |
 | `irq` | change of an interrupt line into a processor | `irq-in: cpu0 line 7 = 1 icount=...` |
 | `console` | line the firmware prints, with when and from where | `console: icount=312 pc=0x8000042e "ready"` |
-| `dma` | transfer a device makes into or out of guest memory | `dma: w 64 0x80001720 dram+0x1720 pc=.. icount=N` |
+| `dma` | transfer a device makes into or out of guest memory | `dma: w 64 0x80001720 dram+0x1720 by eth0 pc=.. icount=N` |
 | `link` | message on a `--link` port | `link p0 rx time=.. key=0x0 len=17 data=.. pc=.. icount=N` |
 | `ir` | translated block, as ember's intermediate code | for suspected ember bugs only |
 | `all` | `exc,mmio,sysreg,irq,console,dma,link` | a first look at a short run |

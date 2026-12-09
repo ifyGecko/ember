@@ -252,9 +252,18 @@ void       uam_bus_romd_set_mode(uam_bus *bus, uam_region *r, bool rom);
 uint8_t   *uam_bus_romd_backing(uam_region *r);
 void       uam_bus_romd_dirty(uam_bus *bus, uam_region *r, uint64_t off, uint64_t len);
 
-/* Guest-visible accesses. size is in bytes: 1, 2, 4 or 8. */
+/* Guest-visible accesses. size is in bytes: 1, 2, 4 or 8. A processor's (the executor's
+ * and the ISA modules' accesses through cpu->bus): a device serving one is told the
+ * master the bus's master op names (uam_device_access); with UAM_ACC_DEBUG the access is
+ * a tool's. */
 uam_status uam_bus_read(uam_bus *bus, uint64_t addr, unsigned size, unsigned attrs, uint64_t *val);
 uam_status uam_bus_write(uam_bus *bus, uint64_t addr, unsigned size, unsigned attrs, uint64_t val);
+/* The same, made by a tool (uam_space_read, uam_space_write): no master, unless made while
+ * a device serves another access on this thread, whose master and state it carries. */
+uam_status uam_bus_tool_read(uam_bus *bus, uint64_t addr, unsigned size, unsigned attrs,
+                             uint64_t *val);
+uam_status uam_bus_tool_write(uam_bus *bus, uint64_t addr, unsigned size, unsigned attrs,
+                              uint64_t val);
 
 /* Loader access: copy bytes into RAM/ROM/ROMD, ignoring ROM write protection. */
 uam_status uam_bus_load_bytes(uam_bus *bus, uint64_t addr, const void *data, size_t len);
@@ -265,10 +274,13 @@ uam_status uam_bus_load_bytes(uam_bus *bus, uint64_t addr, const void *data, siz
  * from RAM, ROM, or ROMD in ROM mode; writes go to RAM only, and translated
  * code from the written bytes is discarded. Any other target (MMIO, unmapped)
  * fails with UAM_ERR_FAULT, possibly after part of the transfer. Watchpoints
- * are not triggered (they observe the CPU's accesses).
+ * are not triggered (they observe the CPU's accesses). `master` is the device
+ * that makes the transfer (NULL: a tool), which the DMA observers are told.
  */
-uam_status uam_bus_dma_read(uam_bus *bus, uint64_t addr, void *buf, size_t len);
-uam_status uam_bus_dma_write(uam_bus *bus, uint64_t addr, const void *buf, size_t len);
+uam_status uam_bus_dma_read(uam_bus *bus, struct uam_device *master, uint64_t addr, void *buf,
+                            size_t len);
+uam_status uam_bus_dma_write(uam_bus *bus, struct uam_device *master, uint64_t addr,
+                             const void *buf, size_t len);
 
 /* Watchpoints on physical ranges, for guest data accesses (not fetches or
  * debug accesses). Returns an id (> 0), or a negative value on failure. */

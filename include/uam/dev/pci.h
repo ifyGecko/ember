@@ -44,7 +44,9 @@
  * either one, when enabled, takes over from INTx.
  *
  * DMA: uam_pci_dma_read/write reach system memory only while the function
- * and every bridge above it have bus mastering enabled.
+ * and every bridge above it have bus mastering enabled. The function's device
+ * masters them (and the messages MSI writes to memory): the device of its
+ * lowest-numbered BAR that has one, else its expansion ROM's (uam_pci_func_device).
  */
 #ifndef UAM_DEV_PCI_H
 #define UAM_DEV_PCI_H
@@ -229,6 +231,8 @@ void         uam_pci_set_intx(uam_pci_func *f, int level);
 void         uam_pci_set_intx_router(uam_pci_bus *pb, uam_pci_intx_fn fn, void *ctx);
 void         uam_pci_set_msi_sink(uam_pci_bus *pb, uam_pci_msi_fn fn, void *ctx);
 
+/* The device the function's DMA is made by (see "DMA" above), or NULL. */
+uam_device  *uam_pci_func_device(const uam_pci_func *f);
 /* Bus-master DMA to system memory; UAM_ERR_FAULT when mastering is off. */
 uam_status   uam_pci_dma_read(uam_pci_func *f, uint64_t addr, void *buf, size_t len);
 uam_status   uam_pci_dma_write(uam_pci_func *f, uint64_t addr, const void *buf, size_t len);

@@ -130,7 +130,7 @@ static void broken(vnet *s, const char *why, uint64_t addr)
 static bool rd16(vnet *s, uint64_t addr, uint16_t *v)
 {
     uint8_t b[2];
-    if (uam_space_dma_read(s->space, addr, b, 2) != UAM_OK) {
+    if (uam_space_dma_read(s->space, &s->dev, addr, b, 2) != UAM_OK) {
         broken(s, "ring read fault", addr);
         return false;
     }
@@ -142,7 +142,7 @@ static bool rd_desc(vnet *s, const vq *q, unsigned i, desc *d)
 {
     uint8_t b[16];
     uint64_t a = q->desc + 16u * i;
-    if (i >= q->num || uam_space_dma_read(s->space, a, b, 16) != UAM_OK) {
+    if (i >= q->num || uam_space_dma_read(s->space, &s->dev, a, b, 16) != UAM_OK) {
         broken(s, "bad descriptor", a);
         return false;
     }
@@ -178,8 +178,8 @@ static void push_used(vnet *s, vq *q, uint16_t head, uint32_t len)
     q->used_idx++;
     put_le(idx, q->used_idx, 2);
     uint64_t slot = q->used + 4 + 8u * ((uint16_t)(q->used_idx - 1) % q->num);
-    if (uam_space_dma_write(s->space, slot, e, 8) != UAM_OK
-        || uam_space_dma_write(s->space, q->used + 2, idx, 2) != UAM_OK)
+    if (uam_space_dma_write(s->space, &s->dev, slot, e, 8) != UAM_OK
+        || uam_space_dma_write(s->space, &s->dev, q->used + 2, idx, 2) != UAM_OK)
         broken(s, "used ring write fault", q->used);
 }
 
@@ -216,7 +216,7 @@ static void process_tx(vnet *s)
                 ok = false;
                 break;
             }
-            if (uam_space_dma_read(s->space, d.addr, s->buf + len, take) != UAM_OK) {
+            if (uam_space_dma_read(s->space, &s->dev, d.addr, s->buf + len, take) != UAM_OK) {
                 broken(s, "transmit buffer fault", d.addr);
                 return;
             }
@@ -261,7 +261,7 @@ static void vnet_receive(void *ctx, const uint8_t *frame, size_t len)
         if (!(d.flags & DESC_F_WRITE))
             continue;
         size_t put = total - done < d.len ? total - done : d.len;
-        if (uam_space_dma_write(s->space, d.addr, s->buf + done, put) != UAM_OK) {
+        if (uam_space_dma_write(s->space, &s->dev, d.addr, s->buf + done, put) != UAM_OK) {
             broken(s, "receive buffer fault", d.addr);
             return;
         }

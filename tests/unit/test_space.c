@@ -8,7 +8,10 @@
  * the other, on the interpreter and on the JIT; a snapshot of a machine of two spaces
  * through a file, which keeps the shared store once and is refused by a machine whose
  * second space or one of its regions is named otherwise, or whose region has a store of
- * its own where the snapshot's shares one.
+ * its own where the snapshot's shares one; the record of an access (uam_device_access): a
+ * hart's load and store name the hart, a tool's access and a debugger's peek name no
+ * master, an access a device makes while serving one carries its master and leaves the
+ * outer record as it was, and a device's DMA names the device and its board bits.
  */
 #include <stdio.h>
 #include <stdlib.h>
@@ -396,6 +399,187 @@ static void test_snapshot(void)
     remove(path);
 }
 
+/* ---- the record of an access ---------------------------------------------------------- */
+
+#define DEV    0x10000000u   /* device "rec" */
+#define INNER  0x10001000u   /* device "inner", which "rec" reads while serving a write */
+#define RAMA   0x80000000u
+#define BOARD_BITS (0x5u << 12)
+
+typedef struct seen_acc {
+    int        n;            /* accesses seen */
+    bool       got;          /* the record was there */
+    uam_brick *master;
+    unsigned   attrs;
+} seen_acc;
+
+typedef struct rec_dev {
+    uam_device dev;
+    uam_space *space;
+    seen_acc   read, write, peek, sync, inner;
+    bool       outer_kept;   /* after the nested access, its own record is unchanged */
+    bool       dma_done;
+} rec_dev;
+
+static rec_dev *rec_of(uam_device *d) { return (rec_dev *)d; }
+
+static void note(seen_acc *s, const uam_device *d)
+{
+    const uam_access *a = uam_device_access(d);
+    s->n++;
+    s->got = a != NULL;
+    s->master = a ? a->master : NULL;
+    s->attrs = a ? a->attrs : 0;
+}
+
+static uam_device *inner_dev;   /* "inner" notes into rec's `inner` */
+static rec_dev    *the_rec;
+
+static uam_status rec_read(uam_device *d, uint64_t off, unsigned size, uint64_t *val)
+{
+    (void)off; (void)size;
+    if (d == inner_dev)
+        note(&the_rec->inner, d);
+    else
+        note(&rec_of(d)->read, d);
+    *val = 0x1234;
+    return UAM_OK;
+}
+
+static uam_status rec_peek(uam_device *d, uint64_t off, unsigned size, uint64_t *val)
+{
+    (void)off; (void)size;
+    note(&rec_of(d)->peek, d);
+    *val = 0x4321;
+    return UAM_OK;
+}
+
+static uam_status rec_write(uam_device *d, uint64_t off, unsigned size, uint64_t val)
+{
+    (void)off; (void)size;
+    rec_dev *r = rec_of(d);
+    note(&r->write, d);
+    if (val == 1) {         /* pass it on, as a bridge does */
+        uint64_t v;
+        const uam_access before = *uam_device_access(d);
+        uam_space_read(r->space, INNER, 4, UAM_ACC_LE, &v);
+        const uam_access *after = uam_device_access(d);
+        r->outer_kept = after && after->master == before.master && after->attrs == before.attrs
+                        && !uam_device_access(inner_dev);
+    } else if (val == 2) {  /* DMA of its own */
+        const uint32_t z = 0xABCD;
+        r->dma_done = uam_space_dma_write(r->space, d, RAMA + 0x100, &z, 4) == UAM_OK;
+    }
+    return UAM_OK;
+}
+
+static void rec_sync(uam_device *d, uint64_t t)
+{
+    (void)t;
+    if (d != inner_dev)
+        note(&rec_of(d)->sync, d);
+}
+
+static const uam_device_ops rec_ops = {
+    .brick = { .kind = UAM_KIND_DEVICE, .type = "test-rec", .flags = UAM_BRICK_STATELESS },
+    .read = rec_read, .write = rec_write, .peek = rec_peek, .sync = rec_sync,
+};
+
+typedef struct dma_seen {
+    int        n;
+    uam_brick *master;
+    unsigned   attrs;
+} dma_seen;
+
+static void on_dma(void *ctx, const uam_access *acc, const struct uam_region *r, uint64_t addr,
+                   size_t len, bool write, uam_status st)
+{
+    (void)r; (void)addr; (void)len; (void)write; (void)st;
+    dma_seen *d = ctx;
+    d->n++;
+    d->master = acc->master;
+    d->attrs = acc->attrs;
+}
+
+static void test_access(void)
+{
+    CHECK(!(UAM_ACC_STATE & (UAM_ACC_IR_MASK | UAM_ACC_FETCH | UAM_ACC_DEBUG))
+          && UAM_ACC_STATE == 0xFC00u, "access: the state bits are 10 to 15, free of the others");
+
+    uam_machine *m = tm_new(&uam_isa_rv32);
+    uam_space *s = uam_machine_space(m);
+    rec_dev *r = uam_device_new(m, "rec", sizeof(*r), &rec_ops);
+    rec_dev *in = uam_device_new(m, "inner", sizeof(*in), &rec_ops);
+    CHECK(r && in, "access: the devices placed");
+    the_rec = r;
+    inner_dev = &in->dev;
+    r->space = s;
+    uam_space_map_device(s, &r->dev, DEV, 0x1000, NULL);
+    uam_space_map_device(s, &in->dev, INNER, 0x1000, NULL);
+    uam_space_map_ram(s, "ram", RAMA, 0x2000);
+
+    log_capture();
+    uam_status bad = uam_device_set_access_bits(&r->dev, UAM_ACC_USER);
+    const char *log = log_release();
+    CHECK(bad == UAM_ERR_INVALID && strstr(log, "UAM_ACC_BOARD"), "access: bits outside "
+          "UAM_ACC_BOARD refused: %s", log);
+    CHECK(uam_device_set_access_bits(&r->dev, BOARD_BITS) == UAM_OK
+          && uam_device_access_bits(&r->dev) == BOARD_BITS
+          && uam_device_access_bits(&in->dev) == 0, "access: a device's board bits");
+    dma_seen ds = {0};
+    uam_space_add_dma_observer(s, on_dma, &ds);
+
+    /* lui s0, DEV ; lw t0, 0(s0) ; addi t1, zero, 1 ; sw t1, 4(s0) ; addi t1, zero, 2 ;
+     * sw t1, 8(s0) ; end: jal end */
+    const uint32_t prog[] = { LUI(S0, DEV >> 12), LW(T0, 0, S0), ADDI(T1, RZ, 1), SW(T1, 4, S0),
+                              ADDI(T1, RZ, 2), SW(T1, 8, S0), JAL(RZ, 0) };
+    put(s, RAMA, prog, 7);
+    uam_machine_set_reset_pc(m, RAMA);
+    tm_sealed(m);
+    log_capture();
+    bad = uam_device_set_access_bits(&r->dev, 0);
+    log = log_release();
+    CHECK(bad == UAM_ERR_SEALED, "access: setting the bits after sealing refused: %s", log);
+
+    CHECK(!uam_device_access(&r->dev), "access: no record outside an access");
+    uam_machine_run(m, 100);
+    uam_brick *hart = uam_machine_find(m, "hart0");
+    CHECK(r->read.n == 1 && r->read.got && r->read.master == hart,
+          "access: a hart's load names the hart (%d, %p)", r->read.n, (void *)r->read.master);
+    CHECK((r->read.attrs & UAM_ACC_LE) && !(r->read.attrs & UAM_ACC_DEBUG),
+          "access: with the flags the space was given (%#x)", r->read.attrs);
+    CHECK(r->sync.n == 3 && r->sync.got && r->sync.master == hart, "access: the sync before "
+          "each op sees the record (%d)", r->sync.n);
+    CHECK(r->write.n == 2 && r->write.got && r->write.master == hart,
+          "access: a hart's store names the hart");
+    CHECK(r->inner.n == 1 && r->inner.got && r->inner.master == hart,
+          "access: an access made while serving one carries its master");
+    CHECK(r->outer_kept, "access: after the nested access, the outer record is the one seen");
+    CHECK(r->dma_done && ds.n == 1 && ds.master == &r->dev.brick && ds.attrs == BOARD_BITS,
+          "access: DMA names the device mastering it, with its bits (%d, %#x)", ds.n, ds.attrs);
+    CHECK(!uam_device_access(&r->dev) && !uam_device_access(&in->dev),
+          "access: no record after the run");
+
+    /* A tool's accesses. */
+    uint64_t v = 0;
+    memset(&r->read, 0, sizeof(r->read));
+    CHECK(uam_space_read(s, DEV, 4, UAM_ACC_LE, &v) == UAM_OK && v == 0x1234,
+          "access: a tool's read");
+    CHECK(r->read.n == 1 && r->read.got && !r->read.master, "access: a tool names no master");
+    CHECK(uam_space_read(s, DEV, 4, UAM_ACC_LE | UAM_ACC_DEBUG, &v) == UAM_OK && v == 0x4321,
+          "access: a debugger's read is a peek");
+    CHECK(r->peek.n == 1 && r->peek.got && !r->peek.master && (r->peek.attrs & UAM_ACC_DEBUG),
+          "access: a peek's record: no master, the debug flag (%#x)", r->peek.attrs);
+    memset(&r->write, 0, sizeof(r->write));
+    memset(&r->inner, 0, sizeof(r->inner));
+    CHECK(uam_space_write(s, DEV + 4, 4, UAM_ACC_LE, 1) == UAM_OK, "access: a tool's write");
+    CHECK(r->write.got && !r->write.master && r->inner.got && !r->inner.master && r->outer_kept,
+          "access: a tool's write passed on names no master either");
+    uam_space_dma_write(s, NULL, RAMA + 0x200, &v, 4);
+    CHECK(ds.n == 2 && !ds.master && ds.attrs == 0, "access: a tool's DMA names no master");
+    tm_free(m);
+}
+
 int main(void)
 {
     test_place();
@@ -403,6 +587,7 @@ int main(void)
     two_spaces(INTERP);
     two_spaces(JIT);
     test_snapshot();
+    test_access();
     printf("test_space: %d checks, %d failed\n", n_checks, n_failed);
     return n_failed ? 1 : 0;
 }

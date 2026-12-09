@@ -613,6 +613,92 @@ static bool valid_size(unsigned size)
     return size == 1 || size == 2 || size == 4 || size == 8;
 }
 
+/* ---- the access record ------------------------------------------------- */
+
+/*
+ * The accesses devices are serving on this thread, innermost first (an access a device
+ * makes through a space while serving one nests in it). Each frame is on the stack of the
+ * dispatch that serves it; what it says (uam_access) is worked out when a device asks, so
+ * an access no device asks about costs the stores of its frame.
+ */
+typedef struct acc_frame {
+    const uam_device *dev;
+    uam_bus          *bus;
+    unsigned          attrs;    /* the flags the access was made with */
+    bool              tool;     /* made by a tool (uam_bus_tool_*) or a debugger */
+    bool              filled;   /* acc is worked out */
+    uam_access        acc;
+    struct acc_frame *prev;
+} acc_frame;
+
+static _Thread_local acc_frame *acc_top;
+static _Thread_local bool       acc_tool;   /* inside uam_bus_tool_read / _write */
+
+static inline void acc_enter(acc_frame *f, uam_bus *bus, const uam_device *d, unsigned attrs)
+{
+    f->dev = d;
+    f->bus = bus;
+    f->attrs = attrs;
+    f->tool = acc_tool || (attrs & UAM_ACC_DEBUG);
+    f->filled = false;
+    f->prev = acc_top;
+    acc_top = f;
+}
+
+static inline void acc_leave(const acc_frame *f)
+{
+    acc_top = f->prev;
+}
+
+/* What frame f says: a processor's access names the processor running (the bus's master
+ * op) and its state; a tool's names no master, unless it is made while serving another
+ * access, whose master and state it carries. */
+static const uam_access *acc_fill(acc_frame *f)
+{
+    if (!f->filled) {
+        unsigned state = 0;
+        uam_brick *master = NULL;
+        if (f->tool) {
+            const uam_access *outer = f->prev ? acc_fill(f->prev) : NULL;
+            master = outer ? outer->master : NULL;
+            state = outer ? outer->attrs & UAM_ACC_STATE : 0;
+        } else if (f->bus->master) {
+            master = f->bus->master(f->bus->master_ctx, &state);
+        }
+        f->acc = (uam_access){ .master = master, .attrs = (f->attrs & ~UAM_ACC_STATE) | state };
+        f->filled = true;
+    }
+    return &f->acc;
+}
+
+const uam_access *uam_device_access(const uam_device *dev)
+{
+    for (acc_frame *f = acc_top; f; f = f->prev)
+        if (f->dev == dev)
+            return acc_fill(f);
+    return NULL;
+}
+
+uam_status uam_bus_tool_read(uam_bus *bus, uint64_t addr, unsigned size, unsigned attrs,
+                             uint64_t *val)
+{
+    const bool was = acc_tool;
+    acc_tool = true;
+    uam_status st = uam_bus_read(bus, addr, size, attrs, val);
+    acc_tool = was;
+    return st;
+}
+
+uam_status uam_bus_tool_write(uam_bus *bus, uint64_t addr, unsigned size, unsigned attrs,
+                              uint64_t val)
+{
+    const bool was = acc_tool;
+    acc_tool = true;
+    uam_status st = uam_bus_write(bus, addr, size, attrs, val);
+    acc_tool = was;
+    return st;
+}
+
 /* ---- device dispatch (byte order, implemented widths) ------------------ */
 
 static bool dev_is_be(const uam_region *r, const uam_device *d)
@@ -666,26 +752,56 @@ static uam_status dev_read_with(const uam_region *r, uam_device *d, dev_reader r
     return UAM_OK;
 }
 
-/* A device's read and write, for a master's access: a device with a `sync` op is first
- * brought up to the time of the access. (A debugger's peek changes nothing and is not.) */
-static uam_status dev_read(const uam_region *r, uam_device *d, uint64_t off, unsigned size,
-                           bool acc_be, uint64_t *val)
+/* A debugger's read of a device, through its peek op, with the access's record. */
+static uam_status dev_peek(uam_bus *bus, unsigned attrs, const uam_region *r, uam_device *d,
+                           uint64_t off, unsigned size, bool acc_be, uint64_t *val)
 {
-    const uam_device_ops *o = uam_device_ops_of(d);
-    if (o->sync)
-        o->sync(d, uam_device_now(d));
-    return dev_read_with(r, d, o->read, off, size, acc_be, val);
+    acc_frame f;
+    acc_enter(&f, bus, d, attrs);
+    uam_status st = dev_read_with(r, d, uam_device_ops_of(d)->peek, off, size, acc_be, val);
+    acc_leave(&f);
+    return st;
 }
 
-static uam_status dev_write(const uam_region *r, uam_device *d, uint64_t off, unsigned size,
-                            bool acc_be, uint64_t val)
+/* A device's read and write, for a master's access, with the access's record: a device
+ * with a `sync` op is first brought up to the time of the access. (A debugger's peek
+ * changes nothing and is not.) */
+static uam_status dev_read(uam_bus *bus, unsigned attrs, const uam_region *r, uam_device *d,
+                           uint64_t off, unsigned size, bool acc_be, uint64_t *val)
+{
+    const uam_device_ops *o = uam_device_ops_of(d);
+    acc_frame f;
+    acc_enter(&f, bus, d, attrs);
+    if (o->sync)
+        o->sync(d, uam_device_now(d));
+    uam_status st = dev_read_with(r, d, o->read, off, size, acc_be, val);
+    acc_leave(&f);
+    return st;
+}
+
+static uam_status dev_write_units(const uam_region *r, uam_device *d, uint64_t off,
+                                  unsigned size, bool acc_be, uint64_t val);
+
+static uam_status dev_write(uam_bus *bus, unsigned attrs, const uam_region *r, uam_device *d,
+                            uint64_t off, unsigned size, bool acc_be, uint64_t val)
+{
+    const uam_device_ops *o = uam_device_ops_of(d);
+    acc_frame f;
+    acc_enter(&f, bus, d, attrs);
+    if (o->sync)
+        o->sync(d, uam_device_now(d));
+    uam_status st = dev_write_units(r, d, off, size, acc_be, val);
+    acc_leave(&f);
+    return st;
+}
+
+static uam_status dev_write_units(const uam_region *r, uam_device *d, uint64_t off,
+                                  unsigned size, bool acc_be, uint64_t val)
 {
     const uam_device_ops *o = uam_device_ops_of(d);
     const bool dbe = dev_is_be(r, d);
     const unsigned u = unit_size(o, size);
 
-    if (o->sync)
-        o->sync(d, uam_device_now(d));
     if (u == size && (!o->impl_min || (off & (o->impl_min - 1)) == 0))
         return o->write(d, off, size, acc_be != dbe ? bswap_n(val, size) : val);
 
@@ -860,7 +976,7 @@ uam_status uam_bus_read(uam_bus *bus, uint64_t addr, unsigned size, unsigned att
     case RES_NONE:
         if (!bus->unmapped || side_effect_free)
             return UAM_ERR_FAULT;
-        st = dev_read(NULL, bus->unmapped, addr, size, be, val);
+        st = dev_read(bus, attrs, NULL, bus->unmapped, addr, size, be, val);
         dev_read_done(bus, NULL, addr, size, st, val);
         break;
     case RES_ONE:
@@ -870,7 +986,7 @@ uam_status uam_bus_read(uam_bus *bus, uint64_t addr, unsigned size, unsigned att
             if (!h.r->rom_mode && !(attrs & UAM_ACC_DEBUG)) {
                 if (attrs & UAM_ACC_FETCH)
                     return UAM_ERR_FAULT;  /* no execution from device mode */
-                st = dev_read(h.r, h.r->dev, h.off, size, be, val);
+                st = dev_read(bus, attrs, h.r, h.r->dev, h.off, size, be, val);
                 dev_read_done(bus, h.r, addr, size, st, val);
                 break;
             }
@@ -888,10 +1004,9 @@ uam_status uam_bus_read(uam_bus *bus, uint64_t addr, unsigned size, unsigned att
             if ((attrs & UAM_ACC_FETCH) || (side_effect_free && !uam_device_ops_of(h.r->dev)->peek))
                 return UAM_ERR_FAULT;
             if (side_effect_free) {
-                st = dev_read_with(h.r, h.r->dev, uam_device_ops_of(h.r->dev)->peek, h.off, size,
-                                   be, val);
+                st = dev_peek(bus, attrs, h.r, h.r->dev, h.off, size, be, val);
             } else {
-                st = dev_read(h.r, h.r->dev, h.off, size, be, val);
+                st = dev_read(bus, attrs, h.r, h.r->dev, h.off, size, be, val);
                 dev_read_done(bus, h.r, addr, size, st, val);
             }
             break;
@@ -952,7 +1067,7 @@ uam_status uam_bus_write(uam_bus *bus, uint64_t addr, unsigned size, unsigned at
     case RES_NONE:
         if (!bus->unmapped || debug)
             return UAM_ERR_FAULT;
-        st = dev_write(NULL, bus->unmapped, addr, size, be, val);
+        st = dev_write(bus, attrs, NULL, bus->unmapped, addr, size, be, val);
         digest_dev_write(bus, addr, size, val);
         if (bus->dev_obs.live)
             dev_observe(bus, NULL, addr, size, true, val, st);
@@ -964,7 +1079,7 @@ uam_status uam_bus_write(uam_bus *bus, uint64_t addr, unsigned size, unsigned at
             return UAM_ERR_FAULT;
         case UAM_REGION_ROMD:
             if (!debug) {
-                st = dev_write(h.r, h.r->dev, h.off, size, be, val);
+                st = dev_write(bus, attrs, h.r, h.r->dev, h.off, size, be, val);
                 digest_dev_write(bus, addr, size, val);
                 if (bus->dev_obs.live)
                     dev_observe(bus, h.r, addr, size, true, val, st);
@@ -983,8 +1098,8 @@ uam_status uam_bus_write(uam_bus *bus, uint64_t addr, unsigned size, unsigned at
         case UAM_REGION_MMIO:
             if (debug)
                 return UAM_ERR_FAULT;
-            st = dev_write(h.r, h.r->dev, h.off, size, be, val);
-                digest_dev_write(bus, addr, size, val);
+            st = dev_write(bus, attrs, h.r, h.r->dev, h.off, size, be, val);
+            digest_dev_write(bus, addr, size, val);
             if (bus->dev_obs.live)
                 dev_observe(bus, h.r, addr, size, true, val, st);
             break;
@@ -1085,34 +1200,39 @@ static uam_status dma_write(uam_bus *bus, uint64_t addr, const uint8_t *src, siz
     return UAM_OK;
 }
 
-/* A DMA transfer, to every DMA observer (callers test bus->dma_obs.live first). */
-static void dma_observe(uam_bus *bus, const uam_region *first, uint64_t addr, size_t len,
-                        bool write, uam_status st)
+/* A DMA transfer by `master` (NULL: a tool), to every DMA observer (callers test
+ * bus->dma_obs.live first), with the transfer's record. */
+static void dma_observe(uam_bus *bus, uam_device *master, const uam_region *first,
+                        uint64_t addr, size_t len, bool write, uam_status st)
 {
+    const uam_access acc = { .master = master ? &master->brick : NULL,
+                             .attrs = master ? uam_device_access_bits(master) : 0 };
     uam_subs *s = &bus->dma_obs;
     const uint32_t n = uam_subs_begin(s);
     uam_sub e;
     for (uint32_t i = 0; i < n; i++)
         if (uam_subs_at(s, i, &e))
-            ((uam_dma_access_fn)e.fn)(e.ctx, first, addr, len, write, st);
+            ((uam_dma_access_fn)e.fn)(e.ctx, &acc, first, addr, len, write, st);
     uam_subs_end(s);
 }
 
-uam_status uam_bus_dma_read(uam_bus *bus, uint64_t addr, void *buf, size_t len)
+uam_status uam_bus_dma_read(uam_bus *bus, uam_device *master, uint64_t addr, void *buf,
+                            size_t len)
 {
     const uam_region *first = NULL;
     uam_status st = dma_read(bus, addr, buf, len, &first);
     if (bus->dma_obs.live)
-        dma_observe(bus, first, addr, len, false, st);
+        dma_observe(bus, master, first, addr, len, false, st);
     return st;
 }
 
-uam_status uam_bus_dma_write(uam_bus *bus, uint64_t addr, const void *buf, size_t len)
+uam_status uam_bus_dma_write(uam_bus *bus, uam_device *master, uint64_t addr, const void *buf,
+                             size_t len)
 {
     const uam_region *first = NULL;
     uam_status st = dma_write(bus, addr, buf, len, &first);
     if (bus->dma_obs.live)
-        dma_observe(bus, first, addr, len, true, st);
+        dma_observe(bus, master, first, addr, len, true, st);
     return st;
 }
 

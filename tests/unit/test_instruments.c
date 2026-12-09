@@ -92,17 +92,17 @@ typedef struct dma_sub {
     bool      nest;           /* it makes a DMA transfer of its own (once) */
 } dma_sub;
 
-static void on_dma(void *ctx, const struct uam_region *r, uint64_t addr, size_t len, bool write,
-                   uam_status st)
+static void on_dma(void *ctx, const uam_access *acc, const struct uam_region *r, uint64_t addr,
+                   size_t len, bool write, uam_status st)
 {
-    (void)r; (void)addr; (void)len; (void)write; (void)st;
+    (void)acc; (void)r; (void)addr; (void)len; (void)write; (void)st;
     dma_sub *s = ctx;
     log_put(s->name);
     if (s->nest) {
         s->nest = false;
         uint8_t b[4];
         log_put('(');
-        uam_bus_dma_read(s->bus, 0x100, b, 4);
+        uam_bus_dma_read(s->bus, NULL, 0x100, b, 4);
         log_put(')');
     }
     for (int i = 0; i < 2; i++)
@@ -120,7 +120,7 @@ static void dma_once(uam_bus *bus)
 {
     uint8_t z[4] = { 0 };
     log_put('|');
-    uam_bus_dma_write(bus, 0x100, z, 4);
+    uam_bus_dma_write(bus, NULL, 0x100, z, 4);
 }
 
 static void test_list(void)

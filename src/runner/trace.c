@@ -241,8 +241,8 @@ static void on_interrupt(void *ctx, uam_cpu *cpu, uint64_t from_pc, uint64_t han
 
 /* ---- DMA -------------------------------------------------------------------------- */
 
-static void on_dma(void *ctx, const uam_region *r, uint64_t addr, size_t len, bool is_write,
-                   uam_status st)
+static void on_dma(void *ctx, const uam_access *acc, const uam_region *r, uint64_t addr,
+                   size_t len, bool is_write, uam_status st)
 {
     rtrace *t = ctx;
     uam_origin o;
@@ -254,6 +254,8 @@ static void on_dma(void *ctx, const uam_region *r, uint64_t addr, size_t len, bo
         const uam_region_info ri = uam_region_info_of(r);
         fprintf(t->out, " %s+0x%llx", ri.name ? ri.name : "?", (unsigned long long)(addr - ri.base));
     }
+    if (acc->master)   /* the device that made it */
+        fprintf(t->out, " by %s", uam_brick_name(acc->master));
     if (st != UAM_OK)
         fprintf(t->out, " (%s)", uam_status_str(st));
     put_origin(t->out, ok, &o);

@@ -264,7 +264,7 @@ static void send_msg(uam_pci_func *f, uint64_t addr, uint32_t data)
     } else {
         uint8_t b[4];                /* PCI is little-endian */
         put_le(b, 4, data);
-        (void)uam_space_dma_write(pb->sys, addr, b, 4);
+        (void)uam_space_dma_write(pb->sys, uam_pci_func_device(f), addr, b, 4);
     }
 }
 
@@ -469,18 +469,26 @@ void uam_pci_set_msi_sink(uam_pci_bus *pb, uam_pci_msi_fn fn, void *ctx)
 
 /* ---- DMA ----------------------------------------------------------------- */
 
+uam_device *uam_pci_func_device(const uam_pci_func *f)
+{
+    for (unsigned i = 0; i < 6; i++)
+        if (f->bar[i].dev)
+            return f->bar[i].dev;
+    return f->rom.dev;
+}
+
 uam_status uam_pci_dma_read(uam_pci_func *f, uint64_t addr, void *buf, size_t len)
 {
     if (!f->bus || !mastering(f))
         return UAM_ERR_FAULT;
-    return uam_space_dma_read(f->bus->sys, addr, buf, len);
+    return uam_space_dma_read(f->bus->sys, uam_pci_func_device(f), addr, buf, len);
 }
 
 uam_status uam_pci_dma_write(uam_pci_func *f, uint64_t addr, const void *buf, size_t len)
 {
     if (!f->bus || !mastering(f))
         return UAM_ERR_FAULT;
-    return uam_space_dma_write(f->bus->sys, addr, buf, len);
+    return uam_space_dma_write(f->bus->sys, uam_pci_func_device(f), addr, buf, len);
 }
 
 void uam_pci_func_bar(uam_pci_func *f, unsigned idx, uint64_t size, unsigned flags, uam_device *dev)

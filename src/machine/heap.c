@@ -174,9 +174,9 @@ static void arena_rw(uam_heap *h, uint64_t addr, void *buf, uint64_t len, bool w
             if (chunk > len)
                 chunk = len;
             if (write)
-                uam_bus_dma_write(&h->m->bus, pc->pa + (off - pc->off), p, (size_t)chunk);
+                uam_bus_dma_write(&h->m->bus, NULL, pc->pa + (off - pc->off), p, (size_t)chunk);
             else
-                uam_bus_dma_read(&h->m->bus, pc->pa + (off - pc->off), p, (size_t)chunk);
+                uam_bus_dma_read(&h->m->bus, NULL, pc->pa + (off - pc->off), p, (size_t)chunk);
             break;
         }
         if (!chunk)

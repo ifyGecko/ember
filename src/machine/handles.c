@@ -245,13 +245,13 @@ void uam_space_romd_dirty(uam_space *s, uam_region *r, uint64_t off, uint64_t le
 uam_status uam_space_read(uam_space *s, uint64_t addr, unsigned size, unsigned attrs,
                           uint64_t *val)
 {
-    return uam_bus_read(s->bus, addr, size, attrs, val);
+    return uam_bus_tool_read(s->bus, addr, size, attrs, val);
 }
 
 uam_status uam_space_write(uam_space *s, uint64_t addr, unsigned size, unsigned attrs,
                            uint64_t val)
 {
-    return uam_bus_write(s->bus, addr, size, attrs, val);
+    return uam_bus_tool_write(s->bus, addr, size, attrs, val);
 }
 
 uam_status uam_space_load_bytes(uam_space *s, uint64_t addr, const void *data, size_t len)
@@ -259,14 +259,16 @@ uam_status uam_space_load_bytes(uam_space *s, uint64_t addr, const void *data, s
     return uam_bus_load_bytes(s->bus, addr, data, len);
 }
 
-uam_status uam_space_dma_read(uam_space *s, uint64_t addr, void *buf, size_t len)
+uam_status uam_space_dma_read(uam_space *s, uam_device *dev, uint64_t addr, void *buf,
+                              size_t len)
 {
-    return uam_bus_dma_read(s->bus, addr, buf, len);
+    return uam_bus_dma_read(s->bus, dev, addr, buf, len);
 }
 
-uam_status uam_space_dma_write(uam_space *s, uint64_t addr, const void *buf, size_t len)
+uam_status uam_space_dma_write(uam_space *s, uam_device *dev, uint64_t addr, const void *buf,
+                               size_t len)
 {
-    return uam_bus_dma_write(s->bus, addr, buf, len);
+    return uam_bus_dma_write(s->bus, dev, addr, buf, len);
 }
 
 void uam_space_set_digest(uam_space *s, bool on) { uam_bus_set_digest(s->bus, on); }

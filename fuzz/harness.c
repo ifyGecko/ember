@@ -638,7 +638,7 @@ static uam_status write_virt(uam_machine *m, uint64_t va, const uint8_t *data, s
                 return UAM_ERR_XLATE;
             pa = xl.paddr;
         }
-        uam_status st = uam_space_dma_write(uam_machine_space(m), pa, data, chunk);
+        uam_status st = uam_space_dma_write(uam_machine_space(m), NULL, pa, data, chunk);
         if (st != UAM_OK)
             return st;
         va += chunk;

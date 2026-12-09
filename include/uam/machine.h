@@ -256,6 +256,12 @@ uam_status uam_connect_hart(uam_hart *h, uam_signal *line, uam_signal_sink sink,
  * the device's machine (fit). UAM_ERR_SEALED after sealing. */
 uam_status uam_device_set_clock(uam_device *dev, uam_clock *clock);
 
+/* The UAM_ACC_BOARD bits (access.h) device dev's own accesses carry as a master (its DMA),
+ * which an observer of them reads in their record: a parameter, before sealing
+ * (UAM_ERR_SEALED after it). UAM_ERR_INVALID: bits outside UAM_ACC_BOARD, a device not
+ * placed in a machine. Each refusal with an error line. */
+uam_status uam_device_set_access_bits(uam_device *dev, unsigned bits);
+
 /*
  * What a board sets on its machine. The board's name, for messages (a string that
  * outlives the machine). The reset pc: where a reset starts (the board's vector, then

@@ -196,7 +196,7 @@ sed -n '/^trace: input 1$/,/^trace: input 3$/p' "$T/rh" | grep -q '^history:' &&
 
 # ---- dma ---------------------------------------------------------------------------------
 timeout 60 $TRUN -b rv32-test --nic net0=null -t dma -n 5000000 "$NET" </dev/null >/dev/null 2>"$T/dma" || true
-grep -Eq '^dma: r 16 0x[0-9a-f]+ dram\+0x[0-9a-f]+ pc=0x[0-9a-f]+ icount=[0-9]+$' "$T/dma" ||
+grep -Eq '^dma: r 16 0x[0-9a-f]+ dram\+0x[0-9a-f]+ by [a-z0-9_.-]+ pc=0x[0-9a-f]+ icount=[0-9]+$' "$T/dma" ||
     fail "no virtio descriptor read in the dma trace"
 
 echo "trace-check: ok"

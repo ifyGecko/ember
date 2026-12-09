@@ -587,6 +587,50 @@ void uam_machine_destroy(uam_machine *m)
     uam_bus_fini(&m->bus);
 }
 
+/* A device's UAM_ACC_BOARD bits (uam_device_set_access_bits). */
+struct uam_access_bits {
+    const uam_device *dev;
+    unsigned          bits;
+};
+
+uam_status uam_device_set_access_bits(uam_device *dev, unsigned bits)
+{
+    uam_machine *m = dev ? dev->brick.machine : NULL;
+    if (!m || (bits & ~UAM_ACC_BOARD)) {
+        uam_log(UAM_LOG_ERROR, "machine", "setting the access bits of %s: %s",
+                dev && dev->brick.name ? dev->brick.name : "no device",
+                !m ? "the device is not placed in a machine"
+                   : "the bits a board gives its masters are UAM_ACC_BOARD's");
+        return UAM_ERR_INVALID;
+    }
+    if (uam_world_closed(m->world)) {
+        uam_log(UAM_LOG_ERROR, "machine", "%s/%s: setting its access bits: the world is %s",
+                uam_machine_name(m), dev->brick.name, uam_world_sealed(m->world) ? "sealed"
+                : "refused at sealing");
+        return UAM_ERR_SEALED;
+    }
+    for (uint32_t i = 0; i < m->n_access_bits; i++)
+        if (m->access_bits[i].dev == dev) {
+            m->access_bits[i].bits = bits;
+            return UAM_OK;
+        }
+    struct uam_access_bits *n = realloc(m->access_bits, sizeof(*n) * (m->n_access_bits + 1));
+    if (!n)
+        return UAM_ERR_NOMEM;
+    m->access_bits = n;
+    n[m->n_access_bits++] = (struct uam_access_bits){ .dev = dev, .bits = bits };
+    return UAM_OK;
+}
+
+unsigned uam_device_access_bits(const uam_device *dev)
+{
+    const uam_machine *m = dev ? dev->brick.machine : NULL;
+    for (uint32_t i = 0; m && i < m->n_access_bits; i++)
+        if (m->access_bits[i].dev == dev)
+            return m->access_bits[i].bits;
+    return 0;
+}
+
 uam_status uam_machine_note_unrestorable(uam_machine *m, const char *what, const char *remedy)
 {
     if (!what || !remedy)

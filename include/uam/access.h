@@ -1,9 +1,15 @@
 /*
- * uam/access.h - Memory access attributes.
+ * uam/access.h - Memory access attributes, and the record of an access.
  *
  * Shared vocabulary between the IR (memory-op flags, docs/uam-isa.md section 6.1)
  * and the bus interface. Kept in its own header so that neither ir.h nor
  * bus.h depends on the other.
+ *
+ * The record of an access says who made it and in what state: a device serving an access
+ * asks for it with uam_device_access (device.h), a DMA observer is handed it (space.h).
+ * The flags travel as an unsigned: bits 0 to 7 are what a lifter may put on an IR memory
+ * op, 8 and 9 the core's own, 10 to 15 the master's state, set on the way to a device
+ * only (never on the inline memory path, which reaches no device).
  */
 #ifndef UAM_ACCESS_H
 #define UAM_ACCESS_H
@@ -26,5 +32,22 @@ enum uam_access_attr {
 
 /* Attributes a lifter is allowed to place on an IR memory op. */
 #define UAM_ACC_IR_MASK 0x00FFu
+
+/* The master's state, in a record's attrs. */
+#define UAM_ACC_USER    (1u << 10)   /* the master's least privileged mode */
+#define UAM_ACC_SECURE  (1u << 11)   /* the master's secure state */
+#define UAM_ACC_BOARD   (0xFu << 12) /* four bits the board defines, for its own masters
+                                      * (uam_device_set_access_bits, machine.h) */
+#define UAM_ACC_STATE   (UAM_ACC_USER | UAM_ACC_SECURE | UAM_ACC_BOARD)
+
+typedef struct uam_brick uam_brick;
+
+/* Who made an access, and in what state. */
+typedef struct uam_access {
+    uam_brick *master;      /* the hart, or the device mastering DMA; NULL: a tool (a
+                             * debugger, the loader, a call from outside the machine) */
+    unsigned   attrs;       /* the flags the address space was given (UAM_ACC_*), with the
+                             * master's state bits */
+} uam_access;
 
 #endif /* UAM_ACCESS_H */

@@ -169,7 +169,8 @@ the board as a parameter:
 | console | `uam_chardev *` | `uam_chardev_write`, `uam_chardev_set_frontend` (in `seal`), `uam_chardev_accept_input` |
 | network | `uam_netdev *` | `uam_netdev_send`, `uam_netdev_set_frontend` (in `seal`), `uam_netdev_accept_input` |
 | another emulation, over any channel | `uam_link_port *` | `uam_link_send`, `uam_link_port_set_frontend` (in `seal`), `uam_link_accept_input` (`links.md`) |
-| guest memory (DMA) | `uam_space *` (the board passes `uam_machine_space(m)`) | `uam_space_dma_read/write` (physical addresses) |
+| guest memory (DMA) | `uam_space *` (the board passes `uam_machine_space(m)`) | `uam_space_dma_read/write(space, &s->dev, addr, buf, len)` (physical addresses; the device names itself as the transfer's master) |
+| who made an access (rarely) | nothing | `uam_device_access(&s->dev)` while serving one: the master (the hart, NULL for a tool) and its flags |
 | end the run | `uam_finish_fn` + ctx | the board passes `uam_machine_stop_cb, m` |
 | a clock rate | a number | e.g. ticks per counter increment |
 
@@ -328,7 +329,7 @@ uam_netdev_accept_input(nd);              /* the driver returned RX buffers: del
 - Decode the descriptor layout from the driver's RX/TX reap loops: which bit means "owned by
   hardware", where the length lives, whether it includes the 4-byte FCS (drivers often
   subtract 4). `-t dma,mmio` shows the ring base the driver programs and every transfer your
-  model then makes (`dma: r|w LEN 0xADDR region+0xOFF pc=.. icount=N`; `(fault)`: not RAM, a
+  model then makes (`dma: r|w LEN 0xADDR region+0xOFF by DEVICE pc=.. icount=N`; `(fault)`: not RAM, a
   wrong address or layout); `--dump-mem` the ring at a `--break` to read it whole.
 - Drivers often store **virtual** (kseg0/kseg1) pointers in descriptors; DMA takes physical
   addresses: mask with `& 0x1FFFFFFF` on MIPS. Bound every ring walk.

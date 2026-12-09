@@ -272,7 +272,7 @@ static void test_lazy_pages(void)
     CHECK(uam_bus_page_host(&bus, base + 7 * UAM_PAGE_SIZE, false) == NULL,
           "no direct access to a page that is waiting");
     uint8_t buf[4];
-    CHECK(uam_bus_dma_read(&bus, base + 7 * UAM_PAGE_SIZE, buf, 4) == UAM_OK, "dma read");
+    CHECK(uam_bus_dma_read(&bus, NULL, base + 7 * UAM_PAGE_SIZE, buf, 4) == UAM_OK, "dma read");
     CHECK(buf[0] == 0xd3 && buf[3] == 0x13, "a DMA read sees the fill");
     CHECK(uam_bus_page_host(&bus, base + 7 * UAM_PAGE_SIZE, false) != NULL,
           "direct access once it is filled");
@@ -623,7 +623,7 @@ static void test_guards(bool jit)
     CHECK(uam_bus_write(uam_machine_bus(m), 0x1004, 4, UAM_ACC_BE | UAM_ACC_DEBUG, 0) == UAM_OK,
           "debug write");
     uint8_t z[4] = { 0 };
-    CHECK(uam_bus_dma_write(uam_machine_bus(m), 0x1004, z, 4) == UAM_OK, "dma");
+    CHECK(uam_bus_dma_write(uam_machine_bus(m), NULL, 0x1004, z, 4) == UAM_OK, "dma");
     EQ64(uam_machine_guard_hits(m), 1, "exempt accesses do not hit");
     CHECK(uam_machine_remove_guard(m, id) && !uam_machine_remove_guard(m, id), "remove once");
     EQ64(uam_machine_bus(m)->n_watches, 0, "its watch is gone");

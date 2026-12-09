@@ -70,11 +70,15 @@
  * of a machine with any other device fails, naming the device. Its record is
  * "dev/" and its name, which is unique in its machine (brick.h).
  *
- * Dependencies: brick.h, common.h, state.h.
+ * Who is asking: a device that cares asks for the record of the access it is serving
+ * (uam_device_access); its read and write ops are not told.
+ *
+ * Dependencies: access.h, brick.h, common.h, state.h.
  */
 #ifndef UAM_DEVICE_H
 #define UAM_DEVICE_H
 
+#include "uam/access.h"
 #include "uam/brick.h"
 #include "uam/common.h"
 #include "uam/state.h"
@@ -121,6 +125,22 @@ uam_clock *uam_device_clock(const uam_device *dev);
  * time of that access; anywhere else, its clock's now. With the instruction clock the two
  * are the same number. 0 for a device with no clock (not sealed, or not in a machine). */
 uint64_t   uam_device_now(const uam_device *dev);
+
+/*
+ * Who made the access the device is serving, and in what state (access.h): non-NULL while
+ * one of the device's `read`, `write`, `write_masked` or `peek` ops runs (and its `sync`
+ * op before them), for that access; NULL anywhere else. The master is the hart whose
+ * fetch, load or store it is, NULL for a tool (a debugger's peek, a call from outside the
+ * machine); an access a device makes through a space while serving one (a bridge passing
+ * it on) carries that access's master and state. attrs are the flags the address space
+ * was given, with the master's state bits (UAM_ACC_USER, UAM_ACC_SECURE). Most devices
+ * never ask. The record is the address space's: it stays valid until the op returns.
+ */
+const uam_access *uam_device_access(const uam_device *dev);
+
+/* The UAM_ACC_BOARD bits the device's own accesses carry, as a master of DMA (set with
+ * uam_device_set_access_bits, machine.h; 0 unless set). */
+unsigned   uam_device_access_bits(const uam_device *dev);
 
 /* Inside an access op: this access costs its master `cycles` more of its clock (a wait
  * state, a bus the device holds). The effect arrives with a clock that counts cycles; the

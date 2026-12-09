@@ -596,19 +596,19 @@ static void wreg(uam_device *d, unsigned off, uint32_t v) { uam_device_ops_of(d)
 static void put_le16(uam_bus *bus, uint64_t a, uint16_t v)
 {
     uint8_t b[2] = { (uint8_t)v, (uint8_t)(v >> 8) };
-    uam_bus_dma_write(bus, a, b, 2);
+    uam_bus_dma_write(bus, NULL, a, b, 2);
 }
 static uint16_t get_le16(uam_bus *bus, uint64_t a)
 {
     uint8_t b[2] = { 0 };
-    uam_bus_dma_read(bus, a, b, 2);
+    uam_bus_dma_read(bus, NULL, a, b, 2);
     return (uint16_t)(b[0] | b[1] << 8);
 }
 static void put_desc(uam_bus *bus, uint64_t a, uint32_t addr, uint32_t len, uint16_t flags)
 {
     uint8_t d[16] = { (uint8_t)addr, (uint8_t)(addr >> 8), (uint8_t)(addr >> 16), (uint8_t)(addr >> 24),
                       0, 0, 0, 0, (uint8_t)len, (uint8_t)(len >> 8), 0, 0, (uint8_t)flags, 0, 0, 0 };
-    uam_bus_dma_write(bus, a, d, 16);
+    uam_bus_dma_write(bus, NULL, a, d, 16);
 }
 
 static void setup_queue(uam_device *d, unsigned i, uint32_t desc, uint32_t avail, uint32_t used)
@@ -629,9 +629,9 @@ static void test_virtio_net(void)
     uam_space space = { .bus = &bus };   /* the address-space brick on it */
     CHECK(uam_bus_map_ram(&bus, "ram", 0, 0x10000) == UAM_OK, "ram");
     uint8_t x[4] = { 1, 2, 3, 4 }, y[4] = { 0 };
-    CHECK(uam_bus_dma_write(&bus, 0xfffe, x, 2) == UAM_OK, "dma write");
-    CHECK(uam_bus_dma_read(&bus, 0xfffe, y, 2) == UAM_OK && y[1] == 2, "dma read back");
-    CHECK(uam_bus_dma_write(&bus, 0xfffe, x, 4) == UAM_ERR_FAULT, "dma past RAM faults");
+    CHECK(uam_bus_dma_write(&bus, NULL, 0xfffe, x, 2) == UAM_OK, "dma write");
+    CHECK(uam_bus_dma_read(&bus, NULL, 0xfffe, y, 2) == UAM_OK && y[1] == 2, "dma read back");
+    CHECK(uam_bus_dma_write(&bus, NULL, 0xfffe, x, 4) == UAM_ERR_FAULT, "dma past RAM faults");
 
     uam_machine *dm = tm_new(&uam_isa_mips32be);
     CHECK(uam_virtio_net_create(dm, "virtio1", &space, NULL, NULL) == NULL, "a netdev is required");
@@ -671,7 +671,7 @@ static void test_virtio_net(void)
     wreg(d, 0x050, 0);
     CHECK(get_le16(&bus, RXQ_USED + 2) == 1, "frame received into the new buffer");
     uint8_t got[12 + 60];
-    uam_bus_dma_read(&bus, RX_BUF, got, sizeof(got));
+    uam_bus_dma_read(&bus, NULL, RX_BUF, got, sizeof(got));
     CHECK(get_le16(&bus, RXQ_USED + 8) == 72 && got[10] == 1 && !memcmp(got + 12, frame, 60),
           "header (num_buffers 1) and frame");
     CHECK(irq_level == 1 && (reg(d, 0x060) & 1), "used-buffer interrupt");
@@ -679,11 +679,11 @@ static void test_virtio_net(void)
     CHECK(irq_level == 0, "interrupt acknowledged");
 
     /* Guest -> host: header and frame in two descriptors. */
-    uam_bus_dma_write(&bus, TX_BUF, got, 12);
-    uam_bus_dma_write(&bus, TX_BUF + 0x100, frame, 42);
+    uam_bus_dma_write(&bus, NULL, TX_BUF, got, 12);
+    uam_bus_dma_write(&bus, NULL, TX_BUF + 0x100, frame, 42);
     put_desc(&bus, TXQ_DESC, TX_BUF, 12, 1 /* NEXT */);
     uint8_t nx[2] = { 1, 0 };
-    uam_bus_dma_write(&bus, TXQ_DESC + 14, nx, 2);
+    uam_bus_dma_write(&bus, NULL, TXQ_DESC + 14, nx, 2);
     put_desc(&bus, TXQ_DESC + 16, TX_BUF + 0x100, 42, 0);
     put_le16(&bus, TXQ_AVAIL + 4, 0);
     put_le16(&bus, TXQ_AVAIL + 2, 1);

@@ -164,9 +164,9 @@ unsigned uam_i8237_transfer(uam_device *d, unsigned chan, uint8_t *buf, unsigned
         uint64_t pa = word ? ((uint64_t)(k->page[page_of[chan]] & 0xFE) << 16) | ((uint64_t)c->cur_addr[n] << 1)
                            : ((uint64_t)k->page[page_of[chan]] << 16) | c->cur_addr[n];
         if (type == MODE_WRITE)
-            uam_space_dma_write(k->space, pa, buf + done, unit);
+            uam_space_dma_write(k->space, &k->dev, pa, buf + done, unit);
         else if (type == MODE_READ)
-            uam_space_dma_read(k->space, pa, buf + done, unit);
+            uam_space_dma_read(k->space, &k->dev, pa, buf + done, unit);
         done += unit;
         c->cur_addr[n] = (uint16_t)(c->cur_addr[n] + ((mode & MODE_DEC) ? -1 : 1));
         if (c->cur_count[n]-- == 0) {             /* terminal count */

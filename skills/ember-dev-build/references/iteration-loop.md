@@ -133,7 +133,7 @@ trace and probe, and when to use which):
 | `console: icount=N pc=.. "text"` | `--trace console`: each console line and where in the run it was printed |
 | `mmio:   0xADDR dev+0xOFF: R reads (always\|last 0xV), W writes (last 0xV), first pc=..`; `mmio: most accessed: ..` | `--trace mmio` / `mmio-summary`, at the stop: each device register the firmware used; "always" on a hot register is what a polling loop keeps getting |
 | `exc:   KIND cause=.. pc=..: N times ..`; `irq:   0xHANDLER: N times ..` | `--trace exc`, at the stop: exceptions by kind, cause and pc; interrupt handlers entered |
-| `dma: r\|w LEN 0xADDR region+0xOFF pc=.. icount=N` | `--trace dma`: a device's DMA transfer |
+| `dma: r\|w LEN 0xADDR region+0xOFF by DEVICE pc=.. icount=N` | `--trace dma`: a device's DMA transfer, and the device that made it |
 | `history: cpuN: the last K events ...`, `history:   blk\|exc\|irq ...` | `--history N`: the path to the stop, oldest first |
 | `uam-run: unmapped read\|write of S bytes at 0x.. by cpu N pc 0x.. (icount N)` | `--unknown-mmio stop`: the access that stopped the run (exit 131) |
 | `uam-run: pc 0x.. reached (hit H, icount N) a0=0x.. ra=0x..` | `--log-pc ADDR,a0,ra`: the registers at each arrival (gdb's names: `r4`, `r31` on MIPS) |

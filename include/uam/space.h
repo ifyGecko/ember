@@ -123,12 +123,13 @@ typedef void (*uam_dev_access_fn)(void *ctx, const uam_region *r, uint64_t addr,
 
 /*
  * DMA observer, for tracing: called once per uam_space_dma_read/write with the
- * transfer's start address, length and direction, the region it starts in (NULL if
- * none) and its status. uam_origin_get says which instruction was running when the
- * device moved the data (none when a timer or host input drove it).
+ * transfer's record (its master: the device that made it, NULL for a tool; and the
+ * master's UAM_ACC_BOARD bits), its start address, length and direction, the region it
+ * starts in (NULL if none) and its status. uam_origin_get says which instruction was
+ * running when the device moved the data (none when a timer or host input drove it).
  */
-typedef void (*uam_dma_access_fn)(void *ctx, const struct uam_region *r, uint64_t addr, size_t len,
-                                  bool is_write, uam_status st);
+typedef void (*uam_dma_access_fn)(void *ctx, const uam_access *acc, const struct uam_region *r,
+                                  uint64_t addr, size_t len, bool is_write, uam_status st);
 
 /* ---- spaces ---------------------------------------------------------------------- */
 
@@ -244,9 +245,13 @@ uam_status uam_space_load_bytes(uam_space *s, uint64_t addr, const void *data, s
  * or ROMD in ROM mode; writes go to RAM only, and translated code from the written bytes
  * is discarded. Any other target (a device, unmapped) fails with UAM_ERR_FAULT, possibly
  * after part of the transfer. Watchpoints are not triggered (they observe processors).
+ * `dev` is the device mastering the transfer (NULL: a tool, a harness putting input in
+ * memory): the DMA observers are told it, with its UAM_ACC_BOARD bits.
  */
-uam_status uam_space_dma_read(uam_space *s, uint64_t addr, void *buf, size_t len);
-uam_status uam_space_dma_write(uam_space *s, uint64_t addr, const void *buf, size_t len);
+uam_status uam_space_dma_read(uam_space *s, uam_device *dev, uint64_t addr, void *buf,
+                              size_t len);
+uam_status uam_space_dma_write(uam_space *s, uam_device *dev, uint64_t addr, const void *buf,
+                               size_t len);
 /* Fold the writes devices receive (address, size, value, in order) into one number: two
  * runs that program the hardware the same way end with the same digest. Turning it on
  * (again) or off zeroes it. */

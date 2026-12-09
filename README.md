@@ -664,7 +664,7 @@ sudo build/tests/uam-test-run -b rv32-test --nic net0=tap:10.0.2.2/24 fw.elf   #
 A host interface implies `--realtime`, because a guest network stack times out in virtual
 time; `--virtual-time` keeps the run deterministic anyway. Boards built on the library get
 ports with `uam_board_config_netdev(cfg, "wan")`; devices reach guest memory with
-`uam_bus_dma_read` / `uam_bus_dma_write`.
+`uam_space_dma_read` / `uam_space_dma_write`, naming themselves as the transfer's master.
 
 ## Links between emulations
 
