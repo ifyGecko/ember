@@ -10,7 +10,7 @@
  *   0x00-0x07  16550 UART, the console ("uart0" input route)
  *   0x10-0x13  CTC channels 0-3 (uam/dev/z80_ctc.h)
  *   0xF0-0xFF  test finisher (byte commands: uam/dev/test_finisher.h)
- * /INT is the UART's interrupt ORed with the CTC's. In IM 2 the CTC answers the
+ * /INT is the UART's interrupt ORed with the CTC's, by a wired-OR, "int" (uam/wire.h). In IM 2 the CTC answers the
  * interrupt acknowledge with its vector; the UART has none (the bus reads 0xFF, RST 38h
  * in IM 0). RETI ends the CTC channel in service. A Z80 board has one processor: -o cpus
  * is 1.
@@ -28,6 +28,7 @@
 #include "uam/dev/z80_ctc.h"
 #include "uam/isa/z80.h"
 #include "uam/machine.h"
+#include "uam/wire.h"
 #include "uam/world.h"
 
 #define UART_PORT 0x00u
@@ -35,18 +36,8 @@
 #define TEST_PORT 0xF0u
 
 typedef struct z80_ref {
-    uam_hart   *hart;
     uam_device *uart, *ctc;
 } z80_ref;
-
-/* /INT: either source. */
-static void int_sink(void *ctx, unsigned input, int level)
-{
-    (void)input; (void)level;
-    z80_ref *b = ctx;
-    uam_cpu_irq_sink(b->hart, UAM_Z80_LINE_INT,
-                     uam_uart16550_irq_line(b->uart)->level | uam_z80_ctc_irq(b->ctc)->level);
-}
 
 static uint8_t inta(void *ctx, unsigned n)
 {
@@ -111,7 +102,6 @@ static uam_status z80_ref_build(uam_world *w, const uam_board_config *cfg)
     if (!b)
         return UAM_ERR_NOMEM;
     uam_machine_set_board_data(m, b, board_fini);
-    b->hart = uam_machine_hart(m, 0);
 
     uam_space *space = uam_machine_space(m);
     if ((st = uam_space_map_ram(space, "ram", 0, cfg->ram_size ? cfg->ram_size : 0x10000)) != UAM_OK)
@@ -119,13 +109,17 @@ static uam_status z80_ref_build(uam_world *w, const uam_board_config *cfg)
     b->uart = uam_uart16550_create(m, "uart0", cfg->console);
     b->ctc = uam_z80_ctc_create(m, "ctc");
     uam_device *test = uam_test_finisher_create(m, "test", uam_machine_stop_cb, m);
+    uam_brick *irq_or = uam_wire_or(m, "int");
     if ((st = made(b->uart)) != UAM_OK || (st = made(b->ctc)) != UAM_OK || (st = made(test)) != UAM_OK)
         return st;
+    if (!irq_or)
+        return UAM_ERR_INVALID;
     if ((st = uam_space_map_device(space, b->uart, UAM_Z80_IO_BASE + UART_PORT, UAM_UART16550_REGS, NULL)) != UAM_OK
         || (st = uam_space_map_device(space, b->ctc, UAM_Z80_IO_BASE + CTC_PORT, UAM_Z80_CTC_SIZE, NULL)) != UAM_OK
         || (st = uam_space_map_device(space, test, UAM_Z80_IO_BASE + TEST_PORT, 0x10, NULL)) != UAM_OK
-        || (st = uam_connect(b->uart, uam_uart16550_irq_line(b->uart), int_sink, b, 0)) != UAM_OK
-        || (st = uam_connect(b->ctc, uam_z80_ctc_irq(b->ctc), int_sink, b, 1)) != UAM_OK)
+        || (st = uam_wire_named(m, "uart0:irq", "int:in")) != UAM_OK
+        || (st = uam_wire_named(m, "ctc:irq", "int:in")) != UAM_OK
+        || (st = uam_wire_named(m, "int:out", "hart0:int")) != UAM_OK)
         return st;
     uam_z80_set_inta(uam_machine_hart(m, 0), inta, b);
     uam_z80_set_reti(uam_machine_hart(m, 0), reti, b);

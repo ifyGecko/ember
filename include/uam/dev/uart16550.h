@@ -5,6 +5,8 @@
  * backend. Receive bytes come from the chardev (console input) or from
  * uam_uart16550_feed() (a fuzzer). Supports the RX-data-available and
  * THR-empty interrupts.
+ *
+ * Line ends (uam/wire.h): output "irq", high while an enabled interrupt is pending.
  */
 #ifndef UAM_DEV_UART16550_H
 #define UAM_DEV_UART16550_H

@@ -221,6 +221,7 @@ uam_device *uam_z80_ctc_create(uam_machine *m, const char *name)
         t->ch[i].ctrl = C_RESET;
     }
     uam_signal_init(&t->irq);
+    uam_line_out(&t->dev.brick, "irq", &t->irq);
     return &t->dev;
 }
 

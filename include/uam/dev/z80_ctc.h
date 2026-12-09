@@ -19,6 +19,8 @@
  * channel in service, and tells the CTC of each RETI (uam_z80_ctc_reti), which ends the
  * service of the highest-priority channel. Not modelled: the ZC/TO outputs and the
  * trigger edge selection (bit 4).
+ *
+ * Line ends (uam/wire.h): output "irq", the request line above.
  */
 #ifndef UAM_DEV_Z80_CTC_H
 #define UAM_DEV_Z80_CTC_H

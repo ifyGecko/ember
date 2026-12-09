@@ -264,6 +264,7 @@ static uam_device *uart_setup(uart *u, uam_chardev *cd, const uam_uart16550_cfg 
     u->shift = cfg->reg_shift;
     u->cd = cd;
     uam_signal_init(&u->irq);
+    uam_line_out(&u->dev.brick, "irq", &u->irq);
     return &u->dev;
 }
 
