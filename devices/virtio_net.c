@@ -504,6 +504,7 @@ uam_device *uam_virtio_net_create(uam_machine *m, const char *name, uam_space *s
     s->nd = nd;
     memcpy(s->mac, mac ? mac : default_mac, 6);
     uam_signal_init(&s->irq);
+    uam_line_out(&s->dev.brick, "irq", &s->irq);
     s->link_up = true;
     return &s->dev;
 }

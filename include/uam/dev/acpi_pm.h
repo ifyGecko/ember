@@ -16,6 +16,9 @@
  * the platform's (its DSDT's \_Sx objects). Offsets in the window that are
  * none of these registers go to the `read`/`write` hooks, so a chipset model
  * keeps its own registers (SMI control, TCO, ...) in the same window.
+ *
+ * Line ends (uam/wire.h): output "sci"; inputs "gpe0" .. "gpe<n-1>", one per GPE0
+ * status bit (a rising level sets the bit).
  */
 #ifndef UAM_DEV_ACPI_PM_H
 #define UAM_DEV_ACPI_PM_H

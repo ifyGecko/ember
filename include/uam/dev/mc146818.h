@@ -9,6 +9,8 @@
  * Time is deterministic: the clock reads `epoch` (seconds since 1970-01-01
  * UTC) at virtual time 0 and advances with virtual time; the guest may set it.
  * Periodic, update-ended and alarm interrupts drive the IRQ line (PC: IRQ 8).
+ *
+ * Line ends (uam/wire.h): output "irq", the IRQ line.
  */
 #ifndef UAM_DEV_MC146818_H
 #define UAM_DEV_MC146818_H

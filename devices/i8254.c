@@ -376,6 +376,7 @@ uam_device *uam_i8254_create(uam_machine *m, const char *name)
         return NULL;
     uam_device_init(&p->p61, &p61_ops, uam_brick_name(&p->dev.brick));
     uam_signal_init(&p->irq);
+    uam_line_out(&p->dev.brick, "irq", &p->irq);
     uam_timer_init(&p->timer, timer_fired, p);
     for (unsigned i = 0; i < 3; i++)
         p->c[i] = (counter){ .gate = i != 2, .rw = 3 };

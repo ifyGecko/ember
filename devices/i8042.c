@@ -372,6 +372,10 @@ uam_device *uam_i8042_create(uam_machine *m, const char *name)
     uam_signal_init(&k->aux_irq);
     uam_signal_init(&k->reset);
     uam_signal_init(&k->a20);
+    uam_line_out(&k->dev.brick, "kbd", &k->kbd_irq);
+    uam_line_out(&k->dev.brick, "aux", &k->aux_irq);
+    uam_line_out(&k->dev.brick, "reset", &k->reset);
+    uam_line_out(&k->dev.brick, "a20", &k->a20);
     return &k->dev;
 }
 

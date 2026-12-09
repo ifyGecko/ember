@@ -8,6 +8,8 @@
  *   uam_i8254_port61(dev)  1 byte                                PC: 0x61
  *
  * Counter 0's output is the IRQ 0 line.
+ *
+ * Line ends (uam/wire.h): output "irq", counter 0's output.
  */
 #ifndef UAM_DEV_I8254_H
 #define UAM_DEV_I8254_H

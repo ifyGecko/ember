@@ -8,6 +8,8 @@
  *   0x000 + 4*n  processor n's line: any non-zero write raises it, zero lowers
  *                it (so the byte order of the access does not matter); reads
  *                give 1 while it is raised
+ *
+ * Line ends (uam/wire.h): outputs "out0" .. "out<n_cpus-1>", processor n's line.
  */
 #ifndef UAM_DEV_IPI_H
 #define UAM_DEV_IPI_H

@@ -9,6 +9,9 @@
  *   0x002000 + 0x80*ctx       enable bits
  *   0x200000 + 0x1000*ctx     threshold
  *   0x200004 + 0x1000*ctx     claim (read) / complete (write)
+ *
+ * Line ends (uam/wire.h): inputs "in1" .. "in<n_sources-1>" (the sources); outputs
+ * "ctx0" .. "ctx<n_contexts-1>" (each context's request, to a hart's "mei").
  */
 #ifndef UAM_DEV_PLIC_H
 #define UAM_DEV_PLIC_H

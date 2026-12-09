@@ -34,6 +34,8 @@
  * then lowest vector (natural order) among enabled flagged sources of priority
  * above 0. The proximity timer (IPTMR, TPC) is not modelled: requests are never
  * held off.
+ *
+ * Line ends (uam/wire.h): inputs "in0" .. "in<n_irqs-1>", the sources.
  */
 #ifndef UAM_DEV_PIC32_INTC_H
 #define UAM_DEV_PIC32_INTC_H

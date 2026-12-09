@@ -157,6 +157,7 @@ uam_device *uam_gptimer_create(uam_machine *m, const char *name)
         return NULL;
     uam_timer_init(&g->t, fired, g);
     uam_signal_init(&g->irq);
+    uam_line_out(&g->dev.brick, "irq", &g->irq);
     return &g->dev;
 }
 

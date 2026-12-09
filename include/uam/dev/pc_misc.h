@@ -24,6 +24,8 @@
  *                          character device; reads return `read_val`. The
  *                          board maps it where its firmware writes debug
  *                          output, if anywhere.
+ * Line ends (uam/wire.h): port 92's outputs "reset" and "a20"; the A20 gate's inputs
+ * "in0" .. "in7" and output "a20m"; the SMI port's output "smi".
  * Each creates its device in the machine it is given, under the name given (NULL with
  * the reason logged).
  */

@@ -147,6 +147,8 @@ uam_device *uam_avr32_intc_create(uam_machine *m, const char *name, unsigned n_g
     c->n_groups = n_groups;
     for (unsigned l = 0; l < 4; l++)
         uam_signal_init(&c->out[l]);
+    uam_line_outs(&c->dev.brick, "int", c->out, 4);
+    uam_line_ins(&c->dev.brick, "in", uam_avr32_intc_input, &c->dev, 0, 32 * n_groups);
     return &c->dev;
 }
 

@@ -141,6 +141,7 @@ uam_device *uam_mcs51_serial_create(uam_machine *m, const char *name, uam_charde
         return NULL;
     s->cd = cd;
     uam_signal_init(&s->irq);
+    uam_line_out(&s->dev.brick, "irq", &s->irq);
     return &s->dev;
 }
 

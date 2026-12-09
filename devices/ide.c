@@ -825,6 +825,8 @@ uam_device *uam_ide_create(uam_machine *m, const char *name, uint16_t vendor, ui
         h->ch[i].idx = i;
         uam_signal_init(&h->ch[i].irq);
     }
+    uam_line_out(&h->dev.brick, "irq0", &h->ch[0].irq);
+    uam_line_out(&h->dev.brick, "irq1", &h->ch[1].irq);
     uam_pci_func *f = &h->fn;
     uam_pci_func_init(f, nm, vendor, device, 0x01018000u | revision, NULL, h);
     uam_pci_func_bar(f, 4, 16, UAM_PCI_BAR_IO, &h->dev);

@@ -25,6 +25,10 @@
  *   0x300 ISACTIVER   0x380 ICACTIVER
  *   0x400 IPRIORITYR (bytes)  0x800 ITARGETSR (bytes; ids 0-31 read as the reader)
  *   0xC00 ICFGR   0xF00 SGIR
+ *
+ * Line ends (uam/wire.h): inputs "in32" .. "in<n_irqs-1>" (the SPIs, by id) and
+ * "ppi<c>.<id>" for CPU c's PPI id (16 .. 31); outputs "irq<c>", CPU c's IRQ (to its
+ * hart's "irq").
  */
 #ifndef UAM_DEV_GIC_H
 #define UAM_DEV_GIC_H

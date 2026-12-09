@@ -7,6 +7,9 @@
  *   0x0000 + 4*h  msip      bit 0 drives hart h's software-interrupt line
  *   0x4000 + 8*h  mtimecmp  64-bit; hart h's timer line is high while mtime >= it
  *   0xBFF8        mtime     64-bit, shared; one tick per virtual-time tick (clock.h)
+ *
+ * Line ends (uam/wire.h): outputs "msip<h>" and "mtip<h>" for hart h (to the hart's
+ * "msi" and "mti").
  */
 #ifndef UAM_DEV_CLINT_H
 #define UAM_DEV_CLINT_H

@@ -347,5 +347,6 @@ uam_device *uam_pic32_intc_create(uam_machine *m, const char *name,
     c->nreg = cfg->n_irqs / 32;
     memcpy(c->vec_of, vec_of, cfg->n_irqs);
     c->offset = NO_OFFSET;
+    uam_line_ins(&c->dev.brick, "in", uam_pic32_intc_input, &c->dev, 0, cfg->n_irqs);
     return &c->dev;
 }

@@ -578,6 +578,7 @@ uam_device *uam_fdc_create(uam_machine *m, const char *name, uam_device *dma,
         return NULL;
     uam_device_init(&f->dirv, &dir_ops, uam_brick_name(&f->dev.brick));
     uam_signal_init(&f->irq);
+    uam_line_out(&f->dev.brick, "irq", &f->irq);
     f->dma = dma;
     f->chan = dma_channel;
     return &f->dev;

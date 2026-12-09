@@ -10,6 +10,9 @@
  * Inputs 0-15 (8-15 on the slave, cascaded on master input 2). The INTR output
  * goes to the processor (or the local APIC's LINT0); the processor's interrupt
  * acknowledge cycle is uam_i8259_inta.
+ *
+ * Line ends (uam/wire.h): output "intr"; inputs "in0" .. "in15" but "in2" (the
+ * slave's INTR drives master input 2 inside the pair).
  */
 #ifndef UAM_DEV_I8259_H
 #define UAM_DEV_I8259_H

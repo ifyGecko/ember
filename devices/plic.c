@@ -9,6 +9,7 @@
  * becomes pending again. A complete naming a source the context does not
  * enable is ignored.
  */
+#include <stdio.h>
 #include <stdlib.h>
 
 #include "uam/dev/plic.h"
@@ -274,6 +275,12 @@ uam_device *uam_plic_create(uam_machine *m, const char *name, unsigned n_sources
     *p = t;
     for (unsigned c = 0; c < n_contexts; c++)
         uam_signal_init(&p->out[c]);
+    uam_line_outs(&p->dev.brick, "ctx", p->out, n_contexts);
+    char nm[24];
+    for (unsigned s = 1; s < n_sources; s++) {   /* source 0 is reserved */
+        snprintf(nm, sizeof(nm), "in%u", s);
+        uam_line_in(&p->dev.brick, nm, uam_plic_input, &p->dev, s);
+    }
     return &p->dev;
 }
 

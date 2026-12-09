@@ -20,6 +20,10 @@
  * 0xFEC00000, 0x20 bytes plus the EOI register at 0x40). Input lines are
  * signal sinks; entries deliver interrupt messages to a local APIC.
  *
+ * Line ends (uam/wire.h): a local APIC's outputs "intr", "nmi", "smi" and "init" (to its
+ * processor's inputs of those names) and inputs "lint0" and "lint1" (its LINT pins); an
+ * I/O APIC's inputs "in0" .. "in23" (its pins).
+ *
  * Messages between them use uam_apic_msg_fn, so a board can put a chipset
  * model in between (SMI delivery, MSI).
  *

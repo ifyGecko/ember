@@ -12,6 +12,8 @@
  *
  * The interrupt line is RI | TI (the 8051's serial source, 4); taking it clears
  * neither, as on the chip.
+ *
+ * Line ends (uam/wire.h): output "irq", RI | TI.
  */
 #ifndef UAM_DEV_MCS51_SERIAL_H
 #define UAM_DEV_MCS51_SERIAL_H

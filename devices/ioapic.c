@@ -186,6 +186,7 @@ uam_device *uam_ioapic_create(uam_machine *m, const char *name, uint8_t id)
     if (!io)
         return NULL;
     io->id = id;
+    uam_line_ins(&io->dev.brick, "in", uam_ioapic_input, &io->dev, 0, UAM_IOAPIC_PINS);
     return &io->dev;
 }
 

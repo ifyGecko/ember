@@ -12,6 +12,8 @@
  *               a new period.
  *   0xC COUNT   ticks left in the current period (read-only; 0 when stopped)
  * The line is IF & IE. A one-shot timer clears EN when it expires.
+ *
+ * Line ends (uam/wire.h): output "irq", IF & IE.
  */
 #ifndef UAM_DEV_GPTIMER_H
 #define UAM_DEV_GPTIMER_H

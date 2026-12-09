@@ -7,6 +7,7 @@
  * Not implemented: special mask mode, special fully nested mode, poll mode
  * and buffered mode, which PC firmware does not use.
  */
+#include <stdio.h>
 #include <stdlib.h>
 
 #include "uam/dev/i8259.h"
@@ -315,6 +316,14 @@ uam_device *uam_i8259_create(uam_machine *m, const char *name)
     uam_device_init(&p->slave_view, &slave_ops, uam_brick_name(&p->dev.brick));
     uam_device_init(&p->elcr_view, &elcr_ops, uam_brick_name(&p->dev.brick));
     uam_signal_init(&p->intr);
+    uam_line_out(&p->dev.brick, "intr", &p->intr);
+    /* in0 .. in15 but in2, which the slave's INTR drives inside the pair */
+    for (unsigned i = 0; i < 16; i++) {
+        char nm[8];
+        snprintf(nm, sizeof(nm), "in%u", i);
+        if (i != 2)
+            uam_line_in(&p->dev.brick, nm, uam_i8259_input, &p->dev, i);
+    }
     p->c[0].lowest = p->c[1].lowest = 7;
     return &p->dev;
 }

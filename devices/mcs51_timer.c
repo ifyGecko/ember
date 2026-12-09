@@ -267,8 +267,12 @@ uam_device *uam_mcs51_timer_create(uam_machine *m, const char *name)
     if (!t)
         return NULL;
     uam_timer_init(&t->t, fired, t);
-    for (unsigned k = 0; k < 4; k++)
+    static const char *const irq_names[4] = { "ie0", "tf0", "ie1", "tf1" };
+    for (unsigned k = 0; k < 4; k++) {
         uam_signal_init(&t->irq[k]);
+        uam_line_out(&t->dev.brick, irq_names[k], &t->irq[k]);
+    }
+    uam_line_ins(&t->dev.brick, "int", uam_mcs51_timer_int_pin, &t->dev, 0, 2);
     t->pin[0] = t->pin[1] = 1;
     return &t->dev;
 }

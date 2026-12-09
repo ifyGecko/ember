@@ -650,6 +650,11 @@ uam_device *uam_lapic_create(uam_machine *m, const char *name, uint64_t bus_hz,
     uam_signal_init(&a->nmi);
     uam_signal_init(&a->smi);
     uam_signal_init(&a->init);
+    uam_line_out(&a->dev.brick, "intr", &a->intr);
+    uam_line_out(&a->dev.brick, "nmi", &a->nmi);
+    uam_line_out(&a->dev.brick, "smi", &a->smi);
+    uam_line_out(&a->dev.brick, "init", &a->init);
+    uam_line_ins(&a->dev.brick, "lint", uam_lapic_lint, &a->dev, 0, 2);
     uam_timer_init(&a->timer, timer_fired, a);
     uam_device_init(&a->x2apic_msrs, &x2apic_msrs_ops, uam_brick_name(&a->dev.brick));
     uam_device_init(&a->deadline_msr, &deadline_ops, uam_brick_name(&a->dev.brick));

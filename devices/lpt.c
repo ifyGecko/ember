@@ -89,6 +89,7 @@ uam_device *uam_lpt_create(uam_machine *m, const char *name, uam_chardev *out)
     if (!p)
         return NULL;
     uam_signal_init(&p->irq);
+    uam_line_out(&p->dev.brick, "irq", &p->irq);
     p->out = out;
     return &p->dev;
 }

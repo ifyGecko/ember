@@ -73,6 +73,8 @@ uam_device *uam_pc_sysctl_create(uam_machine *m, const char *name)
         return NULL;
     uam_signal_init(&s->reset);
     uam_signal_init(&s->a20);
+    uam_line_out(&s->dev.brick, "reset", &s->reset);
+    uam_line_out(&s->dev.brick, "a20", &s->a20);
     return &s->dev;
 }
 
@@ -124,6 +126,8 @@ uam_device *uam_a20_gate_create(uam_machine *m, const char *name)
         return NULL;
     uam_signal_init(&g->a20m);
     g->a20m.level = 1;   /* no input enables A20 yet */
+    uam_line_out(&g->dev.brick, "a20m", &g->a20m);
+    uam_line_ins(&g->dev.brick, "in", uam_a20_gate_input, &g->dev, 0, 8);
     return &g->dev;
 }
 
@@ -434,6 +438,7 @@ uam_device *uam_smi_port_create(uam_machine *m, const char *name)
     if (!p)
         return NULL;
     uam_signal_init(&p->line);
+    uam_line_out(&p->dev.brick, "smi", &p->line);
     return &p->dev;
 }
 

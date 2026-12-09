@@ -587,8 +587,21 @@ uam_device *uam_gic_create(uam_machine *m, const char *name, unsigned n_irqs, un
     g->prio = prio;
     g->targets = targets;
     g->owner = owner;
-    for (unsigned c = 0; c < n_cpus; c++)
+    char nm[24];
+    for (unsigned c = 0; c < n_cpus; c++) {
         uam_signal_init(&g->c[c].irq);
+        snprintf(nm, sizeof(nm), "irq%u", c);
+        uam_line_out(&g->dist.brick, nm, &g->c[c].irq);
+    }
+    for (unsigned c = 0; c < n_cpus; c++)
+        for (unsigned id = 16; id < 32; id++) {
+            snprintf(nm, sizeof(nm), "ppi%u.%u", c, id);
+            uam_line_in(&g->dist.brick, nm, uam_gic_ppi_input, &g->dist, 32 * c + id);
+        }
+    for (unsigned id = 32; id < n_irqs; id++) {
+        snprintf(nm, sizeof(nm), "in%u", id);
+        uam_line_in(&g->dist.brick, nm, uam_gic_input, &g->dist, id);
+    }
     /* The CPU interface, placed next. */
     char cpu_name[80];
     snprintf(cpu_name, sizeof(cpu_name), "%s-cpu", uam_brick_name(&g->dist.brick));

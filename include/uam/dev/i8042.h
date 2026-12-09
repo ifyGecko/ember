@@ -18,6 +18,10 @@
  *
  * The host types through uam_i8042_key (set-2 scan codes) or
  * uam_i8042_type (ASCII text).
+ *
+ * Line ends (uam/wire.h): outputs "kbd" (the keyboard's interrupt, PC: IRQ 1), "aux"
+ * (the mouse's, PC: IRQ 12), "reset" (pulsed for a system reset) and "a20" (output port
+ * bit 1, the A20 gate: high = on).
  */
 #ifndef UAM_DEV_I8042_H
 #define UAM_DEV_I8042_H

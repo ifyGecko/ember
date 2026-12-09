@@ -6,6 +6,8 @@
  * receive and one transmit split virtqueue, no offloads, no mergeable receive
  * buffers. The rings and frame buffers are reached by DMA on the address space. Frames go to
  * and from a uam_netdev; its link state is the device's link status.
+ *
+ * Line ends (uam/wire.h): output "irq", high while the interrupt status register is not zero.
  */
 #ifndef UAM_DEV_VIRTIO_NET_H
 #define UAM_DEV_VIRTIO_NET_H

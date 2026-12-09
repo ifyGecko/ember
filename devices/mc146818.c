@@ -403,6 +403,7 @@ uam_device *uam_mc146818_create(uam_machine *m, const char *name, uint64_t epoch
     uam_device_init(&r->bank1, &bank1_ops, uam_brick_name(&r->dev.brick));
     r->epoch = epoch;
     uam_signal_init(&r->irq);
+    uam_line_out(&r->dev.brick, "irq", &r->irq);
     uam_timer_init(&r->periodic, periodic_fired, r);
     uam_timer_init(&r->second, second_fired, r);
     r->ram[REG_A] = 0x26;          /* 32.768 kHz time base, 1024 Hz periodic rate */

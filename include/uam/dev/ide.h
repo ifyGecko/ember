@@ -23,6 +23,8 @@
  * the AHCI controller implements (devices/ata_core.c). Software reset
  * (device control SRST) and nIEN work; BSY is never seen (commands complete
  * immediately).
+ *
+ * Line ends (uam/wire.h): outputs "irq0" and "irq1", the INTRQ of channel 0 and 1.
  */
 #ifndef UAM_DEV_IDE_H
 #define UAM_DEV_IDE_H

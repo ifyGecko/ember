@@ -6,6 +6,7 @@
  * exact tick the comparison becomes true. All harts share mtime; each has its
  * own msip and mtimecmp.
  */
+#include <stdio.h>
 #include <stdlib.h>
 
 #include "uam/dev/clint.h"
@@ -219,6 +220,13 @@ uam_device *uam_clint_create(uam_machine *m, const char *name, unsigned n_harts)
         uam_signal_init(&h->mtip_line);
         uam_timer_init(&h->timer, timer_fired, h);
         h->mtimecmp = UINT64_MAX;
+    }
+    char nm[24];
+    for (unsigned i = 0; i < n_harts; i++) {
+        snprintf(nm, sizeof(nm), "msip%u", i);
+        uam_line_out(&c->dev.brick, nm, &c->hart[i].msip_line);
+        snprintf(nm, sizeof(nm), "mtip%u", i);
+        uam_line_out(&c->dev.brick, nm, &c->hart[i].mtip_line);
     }
     return &c->dev;
 }

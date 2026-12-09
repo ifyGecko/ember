@@ -15,6 +15,10 @@
  *   0x204         ICR2
  *   0x208         ICR1
  *   0x20C         ICR0
+ *
+ * Line ends (uam/wire.h): outputs "int0" .. "int3", the requests for interrupt
+ * levels 0 .. 3 (to the processor's INT0 .. INT3); inputs "in0" .. "in<32 * n_groups - 1>",
+ * request line l of group g being "in<g*32 + l>".
  */
 #ifndef UAM_DEV_AVR32_INTC_H
 #define UAM_DEV_AVR32_INTC_H

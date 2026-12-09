@@ -17,6 +17,8 @@
  * VERSION, CONFIGURE, LOCK, DUMPREG, PERPENDICULAR MODE; anything else is an
  * invalid command (ST0 0x80). Media geometry comes from the image size (160 KB
  * to 2.88 MB formats); seeks and rotation take no time.
+ *
+ * Line ends (uam/wire.h): output "irq", the controller's INT.
  */
 #ifndef UAM_DEV_FDC_H
 #define UAM_DEV_FDC_H
