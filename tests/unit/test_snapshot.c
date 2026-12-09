@@ -374,7 +374,7 @@ static uam_machine *build_ready(uam_machine *m, bool jit)
     c->isa->sysreg_write(c, CP0(11, 0), 700);              /* Compare */
     uam_timer_arm(uam_machine_sched(m), &t->timer, 333);
     if (jit)
-        uam_exec_enable_jit(uam_machine_exec(m, 0));
+        uam_machine_set_jit(m, true);
     return m;
 }
 
@@ -521,7 +521,7 @@ static uam_machine *build_smp(bool jit)
     uam_machine_set_quantum(m, 97);
     tm_seal_at(m, 0x80000000u);
     if (jit)
-        uam_exec_enable_jit(uam_machine_exec(m, 0));
+        uam_machine_set_jit(m, true);
     return m;
 }
 

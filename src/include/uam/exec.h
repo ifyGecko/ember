@@ -454,8 +454,9 @@ bool            uam_exec_instrumented(const uam_exec *x);
  * is not running). */
 void            uam_exec_flush(uam_exec *x);
 
-/* Enable the native JIT backend. Returns false (and stays on the interpreter) if code
- * generation is unavailable on this host. Call after uam_exec_init, before running. */
-bool            uam_exec_enable_jit(uam_exec *x);
+/* Run x's processor on the native JIT backend (on) or the interpreter (off). Returns
+ * whether the JIT is on: false (and the interpreter stays) when code generation is
+ * unavailable on this host. Call after uam_exec_init, before running. */
+bool            uam_exec_set_jit(uam_exec *x, bool on);
 
 #endif /* UAM_EXEC_H */

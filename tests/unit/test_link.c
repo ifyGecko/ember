@@ -863,7 +863,7 @@ static void pnode_build(pnode *pn, uam_world *w, const char *name, bool first, i
     memcpy(uam_bus_region(uam_machine_bus(pn->m), "ram")->host + 0x1000, prog, sizeof(prog));
     uam_machine_set_reset_pc(pn->m, 0x1000);   /* sealing resets it there */
     if (jit)
-        CHECK(uam_exec_enable_jit(uam_machine_exec(pn->m, 0)), "jit available");
+        CHECK(uam_machine_set_jit(pn->m, true), "jit available");
     pn->dev->port = uam_machine_add_link_port(pn->m, "p0", "wire", latency);
     CHECK(pn->dev->port != NULL, "a link port");
     uam_link_port_set_frontend(pn->dev->port, ping_can, ping_rx, NULL, pn->dev);

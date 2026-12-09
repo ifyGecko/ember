@@ -255,7 +255,7 @@ static void two_spaces(mode md)
     CHECK(uam_hart_cpu(h1)->bus == uam_space_bus(b) && uam_hart_cpu(h0)->bus == uam_space_bus(a),
           "%s: each processor bound to its space's bus", mn);
     if (md == JIT) {
-        CHECK(uam_hart_enable_jit(h0) && uam_hart_enable_jit(h1), "jit on");
+        CHECK(uam_hart_set_jit(h0, true) && uam_hart_set_jit(h1, true), "jit on");
     }
     uam_machine_set_quantum(m, 64);
     uam_machine_run(m, 400000);
@@ -315,8 +315,8 @@ static uam_machine *build2(const char *bname, const char *rname, bool own)
     }
     /* Under the JIT the stores take the inline path: what a restore undoes is what the
      * dirty tracking of each space saw. */
-    uam_hart_enable_jit(uam_machine_hart(m, 0));
-    uam_hart_enable_jit(uam_machine_hart(m, 1));
+    uam_hart_set_jit(uam_machine_hart(m, 0), true);
+    uam_hart_set_jit(uam_machine_hart(m, 1), true);
     return m;
 }
 

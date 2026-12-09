@@ -187,7 +187,7 @@ static uam_machine *machine(plat *p, bool jit)
     CHECK(uam_bus_map_ram(uam_machine_bus(m), "rom", ROM, 0x10000) == UAM_OK, "map the reset vector");
     CHECK(uam_bus_map_ram(uam_machine_bus(m), "ports", UAM_X86_PIO_BASE, UAM_X86_PIO_SIZE) == UAM_OK, "map ports");
     if (jit)
-        CHECK(uam_exec_enable_jit(uam_machine_exec(m, 0)), "JIT");
+        CHECK(uam_machine_set_jit(m, true), "JIT");
     if (p) {
         memset(p, 0, sizeof(*p));
         p->vector = -1;

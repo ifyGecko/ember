@@ -349,6 +349,13 @@ unsigned   uam_machine_ncpus(const uam_machine *m);
  * NULL beyond the last. */
 uam_cpu   *uam_machine_cpu(uam_machine *m, unsigned i);
 void       uam_machine_set_quantum(uam_machine *m, uint32_t insns);
+/* How every hart runs: uam_hart_set_jit, _chain, _optimize, _verify, _max_block on each
+ * (hart.h). set_jit returns whether every hart has the JIT on. */
+bool       uam_machine_set_jit(uam_machine *m, bool on);
+void       uam_machine_set_chain(uam_machine *m, bool on);
+void       uam_machine_set_optimize(uam_machine *m, bool on);
+void       uam_machine_set_verify(uam_machine *m, bool on);
+void       uam_machine_set_max_block(uam_machine *m, uint32_t n);
 /*
  * Observers on every processor: each processor's executor gets the same PC
  * hook, exception or interrupt observer, or IR pass, and callbacks receive the

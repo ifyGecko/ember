@@ -118,7 +118,7 @@ static uam_machine *build(bool jit, unsigned more_cpus)
     tm_seal_at(m, 0);
     if (jit)
         for (unsigned i = 0; i < uam_machine_ncpus(m); i++)
-            CHECK(uam_exec_enable_jit(uam_machine_exec(m, i)), "jit available");
+            CHECK(uam_hart_set_jit(uam_machine_hart(m, i), true), "jit available");
     return m;
 }
 
@@ -727,7 +727,7 @@ static void test_mips_be(bool jit)
     uam_cpu *c = uam_machine_cpu(m, 0);
     c->isa->sysreg_write(c, 12 * 8 + 0, 0);   /* Status.ERL off: kuseg goes through the TLB */
     if (jit)
-        CHECK(uam_exec_enable_jit(uam_machine_exec(m, 0)), "jit available");
+        CHECK(uam_machine_set_jit(m, true), "jit available");
     uam_rules *rs = rules_new(m);
     FILE *out = tmpfile();
     uam_rules_set_log(rs, out);

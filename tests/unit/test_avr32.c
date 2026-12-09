@@ -213,7 +213,7 @@ static uam_machine *machine(const uam_avr32_config *cfg, bool jit)
     CHECK(uam_avr32_configure(uam_machine_hart(m, 0), cfg) == UAM_OK, "%s: configure", cfg->name);
     CHECK(uam_bus_map_ram(uam_machine_bus(m), "ram", 0, RAM_SIZE) == UAM_OK, "map RAM");
     if (jit)
-        CHECK(uam_exec_enable_jit(uam_machine_exec(m, 0)), "JIT");
+        CHECK(uam_machine_set_jit(m, true), "JIT");
     uam_brick *intc = tm_receiver(m, "intc", NULL, NULL, 0);   /* answers the autovector */
     uam_port_offer_irq_ack(intc, "autovector", &autovector_ops, NULL);
     CHECK(uam_port_join_named(m, "hart0:autovector", "intc:autovector") == UAM_OK, "join");

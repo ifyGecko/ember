@@ -173,11 +173,13 @@ void uam_exec_flush(uam_exec *x)
         uam_tcache_reap(&x->tc);   /* no block of x is running */
 }
 
-bool uam_exec_enable_jit(uam_exec *x)
+bool uam_exec_set_jit(uam_exec *x, bool on)
 {
-    if (!x->jit)
+    if (on == x->use_jit)
+        return on;
+    if (on && !x->jit)
         x->jit = uam_jit_create(x);
-    x->use_jit = x->jit != NULL;
+    x->use_jit = on && x->jit != NULL;
     if (x->use_jit) {
         uam_cpu_dtlb_flush(x->cpu);
         x->seen_dgen = x->cpu->bus->direct_gen;
@@ -1349,29 +1351,6 @@ bool uam_exec_instrumented(const uam_exec *x)
         || x->cpu->obs.live || x->hist || x->cov_pass || x->cmp_pass || x->frame_pass;
 }
 
-/* The settings processor 0's executor (x) keeps the others' in line with. */
-static void copy_settings(uam_exec *e, const uam_exec *x)
-{
-    e->max_block_insns = x->max_block_insns;
-    e->verify = x->verify;
-    e->optimize = x->optimize;
-    e->chain = x->chain;
-    e->trace = x->trace;
-    e->trace_out = x->trace_out;
-    e->trace_lo = x->trace_lo;
-    e->trace_hi = x->trace_hi;
-    e->trace_after = x->trace_after;
-    if (x->use_jit && !e->use_jit)
-        uam_exec_enable_jit(e);
-}
-
-/* Bring the other processors' executors in line with processor 0's. */
-static void sync_settings(uam_run *r)
-{
-    for (uint32_t i = 1; i < r->n_harts; i++)
-        copy_settings(r->harts[i], r->harts[0]);
-}
-
 static uam_stop_reason run_smp(uam_run *x, uint64_t max_insns)
 {
     const uint64_t tlimit = time_limit(x);
@@ -1379,7 +1358,6 @@ static uam_stop_reason run_smp(uam_run *x, uint64_t max_insns)
     const uint32_t q = x->quantum ? x->quantum : 4096;
     uam_sched *s = x->sched;
     uam_stop_reason why = UAM_STOP_NONE;
-    sync_settings(x);
 
     while (why == UAM_STOP_NONE) {
         /* The rest of the round, from where the last run left it. */

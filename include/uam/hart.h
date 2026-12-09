@@ -217,20 +217,21 @@ uam_status     uam_hart_add_pc_hook(uam_hart *h, uint64_t pc, uam_pc_hook_fn fn,
 bool           uam_hart_remove_pc_hook(uam_hart *h, uint64_t pc, uam_pc_hook_fn fn, void *ctx);
 
 /*
- * How the hart runs. Each hart has its own settings; a run of a machine of several
- * harts brings the others' in line with its first hart's.
- *   jit:          compile blocks to native code; false (and the interpreter stays) where
- *                 code generation is unavailable on this host. Before running.
+ * How the hart runs: its own settings, which nothing copies from another hart (the
+ * uam_machine_set_ calls of these names set every hart).
+ *   jit:          compile blocks to native code (default off: the interpreter); returns
+ *                 whether the JIT is on, false where code generation is unavailable on
+ *                 this host. Before running.
  *   chain:        native code jumps straight from block to block (default on)
  *   optimize:     the IR optimizer on every new block (default on)
  *   verify:       the IR verifier on every new block (default on)
  *   max_block:    the most guest instructions in one block (0 keeps the default)
  */
-bool           uam_hart_enable_jit(uam_hart *h);
+bool           uam_hart_set_jit(uam_hart *h, bool on);
 void           uam_hart_set_chain(uam_hart *h, bool on);
 void           uam_hart_set_optimize(uam_hart *h, bool on);
 void           uam_hart_set_verify(uam_hart *h, bool on);
-void           uam_hart_set_max_block_insns(uam_hart *h, uint32_t n);
+void           uam_hart_set_max_block(uam_hart *h, uint32_t n);
 /*
  * Traces (enum uam_trace_flag), written to the trace output (stderr by default): the blocks
  * the hart runs (only pcs in [lo, hi), hi = 0: all, and only once its icount reaches

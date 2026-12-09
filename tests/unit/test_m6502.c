@@ -129,7 +129,7 @@ static uam_machine *machine(const uam_m6502_config *cfg, bool jit)
     wr(m, NMI_H, h, sizeof(h));
     wr(m, IRQ_H, h, sizeof(h));
     if (jit)
-        CHECK(uam_exec_enable_jit(uam_machine_exec(m, 0)), "JIT");
+        CHECK(uam_machine_set_jit(m, true), "JIT");
     tm_seal_at(m, 0);
     return m;
 }

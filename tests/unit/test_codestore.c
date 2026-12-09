@@ -154,8 +154,8 @@ static outcome scenario(mode md)
     put_prog(ram->host + CODE);
     tm_seal_at(m, CODE);
     if (md != INTERP) {
-        CHECK(uam_exec_enable_jit(uam_machine_exec(m, 0)), "jit available");
-        uam_machine_exec(m, 0)->chain = md == JIT;
+        CHECK(uam_machine_set_jit(m, true), "jit available");
+        uam_machine_set_chain(m, md == JIT);
     }
 
     run(m, 300000, md);

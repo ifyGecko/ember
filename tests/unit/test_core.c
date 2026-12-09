@@ -581,7 +581,7 @@ static uam_machine *guard_program(bool jit)
 {
     uam_machine *m = mips_machine();
     if (jit)
-        CHECK(uam_exec_enable_jit(uam_machine_exec(m, 0)), "jit available");
+        CHECK(uam_machine_set_jit(m, true), "jit available");
     put32(m, 0x00, 0x3C088000u);   /* lui t0, 0x8000 */
     put32(m, 0x04, 0x8D091000u);   /* lw  t1, 0x1000(t0) */
     put32(m, 0x08, 0xAD091004u);   /* sw  t1, 0x1004(t0) */

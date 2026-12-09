@@ -137,7 +137,7 @@ bool uam_hart_remove_pc_hook(uam_hart *h, uint64_t pc, uam_pc_hook_fn fn, void *
     return uam_exec_remove_pc_hook(h->exec, pc, fn, ctx);
 }
 
-bool uam_hart_enable_jit(uam_hart *h)                       { return uam_exec_enable_jit(h->exec); }
+bool uam_hart_set_jit(uam_hart *h, bool on)                 { return uam_exec_set_jit(h->exec, on); }
 void uam_hart_set_chain(uam_hart *h, bool on)               { h->exec->chain = on; }
 void uam_hart_set_optimize(uam_hart *h, bool on)            { h->exec->optimize = on; }
 void uam_hart_set_verify(uam_hart *h, bool on)              { h->exec->verify = on; }
@@ -146,7 +146,7 @@ unsigned uam_hart_trace(const uam_hart *h)                  { return h->exec->tr
 void uam_hart_set_trace_out(uam_hart *h, FILE *out)         { h->exec->trace_out = out; }
 FILE *uam_hart_trace_out(const uam_hart *h)                 { return h->exec->trace_out; }
 
-void uam_hart_set_max_block_insns(uam_hart *h, uint32_t n)
+void uam_hart_set_max_block(uam_hart *h, uint32_t n)
 {
     if (n)
         h->exec->max_block_insns = n;

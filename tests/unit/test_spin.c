@@ -261,8 +261,8 @@ static flagdev *build(uam_machine **out, guest g, mode md)
     }
     uam_timer_arm(uam_machine_sched(m), &f->timer, PERIOD);
     if (md >= JIT_NOSKIP) {
-        CHECK(uam_exec_enable_jit(uam_machine_exec(m, 0)), "jit available");
-        uam_machine_exec(m, 0)->chain = md != JIT_NOCHAIN;
+        CHECK(uam_machine_set_jit(m, true), "jit available");
+        uam_machine_set_chain(m, md != JIT_NOCHAIN);
     }
     return f;
 }

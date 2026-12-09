@@ -189,7 +189,7 @@ static uam_machine *machine_open(bool jit)
     uam_machine_set_board_name(m, "test-riscv");
     CHECK(uam_bus_map_ram(uam_machine_bus(m), "ram", RAM, RAM_SIZE) == UAM_OK, "map RAM");
     if (jit)
-        CHECK(uam_exec_enable_jit(uam_machine_exec(m, 0)), "JIT");
+        CHECK(uam_machine_set_jit(m, true), "JIT");
     uam_machine_set_reset_pc(m, CODE);
     return m;
 }
@@ -640,7 +640,7 @@ static void dev_wr(uam_device *d, uint64_t off, unsigned size, uint64_t v) { uam
 static void mret_run(int mode, uint32_t *count, uint32_t *entries, uint64_t *icount)
 {
     uam_machine *m = machine_open(mode != 0);
-    uam_machine_exec(m, 0)->chain = mode == 2;
+    uam_machine_set_chain(m, mode == 2);
     uam_cpu *c = uam_machine_cpu(m, 0);
     add_clint(m, 1);
     const uint32_t w[] = {

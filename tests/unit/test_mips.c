@@ -207,7 +207,7 @@ static uam_machine *machine_bare(const uam_isa *isa, const uam_mips_config *cfg,
     CHECK(uam_bus_map_ram(uam_machine_bus(m), "ram", 0, 0x100000) == UAM_OK, "map RAM");
     CHECK(uam_bus_map_ram(uam_machine_bus(m), "boot", 0x1FC00000u, 0x10000) == UAM_OK, "map boot RAM");
     if (jit)
-        CHECK(uam_exec_enable_jit(uam_machine_exec(m, 0)), "JIT");
+        CHECK(uam_machine_set_jit(m, true), "JIT");
     tm_seal_at(m, CODE);
     return m;
 }
@@ -778,7 +778,7 @@ static void eret_run(int mode, uint32_t *rounds, uint32_t *entries, uint64_t *ic
 {
     enum { S0 = 16, S1 = 17 };
     uam_machine *m = machine(&uam_isa_mips32le, NULL, mode != 0);
-    uam_machine_exec(m, 0)->chain = mode == 2;
+    uam_machine_set_chain(m, mode == 2);
     PROG(m, CODE, ADDIU(S0, S0, 1), I(0x0C, S0, T0, 0x3FF) /* andi */, BNE(T0, 0, -3), NOP,
          MTC0(T1, 13, 0) /* every 1024 rounds: raise it */, BEQ(0, 0, -6), NOP);
     PROG(m, GENERAL, ADDIU(S1, S1, 1), MTC0(0, 13, 0) /* lower it */, I(0x0C, S1, T2, 1),

@@ -166,8 +166,8 @@ static uam_machine *machine_for(const prog *p, backend bk)
     }
     tm_seal_at(m, p->base);
     if (bk != BK_INTERP)
-        CHECK(uam_exec_enable_jit(uam_machine_exec(m, 0)), "jit");
-    uam_machine_exec(m, 0)->chain = bk == BK_JIT;
+        CHECK(uam_machine_set_jit(m, true), "jit");
+    uam_machine_set_chain(m, bk == BK_JIT);
     return m;
 }
 

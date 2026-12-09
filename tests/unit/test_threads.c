@@ -130,7 +130,7 @@ static void jit_on(uam_machine *m)
 {
     if (g_jit)
         for (unsigned i = 0; i < uam_machine_ncpus(m); i++)
-            uam_exec_enable_jit(uam_machine_exec(m, i));
+            uam_hart_set_jit(uam_machine_hart(m, i), true);
 }
 
 /* ---- Xtensa: the first lift in the process, on both threads -------------------------- */
@@ -466,7 +466,7 @@ int main(int argc, char **argv)
     pair("udp", udp_work);
     /* The parts that run guest code, again under the JIT (where the host has one). */
     uam_machine *probe = rv_machine(0);
-    g_jit = uam_exec_enable_jit(uam_machine_exec(probe, 0));
+    g_jit = uam_machine_set_jit(probe, true);
     tm_free(probe);
     if (g_jit) {
         pair("xtensa jit", xtensa_work);

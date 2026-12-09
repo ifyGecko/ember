@@ -652,8 +652,8 @@ static void run_prog(const prog *p, backend bk, const run_cfg *cfg, run_out *out
         put_word(m, p, p->phys + (p->site[3] - p->base), (uint32_t)p->illegal);
     tm_seal_at(m, p->base);
     if (bk != BK_INTERP)
-        CHECK(uam_exec_enable_jit(uam_machine_exec(m, 0)), "jit available");
-    uam_machine_exec(m, 0)->chain = bk == BK_JIT;
+        CHECK(uam_machine_set_jit(m, true), "jit available");
+    uam_machine_set_chain(m, bk == BK_JIT);
     CHECK(uam_exec_add_pc_hook(uam_machine_exec(m, 0), p->done, stop_hook, NULL) == UAM_OK, "hook");
 
     uam_cov_state cs = { .map = out->map, .mask = MAP_SIZE - 1, .skip_repeat = cfg->skip_repeat,
@@ -666,7 +666,7 @@ static void run_prog(const prog *p, backend bk, const run_cfg *cfg, run_out *out
             cs.touched = &touched;
     }
     if (cfg->block_insns)
-        uam_machine_exec(m, 0)->max_block_insns = cfg->block_insns;
+        uam_machine_set_max_block(m, cfg->block_insns);
     char err[128];
     switch (cfg->mode) {
     case COV_NONE:

@@ -2283,7 +2283,8 @@ static int run_main(int argc, char **argv, const ext_set *es)
     }
 
     if (trace_fp) {
-        uam_hart_set_trace_out(uam_machine_hart(m, 0), trace_fp);
+        for (unsigned i = 0; i < uam_machine_ncpus(m); i++)
+            uam_hart_set_trace_out(uam_machine_hart(m, i), trace_fp);
         uam_machine_set_guard_log(m, trace_fp);
         if (rules)
             uam_rules_set_log(rules, trace_fp);
@@ -2293,7 +2294,8 @@ static int run_main(int argc, char **argv, const ext_set *es)
         uam_world_free(w);
         goto out_host;
     }
-    uam_hart_set_trace(uam_machine_hart(m, 0), trace);
+    for (unsigned i = 0; i < uam_machine_ncpus(m); i++)
+        uam_hart_set_trace(uam_machine_hart(m, i), trace);
     /* --trace-after compares with the absolute instruction count, which a snapshot
      * restores; +N is relative to where this run starts. */
     uint64_t start_icount = uam_hart_icount(uam_machine_hart(m, 0));
@@ -2303,18 +2305,19 @@ static int run_main(int argc, char **argv, const ext_set *es)
         fprintf(stderr, "uam-run: --trace-after %llu is before the snapshot (icount %llu): tracing "
                 "starts at once; --trace-after +N counts from the snapshot\n",
                 (unsigned long long)trace_after, (unsigned long long)start_icount);
-    uam_hart_set_trace_range(uam_machine_hart(m, 0), trace_lo, trace_hi, trace_after);
+    for (unsigned i = 0; i < uam_machine_ncpus(m); i++)
+        uam_hart_set_trace_range(uam_machine_hart(m, i), trace_lo, trace_hi, trace_after);
     rt.after = (trace_after || trace_after_rel) ? trace_after : 0;
     rtrace_attach(&rt, m, console, uam_hart_trace_out(uam_machine_hart(m, 0)));
     if (rt.flags & RT_LINK)
         for (unsigned k = 0; k < n_link_nodes; k++)
             uam_link_node_set_tap(link_nodes[k], rtrace_link, &rt);
-    uam_hart_set_verify(uam_machine_hart(m, 0), verify);
-    uam_hart_set_optimize(uam_machine_hart(m, 0), optimize);
-    uam_hart_set_chain(uam_machine_hart(m, 0), chain);
-    if (use_jit && !uam_hart_enable_jit(uam_machine_hart(m, 0)))
+    uam_machine_set_verify(m, verify);
+    uam_machine_set_optimize(m, optimize);
+    uam_machine_set_chain(m, chain);
+    if (use_jit && !uam_machine_set_jit(m, true))
         fprintf(stderr, "uam-run: the JIT is unavailable on this host; using the interpreter\n");
-    uam_hart_set_max_block_insns(uam_machine_hart(m, 0), block_insns);   /* 0: the default */
+    uam_machine_set_max_block(m, block_insns);   /* 0: the default */
     log_hits = calloc(log_pcs.n ? log_pcs.n : 1, sizeof(*log_hits));
     bool hooks_ok = log_hits != NULL;
     for (unsigned i = 0; hooks_ok && i < log_pcs.n; i++) {

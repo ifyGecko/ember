@@ -224,7 +224,7 @@ static uam_machine *machine(const uam_isa *isa, const uam_xtensa_config *cfg, bo
     CHECK(uam_xtensa_configure(uam_machine_hart(m, 0), cfg) == UAM_OK, "%s: configure", cfg->name);
     CHECK(uam_bus_map_ram(uam_machine_bus(m), "ram", RAM, RAM_SIZE) == UAM_OK, "map RAM");
     if (jit)
-        CHECK(uam_exec_enable_jit(uam_machine_exec(m, 0)), "JIT");
+        CHECK(uam_machine_set_jit(m, true), "JIT");
     if (pre_seal)
         pre_seal(m);
     tm_seal_at(m, CODE);

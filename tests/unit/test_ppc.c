@@ -354,7 +354,7 @@ static void test_access_state(bool jit)
     uam_machine *m = ppc_machine(NULL, MSR_ME);
     pre_seal = NULL;
     if (jit)
-        CHECK(uam_exec_enable_jit(uam_machine_exec(m, 0)), "JIT");
+        CHECK(uam_machine_set_jit(m, true), "JIT");
     uam_cpu_reg_write(uam_machine_cpu(m, 0), 4 * 4, 32, 0xF0000000u);
     put32(m, 0x1000, 0x80640000u);   /* lwz r3,0(r4) */
     put32(m, 0x1004, B_SELF);
@@ -764,7 +764,7 @@ static void test_mode_switch(bool jit)
     uam_machine *m = tm_new(&uam_isa_ppc32);
     CHECK(m, "machine init");
     if (jit)
-        CHECK(uam_exec_enable_jit(uam_machine_exec(m, 0)), "JIT");
+        CHECK(uam_machine_set_jit(m, true), "JIT");
     CHECK(uam_bus_map_ram(uam_machine_bus(m), "ram", 0, 1 << 20) == UAM_OK, "map ram");
     for (uint32_t v = 0x100; v <= 0xD00; v += 0x100)
         put32(m, v, B_SELF);
@@ -849,7 +849,7 @@ static void test_booke_mode_switch(bool jit)
     uam_machine *m = tm_new(&uam_isa_ppc32);
     CHECK(m, "machine init");
     if (jit)
-        CHECK(uam_exec_enable_jit(uam_machine_exec(m, 0)), "JIT");
+        CHECK(uam_machine_set_jit(m, true), "JIT");
     CHECK(uam_bus_map_ram(uam_machine_bus(m), "ram", 0, 1 << 20) == UAM_OK, "map ram");
     CHECK(uam_ppc_configure(uam_machine_hart(m, 0), &uam_ppc_booke_ref) == UAM_OK, "configure");
     for (uint32_t v = 0x100; v <= 0x1000; v += 0x100)

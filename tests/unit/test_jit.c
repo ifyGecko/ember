@@ -276,10 +276,10 @@ static tickdev *build(uam_machine **out, mode md)
             snprintf(v, sizeof(v), "%u", SMALL_ARENA);
             setenv("UAM_JIT_ARENA", v, 1);
         }
-        CHECK(uam_exec_enable_jit(uam_machine_exec(m, 0)), "jit available");
+        CHECK(uam_machine_set_jit(m, true), "jit available");
         unsetenv("UAM_JIT_JTAB_BITS");
         unsetenv("UAM_JIT_ARENA");
-        uam_machine_exec(m, 0)->chain = md >= JIT_CHAIN;
+        uam_machine_set_chain(m, md >= JIT_CHAIN);
     }
     return t;
 }
@@ -532,8 +532,8 @@ static void test_store_to_new_code_page(void)
         put_prog(m, p & 0x1FFFFFFFu, prog, UAM_ARRAY_LEN(prog));
         tm_seal_at(m, p);
         if (md != INTERP)
-            CHECK(uam_exec_enable_jit(uam_machine_exec(m, 0)), "jit");
-        uam_machine_exec(m, 0)->chain = md == JIT_CHAIN;
+            CHECK(uam_machine_set_jit(m, true), "jit");
+        uam_machine_set_chain(m, md == JIT_CHAIN);
         uam_exec_add_pc_hook(uam_machine_exec(m, 0), p + 44, halt_hook, m);
         uam_machine_run(m, 1000);
         CHECK(gpr(m, T1) == 3, "%s: the rewritten instruction ran (t1 = %u)", mode_name[md],
@@ -578,8 +578,8 @@ static void test_async_stop(void)
         put_prog(m, 0, prog, UAM_ARRAY_LEN(prog));
         tm_seal_at(m, B);
         if (md != INTERP) {
-            CHECK(uam_exec_enable_jit(uam_machine_exec(m, 0)), "jit available");
-            uam_machine_exec(m, 0)->chain = md >= JIT_CHAIN;
+            CHECK(uam_machine_set_jit(m, true), "jit available");
+            uam_machine_set_chain(m, md >= JIT_CHAIN);
         }
         alarm_machine = m;
         alarms = 0;

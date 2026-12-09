@@ -202,7 +202,7 @@ static uam_machine *machine(const uam_isa *isa, bool jit)
     CHECK(uam_bus_map_ram(uam_machine_bus(m), "ram", 0, RAM_SIZE) == UAM_OK, "map RAM");
     CHECK(uam_bus_map_ram(uam_machine_bus(m), "hivec", HIVEC, 0x10000) == UAM_OK, "map the high vectors");
     if (jit)
-        CHECK(uam_exec_enable_jit(uam_machine_exec(m, 0)), "JIT");
+        CHECK(uam_machine_set_jit(m, true), "JIT");
     tm_seal_at(m, CODE);
     vectors(m, 0, false);
     vectors(m, HIVEC, false);
@@ -650,7 +650,7 @@ static uam_machine *it_machine(unsigned backend, bool z)
 {
     uam_machine *m = machine(&uam_isa_arm, backend != 0);
     if (backend == 2)
-        uam_machine_exec(m, 0)->chain = false;
+        uam_machine_set_chain(m, false);
     uam_machine_cpu(m, 0)->regfile[ARM_Z_OFF] = z;
     hook_m = m;
     return m;

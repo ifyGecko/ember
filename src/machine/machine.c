@@ -1109,6 +1109,38 @@ void uam_machine_remove_cpu_observer(uam_machine *m, int id)
     machine_remove(m, SUBS_CPU, id);
 }
 
+bool uam_machine_set_jit(uam_machine *m, bool on)
+{
+    bool all = true;
+    for (uint32_t i = 0; i < m->nharts; i++)
+        all &= uam_hart_set_jit(m->harts[i], on) == on;
+    return all && on;
+}
+
+void uam_machine_set_chain(uam_machine *m, bool on)
+{
+    for (uint32_t i = 0; i < m->nharts; i++)
+        uam_hart_set_chain(m->harts[i], on);
+}
+
+void uam_machine_set_optimize(uam_machine *m, bool on)
+{
+    for (uint32_t i = 0; i < m->nharts; i++)
+        uam_hart_set_optimize(m->harts[i], on);
+}
+
+void uam_machine_set_verify(uam_machine *m, bool on)
+{
+    for (uint32_t i = 0; i < m->nharts; i++)
+        uam_hart_set_verify(m->harts[i], on);
+}
+
+void uam_machine_set_max_block(uam_machine *m, uint32_t n)
+{
+    for (uint32_t i = 0; i < m->nharts; i++)
+        uam_hart_set_max_block(m->harts[i], n);
+}
+
 uam_status uam_machine_set_history(uam_machine *m, uint32_t n)
 {
     for (uint32_t i = 0; i < m->nharts; i++) {

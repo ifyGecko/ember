@@ -124,7 +124,7 @@ static void hart_init(hart *h, uam_bus *bus, bool jit)
     uam_run_init(&h->run, &h->sched);
     CHECK(uam_run_add(&h->run, &h->x) == UAM_OK, "run state");
     if (jit)
-        CHECK(uam_exec_enable_jit(&h->x), "JIT");
+        CHECK(uam_exec_set_jit(&h->x, true), "JIT");
     uam_isa_rv32.reset(&h->cpu, X);
 }
 
@@ -282,7 +282,7 @@ static uam_machine *build_open(ctl *c, const uam_isa *isa)
 static void build_ready(uam_machine *m, bool jit)
 {
     if (jit)
-        CHECK(uam_exec_enable_jit(uam_machine_exec(m, 0)), "JIT");
+        CHECK(uam_machine_set_jit(m, true), "JIT");
     setreg(uam_machine_cpu(m, 0), S0, DEV);
     setreg(uam_machine_cpu(m, 0), S1, DATA);
 }

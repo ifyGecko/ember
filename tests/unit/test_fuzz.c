@@ -306,8 +306,8 @@ static uam_machine *machine_ready(uam_machine *m, const target *t, backend bk)
 {
     tm_seal_at(m, t->base);
     if (bk != BK_INTERP)
-        CHECK(uam_exec_enable_jit(uam_machine_exec(m, 0)), "jit");
-    uam_machine_exec(m, 0)->chain = bk == BK_JIT;
+        CHECK(uam_machine_set_jit(m, true), "jit");
+    uam_machine_set_chain(m, bk == BK_JIT);
     return m;
 }
 
@@ -1831,8 +1831,8 @@ static void test_restore_tables(backend bk)
     }
     tm_seal_at(m, 0x1000);
     if (bk != BK_INTERP)
-        CHECK(uam_exec_enable_jit(uam_machine_exec(m, 0)), "jit");
-    uam_machine_exec(m, 0)->chain = bk == BK_JIT;
+        CHECK(uam_machine_set_jit(m, true), "jit");
+    uam_machine_set_chain(m, bk == BK_JIT);
     const uint64_t end_pc = 0x1000 + 4 * end;
     uam_fuzz_config cfg = { .begin_pc = 0x1000 + 4 * b, .end_pcs = &end_pc, .n_end_pcs = 1,
                             .iter_insns = 20000, .boot_insns = 100000, .crash_exc = UAM_FUZZ_EXC_ALL,

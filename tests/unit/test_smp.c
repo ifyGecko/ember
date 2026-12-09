@@ -70,8 +70,8 @@ static uam_machine *build(backend bk, uint32_t quantum)
     uam_machine_set_quantum(m, quantum);
     tm_seal_at(m, BASE);
     if (bk != INTERP)
-        CHECK(uam_exec_enable_jit(uam_machine_exec(m, 0)), "jit available");
-    uam_machine_exec(m, 0)->chain = bk != JIT_NOCHAIN;
+        CHECK(uam_machine_set_jit(m, true), "jit available");
+    uam_machine_set_chain(m, bk != JIT_NOCHAIN);
     return m;
 }
 
@@ -180,6 +180,59 @@ static void test_stop_on_hart1(backend bk)
     CHECK(uam_machine_cpu(m, 1)->pc == HART1_PC + 8, "%s: hart 1 stopped after its store "
           "(pc 0x%llx)", b, (unsigned long long)uam_machine_cpu(m, 1)->pc);
     tm_free(m);
+}
+
+/* ---- settings are each hart's ---------------------------------------------- */
+
+typedef struct outcome {
+    uint64_t pc[2], icount[2], regs[2];   /* regs: a hash of the register file */
+    uint32_t data[2];
+    uam_stop_reason why;
+} outcome;
+
+/* Run the program for 12000 instructions (past hart 1's first load fault) on a machine
+ * whose hart i is on the JIT when jit[i]. */
+static outcome run_mixed(const bool jit[2], uam_exec_stats st[2])
+{
+    uam_machine *m = build(INTERP, 300);
+    for (unsigned i = 0; i < 2; i++)
+        if (jit[i])
+            CHECK(uam_hart_set_jit(uam_machine_hart(m, i), true), "jit on hart %u", i);
+    outcome o;
+    memset(&o, 0, sizeof(o));   /* padding too: outcomes are compared whole */
+    o.why = uam_machine_run(m, 12000);
+    for (unsigned i = 0; i < 2; i++) {
+        o.pc[i] = uam_machine_cpu(m, i)->pc;
+        o.icount[i] = uam_machine_cpu(m, i)->icount;
+        const uam_cpu *cpu = uam_machine_cpu(m, i);
+        o.regs[i] = 1469598103934665603ull;
+        for (size_t k = 0; k < cpu->regfile_size; k++)
+            o.regs[i] = (o.regs[i] ^ ((const uint8_t *)cpu->regfile)[k]) * 1099511628211ull;
+        uint64_t v = 0;
+        uam_space_read(uam_machine_space(m), 0x10000 + 4 * i, 4, 0, &v);
+        o.data[i] = (uint32_t)v;
+        uam_hart_get_stats(uam_machine_hart(m, i), &st[i]);
+    }
+    tm_free(m);
+    return o;
+}
+
+/* One hart on the JIT and one interpreted run as both interpreted do: each hart runs
+ * the way it was set, and nothing brings one in line with the other. */
+static void test_settings_per_hart(void)
+{
+    uam_exec_stats st[2];
+    const outcome ref = run_mixed((const bool[2]){ false, false }, st);
+    CHECK(ref.why == UAM_STOP_INSN_LIMIT, "reference run (%s)", uam_stop_reason_str(ref.why));
+    for (unsigned j = 0; j < 2; j++) {
+        bool jit[2] = { j == 0, j == 1 };
+        const outcome o = run_mixed(jit, st);
+        CHECK(!memcmp(&o, &ref, sizeof(o)), "hart %u on the JIT, the other interpreted: the "
+              "same pcs, counts, registers and memory", j);
+        CHECK(st[j].blocks_native > 0 && st[!j].blocks_native == 0,
+              "hart %u ran native code, the other none (%llu, %llu)", j,
+              (unsigned long long)st[j].blocks_native, (unsigned long long)st[!j].blocks_native);
+    }
 }
 
 /* ---- coverage ------------------------------------------------------------ */
@@ -302,6 +355,7 @@ int main(void)
     }
     for (int bk = INTERP; bk <= JIT_NOCHAIN; bk++)
         test_stop_on_hart1((backend)bk);
+    test_settings_per_hart();
     test_coverage();
     printf("test_smp: %d/%d checks passed\n", n_checks - n_failed, n_checks);
     return n_failed ? 1 : 0;

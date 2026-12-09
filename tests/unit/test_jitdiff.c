@@ -223,7 +223,7 @@ static void setup(void)
     cpu.bus = &bus;
     cpu.isa = &test_isa;
     uam_sched_init(&sched, &cpu.icount);
-    if (uam_exec_init(&ex, &cpu, &sched) != UAM_OK || !uam_exec_enable_jit(&ex)) {
+    if (uam_exec_init(&ex, &cpu, &sched) != UAM_OK || !uam_exec_set_jit(&ex, true)) {
         fprintf(stderr, "test_jitdiff: no JIT on this host\n");
         exit(0);
     }
