@@ -225,6 +225,52 @@ static void test_defaults(void)
     uam_world_free(w);
 }
 
+/* ---- the runner ------------------------------------------------------------------------------ */
+
+/* The world's runner is a brick of the world: listed by uam_world_next, in no machine's list,
+ * made by sealing where none was placed; a second one is refused. */
+static void test_runner(void)
+{
+    uam_world *w = uam_world_new();
+    uam_machine *m = uam_machine_new(w, "main");
+    CHECK(uam_machine_add_hart(m, "hart0", &uam_isa_rv32), "a hart");
+    CHECK(!uam_world_runner(w) && !uam_world_next(w, NULL), "no runner before sealing");
+    CHECK(uam_world_seal(w) == UAM_OK, "sealed");
+    uam_brick *r = uam_world_runner(w);
+    CHECK(r && uam_brick_kind(r) == UAM_KIND_RUNNER && !strcmp(uam_brick_type_name(r), "turn-runner")
+          && !strcmp(uam_brick_name(r), "runner") && !uam_brick_machine(r),
+          "sealing made the turn runner, of no machine");
+    CHECK(uam_world_next(w, NULL) == r && !uam_world_next(w, r), "the world lists it, alone");
+    bool in_machine = false;
+    for (uam_brick *b = uam_machine_next(m, NULL); b; b = uam_machine_next(m, b))
+        in_machine |= uam_brick_kind(b) == UAM_KIND_RUNNER;
+    CHECK(!in_machine && !uam_machine_find(m, "runner"), "in no machine's list");
+    log_capture();
+    uam_brick *late = uam_world_add_turn_runner(w, "late");
+    const char *log = log_release();
+    CHECK(!late && strstr(log, "\"runner\""), "a runner placed after sealing is refused: %s", log);
+    CHECK(uam_machine_run(m, 10) != UAM_STOP_ERROR, "it runs the machine");
+    uam_world_free(w);
+
+    /* Placed by the caller: sealing keeps it; a second one is refused, naming both. */
+    w = uam_world_new();
+    m = uam_machine_new(w, "main");
+    CHECK(uam_machine_add_hart(m, "hart0", &uam_isa_rv32), "a hart");
+    r = uam_world_add_turn_runner(w, "turns");
+    CHECK(r && uam_world_runner(w) == r && uam_world_next(w, NULL) == r, "placed and listed");
+    log_capture();
+    uam_brick *second = uam_world_add_turn_runner(w, "again");
+    log = log_release();
+    CHECK(!second && strstr(log, "\"again\"") && strstr(log, "\"turns\""),
+          "a second runner is refused, naming both: %s", log);
+    log_capture();
+    CHECK(!uam_world_add_turn_runner(w, "No/Name"), "a name that is not one is refused");
+    log_release();
+    CHECK(uam_world_seal(w) == UAM_OK && uam_world_runner(w) == r
+          && !strcmp(uam_brick_name(uam_world_runner(w)), "turns"), "sealing keeps the one placed");
+    uam_world_free(w);
+}
+
 /* ---- devices created in their machine -------------------------------------------------------- */
 
 typedef struct probe {
@@ -496,6 +542,7 @@ int main(void)
     test_machines();
     test_harts();
     test_defaults();
+    test_runner();
     test_devices();
     test_free_with_timers();
     test_board();

@@ -1,6 +1,6 @@
 /*
  * world_link.c - Links between the machines of a world (world.h): each machine's node,
- * bound to its machine, the world's hub, and running the machines in turn.
+ * bound to its machine, and the world's hub. The runner runs them in turn (turn_runner.c).
  */
 #include <stdio.h>
 #include <stdlib.h>
@@ -157,10 +157,9 @@ uam_status uam_world_relink(uam_world *w)
 {
     if (w->phase != UAM_SEAL_FIXED)
         return UAM_ERR_INVALID;
+    uam_world_turns_reset(w);   /* the turns start afresh */
     for (unsigned i = 0; i < w->n; i++) {
         uam_machine *m = w->machines[i];
-        m->turn_done = m->turn_parked = false;     /* the turns start afresh */
-        m->turn_reason = UAM_STOP_NONE;
         if (!m->link_node || uam_link_node_connected(m->link_node))
             continue;
         uam_status st = uam_link_hub_attach(w->hub, m->link_node);
@@ -168,94 +167,4 @@ uam_status uam_world_relink(uam_world *w)
             return st;
     }
     return UAM_OK;
-}
-
-/* ---- running the machines in turn ---------------------------------------------------- */
-
-void uam_world_set_slice(uam_world *w, uint64_t insns) { w->slice = insns; }
-
-uam_stop_reason uam_world_reason(const uam_world *w, unsigned i)
-{
-    return i < w->n && w->machines[i]->turn_done ? w->machines[i]->turn_reason : UAM_STOP_NONE;
-}
-
-bool uam_world_run(uam_world *w, uint64_t until_time)
-{
-    for (unsigned i = 0; i < w->n; i++) {
-        if (w->phase != UAM_SEAL_FIXED || !w->machines[i]->link_node) {
-            uam_log(UAM_LOG_ERROR, "link", "running a world: machine %s %s",
-                    uam_machine_name(w->machines[i]), w->phase == UAM_SEAL_FIXED
-                    ? "has no link port (a machine alone runs with uam_machine_run)"
-                    : "is in a world not sealed yet (uam_world_seal)");
-            return true;
-        }
-    }
-    const uint64_t slice = w->slice ? w->slice : 4096;
-    const bool timed = uam_link_hub_get_config(w->hub)->sync != UAM_LINK_FREE;
-    uam_link_hub_start(w->hub);
-    for (;;) {
-        /* Tell the hub where everyone stands; a parked machine does nothing
-         * until a message (which arms its delivery timer) wakes it. */
-        int pick = -1;
-        uint64_t pick_time = UINT64_MAX;
-        bool any = false;
-        for (unsigned i = 0; i < w->n; i++) {
-            uam_machine *m = w->machines[i];
-            if (!m->turn_done && m->turn_parked
-                && (uam_clock_next(uam_machine_clock(m)) != UINT64_MAX
-                    || uam_link_node_received(m->link_node) != m->turn_seen))
-                m->turn_parked = false;
-            uint64_t t = uam_link_node_time(m->link_node);
-            if (timed)   /* a machine that has stopped holds nobody back */
-                uam_link_node_report(m->link_node, t,
-                                     m->turn_done || m->turn_parked ? UAM_LINK_NEVER : t);
-        }
-        for (unsigned i = 0; i < w->n; i++) {
-            uam_machine *m = w->machines[i];
-            if (m->turn_done || m->turn_parked)
-                continue;
-            any = true;
-            uint64_t now = uam_clock_now(uam_machine_clock(m));
-            uint64_t t = uam_link_node_time(m->link_node);
-            if (until_time != UAM_LINK_NEVER && t >= until_time)
-                continue;
-            if (uam_link_node_grant_tick(m->link_node) <= now)
-                continue;
-            if (t < pick_time) {
-                pick_time = t;
-                pick = (int)i;
-            }
-        }
-        if (pick < 0)
-            return !any;         /* true: every machine stopped or waits for ever */
-        uam_machine *m = w->machines[pick];
-        uint64_t saved = uam_machine_max_time(m), limit = uam_link_node_grant_tick(m->link_node);
-        uint64_t until_tick = until_time == UAM_LINK_NEVER
-                            ? UINT64_MAX : uam_link_node_to_ticks(m->link_node, until_time);
-        if (until_tick < limit)
-            limit = until_tick;
-        if (saved && saved < limit)
-            limit = saved;
-        uam_machine_set_max_time(m, limit == UINT64_MAX ? 0 : limit);
-        uam_stop_reason r = uam_machine_run(m, timed ? 0 : slice);   /* 0: no instruction budget */
-        uam_machine_set_max_time(m, saved);
-        switch (r) {
-        case UAM_STOP_INSN_LIMIT:
-            break;
-        case UAM_STOP_TIME_LIMIT:
-            if (saved && uam_clock_now(uam_machine_clock(m)) >= saved) {
-                m->turn_done = true;
-                m->turn_reason = r;
-            }
-            break;
-        case UAM_STOP_DEADLOCK:
-            m->turn_parked = true;   /* only a message can wake it */
-            m->turn_seen = uam_link_node_received(m->link_node);
-            break;
-        default:
-            m->turn_done = true;
-            m->turn_reason = r;
-            break;
-        }
-    }
 }

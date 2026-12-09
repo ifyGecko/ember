@@ -73,9 +73,25 @@ typedef enum uam_seal_phase {
 
 /* The world: its machines, in the order created, and the hub their nodes are attached to
  * (NULL until asked for). */
+/* Where the world's turns left a machine (uam_world_run). */
+typedef struct uam_turn {
+    bool            done, parked;
+    uint64_t        seen;       /* messages it had received when it parked */
+    uam_stop_reason reason;
+} uam_turn;
+
+/* The world's runner (turn_runner.c): a brick of the world, of no machine. */
+typedef struct uam_runner {
+    uam_brick  brick;
+    uam_turn  *turns;           /* each machine's, in the order created */
+    unsigned   n_turns;
+    void      *host;            /* the host loop attached (uam_host_attach); NULL: none */
+} uam_runner;
+
 struct uam_world {
     uam_machine **machines;
     unsigned      n;
+    uam_runner   *runner;       /* placed, or made by sealing; NULL before */
     uam_link_hub *hub;
     uam_seal_phase phase;
     uint64_t      slice;        /* uam_world_set_slice; 0: the default */
@@ -259,11 +275,8 @@ struct uam_machine {
     void              *monitor_offers;
     uam_board_fini_fn  monitor_offers_fini;
     /* Its node in the world (uam_machine_add_link_port; NULL: no link port), bound at its
-     * clock's rate, and where the world's turns left it (uam_world_run). */
+     * clock's rate. */
     uam_link_node     *link_node;
-    bool               turn_done, turn_parked;
-    uint64_t           turn_seen;          /* messages it had received when it parked */
-    uam_stop_reason    turn_reason;
     /* Sealing (seal.c): the joins recorded, in order; whether they have been carried out
      * (phase 3); the last brick whose seal op has run; the brick list of phase 6 (every
      * brick in the order placed, what a snapshot records; a device removed leaves it). */
@@ -311,6 +324,17 @@ static inline bool uam_world_closed(const uam_world *w)
 /* Bind the machines' link nodes and attach them to the world's hub (world_link.c): the
  * link joins of sealing's phase 3. */
 uam_status uam_world_bind_nodes(uam_world *w);
+/* The world's runner (turn_runner.c). Sealing's fill makes the turn runner where none was
+ * placed (false: out of memory); freeing the world frees it. */
+bool       uam_world_fill_runner(uam_world *w);
+void       uam_world_runner_free(uam_world *w);
+/* The turns start afresh (uam_world_relink). */
+void       uam_world_turns_reset(uam_world *w);
+/* The host loop attached to the world (hostloop.c): the runner holds it. UAM_ERR_INVALID:
+ * the world is not sealed; UAM_ERR_EXISTS: another host loop is attached. */
+uam_status uam_world_take_host(uam_world *w, void *host);
+void       uam_world_drop_host(uam_world *w, void *host);
+
 /* "machine/brick" (or the name alone for a brick of no machine) into buf. */
 const char *uam_brick_path(const uam_brick *b, char *buf, size_t n);
 

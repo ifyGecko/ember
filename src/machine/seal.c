@@ -666,7 +666,10 @@ uam_status uam_world_seal(uam_world *w)
     uam_fit f = { .w = w };
     char a[200];
 
-    /* 1. Fill: the default address space and clock where the board placed none. */
+    /* 1. Fill: the default address space and clock where the board placed none, and the
+     * turn runner where nobody placed a runner. */
+    if (!uam_world_fill_runner(w))
+        refuse_text(w, &f.refusals, "the world", NULL, "its runner cannot be made");
     for (unsigned i = 0; i < w->n; i++) {
         uam_machine *m = w->machines[i];
         if (!m->nharts)

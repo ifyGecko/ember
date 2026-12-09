@@ -54,7 +54,8 @@
  * a sink and no brick writes guest memory. Sealing does, for the whole world, in order:
  *
  *   1. fill:     a machine without an address space or a clock gets the default one; a
- *                machine without a hart is refused;
+ *                machine without a hart is refused; a world without a runner gets the
+ *                turn runner;
  *   2. fit:      every brick's fit op, in the order placed, then the world's rules (one ISA
  *                among a machine's harts, a device's clock and space its own machine's,
  *                no two mappings at one priority overlapping, the wires and ports
@@ -130,6 +131,26 @@ uam_world   *uam_machine_world(const uam_machine *m);
 /* The brick at `path`: "machine/brick", or "brick" in a world of one machine. NULL: none. */
 uam_brick   *uam_world_find(uam_world *w, const char *path);
 
+/* ---- the runner ------------------------------------------------------------------- */
+
+/*
+ * The world's runner decides which machine, and which hart of it, runs when. It is a brick
+ * of kind runner owned by the world: in no machine's list (its machine is NULL), listed by
+ * uam_world_next. One runs a world. The turn runner (type "turn-runner") runs a machine's
+ * harts in instruction slices (uam_machine_run) and the machines in turn (uam_world_run),
+ * and holds the host loop attached to the world (uam_host_attach, host.h).
+ *
+ * uam_world_add_turn_runner places it, named `name`, before sealing; sealing makes it,
+ * named "runner", where nobody placed a runner. NULL, with the reason logged: the world has
+ * a runner already (the line names both), the world is sealed, the name is not one.
+ * uam_world_runner: the world's runner (NULL: none yet).
+ */
+uam_brick   *uam_world_add_turn_runner(uam_world *w, const char *name);
+uam_brick   *uam_world_runner(uam_world *w);
+/* The world's own bricks, of no machine, in the order placed: the first after `after`
+ * (NULL: the first), NULL after the last. */
+uam_brick   *uam_world_next(uam_world *w, uam_brick *after);
+
 /* ---- sealing and fit ---------------------------------------------------------------- */
 
 /*
@@ -193,7 +214,8 @@ void           uam_world_unlink(uam_world *w);
 uam_status     uam_world_relink(uam_world *w);
 
 /*
- * Run the machines of the world in turn on this thread: in a timed mode each up to its
+ * The runner's turns (uam_world_runner). Run the machines of the world in turn on this
+ * thread: in a timed mode each up to its
  * grant, the one furthest behind first; with no time kept, `slice` instructions at a time
  * (uam_world_set_slice; 4096 unless set), so the result is deterministic in every mode.
  * Until every machine has stopped or waits for a message that cannot come (true), or until

@@ -4,14 +4,14 @@
  *
  * Nothing in the machine depends on this header. Devices see only the
  * chardev.h / netdev.h / link.h interfaces; a program (uam-run, a fuzzer, an
- * external runner) chooses backends here and attaches a host loop to the
- * executor.
+ * external runner) chooses backends here and attaches a host loop to the world,
+ * whose runner holds it (world.h).
  *
  * Pacing:
  *   UAM_PACE_VIRTUAL  (default) virtual time never waits for the host. Idle
  *                     periods are skipped instantly (host input is looked at
  *                     every 64 skips); with no timer pending, or once the
- *                     executor decides the timers cannot wake the hart
+ *                     run decides the timers cannot wake the hart
  *                     (max_stall), the hart blocks until host input arrives.
  *                     Runs without host input are deterministic.
  *   UAM_PACE_REALTIME virtual time is held to at most `max_ahead` ticks ahead of
@@ -28,8 +28,6 @@
 #include "uam/hart.h"
 #include "uam/link.h"
 #include "uam/netdev.h"
-
-struct uam_machine;
 
 /* ---- chardev backends ---- */
 uam_chardev *uam_chardev_null_create(void);
@@ -202,8 +200,12 @@ void       uam_host_set_tick(uam_host *h, void (*fn)(void *ctx), void *ctx);
 /* Real-time pacing: start again from the host clock now (after the machine was held
  * still, so the pause is not made up for). */
 void       uam_host_resync(uam_host *h);
-/* Install the host loop as the machine's host bridge (on the executor that runs it). */
-void       uam_host_attach(uam_host *h, struct uam_machine *m);
+/* Attach the host loop to the sealed world w: its runner holds it, and every machine of w
+ * looks for host input between blocks and waits for it while idle through it. One host
+ * loop per world; attaching it elsewhere lets go of the world it was attached to.
+ * UAM_ERR_INVALID: w is not sealed; UAM_ERR_EXISTS: w has another host loop (an error
+ * line each). Destroy the host loop before its world. */
+uam_status uam_host_attach(uam_host *h, uam_world *w);
 /* Service host I/O once, waiting up to timeout_ms (-1: until something happens). */
 void       uam_host_poll(uam_host *h, int timeout_ms);
 

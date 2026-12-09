@@ -1,7 +1,7 @@
 /*
- * hostloop.c - The host loop (uam/host.h): polls backend file descriptors on
- * behalf of the executor and, in real-time mode, paces virtual time against
- * the host clock.
+ * hostloop.c - The host loop (uam/host.h): attached to a world, whose runner holds it,
+ * it polls backend file descriptors between the blocks of every machine and, in
+ * real-time mode, paces virtual time against the host clock.
  */
 #include <errno.h>
 #include <poll.h>
@@ -12,6 +12,12 @@
 #include "uam/machine_core.h"
 
 #define MAX_SOURCES 32u
+
+/* A machine of the world attached: what its run state's host bridge is called with. */
+typedef struct host_seat {
+    struct uam_host *h;
+    uam_run         *run;
+} host_seat;
 
 struct uam_host {
     uam_chardev *cds[MAX_SOURCES];
@@ -31,7 +37,9 @@ struct uam_host {
     uam_pacing   pacing;
     uint64_t     ticks_per_sec;
     uint64_t     max_ahead;    /* ticks */
-    uam_run     *run;          /* the run state of the machine attached (uam_host_attach) */
+    uam_world   *world;        /* the world attached (uam_host_attach) */
+    host_seat   *seats;        /* one per machine of it, in the order created */
+    unsigned     n_seats;
     bool         started;
     uint64_t     t0_ns;        /* host time at the pacing origin */
     uint64_t     v0;           /* virtual time at the pacing origin */
@@ -62,11 +70,24 @@ uam_host *uam_host_create(void)
     return h;
 }
 
+/* Let go of the world attached: no machine's run calls the host loop any more. */
+static void host_detach(uam_host *h)
+{
+    for (unsigned i = 0; i < h->n_seats; i++)
+        uam_run_set_host(h->seats[i].run, NULL);
+    free(h->seats);
+    h->seats = NULL;
+    h->n_seats = 0;
+    uam_world_drop_host(h->world, h);
+    h->world = NULL;
+}
+
 void uam_host_destroy(uam_host *h)
 {
-    if (h && h->run)
-        uam_run_set_host(h->run, NULL);
-    for (unsigned i = 0; h && i < h->n_links; i++)
+    if (!h)
+        return;
+    host_detach(h);
+    for (unsigned i = 0; i < h->n_links; i++)
         uam_link_node_set_waiter(h->links[i], NULL, NULL);
     free(h);
 }
@@ -128,7 +149,10 @@ static bool link_wait(void *ctx, uam_link_node *n)
     uam_host *h = ctx;
     (void)n;
     uam_host_poll(h, 1000);
-    return !(h->run && h->run->stop_request);
+    for (unsigned i = 0; i < h->n_seats; i++)
+        if (h->seats[i].run->stop_request)
+            return false;
+    return true;
 }
 
 uam_status uam_host_add_link(uam_host *h, uam_link_node *n)
@@ -231,12 +255,14 @@ void uam_host_poll(uam_host *h, int timeout_ms)
 
 /* ---- real-time pacing ------------------------------------------------------ */
 
-static void pacing_start(uam_host *h)
+/* The pacing origin: the host clock now, and the virtual time of the machine whose run
+ * started it (a world's machines keep one another's time through their hub). */
+static void pacing_start(uam_host *h, const uam_run *run)
 {
     if (!h->started) {
         h->started = true;
         h->t0_ns = host_ns();
-        h->v0 = uam_sched_now(h->run->sched);
+        h->v0 = uam_sched_now(run->sched);
     }
 }
 
@@ -265,20 +291,24 @@ static int ms_until(uint64_t when_ns)
 
 static void bridge_poll(void *ctx)
 {
-    uam_host *h = ctx;
+    const host_seat *seat = ctx;
+    uam_host *h = seat->h;
+    const uam_run *run = seat->run;
     uam_host_poll(h, 0);
     if (h->pacing != UAM_PACE_REALTIME)
         return;
-    pacing_start(h);
-    uint64_t v = uam_sched_now(h->run->sched);
+    pacing_start(h, run);
+    uint64_t v = uam_sched_now(run->sched);
     /* Ahead of the host clock by more than allowed: wait, servicing input. */
-    while (!h->run->stop_request && v > host_virtual_now(h) + h->max_ahead)
+    while (!run->stop_request && v > host_virtual_now(h) + h->max_ahead)
         uam_host_poll(h, ms_until(due_ns(h, v - h->max_ahead)));
 }
 
 static bool bridge_idle(void *ctx, uint64_t ticks, uint64_t *skip)
 {
-    uam_host *h = ctx;
+    const host_seat *seat = ctx;
+    uam_host *h = seat->h;
+    const uam_run *run = seat->run;
     /* A node whose hub keeps time: wait for the grant here, where an idle
      * machine can tell the hub how long it stays quiet. Nothing but a message
      * or a timer wakes it unless host input can. */
@@ -287,8 +317,8 @@ static bool bridge_idle(void *ctx, uint64_t ticks, uint64_t *skip)
         if (!uam_link_node_timed(h->links[i]))
             continue;
         timed = true;
-        uint64_t limit = h->run->max_time && h->run->max_time < UAM_SCHED_TIME_MAX
-                       ? h->run->max_time : UAM_SCHED_TIME_MAX;
+        uint64_t limit = run->max_time && run->max_time < UAM_SCHED_TIME_MAX
+                       ? run->max_time : UAM_SCHED_TIME_MAX;
         int r = uam_link_node_idle(h->links[i], limit, !has_input_fds(h));
         if (r < 0)
             return false;            /* every node is quiet: nothing will ever happen */
@@ -300,7 +330,7 @@ static bool bridge_idle(void *ctx, uint64_t ticks, uint64_t *skip)
     /* Asked to wait for host input alone (the executor gave up on the timers)
      * while timers are armed: the other nodes wait for this one's time to
      * move, so let it. */
-    if (timed && ticks == UINT64_MAX && uam_sched_next(h->run->sched) != UINT64_MAX) {
+    if (timed && ticks == UINT64_MAX && uam_sched_next(run->sched) != UINT64_MAX) {
         *skip = 0;
         return true;
     }
@@ -320,8 +350,8 @@ static bool bridge_idle(void *ctx, uint64_t ticks, uint64_t *skip)
         return true;
     }
 
-    pacing_start(h);
-    uint64_t now_v = uam_sched_now(h->run->sched);
+    pacing_start(h, run);
+    uint64_t now_v = uam_sched_now(run->sched);
     if (ticks == UINT64_MAX && !has_fds(h))
         return false;
     int timeout = ticks == UINT64_MAX ? 1000 : ms_until(due_ns(h, now_v + ticks));
@@ -333,11 +363,33 @@ static bool bridge_idle(void *ctx, uint64_t ticks, uint64_t *skip)
     return true;
 }
 
-void uam_host_attach(uam_host *h, struct uam_machine *m)
+uam_status uam_host_attach(uam_host *h, uam_world *w)
 {
-    h->run = uam_machine_run_state(m);
+    if (h->world == w && w)
+        return UAM_OK;
+    uam_status st = uam_world_take_host(w, h);
+    if (st != UAM_OK) {
+        uam_log(UAM_LOG_ERROR, "host", "attaching the host loop: %s",
+                st == UAM_ERR_EXISTS ? "the world has another host loop attached"
+                                     : "the world is not sealed (uam_world_seal)");
+        return st;
+    }
+    host_seat *seats = calloc(uam_world_nmachines(w) ? uam_world_nmachines(w) : 1,
+                              sizeof(*seats));
+    if (!seats) {
+        uam_world_drop_host(w, h);
+        return UAM_ERR_NOMEM;
+    }
+    host_detach(h);
+    h->world = w;
+    h->seats = seats;
+    h->n_seats = uam_world_nmachines(w);
     h->started = false;
-    uam_run_host bridge = { .poll = bridge_poll, .idle = bridge_idle, .ctx = h,
-                            .poll_interval = 1024 };
-    uam_run_set_host(h->run, &bridge);
+    for (unsigned i = 0; i < h->n_seats; i++) {
+        h->seats[i] = (host_seat){ .h = h, .run = uam_machine_run_state(uam_world_machine(w, i)) };
+        uam_run_host bridge = { .poll = bridge_poll, .idle = bridge_idle, .ctx = &h->seats[i],
+                                .poll_interval = 1024 };
+        uam_run_set_host(h->seats[i].run, &bridge);
+    }
+    return UAM_OK;
 }

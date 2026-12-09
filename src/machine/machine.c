@@ -976,16 +976,6 @@ uam_machine_reset_hook uam_machine_get_reset_hook(const uam_machine *m, void **c
 
 /* ---- running: the machine's run state ------------------------------------------------ */
 
-uam_stop_reason uam_machine_run(uam_machine *m, uint64_t max_insns)
-{
-    if (!uam_world_sealed(m->world)) {
-        uam_log(UAM_LOG_ERROR, "machine", "running %s: its world is not sealed (uam_world_seal)",
-                uam_machine_name(m));
-        return UAM_STOP_ERROR;
-    }
-    return uam_run_harts(&m->run, max_insns);
-}
-
 void uam_machine_stop(uam_machine *m, int64_t status)        { uam_run_stop(&m->run, status); }
 int64_t uam_machine_stop_status(const uam_machine *m)         { return m->run.stop_status; }
 bool uam_machine_stop_pending(const uam_machine *m)           { return m->run.stop_request; }

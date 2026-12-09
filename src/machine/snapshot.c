@@ -420,9 +420,9 @@ static void restore_cpu(uam_cpu *cpu, uam_state_reader *r)
 }
 
 /*
- * A hart's "exec" record: its translator's state between blocks, with the run state's
- * reset request and stall count in the first hart's record (where they have always been
- * written); the other harts' records hold none there.
+ * A hart's "exec" record: its translator's state between blocks. The first hart's record
+ * also holds the run state's reset request and stall count; the other harts' records hold
+ * zeros in those places.
  */
 static void save_exec(const uam_machine *m, uint32_t i, uam_state_writer *w)
 {

@@ -1,7 +1,10 @@
 /*
  * uam/exec.h - Execution: interpreter, translation cache, and run loop.
  *
- * The executor drives one hart. Each block goes through the same steps:
+ * Two parts: each hart's translator (uam_exec: its translation cache, JIT and settings,
+ * hooks, passes, history and fault stop) and each machine's run state (uam_run: the harts
+ * in order, the interleaving, stop and reset requests, bounds, the host bridge), which no
+ * hart owns. A run takes the hart running block by block, through the same steps:
  *
  *   fire due timers -> deliver interrupts (isa->irq_take) -> handle WAIT
  *   -> look up / translate block (isa->lift, verify) -> interpret

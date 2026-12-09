@@ -765,8 +765,12 @@ static void test_host_loop(const char *dir)
     /* A host loop with no fds cannot wake the hart either. */
     m = waiting_machine(NULL);
     uam_host *h = uam_host_create();
-    uam_host_attach(h, m);
+    CHECK(uam_host_attach(h, uam_machine_world(m)) == UAM_OK, "attached to the world");
     CHECK(uam_machine_run(m, 1000) == UAM_STOP_DEADLOCK, "deadlock with an fd-less host");
+    /* The world's runner holds one host loop. */
+    uam_host *h2 = uam_host_create();
+    CHECK(uam_host_attach(h2, uam_machine_world(m)) == UAM_ERR_EXISTS, "a second one is refused");
+    uam_host_destroy(h2);
     uam_host_destroy(h);
     tm_free(m);
 
@@ -793,7 +797,7 @@ static void test_host_loop(const char *dir)
 
     h = uam_host_create();
     uam_host_add_chardev(h, cd);
-    uam_host_attach(h, m);
+    uam_host_attach(h, uam_machine_world(m));
     uam_stop_reason why = uam_machine_run(m, 1000);
     CHECK(why == UAM_STOP_REQUEST && w->got == '!', "host input woke the run (why=%d got=%d)",
           why, w->got);
@@ -857,7 +861,7 @@ static void test_host_stall(const char *dir)
     rearm r;
     uam_machine *m = stalled_machine(&r, NULL);
     uam_host *h = uam_host_create();
-    uam_host_attach(h, m);
+    uam_host_attach(h, uam_machine_world(m));
     uam_stop_reason why = uam_machine_run(m, 1000);
     CHECK(why == UAM_STOP_LIVELOCK, "livelock with an fd-less host (why=%d)", why);
     CHECK(r.fires == 1000, "after max_stall timer events (%llu)", (unsigned long long)r.fires);
@@ -885,7 +889,7 @@ static void test_host_stall(const char *dir)
     CHECK(connect(c, (struct sockaddr *)&a, sizeof(a)) == 0, "client connects");
     h = uam_host_create();
     uam_host_add_chardev(h, cd);
-    uam_host_attach(h, m);
+    uam_host_attach(h, uam_machine_world(m));
 
     pid_t pid = later(c);
     why = uam_machine_run(m, 1000);

@@ -291,11 +291,12 @@ uam_space  *uam_machine_space(uam_machine *m);
 uam_clock  *uam_machine_clock(uam_machine *m);
 
 /*
- * Running. uam_machine_run runs every hart, interleaved (uam_machine_add_harts), until
- * something stops it, or for max_insns instructions in all (0: no limit).
- * uam_machine_stop requests a stop with a status (an exit code; what TRAP HALT and a
- * test finisher report): safe from a device, a hook, or a signal handler. From a device or
- * a hook the run stops at the next instruction boundary; under the JIT a request from a
+ * Running. uam_machine_run, the world's runner's entry for one machine (world.h), runs
+ * every hart, interleaved (uam_machine_add_harts), until something stops it, or for
+ * max_insns instructions in all (0: no limit). uam_machine_stop requests a stop with a
+ * status (an exit code; what TRAP HALT and a test finisher report): safe from a device, a
+ * hook, or a signal handler. From a device or a hook whichever hart runs stops at the next
+ * instruction boundary; under the JIT a request from a
  * signal handler is seen at a block boundary at most a few thousand blocks on.
  * stop_pending: a stop was requested and is still standing: a run returns
  * UAM_STOP_REQUEST at once until it is withdrawn (cancel_stop; a snapshot restore
