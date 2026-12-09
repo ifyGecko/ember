@@ -128,6 +128,12 @@ foreach n : ['ir', 'core', 'host', 'snapshot', 'jit', 'spin', 'codestore', 'mmio
   test(n, executable('test_' + n, 'unit/test_' + n + '.c', dependencies: core_dep),
     suite: 'unit', kwargs: std)
 endforeach
+# The tools that take an address space; the runner's device trace among them.
+test('space_tools', executable('test_space_tools', 'unit/test_space_tools.c',
+    '../src/runner/trace.c', include_directories: include_directories('../src/runner'),
+    dependencies: core_dep),
+  suite: 'unit', kwargs: std)
+
 # Two host threads, each with its own origin provider.
 test('instruments', executable('test_instruments', 'unit/test_instruments.c',
     dependencies: [core_dep, dependency('threads')]),

@@ -121,9 +121,9 @@ void          uam_apic_bus_msi(void *bus, uint64_t addr, uint32_t data);
 
 /*
  * The local APIC register page as every processor sees it at one address, a device of m:
- * accesses go to the APIC of m's processor running (uam_machine_current_cpu: its index
- * into `lapics`, which is copied). Map this instead of a single APIC on a multiprocessor
- * board.
+ * an access goes to the APIC of the hart that makes it (the master of its record,
+ * uam_device_access: the hart's index into `lapics`, which is copied); one no hart makes
+ * goes to the first. Map this instead of a single APIC on a multiprocessor board.
  */
 uam_device   *uam_lapic_window_create(uam_machine *m, const char *name,
                                       uam_device *const *lapics, unsigned n);

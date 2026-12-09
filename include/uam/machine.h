@@ -408,8 +408,9 @@ void       uam_machine_cmp_attach(uam_machine *m, bool on);
 void       uam_machine_get_stats(const uam_machine *m, uam_exec_stats *out);
 /* Instructions every processor has retired (their icounts added up). */
 uint64_t   uam_machine_icount(const uam_machine *m);
-/* The processor running now (its hartid; 0 between runs and with one). For
- * devices that answer each processor differently. Takes the machine. */
+/* The processor running now (its hartid; 0 between runs and with one), for diagnostics
+ * and tools. A device that answers each processor differently asks who makes the access
+ * it serves (uam_device_access, device.h). Takes the machine. */
 unsigned   uam_machine_current_cpu(void *machine);
 /*
  * Register state that is neither a device nor the hart - board-private data,

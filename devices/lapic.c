@@ -818,13 +818,16 @@ typedef struct lapic_window {
     uam_device   dev;
     uam_device **lapics;
     unsigned     n;
-    uam_machine *m;     /* whose processor running now picks the APIC */
 } lapic_window;
 
+/* The APIC of the hart whose access this is (uam_device_access): the one at its index.
+ * An access no hart makes (a tool's, a device's DMA) reaches the first. */
 static uam_device *window_target(uam_device *d)
 {
     lapic_window *w = UAM_CONTAINER_OF(d, lapic_window, dev);
-    unsigned i = uam_machine_current_cpu(w->m);
+    const uam_access *acc = uam_device_access(d);
+    uam_hart *h = acc ? uam_brick_hart(acc->master) : NULL;
+    unsigned i = h ? uam_hart_index(h) : 0;
     return w->lapics[i < w->n ? i : 0];
 }
 
@@ -868,6 +871,5 @@ uam_device *uam_lapic_window_create(uam_machine *m, const char *name, uam_device
     memcpy(list, lapics, n * sizeof(*lapics));
     w->lapics = list;
     w->n = n;
-    w->m = m;
     return &w->dev;
 }
