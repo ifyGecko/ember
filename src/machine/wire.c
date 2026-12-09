@@ -353,6 +353,15 @@ unsigned uam_line_npeers(const uam_line *l)
 
 uam_line *uam_line_peer(const uam_line *l, unsigned i) { return peer(l, i, NULL); }
 
+/* What the wires into input l carry: the OR of the outputs wired to it. */
+static int wired_level(const uam_line *l)
+{
+    int v = 0;
+    for (unsigned i = 0, n = uam_line_npeers(l); i < n && !v; i++)
+        v = uam_line_level(uam_line_peer(l, i));
+    return v;
+}
+
 int uam_line_level(const uam_line *l)
 {
     if (l->out) {
@@ -361,15 +370,38 @@ int uam_line_level(const uam_line *l)
         const wire_fanout *f = as_fanout(l->brick);
         return f && f->driver ? f->driver->level : 0;
     }
-    int v = 0;
-    for (unsigned i = 0, n = uam_line_npeers(l); i < n && !v; i++)
-        v = uam_line_level(uam_line_peer(l, i));
-    return v;
+    return l->driven || wired_level(l);
+}
+
+uam_line *uam_brick_input_line(const uam_brick *b, unsigned input)
+{
+    for (unsigned i = 0; i < uam_brick_nlines(b); i++)
+        if (!b->lines->v[i]->out && b->lines->v[i]->input == input)
+            return b->lines->v[i];
+    return NULL;
 }
 
 /* ---- carrying a wire out ---------------------------------------------------------------- */
 
+static void taps_off(uam_machine *m);
+static void taps_on(uam_machine *m);
+static void taps_sync(uam_machine *m);
+static uam_status carry_out(uam_join *j);
+
 uam_status uam_wire_carry_out(uam_join *j)
+{
+    /* With taps on, the new wire gets one too: off and on again round it. */
+    uam_machine *m = j->out->brick->machine;
+    const bool tapped = m->taps_on;
+    if (tapped)
+        taps_off(m);
+    uam_status st = carry_out(j);
+    if (tapped)
+        taps_on(m);
+    return st;
+}
+
+static uam_status carry_out(uam_join *j)
 {
     uam_line *o = j->out, *in = j->in;
     char a[200], b[200];
@@ -457,6 +489,16 @@ static bool sinks_into(const uam_brick *b, const uam_signal *sig)
 
 void uam_machine_wires_drop(uam_machine *m, uam_brick *b)
 {
+    /* The signals are compared with the inputs' sinks below: the taps come off, and go
+     * back on over the wires that stay. An input of b a tool holds goes with it. */
+    const bool tapped = m->taps_on;
+    if (tapped)
+        taps_off(m);
+    for (unsigned i = 0; i < uam_brick_nlines(b); i++)
+        if (b->lines->v[i]->driven) {
+            b->lines->v[i]->driven = false;
+            m->n_driven--;
+        }
     /* Level wires carried out: another brick's output connected into one of b's inputs
      * is disconnected without a call (its sink is going), and an input b's output drove
      * high reads low. The wire bricks' own ends are seen to below. */
@@ -506,4 +548,181 @@ void uam_machine_wires_drop(uam_machine *m, uam_brick *b)
             f->n = n;
         }
     }
+    if (tapped)
+        taps_sync(m);
+}
+
+/* ---- tools on the lines: observers, taps, an input a tool drives --------------------- */
+
+typedef struct uam_line_obs {
+    uam_line_observer_fn fn;     /* NULL: removed */
+    void                *ctx;
+} uam_line_obs;
+
+/* A wire carried out, while tapped: its signal (an output's, or a fan-out's branch), whose
+ * sink is tap_sink with this as its context, and its two ends. */
+typedef struct uam_wire_tap {
+    uam_signal  *sig;
+    uam_line    *out, *in;
+    uam_machine *m;
+} uam_wire_tap;
+
+/* A tapped wire changed level (the signal holds it already): the observers see it, then
+ * the input's sink does, unless a tool holds the input high (its sink sees changes only). */
+static void tap_sink(void *ctx, unsigned input, int level)
+{
+    (void)input;
+    const uam_wire_tap *t = ctx;
+    const uam_machine *m = t->m;
+    for (uint32_t i = 0; i < m->n_line_obs; i++)
+        if (m->line_obs[i].fn)
+            m->line_obs[i].fn(m->line_obs[i].ctx, t->out, t->in, level);
+    if (!t->in->driven)
+        t->in->sink(t->in->ctx, t->in->input, level);
+}
+
+/* The signal carrying wire j, if it has been carried out: connected to its input's sink. */
+static uam_signal *wire_signal(const uam_join *j)
+{
+    const uam_line *in = j->in;
+    uam_signal *s = j->out->signal;
+    const wire_fanout *f = as_fanout(j->out->brick);
+    if (!s && f) {
+        for (unsigned k = 0; k < f->n && !s; k++)
+            if (f->branches[k]->sink == in->sink && f->branches[k]->ctx == in->ctx
+                && f->branches[k]->input == in->input)
+                s = f->branches[k];
+    }
+    return s && s->sink == in->sink && s->ctx == in->ctx && s->input == in->input ? s : NULL;
+}
+
+/* Every wire carried out gets a tap: its signal's sink swapped for tap_sink. The level
+ * stays, and no sink is called. */
+static void taps_on(uam_machine *m)
+{
+    uint32_t n = 0;
+    for (uint32_t i = 0; i < m->n_joins; i++)
+        n += m->joins[i].kind == UAM_JOIN_LINE && m->joins[i].done;
+    m->taps = n ? calloc(n, sizeof(*m->taps)) : NULL;
+    m->n_taps = 0;
+    m->taps_on = true;
+    if (n && !m->taps) {
+        uam_log(UAM_LOG_ERROR, "machine", "tapping the wires of %s: out of memory (the wires "
+                "are not seen)", uam_machine_name(m));
+        return;
+    }
+    for (uint32_t i = 0; i < m->n_joins; i++) {
+        uam_join *j = &m->joins[i];
+        uam_signal *s = j->kind == UAM_JOIN_LINE && j->done ? wire_signal(j) : NULL;
+        if (!s)
+            continue;
+        uam_wire_tap *t = &m->taps[m->n_taps++];
+        *t = (uam_wire_tap){ .sig = s, .out = j->out, .in = j->in, .m = m };
+        s->sink = tap_sink;
+        s->ctx = t;
+        s->input = 0;
+    }
+}
+
+/* Every tap comes off: each signal's sink is its input's again, as the wire left it. */
+static void taps_off(uam_machine *m)
+{
+    for (uint32_t i = 0; i < m->n_taps; i++) {
+        uam_wire_tap *t = &m->taps[i];
+        t->sig->sink = t->in->sink;
+        t->sig->ctx = t->in->ctx;
+        t->sig->input = t->in->input;
+    }
+    free(m->taps);
+    m->taps = NULL;
+    m->n_taps = 0;
+    m->taps_on = false;
+}
+
+/* Taps on while a tool wants them, off once none does. */
+static void taps_sync(uam_machine *m)
+{
+    const bool want = m->live_line_obs || m->n_driven;
+    if (want && !m->taps_on)
+        taps_on(m);
+    else if (!want && m->taps_on)
+        taps_off(m);
+}
+
+int uam_machine_add_line_observer(uam_machine *m, uam_line_observer_fn fn, void *ctx)
+{
+    if (!m || !fn)
+        return -1;
+    uint32_t i = 0;
+    while (i < m->n_line_obs && m->line_obs[i].fn)
+        i++;
+    if (i == m->n_line_obs) {
+        uam_line_obs *v = realloc(m->line_obs, sizeof(*v) * (m->n_line_obs + 1));
+        if (!v)
+            return -1;
+        m->line_obs = v;
+        m->n_line_obs++;
+    }
+    m->line_obs[i] = (uam_line_obs){ .fn = fn, .ctx = ctx };
+    m->live_line_obs++;
+    taps_sync(m);
+    return (int)i;
+}
+
+void uam_machine_remove_line_observer(uam_machine *m, int id)
+{
+    if (!m || id < 0 || (uint32_t)id >= m->n_line_obs || !m->line_obs[id].fn)
+        return;
+    m->line_obs[id].fn = NULL;
+    m->live_line_obs--;
+    taps_sync(m);
+}
+
+uam_status uam_line_drive(uam_line *in, int level)
+{
+    if (!in || in->out || in->many || !in->brick->machine
+        || in->brick->machine->world->phase != UAM_SEAL_FIXED)
+        return UAM_ERR_INVALID;
+    uam_machine *m = in->brick->machine;
+    level = level != 0;
+    if (level == in->driven)
+        return UAM_OK;
+    const int wired = wired_level(in);
+    in->driven = level;
+    m->n_driven += level ? 1u : (uint32_t)-1;
+    /* Held: its wires reach its sink through a tap, which holds them back; handed back:
+     * the taps come off with the last tool. Either way the sink sees a change only. */
+    taps_sync(m);
+    if (!wired)
+        in->sink(in->ctx, in->input, level);
+    return UAM_OK;
+}
+
+bool uam_line_driven(const uam_line *l) { return l && l->driven; }
+
+void uam_machine_lines_release(uam_machine *m, bool call_sinks)
+{
+    for (uam_brick *b = m->bricks; m->n_driven && b; b = b->next)
+        for (unsigned i = 0; i < uam_brick_nlines(b); i++) {
+            uam_line *l = b->lines->v[i];
+            if (!l->driven)
+                continue;
+            if (call_sinks) {
+                uam_line_drive(l, 0);
+            } else {
+                l->driven = false;
+                m->n_driven--;
+            }
+        }
+    taps_sync(m);
+}
+
+void uam_machine_lines_fini(uam_machine *m)
+{
+    if (m->taps_on)
+        taps_off(m);
+    free(m->line_obs);
+    m->line_obs = NULL;
+    m->n_line_obs = m->live_line_obs = 0;
+    m->n_driven = 0;
 }

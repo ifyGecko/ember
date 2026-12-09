@@ -996,7 +996,10 @@ uam_status uam_snapshot_restore(uam_machine *m, const uam_snapshot *s)
         m->snap_base = 0;
         return UAM_ERR_INVALID;
     }
-    /* The wire bricks save nothing: their outputs follow the drivers just restored. */
+    /* The wire bricks save nothing: their outputs follow the drivers just restored. What
+     * a tool held is let go: the inputs' sinks hold what the snapshot saved. */
+    if (m->n_driven)
+        uam_machine_lines_release(m, false);
     uam_machine_wires_relevel(m);
     /* A stop requested after the snapshot (the firmware finishing, SIGINT)
      * belongs to the run that is being undone: the restored machine runs. */

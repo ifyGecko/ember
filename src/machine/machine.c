@@ -622,6 +622,7 @@ void uam_machine_destroy(uam_machine *m)
      * then the machine frees the allocation uam_device_new made. The harts, the space and
      * the clock are the machine's own and go below. */
     uam_machine_mmio_rules_fini(m);
+    uam_machine_lines_fini(m);
     uam_brick *rev = NULL, *wires = NULL;
     for (uam_brick *b = m->bricks, *n; b; b = n) {
         n = b->next;
@@ -891,6 +892,8 @@ uam_status uam_machine_reset(uam_machine *m, uint64_t entry)
         c->slice_left = 0;
         c->round_ran = false;
     }
+    if (m->n_driven)   /* what tools held goes back to the wires, as the bricks reset */
+        uam_machine_lines_release(m, true);
     for (uam_brick *b = m->bricks; b; b = b->next)
         if (b->type->reset)
             b->type->reset(b, UAM_RESET_SYSTEM);

@@ -5,7 +5,9 @@
  * ends with their levels and peers; every refusal (a duplicate end, publishing after
  * sealing, an output or an input wired twice, an end of another machine, a wire the wrong
  * way round, a wire after sealing) with both ends named; the outputs of the wire bricks
- * right after a snapshot restore; a device removed from a wire brick.
+ * right after a snapshot restore; a device removed from a wire brick; the tools' side: an
+ * observer of the wires (taps only while there is one, restore and removal with taps on)
+ * and an input a tool holds high, ORed with its wires.
  */
 #include <stdio.h>
 #include <stdlib.h>
@@ -646,6 +648,160 @@ static void test_joined(void)
     tm_free(m);
 }
 
+/* ---- tools: observing the wires, holding an input ---------------------------------------- */
+
+static char seen[2048];
+
+static void observe(void *ctx, const uam_line *out, const uam_line *in, int level)
+{
+    char a[64], b[64];
+    size_t n = strlen(seen);
+    snprintf(seen + n, sizeof(seen) - n, "%s%s>%s=%d;", ctx ? (const char *)ctx : "",
+             uam_line_path(out, a, sizeof(a)), uam_line_path(in, b, sizeof(b)), level);
+}
+
+static void test_observer(void)
+{
+    uam_machine *m = machine();
+    src *a = src_new(m, "a");
+    dst *d = dst_new(m, "d"), *e = dst_new(m, "e");
+    uam_wire_or(m, "or");
+    uam_wire_fanout(m, "fan");
+    uam_wire_named(m, "a:irq", "d:in0");
+    uam_wire_named(m, "a:o0", "or:in");
+    uam_wire_named(m, "a:o1", "or:in");
+    uam_wire_named(m, "or:out", "fan:in");
+    uam_wire_named(m, "fan:out", "e:in1");
+    uam_wire_named(m, "fan:out", "d:in3");
+    tm_sealed(m);
+    CHECK(a->irq.sink == dst_sink && a->irq.ctx == d, "no observer: the wire is the plain signal");
+
+    int id = uam_machine_add_line_observer(m, observe, NULL);
+    CHECK(id >= 0 && a->irq.sink != dst_sink && a->irq.level == 0, "an observer: the wire is tapped");
+    seen[0] = calls[0] = 0;
+    uam_signal_set(&a->irq, 1);
+    uam_signal_set(&a->o[0], 1);
+    uam_signal_set(&a->o[1], 1);
+    CHECK(!strcmp(seen, "a:irq>d:in0=1;a:o0>or:in=1;or:out>fan:in=1;fan:out>e:in1=1;"
+                        "fan:out>d:in3=1;a:o1>or:in=1;"), "every change a wire carries (%s)", seen);
+    CHECK(!strcmp(calls, "d:0=1;e:1=1;d:3=1;"), "and the sinks as without it (%s)", calls);
+
+    /* Restore with the taps on: levels from the snapshot, the taps still in place. */
+    uam_snapshot *snap = NULL;
+    CHECK(uam_snapshot_take(m, &snap) == UAM_OK, "snapshot");
+    uam_signal_set(&a->o[0], 0);
+    uam_signal_set(&a->o[1], 0);
+    CHECK(e->level[1] == 0, "all low");
+    seen[0] = calls[0] = 0;
+    CHECK(snap && uam_snapshot_restore(m, snap) == UAM_OK, "restore");
+    CHECK(!seen[0] && !calls[0] && e->level[1] == 1 && uam_line_level(uam_line_of(uam_machine_find(m, "or"), "out")) == 1,
+          "restored without a call (%s / %s)", seen, calls);
+    uam_signal_set(&a->o[0], 0);
+    uam_signal_set(&a->o[1], 0);
+    CHECK(!strcmp(seen, "a:o0>or:in=0;a:o1>or:in=0;or:out>fan:in=0;fan:out>e:in1=0;fan:out>d:in3=0;")
+          && !strcmp(calls, "e:1=0;d:3=0;"), "and the wires still seen after it (%s / %s)", seen, calls);
+    uam_snapshot_free(snap);
+
+    /* Two observers, in the order added; the last one gone: the plain signals again. */
+    int id2 = uam_machine_add_line_observer(m, observe, "2:");
+    seen[0] = 0;
+    uam_signal_set(&a->irq, 0);
+    CHECK(!strcmp(seen, "a:irq>d:in0=0;2:a:irq>d:in0=0;"), "two observers (%s)", seen);
+    uam_machine_remove_line_observer(m, id);
+    CHECK(a->irq.sink != dst_sink, "one left: still tapped");
+    uam_machine_remove_line_observer(m, id2);
+    uam_machine_remove_line_observer(m, id2);
+    CHECK(a->irq.sink == dst_sink && a->irq.ctx == d && a->irq.input == 0
+          && a->o[0].sink != NULL && uam_line_level(end(e, "in1")) == 0, "none: untapped");
+    seen[0] = 0;
+    uam_signal_set(&a->irq, 1);
+    CHECK(!seen[0] && d->level[0] == 1, "nothing seen");
+
+    /* A device removed while tapped: its wires go, the others stay tapped. */
+    id = uam_machine_add_line_observer(m, observe, NULL);
+    CHECK(uam_machine_remove_device(m, &d->dev) == UAM_OK, "remove d, tapped");
+    seen[0] = calls[0] = 0;
+    uam_signal_set(&a->irq, 0);
+    uam_signal_set(&a->o[1], 1);
+    CHECK(!strcmp(seen, "a:o1>or:in=1;or:out>fan:in=1;fan:out>e:in1=1;") && !strcmp(calls, "e:1=1;"),
+          "the wires to d gone, the rest seen (%s / %s)", seen, calls);
+    uam_machine_remove_line_observer(m, id);
+    tm_free(m);
+}
+
+static void test_drive(void)
+{
+    uam_machine *m = machine();
+    src *a = src_new(m, "a");
+    dst *d = dst_new(m, "d");
+    uam_wire_or(m, "or");
+    uam_wire_named(m, "a:irq", "d:in0");
+    uam_wire_named(m, "a:o0", "or:in");
+    uam_wire_named(m, "or:out", "d:in1");
+    uam_machine_resets(m);
+    CHECK(uam_wire_named(m, "a:o1", "reset:system") == UAM_OK, "a reset request wired");
+    CHECK(uam_line_drive(end(d, "in2"), 1) == UAM_ERR_INVALID, "not before sealing");
+    tm_sealed(m);
+    CHECK(uam_line_drive(end(a, "irq"), 1) == UAM_ERR_INVALID
+          && uam_line_drive(uam_line_of(uam_machine_find(m, "or"), "in"), 1) == UAM_ERR_INVALID
+          && uam_line_drive(uam_line_of(uam_machine_find(m, "reset"), "system"), 1) == UAM_ERR_INVALID
+          && uam_line_drive(NULL, 1) == UAM_ERR_INVALID,
+          "an output, an input of many wires and none are refused");
+
+    /* Held high, its wire moving underneath: the sink sees the OR, changes only. */
+    calls[0] = 0;
+    CHECK(uam_line_drive(end(d, "in0"), 1) == UAM_OK && uam_line_driven(end(d, "in0"))
+          && uam_line_level(end(d, "in0")) == 1, "d:in0 held");
+    uam_signal_set(&a->irq, 1);
+    uam_signal_set(&a->irq, 0);
+    CHECK(!strcmp(calls, "d:0=1;") && d->level[0] == 1, "the wire under a held input (%s)", calls);
+    uam_signal_set(&a->irq, 1);
+    calls[0] = 0;
+    CHECK(uam_line_drive(end(d, "in0"), 0) == UAM_OK && !strcmp(calls, "") && d->level[0] == 1,
+          "handed back with its wire high: no change (%s)", calls);
+    CHECK(a->irq.sink == dst_sink && a->irq.ctx == d, "nothing held: no tap");
+    uam_signal_set(&a->irq, 0);
+    CHECK(!strcmp(calls, "d:0=0;"), "the wire again (%s)", calls);
+    calls[0] = 0;
+    uam_line_drive(end(d, "in0"), 1);
+    uam_line_drive(end(d, "in0"), 1);
+    uam_line_drive(end(d, "in0"), 0);
+    CHECK(!strcmp(calls, "d:0=1;d:0=0;"), "held and handed back with its wire low (%s)", calls);
+
+    /* An unwired input, and an OR's consumer. */
+    calls[0] = 0;
+    uam_line_drive(end(d, "in2"), 1);
+    uam_signal_set(&a->o[0], 1);
+    uam_line_drive(end(d, "in1"), 1);
+    uam_signal_set(&a->o[0], 0);
+    CHECK(!strcmp(calls, "d:2=1;d:1=1;") && d->level[1] == 1, "unwired; behind an OR (%s)", calls);
+
+    /* A restore lets go without a call (the sink restores itself); a reset with one. */
+    uam_snapshot *snap = NULL;
+    uam_line_drive(end(d, "in2"), 0);
+    uam_line_drive(end(d, "in1"), 0);
+    CHECK(uam_snapshot_take(m, &snap) == UAM_OK, "snapshot, nothing held");
+    uam_line_drive(end(d, "in2"), 1);
+    calls[0] = 0;
+    CHECK(snap && uam_snapshot_restore(m, snap) == UAM_OK, "restore");
+    CHECK(!calls[0] && d->level[2] == 0 && !uam_line_driven(end(d, "in2"))
+          && uam_line_level(end(d, "in2")) == 0, "the restore let go, silently (%s)", calls);
+    uam_snapshot_free(snap);
+    uam_line_drive(end(d, "in3"), 1);
+    calls[0] = 0;
+    CHECK(uam_machine_reset(m, 0x80000000u) == UAM_OK, "reset");
+    CHECK(!strcmp(calls, "d:3=0;") && !uam_line_driven(end(d, "in3")), "a reset hands it back (%s)",
+          calls);
+    CHECK(a->irq.sink == dst_sink, "and the taps are off");
+
+    /* A hart's input. */
+    uam_line *mei = uam_line_of(uam_hart_brick(uam_machine_hart(m, 0)), "mei");
+    CHECK(uam_brick_input_line(uam_hart_brick(uam_machine_hart(m, 0)), UAM_RV_IRQ_MEI) == mei,
+          "a hart's input by its line number");
+    CHECK(uam_line_drive(mei, 1) == UAM_OK && uam_line_level(mei) == 1, "the hart's mei held");
+    tm_free(m);    /* with an input held: the taps come off before the devices go */
+}
+
 int main(void)
 {
     uam_log_threshold = UAM_LOG_WARN;
@@ -659,6 +815,8 @@ int main(void)
     test_remove();
     test_resets();
     test_joined();
+    test_observer();
+    test_drive();
     printf("test_wire: %d checks, %d failed\n", n_checks, n_failed);
     return n_failed ? 1 : 0;
 }

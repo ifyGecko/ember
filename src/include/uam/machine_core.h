@@ -125,6 +125,7 @@ struct uam_line {
     uam_signal_sink sink;       /* an input's */
     void           *ctx;
     unsigned        input;
+    bool            driven;     /* an input a tool holds high (uam_line_drive) */
 };
 
 typedef struct uam_line_set {   /* a brick's ends, in the order published */
@@ -151,6 +152,12 @@ uam_status uam_machine_place_brick(uam_machine *m, uam_brick *b);
 void       uam_wire_brick_free(uam_brick *b);
 /* "machine/brick:line" into buf. */
 const char *uam_line_world_path(const uam_line *l, char *buf, size_t n);
+/* Tools on the lines: a system reset (release: every input a tool holds is handed back to
+ * its wires, its sink called) and a snapshot restore (no sink called: the sinks restored
+ * their own state) end what tools drove; nothing to do when none is held. The machine
+ * going: the taps come off before its devices do. */
+void       uam_machine_lines_release(uam_machine *m, bool call_sinks);
+void       uam_machine_lines_fini(uam_machine *m);
 
 /* An image the machine places after every system reset (uam_machine_add_image). */
 typedef struct uam_machine_image {
@@ -228,6 +235,16 @@ struct uam_machine {
     uint32_t           n_joins, cap_joins;
     uint32_t           n_clock_joins;      /* of them uam_device_set_clock's */
     uint32_t           n_wires;            /* wire bricks placed (wire.c) */
+    /* Tools on the lines (wire.c): observers of what the wires carry (a slot per id, fn
+     * NULL: removed), the inputs a tool holds high, and while either is there a tap on
+     * every wire carried out: its signal's sink swapped for one that tells the observers
+     * and forwards. No tap, no cost: a wire is the plain signal. */
+    struct uam_line_obs *line_obs;
+    uint32_t           n_line_obs, live_line_obs;
+    struct uam_wire_tap *taps;
+    uint32_t           n_taps;
+    bool               taps_on;
+    uint32_t           n_driven;
     bool               joined;
     uam_brick         *sealed_upto;
     uam_brick        **list;
