@@ -17,6 +17,7 @@
 
 #include "m6502.h"
 #include "uam/bus.h"
+#include "uam/wire.h"
 
 /* ---- models -------------------------------------------------------------------- */
 
@@ -362,6 +363,11 @@ static uam_status m6502_init(uam_cpu *cpu)
         return UAM_ERR_NOMEM;
     s->cfg = uam_m6502_nmos;
     cpu->isa_state = s;
+    /* The hart's inputs: irq0 .. irq29 (wired-OR into IRQ), NMI and set-overflow. */
+    uam_brick *b = uam_cpu_brick(cpu);
+    uam_line_ins(b, "irq", uam_cpu_irq_sink, uam_cpu_hart(cpu), 0, UAM_M6502_LINE_NMI);
+    uam_line_in(b, "nmi", uam_cpu_irq_sink, uam_cpu_hart(cpu), UAM_M6502_LINE_NMI);
+    uam_line_in(b, "so", uam_cpu_irq_sink, uam_cpu_hart(cpu), UAM_M6502_LINE_SO);
     return UAM_OK;
 }
 

@@ -18,6 +18,7 @@
 
 #include "avr.h"
 #include "uam/bus.h"
+#include "uam/wire.h"
 
 /* ---- models -------------------------------------------------------------------- */
 
@@ -473,6 +474,12 @@ static uam_status avr_init(uam_cpu *cpu)
         return UAM_ERR_NOMEM;
     s->cfg = uam_avr_eplus_ref;
     cpu->isa_state = s;
+    /* The hart's inputs: one per interrupt vector, irq1 .. irq63 (vector 0 is reset). */
+    for (unsigned v = 1; v < AVR_VECTORS; v++) {
+        char name[8];
+        snprintf(name, sizeof(name), "irq%u", v);
+        uam_line_in(uam_cpu_brick(cpu), name, uam_cpu_irq_sink, uam_cpu_hart(cpu), v);
+    }
     return UAM_OK;
 }
 

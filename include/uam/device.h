@@ -73,7 +73,7 @@
  * Who is asking: a device that cares asks for the record of the access it is serving
  * (uam_device_access); its read and write ops are not told.
  *
- * Dependencies: access.h, brick.h, common.h, state.h.
+ * Dependencies: access.h, brick.h, common.h, state.h, wire.h.
  */
 #ifndef UAM_DEVICE_H
 #define UAM_DEVICE_H
@@ -82,6 +82,7 @@
 #include "uam/brick.h"
 #include "uam/common.h"
 #include "uam/state.h"
+#include "uam/wire.h"
 
 typedef struct uam_device_ops {
     uam_brick_type brick;            /* .kind = UAM_KIND_DEVICE; reset, save, restore, ... */
@@ -165,6 +166,7 @@ static inline void uam_device_init(uam_device *dev, const uam_device_ops *ops, c
     dev->brick.name = name;
     dev->brick.machine = NULL;
     dev->brick.next = NULL;
+    dev->brick.lines = NULL;
     dev->home = NULL;
 }
 

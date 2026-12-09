@@ -18,6 +18,7 @@
 struct uam_bus;
 struct uam_isa;
 typedef struct uam_hart uam_hart;
+typedef struct uam_brick uam_brick;
 struct uam_clock;
 struct uam_tcache;
 
@@ -451,6 +452,14 @@ uam_status uam_cpu_peek(uam_cpu *cpu, uint64_t addr, unsigned size, uint64_t *va
  * take the hart, work on (NULL for NULL). The other way: cpu->hart (uam_cpu_hart). */
 uam_cpu *uam_hart_cpu(uam_hart *h);
 static inline uam_hart *uam_cpu_hart(const uam_cpu *cpu) { return cpu->hart; }
+/* The hart's brick (a hart begins with its uam_brick), where an ISA module's init
+ * publishes the hart's line ends (wire.h): its interrupt inputs, each into
+ * uam_cpu_irq_sink with the hart as context, and the lines the module drives. NULL for a
+ * processor of no hart, which publishes nothing. */
+static inline uam_brick *uam_cpu_brick(const uam_cpu *cpu)
+{
+    return cpu->hart ? (uam_brick *)(void *)cpu->hart : NULL;
+}
 
 /* Register-file accessors for ISA modules and tools. */
 static inline uint64_t uam_cpu_reg_read(const uam_cpu *cpu, uint32_t off, unsigned width)

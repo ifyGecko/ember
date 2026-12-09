@@ -18,6 +18,7 @@
 #include "uam/machine.h"
 #include "uam/sched.h"
 #include "uam/signal.h"
+#include "uam/wire.h"
 #include "uam/world.h"
 
 /*
@@ -87,7 +88,7 @@ typedef enum uam_join_kind {
     UAM_JOIN_MAP,        /* uam_space_map_device, uam_space_map_romd */
     UAM_JOIN_UNMAPPED,   /* uam_space_set_unmapped */
     UAM_JOIN_CLOCK,      /* uam_device_set_clock */
-    UAM_JOIN_LINE,       /* uam_connect, uam_connect_hart */
+    UAM_JOIN_LINE,       /* uam_wire; uam_connect, uam_connect_hart */
 } uam_join_kind;
 
 #define UAM_JOIN_KINDS 4u
@@ -106,11 +107,54 @@ typedef struct uam_join {
     uint8_t        *data;       /*      (owned by the join, freed once carried out) */
     size_t          len;
     uam_clock      *clock;      /* CLOCK */
-    uam_signal     *line;       /* LINE: the line, its sink */
+    uam_signal     *line;       /* LINE of uam_connect: the line, its sink */
     uam_signal_sink sink;
     void           *ctx;
     unsigned        input;
+    uam_line       *out, *in;   /* LINE of uam_wire: the two ends (`from` is out's brick) */
 } uam_join;
+
+/*
+ * A line end (wire.h), owned by its brick: an output is a signal the brick drives, an
+ * input a sink. A wire brick's ends are marked `many` where they take any number of
+ * wires (an OR's in, a fan-out's out); a fan-out's out has no signal of its own, a branch
+ * is made for each wire drawn from it.
+ */
+struct uam_line {
+    uam_brick      *brick;
+    char           *name;
+    bool            out;
+    bool            many;
+    uam_signal     *signal;     /* an output's; NULL: a fan-out's out */
+    uam_signal_sink sink;       /* an input's */
+    void           *ctx;
+    unsigned        input;
+};
+
+typedef struct uam_line_set {   /* a brick's ends, in the order published */
+    uam_line **v;
+    unsigned   n, cap;
+} uam_line_set;
+
+/* Line ends and wire bricks (wire.c). */
+void       uam_brick_lines_free(uam_brick *b);
+/* Carry out a wire (a LINE join with ends): its drivers known to the wire bricks it
+ * touches, the signal connected. UAM_ERR_INVALID (logged) for ends the wrong way round or
+ * of two machines, which only a wire drawn while sealing runs the seal ops reaches. */
+uam_status uam_wire_carry_out(uam_join *j);
+/* After a restore: each wire brick's outputs set from its restored drivers, no sink
+ * called. Nothing to do in a machine without wire bricks. */
+void       uam_machine_wires_relevel(uam_machine *m);
+/* Device b is leaving machine m (uam_machine_remove_device): every wire to or from its
+ * ends goes, and the wire bricks forget its signals and sinks. */
+void       uam_machine_wires_drop(uam_machine *m, uam_brick *b);
+/* Place brick b, allocated and typed by its kind's code, at the end of m's list (machine.c):
+ * refused with a line as every placing is (a name not valid or taken, the world sealed). */
+uam_status uam_machine_place_brick(uam_machine *m, uam_brick *b);
+/* Free a wire brick (machine destroy). */
+void       uam_wire_brick_free(uam_brick *b);
+/* "machine/brick:line" into buf. */
+const char *uam_line_world_path(const uam_line *l, char *buf, size_t n);
 
 /* An image the machine places after every system reset (uam_machine_add_image). */
 typedef struct uam_machine_image {
@@ -186,6 +230,7 @@ struct uam_machine {
     uam_join          *joins;
     uint32_t           n_joins, cap_joins;
     uint32_t           n_clock_joins;      /* of them uam_device_set_clock's */
+    uint32_t           n_wires;            /* wire bricks placed (wire.c) */
     bool               joined;
     uam_brick         *sealed_upto;
     uam_brick        **list;

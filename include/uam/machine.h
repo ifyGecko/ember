@@ -31,6 +31,7 @@
 #include "uam/signal.h"
 #include "uam/space.h"
 #include "uam/state.h"
+#include "uam/wire.h"
 
 typedef enum uam_unknown_mmio_policy {
     UAM_UNKNOWN_FAULT, /* unmapped access faults (like real hardware bus errors) */
@@ -238,7 +239,8 @@ void *uam_device_new_abi(uam_machine *m, const char *name, size_t size,
 uam_status uam_machine_reset(uam_machine *m, uint64_t entry);
 
 /*
- * Joining a device's output line to a sink (signal.h): recorded, and connected when the
+ * Joining a device's output line to a sink (signal.h) by its signal and sink, for a line
+ * not published as a named end (a board wires named ends with uam_wire, wire.h): recorded, and connected when the
  * world is sealed (uam_signal_connect, which hands the sink the line's level then; world.h).
  * `dev` is the device whose line it is, which places the join in dev's machine. Inside a
  * device, and between a device and its own parts, uam_signal_connect stays: a join is what

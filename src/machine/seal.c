@@ -99,8 +99,8 @@ uam_brick *uam_fit_world_next(uam_fit *f, uam_brick *after, uam_kind kind)
 }
 
 /* The two bricks a join joins: the brick it starts at (a device, or a hart for a line),
- * and the space, the clock, or a line's sink when its context is a brick (a hart, a
- * device). */
+ * and the space, the clock, the brick of a wire's input, or the sink of a line of
+ * uam_connect when its context is a brick (a hart, a device). */
 static bool join_joins(const uam_join *j, const uam_brick *a, const uam_brick *b)
 {
     const uam_brick *x = j->from, *y = NULL;
@@ -108,7 +108,7 @@ static bool join_joins(const uam_join *j, const uam_brick *a, const uam_brick *b
     case UAM_JOIN_MAP:
     case UAM_JOIN_UNMAPPED: y = &j->space->brick; break;
     case UAM_JOIN_CLOCK:    y = &j->clock->brick; break;
-    case UAM_JOIN_LINE:     y = j->ctx; break;
+    case UAM_JOIN_LINE:     y = j->in ? j->in->brick : j->ctx; break;
     }
     return x && y && ((x == a && y == b) || (x == b && y == a));
 }
@@ -197,12 +197,77 @@ static bool overlap(uint64_t a, uint64_t an, uint64_t b, uint64_t bn)
     return a <= b + bn - 1 && b <= a + an - 1;
 }
 
+/* A wire's refusal: "fit: main/uart0:irq and main/plic:in10: REASON". */
+static void refuse_wire(uam_fit *f, const uam_line *a, const uam_line *b, const char *fmt, ...)
+    __attribute__((format(printf, 4, 5)));
+static void refuse_wire(uam_fit *f, const uam_line *a, const uam_line *b, const char *fmt, ...)
+{
+    char reason[256], x[200], y[200];
+    va_list ap;
+    va_start(ap, fmt);
+    vsnprintf(reason, sizeof(reason), fmt, ap);
+    va_end(ap);
+    refuse_text(f->w, &f->refusals, uam_line_world_path(a, x, sizeof(x)),
+                uam_line_world_path(b, y, sizeof(y)), reason);
+}
+
+/* Does join e (a line of uam_connect, or a wire) drive input `in`? */
+static bool join_drives(const uam_join *e, const uam_line *in)
+{
+    return e->kind == UAM_JOIN_LINE && (e->in ? e->in == in
+           : e->sink == in->sink && e->ctx == in->ctx && e->input == in->input);
+}
+
+/* The wires of machine m (recorded in the machine of their output): from an output into
+ * an input of the same machine, one wire per output and per input but where a wire brick
+ * takes several, and no output a line of uam_connect also joins. */
+static void fit_wires(uam_machine *m, uam_fit *f)
+{
+    char p[200];
+    for (uint32_t k = 0; k < m->n_joins; k++) {
+        const uam_join *j = &m->joins[k];
+        if (j->done || j->kind != UAM_JOIN_LINE || !j->in)
+            continue;
+        const uam_line *o = j->out, *in = j->in;
+        if (!o->out || in->out) {
+            refuse_wire(f, o, in, "a wire runs from an output to an input; %s",
+                        !o->out && in->out ? "these ends are the other way round"
+                        : !o->out ? "the first is an input" : "the second is an output");
+            continue;
+        }
+        if (in->brick->machine != m) {
+            refuse_wire(f, o, in, "a wire joins two ends of one machine");
+            continue;
+        }
+        for (uint32_t e = 0; e < m->n_joins; e++) {
+            const uam_join *x = &m->joins[e];
+            if (e == k || x->kind != UAM_JOIN_LINE)
+                continue;
+            if (!o->many && x->in && e < k && x->out == o)
+                refuse_wire(f, o, in, "the output is wired twice (also to %s)",
+                            uam_line_world_path(x->in, p, sizeof(p)));
+            if (!x->in && o->signal && x->line == o->signal)
+                refuse_wire(f, o, in, "the output is wired, and also joined by uam_connect");
+            if (!in->many && e < k && join_drives(x, in))
+                refuse_wire(f, o, in, "the input is wired twice (also from %s)",
+                            x->in ? uam_line_world_path(x->out, p, sizeof(p))
+                                  : uam_brick_path(x->from, p, sizeof(p)));
+        }
+        /* A line of uam_connect recorded after the wire, into the same input. */
+        for (uint32_t e = k + 1; !in->many && e < m->n_joins; e++)
+            if (!m->joins[e].in && join_drives(&m->joins[e], in))
+                refuse_wire(f, o, in, "the input is wired, and also joined by uam_connect "
+                            "from %s", uam_brick_path(m->joins[e].from, p, sizeof(p)));
+    }
+}
+
 /* The world's own rules over what was placed and recorded. */
 static void fit_rules(uam_world *w, uam_fit *f)
 {
     char a[200], b[200], reason[256];
     for (unsigned i = 0; i < w->n; i++) {
         uam_machine *m = w->machines[i];
+        fit_wires(m, f);
         for (uint32_t h = 1; h < m->nharts; h++)
             if (m->harts[h]->cpu->isa != m->harts[0]->cpu->isa)
                 uam_fit_refuse(f, &m->harts[h]->brick, &m->harts[0]->brick,
@@ -290,7 +355,10 @@ static uam_status join_do(uam_join *j)
     case UAM_JOIN_CLOCK:   /* uam_device_clock reads it */
         break;
     case UAM_JOIN_LINE:
-        uam_signal_connect(j->line, j->sink, j->ctx, j->input);
+        if (j->in)
+            st = uam_wire_carry_out(j);
+        else
+            uam_signal_connect(j->line, j->sink, j->ctx, j->input);
         break;
     }
     return st;
@@ -411,6 +479,49 @@ uam_status uam_connect_hart(uam_hart *h, uam_signal *line, uam_signal_sink sink,
                             unsigned input)
 {
     return line_join(h ? &h->brick : NULL, line, sink, ctx, input);
+}
+
+uam_status uam_wire(uam_line *out, uam_line *in)
+{
+    char what[440], a[200], b[200];
+    snprintf(what, sizeof(what), "wiring %s to %s", out ? uam_line_world_path(out, a, sizeof(a))
+             : "no line", in ? uam_line_world_path(in, b, sizeof(b)) : "no line");
+    if (!out || !in || !out->brick->machine) {
+        uam_log(UAM_LOG_ERROR, "machine", "%s: %s", what, !out || !in ? "an end is missing"
+                : "the output's brick is not placed in a machine");
+        return UAM_ERR_INVALID;
+    }
+    return record(out->brick->machine, &(uam_join){ .kind = UAM_JOIN_LINE, .from = out->brick,
+                                                    .out = out, .in = in }, what);
+}
+
+/* The end at `path` ("brick:line", or "machine/brick:line" in m's world), or NULL. */
+static uam_line *line_at(uam_machine *m, const char *path)
+{
+    char brick[200];
+    const char *colon = path ? strrchr(path, ':') : NULL;
+    if (!colon || (size_t)(colon - path) >= sizeof(brick)) {
+        uam_log(UAM_LOG_ERROR, "machine", "%s: \"%s\" is not a line's path (brick:line)",
+                uam_machine_name(m), path ? path : "");
+        return NULL;
+    }
+    memcpy(brick, path, (size_t)(colon - path));
+    brick[colon - path] = 0;
+    uam_brick *b = strchr(brick, '/') ? uam_world_find(m->world, brick) : uam_machine_find(m, brick);
+    if (!b) {
+        uam_log(UAM_LOG_ERROR, "machine", "%s: no brick \"%s\" (line %s)", uam_machine_name(m),
+                brick, path);
+        return NULL;
+    }
+    return uam_line_of(b, colon + 1);
+}
+
+uam_status uam_wire_named(uam_machine *m, const char *out, const char *in)
+{
+    if (!m)
+        return UAM_ERR_INVALID;
+    uam_line *o = line_at(m, out), *i = line_at(m, in);
+    return o && i ? uam_wire(o, i) : UAM_ERR_INVALID;
 }
 
 uam_status uam_device_set_clock(uam_device *dev, uam_clock *clock)

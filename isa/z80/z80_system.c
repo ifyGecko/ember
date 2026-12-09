@@ -16,6 +16,7 @@
 
 #include "z80.h"
 #include "uam/bus.h"
+#include "uam/wire.h"
 
 /* ---- models -------------------------------------------------------------------- */
 
@@ -274,6 +275,9 @@ static uam_status z80_init(uam_cpu *cpu)
     s->cfg = uam_z80_nmos_ref;
     s->io_mask = 0xFFFF;
     cpu->isa_state = s;
+    /* The hart's inputs: /INT and /NMI. */
+    uam_line_in(uam_cpu_brick(cpu), "int", uam_cpu_irq_sink, uam_cpu_hart(cpu), UAM_Z80_LINE_INT);
+    uam_line_in(uam_cpu_brick(cpu), "nmi", uam_cpu_irq_sink, uam_cpu_hart(cpu), UAM_Z80_LINE_NMI);
     return UAM_OK;
 }
 

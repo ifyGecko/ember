@@ -39,6 +39,7 @@
 #include "uam/clock.h"
 
 #include "mips.h"
+#include "uam/wire.h"
 
 /* ------------------------------------------------------------------------ */
 /* Register descriptors                                                      */
@@ -1007,6 +1008,12 @@ static uam_status mips_init(uam_cpu *cpu)
     uam_signal_init(&s->timer_line);
     uam_signal_init(&s->swint_line[0]);
     uam_signal_init(&s->swint_line[1]);
+    /* The hart's ends: inputs hw0 .. hw5 (Cause.IP2 .. IP7), and the lines the core
+     * drives, the CP0 timer and the two software interrupts. */
+    uam_brick *b = uam_cpu_brick(cpu);
+    uam_line_ins(b, "hw", uam_cpu_irq_sink, uam_cpu_hart(cpu), UAM_MIPS_IRQ_HW0, 6);
+    uam_line_out(b, "timer", &s->timer_line);
+    uam_line_outs(b, "swint", s->swint_line, 2);
     return UAM_OK;
 }
 

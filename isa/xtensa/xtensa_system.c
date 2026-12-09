@@ -13,6 +13,7 @@
 
 #include "xtensa.h"
 #include "xtensa_opc.h"
+#include "uam/wire.h"
 
 #define L1(t) { UAM_XT_INT_##t, 1 }
 #define IRQ(t, l) { UAM_XT_INT_##t, l }
@@ -816,6 +817,9 @@ static uam_status xt_init_endian(uam_cpu *cpu, unsigned endian)
         s->tctx[i] = (struct xt_timer_ctx){ cpu, i };
         uam_timer_init(&s->timer[i], timer_fire, &s->tctx[i]);
     }
+    /* The hart's inputs: irq0 .. irq31, the interrupt numbers (a configuration takes the
+     * first ninterrupt, each of the type it gives it). */
+    uam_line_ins(uam_cpu_brick(cpu), "irq", uam_cpu_irq_sink, uam_cpu_hart(cpu), 0, 32);
     return UAM_OK;
 }
 

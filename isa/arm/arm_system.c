@@ -33,6 +33,7 @@
 #include "uam/clock.h"
 
 #include "arm.h"
+#include "uam/wire.h"
 
 /* ------------------------------------------------------------------------ */
 /* Register descriptors                                                      */
@@ -931,6 +932,9 @@ static uam_status arm_init(uam_cpu *cpu)
     a->cfg = uam_arm_ref;
     uam_timer_init(&a->timer[0], timer_fire_phys, cpu);
     uam_timer_init(&a->timer[1], timer_fire_virt, cpu);
+    /* The hart's inputs: nIRQ and nFIQ. */
+    uam_line_in(uam_cpu_brick(cpu), "irq", uam_cpu_irq_sink, uam_cpu_hart(cpu), UAM_ARM_IRQ);
+    uam_line_in(uam_cpu_brick(cpu), "fiq", uam_cpu_irq_sink, uam_cpu_hart(cpu), UAM_ARM_FIQ);
     return UAM_OK;
 }
 

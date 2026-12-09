@@ -4,7 +4,8 @@
  * A signal is an output owned by its producer (a device). It is connected to
  * at most one sink: a function plus context plus an input number. The sink
  * is called only when the level changes. Producers do not know what they are
- * connected to; the board does the wiring.
+ * connected to; the board does the wiring (wire.h: a brick publishes its signals as named
+ * line ends, and a wire the board draws is carried out with uam_signal_connect).
  *
  * Connecting replays the current level into the new sink. Moving a line to
  * another sink, or to another input of the same sink, first drives the old

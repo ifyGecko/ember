@@ -10,6 +10,7 @@
 
 #include "uam/bus.h"
 #include "x86.h"
+#include "uam/wire.h"
 
 /* ---- register descriptors ------------------------------------------------ */
 
@@ -165,6 +166,13 @@ static uam_status x86_init(uam_cpu *cpu)
         return UAM_ERR_NOMEM;
     cpu->isa_state = s;
     x86_cpuid_defaults(&s->cpuid);
+    /* The hart's input pins. */
+    uam_brick *b = uam_cpu_brick(cpu);
+    uam_line_in(b, "intr", uam_cpu_irq_sink, uam_cpu_hart(cpu), UAM_X86_IRQ_INTR);
+    uam_line_in(b, "nmi", uam_cpu_irq_sink, uam_cpu_hart(cpu), UAM_X86_IRQ_NMI);
+    uam_line_in(b, "smi", uam_cpu_irq_sink, uam_cpu_hart(cpu), UAM_X86_IRQ_SMI);
+    uam_line_in(b, "init", uam_cpu_irq_sink, uam_cpu_hart(cpu), UAM_X86_IRQ_INIT);
+    uam_line_in(b, "a20m", uam_cpu_irq_sink, uam_cpu_hart(cpu), UAM_X86_IRQ_A20M);
     return UAM_OK;
 }
 

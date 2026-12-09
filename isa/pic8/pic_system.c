@@ -19,6 +19,7 @@
 
 #include "pic.h"
 #include "uam/bus.h"
+#include "uam/wire.h"
 
 /* ---- models -------------------------------------------------------------------- */
 
@@ -789,6 +790,9 @@ static uam_status pic_init(uam_cpu *cpu)
     s->cfg = uam_pic18_ref;
     s->pending_cause = NO_CAUSE;
     cpu->isa_state = s;
+    /* The hart's inputs: a peripheral interrupt, and PIC18's low-priority one. */
+    uam_line_in(uam_cpu_brick(cpu), "periph", uam_cpu_irq_sink, uam_cpu_hart(cpu), UAM_PIC_IRQ_PERIPH);
+    uam_line_in(uam_cpu_brick(cpu), "low", uam_cpu_irq_sink, uam_cpu_hart(cpu), UAM_PIC_IRQ_LOW);
     return UAM_OK;
 }
 

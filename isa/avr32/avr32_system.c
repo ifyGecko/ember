@@ -24,6 +24,7 @@
 
 #include "avr32.h"
 #include "uam/bus.h"
+#include "uam/wire.h"
 
 /* ------------------------------------------------------------------------ */
 /* Register descriptors                                                      */
@@ -942,6 +943,12 @@ static uam_status avr32_init(uam_cpu *cpu)
     s->cfg = uam_avr32a_ref;
     uam_timer_init(&s->timer, timer_fire, cpu);
     uam_signal_init(&s->compare_line);
+    /* The hart's ends: inputs int0 .. int3 (the four interrupt levels) and nmi, and the
+     * COUNT/COMPARE request the core drives. */
+    uam_brick *b = uam_cpu_brick(cpu);
+    uam_line_ins(b, "int", uam_cpu_irq_sink, uam_cpu_hart(cpu), UAM_AVR32_IRQ_INT0, 4);
+    uam_line_in(b, "nmi", uam_cpu_irq_sink, uam_cpu_hart(cpu), UAM_AVR32_IRQ_NMI);
+    uam_line_out(b, "compare", &s->compare_line);
     return UAM_OK;
 }
 

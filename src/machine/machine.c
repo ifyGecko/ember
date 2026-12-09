@@ -108,6 +108,8 @@ static uam_status place(uam_machine *m, uam_brick *b)
     return UAM_OK;
 }
 
+uam_status uam_machine_place_brick(uam_machine *m, uam_brick *b) { return place(m, b); }
+
 /* Take a brick off the list again (a placing that failed after it, a device removed). */
 static void unplace(uam_machine *m, uam_brick *b)
 {
@@ -432,6 +434,7 @@ static void hart_free(uam_hart *h)
         free(h->cpu->regfile);
     }
     hart_core_free((hart_core *)(void *)h->cpu);   /* cpu is the core's first member */
+    uam_brick_lines_free(&h->brick);
     free(h->reg_spaces);   /* the spaces are the machine's */
     free(h->name);
     free(h);
@@ -510,6 +513,7 @@ uam_hart *uam_machine_add_hart(uam_machine *m, const char *name, const uam_isa *
     cpu->regfile_size = isa->regfile_size;
     cpu->hartid = i;
     cpu->next_hart = cpu;
+    cpu->hart = h;     /* the module's init publishes the hart's line ends on it */
     uam_status st = isa->init(cpu);
     if (st == UAM_OK && (st = uam_exec_init(x, cpu, &m->sched)) != UAM_OK)
         x->cpu = NULL;
@@ -560,6 +564,7 @@ static void device_free(uam_brick *b)
 {
     if (b->type->destroy)
         b->type->destroy(b);
+    uam_brick_lines_free(b);
     free(uam_device_of(b));
 }
 
@@ -595,18 +600,29 @@ void uam_machine_destroy(uam_machine *m)
      * then the machine frees the allocation uam_device_new made. The harts, the space and
      * the clock are the machine's own and go below. */
     uam_machine_mmio_rules_fini(m);
-    uam_brick *rev = NULL;
+    uam_brick *rev = NULL, *wires = NULL;
     for (uam_brick *b = m->bricks, *n; b; b = n) {
         n = b->next;
         if (b->type->kind == UAM_KIND_DEVICE) {
             b->next = rev;
             rev = b;
+        } else if (b->type->kind == UAM_KIND_WIRE) {
+            b->next = wires;
+            wires = b;
+        } else {
+            uam_brick_lines_free(b);
         }
     }
     for (uam_brick *b = rev, *n; b; b = n) {
         n = b->next;
         device_free(b);
     }
+    /* The wire bricks hold the branches devices' sinks were connected through. */
+    for (uam_brick *b = wires, *n; b; b = n) {
+        n = b->next;
+        uam_wire_brick_free(b);
+    }
+    m->n_wires = 0;
     m->bricks = m->bricks_last = m->sealed_upto = NULL;
     for (uint32_t i = 0; i < m->n_joins; i++)
         free(m->joins[i].data);
@@ -831,6 +847,7 @@ uam_status uam_machine_remove_device(uam_machine *m, uam_device *dev)
             free(m->joins[i].data);
     }
     m->n_joins = k;
+    uam_machine_wires_drop(m, &dev->brick);
     unplace(m, &dev->brick);
     device_free(&dev->brick);
     return UAM_OK;

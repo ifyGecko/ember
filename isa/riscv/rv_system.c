@@ -10,6 +10,7 @@
 #include <stdlib.h>
 
 #include "rv.h"
+#include "uam/wire.h"
 
 /* ------------------------------------------------------------------------ */
 /* Register descriptors                                                      */
@@ -306,7 +307,14 @@ const uam_helper_desc rv_helpers[RV_HELPER__COUNT] = {
 static uam_status rv_init(uam_cpu *cpu)
 {
     cpu->isa_state = calloc(1, sizeof(rv_state));
-    return cpu->isa_state ? UAM_OK : UAM_ERR_NOMEM;
+    if (!cpu->isa_state)
+        return UAM_ERR_NOMEM;
+    /* The hart's inputs: the machine-level interrupts, named as their mip bits. */
+    uam_brick *b = uam_cpu_brick(cpu);
+    uam_line_in(b, "msi", uam_cpu_irq_sink, uam_cpu_hart(cpu), UAM_RV_IRQ_MSI);
+    uam_line_in(b, "mti", uam_cpu_irq_sink, uam_cpu_hart(cpu), UAM_RV_IRQ_MTI);
+    uam_line_in(b, "mei", uam_cpu_irq_sink, uam_cpu_hart(cpu), UAM_RV_IRQ_MEI);
+    return UAM_OK;
 }
 
 static void rv_fini(uam_cpu *cpu)

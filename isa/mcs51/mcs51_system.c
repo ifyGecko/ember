@@ -17,6 +17,7 @@
 
 #include "mcs51.h"
 #include "uam/bus.h"
+#include "uam/wire.h"
 
 /* ---- models -------------------------------------------------------------------- */
 
@@ -446,6 +447,9 @@ static uam_status mcs51_init(uam_cpu *cpu)
         return UAM_ERR_NOMEM;
     s->cfg = uam_mcs51_8051_ref;
     cpu->isa_state = s;
+    /* The hart's inputs: one per interrupt source, irq0 .. irq31 (a model takes the first
+     * n_sources). */
+    uam_line_ins(uam_cpu_brick(cpu), "irq", uam_cpu_irq_sink, uam_cpu_hart(cpu), 0, UAM_MCS51_SOURCES);
     return UAM_OK;
 }
 

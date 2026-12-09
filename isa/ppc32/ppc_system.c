@@ -27,6 +27,7 @@
 #include "uam/clock.h"
 
 #include "ppc.h"
+#include "uam/wire.h"
 
 /* ------------------------------------------------------------------------ */
 /* Register descriptors                                                      */
@@ -791,6 +792,13 @@ static uam_status ppc_init(uam_cpu *cpu)
     uam_timer_init(&s->fit_timer, ppc_booke_timer_fire, cpu);
     uam_timer_init(&s->wdt_timer, ppc_booke_timer_fire, cpu);
     ppc_tlb_flush(s);
+    /* The hart's inputs: int0 .. int7 (wired-OR into the external interrupt), the soft
+     * reset and machine-check pins, Book E's critical input. */
+    uam_brick *b = uam_cpu_brick(cpu);
+    uam_line_ins(b, "int", uam_cpu_irq_sink, uam_cpu_hart(cpu), UAM_PPC_IRQ_INT(0), UAM_PPC_IRQ_INT_LINES);
+    uam_line_in(b, "sreset", uam_cpu_irq_sink, uam_cpu_hart(cpu), UAM_PPC_IRQ_SRESET);
+    uam_line_in(b, "mcp", uam_cpu_irq_sink, uam_cpu_hart(cpu), UAM_PPC_IRQ_MCP);
+    uam_line_in(b, "cint", uam_cpu_irq_sink, uam_cpu_hart(cpu), UAM_PPC_IRQ_CINT);
     return UAM_OK;
 }
 
