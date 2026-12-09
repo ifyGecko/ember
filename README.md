@@ -892,7 +892,7 @@ architecture maps, then describe your hardware. `examples/external-board/emulati
    their lines. Register behaviour, state machines and timing live in device files.
 3. **One hardware component, one file.** Each device is a `.c` with a `.h` for its create
    function and its lines. A device includes only ember's device-side interfaces
-   (`uam/common.h access.h device.h signal.h clock.h chardev.h netdev.h blockdev.h state.h
+   (`uam/common.h access.h device.h signal.h wire.h clock.h chardev.h netdev.h blockdev.h state.h
    space.h`, stock device headers `uam/dev/*.h`): never the CPU, an ISA, the machine or the
    board. What it needs from them the board passes to its create function (the machine's
    clock, its address space for DMA, a character device, a callback) or connects as a
@@ -955,7 +955,7 @@ into Claude Code and Qwen Code (`--claude`, `--qwen`, or `--agents` for `~/.agen
 ## Layout
 
 ```
-include/uam/       public interfaces: common.h access.h ir.h isa.h brick.h device.h signal.h
+include/uam/       public interfaces: common.h access.h ir.h isa.h brick.h device.h signal.h wire.h
                    clock.h space.h hart.h cpu.h loader.h machine.h state.h snapshot.h chardev.h
                    netdev.h link.h blockdev.h host.h gdbstub.h runner.h boards.h pass.h cov.h
                    cmp.h guard.h rules.h frames.h heap.h fuzz.h fuzz_campaign.h fuzz_mutate.h
