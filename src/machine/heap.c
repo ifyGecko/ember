@@ -36,6 +36,7 @@ typedef struct piece {
 
 struct uam_heap {
     uam_machine     *m;
+    uam_bus         *bus;        /* the arena's space's */
     struct uam_heap *next;       /* the machine's next heap (uam_machine_heaps) */
     char            *name, *state_name;
     uint64_t         base, size;
@@ -174,9 +175,9 @@ static void arena_rw(uam_heap *h, uint64_t addr, void *buf, uint64_t len, bool w
             if (chunk > len)
                 chunk = len;
             if (write)
-                uam_bus_dma_write(&h->m->bus, NULL, pc->pa + (off - pc->off), p, (size_t)chunk);
+                uam_bus_dma_write(h->bus, NULL, pc->pa + (off - pc->off), p, (size_t)chunk);
             else
-                uam_bus_dma_read(&h->m->bus, NULL, pc->pa + (off - pc->off), p, (size_t)chunk);
+                uam_bus_dma_read(h->bus, NULL, pc->pa + (off - pc->off), p, (size_t)chunk);
             break;
         }
         if (!chunk)
@@ -542,9 +543,15 @@ static void restore(void *ctx, uam_state_reader *r)
 
 /* The arena's physical pieces: one per page of a virtual arena, merged where consecutive
  * pages are physically contiguous (as a guard's range is split, guard.c). */
-static bool split(uam_heap *h, bool phys, char *err, size_t errlen)
+static bool split(uam_heap *h, uam_space *sp, bool phys, char *err, size_t errlen)
 {
-    uam_cpu *cpu = uam_machine_first_hart(h->m)->cpu;
+    uam_hart *hart = uam_space_hart(sp);
+    if (!phys && !hart) {
+        set_err(err, errlen, "no hart executes in space %s to translate virtual 0x%llx",
+                sp->brick.name, (unsigned long long)h->base);
+        return false;
+    }
+    uam_cpu *cpu = hart ? hart->cpu : NULL;
     const bool virt = !phys && cpu->isa->translate;
     const uint64_t cap = virt ? h->size / UAM_PAGE_SIZE + 2 : 1;
     h->pieces = calloc(cap, sizeof(*h->pieces));
@@ -561,7 +568,7 @@ static bool split(uam_heap *h, bool phys, char *err, size_t errlen)
             uam_xlate xl = { 0 };
             if (cpu->isa->translate(cpu, va, UAM_XLATE_LOAD, &xl) != UAM_OK
                 && cpu->isa->translate(cpu, va, UAM_XLATE_DEBUG, &xl) != UAM_OK) {
-                set_err(err, errlen, "processor 0 does not map virtual 0x%llx",
+                set_err(err, errlen, "processor %u does not map virtual 0x%llx", cpu->hartid,
                         (unsigned long long)va);
                 return false;
             }
@@ -625,6 +632,12 @@ uam_heap *uam_heap_create(uam_machine *m, const uam_heap_opts *o, char *err, siz
         set_err(err, errlen, "the arena is smaller than its redzones");
         return NULL;
     }
+    uam_space *sp = o->space ? o->space : uam_machine_space(m);
+    if (!sp || sp->brick.machine != m || uam_space_reg_hart(sp)) {
+        set_err(err, errlen, "the arena's space is not a space of memory of %s",
+                uam_machine_name(m));
+        return NULL;
+    }
     uam_heap *h = calloc(1, sizeof(*h));
     const char *name = o->name && *o->name ? o->name : "heap";
     const size_t nl = strlen(name) + sizeof("heap/");
@@ -634,6 +647,7 @@ uam_heap *uam_heap_create(uam_machine *m, const uam_heap_opts *o, char *err, siz
     }
     snprintf(h->state_name, nl, "heap/%s", name);
     h->m = m;
+    h->bus = uam_space_bus(sp);
     h->base = o->base;
     h->size = o->size;
     h->align = align;
@@ -644,7 +658,7 @@ uam_heap *uam_heap_create(uam_machine *m, const uam_heap_opts *o, char *err, siz
     h->action = o->action;
     h->arm_auto = true;
     h->top = h->base;
-    if (!split(h, o->phys, err, errlen))
+    if (!split(h, sp, o->phys, err, errlen))
         goto fail;
     uam_status st = uam_machine_add_state(m, h->state_name, save, restore, h);
     if (st != UAM_OK) {
@@ -654,7 +668,7 @@ uam_heap *uam_heap_create(uam_machine *m, const uam_heap_opts *o, char *err, siz
     }
     for (uint32_t i = 0; i < h->n_pieces; i++) {
         piece *p = &h->pieces[i];
-        p->wid = uam_bus_add_check(&m->bus, p->pa, p->len, UAM_WATCH_READ | UAM_WATCH_WRITE, check, p);
+        p->wid = uam_bus_add_check(h->bus, p->pa, p->len, UAM_WATCH_READ | UAM_WATCH_WRITE, check, p);
         if (p->wid < 0) {
             set_err(err, errlen, "out of memory");
             uam_heap_destroy(h);
@@ -687,7 +701,7 @@ void uam_heap_destroy(uam_heap *h)
         }
     for (uint32_t i = 0; i < h->n_pieces; i++)
         if (h->pieces[i].wid > 0)
-            uam_bus_remove_watch(&h->m->bus, h->pieces[i].wid);
+            uam_bus_remove_watch(h->bus, h->pieces[i].wid);
     uam_machine_remove_state(h->m, h->state_name);
     free(h->pieces);
     free(h->b);

@@ -27,6 +27,7 @@ struct guard {
     int                   id;
     char                 *name;
     uam_guard_spec        spec;
+    uam_bus              *bus;        /* the space's, once its pieces are watched there */
     piece                *pieces;
     uint32_t              n_pieces;
 };
@@ -235,26 +236,32 @@ void uam_machine_guard_report(uam_machine *m, const uam_guard_hit *hit, bool in_
     recorded(s, in_access);
 }
 
-static void free_guard(uam_machine *m, guard *g)
+static void free_guard(guard *g)
 {
     for (uint32_t i = 0; i < g->n_pieces; i++)
         if (g->pieces[i].wid > 0)
-            uam_bus_remove_watch(&m->bus, g->pieces[i].wid);
+            uam_bus_remove_watch(g->bus, g->pieces[i].wid);
     free(g->pieces);
     free(g->name);
     free(g);
 }
 
-/* The physical pieces of g's range: one per page for a virtual range, merged where
- * consecutive pages are physically contiguous. A guard watches loads and stores, so a
- * virtual range is translated as data is: where data and code live in different
- * spaces (AVR, PIC) the debug view is the code space. A store-only guard takes the
- * store translation, any other the load one; if that is refused (privilege,
- * protection) the debug view, which ignores both, decides. */
-static bool split(uam_machine *m, guard *g, char *err, size_t errlen)
+/* The physical pieces of g's range in space sp: one per page for a virtual range, merged
+ * where consecutive pages are physically contiguous. A guard watches loads and stores, so
+ * a virtual range is translated as data is, by the first hart of the space: where data
+ * and code live in different spaces (AVR, PIC) the debug view is the code space. A
+ * store-only guard takes the store translation, any other the load one; if that is
+ * refused (privilege, protection) the debug view, which ignores both, decides. */
+static bool split(uam_space *sp, guard *g, char *err, size_t errlen)
 {
     const uam_guard_spec *s = &g->spec;
-    uam_cpu *cpu = uam_machine_first_hart(m)->cpu;
+    uam_hart *h = uam_space_hart(sp);
+    if (!s->phys && !h) {
+        set_err(err, errlen, "no hart executes in space %s to translate virtual 0x%llx (p: "
+                "gives a physical address)", sp->brick.name, (unsigned long long)s->addr);
+        return false;
+    }
+    uam_cpu *cpu = h ? h->cpu : NULL;
     const bool virt = !s->phys && cpu->isa->translate;
     const uam_xlate_kind kind = s->dir == UAM_GUARD_WRITE ? UAM_XLATE_STORE : UAM_XLATE_LOAD;
     uint64_t cap = virt ? s->len / UAM_PAGE_SIZE + 2 : 1;
@@ -272,7 +279,7 @@ static bool split(uam_machine *m, guard *g, char *err, size_t errlen)
             uam_xlate xl = { 0 };
             if (cpu->isa->translate(cpu, va, kind, &xl) != UAM_OK
                 && cpu->isa->translate(cpu, va, UAM_XLATE_DEBUG, &xl) != UAM_OK) {
-                set_err(err, errlen, "processor 0 does not map virtual 0x%llx",
+                set_err(err, errlen, "processor %u does not map virtual 0x%llx", cpu->hartid,
                         (unsigned long long)va);
                 return false;
             }
@@ -307,6 +314,11 @@ int uam_machine_add_guard(uam_machine *m, const uam_guard_spec *spec, char *err,
         set_err(err, errlen, "unknown guard action");
         return -1;
     }
+    uam_space *sp = spec->space ? spec->space : uam_machine_space(m);
+    if (!sp || sp->brick.machine != m) {
+        set_err(err, errlen, "the guard's space is not one of %s's", uam_machine_name(m));
+        return -1;
+    }
     struct uam_guard_set *s = guard_set(m);
     if (s && s->n == s->cap) {
         uint32_t ncap = s->cap ? 2 * s->cap : 4;
@@ -330,20 +342,22 @@ int uam_machine_add_guard(uam_machine *m, const uam_guard_spec *spec, char *err,
     g->spec.name = g->name;
     if (!g->name) {
         set_err(err, errlen, "out of memory");
-        free_guard(m, g);
+        free_guard(g);
         return -1;
     }
-    if (!split(m, g, err, errlen)) {
-        free_guard(m, g);
+    if (!split(sp, g, err, errlen)) {
+        free_guard(g);
         return -1;
     }
+    g->bus = uam_space_bus(sp);
+    g->spec.space = sp;
     unsigned kinds = spec->dir | (spec->action == UAM_GUARD_LOG ? 0u : (unsigned)UAM_WATCH_FAULT);
     for (uint32_t i = 0; i < g->n_pieces; i++) {
         piece *p = &g->pieces[i];
-        p->wid = uam_bus_add_watch(&m->bus, p->pa, p->len, kinds, on_access, p);
+        p->wid = uam_bus_add_watch(g->bus, p->pa, p->len, kinds, on_access, p);
         if (p->wid < 0) {
             set_err(err, errlen, "out of memory");
-            free_guard(m, g);
+            free_guard(g);
             return -1;
         }
     }
@@ -359,7 +373,7 @@ bool uam_machine_remove_guard(uam_machine *m, int id)
             continue;
         if (s->has_last && s->last.id == id)
             s->last.name = "(removed)";   /* the name goes with the guard */
-        free_guard(m, s->g[i]);
+        free_guard(s->g[i]);
         memmove(&s->g[i], &s->g[i + 1], sizeof(*s->g) * (s->n - i - 1));
         s->n--;
         return true;

@@ -103,6 +103,7 @@ struct rule {
     bool       phys;
     piece     *piece;
     uint32_t   n_piece;
+    uam_bus   *bus;       /* where the pieces are watched */
     bool       hit;       /* an access waits for its instruction to complete */
     unsigned   hit_cpu;
     access     acc;
@@ -799,21 +800,33 @@ static void disarm(rule *r)
 {
     for (uint32_t i = 0; i < r->n_piece; i++)
         if (r->piece[i].wid > 0)
-            uam_bus_remove_watch(&r->set->m->bus, r->piece[i].wid);
+            uam_bus_remove_watch(r->bus, r->piece[i].wid);
     free(r->piece);
     r->piece = NULL;
     r->n_piece = 0;
 }
 
-/* Watch the rule's range: one piece per page of a virtual range, as the rule's processor
- * (processor 0 without cpu=N) maps it now, merged where pages are physically contiguous. */
+/* Watch the rule's range in the space its processor executes in (without cpu=N: the
+ * machine's first): one piece per page of a virtual range, as that processor (the first of
+ * the space without cpu=N) maps it now, merged where pages are physically contiguous. */
 static bool arm(rule *r, char *err, size_t errlen)
 {
     uam_machine *m = r->set->m;
-    uam_cpu *cpu = r->cpu >= 0 ? uam_machine_cpu(m, (unsigned)r->cpu) : uam_machine_first_hart(m)->cpu;
+    uam_hart *h = r->cpu >= 0 ? uam_machine_hart(m, (unsigned)r->cpu) : NULL;
+    uam_space *sp = h ? uam_hart_space(h) : uam_machine_space(m);
+    if (!h)
+        h = uam_space_hart(sp);
+    disarm(r);
+    if (!h && !r->phys) {
+        set_err(err, errlen, "rule %s: no processor executes in space %s to translate virtual "
+                "0x%llx (p: gives a physical address)", r->name, sp->brick.name,
+                (unsigned long long)r->addr);
+        return false;
+    }
+    uam_cpu *cpu = h ? h->cpu : NULL;
     const bool virt = !r->phys && cpu->isa->translate;
     const uam_xlate_kind kind = r->dir == UAM_WATCH_WRITE ? UAM_XLATE_STORE : UAM_XLATE_LOAD;
-    disarm(r);
+    r->bus = uam_space_bus(sp);
     r->piece = calloc(virt ? r->len / UAM_PAGE_SIZE + 2 : 1, sizeof(*r->piece));
     if (!r->piece) {
         set_err(err, errlen, "out of memory");
@@ -846,7 +859,7 @@ static bool arm(rule *r, char *err, size_t errlen)
     }
     for (uint32_t i = 0; i < r->n_piece; i++) {
         piece *p = &r->piece[i];
-        p->wid = uam_bus_add_watch(&m->bus, p->pa, p->len, r->dir, on_access, p);
+        p->wid = uam_bus_add_watch(r->bus, p->pa, p->len, r->dir, on_access, p);
         if (p->wid <= 0) {
             set_err(err, errlen, "rule %s: cannot watch physical 0x%llx", r->name,
                     (unsigned long long)p->pa);

@@ -20,8 +20,10 @@
  *                bytes at ADDR (N: 1 unless given; an access that overlaps them counts).
  *                The rule runs when that instruction has completed: memory holds what it
  *                stored, the registers what it loaded, and pc is the next instruction.
- *                ADDR is virtual, as processor 0 (cpu=N: that one) maps data when the rule
- *                is armed; p: makes it physical. As for bus watches, instruction fetches,
+ *                ADDR is in the address space processor N executes in with cpu=N, else
+ *                in the machine's first; it is virtual, as that processor (without
+ *                cpu=N: the first that executes in the first space) maps data when the
+ *                rule is armed; p: makes it physical. As for bus watches, instruction fetches,
  *                debug accesses and DMA do not count, and an instruction that touches the
  *                range more than once fires the rule once, for its first access.
  *

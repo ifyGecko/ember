@@ -60,8 +60,8 @@ typedef struct uam_heap uam_heap;
 
 typedef struct uam_heap_opts {
     uint64_t         base, size;   /* the arena [base, base + size) */
-    bool             phys;         /* base is physical (else virtual, as processor 0 maps it
-                                    * when the heap is created) */
+    bool             phys;         /* base is physical (else virtual, as the first hart of
+                                    * the space maps it when the heap is created) */
     uint32_t         align;        /* every block's alignment at least: a power of two
                                     * (0: 8) */
     uint32_t         redzone;      /* poisoned bytes kept between blocks at least (0: 32) */
@@ -73,13 +73,17 @@ typedef struct uam_heap_opts {
     uam_guard_action action;       /* what a hit does (UAM_GUARD_STOP is 0) */
     const char      *name;         /* in reports and in snapshots; copied; unique among the
                                     * machine's heaps (NULL: "heap") */
+    uam_space       *space;        /* the space the arena is in (NULL: the machine's first);
+                                    * the accesses of the harts that execute there are
+                                    * checked. A space of memory: not a register space */
 } uam_heap_opts;
 
 /* Defaults for everything but the arena: fills off, STOP. */
 #define UAM_HEAP_OPTS_INIT { .fill_alloc = -1, .fill_free = -1 }
 
-/* NULL with err saying why: an empty or wrapping arena, a virtual arena processor 0 does
- * not map, a name in use, out of memory. The heap belongs to m: destroy it in the board's
+/* NULL with err saying why: an empty or wrapping arena, a virtual arena the space's first
+ * hart does not map, a space of another machine or a register space, a name in use, out
+ * of memory. The heap belongs to m: destroy it in the board's
  * teardown (board_fini); uam_world_free destroys the ones still there after that. */
 uam_heap *uam_heap_create(uam_machine *m, const uam_heap_opts *o, char *err, size_t errlen);
 void      uam_heap_destroy(uam_heap *h);

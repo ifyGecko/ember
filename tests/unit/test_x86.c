@@ -28,6 +28,7 @@
 
 #include "../../isa/x86/x86.h"
 #include "test_machine.h"
+#include "uam/guard.h"
 #include "uam/isa/x86.h"
 #include "uam/snapshot.h"
 
@@ -1803,6 +1804,25 @@ static void test_msr_space(bool jit)
     setgpr(m, X86_RCX, 0x10001);
     run(m, CODE, 10);
     EQ64(uam_machine_cpu(m, 0)->pc, handler(13), "the #GP policy: an unmapped MSR faults");
+
+    /* A watch on the msr space (physical: MSR n at 8 n) sees the hart's RDMSR and WRMSR. */
+    char gerr[160];
+    uam_machine_set_guard_log(m, NULL);
+    uam_guard_spec gs = { .addr = 0xC0DE * 8, .len = 8, .phys = true, .dir = UAM_GUARD_RW,
+                          .action = UAM_GUARD_LOG, .space = msr };
+    CHECK(uam_machine_add_guard(m, &gs, gerr, sizeof(gerr)) > 0, "a watch on the msr space: %s",
+          gerr);
+    gs.phys = false;
+    CHECK(uam_machine_add_guard(m, &gs, gerr, sizeof(gerr)) < 0,
+          "a virtual range on a register space is refused");
+    const uint64_t hits0 = uam_machine_guard_hits(m);
+    PUT(m, CODE, 0x0F, 0x32, 0x0F, 0x30, SPIN);   /* rdmsr ; wrmsr */
+    setgpr(m, X86_RCX, 0xC0DE);
+    run(m, CODE, 10);
+    const uam_guard_hit *gh = uam_machine_guard_last_hit(m);
+    CHECK(uam_machine_guard_hits(m) - hits0 == 2 && gh && gh->is_write && gh->paddr == 0xC0DE * 8,
+          "the watch saw both (%llu)", (unsigned long long)(uam_machine_guard_hits(m) - hits0));
+    uam_machine_remove_guards(m);
     tm_free(m);
 
     m = machine(NULL, jit);

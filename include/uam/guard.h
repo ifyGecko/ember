@@ -17,17 +17,21 @@
  * Every hit is recorded (uam_machine_guard_last_hit, uam_machine_guard_hits) and
  * passed to the guard observer if there is one.
  *
- * Guards sit on the physical bus. A virtual range is translated as processor 0 maps
- * its data accesses when the guard is added (the store mapping for a write-only guard,
- * else the load one, else the debug view), a page at a time; a later change of mapping
- * does not move it. On AVR and PIC a virtual address is therefore a data-space
- * address, as the firmware uses it; p: reaches the bus directly. Instruction fetches, debug accesses (gdb, --dump-mem) and DMA
- * (uam_bus_dma_*) are exempt. Every access to a guarded page goes through the bus's
+ * Guards sit on the physical addresses of one address space, the machine's first unless
+ * the spec names another, and so see the accesses of the harts that execute there (and of
+ * nothing else). A virtual range is translated as the first hart of that space
+ * (uam_space_hart) maps its data accesses when the guard is added (the store mapping for
+ * a write-only guard, else the load one, else the debug view), a page at a time; a later
+ * change of mapping does not move it. On AVR and PIC a virtual address is therefore a
+ * data-space address, as the firmware uses it; p: reaches the space directly. A
+ * physical guard may sit on any space, a hart's register space included (an MSR the
+ * hart reads). Instruction fetches, debug accesses (gdb, --dump-mem) and DMA
+ * (uam_space_dma_*) are exempt. Every access to a guarded page goes through the bus's
  * slow path (the JIT's direct memory access is off for that page). Guards are
  * configuration, not machine state: snapshots neither save nor restore them, and
  * they stay in place across a restore.
  *
- * Built on bus watches (uam_bus_add_watch, UAM_WATCH_FAULT) and
+ * Built on watches (uam_space_add_watch, UAM_WATCH_FAULT) and
  * uam_exec_request_fault_stop.
  *
  * Dependencies: machine.h.
@@ -56,10 +60,12 @@ enum {
 
 typedef struct uam_guard_spec {
     uint64_t         addr, len;   /* the range [addr, addr + len); len > 0 */
-    bool             phys;        /* addr is physical (else virtual, as processor 0 maps it) */
+    bool             phys;        /* addr is physical (else virtual, as the first hart of
+                                   * the space maps it) */
     unsigned         dir;         /* UAM_GUARD_READ and/or UAM_GUARD_WRITE */
     uam_guard_action action;
     const char      *name;        /* copied; NULL: "guardN" */
+    uam_space       *space;       /* the space it sits on (NULL: the machine's first) */
 } uam_guard_spec;
 
 /* What a hit is. ACCESS: an access to a guard added here. The others come from the
@@ -102,8 +108,9 @@ typedef struct uam_guard_hit {
     uint64_t         site[2];
 } uam_guard_hit;
 
-/* Add a guard; returns its id (> 0), or -1 with err saying why (a virtual range
- * processor 0 does not map, len 0, an empty dir, out of memory). */
+/* Add a guard; returns its id (> 0), or -1 with err saying why (a virtual range the
+ * space's first hart does not map or a virtual one on a space no hart executes in, a space
+ * of another machine, len 0, an empty dir, out of memory). */
 int  uam_machine_add_guard(uam_machine *m, const uam_guard_spec *spec, char *err, size_t errlen);
 bool uam_machine_remove_guard(uam_machine *m, int id);
 void uam_machine_remove_guards(uam_machine *m);
@@ -117,7 +124,8 @@ void uam_machine_remove_guards(uam_machine *m);
  * the 16 bytes from 0x1000, "0x1000-16" the 16 before it, "0x1000-16+16" both, and a
  * bare "0x1000" the one byte there. Numbers are C literals (0x.., decimal); BEFORE and
  * AFTER take a K/M suffix. p: makes ADDR physical. The direction defaults to rw, the
- * action to `default_action`, the name to the text before the first ','.
+ * action to `default_action`, the name to the text before the first ','. The text names
+ * no space: the spec's is NULL, the machine's first.
  */
 bool uam_guard_parse(const char *text, uam_guard_action default_action, uam_guard_spec *spec,
                      char *name, size_t namelen, char *err, size_t errlen);
