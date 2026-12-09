@@ -566,10 +566,15 @@ static uam_status dev_read_with(const uam_region *r, uam_device *d, dev_reader r
     return UAM_OK;
 }
 
+/* A device's read and write, for a master's access: a device with a `sync` op is first
+ * brought up to the time of the access. (A debugger's peek changes nothing and is not.) */
 static uam_status dev_read(const uam_region *r, uam_device *d, uint64_t off, unsigned size,
                            bool acc_be, uint64_t *val)
 {
-    return dev_read_with(r, d, uam_device_ops_of(d)->read, off, size, acc_be, val);
+    const uam_device_ops *o = uam_device_ops_of(d);
+    if (o->sync)
+        o->sync(d, uam_device_now(d));
+    return dev_read_with(r, d, o->read, off, size, acc_be, val);
 }
 
 static uam_status dev_write(const uam_region *r, uam_device *d, uint64_t off, unsigned size,
@@ -579,6 +584,8 @@ static uam_status dev_write(const uam_region *r, uam_device *d, uint64_t off, un
     const bool dbe = dev_is_be(r, d);
     const unsigned u = unit_size(o, size);
 
+    if (o->sync)
+        o->sync(d, uam_device_now(d));
     if (u == size && (!o->impl_min || (off & (o->impl_min - 1)) == 0))
         return o->write(d, off, size, acc_be != dbe ? bswap_n(val, size) : val);
 

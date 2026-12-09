@@ -714,11 +714,21 @@ static bool cam_through(const uam_pci_bus *pb, uint64_t off, unsigned size)
     return off < 4 && !(off == 0 && size == 4) && pb->cam_through;
 }
 
+/* The device behind the bridge is accessed as through an address space: one with a sync
+ * op is brought up to the time of the access first. */
+static const uam_device_ops *through_ops(uam_device *t)
+{
+    const uam_device_ops *o = uam_device_ops_of(t);
+    if (o->sync)
+        o->sync(t, uam_device_now(t));
+    return o;
+}
+
 static uam_status cam_read(uam_device *d, uint64_t off, unsigned size, uint64_t *val)
 {
     uam_pci_bus *pb = from_cam(d);
     if (cam_through(pb, off, size))
-        return uam_device_ops_of(pb->cam_through)->read(pb->cam_through, off, size, val);
+        return through_ops(pb->cam_through)->read(pb->cam_through, off, size, val);
     if (off < 4) {
         *val = (pb->addr >> (8 * off)) & (uint32_t)((1ull << (8 * size)) - 1);
         return UAM_OK;
@@ -736,7 +746,7 @@ static uam_status cam_write(uam_device *d, uint64_t off, unsigned size, uint64_t
 {
     uam_pci_bus *pb = from_cam(d);
     if (cam_through(pb, off, size))
-        return uam_device_ops_of(pb->cam_through)->write(pb->cam_through, off, size, v);
+        return through_ops(pb->cam_through)->write(pb->cam_through, off, size, v);
     if (off < 4) {
         if (off == 0 && size == 4)
             pb->addr = (uint32_t)v & 0x80FFFFFCu;

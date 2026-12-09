@@ -2,7 +2,7 @@
  * uam/device.h - The Device interface.
  *
  * A device is a register file reachable through the bus plus whatever lines
- * (signal.h) and timers (sched.h) it owns. It is a brick (brick.h): `uam_device`
+ * (signal.h) and timers (clock.h) it owns. It is a brick (brick.h): `uam_device`
  * begins with the common base, and `uam_device_ops` begins with the brick type, which
  * holds what every brick owes (reset, save, restore, describe, destroy, the stateless
  * flag); what follows it is a device's alone. Devices embed `uam_device` as their first
@@ -54,6 +54,16 @@
  * implement it (often `.peek = .read` when reads are pure); without it a
  * debugger cannot see the region at all.
  *
+ * Time: a device counts on a clock (uam_device_clock, clock.h), which says what a tick
+ * is worth (uam_clock_hz). Serving an access (in `read`, `write`, `write_masked`, `peek`
+ * and what they call) a device asks for the time of that access, uam_device_now, never
+ * its clock's now; in a timer callback, a seal or a reset op it reads its clock. A device
+ * whose state moves with time can catch up lazily instead of arming a timer per change:
+ * its optional `sync` op brings it up to a time, and the address space calls it with the
+ * time of the access before every `read`, `write` and `write_masked` of the device (not
+ * before `peek`, nor for a debugger's access). The scheduler does not call it: a timer
+ * callback of the device brings the device up to date itself, through what `sync` calls.
+ *
  * Snapshots (snapshot.h): a device takes part by implementing `save` and
  * `restore` with the state stream in state.h, or by setting
  * UAM_BRICK_STATELESS when it holds no guest-visible state. Taking a snapshot
@@ -81,6 +91,8 @@ typedef struct uam_device_ops {
                                uint64_t mask);
     /* Optional: a read without side effects, for debuggers (see above). */
     uam_status (*peek)(uam_device *dev, uint64_t off, unsigned size, uint64_t *val);
+    /* Optional: bring the device's state up to `time`, a tick of its clock (see above). */
+    void (*sync)(uam_device *dev, uint64_t time);
 } uam_device_ops;
 
 struct uam_device {
@@ -104,6 +116,16 @@ static inline uam_device *uam_device_of(uam_brick *brick)
  * or its machine's. Known from sealing on (world.h): a device asks in its seal op, the
  * first place it may, and keeps it. NULL before. */
 uam_clock *uam_device_clock(const uam_device *dev);
+
+/* The time the device acts at, in ticks of its clock: inside one of its access ops, the
+ * time of that access; anywhere else, its clock's now. With the instruction clock the two
+ * are the same number. 0 for a device with no clock (not sealed, or not in a machine). */
+uint64_t   uam_device_now(const uam_device *dev);
+
+/* Inside an access op: this access costs its master `cycles` more of its clock (a wait
+ * state, a bus the device holds). The effect arrives with a clock that counts cycles; the
+ * instruction clock counts instructions and ignores it. */
+void       uam_device_stall(uam_device *dev, uint64_t cycles);
 
 /* Ready a device under `name`, which the device keeps pointing at. uam_device_new
  * (machine.h) does this for the device it creates in a machine; a device in storage of

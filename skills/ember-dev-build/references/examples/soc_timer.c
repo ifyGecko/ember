@@ -29,9 +29,10 @@ typedef struct soc_timer {
 
 static soc_timer *to_timer(uam_device *d) { return UAM_CONTAINER_OF(d, soc_timer, dev); }
 
+/* COUNT at the time the device acts: the access's while it serves one (uam_device_now). */
 static uint64_t count64(soc_timer *t)
 {
-    return (uam_clock_now(t->clock) - t->base) / t->ticks_per_count;
+    return (uam_device_now(&t->dev) - t->base) / t->ticks_per_count;
 }
 
 static void update(soc_timer *t)

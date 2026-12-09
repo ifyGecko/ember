@@ -32,7 +32,8 @@ typedef struct clint {
 
 static clint *to_clint(uam_device *d) { return UAM_CONTAINER_OF(d, clint, dev); }
 
-static uint64_t mtime(clint *c) { return uam_clock_now(c->clock) + c->time_offset; }
+/* mtime at the time the CLINT acts (the access's while one is served). */
+static uint64_t mtime(clint *c) { return uam_device_now(&c->dev) + c->time_offset; }
 
 /* Re-evaluate a hart's timer comparison and (re)arm its wake-up. */
 static void update_timer(clint_hart *h)
@@ -105,7 +106,7 @@ static uam_status clint_write(uam_device *d, uint64_t off, unsigned size, uint64
         update_timer(h);
     } else if (off >= OFF_MTIME && off < OFF_MTIME + 8 && size <= 8 - (off & 7)) {
         uint64_t t = write64(mtime(c), off, size, v);
-        c->time_offset = t - uam_clock_now(c->clock);
+        c->time_offset = t - uam_device_now(&c->dev);
         for (unsigned i = 0; i < c->n_harts; i++)
             update_timer(&c->hart[i]);
     }

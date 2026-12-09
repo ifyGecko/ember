@@ -415,8 +415,12 @@ uam_status uam_device_set_clock(uam_device *dev, uam_clock *clock)
                 : "the device is not placed in a machine");
         return UAM_ERR_INVALID;
     }
-    return record(dev->brick.machine, &(uam_join){ .kind = UAM_JOIN_CLOCK, .from = &dev->brick,
-                                                   .dev = dev, .clock = clock }, what);
+    uam_status st = record(dev->brick.machine, &(uam_join){ .kind = UAM_JOIN_CLOCK,
+                                                            .from = &dev->brick, .dev = dev,
+                                                            .clock = clock }, what);
+    if (st == UAM_OK)
+        dev->brick.machine->n_clock_joins++;
+    return st;
 }
 
 uam_clock *uam_device_clock(const uam_device *dev)
@@ -424,12 +428,32 @@ uam_clock *uam_device_clock(const uam_device *dev)
     uam_machine *m = dev ? dev->brick.machine : NULL;
     if (!m || !m->joined)
         return NULL;
-    for (uint32_t k = m->n_joins; k-- > 0;) {
+    /* A machine whose board set no device's clock answers at once: a device serving an
+     * access asks through uam_device_now. */
+    for (uint32_t k = m->n_clock_joins ? m->n_joins : 0; k-- > 0;) {
         const uam_join *j = &m->joins[k];
         if (j->kind == UAM_JOIN_CLOCK && j->done && j->dev == dev)
             return j->clock;
     }
-    return uam_machine_clock(m);
+    return &m->clock;
+}
+
+/* With the instruction clock the time of an access is its clock's now: the access is
+ * made at the instruction boundary the count stands at. */
+uint64_t uam_device_now(const uam_device *dev)
+{
+    const uam_machine *m = dev ? dev->brick.machine : NULL;
+    if (m && m->joined && !m->n_clock_joins)   /* the machine's clock: one call, as reading it */
+        return uam_sched_now(&m->sched);
+    const uam_clock *c = uam_device_clock(dev);
+    return c ? uam_clock_now(c) : 0;
+}
+
+/* The instruction clock counts instructions, not cycles: a stall has nothing to lengthen. */
+void uam_device_stall(uam_device *dev, uint64_t cycles)
+{
+    (void)dev;
+    (void)cycles;
 }
 
 /* Phase 4 for one machine: the seal op of every brick placed since the last time. */

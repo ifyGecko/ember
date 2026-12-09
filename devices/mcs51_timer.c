@@ -1,9 +1,10 @@
 /*
  * mcs51_timer.c - The 8051's Timer 0/1 and TCON (uam/dev/mcs51_timer.h).
  *
- * The counters advance lazily: every access first brings them up to the current tick,
- * and a timer is armed only for the next overflow that would set a flag that
- * is still clear.
+ * The counters advance lazily: the device's sync op brings them up to the time of an
+ * access before the address space serves it (and the timer's callback, the interrupt
+ * acknowledge and a pin change do the same first), and a timer is armed only for the
+ * next overflow that would set a flag that is still clear.
  */
 #include <stdlib.h>
 
@@ -92,10 +93,9 @@ static void update_irq(m51timer *m)
     uam_signal_set(&m->irq[3], (m->tcon & TF1) != 0);
 }
 
-/* Bring the counters up to now. */
-static void sync(m51timer *m)
+/* Bring the counters up to tick `now`. */
+static void catch_up(m51timer *m, uint64_t now)
 {
-    const uint64_t now = uam_clock_now(m->clock);
     const uint64_t n = now - m->last;
     m->last = now;
     if (!n)
@@ -135,15 +135,20 @@ static void schedule(m51timer *m)
 static void fired(void *ctx)
 {
     m51timer *m = ctx;
-    sync(m);
+    catch_up(m, uam_clock_now(m->clock));
     schedule(m);
+}
+
+/* Before a read or write the address space brings the counters up to the access. */
+static void tm_sync(uam_device *d, uint64_t time)
+{
+    catch_up(to_t(d), time);
 }
 
 static uam_status tm_read(uam_device *d, uint64_t off, unsigned size, uint64_t *val)
 {
     (void)size;
     m51timer *m = to_t(d);
-    sync(m);
     switch (off) {
     case 0:  *val = m->tcon; break;
     case 1:  *val = m->tmod; break;
@@ -162,7 +167,7 @@ static uam_status tm_peek(uam_device *d, uint64_t off, unsigned size, uint64_t *
 {
     m51timer copy = *to_t(d);
     (void)size;
-    sync(&copy);
+    catch_up(&copy, uam_device_now(d));
     const uint8_t regs[6] = { copy.tcon, copy.tmod, copy.tl[0], copy.tl[1], copy.th[0], copy.th[1] };
     *val = off < 6 ? regs[off] : 0;
     return UAM_OK;
@@ -173,7 +178,6 @@ static uam_status tm_write(uam_device *d, uint64_t off, unsigned size, uint64_t 
     (void)size;
     m51timer *m = to_t(d);
     const uint8_t v = (uint8_t)val;
-    sync(m);
     switch (off) {
     case 0: {
         /* IE0/IE1 follow the pins while level-triggered */
@@ -254,6 +258,7 @@ static const uam_device_ops tm_ops = {
                .reset = tm_reset,
                .save = tm_save, .restore = tm_restore, .destroy = tm_destroy },
     .impl_min = 1, .impl_max = 1, .read = tm_read, .peek = tm_peek, .write = tm_write,
+    .sync = tm_sync,
 };
 
 uam_device *uam_mcs51_timer_create(uam_machine *m, const char *name)
@@ -273,7 +278,7 @@ uam_signal *uam_mcs51_timer_irq(uam_device *d, unsigned k) { return &to_t(d)->ir
 void uam_mcs51_timer_ack(uam_device *d, unsigned k)
 {
     m51timer *m = to_t(d);
-    sync(m);
+    catch_up(m, uam_device_now(d));
     switch (k) {
     case 0: if (m->tcon & IT0) m->tcon &= (uint8_t)~IE0; break;
     case 1: m->tcon &= (uint8_t)~TF0; break;
@@ -289,7 +294,7 @@ void uam_mcs51_timer_int_pin(void *dev, unsigned n, int level)
     m51timer *m = to_t(dev);
     if (n > 1)
         return;
-    sync(m);   /* GATE: the count so far ran under the old level */
+    catch_up(m, uam_device_now(&m->dev));   /* GATE: the count so far ran under the old level */
     const uint8_t old = m->pin[n], ie = n ? IE1 : IE0, it = n ? IT1 : IT0;
     m->pin[n] = level ? 1 : 0;
     if (m->tcon & it) {

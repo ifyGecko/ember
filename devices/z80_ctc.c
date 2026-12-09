@@ -79,7 +79,7 @@ static uint8_t chan_read(z80_ctc *t, ctc_chan *c)
         return (uint8_t)c->count;
     if (!c->running)
         return (uint8_t)c->tc;
-    const uint64_t done = (uam_clock_now(t->clock) - c->t0) / presc(c);
+    const uint64_t done = (uam_device_now(&t->dev) - c->t0) / presc(c);
     return (uint8_t)(c->tc - (done % c->tc));
 }
 
@@ -95,7 +95,7 @@ static void chan_write(z80_ctc *t, unsigned i, uint8_t v)
                 c->armed = true;
             } else {
                 uam_clock_cancel(t->clock, &c->t);
-                start_timer(t, c, uam_clock_now(t->clock));
+                start_timer(t, c, uam_device_now(&t->dev));
             }
         }
         return;

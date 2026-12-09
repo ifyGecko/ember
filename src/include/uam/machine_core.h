@@ -170,6 +170,7 @@ struct uam_machine {
      * brick in the order placed, what a snapshot records; a device removed leaves it). */
     uam_join          *joins;
     uint32_t           n_joins, cap_joins;
+    uint32_t           n_clock_joins;      /* of them uam_device_set_clock's */
     bool               joined;
     uam_brick         *sealed_upto;
     uam_brick        **list;

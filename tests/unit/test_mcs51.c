@@ -340,13 +340,25 @@ static void sink(void *ctx, unsigned input, int level)
         lv[input] = (unsigned)level;
 }
 
+/* A register access straight through the ops, as the address space makes it: a device
+ * with a sync op is brought up to the time of the access first. */
+static void sync_now(uam_device *d)
+{
+    if (uam_device_ops_of(d)->sync)
+        uam_device_ops_of(d)->sync(d, uam_device_now(d));
+}
 static uint8_t rd(uam_device *d, unsigned off)
 {
     uint64_t v = 0;
+    sync_now(d);
     uam_device_ops_of(d)->read(d, off, 1, &v);
     return (uint8_t)v;
 }
-static void wr(uam_device *d, unsigned off, uint8_t v) { uam_device_ops_of(d)->write(d, off, 1, v); }
+static void wr(uam_device *d, unsigned off, uint8_t v)
+{
+    sync_now(d);
+    uam_device_ops_of(d)->write(d, off, 1, v);
+}
 
 enum { TCON = 0, TMOD, TL0, TL1, TH0, TH1 };
 

@@ -28,7 +28,7 @@ static void start(gptimer *g)
 {
     uam_clock_cancel(g->clock, &g->t);
     if ((g->ctrl & CTRL_EN) && g->load) {
-        g->deadline = uam_clock_now(g->clock) + g->load;
+        g->deadline = uam_device_now(&g->dev) + g->load;
         uam_clock_arm(g->clock, &g->t, g->deadline);
     }
 }
@@ -55,7 +55,7 @@ static uam_status gpt_read(uam_device *d, uint64_t off, unsigned size, uint64_t 
     case 0x4: *val = g->status; break;
     case 0x8: *val = g->load; break;
     case 0xC: {
-        const uint64_t now = uam_clock_now(g->clock);
+        const uint64_t now = uam_device_now(&g->dev);
         *val = (g->ctrl & CTRL_EN) && g->load && g->deadline > now ? (uint32_t)(g->deadline - now) : 0;
         break;
     }

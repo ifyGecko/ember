@@ -51,10 +51,19 @@ static uam_status rs_write_masked(uam_device *d, uint64_t off, unsigned size, ui
     return rs_write(d, off, size, v);
 }
 
+/* The address space syncs the adapter before an access: pass it on to an inner device
+ * that catches up lazily. */
+static void rs_sync(uam_device *d, uint64_t time)
+{
+    reg_stride *r = to_rs(d);
+    if (uam_device_ops_of(r->inner)->sync)
+        uam_device_ops_of(r->inner)->sync(r->inner, time);
+}
+
 static const uam_device_ops reg_stride_ops = {
     .brick = { .kind = UAM_KIND_DEVICE, .type = "reg-stride", .flags = UAM_BRICK_STATELESS },
     .impl_min = 4, .impl_max = 4, .read = rs_read, .write = rs_write,
-    .write_masked = rs_write_masked,
+    .write_masked = rs_write_masked, .sync = rs_sync,
 };
 
 uam_device *reg_stride_create(uam_machine *m, const char *name, uam_device *inner, unsigned shift)
