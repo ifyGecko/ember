@@ -275,6 +275,8 @@ typedef struct uam_run {
     uam_exec       **harts;          /* every hart's translator, in the order placed */
     uint32_t         n_harts, quantum;
     uam_cpu         *running;        /* the processor running (NULL: none) */
+    uam_cpu         *switched_in;    /* the last processor isa->switch_in was called for
+                                      * (NULL at the start of a run of several) */
     uint64_t         retired;        /* instructions all processors retired */
     uint32_t         slice_cpu;      /* the processor whose slice is current */
     uint64_t         slice_left;     /* instructions left in it (0: a fresh slice) */

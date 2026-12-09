@@ -55,15 +55,15 @@ static const uint32_t prog[] = {
 typedef enum { INTERP, JIT, JIT_NOCHAIN } backend;
 static const char *const bk_name[] = { "interp", "jit", "jit-nochain" };
 
-static uam_machine *build(backend bk, uint32_t quantum)
+static uam_machine *build_isa(backend bk, uint32_t quantum, const uam_isa *isa)
 {
-    uam_machine *m = tm_new(&uam_isa_rv32);
+    uam_machine *m = tm_new(isa);
     CHECK(m, "machine init");
     if (!m)
         exit(1);
     uam_machine_set_board_name(m, "smp-test");
     CHECK(uam_bus_map_ram(uam_machine_bus(m), "ram", 0, 1u << 20) == UAM_OK, "map ram");
-    CHECK(uam_machine_add_harts(m, &uam_isa_rv32, 1) == UAM_OK, "second hart");
+    CHECK(uam_machine_add_harts(m, isa, 1) == UAM_OK, "second hart");
     const uam_region *ram = uam_bus_region(uam_machine_bus(m), "ram");
     for (size_t i = 0; i < UAM_ARRAY_LEN(prog); i++)
         memcpy(ram->host + BASE + 4 * i, &prog[i], 4);
@@ -73,6 +73,11 @@ static uam_machine *build(backend bk, uint32_t quantum)
         CHECK(uam_machine_set_jit(m, true), "jit available");
     uam_machine_set_chain(m, bk != JIT_NOCHAIN);
     return m;
+}
+
+static uam_machine *build(backend bk, uint32_t quantum)
+{
+    return build_isa(bk, quantum, &uam_isa_rv32);
 }
 
 /* ---- PC hooks and the exception observer ------------------------------- */
@@ -235,6 +240,43 @@ static void test_settings_per_hart(void)
     }
 }
 
+/* ---- switch_in ------------------------------------------------------------ */
+
+/* RV32 with a switch_in that records which hart it was called for. */
+static uam_isa rv32_switched;
+static unsigned switched[64], n_switched;
+
+static void record_switch_in(uam_cpu *cpu)
+{
+    if (n_switched < UAM_ARRAY_LEN(switched))
+        switched[n_switched] = cpu->hartid;
+    n_switched++;
+}
+
+/* switch_in is called for the hart about to run whenever the hart running changes, the
+ * first hart like any other, and for nothing else: with a quantum of 300, 2000
+ * instructions are seven slices, 0 1 0 1 0 1 0, so seven calls. A run that resumes
+ * mid-slice switches the hart it resumes with in again. */
+static void test_switch_in(void)
+{
+    rv32_switched = uam_isa_rv32;
+    rv32_switched.switch_in = record_switch_in;
+    uam_machine *m = build_isa(INTERP, 300, &rv32_switched);
+    n_switched = 0;
+    uam_machine_run(m, 2000);
+    bool order = n_switched == 7;
+    for (unsigned k = 0; order && k < n_switched; k++)
+        order = switched[k] == k % 2;
+    CHECK(order, "switch_in for harts 0 1 0 1 0 1 0 (%u calls)", n_switched);
+    /* 2000 = 6 * 300 + 200: hart 0 has 100 left of its slice, then hart 1 runs 300 and
+     * hart 0 the last 100. */
+    n_switched = 0;
+    uam_machine_run(m, 500);
+    CHECK(n_switched == 3 && switched[0] == 0 && switched[1] == 1 && switched[2] == 0,
+          "the next run switches hart 0 in again, then 1, then 0 (%u calls)", n_switched);
+    tm_free(m);
+}
+
 /* ---- coverage ------------------------------------------------------------ */
 
 /* A site at every instruction of both loops. */
@@ -356,6 +398,7 @@ int main(void)
     for (int bk = INTERP; bk <= JIT_NOCHAIN; bk++)
         test_stop_on_hart1((backend)bk);
     test_settings_per_hart();
+    test_switch_in();
     test_coverage();
     printf("test_smp: %d/%d checks passed\n", n_checks - n_failed, n_checks);
     return n_failed ? 1 : 0;

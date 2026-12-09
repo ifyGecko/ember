@@ -229,9 +229,11 @@ typedef struct uam_isa {
      * every pending enabled line. For the executor's interrupt observer (exec.h). */
     uint64_t   (*irq_lines)(uam_cpu *cpu);
 
-    /* Optional, multiprocessor machines: `cpu` is about to run after another
-     * processor ran. State the platform keeps once for every processor (a
-     * chipset's view of SMRAM, say) is switched to this processor's here. */
+    /* Optional, multiprocessor machines: `cpu` is about to run and the processor
+     * running changes (another ran before it, or a run of several starts with it; the
+     * first hart like any other). State the platform keeps once for every processor
+     * (a chipset's view of SMRAM, say) is switched to this processor's here, and stays
+     * that processor's until another is switched in. */
     void       (*switch_in)(uam_cpu *cpu);
 
     /* Optional: cpu->pc was set from outside the guest (a hook that emulates a

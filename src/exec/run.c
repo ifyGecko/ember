@@ -1358,6 +1358,7 @@ static uam_stop_reason run_smp(uam_run *x, uint64_t max_insns)
     const uint32_t q = x->quantum ? x->quantum : 4096;
     uam_sched *s = x->sched;
     uam_stop_reason why = UAM_STOP_NONE;
+    x->switched_in = NULL;   /* whatever happened between runs, the first slice switches */
 
     while (why == UAM_STOP_NONE) {
         /* The rest of the round, from where the last run left it. */
@@ -1373,19 +1374,22 @@ static uam_stop_reason run_smp(uam_run *x, uint64_t max_insns)
             if (!x->slice_left)
                 x->slice_left = q;
             run_on(x, cpu);
-            if (i && cpu->isa->switch_in)
-                cpu->isa->switch_in(cpu);
+            if (cpu != x->switched_in) {
+                /* The running processor changes: what the platform keeps once for
+                 * every processor is switched to this one's. */
+                x->switched_in = cpu;
+                if (cpu->isa->switch_in)
+                    cpu->isa->switch_in(cpu);
+            }
             uint64_t before = cpu->icount;
             x->slice_base = before;
             uam_stop_reason r = run_loop(e, before + (left < x->slice_left ? left : x->slice_left),
                                          tlimit, true);
-            uam_cpu *cpu0 = x->harts[0]->cpu;
-            if (i && cpu0->isa->switch_in)
-                cpu0->isa->switch_in(cpu0);   /* the platform view is processor 0's between slices */
             if (r == STOP_RESYNC) {
                 /* A hook restored a snapshot: every processor and slice_* are the
                  * snapshot's now. Carry on from there. */
                 x->smp_resync = false;
+                x->switched_in = NULL;   /* the platform's state is the snapshot's */
                 continue;
             }
             uint64_t ran = cpu->icount - before;

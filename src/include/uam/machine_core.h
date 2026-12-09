@@ -322,7 +322,7 @@ const char *uam_brick_path(const uam_brick *b, char *buf, size_t n);
  *     fill pattern, how a rule expression names registers, the pc state bits of a
  *     return site) until harts of unlike ISAs exist;
  *   - its view translates a virtual range for a guard, a heap or a rule without a hart
- *     (and is the platform view between slices) until a view is per hart;
+ *     until a view is per hart;
  *   - its pc and icount stand in a snapshot's header.
  */
 static inline uam_hart *uam_machine_first_hart(const uam_machine *m)
