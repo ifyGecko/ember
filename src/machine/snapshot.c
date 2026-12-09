@@ -9,29 +9,44 @@
  *   - memory: a copy of each RAM/ROM/ROMD backing store, held in an anonymous
  *     mapping so that all-zero pages, which are never copied, cost nothing.
  *
- * File layout (all integers little-endian):
- *     "UAMSNAP\0", u32 version, u32 flags (0)
- *     str board, str isa                     (str = u16 length + bytes)
- *     u64 pc, u64 icount, u64 now
+ * The snapshot also carries the machine's brick list as sealing made it (each brick's
+ * kind, type and name, in the order placed), copied when it is taken, so that it can be
+ * checked against a machine without the one it was taken of: restore refuses at the
+ * first brick that differs. A hart's type is its ISA's name; a device whose ops name no
+ * type is written with the empty string (shown as "?").
+ *
+ * File layout, format version 2 (all integers little-endian; str = u16 length + bytes,
+ * no NUL inside):
+ *     "UAMSNAP\0", u32 version (2), u32 flags (0)
+ *     str board, str machine
+ *     u32 brick count, then per brick, in the order placed: u8 kind (uam_kind), str type,
+ *         str name
+ *     u64 pc, u64 icount, u64 now            (processor 0, virtual time)
  *     u64 state length, state stream
  *     u32 region count, then per region:
  *         str name, u64 base, u64 size, u8 kind, u8 rom_mode, u64 page count,
  *         page count x (u64 page index, page bytes; the last page of a region
  *         may be short)
- *     u64 checksum of every byte before it
+ *     u64 checksum of every byte before it, and nothing after it
+ *
+ * Loading bounds every count and length by the bytes the file has left before it
+ * allocates or reads, so a truncated or corrupt file is refused with one line; a file of
+ * another version (an older ember's) is refused without being read further.
  */
 #include <errno.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <stdarg.h>
 #include <sys/mman.h>
+#include <sys/stat.h>
 
 #include "uam/snapshot.h"
 #include "uam/machine_core.h"
 #include "uam/uninit.h"
 
 #define SNAP_MAGIC   "UAMSNAP"   /* 8 bytes with the NUL */
-#define SNAP_VERSION 1u
+#define SNAP_VERSION 2u
 
 typedef struct snap_region {
     char     *name;
@@ -43,11 +58,18 @@ typedef struct snap_region {
     uint64_t  n_present;
 } snap_region;
 
+typedef struct snap_brick {
+    uint8_t kind;          /* uam_kind */
+    char   *type, *name;
+} snap_brick;
+
 typedef struct dev_entry dev_entry;
 
 struct uam_snapshot {
     uint64_t     id;       /* unique per process; names the machine's baseline */
-    char        *board, *isa;
+    char        *board, *machine;
+    uint32_t     n_bricks;
+    snap_brick  *bricks;   /* the machine's brick list, in the order placed */
     uint64_t     pc, icount, now;
     uint8_t     *state;
     size_t       state_len;
@@ -63,6 +85,24 @@ static uint64_t new_snapshot_id(void)
 }
 
 static const char *str_or_empty(const char *s) { return s ? s : ""; }
+
+/* What the last refusal in this thread said (uam_snapshot_error). */
+static _Thread_local char last_error[512];
+
+static void clear_error(void) { last_error[0] = 0; }
+
+/* Refuse: log the reason and keep it for uam_snapshot_error. */
+static void snap_err(const char *fmt, ...) __attribute__((format(printf, 1, 2)));
+static void snap_err(const char *fmt, ...)
+{
+    va_list ap;
+    va_start(ap, fmt);
+    vsnprintf(last_error, sizeof(last_error), fmt, ap);
+    va_end(ap);
+    uam_log(UAM_LOG_ERROR, "snapshot", "%s", last_error);
+}
+
+const char *uam_snapshot_error(void) { return last_error; }
 
 static uint64_t region_pages(uint64_t size) { return (size + UAM_PAGE_SIZE - 1) >> UAM_PAGE_SHIFT; }
 
@@ -124,7 +164,12 @@ void uam_snapshot_free(uam_snapshot *s)
     if (!s)
         return;
     free(s->board);
-    free(s->isa);
+    free(s->machine);
+    for (uint32_t i = 0; s->bricks && i < s->n_bricks; i++) {
+        free(s->bricks[i].type);
+        free(s->bricks[i].name);
+    }
+    free(s->bricks);
     free(s->state);
     free_regions(s->regions, s->n_regions);
     free(s);
@@ -147,7 +192,8 @@ void uam_snapshot_get_info(const uam_snapshot *s, uam_snapshot_info *info)
 {
     memset(info, 0, sizeof(*info));
     info->board = s->board;
-    info->isa = s->isa;
+    info->machine = s->machine;
+    info->nbricks = s->n_bricks;
     info->pc = s->pc;
     info->icount = s->icount;
     info->now = s->now;
@@ -156,6 +202,81 @@ void uam_snapshot_get_info(const uam_snapshot *s, uam_snapshot_info *info)
         info->mem_bytes += s->regions[i].size;
         info->mem_pages += s->regions[i].n_present;
     }
+}
+
+bool uam_snapshot_brick_at(const uam_snapshot *s, uint32_t i, uam_snapshot_brick *b)
+{
+    if (i >= s->n_bricks)
+        return false;
+    b->kind = (uam_kind)s->bricks[i].kind;
+    b->type = s->bricks[i].type;
+    b->name = s->bricks[i].name;
+    return true;
+}
+
+/* ---- the brick list -------------------------------------------------------- */
+
+/* Copy the machine's sealed brick list into s. */
+static bool copy_list(const uam_machine *m, uam_snapshot *s)
+{
+    s->bricks = calloc(m->nlist ? m->nlist : 1, sizeof(*s->bricks));
+    if (!s->bricks)
+        return false;
+    s->n_bricks = m->nlist;
+    for (uint32_t i = 0; i < m->nlist; i++) {
+        const uam_brick *b = m->list[i];
+        s->bricks[i].kind = (uint8_t)b->type->kind;
+        s->bricks[i].type = strdup(str_or_empty(b->type->type));
+        s->bricks[i].name = strdup(b->name);
+        if (!s->bricks[i].type || !s->bricks[i].name)
+            return false;
+    }
+    return true;
+}
+
+/* A brick for a person: its type (or "?") and name, with its kind first if `kind`. */
+static const char *brick_text(char *buf, size_t n, bool kind, uint8_t k, const char *type,
+                              const char *name)
+{
+    snprintf(buf, n, "%s%s%s \"%s\"", kind ? uam_kind_name((uam_kind)k) : "", kind ? " " : "",
+             *type ? type : "?", name);
+    return buf;
+}
+
+/* Whether the snapshot's brick list is the machine's, brick for brick; refuses (logged)
+ * at the first difference, or names the first brick one side lacks. */
+static bool same_list(const uam_machine *m, const uam_snapshot *s)
+{
+    const uint32_t n = s->n_bricks < m->nlist ? s->n_bricks : m->nlist;
+    char a[300], b[300];
+    for (uint32_t i = 0; i < n; i++) {
+        const snap_brick *sb = &s->bricks[i];
+        const uam_brick *mb = m->list[i];
+        const char *type = str_or_empty(mb->type->type);
+        const bool kinds = sb->kind != (uint8_t)mb->type->kind;
+        if (kinds || strcmp(sb->type, type) || strcmp(sb->name, mb->name)) {
+            snap_err("brick %u is %s, the machine has %s", (unsigned)i,
+                     brick_text(a, sizeof(a), kinds, sb->kind, sb->type, sb->name),
+                     brick_text(b, sizeof(b), kinds, (uint8_t)mb->type->kind, type, mb->name));
+            return false;
+        }
+    }
+    if (s->n_bricks > n) {
+        const snap_brick *sb = &s->bricks[n];
+        snap_err("the snapshot has %u bricks, the machine %u: the machine has no brick %u, %s",
+                 (unsigned)s->n_bricks, (unsigned)m->nlist, (unsigned)n,
+                 brick_text(a, sizeof(a), true, sb->kind, sb->type, sb->name));
+        return false;
+    }
+    if (m->nlist > n) {
+        const uam_brick *mb = m->list[n];
+        snap_err("the machine has %u bricks, the snapshot %u: the snapshot has no brick %u, %s",
+                 (unsigned)m->nlist, (unsigned)s->n_bricks, (unsigned)n,
+                 brick_text(a, sizeof(a), true, (uint8_t)mb->type->kind,
+                            str_or_empty(mb->type->type), mb->name));
+        return false;
+    }
+    return true;
 }
 
 /* ---- component records --------------------------------------------------- */
@@ -290,14 +411,14 @@ static bool save_components(uam_machine *m, uam_state_writer *w, dev_table *devs
 {
     const uam_isa *isa = uam_machine_first_hart(m)->cpu->isa;
     if (!isa->save || !isa->restore) {
-        uam_log(UAM_LOG_ERROR, "snapshot", "ISA %s does not support snapshots", isa->name);
+        snap_err("ISA %s does not support snapshots", isa->name);
         return false;
     }
     for (uam_device *d = next_device(m, NULL); d; d = next_device(m, d)) {
         if (device_saved(d) && (!d->brick.type->save || !d->brick.type->restore)) {
-            uam_log(UAM_LOG_ERROR, "snapshot", "device %s (%s) has no save/restore; implement them "
+            snap_err("device %s (%s) has no save/restore; implement them "
                     "(uam/state.h) or mark it UAM_BRICK_STATELESS", str_or_empty(d->brick.name),
-                    str_or_empty(d->brick.type->type));
+                    d->brick.type->type ? d->brick.type->type : "?");
             return false;
         }
     }
@@ -355,14 +476,14 @@ static bool save_components(uam_machine *m, uam_state_writer *w, dev_table *devs
         uam_state_end(w);
     }
     if (!uam_state_writer_ok(w)) {
-        uam_log(UAM_LOG_ERROR, "snapshot", "out of memory saving the machine state");
+        snap_err("out of memory saving the machine state");
         return false;
     }
 
     /* A timer armed by nobody's save would be lost by a restore. */
     for (const uam_timer *t = m->sched.head; t; t = t->next) {
         if (!uam_state_writer_saved_timer(w, t)) {
-            uam_log(UAM_LOG_ERROR, "snapshot", "an armed timer (deadline %llu) is not saved by its "
+            snap_err("an armed timer (deadline %llu) is not saved by its "
                     "owner; the device, ISA or extra state that arms it must save it with "
                     "uam_state_put_timer", (unsigned long long)t->when);
             return false;
@@ -401,8 +522,13 @@ static void set_baseline(uam_machine *m, const uam_snapshot *s)
 uam_status uam_snapshot_take(uam_machine *m, uam_snapshot **out)
 {
     *out = NULL;
+    clear_error();
     if (!m->nharts) {
-        uam_log(UAM_LOG_ERROR, "snapshot", "machine %s has no hart", uam_machine_name(m));
+        snap_err("machine %s has no hart", uam_machine_name(m));
+        return UAM_ERR_INVALID;
+    }
+    if (!uam_world_sealed(m->world)) {
+        snap_err("machine %s is not sealed (uam_world_seal)", uam_machine_name(m));
         return UAM_ERR_INVALID;
     }
     uam_snapshot *s = calloc(1, sizeof(*s));
@@ -434,14 +560,14 @@ uam_status uam_snapshot_take(uam_machine *m, uam_snapshot **out)
     uam_state_writer_free(w);
 
     s->board = strdup(str_or_empty(m->board_name));
+    s->machine = strdup(uam_machine_name(m));
     const uam_cpu *first = uam_machine_first_hart(m)->cpu;
-    s->isa = strdup(first->isa->name);
     s->pc = first->pc;
     s->icount = first->icount;
     s->now = uam_sched_now(&m->sched);
     s->n_regions = n_backed_regions(&m->bus);
     s->regions = calloc(s->n_regions ? s->n_regions : 1, sizeof(*s->regions));
-    if (!s->state || !s->board || !s->isa || !s->regions) {
+    if (!s->state || !s->board || !s->machine || !s->regions || !copy_list(m, s)) {
         uam_snapshot_free(s);
         return UAM_ERR_NOMEM;
     }
@@ -536,17 +662,23 @@ static bool holds_record(const uam_snapshot *s, const char *name)
 static bool compatible(uam_machine *m, const uam_snapshot *s, dev_table *devs)
 {
     const uam_isa *isa = uam_machine_first_hart(m)->cpu->isa;
-    if (strcmp(s->board, str_or_empty(m->board_name)) || strcmp(s->isa, isa->name)) {
-        uam_log(UAM_LOG_ERROR, "snapshot", "snapshot is of board '%s' (%s), the machine is '%s' (%s)",
-                s->board, s->isa, str_or_empty(m->board_name), isa->name);
+    if (strcmp(s->board, str_or_empty(m->board_name))) {
+        snap_err("snapshot is of board '%s', the machine is '%s'", s->board,
+                 str_or_empty(m->board_name));
         return false;
     }
+    if (!uam_world_sealed(m->world)) {
+        snap_err("machine %s is not sealed (uam_world_seal)", uam_machine_name(m));
+        return false;
+    }
+    if (!same_list(m, s))
+        return false;
     if (!isa->restore) {
-        uam_log(UAM_LOG_ERROR, "snapshot", "ISA %s does not support snapshots", isa->name);
+        snap_err("ISA %s does not support snapshots", isa->name);
         return false;
     }
     if (s->n_regions != n_backed_regions(&m->bus)) {
-        uam_log(UAM_LOG_ERROR, "snapshot", "snapshot has %u memory regions, the machine %u",
+        snap_err("snapshot has %u memory regions, the machine %u",
                 (unsigned)s->n_regions, (unsigned)n_backed_regions(&m->bus));
         return false;
     }
@@ -555,7 +687,7 @@ static bool compatible(uam_machine *m, const uam_snapshot *s, dev_table *devs)
         const snap_region *sr = &s->regions[i];
         if (strcmp(sr->name, str_or_empty(r->name)) || sr->base != r->base || sr->size != r->size
             || sr->kind != (uint8_t)r->kind) {
-            uam_log(UAM_LOG_ERROR, "snapshot", "memory region %u differs: snapshot '%s' at 0x%llx "
+            snap_err("memory region %u differs: snapshot '%s' at 0x%llx "
                     "(0x%llx bytes), machine '%s' at 0x%llx (0x%llx bytes)", (unsigned)i, sr->name,
                     (unsigned long long)sr->base, (unsigned long long)sr->size,
                     str_or_empty(r->name), (unsigned long long)r->base, (unsigned long long)r->size);
@@ -579,13 +711,13 @@ static bool compatible(uam_machine *m, const uam_snapshot *s, dev_table *devs)
         case REC_DEV:
             n_dev++;
             if (!d->brick.type->restore) {
-                uam_log(UAM_LOG_ERROR, "snapshot", "device %s cannot restore its state", name + 4);
+                snap_err("device %s cannot restore its state", name + 4);
                 ok = false;
             }
             break;
         case REC_PART: n_part++; break;
         case REC_UNKNOWN:
-            uam_log(UAM_LOG_ERROR, "snapshot", "snapshot holds state for '%s', which this machine "
+            snap_err("snapshot holds state for '%s', which this machine "
                     "does not have", name);
             ok = false;
             break;
@@ -593,7 +725,7 @@ static bool compatible(uam_machine *m, const uam_snapshot *s, dev_table *devs)
         uam_state_skip(rd);
     }
     if (ok && !uam_state_ok(rd)) {
-        uam_log(UAM_LOG_ERROR, "snapshot", "corrupt state: %s", uam_state_error(rd));
+        snap_err("corrupt state: %s", uam_state_error(rd));
         ok = false;
     }
     uam_state_reader_free(rd);
@@ -608,14 +740,14 @@ static bool compatible(uam_machine *m, const uam_snapshot *s, dev_table *devs)
             char rec[160];
             snprintf(rec, sizeof(rec), "state/%s", m->state_parts[i].name);
             if (!holds_record(s, rec)) {
-                uam_log(UAM_LOG_ERROR, "snapshot", "the machine has state '%s', which the "
+                snap_err("the machine has state '%s', which the "
                         "snapshot does not hold", rec);
                 return false;
             }
         }
     }
     if (n_core != want_core || n_dev != want_dev || n_part != m->n_state_parts) {
-        uam_log(UAM_LOG_ERROR, "snapshot", "snapshot has %u core records, state for %u devices and "
+        snap_err("snapshot has %u core records, state for %u devices and "
                 "%u extra parts; the machine needs %u, %u and %u (a different processor count?)",
                 n_core, n_dev, n_part, want_core, want_dev, (unsigned)m->n_state_parts);
         return false;
@@ -627,7 +759,7 @@ static bool restore_components(uam_machine *m, const uam_snapshot *s, dev_table 
 {
     uam_state_reader *r = uam_state_reader_new(s->state, s->state_len, &m->sched);
     if (!r) {
-        uam_log(UAM_LOG_ERROR, "snapshot", "out of memory");
+        snap_err("out of memory");
         return false;
     }
     uam_state_reader_set_id(r, s->id);
@@ -665,7 +797,7 @@ static bool restore_components(uam_machine *m, const uam_snapshot *s, dev_table 
     if (ok)
         uam_state_arm_timers(r);
     else
-        uam_log(UAM_LOG_ERROR, "snapshot", "restore failed: %s", uam_state_error(r));
+        snap_err("restore failed: %s", uam_state_error(r));
     uam_state_reader_free(r);
     return ok;
 }
@@ -723,6 +855,7 @@ uam_status uam_snapshot_restore(uam_machine *m, const uam_snapshot *s)
     /* The device table and the compatibility check are the same for every restore of
      * one snapshot into one unchanged machine (a fuzz harness restores one snapshot
      * every iteration): done once, kept in the machine, then reused. */
+    clear_error();
     if (!m->nharts)
         return UAM_ERR_INVALID;
     const bool cached = m->snap_devs && m->snap_devs_id == s->id;
@@ -871,9 +1004,12 @@ uint64_t uam_snapshot_digest(const uam_snapshot *s)
 }
 
 typedef struct sfile {
-    FILE  *f;
-    hasher hs;
-    bool   err;
+    FILE    *f;
+    hasher   hs;
+    bool     err;
+    uint64_t left;       /* load: the bytes of the file not read yet */
+    size_t   long_str;   /* the length of a string too long for the format (save) or for
+                          * the rest of the file (load) */
 } sfile;
 
 static void fput(sfile *sf, const void *p, size_t n)
@@ -896,12 +1032,18 @@ static void fput_le(sfile *sf, uint64_t v, unsigned n)
 static void fput_str(sfile *sf, const char *s)
 {
     size_t n = strlen(s);
+    if (n > UINT16_MAX) {
+        sf->long_str = n;
+        sf->err = true;
+        return;
+    }
     fput_le(sf, n, 2);
     fput(sf, s, n);
 }
 
 uam_status uam_snapshot_save(const uam_snapshot *s, const char *path)
 {
+    clear_error();
     size_t plen = strlen(path);
     char *tmp = malloc(plen + 8);
     if (!tmp)
@@ -910,7 +1052,7 @@ uam_status uam_snapshot_save(const uam_snapshot *s, const char *path)
     memcpy(tmp + plen, ".tmp", 5);
     sfile sf = { .f = fopen(tmp, "wb"), .hs = { .h = 0 } };
     if (!sf.f) {
-        uam_log(UAM_LOG_ERROR, "snapshot", "cannot create %s: %s", tmp, strerror(errno));
+        snap_err("cannot create %s: %s", tmp, strerror(errno));
         free(tmp);
         return UAM_ERR_INVALID;
     }
@@ -920,7 +1062,13 @@ uam_status uam_snapshot_save(const uam_snapshot *s, const char *path)
     fput_le(&sf, SNAP_VERSION, 4);
     fput_le(&sf, 0, 4);
     fput_str(&sf, s->board);
-    fput_str(&sf, s->isa);
+    fput_str(&sf, s->machine);
+    fput_le(&sf, s->n_bricks, 4);
+    for (uint32_t i = 0; i < s->n_bricks; i++) {
+        fput_le(&sf, s->bricks[i].kind, 1);
+        fput_str(&sf, s->bricks[i].type);
+        fput_str(&sf, s->bricks[i].name);
+    }
     fput_le(&sf, s->pc, 8);
     fput_le(&sf, s->icount, 8);
     fput_le(&sf, s->now, 8);
@@ -952,21 +1100,27 @@ uam_status uam_snapshot_save(const uam_snapshot *s, const char *path)
     if (ok && rename(tmp, path) != 0)
         ok = false;
     if (!ok) {
-        uam_log(UAM_LOG_ERROR, "snapshot", "writing %s failed: %s", path, strerror(errno));
+        if (sf.long_str)
+            snap_err("writing %s failed: a name of %zu bytes is longer than the format holds "
+                     "(%u)", path, sf.long_str, (unsigned)UINT16_MAX);
+        else
+            snap_err("writing %s failed: %s", path, strerror(errno));
         remove(tmp);
     }
     free(tmp);
     return ok ? UAM_OK : UAM_ERR_INVALID;
 }
 
+/* Read n bytes; fails (and reads nothing) if the file has fewer left. */
 static bool fget(sfile *sf, void *p, size_t n)
 {
     if (sf->err || !n)
         return !sf->err;
-    if (fread(p, 1, n, sf->f) != n) {
+    if (n > sf->left || fread(p, 1, n, sf->f) != n) {
         sf->err = true;
         return false;
     }
+    sf->left -= n;
     hash_update(&sf->hs, p, n);
     return true;
 }
@@ -981,36 +1135,68 @@ static uint64_t fget_le(sfile *sf, unsigned n)
     return v;
 }
 
-static char *fget_str(sfile *sf)
+/* A string (u16 length, bytes). NULL with sf->err set if the file ends first; NULL with
+ * *bad set if it holds a NUL (a corrupt file: no string the tree writes does). */
+static char *fget_str(sfile *sf, bool *bad)
 {
     size_t n = (size_t)fget_le(sf, 2);
+    if (sf->err)
+        return NULL;
+    if (n > sf->left) {
+        sf->long_str = n;
+        sf->err = true;
+        return NULL;
+    }
     char *s = malloc(n + 1);
     if (!s) {
         sf->err = true;
         return NULL;
     }
-    fget(sf, s, n);
+    if (!fget(sf, s, n)) {
+        free(s);
+        return NULL;
+    }
     s[n] = 0;
+    if (strlen(s) != n) {
+        *bad = true;
+        free(s);
+        return NULL;
+    }
     return s;
 }
 
-/* Region sizes beyond this are taken as corruption, not as a request to map them. */
+/* Region sizes beyond this are taken as corruption, not as a request to map them (a
+ * region's size is not bounded by the file: its all-zero pages are not stored). */
 #define SNAP_MAX_REGION (UINT64_C(1) << 40)
-#define SNAP_MAX_STATE  (UINT64_C(1) << 32)
+/* Counts beyond these are taken as corruption whatever the file's size. */
+#define SNAP_MAX_BRICKS  (1u << 20)
 #define SNAP_MAX_REGIONS 4096u
+/* The fewest bytes a brick, a region and a page take in the file. */
+#define SNAP_BRICK_MIN  5u              /* kind, two empty strings */
+#define SNAP_REGION_MIN 28u             /* name, base, size, kind, mode, page count */
+#define SNAP_PAGE_MIN   9u              /* index, at least one byte */
 
 uam_status uam_snapshot_load(const char *path, uam_snapshot **out)
 {
     *out = NULL;
+    clear_error();
     sfile sf = { .f = fopen(path, "rb") };
     if (!sf.f) {
-        uam_log(UAM_LOG_ERROR, "snapshot", "cannot open %s: %s", path, strerror(errno));
+        snap_err("cannot open %s: %s", path, strerror(errno));
         return UAM_ERR_INVALID;
     }
+    struct stat sb;
+    if (fstat(fileno(sf.f), &sb) != 0 || !S_ISREG(sb.st_mode)) {
+        snap_err("cannot load %s: not a regular file", path);
+        fclose(sf.f);
+        return UAM_ERR_INVALID;
+    }
+    sf.left = (uint64_t)sb.st_size;
     setvbuf(sf.f, NULL, _IOFBF, 1u << 20);
     uam_snapshot *s = calloc(1, sizeof(*s));
-    const char *why = "truncated or unreadable";
+    char why[200] = "truncated or unreadable";
     uam_status st = UAM_ERR_INVALID;
+    bool bad = false;
     if (!s) {
         st = UAM_ERR_NOMEM;
         goto fail;
@@ -1018,23 +1204,64 @@ uam_status uam_snapshot_load(const char *path, uam_snapshot **out)
 
     char magic[8];
     if (!fget(&sf, magic, 8) || memcmp(magic, SNAP_MAGIC, 8)) {
-        why = "not a UAM snapshot";
+        snprintf(why, sizeof(why), "not a UAM snapshot");
         goto fail;
     }
     uint32_t version = (uint32_t)fget_le(&sf, 4);
     fget_le(&sf, 4);
-    if (!sf.err && version != SNAP_VERSION) {
-        why = "unsupported snapshot format version";
+    if (sf.err)
+        goto fail;
+    if (version != SNAP_VERSION) {
+        if (version < SNAP_VERSION)
+            snprintf(why, sizeof(why), "the file is from an older ember (format version %u; "
+                     "this one reads version %u)", (unsigned)version, SNAP_VERSION);
+        else
+            snprintf(why, sizeof(why), "format version %u is not one this ember reads "
+                     "(version %u)", (unsigned)version, SNAP_VERSION);
         goto fail;
     }
-    s->board = fget_str(&sf);
-    s->isa = fget_str(&sf);
+    s->board = fget_str(&sf, &bad);
+    s->machine = s->board ? fget_str(&sf, &bad) : NULL;
+    if (!s->machine)
+        goto fail_str;
+    uint32_t nb = (uint32_t)fget_le(&sf, 4);
+    if (sf.err)
+        goto fail;
+    if (nb > SNAP_MAX_BRICKS || (uint64_t)nb * SNAP_BRICK_MIN > sf.left) {
+        snprintf(why, sizeof(why), "a brick count of %u is more than the file holds",
+                 (unsigned)nb);
+        goto fail;
+    }
+    s->bricks = calloc(nb ? nb : 1, sizeof(*s->bricks));
+    if (!s->bricks) {
+        st = UAM_ERR_NOMEM;
+        goto fail;
+    }
+    s->n_bricks = nb;
+    for (uint32_t i = 0; i < nb; i++) {
+        snap_brick *b = &s->bricks[i];
+        b->kind = (uint8_t)fget_le(&sf, 1);
+        b->type = sf.err ? NULL : fget_str(&sf, &bad);
+        b->name = b->type ? fget_str(&sf, &bad) : NULL;
+        if (!b->name)
+            goto fail_str;
+        if (b->kind > UAM_KIND_BACKEND) {
+            snprintf(why, sizeof(why), "brick %u has an unknown kind (%u)", (unsigned)i,
+                     (unsigned)b->kind);
+            goto fail;
+        }
+    }
     s->pc = fget_le(&sf, 8);
     s->icount = fget_le(&sf, 8);
     s->now = fget_le(&sf, 8);
     uint64_t slen = fget_le(&sf, 8);
-    if (sf.err || slen > SNAP_MAX_STATE)
+    if (sf.err)
         goto fail;
+    if (slen > sf.left) {
+        snprintf(why, sizeof(why), "a state of %llu bytes is more than the file holds",
+                 (unsigned long long)slen);
+        goto fail;
+    }
     s->state_len = (size_t)slen;
     s->state = malloc(s->state_len ? s->state_len : 1);
     if (!s->state) {
@@ -1044,8 +1271,13 @@ uam_status uam_snapshot_load(const char *path, uam_snapshot **out)
     if (!fget(&sf, s->state, s->state_len))
         goto fail;
     uint32_t nreg = (uint32_t)fget_le(&sf, 4);
-    if (sf.err || nreg > SNAP_MAX_REGIONS)
+    if (sf.err)
         goto fail;
+    if (nreg > SNAP_MAX_REGIONS || (uint64_t)nreg * SNAP_REGION_MIN > sf.left) {
+        snprintf(why, sizeof(why), "a region count of %u is more than the file holds",
+                 (unsigned)nreg);
+        goto fail;
+    }
     s->regions = calloc(nreg ? nreg : 1, sizeof(*s->regions));
     if (!s->regions) {
         st = UAM_ERR_NOMEM;
@@ -1054,10 +1286,18 @@ uam_status uam_snapshot_load(const char *path, uam_snapshot **out)
     s->n_regions = nreg;
     for (uint32_t i = 0; i < nreg; i++) {
         snap_region *sr = &s->regions[i];
-        char *name = fget_str(&sf);
+        char *name = fget_str(&sf, &bad);
+        if (!name)
+            goto fail_str;
         uint64_t base = fget_le(&sf, 8), size = fget_le(&sf, 8);
-        if (sf.err || !name || size == 0 || size > SNAP_MAX_REGION) {
+        if (sf.err) {
             free(name);
+            goto fail;
+        }
+        if (size == 0 || size > SNAP_MAX_REGION) {
+            free(name);
+            snprintf(why, sizeof(why), "region %u has a size of 0x%llx", (unsigned)i,
+                     (unsigned long long)size);
             goto fail;
         }
         st = region_alloc(sr, name, base, size);
@@ -1068,12 +1308,20 @@ uam_status uam_snapshot_load(const char *path, uam_snapshot **out)
         sr->kind = (uint8_t)fget_le(&sf, 1);
         sr->rom_mode = fget_le(&sf, 1) != 0;
         uint64_t npres = fget_le(&sf, 8), np = region_pages(size), last = 0;
-        if (sf.err || npres > np)
+        if (sf.err)
             goto fail;
+        if (npres > np || npres > sf.left / SNAP_PAGE_MIN) {
+            snprintf(why, sizeof(why), "region %u: a page count of %llu is more than %s",
+                     (unsigned)i, (unsigned long long)npres,
+                     npres > np ? "the region has" : "the file holds");
+            goto fail;
+        }
         for (uint64_t k = 0; k < npres; k++) {
             uint64_t p = fget_le(&sf, 8);
-            if (sf.err || p >= np || (k && p <= last)) {
-                why = "corrupt page table";
+            if (sf.err)
+                goto fail;
+            if (p >= np || (k && p <= last)) {
+                snprintf(why, sizeof(why), "corrupt page table");
                 goto fail;
             }
             last = p;
@@ -1090,7 +1338,11 @@ uam_status uam_snapshot_load(const char *path, uam_snapshot **out)
     if (sf.err)
         goto fail;
     if (sum != want) {
-        why = "checksum mismatch (corrupt file)";
+        snprintf(why, sizeof(why), "checksum mismatch (corrupt file)");
+        goto fail;
+    }
+    if (sf.left) {
+        snprintf(why, sizeof(why), "%llu bytes after the checksum", (unsigned long long)sf.left);
         goto fail;
     }
     fclose(sf.f);
@@ -1098,9 +1350,15 @@ uam_status uam_snapshot_load(const char *path, uam_snapshot **out)
     *out = s;
     return UAM_OK;
 
+fail_str:
+    if (bad)
+        snprintf(why, sizeof(why), "a string holds a NUL byte (corrupt file)");
+    else if (sf.long_str)
+        snprintf(why, sizeof(why), "a string of %zu bytes is longer than the rest of the file",
+                 sf.long_str);
 fail:
     if (st != UAM_ERR_NOMEM)
-        uam_log(UAM_LOG_ERROR, "snapshot", "cannot load %s: %s", path, why);
+        snap_err("cannot load %s: %s", path, why);
     fclose(sf.f);
     uam_snapshot_free(s);
     return st;

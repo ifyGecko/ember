@@ -50,12 +50,14 @@
  * or restore; uam_snapshot_forget, when the baseline is no longer wanted,
  * turns it off again (the one-shot helpers below do so themselves).
  *
- * A snapshot is only restored into a machine built by the same board with the
- * same memory map and devices; restore checks the board and ISA names, the
- * backed regions (name, base, size, kind), the register file size, and that
- * the device and extra-state records match one to one, before changing
- * anything. Devices are matched by name (the first duplicate is "name#1",
- * ...), in the order they were added to the machine.
+ * A snapshot is of one sealed machine and carries its brick list: every hart,
+ * the address space, the clock and every device, in the order placed, each by
+ * kind, type and name (a hart's type is its ISA). It is only restored into a
+ * machine built the same way; before changing anything, restore checks the
+ * board name, the whole brick list (the first difference is refused, naming
+ * the brick on both sides), the backed regions (name, base, size, kind), the
+ * register file size, and that the device and extra-state records match one
+ * to one. Devices are matched by name, in the order placed.
  *
  * Restore brings memory back first, then calls the restore callbacks, so a
  * device or extra-state callback sees the restored memory (e.g. to rewrite a
@@ -78,7 +80,8 @@ typedef struct uam_snapshot uam_snapshot;
 
 typedef struct uam_snapshot_info {
     const char *board;        /* board name ("" if the board set none) */
-    const char *isa;          /* ISA name */
+    const char *machine;      /* the name of the machine it was taken of */
+    uint32_t    nbricks;      /* its brick list: uam_snapshot_brick_at(s, 0 .. nbricks-1) */
     uint64_t    pc, icount;   /* processor 0 at the snapshot */
     uint64_t    now;          /* virtual time */
     uint64_t    mem_bytes;    /* backed memory covered (RAM, ROM, ROMD) */
@@ -107,6 +110,23 @@ void       uam_snapshot_free(uam_snapshot *s);
  * keeps a baseline it never restores stays correct. */
 void       uam_snapshot_forget(uam_machine *m, const uam_snapshot *s);
 void       uam_snapshot_get_info(const uam_snapshot *s, uam_snapshot_info *info);
+
+/* One brick of a snapshot's list, as the machine held it when the snapshot was taken.
+ * The strings are the snapshot's; type is "" for a device whose ops name no type. */
+typedef struct uam_snapshot_brick {
+    uam_kind    kind;
+    const char *type;         /* "mips32be", "bus", "instruction-clock", "uart16550" */
+    const char *name;         /* "hart0", "bus", "clock", "uart0" */
+} uam_snapshot_brick;
+
+/* Brick i of the list (in the order placed) into *b; false if there is no brick i. */
+bool       uam_snapshot_brick_at(const uam_snapshot *s, uint32_t i, uam_snapshot_brick *b);
+
+/* What the last refusal of take, restore, save or load in this thread logged (the
+ * text after "snapshot: "), for a program that shows it elsewhere than the log (the
+ * monitor's reply); "" if the last of those calls in this thread succeeded or failed
+ * for want of memory. */
+const char *uam_snapshot_error(void);
 /* One number for everything a snapshot holds of the guest: the component state, and every
  * region's name, place, kind and non-zero pages. Not the board's or the ISA's name, nor
  * anything of the file format: two machines in the same guest-visible state give the
@@ -115,7 +135,9 @@ void       uam_snapshot_get_info(const uam_snapshot *s, uam_snapshot_info *info)
 uint64_t   uam_snapshot_digest(const uam_snapshot *s);
 
 /* Files. The format is host-independent and carries a checksum; save writes
- * a temporary file next to `path` and renames it into place. */
+ * a temporary file next to `path` and renames it into place. Load refuses a file
+ * from an older ember (another format version), a corrupt one (checksum, a count
+ * or length beyond the bytes the file holds) and a truncated one, with one line. */
 uam_status uam_snapshot_save(const uam_snapshot *s, const char *path);
 uam_status uam_snapshot_load(const char *path, uam_snapshot **out);
 

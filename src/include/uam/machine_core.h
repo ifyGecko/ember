@@ -166,8 +166,8 @@ struct uam_machine {
     uint64_t           turn_seen;          /* messages it had received when it parked */
     uam_stop_reason    turn_reason;
     /* Sealing (seal.c): the joins recorded, in order; whether they have been carried out
-     * (phase 3); the last brick whose seal op has run; the
-     * brick list of phase 6. */
+     * (phase 3); the last brick whose seal op has run; the brick list of phase 6 (every
+     * brick in the order placed, what a snapshot records; a device removed leaves it). */
     uam_join          *joins;
     uint32_t           n_joins, cap_joins;
     bool               joined;
@@ -211,12 +211,12 @@ const char *uam_brick_path(const uam_brick *b, char *buf, size_t n);
  *     brick of its own;
  *   - the clock counts its instructions (sched.icount; a snapshot saves time as its
  *     offset) until the clock keeps its own time;
- *   - its ISA is the machine's (the snapshot's ISA, the byte order of a fill pattern, how
- *     a rule expression names registers, the pc state bits of a return site) until harts
- *     of unlike ISAs exist;
+ *   - its ISA is the machine's (whether a snapshot can be taken, the byte order of a
+ *     fill pattern, how a rule expression names registers, the pc state bits of a
+ *     return site) until harts of unlike ISAs exist;
  *   - its view translates a virtual range for a guard, a heap or a rule without a hart
  *     (and is the platform view between slices) until a view is per hart;
- *   - its pc and icount stand in a snapshot's header until the header lists the bricks.
+ *   - its pc and icount stand in a snapshot's header.
  */
 static inline uam_hart *uam_machine_first_hart(const uam_machine *m)
 {

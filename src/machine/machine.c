@@ -112,6 +112,13 @@ static void unplace(uam_machine *m, uam_brick *b)
         m->bricks_last = prev;
     if (m->sealed_upto == b)
         m->sealed_upto = prev;
+    /* The brick list sealing made (what a snapshot records) loses it too. */
+    for (uint32_t i = 0; i < m->nlist; i++)
+        if (m->list[i] == b) {
+            memmove(&m->list[i], &m->list[i + 1], (m->nlist - i - 1) * sizeof(*m->list));
+            m->nlist--;
+            break;
+        }
     b->machine = NULL;
     b->next = NULL;
     drop_snap_devs(m);

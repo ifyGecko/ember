@@ -279,6 +279,19 @@ static const uam_device_ops tick_ops_nosnap = {
     .endian = UAM_ACC_BE, .read = tick_read, .write = tick_write,
 };
 
+/* Another type, and none at all, under the same contract. */
+static const uam_device_ops tock_ops = {
+    .brick = { .kind = UAM_KIND_DEVICE, .type = "test,tock", .save = tick_save,
+               .restore = tick_restore, .destroy = tick_destroy },
+    .endian = UAM_ACC_BE, .read = tick_read, .write = tick_write,
+};
+
+static const uam_device_ops untyped_ops = {
+    .brick = { .kind = UAM_KIND_DEVICE, .save = tick_save, .restore = tick_restore,
+               .destroy = tick_destroy },
+    .endian = UAM_ACC_BE, .read = tick_read, .write = tick_write,
+};
+
 static const uam_device_ops stateless_ops = {
     .brick = { .kind = UAM_KIND_DEVICE, .type = "test,stateless", .flags = UAM_BRICK_STATELESS,
                .destroy = tick_destroy },
@@ -452,7 +465,23 @@ static void test_restore_loop(bool jit)
     EQ64(info.mem_bytes, RAM_SIZE, "info: memory covered");
     CHECK(info.mem_pages > 0 && info.mem_pages <= 257, "info: only non-zero pages stored (%llu)",
           (unsigned long long)info.mem_pages);
-    CHECK(!strcmp(info.board, "snap-test") && !strcmp(info.isa, "mips32be"), "info: names");
+    CHECK(!strcmp(info.board, "snap-test") && !strcmp(info.machine, "main"), "info: names");
+    /* The list sealing made, in the order placed: the hart (its type is its ISA), the
+     * space and the clock placed with it, the device. */
+    static const struct { uam_kind kind; const char *type, *name; } want[] = {
+        { UAM_KIND_HART, "mips32be", "hart0" }, { UAM_KIND_SPACE, "bus", "bus" },
+        { UAM_KIND_CLOCK, "instruction-clock", "clock" }, { UAM_KIND_DEVICE, "test,tick", "tick" },
+    };
+    CHECK(info.nbricks == UAM_ARRAY_LEN(want), "info: %u bricks", (unsigned)info.nbricks);
+    for (uint32_t i = 0; i < UAM_ARRAY_LEN(want); i++) {
+        uam_snapshot_brick b = { 0 };
+        CHECK(uam_snapshot_brick_at(s, i, &b) && b.kind == want[i].kind
+              && !strcmp(b.type, want[i].type) && !strcmp(b.name, want[i].name),
+              "info: brick %u is %s \"%s\"", (unsigned)i, b.type ? b.type : "-",
+              b.name ? b.name : "-");
+    }
+    uam_snapshot_brick none;
+    CHECK(!uam_snapshot_brick_at(s, info.nbricks, &none), "info: no brick past the list");
     uam_snapshot_free(s);
     tm_free(m);
 }
@@ -747,7 +776,8 @@ static void test_refusals(void)
 /* The device table a restore keeps for repeat restores is rebuilt when the device list
  * changes. Nothing is placed after sealing; a device taken out (uam_machine_remove_device,
  * for the core's tests) makes the next restore of that snapshot check the machine again
- * (and refuse it: the snapshot holds a record for the device gone). */
+ * (and refuse it: the snapshot lists the device gone). The machine's brick list loses
+ * the device too, so a snapshot taken afterwards lists what is there. */
 static void test_device_cache(void)
 {
     uam_machine *m = build_open(RAM_SIZE);
@@ -766,8 +796,274 @@ static void test_device_cache(void)
     fprintf(stderr, "(expected snapshot errors follow)\n");
     CHECK(uam_snapshot_restore(m, s) == UAM_ERR_INVALID,
           "cache: a device taken out after the table was built is seen");
+    CHECK(strstr(uam_snapshot_error(), "the machine has no brick 4, device test,tick \"late\""),
+          "cache: the refusal names the device gone (%s)", uam_snapshot_error());
+    uam_snapshot *after = NULL;
+    CHECK(uam_snapshot_take(m, &after) == UAM_OK, "cache: take without the device");
+    uam_snapshot_info in = { 0 };
+    if (after)
+        uam_snapshot_get_info(after, &in);
+    CHECK(in.nbricks == 4, "cache: the list lost the device (%u bricks)", (unsigned)in.nbricks);
+    for (uint32_t i = 0; after && i < in.nbricks; i++) {
+        uam_snapshot_brick b;
+        CHECK(uam_snapshot_brick_at(after, i, &b) && strcmp(b.name, "late"),
+              "cache: brick %u is not the device gone", (unsigned)i);
+    }
+    CHECK(after && uam_snapshot_restore(m, after) == UAM_OK, "cache: and restores");
+    uam_snapshot_free(after);
     uam_snapshot_free(s);
     tm_free(m);
+}
+
+/* ---- snapshot files ---- */
+
+static uint8_t *read_all(const char *path, size_t *len)
+{
+    FILE *f = fopen(path, "rb");
+    uint8_t *d = NULL;
+    *len = 0;
+    if (f && fseek(f, 0, SEEK_END) == 0) {
+        long n = ftell(f);
+        rewind(f);
+        d = n > 0 ? malloc((size_t)n) : NULL;
+        if (d && fread(d, 1, (size_t)n, f) == (size_t)n)
+            *len = (size_t)n;
+    }
+    if (f)
+        fclose(f);
+    return d;
+}
+
+static void write_all(const char *path, const uint8_t *d, size_t len)
+{
+    FILE *f = fopen(path, "wb");
+    CHECK(f && fwrite(d, 1, len, f) == len, "write %s", path);
+    if (f)
+        fclose(f);
+}
+
+static uint32_t le32(const uint8_t *p) { return p[0] | p[1] << 8 | p[2] << 16 | (uint32_t)p[3] << 24; }
+static uint16_t le16(const uint8_t *p) { return (uint16_t)(p[0] | p[1] << 8); }
+
+/* Loading `len` bytes `d` is refused, with a line holding `want` (NULL: any line). */
+static void load_refused(const char *path, const uint8_t *d, size_t len, const char *want,
+                         const char *what)
+{
+    write_all(path, d, len);
+    uam_snapshot *s = NULL;
+    CHECK(uam_snapshot_load(path, &s) == UAM_ERR_INVALID && !s, "%s: refused", what);
+    CHECK(!want || strstr(uam_snapshot_error(), want), "%s: the line \"%s\" says \"%s\"", what,
+          uam_snapshot_error(), want ? want : "");
+    CHECK(!strchr(uam_snapshot_error(), '\n'), "%s: one line", what);
+    uam_snapshot_free(s);
+}
+
+/* The file layout (version 2: board, machine, the brick list, then the rest as before),
+ * and a file that is from an older ember, truncated anywhere, has an absurd count, an
+ * over-long string, a NUL in a string, a wrong checksum or bytes after it, is refused
+ * with one line and without reading outside what it holds (run under the address
+ * sanitizer, the build-asan setup). */
+static void test_file_format(void)
+{
+    uam_machine *m = build(RAM_SIZE, false);
+    uam_exec_run(uam_machine_exec(m, 0), 5000);
+    char path[512], bad[512];
+    snprintf(path, sizeof(path), "%s/uam-test-fmt-%d.snap", scratch_dir(), (int)getpid());
+    snprintf(bad, sizeof(bad), "%s/uam-test-bad-%d.snap", scratch_dir(), (int)getpid());
+    CHECK(uam_machine_save_snapshot(m, path) == UAM_OK, "file: save");
+    tm_free(m);
+    size_t len;
+    uint8_t *d = read_all(path, &len);
+    CHECK(d && len > 100, "file: read back");
+    if (!d) {
+        remove(path);
+        return;
+    }
+
+    /* The header, field by field. */
+    static const struct { uint8_t kind; const char *type, *name; } want[] = {
+        { UAM_KIND_HART, "mips32be", "hart0" }, { UAM_KIND_SPACE, "bus", "bus" },
+        { UAM_KIND_CLOCK, "instruction-clock", "clock" }, { UAM_KIND_DEVICE, "test,tick", "tick" },
+    };
+    size_t o = 0;
+    CHECK(!memcmp(d, "UAMSNAP", 8), "file: magic");
+    CHECK(le32(d + 8) == 2 && le32(d + 12) == 0, "file: version 2, flags 0");
+    o = 16;
+    CHECK(le16(d + o) == 9 && !memcmp(d + o + 2, "snap-test", 9), "file: board");
+    o += 2 + 9;
+    CHECK(le16(d + o) == 4 && !memcmp(d + o + 2, "main", 4), "file: machine");
+    o += 2 + 4;
+    const size_t count_at = o;
+    CHECK(le32(d + o) == UAM_ARRAY_LEN(want), "file: brick count %u", (unsigned)le32(d + o));
+    o += 4;
+    const size_t list_at = o;
+    for (size_t i = 0; i < UAM_ARRAY_LEN(want) && o + 5 < len; i++) {
+        size_t tl = strlen(want[i].type), nl = strlen(want[i].name);
+        CHECK(d[o] == want[i].kind, "file: brick %zu kind", i);
+        CHECK(le16(d + o + 1) == tl && !memcmp(d + o + 3, want[i].type, tl), "file: brick %zu type", i);
+        o += 3 + tl;
+        CHECK(le16(d + o) == nl && !memcmp(d + o + 2, want[i].name, nl), "file: brick %zu name", i);
+        o += 2 + nl;
+    }
+    const size_t list_end = o;
+    uam_snapshot *s = NULL;
+    CHECK(uam_snapshot_load(path, &s) == UAM_OK, "file: loads");
+    uam_snapshot_info in = { 0 };
+    if (s)
+        uam_snapshot_get_info(s, &in);
+    EQ64(le32(d + o) | (uint64_t)le32(d + o + 4) << 32, in.pc, "file: pc after the list");
+    uam_snapshot_free(s);
+
+    uint8_t *t = malloc(len + 1);
+    if (!t) {
+        free(d);
+        remove(path);
+        return;
+    }
+    fprintf(stderr, "(expected snapshot errors follow)\n");
+
+    memcpy(t, d, len);
+    t[8] = 1;
+    load_refused(bad, t, len, "from an older ember (format version 1", "file: version 1");
+    t[8] = 3;
+    load_refused(bad, t, len, "format version 3 is not one", "file: a later version");
+
+    /* Every cut through the header and the list, and a spread of cuts through the rest. */
+    for (size_t n = 0; n < list_end + 40; n++)
+        load_refused(bad, d, n, NULL, "file: truncated in the header");
+    for (size_t n = list_end + 40; n < len; n += 997)
+        load_refused(bad, d, n, NULL, "file: truncated");
+    load_refused(bad, d, len - 1, "truncated", "file: the checksum cut");
+    load_refused(bad, d, list_at + 7, "brick count of 4 is more than the file holds",
+                 "file: a list cut before its bricks could fit");
+    load_refused(bad, d, list_at + 25, "truncated", "file: a truncated list");
+
+    memcpy(t, d, len);
+    t[count_at] = t[count_at + 1] = t[count_at + 2] = 0xff;
+    t[count_at + 3] = 0x0f;
+    load_refused(bad, t, len, "brick count of 268435455 is more than the file holds",
+                 "file: an absurd brick count");
+    t[count_at] = 0xe8;
+    t[count_at + 1] = 0x03;
+    t[count_at + 2] = t[count_at + 3] = 0;
+    load_refused(bad, t, list_at + 100, "brick count of 1000 is more than the file holds",
+                 "file: a count beyond what is left");
+
+    /* The first brick's type claims 0xffff bytes: more than a short file has left. */
+    memcpy(t, d, len);
+    t[list_at + 1] = t[list_at + 2] = 0xff;
+    load_refused(bad, t, list_at + 200, "a string of 65535 bytes is longer than the rest",
+                 "file: an over-long string");
+    memcpy(t, d, len);
+    t[16] = t[17] = 0xff;
+    load_refused(bad, t, list_at, "a string of 65535 bytes is longer than the rest",
+                 "file: an over-long board name");
+
+    memcpy(t, d, len);
+    t[list_at + 3] = 0;
+    load_refused(bad, t, len, "holds a NUL byte", "file: a NUL in a type");
+    memcpy(t, d, len);
+    t[list_at] = 200;
+    load_refused(bad, t, len, "brick 0 has an unknown kind (200)", "file: an unknown kind");
+    memcpy(t, d, len);
+    t[list_at + 3] ^= 0x20;   /* "Mips32be": still a string, no longer what was summed */
+    load_refused(bad, t, len, "checksum mismatch", "file: a changed name");
+    memcpy(t, d, len);
+    t[len] = 0;
+    load_refused(bad, t, len + 1, "1 bytes after the checksum", "file: a byte after the checksum");
+
+    free(t);
+    free(d);
+    remove(bad);
+    remove(path);
+}
+
+/* A machine of the build with one more device, `extra`, of the given type (NULL: none). */
+static uam_machine *build_extra(const uam_device_ops *ops, const uam_device_ops *ops2)
+{
+    uam_machine *m = build_open(RAM_SIZE);
+    if (ops)
+        add_tick(m, ops, "extra", TICK_PHYS + 0x1000);
+    if (ops2)
+        add_tick(m, ops2, "extra2", TICK_PHYS + 0x2000);
+    return build_ready(m, false);
+}
+
+/* Restoring s into m is refused, leaves m as it was, and the line says `want`. */
+static void refused(uam_machine *m, const uam_snapshot *s, const char *want, const char *what)
+{
+    uam_exec_run(uam_machine_exec(m, 0), 100);
+    const uint64_t before = state_hash(m);
+    CHECK(uam_snapshot_restore(m, s) == UAM_ERR_INVALID, "%s: refused", what);
+    CHECK(state_hash(m) == before, "%s: the machine is left alone", what);
+    CHECK(!strcmp(uam_snapshot_error(), want), "%s: the line is \"%s\", want \"%s\"", what,
+          uam_snapshot_error(), want);
+}
+
+/* A snapshot carries its machine's brick list; a machine built otherwise refuses it at the
+ * first brick that differs, naming it on both sides. */
+static void test_brick_list(void)
+{
+    uam_machine *m = build_extra(&tick_ops, NULL);
+    uam_exec_run(uam_machine_exec(m, 0), 5000);
+    uam_snapshot *s = NULL;
+    CHECK(uam_snapshot_take(m, &s) == UAM_OK, "list: take");
+    const uint64_t h = state_hash(m);
+    tm_free(m);
+    if (!s)
+        return;
+
+    m = build_extra(&tick_ops, NULL);
+    CHECK(uam_snapshot_restore(m, s) == UAM_OK, "list: a machine built the same way restores it");
+    CHECK(state_hash(m) == h, "list: and is in its state");
+    CHECK(!*uam_snapshot_error(), "list: no refusal kept after a success");
+    tm_free(m);
+
+    fprintf(stderr, "(expected snapshot errors follow)\n");
+    m = build_extra(&tock_ops, NULL);
+    refused(m, s, "brick 4 is test,tick \"extra\", the machine has test,tock \"extra\"",
+            "list: another type under the same name");
+    tm_free(m);
+
+    m = build_extra(&untyped_ops, NULL);
+    refused(m, s, "brick 4 is test,tick \"extra\", the machine has ? \"extra\"",
+            "list: a device of no type");
+    tm_free(m);
+
+    m = build_extra(&tick_ops, &tick_ops);
+    refused(m, s, "the machine has 6 bricks, the snapshot 5: the snapshot has no brick 5, "
+            "device test,tick \"extra2\"", "list: one device more");
+    tm_free(m);
+
+    m = build_extra(NULL, NULL);
+    refused(m, s, "the snapshot has 5 bricks, the machine 4: the machine has no brick 4, "
+            "device test,tick \"extra\"", "list: one device fewer");
+    tm_free(m);
+
+    uam_snapshot_free(s);
+
+    /* An untyped device is written with no type and matches itself. */
+    m = build_extra(&untyped_ops, NULL);
+    s = NULL;
+    CHECK(uam_snapshot_take(m, &s) == UAM_OK, "list: take with an untyped device");
+    uam_snapshot_brick b = { 0 };
+    CHECK(s && uam_snapshot_brick_at(s, 4, &b) && !strcmp(b.type, "") && !strcmp(b.name, "extra"),
+          "list: an untyped device has the empty type");
+    char path[512];
+    snprintf(path, sizeof(path), "%s/uam-test-list-%d.snap", scratch_dir(), (int)getpid());
+    CHECK(s && uam_snapshot_save(s, path) == UAM_OK, "list: save");
+    tm_free(m);
+    m = build_extra(&untyped_ops, NULL);
+    CHECK(uam_machine_load_snapshot(m, path) == UAM_OK, "list: and restores from its file");
+    tm_free(m);
+    m = build_extra(&tick_ops, NULL);
+    CHECK(uam_machine_load_snapshot(m, path) == UAM_ERR_INVALID
+          && !strcmp(uam_snapshot_error(),
+                     "brick 4 is ? \"extra\", the machine has test,tick \"extra\""),
+          "list: a file's list is compared too (%s)", uam_snapshot_error());
+    tm_free(m);
+    remove(path);
+    uam_snapshot_free(s);
 }
 
 /* Dirty tracking stops when the machine forgets its baseline: writers get their
@@ -1094,6 +1390,8 @@ int main(void)
     test_full_and_file();
     test_refusals();
     test_device_cache();
+    test_brick_list();
+    test_file_format();
     test_dirty_stop();
     test_disk_state();
     test_extra_state();
