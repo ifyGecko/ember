@@ -16,7 +16,7 @@
  * mhartid (and parks the ones it does not use).
  *
  * The board places and records; the caller seals the world, which maps the devices,
- * connects the lines and resets the machine at RV32REF_DRAM_BASE (uam/world.h).
+ * carries out the wires and resets the machine at RV32REF_DRAM_BASE (uam/world.h).
  *
  * This is the only file that knows both the ISA and the concrete devices.
  */
@@ -28,8 +28,10 @@
 #include "uam/dev/unknown_mmio.h"
 #include "uam/isa/riscv.h"
 #include "uam/machine.h"
+#include "uam/wire.h"
 #include "uam/world.h"
 
+#include <stdio.h>
 #include <stdlib.h>
 
 #define RV32REF_TEST_BASE  UINT64_C(0x00100000)
@@ -84,19 +86,24 @@ static uam_status rv32_ref_build(uam_world *w, const uam_board_config *cfg)
         || (st = map(m, uart, RV32REF_UART0_BASE, UAM_UART16550_SIZE)) != UAM_OK)
         return st;
 
-    /* Interrupt wiring. */
+    /* Interrupt wiring: hart h's msi and mti from the CLINT, its mei from PLIC context 2h
+     * (its M-mode context). */
+    char out[32], in[32];
     for (unsigned h = 0; h < ncpu && st == UAM_OK; h++) {
-        uam_hart *hart = uam_machine_hart(m, h);
-        if ((st = uam_connect(clint, uam_clint_hart_msip_line(clint, h), uam_cpu_irq_sink, hart,
-                              UAM_RV_IRQ_MSI)) == UAM_OK
-            && (st = uam_connect(clint, uam_clint_hart_mtip_line(clint, h), uam_cpu_irq_sink, hart,
-                                 UAM_RV_IRQ_MTI)) == UAM_OK)
-            st = uam_connect(plic, uam_plic_context_line(plic, 2 * h), uam_cpu_irq_sink, hart,
-                             UAM_RV_IRQ_MEI);
+        snprintf(out, sizeof(out), "clint:msip%u", h);
+        snprintf(in, sizeof(in), "hart%u:msi", h);
+        if ((st = uam_wire_named(m, out, in)) != UAM_OK)
+            break;
+        snprintf(out, sizeof(out), "clint:mtip%u", h);
+        snprintf(in, sizeof(in), "hart%u:mti", h);
+        if ((st = uam_wire_named(m, out, in)) != UAM_OK)
+            break;
+        snprintf(out, sizeof(out), "plic:ctx%u", 2 * h);
+        snprintf(in, sizeof(in), "hart%u:mei", h);
+        st = uam_wire_named(m, out, in);
     }
-    if (st != UAM_OK
-        || (st = uam_connect(uart, uam_uart16550_irq_line(uart), uam_plic_input, plic,
-                             RV32REF_UART0_IRQ)) != UAM_OK)
+    snprintf(in, sizeof(in), "plic:in%u", RV32REF_UART0_IRQ);
+    if (st != UAM_OK || (st = uam_wire_named(m, "uart0:irq", in)) != UAM_OK)
         return st;
 
     if ((st = uam_board_add_uart_input(m, "uart0", uart)) != UAM_OK)

@@ -438,12 +438,13 @@ static uam_status rv32_test_build(uam_world *w, const uam_board_config *cfg)
                 mac[k] = (uint8_t)b[k];
         }
         uam_device *dev = uam_virtio_net_create(m, virtio_names[i], uam_machine_space(m), nd, mac);
+        char in[16];
+        snprintf(in, sizeof(in), "in%u", RV32TEST_VIRTIO_IRQ + i);
         if ((st = made(dev)) != UAM_OK ||
             (st = uam_space_map_device(uam_machine_space(m), dev,
                                        RV32TEST_VIRTIO_BASE + i * RV32TEST_VIRTIO_STRIDE,
                                        UAM_VIRTIO_MMIO_SIZE, NULL)) != UAM_OK ||
-            (st = uam_connect(dev, uam_virtio_net_irq_line(dev), uam_plic_input, plic,
-                              RV32TEST_VIRTIO_IRQ + i)) != UAM_OK)
+            (st = uam_wire(uam_line_of(&dev->brick, "irq"), uam_line_of(&plic->brick, in))) != UAM_OK)
             return st;
     }
     /* --link msg0=...: a device of the board's own on a link port. */
