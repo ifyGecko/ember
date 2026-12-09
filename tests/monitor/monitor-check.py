@@ -546,6 +546,15 @@ for jit in ([], ["--jit"]):
     check(len(out) == 1, "%s: snap drop" % name)
     ok, _, err = m.cmd("snap load nosuch")
     check(ok is False and "no snapshot" in err, "%s: snap load of nothing" % name)
+    oldf = os.path.join(tmp, "v1-%s.snap" % name)
+    with open(snapf, "rb") as f:
+        data = bytearray(f.read())
+    data[8:12] = (1).to_bytes(4, "little")
+    with open(oldf, "wb") as f:
+        f.write(data)
+    ok, _, err = m.cmd("snap load " + oldf)
+    check(ok is False and "from an older ember" in err,
+          "%s: snap load says why a file is refused (%s)" % (name, err))
     m.cmd("step 3")
     ok, out, _ = m.cmd("reset")
     ok2, out2, _ = m.cmd("reg rip")

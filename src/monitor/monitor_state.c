@@ -92,6 +92,13 @@ static void snap_fields(uam_monitor_call *c, const char *name, const uam_snapsho
     uam_monitor_field(c, "time", "%llu", (unsigned long long)in.now);
 }
 
+/* What the last snapshot call refused, as it logged it. */
+static const char *snap_why(void)
+{
+    const char *e = uam_snapshot_error();
+    return *e ? e : "out of memory";
+}
+
 static bool good_name(uam_monitor_call *c, const char *name)
 {
     if (!name || !*name || strlen(name) > 64 || strchr(name, '/')) {
@@ -124,13 +131,12 @@ static void cmd_snap(uam_monitor_call *c, void *ctx)
             return;
         uam_snapshot *s;
         if (uam_snapshot_take(st->m, &s) != UAM_OK) {
-            uam_monitor_fail(c, "snap: the machine cannot be captured (uam-run's log says "
-                             "why: a device without save/restore, say)");
+            uam_monitor_fail(c, "snap: the machine cannot be captured: %s", snap_why());
             return;
         }
         if (file && uam_snapshot_save(s, file) != UAM_OK) {
             uam_snapshot_free(s);
-            uam_monitor_fail(c, "snap: cannot write %s", file);
+            uam_monitor_fail(c, "snap: %s", snap_why());
             return;
         }
         mon_snap *slot = new_snap(c, st, name);
@@ -154,16 +160,15 @@ static void cmd_snap(uam_monitor_call *c, void *ctx)
                 return;
             }
             if (uam_snapshot_load(name, &from_file) != UAM_OK) {
-                uam_monitor_fail(c, "snap: %s is not a snapshot uam-run can read", name);
+                uam_monitor_fail(c, "snap: %s", snap_why());
                 return;
             }
         }
         const uam_snapshot *s = slot ? slot->s : from_file;
         if (uam_snapshot_restore(st->m, s) != UAM_OK) {
+            uam_monitor_fail(c, "snap: '%s' does not fit the machine: %s", name,
+                             snap_why());
             uam_snapshot_free(from_file);
-            uam_monitor_fail(c, "snap: '%s' does not fit the machine as it is now (uam-run's "
-                             "log says why: a device, or a rule with a count or a delay, "
-                             "added since it was taken?)", name);
             return;
         }
         snap_fields(c, name, s);
@@ -178,7 +183,7 @@ static void cmd_snap(uam_monitor_call *c, void *ctx)
             return;
         }
         if (uam_snapshot_save(slot->s, file) != UAM_OK) {
-            uam_monitor_fail(c, "snap: cannot write %s", file);
+            uam_monitor_fail(c, "snap: %s", snap_why());
             return;
         }
         uam_monitor_field(c, "file", "%s", file);
@@ -189,7 +194,7 @@ static void cmd_snap(uam_monitor_call *c, void *ctx)
             return;
         uam_snapshot *s;
         if (uam_snapshot_load(file, &s) != UAM_OK) {
-            uam_monitor_fail(c, "snap: %s is not a snapshot uam-run can read", file);
+            uam_monitor_fail(c, "snap: %s", snap_why());
             return;
         }
         mon_snap *slot = new_snap(c, st, name);
