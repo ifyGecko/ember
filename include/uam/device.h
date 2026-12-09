@@ -130,11 +130,14 @@ uint64_t   uam_device_now(const uam_device *dev);
  * Who made the access the device is serving, and in what state (access.h): non-NULL while
  * one of the device's `read`, `write`, `write_masked` or `peek` ops runs (and its `sync`
  * op before them), for that access; NULL anywhere else. The master is the hart whose
- * fetch, load or store it is, NULL for a tool (a debugger's peek, a call from outside the
- * machine); an access a device makes through a space while serving one (a bridge passing
- * it on) carries that access's master and state. attrs are the flags the address space
- * was given, with the master's state bits (UAM_ACC_USER, UAM_ACC_SECURE). Most devices
- * never ask. The record is the address space's: it stays valid until the op returns.
+ * fetch, load or store it is, NULL for a tool (a debugger's peek, uam_space_read and
+ * uam_space_write), also when a device makes that call while serving another access: a
+ * device that reaches memory on its own account uses the DMA calls (space.h), which name
+ * it. attrs are the flags the address space was given, with the master's state bits
+ * (UAM_ACC_USER, UAM_ACC_SECURE). Most devices never ask, and an access no device asks
+ * about costs nothing to record: the record is worked out when asked. It is the address
+ * space's: valid until the op returns or the device makes an access of its own through
+ * that space (ask again after it).
  */
 const uam_access *uam_device_access(const uam_device *dev);
 

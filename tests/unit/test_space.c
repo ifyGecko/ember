@@ -10,8 +10,9 @@
  * second space or one of its regions is named otherwise, or whose region has a store of
  * its own where the snapshot's shares one; the record of an access (uam_device_access): a
  * hart's load and store name the hart, a tool's access and a debugger's peek name no
- * master, an access a device makes while serving one carries its master and leaves the
- * outer record as it was, and a device's DMA names the device and its board bits.
+ * master, a tool's access a device makes while serving one names no master either and
+ * leaves the outer record as it was, and a device's DMA names the device and its board
+ * bits.
  */
 #include <stdio.h>
 #include <stdlib.h>
@@ -552,8 +553,8 @@ static void test_access(void)
           "each op sees the record (%d)", r->sync.n);
     CHECK(r->write.n == 2 && r->write.got && r->write.master == hart,
           "access: a hart's store names the hart");
-    CHECK(r->inner.n == 1 && r->inner.got && r->inner.master == hart,
-          "access: an access made while serving one carries its master");
+    CHECK(r->inner.n == 1 && r->inner.got && !r->inner.master && !(r->inner.attrs & UAM_ACC_STATE),
+          "access: a tool's access made while serving one names no master");
     CHECK(r->outer_kept, "access: after the nested access, the outer record is the one seen");
     CHECK(r->dma_done && ds.n == 1 && ds.master == &r->dev.brick && ds.attrs == BOARD_BITS,
           "access: DMA names the device mastering it, with its bits (%d, %#x)", ds.n, ds.attrs);

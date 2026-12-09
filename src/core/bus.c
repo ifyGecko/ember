@@ -2,12 +2,82 @@
  * bus.c - Region map, priorities, device byte order, ROMD, aliases, software
  * TLB, watchpoints, code-page tracking (uam/bus.h).
  */
+#include <stdatomic.h>
 #include <stdlib.h>
 #include <string.h>
 #include <sys/mman.h>
 
 #include "uam/bus.h"
 #include "uam/device.h"
+
+/*
+ * The buses that map a device placed in no machine (a device's register view, a test's):
+ * such a device names no machine whose spaces uam_device_access could walk, so the record
+ * of an access to it is found through here (uam_bus_view_serving). Written when a bus maps
+ * one and when a bus is finished, read only when such a device asks; behind a lock, as
+ * buses of several worlds may be built on several threads at once. Nothing on the path to
+ * a device reads it.
+ */
+typedef struct view_map {
+    const uam_device *dev;
+    uam_bus          *bus;
+} view_map;
+
+static view_map   *views;
+static uint32_t    n_views, cap_views;
+static atomic_flag views_lock = ATOMIC_FLAG_INIT;
+
+static void views_take(void)
+{
+    while (atomic_flag_test_and_set_explicit(&views_lock, memory_order_acquire))
+        ;
+}
+
+static void views_give(void) { atomic_flag_clear_explicit(&views_lock, memory_order_release); }
+
+/* bus maps dev: note it if dev is placed in no machine. */
+static uam_status views_add(uam_bus *bus, const uam_device *dev)
+{
+    if (!dev || dev->brick.machine)
+        return UAM_OK;
+    uam_status st = UAM_OK;
+    views_take();
+    uint32_t i = 0;
+    while (i < n_views && (views[i].dev != dev || views[i].bus != bus))
+        i++;
+    if (i == n_views) {
+        if (n_views == cap_views) {
+            uint32_t ncap = cap_views ? cap_views * 2 : 8;
+            view_map *n = realloc(views, sizeof(*n) * ncap);
+            if (n) {
+                views = n;
+                cap_views = ncap;
+            }
+        }
+        if (n_views < cap_views)
+            views[n_views++] = (view_map){ dev, bus };
+        else
+            st = UAM_ERR_NOMEM;
+    }
+    views_give();
+    return st;
+}
+
+static void views_drop(const uam_bus *bus)
+{
+    views_take();
+    uint32_t k = 0;
+    for (uint32_t i = 0; i < n_views; i++)
+        if (views[i].bus != bus)
+            views[k++] = views[i];
+    n_views = k;
+    if (!n_views) {
+        free(views);
+        views = NULL;
+        cap_views = 0;
+    }
+    views_give();
+}
 
 void uam_bus_init(uam_bus *bus)
 {
@@ -35,6 +105,19 @@ static void store_free(uam_store *s)
     free(s);
 }
 
+/* What changes in a store after it is made (its count of code pages, the written and lazy
+ * bitmaps, whether more than one region maps it), into every region that maps it. */
+static void store_sync(const uam_store *s)
+{
+    for (uint32_t i = 0; i < s->n_maps; i++) {
+        uam_region *r = s->maps[i].r;
+        r->n_code_pages = s->n_code_pages;
+        r->written = s->written;
+        r->lazy = s->lazy;
+        r->shared = s->n_maps > 1;
+    }
+}
+
 /* Region r of bus no longer maps its store: the last region to go frees it. */
 static void store_unmap(uam_store *s, const uam_bus *bus, const uam_region *r)
 {
@@ -48,18 +131,8 @@ static void store_unmap(uam_store *s, const uam_bus *bus, const uam_region *r)
         s->lazy_bus = NULL;
     if (!s->n_maps)
         store_free(s);
-}
-
-/* What changes in a store after it is made (its count of code pages, the written and lazy
- * bitmaps), into every region that maps it. */
-static void store_sync(const uam_store *s)
-{
-    for (uint32_t i = 0; i < s->n_maps; i++) {
-        uam_region *r = s->maps[i].r;
-        r->n_code_pages = s->n_code_pages;
-        r->written = s->written;
-        r->lazy = s->lazy;
-    }
+    else
+        store_sync(s);
 }
 
 /* A region over store s, its per-page state the store's. */
@@ -89,6 +162,7 @@ void uam_bus_fini(uam_bus *bus)
     uam_subs_free(&bus->dev_obs);
     uam_subs_free(&bus->dma_obs);
     free(bus->code_hooks);
+    views_drop(bus);
     memset(bus, 0, sizeof(*bus));
 }
 
@@ -155,8 +229,10 @@ static uam_status add_region(uam_bus *bus, const uam_region *proto, uam_region *
         bus->cap_regions = ncap;
     }
     uam_region *r = malloc(sizeof(*r));
-    if (!r)
+    if (!r || views_add(bus, proto->dev) != UAM_OK) {
+        free(r);
         return UAM_ERR_NOMEM;
+    }
     *r = *proto;
     memmove(&bus->regions[pos + 1], &bus->regions[pos], sizeof(*bus->regions) * (bus->n_regions - pos));
     bus->regions[pos] = r;
@@ -255,6 +331,7 @@ uam_status uam_bus_map_shared(uam_bus *bus, const char *name, uint64_t base, uin
             bus->write_gen++;
         }
     s->maps[s->n_maps++] = (uam_store_map){ .bus = bus, .r = nr };
+    store_sync(s);
     if (out)
         *out = nr;
     return UAM_OK;
@@ -330,6 +407,9 @@ uam_status uam_bus_map_alias(uam_bus *bus, const char *name, uint64_t base, uint
 
 void uam_bus_set_unmapped(uam_bus *bus, uam_device *dev)
 {
+    if (views_add(bus, dev) != UAM_OK)
+        uam_log(UAM_LOG_ERROR, "bus", "%s answers unmapped accesses, but an access to it "
+                "will have no record: out of memory", dev->brick.name ? dev->brick.name : "?");
     bus->unmapped = dev;
 }
 
@@ -616,87 +696,73 @@ static bool valid_size(unsigned size)
 /* ---- the access record ------------------------------------------------- */
 
 /*
- * The accesses devices are serving on this thread, innermost first (an access a device
- * makes through a space while serving one nests in it). Each frame is on the stack of the
- * dispatch that serves it; what it says (uam_access) is worked out when a device asks, so
- * an access no device asks about costs the stores of its frame.
+ * A bus keeps the access it has a device serving: the device and the access's flags, set
+ * around the call into the device and restored after it (an access a device makes through
+ * the same bus while serving one nests in it). That is all the path to a device pays;
+ * the record is worked out only when a device asks (uam_bus_serving).
  */
-typedef struct acc_frame {
-    const uam_device *dev;
-    uam_bus          *bus;
-    unsigned          attrs;    /* the flags the access was made with */
-    bool              tool;     /* made by a tool (uam_bus_tool_*) or a debugger */
-    bool              filled;   /* acc is worked out */
-    uam_access        acc;
-    struct acc_frame *prev;
-} acc_frame;
 
-static _Thread_local acc_frame *acc_top;
-static _Thread_local bool       acc_tool;   /* inside uam_bus_tool_read / _write */
+/* In the flags of an access: a tool made it (uam_bus_tool_*). Above every UAM_ACC_* bit;
+ * the bus tests the others only, and a record never shows it. */
+#define ACC_TOOL (1u << 31)
 
-static inline void acc_enter(acc_frame *f, uam_bus *bus, const uam_device *d, unsigned attrs)
+/* What a bus was serving before it serves another access (held by the caller). */
+typedef struct served {
+    const struct uam_device *dev;
+    unsigned                 attrs;
+} served;
+
+/* The bus serves d an access made with attrs, until serve_end with what this returns. */
+static inline served serve(uam_bus *bus, const struct uam_device *d, unsigned attrs)
 {
-    f->dev = d;
-    f->bus = bus;
-    f->attrs = attrs;
-    f->tool = acc_tool || (attrs & UAM_ACC_DEBUG);
-    f->filled = false;
-    f->prev = acc_top;
-    acc_top = f;
+    const served was = { bus->serving, bus->serving_attrs };
+    bus->serving = d;
+    bus->serving_attrs = attrs;
+    return was;
 }
 
-static inline void acc_leave(const acc_frame *f)
+static inline void serve_end(uam_bus *bus, served was)
 {
-    acc_top = f->prev;
+    bus->serving = was.dev;
+    bus->serving_attrs = was.attrs;
 }
 
-/* What frame f says: a processor's access names the processor running (the bus's master
- * op) and its state; a tool's names no master, unless it is made while serving another
- * access, whose master and state it carries. */
-static const uam_access *acc_fill(acc_frame *f)
+/* What the access bus has dev serving says: a processor's names the processor running (the
+ * bus's master op) and its state; a tool's and a debugger's name no master. */
+const uam_access *uam_bus_serving(uam_bus *bus, const struct uam_device *dev)
 {
-    if (!f->filled) {
-        unsigned state = 0;
-        uam_brick *master = NULL;
-        if (f->tool) {
-            const uam_access *outer = f->prev ? acc_fill(f->prev) : NULL;
-            master = outer ? outer->master : NULL;
-            state = outer ? outer->attrs & UAM_ACC_STATE : 0;
-        } else if (f->bus->master) {
-            master = f->bus->master(f->bus->master_ctx, &state);
-        }
-        f->acc = (uam_access){ .master = master, .attrs = (f->attrs & ~UAM_ACC_STATE) | state };
-        f->filled = true;
-    }
-    return &f->acc;
+    if (bus->serving != dev || !dev)
+        return NULL;
+    const unsigned attrs = bus->serving_attrs & ~ACC_TOOL;
+    unsigned state = 0;
+    uam_brick *master = NULL;
+    if (!(bus->serving_attrs & ACC_TOOL) && !(attrs & UAM_ACC_DEBUG) && bus->master)
+        master = bus->master(bus->master_ctx, &state);
+    bus->acc = (uam_access){ .master = master, .attrs = (attrs & ~UAM_ACC_STATE) | state };
+    return &bus->acc;
 }
 
-const uam_access *uam_device_access(const uam_device *dev)
+const uam_access *uam_bus_view_serving(const uam_device *dev)
 {
-    for (acc_frame *f = acc_top; f; f = f->prev)
-        if (f->dev == dev)
-            return acc_fill(f);
-    return NULL;
+    uam_bus *bus = NULL;
+    views_take();
+    for (uint32_t i = 0; i < n_views && !bus; i++)
+        if (views[i].dev == dev && views[i].bus->serving == dev)
+            bus = views[i].bus;
+    views_give();
+    return bus ? uam_bus_serving(bus, dev) : NULL;
 }
 
 uam_status uam_bus_tool_read(uam_bus *bus, uint64_t addr, unsigned size, unsigned attrs,
                              uint64_t *val)
 {
-    const bool was = acc_tool;
-    acc_tool = true;
-    uam_status st = uam_bus_read(bus, addr, size, attrs, val);
-    acc_tool = was;
-    return st;
+    return uam_bus_read(bus, addr, size, attrs | ACC_TOOL, val);
 }
 
 uam_status uam_bus_tool_write(uam_bus *bus, uint64_t addr, unsigned size, unsigned attrs,
                               uint64_t val)
 {
-    const bool was = acc_tool;
-    acc_tool = true;
-    uam_status st = uam_bus_write(bus, addr, size, attrs, val);
-    acc_tool = was;
-    return st;
+    return uam_bus_write(bus, addr, size, attrs | ACC_TOOL, val);
 }
 
 /* ---- device dispatch (byte order, implemented widths) ------------------ */
@@ -753,13 +819,12 @@ static uam_status dev_read_with(const uam_region *r, uam_device *d, dev_reader r
 }
 
 /* A debugger's read of a device, through its peek op, with the access's record. */
-static uam_status dev_peek(uam_bus *bus, unsigned attrs, const uam_region *r, uam_device *d,
+static inline uam_status dev_peek(uam_bus *bus, unsigned attrs, const uam_region *r, uam_device *d,
                            uint64_t off, unsigned size, bool acc_be, uint64_t *val)
 {
-    acc_frame f;
-    acc_enter(&f, bus, d, attrs);
+    const served was = serve(bus, d, attrs);
     uam_status st = dev_read_with(r, d, uam_device_ops_of(d)->peek, off, size, acc_be, val);
-    acc_leave(&f);
+    serve_end(bus, was);
     return st;
 }
 
@@ -777,33 +842,31 @@ uam_status uam_bus_region_peek(uam_bus *bus, const uam_region *r, uint64_t off, 
 
 /* A device's read and write, for a master's access, with the access's record: a device
  * with a `sync` op is first brought up to the time of the access. (A debugger's peek
- * changes nothing and is not.) */
-static uam_status dev_read(uam_bus *bus, unsigned attrs, const uam_region *r, uam_device *d,
+ * changes nothing and is not.) Inline, as the path to a device is a call shorter so. */
+static inline uam_status dev_read(uam_bus *bus, unsigned attrs, const uam_region *r, uam_device *d,
                            uint64_t off, unsigned size, bool acc_be, uint64_t *val)
 {
     const uam_device_ops *o = uam_device_ops_of(d);
-    acc_frame f;
-    acc_enter(&f, bus, d, attrs);
+    const served was = serve(bus, d, attrs);
     if (o->sync)
         o->sync(d, uam_device_now(d));
     uam_status st = dev_read_with(r, d, o->read, off, size, acc_be, val);
-    acc_leave(&f);
+    serve_end(bus, was);
     return st;
 }
 
 static uam_status dev_write_units(const uam_region *r, uam_device *d, uint64_t off,
                                   unsigned size, bool acc_be, uint64_t val);
 
-static uam_status dev_write(uam_bus *bus, unsigned attrs, const uam_region *r, uam_device *d,
+static inline uam_status dev_write(uam_bus *bus, unsigned attrs, const uam_region *r, uam_device *d,
                             uint64_t off, unsigned size, bool acc_be, uint64_t val)
 {
     const uam_device_ops *o = uam_device_ops_of(d);
-    acc_frame f;
-    acc_enter(&f, bus, d, attrs);
+    const served was = serve(bus, d, attrs);
     if (o->sync)
         o->sync(d, uam_device_now(d));
     uam_status st = dev_write_units(r, d, off, size, acc_be, val);
-    acc_leave(&f);
+    serve_end(bus, was);
     return st;
 }
 
@@ -1390,7 +1453,7 @@ void uam_bus_dirty_reset(uam_bus *bus)
         if (has_backing(r)) {
             uint64_t npages = (r->size + UAM_PAGE_SIZE - 1) >> UAM_PAGE_SHIFT;
             memset(r->dirty, 0, sizeof(uint64_t) * ((npages + 63) / 64));
-            if (r->store->n_maps > 1)
+            if (r->shared)
                 store_track(r->store, bus);
         }
     }

@@ -252,8 +252,9 @@ void       uam_space_mark_dirty(uam_space *s, uint64_t addr, uint64_t len);
 
 /* ---- accesses -------------------------------------------------------------------- */
 
-/* Guest-visible accesses, as a processor makes them. size is in bytes: 1, 2, 4 or 8;
- * attrs are access.h's. */
+/* Guest-visible accesses, made by a tool: a device serving one sees no master
+ * (uam_device_access), also when a device makes the call while serving another access.
+ * size is in bytes: 1, 2, 4 or 8; attrs are access.h's. */
 uam_status uam_space_read(uam_space *s, uint64_t addr, unsigned size, unsigned attrs,
                           uint64_t *val);
 uam_status uam_space_write(uam_space *s, uint64_t addr, unsigned size, unsigned attrs,

@@ -106,6 +106,7 @@ typedef struct uam_region {
                                       * built (uam_bus_written_*; NULL until asked for) */
     uint64_t          *lazy;         /* RAM: pages whose first access fills them (uam_bus_lazy_arm;
                                       * NULL when none is armed) */
+    bool               shared;       /* RAM/ROM: another region maps its store too */
     bool               rom_mode;     /* ROMD: reads and fetches use the backing store */
     struct uam_region *target;       /* ALIAS: the aliased region (never an alias) */
     uint64_t           target_off;   /* ALIAS: offset of `base` within the target */
@@ -170,6 +171,14 @@ typedef struct uam_bus {
      * master. */
     struct uam_brick  *(*master)(void *ctx, unsigned *state);
     void              *master_ctx;
+    /* The access this bus has a device serving now (the innermost, when one nests in
+     * another on this bus): the device, or NULL, and the flags it was made with (with an
+     * internal bit when a tool made it). Set and restored around every call into a
+     * device; the record (uam_device_access) is worked out from them when the device
+     * asks, into `acc`. */
+    const struct uam_device *serving;
+    unsigned           serving_attrs;
+    uam_access         acc;
     bool               track_dirty;        /* uam_bus_page_host withholds clean pages from writers */
     bool               digest_on;          /* fold every device write into dev_digest */
     uint64_t           dev_digest;         /* (uam_bus_set_digest) */
@@ -258,12 +267,20 @@ void       uam_bus_romd_dirty(uam_bus *bus, uam_region *r, uint64_t off, uint64_
  * a tool's. */
 uam_status uam_bus_read(uam_bus *bus, uint64_t addr, unsigned size, unsigned attrs, uint64_t *val);
 uam_status uam_bus_write(uam_bus *bus, uint64_t addr, unsigned size, unsigned attrs, uint64_t val);
-/* The same, made by a tool (uam_space_read, uam_space_write): no master, unless made while
- * a device serves another access on this thread, whose master and state it carries. */
+/* The same, made by a tool (uam_space_read, uam_space_write): no master, also when a
+ * device makes it while serving another access (a device that reaches memory on its own
+ * account uses the DMA calls, which name it). */
 uam_status uam_bus_tool_read(uam_bus *bus, uint64_t addr, unsigned size, unsigned attrs,
                              uint64_t *val);
 uam_status uam_bus_tool_write(uam_bus *bus, uint64_t addr, unsigned size, unsigned attrs,
                               uint64_t val);
+/* The record of the access bus has dev serving now (uam_device_access), worked out when
+ * asked, in bus->acc: valid until the access ends or the bus serves another. NULL when bus
+ * is not serving dev. */
+const uam_access *uam_bus_serving(uam_bus *bus, const struct uam_device *dev);
+/* The same for a device placed in no machine (a device's register view): through the
+ * buses that map it. */
+const uam_access *uam_bus_view_serving(const struct uam_device *dev);
 
 /* Loader access: copy bytes into RAM/ROM/ROMD, ignoring ROM write protection. */
 uam_status uam_bus_load_bytes(uam_bus *bus, uint64_t addr, const void *data, size_t len);

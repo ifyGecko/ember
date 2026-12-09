@@ -694,6 +694,22 @@ unsigned uam_device_access_bits(const uam_device *dev)
     return 0;
 }
 
+/* The access a bus of dev's machine has dev serving: the first space's bus, then the
+ * others in the order placed (register spaces among them). A device placed in no machine
+ * (a device's register view) is looked for in the buses that map it. */
+const uam_access *uam_device_access(const uam_device *dev)
+{
+    uam_machine *m = dev ? dev->brick.machine : NULL;
+    if (!m)
+        return dev ? uam_bus_view_serving(dev) : NULL;
+    if (m->bus.serving == dev)
+        return uam_bus_serving(&m->bus, dev);
+    for (uint32_t i = 0; i < m->nspaces; i++)
+        if (m->spaces[i]->bus->serving == dev)
+            return uam_bus_serving(m->spaces[i]->bus, dev);
+    return NULL;
+}
+
 uam_status uam_machine_note_unrestorable(uam_machine *m, const char *what, const char *remedy)
 {
     if (!what || !remedy)
