@@ -26,8 +26,7 @@
  * and the two software interrupts (Cause.IP0/1).
  *
  * The board places and records; the caller seals the world, which maps the devices,
- * connects the devices' lines and resets the machine (uam/world.h). The processor's own
- * lines are connected at once (uam_connect joins a device's lines).
+ * carries out the wires and resets the machine (uam/world.h).
  */
 #include "uam/boards.h"
 #include <stdlib.h>
@@ -40,6 +39,7 @@
 #include "uam/dev/unknown_mmio.h"
 #include "uam/isa/mips32.h"
 #include "uam/machine.h"
+#include "uam/wire.h"
 #include "uam/world.h"
 
 #define PIC32_RAM_BASE    UINT64_C(0x00000000)
@@ -52,7 +52,12 @@
 #define PIC32_BOOT_BASE   UINT64_C(0x1fc00000)
 #define PIC32_BOOT_SIZE   (UINT64_C(64) << 10)
 
-enum { IRQ_CORE_TIMER = 0, IRQ_CORE_SW0 = 1, IRQ_CORE_SW1 = 2, IRQ_UART = 3, IRQ_TIMER = 4 };
+/* The controller's sources: the processor's timer and software interrupts, the UART, the timer. */
+#define IRQ_CORE_TIMER "intc:in0"
+#define IRQ_CORE_SW0   "intc:in1"
+#define IRQ_CORE_SW1   "intc:in2"
+#define IRQ_UART       "intc:in3"
+#define IRQ_TIMER      "intc:in4"
 
 typedef struct pic32_model {
     const char             *name;
@@ -142,18 +147,11 @@ static uam_status pic32_ref_build(uam_world *w, const uam_board_config *cfg)
         return st;
 
     uam_pic32_intc_set_eic(intc, uam_mips_eic_input, uam_machine_hart(m, 0));
-    uam_hart *h0 = uam_machine_hart(m, 0);
-    if ((st = uam_connect_hart(h0, uam_mips_timer_line(h0), uam_pic32_intc_input, intc,
-                               IRQ_CORE_TIMER)) != UAM_OK
-        || (st = uam_connect_hart(h0, uam_mips_swint_line(h0, 0), uam_pic32_intc_input, intc,
-                                  IRQ_CORE_SW0)) != UAM_OK
-        || (st = uam_connect_hart(h0, uam_mips_swint_line(h0, 1), uam_pic32_intc_input, intc,
-                                  IRQ_CORE_SW1)) != UAM_OK)
-        return st;
-    if ((st = uam_connect(uart, uam_uart16550_irq_line(uart), uam_pic32_intc_input, intc,
-                          IRQ_UART)) != UAM_OK
-        || (st = uam_connect(timer, uam_gptimer_irq(timer), uam_pic32_intc_input, intc,
-                             IRQ_TIMER)) != UAM_OK)
+    if ((st = uam_wire_named(m, "hart0:timer", IRQ_CORE_TIMER)) != UAM_OK
+        || (st = uam_wire_named(m, "hart0:swint0", IRQ_CORE_SW0)) != UAM_OK
+        || (st = uam_wire_named(m, "hart0:swint1", IRQ_CORE_SW1)) != UAM_OK
+        || (st = uam_wire_named(m, "uart0:irq", IRQ_UART)) != UAM_OK
+        || (st = uam_wire_named(m, "timer:irq", IRQ_TIMER)) != UAM_OK)
         return st;
     if ((st = uam_board_add_uart_input(m, "uart0", uart)) != UAM_OK)
         return st;
