@@ -31,6 +31,7 @@
  * connects the lines and resets the machine (uam/world.h).
  */
 #include "uam/boards.h"
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 
@@ -40,6 +41,7 @@
 #include "uam/dev/unknown_mmio.h"
 #include "uam/isa/avr.h"
 #include "uam/machine.h"
+#include "uam/wire.h"
 #include "uam/world.h"
 
 #define AVR_UART_VECTOR  1u
@@ -125,13 +127,14 @@ static uam_status avr_ref_build(uam_world *w, const uam_board_config *cfg)
     if (!uart || !test || !timer)
         return UAM_ERR_INVALID;
     const uint64_t dev = UAM_AVR_DATA_BASE + md->dev_base;
+    char uart_in[16], timer_in[16];   /* the hart's inputs are its vectors, "irq<v>" */
+    snprintf(uart_in, sizeof(uart_in), "hart0:irq%u", AVR_UART_VECTOR);
+    snprintf(timer_in, sizeof(timer_in), "hart0:irq%u", AVR_TIMER_VECTOR);
     if ((st = uam_space_map_device(space, uart, dev, 8, NULL)) != UAM_OK
         || (st = uam_space_map_device(space, test, dev + 0x08, 4, NULL)) != UAM_OK
         || (st = uam_space_map_device(space, timer, dev + 0x10, UAM_GPTIMER_SIZE, NULL)) != UAM_OK
-        || (st = uam_connect(uart, uam_uart16550_irq_line(uart), uam_cpu_irq_sink,
-                             uam_machine_hart(m, 0), AVR_UART_VECTOR)) != UAM_OK
-        || (st = uam_connect(timer, uam_gptimer_irq(timer), uam_cpu_irq_sink,
-                             uam_machine_hart(m, 0), AVR_TIMER_VECTOR)) != UAM_OK)
+        || (st = uam_wire_named(m, "uart0:irq", uart_in)) != UAM_OK
+        || (st = uam_wire_named(m, "timer0:irq", timer_in)) != UAM_OK)
         return st;
     uam_avr_set_irq_ack(uam_machine_hart(m, 0), timer_ack, timer);
     if (md->cfg->core == UAM_AVR_XM || md->cfg->core == UAM_AVR_XT) {

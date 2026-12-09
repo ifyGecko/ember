@@ -33,6 +33,7 @@
 #include "uam/dev/unknown_mmio.h"
 #include "uam/isa/xtensa.h"
 #include "uam/machine.h"
+#include "uam/wire.h"
 #include "uam/world.h"
 
 #define RAM_BASE   0x40000000u
@@ -41,9 +42,9 @@
 #define TIMER0_BASE 0x60001000u
 #define TIMER1_BASE 0x60002000u
 #define TEST_BASE  0x60003000u
-#define UART_IRQ   5u
-#define TIMER0_IRQ 10u
-#define NMI_IRQ    14u
+#define UART_IRQ   "hart0:irq5"
+#define TIMER0_IRQ "hart0:irq10"
+#define NMI_IRQ    "hart0:irq14"
 #define MAX_CPUS   4u
 
 /* Map a device the machine has created (NULL: its create function failed, logged); its
@@ -104,11 +105,9 @@ static uam_status build(uam_world *w, const uam_board_config *cfg, const uam_isa
         return st;
 
     /* The devices interrupt the first processor. */
-    uam_hart *hart0 = uam_machine_hart(m, 0);
-    if ((st = uam_connect(uart, uam_uart16550_irq_line(uart), uam_cpu_irq_sink, hart0,
-                          UART_IRQ)) != UAM_OK
-        || (st = uam_connect(t0, uam_gptimer_irq(t0), uam_cpu_irq_sink, hart0, TIMER0_IRQ)) != UAM_OK
-        || (st = uam_connect(t1, uam_gptimer_irq(t1), uam_cpu_irq_sink, hart0, NMI_IRQ)) != UAM_OK
+    if ((st = uam_wire_named(m, "uart0:irq", UART_IRQ)) != UAM_OK
+        || (st = uam_wire_named(m, "timer0:irq", TIMER0_IRQ)) != UAM_OK
+        || (st = uam_wire_named(m, "timer1:irq", NMI_IRQ)) != UAM_OK
         || (st = uam_board_add_uart_input(m, "uart0", uart)) != UAM_OK)
         return st;
 

@@ -37,9 +37,10 @@
 #include "uam/dev/unknown_mmio.h"
 #include "uam/isa/mcs51.h"
 #include "uam/machine.h"
+#include "uam/wire.h"
 #include "uam/world.h"
 
-#define SERIAL_SOURCE 4u
+#define SERIAL_SOURCE "hart0:irq4"
 #define XDATA_DEV     0xFF00u
 
 typedef struct mcs51_model {
@@ -170,12 +171,12 @@ static uam_status mcs51_ref_build(uam_world *w, const uam_board_config *cfg)
         }
     }
 
-    for (unsigned k = 0; k < 4; k++)
-        if ((st = uam_connect(timer, uam_mcs51_timer_irq(timer, k), uam_cpu_irq_sink,
-                              uam_machine_hart(m, 0), k)) != UAM_OK)
-            return st;
-    if ((st = uam_connect(serial, uam_mcs51_serial_irq(serial), uam_cpu_irq_sink,
-                          uam_machine_hart(m, 0), SERIAL_SOURCE)) != UAM_OK)
+    /* the timers' sources 0 .. 3 in the 8051's order, then the serial port's */
+    if ((st = uam_wire_named(m, "timer:ie0", "hart0:irq0")) != UAM_OK
+        || (st = uam_wire_named(m, "timer:tf0", "hart0:irq1")) != UAM_OK
+        || (st = uam_wire_named(m, "timer:ie1", "hart0:irq2")) != UAM_OK
+        || (st = uam_wire_named(m, "timer:tf1", "hart0:irq3")) != UAM_OK
+        || (st = uam_wire_named(m, "serial0:irq", SERIAL_SOURCE)) != UAM_OK)
         return st;
     uam_mcs51_set_irq_ack(uam_machine_hart(m, 0), irq_ack, timer);
     if ((st = uam_machine_add_input(m, "uart0", serial_input, serial)) != UAM_OK)

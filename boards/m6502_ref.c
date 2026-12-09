@@ -35,12 +35,13 @@
 #include "uam/dev/unknown_mmio.h"
 #include "uam/isa/m6502.h"
 #include "uam/machine.h"
+#include "uam/wire.h"
 #include "uam/world.h"
 
 #define IO_BASE   0x7F00u
 #define ROM_BASE  0x8000u
-#define UART_LINE  0u
-#define TIMER_LINE 1u
+#define UART_LINE  "hart0:irq0"
+#define TIMER_LINE "hart0:irq1"
 
 typedef struct m6502_model {
     const char             *name;
@@ -105,17 +106,13 @@ static uam_status m6502_ref_build(uam_world *w, const uam_board_config *cfg)
     uam_device *timer1 = uam_gptimer_create(m, "timer1");
     if (!uart || !test || !timer0 || !timer1)
         return UAM_ERR_INVALID;
-    uam_hart *hart = uam_machine_hart(m, 0);
     if ((st = uam_space_map_device(space, uart, IO_BASE, 8, NULL)) != UAM_OK
         || (st = uam_space_map_device(space, test, IO_BASE + 0x10, 0x10, NULL)) != UAM_OK
         || (st = uam_space_map_device(space, timer0, IO_BASE + 0x20, UAM_GPTIMER_SIZE, NULL)) != UAM_OK
         || (st = uam_space_map_device(space, timer1, IO_BASE + 0x30, UAM_GPTIMER_SIZE, NULL)) != UAM_OK
-        || (st = uam_connect(uart, uam_uart16550_irq_line(uart), uam_cpu_irq_sink, hart,
-                             UART_LINE)) != UAM_OK
-        || (st = uam_connect(timer0, uam_gptimer_irq(timer0), uam_cpu_irq_sink, hart,
-                             TIMER_LINE)) != UAM_OK
-        || (st = uam_connect(timer1, uam_gptimer_irq(timer1), uam_cpu_irq_sink, hart,
-                             UAM_M6502_LINE_NMI)) != UAM_OK)
+        || (st = uam_wire_named(m, "uart0:irq", UART_LINE)) != UAM_OK
+        || (st = uam_wire_named(m, "timer0:irq", TIMER_LINE)) != UAM_OK
+        || (st = uam_wire_named(m, "timer1:irq", "hart0:nmi")) != UAM_OK)
         return st;
     if ((st = uam_board_add_uart_input(m, "uart0", uart)) != UAM_OK)
         return st;

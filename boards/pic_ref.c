@@ -40,6 +40,7 @@
 #include "uam/dev/unknown_mmio.h"
 #include "uam/isa/pic.h"
 #include "uam/machine.h"
+#include "uam/wire.h"
 #include "uam/world.h"
 
 typedef struct pic_model {
@@ -145,11 +146,9 @@ static uam_status pic_ref_build(uam_world *w, const uam_board_config *cfg)
     if (timer && (st = uam_space_map_device(space, timer, data + md->timer, UAM_GPTIMER_SIZE, &over)) != UAM_OK)
         return st;
     if (pc.core != UAM_PIC_BASELINE   /* baseline parts have no interrupts */
-        && (st = uam_connect(uart, uam_uart16550_irq_line(uart), uam_cpu_irq_sink,
-                             uam_machine_hart(m, 0), UAM_PIC_IRQ_LOW)) != UAM_OK)
+        && (st = uam_wire_named(m, "uart0:irq", "hart0:low")) != UAM_OK)
         return st;
-    if (timer && (st = uam_connect(timer, uam_gptimer_irq(timer), uam_cpu_irq_sink,
-                                   uam_machine_hart(m, 0), UAM_PIC_IRQ_PERIPH)) != UAM_OK)
+    if (timer && (st = uam_wire_named(m, "timer0:irq", "hart0:periph")) != UAM_OK)
         return st;
     uam_pic_set_reset_hook(uam_machine_hart(m, 0), reset_board, m);
     if ((st = uam_board_add_uart_input(m, "uart0", uart)) != UAM_OK)

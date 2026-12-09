@@ -20,10 +20,11 @@
  * the autovectors.
  *
  * The board places and records; the caller seals the world, which maps the devices,
- * connects the lines and resets the machine (uam/world.h). The COUNT/COMPARE line is the
- * processor's own and is connected at once (uam_connect joins a device's lines).
+ * carries out the wires and resets the machine (uam/world.h). The COUNT/COMPARE line is
+ * the processor's own output, "compare".
  */
 #include "uam/boards.h"
+#include <stdio.h>
 #include <string.h>
 
 #include "uam/dev/avr32_intc.h"
@@ -32,6 +33,7 @@
 #include "uam/dev/unknown_mmio.h"
 #include "uam/isa/avr32.h"
 #include "uam/machine.h"
+#include "uam/wire.h"
 #include "uam/world.h"
 
 #define AVR32A_RAM_BASE   UINT64_C(0x00000000)
@@ -45,8 +47,8 @@
 #define AVR32_UART_BASE   UINT64_C(0xffff1400)
 #define AVR32_TEST_BASE   UINT64_C(0xffff1800)
 #define AVR32_INTC_GROUPS 32u
-#define AVR32_COMPARE_IRQ 0u          /* group 0, line 0 */
-#define AVR32_UART_IRQ    (1u * 32)   /* group 1, line 0 */
+#define AVR32_COMPARE_IRQ "intc:in0"    /* group 0, line 0 */
+#define AVR32_UART_IRQ    "intc:in32"   /* group 1, line 0 */
 
 static uam_status avr32_ref_build(uam_world *w, const uam_board_config *cfg)
 {
@@ -85,16 +87,16 @@ static uam_status avr32_ref_build(uam_world *w, const uam_board_config *cfg)
         || (st = uam_space_map_device(space, test, AVR32_TEST_BASE, 0x10, NULL)) != UAM_OK)
         return st;
 
-    for (unsigned l = 0; l < 4; l++)
-        if ((st = uam_connect(intc, uam_avr32_intc_level_line(intc, l), uam_cpu_irq_sink,
-                              uam_machine_hart(m, 0), UAM_AVR32_IRQ_INT0 + l)) != UAM_OK)
+    char out[16], in[16];
+    for (unsigned l = 0; l < 4; l++) {
+        snprintf(out, sizeof(out), "intc:int%u", l);
+        snprintf(in, sizeof(in), "hart0:int%u", l);
+        if ((st = uam_wire_named(m, out, in)) != UAM_OK)
             return st;
+    }
     uam_avr32_set_autovector(uam_machine_hart(m, 0), uam_avr32_intc_autovector, intc);
-    if ((st = uam_connect_hart(uam_machine_hart(m, 0), uam_avr32_compare_line(uam_machine_hart(m, 0)),
-                               uam_avr32_intc_input, intc, AVR32_COMPARE_IRQ)) != UAM_OK)
-        return st;
-    if ((st = uam_connect(uart, uam_uart16550_irq_line(uart), uam_avr32_intc_input, intc,
-                          AVR32_UART_IRQ)) != UAM_OK)
+    if ((st = uam_wire_named(m, "hart0:compare", AVR32_COMPARE_IRQ)) != UAM_OK
+        || (st = uam_wire_named(m, "uart0:irq", AVR32_UART_IRQ)) != UAM_OK)
         return st;
     if ((st = uam_board_add_uart_input(m, "uart0", uart)) != UAM_OK)
         return st;
