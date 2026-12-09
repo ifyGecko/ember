@@ -165,14 +165,15 @@ typedef struct uam_pc_hook {
  */
 typedef struct uam_run_host {
     /* Called every `poll_interval` executed blocks (0 = 1024): deliver pending
-     * host input to devices, optionally throttle to real time. */
+     * host input to devices, optionally throttle to real time. (What the run reads
+     * between every two blocks first.) */
     void (*poll)(void *ctx);
+    uint32_t poll_interval;
+    void    *ctx;
     /* Every hart is idle and the next timer is `ticks` away (UINT64_MAX: none).
      * May block on host input. Sets *skip (<= ticks) to the virtual time to
      * advance. Returns false if nothing can ever wake a hart (deadlock). */
     bool (*idle)(void *ctx, uint64_t ticks, uint64_t *skip);
-    void    *ctx;
-    uint32_t poll_interval;
 } uam_run_host;
 
 struct uam_run;
