@@ -139,12 +139,12 @@ static void unplace(uam_machine *m, uam_brick *b)
 }
 
 /* Scheduler kick: a timer was armed earlier than the current deadline; the
- * processor running now must leave its block. */
+ * processor running now, if any, must leave its block. */
 static void sched_kick(void *ctx)
 {
-    uam_run *r = ctx;
-    if (r->n_harts)
-        uam_cpu_request_exit(r->running ? r->running : r->harts[0]->cpu);
+    uam_cpu *cpu = ((uam_run *)ctx)->running;
+    if (cpu)
+        uam_cpu_request_exit(cpu);
 }
 
 /* The run state's reset handler: runs between instructions inside uam_run_harts. */
@@ -268,9 +268,6 @@ void uam_abi_require(const uam_abi_layout *caller, const char *entry)
         exit(UAM_ABI_EXIT_STATUS);
 }
 
-/* The clock's count before the machine has a hart. */
-static const uint64_t no_icount;
-
 /* The state a processor makes its accesses in (UAM_ACC_USER, UAM_ACC_SECURE), as its ISA
  * module reports it. */
 static unsigned cpu_access_state(const uam_cpu *cpu)
@@ -291,8 +288,7 @@ static uam_brick *space_master(void *ctx, unsigned *state)
     *state = 0;
     if (!m || !m->nharts)
         return NULL;
-    const uam_run *x = &m->run;
-    const uam_cpu *cpu = x->in_run ? (x->running ? x->running : m->harts[0]->cpu) : NULL;
+    const uam_cpu *cpu = m->run.running;
     for (uint32_t i = 0; (!cpu || cpu->bus != s->bus) && i < m->nharts; i++)
         cpu = m->harts[i]->cpu->bus == s->bus ? m->harts[i]->cpu : NULL;
     if (!cpu || cpu->bus != s->bus)
@@ -315,7 +311,7 @@ void uam_machine_setup(uam_machine *m, uam_world *w, char *name)
     m->world = w;
     m->name = name;
     uam_bus_init(&m->bus);
-    uam_sched_init(&m->sched, &no_icount);
+    uam_sched_init(&m->sched, NULL);
     m->space = (uam_space){ .brick = { .type = &space_type, .name = "bus" }, .bus = &m->bus };
     m->bus.master = space_master;
     m->bus.master_ctx = &m->space;
@@ -323,6 +319,8 @@ void uam_machine_setup(uam_machine *m, uam_world *w, char *name)
     m->clock = (uam_clock){ .brick = { .type = &clock_type, .name = "clock" }, .sched = &m->sched,
                             .hz = UAM_CLOCK_DEFAULT_HZ };
     uam_run_init(&m->run, &m->sched);
+    uam_sched_set_kick(&m->sched, sched_kick, &m->run);
+    uam_run_set_reset_handler(&m->run, machine_do_reset, m);
 }
 
 /* Add space s, placed, to the machine's list of spaces. */
@@ -584,13 +582,8 @@ uam_hart *uam_machine_add_hart(uam_machine *m, const char *name, const uam_isa *
     cpu->hart = h;
     m->harts[i] = h;
     m->nharts = i + 1;
-    if (!i) {
-        /* The clock counts the first hart's instructions between runs. */
-        m->sched.icount = &cpu->icount;
-        uam_sched_set_kick(&m->sched, sched_kick, &m->run);
-        uam_run_set_reset_handler(&m->run, machine_do_reset, m);
+    if (!i)
         return h;
-    }
     cpu->next_hart = first->cpu;                  /* the last processor of the ring */
     m->harts[i - 1]->cpu->next_hart = cpu;
     return h;

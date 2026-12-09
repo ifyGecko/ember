@@ -866,7 +866,7 @@ static bool restore_components(uam_machine *m, const uam_snapshot *s, dev_table 
         return false;
     }
     uam_state_reader_set_id(r, s->id);
-    uam_run *ctl = &m->run;
+    uam_run *run = &m->run;
     /* Owners re-arm their own timers; anything they do not re-arm stays idle. */
     uam_sched_cancel_all(&m->sched);
     const char *name;
@@ -878,16 +878,16 @@ static bool restore_components(uam_machine *m, const uam_snapshot *s, dev_table 
         case REC_CPU:   restore_cpu(uam_machine_cpu(m, i), r); break;
         case REC_ISA:   uam_machine_cpu(m, i)->isa->restore(uam_machine_cpu(m, i), r); break;
         case REC_SCHED:
-            /* saved as the first hart's offset */
-            m->sched.icount = &uam_machine_first_hart(m)->cpu->icount;
-            m->sched.idle = uam_state_get_u64(r);
+            /* saved as the offset from the first hart's count (restored before) */
+            uam_run_set_now(&m->run, uam_machine_first_hart(m)->cpu->icount
+                                     + uam_state_get_u64(r));
             break;
         case REC_EXEC:  restore_exec(m, i, r); break;
         case REC_SMP:
-            ctl->slice_cpu = uam_state_get_u32(r);
-            ctl->slice_left = uam_state_get_u64(r);
-            ctl->round_ran = uam_state_get_bool(r);
-            if (ctl->slice_cpu >= m->nharts)
+            run->slice_cpu = uam_state_get_u32(r);
+            run->slice_left = uam_state_get_u64(r);
+            run->round_ran = uam_state_get_bool(r);
+            if (run->slice_cpu >= m->nharts)
                 uam_state_fail(r, "smp: processor out of range");
             break;
         case REC_DEV:   d->brick.type->restore(&d->brick, r); break;
@@ -1018,9 +1018,9 @@ uam_status uam_snapshot_restore(uam_machine *m, const uam_snapshot *s)
     uam_machine_wires_relevel(m);
     /* A stop requested after the snapshot (the firmware finishing, SIGINT)
      * belongs to the run that is being undone: the restored machine runs. */
-    uam_run *ctl = &m->run;
-    ctl->stop_request = false;
-    ctl->stop_status = 0;
+    uam_run *run = &m->run;
+    run->stop_request = false;
+    run->stop_status = 0;
     /* TLB contents and page tables may differ from what translations were made with: drop
      * them, and stop any block in flight at the next boundary. Not when they cannot
      * differ: this machine was at this snapshot before, the processor's translation state
@@ -1040,8 +1040,8 @@ uam_status uam_snapshot_restore(uam_machine *m, const uam_snapshot *s)
     set_baseline(m, s);
     /* Restored from a PC hook in the middle of a slice: the scheduler resumes
      * from the restored slice state rather than the one in flight. */
-    if (m->nharts > 1 && ctl->running)
-        ctl->smp_resync = true;
+    if (m->nharts > 1 && run->running)
+        run->smp_resync = true;
     return UAM_OK;
 }
 

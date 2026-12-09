@@ -149,6 +149,39 @@ static void test_hooks(backend bk)
     tm_free(m);
 }
 
+/* ---- requests are the machine's ------------------------------------------- */
+
+typedef struct stopper {
+    uam_machine *m;
+    unsigned     writes, at;
+} stopper;
+
+static void stop_on_write(void *ctx, uint64_t addr, unsigned size, bool is_write, uint64_t val)
+{
+    (void)addr; (void)size; (void)is_write; (void)val;
+    stopper *s = ctx;
+    if (++s->writes == s->at)
+        uam_machine_stop(s->m, 7);
+}
+
+/* A stop requested while hart 1 runs (by a watch on its store) ends hart 1's block at
+ * once: hart 1 stands at the instruction after the store, not at the end of its block. */
+static void test_stop_on_hart1(backend bk)
+{
+    const char *b = bk_name[bk];
+    uam_machine *m = build(bk, 300);
+    stopper s = { .m = m, .at = 50 };
+    const int id = uam_space_add_watch(uam_machine_space(m), 0x10004, 4, UAM_WATCH_WRITE,
+                                       stop_on_write, &s);
+    CHECK(id > 0, "%s: watch", b);
+    CHECK(uam_machine_run(m, 0) == UAM_STOP_REQUEST, "%s: the stop ended the run", b);
+    CHECK(uam_machine_stop_status(m) == 7, "%s: its status", b);
+    CHECK(uam_machine_current_cpu(m) == 0, "%s: no hart runs after the run", b);
+    CHECK(uam_machine_cpu(m, 1)->pc == HART1_PC + 8, "%s: hart 1 stopped after its store "
+          "(pc 0x%llx)", b, (unsigned long long)uam_machine_cpu(m, 1)->pc);
+    tm_free(m);
+}
+
 /* ---- coverage ------------------------------------------------------------ */
 
 /* A site at every instruction of both loops. */
@@ -267,6 +300,8 @@ int main(void)
         test_hooks((backend)bk);
         test_fuzz((backend)bk);
     }
+    for (int bk = INTERP; bk <= JIT_NOCHAIN; bk++)
+        test_stop_on_hart1((backend)bk);
     test_coverage();
     printf("test_smp: %d/%d checks passed\n", n_checks - n_failed, n_checks);
     return n_failed ? 1 : 0;

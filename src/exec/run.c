@@ -189,12 +189,40 @@ bool uam_exec_enable_jit(uam_exec *x)
 
 /* ---- the run state ------------------------------------------------------- */
 
+/* What the clock counts while no hart runs: nothing. */
+static const uint64_t standing_still;
+
+/* Point the clock at `count` without moving it: now = *count + idle. */
+static void clock_on(uam_sched *s, const uint64_t *count)
+{
+    uint64_t now = uam_sched_now(s);
+    s->icount = count;
+    s->idle = now - *count;   /* modulo 2^64 */
+}
+
+/* Hart `cpu` runs next: the clock counts its instructions; NULL: none runs, the
+ * clock stands still. */
+static void run_on(uam_run *r, uam_cpu *cpu)
+{
+    clock_on(r->sched, cpu ? &cpu->icount : &standing_still);
+    r->running = cpu;
+}
+
 void uam_run_init(uam_run *r, uam_sched *sched)
 {
     memset(r, 0, sizeof(*r));
     r->sched = sched;
     r->host.poll_interval = 1024;
     r->max_stall = UAM_DEFAULT_MAX_STALL;
+    sched->idle = sched->icount ? uam_sched_now(sched) : 0;
+    sched->icount = &standing_still;
+}
+
+void uam_run_set_now(uam_run *r, uint64_t now)
+{
+    const uint64_t *count = r->running ? &r->running->icount : &standing_still;
+    r->sched->icount = count;
+    r->sched->idle = now - *count;   /* modulo 2^64 */
 }
 
 void uam_run_fini(uam_run *r)
@@ -219,8 +247,9 @@ void uam_run_stop(uam_run *r, int64_t status)
 {
     r->stop_request = true;
     r->stop_status = status;
-    if (r->n_harts)
-        uam_cpu_request_exit(r->harts[0]->cpu);
+    uam_cpu *cpu = r->running;
+    if (cpu)
+        uam_cpu_request_exit(cpu);
 }
 
 void uam_exec_request_stop_at_fault(uam_exec *x, uint64_t *pc_out, uam_stop_reason why)
@@ -356,8 +385,9 @@ void uam_run_request_reset(uam_run *r, uam_reset_kind kind)
     if (!r->reset_request || kind == UAM_RESET_SYSTEM)
         r->reset_kind = kind;
     r->reset_request = true;
-    if (r->n_harts)
-        uam_cpu_request_exit(r->harts[0]->cpu);
+    uam_cpu *cpu = r->running;
+    if (cpu)
+        uam_cpu_request_exit(cpu);
 }
 
 void uam_run_set_reset_handler(uam_run *r, uam_reset_fn fn, void *ctx)
@@ -1313,14 +1343,6 @@ static uam_stop_reason run_loop(uam_exec *x, uint64_t limit, uint64_t tlimit, bo
 
 /* ---- multiprocessor scheduling ------------------------------------------ */
 
-/* Point the shared clock at `cpu` without moving it: now = icount + idle. */
-static void clock_to(uam_sched *s, uam_cpu *cpu)
-{
-    uint64_t now = uam_sched_now(s);
-    s->icount = &cpu->icount;
-    s->idle = now - cpu->icount;   /* modulo 2^64 */
-}
-
 bool uam_exec_instrumented(const uam_exec *x)
 {
     return x->n_hooks || x->n_passes || x->exc_hooks.live || x->irq_hooks.live
@@ -1372,8 +1394,7 @@ static uam_stop_reason run_smp(uam_run *x, uint64_t max_insns)
             }
             if (!x->slice_left)
                 x->slice_left = q;
-            clock_to(s, cpu);
-            x->running = cpu;
+            run_on(x, cpu);
             if (i && cpu->isa->switch_in)
                 cpu->isa->switch_in(cpu);
             uint64_t before = cpu->icount;
@@ -1413,8 +1434,7 @@ static uam_stop_reason run_smp(uam_run *x, uint64_t max_insns)
         x->round_ran = false;
         if (!ran) {
             /* every processor waits: skip time (or wait for the host) */
-            clock_to(s, x->harts[0]->cpu);
-            x->running = x->harts[0]->cpu;
+            run_on(x, NULL);
             uam_sched_run_due(s);
             bool woke = false;
             for (uint32_t i = 0; i < x->n_harts && !woke; i++)
@@ -1426,8 +1446,7 @@ static uam_stop_reason run_smp(uam_run *x, uint64_t max_insns)
                 why = UAM_STOP_TIME_LIMIT;
         }
     }
-    clock_to(s, x->harts[0]->cpu);
-    x->running = NULL;
+    run_on(x, NULL);
     return why;
 }
 
@@ -1461,8 +1480,10 @@ uam_stop_reason uam_run_harts(uam_run *x, uint64_t max_insns)
     } else {
         uam_cpu *cpu = x->harts[0]->cpu;
         uint64_t before = cpu->icount;
+        run_on(x, cpu);
         r = run_loop(x->harts[0], max_insns ? cpu->icount + max_insns : UINT64_MAX, time_limit(x),
                      false);
+        run_on(x, NULL);
         x->retired += cpu->icount - before;
     }
     /* A run that ended between an access and the call it asked for: no request outlives

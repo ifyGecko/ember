@@ -317,11 +317,7 @@ const char *uam_brick_path(const uam_brick *b, char *buf, size_t n);
 /*
  * The machine's first hart (NULL before one is placed). Every hart is held alike; what
  * still reads this one is what is the machine's and not yet any hart's own:
- *   - its executor controls a run of every hart (the interleaving, stop and reset
- *     requests, the time bounds, the quantum, the host bridge) until the runner is a
- *     brick of its own;
- *   - the clock counts its instructions (sched.icount; a snapshot saves time as its
- *     offset) until the clock keeps its own time;
+ *   - a snapshot saves virtual time as the offset from its instruction count;
  *   - its ISA is the machine's (whether a snapshot can be taken, the byte order of a
  *     fill pattern, how a rule expression names registers, the pc state bits of a
  *     return site) until harts of unlike ISAs exist;

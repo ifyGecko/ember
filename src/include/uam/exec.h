@@ -270,10 +270,11 @@ typedef struct uam_run {
     uam_reset_kind   reset_kind;
     uam_reset_fn     reset_fn;
     void            *reset_ctx;
-    uam_sched       *sched;          /* the machine's clock */
+    uam_sched       *sched;          /* the machine's clock: it counts the running hart's
+                                      * instructions, and stands still between runs */
     uam_exec       **harts;          /* every hart's translator, in the order placed */
     uint32_t         n_harts, quantum;
-    uam_cpu         *running;        /* the processor in its slice (NULL: none) */
+    uam_cpu         *running;        /* the processor running (NULL: none) */
     uint64_t         retired;        /* instructions all processors retired */
     uint32_t         slice_cpu;      /* the processor whose slice is current */
     uint64_t         slice_left;     /* instructions left in it (0: a fresh slice) */
@@ -309,8 +310,11 @@ void            uam_exec_fini(uam_exec *x);
 uam_status      uam_exec_set_bus(uam_exec *x, uam_bus *bus);
 
 /* A run state over the clock `sched`, with no hart yet; uam_run_fini frees what it
- * allocated (not the harts). */
+ * allocated (not the harts). The clock stands still from here (now kept) until a run. */
 void            uam_run_init(uam_run *r, uam_sched *sched);
+/* Set the clock to `now`, counting on from there with the hart running, if any (a
+ * snapshot restored). */
+void            uam_run_set_now(uam_run *r, uint64_t now);
 void            uam_run_fini(uam_run *r);
 /* Add hart x (its translator, initialised) as the next hart r runs. */
 uam_status      uam_run_add(uam_run *r, uam_exec *x);
@@ -318,7 +322,7 @@ uam_status      uam_run_add(uam_run *r, uam_exec *x);
  * together) = 0 means no limit. */
 uam_stop_reason uam_run_harts(uam_run *r, uint64_t max_insns);
 /* Request a stop. Safe to call from a device, a hook, or a signal handler. From
- * a device or a hook the hart running stops at the next instruction boundary. So it
+ * a device or a hook whichever hart runs stops at the next instruction boundary. So it
  * does for a signal handler under the interpreter; native code learns of a request made
  * behind its back when it next comes back to the run loop, at a block boundary at
  * most a few thousand blocks on. */
@@ -352,7 +356,7 @@ void            uam_exec_request_stop_at_fault(uam_exec *x, uint64_t *pc_out, ua
 void            uam_exec_request_call(uam_exec *x, uam_pc_hook_fn fn, void *ctx);
 void            uam_exec_cancel_call(uam_exec *x, uam_pc_hook_fn fn, void *ctx);
 
-/* Request a reset at the next instruction boundary of the hart running. uam_run_harts
+/* Request a reset at the next instruction boundary of whichever hart runs. uam_run_harts
  * performs it through the reset handler and keeps running; without a handler it returns
  * UAM_STOP_RESET. */
 void            uam_run_request_reset(uam_run *r, uam_reset_kind kind);
