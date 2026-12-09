@@ -40,7 +40,7 @@ ARCH = {
     "mips32/le":   ("uam_isa_mips32, little-endian", "mipsel-ref (pic32-ref for PIC32)", "MIPS:LE:32:default"),
     "rv32/le":     ("uam_isa_rv32", "rv32-ref", "RISCV:LE:32:default"),
     "arm/le":      ("uam_isa_arm", "arm-ref", "ARM:LE:32:v7"),
-    "armeb/be":    ("uam_isa_armeb", "armeb-ref", "ARM:LEBE:32:v7LEInstruction"),
+    "armeb/be":    ("uam_isa_arm, big-endian (BE8)", "armeb-ref", "ARM:LEBE:32:v7LEInstruction"),
     "x86_64/le":   ("uam_isa_x86_64", "x86_64-ref", "x86:LE:64:default"),
     "x86_32/le":   ("uam_isa_x86_64", "x86_64-ref", "x86:LE:32:default"),
     "ppc32/be":    ("uam_isa_ppc32", "ppc-ref", "PowerPC:BE:32:default"),

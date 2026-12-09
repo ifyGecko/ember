@@ -1,7 +1,7 @@
 /*
  * xtensa_system.c - The Xtensa system architecture (XEA2): CPU models, special
  * registers, exceptions and interrupts, register windows, the CCOUNT/CCOMPARE timers,
- * Region Protection, the debugger view, snapshots and the two descriptors.
+ * Region Protection, the debugger view, snapshots and the descriptor.
  *
  * The CPU models are the cores of the Espressif chips, from the configuration headers
  * Tensilica generated for them (core-isa.h, core-matmap.h, tie.h, as published in

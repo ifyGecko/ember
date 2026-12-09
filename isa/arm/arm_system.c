@@ -21,8 +21,8 @@
  *
  * Byte order is BE8: CPSR.E selects the data byte order (SETEND, MSR, exception
  * entry from SCTLR.EE, exception return from SPSR), SCTLR.EE that of translation
- * table walks, and instructions are always little-endian. uam_isa_armeb resets
- * big-endian. Not modelled: the security, virtualization and LPAE extensions,
+ * table walks, and instructions are always little-endian. A hart set big-endian
+ * (uam_hart_set_big_endian) resets with SCTLR.EE and CPSR.E set. Not modelled: the security, virtualization and LPAE extensions,
  * VFP/NEON, BE32 (the pre-ARMv7 word-invariant big-endian mode), alignment checking
  * of ordinary loads and stores (SCTLR.A), and unprivileged permission checks for
  * LDRT/STRT (they use the current mode).
@@ -69,7 +69,7 @@ const uam_arm_config uam_arm_ref = {
 uam_status uam_arm_configure(uam_hart *hart, const uam_arm_config *cfg)
 {
     uam_cpu *cpu = uam_hart_cpu(hart);
-    if (!cpu || !cfg || !uam_arm_is(cpu->isa) || !cpu->isa_state)
+    if (!cpu || !cfg || cpu->isa != &uam_isa_arm || !cpu->isa_state)
         return UAM_ERR_INVALID;
     uam_status st = uam_cpu_model_check(cpu, "uam_arm_configure");
     if (st != UAM_OK)
@@ -1162,11 +1162,8 @@ static unsigned arm_access_state(const uam_cpu *cpu)
     .pc_moved       = arm_pc_moved,                   \
     .access_state   = arm_access_state
 
+/* The data byte order switches at run time (CPSR.E, in cpu->priv); the hart's order is
+ * the one it resets to (BE8: big-endian data, instructions little-endian always). */
 const uam_isa uam_isa_arm = {
-    .name = "armv7", .byte_order = UAM_ORDER_LITTLE, ARM_COMMON,
-};
-
-/* BE8: big-endian data, little-endian instructions. */
-const uam_isa uam_isa_armeb = {
-    .name = "armv7be", .byte_order = UAM_ORDER_BIG, .fetch_endian = UAM_ACC_LE, ARM_COMMON,
+    .name = "armv7", .byte_order = UAM_ORDER_SWITCHABLE, .fetch_endian = UAM_ACC_LE, ARM_COMMON,
 };

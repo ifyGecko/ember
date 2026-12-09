@@ -382,6 +382,7 @@ static void test_board_orders(void)
 {
     static const struct { const uam_board *le, *be; } pairs[] = {
         { &uam_board_mipsel_ref, &uam_board_mips_ref },
+        { &uam_board_arm_ref, &uam_board_armeb_ref },
         { &uam_board_xtensa_ref, &uam_board_xtensaeb_ref },
     };
     for (size_t i = 0; i < sizeof(pairs) / sizeof(pairs[0]); i++) {

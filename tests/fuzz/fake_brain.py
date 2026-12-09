@@ -486,7 +486,7 @@ def main():
     sites = sys.argv[4:6] if len(sys.argv) >= 6 else None
     panic = sym(fw, "fuzz_panic")
     arch = {"rv32-ref": "rv32imac", "mips-ref": "mips32", "mipsel-ref": "mips32",
-            "arm-ref": "armv7", "armeb-ref": "armv7be", "ppc-ref": "ppc32"}[board]
+            "arm-ref": "armv7", "armeb-ref": "armv7", "ppc-ref": "ppc32"}[board]
     # --cov-blocks with the stock extensions: the block model, N=2 (HELLO says so)
     modes = [("blocks", ["--cov-blocks", "--fuzz-begin", hex(sym(fw, "fuzz_iteration"))],
               FLAG_SCHEME | FLAG_BLOCK | (2 << 8))]

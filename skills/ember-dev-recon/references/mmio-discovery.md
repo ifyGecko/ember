@@ -66,7 +66,7 @@ PIC32 image, which the raw scan does not decode).
   means `hi20<<12 - 0x7fc`: watch the borrow). `FindMmio.java` resolves these through Ghidra's
   references; `mmio_scan.py` does not decode RISC-V. The CLINT (`mtime`/`mtimecmp`/`msip`) and
   PLIC are often standard SiFive layouts: ember ships both (`uam/dev/clint.h`, `uam/dev/plic.h`).
-- **ARM** (ARMv7-A: `uam_isa_arm` / `uam_isa_armeb`): peripherals sit at fixed physical
+- **ARM** (ARMv7-A: `uam_isa_arm`, little-endian or BE8): peripherals sit at fixed physical
   addresses (virtual = physical until the MMU is on; then read the translation tables the code
   builds); look for `MOVW/MOVT` pairs or literal-pool `LDR rX, =0x4xxxxxxx`. `mmio_scan.py`
   does not decode ARM: `FindMmio.java` and the Ghidra MCP tools. Ember ships a GICv2

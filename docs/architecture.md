@@ -622,7 +622,8 @@ devices.
   hardware allows. Byte order is
   BE8: code is always little-endian, data follows CPSR.E (also part of `cpu->priv`, so code
   lifted for one order never runs in the other; SETEND, exception entry from SCTLR.EE and
-  return from SPSR switch it), and `uam_isa_armeb` resets big-endian. Not modelled: VFP/NEON,
+  return from SPSR switch it), and a hart set big-endian (`uam_hart_set_big_endian`) resets
+  with SCTLR.EE and CPSR.E set. Not modelled: VFP/NEON,
   Jazelle, and the security and virtualization extensions (those instructions take Undefined
   Instruction).
 - **RISC-V** (`isa/riscv`, `uam/isa/riscv.h`): RV32IMAC with Zicsr and Zifencei, M-mode only (PMP

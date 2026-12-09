@@ -14,7 +14,7 @@
 #                    CPU model the board configures (first = default; boards/<isa>_ref.c):
 #                      mips32be | mips32le   MIPS32r2, big-/little-endian (uam_isa_mips32)
 #                      rv32                  RV32IMAC M-mode (uam_isa_rv32)
-#                      arm | armeb           ARMv7-A, little-endian / BE8 (uam_isa_arm / _armeb)
+#                      arm | armeb           ARMv7-A, little-endian / BE8 at reset (uam_isa_arm)
 #                      ppc                   32-bit PowerPC: classic | booke
 #                      avr                   8-bit AVR: eplus | e | xm | xt | rc
 #                      avr32                 AVR32: a (AVR32A, MPU) | b (AVR32B, MMU)
@@ -108,7 +108,8 @@ no_model() { [[ -z "$MODEL" ]] || die "--isa $ISA has one reference CPU model (n
 byte_order() {
     local big=false; [[ $1 == big ]] && big=true
     printf '%s' "    /* Byte order: the ISA serves both; this board's processors are $1-endian
-     * (uam_hart_set_big_endian, before sealing). */
+     * (from reset, where the ISA switches at run time; uam_hart_set_big_endian, before
+     * sealing). */
     for (unsigned i = 0; i < ncpu; i++)
         if ((st = uam_hart_set_big_endian(uam_machine_hart(m, i), $big)) != UAM_OK)
             return st;"
@@ -156,13 +157,14 @@ case "$ISA" in
      * Stock SiFive-layout timers and interrupt controller: uam/dev/clint.h, uam/dev/plic.h.";;
     arm|armeb)
         no_model
-        ISA_HEADER="uam/isa/arm.h"; ISA_DESC="uam_isa_$ISA"
+        ISA_HEADER="uam/isa/arm.h"; ISA_DESC="uam_isa_arm"
         RAM_BASE="${RAM_BASE:-0x0}"; IMAGE_BASE="${IMAGE_BASE:-0x0}"
         RESET_VEC="${RESET_VEC:-0x0}"; irq_cpu irq "usually through a GIC"
         [[ $ISA == armeb ]] && GDB_ENDIAN=big
         DEVICE_NOTE="
      * Stock interrupt controller: uam/dev/gic.h (GICv2 distributor + CPU interfaces)."
-        CPU_MODEL="    /* CPU identity the firmware checks (RECON: MIDR/MPIDR/CTR reads, CNTFRQ): a
+        CPU_MODEL="$(byte_order "$GDB_ENDIAN")
+    /* CPU identity the firmware checks (RECON: MIDR/MPIDR/CTR reads, CNTFRQ): a
      * board-local copy of ember's reference identity (ARMv7-A, no VFP/NEON). Every processor
      * gets it; each reads its number in MPIDR.Aff0. The generic timer is inside each
      * processor: its outputs are the hart's ends \"cntp\" and \"cntv\" (uam/wire.h); wire them

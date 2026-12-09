@@ -1,6 +1,6 @@
 /*
  * test_arm.c - The ARMv7-A module's parts the self-test firmware cannot reach on arm-ref:
- * the reset state of both descriptors and the CPU model (uam_arm_configure, MPIDR per
+ * the reset state in both byte orders and the CPU model (uam_arm_configure, MPIDR per
  * processor), the register banks of every mode seen through the system registers (User
  * registers from FIQ mode, the banked SPs, SPSRs, reserved modes, User mode's writes), the
  * entry of each exception in ARM and Thumb state (mode, SPSR, the LR offset, the A/I/F
@@ -129,9 +129,9 @@ static uint32_t MCR(unsigned o1, unsigned rt, unsigned n, unsigned m, unsigned o
 
 /* ---- the machine ----------------------------------------------------------------- */
 
-static bool is_be(uam_machine *m) { return uam_machine_cpu(m, 0)->isa == &uam_isa_armeb; }
+static bool is_be(uam_machine *m) { return uam_hart_big_endian(uam_machine_hart(m, 0)); }
 
-/* Instructions are little-endian on both descriptors (BE8). */
+/* Instructions are little-endian in both byte orders (BE8). */
 static uint32_t a32(uam_machine *m, uint32_t a, uint32_t w)
 {
     const uint8_t b[4] = { (uint8_t)w, (uint8_t)(w >> 8), (uint8_t)(w >> 16), (uint8_t)(w >> 24) };
@@ -193,9 +193,12 @@ static void vectors(uam_machine *m, uint32_t base, bool thumb)
 
 /* A hart reset at CODE, the vectors at 0 and HIVEC spinning, in System mode with A, I and
  * F clear and N and C set. */
-static uam_machine *machine(const uam_isa *isa, bool jit)
+/* The hart's reset byte order: big-endian (BE8) or little (LE). */
+enum { LE = false, BE = true };
+
+static uam_machine *machine(bool be, bool jit)
 {
-    uam_machine *m = tm_new(isa);
+    uam_machine *m = tm_new_order(&uam_isa_arm, be);
     CHECK(m, "machine init");
     if (!m)
         exit(1);
@@ -230,12 +233,10 @@ static void expect_entry(uam_machine *m, unsigned md, uint32_t pc, uint32_t lr, 
 
 static void test_reset(void)
 {
-    static const uam_isa *const isas[] = { &uam_isa_arm, &uam_isa_armeb };
     for (unsigned k = 0; k < 2; k++) {
         const bool be = k == 1;
-        uam_machine *m = tm_new(isas[k]);
+        uam_machine *m = tm_new_order(&uam_isa_arm, be);
         CHECK(m, "init");
-        CHECK(uam_arm_is(uam_machine_cpu(m, 0)->isa), "an ARM descriptor");
         tm_seal_at(m, 0x8001);
         EQ64(uam_machine_cpu(m, 0)->pc, 0x8001, "an entry with bit 0 starts in Thumb state");
         EQ64(sysr(m, ARM_SR_CPSR), ARM_MODE_SVC | CPSR_A | CPSR_I | CPSR_F | (be ? CPSR_E : 0),
@@ -292,14 +293,14 @@ static void test_banks(void)
                                       ARM_MODE_ABT, ARM_MODE_UND, ARM_MODE_SYS };
     const unsigned nm = UAM_ARRAY_LEN(modes);
     /* User mode cannot leave by writing the CPSR */
-    uam_machine *m = machine(&uam_isa_arm, false);
+    uam_machine *m = machine(LE, false);
     to_mode(m, ARM_MODE_USR);
     to_mode(m, ARM_MODE_SVC | CPSR_I);
     EQ64(sysr(m, ARM_SR_CPSR), ARM_MODE_USR, "User mode ignores writes to the CPSR's mode and masks");
     tm_free(m);
 
     /* r8-r14 and the SPSR set in each mode, User's through System and ARM_SR_USRREG */
-    m = machine(&uam_isa_arm, false);
+    m = machine(LE, false);
     setr(m, 0, 0x1234);
     for (unsigned i = 1; i < nm; i++) {
         to_mode(m, modes[i] | CPSR_I | CPSR_F);
@@ -340,7 +341,7 @@ static void test_banks(void)
 /* One instruction at CODE that raises an exception; r2 = base. Returns the machine. */
 static uam_machine *raise1(bool jit, bool thumb, uint32_t insn, uint32_t base)
 {
-    uam_machine *m = machine(&uam_isa_arm, jit);
+    uam_machine *m = machine(LE, jit);
     if (!thumb)
         a32(m, a32(m, CODE, insn), A_SPIN);
     else if (insn > 0xFFFF)
@@ -407,7 +408,7 @@ static void test_exceptions(bool jit)
     tm_free(m);
 
     /* an SVC inside an IT block: SPSR.IT holds the state of the instruction after it */
-    m = machine(&uam_isa_arm, jit);
+    m = machine(LE, jit);
     t16(m, t16(m, t16(m, t16(m, CODE, T_ITT_EQ), T_SVC1), T_ADD1), T_SPIN);
     uam_machine_cpu(m, 0)->regfile[ARM_Z_OFF] = 1;
     run(m, CODE | 1, 8);
@@ -417,7 +418,7 @@ static void test_exceptions(bool jit)
 
     /* the vector base: VBAR (bits 4:0 ignored), SCTLR.V over it; SCTLR.TE: Thumb handlers;
      * SCTLR.EE: the handler's data byte order */
-    m = machine(&uam_isa_arm, jit);
+    m = machine(LE, jit);
     vectors(m, 0x4000, false);
     a32(m, CODE, A_SVC);
     sysw(m, VBAR, 0x401Fu);
@@ -439,7 +440,7 @@ static void test_exceptions(bool jit)
     tm_free(m);
 
     /* CP15 from User mode: the thread registers it may use, Undefined for the rest */
-    m = machine(&uam_isa_arm, jit);
+    m = machine(LE, jit);
     uint32_t a = a32(m, CODE, MRC(0, 0, 13, 0, 2));            /* TPIDRURW */
     a = a32(m, a, MCR(0, 3, 13, 0, 2));
     a32(m, a32(m, a, MRC(0, 0, 1, 0, 0)), A_SPIN);            /* SCTLR */
@@ -451,7 +452,7 @@ static void test_exceptions(bool jit)
     EQ64(r(m, 0), 0x7777, "user mrc TPIDRURW");
     EQ64(sysr(m, TPIDRURW), 0x8888, "user mcr TPIDRURW");
     tm_free(m);
-    m = machine(&uam_isa_arm, jit);
+    m = machine(LE, jit);
     a32(m, a32(m, CODE, MCR(0, 0, 13, 0, 3)), A_SPIN);       /* TPIDRURO is read-only there */
     to_mode(m, ARM_MODE_USR);
     run(m, CODE, 8);
@@ -464,7 +465,7 @@ static void test_exceptions(bool jit)
 static void test_irq_lines(void)
 {
     for (unsigned t = 0; t < 2; t++) {
-        uam_machine *m = machine(&uam_isa_arm, false);
+        uam_machine *m = machine(LE, false);
         const uint32_t T = t ? CPSR_T : 0, at = 0x3000 | t;
         to_mode(m, ARM_MODE_SYS | CPSR_I | CPSR_F);
         uam_machine_cpu(m, 0)->pc = at;
@@ -508,7 +509,7 @@ static void test_irq_lines(void)
 /* An interrupt taken between blocks, its handler setting SPSR.I and returning. */
 static void test_irq_return(bool jit)
 {
-    uam_machine *m = machine(&uam_isa_arm, jit);
+    uam_machine *m = machine(LE, jit);
     a32(m, a32(m, 0x4018, A_SPSR_C), A_ERET);
     a32(m, CODE, A_SPIN);
     sysw(m, VBAR, 0x4000);
@@ -533,7 +534,7 @@ static void test_irq_return(bool jit)
 static void test_wfi(bool jit)
 {
     for (unsigned t = 0; t < 2; t++) {
-        uam_machine *m = machine(&uam_isa_arm, jit);
+        uam_machine *m = machine(LE, jit);
         const uint32_t w = t ? t16(m, CODE, T_WFI) : a32(m, CODE, A_WFI);
         t ? (void)t16(m, w, T_SPIN) : (void)a32(m, w, A_SPIN);
         to_mode(m, ARM_MODE_SYS | CPSR_I);
@@ -556,7 +557,7 @@ static void test_wfi(bool jit)
         tm_free(m);
     }
     /* a WFI whose condition fails does not wait */
-    uam_machine *m = machine(&uam_isa_arm, jit);
+    uam_machine *m = machine(LE, jit);
     a32(m, a32(m, CODE, A_WFINE), A_SPIN);
     uam_machine_cpu(m, 0)->regfile[ARM_Z_OFF] = 1;
     run(m, CODE, 10);
@@ -648,7 +649,7 @@ static uam_hook_action it_hook_fn(void *ctx, uam_cpu *cpu, uint64_t pc)
 /* backend: 0 the interpreter, 1 the JIT, 2 the JIT without chaining */
 static uam_machine *it_machine(unsigned backend, bool z)
 {
-    uam_machine *m = machine(&uam_isa_arm, backend != 0);
+    uam_machine *m = machine(LE, backend != 0);
     if (backend == 2)
         uam_machine_set_chain(m, false);
     uam_machine_cpu(m, 0)->regfile[ARM_Z_OFF] = z;
@@ -890,7 +891,7 @@ static bool timer_sink(uam_machine *m)
 
 static void test_timer(void)
 {
-    uam_machine *m = machine(&uam_isa_arm, false);
+    uam_machine *m = machine(LE, false);
     CHECK(timer_sink(m), "the timer outputs cntp and cntv");
     sink_calls = 0;
     const uint64_t now = sysr(m, CNTPCT);
@@ -964,9 +965,9 @@ static bool xl(uam_machine *m, uint32_t va, uam_xlate_kind k, uint64_t *pa, uint
     return ok;
 }
 
-static void test_mmu(const uam_isa *isa, bool jit)
+static void test_mmu(bool be, bool jit)
 {
-    uam_machine *m = machine(isa, jit);
+    uam_machine *m = machine(be, jit);
     uint64_t pa;
     uint32_t f;
     CHECK(xl(m, 0x12345678u, UAM_XLATE_LOAD, &pa, &f) && pa == 0x12345678u, "MMU off: flat");
@@ -1015,10 +1016,10 @@ static void test_mmu(const uam_isa *isa, bool jit)
 
 /* ---- byte order ---------------------------------------------------------------------- */
 
-static void test_endian(const uam_isa *isa, bool jit)
+static void test_endian(bool be, bool jit)
 {
-    uam_machine *m = machine(isa, jit);
-    const bool be = is_be(m);
+    uam_machine *m = machine(be, jit);
+    CHECK(is_be(m) == be, "the hart's order");
     const char *name = be ? "BE8" : "LE";
     uint32_t a = a32(m, CODE, A_STR3);
     a = a32(m, a, A_LDRB4);
@@ -1047,7 +1048,7 @@ static void test_endian(const uam_isa *isa, bool jit)
 
 static void test_gdb(void)
 {
-    uam_machine *m = machine(&uam_isa_armeb, false);
+    uam_machine *m = machine(BE, false);
     const uam_gdb_arch *g = uam_machine_cpu(m, 0)->isa->gdb;
     CHECK(g && g->n_regs == 17 && g->reg_bytes == 4 && g->pc_state_bits == 1, "17 registers, Thumb in pc bit 0");
     CHECK(strstr(g->target_xml, "<architecture>arm</architecture>") && strstr(g->target_xml, "org.gnu.gdb.arm.core"),
@@ -1090,7 +1091,7 @@ static void test_gdb(void)
 
 static void test_snapshot(void)
 {
-    uam_machine *m = machine(&uam_isa_arm, false);
+    uam_machine *m = machine(LE, false);
     CHECK(timer_sink(m), "the timer outputs cntp and cntv");
     to_mode(m, ARM_MODE_FIQ | CPSR_I | CPSR_F);
     setr(m, 8, 0xF8);
@@ -1268,10 +1269,10 @@ int main(void)
         test_exceptions(jit);
         test_irq_return(jit);
         test_wfi(jit);
-        test_mmu(&uam_isa_arm, jit);
-        test_mmu(&uam_isa_armeb, jit);
-        test_endian(&uam_isa_arm, jit);
-        test_endian(&uam_isa_armeb, jit);
+        test_mmu(LE, jit);
+        test_mmu(BE, jit);
+        test_endian(LE, jit);
+        test_endian(BE, jit);
     }
     for (unsigned backend = 0; backend < 3; backend++)
         test_it_hooks(backend);

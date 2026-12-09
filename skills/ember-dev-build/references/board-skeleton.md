@@ -73,7 +73,7 @@ bus (physical) addresses; RECON's numbers replace them.
 |---|---|---|---|---|
 | `mips32be`, `mips32le` | `uam_isa_mips32`, `uam_hart_set_big_endian` (true for `mips32be`); `uam_mips_configure` (`uam_mips_ref`) | RAM at 0 (kseg0/kseg1 reach it) | 0xBFC00000 | inputs `hw0`..`hw5` = Cause.IP2..IP7; outputs `timer`, `swint0`, `swint1` (for an external controller); with Config3.VEIC the port `eic`, which an interrupt controller needs |
 | `rv32` | `uam_isa_rv32` | RAM at 0x80000000 | 0x80000000 | inputs `msi`, `mti`, `mei` (mip bits 3, 7, 11) |
-| `arm`, `armeb` | `uam_isa_arm`/`armeb`; `uam_arm_configure` (`uam_arm_ref`) | RAM at 0 | 0 | inputs `irq`, `fiq`; the generic timer's outputs `cntp`, `cntv` |
+| `arm`, `armeb` | `uam_isa_arm`, `uam_hart_set_big_endian` (true for `armeb`, BE8); `uam_arm_configure` (`uam_arm_ref`) | RAM at 0 | 0 | inputs `irq`, `fiq`; the generic timer's outputs `cntp`, `cntv` |
 | `x86_64` | the PC template (`pc-platform.md`) | RAM below the hole and above 4 GiB, flash ending at 4 GiB | 0xFFFFFFF0 | inputs `intr` (from the local APIC), `nmi`, `smi`, `init`, `a20m`; ports `inta` (to the local APIC's `inta`), `cpuid`, `smm` needed, `sipi` and `tsc` offered (the local APIC's `startup` and `tsc`) |
 | `ppc` (classic, booke) | `uam_isa_ppc32`; `uam_ppc_configure` (`uam_ppc_ref`, `uam_ppc_booke_ref`; the watchdog's ports `reset-core`, `reset-chip`, `reset-system` joined to `reset:cpu`/`reset:system`) | RAM at 0 (64 MiB), boot ROM 0xFFF00000 (1 MiB) | 0xFFF00100; Book E 0xFFFFFFFC | inputs `int0`..`int7` (wired-OR external pin), `mcp`, `sreset`, `cint` (Book E critical) |
 | `avr` (eplus, e, xm, xt, rc) | `uam_isa_avr`; `uam_avr_configure` (`uam_avr_<m>_ref`) | flash (ROM) at 0; SRAM at `UAM_AVR_DATA_BASE` (0x800000) + its data address; an `io` catch-all over the I/O space; xt/rc: flash also at data 0x4000 | 0 | input `irq<n>` = interrupt vector n; AVRxm/xt levels: `uam_avr_set_irq_level`; flag-clearing acknowledge: port `ack<n>` (notify, joined to the peripheral); SPM: port `spm` |
@@ -142,9 +142,10 @@ order:
    wait for SIPI is in `pc-platform.md`). A processor that starts elsewhere takes
    `uam_hart_set_reset_pc(h, ADDR)`; its architectural number (what `mhartid`, EBase.CPUNum,
    MPIDR.Aff0 or PIR reads) is its index unless `uam_hart_set_arch_id(h, ID)` gives another.
-   Where the ISA serves both byte orders (MIPS, Xtensa),
+   Where the ISA serves both byte orders (MIPS, Xtensa, ARM),
    `uam_hart_set_big_endian(h, true)` on each processor makes it big-endian (little is the
-   default; an ISA of one order refuses the other).
+   default; an ISA of one order refuses the other; on ARM it is the order the processor
+   resets with, BE8, which the guest may switch).
    A SoC of unlike cores (an application core and a DSP or microcontroller beside it) adds
    each with `uam_machine_add_hart(m, "name", &uam_isa_...)`: they share the bus and take
    turns the same way, each with its own image (`uam_machine_add_image(m, h, ...)`) and

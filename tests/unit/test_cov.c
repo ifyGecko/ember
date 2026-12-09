@@ -360,7 +360,7 @@ static prog arm_prog(int n, bool thumb, bool be8)
     const uint32_t t = thumb ? 1 : 0;
     /* BE8 code is little-endian like the rest (.be is the order the words are stored in) */
     prog p = { .name = be8 ? (thumb ? "thumb2-be8" : "armv7-be8") : (thumb ? "thumb2" : "armv7"),
-               .isa = be8 ? &uam_isa_armeb : &uam_isa_arm, .base = 0x1000 | t,
+               .isa = &uam_isa_arm, .big = be8, .base = 0x1000 | t,
                .phys = 0x1000, .be = false, .xreg = R4 * 4 };
     if (thumb) {
         p.illegal = T32(0xF7F0, 0xA000);                                   /* udf.w #0 */

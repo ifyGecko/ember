@@ -707,7 +707,6 @@ static void test_models(void)
     } t[] = {
         { &uam_isa_mips32,   cfg_uam_mips_configure,   "uam_mips_configure" },
         { &uam_isa_arm,      cfg_uam_arm_configure,    "uam_arm_configure" },
-        { &uam_isa_armeb,    cfg_uam_arm_configure,    "uam_arm_configure" },
         { &uam_isa_ppc32,    cfg_uam_ppc_configure,    "uam_ppc_configure" },
         { &uam_isa_avr,      cfg_uam_avr_configure,    "uam_avr_configure" },
         { &uam_isa_avr32,    cfg_uam_avr32_configure,  "uam_avr32_configure" },

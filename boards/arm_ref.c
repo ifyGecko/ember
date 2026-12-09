@@ -48,9 +48,9 @@
 #define ARM_PPI_VTIMER 27u
 #define ARM_MAX_CPUS   8u
 
-static uam_status arm_ref_build_isa(uam_world *w, const uam_board_config *cfg, const uam_isa *isa)
+static uam_status arm_ref_build_order(uam_world *w, const uam_board_config *cfg, bool big)
 {
-    const char *board = isa == &uam_isa_armeb ? "armeb-ref" : "arm-ref";
+    const char *board = big ? "armeb-ref" : "arm-ref";
     const char *ncpu_opt = uam_board_config_option(cfg, "cpus");
     unsigned ncpu = ncpu_opt ? (unsigned)strtoul(ncpu_opt, NULL, 0) : 1;
     if (ncpu < 1 || ncpu > ARM_MAX_CPUS) {
@@ -60,7 +60,9 @@ static uam_status arm_ref_build_isa(uam_world *w, const uam_board_config *cfg, c
     uam_machine *m = uam_machine_new(w, "main");
     if (!m)
         return UAM_ERR_NOMEM;
-    uam_status st = uam_machine_add_harts(m, isa, ncpu);
+    uam_status st = uam_machine_add_harts(m, &uam_isa_arm, ncpu);
+    for (unsigned i = 0; st == UAM_OK && i < ncpu; i++)
+        st = uam_hart_set_big_endian(uam_machine_hart(m, i), big);   /* the reset order */
     if (st != UAM_OK)
         return st;
     uam_machine_set_board_name(m, board);
@@ -119,12 +121,12 @@ static uam_status arm_ref_build_isa(uam_world *w, const uam_board_config *cfg, c
 
 static uam_status arm_ref_build(uam_world *w, const uam_board_config *cfg)
 {
-    return arm_ref_build_isa(w, cfg, &uam_isa_arm);
+    return arm_ref_build_order(w, cfg, false);
 }
 
 static uam_status armeb_ref_build(uam_world *w, const uam_board_config *cfg)
 {
-    return arm_ref_build_isa(w, cfg, &uam_isa_armeb);
+    return arm_ref_build_order(w, cfg, true);
 }
 
 const uam_board uam_board_arm_ref = {

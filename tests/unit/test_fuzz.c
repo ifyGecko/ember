@@ -188,7 +188,7 @@ static target mips_target(bool be)
  * route's length word and the loads that read it are big-endian. */
 static target arm_target(bool be8)
 {
-    target t = { .name = be8 ? "armv7-be8" : "armv7", .isa = be8 ? &uam_isa_armeb : &uam_isa_arm,
+    target t = { .name = be8 ? "armv7-be8" : "armv7", .isa = &uam_isa_arm, .big = be8,
                  .be = false, .base = 0x1000, .phys = 0x1000,
                  .route = "mem:0x8000,len=0x7ffc,max=64", .s0 = 4 * 4 };
     uint32_t *w = t.w;
@@ -1170,7 +1170,7 @@ static void enable_irqs(uam_machine *m, const target *t, unsigned *line, uint64_
         c->isa->sysreg_write(c, 0x300, 1u << 3);                         /* mstatus.MIE */
         const uint8_t spin[4] = { 0x6f, 0, 0, 0 };                       /* jal x0, 0 */
         uam_bus_load_bytes(bus, 0x1800, spin, 4);
-    } else if (uam_arm_is(t->isa)) {
+    } else if (t->isa == &uam_isa_arm) {
         *line = UAM_ARM_IRQ;
         *handler = 0x18;                                                 /* the IRQ vector */
         c->isa->sysreg_write(c, 0x00200001u, 0x13);                      /* CPSR_c: SVC, I = F = 0 */

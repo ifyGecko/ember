@@ -20,7 +20,7 @@ bug. Device labels are hypotheses for the build phase to confirm.
 - BSP / SoC / board: <strings that name them>
 
 ## Ember support
-- ISA descriptor: <uam_isa_mips32 (+ big-endian or not) | uam_isa_rv32 | uam_isa_arm | uam_isa_armeb | uam_isa_x86_64 |
+- ISA descriptor: <uam_isa_mips32 (+ big-endian or not) | uam_isa_rv32 | uam_isa_arm (+ big-endian BE8 or not) | uam_isa_x86_64 |
   uam_isa_ppc32 | uam_isa_avr | uam_isa_avr32 | uam_isa_pic | uam_isa_mcs51 | uam_isa_m6502 | uam_isa_z80 |
   uam_isa_xtensa (+ big-endian or not)>; closest reference board: <e.g. pic32-ref -o model=mz, avr-ref -o model=eplus>
 - gaps: <FPU/NEON used by ...? MIPS64/R6? SSE3+/AVX? AltiVec/SPE? TIE instructions (where)? Timer 2? none>
