@@ -2,7 +2,7 @@
  * uam/dev/pic32_intc.h - PIC32-style vectored interrupt controller: per-source
  * flag (IFS) and enable (IEC) bits, a priority and subpriority per vector (IPC),
  * and the highest request presented to a MIPS processor's external interrupt
- * controller interface (uam_mips_eic_input).
+ * controller interface (its port "eic").
  *
  * Every register is 32 bits on a 16-byte stride, with CLR, SET and INV aliases at
  * +4, +8 and +0xC that clear, set or invert the bits written as 1 (the OFF
@@ -36,6 +36,9 @@
  * held off.
  *
  * Line ends (uam/wire.h): inputs "in0" .. "in<n_irqs-1>", the sources.
+ * Port ends (uam/port.h): needs "eic", of the type "mips-eic" (uam/isa/mips32_port.h),
+ * where the request goes: the board joins it to the processor's "eic". Left open, the
+ * request goes nowhere.
  */
 #ifndef UAM_DEV_PIC32_INTC_H
 #define UAM_DEV_PIC32_INTC_H
@@ -54,14 +57,8 @@ typedef struct uam_pic32_intc_config {
     unsigned       srs_priority;     /* computed layout: level given shadow set 1 (0: none) */
 } uam_pic32_intc_config;
 
-/* The request the controller presents, in uam_mips_eic_input's shape. */
-typedef void (*uam_pic32_intc_eic_fn)(void *ctx, unsigned ripl, unsigned vector,
-                                      uint32_t offset, unsigned shadow_set);
-
 /* A controller in m; NULL with the reason logged (a configuration it cannot be). */
 uam_device *uam_pic32_intc_create(uam_machine *m, const char *name,
                                   const uam_pic32_intc_config *cfg);
-/* Where the request goes (connect to uam_mips_eic_input with the processor). */
-void        uam_pic32_intc_set_eic(uam_device *dev, uam_pic32_intc_eic_fn fn, void *ctx);
 
 #endif /* UAM_DEV_PIC32_INTC_H */

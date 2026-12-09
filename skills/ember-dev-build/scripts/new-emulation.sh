@@ -442,8 +442,8 @@ case "$ISA" in
     uam_device *intc = uam_pic32_intc_create(m, \"intc\", &intc_cfg);
     if ((st = attach(m, intc, BOARD_INTC_BASE, UAM_PIC32_INTC_SIZE)) != UAM_OK)
         return st;
-    uam_pic32_intc_set_eic(intc, uam_mips_eic_input, uam_machine_hart(m, 0));
-    if ((st = uam_wire_named(m, \"hart0:timer\", \"intc:in0\")) != UAM_OK
+    if ((st = uam_port_join_named(m, \"intc:eic\", \"hart0:eic\")) != UAM_OK
+        || (st = uam_wire_named(m, \"hart0:timer\", \"intc:in0\")) != UAM_OK
         || (st = uam_wire_named(m, \"hart0:swint0\", \"intc:in1\")) != UAM_OK
         || (st = uam_wire_named(m, \"hart0:swint1\", \"intc:in2\")) != UAM_OK)
         return st;

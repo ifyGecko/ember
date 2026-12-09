@@ -84,7 +84,7 @@ one has almost none.
 
 | arch | ember | board-side choices to record |
 |---|---|---|
-| MIPS32r2 BE/LE | yes: `uam_isa_mips32be` / `uam_isa_mips32le` | CPU model (`uam_mips_config`: PRId, Config0-3 - Config.MT TLB or fixed mapping, Config1.CA MIPS16e, Config1.FP + `fir` FPU, Config3.ISA microMIPS, DSPP/DSP2P, MCU, VInt/VEIC -, TLB entries, shadow sets, writable Status bits); which Cause.IP line each device uses, or with an EIC the controller (`uam_mips_eic_input`) and the CPU's own timer/software lines it takes |
+| MIPS32r2 BE/LE | yes: `uam_isa_mips32be` / `uam_isa_mips32le` | CPU model (`uam_mips_config`: PRId, Config0-3 - Config.MT TLB or fixed mapping, Config1.CA MIPS16e, Config1.FP + `fir` FPU, Config3.ISA microMIPS, DSPP/DSP2P, MCU, VInt/VEIC -, TLB entries, shadow sets, writable Status bits); which Cause.IP line each device uses, or with an EIC the controller (joined to the hart's port `eic`) and the CPU's own timer/software lines it takes |
 | PIC32 (MIPS32 LE microcontroller) | yes: `uam_isa_mips32le` (`pic32-ref -o model=mx\|mm\|mz` for MX: MIPS16e; MM: microMIPS only; MZ: microMIPS + FPU + DSP r2 + TLB) | which class; the interrupt controller layout (computed-offset MX, variable-offset MM/MZ) and sources used; SFRs at physical 0x1F800000-0x1F8FFFFF; RAM size, program flash (0x1D000000) and boot flash (0x1FC00000) sizes; configuration words in boot flash |
 | RV32IMAC M-mode | yes: `uam_isa_rv32` | CLINT/PLIC layout, mip lines (MSI 3, MTI 7, MEI 11) |
 | ARMv7-A, ARM + Thumb-2, LE / BE8 | yes: `uam_isa_arm` / `uam_isa_armeb` | CPU model (`uam_arm_config`: MIDR, CTR, MPIDR, ID registers, CNTFRQ); IRQ/FIQ inputs (the hart's ends `irq`/`fiq`); generic timer outputs `cntp`/`cntv` to GIC PPIs 30/27; Thumb entry = bit 0 set |

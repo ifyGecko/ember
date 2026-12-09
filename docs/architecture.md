@@ -596,7 +596,7 @@ devices.
   CSRs read as zero); the CPU's interrupt inputs are the mip bits.
 - **MIPS32** (`isa/mips32`, `uam/isa/mips32.h`): release 2, as `uam_mips_configure`'s Config
   registers select: a TLB or a fixed mapping, MIPS16e or microMIPS, the FPU, the DSP ASE, GPR
-  shadow sets, vectored and external-controller interrupts (`uam_mips_eic_input`).
+  shadow sets, vectored and external-controller interrupts (the hart's port `eic`, `uam/isa/mips32_port.h`).
 - **x86-64** (`isa/x86`, `uam/isa/x86.h`): resets to real mode at 0xFFFFFFF0, and I/O ports are
   bus accesses at `UAM_X86_PIO_BASE`. Lines: INTR, NMI, SMI, INIT, A20M. SMM has the Intel 64 and
   AMD64 save-state maps per processor (`uam_x86_set_smm_map`), SMBASE relocation, auto-HALT and

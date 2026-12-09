@@ -663,7 +663,8 @@ Later MIPS conventions (`isa/mips32`, for PIC32-class cores), again without new 
   `umips_dsp.h`, generated from the GNU assembler by `tests/isa-mips/gen-umips-dsp.py` (each
   instruction assembled in both ISAs with one operand bit set at a time).
 - **External interrupt controller.** The controller pushes its request (RIPL, vector,
-  optional explicit offset, shadow set) with `uam_mips_eic_input`, which requests an exit;
+  optional explicit offset, shadow set) through the hart's port `eic` (or
+  `uam_mips_eic_input`), which requests an exit;
   `irq_take` compares RIPL with Status.IPL.
 
 ## 10b. Two instruction sets and IT blocks (ARMv7)

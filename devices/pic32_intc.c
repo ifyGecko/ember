@@ -2,7 +2,7 @@
  * pic32_intc.c - PIC32-style vectored interrupt controller (uam/dev/pic32_intc.h).
  *
  * The controller recomputes its request after every change of a flag, enable,
- * priority, offset or mode bit, and tells the processor (the EIC callback) only
+ * priority, offset or mode bit, and tells the processor (the port "eic") only
  * when the request changes. There is no acknowledge: the processor raises
  * Status.IPL in the handler, and software clears the flag.
  */
@@ -11,9 +11,10 @@
 
 #include "uam/access.h"
 #include "uam/dev/pic32_intc.h"
+#include "uam/isa/mips32_port.h"
 
 #define NREG_MAX (UAM_PIC32_INTC_MAX_IRQS / 32)
-#define NO_OFFSET 0xFFFFFFFFu   /* UAM_MIPS_EIC_NO_OFFSET */
+#define NO_OFFSET UAM_MIPS_EIC_NO_OFFSET
 
 #define INTCON_MVEC (1u << 12)
 #define INTCON_SS0  (1u << 16)
@@ -30,8 +31,7 @@ typedef struct pic32_intc {
     /* the request presented */
     uint32_t   ripl, vector, offset, ss, irq;
     bool       presented;
-    uam_pic32_intc_eic_fn eic;
-    void      *eic_ctx;
+    uam_mips_port_eic_ref eic;   /* port "eic" */
 } pic32_intc;
 
 static pic32_intc *to_intc(void *d) { return UAM_CONTAINER_OF((uam_device *)d, pic32_intc, dev); }
@@ -99,8 +99,8 @@ static void recompute(pic32_intc *c)
     c->vector = vector;
     c->offset = offset;
     c->ss = ss;
-    if (c->eic)
-        c->eic(c->eic_ctx, ripl, vector, offset, ss);
+    if (uam_port_joined(&c->eic.ref))
+        uam_mips_call_eic(&c->eic, ripl, vector, offset, ss);
 }
 
 static void source_input(void *intc, unsigned irq, int level)
@@ -115,15 +115,6 @@ static void source_input(void *intc, unsigned irq, int level)
     } else {
         c->level[irq / 32] &= ~m;
     }
-    recompute(c);
-}
-
-void uam_pic32_intc_set_eic(uam_device *dev, uam_pic32_intc_eic_fn fn, void *ctx)
-{
-    pic32_intc *c = to_intc(dev);
-    c->eic = fn;
-    c->eic_ctx = ctx;
-    c->presented = false;
     recompute(c);
 }
 
@@ -348,5 +339,6 @@ uam_device *uam_pic32_intc_create(uam_machine *m, const char *name,
     memcpy(c->vec_of, vec_of, cfg->n_irqs);
     c->offset = NO_OFFSET;
     uam_line_ins(&c->dev.brick, "in", source_input, &c->dev, 0, cfg->n_irqs);
+    uam_mips_need_eic(&c->dev.brick, "eic", &c->eic, 0);
     return &c->dev;
 }

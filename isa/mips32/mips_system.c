@@ -274,6 +274,9 @@ void uam_mips_eic_input(void *hart, unsigned ripl, unsigned vector, uint32_t off
     uam_cpu_request_exit(cpu);
 }
 
+const uam_port_type uam_mips_port_eic = { .name = "mips-eic" };
+static const uam_mips_port_eic_ops eic_ops = { .request = uam_mips_eic_input };
+
 /* ------------------------------------------------------------------------ */
 /* TLB and address translation                                               */
 /* ------------------------------------------------------------------------ */
@@ -1002,6 +1005,8 @@ static uam_status mips_init(uam_cpu *cpu)
     uam_line_ins(b, "hw", uam_cpu_irq_sink, uam_cpu_hart(cpu), UAM_MIPS_IRQ_HW0, 6);
     uam_line_out(b, "timer", &s->timer_line);
     uam_line_outs(b, "swint", s->swint_line, 2);
+    /* An external interrupt controller's requests (Config3.VEIC). */
+    uam_mips_offer_eic(b, "eic", &eic_ops, uam_cpu_hart(cpu));
     return UAM_OK;
 }
 

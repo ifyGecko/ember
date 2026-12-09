@@ -22,7 +22,7 @@
  *                   3 both (microMIPS at reset); Config3.ISAOnExc picks the ISA
  *                   of exception handlers (writable when both exist)
  *   Config3.VInt    vectored interrupts (IntCtl.VS, Cause.IV)
- *   Config3.VEIC    an external interrupt controller (uam_mips_eic_input)
+ *   Config3.VEIC    an external interrupt controller (the hart's port "eic")
  *   Config3.DSPP    the DSP ASE revision 1; Config3.DSP2P revision 2
  *   Config3.MCU     the MCU ASE (IRET, ASET, ACLR)
  * MIPS16e and microMIPS are never both present. In either, bit 0 of the pc (and of
@@ -34,6 +34,7 @@
 #define UAM_ISA_MIPS32_H
 
 #include "uam/isa.h"
+#include "uam/isa/mips32_port.h"
 #include "uam/signal.h"
 
 /* MIPS32 release 2, user + privileged (CP0) with an R4K-style joint TLB or fixed
@@ -92,10 +93,11 @@ uam_status uam_mips_configure(uam_hart *hart, const uam_mips_config *cfg);
  * vector number, an optional explicit vector offset from EBase (else
  * UAM_MIPS_EIC_NO_OFFSET: 0x200 + vector * IntCtl.VS spacing), and the shadow set
  * to use. The hart takes it when RIPL > Status.IPL with interrupts enabled; with
- * Cause.IV = 0 it enters at the general exception vector. Call it whenever the
- * request changes (`hart` is the uam_hart, as a signal sink's context is).
+ * Cause.IV = 0 it enters at the general exception vector. The hart offers it as the
+ * port "eic" (type "mips-eic", uam/isa/mips32_port.h), which the controller needs;
+ * uam_mips_eic_input is the same request made directly (`hart` is the uam_hart, as a
+ * signal sink's context is). Either is made whenever the request changes.
  */
-#define UAM_MIPS_EIC_NO_OFFSET 0xFFFFFFFFu
 void uam_mips_eic_input(void *hart, unsigned ripl, unsigned vector, uint32_t offset,
                         unsigned shadow_set);
 

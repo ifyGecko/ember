@@ -149,8 +149,8 @@ static uam_status pic32_ref_build(uam_world *w, const uam_board_config *cfg)
         || (st = uam_space_map_device(space, timer, PIC32_TIMER_BASE, UAM_GPTIMER_SIZE, NULL)) != UAM_OK)
         return st;
 
-    uam_pic32_intc_set_eic(intc, uam_mips_eic_input, uam_machine_hart(m, 0));
-    if ((st = uam_wire_named(m, "hart0:timer", IRQ_CORE_TIMER)) != UAM_OK
+    if ((st = uam_port_join_named(m, "intc:eic", "hart0:eic")) != UAM_OK
+        || (st = uam_wire_named(m, "hart0:timer", IRQ_CORE_TIMER)) != UAM_OK
         || (st = uam_wire_named(m, "hart0:swint0", IRQ_CORE_SW0)) != UAM_OK
         || (st = uam_wire_named(m, "hart0:swint1", IRQ_CORE_SW1)) != UAM_OK
         || (st = uam_wire_named(m, "uart0:irq", IRQ_UART)) != UAM_OK

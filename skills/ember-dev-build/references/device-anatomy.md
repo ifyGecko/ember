@@ -271,7 +271,7 @@ vector), look for the RTOS's interrupt table. VxWorks/MIPS keeps an `intPrioTabl
 the SoC IRQ driver. A demux function reads `status & mask`, picks a bit and returns
 `base_vector + bit`. Reuse ember's stock controllers where the SoC has the standard one:
 `uam_clint` / `uam_plic` (SiFive layouts), `uam_gic` (ARM GICv2), `uam_avr32_intc`,
-`uam_pic32_intc` (presents its request to `uam_mips_eic_input`), the PC's 8259/APICs.
+`uam_pic32_intc` (presents its request on its port `eic`), the PC's 8259/APICs.
 
 ## Reset and clock blocks
 `examples/soc_reset.c`: PLL lock bits read set, "apply" bits self-clear, divider fields reset
