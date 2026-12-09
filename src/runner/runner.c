@@ -514,7 +514,7 @@ static void usage(FILE *out)
         "                          then keep running (add --break ADDR to stop there)\n"
         "      --state-digest      when the run stops, print one number for the whole guest\n"
         "                          state (what a snapshot would hold), to compare two runs\n"
-        "      --map               print the bus map after building the board\n"
+        "      --map               print the maps of the address spaces the board built\n"
         "      --no-verify         skip IR verification of translated blocks\n"
         "      --no-opt            do not optimize translated blocks\n"
         "      --jit               compile blocks to native code (x86-64 and AArch64 hosts)\n"
@@ -1235,7 +1235,9 @@ static void mon_cmd_mmio_rule(uam_monitor_call *c, void *ctx)
      * number. */
     const int prio = UAM_PRIO_STUB + (int)UAM_MAX_MMIO_RULES + (int)r->n_mmio;
     r->n_mmio++;
-    if (uam_space_attach_mmio_rule(uam_machine_space(r->m), name, &rule, prio, NULL) != UAM_OK) {
+    /* In the space the selected processor executes in, as the memory commands are. */
+    uam_space *sp = uam_hart_space(uam_cpu_hart(uam_monitor_cpu(c)));
+    if (uam_space_attach_mmio_rule(sp, name, &rule, prio, NULL) != UAM_OK) {
         uam_monitor_fail(c, "mmio-rule: cannot attach 0x%llx+0x%llx", (unsigned long long)rule.addr,
                          (unsigned long long)rule.size);
         return;
@@ -2107,7 +2109,11 @@ static int run_main(int argc, char **argv, const ext_set *es)
         }
         uam_device_init(&su->dev, &stop_unmapped_ops, "unmapped");
         su->m = m;
-        uam_space_set_unmapped(uam_machine_space(m), &su->dev);
+        /* Every space of memory; what a hart's register space does not map is its ISA
+         * module's policy. */
+        for (unsigned i = 0; i < uam_machine_nspaces(m); i++)
+            if (!uam_space_reg_hart(uam_machine_space_at(m, i)))
+                uam_space_set_unmapped(uam_machine_space_at(m, i), &su->dev);
     }
     if (mmio_input_path || mmio_input_rule) {
         if (mmio_input_path && !read_file(mmio_input_path, &mmio_input_data, &mmio_input_len)) {
@@ -2183,12 +2189,12 @@ static int run_main(int argc, char **argv, const ext_set *es)
                     board_name, nics[i].name, nics[i].name);
     if (show_map) {
         fprintf(stderr, "bus map of '%s':\n", board_name);
-        uam_space_dump_map(uam_machine_space(m), stderr);
+        uam_machine_dump_map(m, stderr);
     }
 
     uam_image_info info = { 0 };
     if (image) {
-        st = uam_load_image(uam_machine_space(m), uam_machine_hart(m, 0), image,
+        st = uam_load_image(uam_hart_space(uam_machine_hart(m, 0)), uam_machine_hart(m, 0), image,
                             have_raw_base ? raw_base : uam_machine_reset_pc(m), &info);
         if (st != UAM_OK) {
             fprintf(stderr, "uam-run: loading %s failed: %s\n", image, uam_status_str(st));

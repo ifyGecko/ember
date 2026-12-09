@@ -18,6 +18,23 @@
 
 typedef enum { PH_IDLE, PH_BOOT, PH_ITER } phase;
 
+/* The digest of the writes devices receive (uam_space_set_digest), in every space of the
+ * machine (a hart's register spaces included): turned on or off, and read as one number,
+ * the first space's alone when the machine has one. */
+static void set_digest(uam_machine *m, bool on)
+{
+    for (unsigned i = 0; i < uam_machine_nspaces(m); i++)
+        uam_space_set_digest(uam_machine_space_at(m, i), on);
+}
+
+static uint64_t digest(uam_machine *m)
+{
+    uint64_t d = uam_space_digest(uam_machine_space(m));
+    for (unsigned i = 1; i < uam_machine_nspaces(m); i++)
+        d = (d ^ uam_space_digest(uam_machine_space_at(m, i))) * UINT64_C(0x100000001b3);
+    return d;
+}
+
 typedef struct route {
     char               *name;
     uam_fuzz_deliver_fn fn;
@@ -429,7 +446,7 @@ uam_fuzz *uam_fuzz_create(uam_machine *m, const uam_fuzz_config *cfg, char *err,
             uam_fuzz_destroy(f);
             return NULL;
         }
-        uam_space_set_digest(uam_machine_space(m), true);
+        set_digest(m, true);
     }
     f->ncpus = uam_machine_ncpus(m);
     f->snap_last_pc = malloc(sizeof(uint64_t) * f->ncpus);
@@ -509,7 +526,7 @@ void uam_fuzz_destroy(uam_fuzz *f)
     free(f->uninit_seen);
     if (f->uninit) {
         uam_machine_uninit_disarm(m);
-        uam_space_set_digest(uam_machine_space(m), false);
+        set_digest(m, false);
     }
     free(f);
 }
@@ -623,10 +640,12 @@ uam_status uam_fuzz_mmio_deliver(void *ctx, uam_machine *m, const uint8_t *data,
     return UAM_OK;
 }
 
-/* Copy bytes to guest virtual memory, a page at a time through the ISA's translation. */
+/* Copy bytes to guest virtual memory of processor 0, in the space it executes in, a page
+ * at a time through its translation. */
 static uam_status write_virt(uam_machine *m, uint64_t va, const uint8_t *data, size_t len)
 {
     uam_cpu *cpu = uam_machine_cpu(m, 0);
+    uam_space *sp = uam_hart_space(uam_machine_hart(m, 0));
     while (len) {
         size_t chunk = UAM_PAGE_SIZE - (va & (UAM_PAGE_SIZE - 1));
         if (chunk > len)
@@ -638,7 +657,7 @@ static uam_status write_virt(uam_machine *m, uint64_t va, const uint8_t *data, s
                 return UAM_ERR_XLATE;
             pa = xl.paddr;
         }
-        uam_status st = uam_space_dma_write(uam_machine_space(m), NULL, pa, data, chunk);
+        uam_status st = uam_space_dma_write(sp, NULL, pa, data, chunk);
         if (st != UAM_OK)
             return st;
         va += chunk;
@@ -648,11 +667,12 @@ static uam_status write_virt(uam_machine *m, uint64_t va, const uint8_t *data, s
     return UAM_OK;
 }
 
+/* A redzone of the input buffer: a guard in the space the buffer is written in. */
 static int arm_zone(uam_machine *m, const char *name, uint64_t lo, uint64_t hi, unsigned dir)
 {
     char err[256];
     uam_guard_spec g = { .addr = lo, .len = hi - lo, .dir = dir, .action = UAM_GUARD_STOP,
-                         .name = name };
+                         .name = name, .space = uam_hart_space(uam_machine_hart(m, 0)) };
     int id = uam_machine_add_guard(m, &g, err, sizeof(err));
     if (id < 0)
         uam_log(UAM_LOG_ERROR, "fuzz", "cannot arm the %s redzone [0x%llx, 0x%llx): %s", name,
@@ -1070,7 +1090,7 @@ static uint64_t fp_mix(uint64_t h, uint64_t v)
  * order it set them, with their counts. */
 static uninit_fp fingerprint(const uam_fuzz *f, const uam_fuzz_result *r)
 {
-    uninit_fp fp = { r->verdict, r->detail, r->insns, 0, uam_space_digest(uam_machine_space(f->m)) };
+    uninit_fp fp = { r->verdict, r->detail, r->insns, 0, digest(f->m) };
     uint64_t h = UINT64_C(0x1337c0d3);
     if (!f->touched.overflow) {
         for (uint32_t i = 0; i < f->touched.n; i++)
@@ -1182,7 +1202,7 @@ static void uninit_check(uam_fuzz *f, const uint8_t *data, size_t len, uam_fuzz_
             }
         }
         clear_flags(f);
-        uam_space_set_digest(uam_machine_space(m), true);
+        set_digest(m, true);
         if (f->deliver(f->deliver_ctx, m, data, len) == UAM_OK) {
             const uint64_t ic0 = uam_machine_icount(m);
             f->hit_cpu = uam_machine_cpu(m, 0);
@@ -1263,7 +1283,7 @@ uam_status uam_fuzz_run_one(uam_fuzz *f, const uint8_t *data, size_t len, uam_fu
         return st;
     }
     if (f->uninit)
-        uam_space_set_digest(uam_machine_space(m), true);   /* what the devices are sent, from here on */
+        set_digest(m, true);   /* what the devices are sent, from here on */
     clear_map(f);
     uam_cov_reset_prev(&f->cov);
     f->cov.last_pc = f->snap_last_pc[0];

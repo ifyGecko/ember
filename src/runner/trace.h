@@ -40,6 +40,7 @@ typedef struct rt_reg {
     bool        used;
     bool        read_const;   /* every read returned first_read */
     bool        faulted;
+    unsigned    space;        /* the index of its space in the machine */
     uint64_t    addr;
     const char *region;       /* NULL: unmapped */
     uint64_t    off;
@@ -64,6 +65,14 @@ typedef struct rt_irq_line {
     int      level;
 } rt_irq_line;
 
+/* The subscriptions on one address space of the machine (every space is observed). */
+typedef struct rt_space {
+    struct rtrace *t;
+    uam_space     *space;
+    unsigned       index;
+    int            dev_id, dma_id;
+} rt_space;
+
 typedef struct rtrace {
     unsigned          flags;          /* RT_* */
     FILE             *out;
@@ -72,7 +81,9 @@ typedef struct rtrace {
     uint64_t          mmio_lo, mmio_hi;   /* RT_MMIO: physical addresses in [lo, hi) (hi = 0: all) */
     uint64_t          after;              /* only events once the icount reaches this */
     uam_cpu_observer  obs;
-    int               dev_id, dma_id, obs_id;  /* the subscriptions rtrace_attach made */
+    rt_space         *spaces;             /* one per space of the machine, in its order */
+    unsigned          n_spaces;
+    int               obs_id;             /* the subscriptions rtrace_attach made */
     rt_sysreg         sr[RT_SYSREG_SLOTS];
     uint32_t          n_sr;
     uint64_t          sr_dropped;         /* accesses to registers the table had no room for */

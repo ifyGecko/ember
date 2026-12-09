@@ -32,6 +32,13 @@ static void put_origin(FILE *out, bool ok, const uam_origin *o)
         fprintf(out, " cpu=%u", o->cpu);
 }
 
+/* " space=NAME" after a line about space sp, when the machine has more than one. */
+static void put_space(const rtrace *t, const rt_space *sp)
+{
+    if (t->n_spaces > 1)
+        fprintf(t->out, " space=%s", uam_brick_name((const uam_brick *)(const void *)sp->space));
+}
+
 /* Is an event made now inside the --trace-after window? */
 static bool in_window(const rtrace *t, bool *ok, uam_origin *o)
 {
@@ -41,17 +48,18 @@ static bool in_window(const rtrace *t, bool *ok, uam_origin *o)
 
 /* ---- device accesses --------------------------------------------------------- */
 
-static rt_reg *reg_get(rtrace *t, uint64_t addr)
+static rt_reg *reg_get(rtrace *t, unsigned space, uint64_t addr)
 {
-    uint32_t h = (uint32_t)((addr * UINT64_C(0x9E3779B97F4A7C15)) >> 40) & (RT_MMIO_SLOTS - 1);
+    uint32_t h = (uint32_t)(((addr + space) * UINT64_C(0x9E3779B97F4A7C15)) >> 40)
+               & (RT_MMIO_SLOTS - 1);
     for (uint32_t k = 0; k < RT_MMIO_SLOTS; k++) {
         rt_reg *e = &t->reg[(h + k) & (RT_MMIO_SLOTS - 1)];
-        if (e->used && e->addr == addr)
+        if (e->used && e->addr == addr && e->space == space)
             return e;
         if (!e->used) {
             if (t->n_reg * 4 >= RT_MMIO_SLOTS * 3)
                 return NULL;
-            *e = (rt_reg){ .used = true, .addr = addr, .read_const = true };
+            *e = (rt_reg){ .used = true, .space = space, .addr = addr, .read_const = true };
             t->n_reg++;
             return e;
         }
@@ -59,10 +67,10 @@ static rt_reg *reg_get(rtrace *t, uint64_t addr)
     return NULL;
 }
 
-static void reg_count(rtrace *t, const uam_region *r, uint64_t addr, bool is_write, uint64_t val,
-                      uam_status st, const uam_origin *o, bool ok)
+static void reg_count(rtrace *t, unsigned space, const uam_region *r, uint64_t addr,
+                      bool is_write, uint64_t val, uam_status st, const uam_origin *o, bool ok)
 {
-    rt_reg *e = reg_get(t, addr);
+    rt_reg *e = reg_get(t, space, addr);
     if (!e) {
         t->reg_dropped++;
         return;
@@ -91,14 +99,15 @@ static void reg_count(rtrace *t, const uam_region *r, uint64_t addr, bool is_wri
 static void on_dev(void *ctx, const uam_region *r, uint64_t addr, unsigned size, bool is_write,
                    uint64_t val, uam_status st)
 {
-    rtrace *t = ctx;
+    const rt_space *sp = ctx;
+    rtrace *t = sp->t;
     if (t->mmio_hi && (addr < t->mmio_lo || addr >= t->mmio_hi))
         return;
     uam_origin o;
     bool ok;
     if (!in_window(t, &ok, &o))
         return;
-    reg_count(t, r, addr, is_write, val, st, &o, ok);
+    reg_count(t, sp->index, r, addr, is_write, val, st, &o, ok);
     if (!(t->flags & RT_MMIO))
         return;
     if (r) {
@@ -112,6 +121,7 @@ static void on_dev(void *ctx, const uam_region *r, uint64_t addr, unsigned size,
     }
     if (st != UAM_OK)
         fprintf(t->out, " (%s)", uam_status_str(st));
+    put_space(t, sp);
     put_origin(t->out, ok, &o);
     fputc('\n', t->out);
 }
@@ -244,7 +254,8 @@ static void on_interrupt(void *ctx, uam_cpu *cpu, uint64_t from_pc, uint64_t han
 static void on_dma(void *ctx, const uam_access *acc, const uam_region *r, uint64_t addr,
                    size_t len, bool is_write, uam_status st)
 {
-    rtrace *t = ctx;
+    const rt_space *sp = ctx;
+    rtrace *t = sp->t;
     uam_origin o;
     bool ok;
     if (!in_window(t, &ok, &o))
@@ -258,6 +269,7 @@ static void on_dma(void *ctx, const uam_access *acc, const uam_region *r, uint64
         fprintf(t->out, " by %s", uam_brick_name(acc->master));
     if (st != UAM_OK)
         fprintf(t->out, " (%s)", uam_status_str(st));
+    put_space(t, sp);
     put_origin(t->out, ok, &o);
     fputc('\n', t->out);
 }
@@ -338,12 +350,20 @@ void rtrace_attach(rtrace *t, uam_machine *m, uam_chardev *console, FILE *out)
 {
     t->m = m;
     t->out = out ? out : stderr;
-    t->dev_id = t->dma_id = t->obs_id = -1;
+    t->obs_id = -1;
     t->console = console;
-    if (t->flags & (RT_MMIO | RT_MMIO_SUM))
-        t->dev_id = uam_space_add_dev_observer(uam_machine_space(m), on_dev, t);
-    if (t->flags & RT_DMA)
-        t->dma_id = uam_space_add_dma_observer(uam_machine_space(m), on_dma, t);
+    /* Every space of the machine, its harts' register spaces included. */
+    t->n_spaces = 0;
+    t->spaces = calloc(uam_machine_nspaces(m) ? uam_machine_nspaces(m) : 1, sizeof(*t->spaces));
+    for (unsigned i = 0; t->spaces && i < uam_machine_nspaces(m); i++) {
+        rt_space *sp = &t->spaces[t->n_spaces++];
+        *sp = (rt_space){ .t = t, .space = uam_machine_space_at(m, i), .index = i,
+                          .dev_id = -1, .dma_id = -1 };
+        if (t->flags & (RT_MMIO | RT_MMIO_SUM))
+            sp->dev_id = uam_space_add_dev_observer(sp->space, on_dev, sp);
+        if (t->flags & RT_DMA)
+            sp->dma_id = uam_space_add_dma_observer(sp->space, on_dma, sp);
+    }
     if (t->flags & (RT_SYSREG | RT_SYSREG_ALL | RT_IRQ | RT_EXC_SUM)) {
         t->obs = (uam_cpu_observer){
             .sysreg = (t->flags & (RT_SYSREG | RT_SYSREG_ALL)) ? on_sysreg : NULL,
@@ -367,6 +387,8 @@ static int sr_cmp(const void *a, const void *b)
 static int reg_cmp(const void *a, const void *b)
 {
     const rt_reg *x = a, *y = b;
+    if (x->space != y->space)
+        return x->space < y->space ? -1 : 1;
     return x->addr < y->addr ? -1 : x->addr > y->addr;
 }
 
@@ -402,8 +424,11 @@ static void mmio_summary(rtrace *t)
         fprintf(t->out, ", %llu writes", (unsigned long long)e->writes);
         if (e->writes)
             fprintf(t->out, " (last 0x%llx)", (unsigned long long)e->last_write);
-        fprintf(t->out, "%s, first pc=0x%llx\n", e->faulted ? ", some faulted" : "",
+        fprintf(t->out, "%s, first pc=0x%llx", e->faulted ? ", some faulted" : "",
                 (unsigned long long)e->first_pc);
+        if (e->space < t->n_spaces)
+            put_space(t, &t->spaces[e->space]);
+        fputc('\n', t->out);
     }
     if (n > 1)
         fprintf(t->out, "mmio: most accessed: 0x%llx (%llu reads, %llu writes)\n",
@@ -522,10 +547,15 @@ void rtrace_detach(rtrace *t)
 {
     if (!t->m)
         return;
-    if (t->flags & (RT_MMIO | RT_MMIO_SUM))
-        uam_space_remove_dev_observer(uam_machine_space(t->m), t->dev_id);
-    if (t->flags & RT_DMA)
-        uam_space_remove_dma_observer(uam_machine_space(t->m), t->dma_id);
+    for (unsigned i = 0; i < t->n_spaces; i++) {
+        if (t->spaces[i].dev_id >= 0)
+            uam_space_remove_dev_observer(t->spaces[i].space, t->spaces[i].dev_id);
+        if (t->spaces[i].dma_id >= 0)
+            uam_space_remove_dma_observer(t->spaces[i].space, t->spaces[i].dma_id);
+    }
+    free(t->spaces);
+    t->spaces = NULL;
+    t->n_spaces = 0;
     if (t->flags & (RT_SYSREG | RT_SYSREG_ALL | RT_IRQ | RT_EXC_SUM))
         uam_machine_remove_cpu_observer(t->m, t->obs_id);
     if ((t->flags & RT_CONSOLE) && t->console)

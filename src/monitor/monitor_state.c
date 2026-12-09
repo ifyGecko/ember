@@ -284,15 +284,23 @@ static void cmd_bricks(uam_monitor_call *c, void *ctx)
                               b->type->describe ? " describe" : "");
             continue;
         }
-        unsigned regions = 0;
-        uam_space *sp = uam_machine_space(m);
-        for (unsigned i = 0; i < uam_space_nregions(sp); i++)
-            regions += uam_region_info_of(uam_space_region_at(sp, i)).dev == d;
+        unsigned regions = 0;   /* in every space */
+        for (unsigned k = 0; k < uam_machine_nspaces(m); k++) {
+            uam_space *sp = uam_machine_space_at(m, k);
+            for (unsigned i = 0; i < uam_space_nregions(sp); i++)
+                regions += uam_region_info_of(uam_space_region_at(sp, i)).dev == d;
+        }
         uam_monitor_print(c, "%s %s %s regions=%u%s%s", uam_kind_name(uam_brick_kind(b)),
                           uam_brick_type_name(b) ? uam_brick_type_name(b) : "?",
                           uam_brick_name(b), regions, uam_device_ops_of(d)->peek ? " peek" : "",
                           b->type->describe ? " describe" : "");
     }
+}
+
+/* A space's name: a space begins with its brick (brick.h). */
+static const char *space_name(const uam_space *sp)
+{
+    return uam_brick_name((const uam_brick *)(const void *)sp);
 }
 
 typedef struct line_ctx { uam_monitor_call *c; } line_ctx;
@@ -319,13 +327,26 @@ static void cmd_dev(uam_monitor_call *c, void *ctx)
         return;
     }
     uam_monitor_field(c, "type", "%s", d->brick.type->type ? d->brick.type->type : "?");
-    uam_space *sp = uam_machine_space(st->m);
-    for (unsigned i = 0; i < uam_space_nregions(sp); i++) {
-        const uam_region_info r = uam_region_info_of(uam_space_region_at(sp, i));
-        if (r.dev == d)
-            uam_monitor_print(c, "region %s 0x%llx+0x%llx prio %d%s", r.name ? r.name : "?",
+    /* Its regions in every space, naming the space where the machine has more than one. */
+    const unsigned nsp = uam_machine_nspaces(st->m);
+    uam_space *first_sp = NULL;
+    uam_region *first = NULL;
+    for (unsigned k = 0; k < nsp; k++) {
+        uam_space *sp = uam_machine_space_at(st->m, k);
+        for (unsigned i = 0; i < uam_space_nregions(sp); i++) {
+            uam_region *rg = uam_space_region_at(sp, i);
+            const uam_region_info r = uam_region_info_of(rg);
+            if (r.dev != d)
+                continue;
+            if (!first) {
+                first = rg;
+                first_sp = sp;
+            }
+            uam_monitor_print(c, "region %s 0x%llx+0x%llx prio %d%s%s%s", r.name ? r.name : "?",
                               (unsigned long long)r.base, (unsigned long long)r.size, r.prio,
-                              r.disabled ? " (disabled)" : "");
+                              r.disabled ? " (disabled)" : "", nsp > 1 ? " in " : "",
+                              nsp > 1 ? space_name(sp) : "");
+        }
     }
     if (d->brick.type->describe) {
         line_ctx lc = { c };
@@ -338,24 +359,21 @@ static void cmd_dev(uam_monitor_call *c, void *ctx)
         return;
     }
     /* No description: its registers as it shows them without side effects, in the first
-     * region it has (the first 64 of them). */
-    for (unsigned i = 0; i < uam_space_nregions(sp); i++) {
-        const uam_region_info r = uam_region_info_of(uam_space_region_at(sp, i));
-        if (r.dev != d)
-            continue;
+     * region it has (the first 64 of them), read through the space as a tool's access. */
+    if (first) {
+        const uam_region_info r = uam_region_info_of(first);
         unsigned w = uam_device_ops_of(d)->impl_min ? uam_device_ops_of(d)->impl_min : 4;
         if (w > 8)
             w = 8;
         uint64_t n = r.size / w < 64 ? r.size / w : 64;
         for (uint64_t k = 0; k < n; k++) {
             uint64_t v;
-            if (uam_device_ops_of(d)->peek(d, k * w, w, &v) == UAM_OK)
+            if (uam_space_region_peek(first_sp, first, k * w, w, &v) == UAM_OK)
                 uam_monitor_print(c, "+0x%03llx 0x%0*llx", (unsigned long long)(k * w),
                                   (int)(2 * w), (unsigned long long)v);
             else
                 uam_monitor_print(c, "+0x%03llx --", (unsigned long long)(k * w));
         }
-        break;
     }
 }
 
