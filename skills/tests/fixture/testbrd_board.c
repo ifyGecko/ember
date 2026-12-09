@@ -10,6 +10,7 @@
 #include "uam/dev/unknown_mmio.h"
 #include "uam/loader.h"
 #include "uam/machine.h"
+#include "uam/port.h"
 #include "uam/wire.h"
 #include "uam/world.h"
 
@@ -176,11 +177,13 @@ static uam_status build(uam_world *w, const uam_board_config *cfg)
     uam_device *timer = soc_timer_create(m, "timer", 4);
     uam_device *intc = soc_intc_create(m, "intc");
     uam_device *rst = soc_reset_create(m, "rst");
+    uam_machine_stops(m);   /* the finisher's port ends the run through "stop:status" */
     if ((st = attach(m, uart, 0x18030000, SOC_UART_SIZE)) != UAM_OK
         || (st = attach(m, timer, 0x18040000, SOC_TIMER_SIZE)) != UAM_OK
         || (st = attach(m, intc, 0x18050000, SOC_INTC_SIZE)) != UAM_OK
         || (st = attach(m, rst, 0x18060000, SOC_RESET_SIZE)) != UAM_OK
-        || (st = attach(m, uam_test_finisher_create(m, "test", uam_machine_stop_cb, m), 0x1fd00010, 0x10)) != UAM_OK
+        || (st = attach(m, uam_test_finisher_create(m, "test"), 0x1fd00010, 0x10)) != UAM_OK
+        || (st = uam_port_join_named(m, "test:finish", "stop:status")) != UAM_OK
         || (st = uam_machine_add_input(m, "uart0", uart_input, uart)) != UAM_OK)
         return st;
     /* 64 KiB NOR flash at phys 0x1f000000 (4 KiB sectors), mirrored once above itself. */

@@ -35,6 +35,7 @@
 #include "uam/dev/unknown_mmio.h"
 #include "uam/isa/m6502.h"
 #include "uam/machine.h"
+#include "uam/port.h"
 #include "uam/wire.h"
 #include "uam/world.h"
 
@@ -101,13 +102,15 @@ static uam_status m6502_ref_build(uam_world *w, const uam_board_config *cfg)
         return st;
 
     uam_device *uart = uam_uart16550_create(m, "uart0", cfg->console);
-    uam_device *test = uam_test_finisher_create(m, "test", uam_machine_stop_cb, m);
+    uam_device *test = uam_test_finisher_create(m, "test");
     uam_device *timer0 = uam_gptimer_create(m, "timer0");
     uam_device *timer1 = uam_gptimer_create(m, "timer1");
     if (!uart || !test || !timer0 || !timer1)
         return UAM_ERR_INVALID;
     if ((st = uam_space_map_device(space, uart, IO_BASE, 8, NULL)) != UAM_OK
         || (st = uam_space_map_device(space, test, IO_BASE + 0x10, 0x10, NULL)) != UAM_OK
+        || (st = uam_port_join(uam_port_of(&test->brick, "finish"),
+                               uam_port_of(uam_machine_stops(m), "status"))) != UAM_OK
         || (st = uam_space_map_device(space, timer0, IO_BASE + 0x20, UAM_GPTIMER_SIZE, NULL)) != UAM_OK
         || (st = uam_space_map_device(space, timer1, IO_BASE + 0x30, UAM_GPTIMER_SIZE, NULL)) != UAM_OK
         || (st = uam_wire_named(m, "uart0:irq", UART_LINE)) != UAM_OK

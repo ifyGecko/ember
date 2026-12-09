@@ -29,6 +29,7 @@
 #include "uam/dev/unknown_mmio.h"
 #include "uam/isa/mips32.h"
 #include "uam/machine.h"
+#include "uam/port.h"
 #include "uam/wire.h"
 #include "uam/world.h"
 
@@ -65,11 +66,13 @@ static uam_status mips_ref_build_isa(uam_world *w, const uam_board_config *cfg, 
         return st;
 
     uam_device *uart = uam_uart16550_create(m, "uart0", cfg->console);
-    uam_device *test = uam_test_finisher_create(m, "test", uam_machine_stop_cb, m);
+    uam_device *test = uam_test_finisher_create(m, "test");
     if (!uart || !test)
         return UAM_ERR_INVALID;
     if ((st = uam_space_map_device(space, uart, MIPS_UART_PHYS, 8, NULL)) != UAM_OK
         || (st = uam_space_map_device(space, test, MIPS_TEST_PHYS, 0x10, NULL)) != UAM_OK
+        || (st = uam_port_join(uam_port_of(&test->brick, "finish"),
+                               uam_port_of(uam_machine_stops(m), "status"))) != UAM_OK
         || (st = uam_wire_named(m, "uart0:irq", "hart0:" MIPS_UART_IRQ)) != UAM_OK)
         return st;
     if (ncpu > 1) {

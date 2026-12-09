@@ -40,6 +40,7 @@
 #include "uam/dev/unknown_mmio.h"
 #include "uam/isa/pic.h"
 #include "uam/machine.h"
+#include "uam/port.h"
 #include "uam/wire.h"
 #include "uam/world.h"
 
@@ -135,13 +136,15 @@ static uam_status pic_ref_build(uam_world *w, const uam_board_config *cfg)
     }
 
     uam_device *uart = uam_uart16550_create(m, "uart0", cfg->console);
-    uam_device *test = uam_test_finisher_create(m, "test", uam_machine_stop_cb, m);
+    uam_device *test = uam_test_finisher_create(m, "test");
     uam_device *timer = md->timer ? uam_gptimer_create(m, "timer0") : NULL;
     if (!uart || !test || (md->timer && !timer))
         return UAM_ERR_INVALID;
     const uint64_t dev = data + md->dev_base;
     if ((st = uam_space_map_device(space, uart, dev, 8, &over)) != UAM_OK
-        || (st = uam_space_map_device(space, test, dev + 0x08, 4, &over)) != UAM_OK)
+        || (st = uam_space_map_device(space, test, dev + 0x08, 4, &over)) != UAM_OK
+        || (st = uam_port_join(uam_port_of(&test->brick, "finish"),
+                               uam_port_of(uam_machine_stops(m), "status"))) != UAM_OK)
         return st;
     if (timer && (st = uam_space_map_device(space, timer, data + md->timer, UAM_GPTIMER_SIZE, &over)) != UAM_OK)
         return st;

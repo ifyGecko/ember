@@ -148,7 +148,7 @@ static uam_machine *build(unsigned *destroyed)
     CHECK(uam_bus_map_ram(uam_machine_bus(m), "ram", RAM, 1 << 16) == UAM_OK, "ram");
     CHECK(uam_machine_add_harts(m, &uam_isa_rv32, 2) == UAM_OK, "two more harts");
     CHECK(uam_uart16550_create(m, "uart0", NULL), "place uart0");
-    CHECK(uam_test_finisher_create(m, "test", uam_machine_stop_cb, m), "place test");
+    CHECK(uam_test_finisher_create(m, "test"), "place test");
     probe *p = probe_new(m, "probe", &probe_ops, destroyed);
     CHECK(p, "place probe");
     if (!p)
@@ -325,8 +325,9 @@ static void test_stock_board(void)
         CHECK(uam_machine_find(m, uam_brick_name(b)) == b, "%s found", uam_brick_name(b));
     }
     /* hart0, its space "bus", the clock, hart0's MSRs ("hart0.msr"), the machine's resets
-     * ("reset"), the devices and the wire bricks (an OR per I/O APIC pin among them) */
-    CHECK(n == devices + wires + 5 && devices > 10 && wires > 24,
+     * ("reset") and stop ("stop"), the devices and the wire bricks (an OR per I/O APIC pin
+     * among them) */
+    CHECK(n == devices + wires + 6 && devices > 10 && wires > 24,
           "x86_64-ref: %u bricks, %u devices, %u wires", n, devices, wires);
     CHECK(uam_brick_kind(uam_machine_find(m, "reset")) == UAM_KIND_MACHINE,
           "x86_64-ref's machine resets");

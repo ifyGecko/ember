@@ -157,8 +157,8 @@ first and calls `uam_device_new` (allocate, name, place), and a device with time
 clock in its `seal` op (`uam_device_clock`). That is all it uses of the machine; it never sees the
 CPU, the ISA, the executor or the host. What else it needs arrives as a **parameter from the
 board**: a `uam_space *` for DMA, a `uam_chardev *` / `uam_netdev *` for host I/O, a callback
-(`uam_finish_fn`) to end the run, a `uam_signal` it raises for interrupts and chip resets, a
-number for its clock.
+a port end (`uam/port.h`) the board joins to the machine's stop or reset offer, a `uam_signal`
+it raises for interrupts, a number for its clock.
 Its snapshot state goes through its own `save`/`restore` ops (`uam/state.h`). That is what
 keeps devices reusable across boards and testable on their own. A device never knows about
 coverage or the fuzz harness either: the most ember-fuzz adds to one is a plain "bytes

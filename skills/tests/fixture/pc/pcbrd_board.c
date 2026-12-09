@@ -76,6 +76,7 @@
 #include "uam/isa/x86.h"
 #include "uam/loader.h"
 #include "uam/machine.h"
+#include "uam/port.h"
 #include "uam/wire.h"
 #include "uam/world.h"
 
@@ -745,8 +746,10 @@ static uam_status build(uam_world *w, const uam_board_config *cfg)
     }
 
     /* the test finisher (fixture firmware) */
-    uam_device *test = uam_test_finisher_create(m, "test", uam_machine_stop_cb, m);
-    if ((st = made(test)) != UAM_OK || (st = map_io(m, "test", 0x700, 0x10, test)) != UAM_OK)
+    uam_device *test = uam_test_finisher_create(m, "test");
+    if ((st = made(test)) != UAM_OK || (st = map_io(m, "test", 0x700, 0x10, test)) != UAM_OK ||
+        (st = uam_port_join(uam_port_of(&test->brick, "finish"),
+                            uam_port_of(uam_machine_stops(m), "status"))) != UAM_OK)
         return st;
 
     /* each processor's view of the platform */

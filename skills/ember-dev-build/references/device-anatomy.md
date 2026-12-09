@@ -59,7 +59,7 @@ static void uart_save(uam_brick *brick, uam_state_writer *w);
 uam_device *soc_uart_create(uam_machine *m, const char *name, uam_chardev *cd);
 ```
 
-The header exports only the create function, the names of its line ends (in a comment) and a
+The header exports only the create function, the names of its line and port ends (in a comment) and a
 `SIZE` constant. (The example's `soc_uart_feed` is used by the ember-fuzz skill; ignore it
 during bring-up.) Its create function takes the machine and the name first, allocates its
 own arrays, then calls `uam_device_new`, which allocates the device (zeroed; `uam_device` is
@@ -156,9 +156,10 @@ Check a device with a split run (`snapshots.md`): the run must be identical
 when cut by `--save-snapshot` / `--load-snapshot` at any point.
 
 ### What a device may use
-Only the device-side interfaces: `uam/common.h access.h device.h signal.h wire.h clock.h chardev.h
+Only the device-side interfaces: `uam/common.h access.h device.h signal.h wire.h port.h clock.h chardev.h
 netdev.h link.h blockdev.h state.h space.h`, `uam/machine.h` for its create function
-(`uam_device_new`), `uam_device_clock` (`uam/device.h`) in its seal op, the stock device headers `uam/dev/*.h`, and other
+(`uam_device_new`), `uam_device_clock` (`uam/device.h`) in its seal op, the stock device headers `uam/dev/*.h`, an
+ISA's port types (`uam/isa/*_port.h`: a flash controller serving AVR's SPM, say), and other
 device headers of the project (`check-layering.sh` enforces this). Everything else comes from
 the board as a parameter:
 
@@ -173,7 +174,9 @@ the board as a parameter:
 | another emulation, over any channel | `uam_link_port *` | `uam_link_send`, `uam_link_port_set_frontend` (in `seal`), `uam_link_accept_input` (`links.md`) |
 | guest memory (DMA) | `uam_space *` (the board passes `uam_machine_space(m)`) | `uam_space_dma_read/write(space, &s->dev, addr, buf, len)` (physical addresses; the device names itself as the transfer's master) |
 | who made an access (rarely) | nothing | `uam_device_access(&s->dev)` while serving one: the master (the hart, NULL for a tool) and its flags |
-| end the run | `uam_finish_fn` + ctx | the board passes `uam_machine_stop_cb, m` |
+| a call to another brick (an acknowledge, a notice, a value it reads) | a port end it declares at create (`uam/port.h`): `uam_port_need_notify(&s->dev.brick, "finish", &s->finish, 0)` | `if (uam_port_joined(&s->finish.ref)) uam_port_call_notify(&s->finish, arg)`; the board joins it (`uam_port_join_named`) |
+| a call another brick makes to it | a port offer at create: `uam_port_offer_notify(&s->dev.brick, "ack", &ops, s)` with a `static const` ops struct | the board joins the caller's end to it |
+| end the run, reset the chip | a notify port end | the board joins it to the machine's `stop:status` (`uam_machine_stops`) or `reset:system` (`uam_machine_resets`) |
 | a clock rate | a number | e.g. ticks per counter increment |
 
 Log unmodelled offsets with `uam_log(UAM_LOG_WARN, "<type>", ...)`, so a half-modelled

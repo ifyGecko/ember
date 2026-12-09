@@ -23,6 +23,7 @@
 #include "uam/isa/mips32.h"
 #include "uam/loader.h"
 #include "uam/monitor.h"
+#include "uam/port.h"
 #include "uam/wire.h"
 #include "uam/world.h"
 
@@ -96,9 +97,10 @@ static uam_status build(uam_world *w, const uam_board_config *cfg)
         return st;
 
     uam_device *uart = uam_uart16550_create(m, "uart0", cfg->console);
+    uam_machine_stops(m);   /* the finisher's port ends the run through "stop:status" */
     if ((st = map(m, uart, UART_PHYS, 8)) != UAM_OK
-        || (st = map(m, uam_test_finisher_create(m, "test", uam_machine_stop_cb, m), TEST_PHYS, 0x10))
-               != UAM_OK
+        || (st = map(m, uam_test_finisher_create(m, "test"), TEST_PHYS, 0x10)) != UAM_OK
+        || (st = uam_port_join_named(m, "test:finish", "stop:status")) != UAM_OK
         || (st = map(m, ext_id_create(m, "id", 0x45585431 /* "EXT1" */), ID_PHYS, EXT_ID_SIZE)) != UAM_OK)
         return st;
     st = uam_monitor_offer_command(m, "ext-id", "[scratch VALUE]",

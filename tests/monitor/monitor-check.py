@@ -661,7 +661,9 @@ check(ok and out == ["ctc:inta offer irq-ack <- hart0:inta", "ctc:reti offer not
       "ports of the offering brick (%s)" % out)
 ok, out, _ = m.cmd("ports")
 check(ok and out == ["hart0:inta need irq-ack -> ctc:inta", "hart0:reti need notify -> ctc:reti",
-                     "ctc:inta offer irq-ack <- hart0:inta", "ctc:reti offer notify <- hart0:reti"],
+                     "ctc:inta offer irq-ack <- hart0:inta", "ctc:reti offer notify <- hart0:reti",
+                     "test:finish need notify -> stop:status",
+                     "stop:status offer notify <- test:finish"],
       "ports alone lists every end of the machine, in brick order (%s)" % out)
 ok, out, _ = m.cmd("ports uart0")
 check(ok and out == ["(uart0 has no port ends)"], "ports of a brick without ends (%s)" % out)

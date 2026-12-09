@@ -33,6 +33,7 @@
 #include "uam/dev/unknown_mmio.h"
 #include "uam/isa/avr32.h"
 #include "uam/machine.h"
+#include "uam/port.h"
 #include "uam/wire.h"
 #include "uam/world.h"
 
@@ -79,12 +80,14 @@ static uam_status avr32_ref_build(uam_world *w, const uam_board_config *cfg)
 
     uam_device *intc = uam_avr32_intc_create(m, "intc", AVR32_INTC_GROUPS);
     uam_device *uart = uam_uart16550_create(m, "uart0", cfg->console);
-    uam_device *test = uam_test_finisher_create(m, "test", uam_machine_stop_cb, m);
+    uam_device *test = uam_test_finisher_create(m, "test");
     if (!intc || !uart || !test)
         return UAM_ERR_INVALID;
     if ((st = uam_space_map_device(space, intc, AVR32_INTC_BASE, UAM_AVR32_INTC_SIZE, NULL)) != UAM_OK
         || (st = uam_space_map_device(space, uart, AVR32_UART_BASE, 8, NULL)) != UAM_OK
-        || (st = uam_space_map_device(space, test, AVR32_TEST_BASE, 0x10, NULL)) != UAM_OK)
+        || (st = uam_space_map_device(space, test, AVR32_TEST_BASE, 0x10, NULL)) != UAM_OK
+        || (st = uam_port_join(uam_port_of(&test->brick, "finish"),
+                               uam_port_of(uam_machine_stops(m), "status"))) != UAM_OK)
         return st;
 
     char out[16], in[16];

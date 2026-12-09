@@ -91,6 +91,7 @@
 #include "uam/isa/x86.h"
 #include "uam/loader.h"
 #include "uam/machine.h"
+#include "uam/port.h"
 #include "uam/wire.h"
 #include "uam/world.h"
 
@@ -514,12 +515,14 @@ static uam_status x86_ref_build(uam_world *w, const uam_board_config *cfg)
     /* small platform registers */
     uam_device *sysctl = uam_pc_sysctl_create(m, "sysctl");
     uam_device *post = uam_postcode_create(m, "post");
-    uam_device *test = uam_test_finisher_create(m, "test", uam_machine_stop_cb, m);
+    uam_device *test = uam_test_finisher_create(m, "test");
     if ((st = made(sysctl)) != UAM_OK || (st = made(post)) != UAM_OK || (st = made(test)) != UAM_OK)
         return st;
     if ((st = map_io(m, "sysctl", 0x92, 1, sysctl)) != UAM_OK ||
         (st = map_io(m, "post", 0x80, 1, post)) != UAM_OK ||
-        (st = map_io(m, "test", 0x700, 0x10, test)) != UAM_OK)
+        (st = map_io(m, "test", 0x700, 0x10, test)) != UAM_OK ||
+        (st = uam_port_join(uam_port_of(&test->brick, "finish"),
+                            uam_port_of(uam_machine_stops(m), "status"))) != UAM_OK)
         return st;
     if ((st = uam_wire_named(m, "sysctl:reset", "reset:system")) != UAM_OK)
         return st;

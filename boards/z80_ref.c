@@ -103,7 +103,7 @@ static uam_status z80_ref_build(uam_world *w, const uam_board_config *cfg)
         return st;
     b->uart = uam_uart16550_create(m, "uart0", cfg->console);
     b->ctc = uam_z80_ctc_create(m, "ctc");
-    uam_device *test = uam_test_finisher_create(m, "test", uam_machine_stop_cb, m);
+    uam_device *test = uam_test_finisher_create(m, "test");
     uam_brick *irq_or = uam_wire_or(m, "int");
     if ((st = made(b->uart)) != UAM_OK || (st = made(b->ctc)) != UAM_OK || (st = made(test)) != UAM_OK)
         return st;
@@ -112,6 +112,8 @@ static uam_status z80_ref_build(uam_world *w, const uam_board_config *cfg)
     if ((st = uam_space_map_device(space, b->uart, UAM_Z80_IO_BASE + UART_PORT, UAM_UART16550_REGS, NULL)) != UAM_OK
         || (st = uam_space_map_device(space, b->ctc, UAM_Z80_IO_BASE + CTC_PORT, UAM_Z80_CTC_SIZE, NULL)) != UAM_OK
         || (st = uam_space_map_device(space, test, UAM_Z80_IO_BASE + TEST_PORT, 0x10, NULL)) != UAM_OK
+        || (st = uam_port_join(uam_port_of(&test->brick, "finish"),
+                               uam_port_of(uam_machine_stops(m), "status"))) != UAM_OK
         || (st = uam_wire_named(m, "uart0:irq", "int:in")) != UAM_OK
         || (st = uam_wire_named(m, "ctc:irq", "int:in")) != UAM_OK
         || (st = uam_wire_named(m, "int:out", "hart0:int")) != UAM_OK

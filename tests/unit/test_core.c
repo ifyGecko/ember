@@ -806,7 +806,7 @@ static uam_status rst_write(uam_device *d, uint64_t off, unsigned size, uint64_t
     if (val < 3)
         uam_signal_set(&r->rst, 1);              /* pull the chip reset line */
     else
-        uam_machine_stop_cb(r->m, (int64_t)val);
+        uam_machine_stop(r->m, (int64_t)val);
     return UAM_OK;
 }
 

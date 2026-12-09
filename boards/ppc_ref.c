@@ -39,6 +39,7 @@
 #include "uam/dev/unknown_mmio.h"
 #include "uam/isa/ppc.h"
 #include "uam/machine.h"
+#include "uam/port.h"
 #include "uam/wire.h"
 #include "uam/world.h"
 
@@ -99,11 +100,13 @@ static uam_status ppc_ref_build(uam_world *w, const uam_board_config *cfg)
         return st;
 
     uam_device *uart = uam_uart16550_create(m, "uart0", cfg->console);
-    uam_device *test = uam_test_finisher_create(m, "test", uam_machine_stop_cb, m);
+    uam_device *test = uam_test_finisher_create(m, "test");
     if (!uart || !test)
         return UAM_ERR_INVALID;
     if ((st = uam_space_map_device(space, uart, PPC_UART_BASE, 8, NULL)) != UAM_OK
         || (st = uam_space_map_device(space, test, PPC_TEST_BASE, 0x10, NULL)) != UAM_OK
+        || (st = uam_port_join(uam_port_of(&test->brick, "finish"),
+                               uam_port_of(uam_machine_stops(m), "status"))) != UAM_OK
         || (st = uam_wire_named(m, "uart0:irq", "hart0:" PPC_UART_IRQ)) != UAM_OK)
         return st;
 

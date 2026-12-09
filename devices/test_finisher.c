@@ -4,16 +4,23 @@
 #include <stdlib.h>
 
 #include "uam/dev/test_finisher.h"
+#include "uam/port.h"
 
 #define FINISHER_FAIL  0x3333u
 #define FINISHER_PASS  0x5555u
 #define FINISHER_RESET 0x7777u
 
 typedef struct finisher {
-    uam_device    dev;
-    uam_finish_fn finish;
-    void         *ctx;
+    uam_device          dev;
+    uam_port_notify_ref finish;   /* port "finish": the status */
 } finisher;
+
+/* The run ends with `status`, through the port (open: the command does nothing). */
+static void finish(finisher *t, int64_t status)
+{
+    if (uam_port_joined(&t->finish.ref))
+        uam_port_call_notify(&t->finish, (uint64_t)status);
+}
 
 static uam_status test_read(uam_device *d, uint64_t off, unsigned size, uint64_t *val)
 {
@@ -27,11 +34,11 @@ static uam_status test_write(uam_device *d, uint64_t off, unsigned size, uint64_
     finisher *t = UAM_CONTAINER_OF(d, finisher, dev);
     if (size == 1) {   /* the byte commands, for 8-bit CPUs */
         if (off == 0 && (v & 0xFF) == 0x55)
-            t->finish(t->ctx, 0);
+            finish(t, 0);
         else if (off == 0 && (v & 0xFF) == 0x77)
-            t->finish(t->ctx, -1);
+            finish(t, -1);
         else if (off == 1)
-            t->finish(t->ctx, (int64_t)((v & 0xFF) ? (v & 0xFF) : 1));
+            finish(t, (int64_t)((v & 0xFF) ? (v & 0xFF) : 1));
         return UAM_OK;
     }
     if (off != 0 || size != 4)
@@ -50,9 +57,9 @@ static uam_status test_write(uam_device *d, uint64_t off, unsigned size, uint64_
         code = lo;
     }
     switch (cmd) {
-    case FINISHER_PASS:  t->finish(t->ctx, 0); break;
-    case FINISHER_FAIL:  t->finish(t->ctx, (int64_t)(code ? code : 1)); break;
-    case FINISHER_RESET: t->finish(t->ctx, -1); break;
+    case FINISHER_PASS:  finish(t, 0); break;
+    case FINISHER_FAIL:  finish(t, (int64_t)(code ? code : 1)); break;
+    case FINISHER_RESET: finish(t, -1); break;
     default: break;
     }
     return UAM_OK;
@@ -65,13 +72,11 @@ static const uam_device_ops test_ops = {
     .write = test_write,
 };
 
-uam_device *uam_test_finisher_create(uam_machine *m, const char *name, uam_finish_fn finish,
-                                     void *ctx)
+uam_device *uam_test_finisher_create(uam_machine *m, const char *name)
 {
     finisher *t = uam_device_new(m, name, sizeof(*t), &test_ops);
     if (!t)
         return NULL;
-    t->finish = finish;
-    t->ctx = ctx;
+    uam_port_need_notify(&t->dev.brick, "finish", &t->finish, 0);
     return &t->dev;
 }

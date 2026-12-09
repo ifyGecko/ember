@@ -37,6 +37,7 @@
 #include "uam/dev/unknown_mmio.h"
 #include "uam/isa/mcs51.h"
 #include "uam/machine.h"
+#include "uam/port.h"
 #include "uam/wire.h"
 #include "uam/world.h"
 
@@ -141,12 +142,14 @@ static uam_status mcs51_ref_build(uam_world *w, const uam_board_config *cfg)
     const unsigned all_pages = cip ? 16 : 1;
     uam_device *timer = uam_mcs51_timer_create(m, "timer");
     uam_device *serial = uam_mcs51_serial_create(m, "serial0", cfg->console);
-    uam_device *test = uam_test_finisher_create(m, "test", uam_machine_stop_cb, m);
+    uam_device *test = uam_test_finisher_create(m, "test");
     if ((st = made(timer)) != UAM_OK || (st = made(serial)) != UAM_OK || (st = made(test)) != UAM_OK)
         return st;
     if ((st = map_sfr(m, UAM_MCS51_SFR_TCON, UAM_MCS51_TIMER_SIZE, timer, 0, 1)) != UAM_OK
         || (st = map_sfr(m, UAM_MCS51_SFR_SCON, UAM_MCS51_SERIAL_SIZE, serial, 0, 1)) != UAM_OK
-        || (st = uam_space_map_device(space, test, UAM_MCS51_XDATA_BASE + XDATA_DEV, 0x10, NULL)) != UAM_OK)
+        || (st = uam_space_map_device(space, test, UAM_MCS51_XDATA_BASE + XDATA_DEV, 0x10, NULL)) != UAM_OK
+        || (st = uam_port_join(uam_port_of(&test->brick, "finish"),
+                               uam_port_of(uam_machine_stops(m), "status"))) != UAM_OK)
         return st;
     static const char *const port_names[4] = { "p0", "p1", "p2", "p3" };
     for (unsigned i = 0; i < 4; i++) {

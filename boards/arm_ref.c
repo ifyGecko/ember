@@ -32,6 +32,7 @@
 #include "uam/dev/unknown_mmio.h"
 #include "uam/isa/arm.h"
 #include "uam/machine.h"
+#include "uam/port.h"
 #include "uam/wire.h"
 #include "uam/world.h"
 
@@ -71,13 +72,15 @@ static uam_status arm_ref_build_isa(uam_world *w, const uam_board_config *cfg, c
         return st;
 
     uam_device *uart = uam_uart16550_create(m, "uart0", cfg->console);
-    uam_device *test = uam_test_finisher_create(m, "test", uam_machine_stop_cb, m);
+    uam_device *test = uam_test_finisher_create(m, "test");
     uam_device *gic = uam_gic_create(m, "gic", ARM_GIC_IRQS, ncpu);   /* and "gic-cpu" */
     if (!uart || !test || !gic)
         return UAM_ERR_INVALID;
     uam_device *gicc = uam_gic_cpu_iface(gic);
     if ((st = uam_space_map_device(space, uart, ARM_UART_BASE, 8, NULL)) != UAM_OK
         || (st = uam_space_map_device(space, test, ARM_TEST_BASE, 0x10, NULL)) != UAM_OK
+        || (st = uam_port_join(uam_port_of(&test->brick, "finish"),
+                               uam_port_of(uam_machine_stops(m), "status"))) != UAM_OK
         || (st = uam_space_map_device(space, gic, ARM_GICD_BASE, UAM_GIC_DIST_SIZE,
                                       &(uam_map_attrs){ .name = "gicd" })) != UAM_OK
         || (st = uam_space_map_device(space, gicc, ARM_GICC_BASE, UAM_GIC_CPU_SIZE,

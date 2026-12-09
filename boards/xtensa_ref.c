@@ -33,6 +33,7 @@
 #include "uam/dev/unknown_mmio.h"
 #include "uam/isa/xtensa.h"
 #include "uam/machine.h"
+#include "uam/port.h"
 #include "uam/wire.h"
 #include "uam/world.h"
 
@@ -97,11 +98,13 @@ static uam_status build(uam_world *w, const uam_board_config *cfg, const uam_isa
     uam_device *uart = uam_uart16550_create(m, "uart0", cfg->console);
     uam_device *t0 = uam_gptimer_create(m, "timer0");
     uam_device *t1 = uam_gptimer_create(m, "timer1");
-    uam_device *test = uam_test_finisher_create(m, "test", uam_machine_stop_cb, m);
+    uam_device *test = uam_test_finisher_create(m, "test");
     if ((st = map(m, uart, UART_BASE, UAM_UART16550_SIZE)) != UAM_OK
         || (st = map(m, t0, TIMER0_BASE, UAM_GPTIMER_SIZE)) != UAM_OK
         || (st = map(m, t1, TIMER1_BASE, UAM_GPTIMER_SIZE)) != UAM_OK
-        || (st = map(m, test, TEST_BASE, UAM_TEST_FINISHER_SIZE)) != UAM_OK)
+        || (st = map(m, test, TEST_BASE, UAM_TEST_FINISHER_SIZE)) != UAM_OK
+        || (st = uam_port_join(uam_port_of(&test->brick, "finish"),
+                               uam_port_of(uam_machine_stops(m), "status"))) != UAM_OK)
         return st;
 
     /* The devices interrupt the first processor. */

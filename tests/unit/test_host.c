@@ -727,7 +727,7 @@ static void wake_rx(void *ctx, const uint8_t *buf, size_t len)
     (void)len;
     wake_dev *w = ctx;
     w->got = buf[0];
-    uam_machine_stop_cb(w->m, buf[0]);   /* the device ends the run */
+    uam_machine_stop(w->m, buf[0]);     /* the device ends the run */
 }
 static uam_status wake_read(uam_device *d, uint64_t o, unsigned s, uint64_t *v)
 { (void)d; (void)o; (void)s; *v = 0; return UAM_OK; }
