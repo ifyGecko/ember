@@ -103,7 +103,7 @@ static void recompute(pic32_intc *c)
         c->eic(c->eic_ctx, ripl, vector, offset, ss);
 }
 
-void uam_pic32_intc_input(void *intc, unsigned irq, int level)
+static void source_input(void *intc, unsigned irq, int level)
 {
     pic32_intc *c = to_intc(intc);
     if (irq >= c->cfg.n_irqs)
@@ -347,6 +347,6 @@ uam_device *uam_pic32_intc_create(uam_machine *m, const char *name,
     c->nreg = cfg->n_irqs / 32;
     memcpy(c->vec_of, vec_of, cfg->n_irqs);
     c->offset = NO_OFFSET;
-    uam_line_ins(&c->dev.brick, "in", uam_pic32_intc_input, &c->dev, 0, cfg->n_irqs);
+    uam_line_ins(&c->dev.brick, "in", source_input, &c->dev, 0, cfg->n_irqs);
     return &c->dev;
 }

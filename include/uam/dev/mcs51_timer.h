@@ -13,9 +13,8 @@
  * drives here, so it does not count. INTx: with ITx set a falling edge sets IEx, which
  * taking the interrupt clears; with ITx clear IEx follows the pin (low = request).
  *
- * Interrupt lines, in the 8051's source order: uam_mcs51_timer_irq(dev, 0) IE0,
- * 1 TF0, 2 IE1, 3 TF1. Connect line k to the core's source k and pass taken sources to
- * uam_mcs51_timer_ack (from the core's uam_mcs51_set_irq_ack callback), which clears
+ * Interrupt lines, in the 8051's source order: IE0, TF0, IE1, TF1 (the ends below). Wire
+ * line k to the core's source k and pass taken sources to uam_mcs51_timer_ack (from the core's uam_mcs51_set_irq_ack callback), which clears
  * TF0/TF1 and edge-triggered IE0/IE1 as the 8051 does.
  *
  * Line ends (uam/wire.h): outputs "ie0", "tf0", "ie1", "tf1" (the sources in the 8051's
@@ -33,8 +32,6 @@
 
 /* The timers in m, counting on m's clock (NULL with the reason logged). */
 uam_device *uam_mcs51_timer_create(uam_machine *m, const char *name);
-/* Source k (0 IE0, 1 TF0, 2 IE1, 3 TF1). */
-uam_signal *uam_mcs51_timer_irq(uam_device *dev, unsigned k);
 /* The core took source k (0..3; others are ignored). */
 void        uam_mcs51_timer_ack(uam_device *dev, unsigned k);
 /* Drive pin INTn (n = 0, 1): level 1 high (idle), 0 low (asserted). For uam_signal

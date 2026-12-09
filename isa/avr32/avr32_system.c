@@ -924,12 +924,6 @@ void uam_avr32_set_autovector(uam_hart *hart, uam_avr32_autovector_fn fn, void *
     a32_st(cpu)->autovector_ctx = ctx;
 }
 
-uam_signal *uam_avr32_compare_line(uam_hart *hart)
-{
-    uam_cpu *cpu = uam_hart_cpu(hart);
-    return cpu && uam_avr32_is(cpu->isa) ? &a32_st(cpu)->compare_line : NULL;
-}
-
 /* ------------------------------------------------------------------------ */
 /* Lifecycle                                                                 */
 /* ------------------------------------------------------------------------ */

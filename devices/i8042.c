@@ -381,7 +381,3 @@ uam_device *uam_i8042_create(uam_machine *m, const char *name)
 
 uam_device *uam_i8042_data(uam_device *d) { return d; }
 uam_device *uam_i8042_cmd(uam_device *d)  { return &from_dev(d)->cmd_view; }
-uam_signal *uam_i8042_kbd_irq(uam_device *d) { return &from_dev(d)->kbd_irq; }
-uam_signal *uam_i8042_aux_irq(uam_device *d) { return &from_dev(d)->aux_irq; }
-uam_signal *uam_i8042_reset_line(uam_device *d) { return &from_dev(d)->reset; }
-uam_signal *uam_i8042_a20_line(uam_device *d)   { return &from_dev(d)->a20; }

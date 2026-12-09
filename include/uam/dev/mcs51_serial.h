@@ -27,7 +27,6 @@
 
 /* A serial port in m (NULL with the reason logged). */
 uam_device *uam_mcs51_serial_create(uam_machine *m, const char *name, uam_chardev *cd);
-uam_signal *uam_mcs51_serial_irq(uam_device *dev);
 /* Queue bytes as if received on the line; returns how many fit the FIFO (the rest
  * are dropped). For machine inputs (fuzzing). */
 size_t      uam_mcs51_serial_feed(uam_device *dev, const void *data, size_t len);

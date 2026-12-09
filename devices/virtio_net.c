@@ -508,5 +508,3 @@ uam_device *uam_virtio_net_create(uam_machine *m, const char *name, uam_space *s
     s->link_up = true;
     return &s->dev;
 }
-
-uam_signal *uam_virtio_net_irq_line(uam_device *d) { return &to_vnet(d)->irq; }

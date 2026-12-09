@@ -24,7 +24,6 @@
 uam_device *uam_mc146818_create(uam_machine *m, const char *name, uint64_t epoch);
 uam_device *uam_mc146818_bank0(uam_device *dev);   /* the device itself */
 uam_device *uam_mc146818_bank1(uam_device *dev);
-uam_signal *uam_mc146818_irq_line(uam_device *dev);
 /* CMOS RAM as firmware will find it (the board's memory-size bytes and the
  * like); kept across device resets, as battery-backed RAM is. */
 void        uam_mc146818_nvram_set(uam_device *dev, unsigned index, uint8_t val);

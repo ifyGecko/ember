@@ -26,9 +26,7 @@
 
 uam_device *uam_plic_create(uam_machine *m, const char *name, unsigned n_sources,
                             unsigned n_contexts);
-/* Output line of a context (connect to a hart's external interrupt input). */
-uam_signal *uam_plic_context_line(uam_device *dev, unsigned ctx);
-/* Signal sink for source inputs: uam_signal_connect(&dev_irq, uam_plic_input, plic, src). */
+/* The sink of the inputs "in<src>": for a test that drives a source without a wire. */
 void        uam_plic_input(void *plic, unsigned src, int level);
 
 #endif /* UAM_DEV_PLIC_H */

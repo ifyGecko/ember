@@ -33,9 +33,8 @@
 /* A controller of n_groups groups (1..UAM_AVR32_INTC_MAX_GROUPS) in m; NULL with the reason
  * logged. */
 uam_device *uam_avr32_intc_create(uam_machine *m, const char *name, unsigned n_groups);
-/* The output for interrupt level 0..3 (connect to the processor's INTn input). */
-uam_signal *uam_avr32_intc_level_line(uam_device *dev, unsigned level);
-/* Signal sink for request lines: uam_signal_connect(&irq, uam_avr32_intc_input, intc, g * 32 + l). */
+/* The sink of the inputs "in<n>" (request line l of group g is n = g * 32 + l): for a test
+ * that drives a request without a wire. */
 void        uam_avr32_intc_input(void *intc, unsigned line, int level);
 /* The autovector for level 0..3 (a uam_avr32_autovector_fn, with the device as ctx). */
 uint32_t    uam_avr32_intc_autovector(void *intc, unsigned level);

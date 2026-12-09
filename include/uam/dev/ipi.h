@@ -23,7 +23,5 @@
 
 /* Doorbells for n_cpus processors (1..UAM_IPI_MAX_CPUS) in m; NULL with the reason logged. */
 uam_device *uam_ipi_create(uam_machine *m, const char *name, unsigned n_cpus);
-/* Processor n's line (NULL beyond the last). */
-uam_signal *uam_ipi_line(uam_device *dev, unsigned n);
 
 #endif /* UAM_DEV_IPI_H */

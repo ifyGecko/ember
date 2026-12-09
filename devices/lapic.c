@@ -196,7 +196,7 @@ static void lvt_fire(lapic *a, unsigned idx)
     }
 }
 
-void uam_lapic_lint(void *ctx, unsigned pin, int level)
+static void lint_input(void *ctx, unsigned pin, int level)
 {
     lapic *a = from_dev(ctx);
     if (pin > 1)
@@ -654,17 +654,12 @@ uam_device *uam_lapic_create(uam_machine *m, const char *name, uint64_t bus_hz,
     uam_line_out(&a->dev.brick, "nmi", &a->nmi);
     uam_line_out(&a->dev.brick, "smi", &a->smi);
     uam_line_out(&a->dev.brick, "init", &a->init);
-    uam_line_ins(&a->dev.brick, "lint", uam_lapic_lint, &a->dev, 0, 2);
+    uam_line_ins(&a->dev.brick, "lint", lint_input, &a->dev, 0, 2);
     uam_timer_init(&a->timer, timer_fired, a);
     uam_device_init(&a->x2apic_msrs, &x2apic_msrs_ops, uam_brick_name(&a->dev.brick));
     uam_device_init(&a->deadline_msr, &deadline_ops, uam_brick_name(&a->dev.brick));
     return &a->dev;
 }
-
-uam_signal *uam_lapic_intr_line(uam_device *d) { return &from_dev(d)->intr; }
-uam_signal *uam_lapic_nmi_line(uam_device *d)  { return &from_dev(d)->nmi; }
-uam_signal *uam_lapic_smi_line(uam_device *d)  { return &from_dev(d)->smi; }
-uam_signal *uam_lapic_init_line(uam_device *d) { return &from_dev(d)->init; }
 
 void uam_lapic_set_startup(uam_device *d, void (*fn)(void *ctx, uint8_t vector), void *ctx)
 {

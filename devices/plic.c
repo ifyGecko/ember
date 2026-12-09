@@ -283,9 +283,3 @@ uam_device *uam_plic_create(uam_machine *m, const char *name, unsigned n_sources
     }
     return &p->dev;
 }
-
-uam_signal *uam_plic_context_line(uam_device *d, unsigned ctx)
-{
-    plic *p = to_plic(d);
-    return ctx < p->n_contexts ? &p->out[ctx] : NULL;
-}

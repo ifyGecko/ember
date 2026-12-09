@@ -25,6 +25,5 @@
 uam_device *uam_i8254_create(uam_machine *m, const char *name);
 uam_device *uam_i8254_ports(uam_device *dev);   /* the device itself */
 uam_device *uam_i8254_port61(uam_device *dev);
-uam_signal *uam_i8254_irq_line(uam_device *dev);
 
 #endif /* UAM_DEV_I8254_H */

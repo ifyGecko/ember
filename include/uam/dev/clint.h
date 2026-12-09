@@ -25,10 +25,5 @@
 /* A CLINT for n_harts harts (1..UAM_CLINT_MAX_HARTS) in m, on m's clock; NULL with the
  * reason logged. */
 uam_device *uam_clint_create(uam_machine *m, const char *name, unsigned n_harts);
-/* Hart h's lines (NULL beyond the last); the first two are hart 0's. */
-uam_signal *uam_clint_msip_line(uam_device *dev);
-uam_signal *uam_clint_mtip_line(uam_device *dev);
-uam_signal *uam_clint_hart_msip_line(uam_device *dev, unsigned hart);
-uam_signal *uam_clint_hart_mtip_line(uam_device *dev, unsigned hart);
 
 #endif /* UAM_DEV_CLINT_H */

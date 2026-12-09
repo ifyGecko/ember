@@ -62,7 +62,7 @@ static void service_level(ioapic *io, unsigned pin)
         deliver(io, pin);
 }
 
-void uam_ioapic_input(void *ctx, unsigned pin, int level)
+static void pin_input(void *ctx, unsigned pin, int level)
 {
     ioapic *io = from_dev(ctx);
     if (pin >= UAM_IOAPIC_PINS)
@@ -186,7 +186,7 @@ uam_device *uam_ioapic_create(uam_machine *m, const char *name, uint8_t id)
     if (!io)
         return NULL;
     io->id = id;
-    uam_line_ins(&io->dev.brick, "in", uam_ioapic_input, &io->dev, 0, UAM_IOAPIC_PINS);
+    uam_line_ins(&io->dev.brick, "in", pin_input, &io->dev, 0, UAM_IOAPIC_PINS);
     return &io->dev;
 }
 

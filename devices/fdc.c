@@ -586,7 +586,6 @@ uam_device *uam_fdc_create(uam_machine *m, const char *name, uam_device *dma,
 
 uam_device *uam_fdc_regs(uam_device *d) { return d; }
 uam_device *uam_fdc_dir(uam_device *d)  { return &from_dev(d)->dirv; }
-uam_signal *uam_fdc_irq_line(uam_device *d) { return &from_dev(d)->irq; }
 
 uam_status uam_fdc_insert(uam_device *dv, unsigned drive, uam_blockdev *bd, bool read_only)
 {

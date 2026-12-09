@@ -79,9 +79,3 @@ uam_device *uam_ipi_create(uam_machine *m, const char *name, unsigned n_cpus)
     uam_line_outs(&p->dev.brick, "out", p->line, n_cpus);
     return &p->dev;
 }
-
-uam_signal *uam_ipi_line(uam_device *d, unsigned n)
-{
-    ipi *p = to_ipi(d);
-    return n < p->n ? &p->line[n] : NULL;
-}

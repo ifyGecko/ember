@@ -63,7 +63,5 @@ uam_device *uam_pic32_intc_create(uam_machine *m, const char *name,
                                   const uam_pic32_intc_config *cfg);
 /* Where the request goes (connect to uam_mips_eic_input with the processor). */
 void        uam_pic32_intc_set_eic(uam_device *dev, uam_pic32_intc_eic_fn fn, void *ctx);
-/* Signal sink for source lines: uam_signal_connect(&irq, uam_pic32_intc_input, intc, n). */
-void        uam_pic32_intc_input(void *intc, unsigned irq, int level);
 
 #endif /* UAM_DEV_PIC32_INTC_H */

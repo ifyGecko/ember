@@ -19,6 +19,5 @@
 
 /* A port in m (NULL with the reason logged). */
 uam_device *uam_lpt_create(uam_machine *m, const char *name, uam_chardev *out);
-uam_signal *uam_lpt_irq_line(uam_device *lpt);
 
 #endif /* UAM_DEV_LPT_H */

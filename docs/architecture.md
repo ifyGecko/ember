@@ -108,7 +108,7 @@ alone, and a board-side program that names `m->bus` fails to compile
 | `netdev.h` | Ethernet frames between a device and the host (NICs, switches, radio "air") | core plumbing; backends in `src/host` |
 | `link.h` | Links: timestamped messages (a payload of exact length, a key, flags, a kind; no protocol) between a device model and whatever it is connected to. Ports with a frontend and an unbounded queue; a node per machine with its clock (ticks to the hub's time unit and back), delivery at a message's time as the last thing at its tick, the grant it may run to and the waiting for more (an idle machine's promise to stay quiet), its saved state; the transport interface a hub connection implements; the hub (buses and their media, granting in the loose and exact modes, members, a node of this process attached). Three ways of keeping time, the hub's choice: free (default), loose, exact (see [`link.md`](link.md)) | `src/core/link.c`, `src/core/link_hub.c`; transports to other processes in `src/host` |
 | `world.h` | The world a board fills (`uam_board.build(world, config)`): `uam_world_new`, `uam_world_free` (its machines in the reverse order of creation, each with its bricks, the last placed first), machines created in it by name (`uam_machine_new(w, "main")`, names unique in the world), `uam_world_machine`, `uam_world_nmachines`, `uam_machine_world`, bricks found by path (`uam_world_find`: `machine/brick`, or `brick` in a world of one machine); links between its machines: a machine's link ports (`uam_machine_add_link_port`, its node named after it and held by the world, bound at the rate of the machine's clock), the world's hub (`uam_world_link_hub`), sealing (`uam_world_seal`: the recorded joins carried out, fit, the seal ops, the nodes bound, the first reset; after it nothing is placed and nothing joined (`UAM_ERR_SEALED`, one line), and before it a machine neither resets nor runs; `uam_world_sealed`, `uam_world_require` for a tool's needs; `uam_link_node_bind` for a node of the caller's own), detaching and attaching them around a restore (`uam_world_unlink`, `_relink`), running the machines in turn (`uam_world_run`) | `src/machine/world.c`, `src/machine/world_link.c`, `src/machine/seal.c` |
-| `machine.h` | Composition: a machine's harts, all equal (`uam_machine_add_hart` by name, `uam_machine_add_harts` named `hart<i>`; a hart after sealing or after an instrument is refused; another ISA than the first's is refused at sealing), the joins a device's create function or a board records (wires between line ends, `wire.h`; `uam_connect` for a device's line and `uam_connect_hart` for a hart's, by signal and sink; `uam_device_set_clock`; carried out at sealing), a device's `UAM_ACC_BOARD` bits as a master (`uam_device_set_access_bits`, before sealing), devices created in their machine before sealing (`uam_device_new`, the common part of every device's create function: allocate, name, place; the machine frees the device after its `destroy` op, which frees only what the device allocated itself), what a board sets (`uam_machine_set_board_name`, `_set_reset_pc`, `_set_reset_hook`, `_set_board_data`), the handles (`uam_machine_hart`, `_space`, `_clock`), running it (`uam_machine_run`, `_stop`, `_set_max_time`, `_set_max_stall`), resets (device reset line, board reset hook), board registry, board config (RAM, unknown-MMIO policy, console, options, named images, named network ports, named link ports), extra snapshot state (`uam_machine_add_state`), named inputs a board publishes (`uam_machine_add_input`: a UART FIFO, a DMA buffer), several harts (each with its own translation cache, sharing the clock and, unless set to another space, the address space; a per-processor device tells them apart by the master of the access it serves, `uam_device_access`, and `uam_machine_current_cpu` is for diagnostics) and observers on all of them (`uam_machine_add_pc_hook`, `_add_exc_hook`, `_add_irq_hook`, `_add_cpu_observer`, `_add_pass`, `_set_coverage` with a coverage history per processor, `_get_stats`), ABI handshake | `src/machine`, `boards/*` |
+| `machine.h` | Composition: a machine's harts, all equal (`uam_machine_add_hart` by name, `uam_machine_add_harts` named `hart<i>`; a hart after sealing or after an instrument is refused; another ISA than the first's is refused at sealing), the joins a device's create function or a board records (wires between line ends, `wire.h`; `uam_device_set_clock`; carried out at sealing), the machine's reset inputs as a brick (`uam_machine_resets`: "reset:system" and "reset:cpu", which take any number of wires), a device's `UAM_ACC_BOARD` bits as a master (`uam_device_set_access_bits`, before sealing), devices created in their machine before sealing (`uam_device_new`, the common part of every device's create function: allocate, name, place; the machine frees the device after its `destroy` op, which frees only what the device allocated itself), what a board sets (`uam_machine_set_board_name`, `_set_reset_pc`, `_set_reset_hook`, `_set_board_data`), the handles (`uam_machine_hart`, `_space`, `_clock`), running it (`uam_machine_run`, `_stop`, `_set_max_time`, `_set_max_stall`), resets (device reset line, board reset hook), board registry, board config (RAM, unknown-MMIO policy, console, options, named images, named network ports, named link ports), extra snapshot state (`uam_machine_add_state`), named inputs a board publishes (`uam_machine_add_input`: a UART FIFO, a DMA buffer), several harts (each with its own translation cache, sharing the clock and, unless set to another space, the address space; a per-processor device tells them apart by the master of the access it serves, `uam_device_access`, and `uam_machine_current_cpu` is for diagnostics) and observers on all of them (`uam_machine_add_pc_hook`, `_add_exc_hook`, `_add_irq_hook`, `_add_cpu_observer`, `_add_pass`, `_set_coverage` with a coverage history per processor, `_get_stats`), ABI handshake | `src/machine`, `boards/*` |
 | `snapshot.h` | Machine snapshots: take / restore in memory (incremental against the last baseline), save / load files; each carries its machine's brick list, compared whole on restore (`uam_snapshot_get_info`, `uam_snapshot_brick_at`), and the last refusal's line (`uam_snapshot_error`) | `src/machine` |
 | `cpu.h` | ISA-neutral hart state (including the coverage state `UAM_OP_COV` counts into, and `insn_pc`, the instruction a bus, system register or helper access is made for), the core services ISA modules may call (`uam_cpu_xlate_changed`, the hart's register spaces `uam_cpu_reg_space_read`/`_write`, ...), and observers of system register accesses, interrupt input lines, exceptions taken and interrupt handlers entered (`uam_cpu_observer`, added with `uam_exec_add_cpu_observer`: `--trace sysreg`, `--trace irq`, the `--trace exc` summary) | the core |
 | `loader.h` | ELF / raw images into guest memory, translated through a hart's reset state (a hart not reset yet is refused), and images a machine places after every system reset (`uam_machine_add_image`) | `src/loader` |
@@ -151,7 +151,7 @@ isa/*         → ir, isa.h, state.h      (x86 and PowerPC page-table walks also
                                          pushes; also clock.h for the hart's clock
                                          (cpu->clock): the timers of ARM, AVR32, MIPS,
                                          PowerPC, x86 and Xtensa; signal.h for the CPU
-                                         output lines of MIPS and AVR32; wire.h for the
+                                         output lines of MIPS, ARM and AVR32; wire.h for the
                                          hart's line ends its init publishes)
 exec/*        → ir, isa.h, cpu.h, bus.h, sched.h, state.h, exec.h, pass.h, cov.h, cmp.h,
                 frames.h (it wires passes in and holds the state they report to), brick.h
@@ -456,7 +456,7 @@ devices.
   |---|---|---|
   | RISC-V | `msi`, `mti`, `mei` | |
   | MIPS32 | `hw0` .. `hw5` (Cause.IP2 .. IP7) | `timer`, `swint0`, `swint1` |
-  | ARM | `irq`, `fiq` | |
+  | ARM | `irq`, `fiq` | `cntp`, `cntv` (the generic timers) |
   | x86-64 | `intr`, `nmi`, `smi`, `init`, `a20m` | |
   | PowerPC | `int0` .. `int7`, `sreset`, `mcp`, `cint` | |
   | AVR | `irq1` .. `irq63` (the vector numbers) | |
@@ -468,9 +468,10 @@ devices.
   | Xtensa | `irq0` .. `irq31` (the interrupt numbers) | |
 
   Each input goes into `uam_cpu_irq_sink` with the hart and the ISA's line number, as
-  `uam/isa/*.h` lists them. `uam_connect` and `uam_connect_hart` still join a signal to a
-  sink directly; a device that has not published its ends is joined that way.
-- **Resets**: a device asserts a reset line wired to `uam_machine_reset_sink`; the executor
+  `uam/isa/*.h` lists them. Every device publishes its ends, and the header of each names
+  them: wires are the only way a board joins lines.
+- **Resets**: a device asserts a reset line wired to the machine's `reset:system` (or
+  `reset:cpu`), the inputs of the brick `uam_machine_resets` places; the executor
   resets the machine between instructions and keeps running (RAM preserved, board reset
   hook for re-loading images).
 - **HAL interception**: replace a firmware function with a native handler through a PC hook
@@ -637,8 +638,8 @@ devices.
   AVR32B: RSR/RAR per context and the INT3 shadow), handlers at EVBA plus an offset, for
   interrupts the autovector the board's interrupt controller answers
   (`uam_avr32_set_autovector`); scall/rets/rete/retd, the breakpoint into debug mode, the
-  system registers, CONFIG0/1, COUNT/COMPARE, whose request is an output line of the CPU
-  (`uam_avr32_compare_line`) that the board routes to its interrupt controller; the AVR32A
+  system registers, CONFIG0/1, COUNT/COMPARE, whose request is an output end of the hart
+  (`compare`) that the board wires to its interrupt controller; the AVR32A
   MPU (regions, subregions, access permissions) and the AVR32B segments P0-P4 with an ITLB
   and a DTLB (tlbr/tlbw/tlbs) through `isa->translate`. The interrupt controller
   (`uam/dev/avr32_intc.h`) is a generic one: groups of request lines with a level and an

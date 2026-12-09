@@ -430,8 +430,8 @@ uam_status uam_cpu_reg_space_read(uam_cpu *cpu, unsigned which, uint64_t n, uint
 uam_status uam_cpu_reg_space_write(uam_cpu *cpu, unsigned which, uint64_t n, uint64_t val);
 
 /* Signal sink that forwards an interrupt line into isa->irq_input() of the processor a
- * hart stands for. Connect device lines with:
- *     uam_signal_connect(&sig, uam_cpu_irq_sink, uam_machine_hart(m, i), line); */
+ * hart stands for: the sink of the hart's input ends (uam_cpu_brick), which a board wires
+ * by name ("hart0:mei"); a test or a tool may call it directly. */
 void uam_cpu_irq_sink(void *hart, unsigned line, int level);
 
 /* Set the pc from outside the guest (a rule, a debugger, a hook that emulates code):

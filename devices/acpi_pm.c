@@ -88,7 +88,7 @@ void uam_acpi_pm_event(uam_device *d, uint16_t bits)
     update(p);
 }
 
-void uam_acpi_pm_gpe(void *ctx, unsigned bit, int level)
+static void gpe_input(void *ctx, unsigned bit, int level)
 {
     acpi_pm *p = from_dev(ctx);
     if (bit >= (p->lay.gpe0_len / 2) * 8 || !level)
@@ -250,9 +250,7 @@ uam_device *uam_acpi_pm_create(uam_machine *m, const char *name, const uam_acpi_
         p->hooks = *hooks;
     uam_signal_init(&p->sci);
     uam_line_out(&p->dev.brick, "sci", &p->sci);
-    uam_line_ins(&p->dev.brick, "gpe", uam_acpi_pm_gpe, &p->dev, 0, (p->lay.gpe0_len / 2) * 8);
+    uam_line_ins(&p->dev.brick, "gpe", gpe_input, &p->dev, 0, (p->lay.gpe0_len / 2) * 8);
     uam_timer_init(&p->timer, timer_fired, p);
     return &p->dev;
 }
-
-uam_signal *uam_acpi_pm_sci_line(uam_device *d) { return &from_dev(d)->sci; }

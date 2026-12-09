@@ -836,7 +836,6 @@ uam_device *uam_ide_create(uam_machine *m, const char *name, uint16_t vendor, ui
 uam_device   *uam_ide_cmd(uam_device *d, unsigned ch) { return &from_bm(d)->cmdv[ch & 1].dev; }
 uam_device   *uam_ide_ctl(uam_device *d, unsigned ch) { return &from_bm(d)->ctlv[ch & 1].dev; }
 uam_device   *uam_ide_bm(uam_device *d) { return d; }
-uam_signal   *uam_ide_irq_line(uam_device *d, unsigned ch) { return &from_bm(d)->ch[ch & 1].irq; }
 uam_pci_func *uam_ide_func(uam_device *d) { return &from_bm(d)->fn; }
 
 uam_status uam_ide_attach(uam_device *dv, unsigned channel, unsigned drive, uam_blockdev *bd,

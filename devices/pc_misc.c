@@ -78,9 +78,6 @@ uam_device *uam_pc_sysctl_create(uam_machine *m, const char *name)
     return &s->dev;
 }
 
-uam_signal *uam_pc_sysctl_reset_line(uam_device *d) { return &to_sysctl(d)->reset; }
-uam_signal *uam_pc_sysctl_a20_line(uam_device *d)   { return &to_sysctl(d)->a20; }
-
 /* ---- the A20 gate ---------------------------------------------------------- */
 
 typedef struct a20gate {
@@ -91,7 +88,7 @@ typedef struct a20gate {
 
 static a20gate *to_a20(uam_device *d) { return UAM_CONTAINER_OF(d, a20gate, dev); }
 
-void uam_a20_gate_input(void *ctx, unsigned n, int level)
+static void a20_gate_input(void *ctx, unsigned n, int level)
 {
     a20gate *g = to_a20(ctx);
     if (n >= 8)
@@ -127,11 +124,9 @@ uam_device *uam_a20_gate_create(uam_machine *m, const char *name)
     uam_signal_init(&g->a20m);
     g->a20m.level = 1;   /* no input enables A20 yet */
     uam_line_out(&g->dev.brick, "a20m", &g->a20m);
-    uam_line_ins(&g->dev.brick, "in", uam_a20_gate_input, &g->dev, 0, 8);
+    uam_line_ins(&g->dev.brick, "in", a20_gate_input, &g->dev, 0, 8);
     return &g->dev;
 }
-
-uam_signal *uam_a20_gate_a20m_line(uam_device *d) { return &to_a20(d)->a20m; }
 
 /* ---- POST codes ---------------------------------------------------------- */
 
@@ -441,5 +436,3 @@ uam_device *uam_smi_port_create(uam_machine *m, const char *name)
     uam_line_out(&p->dev.brick, "smi", &p->line);
     return &p->dev;
 }
-
-uam_signal *uam_smi_port_line(uam_device *d) { return &to_smi(d)->line; }

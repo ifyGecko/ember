@@ -385,4 +385,3 @@ uam_device *uam_i8254_create(uam_machine *m, const char *name)
 
 uam_device *uam_i8254_ports(uam_device *d)  { return d; }
 uam_device *uam_i8254_port61(uam_device *d) { return &from_dev(d)->p61; }
-uam_signal *uam_i8254_irq_line(uam_device *d) { return &from_dev(d)->irq; }

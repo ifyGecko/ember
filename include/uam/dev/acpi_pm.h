@@ -59,11 +59,8 @@ typedef struct uam_acpi_pm_hooks {
  * clock's rate (uam_clock_hz); NULL with the reason logged. */
 uam_device *uam_acpi_pm_create(uam_machine *m, const char *name,
                                const uam_acpi_pm_layout *layout, const uam_acpi_pm_hooks *hooks);
-uam_signal *uam_acpi_pm_sci_line(uam_device *dev);
 /* Set PM1 status bits (power button, RTC alarm, wake). */
 void        uam_acpi_pm_event(uam_device *dev, uint16_t pm1_sts);
-/* Set a GPE0 status bit (a general-purpose event; signal sink: input = bit). */
-void        uam_acpi_pm_gpe(void *dev, unsigned bit, int level);
 /* The timer value (for chipset models that mirror it elsewhere). */
 uint32_t    uam_acpi_pm_timer(uam_device *dev);
 

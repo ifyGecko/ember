@@ -277,8 +277,6 @@ uam_device *uam_mcs51_timer_create(uam_machine *m, const char *name)
     return &t->dev;
 }
 
-uam_signal *uam_mcs51_timer_irq(uam_device *d, unsigned k) { return &to_t(d)->irq[k & 3]; }
-
 void uam_mcs51_timer_ack(uam_device *d, unsigned k)
 {
     m51timer *m = to_t(d);

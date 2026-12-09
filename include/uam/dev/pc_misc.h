@@ -6,7 +6,7 @@
  *                          write; bit 1 ("fast A20") drives the A20 line.
  *   uam_a20_gate_create    The A20 gate: enable inputs (port 92's bit 1, the
  *                          keyboard controller's output port bit 1, ...;
- *                          input n through uam_a20_gate_input) and the
+ *                          input n on its end "in<n>") and the
  *                          processor's A20M# output, high (A20 masked) while
  *                          no input enables A20.
  *   uam_postcode_create    POST-code latch (PC: port 0x80): the last byte
@@ -38,12 +38,8 @@
 #include "uam/signal.h"
 
 uam_device *uam_pc_sysctl_create(uam_machine *m, const char *name);
-uam_signal *uam_pc_sysctl_reset_line(uam_device *dev);
-uam_signal *uam_pc_sysctl_a20_line(uam_device *dev);
 
 uam_device *uam_a20_gate_create(uam_machine *m, const char *name);
-void        uam_a20_gate_input(void *gate, unsigned n, int level);   /* signal sink, n < 8 */
-uam_signal *uam_a20_gate_a20m_line(uam_device *dev);
 
 uam_device *uam_postcode_create(uam_machine *m, const char *name);
 uint8_t     uam_postcode_last(uam_device *dev);
@@ -52,7 +48,6 @@ uam_device *uam_debugcon_create(uam_machine *m, const char *name, uam_chardev *o
                                 uint8_t read_val);
 
 uam_device *uam_smi_port_create(uam_machine *m, const char *name);
-uam_signal *uam_smi_port_line(uam_device *dev);
 
 /* Master abort: what a PC returns for an access no device claims. Reads are
  * all ones, writes are dropped. Boards install it as the bus's unmapped device.

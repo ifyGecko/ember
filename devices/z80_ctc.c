@@ -225,8 +225,6 @@ uam_device *uam_z80_ctc_create(uam_machine *m, const char *name)
     return &t->dev;
 }
 
-uam_signal *uam_z80_ctc_irq(uam_device *d) { return &to_ctc(d)->irq; }
-
 bool uam_z80_ctc_pending(uam_device *d) { return requester(to_ctc(d)) >= 0; }
 
 uint8_t uam_z80_ctc_ack(uam_device *d)

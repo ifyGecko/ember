@@ -37,7 +37,6 @@ uam_device *uam_uart16550_create(uam_machine *m, const char *name, uam_chardev *
 /* With a register layout (NULL: the PC's). NULL if reg_shift is above 5. */
 uam_device *uam_uart16550_create_cfg(uam_machine *m, const char *name, uam_chardev *cd,
                                      const uam_uart16550_cfg *cfg);
-uam_signal *uam_uart16550_irq_line(uam_device *dev);
 /* Queue bytes for the guest to receive. Returns how many were accepted. */
 size_t      uam_uart16550_feed(uam_device *dev, const void *data, size_t len);
 

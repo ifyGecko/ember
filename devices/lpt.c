@@ -93,5 +93,3 @@ uam_device *uam_lpt_create(uam_machine *m, const char *name, uam_chardev *out)
     p->out = out;
     return &p->dev;
 }
-
-uam_signal *uam_lpt_irq_line(uam_device *d) { return &from_dev(d)->irq; }

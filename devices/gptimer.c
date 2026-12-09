@@ -161,8 +161,6 @@ uam_device *uam_gptimer_create(uam_machine *m, const char *name)
     return &g->dev;
 }
 
-uam_signal *uam_gptimer_irq(uam_device *d) { return &to_gpt(d)->irq; }
-
 void uam_gptimer_ack(uam_device *d)
 {
     gptimer *g = to_gpt(d);

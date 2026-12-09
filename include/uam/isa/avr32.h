@@ -17,8 +17,9 @@
  * four priority levels) and NMI. Where an interrupt handler starts is EVBA plus
  * an autovector the external interrupt controller supplies; the board installs
  * a function that answers it (uam_avr32_set_autovector). The COUNT/COMPARE
- * timer's request is an output line of the CPU (uam_avr32_compare_line), which
- * the board routes to its interrupt controller, as the architecture does.
+ * timer's request is an output end of the hart, "compare" (uam/wire.h), high until
+ * COMPARE is written, which the board wires to its interrupt controller, as the
+ * architecture does.
  */
 #ifndef UAM_ISA_AVR32_H
 #define UAM_ISA_AVR32_H
@@ -65,9 +66,6 @@ uam_status uam_avr32_configure(uam_hart *hart, const uam_avr32_config *cfg);
  * presents at `level` (0..3), asked when the CPU takes it. */
 typedef uint32_t (*uam_avr32_autovector_fn)(void *ctx, unsigned level);
 void uam_avr32_set_autovector(uam_hart *hart, uam_avr32_autovector_fn fn, void *ctx);
-
-/* The COUNT == COMPARE interrupt request, high until COMPARE is written. */
-uam_signal *uam_avr32_compare_line(uam_hart *hart);
 
 /* Whether isa is the AVR32 module. */
 bool uam_avr32_is(const uam_isa *isa);

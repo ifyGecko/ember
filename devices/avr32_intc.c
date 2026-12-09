@@ -151,8 +151,3 @@ uam_device *uam_avr32_intc_create(uam_machine *m, const char *name, unsigned n_g
     uam_line_ins(&c->dev.brick, "in", uam_avr32_intc_input, &c->dev, 0, 32 * n_groups);
     return &c->dev;
 }
-
-uam_signal *uam_avr32_intc_level_line(uam_device *d, unsigned level)
-{
-    return level < 4 ? &to_intc(d)->out[level] : NULL;
-}

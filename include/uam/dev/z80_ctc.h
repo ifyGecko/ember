@@ -33,7 +33,6 @@
 
 /* A CTC in m, counting on m's clock (NULL with the reason logged). */
 uam_device *uam_z80_ctc_create(uam_machine *m, const char *name);
-uam_signal *uam_z80_ctc_irq(uam_device *dev);
 /* True while the CTC asks for the interrupt (its line is high). */
 bool        uam_z80_ctc_pending(uam_device *dev);
 /* Interrupt acknowledge: the vector of the channel taken, which goes in service. */

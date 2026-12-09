@@ -160,7 +160,7 @@ static void input(gic *g, unsigned c, unsigned id, int level)
 
 void uam_gic_input(void *ctx, unsigned id, int level) { input(from_dist(ctx), 0, id, level); }
 
-void uam_gic_ppi_input(void *ctx, unsigned in, int level)
+static void ppi_input(void *ctx, unsigned in, int level)
 {
     input(from_dist(ctx), in / 32, in % 32, level);
 }
@@ -596,7 +596,7 @@ uam_device *uam_gic_create(uam_machine *m, const char *name, unsigned n_irqs, un
     for (unsigned c = 0; c < n_cpus; c++)
         for (unsigned id = 16; id < 32; id++) {
             snprintf(nm, sizeof(nm), "ppi%u.%u", c, id);
-            uam_line_in(&g->dist.brick, nm, uam_gic_ppi_input, &g->dist, 32 * c + id);
+            uam_line_in(&g->dist.brick, nm, ppi_input, &g->dist, 32 * c + id);
         }
     for (unsigned id = 32; id < n_irqs; id++) {
         snprintf(nm, sizeof(nm), "in%u", id);
@@ -614,10 +614,3 @@ uam_device *uam_gic_create(uam_machine *m, const char *name, unsigned n_irqs, un
 }
 
 uam_device *uam_gic_cpu_iface(uam_device *d) { return from_dist(d)->cpu; }
-uam_signal *uam_gic_irq_line(uam_device *d) { return &from_dist(d)->c[0].irq; }
-
-uam_signal *uam_gic_cpu_irq_line(uam_device *d, unsigned cpu)
-{
-    gic *g = from_dist(d);
-    return cpu < g->ncpu ? &g->c[cpu].irq : NULL;
-}

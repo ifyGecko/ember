@@ -33,7 +33,7 @@
  * the first matching APIC -, NMI, SMI, INIT and startup), I/O APIC
  * messages (uam_apic_bus_deliver as the I/O APIC's target) and MSI writes
  * (uam_apic_bus_msi as the PCI bus's MSI sink). Each local APIC drives its
- * processor's INIT# input (uam_lapic_init_line) and hands startup IPIs to
+ * processor's INIT# input (its end "init") and hands startup IPIs to
  * the callback set with uam_lapic_set_startup. Without a bus, a local APIC
  * takes every message itself (one processor).
  */
@@ -65,10 +65,6 @@ typedef void (*uam_apic_eoi_fn)(void *ctx, uint8_t vector);
  * clock's rate (uam_clock_hz), counting at bus_hz; NULL with the reason logged. */
 uam_device *uam_lapic_create(uam_machine *m, const char *name, uint64_t bus_hz,
                              uint8_t apic_id);
-uam_signal *uam_lapic_intr_line(uam_device *dev);
-uam_signal *uam_lapic_nmi_line(uam_device *dev);
-uam_signal *uam_lapic_smi_line(uam_device *dev);   /* SMI messages */
-uam_signal *uam_lapic_init_line(uam_device *dev);  /* INIT messages (pulsed) */
 /* Startup IPIs (x86: uam_x86_sipi with the processor). */
 void        uam_lapic_set_startup(uam_device *dev, void (*fn)(void *ctx, uint8_t vector),
                                   void *ctx);
@@ -83,8 +79,6 @@ void        uam_lapic_deliver(void *lapic, uint8_t vector, unsigned mode, bool l
  * delivery mode (8-10) and trigger mode (15). Other addresses are ignored.
  * Matches uam_pci_msi_fn. */
 void        uam_lapic_msi(void *lapic, uint64_t addr, uint32_t data);
-/* Signal sinks for the LINT0 (input 0) and LINT1 (input 1) pins. */
-void        uam_lapic_lint(void *lapic, unsigned pin, int level);
 void        uam_lapic_set_eoi_hook(uam_device *dev, uam_apic_eoi_fn fn, void *ctx);
 /* IA32_APIC_BASE changed: the board moves/enables the register page; this
  * tells the APIC whether it is globally enabled. */
@@ -136,7 +130,6 @@ uam_device   *uam_lapic_window_create(uam_machine *m, const char *name,
 /* An I/O APIC in m (NULL with the reason logged). */
 uam_device *uam_ioapic_create(uam_machine *m, const char *name, uint8_t id);
 void        uam_ioapic_set_target(uam_device *dev, uam_apic_msg_fn fn, void *ctx);
-void        uam_ioapic_input(void *ioapic, unsigned pin, int level);   /* signal sink */
 void        uam_ioapic_eoi(void *ioapic, uint8_t vector);              /* uam_apic_eoi_fn */
 
 #endif /* UAM_DEV_APIC_H */

@@ -99,10 +99,9 @@ uam_status uam_mips_configure(uam_hart *hart, const uam_mips_config *cfg);
 void uam_mips_eic_input(void *hart, unsigned ripl, unsigned vector, uint32_t offset,
                         unsigned shadow_set);
 
-/* Requests the processor itself raises, for an external interrupt controller to
- * take as inputs: the Count/Compare timer and the software interrupts Cause.IP0/1.
- * (Without an external controller they are internal and need no wiring.) */
-uam_signal *uam_mips_timer_line(uam_hart *hart);
-uam_signal *uam_mips_swint_line(uam_hart *hart, unsigned n);
+/* The requests the processor itself raises, for an external interrupt controller to take
+ * as inputs, are the hart's output ends (uam/wire.h) "timer" (Count/Compare) and "swint0",
+ * "swint1" (Cause.IP0/1). Without an external controller they are internal and need no
+ * wiring. */
 
 #endif /* UAM_ISA_MIPS32_H */

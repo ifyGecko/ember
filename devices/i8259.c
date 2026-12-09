@@ -84,7 +84,7 @@ static void set_level(chip *c, unsigned n, int level)
     }
 }
 
-void uam_i8259_input(void *ctx, unsigned irq, int level)
+static void pic_input(void *ctx, unsigned irq, int level)
 {
     i8259 *p = from_master(ctx);
     if (irq > 15 || irq == 2)
@@ -322,7 +322,7 @@ uam_device *uam_i8259_create(uam_machine *m, const char *name)
         char nm[8];
         snprintf(nm, sizeof(nm), "in%u", i);
         if (i != 2)
-            uam_line_in(&p->dev.brick, nm, uam_i8259_input, &p->dev, i);
+            uam_line_in(&p->dev.brick, nm, pic_input, &p->dev, i);
     }
     p->c[0].lowest = p->c[1].lowest = 7;
     return &p->dev;
@@ -331,4 +331,3 @@ uam_device *uam_i8259_create(uam_machine *m, const char *name)
 uam_device *uam_i8259_master(uam_device *d) { return d; }
 uam_device *uam_i8259_slave(uam_device *d)  { return &from_master(d)->slave_view; }
 uam_device *uam_i8259_elcr(uam_device *d)   { return &from_master(d)->elcr_view; }
-uam_signal *uam_i8259_intr_line(uam_device *d) { return &from_master(d)->intr; }

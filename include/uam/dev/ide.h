@@ -39,7 +39,6 @@ uam_device   *uam_ide_create(uam_machine *m, const char *name, uint16_t vendor, 
 uam_device   *uam_ide_cmd(uam_device *ide, unsigned channel);
 uam_device   *uam_ide_ctl(uam_device *ide, unsigned channel);
 uam_device   *uam_ide_bm(uam_device *ide);
-uam_signal   *uam_ide_irq_line(uam_device *ide, unsigned channel);
 uam_pci_func *uam_ide_func(uam_device *ide);
 /* Attach a disk (sector size 512) or, with `atapi`, a disc (sector size 2048)
  * as drive `drive` (0 master, 1 slave) of `channel`. Not owned. */

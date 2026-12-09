@@ -26,9 +26,6 @@ uam_device *uam_i8259_create(uam_machine *m, const char *name);
 uam_device *uam_i8259_master(uam_device *dev);   /* the device itself */
 uam_device *uam_i8259_slave(uam_device *dev);
 uam_device *uam_i8259_elcr(uam_device *dev);
-uam_signal *uam_i8259_intr_line(uam_device *dev);
-/* Signal sink for interrupt inputs 0-15. */
-void        uam_i8259_input(void *pic, unsigned irq, int level);
 /* Interrupt acknowledge: the vector of the highest-priority request (spurious
  * IRQ 7 / 15 if it went away), which moves to in-service. */
 int         uam_i8259_inta(uam_device *dev);

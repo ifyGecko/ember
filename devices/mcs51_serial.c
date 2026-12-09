@@ -145,8 +145,6 @@ uam_device *uam_mcs51_serial_create(uam_machine *m, const char *name, uam_charde
     return &s->dev;
 }
 
-uam_signal *uam_mcs51_serial_irq(uam_device *d) { return &to_s(d)->irq; }
-
 size_t uam_mcs51_serial_feed(uam_device *d, const void *data, size_t len)
 {
     m51serial *s = to_s(d);

@@ -34,10 +34,6 @@
 uam_device *uam_i8042_create(uam_machine *m, const char *name);
 uam_device *uam_i8042_data(uam_device *dev);   /* the device itself */
 uam_device *uam_i8042_cmd(uam_device *dev);
-uam_signal *uam_i8042_kbd_irq(uam_device *dev);     /* PC: IRQ 1 */
-uam_signal *uam_i8042_aux_irq(uam_device *dev);     /* PC: IRQ 12 */
-uam_signal *uam_i8042_reset_line(uam_device *dev);  /* pulsed for a system reset */
-uam_signal *uam_i8042_a20_line(uam_device *dev);    /* output port bit 1: A20 gate (high = on) */
 /* Queue keyboard bytes as the keyboard sends them (set-2 scan codes:
  * make codes, 0xF0 break prefixes, 0xE0 extended prefixes). */
 void        uam_i8042_key(uam_device *dev, const uint8_t *codes, size_t n);

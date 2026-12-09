@@ -230,18 +230,3 @@ uam_device *uam_clint_create(uam_machine *m, const char *name, unsigned n_harts)
     }
     return &c->dev;
 }
-
-uam_signal *uam_clint_hart_msip_line(uam_device *d, unsigned hart)
-{
-    clint *c = to_clint(d);
-    return hart < c->n_harts ? &c->hart[hart].msip_line : NULL;
-}
-
-uam_signal *uam_clint_hart_mtip_line(uam_device *d, unsigned hart)
-{
-    clint *c = to_clint(d);
-    return hart < c->n_harts ? &c->hart[hart].mtip_line : NULL;
-}
-
-uam_signal *uam_clint_msip_line(uam_device *d) { return uam_clint_hart_msip_line(d, 0); }
-uam_signal *uam_clint_mtip_line(uam_device *d) { return uam_clint_hart_mtip_line(d, 0); }

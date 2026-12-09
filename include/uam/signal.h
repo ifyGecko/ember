@@ -13,8 +13,8 @@
  * Reconnecting to the same sink, context and input does nothing.
  * uam_signal_disconnect leaves the line with no sink; it keeps its level.
  *
- *     uam_signal_connect(&uart->irq, uam_plic_input, plic, 10);
- *     uam_signal_set(&uart->irq, 1);
+ *     uam_signal_connect(&s->irq, sink, ctx, 10);   (inside a device, or a wire carried out)
+ *     uam_signal_set(&s->irq, 1);
  *
  * Dependencies: none beyond common.h.
  */

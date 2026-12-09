@@ -24,6 +24,5 @@
  * picks 02:75:61:6d:01:00 (locally administered). NULL with the reason logged. */
 uam_device *uam_virtio_net_create(uam_machine *m, const char *name, uam_space *space,
                                   uam_netdev *nd, const uint8_t mac[6]);
-uam_signal *uam_virtio_net_irq_line(uam_device *dev);
 
 #endif /* UAM_DEV_VIRTIO_NET_H */

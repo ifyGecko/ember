@@ -288,8 +288,6 @@ uam_device *uam_uart16550_create_cfg(uam_machine *m, const char *name, uam_chard
     return u ? uart_setup(u, cd, cfg) : NULL;
 }
 
-uam_signal *uam_uart16550_irq_line(uam_device *d) { return &to_uart(d)->irq; }
-
 size_t uam_uart16550_feed(uam_device *d, const void *data, size_t len)
 {
     uart *u = to_uart(d);

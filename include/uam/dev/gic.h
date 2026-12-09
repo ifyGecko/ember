@@ -5,12 +5,12 @@
  *
  * Two register frames, each its own device: the distributor and the CPU
  * interface. Interrupt ids 0-15 are SGIs (raised through GICD_SGIR), 16-31 PPIs
- * and 32 up SPIs, fed through uam_gic_input(). One group (no security
+ * and 32 up SPIs, fed through the inputs (below). One group (no security
  * extensions), priorities in 8 bits with preemption by the full priority value
  * (GICC_BPR is stored but not used). Each CPU has an output line, its IRQ.
  *
  * With several CPUs, ids 0-31 are banked per CPU (enable, pending, active,
- * priority, configuration; their PPIs are fed through uam_gic_ppi_input), the
+ * priority, configuration; each CPU's PPIs have inputs of their own), the
  * CPU interface is banked, and an access goes to the bank of the CPU making it,
  * which the machine names (uam_machine_current_cpu). SGIs remember their
  * senders (GICC_IAR reports the source CPU in bits 10-12; GICD_SGIR's target
@@ -49,13 +49,8 @@ uam_device *uam_gic_create(uam_machine *m, const char *name, unsigned n_irqs, un
 /* The CPU interface frame of a GIC: a device of m called "<name>-cpu", placed right after
  * the GIC (map it as its own region). */
 uam_device *uam_gic_cpu_iface(uam_device *gic);
-/* The IRQ output of CPU 0 / of CPU `cpu` (connect to that CPU's IRQ input). */
-uam_signal *uam_gic_irq_line(uam_device *gic);
-uam_signal *uam_gic_cpu_irq_line(uam_device *gic, unsigned cpu);
-/* Signal sink for interrupt inputs (SPIs, and CPU 0's PPIs, by id):
- * uam_signal_connect(&dev_irq, uam_gic_input, gic, id). */
+/* The sink of the inputs "in<id>" (SPIs, by id), and of CPU 0's PPIs by id: for a test
+ * that drives an interrupt without a wire. */
 void        uam_gic_input(void *gic, unsigned id, int level);
-/* Signal sink for a CPU's PPIs: input = 32 * cpu + id. */
-void        uam_gic_ppi_input(void *gic, unsigned input, int level);
 
 #endif /* UAM_DEV_GIC_H */

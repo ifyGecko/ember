@@ -414,7 +414,6 @@ uam_device *uam_mc146818_create(uam_machine *m, const char *name, uint64_t epoch
 
 uam_device *uam_mc146818_bank0(uam_device *d) { return d; }
 uam_device *uam_mc146818_bank1(uam_device *d) { return &from_dev(d)->bank1; }
-uam_signal *uam_mc146818_irq_line(uam_device *d) { return &from_dev(d)->irq; }
 
 void uam_mc146818_nvram_set(uam_device *d, unsigned index, uint8_t val)
 {
