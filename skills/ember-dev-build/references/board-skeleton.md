@@ -139,7 +139,13 @@ order:
    instructions each (default 4096), deterministically. How the others start is the
    board's to model, as the hardware does it: held in reset or parked in a loop until the
    boot processor releases them (a register of your reset block, an IPI device; a PC's
-   wait for SIPI is in `pc-platform.md`). Hooks for all processors are added after
+   wait for SIPI is in `pc-platform.md`). A processor that starts elsewhere takes
+   `uam_hart_set_reset_pc(h, ADDR)`; its architectural number (what `mhartid`, EBase.CPUNum,
+   MPIDR.Aff0 or PIR reads) is its index unless `uam_hart_set_arch_id(h, ID)` gives another.
+   A SoC of unlike cores (an application core and a DSP or microcontroller beside it) adds
+   each with `uam_machine_add_hart(m, "name", &uam_isa_...)`: they share the bus and take
+   turns the same way, each with its own image (`uam_machine_add_image(m, h, ...)`) and
+   reset pc, and `--gdb PORT` opens a stub per ISA. Hooks for all processors are added after
    `uam_machine_add_harts`, with `uam_machine_add_pc_hook`. `uam_world_new`,
    `uam_machine_new`, `uam_device_new` and `uam_board_register` are macros that pass the
    struct layout the board was compiled with; if libuam was built from other headers, the

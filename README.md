@@ -49,7 +49,8 @@ with block chaining (a block optimizer feeds both). Every reference board but `a
 `avr32-ref`, `pic-ref`, `pic32-ref`, `mcs51-ref`, `6502-ref` and `z80-ref` (the microcontroller
 boards have one processor) takes `-o cpus=N`:
 the processors run interleaved deterministically, so snapshots, coverage, fuzzing and the gdb
-stub (one thread per processor) work on multiprocessor machines too. Machine snapshots (boot
+stub (one thread per processor; a stub per ISA when a board mixes cores of several) work on
+multiprocessor machines too. Machine snapshots (boot
 once, resume in milliseconds), a gdb stub, guarded and watched guest memory (`--guard`,
 `--watch`), an opt-in check for reads of memory nothing wrote (`--fuzz-uninit`), a return guard and call stacks (`--guard-returns`, `--backtrace`), a guarded heap
 a board puts behind a firmware's allocator, bring-up traces that are off until asked for (device accesses, system registers,
@@ -102,7 +103,7 @@ meson test -C build                      # everything: unit tests, RISC-V, MIPS,
                                          # (and site lists, boundary files and the fuzz brain), links
                                          # between emulations and what a message costs
 meson test -C build --suite runner       # one group on its own: unit, firmware, mips, arm, x86, ppc, avr,
-                                         # avr32, pic, mcs51, pic32, 6502, z80, xtensa, example, snapshot, cov,
+                                         # avr32, pic, mcs51, pic32, 6502, z80, xtensa, mixed, example, snapshot, cov,
                                          # fuzz, fuzz-lists, gdb, runner, link, bench, fuzz-throughput,
                                          # link-throughput
 meson test -C build --list               # every test by name; `meson test -C build NAME` runs one
