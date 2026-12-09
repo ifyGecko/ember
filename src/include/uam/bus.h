@@ -49,6 +49,41 @@
 #define UAM_BUS_SUB_SIZE 64u   /* cache of regions smaller than a page (I/O ports, registers) */
 
 struct uam_device;
+struct uam_bus;
+struct uam_region;
+
+/* One region that maps a store, and the bus it is in. */
+typedef struct uam_store_map {
+    struct uam_bus    *bus;
+    struct uam_region *r;
+} uam_store_map;
+
+/*
+ * The backing store of a RAM, ROM or ROMD region and what is kept per page of it. A store
+ * is one however many regions map it (uam_bus_map_shared maps it into a further bus): the
+ * per-page state below is the store's, so a write through any of its regions is seen by
+ * every executor that runs code from it, on its inline path too (the code-line masks an
+ * executor's data TLB points at are these). What is per bus (the generation counters
+ * executors compare, the code-write subscribers) is moved and told on every bus in
+ * `maps`.
+ */
+typedef struct uam_store {
+    uint8_t        *host;
+    uint64_t        size;
+    uint32_t       *page_gen;     /* per-page generation */
+    uint8_t        *code_page;    /* 1 if the page holds translated code */
+    uint64_t       *code_lines;   /* per page, bit n = 64-byte line n does */
+    uint64_t        n_code_pages; /* number of code_page entries set */
+    uint64_t       *dirty;        /* bitmap of pages written since the last
+                                   * uam_bus_dirty_reset (snapshots) */
+    uint64_t       *written;      /* RAM: bitmap of pages written since the machine was
+                                   * built (uam_bus_written_*; NULL until asked for) */
+    uint64_t       *lazy;         /* RAM: pages whose first access fills them
+                                   * (uam_bus_lazy_arm; NULL when none is armed) */
+    struct uam_bus *lazy_bus;     /* the bus that armed them: its fill and observer */
+    uam_store_map  *maps;         /* every region over it, the one it was made for first */
+    uint32_t        n_maps;
+} uam_store;
 
 typedef struct uam_region {
     const char        *name;
@@ -58,11 +93,14 @@ typedef struct uam_region {
     unsigned           endian;       /* MMIO/ROMD: byte-order override, 0 = device's */
     uint8_t           *host;         /* RAM/ROM/ROMD backing store */
     struct uam_device *dev;          /* MMIO/ROMD target */
-    uint32_t          *page_gen;     /* RAM/ROM/ROMD: per-page generation */
-    uint8_t           *code_page;    /* RAM/ROM/ROMD: 1 if the page holds translated code */
-    uint64_t          *code_lines;   /* RAM/ROM/ROMD: per page, bit n = 64-byte line n does */
+    /* RAM/ROM/ROMD: the store, and its per-page state as the access paths read it (the
+     * store's own, mirrored in every region that maps it: kept in step with it). */
+    uam_store         *store;
+    uint32_t          *page_gen;     /* per-page generation */
+    uint8_t           *code_page;    /* 1 if the page holds translated code */
+    uint64_t          *code_lines;   /* per page, bit n = 64-byte line n does */
     uint64_t           n_code_pages; /* number of code_page entries set */
-    uint64_t          *dirty;        /* RAM/ROM/ROMD: bitmap of pages written since the last
+    uint64_t          *dirty;        /* bitmap of pages written since the last
                                       * uam_bus_dirty_reset (snapshots) */
     uint64_t          *written;      /* RAM: bitmap of pages written since the machine was
                                       * built (uam_bus_written_*; NULL until asked for) */
@@ -121,7 +159,17 @@ typedef struct uam_bus {
     uint32_t           code_gen;           /* bumped when the generation of a page holding code,
                                             * or the map, may have changed: while it holds,
                                             * translations need not recheck their pages */
-    uint32_t           gen_seq;            /* source of page generations (unique bus-wide) */
+    uint32_t           gen_seq;            /* source of page generations */
+    uint32_t          *seq;                /* the counter page generations are drawn from:
+                                            * gen_seq, or the one every bus of a machine
+                                            * shares (unique across the buses a store is
+                                            * mapped in) */
+    /* Who makes the access a device is serving when a processor makes it (the access
+     * record, uam_device_access): the processor running now, as a brick, and its state
+     * bits (UAM_ACC_USER, UAM_ACC_SECURE). Asked on the way to a device only; NULL: no
+     * master. */
+    struct uam_brick  *(*master)(void *ctx, unsigned *state);
+    void              *master_ctx;
     bool               track_dirty;        /* uam_bus_page_host withholds clean pages from writers */
     bool               digest_on;          /* fold every device write into dev_digest */
     uint64_t           dev_digest;         /* (uam_bus_set_digest) */
@@ -153,6 +201,16 @@ uam_status uam_bus_map_romd(uam_bus *bus, const char *name, uint64_t base, uint6
 uam_status uam_bus_map_alias(uam_bus *bus, const char *name, uint64_t base, uint64_t size,
                              const uam_region *target, uint64_t offset,
                              const uam_map_attrs *attrs);
+/*
+ * Map the store of RAM or ROM region `from` (of this bus or another) at [base, base+size)
+ * of this bus, under `name`, as a region of from's kind: one store, seen through both.
+ * The whole store, so size is from's. A write through either region is a write to the
+ * other's memory, translated code from it included. UAM_ERR_INVALID: from is not a RAM
+ * or ROM region (an alias, a device, a ROMD), or the size differs (an error line).
+ * *out (optional) receives the region handle.
+ */
+uam_status uam_bus_map_shared(uam_bus *bus, const char *name, uint64_t base, uint64_t size,
+                              uam_region *from, const uam_map_attrs *attrs, uam_region **out);
 void       uam_bus_set_unmapped(uam_bus *bus, struct uam_device *dev);
 /* Subscribe to code-write notifications (see uam_code_write_fn); subscribers are called
  * in the order they subscribed. Every executor subscribes for its translation cache

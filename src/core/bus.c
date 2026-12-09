@@ -13,6 +13,7 @@ void uam_bus_init(uam_bus *bus)
 {
     memset(bus, 0, sizeof(*bus));
     bus->next_watch_id = 1;
+    bus->seq = &bus->gen_seq;
 }
 
 static bool has_backing(const uam_region *r)
@@ -20,18 +21,67 @@ static bool has_backing(const uam_region *r)
     return r->kind == UAM_REGION_RAM || r->kind == UAM_REGION_ROM || r->kind == UAM_REGION_ROMD;
 }
 
+static void store_free(uam_store *s)
+{
+    if (s->host)
+        munmap(s->host, s->size);
+    free(s->page_gen);
+    free(s->code_page);
+    free(s->code_lines);
+    free(s->dirty);
+    free(s->written);
+    free(s->lazy);
+    free(s->maps);
+    free(s);
+}
+
+/* Region r of bus no longer maps its store: the last region to go frees it. */
+static void store_unmap(uam_store *s, const uam_bus *bus, const uam_region *r)
+{
+    for (uint32_t i = 0; i < s->n_maps; i++)
+        if (s->maps[i].r == r) {
+            memmove(&s->maps[i], &s->maps[i + 1], sizeof(*s->maps) * (s->n_maps - i - 1));
+            s->n_maps--;
+            break;
+        }
+    if (s->lazy_bus == bus)
+        s->lazy_bus = NULL;
+    if (!s->n_maps)
+        store_free(s);
+}
+
+/* What changes in a store after it is made (its count of code pages, the written and lazy
+ * bitmaps), into every region that maps it. */
+static void store_sync(const uam_store *s)
+{
+    for (uint32_t i = 0; i < s->n_maps; i++) {
+        uam_region *r = s->maps[i].r;
+        r->n_code_pages = s->n_code_pages;
+        r->written = s->written;
+        r->lazy = s->lazy;
+    }
+}
+
+/* A region over store s, its per-page state the store's. */
+static void region_over(uam_region *r, uam_store *s)
+{
+    r->host = s->host;
+    r->store = s;
+    r->page_gen = s->page_gen;
+    r->code_page = s->code_page;
+    r->code_lines = s->code_lines;
+    r->n_code_pages = s->n_code_pages;
+    r->dirty = s->dirty;
+    r->written = s->written;
+    r->lazy = s->lazy;
+}
+
 void uam_bus_fini(uam_bus *bus)
 {
     for (uint32_t i = 0; i < bus->n_regions; i++) {
         uam_region *r = bus->regions[i];
-        if (r->host)
-            munmap(r->host, r->size);
-        free(r->page_gen);
-        free(r->code_page);
-        free(r->code_lines);
-        free(r->dirty);
-        free(r->written);
-        free(r->lazy);
+        if (r->store)
+            store_unmap(r->store, bus, r);
         free(r);
     }
     free(bus->regions);
@@ -117,47 +167,97 @@ static uam_status add_region(uam_bus *bus, const uam_region *proto, uam_region *
     return UAM_OK;
 }
 
+/* Room in s's maps for one more region. */
+static bool store_room(uam_store *s)
+{
+    uam_store_map *m = realloc(s->maps, sizeof(*m) * (s->n_maps + 1));
+    if (!m)
+        return false;
+    s->maps = m;
+    return true;
+}
+
 static uam_status map_backed(uam_bus *bus, const uam_region *proto, const void *data, size_t len,
                              uam_region **out)
 {
     uam_region r = *proto;
     uint64_t npages = (r.size + UAM_PAGE_SIZE - 1) >> UAM_PAGE_SHIFT;
+    uam_store *s = calloc(1, sizeof(*s));
+    if (!s)
+        return UAM_ERR_NOMEM;
 
     /* Anonymous mapping: zero-filled and populated lazily, so large RAM is cheap. */
     void *host = mmap(NULL, r.size, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE,
                       -1, 0);
-    if (host == MAP_FAILED)
+    if (host == MAP_FAILED) {
+        free(s);
         return UAM_ERR_NOMEM;
-    r.host = host;
-    r.page_gen = calloc(npages, sizeof(uint32_t));
-    r.code_page = calloc(npages, 1);
-    r.code_lines = calloc(npages, sizeof(uint64_t));
-    r.dirty = calloc((npages + 63) / 64, sizeof(uint64_t));
-    if (!r.page_gen || !r.code_page || !r.code_lines || !r.dirty) {
-        munmap(host, r.size);
-        free(r.page_gen);
-        free(r.code_page);
-        free(r.code_lines);
-        free(r.dirty);
+    }
+    s->host = host;
+    s->size = r.size;
+    s->page_gen = calloc(npages, sizeof(uint32_t));
+    s->code_page = calloc(npages, 1);
+    s->code_lines = calloc(npages, sizeof(uint64_t));
+    s->dirty = calloc((npages + 63) / 64, sizeof(uint64_t));
+    if (!s->page_gen || !s->code_page || !s->code_lines || !s->dirty || !store_room(s)) {
+        store_free(s);
         return UAM_ERR_NOMEM;
     }
     if (data && len)
-        memcpy(r.host, data, len < r.size ? len : r.size);
+        memcpy(s->host, data, len < r.size ? len : r.size);
     /* A generation of its own: a page that comes to resolve to another region
      * (a remap) never matches code translated from this one. */
-    uint32_t g = ++bus->gen_seq;
+    uint32_t g = ++*bus->seq;
     for (uint64_t i = 0; i < npages; i++)
-        r.page_gen[i] = g;
+        s->page_gen[i] = g;
+    region_over(&r, s);
 
-    uam_status st = add_region(bus, &r, out);
+    uam_region *nr;
+    uam_status st = add_region(bus, &r, &nr);
     if (st != UAM_OK) {
-        munmap(host, r.size);
-        free(r.page_gen);
-        free(r.code_page);
-        free(r.code_lines);
-        free(r.dirty);
+        store_free(s);
+        return st;
     }
-    return st;
+    s->maps[s->n_maps++] = (uam_store_map){ .bus = bus, .r = nr };
+    if (out)
+        *out = nr;
+    return UAM_OK;
+}
+
+uam_status uam_bus_map_shared(uam_bus *bus, const char *name, uint64_t base, uint64_t size,
+                              uam_region *from, const uam_map_attrs *attrs, uam_region **out)
+{
+    if (!from || (from->kind != UAM_REGION_RAM && from->kind != UAM_REGION_ROM) || !from->store) {
+        uam_log(UAM_LOG_ERROR, "bus", "region %s: shares the store of a RAM or ROM region, and "
+                "%s is not one", name ? name : "?", from && from->name ? from->name : "?");
+        return UAM_ERR_INVALID;
+    }
+    if (size != from->size) {
+        uam_log(UAM_LOG_ERROR, "bus", "region %s: shares all of %s, 0x%llx bytes, not 0x%llx",
+                name ? name : "?", from->name ? from->name : "?",
+                (unsigned long long)from->size, (unsigned long long)size);
+        return UAM_ERR_INVALID;
+    }
+    uam_store *s = from->store;
+    if (!store_room(s))
+        return UAM_ERR_NOMEM;
+    uam_region r = { .name = name, .base = base, .size = size, .kind = from->kind,
+                     .prio = attrs ? attrs->prio : 0, .disabled = attrs && attrs->disabled };
+    region_over(&r, s);
+    uam_region *nr;
+    uam_status st = add_region(bus, &r, &nr);
+    if (st != UAM_OK)
+        return st;
+    /* A write through this bus is seen as the store's other buses see theirs. */
+    for (uint32_t i = 0; i < s->n_maps; i++)
+        if (s->maps[i].bus->track_dirty && !bus->track_dirty) {
+            bus->track_dirty = true;
+            bus->write_gen++;
+        }
+    s->maps[s->n_maps++] = (uam_store_map){ .bus = bus, .r = nr };
+    if (out)
+        *out = nr;
+    return UAM_OK;
 }
 
 uam_status uam_bus_map_ram_ex(uam_bus *bus, const char *name, uint64_t base, uint64_t size,
@@ -631,19 +731,24 @@ static uint64_t line_mask(uint64_t off, uint64_t len)
  * code loses it (new generation, hook) when a written line holds code. */
 static void note_write(uam_bus *bus, uam_region *r, uint64_t off, uint64_t len)
 {
+    uam_store *s = r->store;
     while (len) {
         uint64_t pidx = off >> UAM_PAGE_SHIFT;
         uint64_t room = UAM_PAGE_SIZE - (off & (UAM_PAGE_SIZE - 1));
         uint64_t n = room < len ? room : len;
-        if (!r->code_page[pidx]) {
-            r->page_gen[pidx] = ++bus->gen_seq;
-        } else if (r->code_lines[pidx] & line_mask(off, n)) {
-            r->page_gen[pidx] = ++bus->gen_seq;
-            bus->code_gen++;
-            r->code_page[pidx] = 0;
-            r->code_lines[pidx] = 0;
-            r->n_code_pages--;
-            code_changed(bus, (r->base + off) & UAM_PAGE_MASK);
+        if (!s->code_page[pidx]) {
+            s->page_gen[pidx] = ++*bus->seq;
+        } else if (s->code_lines[pidx] & line_mask(off, n)) {
+            s->page_gen[pidx] = ++*bus->seq;
+            s->code_page[pidx] = 0;
+            s->code_lines[pidx] = 0;
+            s->n_code_pages--;
+            store_sync(s);
+            /* Every bus the store is mapped in: its executors may run that code. */
+            for (uint32_t i = 0; i < s->n_maps; i++) {
+                s->maps[i].bus->code_gen++;
+                code_changed(s->maps[i].bus, (s->maps[i].r->base + off) & UAM_PAGE_MASK);
+            }
         }
         off += n;
         len -= n;
@@ -670,10 +775,11 @@ static void lazy_fill(uam_bus *bus, uam_region *r, uint64_t p, uint64_t acc, boo
 {
     const uint64_t off = p << UAM_PAGE_SHIFT;
     const uint64_t n = r->size - off < UAM_PAGE_SIZE ? r->size - off : UAM_PAGE_SIZE;
-    if (bus->lazy_obs)
-        bus->lazy_obs(bus->lazy_ctx, r, acc, write);
+    const uam_bus *arm = r->store->lazy_bus ? r->store->lazy_bus : bus;   /* who armed it */
+    if (arm->lazy_obs)
+        arm->lazy_obs(arm->lazy_ctx, r, acc, write);
     for (uint64_t i = 0; i < n; i++)
-        r->host[off + i] = bus->lazy_pat[i & 3];
+        r->host[off + i] = arm->lazy_pat[i & 3];
     note_write(bus, r, off, n);
     mark_dirty(r, off, n);   /* the restore takes it back; the wait is over */
 }
@@ -1131,6 +1237,19 @@ void uam_bus_romd_dirty(uam_bus *bus, uam_region *r, uint64_t off, uint64_t len)
 
 /* ---- dirty pages (snapshots) ------------------------------------------- */
 
+/* Every other bus that store s is mapped in tracks writes from here (a write through it to
+ * a clean page takes the slow path, which marks it): it drops its cached write access. */
+static void store_track(const uam_store *s, const uam_bus *bus)
+{
+    for (uint32_t i = 0; i < s->n_maps; i++) {
+        uam_bus *o = s->maps[i].bus;
+        if (o != bus) {
+            o->track_dirty = true;
+            o->write_gen++;
+        }
+    }
+}
+
 void uam_bus_dirty_reset(uam_bus *bus)
 {
     for (uint32_t i = 0; i < bus->n_regions; i++) {
@@ -1138,6 +1257,8 @@ void uam_bus_dirty_reset(uam_bus *bus)
         if (has_backing(r)) {
             uint64_t npages = (r->size + UAM_PAGE_SIZE - 1) >> UAM_PAGE_SHIFT;
             memset(r->dirty, 0, sizeof(uint64_t) * ((npages + 63) / 64));
+            if (r->store->n_maps > 1)
+                store_track(r->store, bus);
         }
     }
     bus->track_dirty = true;
@@ -1179,9 +1300,12 @@ uam_status uam_bus_written_track(uam_bus *bus)
         uam_region *r = bus->regions[i];
         if (!is_ram(r) || r->written)
             continue;
-        r->written = calloc(bitmap_words(r), sizeof(uint64_t));
-        if (!r->written)
+        uam_store *s = r->store;
+        if (!(s->written = calloc(bitmap_words(r), sizeof(uint64_t))))
             return UAM_ERR_NOMEM;
+        store_sync(s);
+        if (s->n_maps > 1)
+            store_track(s, bus);
     }
     if (!bus->track_dirty) {
         bus->track_dirty = true;
@@ -1232,6 +1356,17 @@ void uam_bus_written_mark(uam_bus *bus, uint64_t addr, uint64_t len)
     }
 }
 
+/* The other buses bus's stores are mapped in: what they cached of those pages goes. */
+static void store_flush_others(uam_bus *bus)
+{
+    for (uint32_t i = 0; i < bus->n_regions; i++) {
+        const uam_store *s = bus->regions[i]->store;
+        for (uint32_t k = 0; s && s->n_maps > 1 && k < s->n_maps; k++)
+            if (s->maps[k].bus != bus)
+                tlb_flush(s->maps[k].bus);
+    }
+}
+
 uam_status uam_bus_lazy_arm(uam_bus *bus, const uint8_t pat[4], uam_lazy_fn obs, void *ctx)
 {
     for (uint32_t i = 0; i < bus->n_regions; i++) {
@@ -1239,10 +1374,11 @@ uam_status uam_bus_lazy_arm(uam_bus *bus, const uint8_t pat[4], uam_lazy_fn obs,
         if (!is_ram(r) || !r->written)
             continue;
         if (!r->lazy) {
-            r->lazy = calloc(bitmap_words(r), sizeof(uint64_t));
-            if (!r->lazy)
+            if (!(r->store->lazy = calloc(bitmap_words(r), sizeof(uint64_t))))
                 return UAM_ERR_NOMEM;
+            store_sync(r->store);
         }
+        r->store->lazy_bus = bus;
         const uint64_t pages = (r->size + UAM_PAGE_SIZE - 1) >> UAM_PAGE_SHIFT;
         for (uint64_t w = 0; w < bitmap_words(r); w++) {
             uint64_t bits = ~r->written[w];
@@ -1255,14 +1391,21 @@ uam_status uam_bus_lazy_arm(uam_bus *bus, const uint8_t pat[4], uam_lazy_fn obs,
     bus->lazy_obs = obs;
     bus->lazy_ctx = ctx;
     tlb_flush(bus);   /* nothing cached may let an access to a waiting page by */
+    store_flush_others(bus);
     return UAM_OK;
 }
 
 void uam_bus_lazy_disarm(uam_bus *bus)
 {
+    store_flush_others(bus);
     for (uint32_t i = 0; i < bus->n_regions; i++) {
-        free(bus->regions[i]->lazy);
-        bus->regions[i]->lazy = NULL;
+        uam_store *s = bus->regions[i]->store;
+        if (!s || !s->lazy)
+            continue;
+        free(s->lazy);
+        s->lazy = NULL;
+        s->lazy_bus = NULL;
+        store_sync(s);
     }
     bus->lazy_obs = NULL;
     bus->lazy_ctx = NULL;
@@ -1306,11 +1449,15 @@ void uam_bus_mark_code_range(uam_bus *bus, uint64_t addr, uint64_t len)
         hit h;
         if (resolve(bus, addr, 1, &h) == RES_ONE && has_backing(h.r)) {
             uint64_t p = h.off >> UAM_PAGE_SHIFT;
-            h.r->code_lines[p] |= line_mask(h.off, n);
-            if (!h.r->code_page[p]) {
-                h.r->code_page[p] = 1;
-                h.r->n_code_pages++;
-                bus->direct_gen++;   /* writes to this page must now take the slow path */
+            uam_store *s = h.r->store;
+            s->code_lines[p] |= line_mask(h.off, n);
+            if (!s->code_page[p]) {
+                s->code_page[p] = 1;
+                s->n_code_pages++;
+                store_sync(s);
+                /* Writes to this page must now take the slow path, through every bus. */
+                for (uint32_t i = 0; i < s->n_maps; i++)
+                    s->maps[i].bus->direct_gen++;
             }
         }
         addr += n;
