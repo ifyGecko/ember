@@ -134,7 +134,7 @@ order:
    1), then `uam_machine_set_board_name(m, "...")`, `uam_machine_set_reset_pc(m,
    BOARD_RESET_VEC)`. Processor i is `uam_machine_hart(m, i)` (0 the first); everything per
    processor (the CPU model of step 2, a timer or interrupt line wired to one, a
-   per-processor device: `uam_machine_current_cpu` tells a device who is asking) is done
+   per-processor device: `uam_device_access(dev)->master` tells a device which hart is asking) is done
    for each. The processors share the bus and the clock and take turns, `--quantum N`
    instructions each (default 4096), deterministically. How the others start is the
    board's to model, as the hardware does it: held in reset or parked in a loop until the
