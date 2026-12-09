@@ -16,8 +16,11 @@
  * an ELF entry point with bit 0 set starts the hart in Thumb state.
  *
  * Interrupt input lines are UAM_ARM_IRQ and UAM_ARM_FIQ (the core's nIRQ and
- * nFIQ, active high here). The generic timer is internal to the CPU; a board
- * routes its outputs (usually to GIC PPIs) with uam_arm_set_timer_sink().
+ * nFIQ, active high here), the hart's line ends "irq" and "fiq" (uam/wire.h). The
+ * generic timer is internal to the CPU; its interrupt outputs are the hart's output
+ * ends "cntp" (the physical timer, CNTP_*: usually GIC PPI 30) and "cntv" (the virtual
+ * timer, CNTV_*: usually PPI 27), which a board wires. An output's level is not saved
+ * in snapshots apart from the timer's own state: the receiver saves its input levels.
  *
  * The CPU identity (MIDR and the other identification registers, counter frequency) is a
  * property of the SoC, so the board selects it with uam_arm_configure() after
@@ -53,7 +56,7 @@ enum uam_arm_irq_line {
     UAM_ARM_FIQ = 1,   /* FIQ input (taken when CPSR.F = 0; above IRQ) */
 };
 
-/* Generic timer outputs (uam_arm_set_timer_sink). */
+/* The generic timers (their outputs: the hart's ends "cntp" and "cntv"). */
 enum uam_arm_timer {
     UAM_ARM_TIMER_PHYS = 0,   /* CNTP_*: usually GIC PPI 30 */
     UAM_ARM_TIMER_VIRT = 1,   /* CNTV_*: usually GIC PPI 27 */
@@ -78,11 +81,5 @@ extern const uam_arm_config uam_arm_ref;  /* ARMv7-A reference identity, no FPU 
  * Returns UAM_ERR_INVALID if hart is not an ARM hart or cfg is NULL; UAM_ERR_SEALED once the
  * world is sealed (the model stands). */
 uam_status uam_arm_configure(uam_hart *hart, const uam_arm_config *cfg);
-
-/* Called whenever a generic timer's interrupt output changes level
- * (enum uam_arm_timer). Not saved in snapshots: the receiver saves its own input
- * levels. Pass fn = NULL to disconnect. */
-typedef void (*uam_arm_timer_sink)(void *ctx, unsigned timer, int level);
-uam_status uam_arm_set_timer_sink(uam_hart *hart, uam_arm_timer_sink fn, void *ctx);
 
 #endif /* UAM_ISA_ARM_H */

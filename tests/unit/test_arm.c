@@ -278,7 +278,9 @@ static void test_reset(void)
 
     CHECK(m, "a Z80");
     CHECK(uam_arm_configure(uam_machine_hart(m, 0), &cfg) == UAM_ERR_INVALID, "an ARM model on a Z80");
-    CHECK(uam_arm_set_timer_sink(uam_machine_hart(m, 0), NULL, NULL) == UAM_ERR_INVALID, "no timer sink on a Z80");
+    uam_brick *zh = uam_hart_brick(uam_machine_hart(m, 0));
+    CHECK(uam_brick_nlines(zh) == 2 && strcmp(uam_line_name(uam_brick_line_at(zh, 0)), "cntp")
+          && strcmp(uam_line_name(uam_brick_line_at(zh, 1)), "cntp"), "no timer outputs on a Z80");
     tm_free(m);
 }
 
@@ -873,10 +875,23 @@ static void sink(void *ctx, unsigned timer, int level)
     sink_level[timer & 1] = level;
 }
 
+/* The hart's timer outputs "cntp" and "cntv", connected to `sink` (the machine is sealed:
+ * the test joins the signals itself). */
+static bool timer_sink(uam_machine *m)
+{
+    uam_brick *h = uam_hart_brick(uam_machine_hart(m, 0));
+    uam_line *p = uam_line_of(h, "cntp"), *v = uam_line_of(h, "cntv");
+    if (!p || !v || !uam_line_is_out(p) || !uam_line_is_out(v))
+        return false;
+    uam_signal_connect(p->signal, sink, NULL, UAM_ARM_TIMER_PHYS);
+    uam_signal_connect(v->signal, sink, NULL, UAM_ARM_TIMER_VIRT);
+    return true;
+}
+
 static void test_timer(void)
 {
     uam_machine *m = machine(&uam_isa_arm, false);
-    CHECK(uam_arm_set_timer_sink(uam_machine_hart(m, 0), sink, NULL) == UAM_OK, "sink");
+    CHECK(timer_sink(m), "the timer outputs cntp and cntv");
     sink_calls = 0;
     const uint64_t now = sysr(m, CNTPCT);
     sysw(m, CNTP_CVAL, now + 100);
@@ -907,8 +922,18 @@ static void test_timer(void)
     EQ64(sysr(m, CNTV_TVAL), 0xFFFFFFFDu, "TVAL counts down past it");
     sysw(m, CNTVOFF, 0);
     CHECK(sink_level[UAM_ARM_TIMER_VIRT] == 1, "a smaller offset keeps it firing");
+    uam_snapshot *snap = NULL;
+    CHECK(uam_snapshot_take(m, &snap) == UAM_OK, "snapshot with cntv high");
     uam_machine_reset(m, CODE);
     CHECK(sink_level[UAM_ARM_TIMER_VIRT] == 0, "a reset lowers the output");
+    uam_line *cntv = uam_line_of(uam_hart_brick(uam_machine_hart(m, 0)), "cntv");
+    sink_calls = 0;
+    CHECK(uam_snapshot_restore(m, snap) == UAM_OK && sink_calls == 0 && uam_line_level(cntv) == 1,
+          "restored: cntv is high again, nothing called (the receiver restores its own input)");
+    sysw(m, CNTV_CTL, 0);
+    CHECK(sink_calls == 1 && sink_level[UAM_ARM_TIMER_VIRT] == 0, "and falls when disabled");
+    uam_snapshot_free(snap);
+    uam_machine_reset(m, CODE);
     /* User mode reaches the counters only as CNTKCTL allows */
     uint64_t v;
     to_mode(m, ARM_MODE_USR);
@@ -1066,7 +1091,7 @@ static void test_gdb(void)
 static void test_snapshot(void)
 {
     uam_machine *m = machine(&uam_isa_arm, false);
-    CHECK(uam_arm_set_timer_sink(uam_machine_hart(m, 0), sink, NULL) == UAM_OK, "sink");
+    CHECK(timer_sink(m), "the timer outputs cntp and cntv");
     to_mode(m, ARM_MODE_FIQ | CPSR_I | CPSR_F);
     setr(m, 8, 0xF8);
     setr(m, 13, 0xF13);

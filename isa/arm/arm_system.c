@@ -78,16 +78,6 @@ uam_status uam_arm_configure(uam_hart *hart, const uam_arm_config *cfg)
     return UAM_OK;
 }
 
-uam_status uam_arm_set_timer_sink(uam_hart *hart, uam_arm_timer_sink fn, void *ctx)
-{
-    uam_cpu *cpu = uam_hart_cpu(hart);
-    if (!cpu || !uam_arm_is(cpu->isa) || !cpu->isa_state)
-        return UAM_ERR_INVALID;
-    arm_st(cpu)->sink = fn;
-    arm_st(cpu)->sink_ctx = ctx;
-    return UAM_OK;
-}
-
 /* ------------------------------------------------------------------------ */
 /* Modes and banked registers                                                */
 /* ------------------------------------------------------------------------ */
@@ -226,8 +216,7 @@ static void timer_update(uam_cpu *cpu, unsigned t)
     bool out = st && !(a->s.cnt_ctl[t] & CNT_IMASK);
     if (out != a->s.timer_out[t]) {
         a->s.timer_out[t] = out;
-        if (a->sink)
-            a->sink(a->sink_ctx, t, out);
+        uam_signal_set(&a->timer_line[t], out);
     }
     if (!cpu->clock)
         return;
@@ -932,9 +921,13 @@ static uam_status arm_init(uam_cpu *cpu)
     a->cfg = uam_arm_ref;
     uam_timer_init(&a->timer[0], timer_fire_phys, cpu);
     uam_timer_init(&a->timer[1], timer_fire_virt, cpu);
-    /* The hart's inputs: nIRQ and nFIQ. */
+    /* The hart's inputs: nIRQ and nFIQ; its outputs: the generic timers' interrupts. */
     uam_line_in(uam_cpu_brick(cpu), "irq", uam_cpu_irq_sink, uam_cpu_hart(cpu), UAM_ARM_IRQ);
     uam_line_in(uam_cpu_brick(cpu), "fiq", uam_cpu_irq_sink, uam_cpu_hart(cpu), UAM_ARM_FIQ);
+    for (unsigned t = 0; t < 2; t++)
+        uam_signal_init(&a->timer_line[t]);
+    uam_line_out(uam_cpu_brick(cpu), "cntp", &a->timer_line[UAM_ARM_TIMER_PHYS]);
+    uam_line_out(uam_cpu_brick(cpu), "cntv", &a->timer_line[UAM_ARM_TIMER_VIRT]);
     return UAM_OK;
 }
 
@@ -955,8 +948,7 @@ static void arm_reset(uam_cpu *cpu, uint64_t entry)
         for (unsigned t = 0; t < 2; t++)
             uam_clock_cancel(cpu->clock, &a->timer[t]);
     for (unsigned t = 0; t < 2; t++)
-        if (a->s.timer_out[t] && a->sink)
-            a->sink(a->sink_ctx, t, 0);
+        uam_signal_set(&a->timer_line[t], 0);
     memset(&a->s, 0, sizeof(a->s));
     for (size_t i = 0; i < cpu->regfile_size; i++)
         cpu->regfile[i] = 0;
@@ -1070,6 +1062,7 @@ static void arm_restore(uam_cpu *cpu, uam_state_reader *r)
         s->cnt_ctl[t] = uam_state_get_u32(r);
         s->cnt_cval[t] = uam_state_get_u64(r);
         s->timer_out[t] = uam_state_get_bool(r);
+        a->timer_line[t].level = s->timer_out[t];   /* the receiver restored its own input */
         uam_state_get_timer(r, &a->timer[t]);
     }
     s->cntvoff = uam_state_get_u64(r);

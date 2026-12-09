@@ -22,6 +22,7 @@
  * The board places and records; the caller seals the world, which maps the devices,
  * connects the lines and resets the machine (uam/world.h).
  */
+#include <stdio.h>
 #include <stdlib.h>
 
 #include "uam/boards.h"
@@ -31,6 +32,7 @@
 #include "uam/dev/unknown_mmio.h"
 #include "uam/isa/arm.h"
 #include "uam/machine.h"
+#include "uam/wire.h"
 #include "uam/world.h"
 
 #define ARM_RAM_BASE   UINT64_C(0x00000000)
@@ -40,29 +42,10 @@
 #define ARM_GICD_BASE  UINT64_C(0x1c010000)
 #define ARM_GICC_BASE  UINT64_C(0x1c020000)
 #define ARM_GIC_IRQS   96u
-#define ARM_UART_SPI   32u
+#define ARM_UART_SPI   "gic:in32"
 #define ARM_PPI_PTIMER 30u
 #define ARM_PPI_VTIMER 27u
 #define ARM_MAX_CPUS   8u
-
-/* A processor's generic timer, to its own PPIs. */
-typedef struct timer_route {
-    uam_device *gic;
-    unsigned    cpu;
-} timer_route;
-
-static void timer_to_gic(void *ctx, unsigned timer, int level)
-{
-    const timer_route *r = ctx;
-    uam_gic_ppi_input(r->gic, 32 * r->cpu + (timer == UAM_ARM_TIMER_VIRT ? ARM_PPI_VTIMER
-                                                                          : ARM_PPI_PTIMER), level);
-}
-
-static void free_board(uam_machine *m)
-{
-    free(uam_machine_board_data(m));
-    uam_machine_set_board_data(m, NULL, NULL);
-}
 
 static uam_status arm_ref_build_isa(uam_world *w, const uam_board_config *cfg, const uam_isa *isa)
 {
@@ -81,10 +64,6 @@ static uam_status arm_ref_build_isa(uam_world *w, const uam_board_config *cfg, c
         return st;
     uam_machine_set_board_name(m, board);
     uam_machine_set_reset_pc(m, 0);   /* the reset vector; overridden by the loaded image's entry */
-    timer_route *routes = calloc(ncpu, sizeof(*routes));
-    if (!routes)
-        return UAM_ERR_NOMEM;
-    uam_machine_set_board_data(m, routes, free_board);
 
     uam_space *space = uam_machine_space(m);
     st = uam_space_map_ram(space, "ram", ARM_RAM_BASE, cfg->ram_size ? cfg->ram_size : ARM_RAM_SIZE);
@@ -103,15 +82,22 @@ static uam_status arm_ref_build_isa(uam_world *w, const uam_board_config *cfg, c
                                       &(uam_map_attrs){ .name = "gicd" })) != UAM_OK
         || (st = uam_space_map_device(space, gicc, ARM_GICC_BASE, UAM_GIC_CPU_SIZE,
                                       &(uam_map_attrs){ .name = "gicc" })) != UAM_OK
-        || (st = uam_connect(uart, uam_uart16550_irq_line(uart), uam_gic_input, gic,
-                             ARM_UART_SPI)) != UAM_OK)
+        || (st = uam_wire_named(m, "uart0:irq", ARM_UART_SPI)) != UAM_OK)
         return st;
+    /* CPU i: its IRQ from the GIC, its generic timers to its own PPIs */
+    char out[32], in[32];
     for (unsigned i = 0; i < ncpu; i++) {
-        uam_hart *hart = uam_machine_hart(m, i);
-        routes[i] = (timer_route){ gic, i };
-        if ((st = uam_connect(gic, uam_gic_cpu_irq_line(gic, i), uam_cpu_irq_sink, hart,
-                              UAM_ARM_IRQ)) != UAM_OK
-            || (st = uam_arm_set_timer_sink(hart, timer_to_gic, &routes[i])) != UAM_OK)
+        snprintf(out, sizeof(out), "gic:irq%u", i);
+        snprintf(in, sizeof(in), "hart%u:irq", i);
+        if ((st = uam_wire_named(m, out, in)) != UAM_OK)
+            return st;
+        snprintf(out, sizeof(out), "hart%u:cntp", i);
+        snprintf(in, sizeof(in), "gic:ppi%u.%u", i, ARM_PPI_PTIMER);
+        if ((st = uam_wire_named(m, out, in)) != UAM_OK)
+            return st;
+        snprintf(out, sizeof(out), "hart%u:cntv", i);
+        snprintf(in, sizeof(in), "gic:ppi%u.%u", i, ARM_PPI_VTIMER);
+        if ((st = uam_wire_named(m, out, in)) != UAM_OK)
             return st;
     }
     if ((st = uam_board_add_uart_input(m, "uart0", uart)) != UAM_OK)

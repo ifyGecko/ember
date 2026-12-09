@@ -277,7 +277,7 @@ static void test_hart_ends(void)
         { &uam_isa_rv32,       3, "msi", "mei", NULL },
         { &uam_isa_mips32be,     9, "hw0", "swint1", "timer" },
         { &uam_isa_x86_64,     5, "intr", "a20m", NULL },
-        { &uam_isa_arm,        2, "irq", "fiq", NULL },
+        { &uam_isa_arm,        4, "irq", "cntv", "cntp" },
         { &uam_isa_ppc32,     11, "int0", "cint", NULL },
         { &uam_isa_avr,       63, "irq1", "irq63", NULL },
         { &uam_isa_pic,        2, "periph", "low", NULL },

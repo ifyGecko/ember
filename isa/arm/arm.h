@@ -147,14 +147,13 @@ typedef struct arm_sys {
     uint32_t cnt_ctl[2];                 /* [UAM_ARM_TIMER_PHYS / _VIRT] */
     uint64_t cnt_cval[2];
     uint64_t cntvoff;
-    bool     timer_out[2];               /* last output level reported to the sink */
+    bool     timer_out[2];               /* each timer's output level (timer_line) */
 } arm_sys;
 
 typedef struct arm_state {
     uam_arm_config     cfg;       /* CPU identity, chosen by the board; survives reset */
     uam_timer          timer[2];  /* generic timer deadlines; survive reset */
-    uam_arm_timer_sink sink;      /* timer outputs; survives reset */
-    void              *sink_ctx;
+    uam_signal         timer_line[2]; /* the outputs "cntp", "cntv"; wired at sealing */
     bool               irq_line, fiq_line;
     uint64_t           last_irq;  /* the line irq_take last entered (irq_lines) */
     arm_sys            s;
