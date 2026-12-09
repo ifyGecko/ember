@@ -21,11 +21,12 @@ typedef struct flash {
     uint8_t     mode, pending, status;
     bool        protect;
     uint8_t     query[0x40];
-    bool      (*gate)(void *ctx, uint64_t off);
-    void       *gate_ctx;
+    uam_cfi_flash_port_gate_ref gate;   /* port "write-gate" */
     int         fd;          /* write-through backing file, or -1 */
     uint8_t     manuf, devid; /* read-identifier codes (board-supplied) */
 } flash;
+
+const uam_port_type uam_cfi_flash_port_gate = { .name = "cfi-gate" };
 
 static flash *from_dev(uam_device *d) { return UAM_CONTAINER_OF(d, flash, dev); }
 
@@ -66,7 +67,7 @@ static uam_status flash_read(uam_device *d, uint64_t off, unsigned size, uint64_
 
 static bool may_write(flash *f, uint64_t off)
 {
-    return !f->protect && (!f->gate || f->gate(f->gate_ctx, off));
+    return !f->protect && (!uam_port_joined(&f->gate.ref) || uam_cfi_flash_call_gate(&f->gate, off));
 }
 
 static void write_through(flash *f, uint64_t off, uint64_t len)
@@ -243,6 +244,7 @@ uam_device *uam_cfi_flash_create(uam_machine *m, const char *name, uam_space *sp
     f->block = block_size;
     f->status = SR_READY;
     f->fd = -1;
+    uam_cfi_flash_need_gate(&f->dev.brick, "write-gate", &f->gate, 0);
     build_query(f);
     /* Placed already: a flash that cannot be mapped stays in the machine, unmapped. The
      * array starts erased, with `data` over its first bytes. */
@@ -262,13 +264,6 @@ uam_device *uam_cfi_flash_create(uam_machine *m, const char *name, uam_space *sp
 uam_region *uam_cfi_flash_region(uam_device *d) { return from_dev(d)->region; }
 
 void uam_cfi_flash_set_protected(uam_device *d, bool on) { from_dev(d)->protect = on; }
-
-void uam_cfi_flash_set_write_gate(uam_device *d, bool (*allowed)(void *ctx, uint64_t off), void *ctx)
-{
-    flash *f = from_dev(d);
-    f->gate = allowed;
-    f->gate_ctx = ctx;
-}
 
 uam_status uam_cfi_flash_set_backing_file(uam_device *d, const char *path)
 {

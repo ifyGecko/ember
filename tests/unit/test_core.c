@@ -1020,6 +1020,7 @@ static void test_code_lines(void)
 /* CFI flash: program, erase, the write gate, and write-through to a file. */
 static bool gate_open;
 static bool flash_gate(void *ctx, uint64_t off) { (void)ctx; (void)off; return gate_open; }
+static const uam_cfi_flash_port_gate_ops flash_gate_ops = { .allowed = flash_gate };
 
 static void test_cfi_flash(void)
 {
@@ -1037,6 +1038,10 @@ static void test_cfi_flash(void)
     uam_device *f = uam_cfi_flash_create(dm, "flash", uam_machine_space(dm), base, sizeof(image), 0x1000, image, sizeof(image));
     CHECK(f != NULL, "map flash");
     CHECK(uam_cfi_flash_set_backing_file(f, path) == UAM_OK, "backing file");
+    /* the gate: a brick of the test's offering it, open until the test closes it */
+    gate_open = true;
+    uam_cfi_flash_offer_gate(tm_receiver(dm, "chipset", NULL, NULL, 0), "gate", &flash_gate_ops, NULL);
+    CHECK(uam_port_join_named(dm, "flash:write-gate", "chipset:gate") == UAM_OK, "join the gate");
     tm_sealed(dm);
     EQ64(rd(bus, base + 0x10, 1, UAM_ACC_LE), 0xF7, "array read");
 
@@ -1047,7 +1052,6 @@ static void test_cfi_flash(void)
     EQ64(rd(bus, base + 0x10, 1, UAM_ACC_LE), 0x52, "programming only clears bits");
 
     gate_open = false;
-    uam_cfi_flash_set_write_gate(f, flash_gate, NULL);
     uam_bus_write(bus, base + 0x11, 1, UAM_ACC_LE, 0x40);
     uam_bus_write(bus, base + 0x11, 1, UAM_ACC_LE, 0x00);
     EQ64(rd(bus, base, 1, UAM_ACC_LE), 0x92, "gated program: ready, program error, protected");
