@@ -25,7 +25,7 @@ static void update(soc_intc *c)
     uam_signal_set(&c->out, ((c->level | c->latched) & c->mask) != 0);
 }
 
-void soc_intc_input(void *ctx, unsigned n, int level)
+static void intc_input(void *ctx, unsigned n, int level)
 {
     soc_intc *c = ctx;
     uint32_t bit = UINT32_C(1) << (n & 31);
@@ -102,7 +102,7 @@ uam_device *soc_intc_create(uam_machine *m, const char *name)
     if (!c)
         return NULL;
     uam_signal_init(&c->out);
+    uam_line_out(&c->dev.brick, "out", &c->out);
+    uam_line_ins(&c->dev.brick, "in", intc_input, c, 0, 32);
     return &c->dev;
 }
-
-uam_signal *soc_intc_output(uam_device *d) { return &to_intc(d)->out; }

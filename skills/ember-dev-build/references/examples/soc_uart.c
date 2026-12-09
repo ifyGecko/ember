@@ -191,10 +191,9 @@ uam_device *soc_uart_create(uam_machine *m, const char *name, uam_chardev *cd)
         return NULL;
     s->cd = cd;
     uam_signal_init(&s->irq);
+    uam_line_out(&s->dev.brick, "irq", &s->irq);
     return &s->dev;
 }
-
-uam_signal *soc_uart_irq_line(uam_device *d) { return &to_uart(d)->irq; }
 
 /* Queue bytes as if received on the line: what does not fit the FIFO is dropped, as on a
  * real line. Not needed for bring-up: the ember-fuzz skill publishes it as a fuzz input. */

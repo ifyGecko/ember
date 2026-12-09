@@ -23,6 +23,7 @@
 #include "uam/isa/mips32.h"
 #include "uam/loader.h"
 #include "uam/monitor.h"
+#include "uam/wire.h"
 #include "uam/world.h"
 
 #include "ext_board.h"
@@ -105,8 +106,7 @@ static uam_status build(uam_world *w, const uam_board_config *cfg)
                                    UAM_MONITOR_STOPPED_ONLY | UAM_MONITOR_CHANGES, cmd_ext_id,
                                    uam_brick_device(uam_machine_find(m, "id")));
     if (st != UAM_OK
-        || (st = uam_connect(uart, uam_uart16550_irq_line(uart), uam_cpu_irq_sink,
-                             uam_machine_hart(m, 0), UAM_MIPS_IRQ_HW0)) != UAM_OK)
+        || (st = uam_wire_named(m, "uart0:irq", "hart0:hw0")) != UAM_OK)
         return st;
 
     const char *rom = uam_board_config_image(cfg, "rom");

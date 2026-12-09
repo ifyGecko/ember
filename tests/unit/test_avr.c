@@ -295,8 +295,9 @@ static void test_gptimer(void)
     CHECK(t != NULL, "create");
     CHECK(t && uam_machine_find(m, "timer") == &t->brick, "placed in the machine");
     timer_level = timer_edges = 0;
-    if (t)
-        uam_connect(t, uam_gptimer_irq(t), timer_sink, NULL, 0);
+    uam_brick *rx = tm_receiver(m, "rx", timer_sink, NULL, 1);
+    if (t && rx)
+        uam_wire(uam_line_of(&t->brick, "irq"), uam_line_of(rx, "in0"));
     tm_seal_at(m, 0x400);
     uam_device_ops_of(t)->write(t, 0x8, 4, 100);                       /* LOAD */
     uam_device_ops_of(t)->write(t, 0x0, 4, 0x7);                       /* EN, PERIODIC, IE */

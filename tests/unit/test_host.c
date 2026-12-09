@@ -641,7 +641,7 @@ static void test_virtio_net(void)
     grab peer = { 0 };
     uam_netdev_set_frontend(b, grab_can, grab_rx, NULL, &peer);
     uam_device *d = uam_virtio_net_create(dm, "virtio0", &space, a, NULL);
-    uam_connect(d, uam_virtio_net_irq_line(d), irq_sink, NULL, 0);
+    uam_wire(uam_line_of(&d->brick, "irq"), uam_line_of(tm_receiver(dm, "rx", irq_sink, NULL, 1), "in0"));
     tm_sealed(dm);
     CHECK(reg(d, 0x004) == 2 && reg(d, 0x008) == 1, "version 2, net");
     uint64_t mac = 0;

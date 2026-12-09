@@ -8,7 +8,7 @@ compiled and run against ember by `skills/tests/run-tests.sh` (in the ember repo
 |---|---|
 | `soc_uart.c/.h` | the full device contract: registers, chardev TX/RX, a level IRQ, `write_masked` for byte stores, snapshot `save`/`restore` of a FIFO |
 | `soc_timer.c/.h` | a counter derived from virtual time, a one-shot `uam_timer` for compare-match, saving an armed timer |
-| `soc_intc.c/.h` | an interrupt controller: an input sink function + one output line; saving input levels |
+| `soc_intc.c/.h` | an interrupt controller: published input ends into one sink function + one output end; saving input levels |
 | `soc_reset.c/.h` | a reset/clock block: lock bits, self-clearing bits, non-zero dividers, a chip-reset line |
 | `reg_stride.c/.h` | putting a byte-register device for a word-spaced SoC bus behind an adapter (the stock 16550 has this built in, below); a device reaching another device of its machine |
 | `nor_flash.c/.h` | flash as a ROMD region: XIP reads from the array, commands to the device; the array is memory, so snapshots cover it |
@@ -55,11 +55,11 @@ static void uart_reset(uam_brick *brick, uam_reset_kind kind);
 static void uart_save(uam_brick *brick, uam_state_writer *w);
 
 /* uam_device_new(m, name, sizeof(soc_uart), &soc_uart_ops): allocated, named, placed in m */
+/* Line end (uam/wire.h): output "irq", published at create. */
 uam_device *soc_uart_create(uam_machine *m, const char *name, uam_chardev *cd);
-uam_signal *soc_uart_irq_line(uam_device *dev);                   /* lines for the board */
 ```
 
-The header exports only the create function, the line accessors, input sink functions and a
+The header exports only the create function, the names of its line ends (in a comment) and a
 `SIZE` constant. (The example's `soc_uart_feed` is used by the ember-fuzz skill; ignore it
 during bring-up.) Its create function takes the machine and the name first, allocates its
 own arrays, then calls `uam_device_new`, which allocates the device (zeroed; `uam_device` is
@@ -70,9 +70,11 @@ device. A device with nothing of that kind has no `destroy`. The create function
 allocates and records its parameters: what needs the device's neighbours (its clock, the
 console or network it was given) goes in its `seal` op, which sealing calls once every
 mapping and line is in place, and its power-on state is set by its `reset` op (sealing
-resets the machine; a create function never calls its own reset). The board maps it
-(`uam_space_map_device`) and wires its lines (`uam_connect`); both are recorded and carried
-out at sealing. A device's name is unique in its machine and is `[a-z0-9_.-]+`:
+resets the machine; a create function never calls its own reset). It publishes the lines it drives and takes as named ends at create
+(`uam_line_out(&dev->brick, "irq", &s->irq)` for an output signal, `uam_line_in`/`uam_line_ins`
+for input sinks; `uam/wire.h`), and names them in its header. The board maps it
+(`uam_space_map_device`) and wires its ends by name (`uam_wire_named`); both are recorded and
+carried out at sealing. A device's name is unique in its machine and is `[a-z0-9_.-]+`:
 `uam_device_new` refuses another (NULL, the clash logged), and the processors (`hart0` ..),
 the address space (`bus`) and the clock (`clock`) hold names too. Once placed, a device stays:
 a create function that fails after `uam_device_new` returns NULL and leaves it in the machine,
@@ -154,7 +156,7 @@ Check a device with a split run (`snapshots.md`): the run must be identical
 when cut by `--save-snapshot` / `--load-snapshot` at any point.
 
 ### What a device may use
-Only the device-side interfaces: `uam/common.h access.h device.h signal.h clock.h chardev.h
+Only the device-side interfaces: `uam/common.h access.h device.h signal.h wire.h clock.h chardev.h
 netdev.h link.h blockdev.h state.h space.h`, `uam/machine.h` for its create function
 (`uam_device_new`), `uam_device_clock` (`uam/device.h`) in its seal op, the stock device headers `uam/dev/*.h`, and other
 device headers of the project (`check-layering.sh` enforces this). Everything else comes from
@@ -164,8 +166,8 @@ the board as a parameter:
 |---|---|---|
 | time | its clock (`s->clock = uam_device_clock(&s->dev)` in its `seal` op; NULL before) | `uam_device_now(&s->dev)` while serving an access, `uam_clock_now` in a timer callback or `reset`; `uam_clock_hz`, `uam_timer_init`, `uam_clock_arm/cancel` |
 | snapshot state | the `save`/`restore` ops | `uam_state_put_*` / `uam_state_get_*` (`uam/state.h`) |
-| an interrupt / GPIO / reset output | a `uam_signal` it owns | `uam_signal_set(&s->irq, level)`; the board connects it |
-| an input (interrupt controller, GPIO) | a sink function in its header | `void x_input(void *ctx, unsigned n, int level)` |
+| an interrupt / GPIO / reset output | a `uam_signal` it owns, published as an output end (`uam_line_out`) | `uam_signal_set(&s->irq, level)`; the board wires it |
+| an input (interrupt controller, GPIO) | a static sink function, published as input ends (`uam_line_in`, `uam_line_ins`) | `static void x_input(void *ctx, unsigned n, int level)` |
 | console | `uam_chardev *` | `uam_chardev_write`, `uam_chardev_set_frontend` (in `seal`), `uam_chardev_accept_input` |
 | network | `uam_netdev *` | `uam_netdev_send`, `uam_netdev_set_frontend` (in `seal`), `uam_netdev_accept_input` |
 | another emulation, over any channel | `uam_link_port *` | `uam_link_send`, `uam_link_port_set_frontend` (in `seal`), `uam_link_accept_input` (`links.md`) |
@@ -241,13 +243,16 @@ LED blink), read the **disassembly**.
   in the same instructions. A loop that is too slow is a `ticks_per_count` choice, not a bug.
 
 ## Interrupt controller (cascade) in its own device
-`examples/soc_intc.c`: inputs arrive through a sink function, the output is a `uam_signal`.
+`examples/soc_intc.c`: inputs arrive through a sink function, published as the ends
+"in0" .. "in31"; the output is a `uam_signal`, published as "out".
 
 ```c
-void soc_intc_input(void *ctx, unsigned n, int level);       /* in soc_intc.h */
+/* soc_intc_create: */
+uam_line_out(&c->dev.brick, "out", &c->out);
+uam_line_ins(&c->dev.brick, "in", intc_input, c, 0, 32);   /* in0 .. in31, input n */
 /* board: */
-uam_connect(timer, soc_timer_irq_line(timer), soc_intc_input, intc, 3);
-uam_connect(intc, soc_intc_output(intc), uam_cpu_irq_sink, uam_machine_hart(m, 0), UAM_MIPS_IRQ_HW0);
+uam_wire_named(m, "timer:irq", "intc:in3");
+uam_wire_named(m, "intc:out", "hart0:hw0");
 ```
 
 Sinks are called only when a level changes. `--trace irq` shows every change of a
@@ -255,8 +260,9 @@ processor's interrupt inputs (and, at the stop, whether one is pending and enabl
 interrupt that never arrives is either never raised there (follow the chain back with
 `--trace mmio` on the controller) or masked in the CPU (`--trace sysreg`: the status/mask
 register writes). `--trace exc` ends with the handlers entered and how often, so a working
-chain shows up as a handler count. A line has one sink: an output that must reach
-two places needs a splitter. To find the routing (which CPU line, which status bit, which
+chain shows up as a handler count. An output takes one wire and an input one: an output that
+must reach two places goes through a fan-out (`uam_wire_fanout`), outputs that share an input
+through a wired-OR (`uam_wire_or`). To find the routing (which CPU line, which status bit, which
 vector), look for the RTOS's interrupt table. VxWorks/MIPS keeps an `intPrioTable` of
 `{Cause IP bit, vector-or-demux function, SR mask, flag}`; Linux uses irq-domain setup in
 the SoC IRQ driver. A demux function reads `status & mask`, picks a bit and returns
@@ -266,8 +272,8 @@ the SoC IRQ driver. A demux function reads `status & mask`, picks a bit and retu
 
 ## Reset and clock blocks
 `examples/soc_reset.c`: PLL lock bits read set, "apply" bits self-clear, divider fields reset
-to non-zero, and a chip-reset bit raises a `uam_signal` that the board connects to
-`uam_machine_reset_sink`. The reset happens at the next instruction boundary; the device
+to non-zero, and a chip-reset bit raises a `uam_signal`, its output "reset", that the board wires to
+the machine's `reset:system` (`uam_machine_resets`). The reset happens at the next instruction boundary; the device
 lowers its line again in its own `reset` op. RAM survives, so firmware "magic in memory, then
 reset" tricks work as on hardware.
 

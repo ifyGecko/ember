@@ -185,12 +185,24 @@ static const uam_device_ops wild_ops = {
     .read = probe_read, .write = probe_write,
 };
 
+static void sink(void *ctx, unsigned input, int level);
+
+/* A probe's ends: its output "line" and its inputs "in0" .. "in3" into `sink`. */
 static probe *probe_new(uam_machine *m, const char *name)
 {
     probe *p = uam_device_new(m, name, sizeof(*p), &probe_ops);
-    if (p)
+    if (p) {
         uam_signal_init(&p->line);
+        uam_line_out(&p->dev.brick, "line", &p->line);
+        uam_line_ins(&p->dev.brick, "in", sink, p, 0, 4);
+    }
     return p;
+}
+
+/* The end `name` of probe p. */
+static uam_line *end(probe *p, const char *name)
+{
+    return uam_line_of(&p->dev.brick, name);
 }
 
 /* A line's sink: the level it was given. */
@@ -223,7 +235,6 @@ static uint64_t digest_of(int order)
     if (!m)
         return 0;
     uam_space *as = uam_machine_space(m);
-    uam_hart *h = uam_machine_hart(m, 0);
     CHECK(uam_space_map_ram(as, "ram", RAM, 0x10000) == UAM_OK, "RAM");
     uam_device *clint = uam_clint_create(m, "clint", 1);
     uam_device *plic = uam_plic_create(m, "plic", 8, 2);
@@ -236,15 +247,15 @@ static uint64_t digest_of(int order)
         J(uam_space_map_device(as, clint, CLINT, UAM_CLINT_SIZE, NULL));
         J(uam_space_map_device(as, plic, PLIC, UAM_PLIC_SIZE, NULL));
         J(uam_space_map_device(as, uart, UART, UAM_UART16550_SIZE, NULL));
-        J(uam_connect(clint, uam_clint_hart_msip_line(clint, 0), uam_cpu_irq_sink, h, 3));
-        J(uam_connect(clint, uam_clint_hart_mtip_line(clint, 0), uam_cpu_irq_sink, h, 7));
-        J(uam_connect(plic, uam_plic_context_line(plic, 0), uam_cpu_irq_sink, h, 11));
-        J(uam_connect(uart, uam_uart16550_irq_line(uart), uam_plic_input, plic, 1));
+        J(uam_wire_named(m, "clint:msip0", "hart0:msi"));
+        J(uam_wire_named(m, "clint:mtip0", "hart0:mti"));
+        J(uam_wire_named(m, "plic:ctx0", "hart0:mei"));
+        J(uam_wire_named(m, "uart0:irq", "plic:in1"));
     } else {
-        J(uam_connect(uart, uam_uart16550_irq_line(uart), uam_plic_input, plic, 1));
-        J(uam_connect(plic, uam_plic_context_line(plic, 0), uam_cpu_irq_sink, h, 11));
-        J(uam_connect(clint, uam_clint_hart_mtip_line(clint, 0), uam_cpu_irq_sink, h, 7));
-        J(uam_connect(clint, uam_clint_hart_msip_line(clint, 0), uam_cpu_irq_sink, h, 3));
+        J(uam_wire_named(m, "uart0:irq", "plic:in1"));
+        J(uam_wire_named(m, "plic:ctx0", "hart0:mei"));
+        J(uam_wire_named(m, "clint:mtip0", "hart0:mti"));
+        J(uam_wire_named(m, "clint:msip0", "hart0:msi"));
         J(uam_space_map_device(as, uart, UART, UAM_UART16550_SIZE, NULL));
         J(uam_space_map_device(as, plic, PLIC, UAM_PLIC_SIZE, NULL));
         J(uam_space_map_device(as, clint, CLINT, UAM_CLINT_SIZE, NULL));
@@ -288,8 +299,8 @@ static void test_phases(void)
     uam_machine_set_reset_pc(m, RAM);
     /* A level set before sealing: recorded, not delivered. */
     uam_signal_set(&b->line, 1);
-    CHECK(uam_connect(&b->dev, &b->line, sink, NULL, 2) == UAM_OK, "b's line recorded");
-    CHECK(uam_connect(&a->dev, &a->line, sink, NULL, 1) == UAM_OK, "a's line recorded");
+    CHECK(uam_wire(end(b, "line"), end(a, "in2")) == UAM_OK, "b's line recorded");
+    CHECK(uam_wire(end(a, "line"), end(b, "in1")) == UAM_OK, "a's line recorded");
     CHECK(uam_space_map_device(uam_machine_space(m), &b->dev, 0x1000, 0x100, NULL) == UAM_OK, "b mapped");
     CHECK(sunk[2] == -1 && sunk[1] == -1 && !strstr(events, "sink"), "no level reached a sink before sealing");
     CHECK(!uam_device_clock(&a->dev), "no clock before sealing");
@@ -338,7 +349,7 @@ static void test_fit_rules(void)
     uam_machine *m = tm_new(&uam_isa_rv32);
     probe *a = probe_new(m, "a"), *b = probe_new(m, "b");
     a->refuse = true;
-    CHECK(uam_connect(&a->dev, &a->line, sink, &b->dev, 0) == UAM_OK, "a's line to b");
+    CHECK(uam_wire(end(a, "line"), end(b, "in0")) == UAM_OK, "a's line to b");
     const char *log = seal_refused(uam_machine_world(m), "a fit op");
     CHECK(HAS_LINE(log, "fit:", "main/a (test-probe)", "main/b (test-probe)", "refuses"), "%s", log);
     tm_free(m);
@@ -453,7 +464,7 @@ static void test_refused(void)
     CHECK(uam_machine_add_hart(m, "dsp", &uam_isa_mips32be), "another ISA");
     uam_space *as = uam_machine_space(m);
     uam_signal_set(&a->line, 1);
-    CHECK(uam_connect(&a->dev, &a->line, sink, NULL, 0) == UAM_OK
+    CHECK(uam_wire(end(a, "line"), end(b, "in0")) == UAM_OK
           && uam_space_map_device(as, &a->dev, 0x1000, 0x100, NULL) == UAM_OK
           && uam_space_map_device(as, &b->dev, 0x1000, 0x100, NULL) == UAM_OK, "recorded");
     log_capture();
@@ -516,9 +527,9 @@ static void test_after(void)
     log = log_release();
     refused_after(st, log, "the unmapped device", "unmapped device to a");
     log_capture();
-    st = uam_connect(&a->dev, &a->line, sink, NULL, 0);
+    st = uam_wire(end(a, "line"), end(a, "in0"));
     log = log_release();
-    refused_after(st, log, "a line", "connecting a line of a");
+    refused_after(st, log, "a wire", "wiring main/a:line to main/a:in0");
     log_capture();
     st = uam_device_set_clock(&a->dev, uam_machine_clock(m));
     log = log_release();
@@ -575,6 +586,7 @@ static void test_joins(void)
     probe *a = probe_new(m, "a"), *w = probe_new(m, "w"), *x = probe_new(m, "x");
     probe *r = probe_new(m, "r");
     uam_hart *h = uam_machine_hart(m, 0);
+    probe *l = probe_new(m, "l");
     static const uint8_t prog[4] = { 0x11, 0x22, 0x33, 0x44 };
     CHECK(uam_space_map_device(as, &a->dev, 0x1000, 0x100, NULL) == UAM_OK
           && uam_space_map_device(as, &a->dev, 0x3000, 0x100, &(uam_map_attrs){ .name = "a-hi" }) == UAM_OK
@@ -582,11 +594,9 @@ static void test_joins(void)
           && uam_space_map_device(as, &x->dev, 0x6000, 0x100, NULL) == UAM_OK
           && uam_space_map_romd(as, &r->dev, 0x8000, 0x1000, prog, sizeof(prog),
                                 &(uam_map_attrs){ .name = "rom" }) == UAM_OK, "maps recorded");
-    static uam_signal hl;
-    uam_signal_init(&hl);
-    uam_signal_set(&hl, 1);
+    uam_signal_set(&l->line, 1);
     sunk[2] = -1;
-    CHECK(uam_connect_hart(h, &hl, sink, NULL, 2) == UAM_OK, "a hart's line recorded");
+    CHECK(uam_wire(end(l, "line"), end(x, "in2")) == UAM_OK, "a wire recorded");
     CHECK(!uam_space_region(as, "a") && !uam_space_region(as, "rom") && sunk[2] == -1,
           "nothing joined before sealing");
 
@@ -617,7 +627,7 @@ static void test_joins(void)
     CHECK(rr && uam_region_info_of(rr).kind == UAM_REGION_ROMD && uam_region_info_of(rr).dev == &r->dev
           && !memcmp(uam_space_romd_backing(rr), prog, sizeof(prog)) && uam_space_romd_backing(rr)[4] == 0,
           "the ROM device mapped at sealing with its first contents");
-    CHECK(sunk[2] == 1, "the hart's line joined at sealing with its level");
+    CHECK(sunk[2] == 1, "the wire joined at sealing with its level");
     uint64_t v = 0;
     CHECK(uam_space_read(as, 0x80000000u, 4, 0, &v) == UAM_OK && v == 0xefbeadde,
           "the image placed after sealing's reset (%llx)", (unsigned long long)v);
@@ -647,9 +657,9 @@ static void test_joins(void)
     log = log_release();
     refused_after(st, log, "a ROM device map", "mapping r at 0x9000");
     log_capture();
-    st = uam_connect_hart(h, &hl, sink, NULL, 2);
+    st = uam_wire(end(l, "line"), end(x, "in3"));
     log = log_release();
-    refused_after(st, log, "a hart's line", "hart0");
+    refused_after(st, log, "a wire", "wiring main/l:line to main/x:in3");
     log_capture();
     st = uam_machine_add_image(m, h, "img", 0, &info);
     log = log_release();

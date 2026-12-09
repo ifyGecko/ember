@@ -56,12 +56,11 @@ typedef struct lpc {
     uint16_t     irq_levels;          /* the 8259 inputs we drive */
     uint8_t      rcrb[RCRB_SIZE];
 
+    uam_signal   irq_out[16];         /* "irq<n>": the 8259 inputs the PIRQs are routed to */
+    uam_signal   pirq_out[8];         /* "apic16" .. "apic23": PIRQA-H to the I/O APIC */
+
     void       (*poweroff)(void *ctx);
     void        *poweroff_ctx;
-    void       (*pic)(void *, unsigned, int);
-    void        *pic_ctx;
-    void       (*ioapic)(void *, unsigned, int);
-    void        *ioapic_ctx;
 } lpc;
 
 static lpc *from_dev(uam_device *d)  { return UAM_CONTAINER_OF(d, lpc, dev); }
@@ -205,6 +204,7 @@ static uam_status rcrb_read(uam_device *d, uint64_t off, unsigned size, uint64_t
 }
 
 static void update_pci_pirqs(lpc *l);
+static void pirq_input(void *ctx, unsigned pirq, int level);
 
 static uam_status rcrb_write(uam_device *d, uint64_t off, unsigned size, uint64_t v)
 {
@@ -246,7 +246,7 @@ static void update_pci_pirqs(lpc *l)
     l->pci_pirqs = lv;
     for (unsigned q = 0; q < 8; q++)
         if (changed >> q & 1)
-            ich9_pirq(&l->dev, q, lv >> q & 1);
+            pirq_input(&l->dev, q, lv >> q & 1);
 }
 
 void ich9_pci_intx(void *ctx, unsigned slot, unsigned pin, int level)
@@ -280,22 +280,21 @@ static void update_irqs(lpc *l)
         if (!(r & 0x80))
             lv |= (uint16_t)(1u << (r & 0xF));
     }
-    uint16_t changed = lv ^ l->irq_levels;
     l->irq_levels = lv;
-    for (unsigned irq = 0; irq < 16 && l->pic; irq++)
-        if (changed & (1u << irq))
-            l->pic(l->pic_ctx, irq, (lv >> irq) & 1);
+    for (unsigned irq = 0; irq < 16; irq++)
+        uam_signal_set(&l->irq_out[irq], (lv >> irq) & 1);
 }
 
-void ich9_pirq(void *ctx, unsigned pirq, int level)
+/* PIRQ n (0-7 = A-H) from a PCI line or from the input "pirq<n>": to the I/O APIC pin
+ * 16 + n, then to the 8259 input its routing register names. */
+static void pirq_input(void *ctx, unsigned pirq, int level)
 {
     lpc *l = from_dev(ctx);
     if (pirq > 7)
         return;
     if (level) l->pirq_lines |= (uint8_t)(1u << pirq);
     else       l->pirq_lines &= (uint8_t)~(1u << pirq);
-    if (l->ioapic)
-        l->ioapic(l->ioapic_ctx, 16 + pirq, level);
+    uam_signal_set(&l->pirq_out[pirq], level);
     update_irqs(l);
 }
 
@@ -449,6 +448,11 @@ static void lpc_restore(uam_brick *brick, uam_state_reader *r)
     uam_state_get_bytes(r, l->rcrb, sizeof(l->rcrb));
     uam_state_get_signal(r, &l->smi);
     uam_state_get_signal(r, &l->reset);
+    /* the outputs' levels follow the PIRQs' (their receivers restored their own inputs) */
+    for (unsigned q = 0; q < 8; q++)
+        l->pirq_out[q].level = l->pirq_lines >> q & 1;
+    for (unsigned irq = 0; irq < 16; irq++)
+        l->irq_out[irq].level = l->irq_levels >> irq & 1;
     update_pm_decode(l);
     update_rcba(l);
 }
@@ -492,6 +496,20 @@ uam_device *ich9_lpc_create(uam_machine *m, const char *name, uam_pci_bus *pci, 
     if (!l->acpi)
         return NULL;   /* the LPC stays in m */
     uam_signal_init(&l->reset);
+    uam_line_out(&l->dev.brick, "smi", &l->smi);
+    uam_line_out(&l->dev.brick, "reset", &l->reset);
+    char nm[16];
+    for (unsigned irq = 0; irq < 16; irq++) {
+        uam_signal_init(&l->irq_out[irq]);
+        snprintf(nm, sizeof(nm), "irq%u", irq);
+        uam_line_out(&l->dev.brick, nm, &l->irq_out[irq]);
+    }
+    for (unsigned q = 0; q < 8; q++) {
+        uam_signal_init(&l->pirq_out[q]);
+        snprintf(nm, sizeof(nm), "apic%u", 16 + q);
+        uam_line_out(&l->dev.brick, nm, &l->pirq_out[q]);
+    }
+    uam_line_ins(&l->dev.brick, "pirq", pirq_input, &l->dev, 0, 8);
 
     uam_pci_func *f = &l->fn;
     uam_pci_func_init(f, "lpc", 0x8086, ICH9_LPC_DID, 0x06010002, &lpc_fn_ops, l);
@@ -534,23 +552,10 @@ uam_device *ich9_lpc_create(uam_machine *m, const char *name, uam_pci_bus *pci, 
 
 uam_device *ich9_apm(uam_device *d)       { return &from_dev(d)->apm_view; }
 uam_device *ich9_reset_control(uam_device *d) { return &from_dev(d)->rc_view; }
-uam_signal *ich9_smi_line(uam_device *d)  { return &from_dev(d)->smi; }
-uam_signal *ich9_sci_line(uam_device *d)  { return uam_acpi_pm_sci_line(from_dev(d)->acpi); }
-uam_signal *ich9_reset_line(uam_device *d) { return &from_dev(d)->reset; }
 
 void ich9_set_poweroff(uam_device *d, void (*fn)(void *ctx), void *ctx)
 {
     lpc *l = from_dev(d);
     l->poweroff = fn;
     l->poweroff_ctx = ctx;
-}
-
-void ich9_set_irq_targets(uam_device *d, void (*pic)(void *, unsigned, int), void *pic_ctx,
-                              void (*ioapic)(void *, unsigned, int), void *ioapic_ctx)
-{
-    lpc *l = from_dev(d);
-    l->pic = pic;
-    l->pic_ctx = pic_ctx;
-    l->ioapic = ioapic;
-    l->ioapic_ctx = ioapic_ctx;
 }

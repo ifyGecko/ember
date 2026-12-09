@@ -69,21 +69,21 @@ The defaults come from ember's reference board of each ISA (its file is in the s
 below), which has only what every board of that architecture has; `--model` picks its CPU model. Addresses are
 bus (physical) addresses; RECON's numbers replace them.
 
-| `--isa` (`--model`) | descriptor, CPU model call | memory the scaffold maps | start | interrupt inputs (`uam_cpu_irq_sink`) |
+| `--isa` (`--model`) | descriptor, CPU model call | memory the scaffold maps | start | the hart's interrupt ends (`hart<i>:<end>`, uam/wire.h) |
 |---|---|---|---|---|
-| `mips32be`, `mips32le` | `uam_isa_mips32be`/`le`; `uam_mips_configure` (`uam_mips_ref`) | RAM at 0 (kseg0/kseg1 reach it) | 0xBFC00000 | `UAM_MIPS_IRQ_HW0`..`HW5` = Cause.IP2..IP7; with Config3.VEIC an interrupt controller calls `uam_mips_eic_input` |
-| `rv32` | `uam_isa_rv32` | RAM at 0x80000000 | 0x80000000 | `UAM_RV_IRQ_MSI` 3, `MTI` 7, `MEI` 11 (mip bits) |
-| `arm`, `armeb` | `uam_isa_arm`/`armeb`; `uam_arm_configure` (`uam_arm_ref`) | RAM at 0 | 0 | `UAM_ARM_IRQ`, `UAM_ARM_FIQ`; the generic timer: `uam_arm_set_timer_sink` |
-| `x86_64` | the PC template (`pc-platform.md`) | RAM below the hole and above 4 GiB, flash ending at 4 GiB | 0xFFFFFFF0 | `UAM_X86_IRQ_INTR` (from the local APIC), `NMI`, `SMI`, `INIT`, `A20M` |
-| `ppc` (classic, booke) | `uam_isa_ppc32`; `uam_ppc_configure` (`uam_ppc_ref`, `uam_ppc_booke_ref` + `uam_ppc_set_reset_sink` for the watchdog) | RAM at 0 (64 MiB), boot ROM 0xFFF00000 (1 MiB) | 0xFFF00100; Book E 0xFFFFFFFC | `UAM_PPC_IRQ_INT(0..7)` (wired-OR external pin), `UAM_PPC_IRQ_MCP`, `SRESET`, `CINT` (Book E critical) |
-| `avr` (eplus, e, xm, xt, rc) | `uam_isa_avr`; `uam_avr_configure` (`uam_avr_<m>_ref`) | flash (ROM) at 0; SRAM at `UAM_AVR_DATA_BASE` (0x800000) + its data address; an `io` catch-all over the I/O space; xt/rc: flash also at data 0x4000 | 0 | line n = interrupt vector n; AVRxm/xt levels: `uam_avr_set_irq_level`; flag-clearing acknowledge: `uam_avr_set_irq_ack` |
-| `avr32` (a, b) | `uam_isa_avr32`; `uam_avr32_configure` (`uam_avr32a_ref`, `uam_avr32b_ref`) | A: RAM at 0, code memory 0x80000000; B: code memory at 0, RAM 0x10000000; the stock `uam_avr32_intc` at 0xFFFF0800 | A 0x80000000, B 0xA0000000 | `UAM_AVR32_IRQ_INT0`..`INT3` (from the interrupt controller), `NMI`; COUNT/COMPARE is an output, `uam_avr32_compare_line` |
-| `pic` (pic18, baseline, mid, enhanced) | `uam_isa_pic`; `uam_pic_configure` (`uam_pic18_ref`, `uam_pic_<m>_ref`) + `uam_pic_set_reset_hook` | flash at 0; data RAM at `UAM_PIC_DATA_BASE` (0x800000) mapped under everything (SFRs sit among the general-purpose bytes); PIC18: an `sfr` catch-all over 0xF60-0xFFF | 0; baseline the last word | `UAM_PIC_IRQ_PERIPH`, `UAM_PIC_IRQ_LOW` (PIC18 IPEN); INTCON's own flags: `uam_pic_intcon_set` |
-| `pic32` (mx, mm, mz) | `uam_isa_mips32le`; `uam_mips_configure` (`uam_mips_m16_ref`, `uam_mips_umips_ref`, `uam_mips_mz_ref`) | RAM at 0, program flash 0x1D000000, boot flash 0x1FC00000, an `sfr` catch-all over 0x1F800000-0x1F8FFFFF, the stock `uam_pic32_intc` | 0xBFC00000 | sources of the interrupt controller (`uam_pic32_intc_input`), which drives `uam_mips_eic_input`; the core timer and software interrupts are its sources 0-2 |
-| `mcs51` (8052, 8051, cip51) | `uam_isa_mcs51`; `uam_mcs51_configure` (`uam_mcs51_<m>_ref`) | code (ROM) at 0; XDATA RAM at `UAM_MCS51_XDATA_BASE`; an `sfr` catch-all at `UAM_MCS51_SFR_BASE` (+ page * 0x100) | 0 | line n = source n (vector 0x03 + 8n); `uam_mcs51_set_irq_ack` |
-| `m6502` (nmos, 2a03, 65c02, r65c02) | `uam_isa_m6502`; `uam_m6502_configure` | RAM 0-0x7FFF, ROM 0x8000-0xFFFF | the reset vector at 0xFFFC | lines 0-29 wired-OR into IRQ, `UAM_M6502_LINE_NMI`, `UAM_M6502_LINE_SO`; devices clear their own lines |
-| `z80` (nmos, cmos) | `uam_isa_z80`; `uam_z80_configure` + `uam_z80_set_io_decode` | RAM 0-0xFFFF; an `io` catch-all over the ports at `UAM_Z80_IO_BASE` | 0 | `UAM_Z80_LINE_INT`, `UAM_Z80_LINE_NMI`; IM 0/2 data-bus bytes: `uam_z80_set_inta`; RETI: `uam_z80_set_reti` |
-| `xtensa`, `xtensaeb` (lx6, lx106, lx7) | `uam_isa_xtensa`/`xtensaeb`; `uam_xtensa_configure` (`uam_xtensa_<m>`) + `uam_xtensa_set_prid` | RAM at 0x40000000 (4 MiB; VECBASE resets there) | the model's reset vector (0x40000400; LX106 0x40000080) | line n = interrupt n as the model's table types it (level, edge, NMI); CCOMPARE timers are the core's |
+| `mips32be`, `mips32le` | `uam_isa_mips32be`/`le`; `uam_mips_configure` (`uam_mips_ref`) | RAM at 0 (kseg0/kseg1 reach it) | 0xBFC00000 | inputs `hw0`..`hw5` = Cause.IP2..IP7; outputs `timer`, `swint0`, `swint1` (for an external controller); with Config3.VEIC an interrupt controller calls `uam_mips_eic_input` |
+| `rv32` | `uam_isa_rv32` | RAM at 0x80000000 | 0x80000000 | inputs `msi`, `mti`, `mei` (mip bits 3, 7, 11) |
+| `arm`, `armeb` | `uam_isa_arm`/`armeb`; `uam_arm_configure` (`uam_arm_ref`) | RAM at 0 | 0 | inputs `irq`, `fiq`; the generic timer's outputs `cntp`, `cntv` |
+| `x86_64` | the PC template (`pc-platform.md`) | RAM below the hole and above 4 GiB, flash ending at 4 GiB | 0xFFFFFFF0 | inputs `intr` (from the local APIC), `nmi`, `smi`, `init`, `a20m` |
+| `ppc` (classic, booke) | `uam_isa_ppc32`; `uam_ppc_configure` (`uam_ppc_ref`, `uam_ppc_booke_ref` + `uam_ppc_set_reset_sink` for the watchdog) | RAM at 0 (64 MiB), boot ROM 0xFFF00000 (1 MiB) | 0xFFF00100; Book E 0xFFFFFFFC | inputs `int0`..`int7` (wired-OR external pin), `mcp`, `sreset`, `cint` (Book E critical) |
+| `avr` (eplus, e, xm, xt, rc) | `uam_isa_avr`; `uam_avr_configure` (`uam_avr_<m>_ref`) | flash (ROM) at 0; SRAM at `UAM_AVR_DATA_BASE` (0x800000) + its data address; an `io` catch-all over the I/O space; xt/rc: flash also at data 0x4000 | 0 | input `irq<n>` = interrupt vector n; AVRxm/xt levels: `uam_avr_set_irq_level`; flag-clearing acknowledge: `uam_avr_set_irq_ack` |
+| `avr32` (a, b) | `uam_isa_avr32`; `uam_avr32_configure` (`uam_avr32a_ref`, `uam_avr32b_ref`) | A: RAM at 0, code memory 0x80000000; B: code memory at 0, RAM 0x10000000; the stock `uam_avr32_intc` at 0xFFFF0800 | A 0x80000000, B 0xA0000000 | inputs `int0`..`int3` (from the interrupt controller), `nmi`; COUNT/COMPARE is the output `compare` |
+| `pic` (pic18, baseline, mid, enhanced) | `uam_isa_pic`; `uam_pic_configure` (`uam_pic18_ref`, `uam_pic_<m>_ref`) + `uam_pic_set_reset_hook` | flash at 0; data RAM at `UAM_PIC_DATA_BASE` (0x800000) mapped under everything (SFRs sit among the general-purpose bytes); PIC18: an `sfr` catch-all over 0xF60-0xFFF | 0; baseline the last word | inputs `periph`, `low` (PIC18 IPEN); INTCON's own flags: `uam_pic_intcon_set` |
+| `pic32` (mx, mm, mz) | `uam_isa_mips32le`; `uam_mips_configure` (`uam_mips_m16_ref`, `uam_mips_umips_ref`, `uam_mips_mz_ref`) | RAM at 0, program flash 0x1D000000, boot flash 0x1FC00000, an `sfr` catch-all over 0x1F800000-0x1F8FFFFF, the stock `uam_pic32_intc` | 0xBFC00000 | the interrupt controller's inputs `intc:in<n>` (source n), which drives `uam_mips_eic_input`; the core timer and software interrupts (`timer`, `swint0`, `swint1`) are its sources 0-2 |
+| `mcs51` (8052, 8051, cip51) | `uam_isa_mcs51`; `uam_mcs51_configure` (`uam_mcs51_<m>_ref`) | code (ROM) at 0; XDATA RAM at `UAM_MCS51_XDATA_BASE`; an `sfr` catch-all at `UAM_MCS51_SFR_BASE` (+ page * 0x100) | 0 | input `irq<n>` = source n (vector 0x03 + 8n); `uam_mcs51_set_irq_ack` |
+| `m6502` (nmos, 2a03, 65c02, r65c02) | `uam_isa_m6502`; `uam_m6502_configure` | RAM 0-0x7FFF, ROM 0x8000-0xFFFF | the reset vector at 0xFFFC | inputs `irq0`..`irq29` wired-OR into IRQ, `nmi`, `so`; devices clear their own lines |
+| `z80` (nmos, cmos) | `uam_isa_z80`; `uam_z80_configure` + `uam_z80_set_io_decode` | RAM 0-0xFFFF; an `io` catch-all over the ports at `UAM_Z80_IO_BASE` | 0 | inputs `int`, `nmi`; IM 0/2 data-bus bytes: `uam_z80_set_inta`; RETI: `uam_z80_set_reti` |
+| `xtensa`, `xtensaeb` (lx6, lx106, lx7) | `uam_isa_xtensa`/`xtensaeb`; `uam_xtensa_configure` (`uam_xtensa_<m>`) + `uam_xtensa_set_prid` | RAM at 0x40000000 (4 MiB; VECBASE resets there) | the model's reset vector (0x40000400; LX106 0x40000080) | input `irq<n>` = interrupt n as the model's table types it (level, edge, NMI); CCOMPARE timers are the core's |
 
 Where each `--isa` lives in ember, and the name RECON.md gives the architecture
 (ember-dev-recon's `--arch` and its "Architecture" line), which is not always the `--isa`:
@@ -180,8 +180,8 @@ order:
    win where they overlap; the window keeps logging the gaps.
 6. Devices, each created in m (so it is reset, saved and destroyed with the machine) and
    mapped with one `attach(m, dev, base, size)` (`uam_space_map_device(space, dev, base,
-   size, attrs)`: the region takes the device's name), and their lines (`uam_connect`).
-   Mappings and lines are joins: `build` records them and sealing carries them out (see
+   size, attrs)`: the region takes the device's name), and their line ends wired by name
+   (`uam_wire_named(m, "uart0:irq", "hart0:hw0")`). Mappings and wires are joins: `build` records them and sealing carries them out (see
    "Sealing" below). AVR32 and PIC32 boards start with the architecture's stock interrupt
    controller already wired.
 7. The unknown-MMIO fallback for addresses no region covers (`--unknown-mmio zero|echo`;
@@ -203,10 +203,10 @@ order:
 `build` places bricks and records what joins them; it runs nothing. After `build()` returns,
 the runner (not the board) attaches every `--mmio-rule` to the space, then seals the world
 (`uam_world_seal`, `uam/world.h`): the recorded mappings are added, the unmapped fallback set,
-the lines connected (each sink gets its line's level then), each device's `seal` op runs (a
+the wires carried out (each input gets its output's level then), each device's `seal` op runs (a
 device takes its clock and attaches to its console there), and the machine is reset at its
 reset pc, the first reset it sees. With `--load-snapshot` the snapshot is restored over the
-sealed machine. After sealing, a mapping or a line (`uam_space_map_device`, `uam_connect`,
+sealed machine. After sealing, a mapping or a wire (`uam_space_map_device`, `uam_wire`,
 `uam_space_set_unmapped`) and a CPU model setter fail with `UAM_ERR_SEALED`; enabling, moving
 and disabling regions (`uam_space_region_enable/_move`), hooks and resets work as before. A
 region handle of a device mapping exists from sealing on: look it up
@@ -273,24 +273,29 @@ A guest **write** to a plain ROM region is a bus fault (MIPS DBE). If the firmwa
 commands, the region must be ROMD.
 
 ## Interrupt lines
-The board connects every device output with `uam_connect(dev, line, sink, ctx, input)`
-(`dev`: the device whose line it is; recorded, connected at sealing, check the status). A
-line of a processor itself (the AVR32 COUNT/COMPARE request, the PIC32 core timer and
-software interrupts) is recorded the same way with `uam_connect_hart(hart, line, sink, ctx,
-input)`. Inside a device, between the device and its own parts, `uam_signal_connect` stays:
+Every device publishes the lines it drives and takes as named ends (`uam/wire.h`: an output
+is a `uam_signal` the device drives, published with `uam_line_out`; an input is a sink,
+published with `uam_line_in`/`uam_line_ins`), and so does every processor (its hart brick,
+`hart0`, `hart1`, ...). The board wires an output to an input by their paths
+`"brick:end"`: `uam_wire_named(m, "timer:irq", "intc:in3")`, or `uam_wire(out, in)` with
+`uam_line_of(brick, "end")` (recorded, carried out at sealing, check the status). Inside a
+device, between the device and its own parts, `uam_signal_connect` stays:
 
-| target | sink | input numbers |
+| target | input end | numbers |
 |---|---|---|
-| a CPU | `uam_cpu_irq_sink`, ctx `uam_machine_hart(m, 0)` (or `uam_machine_hart(m, i)`) | the ISA's inputs (table at the top; MIPS IP7 is shared with the CP0 timer, which needs no wiring without an external controller) |
-| an interrupt controller | its input function (`soc_intc_input`, `uam_plic_input`, `uam_avr32_intc_input`, `uam_pic32_intc_input`) | its source numbers |
-| a chip reset | `uam_machine_reset_sink`, ctx `m` | `UAM_RESET_SYSTEM` or `UAM_RESET_CPU` |
+| a CPU | `hart<i>:<end>` | the ISA's inputs (table at the top; MIPS IP7 is shared with the CP0 timer, which needs no wiring without an external controller) |
+| an interrupt controller | its inputs (`intc:in<n>` of `soc_intc`, `uam_avr32_intc` and `uam_pic32_intc`, `plic:in<n>`) | its source numbers |
+| a chip reset | the machine's `reset:system` or `reset:cpu` (`uam_machine_resets(m)` places them, once) | |
 
 Take the routing from RECON (the RTOS interrupt table: which Cause.IP / mip bit, which
-controller bit). A line can have only one sink; an output that fans out needs a tiny splitter
-device.
+controller bit). An output takes one wire and an input one: where outputs share an input, put
+a wired-OR in front of it (`uam_wire_or(m, "name")`: wire each output to `name:in`, and
+`name:out` to the input); where one output feeds several inputs, a fan-out
+(`uam_wire_fanout(m, "name")`: `name:in`, and a wire from `name:out` to each input, in the
+order they are reached). The wire bricks hold no state.
 
 ## The reset hook
-A device that resets the chip raises a line wired to `uam_machine_reset_sink`. Between two
+A device that resets the chip raises a line wired to the machine's `reset:system`. Between two
 instructions the machine then calls the board's reset hook, if it set one
 (`uam_machine_set_reset_hook`), resets every device (their `reset` op), restarts the hart
 at the reset pc (`uam_machine_reset_pc`) and places the images added with

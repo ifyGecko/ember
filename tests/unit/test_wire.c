@@ -321,9 +321,9 @@ static void test_hart_ends(void)
     m = tm_new(&uam_isa_mips32be);
     h = uam_hart_brick(uam_machine_hart(m, 0));
     CHECK(uam_line_of(h, "hw5")->input == UAM_MIPS_IRQ_HW5
-          && uam_line_of(h, "timer")->signal == uam_mips_timer_line(uam_machine_hart(m, 0))
-          && uam_line_of(h, "swint1")->signal == uam_mips_swint_line(uam_machine_hart(m, 0), 1),
-          "mips hw5 is IP7; timer and swint1 are the module's lines");
+          && uam_line_is_out(uam_line_of(h, "timer")) && uam_line_is_out(uam_line_of(h, "swint1"))
+          && !uam_line_of(h, "swint2"),
+          "mips hw5 is IP7; timer, swint0 and swint1 are the module's outputs");
     tm_free(m);
     m = tm_new(&uam_isa_avr);
     h = uam_hart_brick(uam_machine_hart(m, 0));
@@ -430,23 +430,6 @@ static void test_refusals(void)
     d = dst_new(m2, "d");
     uam_wire(end(a, "irq"), end(d, "in0"));
     refused(m, "two machines", "main/a:irq and other/d:in0", "", "a wire joins two ends of one machine");
-
-    /* The same output joined by uam_connect too. */
-    m = machine();
-    a = src_new(m, "a");
-    d = dst_new(m, "d");
-    uam_wire(end(a, "irq"), end(d, "in0"));
-    uam_connect(&a->dev, &a->irq, dst_sink, d, 3);
-    refused(m, "wire and connect", "main/a:irq and main/d:in0", "", "also joined by uam_connect");
-
-    /* An input reached by uam_connect and by a wire. */
-    m = machine();
-    a = src_new(m, "a");
-    d = dst_new(m, "d");
-    uam_wire(end(a, "irq"), end(d, "in0"));
-    uam_connect(&a->dev, &a->o[0], dst_sink, d, 0);
-    refused(m, "input wired and connected", "main/a:irq and main/d:in0", "",
-            "the input is wired, and also joined by uam_connect from main/a");
 }
 
 /* ---- the wire bricks ------------------------------------------------------------------- */

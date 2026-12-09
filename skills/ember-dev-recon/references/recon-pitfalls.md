@@ -15,7 +15,7 @@ chip-reset tricks.
   in the board (fetchable), not as a device-only MMIO window.
 - Look for **self-reset tricks**: a magic value written to some memory, followed by a
   chip-reset bit and a spin loop. The memory must survive the reset, and the reset bit must
-  actually reset the chip (a reset line to `uam_machine_reset_sink`).
+  actually reset the chip (a reset line wired to the machine's `reset:system`).
 
 ## 2. Not every non-RAM page is a peripheral
 A kseg1 page that is only stored to and loaded from, with magic values or counters and no

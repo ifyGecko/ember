@@ -96,7 +96,6 @@ uam_device *soc_reset_create(uam_machine *m, const char *name)
     if (!r)
         return NULL;
     uam_signal_init(&r->reset);
+    uam_line_out(&r->dev.brick, "reset", &r->reset);
     return &r->dev;
 }
-
-uam_signal *soc_reset_line(uam_device *d) { return &to_rst(d)->reset; }

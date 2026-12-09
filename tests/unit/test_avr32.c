@@ -274,7 +274,7 @@ static void test_models(void)
     if (!m)
         exit(1);
     CHECK(uam_avr32_configure(uam_machine_hart(m, 0), &uam_avr32a_ref) == UAM_ERR_INVALID, "an AVR32 model on a Z80");
-    CHECK(uam_avr32_compare_line(uam_machine_hart(m, 0)) == NULL, "a Z80 has no COMPARE line");
+    CHECK(tm_out(uam_hart_brick(uam_machine_hart(m, 0)), "compare") == NULL, "a Z80 has no COMPARE line");
     uam_avr32_set_autovector(uam_machine_hart(m, 0), autovector, NULL);   /* ignored, no crash */
     tm_free(m);
 
@@ -594,7 +594,7 @@ static void test_sleep(const uam_avr32_config *cfg, bool jit)
 static void test_timer(void)
 {
     uam_machine *m = machine(&uam_avr32a_ref, false);
-    const uam_signal *cl = uam_avr32_compare_line(uam_machine_hart(m, 0));
+    const uam_signal *cl = tm_out(uam_hart_brick(uam_machine_hart(m, 0)), "compare");
     CHECK(cl && !cl->level, "the COMPARE request: low");
     tick(m, 100);
     EQ64(sysr(m, A_COUNT), 100, "COUNT counts virtual time");
@@ -966,9 +966,9 @@ static void test_snapshot(const uam_avr32_config *cfg)
     sysw(m, A_SR, MODE(M_APP));
     EQ64(r(m, 13), USTACK, "SP_APP");
     tick(m, 399);
-    CHECK(!uam_avr32_compare_line(uam_machine_hart(m, 0))->level, "COMPARE not yet");
+    CHECK(!tm_out(uam_hart_brick(uam_machine_hart(m, 0)), "compare")->level, "COMPARE not yet");
     tick(m, 1);
-    CHECK(uam_avr32_compare_line(uam_machine_hart(m, 0))->level, "the COMPARE match restored");
+    CHECK(tm_out(uam_hart_brick(uam_machine_hart(m, 0)), "compare")->level, "the COMPARE match restored");
 
     uam_machine *o = machine(B ? &uam_avr32a_ref : &uam_avr32b_ref, false);
     CHECK(!s || uam_snapshot_restore(o, s) != UAM_OK, "the other microarchitecture refuses it");

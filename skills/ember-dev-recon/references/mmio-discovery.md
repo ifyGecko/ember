@@ -70,7 +70,7 @@ PIC32 image, which the raw scan does not decode).
   addresses (virtual = physical until the MMU is on; then read the translation tables the code
   builds); look for `MOVW/MOVT` pairs or literal-pool `LDR rX, =0x4xxxxxxx`. `mmio_scan.py`
   does not decode ARM: `FindMmio.java` and the Ghidra MCP tools. Ember ships a GICv2
-  (`uam/dev/gic.h`); the generic timer is inside the CPU (`uam_arm_set_timer_sink`).
+  (`uam/dev/gic.h`); the generic timer is inside the CPU (the hart's outputs `cntp`, `cntv`).
 - **x86** (PC): most devices are I/O ports, PCI functions and MSRs, not MMIO pages:
   `FindX86Io.java` and `uefi-recon.md`. Fixed MMIO sits mostly in 0xFEC00000-0xFEDFFFFF
   (plus the local APIC at 0xFEE00000) and in the windows the firmware programs into BARs.

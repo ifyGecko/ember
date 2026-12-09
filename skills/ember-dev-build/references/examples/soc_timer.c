@@ -158,7 +158,6 @@ uam_device *soc_timer_create(uam_machine *m, const char *name, uint64_t ticks_pe
     t->ticks_per_count = ticks_per_count ? ticks_per_count : 1;
     uam_signal_init(&t->irq);
     uam_timer_init(&t->match, match_fired, t);
+    uam_line_out(&t->dev.brick, "irq", &t->irq);
     return &t->dev;
 }
-
-uam_signal *soc_timer_irq_line(uam_device *d) { return &to_timer(d)->irq; }

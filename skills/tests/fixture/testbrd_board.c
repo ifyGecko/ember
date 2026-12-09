@@ -10,6 +10,7 @@
 #include "uam/dev/unknown_mmio.h"
 #include "uam/loader.h"
 #include "uam/machine.h"
+#include "uam/wire.h"
 #include "uam/world.h"
 
 #include "uam/dev/test_finisher.h"
@@ -187,13 +188,14 @@ static uam_status build(uam_world *w, const uam_board_config *cfg)
     if (!fl)
         return UAM_ERR_INVALID;
     nor_flash_set_mirror(fl, 0x1f010000);
-    if ((st = uam_connect(timer, soc_timer_irq_line(timer), soc_intc_input, intc, 3)) != UAM_OK)
+    if ((st = uam_wire_named(m, "timer:irq", "intc:in3")) != UAM_OK)
         return st;
     if (!uam_board_config_option(cfg, "noirq")       /* -o noirq=1: the deadlock test */
-        && (st = uam_connect(intc, soc_intc_output(intc), uam_cpu_irq_sink, uam_machine_hart(m, 0),
-                             UAM_MIPS_IRQ_HW0)) != UAM_OK)
+        && (st = uam_wire_named(m, "intc:out", "hart0:hw0")) != UAM_OK)
         return st;
-    if ((st = uam_connect(rst, soc_reset_line(rst), uam_machine_reset_sink, m, UAM_RESET_SYSTEM)) != UAM_OK)
+    if (!uam_machine_resets(m))   /* the machine's reset inputs "reset:system", "reset:cpu" */
+        return UAM_ERR_INVALID;
+    if ((st = uam_wire_named(m, "rst:reset", "reset:system")) != UAM_OK)
         return st;
 
     /* Addresses no window covers: fault (default, like a bus error) or log (--unknown-mmio). */

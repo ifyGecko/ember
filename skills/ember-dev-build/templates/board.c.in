@@ -16,6 +16,7 @@
 #include "uam/dev/unknown_mmio.h"
 #include "uam/loader.h"
 #include "uam/machine.h"
+#include "uam/wire.h"
 #include "uam/world.h"
 
 #include "@CNAME@_board.h"

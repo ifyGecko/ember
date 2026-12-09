@@ -618,8 +618,8 @@ static uam_device *add_clint(uam_machine *m, unsigned harts)
     CHECK(d != NULL, "CLINT");
     CHECK(uam_space_map_device(uam_machine_space(m), d, CLINT, UAM_CLINT_SIZE, NULL) == UAM_OK,
           "map CLINT");
-    uam_connect(d, uam_clint_msip_line(d), uam_cpu_irq_sink, uam_machine_hart(m, 0), MSI);
-    uam_connect(d, uam_clint_mtip_line(d), uam_cpu_irq_sink, uam_machine_hart(m, 0), MTI);
+    CHECK(uam_wire_named(m, "clint:msip0", "hart0:msi") == UAM_OK
+          && uam_wire_named(m, "clint:mtip0", "hart0:mti") == UAM_OK, "wire the CLINT");
     CHECK(tm_seal(m), "seal");   /* the CLINT's seal op: its clock */
     machine_ready(m);
     return d;
@@ -694,9 +694,9 @@ static void test_clint(void)
     CHECK(uam_clint_create(m, "x", 0) == NULL, "a CLINT needs a hart");
     CHECK(uam_clint_create(m, "clint", 1) == NULL, "a second brick called clint is refused");
     tm_seal_at(m, 0);
-    uam_signal *msip0 = uam_clint_hart_msip_line(d, 0), *msip1 = uam_clint_hart_msip_line(d, 1);
-    uam_signal *mtip0 = uam_clint_hart_mtip_line(d, 0), *mtip1 = uam_clint_hart_mtip_line(d, 1);
-    CHECK(msip1 && mtip1 && !uam_clint_hart_msip_line(d, 2), "two harts' lines");
+    uam_signal *msip0 = tm_out(&d->brick, "msip0"), *msip1 = tm_out(&d->brick, "msip1");
+    uam_signal *mtip0 = tm_out(&d->brick, "mtip0"), *mtip1 = tm_out(&d->brick, "mtip1");
+    CHECK(msip0 && mtip0 && msip1 && mtip1 && !tm_out(&d->brick, "msip2"), "two harts' lines");
     EQ64(dev_rd(d, 0x4000, 4) & dev_rd(d, 0x400C, 4), 0xFFFFFFFFu, "mtimecmp all ones after reset");
     dev_wr(d, 4, 4, 0xFF);
     CHECK(dev_rd(d, 4, 4) == 1 && msip1->level && !msip0->level, "hart 1's msip: bit 0, its line only");
@@ -740,8 +740,8 @@ static void test_plic(void)
     uam_device *p = uam_plic_create(m, "plic", 40, 2);
     CHECK(p != NULL, "create the device");
     tm_seal_at(m, 0);
-    uam_signal *c0 = uam_plic_context_line(p, 0), *c1 = uam_plic_context_line(p, 1);
-    CHECK(c0 && c1 && !uam_plic_context_line(p, 2), "two contexts");
+    uam_signal *c0 = tm_out(&p->brick, "ctx0"), *c1 = tm_out(&p->brick, "ctx1");
+    CHECK(c0 && c1 && !tm_out(&p->brick, "ctx2"), "two contexts");
     dev_wr(p, 0, 4, 7);
     EQ64(dev_rd(p, 0, 4), 0, "source 0 has no priority");
     dev_wr(p, 4 * 5, 4, 0xFF);

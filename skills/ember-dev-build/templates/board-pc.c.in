@@ -27,7 +27,8 @@
  * Interrupts: ISA IRQs go to the 8259 and to the I/O APIC (IRQ 0 on pin 2); the 8259 feeds
  * the bootstrap processor's LINT0; each local APIC drives its processor. PCI INTx: the
  * standard swizzle onto I/O APIC pins 16-19 until the chipset's PIRQ router replaces it;
- * MSI writes are interrupt messages on the APIC bus.
+ * MSI writes are interrupt messages on the APIC bus. The board draws these with wire bricks
+ * (uam/wire.h; "interrupt wiring" below).
  * Virtual time: one tick (instruction) is one nanosecond (BOARD_TICK_HZ, the clock's rate).
  *
  * Options:
@@ -74,6 +75,7 @@
 #include "uam/isa/x86.h"
 #include "uam/loader.h"
 #include "uam/machine.h"
+#include "uam/wire.h"
 #include "uam/world.h"
 
 #include "@CNAME@_board.h"
@@ -125,9 +127,6 @@ static const struct board_reg {
     { NULL, 0 },
 };
 
-/* ISA interrupt: to the 8259 and to the I/O APIC. */
-typedef struct isa_irq { uam_device *pic, *ioapic; } isa_irq;
-
 typedef struct board board;
 /* A processor's side of the board: the platform hooks' context, and the register view its
  * IA32_APIC_BASE writes reach (mapped in its "msr" space). */
@@ -147,7 +146,6 @@ struct board {
     char         lapic_name[BOARD_MAX_CPUS][12];
     uam_region  *lapic_region;   /* the register page's region ("lapic"), looked up when
                                   * first moved */
-    isa_irq      isa;
     char        *os_path;
 };
 
@@ -232,35 +230,91 @@ static void board_smm_changed(void *ctx, bool in_smm)
 
 static int pic_inta(void *ctx) { return uam_i8259_inta(ctx); }
 
-static void isa_sink(void *ctx, unsigned irq, int level)
+/* ---- interrupt wiring (uam/wire.h) -------------------------------------------- *
+ *
+ * The board draws its glue with wire bricks: a wired-OR "irq<n>" in front of each 8259
+ * input n and "gsi<n>" in front of each I/O APIC pin n, where the ISA devices, the HPET,
+ * the PCI lines and the chipset's PIRQ routing meet; a fan-out "isa<n>" per ISA IRQ n
+ * (to "irq<n>" and to the pin's "gsi", IRQ 0 on pin 2); a wired-OR "smi<i>" in front of
+ * processor i's SMI# (its local APIC's SMI messages and the chipset's SMI#, which comes
+ * through the wired-OR "chipset-smi" and the fan-out "smi-all"); a fan-out "a20m" from
+ * the A20 gate to every processor; and the machine's resets (uam_machine_resets). A
+ * chipset device wires its outputs into these: "irq<n>:in", "gsi<n>:in",
+ * "chipset-smi:in", "reset:system". */
+
+/* A wire between the ends at two paths, each written from a format and a number (a path
+ * with no number in it is a format with no conversion). */
+static uam_status wire(uam_machine *m, const char *out, unsigned o, const char *in, unsigned i)
 {
-    isa_irq *w = ctx;
-    uam_i8259_input(w->pic, irq, level);
-    uam_ioapic_input(w->ioapic, irq == 0 ? 2 : irq, level);
+    char a[48], c[48];
+    snprintf(a, sizeof(a), out, o);
+    snprintf(c, sizeof(c), in, i);
+    return uam_wire_named(m, a, c);
 }
 
-/* PCI INTx of bus-0 slot S, pin P: the standard swizzle onto I/O APIC pins 16-19. A chipset
- * with PIRQ routing registers replaces this with its own router (uam_pci_set_intx_router). */
-static void pci_intx(void *ctx, unsigned slot, unsigned pin, int level)
+/* A wire brick the board places (NULL: its placing failed, logged). */
+static uam_status placed(const uam_brick *w)
 {
-    uam_ioapic_input(ctx, 16 + ((slot + pin) & 3), level);
+    return w ? UAM_OK : UAM_ERR_INVALID;
 }
 
-/* A20M# and the chipset's SMI# reach every processor. */
-static void a20m_all(void *ctx, unsigned input, int level)
+/* A wire brick named from a format and a number. */
+static uam_status place(uam_machine *m, bool or, const char *fmt, unsigned n)
 {
-    (void)input;
-    board *b = ctx;
-    for (unsigned i = 0; i < b->ncpu; i++)
-        uam_cpu_irq_sink(uam_machine_hart(b->m, i), UAM_X86_IRQ_A20M, level);
+    char name[24];
+    snprintf(name, sizeof(name), fmt, n);
+    return placed(or ? uam_wire_or(m, name) : uam_wire_fanout(m, name));
 }
 
-static void smi_all(void *ctx, unsigned input, int level)
+/* The ORs in front of the interrupt controllers' inputs and the processors' SMI#, the
+ * chipset's SMI# to every processor, the resets. */
+static uam_status wire_glue(uam_machine *m, unsigned ncpu)
 {
-    (void)input;
-    board *b = ctx;
-    for (unsigned i = 0; i < b->ncpu; i++)
-        uam_cpu_irq_sink(uam_machine_hart(b->m, i), UAM_X86_IRQ_SMI, level);
+    uam_status st;
+    for (unsigned n = 0; n < 16; n++)
+        if (n != 2 && ((st = place(m, true, "irq%u", n)) != UAM_OK
+                       || (st = wire(m, "irq%u:out", n, "pic:in%u", n)) != UAM_OK))
+            return st;
+    for (unsigned p = 0; p < UAM_IOAPIC_PINS; p++)
+        if ((st = place(m, true, "gsi%u", p)) != UAM_OK
+            || (st = wire(m, "gsi%u:out", p, "ioapic:in%u", p)) != UAM_OK)
+            return st;
+    if ((st = placed(uam_wire_or(m, "chipset-smi"))) != UAM_OK
+        || (st = placed(uam_wire_fanout(m, "smi-all"))) != UAM_OK
+        || (st = uam_wire_named(m, "chipset-smi:out", "smi-all:in")) != UAM_OK)
+        return st;
+    for (unsigned i = 0; i < ncpu; i++)
+        if ((st = place(m, true, "smi%u", i)) != UAM_OK
+            || (st = wire(m, "smi%u:out", i, "hart%u:smi", i)) != UAM_OK
+            || (st = wire(m, "smi-all:out", 0, "smi%u:in", i)) != UAM_OK)
+            return st;
+    return placed(uam_machine_resets(m));
+}
+
+/* ISA IRQ n from `from` (a path): its fan-out "isa<n>" to the 8259's "irq<n>" and to the
+ * I/O APIC pin's "gsi" (IRQ 0 on pin 2). */
+static uam_status isa_line(uam_machine *m, unsigned n, const char *from)
+{
+    uam_status st;
+    if ((st = place(m, false, "isa%u", n)) != UAM_OK
+        || (st = wire(m, from, 0, "isa%u:in", n)) != UAM_OK
+        || (st = wire(m, "isa%u:out", n, "irq%u:in", n)) != UAM_OK)
+        return st;
+    return wire(m, "isa%u:out", n, "gsi%u:in", n == 0 ? 2 : n);
+}
+
+/* ISA IRQ n driven by two outputs (the HPET's legacy replacement shares IRQ 0 and 8): the
+ * wired-OR "isa<n>-or" into the line's fan-out. */
+static uam_status isa_shared(uam_machine *m, unsigned n, const char *x, const char *y)
+{
+    char out[24];
+    snprintf(out, sizeof(out), "isa%u-or:out", n);
+    uam_status st;
+    if ((st = place(m, true, "isa%u-or", n)) != UAM_OK
+        || (st = wire(m, x, 0, "isa%u-or:in", n)) != UAM_OK
+        || (st = wire(m, y, 0, "isa%u-or:in", n)) != UAM_OK)
+        return st;
+    return isa_line(m, n, out);
 }
 
 /* ---- construction helpers ----------------------------------------------------- */
@@ -442,7 +496,6 @@ static uam_status build(uam_world *w, const uam_board_config *cfg)
     b->ncpu = n;
     uam_machine_set_board_data(m, b, board_fini);
     uam_machine_set_reset_hook(m, board_reset, b);
-    isa_irq *isa = &b->isa;
 
     /* RAM: below the MMIO hole, the rest above 4 GiB */
     uint64_t ram = cfg->ram_size ? cfg->ram_size : BOARD_RAM_SIZE;
@@ -470,8 +523,8 @@ static uam_status build(uam_world *w, const uam_board_config *cfg)
     if ((st = made(pic)) != UAM_OK || (st = made(ioapic)) != UAM_OK ||
         (st = made(abus ? uam_apic_bus_device(abus) : NULL)) != UAM_OK)
         return st;
-    isa->pic = pic;
-    isa->ioapic = ioapic;
+    if ((st = wire_glue(m, b->ncpu)) != UAM_OK)
+        return st;
     for (unsigned i = 0; i < b->ncpu; i++) {
         uam_hart *hart = uam_machine_hart(m, i);
         snprintf(b->lapic_name[i], sizeof(b->lapic_name[i]), i ? "lapic%u" : "lapic", i);
@@ -483,14 +536,15 @@ static uam_status build(uam_world *w, const uam_board_config *cfg)
         uam_lapic_set_eoi_hook(l, uam_ioapic_eoi, ioapic);
         uam_lapic_set_startup(l, uam_x86_sipi, hart);
         uam_lapic_set_tsc(l, uam_x86_read_tsc, hart);
-        if ((st = uam_connect(l, uam_lapic_intr_line(l), uam_cpu_irq_sink, hart,
-                              UAM_X86_IRQ_INTR)) != UAM_OK ||
-            (st = uam_connect(l, uam_lapic_nmi_line(l), uam_cpu_irq_sink, hart,
-                              UAM_X86_IRQ_NMI)) != UAM_OK ||
-            (st = uam_connect(l, uam_lapic_smi_line(l), uam_cpu_irq_sink, hart,
-                              UAM_X86_IRQ_SMI)) != UAM_OK ||
-            (st = uam_connect(l, uam_lapic_init_line(l), uam_cpu_irq_sink, hart,
-                              UAM_X86_IRQ_INIT)) != UAM_OK)
+        /* its outputs to the processor's pins; SMI messages through "smi<i>" */
+        uam_brick *lb = &l->brick, *hb = uam_hart_brick(hart);
+        char smi[16];
+        snprintf(smi, sizeof(smi), "smi%u", i);
+        if ((st = uam_wire(uam_line_of(lb, "intr"), uam_line_of(hb, "intr"))) != UAM_OK ||
+            (st = uam_wire(uam_line_of(lb, "nmi"), uam_line_of(hb, "nmi"))) != UAM_OK ||
+            (st = uam_wire(uam_line_of(lb, "smi"), uam_line_of(uam_machine_find(m, smi), "in")))
+                != UAM_OK ||
+            (st = uam_wire(uam_line_of(lb, "init"), uam_line_of(hb, "init"))) != UAM_OK)
             return st;
     }
     /* every processor sees its own APIC at the register page */
@@ -505,7 +559,7 @@ static uam_status build(uam_world *w, const uam_board_config *cfg)
                                    &(uam_map_attrs){ .name = "lapic" })) != UAM_OK ||
         (st = uam_space_map_device(space, ioapic, BOARD_IOAPIC_BASE, UAM_IOAPIC_SIZE, NULL)) != UAM_OK)
         return st;
-    if ((st = uam_connect(pic, uam_i8259_intr_line(pic), uam_lapic_lint, b->lapic[0], 0)) != UAM_OK)
+    if ((st = uam_wire_named(m, "pic:intr", "lapic:lint0")) != UAM_OK)
         return st;
     uam_lapic_set_extint(b->lapic[0], pic_inta, pic);
     uam_ioapic_set_target(ioapic, uam_apic_bus_deliver, abus);
@@ -523,10 +577,13 @@ static uam_status build(uam_world *w, const uam_board_config *cfg)
         (st = uam_space_map_device(space, hpet, BOARD_HPET_BASE, UAM_HPET_SIZE, NULL)) != UAM_OK ||
         (st = cmos_init(rtc, cfg, low)) != UAM_OK)
         return st;
-    if ((st = uam_connect(pit, uam_i8254_irq_line(pit), isa_sink, isa, 0)) != UAM_OK ||
-        (st = uam_connect(rtc, uam_mc146818_irq_line(rtc), isa_sink, isa, 8)) != UAM_OK)
+    /* the HPET's legacy replacement shares IRQ 0 and 8; its routes reach every pin */
+    if ((st = isa_shared(m, 0, "pit:irq", "hpet:legacy-irq0")) != UAM_OK ||
+        (st = isa_shared(m, 8, "rtc:irq", "hpet:legacy-irq8")) != UAM_OK)
         return st;
-    uam_hpet_set_sinks(hpet, uam_ioapic_input, ioapic, isa_sink, isa, (1u << UAM_IOAPIC_PINS) - 1);
+    for (unsigned p = 0; p < UAM_IOAPIC_PINS; p++)
+        if ((st = wire(m, "hpet:route%u", p, "gsi%u:in", p)) != UAM_OK)
+            return st;
 
     /* keyboard controller, COM1 (the console), POST codes, port 92h and the A20 gate */
     uam_device *kbc = uam_i8042_create(m, "i8042");
@@ -544,18 +601,19 @@ static uam_status build(uam_world *w, const uam_board_config *cfg)
         (st = map_io(m, "sysctl", 0x92, 1, sysctl)) != UAM_OK ||
         (st = uam_board_add_uart_input(m, "com1", uart)) != UAM_OK)
         return st;
-    if ((st = uam_connect(kbc, uam_i8042_kbd_irq(kbc), isa_sink, isa, 1)) != UAM_OK ||
-        (st = uam_connect(kbc, uam_i8042_aux_irq(kbc), isa_sink, isa, 12)) != UAM_OK ||
-        (st = uam_connect(uart, uam_uart16550_irq_line(uart), isa_sink, isa, 4)) != UAM_OK ||
-        (st = uam_connect(kbc, uam_i8042_reset_line(kbc), uam_machine_reset_sink, m,
-                          UAM_RESET_SYSTEM)) != UAM_OK ||
-        (st = uam_connect(sysctl, uam_pc_sysctl_reset_line(sysctl), uam_machine_reset_sink, m,
-                          UAM_RESET_SYSTEM)) != UAM_OK ||
-        (st = uam_connect(kbc, uam_i8042_a20_line(kbc), uam_a20_gate_input, a20, 0)) != UAM_OK ||
-        (st = uam_connect(sysctl, uam_pc_sysctl_a20_line(sysctl), uam_a20_gate_input, a20,
-                          1)) != UAM_OK ||
-        (st = uam_connect(a20, uam_a20_gate_a20m_line(a20), a20m_all, b, 0)) != UAM_OK)
+    if ((st = isa_line(m, 1, "i8042:kbd")) != UAM_OK ||
+        (st = isa_line(m, 12, "i8042:aux")) != UAM_OK ||
+        (st = isa_line(m, 4, "com1:irq")) != UAM_OK ||
+        (st = uam_wire_named(m, "i8042:reset", "reset:system")) != UAM_OK ||
+        (st = uam_wire_named(m, "sysctl:reset", "reset:system")) != UAM_OK ||
+        (st = uam_wire_named(m, "i8042:a20", "a20:in0")) != UAM_OK ||
+        (st = uam_wire_named(m, "sysctl:a20", "a20:in1")) != UAM_OK ||
+        (st = placed(uam_wire_fanout(m, "a20m"))) != UAM_OK ||
+        (st = uam_wire_named(m, "a20:a20m", "a20m:in")) != UAM_OK)
         return st;
+    for (unsigned i = 0; i < b->ncpu; i++)   /* A20M# to every processor */
+        if ((st = wire(m, "a20m:out", 0, "hart%u:a20m", i)) != UAM_OK)
+            return st;
     const char *dc = uam_board_config_option(cfg, "debugcon");
     if (dc) {
         uam_device *con = uam_debugcon_create(m, "debugcon", cfg->console, 0xFF);
@@ -570,7 +628,12 @@ static uam_status build(uam_world *w, const uam_board_config *cfg)
         return UAM_ERR_INVALID;
     if ((st = map_io(m, "pci-cfg", 0xCF8, 8, uam_pci_cam(pci))) != UAM_OK)
         return st;
-    uam_pci_set_intx_router(pci, pci_intx, ioapic);
+    /* the bus's INTA-D (the standard swizzle) onto pins 16-19, until a chipset's PIRQ router
+     * replaces them (uam_pci_set_intx_router) */
+    static const char *const intx[4] = { "pci:inta", "pci:intb", "pci:intc", "pci:intd" };
+    for (unsigned k = 0; k < 4; k++)
+        if ((st = wire(m, intx[k], 0, "gsi%u:in", 16 + k)) != UAM_OK)
+            return st;
     uam_pci_set_msi_sink(pci, uam_apic_bus_msi, abus);
 
     /* The chipset: one device per function, added iteration by iteration (examples/pc/ of
@@ -578,10 +641,11 @@ static uam_status build(uam_world *w, const uam_board_config *cfg)
      *   host bridge 00:00.0   PCIEXBAR -> uam_pci_ecam window (uam_space_region_move/enable),
      *                         PAM shadowing, SMRAM/TSEG (the SMM view + SMRAM windows), TOLUD
      *   LPC/eSPI   00:1f.0    ACPI PM block at PMBASE (uam_acpi_pm with hooks), SMI_EN/
-     *                         SMI_STS + APM port 0xB2 (its SMI line to smi_all), PIRQ
-     *                         routing (uam_pci_set_intx_router), reset control at 0xCF9
-     *                         (a view given to uam_pci_cam_passthrough), the SCI to
-     *                         isa_sink IRQ 9
+     *                         SMI_STS + APM port 0xB2 (its SMI output to
+     *                         "chipset-smi:in"), PIRQ routing (uam_pci_set_intx_router;
+     *                         its outputs to "irq<n>:in" and "gsi<n>:in"), reset control at
+     *                         0xCF9 (a view given to uam_pci_cam_passthrough; its reset
+     *                         output to "reset:system"), the SCI as ISA IRQ 9 (isa_line)
      *   SPI controller, SMBus (SPD), Super I/O, HECI/ME status, TCO watchdog, GPIO, ...
      * Storage when the firmware boots from a disk: uam_ahci / uam_nvme functions with
      * uam_board_open_disk (-o disk=PATH). Every device implements save/restore. */
@@ -590,7 +654,7 @@ static uam_status build(uam_world *w, const uam_board_config *cfg)
         uam_device *smip = uam_smi_port_create(m, "apm-smi");
         if ((st = made(smip)) != UAM_OK || (st = map_io(m, "apm-smi", 0xB2, 1, smip)) != UAM_OK)
             return st;
-        if ((st = uam_connect(smip, uam_smi_port_line(smip), smi_all, b, 0)) != UAM_OK)
+        if ((st = uam_wire_named(m, "apm-smi:smi", "chipset-smi:in")) != UAM_OK)
             return st;
     }
 

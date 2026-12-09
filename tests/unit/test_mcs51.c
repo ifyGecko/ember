@@ -369,8 +369,10 @@ static void test_timer(void)
     CHECK(t != NULL, "create");
     CHECK(t && uam_machine_find(m, "timer") == &t->brick, "placed in the machine");
     memset(lv, 0, sizeof(lv));
-    for (unsigned k = 0; t && k < 4; k++)
-        uam_connect(t, uam_mcs51_timer_irq(t, k), sink, NULL, k);
+    uam_brick *rx = tm_receiver(m, "rx", sink, NULL, 5);
+    static const char *const out[4] = { "ie0", "tf0", "ie1", "tf1" };   /* sources 0 .. 3 */
+    for (unsigned k = 0; t && rx && k < 4; k++)
+        uam_wire(uam_line_of(&t->brick, out[k]), uam_brick_line_at(rx, k));
     tm_seal_at(m, 0x400);   /* its reset resets the timer */
     /* mode 0: 13 bits, TL0's low five */
     wr(t, TMOD, 0x00);
@@ -449,8 +451,9 @@ static void test_serial(void)
     uam_device *s = uam_mcs51_serial_create(m, "serial0", &cd.cd);
     CHECK(s != NULL, "create");
     memset(lv, 0, sizeof(lv));
-    if (s)
-        uam_connect(s, uam_mcs51_serial_irq(s), sink, NULL, 4);
+    uam_brick *rx = tm_receiver(m, "rx", sink, NULL, 5);
+    if (s && rx)
+        uam_wire(uam_line_of(&s->brick, "irq"), uam_line_of(rx, "in4"));
     tm_sealed(m);
     wr(s, 1, 'h');
     EQ64(cd.n, 1, "a byte out");

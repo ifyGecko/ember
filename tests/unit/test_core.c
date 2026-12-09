@@ -905,10 +905,12 @@ static void test_device_reset(void)
     if (!r)
         return;
     uam_signal_init(&r->rst);
+    uam_line_out(&r->dev.brick, "rst", &r->rst);
     r->m = m;
     CHECK(uam_space_map_device(uam_machine_space(m), &r->dev, 0x1F000000, 0x10, NULL) == UAM_OK,
           "map rst");
-    uam_connect(&r->dev, &r->rst, uam_machine_reset_sink, m, UAM_RESET_SYSTEM);
+    CHECK(uam_machine_resets(m) && uam_wire_named(m, "rst:rst", "reset:system") == UAM_OK,
+          "wire rst to the machine's system reset");
 
     static const uint32_t prog[] = {
         0x3C088000u, /* 00 lui   t0, 0x8000 */
@@ -1581,7 +1583,7 @@ static void test_ide(void)
                              &(uam_map_attrs){ .name = ch ? "ide-ctl1" : "ide-ctl0" });
     }
     CHECK(uam_pci_register(pb, uam_ide_func(dev), 1, 1) == UAM_OK, "register");
-    uam_connect(dev, uam_ide_irq_line(dev, 0), irq_sink, NULL, 0);
+    uam_wire(uam_line_of(&dev->brick, "irq0"), uam_line_of(tm_receiver(dm, "rx", irq_sink, NULL, 1), "in0"));
     tm_sealed(dm);
     const unsigned df = 1 << 3 | 1;
     uam_pci_cfg_write(pb, 0, df, UAM_PCI_BAR0 + 16, 4, 0xC001);

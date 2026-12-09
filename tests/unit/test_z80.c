@@ -531,17 +531,17 @@ static void test_ctc(void)
     uam_machine_sched(m)->idle = 32;
     uam_sched_run_due(uam_machine_sched(m));
     CHECK(uam_z80_ctc_pending(t), "pending at 32 ticks");
-    CHECK(uam_z80_ctc_irq(t)->level, "its line high");
+    CHECK(tm_out(&t->brick, "irq")->level, "its line high");
     for (int i = 0; i < 3; i++)
         uam_z80_ctc_trigger(t, 2);
     EQ64(uam_z80_ctc_ack(t), 0x4A, "channel 1 (vector | 1 << 1) before channel 2");
-    CHECK(!uam_z80_ctc_irq(t)->level, "channel 2 waits while 1 is in service");
+    CHECK(!tm_out(&t->brick, "irq")->level, "channel 2 waits while 1 is in service");
     uam_z80_ctc_reti(t);
-    CHECK(uam_z80_ctc_irq(t)->level, "RETI ends it: channel 2 asks");
+    CHECK(tm_out(&t->brick, "irq")->level, "RETI ends it: channel 2 asks");
     EQ64(uam_z80_ctc_ack(t), 0x4C, "channel 2's vector");
     uam_machine_sched(m)->idle = 64;
     uam_sched_run_due(uam_machine_sched(m));
-    CHECK(uam_z80_ctc_irq(t)->level, "a higher channel interrupts one in service");
+    CHECK(tm_out(&t->brick, "irq")->level, "a higher channel interrupts one in service");
     EQ64(uam_z80_ctc_ack(t), 0x4A, "channel 1 again");
     o->write(t, 1, 1, 0x03);                          /* reset ch 1 */
     uam_machine_sched(m)->idle = 200;

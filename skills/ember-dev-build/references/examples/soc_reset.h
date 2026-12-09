@@ -11,10 +11,9 @@
 
 #define SOC_RESET_SIZE 0x100u
 
-/* The block, created in m; NULL with the reason logged. */
+/* The block, created in m; NULL with the reason logged. Line end (uam/wire.h): output
+ * "reset", raised when the guest resets the chip. Board: wire it to the machine's
+ * "reset:system" (uam_machine_resets). */
 uam_device *soc_reset_create(uam_machine *m, const char *name);
-/* Raised when the guest resets the chip. Board: uam_connect(dev, line,
- * uam_machine_reset_sink, m, UAM_RESET_SYSTEM). */
-uam_signal *soc_reset_line(uam_device *dev);
 
 #endif

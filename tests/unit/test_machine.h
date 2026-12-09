@@ -11,14 +11,18 @@
  * places: joins carried out, seal ops run, the machine reset at its reset pc (unless it
  * was reset before). It returns the machine, or NULL if sealing failed.
  *
- * A test goes: tm_new, place and join (devices with uam_space_map_device and uam_connect,
- * CPU models set), then seal, then run. RAM and ROM may be mapped at any time. Most tests
+ * A test goes: tm_new, place and join (devices with uam_space_map_device, their line ends
+ * with uam_wire, CPU models set), then seal, then run. RAM and ROM may be mapped at any time. Most tests
  * start their code at an entry of their own: tm_seal_at(m, entry) makes entry the reset
  * pc and seals, so that the machine's first reset, sealing's, is at entry; a test resets
  * again (uam_machine_reset) only where it did before, to start over. tm_sealed seals at
  * the reset pc the machine has: a machine that only holds devices a test maps on a bus of
  * its own is sealed with it once they are placed, before the test drives them. With either,
  * a machine that does not seal ends the test there (exit status 1, the reason logged).
+ *
+ * tm_out is the signal of a brick's output end (NULL: no such output). tm_receiver places
+ * a device `name` with no registers and no state whose inputs "in0" .. "in<n-1>" call
+ * sink(ctx, k, level): the far end of a wire from a line a test watches.
  */
 #ifndef TEST_MACHINE_H
 #define TEST_MACHINE_H
@@ -26,6 +30,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 
+#include "uam/device.h"
 #include "uam/machine_core.h"
 
 static inline uam_machine *tm_new(const uam_isa *isa)
@@ -64,6 +69,26 @@ static inline uam_machine *tm_seal_at(uam_machine *m, uint64_t entry)
     if (m)
         uam_machine_set_reset_pc(m, entry);
     return tm_sealed(m);
+}
+
+static inline uam_signal *tm_out(uam_brick *b, const char *name)
+{
+    uam_line *l = b ? uam_line_of(b, name) : NULL;
+    return l && uam_line_is_out(l) ? l->signal : NULL;
+}
+
+static const uam_device_ops tm_receiver_ops = {
+    .brick = { .kind = UAM_KIND_DEVICE, .type = "test-receiver", .flags = UAM_BRICK_STATELESS },
+};
+
+static inline uam_brick *tm_receiver(uam_machine *m, const char *name, uam_signal_sink sink,
+                                     void *ctx, unsigned n)
+{
+    uam_device *d = uam_device_new(m, name, sizeof(*d), &tm_receiver_ops);
+    if (!d)
+        return NULL;
+    uam_line_ins(&d->brick, "in", sink, ctx, 0, n);
+    return &d->brick;
 }
 
 #endif /* TEST_MACHINE_H */

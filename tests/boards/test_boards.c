@@ -270,10 +270,12 @@ static uam_status x86_test_build(uam_world *w, const uam_board_config *cfg)
     /* the SMI port to every processor's SMI#: a fan-out into x86_64-ref's wired-OR
      * "smi<i>" in front of each */
     uam_device *smip = uam_smi_port_create(m, "smi-port");
-    uam_brick *smi_all = uam_wire_fanout(m, "smi-all");
-    if ((st = made(smip)) != UAM_OK || (st = map_io(m, "smi-port", 0xB2, 1, smip)) != UAM_OK ||
-        !smi_all || (st = uam_wire_named(m, "smi-port:smi", "smi-all:in")) != UAM_OK)
-        return st ? st : UAM_ERR_INVALID;
+    if ((st = made(smip)) != UAM_OK || (st = map_io(m, "smi-port", 0xB2, 1, smip)) != UAM_OK)
+        return st;
+    if (!uam_wire_fanout(m, "smi-all"))
+        return UAM_ERR_INVALID;
+    if ((st = uam_wire_named(m, "smi-port:smi", "smi-all:in")) != UAM_OK)
+        return st;
     for (unsigned i = 0; i < uam_machine_ncpus(m); i++) {
         char smi[24];
         snprintf(smi, sizeof(smi), "smi%u:in", i);

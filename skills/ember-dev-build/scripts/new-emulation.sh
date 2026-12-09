@@ -95,7 +95,7 @@ UNKNOWN_DEFAULT="zero"   # run.sh: unclaimed addresses read 0 and are logged
 INCLUDES=""; HELPERS=""; CPU_MODEL=""; MEMORY=""; PLATFORM=""; DEFAULT_WINDOWS=""
 MEM_NOTE=""; MEM_DEFINES=""; DEVICE_NOTE=""; MAX_CPUS=8; GDB_ENDIAN=little
 RAM_MAP='    st = uam_space_map_ram(uam_machine_space(m), "ram", BOARD_RAM_BASE, cfg->ram_size ? cfg->ram_size : BOARD_RAM_SIZE);'
-irq_cpu() { IRQ_CONNECT="uam_connect(uart, soc_uart_irq_line(uart), uam_cpu_irq_sink, uam_machine_hart(m, 0), $1);${2:+
+irq_cpu() { IRQ_CONNECT="uam_wire_named(m, \"uart0:irq\", \"hart0:$1\");${2:+
      *       ($2)}"; }
 model_of() {  # default, allowed...: validate --model
     local def="$1"; shift
@@ -124,7 +124,7 @@ case "$ISA" in
         no_model
         ISA_HEADER="uam/isa/mips32.h"; ISA_DESC="uam_isa_$ISA"
         RAM_BASE="${RAM_BASE:-0x0}"; IMAGE_BASE="${IMAGE_BASE:-0x80010000}"
-        RESET_VEC="${RESET_VEC:-0xbfc00000}"; irq_cpu UAM_MIPS_IRQ_HW0 "Cause.IP2"
+        RESET_VEC="${RESET_VEC:-0xbfc00000}"; irq_cpu hw0 "Cause.IP2"
         [[ $ISA == mips32be ]] && GDB_ENDIAN=big
         CPU_MODEL="    /* CPU identity the firmware checks (RECON: PRId/Config compares, TLB size): a
      * board-local copy of ember's reference identity, changed where the firmware looks
@@ -141,22 +141,23 @@ case "$ISA" in
         no_model
         ISA_HEADER="uam/isa/riscv.h"; ISA_DESC="uam_isa_rv32"
         RAM_BASE="${RAM_BASE:-0x80000000}"; IMAGE_BASE="${IMAGE_BASE:-0x80000000}"
-        RESET_VEC="${RESET_VEC:-0x80000000}"; irq_cpu UAM_RV_IRQ_MEI "mip.MEIP; usually through a PLIC"
+        RESET_VEC="${RESET_VEC:-0x80000000}"; irq_cpu mei "mip.MEIP; usually through a PLIC"
         DEVICE_NOTE="
      * Stock SiFive-layout timers and interrupt controller: uam/dev/clint.h, uam/dev/plic.h.";;
     arm|armeb)
         no_model
         ISA_HEADER="uam/isa/arm.h"; ISA_DESC="uam_isa_$ISA"
         RAM_BASE="${RAM_BASE:-0x0}"; IMAGE_BASE="${IMAGE_BASE:-0x0}"
-        RESET_VEC="${RESET_VEC:-0x0}"; irq_cpu UAM_ARM_IRQ "usually through a GIC"
+        RESET_VEC="${RESET_VEC:-0x0}"; irq_cpu irq "usually through a GIC"
         [[ $ISA == armeb ]] && GDB_ENDIAN=big
         DEVICE_NOTE="
      * Stock interrupt controller: uam/dev/gic.h (GICv2 distributor + CPU interfaces)."
         CPU_MODEL="    /* CPU identity the firmware checks (RECON: MIDR/MPIDR/CTR reads, CNTFRQ): a
      * board-local copy of ember's reference identity (ARMv7-A, no VFP/NEON). Every processor
      * gets it; each reads its number in MPIDR.Aff0. The generic timer is inside each
-     * processor: route its outputs once the interrupt controller exists, e.g. to GIC PPIs
-     * 30/27 with uam_arm_set_timer_sink(uam_machine_hart(m, i), fn, ctx). A Thumb entry
+     * processor: its outputs are the hart's ends \"cntp\" and \"cntv\" (uam/wire.h); wire them
+     * once the interrupt controller exists, e.g. to the GIC's PPIs 30 and 27
+     * (\"hart<i>:cntp\" to \"gic:ppi<i>.30\", \"hart<i>:cntv\" to \"gic:ppi<i>.27\"). A Thumb entry
      * point has bit 0 set (BOARD_ENTRY | 1), as in a Thumb function symbol. */
     uam_arm_config cpu_model = uam_arm_ref;
     cpu_model.name = \"@BOARD@-cpu\";
@@ -168,7 +169,7 @@ case "$ISA" in
         ISA=ppc; model_of classic classic booke
         ISA_HEADER="uam/isa/ppc.h"; ISA_DESC="uam_isa_ppc32"; GDB_ENDIAN=big
         RAM_BASE="${RAM_BASE:-0x0}"; RAM_SIZE="${RAM_SIZE:-0x4000000}"; IMAGE_BASE="${IMAGE_BASE:-0x0}"
-        irq_cpu "UAM_PPC_IRQ_INT(0)" "a source of the external interrupt pin"
+        irq_cpu int0 "a source of the external interrupt pin"
         MEM_DEFINES='#define BOARD_ROM_BASE   UINT64_C(0xfff00000)  /* boot ROM under the reset vector */
 #define BOARD_ROM_SIZE   UINT64_C(0x100000)
 '
@@ -233,7 +234,7 @@ static void watchdog_reset(void *ctx, uam_hart *hart, unsigned kind)
         esac
         RAM_BASE="${RAM_BASE:-$(printf '0x%x' $((0x800000 + sram)))}"; RAM_SIZE="${RAM_SIZE:-$ssz}"
         IMAGE_BASE="${IMAGE_BASE:-0x0}"; RESET_VEC="${RESET_VEC:-0x0}"; ENTRY="${ENTRY:-$RESET_VEC}"
-        irq_cpu 1 "interrupt vector 1"
+        irq_cpu irq1 "interrupt vector 1"
         MEM_NOTE="
  * AVR is Harvard: program memory at bus 0 (byte addresses; the pc is twice the word PC),
  * data address a at UAM_AVR_DATA_BASE + a (0x800000, as in avr-gcc's ELF files). RAM below
@@ -287,7 +288,7 @@ static void watchdog_reset(void *ctx, uam_hart *hart, unsigned kind)
             IMAGE_BASE="${IMAGE_BASE:-0x80000000}"; RESET_VEC="${RESET_VEC:-0x80000000}"
         fi
         ENTRY="${ENTRY:-$RESET_VEC}"
-        IRQ_CONNECT="uam_connect(uart, soc_uart_irq_line(uart), uam_avr32_intc_input, intc, 1 * 32);
+        IRQ_CONNECT="uam_wire_named(m, \"uart0:irq\", \"intc:in32\");
      *       (group 1, line 0)"
         MEM_DEFINES="#define BOARD_CODE_BASE  UINT64_C($code)  /* code memory: the reset address */
 #define BOARD_CODE_SIZE  UINT64_C(0x800000)
@@ -307,21 +308,21 @@ static void watchdog_reset(void *ctx, uam_hart *hart, unsigned kind)
         return st;
 "
         PLATFORM='    /* The interrupt controller every AVR32 board has (uam/dev/avr32_intc.h: request line l
-     * of group g is input g * 32 + l; IPRg gives each group a level and an autovector). It
-     * drives INT0..INT3 and answers the autovector; the COUNT/COMPARE request is an output
-     * of the processor, routed to it (group 0, line 0, as on avr32-ref). A line of the
-     * processor itself is connected at once; uam_connect records the lines of devices.
-     * Base: RECON. */
+     * of group g is its input "in<g * 32 + l>"; IPRg gives each group a level and an
+     * autovector). Its outputs "int0" .. "int3" drive the processor'"'"'s and it answers the
+     * autovector; the COUNT/COMPARE request is the processor'"'"'s output "compare", wired to
+     * it (group 0, line 0, as on avr32-ref). Wires are recorded and carried out at sealing
+     * (uam/wire.h). Base: RECON. */
     uam_device *intc = uam_avr32_intc_create(m, "intc", 32);
     if ((st = attach(m, intc, BOARD_INTC_BASE, UAM_AVR32_INTC_SIZE)) != UAM_OK)
         return st;
-    for (unsigned l = 0; l < 4; l++)
-        if ((st = uam_connect(intc, uam_avr32_intc_level_line(intc, l), uam_cpu_irq_sink,
-                              uam_machine_hart(m, 0), UAM_AVR32_IRQ_INT0 + l)) != UAM_OK)
-            return st;
+    if ((st = uam_wire_named(m, "intc:int0", "hart0:int0")) != UAM_OK
+        || (st = uam_wire_named(m, "intc:int1", "hart0:int1")) != UAM_OK
+        || (st = uam_wire_named(m, "intc:int2", "hart0:int2")) != UAM_OK
+        || (st = uam_wire_named(m, "intc:int3", "hart0:int3")) != UAM_OK)
+        return st;
     uam_avr32_set_autovector(uam_machine_hart(m, 0), uam_avr32_intc_autovector, intc);
-    if ((st = uam_connect_hart(uam_machine_hart(m, 0), uam_avr32_compare_line(uam_machine_hart(m, 0)),
-                               uam_avr32_intc_input, intc, 0)) != UAM_OK)
+    if ((st = uam_wire_named(m, "hart0:compare", "intc:in0")) != UAM_OK)
         return st;
 ';;
     pic)
@@ -335,7 +336,7 @@ static void watchdog_reset(void *ctx, uam_hart *hart, unsigned kind)
         esac
         RAM_BASE="${RAM_BASE:-0x800000}"; RAM_SIZE="${RAM_SIZE:-$dsz}"
         IMAGE_BASE="${IMAGE_BASE:-0x0}"; RESET_VEC="${RESET_VEC:-$rv}"; ENTRY="${ENTRY:-$RESET_VEC}"
-        irq_cpu UAM_PIC_IRQ_PERIPH "PIC18 with IPEN: high priority; UAM_PIC_IRQ_LOW the low one"
+        irq_cpu periph "PIC18 with IPEN: high priority; hart0:low the low one"
         [[ $MODEL == baseline ]] && IRQ_CONNECT="(baseline parts have no interrupts)"
         MEM_NOTE="
  * PIC is Harvard: program memory at bus 0 (12/14-bit words two bytes each, so the pc is
@@ -406,7 +407,7 @@ static void core_reset(void *ctx, uam_pic_reset_cause cause)
         esac
         RAM_BASE="${RAM_BASE:-0x0}"; RAM_SIZE="${RAM_SIZE:-$ram}"
         IMAGE_BASE="${IMAGE_BASE:-0xbfc00000}"; RESET_VEC="${RESET_VEC:-0xbfc00000}"; ENTRY="${ENTRY:-$RESET_VEC}"
-        IRQ_CONNECT="uam_connect(uart, soc_uart_irq_line(uart), uam_pic32_intc_input, intc, 3);
+        IRQ_CONNECT="uam_wire_named(m, \"uart0:irq\", \"intc:in3\");
      *       (source 3)"
         MEM_NOTE="
  * PIC32: kseg0 = physical + 0x80000000, kseg1 = physical + 0xA0000000 (fixed mapping or TLB)."
@@ -435,8 +436,8 @@ static void core_reset(void *ctx, uam_pic_reset_cause cause)
         PLATFORM="    /* The interrupt controller every PIC32 has (uam/dev/pic32_intc.h; layout and source
      * counts as pic32-ref's \"$MODEL\"): it presents its request to the core's external
      * interrupt controller interface (Config3.VEIC), so the core timer and the software
-     * interrupts are its sources 0-2, not Cause.IP bits. Lines of the processor itself are
-     * connected at once; uam_connect records the lines of devices. */
+     * interrupts (the hart's outputs \"timer\", \"swint0\", \"swint1\") are its sources 0-2, not
+     * Cause.IP bits. Wires are recorded and carried out at sealing (uam/wire.h). */
     const uam_pic32_intc_config intc_cfg = {
         .n_irqs = $nirq, .n_vectors = $nvec, .variable_offset = $vo, .srs_priority = $srs,
     };
@@ -444,10 +445,9 @@ static void core_reset(void *ctx, uam_pic_reset_cause cause)
     if ((st = attach(m, intc, BOARD_INTC_BASE, UAM_PIC32_INTC_SIZE)) != UAM_OK)
         return st;
     uam_pic32_intc_set_eic(intc, uam_mips_eic_input, uam_machine_hart(m, 0));
-    uam_hart *h0 = uam_machine_hart(m, 0);
-    if ((st = uam_connect_hart(h0, uam_mips_timer_line(h0), uam_pic32_intc_input, intc, 0)) != UAM_OK
-        || (st = uam_connect_hart(h0, uam_mips_swint_line(h0, 0), uam_pic32_intc_input, intc, 1)) != UAM_OK
-        || (st = uam_connect_hart(h0, uam_mips_swint_line(h0, 1), uam_pic32_intc_input, intc, 2)) != UAM_OK)
+    if ((st = uam_wire_named(m, \"hart0:timer\", \"intc:in0\")) != UAM_OK
+        || (st = uam_wire_named(m, \"hart0:swint0\", \"intc:in1\")) != UAM_OK
+        || (st = uam_wire_named(m, \"hart0:swint1\", \"intc:in2\")) != UAM_OK)
         return st;
 "
         DEVICE_NOTE="
@@ -458,7 +458,7 @@ static void core_reset(void *ctx, uam_pic_reset_cause cause)
         code=0x10000; sfr=0x100; [[ $MODEL == cip51 ]] && { code=0x20000; sfr=0x1000; }
         RAM_BASE="${RAM_BASE:-0x1000000}"; RAM_SIZE="${RAM_SIZE:-0x10000}"
         IMAGE_BASE="${IMAGE_BASE:-0x0}"; RESET_VEC="${RESET_VEC:-0x0}"; ENTRY="${ENTRY:-$RESET_VEC}"
-        irq_cpu 4 "source 4, the serial port: vector 0x23"
+        irq_cpu irq4 "source 4, the serial port: vector 0x23"
         MEM_NOTE="
  * 8051 spaces on the one bus: code at 0, external data (MOVX) at UAM_MCS51_XDATA_BASE + a
  * (RAM below), SFRs at UAM_MCS51_SFR_BASE + a (with SFR paging + page * 0x100). The
@@ -496,7 +496,7 @@ static void core_reset(void *ctx, uam_pic_reset_cause cause)
         case $MODEL in nmos) cpu=uam_m6502_nmos;; 2a03) cpu=uam_m6502_2a03;; 65c02) cpu=uam_m6502_w65c02;; r65c02) cpu=uam_m6502_r65c02;; esac
         RAM_BASE="${RAM_BASE:-0x0}"; RAM_SIZE="${RAM_SIZE:-0x8000}"
         IMAGE_BASE="${IMAGE_BASE:-0x8000}"; RESET_VEC="${RESET_VEC:-0x8000}"; ENTRY="${ENTRY:-$RESET_VEC}"
-        irq_cpu 0 "lines 0-29 are wired-OR into IRQ; UAM_M6502_LINE_NMI is the NMI"
+        irq_cpu irq0 "irq0 .. irq29 are wired-OR into IRQ; hart0:nmi is the NMI"
         MEM_NOTE="
  * 6502: one 64 KiB space. Reset starts at the address in the reset vector 0xFFFC (the
  * entry passed to the reset is used only if it cannot be read): BOARD_ENTRY matters only
@@ -523,7 +523,7 @@ static void core_reset(void *ctx, uam_pic_reset_cause cause)
         ISA_HEADER="uam/isa/z80.h"; ISA_DESC="uam_isa_z80"; MAX_CPUS=1
         RAM_BASE="${RAM_BASE:-0x0}"; RAM_SIZE="${RAM_SIZE:-0x10000}"
         IMAGE_BASE="${IMAGE_BASE:-0x0}"; RESET_VEC="${RESET_VEC:-0x0}"; ENTRY="${ENTRY:-$RESET_VEC}"
-        irq_cpu UAM_Z80_LINE_INT "/INT; UAM_Z80_LINE_NMI is /NMI"
+        irq_cpu int "/INT; hart0:nmi is /NMI"
         MEM_NOTE="
  * Z80: memory at bus 0 + address, I/O port p at UAM_Z80_IO_BASE + p (devices on ports
  * are mapped there; board_windows[] too)."
@@ -549,7 +549,7 @@ static void core_reset(void *ctx, uam_pic_reset_cause cause)
         rv=0x40000400; [[ $MODEL == lx106 ]] && rv=0x40000080
         RAM_BASE="${RAM_BASE:-0x40000000}"; RAM_SIZE="${RAM_SIZE:-0x400000}"
         IMAGE_BASE="${IMAGE_BASE:-0x40000000}"; RESET_VEC="${RESET_VEC:-$rv}"; ENTRY="${ENTRY:-$RESET_VEC}"
-        irq_cpu 5 "interrupt 5: external, level 1, in every model's table"
+        irq_cpu irq5 "interrupt 5: external, level 1, in every model's table"
         CPU_MODEL="    /* CPU model (RECON: the chip): a board-local copy of ember's uam_xtensa_$MODEL (the
      * options, interrupt table, vectors, VECBASE and reset vector of that core as its chip
      * configures it); every processor gets it, PRID 0xCDCD, then 0xABAB, 0xABAC, ... (the
@@ -569,7 +569,7 @@ static void core_reset(void *ctx, uam_pic_reset_cause cause)
         BOARD_TPL="$TPL/board-pc.c.in"
         RAM_BASE="0x0"; RAM_SIZE="${RAM_SIZE:-0x20000000}"
         IMAGE_BASE="${IMAGE_BASE:-0x0}"; RESET_VEC="${RESET_VEC:-0xfffffff0}"
-        irq_cpu UAM_X86_IRQ_INTR
+        irq_cpu intr
         # A PC master-aborts (all ones) and firmware depends on it (absent TPM, PCI MMIO,
         # SMRR-protected memory): for "fault" the board installs a master abort that also
         # logs each first access (emulation/master_abort_log.c, from templates/).

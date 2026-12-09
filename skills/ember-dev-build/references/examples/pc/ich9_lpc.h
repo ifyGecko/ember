@@ -32,25 +32,22 @@
 
 /* The bridge, created in m and registered on `pci` as 00:1f.0; its ACPI block is a device of
  * m named "<name>-acpi", timed on m's clock at that clock's rate. io_base: where the I/O
- * port space is on the system bus (UAM_X86_PIO_BASE). NULL with the reason logged. */
+ * port space is on the system bus (UAM_X86_PIO_BASE). NULL with the reason logged.
+ *
+ * Line ends (uam/wire.h) of the bridge: outputs "smi" (to every processor's SMI#),
+ * "reset" (a system reset request), "irq0" .. "irq15" (the 8259 inputs the PIRQ routing
+ * registers name) and "apic16" .. "apic23" (PIRQA-H, to the I/O APIC pins 16-23); inputs
+ * "pirq0" .. "pirq7" (PIRQA-H from a device that is not on the PCI bus). The ACPI SCI is
+ * the ACPI block's output "sci" (uam/dev/acpi_pm.h; PC: IRQ 9). */
 uam_device *ich9_lpc_create(uam_machine *m, const char *name, uam_pci_bus *pci, uam_space *sys,
                             uint64_t io_base);
 uam_device *ich9_apm(uam_device *lpc);                 /* 2 bytes: APM_CNT, APM_STS */
 /* RST_CNT at 0xCF9: give it to uam_pci_cam_passthrough, which passes it the accesses to
  * CONFIG_ADDRESS (0xCF8-0xCFB) other than a dword. */
 uam_device *ich9_reset_control(uam_device *lpc);
-uam_signal *ich9_smi_line(uam_device *lpc);            /* to every processor's SMI# */
-uam_signal *ich9_sci_line(uam_device *lpc);            /* ACPI SCI (PC: IRQ 9) */
-uam_signal *ich9_reset_line(uam_device *lpc);          /* system reset request */
 /* Power off (S5): the board stops the machine. */
 void        ich9_set_poweroff(uam_device *lpc, void (*fn)(void *ctx), void *ctx);
 /* INTx router for the PCI bus (uam_pci_intx_fn): ctx is the LPC device. */
 void        ich9_pci_intx(void *lpc, unsigned slot, unsigned pin, int level);
-/* PCI interrupt inputs PIRQA-H (0-7): signal sink. */
-void        ich9_pirq(void *lpc, unsigned pirq, int level);
-/* Where routed PIRQs go: an 8259 input sink and an I/O APIC input sink (pins 16-23). */
-void        ich9_set_irq_targets(uam_device *lpc, void (*pic)(void *, unsigned, int),
-                                 void *pic_ctx, void (*ioapic)(void *, unsigned, int),
-                                 void *ioapic_ctx);
 
 #endif

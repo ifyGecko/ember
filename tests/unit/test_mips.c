@@ -308,7 +308,7 @@ static void test_models(void)
     CHECK(uam_machine_add_harts(m, &uam_isa_mips32be, 1) == UAM_OK, "a second processor");
     tm_seal_at(m, CODE);
     EQ64((sysr(m, CP0_CONFIG1) >> 25) & 0x3F, 63, "Config1.MMUSize 63");
-    CHECK(uam_mips_swint_line(uam_machine_hart(m, 0), 2) == NULL, "two software interrupt lines");
+    CHECK(!tm_out(uam_hart_brick(uam_machine_hart(m, 0)), "swint2"), "two software interrupt lines");
     uam_machine_reset(m, CODE);
     uint64_t v = 0;
     uam_cpu *c1 = uam_machine_cpu(m, 1);
@@ -320,7 +320,7 @@ static void test_models(void)
 
     CHECK(m, "a Z80");
     CHECK(uam_mips_configure(uam_machine_hart(m, 0), &uam_mips_ref) == UAM_ERR_INVALID, "a MIPS model on a Z80");
-    CHECK(!uam_mips_timer_line(uam_machine_hart(m, 0)) && !uam_mips_swint_line(uam_machine_hart(m, 0), 0), "a Z80 has no MIPS lines");
+    CHECK(!tm_out(uam_hart_brick(uam_machine_hart(m, 0)), "timer") && !tm_out(uam_hart_brick(uam_machine_hart(m, 0)), "swint0"), "a Z80 has no MIPS lines");
     tm_free(m);
 
     /* the reset state of each model, both byte orders */
@@ -756,7 +756,7 @@ static void test_irq_compat(void)
     EQ64(sysr(m, CP0_CAUSE) & CAUSE_IP_MASK, 0, "lines 0, 1 (software) and 8 are not inputs");
     /* software interrupts and Cause.IV, then BEV */
     sysw(m, CP0_CAUSE, CAUSE_IV | 1u << 9);
-    CHECK(uam_mips_swint_line(uam_machine_hart(m, 0), 1)->level == 1 && uam_mips_swint_line(uam_machine_hart(m, 0), 0)->level == 0,
+    CHECK(tm_out(uam_hart_brick(uam_machine_hart(m, 0)), "swint1")->level == 1 && tm_out(uam_hart_brick(uam_machine_hart(m, 0)), "swint0")->level == 0,
           "the software interrupt lines follow Cause.IP1:0");
     sysw(m, CP0_STATUS, 0xFF00u | ST_IE);
     uam_machine_cpu(m, 0)->pc = CODE;
@@ -871,10 +871,10 @@ static void test_irq_eic(void)
     /* the timer is the controller's input: Cause.TI, not IP7 */
     sysw(m, CP0_COMPARE, sysr(m, CP0_COUNT) + 10);
     tick(m, 22);
-    CHECK(uam_mips_timer_line(uam_machine_hart(m, 0))->level == 1, "the timer line is raised");
+    CHECK(tm_out(uam_hart_brick(uam_machine_hart(m, 0)), "timer")->level == 1, "the timer line is raised");
     EQ64(sysr(m, CP0_CAUSE) & (CAUSE_TI | 1u << 15), CAUSE_TI, "Cause.TI; IP7 is RIPL's");
     sysw(m, CP0_COMPARE, 0);
-    CHECK(uam_mips_timer_line(uam_machine_hart(m, 0))->level == 0, "writing Compare lowers it");
+    CHECK(tm_out(uam_hart_brick(uam_machine_hart(m, 0)), "timer")->level == 0, "writing Compare lowers it");
     tm_free(m);
 }
 
@@ -921,7 +921,7 @@ static void test_timer(void)
     tick(m, 2);
     EQ64(sysr(m, CP0_COUNT), 1020, "Count reached Compare");
     EQ64(sysr(m, CP0_CAUSE) & (CAUSE_TI | 1u << 15), CAUSE_TI | 1u << 15, "the match: Cause.IP7 and TI");
-    CHECK(uam_mips_timer_line(uam_machine_hart(m, 0))->level == 1, "the timer line");
+    CHECK(tm_out(uam_hart_brick(uam_machine_hart(m, 0)), "timer")->level == 1, "the timer line");
     sysw(m, CP0_STATUS, 1u << 15 | ST_IE);
     EQ64(lines_taken(m), 1u << 7, "line 7 reported");
     CHECK(take(m), "the timer interrupt is taken");
@@ -929,7 +929,7 @@ static void test_timer(void)
     CHECK(sysr(m, CP0_CAUSE) & 1u << 15, "it stays until Compare is written");
     sysw(m, CP0_COMPARE, sysr(m, CP0_COMPARE));
     CHECK(!(sysr(m, CP0_CAUSE) & (CAUSE_TI | 1u << 15)), "writing Compare clears it, and TI");
-    CHECK(uam_mips_timer_line(uam_machine_hart(m, 0))->level == 0, "and the line");
+    CHECK(tm_out(uam_hart_brick(uam_machine_hart(m, 0)), "timer")->level == 0, "and the line");
     /* across the wrap of Count */
     sysw(m, CP0_COUNT, 0xFFFFFFF0u);
     sysw(m, CP0_COMPARE, 0x10);
