@@ -81,12 +81,14 @@ static void line(uam_machine *m, unsigned n, int level) { uam_cpu_irq_sink(uam_m
 static bool take(uam_machine *m) { uam_cpu *c = uam_machine_cpu(m, 0); return c->isa->irq_take(c); }
 
 static unsigned acked[8], n_acked;
-static void ack(void *ctx, unsigned vector)
+static void ack(void *ctx, uint64_t vector)
 {
     (void)ctx;
     if (n_acked < 8)
-        acked[n_acked++] = vector;
+        acked[n_acked++] = (unsigned)vector;
 }
+
+static const uam_port_notify_ops ack_ops = { .notify = ack };
 
 /* A machine of model cfg before sealing: every vector slot of program memory holds RETI,
  * and the code at 0x400 spins. */
@@ -105,7 +107,15 @@ static uam_machine *machine_open(const uam_avr_config *cfg)
         put16(m, a, (a & 2) ? NOP : RETI);
     put16(m, 0x400, RJMP_SELF);
     n_acked = 0;
-    uam_avr_set_irq_ack(uam_machine_hart(m, 0), ack, NULL);
+    /* every vector's acknowledge to one offer, which records the vectors taken */
+    uam_brick *intc = tm_receiver(m, "acks", NULL, NULL, 0);
+    uam_port_offer_notify(intc, "ack", &ack_ops, NULL);
+    for (unsigned v = 1; v < 64; v++) {
+        char name[8];
+        snprintf(name, sizeof(name), "ack%u", v);
+        CHECK(uam_port_join(uam_port_of(uam_hart_brick(uam_machine_hart(m, 0)), name),
+                            uam_port_of(intc, "ack")) == UAM_OK, "join %s", name);
+    }
     return m;
 }
 
@@ -298,6 +308,10 @@ static void test_gptimer(void)
     uam_brick *rx = tm_receiver(m, "rx", timer_sink, NULL, 1);
     if (t && rx)
         uam_wire(uam_line_of(&t->brick, "irq"), uam_line_of(rx, "in0"));
+    uam_port_notify_ref acker;   /* a caller of the timer's acknowledge */
+    uam_port_need_notify(rx, "ack", &acker, 0);
+    CHECK(t && uam_port_join(uam_port_of(rx, "ack"), uam_port_of(&t->brick, "irq")) == UAM_OK,
+          "join the acknowledge");
     tm_seal_at(m, 0x400);
     uam_device_ops_of(t)->write(t, 0x8, 4, 100);                       /* LOAD */
     uam_device_ops_of(t)->write(t, 0x0, 4, 0x7);                       /* EN, PERIODIC, IE */
@@ -312,7 +326,8 @@ static void test_gptimer(void)
     EQ64(timer_level, 0, "writing 1 to IF clears it");
     step(m, 100);
     EQ64(timer_level, 1, "periodic: it fires again");
-    uam_gptimer_ack(t);
+    CHECK(uam_port_joined(&acker.ref), "the acknowledge is joined");
+    uam_port_call_notify(&acker, 2);
     EQ64(timer_level, 0, "the acknowledge clears IF");
     /* a byte write leaves the other bytes of a register alone */
     uam_device_ops_of(t)->write_masked(t, 0x8, 4, 0x0200, 0xFF00);
@@ -390,6 +405,50 @@ static void test_hook_after_sei(void)
     }
 }
 
+/* SPM hands Z (with RAMPZ) and r1:r0 to the port "spm"; left open it does nothing. */
+static uint32_t spm_addr, spm_n;
+static uint16_t spm_word;
+static void spm_write(void *ctx, uint32_t addr, uint16_t word)
+{
+    (void)ctx;
+    spm_addr = addr;
+    spm_word = word;
+    spm_n++;
+}
+
+static const uam_avr_port_spm_ops spm_ops = { .write = spm_write };
+
+static void test_spm(void)
+{
+    for (int joined = 0; joined < 2; joined++) {
+        uam_machine *m = machine_open(&uam_avr_eplus_ref);
+        if (joined) {
+            uam_brick *fc = tm_receiver(m, "flashctl", NULL, NULL, 0);
+            uam_avr_offer_spm(fc, "spm", &spm_ops, NULL);
+            CHECK(uam_port_join_named(m, "hart0:spm", "flashctl:spm") == UAM_OK, "join spm");
+        }
+        tm_seal_at(m, 0x400);
+        put16(m, 0x400, 0x95E8);                                        /* SPM */
+        uam_cpu *c = uam_machine_cpu(m, 0);
+        c->regfile[0] = 0x34;
+        c->regfile[1] = 0x12;
+        c->regfile[30] = 0x00;
+        c->regfile[31] = 0x21;
+        c->regfile[45] = 0x01;                                          /* RAMPZ */
+        spm_n = 0;
+        step(m, 1);
+        if (joined) {
+            EQ64(spm_n, 1, "SPM calls the port once");
+            EQ64(spm_addr, 0x12100, "SPM's address is RAMPZ:Z");
+            EQ64(spm_word, 0x1234, "SPM's word is r1:r0");
+        } else {
+            EQ64(spm_n, 0, "an open spm port: SPM does nothing");
+            EQ64(c->pc, 0x402, "and goes on");
+        }
+        tm_free(m);
+    }
+}
+
 int main(void)
 {
     test_classic();
@@ -399,6 +458,7 @@ int main(void)
     test_cpuint();
     test_configure();
     test_gptimer();
+    test_spm();
     printf("test_avr: %d/%d checks passed\n", n_checks - n_failed, n_checks);
     return n_failed ? 1 : 0;
 }

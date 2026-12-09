@@ -4,6 +4,7 @@
 #include <stdlib.h>
 
 #include "uam/dev/gptimer.h"
+#include "uam/port.h"
 
 enum { CTRL_EN = 1u << 0, CTRL_PERIODIC = 1u << 1, CTRL_IE = 1u << 2, STATUS_IF = 1u << 0 };
 
@@ -142,6 +143,17 @@ static void gpt_restore(uam_brick *brick, uam_state_reader *r)
     uam_state_get_timer(r, &g->t);
 }
 
+/* The acknowledge (port "irq"): IF clears. */
+static void gpt_ack(void *ctx, uint64_t arg)
+{
+    (void)arg;
+    gptimer *g = ctx;
+    g->status &= ~STATUS_IF;
+    update_irq(g);
+}
+
+static const uam_port_notify_ops gpt_ack_ops = { .notify = gpt_ack };
+
 static const uam_device_ops gpt_ops = {
     .brick = { .kind = UAM_KIND_DEVICE, .type = "uam,gptimer", .seal = gpt_seal,
                .reset = gpt_reset,
@@ -158,12 +170,6 @@ uam_device *uam_gptimer_create(uam_machine *m, const char *name)
     uam_timer_init(&g->t, fired, g);
     uam_signal_init(&g->irq);
     uam_line_out(&g->dev.brick, "irq", &g->irq);
+    uam_port_offer_notify(&g->dev.brick, "irq", &gpt_ack_ops, g);
     return &g->dev;
-}
-
-void uam_gptimer_ack(uam_device *d)
-{
-    gptimer *g = to_gpt(d);
-    g->status &= ~STATUS_IF;
-    update_irq(g);
 }

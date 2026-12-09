@@ -13,7 +13,9 @@
  *   0xC COUNT   ticks left in the current period (read-only; 0 when stopped)
  * The line is IF & IE. A one-shot timer clears EN when it expires.
  *
- * Line ends (uam/wire.h): output "irq", IF & IE.
+ * Line ends (uam/wire.h): output "irq", IF & IE. Port ends (uam/port.h): offer "irq", a
+ * notify that clears IF (its argument is not read), the acknowledge of a CPU that clears
+ * the flag when it takes the vector (an AVR hart's "ack<v>").
  */
 #ifndef UAM_DEV_GPTIMER_H
 #define UAM_DEV_GPTIMER_H
@@ -26,7 +28,5 @@
 
 /* A timer in m, counting on m's clock; NULL with the reason logged. */
 uam_device *uam_gptimer_create(uam_machine *m, const char *name);
-/* Clear IF, as a CPU that acknowledges the interrupt in hardware does (AVR vectors). */
-void        uam_gptimer_ack(uam_device *dev);
 
 #endif /* UAM_DEV_GPTIMER_H */

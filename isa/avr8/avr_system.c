@@ -18,7 +18,10 @@
 
 #include "avr.h"
 #include "uam/bus.h"
+#include "uam/port.h"
 #include "uam/wire.h"
+
+const uam_port_type uam_avr_port_spm = { .name = "avr-spm" };
 
 /* ---- models -------------------------------------------------------------------- */
 
@@ -77,24 +80,6 @@ uam_status uam_avr_set_irq_level(uam_hart *hart, unsigned vector, unsigned level
         return UAM_ERR_INVALID;
     avr_st(cpu)->level[vector] = (uint8_t)level;
     return UAM_OK;
-}
-
-void uam_avr_set_irq_ack(uam_hart *hart, uam_avr_irq_ack_fn fn, void *ctx)
-{
-    uam_cpu *cpu = uam_hart_cpu(hart);
-    if (avr_model(cpu)) {
-        avr_st(cpu)->ack = fn;
-        avr_st(cpu)->ack_ctx = ctx;
-    }
-}
-
-void uam_avr_set_spm(uam_hart *hart, uam_avr_spm_fn fn, void *ctx)
-{
-    uam_cpu *cpu = uam_hart_cpu(hart);
-    if (avr_model(cpu)) {
-        avr_st(cpu)->spm = fn;
-        avr_st(cpu)->spm_ctx = ctx;
-    }
 }
 
 /* ---- registers ------------------------------------------------------------------ */
@@ -342,8 +327,8 @@ static bool avr_irq_take(uam_cpu *cpu)
     push_pc(cpu, (uint32_t)cpu->pc);
     cpu->pc = base + slot * s->cfg.vector_size;
     s->last_vector = v;
-    if (s->ack)
-        s->ack(s->ack_ctx, v);
+    if (uam_port_joined(&s->ack[v].ref))
+        uam_port_call_notify(&s->ack[v], v);
     return true;
 }
 
@@ -408,8 +393,8 @@ static uint64_t helper_spm(void *env, uint64_t z, uint64_t word, uint64_t c, uam
 {
     (void)c; (void)st;
     avr_state *s = avr_st(env);
-    if (s->spm)
-        s->spm(s->spm_ctx, (uint32_t)z, (uint16_t)word);
+    if (uam_port_joined(&s->spm.ref))
+        uam_avr_call_spm(&s->spm, (uint32_t)z, (uint16_t)word);
     return 0;
 }
 
@@ -474,12 +459,16 @@ static uam_status avr_init(uam_cpu *cpu)
         return UAM_ERR_NOMEM;
     s->cfg = uam_avr_eplus_ref;
     cpu->isa_state = s;
-    /* The hart's inputs: one per interrupt vector, irq1 .. irq63 (vector 0 is reset). */
+    /* The hart's inputs, one per interrupt vector, irq1 .. irq63 (vector 0 is reset), the
+     * acknowledge of each, ack1 .. ack63, and where SPM writes. */
     for (unsigned v = 1; v < AVR_VECTORS; v++) {
         char name[8];
         snprintf(name, sizeof(name), "irq%u", v);
         uam_line_in(uam_cpu_brick(cpu), name, uam_cpu_irq_sink, uam_cpu_hart(cpu), v);
+        snprintf(name, sizeof(name), "ack%u", v);
+        uam_port_need_notify(uam_cpu_brick(cpu), name, &s->ack[v], 0);
     }
+    uam_avr_need_spm(uam_cpu_brick(cpu), "spm", &s->spm, 0);
     return UAM_OK;
 }
 

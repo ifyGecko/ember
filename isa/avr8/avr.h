@@ -55,10 +55,8 @@ typedef struct avr_state {
     uint8_t  ccp;
     unsigned last_vector;        /* the vector irq_take entered (irq_lines) */
     bool     halted;             /* a bus fault the core has no answer for */
-    uam_avr_irq_ack_fn ack;
-    void              *ack_ctx;
-    uam_avr_spm_fn     spm;
-    void              *spm_ctx;
+    uam_port_notify_ref  ack[AVR_VECTORS];   /* ports "ack<v>" (0 unused) and "spm" */
+    uam_avr_port_spm_ref spm;
 } avr_state;
 
 static inline avr_state *avr_st(uam_cpu *cpu) { return (avr_state *)cpu->isa_state; }

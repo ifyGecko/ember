@@ -264,8 +264,10 @@ static void watchdog_reset(void *ctx, uam_hart *hart, unsigned kind)
      * reference model of the core family (uam_avr_${MODEL}_ref): flash_size, sp_reset (the end
      * of SRAM), vector_size, features (MUL, JMP/CALL, ELPM, SPM, BREAK). r0-r31 and the
      * core's I/O registers (SREG, SP, RAMPx, EIND, CCP, PMIC/CPUINT) are the hart's.$levels
-     * Peripherals whose flag clears when their vector is taken: uam_avr_set_irq_ack;
-     * self-programming (SPM): uam_avr_set_spm. One processor. */
+     * Peripherals whose flag clears when their vector is taken: join the hart's port
+     * \"hart0:ack<v>\" to the device's acknowledge (uam_port_join_named, uam/port.h);
+     * self-programming (SPM): the hart's port \"hart0:spm\" (uam/isa/avr_port.h) to the
+     * flash controller. One processor. */
     uam_avr_config cpu_model = uam_avr_${MODEL}_ref;
     cpu_model.name = \"@BOARD@-cpu\";
     if ((st = uam_avr_configure(uam_machine_hart(m, 0), &cpu_model)) != UAM_OK)
@@ -474,12 +476,15 @@ static void core_reset(void *ctx, uam_pic_reset_cause cause)
         banking=""
         [[ $MODEL == cip51 ]] && banking="
      * CIP-51: SFR paging (SFRPAGE at 0x84) and code banking from 0x8000: the bank-select
-     * register is a board device (uam_mcs51_reg_create) calling uam_mcs51_set_code_bank.
+     * register is a device (uam_mcs51_reg_create) whose port \"value\" the board joins to
+     * \"hart0:code-bank\" (fetch bank in bits 1:0, MOVC bank in bits 5:4).
      * Automatic SFR paging on interrupts: uam_mcs51_set_sfr_autopage, uam_mcs51_set_irq_sfrpage."
         CPU_MODEL="    /* CPU model (RECON: the part): a board-local copy of ember's reference model
      * (uam_mcs51_${MODEL}_ref: iram_size, interrupt sources and their enable/priority SFRs,
      * dual DPTR, the MOVX @Ri page register, SFR paging, code banking).$banking
-     * Peripherals that clear their flag when the source is taken: uam_mcs51_set_irq_ack.
+     * Peripherals that clear their flag when the source is taken: join the hart's port
+     * \"hart0:ack<n>\" to the device's acknowledge (uam/port.h; mcs51_timer.h offers
+     * \"ie0\", \"tf0\", \"ie1\", \"tf1\").
      * One processor; every instruction is one tick of virtual time. */
     uam_mcs51_config cpu_model = uam_mcs51_${MODEL}_ref;
     cpu_model.name = \"@BOARD@-cpu\";

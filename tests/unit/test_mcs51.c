@@ -16,6 +16,7 @@
 #include "test_machine.h"
 #include "uam/chardev.h"
 #include "uam/dev/mcs51_serial.h"
+#include "uam/dev/mcs51_port.h"
 #include "uam/dev/mcs51_timer.h"
 #include "uam/isa/mcs51.h"
 
@@ -60,12 +61,14 @@ static void step(uam_machine *m, uint64_t n) { uam_exec_run(uam_machine_exec(m, 
 static uint8_t sp(uam_machine *m) { return uam_machine_cpu(m, 0)->regfile[REG_SP]; }
 
 static unsigned acked[8], n_acked;
-static void ack(void *ctx, unsigned source)
+static void ack(void *ctx, uint64_t source)
 {
     (void)ctx;
     if (n_acked < 8)
-        acked[n_acked++] = source;
+        acked[n_acked++] = (unsigned)source;
 }
+
+static const uam_port_notify_ops ack_ops = { .notify = ack };
 
 /* A machine of model cfg before sealing: every vector slot holds RETI, and the code at
  * 0x400 spins. */
@@ -86,7 +89,15 @@ static uam_machine *machine_open(const uam_mcs51_config *cfg)
     const uint8_t spin[] = { SJMP, 0xFE };
     code(m, 0x400, spin, sizeof(spin));
     n_acked = 0;
-    uam_mcs51_set_irq_ack(uam_machine_hart(m, 0), ack, NULL);
+    /* every source's acknowledge to one offer, which records the sources taken */
+    uam_brick *acks = tm_receiver(m, "acks", NULL, NULL, 0);
+    uam_port_offer_notify(acks, "ack", &ack_ops, NULL);
+    for (unsigned n = 0; n < UAM_MCS51_SOURCES; n++) {
+        char name[8];
+        snprintf(name, sizeof(name), "ack%u", n);
+        CHECK(uam_port_join(uam_port_of(uam_hart_brick(uam_machine_hart(m, 0)), name),
+                            uam_port_of(acks, "ack")) == UAM_OK, "join %s", name);
+    }
     return m;
 }
 
@@ -371,8 +382,15 @@ static void test_timer(void)
     memset(lv, 0, sizeof(lv));
     uam_brick *rx = tm_receiver(m, "rx", sink, NULL, 5);
     static const char *const out[4] = { "ie0", "tf0", "ie1", "tf1" };   /* sources 0 .. 3 */
-    for (unsigned k = 0; t && rx && k < 4; k++)
+    uam_port_notify_ref take[4];   /* the core's side of each acknowledge */
+    for (unsigned k = 0; t && rx && k < 4; k++) {
         uam_wire(uam_line_of(&t->brick, out[k]), uam_brick_line_at(rx, k));
+        char name[8];
+        snprintf(name, sizeof(name), "take%u", k);
+        uam_port_need_notify(rx, name, &take[k], 0);
+        CHECK(uam_port_join(uam_port_of(rx, name), uam_port_of(&t->brick, out[k])) == UAM_OK,
+              "join %s's acknowledge", out[k]);
+    }
     tm_seal_at(m, 0x400);   /* its reset resets the timer */
     /* mode 0: 13 bits, TL0's low five */
     wr(t, TMOD, 0x00);
@@ -386,7 +404,7 @@ static void test_timer(void)
     CHECK((rd(t, TCON) & 0x20) != 0, "TF0 at 0x2000 (a read brings the count up to date)");
     EQ64(lv[1], 1, "TF0 raises its line");
     EQ64(rd(t, TH0), 0x00, "TH0 wrapped");
-    uam_mcs51_timer_ack(t, 1);
+    uam_port_call_notify(&take[1], 1);
     EQ64(lv[1], 0, "taking the vector clears TF0");
     /* mode 2: reload */
     wr(t, TCON, 0x00);
@@ -414,12 +432,12 @@ static void test_timer(void)
     EQ64(lv[0], 1, "a falling edge sets IE0");
     uam_mcs51_timer_int_pin(t, 0, 1);
     EQ64(lv[0], 1, "and it stays set");
-    uam_mcs51_timer_ack(t, 0);
+    uam_port_call_notify(&take[0], 0);
     EQ64(lv[0], 0, "the acknowledge clears an edge");
     wr(t, TCON, 0x00);                                   /* level-triggered */
     uam_mcs51_timer_int_pin(t, 0, 0);
     EQ64(lv[0], 1, "IE0 follows a low pin");
-    uam_mcs51_timer_ack(t, 0);
+    uam_port_call_notify(&take[0], 0);
     EQ64(lv[0], 1, "the acknowledge leaves a level alone");
     uam_mcs51_timer_int_pin(t, 0, 1);
     EQ64(lv[0], 0, "and the pin going high clears it");
@@ -473,6 +491,24 @@ static void test_serial(void)
     tm_free(m);
 }
 
+/* A bank-select register joined to the hart's "code-bank": each value written sets the
+ * banks, fetch from bits 1:0, MOVC from bits 5:4. */
+static void test_code_bank_port(void)
+{
+    uam_machine *m = machine_open(&uam_mcs51_cip51_ref);
+    uam_device *bank = uam_mcs51_reg_create(m, "bank", 0x12);
+    CHECK(bank && uam_port_join_named(m, "bank:value", "hart0:code-bank") == UAM_OK, "join");
+    tm_seal_at(m, 0x400);
+    uam_xlate x;
+    uam_cpu *c = uam_machine_cpu(m, 0);
+    uam_device_ops_of(bank)->write(bank, 0, 1, 0xE3);
+    c->isa->translate(c, 0x8123, UAM_XLATE_FETCH, &x);
+    EQ64(x.paddr, 0x18123, "a write: fetch from block 3");
+    c->isa->translate(c, 0x8123, UAM_XLATE_LOAD, &x);
+    EQ64(x.paddr, 0x10123, "MOVC from block 2 (bits 7:6 ignored)");
+    tm_free(m);
+}
+
 int main(void)
 {
     test_entry();
@@ -481,6 +517,7 @@ int main(void)
     test_hook_after_ie();
     test_sfr_pages();
     test_banks();
+    test_code_bank_port();
     test_priv();
     test_configure();
     test_timer();

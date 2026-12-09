@@ -6,6 +6,7 @@
 #define UAM_MCS51_INTERNAL_H
 
 #include "uam/isa/mcs51.h"
+#include "uam/port.h"
 
 /* Register file: the internal RAM (256 bytes; a 128-byte model uses the lower half),
  * then the core SFRs. PSW is kept as CY, AC and OV one byte each (0 or 1, so a condition
@@ -53,8 +54,7 @@ typedef struct mcs51_state {
     uint8_t  irq_page[UAM_MCS51_SOURCES];
     uint16_t fetch_bank, movc_bank;
     bool     halted;           /* a bus fault the core has no answer for */
-    uam_mcs51_irq_ack_fn ack;
-    void                *ack_ctx;
+    uam_port_notify_ref ack[UAM_MCS51_SOURCES];   /* ports "ack<n>" */
 } mcs51_state;
 
 static inline mcs51_state *mcs51_st(uam_cpu *cpu) { return (mcs51_state *)cpu->isa_state; }

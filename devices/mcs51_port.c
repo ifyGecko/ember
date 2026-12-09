@@ -5,13 +5,19 @@
 #include <stdlib.h>
 
 #include "uam/dev/mcs51_port.h"
+#include "uam/port.h"
 
 typedef struct m51byte {
-    uam_device        dev;
-    uint8_t           value, pins, reset_value;
-    uam_mcs51_reg_fn  fn;   /* told every value (optional) */
-    void             *ctx;
+    uam_device          dev;
+    uint8_t             value, pins, reset_value;
+    uam_port_notify_ref told;   /* a register's port "value": told every value */
 } m51byte;
+
+static void tell(m51byte *b)
+{
+    if (uam_port_joined(&b->told.ref))
+        uam_port_call_notify(&b->told, b->value);
+}
 
 static m51byte *to_b(uam_device *d) { return UAM_CONTAINER_OF(d, m51byte, dev); }
 
@@ -29,8 +35,7 @@ static uam_status byte_write(uam_device *d, uint64_t off, unsigned size, uint64_
     m51byte *b = to_b(d);
     if (off == 0) {
         b->value = (uint8_t)val;
-        if (b->fn)
-            b->fn(b->ctx, b->value);
+        tell(b);
     }
     return UAM_OK;
 }
@@ -41,8 +46,7 @@ static void byte_reset(uam_brick *brick, uam_reset_kind kind)
     (void)kind;
     m51byte *b = to_b(d);
     b->value = b->reset_value;
-    if (b->fn)
-        b->fn(b->ctx, b->value);
+    tell(b);
 }
 
 static void byte_save(uam_brick *brick, uam_state_writer *w)
@@ -59,8 +63,7 @@ static void byte_restore(uam_brick *brick, uam_state_reader *r)
     m51byte *b = to_b(d);
     b->value = uam_state_get_u8(r);
     b->pins = uam_state_get_u8(r);
-    if (b->fn)
-        b->fn(b->ctx, b->value);
+    tell(b);
 }
 
 static const uam_device_ops byte_ops = {
@@ -69,28 +72,29 @@ static const uam_device_ops byte_ops = {
     .impl_min = 1, .impl_max = 1, .read = port_read, .peek = port_read, .write = byte_write,
 };
 
-static uam_device *create(uam_machine *m, const char *name, uint8_t reset_value,
-                          uam_mcs51_reg_fn fn, void *ctx)
+static m51byte *create(uam_machine *m, const char *name, uint8_t reset_value)
 {
     m51byte *b = uam_device_new(m, name, sizeof(*b), &byte_ops);
     if (!b)
         return NULL;
     b->value = b->reset_value = reset_value;
     b->pins = 0xFF;
-    b->fn = fn;
-    b->ctx = ctx;
-    return &b->dev;
+    return b;
 }
 
 uam_device *uam_mcs51_port_create(uam_machine *m, const char *name)
 {
-    return create(m, name, 0xFF, NULL, NULL);
+    m51byte *b = create(m, name, 0xFF);
+    return b ? &b->dev : NULL;
 }
 
 void uam_mcs51_port_set_pins(uam_device *d, uint8_t pins) { to_b(d)->pins = pins; }
 
-uam_device *uam_mcs51_reg_create(uam_machine *m, const char *name, uint8_t reset_value,
-                                 uam_mcs51_reg_fn fn, void *ctx)
+uam_device *uam_mcs51_reg_create(uam_machine *m, const char *name, uint8_t reset_value)
 {
-    return create(m, name, reset_value, fn, ctx);
+    m51byte *b = create(m, name, reset_value);
+    if (!b)
+        return NULL;
+    uam_port_need_notify(&b->dev.brick, "value", &b->told, 0);
+    return &b->dev;
 }

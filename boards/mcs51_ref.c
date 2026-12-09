@@ -56,17 +56,6 @@ static const mcs51_model models[] = {
     { "cip51", &uam_mcs51_cip51_ref, 128u << 10 },
 };
 
-static void irq_ack(void *timer, unsigned source)
-{
-    if (source < 4)
-        uam_mcs51_timer_ack(timer, source);
-}
-
-static void psbank(void *hart, uint8_t v)
-{
-    uam_mcs51_set_code_bank(hart, v & 3u, (v >> 4) & 3u);
-}
-
 static uam_status serial_input(void *ctx, uam_machine *m, const uint8_t *data, size_t len)
 {
     (void)m;
@@ -159,9 +148,10 @@ static uam_status mcs51_ref_build(uam_world *w, const uam_board_config *cfg)
             return st;
     }
     if (cip) {
-        uam_device *bank = uam_mcs51_reg_create(m, "psbank", 0x11, psbank, uam_machine_hart(m, 0));
-        uam_device *emi = uam_mcs51_reg_create(m, "emi0cn", 0x00, NULL, NULL);
+        uam_device *bank = uam_mcs51_reg_create(m, "psbank", 0x11);
+        uam_device *emi = uam_mcs51_reg_create(m, "emi0cn", 0x00);
         if ((st = made(bank)) != UAM_OK || (st = made(emi)) != UAM_OK
+            || (st = uam_port_join_named(m, "psbank:value", "hart0:code-bank")) != UAM_OK
             || (st = map_sfr(m, 0xB1, 1, bank, 0, all_pages)) != UAM_OK
             || (st = map_sfr(m, md->cfg->xpage, 1, emi, 0, all_pages)) != UAM_OK)
             return st;
@@ -179,9 +169,13 @@ static uam_status mcs51_ref_build(uam_world *w, const uam_board_config *cfg)
         || (st = uam_wire_named(m, "timer:tf0", "hart0:irq1")) != UAM_OK
         || (st = uam_wire_named(m, "timer:ie1", "hart0:irq2")) != UAM_OK
         || (st = uam_wire_named(m, "timer:tf1", "hart0:irq3")) != UAM_OK
-        || (st = uam_wire_named(m, "serial0:irq", SERIAL_SOURCE)) != UAM_OK)
+        || (st = uam_wire_named(m, "serial0:irq", SERIAL_SOURCE)) != UAM_OK
+        /* taking a timer source clears its flag */
+        || (st = uam_port_join_named(m, "hart0:ack0", "timer:ie0")) != UAM_OK
+        || (st = uam_port_join_named(m, "hart0:ack1", "timer:tf0")) != UAM_OK
+        || (st = uam_port_join_named(m, "hart0:ack2", "timer:ie1")) != UAM_OK
+        || (st = uam_port_join_named(m, "hart0:ack3", "timer:tf1")) != UAM_OK)
         return st;
-    uam_mcs51_set_irq_ack(uam_machine_hart(m, 0), irq_ack, timer);
     if ((st = uam_machine_add_input(m, "uart0", serial_input, serial)) != UAM_OK)
         return st;
 

@@ -31,8 +31,10 @@
  * window's own addresses (the bank after reset); lower blocks alias the common area.
  * So a linear image is laid out as the part's flash is, and bank_from must be a
  * multiple of W (0x8000, 0xC000, ...). Instruction fetch and MOVC each have a bank, set
- * by the board's bank-select register through uam_mcs51_set_code_bank; a change takes
- * effect at the next block.
+ * with uam_mcs51_set_code_bank or through the hart's port "code-bank" (uam/port.h), a
+ * notify offer whose argument is a bank-select register's value, the fetch bank in bits
+ * 1:0 and the MOVC bank in bits 5:4 (a register device's "value", uam/dev/mcs51_port.h,
+ * joins it); a change takes effect at the next block.
  *
  * Interrupts. Input line n is interrupt source n, whose vector is 0x0003 + 8n, as on
  * every 8051. Its enable bit is bit n of IE for n < 7 and bit n - 7 - 8k of the k-th
@@ -41,7 +43,9 @@
  * is above every level in progress; among equal levels the lowest source number wins
  * (the 8051's polling order). RETI ends the highest level in progress. Peripherals that
  * clear their flag when the vector is taken (timer overflow, edge-triggered external
- * interrupts) are told through uam_mcs51_set_irq_ack. Line 0 is source 0 (INT0).
+ * interrupts) are told through the hart's port "ack<n>" (uam/port.h), a notify it calls
+ * with n when it takes source n: join it to the peripheral's acknowledge. Line 0 is
+ * source 0 (INT0).
  *
  * Time. Every instruction is one tick of virtual time, whatever its cycle count on the
  * part: timers count instructions.
@@ -101,10 +105,6 @@ extern const uam_mcs51_config uam_mcs51_cip51_ref;  /* 256 B RAM, 23 sources (EI
 uam_status uam_mcs51_configure(uam_hart *hart, const uam_mcs51_config *cfg);
 /* The model in effect, or NULL if hart is not an 8051 hart. */
 const uam_mcs51_config *uam_mcs51_config_of(uam_hart *hart);
-
-/* Called with each source the core takes. */
-typedef void (*uam_mcs51_irq_ack_fn)(void *ctx, unsigned source);
-void uam_mcs51_set_irq_ack(uam_hart *hart, uam_mcs51_irq_ack_fn fn, void *ctx);
 
 /* Code banking: the banks instruction fetch and MOVC use (see above). */
 void uam_mcs51_set_code_bank(uam_hart *hart, unsigned fetch_bank, unsigned movc_bank);

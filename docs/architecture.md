@@ -169,7 +169,8 @@ machine       → public interfaces and the core's (it composes them; loader →
                                          space.h, hart.h and the core's machine_core.h; the
                                          world: link.h, whose nodes and hub it holds)
 devices/*     → brick.h, device.h, signal.h, wire.h, port.h, clock.h, chardev.h, netdev.h, link.h, blockdev.h, state.h,
-                other uam/dev/*.h,
+                other uam/dev/*.h, an ISA's port types (uam/isa/*_port.h: the
+                types of the ports a device serves to a hart or calls on one),
                 space.h (DMA, the backing store of a ROMD region it owns, a PCI bus's BAR windows),
                 machine.h (its create function: uam_device_new, the machine's clock),
                 access.h (who makes the access it serves: uam_device_access)
@@ -651,9 +652,10 @@ devices.
   the lowest pending vector while SREG.I is set and clear it; AVRxm's PMIC and AVRxt's CPUINT
   are modelled in the core, because RETI ends their levels: levels and their enables,
   preemption, NMI, round robin, IVSEL, the compact vector table. A board sets each vector's
-  level (`uam_avr_set_irq_level`) and may acknowledge a vector to the peripheral that raised
-  it (`uam_avr_set_irq_ack`: many AVR peripherals clear their flag when the vector runs) and
-  take SPM's writes (`uam_avr_set_spm`). DES runs one DES round per instruction. An AVR has
+  level (`uam_avr_set_irq_level`) and may join the hart's port `ack<v>` (a notify called
+  when vector v is taken) to the peripheral that raised it (many AVR peripherals clear their
+  flag when the vector runs: the general-purpose timer's `irq`) and its port `spm`
+  (`uam/isa/avr_port.h`) to a flash controller that takes SPM's writes. DES runs one DES round per instruction. An AVR has
   no exceptions: an undefined opcode stops into the debugger (TRAP DEBUG, which the fuzz
   harness counts as a crash at that pc), and an access nothing answers halts the core with
   a message. Not modelled: the instruction an AVRe core runs after RETI before the next

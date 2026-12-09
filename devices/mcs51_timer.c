@@ -9,6 +9,7 @@
 #include <stdlib.h>
 
 #include "uam/dev/mcs51_timer.h"
+#include "uam/port.h"
 
 enum { TF1 = 0x80, TR1 = 0x40, TF0 = 0x20, TR0 = 0x10, IE1 = 0x08, IT1 = 0x04, IE0 = 0x02, IT0 = 0x01 };
 enum { GATE = 0x8, CT = 0x4 };
@@ -261,6 +262,18 @@ static const uam_device_ops tm_ops = {
     .sync = tm_sync,
 };
 
+static void acknowledge(m51timer *m, unsigned k);
+
+/* The acknowledges (ports "ie0", "tf0", "ie1", "tf1"). */
+static void ack_ie0(void *ctx, uint64_t arg) { (void)arg; acknowledge(ctx, 0); }
+static void ack_tf0(void *ctx, uint64_t arg) { (void)arg; acknowledge(ctx, 1); }
+static void ack_ie1(void *ctx, uint64_t arg) { (void)arg; acknowledge(ctx, 2); }
+static void ack_tf1(void *ctx, uint64_t arg) { (void)arg; acknowledge(ctx, 3); }
+
+static const uam_port_notify_ops ack_ops[4] = {
+    { .notify = ack_ie0 }, { .notify = ack_tf0 }, { .notify = ack_ie1 }, { .notify = ack_tf1 },
+};
+
 uam_device *uam_mcs51_timer_create(uam_machine *m, const char *name)
 {
     m51timer *t = uam_device_new(m, name, sizeof(*t), &tm_ops);
@@ -271,16 +284,17 @@ uam_device *uam_mcs51_timer_create(uam_machine *m, const char *name)
     for (unsigned k = 0; k < 4; k++) {
         uam_signal_init(&t->irq[k]);
         uam_line_out(&t->dev.brick, irq_names[k], &t->irq[k]);
+        uam_port_offer_notify(&t->dev.brick, irq_names[k], &ack_ops[k], t);
     }
     uam_line_ins(&t->dev.brick, "int", uam_mcs51_timer_int_pin, &t->dev, 0, 2);
     t->pin[0] = t->pin[1] = 1;
     return &t->dev;
 }
 
-void uam_mcs51_timer_ack(uam_device *d, unsigned k)
+/* The core took source k (0 IE0, 1 TF0, 2 IE1, 3 TF1): the flag clears as on the 8051. */
+static void acknowledge(m51timer *m, unsigned k)
 {
-    m51timer *m = to_t(d);
-    catch_up(m, uam_device_now(d));
+    catch_up(m, uam_device_now(&m->dev));
     switch (k) {
     case 0: if (m->tcon & IT0) m->tcon &= (uint8_t)~IE0; break;
     case 1: m->tcon &= (uint8_t)~TF0; break;

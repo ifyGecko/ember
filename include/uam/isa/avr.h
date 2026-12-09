@@ -33,13 +33,18 @@
  * core's interrupt controller decides as the manual and the PMIC/CPUINT descriptions
  * say: a higher level preempts a lower one, RETI ends the highest level running, I
  * gates all but NMI and is left alone, round-robin among level-0/low-level vectors when
- * enabled. Many peripherals clear their interrupt flag when the CPU takes the vector:
- * uam_avr_set_irq_ack names a function the core calls with the vector it takes.
+ * enabled. Many peripherals clear their interrupt flag when the CPU takes the vector.
+ *
+ * Ports (uam/port.h), which the board joins: the hart needs "ack1" .. "ack63", notify
+ * ends it calls with vector v when it takes v (a peripheral that clears its flag then
+ * offers the acknowledge: uam/dev/gptimer.h's "irq"), and "spm" (uam/isa/avr_port.h),
+ * where SPM's writes go. Open ends do nothing.
  */
 #ifndef UAM_ISA_AVR_H
 #define UAM_ISA_AVR_H
 
 #include "uam/isa.h"
+#include "uam/isa/avr_port.h"
 
 extern const uam_isa uam_isa_avr;
 
@@ -90,15 +95,6 @@ const uam_avr_config *uam_avr_config_of(uam_hart *hart);
 
 /* AVRxm/AVRxt: the interrupt level of vector `vector`. */
 uam_status uam_avr_set_irq_level(uam_hart *hart, unsigned vector, unsigned level);
-
-/* Called with each vector the core takes (a peripheral that clears its flag then). */
-typedef void (*uam_avr_irq_ack_fn)(void *ctx, unsigned vector);
-void uam_avr_set_irq_ack(uam_hart *hart, uam_avr_irq_ack_fn fn, void *ctx);
-
-/* Self-programming: SPM hands the board's flash controller the Z pointer (byte address,
- * with RAMPZ) and the word in r1:r0; without one SPM does nothing. */
-typedef void (*uam_avr_spm_fn)(void *ctx, uint32_t addr, uint16_t word);
-void uam_avr_set_spm(uam_hart *hart, uam_avr_spm_fn fn, void *ctx);
 
 /* True if `isa` is the AVR descriptor. */
 static inline bool uam_avr_is(const uam_isa *isa) { return isa == &uam_isa_avr; }

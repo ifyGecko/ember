@@ -17,6 +17,7 @@
 
 #include "mcs51.h"
 #include "uam/bus.h"
+#include "uam/port.h"
 #include "uam/wire.h"
 
 /* ---- models -------------------------------------------------------------------- */
@@ -67,15 +68,6 @@ const uam_mcs51_config *uam_mcs51_config_of(uam_hart *hart)
     return mcs51_model(uam_hart_cpu(hart));
 }
 
-void uam_mcs51_set_irq_ack(uam_hart *hart, uam_mcs51_irq_ack_fn fn, void *ctx)
-{
-    uam_cpu *cpu = uam_hart_cpu(hart);
-    if (mcs51_model(cpu)) {
-        mcs51_st(cpu)->ack = fn;
-        mcs51_st(cpu)->ack_ctx = ctx;
-    }
-}
-
 void uam_mcs51_set_code_bank(uam_hart *hart, unsigned fetch_bank, unsigned movc_bank)
 {
     uam_cpu *cpu = uam_hart_cpu(hart);
@@ -89,6 +81,15 @@ void uam_mcs51_set_code_bank(uam_hart *hart, unsigned fetch_bank, unsigned movc_
         uam_cpu_request_exit(cpu);
     }
 }
+
+/* The port "code-bank": a bank-select register's value, the fetch bank in bits 1:0 and
+ * the MOVC bank in bits 5:4. */
+static void code_bank(void *hart, uint64_t v)
+{
+    uam_mcs51_set_code_bank(hart, (unsigned)v & 3u, ((unsigned)v >> 4) & 3u);
+}
+
+static const uam_port_notify_ops code_bank_ops = { .notify = code_bank };
 
 void uam_mcs51_set_sfr_autopage(uam_hart *hart, bool on)
 {
@@ -332,8 +333,8 @@ static bool mcs51_irq_take(uam_cpu *cpu)
     cpu->pc = 0x0003u + 8u * (unsigned)n;
     cpu->waiting = false;
     s->last_source = (unsigned)n;
-    if (s->ack)
-        s->ack(s->ack_ctx, (unsigned)n);
+    if (uam_port_joined(&s->ack[n].ref))
+        uam_port_call_notify(&s->ack[n], (unsigned)n);
     return true;
 }
 
@@ -450,6 +451,13 @@ static uam_status mcs51_init(uam_cpu *cpu)
     /* The hart's inputs: one per interrupt source, irq0 .. irq31 (a model takes the first
      * n_sources). */
     uam_line_ins(uam_cpu_brick(cpu), "irq", uam_cpu_irq_sink, uam_cpu_hart(cpu), 0, UAM_MCS51_SOURCES);
+    /* Its ports: the acknowledge of each source, ack0 .. ack31, and the bank select. */
+    for (unsigned n = 0; n < UAM_MCS51_SOURCES; n++) {
+        char name[8];
+        snprintf(name, sizeof(name), "ack%u", n);
+        uam_port_need_notify(uam_cpu_brick(cpu), name, &s->ack[n], 0);
+    }
+    uam_port_offer_notify(uam_cpu_brick(cpu), "code-bank", &code_bank_ops, uam_cpu_hart(cpu));
     return UAM_OK;
 }
 

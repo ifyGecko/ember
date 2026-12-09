@@ -6,10 +6,11 @@
  * chip. A read returns latch & pins (an input pin reads low only when driven low);
  * nothing drives the pins unless the board calls uam_mcs51_port_set_pins.
  *
- * Register: one plain byte, `reset_value` after reset, optionally reporting each value
- * written (and the reset value) to a callback: a code-bank select whose value the board
- * turns into banks (IFBANK in bits 1:0 and COBANK in bits 5:4, say) for
- * uam_mcs51_set_code_bank, or a page register MOVX @Ri reads.
+ * Register: one plain byte, `reset_value` after reset, reporting each value written (and
+ * the reset value, and the value a snapshot restores) through its port "value"
+ * (uam/port.h), a notify whose argument is the value: a code-bank select joined to the
+ * 8051 hart's "code-bank" (uam/isa/mcs51.h), say. Left open, it is a plain register (a
+ * page register MOVX @Ri reads).
  */
 #ifndef UAM_DEV_MCS51_PORT_H
 #define UAM_DEV_MCS51_PORT_H
@@ -21,8 +22,7 @@
 uam_device *uam_mcs51_port_create(uam_machine *m, const char *name);
 void        uam_mcs51_port_set_pins(uam_device *dev, uint8_t pins);
 
-typedef void (*uam_mcs51_reg_fn)(void *ctx, uint8_t value);
-uam_device *uam_mcs51_reg_create(uam_machine *m, const char *name, uint8_t reset_value,
-                                 uam_mcs51_reg_fn fn, void *ctx);
+/* A register in m (NULL with the reason logged). */
+uam_device *uam_mcs51_reg_create(uam_machine *m, const char *name, uint8_t reset_value);
 
 #endif /* UAM_DEV_MCS51_PORT_H */

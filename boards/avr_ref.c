@@ -22,7 +22,8 @@
  *   +0x00  NS16550A UART (byte registers), interrupt vector 1
  *   +0x08  test finisher (byte commands: uam/dev/test_finisher.h)
  *   +0x10  general-purpose timer (uam/dev/gptimer.h), interrupt vector 2; taking the
- *          vector clears its flag, as AVR peripherals' flags do
+ *          vector clears its flag, as AVR peripherals' flags do (the hart's "ack2"
+ *          joined to the timer's acknowledge, uam/port.h)
  *
  * On AVRxm both vectors are low level (PMIC.CTRL's LOLVLEN enables them), on AVRxt
  * level 0. An AVR has one processor: -o cpus is 1.
@@ -63,12 +64,6 @@ static const avr_model models[] = {
     { "xt",    &uam_avr_xt_ref,    0x2800, 0x3FFF, 0x0FE0, true },
     { "rc",    &uam_avr_rc_ref,    0x0040, 0x013F, 0x1000, true },
 };
-
-static void timer_ack(void *ctx, unsigned vector)
-{
-    if (vector == AVR_TIMER_VECTOR)
-        uam_gptimer_ack(ctx);
-}
 
 static uam_status avr_ref_build(uam_world *w, const uam_board_config *cfg)
 {
@@ -128,18 +123,20 @@ static uam_status avr_ref_build(uam_world *w, const uam_board_config *cfg)
     if (!uart || !test || !timer)
         return UAM_ERR_INVALID;
     const uint64_t dev = UAM_AVR_DATA_BASE + md->dev_base;
-    char uart_in[16], timer_in[16];   /* the hart's inputs are its vectors, "irq<v>" */
+    /* the hart's inputs are its vectors, "irq<v>", and their acknowledges "ack<v>" */
+    char uart_in[16], timer_in[16], timer_taken[16];
     snprintf(uart_in, sizeof(uart_in), "hart0:irq%u", AVR_UART_VECTOR);
     snprintf(timer_in, sizeof(timer_in), "hart0:irq%u", AVR_TIMER_VECTOR);
+    snprintf(timer_taken, sizeof(timer_taken), "hart0:ack%u", AVR_TIMER_VECTOR);
     if ((st = uam_space_map_device(space, uart, dev, 8, NULL)) != UAM_OK
         || (st = uam_space_map_device(space, test, dev + 0x08, 4, NULL)) != UAM_OK
         || (st = uam_port_join(uam_port_of(&test->brick, "finish"),
                                uam_port_of(uam_machine_stops(m), "status"))) != UAM_OK
         || (st = uam_space_map_device(space, timer, dev + 0x10, UAM_GPTIMER_SIZE, NULL)) != UAM_OK
         || (st = uam_wire_named(m, "uart0:irq", uart_in)) != UAM_OK
-        || (st = uam_wire_named(m, "timer0:irq", timer_in)) != UAM_OK)
+        || (st = uam_wire_named(m, "timer0:irq", timer_in)) != UAM_OK
+        || (st = uam_port_join_named(m, timer_taken, "timer0:irq")) != UAM_OK)
         return st;
-    uam_avr_set_irq_ack(uam_machine_hart(m, 0), timer_ack, timer);
     if (md->cfg->core == UAM_AVR_XM || md->cfg->core == UAM_AVR_XT) {
         const unsigned lvl = md->cfg->core == UAM_AVR_XM ? 1 : 0;   /* low level / level 0 */
         uam_avr_set_irq_level(uam_machine_hart(m, 0), AVR_UART_VECTOR, lvl);
