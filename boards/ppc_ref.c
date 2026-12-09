@@ -11,7 +11,8 @@
  * The decrementer and the time base are inside the processor and need no wiring.
  * The processor is the reference identity (uam_ppc_ref); a board for a real chip
  * sets its own with uam_ppc_configure and models its implementation registers
- * (HID0 and the rest) with uam_ppc_set_spr_ops. A raw boot image goes to the ROM
+ * (HID0 and the rest) with devices mapped in each processor's "spr" register space
+ * (uam_hart_reg_space). A raw boot image goes to the ROM
  * with --raw-base 0xfff00000 --entry 0xfff00100.
  *
  * -o cpus=N (up to 8) adds processors: every one starts at the reset address and

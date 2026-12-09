@@ -124,16 +124,6 @@ uam_status uam_ppc_configure(uam_hart *hart, const uam_ppc_config *cfg)
     return UAM_OK;
 }
 
-uam_status uam_ppc_set_spr_ops(uam_hart *hart, const uam_ppc_spr_ops *ops, void *ctx)
-{
-    uam_cpu *cpu = uam_hart_cpu(hart);
-    if (!cpu || !uam_ppc_is(cpu->isa) || !cpu->isa_state)
-        return UAM_ERR_INVALID;
-    ppc_st(cpu)->spr_ops = ops;
-    ppc_st(cpu)->spr_ctx = ctx;
-    return UAM_OK;
-}
-
 /* The next hart of cpu's machine (uam_cpu.next_hart), cpu itself when it is alone. */
 uam_cpu *ppc_next_hart(uam_cpu *cpu) { return cpu->next_hart ? cpu->next_hart : cpu; }
 
@@ -480,18 +470,16 @@ static uint32_t *bat_reg(ppc_state *s, unsigned spr)
     return &bat[base + ((k & 7) >> 1)][k & 1];
 }
 
-/* An SPR the architecture does not define: the board's, else plain storage
- * (supervisor) or illegal (problem state). */
+/* An SPR the architecture does not define: what the board maps in the hart's "spr"
+ * space, else plain storage (supervisor) or illegal (problem state). */
 uam_status ppc_impl_read(uam_cpu *cpu, unsigned spr, uint64_t *val)
 {
     ppc_state *s = ppc_st(cpu);
-    if (s->spr_ops && s->spr_ops->read) {
-        uint32_t v = 0;
-        uam_status st = s->spr_ops->read(s->spr_ctx, uam_cpu_hart(cpu), spr, &v);
-        if (st != UAM_ERR_INVALID) {
-            *val = v;
-            return st == UAM_OK ? UAM_OK : UAM_ERR_ILLEGAL;
-        }
+    uint64_t v = 0;
+    uam_status st = uam_cpu_reg_space_read(cpu, PPC_REG_SPACE_SPR, spr, &v);
+    if (st != UAM_ERR_INVALID) {
+        *val = (uint32_t)v;
+        return st == UAM_OK ? UAM_OK : UAM_ERR_ILLEGAL;
     }
     if (s->s.msr & MSR_PR)
         return UAM_ERR_ILLEGAL;
@@ -502,11 +490,9 @@ uam_status ppc_impl_read(uam_cpu *cpu, unsigned spr, uint64_t *val)
 uam_status ppc_impl_write(uam_cpu *cpu, unsigned spr, uint32_t v)
 {
     ppc_state *s = ppc_st(cpu);
-    if (s->spr_ops && s->spr_ops->write) {
-        uam_status st = s->spr_ops->write(s->spr_ctx, uam_cpu_hart(cpu), spr, v);
-        if (st != UAM_ERR_INVALID)
-            return st == UAM_OK ? UAM_OK : UAM_ERR_ILLEGAL;
-    }
+    uam_status st = uam_cpu_reg_space_write(cpu, PPC_REG_SPACE_SPR, spr, v);
+    if (st != UAM_ERR_INVALID)
+        return st == UAM_OK ? UAM_OK : UAM_ERR_ILLEGAL;
     if (s->s.msr & MSR_PR)
         return UAM_ERR_ILLEGAL;
     s->impl_spr[spr & 1023] = v;
@@ -1060,6 +1046,20 @@ static const uam_gdb_arch ppc_gdb = {
 /* Descriptor                                                                */
 /* ------------------------------------------------------------------------ */
 
+/* The register spaces a board serves (uam_hart_reg_space): implementation SPRs ("spr",
+ * SPR n at 4 * n) and, on Book E, device control registers ("dcr", DCR n at 4 * n). */
+static const uam_isa_reg_space ppc_reg_spaces[] = {
+    [PPC_REG_SPACE_SPR] = { "spr", 4 },
+    [PPC_REG_SPACE_DCR] = { "dcr", 4 },
+};
+
+/* Problem state (MSR[PR]) is the user state. */
+static unsigned ppc_access_state(const uam_cpu *cpu)
+{
+    const ppc_state *s = cpu->isa_state;
+    return (s->s.msr & MSR_PR) ? UAM_ACC_USER : 0;
+}
+
 const uam_isa uam_isa_ppc32 = {
     .name           = "ppc32",
     .addr_width     = 32,
@@ -1085,4 +1085,7 @@ const uam_isa uam_isa_ppc32 = {
     .save           = ppc_save,
     .restore        = ppc_restore,
     .irq_lines      = ppc_irq_lines,
+    .access_state   = ppc_access_state,
+    .reg_spaces     = ppc_reg_spaces,
+    .n_reg_spaces   = UAM_ARRAY_LEN(ppc_reg_spaces),
 };

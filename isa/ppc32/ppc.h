@@ -215,10 +215,12 @@ typedef struct ppc_booke {
     uint32_t victim[2];     /* next replacement way of each TLB array */
 } ppc_booke_regs;
 
+/* The hart's register spaces (uam_isa.reg_spaces): implementation SPRs and DCRs, 4 bytes
+ * each. */
+enum { PPC_REG_SPACE_SPR, PPC_REG_SPACE_DCR };
+
 typedef struct ppc_state {
     uam_ppc_config         cfg;       /* chosen by the board; survives reset */
-    const uam_ppc_spr_ops *spr_ops;
-    void                  *spr_ctx;
     uam_timer              dec_timer;
     uint8_t                intlines;  /* levels of UAM_PPC_IRQ_INT(0..7) */
     bool                   sreset_level, mcp_level;
@@ -234,8 +236,6 @@ typedef struct ppc_state {
     uam_timer              fit_timer, wdt_timer;
     bool                   cint_level;
     uint8_t                wrs_latched;   /* TSR[WRS]: the last watchdog reset survives it */
-    const uam_ppc_dcr_ops *dcr_ops;
-    void                  *dcr_ctx;
     const uam_ppc_tlb_ops *tlb_ops;
     void                  *tlb_ctx;
     uam_ppc_reset_sink     reset_sink;

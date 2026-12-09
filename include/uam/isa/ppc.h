@@ -149,36 +149,27 @@ extern const uam_ppc_config uam_ppc_booke_ref;
 uam_status uam_ppc_configure(uam_hart *hart, const uam_ppc_config *cfg);
 
 /*
- * Implementation-specific special purpose registers. mfspr/mtspr of an SPR the
- * architecture does not define, in supervisor state, calls these (either may be
- * NULL). Return UAM_OK when handled, UAM_ERR_ILLEGAL when the SPR does not exist
- * (the instruction takes the illegal-instruction program exception), and
- * UAM_ERR_INVALID to leave the SPR to the default: a plain register that reads
- * back what was written (zero after reset), saved in snapshots. A board saves the
- * state of the SPRs it claims itself (uam_machine_add_state). The SPR number is
- * the architectural one (e.g. 1008 for HID0 on many implementations).
+ * Implementation-specific special purpose registers: the hart's "spr" register space
+ * (uam_hart_reg_space(hart, "spr"), uam/hart.h), where SPR n is the 4 bytes at 4 * n
+ * (n the architectural number, e.g. 1008 for HID0 on many implementations). mfspr and
+ * mtspr of an SPR the architecture does not define read and write it through the device
+ * the board maps there, the hart as master (in problem state the access carries
+ * UAM_ACC_USER). The device returns UAM_OK when it serves the SPR, UAM_ERR_INVALID to
+ * leave it to the default, and any other error when the SPR does not exist (the
+ * instruction takes the illegal-instruction program exception). The default, also for
+ * what nothing maps: in supervisor state a plain register that reads back what was
+ * written (zero after reset), saved in snapshots; in problem state illegal. A board
+ * saves the state of the SPRs its devices serve itself (their own records).
  */
-typedef struct uam_ppc_spr_ops {
-    uam_status (*read)(void *ctx, uam_hart *hart, unsigned spr, uint32_t *val);
-    uam_status (*write)(void *ctx, uam_hart *hart, unsigned spr, uint32_t val);
-} uam_ppc_spr_ops;
-
-/* Install the SPR handlers of one hart (ops NULL: none). Not saved in snapshots. */
-uam_status uam_ppc_set_spr_ops(uam_hart *hart, const uam_ppc_spr_ops *ops, void *ctx);
 
 /* ---- Book E board interfaces --------------------------------------------------- */
 
 /*
- * Device control registers (mfdcr, mtdcr, mfdcrx, mtdcrx; supervisor only). Return
- * UAM_OK when handled; anything else makes the instruction illegal. Without ops
- * every DCR access is illegal.
+ * Device control registers (mfdcr, mtdcr, mfdcrx, mtdcrx; supervisor only): the hart's
+ * "dcr" register space, where DCR n (0 to 1023) is the 4 bytes at 4 * n, read and
+ * written through the device the board maps there. Anything but UAM_OK from it, and a
+ * DCR nothing maps, makes the instruction illegal.
  */
-typedef struct uam_ppc_dcr_ops {
-    uam_status (*read)(void *ctx, uam_hart *hart, unsigned dcrn, uint32_t *val);
-    uam_status (*write)(void *ctx, uam_hart *hart, unsigned dcrn, uint32_t val);
-} uam_ppc_dcr_ops;
-
-uam_status uam_ppc_set_dcr_ops(uam_hart *hart, const uam_ppc_dcr_ops *ops, void *ctx);
 
 /*
  * TLB management with another interface than the MAS registers (an implementation

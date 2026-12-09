@@ -612,22 +612,18 @@ uint64_t ppc_helper_mfdcr(void *env, uint64_t dcrn, uint64_t b, uint64_t c, uam_
 {
     (void)b; (void)c;
     uam_cpu *cpu = env;
-    ppc_state *s = ppc_st(cpu);
-    uint32_t v = 0;
-    if (!s->dcr_ops || !s->dcr_ops->read
-        || s->dcr_ops->read(s->dcr_ctx, uam_cpu_hart(cpu), (unsigned)dcrn & 0x3FF, &v) != UAM_OK)
-        return board_illegal(s, st);
-    return v;
+    uint64_t v = 0;
+    if (uam_cpu_reg_space_read(cpu, PPC_REG_SPACE_DCR, dcrn & 0x3FF, &v) != UAM_OK)
+        return board_illegal(ppc_st(cpu), st);
+    return (uint32_t)v;
 }
 
 uint64_t ppc_helper_mtdcr(void *env, uint64_t dcrn, uint64_t v, uint64_t c, uam_status *st)
 {
     (void)c;
     uam_cpu *cpu = env;
-    ppc_state *s = ppc_st(cpu);
-    if (!s->dcr_ops || !s->dcr_ops->write
-        || s->dcr_ops->write(s->dcr_ctx, uam_cpu_hart(cpu), (unsigned)dcrn & 0x3FF, (uint32_t)v) != UAM_OK)
-        return board_illegal(s, st);
+    if (uam_cpu_reg_space_write(cpu, PPC_REG_SPACE_DCR, dcrn & 0x3FF, (uint32_t)v) != UAM_OK)
+        return board_illegal(ppc_st(cpu), st);
     return 0;
 }
 
@@ -1077,16 +1073,6 @@ void ppc_booke_reset(uam_cpu *cpu)
     s->s.dec_ticks = 0;
     if (cpu->clock)
         s->bk.fit_tb = s->bk.wdt_tb = ppc_tb_now(cpu);
-}
-
-uam_status uam_ppc_set_dcr_ops(uam_hart *hart, const uam_ppc_dcr_ops *ops, void *ctx)
-{
-    uam_cpu *cpu = uam_hart_cpu(hart);
-    if (!cpu || !uam_ppc_is(cpu->isa) || !cpu->isa_state)
-        return UAM_ERR_INVALID;
-    ppc_st(cpu)->dcr_ops = ops;
-    ppc_st(cpu)->dcr_ctx = ctx;
-    return UAM_OK;
 }
 
 uam_status uam_ppc_set_tlb_ops(uam_hart *hart, const uam_ppc_tlb_ops *ops, void *ctx)

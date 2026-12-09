@@ -2,11 +2,14 @@
  * test_ppc.c - The 32-bit PowerPC module's board-facing parts that the self-test
  * firmware cannot reach on ppc-ref: the soft-reset and machine-check pins (and
  * checkstop), the wired-OR external interrupt sources, the decrementer while
- * MSR[EE] is clear, the implementation SPR handlers (uam_ppc_set_spr_ops), and the
+ * MSR[EE] is clear, the implementation SPRs (a device in the hart's "spr" register space;
+ * the space's refusals), the access state a device sees (problem state is UAM_ACC_USER),
+ * and the
  * CPU model (uam_ppc_configure: no FPU, eight BAT pairs, the cache block size, the
  * time base rate, the exception prefix at reset, the PVR), and for the Book E model:
  * the watchdog's reset sink and TSR[WRS], the extended timer period select, the
- * critical input, machine checks through CSRR0/1, the DCR and TLB handlers and the
+ * critical input, machine checks through CSRR0/1, the DCRs (the "dcr" space), the TLB
+ * handlers and the
  * TLB entry API; and changes of MSR[IR], [DR] and [PR], which keep every translation.
  *
  * Each test runs tiny hand-encoded programs on a bare machine (RAM at 0).
@@ -48,6 +51,7 @@ static int n_checks, n_failed;
 #define MSR_ME 0x1000u
 #define MSR_IP 0x0040u
 #define MSR_DR 0x0010u
+#define MSR_PR 0x4000u
 
 #define B_SELF 0x48000000u
 static uint32_t MFSPR(unsigned rd, unsigned n) { return 0x7C0002A6u | rd << 21 | (n & 31) << 16 | (n >> 5) << 11; }
@@ -68,6 +72,10 @@ static uint32_t sysr(uam_machine *m, uint32_t id)
     return (uint32_t)v;
 }
 
+/* Called by the machine builders below just before sealing (NULL: nothing): what a test
+ * places or maps in the machine. */
+static void (*pre_seal)(uam_machine *m);
+
 /* RAM at 0, a spin at every vector this test takes and at 0x1000 (the program). With
  * `cfg`, the CPU model is set before the reset. MSR = msr afterwards. */
 static uam_machine *ppc_machine(const uam_ppc_config *cfg, uint32_t msr)
@@ -82,6 +90,8 @@ static uam_machine *ppc_machine(const uam_ppc_config *cfg, uint32_t msr)
     for (uint32_t v = 0x100; v <= 0xD00; v += 0x100)
         put32(m, v, B_SELF);
     put32(m, 0x1000, B_SELF);
+    if (pre_seal)
+        pre_seal(m);
     tm_seal_at(m, 0x1000);
     sysw(m, SR_MSR, msr);
     return m;
@@ -199,57 +209,167 @@ static void test_decrementer(void)
 
 /* ---- implementation SPRs ----------------------------------------------------- */
 
+/* A board's implementation SPRs: a device over SPRs 1008 to 1010 of the "spr" space.
+ * HID0 (1008) is its own, 1009 it leaves to the default, 1010 does not exist. */
 typedef struct hooks {
-    uint32_t hid0, writes;
+    uam_device dev;
+    uint32_t   hid0, writes;
+    bool       hart_master;   /* every access named hart0, in supervisor state */
+    uam_hart  *hart;
 } hooks;
 
-static uam_status spr_read(void *ctx, uam_hart *hart, unsigned spr, uint32_t *val)
+static hooks the_hooks;
+
+static void spr_seen(hooks *h, uam_device *d)
 {
-    (void)hart;
-    hooks *h = ctx;
+    const uam_access *a = uam_device_access(d);
+    if (!a || !a->master || a->master != uam_hart_brick(h->hart) || (a->attrs & UAM_ACC_USER))
+        h->hart_master = false;
+}
+
+static uam_status spr_read(uam_device *d, uint64_t off, unsigned size, uint64_t *val)
+{
+    (void)size;
+    hooks *h = UAM_CONTAINER_OF(d, hooks, dev);
+    spr_seen(h, d);
+    unsigned spr = 1008 + (unsigned)(off / 4);
     if (spr == 1008) { *val = h->hid0 | 0x1; return UAM_OK; }
     if (spr == 1010) return UAM_ERR_ILLEGAL;
     return UAM_ERR_INVALID;
 }
 
-static uam_status spr_write(void *ctx, uam_hart *hart, unsigned spr, uint32_t val)
+static uam_status spr_write(uam_device *d, uint64_t off, unsigned size, uint64_t val)
 {
-    (void)hart;
-    hooks *h = ctx;
-    if (spr == 1008) { h->hid0 = val; h->writes++; return UAM_OK; }
+    (void)size;
+    hooks *h = UAM_CONTAINER_OF(d, hooks, dev);
+    spr_seen(h, d);
+    unsigned spr = 1008 + (unsigned)(off / 4);
+    if (spr == 1008) { h->hid0 = (uint32_t)val; h->writes++; return UAM_OK; }
     if (spr == 1010) return UAM_ERR_ILLEGAL;
     return UAM_ERR_INVALID;
 }
 
-static const uam_ppc_spr_ops ops = { .read = spr_read, .write = spr_write };
+static const uam_device_ops spr_dev_ops = {
+    .brick = { .kind = UAM_KIND_DEVICE, .type = "test-sprs", .flags = UAM_BRICK_STATELESS },
+    .impl_min = 4, .impl_max = 4, .read = spr_read, .write = spr_write,
+};
+
+static void map_sprs(uam_machine *m)
+{
+    uam_device_init(&the_hooks.dev, &spr_dev_ops, "sprs");
+    the_hooks.hart = uam_machine_hart(m, 0);
+    uam_space *spr = uam_hart_reg_space(uam_machine_hart(m, 0), "spr");
+    CHECK(spr && !strcmp(uam_brick_name(&spr->brick), "hart0.spr"), "the spr space, hart0.spr");
+    CHECK(uam_hart_reg_space(uam_machine_hart(m, 0), "spr") == spr, "asked again: the same space");
+    CHECK(uam_space_map_device(spr, &the_hooks.dev, 4 * 1008, 4 * 3, NULL) == UAM_OK, "map the SPRs");
+    CHECK(uam_space_map_ram(spr, "ram", 0, 0x1000) == UAM_ERR_INVALID, "no RAM in a register space");
+    CHECK(uam_hart_set_space(uam_machine_hart(m, 0), spr) == UAM_ERR_INVALID,
+          "no hart executes in a register space");
+    CHECK(uam_hart_reg_space(uam_machine_hart(m, 0), "msr") == NULL, "no msr space on PowerPC");
+}
 
 static void test_spr_ops(void)
 {
-    hooks h = { 0 };
+    the_hooks = (hooks){ .hart_master = true };
+    pre_seal = map_sprs;
     uam_machine *m = ppc_machine(NULL, MSR_ME);
-    CHECK(uam_ppc_set_spr_ops(uam_machine_hart(m, 0), &ops, &h) == UAM_OK, "set ops");
+    pre_seal = NULL;
+    hooks *h = &the_hooks;
+    CHECK(uam_hart_reg_space(uam_machine_hart(m, 0), "dcr") == NULL, "after sealing a new space is refused");
+    CHECK(uam_hart_reg_space(uam_machine_hart(m, 0), "spr") != NULL, "one placed before is still there");
     uam_cpu_reg_write(uam_machine_cpu(m, 0), 4 * 4, 32, 0x80000000u);
     put32(m, 0x1000, MTSPR(1008, 4));   /* HID0 = r4: the board's */
     put32(m, 0x1004, MFSPR(3, 1008));
     put32(m, 0x1008, MTSPR(1011, 4));   /* nobody's: storage */
     put32(m, 0x100C, MFSPR(5, 1011));
-    put32(m, 0x1010, MFSPR(6, 1010));   /* does not exist */
-    put32(m, 0x1014, B_SELF);
+    put32(m, 0x1010, MTSPR(1009, 4));   /* the device leaves it: storage */
+    put32(m, 0x1014, MFSPR(7, 1009));
+    put32(m, 0x1018, MFSPR(6, 1010));   /* does not exist */
+    put32(m, 0x101C, B_SELF);
     run(m, 20);
-    EQ64(h.hid0, 0x80000000u, "the board saw the write"); EQ64(h.writes, 1, "once");
+    EQ64(h->hid0, 0x80000000u, "the board saw the write"); EQ64(h->writes, 1, "once");
     EQ64(gpr(m, 3), 0x80000001u, "and answered the read");
-    EQ64(gpr(m, 5), 0x80000000u, "unclaimed: reads back");
+    EQ64(gpr(m, 5), 0x80000000u, "unmapped: reads back");
+    EQ64(gpr(m, 7), 0x80000000u, "declined: reads back");
     EQ64(uam_machine_cpu(m, 0)->pc, 0x700, "missing SPR: program exception");
-    EQ64(sysr(m, SPR_SRR0), 0x1010, "at the mfspr");
+    EQ64(sysr(m, SPR_SRR0), 0x1018, "at the mfspr");
     EQ64(sysr(m, SPR_SRR1) & 0xFFFF0000u, 0x00080000u, "illegal instruction");
+    CHECK(h->hart_master, "the device saw hart0 as master, in supervisor state");
     tm_free(m);
 
     uam_machine *mm = tm_new(&uam_isa_mips32be);
     CHECK(mm, "mips init");
-    CHECK(uam_ppc_set_spr_ops(uam_machine_hart(mm, 0), &ops, &h) == UAM_ERR_INVALID, "not a PowerPC hart");
+    CHECK(uam_hart_reg_space(uam_machine_hart(mm, 0), "spr") == NULL, "not a PowerPC hart: no spr space");
     uam_ppc_config c = uam_ppc_ref;
     CHECK(uam_ppc_configure(uam_machine_hart(mm, 0), &c) == UAM_ERR_INVALID, "configure: not a PowerPC hart");
     tm_free(mm);
+}
+
+/* ---- the access state a device sees ------------------------------------------- */
+
+typedef struct seen_dev {
+    uam_device dev;
+    unsigned   n;
+    bool       user, master;   /* the last access's */
+} seen_dev;
+
+static seen_dev the_seen;
+
+static uam_status seen_read(uam_device *d, uint64_t off, unsigned size, uint64_t *val)
+{
+    (void)off; (void)size;
+    seen_dev *s = UAM_CONTAINER_OF(d, seen_dev, dev);
+    const uam_access *a = uam_device_access(d);
+    s->n++;
+    s->user = a && (a->attrs & UAM_ACC_USER);
+    s->master = a && a->master && uam_brick_kind(a->master) == UAM_KIND_HART;
+    *val = 0x5EE;
+    return UAM_OK;
+}
+
+static uam_status seen_write(uam_device *d, uint64_t off, unsigned size, uint64_t val)
+{
+    (void)val;
+    uint64_t v;
+    return seen_read(d, off, size, &v);
+}
+
+static const uam_device_ops seen_ops = {
+    .brick = { .kind = UAM_KIND_DEVICE, .type = "test-seen", .flags = UAM_BRICK_STATELESS },
+    .endian = UAM_ACC_BE, .impl_min = 4, .impl_max = 4, .read = seen_read, .write = seen_write,
+};
+
+static void map_seen(uam_machine *m)
+{
+    uam_device_init(&the_seen.dev, &seen_ops, "seen");
+    CHECK(uam_space_map_device(uam_machine_space(m), &the_seen.dev, 0xF0000000u, 0x100, NULL) == UAM_OK,
+          "map the device");
+}
+
+/* A load from a device in supervisor state, then in problem state (real mode). */
+static void test_access_state(bool jit)
+{
+    the_seen = (seen_dev){ 0 };
+    pre_seal = map_seen;
+    uam_machine *m = ppc_machine(NULL, MSR_ME);
+    pre_seal = NULL;
+    if (jit)
+        CHECK(uam_exec_enable_jit(uam_machine_exec(m, 0)), "JIT");
+    uam_cpu_reg_write(uam_machine_cpu(m, 0), 4 * 4, 32, 0xF0000000u);
+    put32(m, 0x1000, 0x80640000u);   /* lwz r3,0(r4) */
+    put32(m, 0x1004, B_SELF);
+    run(m, 5);
+    CHECK(the_seen.n == 1 && the_seen.master && !the_seen.user && gpr(m, 3) == 0x5EE,
+          "supervisor state: the hart, not user (n %u)", the_seen.n);
+    sysw(m, SR_MSR, MSR_ME | MSR_PR);
+    uam_machine_cpu(m, 0)->pc = 0x1000;
+    run(m, 5);
+    CHECK(the_seen.n == 2 && the_seen.master && the_seen.user, "problem state: UAM_ACC_USER (n %u)",
+          the_seen.n);
+    uint64_t v;
+    uam_space_read(uam_machine_space(m), 0xF0000000u, 4, UAM_ACC_BE, &v);
+    CHECK(the_seen.n == 3 && !the_seen.master && !the_seen.user, "a tool's access: no master, no state");
+    tm_free(m);
 }
 
 /* ---- the CPU model ------------------------------------------------------------- */
@@ -378,6 +498,8 @@ static uam_machine *booke_machine(const uam_ppc_config *cfg, uint32_t msr)
     for (uint32_t v = 0x100; v <= 0x1000; v += 0x100)
         put32(m, v, B_SELF);
     put32(m, 0x2000, B_SELF);
+    if (pre_seal)
+        pre_seal(m);
     tm_seal_at(m, 0x2000);
     const uam_ppc_tlbe ram = { .valid = true, .size_log2 = 20, .epn = 0, .rpn = 0, .perm = 0x3F };
     CHECK(uam_ppc_tlb_write(uam_machine_hart(m, 0), 1, 1, &ram) == UAM_OK, "map RAM");
@@ -480,23 +602,41 @@ static void test_booke_inputs(void)
     }
 }
 
-static uam_status dcr_read(void *ctx, uam_hart *hart, unsigned dcrn, uint32_t *val)
+/* A board's DCRs: a device over DCRs 0x10 and 0x11 of the "dcr" space; 0x11 refuses. */
+typedef struct dcrs {
+    uam_device dev;
+    uint32_t   written;
+} dcrs;
+
+static dcrs the_dcrs;
+
+static uam_status dcr_read(uam_device *d, uint64_t off, unsigned size, uint64_t *val)
 {
-    (void)ctx; (void)hart;
-    if (dcrn != 0x10)
-        return UAM_ERR_ILLEGAL;
+    (void)d; (void)size;
+    if (off != 0)
+        return UAM_ERR_FAULT;
     *val = 0xD0D0;
     return UAM_OK;
 }
 
-static uam_status dcr_write(void *ctx, uam_hart *hart, unsigned dcrn, uint32_t val)
+static uam_status dcr_write(uam_device *d, uint64_t off, unsigned size, uint64_t val)
 {
-    (void)hart;
-    *(uint32_t *)ctx = dcrn << 16 | (val & 0xFFFF);
+    (void)size;
+    UAM_CONTAINER_OF(d, dcrs, dev)->written = (uint32_t)(0x10 + off / 4) << 16 | (val & 0xFFFF);
     return UAM_OK;
 }
 
-static const uam_ppc_dcr_ops dcr_ops = { .read = dcr_read, .write = dcr_write };
+static const uam_device_ops dcr_dev_ops = {
+    .brick = { .kind = UAM_KIND_DEVICE, .type = "test-dcrs", .flags = UAM_BRICK_STATELESS },
+    .impl_min = 4, .impl_max = 4, .read = dcr_read, .write = dcr_write,
+};
+
+static void map_dcrs(uam_machine *m)
+{
+    uam_device_init(&the_dcrs.dev, &dcr_dev_ops, "dcrs");
+    CHECK(uam_space_map_device(uam_hart_reg_space(uam_machine_hart(m, 0), "dcr"), &the_dcrs.dev,
+                               4 * 0x10, 4 * 2, NULL) == UAM_OK, "map the DCRs");
+}
 
 /* A board's own tlbwe: rS holds an EPN, rA an index into TLB1 (the API underneath). */
 static uam_status my_tlbwe(void *ctx, uam_hart *hart, uint32_t insn)
@@ -511,9 +651,10 @@ static const uam_ppc_tlb_ops tlb_ops = { .tlbwe = my_tlbwe };
 
 static void test_booke_board(void)
 {
-    uint32_t written = 0;
+    the_dcrs = (dcrs){ 0 };
+    pre_seal = map_dcrs;
     uam_machine *m = booke_machine(NULL, MSR_ME);
-    CHECK(uam_ppc_set_dcr_ops(uam_machine_hart(m, 0), &dcr_ops, &written) == UAM_OK, "dcr ops");
+    pre_seal = NULL;
     uam_cpu_reg_write(uam_machine_cpu(m, 0), 4 * 4, 32, 0x1234);
     put32(m, 0x2000, 0x7C700286u);   /* mfdcr r3,0x10 */
     put32(m, 0x2004, 0x7C900386u);   /* mtdcr 0x10,r4 */
@@ -521,8 +662,17 @@ static void test_booke_board(void)
     put32(m, 0x200C, B_SELF);
     run(m, 10);
     EQ64(gpr(m, 3), 0xD0D0, "mfdcr");
-    EQ64(written, 0x101234, "mtdcr");
+    EQ64(the_dcrs.written, 0x101234, "mtdcr");
     EQ64(uam_machine_cpu(m, 0)->pc, 0x700, "a refused DCR: program interrupt");
+    tm_free(m);
+
+    pre_seal = map_dcrs;
+    m = booke_machine(NULL, MSR_ME);
+    pre_seal = NULL;
+    put32(m, 0x2000, 0x7C720286u);   /* mfdcr r3,0x12: nothing mapped */
+    put32(m, 0x2004, B_SELF);
+    run(m, 10);
+    EQ64(uam_machine_cpu(m, 0)->pc, 0x700, "an unmapped DCR: program interrupt");
     tm_free(m);
 
     m = booke_machine(NULL, MSR_ME);
@@ -745,6 +895,8 @@ int main(void)
     test_external();
     test_decrementer();
     test_spr_ops();
+    test_access_state(false);
+    test_access_state(true);
     test_config();
     test_booke_timers();
     test_booke_inputs();
