@@ -431,23 +431,15 @@ uam_status  uam_machine_note_unrestorable(uam_machine *m, const char *what, cons
 uint32_t    uam_machine_n_unrestorable(const uam_machine *m);
 /* Item i: what it is (and *remedy, if remedy is not NULL), or NULL past the end. */
 const char *uam_machine_unrestorable(const uam_machine *m, uint32_t i, const char **remedy);
-/* Stop callback usable by devices: ctx is the machine. */
-void       uam_machine_stop_cb(void *ctx, int64_t status);
-/*
- * Reset line sink usable by devices: a rising edge requests a reset of kind
- * `input` (uam_reset_kind), performed between instructions without leaving
- * uam_exec_run. The device lowers its line again, typically in its `reset`.
- *     uam_signal_connect(&rst->sys_reset, uam_machine_reset_sink, m, UAM_RESET_SYSTEM);
- */
-void       uam_machine_reset_sink(void *machine, unsigned input, int level);
 /*
  * The machine's reset requests as line ends (wire.h) and ports (port.h): a brick named
  * "reset", placed the first time it is asked for, with the inputs "system" and "cpu", and
- * notify offers of the same names. A rising level on a wire into an input requests a reset
- * of that kind, as uam_machine_reset_sink does, and so does each call through a port
- * joined to an offer (its argument is not read); each input takes any number of wires and
- * each offer any number of ports, every one a request of its own. The brick holds no
- * state.
+ * notify offers of the same names. A high level on a wire into an input requests a reset
+ * of that kind (uam_reset_kind), performed between instructions without leaving
+ * uam_exec_run (the device lowers its line again, typically in its `reset`), and so does
+ * each call through a port joined to an offer (its argument is not read); each input
+ * takes any number of wires and each offer any number of ports, every one a request of
+ * its own. The brick holds no state.
  *     uam_wire(uam_line_of(&kbc->brick, "reset"), uam_line_of(uam_machine_resets(m), "system"));
  *     uam_wire_named(m, "kbc:reset", "reset:system");      // after the first call
  *     uam_port_join_named(m, "wdt:reset", "reset:system"); // a notify port

@@ -608,7 +608,7 @@ static void test_remove(void)
 }
 
 /* The machine's reset requests: a brick "reset" with inputs "system" and "cpu", each
- * taking several wires, every one connected into uam_machine_reset_sink. */
+ * taking several wires, every one connected into the machine's reset sink. */
 static void test_resets(void)
 {
     uam_machine *m = machine();
@@ -622,9 +622,9 @@ static void test_resets(void)
           && uam_wire_named(m, "b:irq", "reset:system") == UAM_OK
           && uam_wire_named(m, "a:o0", "reset:cpu") == UAM_OK, "three requests wired");
     CHECK(tm_sealed(m), "two wires into one reset input are fit");
-    CHECK(a->irq.sink == uam_machine_reset_sink && a->irq.ctx == m
-          && a->irq.input == UAM_RESET_SYSTEM && b->irq.sink == uam_machine_reset_sink
-          && a->o[0].input == UAM_RESET_CPU, "each a signal into uam_machine_reset_sink");
+    CHECK(a->irq.sink && a->irq.ctx == m && a->irq.input == UAM_RESET_SYSTEM
+          && b->irq.sink == a->irq.sink && a->o[0].sink == a->irq.sink
+          && a->o[0].input == UAM_RESET_CPU, "each a signal into the machine's reset sink");
     tm_free(m);
 
     m = machine();

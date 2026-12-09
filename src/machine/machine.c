@@ -163,7 +163,8 @@ static void machine_do_reset(void *ctx, uam_reset_kind kind)
     }
 }
 
-void uam_machine_reset_sink(void *ctx, unsigned input, int level)
+/* The reset brick's inputs: a high level requests a reset of the input's kind. */
+static void reset_sink(void *ctx, unsigned input, int level)
 {
     uam_machine *m = ctx;
     if (level)
@@ -177,13 +178,13 @@ static const uam_brick_type resets_type = { .kind = UAM_KIND_MACHINE, .type = "m
 static void request_system(void *ctx, uint64_t arg)
 {
     (void)arg;
-    uam_machine_reset_sink(ctx, UAM_RESET_SYSTEM, 1);
+    reset_sink(ctx, UAM_RESET_SYSTEM, 1);
 }
 
 static void request_cpu(void *ctx, uint64_t arg)
 {
     (void)arg;
-    uam_machine_reset_sink(ctx, UAM_RESET_CPU, 1);
+    reset_sink(ctx, UAM_RESET_CPU, 1);
 }
 
 static const uam_port_notify_ops request_system_ops = { .notify = request_system };
@@ -200,8 +201,8 @@ uam_brick *uam_machine_resets(uam_machine *m)
         m->resets_placed = true;
         /* Any number of devices may request a reset: each input takes many wires, every
          * one a request of its own into the sink; each offer any number of ports. */
-        uam_line_in(&m->resets, "system", uam_machine_reset_sink, m, UAM_RESET_SYSTEM);
-        uam_line_in(&m->resets, "cpu", uam_machine_reset_sink, m, UAM_RESET_CPU);
+        uam_line_in(&m->resets, "system", reset_sink, m, UAM_RESET_SYSTEM);
+        uam_line_in(&m->resets, "cpu", reset_sink, m, UAM_RESET_CPU);
         for (unsigned i = 0; i < uam_brick_nlines(&m->resets); i++)
             m->resets.lines->v[i]->many = true;
         uam_port_offer_notify(&m->resets, "system", &request_system_ops, m);
@@ -1323,12 +1324,6 @@ bool uam_machine_remove_state(uam_machine *m, const char *name)
         return true;
     }
     return false;
-}
-
-void uam_machine_stop_cb(void *ctx, int64_t status)
-{
-    uam_machine *m = ctx;
-    uam_exec_stop(ctl(m), status);
 }
 
 /* ---- board configuration ----------------------------------------------- */
