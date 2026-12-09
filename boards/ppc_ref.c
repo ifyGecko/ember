@@ -28,6 +28,7 @@
  * The board places and records; the caller seals the world, which maps the devices,
  * connects the lines and resets the machine (uam/world.h).
  */
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 
@@ -38,6 +39,7 @@
 #include "uam/dev/unknown_mmio.h"
 #include "uam/isa/ppc.h"
 #include "uam/machine.h"
+#include "uam/wire.h"
 #include "uam/world.h"
 
 #define PPC_RAM_BASE   UINT64_C(0x00000000)
@@ -47,8 +49,8 @@
 #define PPC_IPI_BASE   UINT64_C(0xf0001000)
 #define PPC_ROM_BASE   UINT64_C(0xfff00000)
 #define PPC_ROM_SIZE   (UINT64_C(1) << 20)
-#define PPC_UART_IRQ   UAM_PPC_IRQ_INT(0)
-#define PPC_IPI_IRQ    UAM_PPC_IRQ_INT(1)
+#define PPC_UART_IRQ   "int0"
+#define PPC_IPI_IRQ    "int1"
 #define PPC_MAX_CPUS   8u
 
 /* The watchdog's reset: WRC 1 resets the processors, 2 and 3 the whole machine. */
@@ -102,8 +104,7 @@ static uam_status ppc_ref_build(uam_world *w, const uam_board_config *cfg)
         return UAM_ERR_INVALID;
     if ((st = uam_space_map_device(space, uart, PPC_UART_BASE, 8, NULL)) != UAM_OK
         || (st = uam_space_map_device(space, test, PPC_TEST_BASE, 0x10, NULL)) != UAM_OK
-        || (st = uam_connect(uart, uam_uart16550_irq_line(uart), uam_cpu_irq_sink,
-                             uam_machine_hart(m, 0), PPC_UART_IRQ)) != UAM_OK)
+        || (st = uam_wire_named(m, "uart0:irq", "hart0:" PPC_UART_IRQ)) != UAM_OK)
         return st;
 
     if (ncpu > 1) {
@@ -112,10 +113,13 @@ static uam_status ppc_ref_build(uam_world *w, const uam_board_config *cfg)
             return UAM_ERR_INVALID;
         if ((st = uam_space_map_device(space, ipi, PPC_IPI_BASE, UAM_IPI_SIZE, NULL)) != UAM_OK)
             return st;
-        for (unsigned i = 0; i < ncpu; i++)
-            if ((st = uam_connect(ipi, uam_ipi_line(ipi, i), uam_cpu_irq_sink,
-                                  uam_machine_hart(m, i), PPC_IPI_IRQ)) != UAM_OK)
+        char out[16], in[24];
+        for (unsigned i = 0; i < ncpu; i++) {
+            snprintf(out, sizeof(out), "ipi:out%u", i);
+            snprintf(in, sizeof(in), "hart%u:" PPC_IPI_IRQ, i);
+            if ((st = uam_wire_named(m, out, in)) != UAM_OK)
                 return st;
+        }
     }
     if ((st = uam_board_add_uart_input(m, "uart0", uart)) != UAM_OK)
         return st;

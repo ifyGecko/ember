@@ -20,6 +20,7 @@
  * connects the lines and resets the machine (uam/world.h).
  */
 #include "uam/boards.h"
+#include <stdio.h>
 #include <stdlib.h>
 
 #include "uam/dev/ipi.h"
@@ -28,15 +29,16 @@
 #include "uam/dev/unknown_mmio.h"
 #include "uam/isa/mips32.h"
 #include "uam/machine.h"
+#include "uam/wire.h"
 #include "uam/world.h"
 
 #define MIPS_RAM_BASE   UINT64_C(0x00000000)
 #define MIPS_RAM_SIZE   (UINT64_C(32) << 20)
 #define MIPS_UART_PHYS  UINT64_C(0x1fd003f8)
 #define MIPS_TEST_PHYS  UINT64_C(0x1fd00010)
-#define MIPS_UART_IRQ   UAM_MIPS_IRQ_HW0  /* Cause.IP2 */
+#define MIPS_UART_IRQ   "hw0"             /* Cause.IP2 */
 #define MIPS_IPI_PHYS   UINT64_C(0x1fd01000)
-#define MIPS_IPI_IRQ    UAM_MIPS_IRQ_HW1  /* Cause.IP3 */
+#define MIPS_IPI_IRQ    "hw1"             /* Cause.IP3 */
 #define MIPS_MAX_CPUS   8u
 
 static uam_status mips_ref_build_isa(uam_world *w, const uam_board_config *cfg, const uam_isa *isa)
@@ -68,8 +70,7 @@ static uam_status mips_ref_build_isa(uam_world *w, const uam_board_config *cfg, 
         return UAM_ERR_INVALID;
     if ((st = uam_space_map_device(space, uart, MIPS_UART_PHYS, 8, NULL)) != UAM_OK
         || (st = uam_space_map_device(space, test, MIPS_TEST_PHYS, 0x10, NULL)) != UAM_OK
-        || (st = uam_connect(uart, uam_uart16550_irq_line(uart), uam_cpu_irq_sink,
-                             uam_machine_hart(m, 0), MIPS_UART_IRQ)) != UAM_OK)
+        || (st = uam_wire_named(m, "uart0:irq", "hart0:" MIPS_UART_IRQ)) != UAM_OK)
         return st;
     if (ncpu > 1) {
         uam_device *ipi = uam_ipi_create(m, "ipi", ncpu);
@@ -77,10 +78,13 @@ static uam_status mips_ref_build_isa(uam_world *w, const uam_board_config *cfg, 
             return UAM_ERR_INVALID;
         if ((st = uam_space_map_device(space, ipi, MIPS_IPI_PHYS, UAM_IPI_SIZE, NULL)) != UAM_OK)
             return st;
-        for (unsigned i = 0; i < ncpu; i++)
-            if ((st = uam_connect(ipi, uam_ipi_line(ipi, i), uam_cpu_irq_sink,
-                                  uam_machine_hart(m, i), MIPS_IPI_IRQ)) != UAM_OK)
+        char out[16], in[24];
+        for (unsigned i = 0; i < ncpu; i++) {
+            snprintf(out, sizeof(out), "ipi:out%u", i);
+            snprintf(in, sizeof(in), "hart%u:" MIPS_IPI_IRQ, i);
+            if ((st = uam_wire_named(m, out, in)) != UAM_OK)
                 return st;
+        }
     }
     if ((st = uam_board_add_uart_input(m, "uart0", uart)) != UAM_OK)
         return st;
