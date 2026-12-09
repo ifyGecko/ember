@@ -499,9 +499,36 @@ devices.
   does with nothing to call, unless it declared the end `UAM_PORT_REQUIRED`, which sealing
   refuses open. The machine offers what a board would otherwise hand a callback: its
   reset brick's `reset:system` and `reset:cpu`, and the stop brick's `stop:status`
-  (`uam_machine_stops`). Ends declared so far: a Z80 hart needs `inta` (irq-ack, the
-  data-bus byte) and `reti` (notify), which the Z80 CTC offers. The monitor lists every
-  end with its type and what it is joined to (`ports`).
+  (`uam_machine_stops`). Every callback a board once installed is such an end; the
+  harts' and devices' headers name theirs (`uam/isa/<arch>.h` with
+  `uam/isa/<arch>_port.h` for the types a device serves or calls, `uam/dev/*.h`):
+
+  | brick | needs | offers |
+  |---|---|---|
+  | Z80 hart | `inta` (irq-ack), `reti` (notify) | |
+  | AVR hart | `ack1`..`ack63` (notify), `spm` (`avr-spm`) | |
+  | 8051 hart | `ack0`..`ack31` (notify) | `code-bank` (notify) |
+  | AVR32 hart | `autovector` (irq-ack) | |
+  | PIC hart | `reset` (notify), `tblwt` (`pic-tblwt`) | |
+  | PowerPC hart | `tlb` (`ppc-tlb`), `reset-core`, `reset-chip`, `reset-system` (notify) | |
+  | MIPS hart | | `eic` (`mips-eic`) |
+  | x86 hart | `inta` (irq-ack), `smm` (notify), `cpuid` (`x86-cpuid`) | `sipi` (notify), `tsc` (value) |
+  | Z80 CTC | | `inta`, `reti` |
+  | gptimer, 8051 timer | | `irq`; `ie0`, `tf0`, `ie1`, `tf1` (notify) |
+  | AVR32 INTC | | `autovector` |
+  | 8051 register | `value` (notify) | |
+  | PIC32 INTC | `eic` | |
+  | test finisher | `finish` (notify) | |
+  | CFI flash | `write-gate` (`cfi-gate`) | |
+  | i8237 | | `ch0`..`ch3`, `ch5`..`ch7` (`i8237-dma`) |
+  | FDC | `dma` (`i8237-dma`, required) | |
+  | i8259 | | `inta` |
+  | local APIC | `extint` (irq-ack), `eoi`, `startup` (notify), `tsc` (value) | `inta`, `msg` (`apic-msg`), `msi` (`pci-msi`) |
+  | I/O APIC | `msg` | `eoi` |
+  | APIC bus | | `msg`, `msi` |
+  | PCI bus | `msi`, `intx` (`pci-intx`) | |
+
+  The monitor lists every end with its type and what it is joined to (`ports`).
 - **Resets**: a device asserts a reset line wired to the machine's `reset:system` (or
   `reset:cpu`), the inputs of the brick `uam_machine_resets` places, or calls a notify port
   joined to its offer of the same name; the executor
