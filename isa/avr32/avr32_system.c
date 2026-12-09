@@ -309,7 +309,8 @@ static bool avr32_irq_take(uam_cpu *cpu)
     int l = int_level(s, true);
     if (l < 0)
         return false;
-    uint32_t vec = s->autovector ? s->autovector(s->autovector_ctx, (unsigned)l) & 0x3FFF : 0;
+    uint32_t vec = uam_port_joined(&s->autovector.ref)
+                 ? uam_port_call_ack(&s->autovector, (unsigned)l) & 0x3FFF : 0;
     /* INTn masks its own level and every lower one */
     uint32_t masks = 0;
     for (int k = 0; k <= l; k++)
@@ -915,15 +916,6 @@ uam_status uam_avr32_configure(uam_hart *hart, const uam_avr32_config *cfg)
     return UAM_OK;
 }
 
-void uam_avr32_set_autovector(uam_hart *hart, uam_avr32_autovector_fn fn, void *ctx)
-{
-    uam_cpu *cpu = uam_hart_cpu(hart);
-    if (!cpu || !uam_avr32_is(cpu->isa))
-        return;
-    a32_st(cpu)->autovector = fn;
-    a32_st(cpu)->autovector_ctx = ctx;
-}
-
 /* ------------------------------------------------------------------------ */
 /* Lifecycle                                                                 */
 /* ------------------------------------------------------------------------ */
@@ -943,6 +935,7 @@ static uam_status avr32_init(uam_cpu *cpu)
     uam_line_ins(b, "int", uam_cpu_irq_sink, uam_cpu_hart(cpu), UAM_AVR32_IRQ_INT0, 4);
     uam_line_in(b, "nmi", uam_cpu_irq_sink, uam_cpu_hart(cpu), UAM_AVR32_IRQ_NMI);
     uam_line_out(b, "compare", &s->compare_line);
+    uam_port_need_irq_ack(b, "autovector", &s->autovector, 0);
     return UAM_OK;
 }
 
@@ -964,15 +957,13 @@ static void avr32_reset(uam_cpu *cpu, uint64_t entry)
     uam_avr32_config cfg = s->cfg;
     uam_timer timer = s->timer;
     uam_signal line = s->compare_line;
-    uam_avr32_autovector_fn av = s->autovector;
-    void *avctx = s->autovector_ctx;
+    uam_port_irq_ack_ref av = s->autovector;
     uint32_t lines = s->lines;
     memset(s, 0, sizeof(*s));
     s->cfg = cfg;
     s->timer = timer;
     s->compare_line = line;
     s->autovector = av;
-    s->autovector_ctx = avctx;
     s->lines = lines;
     uam_signal_set(&s->compare_line, 0);
     for (size_t i = 0; i < cpu->regfile_size; i++)

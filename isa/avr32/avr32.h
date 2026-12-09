@@ -7,6 +7,7 @@
 
 #include "uam/isa/avr32.h"
 #include "uam/clock.h"
+#include "uam/port.h"
 
 /*
  * Register file: R0..R15 (4 bytes each; R13 is the SP of the current mode, R14
@@ -135,8 +136,7 @@ typedef struct avr32_state {
     uam_avr32_config cfg;          /* chosen by the board; survives reset */
     uam_timer   timer;             /* COUNT == COMPARE, per hart; survives reset */
     uam_signal  compare_line;      /* the compare interrupt request (output) */
-    uam_avr32_autovector_fn autovector;
-    void       *autovector_ctx;
+    uam_port_irq_ack_ref autovector;   /* port "autovector" (uam/isa/avr32.h) */
     uint32_t    lines;             /* INT0..INT3, NMI input levels (bit = line) */
 
     uint32_t    sr_hi;             /* SR without the flags kept in the register file */

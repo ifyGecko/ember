@@ -18,7 +18,9 @@
  *
  * Line ends (uam/wire.h): outputs "int0" .. "int3", the requests for interrupt
  * levels 0 .. 3 (to the processor's INT0 .. INT3); inputs "in0" .. "in<32 * n_groups - 1>",
- * request line l of group g being "in<g*32 + l>".
+ * request line l of group g being "in<g*32 + l>". Port ends (uam/port.h): offer
+ * "autovector", an irq-ack answering a level (0..3) with the autovector of the group taken
+ * there (0 with none): join the processor's "autovector" to it.
  */
 #ifndef UAM_DEV_AVR32_INTC_H
 #define UAM_DEV_AVR32_INTC_H
@@ -36,7 +38,5 @@ uam_device *uam_avr32_intc_create(uam_machine *m, const char *name, unsigned n_g
 /* The sink of the inputs "in<n>" (request line l of group g is n = g * 32 + l): for a test
  * that drives a request without a wire. */
 void        uam_avr32_intc_input(void *intc, unsigned line, int level);
-/* The autovector for level 0..3 (a uam_avr32_autovector_fn, with the device as ctx). */
-uint32_t    uam_avr32_intc_autovector(void *intc, unsigned level);
 
 #endif /* UAM_DEV_AVR32_INTC_H */

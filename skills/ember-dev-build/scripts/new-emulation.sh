@@ -311,8 +311,8 @@ static void watchdog_reset(void *ctx, uam_hart *hart, unsigned kind)
 "
         PLATFORM='    /* The interrupt controller every AVR32 board has (uam/dev/avr32_intc.h: request line l
      * of group g is its input "in<g * 32 + l>"; IPRg gives each group a level and an
-     * autovector). Its outputs "int0" .. "int3" drive the processor'"'"'s and it answers the
-     * autovector; the COUNT/COMPARE request is the processor'"'"'s output "compare", wired to
+     * autovector). Its outputs "int0" .. "int3" drive the processor'"'"'s and its port
+     * "autovector" answers the processor'"'"'s (uam/port.h); the COUNT/COMPARE request is the processor'"'"'s output "compare", wired to
      * it (group 0, line 0, as on avr32-ref). Wires are recorded and carried out at sealing
      * (uam/wire.h). Base: RECON. */
     uam_device *intc = uam_avr32_intc_create(m, "intc", 32);
@@ -321,9 +321,9 @@ static void watchdog_reset(void *ctx, uam_hart *hart, unsigned kind)
     if ((st = uam_wire_named(m, "intc:int0", "hart0:int0")) != UAM_OK
         || (st = uam_wire_named(m, "intc:int1", "hart0:int1")) != UAM_OK
         || (st = uam_wire_named(m, "intc:int2", "hart0:int2")) != UAM_OK
-        || (st = uam_wire_named(m, "intc:int3", "hart0:int3")) != UAM_OK)
+        || (st = uam_wire_named(m, "intc:int3", "hart0:int3")) != UAM_OK
+        || (st = uam_port_join_named(m, "hart0:autovector", "intc:autovector")) != UAM_OK)
         return st;
-    uam_avr32_set_autovector(uam_machine_hart(m, 0), uam_avr32_intc_autovector, intc);
     if ((st = uam_wire_named(m, "hart0:compare", "intc:in0")) != UAM_OK)
         return st;
 ';;

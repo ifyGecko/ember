@@ -118,7 +118,7 @@ PIC32 image, which the raw scan does not decode).
 - **AVR32**: UC3 (AVR32A) peripherals sit at the top of the map (0xFFFE0000 and above, on the
   peripheral bus bridges), AP7
   (AVR32B) peripherals through P4 (0xE0000000-0xFFFFFFFF, untranslated) and the P2 uncached
-  segment; the interrupt controller supplies the autovectors (`uam_avr32_set_autovector`).
+  segment; the interrupt controller supplies the autovectors (the hart's port `autovector`).
 
 ## Polls and wait helpers
 

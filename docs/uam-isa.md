@@ -754,7 +754,8 @@ AVR32 needed no new IR; these are conventions of its lifter (`isa/avr32`).
 - **The PC is not a register.** R15 reads fold to the instruction's address; writes to it are
   computed `EXIT`s.
 - **Interrupts from outside.** The handler of an interrupt is EVBA plus an autovector that the
-  board's interrupt controller supplies when the CPU takes it (`uam_avr32_set_autovector`);
+  board's interrupt controller supplies when the CPU takes it (the hart's port `autovector`,
+  an irq-ack asked with the level);
   COUNT==COMPARE is an output line of the CPU that the board routes back in, as on the
   hardware. COUNT counts scheduler ticks.
 - **Translation without side effects.** AVR32B's TLB lookup is `isa->translate`; a miss or a

@@ -200,6 +200,8 @@ static uint32_t autovector(void *ctx, unsigned level)
     return (av_wide ? 0x3FFEu : VEC_INT(level)) | 0xC000u;   /* bits above 13 are not the autovector's */
 }
 
+static const uam_port_irq_ack_ops autovector_ops = { .ack = autovector };
+
 /* A machine of model cfg, reset (SR as reset leaves it), every event spinning, SP the
  * system stack. */
 static uam_machine *machine(const uam_avr32_config *cfg, bool jit)
@@ -212,7 +214,9 @@ static uam_machine *machine(const uam_avr32_config *cfg, bool jit)
     CHECK(uam_bus_map_ram(uam_machine_bus(m), "ram", 0, RAM_SIZE) == UAM_OK, "map RAM");
     if (jit)
         CHECK(uam_exec_enable_jit(uam_machine_exec(m, 0)), "JIT");
-    uam_avr32_set_autovector(uam_machine_hart(m, 0), autovector, NULL);
+    uam_brick *intc = tm_receiver(m, "intc", NULL, NULL, 0);   /* answers the autovector */
+    uam_port_offer_irq_ack(intc, "autovector", &autovector_ops, NULL);
+    CHECK(uam_port_join_named(m, "hart0:autovector", "intc:autovector") == UAM_OK, "join");
     tm_seal_at(m, (cfg->arch == UAM_AVR32_B ? 0x80000000u : 0) + CODE_OFF);
     static uint8_t table[0x400];
     for (size_t i = 0; i < sizeof(table); i += 2) {
@@ -275,7 +279,8 @@ static void test_models(void)
         exit(1);
     CHECK(uam_avr32_configure(uam_machine_hart(m, 0), &uam_avr32a_ref) == UAM_ERR_INVALID, "an AVR32 model on a Z80");
     CHECK(tm_out(uam_hart_brick(uam_machine_hart(m, 0)), "compare") == NULL, "a Z80 has no COMPARE line");
-    uam_avr32_set_autovector(uam_machine_hart(m, 0), autovector, NULL);   /* ignored, no crash */
+    CHECK(uam_port_of(uam_hart_brick(uam_machine_hart(m, 0)), "autovector") == NULL,
+          "a Z80 has no autovector port");
     tm_free(m);
 
     for (size_t i = 0; i < UAM_ARRAY_LEN(models); i++) {

@@ -9,6 +9,7 @@
 
 #include "uam/access.h"
 #include "uam/dev/avr32_intc.h"
+#include "uam/port.h"
 
 #define OFF_IPR 0x000u
 #define OFF_IRR 0x100u
@@ -52,12 +53,15 @@ void uam_avr32_intc_input(void *intc, unsigned line, int level)
     update(c);
 }
 
-uint32_t uam_avr32_intc_autovector(void *intc, unsigned level)
+/* The autovector (port "autovector") for level 0..3. */
+static uint32_t autovector(void *ctx, unsigned level)
 {
-    avr32_intc *c = to_intc(intc);
+    avr32_intc *c = ctx;
     int g = level < 4 ? group_at(c, level) : -1;
     return g < 0 ? 0 : c->ipr[g] & 0x3FFFu;
 }
+
+static const uam_port_irq_ack_ops autovector_ops = { .ack = autovector };
 
 static uam_status intc_read(uam_device *d, uint64_t off, unsigned size, uint64_t *val)
 {
@@ -149,5 +153,6 @@ uam_device *uam_avr32_intc_create(uam_machine *m, const char *name, unsigned n_g
         uam_signal_init(&c->out[l]);
     uam_line_outs(&c->dev.brick, "int", c->out, 4);
     uam_line_ins(&c->dev.brick, "in", uam_avr32_intc_input, &c->dev, 0, 32 * n_groups);
+    uam_port_offer_irq_ack(&c->dev.brick, "autovector", &autovector_ops, c);
     return &c->dev;
 }

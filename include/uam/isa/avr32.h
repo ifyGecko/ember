@@ -15,8 +15,10 @@
  *
  * Big-endian, 32-bit. Interrupts arrive on five input lines: INT0..INT3 (the
  * four priority levels) and NMI. Where an interrupt handler starts is EVBA plus
- * an autovector the external interrupt controller supplies; the board installs
- * a function that answers it (uam_avr32_set_autovector). The COUNT/COMPARE
+ * an autovector the external interrupt controller supplies through the hart's
+ * port "autovector" (uam/port.h): an irq-ack the hart calls with the level it
+ * takes (0..3), answered with the offset from EVBA in bits 13:0 (open: 0). The
+ * board joins it to the controller's (uam/dev/avr32_intc.h). The COUNT/COMPARE
  * timer's request is an output end of the hart, "compare" (uam/wire.h), high until
  * COMPARE is written, which the board wires to its interrupt controller, as the
  * architecture does.
@@ -61,11 +63,6 @@ extern const uam_avr32_config uam_avr32b_ref;  /* AVR32B, rev. 2, 32-entry ITLB 
  * built). Returns UAM_ERR_INVALID if hart is not an AVR32 hart or cfg is malformed;
  * UAM_ERR_SEALED once the world is sealed (the model stands). */
 uam_status uam_avr32_configure(uam_hart *hart, const uam_avr32_config *cfg);
-
-/* The autovector (offset from EVBA, bits 13:0) of the interrupt the controller
- * presents at `level` (0..3), asked when the CPU takes it. */
-typedef uint32_t (*uam_avr32_autovector_fn)(void *ctx, unsigned level);
-void uam_avr32_set_autovector(uam_hart *hart, uam_avr32_autovector_fn fn, void *ctx);
 
 /* Whether isa is the AVR32 module. */
 bool uam_avr32_is(const uam_isa *isa);

@@ -671,7 +671,7 @@ devices.
   for each class (AVR32A: SR and PC, and for interrupts R8-R12 and LR, on the system stack;
   AVR32B: RSR/RAR per context and the INT3 shadow), handlers at EVBA plus an offset, for
   interrupts the autovector the board's interrupt controller answers
-  (`uam_avr32_set_autovector`); scall/rets/rete/retd, the breakpoint into debug mode, the
+  (the hart's port `autovector`, an irq-ack asked with the level); scall/rets/rete/retd, the breakpoint into debug mode, the
   system registers, CONFIG0/1, COUNT/COMPARE, whose request is an output end of the hart
   (`compare`) that the board wires to its interrupt controller; the AVR32A
   MPU (regions, subregions, access permissions) and the AVR32B segments P0-P4 with an ITLB

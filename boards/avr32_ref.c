@@ -17,7 +17,7 @@
  *
  * The COUNT/COMPARE request is interrupt controller group 0, line 0; the UART is
  * group 1, line 0. The controller's level outputs drive INT0..INT3 and it supplies
- * the autovectors.
+ * the autovectors (the hart's port "autovector" joined to the controller's).
  *
  * The board places and records; the caller seals the world, which maps the devices,
  * carries out the wires and resets the machine (uam/world.h). The COUNT/COMPARE line is
@@ -97,7 +97,8 @@ static uam_status avr32_ref_build(uam_world *w, const uam_board_config *cfg)
         if ((st = uam_wire_named(m, out, in)) != UAM_OK)
             return st;
     }
-    uam_avr32_set_autovector(uam_machine_hart(m, 0), uam_avr32_intc_autovector, intc);
+    if ((st = uam_port_join_named(m, "hart0:autovector", "intc:autovector")) != UAM_OK)
+        return st;
     if ((st = uam_wire_named(m, "hart0:compare", AVR32_COMPARE_IRQ)) != UAM_OK
         || (st = uam_wire_named(m, "uart0:irq", AVR32_UART_IRQ)) != UAM_OK)
         return st;
