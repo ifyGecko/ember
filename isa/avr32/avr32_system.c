@@ -8,7 +8,7 @@
  * interrupts R8-R12 and LR, on the system stack; AVR32B uses the per-context
  * RSR/RAR registers), autovectored interrupts at four levels plus NMI, scall /
  * rets / rete / retd, the breakpoint instruction's debug entry, the system
- * registers, COUNT/COMPARE (COUNT runs at the scheduler tick rate and is cleared
+ * registers, COUNT/COMPARE (COUNT runs at the clock's tick rate and is cleared
  * on a match; the match is an output line for the interrupt controller), the
  * MPU of AVR32A (8 regions of 16 subregions) and the segmented memory map and
  * MMU of AVR32B (ITLB and DTLB, 1 KB to 1 MB pages, private or shared virtual
@@ -351,22 +351,22 @@ static void avr32_irq_input(uam_cpu *cpu, unsigned line, int level)
 
 static uint32_t count_now(uam_cpu *cpu)
 {
-    return (uint32_t)(uam_sched_now(cpu->sched) + a32_st(cpu)->count_bias);
+    return (uint32_t)(uam_clock_now(cpu->clock) + a32_st(cpu)->count_bias);
 }
 
 static void timer_update(uam_cpu *cpu)
 {
     avr32_state *s = a32_st(cpu);
-    if (!cpu->sched)
+    if (!cpu->clock)
         return;
     if (!s->compare) {
-        uam_timer_cancel(cpu->sched, &s->timer);
+        uam_clock_cancel(cpu->clock, &s->timer);
         return;
     }
     uint64_t delta = (uint32_t)(s->compare - count_now(cpu));
     if (!delta)
         delta = UINT64_C(1) << 32;   /* COUNT is at COMPARE now: the next match is a wrap away */
-    uam_timer_arm(cpu->sched, &s->timer, uam_sched_now(cpu->sched) + delta);
+    uam_clock_arm(cpu->clock, &s->timer, uam_clock_now(cpu->clock) + delta);
 }
 
 static void timer_fire(void *ctx)
@@ -374,7 +374,7 @@ static void timer_fire(void *ctx)
     uam_cpu *cpu = ctx;
     avr32_state *s = a32_st(cpu);
     /* COUNT == COMPARE: request the interrupt and clear COUNT */
-    s->count_bias = (uint64_t)0 - uam_sched_now(cpu->sched);
+    s->count_bias = (uint64_t)0 - uam_clock_now(cpu->clock);
     uam_signal_set(&s->compare_line, 1);
     timer_update(cpu);
 }
@@ -648,7 +648,7 @@ static uam_status avr32_sysreg_write(uam_cpu *cpu, uint32_t id, uint64_t val64)
     case SYS_RSR_DBG: s->rsr_dbg = v; break;
     case SYS_RAR_DBG: s->rar_dbg = v; break;
     case SYS_COUNT:
-        s->count_bias = (uint64_t)v - uam_sched_now(cpu->sched);
+        s->count_bias = (uint64_t)v - uam_clock_now(cpu->clock);
         timer_update(cpu);
         break;
     case SYS_COMPARE:
@@ -948,8 +948,8 @@ static uam_status avr32_init(uam_cpu *cpu)
 static void avr32_fini(uam_cpu *cpu)
 {
     avr32_state *s = a32_st(cpu);
-    if (cpu->sched)
-        uam_timer_cancel(cpu->sched, &s->timer);
+    if (cpu->clock)
+        uam_clock_cancel(cpu->clock, &s->timer);
     free(s);
     cpu->isa_state = NULL;
 }
@@ -957,8 +957,8 @@ static void avr32_fini(uam_cpu *cpu)
 static void avr32_reset(uam_cpu *cpu, uint64_t entry)
 {
     avr32_state *s = a32_st(cpu);
-    if (cpu->sched)
-        uam_timer_cancel(cpu->sched, &s->timer);
+    if (cpu->clock)
+        uam_clock_cancel(cpu->clock, &s->timer);
     /* what survives: the model, the board's wiring, the input line levels */
     uam_avr32_config cfg = s->cfg;
     uam_timer timer = s->timer;
@@ -978,7 +978,7 @@ static void avr32_reset(uam_cpu *cpu, uint64_t entry)
         cpu->regfile[i] = 0;
     s->sr_hi = SR_GM | SR_EM | (uint32_t)A32_MODE_SUP << SR_M_SHIFT;
     s->mmucr = is_b(s) ? 1u << 4 : 0;   /* segmentation on, paging off */
-    s->count_bias = cpu->sched ? (uint64_t)0 - uam_sched_now(cpu->sched) : 0;
+    s->count_bias = cpu->clock ? (uint64_t)0 - uam_clock_now(cpu->clock) : 0;
     cpu->priv = A32_PRIV_SYS;
     cpu->pc = entry;
     cpu->waiting = false;

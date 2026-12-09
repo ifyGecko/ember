@@ -7,7 +7,7 @@
  * exception model (vectors at 0 or, with MSR[IP], 0xFFF00000; SRR0/SRR1; the MSR
  * an interrupt leaves; rfi), the interrupt inputs (external, soft reset, machine
  * check) and the trace exception, the decrementer and time base driven by the
- * scheduler, the helpers the lifter calls, snapshots and the gdb view.
+ * hart's clock, the helpers the lifter calls, snapshots and the gdb view.
  *
  * Synchronous exceptions:
  *   0x200 machine check     a bus error on fetch or data access (checkstop if MSR[ME] = 0)
@@ -24,7 +24,7 @@
 #include <stdlib.h>
 #include <string.h>
 
-#include "uam/sched.h"
+#include "uam/clock.h"
 
 #include "ppc.h"
 
@@ -184,7 +184,7 @@ void ppc_msr_write(uam_cpu *cpu, uint32_t v)
 
 uint64_t ppc_ticks_now(uam_cpu *cpu)
 {
-    return uam_sched_now(cpu->sched) / ppc_st(cpu)->cfg.tb_div;
+    return uam_clock_now(cpu->clock) / ppc_st(cpu)->cfg.tb_div;
 }
 
 #define ticks_now ppc_ticks_now
@@ -204,14 +204,14 @@ static uint32_t dec_now(uam_cpu *cpu)
 /*
  * The decrementer raises its exception when its most significant bit changes from 0
  * to 1, at tick dec_next and every 2^32 ticks after. The request is latched
- * (dec_pending) when time reaches it; a scheduler timer marks that moment only while
+ * (dec_pending) when time reaches it; a timer on the clock marks that moment only while
  * MSR[EE] lets the exception be taken, and otherwise the latch catches up whenever
  * EE is set again or DEC is written.
  */
 static void dec_sync(uam_cpu *cpu)
 {
     ppc_state *s = ppc_st(cpu);
-    if (!cpu->sched)
+    if (!cpu->clock)
         return;
     uint64_t now = ticks_now(cpu);
     if (now >= s->s.dec_next) {
@@ -223,13 +223,13 @@ static void dec_sync(uam_cpu *cpu)
 static void dec_timer_update(uam_cpu *cpu)
 {
     ppc_state *s = ppc_st(cpu);
-    if (!cpu->sched)
+    if (!cpu->clock)
         return;
     dec_sync(cpu);
     if ((s->s.msr & MSR_EE) && !s->s.checkstop)
-        uam_timer_arm(cpu->sched, &s->dec_timer, s->s.dec_next * s->cfg.tb_div);
+        uam_clock_arm(cpu->clock, &s->dec_timer, s->s.dec_next * s->cfg.tb_div);
     else
-        uam_timer_cancel(cpu->sched, &s->dec_timer);
+        uam_clock_cancel(cpu->clock, &s->dec_timer);
 }
 
 static void dec_fire(void *ctx)
@@ -248,7 +248,7 @@ static void dec_write(uam_cpu *cpu, uint32_t v)
     ppc_state *s = ppc_st(cpu);
     dec_sync(cpu);
     s->s.dec = v;
-    s->s.dec_ticks = cpu->sched ? ticks_now(cpu) : 0;
+    s->s.dec_ticks = cpu->clock ? ticks_now(cpu) : 0;
     s->s.dec_next = s->s.dec_ticks + (uint64_t)v + 1;
     dec_timer_update(cpu);
 }
@@ -286,10 +286,10 @@ void ppc_checkstop(uam_cpu *cpu, uint32_t pc)
     s->s.checkstop = true;
     cpu->pc = pc;                /* stopped at the instruction (or boundary) concerned */
     cpu->waiting = true;
-    if (cpu->sched) {
-        uam_timer_cancel(cpu->sched, &s->dec_timer);
-        uam_timer_cancel(cpu->sched, &s->fit_timer);
-        uam_timer_cancel(cpu->sched, &s->wdt_timer);
+    if (cpu->clock) {
+        uam_clock_cancel(cpu->clock, &s->dec_timer);
+        uam_clock_cancel(cpu->clock, &s->fit_timer);
+        uam_clock_cancel(cpu->clock, &s->wdt_timer);
     }
 }
 
@@ -811,10 +811,10 @@ static uam_status ppc_init(uam_cpu *cpu)
 static void ppc_fini(uam_cpu *cpu)
 {
     ppc_state *s = ppc_st(cpu);
-    if (cpu->sched) {
-        uam_timer_cancel(cpu->sched, &s->dec_timer);
-        uam_timer_cancel(cpu->sched, &s->fit_timer);
-        uam_timer_cancel(cpu->sched, &s->wdt_timer);
+    if (cpu->clock) {
+        uam_clock_cancel(cpu->clock, &s->dec_timer);
+        uam_clock_cancel(cpu->clock, &s->fit_timer);
+        uam_clock_cancel(cpu->clock, &s->wdt_timer);
     }
     free(s);
     cpu->isa_state = NULL;
@@ -823,8 +823,8 @@ static void ppc_fini(uam_cpu *cpu)
 static void ppc_reset(uam_cpu *cpu, uint64_t entry)
 {
     ppc_state *s = ppc_st(cpu);
-    if (cpu->sched)
-        uam_timer_cancel(cpu->sched, &s->dec_timer);
+    if (cpu->clock)
+        uam_clock_cancel(cpu->clock, &s->dec_timer);
     memset(&s->s, 0, sizeof(s->s));
     memset(s->impl_spr, 0, sizeof(s->impl_spr));
     s->hfault = PPC_HF_NONE;
@@ -833,15 +833,15 @@ static void ppc_reset(uam_cpu *cpu, uint64_t entry)
         cpu->regfile[i] = 0;
     /* The time base starts at zero; the decrementer at -1, so that it raises
      * nothing until software writes it. */
-    if (cpu->sched)
+    if (cpu->clock)
         s->s.tb_bias = (uint64_t)0 - ticks_now(cpu);
     if (ppc_booke(s)) {
         ppc_booke_reset(cpu);       /* MSR 0, the boot page mapped, timers stopped */
         cpu->priv = ppc_booke_priv(s);
     } else {
-        if (cpu->sched) {
-            uam_timer_cancel(cpu->sched, &s->fit_timer);
-            uam_timer_cancel(cpu->sched, &s->wdt_timer);
+        if (cpu->clock) {
+            uam_clock_cancel(cpu->clock, &s->fit_timer);
+            uam_clock_cancel(cpu->clock, &s->wdt_timer);
         }
         s->s.msr = s->cfg.reset_ip ? MSR_IP : 0;
         s->s.dec_next = UINT64_MAX;     /* nothing to catch up on */

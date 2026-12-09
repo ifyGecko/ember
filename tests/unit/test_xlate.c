@@ -117,7 +117,6 @@ static void hart_init(hart *h, uam_bus *bus, bool jit)
     h->cpu.bus = bus;
     h->cpu.regfile_size = uam_isa_rv32.regfile_size;
     h->cpu.regfile = calloc(1, uam_isa_rv32.regfile_size);
-    h->cpu.sched = &h->sched;
     CHECK(h->cpu.regfile && uam_isa_rv32.init(&h->cpu) == UAM_OK, "hart init");
     uam_sched_init(&h->sched, &h->cpu.icount);
     CHECK(uam_exec_init(&h->x, &h->cpu, &h->sched) == UAM_OK, "exec init");

@@ -4,7 +4,7 @@
  * Implements CP0 (Status/Cause/EPC/BadVAddr/Count/Compare/Config/TLB
  * registers/...), the exception and interrupt entry sequence (including the
  * TLB refill vector and branch-delay-slot reporting through Cause.BD), ERET,
- * the CP0 Count/Compare timer (driven by the scheduler), the eight-level
+ * the CP0 Count/Compare timer (driven by the hart's clock), the eight-level
  * interrupt model, and address translation:
  *
  *   kuseg 0x00000000-0x7fffffff  mapped through the TLB (unmapped while ERL=1)
@@ -36,7 +36,7 @@
 #include <stdlib.h>
 #include <string.h>
 
-#include "uam/sched.h"
+#include "uam/clock.h"
 
 #include "mips.h"
 
@@ -187,11 +187,11 @@ static bool cp0_usable(uam_cpu *cpu)
 /* Count/Compare timer                                                       */
 /* ------------------------------------------------------------------------ */
 
-/* CP0 Count runs at half the scheduler tick rate (the usual MIPS ratio). */
+/* CP0 Count runs at half the clock's tick rate (the usual MIPS ratio). */
 uint32_t mips_count_now(uam_cpu *cpu)
 {
     mips_state *s = mips_st(cpu);
-    return (uint32_t)((uam_sched_now(cpu->sched) >> 1) + s->c.count_bias);
+    return (uint32_t)((uam_clock_now(cpu->clock) >> 1) + s->c.count_bias);
 }
 
 static void timer_fire(void *ctx)
@@ -203,7 +203,7 @@ static void timer_fire(void *ctx)
     uam_cpu_request_exit(cpu);
 }
 
-/* Arm the scheduler timer for the next Count==Compare crossing. */
+/* Arm the clock's timer for the next Count==Compare crossing. */
 static void timer_update(uam_cpu *cpu)
 {
     mips_state *s = mips_st(cpu);
@@ -212,9 +212,9 @@ static void timer_update(uam_cpu *cpu)
      * delta counts after the even tick that began the current count (unsigned wrap gives the
      * time to the next match). Compare == Count matches on the next tick. */
     uint32_t delta_count = s->c.compare - count;
-    uint64_t now = uam_sched_now(cpu->sched);
+    uint64_t now = uam_clock_now(cpu->clock);
     uint64_t when = delta_count ? (now & ~UINT64_C(1)) + (uint64_t)delta_count * 2 : now + 1;
-    uam_timer_arm(cpu->sched, &s->timer, when);
+    uam_clock_arm(cpu->clock, &s->timer, when);
 }
 
 /* ------------------------------------------------------------------------ */
@@ -849,7 +849,7 @@ static uam_status mips_sysreg_write(uam_cpu *cpu, uint32_t id, uint64_t v64)
     case CP0_EPC:      s->c.epc = v; break;
     case CP0_ERROREPC: s->c.errorepc = v; break;
     case CP0_COUNT:
-        s->c.count_bias = v - (uam_sched_now(cpu->sched) >> 1);
+        s->c.count_bias = v - (uam_clock_now(cpu->clock) >> 1);
         timer_update(cpu);
         break;
     case CP0_COMPARE:
@@ -1013,8 +1013,8 @@ static uam_status mips_init(uam_cpu *cpu)
 static void mips_fini(uam_cpu *cpu)
 {
     mips_state *s = mips_st(cpu);
-    if (cpu->sched)
-        uam_timer_cancel(cpu->sched, &s->timer);
+    if (cpu->clock)
+        uam_clock_cancel(cpu->clock, &s->timer);
     free(s);
     cpu->isa_state = NULL;
 }
@@ -1023,9 +1023,9 @@ static void mips_reset(uam_cpu *cpu, uint64_t entry)
 {
     mips_state *s = mips_st(cpu);
     /* The timer stays initialised and owned by this hart; it is only taken
-     * off the scheduler's list (never re-initialised while linked). */
-    if (cpu->sched)
-        uam_timer_cancel(cpu->sched, &s->timer);
+     * off the clock's list (never re-initialised while linked). */
+    if (cpu->clock)
+        uam_clock_cancel(cpu->clock, &s->timer);
     memset(&s->c, 0, sizeof(s->c));
     s->endian = (uint8_t)cpu->isa->default_endian;
     /* Reset state: ERL and BEV set, interrupts off (MIPS cold reset). */

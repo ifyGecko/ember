@@ -339,7 +339,7 @@ uam_hart *uam_machine_add_hart(uam_machine *m, const char *name, const uam_isa *
     }
     cpu->isa = isa;
     cpu->bus = &m->bus;
-    cpu->sched = &m->sched;
+    cpu->clock = &m->clock;
     cpu->regfile_size = isa->regfile_size;
     cpu->hartid = i;
     cpu->next_hart = cpu;

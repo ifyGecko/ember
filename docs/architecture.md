@@ -71,8 +71,9 @@ audiences outside the core, and they reach a machine only through functions taki
 scheduler and executor (`machine_core.h`, `bus.h`, `sched.h`, `exec.h`) and the accessors only
 the core uses (`uam_machine_bus`, `uam_machine_sched`, `uam_machine_exec`, `uam_hart_exec`,
 `uam_space_bus`, `uam_clock_sched`). The core (`src/` apart from the tools below, `analysis/`)
-includes them; an in-tree ISA module may include `bus.h` and `sched.h` for its own processor's
-bus and clock (`cpu->bus`, `cpu->sched`: page-table walks, CPU timers); the host loop
+includes them; an in-tree ISA module may include `bus.h` for its own processor's bus
+(`cpu->bus`: page-table walks) and reaches time through its hart's clock (`cpu->clock`, the
+public `clock.h`: CPU timers); the host loop
 (`src/host/hostloop.c`) is the core's side of the host bridge; unit tests take their machines
 from `tests/unit/test_machine.h` (`tm_new`: a world of one machine and one hart; `tm_free`) and reach inside through the core's
 accessors. No installed header includes one of them, and they are not installed.
@@ -145,9 +146,10 @@ isa/*         → ir, isa.h, state.h      (x86 and PowerPC page-table walks also
                                          AVR interrupt entry: the return address it pushes;
                                          PIC: a named INDF reached through a banked operand;
                                          AVR32, 6502 and Z80 interrupt entry: the stack
-                                         pushes; also sched.h for the clock: the timers of
-                                         ARM, AVR32, MIPS, PowerPC, x86 and Xtensa; signal.h
-                                         for the CPU output lines of MIPS and AVR32)
+                                         pushes; also clock.h for the hart's clock
+                                         (cpu->clock): the timers of ARM, AVR32, MIPS,
+                                         PowerPC, x86 and Xtensa; signal.h for the CPU
+                                         output lines of MIPS and AVR32)
 exec/*        → ir, isa.h, cpu.h, bus.h, sched.h, state.h, exec.h, pass.h, cov.h, cmp.h,
                 frames.h (it wires passes in and holds the state they report to), brick.h
                 (the reset kinds)

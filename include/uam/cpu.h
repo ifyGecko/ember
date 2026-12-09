@@ -18,7 +18,7 @@
 struct uam_bus;
 struct uam_isa;
 typedef struct uam_hart uam_hart;
-struct uam_sched;
+struct uam_clock;
 struct uam_tcache;
 
 typedef struct uam_reservation {
@@ -248,7 +248,10 @@ typedef struct uam_cpu {
     unsigned              hartid;
     uam_reservation       resv;
     struct uam_bus       *bus;
-    struct uam_sched     *sched;    /* virtual time; used by CPU-internal timers (e.g. MIPS CP0) */
+    /* The clock the hart counts on (uam_hart_clock): an ISA module reads time and arms its
+     * own timers (MIPS Count/Compare, a time base) on it with uam_clock_now, uam_clock_arm
+     * and uam_clock_cancel (clock.h). NULL for a processor built outside a machine. */
+    struct uam_clock     *clock;
     const struct uam_isa *isa;
     void                 *isa_state;
     uam_cov_state        *cov;      /* UAM_OP_COV target; NULL while coverage is off */

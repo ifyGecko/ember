@@ -30,7 +30,7 @@
 #include <stdlib.h>
 #include <string.h>
 
-#include "uam/sched.h"
+#include "uam/clock.h"
 
 #include "arm.h"
 
@@ -205,7 +205,7 @@ static void write_cpsr_full(uam_cpu *cpu, uint32_t psr)
 #define CNT_IMASK   2u
 #define CNT_ISTATUS 4u
 
-static uint64_t cnt_phys(uam_cpu *cpu) { return uam_sched_now(cpu->sched); }
+static uint64_t cnt_phys(uam_cpu *cpu) { return uam_clock_now(cpu->clock); }
 static uint64_t cnt_of(uam_cpu *cpu, unsigned t)
 {
     return cnt_phys(cpu) - (t == UAM_ARM_TIMER_VIRT ? arm_st(cpu)->s.cntvoff : 0);
@@ -228,16 +228,16 @@ static void timer_update(uam_cpu *cpu, unsigned t)
         if (a->sink)
             a->sink(a->sink_ctx, t, out);
     }
-    if (!cpu->sched)
+    if (!cpu->clock)
         return;
     if ((a->s.cnt_ctl[t] & CNT_ENABLE) && !st) {
         uint64_t when = a->s.cnt_cval[t] + (t == UAM_ARM_TIMER_VIRT ? a->s.cntvoff : 0);
         if (when <= UAM_SCHED_TIME_MAX)
-            uam_timer_arm(cpu->sched, &a->timer[t], when);
+            uam_clock_arm(cpu->clock, &a->timer[t], when);
         else
-            uam_timer_cancel(cpu->sched, &a->timer[t]);
+            uam_clock_cancel(cpu->clock, &a->timer[t]);
     } else {
-        uam_timer_cancel(cpu->sched, &a->timer[t]);
+        uam_clock_cancel(cpu->clock, &a->timer[t]);
     }
 }
 
@@ -937,9 +937,9 @@ static uam_status arm_init(uam_cpu *cpu)
 static void arm_fini(uam_cpu *cpu)
 {
     arm_state *a = arm_st(cpu);
-    if (cpu->sched)
+    if (cpu->clock)
         for (unsigned t = 0; t < 2; t++)
-            uam_timer_cancel(cpu->sched, &a->timer[t]);
+            uam_clock_cancel(cpu->clock, &a->timer[t]);
     free(a);
     cpu->isa_state = NULL;
 }
@@ -947,9 +947,9 @@ static void arm_fini(uam_cpu *cpu)
 static void arm_reset(uam_cpu *cpu, uint64_t entry)
 {
     arm_state *a = arm_st(cpu);
-    if (cpu->sched)
+    if (cpu->clock)
         for (unsigned t = 0; t < 2; t++)
-            uam_timer_cancel(cpu->sched, &a->timer[t]);
+            uam_clock_cancel(cpu->clock, &a->timer[t]);
     for (unsigned t = 0; t < 2; t++)
         if (a->s.timer_out[t] && a->sink)
             a->sink(a->sink_ctx, t, 0);

@@ -236,17 +236,17 @@ static void write_ps(uam_cpu *cpu, uint32_t v)
 
 static uint32_t ccount(uam_cpu *cpu)
 {
-    return (uint32_t)uam_sched_now(cpu->sched) + xt_st(cpu)->ccount_bias;
+    return (uint32_t)uam_clock_now(cpu->clock) + xt_st(cpu)->ccount_bias;
 }
 
 static void timer_arm(uam_cpu *cpu, unsigned n)
 {
     xt_state *s = xt_st(cpu);
-    if (!cpu->sched)
+    if (!cpu->clock)
         return;
     uint32_t delta = s->ccompare[n] - ccount(cpu);
-    uint64_t when = uam_sched_now(cpu->sched) + (delta ? delta : UINT64_C(1) << 32);
-    uam_timer_arm(cpu->sched, &s->timer[n], when);
+    uint64_t when = uam_clock_now(cpu->clock) + (delta ? delta : UINT64_C(1) << 32);
+    uam_clock_arm(cpu->clock, &s->timer[n], when);
 }
 
 static void timer_fire(void *ctx)
@@ -625,7 +625,7 @@ static uam_status xt_sysreg_write(uam_cpu *cpu, uint32_t id, uint64_t val)
     case 231: s->vecbase = v; break;
     case 232: s->exccause = v & 63; break;
     case 234:
-        s->ccount_bias = v - (uint32_t)uam_sched_now(cpu->sched);
+        s->ccount_bias = v - (uint32_t)uam_clock_now(cpu->clock);
         for (unsigned i = 0; i < s->cfg.nccompare; i++)
             timer_arm(cpu, i);
         break;
@@ -833,9 +833,9 @@ static uam_status xt_init_be(uam_cpu *cpu) { return xt_init_endian(cpu, UAM_ACC_
 static void cancel_timers(uam_cpu *cpu)
 {
     xt_state *s = xt_st(cpu);
-    if (cpu->sched)
+    if (cpu->clock)
         for (unsigned i = 0; i < 3; i++)
-            uam_timer_cancel(cpu->sched, &s->timer[i]);
+            uam_clock_cancel(cpu->clock, &s->timer[i]);
 }
 
 static void xt_fini(uam_cpu *cpu)
@@ -861,7 +861,7 @@ static void xt_reset(uam_cpu *cpu, uint64_t entry)
     s->intr = 0;
     s->intenable = 0;
     s->nmi_pending = false;
-    s->ccount_bias = -(uint32_t)(cpu->sched ? uam_sched_now(cpu->sched) : 0);
+    s->ccount_bias = -(uint32_t)(cpu->clock ? uam_clock_now(cpu->clock) : 0);
     memset(s->ccompare, 0, sizeof(s->ccompare));
     s->atomctl = 0x28;
     s->memctl = 0;
@@ -1003,7 +1003,7 @@ static void xt_dump_state(uam_cpu *cpu, FILE *out)
     fprintf(out, "epc1=%08x exccause=%u excvaddr=%08x depc=%08x vecbase=%08x\n", s->epc[1],
             s->exccause, s->excvaddr, s->depc, s->vecbase);
     fprintf(out, "interrupt=%08x intenable=%08x ccount=%08x ccompare=%08x %08x %08x\n",
-            interrupt_reg(s), s->intenable, cpu->sched ? ccount(cpu) : 0, s->ccompare[0],
+            interrupt_reg(s), s->intenable, cpu->clock ? ccount(cpu) : 0, s->ccompare[0],
             s->ccompare[1], s->ccompare[2]);
 }
 

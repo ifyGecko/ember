@@ -33,7 +33,7 @@
 
 #include "uam/bus.h"
 #include "uam/isa/x86.h"
-#include "uam/sched.h"
+#include "uam/clock.h"
 
 /* ---- register file layout ------------------------------------------------ */
 
@@ -472,10 +472,10 @@ void     x86_seg_set(uam_cpu *cpu, unsigned seg, uint16_t sel, uint64_t base,
                      uint32_t limit, uint16_t attr);
 void     x86_seg_set_real(uam_cpu *cpu, unsigned seg, uint16_t sel);
 /* The time-stamp counter before the offset: virtual time (one count per
- * tick, idle time included), or the instruction count without a scheduler. */
+ * tick, idle time included), or the instruction count without a clock. */
 static inline uint64_t x86_tsc_base(const uam_cpu *cpu)
 {
-    return cpu->sched ? uam_sched_now(cpu->sched) : cpu->icount;
+    return cpu->clock ? uam_clock_now(cpu->clock) : cpu->icount;
 }
 
 static inline uint64_t x86_gpr(uam_cpu *cpu, unsigned r) { return uam_cpu_reg_read(cpu, X86_OFF_GPR(r), 64); }

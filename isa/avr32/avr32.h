@@ -6,7 +6,7 @@
 #define UAM_AVR32_INTERNAL_H
 
 #include "uam/isa/avr32.h"
-#include "uam/sched.h"
+#include "uam/clock.h"
 
 /*
  * Register file: R0..R15 (4 bytes each; R13 is the SP of the current mode, R14
@@ -147,7 +147,7 @@ typedef struct avr32_state {
     uint32_t    evba, acba, cpucr, ecr, bear;
     uint32_t    java[12];          /* JECR, JOSP, JAVA_LV0..7, JTBA, JBCR: storage only */
     uint32_t    pccnt, pcnt[2], pccr;
-    uint64_t    count_bias;        /* COUNT = sched_now + count_bias */
+    uint64_t    count_bias;        /* COUNT = clock now + count_bias */
     uint32_t    compare;
     /* MMU (B) */
     uint32_t    tlbehi, tlbelo, ptbr, tlbear, mmucr;

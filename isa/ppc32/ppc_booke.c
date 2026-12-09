@@ -23,7 +23,7 @@
  * sets TSR[FIS] when the time-base bit TCR[FP] selects changes from 0 to 1; the
  * watchdog, at each such change of its bit (TCR[WP]), sets TSR[ENW], then TSR[WIS],
  * then resets the processor as TCR[WRC] says. Their interrupts are levels, cleared
- * by writing 1 to the TSR bits. A timer only has a scheduler event while its
+ * by writing 1 to the TSR bits. A timer only has a clock event while its
  * interrupt (or the watchdog's reset) could happen; otherwise TSR catches up when it
  * is read or the enables change.
  *
@@ -181,7 +181,7 @@ static void timers_sync(uam_cpu *cpu)
 {
     ppc_state *s = ppc_st(cpu);
     ppc_booke_regs *b = &s->bk;
-    if (!cpu->sched)
+    if (!cpu->clock)
         return;
     uint64_t now = ppc_ticks_now(cpu), tb = now + s->s.tb_bias;
 
@@ -225,38 +225,38 @@ static void arm_rise(uam_cpu *cpu, uam_timer *t, unsigned bit)
     ppc_state *s = ppc_st(cpu);
     uint64_t tb = ppc_tb_now(cpu), n = rises(tb, bit);
     if (bit >= 62 || n >= (UINT64_C(1) << (62 - bit))) {
-        uam_timer_cancel(cpu->sched, t);
+        uam_clock_cancel(cpu->clock, t);
         return;
     }
     uint64_t next = (UINT64_C(1) << bit) + (n << (bit + 1));   /* the time-base value */
     uint64_t ticks = next - s->s.tb_bias;
     if (ticks > (UINT64_C(1) << 62) / s->cfg.tb_div) {
-        uam_timer_cancel(cpu->sched, t);
+        uam_clock_cancel(cpu->clock, t);
         return;
     }
-    uam_timer_arm(cpu->sched, t, ticks * s->cfg.tb_div);
+    uam_clock_arm(cpu->clock, t, ticks * s->cfg.tb_div);
 }
 
-/* Give each timer a scheduler event while it could interrupt (or reset). */
+/* Give each timer a clock event while it could interrupt (or reset). */
 static void timers_arm(uam_cpu *cpu)
 {
     ppc_state *s = ppc_st(cpu);
     const ppc_booke_regs *b = &s->bk;
-    if (!cpu->sched)
+    if (!cpu->clock)
         return;
     bool ee = (s->s.msr & MSR_EE) && !s->s.checkstop, ce = (s->s.msr & MSR_CE) && !s->s.checkstop;
     if (s->s.dec && (b->tcr & TCR_DIE) && ee)
-        uam_timer_arm(cpu->sched, &s->dec_timer, (s->s.dec_ticks + s->s.dec) * s->cfg.tb_div);
+        uam_clock_arm(cpu->clock, &s->dec_timer, (s->s.dec_ticks + s->s.dec) * s->cfg.tb_div);
     else
-        uam_timer_cancel(cpu->sched, &s->dec_timer);
+        uam_clock_cancel(cpu->clock, &s->dec_timer);
     if ((b->tcr & TCR_FIE) && ee)
         arm_rise(cpu, &s->fit_timer, fit_bit(s));
     else
-        uam_timer_cancel(cpu->sched, &s->fit_timer);
+        uam_clock_cancel(cpu->clock, &s->fit_timer);
     if ((((b->tcr & TCR_WIE) && ce) || ((b->tcr >> TCR_WRC_SHIFT) & 3)) && !s->s.checkstop)
         arm_rise(cpu, &s->wdt_timer, wdt_bit(s));
     else
-        uam_timer_cancel(cpu->sched, &s->wdt_timer);
+        uam_clock_cancel(cpu->clock, &s->wdt_timer);
 }
 
 static void timers_update(uam_cpu *cpu)
@@ -276,7 +276,7 @@ static uint32_t dec_value(uam_cpu *cpu)
 {
     ppc_state *s = ppc_st(cpu);
     timers_sync(cpu);
-    if (!s->s.dec || !cpu->sched)
+    if (!s->s.dec || !cpu->clock)
         return s->s.dec;
     return s->s.dec - (uint32_t)(ppc_ticks_now(cpu) - s->s.dec_ticks);
 }
@@ -994,7 +994,7 @@ uam_status ppc_booke_sysreg_write(uam_cpu *cpu, uint32_t id, uint32_t v)
     case SPR_DEC:
         timers_sync(cpu);
         s->s.dec = v;
-        s->s.dec_ticks = cpu->sched ? ppc_ticks_now(cpu) : 0;
+        s->s.dec_ticks = cpu->clock ? ppc_ticks_now(cpu) : 0;
         timers_arm(cpu);
         break;
     case SPR_DECAR:
@@ -1059,9 +1059,9 @@ uam_status ppc_booke_sysreg_write(uam_cpu *cpu, uint32_t id, uint32_t v)
 void ppc_booke_reset(uam_cpu *cpu)
 {
     ppc_state *s = ppc_st(cpu);
-    if (cpu->sched) {
-        uam_timer_cancel(cpu->sched, &s->fit_timer);
-        uam_timer_cancel(cpu->sched, &s->wdt_timer);
+    if (cpu->clock) {
+        uam_clock_cancel(cpu->clock, &s->fit_timer);
+        uam_clock_cancel(cpu->clock, &s->wdt_timer);
     }
     memset(&s->bk, 0, sizeof(s->bk));
     memset(s->tlb, 0, sizeof(s->tlb));
@@ -1075,7 +1075,7 @@ void ppc_booke_reset(uam_cpu *cpu)
     }
     s->s.dec = 0;   /* stopped */
     s->s.dec_ticks = 0;
-    if (cpu->sched)
+    if (cpu->clock)
         s->bk.fit_tb = s->bk.wdt_tb = ppc_tb_now(cpu);
 }
 

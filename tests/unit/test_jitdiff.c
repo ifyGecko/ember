@@ -222,7 +222,6 @@ static void setup(void)
     cpu.regfile_size = REGFILE;
     cpu.bus = &bus;
     cpu.isa = &test_isa;
-    cpu.sched = &sched;
     uam_sched_init(&sched, &cpu.icount);
     if (uam_exec_init(&ex, &cpu, &sched) != UAM_OK || !uam_exec_enable_jit(&ex)) {
         fprintf(stderr, "test_jitdiff: no JIT on this host\n");

@@ -6,7 +6,7 @@
 #define UAM_MIPS_INTERNAL_H
 
 #include "uam/isa/mips32.h"
-#include "uam/sched.h"
+#include "uam/clock.h"
 
 /*
  * Register file: 32 GPRs then the HI and LO multiply/divide registers (the DSP
@@ -197,7 +197,7 @@ typedef struct mips_cp0 {
     uint32_t srsctl;      /* ESS, PSS and CSS (HSS and EICSS are filled in on read) */
     uint32_t srsmap;
     uint32_t config3;     /* Config3 (ISAOnExc is writable) */
-    uint64_t count_bias;  /* Count = (sched_now >> 1) + count_bias */
+    uint64_t count_bias;  /* Count = (clock now >> 1) + count_bias */
     bool     timer_ip;    /* Count==Compare latch drives IP7 */
     mips_tlb_entry tlb[MIPS_TLB_MAX];
     uint32_t srs[MIPS_SRS_MAX][32]; /* GPR sets; the current one lives in the regfile */

@@ -9,7 +9,7 @@
 #define UAM_PPC_INTERNAL_H
 
 #include "uam/isa/ppc.h"
-#include "uam/sched.h"
+#include "uam/clock.h"
 
 /*
  * Register file: the 32 GPRs, LR, CTR, FPSCR, the XER split into SO, OV, CA (one

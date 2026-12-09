@@ -6,7 +6,7 @@
 #define UAM_XTENSA_INTERNAL_H
 
 #include "uam/isa/xtensa.h"
-#include "uam/sched.h"
+#include "uam/clock.h"
 
 /*
  * Register file (32-bit words, each at a fixed offset).

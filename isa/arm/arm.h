@@ -6,7 +6,7 @@
 #define UAM_ARM_INTERNAL_H
 
 #include "uam/isa/arm.h"
-#include "uam/sched.h"
+#include "uam/clock.h"
 
 /*
  * Register file: the current mode's view of r0-r14 (the system code swaps banked

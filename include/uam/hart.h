@@ -179,6 +179,9 @@ uint64_t       uam_hart_pc(const uam_hart *h);
 void           uam_hart_set_pc(uam_hart *h, uint64_t pc);
 /* Instructions the hart has issued. */
 uint64_t       uam_hart_icount(const uam_hart *h);
+/* The clock the hart counts on: its machine's (one instruction clock follows whichever
+ * hart runs). Its ISA module reads time and arms its own timers there. */
+uam_clock     *uam_hart_clock(const uam_hart *h);
 /* The hart waits for an interrupt (WFI, HLT, ...; an x86 application processor before
  * its startup IPI). */
 bool           uam_hart_waiting(const uam_hart *h);
