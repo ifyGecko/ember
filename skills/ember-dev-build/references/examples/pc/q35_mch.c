@@ -13,6 +13,8 @@
 
 #include "q35_mch.h"
 
+const uam_port_type q35_port_smram = { .name = "q35-smram" };
+
 enum {
     MCH_MCHBAR = 0x48, MCH_GGC = 0x52, MCH_DEVEN = 0x54, MCH_PCIEXBAR = 0x60, MCH_DMIBAR = 0x68,
     MCH_PAM0 = 0x90, MCH_SMRAM = 0x9D, MCH_ESMRAMC = 0x9E, MCH_TOM = 0xA0, MCH_TOUUD = 0xA2,
@@ -36,9 +38,7 @@ typedef struct mch {
     uam_pci_func   fn;
     uam_space     *sys;
     uam_pci_bus   *pci;
-    void         (*smram_window)(void *ctx, unsigned slot, uint64_t base, uint64_t size,
-                                 bool data_closed);
-    void          *smram_ctx;
+    q35_port_smram_ref smram;  /* port "smram" */
     const char    *flash;      /* the boot flash's region name (cfg->boot_flash) */
     uint64_t       low_ram_top;
     uam_region    *ecam[3];    /* the ECAM window per length: 256, 128, 64 MiB */
@@ -111,8 +111,9 @@ static uint64_t tolud(const mch *m)
 
 static void set_window(mch *m, unsigned slot, uint64_t base, uint64_t size, bool data_closed)
 {
-    if (m->smram_window)
-        m->smram_window(m->smram_ctx, slot, base, size, data_closed);
+    if (uam_port_joined(&m->smram.ref))
+        ((const q35_port_smram_ops *)m->smram.ref.ops)->window(m->smram.ref.ctx, slot, base, size,
+                                                               data_closed);
 }
 
 /*
@@ -237,8 +238,7 @@ uam_device *q35_mch_create(uam_machine *m, const char *name, const q35_mch_confi
         return NULL;
     h->sys = cfg->sys;
     h->pci = cfg->pci;
-    h->smram_window = cfg->smram_window;
-    h->smram_ctx = cfg->smram_ctx;
+    q35_need_smram(&h->dev.brick, "smram", &h->smram, 0);
     h->flash = cfg->boot_flash;
     h->low_ram_top = cfg->low_ram_top;
 

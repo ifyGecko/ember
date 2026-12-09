@@ -557,7 +557,10 @@ static uam_status build(uam_world *w, const uam_board_config *cfg)
     if ((st = uam_wire_named(m, "pic:intr", "lapic:lint0")) != UAM_OK ||
         (st = uam_port_join_named(m, "lapic:extint", "pic:inta")) != UAM_OK)
         return st;
-    uam_ioapic_set_target(ioapic, uam_apic_bus_deliver, abus);
+    /* the I/O APIC's messages go over the APIC bus */
+    if ((st = uam_port_join(uam_port_of(&ioapic->brick, "msg"),
+                            uam_port_of(&uam_apic_bus_device(abus)->brick, "msg"))) != UAM_OK)
+        return st;
 
     /* timers and the RTC/CMOS */
     uam_device *pit = uam_i8254_create(m, "pit");
@@ -624,12 +627,14 @@ static uam_status build(uam_world *w, const uam_board_config *cfg)
     if ((st = map_io(m, "pci-cfg", 0xCF8, 8, uam_pci_cam(pci))) != UAM_OK)
         return st;
     /* the bus's INTA-D (the standard swizzle) onto pins 16-19, until a chipset's PIRQ router
-     * replaces them (uam_pci_set_intx_router) */
+     * router replaces them (joined to the bus's port "intx") */
     static const char *const intx[4] = { "pci:inta", "pci:intb", "pci:intc", "pci:intd" };
     for (unsigned k = 0; k < 4; k++)
         if ((st = wire(m, intx[k], 0, "gsi%u:in", 16 + k)) != UAM_OK)
             return st;
-    uam_pci_set_msi_sink(pci, uam_apic_bus_msi, abus);
+    if ((st = uam_port_join(uam_port_of(&uam_pci_cam(pci)->brick, "msi"),
+                            uam_port_of(&uam_apic_bus_device(abus)->brick, "msi"))) != UAM_OK)
+        return st;
 
     /* The chipset: one device per function, added iteration by iteration (examples/pc/ of
      * the build skill; references/pc-platform.md):
@@ -637,7 +642,7 @@ static uam_status build(uam_world *w, const uam_board_config *cfg)
      *                         PAM shadowing, SMRAM/TSEG (the SMM view + SMRAM windows), TOLUD
      *   LPC/eSPI   00:1f.0    ACPI PM block at PMBASE (uam_acpi_pm with hooks), SMI_EN/
      *                         SMI_STS + APM port 0xB2 (its SMI output to
-     *                         "chipset-smi:in"), PIRQ routing (uam_pci_set_intx_router;
+     *                         "chipset-smi:in"), PIRQ routing (an offer joined to "pci:intx";
      *                         its outputs to "irq<n>:in" and "gsi<n>:in"), reset control at
      *                         0xCF9 (a view given to uam_pci_cam_passthrough; its reset
      *                         output to "reset:system"), the SCI as ISA IRQ 9 (isa_line)

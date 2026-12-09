@@ -40,12 +40,13 @@
  * drives its four lines, the line ends (uam/wire.h) "inta" .. "intd" of the bus
  * device: root-bus device S's pin P (0 = INTA) is on line (S + P) mod 4, the
  * standard swizzle, wired-OR over every function on it. A chipset that routes
- * by its own rules sets a router (uam_pci_set_intx_router), which takes
- * (root-bus device, pin 0-3 = INTA-INTD), wired-OR over every function sharing
- * it, in place of the lines. MSI (uam_pci_msi_init) and MSI-X
- * (uam_pci_msix_init) messages go to the bus's MSI sink, the platform's
- * interrupt-message decoder, or are written to memory when there is none;
- * either one, when enabled, takes over from INTx.
+ * by its own rules offers a router (the type "pci-intx" below), joined to the
+ * bus device's port "intx", which takes (root-bus device, pin 0-3 = INTA-INTD),
+ * wired-OR over every function sharing it, in place of the lines. MSI
+ * (uam_pci_msi_init) and MSI-X (uam_pci_msix_init) messages go to the bus
+ * device's port "msi" (the type "pci-msi" below), joined to the platform's
+ * interrupt-message decoder, or are written to memory while it is open; either
+ * one, when enabled, takes over from INTx.
  *
  * DMA: uam_pci_dma_read/write reach system memory only while the function
  * and every bridge above it have bus mastering enabled. The function's device
@@ -57,6 +58,7 @@
 
 #include "uam/device.h"
 #include "uam/machine.h"
+#include "uam/port.h"
 #include "uam/space.h"
 
 #define UAM_PCI_CFG_SIZE 4096u
@@ -152,10 +154,55 @@ struct uam_pci_func {
     uam_pci_func *next;
 };
 
-/* Root-bus interrupt router: `slot` is the device number on bus 0. */
-typedef void (*uam_pci_intx_fn)(void *ctx, unsigned slot, unsigned pin, int level);
-/* MSI sink: the message's address and data. */
-typedef void (*uam_pci_msi_fn)(void *ctx, uint64_t addr, uint32_t data);
+/* "pci-intx": the root-bus interrupt router; `slot` is the device number on bus 0. */
+extern const uam_port_type uam_pci_port_intx;
+
+typedef struct uam_pci_port_intx_ops {
+    void (*intx)(void *ctx, unsigned slot, unsigned pin, int level);
+} uam_pci_port_intx_ops;
+
+typedef struct uam_pci_port_intx_ref { uam_port_ref ref; } uam_pci_port_intx_ref;
+
+static inline void uam_pci_offer_intx(uam_brick *b, const char *name,
+                                      const uam_pci_port_intx_ops *ops, void *ctx)
+{
+    uam_port_offer(b, name, &uam_pci_port_intx, ops, ctx);
+}
+static inline void uam_pci_need_intx(uam_brick *b, const char *name, uam_pci_port_intx_ref *r,
+                                     unsigned flags)
+{
+    uam_port_need(b, name, &uam_pci_port_intx, &r->ref, flags);
+}
+static inline void uam_pci_call_intx(const uam_pci_port_intx_ref *r, unsigned slot, unsigned pin,
+                                     int level)
+{
+    ((const uam_pci_port_intx_ops *)r->ref.ops)->intx(r->ref.ctx, slot, pin, level);
+}
+
+/* "pci-msi": an interrupt message, its address and data (any number of buses may join
+ * one offer). */
+extern const uam_port_type uam_pci_port_msi;
+
+typedef struct uam_pci_port_msi_ops {
+    void (*msi)(void *ctx, uint64_t addr, uint32_t data);
+} uam_pci_port_msi_ops;
+
+typedef struct uam_pci_port_msi_ref { uam_port_ref ref; } uam_pci_port_msi_ref;
+
+static inline void uam_pci_offer_msi(uam_brick *b, const char *name,
+                                     const uam_pci_port_msi_ops *ops, void *ctx)
+{
+    uam_port_offer(b, name, &uam_pci_port_msi, ops, ctx);
+}
+static inline void uam_pci_need_msi(uam_brick *b, const char *name, uam_pci_port_msi_ref *r,
+                                    unsigned flags)
+{
+    uam_port_need(b, name, &uam_pci_port_msi, &r->ref, flags);
+}
+static inline void uam_pci_call_msi(const uam_pci_port_msi_ref *r, uint64_t addr, uint32_t data)
+{
+    ((const uam_pci_port_msi_ops *)r->ref.ops)->msi(r->ref.ctx, addr, data);
+}
 
 /* A bus in m whose BARs decode in `sys` (I/O BARs at io_base + port); NULL with the reason
  * logged. Its device is uam_pci_bus_device. */
@@ -232,8 +279,6 @@ void         uam_pci_msi_notify(uam_pci_func *f, unsigned vector);
 
 /* Drive the function's INTx request (the pin in INT_PIN, 1-4). */
 void         uam_pci_set_intx(uam_pci_func *f, int level);
-void         uam_pci_set_intx_router(uam_pci_bus *pb, uam_pci_intx_fn fn, void *ctx);
-void         uam_pci_set_msi_sink(uam_pci_bus *pb, uam_pci_msi_fn fn, void *ctx);
 
 /* The device the function's DMA is made by (see "DMA" above), or NULL. */
 uam_device  *uam_pci_func_device(const uam_pci_func *f);

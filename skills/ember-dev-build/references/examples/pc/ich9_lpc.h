@@ -11,7 +11,8 @@
  *   - PIRQA-H routing (0x60-0x63, 0x68-0x6B): PCI interrupts go to the 8259 input each
  *     routing register names, and to I/O APIC pins 16-23;
  *   - RCBA (0xF0) maps the 16 KiB root complex register block (storage; its DnIR registers
- *     route INTA-D of devices 25-31 to PIRQs, ich9_pci_intx is the PCI bus's INTx router);
+ *     route INTA-D of devices 25-31 to PIRQs; the bridge's port "pci-intx" is the PCI bus's
+ *     INTx router);
  *   - PM1_CNT.SLP_EN with SLP_TYP 7 (S5) powers off; reset control at 0xCF9 (view
  *     ich9_reset_control, the PCI bus's CONFIG_ADDRESS pass-through): RST_CPU pulses
  *     the reset line.
@@ -38,16 +39,14 @@
  * "reset" (a system reset request), "irq0" .. "irq15" (the 8259 inputs the PIRQ routing
  * registers name) and "apic16" .. "apic23" (PIRQA-H, to the I/O APIC pins 16-23); inputs
  * "pirq0" .. "pirq7" (PIRQA-H from a device that is not on the PCI bus). The ACPI SCI is
- * the ACPI block's output "sci" (uam/dev/acpi_pm.h; PC: IRQ 9). */
+ * the ACPI block's output "sci" (uam/dev/acpi_pm.h; PC: IRQ 9).
+ * Port ends (uam/port.h): needs "poweroff" (notify, with 0: S5; the board joins it to
+ * "stop:status"); offers "pci-intx" (the PCI bus's INTx router, for the bus's "intx"). */
 uam_device *ich9_lpc_create(uam_machine *m, const char *name, uam_pci_bus *pci, uam_space *sys,
                             uint64_t io_base);
 uam_device *ich9_apm(uam_device *lpc);                 /* 2 bytes: APM_CNT, APM_STS */
 /* RST_CNT at 0xCF9: give it to uam_pci_cam_passthrough, which passes it the accesses to
  * CONFIG_ADDRESS (0xCF8-0xCFB) other than a dword. */
 uam_device *ich9_reset_control(uam_device *lpc);
-/* Power off (S5): the board stops the machine. */
-void        ich9_set_poweroff(uam_device *lpc, void (*fn)(void *ctx), void *ctx);
-/* INTx router for the PCI bus (uam_pci_intx_fn): ctx is the LPC device. */
-void        ich9_pci_intx(void *lpc, unsigned slot, unsigned pin, int level);
 
 #endif

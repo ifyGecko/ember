@@ -19,11 +19,9 @@ struct uam_pci_bus {
     uint32_t      addr;         /* CONFIG_ADDRESS */
     uam_device   *cam_through;  /* other accesses to CONFIG_ADDRESS (uam_pci_cam_passthrough) */
     uam_pci_func *funcs;
-    uam_pci_intx_fn intx;
-    void         *intx_ctx;
+    uam_pci_port_intx_ref intx; /* port "intx": the router */
     uam_signal    intx_line[4]; /* "inta" .. "intd": the lines without a router */
-    uam_pci_msi_fn msi;
-    void         *msi_ctx;
+    uam_pci_port_msi_ref msi;   /* port "msi" */
 };
 
 struct uam_pci_msix {
@@ -260,8 +258,8 @@ static void send_msg(uam_pci_func *f, uint64_t addr, uint32_t data)
     if (!mastering(f))
         return;
     uam_pci_bus *pb = f->bus;
-    if (pb->msi) {
-        pb->msi(pb->msi_ctx, addr, data);
+    if (uam_port_joined(&pb->msi.ref)) {
+        uam_pci_call_msi(&pb->msi, addr, data);
     } else {
         uint8_t b[4];                /* PCI is little-endian */
         put_le(b, 4, data);
@@ -451,7 +449,7 @@ static void intx_update(uam_pci_func *f)
         return;
     f->intx_out = out;
     unsigned slot, pin;
-    if (!pb->intx) {
+    if (!uam_port_joined(&pb->intx.ref)) {
         intx_route(f, &slot, &pin);
         unsigned k = (slot + pin) & 3;
         uam_signal_set(&pb->intx_line[k], intx_line_level(pb, k));
@@ -466,7 +464,7 @@ static void intx_update(uam_pci_func *f)
         intx_route(g, &s2, &p2);
         any = s2 == slot && p2 == pin;
     }
-    pb->intx(pb->intx_ctx, slot, pin, any);
+    uam_pci_call_intx(&pb->intx, slot, pin, any);
 }
 
 void uam_pci_set_intx(uam_pci_func *f, int level)
@@ -475,17 +473,8 @@ void uam_pci_set_intx(uam_pci_func *f, int level)
     intx_update(f);
 }
 
-void uam_pci_set_intx_router(uam_pci_bus *pb, uam_pci_intx_fn fn, void *ctx)
-{
-    pb->intx = fn;
-    pb->intx_ctx = ctx;
-}
-
-void uam_pci_set_msi_sink(uam_pci_bus *pb, uam_pci_msi_fn fn, void *ctx)
-{
-    pb->msi = fn;
-    pb->msi_ctx = ctx;
-}
+const uam_port_type uam_pci_port_intx = { .name = "pci-intx" };
+const uam_port_type uam_pci_port_msi = { .name = "pci-msi", .flags = UAM_PORT_MANY };
 
 /* ---- DMA ----------------------------------------------------------------- */
 
@@ -828,7 +817,7 @@ static void bus_reset(uam_brick *brick, uam_reset_kind kind)
         uam_pci_update_bars(f);
         intx_update(f);
     }
-    for (unsigned k = 0; k < 4 && !pb->intx; k++)
+    for (unsigned k = 0; k < 4 && !uam_port_joined(&pb->intx.ref); k++)
         uam_signal_set(&pb->intx_line[k], 0);
 }
 
@@ -866,7 +855,7 @@ static void bus_restore(uam_brick *brick, uam_state_reader *r)
     }
     /* The lines' levels follow the functions' (their receivers restored their inputs). */
     for (unsigned k = 0; k < 4; k++)
-        pb->intx_line[k].level = pb->intx ? 0 : intx_line_level(pb, k);
+        pb->intx_line[k].level = uam_port_joined(&pb->intx.ref) ? 0 : intx_line_level(pb, k);
     update_all(pb);
 }
 
@@ -896,6 +885,8 @@ uam_pci_bus *uam_pci_bus_create(uam_machine *m, const char *name, uam_space *sys
         uam_signal_init(&pb->intx_line[k]);
         uam_line_out(&pb->cam.brick, names[k], &pb->intx_line[k]);
     }
+    uam_pci_need_intx(&pb->cam.brick, "intx", &pb->intx, 0);
+    uam_pci_need_msi(&pb->cam.brick, "msi", &pb->msi, 0);
     return pb;
 }
 

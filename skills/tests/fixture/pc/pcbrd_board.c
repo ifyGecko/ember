@@ -217,17 +217,38 @@ static uam_status map_msrs(board *b, unsigned i)
     return st;
 }
 
-/* The host bridge's SMRAM windows, for every processor (the SMM view: uam/isa/x86.h). */
-static void board_smram_window(void *ctx, unsigned slot, uint64_t base, uint64_t size,
-                               bool data_closed)
+/* The host bridge's SMRAM windows, for every processor (the SMM view: uam/isa/x86.h): a
+ * stateless brick of the board's offers the bridge's port "smram" (a device file may not
+ * include uam/isa/x86.h), and gives each window to every processor. */
+typedef struct smram_windows {
+    uam_device   dev;
+    uam_machine *m;
+} smram_windows;
+
+static void smram_window(void *ctx, unsigned slot, uint64_t base, uint64_t size,
+                         bool data_closed)
 {
+    smram_windows *w = ctx;
     uam_hart *h;
-    for (unsigned i = 0; (h = uam_machine_hart(ctx, i)) != NULL; i++)
+    for (unsigned i = 0; (h = uam_machine_hart(w->m, i)) != NULL; i++)
         uam_x86_set_smram_window(h, slot, base, size, data_closed ? UAM_X86_SMRAM_DATA_CLOSED : 0);
 }
 
-/* ACPI S5: the chipset powers the machine off. */
-static void power_off(void *ctx) { uam_machine_stop_cb(ctx, 0); }
+static const q35_port_smram_ops smram_window_ops = { .window = smram_window };
+
+static const uam_device_ops smram_windows_ops = {
+    .brick = { .kind = UAM_KIND_DEVICE, .type = "board,smram-windows", .flags = UAM_BRICK_STATELESS },
+};
+
+static uam_device *smram_windows_create(uam_machine *m, const char *name)
+{
+    smram_windows *w = uam_device_new(m, name, sizeof(*w), &smram_windows_ops);
+    if (!w)
+        return NULL;
+    w->m = m;
+    q35_offer_smram(&w->dev.brick, "smram", &smram_window_ops, w);
+    return &w->dev;
+}
 
 /* ---- interrupt wiring (uam/wire.h) -------------------------------------------- *
  *
@@ -610,7 +631,10 @@ static uam_status build(uam_world *w, const uam_board_config *cfg)
     if ((st = uam_wire_named(m, "pic:intr", "lapic:lint0")) != UAM_OK ||
         (st = uam_port_join_named(m, "lapic:extint", "pic:inta")) != UAM_OK)
         return st;
-    uam_ioapic_set_target(ioapic, uam_apic_bus_deliver, abus);
+    /* the I/O APIC's messages go over the APIC bus */
+    if ((st = uam_port_join(uam_port_of(&ioapic->brick, "msg"),
+                            uam_port_of(&uam_apic_bus_device(abus)->brick, "msg"))) != UAM_OK)
+        return st;
 
     /* timers and the RTC/CMOS */
     uam_device *pit = uam_i8254_create(m, "pit");
@@ -680,28 +704,33 @@ static uam_status build(uam_world *w, const uam_board_config *cfg)
     if ((st = map_io(m, "pci-cfg", 0xCF8, 8, uam_pci_cam(pci))) != UAM_OK)
         return st;
     /* the bus's INTA-D (the standard swizzle) onto pins 16-19, until a chipset's PIRQ router
-     * replaces them (uam_pci_set_intx_router) */
+     * router replaces them (joined to the bus's port "intx") */
     static const char *const intx[4] = { "pci:inta", "pci:intb", "pci:intc", "pci:intd" };
     for (unsigned k = 0; k < 4; k++)
         if ((st = wire(m, intx[k], 0, "gsi%u:in", 16 + k)) != UAM_OK)
             return st;
-    uam_pci_set_msi_sink(pci, uam_apic_bus_msi, abus);
+    if ((st = uam_port_join(uam_port_of(&uam_pci_cam(pci)->brick, "msi"),
+                            uam_port_of(&uam_apic_bus_device(abus)->brick, "msi"))) != UAM_OK)
+        return st;
 
     /* the chipset: Q35 MCH 00:00.0 and ICH9 LPC 00:1f.0 */
     /* SMRAM is decoded per access through the SMM view: nothing joined to the processors' "smm" port */
     q35_mch_config mc = { .sys = space, .pci = pci,
                           .low_ram = uam_space_region(space, "ram"), .low_ram_top = low,
-                          .boot_flash = boot, .smm_view = UAM_X86_SMM_VIEW,
-                          .smram_window = board_smram_window, .smram_ctx = m };
+                          .boot_flash = boot, .smm_view = UAM_X86_SMM_VIEW };
     uam_device *mch = q35_mch_create(m, "mch", &mc);
+    uam_device *smram = smram_windows_create(m, "smram-windows");
     uam_device *lpc = ich9_lpc_create(m, "lpc", pci, space, UAM_X86_PIO_BASE);
-    if ((st = made(mch)) != UAM_OK || (st = made(lpc)) != UAM_OK ||
-        (st = map_io(m, "apm", 0xB2, 2, ich9_apm(lpc))) != UAM_OK)
+    if ((st = made(mch)) != UAM_OK || (st = made(smram)) != UAM_OK || (st = made(lpc)) != UAM_OK ||
+        (st = map_io(m, "apm", 0xB2, 2, ich9_apm(lpc))) != UAM_OK ||
+        (st = uam_port_join_named(m, "mch:smram", "smram-windows:smram")) != UAM_OK)
         return st;
     b->mch = mch;
     uam_pci_cam_passthrough(pci, ich9_reset_control(lpc));      /* RST_CNT at 0xCF9 */
-    uam_pci_set_intx_router(pci, ich9_pci_intx, lpc);           /* replaces the swizzle */
-    ich9_set_poweroff(lpc, power_off, m);
+    /* the PIRQ router replaces the swizzle; ACPI S5 stops the machine (status 0) */
+    if ((st = uam_port_join_named(m, "pci:intx", "lpc:pci-intx")) != UAM_OK ||
+        (st = uam_port_join_named(m, "lpc:poweroff", "stop:status")) != UAM_OK)
+        return st;
     /* the routed PIRQs to the 8259's and the I/O APIC's ORs */
     for (unsigned irq = 0; irq < 16; irq++)
         if (irq != 2 && (st = wire(m, "lpc:irq%u", irq, "irq%u:in", irq)) != UAM_OK)

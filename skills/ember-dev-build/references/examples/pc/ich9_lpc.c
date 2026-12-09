@@ -59,8 +59,7 @@ typedef struct lpc {
     uam_signal   irq_out[16];         /* "irq<n>": the 8259 inputs the PIRQs are routed to */
     uam_signal   pirq_out[8];         /* "apic16" .. "apic23": PIRQA-H to the I/O APIC */
 
-    void       (*poweroff)(void *ctx);
-    void        *poweroff_ctx;
+    uam_port_notify_ref poweroff;     /* port "poweroff": S5 */
 } lpc;
 
 static lpc *from_dev(uam_device *d)  { return UAM_CONTAINER_OF(d, lpc, dev); }
@@ -121,8 +120,8 @@ static void ich9_sleep(void *ctx, unsigned typ)
         return;
     }
     if (typ == 7) {
-        if (l->poweroff)
-            l->poweroff(l->poweroff_ctx);
+        if (uam_port_joined(&l->poweroff.ref))
+            uam_port_call_notify(&l->poweroff, 0);
     } else if (typ == 5 || typ == 6) {
         uam_log(UAM_LOG_WARN, "ich9", "S%u sleep is not modelled", typ == 6 ? 4u : 3u);
     }
@@ -249,15 +248,18 @@ static void update_pci_pirqs(lpc *l)
             pirq_input(&l->dev, q, lv >> q & 1);
 }
 
-void ich9_pci_intx(void *ctx, unsigned slot, unsigned pin, int level)
+/* The port "pci-intx": the PCI bus's INTx, routed by RCBA's DnIR registers. */
+static void ich9_pci_intx(void *ctx, unsigned slot, unsigned pin, int level)
 {
-    lpc *l = from_dev(ctx);
+    lpc *l = ctx;
     if (slot >= 32 || pin >= 4)
         return;
     if (level) l->pci_lines[slot] |= 1u << pin;
     else       l->pci_lines[slot] &= ~(1u << pin);
     update_pci_pirqs(l);
 }
+
+static const uam_pci_port_intx_ops intx_ops = { .intx = ich9_pci_intx };
 
 static void rcrb_defaults(lpc *l)
 {
@@ -510,6 +512,8 @@ uam_device *ich9_lpc_create(uam_machine *m, const char *name, uam_pci_bus *pci, 
         uam_line_out(&l->dev.brick, nm, &l->pirq_out[q]);
     }
     uam_line_ins(&l->dev.brick, "pirq", pirq_input, &l->dev, 0, 8);
+    uam_port_need_notify(&l->dev.brick, "poweroff", &l->poweroff, 0);
+    uam_pci_offer_intx(&l->dev.brick, "pci-intx", &intx_ops, l);
 
     uam_pci_func *f = &l->fn;
     uam_pci_func_init(f, "lpc", 0x8086, ICH9_LPC_DID, 0x06010002, &lpc_fn_ops, l);
@@ -552,10 +556,3 @@ uam_device *ich9_lpc_create(uam_machine *m, const char *name, uam_pci_bus *pci, 
 
 uam_device *ich9_apm(uam_device *d)       { return &from_dev(d)->apm_view; }
 uam_device *ich9_reset_control(uam_device *d) { return &from_dev(d)->rc_view; }
-
-void ich9_set_poweroff(uam_device *d, void (*fn)(void *ctx), void *ctx)
-{
-    lpc *l = from_dev(d);
-    l->poweroff = fn;
-    l->poweroff_ctx = ctx;
-}

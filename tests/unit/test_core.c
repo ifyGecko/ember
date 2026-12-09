@@ -1116,8 +1116,14 @@ static void test_pci(void)
     uam_pci_func_bar(&x, 0, 0x4000, UAM_PCI_BAR_MEM, x_dev);
     unsigned mx = uam_pci_msix_init(&x, 4, 0, 0x2000, 0, 0x3000);
     CHECK(mx != 0 && uam_pci_register(pb, &x, 3, 0) == UAM_OK, "MSI-X function");
-    uam_pci_set_intx_router(pb, pci_router, NULL);
-    uam_pci_set_msi_sink(pb, pci_msi, NULL);
+    /* the platform's router and message decoder: a brick of the test's */
+    static const uam_pci_port_intx_ops router_ops = { .intx = pci_router };
+    static const uam_pci_port_msi_ops msi_ops = { .msi = pci_msi };
+    uam_brick *plat = tm_receiver(dm, "platform", NULL, NULL, 0);
+    uam_pci_offer_intx(plat, "intx", &router_ops, NULL);
+    uam_pci_offer_msi(plat, "msi", &msi_ops, NULL);
+    CHECK(uam_port_join_named(dm, "pci:intx", "platform:intx") == UAM_OK
+          && uam_port_join_named(dm, "pci:msi", "platform:msi") == UAM_OK, "join router and MSI");
     tm_sealed(dm);
     unsigned ep_devfn = 2 << 3;
 

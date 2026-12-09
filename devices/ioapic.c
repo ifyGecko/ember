@@ -28,8 +28,7 @@ typedef struct ioapic {
     uint8_t         sel;
     uint32_t        lines;      /* raw pin levels */
     uint64_t        rte[UAM_IOAPIC_PINS];
-    uam_apic_msg_fn target;
-    void           *target_ctx;
+    uam_apic_port_msg_ref target;   /* port "msg" */
 } ioapic;
 
 static ioapic *from_dev(uam_device *d) { return UAM_CONTAINER_OF(d, ioapic, dev); }
@@ -51,9 +50,9 @@ static void deliver(ioapic *io, unsigned pin)
             return;
         io->rte[pin] |= RTE_RIRR;
     }
-    if (io->target)
-        io->target(io->target_ctx, (uint8_t)(e & RTE_VECTOR), RTE_MODE(e), level,
-                   (uint8_t)(e >> 56), (e & RTE_LOGICAL) != 0);
+    if (uam_port_joined(&io->target.ref))
+        uam_apic_call_msg(&io->target, (uint8_t)(e & RTE_VECTOR), RTE_MODE(e), level,
+                          (uint8_t)(e >> 56), (e & RTE_LOGICAL) != 0);
 }
 
 /* Level-triggered entries re-deliver while asserted. */
@@ -192,12 +191,7 @@ uam_device *uam_ioapic_create(uam_machine *m, const char *name, uint8_t id)
     io->id = id;
     uam_line_ins(&io->dev.brick, "in", pin_input, &io->dev, 0, UAM_IOAPIC_PINS);
     uam_port_offer_notify(&io->dev.brick, "eoi", &eoi_ops, io);
+    uam_apic_need_msg(&io->dev.brick, "msg", &io->target, 0);
     return &io->dev;
 }
 
-void uam_ioapic_set_target(uam_device *d, uam_apic_msg_fn fn, void *ctx)
-{
-    ioapic *io = from_dev(d);
-    io->target = fn;
-    io->target_ctx = ctx;
-}

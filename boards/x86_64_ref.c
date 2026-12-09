@@ -443,7 +443,10 @@ static uam_status x86_ref_build(uam_world *w, const uam_board_config *cfg)
     /* ExtINT and pass-through: the bootstrap processor's APIC acknowledges at the 8259 */
     if ((st = uam_port_join_named(m, "lapic:extint", "pic:inta")) != UAM_OK)
         return st;
-    uam_ioapic_set_target(ioapic, uam_apic_bus_deliver, abus);
+    /* the I/O APIC's messages go over the APIC bus */
+    if ((st = uam_port_join(uam_port_of(&ioapic->brick, "msg"),
+                            uam_port_of(&uam_apic_bus_device(abus)->brick, "msg"))) != UAM_OK)
+        return st;
 
     /* timers, RTC/CMOS */
     uam_device *pit = uam_i8254_create(m, "pit");
@@ -500,7 +503,10 @@ static uam_status x86_ref_build(uam_world *w, const uam_board_config *cfg)
     for (unsigned k = 0; k < 4; k++)
         if ((st = wire(m, intx[k], 0, "gsi%u:in", 16 + k)) != UAM_OK)
             return st;
-    uam_pci_set_msi_sink(pci, uam_apic_bus_msi, abus);
+    /* MSI writes go to the APIC bus */
+    if ((st = uam_port_join(uam_port_of(&uam_pci_cam(pci)->brick, "msi"),
+                            uam_port_of(&uam_apic_bus_device(abus)->brick, "msi"))) != UAM_OK)
+        return st;
 
     /* the 8237 DMA controllers */
     uam_device *dma = uam_i8237_create(m, "dma", space);

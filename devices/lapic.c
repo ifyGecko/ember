@@ -18,6 +18,7 @@
 
 #include "uam/dev/apic.h"
 #include "uam/dev/clock.h"
+#include "uam/dev/pci.h"
 #include "uam/port.h"
 
 enum {
@@ -60,6 +61,8 @@ typedef struct lapic {
     uam_device x2apic_msrs;     /* the register views of its MSRs (uam_lapic_x2apic_msrs, */
     uam_device deadline_msr;    /* uam_lapic_tsc_deadline_msr) */
 } lapic;
+
+const uam_port_type uam_apic_port_msg = { .name = "apic-msg", .flags = UAM_PORT_MANY };
 
 static lapic *from_dev(uam_device *d) { return UAM_CONTAINER_OF(d, lapic, dev); }
 
@@ -128,16 +131,20 @@ static void pulse(uam_signal *s)
     uam_signal_set(s, 0);
 }
 
-void uam_lapic_msi(void *ctx, uint64_t addr, uint32_t data)
+static void lapic_deliver(void *ctx, uint8_t vector, unsigned mode, bool level, uint8_t dest,
+                          bool logical);
+
+/* The ports "msg" and "msi" of a local APIC without a bus: every message is its own. */
+static void lapic_msi(void *ctx, uint64_t addr, uint32_t data)
 {
     if ((addr >> 20) != 0xFEE)
         return;
-    uam_lapic_deliver(ctx, (uint8_t)data, (data >> 8) & 7, (data >> 15) & 1,
-                      (uint8_t)(addr >> 12), (addr >> 2) & 1);
+    lapic_deliver(ctx, (uint8_t)data, (data >> 8) & 7, (data >> 15) & 1,
+                  (uint8_t)(addr >> 12), (addr >> 2) & 1);
 }
 
-void uam_lapic_deliver(void *ctx, uint8_t vector, unsigned mode, bool level, uint8_t dest,
-                       bool logical)
+static void lapic_deliver(void *ctx, uint8_t vector, unsigned mode, bool level, uint8_t dest,
+                          bool logical)
 {
     lapic *a = from_dev(ctx);
     (void)dest; (void)logical;   /* one processor: every message is for us */
@@ -236,6 +243,8 @@ static uint32_t lapic_inta(void *ctx, unsigned arg)
 }
 
 static const uam_port_irq_ack_ops inta_ops = { .ack = lapic_inta };
+static const uam_apic_port_msg_ops msg_ops = { .deliver = lapic_deliver };
+static const uam_pci_port_msi_ops msi_ops = { .msi = lapic_msi };
 
 static void eoi(lapic *a)
 {
@@ -378,7 +387,7 @@ static void send_ipi(lapic *a)
                    (shorthand == 0 && (dest == a->id || dest == bcast));
     if (!to_self || mode == UAM_APIC_SIPI || (mode == UAM_APIC_INIT && !((a->icr_lo >> 14) & 1)))
         return;
-    uam_lapic_deliver(&a->dev, (uint8_t)a->icr_lo, mode, false, (uint8_t)dest, false);
+    lapic_deliver(&a->dev, (uint8_t)a->icr_lo, mode, false, (uint8_t)dest, false);
 }
 
 static void reg_write(lapic *a, unsigned r, uint32_t v)
@@ -576,7 +585,7 @@ static bool x2apic_write(lapic *a, unsigned r, uint64_t val)
         send_ipi(a);
         return true;
     case R_SELF_IPI:
-        uam_lapic_deliver(&a->dev, (uint8_t)val, UAM_APIC_FIXED, false, (uint8_t)a->id, false);
+        lapic_deliver(&a->dev, (uint8_t)val, UAM_APIC_FIXED, false, (uint8_t)a->id, false);
         return true;
     case R_ID: case R_LDR: case R_DFR: case R_ICR_HI:   /* read-only or absent in x2APIC */
         return true;
@@ -656,6 +665,8 @@ uam_device *uam_lapic_create(uam_machine *m, const char *name, uint64_t bus_hz,
     uam_line_out(&a->dev.brick, "init", &a->init);
     uam_line_ins(&a->dev.brick, "lint", lint_input, &a->dev, 0, 2);
     uam_port_offer_irq_ack(&a->dev.brick, "inta", &inta_ops, a);
+    uam_apic_offer_msg(&a->dev.brick, "msg", &msg_ops, &a->dev);
+    uam_pci_offer_msi(&a->dev.brick, "msi", &msi_ops, &a->dev);
     uam_port_need_irq_ack(&a->dev.brick, "extint", &a->extint, 0);
     uam_port_need_notify(&a->dev.brick, "eoi", &a->eoi_port, 0);
     uam_port_need_notify(&a->dev.brick, "startup", &a->startup, 0);
@@ -738,7 +749,7 @@ static void bus_send(uam_apic_bus *b, lapic *src, uint8_t vector, unsigned mode,
         }
         if (!hit)
             continue;
-        uam_lapic_deliver(&a->dev, vector, mode, level, (uint8_t)dest, logical);
+        lapic_deliver(&a->dev, vector, mode, level, (uint8_t)dest, logical);
         if (mode == UAM_APIC_LOWEST && shorthand == 0)
             return;                                       /* one recipient */
     }
@@ -753,13 +764,14 @@ static void bus_ipi(uam_apic_bus *b, lapic *src, uint32_t icr_lo, uint32_t dest)
     bus_send(b, src, (uint8_t)icr_lo, mode, false, dest, logical, shorthand);
 }
 
-void uam_apic_bus_deliver(void *ctx, uint8_t vector, unsigned mode, bool level, uint8_t dest,
-                          bool logical)
+/* The bus's ports "msg" (an I/O APIC's or chipset's message) and "msi" (an MSI write). */
+static void bus_deliver(void *ctx, uint8_t vector, unsigned mode, bool level, uint8_t dest,
+                        bool logical)
 {
     bus_send(ctx, NULL, vector, mode, level, dest, logical, 0);
 }
 
-void uam_apic_bus_msi(void *ctx, uint64_t addr, uint32_t data)
+static void bus_msi(void *ctx, uint64_t addr, uint32_t data)
 {
     if ((addr >> 20) != 0xFEE)
         return;
@@ -781,9 +793,17 @@ static const uam_device_ops bus_ops = {
     .brick = { .kind = UAM_KIND_DEVICE, .type = "apic-bus", .flags = UAM_BRICK_STATELESS },
 };
 
+static const uam_apic_port_msg_ops bus_msg_ops = { .deliver = bus_deliver };
+static const uam_pci_port_msi_ops bus_msi_ops = { .msi = bus_msi };
+
 uam_apic_bus *uam_apic_bus_create(uam_machine *m, const char *name)
 {
-    return uam_device_new(m, name, sizeof(uam_apic_bus), &bus_ops);
+    uam_apic_bus *b = uam_device_new(m, name, sizeof(uam_apic_bus), &bus_ops);
+    if (b) {
+        uam_apic_offer_msg(&b->dev.brick, "msg", &bus_msg_ops, b);
+        uam_pci_offer_msi(&b->dev.brick, "msi", &bus_msi_ops, b);
+    }
+    return b;
 }
 
 uam_device *uam_apic_bus_device(uam_apic_bus *b) { return &b->dev; }

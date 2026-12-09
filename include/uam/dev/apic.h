@@ -29,18 +29,22 @@
  * pass-through), "eoi" (notify: the EOI of a level-triggered vector, with the vector, for
  * the I/O APIC's "eoi"), "startup" (notify: a startup IPI, with the vector, for its
  * processor's "sipi") and "tsc" (value: its processor's TSC, its "tsc"). An I/O APIC
- * offers "eoi", which any number of local APICs join. Open ends do nothing (an open
+ * offers "eoi", which any number of local APICs join, and needs "msg" (apic-msg: where
+ * its entries' messages go). A local APIC also offers "msg" and "msi" (pci-msi), which
+ * take every message as its own, for a board of one processor without a bus. Open ends
+ * do nothing (an open
  * "inta" asks nobody, an open "tsc" is virtual time with no TSC-deadline mode).
  *
- * Messages between them use uam_apic_msg_fn, so a board can put a chipset
- * model in between (SMI delivery, MSI).
+ * Messages between them go through ports of the type "apic-msg" below, so a
+ * board can put a chipset model in between (SMI delivery, MSI).
  *
  * APIC bus (several processors): the interconnect of the local APICs. It
  * routes interprocessor interrupts (ICR: physical and logical flat/cluster
  * destinations, broadcast and the shorthands; fixed, lowest priority -
  * the first matching APIC -, NMI, SMI, INIT and startup), I/O APIC
- * messages (uam_apic_bus_deliver as the I/O APIC's target) and MSI writes
- * (uam_apic_bus_msi as the PCI bus's MSI sink). Each local APIC drives its
+ * messages (its offer "msg", for the I/O APIC's "msg") and MSI writes (its
+ * offer "msi", of the type "pci-msi" in uam/dev/pci.h, for the PCI bus's
+ * "msi"). Each local APIC drives its
  * processor's INIT# input (its end "init") and hands startup IPIs to its port
  * "startup". Without a bus, a local APIC takes every message itself (one
  * processor).
@@ -50,6 +54,7 @@
 
 #include "uam/device.h"
 #include "uam/machine.h"
+#include "uam/port.h"
 #include "uam/signal.h"
 
 #define UAM_LAPIC_SIZE   0x1000u
@@ -62,23 +67,42 @@ enum uam_apic_mode {
     UAM_APIC_INIT = 5, UAM_APIC_SIPI = 6, UAM_APIC_EXTINT = 7,
 };
 
-/* An interrupt message: vector, delivery mode, level-triggered, destination. */
-typedef void (*uam_apic_msg_fn)(void *ctx, uint8_t vector, unsigned mode, bool level,
-                                uint8_t dest, bool logical);
+/* "apic-msg": an interrupt message - vector, delivery mode, level-triggered,
+ * destination; any number of senders may join one offer. */
+extern const uam_port_type uam_apic_port_msg;
+
+typedef struct uam_apic_port_msg_ops {
+    void (*deliver)(void *ctx, uint8_t vector, unsigned mode, bool level, uint8_t dest,
+                    bool logical);
+} uam_apic_port_msg_ops;
+
+typedef struct uam_apic_port_msg_ref { uam_port_ref ref; } uam_apic_port_msg_ref;
+
+static inline void uam_apic_offer_msg(uam_brick *b, const char *name,
+                                      const uam_apic_port_msg_ops *ops, void *ctx)
+{
+    uam_port_offer(b, name, &uam_apic_port_msg, ops, ctx);
+}
+static inline void uam_apic_need_msg(uam_brick *b, const char *name, uam_apic_port_msg_ref *r,
+                                     unsigned flags)
+{
+    uam_port_need(b, name, &uam_apic_port_msg, &r->ref, flags);
+}
+static inline void uam_apic_call_msg(const uam_apic_port_msg_ref *r, uint8_t vector,
+                                     unsigned mode, bool level, uint8_t dest, bool logical)
+{
+    ((const uam_apic_port_msg_ops *)r->ref.ops)->deliver(r->ref.ctx, vector, mode, level, dest,
+                                                         logical);
+}
 
 /* ---- local APIC ---- */
 /* A local APIC in m, its timer on its clock (m's unless the board sets another) at that
  * clock's rate (uam_clock_hz), counting at bus_hz; NULL with the reason logged. */
 uam_device *uam_lapic_create(uam_machine *m, const char *name, uint64_t bus_hz,
                              uint8_t apic_id);
-/* Message sink (uam_apic_msg_fn) for I/O APICs, MSI and IPIs. */
-void        uam_lapic_deliver(void *lapic, uint8_t vector, unsigned mode, bool level,
-                              uint8_t dest, bool logical);
-/* Interrupt-message write (MSI): address 0xFEExxxxx with the destination in
- * bits 12-19 and logical mode in bit 2; data holds the vector (0-7),
- * delivery mode (8-10) and trigger mode (15). Other addresses are ignored.
- * Matches uam_pci_msi_fn. */
-void        uam_lapic_msi(void *lapic, uint64_t addr, uint32_t data);
+/* An interrupt-message write (MSI, the offers "msi"): address 0xFEExxxxx with the
+ * destination in bits 12-19 and logical mode in bit 2; data holds the vector (0-7),
+ * delivery mode (8-10) and trigger mode (15). Other addresses are ignored. */
 /* IA32_APIC_BASE changed: the board moves/enables the register page; this
  * tells the APIC whether it is globally enabled. */
 void        uam_lapic_set_enabled(uam_device *dev, bool enabled);
@@ -108,11 +132,6 @@ typedef struct uam_apic_bus uam_apic_bus;
 uam_apic_bus *uam_apic_bus_create(uam_machine *m, const char *name);
 uam_device   *uam_apic_bus_device(uam_apic_bus *bus);
 uam_status    uam_apic_bus_add(uam_apic_bus *bus, uam_device *lapic);
-/* uam_apic_msg_fn: an I/O APIC's (or chipset's) interrupt message. */
-void          uam_apic_bus_deliver(void *bus, uint8_t vector, unsigned mode, bool level,
-                                   uint8_t dest, bool logical);
-/* uam_pci_msi_fn: an MSI write (address 0xFEExxxxx). */
-void          uam_apic_bus_msi(void *bus, uint64_t addr, uint32_t data);
 
 /*
  * The local APIC register page as every processor sees it at one address, a device of m:
@@ -126,6 +145,5 @@ uam_device   *uam_lapic_window_create(uam_machine *m, const char *name,
 /* ---- I/O APIC ---- */
 /* An I/O APIC in m (NULL with the reason logged). */
 uam_device *uam_ioapic_create(uam_machine *m, const char *name, uint8_t id);
-void        uam_ioapic_set_target(uam_device *dev, uam_apic_msg_fn fn, void *ctx);
 
 #endif /* UAM_DEV_APIC_H */
