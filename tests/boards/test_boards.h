@@ -8,6 +8,7 @@
 
 extern const uam_board test_board_x86_64;   /* "x86_64-test" */
 extern const uam_board test_board_rv32;     /* "rv32-test" */
+extern const uam_board test_board_rv32_mips;   /* "rv32-mips-test" */
 
 /* heap_hooks.c: with -o heap=BASE+SIZE, a guarded heap behind the firmware's allocation
  * functions (-o malloc=ADDR, free=ADDR, realloc=ADDR), on a RISC-V board. */

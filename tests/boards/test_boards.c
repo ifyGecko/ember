@@ -29,6 +29,16 @@
  * --nic netN=SPEC) puts a virtio-net device at 0x10001000 + 0x1000 * N, IRQ to
  * PLIC source 1 + N; -o netN.mac=XX:XX:XX:XX:XX:XX (default 02:75:61:6d:01:0N).
  *
+ * "rv32-mips-test": two harts of unlike ISAs in one machine, sharing its RAM: hart0 an
+ * RV32, hart1 a big-endian MIPS32 whose architectural id is 0 too (each ISA numbers its
+ * cores from 0). Each starts at its own image's entry: the RV32 one is the runner's (the
+ * image on the command line), the MIPS32 one --image mips=PATH, placed at every reset.
+ * Physical map (the MIPS hart reaches it through kseg0 and kseg1):
+ *   0x00000000  RAM, 1 MiB
+ *   0x00100000  test finisher
+ *   0x10000000  NS16550A UART (the console)
+ * The firmware is tests/mixed.
+ *
  * Like the reference boards, these place and record: the caller seals the world, which
  * maps the devices, connects the lines and resets the machine (uam/world.h). A device's
  * region takes the device's name.
@@ -48,8 +58,12 @@
 #include "uam/dev/pc_misc.h"
 #include "uam/dev/pci.h"
 #include "uam/dev/plic.h"
+#include "uam/dev/test_finisher.h"
+#include "uam/dev/uart16550.h"
 #include "uam/dev/vga.h"
 #include "uam/dev/virtio_net.h"
+#include "uam/isa/mips32.h"
+#include "uam/isa/riscv.h"
 #include "uam/isa/x86.h"
 #include "uam/loader.h"
 #include "uam/machine.h"
@@ -481,4 +495,53 @@ const uam_board test_board_rv32 = {
                    "(--link msg0=...) and, with -o heap=BASE+SIZE, a guarded "
                    "heap behind -o malloc=ADDR, free=ADDR, realloc=ADDR (tests only)",
     .build = rv32_test_build,
+};
+
+/* ---- rv32-mips-test ---------------------------------------------------------- */
+
+#define MIXED_RAM_SIZE   (UINT64_C(1) << 20)
+#define MIXED_TEST_BASE  UINT64_C(0x00100000)
+#define MIXED_UART_BASE  UINT64_C(0x10000000)
+#define MIXED_RV_ENTRY   UINT64_C(0x00010000)
+
+static uam_status rv32_mips_test_build(uam_world *w, const uam_board_config *cfg)
+{
+    const char *mips_image = uam_board_config_image(cfg, "mips");
+    if (!mips_image) {
+        uam_log(UAM_LOG_ERROR, "rv32-mips-test", "the MIPS hart's image: --image mips=PATH");
+        return UAM_ERR_INVALID;
+    }
+    uam_machine *m = uam_machine_new(w, "main");
+    uam_hart *rv = m ? uam_machine_add_hart(m, "hart0", &uam_isa_rv32) : NULL;
+    uam_hart *mips = rv ? uam_machine_add_hart(m, "hart1", &uam_isa_mips32be) : NULL;
+    if (!mips)
+        return UAM_ERR_INVALID;
+    uam_machine_set_board_name(m, "rv32-mips-test");
+    uam_machine_set_reset_pc(m, MIXED_RV_ENTRY);   /* the RV32 image's entry, as linked */
+    uam_hart_set_arch_id(mips, 0);
+    uam_space *space = uam_machine_space(m);
+    uam_status st = uam_space_map_ram(space, "ram", 0, cfg->ram_size ? cfg->ram_size
+                                                                       : MIXED_RAM_SIZE);
+    uam_device *test = uam_test_finisher_create(m, "test");
+    uam_device *uart = uam_uart16550_create(m, "uart0", cfg->console);
+    if (st != UAM_OK || (st = made(test)) != UAM_OK || (st = made(uart)) != UAM_OK
+        || (st = uam_space_map_device(space, test, MIXED_TEST_BASE, UAM_TEST_FINISHER_SIZE,
+                                      NULL)) != UAM_OK
+        || (st = uam_port_join(uam_port_of(&test->brick, "finish"),
+                               uam_port_of(uam_machine_stops(m), "status"))) != UAM_OK
+        || (st = uam_space_map_device(space, uart, MIXED_UART_BASE, UAM_UART16550_SIZE,
+                                      NULL)) != UAM_OK)
+        return st;
+    uam_image_info info;
+    if ((st = uam_machine_add_image(m, mips, mips_image, 0, &info)) != UAM_OK)
+        return st;
+    uam_hart_set_reset_pc(mips, info.entry);
+    return UAM_OK;
+}
+
+const uam_board test_board_rv32_mips = {
+    .name = "rv32-mips-test",
+    .description = "an RV32 hart and a big-endian MIPS32 hart sharing RAM, each from its own "
+                   "image (the RV32 one the runner's, --image mips=PATH; tests only)",
+    .build = rv32_mips_test_build,
 };

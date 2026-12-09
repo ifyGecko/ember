@@ -11,5 +11,6 @@ int main(int argc, char **argv)
     uam_boards_register_stock();
     uam_board_register(&test_board_x86_64);
     uam_board_register(&test_board_rv32);
+    uam_board_register(&test_board_rv32_mips);
     return uam_run_main(argc, argv);
 }

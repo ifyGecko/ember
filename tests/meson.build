@@ -7,13 +7,15 @@
 #   mips arm x86 ppc avr avr32 pic mcs51 pic32 6502 z80 xtensa
 #                 each ISA's firmware self-test on its reference board, every model,
 #                 interpreter and JIT
+#   mixed         an RV32 and a big-endian MIPS32 hart in one machine (tests/mixed),
+#                 interpreter, JIT and split by a snapshot
 #   example       the out-of-tree example board (examples/external-board)
 #   snapshot      runs split by --save-snapshot / --load-snapshot equal the uninterrupted run
 #   cov           block coverage maps: the same from every backend
 #   fuzz          the fuzz harness on planted-bug firmware, the memory oracles
 #   fuzz-lists    site lists, boundary files, the coverage region, the fuzz brain, the
 #                 network frontend, a parallel campaign
-#   gdb           the gdb stub over the remote protocol
+#   gdb           the gdb stub over the remote protocol; a stub per ISA on a machine of two
 #   monitor       the monitor (--monitor, uam-mon, Ctrl-A m) on a few bytes of x86 code
 #   runner        uam-run's debugging options, traces and --on rules
 #   link          links between emulations: a hub and two or three uam-test-run processes
@@ -65,6 +67,7 @@ subdir('firmware-mcs51')
 subdir('firmware-6502')
 subdir('firmware-z80')
 subdir('firmware-xtensa')
+subdir('mixed')
 # alias_target needs at least one target: with no guest toolchain at all, `firmware` builds nothing.
 if firmware_all.length() > 0
   alias_target('firmware', firmware_all)
@@ -660,6 +663,21 @@ if have_example
   test('ext-mips-monitor', sh, args: [files(example / 'tests/monitor.sh'), ext_run, 'ext-mips'],
     suite: 'example', kwargs: std)
   snapshots += [['example-ext-mips', ext_run, 'ext-mips', fw_mips['selftest-be'], ['4000']]]
+endif
+
+# Two harts of unlike ISAs in one machine (rv32-mips-test, tests/mixed): the run on each
+# backend, split by a snapshot (kept out of the snapshot table: that table is the identity
+# gate's), and a gdb stub per ISA.
+if have_rv and have_mips
+  mixed = ['-b', 'rv32-mips-test', '--image', 'mips=' + fw_mixed['mips'].full_path()]
+  runs += [['mixed', 'rv32-mips', uam_test_run, mixed, fw_mixed['rv'], both]]
+  test('rv32-mips-snapshot', sh,
+    args: [snapshot_check, uam_test_run, 'rv32-mips-test', fw_mixed['rv'], '1', '5000', '20000',
+           '30000', '--', '--image', 'mips=' + fw_mixed['mips'].full_path(), '--quantum', '97'],
+    depends: fw_mixed['mips'], suite: 'mixed', kwargs: std)
+  test('rv32-mips-gdb', python,
+    args: [files('gdb/mixed-gdb-check.py'), uam_test_run, fw_mixed['rv'], fw_mixed['mips']],
+    suite: 'gdb', kwargs: std)
 endif
 
 # ---------------------------------------------------------------------------------------
