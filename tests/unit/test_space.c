@@ -5,7 +5,10 @@
  * of its own with its own RAM at one address, running different programs; and a store
  * shared by two spaces, where a value one hart writes is read by the other and code one
  * hart overwrites through its space is translated again for the hart running it through
- * the other, on the interpreter and on the JIT.
+ * the other, on the interpreter and on the JIT; a snapshot of a machine of two spaces
+ * through a file, which keeps the shared store once and is refused by a machine whose
+ * second space or one of its regions is named otherwise, or whose region has a store of
+ * its own where the snapshot's shares one.
  */
 #include <stdio.h>
 #include <stdlib.h>
@@ -14,6 +17,7 @@
 
 #include "test_machine.h"
 #include "uam/isa/riscv.h"
+#include "uam/snapshot.h"
 
 static int n_checks, n_failed;
 
@@ -265,12 +269,140 @@ static void two_spaces(mode md)
     uam_world_free(w);
 }
 
+/* ---- snapshots ------------------------------------------------------------------------ */
+
+/* Where a test's files go: $TMPDIR, else /tmp. */
+static const char *scratch_dir(void)
+{
+    const char *t = getenv("TMPDIR");
+    return t && *t ? t : "/tmp";
+}
+
+/* A machine of two harts in two spaces, "bus" and `bname`, each with RAM "ram" (b's
+ * named `rname`) and the store "shared" seen from both (b's a store of its own when
+ * `own`), each hart in a loop writing its own RAM and the shared store. */
+static uam_machine *build2(const char *bname, const char *rname, bool own)
+{
+    uam_world *w = uam_world_new();
+    uam_machine *m = uam_machine_new(w, "main");
+    uam_machine_set_board_name(m, "space-test");
+    uam_machine_add_harts(m, &uam_isa_rv32, 2);
+    uam_space *a = uam_machine_space(m), *b = uam_space_new(m, bname);
+    uam_hart_set_space(uam_machine_hart(m, 1), b);
+    uam_space_map_ram(a, "ram", PROG, 0x2000);
+    uam_space_map_ram(b, rname, PROG, 0x2000);
+    uam_space_map_ram(a, "shared", SH_A, 0x1000);
+    if (own)
+        uam_space_map_ram(b, "shared", SH_B, 0x1000);
+    else
+        uam_space_map_shared(b, "shared", SH_B, 0x1000, a, "shared", NULL);
+    /* lui s0, SH ; lui s1, PROG + 1 page ; loop: addi t0, t0, 1 ; sw t0, 0(s1) ;
+     * sw t0, off(s0) ; jal loop */
+    const uint32_t p0[] = { LUI(S0, SH_A >> 12), LUI(S1, (PROG + OUT) >> 12), ADDI(T0, T0, 1),
+                            SW(T0, 0, S1), SW(T0, 0x10, S0), JAL(RZ, -12) };
+    const uint32_t p1[] = { LUI(S0, SH_B >> 12), LUI(S1, (PROG + OUT) >> 12), ADDI(T0, T0, 3),
+                            SW(T0, 0, S1), SW(T0, 0x20, S0), JAL(RZ, -12) };
+    put(a, PROG, p0, 6);
+    put(b, PROG, p1, 6);
+    uam_machine_set_reset_pc(m, PROG);
+    if (uam_world_seal(w) != UAM_OK) {
+        uam_world_free(w);
+        return NULL;
+    }
+    /* Under the JIT the stores take the inline path: what a restore undoes is what the
+     * dirty tracking of each space saw. */
+    uam_hart_enable_jit(uam_machine_hart(m, 0));
+    uam_hart_enable_jit(uam_machine_hart(m, 1));
+    return m;
+}
+
+static void test_snapshot(void)
+{
+    char path[512];
+    snprintf(path, sizeof(path), "%s/uam-test-space-%d.snap", scratch_dir(), (int)getpid());
+    uam_machine *m = build2("b", "ram", false);
+    CHECK(m, "snapshot: the machine of two spaces seals");
+    if (!m)
+        return;
+    uam_space *a = uam_machine_space(m), *b = uam_machine_space_at(m, 1);
+    uam_machine_run(m, 5000);
+    const uint32_t a_out = peek32(a, PROG + OUT), b_out = peek32(b, PROG + OUT);
+    const uint32_t sh0 = peek32(a, SH_A + 0x10), sh1 = peek32(b, SH_B + 0x20);
+    CHECK(a_out && b_out && sh0 && sh1, "snapshot: both harts ran");
+    uam_snapshot *taken = NULL;
+    CHECK(uam_snapshot_take(m, &taken) == UAM_OK, "snapshot: taken");
+    uam_snapshot_info in = { 0 };
+    if (taken)
+        uam_snapshot_get_info(taken, &in);
+    CHECK(in.mem_bytes == 0x2000 + 0x2000 + 0x1000, "snapshot: the shared store counted once "
+          "(%llu bytes)", (unsigned long long)in.mem_bytes);
+    CHECK(taken && uam_snapshot_save(taken, path) == UAM_OK, "snapshot: saved");
+
+    uam_machine_run(m, 5000);
+    CHECK(peek32(b, PROG + OUT) != b_out && peek32(a, SH_A + 0x20) != sh1, "snapshot: moved on");
+    uam_snapshot *loaded = NULL;
+    CHECK(uam_snapshot_load(path, &loaded) == UAM_OK, "snapshot: loaded");
+    CHECK(loaded && taken && uam_snapshot_digest(loaded) == uam_snapshot_digest(taken),
+          "snapshot: the file holds what was taken");
+    CHECK(loaded && uam_snapshot_restore(m, loaded) == UAM_OK, "snapshot: restored");
+    CHECK(peek32(a, PROG + OUT) == a_out && peek32(b, PROG + OUT) == b_out,
+          "snapshot: each space's own RAM back");
+    CHECK(peek32(a, SH_A + 0x10) == sh0 && peek32(b, SH_B + 0x20) == sh1
+          && peek32(a, SH_A + 0x20) == sh1, "snapshot: the shared store back, seen from both");
+    for (int k = 0; k < 2; k++) {   /* again: only what was written since is put back */
+        uam_machine_run(m, 5000);
+        CHECK(peek32(b, PROG + OUT) != b_out && peek32(b, SH_B + 0x10) != sh0,
+              "snapshot: runs on after the restore");
+        CHECK(loaded && uam_snapshot_restore(m, loaded) == UAM_OK, "snapshot: restored again");
+        CHECK(peek32(a, PROG + OUT) == a_out && peek32(b, PROG + OUT) == b_out
+              && peek32(a, SH_A + 0x10) == sh0 && peek32(a, SH_A + 0x20) == sh1,
+              "snapshot: every space back again");
+    }
+    uam_snapshot_forget(m, taken);
+    uam_snapshot_free(taken);
+    tm_free(m);
+
+    /* Machines that differ. */
+    struct { const char *bname, *rname; bool own; const char *want; } other[] = {
+        { "c", "ram", false, "\"c\"" },
+        { "b", "ram1", false, "'b/ram' at 0x80000000 (0x2000 bytes), machine 'b/ram1'" },
+        { "b", "ram", true, "(b/shared) differs: in the snapshot it shares the store of "
+                            "bus/shared, in the machine it has a store of its own" },
+    };
+    for (size_t i = 0; i < sizeof(other) / sizeof(other[0]); i++) {
+        log_capture();
+        uam_machine *o = build2(other[i].bname, other[i].rname, other[i].own);
+        uam_status st = o && loaded ? uam_snapshot_restore(o, loaded) : UAM_ERR_INVALID;
+        const char *log = log_release();
+        CHECK(o && st == UAM_ERR_INVALID && strstr(uam_snapshot_error(), other[i].want),
+              "snapshot: refused by machine %zu: \"%s\" (log: %s)", i, uam_snapshot_error(), log);
+        tm_free(o);
+    }
+    uam_snapshot_free(loaded);
+
+    /* A file of format version 2 is refused, as one of version 1 is. */
+    FILE *f = fopen(path, "r+b");
+    if (f) {
+        fseek(f, 8, SEEK_SET);
+        fputc(2, f);
+        fclose(f);
+    }
+    log_capture();
+    uam_snapshot *v2 = NULL;
+    uam_status st = uam_snapshot_load(path, &v2);
+    log_release();
+    CHECK(f && st == UAM_ERR_INVALID && !v2 && strstr(uam_snapshot_error(), "format version 2"),
+          "snapshot: version 2 refused: %s", uam_snapshot_error());
+    remove(path);
+}
+
 int main(void)
 {
     test_place();
     test_other_machine();
     two_spaces(INTERP);
     two_spaces(JIT);
+    test_snapshot();
     printf("test_space: %d checks, %d failed\n", n_checks, n_failed);
     return n_failed ? 1 : 0;
 }

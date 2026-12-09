@@ -3,7 +3,9 @@
  *
  * A snapshot holds everything that decides what the machine does next:
  *
- *   - every RAM, ROM and ROMD backing store (and each ROMD region's mode),
+ *   - every RAM, ROM and ROMD backing store of every address space of the
+ *     machine (and each ROMD region's mode); a store two regions map
+ *     (uam_space_map_shared) once,
  *   - every hart (pc, registers, instruction count, WAIT, privilege,
  *     reservation) and the ISA module's private state (isa->save); with
  *     several processors (uam_machine_add_harts), also where their
@@ -51,11 +53,13 @@
  * turns it off again (the one-shot helpers below do so themselves).
  *
  * A snapshot is of one sealed machine and carries its brick list: every hart,
- * the address space, the clock and every device, in the order placed, each by
+ * the address spaces, the clock and every device, in the order placed, each by
  * kind, type and name (a hart's type is its ISA). It is only restored into a
  * machine built the same way; before changing anything, restore checks the
  * board name, the whole brick list (the first difference is refused, naming
- * the brick on both sides), the backed regions (name, base, size, kind), the
+ * the brick on both sides), the backed regions (each by its space and name,
+ * then base, size, kind and which earlier region's store it shares, if any;
+ * a difference names the region on both sides), the
  * register file size, and that the device and extra-state records match one
  * to one. Devices are matched by name, in the order placed.
  *
@@ -84,7 +88,7 @@ typedef struct uam_snapshot_info {
     uint32_t    nbricks;      /* its brick list: uam_snapshot_brick_at(s, 0 .. nbricks-1) */
     uint64_t    pc, icount;   /* processor 0 at the snapshot */
     uint64_t    now;          /* virtual time */
-    uint64_t    mem_bytes;    /* backed memory covered (RAM, ROM, ROMD) */
+    uint64_t    mem_bytes;    /* backed memory covered (RAM, ROM, ROMD; a shared store once) */
     uint64_t    mem_pages;    /* pages stored (all-zero pages are not) */
     size_t      state_bytes;  /* size of the hart, device and extra state */
 } uam_snapshot_info;
@@ -128,7 +132,10 @@ bool       uam_snapshot_brick_at(const uam_snapshot *s, uint32_t i, uam_snapshot
  * for want of memory. */
 const char *uam_snapshot_error(void);
 /* One number for everything a snapshot holds of the guest: the component state, and every
- * region's name, place, kind and non-zero pages. Not the board's or the ISA's name, nor
+ * region's name, place, kind and non-zero pages (a region that shares a store, which
+ * earlier region it shares; the space's name where the regions are of more than one
+ * space, so that a machine of one space has the number it had). Not the board's or the
+ * ISA's name, nor
  * anything of the file format: two machines in the same guest-visible state give the
  * same digest, on any host. For comparing runs (tools/identity.sh); not a checksum of a
  * file and not cryptographic. */

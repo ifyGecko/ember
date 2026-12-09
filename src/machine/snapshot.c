@@ -7,7 +7,11 @@
  *     a multiprocessor machine adds "cpu/<n>", "isa/<n>" and "exec/<n>" for
  *     processor n >= 1 and "smp" (where the interleaving stands);
  *   - memory: a copy of each RAM/ROM/ROMD backing store, held in an anonymous
- *     mapping so that all-zero pages, which are never copied, cost nothing.
+ *     mapping so that all-zero pages, which are never copied, cost nothing. The regions
+ *     are those of every address space of the machine, in the order the spaces were
+ *     placed and then of each space's map. A store mapped in more than one region
+ *     (uam_space_map_shared) is copied once, with the first region over it; a later
+ *     region over it records which region it shares.
  *
  * The snapshot also carries the machine's brick list as sealing made it (each brick's
  * kind, type and name, in the order placed), copied when it is taken, so that it can be
@@ -15,18 +19,20 @@
  * first brick that differs. A hart's type is its ISA's name; a device whose ops name no
  * type is written with the empty string (shown as "?").
  *
- * File layout, format version 2 (all integers little-endian; str = u16 length + bytes,
+ * File layout, format version 3 (all integers little-endian; str = u16 length + bytes,
  * no NUL inside):
- *     "UAMSNAP\0", u32 version (2), u32 flags (0)
+ *     "UAMSNAP\0", u32 version (3), u32 flags (0)
  *     str board, str machine
  *     u32 brick count, then per brick, in the order placed: u8 kind (uam_kind), str type,
  *         str name
  *     u64 pc, u64 icount, u64 now            (processor 0, virtual time)
  *     u64 state length, state stream
- *     u32 region count, then per region:
- *         str name, u64 base, u64 size, u8 kind, u8 rom_mode, u64 page count,
- *         page count x (u64 page index, page bytes; the last page of a region
- *         may be short)
+ *     u32 region count, then per region, in the order above:
+ *         str name, str space, u64 base, u64 size, u8 kind, u8 rom_mode, u8 shares,
+ *         then, if shares is 0: u64 page count, page count x (u64 page index, page
+ *         bytes; the last page of a region may be short);
+ *         if shares is 1: str space, str name of the earlier region whose store it
+ *         maps (one that shares none, of its size and kind)
  *     u64 checksum of every byte before it, and nothing after it
  *
  * Loading bounds every count and length by the bytes the file has left before it
@@ -46,14 +52,17 @@
 #include "uam/uninit.h"
 
 #define SNAP_MAGIC   "UAMSNAP"   /* 8 bytes with the NUL */
-#define SNAP_VERSION 2u
+#define SNAP_VERSION 3u
 
 typedef struct snap_region {
     char     *name;
+    char     *space;       /* the name of its address space */
     uint64_t  base, size;
     uint8_t   kind;
     bool      rom_mode;
-    uint8_t  *data;        /* size bytes, anonymous mapping; absent pages read as zero */
+    int32_t   shares;      /* the earlier region whose store it maps, or -1: its own */
+    uint8_t  *data;        /* size bytes, anonymous mapping; absent pages read as zero
+                            * (NULL when it shares) */
     uint64_t *present;     /* pages that were copied (non-zero when taken) */
     uint64_t  n_present;
 } snap_region;
@@ -114,21 +123,54 @@ static bool has_backing(const uam_region *r)
     return r->kind == UAM_REGION_RAM || r->kind == UAM_REGION_ROM || r->kind == UAM_REGION_ROMD;
 }
 
-/* The i-th backed region of the bus, in map order, or NULL. */
-static uam_region *backed_region(uam_bus *bus, uint32_t i)
-{
-    for (uint32_t k = 0; k < bus->n_regions; k++)
-        if (has_backing(bus->regions[k]) && i-- == 0)
-            return bus->regions[k];
-    return NULL;
-}
+/* The machine's backed regions as a snapshot holds them: every space's, in the order the
+ * spaces were placed, each in map order; for each, its space's bus and the index of the
+ * earlier region over the same store (-1: none). */
+typedef struct mem_region {
+    uam_region *r;
+    uam_bus    *bus;
+    uam_space  *space;
+    int32_t     shares;
+} mem_region;
 
-static uint32_t n_backed_regions(const uam_bus *bus)
+typedef struct mem_list {
+    mem_region *e;
+    uint32_t    n;
+} mem_list;
+
+static bool mem_list_build(uam_machine *m, mem_list *l)
 {
     uint32_t n = 0;
-    for (uint32_t k = 0; k < bus->n_regions; k++)
-        n += has_backing(bus->regions[k]);
-    return n;
+    for (unsigned i = 0; i < uam_machine_nspaces(m); i++) {
+        const uam_bus *bus = uam_space_bus(uam_machine_space_at(m, i));
+        for (uint32_t k = 0; k < bus->n_regions; k++)
+            n += has_backing(bus->regions[k]);
+    }
+    l->n = 0;
+    l->e = calloc(n ? n : 1, sizeof(*l->e));
+    if (!l->e)
+        return false;
+    for (unsigned i = 0; i < uam_machine_nspaces(m); i++) {
+        uam_space *sp = uam_machine_space_at(m, i);
+        uam_bus *bus = uam_space_bus(sp);
+        for (uint32_t k = 0; k < bus->n_regions; k++) {
+            uam_region *r = bus->regions[k];
+            if (!has_backing(r))
+                continue;
+            int32_t sh = -1;
+            for (uint32_t j = 0; j < l->n && sh < 0; j++)
+                if (l->e[j].r->store == r->store)
+                    sh = (int32_t)j;
+            l->e[l->n++] = (mem_region){ .r = r, .bus = bus, .space = sp, .shares = sh };
+        }
+    }
+    return true;
+}
+
+/* The name of a space, as a snapshot's region records it. */
+static const char *space_name(const uam_space *sp)
+{
+    return str_or_empty(sp->brick.name);
 }
 
 static bool page_is_zero(const uint8_t *p, size_t n)
@@ -152,6 +194,7 @@ static void free_regions(snap_region *rs, uint32_t n)
 {
     for (uint32_t i = 0; rs && i < n; i++) {
         free(rs[i].name);
+        free(rs[i].space);
         if (rs[i].data)
             munmap(rs[i].data, rs[i].size);
         free(rs[i].present);
@@ -175,17 +218,23 @@ void uam_snapshot_free(uam_snapshot *s)
     free(s);
 }
 
-static uam_status region_alloc(snap_region *sr, const char *name, uint64_t base, uint64_t size)
+/* A region of the snapshot: its own copy of the store, or (shares >= 0) none. */
+static uam_status region_alloc(snap_region *sr, const char *name, const char *space,
+                               uint64_t base, uint64_t size, int32_t shares)
 {
     sr->name = strdup(name);
+    sr->space = strdup(space);
     sr->base = base;
     sr->size = size;
+    sr->shares = shares;
+    if (shares >= 0)
+        return sr->name && sr->space ? UAM_OK : UAM_ERR_NOMEM;
     sr->present = calloc((region_pages(size) + 63) / 64, sizeof(uint64_t));
     void *p = size ? mmap(NULL, size, PROT_READ | PROT_WRITE,
                           MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE, -1, 0)
                    : MAP_FAILED;
     sr->data = p == MAP_FAILED ? NULL : p;
-    return sr->name && sr->present && sr->data ? UAM_OK : UAM_ERR_NOMEM;
+    return sr->name && sr->space && sr->present && sr->data ? UAM_OK : UAM_ERR_NOMEM;
 }
 
 void uam_snapshot_get_info(const uam_snapshot *s, uam_snapshot_info *info)
@@ -199,6 +248,8 @@ void uam_snapshot_get_info(const uam_snapshot *s, uam_snapshot_info *info)
     info->now = s->now;
     info->state_bytes = s->state_len;
     for (uint32_t i = 0; i < s->n_regions; i++) {
+        if (s->regions[i].shares >= 0)
+            continue;   /* counted with the region whose store it is */
         info->mem_bytes += s->regions[i].size;
         info->mem_pages += s->regions[i].n_present;
     }
@@ -504,14 +555,17 @@ void uam_snapshot_forget(uam_machine *m, const uam_snapshot *s)
         return;
     m->snap_base = 0;
     if (!uam_machine_uninit_enabled(m))
-        uam_bus_dirty_stop(&m->bus);
+        for (unsigned i = 0; i < uam_machine_nspaces(m); i++)
+            uam_bus_dirty_stop(uam_space_bus(uam_machine_space_at(m, i)));
 }
 
 /* Make s the machine's baseline: memory now equals it, track writes from here. */
 static void set_baseline(uam_machine *m, const uam_snapshot *s)
 {
-    uam_bus_dirty_reset(&m->bus);   /* bus->write_gen moves: cached write access to the
-                                     * now-clean pages goes before the next block runs */
+    /* Every space: bus->write_gen moves, so cached write access to the now-clean pages
+     * goes before the next block runs. */
+    for (unsigned i = 0; i < uam_machine_nspaces(m); i++)
+        uam_bus_dirty_reset(uam_space_bus(uam_machine_space_at(m, i)));
     for (uint32_t i = 0; i < m->nharts; i++) {
         uam_machine_exec(m, i)->base_xgen = uam_machine_cpu(m, i)->xlate_gen;
         uam_machine_exec(m, i)->base_xpages = uam_machine_cpu(m, i)->xlate_pages;
@@ -565,22 +619,32 @@ uam_status uam_snapshot_take(uam_machine *m, uam_snapshot **out)
     s->pc = first->pc;
     s->icount = first->icount;
     s->now = uam_sched_now(&m->sched);
-    s->n_regions = n_backed_regions(&m->bus);
+    mem_list ml = { 0 };
+    if (!mem_list_build(m, &ml)) {
+        uam_snapshot_free(s);
+        return UAM_ERR_NOMEM;
+    }
+    s->n_regions = ml.n;
     s->regions = calloc(s->n_regions ? s->n_regions : 1, sizeof(*s->regions));
     if (!s->state || !s->board || !s->machine || !s->regions || !copy_list(m, s)) {
+        free(ml.e);
         uam_snapshot_free(s);
         return UAM_ERR_NOMEM;
     }
 
     for (uint32_t i = 0; i < s->n_regions; i++) {
-        const uam_region *r = backed_region(&m->bus, i);
+        const uam_region *r = ml.e[i].r;
         snap_region *sr = &s->regions[i];
-        if (region_alloc(sr, str_or_empty(r->name), r->base, r->size) != UAM_OK) {
+        if (region_alloc(sr, str_or_empty(r->name), space_name(ml.e[i].space), r->base, r->size,
+                         ml.e[i].shares) != UAM_OK) {
+            free(ml.e);
             uam_snapshot_free(s);
             return UAM_ERR_NOMEM;
         }
         sr->kind = (uint8_t)r->kind;
         sr->rom_mode = r->rom_mode;
+        if (sr->shares >= 0)
+            continue;   /* its store is the earlier region's copy */
         for (uint64_t p = 0, np = region_pages(r->size); p < np; p++) {
             uint64_t off = p << UAM_PAGE_SHIFT;
             size_t n = (size_t)(r->size - off < UAM_PAGE_SIZE ? r->size - off : UAM_PAGE_SIZE);
@@ -591,6 +655,7 @@ uam_status uam_snapshot_take(uam_machine *m, uam_snapshot **out)
             sr->n_present++;
         }
     }
+    free(ml.e);
 
     s->id = id;
     set_baseline(m, s);
@@ -677,23 +742,46 @@ static bool compatible(uam_machine *m, const uam_snapshot *s, dev_table *devs)
         snap_err("ISA %s does not support snapshots", isa->name);
         return false;
     }
-    if (s->n_regions != n_backed_regions(&m->bus)) {
+    mem_list ml;
+    if (!mem_list_build(m, &ml)) {
+        snap_err("out of memory");
+        return false;
+    }
+    if (s->n_regions != ml.n) {
         snap_err("snapshot has %u memory regions, the machine %u",
-                (unsigned)s->n_regions, (unsigned)n_backed_regions(&m->bus));
+                (unsigned)s->n_regions, (unsigned)ml.n);
+        free(ml.e);
         return false;
     }
     for (uint32_t i = 0; i < s->n_regions; i++) {
-        const uam_region *r = backed_region(&m->bus, i);
+        const uam_region *r = ml.e[i].r;
         const snap_region *sr = &s->regions[i];
-        if (strcmp(sr->name, str_or_empty(r->name)) || sr->base != r->base || sr->size != r->size
-            || sr->kind != (uint8_t)r->kind) {
-            snap_err("memory region %u differs: snapshot '%s' at 0x%llx "
-                    "(0x%llx bytes), machine '%s' at 0x%llx (0x%llx bytes)", (unsigned)i, sr->name,
-                    (unsigned long long)sr->base, (unsigned long long)sr->size,
-                    str_or_empty(r->name), (unsigned long long)r->base, (unsigned long long)r->size);
+        const char *sp = space_name(ml.e[i].space);
+        if (strcmp(sr->name, str_or_empty(r->name)) || strcmp(sr->space, sp)
+            || sr->base != r->base || sr->size != r->size || sr->kind != (uint8_t)r->kind) {
+            snap_err("memory region %u differs: snapshot '%s/%s' at 0x%llx "
+                    "(0x%llx bytes), machine '%s/%s' at 0x%llx (0x%llx bytes)", (unsigned)i,
+                    sr->space, sr->name, (unsigned long long)sr->base,
+                    (unsigned long long)sr->size, sp, str_or_empty(r->name),
+                    (unsigned long long)r->base, (unsigned long long)r->size);
+            free(ml.e);
+            return false;
+        }
+        if (sr->shares != ml.e[i].shares) {
+            const snap_region *a = sr->shares >= 0 ? &s->regions[sr->shares] : NULL;
+            const mem_region *b = ml.e[i].shares >= 0 ? &ml.e[ml.e[i].shares] : NULL;
+            snap_err("memory region %u (%s/%s) differs: in the snapshot it %s%s%s%s, in the "
+                     "machine it %s%s%s%s", (unsigned)i, sp, str_or_empty(r->name),
+                     a ? "shares the store of " : "has a store of its own", a ? a->space : "",
+                     a ? "/" : "", a ? a->name : "",
+                     b ? "shares the store of " : "has a store of its own",
+                     b ? space_name(b->space) : "", b ? "/" : "",
+                     b ? str_or_empty(b->r->name) : "");
+            free(ml.e);
             return false;
         }
     }
+    free(ml.e);
 
     /* Records and components must match one to one. */
     uam_state_reader *rd = uam_state_reader_new(s->state, s->state_len, NULL);
@@ -804,49 +892,67 @@ static bool restore_components(uam_machine *m, const uam_snapshot *s, dev_table 
 
 #define RESTORE_LINE 64   /* the bus tracks code in lines of this size */
 
-/* Bring backed memory to the snapshot's contents. Pages and lines that already
- * match are left alone (their translated code stays valid). */
+/* Bring region r of bus to the snapshot's copy sr. Pages and lines that already match
+ * are left alone (their translated code stays valid). */
+static void restore_region(uam_bus *bus, uam_region *r, const snap_region *sr, bool incremental)
+{
+    for (uint64_t p = 0, np = region_pages(r->size); p < np; p++) {
+        if (incremental) {
+            /* Skip clean pages a bitmap word at a time. */
+            if (!r->dirty[p >> 6]) {
+                p |= 63;
+                continue;
+            }
+            if (!uam_region_page_dirty(r, p))
+                continue;
+        }
+        uint64_t off = p << UAM_PAGE_SHIFT;
+        size_t n = (size_t)(r->size - off < UAM_PAGE_SIZE ? r->size - off : UAM_PAGE_SIZE);
+        if (!memcmp(r->host + off, sr->data + off, n))
+            continue;
+        /* Store only the runs of 64-byte lines that differ: code sharing the page with
+         * the data an iteration wrote keeps its translations. */
+        for (size_t l = 0; l < n;) {
+            size_t ln = n - l < RESTORE_LINE ? n - l : RESTORE_LINE;
+            if (!memcmp(r->host + off + l, sr->data + off + l, ln)) {
+                l += ln;
+                continue;
+            }
+            size_t end = l + ln;
+            while (end < n) {
+                size_t en = n - end < RESTORE_LINE ? n - end : RESTORE_LINE;
+                if (!memcmp(r->host + off + end, sr->data + off + end, en))
+                    break;
+                end += en;
+            }
+            uam_bus_region_store(bus, r, off + l, sr->data + off + l, end - l);
+            l = end;
+        }
+    }
+    if (r->kind == UAM_REGION_ROMD)
+        uam_bus_romd_set_mode(bus, r, sr->rom_mode);
+}
+
+/* Bring backed memory to the snapshot's contents: the machine's backed regions in the
+ * snapshot's order (mem_list_build's), which the compatibility check found to be its. */
 static void restore_memory(uam_machine *m, const uam_snapshot *s)
 {
-    const bool incremental = m->snap_base == s->id && m->bus.track_dirty;
-    for (uint32_t i = 0; i < s->n_regions; i++) {
-        uam_region *r = backed_region(&m->bus, i);
-        const snap_region *sr = &s->regions[i];
-        for (uint64_t p = 0, np = region_pages(r->size); p < np; p++) {
-            if (incremental) {
-                /* Skip clean pages a bitmap word at a time. */
-                if (!r->dirty[p >> 6]) {
-                    p |= 63;
-                    continue;
-                }
-                if (!uam_region_page_dirty(r, p))
-                    continue;
-            }
-            uint64_t off = p << UAM_PAGE_SHIFT;
-            size_t n = (size_t)(r->size - off < UAM_PAGE_SIZE ? r->size - off : UAM_PAGE_SIZE);
-            if (!memcmp(r->host + off, sr->data + off, n))
+    /* The dirty bits are to be trusted when every space tracked writes since the baseline
+     * (a store is written through each space it is mapped in). */
+    bool incremental = m->snap_base == s->id;
+    for (unsigned k = 0; k < uam_machine_nspaces(m) && incremental; k++)
+        incremental = uam_space_bus(uam_machine_space_at(m, k))->track_dirty;
+    uint32_t i = 0;
+    for (unsigned k = 0; k < uam_machine_nspaces(m); k++) {
+        uam_bus *bus = uam_space_bus(uam_machine_space_at(m, k));
+        for (uint32_t ri = 0; ri < bus->n_regions && i < s->n_regions; ri++) {
+            uam_region *r = bus->regions[ri];
+            if (!has_backing(r))
                 continue;
-            /* Store only the runs of 64-byte lines that differ: code sharing the page with
-             * the data an iteration wrote keeps its translations. */
-            for (size_t l = 0; l < n;) {
-                size_t ln = n - l < RESTORE_LINE ? n - l : RESTORE_LINE;
-                if (!memcmp(r->host + off + l, sr->data + off + l, ln)) {
-                    l += ln;
-                    continue;
-                }
-                size_t end = l + ln;
-                while (end < n) {
-                    size_t en = n - end < RESTORE_LINE ? n - end : RESTORE_LINE;
-                    if (!memcmp(r->host + off + end, sr->data + off + end, en))
-                        break;
-                    end += en;
-                }
-                uam_bus_region_store(&m->bus, r, off + l, sr->data + off + l, end - l);
-                l = end;
-            }
+            const snap_region *sr = &s->regions[i++];
+            if (sr->shares < 0)   /* else restored with the region whose store it is */
+                restore_region(bus, r, sr, incremental);
         }
-        if (r->kind == UAM_REGION_ROMD)
-            uam_bus_romd_set_mode(&m->bus, r, sr->rom_mode);
     }
 }
 
@@ -982,14 +1088,28 @@ uint64_t uam_snapshot_digest(const uam_snapshot *s)
     hash_le(&hs, s->state_len);
     hash_update(&hs, s->state, s->state_len);
     hash_le(&hs, s->n_regions);
+    /* The spaces' names count only where the regions are of more than one space: a
+     * machine of one space has the number it had before spaces were named. */
+    bool spaces = false;
+    for (uint32_t i = 1; i < s->n_regions && !spaces; i++)
+        spaces = strcmp(s->regions[i].space, s->regions[0].space) != 0;
     for (uint32_t i = 0; i < s->n_regions; i++) {
         const snap_region *sr = &s->regions[i];
         hash_le(&hs, strlen(sr->name));
         hash_update(&hs, sr->name, strlen(sr->name));
+        if (spaces) {
+            hash_le(&hs, strlen(sr->space));
+            hash_update(&hs, sr->space, strlen(sr->space));
+        }
         hash_le(&hs, sr->base);
         hash_le(&hs, sr->size);
         hash_le(&hs, sr->kind);
         hash_le(&hs, sr->rom_mode);
+        if (sr->shares >= 0) {   /* the store is counted with the region it shares */
+            hash_le(&hs, UINT64_MAX);
+            hash_le(&hs, (uint64_t)sr->shares);
+            continue;
+        }
         hash_le(&hs, sr->n_present);
         for (uint64_t p = 0, np = region_pages(sr->size); p < np; p++) {
             if (!test_bit(sr->present, p))
@@ -1078,10 +1198,17 @@ uam_status uam_snapshot_save(const uam_snapshot *s, const char *path)
     for (uint32_t i = 0; i < s->n_regions; i++) {
         const snap_region *sr = &s->regions[i];
         fput_str(&sf, sr->name);
+        fput_str(&sf, sr->space);
         fput_le(&sf, sr->base, 8);
         fput_le(&sf, sr->size, 8);
         fput_le(&sf, sr->kind, 1);
         fput_le(&sf, sr->rom_mode, 1);
+        fput_le(&sf, sr->shares >= 0, 1);
+        if (sr->shares >= 0) {
+            fput_str(&sf, s->regions[sr->shares].space);
+            fput_str(&sf, s->regions[sr->shares].name);
+            continue;
+        }
         fput_le(&sf, sr->n_present, 8);
         for (uint64_t p = 0, np = region_pages(sr->size); p < np; p++) {
             if (!test_bit(sr->present, p))
@@ -1173,7 +1300,8 @@ static char *fget_str(sfile *sf, bool *bad)
 #define SNAP_MAX_REGIONS 4096u
 /* The fewest bytes a brick, a region and a page take in the file. */
 #define SNAP_BRICK_MIN  5u              /* kind, two empty strings */
-#define SNAP_REGION_MIN 28u             /* name, base, size, kind, mode, page count */
+#define SNAP_REGION_MIN 27u             /* name, space, base, size, kind, mode, shares,
+                                         * two names or a page count */
 #define SNAP_PAGE_MIN   9u              /* index, at least one byte */
 
 uam_status uam_snapshot_load(const char *path, uam_snapshot **out)
@@ -1287,26 +1415,69 @@ uam_status uam_snapshot_load(const char *path, uam_snapshot **out)
     for (uint32_t i = 0; i < nreg; i++) {
         snap_region *sr = &s->regions[i];
         char *name = fget_str(&sf, &bad);
-        if (!name)
+        char *space = name ? fget_str(&sf, &bad) : NULL;
+        if (!space) {
+            free(name);
             goto fail_str;
+        }
         uint64_t base = fget_le(&sf, 8), size = fget_le(&sf, 8);
+        uint8_t kind = (uint8_t)fget_le(&sf, 1);
+        bool rom_mode = fget_le(&sf, 1) != 0;
+        uint64_t shares = fget_le(&sf, 1);
+        int32_t from = -1;
+        if (!sf.err && shares == 1) {
+            /* The region whose store it maps: an earlier one, with its own. */
+            char *fs = fget_str(&sf, &bad), *fn = fs ? fget_str(&sf, &bad) : NULL;
+            for (uint32_t j = 0; fn && j < i && from < 0; j++)
+                if (!strcmp(s->regions[j].space, fs) && !strcmp(s->regions[j].name, fn))
+                    from = (int32_t)j;
+            bool got = fn != NULL;
+            free(fs);
+            free(fn);
+            if (!got) {
+                free(name);
+                free(space);
+                goto fail_str;
+            }
+            if (from < 0 || s->regions[from].shares >= 0 || s->regions[from].size != size
+                || s->regions[from].kind != kind
+                || (kind != UAM_REGION_RAM && kind != UAM_REGION_ROM)) {
+                free(name);
+                free(space);
+                snprintf(why, sizeof(why), "region %u shares a store no earlier region of its "
+                         "size and kind has (corrupt file)", (unsigned)i);
+                goto fail;
+            }
+        }
         if (sf.err) {
             free(name);
+            free(space);
+            goto fail;
+        }
+        if (shares > 1) {
+            free(name);
+            free(space);
+            snprintf(why, sizeof(why), "region %u has a sharing flag of %u", (unsigned)i,
+                     (unsigned)shares);
             goto fail;
         }
         if (size == 0 || size > SNAP_MAX_REGION) {
             free(name);
+            free(space);
             snprintf(why, sizeof(why), "region %u has a size of 0x%llx", (unsigned)i,
                      (unsigned long long)size);
             goto fail;
         }
-        st = region_alloc(sr, name, base, size);
+        st = region_alloc(sr, name, space, base, size, from);
         free(name);
+        free(space);
         if (st != UAM_OK)
             goto fail;
         st = UAM_ERR_INVALID;
-        sr->kind = (uint8_t)fget_le(&sf, 1);
-        sr->rom_mode = fget_le(&sf, 1) != 0;
+        sr->kind = kind;
+        sr->rom_mode = rom_mode;
+        if (from >= 0)
+            continue;
         uint64_t npres = fget_le(&sf, 8), np = region_pages(size), last = 0;
         if (sf.err)
             goto fail;

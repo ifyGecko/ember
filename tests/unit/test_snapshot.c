@@ -858,8 +858,9 @@ static void load_refused(const char *path, const uint8_t *d, size_t len, const c
     uam_snapshot_free(s);
 }
 
-/* The file layout (version 2: board, machine, the brick list, then the rest as before),
- * and a file that is from an older ember, truncated anywhere, has an absurd count, an
+/* The file layout (version 3: board, machine, the brick list, the state, then the regions,
+ * each naming its space after its own name), and a file that is from an older ember
+ * (version 1 or 2), truncated anywhere, has an absurd count, an
  * over-long string, a NUL in a string, a wrong checksum or bytes after it, is refused
  * with one line and without reading outside what it holds (run under the address
  * sanitizer, the build-asan setup). */
@@ -887,7 +888,7 @@ static void test_file_format(void)
     };
     size_t o = 0;
     CHECK(!memcmp(d, "UAMSNAP", 8), "file: magic");
-    CHECK(le32(d + 8) == 2 && le32(d + 12) == 0, "file: version 2, flags 0");
+    CHECK(le32(d + 8) == 3 && le32(d + 12) == 0, "file: version 3, flags 0");
     o = 16;
     CHECK(le16(d + o) == 9 && !memcmp(d + o + 2, "snap-test", 9), "file: board");
     o += 2 + 9;
@@ -913,6 +914,20 @@ static void test_file_format(void)
         uam_snapshot_get_info(s, &in);
     EQ64(le32(d + o) | (uint64_t)le32(d + o + 4) << 32, in.pc, "file: pc after the list");
     uam_snapshot_free(s);
+    /* After pc, icount and now, the state; then the one region: "ram" of space "bus", at
+     * 0, RAM, a store of its own. */
+    const size_t state_len = le32(d + o + 24);
+    size_t ro = o + 32 + state_len;
+    CHECK(ro + 40 < len && le32(d + ro) == 1, "file: one region");
+    ro += 4;
+    CHECK(ro + 36 < len && le16(d + ro) == 3 && !memcmp(d + ro + 2, "ram", 3), "file: its name");
+    ro += 5;
+    CHECK(ro + 31 < len && le16(d + ro) == 3 && !memcmp(d + ro + 2, "bus", 3),
+          "file: then its space");
+    ro += 5;
+    CHECK(ro + 26 < len && le32(d + ro) == 0 && le32(d + ro + 8) == (uint32_t)RAM_SIZE
+          && d[ro + 16] == UAM_REGION_RAM && d[ro + 18] == 0,
+          "file: base, size, kind, a store of its own");
 
     uint8_t *t = malloc(len + 1);
     if (!t) {
@@ -925,8 +940,10 @@ static void test_file_format(void)
     memcpy(t, d, len);
     t[8] = 1;
     load_refused(bad, t, len, "from an older ember (format version 1", "file: version 1");
-    t[8] = 3;
-    load_refused(bad, t, len, "format version 3 is not one", "file: a later version");
+    t[8] = 2;
+    load_refused(bad, t, len, "from an older ember (format version 2", "file: version 2");
+    t[8] = 4;
+    load_refused(bad, t, len, "format version 4 is not one", "file: a later version");
 
     /* Every cut through the header and the list, and a spread of cuts through the rest. */
     for (size_t n = 0; n < list_end + 40; n++)

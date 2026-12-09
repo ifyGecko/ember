@@ -780,8 +780,12 @@ devices.
   space, the clock, the devices; `uam_snapshot_brick_at`); restore checks the board name, the
   whole list (refusing at the first brick that differs, naming it on both sides: `brick 4 is
   test,tick "extra", the machine has test,tock "extra"`), the memory map and the component
-  records before changing anything. Snapshot files (format version 2: magic, version, board,
-  machine, the brick list, then pc, icount, time, the state stream and memory) are
+  records before changing anything. Memory is the backed regions of every address space, in
+  the order the spaces were placed and then of each map; a region is checked by its space and
+  name, and a store mapped into two spaces (`uam_space_map_shared`) is saved once, with the
+  first region over it, the later one recording which region it shares. Snapshot files
+  (format version 3: magic, version, board, machine, the brick list, then pc, icount, time,
+  the state stream and memory, each region naming its space after its own name) are
   host-independent and checksummed; a file from an older ember (another version), a truncated
   one, or one whose counts and lengths exceed what it holds is refused with one line
   (`uam_snapshot_error` gives the line to a program that shows it elsewhere: the monitor). The
