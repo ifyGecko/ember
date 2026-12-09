@@ -190,8 +190,9 @@ static void watchdog_reset(void *ctx, uam_hart *hart, unsigned kind)
      * programs): a board-local copy of ember's Book E reference identity (uam_ppc_booke_ref:
      * FPU, isel, TLB0 512 x 4-way, TLB1 16 entries, MAS interface v1, the boot page
      * 0xFFFFF000 mapped at reset around the reset vector 0xFFFFFFFC). Implementation SPRs
-     * (HID0, L1CSR0, ...): uam_ppc_set_spr_ops; device control registers:
-     * uam_ppc_set_dcr_ops; a TLB interface other than MAS: uam_ppc_set_tlb_ops. Each
+     * (HID0, L1CSR0, ...): a device mapped in each processor's \"spr\" register space
+     * (uam_hart_reg_space, SPR n at 4 * n); device control registers: one in its \"dcr\"
+     * space (DCR n at 4 * n); a TLB interface other than MAS: uam_ppc_set_tlb_ops. Each
      * processor reads its number in PIR. The decrementer, the
      * fixed-interval timer and the watchdog are inside the processor. */
     uam_ppc_config cpu_model = uam_ppc_booke_ref;
@@ -207,8 +208,9 @@ static void watchdog_reset(void *ctx, uam_hart *hart, unsigned kind)
      * implementation SPRs): a board-local copy of ember's classic reference identity
      * (uam_ppc_ref: FPU, 4 BAT pairs, 32-byte cache blocks). It resets with MSR[IP] = 1:
      * exception vectors at 0xFFF00000 until the firmware clears it (reset_ip = false starts
-     * with them at 0). Implementation SPRs: uam_ppc_set_spr_ops (an SPR nobody claims
-     * reads back what was written). Each processor reads its number in PIR. The decrementer
+     * with them at 0). Implementation SPRs: a device mapped in each processor's \"spr\"
+     * register space (uam_hart_reg_space, SPR n at 4 * n; an SPR nobody claims reads back
+     * what was written). Each processor reads its number in PIR. The decrementer
      * and the time base are inside the processor. */
     uam_ppc_config cpu_model = uam_ppc_ref;
     cpu_model.name = \"@BOARD@-cpu\";
@@ -552,7 +554,8 @@ static void core_reset(void *ctx, uam_pic_reset_cause cause)
      * options, interrupt table, vectors, VECBASE and reset vector of that core as its chip
      * configures it); every processor gets it, PRID 0xCDCD, then 0xABAB, 0xABAC, ... (the
      * ESP32's two cores answer 0xCDCD and 0xABAB). CCOUNT/CCOMPARE are the core's own.
-     * RER/WER reach a board ERI bus through uam_xtensa_set_eri. */
+     * RER/WER reach a device mapped in each processor's \"eri\" register space
+     * (uam_hart_reg_space, the register at its own address). */
     uam_xtensa_config cpu_model = uam_xtensa_$MODEL;
     cpu_model.name = \"@BOARD@-cpu\";
     for (unsigned i = 0; i < ncpu; i++) {
