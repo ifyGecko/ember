@@ -202,6 +202,36 @@ static void ctc_restore(uam_brick *brick, uam_state_reader *r)
     uam_state_get_signal(r, &t->irq);
 }
 
+/* Interrupt acknowledge (port "inta"): byte 0 is the vector of the channel taken, which
+ * goes in service; with nothing pending, and for any other byte, the bus reads 0xFF. */
+static uint32_t ctc_ack(void *ctx, unsigned n)
+{
+    z80_ctc *t = ctx;
+    const int i = n == 0 ? requester(t) : -1;
+    if (i < 0)
+        return 0xFF;
+    t->ch[i].ip = false;
+    t->ch[i].ius = true;
+    update_irq(t);
+    return (uint8_t)(t->vector | (unsigned)i << 1);
+}
+
+/* RETI (port "reti"): the highest-priority channel in service ends its service. */
+static void ctc_reti(void *ctx, uint64_t arg)
+{
+    (void)arg;
+    z80_ctc *t = ctx;
+    for (unsigned i = 0; i < 4; i++)
+        if (t->ch[i].ius) {
+            t->ch[i].ius = false;
+            break;
+        }
+    update_irq(t);
+}
+
+static const uam_port_irq_ack_ops ctc_inta_ops = { .ack = ctc_ack };
+static const uam_port_notify_ops ctc_reti_ops = { .notify = ctc_reti };
+
 static const uam_device_ops ctc_ops = {
     .brick = { .kind = UAM_KIND_DEVICE, .type = "zilog,z80-ctc", .seal = ctc_seal,
                .reset = ctc_reset,
@@ -222,33 +252,12 @@ uam_device *uam_z80_ctc_create(uam_machine *m, const char *name)
     }
     uam_signal_init(&t->irq);
     uam_line_out(&t->dev.brick, "irq", &t->irq);
+    uam_port_offer_irq_ack(&t->dev.brick, "inta", &ctc_inta_ops, t);
+    uam_port_offer_notify(&t->dev.brick, "reti", &ctc_reti_ops, t);
     return &t->dev;
 }
 
 bool uam_z80_ctc_pending(uam_device *d) { return requester(to_ctc(d)) >= 0; }
-
-uint8_t uam_z80_ctc_ack(uam_device *d)
-{
-    z80_ctc *t = to_ctc(d);
-    const int i = requester(t);
-    if (i < 0)
-        return 0xFF;
-    t->ch[i].ip = false;
-    t->ch[i].ius = true;
-    update_irq(t);
-    return (uint8_t)(t->vector | (unsigned)i << 1);
-}
-
-void uam_z80_ctc_reti(uam_device *d)
-{
-    z80_ctc *t = to_ctc(d);
-    for (unsigned i = 0; i < 4; i++)
-        if (t->ch[i].ius) {
-            t->ch[i].ius = false;
-            break;
-        }
-    update_irq(t);
-}
 
 void uam_z80_ctc_trigger(uam_device *d, unsigned ch)
 {

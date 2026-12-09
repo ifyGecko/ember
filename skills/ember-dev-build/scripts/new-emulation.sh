@@ -531,9 +531,11 @@ static void core_reset(void *ctx, uam_pic_reset_cause cause)
 '
         CPU_MODEL="    /* CPU model: a board-local copy of ember's uam_z80_${MODEL}_ref. Port decoding: most
      * systems decode the low byte of the port address (RECON: check the I/O decode logic).
-     * IM 2 vectors and IM 0 opcodes come from the interrupt-acknowledge hook
-     * (uam_z80_set_inta; without one the bus reads 0xFF); peripherals that watch for RETI
-     * are told through uam_z80_set_reti. One processor; one instruction is one tick. */
+     * IM 2 vectors and IM 0 opcodes come from the device joined to the hart's port
+     * \"inta\" (irq-ack, uam/port.h; with none the bus reads 0xFF); a peripheral that
+     * watches for RETI offers a notify port joined to \"reti\":
+     *     uam_port_join_named(m, \"hart0:inta\", \"ctc:inta\");
+     * One processor; one instruction is one tick. */
     uam_z80_config cpu_model = uam_z80_${MODEL}_ref;
     cpu_model.name = \"@BOARD@-cpu\";
     if ((st = uam_z80_configure(uam_machine_hart(m, 0), &cpu_model)) != UAM_OK)

@@ -29,12 +29,12 @@
  *          or CALL nn (three bytes)
  *   IM 1   RST 38h
  *   IM 2   a call through the word at (I << 8) | the device's byte
- * The data-bus bytes come from the board's interrupt-acknowledge hook
- * (uam_z80_set_inta), which runs in every mode, as the acknowledge cycle does (in IM 1 the
- * byte is ignored); without one the bus reads 0xFF, which is RST 38h in IM 0. Line
- * UAM_Z80_LINE_NMI is /NMI: a rising edge latches a non-maskable interrupt, a call to
- * 0x0066 that clears IFF1 and keeps IFF2 for RETN. RETI (ED 4D) is reported to the board
- * (uam_z80_set_reti), as Z80 peripherals watch the bus for it to end their interrupt.
+ * The data-bus bytes come from the hart's interrupt-acknowledge port, which is called in
+ * every mode, as the acknowledge cycle runs (in IM 1 the byte is ignored); with nothing
+ * joined to it the bus reads 0xFF, which is RST 38h in IM 0. Line UAM_Z80_LINE_NMI is
+ * /NMI: a rising edge latches a non-maskable interrupt, a call to 0x0066 that clears IFF1
+ * and keeps IFF2 for RETN. RETI (ED 4D) is told through the hart's RETI port, as Z80
+ * peripherals watch the bus for it to end their interrupt.
  * HALT waits for an interrupt; the address pushed is the instruction after it.
  */
 #ifndef UAM_ISA_Z80_H
@@ -69,13 +69,17 @@ const uam_z80_config *uam_z80_config_of(uam_hart *hart);
  * world is sealed (translated code holds the mask). */
 uam_status uam_z80_set_io_decode(uam_hart *hart, uint16_t mask);
 
-/* Interrupt acknowledge: byte n (0, then 1 and 2 for an IM 0 CALL) the device on the data
- * bus answers with. */
-typedef uint8_t (*uam_z80_inta_fn)(void *ctx, unsigned n);
-void uam_z80_set_inta(uam_hart *hart, uam_z80_inta_fn fn, void *ctx);
-/* Called each time the core executes RETI. */
-typedef void (*uam_z80_reti_fn)(void *ctx);
-void uam_z80_set_reti(uam_hart *hart, uam_z80_reti_fn fn, void *ctx);
+/*
+ * A Z80 hart's ends (uam/wire.h, uam/port.h):
+ *   lines  "int"  input: /INT (UAM_Z80_LINE_INT)
+ *          "nmi"  input: /NMI (UAM_Z80_LINE_NMI)
+ *   ports  "inta" needs irq-ack: the interrupt acknowledge; ack(ctx, n) answers data-bus
+ *                 byte n (0, then 1 and 2 for an IM 0 CALL), its low 8 bits read. Open:
+ *                 the bus reads 0xFF.
+ *          "reti" needs notify: called (argument 0) each time the core executes RETI.
+ *                 Open: nothing is told.
+ *     uam_port_join_named(m, "hart0:inta", "ctc:inta");
+ */
 
 /* True if `isa` is the Z80 descriptor. */
 static inline bool uam_z80_is(const uam_isa *isa) { return isa == &uam_isa_z80; }

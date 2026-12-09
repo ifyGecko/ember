@@ -2,7 +2,7 @@
  * z80_system.c - The Z80 core's system side and the uam_isa descriptor.
  *
  * The CPU models, reset, the interrupt flip-flops and mode behind SYSRD/SYSWR, interrupt
- * and NMI entry (with the board's acknowledge hook for IM 0 and IM 2), the debugger view
+ * and NMI entry (with the acknowledge port for IM 0 and IM 2), the debugger view
  * and snapshots.
  *
  * Not modelled: instruction timing (every instruction is one tick of virtual time), R
@@ -16,6 +16,7 @@
 
 #include "z80.h"
 #include "uam/bus.h"
+#include "uam/port.h"
 #include "uam/wire.h"
 
 /* ---- models -------------------------------------------------------------------- */
@@ -56,24 +57,6 @@ uam_status uam_z80_set_io_decode(uam_hart *hart, uint16_t mask)
         return model;
     z80_st(cpu)->io_mask = mask;
     return UAM_OK;
-}
-
-void uam_z80_set_inta(uam_hart *hart, uam_z80_inta_fn fn, void *ctx)
-{
-    uam_cpu *cpu = uam_hart_cpu(hart);
-    if (z80_model(cpu)) {
-        z80_st(cpu)->inta = fn;
-        z80_st(cpu)->inta_ctx = ctx;
-    }
-}
-
-void uam_z80_set_reti(uam_hart *hart, uam_z80_reti_fn fn, void *ctx)
-{
-    uam_cpu *cpu = uam_hart_cpu(hart);
-    if (z80_model(cpu)) {
-        z80_st(cpu)->reti = fn;
-        z80_st(cpu)->reti_ctx = ctx;
-    }
 }
 
 /* ---- registers ------------------------------------------------------------------ */
@@ -129,8 +112,8 @@ static uam_status z80_sysreg_write(uam_cpu *cpu, uint32_t id, uint64_t val)
         return UAM_OK;
     case Z80_SYS_RETN:
         s->iff1 = s->iff2;
-        if (val && s->reti)
-            s->reti(s->reti_ctx);
+        if (val && uam_port_joined(&s->reti.ref))
+            uam_port_call_notify(&s->reti, 0);
         uam_cpu_request_exit(cpu);
         return UAM_OK;
     case Z80_SYS_SHADOW:
@@ -160,7 +143,10 @@ static void push_pc(uam_cpu *cpu, uint16_t pc)
     uam_cpu_reg_write(cpu, Z80_SP, 16, sp);
 }
 
-static uint8_t inta(z80_state *s, unsigned n) { return s->inta ? s->inta(s->inta_ctx, n) : 0xFF; }
+static uint8_t inta(z80_state *s, unsigned n)
+{
+    return uam_port_joined(&s->inta.ref) ? (uint8_t)uam_port_call_ack(&s->inta, n) : 0xFF;
+}
 
 /* Enter a call to `target` from an interrupt: one opcode fetch for R, Q cleared. */
 static void enter(uam_cpu *cpu, uint16_t target)
@@ -275,9 +261,12 @@ static uam_status z80_init(uam_cpu *cpu)
     s->cfg = uam_z80_nmos_ref;
     s->io_mask = 0xFFFF;
     cpu->isa_state = s;
-    /* The hart's inputs: /INT and /NMI. */
+    /* The hart's inputs, /INT and /NMI, and the ports it calls: the interrupt acknowledge
+     * and RETI. */
     uam_line_in(uam_cpu_brick(cpu), "int", uam_cpu_irq_sink, uam_cpu_hart(cpu), UAM_Z80_LINE_INT);
     uam_line_in(uam_cpu_brick(cpu), "nmi", uam_cpu_irq_sink, uam_cpu_hart(cpu), UAM_Z80_LINE_NMI);
+    uam_port_need_irq_ack(uam_cpu_brick(cpu), "inta", &s->inta, 0);
+    uam_port_need_notify(uam_cpu_brick(cpu), "reti", &s->reti, 0);
     return UAM_OK;
 }
 

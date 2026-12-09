@@ -6,6 +6,7 @@
 #define UAM_Z80_INTERNAL_H
 
 #include "uam/isa/z80.h"
+#include "uam/port.h"
 
 /* Register file. The pairs are little-endian 16-bit words, so a pair is one GET/PUT and
  * its halves are bytes: C at 0, B at 1, and so on; F is the flags byte as the Z80 has it
@@ -65,10 +66,8 @@ typedef struct z80_state {
     bool     ei_shadow;       /* the instruction after EI has not run yet */
     bool     halted;          /* a bus fault the core has no answer for */
     unsigned last_line;
-    uam_z80_inta_fn inta;
-    void           *inta_ctx;
-    uam_z80_reti_fn reti;
-    void           *reti_ctx;
+    uam_port_irq_ack_ref inta;   /* the hart's ports (uam/isa/z80.h) */
+    uam_port_notify_ref  reti;
 } z80_state;
 
 static inline z80_state *z80_st(uam_cpu *cpu) { return (z80_state *)cpu->isa_state; }

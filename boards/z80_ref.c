@@ -10,9 +10,11 @@
  *   0x00-0x07  16550 UART, the console ("uart0" input route)
  *   0x10-0x13  CTC channels 0-3 (uam/dev/z80_ctc.h)
  *   0xF0-0xFF  test finisher (byte commands: uam/dev/test_finisher.h)
- * /INT is the UART's interrupt ORed with the CTC's, by a wired-OR, "int" (uam/wire.h). In IM 2 the CTC answers the
- * interrupt acknowledge with its vector; the UART has none (the bus reads 0xFF, RST 38h
- * in IM 0). RETI ends the CTC channel in service. A Z80 board has one processor: -o cpus
+ * /INT is the UART's interrupt ORed with the CTC's, by a wired-OR, "int" (uam/wire.h). The
+ * hart's ports "inta" and "reti" are joined to the CTC's (uam/port.h): in IM 2 the CTC
+ * answers the interrupt acknowledge with its vector, and with nothing pending (the UART
+ * has no vector) the bus reads 0xFF, RST 38h in IM 0; RETI ends the CTC channel in
+ * service. A Z80 board has one processor: -o cpus
  * is 1.
  *
  * The board places and records; the caller seals the world, which maps the devices,
@@ -28,6 +30,7 @@
 #include "uam/dev/z80_ctc.h"
 #include "uam/isa/z80.h"
 #include "uam/machine.h"
+#include "uam/port.h"
 #include "uam/wire.h"
 #include "uam/world.h"
 
@@ -38,14 +41,6 @@
 typedef struct z80_ref {
     uam_device *uart, *ctc;
 } z80_ref;
-
-static uint8_t inta(void *ctx, unsigned n)
-{
-    z80_ref *b = ctx;
-    return n == 0 && uam_z80_ctc_pending(b->ctc) ? uam_z80_ctc_ack(b->ctc) : 0xFF;
-}
-
-static void reti(void *ctx) { uam_z80_ctc_reti(((z80_ref *)ctx)->ctc); }
 
 static uam_status uart_input(void *ctx, uam_machine *m, const uint8_t *data, size_t len)
 {
@@ -119,10 +114,10 @@ static uam_status z80_ref_build(uam_world *w, const uam_board_config *cfg)
         || (st = uam_space_map_device(space, test, UAM_Z80_IO_BASE + TEST_PORT, 0x10, NULL)) != UAM_OK
         || (st = uam_wire_named(m, "uart0:irq", "int:in")) != UAM_OK
         || (st = uam_wire_named(m, "ctc:irq", "int:in")) != UAM_OK
-        || (st = uam_wire_named(m, "int:out", "hart0:int")) != UAM_OK)
+        || (st = uam_wire_named(m, "int:out", "hart0:int")) != UAM_OK
+        || (st = uam_port_join_named(m, "hart0:inta", "ctc:inta")) != UAM_OK
+        || (st = uam_port_join_named(m, "hart0:reti", "ctc:reti")) != UAM_OK)
         return st;
-    uam_z80_set_inta(uam_machine_hart(m, 0), inta, b);
-    uam_z80_set_reti(uam_machine_hart(m, 0), reti, b);
     if ((st = uam_machine_add_input(m, "uart0", uart_input, b->uart)) != UAM_OK)
         return st;
 

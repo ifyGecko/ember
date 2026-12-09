@@ -498,7 +498,8 @@ devices.
   does with nothing to call, unless it declared the end `UAM_PORT_REQUIRED`, which sealing
   refuses open. The machine offers what a board would otherwise hand a callback: its
   reset brick's `reset:system` and `reset:cpu`, and the stop brick's `stop:status`
-  (`uam_machine_stops`).
+  (`uam_machine_stops`). Ends declared so far: a Z80 hart needs `inta` (irq-ack, the
+  data-bus byte) and `reti` (notify), which the Z80 CTC offers.
 - **Resets**: a device asserts a reset line wired to the machine's `reset:system` (or
   `reset:cpu`), the inputs of the brick `uam_machine_resets` places, or calls a notify port
   joined to its offer of the same name; the executor
@@ -750,13 +751,13 @@ devices.
   struct leaves room for relatives (8080, Z180) as models. Memory is at bus 0 and the I/O
   ports at their own bus base, with the 16-bit port address the Z80 puts out (A or B on the
   high byte) masked by the board's decoding (`uam_z80_set_io_decode`). /INT is taken in IM 0
-  (RST p or CALL nn from the board's acknowledge hook), IM 1 or IM 2 (a vector from the hook
-  through I), never directly after EI; /NMI edges call 0x66; RETI is reported to the board,
-  as Z80 peripherals watch for it. The registers are the pairs as little-endian words, F as
+  (RST p or CALL nn from the hart's acknowledge port, `inta`), IM 1 or IM 2 (a vector from
+  that port through I), never directly after EI; /NMI edges call 0x66; RETI is told through
+  the hart's `reti` port, as Z80 peripherals watch for it. The registers are the pairs as little-endian words, F as
   the Z80 has it; every instruction queues its writes behind its accesses, adds its opcode
   fetches to R and records whether it set the flags (Q) (uam-isa.md section 10i). The Z80 CTC
-  (`uam/dev/z80_ctc.h`) is the device that answers the acknowledge with a vector and ends its
-  interrupt at RETI. A Z80 has no exceptions: an access nothing answers halts the core. Not
+  (`uam/dev/z80_ctc.h`) is the device that offers both: it answers the acknowledge with a
+  vector and ends its interrupt at RETI. A Z80 has no exceptions: an access nothing answers halts the core. Not
   modelled: instruction timing (one tick per instruction), R while HALT waits, IM 0 with an
   instruction other than RST or CALL on the bus, and the NMOS LD A,I/R IFF2 race.
 - **Xtensa** (`isa/xtensa`, `uam/isa/xtensa.h`): a configurable core, two descriptors (little-

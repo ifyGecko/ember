@@ -1,10 +1,10 @@
 /*
  * test_z80.c - The Z80 module's parts the self-test firmware cannot reach on z80-ref:
- * interrupt entry in the three modes (the acknowledge hook's bytes, I, the return address,
- * IFF1/IFF2), NMI and RETN, RETI reported to the board, HALT, the instruction after EI,
+ * interrupt entry in the three modes (the bytes the acknowledge port answers, I, the return
+ * address, IFF1/IFF2), NMI and RETN, RETI told through the hart's port, HALT, the instruction after EI,
  * R at interrupts, the flags of the repeating block instructions while they repeat,
  * MEMPTR after the instructions that set it, the port address on the bus and the board's
- * decoding, the CPU models, the debugger view, and the CTC device.
+ * decoding, the CPU models, the debugger view, and the CTC device and its ports.
  *
  * Each test runs on a bare machine: RAM over the 64 KiB of memory and over the whole I/O
  * space, so ports read back what was written.
@@ -79,13 +79,15 @@ static uint8_t rr(uam_machine *m)
 
 static uint8_t bus_bytes[3];
 static unsigned n_inta, n_reti;
-static uint8_t inta(void *ctx, unsigned n)
+static uint32_t inta(void *ctx, unsigned n)
 {
     (void)ctx;
     n_inta++;
     return n < 3 ? bus_bytes[n] : 0xFF;
 }
-static void reti(void *ctx) { (void)ctx; n_reti++; }
+static void reti(void *ctx, uint64_t arg) { (void)ctx, (void)arg; n_reti++; }
+static const uam_port_irq_ack_ops inta_ops = { .ack = inta };
+static const uam_port_notify_ops reti_ops = { .notify = reti };
 
 /* A machine of model cfg before sealing, the code at 0x1000 spinning (JR $). */
 static uam_machine *machine_open(const uam_z80_config *cfg)
@@ -101,8 +103,13 @@ static uam_machine *machine_open(const uam_z80_config *cfg)
     code(m, 0x1000, spin, sizeof(spin));
     n_inta = n_reti = 0;
     memset(bus_bytes, 0xFF, sizeof(bus_bytes));
-    uam_z80_set_inta(uam_machine_hart(m, 0), inta, NULL);
-    uam_z80_set_reti(uam_machine_hart(m, 0), reti, NULL);
+    /* The device on the data bus: a brick offering the hart's two ports. */
+    uam_brick *dbus = tm_receiver(m, "dbus", NULL, NULL, 0);
+    CHECK(dbus, "place the data bus");
+    uam_port_offer_irq_ack(dbus, "inta", &inta_ops, NULL);
+    uam_port_offer_notify(dbus, "reti", &reti_ops, NULL);
+    CHECK(uam_port_join_named(m, "hart0:inta", "dbus:inta") == UAM_OK
+          && uam_port_join_named(m, "hart0:reti", "dbus:reti") == UAM_OK, "join the hart's ports");
     return m;
 }
 
@@ -503,7 +510,14 @@ static void test_gdb(void)
     tm_free(m);
 }
 
-/* The CTC: timer counting and its line, the vector, acknowledge, RETI and priority. */
+/* The CTC: timer counting and its line, the vector, acknowledge, RETI and priority, through
+ * its ports "inta" and "reti", called as a hart calls them. */
+static uam_port_irq_ack_ref ctc_inta;
+static uam_port_notify_ref ctc_reti;
+
+static uint8_t ctc_ack(unsigned n) { return (uint8_t)uam_port_call_ack(&ctc_inta, n); }
+static void ctc_reti_now(void) { uam_port_call_notify(&ctc_reti, 0); }
+
 static void test_ctc(void)
 {
     uam_machine *m = tm_new(&uam_isa_z80);
@@ -511,8 +525,15 @@ static void test_ctc(void)
     if (!m)
         exit(1);
     uam_device *t = uam_z80_ctc_create(m, "ctc");
-    CHECK(t != NULL, "place the device");
+    uam_brick *cpu = tm_receiver(m, "caller", NULL, NULL, 0);
+    CHECK(t != NULL && cpu, "place the device and its caller");
+    uam_port_need_irq_ack(cpu, "inta", &ctc_inta, UAM_PORT_REQUIRED);
+    uam_port_need_notify(cpu, "reti", &ctc_reti, UAM_PORT_REQUIRED);
+    CHECK(uam_port_join_named(m, "caller:inta", "ctc:inta") == UAM_OK
+          && uam_port_join_named(m, "caller:reti", "ctc:reti") == UAM_OK, "join its ports");
     tm_seal_at(m, 0);
+    CHECK(uam_port_joined(&ctc_inta.ref) && uam_port_joined(&ctc_reti.ref), "both joined");
+    EQ64(ctc_ack(0), 0xFF, "nothing pending: the bus reads 0xFF");
     const uam_device_ops *o = uam_device_ops_of(t);
     uint64_t v;
     o->write(t, 0, 1, 0x48);                          /* vector 0x48 */
@@ -534,20 +555,21 @@ static void test_ctc(void)
     CHECK(tm_out(&t->brick, "irq")->level, "its line high");
     for (int i = 0; i < 3; i++)
         uam_z80_ctc_trigger(t, 2);
-    EQ64(uam_z80_ctc_ack(t), 0x4A, "channel 1 (vector | 1 << 1) before channel 2");
+    EQ64(ctc_ack(1), 0xFF, "a byte after the first reads 0xFF");
+    EQ64(ctc_ack(0), 0x4A, "channel 1 (vector | 1 << 1) before channel 2");
     CHECK(!tm_out(&t->brick, "irq")->level, "channel 2 waits while 1 is in service");
-    uam_z80_ctc_reti(t);
+    ctc_reti_now();
     CHECK(tm_out(&t->brick, "irq")->level, "RETI ends it: channel 2 asks");
-    EQ64(uam_z80_ctc_ack(t), 0x4C, "channel 2's vector");
+    EQ64(ctc_ack(0), 0x4C, "channel 2's vector");
     uam_machine_sched(m)->idle = 64;
     uam_sched_run_due(uam_machine_sched(m));
     CHECK(tm_out(&t->brick, "irq")->level, "a higher channel interrupts one in service");
-    EQ64(uam_z80_ctc_ack(t), 0x4A, "channel 1 again");
+    EQ64(ctc_ack(0), 0x4A, "channel 1 again");
     o->write(t, 1, 1, 0x03);                          /* reset ch 1 */
     uam_machine_sched(m)->idle = 200;
     uam_sched_run_due(uam_machine_sched(m));
-    uam_z80_ctc_reti(t);
-    uam_z80_ctc_reti(t);
+    ctc_reti_now();
+    ctc_reti_now();
     CHECK(!uam_z80_ctc_pending(t), "a reset channel stops");
     tm_free(m);
 }

@@ -14,13 +14,18 @@
  * Time: a timer counts one per 16 or 256 ticks of virtual time (instructions on a Z80
  * board); a counter counts uam_z80_ctc_trigger() calls. At zero the channel reloads and,
  * with bit 7 set, requests an interrupt. The line is high while a request is pending that
- * no channel of higher or equal priority being serviced blocks. The board answers the
- * CPU's interrupt acknowledge with uam_z80_ctc_ack(), which returns the vector and puts the
- * channel in service, and tells the CTC of each RETI (uam_z80_ctc_reti), which ends the
+ * no channel of higher or equal priority being serviced blocks. The CPU's interrupt
+ * acknowledge returns the vector and puts the channel in service, and each RETI ends the
  * service of the highest-priority channel. Not modelled: the ZC/TO outputs and the
  * trigger edge selection (bit 4).
  *
  * Line ends (uam/wire.h): output "irq", the request line above.
+ * Ports (uam/port.h), joined to a Z80 hart's ports of the same names:
+ *   "inta" offers irq-ack: ack(ctx, 0) is the vector of the channel taken, which goes in
+ *          service (0xFF with nothing pending); any other byte reads 0xFF.
+ *   "reti" offers notify: the highest-priority channel in service ends its service.
+ *     uam_port_join_named(m, "hart0:inta", "ctc:inta");
+ *     uam_port_join_named(m, "hart0:reti", "ctc:reti");
  */
 #ifndef UAM_DEV_Z80_CTC_H
 #define UAM_DEV_Z80_CTC_H
@@ -35,9 +40,6 @@
 uam_device *uam_z80_ctc_create(uam_machine *m, const char *name);
 /* True while the CTC asks for the interrupt (its line is high). */
 bool        uam_z80_ctc_pending(uam_device *dev);
-/* Interrupt acknowledge: the vector of the channel taken, which goes in service. */
-uint8_t     uam_z80_ctc_ack(uam_device *dev);
-void        uam_z80_ctc_reti(uam_device *dev);
 /* An edge on channel ch's CLK/TRG input. */
 void        uam_z80_ctc_trigger(uam_device *dev, unsigned ch);
 
