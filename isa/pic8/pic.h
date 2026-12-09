@@ -80,10 +80,8 @@ typedef struct pic_state {
     uint8_t  cause;      /* uam_pic_reset_cause of the last reset */
     uint8_t  pending_cause; /* a reset the core asked for, applied by the next reset */
     bool     halted;     /* a bus fault the core has no answer for */
-    uam_pic_tblwt_fn tblwt;
-    void            *tblwt_ctx;
-    uam_pic_reset_fn reset_hook;
-    void            *reset_ctx;
+    uam_pic_port_tblwt_ref tblwt;     /* ports "tblwt" and "reset" (uam/isa/pic.h) */
+    uam_port_notify_ref    reset;
 } pic_state;
 
 static inline pic_state *pic_st(uam_cpu *cpu) { return (pic_state *)cpu->isa_state; }

@@ -56,11 +56,18 @@
  * jumps to word 4 (PIC18: byte 0x08 high, 0x18 low); the enhanced core saves W, STATUS,
  * BSR, PCLATH and the FSRs in its shadow registers, PIC18 W, STATUS and BSR in the fast
  * register stack. Baseline parts have no interrupts.
+ *
+ * Ports (uam/port.h), which the board joins: the hart needs "reset", a notify it calls
+ * with the uam_pic_reset_cause when it resets itself (a RESET instruction; with STVREN a
+ * stack overflow or underflow), which the board joins to what resets the rest of the device
+ * (the machine's "reset:system"); and "tblwt" (uam/isa/pic_port.h), where PIC18's TBLWT
+ * goes. Open ends do nothing.
  */
 #ifndef UAM_ISA_PIC_H
 #define UAM_ISA_PIC_H
 
 #include "uam/isa.h"
+#include "uam/isa/pic_port.h"
 
 extern const uam_isa uam_isa_pic;
 
@@ -110,21 +117,14 @@ const uam_pic_config *uam_pic_config_of(uam_hart *hart);
 /* Set INTCON flag bits (bits 2-0: TMR0IF, INTF/INT0IF, IOCIF/RBIF), as their sources do. */
 void uam_pic_intcon_set(uam_hart *hart, uint8_t flags);
 
-/* PIC18 TBLWT hands the board's flash controller TBLPTR and TABLAT; without one it
- * does nothing. */
-typedef void (*uam_pic_tblwt_fn)(void *ctx, uint32_t addr, uint8_t byte);
-void uam_pic_set_tblwt(uam_hart *hart, uam_pic_tblwt_fn fn, void *ctx);
-
 /* Why the core last reset itself (or UAM_PIC_RESET_POWER_ON). A RESET instruction and,
- * with STVREN, a stack overflow or underflow reset the core and call the board's hook,
- * which may reset the rest of the device (PCON's bits on the enhanced parts are the
- * board's to keep). */
+ * with STVREN, a stack overflow or underflow reset the core and call its port "reset",
+ * whose peer may reset the rest of the device (PCON's bits on the enhanced parts are the
+ * board's to keep); the core's own reset that follows keeps the cause. */
 typedef enum uam_pic_reset_cause {
     UAM_PIC_RESET_POWER_ON, UAM_PIC_RESET_INSN, UAM_PIC_RESET_STACK_OVERFLOW,
     UAM_PIC_RESET_STACK_UNDERFLOW,
 } uam_pic_reset_cause;
-typedef void (*uam_pic_reset_fn)(void *ctx, uam_pic_reset_cause cause);
-void uam_pic_set_reset_hook(uam_hart *hart, uam_pic_reset_fn fn, void *ctx);
 uam_pic_reset_cause uam_pic_last_reset(uam_hart *hart);
 
 /* True if `isa` is the PIC descriptor. */

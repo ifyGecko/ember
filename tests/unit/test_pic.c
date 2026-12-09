@@ -73,12 +73,24 @@ static bool take(uam_machine *m) { uam_cpu *c = uam_machine_cpu(m, 0); return c-
 static void step(uam_machine *m, uint64_t n) { uam_exec_run(uam_machine_exec(m, 0), n); }
 
 static unsigned hook_calls, hook_cause;
-static void hook(void *ctx, uam_pic_reset_cause cause)
+static void hook(void *ctx, uint64_t cause)
 {
     (void)ctx;
     hook_calls++;
-    hook_cause = cause;
+    hook_cause = (unsigned)cause;
 }
+
+static unsigned tblwt_addr, tblwt_byte, tblwt_calls;
+static void tblwt(void *ctx, uint32_t addr, uint8_t byte)
+{
+    (void)ctx;
+    tblwt_calls++;
+    tblwt_addr = addr;
+    tblwt_byte = byte;
+}
+
+static const uam_port_notify_ops hook_ops = { .notify = hook };
+static const uam_pic_port_tblwt_ops tblwt_ops = { .write = tblwt };
 
 /* A machine of model cfg (with features changed to `features`), program memory filled
  * with NOP-like words, reset at `entry`. */
@@ -95,7 +107,12 @@ static uam_machine *machine(const uam_pic_config *base, unsigned features, uint6
     CHECK(uam_bus_map_ram(uam_machine_bus(m), "data", UAM_PIC_DATA_BASE, 0x1000) == UAM_OK, "map the data space");
     hook_calls = 0;
     hook_cause = 99;
-    uam_pic_set_reset_hook(uam_machine_hart(m, 0), hook, NULL);
+    /* the core's reset requests and table writes go to a brick of the test's */
+    uam_brick *board = tm_receiver(m, "board", NULL, NULL, 0);
+    uam_port_offer_notify(board, "reset", &hook_ops, NULL);
+    uam_pic_offer_tblwt(board, "tblwt", &tblwt_ops, NULL);
+    CHECK(uam_port_join_named(m, "hart0:reset", "board:reset") == UAM_OK
+          && uam_port_join_named(m, "hart0:tblwt", "board:tblwt") == UAM_OK, "join the ports");
     tm_seal_at(m, entry);
     return m;
 }
@@ -266,21 +283,12 @@ static void test_irq_p18(void)
     tm_free(m);
 }
 
-static unsigned tblwt_addr, tblwt_byte, tblwt_calls;
-static void tblwt(void *ctx, uint32_t addr, uint8_t byte)
-{
-    (void)ctx;
-    tblwt_calls++;
-    tblwt_addr = addr;
-    tblwt_byte = byte;
-}
-
 static void test_misc(void)
 {
     uam_machine *m;
     /* TBLWT*+ hands the board TBLPTR and TABLAT */
     m = machine(&uam_pic18_ref, 0, 0x200);
-    uam_pic_set_tblwt(uam_machine_hart(m, 0), tblwt, NULL);
+    tblwt_calls = 0;
     put16(m, 0x200, 0x000D);                                             /* TBLWT*+ */
     uam_cpu_reg_write(uam_machine_cpu(m, 0), REG_TBLPTR, 32, 0x301234);
     uam_machine_cpu(m, 0)->regfile[REG_TABLAT] = 0xA5;

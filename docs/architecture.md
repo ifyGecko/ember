@@ -693,13 +693,13 @@ devices.
   enhanced core maps its FSRs over the linear view of the GPRs and over program memory. The
   hardware stack (2, 8 or 16 levels, PIC18 31 with STKFUL/STKUNF) is hart state, in the gdb
   view and snapshots; with STVREN its overflow and underflow, and the RESET instruction,
-  reset the core and call the board's hook (`uam_pic_set_reset_hook`), which on `pic-ref`
-  resets the board. Interrupts: the core holds GIE/PEIE (PIC18 with IPEN GIEH/GIEL, two
+  reset the core and call its port `reset` (a notify with the cause), which `pic-ref` joins
+  to the machine's `reset:system`. Interrupts: the core holds GIE/PEIE (PIC18 with IPEN GIEH/GIEL, two
   vectors, high preempting low) and INTCON's three enable/flag pairs (`uam_pic_intcon_set`);
   every other source is a peripheral whose flag and enable are the board's, which drives the
   peripheral line(s). Entry saves the enhanced core's context in its shadow registers and
   PIC18's W/STATUS/BSR in the fast register stack. TBLWT reaches the board's flash
-  controller (`uam_pic_set_tblwt`). A PIC has no exceptions: an undefined opcode stops into
+  controller through the port `tblwt` (`uam/isa/pic_port.h`). A PIC has no exceptions: an undefined opcode stops into
   the debugger, an access nothing answers halts the core with a message. Not modelled: the
   watchdog (CLRWDT and SLEEP set TO and PD only), the priorities of INTCON's own sources on
   PIC18 (INTCON2's TMR0IP/RBIP: high here), the vectored interrupt controllers and 14-bit

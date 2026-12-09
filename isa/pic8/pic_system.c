@@ -19,7 +19,10 @@
 
 #include "pic.h"
 #include "uam/bus.h"
+#include "uam/port.h"
 #include "uam/wire.h"
+
+const uam_port_type uam_pic_port_tblwt = { .name = "pic-tblwt" };
 
 /* ---- models -------------------------------------------------------------------- */
 
@@ -76,24 +79,6 @@ void uam_pic_intcon_set(uam_hart *hart, uint8_t flags)
         return;
     cpu->regfile[PIC_INTCON] |= flags & 7u;
     uam_cpu_request_exit(cpu);
-}
-
-void uam_pic_set_tblwt(uam_hart *hart, uam_pic_tblwt_fn fn, void *ctx)
-{
-    uam_cpu *cpu = uam_hart_cpu(hart);
-    if (pic_model(cpu)) {
-        pic_st(cpu)->tblwt = fn;
-        pic_st(cpu)->tblwt_ctx = ctx;
-    }
-}
-
-void uam_pic_set_reset_hook(uam_hart *hart, uam_pic_reset_fn fn, void *ctx)
-{
-    uam_cpu *cpu = uam_hart_cpu(hart);
-    if (pic_model(cpu)) {
-        pic_st(cpu)->reset_hook = fn;
-        pic_st(cpu)->reset_ctx = ctx;
-    }
 }
 
 uam_pic_reset_cause uam_pic_last_reset(uam_hart *hart)
@@ -587,9 +572,9 @@ static void reset_regs(uam_cpu *cpu, uam_pic_reset_cause cause)
 static void core_reset(uam_cpu *cpu, uam_pic_reset_cause cause)
 {
     pic_state *s = pic_st(cpu);
-    if (s->reset_hook) {   /* the board may reset the device: its reset keeps the cause */
+    if (uam_port_joined(&s->reset.ref)) {   /* the device may reset: its reset keeps the cause */
         s->pending_cause = (uint8_t)cause;
-        s->reset_hook(s->reset_ctx, cause);
+        uam_port_call_notify(&s->reset, cause);
     }
     reset_regs(cpu, cause);
     uam_cpu_request_exit(cpu);
@@ -727,8 +712,8 @@ static uint64_t helper_tblwt(void *env, uint64_t a, uint64_t v, uint64_t c, uam_
 {
     (void)c; (void)st;
     pic_state *s = pic_st(env);
-    if (s->tblwt)
-        s->tblwt(s->tblwt_ctx, (uint32_t)a, (uint8_t)v);
+    if (uam_port_joined(&s->tblwt.ref))
+        uam_pic_call_tblwt(&s->tblwt, (uint32_t)a, (uint8_t)v);
     return 0;
 }
 
@@ -793,6 +778,9 @@ static uam_status pic_init(uam_cpu *cpu)
     /* The hart's inputs: a peripheral interrupt, and PIC18's low-priority one. */
     uam_line_in(uam_cpu_brick(cpu), "periph", uam_cpu_irq_sink, uam_cpu_hart(cpu), UAM_PIC_IRQ_PERIPH);
     uam_line_in(uam_cpu_brick(cpu), "low", uam_cpu_irq_sink, uam_cpu_hart(cpu), UAM_PIC_IRQ_LOW);
+    /* Its ports: the reset it makes itself, and where TBLWT goes. */
+    uam_port_need_notify(uam_cpu_brick(cpu), "reset", &s->reset, 0);
+    uam_pic_need_tblwt(uam_cpu_brick(cpu), "tblwt", &s->tblwt, 0);
     return UAM_OK;
 }
 

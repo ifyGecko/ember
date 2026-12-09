@@ -352,15 +352,7 @@ static void watchdog_reset(void *ctx, uam_hart *hart, unsigned kind)
     st = uam_space_map_ram_ex(uam_machine_space(m), "ram", BOARD_RAM_BASE,
                               cfg->ram_size ? cfg->ram_size : BOARD_RAM_SIZE,
                               &(uam_map_attrs){ .prio = BOARD_RAM_PRIO }, NULL);'
-        HELPERS="$FLASH_HELPER"'/* A RESET instruction, or a stack overflow/underflow with STVREN, reset the core: reset
- * the rest of the device too. */
-static void core_reset(void *ctx, uam_pic_reset_cause cause)
-{
-    (void)cause;
-    uam_machine_reset_sink(ctx, UAM_RESET_SYSTEM, 1);
-}
-
-'
+        HELPERS="$FLASH_HELPER"
         MEMORY='    /* Program memory: the model'"'"'s flash, at bus 0. */
     if ((st = map_flash(m, "flash", 0, 2u * cpu_model.prog_words)) != UAM_OK)
         return st;
@@ -388,12 +380,17 @@ static void core_reset(void *ctx, uam_pic_reset_cause cause)
      * core family (uam_pic_${MODEL}_ref: prog_words, banks, features). Configuration-word
      * options the firmware relies on go in features: UAM_PIC_F_STVREN, and on PIC18
      * UAM_PIC_F_XINST (the extended instruction set). INTCON's timer 0 / external /
-     * port-change flags: uam_pic_intcon_set; PIC18 TBLWT: uam_pic_set_tblwt. One processor. */
+     * port-change flags: uam_pic_intcon_set; PIC18 TBLWT: the hart's port \"tblwt\"
+     * (uam/isa/pic_port.h) joined to the flash controller. A RESET instruction, or a stack
+     * overflow/underflow with STVREN, resets the core and calls its port \"reset\": joined
+     * to the machine's \"reset:system\", the rest of the device resets too. One processor. */
     uam_pic_config cpu_model = uam_pic_${MODEL}_ref;
     cpu_model.name = \"@BOARD@-cpu\";
     if ((st = uam_pic_configure(uam_machine_hart(m, 0), &cpu_model)) != UAM_OK)
         return st;
-    uam_pic_set_reset_hook(uam_machine_hart(m, 0), core_reset, m);
+    uam_machine_resets(m);
+    if ((st = uam_port_join_named(m, \"hart0:reset\", \"reset:system\")) != UAM_OK)
+        return st;
 "
         CPU_MODEL="${CPU_MODEL//uam_pic_pic18_ref/uam_pic18_ref}"
         DEVICE_NOTE="

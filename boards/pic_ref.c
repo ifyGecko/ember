@@ -60,12 +60,6 @@ static const pic_model models[] = {
     { "pic18",    &uam_pic18_ref,        0x000, 0x7FF, 0xF60, 0xF60, 0xF70, 0 },
 };
 
-static void reset_board(void *ctx, uam_pic_reset_cause cause)
-{
-    (void)cause;
-    uam_machine_reset_sink(ctx, UAM_RESET_SYSTEM, 1);
-}
-
 static uam_status pic_ref_build(uam_world *w, const uam_board_config *cfg)
 {
     const char *mname = uam_board_config_option(cfg, "model");
@@ -153,7 +147,10 @@ static uam_status pic_ref_build(uam_world *w, const uam_board_config *cfg)
         return st;
     if (timer && (st = uam_wire_named(m, "timer0:irq", "hart0:periph")) != UAM_OK)
         return st;
-    uam_pic_set_reset_hook(uam_machine_hart(m, 0), reset_board, m);
+    /* a reset the core makes resets the machine */
+    uam_machine_resets(m);
+    if ((st = uam_port_join_named(m, "hart0:reset", "reset:system")) != UAM_OK)
+        return st;
     if ((st = uam_board_add_uart_input(m, "uart0", uart)) != UAM_OK)
         return st;
 
