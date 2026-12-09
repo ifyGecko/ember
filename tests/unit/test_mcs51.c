@@ -57,7 +57,7 @@ static void sysw(uam_machine *m, uint32_t id, uint32_t v)
 static void line(uam_machine *m, unsigned n, int level) { uam_cpu_irq_sink(uam_machine_hart(m, 0), n, level); }
 static bool take(uam_machine *m) { uam_cpu *c = uam_machine_cpu(m, 0); return c->isa->irq_take(c); }
 static bool wake(uam_machine *m) { uam_cpu *c = uam_machine_cpu(m, 0); return c->isa->irq_wakeup(c); }
-static void step(uam_machine *m, uint64_t n) { uam_exec_run(uam_machine_exec(m, 0), n); }
+static void step(uam_machine *m, uint64_t n) { uam_machine_run(m, n); }
 static uint8_t sp(uam_machine *m) { return uam_machine_cpu(m, 0)->regfile[REG_SP]; }
 
 static unsigned acked[8], n_acked;
@@ -210,7 +210,7 @@ static void test_ie_shadow(void)
     code(m, 0x200, late, sizeof(late));
     uam_machine_cpu(m, 0)->pc = 0x200;
     line(m, 1, 1);
-    EQ64(uam_exec_run(uam_machine_exec(m, 0), 34), UAM_STOP_INSN_LIMIT, "an IE write in the last slot is not an error");
+    EQ64(uam_machine_run(m, 34), UAM_STOP_INSN_LIMIT, "an IE write in the last slot is not an error");
     EQ64(uam_mcs51_iram_read(uam_machine_hart(m, 0), 0x08), 0x23, "the return address is after the NOP behind it");
     tm_free(m);
 }
@@ -233,7 +233,7 @@ static void test_hook_after_ie(void)
     uam_machine_cpu(m, 0)->pc = 0x200;
     hook_hits = 0;
     CHECK(uam_machine_add_pc_hook(m, 0x203, count_hook, NULL) == UAM_OK, "add");
-    EQ64(uam_exec_run(uam_machine_exec(m, 0), 10), UAM_STOP_ERROR, "a hook after an IE write is an error");
+    EQ64(uam_machine_run(m, 10), UAM_STOP_ERROR, "a hook after an IE write is an error");
     EQ64(hook_hits, 0, "it never fired");
     EQ64(uam_machine_cpu(m, 0)->pc, 0x200, "nothing ran");
     tm_free(m);

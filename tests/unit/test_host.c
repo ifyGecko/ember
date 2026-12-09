@@ -759,14 +759,14 @@ static void test_host_loop(const char *dir)
 {
     /* No host: waiting with nothing pending is a deadlock. */
     uam_machine *m = waiting_machine(NULL);
-    CHECK(uam_exec_run(uam_machine_exec(m, 0), 1000) == UAM_STOP_DEADLOCK, "deadlock without host");
+    CHECK(uam_machine_run(m, 1000) == UAM_STOP_DEADLOCK, "deadlock without host");
     tm_free(m);
 
     /* A host loop with no fds cannot wake the hart either. */
     m = waiting_machine(NULL);
     uam_host *h = uam_host_create();
     uam_host_attach(h, m);
-    CHECK(uam_exec_run(uam_machine_exec(m, 0), 1000) == UAM_STOP_DEADLOCK, "deadlock with an fd-less host");
+    CHECK(uam_machine_run(m, 1000) == UAM_STOP_DEADLOCK, "deadlock with an fd-less host");
     uam_host_destroy(h);
     tm_free(m);
 
@@ -794,7 +794,7 @@ static void test_host_loop(const char *dir)
     h = uam_host_create();
     uam_host_add_chardev(h, cd);
     uam_host_attach(h, m);
-    uam_stop_reason why = uam_exec_run(uam_machine_exec(m, 0), 1000);
+    uam_stop_reason why = uam_machine_run(m, 1000);
     CHECK(why == UAM_STOP_REQUEST && w->got == '!', "host input woke the run (why=%d got=%d)",
           why, w->got);
     uam_host_destroy(h);
@@ -823,7 +823,7 @@ static void rearm_fire(void *ctx)
 static uam_machine *stalled_machine(rearm *r, wake_dev **wake)
 {
     uam_machine *m = waiting_machine(wake);
-    uam_machine_exec(m, 0)->max_stall = 1000;
+    uam_machine_set_max_stall(m, 1000);
     *r = (rearm){ .s = uam_machine_sched(m) };
     uam_timer_init(&r->t, rearm_fire, r);
     uam_timer_arm(uam_machine_sched(m), &r->t, 100);
@@ -831,7 +831,7 @@ static uam_machine *stalled_machine(rearm *r, wake_dev **wake)
 }
 
 static uam_machine *volatile g_sig_machine;
-static void on_sigusr1(int sig) { (void)sig; uam_exec_stop(uam_machine_exec(g_sig_machine, 0), 130); }
+static void on_sigusr1(int sig) { (void)sig; uam_machine_stop(g_sig_machine, 130); }
 
 /* Fork a child that, after 300 ms, writes '!' to fd (fd >= 0) or signals us. */
 static pid_t later(int fd)
@@ -858,7 +858,7 @@ static void test_host_stall(const char *dir)
     uam_machine *m = stalled_machine(&r, NULL);
     uam_host *h = uam_host_create();
     uam_host_attach(h, m);
-    uam_stop_reason why = uam_exec_run(uam_machine_exec(m, 0), 1000);
+    uam_stop_reason why = uam_machine_run(m, 1000);
     CHECK(why == UAM_STOP_LIVELOCK, "livelock with an fd-less host (why=%d)", why);
     CHECK(r.fires == 1000, "after max_stall timer events (%llu)", (unsigned long long)r.fires);
     uam_host_destroy(h);
@@ -888,7 +888,7 @@ static void test_host_stall(const char *dir)
     uam_host_attach(h, m);
 
     pid_t pid = later(c);
-    why = uam_exec_run(uam_machine_exec(m, 0), 1000);
+    why = uam_machine_run(m, 1000);
     waitpid(pid, NULL, 0);
     CHECK(why == UAM_STOP_REQUEST && w->got == '!', "late input reached the stalled guest "
           "(why=%d got=%d)", why, w->got);
@@ -898,7 +898,7 @@ static void test_host_stall(const char *dir)
 
     /* A signal interrupts that wait (SIGINT/SIGTERM in the runner). */
     w->got = 0;
-    uam_machine_exec(m, 0)->stop_request = false;
+    uam_machine_cancel_stop(m);
     r.fires = 0;
     g_sig_machine = m;
     struct sigaction sa, old;
@@ -907,11 +907,11 @@ static void test_host_stall(const char *dir)
     sigemptyset(&sa.sa_mask);
     sigaction(SIGUSR1, &sa, &old);
     pid = later(-1);
-    why = uam_exec_run(uam_machine_exec(m, 0), 1000);
+    why = uam_machine_run(m, 1000);
     waitpid(pid, NULL, 0);
     sigaction(SIGUSR1, &old, NULL);
     g_sig_machine = NULL;
-    CHECK(why == UAM_STOP_REQUEST && uam_machine_exec(m, 0)->stop_status == 130 && w->got == 0,
+    CHECK(why == UAM_STOP_REQUEST && uam_machine_stop_status(m) == 130 && w->got == 0,
           "a signal ends the wait (why=%d)", why);
     CHECK(r.fires <= 1001, "blocked until the signal (%llu timer events)",
           (unsigned long long)r.fires);

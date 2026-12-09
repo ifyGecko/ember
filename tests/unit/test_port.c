@@ -482,7 +482,7 @@ static void test_machine_offers(void)
     CHECK(uam_port_join_named(m, "c:tell", "reset:cpu") == UAM_OK
           && uam_port_join_named(m, "d:tell", "stop:status") == UAM_OK, "joined");
     tm_sealed(m);
-    uam_exec *x = uam_hart_exec(uam_machine_hart(m, 0));
+    uam_run *x = uam_machine_run_state(m);
     CHECK(!x->reset_request, "no reset asked");
     uam_port_call_notify(&c->tell, 0);
     CHECK(x->reset_request && x->reset_kind == UAM_RESET_CPU, "a cpu reset requested");

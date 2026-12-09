@@ -313,7 +313,7 @@ static void test_cpu_observers(void)
     int ib = uam_exec_add_cpu_observer(uam_machine_exec(m, 0), &b.obs);
     CHECK(ia >= 0 && ib >= 0 && ia != ib, "ids");
     log_clear();
-    uam_exec_run(uam_machine_exec(m, 0), 3);   /* the load fault is delivered (no exception hook) */
+    uam_machine_run(m, 3);   /* the load fault is delivered (no exception hook) */
     CHECK(a.exceptions == 1 && uam_machine_cpu(m, 0)->pc == VECTOR, "a sees the exception (%u), pc 0x%llx",
           a.exceptions, (unsigned long long)uam_machine_cpu(m, 0)->pc);
     uam_cpu_irq_sink(uam_machine_hart(m, 0), UAM_MIPS_IRQ_HW0, 1);
@@ -380,7 +380,7 @@ static void test_exc_verdicts(void)
         uam_exec_add_exc_hook(uam_machine_exec(m, 0), exc_fn, &a);
         uam_machine_add_exc_hook(m, exc_fn, &b);
         log_clear();
-        uam_stop_reason r = uam_exec_run(uam_machine_exec(m, 0), 3);
+        uam_stop_reason r = uam_machine_run(m, 3);
         CHECK(r == cases[i].stop, "case %u: stop %d", i, r);
         CHECK(!strcmp(log_buf, "ab"), "case %u: both called, in order: %s", i, log_buf);
         if (cases[i].stop == UAM_STOP_EXC_HOOK)
@@ -398,7 +398,7 @@ static void test_exc_verdicts(void)
     hook b = { .name = 'b', .verdict = UAM_HOOK_CONTINUE, .remove_id = -1 };
     uam_exec_add_exc_hook(uam_machine_exec(m, 0), exc_fn, &a);
     uam_exec_add_exc_hook(uam_machine_exec(m, 0), exc_fn, &b);
-    uam_exec_run(uam_machine_exec(m, 0), 3);
+    uam_machine_run(m, 3);
     CHECK(a.pc_seen == 0x80000004u && b.pc_seen == 0x80000008u, "b sees what a left (0x%llx)",
           (unsigned long long)b.pc_seen);
     tm_free(m);
@@ -412,11 +412,11 @@ static void test_exc_verdicts(void)
     uam_exec_add_exc_hook(uam_machine_exec(m, 0), exc_fn, &b);
     a.remove_id = ia;
     log_clear();
-    uam_stop_reason r = uam_exec_run(uam_machine_exec(m, 0), 3);
+    uam_stop_reason r = uam_machine_run(m, 3);
     CHECK(!strcmp(log_buf, "ab") && r == UAM_STOP_EXC_HOOK, "b, after a, still called: %s", log_buf);
     CHECK(uam_machine_exec(m, 0)->exc_hooks.live == 1 && uam_machine_exec(m, 0)->exc_hooks.n == 1,
           "a reclaimed after the round");
-    r = uam_exec_run(uam_machine_exec(m, 0), 3);
+    r = uam_machine_run(m, 3);
     CHECK(!strcmp(log_buf, "abb") && r == UAM_STOP_EXC_HOOK, "the re-run: b only: %s", log_buf);
     tm_free(m);
 }
@@ -437,7 +437,7 @@ static void test_irq_verdicts(void)
         int ib = uam_exec_add_irq_hook(uam_machine_exec(m, 0), irq_fn, &b);
         uam_cpu_irq_sink(uam_machine_hart(m, 0), UAM_MIPS_IRQ_HW0, 1);
         log_clear();
-        uam_stop_reason r = uam_exec_run(uam_machine_exec(m, 0), 10);
+        uam_stop_reason r = uam_machine_run(m, 10);
         CHECK(r == cases[i].stop, "case %u: stop %d", i, r);
         CHECK(!strcmp(log_buf, "ab"), "case %u: both called once, in order: %s", i, log_buf);
         CHECK(a.pc_seen == VECTOR && b.pc_seen == VECTOR, "case %u: at the handler", i);
@@ -482,14 +482,14 @@ static void test_fuzz_beside_board(void)
     uam_fuzz *f = uam_fuzz_create(m, &cfg, err, sizeof(err));
     CHECK(f, "create: %s", err);
     CHECK(uam_machine_exec(m, 0)->exc_hooks.live == 2, "the harness's observer is added beside the board's");
-    uam_stop_reason r = uam_exec_run(uam_machine_exec(m, 0), 10);
+    uam_stop_reason r = uam_machine_run(m, 10);
     CHECK(r == UAM_STOP_EXC_HOOK && board.calls == 1,
           "the board's observer is called while the harness exists (stop %d, calls %u)", r,
           board.calls);
     uam_fuzz_destroy(f);
     CHECK(uam_machine_exec(m, 0)->exc_hooks.live == 1 && uam_machine_exec(m, 0)->exc_hooks.v[0].id == id,
           "destroy removes only the harness's own");
-    r = uam_exec_run(uam_machine_exec(m, 0), 10);
+    r = uam_machine_run(m, 10);
     CHECK(r == UAM_STOP_EXC_HOOK && board.calls == 2,
           "and the board's is still called afterwards (stop %d, calls %u)", r, board.calls);
     uam_machine_remove_exc_hook(m, id);

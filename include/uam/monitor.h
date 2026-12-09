@@ -3,7 +3,7 @@
  *
  * A program (uam-run) creates a monitor over its machine and host loop, opens one or
  * more ways in, and runs the machine through uam_monitor_serve instead of
- * uam_exec_run. Commands then pause, inspect and steer the run while it goes:
+ * uam_machine_run. Commands then pause, inspect and steer the run while it goes:
  *
  *     uam_monitor *mon = uam_monitor_create(m, host, &(uam_monitor_config){ .hold = true });
  *     uam_monitor_listen(mon, "unix:mon.sock", err, sizeof(err));
@@ -73,7 +73,7 @@ uam_status   uam_monitor_run_script(uam_monitor *mon, const char *path, char *er
 /*
  * Run the machine for up to max_insns instructions in all (0: no limit), serving the
  * monitor, until the run is over: it ended (without hold), or a client said "quit".
- * Returns why, as uam_exec_run would: a "quit N" is UAM_STOP_REQUEST with
+ * Returns why, as uam_machine_run would: a "quit N" is UAM_STOP_REQUEST with
  * exec.stop_status N; a plain "quit" after the run ended returns how it ended, and
  * before that is UAM_STOP_REQUEST with status 0.
  */

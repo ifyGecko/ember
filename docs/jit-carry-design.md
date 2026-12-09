@@ -194,7 +194,7 @@ Each stage is one commit, measured with `tools/xbench.sh --per-kernel` and on bo
 
 ## 5. Testing
 
-**test_jitdiff level E (new): chained block pairs and loops.** Levels B–D run one block at a time with chaining off (`ch.link = false`), so they cannot see this stage at all. Level E keeps chaining on and drives the run loop with `uam_exec_run`. Patterns:
+**test_jitdiff level E (new): chained block pairs and loops.** Levels B–D run one block at a time with chaining off (`ch.link = false`), so they cannot see this stage at all. Level E keeps chaining on and drives the run loop with `uam_machine_run`. Patterns:
 - B writes flag-like bytes and chains to S, which overwrites them after:
   - a load or store to RAM;
   - a load from a device whose callback hashes the register file;

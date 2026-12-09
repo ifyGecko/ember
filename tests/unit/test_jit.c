@@ -347,7 +347,7 @@ static void note(outcome *o, uam_machine *m, const tickdev *t)
 
 static void run(uam_machine *m, uint64_t n, const char *what, mode md)
 {
-    uam_stop_reason why = uam_exec_run(uam_machine_exec(m, 0), n);
+    uam_stop_reason why = uam_machine_run(m, n);
     CHECK(why == UAM_STOP_INSN_LIMIT, "%s: %s: stopped by %s", mode_name[md], what,
           uam_stop_reason_str(why));
 }
@@ -364,8 +364,8 @@ static outcome scenario(mode md)
     note(&o, m, t);
 
     /* From here on the host is polled every 16 blocks, chained or not. */
-    uam_exec_host host = { .poll = count_poll, .ctx = &o.polls, .poll_interval = 16 };
-    uam_exec_set_host(uam_machine_exec(m, 0), &host);
+    uam_run_host host = { .poll = count_poll, .ctx = &o.polls, .poll_interval = 16 };
+    uam_run_set_host(uam_machine_run_state(m), &host);
 
     /* 2. The host rewrites code that linked blocks jump into. */
     put32(m, PATCH, ADDIU(T4, T4, 1000));
@@ -457,10 +457,10 @@ static void test_trace_disables(void)
     CHECK(devnull != NULL, "open /dev/null");
     uam_machine_exec(m, 0)->trace = UAM_TRACE_BLOCKS;
     uam_machine_exec(m, 0)->trace_out = devnull;
-    uam_exec_run(uam_machine_exec(m, 0), 20000);
+    uam_machine_run(m, 20000);
     CHECK(uam_machine_exec(m, 0)->stats.blocks_chained == 0, "no chaining while tracing blocks");
     uam_machine_exec(m, 0)->trace = 0;
-    uam_exec_run(uam_machine_exec(m, 0), 20000);
+    uam_machine_run(m, 20000);
     CHECK(uam_machine_exec(m, 0)->stats.blocks_chained > 0, "chaining resumes when tracing stops");
     tm_free(m);
     fclose(devnull);
@@ -471,7 +471,7 @@ static void test_trace_disables(void)
 static uam_hook_action stop_hook(void *ctx, uam_cpu *cpu, uint64_t pc)
 {
     (void)cpu; (void)pc;
-    uam_exec_stop(ctx, 7);
+    uam_machine_stop(ctx, 7);
     return UAM_HOOK_CONTINUE;
 }
 
@@ -481,10 +481,10 @@ static void test_stop_in_chain(void)
     for (mode md = INTERP; md <= JIT_CHAIN; md++) {
         uam_machine *m;
         build(&m, md);
-        uam_exec_run(uam_machine_exec(m, 0), 123457);
+        uam_machine_run(m, 123457);
         /* a hook that requests a stop: the run ends right there */
-        uam_exec_add_pc_hook(uam_machine_exec(m, 0), 0x80000030u, stop_hook, uam_machine_exec(m, 0));
-        CHECK(uam_exec_run(uam_machine_exec(m, 0), 0) == UAM_STOP_REQUEST, "%s: stop requested",
+        uam_exec_add_pc_hook(uam_machine_exec(m, 0), 0x80000030u, stop_hook, m);
+        CHECK(uam_machine_run(m, 0) == UAM_STOP_REQUEST, "%s: stop requested",
               mode_name[md]);
         at[md] = uam_machine_cpu(m, 0)->icount;
         tm_free(m);
@@ -503,7 +503,7 @@ static void test_stop_in_chain(void)
 static uam_hook_action halt_hook(void *ctx, uam_cpu *cpu, uint64_t pc)
 {
     (void)cpu; (void)pc;
-    uam_exec_stop(ctx, 0);
+    uam_machine_stop(ctx, 0);
     return UAM_HOOK_CONTINUE;
 }
 
@@ -534,8 +534,8 @@ static void test_store_to_new_code_page(void)
         if (md != INTERP)
             CHECK(uam_exec_enable_jit(uam_machine_exec(m, 0)), "jit");
         uam_machine_exec(m, 0)->chain = md == JIT_CHAIN;
-        uam_exec_add_pc_hook(uam_machine_exec(m, 0), p + 44, halt_hook, uam_machine_exec(m, 0));
-        uam_exec_run(uam_machine_exec(m, 0), 1000);
+        uam_exec_add_pc_hook(uam_machine_exec(m, 0), p + 44, halt_hook, m);
+        uam_machine_run(m, 1000);
         CHECK(gpr(m, T1) == 3, "%s: the rewritten instruction ran (t1 = %u)", mode_name[md],
               gpr(m, T1));
         tm_free(m);
@@ -543,13 +543,13 @@ static void test_store_to_new_code_page(void)
 }
 
 /*
- * uam_exec_stop from a signal handler. The guest is a loop that counts in a register:
+ * uam_machine_stop from a signal handler. The guest is a loop that counts in a register:
  * no device, no timer, no instruction limit, so nothing but the request brings native
  * code back to the run loop - which the JIT guarantees by bounding its chains. The
  * request repeats every 20 ms and must be seen well before the eleventh; a run that has
  * not ended after 2 s never will.
  */
-static uam_exec *volatile alarm_exec;
+static uam_machine *volatile alarm_machine;
 static volatile sig_atomic_t alarms;
 
 static void on_alarm(int sig)
@@ -561,7 +561,7 @@ static void on_alarm(int sig)
             _exit(1);
         _exit(1);
     }
-    uam_exec_stop(alarm_exec, 9);
+    uam_machine_stop(alarm_machine, 9);
 }
 
 static void test_async_stop(void)
@@ -581,7 +581,7 @@ static void test_async_stop(void)
             CHECK(uam_exec_enable_jit(uam_machine_exec(m, 0)), "jit available");
             uam_machine_exec(m, 0)->chain = md >= JIT_CHAIN;
         }
-        alarm_exec = uam_machine_exec(m, 0);
+        alarm_machine = m;
         alarms = 0;
         struct sigaction sa, old;
         memset(&sa, 0, sizeof(sa));
@@ -591,10 +591,10 @@ static void test_async_stop(void)
         const struct itimerval every = { .it_interval = { 0, 20000 }, .it_value = { 0, 20000 } };
         const struct itimerval never = { { 0, 0 }, { 0, 0 } };
         setitimer(ITIMER_REAL, &every, NULL);
-        const uam_stop_reason why = uam_exec_run(uam_machine_exec(m, 0), 0);
+        const uam_stop_reason why = uam_machine_run(m, 0);
         setitimer(ITIMER_REAL, &never, NULL);
         sigaction(SIGALRM, &old, NULL);
-        CHECK(why == UAM_STOP_REQUEST && uam_machine_exec(m, 0)->stop_status == 9,
+        CHECK(why == UAM_STOP_REQUEST && uam_machine_stop_status(m) == 9,
               "%s: a signal handler's stop ends the run (why=%d)", mode_name[md], (int)why);
         CHECK(alarms <= 10, "%s: the stop is seen soon (after %d requests)", mode_name[md], (int)alarms);
         /* at an instruction boundary: maybe before the last pass's delay slot */
@@ -618,7 +618,7 @@ static void test_arena_recycle(void)
         const mode md = k ? JIT_SMALL : INTERP;
         uam_machine *m;
         tickdev *t = build(&m, md);
-        uam_exec_run(uam_machine_exec(m, 0), 30000000);
+        uam_machine_run(m, 30000000);
         h[k] = state_hash(m, t);
         if (md == JIT_SMALL) {
             code = uam_machine_exec(m, 0)->stats.code_bytes;

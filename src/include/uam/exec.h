@@ -157,24 +157,35 @@ typedef struct uam_pc_hook {
 /* --- host integration ----------------------------------------------------- */
 
 /*
- * Optional bridge to the host side (host I/O, real-time pacing). The executor
- * stays deterministic unless a host bridge makes it otherwise.
+ * Optional bridge to the host side (host I/O, real-time pacing). A run stays
+ * deterministic unless a host bridge makes it otherwise.
  */
-typedef struct uam_exec_host {
+typedef struct uam_run_host {
     /* Called every `poll_interval` executed blocks (0 = 1024): deliver pending
      * host input to devices, optionally throttle to real time. */
     void (*poll)(void *ctx);
-    /* The hart is idle and the next timer is `ticks` away (UINT64_MAX: none).
+    /* Every hart is idle and the next timer is `ticks` away (UINT64_MAX: none).
      * May block on host input. Sets *skip (<= ticks) to the virtual time to
-     * advance. Returns false if nothing can ever wake the hart (deadlock). */
+     * advance. Returns false if nothing can ever wake a hart (deadlock). */
     bool (*idle)(void *ctx, uint64_t ticks, uint64_t *skip);
     void    *ctx;
     uint32_t poll_interval;
-} uam_exec_host;
+} uam_run_host;
 
+struct uam_run;
+
+/*
+ * The translator: one per hart, allocated with its processor. It turns the hart's guest
+ * code into blocks and runs them (run_loop), with what is the hart's own: its translation
+ * cache and JIT and their settings, its hooks, passes and observers, its history and
+ * traces, the requests made of it alone (a fault stop, deferred calls) and the
+ * translation counters of the statistics. What runs the harts of a machine is its run
+ * state (uam_run, below).
+ */
 typedef struct uam_exec {
     uam_cpu         *cpu;
     uam_sched       *sched;
+    struct uam_run  *run;             /* the run state of the hart's machine (uam_run_add) */
     uam_tcache       tc;
     uam_builder      b;
     uint64_t        *temps;
@@ -194,15 +205,7 @@ typedef struct uam_exec {
     FILE            *trace_out;
     uint64_t         trace_lo, trace_hi;  /* UAM_TRACE_BLOCKS: only pcs in [lo, hi) (hi=0: all) */
     uint64_t         trace_after;     /* UAM_TRACE_BLOCKS: only once icount >= this */
-    volatile bool    stop_request;    /* set by uam_exec_stop, possibly from a signal handler */
-    int64_t          stop_status;     /* status from uam_exec_stop / TRAP HALT */
-    uam_exec_stats   stats;
-
-    /* reset */
-    bool             reset_request;
-    uam_reset_kind   reset_kind;
-    uam_reset_fn     reset_fn;
-    void            *reset_ctx;
+    uam_exec_stats   stats;           /* its own; idle_ticks and resets are the run state's */
 
     /* PC hooks */
     uam_pc_hook     *hooks;
@@ -210,10 +213,6 @@ typedef struct uam_exec {
     uint64_t         hook_filter[16];     /* 1024-bit pre-filter on hashed pcs */
     bool             hook_fired;          /* hooks already ran for (pc, icount) below */
     uint64_t         hook_fired_pc, hook_fired_icount;
-
-    /* host bridge */
-    uam_exec_host    host;
-    uint32_t         blocks_since_poll;
 
     /* IR passes (pass.h), in registration order */
     const uam_pass **passes;
@@ -231,24 +230,6 @@ typedef struct uam_exec {
     uam_subs         exc_hooks;
     uam_subs         irq_hooks;
 
-    /* Bounds on virtual time, which (unlike icount) advances while the hart
-     * waits. Both are deterministic: no host time is involved.
-     *   max_time:  stop with UAM_STOP_TIME_LIMIT once uam_sched_now() reaches
-     *              this absolute tick (0 = only at UAM_SCHED_TIME_MAX).
-     *   max_stall: after this many consecutive stall rounds - an idle skip
-     *              to the next timer, or a uam_sched_run_due that left timers
-     *              due - without a single instruction retiring, the timers
-     *              are taken to be unable to wake the hart (a WAIT whose
-     *              interrupt line is not wired, say). A waiting hart then
-     *              blocks on host input through host.idle(ticks = UINT64_MAX)
-     *              instead of skipping time; if nothing could deliver input
-     *              (no host bridge, or it reports a deadlock), and for a
-     *              timer storm, the run stops with UAM_STOP_LIVELOCK.
-     *              0 = never. Default UAM_DEFAULT_MAX_STALL (hart.h). */
-    uint64_t         max_time;
-    uint64_t         max_stall;
-    uint64_t         stall, stall_icount;
-
     /* fault-loop detection */
     bool             last_fetch_fault_valid;
     uint64_t         last_fetch_fault_pc, last_fetch_fault_icount;
@@ -264,31 +245,61 @@ typedef struct uam_exec {
     /* uam_exec_set_history: a ring of the last hist_cap events (hist == NULL: off) */
     struct uam_hist_entry *hist;
     uint32_t         hist_cap, hist_n, hist_pos;
+} uam_exec;
 
-    /* Machines of several harts (uam_machine_add_harts). The first hart's executor
-     * runs them all: `smp` lists every processor's executor, its own first,
-     * and uam_exec_run(the first's) interleaves them in slices of `quantum`
-     * instructions on the shared virtual clock (time advances while any
-     * processor runs; idle skips happen only when every one waits). The
-     * others point `ctl` at it: stop and reset requests, the host bridge,
-     * the instruction budget and the time bounds are its; PC, exception and
-     * interrupt observers and IR passes are per executor. Where the
-     * interleaving stands (slice_*) is machine state: a run that stops
-     * mid-slice resumes there, so splitting a run into several - or saving and
-     * restoring a snapshot in between - interleaves exactly as one run would. */
-    struct uam_exec **smp;
-    uint32_t         n_smp, quantum;
-    struct uam_exec *ctl;
-    uam_cpu         *running;        /* the processor in its slice (NULL: single) */
+/*
+ * The run state: one per machine. It runs the machine's harts, interleaved in slices of
+ * `quantum` instructions on the machine's one clock (time advances while any hart runs;
+ * idle skips happen only when every one waits), and holds what is the machine's and no
+ * hart's: stop and reset requests and the reset handler, the bounds on time and on
+ * stalls, the host bridge, the instructions retired, where the interleaving stands, and
+ * the idle and reset counters of the statistics. Where the interleaving stands (slice_*)
+ * is machine state: a run that stops mid-slice resumes there, so splitting a run into
+ * several - or saving and restoring a snapshot in between - interleaves exactly as one
+ * run would.
+ */
+typedef struct uam_run {
+    /* Read between every two blocks, so together at the start. */
+    volatile bool    stop_request;   /* set by uam_run_stop, possibly from a signal handler */
+    bool             smp_resync;     /* a snapshot was restored mid-slice: resume from slice_* */
+    bool             reset_request;
+    uint32_t         blocks_since_poll;
+    uam_run_host     host;
+    /* The rest. */
+    int64_t          stop_status;    /* status from uam_run_stop / TRAP HALT */
+    uam_reset_kind   reset_kind;
+    uam_reset_fn     reset_fn;
+    void            *reset_ctx;
+    uam_sched       *sched;          /* the machine's clock */
+    uam_exec       **harts;          /* every hart's translator, in the order placed */
+    uint32_t         n_harts, quantum;
+    uam_cpu         *running;        /* the processor in its slice (NULL: none) */
     uint64_t         retired;        /* instructions all processors retired */
     uint32_t         slice_cpu;      /* the processor whose slice is current */
     uint64_t         slice_left;     /* instructions left in it (0: a fresh slice) */
     bool             round_ran;      /* a processor has run in the current round */
     uint64_t         slice_base;     /* the running processor's icount when slice_left was set */
-    bool             smp_resync;     /* a snapshot was restored mid-slice: resume from slice_* */
-    bool             in_run;         /* inside uam_exec_run (the controller's, for the others) */
-
-} uam_exec;
+    bool             in_run;         /* inside uam_run_harts */
+    /* Bounds on virtual time, which (unlike icount) advances while the harts
+     * wait. Both are deterministic: no host time is involved.
+     *   max_time:  stop with UAM_STOP_TIME_LIMIT once uam_sched_now() reaches
+     *              this absolute tick (0 = only at UAM_SCHED_TIME_MAX).
+     *   max_stall: after this many consecutive stall rounds - an idle skip
+     *              to the next timer, or a uam_sched_run_due that left timers
+     *              due - without a single instruction retiring on any hart, the
+     *              timers are taken to be unable to wake a hart (a WAIT whose
+     *              interrupt line is not wired, say). Waiting harts then
+     *              block on host input through host.idle(ticks = UINT64_MAX)
+     *              instead of skipping time; if nothing could deliver input
+     *              (no host bridge, or it reports a deadlock), and for a
+     *              timer storm, the run stops with UAM_STOP_LIVELOCK.
+     *              0 = never. Default UAM_DEFAULT_MAX_STALL (hart.h). */
+    uint64_t         max_time;
+    uint64_t         max_stall;
+    uint64_t         stall, stall_icount;
+    /* statistics (uam_exec_stats' idle_ticks and resets) */
+    uint64_t         idle_ticks, resets;
+} uam_run;
 
 uam_status      uam_exec_init(uam_exec *x, uam_cpu *cpu, uam_sched *sched);
 void            uam_exec_fini(uam_exec *x);
@@ -296,14 +307,22 @@ void            uam_exec_fini(uam_exec *x);
  * runs: cpu->bus, the translation cache and the code-write subscription move to it, and
  * what was translated or cached for the other bus goes. */
 uam_status      uam_exec_set_bus(uam_exec *x, uam_bus *bus);
-/* Run until something stops the hart. max_insns = 0 means no limit. */
-uam_stop_reason uam_exec_run(uam_exec *x, uint64_t max_insns);
+
+/* A run state over the clock `sched`, with no hart yet; uam_run_fini frees what it
+ * allocated (not the harts). */
+void            uam_run_init(uam_run *r, uam_sched *sched);
+void            uam_run_fini(uam_run *r);
+/* Add hart x (its translator, initialised) as the next hart r runs. */
+uam_status      uam_run_add(uam_run *r, uam_exec *x);
+/* Run the harts until something stops them. max_insns (every hart's instructions
+ * together) = 0 means no limit. */
+uam_stop_reason uam_run_harts(uam_run *r, uint64_t max_insns);
 /* Request a stop. Safe to call from a device, a hook, or a signal handler. From
- * a device or a hook the hart stops at the next instruction boundary. So it does
- * for a signal handler under the interpreter; native code learns of a request made
+ * a device or a hook the hart running stops at the next instruction boundary. So it
+ * does for a signal handler under the interpreter; native code learns of a request made
  * behind its back when it next comes back to the run loop, at a block boundary at
  * most a few thousand blocks on. */
-void            uam_exec_stop(uam_exec *x, int64_t status);
+void            uam_run_stop(uam_run *r, int64_t status);
 /*
  * For a data access the bus refused on purpose (a guard, guard.h), made while x's
  * processor runs: stop the run with UAM_STOP_GUARD instead of delivering the
@@ -311,7 +330,7 @@ void            uam_exec_stop(uam_exec *x, int64_t status);
  * exception observer's stop: resuming re-executes it), also stored in *pc_out if
  * pc_out is not NULL. If the block ends without an exception (the access's failure
  * was absorbed, or it came from a device between instructions), the run stops at
- * the next instruction boundary instead. A request made outside uam_exec_run is
+ * the next instruction boundary instead. A request made outside uam_run_harts is
  * dropped when the next run starts.
  */
 void            uam_exec_request_fault_stop(uam_exec *x, uint64_t *pc_out);
@@ -321,31 +340,31 @@ void            uam_exec_request_stop_at_fault(uam_exec *x, uint64_t *pc_out, ua
  * Call fn, as a PC hook is called, at the next instruction boundary of x's processor:
  * made while that processor runs (from a bus watch, a device), the instruction executing
  * now completes first, and fn then sees precise state with pc the next instruction to
- * run. fn returning UAM_HOOK_STOP makes uam_exec_run return UAM_STOP_HOOK there. A request
+ * run. fn returning UAM_HOOK_STOP makes uam_run_harts return UAM_STOP_HOOK there. A request
  * for an fn and ctx already waiting changes nothing; up to UAM_EXEC_MAX_CALLS different
  * ones wait per processor and are called in the order they were made (a further one
  * replaces the last). If the instruction raises an exception, fn is called once the
  * handler is entered; if the run ends first (a stop at that instruction), fn is called
- * before uam_exec_run returns, so no request outlives its run. A request made outside
- * uam_exec_run is dropped when the next run starts; uam_exec_cancel_call withdraws one.
+ * before uam_run_harts returns, so no request outlives its run. A request made outside
+ * uam_run_harts is dropped when the next run starts; uam_exec_cancel_call withdraws one.
  * For acting on a data access once it has happened (rules.h).
  */
 void            uam_exec_request_call(uam_exec *x, uam_pc_hook_fn fn, void *ctx);
 void            uam_exec_cancel_call(uam_exec *x, uam_pc_hook_fn fn, void *ctx);
 
-/* Request a reset at the next instruction boundary. uam_exec_run performs it
- * through the reset handler and keeps running; without a handler it returns
+/* Request a reset at the next instruction boundary of the hart running. uam_run_harts
+ * performs it through the reset handler and keeps running; without a handler it returns
  * UAM_STOP_RESET. */
-void            uam_exec_request_reset(uam_exec *x, uam_reset_kind kind);
-void            uam_exec_set_reset_handler(uam_exec *x, uam_reset_fn fn, void *ctx);
+void            uam_run_request_reset(uam_run *r, uam_reset_kind kind);
+void            uam_run_set_reset_handler(uam_run *r, uam_reset_fn fn, void *ctx);
+/* The host bridge (NULL: none). */
+void            uam_run_set_host(uam_run *r, const uam_run_host *host);
 
 /* PC hooks. Several hooks may share a pc; they run in insertion order.
  * Adding or removing a hook discards translated code. */
 uam_status      uam_exec_add_pc_hook(uam_exec *x, uint64_t pc, uam_pc_hook_fn fn, void *ctx);
 bool            uam_exec_remove_pc_hook(uam_exec *x, uint64_t pc, uam_pc_hook_fn fn, void *ctx);
 bool            uam_exec_has_pc_hook(const uam_exec *x, uint64_t pc);
-
-void            uam_exec_set_host(uam_exec *x, const uam_exec_host *host);
 
 /*
  * Edge coverage. Instrument the given sites (copied; see cov.h) and count into

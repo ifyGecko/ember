@@ -768,7 +768,7 @@ static uam_status ping_write(uam_device *dev, uint64_t off, unsigned size, uint6
     if (off == 0)
         uam_link_send(d->port, v, 0, UAM_LINK_DATA, &v, 4);
     else if (off == 12)
-        uam_exec_stop(uam_machine_exec(d->m, 0), 0);
+        uam_machine_stop(d->m, 0);
     return UAM_OK;
 }
 

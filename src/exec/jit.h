@@ -53,7 +53,7 @@
  * tests in one add and a branch on its sign. It reads icount_stop on entry and after
  * every call it makes into C, which is where a block's own doing can change it: a
  * request made there stops the block at the next IMARK, as on the interpreter. One made
- * from outside the run (a signal handler: uam_exec_stop) is seen when native code next
+ * from outside the run (a signal handler: uam_machine_stop) is seen when native code next
  * comes back to the run loop, which the chain budget bounds.
  */
 #ifndef UAM_JIT_H

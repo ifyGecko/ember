@@ -136,7 +136,7 @@ typedef struct outcome {
 
 static void run(uam_machine *m, uint64_t n, mode md)
 {
-    uam_stop_reason why = uam_exec_run(uam_machine_exec(m, 0), n);
+    uam_stop_reason why = uam_machine_run(m, n);
     CHECK(why == UAM_STOP_INSN_LIMIT, "%s: stopped by %s", mode_name[md],
           uam_stop_reason_str(why));
 }

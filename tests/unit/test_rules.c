@@ -164,7 +164,7 @@ static uam_rule_info info(const uam_rules *rs, int i)
 
 static void run(uam_machine *m, uint64_t n, const char *what, bool jit)
 {
-    const uam_stop_reason why = uam_exec_run(uam_machine_exec(m, 0), n);
+    const uam_stop_reason why = uam_machine_run(m, n);
     CHECK(why == UAM_STOP_INSN_LIMIT, "%s (%s): stopped by %s", what, mode_name(jit),
           uam_stop_reason_str(why));
 }
@@ -244,7 +244,7 @@ static void test_cond_count(bool jit)
     uam_rule_stop rsn;
     CHECK(!uam_rules_last_stop(rs, &rsn), "%s: a stop before any ran", md);
 
-    uam_stop_reason why = uam_exec_run(uam_machine_exec(m, 0), 5000);
+    uam_stop_reason why = uam_machine_run(m, 5000);
     CHECK(why == UAM_STOP_HOOK, "%s: stopped by %s", md, uam_stop_reason_str(why));
     CHECK(reg(m, 0, "a0") == 5 && uam_machine_cpu(m, 0)->pc == COUNT, "%s: stopped at a0=%llu pc=0x%llx", md,
           (unsigned long long)reg(m, 0, "a0"), (unsigned long long)uam_machine_cpu(m, 0)->pc);
@@ -356,7 +356,7 @@ static void test_snapshot(bool jit)
     add(rs, "pc=0x14,set [[sp]]=[sp+4]");
     const int inc = add(rs, "pc=0x28,count=3,set t6=t6+1");
     while (info(rs, inc).fired < 2 && uam_machine_cpu(m, 0)->icount < 1000)
-        uam_exec_run(uam_machine_exec(m, 0), 1);
+        uam_machine_run(m, 1);
     CHECK(info(rs, inc).fired == 2 && reg(m, 0, "t6") == 2, "%s: two firings", md);
 
     uam_snapshot *s = NULL;
@@ -514,7 +514,7 @@ static void test_access(bool jit)
     m = build(jit, 0);
     rs = rules_new(m);
     add(rs, "write=p:0x8004,len=4,name=halt,stop");
-    uam_stop_reason why = uam_exec_run(uam_machine_exec(m, 0), 5000);
+    uam_stop_reason why = uam_machine_run(m, 5000);
     uam_rule_stop rsn = { 0 };
     CHECK(why == UAM_STOP_HOOK && uam_machine_cpu(m, 0)->pc == WAIT && uam_machine_cpu(m, 0)->icount == 5,
           "%s: access stop: %s at 0x%llx", md, uam_stop_reason_str(why),
@@ -595,7 +595,7 @@ static void test_delay(bool jit)
           && ri.delay == 100 && ri.arrivals > 10, "%s: early: fired=%llu waiting=%d", md,
           (unsigned long long)ri.fired, ri.waiting);
     while (reg(m, 0, "s2") == 0 && uam_machine_cpu(m, 0)->icount < 200)
-        uam_exec_run(uam_machine_exec(m, 0), 1);
+        uam_machine_run(m, 1);
     done_at[jit] = uam_machine_cpu(m, 0)->icount;
     CHECK(uam_machine_cpu(m, 0)->icount > 105 && uam_machine_cpu(m, 0)->icount <= 112
           && word(m, WORD_PA, 4) == 0x55,

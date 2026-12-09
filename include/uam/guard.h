@@ -5,7 +5,7 @@
  * directions it names (read, write or both). Any access that overlaps the range hits
  * it, so a 4-byte load that starts two bytes before a guard counts. What a hit does
  * is the guard's action:
- *   STOP   the access does not happen and uam_exec_run returns UAM_STOP_GUARD with
+ *   STOP   the access does not happen and uam_machine_run returns UAM_STOP_GUARD with
  *          the processor at the faulting instruction (resuming re-executes it): a
  *          debugger's watchpoint that fires before the access, whatever the guest's
  *          own exception handling would have done
@@ -88,7 +88,7 @@ typedef struct uam_guard_hit {
     const char      *name;        /* valid while the guard exists */
     uam_guard_action action;
     unsigned         cpu;         /* the processor that made the access (hartid) */
-    uint64_t         pc;          /* STOP, once uam_exec_run has returned: the faulting
+    uint64_t         pc;          /* STOP, once uam_machine_run has returned: the faulting
                                    * instruction. Otherwise the processor's pc when the
                                    * access was made (the start of its block, which may
                                    * be earlier than the instruction) */

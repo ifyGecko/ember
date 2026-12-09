@@ -44,7 +44,7 @@
  *                  rule NAME: cpu 0 pc 0x80001230 write 4 at 0x80200010 value 0x1 icount=4711
  *   dump [p:]ADDR LEN   print that line with "dump 0xADDR+0xLEN", then the LEN bytes at
  *                ADDR (two expressions; at most 65536 bytes) as a hex dump
- *   stop         stop the run there (uam_exec_run returns UAM_STOP_HOOK), as a breakpoint
+ *   stop         stop the run there (uam_machine_run returns UAM_STOP_HOOK), as a breakpoint
  *
  * A rule that fires runs its actions in the order written. Expressions are C's, on
  * unsigned 64-bit values:

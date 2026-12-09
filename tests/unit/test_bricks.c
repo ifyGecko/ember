@@ -295,8 +295,8 @@ static void test_base_ops(void)
 
     /* A CPU-only reset resets no device. */
     p->resets = 0;
-    uam_exec_request_reset(uam_machine_exec(m, 0), UAM_RESET_CPU);
-    uam_exec_run(uam_machine_exec(m, 0), 1);
+    uam_run_request_reset(uam_machine_run_state(m), UAM_RESET_CPU);
+    uam_machine_run(m, 1);
     CHECK(p->resets == 0, "a reset of the harts alone leaves the devices");
 
     unsigned destroyed = 0;

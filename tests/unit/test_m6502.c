@@ -96,7 +96,7 @@ static uint8_t *reg(uam_machine *m) { return uam_machine_cpu(m, 0)->regfile; }
 static void line(uam_machine *m, unsigned n, int level) { uam_cpu_irq_sink(uam_machine_hart(m, 0), n, level); }
 static bool take(uam_machine *m) { uam_cpu *c = uam_machine_cpu(m, 0); return c->isa->irq_take(c); }
 static bool wake(uam_machine *m) { uam_cpu *c = uam_machine_cpu(m, 0); return c->isa->irq_wakeup(c); }
-static void step(uam_machine *m, uint64_t n) { uam_exec_run(uam_machine_exec(m, 0), n); }
+static void step(uam_machine *m, uint64_t n) { uam_machine_run(m, n); }
 static void sysw(uam_machine *m, uint32_t id, uint8_t v)
 {
     uam_cpu *c = uam_machine_cpu(m, 0);

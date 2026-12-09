@@ -31,7 +31,7 @@ struct uam_host {
     uam_pacing   pacing;
     uint64_t     ticks_per_sec;
     uint64_t     max_ahead;    /* ticks */
-    uam_exec    *x;
+    uam_run     *run;          /* the run state of the machine attached (uam_host_attach) */
     bool         started;
     uint64_t     t0_ns;        /* host time at the pacing origin */
     uint64_t     v0;           /* virtual time at the pacing origin */
@@ -64,8 +64,8 @@ uam_host *uam_host_create(void)
 
 void uam_host_destroy(uam_host *h)
 {
-    if (h && h->x)
-        uam_exec_set_host(h->x, NULL);
+    if (h && h->run)
+        uam_run_set_host(h->run, NULL);
     for (unsigned i = 0; h && i < h->n_links; i++)
         uam_link_node_set_waiter(h->links[i], NULL, NULL);
     free(h);
@@ -128,7 +128,7 @@ static bool link_wait(void *ctx, uam_link_node *n)
     uam_host *h = ctx;
     (void)n;
     uam_host_poll(h, 1000);
-    return !(h->x && h->x->stop_request);
+    return !(h->run && h->run->stop_request);
 }
 
 uam_status uam_host_add_link(uam_host *h, uam_link_node *n)
@@ -214,7 +214,7 @@ void uam_host_poll(uam_host *h, int timeout_ms)
     }
     int rc = 0;
     if (n || timeout_ms > 0)
-        rc = poll(pfd, n, timeout_ms);   /* EINTR (e.g. SIGINT -> uam_exec_stop) returns early */
+        rc = poll(pfd, n, timeout_ms);   /* EINTR (e.g. SIGINT -> uam_machine_stop) returns early */
     for (unsigned i = 0; rc > 0 && i < n_own; i++)
         if (pfd[n_src + i].revents)
             own[i].fn(own[i].ctx, own[i].fd);
@@ -236,7 +236,7 @@ static void pacing_start(uam_host *h)
     if (!h->started) {
         h->started = true;
         h->t0_ns = host_ns();
-        h->v0 = uam_sched_now(h->x->sched);
+        h->v0 = uam_sched_now(h->run->sched);
     }
 }
 
@@ -270,9 +270,9 @@ static void bridge_poll(void *ctx)
     if (h->pacing != UAM_PACE_REALTIME)
         return;
     pacing_start(h);
-    uint64_t v = uam_sched_now(h->x->sched);
+    uint64_t v = uam_sched_now(h->run->sched);
     /* Ahead of the host clock by more than allowed: wait, servicing input. */
-    while (!h->x->stop_request && v > host_virtual_now(h) + h->max_ahead)
+    while (!h->run->stop_request && v > host_virtual_now(h) + h->max_ahead)
         uam_host_poll(h, ms_until(due_ns(h, v - h->max_ahead)));
 }
 
@@ -287,8 +287,8 @@ static bool bridge_idle(void *ctx, uint64_t ticks, uint64_t *skip)
         if (!uam_link_node_timed(h->links[i]))
             continue;
         timed = true;
-        uint64_t limit = h->x->max_time && h->x->max_time < UAM_SCHED_TIME_MAX ? h->x->max_time
-                                                                               : UAM_SCHED_TIME_MAX;
+        uint64_t limit = h->run->max_time && h->run->max_time < UAM_SCHED_TIME_MAX
+                       ? h->run->max_time : UAM_SCHED_TIME_MAX;
         int r = uam_link_node_idle(h->links[i], limit, !has_input_fds(h));
         if (r < 0)
             return false;            /* every node is quiet: nothing will ever happen */
@@ -300,7 +300,7 @@ static bool bridge_idle(void *ctx, uint64_t ticks, uint64_t *skip)
     /* Asked to wait for host input alone (the executor gave up on the timers)
      * while timers are armed: the other nodes wait for this one's time to
      * move, so let it. */
-    if (timed && ticks == UINT64_MAX && uam_sched_next(h->x->sched) != UINT64_MAX) {
+    if (timed && ticks == UINT64_MAX && uam_sched_next(h->run->sched) != UINT64_MAX) {
         *skip = 0;
         return true;
     }
@@ -321,7 +321,7 @@ static bool bridge_idle(void *ctx, uint64_t ticks, uint64_t *skip)
     }
 
     pacing_start(h);
-    uint64_t now_v = uam_sched_now(h->x->sched);
+    uint64_t now_v = uam_sched_now(h->run->sched);
     if (ticks == UINT64_MAX && !has_fds(h))
         return false;
     int timeout = ticks == UINT64_MAX ? 1000 : ms_until(due_ns(h, now_v + ticks));
@@ -335,10 +335,9 @@ static bool bridge_idle(void *ctx, uint64_t ticks, uint64_t *skip)
 
 void uam_host_attach(uam_host *h, struct uam_machine *m)
 {
-    uam_exec *x = uam_machine_exec(m, 0);
-    h->x = x;
+    h->run = uam_machine_run_state(m);
     h->started = false;
-    uam_exec_host bridge = { .poll = bridge_poll, .idle = bridge_idle, .ctx = h,
-                             .poll_interval = 1024 };
-    uam_exec_set_host(x, &bridge);
+    uam_run_host bridge = { .poll = bridge_poll, .idle = bridge_idle, .ctx = h,
+                            .poll_interval = 1024 };
+    uam_run_set_host(h->run, &bridge);
 }

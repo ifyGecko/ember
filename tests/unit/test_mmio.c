@@ -358,7 +358,7 @@ static void test_guest(void)
         tm_seal_at(m, 0x80000000u);
         if (jit)
             CHECK(uam_exec_enable_jit(uam_machine_exec(m, 0)), "jit");
-        uam_exec_run(uam_machine_exec(m, 0), 100);
+        uam_machine_run(m, 100);
         EQ64(rd(m, 0x10000, 4, NULL), 0x12345678, jit ? "jit: lw of the rule" : "interp: lw of the rule");
         EQ64(rd(m, 0x10004, 4, NULL), 0x78, jit ? "jit: lbu of byte 3" : "interp: lbu of byte 3");
         tm_free(m);

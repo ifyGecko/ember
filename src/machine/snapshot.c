@@ -419,32 +419,47 @@ static void restore_cpu(uam_cpu *cpu, uam_state_reader *r)
     cpu->restores++;
 }
 
-static void save_exec(const uam_exec *x, uam_state_writer *w)
+/*
+ * A hart's "exec" record: its translator's state between blocks, with the run state's
+ * reset request and stall count in the first hart's record (where they have always been
+ * written); the other harts' records hold none there.
+ */
+static void save_exec(const uam_machine *m, uint32_t i, uam_state_writer *w)
 {
-    uam_state_put_bool(w, x->reset_request);
-    uam_state_put_u32(w, (uint32_t)x->reset_kind);
+    const uam_exec *x = m->harts[i]->exec;
+    const uam_run *run = &m->run;
+    uam_state_put_bool(w, i == 0 && run->reset_request);
+    uam_state_put_u32(w, i == 0 ? (uint32_t)run->reset_kind : 0);
     uam_state_put_bool(w, x->hook_fired);
     uam_state_put_u64(w, x->hook_fired_pc);
     uam_state_put_u64(w, x->hook_fired_icount);
     uam_state_put_bool(w, x->last_fetch_fault_valid);
     uam_state_put_u64(w, x->last_fetch_fault_pc);
     uam_state_put_u64(w, x->last_fetch_fault_icount);
-    uam_state_put_u64(w, x->stall);
-    uam_state_put_u64(w, x->stall_icount);
+    uam_state_put_u64(w, i == 0 ? run->stall : 0);
+    uam_state_put_u64(w, i == 0 ? run->stall_icount : 0);
 }
 
-static void restore_exec(uam_exec *x, uam_state_reader *r)
+static void restore_exec(uam_machine *m, uint32_t i, uam_state_reader *r)
 {
-    x->reset_request = uam_state_get_bool(r);
-    x->reset_kind = uam_state_get_u32(r) == UAM_RESET_CPU ? UAM_RESET_CPU : UAM_RESET_SYSTEM;
+    uam_exec *x = m->harts[i]->exec;
+    uam_run *run = &m->run;
+    const bool reset_request = uam_state_get_bool(r);
+    const uam_reset_kind reset_kind = uam_state_get_u32(r) == UAM_RESET_CPU ? UAM_RESET_CPU
+                                                                            : UAM_RESET_SYSTEM;
     x->hook_fired = uam_state_get_bool(r);
     x->hook_fired_pc = uam_state_get_u64(r);
     x->hook_fired_icount = uam_state_get_u64(r);
     x->last_fetch_fault_valid = uam_state_get_bool(r);
     x->last_fetch_fault_pc = uam_state_get_u64(r);
     x->last_fetch_fault_icount = uam_state_get_u64(r);
-    x->stall = uam_state_get_u64(r);
-    x->stall_icount = uam_state_get_u64(r);
+    const uint64_t stall = uam_state_get_u64(r), stall_icount = uam_state_get_u64(r);
+    if (i == 0) {
+        run->reset_request = reset_request;
+        run->reset_kind = reset_kind;
+        run->stall = stall;
+        run->stall_icount = stall_icount;
+    }
 }
 
 /* A per-processor record name: "cpu" for processor 0, "cpu/<n>" for the others. */
@@ -484,7 +499,7 @@ static bool save_components(uam_machine *m, uam_state_writer *w, dev_table *devs
         cpu->isa->save(cpu, w);
         uam_state_end(w);
         uam_state_begin(w, cpu_key(key, sizeof(key), "exec", i));
-        save_exec(uam_machine_exec(m, i), w);
+        save_exec(m, i, w);
         uam_state_end(w);
     }
     /* Virtual time, as the first hart's offset (the clock follows the processor
@@ -495,7 +510,7 @@ static bool save_components(uam_machine *m, uam_state_writer *w, dev_table *devs
     if (m->nharts > 1) {
         /* Where the interleaving stands. Mid-slice (a PC hook), the running
          * processor has used part of its slice since slice_left was set. */
-        const uam_exec *x = uam_machine_first_hart(m)->exec;
+        const uam_run *x = &m->run;
         uint32_t cpu = x->slice_cpu;
         uint64_t left = x->slice_left;
         bool ran = x->round_ran;
@@ -851,7 +866,7 @@ static bool restore_components(uam_machine *m, const uam_snapshot *s, dev_table 
         return false;
     }
     uam_state_reader_set_id(r, s->id);
-    uam_exec *ctl = uam_machine_first_hart(m)->exec;
+    uam_run *ctl = &m->run;
     /* Owners re-arm their own timers; anything they do not re-arm stays idle. */
     uam_sched_cancel_all(&m->sched);
     const char *name;
@@ -867,7 +882,7 @@ static bool restore_components(uam_machine *m, const uam_snapshot *s, dev_table 
             m->sched.icount = &uam_machine_first_hart(m)->cpu->icount;
             m->sched.idle = uam_state_get_u64(r);
             break;
-        case REC_EXEC:  restore_exec(uam_machine_exec(m, i), r); break;
+        case REC_EXEC:  restore_exec(m, i, r); break;
         case REC_SMP:
             ctl->slice_cpu = uam_state_get_u32(r);
             ctl->slice_left = uam_state_get_u64(r);
@@ -1003,7 +1018,7 @@ uam_status uam_snapshot_restore(uam_machine *m, const uam_snapshot *s)
     uam_machine_wires_relevel(m);
     /* A stop requested after the snapshot (the firmware finishing, SIGINT)
      * belongs to the run that is being undone: the restored machine runs. */
-    uam_exec *ctl = uam_machine_first_hart(m)->exec;
+    uam_run *ctl = &m->run;
     ctl->stop_request = false;
     ctl->stop_status = 0;
     /* TLB contents and page tables may differ from what translations were made with: drop

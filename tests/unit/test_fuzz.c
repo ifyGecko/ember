@@ -581,7 +581,7 @@ static uam_status log_route(void *ctx, uam_machine *m, const uint8_t *data, size
     l->calls++;
     l->len = len;
     if (l->reset)
-        uam_exec_request_reset(uam_machine_exec(m, 0), UAM_RESET_SYSTEM);
+        uam_run_request_reset(uam_machine_run_state(m), UAM_RESET_SYSTEM);
     if (l->abort)
         uam_fuzz_abort(l->f);
     (void)data;
@@ -1243,7 +1243,7 @@ static void test_irq(const target *t)
         ir.count = 0;
         const int irq_id = uam_exec_add_irq_hook(uam_machine_exec(m, 0), count_irq, &ir);
         uam_cpu_irq_sink(uam_machine_hart(m, 0), line, 1);
-        uam_exec_run(uam_machine_exec(m, 0), 100);
+        uam_machine_run(m, 100);
         CHECK(ir.count >= 1 && uam_machine_exec(m, 0)->stats.interrupts >= 1,
               "%s/%s: the observer sees interrupts",
               t->name, bk_name[bk]);

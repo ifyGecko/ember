@@ -613,11 +613,11 @@ JIT-compiled code is kept for unchanged pages:
 #include "uam/snapshot.h"
 
 uam_snapshot *booted;
-uam_exec_run(&m.exec, boot_insns);       /* the slow part, once */
-uam_snapshot_take(&m, &booted);          /* or uam_snapshot_load("booted.snap", &booted) */
+uam_machine_run(m, boot_insns);          /* the slow part, once */
+uam_snapshot_take(m, &booted);           /* or uam_snapshot_load("booted.snap", &booted) */
 for (int i = 0; i < n_tests; i++) {
-    uam_snapshot_restore(&m, booted);
-    /* ... feed input, uam_exec_run(&m.exec, budget), check the outcome ... */
+    uam_snapshot_restore(m, booted);
+    /* ... feed input, uam_machine_run(m, budget), check the outcome ... */
 }
 uam_snapshot_save(booted, "booted.snap");
 uam_snapshot_free(booted);

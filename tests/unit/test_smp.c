@@ -117,7 +117,7 @@ static void test_hooks(backend bk)
     CHECK(uam_machine_add_pc_hook(m, BASE + 4, count_hook, &both) == UAM_OK, "%s: hook", b);
     uam_exec *x0 = uam_machine_exec(m, 0);
     CHECK(uam_exec_add_pc_hook(x0, BASE + 4, count_hook, &own) == UAM_OK, "%s: hook", b);
-    uam_exec_run(x0, 2000);
+    uam_machine_run(m, 2000);
     CHECK(both.per_hart[0] == 1 && both.per_hart[1] == 1, "%s: machine hook on both harts "
           "(%llu, %llu)", b, (unsigned long long)both.per_hart[0], (unsigned long long)both.per_hart[1]);
     CHECK(own.per_hart[0] == 1 && own.per_hart[1] == 0, "%s: executor hook on hart 0 only", b);
@@ -125,7 +125,7 @@ static void test_hooks(backend bk)
     /* A hook on hart 1 stops the run, with hart 1 at the hooked pc. */
     hits stop = { .stop_hart = 1, .stop_after = 100 };
     uam_machine_add_pc_hook(m, HART1_PC, count_hook, &stop);
-    CHECK(uam_exec_run(x0, 0) == UAM_STOP_HOOK, "%s: hart 1's hook stopped the run", b);
+    CHECK(uam_machine_run(m, 0) == UAM_STOP_HOOK, "%s: hart 1's hook stopped the run", b);
     CHECK(stop.per_hart[1] == 100 && uam_machine_cpu(m, 1)->pc == HART1_PC,
           "%s: hart 1 stopped at its hook", b);
     CHECK(uam_machine_remove_pc_hook(m, HART1_PC, count_hook, &stop), "%s: remove", b);
@@ -135,7 +135,7 @@ static void test_hooks(backend bk)
     exc_seen ex = { 0 };
     const int exc_id = uam_machine_add_exc_hook(m, exc_fn, &ex);
     CHECK(exc_id >= 0, "%s: add the exception observer", b);
-    CHECK(uam_exec_run(x0, 0) == UAM_STOP_EXC_HOOK, "%s: exception observer stopped", b);
+    CHECK(uam_machine_run(m, 0) == UAM_STOP_EXC_HOOK, "%s: exception observer stopped", b);
     CHECK(ex.n == 1 && ex.hart == 1 && ex.e.pc == FAULT_PC && ex.e.kind == UAM_EXC_LOAD_FAULT,
           "%s: hart 1's load fault at 0x%llx", b, (unsigned long long)ex.e.pc);
     uam_machine_remove_exc_hook(m, exc_id);
@@ -177,7 +177,7 @@ static void cov_map(backend bk, uint32_t quantum, uint8_t *map, uam_cov_state **
     uam_cov_state *c1 = uam_machine_cov_state(m, 1);
     CHECK(c1 && c1 != &cs && c1->map == map, "hart 1 has its own state on the same map");
     /* hart 0 and hart 1 run exactly 6000 instructions each */
-    uam_exec_run(uam_machine_exec(m, 0), 12000);
+    uam_machine_run(m, 12000);
     CHECK(uam_machine_cpu(m, 0)->icount + uam_machine_cpu(m, 1)->icount == 12000, "%s: ran 12000",
           bk_name[bk]);
     if (st1)

@@ -70,7 +70,7 @@ static uint64_t gdb(uam_machine *m, unsigned n)
 }
 static void line(uam_machine *m, unsigned n, int level) { uam_cpu_irq_sink(uam_machine_hart(m, 0), n, level); }
 static bool take(uam_machine *m) { uam_cpu *c = uam_machine_cpu(m, 0); return c->isa->irq_take(c); }
-static void step(uam_machine *m, uint64_t n) { uam_exec_run(uam_machine_exec(m, 0), n); }
+static void step(uam_machine *m, uint64_t n) { uam_machine_run(m, n); }
 
 static unsigned hook_calls, hook_cause;
 static void hook(void *ctx, uint64_t cause)

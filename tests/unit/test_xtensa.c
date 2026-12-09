@@ -197,7 +197,7 @@ static uint64_t lines_taken(uam_machine *m) { return uam_machine_cpu(m, 0)->isa-
 static void run(uam_machine *m, uint32_t pc, uint64_t n)
 {
     uam_machine_cpu(m, 0)->pc = pc;
-    uam_exec_run(uam_machine_exec(m, 0), n);
+    uam_machine_run(m, n);
 }
 static uint32_t vec(uam_machine *m, unsigned v)
 {
@@ -583,7 +583,7 @@ static void test_waiti(bool jit)
     CHECK(!wake(m), "a level-1 line does not wake it");
     line(m, 19, 1);
     CHECK(wake(m), "a level-2 line does");
-    uam_exec_run(uam_machine_exec(m, 0), 20);
+    uam_machine_run(m, 20);
     CHECK(!uam_machine_cpu(m, 0)->waiting, "no longer waiting");
     EQ64(uam_machine_cpu(m, 0)->pc, vec(m, UAM_XT_VEC_LEVEL2), "the level-2 handler");
     EQ64(sysr(m, SR_EPC(2)), CODE + 3, "EPC2: the instruction after WAITI");

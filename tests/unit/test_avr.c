@@ -126,7 +126,7 @@ static uam_machine *machine(const uam_avr_config *cfg)
 }
 
 /* Run n instructions from where the cpu is. */
-static void step(uam_machine *m, uint64_t n) { uam_exec_run(uam_machine_exec(m, 0), n); }
+static void step(uam_machine *m, uint64_t n) { uam_machine_run(m, n); }
 
 static void test_classic(void)
 {
@@ -183,7 +183,7 @@ static void test_classic(void)
     put16(m, 0x1000 + 66, RJMP_SELF);
     uam_machine_cpu(m, 0)->pc = 0x1000;
     line(m, 2, 1);
-    EQ64(uam_exec_run(uam_machine_exec(m, 0), 34), UAM_STOP_INSN_LIMIT, "e: SEI in the last slot is not an error");
+    EQ64(uam_machine_run(m, 34), UAM_STOP_INSN_LIMIT, "e: SEI in the last slot is not an error");
     EQ64(data(m, 0x08FF) | data(m, 0x08FE) << 8, (0x1000 + 66) / 2, "e: the interrupt came after the instruction behind SEI");
     tm_free(m);
 }
@@ -392,7 +392,7 @@ static void test_hook_after_sei(void)
         put16(m, 0x404, RJMP_SELF);
         hook_hits = 0;
         CHECK(uam_machine_add_pc_hook(m, on_sei ? 0x400 : 0x402, count_hook, NULL) == UAM_OK, "add");
-        uam_stop_reason why = uam_exec_run(uam_machine_exec(m, 0), 10);
+        uam_stop_reason why = uam_machine_run(m, 10);
         if (on_sei) {
             EQ64(why, UAM_STOP_INSN_LIMIT, "a hook on SEI runs");
             EQ64(hook_hits, 1, "and fires");

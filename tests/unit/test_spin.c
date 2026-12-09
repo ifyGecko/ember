@@ -309,7 +309,7 @@ static void count_poll(void *ctx) { (*(uint64_t *)ctx)++; }
 
 static void run(uam_machine *m, uint64_t n, guest g, mode md)
 {
-    uam_stop_reason why = uam_exec_run(uam_machine_exec(m, 0), n);
+    uam_stop_reason why = uam_machine_run(m, n);
     CHECK(why == UAM_STOP_INSN_LIMIT, "%s %s: stopped by %s", guest_name[g], mode_name[md],
           uam_stop_reason_str(why));
 }
@@ -335,8 +335,8 @@ static outcome scenario(guest g, mode md)
     run(m, 400000, g, md);
     o.hash[0] = state_hash(m, g, f);
     /* The host polled every 7 blocks: a skip must stop short of the next poll. */
-    uam_exec_host host = { .poll = count_poll, .ctx = &o.polls, .poll_interval = 7 };
-    uam_exec_set_host(uam_machine_exec(m, 0), &host);
+    uam_run_host host = { .poll = count_poll, .ctx = &o.polls, .poll_interval = 7 };
+    uam_run_set_host(uam_machine_run_state(m), &host);
     run(m, 400000, g, md);
     /* Short budgets: every stop, inside skipped passes too, lands on the same insn. */
     o.hash[1] = state_hash(m, g, f);

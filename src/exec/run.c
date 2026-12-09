@@ -101,8 +101,6 @@ uam_status uam_exec_init(uam_exec *x, uam_cpu *cpu, uam_sched *sched)
     x->optimize = true;
     x->chain = true;
     x->trace_out = stderr;
-    x->host.poll_interval = 1024;
-    x->max_stall = UAM_DEFAULT_MAX_STALL;
     uam_builder_init(&x->b, cpu->isa->addr_width);
     uam_status st = uam_tcache_init(&x->tc, cpu->bus);
     x->tc.remap = block_still_mapped;
@@ -171,7 +169,7 @@ void uam_exec_fini(uam_exec *x)
 void uam_exec_flush(uam_exec *x)
 {
     uam_tcache_flush(&x->tc);
-    if (!(x->ctl ? x->ctl : x)->in_run)
+    if (!x->run || !x->run->in_run)
         uam_tcache_reap(&x->tc);   /* no block of x is running */
 }
 
@@ -189,11 +187,40 @@ bool uam_exec_enable_jit(uam_exec *x)
     return x->use_jit;
 }
 
-void uam_exec_stop(uam_exec *x, int64_t status)
+/* ---- the run state ------------------------------------------------------- */
+
+void uam_run_init(uam_run *r, uam_sched *sched)
 {
-    x->stop_request = true;
-    x->stop_status = status;
-    uam_cpu_request_exit(x->cpu);
+    memset(r, 0, sizeof(*r));
+    r->sched = sched;
+    r->host.poll_interval = 1024;
+    r->max_stall = UAM_DEFAULT_MAX_STALL;
+}
+
+void uam_run_fini(uam_run *r)
+{
+    free(r->harts);
+    r->harts = NULL;
+    r->n_harts = 0;
+}
+
+uam_status uam_run_add(uam_run *r, uam_exec *x)
+{
+    uam_exec **h = realloc(r->harts, sizeof(*h) * (r->n_harts + 1));
+    if (!h)
+        return UAM_ERR_NOMEM;
+    r->harts = h;
+    h[r->n_harts++] = x;
+    x->run = r;
+    return UAM_OK;
+}
+
+void uam_run_stop(uam_run *r, int64_t status)
+{
+    r->stop_request = true;
+    r->stop_status = status;
+    if (r->n_harts)
+        uam_cpu_request_exit(r->harts[0]->cpu);
 }
 
 void uam_exec_request_stop_at_fault(uam_exec *x, uint64_t *pc_out, uam_stop_reason why)
@@ -323,29 +350,30 @@ static bool called(uam_exec *x)
     return stop;
 }
 
-void uam_exec_request_reset(uam_exec *x, uam_reset_kind kind)
+void uam_run_request_reset(uam_run *r, uam_reset_kind kind)
 {
     /* A system reset subsumes a CPU reset requested in the same window. */
-    if (!x->reset_request || kind == UAM_RESET_SYSTEM)
-        x->reset_kind = kind;
-    x->reset_request = true;
-    uam_cpu_request_exit(x->cpu);
+    if (!r->reset_request || kind == UAM_RESET_SYSTEM)
+        r->reset_kind = kind;
+    r->reset_request = true;
+    if (r->n_harts)
+        uam_cpu_request_exit(r->harts[0]->cpu);
 }
 
-void uam_exec_set_reset_handler(uam_exec *x, uam_reset_fn fn, void *ctx)
+void uam_run_set_reset_handler(uam_run *r, uam_reset_fn fn, void *ctx)
 {
-    x->reset_fn = fn;
-    x->reset_ctx = ctx;
+    r->reset_fn = fn;
+    r->reset_ctx = ctx;
 }
 
-void uam_exec_set_host(uam_exec *x, const uam_exec_host *host)
+void uam_run_set_host(uam_run *r, const uam_run_host *host)
 {
     if (host)
-        x->host = *host;
+        r->host = *host;
     else
-        memset(&x->host, 0, sizeof(x->host));
-    if (!x->host.poll_interval)
-        x->host.poll_interval = 1024;
+        memset(&r->host, 0, sizeof(r->host));
+    if (!r->host.poll_interval)
+        r->host.poll_interval = 1024;
 }
 
 /* ---- PC hooks ---------------------------------------------------------- */
@@ -872,33 +900,33 @@ static bool trace_block(const uam_exec *x, uint64_t pc)
 }
 
 /* Virtual time at which a run stops with UAM_STOP_TIME_LIMIT. */
-static uint64_t time_limit(const uam_exec *x)
+static uint64_t time_limit(const uam_run *r)
 {
-    return x->max_time && x->max_time < UAM_SCHED_TIME_MAX ? x->max_time : UAM_SCHED_TIME_MAX;
+    return r->max_time && r->max_time < UAM_SCHED_TIME_MAX ? r->max_time : UAM_SCHED_TIME_MAX;
 }
 
 /* Stall rounds (timers fired or time advanced) in a row with no instruction
- * retired; the count restarts whenever one has. */
-static uint64_t stall_rounds(uam_exec *x)
+ * retired on any hart; the count restarts whenever one has. */
+static uint64_t stall_rounds(uam_run *r)
 {
-    uint64_t progress = x->cpu->icount;
-    for (uint32_t i = 1; i < x->n_smp; i++)
-        progress += x->smp[i]->cpu->icount;   /* every processor's (saved in snapshots) */
-    if (progress != x->stall_icount) {
-        x->stall_icount = progress;
-        x->stall = 0;
+    uint64_t progress = 0;
+    for (uint32_t i = 0; i < r->n_harts; i++)
+        progress += r->harts[i]->cpu->icount;   /* every processor's (saved in snapshots) */
+    if (progress != r->stall_icount) {
+        r->stall_icount = progress;
+        r->stall = 0;
     }
-    return x->stall;
+    return r->stall;
 }
 
-static bool stalled(const uam_exec *x)
+static bool stalled(const uam_run *r)
 {
-    return x->max_stall && x->stall >= x->max_stall;
+    return r->max_stall && r->stall >= r->max_stall;
 }
 
-/* The hart is idle: advance virtual time (never past tlimit, which is above
+/* Every hart is idle: advance virtual time (never past tlimit, which is above
  * now), or block on host input. Returns UAM_STOP_NONE to keep running. */
-static uam_stop_reason idle(uam_exec *x, uint64_t tlimit)
+static uam_stop_reason idle(uam_run *x, uint64_t tlimit)
 {
     uint64_t next = uam_sched_next(x->sched), now = uam_sched_now(x->sched);
     uint64_t ticks = next == UINT64_MAX ? UINT64_MAX : (next > now ? next - now : 0);
@@ -933,11 +961,108 @@ static uam_stop_reason idle(uam_exec *x, uint64_t tlimit)
         skip = tlimit - now;
     if (skip) {
         uam_sched_skip_to(x->sched, now + skip);
-        x->stats.idle_ticks += skip;
+        x->idle_ticks += skip;
     }
     if (to_timer)
         x->stall++;
     return UAM_STOP_NONE;
+}
+
+/* No translation of the block at x's pc is cached: translate it. NULL: none could be
+ * made, and *why is the stop, or UAM_STOP_NONE when the fetch fault was delivered. */
+static __attribute__((noinline)) uam_block *translate_missing(uam_exec *x, uam_stop_reason *why)
+{
+    uam_cpu *cpu = x->cpu;
+    uam_status st;
+    uam_exception exc;
+    struct timespec t0, t1;
+    clock_gettime(CLOCK_MONOTONIC, &t0);
+    uam_block *blk = translate(x, cpu->pc, &st, &exc);
+    clock_gettime(CLOCK_MONOTONIC, &t1);
+    x->stats.translate_ns += (uint64_t)((t1.tv_sec - t0.tv_sec) * 1000000000LL
+                                        + (t1.tv_nsec - t0.tv_nsec));
+    if (blk)
+        return blk;
+    if (st == UAM_ERR_FAULT) {
+        /* The same fetch fault again without a single instruction in between: the
+         * handler itself is unfetchable and the hart can never make progress. */
+        if (x->last_fetch_fault_valid && x->last_fetch_fault_pc == cpu->pc
+            && x->last_fetch_fault_icount == cpu->icount) {
+            *why = UAM_STOP_FAULT_LOOP;
+            return NULL;
+        }
+        x->last_fetch_fault_valid = true;
+        x->last_fetch_fault_pc = cpu->pc;
+        x->last_fetch_fault_icount = cpu->icount;
+        if (!deliver(x, &exc))
+            *why = UAM_STOP_EXC_HOOK;
+        return NULL;
+    }
+    uam_log(UAM_LOG_ERROR, "exec", "translation failed at 0x%llx: %s",
+            (unsigned long long)cpu->pc, uam_status_str(st));
+    *why = UAM_STOP_ERROR;
+    return NULL;
+}
+
+/* An interrupt was taken on x's processor from `from_pc`: count, record, trace and
+ * tell the interrupt hooks (false: one asked to stop). */
+static __attribute__((noinline)) bool irq_taken(uam_exec *x, uint64_t from_pc)
+{
+    uam_cpu *cpu = x->cpu;
+    const uam_isa *isa = cpu->isa;
+    x->stats.interrupts++;
+    cpu->waiting = false;
+    /* Block coverage: the handler gets a history of its own (cpu.h). */
+    if (cpu->cov && cpu->cov->contexts && uam_cov_pass_covers(x->cov_pass, from_pc))
+        uam_cov_irq_enter(cpu->cov, from_pc);
+    if (cpu->frames)
+        uam_frame_mark(cpu->frames, from_pc);
+    if (x->hist || cpu->obs.live) {
+        const uint64_t lines = isa->irq_lines ? isa->irq_lines(cpu) : 0;
+        if (x->hist)
+            hist_add(x, UAM_HIST_IRQ, UAM_EXC_TRAP, cpu->pc, from_pc, lines);
+        uam_cpu_observe_interrupt(cpu, from_pc, cpu->pc, lines);
+    }
+    if (trace_event(x)) {
+        fprintf(x->trace_out, "irq: entered handler at 0x%llx from pc=0x%llx",
+                (unsigned long long)cpu->pc, (unsigned long long)from_pc);
+        if (isa->irq_lines)
+            fprintf(x->trace_out, " lines=0x%llx", (unsigned long long)isa->irq_lines(cpu));
+        fprintf(x->trace_out, " icount=%llu", (unsigned long long)cpu->icount);
+        trace_cpu_end(x->trace_out, cpu);
+    }
+    if (x->irq_hooks.live) {
+        const uam_interrupt irq = { .from_pc = from_pc, .handler_pc = cpu->pc,
+                                    .lines = isa->irq_lines ? isa->irq_lines(cpu) : 0 };
+        if (irq_hooks_call(x, cpu, &irq) == UAM_HOOK_STOP)
+            return false;
+    }
+    return true;
+}
+
+/* A requested reset, between blocks of x's processor: through the reset handler (false:
+ * there is none), then every hart's translations of the old state are let go. */
+static __attribute__((noinline, cold)) bool do_reset(uam_run *c, uam_exec *x)
+{
+    c->reset_request = false;
+    if (!c->reset_fn)
+        return false;
+    c->resets++;
+    if (trace_event(x)) {
+        fprintf(x->trace_out, "reset: %s icount=%llu",
+                c->reset_kind == UAM_RESET_SYSTEM ? "system" : "cpu",
+                (unsigned long long)x->cpu->icount);
+        trace_cpu_end(x->trace_out, x->cpu);
+    }
+    c->reset_fn(c->reset_ctx, c->reset_kind);
+    for (uint32_t i = 0; i < c->n_harts; i++) {
+        uam_exec *e = c->harts[i];
+        if (e->jit)
+            uam_cpu_dtlb_flush(e->cpu);
+        e->last_fetch_fault_valid = false;
+        e->hook_fired = false;
+    }
+    return true;
 }
 
 /* Internal results of run_loop in a multiprocessor slice. */
@@ -947,13 +1072,12 @@ static uam_stop_reason idle(uam_exec *x, uint64_t tlimit)
 
 /* Run x's processor until `limit` (its icount) or a stop. In a slice (smp),
  * reaching the limit is STOP_SLICE and waiting is STOP_IDLE: the caller
- * decides. Requests, the host bridge and resets are the controlling
- * executor's. */
+ * decides. Requests, the host bridge and resets are the run state's. */
 static uam_stop_reason run_loop(uam_exec *x, uint64_t limit, uint64_t tlimit, bool smp)
 {
     uam_cpu *cpu = x->cpu;
     const uam_isa *isa = cpu->isa;
-    uam_exec *c = x->ctl ? x->ctl : x;
+    uam_run *c = x->run;
     for (;;) {
         /* No block of this processor runs here: free what a flush retired. */
         if (x->tc.retired)
@@ -972,24 +1096,8 @@ static uam_stop_reason run_loop(uam_exec *x, uint64_t limit, uint64_t tlimit, bo
 
         /* 0. Reset requested (by a device, between instructions). */
         if (c->reset_request) {
-            c->reset_request = false;
-            if (!c->reset_fn)
+            if (!do_reset(c, x))
                 return UAM_STOP_RESET;
-            c->stats.resets++;
-            if (trace_event(c)) {
-                fprintf(c->trace_out, "reset: %s icount=%llu",
-                        c->reset_kind == UAM_RESET_SYSTEM ? "system" : "cpu",
-                        (unsigned long long)c->cpu->icount);
-                trace_cpu_end(c->trace_out, c->cpu);
-            }
-            c->reset_fn(c->reset_ctx, c->reset_kind);
-            for (uint32_t i = 0; i < (c->n_smp ? c->n_smp : 1); i++) {
-                uam_exec *e = c->n_smp ? c->smp[i] : c;
-                if (e->jit)
-                    uam_cpu_dtlb_flush(e->cpu);
-                e->last_fetch_fault_valid = false;
-                e->hook_fired = false;
-            }
             continue;
         }
         if (cpu->icount >= limit)
@@ -1017,8 +1125,8 @@ static uam_stop_reason run_loop(uam_exec *x, uint64_t limit, uint64_t tlimit, bo
         if (uam_sched_run_due(x->sched) == UAM_SCHED_MAX_FIRE
             && uam_sched_next(x->sched) <= uam_sched_now(x->sched)) {
             /* No host input is delivered in here: a storm is stuck either way. */
-            x->stall = stall_rounds(x) + 1;
-            if (stalled(x))
+            c->stall = stall_rounds(c) + 1;
+            if (stalled(c))
                 return UAM_STOP_LIVELOCK;
             continue;
         }
@@ -1030,35 +1138,8 @@ static uam_stop_reason run_loop(uam_exec *x, uint64_t limit, uint64_t tlimit, bo
 
         /* 2. Interrupts: only ever taken between blocks. */
         const uint64_t from_pc = cpu->pc;
-        if (isa->irq_take(cpu)) {
-            x->stats.interrupts++;
-            cpu->waiting = false;
-            /* Block coverage: the handler gets a history of its own (cpu.h). */
-            if (cpu->cov && cpu->cov->contexts && uam_cov_pass_covers(x->cov_pass, from_pc))
-                uam_cov_irq_enter(cpu->cov, from_pc);
-            if (cpu->frames)
-                uam_frame_mark(cpu->frames, from_pc);
-            if (x->hist || cpu->obs.live) {
-                const uint64_t lines = isa->irq_lines ? isa->irq_lines(cpu) : 0;
-                if (x->hist)
-                    hist_add(x, UAM_HIST_IRQ, UAM_EXC_TRAP, cpu->pc, from_pc, lines);
-                uam_cpu_observe_interrupt(cpu, from_pc, cpu->pc, lines);
-            }
-            if (trace_event(x)) {
-                fprintf(x->trace_out, "irq: entered handler at 0x%llx from pc=0x%llx",
-                        (unsigned long long)cpu->pc, (unsigned long long)from_pc);
-                if (isa->irq_lines)
-                    fprintf(x->trace_out, " lines=0x%llx", (unsigned long long)isa->irq_lines(cpu));
-                fprintf(x->trace_out, " icount=%llu", (unsigned long long)cpu->icount);
-                trace_cpu_end(x->trace_out, cpu);
-            }
-            if (x->irq_hooks.live) {
-                const uam_interrupt irq = { .from_pc = from_pc, .handler_pc = cpu->pc,
-                                            .lines = isa->irq_lines ? isa->irq_lines(cpu) : 0 };
-                if (irq_hooks_call(x, cpu, &irq) == UAM_HOOK_STOP)
-                    return UAM_STOP_IRQ_HOOK;
-            }
-        }
+        if (isa->irq_take(cpu) && !irq_taken(x, from_pc))
+            return UAM_STOP_IRQ_HOOK;
 
         /* 3. Idle: skip virtual time to the next event (or wait for the host). */
         if (cpu->waiting) {
@@ -1067,7 +1148,7 @@ static uam_stop_reason run_loop(uam_exec *x, uint64_t limit, uint64_t tlimit, bo
             } else {
                 if (smp)
                     return STOP_IDLE;
-                uam_stop_reason why = idle(x, tlimit);
+                uam_stop_reason why = idle(c, tlimit);
                 if (why != UAM_STOP_NONE)
                     return why;
                 continue;
@@ -1091,7 +1172,7 @@ static uam_stop_reason run_loop(uam_exec *x, uint64_t limit, uint64_t tlimit, bo
             /* A hook that emulated the function it hooks and returned for it. */
             if (cpu->pc != pc && cpu->frames)
                 uam_frame_hook_return(cpu->frames, cpu->pc);
-            if (cpu->pc != pc || x->stop_request || x->reset_request || c->smp_resync
+            if (cpu->pc != pc || c->stop_request || c->reset_request || c->smp_resync
                 || x->fault_stop)
                 continue;
         }
@@ -1100,32 +1181,12 @@ static uam_stop_reason run_loop(uam_exec *x, uint64_t limit, uint64_t tlimit, bo
         int8_t *spin = NULL;   /* the block's spin state (spin.h), if it is cached */
         uam_block *blk = uam_tcache_find(&x->tc, cpu->pc, cpu->priv, cpu->xlate_gen, &spin);
         if (!blk) {
-            uam_status st;
-            uam_exception exc;
-            struct timespec t0, t1;
-            clock_gettime(CLOCK_MONOTONIC, &t0);
-            blk = translate(x, cpu->pc, &st, &exc);
-            clock_gettime(CLOCK_MONOTONIC, &t1);
-            x->stats.translate_ns += (uint64_t)((t1.tv_sec - t0.tv_sec) * 1000000000LL
-                                                + (t1.tv_nsec - t0.tv_nsec));
+            uam_stop_reason why = UAM_STOP_NONE;
+            blk = translate_missing(x, &why);
             if (!blk) {
-                if (st == UAM_ERR_FAULT) {
-                    /* The same fetch fault again without a single instruction
-                     * in between: the handler itself is unfetchable and the
-                     * hart can never make progress. */
-                    if (x->last_fetch_fault_valid && x->last_fetch_fault_pc == cpu->pc
-                        && x->last_fetch_fault_icount == cpu->icount)
-                        return UAM_STOP_FAULT_LOOP;
-                    x->last_fetch_fault_valid = true;
-                    x->last_fetch_fault_pc = cpu->pc;
-                    x->last_fetch_fault_icount = cpu->icount;
-                    if (!deliver(x, &exc))
-                        return UAM_STOP_EXC_HOOK;
-                    continue;
-                }
-                uam_log(UAM_LOG_ERROR, "exec", "translation failed at 0x%llx: %s",
-                        (unsigned long long)cpu->pc, uam_status_str(st));
-                return UAM_STOP_ERROR;
+                if (why != UAM_STOP_NONE)
+                    return why;
+                continue;
             }
         }
 
@@ -1242,7 +1303,7 @@ static uam_stop_reason run_loop(uam_exec *x, uint64_t limit, uint64_t tlimit, bo
                 return UAM_STOP_DEBUG;
             case UAM_TRAP_HALT:
                 cpu->pc = r.pc;
-                x->stop_status = (int64_t)r.exc.cause;
+                c->stop_status = (int64_t)r.exc.cause;
                 return UAM_STOP_HALT;
             }
             break;
@@ -1258,6 +1319,12 @@ static void clock_to(uam_sched *s, uam_cpu *cpu)
     uint64_t now = uam_sched_now(s);
     s->icount = &cpu->icount;
     s->idle = now - cpu->icount;   /* modulo 2^64 */
+}
+
+bool uam_exec_instrumented(const uam_exec *x)
+{
+    return x->n_hooks || x->n_passes || x->exc_hooks.live || x->irq_hooks.live
+        || x->cpu->obs.live || x->hist || x->cov_pass || x->cmp_pass || x->frame_pass;
 }
 
 /* The settings processor 0's executor (x) keeps the others' in line with. */
@@ -1277,19 +1344,13 @@ static void copy_settings(uam_exec *e, const uam_exec *x)
 }
 
 /* Bring the other processors' executors in line with processor 0's. */
-static void sync_settings(uam_exec *x)
+static void sync_settings(uam_run *r)
 {
-    for (uint32_t i = 1; i < x->n_smp; i++)
-        copy_settings(x->smp[i], x);
+    for (uint32_t i = 1; i < r->n_harts; i++)
+        copy_settings(r->harts[i], r->harts[0]);
 }
 
-bool uam_exec_instrumented(const uam_exec *x)
-{
-    return x->n_hooks || x->n_passes || x->exc_hooks.live || x->irq_hooks.live
-        || x->cpu->obs.live || x->hist || x->cov_pass || x->cmp_pass || x->frame_pass;
-}
-
-static uam_stop_reason run_smp(uam_exec *x, uint64_t max_insns)
+static uam_stop_reason run_smp(uam_run *x, uint64_t max_insns)
 {
     const uint64_t tlimit = time_limit(x);
     const uint64_t start = x->retired;
@@ -1300,9 +1361,9 @@ static uam_stop_reason run_smp(uam_exec *x, uint64_t max_insns)
 
     while (why == UAM_STOP_NONE) {
         /* The rest of the round, from where the last run left it. */
-        while (x->slice_cpu < x->n_smp && why == UAM_STOP_NONE) {
+        while (x->slice_cpu < x->n_harts && why == UAM_STOP_NONE) {
             const uint32_t i = x->slice_cpu;
-            uam_exec *e = x->smp[i];
+            uam_exec *e = x->harts[i];
             uam_cpu *cpu = e->cpu;
             uint64_t left = max_insns ? max_insns - (x->retired - start) : UINT64_MAX;
             if (left == 0) {
@@ -1319,8 +1380,9 @@ static uam_stop_reason run_smp(uam_exec *x, uint64_t max_insns)
             x->slice_base = before;
             uam_stop_reason r = run_loop(e, before + (left < x->slice_left ? left : x->slice_left),
                                          tlimit, true);
-            if (i && x->cpu->isa->switch_in)
-                x->cpu->isa->switch_in(x->cpu);   /* the platform view is processor 0's between slices */
+            uam_cpu *cpu0 = x->harts[0]->cpu;
+            if (i && cpu0->isa->switch_in)
+                cpu0->isa->switch_in(cpu0);   /* the platform view is processor 0's between slices */
             if (r == STOP_RESYNC) {
                 /* A hook restored a snapshot: every processor and slice_* are the
                  * snapshot's now. Carry on from there. */
@@ -1351,39 +1413,39 @@ static uam_stop_reason run_smp(uam_exec *x, uint64_t max_insns)
         x->round_ran = false;
         if (!ran) {
             /* every processor waits: skip time (or wait for the host) */
-            clock_to(s, x->cpu);
-            x->running = x->cpu;
+            clock_to(s, x->harts[0]->cpu);
+            x->running = x->harts[0]->cpu;
             uam_sched_run_due(s);
             bool woke = false;
-            for (uint32_t i = 0; i < x->n_smp && !woke; i++)
-                woke = x->smp[i]->cpu->isa->irq_wakeup(x->smp[i]->cpu) ||
-                       !x->smp[i]->cpu->waiting;
+            for (uint32_t i = 0; i < x->n_harts && !woke; i++)
+                woke = x->harts[i]->cpu->isa->irq_wakeup(x->harts[i]->cpu) ||
+                       !x->harts[i]->cpu->waiting;
             if (!woke)
                 why = idle(x, tlimit);
             if (why == UAM_STOP_NONE && uam_sched_now(s) >= tlimit)
                 why = UAM_STOP_TIME_LIMIT;
         }
     }
-    clock_to(s, x->cpu);
+    clock_to(s, x->harts[0]->cpu);
     x->running = NULL;
     return why;
 }
 
-/* uam_origin provider while this executor runs: its running processor. */
+/* uam_origin provider while the harts run: the processor running. */
 static bool exec_origin(void *ctx, uam_origin *out)
 {
-    const uam_exec *x = ctx;
-    const uam_cpu *cpu = x->running ? x->running : x->cpu;
+    const uam_run *x = ctx;
+    const uam_cpu *cpu = x->running ? x->running : x->harts[0]->cpu;
     out->cpu = cpu->hartid;
     out->pc = cpu->insn_pc;
     out->icount = cpu->icount;
     return true;
 }
 
-uam_stop_reason uam_exec_run(uam_exec *x, uint64_t max_insns)
+uam_stop_reason uam_run_harts(uam_run *x, uint64_t max_insns)
 {
-    for (uint32_t i = 0; i < (x->n_smp ? x->n_smp : 1); i++) {
-        uam_exec *e = x->n_smp ? x->smp[i] : x;
+    for (uint32_t i = 0; i < x->n_harts; i++) {
+        uam_exec *e = x->harts[i];
         e->fault_stop = false;     /* requests from outside a run are dropped */
         e->fault_stop_pc = NULL;
         e->n_calls = 0;
@@ -1394,23 +1456,25 @@ uam_stop_reason uam_exec_run(uam_exec *x, uint64_t max_insns)
     void *prev_ctx;
     uam_origin_set_provider(exec_origin, x, &prev_fn, &prev_ctx);
     uam_stop_reason r;
-    if (x->n_smp > 1) {
+    if (x->n_harts > 1) {
         r = run_smp(x, max_insns);
     } else {
-        uint64_t before = x->cpu->icount;
-        r = run_loop(x, max_insns ? x->cpu->icount + max_insns : UINT64_MAX, time_limit(x), false);
-        x->retired += x->cpu->icount - before;
+        uam_cpu *cpu = x->harts[0]->cpu;
+        uint64_t before = cpu->icount;
+        r = run_loop(x->harts[0], max_insns ? cpu->icount + max_insns : UINT64_MAX, time_limit(x),
+                     false);
+        x->retired += cpu->icount - before;
     }
     /* A run that ended between an access and the call it asked for: no request outlives
      * its run (the caller may restore a snapshot next). The run stops as it was going to. */
-    for (uint32_t i = 0; i < (x->n_smp ? x->n_smp : 1); i++) {
-        uam_exec *e = x->n_smp ? x->smp[i] : x;
+    for (uint32_t i = 0; i < x->n_harts; i++) {
+        uam_exec *e = x->harts[i];
         if (e->n_calls)
             called(e);
     }
     x->in_run = was_in_run;
-    for (uint32_t i = 0; !x->in_run && i < (x->n_smp ? x->n_smp : 1); i++)
-        uam_tcache_reap(&(x->n_smp ? x->smp[i] : x)->tc);   /* nothing retired outlives the run */
+    for (uint32_t i = 0; !x->in_run && i < x->n_harts; i++)
+        uam_tcache_reap(&x->harts[i]->tc);   /* nothing retired outlives the run */
     uam_origin_set_provider(prev_fn, prev_ctx, NULL, NULL);
     return r;
 }

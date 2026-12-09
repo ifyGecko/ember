@@ -108,6 +108,7 @@ typedef struct hart {
     uam_cpu   cpu;
     uam_sched sched;
     uam_exec  x;
+    uam_run   run;
 } hart;
 
 static void hart_init(hart *h, uam_bus *bus, bool jit)
@@ -120,6 +121,8 @@ static void hart_init(hart *h, uam_bus *bus, bool jit)
     CHECK(h->cpu.regfile && uam_isa_rv32.init(&h->cpu) == UAM_OK, "hart init");
     uam_sched_init(&h->sched, &h->cpu.icount);
     CHECK(uam_exec_init(&h->x, &h->cpu, &h->sched) == UAM_OK, "exec init");
+    uam_run_init(&h->run, &h->sched);
+    CHECK(uam_run_add(&h->run, &h->x) == UAM_OK, "run state");
     if (jit)
         CHECK(uam_exec_enable_jit(&h->x), "JIT");
     uam_isa_rv32.reset(&h->cpu, X);
@@ -128,6 +131,7 @@ static void hart_init(hart *h, uam_bus *bus, bool jit)
 static void hart_fini(hart *h)
 {
     uam_exec_fini(&h->x);
+    uam_run_fini(&h->run);
     uam_isa_rv32.fini(&h->cpu);
     free(h->cpu.regfile);
 }
@@ -145,13 +149,13 @@ static void test_two_executors(bool jit)
     hart_init(&b, &bus, jit);   /* initialised last: it must not be the only one told */
 
     setreg(&a.cpu, T1, 5);
-    uam_exec_run(&a.x, 200);
+    uam_run_harts(&a.run, 200);
     EQ64(reg(&a.cpu, A1), 5, "first loop");
     /* Y now counts a2 */
     CHECK(uam_bus_write(&bus, Y, 4, UAM_ACC_LE, ADDI(A2, A2, 1)) == UAM_OK, "rewrite Y");
     setreg(&a.cpu, T1, 10);
     a.cpu.pc = X;
-    uam_exec_run(&a.x, 200);
+    uam_run_harts(&a.run, 200);
     EQ64(reg(&a.cpu, A1), 5, "the old Y no longer runs");
     EQ64(reg(&a.cpu, A2), 5, "the new Y does");
 
@@ -312,7 +316,7 @@ static void test_map_mid_run(bool jit)
     PUT(uam_machine_bus(m), END, J(END, END));
     setreg(uam_machine_cpu(m, 0), T1, 5);
     setreg(uam_machine_cpu(m, 0), T2, 10);
-    uam_exec_run(uam_machine_exec(m, 0), 500);
+    uam_machine_run(m, 500);
     EQ64(uam_machine_cpu(m, 0)->pc, END, "the loop ended");
     EQ64(reg(uam_machine_cpu(m, 0), A1), 5, "the old Y ran until the overlay was mapped");
     EQ64(reg(uam_machine_cpu(m, 0), A2), 5, "then the overlay's Y");
@@ -329,10 +333,10 @@ static void test_watch_mid_block(bool jit)
     PUT(uam_machine_bus(m), Z, SW(A0, 0x20, S1), SW(ZERO, DEV_WATCH, S0), SW(A0, 0x24, S1), J(Z + 12, END));
     PUT(uam_machine_bus(m), END, J(END, END));
     setreg(uam_machine_cpu(m, 0), A0, 7);
-    uam_exec_run(uam_machine_exec(m, 0), 20);
+    uam_machine_run(m, 20);
     EQ64(uam_machine_cpu(m, 0)->pc, END, "the first store ran");
     uam_machine_cpu(m, 0)->pc = Z;
-    uam_exec_run(uam_machine_exec(m, 0), 20);
+    uam_machine_run(m, 20);
     EQ64(uam_machine_cpu(m, 0)->pc, END, "the block ran");
     EQ64(c.watch_hits, 1, "the store after the watch was added is seen");
     tm_free(m);
@@ -350,7 +354,7 @@ static void test_flush_mid_block(bool jit)
     PUT(uam_machine_bus(m), X, ADDI(A0, A0, 4), SW(T0, DEV_HOOK, S0), ADDI(A0, A0, 8), ADDI(A0, A0, 16),
         SW(A0, 0x48, S1), ADDI(A0, A0, 32), J(X + 24, END));
     setreg(uam_machine_cpu(m, 0), T0, END);
-    uam_exec_run(uam_machine_exec(m, 0), 40);
+    uam_machine_run(m, 40);
     EQ64(uam_machine_cpu(m, 0)->pc, END, "ran to the end");
     EQ64(reg(uam_machine_cpu(m, 0), A0), 60, "every instruction after the discard ran once");
     uint64_t v = 0;
@@ -378,17 +382,17 @@ static void test_hart_late(bool jit, bool mid_run)
     PUT(uam_machine_bus(m), END, J(END, END));
     if (mid_run) {
         uam_machine_cpu(m, 0)->pc = Z;
-        uam_exec_run(uam_machine_exec(m, 0), 100);
+        uam_machine_run(m, 100);
         EQ64(c.add_cpu, UAM_ERR_INVALID, "a hart placed during a run is refused");
     } else {
         uam_machine_cpu(m, 0)->pc = END;
-        uam_exec_run(uam_machine_exec(m, 0), 100);
+        uam_machine_run(m, 100);
         CHECK(!uam_machine_add_hart(m, "hart1", &uam_isa_rv32), "a hart placed after a run is refused");
     }
     EQ64(uam_machine_nharts(m), 1, "the machine keeps one hart");
     CHECK(uam_machine_find(m, "hart1") == NULL, "and no brick of the name");
     uam_machine_cpu(m, 0)->pc = END;
-    CHECK(uam_exec_run(uam_machine_exec(m, 0), 100) == UAM_STOP_INSN_LIMIT, "it runs on");
+    CHECK(uam_machine_run(m, 100) == UAM_STOP_INSN_LIMIT, "it runs on");
     tm_free(m);
 
     /* An instrument first: the hart would not have it. Harts are placed before sealing. */
@@ -431,7 +435,7 @@ static uam_machine *build_paged(ctl *c, bool jit)
 static void run_at(uam_machine *m, uint32_t pc)
 {
     uam_machine_cpu(m, 0)->pc = pc;
-    uam_exec_run(uam_machine_exec(m, 0), 20);
+    uam_machine_run(m, 20);
     EQ64(uam_machine_cpu(m, 0)->pc, END, "ran to the end");
 }
 

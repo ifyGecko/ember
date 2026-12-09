@@ -113,7 +113,7 @@ static bool wake(uam_machine *m) { return uam_machine_cpu(m, 0)->isa->irq_wakeup
 static void run(uam_machine *m, uint64_t pc, uint64_t n)
 {
     uam_machine_cpu(m, 0)->pc = pc;
-    uam_exec_run(uam_machine_exec(m, 0), n);
+    uam_machine_run(m, n);
 }
 static uint32_t flags(uam_machine *m) { return x86_get_rflags(uam_machine_cpu(m, 0)); }
 static uint64_t sp(uam_machine *m) { return gpr(m, X86_RSP); }
@@ -343,7 +343,7 @@ static void test_reset(bool jit)
     PUT(m, 0xFFFFFFF0u, 0xE8, 0x00, 0x00,                  /* call $+3 */
                          0xEA, 0x5B, 0xE0, 0x00, 0xF0);     /* jmp far F000:E05B */
     PUT(m, 0xFE05B, SPIN);
-    uam_exec_run(uam_machine_exec(m, 0), 10);
+    uam_machine_run(m, 10);
     EQ64(uam_machine_cpu(m, 0)->pc, 0xFE05B, "the far jump lands at FE05B");
     EQ64(x86_seg_base(uam_machine_cpu(m, 0), X86_SEG_CS), 0xF0000, "CS base F0000 after it");
     EQ64(sp(m), 0xFFFE, "SP wrapped from 0");
@@ -455,7 +455,7 @@ static void test_nmi(bool jit)
     line(m, UAM_X86_IRQ_NMI, 0);
     line(m, UAM_X86_IRQ_NMI, 1);
     CHECK(!wake(m) && !take(m), "a second NMI waits for the handler's IRET");
-    uam_exec_run(uam_machine_exec(m, 0), 2);
+    uam_machine_run(m, 2);
     EQ64(uam_machine_cpu(m, 0)->pc, CODE, "IRET back");
     EQ64(gpr(m, X86_RSI), 1, "the handler ran once");
     CHECK(take(m) && uam_machine_cpu(m, 0)->pc == handler(2), "after IRET the held NMI is taken");
@@ -493,7 +493,7 @@ static void test_shadow(bool jit)
     setgpr(m, X86_RAX, 0);
     setgpr(m, X86_RBX, 0);
     uam_machine_cpu(m, 0)->pc = CODE;
-    EQ64(uam_exec_run(uam_machine_exec(m, 0), sizeof(stis) + 1), UAM_STOP_INSN_LIMIT, "a run of STIs is not an error");
+    EQ64(uam_machine_run(m, sizeof(stis) + 1), UAM_STOP_INSN_LIMIT, "a run of STIs is not an error");
     EQ64(uam_machine_cpu(m, 0)->pc, CODE + sizeof(stis) + 1, "it ran to its end and one instruction on");
     EQ64(gpr(m, X86_RAX), 1, "and no further");
     EQ64(gpr(m, X86_RBX), 0, "and no further (bx)");
@@ -613,7 +613,7 @@ static void test_shadow_hook(bool jit)
     PUT(m, CODE + 30, 0xFB, 0x8E, 0xD0, 0x40, 0x43, SPIN);   /* sti; mov ss, ax; inc ax; inc bx */
     setgpr(m, X86_RAX, 0);
     uam_machine_cpu(m, 0)->pc = CODE;
-    EQ64(uam_exec_run(uam_machine_exec(m, 0), 34), UAM_STOP_INSN_LIMIT, "mov ss in the last slot after sti");
+    EQ64(uam_machine_run(m, 34), UAM_STOP_INSN_LIMIT, "mov ss in the last slot after sti");
     EQ64(gpr(m, X86_RAX), 1, "the instruction after it ran");
     EQ64(gpr(m, X86_RBX), 1, "and the next");
     tm_free(m);
@@ -632,7 +632,7 @@ static void test_hlt(bool jit)
     CHECK(!wake(m), "INTR with IF clear does not wake it");
     line(m, UAM_X86_IRQ_NMI, 1);
     CHECK(wake(m), "an NMI does");
-    uam_exec_run(uam_machine_exec(m, 0), 1);
+    uam_machine_run(m, 1);
     CHECK(!uam_machine_cpu(m, 0)->waiting, "no longer waiting");
     EQ64(uam_machine_cpu(m, 0)->pc, handler(2), "the NMI handler");
     EQ64(rd(m, sp(m), 2), CODE + 1, "returning after the HLT");
@@ -646,7 +646,7 @@ static void test_hlt(bool jit)
     CHECK(uam_machine_cpu(m, 0)->waiting && uam_machine_cpu(m, 0)->pc == CODE + 1, "HLT with IF set");
     line(m, UAM_X86_IRQ_INTR, 1);
     CHECK(wake(m), "INTR wakes it");
-    uam_exec_run(uam_machine_exec(m, 0), 1);
+    uam_machine_run(m, 1);
     EQ64(uam_machine_cpu(m, 0)->pc, handler(0x22), "IF set: INTR ends the HLT");
     EQ64(rd(m, sp(m), 2), CODE + 1, "returning after the HLT");
     tm_free(m);
@@ -724,7 +724,7 @@ static void test_real_exceptions(bool jit)
     CHECK(!st(m)->shutdown && st(m)->in_smm && uam_machine_cpu(m, 0)->pc == SMBASE + 0x8000, "in SMM, out of shutdown");
     EQ64(rd(m, SMBASE + 0xFFD8, 8), CODE, "save: RIP at the instruction that shut the hart down");
     EQ64(rd(m, SMBASE + 0xFF02, 2), 0, "save: no auto-HALT");
-    uam_exec_run(uam_machine_exec(m, 0), 2);
+    uam_machine_run(m, 2);
     CHECK(st(m)->shutdown && !st(m)->in_smm && uam_machine_cpu(m, 0)->pc == CODE, "RSM resumes there: the UD2 shuts it down again");
     line(m, UAM_X86_IRQ_INIT, 1);
     CHECK(wake(m), "INIT does");
@@ -1087,7 +1087,7 @@ static void test_smm_intel(bool jit)
     wr(m, ss + 0x7F5C, 8, 0xABCD);
     wr(m, ss + 0x7EF8, 4, 0x40000);
     PUT(m, 0x48000, 0x0F, 0xAA);
-    uam_exec_run(uam_machine_exec(m, 0), 1);
+    uam_machine_run(m, 1);
     EQ64(p.smm_off, 1, "SMIACT# off");
     CHECK(!x86_priv_smm(uam_machine_cpu(m, 0)->priv) && x86_priv_mode(uam_machine_cpu(m, 0)->priv) == X86_MODE_PROT, "RSM: protected mode again");
     EQ64(uam_machine_cpu(m, 0)->pc, CODE, "RSM: back at the RIP");
@@ -1098,7 +1098,7 @@ static void test_smm_intel(bool jit)
     EQ64(x86_seg_attr(uam_machine_cpu(m, 0), X86_SEG_CS), cs_attr, "RSM: the hidden CS attributes");
     EQ64(flags(m), RFLAGS_IF | RFLAGS_CF | 2, "RSM: RFLAGS");
     CHECK(take(m) && uam_machine_cpu(m, 0)->pc == 0x48000, "the held SMI, at the relocated SMBASE + 8000");
-    uam_exec_run(uam_machine_exec(m, 0), 1);
+    uam_machine_run(m, 1);
     EQ64(uam_machine_cpu(m, 0)->pc, CODE, "RSM again");
     CHECK(take(m) && uam_machine_cpu(m, 0)->pc == handler(2), "then the held NMI");
 
@@ -1113,15 +1113,15 @@ static void test_smm_intel(bool jit)
     CHECK(wake(m) && take(m) && uam_machine_cpu(m, 0)->pc == 0x48000, "the SMI ends the HLT");
     EQ64(rd(m, 0x40000 + 0xFF02, 2), 1, "save: auto-HALT");
     EQ64(rd(m, 0x40000 + 0xFFD8, 8), CODE + 1, "save: RIP after the HLT");
-    uam_exec_run(uam_machine_exec(m, 0), 1);
+    uam_machine_run(m, 1);
     EQ64(uam_machine_cpu(m, 0)->pc, CODE, "auto-HALT left set: back to the HLT");
-    uam_exec_run(uam_machine_exec(m, 0), 5);
+    uam_machine_run(m, 5);
     CHECK(uam_machine_cpu(m, 0)->waiting && uam_machine_cpu(m, 0)->pc == CODE + 1, "halted again");
     line(m, UAM_X86_IRQ_SMI, 0);
     line(m, UAM_X86_IRQ_SMI, 1);
     CHECK(take(m), "SMI");
     wr(m, 0x40000 + 0xFF02, 2, 0);
-    uam_exec_run(uam_machine_exec(m, 0), 1);
+    uam_machine_run(m, 1);
     CHECK(uam_machine_cpu(m, 0)->pc == CODE + 1 && !uam_machine_cpu(m, 0)->waiting, "auto-HALT cleared: on after the HLT");
     tm_free(m);
 }
@@ -1172,7 +1172,7 @@ static void test_smm_amd(bool jit)
     wr(m, b + 0xFFF0, 8, 0x5150);
     wr(m, b + 0xFF00, 4, 0x60000);
     wr(m, b + 0xFECA, 1, 0);
-    uam_exec_run(uam_machine_exec(m, 0), 1);
+    uam_machine_run(m, 1);
     EQ64(uam_machine_cpu(m, 0)->pc, CODE, "AMD RSM: back");
     CHECK(x86_priv_mode(uam_machine_cpu(m, 0)->priv) == X86_MODE_PROT && x86_seg_attr(uam_machine_cpu(m, 0), X86_SEG_CS) == cs_attr,
           "AMD RSM: protected mode, CS attributes unpacked (0x%x)", x86_seg_attr(uam_machine_cpu(m, 0), X86_SEG_CS));
@@ -1391,7 +1391,7 @@ static void test_smm_view(bool jit)
     uam_x86_set_smram_window(uam_machine_hart(m, 0), 0, SMBASE, 0x10000, 0);
     /* the handler (fetched from SMRAM) loads and stores SMRAM; RSM reads its save state */
     wr(m, VIEW + SMBASE + 0xFF5C, 8, 0xABC);        /* the saved RAX */
-    uam_exec_run(uam_machine_exec(m, 0), 5);
+    uam_machine_run(m, 5);
     CHECK(!st(m)->in_smm && uam_machine_cpu(m, 0)->pc == CODE, "RSM from SMRAM: back at CODE");
     EQ64(gpr(m, X86_RAX), 0xABC, "RAX from SMRAM's save state");
     EQ64(rd(m, VIEW + SMBASE + 0x20, 4), 0xDEADBEEF, "the handler's store went to SMRAM");
@@ -1507,7 +1507,7 @@ static void test_smm_code_chk(bool jit)
           "SMM_Code_Chk_En, locked");
     CHECK(gp(m, x86_wrmsr(uam_machine_cpu(m, 0), MSR_SMM_FEATURE_CONTROL, 0)), "locked: #GP");
     CHECK(uam_machine_cpu(m, 0)->priv & X86_PRIV_SMMCHK, "the check re-keys SMM code");
-    uam_exec_run(uam_machine_exec(m, 0), 10);
+    uam_machine_run(m, 10);
     CHECK(st(m)->shutdown && uam_machine_cpu(m, 0)->waiting, "the fetch at CODE: a machine check, CR4.MCE clear: shutdown");
     EQ64(uam_machine_cpu(m, 0)->pc, CODE, "at the fetch outside SMRAM");
     CHECK(seen.n == 1 && seen.e.kind == UAM_EXC_FETCH_FAULT && seen.e.cause == X86_XF_SMM_CODE &&
@@ -1527,7 +1527,7 @@ static void test_smm_code_chk(bool jit)
     wr(m, 4 * X86_EXC_MC, 4, (SMBASE >> 4) << 16 | 0x9000);   /* IVT: SMBASE>>4 : 9000 */
     PUT(m, SMBASE + 0x9000, SPIN);
     setgpr(m, X86_RSP, 0x8000);
-    uam_exec_run(uam_machine_exec(m, 0), 10);
+    uam_machine_run(m, 10);
     CHECK(!st(m)->shutdown, "CR4.MCE: no shutdown");
     EQ64(uam_machine_cpu(m, 0)->pc, SMBASE + 0x9000, "#MC delivered (to the handler in SMRAM)");
     EQ64(msr(m, MSR_MCG_STATUS), MCG_MCIP | MCG_EIPV, "MCG_STATUS: MCIP, EIPV, not restartable");
@@ -1535,7 +1535,7 @@ static void test_smm_code_chk(bool jit)
     PUT(m, SMBASE + 0x9000, 0xEA, CODE & 0xFF, CODE >> 8, 0x00, 0x00);
     uam_cpu_xlate_changed(uam_machine_cpu(m, 0));
     uam_machine_cpu(m, 0)->pc = SMBASE + 0x9000;
-    uam_exec_run(uam_machine_exec(m, 0), 10);
+    uam_machine_run(m, 10);
     CHECK(st(m)->shutdown, "a machine check during MCIP: shutdown");
     tm_free(m);
 
@@ -1546,7 +1546,7 @@ static void test_smm_code_chk(bool jit)
     uam_x86_set_smm_map(uam_machine_hart(m, 0), UAM_X86_SMM_MAP_AMD64);
     uam_x86_set_smm_confine(uam_machine_hart(m, 0), true);
     smi_to_code(m);
-    uam_exec_run(uam_machine_exec(m, 0), 10);
+    uam_machine_run(m, 10);
     CHECK(!st(m)->shutdown && uam_machine_cpu(m, 0)->pc == CODE && seen.n == 0,
           "confinement without a TSeg/SMRR: nothing to check against");
     tm_free(m);
@@ -1560,7 +1560,7 @@ static void test_smm_code_chk(bool jit)
     CHECK(x86_wrmsr(uam_machine_cpu(m, 0), MSR_AMD_SMM_MASK, 0x000FFFFFFFFE0000ull | SMMMASK_TVALID) == UAM_OK, "TSeg 128 KiB");
     smi_to_code(m);
     CHECK(uam_machine_cpu(m, 0)->priv & X86_PRIV_SMMCHK, "confinement: SMM code re-keyed");
-    uam_exec_run(uam_machine_exec(m, 0), 10);
+    uam_machine_run(m, 10);
     CHECK(st(m)->shutdown && uam_machine_cpu(m, 0)->pc == CODE, "confinement: the fetch at CODE shuts the hart down");
     CHECK(seen.n == 1 && seen.e.kind == UAM_EXC_FETCH_FAULT && seen.e.cause == X86_XF_SMM_CODE,
           "confinement: the hook sees it");
@@ -1587,7 +1587,7 @@ static void rsm_bad(bool jit, uam_x86_smm_map map, const ss_field *f, size_t n, 
     for (size_t i = 0; i < n; i++)
         wr(m, SMBASE + f[i].off, f[i].size, f[i].val);
     wr(m, SMBASE + (map == UAM_X86_SMM_MAP_AMD64 ? 0xFFF8 : 0xFF5C), 8, 0x5678);   /* saved RAX */
-    uam_exec_run(uam_machine_exec(m, 0), 1);
+    uam_machine_run(m, 1);
     CHECK(st(m)->shutdown && uam_machine_cpu(m, 0)->waiting, "%s: RSM shuts down", what);
     CHECK(st(m)->in_smm && p.smm_off == 0, "%s: still in SMM, SMIACT# on", what);
     EQ64(uam_machine_cpu(m, 0)->pc, SMBASE + 0x8000, "the hart stays at the RSM");
@@ -1897,7 +1897,7 @@ static void test_access_state(bool jit)
     EQ64(gpr(m, X86_RAX) & 0xFF, 0x5E, "IN read the device");
     line(m, UAM_X86_IRQ_SMI, 1);
     CHECK(wake(m) && take(m), "SMI taken");
-    uam_exec_run(uam_machine_exec(m, 0), 10);
+    uam_machine_run(m, 10);
     CHECK(the_seen.n == 2 && the_seen.by_hart && (the_seen.attrs & UAM_ACC_SECURE)
           && !(the_seen.attrs & UAM_ACC_USER), "in SMM: UAM_ACC_SECURE (n %u attrs %#x)", the_seen.n,
           the_seen.attrs);

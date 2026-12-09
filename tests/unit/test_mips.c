@@ -187,7 +187,7 @@ static uint64_t lines_taken(uam_machine *m) { return uam_machine_cpu(m, 0)->isa-
 static void run(uam_machine *m, uint32_t pc, uint64_t n)
 {
     uam_machine_cpu(m, 0)->pc = pc;
-    uam_exec_run(uam_machine_exec(m, 0), n);
+    uam_machine_run(m, n);
 }
 static void tick(uam_machine *m, uint64_t n)
 {
@@ -569,7 +569,7 @@ static void test_slot_hooks(bool jit)
             CHECK(uam_machine_add_pc_hook(m, on_slot ? cases[i].slot : cases[i].branch, slot_hook,
                                           NULL) == UAM_OK, "%s: add", cases[i].what);
             uam_machine_cpu(m, 0)->pc = cases[i].start;
-            uam_stop_reason why = uam_exec_run(uam_machine_exec(m, 0), 8);
+            uam_stop_reason why = uam_machine_run(m, 8);
             if (on_slot) {
                 EQ64(why, UAM_STOP_ERROR, "a hook on a delay slot is an error");
                 EQ64(slot_hits, 0, "it never fired");
@@ -888,10 +888,10 @@ static void test_wait(bool jit)
     run(m, CODE, 20);
     CHECK(uam_machine_cpu(m, 0)->waiting, "WAIT waits");
     EQ64(uam_machine_cpu(m, 0)->pc, CODE + 4, "after the WAIT");
-    uam_exec_run(uam_machine_exec(m, 0), 20);
+    uam_machine_run(m, 20);
     CHECK(uam_machine_cpu(m, 0)->waiting, "a masked line does not wake it");
     line(m, 2, 1);
-    uam_exec_run(uam_machine_exec(m, 0), 20);
+    uam_machine_run(m, 20);
     CHECK(!uam_machine_cpu(m, 0)->waiting, "an unmasked line wakes it with IE clear");
     EQ64(uam_machine_cpu(m, 0)->pc, CODE + 4, "and it goes on");
     CHECK(!(sysr(m, CP0_STATUS) & ST_EXL), "no interrupt taken");
@@ -900,7 +900,7 @@ static void test_wait(bool jit)
     run(m, CODE, 20);
     CHECK(uam_machine_cpu(m, 0)->waiting, "WAIT again");
     line(m, 2, 1);
-    uam_exec_run(uam_machine_exec(m, 0), 20);
+    uam_machine_run(m, 20);
     expect_exc(m, GENERAL, EXC_INT, CODE + 4, false, "woken with IE: the interrupt");
     tm_free(m);
 }

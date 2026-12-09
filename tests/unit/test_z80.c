@@ -70,7 +70,7 @@ static void line(uam_machine *m, unsigned n, int level) { uam_cpu_irq_sink(uam_m
 static bool take(uam_machine *m) { uam_cpu *c = uam_machine_cpu(m, 0); return c->isa->irq_take(c); }
 static bool wake(uam_machine *m) { uam_cpu *c = uam_machine_cpu(m, 0); return c->isa->irq_wakeup(c); }
 /* Run n instructions from where the hart is. */
-static void step(uam_machine *m, uint64_t n) { uam_exec_run(uam_machine_exec(m, 0), n); }
+static void step(uam_machine *m, uint64_t n) { uam_machine_run(m, n); }
 static uint8_t rr(uam_machine *m)
 {
     const uint8_t *r = uam_machine_cpu(m, 0)->regfile;
@@ -288,7 +288,7 @@ static void test_ei_shadow(void)
     line(m, UAM_Z80_LINE_INT, 1);
     uam_machine_cpu(m, 0)->pc = 0x2000;
     uam_machine_cpu(m, 0)->regfile[1] = 0;
-    EQ64(uam_exec_run(uam_machine_exec(m, 0), 80), UAM_STOP_INSN_LIMIT, "a run of EIs is not an error");
+    EQ64(uam_machine_run(m, 80), UAM_STOP_INSN_LIMIT, "a run of EIs is not an error");
     EQ64(uam_machine_cpu(m, 0)->regfile[1], 1, "the instruction after the last EI ran");
     EQ64(mem(m, r16(m, R_SP)), 0x47, "the interrupt returns to the instruction after it");
     EQ64(uam_machine_exec(m, 0)->stats.interrupts, 1, "one interrupt, after the run");
@@ -331,7 +331,7 @@ static void test_ei_hook(void)
     hook_hits = 0;
     CHECK(uam_machine_add_pc_hook(m, 0x2001, count_hook, NULL) == UAM_OK, "add");
     uam_machine_cpu(m, 0)->pc = 0x2000;
-    EQ64(uam_exec_run(uam_machine_exec(m, 0), 6), UAM_STOP_ERROR, "a hook behind a prefix is an error");
+    EQ64(uam_machine_run(m, 6), UAM_STOP_ERROR, "a hook behind a prefix is an error");
     EQ64(hook_hits, 0, "it never fired");
     tm_free(m);
 }

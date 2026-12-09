@@ -171,7 +171,7 @@ static uint64_t lines_taken(uam_machine *m)
 static void run(uam_machine *m, uint32_t pc, uint64_t n)
 {
     uam_machine_cpu(m, 0)->pc = pc;
-    uam_exec_run(uam_machine_exec(m, 0), n);
+    uam_machine_run(m, n);
 }
 static void tick(uam_machine *m, uint64_t n)
 {
@@ -599,11 +599,11 @@ static void test_wfi(bool jit)
     EQ64(c->pc, CODE + 4, "after the WFI");
     line(m, MSI, 1);
     CHECK(!wake(m), "a line not enabled in mie does not wake it");
-    uam_exec_run(uam_machine_exec(m, 0), 20);
+    uam_machine_run(m, 20);
     CHECK(c->waiting, "still waiting");
     line(m, MTI, 1);
     CHECK(wake(m), "an enabled one does");
-    uam_exec_run(uam_machine_exec(m, 0), 20);
+    uam_machine_run(m, 20);
     CHECK(!c->waiting, "no longer waiting");
     expect_trap(m, TVEC, IRQ(MTI), CODE + 4, 0, "the interrupt that woke WFI");
     tm_free(m);

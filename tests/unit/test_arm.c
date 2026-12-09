@@ -178,7 +178,7 @@ static bool wake(uam_machine *m) { return uam_machine_cpu(m, 0)->isa->irq_wakeup
 static void run(uam_machine *m, uint32_t pc, uint64_t n)
 {
     uam_machine_cpu(m, 0)->pc = pc;
-    uam_exec_run(uam_machine_exec(m, 0), n);
+    uam_machine_run(m, n);
 }
 static void tick(uam_machine *m, uint64_t n)
 {
@@ -541,7 +541,7 @@ static void test_wfi(bool jit)
         CHECK(uam_machine_cpu(m, 0)->waiting, "WFI waits");
         EQ64(uam_machine_cpu(m, 0)->pc, w | t, "after the WFI");
         line(m, UAM_ARM_IRQ, 1);
-        uam_exec_run(uam_machine_exec(m, 0), 10);
+        uam_machine_run(m, 10);
         CHECK(!uam_machine_cpu(m, 0)->waiting, "a masked IRQ wakes it");
         EQ64(uam_machine_cpu(m, 0)->pc, w | t, "and it goes on (no interrupt)");
         EQ64(mode(m), ARM_MODE_SYS, "still System");
@@ -550,7 +550,7 @@ static void test_wfi(bool jit)
         run(m, CODE | t, 10);
         CHECK(uam_machine_cpu(m, 0)->waiting, "waits again");
         line(m, UAM_ARM_IRQ, 1);
-        uam_exec_run(uam_machine_exec(m, 0), 10);
+        uam_machine_run(m, 10);
         expect_entry(m, ARM_MODE_IRQ, 0x18, w + 4, SPSR0 | (t ? CPSR_T : 0), CPSR_A | CPSR_I,
                      t ? "thumb wfi irq" : "arm wfi irq");
         tm_free(m);
@@ -821,7 +821,7 @@ static void test_it_hooks(unsigned backend)
         it_hook h = { .stop = true };
         CHECK(uam_machine_add_pc_hook(m, (CODE + 6) | 1, it_hook_fn, &h) == UAM_OK, "add");
         uam_machine_cpu(m, 0)->pc = CODE | 1;
-        EQ64(uam_exec_run(uam_machine_exec(m, 0), 40), UAM_STOP_HOOK, "stops at the hook");
+        EQ64(uam_machine_run(m, 40), UAM_STOP_HOOK, "stops at the hook");
         uint8_t it = (uint8_t)ARM_PRIV_IT(uam_machine_cpu(m, 0)->priv);
         CHECK(it != 0, "%s: IT state carried to the hook", what);
         CHECK(uam_machine_cpu(m, 0)->isa->gdb->write_reg(uam_machine_cpu(m, 0), 15, CODE + 6), "gdb pc write");
@@ -831,7 +831,7 @@ static void test_it_hooks(unsigned backend)
         m2 = it_machine(backend, false);
         it_program(m2);
         CHECK(s && uam_snapshot_restore(m2, s) == UAM_OK, "restore without the hook");
-        uam_exec_run(uam_machine_exec(m2, 0), 40 - uam_machine_cpu(m2, 0)->icount);
+        uam_machine_run(m2, 40 - uam_machine_cpu(m2, 0)->icount);
         arm_end e = end_of(m2);
         same_end(&e, &ref, "resumed from a snapshot at the hook");
         tm_free(m2);
@@ -855,7 +855,7 @@ static void test_it_hooks(unsigned backend)
         run(m, CODE | 1, 40);
         CHECK(uam_machine_cpu(m, 0)->waiting, "%s: waits", what);
         line(m, UAM_ARM_IRQ, 1);          /* masked: it only wakes the WFI */
-        uam_exec_run(uam_machine_exec(m, 0), 40);
+        uam_machine_run(m, 40);
         EQ64(r(m, 1), 1, "the then-instruction before the WFI");
         EQ64(r(m, 3) + r(m, 4), 0, "the else-instructions after it are skipped");
         EQ64(r(m, 5), 1, "the instruction after the IT block");

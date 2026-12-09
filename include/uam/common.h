@@ -144,7 +144,7 @@ void uam_log(uam_log_level lvl, const char *module, const char *fmt, ...)
  * or a helper call; between blocks - timers, interrupts, hooks - the next one to run) and the processor's
  * instruction count. A device's log line can then say which code touched it without the
  * device knowing anything about processors. The executor publishes its processors while
- * it runs (uam_exec_run); with nothing running (the loader, a debugger, the board being
+ * it runs (uam_machine_run); with nothing running (the loader, a debugger, the board being
  * built) uam_origin_get returns false.
  *
  * The provider is per host thread: each thread has its own (its own stack of nested

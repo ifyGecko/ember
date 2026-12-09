@@ -845,7 +845,7 @@ devices.
   code counts instructions in a register against the point where it must stop, and rereads that
   point after every call it makes into C, so a stop or exit requested by a device, a helper or a
   hook takes effect at the next instruction, as on the interpreter. A stop requested from a
-  signal handler (`uam_exec_stop`) is seen when native code next returns to the run loop: within
+  signal handler (`uam_machine_stop`) is seen when native code next returns to the run loop: within
   the host poll interval, or 4096 blocks without one.
 - **Stores next to code** (JIT): the bus records which 64-byte lines of a page hold translated
   code, and only a write to such a line drops that code. The JIT's data-TLB keeps a page that
@@ -1001,7 +1001,7 @@ devices.
     op, `CMPLOG`, and `analysis/cmp.c`).
   - More crash checks: execution outside code regions, an icount watchdog per function.
 
-  PC hooks, watchpoints, guards (`guard.h`) and `uam_exec_stop` are already available to
+  PC hooks, watchpoints, guards (`guard.h`) and `uam_machine_stop` are already available to
   build oracles by hand.
 - **GDB stub** against the abstract state (`--gdb PORT`): breakpoints are PC hooks, watchpoints
   are bus watches, registers come from `isa->gdb` (per-register widths for mixed files: the

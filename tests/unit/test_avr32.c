@@ -167,7 +167,7 @@ static uint64_t lines_taken(uam_machine *m)
 static void run(uam_machine *m, uint32_t pc, uint64_t n)
 {
     uam_machine_cpu(m, 0)->pc = pc;
-    uam_exec_run(uam_machine_exec(m, 0), n);
+    uam_machine_run(m, n);
 }
 static void tick(uam_machine *m, uint64_t n)
 {
@@ -457,7 +457,7 @@ static void test_rete(const uam_avr32_config *cfg, bool jit)
     }
     /* the handler: R8, R9 changed, rete */
     p16(m, p16(m, p16(m, ev(m, VEC_INT(1)), MOVI(8, 0x55)), MOVI(9, 0x66)), RETE);
-    uam_exec_run(uam_machine_exec(m, 0), 10);
+    uam_machine_run(m, 10);
     EQ64(uam_machine_cpu(m, 0)->pc, UCODE, "rete: back at the interrupted instruction");
     EQ64(sysr(m, A_SR), MODE(M_APP) | SR_C, "SR restored, L cleared");
     EQ64(r(m, 13), USTACK, "SP_APP again");
@@ -476,7 +476,7 @@ static void test_rete(const uam_avr32_config *cfg, bool jit)
         CHECK(take(m), "INT3");
         line(m, UAM_AVR32_IRQ_INT3, 0);
         CHECK(r(m, 8) != 0x11, "INT3: the shadow R8");
-        uam_exec_run(uam_machine_exec(m, 0), 10);
+        uam_machine_run(m, 10);
         EQ64(uam_machine_cpu(m, 0)->pc, code, "rete from INT3");
         EQ64(r(m, 8), 0x11, "the normal R8 again");
         line(m, UAM_AVR32_IRQ_INT3, 1);
@@ -575,7 +575,7 @@ static void test_sleep(const uam_avr32_config *cfg, bool jit)
     CHECK(!wake(m), "INT0, masked by I0M, does not wake it");
     line(m, UAM_AVR32_IRQ_INT1, 1);
     CHECK(wake(m), "INT1 does");
-    uam_exec_run(uam_machine_exec(m, 0), 20);
+    uam_machine_run(m, 20);
     CHECK(!uam_machine_cpu(m, 0)->waiting, "awake");
     EQ64(uam_machine_cpu(m, 0)->pc, ev(m, VEC_INT(1)), "in the INT1 handler");
     EQ64(B ? sysr(m, RAR(M_INT1)) : mem32(m, base(m) + SSTACK - 28), code + 4, "returning after the sleep");
@@ -589,7 +589,7 @@ static void test_sleep(const uam_avr32_config *cfg, bool jit)
     CHECK(uam_machine_cpu(m, 0)->waiting, "sleep 0x80: waiting");
     EQ64(sysr(m, A_SR), MODE(M_SUP), "sleep 0x80: GM cleared");
     line(m, UAM_AVR32_IRQ_INT0, 1);
-    uam_exec_run(uam_machine_exec(m, 0), 20);
+    uam_machine_run(m, 20);
     EQ64(uam_machine_cpu(m, 0)->pc, ev(m, VEC_INT(0)), "INT0 taken");
     done(m, jit);
 }

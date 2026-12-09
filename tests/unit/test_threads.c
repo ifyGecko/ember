@@ -170,7 +170,7 @@ static uint64_t xtensa_work(int idx)
     a = xt_put(m, a, XT_ADDI(3, 3, 5));
     a = xt_put(m, a, XT_ADD(4, 2, 3));
     xt_put(m, a, XT_J(a, XT_CODE));
-    uam_exec_run(uam_machine_exec(m, 0), 300000);
+    uam_machine_run(m, 300000);
     const uint64_t h = digest(m, 0xCBF29CE484222325ull);
     tm_free(m);
     return h;
@@ -206,7 +206,7 @@ static uint64_t ppc_work(int idx)
     uint64_t h = 0xCBF29CE484222325ull;
     for (int round = 0; round < 10; round++) {
         uam_machine *m = ppc_machine(idx);
-        uam_exec_run(uam_machine_exec(m, 0), 40000);
+        uam_machine_run(m, 40000);
         h = digest(m, h);
         tm_free(m);
     }
@@ -230,7 +230,7 @@ static void test_ppc_broadcast(void)
     const uint64_t a1_moves = xlate_moves(a1);
     const uint64_t b0_moves = xlate_moves(uam_machine_cpu(b, 0));
     const uint64_t b1_moves = xlate_moves(uam_machine_cpu(b, 1));
-    uam_exec_run(uam_machine_exec(a, 0), 1000);
+    uam_machine_run(a, 1000);
     CHECK(xlate_moves(a1) != a1_moves, "ppc: tlbie on processor 0 reaches processor 1");
     CHECK(xlate_moves(uam_machine_cpu(b, 0)) == b0_moves && xlate_moves(uam_machine_cpu(b, 1)) == b1_moves,
           "ppc: tlbie stays in its machine");
@@ -331,7 +331,7 @@ static uint64_t rules_work(int idx)
         char err[256];
         for (size_t i = 0; i < UAM_ARRAY_LEN(text); i++)
             CHECK(uam_rules_add(rs, text[i], err, sizeof(err)) >= 0, "rules: '%s': %s", text[i], err);
-        uam_exec_run(uam_machine_exec(m, 0), 600);
+        uam_machine_run(m, 600);
         if (out) {
             char buf[65536];
             rewind(out);

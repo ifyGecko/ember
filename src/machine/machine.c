@@ -142,14 +142,12 @@ static void unplace(uam_machine *m, uam_brick *b)
  * processor running now must leave its block. */
 static void sched_kick(void *ctx)
 {
-    uam_exec *x = ctx;
-    uam_cpu_request_exit(x->running ? x->running : x->cpu);
+    uam_run *r = ctx;
+    if (r->n_harts)
+        uam_cpu_request_exit(r->running ? r->running : r->harts[0]->cpu);
 }
 
-/* The executor that controls a run of the machine's harts. */
-static uam_exec *ctl(const uam_machine *m) { return uam_machine_first_hart(m)->exec; }
-
-/* Executor reset handler: runs between instructions inside uam_exec_run. */
+/* The run state's reset handler: runs between instructions inside uam_run_harts. */
 static void machine_do_reset(void *ctx, uam_reset_kind kind)
 {
     uam_machine *m = ctx;
@@ -168,7 +166,7 @@ static void reset_sink(void *ctx, unsigned input, int level)
 {
     uam_machine *m = ctx;
     if (level)
-        uam_exec_request_reset(ctl(m), input == UAM_RESET_CPU ? UAM_RESET_CPU : UAM_RESET_SYSTEM);
+        uam_run_request_reset(&m->run, input == UAM_RESET_CPU ? UAM_RESET_CPU : UAM_RESET_SYSTEM);
 }
 
 static const uam_brick_type resets_type = { .kind = UAM_KIND_MACHINE, .type = "machine-reset",
@@ -293,8 +291,8 @@ static uam_brick *space_master(void *ctx, unsigned *state)
     *state = 0;
     if (!m || !m->nharts)
         return NULL;
-    const uam_exec *x = ctl(m);
-    const uam_cpu *cpu = x->in_run ? (x->running ? x->running : x->cpu) : NULL;
+    const uam_run *x = &m->run;
+    const uam_cpu *cpu = x->in_run ? (x->running ? x->running : m->harts[0]->cpu) : NULL;
     for (uint32_t i = 0; (!cpu || cpu->bus != s->bus) && i < m->nharts; i++)
         cpu = m->harts[i]->cpu->bus == s->bus ? m->harts[i]->cpu : NULL;
     if (!cpu || cpu->bus != s->bus)
@@ -324,6 +322,7 @@ void uam_machine_setup(uam_machine *m, uam_world *w, char *name)
     m->bus.machine = m;
     m->clock = (uam_clock){ .brick = { .type = &clock_type, .name = "clock" }, .sched = &m->sched,
                             .hz = UAM_CLOCK_DEFAULT_HZ };
+    uam_run_init(&m->run, &m->sched);
 }
 
 /* Add space s, placed, to the machine's list of spaces. */
@@ -529,14 +528,6 @@ uam_hart *uam_machine_add_hart(uam_machine *m, const char *name, const uam_isa *
     if (!harts)
         return NULL;
     m->harts = harts;
-    if (i) {
-        uam_exec **all = realloc(m->all_execs, sizeof(*all) * (i + 1));
-        if (!all)
-            return NULL;
-        m->all_execs = all;
-        if (first->exec->smp)   /* the list the first hart's executor runs moved */
-            first->exec->smp = all;
-    }
     uam_hart *h = calloc(1, sizeof(*h));
     hart_core *core = hart_core_new();
     uam_cpu *cpu = core ? &core->cpu : NULL;
@@ -581,6 +572,8 @@ uam_hart *uam_machine_add_hart(uam_machine *m, const char *name, const uam_isa *
     uam_status st = isa->init(cpu);
     if (st == UAM_OK && (st = uam_exec_init(x, cpu, &m->sched)) != UAM_OK)
         x->cpu = NULL;
+    if (st == UAM_OK && (st = uam_run_add(&m->run, x)) != UAM_OK)
+        uam_exec_fini(x);
     if (st != UAM_OK) {
         uam_log(UAM_LOG_ERROR, "machine", "placing hart %s \"%s\" in %s: %s", isa->name, h->name,
                 mname, uam_status_str(st));
@@ -592,19 +585,14 @@ uam_hart *uam_machine_add_hart(uam_machine *m, const char *name, const uam_isa *
     m->harts[i] = h;
     m->nharts = i + 1;
     if (!i) {
-        /* The first hart's executor runs them all; the clock counts its instructions. */
+        /* The clock counts the first hart's instructions between runs. */
         m->sched.icount = &cpu->icount;
-        uam_sched_set_kick(&m->sched, sched_kick, x);
-        uam_exec_set_reset_handler(x, machine_do_reset, m);
+        uam_sched_set_kick(&m->sched, sched_kick, &m->run);
+        uam_run_set_reset_handler(&m->run, machine_do_reset, m);
         return h;
     }
-    x->ctl = first->exec;
     cpu->next_hart = first->cpu;                  /* the last processor of the ring */
     m->harts[i - 1]->cpu->next_hart = cpu;
-    for (uint32_t k = 0; k <= i; k++)
-        m->all_execs[k] = m->harts[k]->exec;
-    first->exec->smp = m->all_execs;
-    first->exec->n_smp = i + 1;
     return h;
 }
 
@@ -655,11 +643,10 @@ void uam_machine_destroy(uam_machine *m)
         m->monitor_offers_fini(m);
     for (uint32_t i = 0; i < m->nharts; i++)
         uam_exec_fini(m->harts[i]->exec);
+    uam_run_fini(&m->run);
     free(m->snap_devs);
-    free(m->all_execs);
     free(m->ap_cov);
     m->ap_cov = NULL;
-    m->all_execs = NULL;
     /* The devices go in the reverse of the order placed (a device before the ones placed
      * ahead of it, which it may have been given): each one's destroy op, if it has one,
      * then the machine frees the allocation uam_device_new made. The harts, the space and
@@ -929,8 +916,8 @@ uam_status uam_machine_reset(uam_machine *m, uint64_t entry)
         return UAM_ERR_INVALID;
     }
     m->reset_pc = entry;
-    uam_exec *c = m->nharts ? ctl(m) : NULL;
-    if (c && !c->running) {
+    uam_run *c = &m->run;
+    if (!c->running) {
         /* A reset from the host starts the interleaving afresh (one requested
          * by the guest happens inside a slice, which carries on). */
         c->slice_cpu = 0;
@@ -994,7 +981,7 @@ uam_machine_reset_hook uam_machine_get_reset_hook(const uam_machine *m, void **c
     return m->on_reset;
 }
 
-/* ---- running: processor 0's executor controls the run ------------------------------ */
+/* ---- running: the machine's run state ------------------------------------------------ */
 
 uam_stop_reason uam_machine_run(uam_machine *m, uint64_t max_insns)
 {
@@ -1003,18 +990,19 @@ uam_stop_reason uam_machine_run(uam_machine *m, uint64_t max_insns)
                 uam_machine_name(m));
         return UAM_STOP_ERROR;
     }
-    return uam_exec_run(ctl(m), max_insns);
+    return uam_run_harts(&m->run, max_insns);
 }
 
-void uam_machine_stop(uam_machine *m, int64_t status)        { uam_exec_stop(ctl(m), status); }
-int64_t uam_machine_stop_status(const uam_machine *m)         { return ctl(m)->stop_status; }
-bool uam_machine_stop_pending(const uam_machine *m)           { return ctl(m)->stop_request; }
-void uam_machine_cancel_stop(uam_machine *m)                  { ctl(m)->stop_request = false; }
-void uam_machine_set_stop_status(uam_machine *m, int64_t status) { ctl(m)->stop_status = status; }
-void uam_machine_request_stop(uam_machine *m)                 { ctl(m)->stop_request = true; }
-void uam_machine_set_max_time(uam_machine *m, uint64_t tick)  { ctl(m)->max_time = tick; }
-uint64_t uam_machine_max_time(const uam_machine *m)           { return ctl(m)->max_time; }
-void uam_machine_set_max_stall(uam_machine *m, uint64_t rounds) { ctl(m)->max_stall = rounds; }
+void uam_machine_stop(uam_machine *m, int64_t status)        { uam_run_stop(&m->run, status); }
+int64_t uam_machine_stop_status(const uam_machine *m)         { return m->run.stop_status; }
+bool uam_machine_stop_pending(const uam_machine *m)           { return m->run.stop_request; }
+void uam_machine_cancel_stop(uam_machine *m)                  { m->run.stop_request = false; }
+void uam_machine_set_stop_status(uam_machine *m, int64_t status) { m->run.stop_status = status; }
+void uam_machine_request_stop(uam_machine *m)                 { m->run.stop_request = true; }
+void uam_machine_set_max_time(uam_machine *m, uint64_t tick)  { m->run.max_time = tick; }
+uint64_t uam_machine_max_time(const uam_machine *m)           { return m->run.max_time; }
+void uam_machine_set_max_stall(uam_machine *m, uint64_t rounds) { m->run.max_stall = rounds; }
+uam_run *uam_machine_run_state(uam_machine *m)                { return &m->run; }
 
 void uam_machine_stop_at_fault(uam_machine *m, uam_stop_reason why)
 {
@@ -1034,12 +1022,12 @@ uam_exec *uam_machine_exec(uam_machine *m, unsigned i)
 unsigned uam_machine_current_cpu(void *ctx)
 {
     uam_machine *m = ctx;
-    return m->nharts && ctl(m)->running ? ctl(m)->running->hartid : 0;
+    return m->run.running ? m->run.running->hartid : 0;
 }
 
 void uam_machine_set_quantum(uam_machine *m, uint32_t insns)
 {
-    ctl(m)->quantum = insns;
+    m->run.quantum = insns;
 }
 
 /* ---- observers on every processor --------------------------------------- */
@@ -1187,7 +1175,7 @@ uam_status uam_machine_set_coverage(uam_machine *m, const uam_cov_site *sites, s
 {
     uam_status st = cov_prepare(m, sites && n ? state : NULL);
     if (st == UAM_OK)
-        st = uam_exec_set_coverage(ctl(m), sites, n, state, err, errlen);
+        st = uam_exec_set_coverage(m->harts[0]->exec, sites, n, state, err, errlen);
     for (uint32_t i = 1; st == UAM_OK && i < m->nharts && sites && n && state; i++)
         st = uam_exec_set_coverage(m->harts[i]->exec, sites, n, &m->ap_cov[i - 1], err, errlen);
     if (st != UAM_OK)
@@ -1199,7 +1187,7 @@ uam_status uam_machine_set_block_coverage(uam_machine *m, uam_cov_state *state)
 {
     uam_status st = cov_prepare(m, state);
     if (st == UAM_OK)
-        st = uam_exec_set_block_coverage(ctl(m), state);
+        st = uam_exec_set_block_coverage(m->harts[0]->exec, state);
     for (uint32_t i = 1; st == UAM_OK && i < m->nharts && state; i++)
         st = uam_exec_set_block_coverage(m->harts[i]->exec, &m->ap_cov[i - 1]);
     if (st != UAM_OK)
@@ -1214,7 +1202,7 @@ uam_status uam_machine_set_block_coverage_ex(uam_machine *m, uam_cov_state *stat
         state->contexts = o->contexts;   /* before the processors' copies are made */
     uam_status st = cov_prepare(m, state);
     if (st == UAM_OK)
-        st = uam_exec_set_block_coverage_ex(ctl(m), state, o);
+        st = uam_exec_set_block_coverage_ex(m->harts[0]->exec, state, o);
     for (uint32_t i = 1; st == UAM_OK && i < m->nharts && state; i++)
         st = uam_exec_set_block_coverage_ex(m->harts[i]->exec, &m->ap_cov[i - 1], o);
     if (st != UAM_OK)
@@ -1247,8 +1235,8 @@ uam_cov_state *uam_machine_cov_state(uam_machine *m, unsigned i)
 
 void uam_machine_get_stats(const uam_machine *m, uam_exec_stats *out)
 {
-    *out = ctl(m)->stats;
-    for (uint32_t i = 1; i < m->nharts; i++) {
+    *out = (uam_exec_stats){ 0 };
+    for (uint32_t i = 0; i < m->nharts; i++) {
         const uam_exec_stats *s = &m->harts[i]->exec->stats;
         out->blocks_translated += s->blocks_translated;
         out->blocks_executed += s->blocks_executed;
@@ -1271,7 +1259,9 @@ void uam_machine_get_stats(const uam_machine *m, uam_exec_stats *out)
         out->jit_dtlb_fills += s->jit_dtlb_fills;
         out->jit_epochs += s->jit_epochs;
     }
-    /* The counters kept elsewhere than in the executor's stats. */
+    /* The counters kept elsewhere than in the translators' stats. */
+    out->idle_ticks += m->run.idle_ticks;
+    out->resets += m->run.resets;
     out->blocks_dropped = out->dtlb_flushes = out->xlate_changes = 0;
     for (uint32_t i = 0; i < m->nharts; i++) {
         const uam_exec *x = m->harts[i]->exec;

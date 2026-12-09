@@ -703,7 +703,7 @@ static void run_prog(const prog *p, backend bk, const run_cfg *cfg, run_out *out
               "set cmp");
     }
 
-    out->why = uam_exec_run(uam_machine_exec(m, 0), 200000);
+    out->why = uam_machine_run(m, 200000);
     if (cmp) {
         size_t n;
         const uam_cmp_entry *e = uam_cmp_log(cmp, &n, &out->dropped);

@@ -227,8 +227,7 @@ struct uam_machine {
      * allocated together (uam_machine_add_hart). Hart i has hartid i. */
     uam_hart  **harts;
     uint32_t    nharts;
-    uam_exec  **all_execs;    /* every hart's executor, the first's first (exec.smp); NULL
-                               * with one hart */
+    uam_run     run;          /* what runs the harts (exec.h): requests, bounds, slices */
     uint64_t    reset_pc;  /* where a reset starts: the board vector, then the last entry
                             * passed to uam_machine_reset() (e.g. the image entry) */
     uam_machine_reset_hook on_reset;
@@ -362,6 +361,7 @@ uam_bus   *uam_machine_bus(uam_machine *m);
 uam_sched *uam_machine_sched(uam_machine *m);
 uam_exec  *uam_machine_exec(uam_machine *m, unsigned i);   /* NULL beyond the last */
 uam_exec  *uam_hart_exec(uam_hart *h);
+uam_run   *uam_machine_run_state(uam_machine *m);
 uam_bus   *uam_space_bus(uam_space *s);
 
 #endif /* UAM_MACHINE_CORE_H */

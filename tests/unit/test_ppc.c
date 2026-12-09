@@ -97,7 +97,7 @@ static uam_machine *ppc_machine(const uam_ppc_config *cfg, uint32_t msr)
     return m;
 }
 
-static uam_stop_reason run(uam_machine *m, uint64_t n) { return uam_exec_run(uam_machine_exec(m, 0), n); }
+static uam_stop_reason run(uam_machine *m, uint64_t n) { return uam_machine_run(m, n); }
 
 /* ---- pins ------------------------------------------------------------------ */
 

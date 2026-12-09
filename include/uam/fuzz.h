@@ -152,7 +152,7 @@ typedef struct uam_fuzz_uninit_result {
 typedef struct uam_fuzz_result {
     uam_fuzz_verdict verdict;
     uint64_t         detail;
-    uam_stop_reason  stop;        /* how uam_exec_run returned */
+    uam_stop_reason  stop;        /* how uam_machine_run returned */
     uint64_t         pc;          /* pc of the processor that ended it (a boundary, crash pc,
                                    * exception or interrupt; else processor 0) */
     uint64_t         insns;       /* instructions the iteration retired (all processors) */

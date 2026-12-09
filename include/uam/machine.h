@@ -436,7 +436,7 @@ const char *uam_machine_unrestorable(const uam_machine *m, uint32_t i, const cha
  * "reset", placed the first time it is asked for, with the inputs "system" and "cpu", and
  * notify offers of the same names. A high level on a wire into an input requests a reset
  * of that kind (uam_reset_kind), performed between instructions without leaving
- * uam_exec_run (the device lowers its line again, typically in its `reset`), and so does
+ * uam_machine_run (the device lowers its line again, typically in its `reset`), and so does
  * each call through a port joined to an offer (its argument is not read); each input
  * takes any number of wires and each offer any number of ports, every one a request of
  * its own. The brick holds no state.

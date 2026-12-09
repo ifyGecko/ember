@@ -29,11 +29,11 @@
  *
  *   Boot once, analyse many times, in one process:
  *       uam_snapshot *booted;
- *       uam_exec_run(&m.exec, boot_insns);              // the slow part, once
- *       uam_snapshot_take(&m, &booted);
+ *       uam_machine_run(m, boot_insns);                 // the slow part, once
+ *       uam_snapshot_take(m, &booted);
  *       for (each test) {
- *           uam_snapshot_restore(&m, booted);           // cheap: dirty pages only
- *           ... inject input, uam_exec_run(&m.exec, n), check ...
+ *           uam_snapshot_restore(m, booted);            // cheap: dirty pages only
+ *           ... inject input, uam_machine_run(m, n), check ...
  *       }
  *
  *   Boot once, analyse in later processes:
@@ -41,7 +41,7 @@
  *       ...
  *       board->build(&m, &cfg);                         // same board, same config
  *       uam_snapshot_load("booted.snap", &s);
- *       uam_snapshot_restore(&m, s);
+ *       uam_snapshot_restore(m, s);
  *
  * Restore is incremental. Taking or restoring a snapshot makes it the
  * machine's baseline and turns on the bus's dirty-page tracking (bus.h);
@@ -67,7 +67,7 @@
  * device or extra-state callback sees the restored memory (e.g. to rewrite a
  * flash image file from the restored flash contents).
  *
- * Take and restore are called between uam_exec_run calls or from a PC hook
+ * Take and restore are called between uam_machine_run calls or from a PC hook
  * (a hook that restores a snapshot returns UAM_HOOK_CONTINUE; the run goes on
  * from the restored state). Every device must implement save/restore or be
  * UAM_BRICK_STATELESS (device.h); otherwise take fails and names it.
