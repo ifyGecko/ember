@@ -873,7 +873,7 @@ int main(int argc, char **argv)
 The board file starts from the reference board of its architecture: read that board's
 file in `boards/` (one per ISA module: `mips_ref.c` is both `mips-ref` and `mipsel-ref`,
 `arm_ref.c` both `arm-ref` and `armeb-ref`, `m6502_ref.c` is `6502-ref`) for the ISA
-descriptor (`uam_isa_mips32be`, `uam_isa_rv32`, `uam_isa_x86_64`, ...; each is declared in
+descriptor (`uam_isa_mips32`, `uam_isa_rv32`, `uam_isa_x86_64`, ...; each is declared in
 its header in `include/uam/isa/`), the CPU model call and the memory every board of that
 architecture maps, then describe your hardware. `examples/external-board/emulation/ext_board.c` is a whole one, and
 `ext_id.c` beside it a whole device.

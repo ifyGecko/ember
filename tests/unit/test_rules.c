@@ -715,7 +715,7 @@ static void test_dump(bool jit)
 static void test_mips_be(bool jit)
 {
     const char *md = mode_name(jit);
-    uam_machine *m = tm_new(&uam_isa_mips32be);
+    uam_machine *m = tm_new_order(&uam_isa_mips32, true);
     CHECK(m, "machine init");
     uam_machine_set_board_name(m, "rules-test-be");
     CHECK(uam_bus_map_ram(uam_machine_bus(m), "ram", 0, 1u << 20) == UAM_OK, "map ram");

@@ -52,6 +52,7 @@ static int n_checks, n_failed;
 typedef struct target {
     const char    *name;
     const uam_isa *isa;
+    bool           big;             /* the hart big-endian (its ISA's order chosen or switchable) */
     bool           be;
     uint64_t       base, phys;      /* first instruction: virtual, physical */
     uint32_t       w[64];
@@ -137,7 +138,7 @@ static uint32_t mi(unsigned op, unsigned rs, unsigned rt, uint32_t imm)
 static target mips_target(bool be)
 {
     enum { T0 = 8, T1 = 9, T3 = 11, T4 = 12, T5 = 13, T6 = 14, S0 = 16, S1 = 17 };
-    target t = { .name = be ? "mips32be" : "mips32le", .isa = be ? &uam_isa_mips32be : &uam_isa_mips32le,
+    target t = { .name = be ? "mips32be" : "mips32le", .isa = &uam_isa_mips32, .big = be,
                  .be = be, .base = 0x80001000u, .phys = 0x1000,
                  .route = "mem:0x80008000,len=0x80007ffc,max=64", .s0 = S0 * 4 };
     uint32_t *w = t.w;
@@ -289,7 +290,7 @@ static const char *const bk_name[] = { "interp", "jit", "jit-nochain" };
 /* The target's program in RAM, before sealing. */
 static uam_machine *machine_open_for(const target *t)
 {
-    uam_machine *m = tm_new(t->isa);
+    uam_machine *m = (t->big ? tm_new_order(t->isa, true) : tm_new(t->isa));
     CHECK(m, "machine init");
     CHECK(uam_bus_map_ram(uam_machine_bus(m), "ram", 0, 1 << 20) == UAM_OK, "map ram");
     for (unsigned i = 0; i < t->n; i++) {

@@ -90,7 +90,7 @@ static uam_status pic32_ref_build(uam_world *w, const uam_board_config *cfg)
     uam_machine *m = uam_machine_new(w, "main");
     if (!m)
         return UAM_ERR_NOMEM;
-    uam_status st = uam_machine_add_harts(m, &uam_isa_mips32le, 1);
+    uam_status st = uam_machine_add_harts(m, &uam_isa_mips32, 1);   /* little-endian */
     if (st != UAM_OK)
         return st;
     uam_machine_set_board_name(m, "pic32-ref");

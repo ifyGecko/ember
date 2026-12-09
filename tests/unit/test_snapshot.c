@@ -345,7 +345,7 @@ static tickdev *add_tick(uam_machine *m, const uam_device_ops *ops, const char *
  */
 static uam_machine *build_open(uint64_t ram_size)
 {
-    uam_machine *m = tm_new(&uam_isa_mips32be);
+    uam_machine *m = tm_new_order(&uam_isa_mips32, true);
     CHECK(m, "machine init");
     uam_machine_set_board_name(m, "snap-test");
     CHECK(uam_bus_map_ram(uam_machine_bus(m), "ram", 0, ram_size) == UAM_OK, "map ram");
@@ -469,7 +469,7 @@ static void test_restore_loop(bool jit)
     /* The list sealing made, in the order placed: the hart (its type is its ISA), the
      * space and the clock placed with it, the device. */
     static const struct { uam_kind kind; const char *type, *name; } want[] = {
-        { UAM_KIND_HART, "mips32be", "hart0" }, { UAM_KIND_SPACE, "bus", "bus" },
+        { UAM_KIND_HART, "mips32", "hart0" }, { UAM_KIND_SPACE, "bus", "bus" },
         { UAM_KIND_CLOCK, "instruction-clock", "clock" }, { UAM_KIND_DEVICE, "test,tick", "tick" },
     };
     CHECK(info.nbricks == UAM_ARRAY_LEN(want), "info: %u bricks", (unsigned)info.nbricks);
@@ -493,11 +493,12 @@ static void test_restore_loop(bool jit)
  */
 static uam_machine *build_smp(bool jit)
 {
-    uam_machine *m = tm_new(&uam_isa_mips32be);
+    uam_machine *m = tm_new_order(&uam_isa_mips32, true);
     CHECK(m, "smp: machine init");
     uam_machine_set_board_name(m, "snap-smp");
     CHECK(uam_bus_map_ram(uam_machine_bus(m), "ram", 0, RAM_SIZE) == UAM_OK, "smp: map ram");
-    CHECK(uam_machine_add_harts(m, &uam_isa_mips32be, 1) == UAM_OK, "smp: second processor");
+    CHECK(uam_machine_add_harts(m, &uam_isa_mips32, 1) == UAM_OK
+          && uam_hart_set_big_endian(uam_machine_hart(m, 1), true) == UAM_OK, "smp: second processor");
     static const uint32_t prog[] = {
         0x3C098010u, /* lui  t1, 0x8010         shared counter at 0x80100000 */
         0x3C0A000Fu, /* lui  t2, 0x000f */
@@ -579,7 +580,7 @@ static void test_smp(bool jit)
     }
 
     /* A snapshot only fits a machine with as many processors. */
-    uam_machine *one = tm_new(&uam_isa_mips32be);
+    uam_machine *one = tm_new_order(&uam_isa_mips32, true);
     CHECK(one, "smp: uniprocessor init");
     uam_machine_set_board_name(one, "snap-smp");
     uam_bus_map_ram(uam_machine_bus(one), "ram", 0, RAM_SIZE);
@@ -883,7 +884,7 @@ static void test_file_format(void)
 
     /* The header, field by field. */
     static const struct { uint8_t kind; const char *type, *name; } want[] = {
-        { UAM_KIND_HART, "mips32be", "hart0" }, { UAM_KIND_SPACE, "bus", "bus" },
+        { UAM_KIND_HART, "mips32", "hart0" }, { UAM_KIND_SPACE, "bus", "bus" },
         { UAM_KIND_CLOCK, "instruction-clock", "clock" }, { UAM_KIND_DEVICE, "test,tick", "tick" },
     };
     size_t o = 0;
@@ -953,7 +954,10 @@ static void test_file_format(void)
     load_refused(bad, d, len - 1, "truncated", "file: the checksum cut");
     load_refused(bad, d, list_at + 7, "brick count of 4 is more than the file holds",
                  "file: a list cut before its bricks could fit");
-    load_refused(bad, d, list_at + 25, "truncated", "file: a truncated list");
+    /* cut in the middle of the second brick's name length */
+    const size_t name_len_at = list_at + 3 + strlen(want[0].type) + 2 + strlen(want[0].name)
+                               + 3 + strlen(want[1].type);
+    load_refused(bad, d, name_len_at + 1, "truncated", "file: a truncated list");
 
     memcpy(t, d, len);
     t[count_at] = t[count_at + 1] = t[count_at + 2] = 0xff;

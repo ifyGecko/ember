@@ -627,7 +627,8 @@ devices.
   Instruction).
 - **RISC-V** (`isa/riscv`, `uam/isa/riscv.h`): RV32IMAC with Zicsr and Zifencei, M-mode only (PMP
   CSRs read as zero); the CPU's interrupt inputs are the mip bits.
-- **MIPS32** (`isa/mips32`, `uam/isa/mips32.h`): release 2, as `uam_mips_configure`'s Config
+- **MIPS32** (`isa/mips32`, `uam/isa/mips32.h`): release 2, big- or little-endian as the hart is
+  (`uam_hart_set_big_endian`, which Config.BE reports), as `uam_mips_configure`'s Config
   registers select: a TLB or a fixed mapping, MIPS16e or microMIPS, the FPU, the DSP ASE, GPR
   shadow sets, vectored and external-controller interrupts (the hart's port `eic`, `uam/isa/mips32_port.h`).
 - **x86-64** (`isa/x86`, `uam/isa/x86.h`): resets to real mode at 0xFFFFFFF0, and I/O ports are

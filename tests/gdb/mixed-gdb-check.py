@@ -137,6 +137,6 @@ finally:
 check(b"PASS" in out, "the RV32 hart saw the MIPS32 hart's answers")
 e = err.decode()
 check(re.search(r"localhost:%d for the rv32imac harts \(cpu 0\)" % port, e)
-      and re.search(r"localhost:%d for the mips32be harts \(cpu 1\)" % (port + 1), e),
+      and re.search(r"localhost:%d for the mips32 big-endian harts \(cpu 1\)" % (port + 1), e),
       "the runner names each stub's ISA and harts")
 sys.exit(1 if fails else 0)

@@ -42,9 +42,9 @@
 #define MIPS_IPI_IRQ    "hw1"             /* Cause.IP3 */
 #define MIPS_MAX_CPUS   8u
 
-static uam_status mips_ref_build_isa(uam_world *w, const uam_board_config *cfg, const uam_isa *isa)
+static uam_status mips_ref_build_order(uam_world *w, const uam_board_config *cfg, bool big)
 {
-    const char *board = isa->byte_order == UAM_ORDER_BIG ? "mips-ref" : "mipsel-ref";
+    const char *board = big ? "mips-ref" : "mipsel-ref";
     const char *ncpu_opt = uam_board_config_option(cfg, "cpus");
     unsigned ncpu = ncpu_opt ? (unsigned)strtoul(ncpu_opt, NULL, 0) : 1;
     if (ncpu < 1 || ncpu > MIPS_MAX_CPUS) {
@@ -54,7 +54,9 @@ static uam_status mips_ref_build_isa(uam_world *w, const uam_board_config *cfg, 
     uam_machine *m = uam_machine_new(w, "main");
     if (!m)
         return UAM_ERR_NOMEM;
-    uam_status st = uam_machine_add_harts(m, isa, ncpu);
+    uam_status st = uam_machine_add_harts(m, &uam_isa_mips32, ncpu);
+    for (unsigned i = 0; st == UAM_OK && i < ncpu; i++)
+        st = uam_hart_set_big_endian(uam_machine_hart(m, i), big);
     if (st != UAM_OK)
         return st;
     uam_machine_set_board_name(m, board);
@@ -105,12 +107,12 @@ static uam_status mips_ref_build_isa(uam_world *w, const uam_board_config *cfg, 
 
 static uam_status mips_ref_build_be(uam_world *w, const uam_board_config *cfg)
 {
-    return mips_ref_build_isa(w, cfg, &uam_isa_mips32be);
+    return mips_ref_build_order(w, cfg, true);
 }
 
 static uam_status mips_ref_build_le(uam_world *w, const uam_board_config *cfg)
 {
-    return mips_ref_build_isa(w, cfg, &uam_isa_mips32le);
+    return mips_ref_build_order(w, cfg, false);
 }
 
 const uam_board uam_board_mips_ref = {

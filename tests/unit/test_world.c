@@ -18,6 +18,7 @@
 #include "uam/fuzz.h"
 #include "uam/isa/mips32.h"
 #include "uam/isa/riscv.h"
+#include "uam/snapshot.h"
 
 static int n_checks, n_failed;
 
@@ -79,7 +80,7 @@ static void test_machines(void)
     CHECK(uam_machine_world(a) == w && uam_machine_world(b) == w, "each knows its world");
     CHECK(!strcmp(uam_machine_name(a), "a") && !strcmp(uam_machine_name(b), "b"), "named");
     CHECK(uam_machine_add_hart(a, "hart0", &uam_isa_rv32), "a's hart");
-    CHECK(uam_machine_add_hart(b, "hart0", &uam_isa_mips32be), "b's hart, of another ISA");
+    CHECK(uam_machine_add_hart(b, "hart0", &uam_isa_mips32), "b's hart, of another ISA");
     uam_device *ua = uam_uart16550_create(a, "uart0", NULL);
     uam_device *ub = uam_uart16550_create(b, "uart0", NULL);
     CHECK(ua && ub, "one uart0 in each: names are the machine's");
@@ -181,10 +182,10 @@ static void test_harts(void)
     w = uam_world_new();
     m = uam_machine_new(w, "main");
     CHECK(uam_machine_add_hart(m, "boot", &uam_isa_rv32), "a hart");
-    CHECK(uam_machine_add_hart(m, "dsp", &uam_isa_mips32be), "a hart of another ISA");
+    CHECK(uam_machine_add_hart(m, "dsp", &uam_isa_mips32), "a hart of another ISA");
     CHECK(uam_world_seal(w) == UAM_OK, "harts of two ISAs seal");
     CHECK(!strcmp(uam_brick_type_name(uam_machine_find(m, "boot")), uam_isa_rv32.name)
-          && !strcmp(uam_brick_type_name(uam_machine_find(m, "dsp")), uam_isa_mips32be.name),
+          && !strcmp(uam_brick_type_name(uam_machine_find(m, "dsp")), uam_isa_mips32.name),
           "each hart's type is its ISA");
     uam_world_free(w);
 }
@@ -372,6 +373,55 @@ static void test_board(void)
     uam_world_free(w);
 }
 
+/* ---- a board of each byte order ------------------------------------------------------ */
+
+/* The boards of one ISA in its two byte orders: their harts are of one type, the ISA's,
+ * and differ in order; their state stream is alike in shape, and what tells a snapshot of
+ * one from the other is the board's name in its header, on which restoring refuses. */
+static void test_board_orders(void)
+{
+    static const struct { const uam_board *le, *be; } pairs[] = {
+        { &uam_board_mipsel_ref, &uam_board_mips_ref },
+    };
+    for (size_t i = 0; i < sizeof(pairs) / sizeof(pairs[0]); i++) {
+        const uam_board_config cfg = { 0 };
+        uam_world *w[2] = { uam_world_new(), uam_world_new() };
+        const uam_board *b[2] = { pairs[i].le, pairs[i].be };
+        uam_machine *m[2] = { NULL, NULL };
+        for (int k = 0; k < 2; k++)
+            if (w[k] && b[k]->build(w[k], &cfg) == UAM_OK && uam_world_seal(w[k]) == UAM_OK)
+                m[k] = uam_world_machine(w[k], 0);
+        CHECK(m[0] && m[1], "%s and %s build", b[0]->name, b[1]->name);
+        if (m[0] && m[1]) {
+            uam_hart *h0 = uam_machine_hart(m[0], 0), *h1 = uam_machine_hart(m[1], 0);
+            CHECK(!uam_hart_big_endian(h0) && uam_hart_big_endian(h1), "%s little-endian, %s big",
+                  b[0]->name, b[1]->name);
+            CHECK(!strcmp(uam_brick_type_name(uam_hart_brick(h0)), uam_brick_type_name(uam_hart_brick(h1))),
+                  "%s: one hart type on both boards (%s)", b[0]->name,
+                  uam_brick_type_name(uam_hart_brick(h0)));
+            for (int k = 0; k < 2; k++) {
+                uam_snapshot *s = NULL;
+                CHECK(uam_snapshot_take(m[k], &s) == UAM_OK, "%s: a snapshot", b[k]->name);
+                if (!s)
+                    continue;
+                log_capture();
+                uam_status st = uam_snapshot_restore(m[!k], s);
+                const char *log = log_release();
+                char want[96];
+                snprintf(want, sizeof(want), "of board '%s', the machine is '%s'", b[k]->name,
+                         b[!k]->name);
+                CHECK(st != UAM_OK && strstr(log, want),
+                      "a snapshot of %s on %s is refused by the board's name: %s", b[k]->name,
+                      b[!k]->name, log);
+                CHECK(uam_snapshot_restore(m[k], s) == UAM_OK, "and restores on %s", b[k]->name);
+                uam_snapshot_free(s);
+            }
+        }
+        uam_world_free(w[0]);
+        uam_world_free(w[1]);
+    }
+}
+
 /* ---- machines that talk over the world's hub ------------------------------------------- */
 
 /* A device that sends BEACON_FRAMES frames over its link port, one every `period` ticks,
@@ -545,6 +595,7 @@ int main(void)
     test_devices();
     test_free_with_timers();
     test_board();
+    test_board_orders();
     test_links();
     printf("test_world: %d/%d checks passed\n", n_checks - n_failed, n_checks);
     return n_failed ? 1 : 0;

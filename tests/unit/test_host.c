@@ -82,7 +82,7 @@ static void test_uart_chardev(void)
 {
     FILE *out = tmpfile();
     uam_chardev *cd = uam_chardev_buffer_create(out, "ok", 2);
-    uam_machine *m = tm_new(&uam_isa_mips32be);
+    uam_machine *m = tm_new_order(&uam_isa_mips32, true);
     uam_device *u = uam_uart16550_create(m, "uart", cd);
     CHECK(tm_seal(m), "seal");   /* the UART attaches to its chardev */
     uint64_t v = 0;
@@ -107,7 +107,7 @@ static void test_uart_stride(void)
     FILE *out = tmpfile();
     uam_chardev *cd = uam_chardev_buffer_create(out, "ok", 2);
     const uam_uart16550_cfg cfg = { .reg_shift = 2, .endian = UAM_ACC_BE };
-    uam_machine *m = tm_new(&uam_isa_mips32be);
+    uam_machine *m = tm_new_order(&uam_isa_mips32, true);
     uam_device *u = uam_uart16550_create_cfg(m, "uart", cd, &cfg);
     CHECK(tm_seal(m), "seal");
     uam_bus bus;
@@ -148,7 +148,7 @@ static void test_console_hold(void)
 {
     uam_chardev *cd = uam_chardev_buffer_create(NULL, "ok", 2);
     uam_chardev_hold(cd, true);
-    uam_machine *m = tm_new(&uam_isa_mips32be);
+    uam_machine *m = tm_new_order(&uam_isa_mips32, true);
     uam_device *u = uam_uart16550_create(m, "uart", cd);
     CHECK(tm_seal(m), "seal");   /* the UART attaches to its chardev */
     uint64_t v = 0;
@@ -241,7 +241,7 @@ static void test_console_after_prompt(void)
         return;
     }
     uam_chardev_hold(cd, true);
-    uam_machine *m = tm_new(&uam_isa_mips32be);
+    uam_machine *m = tm_new_order(&uam_isa_mips32, true);
     uam_device *u = uam_uart16550_create(m, "uart", cd);
     CHECK(tm_seal(m), "seal");
     uam_chardev_hold(cd, false);
@@ -633,7 +633,7 @@ static void test_virtio_net(void)
     CHECK(uam_bus_dma_read(&bus, NULL, 0xfffe, y, 2) == UAM_OK && y[1] == 2, "dma read back");
     CHECK(uam_bus_dma_write(&bus, NULL, 0xfffe, x, 4) == UAM_ERR_FAULT, "dma past RAM faults");
 
-    uam_machine *dm = tm_new(&uam_isa_mips32be);
+    uam_machine *dm = tm_new_order(&uam_isa_mips32, true);
     CHECK(uam_virtio_net_create(dm, "virtio1", &space, NULL, NULL) == NULL, "a netdev is required");
 
     uam_netdev *a, *b;
@@ -742,7 +742,7 @@ static const uam_device_ops wake_ops = {
  * placed in it (*wake) when wake is not NULL. */
 static uam_machine *waiting_machine(wake_dev **wake)
 {
-    uam_machine *m = tm_new(&uam_isa_mips32be);
+    uam_machine *m = tm_new_order(&uam_isa_mips32, true);
     CHECK(m, "init");
     CHECK(uam_bus_map_ram(uam_machine_bus(m), "ram", 0, 1 << 20) == UAM_OK, "ram");
     static const uint8_t prog[] = { 0x42, 0x00, 0x00, 0x20,   /* wait */

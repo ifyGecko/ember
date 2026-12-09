@@ -2,7 +2,8 @@
  * test_machine.h - A machine for a unit test.
  *
  * tm_new makes a world of one machine, "main", with one hart of the given ISA, and
- * returns the machine (NULL if that fails, with the reason logged); tm_free frees its
+ * returns the machine (NULL if that fails, with the reason logged); tm_new_order does so
+ * with the hart big-endian or not (an ISA whose order is chosen or switchable); tm_free frees its
  * world (NULL: nothing). Unit tests are tests of the core: they include the core's
  * headers (machine_core.h) and may reach inside a processor, an executor, the bus or the
  * scheduler, through the core's accessors (uam_machine_cpu, uam_machine_exec,
@@ -39,6 +40,16 @@ static inline uam_machine *tm_new(const uam_isa *isa)
     uam_machine *m = w ? uam_machine_new(w, "main") : NULL;
     if (!m || !uam_machine_add_hart(m, "hart0", isa)) {
         uam_world_free(w);
+        m = NULL;
+    }
+    return m;
+}
+
+static inline uam_machine *tm_new_order(const uam_isa *isa, bool big)
+{
+    uam_machine *m = tm_new(isa);
+    if (m && uam_hart_set_big_endian(uam_machine_hart(m, 0), big) != UAM_OK) {
+        uam_world_free(uam_machine_world(m));
         m = NULL;
     }
     return m;

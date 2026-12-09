@@ -173,7 +173,8 @@ enum { UAM_FUZZ_KIND_INIT = 1, UAM_FUZZ_KIND_ITER = 2 };
 typedef struct uam_fuzz_info {
     uint32_t    map_size;
     const char *scheme;     /* coverage scheme ("none", "blocks", or what set_sites named) */
-    const char *arch;       /* e.g. "rv32imac", "mips32be" (the ISA's name) */
+    const char *arch;       /* e.g. "rv32imac", "mips32" (the ISA's name; a fuzz peer hears the
+                             * byte order apart, uam_hart_big_endian) */
     const char *isa;
 } uam_fuzz_info;
 

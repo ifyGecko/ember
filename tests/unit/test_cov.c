@@ -221,6 +221,7 @@ static void test_ir_semantics(void)
 typedef struct prog {
     const char   *name;
     const uam_isa *isa;
+    bool          big;        /* the hart big-endian (its ISA's order chosen or switchable) */
     uint64_t      base;       /* virtual address of the first instruction */
     uint64_t      phys;       /* where it is loaded */
     bool          be;
@@ -282,7 +283,7 @@ static prog rv_prog(int n)
 static prog mips_prog(int n, bool be)
 {
     enum { T0 = 8, T1 = 9, T2 = 10 };
-    prog p = { .name = be ? "mips32be" : "mips32le", .isa = be ? &uam_isa_mips32be : &uam_isa_mips32le,
+    prog p = { .name = be ? "mips32be" : "mips32le", .isa = &uam_isa_mips32, .big = be,
                .base = 0x80001000u, .phys = 0x1000, .be = be, .xreg = T0 * 4,
                .illegal = 0x70000010u /* SPECIAL2 funct 0x10: reserved */ };
     p.w[0] = MIPS_ADDIU(T0, 0, 0);
@@ -311,7 +312,7 @@ static prog mips16_prog(int n)
 {
     enum { A0 = 4 };
     const uint16_t ext = (uint16_t)(0xF000 | (((unsigned)n >> 5) & 0x3F) << 5 | (((unsigned)n >> 11) & 0x1F));
-    prog p = { .name = "mips16e", .isa = &uam_isa_mips32le, .base = 0x80001001u, .phys = 0x1000,
+    prog p = { .name = "mips16e", .isa = &uam_isa_mips32, .base = 0x80001001u, .phys = 0x1000,
                .be = false, .xreg = A0 * 4, .mips_cfg = &uam_mips_m16_ref,
                .illegal = HW2(0xF800, 0x17FF) /* op 0x1F: reserved; then the B to itself */ };
     p.w[0] = HW2(0x6C00, ext);                         /* li a0,0 ; extend */
@@ -331,7 +332,7 @@ static prog mips16_prog(int n)
 static prog umips_prog(int n)
 {
     enum { A0 = 4 };
-    prog p = { .name = "micromips", .isa = &uam_isa_mips32le, .base = 0x80001001u, .phys = 0x1000,
+    prog p = { .name = "micromips", .isa = &uam_isa_mips32, .base = 0x80001001u, .phys = 0x1000,
                .be = false, .xreg = A0 * 4, .mips_cfg = &uam_mips_umips_ref,
                .illegal = HW2(0xA400, 0xCFFF) /* 16-bit major 0x29: reserved; then b16 . */ };
     p.w[0] = HW2(0xEE00, 0x30A0);                      /* li16 a0,0 ; addiu a1,zero,... */
@@ -641,7 +642,7 @@ static void put_word(uam_machine *m, const prog *p, uint64_t pa, uint32_t w)
 static void run_prog(const prog *p, backend bk, const run_cfg *cfg, run_out *out)
 {
     memset(out, 0, sizeof(*out));
-    uam_machine *m = tm_new(p->isa);
+    uam_machine *m = (p->big ? tm_new_order(p->isa, true) : tm_new(p->isa));
     CHECK(m, "%s: machine init", p->name);
     if (p->mips_cfg)
         CHECK(uam_mips_configure(uam_machine_hart(m, 0), p->mips_cfg) == UAM_OK, "%s: configure", p->name);
@@ -890,7 +891,7 @@ static void test_skip_repeat(const prog *p3)
 
 static void test_site_errors(const prog *p)
 {
-    uam_machine *m = tm_new(p->isa);
+    uam_machine *m = (p->big ? tm_new_order(p->isa, true) : tm_new(p->isa));
     CHECK(m, "machine init");
     uint8_t map[MAP_SIZE];
     uam_cov_state cs = { .map = map, .mask = MAP_SIZE - 1 };
@@ -1015,7 +1016,7 @@ static void test_passes(const prog *p)
     EQ64(out.why, UAM_STOP_ERROR, "a pass producing invalid IR stops the run");
 
     /* Registration. */
-    uam_machine *m = tm_new(p->isa);
+    uam_machine *m = (p->big ? tm_new_order(p->isa, true) : tm_new(p->isa));
     CHECK(m, "machine init");
     uam_pass a = { .name = "a", .run = noop_run }, b = { .name = "b", .run = noop_run };
     CHECK(uam_exec_add_pass(uam_machine_exec(m, 0), &a) == UAM_OK, "add a");
@@ -1302,7 +1303,7 @@ static void test_cmp_on(const prog *p)
             CHECK(log_has_loop(&first, 3), "%s: the log holds the loop's compares", p->name);
 
     /* off again: no pass, nothing attached */
-    uam_machine *m = tm_new(p->isa);
+    uam_machine *m = (p->big ? tm_new_order(p->isa, true) : tm_new(p->isa));
     CHECK(m, "machine");
     uam_cmp_state *s = uam_cmp_state_create(0);
     CHECK(uam_exec_set_cmp(uam_machine_exec(m, 0), s) == UAM_OK && uam_machine_exec(m, 0)->n_passes == 1,

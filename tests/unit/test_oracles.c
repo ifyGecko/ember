@@ -44,6 +44,7 @@ static int n_checks, n_failed;
 typedef struct prog {
     const char    *name;
     const uam_isa *isa;
+    bool           big;           /* the hart big-endian (its ISA's order chosen or switchable) */
     bool           be;
     uint64_t       base, phys;
     uint32_t       w[16];
@@ -85,7 +86,7 @@ static prog rv_prog(void)
 
 static prog mips_prog(bool be)
 {
-    prog p = { .name = be ? "mips32be" : "mips32le", .isa = be ? &uam_isa_mips32be : &uam_isa_mips32le,
+    prog p = { .name = be ? "mips32be" : "mips32le", .isa = &uam_isa_mips32, .big = be,
                .be = be, .base = 0x80001000u, .phys = 0x1000 };
     uint32_t *w = p.w;
     const uint32_t b = (uint32_t)p.base;
@@ -155,7 +156,7 @@ static const char *const bk_name[] = { "interp", "jit", "jit-nochain" };
 
 static uam_machine *machine_for(const prog *p, backend bk)
 {
-    uam_machine *m = tm_new(p->isa);
+    uam_machine *m = (p->big ? tm_new_order(p->isa, true) : tm_new(p->isa));
     CHECK(m, "machine init");
     CHECK(uam_bus_map_ram(uam_machine_bus(m), "ram", 0, 1 << 20) == UAM_OK, "map ram");
     for (unsigned i = 0; i < p->n; i++) {

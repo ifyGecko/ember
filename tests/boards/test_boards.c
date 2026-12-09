@@ -513,8 +513,8 @@ static uam_status rv32_mips_test_build(uam_world *w, const uam_board_config *cfg
     }
     uam_machine *m = uam_machine_new(w, "main");
     uam_hart *rv = m ? uam_machine_add_hart(m, "hart0", &uam_isa_rv32) : NULL;
-    uam_hart *mips = rv ? uam_machine_add_hart(m, "hart1", &uam_isa_mips32be) : NULL;
-    if (!mips)
+    uam_hart *mips = rv ? uam_machine_add_hart(m, "hart1", &uam_isa_mips32) : NULL;
+    if (!mips || uam_hart_set_big_endian(mips, true) != UAM_OK)
         return UAM_ERR_INVALID;
     uam_machine_set_board_name(m, "rv32-mips-test");
     uam_machine_set_reset_pc(m, MIXED_RV_ENTRY);   /* the RV32 image's entry, as linked */

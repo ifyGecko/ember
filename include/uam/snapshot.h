@@ -119,7 +119,7 @@ void       uam_snapshot_get_info(const uam_snapshot *s, uam_snapshot_info *info)
  * The strings are the snapshot's; type is "" for a device whose ops name no type. */
 typedef struct uam_snapshot_brick {
     uam_kind    kind;
-    const char *type;         /* "mips32be", "bus", "instruction-clock", "uart16550" */
+    const char *type;         /* "mips32", "bus", "instruction-clock", "uart16550" */
     const char *name;         /* "hart0", "bus", "clock", "uart0" */
 } uam_snapshot_brick;
 

@@ -411,7 +411,7 @@ static void test_fit_rules(void)
     /* Harts of unlike ISAs fit; a hart placed once any hart has an instrument (here a pc
      * hook on the second alone) is refused. */
     m = tm_new(&uam_isa_rv32);
-    uam_hart *dsp = uam_machine_add_hart(m, "dsp", &uam_isa_mips32be);
+    uam_hart *dsp = uam_machine_add_hart(m, "dsp", &uam_isa_mips32);
     CHECK(dsp, "another ISA's hart placed");
     CHECK(uam_hart_add_pc_hook(dsp, 0x100, no_hook, NULL) == UAM_OK, "a hook on it alone");
     log_capture();
@@ -705,7 +705,7 @@ static void test_models(void)
         uam_status   (*set)(uam_hart *);
         const char    *setter;
     } t[] = {
-        { &uam_isa_mips32be, cfg_uam_mips_configure,   "uam_mips_configure" },
+        { &uam_isa_mips32,   cfg_uam_mips_configure,   "uam_mips_configure" },
         { &uam_isa_arm,      cfg_uam_arm_configure,    "uam_arm_configure" },
         { &uam_isa_armeb,    cfg_uam_arm_configure,    "uam_arm_configure" },
         { &uam_isa_ppc32,    cfg_uam_ppc_configure,    "uam_ppc_configure" },
@@ -776,6 +776,25 @@ static void test_byte_order(void)
     log = log_release();
     CHECK(st == UAM_ERR_SEALED && HAS_LINE(log, "main/hart0", "byte order", "sealed"),
           "after sealing refused: %s", log);
+    tm_free(m);
+
+    /* MIPS: the order is chosen, little-endian unless the board says big; the module
+     * resets in it (Config.BE) and its fetch follows */
+    m = tm_new(&uam_isa_mips32);
+    h = uam_machine_hart(m, 0);
+    CHECK(!uam_hart_big_endian(h), "MIPS: little-endian by default");
+    CHECK(uam_hart_set_big_endian(h, true) == UAM_OK && uam_hart_big_endian(h)
+          && uam_machine_cpu(m, 0)->fetch_endian == UAM_ACC_BE, "MIPS: big-endian chosen");
+    CHECK(uam_hart_set_big_endian(h, false) == UAM_OK && !uam_hart_big_endian(h), "and changed back");
+    CHECK(uam_hart_set_big_endian(h, true) == UAM_OK, "and again");
+    CHECK(tm_seal(m), "sealed");
+    uint64_t config = 0;
+    CHECK(uam_machine_cpu(m, 0)->isa->sysreg_read(uam_machine_cpu(m, 0), 16u << 3, &config) == UAM_OK
+          && (config & 1u << 15), "Config.BE at reset");
+    log_capture();
+    st = uam_hart_set_big_endian(h, false);
+    log = log_release();
+    CHECK(st == UAM_ERR_SEALED && uam_hart_big_endian(h), "fixed at sealing: %s", log);
     tm_free(m);
 }
 

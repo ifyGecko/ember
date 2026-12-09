@@ -987,7 +987,8 @@ first, boots to the begin pc, and only then sends HELLO and the INIT map, so a l
 boot is not spent between HELLO and the first reply; the brain waits for HELLO up to its
 `--hello-timeout` (600 s). Any coverage source works: HELLO describes the scheme (site,
 hashed-pc or block model, N, rotation); plain block edges (no stock extensions) describe none. HELLO's arch
-is the ISA's name (`rv32imac`, `mips32be`, `armv7`, ...).
+is the ISA's name (`rv32imac`, `mips32`, `armv7`, ...); an ISA of either byte order has one
+name, and HELLO's big-endian flag (bit 15) says which the target is.
 
 | Verdict | Reply | `status` |
 |---|---|---|

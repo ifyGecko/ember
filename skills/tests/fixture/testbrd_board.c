@@ -145,7 +145,9 @@ static uam_status build(uam_world *w, const uam_board_config *cfg)
     uam_machine *m = uam_machine_new(w, "main");
     if (!m)
         return UAM_ERR_NOMEM;
-    uam_status st = uam_machine_add_harts(m, &uam_isa_mips32be, 1);
+    uam_status st = uam_machine_add_harts(m, &uam_isa_mips32, 1);
+    if (st == UAM_OK)
+        st = uam_hart_set_big_endian(uam_machine_hart(m, 0), true);
     if (st != UAM_OK)
         return st;
     uam_machine_set_board_name(m, "testbrd");

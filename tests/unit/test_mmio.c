@@ -104,7 +104,7 @@ static const uam_device_ops real_ops = {
 
 static uam_machine *build(void)
 {
-    uam_machine *m = tm_new(&uam_isa_mips32be);
+    uam_machine *m = tm_new_order(&uam_isa_mips32, true);
     CHECK(m, "machine init");
     if (!m)
         exit(1);

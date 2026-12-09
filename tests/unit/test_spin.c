@@ -204,7 +204,7 @@ static uint64_t base_of(guest g) { return g == MIPS ? 0x80000000u : 0; }
 
 static flagdev *build(uam_machine **out, guest g, mode md)
 {
-    uam_machine *m = *out = tm_new(g == MIPS ? &uam_isa_mips32be : &uam_isa_rv32);
+    uam_machine *m = *out = (g == MIPS ? tm_new_order(&uam_isa_mips32, true) : tm_new(&uam_isa_rv32));
     CHECK(m, "machine init");
     if (!m)
         exit(1);

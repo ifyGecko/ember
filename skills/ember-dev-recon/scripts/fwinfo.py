@@ -36,8 +36,8 @@ import sys
 
 # ---- architecture names: recon.sh --arch value -> (ember ISA, reference board, Ghidra id) ----
 ARCH = {
-    "mips32/be":   ("uam_isa_mips32be", "mips-ref", "MIPS:BE:32:default"),
-    "mips32/le":   ("uam_isa_mips32le", "mipsel-ref (pic32-ref for PIC32)", "MIPS:LE:32:default"),
+    "mips32/be":   ("uam_isa_mips32, big-endian", "mips-ref", "MIPS:BE:32:default"),
+    "mips32/le":   ("uam_isa_mips32, little-endian", "mipsel-ref (pic32-ref for PIC32)", "MIPS:LE:32:default"),
     "rv32/le":     ("uam_isa_rv32", "rv32-ref", "RISCV:LE:32:default"),
     "arm/le":      ("uam_isa_arm", "arm-ref", "ARM:LE:32:v7"),
     "armeb/be":    ("uam_isa_armeb", "armeb-ref", "ARM:LEBE:32:v7LEInstruction"),

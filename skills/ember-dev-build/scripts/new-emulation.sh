@@ -12,7 +12,7 @@
 #                    existing files are never overwritten.
 #   --isa            ember ISA descriptor to instantiate (default mips32be), and --model, the
 #                    CPU model the board configures (first = default; boards/<isa>_ref.c):
-#                      mips32be | mips32le   MIPS32r2 (uam_isa_mips32be / _le)
+#                      mips32be | mips32le   MIPS32r2, big-/little-endian (uam_isa_mips32)
 #                      rv32                  RV32IMAC M-mode (uam_isa_rv32)
 #                      arm | armeb           ARMv7-A, little-endian / BE8 (uam_isa_arm / _armeb)
 #                      ppc                   32-bit PowerPC: classic | booke
@@ -104,6 +104,15 @@ model_of() {  # default, allowed...: validate --model
     die "--model for --isa $ISA: $* (default $def)"
 }
 no_model() { [[ -z "$MODEL" ]] || die "--isa $ISA has one reference CPU model (no --model): copy and change it in the board"; }
+# The processors' byte order, for an ISA that serves both (big or little): a board snippet.
+byte_order() {
+    local big=false; [[ $1 == big ]] && big=true
+    printf '%s' "    /* Byte order: the ISA serves both; this board's processors are $1-endian
+     * (uam_hart_set_big_endian, before sealing). */
+    for (unsigned i = 0; i < ncpu; i++)
+        if ((st = uam_hart_set_big_endian(uam_machine_hart(m, i), $big)) != UAM_OK)
+            return st;"
+}
 # Read-only memory (program flash, boot ROM), erased until the loader places an image in it.
 FLASH_HELPER='/* Read-only memory, erased (0xFF) until an image is loaded into it: the loader writes ROM,
  * the guest cannot (a guest write is a bus fault; flash that takes commands is ROMD). */
@@ -122,11 +131,12 @@ static uam_status map_flash(uam_machine *m, const char *name, uint64_t base, uin
 case "$ISA" in
     mips32be|mips32le)
         no_model
-        ISA_HEADER="uam/isa/mips32.h"; ISA_DESC="uam_isa_$ISA"
+        ISA_HEADER="uam/isa/mips32.h"; ISA_DESC="uam_isa_mips32"
         RAM_BASE="${RAM_BASE:-0x0}"; IMAGE_BASE="${IMAGE_BASE:-0x80010000}"
         RESET_VEC="${RESET_VEC:-0xbfc00000}"; irq_cpu hw0 "Cause.IP2"
         [[ $ISA == mips32be ]] && GDB_ENDIAN=big
-        CPU_MODEL="    /* CPU identity the firmware checks (RECON: PRId/Config compares, TLB size): a
+        CPU_MODEL="$(byte_order "$GDB_ENDIAN")
+    /* CPU identity the firmware checks (RECON: PRId/Config compares, TLB size): a
      * board-local copy of ember's reference identity, changed where the firmware looks
      * (prid, config0-3, status_rw, tlb_entries, shadow_sets). Config1.CA/FP and Config3.ISA/
      * DSPP/DSP2P/VEIC switch MIPS16e, the FPU, microMIPS, the DSP ASE and an external
@@ -396,7 +406,7 @@ case "$ISA" in
      * A stand-in timer while the part's own is not modelled: uam/dev/gptimer.h.";;
     pic32)
         model_of mx mx mm mz
-        ISA_HEADER="uam/isa/mips32.h"; ISA_DESC="uam_isa_mips32le"; MAX_CPUS=1
+        ISA_HEADER="uam/isa/mips32.h"; ISA_DESC="uam_isa_mips32"; MAX_CPUS=1   # little-endian
         INCLUDES='#include "uam/dev/pic32_intc.h"'
         case $MODEL in   # pic32-ref's models
             mx) cpu=uam_mips_m16_ref;   ram=0x20000; flash=0x80000;  intc=0x1f881000; vo=false; nirq=96;  nvec=64;  srs=7;;

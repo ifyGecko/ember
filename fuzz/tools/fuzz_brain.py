@@ -531,7 +531,7 @@ def main():
     stage = ["baseline"]
     running = [0]             # runs of the batch in flight (PROGRESS); execs has the finished ones
     baseline_edges = [None]   # edges after the corpus replay; new_edges counts past it
-    run_config = {"arch": arch, "scheme": scheme, "map_size": map_size,
+    run_config = {"arch": arch, "endian": order, "scheme": scheme, "map_size": map_size,
                   "proto": ver, "ember": "%s:%d" % peer, "listen": listen_addr,
                   "out": out, "seeds": len(seeds), "resumed": len(resumed),
                   "max_size": args.max_size, "minimize": str(bool(args.minimize)),

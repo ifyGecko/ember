@@ -46,7 +46,7 @@ static void put32(uam_machine *m, uint64_t pa, uint32_t w)
  * Status = IE | IM2: BEV and ERL clear, so an exception or interrupt goes to VECTOR. */
 static uam_machine *mips_machine(void)
 {
-    uam_machine *m = tm_new(&uam_isa_mips32be);
+    uam_machine *m = tm_new_order(&uam_isa_mips32, true);
     CHECK(m, "init");
     CHECK(uam_bus_map_ram(uam_machine_bus(m), "ram", 0, 1 << 20) == UAM_OK, "ram");
     put32(m, 0x00, 0x3C08BF00u);   /* lui t0, 0xbf00 */

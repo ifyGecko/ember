@@ -1,8 +1,9 @@
 /*
  * uam/isa/mips32.h - Public face of the MIPS32 ISA module.
  *
- * Two descriptors, one per byte order (MIPS is bi-endian and the choice is
- * fixed per image). Boards wire device interrupt lines to CPU hardware
+ * One descriptor for both byte orders: MIPS is bi-endian and the order is fixed per
+ * image, so it is a parameter of the hart (uam_hart_set_big_endian, uam/hart.h, before
+ * sealing; little-endian unless the board says big), which Config.BE reports. Boards wire device interrupt lines to CPU hardware
  * interrupt inputs; line numbers are Cause.IP bit positions (2..6 are the
  * six hardware interrupts; 7 is the timer; 0..1 are software).
  *
@@ -39,8 +40,7 @@
 
 /* MIPS32 release 2, user + privileged (CP0) with an R4K-style joint TLB or fixed
  * mapping; MIPS16e or microMIPS, the FPU and the DSP ASE as configured. */
-extern const uam_isa uam_isa_mips32be; /* big-endian */
-extern const uam_isa uam_isa_mips32le; /* little-endian */
+extern const uam_isa uam_isa_mips32;
 
 enum uam_mips_irq_line {
     UAM_MIPS_IRQ_SW0 = 0,  /* Cause.IP0 - software */

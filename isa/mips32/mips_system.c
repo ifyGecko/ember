@@ -120,7 +120,7 @@ const uam_mips_config uam_mips_mz_ref = {
 
 static bool is_mips(const uam_cpu *cpu)
 {
-    return cpu->isa == &uam_isa_mips32be || cpu->isa == &uam_isa_mips32le;
+    return cpu->isa == &uam_isa_mips32;
 }
 
 uam_status uam_mips_configure(uam_hart *hart, const uam_mips_config *cfg)
@@ -1141,6 +1141,10 @@ static void mips_restore(uam_cpu *cpu, uam_state_reader *r)
     uam_state_expect_u32(r, s->cfg.tlb_entries, "MIPS TLB size");
     s->hwlines = uam_state_get_u32(r);
     s->endian = uam_state_get_u8(r);
+    if (s->endian != cpu->endian)   /* the order is the hart's, fixed when it was sealed */
+        uam_state_fail(r, "MIPS byte order is %s-endian in the snapshot but %s-endian in this "
+                       "machine", s->endian & UAM_ACC_BE ? "big" : "little",
+                       cpu->endian & UAM_ACC_BE ? "big" : "little");
     s->erl_seen = uam_state_get_bool(r);
     uint32_t *const regs[] = { &c->status, &c->cause, &c->epc, &c->errorepc, &c->badvaddr,
                                &c->ebase, &c->compare, &c->config, &c->intctl, &c->index,
@@ -1314,9 +1318,8 @@ static unsigned mips_access_state(const uam_cpu *cpu)
     .irq_lines      = mips_irq_lines,                 \
     .access_state   = mips_access_state
 
-const uam_isa uam_isa_mips32be = {
-    .name = "mips32be", .byte_order = UAM_ORDER_BIG, MIPS_COMMON,
-};
-const uam_isa uam_isa_mips32le = {
-    .name = "mips32le", .byte_order = UAM_ORDER_LITTLE, MIPS_COMMON,
+/* Either byte order, the hart's (uam_hart_set_big_endian): read at reset into s->endian,
+ * which the lifters put on every access and Config.BE reports. */
+const uam_isa uam_isa_mips32 = {
+    .name = "mips32", .byte_order = UAM_ORDER_CHOSEN, MIPS_COMMON,
 };

@@ -319,7 +319,7 @@ static void test_priority(void)
     EQ64(rd(&bus, 0x11000, 4, L), 0, "other ram page is cacheable");
 
     /* A catch-all window under a device sees only the gaps. */
-    uam_machine *dm = tm_new(&uam_isa_mips32be);   /* holds the devices */
+    uam_machine *dm = tm_new_order(&uam_isa_mips32, true);   /* holds the devices */
     uam_device *un = uam_unimp_create(dm, "blk", 0x20000);
     uam_device *big = uam_unimp_create(dm, "big", 0x30000);
     tm_sealed(dm);
@@ -465,7 +465,7 @@ static void test_subpage_cache(void)
     uam_bus bus;
     uam_bus_init(&bus);
     const unsigned L = UAM_ACC_LE;
-    uam_machine *dm = tm_new(&uam_isa_mips32be);   /* holds the devices */
+    uam_machine *dm = tm_new_order(&uam_isa_mips32, true);   /* holds the devices */
     uam_device *win = uam_unimp_create(dm, "win", 0x5000);
     tm_sealed(dm);
     regdev *a = regdev_new(&regdev_le_ops), *b = regdev_new(&regdev_le_ops);
@@ -531,7 +531,7 @@ static uint32_t sysr(uam_machine *m, uint32_t id)
 
 static uam_machine *mips_machine(void)
 {
-    uam_machine *m = tm_new(&uam_isa_mips32be);
+    uam_machine *m = tm_new_order(&uam_isa_mips32, true);
     CHECK(m, "machine init");
     CHECK(uam_bus_map_ram(uam_machine_bus(m), "ram", 0, 32 << 20) == UAM_OK, "map ram");
     return m;
@@ -742,9 +742,9 @@ static void test_history(bool jit)
 
     if (!jit) {
         unsigned r = 0;
-        CHECK(uam_isa_reg_by_name(&uam_isa_mips32be, "r29", &r) && r == 29, "r29 is 29 (%u)", r);
-        CHECK(uam_isa_reg_by_name(&uam_isa_mips32be, "pc", &r) && r == 37, "pc is 37 (%u)", r);
-        CHECK(!uam_isa_reg_by_name(&uam_isa_mips32be, "nosuch", &r), "no such register");
+        CHECK(uam_isa_reg_by_name(&uam_isa_mips32, "r29", &r) && r == 29, "r29 is 29 (%u)", r);
+        CHECK(uam_isa_reg_by_name(&uam_isa_mips32, "pc", &r) && r == 37, "pc is 37 (%u)", r);
+        CHECK(!uam_isa_reg_by_name(&uam_isa_mips32, "nosuch", &r), "no such register");
     }
 }
 
@@ -1033,7 +1033,7 @@ static void test_cfi_flash(void)
     close(fd);
 
     const uint64_t base = 0x10000000;
-    uam_machine *dm = tm_new(&uam_isa_mips32be);   /* holds the flash, mapped on its space */
+    uam_machine *dm = tm_new_order(&uam_isa_mips32, true);   /* holds the flash, mapped on its space */
     uam_bus *bus = uam_machine_bus(dm);
     uam_device *f = uam_cfi_flash_create(dm, "flash", uam_machine_space(dm), base, sizeof(image), 0x1000, image, sizeof(image));
     CHECK(f != NULL, "map flash");
@@ -1097,7 +1097,7 @@ static void pci_msi(void *ctx, uint64_t addr, uint32_t data)
 
 static void test_pci(void)
 {
-    uam_machine *dm = tm_new(&uam_isa_mips32be);   /* holds the devices; its space is the bus */
+    uam_machine *dm = tm_new_order(&uam_isa_mips32, true);   /* holds the devices; its space is the bus */
     uam_bus *bus = uam_machine_bus(dm);
     uam_pci_bus *pb = uam_pci_bus_create(dm, "pci", uam_machine_space(dm), 0x10000000000ull);
     uam_device *bar_dev = uam_unimp_create(dm, "ep-regs", 0);
@@ -1210,7 +1210,7 @@ static void line_sink(void *ctx, unsigned input, int level)
 
 static void test_pci_lines(void)
 {
-    uam_machine *dm = tm_new(&uam_isa_mips32be);
+    uam_machine *dm = tm_new_order(&uam_isa_mips32, true);
     uam_pci_bus *pb = uam_pci_bus_create(dm, "pci", uam_machine_space(dm), 0x10000000000ull);
     uam_pci_func a, b;
     uam_pci_func_init(&a, "a", 0x1234, 0x0002, 0x01060100, NULL, NULL);
@@ -1267,7 +1267,7 @@ static uam_status through_write(uam_device *d, uint64_t off, unsigned size, uint
 }
 static void test_pci_cam(void)
 {
-    uam_machine *dm = tm_new(&uam_isa_mips32be);   /* holds the devices; its space is the bus */
+    uam_machine *dm = tm_new_order(&uam_isa_mips32, true);   /* holds the devices; its space is the bus */
     uam_bus *bus = uam_machine_bus(dm);
     uam_pci_bus *pb = uam_pci_bus_create(dm, "pci", uam_machine_space(dm), 0);
     uam_pci_func f;
@@ -1311,7 +1311,7 @@ static void test_pci_cam(void)
 /* Without an MSI sink, a message is a little-endian dword write to memory. */
 static void test_pci_msi_mem(void)
 {
-    uam_machine *dm = tm_new(&uam_isa_mips32be);   /* holds the devices; its space is the bus */
+    uam_machine *dm = tm_new_order(&uam_isa_mips32, true);   /* holds the devices; its space is the bus */
     uam_bus *bus = uam_machine_bus(dm);
     CHECK(uam_bus_map_ram(bus, "ram", 0, 0x10000) == UAM_OK, "map ram");
     uam_pci_bus *pb = uam_pci_bus_create(dm, "pci", uam_machine_space(dm), 0);
@@ -1349,7 +1349,7 @@ static void wr64(uam_bus *b, uint64_t a, uint64_t v) { uam_bus_write(b, a, 8, UA
 
 static void test_nvme(void)
 {
-    uam_machine *dm = tm_new(&uam_isa_mips32be);   /* holds the devices; its space is the bus */
+    uam_machine *dm = tm_new_order(&uam_isa_mips32, true);   /* holds the devices; its space is the bus */
     uam_bus *bus = uam_machine_bus(dm);
     uam_bus_map_ram(bus, "ram", 0, 1u << 20);
     uam_pci_bus *pb = uam_pci_bus_create(dm, "pci", uam_machine_space(dm), 0x10000000000ull);
@@ -1444,7 +1444,7 @@ static void test_nvme(void)
 
 static void test_ahci(void)
 {
-    uam_machine *dm = tm_new(&uam_isa_mips32be);   /* holds the devices; its space is the bus */
+    uam_machine *dm = tm_new_order(&uam_isa_mips32, true);   /* holds the devices; its space is the bus */
     uam_bus *bus = uam_machine_bus(dm);
     uam_bus_map_ram(bus, "ram", 0, 1u << 20);
     uam_pci_bus *pb = uam_pci_bus_create(dm, "pci", uam_machine_space(dm), 0x10000000000ull);
@@ -1493,7 +1493,7 @@ static void test_ahci(void)
 
 static void test_pci_rom(void)
 {
-    uam_machine *dm = tm_new(&uam_isa_mips32be);   /* holds the devices; its space is the bus */
+    uam_machine *dm = tm_new_order(&uam_isa_mips32, true);   /* holds the devices; its space is the bus */
     uam_bus *bus = uam_machine_bus(dm);
     uam_bus_map_ram(bus, "ram", 0, 1u << 20);
     uam_pci_bus *pb = uam_pci_bus_create(dm, "pci", uam_machine_space(dm), 0x10000000000ull);
@@ -1576,7 +1576,7 @@ static unsigned ide_packet(uam_bus *b, const uint8_t cdb[12], uint16_t limit, ui
 
 static void test_ide(void)
 {
-    uam_machine *dm = tm_new(&uam_isa_mips32be);   /* holds the devices; its space is the bus */
+    uam_machine *dm = tm_new_order(&uam_isa_mips32, true);   /* holds the devices; its space is the bus */
     uam_bus *bus = uam_machine_bus(dm);
     uam_bus_map_ram(bus, "ram", 0, 1u << 20);
     uam_pci_bus *pb = uam_pci_bus_create(dm, "pci", uam_machine_space(dm), 0x10000000000ull);
@@ -1764,7 +1764,7 @@ static void test_vga(void)
 {
     uam_bus bus;
     uam_bus_init(&bus);
-    uam_machine *dm = tm_new(&uam_isa_mips32be);   /* holds the devices */
+    uam_machine *dm = tm_new_order(&uam_isa_mips32, true);   /* holds the devices */
     uam_device *dev = uam_vga_create(dm, "vga", 0xFFFE, 5, 0);
     uam_bus_map_mmio(&bus, "vga-io", VGA_IO, UAM_VGA_IO_SIZE, uam_vga_io(dev));
     uam_bus_map_mmio(&bus, "vga-mem", VGA_MEM, UAM_VGA_MEM_SIZE, uam_vga_mem(dev));
@@ -1883,7 +1883,7 @@ static void test_i8237(void)
     uam_bus_init(&bus);
     uam_space space = { .bus = &bus };   /* the address-space brick on it */
     uam_bus_map_ram(&bus, "ram", 0, 1u << 20);
-    uam_machine *dm = tm_new(&uam_isa_mips32be);   /* holds the devices */
+    uam_machine *dm = tm_new_order(&uam_isa_mips32, true);   /* holds the devices */
     uam_device *dma = uam_i8237_create(dm, "dma", &space);
     const uint64_t D1 = 0x200000, D2 = 0x200100, PG = 0x200200;
     uam_bus_map_mmio(&bus, "dma1", D1, 16, uam_i8237_dma1(dma));
@@ -2179,7 +2179,7 @@ static void test_device_peek(void)
  * to 4 windows. */
 static void test_master_abort(void)
 {
-    uam_machine *dm = tm_new(&uam_isa_mips32be);   /* holds the devices */
+    uam_machine *dm = tm_new_order(&uam_isa_mips32, true);   /* holds the devices */
     uam_device *ma = uam_master_abort_create(dm, "ma");
     tm_sealed(dm);
     uam_bus bus;
@@ -2345,31 +2345,31 @@ static uam_machine *tm_new_ns(const uam_isa *isa)
 static void test_destroy_cancels_timers(void)
 {
     uam_machine *m;
-    m = tm_new(&uam_isa_mips32be);
+    m = tm_new_order(&uam_isa_mips32, true);
     destroy_disarms(m, uam_gptimer_create(m, "gpt"),
                     (const dev_write[]){ { 0x8, 4, 100 }, { 0x0, 4, 1 } }, 2);
-    m = tm_new_ns(&uam_isa_mips32be);
+    m = tm_new_ns(&uam_isa_mips32);
     destroy_disarms(m, uam_hpet_create(m, "hpet"),
                     (const dev_write[]){ { 0x108, 8, 1000 }, { 0x128, 8, 2000 }, { 0x10, 8, 1 } }, 3);
-    m = tm_new_ns(&uam_isa_mips32be);
+    m = tm_new_ns(&uam_isa_mips32);
     destroy_disarms(m, uam_i8254_create(m, "pit"),
                     (const dev_write[]){ { 3, 1, 0x34 }, { 0, 1, 0x00 }, { 0, 1, 0x10 } }, 3);
-    m = tm_new_ns(&uam_isa_mips32be);
+    m = tm_new_ns(&uam_isa_mips32);
     destroy_disarms(m, uam_lapic_create(m, "lapic", 100000000u, 0),
                     (const dev_write[]){ { 0xF0, 4, 0x1FF }, { 0x320, 4, 0x20 }, { 0x380, 4, 1000 } }, 3);
-    m = tm_new_ns(&uam_isa_mips32be);
+    m = tm_new_ns(&uam_isa_mips32);
     destroy_disarms(m, uam_mc146818_create(m, "rtc", 0),
                     (const dev_write[]){ { 0, 1, 0x0B }, { 1, 1, 0x40 | 0x10 | 0x02 } }, 2);
-    m = tm_new(&uam_isa_mips32be);
+    m = tm_new_order(&uam_isa_mips32, true);
     destroy_disarms(m, uam_mcs51_timer_create(m, "t51"),
                     (const dev_write[]){ { 1, 1, 0x11 }, { 0, 1, 0x50 } }, 2);
-    m = tm_new(&uam_isa_mips32be);
+    m = tm_new_order(&uam_isa_mips32, true);
     destroy_disarms(m, uam_z80_ctc_create(m, "ctc"),
                     (const dev_write[]){ { 0, 1, 0x85 }, { 0, 1, 10 }, { 3, 1, 0x05 }, { 3, 1, 20 } }, 4);
     static const uam_acpi_pm_layout pm_lay = {
         .size = 0x20, .pm1_evt = 0, .pm1_cnt = 4, .pm_tmr = 8, .gpe0 = 0x10, .gpe0_len = 4,
     };
-    m = tm_new_ns(&uam_isa_mips32be);
+    m = tm_new_ns(&uam_isa_mips32);
     destroy_disarms(m, uam_acpi_pm_create(m, "pm", &pm_lay, NULL),
                     (const dev_write[]){ { 2, 2, 1 } }, 1);
 }

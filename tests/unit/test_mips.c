@@ -102,7 +102,7 @@ enum { V0 = 2, T0 = 8, T1 = 9, T2 = 10, T3 = 11, RA = 31 };
 
 /* ---- the machine ------------------------------------------------------------------ */
 
-static bool is_be(uam_machine *m) { return uam_machine_cpu(m, 0)->isa == &uam_isa_mips32be; }
+static bool is_be(uam_machine *m) { return uam_hart_big_endian(uam_machine_hart(m, 0)); }
 static mips_state *st(uam_machine *m) { return mips_st(uam_machine_cpu(m, 0)); }
 
 static void load(uam_machine *m, uint32_t va, const uint8_t *b, size_t n)
@@ -196,9 +196,12 @@ static void tick(uam_machine *m, uint64_t n)
 }
 
 /* Model cfg (NULL: the default), RAM mapped, reset at CODE; nothing else. */
-static uam_machine *machine_bare(const uam_isa *isa, const uam_mips_config *cfg, bool jit)
+/* The hart's byte order: big-endian (BE) or little (LE). */
+enum { LE = false, BE = true };
+
+static uam_machine *machine_bare(bool be, const uam_mips_config *cfg, bool jit)
 {
-    uam_machine *m = tm_new(isa);
+    uam_machine *m = tm_new_order(&uam_isa_mips32, be);
     CHECK(m, "machine init");
     if (!m)
         exit(1);
@@ -214,9 +217,9 @@ static uam_machine *machine_bare(const uam_isa *isa, const uam_mips_config *cfg,
 
 /* And every vector spinning (both exception bases and the boot vectors), Status 0:
  * kernel mode, BEV, ERL, EXL and interrupts off. */
-static uam_machine *machine(const uam_isa *isa, const uam_mips_config *cfg, bool jit)
+static uam_machine *machine(bool be, const uam_mips_config *cfg, bool jit)
 {
-    uam_machine *m = machine_bare(isa, cfg, jit);
+    uam_machine *m = machine_bare(be, cfg, jit);
     static uint8_t v[0xA00];
     memset(v, 0, sizeof(v));
     spin_at(m, v, 0);
@@ -281,7 +284,7 @@ enum { REF, M16, UMIPS, MZ };   /* models[] */
 
 static void test_models(void)
 {
-    uam_machine *m = tm_new(&uam_isa_mips32be);
+    uam_machine *m = tm_new_order(&uam_isa_mips32, true);
     CHECK(m, "init");
     EQ64(sysr(m, CP0_PRID), uam_mips_ref.prid, "without uam_mips_configure: the reference identity");
     CHECK(uam_mips_configure(uam_machine_hart(m, 0), NULL) == UAM_ERR_INVALID, "configure needs a model");
@@ -305,7 +308,8 @@ static void test_models(void)
     b.tlb_entries = 64;
     CHECK(uam_mips_configure(uam_machine_hart(m, 0), &b) == UAM_OK, "a 64-entry TLB is a model");
     /* each processor's number in EBase.CPUNum: harts are placed before sealing */
-    CHECK(uam_machine_add_harts(m, &uam_isa_mips32be, 1) == UAM_OK, "a second processor");
+    CHECK(uam_machine_add_harts(m, &uam_isa_mips32, 1) == UAM_OK
+          && uam_hart_set_big_endian(uam_machine_hart(m, 1), true) == UAM_OK, "a second processor");
     tm_seal_at(m, CODE);
     EQ64((sysr(m, CP0_CONFIG1) >> 25) & 0x3F, 63, "Config1.MMUSize 63");
     CHECK(!tm_out(uam_hart_brick(uam_machine_hart(m, 0)), "swint2"), "two software interrupt lines");
@@ -330,7 +334,7 @@ static void test_models(void)
         const unsigned isa = (cfg->config3 & CFG3_ISA_MASK) >> CFG3_ISA_SHIFT;
         char what[96];
         snprintf(what, sizeof(what), "%s %s", cfg->name, be ? "BE" : "LE");
-        m = machine_bare(be ? &uam_isa_mips32be : &uam_isa_mips32le, cfg, false);
+        m = machine_bare(be, cfg, false);
         CHECK(uam_machine_cpu(m, 0)->pc == (CODE | (isa == 1 || isa == 3)), "%s: reset pc 0x%llx", what, (unsigned long long)uam_machine_cpu(m, 0)->pc);
         CHECK(sysr(m, CP0_STATUS) == (ST_BEV | ST_ERL), "%s: Status BEV, ERL", what);
         CHECK(MIPS_PRIV_MODE(uam_machine_cpu(m, 0)->priv) == MIPS_KERNEL, "%s: kernel mode", what);
@@ -350,7 +354,7 @@ static void test_models(void)
     /* a microMIPS reset (Config3.ISA 3, as -o bootisa=micromips makes it) */
     b = uam_mips_mz_ref;
     b.config3 = (b.config3 & ~CFG3_ISA_MASK) | 3u << CFG3_ISA_SHIFT;
-    m = machine_bare(&uam_isa_mips32le, &b, false);
+    m = machine_bare(LE, &b, false);
     EQ64(uam_machine_cpu(m, 0)->pc, CODE | 1, "Config3.ISA 3: reset into microMIPS");
     tm_free(m);
 }
@@ -359,7 +363,7 @@ static void test_models(void)
 
 static void test_cp0_masks(void)
 {
-    uam_machine *m = machine(&uam_isa_mips32be, NULL, false);
+    uam_machine *m = machine(BE, NULL, false);
     sysw(m, CP0_STATUS, 0xFFFFFFFFu);
     EQ64(sysr(m, CP0_STATUS), uam_mips_ref.status_rw, "Status: the model's writable bits");
     sysw(m, CP0_STATUS, 1u << ST_KSU_SHIFT);
@@ -404,7 +408,7 @@ static void test_cp0_masks(void)
     CHECK(sysr(m, CP0_SRSCTL) == 0 && sysr(m, CP0_SRSMAP) == 0, "no shadow sets: SRSCtl, SRSMap 0");
     tm_free(m);
 
-    m = machine(&uam_isa_mips32le, &uam_mips_mz_ref, false);
+    m = machine(LE, &uam_mips_mz_ref, false);
     sysw(m, CP0_STATUS, ST_CU1 | ST_FR | ST_MX);
     EQ64(sysr(m, CP0_STATUS), ST_CU1 | ST_FR | ST_MX, "mz: CU1, FR, MX writable");
     EQ64(uam_machine_cpu(m, 0)->priv, MIPS_PRIV_CU1 | MIPS_PRIV_FR | MIPS_PRIV_MX, "and in the translation tag");
@@ -420,7 +424,7 @@ static void test_cp0_masks(void)
     EQ64(sysr(m, CP0_INTCTL), 0x3E0, "mz: IntCtl.VS (no IPTI with a controller)");
     tm_free(m);
 
-    m = machine(&uam_isa_mips32le, &uam_mips_umips_ref, false);
+    m = machine(LE, &uam_mips_umips_ref, false);
     sysw(m, CP0_CONFIG3, 0);
     CHECK(sysr(m, CP0_CONFIG3) & CFG3_ISAONEXC, "microMIPS only: ISAOnExc fixed");
     sysw(m, CP0_ENTRYHI, 0xFFFFE0FFu);
@@ -451,7 +455,7 @@ static void test_vectors(bool jit)
         { 0,      0,      JR(T0),       CODE + 0x41, GENERAL,         EXC_ADEL, CODE + 0x41, CODE + 0x41, "a fetch from an odd address" },
     };
     for (size_t i = 0; i < UAM_ARRAY_LEN(cases); i++) {
-        uam_machine *m = machine(&uam_isa_mips32be, NULL, jit);
+        uam_machine *m = machine(BE, NULL, jit);
         PROG(m, CODE, cases[i].insn, NOP, SPIN, NOP);
         if (cases[i].ebase)
             sysw(m, CP0_EBASE, cases[i].ebase);
@@ -481,7 +485,7 @@ static void test_delay_slots(bool jit)
         { JR(T2),       WAIT,           EXC_RI,   "WAIT in a delay slot (UNPREDICTABLE): RI" },
     };
     for (size_t i = 0; i < UAM_ARRAY_LEN(cases); i++) {
-        uam_machine *m = machine(&uam_isa_mips32be, NULL, jit);
+        uam_machine *m = machine(BE, NULL, jit);
         PROG(m, CODE, cases[i].br, cases[i].slot, SPIN, NOP, SPIN, NOP);
         setr(m, T0, NOWHERE);
         setr(m, T2, CODE + 16);
@@ -495,7 +499,7 @@ static void test_delay_slots(bool jit)
 /* COP0 instructions in a delay slot run, and the branch still goes where it goes. */
 static void test_cop0_in_slot(bool jit)
 {
-    uam_machine *m = machine(&uam_isa_mips32be, NULL, jit);
+    uam_machine *m = machine(BE, NULL, jit);
     /* MFC0 Status in the slot of a taken BEQ, MTC0 EPC in the slot of JR, DI in the slot
      * of a BNE not taken */
     PROG(m, CODE, BEQ(0, 0, 3), MFC0(T1, 12, 0), SPIN, NOP, SPIN, NOP);
@@ -547,16 +551,16 @@ static uam_hook_action ri_observer(void *ctx, uam_cpu *cpu, const uam_exception 
 static void test_slot_hooks(bool jit)
 {
     static const struct {
-        const uam_isa *isa; const uam_mips_config *cfg; uint32_t start, branch, slot;
+        bool be; const uam_mips_config *cfg; uint32_t start, branch, slot;
         const char *what;
     } cases[] = {
-        { &uam_isa_mips32be, NULL, CODE, CODE, CODE + 4, "mips32 beq" },
-        { &uam_isa_mips32le, &uam_mips_m16_ref, CODE | 1, CODE | 1, (CODE + 4) | 1, "mips16e jal" },
-        { &uam_isa_mips32le, &uam_mips_umips_ref, CODE | 1, CODE | 1, (CODE + 4) | 1, "micromips jals" },
+        { BE, NULL, CODE, CODE, CODE + 4, "mips32 beq" },
+        { LE, &uam_mips_m16_ref, CODE | 1, CODE | 1, (CODE + 4) | 1, "mips16e jal" },
+        { LE, &uam_mips_umips_ref, CODE | 1, CODE | 1, (CODE + 4) | 1, "micromips jals" },
     };
     for (size_t i = 0; i < UAM_ARRAY_LEN(cases); i++) {
         for (int on_slot = 0; on_slot < 2; on_slot++) {
-            uam_machine *m = machine(cases[i].isa, cases[i].cfg, jit);
+            uam_machine *m = machine(cases[i].be, cases[i].cfg, jit);
             if (i == 0)
                 PROG(m, CODE, BEQ(0, 0, 3), ADDIU(T1, T1, 1), SPIN, NOP, SPIN, NOP);
             else if (i == 1)   /* jal CODE+0x100; addiu v0, pc, 8 -- there: b . */
@@ -585,7 +589,7 @@ static void test_slot_hooks(bool jit)
 
     /* microMIPS: a jals whose slot is 32-bit is Reserved Instruction, reported with the
      * slot's word, not the branch's */
-    uam_machine *m = machine(&uam_isa_mips32le, &uam_mips_umips_ref, jit);
+    uam_machine *m = machine(LE, &uam_mips_umips_ref, jit);
     put16(m, put16(m, put16(m, put16(m, CODE, 0x7400), 0x0880), 0x30A5), 0x0001);
     ri_word = 0;
     uam_machine_add_exc_hook(m, ri_observer, NULL);
@@ -598,7 +602,7 @@ static void test_slot_hooks(bool jit)
 /* kuseg is unmapped while ERL is set; CP0 needs kernel mode or Status.CU0. */
 static void test_modes(bool jit)
 {
-    uam_machine *m = machine(&uam_isa_mips32le, NULL, jit);
+    uam_machine *m = machine(LE, NULL, jit);
     PROG(m, CODE, LW(T1, 0, T0), SPIN, NOP);
     setr(m, T0, 0x1000);
     sysw(m, CP0_STATUS, ST_ERL);
@@ -607,7 +611,7 @@ static void test_modes(bool jit)
     EQ64(gpr(m, T1), LW(T1, 0, T0), "ERL: kuseg 0x1000 is physical 0x1000");
     tm_free(m);
 
-    m = machine(&uam_isa_mips32le, NULL, jit);
+    m = machine(LE, NULL, jit);
     tlb_set(m, 1, 0x00400000u, PFN(0x20000) | LO_V | LO_D | LO_G, LO_G, 0);
     PROG(m, 0x80020000u, MFC0(T1, 12, 0), SPIN, NOP, NOP, ERET, NOP);
     sysw(m, CP0_STATUS, ST_UM);
@@ -639,7 +643,7 @@ static void test_priv_data(bool jit)
 {
     enum { T4 = 12, S1 = 17, K0 = 26, K1 = 27 };
     const uint32_t user = 0x00400000u, udata = 0x00401000u;
-    uam_machine *m = machine(&uam_isa_mips32le, NULL, jit);
+    uam_machine *m = machine(LE, NULL, jit);
     tlb_set(m, 1, user, PFN(0x20000) | LO_V | LO_D | LO_G, PFN(0x21000) | LO_V | LO_D | LO_G, 0);
     PROG(m, 0x80020000u,
          LW(T2, 0, T3), SW(T2, 8, T3),               /* the user's page */
@@ -675,7 +679,7 @@ static void test_priv_data(bool jit)
  * A write of a larger page drops every translation. */
 static void test_tlb_page(bool jit)
 {
-    uam_machine *m = machine(&uam_isa_mips32le, NULL, jit);
+    uam_machine *m = machine(LE, NULL, jit);
     tlb_set(m, 1, 0x00400000u, PFN(0x20000) | LO_V | LO_D | LO_G, PFN(0x21000) | LO_V | LO_D | LO_G, 0);
     put(m, 0x80020000u, 0x11);
     put(m, 0x80021000u, 0x22);
@@ -711,7 +715,7 @@ static void test_tlb_page(bool jit)
  * and its slot run, although nothing was translated from the page before. */
 static void test_tlb_fetch_slot(bool jit)
 {
-    uam_machine *m = machine(&uam_isa_mips32le, NULL, jit);
+    uam_machine *m = machine(LE, NULL, jit);
     tlb_set(m, 1, 0x00400000u, PFN(0x20000) | LO_V | LO_D | LO_G, 0, 0);
     PROG(m, 0x80020FFCu, BEQ(0, 0, 1));               /* to 0x401004 */
     PROG(m, 0x80021000u, ADDIU(T2, T2, 1), SPIN, NOP);
@@ -731,7 +735,7 @@ static void test_tlb_fetch_slot(bool jit)
 
 static void test_irq_compat(void)
 {
-    uam_machine *m = machine(&uam_isa_mips32be, NULL, false);
+    uam_machine *m = machine(BE, NULL, false);
     line(m, 2, 1);
     EQ64(sysr(m, CP0_CAUSE), 1u << 10, "line 2 is Cause.IP2");
     CHECK(!take(m) && !wake(m), "IM2 clear: neither taken nor waking");
@@ -777,7 +781,7 @@ static void test_irq_compat(void)
 static void eret_run(int mode, uint32_t *rounds, uint32_t *entries, uint64_t *icount)
 {
     enum { S0 = 16, S1 = 17 };
-    uam_machine *m = machine(&uam_isa_mips32le, NULL, mode != 0);
+    uam_machine *m = machine(LE, NULL, mode != 0);
     uam_machine_set_chain(m, mode == 2);
     PROG(m, CODE, ADDIU(S0, S0, 1), I(0x0C, S0, T0, 0x3FF) /* andi */, BNE(T0, 0, -3), NOP,
          MTC0(T1, 13, 0) /* every 1024 rounds: raise it */, BEQ(0, 0, -6), NOP);
@@ -813,7 +817,7 @@ static void test_irq_vectored(bool jit)
     c.name = "ref-vint";
     c.config3 = CFG3_VINT;
     c.shadow_sets = 2;
-    uam_machine *m = machine(&uam_isa_mips32le, &c, jit);
+    uam_machine *m = machine(LE, &c, jit);
     PROG(m, CODE, SPIN, NOP);
     EQ64(sysr(m, CP0_INTCTL) >> 29, 7, "IntCtl.IPTI: the timer on IP7");
     sysw(m, CP0_STATUS, 0xFF00u | ST_IE);
@@ -845,7 +849,7 @@ static void test_irq_vectored(bool jit)
 /* An external interrupt controller (uam_mips_eic_input). */
 static void test_irq_eic(void)
 {
-    uam_machine *m = machine(&uam_isa_mips32le, &uam_mips_m16_ref, false);
+    uam_machine *m = machine(LE, &uam_mips_m16_ref, false);
     sysw(m, CP0_INTCTL, 1u << 5);
     sysw(m, CP0_CAUSE, CAUSE_IV);
     sysw(m, CP0_STATUS, ST_IE);
@@ -881,7 +885,7 @@ static void test_irq_eic(void)
 /* WAIT waits; a pending, unmasked interrupt wakes it, taken only with IE. */
 static void test_wait(bool jit)
 {
-    uam_machine *m = machine(&uam_isa_mips32be, NULL, jit);
+    uam_machine *m = machine(BE, NULL, jit);
     PROG(m, CODE, WAIT, SPIN, NOP);
     sysw(m, CP0_STATUS, 1u << 10);
     line(m, 3, 1);
@@ -909,7 +913,7 @@ static void test_wait(bool jit)
 
 static void test_timer(void)
 {
-    uam_machine *m = machine(&uam_isa_mips32be, NULL, false);
+    uam_machine *m = machine(BE, NULL, false);
     sysw(m, CP0_COUNT, 1000);
     EQ64(sysr(m, CP0_COUNT), 1000, "Count written");
     tick(m, 20);
@@ -961,7 +965,7 @@ static void test_timer(void)
 
 static void test_tlb(bool jit)
 {
-    uam_machine *m = machine(&uam_isa_mips32be, NULL, jit);
+    uam_machine *m = machine(BE, NULL, jit);
     put(m, 0x80020000u, 0xA0A0A0A0u);
     put(m, 0x80021004u, 0xB1B1B1B1u);
     put(m, 0x80042004u, 0xC2C2C2C2u);
@@ -1011,7 +1015,7 @@ static void test_tlb(bool jit)
     tm_free(m);
 
     /* fixed mapping: kuseg is physical + 0x40000000 (unmapped with ERL), no TLB instructions */
-    m = machine(&uam_isa_mips32le, &uam_mips_m16_ref, jit);
+    m = machine(LE, &uam_mips_m16_ref, jit);
     CHECK(uam_bus_map_ram(uam_machine_bus(m), "useg", 0x40000000u, 0x10000) == UAM_OK, "map RAM at 0x40000000");
     const uint8_t w[4] = { 0x44, 0x33, 0x22, 0x11 };
     CHECK(uam_bus_load_bytes(uam_machine_bus(m), 0x40000100u, w, 4) == UAM_OK, "a word at 0x40000100");
@@ -1034,7 +1038,7 @@ static void test_tlb(bool jit)
 static void test_isa_modes(bool jit)
 {
     /* MIPS16e: JALX in, BREAK reports bit 0 in EPC, the handler runs MIPS32, ERET back */
-    uam_machine *m = machine(&uam_isa_mips32le, &uam_mips_m16_ref, jit);
+    uam_machine *m = machine(LE, &uam_mips_m16_ref, jit);
     const uint32_t m16 = CODE + 0x100;
     PROG(m, CODE, JALX(m16), NOP);
     put16(m, put16(m, put16(m, m16, M16_LI_V0_5), M16_BREAK), M16_B_SELF);
@@ -1052,7 +1056,7 @@ static void test_isa_modes(bool jit)
     tm_free(m);
 
     /* the longest SAVE: ra, seven xsregs, s1, s0 and four static argument registers */
-    m = machine(&uam_isa_mips32le, &uam_mips_m16_ref, jit);
+    m = machine(LE, &uam_mips_m16_ref, jit);
     static const uint8_t saved[14] = { 31, 30, 23, 22, 21, 20, 19, 18, 17, 16, 7, 6, 5, 4 };
     for (unsigned k = 0; k < 14; k++)
         setr(m, saved[k], 0xA5000000u + saved[k]);
@@ -1067,7 +1071,7 @@ static void test_isa_modes(bool jit)
     tm_free(m);
 
     /* microMIPS only: handlers in microMIPS, no MIPS32 */
-    m = machine(&uam_isa_mips32le, &uam_mips_umips_ref, jit);
+    m = machine(LE, &uam_mips_umips_ref, jit);
     put16(m, put16(m, put16(m, put16(m, CODE, 0x0000), 0x8B7C), UM_B16_SELF), UM_NOP16);
     run(m, CODE | 1, 6);
     expect_exc(m, GENERAL, EXC_SYS, CODE | 1, false, "SYSCALL in microMIPS");
@@ -1081,7 +1085,7 @@ static void test_isa_modes(bool jit)
     tm_free(m);
 
     /* both: Config3.ISAOnExc picks the handlers' ISA; IRET (MCU ASE) is ERET */
-    m = machine(&uam_isa_mips32le, &uam_mips_mz_ref, jit);
+    m = machine(LE, &uam_mips_mz_ref, jit);
     PROG(m, CODE, SYSCALL, NOP, SPIN, NOP);
     sysw(m, CP0_CONFIG3, CFG3_ISAONEXC);
     spin(m, GENERAL);
@@ -1110,7 +1114,7 @@ static void test_features(bool jit)
         { M16, TLBP,    EXC_RI,  0, "TLBP with fixed mapping" },
     };
     for (size_t i = 0; i < UAM_ARRAY_LEN(cases); i++) {
-        uam_machine *m = machine(&uam_isa_mips32le, models[cases[i].model], jit);
+        uam_machine *m = machine(LE, models[cases[i].model], jit);
         PROG(m, CODE, cases[i].insn, NOP, SPIN, NOP);
         run(m, CODE, 8);
         expect_exc(m, GENERAL, cases[i].code, CODE, false, cases[i].what);
@@ -1124,7 +1128,7 @@ static void test_features(bool jit)
 
 static void test_gdb(void)
 {
-    uam_machine *m = machine(&uam_isa_mips32be, NULL, false);
+    uam_machine *m = machine(BE, NULL, false);
     const uam_gdb_arch *g = uam_machine_cpu(m, 0)->isa->gdb;
     CHECK(g && g->n_regs == 72 && g->reg_bytes == 4 && g->pc_state_bits == 1, "72 registers of 4 bytes, pc bit 0");
     CHECK(strstr(g->target_xml, "<architecture>mips:isa32r2</architecture>") &&
@@ -1154,7 +1158,7 @@ static void test_gdb(void)
     tm_free(m);
 
     /* the FPU's registers follow Status.FR */
-    m = machine(&uam_isa_mips32le, &uam_mips_mz_ref, false);
+    m = machine(LE, &uam_mips_mz_ref, false);
     uam_cpu_reg_write(uam_machine_cpu(m, 0), MIPS_FPR_OFF(2), 64, 0x1111111122222222ull);
     uam_cpu_reg_write(uam_machine_cpu(m, 0), MIPS_FPR_OFF(3), 64, 0x3333333344444444ull);
     CHECK(g->read_reg(uam_machine_cpu(m, 0), 38 + 3, &v) && v == 0x11111111u, "FR 0: f3 is the high word of slot 2");
@@ -1183,7 +1187,7 @@ static void test_snapshot(void)
         { CP0_ENTRYLO0, "EntryLo0" }, { CP0_WIRED, "Wired" }, { CP0_PAGEMASK, "PageMask" },
         { CP0_CONTEXT, "Context" }, { CP0_COMPARE, "Compare" }, { CP0_COUNT, "Count" },
     };
-    uam_machine *m = machine(&uam_isa_mips32le, &uam_mips_mz_ref, false);
+    uam_machine *m = machine(LE, &uam_mips_mz_ref, false);
     PROG(m, CODE, SPIN, NOP);
     tlb_set(m, 2, 0x00400000u | 5, PFN(0x20000) | LO_V | LO_D, PFN(0x21000) | LO_V, 0);
     sysw(m, CP0_STATUS, 0);
@@ -1247,8 +1251,13 @@ static void test_snapshot(void)
     CHECK(sysr(m, CP0_CAUSE) & CAUSE_TI, "the restored timer fires at Compare");
     /* the model is fixed once the machine is sealed; a snapshot of another model is refused */
     CHECK(uam_mips_configure(uam_machine_hart(m, 0), &uam_mips_ref) == UAM_ERR_SEALED, "no new model after sealing");
-    uam_machine *m2 = machine(&uam_isa_mips32le, &uam_mips_ref, false);
+    uam_machine *m2 = machine(LE, &uam_mips_ref, false);
     CHECK(uam_snapshot_restore(m2, s) != UAM_OK, "a snapshot of mz on the reference model is refused");
+    tm_free(m2);
+    /* ... and so is one of the other byte order: the machines have no board name to tell
+     * them apart, and the module refuses on its own (its order is in its record) */
+    m2 = machine(BE, &uam_mips_mz_ref, false);
+    CHECK(uam_snapshot_restore(m2, s) != UAM_OK, "a little-endian snapshot on a big-endian hart is refused");
     tm_free(m2);
     uam_snapshot_free(s);
     tm_free(m);
@@ -1256,11 +1265,10 @@ static void test_snapshot(void)
 
 /* ---- byte order ------------------------------------------------------------------------ */
 
-static void test_endian(const uam_isa *isa, bool jit)
+static void test_endian(bool be, bool jit)
 {
-    const bool be = isa == &uam_isa_mips32be;
     const char *name = be ? "big-endian" : "little-endian";
-    uam_machine *m = machine(isa, NULL, jit);
+    uam_machine *m = machine(be, NULL, jit);
     const uint32_t sub = CODE + 0x100;
     PROG(m, CODE, LUI(T0, DATA >> 16), ORI(T0, T0, DATA & 0xFFFF), LUI(T1, 0x1122), ORI(T1, T1, 0x3344),
          SW(T1, 0, T0), LBU(T2, 0, T0), LHU(T3, 2, T0), JAL(sub), NOP, SPIN, NOP);
@@ -1303,8 +1311,8 @@ int main(void)
         test_tlb(jit);
         test_isa_modes(jit);
         test_features(jit);
-        test_endian(&uam_isa_mips32be, jit);
-        test_endian(&uam_isa_mips32le, jit);
+        test_endian(BE, jit);
+        test_endian(LE, jit);
     }
     printf("test_mips: %d/%d checks passed\n", n_checks - n_failed, n_checks);
     return n_failed ? 1 : 0;

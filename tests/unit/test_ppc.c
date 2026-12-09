@@ -297,7 +297,7 @@ static void test_spr_ops(void)
     CHECK(h->hart_master, "the device saw hart0 as master, in supervisor state");
     tm_free(m);
 
-    uam_machine *mm = tm_new(&uam_isa_mips32be);
+    uam_machine *mm = tm_new_order(&uam_isa_mips32, true);
     CHECK(mm, "mips init");
     CHECK(uam_hart_reg_space(uam_machine_hart(mm, 0), "spr") == NULL, "not a PowerPC hart: no spr space");
     uam_ppc_config c = uam_ppc_ref;

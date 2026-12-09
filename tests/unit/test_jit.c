@@ -219,7 +219,7 @@ static const char *const mode_name[] = { "interp", "jit (no chain)", "jit", "jit
  */
 static tickdev *build(uam_machine **out, mode md)
 {
-    uam_machine *m = *out = tm_new(&uam_isa_mips32be);
+    uam_machine *m = *out = tm_new_order(&uam_isa_mips32, true);
     CHECK(m, "machine init");
     if (!m)
         exit(1);
@@ -524,7 +524,7 @@ static void test_store_to_new_code_page(void)
         BEQ(ZERO, ZERO, p + 44, p + 44), 0,          /* p+44 */
     };
     for (mode md = INTERP; md <= JIT_CHAIN; md++) {
-        uam_machine *m = tm_new(&uam_isa_mips32be);
+        uam_machine *m = tm_new_order(&uam_isa_mips32, true);
         CHECK(m, "machine init");
         if (!m)
             exit(1);
@@ -567,7 +567,7 @@ static void on_alarm(int sig)
 static void test_async_stop(void)
 {
     for (mode md = INTERP; md <= JIT_CHAIN; md++) {
-        uam_machine *m = tm_new(&uam_isa_mips32be);
+        uam_machine *m = tm_new_order(&uam_isa_mips32, true);
         CHECK(m, "machine init");
         if (!m)
             exit(1);

@@ -277,7 +277,7 @@ static void test_hart_ends(void)
         const char    *out;      /* an output it publishes, or NULL */
     } isas[] = {
         { &uam_isa_rv32,       3, "msi", "mei", NULL },
-        { &uam_isa_mips32be,     9, "hw0", "swint1", "timer" },
+        { &uam_isa_mips32,     9, "hw0", "swint1", "timer" },
         { &uam_isa_x86_64,     5, "intr", "a20m", NULL },
         { &uam_isa_arm,        4, "irq", "cntv", "cntp" },
         { &uam_isa_ppc32,     11, "int0", "cint", NULL },
@@ -320,7 +320,7 @@ static void test_hart_ends(void)
     CHECK(uam_line_of(h, "smi")->input == UAM_X86_IRQ_SMI && uam_line_of(h, "a20m")->input
           == UAM_X86_IRQ_A20M, "x86 smi and a20m are their pins");
     tm_free(m);
-    m = tm_new(&uam_isa_mips32be);
+    m = tm_new_order(&uam_isa_mips32, true);
     h = uam_hart_brick(uam_machine_hart(m, 0));
     CHECK(uam_line_of(h, "hw5")->input == UAM_MIPS_IRQ_HW5
           && uam_line_is_out(uam_line_of(h, "timer")) && uam_line_is_out(uam_line_of(h, "swint1"))
