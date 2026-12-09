@@ -1,6 +1,6 @@
 /*
  * monitor_state.c - The monitor's commands on the machine as a whole: snapshots, reset,
- * devices, heaps, line ends and interrupt inputs, a processor's whole state.
+ * devices, heaps, line ends and interrupt inputs, port ends, a processor's whole state.
  *
  * Snapshots (uam/snapshot.h) are kept in memory by name, and can be written to and read
  * from files. Restoring one (or resetting) also brings back a run that had ended under
@@ -14,6 +14,7 @@
 #include <sys/stat.h>
 
 #include "uam/heap.h"
+#include "uam/port.h"
 #include "uam/snapshot.h"
 #include "uam/wire.h"
 #include "monitor_int.h"
@@ -463,6 +464,45 @@ static void cmd_lines(uam_monitor_call *c, void *ctx)
         uam_monitor_print(c, "(%s has no line ends)", uam_monitor_arg(c, 1));
 }
 
+/* ---- port ends -------------------------------------------------------------------- */
+
+/* One port end: "PATH need|offer TYPE", "required" on a need sealing cannot leave open,
+ * then what it is joined to ("-> a" from a need, "<- a, b" into an offer), or "(open)". */
+static void put_port(uam_monitor_call *c, const uam_port *p)
+{
+    char path[200], peer[200];
+    char text[1024];
+    const bool offer = uam_port_is_offer(p);
+    int n = snprintf(text, sizeof(text), "%s %s %s%s", uam_port_path(p, path, sizeof(path)),
+                     offer ? "offer" : "need", uam_port_type_of(p)->name,
+                     uam_port_required(p) ? " required" : "");
+    const unsigned np = uam_port_npeers(p);
+    for (unsigned i = 0; i < np && n > 0 && (size_t)n < sizeof(text); i++)
+        n += snprintf(text + n, sizeof(text) - (size_t)n, "%s%s", i ? ", " : offer ? " <- " : " -> ",
+                      uam_port_path(uam_port_peer(p, i), peer, sizeof(peer)));
+    if (!np && n > 0 && (size_t)n < sizeof(text))
+        snprintf(text + n, sizeof(text) - (size_t)n, " (open)");
+    uam_monitor_print(c, "%s", text);
+}
+
+static void cmd_ports(uam_monitor_call *c, void *ctx)
+{
+    mon_state *st = S(ctx);
+    if (uam_monitor_argc(c) > 2) {
+        uam_monitor_fail(c, "ports [[MACHINE/]BRICK]");
+        return;
+    }
+    uam_brick *only = NULL;
+    if (uam_monitor_argc(c) == 2 && !(only = find_brick(c, st->m, "ports", uam_monitor_arg(c, 1))))
+        return;
+    for (uam_brick *b = only ? only : uam_machine_next(st->m, NULL); b;
+         b = only ? NULL : uam_machine_next(st->m, b))
+        for (unsigned i = 0; i < uam_brick_nports(b); i++)
+            put_port(c, uam_brick_port_at(b, i));
+    if (only && !uam_brick_nports(only))
+        uam_monitor_print(c, "(%s has no port ends)", uam_monitor_arg(c, 1));
+}
+
 /* The end a command names: [MACHINE/]BRICK:LINE. NULL, the reason given, if none. */
 static uam_line *find_end(uam_monitor_call *c, uam_machine *m, const char *cmd, const char *path)
 {
@@ -580,6 +620,8 @@ uam_status mon_add_state_commands(uam_monitor *mon)
         { "heap", "[ADDR]", "the board's guarded heaps; with ADDR, the block it lies in", cmd_heap, 0 },
         { "lines", "[[MACHINE/]BRICK]", "line ends (a brick's, or every one): level, and what "
           "each is wired to", cmd_lines, 0 },
+        { "ports", "[[MACHINE/]BRICK]", "port ends (a brick's, or every one): type, need or "
+          "offer, and what each is joined to", cmd_ports, 0 },
         { "irq", "[[MACHINE/]BRICK:LINE 0|1]", "hold an input high (1) on top of its wires, or "
           "hand it back to them (0); alone, the inputs held", cmd_irq, UAM_MONITOR_CHANGES },
         { "cpustate", "", "the processor's whole state, system registers too, as -d dumps it",

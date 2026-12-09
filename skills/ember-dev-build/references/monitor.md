@@ -126,6 +126,12 @@ shows there. `irq PATH 1` holds an input high on top of its wires (`irq hart0:me
 `irq plic:in10 1`: does the firmware's handler run when the interrupt does arrive?),
 `irq PATH 0` hands it back; a snapshot load or a reset lets go of it.
 
+**Ports.** `ports NAME` lists a brick's port ends (`uam/port.h`: calls one brick makes to
+another, such as an interrupt acknowledge or a reset request) with their type and what each
+is joined to (`hart0:inta need irq-ack -> ctc:inta`, `ctc:reti offer notify <-
+hart0:reti`); `ports` alone, every end of the machine. A needing end shown `(open)` calls
+nothing: an acknowledge reads its default (a Z80 bus: 0xFF), a notice goes nowhere.
+
 **Record what you did.** `--monitor-log build/session.log` records every command that
 changed the machine with the instruction count it took effect at (`@N write ...`); give
 the file to `--monitor-script` on the same command line and the run repeats exactly, the

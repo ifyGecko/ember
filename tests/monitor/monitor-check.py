@@ -4,7 +4,7 @@
     monitor-check.py UAM_RUN UAM_MON UAM_TEST_RUN
 
 Runs a few bytes of x86 real-mode code on x86_64-ref that print 'A' to COM1 in a
-loop, and checks: the Unix socket (greeting, status, stop and cont, ids, JSON,
+loop (and a spin on z80-ref, for port ends), and checks: the Unix socket (greeting, status, stop and cont, ids, JSON,
 errors, help, quit with a status), --monitor-wait, --monitor-hold at the end of a
 run, --monitor-script, tcp:PORT, two clients at once, a stale socket file, uam-mon
 -c, SIGINT while stopped, the interpreter and the JIT, the option checks, and
@@ -499,7 +499,7 @@ for jit in ([], ["--jit"]):
     m.cmd("quit")
     finish(p)
 
-# ---- phase 3: snap, reset, devices, dev, heap, lines, irq, cpustate -----------------------------
+# ---- phase 3: snap, reset, devices, dev, heap, lines, irq, cpustate, ports ----------------------
 for jit in ([], ["--jit"]):
     name = "jit" if jit else "interp"
     snapf = os.path.join(tmp, "s-%s.snap" % name)
@@ -642,6 +642,33 @@ ok, out, _ = m.cmd("heap")
 check(ok and out and out[0].startswith("heap 0x80100000+0x1000 allocs=0 "), "heap: lists the board's (%s)" % out)
 ok, _, err = m.cmd("heap 0x80100010")
 check(ok is False and "no block" in err, "heap ADDR: in no block")
+m.cmd("quit")
+finish(p)
+
+# port ends on the Z80 board: the hart's acknowledge and RETI ports joined to the CTC's
+zs = os.path.join(tmp, "z.sock")
+with open(os.path.join(tmp, "z80spin.bin"), "wb") as f:
+    f.write(bytes.fromhex("18fe"))   # jr $
+p = subprocess.Popen([runner, "-b", "z80-ref", "--monitor", "unix:" + zs, "--monitor-wait",
+                      "-n", "1000", os.path.join(tmp, "z80spin.bin")],
+                     stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+m = Mon(zs)
+ok, out, _ = m.cmd("ports hart0")
+check(ok and out == ["hart0:inta need irq-ack -> ctc:inta", "hart0:reti need notify -> ctc:reti"],
+      "ports lists a brick's port ends, type and what each is joined to (%s)" % out)
+ok, out, _ = m.cmd("ports main/ctc")
+check(ok and out == ["ctc:inta offer irq-ack <- hart0:inta", "ctc:reti offer notify <- hart0:reti"],
+      "ports of the offering brick (%s)" % out)
+ok, out, _ = m.cmd("ports")
+check(ok and out == ["hart0:inta need irq-ack -> ctc:inta", "hart0:reti need notify -> ctc:reti",
+                     "ctc:inta offer irq-ack <- hart0:inta", "ctc:reti offer notify <- hart0:reti"],
+      "ports alone lists every end of the machine, in brick order (%s)" % out)
+ok, out, _ = m.cmd("ports uart0")
+check(ok and out == ["(uart0 has no port ends)"], "ports of a brick without ends (%s)" % out)
+ok, _, err = m.cmd("ports nosuch")
+check(ok is False and "no brick" in err, "ports of no brick (%s)" % err)
+ok, _, err = m.cmd("ports a b")
+check(ok is False and "ports [" in err, "ports with two arguments (%s)" % err)
 m.cmd("quit")
 finish(p)
 
