@@ -847,17 +847,18 @@ static uint64_t line_mask(uint64_t off, uint64_t len)
  * code loses it (new generation, hook) when a written line holds code. */
 static void note_write(uam_bus *bus, uam_region *r, uint64_t off, uint64_t len)
 {
-    uam_store *s = r->store;
+    /* The region's copies of the store's arrays: the store itself only when code changes. */
     while (len) {
         uint64_t pidx = off >> UAM_PAGE_SHIFT;
         uint64_t room = UAM_PAGE_SIZE - (off & (UAM_PAGE_SIZE - 1));
         uint64_t n = room < len ? room : len;
-        if (!s->code_page[pidx]) {
-            s->page_gen[pidx] = ++*bus->seq;
-        } else if (s->code_lines[pidx] & line_mask(off, n)) {
-            s->page_gen[pidx] = ++*bus->seq;
-            s->code_page[pidx] = 0;
-            s->code_lines[pidx] = 0;
+        if (!r->code_page[pidx]) {
+            r->page_gen[pidx] = ++*bus->seq;
+        } else if (r->code_lines[pidx] & line_mask(off, n)) {
+            uam_store *s = r->store;
+            r->page_gen[pidx] = ++*bus->seq;
+            r->code_page[pidx] = 0;
+            r->code_lines[pidx] = 0;
             s->n_code_pages--;
             store_sync(s);
             /* Every bus the store is mapped in: its executors may run that code. */
