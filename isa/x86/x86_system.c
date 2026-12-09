@@ -1156,6 +1156,18 @@ static void x86_restore(uam_cpu *cpu, uam_state_reader *r)
 
 /* ---- the descriptor ------------------------------------------------------ */
 
+/* The MSRs a board serves (uam_hart_reg_space(h, "msr")): MSR n at 8 * n. */
+static const uam_isa_reg_space x86_reg_spaces[] = {
+    [X86_REG_SPACE_MSR] = { "msr", 8 },
+};
+
+/* CPL 3 is the user state; system-management mode the secure one. */
+static unsigned x86_access_state(const uam_cpu *cpu)
+{
+    const x86_state *s = cpu->isa_state;
+    return (x86_priv_cpl(cpu->priv) == 3 ? UAM_ACC_USER : 0) | (s->in_smm ? UAM_ACC_SECURE : 0);
+}
+
 const uam_isa uam_isa_x86_64 = {
     .name           = "x86-64",
     .addr_width     = 64,
@@ -1182,4 +1194,7 @@ const uam_isa uam_isa_x86_64 = {
     .restore        = x86_restore,
     .irq_lines      = x86_irq_lines,
     .switch_in      = x86_switch_in,
+    .access_state   = x86_access_state,
+    .reg_spaces     = x86_reg_spaces,
+    .n_reg_spaces   = UAM_ARRAY_LEN(x86_reg_spaces),
 };

@@ -10,7 +10,8 @@
  * MSR_SMM_FEATURE_CONTROL with UAM_X86_FEAT_SMM_CODE_CHK.
  * Vendor, signature, brand, topology and physical-address width come from
  * the board (uam_x86_set_cpuid). MSRs the core does not implement go first
- * to the platform hook, then to the configured policy.
+ * to the hart's "msr" register space (what the board maps there), then to the
+ * configured policy.
  */
 #include <stdlib.h>
 #include <string.h>
@@ -223,11 +224,15 @@ uam_status x86_rdmsr(uam_cpu *cpu, uint32_t msr, uint64_t *val)
     case MSR_AMD_SMM_BASE:
         if (s->smm_map != UAM_X86_SMM_MAP_AMD64) break;
         *val = s->smbase; return UAM_OK;
-    case MSR_MTRRCAP:         /* the board may describe its own; else 8 variable, fixed, WC (+ SMRR on Intel) */
-        if (s->plat.rdmsr && s->plat.rdmsr(s->plat.ctx, msr, val))
+    case MSR_MTRRCAP: {       /* the board may describe its own; else 8 variable, fixed, WC (+ SMRR on Intel) */
+        uam_status st = uam_cpu_reg_space_read(cpu, X86_REG_SPACE_MSR, msr, val);
+        if (st == UAM_OK)
             return UAM_OK;
+        if (st != UAM_ERR_INVALID)
+            return x86_raise(cpu, X86_EXC_GP, true, 0);
         *val = s->smm_map == UAM_X86_SMM_MAP_AMD64 ? 0x508 : 0xD08;
         return UAM_OK;
+    }
     case MSR_SMRR_PHYSBASE: case MSR_SMRR_PHYSMASK:   /* Intel; accessible only in SMM */
         if (s->smm_map == UAM_X86_SMM_MAP_AMD64) break;
         if (!s->in_smm)
@@ -281,8 +286,11 @@ uam_status x86_rdmsr(uam_cpu *cpu, uint32_t msr, uint64_t *val)
     case MSR_KERNEL_GS_BASE:  *val = s->kernel_gs_base; return UAM_OK;
     case MSR_TSC_AUX:         *val = s->tsc_aux; return UAM_OK;
     }
-    if (s->plat.rdmsr && s->plat.rdmsr(s->plat.ctx, msr, val))
+    uam_status st = uam_cpu_reg_space_read(cpu, X86_REG_SPACE_MSR, msr, val);
+    if (st == UAM_OK)
         return UAM_OK;
+    if (st != UAM_ERR_INVALID)   /* a device refused it: a missing MSR */
+        return x86_raise(cpu, X86_EXC_GP, true, 0);
     x86_msr_ent *e = msr_find(s, msr);
     if (e || is_mtrr(msr) || s->msr_policy == UAM_X86_MSR_STORE) {
         *val = e ? e->val : 0;
@@ -328,8 +336,8 @@ uam_status x86_wrmsr(uam_cpu *cpu, uint32_t msr, uint64_t val)
         if ((val & ~(rw | (1u << 8))) || (extd && !en) || (was_x2 && en && !extd))
             return x86_raise(cpu, X86_EXC_GP, true, 0);
         s->apic_base = keep | (val & rw);
-        if (s->plat.wrmsr)
-            (void)s->plat.wrmsr(s->plat.ctx, msr, s->apic_base);   /* the APIC moves */
+        /* the APIC moves: what the board maps at this MSR is told the value it now holds */
+        (void)uam_cpu_reg_space_write(cpu, X86_REG_SPACE_MSR, msr, s->apic_base);
         return UAM_OK;
     }
     case MSR_FEATURE_CONTROL:
@@ -401,8 +409,11 @@ uam_status x86_wrmsr(uam_cpu *cpu, uint32_t msr, uint64_t val)
     case MSR_KERNEL_GS_BASE:  s->kernel_gs_base = val; return UAM_OK;
     case MSR_TSC_AUX:         s->tsc_aux = val & 0xFFFFFFFFu; return UAM_OK;
     }
-    if (s->plat.wrmsr && s->plat.wrmsr(s->plat.ctx, msr, val))
+    uam_status st = uam_cpu_reg_space_write(cpu, X86_REG_SPACE_MSR, msr, val);
+    if (st == UAM_OK)
         return UAM_OK;
+    if (st != UAM_ERR_INVALID)   /* a device refused it: a missing MSR */
+        return x86_raise(cpu, X86_EXC_GP, true, 0);
     if (is_mtrr(msr) || msr_find(s, msr) || s->msr_policy == UAM_X86_MSR_STORE) {
         if (s->msr_trace && !is_mtrr(msr))
             fprintf(stderr, "x86: wrmsr %#x <- %#llx\n", msr, (unsigned long long)val);

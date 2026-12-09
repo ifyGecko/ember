@@ -27,7 +27,6 @@ enum {
     R_LVT_LINT1 = 0x36, R_LVT_ERR = 0x37, R_TIMER_INIT = 0x38, R_TIMER_CUR = 0x39,
     R_TIMER_DIV = 0x3E, R_SELF_IPI = 0x3F,
 };
-#define MSR_TSC_DEADLINE 0x6E0u
 enum { TMODE_ONESHOT = 0, TMODE_PERIODIC = 1, TMODE_DEADLINE = 2 };
 #define LVT_MASKED (1u << 16)
 #define LVT_LEVEL  (1u << 15)
@@ -62,6 +61,8 @@ typedef struct lapic {
     void      *extint_ctx;
     uam_apic_eoi_fn eoi_fn;
     void      *eoi_ctx;
+    uam_device x2apic_msrs;     /* the register views of its MSRs (uam_lapic_x2apic_msrs, */
+    uam_device deadline_msr;    /* uam_lapic_tsc_deadline_msr) */
 } lapic;
 
 static lapic *from_dev(uam_device *d) { return UAM_CONTAINER_OF(d, lapic, dev); }
@@ -548,6 +549,88 @@ static void lapic_restore(uam_brick *brick, uam_state_reader *rd)
     uam_state_get_signal(rd, &a->smi);
 }
 
+/* ---- x2APIC and IA32_TSC_DEADLINE: the MSR views ------------------------ */
+
+/* The x2APIC registers, in x2APIC mode: MSR 0x800 + r is register r (offset 16 * r of
+ * the register page). False: not this APIC's (it is not in x2APIC mode). */
+static bool x2apic_read(lapic *a, unsigned r, uint64_t *val)
+{
+    if (!a->x2apic)
+        return false;
+    if (r == R_ICR_LO) {
+        *val = (uint64_t)a->icr_hi << 32 | (a->icr_lo & ~(1u << 12));
+        return true;
+    }
+    *val = reg_read(a, r);
+    return true;
+}
+
+static bool x2apic_write(lapic *a, unsigned r, uint64_t val)
+{
+    if (!a->x2apic)
+        return false;
+    switch (r) {
+    case R_ICR_LO:                     /* one 64-bit write: destination in 63:32 */
+        a->icr_hi = (uint32_t)(val >> 32);
+        a->icr_lo = (uint32_t)val & 0x000CDFFF;
+        send_ipi(a);
+        return true;
+    case R_SELF_IPI:
+        uam_lapic_deliver(&a->dev, (uint8_t)val, UAM_APIC_FIXED, false, (uint8_t)a->id, false);
+        return true;
+    case R_ID: case R_LDR: case R_DFR: case R_ICR_HI:   /* read-only or absent in x2APIC */
+        return true;
+    default:
+        reg_write(a, r, (uint32_t)val);
+        return true;
+    }
+}
+
+/* The views' ops: an MSR access is 8 bytes at 8 times the MSR's number (the processor's
+ * "msr" register space). UAM_ERR_INVALID declines it: the processor's MSR policy has it. */
+static uam_status x2apic_msrs_read(uam_device *d, uint64_t off, unsigned size, uint64_t *val)
+{
+    (void)size;
+    lapic *a = UAM_CONTAINER_OF(d, lapic, x2apic_msrs);
+    return x2apic_read(a, (unsigned)(off / 8), val) ? UAM_OK : UAM_ERR_INVALID;
+}
+
+static uam_status x2apic_msrs_write(uam_device *d, uint64_t off, unsigned size, uint64_t val)
+{
+    (void)size;
+    lapic *a = UAM_CONTAINER_OF(d, lapic, x2apic_msrs);
+    return x2apic_write(a, (unsigned)(off / 8), val) ? UAM_OK : UAM_ERR_INVALID;
+}
+
+static uam_status deadline_read(uam_device *d, uint64_t off, unsigned size, uint64_t *val)
+{
+    (void)off; (void)size;
+    lapic *a = UAM_CONTAINER_OF(d, lapic, deadline_msr);
+    *val = timer_mode(a) == TMODE_DEADLINE ? a->deadline : 0;
+    return UAM_OK;
+}
+
+static uam_status deadline_write(uam_device *d, uint64_t off, unsigned size, uint64_t val)
+{
+    (void)off; (void)size;
+    lapic *a = UAM_CONTAINER_OF(d, lapic, deadline_msr);
+    if (timer_mode(a) == TMODE_DEADLINE) {
+        a->deadline = val;
+        arm_timer(a);
+    }
+    return UAM_OK;
+}
+
+static const uam_device_ops x2apic_msrs_ops = {
+    .brick = { .kind = UAM_KIND_DEVICE, .type = "x86,x2apic-msrs", .flags = UAM_BRICK_STATELESS },
+    .impl_min = 8, .impl_max = 8, .read = x2apic_msrs_read, .write = x2apic_msrs_write,
+};
+static const uam_device_ops deadline_ops = {
+    .brick = { .kind = UAM_KIND_DEVICE, .type = "x86,tsc-deadline-msr",
+               .flags = UAM_BRICK_STATELESS },
+    .impl_min = 8, .impl_max = 8, .read = deadline_read, .write = deadline_write,
+};
+
 static const uam_device_ops lapic_ops = {
     .brick = { .kind = UAM_KIND_DEVICE, .type = "x86,xapic", .seal = lapic_seal,
                .reset = lapic_reset,
@@ -568,6 +651,8 @@ uam_device *uam_lapic_create(uam_machine *m, const char *name, uint64_t bus_hz,
     uam_signal_init(&a->smi);
     uam_signal_init(&a->init);
     uam_timer_init(&a->timer, timer_fired, a);
+    uam_device_init(&a->x2apic_msrs, &x2apic_msrs_ops, uam_brick_name(&a->dev.brick));
+    uam_device_init(&a->deadline_msr, &deadline_ops, uam_brick_name(&a->dev.brick));
     return &a->dev;
 }
 
@@ -628,53 +713,8 @@ void uam_lapic_set_tsc(uam_device *d, uint64_t (*read)(void *ctx), void *ctx)
     a->tsc_deadline_ok = true;
 }
 
-bool uam_lapic_rdmsr(uam_device *d, uint32_t msr, uint64_t *val)
-{
-    lapic *a = from_dev(d);
-    if (msr == MSR_TSC_DEADLINE) {
-        *val = timer_mode(a) == TMODE_DEADLINE ? a->deadline : 0;
-        return true;
-    }
-    if (msr < 0x800 || msr > 0x8FF || !a->x2apic)
-        return false;
-    unsigned r = msr - 0x800;
-    if (r == R_ICR_LO) {
-        *val = (uint64_t)a->icr_hi << 32 | (a->icr_lo & ~(1u << 12));
-        return true;
-    }
-    *val = reg_read(a, r);
-    return true;
-}
-
-bool uam_lapic_wrmsr(uam_device *d, uint32_t msr, uint64_t val)
-{
-    lapic *a = from_dev(d);
-    if (msr == MSR_TSC_DEADLINE) {
-        if (timer_mode(a) == TMODE_DEADLINE) {
-            a->deadline = val;
-            arm_timer(a);
-        }
-        return true;
-    }
-    if (msr < 0x800 || msr > 0x8FF || !a->x2apic)
-        return false;
-    unsigned r = msr - 0x800;
-    switch (r) {
-    case R_ICR_LO:                     /* one 64-bit write: destination in 63:32 */
-        a->icr_hi = (uint32_t)(val >> 32);
-        a->icr_lo = (uint32_t)val & 0x000CDFFF;
-        send_ipi(a);
-        return true;
-    case R_SELF_IPI:
-        uam_lapic_deliver(&a->dev, (uint8_t)val, UAM_APIC_FIXED, false, (uint8_t)a->id, false);
-        return true;
-    case R_ID: case R_LDR: case R_DFR: case R_ICR_HI:   /* read-only or absent in x2APIC */
-        return true;
-    default:
-        reg_write(a, r, (uint32_t)val);
-        return true;
-    }
-}
+uam_device *uam_lapic_x2apic_msrs(uam_device *d)     { return &from_dev(d)->x2apic_msrs; }
+uam_device *uam_lapic_tsc_deadline_msr(uam_device *d) { return &from_dev(d)->deadline_msr; }
 
 /* ---- the APIC bus --------------------------------------------------------- */
 

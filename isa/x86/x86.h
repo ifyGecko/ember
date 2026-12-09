@@ -122,6 +122,9 @@ enum { X86_CODE16 = 0, X86_CODE32 = 1, X86_CODE64 = 2 };
 #define X86_PRIV_A20M       (1u << 9)
 #define X86_PRIV_SHADOW     (1u << 10)
 #define X86_PRIV_SMMCHK     (1u << 11)
+
+/* The hart's register spaces (uam_isa.reg_spaces): the MSRs, 8 bytes each. */
+enum { X86_REG_SPACE_MSR };
 /* X86_H_LOAD_SEG's segment argument: also open an interrupt shadow (MOV SS, POP SS). */
 #define X86_LOAD_SEG_SHADOW 0x100u
 

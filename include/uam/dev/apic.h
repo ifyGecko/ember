@@ -3,7 +3,9 @@
  *
  * Local APIC: one per processor, a 4 KiB register page (PC: 0xFEE00000,
  * relocatable through IA32_APIC_BASE) or, in x2APIC mode, the MSRs
- * 0x800-0x8FF (uam_lapic_rdmsr/wrmsr, which also serve IA32_TSC_DEADLINE).
+ * 0x800-0x8FF (uam_lapic_x2apic_msrs; IA32_TSC_DEADLINE is
+ * uam_lapic_tsc_deadline_msr), register views the board maps in its
+ * processor's "msr" space.
  * It owns the processor's INTR and NMI inputs:
  *   - its INTR line goes high while an accepted interrupt outranks the
  *     processor priority, or while LINT0 passes an 8259 request through
@@ -86,12 +88,22 @@ void        uam_lapic_set_enabled(uam_device *dev, bool enabled);
 /* IA32_APIC_BASE.EXTD: x2APIC mode (the board also stops decoding the
  * register page). The x2APIC ID is the APIC's ID, zero-extended. */
 void        uam_lapic_set_x2apic(uam_device *dev, bool on);
-/* x2APIC registers (MSR 0x800 + offset/16) and IA32_TSC_DEADLINE (0x6E0):
- * for the processor's platform RDMSR/WRMSR hooks. Return false for any
- * other MSR. The processor faults these MSRs itself when the mode or the
- * feature is off. */
-bool        uam_lapic_rdmsr(uam_device *dev, uint32_t msr, uint64_t *val);
-bool        uam_lapic_wrmsr(uam_device *dev, uint32_t msr, uint64_t val);
+/* The APIC's MSRs, as register views (stateless devices, not placed) a board
+ * maps in its processor's "msr" register space (uam_hart_reg_space(hart,
+ * "msr"), where MSR n is the 8 bytes at 8 * n):
+ *   uam_lapic_x2apic_msrs       the x2APIC registers, MSR 0x800 + offset/16:
+ *                               UAM_LAPIC_X2APIC_MSRS registers at
+ *                               8 * UAM_LAPIC_X2APIC_MSR. Outside x2APIC mode it
+ *                               declines (UAM_ERR_INVALID: the processor's
+ *                               MSR policy).
+ *   uam_lapic_tsc_deadline_msr  IA32_TSC_DEADLINE, one register at
+ *                               8 * UAM_LAPIC_TSC_DEADLINE_MSR.
+ * The processor faults these MSRs itself when the mode or the feature is off. */
+#define UAM_LAPIC_X2APIC_MSR       0x800u
+#define UAM_LAPIC_X2APIC_MSRS      0x100u
+#define UAM_LAPIC_TSC_DEADLINE_MSR 0x6E0u
+uam_device *uam_lapic_x2apic_msrs(uam_device *dev);
+uam_device *uam_lapic_tsc_deadline_msr(uam_device *dev);
 /* The processor's TSC, read by the TSC-deadline timer (default: virtual time). */
 void        uam_lapic_set_tsc(uam_device *dev, uint64_t (*read)(void *ctx), void *ctx);
 

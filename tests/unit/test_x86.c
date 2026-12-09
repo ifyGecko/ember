@@ -11,8 +11,11 @@
  * fault; #PF error codes and CR2; the stack switch from ring 3 and IST, the 16-byte
  * alignment of a 64-bit frame), SMM (entry state, the Intel 64 and AMD64 save-state maps
  * field by field, the SMI and NMI held in SMM, SMBASE relocation, auto-HALT restart,
- * SMIACT#), the MSRs' rules and policy, CPUID, the I/O-port aperture, A20M#, the debugger
- * view, the dump and a snapshot of the ISA state.
+ * SMIACT#), the MSRs' rules and policy, the "msr" register space (RDMSR and WRMSR reach a
+ * device mapped there, the hart as master; what nothing maps takes the policy; the space's
+ * refusals), the access state a device sees (system-management mode is UAM_ACC_SECURE,
+ * ring 3 UAM_ACC_USER), CPUID, the I/O-port aperture, A20M#, the debugger view, the dump
+ * and a snapshot of the ISA state.
  *
  * Each test runs on a bare machine: RAM over the first 4 MiB, at the reset vector and over
  * the I/O-port aperture (ports read back what was written); every vector's handler is a
@@ -114,34 +117,59 @@ static void run(uam_machine *m, uint64_t pc, uint64_t n)
 static uint32_t flags(uam_machine *m) { return x86_get_rflags(uam_machine_cpu(m, 0)); }
 static uint64_t sp(uam_machine *m) { return gpr(m, X86_RSP); }
 
-/* The board's side: the interrupt acknowledge, MSRs, SMIACT#. */
+/* The board's side: the interrupt acknowledge, MSRs (a device in the hart's "msr" space,
+ * over MSRs 0 to PLAT_MSRS - 1), SMIACT#. */
+#define PLAT_MSRS 0xC0DFu
 typedef struct plat {
+    uam_device msrs;
     int      vector;          /* what INTA answers */
     unsigned inta, smm_on, smm_off;
     uint64_t wr_val;
     uint64_t mtrrcap;         /* nonzero: the board answers MTRRCAP */
     uint32_t leaf7_ebx;       /* CPUID.7.0:EBX the board adds */
+    uam_hart *hart;
+    unsigned  msr_accesses;   /* the device served (or declined) */
+    bool      msr_by_hart;    /* each of them named the hart as master */
 } plat;
 static int p_inta(void *c) { ((plat *)c)->inta++; return ((plat *)c)->vector; }
 static void p_smm(void *c, bool on) { if (on) ((plat *)c)->smm_on++; else ((plat *)c)->smm_off++; }
-static bool p_rdmsr(void *c, uint32_t n, uint64_t *v)
+static uam_status p_rdmsr(uam_device *d, uint64_t off, unsigned size, uint64_t *v)
 {
-    if (n == MSR_MTRRCAP && ((plat *)c)->mtrrcap) { *v = ((plat *)c)->mtrrcap; return true; }
-    if (n != 0xC0DE) return false;
+    plat *c = UAM_CONTAINER_OF(d, plat, msrs);
+    uint64_t n = off / 8;
+    (void)size;
+    const uam_access *a = uam_device_access(d);
+    c->msr_accesses++;
+    c->msr_by_hart &= a && a->master == uam_hart_brick(c->hart);
+    if (n == MSR_MTRRCAP && c->mtrrcap) { *v = c->mtrrcap; return UAM_OK; }
+    if (n != 0xC0DE) return UAM_ERR_INVALID;   /* declined: the MSR policy's */
     *v = 0xFEED;
-    return true;
+    return UAM_OK;
 }
 static void p_cpuid(void *c, uint32_t leaf, uint32_t sub, uint32_t r[4])
 {
     if (leaf == 7 && sub == 0)
         r[1] |= ((plat *)c)->leaf7_ebx;
 }
-static bool p_wrmsr(void *c, uint32_t n, uint64_t v)
+static uam_status p_wrmsr(uam_device *d, uint64_t off, unsigned size, uint64_t v)
 {
-    if (n != 0xC0DE && n != MSR_APIC_BASE) return false;
-    ((plat *)c)->wr_val = v;
-    return true;
+    plat *c = UAM_CONTAINER_OF(d, plat, msrs);
+    uint64_t n = off / 8;
+    (void)size;
+    const uam_access *a = uam_device_access(d);
+    c->msr_accesses++;
+    c->msr_by_hart &= a && a->master == uam_hart_brick(c->hart);
+    if (n != 0xC0DE && n != MSR_APIC_BASE) return UAM_ERR_INVALID;
+    c->wr_val = v;
+    return UAM_OK;
 }
+static const uam_device_ops p_msr_ops = {
+    .brick = { .kind = UAM_KIND_DEVICE, .type = "test-msrs", .flags = UAM_BRICK_STATELESS },
+    .impl_min = 8, .impl_max = 8, .read = p_rdmsr, .write = p_wrmsr,
+};
+
+/* Called by machine() just before sealing (NULL: nothing): what a test maps. */
+static void (*pre_seal)(uam_machine *m);
 
 /* RAM at 0, at the reset vector and over the ports; real mode at CODE, the IVT pointing
  * at the spinning handlers, SP at STACK. */
@@ -159,10 +187,16 @@ static uam_machine *machine(plat *p, bool jit)
     if (p) {
         memset(p, 0, sizeof(*p));
         p->vector = -1;
-        uam_x86_set_platform(uam_machine_hart(m, 0), &(uam_x86_platform){ .ctx = p, .inta = p_inta, .rdmsr = p_rdmsr,
-                                                            .wrmsr = p_wrmsr, .smm_changed = p_smm,
-                                                            .cpuid = p_cpuid });
+        p->hart = uam_machine_hart(m, 0);
+        p->msr_by_hart = true;
+        uam_x86_set_platform(uam_machine_hart(m, 0), &(uam_x86_platform){ .ctx = p, .inta = p_inta,
+                                                            .smm_changed = p_smm, .cpuid = p_cpuid });
+        uam_device_init(&p->msrs, &p_msr_ops, "msrs");
+        CHECK(uam_space_map_device(uam_hart_reg_space(uam_machine_hart(m, 0), "msr"), &p->msrs, 0,
+                                   8 * PLAT_MSRS, NULL) == UAM_OK, "map the board's MSRs");
     }
+    if (pre_seal)
+        pre_seal(m);
     tm_seal_at(m, CODE);
     for (unsigned v = 0; v < 256; v++) {
         wr(m, handler(v), 2, 0xFEEB);            /* jmp $ */
@@ -1731,6 +1765,138 @@ static void test_ports_a20(bool jit)
     tm_free(m);
 }
 
+/* ---- the "msr" register space ------------------------------------------------------- */
+
+/* RDMSR and WRMSR reach the board's device in the hart's "msr" space; an MSR nothing maps
+ * takes the policy (store, then #GP); the space is refused after sealing and under
+ * another name, and holds no memory. */
+static void test_msr_space(bool jit)
+{
+    plat p;
+    uam_machine *m = machine(&p, jit);
+    uam_hart *h = uam_machine_hart(m, 0);
+    uam_space *msr = uam_hart_reg_space(h, "msr");
+    CHECK(msr && !strcmp(uam_brick_name(&msr->brick), "hart0.msr"), "the msr space is hart0.msr");
+    CHECK(uam_hart_reg_space(h, "spr") == NULL, "x86 has no spr space");
+    CHECK(uam_space_map_ram(msr, "ram", 0, 0x1000) == UAM_ERR_INVALID, "no RAM in a register space");
+    PUT(m, CODE, 0x0F, 0x32,                 /* rdmsr */
+                 0x0F, 0x30, SPIN);          /* wrmsr (EAX, EDX as read) */
+    setgpr(m, X86_RCX, 0xC0DE);
+    run(m, CODE, 10);
+    EQ64(gpr(m, X86_RAX), 0xFEED, "RDMSR: the device's value in EAX");
+    EQ64(gpr(m, X86_RDX), 0, "and EDX");
+    EQ64(p.wr_val, 0xFEED, "WRMSR: the device took EDX:EAX");
+    CHECK(p.msr_accesses == 2 && p.msr_by_hart, "two accesses, each by hart0 (%u)", p.msr_accesses);
+
+    /* past the device: nothing mapped, the store policy, then #GP */
+    PUT(m, CODE, 0x0F, 0x30,                 /* wrmsr */
+                 0x31, 0xC0,                 /* xor eax, eax */
+                 0x0F, 0x32, SPIN);          /* rdmsr */
+    setgpr(m, X86_RCX, 0x10000);
+    setgpr(m, X86_RAX, 0x55);
+    setgpr(m, X86_RDX, 0);
+    run(m, CODE, 10);
+    EQ64(gpr(m, X86_RAX), 0x55, "an unmapped MSR is stored and read back");
+    EQ64(p.msr_accesses, 2, "the device was not asked");
+    uam_x86_set_msr_policy(h, UAM_X86_MSR_GP, false);
+    PUT(m, CODE, 0x0F, 0x32, SPIN);
+    setgpr(m, X86_RCX, 0x10001);
+    run(m, CODE, 10);
+    EQ64(uam_machine_cpu(m, 0)->pc, handler(13), "the #GP policy: an unmapped MSR faults");
+    tm_free(m);
+
+    m = machine(NULL, jit);
+    CHECK(uam_hart_reg_space(uam_machine_hart(m, 0), "msr") == NULL, "after sealing a new space is refused");
+    PUT(m, CODE, 0x0F, 0x30, 0x0F, 0x32, SPIN);
+    setgpr(m, X86_RCX, 0xC0DE);
+    setgpr(m, X86_RAX, 9);
+    run(m, CODE, 10);
+    EQ64(gpr(m, X86_RAX), 9, "no msr space: the policy alone");
+    tm_free(m);
+}
+
+/* ---- the access state a device sees ------------------------------------------------- */
+
+typedef struct seen_dev {
+    uam_device dev;
+    unsigned   n;
+    unsigned   attrs;     /* the last access's */
+    bool       by_hart;
+} seen_dev;
+
+static seen_dev the_seen;
+
+static uam_status seen_read(uam_device *d, uint64_t off, unsigned size, uint64_t *val)
+{
+    (void)off; (void)size;
+    const uam_access *a = uam_device_access(d);
+    the_seen.n++;
+    the_seen.attrs = a ? a->attrs : 0;
+    the_seen.by_hart = a && a->master && uam_brick_kind(a->master) == UAM_KIND_HART;
+    *val = 0x5E;
+    return UAM_OK;
+}
+
+static const uam_device_ops seen_ops = {
+    .brick = { .kind = UAM_KIND_DEVICE, .type = "test-seen", .flags = UAM_BRICK_STATELESS },
+    .impl_min = 1, .impl_max = 1, .read = seen_read,
+};
+
+#define SEEN_PORT 0x90
+
+static void map_seen(uam_machine *m)
+{
+    uam_device_init(&the_seen.dev, &seen_ops, "seen");
+    CHECK(uam_space_map_device(uam_machine_space(m), &the_seen.dev, uam_x86_pio(SEEN_PORT), 1,
+                               &(uam_map_attrs){ .prio = 1 }) == UAM_OK, "map the device over port 90h");
+}
+
+/* IN from a device outside SMM and in SMM: UAM_ACC_SECURE only in SMM; then from ring 0
+ * and from ring 3: UAM_ACC_USER only in ring 3. */
+static void test_access_state(bool jit)
+{
+    plat p;
+    the_seen = (seen_dev){ 0 };
+    pre_seal = map_seen;
+    uam_machine *m = machine(&p, jit);
+    pre_seal = NULL;
+    PUT(m, CODE, 0xE4, SEEN_PORT, SPIN);                  /* in al, 90h */
+    PUT(m, SMBASE + 0x8000, 0xE4, SEEN_PORT, SPIN);
+    run(m, CODE, 10);
+    CHECK(the_seen.n == 1 && the_seen.by_hart && !(the_seen.attrs & (UAM_ACC_SECURE | UAM_ACC_USER)),
+          "outside SMM: the hart, neither secure nor user (n %u attrs %#x)", the_seen.n, the_seen.attrs);
+    EQ64(gpr(m, X86_RAX) & 0xFF, 0x5E, "IN read the device");
+    line(m, UAM_X86_IRQ_SMI, 1);
+    CHECK(wake(m) && take(m), "SMI taken");
+    uam_exec_run(uam_machine_exec(m, 0), 10);
+    CHECK(the_seen.n == 2 && the_seen.by_hart && (the_seen.attrs & UAM_ACC_SECURE)
+          && !(the_seen.attrs & UAM_ACC_USER), "in SMM: UAM_ACC_SECURE (n %u attrs %#x)", the_seen.n,
+          the_seen.attrs);
+    tm_free(m);
+
+    /* 64-bit mode with IOPL 3: the same IN from ring 0, then from ring 3 */
+    the_seen = (seen_dev){ 0 };
+    pre_seal = map_seen;
+    m = machine(NULL, jit);
+    pre_seal = NULL;
+    long64(m);
+    PUT(m, CODE, 0xE4, SEEN_PORT, SPIN);                  /* in al, 90h (IOPL 3) */
+    x86_set_rflags(uam_machine_cpu(m, 0), x86_get_rflags(uam_machine_cpu(m, 0)) | 3u << 12);
+    load(m, X86_SEG_CS, CS64);
+    load(m, X86_SEG_SS, DS32);
+    run(m, CODE, 10);
+    CHECK(the_seen.n == 1 && !(the_seen.attrs & UAM_ACC_USER), "ring 0: not user (attrs %#x)",
+          the_seen.attrs);
+    load(m, X86_SEG_CS, UCS64);
+    load(m, X86_SEG_SS, UDS);
+    setgpr(m, X86_RSP, USTACK);
+    run(m, CODE, 10);
+    CHECK(the_seen.n == 2 && the_seen.by_hart && (the_seen.attrs & UAM_ACC_USER)
+          && !(the_seen.attrs & UAM_ACC_SECURE), "ring 3: UAM_ACC_USER (n %u attrs %#x)", the_seen.n,
+          the_seen.attrs);
+    tm_free(m);
+}
+
 /* ---- the debugger view, the dump, snapshots ----------------------------------------- */
 
 static void test_gdb(void)
@@ -1889,6 +2055,8 @@ int main(void)
         test_smm_view(jit);
         test_rsm_checks(jit);
         test_ports_a20(jit);
+        test_msr_space(jit);
+        test_access_state(jit);
     }
     printf("test_x86: %d/%d checks passed\n", n_checks - n_failed, n_checks);
     return n_failed ? 1 : 0;

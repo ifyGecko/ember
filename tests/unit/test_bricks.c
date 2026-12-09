@@ -323,7 +323,10 @@ static void test_stock_board(void)
         devices += uam_brick_device(b) != NULL;
         CHECK(uam_machine_find(m, uam_brick_name(b)) == b, "%s found", uam_brick_name(b));
     }
-    CHECK(n == devices + 3 && devices > 10, "x86_64-ref: %u bricks, %u devices", n, devices);
+    /* hart0, its space "bus", the clock, hart0's MSRs ("hart0.msr") and the devices */
+    CHECK(n == devices + 4 && devices > 10, "x86_64-ref: %u bricks, %u devices", n, devices);
+    CHECK(uam_brick_kind(uam_machine_find(m, "hart0.msr")) == UAM_KIND_SPACE,
+          "x86_64-ref's processor has its msr space");
     CHECK(uam_brick_device(uam_machine_find(m, "com1")) != NULL, "x86_64-ref has com1");
     tm_free(m);
 }

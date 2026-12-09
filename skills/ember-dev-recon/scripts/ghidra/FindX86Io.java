@@ -21,7 +21,7 @@
 // RDI/RSI, System V). Rows found that way name the accessor ("via ...").
 //
 // Ports become ember devices or --mmio-rules at UAM_X86_PIO_BASE + port; MSRs become
-// platform rdmsr/wrmsr hooks in the board; CPUID checks become the board's
+// devices the board maps in each processor's "msr" register space; CPUID checks become the board's
 // uam_x86_set_cpuid identity. Sites that still did not resolve are counted: read those
 // functions (the port often comes from a PCI BAR the firmware programmed - PMBASE, SMBus,
 // GPIO - or from a table).

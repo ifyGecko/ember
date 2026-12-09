@@ -17,7 +17,7 @@ firmware*). Fact sheet shape: `recon-report-schema.md`, *PC firmware*.
 | chipset PCI functions (b:d.f, vendor/device IDs compared, config registers written) | one chipset device per function in `emulation/` (ember-dev-build's `references/examples/pc/`: `q35_mch`, `ich9_lpc`, `i801_smbus`, `pch_spi`, `superio`) |
 | fixed MMIO windows (MCHBAR, DMIBAR, RCBA, SPIBAR, PMC, TPM, ...) | `board_windows[]` catch-alls, then devices; windows set by a BAR belong to the device that owns the BAR |
 | I/O ports | template devices, a chipset device, or a probe `--mmio-rule 0x10000000000+port=...` (`UAM_X86_PIO_BASE` + port); the "io" catch-all logs the rest and reads 0 |
-| MSRs | `board_rdmsr` / `board_wrmsr` (platform MSRs only; see 7.4) |
+| MSRs | a device mapped in each processor's `msr` register space, next to the APIC's in `map_msrs` (platform MSRs only; see 7.4) |
 | memory size, TOLUD, SPD, CMOS | `BOARD_LOW_RAM_MAX`, SPD contents of the SMBus model, `--image cmos=` |
 | SMRAM, SMI sources | host bridge (SMRAM windows + the SMM view), LPC/PM device; `-o apm-smi=1` meanwhile |
 | console, POST codes | COM1 0x3F8, `-o debugcon=0x402`, port 0x80: the first milestones |
@@ -196,8 +196,8 @@ answers.
   the AMD64 SMM save-state map AMD's HWCR 0xC0010015 (SMMLOCK), SMM_BASE 0xC0010111,
   SMM_ADDR/SMM_MASK 0xC0010112/0xC0010113 (TSeg, ASeg); when the board offers them, Intel's
   SMM_MCA_CAP 0x17D, SMM_FEATURE_CONTROL 0x4E0, SMM_DELAYED/SMM_BLOCKED 0x4E2/0x4E3 (in SMM). x2APIC 0x800-0x8FF and TSC_DEADLINE 0x6E0 go to the local APIC.
-- **everything else** (platform info, power and thermal, uncore, vendor MSRs) goes to the
-  board's `board_rdmsr`/`board_wrmsr`, then to the MSR policy: writes remembered and read
+- **everything else** (platform info, power and thermal, uncore, vendor MSRs) goes to what
+  the board maps in the processor's `msr` register space (`map_msrs`), then to the MSR policy: writes remembered and read
   back, unknown reads 0 (`-o msr=gp`: #GP). Mark each such MSR with what the code does with
   the value it reads (compares, masks, polls): those need an answer from the board.
 

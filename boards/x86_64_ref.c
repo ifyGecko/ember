@@ -100,7 +100,13 @@ typedef struct isa_irq { uam_device *pic, *ioapic; } isa_irq;
 #define MAX_CPUS 64
 
 typedef struct ref_board ref_board;
-typedef struct ref_cpu { ref_board *b; unsigned i; } ref_cpu;   /* platform hook context */
+/* A processor's side of the board: the platform hooks' context, and the register view
+ * its IA32_APIC_BASE writes reach (mapped in its "msr" space). */
+typedef struct ref_cpu {
+    uam_device apic_base;
+    ref_board *b;
+    unsigned   i;
+} ref_cpu;
 
 struct ref_board {
     uam_machine *m;
@@ -123,30 +129,57 @@ static int ref_inta(void *ctx)
     return uam_lapic_inta(c->b->lapic[c->i]);
 }
 
-static bool ref_wrmsr(void *ctx, uint32_t msr, uint64_t val)
+/* IA32_APIC_BASE, as the processor took it: move the register page, enable this APIC. */
+static uam_status apic_base_write(uam_device *d, uint64_t off, unsigned size, uint64_t val)
 {
-    ref_cpu *c = ctx;
+    (void)off; (void)size;
+    ref_cpu *c = UAM_CONTAINER_OF(d, ref_cpu, apic_base);
     ref_board *b = c->b;
     uam_device *lapic = b->lapic[c->i];
-    if (msr == 0x1B) {   /* IA32_APIC_BASE: move the register page, enable this APIC */
-        bool en = (val >> 11) & 1, x2 = (val >> 10) & 1;
-        uam_space *space = uam_machine_space(b->m);
-        if (!b->lapic_region)
-            b->lapic_region = uam_space_region(space, "lapic");
-        uam_space_region_move(space, b->lapic_region, val & 0xFFFFFFFFFF000ull);
-        if (b->ncpu == 1)
-            uam_space_region_enable(space, b->lapic_region, en && !x2);
-        uam_lapic_set_enabled(lapic, en);
-        uam_lapic_set_x2apic(lapic, x2);
-        return false;
-    }
-    return uam_lapic_wrmsr(lapic, msr, val);   /* x2APIC, IA32_TSC_DEADLINE */
+    bool en = (val >> 11) & 1, x2 = (val >> 10) & 1;
+    uam_space *space = uam_machine_space(b->m);
+    if (!b->lapic_region)
+        b->lapic_region = uam_space_region(space, "lapic");
+    uam_space_region_move(space, b->lapic_region, val & 0xFFFFFFFFFF000ull);
+    if (b->ncpu == 1)
+        uam_space_region_enable(space, b->lapic_region, en && !x2);
+    uam_lapic_set_enabled(lapic, en);
+    uam_lapic_set_x2apic(lapic, x2);
+    return UAM_OK;
 }
 
-static bool ref_rdmsr(void *ctx, uint32_t msr, uint64_t *val)
+static uam_status apic_base_read(uam_device *d, uint64_t off, unsigned size, uint64_t *val)
 {
-    ref_cpu *c = ctx;
-    return uam_lapic_rdmsr(c->b->lapic[c->i], msr, val);
+    (void)d; (void)off; (void)size; (void)val;
+    return UAM_ERR_INVALID;   /* the processor answers reads itself */
+}
+
+static const uam_device_ops apic_base_ops = {
+    .brick = { .kind = UAM_KIND_DEVICE, .type = "x86_64-ref,apic-base",
+               .flags = UAM_BRICK_STATELESS },
+    .impl_min = 8, .impl_max = 8, .read = apic_base_read, .write = apic_base_write,
+};
+
+/* Processor i's MSRs: its APIC's x2APIC registers and IA32_TSC_DEADLINE, and what a
+ * write of IA32_APIC_BASE does to the platform. */
+static uam_status map_msrs(ref_board *b, unsigned i)
+{
+    uam_space *msr = uam_hart_reg_space(uam_machine_hart(b->m, i), "msr");
+    ref_cpu *c = &b->pcpu[i];
+    if (!msr)
+        return UAM_ERR_INVALID;
+    uam_device_init(&c->apic_base, &apic_base_ops, b->lapic_name[i]);
+    uam_status st = uam_space_map_device(msr, uam_lapic_x2apic_msrs(b->lapic[i]),
+                                         8 * UAM_LAPIC_X2APIC_MSR, 8 * UAM_LAPIC_X2APIC_MSRS,
+                                         &(uam_map_attrs){ .name = "x2apic" });
+    if (st == UAM_OK)
+        st = uam_space_map_device(msr, uam_lapic_tsc_deadline_msr(b->lapic[i]),
+                                  8 * UAM_LAPIC_TSC_DEADLINE_MSR, 8,
+                                  &(uam_map_attrs){ .name = "tsc-deadline" });
+    if (st == UAM_OK)
+        st = uam_space_map_device(msr, &c->apic_base, 8 * 0x1B, 8,
+                                  &(uam_map_attrs){ .name = "apic-base" });
+    return st;
 }
 
 static int pic_inta(void *ctx) { return uam_i8259_inta(ctx); }
@@ -334,7 +367,7 @@ static uam_status x86_ref_build(uam_world *w, const uam_board_config *cfg)
         if ((st = made(l)) != UAM_OK || (st = uam_apic_bus_add(abus, l)) != UAM_OK)
             return st;
         b->lapic[i] = l;
-        b->pcpu[i] = (ref_cpu){ b, i };
+        b->pcpu[i] = (ref_cpu){ .b = b, .i = i };
         uam_lapic_set_eoi_hook(l, uam_ioapic_eoi, ioapic);
         uam_lapic_set_startup(l, uam_x86_sipi, hart);
         uam_lapic_set_tsc(l, uam_x86_read_tsc, hart);
@@ -466,9 +499,10 @@ static uam_status x86_ref_build(uam_world *w, const uam_board_config *cfg)
     for (unsigned i = 0; i < b->ncpu; i++) {
         uam_hart *hart = uam_machine_hart(m, i);
         pkg[i] = hart;
-        uam_x86_platform plat = { .ctx = &b->pcpu[i], .inta = ref_inta, .rdmsr = ref_rdmsr,
-                                  .wrmsr = ref_wrmsr };
+        uam_x86_platform plat = { .ctx = &b->pcpu[i], .inta = ref_inta };
         uam_x86_set_platform(hart, &plat);
+        if ((st = map_msrs(b, i)) != UAM_OK)
+            return st;
         uam_x86_cpuid_info id;
         uam_x86_get_cpuid(hart, &id);
         id.features |= UAM_X86_FEAT_X2APIC | UAM_X86_FEAT_TSC_DEADLINE |

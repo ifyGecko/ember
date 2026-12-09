@@ -100,6 +100,18 @@ enum uam_x86_irq_line {
  * optional (NULL: the default noted). A board sets them once after creating
  * the hart, typically pointing them at its interrupt controller and chipset
  * models. They run synchronously on the hart's thread.
+ *
+ * MSRs are not among them: RDMSR/WRMSR of an MSR the core does not implement
+ * itself (x2APIC, chipset and vendor MSRs) go to the hart's "msr" register
+ * space (uam_hart_reg_space(hart, "msr"), uam/hart.h), where MSR n is the 8
+ * bytes at 8 * n, read and written by a device the board maps there (the
+ * local APIC's register views, uam/dev/apic.h), the hart as master. What
+ * nothing maps there, or a device declines (UAM_ERR_INVALID), falls to the
+ * module's MSR policy (uam_x86_set_msr_policy); a device's other errors are
+ * a missing MSR (#GP). Two MSRs the core does implement reach the space too:
+ * a read of IA32_MTRRCAP asks it first (the board may describe its own MTRRs),
+ * and a write of IA32_APIC_BASE is written there after the core took it, with
+ * the value the register now holds (the board moves and enables its APIC).
  */
 typedef struct uam_x86_platform {
     void *ctx;
@@ -107,11 +119,6 @@ typedef struct uam_x86_platform {
      * pending interrupt, marked in service by the controller. Return -1 if
      * nothing is pending any more (a spurious INTR). Default: -1. */
     int  (*inta)(void *ctx);
-    /* RDMSR/WRMSR the core does not implement itself (x2APIC, chipset and
-     * vendor MSRs). Return true if handled. Unhandled MSRs fall back to the
-     * module's MSR policy (uam_x86_set_msr_policy). */
-    bool (*rdmsr)(void *ctx, uint32_t msr, uint64_t *val);
-    bool (*wrmsr)(void *ctx, uint32_t msr, uint64_t val);
     /* The hart entered (true) or left (false) SMM - SMIACT#; also called when
      * a processor is switched in (several processors). SMRAM decode no longer
      * needs it - map SMRAM in the SMM view (UAM_X86_SMM_VIEW) - but a chipset
