@@ -33,7 +33,7 @@
  * interrupt, which loads MAS0-MAS2, MAS3, MAS6, MAS7 with the defaults in MAS4 as
  * the architected MMU does; a permission failure is a storage interrupt. tlbwe,
  * tlbre and tlbsx move entries through the MAS registers (or a board's own
- * interface, uam_ppc_set_tlb_ops), tlbivax invalidates on every hart of the bus,
+ * interface, the port "tlb"), tlbivax invalidates on every hart of the bus,
  * MMUCSR0 flash-invalidates. Entries with IPROT survive both. Not modelled: the E
  * (little-endian page) attribute, debug address compares (IAC/DAC: plain SPRs).
  */
@@ -42,6 +42,8 @@
 #include "uam/bus.h"
 
 #include "ppc.h"
+
+const uam_port_type uam_ppc_port_tlb = { .name = "ppc-tlb" };
 
 /* TCR and TSR fields. */
 #define TCR_WP_SHIFT   30
@@ -172,8 +174,8 @@ static void watchdog_reset(uam_cpu *cpu)
     unsigned wrc = (s->bk.tcr >> TCR_WRC_SHIFT) & 3;
     s->bk.tsr = (s->bk.tsr & ~(3u << TSR_WRS_SHIFT)) | (wrc << TSR_WRS_SHIFT);
     s->wrs_latched = (uint8_t)wrc;
-    if (s->reset_sink)
-        s->reset_sink(s->reset_ctx, uam_cpu_hart(cpu), wrc);
+    if (wrc && uam_port_joined(&s->wdt_reset[wrc - 1].ref))
+        uam_port_call_notify(&s->wdt_reset[wrc - 1], wrc);
 }
 
 /* Bring TSR and the decrementer up to the present. */
@@ -496,13 +498,14 @@ static void mas_miss(ppc_state *s, uint32_t ea, bool fetch)
 static uam_status board_tlb(uam_cpu *cpu, int op, uint32_t insn, uint32_t ea)
 {
     ppc_state *s = ppc_st(cpu);
-    const uam_ppc_tlb_ops *o = s->tlb_ops;
-    if (!o)
+    if (!uam_port_joined(&s->tlb_port.ref))
         return UAM_ERR_INVALID;
+    const uam_ppc_tlb_ops *o = uam_ppc_tlb_ops_of(&s->tlb_port);
+    void *ctx = s->tlb_port.ref.ctx;
     uam_status st = UAM_ERR_INVALID;
-    if (op == 0 && o->tlbwe) st = o->tlbwe(s->tlb_ctx, uam_cpu_hart(cpu), insn);
-    if (op == 1 && o->tlbre) st = o->tlbre(s->tlb_ctx, uam_cpu_hart(cpu), insn);
-    if (op == 2 && o->tlbsx) st = o->tlbsx(s->tlb_ctx, uam_cpu_hart(cpu), insn, ea);
+    if (op == 0 && o->tlbwe) st = o->tlbwe(ctx, uam_cpu_hart(cpu), insn);
+    if (op == 1 && o->tlbre) st = o->tlbre(ctx, uam_cpu_hart(cpu), insn);
+    if (op == 2 && o->tlbsx) st = o->tlbsx(ctx, uam_cpu_hart(cpu), insn, ea);
     if (st == UAM_OK)
         tlb_changed(cpu);
     return st;
@@ -1073,26 +1076,6 @@ void ppc_booke_reset(uam_cpu *cpu)
     s->s.dec_ticks = 0;
     if (cpu->clock)
         s->bk.fit_tb = s->bk.wdt_tb = ppc_tb_now(cpu);
-}
-
-uam_status uam_ppc_set_tlb_ops(uam_hart *hart, const uam_ppc_tlb_ops *ops, void *ctx)
-{
-    uam_cpu *cpu = uam_hart_cpu(hart);
-    if (!cpu || !uam_ppc_is(cpu->isa) || !cpu->isa_state)
-        return UAM_ERR_INVALID;
-    ppc_st(cpu)->tlb_ops = ops;
-    ppc_st(cpu)->tlb_ctx = ctx;
-    return UAM_OK;
-}
-
-uam_status uam_ppc_set_reset_sink(uam_hart *hart, uam_ppc_reset_sink fn, void *ctx)
-{
-    uam_cpu *cpu = uam_hart_cpu(hart);
-    if (!cpu || !uam_ppc_is(cpu->isa) || !cpu->isa_state)
-        return UAM_ERR_INVALID;
-    ppc_st(cpu)->reset_sink = fn;
-    ppc_st(cpu)->reset_ctx = ctx;
-    return UAM_OK;
 }
 
 static bool tlb_slot(uam_cpu *cpu, unsigned a, unsigned k)

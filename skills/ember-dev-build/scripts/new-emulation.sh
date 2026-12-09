@@ -179,29 +179,28 @@ case "$ISA" in
 '
         if [[ $MODEL == booke ]]; then
             RESET_VEC="${RESET_VEC:-0xfffffffc}"
-            HELPERS+='/* The Book E watchdog'"'"'s reset (TCR[WRC]): 1 resets the processors, 2 and 3 the machine. */
-static void watchdog_reset(void *ctx, uam_hart *hart, unsigned kind)
-{
-    (void)hart;
-    uam_machine_reset_sink(ctx, kind == 1 ? UAM_RESET_CPU : UAM_RESET_SYSTEM, 1);
-}
-
-'
             CPU_MODEL="    /* CPU identity the firmware checks (RECON: PVR compares, the TLB geometry it
      * programs): a board-local copy of ember's Book E reference identity (uam_ppc_booke_ref:
      * FPU, isel, TLB0 512 x 4-way, TLB1 16 entries, MAS interface v1, the boot page
      * 0xFFFFF000 mapped at reset around the reset vector 0xFFFFFFFC). Implementation SPRs
      * (HID0, L1CSR0, ...): a device mapped in each processor's \"spr\" register space
      * (uam_hart_reg_space, SPR n at 4 * n); device control registers: one in its \"dcr\"
-     * space (DCR n at 4 * n); a TLB interface other than MAS: uam_ppc_set_tlb_ops. Each
-     * processor reads its number in PIR. The decrementer, the
-     * fixed-interval timer and the watchdog are inside the processor. */
+     * space (DCR n at 4 * n); a TLB interface other than MAS: a board brick offering the
+     * processor's port \"tlb\" (uam_ppc_offer_tlb). Each processor reads its number in PIR.
+     * The decrementer, the fixed-interval timer and the watchdog are inside the processor;
+     * the watchdog's reset (TCR[WRC]) goes to the port of its kind: \"reset-core\" resets
+     * the processors, \"reset-chip\" and \"reset-system\" the machine. */
     uam_ppc_config cpu_model = uam_ppc_booke_ref;
     cpu_model.name = \"@BOARD@-cpu\";
-    for (unsigned i = 0; i < ncpu; i++)
+    uam_brick *resets = uam_machine_resets(m);
+    for (unsigned i = 0; i < ncpu; i++) {
+        uam_brick *hb = uam_hart_brick(uam_machine_hart(m, i));
         if ((st = uam_ppc_configure(uam_machine_hart(m, i), &cpu_model)) != UAM_OK
-            || (st = uam_ppc_set_reset_sink(uam_machine_hart(m, i), watchdog_reset, m)) != UAM_OK)
+            || (st = uam_port_join(uam_port_of(hb, \"reset-core\"), uam_port_of(resets, \"cpu\"))) != UAM_OK
+            || (st = uam_port_join(uam_port_of(hb, \"reset-chip\"), uam_port_of(resets, \"system\"))) != UAM_OK
+            || (st = uam_port_join(uam_port_of(hb, \"reset-system\"), uam_port_of(resets, \"system\"))) != UAM_OK)
             return st;
+    }
 "
         else
             RESET_VEC="${RESET_VEC:-0xfff00100}"

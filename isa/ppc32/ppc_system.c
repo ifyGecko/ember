@@ -799,6 +799,11 @@ static uam_status ppc_init(uam_cpu *cpu)
     uam_line_in(b, "sreset", uam_cpu_irq_sink, uam_cpu_hart(cpu), UAM_PPC_IRQ_SRESET);
     uam_line_in(b, "mcp", uam_cpu_irq_sink, uam_cpu_hart(cpu), UAM_PPC_IRQ_MCP);
     uam_line_in(b, "cint", uam_cpu_irq_sink, uam_cpu_hart(cpu), UAM_PPC_IRQ_CINT);
+    /* Its ports (Book E): another TLB interface, and the watchdog's three resets. */
+    uam_ppc_need_tlb(b, "tlb", &s->tlb_port, 0);
+    uam_port_need_notify(b, "reset-core", &s->wdt_reset[0], 0);
+    uam_port_need_notify(b, "reset-chip", &s->wdt_reset[1], 0);
+    uam_port_need_notify(b, "reset-system", &s->wdt_reset[2], 0);
     return UAM_OK;
 }
 

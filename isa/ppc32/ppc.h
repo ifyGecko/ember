@@ -236,10 +236,8 @@ typedef struct ppc_state {
     uam_timer              fit_timer, wdt_timer;
     bool                   cint_level;
     uint8_t                wrs_latched;   /* TSR[WRS]: the last watchdog reset survives it */
-    const uam_ppc_tlb_ops *tlb_ops;
-    void                  *tlb_ctx;
-    uam_ppc_reset_sink     reset_sink;
-    void                  *reset_ctx;
+    uam_ppc_tlb_ref        tlb_port;     /* ports "tlb" and the watchdog's resets */
+    uam_port_notify_ref    wdt_reset[3]; /* WRC 1, 2, 3 (uam/isa/ppc.h) */
     uam_cpu               *cpu;
 } ppc_state;
 

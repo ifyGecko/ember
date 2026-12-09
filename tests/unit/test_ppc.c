@@ -510,21 +510,36 @@ static uam_machine *booke_machine(const uam_ppc_config *cfg, uint32_t msr)
     return m;
 }
 
-typedef struct resets { unsigned n, kind; uam_machine *m; } resets;
+typedef struct resets { unsigned n, kind, port; } resets;
+static resets r;
 
-static void on_reset(void *ctx, uam_hart *hart, unsigned kind)
+/* The watchdog's three resets, each to an offer of the test's that records it. */
+static void on_reset(void *ctx, uint64_t kind)
 {
-    (void)hart;
-    resets *r = ctx;
-    r->n++;
-    r->kind = kind;
+    r.n++;
+    r.kind = (unsigned)kind;
+    r.port = (unsigned)(uintptr_t)ctx;
+}
+
+static const uam_port_notify_ops on_reset_ops = { .notify = on_reset };
+
+static void join_resets(uam_machine *m)
+{
+    static const char *const names[3] = { "reset-core", "reset-chip", "reset-system" };
+    uam_brick *board = tm_receiver(m, "board", NULL, NULL, 0);
+    for (unsigned k = 0; k < 3; k++) {
+        uam_port_offer_notify(board, names[k], &on_reset_ops, (void *)(uintptr_t)(k + 1));
+        CHECK(uam_port_join(uam_port_of(uam_hart_brick(uam_machine_hart(m, 0)), names[k]),
+                            uam_port_of(board, names[k])) == UAM_OK, "join %s", names[k]);
+    }
 }
 
 static void test_booke_timers(void)
 {
-    resets r = { 0 };
+    r = (resets){ 0 };
+    pre_seal = join_resets;
     uam_machine *m = booke_machine(NULL, MSR_ME);
-    CHECK(uam_ppc_set_reset_sink(uam_machine_hart(m, 0), on_reset, &r) == UAM_OK, "reset sink");
+    pre_seal = NULL;
     sysw(m, TCR, 2u << 28);                 /* WRC = 2, WP = 0: time-base bit 16 */
     EQ64(uam_sched_count(uam_machine_sched(m)), 1, "a reset can happen: the watchdog is timed");
     run(m, 1u << 16);
@@ -535,6 +550,7 @@ static void test_booke_timers(void)
     run(m, (1u << 17) + 100);
     EQ64(r.n, 1, "third: the reset");
     EQ64(r.kind, 2, "of the kind WRC says");
+    EQ64(r.port, 2, "through the port of that kind (reset-chip)");
     EQ64((sysr(m, TSR) >> 28) & 3, 2, "TSR[WRS]");
     sysw(m, TCR, 0);
     EQ64((sysr(m, TCR) >> 28) & 3, 2, "WRC stays set until reset");
@@ -649,6 +665,15 @@ static uam_status my_tlbwe(void *ctx, uam_hart *hart, uint32_t insn)
 
 static const uam_ppc_tlb_ops tlb_ops = { .tlbwe = my_tlbwe };
 
+/* Before sealing: the DCR devices, and the board's TLB interface on the hart's "tlb". */
+static void map_dcrs_and_tlb(uam_machine *m)
+{
+    map_dcrs(m);
+    uam_brick *board = tm_receiver(m, "tlbif", NULL, NULL, 0);
+    uam_ppc_offer_tlb(board, "tlb", &tlb_ops, NULL);
+    CHECK(uam_port_join_named(m, "hart0:tlb", "tlbif:tlb") == UAM_OK, "join tlb");
+}
+
 static void test_booke_board(void)
 {
     the_dcrs = (dcrs){ 0 };
@@ -675,8 +700,9 @@ static void test_booke_board(void)
     EQ64(uam_machine_cpu(m, 0)->pc, 0x700, "an unmapped DCR: program interrupt");
     tm_free(m);
 
+    pre_seal = map_dcrs_and_tlb;
     m = booke_machine(NULL, MSR_ME);
-    CHECK(uam_ppc_set_tlb_ops(uam_machine_hart(m, 0), &tlb_ops, NULL) == UAM_OK, "tlb ops");
+    pre_seal = NULL;
     put32(m, 0x3000, 0xCAFEF00Du);
     uam_cpu_reg_write(uam_machine_cpu(m, 0), 5 * 4, 32, 0x40000000u);   /* EPN */
     uam_cpu_reg_write(uam_machine_cpu(m, 0), 6 * 4, 32, 7);             /* index */

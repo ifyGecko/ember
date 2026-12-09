@@ -626,8 +626,9 @@ devices.
   models the implementation registers with a device in each hart's `spr` register space (an
   SPR nobody claims is plain storage); on Book E also the DCR bus (the `dcr` space), a TLB
   interface other than
-  MAS (`uam_ppc_set_tlb_ops` over `uam_ppc_tlb_read/write/find`, for a 440-style tlbwe), and
-  what the watchdog's reset does (`uam_ppc_set_reset_sink`). The external interrupt pin has
+  MAS (the hart's port `tlb`, of the type `ppc-tlb`, over `uam_ppc_tlb_read/write/find`, for a
+  440-style tlbwe), and what the watchdog's reset does (its ports `reset-core`, `reset-chip`,
+  `reset-system`, by WRC). The external interrupt pin has
   eight wired-OR inputs; an interrupt controller (OpenPIC, a SoC's own) is the board's.
   `cpu->priv` carries MSR[PR], MSR[FP] and the trace (Book E: debug event) enables, so
   privileged and FP-unavailable checks are made when a block is lifted, and MSR[IR] and

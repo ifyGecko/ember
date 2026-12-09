@@ -54,13 +54,6 @@
 #define PPC_IPI_IRQ    "int1"
 #define PPC_MAX_CPUS   8u
 
-/* The watchdog's reset: WRC 1 resets the processors, 2 and 3 the whole machine. */
-static void watchdog_reset(void *ctx, uam_hart *hart, unsigned kind)
-{
-    (void)hart;
-    uam_machine_reset_sink(ctx, kind == 1 ? UAM_RESET_CPU : UAM_RESET_SYSTEM, 1);
-}
-
 static uam_status ppc_ref_build(uam_world *w, const uam_board_config *cfg)
 {
     const char *ncpu_opt = uam_board_config_option(cfg, "cpus");
@@ -84,11 +77,16 @@ static uam_status ppc_ref_build(uam_world *w, const uam_board_config *cfg)
         return UAM_ERR_INVALID;
     }
     if (booke) {
+        /* the watchdog's reset: WRC 1 resets the processors, 2 and 3 the whole machine */
         uam_machine_set_reset_pc(m, 0xfffffffcu);
+        uam_brick *resets = uam_machine_resets(m);
         for (unsigned i = 0; i < ncpu; i++) {
             uam_hart *hart = uam_machine_hart(m, i);
+            uam_brick *hb = uam_hart_brick(hart);
             if ((st = uam_ppc_configure(hart, &uam_ppc_booke_ref)) != UAM_OK
-                || (st = uam_ppc_set_reset_sink(hart, watchdog_reset, m)) != UAM_OK)
+                || (st = uam_port_join(uam_port_of(hb, "reset-core"), uam_port_of(resets, "cpu"))) != UAM_OK
+                || (st = uam_port_join(uam_port_of(hb, "reset-chip"), uam_port_of(resets, "system"))) != UAM_OK
+                || (st = uam_port_join(uam_port_of(hb, "reset-system"), uam_port_of(resets, "system"))) != UAM_OK)
                 return st;
         }
     }

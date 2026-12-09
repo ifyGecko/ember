@@ -42,16 +42,18 @@
  * resets first; without it the hart is uam_ppc_ref, a classic reference
  * identity that names no implementation; uam_ppc_booke_ref is the Book E one), the
  * implementation-specific special purpose registers (HID0, L2CR, the performance
- * monitor, ...: uam_ppc_set_spr_ops; an SPR the architecture does not define and
- * the board does not claim reads back the last value written to it), and on Book E
- * the device control registers (uam_ppc_set_dcr_ops), a TLB management interface
- * other than the MAS registers (uam_ppc_set_tlb_ops, with uam_ppc_tlb_read/write/
- * find), and what a watchdog reset does (uam_ppc_set_reset_sink).
+ * monitor, ...: the hart's "spr" register space; an SPR the architecture does not
+ * define and the board does not claim reads back the last value written to it), and on
+ * Book E the device control registers (the "dcr" register space), a TLB management
+ * interface other than the MAS registers (the hart's port "tlb", with
+ * uam_ppc_tlb_read/write/find), and what a watchdog reset does (its ports "reset-core",
+ * "reset-chip" and "reset-system").
  */
 #ifndef UAM_ISA_PPC_H
 #define UAM_ISA_PPC_H
 
 #include "uam/isa.h"
+#include "uam/port.h"
 
 extern const uam_isa uam_isa_ppc32;   /* big-endian */
 
@@ -173,19 +175,38 @@ uam_status uam_ppc_configure(uam_hart *hart, const uam_ppc_config *cfg);
 
 /*
  * TLB management with another interface than the MAS registers (an implementation
- * whose tlbwe/tlbre take a word select and an index in GPRs, say). Each gets the
- * instruction word (tlbsx: also its effective address) and does the work through
- * uam_ppc_gpr / uam_ppc_set_gpr / uam_ppc_set_cr_field and uam_ppc_tlb_*. Return
- * UAM_OK when done, UAM_ERR_ILLEGAL for an illegal instruction, UAM_ERR_INVALID to
- * let the MAS registers handle it.
+ * whose tlbwe/tlbre take a word select and an index in GPRs, say): the hart's port "tlb",
+ * of the type "ppc-tlb" below, which the board joins to a brick of its own that offers
+ * it. Each function gets the instruction word (tlbsx: also its effective address) and
+ * does the work through uam_ppc_gpr / uam_ppc_set_gpr / uam_ppc_set_cr_field and
+ * uam_ppc_tlb_*; a NULL one declines. Return UAM_OK when done, UAM_ERR_ILLEGAL for an
+ * illegal instruction, UAM_ERR_INVALID to let the MAS registers handle it (as with the
+ * port open).
  */
+extern const uam_port_type uam_ppc_port_tlb;
+
 typedef struct uam_ppc_tlb_ops {
     uam_status (*tlbwe)(void *ctx, uam_hart *hart, uint32_t insn);
     uam_status (*tlbre)(void *ctx, uam_hart *hart, uint32_t insn);
     uam_status (*tlbsx)(void *ctx, uam_hart *hart, uint32_t insn, uint32_t ea);
 } uam_ppc_tlb_ops;
 
-uam_status uam_ppc_set_tlb_ops(uam_hart *hart, const uam_ppc_tlb_ops *ops, void *ctx);
+typedef struct uam_ppc_tlb_ref { uam_port_ref ref; } uam_ppc_tlb_ref;
+
+static inline void uam_ppc_offer_tlb(uam_brick *b, const char *name, const uam_ppc_tlb_ops *ops,
+                                     void *ctx)
+{
+    uam_port_offer(b, name, &uam_ppc_port_tlb, ops, ctx);
+}
+static inline void uam_ppc_need_tlb(uam_brick *b, const char *name, uam_ppc_tlb_ref *r,
+                                    unsigned flags)
+{
+    uam_port_need(b, name, &uam_ppc_port_tlb, &r->ref, flags);
+}
+static inline const uam_ppc_tlb_ops *uam_ppc_tlb_ops_of(const uam_ppc_tlb_ref *r)
+{
+    return (const uam_ppc_tlb_ops *)r->ref.ops;
+}
 
 /* TLB entry access by array (0, 1) and index (set * ways + way). A write takes effect
  * for the next access (it invalidates cached translations). */
@@ -202,12 +223,12 @@ void     uam_ppc_set_gpr(uam_hart *hart, unsigned n, uint32_t v);
 void     uam_ppc_set_cr_field(uam_hart *hart, unsigned field, unsigned lt_gt_eq_so);
 
 /*
- * The watchdog's reset (TCR[WRC] != 0 when the third time-out comes): `kind` is the
- * WRC value (1 core, 2 chip, 3 system reset), which TSR[WRS] also reports after the
- * reset. The board decides what is reset, usually the machine (uam_machine_reset_sink).
- * Without a sink the reset is only reported in TSR[WRS]. Not saved in snapshots.
+ * The watchdog's reset (TCR[WRC] != 0 when the third time-out comes): the WRC value (1
+ * core, 2 chip, 3 system reset), which TSR[WRS] also reports after the reset, picks the
+ * hart's port the reset goes to, a notify called with that value: "reset-core",
+ * "reset-chip" or "reset-system". The board decides what is reset by joining them,
+ * usually to the machine's "reset:cpu" and "reset:system". Left open, the reset is only
+ * reported in TSR[WRS].
  */
-typedef void (*uam_ppc_reset_sink)(void *ctx, uam_hart *hart, unsigned kind);
-uam_status uam_ppc_set_reset_sink(uam_hart *hart, uam_ppc_reset_sink fn, void *ctx);
 
 #endif /* UAM_ISA_PPC_H */
