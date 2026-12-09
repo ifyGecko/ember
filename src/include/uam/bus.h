@@ -398,6 +398,12 @@ uint32_t   uam_bus_page_gen(uam_bus *bus, uint64_t addr);
 
 /* The region an access to addr goes to (an alias is returned as itself). */
 const uam_region *uam_bus_find(const uam_bus *bus, uint64_t addr);
+/* A debugger's read of device region r of this bus at offset off, through its device's
+ * peek op, as a tool's access (uam_device_access), in the region's byte order.
+ * UAM_ERR_FAULT: r is no device region (a ROMD in device mode is one) or its device has
+ * no peek op. */
+uam_status uam_bus_region_peek(uam_bus *bus, const uam_region *r, uint64_t off, unsigned size,
+                               uint64_t *val);
 void       uam_bus_dump_map(const uam_bus *bus, FILE *out);
 
 #endif /* UAM_BUS_H */

@@ -278,6 +278,34 @@ uam_region_info uam_region_info_of(const uam_region *r)
 
 void uam_space_dump_map(const uam_space *s, FILE *out) { uam_bus_dump_map(s->bus, out); }
 
+uam_status uam_space_region_peek(uam_space *s, const uam_region *r, uint64_t off, unsigned size,
+                                 uint64_t *val)
+{
+    return uam_bus_region_peek(s->bus, r, off, size, val);
+}
+
+void uam_machine_dump_map(uam_machine *m, FILE *out)
+{
+    for (uint32_t i = 0; i < m->nspaces; i++) {
+        if (m->nspaces > 1)
+            fprintf(out, "space %s:\n", m->spaces[i]->brick.name ? m->spaces[i]->brick.name : "?");
+        uam_bus_dump_map(m->spaces[i]->bus, out);
+    }
+}
+
+uam_hart *uam_space_hart(const uam_space *s)
+{
+    const uam_machine *m = s ? s->brick.machine : NULL;
+    if (!m || s->regs_of)
+        return NULL;
+    for (uint32_t i = 0; i < m->nharts; i++)
+        if (uam_hart_space(m->harts[i]) == s)
+            return m->harts[i];
+    return NULL;
+}
+
+uam_hart *uam_space_reg_hart(const uam_space *s) { return s ? s->regs_of : NULL; }
+
 uam_status uam_space_region_enable(uam_space *s, uam_region *r, bool on)
 {
     return uam_bus_region_enable(s->bus, r, on);

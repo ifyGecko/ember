@@ -763,6 +763,18 @@ static uam_status dev_peek(uam_bus *bus, unsigned attrs, const uam_region *r, ua
     return st;
 }
 
+uam_status uam_bus_region_peek(uam_bus *bus, const uam_region *r, uint64_t off, unsigned size,
+                               uint64_t *val)
+{
+    if (!r || !r->dev || !(r->kind == UAM_REGION_MMIO || (r->kind == UAM_REGION_ROMD && !r->rom_mode))
+        || !uam_device_ops_of(r->dev)->peek || !valid_size(size) || off >= r->size
+        || size > r->size - off)
+        return UAM_ERR_FAULT;
+    const bool be = dev_is_be(r, r->dev);
+    return dev_peek(bus, UAM_ACC_DEBUG | (be ? UAM_ACC_BE : UAM_ACC_LE), r, r->dev, off, size, be,
+                    val);
+}
+
 /* A device's read and write, for a master's access, with the access's record: a device
  * with a `sync` op is first brought up to the time of the access. (A debugger's peek
  * changes nothing and is not.) */

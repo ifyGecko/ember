@@ -260,7 +260,8 @@ void       uam_abi_require(const uam_abi_layout *caller, const char *entry);
  * dev is not one of m's devices. */
 uam_status uam_machine_remove_device(uam_machine *m, uam_device *dev);
 
-/* The core objects behind the machine's bricks. */
+/* The core objects behind the machine's bricks. uam_machine_bus is the first space's (the
+ * core's tests of a machine of one space reach it so). */
 uam_bus   *uam_machine_bus(uam_machine *m);
 uam_sched *uam_machine_sched(uam_machine *m);
 uam_exec  *uam_machine_exec(uam_machine *m, unsigned i);   /* NULL beyond the last */

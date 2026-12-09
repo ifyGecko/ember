@@ -33,7 +33,11 @@
  * with uam_space_new, each a map of its own. A hart executes in one space
  * (uam_hart_set_space, hart.h; by default the first). One RAM or ROM store can be seen
  * from two spaces (uam_space_map_shared): a write through either is a write to the
- * other's memory, the code translated from it included.
+ * other's memory, the code translated from it included. A tool that attaches to memory
+ * takes the space it attaches to, NULL meaning the first (a guard, a guarded heap), or a
+ * hart and works in the space that hart executes in (the debugger's memory access, a rule
+ * with cpu=N); a virtual address of a space is translated through its first hart
+ * (uam_space_hart).
  *
  * Dependencies: common.h, access.h.
  */
@@ -55,6 +59,7 @@ typedef struct uam_space   uam_space;
 typedef struct uam_region  uam_region;
 typedef struct uam_device  uam_device;
 typedef struct uam_machine uam_machine;
+typedef struct uam_hart    uam_hart;
 
 /* Priority for catch-all windows such as devices/unimp.c, below every real device. */
 #define UAM_PRIO_BACKGROUND (-1000)
@@ -142,6 +147,13 @@ uam_space *uam_space_new(uam_machine *m, const char *name);
  * up to uam_machine_nspaces - 1 (NULL beyond the last). */
 unsigned   uam_machine_nspaces(const uam_machine *m);
 uam_space *uam_machine_space_at(uam_machine *m, unsigned i);
+/* The first hart, in the order placed, that executes in s (uam_hart_set_space); NULL when
+ * none does (a register space, a space only devices master). A tool that takes a space
+ * translates a virtual address of it through this hart. */
+uam_hart  *uam_space_hart(const uam_space *s);
+/* The hart whose register space s is (uam_hart_reg_space, hart.h); NULL for a space of
+ * memory. */
+uam_hart  *uam_space_reg_hart(const uam_space *s);
 
 /* ---- mapping --------------------------------------------------------------------- */
 
@@ -204,6 +216,15 @@ uam_region     *uam_space_region_at(uam_space *s, unsigned i);
 const uam_region *uam_space_find(const uam_space *s, uint64_t addr);
 uam_region_info uam_region_info_of(const uam_region *r);
 void            uam_space_dump_map(const uam_space *s, FILE *out);
+/* A debugger's read of device region r of s at offset off (the device sees a tool's
+ * access, uam_device_access), through its device's side-effect-free read (peek), in the
+ * region's byte order: the value as the device holds it. UAM_ERR_FAULT: r is no device
+ * region in device mode, its device has no peek op, or the access leaves r. */
+uam_status      uam_space_region_peek(uam_space *s, const uam_region *r, uint64_t off,
+                                      unsigned size, uint64_t *val);
+/* The map of every space of m in the order placed (register spaces included), each after
+ * a line "space NAME:" when m has more than one. */
+void            uam_machine_dump_map(uam_machine *m, FILE *out);
 
 /*
  * Run-time decode changes, for chipset and bus-bridge models (PCI BARs, shadow RAM,
