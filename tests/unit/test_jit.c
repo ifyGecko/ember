@@ -455,11 +455,12 @@ static void test_trace_disables(void)
     build(&m, JIT_CHAIN);
     FILE *devnull = fopen("/dev/null", "w");
     CHECK(devnull != NULL, "open /dev/null");
-    uam_machine_exec(m, 0)->trace = UAM_TRACE_BLOCKS;
-    uam_machine_exec(m, 0)->trace_out = devnull;
+    uam_hart_set_trace_out(uam_machine_hart(m, 0), devnull);
+    uam_instrument *t = uam_trace_create(m, "trace", NULL, UAM_TRACE_BLOCKS);
+    CHECK(t != NULL, "a block trace");
     uam_machine_run(m, 20000);
     CHECK(uam_machine_exec(m, 0)->stats.blocks_chained == 0, "no chaining while tracing blocks");
-    uam_machine_exec(m, 0)->trace = 0;
+    uam_instrument_remove(t);
     uam_machine_run(m, 20000);
     CHECK(uam_machine_exec(m, 0)->stats.blocks_chained > 0, "chaining resumes when tracing stops");
     tm_free(m);

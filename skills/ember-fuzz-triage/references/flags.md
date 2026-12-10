@@ -68,7 +68,9 @@ begin pc). With several inputs it is the most severe one's.
   quick. FILE is tied to the firmware and the command line: an option that changes the
   machine (`--backtrace`, `--guard-returns`, `--unknown-mmio`, a board option) makes
   ember boot again and replace it, so keep a file of your own for triage and leave the
-  campaign's alone. Probes that only observe reuse it. The file also loads in a plain run
+  campaign's alone. Probes that only observe reuse it (a snapshot never names an
+  observing instrument; the monitor's `bricks` lists each instrument of a run as
+  `altering` or `observing`). The file also loads in a plain run
   (`--load-snapshot FILE`, same options): it is the state every input starts from.
 - `--jit`: the same replay on the JIT. The verdict lines must be identical.
 - `--break ADDR` **in a replay** turns ADDR into a crash pc: the input stops there with
