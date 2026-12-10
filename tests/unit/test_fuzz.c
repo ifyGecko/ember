@@ -684,6 +684,13 @@ static unsigned zones_at(uam_machine *m, uint64_t pa, uint64_t size)
 
 /* The target reads the length word at BUF-4 and the first input byte at BUF (physical
  * 0x7ffc and 0x8000 on every target); nothing else of the buffer. */
+/* The machine's guard set "guards" on its first space, placed when first asked for. */
+static uam_instrument *gset(uam_machine *m)
+{
+    uam_instrument *s = uam_machine_find_instrument(m, "guards");
+    return s ? s : uam_guard_set_create(m, "guards", NULL);
+}
+
 static void test_redzones(const target *t, backend bk)
 {
     const char *tn = t->name, *bn = bk_name[bk];
@@ -762,13 +769,13 @@ static void test_redzones(const target *t, backend bk)
 
     /* A machine guard: STOP is crash-guard, FAULT a crash-fault that names it. */
     CHECK(uam_fuzz_select_route(f, t->route, err, sizeof(err)) == UAM_OK, "plain mem");
-    int id = uam_machine_add_guard_text(m, "p:0x7ffc+4:r,fault,name=lenword", UAM_GUARD_STOP, err,
+    int id = uam_guard_add_text(gset(m), "p:0x7ffc+4:r,fault,name=lenword", UAM_GUARD_STOP, err,
                                         sizeof(err));
     CHECK(id > 0, "machine guard: %s", err);
     EQ64(one(f, t->route, "AA", 2, &r), UAM_FUZZ_CRASH_FAULT, "fault guard: crash-fault");
     CHECK(r.exc_valid && r.exc.kind == UAM_EXC_LOAD_FAULT && r.guard_valid
           && !strcmp(r.guard.name, "lenword") && r.detail == pc_len, "%s %s: names the guard", tn, bn);
-    uam_machine_remove_guard(m, id);
+    uam_guard_remove(gset(m), id);
     EQ64(one(f, t->route, "AA", 2, &r), UAM_FUZZ_OK, "and without it");
     CHECK(!r.guard_valid, "no guard on an ok iteration");
 

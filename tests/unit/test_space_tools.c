@@ -167,31 +167,33 @@ static void test_guards(void)
     uam_machine_set_guard_log(t.m, NULL);
 
     /* A watch (LOG) on b's DATA, virtual: translated through hart1, b's hart. */
+    uam_instrument *on_b = uam_guard_set_create(t.m, "guards-b", uam_space_brick(t.b));
+    CHECK(on_b && uam_instrument_target(on_b) == uam_space_brick(t.b), "a guard set on b");
     uam_guard_spec watch = { .addr = DATA, .len = 4, .dir = UAM_GUARD_WRITE,
-                             .action = UAM_GUARD_LOG, .name = "watch-b", .space = t.b };
-    CHECK(uam_machine_add_guard(t.m, &watch, err, sizeof(err)) > 0, "a watch on b: %s", err);
+                             .action = UAM_GUARD_LOG, .name = "watch-b" };
+    CHECK(uam_guard_add(on_b, &watch, err, sizeof(err)) > 0, "a watch on b: %s", err);
     /* A STOP guard on b's DATA + 4 (read). */
     uam_guard_spec stop = { .addr = DATA + 4, .len = 4, .phys = true, .dir = UAM_GUARD_READ,
-                            .action = UAM_GUARD_STOP, .name = "stop-b", .space = t.b };
-    int stop_id = uam_machine_add_guard(t.m, &stop, err, sizeof(err));
+                            .action = UAM_GUARD_STOP, .name = "stop-b" };
+    int stop_id = uam_guard_add(on_b, &stop, err, sizeof(err));
     CHECK(stop_id > 0, "a guard on b: %s", err);
 
-    /* Refusals: a virtual range on a space no hart executes in, a space of another
-     * machine. A physical range on c is fine. */
-    uam_guard_spec onc = { .addr = PROG, .len = 4, .dir = UAM_GUARD_RW, .action = UAM_GUARD_LOG,
-                           .space = t.c };
-    CHECK(uam_machine_add_guard(t.m, &onc, err, sizeof(err)) < 0 && strstr(err, "space c"),
+    /* Refusals: a virtual range on a space no hart executes in, a set on a space of
+     * another machine. A physical range on c is fine. */
+    uam_instrument *on_c = uam_guard_set_create(t.m, "guards-c", uam_space_brick(t.c));
+    uam_guard_spec onc = { .addr = PROG, .len = 4, .dir = UAM_GUARD_RW, .action = UAM_GUARD_LOG };
+    CHECK(uam_guard_add(on_c, &onc, err, sizeof(err)) < 0 && strstr(err, "space c"),
           "a virtual guard on a space no hart executes in is refused: %s", err);
     onc.phys = true;
-    int onc_id = uam_machine_add_guard(t.m, &onc, err, sizeof(err));
+    int onc_id = uam_guard_add(on_c, &onc, err, sizeof(err));
     CHECK(onc_id > 0, "a physical guard on c: %s", err);
-    CHECK(uam_machine_remove_guard(t.m, onc_id), "removed");
+    CHECK(uam_guard_remove(on_c, onc_id) && !uam_guard_remove(on_b, onc_id), "removed, once");
+    uam_instrument_remove(on_c);
     uam_machine *other = tm_new(&uam_isa_rv32);
-    uam_guard_spec foreign = watch;
-    foreign.space = uam_machine_space(other);
-    CHECK(uam_machine_add_guard(t.m, &foreign, err, sizeof(err)) < 0,
-          "a guard on another machine's space is refused");
+    CHECK(!uam_guard_set_create(t.m, "guards-x", uam_space_brick(uam_machine_space(other))),
+          "a guard set on another machine's space is refused (an error line)");
     tm_free(other);
+    uam_instrument *on_a = uam_guard_set_create(t.m, "guards", NULL);
 
     uam_stop_reason why = uam_machine_run(t.m, 100000);
     const uam_guard_hit *last = uam_machine_guard_last_hit(t.m);
@@ -200,16 +202,17 @@ static void test_guards(void)
     CHECK(hs.by_cpu[1] >= 1 && hs.by_cpu[0] == 0, "the watch on b sees hart1 only (%d, %d)",
           hs.by_cpu[0], hs.by_cpu[1]);
 
-    /* Without the guard, a watch on the first space (space NULL) sees hart0 only. */
-    CHECK(uam_machine_remove_guard(t.m, stop_id), "the stop guard removed");
+    /* Without the guard, a watch on the first space (a set on NULL) sees hart0 only. */
+    CHECK(uam_guard_remove(on_b, stop_id), "the stop guard removed");
     uam_guard_spec wa = { .addr = DATA, .len = 4, .dir = UAM_GUARD_WRITE,
                           .action = UAM_GUARD_LOG, .name = "watch-a" };
-    CHECK(uam_machine_add_guard(t.m, &wa, err, sizeof(err)) > 0, "a watch on the first: %s", err);
+    CHECK(uam_guard_add(on_a, &wa, err, sizeof(err)) > 0, "a watch on the first: %s", err);
     hs = (hits){ { 0 }, { 0 } };
     uam_machine_run(t.m, 20000);
     CHECK(hs.by_cpu[0] > 0 && hs.by_cpu[1] > 0, "each watch sees its hart (%d, %d)",
           hs.by_cpu[0], hs.by_cpu[1]);
-    uam_machine_remove_guards(t.m);
+    uam_guard_remove_all(on_a);
+    uam_instrument_remove(on_b);
     hs = (hits){ { 0 }, { 0 } };
     uam_machine_run(t.m, 20000);
     CHECK(hs.by_cpu[0] == 0 && hs.by_cpu[1] == 0, "no guard, no hit");

@@ -649,7 +649,6 @@ void uam_machine_destroy(uam_machine *m)
      * so that an owner outside the machine (a link node, a host backend) can
      * let go of its own afterwards without walking a list of freed ones. */
     uam_sched_cancel_all(&m->sched);
-    uam_machine_guards_fini(m);
     uam_machine_uninit_fini(m);
     if (m->board_fini)
         m->board_fini(m);
@@ -658,6 +657,7 @@ void uam_machine_destroy(uam_machine *m)
     if (m->monitor_offers_fini)
         m->monitor_offers_fini(m);
     uam_machine_instruments_fini(m);
+    uam_machine_guards_fini(m);   /* the hits' record, after the guard sets */
     for (uint32_t i = 0; i < m->nharts; i++)
         uam_exec_fini(m->harts[i]->exec);
     uam_run_fini(&m->run);

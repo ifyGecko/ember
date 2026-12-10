@@ -31,7 +31,7 @@ typedef struct mon_break {
 typedef struct mon_guard {
     bool     used;
     int      id;          /* the monitor's */
-    int      gid;         /* the machine's (uam_machine_add_guard_text); 0 while stepped over */
+    int      gid;         /* its id in the guard set (uam_guard_add_text); 0 while stepped over */
     bool     watch;       /* LOG; else STOP */
     char     text[160];
     uint64_t hits;
@@ -45,6 +45,7 @@ struct mon_instr {
     mon_guard    g[MAX_GUARDS];
     int          next_g;
     int          observer;    /* its guard observer's id; < 0: none yet */
+    uam_instrument *gset;     /* its guard set, "monitor-guards" (NULL: none yet) */
     uam_rules   *rules;
     bool        *deleted;            /* per rule of the set (it grows with it): "rule del" */
     size_t       n_deleted;
@@ -217,9 +218,13 @@ static void cmd_guard_common(uam_monitor_call *c, mon_instr *in, bool watch)
         }
         if (in->observer < 0)
             in->observer = uam_machine_add_guard_observer(in->m, observer, in);
+        if (!in->gset && !(in->gset = uam_guard_set_create(in->m, "monitor-guards", NULL))) {
+            uam_monitor_fail(c, "%s: cannot place the monitor's guard set (see the log)", word);
+            return;
+        }
         char err[200] = "";
-        int gid = uam_machine_add_guard_text(in->m, text, watch ? UAM_GUARD_LOG : UAM_GUARD_STOP,
-                                             err, sizeof(err));
+        int gid = uam_guard_add_text(in->gset, text, watch ? UAM_GUARD_LOG : UAM_GUARD_STOP,
+                                     err, sizeof(err));
         if (gid <= 0) {
             uam_monitor_fail(c, "%s: %s", word, err);
             return;
@@ -244,7 +249,7 @@ static void cmd_guard_common(uam_monitor_call *c, mon_instr *in, bool watch)
             if (!g->used || g->watch != watch || (!all && g->id != (int)id))
                 continue;
             if (g->gid > 0)
-                uam_machine_remove_guard(in->m, g->gid);
+                uam_guard_remove(in->gset, g->gid);
             if (in->over_guard == g->id)
                 in->over_guard = 0;
             if (in->last_guard == g->id)
@@ -376,7 +381,7 @@ void mon_instr_before_run(uam_monitor *mon)
         for (unsigned i = 0; i < MAX_GUARDS; i++) {
             mon_guard *g = &in->g[i];
             if (g->used && g->id == in->last_guard && g->gid > 0) {
-                uam_machine_remove_guard(in->m, g->gid);
+                uam_guard_remove(in->gset, g->gid);
                 g->gid = 0;
                 in->over_guard = g->id;
                 in->over_at = in->start_icount + 1;
@@ -402,9 +407,8 @@ static void guard_back(mon_instr *in)
         if (!g->used || g->id != in->over_guard)
             continue;
         char err[200];
-        g->gid = uam_machine_add_guard_text(in->m, g->text, g->watch ? UAM_GUARD_LOG
-                                                                       : UAM_GUARD_STOP,
-                                            err, sizeof(err));
+        g->gid = uam_guard_add_text(in->gset, g->text, g->watch ? UAM_GUARD_LOG : UAM_GUARD_STOP,
+                                    err, sizeof(err));
         if (g->gid <= 0) {
             g->gid = 0;
             uam_log(UAM_LOG_WARN, "monitor", "guard %d could not be put back: %s", g->id, err);
@@ -497,9 +501,7 @@ void mon_instr_free(uam_monitor *mon)
     for (unsigned i = 0; i < MAX_BREAKS; i++)
         if (in->bp[i].used)
             bp_hooks(in, in->bp[i].pc, false);
-    for (unsigned i = 0; i < MAX_GUARDS; i++)
-        if (in->g[i].used && in->g[i].gid > 0)
-            uam_machine_remove_guard(in->m, in->g[i].gid);
+    uam_instrument_remove(in->gset);   /* its guards with it */
     if (in->observer >= 0)
         uam_machine_remove_guard_observer(in->m, in->observer);
     if (in->rules) {

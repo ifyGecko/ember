@@ -349,8 +349,10 @@ fails to reach the begin pc). A route's redzones are armed only once inputs arri
 
 Instruction fetches, debug accesses (gdb, `--dump-mem`) and DMA are not guarded. A guarded
 page loses the JIT's direct memory access, so every access to it goes through the bus. Guards
-are not machine state: snapshots neither save nor restore them. In a program:
-`uam_machine_add_guard` (or `uam_machine_add_guard_text` with the same text form),
+are not machine state: snapshots neither save nor restore them. In a program, guards live in
+a guard set, an observing instrument on one address space (`uam_guard_set_create`; `--guard`
+and `--watch` place one called `guards`, a route's redzones one called `fuzz-redzones`):
+`uam_guard_add` (or `uam_guard_add_text` with the same text form) and `uam_guard_remove`,
 `uam_machine_guard_last_hit`, `uam_machine_add_guard_observer` for every hit (any number of
 observers, each removed by its id).
 

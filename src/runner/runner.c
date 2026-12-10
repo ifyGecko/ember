@@ -2445,9 +2445,15 @@ static int run_main(int argc, char **argv, const ext_set *es)
             goto out_host;
         }
     }
+    uam_instrument *guards = n_guards ? uam_guard_set_create(m, "guards", NULL) : NULL;
+    if (n_guards && !guards) {
+        fprintf(stderr, "uam-run: cannot place the guard set of --guard and --watch\n");
+        uam_world_free(w);
+        goto out_host;
+    }
     for (unsigned i = 0; i < n_guards; i++) {
         char gerr[256];
-        if (uam_machine_add_guard_text(m, guard_texts[i], guard_dflt[i], gerr, sizeof(gerr)) < 0) {
+        if (uam_guard_add_text(guards, guard_texts[i], guard_dflt[i], gerr, sizeof(gerr)) < 0) {
             fprintf(stderr, "uam-run: cannot arm '%s': %s\n", guard_texts[i], gerr);
             uam_world_free(w);
             goto out_host;

@@ -1818,11 +1818,12 @@ static void test_msr_space(bool jit)
     char gerr[160];
     uam_machine_set_guard_log(m, NULL);
     uam_guard_spec gs = { .addr = 0xC0DE * 8, .len = 8, .phys = true, .dir = UAM_GUARD_RW,
-                          .action = UAM_GUARD_LOG, .space = msr };
-    CHECK(uam_machine_add_guard(m, &gs, gerr, sizeof(gerr)) > 0, "a watch on the msr space: %s",
+                          .action = UAM_GUARD_LOG };
+    uam_instrument *msr_guards = uam_guard_set_create(m, "msr-guards", uam_space_brick(msr));
+    CHECK(uam_guard_add(msr_guards, &gs, gerr, sizeof(gerr)) > 0, "a watch on the msr space: %s",
           gerr);
     gs.phys = false;
-    CHECK(uam_machine_add_guard(m, &gs, gerr, sizeof(gerr)) < 0,
+    CHECK(uam_guard_add(msr_guards, &gs, gerr, sizeof(gerr)) < 0,
           "a virtual range on a register space is refused");
     const uint64_t hits0 = uam_machine_guard_hits(m);
     PUT(m, CODE, 0x0F, 0x32, 0x0F, 0x30, SPIN);   /* rdmsr ; wrmsr */
@@ -1831,7 +1832,7 @@ static void test_msr_space(bool jit)
     const uam_guard_hit *gh = uam_machine_guard_last_hit(m);
     CHECK(uam_machine_guard_hits(m) - hits0 == 2 && gh && gh->is_write && gh->paddr == 0xC0DE * 8,
           "the watch saw both (%llu)", (unsigned long long)(uam_machine_guard_hits(m) - hits0));
-    uam_machine_remove_guards(m);
+    uam_instrument_remove(msr_guards);
     tm_free(m);
 
     m = machine(NULL, jit);

@@ -1,19 +1,23 @@
 /*
  * guard.c - Guarded and watched guest memory (uam/guard.h).
  *
- * Each guard is one bus watch per physically contiguous piece of its range: a fault
- * watch (UAM_WATCH_FAULT) for STOP and FAULT, a plain one for LOG. The watch callback
- * records the hit and, for STOP, asks the running processor's executor to stop at the
- * exception the refused access raises.
+ * A guard set is an instrument on one address space holding its guards. Each guard is one
+ * bus watch per physically contiguous piece of its range: a fault watch (UAM_WATCH_FAULT)
+ * for STOP and FAULT, a plain one for LOG. The watch callback records the hit in the
+ * machine's record of hits (every set's, the return guard's and the heaps') and, for
+ * STOP, asks the running processor's executor to stop at the exception the refused
+ * access raises.
  */
 #include <stdarg.h>
 #include <stdlib.h>
 #include <string.h>
 
 #include "uam/guard.h"
+#include "uam/instrument.h"
 #include "uam/machine_core.h"
 
 typedef struct guard guard;
+typedef struct guard_set guard_set;
 
 typedef struct piece {
     guard   *g;
@@ -23,7 +27,7 @@ typedef struct piece {
 } piece;
 
 struct guard {
-    struct uam_guard_set *set;
+    guard_set            *set;
     int                   id;
     char                 *name;
     uam_guard_spec        spec;
@@ -32,11 +36,18 @@ struct guard {
     uint32_t              n_pieces;
 };
 
-struct uam_guard_set {
-    uam_machine          *m;
+/* The instrument: its space and its guards, in the order added. */
+struct guard_set {
+    uam_instrument        base;
+    uam_space            *space;
     guard               **g;
     uint32_t              n, cap;
-    int                   next_id;
+};
+
+/* The machine's record of hits, whatever found them (m->guards). */
+struct uam_guard_record {
+    uam_machine          *m;
+    int                   next_id;     /* guard ids, unique in the machine */
     uint64_t              hits;
     bool                  has_last;
     uam_guard_hit         last;
@@ -65,7 +76,7 @@ const char *uam_guard_action_str(uam_guard_action a)
     return "?";
 }
 
-static struct uam_guard_set *guard_set(uam_machine *m)
+static struct uam_guard_record *guard_record(uam_machine *m)
 {
     if (!m->guards) {
         m->guards = calloc(1, sizeof(*m->guards));
@@ -183,14 +194,14 @@ void uam_guard_hit_format(const uam_guard_hit *h, char *buf, size_t n)
         snprintf(buf + k, n - (size_t)k, ")");
 }
 
-static void recorded(struct uam_guard_set *s, bool in_access);
+static void recorded(struct uam_guard_record *s, bool in_access);
 
 static void on_access(void *ctx, uint64_t pa, unsigned size, bool is_write, uint64_t val)
 {
     const piece *p = ctx;
     const guard *g = p->g;
-    struct uam_guard_set *s = g->set;
-    uam_machine *m = s->m;
+    uam_machine *m = g->set->base.brick.machine;
+    struct uam_guard_record *s = m->guards;
     unsigned hart = uam_machine_current_cpu(m);
     const bool refused = g->spec.action != UAM_GUARD_LOG;
     s->last = (uam_guard_hit){
@@ -204,7 +215,7 @@ static void on_access(void *ctx, uint64_t pa, unsigned size, bool is_write, uint
 }
 
 /* s->last was just set: count it, act on it, tell the observer. */
-static void recorded(struct uam_guard_set *s, bool in_access)
+static void recorded(struct uam_guard_record *s, bool in_access)
 {
     uam_machine *m = s->m;
     s->has_last = true;
@@ -235,7 +246,7 @@ static void recorded(struct uam_guard_set *s, bool in_access)
 
 void uam_machine_guard_report(uam_machine *m, const uam_guard_hit *hit, bool in_access)
 {
-    struct uam_guard_set *s = guard_set(m);
+    struct uam_guard_record *s = guard_record(m);
     if (!s)
         return;
     s->last = *hit;
@@ -303,10 +314,18 @@ static bool split(uam_space *sp, guard *g, char *err, size_t errlen)
     return true;
 }
 
-int uam_machine_add_guard(uam_machine *m, const uam_guard_spec *spec, char *err, size_t errlen)
+/* The instrument as a guard set (NULL: it is not). */
+static guard_set *set_of(uam_instrument *i);
+
+int uam_guard_add(uam_instrument *set, const uam_guard_spec *spec, char *err, size_t errlen)
 {
     if (err && errlen)
         err[0] = '\0';
+    guard_set *gs = set_of(set);
+    if (!gs) {
+        set_err(err, errlen, "not a guard set");
+        return -1;
+    }
     if (!spec->len || spec->addr + spec->len - 1 < spec->addr) {
         set_err(err, errlen, "a guard needs a length that stays within the address space");
         return -1;
@@ -320,26 +339,22 @@ int uam_machine_add_guard(uam_machine *m, const uam_guard_spec *spec, char *err,
         set_err(err, errlen, "unknown guard action");
         return -1;
     }
-    uam_space *sp = spec->space ? spec->space : uam_machine_space(m);
-    if (!sp || sp->brick.machine != m) {
-        set_err(err, errlen, "the guard's space is not one of %s's", uam_machine_name(m));
-        return -1;
-    }
-    struct uam_guard_set *s = guard_set(m);
-    if (s && s->n == s->cap) {
-        uint32_t ncap = s->cap ? 2 * s->cap : 4;
-        guard **ng = realloc(s->g, sizeof(*ng) * ncap);
+    uam_space *sp = gs->space;
+    struct uam_guard_record *s = guard_record(set->brick.machine);
+    if (gs->n == gs->cap) {
+        uint32_t ncap = gs->cap ? 2 * gs->cap : 4;
+        guard **ng = realloc(gs->g, sizeof(*ng) * ncap);
         if (ng) {
-            s->g = ng;
-            s->cap = ncap;
+            gs->g = ng;
+            gs->cap = ncap;
         }
     }
-    guard *g = s && s->n < s->cap ? calloc(1, sizeof(*g)) : NULL;
+    guard *g = s && gs->n < gs->cap ? calloc(1, sizeof(*g)) : NULL;
     if (!g) {
         set_err(err, errlen, "out of memory");
         return -1;
     }
-    g->set = s;
+    g->set = gs;
     g->id = s->next_id++;
     g->spec = *spec;
     char dflt[24];
@@ -356,7 +371,6 @@ int uam_machine_add_guard(uam_machine *m, const uam_guard_spec *spec, char *err,
         return -1;
     }
     g->bus = uam_space_bus(sp);
-    g->spec.space = sp;
     unsigned kinds = spec->dir | (spec->action == UAM_GUARD_LOG ? 0u : (unsigned)UAM_WATCH_FAULT);
     for (uint32_t i = 0; i < g->n_pieces; i++) {
         piece *p = &g->pieces[i];
@@ -367,45 +381,77 @@ int uam_machine_add_guard(uam_machine *m, const uam_guard_spec *spec, char *err,
             return -1;
         }
     }
-    s->g[s->n++] = g;
+    gs->g[gs->n++] = g;
     return g->id;
 }
 
-bool uam_machine_remove_guard(uam_machine *m, int id)
+bool uam_guard_remove(uam_instrument *set, int id)
 {
-    struct uam_guard_set *s = m->guards;
-    for (uint32_t i = 0; s && i < s->n; i++) {
-        if (s->g[i]->id != id)
+    guard_set *gs = set_of(set);
+    struct uam_guard_record *s = gs ? gs->base.brick.machine->guards : NULL;
+    for (uint32_t i = 0; gs && i < gs->n; i++) {
+        if (gs->g[i]->id != id)
             continue;
-        if (s->has_last && s->last.id == id)
+        if (s && s->has_last && s->last.id == id)
             s->last.name = "(removed)";   /* the name goes with the guard */
-        free_guard(s->g[i]);
-        memmove(&s->g[i], &s->g[i + 1], sizeof(*s->g) * (s->n - i - 1));
-        s->n--;
+        free_guard(gs->g[i]);
+        memmove(&gs->g[i], &gs->g[i + 1], sizeof(*gs->g) * (gs->n - i - 1));
+        gs->n--;
         return true;
     }
     return false;
 }
 
-void uam_machine_remove_guards(uam_machine *m)
+void uam_guard_remove_all(uam_instrument *set)
 {
-    while (m->guards && m->guards->n)
-        uam_machine_remove_guard(m, m->guards->g[m->guards->n - 1]->id);
+    guard_set *gs = set_of(set);
+    while (gs && gs->n)
+        uam_guard_remove(set, gs->g[gs->n - 1]->id);
 }
 
-/* Called by uam_machine_fini; the bus drops its watches itself. */
+/* Removed: its guards go. */
+static void set_destroy(uam_brick *b)
+{
+    guard_set *gs = (guard_set *)(void *)b;
+    uam_guard_remove_all(&gs->base);
+    free(gs->g);
+}
+
+static const uam_instrument_ops set_ops = {
+    .brick = { .kind = UAM_KIND_INSTRUMENT, .type = "guards", .destroy = set_destroy },
+};
+
+static guard_set *set_of(uam_instrument *i)
+{
+    return i && i->brick.type == &set_ops.brick ? (guard_set *)(void *)i : NULL;
+}
+
+uam_instrument *uam_guard_set_create(uam_machine *m, const char *name, uam_brick *target)
+{
+    uam_space *sp = target ? uam_brick_space(target) : m ? uam_machine_space(m) : NULL;
+    if (!m || !sp || sp->brick.machine != m) {
+        uam_log(UAM_LOG_ERROR, "guard", "%s: no machine, or a target that is not an address "
+                "space of it", name ? name : "guards");
+        return NULL;
+    }
+    if (!guard_record(m)) {
+        uam_log(UAM_LOG_ERROR, "guard", "%s: out of memory", name ? name : "guards");
+        return NULL;
+    }
+    guard_set *gs = uam_instrument_new(m, name, sizeof(*gs), &set_ops, uam_space_brick(sp));
+    if (!gs)
+        return NULL;
+    gs->space = sp;
+    return &gs->base;
+}
+
+/* Called by uam_machine_fini, after the instruments are gone. */
 void uam_machine_guards_fini(uam_machine *m);
 void uam_machine_guards_fini(uam_machine *m)
 {
-    struct uam_guard_set *s = m->guards;
+    struct uam_guard_record *s = m->guards;
     if (!s)
         return;
-    for (uint32_t i = 0; i < s->n; i++) {
-        free(s->g[i]->pieces);
-        free(s->g[i]->name);
-        free(s->g[i]);
-    }
-    free(s->g);
     uam_subs_free(&s->observers);
     free(s);
     m->guards = NULL;
@@ -423,7 +469,7 @@ uint64_t uam_machine_guard_hits(const uam_machine *m)
 
 int uam_machine_add_guard_observer(uam_machine *m, uam_guard_observer_fn fn, void *ctx)
 {
-    struct uam_guard_set *s = fn ? guard_set(m) : NULL;
+    struct uam_guard_record *s = fn ? guard_record(m) : NULL;
     return s ? uam_subs_add(&s->observers, (uam_sub_fn)fn, NULL, ctx) : -1;
 }
 
@@ -435,7 +481,7 @@ void uam_machine_remove_guard_observer(uam_machine *m, int id)
 
 void uam_machine_set_guard_log(uam_machine *m, FILE *out)
 {
-    struct uam_guard_set *s = guard_set(m);
+    struct uam_guard_record *s = guard_record(m);
     if (s)
         s->log = out;
 }
@@ -551,12 +597,12 @@ bool uam_guard_parse(const char *text, uam_guard_action default_action, uam_guar
     return true;
 }
 
-int uam_machine_add_guard_text(uam_machine *m, const char *text, uam_guard_action default_action,
-                               char *err, size_t errlen)
+int uam_guard_add_text(uam_instrument *set, const char *text, uam_guard_action default_action,
+                       char *err, size_t errlen)
 {
     uam_guard_spec spec;
     char name[128];
     if (!uam_guard_parse(text, default_action, &spec, name, sizeof(name), err, errlen))
         return -1;
-    return uam_machine_add_guard(m, &spec, err, errlen);
+    return uam_guard_add(set, &spec, err, errlen);
 }

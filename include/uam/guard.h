@@ -15,11 +15,15 @@
  *   LOG    the access happens; it is only recorded, and printed to the machine's
  *          guard log (a watchpoint)
  * Every hit is recorded (uam_machine_guard_last_hit, uam_machine_guard_hits) and
- * passed to the guard observer if there is one.
+ * passed to the guard observers.
  *
- * Guards sit on the physical addresses of one address space, the machine's first unless
- * the spec names another, and so see the accesses of the harts that execute there (and of
- * nothing else). A virtual range is translated as the first hart of that space
+ * Guards are held by a guard set, an observing instrument (instrument.h, type "guards") on
+ * one address space: uam_guard_set_create places it, uam_guard_add and uam_guard_remove
+ * put guards in it and take them out (that is not placing: it costs what adding and
+ * removing the watches costs, which the fuzz harness does for every input), and
+ * uam_instrument_remove takes the set off with its guards. Guards sit on the physical
+ * addresses of the set's space, and so see the accesses of the harts that execute there
+ * (and of nothing else). A virtual range is translated as the first hart of that space
  * (uam_space_hart) maps its data accesses when the guard is added (the store mapping for
  * a write-only guard, else the load one, else the debug view), a page at a time; a later
  * change of mapping does not move it. On AVR and PIC a virtual address is therefore a
@@ -29,7 +33,9 @@
  * (uam_space_dma_*) are exempt. Every access to a guarded page goes through the bus's
  * slow path (the JIT's direct memory access is off for that page). Guards are
  * configuration, not machine state: snapshots neither save nor restore them, and
- * they stay in place across a restore.
+ * they stay in place across a restore. A STOP or FAULT guard ends a run or faults an
+ * access; neither is altering in the instrument's sense (a guard never changes guest data
+ * but by refusing an access), so a guard set is never in a snapshot's brick list.
  *
  * Built on watches (uam_space_add_watch, UAM_WATCH_FAULT) and
  * uam_exec_request_fault_stop.
@@ -65,7 +71,6 @@ typedef struct uam_guard_spec {
     unsigned         dir;         /* UAM_GUARD_READ and/or UAM_GUARD_WRITE */
     uam_guard_action action;
     const char      *name;        /* copied; NULL: "guardN" */
-    uam_space       *space;       /* the space it sits on (NULL: the machine's first) */
 } uam_guard_spec;
 
 /* What a hit is. ACCESS: an access to a guard added here. The others come from the
@@ -108,12 +113,18 @@ typedef struct uam_guard_hit {
     uint64_t         site[2];
 } uam_guard_hit;
 
-/* Add a guard; returns its id (> 0), or -1 with err saying why (a virtual range the
- * space's first hart does not map or a virtual one on a space no hart executes in, a space
- * of another machine, len 0, an empty dir, out of memory). */
-int  uam_machine_add_guard(uam_machine *m, const uam_guard_spec *spec, char *err, size_t errlen);
-bool uam_machine_remove_guard(uam_machine *m, int id);
-void uam_machine_remove_guards(uam_machine *m);
+/* A guard set, the instrument `name`, on `target`: an address space of m (its brick,
+ * uam_space_brick), or NULL for the machine's first. Placed at any time, sealed or not;
+ * several may share a space. NULL with an error line: a target that is not a space of m, a
+ * name taken, out of memory. */
+uam_instrument *uam_guard_set_create(uam_machine *m, const char *name, uam_brick *target);
+/* Add a guard to the set; returns its id (> 0, unique in the machine), or -1 with err
+ * saying why (not a guard set, a virtual range the space's first hart does not map or a
+ * virtual one on a space no hart executes in, len 0, an empty dir, out of memory). */
+int  uam_guard_add(uam_instrument *set, const uam_guard_spec *spec, char *err, size_t errlen);
+/* Take guard `id` out of the set (false: the set has none of that id); all of them. */
+bool uam_guard_remove(uam_instrument *set, int id);
+void uam_guard_remove_all(uam_instrument *set);
 
 /*
  * Guards written as text (the runner's --guard and --watch, a fuzz route):
@@ -125,15 +136,15 @@ void uam_machine_remove_guards(uam_machine *m);
  * bare "0x1000" the one byte there. Numbers are C literals (0x.., decimal); BEFORE and
  * AFTER take a K/M suffix. p: makes ADDR physical. The direction defaults to rw, the
  * action to `default_action`, the name to the text before the first ','. The text names
- * no space: the spec's is NULL, the machine's first.
+ * no space: the guard goes in the set's.
  */
 bool uam_guard_parse(const char *text, uam_guard_action default_action, uam_guard_spec *spec,
                      char *name, size_t namelen, char *err, size_t errlen);
-int  uam_machine_add_guard_text(uam_machine *m, const char *text, uam_guard_action default_action,
-                                char *err, size_t errlen);
+int  uam_guard_add_text(uam_instrument *set, const char *text, uam_guard_action default_action,
+                        char *err, size_t errlen);
 
 /*
- * Report a hit found by something other than a guard added here (the return guard and
+ * Report a hit found by something other than a guard of a set (the return guard and
  * the guarded heap do; a board's own check may): it becomes the last hit, counts, and
  * gets the hit's action - STOP ends the run with UAM_STOP_GUARD, LOG prints a line -
  * then the observer is told. hit->cpu and hit->pc must be set. `in_access`: called from

@@ -595,6 +595,13 @@ static uam_machine *guard_program(bool jit)
     return m;
 }
 
+/* The machine's guard set "guards" on its first space, placed when first asked for. */
+static uam_instrument *gset(uam_machine *m)
+{
+    uam_instrument *s = uam_machine_find_instrument(m, "guards");
+    return s ? s : uam_guard_set_create(m, "guards", NULL);
+}
+
 static void test_guards(bool jit)
 {
     const char *bk = jit ? "jit" : "interp";
@@ -606,7 +613,7 @@ static void test_guards(bool jit)
     uam_machine *m = guard_program(jit);
     uam_guard_spec g = { .addr = 0x1004, .len = 4, .phys = true, .dir = UAM_GUARD_WRITE,
                          .action = UAM_GUARD_STOP, .name = "w" };
-    int id = uam_machine_add_guard(m, &g, err, sizeof(err));
+    int id = uam_guard_add(gset(m), &g, err, sizeof(err));
     CHECK(id > 0, "%s: add: %s", bk, err);
     EQ64(uam_machine_run(m, 100), UAM_STOP_GUARD, "write guard stops");
     EQ64(uam_machine_cpu(m, 0)->pc, 0x80000008u, "at the store");
@@ -626,7 +633,7 @@ static void test_guards(bool jit)
     uint8_t z[4] = { 0 };
     CHECK(uam_bus_dma_write(uam_machine_bus(m), NULL, 0x1004, z, 4) == UAM_OK, "dma");
     EQ64(uam_machine_guard_hits(m), 1, "exempt accesses do not hit");
-    CHECK(uam_machine_remove_guard(m, id) && !uam_machine_remove_guard(m, id), "remove once");
+    CHECK(uam_guard_remove(gset(m), id) && !uam_guard_remove(gset(m), id), "remove once");
     EQ64(uam_machine_bus(m)->n_watches, 0, "its watch is gone");
     EQ64(uam_machine_run(m, 3), UAM_STOP_INSN_LIMIT, "resumes");
     uam_bus_read(uam_machine_bus(m), 0x1004, 4, UAM_ACC_BE | UAM_ACC_DEBUG, &v);
@@ -636,7 +643,7 @@ static void test_guards(bool jit)
     /* A read guard in front of an address (0x1000-4, virtual): only the under-read hits;
      * the load at 0x1000 and the store do not. */
     m = guard_program(jit);
-    CHECK(uam_machine_add_guard_text(m, "0x80001000-4:r", UAM_GUARD_STOP, err, sizeof(err)) > 0,
+    CHECK(uam_guard_add_text(gset(m), "0x80001000-4:r", UAM_GUARD_STOP, err, sizeof(err)) > 0,
           "%s: text: %s", bk, err);
     EQ64(uam_machine_run(m, 100), UAM_STOP_GUARD, "under-read stops");
     EQ64(uam_machine_cpu(m, 0)->pc, 0x8000000cu, "at the under-read");
@@ -651,12 +658,12 @@ static void test_guards(bool jit)
     /* A range over both sides that only catches writes; an access overlapping a guard
      * partly hits it (the 4-byte store at 0x1004 against [0x1006, 0x1007)). */
     m = guard_program(jit);
-    CHECK(uam_machine_add_guard_text(m, "p:0x1000-4+4:w", UAM_GUARD_STOP, err, sizeof(err)) > 0,
+    CHECK(uam_guard_add_text(gset(m), "p:0x1000-4+4:w", UAM_GUARD_STOP, err, sizeof(err)) > 0,
           "%s: %s", bk, err);
     EQ64(uam_machine_run(m, 100), UAM_STOP_INSN_LIMIT, "reads pass a write guard");
-    uam_machine_remove_guards(m);
+    uam_guard_remove_all(gset(m));
     uam_machine_reset(m, 0x80000000u);
-    CHECK(uam_machine_add_guard_text(m, "p:0x1006", UAM_GUARD_STOP, err, sizeof(err)) > 0, "%s", err);
+    CHECK(uam_guard_add_text(gset(m), "p:0x1006", UAM_GUARD_STOP, err, sizeof(err)) > 0, "%s", err);
     EQ64(uam_machine_run(m, 100), UAM_STOP_GUARD, "a partly overlapping access hits");
     h = uam_machine_guard_last_hit(m);
     CHECK(h && h->addr == 0x1004 && (int64_t)(h->addr - h->start) == -2, "%s: it starts 2 before", bk);
@@ -664,7 +671,7 @@ static void test_guards(bool jit)
 
     /* FAULT: the guest takes the bus fault (seen here by the exception observer). */
     m = guard_program(jit);
-    CHECK(uam_machine_add_guard_text(m, "p:0x1000+4:r,fault", UAM_GUARD_STOP, err, sizeof(err)) > 0,
+    CHECK(uam_guard_add_text(gset(m), "p:0x1000+4:r,fault", UAM_GUARD_STOP, err, sizeof(err)) > 0,
           "%s", err);
     uam_exception e = { 0 };
     uam_machine_add_exc_hook(m, stop_on_exc, &e);
@@ -678,7 +685,7 @@ static void test_guards(bool jit)
     /* LOG: the access happens and is recorded, with the value; a virtual range across a
      * page boundary that kseg0 maps contiguously is one watch. */
     m = guard_program(jit);
-    CHECK(uam_machine_add_guard_text(m, "0x80000ff0+32,log", UAM_GUARD_STOP, err, sizeof(err)) > 0,
+    CHECK(uam_guard_add_text(gset(m), "0x80000ff0+32,log", UAM_GUARD_STOP, err, sizeof(err)) > 0,
           "%s", err);
     EQ64(uam_machine_bus(m)->n_watches, 1, "one physically contiguous piece");
     EQ64(uam_machine_run(m, 100), UAM_STOP_INSN_LIMIT, "log does not stop");
@@ -695,13 +702,13 @@ static void test_guards(bool jit)
 
     /* Errors: an unmapped virtual range, bad specs. */
     m = guard_program(jit);
-    CHECK(uam_machine_add_guard_text(m, "0xC0000000+4", UAM_GUARD_STOP, err, sizeof(err)) < 0
+    CHECK(uam_guard_add_text(gset(m), "0xC0000000+4", UAM_GUARD_STOP, err, sizeof(err)) < 0
           && strstr(err, "does not map"), "kseg2 without a TLB entry: %s", err);
     g = (uam_guard_spec){ .addr = 0, .len = 0, .phys = true, .dir = UAM_GUARD_RW };
-    CHECK(uam_machine_add_guard(m, &g, err, sizeof(err)) < 0, "len 0");
+    CHECK(uam_guard_add(gset(m), &g, err, sizeof(err)) < 0, "len 0");
     g.len = 4;
     g.dir = 0;
-    CHECK(uam_machine_add_guard(m, &g, err, sizeof(err)) < 0, "no direction");
+    CHECK(uam_guard_add(gset(m), &g, err, sizeof(err)) < 0, "no direction");
     EQ64(uam_machine_bus(m)->n_watches, 0, "nothing left behind");
     tm_free(m);
 }

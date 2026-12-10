@@ -366,7 +366,8 @@ name defaults to the text before the first `,`.
   at a write guard, and the boot then never reaches the begin pc: no snapshot, no inputs
   run (exit 2, `boot did not reach the begin pc ...: guarded memory access`). Use `:r` for
   a buffer the boot writes, guard memory the boot does not touch, or, in a program, add the
-  guard (`uam_machine_add_guard`) after `uam_fuzz_boot`. A route's redzones are armed only
+  guard (`uam_guard_add` to a guard set of your own, `uam_guard_set_create`) after
+  `uam_fuzz_boot`. A route's redzones are armed only
   once inputs arrive, so they never have this problem.
 - Instruction fetches, debug accesses (gdb, `--dump-mem`) and DMA are not guarded: a NIC
   route whose device DMAs the frame into the ring does not trip a guard on the ring; the
@@ -599,5 +600,5 @@ Such a program is analysis code, not part of the board: keep it outside `emulati
 registered `build` exactly as the runner does. A result that names a guard
 (`r.guard_valid`) carries the hit in `r.guard` (`uam_guard_hit`: name, processor, pc, the
 access's address and the guard's range, so `addr - start` is the offset into it, size,
-direction). Guards a program adds with `uam_machine_add_guard` after `uam_fuzz_boot` are
-not armed during boot.
+direction). Guards a program adds with `uam_guard_add` (to a guard set it places with
+`uam_guard_set_create`) after `uam_fuzz_boot` are not armed during boot.

@@ -65,6 +65,7 @@ typedef struct mem_route {
     int64_t  ext_delta;
     int      before_id, after_id;
     uint64_t after_lo, after_hi;   /* the armed after zone (after_id > 0) */
+    uam_instrument *zones;         /* the guard set "fuzz-redzones" (NULL: none placed) */
     /* guardabs=ADDR:N (the older form of a fixed zone; --guard does it generally) */
     bool     abs;
     uint64_t abs_addr, abs_n;
@@ -689,31 +690,40 @@ static uam_status write_virt(uam_machine *m, uint64_t va, const uint8_t *data, s
     return UAM_OK;
 }
 
-/* A redzone of the input buffer: a guard in the space the buffer is written in. */
-static int arm_zone(uam_machine *m, const char *name, uint64_t lo, uint64_t hi, unsigned dir)
+/* A redzone of the input buffer: a guard in the space the buffer is written in, in the
+ * route's guard set (placed with the first). */
+static int arm_zone(mem_route *r, uam_machine *m, const char *name, uint64_t lo, uint64_t hi,
+                    unsigned dir)
 {
-    char err[256];
+    char err[256] = "cannot place the guard set (see the log)";
+    if (!r->zones)
+        r->zones = uam_guard_set_create(m, "fuzz-redzones",
+                                        uam_space_brick(uam_hart_space(uam_machine_default_hart(m))));
     uam_guard_spec g = { .addr = lo, .len = hi - lo, .dir = dir, .action = UAM_GUARD_STOP,
-                         .name = name, .space = uam_hart_space(uam_machine_default_hart(m)) };
-    int id = uam_machine_add_guard(m, &g, err, sizeof(err));
+                         .name = name };
+    int id = r->zones ? uam_guard_add(r->zones, &g, err, sizeof(err)) : -1;
     if (id < 0)
         uam_log(UAM_LOG_ERROR, "fuzz", "cannot arm the %s redzone [0x%llx, 0x%llx): %s", name,
                 (unsigned long long)lo, (unsigned long long)hi, err);
     return id;
 }
 
-static void disarm(uam_machine *m, int *id)
+static void disarm(mem_route *r, int *id)
 {
     if (*id > 0)
-        uam_machine_remove_guard(m, *id);
+        uam_guard_remove(r->zones, *id);
     *id = 0;
 }
 
+/* Every zone off, and the route's guard set taken off. */
 static void mem_disarm(mem_route *r, uam_machine *m)
 {
-    disarm(m, &r->before_id);
-    disarm(m, &r->after_id);
-    disarm(m, &r->abs_id);
+    (void)m;
+    disarm(r, &r->before_id);
+    disarm(r, &r->after_id);
+    disarm(r, &r->abs_id);
+    uam_instrument_remove(r->zones);
+    r->zones = NULL;
 }
 
 /* The input's legitimate extent: its length, or what its length field says. false: the
@@ -743,26 +753,26 @@ static bool extent(const mem_route *r, uam_machine *m, const uint8_t *data, size
 static uam_status arm_zones(mem_route *r, uam_machine *m, const uint8_t *data, size_t len)
 {
     if (r->before_dir && r->before_id <= 0
-        && (r->before_id = arm_zone(m, "mem-before", r->addr - r->before_n, r->addr,
+        && (r->before_id = arm_zone(r, m, "mem-before", r->addr - r->before_n, r->addr,
                                     r->before_dir)) < 0)
         return UAM_ERR_INVALID;
     if (r->abs && r->abs_id <= 0
-        && (r->abs_id = arm_zone(m, "mem-abs", r->abs_addr, r->abs_addr + r->abs_n,
+        && (r->abs_id = arm_zone(r, m, "mem-abs", r->abs_addr, r->abs_addr + r->abs_n,
                                  UAM_GUARD_READ)) < 0)
         return UAM_ERR_INVALID;
     if (!r->after_dir)
         return UAM_OK;
     uint64_t L, hi = r->max + r->after_n;
     if (!extent(r, m, data, len, &L) || L >= hi) {
-        disarm(m, &r->after_id);
+        disarm(r, &r->after_id);
         return UAM_OK;
     }
     if (r->after_id > 0 && r->after_lo == r->addr + L && r->after_hi == r->addr + hi)
         return UAM_OK;   /* the same zone as last time */
-    disarm(m, &r->after_id);
+    disarm(r, &r->after_id);
     r->after_lo = r->addr + L;
     r->after_hi = r->addr + hi;
-    r->after_id = arm_zone(m, "mem-after", r->after_lo, r->after_hi, r->after_dir);
+    r->after_id = arm_zone(r, m, "mem-after", r->after_lo, r->after_hi, r->after_dir);
     return r->after_id < 0 ? UAM_ERR_INVALID : UAM_OK;
 }
 

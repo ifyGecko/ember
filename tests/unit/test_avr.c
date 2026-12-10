@@ -345,6 +345,13 @@ static void test_gptimer(void)
 
 /* A guard's address is a data-space address, as the firmware stores to it (and as the
  * fuzz harness writes a mem: route's input): it must not land in program memory. */
+/* The machine's guard set "guards" on its first space, placed when first asked for. */
+static uam_instrument *gset(uam_machine *m)
+{
+    uam_instrument *s = uam_machine_find_instrument(m, "guards");
+    return s ? s : uam_guard_set_create(m, "guards", NULL);
+}
+
 static void test_guard(void)
 {
     uam_machine *m = machine(&uam_avr_e_ref);
@@ -353,7 +360,7 @@ static void test_guard(void)
     put16(m, 0x404, 0x0201);
     put16(m, 0x406, RJMP_SELF);
     char err[256] = "";
-    CHECK(uam_machine_add_guard_text(m, "0x200+4:w,log", UAM_GUARD_STOP, err, sizeof(err)) > 0,
+    CHECK(uam_guard_add_text(gset(m), "0x200+4:w,log", UAM_GUARD_STOP, err, sizeof(err)) > 0,
           "%s", err);
     FILE *quiet = fopen("/dev/null", "w");
     uam_machine_set_guard_log(m, quiet);
