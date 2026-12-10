@@ -455,7 +455,7 @@ static void test_sites(void)
     uam_bus_load_bytes(uam_machine_bus(m), 0x2020, p.rec[1].orig, 2);
     char out[1024] = "";
     FILE *f = fmemopen(out, sizeof(out), "w");
-    size_t bad_sites = cf_check_sites(m, &p, sites, f, 4);
+    size_t bad_sites = cf_check_sites(uam_machine_hart(m, 0), &p, sites, f, 4);
     fclose(f);
     EQ64(bad_sites, 1, "one mismatching site");
     CHECK(strstr(out, "2 of 3 sites match") && strstr(out, "site 2"), "check report:\n%s", out);

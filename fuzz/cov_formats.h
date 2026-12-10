@@ -153,10 +153,10 @@ bool cf_bounds_apply(const cf_markers *b, uint64_t base0, unsigned addr_width, u
                      cf_bounds *out, char *err, size_t errlen);
 void cf_bounds_free(cf_bounds *bd);
 
-/* Compare each site's bytes in guest memory (through the ISA's translation, debug reads)
- * with orig[]. Prints a summary and the first `max_report` mismatches to `log`; returns
- * the number of mismatches (unreadable sites count as mismatches). */
-size_t cf_check_sites(uam_machine *m, const cf_sites *p, const uam_cov_site *sites,
+/* Compare each site's bytes in guest memory as hart h sees it (through its translation,
+ * debug reads) with orig[]. Prints a summary and the first `max_report` mismatches to
+ * `log`; returns the number of mismatches (unreadable sites count as mismatches). */
+size_t cf_check_sites(uam_hart *h, const cf_sites *p, const uam_cov_site *sites,
                       FILE *log, unsigned max_report);
 
 /* ---- the fuzz network frontend (frontend_net.c) ------------------------------ */

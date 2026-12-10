@@ -112,6 +112,14 @@ typedef struct uam_fuzz_config {
     const char     *save_snapshot; /* if set: the begin snapshot is also saved to this file
                                     * (uam_snapshot_save) once the boot reached it, so that
                                     * other processes can start from it (--fuzz-snapshot) */
+    /* Harts (of m; NULL: as on a machine of one hart). */
+    uam_hart       *hart;          /* the fuzz target: the begin and end pcs are its alone
+                                    * (NULL: any hart's arrival counts); and its ISA, pc and
+                                    * view stand for the harness wherever one hart's are
+                                    * taken (uam_fuzz_hart) */
+    uam_hart       *crash_pc_hart; /* the crash pcs are this hart's alone (NULL: any hart's) */
+    uam_hart       *cov_hart;      /* coverage (sites or blocks) counts on this hart alone
+                                    * (NULL: on every hart) */
 } uam_fuzz_config;
 
 #define UAM_FUZZ_DEFAULT_ITER_INSNS UINT64_C(10000000)
@@ -224,21 +232,25 @@ uam_status uam_fuzz_set_block_coverage_ex(uam_fuzz *f, const uam_cov_block_opts 
 /*
  * Input routes. Built in, by spec string:
  *   "mem:ADDR[,len=ADDR][,max=N][,reject][,before=N[:DIR]][,after[=N][:DIR]]
- *        [,extent=@OFF:SZ[:le|:be][+D|-D]]"
- *                                  write the input to guest memory at virtual ADDR,
- *                                  optionally its length as a 32-bit word in the CPU's
- *                                  byte order, truncated to N bytes (default 4096), or with
+ *        [,extent=@OFF:SZ[:le|:be][+D|-D]][,hart=NAME][,space=NAME]"
+ *                                  write the input to guest memory at virtual ADDR as the
+ *                                  hart sees it (hart=, else uam_fuzz_hart; the space it
+ *                                  executes in), or in space= (a virtual address translated
+ *                                  through hart=, else the space's first hart; a space no
+ *                                  hart executes in takes physical addresses, words
+ *                                  little endian), optionally its length as a 32-bit word
+ *                                  in that hart's byte order, truncated to N bytes (default 4096), or with
  *                                  "reject" refused when longer (verdict REJECTED).
  *                                  Redzones around the buffer [ADDR, ADDR + max) are STOP
  *                                  guards (guard.h), so touching one is CRASH_GUARD; DIR is
- *                                  r, w or rw (the default):
+ *                                  r, w or rw (the default); they are in the route's space:
  *                                    before=N   [ADDR - N, ADDR): an under-read/-write
  *                                    after[=N]  [ADDR + L, ADDR + max + N): past the input's
  *                                               legitimate extent L - the unused rest of
  *                                               the buffer and N bytes beyond it (default 0)
  *                                  L is the delivered byte count, or with "extent" the
  *                                  SZ-byte (1, 2, 4, 8) length field at input offset OFF, in
- *                                  the given byte order (default the CPU's), plus D; never
+ *                                  the given byte order (default the hart's), plus D; never
  *                                  less than the end of the field itself. An input too short
  *                                  to hold the field gets no after zone.
  *                                  Older forms: "guard" = after:r; "guard=@OFF:SZ[+-D]" =
@@ -310,6 +322,10 @@ unsigned               uam_fuzz_cmp_modes(const uam_fuzz *f);
 bool                   uam_fuzz_cmp_arm(uam_fuzz *f);
 const uam_cmp_entry   *uam_fuzz_cmp_log(const uam_fuzz *f, size_t *n, uint64_t *dropped);
 void                   uam_fuzz_get_info(const uam_fuzz *f, uam_fuzz_info *info);
+/* The hart that stands for the harness: uam_fuzz_config.hart, else the machine's first.
+ * info.arch and info.isa are its ISA's; a mem: route writes through it by default and a
+ * fuzz peer hears its byte order. */
+uam_hart              *uam_fuzz_hart(const uam_fuzz *f);
 
 /* Stop at the next instruction boundary and end uam_fuzz_run. Signal-safe. */
 void       uam_fuzz_abort(uam_fuzz *f);

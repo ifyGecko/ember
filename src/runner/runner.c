@@ -282,6 +282,26 @@ static char *take_sel(const char *opt, const char *arg, unsigned allow, uam_name
     return copy;
 }
 
+/* A fuzz pc option's text without its hart=. The options of a kind (the boundaries, the
+ * crash pcs) are on one hart: the one any of them names (two names are refused), every
+ * hart when none does. NULL after saying why. */
+static const char *fuzz_pc_sel(const char *opt, const char *arg, uam_name_sel *kind)
+{
+    uam_name_sel sel;
+    char *a = take_sel(opt, arg, UAM_SEL_HART, &sel);
+    if (!a)
+        return NULL;
+    if (sel.hart[0] && kind->hart[0] && strcmp(sel.hart, kind->hart)) {
+        fprintf(stderr, "uam-run: bad --%s '%s': the %s are on one hart, and another names "
+                "hart=%s\n", opt, arg, !strcmp(opt, "fuzz-crash-pc") ? "crash pcs" : "boundaries",
+                kind->hart);
+        return NULL;
+    }
+    if (sel.hart[0])
+        *kind = sel;
+    return a;
+}
+
 /* Where an option's selectors point on machine m. false after saying why. */
 static bool where_of(uam_machine *m, const char *opt, const uam_name_sel *sel, uam_name_where *w)
 {
@@ -643,14 +663,18 @@ static void usage(FILE *out)
         "                          site list, from the number of sites; blocks: 4x per N > 2)\n"
         "      --cov-out FILE      write the raw coverage map to FILE when the run stops\n"
         "                          (fuzzing: the last input's map)\n"
-        "      --fuzz-begin PC     fuzz: boot to PC, snapshot there, run each input from it\n"
-        "                          (PC: an address or an ELF symbol, SYM[+OFF]; so for\n"
-        "                          --fuzz-end, --fuzz-crash-pc, --break, --snapshot-at and\n"
-        "                          --return-ok; every other address is a number)\n"
-        "                          (repeatable: the snapshot is at the first one reached, and\n"
-        "                          any of them begins an iteration)\n"
-        "      --fuzz-end PC       an iteration ends at PC (repeatable: any of them; default:\n"
-        "                          when a --fuzz-begin PC is reached again)\n"
+        "      --fuzz-begin PC[,hart=NAME]  fuzz: boot to PC, snapshot there, run each input\n"
+        "                          from it (PC: an address or an ELF symbol, SYM[+OFF]; so\n"
+        "                          for --fuzz-end, --fuzz-crash-pc, --break, --log-pc,\n"
+        "                          --snapshot-at and --return-ok; every other address is a\n"
+        "                          number) (repeatable: the snapshot is at the first one\n"
+        "                          reached, and any of them begins an iteration). hart=: the\n"
+        "                          boundaries are that hart's alone (one hart for every\n"
+        "                          --fuzz-begin and --fuzz-end), and it is the fuzz target:\n"
+        "                          the input is written through it, its ISA is the one\n"
+        "                          reported; default: any hart's arrival, the first hart\n"
+        "      --fuzz-end PC[,hart=NAME]  an iteration ends at PC (repeatable: any of them;\n"
+        "                          default: when a --fuzz-begin PC is reached again)\n"
         "      --fuzz-begin-skip N boot passes the begin PC N times and snapshots at the next\n"
         "                          arrival (firmware that runs its handler at start-up)\n"
         "      --fuzz-input ROUTE  how inputs reach the guest: mem:ADDR[,len=ADDR][,max=N]\n"
@@ -658,12 +682,16 @@ static void usage(FILE *out)
         "                          [,before=N[:DIR]] [,after[=N][:DIR]] (redzones in front of\n"
         "                          the buffer and past the input in it: verdict crash-guard;\n"
         "                          DIR r, w or rw) [,extent=@OFF:SZ[:le|:be][+-D]] (the input's\n"
-        "                          length field bounds it instead of its size),\n"
+        "                          length field bounds it instead of its size)\n"
+        "                          [,hart=NAME] [,space=NAME] (written through that hart,\n"
+        "                          default the fuzz target, or in that space: words in the\n"
+        "                          hart's byte order),\n"
         "                          mmio (--mmio-rule input registers), a board input\n"
         "                          (stock boards: uart0; x86_64-ref: com1), or a --link port\n"
         "                          (PORT=none; the input is records of a 16-bit little-endian\n"
         "                          length and that many bytes, one message each)\n"
-        "      --fuzz-crash-pc PC  reaching PC is a crash (repeatable)\n"
+        "      --fuzz-crash-pc PC[,hart=NAME]  reaching PC is a crash (repeatable; hart=: that\n"
+        "                          hart's arrivals alone, one hart for every crash pc)\n"
         "      --fuzz-crash-exc L  exceptions that are crashes: comma list of fetch, load,\n"
         "                          store, align, xlate, trap, sysreg, all, none\n"
         "                          (default fetch,load,store,align)\n"
@@ -1667,6 +1695,8 @@ static int run_main(int argc, char **argv, const ext_set *es)
     size_t n_fuzz_end = 0, n_more_begins = 0;
     bool have_begin = false, fuzz_opts = false;
     const char *fuzz_input = NULL, *fuzz_replay = NULL, *fuzz_snapshot = NULL;
+    /* hart= of the boundary options (all the same) and of the crash pcs (likewise) */
+    uam_name_sel fuzz_bound_sel = { { 0 }, { 0 } }, fuzz_crash_sel = { { 0 }, { 0 } };
     bool fuzz_uninit = false;
     uint32_t fuzz_uninit_pattern = UAM_UNINIT_DEFAULT_PATTERN;
     struct { uint64_t lo, len; } uninit_excl[MAX_LIST];
@@ -2065,37 +2095,54 @@ static int run_main(int argc, char **argv, const ext_set *es)
                 fprintf(stderr, "uam-run: at most %d --fuzz-begin options\n", MAX_LIST + 1);
                 return 2;
             }
-            if (!pc_arg(&syms, "fuzz-begin", optarg,
+        {
+            const char *a = fuzz_pc_sel("fuzz-begin", optarg, &fuzz_bound_sel);
+            if (!a)
+                return 2;
+            if (!pc_arg(&syms, "fuzz-begin", a,
                         have_begin ? &fuzz_more_begins[n_more_begins++] : &fz.begin_pc, NULL, 0)) {
-                fprintf(stderr, "uam-run: bad --fuzz-begin '%s' (ADDR or SYMBOL[+OFFSET])\n", optarg);
+                fprintf(stderr, "uam-run: bad --fuzz-begin '%s' (ADDR or SYMBOL[+OFFSET], "
+                        "[,hart=NAME])\n", optarg);
                 return 2;
             }
             have_begin = true;
             break;
+        }
         case OPT_FUZZ_END:
             if (n_fuzz_end == MAX_LIST) {
                 fprintf(stderr, "uam-run: at most %d --fuzz-end options\n", MAX_LIST);
                 return 2;
             }
-            if (!pc_arg(&syms, "fuzz-end", optarg, &fuzz_end_pcs[n_fuzz_end++], NULL, 0)) {
-                fprintf(stderr, "uam-run: bad --fuzz-end '%s' (ADDR or SYMBOL[+OFFSET])\n", optarg);
+        {
+            const char *a = fuzz_pc_sel("fuzz-end", optarg, &fuzz_bound_sel);
+            if (!a)
+                return 2;
+            if (!pc_arg(&syms, "fuzz-end", a, &fuzz_end_pcs[n_fuzz_end++], NULL, 0)) {
+                fprintf(stderr, "uam-run: bad --fuzz-end '%s' (ADDR or SYMBOL[+OFFSET], "
+                        "[,hart=NAME])\n", optarg);
                 return 2;
             }
             fuzz_opts = true;
             break;
+        }
         case OPT_FUZZ_INPUT: fuzz_input = optarg; fuzz_opts = true; break;
         case OPT_FUZZ_CRASH_PC:
             if (fz.n_crash_pcs == MAX_LIST) {
                 fprintf(stderr, "uam-run: at most %d --fuzz-crash-pc options\n", MAX_LIST);
                 return 2;
             }
-            if (!pc_arg(&syms, "fuzz-crash-pc", optarg, &fuzz_crash_pcs[fz.n_crash_pcs++], NULL, 0)) {
-                fprintf(stderr, "uam-run: bad --fuzz-crash-pc '%s' (ADDR or SYMBOL[+OFFSET])\n",
-                        optarg);
+        {
+            const char *a = fuzz_pc_sel("fuzz-crash-pc", optarg, &fuzz_crash_sel);
+            if (!a)
+                return 2;
+            if (!pc_arg(&syms, "fuzz-crash-pc", a, &fuzz_crash_pcs[fz.n_crash_pcs++], NULL, 0)) {
+                fprintf(stderr, "uam-run: bad --fuzz-crash-pc '%s' (ADDR or SYMBOL[+OFFSET], "
+                        "[,hart=NAME])\n", optarg);
                 return 2;
             }
             fuzz_opts = true;
             break;
+        }
         case OPT_FUZZ_CRASH_EXC:
             if (!uam_fuzz_parse_exc_classes(optarg, &fz.crash_exc)) {
                 fprintf(stderr, "uam-run: bad --fuzz-crash-exc '%s' (classes: fetch, load, store, "
@@ -2748,9 +2795,23 @@ static int run_main(int argc, char **argv, const ext_set *es)
     for (unsigned i = 0; i < n_mem_dumps; i++)
         if (!where_of(m, "dump-mem", &mem_sel[i], &mem_where[i]))
             goto out_world;
+    if (fuzz_bound_sel.hart[0]) {
+        uam_name_where fw;
+        if (!where_of(m, "fuzz-begin", &fuzz_bound_sel, &fw))
+            goto out_world;
+        fz.hart = fw.hart;
+    }
+    if (fuzz_crash_sel.hart[0]) {
+        uam_name_where fw;
+        if (!where_of(m, "fuzz-crash-pc", &fuzz_crash_sel, &fw))
+            goto out_world;
+        fz.crash_pc_hart = fw.hart;
+    }
     uam_runner_setup xs = { .m = m, .have_image = image != NULL, .image = info,
                             .have_raw_base = have_raw_base, .raw_base = raw_base,
                             .image_path = image, .cov_blocks = cov_blocks,
+                            /* 16.9: no hart named, the first stands for the fuzz target */
+                            .hart = fz.hart ? fz.hart : uam_machine_default_hart(m),
                             .map_size_option = cov_map_size_given ? (uint32_t)cov_map_size : 0 };
     for (size_t e = 0; e < es->n; e++) {
         if (!es->ext[e]->setup)
@@ -2770,6 +2831,7 @@ static int run_main(int argc, char **argv, const ext_set *es)
             xs.block_scheme = true; xs.scheme = one.scheme; xs.history = one.history;
             xs.skip_repeats = one.skip_repeats; xs.map_size = one.map_size;
             xs.ranges = one.ranges; xs.n_ranges = one.n_ranges; xs.contexts = one.contexts;
+            xs.cov_hart = one.cov_hart;
         }
         if (one.have_begin) {
             xs.have_begin = true; xs.begin_pc = one.begin_pc; xs.end_pcs = one.end_pcs;
@@ -2791,6 +2853,7 @@ static int run_main(int argc, char **argv, const ext_set *es)
         fz.history = xs.history;
         fz.skip_repeats = xs.skip_repeats;
     }
+    fz.cov_hart = xs.cov_hart;
     if (xs.have_begin) {
         fz.begin_pc = xs.begin_pc;
         fz.more_begin_pcs = xs.more_begin_pcs;
@@ -2821,7 +2884,9 @@ static int run_main(int argc, char **argv, const ext_set *es)
         const uam_cov_block_opts bo = { .mask = (uint32_t)cov_map_size - 1, .ranges = xs.ranges,
                                         .n_ranges = xs.n_ranges, .splits = true,
                                         .contexts = xs.contexts };
-        if (!cov_map || !uam_coverage_create_blocks(m, "coverage", NULL, &cov_state,
+        if (!cov_map || !uam_coverage_create_blocks(m, "coverage",
+                                                    xs.cov_hart ? uam_hart_brick(xs.cov_hart)
+                                                                : NULL, &cov_state,
                                                     xs.block_scheme ? &bo : NULL)) {
             fprintf(stderr, "uam-run: cannot enable coverage\n");
             goto out_world;

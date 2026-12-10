@@ -13,6 +13,9 @@
 #   --dump-mem     virtual through hart1 (MIPS kseg0) reads the MIPS code; space=bus
 #                  translates through the space's first hart (the RV32: no translation)
 #   --watch, --mmio-rule, --map  space=bus accepted
+#   fuzzing        --fuzz-begin/--fuzz-end/--fuzz-crash-pc hart=, a mem: route's hart= and
+#                  space= (where it writes, the length's byte order, the redzones),
+#                  --cov-range hart=
 #   errors         an unknown hart, space or machine, hart= where space= is wanted and the
 #                  other way round, cpu=N on --on: each exit 2 with the names there are
 set -eu
@@ -84,6 +87,35 @@ run --mmio-rule 0x200000=fixed:0x5,space=bus --map=space=bus -n 10 >/dev/null 2>
 grep -q "^bus map of 'rv32-mips-test', space bus:" "$T/err" && grep -q 'rule0-0x200000' "$T/err" ||
     fail "--mmio-rule and --map on space=bus"
 
+# ---- fuzzing on hart1 ---------------------------------------------------------------------------
+# The MIPS idle loop (0x800200cc: a store to the stack, 0x800200e0 its inner loop) is the
+# iteration; the input goes to MIPS kseg0 0x80080000 (physical 0x80000).
+LOOP=0x800200cc
+printf 'hello world' > "$T/in"
+FZ="--fuzz-begin $LOOP,hart=hart1 --fuzz-end 0x800200e0 --fuzz-replay $T/in"
+probe="pc=0x800200e0,hart=hart1,count=1,log [p:0x80100]:4 [p:0x80000]:4"
+run $FZ --fuzz-input mem:0x80080000,len=0x80080100 --on "$probe" >/dev/null 2>"$T/err" || true
+grep -q '^rule pc=0x800200e0: hart1 pc 0x800200e0 \[p:0x80100\]:4=0xb \[p:0x80000\]:4=0x68656c6c ' \
+    "$T/err" || fail "fuzz: the input through hart1 (the boundaries' hart), length big endian: $(cat "$T/err")"
+run $FZ --fuzz-input mem:0x80000,len=0x80100,space=bus --on "$probe" >/dev/null 2>"$T/err" || true
+grep -q '\[p:0x80100\]:4=0xb000000 ' "$T/err" ||
+    fail "fuzz: space=bus writes physically, the length in its first hart's (RV32) order"
+rc=0; run $FZ --fuzz-input mem:0x80080000,hart=hart0 >/dev/null 2>"$T/err" || rc=$?
+grep -q 'delivering an input' "$T/err" || fail "fuzz: 0x80080000 through hart0 (unmapped) did not fail"
+for h in hart0:0 hart1:1; do
+    run $FZ --fuzz-input mem:0x80080000 --cov-range 0x80020000+0x1000,hart=${h%:*} >"$T/out" 2>&1 || true
+    grep -q "^replay: .*: ok .* buckets=${h#*:}$" "$T/out" || fail "fuzz: --cov-range hart=${h%:*}: $(cat "$T/out")"
+done
+run $FZ --fuzz-input mem:0x80080000 --fuzz-crash-pc 0x800200d4,hart=hart1 >"$T/out" 2>&1 || true
+grep -q ': crash-oracle pc=0x800200d4 ' "$T/out" || fail "fuzz: --fuzz-crash-pc hart=hart1"
+run $FZ --fuzz-input mem:0x80080000 --fuzz-crash-pc 0x800200d4,hart=hart0 >"$T/out" 2>&1 || true
+grep -q ': ok ' "$T/out" || fail "fuzz: --fuzz-crash-pc hart=hart0 is not hart1's"
+# the after redzone through hart1's kseg0: the loop's store to sp = 0x80080010 is past the input
+run $FZ --fuzz-input mem:0x80080000,after,hart=hart1 --on "pc=$LOOP,hart=hart1,set r29=0x80080010" \
+    >"$T/out" 2>&1 || true
+grep -q ': crash-guard pc=0x800200cc .*guard mem-after \[0x8000b, 0x81000)' "$T/out" ||
+    fail "fuzz: the after redzone through hart1: $(cat "$T/out")"
+
 # ---- errors ------------------------------------------------------------------------------------
 check_bad() {   # PATTERN OPTION...
     pat=$1; shift
@@ -99,6 +131,10 @@ check_bad 'this takes space=, not hart=' --map=hart=hart0
 check_bad 'hart= given twice' --snapshot-at $MAIN,hart=hart1,hart=hart1
 check_bad 'hart=NAME (harts: hart0 hart1)' --on "pc=$MAIN,cpu=1,stop"
 check_bad 'unlike ISAs' --on "pc=$MAIN,set r8=1"
+check_bad 'the boundaries are on one hart, and another names hart=hart1' \
+    --fuzz-begin $MAIN,hart=hart1 --fuzz-end 0x10000,hart=hart0 --fuzz-input mem:0 --fuzz-replay "$T/in"
+check_bad 'every --cov-range names the same hart=' --cov-range 0+4,hart=hart0 --cov-range 8+4 --cov-blocks
+check_bad '(spaces: bus)' --fuzz-begin $MAIN --fuzz-input mem:0,space=nope --fuzz-replay "$T/in"
 rc=0; run --on "pc=$MAIN,hart=hart1,count=1,set r8=0x55,log r8" -n 20000 >/dev/null 2>"$T/err" || rc=$?
 grep -q '^rule pc=0x80020020: hart1 pc 0x80020020 r8=0x55 ' "$T/err" ||
     fail "--on hart=hart1: $(cat "$T/err")"

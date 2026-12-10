@@ -94,9 +94,10 @@ code's path:
   six different periods gives one set of buckets with `isolate` and six with `follow` (the
   handler continues the interrupted code's history, as plain edges would).
 
-`--cov-range R` (repeatable) counts only blocks that start in R: `LO-HI`, `LO+LEN`, an ELF
+`--cov-range R[,hart=NAME]` (repeatable) counts only blocks that start in R: `LO-HI`, `LO+LEN`, an ELF
 symbol `SYM` (its size), `SYM-SYM2` (from SYM up to where SYM2 starts: SYM2's own body is
-not in the range) or `SYM+LEN`; at most 64 ranges. Code outside every range neither counts nor
+not in the range) or `SYM+LEN`; at most 64 ranges. With `hart=` coverage counts on that
+hart alone (every range names the same one). Code outside every range neither counts nor
 enters the history, so the parser under test, not the scheduler, the idle task or a C
 library, makes the buckets. The map is 64 KiB for N <= 2 and four times larger for each N
 above (at most 4 MiB; `--cov-map-size`). Begin, end and crash pcs can be ELF symbols too, so
@@ -197,7 +198,7 @@ map. That is intended: it does not depend on the input.
 
 | Route | Delivery |
 |---|---|
-| `mem:ADDR[,len=ADDR][,max=N][,reject]` `[,before=N[:DIR]][,after[=N][:DIR]][,extent=@OFF:SZ[:le\|:be][+D\|-D]]` | the input written at virtual ADDR (truncated to N bytes, default 4096; with `reject`, a longer input is refused instead: verdict rejected), and optionally its length as a 32-bit word in the CPU's byte order; redzones around the buffer (below) |
+| `mem:ADDR[,len=ADDR][,max=N][,reject]` `[,before=N[:DIR]][,after[=N][:DIR]][,extent=@OFF:SZ[:le\|:be][+D\|-D]]` `[,hart=NAME][,space=NAME]` | the input written at virtual ADDR (truncated to N bytes, default 4096; with `reject`, a longer input is refused instead: verdict rejected), and optionally its length as a 32-bit word in the hart's byte order; redzones around the buffer (below). The hart is `hart=`, else the fuzz target (the hart `--fuzz-begin` names, else the first); with `space=` the bytes go to that space, a virtual ADDR translated through `hart=` or the space's first hart (a space no hart executes in takes physical addresses, the length little endian) |
 | `mmio` | the stream that `--mmio-rule ADDR=input` registers read |
 | a board input | anything a board published with `uam_machine_add_input`; the stock boards publish their console UART: `uart0`, `com1` on `x86_64-ref` (the receive FIFO; what does not fit is dropped) |
 | a link port | the name of a `--link PORT=none` port ([`link.md`](link.md)): the input's bytes are records, each a 16-bit little-endian length and that many payload bytes, and each record is one message handed to the port's device in order (a record that runs past the end takes what is left; an input under two bytes, or one byte left behind the last record, is one message, so no byte goes unused). Nothing is dropped: what the device has no room for waits in the port |
@@ -635,7 +636,11 @@ as STAGE.
 - Several processors (`-o cpus=N`) share one map: each counts in its own history, so the map
   does not depend on where the slices end, and a result's pc is that of the processor that
   ended the iteration (a guard hit also gives its number, `uam_fuzz_result.guard.cpu`). Edges
-  between processors are not counted.
+  between processors are not counted. `--fuzz-begin PC,hart=NAME` (and `--fuzz-end`) puts the
+  boundaries on one hart, which is then the fuzz target (`uam_fuzz_config.hart`,
+  `uam_fuzz_hart`: the input route's hart, the reported ISA, a fuzz peer's byte order);
+  `--fuzz-crash-pc PC,hart=NAME` the crash pcs (`crash_pc_hart`); `--cov-range R,hart=NAME`
+  the coverage (`cov_hart`).
 - Interrupts are reported only when taken, and only as a crash (`--fuzz-crash-irq`); an
   interrupt line that is raised but masked is invisible to the harness.
 - Block coverage's interrupt contexts are restored by exception returns: the eight newest

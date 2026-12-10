@@ -5,7 +5,8 @@
  *   --cov-sites FILE        coverage sites from a site list (fuzz/tools/gen_sites.py), in
  *                           place of block coverage (ember's blocks, no list: the runner's
  *                           --cov-blocks, the default when fuzzing; N, rotation, mode apply)
- *   --cov-range R           block coverage only in R: LO-HI, LO+LEN, SYM, SYM-SYM, SYM+LEN
+ *   --cov-range R[,hart=NAME]  block coverage only in R: LO-HI, LO+LEN, SYM, SYM-SYM,
+ *                           SYM+LEN; hart=: coverage on that hart alone
  *   --cov-irq isolate|follow  block coverage: an interrupt handler's own history (default)
  *                           or the interrupted code's
  *   --cov-module NAME=BASE  a module's load base (repeatable; before the list's base table)
@@ -26,6 +27,7 @@
 #include <string.h>
 
 #include "cov_formats.h"
+#include "uam/name.h"
 #include "uam/runner.h"
 
 #define MAX_MODULE_OPTS 32
@@ -45,10 +47,12 @@ typedef struct cli {
     bool            scheme_given;   /* --cov-scheme (not for block coverage) */
     bool            irq_follow;     /* --cov-irq follow */
     bool            irq_given;
-    const char     *range_text[MAX_RANGES];
+    char           *range_text[MAX_RANGES];   /* without hart= */
     size_t          n_ranges;
+    char            range_hart[UAM_NAME_MAX];  /* the hart= of the ranges ("": none) */
     uam_cov_range   ranges[MAX_RANGES];
     bool            blocks;         /* after setup: the block scheme is on */
+    uam_hart       *hart;           /* after setup: the fuzz target (uam_runner_setup.hart) */
     /* after setup */
     cf_sites        pl;
     uam_cov_site   *sites;
@@ -92,6 +96,8 @@ static void cli_destroy(void *st)
     cf_sites_free(&c->pl);
     for (size_t i = 0; i < c->n_mod; i++)
         free(c->mod_names[i]);
+    for (size_t i = 0; i < c->n_ranges; i++)
+        free(c->range_text[i]);
     free(c);
 }
 
@@ -129,8 +135,23 @@ static bool cli_option(void *st, size_t i, const char *arg, char *err, size_t er
             snprintf(err, errlen, "at most %d ranges", MAX_RANGES);
             return false;
         }
-        c->range_text[c->n_ranges++] = arg;
+    {
+        /* hart= puts block coverage on that hart alone: every range names it, or none */
+        uam_name_sel sel;
+        char *t = strdup(arg);
+        if (!t || !uam_name_take(t, UAM_SEL_HART, &sel, err, errlen)
+            || (c->n_ranges && strcmp(sel.hart, c->range_hart))) {
+            if (t && c->n_ranges && strcmp(sel.hart, c->range_hart))
+                snprintf(err, errlen, "every --cov-range names the same hart=, or none does");
+            else if (!t)
+                snprintf(err, errlen, "out of memory");
+            free(t);
+            return false;
+        }
+        snprintf(c->range_hart, sizeof(c->range_hart), "%s", sel.hart);
+        c->range_text[c->n_ranges++] = t;
         return true;
+    }
     case O_IRQ:
         if (!strcmp(arg, "isolate"))
             c->irq_follow = false;
@@ -285,6 +306,17 @@ static uam_status setup_blocks(cli *c, uam_runner_setup *s, char *err, size_t er
             return UAM_ERR_INVALID;
         }
     }
+    if (c->range_hart[0]) {
+        uam_name_sel sel = { 0 };
+        uam_name_where w;
+        char e[300];
+        snprintf(sel.hart, sizeof(sel.hart), "%s", c->range_hart);
+        if (!uam_name_select(s->m, &sel, &w, e, sizeof(e))) {
+            snprintf(err, errlen, "--cov-range: %s", e);
+            return UAM_ERR_INVALID;
+        }
+        s->cov_hart = w.hart;
+    }
     c->blocks = true;
     c->scheme.model = CF_MODEL_BLOCK;
     c->scheme.map_size = s->map_size_option ? s->map_size_option
@@ -328,6 +360,7 @@ static const char *const brain_sidecars[] = { ".info" };
 static uam_status cli_setup(void *st, uam_runner_setup *s, char *err, size_t errlen)
 {
     cli *c = st;
+    c->hart = s->hart;
     s->replay_sidecars = brain_sidecars;
     s->n_replay_sidecars = UAM_ARRAY_LEN(brain_sidecars);
     if (c->net_timeout && !c->net_addr) {
@@ -351,7 +384,7 @@ static uam_status cli_setup(void *st, uam_runner_setup *s, char *err, size_t err
         }
         return connect_brain(c, s, err, errlen);
     }
-    const uam_isa *isa = uam_hart_isa(uam_machine_default_hart(s->m));   /* the image's */
+    const uam_isa *isa = uam_hart_isa(s->hart);   /* the fuzz target's */
     const unsigned aw = isa->addr_width;
     const bool have_base0 = s->have_image || s->have_raw_base;
     const uint64_t image_base = s->have_image ? s->image.link_base : s->raw_base;
@@ -424,9 +457,9 @@ static uam_status cli_setup(void *st, uam_runner_setup *s, char *err, size_t err
     return connect_brain(c, s, err, errlen);
 }
 
-static uam_status check(cli *c, uam_machine *m)
+static uam_status check(cli *c, uam_hart *h)
 {
-    size_t bad = cf_check_sites(m, &c->pl, c->sites, stderr, 5);
+    size_t bad = cf_check_sites(h, &c->pl, c->sites, stderr, 5);
     if (bad && c->strict) {
         uam_log(UAM_LOG_ERROR, "cov", "--cov-strict: %zu sites do not match the site list (wrong "
                 "base or byte order?)", bad);
@@ -437,15 +470,16 @@ static uam_status check(cli *c, uam_machine *m)
 
 static uam_status boot_check(void *ctx, uam_fuzz *f, uam_machine *m)
 {
-    (void)f;
-    return check(ctx, m);
+    (void)m;
+    return check(ctx, uam_fuzz_hart(f));
 }
 
 static uam_status cli_attach(void *st, uam_machine *m, uam_fuzz *f)
 {
     cli *c = st;
+    (void)m;
     if (c->net)
-        cf_net_attach(c->net, f, uam_hart_big_endian(uam_machine_default_hart(m)));
+        cf_net_attach(c->net, f, uam_hart_big_endian(uam_fuzz_hart(f)));
     if (c->loaded)
         uam_fuzz_set_boot_hook(f, boot_check, c);
     if (c->shm_path) {
@@ -468,7 +502,8 @@ static uam_status cli_attach(void *st, uam_machine *m, uam_fuzz *f)
 static int cli_finish(void *st, uam_machine *m, bool fuzzed, int rc)
 {
     cli *c = st;
-    if (c->loaded && !fuzzed && check(c, m) != UAM_OK)
+    (void)m;
+    if (c->loaded && !fuzzed && check(c, c->hart) != UAM_OK)
         return 2;   /* --cov-strict: wrong sites make every result meaningless */
     return rc;
 }
@@ -489,8 +524,10 @@ const uam_runner_ext uam_fuzz_lists_runner_ext = {
         "      --cov-mode M        leapfrog (a site counts again only after another one: the\n"
         "                          default for site lists) or every (each execution counts:\n"
         "                          the default for block coverage)\n"
-        "      --cov-range R       --cov-blocks: only blocks starting in R (repeatable): LO-HI,\n"
-        "                          LO+LEN, SYM (its size), SYM-SYM2, SYM+LEN (ELF symbols)\n"
+        "      --cov-range R[,hart=NAME]  --cov-blocks: only blocks starting in R (repeatable):\n"
+        "                          LO-HI, LO+LEN, SYM (its size), SYM-SYM2, SYM+LEN (ELF\n"
+        "                          symbols); hart=: coverage on that hart alone (every range\n"
+        "                          names it)\n"
         "      --cov-irq M         --cov-blocks: isolate (default: an interrupt handler counts\n"
         "                          with a history of its own, the interrupted code resumes with\n"
         "                          its own) or follow (the handler continues the history)\n"

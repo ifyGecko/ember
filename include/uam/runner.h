@@ -45,6 +45,8 @@ typedef struct uam_runner_setup {
     uint32_t              map_size_option; /* --cov-map-size if given, else 0 */
     const char           *image_path;      /* the image file, if any (symbols) */
     bool                  cov_blocks;      /* --cov-blocks: coverage without a site list */
+    uam_hart             *hart;            /* the fuzz target (the hart --fuzz-begin names,
+                                            * else the machine's first: uam_fuzz_hart) */
     /* out: coverage sites (owned by the extension, valid until it is destroyed) */
     const uam_cov_site   *sites;
     size_t                n_sites;
@@ -61,6 +63,8 @@ typedef struct uam_runner_setup {
     const uam_cov_range  *ranges;
     size_t                n_ranges;
     bool                  contexts;
+    uam_hart             *cov_hart;        /* coverage on this hart alone (NULL: every hart;
+                                            * uam_fuzz_config.cov_hart) */
     /* out: iteration boundaries (turn on the fuzz harness) */
     bool                  have_begin;
     uint64_t              begin_pc;

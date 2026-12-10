@@ -333,7 +333,10 @@ snapshots there and runs every input from the snapshot, delivered through `--fuz
 (`mem:ADDR`, `mmio`, or a board input such as `uart0`), and classifies each run as ok, crash
 (an exception, a `--fuzz-crash-pc`, a reset, a touched redzone or guard), hang or timeout, or
 rejected when the route refuses an input. The `mem:` route can put read and/or write redzones
-in front of its buffer and past the input in it (`before=N`, `after`). `--fuzz-replay
+in front of its buffer and past the input in it (`before=N`, `after`). On a machine of
+several harts, `--fuzz-begin PC,hart=NAME` fuzzes that hart (its arrivals alone are the
+boundaries, and the input is written through it); the crash pcs, the route and
+`--cov-range` take `hart=` (the route `space=` too). `--fuzz-replay
 FILE|DIR` runs saved inputs once each and exits with the most severe verdict of any input
 (20/21/25 crash, else 22 hang, else 23 timeout, else 26 an input that depended on memory nothing
 wrote (`--fuzz-uninit`, below), else 24 rejected, else 0). See [`docs/fuzzing.md`](docs/fuzzing.md).

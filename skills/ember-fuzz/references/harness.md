@@ -114,9 +114,15 @@ taken is host state, not snapshot state: never leave a step pending into the ite
   pc option and every replay `pc=` uses that form.
 - On 8-bit PIC the pc is the program-memory bus address: twice the word address on the
   baseline and mid-range families, the PC itself on PIC18.
-- Several processors (`-o cpus=N`): any of them can hit a boundary, a crash pc, an
-  exception or a guard; the result's pc is that of the processor that ended the iteration
-  (a guard hit also names it, `uam_fuzz_result.guard.cpu`).
+- Several processors (`-o cpus=N`, or a board of harts of unlike ISAs): any of them can
+  hit a boundary, a crash pc, an exception or a guard; the result's pc is that of the
+  processor that ended the iteration (a guard hit also names it,
+  `uam_fuzz_result.guard.cpu`). To fuzz one hart, name it: `--fuzz-begin PC,hart=NAME`
+  (the boundaries are then its alone, one hart for every `--fuzz-begin`/`--fuzz-end`; it is
+  the fuzz target, so a `mem:` route writes through it and its ISA is the one reported),
+  `--fuzz-crash-pc PC,hart=NAME`, `--cov-range R,hart=NAME` (coverage on that hart alone),
+  and on the route `mem:ADDR,...,hart=NAME` or `,space=NAME`. Without them nothing
+  changes; on a machine of one hart they are never needed.
 
 ## Routes (`--fuzz-input`)
 
