@@ -237,9 +237,9 @@ uam_status uam_fuzz_set_block_coverage_ex(uam_fuzz *f, const uam_cov_block_opts 
  *                                  hart sees it (hart=, else uam_fuzz_hart; the space it
  *                                  executes in), or in space= (a virtual address translated
  *                                  through hart=, else the space's first hart; a space no
- *                                  hart executes in takes physical addresses, words
- *                                  little endian), optionally its length as a 32-bit word
- *                                  in that hart's byte order, truncated to N bytes (default 4096), or with
+ *                                  hart executes in takes physical addresses, words in
+ *                                  the fuzz target's byte order), optionally its length as
+ *                                  a 32-bit word in that hart's byte order, truncated to N bytes (default 4096), or with
  *                                  "reject" refused when longer (verdict REJECTED).
  *                                  Redzones around the buffer [ADDR, ADDR + max) are STOP
  *                                  guards (guard.h), so touching one is CRASH_GUARD; DIR is

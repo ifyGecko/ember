@@ -72,9 +72,10 @@ typedef struct mem_route {
     uint64_t abs_addr, abs_n;
     int      abs_id;
     /* Where it writes (uam_fuzz_select_route): the space, and the hart whose view
-     * translates and whose byte order the words take (NULL: physical, little endian). */
+     * translates (NULL: physical addresses). */
     uam_hart  *hart;
     uam_space *space;
+    bool       big;   /* the words' byte order: the hart's, else the fuzz target's */
 } mem_route;
 
 struct uam_fuzz {
@@ -793,7 +794,7 @@ static bool extent(const mem_route *r, uam_machine *m, const uint8_t *data, size
         return false;
     (void)m;
     bool be = r->ext_order == ORDER_BE
-           || (r->ext_order == ORDER_CPU && r->hart && uam_hart_big_endian(r->hart));
+           || (r->ext_order == ORDER_CPU && r->big);
     uint64_t field = 0;
     for (unsigned i = 0; i < r->ext_sz; i++)
         field |= (uint64_t)data[r->ext_off + i] << (be ? 8 * (r->ext_sz - 1 - i) : 8 * i);
@@ -840,7 +841,7 @@ static uam_status mem_deliver(void *ctx, uam_machine *m, const uint8_t *data, si
     uam_status st = write_virt(r, r->addr, data, len);
     if (st == UAM_OK && r->has_len) {
         uint8_t w[4];
-        bool be = r->hart && uam_hart_big_endian(r->hart);
+        bool be = r->big;
         for (int i = 0; i < 4; i++)
             w[i] = (uint8_t)((uint32_t)len >> (be ? 24 - 8 * i : 8 * i));
         st = write_virt(r, r->len_addr, w, 4);
@@ -993,9 +994,11 @@ uam_status uam_fuzz_select_route(uam_fuzz *f, const char *spec, char *err, size_
         if (named) {
             r.hart = where.xlate;
             r.space = where.space;
+            r.big = uam_hart_big_endian(r.hart ? r.hart : uam_fuzz_hart(f));
         } else {
             r.hart = uam_fuzz_hart(f);
             r.space = uam_hart_space(r.hart);
+            r.big = uam_hart_big_endian(r.hart);
         }
         mem_disarm(&f->mem, f->m);
         f->mem = r;

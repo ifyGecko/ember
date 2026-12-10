@@ -244,11 +244,11 @@ static bool mem_where(uam_monitor_call *c, uam_name_where *w)
     return uam_monitor_where(c, UAM_SEL_HART | UAM_SEL_SPACE | UAM_MONITOR_SEL_OWN, w);
 }
 
-/* The byte order of words in memory: the translating hart's (little endian in a space no
- * hart executes in). */
-static bool mem_big(const uam_name_where *w)
+/* Words in the translating hart's byte order; in a space no hart executes in, the
+ * client's hart's (the hart a tool means, as the core takes it there). */
+static bool mem_big(uam_monitor_call *c, const uam_name_where *w)
 {
-    return w->xlate && uam_hart_big_endian(w->xlate);
+    return uam_hart_big_endian(w->xlate ? w->xlate : uam_monitor_hart(c));
 }
 
 static bool no_xlate(const uam_name_where *w, uint64_t addr, bool phys, char *why, size_t n)
@@ -338,7 +338,7 @@ static void cmd_x(uam_monitor_call *c, void *ctx)
     if (!got)
         uam_monitor_fail(c, "x: %s", why);
     else {
-        hex_lines(c, addr, buf, got, w, mem_big(&wh));
+        hex_lines(c, addr, buf, got, w, mem_big(c, &wh));
         if (got < len)
             uam_monitor_field(c, "short", "%llu of %llu bytes: %s", (unsigned long long)got,
                               (unsigned long long)len, why);
@@ -368,7 +368,7 @@ static void cmd_write(uam_monitor_call *c, void *ctx)
         uam_monitor_fail(c, "write: out of memory");
         return;
     }
-    const bool big = mem_big(&wh);
+    const bool big = mem_big(c, &wh);
     for (int i = 3; i < argc; i++) {
         const char *t = uam_monitor_arg(c, i);
         char *end;
