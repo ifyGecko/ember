@@ -481,6 +481,14 @@ extra state; `snapshots.md` has the whole picture. What the board itself must do
   frontend). The runner holds its input until the run starts, so fixed input
   (`string:`, `in=FILE`) survives the board's power-on reset and a `--load-snapshot`;
   `,after=PATTERN` and `script:FILE` release it only as the guest prints its prompts.
+- The console, the `--nic` netdevs and the disks of `uam_board_open_disk` are backends:
+  bricks of the world (`uam/backend.h`), not of the machine. The runner opens them
+  (`/console`, `/PORT`; a disk is `/KEY`), the world frees them after the machine: a board
+  never closes one. A board finds any backend it was not handed by its path:
+  `uam_brick_chardev(uam_world_find(w, "/console"))`. A device takes a stream by setting
+  its frontend in its seal op; a storage controller takes a store when it is attached, and
+  a persistent (`rw`) one then makes the machine unrestorable by itself (no
+  `uam_machine_note_unrestorable` from the board).
 - `--mmio-rule` needs nothing from the board; a board that always wants some rules can
   place them itself with `uam_board_add_mmio_rules` (`uam/boards.h`), but prefer a device.
 - **Monitor commands of the board's own** (a button pressed, a strap changed, a device's

@@ -480,7 +480,7 @@ build/uam-run --monitor unix:mon.sock fw.elf  # then: build/uam-mon mon.sock (st
                                               # x, break, guard, rule, trace, cont...; docs/monitor.md);
                                               # --console stdio-raw: Ctrl-A m
 build/uam-run --console pty fw.elf            # console on a pseudo-terminal (also tcp:PORT, unix:PATH,
-                                              # stdio-raw, file:OUT[,in=FILE], string:TEXT,
+                                              # stdio-raw, stdout (output only), file:OUT[,in=FILE], string:TEXT,
                                               # script:FILE, null, link:PORT: another
                                               # emulation's UART, "Links between emulations")
 build/uam-run --console 'string:ls\n,after=# ' fw.elf  # type "ls" once the shell's prompt is printed
@@ -590,6 +590,13 @@ reached counts); `send TEXT` queues TEXT. The text is everything after the keywo
 with the escapes above. Input still waiting at the end of the run is reported as a warning.
 Patterns match output of this run: after `--load-snapshot` at a prompt that is not printed again,
 use plain input (`--load-snapshot shell.snap --console 'string:help\n'`).
+
+The console and each `--nic` port are backends: bricks of the world rather than of the machine,
+named `/console` and `/PORT` (a board's disks `/KEY`), freed after the machine and in no snapshot.
+A stream whose input comes from the host as the guest runs (stdio, a pty, a socket, tap, tun, UDP,
+a link to a hub in another process that keeps no exact time) is *live*: a tool that needs a
+deterministic run (`UAM_NEED_DETERMINISTIC`) refuses one a device took, unless it is held or opened
+for output only (`stdout`). The monitor's `bricks` lists them, each with who took it.
 
 ## Snapshots
 
@@ -893,7 +900,7 @@ architecture maps, then describe your hardware. `examples/external-board/emulati
    their lines and ports. Register behaviour, state machines and timing live in device files.
 3. **One hardware component, one file.** Each device is a `.c` with a `.h` for its create
    function and its lines. A device includes only ember's device-side interfaces
-   (`uam/common.h access.h device.h signal.h wire.h port.h clock.h chardev.h netdev.h
+   (`uam/common.h access.h device.h signal.h wire.h port.h clock.h backend.h chardev.h netdev.h
    blockdev.h state.h space.h`, stock device headers `uam/dev/*.h`): never the CPU, an ISA,
    the machine or the board. What it needs from them the board passes to its create
    function (the machine's clock, its address space for DMA, a character device, a
@@ -958,7 +965,7 @@ into Claude Code and Qwen Code (`--claude`, `--qwen`, or `--agents` for `~/.agen
 
 ```
 include/uam/       public interfaces: common.h access.h ir.h isa.h brick.h device.h signal.h wire.h
-                   port.h clock.h space.h hart.h cpu.h loader.h machine.h state.h snapshot.h chardev.h
+                   port.h clock.h space.h hart.h cpu.h loader.h machine.h state.h snapshot.h backend.h chardev.h
                    netdev.h link.h blockdev.h host.h gdbstub.h runner.h boards.h pass.h cov.h
                    cmp.h guard.h rules.h frames.h heap.h fuzz.h fuzz_campaign.h fuzz_mutate.h
                    fuzz_i2s.h
