@@ -3,7 +3,9 @@
  * names, harts placed alike and the refusals that guard them, the default address space
  * and clock placed once, devices created in their machine (uam_device_new), and a world
  * freed with its machines (run under AddressSanitizer by the sanitizer build) while
- * devices hold armed timers, and two machines exchanging frames over the world's hub.
+ * devices hold armed timers, two machines exchanging frames over the world's hub, and the
+ * world's backends (uam/backend.h): opened, found, listed, refused by name, freed after the
+ * machines, taken by devices, live streams and persistent stores against a tool's needs.
  * Sealing itself: test_seal.c.
  */
 #include <stdio.h>
@@ -12,10 +14,13 @@
 #include <unistd.h>
 
 #include "test_machine.h"
+#include "uam/backend.h"
 #include "uam/boards.h"
+#include "uam/dev/ahci.h"
 #include "uam/dev/clint.h"
 #include "uam/dev/uart16550.h"
 #include "uam/fuzz.h"
+#include "uam/host.h"
 #include "uam/isa/mips32.h"
 #include "uam/isa/riscv.h"
 #include "uam/snapshot.h"
@@ -269,6 +274,165 @@ static void test_runner(void)
     CHECK(uam_world_seal(w) == UAM_OK && uam_world_runner(w) == r
           && !strcmp(uam_brick_name(uam_world_runner(w)), "turns"), "sealing keeps the one placed");
     uam_world_free(w);
+}
+
+/* ---- backends -------------------------------------------------------------------------------- */
+
+/* A chardev that notes, when the world closes it, whether its taker had let go of it. */
+static char closed[64];
+static void probe_destroy(uam_brick *b)
+{
+    const uam_backend *be = uam_brick_backend(b);
+    strncat(closed, uam_backend_taker(be) ? "!" : "", sizeof(closed) - strlen(closed) - 1);
+    strncat(closed, uam_brick_name(b), sizeof(closed) - strlen(closed) - 1);
+    strncat(closed, " ", sizeof(closed) - strlen(closed) - 1);
+}
+static const uam_chardev_ops probe_cd_ops = {
+    .backend = { .brick = { .kind = UAM_KIND_BACKEND, .type = "chardev-probe",
+                            .destroy = probe_destroy } },
+};
+
+/* Bricks of the world: opened under a name before and after sealing, found as "/name",
+ * listed in the order opened (the runner among them where sealing placed it), a name clash
+ * refused naming the holder, closed early, and freed after the machines, the last first. */
+static void test_backends(void)
+{
+    uam_world *w = uam_world_new();
+    uam_machine *m = uam_machine_new(w, "main");
+    CHECK(uam_machine_add_hart(m, "hart0", &uam_isa_rv32), "a hart");
+    uam_chardev *con = uam_chardev_new(w, "console", sizeof(uam_chardev), &probe_cd_ops);
+    uam_netdev *eth = uam_netdev_null_create(w, "eth0");
+    CHECK(con && eth, "a chardev and a netdev, before the machine is built");
+    uam_brick *cb = con ? &con->backend.brick : NULL, *eb = eth ? &eth->backend.brick : NULL;
+    CHECK(cb && uam_brick_kind(cb) == UAM_KIND_BACKEND && !uam_brick_machine(cb)
+          && !strcmp(uam_brick_type_name(cb), "chardev-probe")
+          && !strcmp(uam_brick_type_name(eb), "netdev-null"), "bricks of kind backend, of no machine");
+    CHECK(uam_world_find(w, "/console") == cb && uam_world_find(w, "/eth0") == eb
+          && !uam_world_find(w, "/nosuch") && !uam_world_find(w, "console"),
+          "found by \"/name\" only");
+    CHECK(uam_brick_chardev(cb) == con && !uam_brick_netdev(cb) && uam_brick_netdev(eb) == eth
+          && !uam_brick_blockdev(eb), "cast by class");
+    CHECK(uam_world_next(w, NULL) == cb && uam_world_next(w, cb) == eb && !uam_world_next(w, eb),
+          "listed in the order opened");
+    log_capture();
+    uam_chardev *again = uam_chardev_null_create(w, "console");
+    const char *log = log_release();
+    CHECK(!again && strstr(log, "\"console\" (chardev-null)") && strstr(log, "\"/console\" (chardev-probe)"),
+          "a name taken is refused, naming the holder: %s", log);
+    log_capture();
+    uam_brick *clash = uam_world_add_turn_runner(w, "eth0");
+    log = log_release();
+    CHECK(!clash && strstr(log, "\"/eth0\" (netdev-null)"),
+          "a runner of a backend's name is refused, naming it: %s", log);
+    log_capture();
+    CHECK(!uam_chardev_null_create(w, "Bad/Name"), "a name that is not one is refused");
+    log_release();
+
+    uam_device *uart = uam_uart16550_create(m, "uart0", con);
+    CHECK(uart && uam_world_seal(w) == UAM_OK, "sealed");
+    CHECK(uam_backend_taker(&con->backend) == &uart->brick, "the UART took it in its seal op");
+    CHECK(!uam_backend_taker(&eth->backend), "nothing took the netdev");
+    bool listed = false;
+    for (uam_brick *b = uam_machine_next(m, NULL); b; b = uam_machine_next(m, b))
+        listed |= uam_brick_kind(b) == UAM_KIND_BACKEND;
+    CHECK(!listed && !uam_machine_find(m, "console"), "in no machine's list");
+    uam_brick *r = uam_world_runner(w);
+    CHECK(uam_world_next(w, eb) == r && !uam_world_next(w, r), "the runner after them, placed last");
+    uam_chardev *late = uam_chardev_new(w, "late", sizeof(uam_chardev), &probe_cd_ops);
+    CHECK(late && uam_world_next(w, r) == &late->backend.brick, "opened after sealing, listed last");
+    uam_backend_close(&eth->backend);
+    CHECK(uam_world_next(w, cb) == r && !uam_world_find(w, "/eth0"), "closed early: gone");
+    CHECK(uam_world_find(w, "/runner") == r, "the runner is \"/runner\"");
+    closed[0] = 0;
+    uam_world_free(w);
+    CHECK(!strcmp(closed, "late console "), "freed after the machine let go, the last opened "
+          "first (%s)", closed);
+}
+
+/* What a tool needs of the world's backends: a live stream a device took is refused under
+ * UAM_NEED_DETERMINISTIC, held or opened for output only it is not; a persistent store a
+ * device took is refused under UAM_NEED_RESTORABLE with no call of the board's. */
+static void test_backend_needs(void)
+{
+    char sock[64];
+    snprintf(sock, sizeof(sock), "unix:/tmp/uam-test-world-%d.sock", (int)getpid());
+    uam_world *w = uam_world_new();
+    uam_machine *m = uam_machine_new(w, "main");
+    CHECK(uam_machine_add_hart(m, "hart0", &uam_isa_rv32), "a hart");
+    log_capture();
+    uam_chardev *live = uam_chardev_open(w, "sock", sock);
+    uam_chardev *out = uam_chardev_open(w, "out", "stdout");
+    uam_chardev *idle = uam_chardev_open(w, "idle", "string:x");
+    log_release();
+    CHECK(live && out && idle, "a socket, stdout for output only, a string");
+    CHECK(live && uam_backend_live(&live->backend) && !uam_backend_live(&out->backend)
+          && !uam_backend_live(&idle->backend), "the socket is live, the others are not");
+    uam_device *u0 = uam_uart16550_create(m, "uart0", live);
+    uam_device *u1 = uam_uart16550_create(m, "uart1", out);
+    uam_device *u2 = uam_uart16550_create(m, "uart2", idle);
+    CHECK(u0 && u1 && u2 && uam_world_seal(w) == UAM_OK, "sealed");
+    log_capture();
+    uam_status st = uam_world_require(w, UAM_NEED_DETERMINISTIC, "the test tool");
+    const char *log = log_release();
+    const char *why = uam_world_fit_error(w);
+    CHECK(st == UAM_ERR_INVALID && why && strstr(why, "/sock (chardev-socket)")
+          && strstr(why, "main/uart0") && strstr(why, "the test tool") && strstr(log, "fit: ")
+          && !strstr(log, "/out") && !strstr(log, "/idle"),
+          "a live stream a device took is refused, naming it and its taker: %s", log);
+    uam_chardev_hold(live, true);
+    CHECK(!uam_backend_live(&live->backend)
+          && uam_world_require(w, UAM_NEED_DETERMINISTIC, "the test tool") == UAM_OK,
+          "held, it is not live");
+    uam_chardev_hold(live, false);
+    log_capture();
+    uam_chardev *loose = uam_chardev_open(w, "loose", "stdio");
+    log_release();
+    CHECK(loose && uam_backend_live(&loose->backend) && !uam_backend_taker(&loose->backend),
+          "a live stream opened after sealing, taken by nothing");
+    uam_chardev_hold(live, true);
+    CHECK(uam_world_require(w, UAM_NEED_DETERMINISTIC, "the test tool") == UAM_OK,
+          "a live stream no device took is no part of it");
+    uam_world_free(w);
+    unlink(sock + 5);
+
+    /* Stores. */
+    char path[] = "/tmp/uam-test-world-disk-XXXXXX";
+    int fd = mkstemp(path);
+    static uint8_t img[4096];
+    CHECK(fd >= 0 && write(fd, img, sizeof(img)) == (ssize_t)sizeof(img), "a disk image");
+    if (fd >= 0)
+        close(fd);
+    static const struct { unsigned flags; uam_store_mode mode; bool refused; } kinds[] = {
+        { 0, UAM_STORE_PERSISTENT, true },
+        { UAM_BLK_VOLATILE, UAM_STORE_VOLATILE, false },
+        { UAM_BLK_READONLY, UAM_STORE_READ_ONLY, false },
+    };
+    for (unsigned k = 0; k < UAM_ARRAY_LEN(kinds); k++) {
+        w = uam_world_new();
+        m = uam_machine_new(w, "main");
+        CHECK(uam_machine_add_hart(m, "hart0", &uam_isa_rv32), "a hart");
+        uam_blockdev *bd = uam_blockdev_open_file(w, "disk", path, 512, kinds[k].flags);
+        CHECK(bd && uam_backend_is_store(&bd->backend)
+              && uam_backend_store_mode(&bd->backend) == kinds[k].mode,
+              "a %s store", uam_store_mode_name(kinds[k].mode));
+        uam_blockdev *spare = uam_blockdev_open_file(w, "spare", path, 512, 0);
+        CHECK(uam_machine_n_unrestorable(m) == 0, "opened, a store notes nothing");
+        uam_device *ahci = uam_ahci_create(m, "ahci", 1, 0xFFFE, 1, 0);
+        CHECK(ahci && bd && uam_ahci_attach(ahci, 0, bd, false) == UAM_OK, "attached");
+        CHECK(uam_world_seal(w) == UAM_OK, "sealed");
+        log_capture();
+        st = uam_world_require(w, UAM_NEED_RESTORABLE, "the test tool");
+        log = log_release();
+        why = uam_world_fit_error(w);
+        CHECK(spare && !strstr(log, "/spare"), "a persistent store no device took is restorable");
+        CHECK(kinds[k].refused ? st == UAM_ERR_INVALID && why && strstr(why, "/disk (blockdev-file)")
+                                     && strstr(why, "main/ahci")
+                               : st == UAM_OK,
+              "%s, taken: %s (%s)", uam_store_mode_name(kinds[k].mode),
+              kinds[k].refused ? "refused" : "accepted", why ? why : "");
+        uam_world_free(w);
+    }
+    unlink(path);
 }
 
 /* ---- devices created in their machine -------------------------------------------------------- */
@@ -594,6 +758,8 @@ int main(void)
     test_harts();
     test_defaults();
     test_runner();
+    test_backends();
+    test_backend_needs();
     test_devices();
     test_free_with_timers();
     test_board();
