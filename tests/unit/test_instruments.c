@@ -503,6 +503,48 @@ static void test_fuzz_beside_board(void)
     tm_free(m);
 }
 
+/* ---- the per-hart forms beside the machine-wide ones --------------------------------- */
+
+static uam_status pass_run(void *ctx, uam_block *blk)
+{
+    (void)ctx; (void)blk;
+    return UAM_OK;
+}
+
+static void irq_noop(void *ctx, uam_cpu *cpu, unsigned line, int level)
+{
+    (void)ctx; (void)cpu; (void)line; (void)level;
+}
+
+static void test_hart_places(void)
+{
+    uam_machine *m = tm_new(&uam_isa_rv32);
+    CHECK(m && uam_machine_add_harts(m, &uam_isa_rv32, 1) == UAM_OK, "two harts");
+    uam_hart *h1 = uam_machine_hart(m, 1);
+    uam_exec *x0 = uam_machine_exec(m, 0), *x1 = uam_machine_exec(m, 1);
+    hook h = { .name = 'h', .remove_id = -1 };
+    int e = uam_hart_add_exc_hook(h1, exc_fn, &h);
+    int all = uam_machine_add_exc_hook(m, exc_fn, &h);
+    int q = uam_hart_add_irq_hook(h1, irq_fn, &h);
+    static const uam_cpu_observer obs = { .irq_input = irq_noop };
+    int o = uam_hart_add_cpu_observer(h1, &obs);
+    static const uam_pass p = { .name = "noop", .run = pass_run };
+    CHECK(e >= 0 && all >= 0 && q >= 0 && o >= 0 && uam_hart_add_pass(h1, &p) == UAM_OK,
+          "an exception, interrupt and cpu observer and a pass on hart1");
+    CHECK(x0->exc_hooks.live == 1 && x1->exc_hooks.live == 2 && !x0->irq_hooks.live
+          && x1->irq_hooks.live == 1 && !x0->cpu->obs.live && x1->cpu->obs.live == 1
+          && !x0->n_passes && x1->n_passes == 1, "on hart1 alone, beside the machine's");
+    CHECK(uam_hart_add_pass(h1, &p) == UAM_ERR_INVALID, "the same pass twice is refused");
+    uam_hart_remove_exc_hook(h1, e);
+    uam_hart_remove_irq_hook(h1, q);
+    uam_hart_remove_cpu_observer(h1, o);
+    CHECK(uam_hart_remove_pass(h1, &p) && !uam_hart_remove_pass(h1, &p), "the pass removed once");
+    CHECK(x1->exc_hooks.live == 1 && !x1->irq_hooks.live && !x1->cpu->obs.live && !x1->n_passes,
+          "removed by their ids; the machine's stays");
+    uam_machine_remove_exc_hook(m, all);
+    tm_free(m);
+}
+
 /* ---- the shared places: two subscribers, one removing the other in a round ------------ */
 
 /* A subscriber of any of the places: logs its name; once armed, removes `victim`. */
@@ -709,6 +751,7 @@ int main(void)
     test_irq_verdicts();
     test_machine_ids();
     test_fuzz_beside_board();
+    test_hart_places();
     test_shared_places();
     test_origin_threads();
     printf("%d checks, %d failed\n", n_checks, n_failed);

@@ -196,6 +196,30 @@ bool uam_hart_remove_pc_hook(uam_hart *h, uint64_t pc, uam_pc_hook_fn fn, void *
     return uam_exec_remove_pc_hook(h->exec, pc, fn, ctx);
 }
 
+int uam_hart_add_exc_hook(uam_hart *h, uam_exc_hook_fn fn, void *ctx)
+{
+    return uam_exec_add_exc_hook(h->exec, fn, ctx);
+}
+
+void uam_hart_remove_exc_hook(uam_hart *h, int id)   { uam_exec_remove_exc_hook(h->exec, id); }
+
+int uam_hart_add_irq_hook(uam_hart *h, uam_irq_hook_fn fn, void *ctx)
+{
+    return uam_exec_add_irq_hook(h->exec, fn, ctx);
+}
+
+void uam_hart_remove_irq_hook(uam_hart *h, int id)   { uam_exec_remove_irq_hook(h->exec, id); }
+
+int uam_hart_add_cpu_observer(uam_hart *h, const uam_cpu_observer *obs)
+{
+    return obs ? uam_exec_add_cpu_observer(h->exec, obs) : -1;
+}
+
+void uam_hart_remove_cpu_observer(uam_hart *h, int id) { uam_exec_remove_cpu_observer(h->exec, id); }
+
+uam_status uam_hart_add_pass(uam_hart *h, const uam_pass *p)  { return uam_exec_add_pass(h->exec, p); }
+bool uam_hart_remove_pass(uam_hart *h, const uam_pass *p)     { return uam_exec_remove_pass(h->exec, p); }
+
 bool uam_hart_set_jit(uam_hart *h, bool on)                 { return uam_exec_set_jit(h->exec, on); }
 void uam_hart_set_chain(uam_hart *h, bool on)               { h->exec->chain = on; }
 void uam_hart_set_optimize(uam_hart *h, bool on)            { h->exec->optimize = on; }

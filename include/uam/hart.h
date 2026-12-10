@@ -236,6 +236,22 @@ uam_status     uam_hart_reg_write(uam_hart *h, const char *name, uint64_t val);
  * translated code. */
 uam_status     uam_hart_add_pc_hook(uam_hart *h, uint64_t pc, uam_pc_hook_fn fn, void *ctx);
 bool           uam_hart_remove_pc_hook(uam_hart *h, uint64_t pc, uam_pc_hook_fn fn, void *ctx);
+/* The other places on this hart alone, beside their machine-wide forms (machine.h, on every
+ * hart): exception and interrupt observers and cpu observers (cpu.h), subscriber lists
+ * (common.h) called in the order added, whose add returns an id (>= 0; -1 when out of
+ * memory or given NULL) that remove takes; and IR passes (pass.h: the struct is referenced,
+ * not copied; adding the same pass twice is UAM_ERR_INVALID; adding or removing one
+ * discards translated code). An id from a machine-wide add stands for its subscription
+ * on every hart: remove it with the machine-wide call, not hart by hart. */
+struct uam_pass;
+int            uam_hart_add_exc_hook(uam_hart *h, uam_exc_hook_fn fn, void *ctx);
+void           uam_hart_remove_exc_hook(uam_hart *h, int id);
+int            uam_hart_add_irq_hook(uam_hart *h, uam_irq_hook_fn fn, void *ctx);
+void           uam_hart_remove_irq_hook(uam_hart *h, int id);
+int            uam_hart_add_cpu_observer(uam_hart *h, const uam_cpu_observer *obs);
+void           uam_hart_remove_cpu_observer(uam_hart *h, int id);
+uam_status     uam_hart_add_pass(uam_hart *h, const struct uam_pass *p);
+bool           uam_hart_remove_pass(uam_hart *h, const struct uam_pass *p);
 
 /*
  * How the hart runs: its own settings, which nothing copies from another hart (the
