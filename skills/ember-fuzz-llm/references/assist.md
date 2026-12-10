@@ -271,7 +271,7 @@ one byte away from new code.
   branch at all. Fix the earlier field first.
 - `rejected` → the route refused it before the firmware saw it: a length field, a checksum,
   or a board input fix-up. Satisfy it (or, if the board repairs it, you need not — see
-  Board-specific features). `--history`/traces on a replay of the input show where it was
+  `SKILL.md`, Board-specific features). `--history`/traces on a replay of the input show where it was
   dropped.
 - `crash`/`hang` → triage it (ember-fuzz-triage). Keep fuzzing; one input rarely exhausts a
   bug.
@@ -280,6 +280,7 @@ one byte away from new code.
 
 In a `fuzz_launch.py` campaign you still write to one peer directory
 (`SYNC_DIR/llm/queue/`); **every** worker imports it, so a good input reaches the whole
-campaign. Compare logging runs in `main` only, so if you want your input to seed the i2s
-stage, `main` importing it is what matters. The import log interleaves all workers' imports;
+campaign. Compare logging runs in `main` only (`fuzz_launch.py --cmplog-workers N|all`
+gives it to more workers), so if you want your input to seed the i2s stage, a worker with
+compare logging importing it is what matters. The import log interleaves all workers' imports;
 filter by `worker` if you care which one kept yours.

@@ -6,7 +6,7 @@ devices behind explicit interfaces), then fuzzing it there, and then explaining 
 fuzzer found. They are plain `SKILL.md`
 folders with no harness-specific content, so any agent that reads the Agent Skills format
 can use them; `install.sh` sets them up for Claude Code, Qwen Code and OpenCode. Two skills form the
-pipeline every ember build goes through; the third and fourth are for later, once the
+pipeline every ember build goes through; the other three are for later, once the
 emulation works:
 
 | Skill | Job |
@@ -54,11 +54,11 @@ skills/install.sh --agents   # the harness-neutral ~/.agents/skills ($AGENTS_SKI
 skills/install.sh --uninstall [--claude|--qwen|--opencode|--agents]   # remove the links it made
 ```
 The links point into this checkout, so pulling ember updates the skills. Re-running the
-script replaces links left by an earlier install (for example from the former `ember-dev`
-repository) and refuses to touch a real directory of the same name. Before linking it checks
+script replaces links left by an earlier install (for example from another checkout) and
+refuses to touch a real directory of the same name. Before linking it checks
 each `SKILL.md` the way the harnesses do: a `name` equal to the folder name (lowercase
 letters, digits and `-`) and a `description` of 1 to 1024 characters. Restart the harness, or
-run `/skills`, to see them. For another harness, point its skills directory at the four
+run `/skills`, to see them. For another harness, point its skills directory at the five
 folders or copy them.
 
 ## Test against an ember checkout
@@ -115,9 +115,10 @@ skills/
                     templates/  meson.build.in, emulation.meson.build.in, tests.meson.build.in,
                                 registered.sh, boot.sh, board.c.in, board-pc.c.in, board.h.in,
                                 main.c.in, master_abort_log.{c,h}
-                    references/  organization, iteration-loop, diagnostics, board-skeleton,
-                                 device-anatomy, snapshots, links (emulations connected through a
-                                 link hub), pc-platform, examples/ (tested device models;
+                    references/  organization, iteration-loop, diagnostics, monitor (a live run
+                                 steered with uam-mon), board-skeleton, device-anatomy, snapshots,
+                                 links (emulations connected through a link hub), pc-platform,
+                                 examples/ (tested device models;
                                  examples/pc/ a Q35-class chipset)
   ember-fuzz/       SKILL.md
                     scripts/  replay_summary.py

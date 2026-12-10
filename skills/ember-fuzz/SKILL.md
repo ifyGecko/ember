@@ -40,7 +40,7 @@ board repairs, so you need not), board-specific crash oracles or `--guard` prese
 traces, `--on` shorthands, link ports, or snapshot hooks — and the project may carry a
 `git format-patch` that adds an ember option this skill does not mention. Before you decide
 the stock set is all you have, read `build/<board>-run --help`, the board source
-(`emulation/boards/…`, `run.sh`) and the ember-dev-build `iter-XX.md` journal, and **use any
+(`emulation/<board>_board.c` and its devices, `run.sh`) and the ember-dev-build `iter-XX.md` journal, and **use any
 board feature that helps the fuzzing or triage** — not only the stock ones. Confirm an option
 exists in `--help` or the source before relying on it; do not invent one.
 

@@ -1,7 +1,8 @@
 # The triage report
 
-One report per distinct bug, saved next to the input (`triage-<name>/report.md`;
-`scripts/triage.py` starts it for you with the facts it can collect). Fill in every
+One report per distinct bug, saved as `triage-<input name>/report.md` in the directory you
+work in (`scripts/triage.py` starts it there for you with the facts it can collect; `--out`
+puts it elsewhere). Fill in every
 section. Where you do not know, write "not established" and what would establish it: a
 report with an honest gap is better than a guess stated as fact.
 

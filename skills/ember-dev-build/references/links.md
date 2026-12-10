@@ -142,6 +142,14 @@ allows, so one can be seconds of guest time ahead. Fix: `--realtime` on both, or
 One snapshot of all of them: `--link-stop-at TIME --save-snapshot FILE` on each (exit 0
 when all stand at TIME), then a new hub and `--load-snapshot FILE` on each.
 
+**Several machines in one process.** `uam-run` runs a board of one machine. A program of
+your own can instead build several machines in one world (`uam_machine_new(w, "a")`,
+`uam_machine_new(w, "b")`), give each a port with `uam_machine_add_link_port(m, name, bus,
+latency)`, configure the world's hub (`uam_world_link_hub(w)`) before `uam_world_seal`, and
+run them all with `uam_world_run(w, UAM_LINK_NEVER)` on one thread, deterministically in
+every mode: `docs/link.md`, "Several machines in one process". Worlds on several threads
+follow `docs/threads.md` (one thread at a time per world).
+
 ## 5. When it does not work
 
 | symptom | cause | do |

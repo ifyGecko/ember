@@ -42,9 +42,8 @@ python3 <ember-fuzz>/scripts/replay_summary.py build/replay.txt
 
 `fuzz.sh` goes through `run.sh`, so the board's images, options and rules stay in one
 place (a PC project sets `FLASH=` or `CODE=`/`VARS=` instead of `IMAGE=`); it turns off
-`run.sh`'s exception trace, which is noise across thousands of inputs. (A project
-scaffolded before ember-fuzz existed has `${TRACE:-exc}` in `run.sh`; change it to
-`${TRACE-exc}` so an empty `TRACE` switches the trace off.) It also moves the guest's
+`run.sh`'s exception trace, which is noise across thousands of inputs. (`run.sh` must read
+`${TRACE-exc}`, not `${TRACE:-exc}`, so that an empty `TRACE` switches the trace off.) It also moves the guest's
 console off stdout: the replay lines go to stdout through a buffer while console output is
 written straight away, so a handler that prints (echo, a prompt) would land between the
 replay lines, and in the middle of one. The last `--console` given wins, so this overrides
@@ -117,7 +116,7 @@ taken is host state, not snapshot state: never leave a step pending into the ite
 - Several processors (`-o cpus=N`, or a board of harts of unlike ISAs): any of them can
   hit a boundary, a crash pc, an exception or a guard; the result's pc is that of the
   processor that ended the iteration (a guard hit also names it,
-  `uam_fuzz_result.guard.cpu`). To fuzz one hart, name it: `--fuzz-begin PC,hart=NAME`
+  `uam_fuzz_result.guard.hart`). To fuzz one hart, name it: `--fuzz-begin PC,hart=NAME`
   (the boundaries are then its alone, one hart for every `--fuzz-begin`/`--fuzz-end`; it is
   the fuzz target, so a `mem:` route writes through it and its ISA is the one reported),
   `--fuzz-crash-pc PC,hart=NAME`, `--cov-range R,hart=NAME` (coverage on that hart alone),
@@ -186,11 +185,10 @@ input (TLVs, packet headers, string copies), which is most targets (on 8-bit AVR
   legitimately: use `after:r` there, or every input is a crash.
 
 L never falls before the end of the length field itself, which the firmware may read; an
-input too short to hold the field gets no `after` zone. The older forms still work: `guard`
-is `after:r`, `guard=@OFF:SZ[+-D]` is `after:r,extent=@OFF:SZ[+-D]`, and `guardabs=ADDR:N`
-a fixed read zone (`--guard` does that generally). They now end at the buffer's end
-(ADDR+max), no longer at the end of the page: a configuration written for the old behaviour
-needs `after=N` to cover further.
+input too short to hold the field gets no `after` zone. Three short forms are accepted:
+`guard` is `after:r`, `guard=@OFF:SZ[+-D]` is `after:r,extent=@OFF:SZ[+-D]`, and
+`guardabs=ADDR:N` a fixed read zone (`--guard` does that generally). The first two end at
+the buffer's end (ADDR+max); `after=N` covers further.
 
 ### Publishing an input
 
@@ -611,7 +609,9 @@ uses by default (splits, ranges, interrupt contexts, N-grams) call
 Such a program is analysis code, not part of the board: keep it outside `emulation/` (e.g.
 `fuzz/driver.c` with its own `executable()` in the project's `meson.build`, linking
 `uam_dep` and the board's sources), and build the machine through the board's
-registered `build` exactly as the runner does. A result that names a guard
+registered `build` exactly as the runner does: `uam_world *w = uam_world_new()`,
+`board->build(w, &cfg)` (`uam_board_find`), `uam_world_seal(w)`, then
+`uam_world_machine(w, 0)` is the `m` above; `uam_world_free(w)` at the end. A result that names a guard
 (`r.guard_valid`) carries the hit in `r.guard` (`uam_guard_hit`: name, processor, pc, the
 access's address and the guard's range, so `addr - start` is the offset into it, size,
 direction). Guards a program adds with `uam_guard_add` (to a guard set it places with

@@ -104,7 +104,7 @@ instruction that made it (`pc=0x.. icount=N`): decompile that pc.
 | `mmio` | `mmio: r\|w SIZE 0xADDR DEV+0xOFF = 0xVAL pc=.. icount=N` for every access a device serves (MMIO, a ROM device in device mode, unmapped addresses, x86 ports at `0x10000000000 + port`); `(fault)` when it failed; `space=NAME` before `pc=` on a machine of more than one address space (a hart's register spaces count: an x86 board's MSR devices show as `space=hart0.msr`) | the per-register summary (next row) | the register protocol a driver speaks: order, values, which pc |
 | `mmio-summary` | nothing | `mmio:   0xADDR DEV+0xOFF: R reads (always\|last 0xV), W writes (last 0xV), first pc=..` (and `space=NAME` as above) for every register touched, sorted by space and address, then `mmio: most accessed: ...` | the register map the firmware uses (cheap even on a long boot); the register a stalled run polls ("always" on a hot register is the value it keeps getting) |
 | `exc` | `exc: kind=K (NAME) pc=.. cause=.. tval=.. icount=N`; `irq: entered handler at 0xH from pc=0xF lines=0xL icount=N`; `reset: system\|cpu icount=N` | `exc:   NAME cause=.. pc=..: N times, last tval=.., first icount=..` per (kind, cause, pc); `irq:   0xH: N times, last lines=..` per handler | where control went; an exception storm in one line; which interrupts the firmware actually takes and how often |
-| `irq` | `irq-in: OUT -> IN = 0\|1 icount=N (cpuM at pc=..)` for every change a wire carries, both ends by path (`uart0:irq -> plic:in10`, `plic:ctx0 -> hart0:mei`); `irq-in: hart0:mei = 0\|1 ...` for a change of a hart's input that no wire made (a board's own sink, the monitor's `irq`) | each input's rises and falls and its level (`irq-in: plic:in10: 1 rises, 1 falls, level 0 at the stop`); `irq-in: at the stop hart0 has an interrupt pending and enabled ...` | did the device raise its line, did it reach the interrupt controller and the hart, is it masked |
+| `irq` | `irq-in: OUT -> IN = 0\|1 icount=N (HART at pc=..)` for every change a wire carries, both ends by path (`uart0:irq -> plic:in10`, `plic:ctx0 -> hart0:mei`); `irq-in: hart0:mei = 0\|1 ...` for a change of a hart's input that no wire made (a board's own sink, the monitor's `irq`) | each input's rises and falls and its level (`irq-in: plic:in10: 1 rises, 1 falls, level 0 at the stop`); `irq-in: at the stop hart0 has an interrupt pending and enabled ...` | did the device raise its line, did it reach the interrupt controller and the hart, is it masked |
 | `sysreg` | `sysreg: first read 0xID = 0xV pc=.. icount=N`, `sysreg: first write 0xID <- 0xV pc=..` (the first of each register, and every access that faults: the guest then takes an exception) | `sysreg:   0xID: R reads, W writes, first at pc=..` | which core and implementation registers the firmware relies on (ids as `uam/isa/<arch>.h` numbers them): CPU identity, caches, MMU, timers |
 | `sysreg-all` | every system register access | as `sysreg` | a register whose value sequence matters |
 | `console` | `console: icount=N pc=.. "text"` per line the guest prints | | where in the run a message was printed: aim `--trace-after`, `-n N -d` and `--snapshot-at` at a console line |
@@ -145,11 +145,12 @@ addresses in [LO, HI); given without either, it turns the `mmio` trace on.
 | `--gdb PORT` (`scripts/gdb_trace_calls.py`) | a gdb remote stub: breakpoints, `watch`/`rwatch`/`awatch` (on RAM and on device registers), single-step, reading **and writing** registers and memory, one gdb thread per processor | interactive digging; call tracing without stopping the guest; changing a register or a RAM word by hand to test "would it get past if this were V" |
 | `-v` / `-v -v` | more logging: `-v` shows `info` lines (`mmio-stub` first accesses), `-v -v` `debug` lines (POST codes on a PC); your own `uam_log` lines follow the same levels (section 7) | |
 
-**Symbols.** With an ELF image, `--break`, `--snapshot-at` and `--return-ok` take
-`SYMBOL[+OFFSET]` as well as a number, and an `--on` rule takes symbols anywhere in its
-expressions (`pc=main+0x10`, `[rx_count]:4`). Every other address is a number: `--log-pc`,
-`--watch`, `--guard`, `--dump-mem` and the trace ranges do not take names, so look the
-address up first (`nm`, Ghidra). `--backtrace` names its frames from the same symbols.
+**Symbols.** With an ELF image, `--break`, `--log-pc`, `--snapshot-at` and `--return-ok`
+(and the fuzz pcs, `--fuzz-begin`, `--fuzz-end`, `--fuzz-crash-pc`) take `SYMBOL[+OFFSET]`
+as well as a number, and an `--on` rule takes symbols anywhere in its expressions
+(`pc=main+0x10`, `[rx_count]:4`). Every other address is a number: `--watch`, `--guard`,
+`--dump-mem` and the trace ranges do not take names, so look the address up first (`nm`,
+Ghidra). `--backtrace` names its frames from the same symbols.
 
 ## 4. Recipes: which tool for which bring-up question
 
@@ -295,8 +296,9 @@ Reach for these only after the tables above. They are ember's public API, so non
 them needs a patch to ember.
 
 - **A device's own log line**: `uam_log(UAM_LOG_INFO, "mydev", "...")` (`uam/common.h`).
-  `error` and `warn` always print, `info` needs `-v`, `debug` needs `-v -v`, and
-  `--log-stamp` prefixes the icount. To say which code touched the device, append
+  `error` and `warn` always print, `info` needs `-v`, `debug` needs `-v -v` (a program of
+  your own that does not use `uam_run_main` sets the level with `uam_log_set_threshold`,
+  one setting for the whole process), and `--log-stamp` prefixes the icount. To say which code touched the device, append
   `uam_origin_format(buf, sizeof buf)`: it gives `" pc=0x... icount=N"` in the form the
   traces use, so your line sorts into the same timeline. A device never asks for the
   processor itself (layering).

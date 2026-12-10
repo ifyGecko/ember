@@ -198,8 +198,8 @@ is the quickest check that the campaign fuzzes the function you think it does.
 ```
 uam-run: pc 0x800003a6 reached (hit 1, icount 516) a5=0x40000000 fp=0x211c16
 ```
-ADDR is a number here (not a symbol). Registers are named as gdb names them; a wrong name
-prints the list of valid ones. Use it to watch a value across many iterations of a loop
+ADDR may be an ELF symbol (`--log-pc parse`, `parse+0x10`), as for `--break`. Registers
+are named as gdb names them; a wrong name prints the list of valid ones. Use it to watch a value across many iterations of a loop
 without stopping.
 
 ```
@@ -369,12 +369,16 @@ list, with what each core does on a bad instruction.
 ```
 "Same options" includes the `--unknown-mmio` policy, `--backtrace`, `--guard-returns`,
 `--fuzz-uninit`, `--link` ports, `--mmio-rule` rules and rules with `count=` or `delay=`:
-each adds state to the machine. Two errors say so: `the machine has state 'state/...',
-which the snapshot does not hold` (you gave an option the snapshot was saved without;
-`snapshot has N core records, state for N devices and N extra parts; the machine needs
-...` when something else differs too) and `snapshot holds state for 'state/frames', which
-this machine does not have` (the snapshot was saved with one you left out; `frames` is
-`--backtrace`, `mmio:rule0-0x...` a `--mmio-rule`).
+each adds state to the machine. An instrument that changes what the guest computes (an
+`--mmio-rule`, an `--on` rule that stores, the guarded heap, `--fuzz-uninit`) is named in
+the snapshot's brick list, and a difference is refused first: `the snapshot was taken with
+the altering instrument mmio-rule "rule0-0x...", which the machine does not have`, or `the
+machine has the altering instrument TYPE "NAME", which the snapshot was taken without`.
+For the others two errors say so: `the machine has state 'state/...', which the snapshot
+does not hold` (you gave an option the snapshot was saved without; `snapshot has N core
+records, state for N devices and N extra parts; the machine needs ...` when something
+else differs too) and `snapshot holds state for 'state/frames', which this machine does
+not have` (the snapshot was saved with one you left out; `frames` is `--backtrace`).
 ADDR may be a symbol. Saving at the begin pc gives the state every fuzz input starts from
 (SKILL.md step 6). You can also save one a little before the crash (`--snapshot-at` a
 function on the way) and start each debugging run there.

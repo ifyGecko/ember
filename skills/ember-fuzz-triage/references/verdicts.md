@@ -31,6 +31,9 @@ fault, **the address that was accessed**).
 | `sysreg` | access a system register it may not | privileged code run in the wrong mode, or garbage executed as code |
 | `fetch fault loop` | (in the details) even the exception handler cannot be fetched | the vector table or its register was overwritten |
 
+Which kinds are crashes is the campaign's `--fuzz-crash-exc` (default `fetch,load,store,align`):
+a `trap`, `sysreg` or `*-xlate` verdict means the campaign added that class.
+
 **Read the address first.** It tells you most of the story:
 
 | The faulting address (`tval`) is | Usually means |
@@ -80,7 +83,7 @@ to triage, and it points at the faulty instruction directly.
 | a write that is always `+0 into mem-after`, on every input | the firmware terminating a string in place: usually not a bug |
 | `(heap-redzone: ... N past the end of the M-byte block ...)` | a heap buffer overflow by N bytes |
 | `(heap-freed: ...)` | use after free |
-| `(heap-double-free ...)`, `(heap-bad-free ...)` | freeing twice, or freeing something that was never allocated |
+| `(heap-double-free: ...)`, `(heap-bad-free: ...)` | freeing twice, or freeing something that was never allocated |
 | `(heap-wild: ...)` | an access into the heap area that is in no block at all |
 | `(return: returns to 0x..., which no call returns to)` | a smashed return address |
 

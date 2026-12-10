@@ -149,16 +149,19 @@ Ember's dependency rules (its `docs/architecture.md`, section 3) apply to your f
 
 | file | may include |
 |---|---|
-| device files | `uam/common.h access.h device.h signal.h clock.h backend.h chardev.h netdev.h blockdev.h state.h space.h machine.h`, stock device headers `uam/dev/*.h`, other device headers of the project |
+| device files | `uam/common.h access.h device.h signal.h wire.h port.h clock.h backend.h chardev.h netdev.h link.h blockdev.h state.h space.h machine.h`, stock device headers `uam/dev/*.h`, an ISA's port types `uam/isa/*_port.h`, other device headers of the project |
 | `*_board.[ch]`, `*_hle.[ch]`, `*_heap.[ch]`, `main.c` | any public ember header except `uam/host.h` |
 
 A device is created in its machine: its create function takes the machine and a name
 first and calls `uam_device_new` (allocate, name, place), and a device with timers takes its
 clock in its `seal` op (`uam_device_clock`). That is all it uses of the machine; it never sees the
 CPU, the ISA, the executor or the host. What else it needs arrives as a **parameter from the
-board**: a `uam_space *` for DMA, a `uam_chardev *` / `uam_netdev *` for host I/O, a callback
-a port end (`uam/port.h`) the board joins to the machine's stop or reset offer, a `uam_signal`
-it raises for interrupts, a number for its clock.
+board**: a `uam_space *` for DMA, a `uam_chardev *` / `uam_netdev *` / `uam_link_port *`
+for host I/O or another emulation, a port end (`uam/port.h`) the board joins to the
+machine's stop or reset offer, a `uam_signal` it raises for interrupts, a number for its
+clock. A device keeps all its state in its own struct, never in a `static` written at run
+time: two worlds may run the same device type on two threads at once (ember's
+`docs/threads.md`, "Writing a brick").
 Its snapshot state goes through its own `save`/`restore` ops (`uam/state.h`). That is what
 keeps devices reusable across boards and testable on their own. A device never knows about
 coverage or the fuzz harness either: the most ember-fuzz adds to one is a plain "bytes

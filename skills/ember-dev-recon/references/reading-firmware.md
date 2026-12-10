@@ -208,10 +208,10 @@ Code that talks to a part has to use that part's numbers. Search for the constan
 | what you see in the code | it is | board consequence |
 |---|---|---|
 | byte 0x9F sent, three bytes read back and compared | SPI flash JEDEC ID read. First byte is the maker: EF Winbond, C2 Macronix, 01 Spansion, 20 Micron/ST, 1F Atmel/Adesto, BF SST, C8 GigaDevice, 9D ISSI, 1C EON | the flash model must answer 0x9F with an ID from the code's chip table |
-| 0x98 written to offset 0x55 (or 0xAA), then `QRY` read at 0x10; or 0xAA/0x55/0x90 written to 0x555/0x2AA/0x555 | parallel NOR flash: CFI query, or the autoselect (ID) sequence | a NOR flash model in ROMD mode (ember-dev-build has `examples/nor_flash.c`) |
+| 0x98 written to offset 0x55 (or 0xAA), then `QRY` read at 0x10; or 0xAA/0x55/0x90 written to 0x555/0x2AA/0x555 | parallel NOR flash: CFI query, or the autoselect (ID) sequence | a NOR flash model in ROMD mode (ember-dev-build has `references/examples/nor_flash.c`) |
 | reads of registers 2 and 3 through an MDIO helper, compared with constants | Ethernet PHY ID. Register 2: 0x0141 Marvell, 0x0022 Micrel, 0x004D Atheros, 0x001C Realtek, 0x0007 SMSC, 0x2000 TI/National, 0x0020 / 0x0143 / 0x0362 Broadcom | the MDIO registers must return an accepted ID and, in register 1, link up (bit 2) and autonegotiation complete (bit 5) |
 | a 7-bit bus address constant: 0x50-0x57; 0x68; 0x51; 0x48-0x4F | I2C EEPROM (or memory SPD); RTC (DS1307/DS3231 class); RTC (PCF8563 class); temperature sensor | an I2C controller model with that slave answering |
-| divisor = clock / (16 x baud), 0x80 written to register 3, status read at register 5 | 16550-class UART | ember-dev-build's `examples/soc_uart.c` |
+| divisor = clock / (16 x baud), 0x80 written to register 3, status read at register 5 | 16550-class UART | ember-dev-build's `references/examples/soc_uart.c` |
 | a 256-entry table starting `00000000 77073096`, or the constant 0xEDB88320 / 0x04C11DB7 | CRC-32 | the function validates something: find what (image, config, NVRAM) and whether a failure stops the boot |
 | 0x67452301 0xEFCDAB89 ...; 0x6A09E667; a 256-byte table starting `63 7c 77 7b` | MD5/SHA-1 init; SHA-256 init; AES S-box | a signature or encrypted section check: note it as a risk |
 | `1f 8b 08`; `5d 00 00`; `27 05 19 56`; `hsqs`/`sqsh`; `19 85`; `HDR0` | gzip; LZMA; U-Boot image header; squashfs; JFFS2; TRX | container members (step 1 of the pass) |

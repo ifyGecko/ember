@@ -253,7 +253,11 @@ FUZZ --backtrace --fuzz-snapshot begin.snap --fuzz-replay INPUT < /dev/null
 > **A snapshot loads only with the options it was saved with.** `--backtrace`,
 > `--guard-returns`, `--fuzz-uninit`, the `--unknown-mmio` policy, `--link` ports,
 > `--mmio-rule` rules and `--on` rules with `count=` or `delay=` are part of the saved
-> state. The error reads `the machine has state '...', which the snapshot does not hold`
+> state. The error reads `the snapshot was taken with the altering instrument TYPE "NAME",
+> which the machine does not have` or `the machine has the altering instrument TYPE "NAME",
+> which the snapshot was taken without` (an `--mmio-rule`, an `--on` rule that stores, the
+> guarded heap, `--fuzz-uninit`: given on one side only),
+> `the machine has state '...', which the snapshot does not hold`
 > (an option is missing from the snapshot), `snapshot has N core records ... the machine
 > needs ...` (something else differs; the hint about a processor count is only a guess) or
 > `snapshot holds state for '...', which this machine does not have` (the snapshot has one

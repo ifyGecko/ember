@@ -42,7 +42,7 @@ static const uam_device_ops soc_uart_ops = {
         /* .flags = UAM_BRICK_STATELESS   instead of save/restore, only if it holds no state */
         /* .describe: optional, its state as text lines, for the monitor's "dev NAME" (below) */
     },
-    .endian = UAM_ACC_BE,         /* the registers' byte order (include "uam/access.h") */
+    .endian = UAM_ACC_BE,         /* the registers' byte order (uam/access.h) */
     .impl_min = 4, .impl_max = 4, /* the access sizes the model implements */
     .read = uart_read,            /* (dev, off, size, *val): off is relative to the mapped base */
     .write = uart_write,
@@ -98,7 +98,7 @@ the mode it is in); it must change nothing. The monitor's `dev NAME` prints it
 print and a rebuild. Ember's 16550 (`devices/uart16550.c`, `uart_describe`) is the pattern.
 (It needs an ember pin with ABI 34 or later.)
 
-`uam/device.h` does not include `uam/access.h`: include it yourself for `UAM_ACC_BE`.
+`uam/device.h` includes `uam/access.h` (`UAM_ACC_BE`, `uam_device_access`).
 
 ### Byte order and access width are the bus's job
 - `endian` is the register byte order. The bus converts, so `read`/`write` see register
@@ -226,7 +226,8 @@ LED blink), read the **disassembly**.
   `write` and what they call (`examples/soc_timer.c`: `(now - base) / ticks_per_count`);
   never tick them in a loop. A device whose state moves with time may instead catch up
   lazily in an optional `sync(dev, time)` op, which the address space calls with the time
-  of the access before every `read` and `write` (not `peek`); its timer callback calls the
+  of the access before every `read`, `write` and `write_masked` (not before `peek`, nor for
+  a debugger's access); the scheduler does not call it, so its timer callback calls the
   same catch-up first. `uam_device_stall(dev, cycles)` in an access op states a wait state;
   ember's instruction clock ignores it.
 - `uam_timer_init` once at create; `uam_clock_arm(clock, &t, absolute_tick)` to (re)arm;

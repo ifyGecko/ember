@@ -87,8 +87,9 @@ cause). Then test the fix live: `mmio-rule ADDR=fixed:V; cont` or
 
 **Probe registers without rebuilding.** `stop; snap save before` once; then per hypothesis
 `snap load before; mmio-rule ADDR=fixed:V; cont; ...`. A snapshot does not fit any more
-once an `mmio-rule` was added after it (it adds a device): to try another value, `snap save`
-again after the rule, or restart. What worked goes into the board (or a journaled
+once an `mmio-rule` was added after it (it places an altering instrument, which a
+snapshot's brick list names): to try another value, `snap save` again after the rule, or
+restart. What worked goes into the board (or a journaled
 `--mmio-rule`), as `diagnostics.md` says.
 
 **Stop exactly where it matters.** `--monitor-wait`, then `break add PC; cont; wait`, or
@@ -117,7 +118,9 @@ safe. Once a dialog works, write it as the run's `--console script:FILE` for lat
 
 **Device state.** `bricks` lists the machine's bricks (harts, the bus, the clock, the
 devices: kind, type, name), then its instruments (MMIO rules, traces, guards, rules, the
-board's altering hooks: type, name, `on=` what each sits on, `altering` or `observing`);
+board's altering hooks: type, name, `on=` what each sits on, `altering` or `observing`),
+then the world's backends (`/console`, `/PORT` of each `--nic`: type, `live=`, and the
+device that took it, `by=main/uart0`);
 `dev NAME` (or `dev main/NAME`) prints what a device says about
 itself.
 Give your device models a `describe` op (`device-anatomy.md`) from the start: it costs a
@@ -167,15 +170,16 @@ experiment found the answer: it is the evidence, and anyone can replay it.
 ## What to keep in mind
 
 - **Commands that read or change the machine need it stopped** (`stop` first): registers,
-  memory, `step`, `snap`, `break`, `guard`, `rule`, `mmio-rule`, `input`, `dev`.
-  `status`, `map`, `wait`, `send`, `link`, `trace` (but `blocks`, `ir`) work while it runs.
+  memory, `step`, `history`, `bt`, `break`, `guard`, `watch`, `rule`, `mmio-rule`, `input`.
+  `status`, `map`, `hart`, `wait`, `send`, `expect`, `tap`, `link`, `trace` (but `blocks`,
+  `ir`) and `help` work while it runs.
   Commands sent while it runs take effect between blocks, not at an exact instruction:
   for exactness use `break`, `until` or `step`.
 - **The monitor does not change a run you do not touch.** A run with `--monitor` and no
   commands is the same run. Every change you make is real: after a `write` or `reg`, what
   follows is no longer the firmware's own run (record it with `--monitor-log`).
-- **Snapshots versus live additions.** A snapshot no longer fits after a device
-  (`mmio-rule`) or a rule with `count=`/`delay=` was added since it was taken: `snap load`
+- **Snapshots versus live additions.** A snapshot no longer fits after an `mmio-rule` or
+  a rule with `count=`/`delay=` (altering instruments) was added since it was taken: `snap load`
   refuses, and uam-run's log says which part. Take snapshots after such additions.
 - **Not in a script:** `--monitor-script` lines run before the start (or at `@N`), so the
   commands that wait for the machine (`step`, `until`, `run-for`, `wait`, `expect`, `tap`)

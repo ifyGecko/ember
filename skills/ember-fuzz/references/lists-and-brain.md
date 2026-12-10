@@ -127,8 +127,8 @@ IMAGE=fw.bin ./fuzz-lists.sh --jit --fuzz-net 127.0.0.1:7000 \
 python3 $EMBER/fuzz/tools/status_tui.py fuzz/run/status.jsonl   # live status (--once: one frame)
 ```
 
-**Parallel workers.** One brain drives one ember, and ember is single-threaded: use the
-cores with `fuzz_launch.py`, which runs N brain + ember pairs that share their queues through
+**Parallel workers.** One brain drives one ember, and ember runs a machine on one thread
+(ember's `docs/threads.md`): use the cores with `fuzz_launch.py`, which runs N brain + ember pairs that share their queues through
 one directory, each with its own seed and the next of `--schedules` (round robin), and
 restarts a worker that dies. The firmware boots once: the first worker saves the begin
 snapshot (`--fuzz-snapshot DIR/begin.snap`) and the others, and every restart, start from it
@@ -210,7 +210,7 @@ takes up the crashes it had left for later (`minimized=later`) again.
   `minimized=later` as "not shrunk yet", not as "duplicate". With `--fuzz-uninit` on ember's side (an
   opt-in check, `references/harness.md`) the inputs whose run depended on memory nothing wrote go
   under `uninit/`, one per distinct finding, with a `.info` (`differs=`, the filled run's verdict
-  and length, and its `read_before_write=` lines); they are not crashes and the input's coverage
+  and instruction count, its `read_before_write=` lines, the input's `len=` and `hex=`); they are not crashes and the input's coverage
   still counts. Hangs and timeouts go under `hangs/`:
   every distinct input, up to `--max-hangs` (64), not minimized unless
   `--minimize-timeouts`. Both directories replay directly (`--fuzz-replay fuzz/run/crashes/`, the `.info` notes are
