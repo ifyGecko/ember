@@ -162,25 +162,11 @@ static void sched_kick(void *ctx)
         uam_cpu_request_exit(cpu);
 }
 
-/* The run state's reset handler: runs between instructions inside uam_run_harts. */
+/* The run state's reset handler: runs between instructions inside uam_run_harts
+ * (reset_domain.c). */
 static void machine_do_reset(void *ctx, uam_reset_kind kind)
 {
-    uam_machine *m = ctx;
-    if (m->reset_hooks.live) {
-        uam_subs *l = &m->reset_hooks;
-        for (uint32_t i = 0, n = uam_subs_begin(l); i < n; i++) {
-            uam_sub e;
-            if (uam_subs_at(l, i, &e))
-                ((uam_machine_reset_hook)e.fn)(m, kind, e.ctx);
-        }
-        uam_subs_end(l);
-    }
-    if (kind == UAM_RESET_SYSTEM) {
-        uam_machine_reset(m, m->reset_pc);
-    } else {
-        for (uint32_t i = 0; i < m->nharts; i++)
-            m->harts[i]->cpu->isa->reset(m->harts[i]->cpu, uam_hart_reset_pc(m->harts[i]));
-    }
+    uam_machine_reset_requested(ctx, kind);
 }
 
 /* The reset brick's inputs: a high level requests a reset of the input's kind. */
@@ -667,7 +653,7 @@ void uam_machine_destroy(uam_machine *m)
      * then the machine frees the allocation uam_device_new made. The harts, the space and
      * the clock are the machine's own and go below. */
     uam_machine_lines_fini(m);
-    uam_brick *rev = NULL, *wires = NULL;
+    uam_brick *rev = NULL, *wires = NULL, *domains = NULL;
     for (uam_brick *b = m->bricks, *n; b; b = n) {
         n = b->next;
         if (b->type->kind == UAM_KIND_DEVICE) {
@@ -679,6 +665,10 @@ void uam_machine_destroy(uam_machine *m)
         } else {
             uam_brick_lines_free(b);
             uam_brick_ports_free(b);
+            if (uam_brick_is_reset_domain(b)) {
+                b->next = domains;
+                domains = b;
+            }
         }
     }
     for (uam_brick *b = rev, *n; b; b = n) {
@@ -689,6 +679,11 @@ void uam_machine_destroy(uam_machine *m)
     for (uam_brick *b = wires, *n; b; b = n) {
         n = b->next;
         uam_wire_brick_free(b);
+    }
+    /* The reset domains, whose inputs the devices' lines ran into. */
+    for (uam_brick *b = domains, *n; b; b = n) {
+        n = b->next;
+        uam_reset_domain_free(b);
     }
     m->n_wires = 0;
     m->bricks = m->bricks_last = m->sealed_upto = NULL;
@@ -911,10 +906,12 @@ uam_status uam_machine_remove_device(uam_machine *m, uam_device *dev)
 {
     if (!dev || dev->brick.machine != m || dev->brick.type->kind != UAM_KIND_DEVICE)
         return UAM_ERR_INVALID;
-    /* Its joins not carried out yet go with it. */
+    /* Its joins not carried out yet go with it, and the one putting it under a reset
+     * domain, which is the record of that. */
     uint32_t k = 0;
     for (uint32_t i = 0; i < m->n_joins; i++) {
-        if (m->joins[i].done || m->joins[i].from != &dev->brick)
+        if (m->joins[i].from != &dev->brick
+            || (m->joins[i].done && m->joins[i].kind != UAM_JOIN_DOMAIN))
             m->joins[k++] = m->joins[i];
         else
             free(m->joins[i].data);
@@ -979,11 +976,6 @@ int uam_machine_add_reset_hook(uam_machine *m, uam_machine_reset_hook fn, void *
 void uam_machine_remove_reset_hook(uam_machine *m, int id)
 {
     uam_subs_remove(&m->reset_hooks, id);
-}
-
-void uam_machine_perform_reset(uam_machine *m, uam_reset_kind kind)
-{
-    machine_do_reset(m, kind);
 }
 
 void uam_machine_set_board_data(uam_machine *m, void *data, uam_board_fini_fn fini)

@@ -623,13 +623,13 @@ static void on_tick(void *ctx) { psub_called(ctx); }
 static void tick_remove(void *owner, int id) { uam_host_remove_tick(owner, id); }
 static void tick_round(void *owner) { uam_host_poll(owner, 0); }
 
-static void on_reset_hook(uam_machine *m, uam_reset_kind kind, void *ctx)
+static void on_reset_hook(uam_machine *m, uam_reset_kind kind, uam_brick *domain, void *ctx)
 {
-    (void)m; (void)kind;
+    (void)m; (void)kind; (void)domain;
     psub_called(ctx);
 }
 static void reset_remove(void *owner, int id) { uam_machine_remove_reset_hook(owner, id); }
-static void reset_round(void *owner) { uam_machine_perform_reset(owner, UAM_RESET_CPU); }
+static void reset_round(void *owner) { uam_machine_perform_reset(owner, UAM_RESET_CPU, NULL); }
 
 static void test_shared_places(void)
 {

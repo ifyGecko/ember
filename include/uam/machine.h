@@ -108,11 +108,13 @@ typedef struct uam_machine uam_machine;
 
 /*
  * A hook run when the guest (or the host) requests a reset, before the machine is reset
- * (uam_machine_add_reset_hook). Typical work: re-load boot images into RAM (a reboot may
- * have overwritten them), or choose the reset pc (uam_machine_set_reset_pc); a tool
- * notes that a reset happened. Devices are reset by their own `reset` op.
+ * (uam_machine_add_reset_hook): its kind, and for UAM_RESET_DOMAIN the reset domain
+ * (NULL otherwise). Typical work: re-load boot images into RAM (a reboot may have
+ * overwritten them), or choose the reset pc (uam_machine_set_reset_pc); a tool notes that
+ * a reset happened. Devices are reset by their own `reset` op.
  */
-typedef void (*uam_machine_reset_hook)(uam_machine *m, uam_reset_kind kind, void *ctx);
+typedef void (*uam_machine_reset_hook)(uam_machine *m, uam_reset_kind kind, uam_brick *domain,
+                                       void *ctx);
 /* What frees a board's private data when its machine is finished (uam_machine_set_board_data). */
 typedef void (*uam_board_fini_fn)(uam_machine *m);
 
@@ -278,10 +280,14 @@ uam_board_fini_fn      uam_machine_board_fini(const uam_machine *m);
  */
 int         uam_machine_add_reset_hook(uam_machine *m, uam_machine_reset_hook fn, void *ctx);
 void        uam_machine_remove_reset_hook(uam_machine *m, int id);
-/* A reset as one the guest requests (a line into "reset:system" or "reset:cpu"), done now,
- * between runs (a monitor's reset command): the reset hooks, then a system reset at the
- * reset pc (uam_machine_reset), or each hart reset at its own reset pc (UAM_RESET_CPU). */
-void        uam_machine_perform_reset(uam_machine *m, uam_reset_kind kind);
+/* A reset as one the guest requests (a line into "reset:system" or "reset:cpu", or into a
+ * reset domain's "reset"), done now, between runs (a monitor's reset command): the reset
+ * hooks, then a system reset at the reset pc (uam_machine_reset), each hart reset at its
+ * own reset pc (UAM_RESET_CPU), or reset domain `domain` of m reset (UAM_RESET_DOMAIN;
+ * `domain` is read for no other kind). A request pending is left as it is.
+ * UAM_ERR_INVALID, logged, the machine untouched: a world not sealed, UAM_RESET_DOMAIN
+ * without a reset domain of m. */
+uam_status  uam_machine_perform_reset(uam_machine *m, uam_reset_kind kind, uam_brick *domain);
 /* The commands a board offers a monitor that does not exist yet
  * (uam_monitor_offer_command): the monitor's list, kept with the machine, and what frees
  * it when the machine is finished (before its devices; NULL: nothing). */
@@ -459,6 +465,48 @@ const char *uam_machine_unrestorable(const uam_machine *m, uint32_t i, const cha
  * NULL, logged, as for any placing (a brick named "reset" already, the world sealed).
  */
 uam_brick *uam_machine_resets(uam_machine *m);
+/*
+ * Reset domains: a part of a machine that is reset by itself (a block of a chip, a
+ * cluster of harts), while the rest runs on. A domain is a brick of kind machine and type
+ * "reset-domain", placed in m under `name`, with one line input, "reset": a rising edge
+ * on it, or a call of uam_reset_domain_pulse, requests the domain's reset. A brick is
+ * under one domain at most (none: the machine alone); devices, harts and domains can be
+ * put under one, a domain through `parent` (NULL: none) or uam_reset_domain_add, which
+ * records the join; sealing carries it out, and refuses, as fit refusals naming both
+ * bricks (brick.h), a brick put under two domains, one of another machine than the
+ * domain's, and domains that nest in a cycle. After sealing a join is refused
+ * (UAM_ERR_SEALED); a member that is not a device, a hart or a domain at once
+ * (UAM_ERR_INVALID).
+ *
+ *     uam_brick *blk = uam_reset_domain(m, "blk", NULL);
+ *     uam_reset_domain_add(blk, uam_hart_brick(uam_machine_hart(m, 1)));
+ *     uam_reset_domain_add(blk, &dma->brick);
+ *     uam_wire_named(m, "rstctl:blk", "blk:reset");
+ *
+ * Resetting a domain calls the `reset` op of every device under it, its nested domains'
+ * included, in the order placed, with UAM_RESET_DOMAIN, and resets every hart under it
+ * at its own reset pc (uam_hart_reset_pc), in the same walk; nothing else is touched:
+ * RAM, the other bricks, the harts outside it, the instruments, the lines a tool holds.
+ * A request is performed between blocks, as a system reset is, the reset hooks first
+ * (they are told UAM_RESET_DOMAIN and the domain). Requests made before it is performed
+ * are performed together: each domain requested once, a domain inside another requested
+ * one not on its own; with a CPU reset, the CPU reset first, then the domains; a system
+ * reset alone, which resets everything. A system reset resets every brick in the order
+ * placed whatever domain it is under, as without domains. A domain's pending request is
+ * its state, saved in snapshots as the record "state/reset-domain/NAME".
+ *
+ * uam_reset_domain: NULL, logged, as for any placing, or `parent` not a reset domain.
+ * uam_reset_domain_pulse: the domain's reset requested (NULL or not a domain: nothing).
+ * uam_brick_is_reset_domain: whether b is one. uam_reset_domain_of: the domain brick b
+ * is put under (NULL: none). uam_reset_domain_member: the bricks put under `domain`
+ * itself, in the order placed, i-th (NULL beyond the last).
+ */
+uam_brick *uam_reset_domain(uam_machine *m, const char *name, uam_brick *parent);
+uam_status uam_reset_domain_add(uam_brick *domain, uam_brick *member);
+void       uam_reset_domain_pulse(uam_brick *domain);
+bool       uam_brick_is_reset_domain(const uam_brick *b);
+uam_brick *uam_reset_domain_of(const uam_brick *b);
+uam_brick *uam_reset_domain_member(const uam_brick *domain, unsigned i);
 /*
  * The machine's stop request as a port (port.h): a brick named "stop", placed the first
  * time it is asked for, with a notify offer "status": each call through a port joined to

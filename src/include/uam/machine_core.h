@@ -115,9 +115,10 @@ typedef enum uam_join_kind {
     UAM_JOIN_CLOCK,      /* uam_device_set_clock */
     UAM_JOIN_LINE,       /* uam_wire */
     UAM_JOIN_PORT,       /* uam_port_join */
+    UAM_JOIN_DOMAIN,     /* uam_reset_domain_add, and a domain's parent */
 } uam_join_kind;
 
-#define UAM_JOIN_KINDS 5u
+#define UAM_JOIN_KINDS 6u
 
 typedef struct uam_join {
     uam_join_kind   kind;
@@ -135,6 +136,8 @@ typedef struct uam_join {
     uam_clock      *clock;      /* CLOCK */
     uam_line       *out, *in;   /* LINE: the wire's two ends (`from` is out's brick) */
     uam_port       *need, *offer;   /* PORT: its two ends (`from` is need's brick) */
+    uam_brick      *domain;     /* DOMAIN: the reset domain `from` is under (recorded in the
+                                 * domain's machine; carried out, it stays as the record) */
 } uam_join;
 
 /*
@@ -327,6 +330,15 @@ struct uam_machine {
 /* Instruments (instrument.c): the system reset of each, in the order placed (its type's
  * reset op); every one left removed, the last placed first, as the machine is freed. */
 void uam_machine_instruments_reset(uam_machine *m);
+
+/* Reset domains (reset_domain.c). uam_machine_reset_requested is the run state's reset
+ * handler: the reset of kind `kind` requested, and every domain requested beside it,
+ * performed (the hooks first, for each). uam_machine_reset_now: the hooks, then the reset
+ * of `kind` (of `domain` for UAM_RESET_DOMAIN). uam_reset_domain_free: a domain's memory,
+ * freed when its machine is finished. */
+void       uam_machine_reset_requested(uam_machine *m, uam_reset_kind kind);
+void       uam_machine_reset_now(uam_machine *m, uam_reset_kind kind, uam_brick *domain);
+void       uam_reset_domain_free(uam_brick *b);
 void uam_machine_instruments_fini(uam_machine *m);
 /* Whether an instrument is on a hart of m or on the whole machine (no hart is placed
  * then). */

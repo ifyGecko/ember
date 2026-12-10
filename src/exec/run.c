@@ -394,8 +394,11 @@ static bool called(uam_exec *x)
 
 void uam_run_request_reset(uam_run *r, uam_reset_kind kind)
 {
-    /* A system reset subsumes a CPU reset requested in the same window. */
-    if (!r->reset_request || kind == UAM_RESET_SYSTEM)
+    /* The kind kept is the widest requested in the same window: a system reset subsumes
+     * the others; a CPU reset is kept over a domain reset, and the machine's handler
+     * performs the domains requested beside it (machine.c). The kinds are numbered
+     * widest first. */
+    if (!r->reset_request || kind < r->reset_kind)
         r->reset_kind = kind;
     r->reset_request = true;
     uam_cpu *cpu = r->running;
@@ -1092,7 +1095,8 @@ static __attribute__((noinline, cold)) bool do_reset(uam_run *c, uam_exec *x)
     c->resets++;
     if (trace_event(x)) {
         fprintf(x->trace_out, "reset: %s icount=%llu",
-                c->reset_kind == UAM_RESET_SYSTEM ? "system" : "cpu",
+                c->reset_kind == UAM_RESET_SYSTEM ? "system"
+                : c->reset_kind == UAM_RESET_CPU ? "cpu" : "domain",
                 (unsigned long long)x->cpu->icount);
         trace_cpu_end(x->trace_out, x->cpu);
     }

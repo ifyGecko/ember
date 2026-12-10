@@ -531,8 +531,10 @@ static void restore_exec(uam_machine *m, uint32_t i, uam_state_reader *r)
     uam_exec *x = m->harts[i]->exec;
     uam_run *run = &m->run;
     const bool reset_request = uam_state_get_bool(r);
-    const uam_reset_kind reset_kind = uam_state_get_u32(r) == UAM_RESET_CPU ? UAM_RESET_CPU
-                                                                            : UAM_RESET_SYSTEM;
+    const uint32_t kind = uam_state_get_u32(r);
+    const uam_reset_kind reset_kind = kind == UAM_RESET_CPU ? UAM_RESET_CPU
+                                      : kind == UAM_RESET_DOMAIN ? UAM_RESET_DOMAIN
+                                      : UAM_RESET_SYSTEM;
     x->hook_fired = uam_state_get_bool(r);
     x->hook_fired_pc = uam_state_get_u64(r);
     x->hook_fired_icount = uam_state_get_u64(r);

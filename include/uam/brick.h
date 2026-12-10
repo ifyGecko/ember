@@ -38,11 +38,14 @@ typedef enum uam_kind {
     UAM_KIND_DEVICE, UAM_KIND_PORT, UAM_KIND_INSTRUMENT, UAM_KIND_RUNNER, UAM_KIND_BACKEND,
 } uam_kind;     /* the world is not in the list: there is one, and it holds the rest */
 
-/* What a reset resets. A brick's reset op is called with the kind of the machine's reset
- * (devices: UAM_RESET_SYSTEM; a reset of the harts alone resets no device). */
+/* What a reset resets. A brick's reset op is called with the kind of the reset that reaches
+ * it: UAM_RESET_SYSTEM from a machine's reset, UAM_RESET_DOMAIN from a reset of a reset
+ * domain it is under (machine.h); a reset of the harts alone resets no device. A device
+ * resets the same way for both unless it has a reason of its own. */
 typedef enum uam_reset_kind {
     UAM_RESET_SYSTEM,  /* whole machine: devices and harts (RAM is preserved) */
     UAM_RESET_CPU,     /* the hart only */
+    UAM_RESET_DOMAIN,  /* the devices and harts under one reset domain (machine.h) */
 } uam_reset_kind;
 
 typedef struct uam_brick   uam_brick;

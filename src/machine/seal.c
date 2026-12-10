@@ -1,7 +1,8 @@
 /*
  * seal.c - What joins two bricks, recorded and carried out when the world is sealed
  * (uam/world.h): mapping a device, the unmapped fallback, a device's clock, a wire between
- * line ends, a port between port ends; sealing's phases; fit (uam/brick.h) and what a tool requires of a world.
+ * line ends, a port between port ends, a brick put under a reset domain; sealing's phases;
+ * fit (uam/brick.h) and what a tool requires of a world.
  */
 #include <stdarg.h>
 #include <stdio.h>
@@ -112,6 +113,7 @@ static bool join_joins(const uam_join *j, const uam_brick *a, const uam_brick *b
     case UAM_JOIN_CLOCK:    y = &j->clock->brick; break;
     case UAM_JOIN_LINE:     y = j->in->brick; break;
     case UAM_JOIN_PORT:     y = j->offer->brick; break;
+    case UAM_JOIN_DOMAIN:   y = j->domain; break;
     }
     return x && y && ((x == a && y == b) || (x == b && y == a));
 }
@@ -333,6 +335,41 @@ static void fit_ports(uam_machine *m, uam_fit *f)
         }
 }
 
+/* The reset domain joins of machine m (recorded in the machine of the domain): a brick of
+ * m under one domain at most, and domains that do not nest in a cycle. */
+static void fit_domains(uam_machine *m, uam_fit *f)
+{
+    char p[200];
+    for (uint32_t k = 0; k < m->n_joins; k++) {
+        const uam_join *j = &m->joins[k];
+        if (j->done || j->kind != UAM_JOIN_DOMAIN)
+            continue;
+        if (j->from->machine != m) {
+            uam_fit_refuse(f, j->from, j->domain, "a reset domain holds bricks of its own machine");
+            continue;
+        }
+        bool twice = false;
+        for (uint32_t e = 0; e < k && !twice; e++) {
+            const uam_join *x = &m->joins[e];
+            if (x->kind == UAM_JOIN_DOMAIN && x->from == j->from) {
+                uam_fit_refuse(f, j->from, j->domain, "a brick is under one reset domain; it is "
+                               "put under %s too", uam_brick_path(x->domain, p, sizeof(p)));
+                twice = true;
+            }
+        }
+        if (twice || !uam_brick_is_reset_domain(j->from))
+            continue;
+        /* A domain put under a domain below it: the walk up comes back to it. */
+        uint32_t steps = 0;
+        for (const uam_brick *x = j->domain; x && steps <= m->n_joins;
+             x = uam_reset_domain_of(x), steps++)
+            if (x == j->from) {
+                uam_fit_refuse(f, j->from, j->domain, "reset domains nest in a cycle");
+                break;
+            }
+    }
+}
+
 /* The world's own rules over what was placed and recorded. */
 static void fit_rules(uam_world *w, uam_fit *f)
 {
@@ -341,6 +378,7 @@ static void fit_rules(uam_world *w, uam_fit *f)
         uam_machine *m = w->machines[i];
         fit_wires(m, f);
         fit_ports(m, f);
+        fit_domains(m, f);
         for (uint32_t h = 0; h < m->nharts; h++) {
             const uam_hart *hart = m->harts[h];
             if (hart->space && hart->space->brick.machine != m)
@@ -427,6 +465,8 @@ static uam_status join_do(uam_join *j)
         break;
     case UAM_JOIN_PORT:
         st = uam_port_carry_out(j);
+        break;
+    case UAM_JOIN_DOMAIN:   /* the join is the record a reset reads (reset_domain.c) */
         break;
     }
     return st;
@@ -585,6 +625,29 @@ uam_status uam_port_join(uam_port *need, uam_port *offer)
     }
     return record(need->brick->machine, &(uam_join){ .kind = UAM_JOIN_PORT, .from = need->brick,
                                                      .need = need, .offer = offer }, what);
+}
+
+uam_status uam_reset_domain_add(uam_brick *domain, uam_brick *member)
+{
+    char what[440], a[200], b[200];
+    snprintf(what, sizeof(what), "putting %s under reset domain %s",
+             member ? uam_brick_path(member, a, sizeof(a)) : "no brick",
+             domain ? uam_brick_path(domain, b, sizeof(b)) : "none");
+    if (!domain || !member || !uam_brick_is_reset_domain(domain) || !domain->machine) {
+        uam_log(UAM_LOG_ERROR, "machine", "%s: %s%s", what, !domain || !member
+                ? "a brick is missing" : !uam_brick_is_reset_domain(domain) ? b : "",
+                !domain || !member ? "" : !uam_brick_is_reset_domain(domain)
+                ? " is not a reset domain" : "the domain is not placed in a machine");
+        return UAM_ERR_INVALID;
+    }
+    const uam_kind kind = member->type->kind;
+    if (kind != UAM_KIND_DEVICE && kind != UAM_KIND_HART && !uam_brick_is_reset_domain(member)) {
+        uam_log(UAM_LOG_ERROR, "machine", "%s: a reset domain holds devices, harts and reset "
+                "domains, not a %s", what, uam_kind_name(kind));
+        return UAM_ERR_INVALID;
+    }
+    return record(domain->machine, &(uam_join){ .kind = UAM_JOIN_DOMAIN, .from = member,
+                                                .domain = domain }, what);
 }
 
 static uam_port *port_at(uam_machine *m, const char *path)

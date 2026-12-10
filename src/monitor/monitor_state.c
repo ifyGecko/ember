@@ -236,7 +236,7 @@ static void cmd_reset(uam_monitor_call *c, void *ctx)
         return;
     }
     /* As a reset the guest asks for: the reset hooks first, then the reset. */
-    uam_machine_perform_reset(m, cpu_only ? UAM_RESET_CPU : UAM_RESET_SYSTEM);
+    uam_machine_perform_reset(m, cpu_only ? UAM_RESET_CPU : UAM_RESET_SYSTEM, NULL);
     uam_monitor_field(c, "hart", "%s", uam_brick_name(uam_hart_brick(w.hart)));
     uam_monitor_field(c, "pc", "0x%llx", (unsigned long long)uam_hart_pc(w.hart));
     mon_revive(st->mon, "reset");

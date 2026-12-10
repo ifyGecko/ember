@@ -364,10 +364,22 @@ static uam_hook_action irq_hook(void *ctx, uam_cpu *cpu, const uam_interrupt *ir
     return UAM_HOOK_STOP;
 }
 
-static void reset_hook(uam_machine *m, uam_reset_kind kind, void *ctx)
+/* Whether brick b is under reset domain d (sealing refused domains nesting in a cycle). */
+static bool under_domain(const uam_brick *b, const uam_brick *d)
+{
+    while ((b = uam_reset_domain_of(b)))
+        if (b == d)
+            return true;
+    return false;
+}
+
+/* A reset during an iteration ends it: the machine's, the harts', or a reset domain's
+ * that the target hart is under (a domain of devices alone is the firmware at work). */
+static void reset_hook(uam_machine *m, uam_reset_kind kind, uam_brick *domain, void *ctx)
 {
     uam_fuzz *f = ctx;
-    (void)kind;
+    if (kind == UAM_RESET_DOMAIN && !under_domain(uam_hart_brick(uam_fuzz_hart(f)), domain))
+        return;
     if (f->ph == PH_ITER) {
         f->reset = true;
         uam_machine_stop(m, 0);

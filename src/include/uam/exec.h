@@ -271,7 +271,8 @@ typedef struct uam_run {
     uam_run_host     host;
     /* The rest. */
     int64_t          stop_status;    /* status from uam_run_stop / TRAP HALT */
-    uam_reset_kind   reset_kind;
+    uam_reset_kind   reset_kind;     /* the widest kind requested (uam_run_request_reset);
+                                      * which domains: each domain's own (machine.c) */
     uam_reset_fn     reset_fn;
     void            *reset_ctx;
     uam_sched       *sched;          /* the machine's clock: it counts the running hart's
