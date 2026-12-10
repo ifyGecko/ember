@@ -50,10 +50,6 @@ Measured with `tools/xbench.sh --os` (`tests/bench/os.c`); counters from `--stat
 - **AHCI and NVMe do not save their signal levels in a snapshot.** *(read)*
 - **Undefined behaviour:** a NULL pointer argument at `fuzz/mutate.c:756`. *(seen, UBSan)*
 - **A leak in `tests/unit/test_core.c`, `test_subpage_cache`.** *(seen, ASan)*
-- **The bench on `mips-ref` with `-o cpus=2` does not finish** (interpreter and JIT): the
-  guest prints `bench: unexpected exception` and the run goes on, idle, until stopped;
-  with one hart it finishes at once, and `rv32-ref`, `arm-ref`, `ppc-ref` and
-  `x86_64-ref` finish with two. Not known whether the guest or ember. *(seen)*
 - **Freeing a world before the host loop attached to it is a use after free:**
   `uam_host_destroy` tells the world it lets go (`uam_world_drop_host`). Only the order
   is documented (`uam/host.h`). *(read)*
