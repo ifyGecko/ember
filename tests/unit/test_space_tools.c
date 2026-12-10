@@ -223,21 +223,21 @@ static void test_guards(void)
     o.size = 0x100;
     o.phys = true;
     o.action = UAM_GUARD_LOG;
-    o.space = t.b;
-    uam_heap *heap = uam_heap_create(t.m, &o, err, sizeof(err));
-    CHECK(heap != NULL, "a heap on b: %s", err);
+    uam_instrument *heap = uam_heap_create(t.m, "heap", uam_space_brick(t.b), &o, err,
+                                           sizeof(err));
+    CHECK(heap != NULL && uam_instrument_target(heap) == uam_space_brick(t.b),
+          "a heap on b: %s", err);
     if (heap)
         uam_heap_arm(heap, true);
     uam_heap_opts bad = o;
-    bad.name = "regs";
-    bad.space = t.c;
     bad.phys = false;
-    CHECK(!uam_heap_create(t.m, &bad, err, sizeof(err)), "a virtual heap on c is refused");
+    CHECK(!uam_heap_create(t.m, "regs", uam_space_brick(t.c), &bad, err, sizeof(err))
+          && !uam_machine_find_instrument(t.m, "regs"), "a virtual heap on c is refused");
     uam_machine_run(t.m, 20000);
     CHECK(hs.heap_by_cpu[1] > 0 && hs.heap_by_cpu[0] == 0,
           "the heap on b sees hart1's accesses only (%d, %d)", hs.heap_by_cpu[0],
           hs.heap_by_cpu[1]);
-    uam_heap_destroy(heap);
+    uam_instrument_remove(heap);
     uam_world_free(t.w);
 }
 

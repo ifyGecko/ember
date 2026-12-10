@@ -17,6 +17,7 @@
 #include <string.h>
 
 #include "uam/heap.h"
+#include "uam/instrument.h"
 #include "uam/machine_core.h"
 #include "uam/state.h"
 #include "uam/uninit.h"
@@ -27,18 +28,19 @@ typedef struct blk {
     bool     live;
 } blk;
 
+typedef struct heap heap;
+
 typedef struct piece {
-    uam_heap *h;
+    heap     *h;
     uint64_t  pa, len;   /* physical range */
     uint64_t  off;       /* its offset in the arena */
     int       wid;       /* the bus watch */
 } piece;
 
-struct uam_heap {
-    uam_machine     *m;
+/* The instrument (its name is the heap's). */
+struct heap {
+    uam_instrument   base_;
     uam_bus         *bus;        /* the arena's space's */
-    struct uam_heap *next;       /* the machine's next heap (uam_machine_heaps) */
-    char            *name, *state_name;
     uint64_t         base, size;
     uint32_t         align, redzone;
     uint64_t         qmax;
@@ -74,7 +76,7 @@ static void set_err(char *err, size_t n, const char *fmt, ...)
 /* ---- the table ------------------------------------------------------------ */
 
 /* The index of the last block at or below addr, or -1. */
-static int64_t find_le(const uam_heap *h, uint64_t addr)
+static int64_t find_le(const heap *h, uint64_t addr)
 {
     uint32_t lo = 0, hi = h->n;
     while (lo < hi) {
@@ -87,7 +89,7 @@ static int64_t find_le(const uam_heap *h, uint64_t addr)
     return (int64_t)lo - 1;
 }
 
-static int64_t find_at(const uam_heap *h, uint64_t addr)
+static int64_t find_at(const heap *h, uint64_t addr)
 {
     const int64_t i = find_le(h, addr);
     return i >= 0 && h->b[i].addr == addr ? i : -1;
@@ -100,7 +102,7 @@ static uint64_t extent(const blk *b)
     return b->size ? b->size : 1;
 }
 
-static bool insert_at(uam_heap *h, uint32_t i, const blk *nb)
+static bool insert_at(heap *h, uint32_t i, const blk *nb)
 {
     if (h->n == h->cap) {
         const uint32_t ncap = h->cap ? h->cap * 2 : 64;
@@ -116,7 +118,7 @@ static bool insert_at(uam_heap *h, uint32_t i, const blk *nb)
     return true;
 }
 
-static void remove_at(uam_heap *h, uint32_t i)
+static void remove_at(heap *h, uint32_t i)
 {
     memmove(&h->b[i], &h->b[i + 1], sizeof(*h->b) * (h->n - i - 1));
     h->n--;
@@ -124,7 +126,7 @@ static void remove_at(uam_heap *h, uint32_t i)
 
 /* ---- the quarantine ------------------------------------------------------- */
 
-static bool q_push(uam_heap *h, uint64_t addr)
+static bool q_push(heap *h, uint64_t addr)
 {
     if (h->q_n == h->q_cap) {
         const uint32_t ncap = h->q_cap ? h->q_cap * 2 : 64;
@@ -143,7 +145,7 @@ static bool q_push(uam_heap *h, uint64_t addr)
 }
 
 /* Let the oldest quarantined block go: its memory may be handed out again. */
-static bool q_evict(uam_heap *h)
+static bool q_evict(heap *h)
 {
     if (!h->q_n)
         return false;
@@ -161,7 +163,7 @@ static bool q_evict(uam_heap *h)
 /* ---- guest memory --------------------------------------------------------- */
 
 /* Read or write arena memory as a device would (not checked, not a guest access). */
-static void arena_rw(uam_heap *h, uint64_t addr, void *buf, uint64_t len, bool write)
+static void arena_rw(heap *h, uint64_t addr, void *buf, uint64_t len, bool write)
 {
     uint8_t *p = buf;
     while (len) {
@@ -188,7 +190,7 @@ static void arena_rw(uam_heap *h, uint64_t addr, void *buf, uint64_t len, bool w
     }
 }
 
-static void fill(uam_heap *h, uint64_t addr, uint64_t len, int byte)
+static void fill(heap *h, uint64_t addr, uint64_t len, int byte)
 {
     uint8_t buf[4096];
     memset(buf, byte, sizeof(buf));
@@ -204,12 +206,12 @@ static void fill(uam_heap *h, uint64_t addr, uint64_t len, int byte)
  * the pattern, not what the block's memory held before, so a read of it before any write
  * shows. This also reaches memory the boot had already written, which the page fill
  * cannot. */
-static void fill_uninit(uam_heap *h, uint64_t addr, uint64_t len)
+static void fill_uninit(heap *h, uint64_t addr, uint64_t len)
 {
     uint8_t buf[4096];
     while (len) {
         const uint64_t chunk = len < sizeof(buf) ? len : sizeof(buf);
-        uam_machine_uninit_bytes(h->m, addr, buf, (size_t)chunk);
+        uam_machine_uninit_bytes(h->base_.brick.machine, addr, buf, (size_t)chunk);
         arena_rw(h, addr, buf, chunk, true);
         addr += chunk;
         len -= chunk;
@@ -218,14 +220,14 @@ static void fill_uninit(uam_heap *h, uint64_t addr, uint64_t len)
 
 /* ---- reports -------------------------------------------------------------- */
 
-static void report(uam_heap *h, uam_guard_kind kind, const blk *b, uint64_t addr, uint64_t paddr,
+static void report(heap *h, uam_guard_kind kind, const blk *b, uint64_t addr, uint64_t paddr,
                    unsigned size, bool is_write, uint64_t val, bool in_access)
 {
-    const unsigned hart = uam_machine_current_cpu(h->m);
-    const uam_cpu *cpu = uam_machine_cpu(h->m, hart);
+    const unsigned hart = uam_machine_current_cpu(h->base_.brick.machine);
+    const uam_cpu *cpu = uam_machine_cpu(h->base_.brick.machine, hart);
     const bool refused = h->action != UAM_GUARD_LOG;
     uam_guard_hit hit = {
-        .kind = kind, .name = h->name, .action = h->action, .cpu = hart,
+        .kind = kind, .name = h->base_.brick.name, .action = h->action, .cpu = hart,
         .pc = in_access ? cpu->insn_pc : cpu->pc,
         .addr = addr, .paddr = paddr, .size = size, .is_write = is_write,
         .val = refused && !is_write ? 0 : val,
@@ -237,14 +239,14 @@ static void report(uam_heap *h, uam_guard_kind kind, const blk *b, uint64_t addr
         hit.site[1] = b->free_site;
     }
     h->st.hits++;
-    uam_machine_guard_report(h->m, &hit, in_access && refused);
+    uam_machine_guard_report(h->base_.brick.machine, &hit, in_access && refused);
 }
 
 /* The bus asks: may the guest access [pa, pa + size)? true refuses. */
 static bool check(void *ctx, uint64_t pa, unsigned size, bool is_write, uint64_t val)
 {
     const piece *pc = ctx;
-    uam_heap *h = pc->h;
+    heap *h = pc->h;
     if (!h->armed)
         return false;
     /* The part of the access inside this piece (one that begins before it, or runs past
@@ -295,13 +297,13 @@ static bool pow2(uint64_t v)
 }
 
 /* base + size as one past the arena's last byte never wraps (uam_heap_create). */
-static uint64_t arena_end(const uam_heap *h)
+static uint64_t arena_end(const heap *h)
 {
     return h->base + h->size;
 }
 
 /* A place for `need` bytes aligned to `al` in [lo, hi), a redzone from each end. */
-static bool fits(const uam_heap *h, uint64_t lo, uint64_t hi, uint64_t need, uint64_t al,
+static bool fits(const heap *h, uint64_t lo, uint64_t hi, uint64_t need, uint64_t al,
                  uint64_t *out)
 {
     if (hi - lo < 2 * (uint64_t)h->redzone)
@@ -315,7 +317,7 @@ static bool fits(const uam_heap *h, uint64_t lo, uint64_t hi, uint64_t need, uin
     return true;
 }
 
-static bool place(uam_heap *h, uint64_t need, uint64_t al, uint64_t *addr, uint32_t *idx)
+static bool place(heap *h, uint64_t need, uint64_t al, uint64_t *addr, uint32_t *idx)
 {
     /* Above everything used so far. */
     if (fits(h, h->top, arena_end(h), need, al, addr)) {
@@ -336,7 +338,7 @@ static bool place(uam_heap *h, uint64_t need, uint64_t al, uint64_t *addr, uint3
     return false;
 }
 
-uint64_t uam_heap_alloc(uam_heap *h, uint64_t size, uint64_t align, uint64_t site)
+static uint64_t heap_alloc(heap *h, uint64_t size, uint64_t align, uint64_t site)
 {
     const uint64_t al = align > h->align ? align : h->align;
     const uint64_t need = size ? size : 1;
@@ -370,26 +372,26 @@ uint64_t uam_heap_alloc(uam_heap *h, uint64_t size, uint64_t align, uint64_t sit
         h->st.peak_bytes = h->live_bytes;
     if (h->fill_alloc >= 0 && size)
         fill(h, addr, size, h->fill_alloc);
-    if (size && uam_machine_uninit_armed(h->m))
+    if (size && uam_machine_uninit_armed(h->base_.brick.machine))
         fill_uninit(h, addr, size);
     return addr;
 }
 
-uint64_t uam_heap_calloc(uam_heap *h, uint64_t n, uint64_t size, uint64_t site)
+static uint64_t heap_calloc(heap *h, uint64_t n, uint64_t size, uint64_t site)
 {
     if (size && n > UINT64_MAX / size) {
         h->st.allocs++;
         h->st.failed++;
         return 0;
     }
-    const uint64_t p = uam_heap_alloc(h, n * size, 0, site);
+    const uint64_t p = heap_alloc(h, n * size, 0, site);
     if (p && n && size)
         fill(h, p, n * size, 0);
     return p;
 }
 
 /* A free of p, which is no live block: say which kind of mistake. */
-static void bad_free(uam_heap *h, uint64_t p)
+static void bad_free(heap *h, uint64_t p)
 {
     const int64_t i = find_le(h, p);
     const blk *b = i >= 0 && p - h->b[i].addr < extent(&h->b[i]) ? &h->b[i] : NULL;
@@ -397,7 +399,7 @@ static void bad_free(uam_heap *h, uint64_t p)
            p, p, 0, false, 0, false);
 }
 
-bool uam_heap_free(uam_heap *h, uint64_t p, uint64_t site)
+static bool heap_free(heap *h, uint64_t p, uint64_t site)
 {
     if (!p)
         return true;
@@ -424,12 +426,12 @@ bool uam_heap_free(uam_heap *h, uint64_t p, uint64_t site)
     return true;
 }
 
-uint64_t uam_heap_realloc(uam_heap *h, uint64_t p, uint64_t size, uint64_t site)
+static uint64_t heap_realloc(heap *h, uint64_t p, uint64_t size, uint64_t site)
 {
     if (!p)
-        return uam_heap_alloc(h, size, 0, site);
+        return heap_alloc(h, size, 0, site);
     if (!size) {
-        uam_heap_free(h, p, site);
+        heap_free(h, p, site);
         return 0;
     }
     int64_t i = find_at(h, p);
@@ -438,7 +440,7 @@ uint64_t uam_heap_realloc(uam_heap *h, uint64_t p, uint64_t size, uint64_t site)
         return 0;
     }
     const uint64_t old = h->b[i].size;
-    const uint64_t np = uam_heap_alloc(h, size, 0, site);
+    const uint64_t np = heap_alloc(h, size, 0, site);
     if (!np)
         return 0;
     uint8_t buf[4096];
@@ -448,11 +450,11 @@ uint64_t uam_heap_realloc(uam_heap *h, uint64_t p, uint64_t size, uint64_t site)
         arena_rw(h, np + done, buf, chunk, true);
         done += chunk;
     }
-    uam_heap_free(h, p, site);
+    heap_free(h, p, site);
     return np;
 }
 
-bool uam_heap_block(const uam_heap *h, uint64_t addr, uam_heap_info *out)
+static bool heap_block(const heap *h, uint64_t addr, uam_heap_info *out)
 {
     const int64_t i = find_le(h, addr);
     if (i < 0 || addr - h->b[i].addr >= extent(&h->b[i]))
@@ -463,13 +465,13 @@ bool uam_heap_block(const uam_heap *h, uint64_t addr, uam_heap_info *out)
     return true;
 }
 
-void uam_heap_arm(uam_heap *h, bool on)
+static void heap_arm(heap *h, bool on)
 {
     h->armed = on;
     h->arm_auto = false;
 }
 
-void uam_heap_get_stats(const uam_heap *h, uam_heap_stats *out)
+static void heap_get_stats(const heap *h, uam_heap_stats *out)
 {
     *out = h->st;
     out->live_blocks = h->live_blocks;
@@ -480,9 +482,9 @@ void uam_heap_get_stats(const uam_heap *h, uam_heap_stats *out)
 
 /* ---- snapshots ------------------------------------------------------------ */
 
-static void save(void *ctx, uam_state_writer *w)
+static void heap_save(uam_brick *brick, uam_state_writer *w)
 {
-    const uam_heap *h = ctx;
+    const heap *h = (const heap *)(const void *)brick;
     uam_state_put_bool(w, h->armed);
     uam_state_put_bool(w, h->arm_auto);
     uam_state_put_u64(w, h->top);
@@ -500,9 +502,9 @@ static void save(void *ctx, uam_state_writer *w)
         uam_state_put_u64(w, h->q[(h->q_head + i) % h->q_cap]);
 }
 
-static void restore(void *ctx, uam_state_reader *r)
+static void heap_restore(uam_brick *brick, uam_state_reader *r)
 {
-    uam_heap *h = ctx;
+    heap *h = (heap *)(void *)brick;
     h->armed = uam_state_get_bool(r);
     h->arm_auto = uam_state_get_bool(r);
     h->top = uam_state_get_u64(r);
@@ -543,7 +545,7 @@ static void restore(void *ctx, uam_state_reader *r)
 
 /* The arena's physical pieces: one per page of a virtual arena, merged where consecutive
  * pages are physically contiguous (as a guard's range is split, guard.c). */
-static bool split(uam_heap *h, uam_space *sp, bool phys, char *err, size_t errlen)
+static bool split(heap *h, uam_space *sp, bool phys, char *err, size_t errlen)
 {
     uam_hart *hart = uam_space_hart(sp);
     if (!phys && !hart) {
@@ -586,34 +588,31 @@ static bool split(uam_heap *h, uam_space *sp, bool phys, char *err, size_t errle
     return true;
 }
 
-size_t uam_machine_heaps(const uam_machine *m, uam_heap **out, size_t max)
+/* Removed: its checks go. */
+static void heap_destroy(uam_brick *b)
 {
-    size_t n = 0;
-    for (uam_heap *h = m->heaps; h; h = h->next) {
-        if (n < max)
-            out[n] = h;
-        n++;
-    }
-    return n;
+    heap *h = (heap *)(void *)b;
+    for (uint32_t i = 0; i < h->n_pieces; i++)
+        if (h->pieces[i].wid > 0)
+            uam_bus_remove_watch(h->bus, h->pieces[i].wid);
+    free(h->pieces);
+    free(h->b);
+    free(h->q);
 }
 
-/* uam_machine_fini, after the board's own teardown: the heaps it left. */
-void uam_machine_heaps_fini(uam_machine *m);
-void uam_machine_heaps_fini(uam_machine *m)
+static const uam_instrument_ops heap_ops = {
+    .brick = { .kind = UAM_KIND_INSTRUMENT, .type = "heap", .flags = UAM_BRICK_ALTERING,
+               .save = heap_save, .restore = heap_restore, .destroy = heap_destroy },
+};
+
+/* The instrument as a heap (NULL: it is not one). */
+static heap *heap_of(const uam_instrument *i)
 {
-    while (m->heaps)
-        uam_heap_destroy(m->heaps);
+    return i && i->brick.type == &heap_ops.brick ? (heap *)(uintptr_t)i : NULL;
 }
 
-const char *uam_heap_name(const uam_heap *h) { return h->name; }
-
-void uam_heap_get_arena(const uam_heap *h, uint64_t *base, uint64_t *size)
-{
-    *base = h->base;
-    *size = h->size;
-}
-
-uam_heap *uam_heap_create(uam_machine *m, const uam_heap_opts *o, char *err, size_t errlen)
+uam_instrument *uam_heap_create(uam_machine *m, const char *name, uam_brick *target,
+                                const uam_heap_opts *o, char *err, size_t errlen)
 {
     if (err && errlen)
         err[0] = '\0';
@@ -632,21 +631,18 @@ uam_heap *uam_heap_create(uam_machine *m, const uam_heap_opts *o, char *err, siz
         set_err(err, errlen, "the arena is smaller than its redzones");
         return NULL;
     }
-    uam_space *sp = o->space ? o->space : uam_machine_space(m);
-    if (!sp || sp->brick.machine != m || uam_space_reg_hart(sp)) {
-        set_err(err, errlen, "the arena's space is not a space of memory of %s",
-                uam_machine_name(m));
+    uam_space *sp = target ? uam_brick_space(target) : m ? uam_machine_space(m) : NULL;
+    if (!m || !sp || sp->brick.machine != m || uam_space_reg_hart(sp)) {
+        set_err(err, errlen, "the arena's space is not a space of memory of the machine");
         return NULL;
     }
-    uam_heap *h = calloc(1, sizeof(*h));
-    const char *name = o->name && *o->name ? o->name : "heap";
-    const size_t nl = strlen(name) + sizeof("heap/");
-    if (!h || !(h->name = strdup(name)) || !(h->state_name = malloc(nl))) {
-        set_err(err, errlen, "out of memory");
-        goto fail;
+    char record[300];
+    snprintf(record, sizeof(record), "heap/%s", name ? name : "");
+    heap *h = uam_instrument_new(m, name, sizeof(*h), &heap_ops, target);
+    if (!h) {
+        set_err(err, errlen, "cannot place instrument '%s' (see the log)", name ? name : "");
+        return NULL;
     }
-    snprintf(h->state_name, nl, "heap/%s", name);
-    h->m = m;
     h->bus = uam_space_bus(sp);
     h->base = o->base;
     h->size = o->size;
@@ -658,55 +654,80 @@ uam_heap *uam_heap_create(uam_machine *m, const uam_heap_opts *o, char *err, siz
     h->action = o->action;
     h->arm_auto = true;
     h->top = h->base;
-    if (!split(h, sp, o->phys, err, errlen))
-        goto fail;
-    uam_status st = uam_machine_add_state(m, h->state_name, save, restore, h);
-    if (st != UAM_OK) {
-        set_err(err, errlen, st == UAM_ERR_NOMEM ? "out of memory"
-                                                 : "the machine already has a heap called '%s'", name);
-        goto fail;
+    if (!split(h, sp, o->phys, err, errlen)) {
+        uam_instrument_remove(&h->base_);
+        return NULL;
+    }
+    if (uam_instrument_save_as(&h->base_, record) != UAM_OK) {
+        set_err(err, errlen, "the machine has state %s already, or is out of memory", record);
+        uam_instrument_remove(&h->base_);
+        return NULL;
     }
     for (uint32_t i = 0; i < h->n_pieces; i++) {
         piece *p = &h->pieces[i];
         p->wid = uam_bus_add_check(h->bus, p->pa, p->len, UAM_WATCH_READ | UAM_WATCH_WRITE, check, p);
         if (p->wid < 0) {
             set_err(err, errlen, "out of memory");
-            uam_heap_destroy(h);
+            uam_instrument_remove(&h->base_);
             return NULL;
         }
     }
-    uam_heap **tail = &m->heaps;
-    while (*tail)
-        tail = &(*tail)->next;
-    *tail = h;
-    return h;
-fail:
-    if (h) {
-        free(h->pieces);
-        free(h->name);
-        free(h->state_name);
-    }
-    free(h);
-    return NULL;
+    return &h->base_;
 }
 
-void uam_heap_destroy(uam_heap *h)
+/* ---- the calls on the instrument -------------------------------------------- */
+
+uint64_t uam_heap_alloc(uam_instrument *i, uint64_t size, uint64_t align, uint64_t site)
 {
-    if (!h)
-        return;
-    for (uam_heap **p = &h->m->heaps; *p; p = &(*p)->next)
-        if (*p == h) {
-            *p = h->next;
-            break;
-        }
-    for (uint32_t i = 0; i < h->n_pieces; i++)
-        if (h->pieces[i].wid > 0)
-            uam_bus_remove_watch(h->bus, h->pieces[i].wid);
-    uam_machine_remove_state(h->m, h->state_name);
-    free(h->pieces);
-    free(h->b);
-    free(h->q);
-    free(h->name);
-    free(h->state_name);
-    free(h);
+    heap *h = heap_of(i);
+    return h ? heap_alloc(h, size, align, site) : 0;
+}
+
+uint64_t uam_heap_calloc(uam_instrument *i, uint64_t n, uint64_t size, uint64_t site)
+{
+    heap *h = heap_of(i);
+    return h ? heap_calloc(h, n, size, site) : 0;
+}
+
+uint64_t uam_heap_realloc(uam_instrument *i, uint64_t p, uint64_t size, uint64_t site)
+{
+    heap *h = heap_of(i);
+    return h ? heap_realloc(h, p, size, site) : 0;
+}
+
+bool uam_heap_free(uam_instrument *i, uint64_t p, uint64_t site)
+{
+    heap *h = heap_of(i);
+    return h && heap_free(h, p, site);
+}
+
+bool uam_heap_block(const uam_instrument *i, uint64_t addr, uam_heap_info *out)
+{
+    const heap *h = heap_of(i);
+    return h && heap_block(h, addr, out);
+}
+
+void uam_heap_arm(uam_instrument *i, bool on)
+{
+    heap *h = heap_of(i);
+    if (h)
+        heap_arm(h, on);
+}
+
+bool uam_heap_get_stats(const uam_instrument *i, uam_heap_stats *out)
+{
+    const heap *h = heap_of(i);
+    if (h)
+        heap_get_stats(h, out);
+    return h != NULL;
+}
+
+bool uam_heap_get_arena(const uam_instrument *i, uint64_t *base, uint64_t *size)
+{
+    const heap *h = heap_of(i);
+    if (h) {
+        *base = h->base;
+        *size = h->size;
+    }
+    return h != NULL;
 }

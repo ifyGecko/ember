@@ -278,7 +278,6 @@ struct uam_machine {
     struct uam_uninit *uninit;             /* uninitialised-read support (uninit.h); NULL: off */
     char             **unrestorable;       /* uam_machine_note_unrestorable: what, remedy, ... */
     uint32_t           n_unrestorable;
-    struct uam_heap   *heaps;              /* guarded heaps (heap.h), in the order created */
     /* Commands a board offered a monitor not created yet (uam_monitor_offer_command), and
      * what frees them with the machine (set by the monitor; NULL: none offered). */
     void              *monitor_offers;

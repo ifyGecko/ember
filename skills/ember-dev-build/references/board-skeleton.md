@@ -374,7 +374,7 @@ above: put it in `<board>_hle.c` beside them, or declare the two in `<board>_hle
 /* The heap is the hooks' context: each machine has its own, nothing is process-global. */
 static uam_hook_action on_malloc(void *ctx, uam_cpu *cpu, uint64_t pc)   /* void *malloc(size) */
 {
-    uam_heap *heap = ctx;
+    uam_instrument *heap = ctx;
     (void)pc;
     const uam_regdesc *a0 = reg(cpu, "a0"), *ra = reg(cpu, "ra");   /* this ISA's convention */
     uint64_t caller = uam_cpu_reg_read(cpu, ra->offset, ra->width);
@@ -384,7 +384,7 @@ static uam_hook_action on_malloc(void *ctx, uam_cpu *cpu, uint64_t pc)   /* void
 
 static uam_hook_action on_free(void *ctx, uam_cpu *cpu, uint64_t pc)     /* void free(ptr) */
 {
-    uam_heap *heap = ctx;
+    uam_instrument *heap = ctx;
     (void)pc;
     const uam_regdesc *a0 = reg(cpu, "a0"), *ra = reg(cpu, "ra");
     uam_heap_free(heap, uam_cpu_reg_read(cpu, a0->offset, a0->width),
@@ -395,7 +395,8 @@ static uam_hook_action on_free(void *ctx, uam_cpu *cpu, uint64_t pc)     /* void
 
 /* The board calls it from build() with &b->heap, a field of its board data, so later code
  * of the board (a free-space hook, a statistics dump) finds the heap of its machine. */
-uam_status board_heap_install(uam_machine *m, const uam_board_config *cfg, uam_heap **heap)
+uam_status board_heap_install(uam_machine *m, const uam_board_config *cfg,
+                              uam_instrument **heap)
 {
     *heap = NULL;
     if (!uam_board_config_option(cfg, "guard-heap"))      /* opt-in: -o guard-heap=1 */
@@ -404,7 +405,7 @@ uam_status board_heap_install(uam_machine *m, const uam_board_config *cfg, uam_h
     char err[256];
     o.base = 0x80200000;   /* the firmware's heap, guest-virtual (o.phys = true: physical) */
     o.size = 0x00100000;
-    if (!(*heap = uam_heap_create(m, &o, err, sizeof(err)))) {
+    if (!(*heap = uam_heap_create(m, "heap", NULL, &o, err, sizeof(err)))) {   /* first space */
         uam_log(UAM_LOG_ERROR, "board", "guarded heap: %s", err);
         return UAM_ERR_INVALID;
     }
@@ -424,8 +425,10 @@ uam_status board_heap_install(uam_machine *m, const uam_board_config *cfg, uam_h
    a statistics or integrity routine. Hook or stub those as well (they have nothing to walk
    now), or disarm the heap around them (`uam_heap_arm`). A function that returns the heap's
    free space gets a hook that answers from `uam_heap_get_stats`.
-4. The heap is machine state: create it before any snapshot is taken or loaded, and a
-   snapshot taken with it is loaded with it (and the same name and arena).
+4. The heap is machine state and an altering instrument (type `heap`, named by its create
+   call; its record is `heap/NAME`): create it before any snapshot is taken or loaded, and
+   a snapshot taken with it is loaded with it (and the same name and arena); a snapshot's
+   brick list names it.
 
 What this does not test: the firmware's own allocator (its bugs, its fragmentation, its
 reuse order). Keep the option off for bring-up and on for fuzzing.

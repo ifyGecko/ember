@@ -487,7 +487,8 @@ static void test_checked_watch(void)
 #define ARENA      0x10000u
 #define ARENA_SIZE 0x4000u
 
-static uam_heap *heap_for(uam_machine *m, uint64_t quarantine, uam_guard_action action, const char *name)
+static uam_instrument *heap_for(uam_machine *m, uint64_t quarantine, uam_guard_action action,
+                                const char *name)
 {
     uam_heap_opts o = UAM_HEAP_OPTS_INIT;
     o.base = ARENA;
@@ -495,9 +496,8 @@ static uam_heap *heap_for(uam_machine *m, uint64_t quarantine, uam_guard_action 
     o.phys = true;
     o.quarantine = quarantine;
     o.action = action;
-    o.name = name;
     char err[256];
-    uam_heap *h = uam_heap_create(m, &o, err, sizeof(err));
+    uam_instrument *h = uam_heap_create(m, name ? name : "heap", NULL, &o, err, sizeof(err));
     CHECK(h != NULL, "heap create: %s", err);
     return h;
 }
@@ -535,7 +535,7 @@ static uam_machine *heap_machine(void)
 static void test_heap_blocks(void)
 {
     uam_machine *m = heap_machine();
-    uam_heap *h = heap_for(m, 0, UAM_GUARD_STOP, NULL);
+    uam_instrument *h = heap_for(m, 0, UAM_GUARD_STOP, NULL);
     if (!h) {
         tm_free(m);
         return;
@@ -591,7 +591,7 @@ static void test_heap_blocks(void)
     EQ64(st.live_blocks, 4, "live blocks");
     EQ64(st.live_bytes, 125, "live bytes");
     CHECK(st.hits >= 8 && st.allocs == 5 && st.failed == 1, "counters");
-    uam_heap_destroy(h);
+    uam_instrument_remove(h);
     CHECK(passes(m, ARENA + 0x800, 4, true), "the arena is plain memory again");
     tm_free(m);
 }
@@ -599,7 +599,7 @@ static void test_heap_blocks(void)
 static void test_heap_free(void)
 {
     uam_machine *m = heap_machine();
-    uam_heap *h = heap_for(m, 256, UAM_GUARD_STOP, "pool");
+    uam_instrument *h = heap_for(m, 256, UAM_GUARD_STOP, "pool");
     if (!h) {
         tm_free(m);
         return;
@@ -647,16 +647,16 @@ static void test_heap_free(void)
     uam_heap_get_stats(h, &st);
     EQ64(st.quarantined_blocks, 4, "quarantined blocks");
     EQ64(st.quarantined_bytes, 256, "quarantined bytes");
-    uam_heap_destroy(h);
+    uam_instrument_remove(h);
 
     /* No quarantine: memory is free at once. */
-    uam_heap *q0 = heap_for(m, UINT64_MAX, UAM_GUARD_STOP, NULL);
+    uam_instrument *q0 = heap_for(m, UINT64_MAX, UAM_GUARD_STOP, NULL);
     if (q0) {
         const uint64_t x = uam_heap_alloc(q0, 32, 0, 0);
         CHECK(uam_heap_free(q0, x, 0) && !uam_heap_block(q0, x, &info), "freed at once");
         CHECK(!uam_heap_free(q0, x, 0), "a second free is then a bad free");
         CHECK(uam_machine_guard_last_hit(m)->kind == UAM_GUARD_HEAP_BAD_FREE, "reported as one");
-        uam_heap_destroy(q0);
+        uam_instrument_remove(q0);
     }
     tm_free(m);
 }
@@ -664,7 +664,7 @@ static void test_heap_free(void)
 static void test_heap_realloc(void)
 {
     uam_machine *m = heap_machine();
-    uam_heap *h = heap_for(m, 0, UAM_GUARD_STOP, NULL);
+    uam_instrument *h = heap_for(m, 0, UAM_GUARD_STOP, NULL);
     if (!h) {
         tm_free(m);
         return;
@@ -699,13 +699,13 @@ static void test_heap_realloc(void)
         zero &= uam_bus_read(uam_machine_bus(m), z + i, 4, 0, &v) == UAM_OK && v == 0;
     CHECK(zero, "calloc zeroes");
     CHECK(uam_heap_calloc(h, UINT64_MAX / 2, 4, 0) == 0, "calloc overflow");
-    uam_heap_destroy(h);
+    uam_instrument_remove(h);
 
     /* fill bytes */
     uam_heap_opts o = UAM_HEAP_OPTS_INIT;
     o.base = ARENA; o.size = ARENA_SIZE; o.phys = true; o.fill_alloc = 0xCD; o.fill_free = 0xDD;
     char err[128];
-    h = uam_heap_create(m, &o, err, sizeof(err));
+    h = uam_heap_create(m, "heap", NULL, &o, err, sizeof(err));
     CHECK(h != NULL, "create: %s", err);
     if (h) {
         const uint64_t f = uam_heap_alloc(h, 8, 0, 0);
@@ -713,7 +713,7 @@ static void test_heap_realloc(void)
         uam_heap_free(h, f, 0);
         CHECK(uam_bus_read(uam_machine_bus(m), f, 4, UAM_ACC_DEBUG, &v) == UAM_OK && v == 0xDDDDDDDD,
               "fill on free");
-        uam_heap_destroy(h);
+        uam_instrument_remove(h);
     }
     tm_free(m);
 }
@@ -721,7 +721,7 @@ static void test_heap_realloc(void)
 static void test_heap_exhaustion(void)
 {
     uam_machine *m = heap_machine();
-    uam_heap *h = heap_for(m, ARENA_SIZE, UAM_GUARD_STOP, NULL);   /* quarantine everything */
+    uam_instrument *h = heap_for(m, ARENA_SIZE, UAM_GUARD_STOP, NULL);   /* quarantine everything */
     if (!h) {
         tm_free(m);
         return;
@@ -757,7 +757,7 @@ static void test_heap_exhaustion(void)
     uam_heap_stats st;
     uam_heap_get_stats(h, &st);
     CHECK(st.failed == 3 && st.peak_bytes == (uint64_t)n * 100, "counters: %llu failed", (unsigned long long)st.failed);
-    uam_heap_destroy(h);
+    uam_instrument_remove(h);
     tm_free(m);
 }
 
@@ -766,7 +766,7 @@ static void test_heap_actions(void)
     uam_machine *m = heap_machine();
     uam_machine_set_guard_log(m, NULL);
     /* LOG: reported, and the access happens. */
-    uam_heap *h = heap_for(m, 0, UAM_GUARD_LOG, "logged");
+    uam_instrument *h = heap_for(m, 0, UAM_GUARD_LOG, "logged");
     if (h) {
         const uint64_t a = uam_heap_alloc(h, 8, 0, 0);
         const uint64_t n0 = uam_machine_guard_hits(m);
@@ -776,17 +776,18 @@ static void test_heap_actions(void)
               "and reports it");
         uam_bus_read(uam_machine_bus(m), a + 8, 1, UAM_ACC_DEBUG, &v);
         EQ64(v, 0x5A, "the write happened");
-        uam_heap_destroy(h);
+        uam_instrument_remove(h);
     }
     /* Two heaps side by side; a name twice is refused. */
     uam_heap_opts o = UAM_HEAP_OPTS_INIT;
-    o.base = ARENA; o.size = 0x1000; o.phys = true; o.name = "one";
+    o.base = ARENA; o.size = 0x1000; o.phys = true;
     char err[128];
-    uam_heap *h1 = uam_heap_create(m, &o, err, sizeof(err));
-    CHECK(h1 != NULL, "one: %s", err);
-    CHECK(uam_heap_create(m, &o, err, sizeof(err)) == NULL && strstr(err, "already"), "a name twice: %s", err);
-    o.base = ARENA + 0x2000; o.name = "two"; o.action = UAM_GUARD_FAULT;
-    uam_heap *h2 = uam_heap_create(m, &o, err, sizeof(err));
+    uam_instrument *h1 = uam_heap_create(m, "one", NULL, &o, err, sizeof(err));
+    CHECK(h1 != NULL && uam_instrument_altering(h1)
+          && !strcmp(uam_brick_type_name(&h1->brick), "heap"), "one, altering: %s", err);
+    CHECK(uam_heap_create(m, "one", NULL, &o, err, sizeof(err)) == NULL, "a name twice: %s", err);
+    o.base = ARENA + 0x2000; o.action = UAM_GUARD_FAULT;
+    uam_instrument *h2 = uam_heap_create(m, "two", NULL, &o, err, sizeof(err));
     CHECK(h2 != NULL, "two: %s", err);
     if (h1 && h2) {
         const uint64_t a = uam_heap_alloc(h1, 16, 0, 0), b = uam_heap_alloc(h2, 16, 0, 0);
@@ -797,17 +798,17 @@ static void test_heap_actions(void)
               && uam_machine_guard_last_hit(m)->action == UAM_GUARD_FAULT, "heap two's hit");
         CHECK(passes(m, ARENA + 0x1800, 4, true), "between the arenas");
     }
-    uam_heap_destroy(h1);
-    uam_heap_destroy(h2);
+    uam_instrument_remove(h1);
+    uam_instrument_remove(h2);
     /* Bad arenas. */
     o = (uam_heap_opts)UAM_HEAP_OPTS_INIT;
-    CHECK(uam_heap_create(m, &o, err, sizeof(err)) == NULL, "an empty arena");
+    CHECK(uam_heap_create(m, "bad", NULL, &o, err, sizeof(err)) == NULL, "an empty arena");
     o.base = UINT64_MAX - 16; o.size = 64; o.phys = true;
-    CHECK(uam_heap_create(m, &o, err, sizeof(err)) == NULL, "a wrapping arena");
+    CHECK(uam_heap_create(m, "bad", NULL, &o, err, sizeof(err)) == NULL, "a wrapping arena");
     o.base = ARENA; o.size = 40;
-    CHECK(uam_heap_create(m, &o, err, sizeof(err)) == NULL, "an arena smaller than its redzones");
+    CHECK(uam_heap_create(m, "bad", NULL, &o, err, sizeof(err)) == NULL, "an arena smaller than its redzones");
     o.size = 0x1000; o.align = 24;
-    CHECK(uam_heap_create(m, &o, err, sizeof(err)) == NULL, "a bad alignment");
+    CHECK(uam_heap_create(m, "bad", NULL, &o, err, sizeof(err)) == NULL, "a bad alignment");
     tm_free(m);
 }
 
@@ -815,7 +816,7 @@ static void test_heap_actions(void)
 static void test_heap_snapshot(void)
 {
     uam_machine *m = tm_seal_at(heap_machine(), 0x1000);
-    uam_heap *h = heap_for(m, 4096, UAM_GUARD_STOP, NULL);
+    uam_instrument *h = heap_for(m, 4096, UAM_GUARD_STOP, NULL);
     if (!h) {
         tm_free(m);
         return;
@@ -843,10 +844,19 @@ static void test_heap_snapshot(void)
         uam_heap_get_stats(h, &st);
         CHECK(st.live_blocks == 1 && st.live_bytes == 24 && st.quarantined_bytes == 24, "counts");
     }
+    uam_instrument_remove(h);
+    /* The heap alters the guest: a machine without it refuses the snapshot, naming it. */
+    CHECK(snap && uam_snapshot_restore(m, snap) != UAM_OK && uam_snapshot_error()
+          && strstr(uam_snapshot_error(), "heap \"heap\""), "refused without the heap: %s",
+          uam_snapshot_error() ? uam_snapshot_error() : "");
     uam_snapshot_free(snap);
-    uam_heap_destroy(h);
     /* Without the heap the machine saves no heap state: snapshots fit again. */
     CHECK(uam_snapshot_take(m, &snap) == UAM_OK && uam_snapshot_restore(m, snap) == UAM_OK, "plain again");
+    /* ... and a machine with one refuses those. */
+    h = heap_for(m, 4096, UAM_GUARD_STOP, NULL);
+    CHECK(h && uam_snapshot_restore(m, snap) != UAM_OK
+          && strstr(uam_snapshot_error(), "heap \"heap\""), "refused with an extra heap: %s",
+          uam_snapshot_error() ? uam_snapshot_error() : "");
     uam_snapshot_free(snap);
     tm_free(m);
 }

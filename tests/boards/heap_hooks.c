@@ -26,7 +26,7 @@
 #include "test_boards.h"
 
 typedef struct heap_hooks {
-    uam_heap           *heap;
+    uam_instrument     *heap;      /* the guarded heap "heap" */
     const uam_regdesc  *a0, *a1, *ra;
     void               *ref_data;
     void              (*ref_fini)(uam_machine *m);
@@ -79,7 +79,7 @@ static void heap_hooks_fini(uam_machine *m)
 {
     heap_hooks *hh = uam_machine_board_data(m);
     void (*ref_fini)(uam_machine *m) = hh->ref_fini;
-    uam_heap_destroy(hh->heap);
+    uam_instrument_remove(hh->heap);
     uam_machine_set_board_data(m, hh->ref_data, ref_fini);
     free(hh);
     if (ref_fini)
@@ -112,7 +112,7 @@ uam_status test_heap_hooks_install(uam_machine *m, const uam_board_config *cfg)
     hh->a1 = reg(uam_machine_cpu(m, 0), "a1");
     hh->ra = reg(uam_machine_cpu(m, 0), "ra");
     char err[256];
-    hh->heap = uam_heap_create(m, &o, err, sizeof(err));
+    hh->heap = uam_heap_create(m, "heap", NULL, &o, err, sizeof(err));
     if (!hh->heap || !hh->a0 || !hh->a1 || !hh->ra) {
         uam_log(UAM_LOG_ERROR, "rv32-test", "heap=%s: %s", arena, hh->heap ? "no a0/a1/ra" : err);
         return UAM_ERR_INVALID;

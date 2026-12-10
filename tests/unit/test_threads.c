@@ -278,9 +278,8 @@ static uint64_t heap_work(int idx)
         o.base = ARENA;
         o.size = ARENA_SIZE;
         o.phys = true;
-        o.name = idx ? "one" : "zero";
         char err[256];
-        uam_heap *hp = uam_heap_create(m, &o, err, sizeof(err));
+        uam_instrument *hp = uam_heap_create(m, idx ? "one" : "zero", NULL, &o, err, sizeof(err));
         CHECK(hp != NULL, "heap: create: %s", err);
         if (!hp) {
             tm_free(m);
@@ -294,15 +293,15 @@ static uint64_t heap_work(int idx)
         }
         for (unsigned i = 0; i < 8; i += 2)
             CHECK(uam_heap_free(hp, blk[i], 100 + i), "heap: free");
-        uam_heap *list[4];
-        const size_t n = uam_machine_heaps(m, list, 4);
-        CHECK(n == 1 && list[0] == hp, "heap: the machine has %zu heaps, not its one", n);
+        const unsigned n = uam_machine_ninstruments(m);
+        CHECK(n == 1 && uam_machine_instrument_at(m, 0) == hp,
+              "heap: the machine has %u instruments, not its heap", n);
         uam_heap_stats st;
         uam_heap_get_stats(hp, &st);
         h = fnv(h, &st, sizeof(st));
         h = fnv(h, blk, sizeof(blk));
-        uam_heap_destroy(hp);
-        CHECK(uam_machine_heaps(m, list, 4) == 0, "heap: gone from its machine");
+        uam_instrument_remove(hp);
+        CHECK(uam_machine_ninstruments(m) == 0, "heap: gone from its machine");
         tm_free(m);
     }
     return h;

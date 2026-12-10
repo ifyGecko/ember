@@ -42,21 +42,23 @@
  * Instruction fetches, debugger accesses and DMA (a device model's own accesses) are not
  * checked.
  *
- * The blocks and the quarantine are machine state: snapshots carry them, and a fuzz
+ * The heap is an instrument (instrument.h, type "heap") that alters the guest: it replaces
+ * the firmware's allocator, so a snapshot's brick list names it, and a snapshot taken with
+ * it restores only into a machine that has it (and the reverse). The blocks and the
+ * quarantine are machine state, the record "heap/NAME": snapshots carry them, and a fuzz
  * harness's restore brings the heap back to what it was at the begin pc. Create the heap
  * before the machine runs and before a snapshot is taken or loaded.
  *
  * Cost: accesses to the arena's pages leave the JIT's inline memory path (each is checked);
  * the allocator itself is host code.
  *
- * Dependencies: guard.h.
+ * Dependencies: guard.h, instrument.h.
  */
 #ifndef UAM_HEAP_H
 #define UAM_HEAP_H
 
 #include "uam/guard.h"
-
-typedef struct uam_heap uam_heap;
+#include "uam/instrument.h"
 
 typedef struct uam_heap_opts {
     uint64_t         base, size;   /* the arena [base, base + size) */
@@ -71,27 +73,28 @@ typedef struct uam_heap_opts {
                                     * as they are); uam_heap_calloc zeroes regardless */
     int              fill_free;    /* the byte freed blocks are filled with (-1: left) */
     uam_guard_action action;       /* what a hit does (UAM_GUARD_STOP is 0) */
-    const char      *name;         /* in reports and in snapshots; copied; unique among the
-                                    * machine's heaps (NULL: "heap") */
-    uam_space       *space;        /* the space the arena is in (NULL: the machine's first);
-                                    * the accesses of the harts that execute there are
-                                    * checked. A space of memory: not a register space */
 } uam_heap_opts;
 
 /* Defaults for everything but the arena: fills off, STOP. */
 #define UAM_HEAP_OPTS_INIT { .fill_alloc = -1, .fill_free = -1 }
 
-/* NULL with err saying why: an empty or wrapping arena, a virtual arena the space's first
- * hart does not map, a space of another machine or a register space, a name in use, out
- * of memory. The heap belongs to m: destroy it in the board's
- * teardown (board_fini); uam_world_free destroys the ones still there after that. */
-uam_heap *uam_heap_create(uam_machine *m, const uam_heap_opts *o, char *err, size_t errlen);
-void      uam_heap_destroy(uam_heap *h);
+/*
+ * A guarded heap as the instrument `name` (its name in reports, and its record
+ * "heap/NAME"), on `target`: the address space the arena is in (its brick, a space of
+ * memory, not a register space), or NULL for the machine's first; the accesses of the
+ * harts that execute there are checked. NULL with err saying why: an empty or wrapping
+ * arena, a virtual arena the space's first hart does not map, a target that is not a space
+ * of memory of m, a name taken, out of memory. The heap belongs to m: remove it
+ * (uam_instrument_remove) in the board's teardown (board_fini) or leave it to
+ * uam_world_free.
+ */
+uam_instrument *uam_heap_create(uam_machine *m, const char *name, uam_brick *target,
+                                const uam_heap_opts *o, char *err, size_t errlen);
 
 /*
- * The allocator. `site` identifies the caller in reports (0: unknown). Addresses are the
- * arena's (virtual if it is). A block of size 0 is a valid block no byte of which may be
- * touched.
+ * The allocator, on a heap instrument (anything else: 0, false, nothing). `site`
+ * identifies the caller in reports (0: unknown). Addresses are the arena's (virtual if it
+ * is). A block of size 0 is a valid block no byte of which may be touched.
  *   alloc:   `align` 0 means the heap's. 0: no room (or a bad alignment).
  *   calloc:  n * size bytes, zeroed. 0: no room or the product overflows.
  *   realloc: p == 0 allocates; size == 0 frees and returns 0; otherwise the contents
@@ -101,10 +104,10 @@ void      uam_heap_destroy(uam_heap *h);
  *   free:    p == 0 does nothing. false: p is no live block; it was reported
  *            (HEAP_DOUBLE_FREE or HEAP_BAD_FREE) and nothing was freed.
  */
-uint64_t uam_heap_alloc(uam_heap *h, uint64_t size, uint64_t align, uint64_t site);
-uint64_t uam_heap_calloc(uam_heap *h, uint64_t n, uint64_t size, uint64_t site);
-uint64_t uam_heap_realloc(uam_heap *h, uint64_t p, uint64_t size, uint64_t site);
-bool     uam_heap_free(uam_heap *h, uint64_t p, uint64_t site);
+uint64_t uam_heap_alloc(uam_instrument *heap, uint64_t size, uint64_t align, uint64_t site);
+uint64_t uam_heap_calloc(uam_instrument *heap, uint64_t n, uint64_t size, uint64_t site);
+uint64_t uam_heap_realloc(uam_instrument *heap, uint64_t p, uint64_t size, uint64_t site);
+bool     uam_heap_free(uam_instrument *heap, uint64_t p, uint64_t site);
 
 typedef struct uam_heap_info {
     uint64_t addr, size;
@@ -114,13 +117,13 @@ typedef struct uam_heap_info {
 
 /* The block `addr` lies in (live or quarantined). false: none. For a firmware function
  * that asks for a block's size. */
-bool uam_heap_block(const uam_heap *h, uint64_t addr, uam_heap_info *out);
+bool uam_heap_block(const uam_instrument *heap, uint64_t addr, uam_heap_info *out);
 
 /* Checking starts with the heap's first allocation, so that start-up code which clears
  * or prepares the arena's memory is not a hit. This starts it at once (true) or suspends
  * it (false) until told otherwise; allocation works either way. Part of the heap's state
  * in snapshots. */
-void uam_heap_arm(uam_heap *h, bool on);
+void uam_heap_arm(uam_instrument *heap, bool on);
 
 typedef struct uam_heap_stats {
     uint64_t allocs, frees, failed;       /* calls; failed: allocations with no room */
@@ -130,12 +133,9 @@ typedef struct uam_heap_stats {
     uint64_t hits;
 } uam_heap_stats;
 
-void uam_heap_get_stats(const uam_heap *h, uam_heap_stats *out);
-
-/* The heaps of machine m, in the order created (the monitor's "heap"): returns how many
- * there are, and writes up to max of them to out. */
-size_t      uam_machine_heaps(const struct uam_machine *m, uam_heap **out, size_t max);
-const char *uam_heap_name(const uam_heap *h);
-void        uam_heap_get_arena(const uam_heap *h, uint64_t *base, uint64_t *size);
+/* The heap's counts, and its arena. false: `heap` is not a heap. A tool lists a machine's
+ * heaps by walking its instruments (uam_machine_instrument_at) and asking each. */
+bool uam_heap_get_stats(const uam_instrument *heap, uam_heap_stats *out);
+bool uam_heap_get_arena(const uam_instrument *heap, uint64_t *base, uint64_t *size);
 
 #endif /* UAM_HEAP_H */

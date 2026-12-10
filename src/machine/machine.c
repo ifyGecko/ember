@@ -641,7 +641,6 @@ static void device_free(uam_brick *b)
 
 void uam_machine_guards_fini(uam_machine *m);   /* guard.c */
 void uam_machine_uninit_fini(uam_machine *m);   /* uninit.c */
-void uam_machine_heaps_fini(uam_machine *m);    /* heap.c */
 
 void uam_machine_destroy(uam_machine *m)
 {
@@ -653,7 +652,6 @@ void uam_machine_destroy(uam_machine *m)
     if (m->board_fini)
         m->board_fini(m);
     m->board_fini = NULL;
-    uam_machine_heaps_fini(m);
     if (m->monitor_offers_fini)
         m->monitor_offers_fini(m);
     uam_machine_instruments_fini(m);

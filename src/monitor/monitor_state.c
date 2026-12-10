@@ -369,10 +369,14 @@ static void cmd_dev(uam_monitor_call *c, void *ctx)
 static void cmd_heap(uam_monitor_call *c, void *ctx)
 {
     mon_state *st = S(ctx);
-    uam_heap *hs[16];
-    size_t n = uam_machine_heaps(st->m, hs, 16);
-    if (n > 16)
-        n = 16;
+    uam_instrument *hs[16];   /* the machine's heaps, in the order placed */
+    size_t n = 0;
+    for (unsigned k = 0; k < uam_machine_ninstruments(st->m) && n < 16; k++) {
+        uam_instrument *i = uam_machine_instrument_at(st->m, k);
+        uint64_t base, size;
+        if (uam_heap_get_arena(i, &base, &size))
+            hs[n++] = i;
+    }
     if (uam_monitor_argc(c) == 2) {
         char *end;
         const char *t = uam_monitor_arg(c, 1);
@@ -384,7 +388,7 @@ static void cmd_heap(uam_monitor_call *c, void *ctx)
         for (size_t i = 0; i < n; i++) {
             uam_heap_info in;
             if (uam_heap_block(hs[i], addr, &in)) {
-                uam_monitor_field(c, "heap", "%s", uam_heap_name(hs[i]));
+                uam_monitor_field(c, "heap", "%s", uam_brick_name(&hs[i]->brick));
                 uam_monitor_field(c, "block", "0x%llx+0x%llx", (unsigned long long)in.addr,
                                   (unsigned long long)in.size);
                 uam_monitor_field(c, "live", "%s", in.live ? "yes" : "no (freed, in quarantine)");
@@ -406,7 +410,7 @@ static void cmd_heap(uam_monitor_call *c, void *ctx)
         uam_heap_get_stats(hs[i], &s);
         uam_heap_get_arena(hs[i], &base, &size);
         uam_monitor_print(c, "%s 0x%llx+0x%llx allocs=%llu frees=%llu failed=%llu live=%llu/%llu "
-                          "peak=%llu quarantined=%llu/%llu hits=%llu", uam_heap_name(hs[i]),
+                          "peak=%llu quarantined=%llu/%llu hits=%llu", uam_brick_name(&hs[i]->brick),
                           (unsigned long long)base, (unsigned long long)size,
                           (unsigned long long)s.allocs, (unsigned long long)s.frees,
                           (unsigned long long)s.failed, (unsigned long long)s.live_blocks,
