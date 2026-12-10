@@ -37,7 +37,7 @@ void uam_boards_register_stock(void);
 
 /*
  * Answer unmodelled registers with per-register rules (uam/mmio_rule.h): rule i is
- * attached to the machine's space as "rule<i>-0x<addr>" over the rule's range at
+ * placed on the machine's space as the instrument "rule<i>-0x<addr>" over the rule's range at
  * UAM_PRIO_STUB + i, so later rules win where rules overlap, every rule wins over
  * catch-all windows and unmapped holes, and every real device wins over the rules.
  * `in` feeds INPUT rules (required if any, and must outlive the machine); when given it

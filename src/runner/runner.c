@@ -1201,7 +1201,7 @@ typedef struct mon_run {
     uam_chardev *console;
     uam_rules   *rules;     /* --on: their log follows the trace output */
     FILE        *own_fp;    /* "trace file": opened here, closed at the end */
-    unsigned     n_mmio;    /* "mmio-rule" rules attached */
+    unsigned     n_mmio;    /* "mmio-rule" rules placed */
 } mon_run;
 
 static const struct { const char *name; unsigned exec, rt; } trace_names[] = {
@@ -1316,14 +1316,14 @@ static void mon_cmd_mmio_rule(uam_monitor_call *c, void *ctx)
     char name[48];
     snprintf(name, sizeof(name), "mon-rule%u-0x%llx", r->n_mmio, (unsigned long long)rule.addr);
     /* Above every --mmio-rule (UAM_PRIO_STUB + 0..511), later ones above earlier ones,
-     * still below every real device. A rule that cannot be attached still takes its
+     * still below every real device. A rule that cannot be placed still takes its
      * number. */
     const int prio = UAM_PRIO_STUB + (int)UAM_MAX_MMIO_RULES + (int)r->n_mmio;
     r->n_mmio++;
     /* In the space the selected processor executes in, as the memory commands are. */
     uam_space *sp = uam_hart_space(uam_cpu_hart(uam_monitor_cpu(c)));
-    if (uam_space_attach_mmio_rule(sp, name, &rule, prio, NULL) != UAM_OK) {
-        uam_monitor_fail(c, "mmio-rule: cannot attach 0x%llx+0x%llx", (unsigned long long)rule.addr,
+    if (!uam_mmio_rule_create(r->m, name, uam_space_brick(sp), &rule, prio, NULL)) {
+        uam_monitor_fail(c, "mmio-rule: cannot place 0x%llx+0x%llx", (unsigned long long)rule.addr,
                          (unsigned long long)rule.size);
         return;
     }

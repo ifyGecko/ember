@@ -395,9 +395,9 @@ zero, for example a status register that must read "ready". The syntax is
 `--mmio-input FILE` (for fuzzing). Rules sit over a board's catch-all windows and unmapped
 holes and under its real devices; later rules win where they overlap. Values are what the
 CPU reads, on either byte order. Registers are 4 bytes unless `width=` says otherwise. `-v`
-logs each rule's first access to each register and an access summary. A rule is attached to
-the address space, not a device of the board: it is no brick (`bricks` in the monitor), and
-the monitor's `mmio-rule` attaches one while the machine runs. A snapshot holds each rule's
+logs each rule's first access to each register and an access summary. A rule is an instrument
+on the address space, not a device of the board (`bricks` in the monitor does not list it), and
+the monitor's `mmio-rule` places one while the machine runs. A snapshot holds each rule's
 state, so one taken with rules is restored with the same rules; a different set is refused,
 with a line naming the rule.
 

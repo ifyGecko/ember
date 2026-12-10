@@ -1,6 +1,6 @@
 /*
  * mmio_rules.c - Per-register rules for any board (uam_board_add_mmio_rules, uam/boards.h),
- * attached to the machine's space.
+ * placed on the machine's space.
  */
 #include <stdio.h>
 
@@ -19,10 +19,8 @@ uam_status uam_board_add_mmio_rules(uam_machine *m, const uam_mmio_rule *rules, 
          * address). */
         char name[48];
         snprintf(name, sizeof(name), "rule%zu-0x%llx", i, (unsigned long long)rules[i].addr);
-        uam_status st = uam_space_attach_mmio_rule(uam_machine_space(m), name, &rules[i],
-                                                   UAM_PRIO_STUB + (int)i, in);
-        if (st != UAM_OK)
-            return st;
+        if (!uam_mmio_rule_create(m, name, NULL, &rules[i], UAM_PRIO_STUB + (int)i, in))
+            return UAM_ERR_INVALID;
     }
     if (in)
         return uam_machine_add_state(m, "mmio-input", uam_mmio_input_save,

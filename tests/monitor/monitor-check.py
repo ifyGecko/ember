@@ -443,7 +443,7 @@ for jit in ([], ["--jit"]):
     ok2, out2, _ = m.cmd("map")
     check(ok and fields(out).get("rule") == "mon-rule0-0x90000000"
           and any("mon-rule0-0x90000000" in l for l in out2),
-          "%s: mmio-rule attaches a rule, a region of the map" % name)
+          "%s: mmio-rule places a rule, a region of the map" % name)
     ok, _, err = m.cmd("mmio-rule 0x90000000=input")
     check(ok is False and "input" in err, "%s: mmio-rule refuses input" % name)
     m.cmd("cont")

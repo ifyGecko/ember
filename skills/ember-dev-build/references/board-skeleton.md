@@ -211,7 +211,7 @@ order:
 
 ## Sealing
 `build` places bricks and records what joins them; it runs nothing. After `build()` returns,
-the runner (not the board) attaches every `--mmio-rule` to the space, then seals the world
+the runner (not the board) places every `--mmio-rule` on the space (an instrument), then seals the world
 (`uam_world_seal`, `uam/world.h`): the recorded mappings are added, the unmapped fallback set,
 the wires carried out (each input gets its output's level then), each device's `seal` op runs (a
 device takes its clock and attaches to its console there), and the machine is reset at its
@@ -465,7 +465,7 @@ extra state; `snapshots.md` has the whole picture. What the board itself must do
   (`string:`, `in=FILE`) survives the board's power-on reset and a `--load-snapshot`;
   `,after=PATTERN` and `script:FILE` release it only as the guest prints its prompts.
 - `--mmio-rule` needs nothing from the board; a board that always wants some rules can
-  attach them itself with `uam_board_add_mmio_rules` (`uam/boards.h`), but prefer a device.
+  place them itself with `uam_board_add_mmio_rules` (`uam/boards.h`), but prefer a device.
 - **Monitor commands of the board's own** (a button pressed, a strap changed, a device's
   hidden state shown): offer them from `build()` with `uam_monitor_offer_command(m, NAME,
   USAGE, HELP, FLAGS, fn, ctx)` (`uam/monitor.h`); every monitor created over the machine

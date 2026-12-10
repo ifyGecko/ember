@@ -1,16 +1,18 @@
 /*
- * mmio_rule.c - Per-register rules attached to an address space (uam/mmio_rule.h).
+ * mmio_rule.c - Per-register rules, each an instrument on an address space
+ * (uam/mmio_rule.h).
  *
- * An attached rule is a region of the space whose handler is a device of the rule's own,
- * never placed in the machine: the bus dispatches to it as to any device (byte order,
- * access sizes, partial writes, traces), and the machine keeps the rule in a list of its
- * own, resets it, saves it as a state part and frees it. Its log lines carry the tag
- * "mmio-stub", which the log readers (log_summary.py) know.
+ * A rule is an altering instrument whose region in the space has a device of the rule's
+ * own as its handler, never placed in the machine: the bus dispatches to it as to any
+ * device (byte order, access sizes, partial writes, traces). The instrument's ops reset
+ * it, save and restore it (as the record "mmio:NAME") and take it down. Its log lines
+ * carry the tag "mmio-stub", which the log readers (log_summary.py) know.
  */
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 
+#include "uam/instrument.h"
 #include "uam/machine_core.h"
 #include "uam/mmio_rule.h"
 
@@ -244,12 +246,13 @@ typedef struct reg {
     bool     used;
 } reg;
 
-/* A rule as attached (the machine's list, in the order attached). It stays allocated
- * until its machine is freed, detached or not: a trace may still name its region. */
-typedef struct uam_mmio_attached {
+/* A rule placed: the instrument, and the device its region dispatches to. */
+typedef struct attached {
+    uam_instrument  base;
     uam_device      dev;           /* the region's handler; never placed */
-    char           *name;          /* the rule's and its region's */
-    char           *state_name;    /* "mmio:NAME" */
+    char           *name;          /* its region's (the instrument's name, copied: a trace
+                                    * may name the region after the rule is removed, so the
+                                    * machine keeps it until it is freed) */
     uam_mmio_rule   rule;
     unsigned        width;
     uam_mmio_input *in;
@@ -259,7 +262,6 @@ typedef struct uam_mmio_attached {
     uint32_t        cap, n_regs;
     bool            full_warned;
     uint64_t        reads, writes;
-    struct uam_mmio_attached *next;
 } attached;
 
 static attached *to_attached(uam_device *d) { return UAM_CONTAINER_OF(d, attached, dev); }
@@ -368,9 +370,11 @@ static void rule_summary(const attached *s)
                 (unsigned)s->n_regs);
 }
 
-static void rule_save(void *ctx, uam_state_writer *w)
+static attached *of_brick(uam_brick *b) { return (attached *)(void *)b; }
+
+static void rule_save(uam_brick *b, uam_state_writer *w)
 {
-    const attached *s = ctx;
+    const attached *s = of_brick(b);
     uam_state_put_u64(w, s->reads);
     uam_state_put_u64(w, s->writes);
     uam_state_put_u32(w, s->n_regs);
@@ -382,9 +386,9 @@ static void rule_save(void *ctx, uam_state_writer *w)
     }
 }
 
-static void rule_restore(void *ctx, uam_state_reader *r)
+static void rule_restore(uam_brick *b, uam_state_reader *r)
 {
-    attached *s = ctx;
+    attached *s = of_brick(b);
     uint64_t reads = uam_state_get_u64(r), writes = uam_state_get_u64(r);
     uint32_t n = uam_state_get_u32(r);
     if (uam_state_ok(r) && n > REGS_MAX)
@@ -426,54 +430,68 @@ static void rule_restore(void *ctx, uam_state_reader *r)
 
 static const uam_device_ops rule_ops[4] = { RULE_OPS(1), RULE_OPS(2), RULE_OPS(4), RULE_OPS(8) };
 
-static attached *find(uam_space *s, const char *name)
+/* Power-on: the registers forget what was written (the access log is kept). */
+static void rule_reset(uam_brick *b, uam_reset_kind kind)
 {
-    uam_machine *m = s ? s->brick.machine : NULL;
-    for (attached *r = m ? m->mmio_rules : NULL; r; r = r->next)
-        if (r->region && r->space == s && !strcmp(r->name, name))
-            return r;
-    return NULL;
+    attached *s = of_brick(b);
+    (void)kind;
+    for (uint32_t i = 0; i < s->cap; i++)
+        s->regs[i].value = 0;
 }
 
-static void rule_free(attached *s)
+/* Removed: its region goes and its summary is logged. */
+static void rule_destroy(uam_brick *b)
 {
+    attached *s = of_brick(b);
+    if (s->region)
+        uam_bus_unmap_mmio(uam_space_bus(s->space), s->region);
+    rule_summary(s);
+    uam_machine_keep_name(b->machine, s->name);
     free(s->regs);
-    free(s->name);
-    free(s->state_name);
-    free(s);
 }
 
-uam_status uam_space_attach_mmio_rule(uam_space *s, const char *name, const uam_mmio_rule *rule,
-                                      int prio, uam_mmio_input *in)
+static const uam_instrument_ops instrument_ops = {
+    .brick = { .kind = UAM_KIND_INSTRUMENT, .type = "mmio-rule", .flags = UAM_BRICK_ALTERING,
+               .reset = rule_reset, .save = rule_save, .restore = rule_restore,
+               .destroy = rule_destroy },
+};
+
+static const attached *rule_of(const uam_instrument *i)
+{
+    return i && i->brick.type == &instrument_ops.brick ? (const attached *)(const void *)i : NULL;
+}
+
+uam_instrument *uam_mmio_rule_create(uam_machine *m, const char *name, uam_brick *target,
+                                     const uam_mmio_rule *rule, int prio, uam_mmio_input *in)
 {
     char err[128];
-    uam_machine *m = s ? s->brick.machine : NULL;
-    if (!m || !name || !*name) {
-        uam_log(UAM_LOG_ERROR, "mmio-stub", "%s: no address space or no name", name ? name : "rule");
-        return UAM_ERR_INVALID;
+    uam_space *s = target ? uam_brick_space(target) : m ? uam_machine_space(m) : NULL;
+    if (!m || !s || !name) {
+        uam_log(UAM_LOG_ERROR, "mmio-stub", "%s: no machine, no name, or a target that is not "
+                "an address space", name ? name : "rule");
+        return NULL;
     }
     if (uam_mmio_rule_check(rule, err, sizeof(err)) != UAM_OK) {
         uam_log(UAM_LOG_ERROR, "mmio-stub", "%s: %s", name, err);
-        return UAM_ERR_INVALID;
+        return NULL;
     }
     if (rule->policy == UAM_MMIO_INPUT && !in) {
         uam_log(UAM_LOG_ERROR, "mmio-stub", "%s: an input rule needs an input stream", name);
-        return UAM_ERR_INVALID;
+        return NULL;
     }
-    if (find(s, name) || uam_space_region(s, name)) {
-        uam_log(UAM_LOG_ERROR, "mmio-stub", "%s: the address space has a %s of that name already",
-                name, find(s, name) ? "rule" : "region");
-        return UAM_ERR_INVALID;
+    if (uam_space_region(s, name)) {
+        uam_log(UAM_LOG_ERROR, "mmio-stub", "%s: the address space has a region of that name "
+                "already", name);
+        return NULL;
     }
-    attached *st = calloc(1, sizeof(*st));
-    if (!st || !(st->name = strdup(name))
-        || !(st->state_name = malloc(strlen(name) + sizeof("mmio:")))) {
-        if (st)
-            free(st->name);
-        free(st);
-        return UAM_ERR_NOMEM;
+    char *rname = strdup(name);
+    attached *st = rname ? uam_instrument_new(m, name, sizeof(*st), &instrument_ops,
+                                              uam_space_brick(s)) : NULL;
+    if (!st) {
+        free(rname);
+        return NULL;
     }
-    sprintf(st->state_name, "mmio:%s", name);
+    st->name = rname;
     const unsigned width = rule_width(rule);
     st->rule = *rule;
     st->rule.width = st->width = width;
@@ -485,44 +503,22 @@ uam_status uam_space_attach_mmio_rule(uam_space *s, const char *name, const uam_
     const uam_hart *h = uam_machine_default_hart(m);
     const uam_map_attrs attrs = { .prio = prio, .endian = h && uam_hart_big_endian(h) ? UAM_ACC_BE : UAM_ACC_LE };
     uam_bus *bus = uam_space_bus(s);
+    char record[300];
+    snprintf(record, sizeof(record), "mmio:%s", name);
     uam_status ret = uam_bus_map_mmio_ex(bus, st->name, rule->addr, rule->size, &st->dev, &attrs);
-    if (ret == UAM_OK && (ret = uam_machine_add_state(m, st->state_name, rule_save, rule_restore, st))
-                         != UAM_OK) {
-        uam_log(UAM_LOG_ERROR, "mmio-stub", "%s: the machine has state %s already", name,
-                st->state_name);
-        uam_bus_unmap_mmio(bus, uam_bus_region(bus, st->name));
+    if (ret == UAM_OK)
+        st->region = uam_bus_region(bus, st->name);
+    if (ret != UAM_OK || uam_instrument_save_as(&st->base, record) != UAM_OK) {
+        uam_instrument_remove(&st->base);
+        return NULL;
     }
-    if (ret != UAM_OK) {
-        rule_free(st);
-        return ret;
-    }
-    st->region = uam_bus_region(bus, st->name);
-    attached **pp = &m->mmio_rules;
-    while (*pp)
-        pp = &(*pp)->next;
-    *pp = st;
-    return UAM_OK;
+    return &st->base;
 }
 
-uam_status uam_space_detach_mmio_rule(uam_space *s, const char *name)
+bool uam_mmio_rule_info(const uam_instrument *i, uam_mmio_rule *rule, uint64_t *reads,
+                        uint64_t *writes)
 {
-    attached *st = name ? find(s, name) : NULL;
-    if (!st) {
-        uam_log(UAM_LOG_ERROR, "mmio-stub", "%s: no rule of that name is attached",
-                name ? name : "(null)");
-        return UAM_ERR_INVALID;
-    }
-    uam_bus_unmap_mmio(uam_space_bus(s), st->region);
-    st->region = NULL;
-    uam_machine_remove_state(s->brick.machine, st->state_name);
-    rule_summary(st);
-    return UAM_OK;
-}
-
-bool uam_space_mmio_rule_info(uam_space *s, const char *name, uam_mmio_rule *rule,
-                              uint64_t *reads, uint64_t *writes)
-{
-    const attached *st = name ? find(s, name) : NULL;
+    const attached *st = rule_of(i);
     if (!st)
         return false;
     if (rule)
@@ -532,30 +528,4 @@ bool uam_space_mmio_rule_info(uam_space *s, const char *name, uam_mmio_rule *rul
     if (writes)
         *writes = st->writes;
     return true;
-}
-
-void uam_machine_mmio_rules_reset(uam_machine *m)
-{
-    /* Power-on: registers forget what was written (the access log is kept). */
-    for (attached *s = m->mmio_rules; s; s = s->next)
-        for (uint32_t i = 0; i < s->cap; i++)
-            s->regs[i].value = 0;
-}
-
-void uam_machine_mmio_rules_fini(uam_machine *m)
-{
-    /* The summaries of the rules still attached, the last attached first. */
-    attached *rev = NULL;
-    for (attached *s = m->mmio_rules, *n; s; s = n) {
-        n = s->next;
-        s->next = rev;
-        rev = s;
-    }
-    for (attached *s = rev, *n; s; s = n) {
-        n = s->next;
-        if (s->region)
-            rule_summary(s);
-        rule_free(s);
-    }
-    m->mmio_rules = NULL;
 }

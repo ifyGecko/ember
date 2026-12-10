@@ -314,9 +314,9 @@ struct uam_machine {
     uam_machine_image *images;
     uint32_t           n_images;
     bool               was_reset;
-    /* MMIO rules attached to its space (mmio_rule.c), in the order attached, detached
-     * ones included until the machine is freed. */
-    struct uam_mmio_attached *mmio_rules;
+    /* Names of regions gone before the machine (uam_machine_keep_name). */
+    char             **kept_names;
+    uint32_t           n_kept_names;
     /* Its instruments (instrument.h), in the order placed, apart from its bricks. */
     uam_instr_slot    *instr;
     uint32_t           n_instr, cap_instr;
@@ -333,10 +333,9 @@ bool uam_machine_harts_instrumented(const uam_machine *m);
  * compares (its bricks, its altering instruments) may have changed. */
 void uam_machine_drop_restore_cache(uam_machine *m);
 
-/* MMIO rules (mmio_rule.c): forget the values written, as a system reset does; log the
- * summaries of the rules still attached and free every rule. */
-void uam_machine_mmio_rules_reset(uam_machine *m);
-void uam_machine_mmio_rules_fini(uam_machine *m);
+/* Keep `name` (allocated) until the machine is freed: the name of a region that goes
+ * before it (an MMIO rule removed), which a trace may still print. */
+void uam_machine_keep_name(uam_machine *m, char *name);
 /* Place machine m's images (uam_machine_add_image), its harts just reset (loader.c). */
 void uam_machine_load_images(uam_machine *m);
 

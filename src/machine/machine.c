@@ -79,6 +79,15 @@ static void drop_snap_devs(uam_machine *m)
 
 void uam_machine_drop_restore_cache(uam_machine *m) { drop_snap_devs(m); }
 
+void uam_machine_keep_name(uam_machine *m, char *name)
+{
+    char **v = realloc(m->kept_names, sizeof(*v) * (m->n_kept_names + 1));
+    if (!v)
+        return;   /* out of memory: the name stays allocated, unowned */
+    m->kept_names = v;
+    m->kept_names[m->n_kept_names++] = name;
+}
+
 /* Put a brick at the end of the machine's list under its name, unless the name is not
  * one or is taken (logged, naming both bricks). */
 static uam_status place(uam_machine *m, uam_brick *b)
@@ -662,7 +671,6 @@ void uam_machine_destroy(uam_machine *m)
      * ahead of it, which it may have been given): each one's destroy op, if it has one,
      * then the machine frees the allocation uam_device_new made. The harts, the space and
      * the clock are the machine's own and go below. */
-    uam_machine_mmio_rules_fini(m);
     uam_machine_lines_fini(m);
     uam_brick *rev = NULL, *wires = NULL;
     for (uam_brick *b = m->bricks, *n; b; b = n) {
@@ -731,6 +739,11 @@ void uam_machine_destroy(uam_machine *m)
     m->access_bits = NULL;
     m->n_access_bits = 0;
     uam_bus_fini(&m->bus);
+    for (uint32_t i = 0; i < m->n_kept_names; i++)
+        free(m->kept_names[i]);
+    free(m->kept_names);
+    m->kept_names = NULL;
+    m->n_kept_names = 0;
 }
 
 /* A device's UAM_ACC_BOARD bits (uam_device_set_access_bits). */
@@ -940,7 +953,6 @@ uam_status uam_machine_reset(uam_machine *m, uint64_t entry)
     for (uam_brick *b = m->bricks; b; b = b->next)
         if (b->type->reset)
             b->type->reset(b, UAM_RESET_SYSTEM);
-    uam_machine_mmio_rules_reset(m);
     uam_machine_instruments_reset(m);
     for (uint32_t i = 0; i < m->nharts; i++)
         m->harts[i]->cpu->isa->reset(m->harts[i]->cpu, uam_hart_reset_pc(m->harts[i]));

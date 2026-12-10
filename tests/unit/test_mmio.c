@@ -2,8 +2,8 @@
  * test_mmio.c - Per-register MMIO rules (uam/mmio_rule.h, uam_board_add_mmio_rules):
  * rule parsing, every policy, set/clear masks, register width and narrow accesses,
  * priorities (over catch-all windows and holes, under real devices, later rules
- * winning), the input stream, snapshots, rules attached and detached after sealing and
- * between snapshots, and a guest reading a rule through the interpreter and the JIT on a
+ * winning), the input stream, snapshots, rules as instruments placed and removed before
+ * and after sealing and between snapshots, and a guest reading a rule through the interpreter and the JIT on a
  * big-endian CPU.
  */
 #include <stdio.h>
@@ -227,11 +227,16 @@ static void test_policies(void)
     /* counters */
     uam_mmio_rule got;
     uint64_t reads = 0, writes = 0;
-    CHECK(uam_space_mmio_rule_info(uam_machine_space(m), "rule0-0x1f001000", &got, &reads, &writes)
-          && got.addr == 0x1F001000, "rule 0 found by its name");
+    uam_instrument *r0 = uam_machine_find_instrument(m, "rule0-0x1f001000");
+    CHECK(uam_mmio_rule_info(r0, &got, &reads, &writes) && got.addr == 0x1F001000,
+          "rule 0 found by its name");
     EQ64(reads, 5, "reads counted");
     EQ64(writes, 1, "writes counted");
-    CHECK(!uam_machine_find(m, "rule0-0x1f001000"), "a rule is no brick of the machine");
+    CHECK(r0 && uam_machine_find(m, "rule0-0x1f001000") == &r0->brick
+          && uam_brick_kind(&r0->brick) == UAM_KIND_INSTRUMENT && uam_instrument_altering(r0)
+          && uam_instrument_target(r0) == uam_space_brick(uam_machine_space(m)),
+          "a rule is an altering instrument on the space");
+    CHECK(!uam_mmio_rule_info(NULL, NULL, NULL, NULL), "no rule, no info");
 
     tm_free(m);
     uam_mmio_input_free(in);
@@ -280,43 +285,63 @@ static void test_snapshot(void)
     uam_mmio_input_free(in);
 }
 
-/* Rules attached and detached once sealed, at the priority given; a snapshot knows them. */
+/* Rules placed and removed once sealed, at the priority given, and placed before
+ * sealing; a snapshot lists them and refuses a machine with
+ * another set, naming the rule. */
 static void test_attach(void)
 {
     uam_machine *m = tm_seal_at(build(), 0x80000000u);
     uam_space *as = uam_machine_space(m);
+    uam_brick *asb = uam_space_brick(as);
     uam_mmio_rule r;
     CHECK(uam_mmio_rule_parse("0x1F001000=fixed:0x42", &r, NULL, 0) == UAM_OK, "parse");
     EQ64(rd(m, 0x1F001000, 4, NULL), 0, "before: the catch-all window");
-    CHECK(uam_space_attach_mmio_rule(as, "late", &r, UAM_PRIO_STUB, NULL) == UAM_OK,
-          "attached after sealing");
+    uam_instrument *late = uam_mmio_rule_create(m, "late", asb, &r, UAM_PRIO_STUB, NULL);
+    CHECK(late, "placed after sealing");
     EQ64(rd(m, 0x1F001000, 4, NULL), 0x42, "it answers at once");
     CHECK(uam_space_region(as, "late") && uam_region_info_of(uam_space_region(as, "late")).prio
           == UAM_PRIO_STUB, "as a region of its name and priority");
     fprintf(stderr, "(expected rule errors follow)\n");
-    CHECK(uam_space_attach_mmio_rule(as, "late", &r, UAM_PRIO_STUB + 1, NULL) == UAM_ERR_INVALID,
-          "a name attached already refused");
-    CHECK(uam_space_attach_mmio_rule(as, "ram", &r, UAM_PRIO_STUB + 1, NULL) == UAM_ERR_INVALID,
+    CHECK(!uam_mmio_rule_create(m, "late", asb, &r, UAM_PRIO_STUB + 1, NULL),
+          "a name placed already refused");
+    CHECK(!uam_mmio_rule_create(m, "ram", asb, &r, UAM_PRIO_STUB + 1, NULL),
           "a region's name refused");
-    CHECK(uam_space_attach_mmio_rule(as, "late2", &r, UAM_PRIO_STUB, NULL) == UAM_ERR_INVALID,
+    CHECK(!uam_mmio_rule_create(m, "late2", asb, &r, UAM_PRIO_STUB, NULL),
           "an overlap at its priority refused");
+    CHECK(!uam_machine_find(m, "late2") && !uam_space_region(as, "late2"),
+          "a refused rule leaves nothing");
+    CHECK(!uam_mmio_rule_create(m, "late3", uam_machine_find(m, "hart0"), &r, UAM_PRIO_STUB + 2,
+                                NULL), "a hart is no target");
 
     uam_snapshot *with = NULL, *without = NULL;
     CHECK(uam_snapshot_take(m, &with) == UAM_OK, "a snapshot with the rule");
-    CHECK(uam_space_detach_mmio_rule(as, "late") == UAM_OK, "detached");
-    CHECK(uam_space_detach_mmio_rule(as, "late") == UAM_ERR_INVALID, "and gone");
+    uam_instrument_remove(late);
+    CHECK(!uam_machine_find_instrument(m, "late"), "removed");
     EQ64(rd(m, 0x1F001000, 4, NULL), 0, "the window answers again");
-    CHECK(!uam_space_region(as, "late") && !uam_space_mmio_rule_info(as, "late", NULL, NULL, NULL),
-          "no region, no rule");
+    CHECK(!uam_space_region(as, "late"), "no region");
     CHECK(uam_snapshot_take(m, &without) == UAM_OK, "a snapshot without it");
-    CHECK(uam_snapshot_restore(m, with) == UAM_ERR_INVALID, "a snapshot with a rule the machine "
-          "does not have refused");
-    CHECK(uam_space_attach_mmio_rule(as, "late", &r, UAM_PRIO_STUB, NULL) == UAM_OK, "attached again");
-    CHECK(uam_snapshot_restore(m, without) == UAM_ERR_INVALID, "a snapshot without a rule the "
-          "machine has refused");
+    CHECK(uam_snapshot_restore(m, with) == UAM_ERR_INVALID
+          && strstr(uam_snapshot_error(), "\"late\""),
+          "a snapshot with a rule the machine does not have refused, naming it");
+    late = uam_mmio_rule_create(m, "late", NULL, &r, UAM_PRIO_STUB, NULL);
+    CHECK(late && uam_instrument_target(late) == asb, "placed again, on the first space");
+    CHECK(uam_snapshot_restore(m, without) == UAM_ERR_INVALID
+          && strstr(uam_snapshot_error(), "\"late\""),
+          "a snapshot without a rule the machine has refused, naming it");
     CHECK(uam_snapshot_restore(m, with) == UAM_OK, "the snapshot with it restores");
     uam_snapshot_free(with);
     uam_snapshot_free(without);
+    tm_free(m);
+
+    /* Unsealed: placed on the space before the machine is sealed, answering after. */
+    m = build();
+    late = uam_mmio_rule_create(m, "early", uam_space_brick(uam_machine_space(m)), &r,
+                                UAM_PRIO_STUB, NULL);
+    CHECK(late, "placed before sealing");
+    tm_seal_at(m, 0x80000000u);
+    EQ64(rd(m, 0x1F001000, 4, NULL), 0x42, "and answering once sealed");
+    uam_instrument_remove(late);
+    EQ64(rd(m, 0x1F001000, 4, NULL), 0, "removed");
     tm_free(m);
 }
 
