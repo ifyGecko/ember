@@ -1,10 +1,9 @@
 # TODO
 
-What is left after the fix round of 2026-12-06 (tree at `f952ea2`, ABI 37). That round
-closed the earlier list's latent defects, instrument slots, thread hazards, the PowerPC FPU
-check and the three speed items; `git log 9c79d26..f952ea2` is the record, and
-`docs/jit-perf.md` ("Changes of translation") has the measurements. The design work is in
-`REDESIGN.md`.
+What is left after step 3 of the redesign (2026-12-10, tree at `031de54`, ABI 51). The
+fix round of 2026-12-06 (`git log 9c79d26..f952ea2`; measurements in `docs/jit-perf.md`,
+"Changes of translation") and step 3 (`REDESIGN.md` 16.12) are the record of what was
+closed. The design work is in `REDESIGN.md`.
 
 Every item says how it is known:
 
@@ -46,17 +45,45 @@ Measured with `tools/xbench.sh --os` (`tests/bench/os.c`); counters from `--stat
   them.** *(read)*
 - **A debugger's write to an x86 segment base does not recompute the privilege key or the
   code key** (gdb and monitor register writes to `cs.base`). *(read)*
-- **`uam_arm_set_config` is not refused after the first run**, unlike the other models'
-  setters (`uam_cpu_model_check`): ARM boards reconfigure on purpose and were left alone.
-  *(read)*
 - **`fres`/`frsqrte` flags and the invalid flag of ∞×0 with a NaN addend** were fixed from
   memory of the architecture text, not from a hardware trace: confirm against one. *(read)*
-- **`nvme_destroy` frees its MSI-X tables only when on a PCI bus.** *(read)*
 - **AHCI and NVMe do not save their signal levels in a snapshot.** *(read)*
-- **Slots that still have one owner:** the guard observer, the chardev tap, the machine's
-  reset hook. *(read)*
 - **Undefined behaviour:** a NULL pointer argument at `fuzz/mutate.c:756`. *(seen, UBSan)*
 - **A leak in `tests/unit/test_core.c`, `test_subpage_cache`.** *(seen, ASan)*
+- **The bench on `mips-ref` with `-o cpus=2` does not finish** (interpreter and JIT): the
+  guest prints `bench: unexpected exception` and the run goes on, idle, until stopped;
+  with one hart it finishes at once, and `rv32-ref`, `arm-ref`, `ppc-ref` and
+  `x86_64-ref` finish with two. Not known whether the guest or ember. *(seen)*
+- **Freeing a world before the host loop attached to it is a use after free:**
+  `uam_host_destroy` tells the world it lets go (`uam_world_drop_host`). Only the order
+  is documented (`uam/host.h`). *(read)*
+- **`uam_machine_destroy` frees the line and port ends of every brick that is not a
+  device or a wire** (harts, the `reset` and `stop` bricks, reset domains) before the
+  devices' `destroy` ops run. *(read)*
+- **`uam_machine_new` is not refused once the world is sealed,** as every other placing
+  is (`UAM_ERR_SEALED`). *(read)*
+- **Two board registrations at once from two threads race** (`uam_board_register` reads
+  the count and stores without a lock); the registry is documented as written before
+  any world is sealed. *(read)*
+
+## Left open by step 3
+
+- **`-d` heads each hart's dump with `cpu N:`** while every other tool names harts.
+  *(read)*
+- **A guard set counts as observing,** STOP and FAULT guards included, although a FAULT
+  guard makes the guest take a fault it would not take without the set; a snapshot's
+  brick list does not name it. Whether a set with a FAULT guard should alter is open.
+  *(read)*
+- **Link-backed streams stamp a message with the time their port hands it over**
+  (`uam_backend_now`), and bytes a full receive ring could not take with a later time;
+  not with the time the message carries. *(read)*
+- **A slot with one owner:** a link node's tap (`uam_link_node_set_tap`). *(read)*
+- **The runner's own `--link` nodes and its `--realtime` pacing take their tick rate from
+  their options** (100 M by default), not from the board's clock (`uam_clock_hz`), so a
+  board whose clock runs at another rate must be told it twice. *(read)*
+- **A node of the caller's own** (`uam_link_node_bind`, the runner's `--link`) is still
+  bound by convention once the board is built and before the first snapshot; a world's
+  own nodes are bound by sealing. *(read)*
 
 ## Build and tools
 
@@ -65,26 +92,8 @@ Measured with `tools/xbench.sh --os` (`tests/bench/os.c`); counters from `--stat
 - **Scripts in `tools/` run cross-built binaries without the exe wrapper.** *(seen)*
 - **The `monitor` test fails now and then under load** (broken pipe in
   `monitor-check.py`); it passes alone. *(seen)*
-- **The board skeleton in `skills/` teaches a process-global `static uam_heap *g_heap`;**
-  heaps belong to their machine now. *(read)*
-
-## Board code that is done by hand
-
-What reference boards write themselves today and a framework should carry (`REDESIGN.md`
-5.5, 5.7):
-
-- function pointers between hart and interrupt controller (acknowledge and vector on x86,
-  Z80, AVR32, AVR, 8051; the four-field request on MIPS);
-- glue sinks with logic in them (a wired-OR from two levels, a line fanned out to every
-  processor, interrupt pin remapping);
-- ordering rules kept by convention (bind a link node before the first snapshot; whether
-  machine-wide hooks may now precede the harts, which inherit processor 0's instruments
-  when added, is unchecked). Configuring a CPU model after the first run is now refused,
-  except on ARM;
-- the tick rate stated by hand in three places (each timer device, the link node, host
-  pacing).
 
 ## Redesign
 
-`REDESIGN.md` section 12 is the order of work. Its first step, the three speed items, is
-done; the next is its second.
+`REDESIGN.md` section 12 is the order of work. Steps 1 to 3 are done (2026-12-06,
+2026-12-08, 2026-12-10); the next is step 4.
