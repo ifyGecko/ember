@@ -298,7 +298,10 @@ machine.
 
 A node's queues and timers are part of its machine's snapshot (the record
 `link-NAME`), and so is the queue of a console or network port that sits on a
-link. Rules:
+link: the port's record holds it, not a `backend/NAME` record of the stream
+(`uam/backend.h`), so the bytes are saved once. A message enters the console or
+network port through `uam_stream_input`, stamped with the time its port delivers it.
+Rules:
 
 - A snapshot taken with link ports restores only with the same ports in the
   same order and the same `--link-name`: the record is named after the node,

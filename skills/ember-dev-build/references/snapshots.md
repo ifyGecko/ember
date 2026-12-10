@@ -86,3 +86,9 @@ Once a boot is long, stop re-running it every iteration:
   input is the deterministic way to script a shell from a booted state; from a cold boot,
   `,after=PROMPT` or `script:FILE` wait for the prompt instead (patterns match only output
   printed in the current run, so not a prompt from before the snapshot).
+- Console or network input the guest has not taken yet is in the snapshot (the record
+  `backend/console`, `backend/PORT`), only when there is any; a later run gets it first,
+  then its own fixed input. A snapshot taken while a `script:` or `,after=` dialog is
+  half-way also holds where the script stands: load it with the same `--console` (another
+  script, or none, is refused, naming `/console`). One taken before the dialog began or
+  after it ended holds no place: the later run's own script starts from its beginning.

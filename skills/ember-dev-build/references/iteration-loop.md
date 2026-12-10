@@ -107,7 +107,8 @@ option; one pattern for every line), or a script of `expect TEXT` / `send TEXT` 
 dialogue with different prompts (`--console script:build/login.txt`; `file:OUT,script=FILE`
 also captures the output). Input still unsent when the run ends is a warning (`log_summary.py`
 reports it: the prompt never came). Patterns only match output of the current run: after
-`--load-snapshot` at a prompt, use plain `string:` input. All of it stays instruction-exact; a
+`--load-snapshot` at a prompt, use plain `string:` input (a snapshot taken half-way through a
+script holds its place and loads only with the same `--console`). All of it stays instruction-exact; a
 `pty` / `tcp:PORT` console typed by hand does not.
 
 **What `log_summary.py` reads** (all printed by ember itself; `diagnostics.md` has every

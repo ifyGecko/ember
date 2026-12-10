@@ -127,6 +127,12 @@ taken is host state, not snapshot state: never leave a step pending into the ite
 | `mmio` | the stream `--mmio-rule ADDR=input,width=N` registers read (`--mmio-input` for a plain run) | firmware that reads its input straight from device registers |
 | a link port (`--link PORT=none`, then `--fuzz-input PORT`) | the input's records, each a 16-bit little-endian length and that many payload bytes, are handed to the port's device as messages, in order (a record that runs past the end takes what is left; an input under two bytes, or one byte left behind the last record, is one message, so no byte goes unused). Nothing is dropped: what the device has no room for waits | the input arrives over a link (ember-dev-build `references/links.md`): a bus controller or radio model of the board's own, a UART behind `--console link:PORT`, a NIC behind `--nic NAME=link:PORT`. One record is one frame, so the mutator varies frame boundaries too |
 
+A UART behind `--console link:PORT` or a NIC behind `--nic NAME=link:PORT` takes the messages
+as stream input (`uam_stream_input`, stamped with the time the port delivers each); what it
+has not taken yet is saved with the port, so every input starts from the begin snapshot's
+queue. Console input the begin snapshot holds undelivered, and a boot `script:` caught
+half-way, are part of that snapshot too: every input starts from the same console state.
+
 A route that cannot deliver an input (too long for its buffer) returns `UAM_ERR_REJECTED`:
 verdict *rejected*, nothing runs, the campaign goes on. Any other error stops the campaign
 (exit 2).
