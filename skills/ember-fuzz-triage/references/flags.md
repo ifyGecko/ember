@@ -83,7 +83,7 @@ begin pc). With several inputs it is the most severe one's.
 --history N        the last N events of each processor before the stop
 ```
 ```
-history: cpu0: the last 8 events before the stop (oldest first):
+history: hart0: the last 8 events before the stop (oldest first):
 history:   blk 0x80000356 icount=511
 history:   blk 0x800003a2 icount=515
 ```

@@ -30,7 +30,7 @@ static void put_origin(FILE *out, bool ok, const uam_origin *o)
         return;
     fprintf(out, " pc=0x%llx icount=%llu", (unsigned long long)o->pc, (unsigned long long)o->icount);
     if (o->cpu)
-        fprintf(out, " cpu=%u", o->cpu);
+        fprintf(out, " hart=%s", o->hart ? o->hart : "?");
 }
 
 /* " space=NAME" after a line about space sp, when the machine has more than one. */
@@ -221,8 +221,8 @@ static const char *irq_path(const rtrace *t, const rt_irq_line *l, char *buf, si
 static void irq_origin(rtrace *t, bool ok, const uam_origin *o)
 {
     if (ok)
-        fprintf(t->out, " icount=%llu (cpu%u at pc=0x%llx)", (unsigned long long)o->icount, o->cpu,
-                (unsigned long long)o->pc);
+        fprintf(t->out, " icount=%llu (%s at pc=0x%llx)", (unsigned long long)o->icount,
+                o->hart ? o->hart : "?", (unsigned long long)o->pc);
     fputc('\n', t->out);
 }
 
@@ -518,7 +518,7 @@ static void exc_summary(rtrace *t)
                 (unsigned long long)e->pc, (unsigned long long)e->count, e->count == 1 ? "" : "s",
                 (unsigned long long)e->last_tval, (unsigned long long)e->first_icount);
         if (e->cpu)
-            fprintf(t->out, " cpu=%u", e->cpu);
+            fprintf(t->out, " hart=%s", uam_brick_name(uam_hart_brick(uam_machine_hart(t->m, e->cpu))));
         fputc('\n', t->out);
     }
     fprintf(t->out, "irq: %llu interrupt handler entries%s\n", (unsigned long long)n_irq,
@@ -531,7 +531,7 @@ static void exc_summary(rtrace *t)
                 (unsigned long long)e->pc, (unsigned long long)e->count, e->count == 1 ? "" : "s",
                 (unsigned long long)e->last_tval, (unsigned long long)e->first_icount);
         if (e->cpu)
-            fprintf(t->out, " cpu=%u", e->cpu);
+            fprintf(t->out, " hart=%s", uam_brick_name(uam_hart_brick(uam_machine_hart(t->m, e->cpu))));
         fputc('\n', t->out);
     }
 }

@@ -417,7 +417,7 @@ for jit in ([], ["--jit"]):
     check(ok and fields(out).get("kept") == "4", "%s: history on" % name)
     m.cmd("step 10")
     ok, out, _ = m.cmd("history")
-    check(ok and len(out) == 5 and out[0].startswith("cpu0: the last 4"), "%s: history kept" % name)
+    check(ok and len(out) == 5 and out[0].startswith("hart0: the last 4"), "%s: history kept" % name)
     m.cmd("history clear")
     ok, out, _ = m.cmd("history off")
     ok2, _, err = m.cmd("history")

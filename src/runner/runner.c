@@ -37,6 +37,7 @@
 #include "uam/loader.h"
 #include "uam/machine.h"
 #include "uam/monitor.h"
+#include "uam/name.h"
 #include "uam/rules.h"
 #include "uam/runner.h"
 
@@ -435,7 +436,7 @@ static void usage(FILE *out)
         "                          icount the runner prints (a snapshot keeps the count); +N:\n"
         "                          N instructions after the run starts\n"
         "      --log-stamp         start each log line made while the guest runs with\n"
-        "                          @ICOUNT (@ICOUNT:cpuN on other processors)\n"
+        "                          @ICOUNT (@ICOUNT:HART, the hart's name, on other harts)\n"
         "      --log-pc ADDR[,REG...]  log each arrival at ADDR (repeatable), with the values\n"
         "                          of the registers named (as gdb names them: a0, r3, eax, ...)\n"
         "      --history N         keep each processor's last N events (blocks entered,\n"
@@ -724,11 +725,12 @@ static void on_console_quit(void *ctx)
 
 /* ---- PC hooks from the command line --------------------------------------- */
 
-/* " cpu N" for processors other than 0, as the trace marks them. */
+/* ", HART" (the hart's name) for harts other than the machine's first, as the trace marks
+ * them. */
 static const char *cpu_tag(const uam_cpu *cpu, char *buf, size_t n)
 {
     if (cpu->index)
-        snprintf(buf, n, ", cpu %u", cpu->index);
+        snprintf(buf, n, ", %s", uam_brick_name(uam_cpu_brick(cpu)));
     else
         buf[0] = '\0';
     return buf;
@@ -754,7 +756,7 @@ typedef struct log_pc_ctx {
 static uam_hook_action log_pc_hook(void *ctx, uam_cpu *cpu, uint64_t pc)
 {
     log_pc_ctx *l = ctx;
-    char tag[24];
+    char tag[UAM_NAME_MAX + 4];
     l->hits++;
     fprintf(stderr, "uam-run: pc 0x%llx reached (hit %llu, icount %llu%s)", (unsigned long long)pc,
             (unsigned long long)l->hits, (unsigned long long)cpu->icount, cpu_tag(cpu, tag, sizeof(tag)));
@@ -973,9 +975,10 @@ static bool bt_name(void *ctx, uint64_t pc, char *buf, size_t n)
 static void print_backtrace(uam_machine *m, FILE *out)
 {
     for (unsigned i = 0, n = uam_machine_ncpus(m); i < n; i++) {
-        char prefix[40];
+        char prefix[UAM_NAME_MAX + 16];
         if (n > 1)
-            snprintf(prefix, sizeof(prefix), "backtrace: cpu%u ", i);
+            snprintf(prefix, sizeof(prefix), "backtrace: %s ",
+                     uam_brick_name(uam_hart_brick(uam_machine_hart(m, i))));
         else
             snprintf(prefix, sizeof(prefix), "backtrace: ");
         bt_syms b = g_bt;   /* the pcs are processor i's, with its ISA's state bits */
@@ -1006,7 +1009,7 @@ static uam_hook_action snapshot_at_hook(void *ctx, uam_cpu *cpu, uint64_t pc)
     if (sa->done)
         return UAM_HOOK_CONTINUE;
     sa->done = true;
-    char tag[24];
+    char tag[UAM_NAME_MAX + 4];
     if (uam_machine_save_snapshot(sa->m, sa->path) == UAM_OK)
         fprintf(stderr, "uam-run: snapshot saved to %s at pc 0x%llx (icount %llu%s)\n", sa->path,
                 (unsigned long long)pc, (unsigned long long)cpu->icount,
@@ -1019,7 +1022,7 @@ static uam_hook_action snapshot_at_hook(void *ctx, uam_cpu *cpu, uint64_t pc)
 static uam_hook_action break_hook(void *ctx, uam_cpu *cpu, uint64_t pc)
 {
     (void)ctx;
-    char tag[24];
+    char tag[UAM_NAME_MAX + 4];
     fprintf(stderr, "uam-run: breakpoint at 0x%llx (icount %llu%s)\n", (unsigned long long)pc,
             (unsigned long long)cpu->icount, cpu_tag(cpu, tag, sizeof(tag)));
     return UAM_HOOK_STOP;
@@ -2758,15 +2761,16 @@ static int run_main(int argc, char **argv, const ext_set *es)
         if (su->is_write)
             fprintf(stderr, ": 0x%llx", (unsigned long long)su->val);
         if (su->at_ok)
-            fprintf(stderr, " by cpu %u pc 0x%llx (icount %llu)", su->at.cpu,
+            fprintf(stderr, " by %s pc 0x%llx (icount %llu)", su->at.hart ? su->at.hart : "?",
                     (unsigned long long)su->at.pc, (unsigned long long)su->at.icount);
         fprintf(stderr, ": nothing decodes it; the access did not happen\n");
     }
     uam_rule_stop rstop;
     if (!fuzzing && why == UAM_STOP_HOOK && rules && uam_rules_last_stop(rules, &rstop)) {
-        char tag[24] = "";
+        char tag[UAM_NAME_MAX + 4] = "";
         if (rstop.cpu)
-            snprintf(tag, sizeof(tag), ", cpu %u", rstop.cpu);
+            snprintf(tag, sizeof(tag), ", %s",
+                     uam_brick_name(uam_hart_brick(uam_machine_hart(m, rstop.cpu))));
         fprintf(stderr, "uam-run: rule %s stopped the run at 0x%llx (icount %llu%s)\n", rstop.name,
                 (unsigned long long)rstop.pc, (unsigned long long)rstop.icount, tag);
     }

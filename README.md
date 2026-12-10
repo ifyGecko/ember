@@ -455,8 +455,8 @@ build/uam-run -t sysreg,irq,console fw.elf    # system registers, interrupt line
 `--trace ir` prints every translated block in the IR's text form; `--trace blocks`
 can be narrowed with `--trace-range LO:HI` and `--trace-after N` (which holds back every
 trace but `ir`; the `sysreg` and `irq` summaries, and what counts as a register's first
-access, start from there too). Every trace line carries the `icount` (and `cpu=N` on a
-processor other than 0), and so do `--watch` lines, so the traces can be merged by icount.
+access, start from there too). Every trace line carries the `icount` (and `hart=NAME` on a
+hart other than the machine's first), and so do `--watch` lines, so the traces can be merged by icount.
 An unknown trace name is an error (exit 2). With `--fuzz-replay` (or a fuzz campaign) each
 input gets its own section: `trace: input ID`, its lines, then its summaries. A block trace lists every
 block also with `--jit`: blocks are not chained while it is on. `--trace-after N` is an

@@ -114,9 +114,9 @@ rc=0; $RUN -t mmio,nosuch "$FW" </dev/null >/dev/null 2>"$T/bad" || rc=$?
 [ "$rc" = 2 ] || fail "-t nosuch: exit $rc, not 2"
 grep -q "unknown trace 'nosuch'" "$T/bad" || fail "-t nosuch: not named"
 
-# ---- smp: which processor ran a block ------------------------------------------------
+# ---- smp: which hart ran a block -------------------------------------------------------
 $RUN -o cpus=2 -t blocks -n 20000 "$SMP" </dev/null >/dev/null 2>"$T/smp" || true
-grep -Eq '^blk 0x[0-9a-f]+ icount=[0-9]+ cpu=1$' "$T/smp" || fail "no block line marked cpu=1"
+grep -Eq '^blk 0x[0-9a-f]+ icount=[0-9]+ hart=hart1$' "$T/smp" || fail "no block line marked hart=hart1"
 grep -Eq '^blk 0x[0-9a-f]+ icount=[0-9]+$' "$T/smp" || fail "no block line of processor 0"
 
 # ---- replay: one section per input ---------------------------------------------------
@@ -141,7 +141,7 @@ grep -Eq '^exc:   load-fault cause=0x0 pc=0x[0-9a-f]+: 1 time, last tval=0xf0000
     fail "the load fault is not in the exc summary"
 grep -Eq '^irq:   0x[0-9a-f]+: [1-9][0-9]* times?, last lines=0x[0-9a-f]+, first icount=[0-9]+$' "$tr" ||
     fail "the timer handler is not in the interrupt summary"
-grep -Eq '^history: cpu0: the last 16 events before the stop \(oldest first\):$' "$tr" || fail "no history heading"
+grep -Eq '^history: hart0: the last 16 events before the stop \(oldest first\):$' "$tr" || fail "no history heading"
 [ "$(grep -c '^history:   ' "$tr")" = 16 ] || fail "history: not 16 events"
 $RUN -t mmio-summary "$FW" </dev/null >/dev/null 2>"$T/ms" || true
 grep -q '^mmio:   0x10000005 uart0+0x5' "$T/ms" || fail "mmio-summary: no summary"
@@ -157,12 +157,12 @@ grep -q '^mmio: r 1 0x10000005' "$T/ronly" || fail "--trace-mmio-range alone: no
 
 # ---- --history on every processor ---------------------------------------------------
 $RUN -o cpus=2 --history 4 -n 20000 "$SMP" </dev/null >/dev/null 2>"$T/hs" || true
-grep -q '^history: cpu0: the last 4 events' "$T/hs" || fail "--history: no cpu0 history"
-grep -q '^history: cpu1: the last 4 events' "$T/hs" || fail "--history: no cpu1 history"
+grep -q '^history: hart0: the last 4 events' "$T/hs" || fail "--history: no hart0 history"
+grep -q '^history: hart1: the last 4 events' "$T/hs" || fail "--history: no hart1 history"
 
 # ---- --trace-file ---------------------------------------------------------------------
 $RUN -t exc,mmio --history 4 --trace-file "$T/tf" "$FW" </dev/null >/dev/null 2>"$T/tfe" || fail "--trace-file run failed"
-grep -q '^exc: kind=' "$T/tf" && grep -q '^mmio: r ' "$T/tf" && grep -q '^history: cpu0' "$T/tf" ||
+grep -q '^exc: kind=' "$T/tf" && grep -q '^mmio: r ' "$T/tf" && grep -q '^history: hart0' "$T/tf" ||
     fail "--trace-file: traces missing from the file"
 grep -Eq '^(exc|mmio|history):' "$T/tfe" && fail "--trace-file: traces still on stderr"
 grep -q '^uam-run: stop requested' "$T/tfe" || fail "--trace-file: the stop line left stderr"
@@ -182,7 +182,7 @@ for a in "" "--jit"; do
     # shellcheck disable=SC2086
     $R $a --unknown-mmio stop -d "$T/bit.bin" </dev/null >/dev/null 2>"$T/us" || rc=$?
     [ "$rc" = 131 ] || fail "--unknown-mmio stop $a: exit $rc, not 131"
-    grep -q '^uam-run: unmapped read of 4 bytes at 0x20000014 by cpu 0 pc 0x80000004 (icount 2): nothing decodes it' "$T/us" ||
+    grep -q '^uam-run: unmapped read of 4 bytes at 0x20000014 by hart0 pc 0x80000004 (icount 2): nothing decodes it' "$T/us" ||
         fail "--unknown-mmio stop $a: no report of the access"
     grep -q '^uam-run: access to an unmapped address (status 0) at pc=0x80000004 after 2 instructions$' "$T/us" ||
         fail "--unknown-mmio stop $a: not stopped at the instruction"
@@ -194,7 +194,7 @@ rc=0; $RUN --unknown-mmio stop --fuzz-begin 0x80000000 --fuzz-replay "$T/in" "$F
 printf 'FUZ!' >"$T/in/3"
 $RUN --fuzz-begin "$begin" --fuzz-input uart0 --history 3 --fuzz-replay "$T/in" "$FUZZ" </dev/null \
     >/dev/null 2>"$T/rh" || true
-sed -n '/^trace: input 3$/,$p' "$T/rh" | grep -q '^history: cpu0: the last 3 events' ||
+sed -n '/^trace: input 3$/,$p' "$T/rh" | grep -q '^history: hart0: the last 3 events' ||
     fail "replay --history: no history for the crashing input"
 sed -n '/^trace: input 1$/,/^trace: input 3$/p' "$T/rh" | grep -q '^history:' &&
     fail "replay --history: history printed for an ok input"

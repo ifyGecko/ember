@@ -38,7 +38,10 @@ char *uam_origin_format(char *buf, size_t len)
     buf[0] = 0;
     if (!uam_origin_get(&o))
         return buf;
-    if (o.cpu)
+    if (o.cpu && o.hart)
+        snprintf(buf, len, " pc=0x%llx icount=%llu hart=%s", (unsigned long long)o.pc,
+                 (unsigned long long)o.icount, o.hart);
+    else if (o.cpu)
         snprintf(buf, len, " pc=0x%llx icount=%llu cpu=%u", (unsigned long long)o.pc,
                  (unsigned long long)o.icount, o.cpu);
     else
@@ -138,7 +141,9 @@ void uam_log(uam_log_level lvl, const char *module, const char *fmt, ...)
     va_start(ap, fmt);
     uam_origin o;
     if (uam_log_stamp && uam_origin_get(&o)) {
-        if (o.cpu)
+        if (o.cpu && o.hart)
+            fprintf(stderr, "@%llu:%s ", (unsigned long long)o.icount, o.hart);
+        else if (o.cpu)   /* a processor of no hart */
             fprintf(stderr, "@%llu:cpu%u ", (unsigned long long)o.icount, o.cpu);
         else
             fprintf(stderr, "@%llu ", (unsigned long long)o.icount);

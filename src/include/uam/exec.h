@@ -306,6 +306,7 @@ typedef struct uam_run {
     uint64_t         stall, stall_icount;
     /* statistics (uam_exec_stats' idle_ticks and resets) */
     uint64_t         idle_ticks, resets;
+    const char      *machine_name;   /* its machine's, which uam_origin reports (NULL: none) */
 } uam_run;
 
 uam_status      uam_exec_init(uam_exec *x, uam_cpu *cpu, uam_sched *sched);

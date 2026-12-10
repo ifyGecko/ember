@@ -952,7 +952,7 @@ devices.
   all off by default, built on the observers above (device accesses, DMA, the processors'
   system registers, the harts' interrupt inputs, exceptions and interrupt entries, the
   console tap; the wires through a line observer, which taps them only while `irq` is on) and
-  `uam_origin`, so every line carries the icount (and `cpu=N` off processor 0) and lines from
+  `uam_origin`, so every line carries the icount (and `hart=NAME` off the machine's first hart) and lines from
   different traces form one timeline. Each is an observing instrument, placed only when
   asked for: the executors' `trace` (`-t blocks,ir,exc`) and `history` on every hart, the
   runner's own `run-trace` (type `uam-run,trace`: devices, DMA, system registers, wires,
@@ -1178,7 +1178,7 @@ Implemented (`meson test -C build`):
   `sysreg`, `irq` and `console` line, the summaries and a `--history` identical under the
   interpreter, the JIT and the JIT without chaining; the exc lines' kind names and icounts
   and `--trace-after` holding them back; sysreg's window; an unknown trace name refused;
-  block lines marked `cpu=N` on a two-processor run and each processor's history;
+  block lines marked `hart=hart1` on a two-processor run and each hart's history;
   `--trace-file`; `--log-pc` registers (and an unknown register refused);
   `--unknown-mmio stop` stopping at the instruction (exit 131) on both backends and refused
   with fuzzing; `--fuzz-replay` sections and the history of a crashing input; the `dma`

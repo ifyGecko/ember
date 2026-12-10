@@ -131,7 +131,8 @@ static inline void uam_subs_end(uam_subs *s)
 
 /* Minimal logging used by all modules; writes to stderr. With uam_log_stamp set
  * (the runner's --log-stamp), each line made while a processor runs starts with where
- * the guest stands: "@ICOUNT" ("@ICOUNT:cpuN" for processors other than 0). */
+ * the guest stands: "@ICOUNT" ("@ICOUNT:HART", the hart's name, for harts other than
+ * the machine's first). */
 typedef enum { UAM_LOG_ERROR, UAM_LOG_WARN, UAM_LOG_INFO, UAM_LOG_DEBUG } uam_log_level;
 extern uam_log_level uam_log_threshold;
 extern bool uam_log_stamp;
@@ -153,9 +154,11 @@ void uam_log(uam_log_level lvl, const char *module, const char *fmt, ...)
  * false.
  */
 typedef struct uam_origin {
-    unsigned cpu;      /* processor number (its index in its machine) */
-    uint64_t pc;       /* the instruction */
-    uint64_t icount;   /* that processor's instruction count */
+    unsigned    cpu;      /* processor number (its index in its machine) */
+    uint64_t    pc;       /* the instruction */
+    uint64_t    icount;   /* that processor's instruction count */
+    const char *machine;  /* its machine's name (NULL: a processor of no machine) */
+    const char *hart;     /* its hart's name, "hart1" (NULL: a processor of no hart) */
 } uam_origin;
 
 typedef bool (*uam_origin_fn)(void *ctx, uam_origin *out);
@@ -163,8 +166,8 @@ bool   uam_origin_get(uam_origin *out);
 /* Install the calling thread's provider; returns the previous one in *prev_fn / *prev_ctx
  * (may be NULL) so that a nested run can put it back. */
 void   uam_origin_set_provider(uam_origin_fn fn, void *ctx, uam_origin_fn *prev_fn, void **prev_ctx);
-/* " pc=0x... icount=N" (and " cpu=N" for processors other than 0) into buf, or "" when
- * nothing runs. Returns buf. */
+/* " pc=0x... icount=N" (and " hart=NAME" for harts other than the machine's first) into
+ * buf, or "" when nothing runs. Returns buf. */
 char  *uam_origin_format(char *buf, size_t len);
 
 #endif /* UAM_COMMON_H */

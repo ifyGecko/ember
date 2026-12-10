@@ -341,6 +341,7 @@ void uam_machine_setup(uam_machine *m, uam_world *w, char *name)
     m->clock = (uam_clock){ .brick = { .type = &clock_type, .name = "clock" }, .sched = &m->sched,
                             .hz = UAM_CLOCK_DEFAULT_HZ };
     uam_run_init(&m->run, &m->sched);
+    m->run.machine_name = name;
     uam_sched_set_kick(&m->sched, sched_kick, &m->run);
     uam_run_set_reset_handler(&m->run, machine_do_reset, m);
 }

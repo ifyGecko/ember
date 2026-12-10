@@ -18,8 +18,9 @@ monitor (`monitor.md`).
   Every trace and probe is a switch; turn on the one or two that answer the current
   question. `-t all` on a long boot produces gigabytes.
 - **The icount is the common clock.** Runs are deterministic, and every trace line carries
-  the instruction count at which it happened (`icount=N`), plus `cpu=N` on a processor
-  other than 0. `--log-stamp` prefixes the log lines too (`@N [warn] ...`). So lines from
+  the instruction count at which it happened (`icount=N`), plus `hart=NAME` on a hart
+  other than the machine's first. `--log-stamp` prefixes the log lines too (`@N [warn] ...`,
+  `@N:hart1 [warn] ...` on another hart). So lines from
   different traces sort into one timeline, and any icount you read can be fed back:
   `-n N -d` stops exactly there, `--trace-after N` starts tracing there, and the run after
   your next edit reaches the same icount until your change takes effect.
@@ -121,9 +122,9 @@ addresses in [LO, HI); given without either, it turns the `mmio` trace on.
 
 | probe | does | use it for |
 |---|---|---|
-| `--unknown-mmio stop` | the first access to an address nothing decodes does not happen; the run stops at that instruction (exit 131) with `RUNNER: unmapped read\|write of S bytes at 0xADDR by cpu N pc 0x.. (icount N)` | the fastest bring-up loop on a new board: each run stops exactly at the next unmodelled register, with `-d`, `--dump-mem` and `--save-snapshot` capturing the machine *before* the access |
+| `--unknown-mmio stop` | the first access to an address nothing decodes does not happen; the run stops at that instruction (exit 131) with `RUNNER: unmapped read\|write of S bytes at 0xADDR by HART pc 0x.. (icount N)` (HART: the hart's name, `hart0`) | the fastest bring-up loop on a new board: each run stops exactly at the next unmodelled register, with `-d`, `--dump-mem` and `--save-snapshot` capturing the machine *before* the access |
 | `--unknown-mmio zero` / `echo` / `fault` | answer unmapped accesses with 0 / the last value written / a bus fault for the guest | `zero`: survey all unmodelled addresses in one run; `fault`: hardware-faithful (and what fuzzing uses) |
-| `--history N` | keeps each processor's last N events (blocks entered, exceptions taken, interrupt handlers entered) and prints them at the stop: `history: cpuN: the last K events ...` then `history:   blk\|exc\|irq ...` | "how did it get here": the path into a fault loop, a deadlock, a guard or unmapped stop, a breakpoint, or simply the stop at `-n`. Far cheaper than `--trace blocks` |
+| `--history N` | keeps each processor's last N events (blocks entered, exceptions taken, interrupt handlers entered) and prints them at the stop: `history: HART: the last K events ...` (the hart's name, `hart0`) then `history:   blk\|exc\|irq ...` | "how did it get here": the path into a fault loop, a deadlock, a guard or unmapped stop, a breakpoint, or simply the stop at `-n`. Far cheaper than `--trace blocks` |
 | `--backtrace` | tracks calls and returns and prints the calls each processor is inside at the stop, innermost first, named from the ELF's symbols: `backtrace: #0 0x.. <parse+0x1c> called, returns to 0x.. <rx_task+0x40>` (`interrupted at` for an interrupt or exception taken on the way) | "who called this": the call chain into a crash, a guard stop, a breakpoint. A best-effort history (tasks are not told apart; a function left without returning stays until an older frame's return drops it). A snapshot taken with it is loaded with it |
 | `--log-pc ADDR[,REG...]` | `RUNNER: pc 0xADDR reached (hit H, icount N) a0=0x.. ra=0x..` at each arrival | a function's calls and arguments; a loop's iteration count. Register names as the ISA's gdb description has them (`a0`, `ra` on RISC-V; `r4`, `r31` on MIPS, not `a0`, `ra`; `r0`, `lr` on ARM; `rdi` on x86-64; `r3` on PowerPC); an unknown name lists them. (Board code is the other namespace: `board_entry_regs` and an HLE hook's `reg()` use the ISA module's own register table, where MIPS has `a0`, `v0`, `ra`.) |
 | `--break ADDR` (+ `-d`) | stop when ADDR is reached (exit 127) and dump the processors. ADDR must be the first byte of an instruction: a breakpoint inside one never fires (Thumb, RVC, MIPS16e, x86: take the address from the disassembly). One on a MIPS delay slot, after AVR `SEI`, an 8051 `IE`/`IP` write or a Z80 prefix ends the run with an error naming the address to use instead (exit 126) | the state at a point of interest |
@@ -255,8 +256,9 @@ the stable part (`--snapshot-at PC --save-snapshot`), start every run from it wi
 `--load-snapshot`, and aim `--trace-after ICOUNT` (absolute, as printed) at the stretch
 you are working on.
 
-**Several processors:** every trace line ends with `cpu=N` for processors other than 0;
-`--history` prints each processor's events; `-d` dumps all of them.
+**Several processors:** every trace line ends with `hart=NAME` for harts other than the
+machine's first; `--history` prints each hart's events under its name; `-d` dumps all of
+them.
 
 **Fuzzing triage** (ember-fuzz): in `--fuzz-replay` each input gets its own trace section
 (`trace: input ID`) and summaries, and `--history N` prints for every input that is not ok.

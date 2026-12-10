@@ -21,7 +21,7 @@ Prints, in order:
   6. interrupt entries, resets, --log-pc hits, --mmio-rule rules (their accesses need -v),
      --guard/--watch hits, scripted console input never sent, x86 MSRs no device answered
      (board option -o msr-trace=1), POST codes (-v -v), and the processors involved on a
-     multiprocessor run (cpu=N)
+     multiprocessor run (hart=NAME)
   7. what the bring-up traces add, when the run had them (all off by default):
      --trace mmio (accesses per device) and its per-register summary at the stop (also
      --trace mmio-summary: the registers used, the one most accessed, registers whose reads
@@ -99,7 +99,7 @@ EXIT = {"instruction limit": "124: budget (-n) used up - still booting, or loopi
                           "(exit = its status); 130 = SIGINT/SIGTERM",
         "halt": "the guest halted"}
 
-CPU = r"(?: cpu=(\d+))?"
+CPU = r"(?: hart=(\S+))?"
 RE_UNIMP_FIRST = re.compile(r"\] unimp: (\S+)\+0x([0-9a-f]+) \(0x([0-9a-f]+)\): first (read|write) of (\d) bytes(?:: (0x[0-9a-f]+))?")
 RE_UNIMP_SUM = re.compile(r"\] unimp: (\S+): (\d+) accesses to (\d+) unimplemented offsets")
 RE_UNIMP_HOT = re.compile(r"\] unimp:\s+(\S+)\+0x([0-9a-f]+): (\d+) reads, (\d+) writes \(last (0x[0-9a-f]+)\)")
@@ -113,7 +113,7 @@ RE_RESET = re.compile(r"^reset: (\w+)")
 RE_STOP = re.compile(r"^\S+: (.+?) \(status (-?\d+)\) at pc=0x([0-9a-f]+) after (\d+) instructions")
 RE_STUB_FIRST = re.compile(r"\] mmio-stub: (\S+) \(([^)]*)\): first (read|write) of (\d) bytes at 0x([0-9a-f]+)")
 RE_STUB_SUM = re.compile(r"\] mmio-stub: (\S+): (\d+) reads, (\d+) writes, (\d+) registers")
-RE_LOGPC = re.compile(r"^\S+: pc 0x([0-9a-f]+) reached \(hit (\d+), icount (\d+)(?:, cpu (\d+))?\)")
+RE_LOGPC = re.compile(r"^\S+: pc 0x([0-9a-f]+) reached \(hit (\d+), icount (\d+)(?:, ([a-z0-9_.-]+))?\)")
 RE_TRIPLE = re.compile(r"^x86: triple fault at pc=(0x[0-9a-f]+)")
 RE_SHUTDOWN = re.compile(r"^x86: (.+) at pc=(0x[0-9a-f]+): hart shut down")
 RE_HALT = re.compile(r"\] (\w+): pc=(0x[0-9a-f]+): (fetch fault|load from nothing|store to nothing) at (0x[0-9a-f]+): core halted")
@@ -121,20 +121,20 @@ RE_JAM = re.compile(r"\] m6502: pc=(0x[0-9a-f]+): JAM")
 RE_MSR = re.compile(r"^x86: (rdmsr|wrmsr) (0x[0-9a-f]+) (?:->|<-) (0x[0-9a-f]+)")
 RE_POST = re.compile(r"\] post: code (0x[0-9a-f]+)")
 RE_GUARD = re.compile(r"^(?:\S+: )?guard (\S+) \((stop|fault|log)\): cpu (\d+) pc (0x[0-9a-f]+) (read|write) (\d+) at (0x[0-9a-f]+)")
-RE_AT = re.compile(r" pc=0x([0-9a-f]+) icount=(\d+)(?: cpu=(\d+))?")
-RE_STAMP = re.compile(r"^@\d+(?::cpu\d+)? ")      # --log-stamp
+RE_AT = re.compile(r" pc=0x([0-9a-f]+) icount=(\d+)(?: hart=(\S+))?")
+RE_STAMP = re.compile(r"^@\d+(?::\S+)? ")      # --log-stamp
 RE_MMIO = re.compile(r"^mmio: ([rw]) (\d) 0x([0-9a-f]+) (\S+?)(?:\+0x([0-9a-f]+))? = (0x[0-9a-f]+)")
 RE_IRQ_SUM = re.compile(r"^irq-in: (\S+): (\d+) rises, (\d+) falls, level (-?\d+) at the stop")
 RE_IRQ_NONE = re.compile(r"^irq-in: no hart input and no wire changed level")
 RE_IRQ_PEND = re.compile(r"^irq-in: at the stop (\S+) has an interrupt pending and enabled(.*)")
 RE_SYSREG_FAULT = re.compile(r"^sysreg: (?:first )?(read|write) (0x[0-9a-f]+) .*system register exception.*?(?: pc=0x([0-9a-f]+))?")
 RE_UNMAPPED_STOP = re.compile(r"^\S+: unmapped (read|write) of (\d+) bytes at 0x([0-9a-f]+)(?:: (0x[0-9a-f]+))?"
-                              r"(?: by cpu (\d+) pc 0x([0-9a-f]+) \(icount (\d+)\))?")
+                              r"(?: by (\S+) pc 0x([0-9a-f]+) \(icount (\d+)\))?")
 RE_MMIO_REG = re.compile(r"^mmio:   0x([0-9a-f]+) (\S+): (\d+) reads(?: \((always|last) (0x[0-9a-f]+)\))?, "
                          r"(\d+) writes(?: \(last (0x[0-9a-f]+)\))?(, some faulted)?, first pc=0x([0-9a-f]+)")
 RE_EXC_SUM = re.compile(r"^exc:   ([\w-]+) cause=(0x[0-9a-f]+) pc=0x([0-9a-f]+): (\d+) times?, last tval=(0x[0-9a-f]+)"
-                        r", first icount=(\d+)(?: cpu=(\d+))?")
-RE_IRQ_SUMH = re.compile(r"^irq:   0x([0-9a-f]+): (\d+) times?, last lines=(0x[0-9a-f]+), first icount=(\d+)(?: cpu=(\d+))?")
+                        r", first icount=(\d+)(?: hart=(\S+))?")
+RE_IRQ_SUMH = re.compile(r"^irq:   0x([0-9a-f]+): (\d+) times?, last lines=(0x[0-9a-f]+), first icount=(\d+)(?: hart=(\S+))?")
 RE_DMA = re.compile(r"^dma: ([rw]) (\d+) 0x([0-9a-f]+)(?: (\S+?)\+0x[0-9a-f]+)?( \([^)]*\))?")
 RE_HIST = re.compile(r"^history: ")
 RE_LOGPC_REGS = re.compile(r"\) ((?:\S+=(?:0x[0-9a-f]+|\?) ?)+)$")
@@ -245,7 +245,7 @@ def main(argv=None):
         m = RE_AT.search(ln)
         if not m:
             return ""
-        return "  by pc 0x%s @%s%s" % (m.group(1), m.group(2), " cpu " + m.group(3) if m.group(3) else "")
+        return "  by pc 0x%s @%s%s" % (m.group(1), m.group(2), " " + m.group(3) if m.group(3) else "")
 
     for i, ln in enumerate(lines):
         ln = RE_STAMP.sub("", ln)
@@ -286,7 +286,7 @@ def main(argv=None):
         m = RE_EXC.match(ln)
         if m:
             kind, pc, cause, tval = int(m.group(1)), m.group(2), int(m.group(3), 16), m.group(4)
-            cpu = int(m.group(5) or 0)
+            cpu = m.group(5) or ""
             cpus[cpu] += 1
             name = exc_name(kind, cause, isa)
             exc_by_kind[name] += 1
@@ -294,7 +294,7 @@ def main(argv=None):
             if first_exc is None:
                 first_exc = i
             if exc_by_kind[name] == 1:
-                note(i, "exception %s at pc 0x%s tval 0x%s%s" % (name, pc, tval, " cpu %d" % cpu if cpu else ""))
+                note(i, "exception %s at pc 0x%s tval 0x%s%s" % (name, pc, tval, " " + cpu if cpu else ""))
             continue
         m = RE_IRQ.match(ln)
         if m:
@@ -318,7 +318,7 @@ def main(argv=None):
             rw, sz, addr, val, cpu, pc, ic = m.groups()
             note(i, "STOP: unmapped %s of %sB at 0x%s%s%s (--unknown-mmio stop; it did not happen)" % (
                 rw, sz, addr, " = " + val if val else "",
-                "  by pc 0x%s @%s%s" % (pc, ic, " cpu " + cpu if cpu != "0" else "") if pc else ""))
+                "  by pc 0x%s @%s%s" % (pc, ic, " " + cpu if cpu else "") if pc else ""))
             continue
         m = RE_MMIO_REG.match(ln)
         if m:
@@ -512,8 +512,8 @@ def main(argv=None):
         print("\n== interrupt entries: %d (handler pcs: %s)" % (sum(irqs.values()), dict(irqs.most_common(4))))
     if resets:
         print("== resets: %s" % dict(resets))
-    if len(cpus) > 1 or (cpus and 0 not in cpus):
-        print("== exceptions per processor (cpu: count): %s" % dict(sorted(cpus.items())))
+    if len(cpus) > 1 or (cpus and "" not in cpus):
+        print("== exceptions per hart (hart: count, the first hart as ''): %s" % dict(sorted(cpus.items())))
     if stubs:
         print("== --mmio-rule rules (name: reads, writes, registers): %s" % stubs)
     for pc, (hits, ic) in logpc.items():
@@ -568,10 +568,10 @@ def main(argv=None):
         print("\n== --trace exc summary at the stop (kind cause pc: count)")
         for kind, cause, pc, c, tval, ic, cpu in sorted(exc_sum, key=lambda g: int(g[5]))[:a.top]:
             print("   %8s  %s cause %s pc 0x%s, last tval %s, first icount %s%s" % (
-                c, kind, cause, pc, tval, ic, " cpu " + cpu if cpu else ""))
+                c, kind, cause, pc, tval, ic, " " + cpu if cpu else ""))
         for pc, c, lines_, ic, cpu in irq_sum[:a.top]:
             print("   %8s  interrupt handler 0x%s, last lines %s, first icount %s%s" % (
-                c, pc, lines_, ic, " cpu " + cpu if cpu else ""))
+                c, pc, lines_, ic, " " + cpu if cpu else ""))
         if exc_sum:
             print("   (sorted by first occurrence: the first one is usually the blocker; a big count at\n"
                   "    one pc is a storm - the vectors or the handler's own state are not set up yet)")

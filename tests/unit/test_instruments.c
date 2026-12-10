@@ -19,6 +19,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <unistd.h>
 
 #include "test_machine.h"
 #include "uam/device.h"
@@ -744,6 +745,69 @@ static void test_origin_threads(void)
     CHECK(!uam_origin_get(&o), "the main thread has none");
 }
 
+/* ---- the origin names the machine and the hart ---------------------------------------- */
+
+typedef struct origin_seen {
+    bool       got;
+    uam_origin o;
+    char       fmt[96];
+    char       stamp[96];
+} origin_seen;
+
+/* On the second hart's first arrival: what the origin says, as a record, as
+ * uam_origin_format writes it, and as a stamped log line starts. */
+static uam_hook_action origin_hook(void *ctx, uam_cpu *cpu, uint64_t pc)
+{
+    origin_seen *s = ctx;
+    (void)pc;
+    if (cpu->index != 1 || s->got)
+        return UAM_HOOK_CONTINUE;
+    s->got = uam_origin_get(&s->o);
+    uam_origin_format(s->fmt, sizeof(s->fmt));
+    FILE *tmp = tmpfile();
+    if (tmp) {
+        fflush(stderr);
+        const int saved = dup(2);
+        dup2(fileno(tmp), 2);
+        const bool was = uam_log_stamp;
+        const uam_log_level lvl = uam_log_threshold;
+        uam_log_stamp = true;
+        uam_log_threshold = UAM_LOG_INFO;
+        uam_log(UAM_LOG_INFO, "test", "stamped");
+        uam_log_stamp = was;
+        uam_log_threshold = lvl;
+        fflush(stderr);
+        dup2(saved, 2);
+        close(saved);
+        rewind(tmp);
+        if (!fgets(s->stamp, sizeof(s->stamp), tmp))
+            s->stamp[0] = '\0';
+        fclose(tmp);
+    }
+    return UAM_HOOK_CONTINUE;
+}
+
+static void test_origin_names(void)
+{
+    uam_machine *m = tm_new(&uam_isa_rv32);
+    CHECK(m && uam_machine_add_hart(m, "dsp", &uam_isa_rv32), "two harts, the second \"dsp\"");
+    CHECK(uam_space_map_ram(uam_machine_space(m), "ram", 0x80000000u, 1 << 16) == UAM_OK, "ram");
+    const uint8_t spin[4] = { 0x6f, 0, 0, 0 };   /* jal x0, 0 */
+    CHECK(uam_space_load_bytes(uam_machine_space(m), 0x80000000u, spin, 4) == UAM_OK, "a spin");
+    tm_seal_at(m, 0x80000000u);
+    origin_seen s = { 0 };
+    CHECK(uam_machine_add_pc_hook(m, 0x80000000u, origin_hook, &s) == UAM_OK, "hook");
+    uam_machine_set_quantum(m, 10);
+    uam_machine_run(m, 100);
+    CHECK(s.got && s.o.cpu == 1 && s.o.hart && !strcmp(s.o.hart, "dsp") && s.o.machine
+          && !strcmp(s.o.machine, "main"), "the origin names main and dsp (%s, %s)",
+          s.o.machine ? s.o.machine : "-", s.o.hart ? s.o.hart : "-");
+    CHECK(strstr(s.fmt, " hart=dsp"), "uam_origin_format names the hart: '%s'", s.fmt);
+    CHECK(s.stamp[0] == '@' && strstr(s.stamp, ":dsp [info] test: stamped"),
+          "the log stamp names the hart: '%s'", s.stamp);
+    tm_free(m);
+}
+
 int main(void)
 {
     test_list();
@@ -756,6 +820,7 @@ int main(void)
     test_hart_places();
     test_shared_places();
     test_origin_threads();
+    test_origin_names();
     printf("%d checks, %d failed\n", n_checks, n_failed);
     return n_failed != 0;
 }

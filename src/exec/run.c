@@ -306,12 +306,23 @@ size_t uam_exec_history(const uam_exec *x, uam_hist_entry *out, size_t max)
     return n;
 }
 
+/* The name a trace gives a processor: its hart's, "cpuN" for one of no hart. */
+static const char *cpu_name(const uam_cpu *cpu, char *buf, size_t n)
+{
+    const uam_brick *b = uam_cpu_brick(cpu);
+    if (b)
+        return b->name;
+    snprintf(buf, n, "cpu%u", cpu->index);
+    return buf;
+}
+
 void uam_exec_history_print(const uam_exec *x, FILE *out, const char *prefix)
 {
     if (!x->hist)
         return;
-    fprintf(out, "%scpu%u: the last %u events before the stop (oldest first):\n", prefix,
-            x->cpu->index, x->hist_n);
+    char buf[24];
+    fprintf(out, "%s%s: the last %u events before the stop (oldest first):\n", prefix,
+            cpu_name(x->cpu, buf, sizeof(buf)), x->hist_n);
     for (uint32_t i = 0; i < x->hist_n; i++) {
         const uam_hist_entry *e = &x->hist[(x->hist_pos + x->hist_cap - x->hist_n + i) % x->hist_cap];
         switch (e->kind) {
@@ -831,11 +842,12 @@ static bool trace_event(const uam_exec *x)
     return (x->trace & UAM_TRACE_EXC) && x->cpu->icount >= x->trace_after;
 }
 
-/* End a trace line: the processor, when it is not processor 0, as every trace marks it. */
+/* End a trace line: the hart, when it is not the machine's first, as every trace marks it. */
 static void trace_cpu_end(FILE *out, const uam_cpu *cpu)
 {
+    char buf[24];
     if (cpu->index)
-        fprintf(out, " cpu=%u", cpu->index);
+        fprintf(out, " hart=%s", cpu_name(cpu, buf, sizeof(buf)));
     fputc('\n', out);
 }
 
@@ -1432,14 +1444,17 @@ static uam_stop_reason run_smp(uam_run *x, uint64_t max_insns)
 
 /* uam_origin provider while the harts run: the processor running; while every hart
  * waits (a timer's device acting between rounds), the first, which a tool takes when it
- * cannot name one. */
+ * cannot name one. Its names are the hart brick's and its machine's, read where they are. */
 static bool exec_origin(void *ctx, uam_origin *out)
 {
     const uam_run *x = ctx;
     const uam_cpu *cpu = x->running ? x->running : x->harts[0]->cpu;
+    const uam_brick *b = uam_cpu_brick(cpu);
     out->cpu = cpu->index;
     out->pc = cpu->insn_pc;
     out->icount = cpu->icount;
+    out->hart = b ? b->name : NULL;
+    out->machine = x->machine_name;
     return true;
 }
 
