@@ -22,6 +22,7 @@
 #include "uam/guard.h"
 #include "uam/instrument.h"
 #include "uam/rules.h"
+#include "uam/snapshot.h"
 #include "uam/isa/mips32.h"
 #include "uam/isa/riscv.h"
 
@@ -478,6 +479,57 @@ static void test_rules(void)
     }
 }
 
+static uam_hook_action set_r8(void *ctx, uam_cpu *cpu, uint64_t pc)
+{
+    (void)pc;
+    unsigned r;
+    if (uam_isa_reg_by_name(cpu->isa, "r8", &r))
+        cpu->isa->gdb->write_reg(cpu, r, (uintptr_t)ctx);
+    return UAM_HOOK_CONTINUE;
+}
+
+/* A board's altering hook on the MIPS hart alone, and the snapshot rule for it. */
+static void test_hook(void)
+{
+    static const uint8_t spin[4] = { 0x6f, 0, 0, 0 };   /* RV32 j . */
+    for (int sealed = 0; sealed < 2; sealed++) {
+        uam_machine *m = two_isas(sealed);
+        uam_space_load_bytes(uam_machine_space(m), 0x80000000u, spin, sizeof(spin));
+        uam_space_map_ram(uam_machine_space(m), "low", 0, 1 << 16);
+        uam_cpu *c1 = uam_machine_cpu(m, 1);
+        uam_brick *b1 = uam_machine_find(m, "hart1");
+        uam_instrument *h = uam_hook_create(m, "hle", b1);
+        CHECK(h && uam_instrument_altering(h) && uam_instrument_target(h) == b1
+              && !strcmp(uam_brick_type_name(&h->brick), "hook"), "sealed %d: an altering hook "
+              "on hart1", sealed);
+        CHECK(uam_hook_add(h, 0x80001008u, set_r8, (void *)(uintptr_t)0x66) == UAM_OK
+              && uam_hook_add(h, 0x80001010u, NULL, NULL) == UAM_ERR_INVALID,
+              "sealed %d: a pc of it", sealed);
+        if (!sealed)
+            tm_sealed(m);
+        uam_hart_set_pc(uam_machine_hart(m, 1), 0x80001000u);
+        uam_snapshot *s = NULL;
+        CHECK(uam_snapshot_take(m, &s) == UAM_OK, "sealed %d: a snapshot with it", sealed);
+        uam_machine_run(m, 20000);
+        CHECK(hreg(c1, "r8") == 0x66 && hreg(uam_machine_cpu(m, 0), "t3") == 0,
+              "sealed %d: it ran on the MIPS hart", sealed);
+        CHECK(uam_snapshot_restore(m, s) == UAM_OK && hreg(c1, "r8") == 0,
+              "sealed %d: restored with it", sealed);
+        uam_instrument_remove(h);
+        CHECK(uam_snapshot_restore(m, s) != UAM_OK && uam_snapshot_error()
+              && strstr(uam_snapshot_error(), "hook \"hle\""), "sealed %d: refused without "
+              "it: %s", sealed, uam_snapshot_error() ? uam_snapshot_error() : "");
+        uam_machine_run(m, 20000);
+        CHECK(hreg(c1, "r8") == 0, "sealed %d: removed, it no longer runs", sealed);
+        h = uam_hook_create(m, "hle", NULL);
+        CHECK(h && uam_hook_add(h, 0x80001008u, set_r8, (void *)(uintptr_t)0x77) == UAM_OK
+              && uam_snapshot_restore(m, s) == UAM_OK, "sealed %d: one of that name on every "
+              "hart fits again", sealed);
+        uam_snapshot_free(s);
+        uam_world_free(uam_machine_world(m));
+    }
+}
+
 int main(void)
 {
     test_place();
@@ -488,6 +540,7 @@ int main(void)
     test_frames();
     test_rules();
     test_trace();
+    test_hook();
     printf("%d checks, %d failed\n", n_checks, n_failed);
     return n_failed != 0;
 }

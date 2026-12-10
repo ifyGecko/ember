@@ -442,7 +442,7 @@ replay: d: crash-guard pc=0x80000410 (heap-double-free: frees the 24-byte block 
 There is no command-line switch for it, because ember does not know which functions of a
 firmware allocate, nor how they take their arguments. **The board does**: it creates the
 heap over the arena and hooks the firmware's allocation and release functions at their
-first instruction (`uam_machine_add_pc_hook`); each hook reads the arguments from the
+first instruction (the board's altering hook, `uam_hook_create`); each hook reads the arguments from the
 registers its calling convention uses, calls `uam_heap_alloc` / `uam_heap_free` /
 `uam_heap_realloc` / `uam_heap_calloc`, writes the result and continues at the return
 address, so the firmware's allocator never runs. `tests/boards/heap_hooks.c` is a complete

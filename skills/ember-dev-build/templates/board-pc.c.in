@@ -734,8 +734,11 @@ static uam_status build(uam_world *w, const uam_board_config *cfg)
         if ((st = place_os(m, b, &entry)) != UAM_OK)
             return st;
     }
-    if (board_entry_regs[0].name && (st = uam_hart_add_pc_hook(uam_machine_hart(m, 0), entry, entry_hook, b)) != UAM_OK)
-        return st;
+    if (board_entry_regs[0].name) {   /* it sets registers: the board's altering hook */
+        uam_instrument *eh = uam_hook_create(m, "entry-regs", uam_hart_brick(uam_machine_hart(m, 0)));
+        if (!eh || (st = uam_hook_add(eh, entry, entry_hook, b)) != UAM_OK)
+            return eh ? st : UAM_ERR_INVALID;
+    }
 
     uam_machine_set_reset_pc(m, entry);   /* sealing resets the machine there */
     return UAM_OK;

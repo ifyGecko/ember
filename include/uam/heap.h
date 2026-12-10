@@ -16,7 +16,7 @@
  *
  * Ember does not know which firmware functions allocate, nor how they take arguments:
  * that is the board's knowledge. The board hooks the firmware's allocation and release
- * functions (uam_machine_add_pc_hook at their entry), reads the arguments from the
+ * functions at their entry (an altering hook, uam_hook_create), reads the arguments from the
  * registers or stack slots its calling convention uses, calls the heap, writes the result
  * where the caller expects it and continues at the caller's return address, so the
  * firmware's allocator never runs:

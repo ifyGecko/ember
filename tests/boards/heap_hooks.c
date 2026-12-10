@@ -120,9 +120,14 @@ uam_status test_heap_hooks_install(uam_machine *m, const uam_board_config *cfg)
     static const struct { const char *opt; uam_pc_hook_fn fn; } fns[] = {
         { "malloc", on_malloc }, { "free", on_free }, { "realloc", on_realloc },
     };
+    /* The hooks replace the firmware's allocator: an altering hook of the board's, on
+     * every processor. */
+    uam_instrument *hooks = uam_hook_create(m, "allocator", NULL);
+    if (!hooks)
+        return UAM_ERR_INVALID;
     for (size_t i = 0; i < sizeof(fns) / sizeof(fns[0]); i++) {
         const char *at = uam_board_config_option(cfg, fns[i].opt);
-        if (at && uam_machine_add_pc_hook(m, strtoull(at, NULL, 0), fns[i].fn, hh) != UAM_OK)
+        if (at && uam_hook_add(hooks, strtoull(at, NULL, 0), fns[i].fn, hh) != UAM_OK)
             return UAM_ERR_NOMEM;
     }
     return UAM_OK;

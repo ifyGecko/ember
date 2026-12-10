@@ -293,8 +293,9 @@ the guest reads valid-looking storage and rejects the contents, fix the image (a
 script under `tools/`, documented in the journal), not the device. Mark synthetic data
 clearly as synthetic.
 
-**Replacing a firmware function (HLE) is a last resort.** A PC hook
-(`uam_machine_add_pc_hook`, in `<board>_hle.c`: every processor gets it) can emulate a function: set the return
+**Replacing a firmware function (HLE) is a last resort.** A PC hook (the board's
+altering hook, `uam_hook_create(m, "hle", NULL)` and `uam_hook_add`, in `<board>_hle.c`:
+every processor gets it) can emulate a function: set the return
 register, set `cpu->pc` to the return address. Use it only for code whose hardware is out of
 scope (a radio calibration that needs real RF, a cryptographic co-processor self-test), never
 to skip a device you could model. List every hook in the journal and in the board header:

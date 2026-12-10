@@ -237,6 +237,17 @@ uam_status     uam_hart_reg_write(uam_hart *h, const char *name, uint64_t val);
  * translated code. */
 uam_status     uam_hart_add_pc_hook(uam_hart *h, uint64_t pc, uam_pc_hook_fn fn, void *ctx);
 bool           uam_hart_remove_pc_hook(uam_hart *h, uint64_t pc, uam_pc_hook_fn fn, void *ctx);
+/*
+ * A board's own altering hook: the pc hooks that replace guest behaviour (a firmware
+ * function emulated, registers set at an entry point) as the instrument `name`
+ * (instrument.h, type "hook", UAM_BRICK_ALTERING) on a hart, or on every hart for NULL
+ * (uam_machine_add_pc_hook's). A snapshot taken with it names it, so it loads only into a
+ * machine built with a hook of that name, and the reverse. uam_hook_add puts a pc of it
+ * in (UAM_ERR_INVALID: not a hook, or no fn); uam_instrument_remove takes every pc off.
+ * A hook that only watches (a probe, a log line) stays a plain pc hook.
+ */
+uam_instrument *uam_hook_create(uam_machine *m, const char *name, uam_brick *target);
+uam_status     uam_hook_add(uam_instrument *hook, uint64_t pc, uam_pc_hook_fn fn, void *ctx);
 /* The other places on this hart alone, beside their machine-wide forms (machine.h, on every
  * hart): exception and interrupt observers and cpu observers (cpu.h), subscriber lists
  * (common.h) called in the order added, whose add returns an id (>= 0; -1 when out of

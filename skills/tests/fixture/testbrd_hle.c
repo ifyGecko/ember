@@ -38,5 +38,7 @@ uam_status testbrd_hle_install(uam_machine *m, const uam_board_config *cfg)
 {
     if (!uam_board_config_option(cfg, "hle"))       /* opt-in while it is being evaluated */
         return UAM_OK;
-    return uam_machine_add_pc_hook(m, 0x800001c0, skip_puts, NULL);   /* every processor */
+    /* It replaces guest behaviour: the board's altering hook, on every processor (NULL). */
+    uam_instrument *hle = uam_hook_create(m, "hle", NULL);
+    return hle ? uam_hook_add(hle, 0x800001c0, skip_puts, NULL) : UAM_ERR_INVALID;
 }

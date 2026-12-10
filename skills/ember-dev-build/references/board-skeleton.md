@@ -150,7 +150,10 @@ order:
    each with `uam_machine_add_hart(m, "name", &uam_isa_...)`: they share the bus and take
    turns the same way, each with its own image (`uam_machine_add_image(m, h, ...)`) and
    reset pc, and `--gdb PORT` opens a stub per ISA (and byte order). Hooks for all processors are added after
-   `uam_machine_add_harts`, with `uam_machine_add_pc_hook`. `uam_world_new`,
+   `uam_machine_add_harts`: a hook that replaces guest behaviour (HLE, entry registers) is the
+   board's altering hook, `uam_hook_create(m, NAME, NULL)` and `uam_hook_add` (an
+   instrument of type `hook` that a snapshot names); one that only watches is a plain
+   `uam_machine_add_pc_hook`. `uam_world_new`,
    `uam_machine_new`, `uam_device_new` and `uam_board_register` are macros that pass the
    struct layout the board was compiled with; if libuam was built from other headers, the
    run stops at once with `abi:` errors and exit 2. Rebuild the library and the board
@@ -341,9 +344,18 @@ uam_status board_hle_install(uam_machine *m, const uam_board_config *cfg)
 {
     if (!uam_board_config_option(cfg, "hle"))             /* opt-in while it is evaluated */
         return UAM_OK;
-    return uam_machine_add_pc_hook(m, 0x80123450 /* rfCalibrate */, skip_rf_cal, NULL);   /* every processor */
+    /* It replaces guest behaviour: the board's altering hook (an instrument of type
+     * "hook"), on every processor (NULL; a hart's brick for one processor). */
+    uam_instrument *hle = uam_hook_create(m, "hle", NULL);
+    return hle ? uam_hook_add(hle, 0x80123450 /* rfCalibrate */, skip_rf_cal, NULL)
+               : UAM_ERR_INVALID;
 }
 ```
+
+A snapshot taken with the hook names it (`hook "hle"`), so it loads only into a machine
+built with the same option; one taken without it is refused with it on. Put every pc that
+replaces firmware code in that one instrument; a probe that only reads stays a plain
+`uam_machine_add_pc_hook`.
 
 (`reg()` looks a name up in `cpu->isa->regs`, the ISA module's own register table: MIPS has
 `v0`, `a0`, `ra` there. `--log-pc` and gdb use other names, `r2`, `r4`, `r31`.) Hook a function's first instruction, never a
@@ -409,8 +421,10 @@ uam_status board_heap_install(uam_machine *m, const uam_board_config *cfg,
         uam_log(UAM_LOG_ERROR, "board", "guarded heap: %s", err);
         return UAM_ERR_INVALID;
     }
-    uam_status st = uam_machine_add_pc_hook(m, 0x80012340 /* malloc */, on_malloc, *heap);
-    return st != UAM_OK ? st : uam_machine_add_pc_hook(m, 0x800123a0 /* free */, on_free, *heap);
+    uam_instrument *hooks = uam_hook_create(m, "allocator", NULL);   /* altering, every hart */
+    uam_status st = hooks ? uam_hook_add(hooks, 0x80012340 /* malloc */, on_malloc, *heap)
+                          : UAM_ERR_INVALID;
+    return st != UAM_OK ? st : uam_hook_add(hooks, 0x800123a0 /* free */, on_free, *heap);
 }
 ```
 

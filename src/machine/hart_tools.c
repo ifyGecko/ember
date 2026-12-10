@@ -1,6 +1,6 @@
 /*
  * hart_tools.c - The instruments a hart's executor carries: compare logging (uam/cmp.h),
- * the history and the executor traces (uam/hart.h).
+ * the history, the executor traces and a board's altering pc hooks (uam/hart.h).
  *
  * Each is placed on one hart or on every hart of the machine, keeps the range of harts it
  * covers (no hart is placed once it is there, so the range stays the machine's), and
@@ -208,4 +208,72 @@ void uam_trace_set_range(uam_instrument *i, uint64_t lo, uint64_t hi, uint64_t a
         x->trace_hi = hi;
         x->trace_after = after;
     }
+}
+
+/* ---- a board's own altering hook ----------------------------------------------------- */
+
+typedef struct hook_pc {
+    uint64_t       pc;
+    uam_pc_hook_fn fn;
+    void          *ctx;
+} hook_pc;
+
+typedef struct hook {
+    hart_span base;
+    bool      one;     /* on one hart (base.lo), not every hart */
+    hook_pc  *at;
+    uint32_t  n, cap;
+} hook;
+
+static void hook_destroy(uam_brick *b)
+{
+    hook *k = (hook *)(void *)b;
+    for (uint32_t i = 0; i < k->n; i++) {
+        if (k->one)
+            uam_hart_remove_pc_hook(uam_machine_hart(b->machine, k->base.lo), k->at[i].pc,
+                                    k->at[i].fn, k->at[i].ctx);
+        else
+            uam_machine_remove_pc_hook(b->machine, k->at[i].pc, k->at[i].fn, k->at[i].ctx);
+    }
+    free(k->at);
+}
+
+static const uam_instrument_ops hook_ops = {
+    .brick = { .kind = UAM_KIND_INSTRUMENT, .type = "hook", .flags = UAM_BRICK_ALTERING,
+               .destroy = hook_destroy },
+};
+
+uam_instrument *uam_hook_create(uam_machine *m, const char *name, uam_brick *target)
+{
+    uint32_t lo, hi;
+    if (!span_of(m, "hook", name, target, &lo, &hi))
+        return NULL;
+    hook *k = uam_instrument_new(m, name, sizeof(*k), &hook_ops, target);
+    if (!k)
+        return NULL;
+    k->base.lo = lo;
+    k->base.hi = hi;
+    k->one = target != NULL;
+    return &k->base.base;
+}
+
+uam_status uam_hook_add(uam_instrument *i, uint64_t pc, uam_pc_hook_fn fn, void *ctx)
+{
+    if (!i || i->brick.type != &hook_ops.brick || !fn)
+        return UAM_ERR_INVALID;
+    hook *k = (hook *)(void *)i;
+    if (k->n == k->cap) {
+        const uint32_t cap = k->cap ? k->cap * 2 : 4;
+        hook_pc *at = realloc(k->at, sizeof(*at) * cap);
+        if (!at)
+            return UAM_ERR_NOMEM;
+        k->at = at;
+        k->cap = cap;
+    }
+    const uam_status st = k->one ? uam_hart_add_pc_hook(uam_machine_hart(i->brick.machine,
+                                                                          k->base.lo), pc, fn, ctx)
+                                 : uam_machine_add_pc_hook(i->brick.machine, pc, fn, ctx);
+    if (st == UAM_OK)
+        k->at[k->n++] = (hook_pc){ pc, fn, ctx };
+    return st;
 }
