@@ -25,6 +25,7 @@
 #include "uam/cov.h"
 #include "uam/device.h"
 #include "uam/hart.h"
+#include "uam/instrument.h"
 #include "uam/isa.h"
 #include "uam/netdev.h"
 #include "uam/pass.h"
@@ -355,7 +356,7 @@ void        uam_machine_stop_at_fault(uam_machine *m, uam_stop_reason why);
  * Refused, with an error line: a name taken or not a name (UAM_ERR_EXISTS when taken,
  * from add_harts), a hart placed once the world is sealed (UAM_ERR_SEALED from add_harts),
  * or after an instrument is on its harts (a hook, an observer, a pass, coverage, a
- * history) on any hart: harts are placed first. The harts of a machine may be of unlike
+ * history) on any hart, or on the whole machine (instrument.h): harts are placed first. The harts of a machine may be of unlike
  * ISAs, each with its own reset pc and architectural id (hart.h).
  */
 uam_hart  *uam_machine_add_hart(uam_machine *m, const char *name, const uam_isa *isa);

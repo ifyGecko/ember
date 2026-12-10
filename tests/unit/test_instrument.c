@@ -1,0 +1,239 @@
+/*
+ * test_instrument.c - Instruments (uam/instrument.h): placed on a hart, a space or the
+ * whole machine, before and after sealing, and removed; refused on a name a brick or an
+ * instrument has (the line names both), on a target that is not a hart or a space of the
+ * machine; listed apart from the bricks in the order placed and found by name and path;
+ * no hart placed once one is on a hart or the machine; reset with the machine, removed
+ * with it the last placed first; observing or altering, by type or per instance.
+ * Snapshots with instruments: test_snapshot.c.
+ */
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <unistd.h>
+
+#include "test_machine.h"
+#include "uam/instrument.h"
+#include "uam/isa/riscv.h"
+
+static int n_checks, n_failed;
+
+#define CHECK(cond, ...) do {                                              \
+        n_checks++;                                                        \
+        if (!(cond)) {                                                     \
+            n_failed++;                                                    \
+            fprintf(stderr, "FAIL %s:%d: ", __FILE__, __LINE__);           \
+            fprintf(stderr, __VA_ARGS__);                                  \
+            fputc('\n', stderr);                                           \
+        }                                                                  \
+    } while (0)
+
+/* ---- what the log said ---------------------------------------------------------------- */
+
+static FILE *log_file;
+static int   saved_stderr = -1;
+
+static void log_capture(void)
+{
+    fflush(stderr);
+    log_file = tmpfile();
+    saved_stderr = dup(2);
+    dup2(fileno(log_file), 2);
+}
+
+static const char *log_release(void)
+{
+    static char buf[4096];
+    fflush(stderr);
+    dup2(saved_stderr, 2);
+    close(saved_stderr);
+    rewind(log_file);
+    size_t n = fread(buf, 1, sizeof(buf) - 1, log_file);
+    buf[n] = 0;
+    fclose(log_file);
+    return buf;
+}
+
+/* ---- a probe instrument ------------------------------------------------------------- */
+
+static char gone[16];   /* the probes destroyed, by the first letter of their names */
+static unsigned resets;
+
+typedef struct probe {
+    uam_instrument base;
+    bool           alters;   /* the per-instance answer */
+} probe;
+
+static void probe_destroy(uam_brick *b)
+{
+    size_t n = strlen(gone);
+    if (n + 1 < sizeof(gone))
+        gone[n] = b->name[0];
+}
+
+static void probe_reset(uam_brick *b, uam_reset_kind kind)
+{
+    (void)b;
+    resets += kind == UAM_RESET_SYSTEM;
+}
+
+static bool probe_altering(const uam_instrument *i)
+{
+    return ((const probe *)(const void *)i)->alters;
+}
+
+static const uam_instrument_ops probe_ops = {
+    .brick = { .kind = UAM_KIND_INSTRUMENT, .type = "test-probe", .reset = probe_reset,
+               .destroy = probe_destroy },
+    .altering = probe_altering,
+};
+static const uam_instrument_ops altering_ops = {
+    .brick = { .kind = UAM_KIND_INSTRUMENT, .type = "test-alters", .flags = UAM_BRICK_ALTERING,
+               .destroy = probe_destroy },
+};
+static const uam_brick_type not_instrument = { .kind = UAM_KIND_DEVICE, .type = "test-dev" };
+
+static probe *place(uam_machine *m, const char *name, uam_brick *target)
+{
+    return uam_instrument_new(m, name, sizeof(probe), &probe_ops, target);
+}
+
+/* ---- placing, naming, listing ------------------------------------------------------- */
+
+static void test_place(void)
+{
+    uam_world *w = uam_world_new();
+    uam_machine *m = uam_machine_new(w, "main");
+    uam_machine *other = uam_machine_new(w, "other");
+    uam_hart *h0 = uam_machine_add_hart(m, "hart0", &uam_isa_rv32);
+    uam_hart *ho = uam_machine_add_hart(other, "hart0", &uam_isa_rv32);
+    CHECK(h0 && ho && tm_receiver(m, "dev0", NULL, NULL, 0), "two machines, a device");
+    uam_space *bus = uam_machine_space(m);
+
+    /* On a space: harts may still be placed. */
+    probe *s = place(m, "s-probe", uam_space_brick(bus));
+    CHECK(s && uam_instrument_target(&s->base) == uam_space_brick(bus), "on the space");
+    CHECK(uam_machine_add_hart(m, "hart1", &uam_isa_rv32) != NULL,
+          "a hart placed beside an instrument on a space");
+
+    /* Refusals. */
+    log_capture();
+    probe *bad = place(m, "dev0", NULL);
+    const char *log = log_release();
+    CHECK(!bad && strstr(log, "\"dev0\"") && strstr(log, "taken by device test-receiver"),
+          "a device's name: %s", log);
+    log_capture();
+    bad = place(m, "hart1", NULL);
+    log = log_release();
+    CHECK(!bad && strstr(log, "taken by hart rv32"), "a hart's name: %s", log);
+    log_capture();
+    bad = place(m, "s-probe", NULL);
+    log = log_release();
+    CHECK(!bad && strstr(log, "\"s-probe\"") && strstr(log, "taken by instrument test-probe"),
+          "an instrument's name: %s", log);
+    log_capture();
+    bool dev = tm_receiver(m, "s-probe", NULL, NULL, 0) != NULL;
+    log = log_release();
+    CHECK(!dev && strstr(log, "taken by instrument test-probe"),
+          "a device on an instrument's name: %s", log);
+    log_capture();
+    bad = place(m, "x", uam_hart_brick(ho));
+    log = log_release();
+    CHECK(!bad && strstr(log, "not a hart or an address space of main"),
+          "a hart of another machine: %s", log);
+    log_capture();
+    bad = place(m, "x", uam_machine_find(m, "dev0"));
+    log = log_release();
+    CHECK(!bad && strstr(log, "device \"dev0\""), "a device as target: %s", log);
+    log_capture();
+    bad = place(m, "Bad Name", NULL);
+    bool wrong = uam_instrument_new(m, "x", sizeof(probe),
+                                    (const uam_instrument_ops *)(const void *)&not_instrument,
+                                    NULL) != NULL;
+    log = log_release();
+    CHECK(!bad && !wrong && strstr(log, "[a-z0-9_.-]+") && strstr(log, "not an instrument"),
+          "a bad name, a type of another kind: %s", log);
+
+    /* On a hart: no hart is placed after it. */
+    probe *a = place(m, "a-probe", uam_hart_brick(h0));
+    CHECK(a && uam_instrument_target(&a->base) == uam_hart_brick(h0), "on hart0");
+    log_capture();
+    uam_hart *late = uam_machine_add_hart(m, "hart2", &uam_isa_rv32);
+    log = log_release();
+    CHECK(!late && strstr(log, "an instrument on a hart or the machine"),
+          "no hart after an instrument on a hart: %s", log);
+    probe *mw = place(m, "m-probe", NULL);
+    CHECK(mw && !uam_instrument_target(&mw->base), "on the whole machine");
+
+    /* Listed apart from the bricks, in the order placed; found by name and path. */
+    CHECK(uam_machine_ninstruments(m) == 3 && uam_machine_instrument_at(m, 0) == &s->base
+          && uam_machine_instrument_at(m, 1) == &a->base
+          && uam_machine_instrument_at(m, 2) == &mw->base && !uam_machine_instrument_at(m, 3),
+          "three, in the order placed");
+    bool listed = false;
+    for (uam_brick *b = uam_machine_next(m, NULL); b; b = uam_machine_next(m, b))
+        listed |= b->type->kind == UAM_KIND_INSTRUMENT;
+    CHECK(!listed, "not among the bricks");
+    CHECK(uam_machine_find_instrument(m, "a-probe") == &a->base
+          && uam_machine_find(m, "a-probe") == &a->base.brick
+          && uam_world_find(w, "main/a-probe") == &a->base.brick
+          && uam_brick_instrument(uam_world_find(w, "main/m-probe")) == &mw->base
+          && !uam_machine_find_instrument(m, "dev0") && !uam_brick_instrument(uam_machine_find(m, "dev0")),
+          "found by name and by path");
+    CHECK(uam_brick_kind(&a->base.brick) == UAM_KIND_INSTRUMENT && a->base.brick.machine == m
+          && !strcmp(uam_brick_type_name(&a->base.brick), "test-probe"), "a brick of kind instrument");
+
+    /* Removed before sealing. */
+    gone[0] = 0;
+    uam_instrument_remove(&s->base);
+    CHECK(!strcmp(gone, "s") && uam_machine_ninstruments(m) == 2
+          && uam_machine_instrument_at(m, 0) == &a->base, "removed, the rest in order");
+
+    /* Sealed: placed and removed all the same, and reset with the machine. */
+    uam_space_map_ram(bus, "ram", 0x80000000u, 1 << 16);
+    uam_machine_set_reset_pc(m, 0x80000000u);
+    uam_space_map_ram(uam_machine_space(other), "ram", 0x80000000u, 1 << 16);
+    uam_machine_set_reset_pc(other, 0x80000000u);
+    resets = 0;
+    CHECK(uam_world_seal(w) == UAM_OK, "sealed");
+    CHECK(resets == 2, "sealing's reset resets both probes (%u)", resets);
+    probe *b = place(m, "b-probe", uam_hart_brick(uam_machine_hart(m, 1)));
+    probe *c = place(m, "c-probe", uam_space_brick(bus));
+    CHECK(b && c && uam_machine_ninstruments(m) == 4, "two more placed after sealing");
+    resets = 0;
+    uam_machine_reset(m, 0x80000000u);
+    CHECK(resets == 4, "a system reset resets each (%u)", resets);
+    uam_instrument_remove(&b->base);
+    CHECK(!strcmp(gone, "sb") && uam_machine_ninstruments(m) == 3, "removed after sealing");
+    uam_instrument_remove(NULL);
+    CHECK(uam_machine_run(m, 100) != UAM_STOP_ERROR, "runs");
+
+    /* The world frees the rest, the last placed first. */
+    uam_world_free(w);
+    CHECK(!strcmp(gone, "sbcma"), "the rest removed with the machine, last placed first (%s)",
+          gone);
+}
+
+/* ---- observing or altering ---------------------------------------------------------- */
+
+static void test_altering(void)
+{
+    uam_machine *m = tm_new(&uam_isa_rv32);
+    probe *p = place(m, "p", NULL);
+    uam_instrument *q = uam_instrument_new(m, "q", sizeof(uam_instrument), &altering_ops,
+                                           uam_space_brick(uam_machine_space(m)));
+    CHECK(p && q, "two placed");
+    CHECK(!uam_instrument_altering(&p->base), "a probe observes");
+    p->alters = true;
+    CHECK(uam_instrument_altering(&p->base), "until this one says it alters");
+    CHECK(uam_instrument_altering(q), "a type that always alters");
+    tm_free(m);
+}
+
+int main(void)
+{
+    test_place();
+    test_altering();
+    printf("%d checks, %d failed\n", n_checks, n_failed);
+    return n_failed != 0;
+}

@@ -215,6 +215,13 @@ void       uam_machine_ports_drop(uam_machine *m, uam_brick *b);
 /* "machine/brick:port" into buf. */
 const char *uam_port_world_path(const uam_port *p, char *buf, size_t n);
 
+/* An instrument of the machine (instrument.h, instrument.c), and the record its state is
+ * saved as (uam_instrument_save_as; NULL: none). */
+typedef struct uam_instr_slot {
+    struct uam_instrument *i;
+    char                  *record;
+} uam_instr_slot;
+
 /* An image the machine places after every system reset (uam_machine_add_image). */
 typedef struct uam_machine_image {
     char     *path;
@@ -310,7 +317,21 @@ struct uam_machine {
     /* MMIO rules attached to its space (mmio_rule.c), in the order attached, detached
      * ones included until the machine is freed. */
     struct uam_mmio_attached *mmio_rules;
+    /* Its instruments (instrument.h), in the order placed, apart from its bricks. */
+    uam_instr_slot    *instr;
+    uint32_t           n_instr, cap_instr;
 };
+
+/* Instruments (instrument.c): the system reset of each, in the order placed (its type's
+ * reset op); every one left removed, the last placed first, as the machine is freed. */
+void uam_machine_instruments_reset(uam_machine *m);
+void uam_machine_instruments_fini(uam_machine *m);
+/* Whether an instrument is on a hart of m or on the whole machine (no hart is placed
+ * then). */
+bool uam_machine_harts_instrumented(const uam_machine *m);
+/* A snapshot restore checks the next snapshot against the machine again, in full: what it
+ * compares (its bricks, its altering instruments) may have changed. */
+void uam_machine_drop_restore_cache(uam_machine *m);
 
 /* MMIO rules (mmio_rule.c): forget the values written, as a system reset does; log the
  * summaries of the rules still attached and free every rule. */

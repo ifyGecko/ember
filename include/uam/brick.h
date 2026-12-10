@@ -20,7 +20,8 @@
  * "clock", and a device has the name its board gave it. A name is [a-z0-9_.-]+, so that
  * `/` and `:` stay free for tools: a tool takes a brick as `machine/brick`, or `brick`
  * alone where there is one machine. Placing a second brick of a name already taken is
- * refused (UAM_ERR_EXISTS), with an error line naming both.
+ * refused (UAM_ERR_EXISTS), with an error line naming both. The machine's instruments
+ * (instrument.h) share the namespace: a brick and an instrument never have one name.
  *
  * A brick's base is the machine's: an author reads it and never writes it.
  *
@@ -57,6 +58,8 @@ typedef struct uam_world   uam_world;
 enum uam_brick_flag {
     UAM_BRICK_STATELESS        = 1u << 0,  /* nothing to save: snapshots skip the brick */
     UAM_BRICK_NONDETERMINISTIC = 1u << 1,  /* its behaviour depends on more than its inputs */
+    UAM_BRICK_ALTERING         = 1u << 2,  /* an instrument that changes what the guest
+                                            * computes (instrument.h) */
 };
 
 typedef struct uam_brick_type {
@@ -100,10 +103,11 @@ struct uam_brick {              /* first member of every brick; authors read, ne
     struct uam_port_set  *ports;    /* its port ends (port.h); NULL: none declared */
 };
 
-/* The brick of machine `m` called `name` (any kind), or NULL. */
+/* The brick of machine `m` called `name` (any kind, an instrument too), or NULL. */
 uam_brick   *uam_machine_find(uam_machine *m, const char *name);
 /* The machine's bricks in the order placed: the first after `after` (NULL: the first),
- * NULL after the last. */
+ * NULL after the last. Its instruments are not among them (uam_machine_instrument_at,
+ * instrument.h). */
 uam_brick   *uam_machine_next(uam_machine *m, uam_brick *after);
 
 static inline uam_kind     uam_brick_kind(const uam_brick *b)      { return b->type->kind; }

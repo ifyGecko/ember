@@ -8,6 +8,7 @@
 #include <stdlib.h>
 #include <string.h>
 
+#include "uam/instrument.h"
 #include "uam/machine_core.h"
 
 /* ---- the namespace ---------------------------------------------------------- */
@@ -58,7 +59,8 @@ uam_brick *uam_machine_find(uam_machine *m, const char *name)
     for (uam_brick *b = m->bricks; name && b; b = b->next)
         if (!strcmp(b->name, name))
             return b;
-    return NULL;
+    uam_instrument *i = uam_machine_find_instrument(m, name);
+    return i ? &i->brick : NULL;
 }
 
 uam_brick *uam_machine_next(uam_machine *m, uam_brick *after)
@@ -74,6 +76,8 @@ static void drop_snap_devs(uam_machine *m)
     m->snap_devs = NULL;
     m->snap_devs_n = 0;
 }
+
+void uam_machine_drop_restore_cache(uam_machine *m) { drop_snap_devs(m); }
 
 /* Put a brick at the end of the machine's list under its name, unless the name is not
  * one or is taken (logged, naming both bricks). */
@@ -521,13 +525,14 @@ uam_hart *uam_machine_add_hart(uam_machine *m, const char *name, const uam_isa *
                 isa->name, name ? name : "", mname);
         return NULL;
     }
-    bool instrumented = false;
+    bool instrumented = uam_machine_harts_instrumented(m);
     for (uint32_t k = 0; k < m->nharts; k++)
         instrumented |= uam_exec_instrumented(m->harts[k]->exec);
     if (instrumented) {
         uam_log(UAM_LOG_ERROR, "machine", "placing hart %s \"%s\" in %s: its harts have "
-                "instruments (hooks, observers, passes, coverage, history); place every hart "
-                "before them", isa->name, name ? name : "", mname);
+                "instruments (hooks, observers, passes, coverage, history, an instrument on a "
+                "hart or the machine); place every hart before them", isa->name,
+                name ? name : "", mname);
         return NULL;
     }
     const uint32_t i = m->nharts;
@@ -645,6 +650,7 @@ void uam_machine_destroy(uam_machine *m)
     uam_machine_heaps_fini(m);
     if (m->monitor_offers_fini)
         m->monitor_offers_fini(m);
+    uam_machine_instruments_fini(m);
     for (uint32_t i = 0; i < m->nharts; i++)
         uam_exec_fini(m->harts[i]->exec);
     uam_run_fini(&m->run);
@@ -935,6 +941,7 @@ uam_status uam_machine_reset(uam_machine *m, uint64_t entry)
         if (b->type->reset)
             b->type->reset(b, UAM_RESET_SYSTEM);
     uam_machine_mmio_rules_reset(m);
+    uam_machine_instruments_reset(m);
     for (uint32_t i = 0; i < m->nharts; i++)
         m->harts[i]->cpu->isa->reset(m->harts[i]->cpu, uam_hart_reset_pc(m->harts[i]));
     m->was_reset = true;

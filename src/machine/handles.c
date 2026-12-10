@@ -31,6 +31,7 @@ uam_sched *uam_clock_sched(uam_clock *c)     { return c->sched; }
 /* ---- harts ------------------------------------------------------------------------- */
 
 uam_brick     *uam_hart_brick(uam_hart *h)        { return &h->brick; }
+uam_brick     *uam_space_brick(uam_space *s)      { return &s->brick; }
 unsigned       uam_hart_index(const uam_hart *h)  { return h->cpu->index; }
 const uam_isa *uam_hart_isa(const uam_hart *h)    { return h->cpu->isa; }
 uint64_t       uam_hart_pc(const uam_hart *h)     { return h->cpu->pc; }

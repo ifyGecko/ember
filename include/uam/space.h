@@ -143,6 +143,8 @@ typedef void (*uam_dma_access_fn)(void *ctx, const uam_access *acc, const struct
  * placed ahead of it if it was not yet. NULL with an error line: a name that is not one
  * or is taken, a sealed world. */
 uam_space *uam_space_new(uam_machine *m, const char *name);
+/* Its brick (its name: "bus" for the machine's first). */
+uam_brick *uam_space_brick(uam_space *s);
 /* The machine's spaces in the order placed, the first being uam_machine_space's: i from 0
  * up to uam_machine_nspaces - 1 (NULL beyond the last). */
 unsigned   uam_machine_nspaces(const uam_machine *m);
