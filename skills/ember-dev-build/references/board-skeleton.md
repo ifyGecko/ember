@@ -299,6 +299,7 @@ device, between the device and its own parts, `uam_signal_connect` stays:
 | a CPU | `hart<i>:<end>` | the ISA's inputs (table at the top; MIPS IP7 is shared with the CP0 timer, which needs no wiring without an external controller) |
 | an interrupt controller | its inputs (`intc:in<n>` of `soc_intc`, `uam_avr32_intc` and `uam_pic32_intc`, `plic:in<n>`) | its source numbers |
 | a chip reset | the machine's `reset:system` or `reset:cpu` (`uam_machine_resets(m)` places them, once) | |
+| a block's reset | a reset domain's `reset` (`uam_reset_domain(m, "blk", NULL)`; below) | |
 
 Take the routing from RECON (the RTOS interrupt table: which Cause.IP / mip bit, which
 controller bit). An output takes one wire and an input one: where outputs share an input, put
@@ -310,7 +311,8 @@ order they are reached). The wire bricks hold no state.
 ## The reset hook
 A device that resets the chip raises a line wired to the machine's `reset:system`. Between two
 instructions the machine then calls the reset hooks, the board's among them if it added one
-(`uam_machine_add_reset_hook`, which returns an id; any number, called in the order added),
+(`uam_machine_add_reset_hook`, which returns an id; any number, called in the order added;
+each is told the kind, and for a reset domain's reset the domain),
 resets every device (their `reset` op), restarts the hart
 at the reset pc (`uam_machine_reset_pc`) and places the images added with
 `uam_machine_add_image`. **RAM is preserved**, as on hardware.
@@ -319,6 +321,26 @@ Because the board skips the real boot loader, the generated board does the loade
 with `uam_machine_add_image`: every system reset places a fresh `os` image (fresh `.data`)
 and the reset pc stays at its entry; it needs no hook. A board that boots through the real
 loader instead sets the reset pc to the reset vector and adds no image.
+
+## Resetting one block: reset domains
+Where firmware resets one block of the chip (a reset controller's bit per block, a
+coprocessor held in reset), the board puts that block's devices, and any hart it holds,
+under a reset domain, and wires the reset controller's output to the domain's `reset`:
+
+```c
+uam_brick *blk = uam_reset_domain(m, "blk", NULL);       /* parent: NULL, or a domain */
+if (!blk || (st = uam_reset_domain_add(blk, &dma->brick)) != UAM_OK
+    || (st = uam_reset_domain_add(blk, uam_hart_brick(uam_machine_hart(m, 1)))) != UAM_OK
+    || (st = uam_wire_named(m, "rstctl:blk", "blk:reset")) != UAM_OK)
+    return st;
+```
+
+A rising edge resets, between two instructions, every device under the domain (its `reset`
+op with `UAM_RESET_DOMAIN`; a device resets as for a system reset) and starts every hart under
+it at its own reset pc; RAM and the rest of the machine run on. A brick is under one domain;
+a domain inside another goes with it. A system reset still resets everything. The monitor
+lists the domains (`bricks`) and resets one (`reset blk`). Tested version:
+`tests/boards/test_boards.c` in the ember checkout (`rv32-domain-test`).
 
 ## Replacing a firmware function (HLE), in `<board>_hle.c`
 A last resort (see `iteration-loop.md`, step 4), kept out of the board and the devices. A PC

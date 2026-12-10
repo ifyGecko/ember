@@ -39,6 +39,13 @@
  *   0x10000000  NS16550A UART (the console)
  * The firmware is tests/mixed.
  *
+ * "rv32-domain-test": rv32-ref with -o cpus=2 plus reset domains (uam_reset_domain,
+ * machine.h): "blk" holds hart1 and latch1, and "sub", nested in it, holds latch2;
+ * hart0 and latch0 are under none. A latch (0x10020000 + 0x100 * i) keeps the word
+ * written at +0, and counts its resets at +4 (domain) and +8 (system). The reset control
+ * at 0x10020400 pulses "blk" when +0 is written, "sub" when +4 is. The firmware is
+ * tests/firmware/domaintest.c.
+ *
  * Like the reference boards, these place and record: the caller seals the world, which
  * maps the devices, connects the lines and resets the machine (uam/world.h). A device's
  * region takes the device's name.
@@ -538,4 +545,152 @@ const uam_board test_board_rv32_mips = {
     .description = "an RV32 hart and a big-endian MIPS32 hart sharing RAM, each from its own "
                    "image (the RV32 one the runner's, --image mips=PATH; tests only)",
     .build = rv32_mips_test_build,
+};
+
+/* ---- rv32-domain-test ---------------------------------------------------------- */
+
+#define DOMAIN_LATCH_BASE  UINT64_C(0x10020000)
+#define DOMAIN_LATCH_STEP  UINT64_C(0x100)
+#define DOMAIN_RSTCTL_BASE UINT64_C(0x10020400)
+
+/* A word that a reset clears, and how many resets of each kind reached it. */
+typedef struct latch {
+    uam_device dev;
+    uint32_t   value, domain_resets, system_resets;
+} latch;
+
+static uam_status latch_read(uam_device *dev, uint64_t off, unsigned size, uint64_t *val)
+{
+    (void)size;
+    const latch *l = UAM_CONTAINER_OF(dev, latch, dev);
+    *val = off == 0 ? l->value : off == 4 ? l->domain_resets : off == 8 ? l->system_resets : 0;
+    return UAM_OK;
+}
+
+static uam_status latch_write(uam_device *dev, uint64_t off, unsigned size, uint64_t val)
+{
+    (void)size;
+    if (off == 0)
+        UAM_CONTAINER_OF(dev, latch, dev)->value = (uint32_t)val;
+    return UAM_OK;
+}
+
+static void latch_reset(uam_brick *brick, uam_reset_kind kind)
+{
+    latch *l = UAM_CONTAINER_OF(uam_device_of(brick), latch, dev);
+    l->value = 0;
+    l->domain_resets += kind == UAM_RESET_DOMAIN;
+    l->system_resets += kind == UAM_RESET_SYSTEM;
+}
+
+static void latch_save(uam_brick *brick, uam_state_writer *w)
+{
+    const latch *l = UAM_CONTAINER_OF(uam_device_of(brick), latch, dev);
+    uam_state_put_u32(w, l->value);
+    uam_state_put_u32(w, l->domain_resets);
+    uam_state_put_u32(w, l->system_resets);
+}
+
+static void latch_restore(uam_brick *brick, uam_state_reader *r)
+{
+    latch *l = UAM_CONTAINER_OF(uam_device_of(brick), latch, dev);
+    l->value = uam_state_get_u32(r);
+    l->domain_resets = uam_state_get_u32(r);
+    l->system_resets = uam_state_get_u32(r);
+}
+
+static void latch_describe(uam_brick *brick, void (*line)(void *ctx, const char *text), void *ctx)
+{
+    const latch *l = UAM_CONTAINER_OF(uam_device_of(brick), latch, dev);
+    char t[96];
+    snprintf(t, sizeof(t), "value=0x%x domain_resets=%u system_resets=%u", (unsigned)l->value,
+             (unsigned)l->domain_resets, (unsigned)l->system_resets);
+    line(ctx, t);
+}
+
+static const uam_device_ops latch_ops = {
+    .brick = { .kind = UAM_KIND_DEVICE, .type = "test,latch", .reset = latch_reset,
+               .save = latch_save, .restore = latch_restore, .describe = latch_describe },
+    .read = latch_read, .write = latch_write,
+};
+
+/* The reset control: a write pulses a line (high, then low at once). */
+typedef struct rstctl {
+    uam_device dev;
+    uam_signal out[2];   /* "blk", "sub" */
+} rstctl;
+
+static uam_status rstctl_read(uam_device *dev, uint64_t off, unsigned size, uint64_t *val)
+{
+    (void)dev; (void)off; (void)size;
+    *val = 0;
+    return UAM_OK;
+}
+
+static uam_status rstctl_write(uam_device *dev, uint64_t off, unsigned size, uint64_t val)
+{
+    (void)size; (void)val;
+    rstctl *c = UAM_CONTAINER_OF(dev, rstctl, dev);
+    if (off == 0 || off == 4) {
+        uam_signal_set(&c->out[off / 4], 1);
+        uam_signal_set(&c->out[off / 4], 0);
+    }
+    return UAM_OK;
+}
+
+static const uam_device_ops rstctl_ops = {
+    .brick = { .kind = UAM_KIND_DEVICE, .type = "test,reset-control",
+               .flags = UAM_BRICK_STATELESS },   /* its lines are low between accesses */
+    .read = rstctl_read, .write = rstctl_write,
+};
+
+static uam_status rv32_domain_test_build(uam_world *w, const uam_board_config *cfg)
+{
+    uam_status st = uam_board_rv32_ref.build(w, cfg);
+    if (st != UAM_OK)
+        return st;
+    uam_machine *m = uam_world_machine(w, 0);
+    uam_machine_set_board_name(m, "rv32-domain-test");
+    uam_hart *h1 = uam_machine_hart(m, 1);
+    if (!h1 || uam_machine_hart(m, 2)) {
+        uam_log(UAM_LOG_ERROR, "rv32-domain-test", "two harts: -o cpus=2");
+        return UAM_ERR_INVALID;
+    }
+    uam_space *space = uam_machine_space(m);
+    uam_device *latches[3];
+    for (unsigned i = 0; i < 3; i++) {
+        char name[8];
+        snprintf(name, sizeof(name), "latch%u", i);
+        latch *l = uam_device_new(m, name, sizeof(*l), &latch_ops);
+        if (!l)
+            return UAM_ERR_INVALID;
+        latches[i] = &l->dev;
+        if ((st = uam_space_map_device(space, &l->dev, DOMAIN_LATCH_BASE + i * DOMAIN_LATCH_STEP,
+                                       0x100, NULL)) != UAM_OK)
+            return st;
+    }
+    rstctl *c = uam_device_new(m, "rstctl", sizeof(*c), &rstctl_ops);
+    if (!c)
+        return UAM_ERR_INVALID;
+    uam_line_out(&c->dev.brick, "blk", &c->out[0]);
+    uam_line_out(&c->dev.brick, "sub", &c->out[1]);
+    uam_brick *blk = uam_reset_domain(m, "blk", NULL);
+    uam_brick *sub = blk ? uam_reset_domain(m, "sub", blk) : NULL;
+    if (!sub)
+        return UAM_ERR_INVALID;
+    if ((st = uam_space_map_device(space, &c->dev, DOMAIN_RSTCTL_BASE, 0x100, NULL)) != UAM_OK
+        || (st = uam_reset_domain_add(blk, uam_hart_brick(h1))) != UAM_OK
+        || (st = uam_reset_domain_add(blk, &latches[1]->brick)) != UAM_OK
+        || (st = uam_reset_domain_add(sub, &latches[2]->brick)) != UAM_OK
+        || (st = uam_wire_named(m, "rstctl:blk", "blk:reset")) != UAM_OK
+        || (st = uam_wire_named(m, "rstctl:sub", "sub:reset")) != UAM_OK)
+        return st;
+    return UAM_OK;
+}
+
+const uam_board test_board_rv32_domain = {
+    .name = "rv32-domain-test",
+    .description = "rv32-ref with -o cpus=2 and reset domains: blk (hart1, latch1) and sub "
+                   "inside it (latch2), pulsed through rstctl (tests only)",
+    .build = rv32_domain_test_build,
 };

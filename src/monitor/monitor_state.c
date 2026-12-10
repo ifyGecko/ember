@@ -222,6 +222,8 @@ static void cmd_snap(uam_monitor_call *c, void *ctx)
 
 /* ---- reset ------------------------------------------------------------------------- */
 
+static uam_brick *find_brick(uam_monitor_call *c, uam_machine *m, const char *path);
+
 static void cmd_reset(uam_monitor_call *c, void *ctx)
 {
     mon_state *st = S(ctx);
@@ -230,13 +232,28 @@ static void cmd_reset(uam_monitor_call *c, void *ctx)
     if (!uam_monitor_where(c, UAM_SEL_HART | UAM_MONITOR_SEL_OWN, &w))
         return;
     const char *kind = uam_monitor_arg(c, 1);
-    bool cpu_only = kind && !strcmp(kind, "cpu");
-    if (uam_monitor_argc(c) > 2 || (kind && !cpu_only && strcmp(kind, "system"))) {
-        uam_monitor_fail(c, "reset [system|cpu] [hart=NAME]");
+    if (uam_monitor_argc(c) > 2) {
+        uam_monitor_fail(c, "reset [system|cpu|[MACHINE/]DOMAIN] [hart=NAME]");
         return;
     }
+    uam_reset_kind k = UAM_RESET_SYSTEM;
+    uam_brick *domain = NULL;
+    if (kind && !strcmp(kind, "cpu")) {
+        k = UAM_RESET_CPU;
+    } else if (kind && strcmp(kind, "system")) {
+        /* A reset domain, by name (bricks lists them). */
+        if (!(domain = find_brick(c, m, kind)))
+            return;
+        if (!uam_brick_is_reset_domain(domain)) {
+            uam_monitor_fail(c, "reset: %s is a %s, not a reset domain (reset [system|cpu|"
+                             "[MACHINE/]DOMAIN])", kind, uam_brick_type_name(domain)
+                             ? uam_brick_type_name(domain) : uam_kind_name(uam_brick_kind(domain)));
+            return;
+        }
+        k = UAM_RESET_DOMAIN;
+    }
     /* As a reset the guest asks for: the reset hooks first, then the reset. */
-    uam_machine_perform_reset(m, cpu_only ? UAM_RESET_CPU : UAM_RESET_SYSTEM, NULL);
+    uam_machine_perform_reset(m, k, domain);
     uam_monitor_field(c, "hart", "%s", uam_brick_name(uam_hart_brick(w.hart)));
     uam_monitor_field(c, "pc", "0x%llx", (unsigned long long)uam_hart_pc(w.hart));
     mon_revive(st->mon, "reset");
@@ -273,6 +290,21 @@ static uam_brick *find_brick(uam_monitor_call *c, uam_machine *m, const char *pa
 static void put_brick(uam_monitor_call *c, uam_machine *m, uam_brick *b)
 {
     const uam_device *d = uam_brick_device(b);
+    if (uam_brick_is_reset_domain(b)) {
+        /* What it is under, and what is put under it itself. */
+        char members[512] = "";
+        size_t n = 0;
+        uam_brick *x;
+        for (unsigned i = 0; n < sizeof(members) && (x = uam_reset_domain_member(b, i)); i++)
+            n += (size_t)snprintf(members + n, sizeof(members) - n, "%s%s", i ? "," : "",
+                                  uam_brick_name(x));
+        const uam_brick *up = uam_reset_domain_of(b);
+        uam_monitor_print(c, "%s %s %s under=%s members=%s%s", uam_kind_name(uam_brick_kind(b)),
+                          uam_brick_type_name(b), uam_brick_name(b),
+                          up ? uam_brick_name(up) : "machine", n ? members : "none",
+                          b->type->describe ? " describe" : "");
+        return;
+    }
     if (!d) {
         uam_monitor_print(c, "%s %s %s%s", uam_kind_name(uam_brick_kind(b)),
                           uam_brick_type_name(b), uam_brick_name(b),
@@ -664,8 +696,9 @@ uam_status mon_add_state_commands(uam_monitor *mon)
         { "snap", "save NAME [FILE] | load NAME|FILE | list | write NAME FILE | read NAME FILE | "
           "drop NAME", "snapshots: keep the machine as it is, and go back to it", cmd_snap,
           UAM_MONITOR_CHANGES },
-        { "reset", "[system|cpu] [hart=NAME]", "reset the machine (or the harts only), as the "
-          "guest asking would; the reply gives a hart's pc", cmd_reset, UAM_MONITOR_CHANGES },
+        { "reset", "[system|cpu|[MACHINE/]DOMAIN] [hart=NAME]", "reset the machine (or the "
+          "harts only, or what a reset domain holds), as the guest asking would; the reply "
+          "gives a hart's pc", cmd_reset, UAM_MONITOR_CHANGES },
         { "bricks", "[[MACHINE/]BRICK|/NAME]", "the machine's bricks (or one): kind, type, name; "
           "a device's regions; then its instruments and their targets; then the world's "
           "backends", cmd_bricks, 0 },

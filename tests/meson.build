@@ -9,6 +9,8 @@
 #                 interpreter and JIT
 #   mixed         an RV32 and a big-endian MIPS32 hart in one machine (tests/mixed),
 #                 interpreter, JIT and split by a snapshot
+#   domains       reset domains (rv32-domain-test): a domain's members reset, the rest
+#                 not, interpreter, JIT and split by a snapshot
 #   example       the out-of-tree example board (examples/external-board)
 #   snapshot      runs split by --save-snapshot / --load-snapshot equal the uninterrupted run
 #   cov           block coverage maps: the same from every backend
@@ -687,6 +689,21 @@ if have_rv and have_mips
   test('rv32-mips-gdb', python,
     args: [files('gdb/mixed-gdb-check.py'), uam_test_run, fw_mixed['rv'], fw_mixed['mips']],
     suite: 'gdb', kwargs: std)
+endif
+
+# Reset domains (rv32-domain-test, tests/firmware/domaintest.c): a guest write resets what
+# a domain holds and nothing else, on each backend, split by a snapshot (kept out of the
+# identity gate's table, like the mixed rows), and the monitor's reset and bricks.
+if have_rv
+  domain = ['-b', 'rv32-domain-test', '-o', 'cpus=2']
+  runs += [['domains', 'rv32-domain', uam_test_run, domain, rv['domaintest'], both]]
+  test('rv32-domain-snapshot', sh,
+    args: [snapshot_check, uam_test_run, 'rv32-domain-test', rv['domaintest'], '1', '1000',
+           '2000', '3000', '4000', '5000', '6000', '--', '-o', 'cpus=2', '--quantum', '97'],
+    suite: 'domains', kwargs: std)
+  test('rv32-domain-monitor', python,
+    args: [files('monitor/monitor-domain-check.py'), uam_test_run, rv['domaintest']],
+    suite: 'monitor', kwargs: std)
 endif
 
 # ---------------------------------------------------------------------------------------

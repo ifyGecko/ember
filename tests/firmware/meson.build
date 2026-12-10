@@ -1,5 +1,5 @@
 # The bare-metal RV32IMAC images: the self-test, the network test, the fuzz targets, the
-# multiprocessor self-test and the scripted-console test.
+# multiprocessor self-test, the scripted-console test and the reset domain test.
 # Any riscv64 GCC works (rv64 toolchains build rv32 freestanding code fine).
 
 rv_prefixes = get_option('riscv_cross') != '' ? [get_option('riscv_cross')] : [
@@ -25,7 +25,7 @@ if have_rv
   foreach name, start : {
     'selftest': 'start.S', 'nettest': 'start.S', 'fuzztarget': 'start.S',
     'irqtarget': 'start.S', 'heaptarget': 'start.S', 'consoletest': 'start.S',
-    'smptest': 'smpstart.S', 'linktest': 'start.S',
+    'smptest': 'smpstart.S', 'linktest': 'start.S', 'domaintest': 'smpstart.S',
   }
     fw_rv += {name: custom_target('rv32-' + name,
       output: name + '.elf',
