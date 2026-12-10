@@ -151,8 +151,15 @@ static void sched_kick(void *ctx)
 static void machine_do_reset(void *ctx, uam_reset_kind kind)
 {
     uam_machine *m = ctx;
-    if (m->on_reset)
-        m->on_reset(m, kind, m->on_reset_ctx);
+    if (m->reset_hooks.live) {
+        uam_subs *l = &m->reset_hooks;
+        for (uint32_t i = 0, n = uam_subs_begin(l); i < n; i++) {
+            uam_sub e;
+            if (uam_subs_at(l, i, &e))
+                ((uam_machine_reset_hook)e.fn)(m, kind, e.ctx);
+        }
+        uam_subs_end(l);
+    }
     if (kind == UAM_RESET_SYSTEM) {
         uam_machine_reset(m, m->reset_pc);
     } else {
@@ -641,6 +648,7 @@ void uam_machine_destroy(uam_machine *m)
     for (uint32_t i = 0; i < m->nharts; i++)
         uam_exec_fini(m->harts[i]->exec);
     uam_run_fini(&m->run);
+    uam_subs_free(&m->reset_hooks);
     free(m->snap_devs);
     free(m->ap_cov);
     m->ap_cov = NULL;
@@ -949,10 +957,19 @@ const char *uam_machine_board_name(const uam_machine *m)          { return m->bo
 void uam_machine_set_reset_pc(uam_machine *m, uint64_t pc)        { m->reset_pc = pc; }
 uint64_t uam_machine_reset_pc(const uam_machine *m)               { return m->reset_pc; }
 
-void uam_machine_set_reset_hook(uam_machine *m, uam_machine_reset_hook fn, void *ctx)
+int uam_machine_add_reset_hook(uam_machine *m, uam_machine_reset_hook fn, void *ctx)
 {
-    m->on_reset = fn;
-    m->on_reset_ctx = ctx;
+    return fn ? uam_subs_add(&m->reset_hooks, (uam_sub_fn)fn, NULL, ctx) : -1;
+}
+
+void uam_machine_remove_reset_hook(uam_machine *m, int id)
+{
+    uam_subs_remove(&m->reset_hooks, id);
+}
+
+void uam_machine_perform_reset(uam_machine *m, uam_reset_kind kind)
+{
+    machine_do_reset(m, kind);
 }
 
 void uam_machine_set_board_data(uam_machine *m, void *data, uam_board_fini_fn fini)
@@ -971,12 +988,6 @@ void uam_machine_set_monitor_offers(uam_machine *m, void *offers, uam_board_fini
     m->monitor_offers_fini = fini;
 }
 
-uam_machine_reset_hook uam_machine_get_reset_hook(const uam_machine *m, void **ctx)
-{
-    if (ctx)
-        *ctx = m->on_reset_ctx;
-    return m->on_reset;
-}
 
 /* ---- running: the machine's run state ------------------------------------------------ */
 

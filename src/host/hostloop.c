@@ -32,8 +32,7 @@ struct uam_host {
         void          *ctx;
     }            fds[MAX_SOURCES];  /* uam_host_add_fd: polled, never wakes the hart */
     unsigned     n_fds;
-    void       (*tick)(void *ctx);  /* uam_host_set_tick */
-    void        *tick_ctx;
+    uam_subs     ticks;             /* uam_host_add_tick */
     uam_pacing   pacing;
     uint64_t     ticks_per_sec;
     uint64_t     max_ahead;    /* ticks */
@@ -89,6 +88,7 @@ void uam_host_destroy(uam_host *h)
     host_detach(h);
     for (unsigned i = 0; i < h->n_links; i++)
         uam_link_node_set_waiter(h->links[i], NULL, NULL);
+    uam_subs_free(&h->ticks);
     free(h);
 }
 
@@ -131,10 +131,14 @@ void uam_host_remove_fd(uam_host *h, int fd)
         }
 }
 
-void uam_host_set_tick(uam_host *h, void (*fn)(void *ctx), void *ctx)
+int uam_host_add_tick(uam_host *h, uam_host_tick_fn fn, void *ctx)
 {
-    h->tick = fn;
-    h->tick_ctx = ctx;
+    return fn ? uam_subs_add(&h->ticks, (uam_sub_fn)fn, NULL, ctx) : -1;
+}
+
+void uam_host_remove_tick(uam_host *h, int id)
+{
+    uam_subs_remove(&h->ticks, id);
 }
 
 void uam_host_resync(uam_host *h)
@@ -249,8 +253,14 @@ void uam_host_poll(uam_host *h, int timeout_ms)
         uam_netdev_poll(h->nds[i]);
     for (unsigned i = 0; i < h->n_links; i++)
         uam_link_node_poll(h->links[i]);
-    if (h->tick)
-        h->tick(h->tick_ctx);
+    if (h->ticks.live) {
+        for (uint32_t i = 0, nt = uam_subs_begin(&h->ticks); i < nt; i++) {
+            uam_sub e;
+            if (uam_subs_at(&h->ticks, i, &e))
+                ((uam_host_tick_fn)e.fn)(e.ctx);
+        }
+        uam_subs_end(&h->ticks);
+    }
 }
 
 /* ---- real-time pacing ------------------------------------------------------ */

@@ -306,8 +306,9 @@ order they are reached). The wire bricks hold no state.
 
 ## The reset hook
 A device that resets the chip raises a line wired to the machine's `reset:system`. Between two
-instructions the machine then calls the board's reset hook, if it set one
-(`uam_machine_set_reset_hook`), resets every device (their `reset` op), restarts the hart
+instructions the machine then calls the reset hooks, the board's among them if it added one
+(`uam_machine_add_reset_hook`, which returns an id; any number, called in the order added),
+resets every device (their `reset` op), restarts the hart
 at the reset pc (`uam_machine_reset_pc`) and places the images added with
 `uam_machine_add_image`. **RAM is preserved**, as on hardware.
 

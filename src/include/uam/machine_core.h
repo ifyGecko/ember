@@ -251,8 +251,7 @@ struct uam_machine {
     uam_run     run;          /* what runs the harts (exec.h): requests, bounds, slices */
     uint64_t    reset_pc;  /* where a reset starts: the board vector, then the last entry
                             * passed to uam_machine_reset() (e.g. the image entry) */
-    uam_machine_reset_hook on_reset;
-    void                  *on_reset_ctx;
+    uam_subs    reset_hooks;  /* uam_machine_add_reset_hook */
     void       *board_data;              /* board-private state, if any */
     uam_board_fini_fn board_fini;        /* frees board_data; runs before devices */
     /* Snapshots (snapshot.h). */

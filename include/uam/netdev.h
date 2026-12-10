@@ -2,7 +2,8 @@
  * uam/netdev.h - Network device interface: Ethernet frames between a guest
  * NIC/switch model (the frontend) and the host (the backend: a tap interface,
  * a UDP socket pair standing in for a cable or the radio "air", an
- * in-process pair; see uam/host.h). Capture (pcap) attaches as a tap.
+ * in-process pair; see uam/host.h). Capture (pcap) attaches as a tap
+ * (uam_netdev_add_tap).
  *
  * Devices depend only on this header:
  *
@@ -62,11 +63,18 @@ struct uam_netdev {
     unsigned         q_head, q_len;
     uint64_t         rx_dropped, tx_dropped;
     bool             in_send;    /* inside uam_netdev_send: defer deliveries */
-    /* optional observer of every frame in both directions (e.g. pcap capture) */
-    void           (*tap)(void *ctx, const uint8_t *frame, size_t len, bool to_host);
-    void           (*tap_release)(void *ctx);   /* called on destroy / replacement */
-    void            *tap_ctx;
+    /* uam_netdev_add_tap: the observers of every frame in both directions (pcap
+     * capture) */
+    uam_subs         taps;
 };
+
+/* An observer of every frame (uam_netdev_add_tap): `frame` with each one, before the
+ * backend sends it (to_host) or the frontend gets it; `release` (optional) once the
+ * observer is removed or the netdev destroyed. */
+typedef struct uam_netdev_tap {
+    void (*frame)(void *ctx, const uint8_t *frame, size_t len, bool to_host);
+    void (*release)(void *ctx);
+} uam_netdev_tap;
 
 void uam_netdev_init(uam_netdev *nd, const uam_netdev_ops *ops);
 
@@ -86,9 +94,12 @@ void uam_netdev_set_link(uam_netdev *nd, bool up);
 /* ---- owner side ---- */
 int  uam_netdev_fd(uam_netdev *nd);
 void uam_netdev_poll(uam_netdev *nd);
-void uam_netdev_set_tap(uam_netdev *nd,
-                        void (*fn)(void *ctx, const uint8_t *frame, size_t len, bool to_host),
-                        void (*release)(void *ctx), void *ctx);
+/* Observers of every frame, any number: a subscriber list (common.h), called in the order
+ * added. add returns an id (>= 0; -1 when out of memory or tap is NULL); `tap` must outlive
+ * the subscription. remove takes that id off, inside a call round too (the one removed is
+ * not called again), and calls its release; uam_netdev_destroy releases every one left. */
+int  uam_netdev_add_tap(uam_netdev *nd, const uam_netdev_tap *tap, void *ctx);
+void uam_netdev_remove_tap(uam_netdev *nd, int id);
 void uam_netdev_destroy(uam_netdev *nd);
 
 #endif /* UAM_NETDEV_H */

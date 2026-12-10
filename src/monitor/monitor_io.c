@@ -33,6 +33,7 @@ typedef struct mon_chardev {
     struct mon_io *io;
     uint8_t     *keep;     /* the last KEEP bytes of output, a ring */
     uint64_t     total;    /* bytes of output so far */
+    int          tap;      /* its tap's id on the chardev */
 } mon_chardev;
 
 /* Where a client has read a chardev's output to, for "expect": what it has not seen
@@ -630,7 +631,7 @@ uam_status uam_monitor_add_chardev(uam_monitor *mon, const char *name, uam_chard
         mc->name = NULL;
         return UAM_ERR_NOMEM;
     }
-    if (!uam_chardev_add_tap(cd, on_output, mc)) {
+    if ((mc->tap = uam_chardev_add_tap(cd, on_output, mc)) < 0) {
         free(mc->name);
         free(mc->keep);
         mc->name = NULL;
@@ -693,7 +694,7 @@ void mon_io_free(uam_monitor *mon)
     if (!io)
         return;
     for (unsigned i = 0; i < io->n_cd; i++) {
-        uam_chardev_remove_tap(io->cd[i].cd, on_output, &io->cd[i]);
+        uam_chardev_remove_tap(io->cd[i].cd, io->cd[i].tap);
         free(io->cd[i].name);
         free(io->cd[i].keep);
     }

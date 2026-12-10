@@ -8,6 +8,11 @@
  * from inside a callback is safe; the exception and interrupt observers' verdicts combine
  * (a stop from any stops the run). The fuzz harness, started and stopped on a machine
  * that already has an exception observer, leaves that observer installed and called.
+ * The places that were one owner's are lists alike: the guard observers, a chardev's taps,
+ * a netdev's taps, the host's ticks and the machine's reset hooks each take two
+ * subscribers, called in the order added, and one removed by the other inside a call
+ * round is not called in it. Each machine-wide exception and interrupt hook, cpu observer
+ * and pass has a form on one hart.
  * Two host threads, each with its own origin provider, each read their own.
  */
 #include <pthread.h>
@@ -18,6 +23,8 @@
 #include "test_machine.h"
 #include "uam/device.h"
 #include "uam/fuzz.h"
+#include "uam/guard.h"
+#include "uam/host.h"
 #include "uam/isa/mips32.h"
 #include "uam/isa/riscv.h"
 
@@ -496,6 +503,156 @@ static void test_fuzz_beside_board(void)
     tm_free(m);
 }
 
+/* ---- the shared places: two subscribers, one removing the other in a round ------------ */
+
+/* A subscriber of any of the places: logs its name; once armed, removes `victim`. */
+typedef struct psub {
+    char  name;
+    int   id;
+    int   victim;          /* an id it removes when called (-1: none) */
+    void (*remove)(void *owner, int id);
+    void *owner;
+} psub;
+
+static void psub_called(psub *p)
+{
+    log_put(p->name);
+    if (p->victim >= 0) {
+        p->remove(p->owner, p->victim);
+        p->victim = -1;
+    }
+}
+
+/* Three rounds of a place with subscribers a and b added in that order: both called, in
+ * order; a removes b inside the next round, which then calls a alone; then a alone. */
+static void three_rounds(const char *place, psub *a, psub *b, void (*round)(void *owner))
+{
+    log_clear();
+    round(a->owner);
+    a->victim = b->id;
+    round(a->owner);
+    round(a->owner);
+    CHECK(!strcmp(log_buf, "ABAA"),
+          "%s: both in the order added, then the one removed inside a round is not called "
+          "(log %s)", place, log_buf);
+    a->remove(a->owner, a->id);
+    log_clear();
+    round(a->owner);
+    CHECK(!log_buf[0], "%s: none left (log %s)", place, log_buf);
+}
+
+static void on_guard_hit(void *ctx, uam_machine *m, const uam_guard_hit *h)
+{
+    (void)m; (void)h;
+    psub_called(ctx);
+}
+static void guard_remove(void *owner, int id) { uam_machine_remove_guard_observer(owner, id); }
+static void guard_round(void *owner)
+{
+    const uam_guard_hit hit = { .kind = UAM_GUARD_ACCESS, .action = UAM_GUARD_LOG, .name = "g" };
+    uam_machine_guard_report(owner, &hit, false);
+}
+
+static void on_tap(void *ctx, const uint8_t *buf, size_t len)
+{
+    (void)buf; (void)len;
+    psub_called(ctx);
+}
+static void tap_remove(void *owner, int id) { uam_chardev_remove_tap(owner, id); }
+static void tap_round(void *owner) { uam_chardev_write(owner, "x", 1); }
+
+static unsigned releases;
+static void on_frame(void *ctx, const uint8_t *frame, size_t len, bool to_host)
+{
+    (void)frame; (void)len; (void)to_host;
+    psub_called(ctx);
+}
+static void on_release(void *ctx) { (void)ctx; releases++; }
+static const uam_netdev_tap frame_tap = { .frame = on_frame, .release = on_release };
+static void ntap_remove(void *owner, int id) { uam_netdev_remove_tap(owner, id); }
+static void ntap_round(void *owner)
+{
+    static const uint8_t f[UAM_NETDEV_MIN_FRAME];
+    uam_netdev_send(owner, f, sizeof(f));
+}
+
+static void on_tick(void *ctx) { psub_called(ctx); }
+static void tick_remove(void *owner, int id) { uam_host_remove_tick(owner, id); }
+static void tick_round(void *owner) { uam_host_poll(owner, 0); }
+
+static void on_reset_hook(uam_machine *m, uam_reset_kind kind, void *ctx)
+{
+    (void)m; (void)kind;
+    psub_called(ctx);
+}
+static void reset_remove(void *owner, int id) { uam_machine_remove_reset_hook(owner, id); }
+static void reset_round(void *owner) { uam_machine_perform_reset(owner, UAM_RESET_CPU); }
+
+static void test_shared_places(void)
+{
+    uam_machine *m = tm_new(&uam_isa_rv32);
+    CHECK(m && uam_bus_map_ram(uam_machine_bus(m), "ram", 0x80000000u, 1 << 16) == UAM_OK,
+          "a machine");
+    tm_seal_at(m, 0x80000000u);
+
+    /* The guard observers. */
+    uam_machine_set_guard_log(m, NULL);
+    psub a = { 'A', -1, -1, guard_remove, m }, b = { 'B', -1, -1, guard_remove, m };
+    a.id = uam_machine_add_guard_observer(m, on_guard_hit, &a);
+    b.id = uam_machine_add_guard_observer(m, on_guard_hit, &b);
+    CHECK(a.id >= 0 && b.id >= 0 && a.id != b.id, "two guard observers");
+    three_rounds("guard observers", &a, &b, guard_round);
+
+    /* A chardev's taps. */
+    static const uam_chardev_ops cd_ops = { .type = "test" };
+    uam_chardev cd;
+    uam_chardev_init(&cd, &cd_ops);
+    a = (psub){ 'A', -1, -1, tap_remove, &cd };
+    b = (psub){ 'B', -1, -1, tap_remove, &cd };
+    a.id = uam_chardev_add_tap(&cd, on_tap, &a);
+    b.id = uam_chardev_add_tap(&cd, on_tap, &b);
+    CHECK(a.id >= 0 && b.id >= 0 && a.id != b.id, "two chardev taps");
+    three_rounds("chardev taps", &a, &b, tap_round);
+    uam_chardev_destroy(&cd);
+
+    /* A netdev's taps: each released once, when removed or when the netdev goes. */
+    static const uam_netdev_ops nd_ops = { .type = "test" };
+    uam_netdev nd;
+    uam_netdev_init(&nd, &nd_ops);
+    a = (psub){ 'A', -1, -1, ntap_remove, &nd };
+    b = (psub){ 'B', -1, -1, ntap_remove, &nd };
+    a.id = uam_netdev_add_tap(&nd, &frame_tap, &a);
+    b.id = uam_netdev_add_tap(&nd, &frame_tap, &b);
+    CHECK(a.id >= 0 && b.id >= 0 && a.id != b.id, "two netdev taps");
+    releases = 0;
+    three_rounds("netdev taps", &a, &b, ntap_round);
+    CHECK(releases == 2, "each tap released once as it is removed (%u)", releases);
+    int c = uam_netdev_add_tap(&nd, &frame_tap, &a);
+    CHECK(c >= 0, "a third tap");
+    uam_netdev_destroy(&nd);
+    CHECK(releases == 3, "the one left is released with the netdev (%u)", releases);
+
+    /* The host's ticks. */
+    uam_host *h = uam_host_create();
+    CHECK(h, "a host loop");
+    a = (psub){ 'A', -1, -1, tick_remove, h };
+    b = (psub){ 'B', -1, -1, tick_remove, h };
+    a.id = uam_host_add_tick(h, on_tick, &a);
+    b.id = uam_host_add_tick(h, on_tick, &b);
+    CHECK(a.id >= 0 && b.id >= 0 && a.id != b.id, "two ticks");
+    three_rounds("host ticks", &a, &b, tick_round);
+    uam_host_destroy(h);
+
+    /* The machine's reset hooks. */
+    a = (psub){ 'A', -1, -1, reset_remove, m };
+    b = (psub){ 'B', -1, -1, reset_remove, m };
+    a.id = uam_machine_add_reset_hook(m, on_reset_hook, &a);
+    b.id = uam_machine_add_reset_hook(m, on_reset_hook, &b);
+    CHECK(a.id >= 0 && b.id >= 0 && a.id != b.id, "two reset hooks");
+    three_rounds("reset hooks", &a, &b, reset_round);
+    tm_free(m);
+}
+
 /* ---- the origin provider per host thread ------------------------------------------- */
 
 static pthread_barrier_t bar;
@@ -552,6 +709,7 @@ int main(void)
     test_irq_verdicts();
     test_machine_ids();
     test_fuzz_beside_board();
+    test_shared_places();
     test_origin_threads();
     printf("%d checks, %d failed\n", n_checks, n_failed);
     return n_failed != 0;

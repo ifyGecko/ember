@@ -163,7 +163,7 @@ static void test_guards(void)
     build(&t);
     char err[256];
     hits hs = { { 0 }, { 0 } };
-    uam_machine_set_guard_observer(t.m, on_hit, &hs);
+    CHECK(uam_machine_add_guard_observer(t.m, on_hit, &hs) >= 0, "an observer of the hits");
     uam_machine_set_guard_log(t.m, NULL);
 
     /* A watch (LOG) on b's DATA, virtual: translated through hart1, b's hart. */

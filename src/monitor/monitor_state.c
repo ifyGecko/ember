@@ -230,19 +230,8 @@ static void cmd_reset(uam_monitor_call *c, void *ctx)
         uam_monitor_fail(c, "reset [system|cpu]");
         return;
     }
-    /* As a reset the guest asks for: the board's hook first, then the reset. */
-    void *hook_ctx;
-    uam_machine_reset_hook hook = uam_machine_get_reset_hook(m, &hook_ctx);
-    if (hook)
-        hook(m, cpu_only ? UAM_RESET_CPU : UAM_RESET_SYSTEM, hook_ctx);
-    if (!cpu_only) {
-        uam_machine_reset(m, uam_machine_reset_pc(m));
-    } else {
-        for (unsigned i = 0; i < uam_machine_ncpus(m); i++) {
-            uam_cpu *cpu = uam_machine_cpu(m, i);
-            cpu->isa->reset(cpu, uam_hart_reset_pc(uam_machine_hart(m, i)));
-        }
-    }
+    /* As a reset the guest asks for: the reset hooks first, then the reset. */
+    uam_machine_perform_reset(m, cpu_only ? UAM_RESET_CPU : UAM_RESET_SYSTEM);
     uam_monitor_field(c, "pc", "0x%llx", (unsigned long long)uam_monitor_cpu(c)->pc);
     mon_revive(st->mon, "reset");
 }

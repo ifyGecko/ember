@@ -115,8 +115,7 @@ struct uam_fuzz {
     uam_exception  exc;
     uint64_t       guard_hits0;    /* uam_machine_guard_hits when the iteration began */
 
-    uam_machine_reset_hook prev_reset;
-    void          *prev_reset_ctx;
+    int            reset_hook_id;   /* its reset hook's (-1: none) */
     int            exc_hook_id;    /* the observers it added (uam_machine_add_*), or -1 */
     int            irq_hook_id;
 
@@ -338,8 +337,7 @@ static uam_hook_action irq_hook(void *ctx, uam_cpu *cpu, const uam_interrupt *ir
 static void reset_hook(uam_machine *m, uam_reset_kind kind, void *ctx)
 {
     uam_fuzz *f = ctx;
-    if (f->prev_reset)
-        f->prev_reset(m, kind, f->prev_reset_ctx);
+    (void)kind;
     if (f->ph == PH_ITER) {
         f->reset = true;
         uam_machine_stop(m, 0);
@@ -397,7 +395,7 @@ uam_fuzz *uam_fuzz_create(uam_machine *m, const uam_fuzz_config *cfg, char *err,
         return NULL;
     }
     f->m = m;
-    f->exc_hook_id = f->irq_hook_id = -1;
+    f->exc_hook_id = f->irq_hook_id = f->reset_hook_id = -1;
     f->cfg = *cfg;
     f->cfg.map_size = map_size;
     if (!f->cfg.iter_insns)
@@ -480,8 +478,11 @@ uam_fuzz *uam_fuzz_create(uam_machine *m, const uam_fuzz_config *cfg, char *err,
         set_err(err, errlen, "out of memory");
         return NULL;
     }
-    f->prev_reset = uam_machine_get_reset_hook(m, &f->prev_reset_ctx);
-    uam_machine_set_reset_hook(m, reset_hook, f);
+    if ((f->reset_hook_id = uam_machine_add_reset_hook(m, reset_hook, f)) < 0) {
+        uam_fuzz_destroy(f);
+        set_err(err, errlen, "out of memory");
+        return NULL;
+    }
     return f;
 }
 
@@ -498,8 +499,7 @@ void uam_fuzz_destroy(uam_fuzz *f)
         uam_machine_remove_pc_hook(m, f->crash_pcs[i], crash_hook, f);
     uam_machine_remove_exc_hook(m, f->exc_hook_id);   /* only its own: a board's stay */
     uam_machine_remove_irq_hook(m, f->irq_hook_id);
-    if (uam_machine_get_reset_hook(m, NULL) == reset_hook)
-        uam_machine_set_reset_hook(m, f->prev_reset, f->prev_reset_ctx);
+    uam_machine_remove_reset_hook(m, f->reset_hook_id);   /* only its own: a board's stay */
     if (f->has_cov)
         uam_machine_set_coverage(m, NULL, 0, NULL, NULL, 0);
     if (f->cmp_modes)

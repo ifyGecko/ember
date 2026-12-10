@@ -26,12 +26,23 @@ static void deliver(uam_netdev *nd)
     }
 }
 
+/* Hand a frame to every tap, in the order added. */
+static void tell_taps(uam_netdev *nd, const void *frame, size_t len, bool to_host)
+{
+    for (uint32_t i = 0, n = uam_subs_begin(&nd->taps); i < n; i++) {
+        uam_sub e;
+        if (uam_subs_at(&nd->taps, i, &e))
+            ((const uam_netdev_tap *)e.obj)->frame(e.ctx, frame, len, to_host);
+    }
+    uam_subs_end(&nd->taps);
+}
+
 bool uam_netdev_send(uam_netdev *nd, const void *frame, size_t len)
 {
     if (!nd || len > UAM_NETDEV_MTU)
         return false;
-    if (nd->tap)
-        nd->tap(nd->tap_ctx, frame, len, true);
+    if (nd->taps.live)
+        tell_taps(nd, frame, len, true);
     nd->in_send = true;
     bool ok = nd->link_up && nd->ops->send && nd->ops->send(nd, frame, len);
     nd->in_send = false;
@@ -68,8 +79,8 @@ void uam_netdev_input(uam_netdev *nd, const void *frame, size_t len)
         nd->rx_dropped++;
         return;
     }
-    if (nd->tap)
-        nd->tap(nd->tap_ctx, frame, len, false);
+    if (nd->taps.live)
+        tell_taps(nd, frame, len, false);
     if (nd->receive && !nd->q_len && !nd->in_send
         && (!nd->can_receive || nd->can_receive(nd->fe_ctx))) {
         nd->receive(nd->fe_ctx, frame, len);
@@ -115,15 +126,23 @@ void uam_netdev_poll(uam_netdev *nd)
     deliver(nd);
 }
 
-void uam_netdev_set_tap(uam_netdev *nd,
-                        void (*fn)(void *ctx, const uint8_t *frame, size_t len, bool to_host),
-                        void (*release)(void *ctx), void *ctx)
+int uam_netdev_add_tap(uam_netdev *nd, const uam_netdev_tap *tap, void *ctx)
 {
-    if (nd->tap_release)
-        nd->tap_release(nd->tap_ctx);
-    nd->tap = fn;
-    nd->tap_release = release;
-    nd->tap_ctx = ctx;
+    return nd && tap && tap->frame ? uam_subs_add(&nd->taps, NULL, tap, ctx) : -1;
+}
+
+void uam_netdev_remove_tap(uam_netdev *nd, int id)
+{
+    for (uint32_t i = 0; nd && id >= 0 && i < nd->taps.n; i++) {
+        const uam_sub e = nd->taps.v[i];
+        if (e.id != id)
+            continue;
+        uam_subs_remove(&nd->taps, id);
+        const uam_netdev_tap *t = e.obj;
+        if (t->release)
+            t->release(e.ctx);
+        return;
+    }
 }
 
 void uam_netdev_destroy(uam_netdev *nd)
@@ -135,10 +154,12 @@ void uam_netdev_destroy(uam_netdev *nd)
         nd->q_head = (nd->q_head + 1) % UAM_NETDEV_QUEUE;
         nd->q_len--;
     }
-    if (nd->tap_release)
-        nd->tap_release(nd->tap_ctx);
-    nd->tap = NULL;
-    nd->tap_release = NULL;
+    for (uint32_t i = 0; i < nd->taps.n; i++) {
+        const uam_netdev_tap *t = nd->taps.v[i].obj;
+        if (nd->taps.v[i].id >= 0 && t->release)
+            t->release(nd->taps.v[i].ctx);
+    }
+    uam_subs_free(&nd->taps);
     if (nd->ops->destroy)
         nd->ops->destroy(nd);
 }

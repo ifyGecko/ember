@@ -436,7 +436,7 @@ void rtrace_attach(rtrace *t, uam_machine *m, uam_chardev *console, FILE *out)
         t->obs_id = uam_machine_add_cpu_observer(m, &t->obs);
     }
     if ((t->flags & RT_CONSOLE) && console)
-        uam_chardev_set_tap(console, on_console, t);
+        t->console_tap = uam_chardev_add_tap(console, on_console, t);
 }
 
 static int sr_cmp(const void *a, const void *b)
@@ -625,6 +625,6 @@ void rtrace_detach(rtrace *t)
         uam_machine_remove_line_observer(t->m, t->line_obs_id);
     t->line_obs_id = -1;
     if ((t->flags & RT_CONSOLE) && t->console)
-        uam_chardev_set_tap(t->console, NULL, NULL);
+        uam_chardev_remove_tap(t->console, t->console_tap);
     t->m = NULL;
 }

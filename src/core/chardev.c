@@ -17,11 +17,14 @@ size_t uam_chardev_write(uam_chardev *cd, const void *buf, size_t len)
 {
     if (!cd)
         return len; /* no backend: output is discarded */
-    if (cd->tap)
-        cd->tap(cd->tap_ctx, buf, len);
-    for (unsigned i = 0; i < UAM_CHARDEV_TAPS; i++)
-        if (cd->taps[i].fn)
-            cd->taps[i].fn(cd->taps[i].ctx, buf, len);
+    if (cd->taps.live) {
+        for (uint32_t i = 0, n = uam_subs_begin(&cd->taps); i < n; i++) {
+            uam_sub e;
+            if (uam_subs_at(&cd->taps, i, &e))
+                ((uam_chardev_tap_fn)e.fn)(e.ctx, buf, len);
+        }
+        uam_subs_end(&cd->taps);
+    }
     return cd->ops->write ? cd->ops->write(cd, buf, len) : len;
 }
 
@@ -118,35 +121,20 @@ void uam_chardev_poll(uam_chardev *cd)
 
 void uam_chardev_destroy(uam_chardev *cd)
 {
-    if (cd && cd->ops->destroy)
+    if (!cd)
+        return;
+    uam_subs_free(&cd->taps);
+    if (cd->ops->destroy)
         cd->ops->destroy(cd);
 }
 
-void uam_chardev_set_tap(uam_chardev *cd, void (*fn)(void *ctx, const uint8_t *buf, size_t len),
-                         void *ctx)
+int uam_chardev_add_tap(uam_chardev *cd, uam_chardev_tap_fn fn, void *ctx)
 {
-    cd->tap = fn;
-    cd->tap_ctx = fn ? ctx : NULL;
+    return cd && fn ? uam_subs_add(&cd->taps, (uam_sub_fn)fn, NULL, ctx) : -1;
 }
 
-bool uam_chardev_add_tap(uam_chardev *cd, void (*fn)(void *ctx, const uint8_t *buf, size_t len),
-                         void *ctx)
+void uam_chardev_remove_tap(uam_chardev *cd, int id)
 {
-    for (unsigned i = 0; fn && i < UAM_CHARDEV_TAPS; i++)
-        if (!cd->taps[i].fn) {
-            cd->taps[i].fn = fn;
-            cd->taps[i].ctx = ctx;
-            return true;
-        }
-    return false;
-}
-
-void uam_chardev_remove_tap(uam_chardev *cd,
-                            void (*fn)(void *ctx, const uint8_t *buf, size_t len), void *ctx)
-{
-    for (unsigned i = 0; i < UAM_CHARDEV_TAPS; i++)
-        if (cd->taps[i].fn == fn && cd->taps[i].ctx == ctx) {
-            cd->taps[i].fn = NULL;
-            cd->taps[i].ctx = NULL;
-        }
+    if (cd)
+        uam_subs_remove(&cd->taps, id);
 }

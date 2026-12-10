@@ -732,7 +732,11 @@ uam_status uam_netdev_capture(uam_netdev *nd, const char *path)
     put_u32le(f, 0);                           /* sigfigs */
     put_u32le(f, UAM_NETDEV_MTU);              /* snaplen */
     put_u32le(f, 1);                           /* LINKTYPE_ETHERNET */
-    uam_netdev_set_tap(nd, pcap_frame, pcap_close, f);
+    static const uam_netdev_tap pcap = { .frame = pcap_frame, .release = pcap_close };
+    if (uam_netdev_add_tap(nd, &pcap, f) < 0) {
+        fclose(f);
+        return UAM_ERR_NOMEM;
+    }
     return UAM_OK;
 }
 

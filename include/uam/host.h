@@ -195,8 +195,13 @@ typedef void (*uam_host_fd_fn)(void *ctx, int fd);
 uam_status uam_host_add_fd(uam_host *h, int fd, uam_host_fd_fn fn, void *ctx);
 void       uam_host_remove_fd(uam_host *h, int fd);
 /* Called at the end of every host poll (every few thousand blocks while the machine
- * runs, and each wait): an owner's periodic work, such as timeouts. One per host. */
-void       uam_host_set_tick(uam_host *h, void (*fn)(void *ctx), void *ctx);
+ * runs, and each wait): an owner's periodic work, such as timeouts. Any number: a
+ * subscriber list (common.h), called in the order added; add returns an id (>= 0; -1 when
+ * out of memory or fn is NULL), remove takes that id off (inside a call round too: the one
+ * removed is not called again). */
+typedef void (*uam_host_tick_fn)(void *ctx);
+int        uam_host_add_tick(uam_host *h, uam_host_tick_fn fn, void *ctx);
+void       uam_host_remove_tick(uam_host *h, int id);
 /* Real-time pacing: start again from the host clock now (after the machine was held
  * still, so the pause is not made up for). */
 void       uam_host_resync(uam_host *h);

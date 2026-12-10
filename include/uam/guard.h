@@ -157,9 +157,12 @@ const uam_guard_hit *uam_machine_guard_last_hit(const uam_machine *m);
 uint64_t             uam_machine_guard_hits(const uam_machine *m);
 
 /* Called on every hit, after it is recorded, from inside the access: it must not
- * add or remove guards or watches. One observer per machine (NULL removes it). */
+ * add or remove guards or watches. Any number of observers (a subscriber list, common.h):
+ * called in the order added; add returns an id (>= 0; -1 when out of memory), remove
+ * takes that id off (inside a call round too: the one removed is not called again). */
 typedef void (*uam_guard_observer_fn)(void *ctx, uam_machine *m, const uam_guard_hit *hit);
-void uam_machine_set_guard_observer(uam_machine *m, uam_guard_observer_fn fn, void *ctx);
+int  uam_machine_add_guard_observer(uam_machine *m, uam_guard_observer_fn fn, void *ctx);
+void uam_machine_remove_guard_observer(uam_machine *m, int id);
 
 /* Where LOG hits are printed, one line each (default stderr; NULL: nowhere). */
 void uam_machine_set_guard_log(uam_machine *m, FILE *out);

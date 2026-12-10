@@ -44,7 +44,7 @@ struct mon_instr {
     int          next_bp;
     mon_guard    g[MAX_GUARDS];
     int          next_g;
-    bool         observing;
+    int          observer;    /* its guard observer's id; < 0: none yet */
     uam_rules   *rules;
     bool        *deleted;            /* per rule of the set (it grows with it): "rule del" */
     size_t       n_deleted;
@@ -215,10 +215,8 @@ static void cmd_guard_common(uam_monitor_call *c, mon_instr *in, bool watch)
             uam_monitor_fail(c, "%s: at most %u guards and watches", word, MAX_GUARDS);
             return;
         }
-        if (!in->observing) {
-            uam_machine_set_guard_observer(in->m, observer, in);
-            in->observing = true;
-        }
+        if (in->observer < 0)
+            in->observer = uam_machine_add_guard_observer(in->m, observer, in);
         char err[200] = "";
         int gid = uam_machine_add_guard_text(in->m, text, watch ? UAM_GUARD_LOG : UAM_GUARD_STOP,
                                              err, sizeof(err));
@@ -461,6 +459,7 @@ uam_status mon_add_instr_commands(uam_monitor *mon)
         return UAM_ERR_NOMEM;
     in->mon = mon;
     in->m = uam_monitor_machine(mon);
+    in->observer = -1;
     *mon_instr_slot(mon) = in;
     static const struct {
         const char *name, *usage, *help;
@@ -501,8 +500,8 @@ void mon_instr_free(uam_monitor *mon)
     for (unsigned i = 0; i < MAX_GUARDS; i++)
         if (in->g[i].used && in->g[i].gid > 0)
             uam_machine_remove_guard(in->m, in->g[i].gid);
-    if (in->observing)
-        uam_machine_set_guard_observer(in->m, NULL, NULL);
+    if (in->observer >= 0)
+        uam_machine_remove_guard_observer(in->m, in->observer);
     if (in->rules) {
         uam_rules_detach(in->rules);
         uam_rules_free(in->rules);

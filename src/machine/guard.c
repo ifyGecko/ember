@@ -40,8 +40,7 @@ struct uam_guard_set {
     uint64_t              hits;
     bool                  has_last;
     uam_guard_hit         last;
-    uam_guard_observer_fn observer;
-    void                 *observer_ctx;
+    uam_subs              observers;   /* uam_machine_add_guard_observer */
     FILE                 *log;
 };
 
@@ -223,8 +222,15 @@ static void recorded(struct uam_guard_set *s, bool in_access)
         else
             fprintf(s->log, "%s\n", line);
     }
-    if (s->observer)
-        s->observer(s->observer_ctx, m, &s->last);
+    if (s->observers.live) {
+        uam_subs *l = &s->observers;
+        for (uint32_t i = 0, n = uam_subs_begin(l); i < n; i++) {
+            uam_sub e;
+            if (uam_subs_at(l, i, &e))
+                ((uam_guard_observer_fn)e.fn)(e.ctx, m, &s->last);
+        }
+        uam_subs_end(l);
+    }
 }
 
 void uam_machine_guard_report(uam_machine *m, const uam_guard_hit *hit, bool in_access)
@@ -400,6 +406,7 @@ void uam_machine_guards_fini(uam_machine *m)
         free(s->g[i]);
     }
     free(s->g);
+    uam_subs_free(&s->observers);
     free(s);
     m->guards = NULL;
 }
@@ -414,13 +421,16 @@ uint64_t uam_machine_guard_hits(const uam_machine *m)
     return m->guards ? m->guards->hits : 0;
 }
 
-void uam_machine_set_guard_observer(uam_machine *m, uam_guard_observer_fn fn, void *ctx)
+int uam_machine_add_guard_observer(uam_machine *m, uam_guard_observer_fn fn, void *ctx)
 {
-    struct uam_guard_set *s = guard_set(m);
-    if (s) {
-        s->observer = fn;
-        s->observer_ctx = fn ? ctx : NULL;
-    }
+    struct uam_guard_set *s = fn ? guard_set(m) : NULL;
+    return s ? uam_subs_add(&s->observers, (uam_sub_fn)fn, NULL, ctx) : -1;
+}
+
+void uam_machine_remove_guard_observer(uam_machine *m, int id)
+{
+    if (m->guards)
+        uam_subs_remove(&m->guards->observers, id);
 }
 
 void uam_machine_set_guard_log(uam_machine *m, FILE *out)

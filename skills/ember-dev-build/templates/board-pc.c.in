@@ -485,7 +485,8 @@ static uam_status build(uam_world *w, const uam_board_config *cfg)
     b->m = m;
     b->ncpu = n;
     uam_machine_set_board_data(m, b, board_fini);
-    uam_machine_set_reset_hook(m, board_reset, b);
+    if (uam_machine_add_reset_hook(m, board_reset, b) < 0)
+        return UAM_ERR_NOMEM;
 
     /* RAM: below the MMIO hole, the rest above 4 GiB */
     uint64_t ram = cfg->ram_size ? cfg->ram_size : BOARD_RAM_SIZE;

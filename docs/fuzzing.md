@@ -351,7 +351,8 @@ Instruction fetches, debug accesses (gdb, `--dump-mem`) and DMA are not guarded.
 page loses the JIT's direct memory access, so every access to it goes through the bus. Guards
 are not machine state: snapshots neither save nor restore them. In a program:
 `uam_machine_add_guard` (or `uam_machine_add_guard_text` with the same text form),
-`uam_machine_guard_last_hit`, `uam_machine_set_guard_observer` for every hit.
+`uam_machine_guard_last_hit`, `uam_machine_add_guard_observer` for every hit (any number of
+observers, each removed by its id).
 
 ### Memory oracles: the return guard and the guarded heap
 

@@ -2,7 +2,7 @@
  * trace.h - The runner's bring-up traces (internal to src/runner): what the guest does
  * to devices, system registers, interrupt lines and the console, on top of the
  * observers the core offers (space.h uam_space_add_dev_observer, cpu.h uam_cpu_observer,
- * chardev.h uam_chardev_set_tap). Everything here is off unless a
+ * chardev.h uam_chardev_add_tap). Everything here is off unless a
  * --trace kind asks for it.
  */
 #ifndef UAM_RUNNER_TRACE_H
@@ -81,6 +81,7 @@ typedef struct rtrace {
     FILE             *out;
     uam_machine      *m;
     uam_chardev      *console;
+    int               console_tap;        /* RT_CONSOLE: its tap on the console */
     uint64_t          mmio_lo, mmio_hi;   /* RT_MMIO: physical addresses in [lo, hi) (hi = 0: all) */
     uint64_t          after;              /* only events once the icount reaches this */
     uam_cpu_observer  obs;

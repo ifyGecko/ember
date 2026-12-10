@@ -77,6 +77,7 @@ typedef enum { ST_STOPPED, ST_RUNNING, ST_ENDED } run_state;
 struct uam_monitor {
     uam_machine       *m;
     uam_host          *h;
+    int                tick;      /* its tick on h (-1: none) */
     uam_monitor_config cfg;
     listener           ls[MAX_LISTENERS];
     unsigned           n_ls;
@@ -1688,6 +1689,7 @@ uam_monitor *uam_monitor_create(uam_machine *m, uam_host *h, const uam_monitor_c
         return NULL;
     mon->m = m;
     mon->h = h;
+    mon->tick = -1;
     if (cfg)
         mon->cfg = *cfg;
     mon->state = ST_STOPPED;
@@ -1731,7 +1733,10 @@ uam_monitor *uam_monitor_create(uam_machine *m, uam_host *h, const uam_monitor_c
         uam_monitor_destroy(mon);
         return NULL;
     }
-    uam_host_set_tick(h, mon_tick, mon);
+    if ((mon->tick = uam_host_add_tick(h, mon_tick, mon)) < 0) {
+        uam_monitor_destroy(mon);
+        return NULL;
+    }
     return mon;
 }
 
@@ -1740,7 +1745,7 @@ void uam_monitor_destroy(uam_monitor *mon)
     if (!mon)
         return;
     clear_targets(mon);
-    uam_host_set_tick(mon->h, NULL, NULL);
+    uam_host_remove_tick(mon->h, mon->tick);
     mon_instr_free(mon);
     mon_state_free(mon);
     for (unsigned i = 0; i < MAX_CLIENTS; i++)

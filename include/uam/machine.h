@@ -103,10 +103,10 @@ struct uam_link_port *uam_board_config_link(const uam_board_config *cfg, const c
 typedef struct uam_machine uam_machine;
 
 /*
- * Board hook run when the guest (or the host) requests a reset, before the
- * machine is reset. Typical work: re-load boot images into RAM (a reboot may
- * have overwritten them), or choose the reset pc (uam_machine_set_reset_pc). Devices
- * are reset by their own `reset` op.
+ * A hook run when the guest (or the host) requests a reset, before the machine is reset
+ * (uam_machine_add_reset_hook). Typical work: re-load boot images into RAM (a reboot may
+ * have overwritten them), or choose the reset pc (uam_machine_set_reset_pc); a tool
+ * notes that a reset happened. Devices are reset by their own `reset` op.
  */
 typedef void (*uam_machine_reset_hook)(uam_machine *m, uam_reset_kind kind, void *ctx);
 /* What frees a board's private data when its machine is finished (uam_machine_set_board_data). */
@@ -253,22 +253,31 @@ uam_status uam_device_set_access_bits(uam_device *dev, unsigned bits);
 /*
  * What a board sets on its machine. The board's name, for messages (a string that
  * outlives the machine). The reset pc: where a reset starts (the board's vector, then
- * the last entry passed to uam_machine_reset, e.g. the image's). The reset hook
- * (uam_machine_reset_hook; NULL: none). Board-private data, and what frees it when the
- * machine is finished (fini runs before the devices are destroyed; NULL: nothing).
+ * the last entry passed to uam_machine_reset, e.g. the image's). Board-private data, and
+ * what frees it when the machine is finished (fini runs before the devices are
+ * destroyed; NULL: nothing).
  */
 void        uam_machine_set_board_name(uam_machine *m, const char *name);
 const char *uam_machine_board_name(const uam_machine *m);
 void        uam_machine_set_reset_pc(uam_machine *m, uint64_t pc);
 uint64_t    uam_machine_reset_pc(const uam_machine *m);
-void        uam_machine_set_reset_hook(uam_machine *m, uam_machine_reset_hook fn, void *ctx);
 void        uam_machine_set_board_data(uam_machine *m, void *data, uam_board_fini_fn fini);
 void       *uam_machine_board_data(const uam_machine *m);
-/* What is set now, for code that wraps it (a board on top of another, a harness that
- * chains the board's reset hook): the reset hook (and its context in *ctx, if ctx is not
- * NULL), and the board data's fini. */
-uam_machine_reset_hook uam_machine_get_reset_hook(const uam_machine *m, void **ctx);
+/* The board data's fini as set now, for code that wraps it (a board on top of another). */
 uam_board_fini_fn      uam_machine_board_fini(const uam_machine *m);
+/*
+ * Reset hooks (uam_machine_reset_hook), any number, at any time: a subscriber list
+ * (common.h), called in the order added (a board's, added while it builds, before a
+ * tool's), each before a reset the guest or the host requests. add returns an id (>= 0;
+ * -1 when out of memory or fn is NULL); remove takes that id off, inside a call round too
+ * (the one removed is not called again).
+ */
+int         uam_machine_add_reset_hook(uam_machine *m, uam_machine_reset_hook fn, void *ctx);
+void        uam_machine_remove_reset_hook(uam_machine *m, int id);
+/* A reset as one the guest requests (a line into "reset:system" or "reset:cpu"), done now,
+ * between runs (a monitor's reset command): the reset hooks, then a system reset at the
+ * reset pc (uam_machine_reset), or each hart reset at its own reset pc (UAM_RESET_CPU). */
+void        uam_machine_perform_reset(uam_machine *m, uam_reset_kind kind);
 /* The commands a board offers a monitor that does not exist yet
  * (uam_monitor_offer_command): the monitor's list, kept with the machine, and what frees
  * it when the machine is finished (before its devices; NULL: nothing). */
