@@ -1,9 +1,11 @@
 /*
  * test_backends.c - Stream input (uam/backend.h): one way in, uam_stream_input, stamped with
- * the time on the clock of the machine whose device took the stream, and its observers.
+ * the time on the clock of the machine whose device took the stream, and its observers;
+ * what a stream holds undelivered saved with the machine ("backend/NAME", only when there is
+ * something), a script's place mid-way with it, held input kept, and the refusals.
  *
- * The machine is an RV32 hart with RAM, a 16550 UART on the console chardev and a test NIC
- * on a netdev. Its program copies every byte the UART receives, and the first byte of
+ * The machine is an RV32 hart with RAM, a one-byte serial port on the console chardev and a test NIC
+ * on a netdev. Its program copies every byte the serial port receives, and the first byte of
  * every frame the NIC receives, to an output buffer in RAM.
  */
 #include <stdio.h>
@@ -14,7 +16,6 @@
 #include "test_machine.h"
 #include "uam/backend.h"
 #include "uam/blockdev.h"
-#include "uam/dev/uart16550.h"
 #include "uam/host.h"
 #include "uam/isa/riscv.h"
 #include "uam/snapshot.h"
@@ -109,6 +110,76 @@ static const uam_device_ops nic_ops = {
     .read = nic_read, .write = nic_write,
 };
 
+/* ---- a serial port: one byte at a time ------------------------------------------------------ */
+
+/* Register 5 reads 1 while it holds a byte; register 0 reads the byte and lets it go, which
+ * takes the next one from the chardev's ring. */
+typedef struct serial {
+    uam_device   dev;
+    uam_chardev *cd;
+    bool         full;
+    uint8_t      byte;
+} serial;
+
+static size_t serial_can(void *ctx) { return !((serial *)ctx)->full; }
+
+static void serial_rx(void *ctx, const uint8_t *buf, size_t len)
+{
+    serial *p = ctx;
+    if (len) {
+        p->full = true;
+        p->byte = buf[0];
+    }
+}
+
+static uam_status serial_read(uam_device *d, uint64_t off, unsigned size, uint64_t *val)
+{
+    (void)size;
+    serial *p = UAM_CONTAINER_OF(d, serial, dev);
+    if (off == 5) {
+        *val = p->full;
+    } else if (off == 0) {
+        *val = p->byte;
+        p->full = false;
+        uam_chardev_accept_input(p->cd);
+    } else {
+        *val = 0;
+    }
+    return UAM_OK;
+}
+
+static void serial_seal(uam_brick *b)
+{
+    serial *p = UAM_CONTAINER_OF(uam_device_of(b), serial, dev);
+    uam_chardev_set_frontend(p->cd, serial_can, serial_rx, p);
+}
+
+static void serial_destroy(uam_brick *b)
+{
+    serial *p = UAM_CONTAINER_OF(uam_device_of(b), serial, dev);
+    uam_chardev_set_frontend(p->cd, NULL, NULL, NULL);
+}
+
+static void serial_save(uam_brick *b, uam_state_writer *w)
+{
+    serial *p = UAM_CONTAINER_OF(uam_device_of(b), serial, dev);
+    uam_state_put_bool(w, p->full);
+    uam_state_put_u8(w, p->byte);
+}
+
+static void serial_restore(uam_brick *b, uam_state_reader *r)
+{
+    serial *p = UAM_CONTAINER_OF(uam_device_of(b), serial, dev);
+    p->full = uam_state_get_bool(r);
+    p->byte = uam_state_get_u8(r);
+}
+
+static const uam_device_ops serial_ops = {
+    .brick = { .kind = UAM_KIND_DEVICE, .type = "test,serial", .seal = serial_seal,
+               .destroy = serial_destroy, .save = serial_save, .restore = serial_restore },
+    .read = serial_read, .write = nic_write,
+};
+
 /* ---- the machine ------------------------------------------------------------------------- */
 
 #define UART_BASE 0x10000000u
@@ -178,7 +249,7 @@ typedef struct rig {
     uam_machine *m;
     uam_chardev *cd;
     uam_netdev  *nd;
-    uam_device  *uart;
+    serial      *uart;
     nic         *nic;
 } rig;
 
@@ -193,11 +264,13 @@ static rig build(uam_world *w, uam_chardev *cd, bool jit)
     CHECK(uam_bus_map_ram(uam_machine_bus(r.m), "ram", RAM_BASE, 0x20000) == UAM_OK, "ram");
     load_program(r.m);
     r.nd = uam_netdev_null_create(w, "eth0");
-    r.uart = uam_uart16550_create(r.m, "uart0", cd);
+    r.uart = uam_device_new(r.m, "serial0", sizeof(serial), &serial_ops);
+    if (r.uart)
+        r.uart->cd = cd;
     r.nic = uam_device_new(r.m, "nic0", sizeof(nic), &nic_ops);
     CHECK(r.nd && r.uart && r.nic, "the devices");
     r.nic->nd = r.nd;
-    CHECK(uam_space_map_device(uam_machine_space(r.m), r.uart, UART_BASE, 8, NULL) == UAM_OK
+    CHECK(uam_space_map_device(uam_machine_space(r.m), &r.uart->dev, UART_BASE, 8, NULL) == UAM_OK
           && uam_space_map_device(uam_machine_space(r.m), &r.nic->dev, NIC_BASE, 8, NULL) == UAM_OK,
           "mapped");
     tm_seal_at(r.m, RAM_BASE);
@@ -306,11 +379,240 @@ static void test_store(void)
     unlink(path);
 }
 
+/* ---- queued input is state ----------------------------------------------------------------- */
+
+/* More than the UART's FIFO holds. */
+#define LONG "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz"
+
+static char scratch[256];
+
+static const char *snap_path(void)
+{
+    const char *d = getenv("TMPDIR");
+    snprintf(scratch, sizeof(scratch), "%s/uam-test-backends-%d.snap", d && *d ? d : "/tmp",
+             (int)getpid());
+    return scratch;
+}
+
+/* Whether the saved snapshot s holds a record called `rec`. */
+static bool holds(const uam_snapshot *s, const char *rec)
+{
+    const char *path = snap_path();
+    bool found = false;
+    if (uam_snapshot_save(s, path) == UAM_OK) {
+        FILE *f = fopen(path, "rb");
+        static char buf[1 << 22];
+        size_t n = f ? fread(buf, 1, sizeof(buf), f) : 0;
+        if (f)
+            fclose(f);
+        size_t k = strlen(rec);
+        for (size_t i = 0; i + k <= n && !found; i++)
+            found = !memcmp(buf + i, rec, k);
+    }
+    unlink(path);
+    return found;
+}
+
+static void frames(rig *r, const char *firsts)
+{
+    for (const char *p = firsts; *p; p++)
+        EQ64(uam_stream_input(&r->nd->backend, uam_backend_now(&r->nd->backend), p, 1), 1, "frame");
+}
+
+/* A string console half taken and frames queued: the snapshot holds both; a restore in the
+ * same machine, and in another world whose console has no input of its own, finishes with
+ * the output of the run that went on. */
+static void test_queued(bool jit)
+{
+    const char *mode = jit ? "jit" : "interp";
+    uam_world *w = uam_world_new();
+    rig r = build(w, uam_chardev_buffer_create(w, "console", NULL, LONG, strlen(LONG)), jit);
+    frames(&r, "123456789");
+    uam_machine_run(r.m, 40);
+    CHECK(r.cd->rx_len > 0 && r.cd->rx_len < strlen(LONG) && r.nd->q_len > 0,
+          "%s: input half taken (%zu bytes, %u frames queued)", mode, r.cd->rx_len, r.nd->q_len);
+    uam_snapshot *s = NULL;
+    CHECK(uam_snapshot_take(r.m, &s) == UAM_OK, "%s: take", mode);
+    CHECK(holds(s, "backend/console") && holds(s, "backend/eth0"), "%s: both records", mode);
+    uam_machine_run(r.m, 3000);
+    char full[128], again[128];
+    output(&r, full, sizeof(full));
+    EQ64(strlen(full), strlen(LONG) + 9, "everything delivered");
+    for (int i = 0; i < 2; i++) {
+        CHECK(uam_snapshot_restore(r.m, s) == UAM_OK, "%s: restore", mode);
+        uam_machine_run(r.m, 3000);
+        output(&r, again, sizeof(again));
+        CHECK(!strcmp(full, again), "%s: restored in place, the same output (%s, %s)", mode,
+              full, again);
+    }
+    uam_world *w2 = uam_world_new();
+    rig r2 = build(w2, uam_chardev_null_create(w2, "console"), !jit);
+    CHECK(uam_snapshot_restore(r2.m, s) == UAM_OK, "%s: restored in another world", mode);
+    uam_machine_run(r2.m, 3000);
+    output(&r2, again, sizeof(again));
+    CHECK(!strcmp(full, again), "%s: another world, the same output (%s, %s)", mode, full, again);
+    uam_world_free(w2);
+    uam_snapshot_free(s);
+    uam_world_free(w);
+}
+
+/* Nothing queued: no record, the stream the snapshot saved before streams were state. */
+static void test_nothing_queued(void)
+{
+    uam_world *w = uam_world_new();
+    rig r = build(w, uam_chardev_null_create(w, "console"), false);
+    uam_machine_run(r.m, 200);
+    uam_snapshot *s = NULL;
+    CHECK(uam_snapshot_take(r.m, &s) == UAM_OK && !holds(s, "backend/"), "no record");
+    uam_world *w2 = uam_world_new();
+    rig r2 = build(w2, NULL, false);
+    uam_machine_run(r2.m, 200);
+    uam_snapshot *s2 = NULL;
+    CHECK(uam_snapshot_take(r2.m, &s2) == UAM_OK, "take");
+    CHECK(s && s2 && uam_snapshot_digest(s) == uam_snapshot_digest(s2),
+          "the same state as a machine with no console at all");
+
+    /* A restore of it empties a queue; a held stream keeps what it holds. */
+    uam_stream_input(&r.cd->backend, 0, "zz", 2);
+    frames(&r, "56");
+    CHECK(uam_snapshot_restore(r.m, s) == UAM_OK && r.cd->rx_len == 0 && r.nd->q_len == 0,
+          "restored without the record: emptied");
+    uam_chardev_hold(r.cd, true);
+    uam_stream_input(&r.cd->backend, 0, "hh", 2);
+    uam_snapshot *sh = NULL;
+    CHECK(uam_snapshot_take(r.m, &sh) == UAM_OK && !holds(sh, "backend/"),
+          "held input is not the machine's: no record");
+    CHECK(uam_snapshot_restore(r.m, s) == UAM_OK && r.cd->rx_len == 2, "held input kept");
+    uam_snapshot_free(sh);
+    uam_snapshot_free(s2);
+    uam_snapshot_free(s);
+    uam_world_free(w2);
+    uam_world_free(w);
+}
+
+/* A snapshot that holds a queue goes only where the stream is: a world without it, with a
+ * stream of the other class under the name, or with one no device takes, is refused by
+ * name; held input follows what the snapshot queued. */
+static void test_refusals(void)
+{
+    uam_world *w = uam_world_new();
+    rig r = build(w, uam_chardev_buffer_create(w, "console", NULL, LONG, strlen(LONG)), false);
+    uam_machine_run(r.m, 40);
+    uam_snapshot *s = NULL;
+    CHECK(uam_snapshot_take(r.m, &s) == UAM_OK && holds(s, "backend/console") && r.cd->rx_len,
+          "a queue saved");
+    const size_t queued = r.cd->rx_len;
+
+    uam_world *w2 = uam_world_new();
+    rig r2 = build(w2, NULL, false);
+    fprintf(stderr, "(expected snapshot errors follow)\n");
+    CHECK(uam_snapshot_restore(r2.m, s) != UAM_OK && strstr(uam_snapshot_error(), "/console")
+          && strstr(uam_snapshot_error(), "does not have"), "no such stream: %s",
+          uam_snapshot_error());
+    uam_world_free(w2);
+
+    w2 = uam_world_new();
+    uam_netdev *odd = uam_netdev_null_create(w2, "console");
+    r2 = build(w2, NULL, false);
+    CHECK(odd && uam_snapshot_restore(r2.m, s) != UAM_OK
+          && strstr(uam_snapshot_error(), "/console is a netdev"), "another class: %s",
+          uam_snapshot_error());
+    uam_world_free(w2);
+
+    w2 = uam_world_new();
+    uam_chardev *idle = uam_chardev_null_create(w2, "console");
+    r2 = build(w2, NULL, false);
+    CHECK(idle && uam_snapshot_restore(r2.m, s) != UAM_OK
+          && strstr(uam_snapshot_error(), "no device of machine main"), "not taken: %s",
+          uam_snapshot_error());
+    uam_world_free(w2);
+
+    /* Held (a run that starts from the snapshot): its own input after the snapshot's. */
+    w2 = uam_world_new();
+    uam_chardev *mine = uam_chardev_buffer_create(w2, "console", NULL, "xyz", 3);
+    uam_chardev_hold(mine, true);
+    r2 = build(w2, mine, false);
+    CHECK(uam_snapshot_restore(r2.m, s) == UAM_OK && mine->rx_len == queued + 3,
+          "held: the snapshot's queue, then the run's own");
+    uam_chardev_hold(mine, false);
+    uam_machine_run(r2.m, 3000);
+    char out[128];
+    output(&r2, out, sizeof(out));
+    CHECK(!strncmp(out, LONG, strlen(LONG)) && !strcmp(out + strlen(LONG), "xyz"),
+          "delivered in that order (%s)", out);
+    uam_world_free(w2);
+    uam_snapshot_free(s);
+    uam_world_free(w);
+}
+
+/* A script mid-way: its place is in the snapshot, and a restore puts it back, in the same
+ * world and in another with the same script; another script, or none, is refused. */
+static void test_script_place(void)
+{
+    static const uam_chardev_step steps[] = {
+        { UAM_CHARDEV_SEND, "ab", 2 }, { UAM_CHARDEV_EXPECT, "go", 2 }, { UAM_CHARDEV_SEND, "cd", 2 },
+    };
+    uam_world *w = uam_world_new();
+    rig r = build(w, uam_chardev_script_create(w, "console", NULL, steps, 3), false);
+    uam_machine_run(r.m, 300);
+    uam_chardev_write(r.cd, "g", 1);   /* the guest's output, half the prompt */
+    uam_snapshot *s = NULL;
+    CHECK(r.cd->rx_len == 0 && uam_snapshot_take(r.m, &s) == UAM_OK
+          && holds(s, "backend/console"), "nothing queued, the script mid-way: a record");
+    uam_chardev_write(r.cd, "o", 1);
+    uam_machine_run(r.m, 300);
+    char full[128], again[128];
+    output(&r, full, sizeof(full));
+    CHECK(!strcmp(full, "abcd"), "the script ran (%s)", full);
+    CHECK(uam_snapshot_restore(r.m, s) == UAM_OK, "restore");
+    uam_chardev_write(r.cd, "o", 1);
+    uam_machine_run(r.m, 300);
+    output(&r, again, sizeof(again));
+    CHECK(!strcmp(again, "abcd"), "the script was put back: the prompt completes (%s)", again);
+
+    uam_world *w2 = uam_world_new();
+    uam_chardev *same = uam_chardev_script_create(w2, "console", NULL, steps, 3);
+    uam_chardev_hold(same, true);
+    rig r2 = build(w2, same, true);
+    CHECK(same->rx_len == 2 && uam_snapshot_restore(r2.m, s) == UAM_OK && same->rx_len == 0,
+          "the same script, held: put back, its own start dropped");
+    uam_chardev_hold(same, false);
+    uam_chardev_write(same, "o", 1);
+    uam_machine_run(r2.m, 300);
+    output(&r2, again, sizeof(again));
+    CHECK(!strcmp(again, "abcd"), "another world: the same output (%s)", again);
+    uam_world_free(w2);
+
+    static const uam_chardev_step other[] = {
+        { UAM_CHARDEV_SEND, "ab", 2 }, { UAM_CHARDEV_EXPECT, "go", 2 }, { UAM_CHARDEV_SEND, "ce", 2 },
+    };
+    w2 = uam_world_new();
+    r2 = build(w2, uam_chardev_script_create(w2, "console", NULL, other, 3), false);
+    fprintf(stderr, "(expected snapshot errors follow)\n");
+    CHECK(uam_snapshot_restore(r2.m, s) != UAM_OK && strstr(uam_snapshot_error(), "/console")
+          && strstr(uam_snapshot_error(), "another script"), "another script: %s",
+          uam_snapshot_error());
+    uam_world_free(w2);
+    w2 = uam_world_new();
+    r2 = build(w2, uam_chardev_null_create(w2, "console"), false);
+    CHECK(uam_snapshot_restore(r2.m, s) != UAM_OK
+          && strstr(uam_snapshot_error(), "(chardev-null) has no such source"), "no script: %s",
+          uam_snapshot_error());
+    uam_world_free(w2);
+    uam_snapshot_free(s);
+    uam_world_free(w);
+}
+
 int main(void)
 {
     test_stream_input(false);
     test_stream_input(true);
     test_store();
+    test_queued(false);
+    test_queued(true);
+    test_nothing_queued();
+    test_refusals();
+    test_script_place();
     printf("%d checks, %d failed\n", n_checks, n_failed);
     return n_failed ? 1 : 0;
 }

@@ -76,7 +76,8 @@ typedef struct buf_cd {
     FILE       *out;
     buf_step   *steps;
     size_t      n_steps, cur;
-    size_t      off;   /* SEND: bytes queued; EXPECT: pattern bytes matched */
+    size_t      off;      /* SEND: bytes queued; EXPECT: pattern bytes matched */
+    uint64_t    digest;   /* of the steps: whose place a snapshot holds */
 } buf_cd;
 
 /* Queue SEND steps until one waits for ring room or an EXPECT is reached,
@@ -163,17 +164,75 @@ static void buf_destroy(uam_brick *brick)
     free(b->steps);
 }
 
+/* The place of a script that has begun and not ended (uam/backend.h): the step it is on and
+ * how much of it is queued or matched, with the steps' digest, so that it is put back only
+ * into the same script. One at its start or at its end holds nothing a snapshot keeps: a run
+ * restoring that snapshot starts its own script from its start. */
+static bool buf_midway(const uam_backend *be)
+{
+    const buf_cd *b = (const buf_cd *)(const void *)be;
+    return b->cur < b->n_steps && (b->cur || b->off);
+}
+
+static void buf_save_place(const uam_backend *be, uam_state_writer *w)
+{
+    const buf_cd *b = (const buf_cd *)(const void *)be;
+    uam_state_put_u64(w, b->digest);
+    uam_state_put_u32(w, (uint32_t)b->cur);
+    uam_state_put_u64(w, b->off);
+}
+
+static bool buf_restore_place(uam_backend *be, uam_state_reader *r, bool apply, char *why,
+                              size_t n)
+{
+    buf_cd *b = (buf_cd *)(void *)be;
+    uint64_t digest = uam_state_get_u64(r);
+    uint32_t cur = uam_state_get_u32(r);
+    uint64_t off = uam_state_get_u64(r);
+    if (!uam_state_ok(r))
+        return true;   /* the reader names what is wrong */
+    if (digest != b->digest || cur >= b->n_steps || off > b->steps[cur].len) {
+        snprintf(why, n, "the snapshot is at step %u of another script", cur + 1);
+        return false;
+    }
+    if (apply) {
+        b->cur = cur;
+        b->off = (size_t)off;
+    }
+    return true;
+}
+
 /* A buffer and a script are one backend: a buffer is a script of one SEND. */
 static const uam_chardev_ops script_ops = {
     .backend = { .brick = { .kind = UAM_KIND_BACKEND, .type = "chardev-script",
-                            .destroy = buf_destroy } },
+                            .destroy = buf_destroy },
+                 .midway = buf_midway, .save_place = buf_save_place,
+                 .restore_place = buf_restore_place },
     .write = buf_write, .poll = buf_poll,
 };
 static const uam_chardev_ops buffer_ops = {
     .backend = { .brick = { .kind = UAM_KIND_BACKEND, .type = "chardev-buffer",
-                            .destroy = buf_destroy } },
+                            .destroy = buf_destroy },
+                 .midway = buf_midway, .save_place = buf_save_place,
+                 .restore_place = buf_restore_place },
     .write = buf_write, .poll = buf_poll,
 };
+
+/* FNV-1a over the steps: their count, and each one's kind, length and bytes. */
+static uint64_t steps_digest(const buf_step *steps, size_t n)
+{
+    uint64_t h = UINT64_C(0xcbf29ce484222325);
+#define MIX(v) (h = (h ^ (uint64_t)(v)) * UINT64_C(0x100000001b3))
+    MIX(n);
+    for (size_t i = 0; i < n; i++) {
+        MIX(steps[i].expect);
+        MIX(steps[i].len);
+        for (size_t k = 0; k < steps[i].len; k++)
+            MIX(steps[i].data[k]);
+    }
+#undef MIX
+    return h;
+}
 
 static uam_chardev *script_new(uam_world *w, const char *name, const uam_chardev_ops *ops,
                                FILE *out, const uam_chardev_step *steps, size_t n)
@@ -206,6 +265,7 @@ static uam_chardev *script_new(uam_world *w, const char *name, const uam_chardev
             st->fail[j] = (uint32_t)k;
         }
     }
+    b->digest = steps_digest(b->steps, b->n_steps);
     buf_run(b);
     return &b->cd;
 fail:

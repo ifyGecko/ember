@@ -40,6 +40,20 @@
  * device of one of its machines, as the moment of the check finds it. File, buffer, string
  * and script streams are never live.
  *
+ * Queued input is state. What a stream holds undelivered (a chardev's receive ring, a
+ * netdev's queue of frames) is saved with the machine of the device that took it, as the
+ * record "backend/NAME" of that machine's snapshot, only when there is something in it: a
+ * machine whose streams hold nothing saves what it saved before. The record also holds the
+ * place of a source that is mid-way (a script waiting on its second prompt; `midway`
+ * above). A stream that is held is not the machine's yet (input waiting for the run to
+ * start): it saves nothing, and a restore keeps what it holds, after what the snapshot
+ * queued. A restore of a snapshot without the record empties the queue of every stream of
+ * the machine that is not held, and leaves a source's place alone; a restore of one with
+ * it is refused, naming the stream, when the world has no backend of that name, has one of
+ * the other class (chardev, netdev), one no device of the machine took, one whose queue is
+ * kept elsewhere (UAM_BRICK_STATELESS: a link adapter's, saved with its port), or a source
+ * that is not the one whose place the snapshot holds.
+ *
  * Stores. A store says which it is: read-only, volatile (writes kept in host memory and
  * saved by its controller with its own state) or persistent (writes reach the host file).
  * A persistent store taken by a device notes that device's machine unrestorable
@@ -73,6 +87,14 @@ typedef struct uam_backend_ops {
     /* Optional, streams: whether this instance's input comes from the host now (it is open
      * and the host feeds it). With UAM_BRICK_NONDETERMINISTIC set it is not asked. */
     bool (*live)(const uam_backend *b);
+    /* Optional, a stream whose source keeps a place of its own (a script: the step it is
+     * on, how much of it is sent or matched). `midway`: the source has begun and not ended,
+     * so a snapshot holds the place (Queued input, below). `save_place` writes it;
+     * `restore_place` reads it and, with `apply`, moves the source there; false: the place
+     * is not one of this source's (another script), the reason in why[n], nothing moved. */
+    bool (*midway)(const uam_backend *b);
+    void (*save_place)(const uam_backend *b, uam_state_writer *w);
+    bool (*restore_place)(uam_backend *b, uam_state_reader *r, bool apply, char *why, size_t n);
 } uam_backend_ops;
 
 struct uam_backend {                /* first member of every backend; authors read it */

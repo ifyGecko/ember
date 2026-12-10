@@ -9,7 +9,10 @@
  * Neither interface tells its backend when the device has room again, so what
  * does not fit stays in the port's queue and the adapter looks again a fixed
  * number of ticks later - a timer, so that it happens at the same guest time
- * in every run. The chardev's and netdev's own queues are saved with the port.
+ * in every run. The chardev's and netdev's own queues are saved with the port
+ * (uam_link_port_set_state), the rest of a message with them: their types are
+ * UAM_BRICK_STATELESS, so a snapshot does not save them again as the
+ * "backend/NAME" record of a stream (uam/backend.h).
  *
  * Live (uam/backend.h): while the port's node is connected to a hub in another
  * process that keeps no exact time (free or loose), messages arrive as the host
@@ -152,7 +155,7 @@ static void cd_restore(void *ctx, uam_state_reader *r)
 
 static const uam_chardev_ops link_cd_ops = {
     .backend = { .brick = { .kind = UAM_KIND_BACKEND, .type = "chardev-link",
-                            .destroy = cd_destroy },
+                            .flags = UAM_BRICK_STATELESS, .destroy = cd_destroy },
                  .live = cd_live },
     .write = cd_write, .poll = cd_poll,
 };
@@ -280,7 +283,7 @@ static void nd_restore(void *ctx, uam_state_reader *r)
 
 static const uam_netdev_ops link_nd_ops = {
     .backend = { .brick = { .kind = UAM_KIND_BACKEND, .type = "netdev-link",
-                            .destroy = nd_destroy },
+                            .flags = UAM_BRICK_STATELESS, .destroy = nd_destroy },
                  .live = nd_live },
     .send = nd_send, .poll = nd_poll,
 };

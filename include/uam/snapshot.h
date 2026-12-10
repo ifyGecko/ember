@@ -15,9 +15,12 @@
  *   - each device's state (device ops save/restore, state.h),
  *   - extra state registered with uam_machine_add_state (board data, ...),
  *   - what volatile disks hold in memory (blockdev.h), with their controller,
+ *   - the input a console or network stream a device of the machine took holds
+ *     undelivered, and the place of a script mid-way, as the record
+ *     "backend/NAME", only when there is any (backend.h: Queued input),
  *   - the executor's pending reset request and its per-arrival hook latch.
  *
- * It does not hold host-side state (console and network backends, pacing,
+ * It does not hold host-side state (the backends themselves, pacing,
  * gdb, files a disk or a flash writes through to: the machine lists those,
  * uam_machine_note_unrestorable), configuration (PC hooks, watchpoints, trace flags, JIT
  * on/off; an instrument's own state only where the instrument keeps it,
