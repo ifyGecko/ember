@@ -8,13 +8,6 @@
 
 #include "uam/netdev.h"
 
-void uam_netdev_init(uam_netdev *nd, const uam_netdev_ops *ops)
-{
-    memset(nd, 0, sizeof(*nd));
-    nd->ops = ops;
-    nd->link_up = true;
-}
-
 static void deliver(uam_netdev *nd)
 {
     while (!nd->in_send && nd->q_len && nd->receive && (!nd->can_receive || nd->can_receive(nd->fe_ctx))) {
@@ -62,6 +55,8 @@ void uam_netdev_set_frontend(uam_netdev *nd, bool (*can_receive)(void *ctx),
     nd->receive = receive;
     nd->link_changed = link_changed;
     nd->fe_ctx = ctx;
+    /* A device sets its frontend in its seal op: it takes the netdev. */
+    nd->backend.taker = receive ? uam_backend_sealing(&nd->backend) : NULL;
     if (link_changed)
         link_changed(ctx, nd->link_up);
     deliver(nd);
@@ -143,23 +138,4 @@ void uam_netdev_remove_tap(uam_netdev *nd, int id)
             t->release(e.ctx);
         return;
     }
-}
-
-void uam_netdev_destroy(uam_netdev *nd)
-{
-    if (!nd)
-        return;
-    while (nd->q_len) {
-        free(nd->q[nd->q_head].data);
-        nd->q_head = (nd->q_head + 1) % UAM_NETDEV_QUEUE;
-        nd->q_len--;
-    }
-    for (uint32_t i = 0; i < nd->taps.n; i++) {
-        const uam_netdev_tap *t = nd->taps.v[i].obj;
-        if (nd->taps.v[i].id >= 0 && t->release)
-            t->release(nd->taps.v[i].ctx);
-    }
-    uam_subs_free(&nd->taps);
-    if (nd->ops->destroy)
-        nd->ops->destroy(nd);
 }

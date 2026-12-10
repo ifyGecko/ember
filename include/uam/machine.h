@@ -54,8 +54,9 @@ typedef struct uam_board_image {
 /*
  * A network attachment for a board port ("--nic wan=tap:tap0"). Boards look
  * ports up by their own names (uam_board_config_netdev); a port with no
- * attachment is a cable left unplugged. The netdev is owned by the caller and
- * must outlive the machine; the caller also services it (uam_host_add_netdev).
+ * attachment is a cable left unplugged. The netdev is a backend of the world
+ * the board builds (backend.h), opened by the caller, which also services it
+ * (uam_host_add_netdev); the world frees it after its machines.
  */
 typedef struct uam_board_netdev {
     const char *name;
@@ -66,7 +67,7 @@ typedef struct uam_board_netdev {
  * A link port for one of the board's own devices ("--link can0=unix:hub.sock",
  * uam/link.h): the device takes it with uam_link_port_set_frontend. Looked up
  * by the board's own names (uam_board_config_link); a port left out is not
- * connected. Owned by the caller, like the netdevs.
+ * connected. Owned by the caller; its node must outlive the world's backends.
  */
 struct uam_link_port;
 typedef struct uam_board_link {
@@ -77,8 +78,10 @@ typedef struct uam_board_link {
 typedef struct uam_board_config {
     uint64_t                ram_size;      /* 0 = board default */
     uam_unknown_mmio_policy unknown_mmio;
-    uam_chardev            *console;       /* console backend; NULL discards output.
-                                            * Owned by the caller; must outlive the machine. */
+    uam_chardev            *console;       /* console backend; NULL discards output. A
+                                            * backend of the world the board builds: a board
+                                            * finds any other by its path, "/name"
+                                            * (uam_world_find). */
     const uam_board_option *options;
     size_t                  n_options;
     const uam_board_image  *images;

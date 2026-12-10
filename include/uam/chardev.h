@@ -12,10 +12,13 @@
  * Input is never dropped: the chardev buffers what the frontend cannot take
  * yet and delivers it when the frontend calls uam_chardev_accept_input().
  *
- * Backends are created in src/host (uam/host.h). Input from a host file
- * descriptor arrives when the host loop polls it; a backend created with
- * fixed input (uam_chardev_buffer_create) delivers it as soon as a frontend
- * is attached, which keeps runs deterministic.
+ * A chardev is a backend (backend.h): a brick of the world, opened under a
+ * name and freed by the world after its machines. Backends are created in
+ * src/host (uam/host.h). Input from a host file descriptor arrives when the
+ * host loop polls it; a backend created with fixed input
+ * (uam_chardev_buffer_create) delivers it as soon as a frontend is attached,
+ * which keeps runs deterministic. A device sets its frontend in its seal op:
+ * the chardev records the device as the one that took it.
  *
  * Holding: the owner can hold input back (uam_chardev_hold) while the
  * machine is being set up. Fixed input is otherwise handed to the device
@@ -24,11 +27,12 @@
  * chardev from creation until the run starts, then release it: input queued
  * meanwhile is delivered then.
  *
- * Dependencies: common.h.
+ * Dependencies: common.h, backend.h.
  */
 #ifndef UAM_CHARDEV_H
 #define UAM_CHARDEV_H
 
+#include "uam/backend.h"
 #include "uam/common.h"
 
 #define UAM_CHARDEV_RXBUF 4096u
@@ -39,7 +43,7 @@ typedef struct uam_chardev uam_chardev;
 typedef void (*uam_chardev_tap_fn)(void *ctx, const uint8_t *buf, size_t len);
 
 typedef struct uam_chardev_ops {
-    const char *type;
+    uam_backend_ops backend;   /* .brick.type = "chardev-stdio", .brick.destroy, .live */
     /* Guest -> host. Returns bytes accepted (backends never block the guest). */
     size_t (*write)(uam_chardev *cd, const void *buf, size_t len);
     /* Host file descriptor to wait on for input, or -1. */
@@ -47,10 +51,10 @@ typedef struct uam_chardev_ops {
     /* The fd is readable (or a poll timed out): read without blocking and
      * pass bytes to uam_chardev_input(). */
     void   (*poll)(uam_chardev *cd);
-    void   (*destroy)(uam_chardev *cd);
 } uam_chardev_ops;
 
 struct uam_chardev {
+    uam_backend            backend;   /* first member: the brick (backend.h) */
     const uam_chardev_ops *ops;
     /* frontend */
     size_t (*can_receive)(void *ctx);
@@ -68,7 +72,17 @@ struct uam_chardev {
     uam_subs taps;
 };
 
-void   uam_chardev_init(uam_chardev *cd, const uam_chardev_ops *ops);
+/* For a backend implementation: `size` bytes (at least sizeof(uam_chardev)), zeroed,
+ * beginning with the chardev, opened in w as `name` (backend.h). NULL, with the reason
+ * logged: the name is not one or is taken (the line names the holder), out of memory. */
+void  *uam_chardev_new(uam_world *w, const char *name, size_t size, const uam_chardev_ops *ops);
+
+/* The brick as a chardev, or NULL if it is not one (or is NULL). */
+static inline uam_chardev *uam_brick_chardev(uam_brick *b)
+{
+    uam_backend *be = uam_brick_backend(b);
+    return be && be->cls == UAM_BACKEND_CHARDEV ? (uam_chardev *)(void *)be : NULL;
+}
 
 /* ---- frontend (device) side ---- */
 size_t uam_chardev_write(uam_chardev *cd, const void *buf, size_t len);
@@ -89,7 +103,7 @@ void   uam_chardev_set_quit_handler(uam_chardev *cd, void (*fn)(void *ctx), void
  * any number: a subscriber list (common.h), each called with every byte the guest writes,
  * before the backend, in the order added. add returns an id (>= 0; -1 when out of memory
  * or fn is NULL); remove takes that id off, inside a call round too (the one removed is
- * not called again). uam_chardev_destroy frees the list. */
+ * not called again). Closing the chardev frees the list. */
 int    uam_chardev_add_tap(uam_chardev *cd, uam_chardev_tap_fn fn, void *ctx);
 void   uam_chardev_remove_tap(uam_chardev *cd, int id);
 int    uam_chardev_fd(uam_chardev *cd);
@@ -97,6 +111,5 @@ int    uam_chardev_fd(uam_chardev *cd);
  * deliver what is queued. */
 void   uam_chardev_hold(uam_chardev *cd, bool hold);
 void   uam_chardev_poll(uam_chardev *cd);
-void   uam_chardev_destroy(uam_chardev *cd);
 
 #endif /* UAM_CHARDEV_H */

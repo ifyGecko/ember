@@ -27,7 +27,8 @@
  *
  * Names. A machine's name is unique in its world and follows the brick name rule
  * ([a-z0-9_.-]+). A brick's path is "machine/brick"; where the world has one machine,
- * "brick" alone names a brick of it.
+ * "brick" alone names a brick of it. The world's own bricks (its runner, its backends:
+ * backend.h) are of no machine: their path is "/name", their names unique among them.
  *
  * Joins and sealing. A brick is created, allocated and given its parameters when the
  * board places it. What joins two bricks is only recorded when the board says it, and
@@ -110,7 +111,8 @@
 uam_world   *uam_world_new_abi(const uam_abi_layout *abi);
 #define uam_world_new() uam_world_new_abi(UAM_ABI_LAYOUT)
 /* Free the world: its machines in the reverse order they were created, each with every
- * brick it holds, the last placed first. NULL: nothing. */
+ * brick it holds, the last placed first; then its backends, the last opened first; then its
+ * runner. NULL: nothing. */
 void         uam_world_free(uam_world *w);
 
 /*
@@ -128,7 +130,8 @@ uam_machine *uam_world_machine(uam_world *w, unsigned i);
 /* The world a machine is in. */
 uam_world   *uam_machine_world(const uam_machine *m);
 
-/* The brick at `path`: "machine/brick", or "brick" in a world of one machine. NULL: none. */
+/* The brick at `path`: "machine/brick", "brick" in a world of one machine, or "/name" for a
+ * brick of the world (its runner, a backend). NULL: none. */
 uam_brick   *uam_world_find(uam_world *w, const char *path);
 
 /* ---- the runner ------------------------------------------------------------------- */
@@ -147,8 +150,9 @@ uam_brick   *uam_world_find(uam_world *w, const char *path);
  */
 uam_brick   *uam_world_add_turn_runner(uam_world *w, const char *name);
 uam_brick   *uam_world_runner(uam_world *w);
-/* The world's own bricks, of no machine, in the order placed: the first after `after`
- * (NULL: the first), NULL after the last. */
+/* The world's own bricks, of no machine, in the order placed (its runner and its backends,
+ * backend.h): the first after `after` (NULL: the first), NULL after the last. A name is
+ * unique among them: placing a runner of a backend's name is refused. */
 uam_brick   *uam_world_next(uam_world *w, uam_brick *after);
 
 /* ---- sealing and fit ---------------------------------------------------------------- */
@@ -164,9 +168,12 @@ bool       uam_world_sealed(const uam_world *w);
 
 /* What a tool needs of a world (uam_world_require). */
 enum uam_world_need {
-    UAM_NEED_DETERMINISTIC = 1u << 0,  /* no brick is UAM_BRICK_NONDETERMINISTIC */
+    UAM_NEED_DETERMINISTIC = 1u << 0,  /* no brick is UAM_BRICK_NONDETERMINISTIC, and no
+                                        * backend a device took is a live stream now
+                                        * (backend.h) */
     UAM_NEED_RESTORABLE    = 1u << 1,  /* a snapshot restore undoes everything: nothing is
-                                        * noted unrestorable (uam_machine_note_unrestorable) */
+                                        * noted unrestorable (uam_machine_note_unrestorable;
+                                        * a persistent store a device took notes itself) */
     UAM_NEED_SNAPSHOT      = 1u << 2,  /* every device saves and restores (or is stateless) */
     UAM_NEED_ONE_MACHINE   = 1u << 3,  /* the world has one machine */
 };

@@ -8,6 +8,7 @@
 #include <stdlib.h>
 #include <string.h>
 
+#include "uam/backend.h"
 #include "uam/machine_core.h"
 
 struct uam_fit {
@@ -23,7 +24,7 @@ const char *uam_brick_path(const uam_brick *b, char *buf, size_t n)
     if (b->machine)
         snprintf(buf, n, "%s/%s", uam_machine_name(b->machine), b->name ? b->name : "");
     else
-        snprintf(buf, n, "%s", b->name ? b->name : "");
+        snprintf(buf, n, "/%s", b->name ? b->name : "");   /* a brick of the world */
     return buf;
 }
 
@@ -170,6 +171,17 @@ static void check_needs(uam_world *w, unsigned needs, const char *who, unsigned 
                             "has no save/restore; implement them (uam/state.h) or mark it "
                             "UAM_BRICK_STATELESS");
         }
+    }
+    /* The world's backends a device of a machine took: a live stream's input comes from
+     * the host as the machine runs. */
+    for (uam_brick *br = w->own; needs & UAM_NEED_DETERMINISTIC && br; br = br->next) {
+        const uam_backend *be = uam_brick_backend(br);
+        if (!be || !be->taker || !be->taker->machine || !uam_backend_live(be))
+            continue;
+        char t[160];
+        snprintf(reason, sizeof(reason), "is live (its input comes from the host as it runs), "
+                 "taken by %.140s, and determinism is needed", brick_text(be->taker, t, sizeof(t)));
+        refuse_text(w, count, brick_text(br, a, sizeof(a)), who, reason);
     }
 }
 
@@ -642,8 +654,11 @@ void uam_device_stall(uam_device *dev, uint64_t cycles)
 static void machine_seal_ops(uam_machine *m)
 {
     for (uam_brick *b = m->sealed_upto ? m->sealed_upto->next : m->bricks; b; b = b->next) {
-        if (b->type->seal)
+        if (b->type->seal) {
+            m->world->sealing = b;    /* a stream's frontend set now is taken by b */
             b->type->seal(b);
+            m->world->sealing = NULL;
+        }
         m->sealed_upto = b;
     }
 }

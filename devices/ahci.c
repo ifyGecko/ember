@@ -583,5 +583,5 @@ uam_status uam_ahci_attach(uam_device *d, unsigned port, uam_blockdev *bd, bool 
     dr->product = "SATA DVD-ROM    ";
     port_reset(h, port);
     h->is = 0;
-    return UAM_OK;
+    return uam_backend_take(&bd->backend, &d->brick);   /* a persistent store notes it */
 }

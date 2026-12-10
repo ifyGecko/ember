@@ -132,13 +132,7 @@ static void x86_test_fini(uam_machine *m)
         return;
     if (t->vga && t->vgadump)
         uam_vga_text_dump(t->vga, stderr);
-    uam_blockdev_close(t->disk);
-    uam_blockdev_close(t->cdrom);
-    uam_blockdev_close(t->nvme);
-    for (unsigned i = 0; i < 3; i++)
-        uam_blockdev_close(t->ide[i]);
-    for (unsigned i = 0; i < 2; i++)
-        uam_blockdev_close(t->floppy[i]);
+    /* The disks are the world's (uam_board_open_disk): it closes them after the machine. */
     void (*ref_fini)(uam_machine *m) = t->ref_fini;
     uam_machine_set_board_data(m, t->ref_data, ref_fini);
     free(t);

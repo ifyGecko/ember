@@ -1340,8 +1340,9 @@ static void test_pci_msi_mem(void)
     tm_free(dm);
 }
 
-/* A 64 KiB disk image whose every byte is its sector number. */
-static uam_blockdev *test_disk(char *path, uint32_t ss)
+/* A 64 KiB disk image whose every byte is its sector number, opened volatile as the store
+ * `name` of m's world (which closes it after its machine). */
+static uam_blockdev *test_disk(uam_machine *m, const char *name, char *path, uint32_t ss)
 {
     uint8_t img[65536];
     for (size_t k = 0; k < sizeof(img); k++)
@@ -1349,7 +1350,7 @@ static uam_blockdev *test_disk(char *path, uint32_t ss)
     int fd = mkstemp(path);
     CHECK(fd >= 0 && write(fd, img, sizeof(img)) == (ssize_t)sizeof(img), "disk image");
     close(fd);
-    return uam_blockdev_open_file(path, ss, UAM_BLK_VOLATILE);
+    return uam_blockdev_open_file(uam_machine_world(m), name, path, ss, UAM_BLK_VOLATILE);
 }
 
 static void wr32(uam_bus *b, uint64_t a, uint32_t v) { uam_bus_write(b, a, 4, UAM_ACC_LE, v); }
@@ -1363,7 +1364,7 @@ static void test_nvme(void)
     uam_pci_bus *pb = uam_pci_bus_create(dm, "pci", uam_machine_space(dm), 0x10000000000ull);
     uam_device *dev = uam_nvme_create(dm, "nvme", 0xFFFE, 2, 0);
     char path[] = "/tmp/uam-test-nvme-XXXXXX";
-    uam_blockdev *bd = test_disk(path, 512);
+    uam_blockdev *bd = test_disk(dm, "disk", path, 512);
     CHECK(bd && uam_nvme_attach(dev, 1, bd) == UAM_OK, "attach namespace");
     CHECK(uam_pci_register(pb, uam_nvme_func(dev), 3, 0) == UAM_OK, "register");
     tm_sealed(dm);
@@ -1445,8 +1446,7 @@ static void test_nvme(void)
 
     wr32(bus, R + 0x14, 0);                                  /* disable */
     EQ64(rd(bus, R + 0x1C, 4, UAM_ACC_LE) & 1, 0, "CSTS.RDY cleared");
-    tm_free(dm);
-    uam_blockdev_close(bd);
+    tm_free(dm);   /* the disk with it */
     unlink(path);
 }
 
@@ -1458,7 +1458,7 @@ static void test_ahci(void)
     uam_pci_bus *pb = uam_pci_bus_create(dm, "pci", uam_machine_space(dm), 0x10000000000ull);
     uam_device *dev = uam_ahci_create(dm, "ahci", 2, 0xFFFE, 1, 0);
     char path[] = "/tmp/uam-test-ahci-XXXXXX";
-    uam_blockdev *bd = test_disk(path, 512);
+    uam_blockdev *bd = test_disk(dm, "disk", path, 512);
     CHECK(bd && uam_ahci_attach(dev, 0, bd, false) == UAM_OK, "attach disk");
     CHECK(uam_pci_register(pb, uam_ahci_func(dev), 2, 0) == UAM_OK, "register");
     tm_sealed(dm);
@@ -1492,8 +1492,7 @@ static void test_ahci(void)
     EQ64(rd(bus, 0x30000, 1, UAM_ACC_LE), 5, "sector 5");
     EQ64(rd(bus, 0x30000 + 1023, 1, UAM_ACC_LE), 6, "sector 6");
     EQ64(rd(bus, P + 0x10, 4, UAM_ACC_LE) & 1, 1, "PxIS.DHRS");
-    tm_free(dm);
-    uam_blockdev_close(bd);
+    tm_free(dm);   /* the disk with it */
     unlink(path);
 }
 
@@ -1590,7 +1589,7 @@ static void test_ide(void)
     uam_pci_bus *pb = uam_pci_bus_create(dm, "pci", uam_machine_space(dm), 0x10000000000ull);
     uam_device *dev = uam_ide_create(dm, "ide", 0xFFFE, 3, 0);
     char p0[] = "/tmp/uam-test-ide0-XXXXXX", p1[] = "/tmp/uam-test-ide1-XXXXXX";
-    uam_blockdev *disk = test_disk(p0, 512), *disc = test_disk(p1, 2048);
+    uam_blockdev *disk = test_disk(dm, "disk", p0, 512), *disc = test_disk(dm, "disc", p1, 2048);
     CHECK(uam_ide_attach(dev, 0, 0, disk, false) == UAM_OK, "attach disk");
     CHECK(uam_ide_attach(dev, 1, 0, disc, true) == UAM_OK, "attach disc");
     CHECK(uam_ide_attach(dev, 0, 0, disk, false) != UAM_OK, "drive taken");
@@ -1732,9 +1731,7 @@ static void test_ide(void)
     ob(bus, IDE_CMD(0) + 6, 0xA0);
     EQ64(ib(bus, IDE_CMD(0) + 7) & 0x89, 0x01, "read from a drive that is gone: ERR, no DRQ");
 
-    tm_free(dm);
-    uam_blockdev_close(disk);
-    uam_blockdev_close(disc);
+    tm_free(dm);   /* the disks with it */
     unlink(p0);
     unlink(p1);
 }

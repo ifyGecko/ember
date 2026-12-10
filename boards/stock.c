@@ -6,6 +6,7 @@
 
 #include "uam/boards.h"
 #include "uam/dev/uart16550.h"
+#include "uam/world.h"
 
 void uam_boards_register_stock(void)
 {
@@ -56,15 +57,6 @@ uam_status uam_board_open_disk(uam_machine *m, const uam_board_config *cfg, cons
         flags = UAM_BLK_VOLATILE;
     else if (mode && strcmp(mode, "rw") != 0)
         return UAM_ERR_INVALID;
-    *out = uam_blockdev_open_file(path, sector_size, flags);
-    if (!*out)
-        return UAM_ERR_INVALID;
-    if (!flags) {
-        char what[512], remedy[96];
-        snprintf(what, sizeof(what), "disk image %s (-o %s) is written through to its file",
-                 path, key);
-        snprintf(remedy, sizeof(remedy), "open it with -o %s-mode=volatile", key);
-        return uam_machine_note_unrestorable(m, what, remedy);
-    }
-    return UAM_OK;
+    *out = uam_blockdev_open_file(uam_machine_world(m), key, path, sector_size, flags);
+    return *out ? UAM_OK : UAM_ERR_INVALID;
 }

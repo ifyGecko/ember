@@ -29,6 +29,20 @@
 
 static int n_checks, n_failed;
 
+/* The world the tests' backends are opened in (each test closes what it opens), and a
+ * fresh name for each. */
+static uam_world *g_w;
+static const char *nm(void)
+{
+    static char names[8][16];
+    static unsigned k;
+    char *b = names[k % 8];
+    snprintf(b, sizeof(names[0]), "b%u", k++);
+    return b;
+}
+static void cd_close(uam_chardev *cd) { uam_backend_close(cd ? &cd->backend : NULL); }
+static void nd_close(uam_netdev *nd) { uam_backend_close(nd ? &nd->backend : NULL); }
+
 #define CHECK(cond, ...) do {                                              \
         n_checks++;                                                        \
         if (!(cond)) {                                                     \
@@ -62,7 +76,7 @@ static void test_chardev_flow(void)
     static uint8_t input[6000];
     for (size_t i = 0; i < sizeof(input); i++)
         input[i] = (uint8_t)(i * 7);
-    uam_chardev *cd = uam_chardev_buffer_create(NULL, input, sizeof(input));
+    uam_chardev *cd = uam_chardev_buffer_create(g_w, nm(), NULL, input, sizeof(input));
     static sink s;
     s.window = 10;
     uam_chardev_set_frontend(cd, sink_can, sink_rx, &s);
@@ -73,7 +87,7 @@ static void test_chardev_flow(void)
     }
     CHECK(s.len == sizeof(input), "all input delivered (%zu)", s.len);
     CHECK(memcmp(s.data, input, sizeof(input)) == 0, "input in order, nothing lost");
-    uam_chardev_destroy(cd);
+    cd_close(cd);
 }
 
 /* ---- 16550 over a chardev ---------------------------------------------- */
@@ -81,7 +95,7 @@ static void test_chardev_flow(void)
 static void test_uart_chardev(void)
 {
     FILE *out = tmpfile();
-    uam_chardev *cd = uam_chardev_buffer_create(out, "ok", 2);
+    uam_chardev *cd = uam_chardev_buffer_create(g_w, nm(), out, "ok", 2);
     uam_machine *m = tm_new_order(&uam_isa_mips32, true);
     uam_device *u = uam_uart16550_create(m, "uart", cd);
     CHECK(tm_seal(m), "seal");   /* the UART attaches to its chardev */
@@ -94,7 +108,7 @@ static void test_uart_chardev(void)
     CHECK(v == 'k', "RBR = second byte");
     uam_device_ops_of(u)->write(u, 0, 1, 'Z');
     tm_free(m);
-    uam_chardev_destroy(cd);   /* flushes */
+    cd_close(cd);   /* flushes */
     rewind(out);
     CHECK(fgetc(out) == 'Z', "THR reaches the chardev output");
     fclose(out);
@@ -105,7 +119,7 @@ static void test_uart_chardev(void)
 static void test_uart_stride(void)
 {
     FILE *out = tmpfile();
-    uam_chardev *cd = uam_chardev_buffer_create(out, "ok", 2);
+    uam_chardev *cd = uam_chardev_buffer_create(g_w, nm(), out, "ok", 2);
     const uam_uart16550_cfg cfg = { .reg_shift = 2, .endian = UAM_ACC_BE };
     uam_machine *m = tm_new_order(&uam_isa_mips32, true);
     uam_device *u = uam_uart16550_create_cfg(m, "uart", cd, &cfg);
@@ -134,7 +148,7 @@ static void test_uart_stride(void)
     CHECK(!uam_uart16550_create_cfg(m, "x", NULL, &big), "reg_shift 6 does not fit");
     uam_bus_fini(&bus);
     tm_free(m);
-    uam_chardev_destroy(cd);
+    cd_close(cd);
     rewind(out);
     CHECK(fgetc(out) == 'Y' && fgetc(out) == 'Z', "THR through the word and its byte");
     fclose(out);
@@ -146,7 +160,7 @@ static void test_uart_stride(void)
  * to the UART's receive FIFO (a device reset, a snapshot restore). */
 static void test_console_hold(void)
 {
-    uam_chardev *cd = uam_chardev_buffer_create(NULL, "ok", 2);
+    uam_chardev *cd = uam_chardev_buffer_create(g_w, nm(), NULL, "ok", 2);
     uam_chardev_hold(cd, true);
     uam_machine *m = tm_new_order(&uam_isa_mips32, true);
     uam_device *u = uam_uart16550_create(m, "uart", cd);
@@ -163,7 +177,7 @@ static void test_console_hold(void)
     uam_device_ops_of(u)->read(u, 0, 1, &v);
     CHECK(v == 'k', "second byte after release");
     tm_free(m);
-    uam_chardev_destroy(cd);
+    cd_close(cd);
 }
 
 /* ---- fixed input after guest output (expect/send) --------------------- */
@@ -205,7 +219,7 @@ static void test_console_script(void)
         { UAM_CHARDEV_EXPECT, "$ ", 2 },
         { UAM_CHARDEV_SEND, "d", 1 },
     };
-    uam_chardev *cd = uam_chardev_script_create(NULL, steps, UAM_ARRAY_LEN(steps));
+    uam_chardev *cd = uam_chardev_script_create(g_w, nm(), NULL, steps, UAM_ARRAY_LEN(steps));
     static sink s;
     s.len = 0;
     s.window = 100;
@@ -217,7 +231,7 @@ static void test_console_script(void)
     CHECK(s.len == 3 && !memcmp(s.data, "abc", 3), "\"aaab\" matches \"aab\" (%zu)", s.len);
     uam_chardev_write(cd, "x$ y", 4);
     CHECK(s.len == 4 && s.data[3] == 'd', "pattern within one write (%zu)", s.len);
-    uam_chardev_destroy(cd);
+    cd_close(cd);
 }
 
 /* The bug this exists for: input that sits in the UART from power-on is
@@ -225,16 +239,16 @@ static void test_console_script(void)
  * after=, nothing is queued until the prompt is printed. */
 static void test_console_after_prompt(void)
 {
-    uam_chardev *cd = uam_chardev_open("file:/dev/null,in=/dev/null");
+    uam_chardev *cd = uam_chardev_open(g_w, nm(), "file:/dev/null,in=/dev/null");
     CHECK(cd != NULL, "file: with in= still opens");
-    uam_chardev_destroy(cd);
+    cd_close(cd);
     quiet(2, true);
-    uam_chardev *bad = uam_chardev_open("file:/dev/null,after=x");
+    uam_chardev *bad = uam_chardev_open(g_w, nm(), "file:/dev/null,after=x");
     quiet(2, false);
     CHECK(!bad, "after= without in= is refused");
 
     quiet(1, true);   /* string: writes the guest's output to stdout */
-    cd = uam_chardev_open("string:ls\\n\\x2cafter=\\n,after=# ");
+    cd = uam_chardev_open(g_w, nm(), "string:ls\\n\\x2cafter=\\n,after=# ");
     CHECK(cd != NULL, "string:...,after= opens");
     if (!cd) {
         quiet(1, false);
@@ -271,7 +285,7 @@ static void test_console_after_prompt(void)
         got[n++] = (char)v;
     }
     tm_free(m);
-    uam_chardev_destroy(cd);
+    cd_close(cd);
     quiet(1, false);
     CHECK(n == 8 && !memcmp(got, ",after=\n", 8), "one line per prompt, \\x2c kept (%zu)", n);
 }
@@ -291,7 +305,7 @@ static void test_console_script_file(const char *dir)
     fclose(f);
     char spec[600];
     snprintf(spec, sizeof(spec), "file:%s,script=%s", out, path);
-    uam_chardev *cd = uam_chardev_open(spec);
+    uam_chardev *cd = uam_chardev_open(g_w, nm(), spec);
     CHECK(cd != NULL, "file:OUT,script= opens");
     if (!cd)
         return;
@@ -306,7 +320,7 @@ static void test_console_script_file(const char *dir)
     CHECK(s.len == 13 && !memcmp(s.data + 5, "hunter2\r", 8), "password sent (%zu)", s.len);
     guest_puts(cd, "# ");
     CHECK(s.len == 26 && !memcmp(s.data + 13, "/wmi_example\n", 13), "command sent (%zu)", s.len);
-    uam_chardev_destroy(cd);
+    cd_close(cd);
     f = fopen(out, "r");
     char buf[64] = { 0 };
     CHECK(f && fread(buf, 1, sizeof(buf) - 1, f) == 19 && !strcmp(buf, "login: Password: # "),
@@ -321,7 +335,7 @@ static void test_console_script_file(const char *dir)
     }
     snprintf(spec, sizeof(spec), "script:%s", path);
     quiet(2, true);
-    cd = uam_chardev_open(spec);
+    cd = uam_chardev_open(g_w, nm(), spec);
     quiet(2, false);
     CHECK(!cd, "an unknown keyword is refused");
 }
@@ -361,7 +375,7 @@ static size_t restored_uart_input(uam_chardev *cd, const uam_snapshot *snap, boo
 static void test_console_snapshot(void)
 {
     uam_boards_register_stock();
-    uam_chardev *quiet = uam_chardev_buffer_create(NULL, NULL, 0);
+    uam_chardev *quiet = uam_chardev_buffer_create(g_w, nm(), NULL, NULL, 0);
     uam_board_config cfg = { .console = quiet };
     uam_world *w = uam_world_new();
     uam_machine *m = w && uam_board_find("rv32-ref")->build(w, &cfg) == UAM_OK
@@ -370,27 +384,27 @@ static void test_console_snapshot(void)
     CHECK(m, "build rv32-ref");
     if (!m) {
         uam_world_free(w);
-        uam_chardev_destroy(quiet);
+        cd_close(quiet);
         return;
     }
     uam_snapshot *snap = NULL;
     CHECK(uam_snapshot_take(m, &snap) == UAM_OK, "take");
     tm_free(m);
-    uam_chardev_destroy(quiet);
+    cd_close(quiet);
     if (!snap)
         return;
 
     char buf[16];
-    uam_chardev *cd = uam_chardev_buffer_create(NULL, "help\n", 5);
+    uam_chardev *cd = uam_chardev_buffer_create(g_w, nm(), NULL, "help\n", 5);
     size_t n = restored_uart_input(cd, snap, true, buf, sizeof(buf));
     CHECK(n == 5 && !memcmp(buf, "help\n", 5), "held input survives the restore (%zu bytes)", n);
-    uam_chardev_destroy(cd);
+    cd_close(cd);
 
     /* Unheld, the restore replaces the FIFO the input went into at build time. */
-    cd = uam_chardev_buffer_create(NULL, "help\n", 5);
+    cd = uam_chardev_buffer_create(g_w, nm(), NULL, "help\n", 5);
     n = restored_uart_input(cd, snap, false, buf, sizeof(buf));
     CHECK(n == 0, "unheld input is lost to the restore (the bug holding prevents)");
-    uam_chardev_destroy(cd);
+    cd_close(cd);
     uam_snapshot_free(snap);
 }
 
@@ -414,7 +428,7 @@ static void nic_link(void *ctx, bool up) { ((nic *)ctx)->link = up; }
 static void test_netdev(const char *dir)
 {
     uam_netdev *a, *b;
-    CHECK(uam_netdev_pair_create(&a, &b) == UAM_OK, "pair");
+    CHECK(uam_netdev_pair_create(g_w, nm(), nm(), &a, &b) == UAM_OK, "pair");
     nic na = { .ready = true }, nb = { .ready = false };
     uam_netdev_set_frontend(a, nic_can, nic_rx, nic_link, &na);
     uam_netdev_set_frontend(b, nic_can, nic_rx, nic_link, &nb);
@@ -434,10 +448,10 @@ static void test_netdev(const char *dir)
     CHECK(uam_netdev_send(b, frame, 60), "send b->a");
     CHECK(na.frames == 1, "a received");
 
-    uam_netdev_destroy(a);     /* closes the capture */
+    nd_close(a);     /* closes the capture */
     CHECK(!nb.link, "peer link down when the other end goes away");
     CHECK(!uam_netdev_send(b, frame, 60), "send on a dead link fails");
-    uam_netdev_destroy(b);
+    nd_close(b);
 
     struct stat st;
     CHECK(stat(pcap, &st) == 0 && st.st_size == 24 + 3 * 16 + 60 + 42 + 60,
@@ -492,8 +506,8 @@ static void test_tun_adapter(void)
 {
     int sv[2];
     CHECK(socketpair(AF_UNIX, SOCK_DGRAM, 0, sv) == 0, "socketpair");
-    uam_netdev *nd = uam_netdev_tap_fd_create(sv[0], true);
-    CHECK(nd != NULL && !strcmp(nd->ops->type, "tun"), "tun over an fd");
+    uam_netdev *nd = uam_netdev_tap_fd_create(g_w, nm(), sv[0], true);
+    CHECK(nd != NULL && !strcmp(uam_brick_type_name(&nd->backend.brick), "netdev-tun-fd"), "tun over an fd");
     if (!nd)
         return;
     grab g = { 0 };
@@ -566,7 +580,7 @@ static void test_tun_adapter(void)
     CHECK(!uam_netdev_send(nd, f, 60), "LLDP dropped");
 
     uam_netdev_set_frontend(nd, NULL, NULL, NULL, NULL);
-    uam_netdev_destroy(nd);
+    nd_close(nd);
     close(sv[1]);
 }
 
@@ -637,7 +651,7 @@ static void test_virtio_net(void)
     CHECK(uam_virtio_net_create(dm, "virtio1", &space, NULL, NULL) == NULL, "a netdev is required");
 
     uam_netdev *a, *b;
-    uam_netdev_pair_create(&a, &b);
+    uam_netdev_pair_create(g_w, nm(), nm(), &a, &b);
     grab peer = { 0 };
     uam_netdev_set_frontend(b, grab_can, grab_rx, NULL, &peer);
     uam_device *d = uam_virtio_net_create(dm, "virtio0", &space, a, NULL);
@@ -708,8 +722,8 @@ static void test_virtio_net(void)
     CHECK(reg(d, 0x070) == 0 && irq_level == 0, "status 0 resets");
 
     tm_free(dm);
-    uam_netdev_destroy(a);
-    uam_netdev_destroy(b);
+    nd_close(a);
+    nd_close(b);
     uam_bus_fini(&bus);
 }
 
@@ -778,7 +792,7 @@ static void test_host_loop(const char *dir)
     char path[512], spec[520];
     snprintf(path, sizeof(path), "%s/console.sock", dir);
     snprintf(spec, sizeof(spec), "unix:%s", path);
-    uam_chardev *cd = uam_chardev_open(spec);
+    uam_chardev *cd = uam_chardev_open(g_w, nm(), spec);
     CHECK(cd != NULL, "unix socket chardev");
     if (!cd)
         return;
@@ -804,7 +818,7 @@ static void test_host_loop(const char *dir)
     uam_host_destroy(h);
     uam_chardev_set_frontend(cd, NULL, NULL, NULL);
     tm_free(m);
-    uam_chardev_destroy(cd);
+    cd_close(cd);
     close(c);
 }
 
@@ -873,7 +887,7 @@ static void test_host_stall(const char *dir)
     char path[512], spec[520];
     snprintf(path, sizeof(path), "%s/stall.sock", dir);
     snprintf(spec, sizeof(spec), "unix:%s", path);
-    uam_chardev *cd = uam_chardev_open(spec);
+    uam_chardev *cd = uam_chardev_open(g_w, nm(), spec);
     CHECK(cd != NULL, "unix socket chardev");
     if (!cd)
         return;
@@ -923,7 +937,7 @@ static void test_host_stall(const char *dir)
     uam_host_destroy(h);
     uam_chardev_set_frontend(cd, NULL, NULL, NULL);
     tm_free(m);
-    uam_chardev_destroy(cd);
+    cd_close(cd);
     close(c);
 }
 
@@ -957,6 +971,7 @@ int main(void)
         perror("mkdtemp");
         return 1;
     }
+    g_w = uam_world_new();
     test_chardev_flow();
     test_uart_chardev();
     test_uart_stride();
@@ -971,6 +986,8 @@ int main(void)
     test_host_stall(dir);
     test_registry();
     test_console_snapshot();   /* uses the stock boards test_registry registers */
+    CHECK(!uam_world_next(g_w, NULL), "every test closed what it opened");
+    uam_world_free(g_w);
 
     char cmd[600];
     snprintf(cmd, sizeof(cmd), "rm -rf %s", dir);

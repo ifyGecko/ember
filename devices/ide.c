@@ -854,5 +854,5 @@ uam_status uam_ide_attach(uam_device *dv, unsigned channel, unsigned drive, uam_
     d->model = atapi ? "UAM ATAPI DVD-ROM" : "UAM ATA disk";
     d->product = "ATAPI DVD-ROM   ";
     channel_reset(c);
-    return UAM_OK;
+    return uam_backend_take(&bd->backend, &dv->brick);   /* a persistent store notes it */
 }

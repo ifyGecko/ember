@@ -7,12 +7,6 @@
 
 #include "uam/chardev.h"
 
-void uam_chardev_init(uam_chardev *cd, const uam_chardev_ops *ops)
-{
-    memset(cd, 0, sizeof(*cd));
-    cd->ops = ops;
-}
-
 size_t uam_chardev_write(uam_chardev *cd, const void *buf, size_t len)
 {
     if (!cd)
@@ -58,6 +52,8 @@ void uam_chardev_set_frontend(uam_chardev *cd, size_t (*can_receive)(void *ctx),
     cd->can_receive = can_receive;
     cd->receive = receive;
     cd->fe_ctx = ctx;
+    /* A device sets its frontend in its seal op: it takes the chardev. */
+    cd->backend.taker = receive ? uam_backend_sealing(&cd->backend) : NULL;
     deliver(cd);
 }
 
@@ -117,15 +113,6 @@ void uam_chardev_poll(uam_chardev *cd)
     if (cd->ops->poll && cd->rx_len < UAM_CHARDEV_RXBUF)
         cd->ops->poll(cd);
     deliver(cd);
-}
-
-void uam_chardev_destroy(uam_chardev *cd)
-{
-    if (!cd)
-        return;
-    uam_subs_free(&cd->taps);
-    if (cd->ops->destroy)
-        cd->ops->destroy(cd);
 }
 
 int uam_chardev_add_tap(uam_chardev *cd, uam_chardev_tap_fn fn, void *ctx)

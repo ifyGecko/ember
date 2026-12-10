@@ -20,12 +20,15 @@ void uam_world_free(uam_world *w)
     /* The nodes leave the hub while every machine is whole (what the hub hands the ones
      * still there on a leave reaches a live device). Then the machines, the last created
      * first: their devices may still let go of a port, and their clocks disarm the nodes'
-     * timers. Then the nodes, the hub, and what is left of the machines. */
+     * timers. Then the world's backends, which the devices have let go of, the last opened
+     * first; then the nodes (a link-backed backend lets go of its port), the hub, and what is
+     * left of the machines. */
     for (unsigned i = w->n; i-- > 0;)
         if (w->machines[i]->link_node)
             uam_link_node_set_transport(w->machines[i]->link_node, NULL, NULL);
     for (unsigned i = w->n; i-- > 0;)
         uam_machine_destroy(w->machines[i]);
+    uam_world_backends_free(w);
     for (unsigned i = w->n; i-- > 0;)
         uam_link_node_destroy(w->machines[i]->link_node);
     uam_link_hub_destroy(w->hub);
@@ -83,10 +86,48 @@ uam_machine *uam_world_machine(uam_world *w, unsigned i)
 
 uam_world *uam_machine_world(const uam_machine *m) { return m->world; }
 
+void uam_world_own_add(uam_world *w, uam_brick *b)
+{
+    b->next = NULL;
+    if (w->own_last)
+        w->own_last->next = b;
+    else
+        w->own = b;
+    w->own_last = b;
+}
+
+void uam_world_own_remove(uam_world *w, uam_brick *b)
+{
+    uam_brick *prev = NULL;
+    for (uam_brick *x = w->own; x; prev = x, x = x->next) {
+        if (x != b)
+            continue;
+        if (prev)
+            prev->next = b->next;
+        else
+            w->own = b->next;
+        if (w->own_last == b)
+            w->own_last = prev;
+        b->next = NULL;
+        return;
+    }
+}
+
+uam_brick *uam_world_next(uam_world *w, uam_brick *after)
+{
+    return !w ? NULL : after ? after->next : w->own;
+}
+
 uam_brick *uam_world_find(uam_world *w, const char *path)
 {
     if (!w || !path)
         return NULL;
+    if (path[0] == '/') {                 /* "/name": a brick of the world */
+        for (uam_brick *b = w->own; b; b = b->next)
+            if (!strcmp(b->name, path + 1))
+                return b;
+        return NULL;
+    }
     const char *slash = strchr(path, '/');
     if (!slash)
         return w->n == 1 ? uam_machine_find(w->machines[0], path) : NULL;

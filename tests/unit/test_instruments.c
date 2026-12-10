@@ -646,32 +646,34 @@ static void test_shared_places(void)
     three_rounds("guard observers", &a, &b, guard_round);
 
     /* A chardev's taps. */
-    static const uam_chardev_ops cd_ops = { .type = "test" };
-    uam_chardev cd;
-    uam_chardev_init(&cd, &cd_ops);
-    a = (psub){ 'A', -1, -1, tap_remove, &cd };
-    b = (psub){ 'B', -1, -1, tap_remove, &cd };
-    a.id = uam_chardev_add_tap(&cd, on_tap, &a);
-    b.id = uam_chardev_add_tap(&cd, on_tap, &b);
+    static const uam_chardev_ops cd_ops = {
+        .backend = { .brick = { .kind = UAM_KIND_BACKEND, .type = "chardev-test" } } };
+    uam_chardev *cd = uam_chardev_new(uam_machine_world(m), "taps-cd", sizeof(*cd), &cd_ops);
+    CHECK(cd, "a chardev");
+    a = (psub){ 'A', -1, -1, tap_remove, cd };
+    b = (psub){ 'B', -1, -1, tap_remove, cd };
+    a.id = uam_chardev_add_tap(cd, on_tap, &a);
+    b.id = uam_chardev_add_tap(cd, on_tap, &b);
     CHECK(a.id >= 0 && b.id >= 0 && a.id != b.id, "two chardev taps");
     three_rounds("chardev taps", &a, &b, tap_round);
-    uam_chardev_destroy(&cd);
+    uam_backend_close(&cd->backend);
 
     /* A netdev's taps: each released once, when removed or when the netdev goes. */
-    static const uam_netdev_ops nd_ops = { .type = "test" };
-    uam_netdev nd;
-    uam_netdev_init(&nd, &nd_ops);
-    a = (psub){ 'A', -1, -1, ntap_remove, &nd };
-    b = (psub){ 'B', -1, -1, ntap_remove, &nd };
-    a.id = uam_netdev_add_tap(&nd, &frame_tap, &a);
-    b.id = uam_netdev_add_tap(&nd, &frame_tap, &b);
+    static const uam_netdev_ops nd_ops = {
+        .backend = { .brick = { .kind = UAM_KIND_BACKEND, .type = "netdev-test" } } };
+    uam_netdev *nd = uam_netdev_new(uam_machine_world(m), "taps-nd", sizeof(*nd), &nd_ops);
+    CHECK(nd, "a netdev");
+    a = (psub){ 'A', -1, -1, ntap_remove, nd };
+    b = (psub){ 'B', -1, -1, ntap_remove, nd };
+    a.id = uam_netdev_add_tap(nd, &frame_tap, &a);
+    b.id = uam_netdev_add_tap(nd, &frame_tap, &b);
     CHECK(a.id >= 0 && b.id >= 0 && a.id != b.id, "two netdev taps");
     releases = 0;
     three_rounds("netdev taps", &a, &b, ntap_round);
     CHECK(releases == 2, "each tap released once as it is removed (%u)", releases);
-    int c = uam_netdev_add_tap(&nd, &frame_tap, &a);
+    int c = uam_netdev_add_tap(nd, &frame_tap, &a);
     CHECK(c >= 0, "a third tap");
-    uam_netdev_destroy(&nd);
+    uam_backend_close(&nd->backend);
     CHECK(releases == 3, "the one left is released with the netdev (%u)", releases);
 
     /* The host's ticks. */

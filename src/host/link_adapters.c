@@ -10,6 +10,11 @@
  * does not fit stays in the port's queue and the adapter looks again a fixed
  * number of ticks later - a timer, so that it happens at the same guest time
  * in every run. The chardev's and netdev's own queues are saved with the port.
+ *
+ * Live (uam/backend.h): while the port's node is connected to a hub in another
+ * process that keeps no exact time (free or loose), messages arrive as the host
+ * delivers them. A hub in this process (the world's), an exact hub, or no hub
+ * at all gives the same input in every run.
  */
 #include <stdlib.h>
 #include <string.h>
@@ -31,6 +36,14 @@ typedef struct link_cd {
 static uam_clock *port_clock(const uam_link_port *p)
 {
     return uam_link_node_clock(uam_link_port_node(p));
+}
+
+static bool port_live(const uam_link_port *p)
+{
+    const uam_link_node *n = uam_link_port_node(p);
+    const uam_link_transport *t = uam_link_node_transport(n, NULL);
+    return uam_link_node_connected(n) && t && t->type && strcmp(t->type, "hub")
+           && uam_link_node_sync(n) != UAM_LINK_EXACT;
 }
 
 /* Push what is left of the last message; true once it has all gone. */
@@ -85,13 +98,17 @@ static void cd_poll(uam_chardev *cd)
         uam_link_accept_input(l->port);
 }
 
-static void cd_destroy(uam_chardev *cd)
+static void cd_destroy(uam_brick *brick)
 {
-    link_cd *l = UAM_CONTAINER_OF(cd, link_cd, cd);
+    link_cd *l = (link_cd *)(void *)brick;
     uam_link_port_set_frontend(l->port, NULL, NULL, NULL, NULL);
     uam_link_port_set_state(l->port, NULL, NULL, NULL);
     free(l->rest);
-    free(l);
+}
+
+static bool cd_live(const uam_backend *b)
+{
+    return port_live(((const link_cd *)(const void *)b)->port);
 }
 
 static void cd_save(void *ctx, uam_state_writer *w)
@@ -131,15 +148,18 @@ static void cd_restore(void *ctx, uam_state_reader *r)
     }
 }
 
-static const uam_chardev_ops link_cd_ops = { .type = "link", .write = cd_write, .poll = cd_poll,
-                                             .destroy = cd_destroy };
+static const uam_chardev_ops link_cd_ops = {
+    .backend = { .brick = { .kind = UAM_KIND_BACKEND, .type = "chardev-link",
+                            .destroy = cd_destroy },
+                 .live = cd_live },
+    .write = cd_write, .poll = cd_poll,
+};
 
-uam_chardev *uam_chardev_link_create(uam_link_port *port)
+uam_chardev *uam_chardev_link_create(uam_world *w, const char *name, uam_link_port *port)
 {
-    link_cd *l = port ? calloc(1, sizeof(*l)) : NULL;
+    link_cd *l = port ? uam_chardev_new(w, name, sizeof(*l), &link_cd_ops) : NULL;
     if (!l)
         return NULL;
-    uam_chardev_init(&l->cd, &link_cd_ops);
     l->port = port;
     uam_link_port_set_state(port, cd_save, cd_restore, l);
     uam_link_port_set_frontend(port, cd_can_receive, cd_receive, NULL, l);
@@ -194,12 +214,16 @@ static void nd_poll(uam_netdev *nd)
         uam_link_accept_input(l->port);
 }
 
-static void nd_destroy(uam_netdev *nd)
+static void nd_destroy(uam_brick *brick)
 {
-    link_nd *l = UAM_CONTAINER_OF(nd, link_nd, nd);
+    link_nd *l = (link_nd *)(void *)brick;
     uam_link_port_set_frontend(l->port, NULL, NULL, NULL, NULL);
     uam_link_port_set_state(l->port, NULL, NULL, NULL);
-    free(l);
+}
+
+static bool nd_live(const uam_backend *b)
+{
+    return port_live(((const link_nd *)(const void *)b)->port);
 }
 
 static void nd_drop_queue(uam_netdev *nd)
@@ -251,15 +275,18 @@ static void nd_restore(void *ctx, uam_state_reader *r)
     l->nd.link_up = uam_link_port_up(l->port) ? true : up;
 }
 
-static const uam_netdev_ops link_nd_ops = { .type = "link", .send = nd_send, .poll = nd_poll,
-                                            .destroy = nd_destroy };
+static const uam_netdev_ops link_nd_ops = {
+    .backend = { .brick = { .kind = UAM_KIND_BACKEND, .type = "netdev-link",
+                            .destroy = nd_destroy },
+                 .live = nd_live },
+    .send = nd_send, .poll = nd_poll,
+};
 
-uam_netdev *uam_netdev_link_create(uam_link_port *port)
+uam_netdev *uam_netdev_link_create(uam_world *w, const char *name, uam_link_port *port)
 {
-    link_nd *l = port ? calloc(1, sizeof(*l)) : NULL;
+    link_nd *l = port ? uam_netdev_new(w, name, sizeof(*l), &link_nd_ops) : NULL;
     if (!l)
         return NULL;
-    uam_netdev_init(&l->nd, &link_nd_ops);
     l->port = port;
     l->nd.link_up = uam_link_port_up(port);
     uam_link_port_set_state(port, nd_save, nd_restore, l);

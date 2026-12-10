@@ -586,6 +586,8 @@ uam_status uam_fdc_insert(uam_device *dv, unsigned drive, uam_blockdev *bd, bool
     if (drive > 1 || (bd && bd->sector_size != 512))
         return UAM_ERR_INVALID;
     fdrive *d = &f->d[drive];
+    if (d->bd && d->bd != bd)
+        uam_backend_take(&d->bd->backend, NULL);   /* ejected */
     d->bd = bd;
     d->ro = read_only;
     d->changed = true;
@@ -593,5 +595,6 @@ uam_status uam_fdc_insert(uam_device *dv, unsigned drive, uam_blockdev *bd, bool
         d->bd = NULL;
         return UAM_ERR_INVALID;
     }
-    return UAM_OK;
+    return bd ? uam_backend_take(&bd->backend, &dv->brick) : UAM_OK;   /* a persistent store
+                                                                        * notes it */
 }

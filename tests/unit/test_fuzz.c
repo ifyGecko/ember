@@ -1913,16 +1913,21 @@ static void test_disks(const target *t)
     uam_board_config bc = { .options = rw, .n_options = 1 };
     uam_blockdev *bd = NULL;
     CHECK(uam_board_open_disk(m, &bc, "disk", 512, &bd) == UAM_OK && bd, "open the disk rw");
-    EQ64(uam_machine_n_unrestorable(m), 1, "an rw disk is noted");
+    CHECK(bd && uam_backend_store_mode(&bd->backend) == UAM_STORE_PERSISTENT, "a persistent store");
+    EQ64(uam_machine_n_unrestorable(m), 0, "opened, the store notes nothing yet");
+    uam_device *ahci = uam_ahci_create(m, "ahci", 1, 0xFFFE, 1, 0);
+    CHECK(ahci && uam_ahci_attach(ahci, 0, bd, false) == UAM_OK, "attach the rw disk");
+    EQ64(uam_machine_n_unrestorable(m), 1, "taken by a device, it notes the machine itself");
+    CHECK(bd && uam_backend_taker(&bd->backend) == &ahci->brick, "the controller took it");
     machine_ready(m, t, BK_INTERP);
     uam_fuzz_config cfg = { .begin_pc = t->begin, .iter_insns = 20000, .boot_insns = 100000,
                             .map_size = MAP_SIZE };
     char err[512];
     CHECK(uam_fuzz_create(m, &cfg, err, sizeof(err)) == NULL, "a write-through disk is refused");
-    CHECK(strstr(err, path) && strstr(err, "disk-mode=volatile") && !strchr(err, '\n'),
-          "one line naming the disk and the remedy: %s", err);
-    tm_free(m);
-    uam_blockdev_close(bd);
+    CHECK(strstr(err, "/disk (blockdev-file)") && strstr(err, "main/ahci")
+          && strstr(err, "open it volatile") && !strchr(err, '\n'),
+          "one line naming the store, its taker and the remedy: %s", err);
+    tm_free(m);   /* the disk with it */
 
     /* The same disk opened volatile: in the snapshot, so every input sees the disk the
      * boot left. */
@@ -1932,7 +1937,7 @@ static void test_disks(const target *t)
     bd = NULL;
     CHECK(uam_board_open_disk(m, &bc, "disk", 512, &bd) == UAM_OK && bd, "open the disk volatile");
     EQ64(uam_machine_n_unrestorable(m), 0, "a volatile disk is not noted");
-    uam_device *ahci = uam_ahci_create(m, "ahci", 1, 0xFFFE, 1, 0);
+    ahci = uam_ahci_create(m, "ahci", 1, 0xFFFE, 1, 0);
     CHECK(ahci != NULL, "create the device");
     CHECK(uam_ahci_attach(ahci, 0, bd, false) == UAM_OK, "attach");
     machine_ready(m, t, BK_INTERP);
@@ -1954,8 +1959,7 @@ static void test_disks(const target *t)
                   d.seen[i]);
         uam_fuzz_destroy(f);
     }
-    tm_free(m);
-    uam_blockdev_close(bd);
+    tm_free(m);   /* the disk with it */
     unlink(path);
 }
 

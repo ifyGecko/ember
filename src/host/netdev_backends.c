@@ -44,16 +44,14 @@ static bool null_send(uam_netdev *nd, const void *f, size_t len)
     return true;
 }
 
-static void free_nd(uam_netdev *nd) { free(nd); }
+static const uam_netdev_ops null_ops = {
+    .backend = { .brick = { .kind = UAM_KIND_BACKEND, .type = "netdev-null" } },
+    .send = null_send,
+};
 
-static const uam_netdev_ops null_ops = { .type = "null", .send = null_send, .destroy = free_nd };
-
-uam_netdev *uam_netdev_null_create(void)
+uam_netdev *uam_netdev_null_create(uam_world *w, const char *name)
 {
-    uam_netdev *nd = malloc(sizeof(*nd));
-    if (nd)
-        uam_netdev_init(nd, &null_ops);
-    return nd;
+    return uam_netdev_new(w, name, sizeof(uam_netdev), &null_ops);
 }
 
 /* ---- file-descriptor backends: tap, tun, udp ------------------------------- */
@@ -296,30 +294,40 @@ static void fdn_poll(uam_netdev *nd)
     }
 }
 
-static void fdn_destroy(uam_netdev *nd)
+static void fdn_destroy(uam_brick *brick)
 {
-    fd_nd *f = to_fdn(nd);
+    fd_nd *f = (fd_nd *)(void *)brick;
     if (f->fd >= 0)
         close(f->fd);
-    free(f);
 }
 
-static const uam_netdev_ops tap_ops = {
-    .type = "tap", .send = fdn_send, .fd = fdn_fd, .poll = fdn_poll, .destroy = fdn_destroy,
-};
-static const uam_netdev_ops tun_ops = {
-    .type = "tun", .send = fdn_send, .fd = fdn_fd, .poll = fdn_poll, .destroy = fdn_destroy,
-};
-static const uam_netdev_ops udp_ops = {
-    .type = "udp", .send = fdn_send, .fd = fdn_fd, .poll = fdn_poll, .destroy = fdn_destroy,
-};
-
-static fd_nd *fdn_new(int fd, fdn_kind kind)
+/* Frames from the host arrive as the machine runs, while the descriptor is open. */
+static bool fdn_live(const uam_backend *b)
 {
-    fd_nd *f = calloc(1, sizeof(*f));
+    return ((const fd_nd *)(const void *)b)->fd >= 0;
+}
+
+#define FDN_OPS(name_, type_)                                                               \
+    static const uam_netdev_ops name_ = {                                                 \
+        .backend = { .brick = { .kind = UAM_KIND_BACKEND, .type = type_,                  \
+                                .destroy = fdn_destroy },                                 \
+                     .live = fdn_live },                                                  \
+        .send = fdn_send, .fd = fdn_fd, .poll = fdn_poll,                                 \
+    }
+FDN_OPS(tap_ops, "netdev-tap");
+FDN_OPS(tun_ops, "netdev-tun");
+FDN_OPS(tap_fd_ops, "netdev-tap-fd");
+FDN_OPS(tun_fd_ops, "netdev-tun-fd");
+FDN_OPS(udp_ops, "netdev-udp");
+
+/* A netdev on `fd` (its ops say which constructor made it); the fd is the caller's to close
+ * when this fails. */
+static fd_nd *fdn_new(uam_world *w, const char *name, const uam_netdev_ops *ops, int fd,
+                      fdn_kind kind)
+{
+    fd_nd *f = uam_netdev_new(w, name, sizeof(*f), ops);
     if (!f)
         return NULL;
-    uam_netdev_init(&f->nd, kind == FDN_TUN ? &tun_ops : kind == FDN_UDP ? &udp_ops : &tap_ops);
     f->fd = fd;
     f->kind = kind;
 #ifdef __APPLE__
@@ -462,9 +470,9 @@ static void vmn_poll(uam_netdev *nd)
     (void)!write(v->pipe_wr, "", 1);
 }
 
-static void vmn_destroy(uam_netdev *nd)
+static void vmn_destroy(uam_brick *brick)
 {
-    vmnet_nd *v = to_vmn(nd);
+    vmnet_nd *v = (vmnet_nd *)(void *)brick;
     if (v->iface) {
         vmnet_interface_set_event_callback(v->iface, VMNET_INTERFACE_PACKETS_AVAILABLE, NULL, NULL);
         dispatch_semaphore_t done = dispatch_semaphore_create(0);
@@ -477,16 +485,20 @@ static void vmn_destroy(uam_netdev *nd)
     }
     if (v->queue)
         dispatch_release(v->queue);
-    close(v->pipe_rd);
-    close(v->pipe_wr);
-    free(v);
+    if (v->pipe_rd >= 0)
+        close(v->pipe_rd);
+    if (v->pipe_wr >= 0)
+        close(v->pipe_wr);
 }
 
 static const uam_netdev_ops vmnet_ops = {
-    .type = "tap", .send = vmn_send, .fd = vmn_fd, .poll = vmn_poll, .destroy = vmn_destroy,
+    .backend = { .brick = { .kind = UAM_KIND_BACKEND, .type = "netdev-tap",
+                            .destroy = vmn_destroy,
+                            .flags = UAM_BRICK_NONDETERMINISTIC } },
+    .send = vmn_send, .fd = vmn_fd, .poll = vmn_poll,
 };
 
-static uam_netdev *vmnet_create(const char *spec)
+static uam_netdev *vmnet_create(uam_world *w, const char *name, const char *spec)
 {
     xpc_object_t desc = xpc_dictionary_create(NULL, NULL, 0);
     xpc_dictionary_set_uint64(desc, vmnet_operation_mode_key, VMNET_HOST_MODE);
@@ -517,10 +529,12 @@ static uam_netdev *vmnet_create(const char *spec)
         xpc_dictionary_set_string(desc, vmnet_end_address_key, end);
         xpc_dictionary_set_string(desc, vmnet_subnet_mask_key, mask);
     }
-    vmnet_nd *v = calloc(1, sizeof(*v));
+    vmnet_nd *v = uam_netdev_new(w, name, sizeof(*v), &vmnet_ops);
     int p[2];
+    if (v)
+        v->pipe_rd = v->pipe_wr = -1;
     if (!v || pipe(p) != 0) {
-        free(v);
+        uam_backend_close(v ? &v->nd.backend : NULL);
         xpc_release(desc);
         return NULL;
     }
@@ -530,7 +544,6 @@ static uam_netdev *vmnet_create(const char *spec)
         fcntl(p[k], F_SETFL, fcntl(p[k], F_GETFL) | O_NONBLOCK);
         fcntl(p[k], F_SETFD, FD_CLOEXEC);
     }
-    uam_netdev_init(&v->nd, &vmnet_ops);
     v->queue = dispatch_queue_create("uam.vmnet", DISPATCH_QUEUE_SERIAL);
     dispatch_semaphore_t started = dispatch_semaphore_create(0);
     __block vmnet_return_t status = VMNET_FAILURE;
@@ -555,7 +568,7 @@ static uam_netdev *vmnet_create(const char *spec)
         uam_log(UAM_LOG_ERROR, "netdev", "cannot start a vmnet host-mode interface (vmnet status %d)%s",
                 (int)status, geteuid() ? ": it needs root (or the com.apple.vm.networking entitlement)" : "");
         v->iface = NULL;
-        vmn_destroy(&v->nd);
+        uam_backend_close(&v->nd.backend);
         return NULL;
     }
     v->max_packet = max_packet ? max_packet : 1514;
@@ -571,54 +584,57 @@ static uam_netdev *vmnet_create(const char *spec)
 }
 #endif
 
-static uam_netdev *tuntap_create(const char *ifname, bool tun)
+static uam_netdev *tuntap_create(uam_world *w, const char *name, const char *ifname, bool tun)
 {
 #if defined(__linux__) || defined(__APPLE__)
-    char name[IFNAMSIZ];
+    char ifn[IFNAMSIZ];
 #ifdef __linux__
-    int fd = tuntap_open(ifname, tun ? IFF_TUN : IFF_TAP, name);
+    int fd = tuntap_open(ifname, tun ? IFF_TUN : IFF_TAP, ifn);
 #else
     if (!tun)
-        return vmnet_create(ifname);
-    int fd = utun_open(ifname, name);
+        return vmnet_create(w, name, ifname);
+    int fd = utun_open(ifname, ifn);
 #endif
     if (fd < 0)
         return NULL;
-    fd_nd *f = fdn_new(fd, tun ? FDN_TUN : FDN_TAP);
+    fd_nd *f = fdn_new(w, name, tun ? &tun_ops : &tap_ops, fd, tun ? FDN_TUN : FDN_TAP);
     if (!f) {
         close(fd);
         return NULL;
     }
-    uam_log(UAM_LOG_INFO, "netdev", "attached to %s %s", tun ? "tun" : "tap", name);
+    uam_log(UAM_LOG_INFO, "netdev", "attached to %s %s", tun ? "tun" : "tap", ifn);
     return &f->nd;
 #else
+    (void)w;
+    (void)name;
     (void)ifname;
     uam_log(UAM_LOG_ERROR, "netdev", "%s is only supported on Linux and macOS", tun ? "tun" : "tap");
     return NULL;
 #endif
 }
 
-uam_netdev *uam_netdev_tap_create(const char *ifname)
+uam_netdev *uam_netdev_tap_create(uam_world *w, const char *name, const char *ifname)
 {
-    return tuntap_create(ifname, false);
+    return tuntap_create(w, name, ifname, false);
 }
 
-uam_netdev *uam_netdev_tun_create(const char *ifname)
+uam_netdev *uam_netdev_tun_create(uam_world *w, const char *name, const char *ifname)
 {
-    return tuntap_create(ifname, true);
+    return tuntap_create(w, name, ifname, true);
 }
 
-uam_netdev *uam_netdev_tap_fd_create(int fd, bool tun)
+uam_netdev *uam_netdev_tap_fd_create(uam_world *w, const char *name, int fd, bool tun)
 {
     if (fd < 0 || fcntl(fd, F_GETFD) < 0) {
         uam_log(UAM_LOG_ERROR, "netdev", "fd %d is not open", fd);
         return NULL;
     }
-    fd_nd *f = fdn_new(fd, tun ? FDN_TUN : FDN_TAP);
+    fd_nd *f = fdn_new(w, name, tun ? &tun_fd_ops : &tap_fd_ops, fd, tun ? FDN_TUN : FDN_TAP);
     return f ? &f->nd : NULL;
 }
 
-uam_netdev *uam_netdev_udp_create(uint16_t local_port, const char *remote_host, uint16_t remote_port)
+uam_netdev *uam_netdev_udp_create(uam_world *w, const char *name, uint16_t local_port,
+                                  const char *remote_host, uint16_t remote_port)
 {
     char port[8];
     snprintf(port, sizeof(port), "%u", remote_port);
@@ -637,7 +653,7 @@ uam_netdev *uam_netdev_udp_create(uint16_t local_port, const char *remote_host, 
         freeaddrinfo(res);
         return NULL;
     }
-    fd_nd *f = fdn_new(fd, FDN_UDP);
+    fd_nd *f = fdn_new(w, name, &udp_ops, fd, FDN_UDP);
     if (!f) {
         close(fd);
         freeaddrinfo(res);
@@ -665,28 +681,31 @@ static bool pair_send(uam_netdev *nd, const void *frame, size_t len)
     return true;
 }
 
-static void pair_destroy(uam_netdev *nd)
+static void pair_destroy(uam_brick *brick)
 {
-    pair_nd *p = UAM_CONTAINER_OF(nd, pair_nd, nd);
+    pair_nd *p = (pair_nd *)(void *)brick;
     if (p->peer) {
         p->peer->peer = NULL;
         uam_netdev_set_link(&p->peer->nd, false);
     }
-    free(p);
 }
 
-static const uam_netdev_ops pair_ops = { .type = "pair", .send = pair_send, .destroy = pair_destroy };
+static const uam_netdev_ops pair_ops = {
+    .backend = { .brick = { .kind = UAM_KIND_BACKEND, .type = "netdev-pair",
+                            .destroy = pair_destroy } },
+    .send = pair_send,
+};
 
-uam_status uam_netdev_pair_create(uam_netdev **a, uam_netdev **b)
+uam_status uam_netdev_pair_create(uam_world *w, const char *name_a, const char *name_b,
+                                  uam_netdev **a, uam_netdev **b)
 {
-    pair_nd *x = calloc(1, sizeof(*x)), *y = calloc(1, sizeof(*y));
+    *a = *b = NULL;
+    pair_nd *x = uam_netdev_new(w, name_a, sizeof(*x), &pair_ops);
+    pair_nd *y = x ? uam_netdev_new(w, name_b, sizeof(*y), &pair_ops) : NULL;
     if (!x || !y) {
-        free(x);
-        free(y);
-        return UAM_ERR_NOMEM;
+        uam_backend_close(x ? &x->nd.backend : NULL);
+        return UAM_ERR_INVALID;
     }
-    uam_netdev_init(&x->nd, &pair_ops);
-    uam_netdev_init(&y->nd, &pair_ops);
     x->peer = y;
     y->peer = x;
     *a = &x->nd;
@@ -742,7 +761,7 @@ uam_status uam_netdev_capture(uam_netdev *nd, const char *path)
 
 /* ---- spec parser ------------------------------------------------------------ */
 
-uam_netdev *uam_netdev_open(const char *spec)
+uam_netdev *uam_netdev_open(uam_world *w, const char *name, const char *spec)
 {
     char *copy = strdup(spec);
     if (!copy)
@@ -754,30 +773,30 @@ uam_netdev *uam_netdev_open(const char *spec)
     }
     uam_netdev *nd = NULL;
     if (!strcmp(copy, "null")) {
-        nd = uam_netdev_null_create();
+        nd = uam_netdev_null_create(w, name);
     } else if (!strncmp(copy, "tap:", 4)) {
-        nd = uam_netdev_tap_create(copy + 4);
+        nd = uam_netdev_tap_create(w, name, copy + 4);
     } else if (!strncmp(copy, "tun:", 4)) {
-        nd = uam_netdev_tun_create(copy + 4);
+        nd = uam_netdev_tun_create(w, name, copy + 4);
     } else if (!strncmp(copy, "tap-fd:", 7) || !strncmp(copy, "tun-fd:", 7)) {
         char *end;
         long fd = strtol(copy + 7, &end, 10);
         if (end != copy + 7 && !*end)
-            nd = uam_netdev_tap_fd_create((int)fd, copy[1] == 'u');
+            nd = uam_netdev_tap_fd_create(w, name, (int)fd, copy[1] == 'u');
         else
             uam_log(UAM_LOG_ERROR, "netdev", "expected %.6s:FD, got '%s'", copy, copy);
     } else if (!strncmp(copy, "udp:", 4)) {
         unsigned lport = 0, rport = 0;
         char rhost[256] = { 0 };
         if (sscanf(copy + 4, "%u:%255[^:]:%u", &lport, rhost, &rport) == 3)
-            nd = uam_netdev_udp_create((uint16_t)lport, rhost, (uint16_t)rport);
+            nd = uam_netdev_udp_create(w, name, (uint16_t)lport, rhost, (uint16_t)rport);
         else
             uam_log(UAM_LOG_ERROR, "netdev", "expected udp:LPORT:RHOST:RPORT, got '%s'", copy);
     } else {
         uam_log(UAM_LOG_ERROR, "netdev", "unknown backend '%s'", copy);
     }
     if (nd && pcap && uam_netdev_capture(nd, pcap) != UAM_OK) {
-        uam_netdev_destroy(nd);
+        uam_backend_close(&nd->backend);
         nd = NULL;
     }
     free(copy);

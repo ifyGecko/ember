@@ -658,5 +658,5 @@ uam_status uam_nvme_attach(uam_device *d, unsigned nsid, uam_blockdev *bd)
     if (nsid == 0 || nsid > UAM_NVME_MAX_NS || c->ns[nsid - 1] || !bd || bd->sector_size != 512)
         return UAM_ERR_INVALID;
     c->ns[nsid - 1] = bd;
-    return UAM_OK;
+    return uam_backend_take(&bd->backend, &d->brick);   /* a persistent store notes it */
 }

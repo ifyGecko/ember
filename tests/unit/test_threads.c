@@ -417,12 +417,13 @@ static uint64_t udp_work(int idx)
     socklen_t al = sizeof(a);
     CHECK(tx >= 0 && bind(tx, (struct sockaddr *)&a, sizeof(a)) == 0
           && getsockname(tx, (struct sockaddr *)&a, &al) == 0, "udp: sender socket");
-    uam_netdev *nd = uam_netdev_udp_create(0, "127.0.0.1", ntohs(a.sin_port));
+    uam_world *w = uam_world_new();   /* each thread's own */
+    uam_netdev *nd = w ? uam_netdev_udp_create(w, "udp", 0, "127.0.0.1", ntohs(a.sin_port)) : NULL;
     CHECK(nd != NULL, "udp: backend");
     if (tx < 0 || !nd) {
         if (tx >= 0)
             close(tx);
-        uam_netdev_destroy(nd);
+        uam_world_free(w);
         return 0;
     }
     uam_netdev_set_frontend(nd, rx_can, rx_frame, NULL, &r);
@@ -446,7 +447,7 @@ static uint64_t udp_work(int idx)
         }
     }
     CHECK(r.got == sent && r.bad == 0, "udp: %u of %u frames, %u with wrong bytes", r.got, sent, r.bad);
-    uam_netdev_destroy(nd);
+    uam_world_free(w);   /* the backend with it */
     close(tx);
     return r.h;
 }

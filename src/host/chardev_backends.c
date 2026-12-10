@@ -1,6 +1,9 @@
 /*
  * chardev_backends.c - Host backends for uam_chardev (uam/host.h): null,
- * fixed buffer, stdio (optionally raw), pty, TCP/Unix server sockets.
+ * fixed buffer, script, stdio (optionally raw, or output only), pty, TCP/Unix
+ * server sockets. Each is a brick of the world (uam/backend.h), its type named
+ * after its constructor; the world frees the instance after the type's destroy
+ * op.
  */
 #define _XOPEN_SOURCE 700  /* posix_openpt, grantpt, unlockpt, ptsname */
 #include <errno.h>
@@ -49,16 +52,14 @@ static size_t null_write(uam_chardev *cd, const void *buf, size_t len)
     return len;
 }
 
-static void free_cd(uam_chardev *cd) { free(cd); }
+static const uam_chardev_ops null_ops = {
+    .backend = { .brick = { .kind = UAM_KIND_BACKEND, .type = "chardev-null" } },
+    .write = null_write,
+};
 
-static const uam_chardev_ops null_ops = { .type = "null", .write = null_write, .destroy = free_cd };
-
-uam_chardev *uam_chardev_null_create(void)
+uam_chardev *uam_chardev_null_create(uam_world *w, const char *name)
 {
-    uam_chardev *cd = malloc(sizeof(*cd));
-    if (cd)
-        uam_chardev_init(cd, &null_ops);
-    return cd;
+    return uam_chardev_new(w, name, sizeof(uam_chardev), &null_ops);
 }
 
 /* ---- buffer: FILE * output, fixed input (a script of steps) --------------- */
@@ -138,9 +139,9 @@ static void buf_poll(uam_chardev *cd)
     buf_run(UAM_CONTAINER_OF(cd, buf_cd, cd));
 }
 
-static void buf_destroy(uam_chardev *cd)
+static void buf_destroy(uam_brick *brick)
 {
-    buf_cd *b = UAM_CONTAINER_OF(cd, buf_cd, cd);
+    buf_cd *b = (buf_cd *)(void *)brick;
     if (b->out)
         fflush(b->out);
     if (b->cur < b->n_steps && b->steps[b->cur].expect) {
@@ -158,19 +159,26 @@ static void buf_destroy(uam_chardev *cd)
         free(b->steps[i].fail);
     }
     free(b->steps);
-    free(b);
 }
 
-static const uam_chardev_ops buf_ops = {
-    .type = "buffer", .write = buf_write, .poll = buf_poll, .destroy = buf_destroy,
+/* A buffer and a script are one backend: a buffer is a script of one SEND. */
+static const uam_chardev_ops script_ops = {
+    .backend = { .brick = { .kind = UAM_KIND_BACKEND, .type = "chardev-script",
+                            .destroy = buf_destroy } },
+    .write = buf_write, .poll = buf_poll,
+};
+static const uam_chardev_ops buffer_ops = {
+    .backend = { .brick = { .kind = UAM_KIND_BACKEND, .type = "chardev-buffer",
+                            .destroy = buf_destroy } },
+    .write = buf_write, .poll = buf_poll,
 };
 
-uam_chardev *uam_chardev_script_create(FILE *out, const uam_chardev_step *steps, size_t n)
+static uam_chardev *script_new(uam_world *w, const char *name, const uam_chardev_ops *ops,
+                               FILE *out, const uam_chardev_step *steps, size_t n)
 {
-    buf_cd *b = calloc(1, sizeof(*b));
+    buf_cd *b = uam_chardev_new(w, name, sizeof(*b), ops);
     if (!b)
         return NULL;
-    uam_chardev_init(&b->cd, &buf_ops);
     b->out = out;
     if (n && !(b->steps = calloc(n, sizeof(*b->steps))))
         goto fail;
@@ -200,14 +208,21 @@ uam_chardev *uam_chardev_script_create(FILE *out, const uam_chardev_step *steps,
     return &b->cd;
 fail:
     b->cur = b->n_steps;   /* nothing waiting: no warning */
-    buf_destroy(&b->cd);
+    uam_backend_close(&b->cd.backend);
     return NULL;
 }
 
-uam_chardev *uam_chardev_buffer_create(FILE *out, const void *input, size_t len)
+uam_chardev *uam_chardev_script_create(uam_world *w, const char *name, FILE *out,
+                                       const uam_chardev_step *steps, size_t n)
+{
+    return script_new(w, name, &script_ops, out, steps, n);
+}
+
+uam_chardev *uam_chardev_buffer_create(uam_world *w, const char *name, FILE *out,
+                                       const void *input, size_t len)
 {
     const uam_chardev_step send = { UAM_CHARDEV_SEND, input, len };
-    return uam_chardev_script_create(out, &send, input && len ? 1 : 0);
+    return script_new(w, name, &buffer_ops, out, &send, input && len ? 1 : 0);
 }
 
 /* ---- file descriptors: stdio, pty, sockets -------------------------------- */
@@ -235,7 +250,7 @@ typedef struct fd_cd {
 #define HELD_MAX (1u << 20)
 
 static fd_cd *to_fd(uam_chardev *cd) { return UAM_CONTAINER_OF(cd, fd_cd, cd); }
-static const uam_chardev_ops fd_ops;
+static const uam_chardev_ops stdio_ops, pty_ops, socket_ops;
 
 static size_t fd_write(uam_chardev *cd, const void *buf, size_t len)
 {
@@ -300,7 +315,7 @@ static void stdio_filter(fd_cd *f, const uint8_t *p, size_t n)
 
 bool uam_chardev_stdio_set_escape(uam_chardev *cd, const uam_chardev_escape *e)
 {
-    if (!cd || cd->ops != &fd_ops)
+    if (!cd || cd->ops != &stdio_ops)
         return false;
     fd_cd *f = to_fd(cd);
     if (f->kind != FD_STDIO || !f->raw)
@@ -313,12 +328,12 @@ bool uam_chardev_stdio_set_escape(uam_chardev *cd, const uam_chardev_escape *e)
 
 bool uam_chardev_stdio_diverted(uam_chardev *cd)
 {
-    return cd && cd->ops == &fd_ops && to_fd(cd)->diverted;
+    return cd && cd->ops == &stdio_ops && to_fd(cd)->diverted;
 }
 
 void uam_chardev_stdio_divert(uam_chardev *cd, bool on)
 {
-    if (!cd || cd->ops != &fd_ops)
+    if (!cd || cd->ops != &stdio_ops)
         return;
     fd_cd *f = to_fd(cd);
     if (f->kind != FD_STDIO || f->diverted == on)
@@ -400,9 +415,9 @@ static void restore_tty_atexit(void)
     }
 }
 
-static void fd_destroy(uam_chardev *cd)
+static void fd_destroy(uam_brick *brick)
 {
-    fd_cd *f = to_fd(cd);
+    fd_cd *f = (fd_cd *)(void *)brick;
     switch (f->kind) {
     case FD_STDIO:
         restore_tty(f);
@@ -425,34 +440,53 @@ static void fd_destroy(uam_chardev *cd)
             close(f->listen_fd);
         break;
     }
-    free(f);
 }
 
-static const uam_chardev_ops fd_ops = {
-    .type = "fd", .write = fd_write, .fd = fd_fd, .poll = fd_poll, .destroy = fd_destroy,
-};
-
-static fd_cd *fd_new(fd_kind kind)
+/* Live while its input is open: the host feeds it as the machine runs. A server waiting for
+ * a client is open (one may connect at any time); stdio opened for output only, or whose
+ * input has ended, is not. */
+static bool fd_live(const uam_backend *b)
 {
-    fd_cd *f = calloc(1, sizeof(*f));
+    const fd_cd *f = (const fd_cd *)(const void *)b;
+    return f->in_fd >= 0 || (f->kind == FD_SERVER && f->listen_fd >= 0);
+}
+
+#define FD_OPS(name_, type_)                                                                \
+    static const uam_chardev_ops name_ = {                                                \
+        .backend = { .brick = { .kind = UAM_KIND_BACKEND, .type = type_,                  \
+                                .destroy = fd_destroy },                                  \
+                     .live = fd_live },                                                   \
+        .write = fd_write, .fd = fd_fd, .poll = fd_poll,                                  \
+    }
+FD_OPS(stdio_ops, "chardev-stdio");
+FD_OPS(pty_ops, "chardev-pty");
+FD_OPS(socket_ops, "chardev-socket");
+
+static fd_cd *fd_new(uam_world *w, const char *name, fd_kind kind)
+{
+    fd_cd *f = uam_chardev_new(w, name, sizeof(*f),
+                               kind == FD_STDIO ? &stdio_ops : kind == FD_PTY ? &pty_ops
+                                                                              : &socket_ops);
     if (!f)
         return NULL;
-    uam_chardev_init(&f->cd, &fd_ops);
     f->kind = kind;
     f->in_fd = f->out_fd = f->listen_fd = f->keep_fd = -1;
+    f->saved_fl = -1;
     return f;
 }
 
-uam_chardev *uam_chardev_stdio_create(bool raw)
+uam_chardev *uam_chardev_stdio_create(uam_world *w, const char *name, unsigned flags)
 {
-    fd_cd *f = fd_new(FD_STDIO);
+    fd_cd *f = fd_new(w, name, FD_STDIO);
     if (!f)
         return NULL;
-    f->in_fd = STDIN_FILENO;
     f->out_fd = STDOUT_FILENO;
+    if (flags & UAM_STDIO_OUTPUT)
+        return &f->cd;               /* stdin is not touched */
+    f->in_fd = STDIN_FILENO;
     f->saved_fl = fcntl(STDIN_FILENO, F_GETFL);
     set_nonblock(STDIN_FILENO);
-    if (raw && isatty(STDIN_FILENO) && tcgetattr(STDIN_FILENO, &f->saved_tty) == 0) {
+    if (flags & UAM_STDIO_RAW && isatty(STDIN_FILENO) && tcgetattr(STDIN_FILENO, &f->saved_tty) == 0) {
         struct termios t = f->saved_tty;
         cfmakeraw(&t);
         t.c_oflag |= OPOST | ONLCR;   /* keep output readable */
@@ -470,7 +504,7 @@ uam_chardev *uam_chardev_stdio_create(bool raw)
     return &f->cd;
 }
 
-uam_chardev *uam_chardev_pty_create(void)
+uam_chardev *uam_chardev_pty_create(uam_world *w, const char *name)
 {
     int m = posix_openpt(O_RDWR | O_NOCTTY);
     if (m < 0 || grantpt(m) != 0 || unlockpt(m) != 0) {
@@ -488,7 +522,7 @@ uam_chardev *uam_chardev_pty_create(void)
             tcsetattr(s, TCSANOW, &t);
         }
     }
-    fd_cd *f = fd_new(FD_PTY);
+    fd_cd *f = fd_new(w, name, FD_PTY);
     if (!f) {
         close(m);
         if (s >= 0)
@@ -502,7 +536,7 @@ uam_chardev *uam_chardev_pty_create(void)
     return &f->cd;
 }
 
-uam_chardev *uam_chardev_socket_create(const char *spec)
+uam_chardev *uam_chardev_socket_create(uam_world *w, const char *name, const char *spec)
 {
     int fd = -1;
     if (strncmp(spec, "unix:", 5) == 0) {
@@ -544,7 +578,7 @@ uam_chardev *uam_chardev_socket_create(const char *spec)
     if (listen(fd, 1) != 0)
         goto fail;
     set_nonblock(fd);
-    fd_cd *f = fd_new(FD_SERVER);
+    fd_cd *f = fd_new(w, name, FD_SERVER);
     if (!f)
         goto fail;
     f->listen_fd = fd;
@@ -592,10 +626,11 @@ static size_t unescape(const char *s, uint8_t *out)
 }
 
 /* Fixed input `in`, each line of it (through its \n) after `after` when given. */
-static uam_chardev *create_input(FILE *out, const uint8_t *in, size_t len, const char *after)
+static uam_chardev *create_input(uam_world *w, const char *name, FILE *out, const uint8_t *in,
+                                 size_t len, const char *after)
 {
     if (!after)
-        return uam_chardev_buffer_create(out, in, len);
+        return uam_chardev_buffer_create(w, name, out, in, len);
     uint8_t *pat = malloc(strlen(after) + 1);
     size_t lines = 0;
     for (size_t i = 0; i < len; i++)
@@ -611,7 +646,7 @@ static uam_chardev *create_input(FILE *out, const uint8_t *in, size_t len, const
             steps[n++] = (uam_chardev_step){ UAM_CHARDEV_SEND, in + i, end - i };
             i = end;
         }
-        cd = uam_chardev_script_create(out, steps, n);
+        cd = uam_chardev_script_create(w, name, out, steps, n);
     }
     free(steps);
     free(pat);
@@ -619,7 +654,7 @@ static uam_chardev *create_input(FILE *out, const uint8_t *in, size_t len, const
 }
 
 /* An expect/send script file (uam/host.h). */
-static uam_chardev *open_script(FILE *out, const char *path)
+static uam_chardev *open_script(uam_world *w, const char *name, FILE *out, const char *path)
 {
     FILE *f = fopen(path, "r");
     if (!f) {
@@ -675,7 +710,7 @@ static uam_chardev *open_script(FILE *out, const char *path)
     }
     fclose(f);
     free(line);
-    uam_chardev *cd = ok ? uam_chardev_script_create(out, steps, n) : NULL;
+    uam_chardev *cd = ok ? uam_chardev_script_create(w, name, out, steps, n) : NULL;
     for (size_t i = 0; i < n; i++)
         free(bufs[i]);
     free(bufs);
@@ -684,7 +719,7 @@ static uam_chardev *open_script(FILE *out, const char *path)
 }
 
 /* OUT[,in=FILE[,after=PATTERN]] or OUT,script=FILE */
-static uam_chardev *open_file_spec(const char *arg)
+static uam_chardev *open_file_spec(uam_world *w, const char *name, const char *arg)
 {
     char *copy = strdup(arg);
     if (!copy)
@@ -715,7 +750,7 @@ static uam_chardev *open_file_spec(const char *arg)
     }
     uam_chardev *cd = NULL;
     if (script) {
-        cd = open_script(out, script);
+        cd = open_script(w, name, out, script);
     } else {
         uint8_t *in = NULL;
         size_t in_len = 0;
@@ -733,7 +768,7 @@ static uam_chardev *open_file_spec(const char *arg)
                 uam_log(UAM_LOG_ERROR, "chardev", "cannot open %s", in_path);
             }
         }
-        cd = create_input(out, in, in_len, after);
+        cd = create_input(w, name, out, in, in_len, after);
         free(in);
     }
     if (!cd && out != stdout)
@@ -742,22 +777,24 @@ static uam_chardev *open_file_spec(const char *arg)
     return cd;
 }
 
-uam_chardev *uam_chardev_open(const char *spec)
+uam_chardev *uam_chardev_open(uam_world *w, const char *name, const char *spec)
 {
     if (!strcmp(spec, "null"))
-        return uam_chardev_null_create();
+        return uam_chardev_null_create(w, name);
     if (!strcmp(spec, "stdio"))
-        return uam_chardev_stdio_create(false);
+        return uam_chardev_stdio_create(w, name, 0);
     if (!strcmp(spec, "stdio-raw"))
-        return uam_chardev_stdio_create(true);
+        return uam_chardev_stdio_create(w, name, UAM_STDIO_RAW);
+    if (!strcmp(spec, "stdout"))
+        return uam_chardev_stdio_create(w, name, UAM_STDIO_OUTPUT);
     if (!strcmp(spec, "pty"))
-        return uam_chardev_pty_create();
+        return uam_chardev_pty_create(w, name);
     if (!strncmp(spec, "tcp:", 4) || !strncmp(spec, "unix:", 5))
-        return uam_chardev_socket_create(spec);
+        return uam_chardev_socket_create(w, name, spec);
     if (!strncmp(spec, "file:", 5))
-        return open_file_spec(spec + 5);
+        return open_file_spec(w, name, spec + 5);
     if (!strncmp(spec, "script:", 7))
-        return open_script(stdout, spec + 7);
+        return open_script(w, name, stdout, spec + 7);
     if (!strncmp(spec, "string:", 7)) {
         char *text = strdup(spec + 7);
         uint8_t *buf = text ? malloc(strlen(text) + 1) : NULL;
@@ -768,7 +805,7 @@ uam_chardev *uam_chardev_open(const char *spec)
                 *after = 0;
                 after += 7;
             }
-            cd = create_input(stdout, buf, unescape(text, buf), after);
+            cd = create_input(w, name, stdout, buf, unescape(text, buf), after);
         }
         free(buf);
         free(text);

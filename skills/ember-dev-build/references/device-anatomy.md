@@ -156,7 +156,7 @@ Check a device with a split run (`snapshots.md`): the run must be identical
 when cut by `--save-snapshot` / `--load-snapshot` at any point.
 
 ### What a device may use
-Only the device-side interfaces: `uam/common.h access.h device.h signal.h wire.h port.h clock.h chardev.h
+Only the device-side interfaces: `uam/common.h access.h device.h signal.h wire.h port.h clock.h backend.h chardev.h
 netdev.h link.h blockdev.h state.h space.h`, `uam/machine.h` for its create function
 (`uam_device_new`), `uam_device_clock` (`uam/device.h`) in its seal op, the stock device headers `uam/dev/*.h`, an
 ISA's port types (`uam/isa/*_port.h`: a flash controller serving AVR's SPM, say), and other

@@ -2,6 +2,13 @@
  * uam/host.h - The host side: chardev/netdev backends, links to hubs in other
  * processes (a node's transport, a hub's server), and the host loop.
  *
+ * Every backend is a brick of a world (uam/backend.h): its constructor takes the
+ * world and the backend's name first, places it in the world (NULL, logged, when
+ * the name is not one or the world has a brick of it), and the world frees it
+ * after its machines. Its type is named after the constructor ("chardev-stdio",
+ * "netdev-udp", ...). Which are live (their input comes from the host as the
+ * machine runs) is said with each.
+ *
  * Nothing in the machine depends on this header. Devices see only the
  * chardev.h / netdev.h / link.h interfaces; a program (uam-run, a fuzzer, an
  * external runner) chooses backends here and attaches a host loop to the world,
@@ -30,11 +37,13 @@
 #include "uam/netdev.h"
 
 /* ---- chardev backends ---- */
-uam_chardev *uam_chardev_null_create(void);
-/* Output to `out` (NULL: discard); fixed input bytes (copied), delivered as
- * the frontend accepts them. Deterministic: no host fd. */
-uam_chardev *uam_chardev_buffer_create(FILE *out, const void *input, size_t len);
-/* Fixed input as a script, run in order: a SEND step queues its bytes for the
+/* "chardev-null": output discarded, no input. */
+uam_chardev *uam_chardev_null_create(uam_world *w, const char *name);
+/* "chardev-buffer": output to `out` (NULL: discard); fixed input bytes (copied),
+ * delivered as the frontend accepts them. Deterministic: no host fd. */
+uam_chardev *uam_chardev_buffer_create(uam_world *w, const char *name, FILE *out,
+                                       const void *input, size_t len);
+/* "chardev-script": fixed input as a script, run in order: a SEND step queues its bytes for the
  * guest; an EXPECT step holds every later step back until the guest's output,
  * from the moment the step is reached, contains its bytes. Input then goes in
  * when the guest has printed what it prints just before reading it (a shell
@@ -49,10 +58,14 @@ typedef struct uam_chardev_step {
     const void           *data;
     size_t                len;
 } uam_chardev_step;
-uam_chardev *uam_chardev_script_create(FILE *out, const uam_chardev_step *steps, size_t n);
-/* stdin/stdout. raw: put a terminal in raw mode; Ctrl-A x quits, Ctrl-A Ctrl-A
- * sends Ctrl-A. Without raw, EOF on stdin just ends input. */
-uam_chardev *uam_chardev_stdio_create(bool raw);
+uam_chardev *uam_chardev_script_create(uam_world *w, const char *name, FILE *out,
+                                       const uam_chardev_step *steps, size_t n);
+/* "chardev-stdio": stdin/stdout. UAM_STDIO_RAW: put a terminal in raw mode; Ctrl-A x
+ * quits, Ctrl-A Ctrl-A sends Ctrl-A. Without it, EOF on stdin just ends input.
+ * UAM_STDIO_OUTPUT: output only; stdin is left alone. Live while stdin is open (not
+ * opened for output only, no EOF yet). */
+enum { UAM_STDIO_RAW = 1u << 0, UAM_STDIO_OUTPUT = 1u << 1 };
+uam_chardev *uam_chardev_stdio_create(uam_world *w, const char *name, unsigned flags);
 /* A raw stdio console shared with an owner (the monitor): Ctrl-A KEY diverts the
  * terminal to the owner - typed bytes go to `input` instead of the guest, and guest
  * output is held (up to 1 MiB, the rest counted) - and Ctrl-A KEY again gives it back,
@@ -69,12 +82,15 @@ bool uam_chardev_stdio_set_escape(uam_chardev *cd, const uam_chardev_escape *e);
 /* Divert (or give back) from the owner's side; no enter/leave call. */
 void uam_chardev_stdio_divert(uam_chardev *cd, bool on);
 bool uam_chardev_stdio_diverted(uam_chardev *cd);
-/* A pseudo-terminal; its path is logged (connect with screen/picocom). */
-uam_chardev *uam_chardev_pty_create(void);
-/* Server socket, one client at a time: "tcp:PORT", "tcp:HOST:PORT", "unix:PATH". */
-uam_chardev *uam_chardev_socket_create(const char *spec);
-/* Parse a backend spec:
+/* "chardev-pty": a pseudo-terminal; its path is logged (connect with screen/picocom).
+ * Live. */
+uam_chardev *uam_chardev_pty_create(uam_world *w, const char *name);
+/* "chardev-socket": server socket, one client at a time: "tcp:PORT", "tcp:HOST:PORT",
+ * "unix:PATH". Live. */
+uam_chardev *uam_chardev_socket_create(uam_world *w, const char *name, const char *spec);
+/* Parse a backend spec (the backend is of the constructor the spec names):
  *   null | stdio | stdio-raw | pty | tcp:[HOST:]PORT | unix:PATH
+ *   stdout                       stdio for output only
  *   file:OUT[,in=INPUT_FILE]     output file (- = stdout), input read from a file
  *   file:OUT,script=SCRIPT_FILE  output file, input from an expect/send script
  *   string:TEXT                  stdout + fixed input TEXT (\n, \r, \t, \\, \xHH escapes)
@@ -87,35 +103,40 @@ uam_chardev *uam_chardev_socket_create(const char *spec);
  * the same escapes); blank lines and lines starting with # are skipped:
  *   expect TEXT                  wait for TEXT in the guest's output
  *   send TEXT                    queue TEXT (write \n for Enter) */
-uam_chardev *uam_chardev_open(const char *spec);
+uam_chardev *uam_chardev_open(uam_world *w, const char *name, const char *spec);
 
 /* ---- netdev backends ---- */
-uam_netdev *uam_netdev_null_create(void);
-/* Tap: Ethernet frames, the guest is a station on the host's interface.
+/* "netdev-null": frames sent are dropped, none arrive. */
+uam_netdev *uam_netdev_null_create(uam_world *w, const char *name);
+/* "netdev-tap" (live): Ethernet frames, the guest is a station on the host's interface.
  * Linux: a tap interface (bridge it, or give it an address). `ifname` NULL or
  * "" creates a new one (needs CAP_NET_ADMIN); an existing persistent interface
  * owned by the user (`ip tuntap add dev NAME mode tap user $USER`) needs no
  * privilege. macOS: a new vmnet host-mode segment (needs root); `ifname` is
  * the host's address on it, HOSTADDR[/PREFIX] (NULL or "": vmnet's choice). */
-uam_netdev *uam_netdev_tap_create(const char *ifname);
-/* Tun interface (IP packets) behind an Ethernet adapter: the guest sees
+uam_netdev *uam_netdev_tap_create(uam_world *w, const char *name, const char *ifname);
+/* "netdev-tun" (live): a tun interface (IP packets) behind an Ethernet adapter: the guest sees
  * one host-side station that answers ARP and IPv6 neighbour solicitations for
  * every address and exchanges IPv4/IPv6 with the host's routing; other
  * ethertypes are dropped. Use tap when the guest needs a real L2 segment. */
 /* Linux: a tun interface, as for tap. macOS: a new utun interface (needs root),
  * `ifname` "utunN" or NULL/"" for the first free unit; it lasts as long as the
  * netdev, so it is addressed after it exists. */
-uam_netdev *uam_netdev_tun_create(const char *ifname);
-/* An already attached tap (tun = false) or tun fd, e.g. inherited from a
- * privileged launcher (on macOS a tun fd is a utun control socket).
- * Ownership of the fd passes to the netdev. */
-uam_netdev *uam_netdev_tap_fd_create(int fd, bool tun);
-uam_netdev *uam_netdev_udp_create(uint16_t local_port, const char *remote_host, uint16_t remote_port);
-/* Two in-process endpoints wired back to back (deterministic). */
-uam_status  uam_netdev_pair_create(uam_netdev **a, uam_netdev **b);
+uam_netdev *uam_netdev_tun_create(uam_world *w, const char *name, const char *ifname);
+/* "netdev-tap-fd" / "netdev-tun-fd" (live): an already attached tap (tun = false) or tun
+ * fd, e.g. inherited from a privileged launcher (on macOS a tun fd is a utun control
+ * socket). Ownership of the fd passes to the netdev. */
+uam_netdev *uam_netdev_tap_fd_create(uam_world *w, const char *name, int fd, bool tun);
+/* "netdev-udp" (live): frames as datagrams between a local port and a remote one. */
+uam_netdev *uam_netdev_udp_create(uam_world *w, const char *name, uint16_t local_port,
+                                  const char *remote_host, uint16_t remote_port);
+/* "netdev-pair": two in-process endpoints wired back to back, named name_a and name_b
+ * (deterministic). */
+uam_status  uam_netdev_pair_create(uam_world *w, const char *name_a, const char *name_b,
+                                   uam_netdev **a, uam_netdev **b);
 /* Parse: null | tap:[IFNAME] | tun:[IFNAME] | tap-fd:FD | tun-fd:FD |
  * udp:LPORT:RHOST:RPORT, optionally followed by ",pcap=FILE". */
-uam_netdev *uam_netdev_open(const char *spec);
+uam_netdev *uam_netdev_open(uam_world *w, const char *name, const char *spec);
 /* Record every frame (both directions) to a pcap file. */
 uam_status  uam_netdev_capture(uam_netdev *nd, const char *path);
 
@@ -128,10 +149,16 @@ uam_status  uam_netdev_capture(uam_netdev *nd, const char *path);
  * (no padding to an Ethernet minimum); the line is up while the port reaches a
  * hub. What the device has no room for waits in the port. The adapter takes
  * the port's frontend and saves the chardev's / netdev's queue with the port;
- * destroy it before the node. In a spec: --console link:PORT, --nic P=link:PORT.
+ * the node must outlive it (its world frees it after its machines, before the
+ * nodes the world holds). Types "chardev-link" and "netdev-link": live while the
+ * node is connected to a hub in another process that does not keep exact time
+ * (free or loose: messages arrive when the host delivers them); not live on a
+ * hub in this process (the world's runner runs its machines in a fixed order),
+ * on an exact hub (every message takes effect at its time), or with no hub (its
+ * input is injected). In a spec: --console link:PORT, --nic P=link:PORT.
  */
-uam_chardev *uam_chardev_link_create(uam_link_port *port);
-uam_netdev  *uam_netdev_link_create(uam_link_port *port);
+uam_chardev *uam_chardev_link_create(uam_world *w, const char *name, uam_link_port *port);
+uam_netdev  *uam_netdev_link_create(uam_world *w, const char *name, uam_link_port *port);
 
 /* A time as written on a command line - a number with ps, ns, us, ms or s -
  * in picoseconds. False: not a time. */
@@ -177,7 +204,7 @@ typedef enum uam_pacing { UAM_PACE_VIRTUAL, UAM_PACE_REALTIME } uam_pacing;
 typedef struct uam_host uam_host;
 
 uam_host  *uam_host_create(void);
-/* Does not destroy the chardevs/netdevs added to it. */
+/* Does not close the chardevs/netdevs added to it (their world does). */
 void       uam_host_destroy(uam_host *h);
 uam_status uam_host_add_chardev(uam_host *h, uam_chardev *cd);
 uam_status uam_host_add_netdev(uam_host *h, uam_netdev *nd);

@@ -1178,8 +1178,10 @@ static void test_dirty_stop(void)
 /* Disks: a volatile backend's written sectors are machine state            */
 /* ------------------------------------------------------------------------ */
 
-/* An image of `bytes` bytes whose every byte is its sector number (mod 256). */
-static uam_blockdev *disk_image(char *path, size_t bytes, uint32_t ss, unsigned flags)
+/* An image of `bytes` bytes whose every byte is its sector number (mod 256), opened as the
+ * store "disk" of world w. */
+static uam_blockdev *disk_image(uam_world *w, char *path, size_t bytes, uint32_t ss,
+                                unsigned flags)
 {
     uint8_t *img = malloc(bytes);
     for (size_t k = 0; img && k < bytes; k++)
@@ -1189,7 +1191,7 @@ static uam_blockdev *disk_image(char *path, size_t bytes, uint32_t ss, unsigned 
     if (fd >= 0)
         close(fd);
     free(img);
-    return uam_blockdev_open_file(path, ss, flags);
+    return uam_blockdev_open_file(w, "disk", path, ss, flags);
 }
 
 static uint8_t sector_byte(uam_blockdev *bd, uint64_t lba)
@@ -1253,7 +1255,8 @@ static void test_disk_state(void)
     for (size_t k = 0; k < UAM_ARRAY_LEN(kinds); k++) {
         uam_machine *m = build_open(RAM_SIZE);
         char path[] = "/tmp/uam-test-disk-XXXXXX";
-        uam_blockdev *bd = disk_image(path, kinds[k].bytes, 512, UAM_BLK_VOLATILE);
+        uam_blockdev *bd = disk_image(uam_machine_world(m), path, kinds[k].bytes, 512,
+                                      UAM_BLK_VOLATILE);
         CHECK(bd != NULL, "%s: open the image", kinds[k].name);
         uam_device *dev = NULL;
         if (bd && k == 0) {
@@ -1278,19 +1281,20 @@ static void test_disk_state(void)
         build_ready(m, false);
         if (dev)
             disk_round_trip(kinds[k].name, dev, bd, m);
-        tm_free(m);
-        uam_blockdev_close(bd);
+        tm_free(m);   /* the disk with it */
         /* The image file itself never changed. */
-        bd = uam_blockdev_open_file(path, 512, UAM_BLK_READONLY);
+        uam_world *w = uam_world_new();
+        bd = uam_blockdev_open_file(w, "disk", path, 512, UAM_BLK_READONLY);
         CHECK(bd && sector_byte(bd, 3) == 3 && sector_byte(bd, 9) == 9, "%s: the image is untouched",
               kinds[k].name);
-        uam_blockdev_close(bd);
+        uam_world_free(w);
         unlink(path);
     }
 
     /* A record saved before disks were: the overlay is emptied (the disk as opened). */
     char path[] = "/tmp/uam-test-disk-XXXXXX";
-    uam_blockdev *bd = disk_image(path, 65536, 512, UAM_BLK_VOLATILE);
+    uam_world *dw = uam_world_new();
+    uam_blockdev *bd = disk_image(dw, path, 65536, 512, UAM_BLK_VOLATILE);
     put_sector(bd, 2, 0xE2);
     uam_state_writer *w = uam_state_writer_new(NULL);
     uam_state_begin(w, "old");
@@ -1307,7 +1311,7 @@ static void test_disk_state(void)
     EQ64(sector_byte(bd, 2), 2, "... with the disk as it was opened");
     uam_state_reader_free(r);
     uam_state_writer_free(w);
-    uam_blockdev_close(bd);
+    uam_world_free(dw);
     unlink(path);
 }
 

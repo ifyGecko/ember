@@ -457,16 +457,19 @@ static size_t cd_write(uam_chardev *cd, const void *buf, size_t len)
         s->out[s->n++] = ((const char *)buf)[i];
     return len;
 }
-static int cd_fd(uam_chardev *cd) { (void)cd; return -1; }
-static void cd_nop(uam_chardev *cd) { (void)cd; }
-static const uam_chardev_ops sink_ops = { "test", cd_write, cd_fd, cd_nop, cd_nop };
+static const uam_chardev_ops sink_ops = {
+    .backend = { .brick = { .kind = UAM_KIND_BACKEND, .type = "chardev-test" } },
+    .write = cd_write,
+};
 
 static void test_serial(void)
 {
-    sink_cd cd = { .n = 0 };
-    uam_chardev_init(&cd.cd, &sink_ops);
     uam_machine *m = tm_new(&uam_isa_mcs51);
-    uam_device *s = uam_mcs51_serial_create(m, "serial0", &cd.cd);
+    sink_cd *sc = uam_chardev_new(uam_machine_world(m), "console", sizeof(*sc), &sink_ops);
+    CHECK(sc != NULL, "a console");
+    if (!sc)
+        return;
+    uam_device *s = uam_mcs51_serial_create(m, "serial0", &sc->cd);
     CHECK(s != NULL, "create");
     memset(lv, 0, sizeof(lv));
     uam_brick *rx = tm_receiver(m, "rx", sink, NULL, 5);
@@ -474,12 +477,12 @@ static void test_serial(void)
         uam_wire(uam_line_of(&s->brick, "irq"), uam_line_of(rx, "in4"));
     tm_sealed(m);
     wr(s, 1, 'h');
-    EQ64(cd.n, 1, "a byte out");
+    EQ64(sc->n, 1, "a byte out");
     EQ64(rd(s, 0) & 0x02, 0x02, "TI");
     EQ64(lv[4], 1, "TI raises the line");
     wr(s, 0, 0x00);
     EQ64(lv[4], 0, "clearing TI lowers it");
-    uam_chardev_input(&cd.cd, "ab", 2);
+    uam_chardev_input(&sc->cd, "ab", 2);
     EQ64(rd(s, 0) & 0x01, 0, "nothing received with REN clear");
     wr(s, 0, 0x50);                                      /* mode 1, REN */
     EQ64(rd(s, 0) & 0x05, 0x05, "RI and RB8");
@@ -488,7 +491,7 @@ static void test_serial(void)
     wr(s, 0, 0x50);                                      /* clear RI */
     EQ64(rd(s, 1), 'b', "the second byte once RI is cleared");
     EQ64(uam_mcs51_serial_feed(s, "xyz", 3), 3, "feed");
-    tm_free(m);
+    tm_free(m);   /* the console with it */
 }
 
 /* A bank-select register joined to the hart's "code-bank": each value written sets the

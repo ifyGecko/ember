@@ -23,11 +23,16 @@
  * back further frames; frames pushed into a full queue anyway are dropped,
  * as a real link would.
  *
- * Dependencies: common.h.
+ * A netdev is a backend (backend.h): a brick of the world, opened under a name
+ * and freed by the world after its machines. A device sets its frontend in its
+ * seal op: the netdev records the device as the one that took it.
+ *
+ * Dependencies: common.h, backend.h.
  */
 #ifndef UAM_NETDEV_H
 #define UAM_NETDEV_H
 
+#include "uam/backend.h"
 #include "uam/common.h"
 
 #define UAM_NETDEV_MTU   9216u   /* largest frame carried (jumbo-safe) */
@@ -37,12 +42,11 @@
 typedef struct uam_netdev uam_netdev;
 
 typedef struct uam_netdev_ops {
-    const char *type;
+    uam_backend_ops backend;   /* .brick.type = "netdev-udp", .brick.destroy, .live */
     /* Guest -> host. Returns false if the frame was dropped. */
     bool (*send)(uam_netdev *nd, const void *frame, size_t len);
     int  (*fd)(uam_netdev *nd);            /* -1 if none */
     void (*poll)(uam_netdev *nd);          /* read frames, pass to uam_netdev_input() */
-    void (*destroy)(uam_netdev *nd);
 } uam_netdev_ops;
 
 typedef struct uam_netdev_frame {
@@ -51,6 +55,7 @@ typedef struct uam_netdev_frame {
 } uam_netdev_frame;
 
 struct uam_netdev {
+    uam_backend           backend;   /* first member: the brick (backend.h) */
     const uam_netdev_ops *ops;
     bool                  link_up;
     /* frontend */
@@ -70,13 +75,24 @@ struct uam_netdev {
 
 /* An observer of every frame (uam_netdev_add_tap): `frame` with each one, before the
  * backend sends it (to_host) or the frontend gets it; `release` (optional) once the
- * observer is removed or the netdev destroyed. */
+ * observer is removed or the netdev closed. */
 typedef struct uam_netdev_tap {
     void (*frame)(void *ctx, const uint8_t *frame, size_t len, bool to_host);
     void (*release)(void *ctx);
 } uam_netdev_tap;
 
-void uam_netdev_init(uam_netdev *nd, const uam_netdev_ops *ops);
+/* For a backend implementation: `size` bytes (at least sizeof(uam_netdev)), zeroed,
+ * beginning with the netdev (its line up), opened in w as `name` (backend.h). NULL, with
+ * the reason logged: the name is not one or is taken (the line names the holder), out of
+ * memory. */
+void *uam_netdev_new(uam_world *w, const char *name, size_t size, const uam_netdev_ops *ops);
+
+/* The brick as a netdev, or NULL if it is not one (or is NULL). */
+static inline uam_netdev *uam_brick_netdev(uam_brick *b)
+{
+    uam_backend *be = uam_brick_backend(b);
+    return be && be->cls == UAM_BACKEND_NETDEV ? (uam_netdev *)(void *)be : NULL;
+}
 
 /* ---- frontend (device) side ---- */
 bool uam_netdev_send(uam_netdev *nd, const void *frame, size_t len);
@@ -97,9 +113,8 @@ void uam_netdev_poll(uam_netdev *nd);
 /* Observers of every frame, any number: a subscriber list (common.h), called in the order
  * added. add returns an id (>= 0; -1 when out of memory or tap is NULL); `tap` must outlive
  * the subscription. remove takes that id off, inside a call round too (the one removed is
- * not called again), and calls its release; uam_netdev_destroy releases every one left. */
+ * not called again), and calls its release; closing the netdev releases every one left. */
 int  uam_netdev_add_tap(uam_netdev *nd, const uam_netdev_tap *tap, void *ctx);
 void uam_netdev_remove_tap(uam_netdev *nd, int id);
-void uam_netdev_destroy(uam_netdev *nd);
 
 #endif /* UAM_NETDEV_H */

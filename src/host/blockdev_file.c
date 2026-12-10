@@ -130,7 +130,7 @@ static uam_status fbd_write(uam_blockdev *bd, uint64_t lba, const void *buf, uin
 static uam_status fbd_flush(uam_blockdev *bd)
 {
     file_bd *f = from_bd(bd);
-    if (!f->overlay && !bd->readonly)
+    if (bd->backend.mode == UAM_STORE_PERSISTENT)
         (void)fdatasync(f->fd);
     return UAM_OK;
 }
@@ -217,57 +217,63 @@ static void fbd_load(uam_blockdev *bd, uam_state_reader *r)
     f->written = false;
 }
 
-static void fbd_destroy(uam_blockdev *bd)
+static void fbd_destroy(uam_brick *brick)
 {
-    file_bd *f = from_bd(bd);
+    file_bd *f = (file_bd *)(void *)brick;
     if (f->chunks)
         for (uint64_t i = 0; i < f->nchunks; i++)
             free(f->chunks[i]);
     free(f->chunks);
     free(f->used);
     free(f->present);
-    close(f->fd);
-    free(f);
+    if (f->fd >= 0)
+        close(f->fd);
 }
 
+/* One type, "blockdev-file", whatever its mode; a volatile one saves its overlay. */
 static const uam_blockdev_ops file_ops = {
-    .type = "file", .read = fbd_read, .write = fbd_write, .flush = fbd_flush,
-    .destroy = fbd_destroy,
+    .backend = { .brick = { .kind = UAM_KIND_BACKEND, .type = "blockdev-file",
+                            .destroy = fbd_destroy } },
+    .read = fbd_read, .write = fbd_write, .flush = fbd_flush,
 };
 static const uam_blockdev_ops volatile_ops = {
-    .type = "file-volatile", .read = fbd_read, .write = fbd_write, .flush = fbd_flush,
-    .destroy = fbd_destroy, .save = fbd_save, .load = fbd_load,
+    .backend = { .brick = { .kind = UAM_KIND_BACKEND, .type = "blockdev-file",
+                            .destroy = fbd_destroy } },
+    .read = fbd_read, .write = fbd_write, .flush = fbd_flush, .save = fbd_save, .load = fbd_load,
 };
 
-uam_blockdev *uam_blockdev_open_file(const char *path, uint32_t sector_size, unsigned flags)
+uam_blockdev *uam_blockdev_open_file(uam_world *w, const char *name, const char *path,
+                                     uint32_t sector_size, unsigned flags)
 {
     if (!sector_size || (sector_size & (sector_size - 1)) || sector_size > CHUNK / 8)
         return NULL;
-    bool ro = flags & UAM_BLK_READONLY, overlay = flags & UAM_BLK_VOLATILE;
+    bool ro = flags & UAM_BLK_READONLY, overlay = (flags & UAM_BLK_VOLATILE) && !ro;
     int fd = open(path, (ro || overlay) ? O_RDONLY : O_RDWR);
     if (fd < 0)
         return NULL;
     struct stat sb;
-    file_bd *f = calloc(1, sizeof(*f));
-    if (!f || fstat(fd, &sb) != 0) {
-        free(f);
+    if (fstat(fd, &sb) != 0) {
         close(fd);
         return NULL;
     }
-    f->bd.ops = &file_ops;
+    file_bd *f = uam_blockdev_new(w, name, sizeof(*f), overlay ? &volatile_ops : &file_ops,
+                                  ro ? UAM_STORE_READ_ONLY : overlay ? UAM_STORE_VOLATILE
+                                                                     : UAM_STORE_PERSISTENT);
+    if (!f) {
+        close(fd);
+        return NULL;
+    }
     f->bd.sector_size = sector_size;
     f->bd.sectors = (uint64_t)sb.st_size / sector_size;
-    f->bd.readonly = ro;
     f->fd = fd;
-    f->overlay = overlay && !ro;
+    f->overlay = overlay;
     if (f->overlay) {
-        f->bd.ops = &volatile_ops;
         f->spc = CHUNK / sector_size;
         f->nchunks = (f->bd.sectors + f->spc - 1) / f->spc;
         f->chunks = calloc(f->nchunks ? f->nchunks : 1, sizeof(*f->chunks));
         f->present = calloc(f->nchunks ? f->nchunks : 1, f->spc / 8 ? f->spc / 8 : 1);
         if (!f->chunks || !f->present) {
-            fbd_destroy(&f->bd);
+            uam_backend_close(&f->bd.backend);
             return NULL;
         }
     }

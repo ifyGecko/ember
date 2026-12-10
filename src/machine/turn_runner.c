@@ -43,6 +43,13 @@ static uam_runner *runner_new(uam_world *w, const char *name)
                 name ? name : "");
         return NULL;
     }
+    for (const uam_brick *had = w->own; had; had = had->next) {
+        if (!strcmp(had->name, name)) {
+            uam_log(UAM_LOG_ERROR, "world", "placing runner \"%s\" (%s): the world has \"/%s\" "
+                    "(%s) already", name, turn_runner_type.type, had->name, had->type->type);
+            return NULL;
+        }
+    }
     uam_runner *r = calloc(1, sizeof(*r));
     char *nm = strdup(name);
     if (!r || !nm) {
@@ -53,6 +60,7 @@ static uam_runner *runner_new(uam_world *w, const char *name)
     }
     r->brick = (uam_brick){ .type = &turn_runner_type, .name = nm };
     w->runner = r;
+    uam_world_own_add(w, &r->brick);
     return r;
 }
 
@@ -71,6 +79,7 @@ void uam_world_runner_free(uam_world *w)
 {
     if (!w->runner)
         return;
+    uam_world_own_remove(w, &w->runner->brick);
     runner_destroy(&w->runner->brick);
     free((char *)w->runner->brick.name);
     free(w->runner);
@@ -80,11 +89,6 @@ void uam_world_runner_free(uam_world *w)
 uam_brick *uam_world_runner(uam_world *w)
 {
     return w && w->runner ? &w->runner->brick : NULL;
-}
-
-uam_brick *uam_world_next(uam_world *w, uam_brick *after)
-{
-    return w && w->runner && !after ? &w->runner->brick : NULL;
 }
 
 /* ---- the host loop --------------------------------------------------------------------- */

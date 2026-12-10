@@ -97,6 +97,9 @@ struct uam_world {
     uam_machine **machines;
     unsigned      n;
     uam_runner   *runner;       /* placed, or made by sealing; NULL before */
+    uam_brick    *own, *own_last;   /* the world's own bricks (its runner, its backends), in
+                                     * the order placed, linked through brick.next */
+    uam_brick    *sealing;      /* the brick whose seal op runs; NULL outside one */
     uam_link_hub *hub;
     uam_seal_phase phase;
     uint64_t      slice;        /* uam_world_set_slice; 0: the default */
@@ -363,6 +366,13 @@ uam_status uam_world_bind_nodes(uam_world *w);
  * placed (false: out of memory); freeing the world frees it. */
 bool       uam_world_fill_runner(uam_world *w);
 void       uam_world_runner_free(uam_world *w);
+/* The world's own bricks (world.c): one joins the list when placed and leaves it when
+ * freed. */
+void       uam_world_own_add(uam_world *w, uam_brick *b);
+void       uam_world_own_remove(uam_world *w, uam_brick *b);
+/* The world's backends (backend.c), closed the last opened first: freeing the world does it
+ * after its machines. */
+void       uam_world_backends_free(uam_world *w);
 /* The turns start afresh (uam_world_relink). */
 void       uam_world_turns_reset(uam_world *w);
 /* The host loop attached to the world (hostloop.c): the runner holds it. UAM_ERR_INVALID:
@@ -370,7 +380,7 @@ void       uam_world_turns_reset(uam_world *w);
 uam_status uam_world_take_host(uam_world *w, void *host);
 void       uam_world_drop_host(uam_world *w, void *host);
 
-/* "machine/brick" (or the name alone for a brick of no machine) into buf. */
+/* "machine/brick" (or "/name" for a brick of the world) into buf. */
 const char *uam_brick_path(const uam_brick *b, char *buf, size_t n);
 
 /* Give a processor the byte order big (or little): its data order, and its fetch order

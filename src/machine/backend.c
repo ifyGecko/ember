@@ -1,0 +1,207 @@
+/*
+ * backend.c - Backends as bricks of the world (uam/backend.h): opening one under a name,
+ * the world's list of them, taking, liveness, stores, closing.
+ *
+ * A backend is one allocation: the instance its implementation asked for, then its name.
+ * The world links it into its own bricks (after its runner, if placed before) and closes
+ * what is left, the last opened first, once its machines are gone.
+ */
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+#include "uam/backend.h"
+#include "uam/blockdev.h"
+#include "uam/chardev.h"
+#include "uam/machine_core.h"
+#include "uam/netdev.h"
+
+static const char *class_name(uam_backend_class cls)
+{
+    switch (cls) {
+    case UAM_BACKEND_CHARDEV:  return "chardev";
+    case UAM_BACKEND_NETDEV:   return "netdev";
+    case UAM_BACKEND_BLOCKDEV: return "blockdev";
+    }
+    return "backend";
+}
+
+/* The world's own brick called `name`, or NULL. */
+static uam_brick *own_find(const uam_world *w, const char *name)
+{
+    for (uam_brick *b = w->own; b; b = b->next)
+        if (!strcmp(b->name, name))
+            return b;
+    return NULL;
+}
+
+/* `size` bytes, zeroed, then the name; placed in w's own bricks. */
+static uam_backend *backend_new(uam_world *w, const char *name, size_t size,
+                                const uam_backend_ops *ops, uam_backend_class cls)
+{
+    const char *type = ops && ops->brick.type ? ops->brick.type : class_name(cls);
+    if (!w || !ops || ops->brick.kind != UAM_KIND_BACKEND || size < sizeof(uam_backend)) {
+        uam_log(UAM_LOG_ERROR, "world", "opening backend \"%s\" (%s): %s", name ? name : "",
+                type, !w ? "no world" : "the ops are not a backend's");
+        return NULL;
+    }
+    if (!uam_brick_name_valid(name)) {
+        uam_log(UAM_LOG_ERROR, "world", "opening backend \"%s\" (%s): a name is [a-z0-9_.-]+",
+                name ? name : "", type);
+        return NULL;
+    }
+    const uam_brick *had = own_find(w, name);
+    if (had) {
+        uam_log(UAM_LOG_ERROR, "world", "opening backend \"%s\" (%s): the world has \"/%s\" "
+                "(%s) already", name, type, had->name, had->type->type);
+        return NULL;
+    }
+    const size_t nlen = strlen(name) + 1;
+    uam_backend *b = calloc(1, size + nlen);
+    if (!b) {
+        uam_log(UAM_LOG_ERROR, "world", "opening backend \"%s\" (%s): out of memory", name, type);
+        return NULL;
+    }
+    char *nm = (char *)b + size;
+    memcpy(nm, name, nlen);
+    b->brick = (uam_brick){ .type = &ops->brick, .name = nm };
+    b->world = w;
+    b->cls = cls;
+    uam_world_own_add(w, &b->brick);
+    return b;
+}
+
+void *uam_chardev_new(uam_world *w, const char *name, size_t size, const uam_chardev_ops *ops)
+{
+    if (size < sizeof(uam_chardev))
+        size = sizeof(uam_chardev);
+    uam_chardev *cd = (uam_chardev *)backend_new(w, name, size, ops ? &ops->backend : NULL,
+                                                 UAM_BACKEND_CHARDEV);
+    if (cd)
+        cd->ops = ops;
+    return cd;
+}
+
+void *uam_netdev_new(uam_world *w, const char *name, size_t size, const uam_netdev_ops *ops)
+{
+    if (size < sizeof(uam_netdev))
+        size = sizeof(uam_netdev);
+    uam_netdev *nd = (uam_netdev *)backend_new(w, name, size, ops ? &ops->backend : NULL,
+                                               UAM_BACKEND_NETDEV);
+    if (nd) {
+        nd->ops = ops;
+        nd->link_up = true;
+    }
+    return nd;
+}
+
+void *uam_blockdev_new(uam_world *w, const char *name, size_t size, const uam_blockdev_ops *ops,
+                       uam_store_mode mode)
+{
+    if (size < sizeof(uam_blockdev))
+        size = sizeof(uam_blockdev);
+    uam_blockdev *bd = (uam_blockdev *)backend_new(w, name, size, ops ? &ops->backend : NULL,
+                                                   UAM_BACKEND_BLOCKDEV);
+    if (bd) {
+        bd->ops = ops;
+        bd->backend.mode = mode;
+    }
+    return bd;
+}
+
+/* ---- closing ----------------------------------------------------------------------------- */
+
+static void netdev_fini(uam_netdev *nd)
+{
+    while (nd->q_len) {
+        free(nd->q[nd->q_head].data);
+        nd->q_head = (nd->q_head + 1) % UAM_NETDEV_QUEUE;
+        nd->q_len--;
+    }
+    for (uint32_t i = 0; i < nd->taps.n; i++) {
+        const uam_netdev_tap *t = nd->taps.v[i].obj;
+        if (nd->taps.v[i].id >= 0 && t->release)
+            t->release(nd->taps.v[i].ctx);
+    }
+    uam_subs_free(&nd->taps);
+}
+
+void uam_backend_close(uam_backend *b)
+{
+    if (!b)
+        return;
+    uam_world_own_remove(b->world, &b->brick);
+    switch (b->cls) {
+    case UAM_BACKEND_CHARDEV:  uam_subs_free(&((uam_chardev *)(void *)b)->taps); break;
+    case UAM_BACKEND_NETDEV:   netdev_fini((uam_netdev *)(void *)b); break;
+    case UAM_BACKEND_BLOCKDEV: break;
+    }
+    if (b->brick.type->destroy)
+        b->brick.type->destroy(&b->brick);
+    free(b);
+}
+
+void uam_world_backends_free(uam_world *w)
+{
+    for (;;) {
+        uam_backend *last = NULL;
+        for (uam_brick *b = w->own; b; b = b->next)
+            if (b->type->kind == UAM_KIND_BACKEND)
+                last = (uam_backend *)(void *)b;
+        if (!last)
+            return;
+        uam_backend_close(last);
+    }
+}
+
+/* ---- what it is ------------------------------------------------------------------------- */
+
+uam_world *uam_backend_world(const uam_backend *b) { return b->world; }
+
+uam_brick *uam_backend_taker(const uam_backend *b) { return b->taker; }
+
+uam_status uam_backend_take(uam_backend *b, uam_brick *by)
+{
+    if (!b)
+        return UAM_ERR_INVALID;
+    b->taker = by;
+    if (!by || !by->machine || b->cls != UAM_BACKEND_BLOCKDEV
+        || b->mode != UAM_STORE_PERSISTENT)
+        return UAM_OK;
+    char what[256], path[160];
+    snprintf(what, sizeof(what), "the store /%s (%s), taken by %s, writes through to its host "
+             "file", b->brick.name, b->brick.type->type, uam_brick_path(by, path, sizeof(path)));
+    return uam_machine_note_unrestorable(by->machine, what, "open it volatile");
+}
+
+bool uam_backend_live(const uam_backend *b)
+{
+    if (b->cls == UAM_BACKEND_BLOCKDEV)
+        return false;
+    if (b->cls == UAM_BACKEND_CHARDEV && ((const uam_chardev *)(const void *)b)->held)
+        return false;
+    const uam_backend_ops *ops = (const uam_backend_ops *)(const void *)b->brick.type;
+    if (ops->brick.flags & UAM_BRICK_NONDETERMINISTIC)
+        return true;
+    return ops->live && ops->live(b);
+}
+
+bool uam_backend_is_store(const uam_backend *b) { return b->cls == UAM_BACKEND_BLOCKDEV; }
+
+uam_store_mode uam_backend_store_mode(const uam_backend *b) { return b->mode; }
+
+const char *uam_store_mode_name(uam_store_mode mode)
+{
+    switch (mode) {
+    case UAM_STORE_READ_ONLY:  return "read-only";
+    case UAM_STORE_VOLATILE:   return "volatile";
+    case UAM_STORE_PERSISTENT: return "persistent";
+    }
+    return "?";
+}
+
+/* The brick whose seal op runs in the world of a frontend's backend: what took it. */
+uam_brick *uam_backend_sealing(const uam_backend *b)
+{
+    return b && b->world ? b->world->sealing : NULL;
+}
