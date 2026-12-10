@@ -7,7 +7,8 @@
  * a value in a register or in memory, log values, dump memory, stop the run. It is
  * written as text, so a command line, a file or a board can carry it:
  *
- *   WHERE[,cpu=N][,if COND][,count=N][,delay=N][,name=NAME],ACTION[,ACTION...]
+ *   WHERE[,hart=NAME][,space=NAME][,if COND][,count=N][,delay=N][,name=NAME],
+ *        ACTION[,ACTION...]
  *
  * WHERE is one of
  *   pc=ADDR      each time a processor arrives at ADDR, before that instruction executes
@@ -20,14 +21,17 @@
  *                bytes at ADDR (N: 1 unless given; an access that overlaps them counts).
  *                The rule runs when that instruction has completed: memory holds what it
  *                stored, the registers what it loaded, and pc is the next instruction.
- *                ADDR is in the address space processor N executes in with cpu=N, else
- *                in the machine's first; it is virtual, as that processor (without
- *                cpu=N: the first that executes in the first space) maps data when the
- *                rule is armed; p: makes it physical. As for bus watches, instruction fetches,
- *                debug accesses and DMA do not count, and an instruction that touches the
+ *                ADDR is in the address space space=NAME names, else in the one the
+ *                hart=NAME hart executes in, else in the machine's first; it is virtual,
+ *                as that hart (without hart=: the first that executes in the space) maps
+ *                data when the rule is armed; p: makes it physical. As for bus watches,
+ *                instruction fetches, debug accesses and DMA do not count, and an instruction that touches the
  *                range more than once fires the rule once, for its first access.
  *
- *   cpu=N        only processor N's arrivals and accesses count
+ *   hart=NAME    only that hart's arrivals and accesses count (uam/name.h: "hart1",
+ *                "main/hart1"); without it, every hart's. The retired cpu=N is refused,
+ *                naming hart=
+ *   space=NAME   an access rule's space (uam/name.h); without it, as above
  *   if COND      the rule fires only when COND is not zero (several: all of them)
  *   count=N      the rule fires at most N times
  *   delay=N      the rule's stores happen N ticks of virtual time after it fires: what is
@@ -40,6 +44,7 @@
  *   set DST=EXPR store EXPR's value in DST: a register, or memory ([ADDR] below)
  *   log [EXPR...]  print a line with each EXPR's value (operands separated by spaces):
  *                  rule NAME: cpu 0 pc 0x8000123c a0=0x1 [sp+8]:4=0x20 icount=4711
+ *                (cpu N: the hart's index)
  *                an access rule's line names the access and its instruction:
  *                  rule NAME: cpu 0 pc 0x80001230 write 4 at 0x80200010 value 0x1 icount=4711
  *   dump [p:]ADDR LEN   print that line with "dump 0xADDR+0xLEN", then the LEN bytes at
@@ -51,8 +56,8 @@
  *
  *   0x1f, 42          numbers
  *   a0, rsp, pc       registers, as the ISA's debugger view names them (uam_isa_reg_by_name):
- *                     the ISA of processor N with cpu=N, else the first processor's (a
- *                     rule without cpu=N on a machine of unlike ISAs names no register);
+ *                     the ISA of the hart=NAME hart, else the first hart's (a rule
+ *                     without hart= on a machine of unlike ISAs names no register);
  *                     pc is the processor's pc where the ISA names no such register
  *   addr, value       in an access rule: the address accessed (in the space the rule's
  *                     range was given in) and the value stored or loaded
@@ -92,7 +97,7 @@
  * printed for it but one line at UAM_LOG_INFO for a rule's first failure.
  *
  * A rule set is an instrument on the whole machine (instrument.h, type "rules", named by
- * its create call); cpu=N picks a hart. It observes while no rule of it stores; once one
+ * its create call); hart=NAME picks a hart. It observes while no rule of it stores; once one
  * has a `set` action it alters the guest, and is in the brick list of a snapshot taken
  * from then on: a snapshot taken with it restores only into a machine with an altering
  * set of that name, one taken without it (before its first storing rule, too) only into a
@@ -124,7 +129,7 @@ typedef bool (*uam_rule_symbol_fn)(void *ctx, const char *name, uint64_t *value)
 
 /*
  * A rule set, empty, as the instrument `name` on machine m: `target` is NULL (the whole
- * machine; cpu=N picks a hart). The name tells the machine's rule sets apart (a board's
+ * machine; hart=NAME picks a hart). The name tells the machine's rule sets apart (a board's
  * and a tool's) and names the set's counts in snapshots ("rules-NAME"). Create it once the
  * machine has its processors (after uam_machine_add_harts). NULL with an error line: a
  * target, a name taken, out of memory. uam_instrument_remove takes its hooks, watches and

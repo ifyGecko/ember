@@ -18,6 +18,7 @@
 #include "uam/instrument.h"
 #include "uam/rules.h"
 #include "uam/machine_core.h"
+#include "uam/name.h"
 
 typedef struct uam_rules uam_rules;
 
@@ -113,7 +114,9 @@ struct rule {
     bool       hit;       /* an access waits for its instruction to complete */
     unsigned   hit_cpu;
     access     acc;
-    int        cpu;       /* -1: any */
+    int        cpu;       /* hart=: that hart's index; -1: any */
+    uam_space *space;     /* access rule: the space its range is in (space=, else the space
+                           * of hart=, else the machine's first) */
     uint64_t   limit;     /* count=N; 0: none */
     uint64_t   delay;     /* ticks between firing and its stores; 0: none */
     uam_timer  timer;     /* delay: armed while stores wait */
@@ -146,7 +149,7 @@ struct uam_rules {
     FILE              *log;
     bool               stopped;
     uam_rule_stop      stop;
-    int                parse_cpu;    /* the cpu=N of the rule being parsed (-1: none) */
+    int                parse_cpu;    /* the hart= of the rule being parsed (-1: none) */
 };
 
 /* ---- parsing ---------------------------------------------------------------- */
@@ -210,8 +213,9 @@ static bool name_char(char c)  { return name_start(c) || isdigit((unsigned char)
 
 static void p_lor(parser *ps);
 
-/* The ISA a rule's register names are of: its processor's (cpu=N), else that of the hart
- * a tool means. *alone: every hart the rule reaches is of that ISA. */
+/* The ISA a rule's register names are of: its hart's (hart=), else that of the hart a
+ * tool means, which stands for every hart when they are all of one ISA. *alone: every hart
+ * the rule reaches is of that ISA. */
 static const uam_isa *rule_isa(uam_rules *rs, bool *alone)
 {
     uam_machine *m = rs->m;
@@ -294,9 +298,15 @@ static void p_primary(parser *ps)
         unsigned regno;
         uint64_t v;
         const bool is_reg = isa->gdb && isa->gdb->read_reg && uam_isa_reg_by_name(isa, name, &regno);
-        if (is_reg && !alone) {
-            fail(ps, "register '%s': the machine's harts have unlike ISAs; name the processor "
-                 "the rule is for with cpu=N", name);
+        bool other_reg = false;   /* a register of another hart's ISA */
+        for (unsigned i = 0; !alone && !is_reg && i < uam_machine_nharts(ps->rs->m); i++) {
+            const uam_isa *o = uam_hart_isa(uam_machine_hart(ps->rs->m, i));
+            unsigned r;
+            other_reg |= o->gdb && o->gdb->read_reg && uam_isa_reg_by_name(o, name, &r);
+        }
+        if ((is_reg || other_reg) && !alone) {
+            fail(ps, "register '%s': the machine's harts have unlike ISAs; name the hart the "
+                 "rule is for with hart=NAME", name);
             return;
         }
         if (is_reg || !strcmp(name, "pc")) {
@@ -836,14 +846,14 @@ static void disarm(rule *r)
     r->n_piece = 0;
 }
 
-/* Watch the rule's range in the space its processor executes in (without cpu=N: the
- * machine's first): one piece per page of a virtual range, as that processor (the first of
- * the space without cpu=N) maps it now, merged where pages are physically contiguous. */
+/* Watch the rule's range in its space: one piece per page of a virtual range, as its hart
+ * (without hart=: the first that executes in the space) maps it now, merged where pages
+ * are physically contiguous. */
 static bool arm(rule *r, char *err, size_t errlen)
 {
     uam_machine *m = r->set->m;
     uam_hart *h = r->cpu >= 0 ? uam_machine_hart(m, (unsigned)r->cpu) : NULL;
-    uam_space *sp = h ? uam_hart_space(h) : uam_machine_space(m);
+    uam_space *sp = r->space;
     if (!h)
         h = uam_space_hart(sp);
     disarm(r);
@@ -871,8 +881,8 @@ static bool arm(rule *r, char *err, size_t errlen)
             uam_xlate xl = { 0 };
             if (cpu->isa->translate(cpu, va, kind, &xl) != UAM_OK
                 && cpu->isa->translate(cpu, va, UAM_XLATE_DEBUG, &xl) != UAM_OK) {
-                set_err(err, errlen, "rule %s: processor %u does not map virtual 0x%llx (p: gives "
-                        "a physical address)", r->name, cpu->index, (unsigned long long)va);
+                set_err(err, errlen, "rule %s: %s does not map virtual 0x%llx (p: gives a "
+                        "physical address)", r->name, h->brick.name, (unsigned long long)va);
                 disarm(r);
                 return false;
             }
@@ -1069,7 +1079,7 @@ uam_instrument *uam_rules_create(uam_machine *m, const char *name, uam_brick *ta
 {
     if (!m || target) {
         uam_log(UAM_LOG_ERROR, "rules", "%s: no machine, or a target: a rule set is on the "
-                "whole machine (cpu=N picks a hart)", name ? name : "rules");
+                "whole machine (hart=NAME picks a hart)", name ? name : "rules");
         return NULL;
     }
     uam_rules *rs = uam_instrument_new(m, name, sizeof(*rs), &rules_ops, NULL);
@@ -1221,12 +1231,14 @@ static bool parse_item(uam_rules *rs, rule *r, char *item, char *err, size_t err
     uint64_t v;
     action *a;
     if ((val = value_of(item, "cpu"))) {
-        if (!whole_number(val, &v) || v >= uam_machine_ncpus(rs->m)) {
-            set_err(err, errlen, "bad '%s': the machine's processors are 0..%u", item,
-                    uam_machine_ncpus(rs->m) - 1);
-            return false;
+        char harts[256] = "";
+        for (unsigned i = 0; i < uam_machine_nharts(rs->m); i++) {
+            const size_t k = strlen(harts);
+            snprintf(harts + k, sizeof(harts) - k, " %s", uam_machine_hart(rs->m, i)->brick.name);
         }
-        r->cpu = (int)v;
+        set_err(err, errlen, "'%s': a hart is named, not numbered: hart=NAME (harts:%s)", item,
+                harts);
+        return false;
     } else if ((val = value_of(item, "count"))) {
         if (!whole_number(val, &v) || !v) {
             set_err(err, errlen, "bad '%s': count=N, N at least 1", item);
@@ -1290,8 +1302,9 @@ static bool parse_item(uam_rules *rs, rule *r, char *item, char *err, size_t err
             return false;
         r->n_act++;
     } else {
-        set_err(err, errlen, "unknown item '%s' (cpu=N, if COND, count=N, delay=N, len=N, "
-                "name=NAME, set DST=EXPR, log [EXPR...], dump [p:]ADDR LEN, stop)", item);
+        set_err(err, errlen, "unknown item '%s' (hart=NAME, space=NAME, if COND, count=N, "
+                "delay=N, len=N, name=NAME, set DST=EXPR, log [EXPR...], dump [p:]ADDR LEN, "
+                "stop)", item);
         return false;
     }
     return true;
@@ -1374,19 +1387,18 @@ int uam_rules_add(uam_instrument *set, const char *text, char *err, size_t errle
         for (const char *c = text; *c; c++)
             r->id = (r->id ^ (uint8_t)*c) * UINT64_C(0x100000001b3);
     }
-    /* Its cpu=N first, wherever it stands: the rule's registers are that processor's. */
+    /* Its hart= and space= first, wherever they stand (uam_name_take leaves the other items
+     * in copy): the rule's registers are that hart's. */
     rs->parse_cpu = -1;
-    char *scan = ok ? strdup(text) : NULL;
-    for (char *item = scan, *next; item; item = next) {
-        next = strchr(item, ',');
-        if (next)
-            *next++ = '\0';
-        const char *val = value_of(trim(item), "cpu");
-        uint64_t v;
-        if (val && whole_number(val, &v) && v < uam_machine_ncpus(rs->m))
-            rs->parse_cpu = (int)v;
+    uam_name_sel sel;
+    uam_name_where where = { 0 };
+    ok = ok && uam_name_take(copy, UAM_SEL_HART | UAM_SEL_SPACE, &sel, err, errlen)
+         && uam_name_select(rs->m, &sel, &where, err, errlen);
+    if (ok) {
+        r->cpu = where.hart ? (int)uam_hart_index(where.hart) : -1;
+        r->space = where.space;
+        rs->parse_cpu = r->cpu;
     }
-    free(scan);
     /* The items, split at the commas (no expression holds one). */
     bool first = true;
     for (char *item = copy, *next; ok && item; item = next, first = false) {
@@ -1402,6 +1414,11 @@ int uam_rules_add(uam_instrument *set, const char *text, char *err, size_t errle
         } else {
             ok = parse_item(rs, r, item, err, errlen);
         }
+    }
+    if (ok && sel.space[0] && !r->on_access) {
+        set_err(err, errlen, "space=%s goes with read=, write= or access=: a pc is a hart's "
+                "(hart=NAME)", sel.space);
+        ok = false;
     }
     ok = ok && check_rule(r, err, errlen);
     if (ok && r->delay) {

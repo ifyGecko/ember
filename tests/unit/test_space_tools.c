@@ -7,7 +7,8 @@
  * a guarded heap on the second space; uam_debug_read and _write through each hart reach
  * that hart's memory; the uninitialised-read check fills the unwritten RAM of both spaces;
  * the runner's device trace names the space of each access; uam_space_hart and
- * uam_space_reg_hart. And a device that serves each hart its own registers at one address
+ * uam_space_reg_hart; access rules on a space by space= (and hart=, which takes its hart's
+ * space), and the runner's selectors resolved there. And a device that serves each hart its own registers at one address
  * (the local APIC window) picks them by the master of the access, not by which hart runs.
  */
 #include <stdio.h>
@@ -20,6 +21,8 @@
 #include "uam/guard.h"
 #include "uam/heap.h"
 #include "uam/isa/riscv.h"
+#include "uam/name.h"
+#include "uam/rules.h"
 #include "uam/snapshot.h"
 #include "uam/uninit.h"
 
@@ -398,6 +401,61 @@ static void test_lapic_window(void)
     uam_world_free(w);
 }
 
+/* ---- rules and selectors on a space ----------------------------------------------------- */
+
+static void test_rules_space(void)
+{
+    two t;
+    build(&t);
+    char err[300];
+    uam_instrument *rs = uam_rules_create(t.m, "rules", NULL);
+    CHECK(rs != NULL, "a rule set");
+    /* t1 stored to DATA: in b by hart1 (0x22), in the first space by hart0 (0x11). */
+    const int on_b = uam_rules_add(rs, "write=0x80001000,len=4,space=b,if value!=0x22,stop", err,
+                                   sizeof(err));
+    CHECK(on_b >= 0, "an access rule on b, virtual through hart1: %s", err);
+    const int by_h1 = uam_rules_add(rs, "write=p:0x80001000,len=4,hart=hart1,name=h1,log value",
+                                    err, sizeof(err));
+    CHECK(by_h1 >= 0, "hart=hart1: in hart1's space: %s", err);
+    const int first = uam_rules_add(rs, "write=p:0x80001000,len=4,name=first,log value", err,
+                                    sizeof(err));
+    CHECK(first >= 0, "no selector: the first space: %s", err);
+    CHECK(uam_rules_add(rs, "write=0x80000000,space=c,stop", err, sizeof(err)) < 0
+          && strstr(err, "no processor executes in space c"),
+          "a virtual range on a space no hart executes in: %s", err);
+    CHECK(uam_rules_add(rs, "write=p:0x80000000,space=c,hart=hart1,stop", err, sizeof(err)) < 0
+          && strstr(err, "hart1 executes in b"), "hart= and space= that do not go together: %s",
+          err);
+    FILE *out = tmpfile();
+    uam_rules_set_log(rs, out);
+    uam_stop_reason why = uam_machine_run(t.m, 4000);
+    uam_rule_info a, b, c;
+    CHECK(uam_rules_get(rs, (size_t)on_b, &a) && uam_rules_get(rs, (size_t)by_h1, &b)
+          && uam_rules_get(rs, (size_t)first, &c), "infos");
+    CHECK(why != UAM_STOP_HOOK && a.arrivals > 0 && b.fired > 0 && c.fired > 0,
+          "each sees its space's stores (%s; %llu %llu %llu)", uam_stop_reason_str(why),
+          (unsigned long long)a.arrivals, (unsigned long long)b.fired,
+          (unsigned long long)c.fired);
+    char text[4096] = "";
+    rewind(out);
+    text[fread(text, 1, sizeof(text) - 1, out)] = '\0';
+    fclose(out);
+    CHECK(strstr(text, "rule h1: cpu 1 ") && strstr(text, "value=0x22")
+          && !strstr(text, "rule h1: cpu 0 ") && strstr(text, "rule first: cpu 0 ")
+          && !strstr(text, "rule first: cpu 1 "), "each rule logs its hart's stores:\n%.400s", text);
+
+    /* The selectors as a tool resolves them on this machine. */
+    uam_name_sel sel = { 0 };
+    uam_name_where wh;
+    strcpy(sel.space, "c");
+    CHECK(uam_name_select(t.m, &sel, &wh, err, sizeof(err)) && wh.space == t.c && !wh.xlate,
+          "space=c: no hart to translate through");
+    strcpy(sel.space, "b");
+    CHECK(uam_name_select(t.m, &sel, &wh, err, sizeof(err)) && wh.space == t.b && wh.xlate == t.h1,
+          "space=b: through hart1");
+    uam_world_free(t.w);
+}
+
 int main(void)
 {
     test_guards();
@@ -405,6 +463,7 @@ int main(void)
     test_uninit();
     test_trace();
     test_lapic_window();
+    test_rules_space();
     printf("test_space_tools: %d checks, %d failed\n", n_checks, n_failed);
     return n_failed ? 1 : 0;
 }

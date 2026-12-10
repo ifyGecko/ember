@@ -440,7 +440,7 @@ static uint64_t hreg(uam_cpu *c, const char *name)
     return v;
 }
 
-/* A rule set is on the whole machine; cpu=N puts a rule on one hart of the two. */
+/* A rule set is on the whole machine; hart=NAME puts a rule on one hart of the two. */
 static void test_rules(void)
 {
     static const uint8_t spin[4] = { 0x6f, 0, 0, 0 };   /* RV32 j . */
@@ -459,8 +459,22 @@ static void test_rules(void)
         char err[256] = "";
         CHECK(rs && !uam_instrument_target(rs) && !uam_instrument_altering(rs)
               && !strcmp(uam_brick_type_name(&rs->brick), "rules"), "sealed %d: a set", sealed);
-        CHECK(uam_rules_add(rs, "pc=0x80001008,cpu=1,set r8=0x55", err, sizeof(err)) >= 0,
+        CHECK(uam_rules_add(rs, "pc=0x80001008,hart=hart1,set r8=0x55", err, sizeof(err)) >= 0,
               "sealed %d: a rule on hart1: %s", sealed, err);
+        /* a register only the MIPS hart has: named with hart=, refused without it on
+         * harts of unlike ISAs, refused on the hart that lacks it */
+        CHECK(uam_rules_add(rs, "pc=0x80001008,set r8=1", err, sizeof(err)) < 0
+              && strstr(err, "unlike ISAs") && strstr(err, "hart=NAME"),
+              "sealed %d: a register without hart= on unlike ISAs: %s", sealed, err);
+        CHECK(uam_rules_add(rs, "pc=0x80001008,if t0==0,stop", err, sizeof(err)) < 0
+              && strstr(err, "unlike ISAs"), "sealed %d: one both ISAs have, too: %s", sealed, err);
+        CHECK(uam_rules_add(rs, "pc=0x80001008,hart=hart0,set r8=1", err, sizeof(err)) < 0
+              && strstr(err, "'r8' is neither a register of rv32"),
+              "sealed %d: r8 is no RV32 register: %s", sealed, err);
+        CHECK(uam_rules_add(rs, "pc=0x80001008,hart=main/hart0,set t0=1", err, sizeof(err)) >= 0
+              && uam_rules_enable(rs, 1, false, err, sizeof(err)) == UAM_OK,
+              "sealed %d: t0 on main/hart0 (off: the RV32 hart spins at 0x80000000): %s",
+              sealed, err);
         CHECK(uam_instrument_altering(rs), "sealed %d: storing, altering", sealed);
         if (!sealed)
             tm_sealed(m);   /* placed before the seal: it stays */

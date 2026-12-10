@@ -25,8 +25,8 @@
  * snapshot keeps that count (and fits only a machine with the same counted rules); log
  * prints registers, memory and C's operators with C's precedence, also at a pc inside a
  * block; an operand that cannot be read fails its condition or action without stopping
- * the run; cpu=N picks one of two processors; a detached set no longer runs. Access rules
- * (write=, read=, access=) run when the accessing instruction has completed, with the
+ * the run; hart=NAME picks one of two processors (cpu=N is refused, naming hart=); a
+ * detached set no longer runs. Access rules (write=, read=, access=) run when the accessing instruction has completed, with the
  * address and the value, on a range an access only overlaps, for one processor of two,
  * and only once armed; delay=N carries a rule's stores out that many ticks after it
  * fired, with the values of then, at the same instruction on both backends, never firing
@@ -437,12 +437,12 @@ static void test_smp(bool jit)
     CHECK(out != NULL, "tmpfile");
     uam_rules_set_log(rs, out);
     add(rs, "pc=0x14,set [[sp]]=[sp+4]");
-    const int one = add(rs, "pc=0x28,cpu=1,count=1,set t6=7,log a0");
+    const int one = add(rs, "pc=0x28,hart=hart1,count=1,set t6=7,log a0");
     const int both = add(rs, "pc=0x28,if a0==0,set s2=s2+4");
     run(m, 20000, "two processors", jit);
     CHECK(reg(m, 0, "t6") == 0 && reg(m, 1, "t6") == 7, "%s: t6 is %llu and %llu", md,
           (unsigned long long)reg(m, 0, "t6"), (unsigned long long)reg(m, 1, "t6"));
-    CHECK(info(rs, one).fired == 1, "%s: cpu=1 rule fired %llu times", md,
+    CHECK(info(rs, one).fired == 1, "%s: hart=hart1 rule fired %llu times", md,
           (unsigned long long)info(rs, one).fired);
     CHECK(reg(m, 0, "s2") == 5 && reg(m, 1, "s2") == 5 && info(rs, both).fired == 2,
           "%s: a rule for both processors: s2 %llu and %llu", md,
@@ -456,8 +456,15 @@ static void test_smp(bool jit)
           "the processor: %s", md, text);
 
     char err[256] = "";
-    CHECK(uam_rules_add(rs, "pc=0x28,cpu=2,stop", err, sizeof(err)) < 0 && strstr(err, "0..1"),
-          "%s: cpu=2 of two accepted (%s)", md, err);
+    CHECK(uam_rules_add(rs, "pc=0x28,hart=hart2,stop", err, sizeof(err)) < 0
+          && strstr(err, "no brick \"hart2\"") && strstr(err, "(harts: hart0 hart1)"),
+          "%s: hart=hart2 of two accepted (%s)", md, err);
+    CHECK(uam_rules_add(rs, "pc=0x28,cpu=1,stop", err, sizeof(err)) < 0
+          && strstr(err, "hart=NAME (harts: hart0 hart1)"),
+          "%s: the retired cpu=N is refused naming hart= (%s)", md, err);
+    CHECK(uam_rules_add(rs, "pc=0x28,space=bus,stop", err, sizeof(err)) < 0
+          && strstr(err, "goes with read=, write= or access="),
+          "%s: space= on a pc rule is refused (%s)", md, err);
     tm_free(m);
 }
 
@@ -578,15 +585,15 @@ static void test_access(bool jit)
           "%s: arm again", md);
     tm_free(m);
 
-    /* Two processors run the same code: cpu=1 takes only the second one's store. */
+    /* Two processors run the same code: hart=hart1 takes only the second one's store. */
     m = build(jit, 1);
     rs = rules_new(m);
     add(rs, "pc=0x14,set [[sp]]=[sp+4]");
-    r = add(rs, "write=p:0x8004,len=4,cpu=1,set t6=7");
+    r = add(rs, "write=p:0x8004,len=4,hart=hart1,set t6=7");
     const int all = add(rs, "write=p:0x8004,len=4,set s2=s2+2");
     run(m, 20000, "access rule, two processors", jit);
     CHECK(reg(m, 0, "t6") == 0 && reg(m, 1, "t6") == 7 && info(rs, r).arrivals == 1,
-          "%s: cpu=1 access rule: t6 %llu and %llu", md, (unsigned long long)reg(m, 0, "t6"),
+          "%s: hart=hart1 access rule: t6 %llu and %llu", md, (unsigned long long)reg(m, 0, "t6"),
           (unsigned long long)reg(m, 1, "t6"));
     CHECK(reg(m, 0, "s2") == 1 && reg(m, 1, "s2") == 1 && info(rs, all).fired == 2,
           "%s: an access rule for both processors fired %llu times", md,
@@ -789,8 +796,12 @@ static void test_parse(void)
         { "pc=0x28,stop,", "empty item" },
         { "pc=0x28,halt", "unknown item" },
         { "pc=0x28,stop now", "unknown item" },
-        { "pc=0x28,cpu=1,stop", "0..0" },
-        { "pc=0x28,cpu=x,stop", "cpu=" },
+        { "pc=0x28,cpu=1,stop", "hart=NAME (harts: hart0)" },
+        { "pc=0x28,cpu=x,stop", "a hart is named" },
+        { "pc=0x28,hart=hart1,stop", "no brick \"hart1\"" },
+        { "pc=0x28,hart=bus,stop", "not a hart" },
+        { "pc=0x28,hart=hart0,hart=hart0,stop", "given twice" },
+        { "write=p:0x40,space=nosuch,stop", "(spaces: bus)" },
         { "pc=0x28,count=0,stop", "at least 1" },
         { "pc=0x28,count=3x,stop", "at least 1" },
         { "pc=0x28,name=,stop", "name=NAME" },
@@ -874,7 +885,7 @@ static void test_parse(void)
     CHECK(!uam_rules_create(m, "test", NULL) && uam_machine_ninstruments(m) == 1,
           "a second set of the same name");
     CHECK(!uam_rules_create(m, "on-a-hart", uam_cpu_brick(uam_machine_cpu(m, 0))),
-          "a set on a hart is refused (cpu=N picks one)");
+          "a set on a hart is refused (hart=NAME picks one)");
     tm_free(m);
 }
 

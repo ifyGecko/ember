@@ -500,11 +500,12 @@ no device claims reads all ones (master abort), as on hardware; an unclaimed I/O
 logged as a warning, and the most frequent are listed at the end of the run.
 
 `--on RULE` checks a condition and acts at a place in the guest's run:
-`WHERE[,cpu=N][,if COND][,count=N][,delay=N][,name=NAME],ACTION[,ACTION...]`. WHERE is
-`pc=ADDR` (each arrival there, before that instruction), or `write=`, `read=` or
+`WHERE[,hart=NAME][,space=NAME][,if COND][,count=N][,delay=N][,name=NAME],ACTION[,ACTION...]`.
+WHERE is `pc=ADDR` (each arrival there, before that instruction), or `write=`, `read=` or
 `access=[p:]ADDR[,len=N]`: each instruction that stores to, loads from, or touches those N
-bytes (1 unless given; virtual as processor 0 maps them when the run starts, `p:` physical),
-once that instruction has completed. The actions are `set DST=EXPR` (store into a register or
+bytes (1 unless given; in the space `space=` names, else the one the `hart=` hart executes in,
+else the machine's first; virtual as that hart, or the first of the space, maps them when the
+run starts, `p:` physical), once that instruction has completed. The actions are `set DST=EXPR` (store into a register or
 into memory, `[ADDR]`), `log [EXPR...]` (a line with each value:
 `rule NAME: cpu 0 pc 0x.. a0=0x1 [sp+8]:4=0x20 icount=N`; an access rule's line also says
 `write 4 at 0x.. value 0x..` and names the accessing instruction), `dump [p:]ADDR LEN` (a hex
@@ -514,7 +515,9 @@ ELF image's symbols, memory as `[ADDR]` or `[ADDR]:1|2|4|8` (virtual, as the pro
 it, in its byte order; `[p:ADDR]` is physical), in an access rule `addr` and `value` (the
 address touched, the value stored or loaded), with
 `( ) - ~ ! * + - << >> < <= > >= == != & ^ | && ||`. `if COND` fires the rule only when COND
-is not zero, `count=N` at most N times, `cpu=N` for that processor only. `delay=N` makes the
+is not zero, `count=N` at most N times, `hart=NAME` for that hart only (its name, `hart1`; on
+harts of unlike ISAs a rule that names a register needs it). The retired `cpu=N` is an error
+that names `hart=`. `delay=N` makes the
 rule's stores happen N ticks of virtual time after it fires, with the values and addresses
 worked out when it fired, and the rule does not fire again before: something that answers a
 request after a while. One mechanism gives conditional breakpoints, value logs, "who writes

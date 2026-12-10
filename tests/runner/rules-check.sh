@@ -103,7 +103,8 @@ rc=0; $RUN --on-file "$T/none" "$FW" </dev/null >/dev/null 2>"$T/err" || rc=$?
 
 # ---- bad rules ---------------------------------------------------------------------------------
 for bad in 'puts_,stop' 'pc=puts_' 'pc=nosuch,stop' 'pc=puts_,set 5=1' 'pc=puts_,log [a0]:3' \
-           'pc=puts_,cpu=1,stop' 'pc=puts_,if a0 ==,stop' 'pc=a0,stop'; do
+           'pc=puts_,cpu=1,stop' 'pc=puts_,hart=hart1,stop' 'pc=puts_,space=bus,stop' \
+           'pc=puts_,if a0 ==,stop' 'pc=a0,stop'; do
     rc=0; $RUN --on "$bad" "$FW" </dev/null >/dev/null 2>"$T/err" || rc=$?
     [ "$rc" -eq 2 ] && grep -qF "uam-run: bad --on '$bad': " "$T/err" || fail "--on '$bad': exit $rc, no reason"
 done

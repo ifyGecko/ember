@@ -982,8 +982,9 @@ devices.
   snapshot state. Every hit is recorded and goes to one observer; the fuzz harness's redzones
   are STOP guards.
 - **Rules** (`rules.h`, `--on`/`--on-file`): a pc rule is one PC hook on every processor. An
-  access rule is one plain watch per physically contiguous piece of its range, in the space
-  its processor (`cpu=N`; else the machine's first space) executes in (a virtual range is
+  access rule is one plain watch per physically contiguous piece of its range, in its space
+  (`space=NAME`; else the one its hart, `hart=NAME`, executes in; else the machine's first;
+  names resolved through `name.h` when the rule is added; a virtual range is
   translated when the rule is armed, like a guard's): the watch notes the access
   (address, size, value, the accessing instruction) and calls `uam_exec_request_call`, which
   ends the block at the next instruction boundary and calls back from the run loop, so the
@@ -1161,7 +1162,8 @@ Implemented (`meson test -C build`):
   physical address, by moving the pc, or in answer to the guest's own store with an access
   rule), conditions and `stop`, `count=N` and its snapshot state, `log` output with C's
   operators and precedence (also at a pc inside a block), operands that cannot be read,
-  `cpu=N` with two processors, byte order and virtual addresses, and malformed rules. Access
+  `hart=NAME` with two processors (the retired `cpu=N` refused naming `hart=`), byte order
+  and virtual addresses, and malformed rules. Access
   rules must run after the accessing instruction with its address and value, on ranges an
   access only overlaps, once per instruction, and only when armed; a delay must end at the
   same instruction on both backends, use the values of when the rule fired, not fire again
