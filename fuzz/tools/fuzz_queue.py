@@ -160,7 +160,7 @@ class Queue:
             raise ValueError("unknown schedule %r (%s)" % (schedule, ", ".join(SCHEDULES)))
         self.schedule = schedule
         self.entries: List[Entry] = []
-        self.path_freq: Dict[bytes, int] = {}      # executions per path (AFLFast's n_fuzz)
+        self.path_freq: Dict[bytes, int] = {}      # executions per path
         # executions per bucket: only the rare schedule needs it (it costs a dict update
         # per hit bucket per execution)
         self.track_edges = schedule == "rare" if track_edges is None else track_edges
