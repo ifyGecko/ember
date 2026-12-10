@@ -22,10 +22,11 @@
  * Byte order is BE8: CPSR.E selects the data byte order (SETEND, MSR, exception
  * entry from SCTLR.EE, exception return from SPSR), SCTLR.EE that of translation
  * table walks, and instructions are always little-endian. A hart set big-endian
- * (uam_hart_set_big_endian) resets with SCTLR.EE and CPSR.E set. Not modelled: the security, virtualization and LPAE extensions,
- * VFP/NEON, BE32 (the pre-ARMv7 word-invariant big-endian mode), alignment checking
- * of ordinary loads and stores (SCTLR.A), and unprivileged permission checks for
- * LDRT/STRT (they use the current mode).
+ * (uam_hart_set_big_endian) resets with SCTLR.EE and CPSR.E set. Not modelled: the
+ * security, virtualization and LPAE extensions, VFP/NEON, BE32 (the pre-ARMv7
+ * word-invariant big-endian mode), alignment checking of ordinary loads and stores
+ * (SCTLR.A), and unprivileged permission checks for LDRT/STRT (they use the current
+ * mode).
  */
 #include <stdlib.h>
 #include <string.h>
