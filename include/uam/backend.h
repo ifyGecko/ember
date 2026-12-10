@@ -60,6 +60,12 @@
  * (uam_machine_note_unrestorable), so UAM_NEED_RESTORABLE refuses the machine without the
  * board saying so.
  *
+ * Threads. A backend is its world's and is touched by the thread that runs that world:
+ * input enters (uam_stream_input), observers are told, and queues are read for the time
+ * and for a snapshot, on that thread, without a lock. What a backend holds that is the
+ * process's (stdin and the terminal's mode, uam/host.h) is written before any world runs
+ * or refused when a second owner asks for it (docs/threads.md).
+ *
  * Dependencies: brick.h.
  */
 #ifndef UAM_BACKEND_H

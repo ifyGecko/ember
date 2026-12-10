@@ -19,13 +19,16 @@
  *     the log's buffer);
  *   - two worlds sealed and freed at once, many times.
  *
- * Then the board registry, a process-wide table: a registration while a sealed world is
- * alive is refused.
+ * Then the process-wide tables: a board registration while a sealed world is alive is
+ * refused, and a second owner of the raw terminal (stdin on a pseudo-terminal) is
+ * refused, whichever of two threads asks first.
  *
  * Run under ThreadSanitizer (meson setup -Db_sanitize=thread) it reports any state the
  * two threads share; as a plain run it checks the results.
  */
+#define _XOPEN_SOURCE 700  /* posix_openpt, grantpt, unlockpt, ptsname */
 #include <arpa/inet.h>
+#include <fcntl.h>
 #include <netinet/in.h>
 #include <poll.h>
 #include <pthread.h>
@@ -599,6 +602,69 @@ static void test_registry(void)
     tm_free(open);
 }
 
+/* ---- the raw terminal ------------------------------------------------------------------ */
+
+static pthread_barrier_t g_raw_start;
+
+static void *raw_worker(void *arg)
+{
+    uam_world **w = arg;
+    *w = uam_world_new();
+    pthread_barrier_wait(&g_raw_start);
+    if (!uam_chardev_stdio_create(*w, "console", UAM_STDIO_RAW)) {
+        uam_world_free(*w);
+        *w = NULL;
+    }
+    return NULL;
+}
+
+/* stdin on a pseudo-terminal: one stdio backend has it raw at a time. */
+static void test_raw_terminal(void)
+{
+    const int master = posix_openpt(O_RDWR | O_NOCTTY);
+    const char *path = master >= 0 && grantpt(master) == 0 && unlockpt(master) == 0
+                       ? ptsname(master) : NULL;
+    const int slave = path ? open(path, O_RDWR | O_NOCTTY) : -1;
+    CHECK(slave >= 0, "raw: a pseudo-terminal");
+    if (slave < 0) {
+        if (master >= 0)
+            close(master);
+        return;
+    }
+    const int saved = dup(STDIN_FILENO);
+    dup2(slave, STDIN_FILENO);
+
+    uam_world *a = uam_world_new(), *b = uam_world_new();
+    CHECK(uam_chardev_stdio_create(a, "console", UAM_STDIO_RAW) != NULL, "raw: the first owner");
+    CHECK(uam_chardev_stdio_create(b, "console", UAM_STDIO_RAW) == NULL, "raw: a second owner is refused");
+    CHECK(uam_world_find(b, "/console") == NULL, "raw: the refused backend is not in its world");
+    CHECK(uam_chardev_stdio_create(b, "out", UAM_STDIO_OUTPUT) != NULL, "raw: output only is not refused");
+    uam_world_free(a);
+    CHECK(uam_chardev_stdio_create(b, "console", UAM_STDIO_RAW) != NULL, "raw: the owner gone, taken again");
+    uam_world_free(b);
+
+    /* Two threads asking at once: one owner. */
+    for (int round = 0; round < 50; round++) {
+        uam_world *w[2] = { NULL, NULL };
+        pthread_t t[2];
+        pthread_barrier_init(&g_raw_start, NULL, 2);
+        for (int i = 0; i < 2; i++)
+            pthread_create(&t[i], NULL, raw_worker, &w[i]);
+        for (int i = 0; i < 2; i++)
+            pthread_join(t[i], NULL);
+        pthread_barrier_destroy(&g_raw_start);
+        CHECK((w[0] != NULL) + (w[1] != NULL) == 1, "raw: %d owners at once in round %d",
+              (w[0] != NULL) + (w[1] != NULL), round);
+        uam_world_free(w[0]);
+        uam_world_free(w[1]);
+    }
+
+    dup2(saved, STDIN_FILENO);
+    close(saved);
+    close(slave);
+    close(master);
+}
+
 int main(int argc, char **argv)
 {
     (void)argc; (void)argv;
@@ -615,6 +681,7 @@ int main(int argc, char **argv)
     test_log_lines("log");
     pair("seal", seal_work);
     test_registry();
+    test_raw_terminal();
     /* The parts that run guest code, again under the JIT (where the host has one). */
     uam_machine *probe = rv_machine(0);
     g_jit = uam_machine_set_jit(probe, true);

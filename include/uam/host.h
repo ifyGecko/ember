@@ -63,7 +63,10 @@ uam_chardev *uam_chardev_script_create(uam_world *w, const char *name, FILE *out
 /* "chardev-stdio": stdin/stdout. UAM_STDIO_RAW: put a terminal in raw mode; Ctrl-A x
  * quits, Ctrl-A Ctrl-A sends Ctrl-A. Without it, EOF on stdin just ends input.
  * UAM_STDIO_OUTPUT: output only; stdin is left alone. Live while stdin is open (not
- * opened for output only, no EOF yet). */
+ * opened for output only, no EOF yet). What it holds is process-wide: stdin, stdout and
+ * the terminal's mode. One raw terminal per process: while one stdio backend has it raw,
+ * a second asking for UAM_STDIO_RAW on a terminal is refused (NULL, with a line), from
+ * whichever thread (docs/threads.md). */
 enum { UAM_STDIO_RAW = 1u << 0, UAM_STDIO_OUTPUT = 1u << 1 };
 uam_chardev *uam_chardev_stdio_create(uam_world *w, const char *name, unsigned flags);
 /* A raw stdio console shared with an owner (the monitor): Ctrl-A KEY diverts the

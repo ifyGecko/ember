@@ -10,6 +10,7 @@
 #include <fcntl.h>
 #include <netdb.h>
 #include <netinet/in.h>
+#include <stdatomic.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -466,14 +467,20 @@ static void restore_tty(fd_cd *f)
     }
 }
 
-/* Terminal restore at exit even if the program dies through exit(). */
-static fd_cd *g_raw_stdio;
+/* The raw terminal is the process's (it has one stdin): one stdio backend owns it at a
+ * time. The owner is claimed with a compare-and-swap, so that two worlds built on two
+ * threads cannot both take it, and the exit handler that restores the terminal even if
+ * the program ends through exit() is installed once. */
+static _Atomic(fd_cd *) g_raw_stdio;
+static atomic_flag g_raw_atexit = ATOMIC_FLAG_INIT;
+
 static void restore_tty_atexit(void)
 {
-    if (g_raw_stdio) {
-        restore_tty(g_raw_stdio);
-        if (g_raw_stdio->saved_fl >= 0)
-            fcntl(STDIN_FILENO, F_SETFL, g_raw_stdio->saved_fl);
+    fd_cd *f = atomic_load(&g_raw_stdio);
+    if (f) {
+        restore_tty(f);
+        if (f->saved_fl >= 0)
+            fcntl(STDIN_FILENO, F_SETFL, f->saved_fl);
     }
 }
 
@@ -485,8 +492,8 @@ static void fd_destroy(uam_brick *brick)
         restore_tty(f);
         if (f->saved_fl >= 0)
             fcntl(STDIN_FILENO, F_SETFL, f->saved_fl);
-        if (g_raw_stdio == f)
-            g_raw_stdio = NULL;
+        fd_cd *owner = f;
+        atomic_compare_exchange_strong(&g_raw_stdio, &owner, NULL);   /* if it was f's */
         free(f->held);
         break;
     case FD_PTY:
@@ -545,23 +552,31 @@ uam_chardev *uam_chardev_stdio_create(uam_world *w, const char *name, unsigned f
     f->out_fd = STDOUT_FILENO;
     if (flags & UAM_STDIO_OUTPUT)
         return &f->cd;               /* stdin is not touched */
+    /* A second owner of the raw terminal is refused before stdin is touched. */
+    const bool raw = flags & UAM_STDIO_RAW && isatty(STDIN_FILENO);
+    fd_cd *none = NULL;
+    if (raw && !atomic_compare_exchange_strong(&g_raw_stdio, &none, f)) {
+        uam_log(UAM_LOG_ERROR, "chardev", "%s: the terminal is raw for another stdio backend "
+                "already; a process has one raw terminal", name);
+        uam_backend_close(&f->cd.backend);
+        return NULL;
+    }
     f->in_fd = STDIN_FILENO;
     f->saved_fl = fcntl(STDIN_FILENO, F_GETFL);
     set_nonblock(STDIN_FILENO);
-    if (flags & UAM_STDIO_RAW && isatty(STDIN_FILENO) && tcgetattr(STDIN_FILENO, &f->saved_tty) == 0) {
+    if (raw && tcgetattr(STDIN_FILENO, &f->saved_tty) == 0) {
         struct termios t = f->saved_tty;
         cfmakeraw(&t);
         t.c_oflag |= OPOST | ONLCR;   /* keep output readable */
         tcsetattr(STDIN_FILENO, TCSANOW, &t);
         f->restore_tty = true;
         f->raw = true;
-        g_raw_stdio = f;
-        static bool registered;
-        if (!registered) {
+        if (!atomic_flag_test_and_set(&g_raw_atexit))
             atexit(restore_tty_atexit);
-            registered = true;
-        }
         uam_log(UAM_LOG_WARN, "chardev", "console in raw mode: Ctrl-A x to quit, Ctrl-A m for the monitor");
+    } else if (raw) {
+        fd_cd *owner = f;
+        atomic_compare_exchange_strong(&g_raw_stdio, &owner, NULL);   /* not a terminal after all */
     }
     return &f->cd;
 }
