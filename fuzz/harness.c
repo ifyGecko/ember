@@ -135,7 +135,7 @@ struct uam_fuzz {
     bool            cmp_valid;     /* the log is the last iteration's */
 
     /* uninitialised reads (uam/uninit.h): the machine has it on */
-    bool            uninit;
+    uam_instrument *uninit;          /* the machine's uninit check (NULL: none) */
     unsigned        uninit_policy;
     uint8_t        *seen;          /* bitmap of the buckets any iteration hit (the NEW policy) */
     uint8_t        *map_save;      /* the first run's map, while the filled run uses it */
@@ -438,7 +438,7 @@ uam_fuzz *uam_fuzz_create(uam_machine *m, const uam_fuzz_config *cfg, char *err,
         return NULL;
     }
     f->cov.touched = &f->touched;
-    f->uninit = uam_machine_uninit_enabled(m);
+    f->uninit = uam_machine_find_instrument_type(m, "uninit");
     if (f->uninit) {
         f->seen = calloc((map_size + 7) / 8, 1);
         f->map_save = malloc(map_size);
@@ -528,7 +528,7 @@ void uam_fuzz_destroy(uam_fuzz *f)
     free(f->touched_save);
     free(f->uninit_seen);
     if (f->uninit) {
-        uam_machine_uninit_disarm(m);
+        uam_uninit_disarm(f->uninit);
         set_digest(m, false);
     }
     free(f);
@@ -1008,7 +1008,7 @@ uam_status uam_fuzz_boot(uam_fuzz *f, uam_fuzz_result *r)
     uam_status st = f->boot_fn ? f->boot_fn(f->boot_ctx, f, m) : UAM_OK;
     if (st != UAM_OK)
         return st;
-    uam_machine_uninit_boot_done(m);   /* every page written so far is the boot's */
+    uam_uninit_boot_done(f->uninit);   /* every page written so far is the boot's */
     st = uam_snapshot_take(m, &f->snap);
     if (st != UAM_OK) {
         uam_log(UAM_LOG_ERROR, "fuzz", "cannot snapshot the machine at the begin pc");
@@ -1223,8 +1223,8 @@ static void uninit_check(uam_fuzz *f, const uint8_t *data, size_t len, uam_fuzz_
     uam_fuzz_result r2;
     memset(&r2, 0, sizeof(r2));
     bool ran = false;
-    uam_machine_uninit_disarm(m);
-    if (uam_snapshot_restore(m, f->snap) == UAM_OK && uam_machine_uninit_arm(m) == UAM_OK) {
+    uam_uninit_disarm(f->uninit);
+    if (uam_snapshot_restore(m, f->snap) == UAM_OK && uam_uninit_arm(f->uninit) == UAM_OK) {
         clear_map(f);
         uam_cov_reset_prev(&f->cov);
         f->cov.last_pc = f->snap_last_pc[0];
@@ -1258,10 +1258,10 @@ static void uninit_check(uam_fuzz *f, const uint8_t *data, size_t len, uam_fuzz_
         fp2 = fingerprint(f, &r2);
     size_t n_touch = 0;
     uint64_t total = 0;
-    const uam_uninit_touch *t = uam_machine_uninit_touches(m, &n_touch, &total);
+    const uam_uninit_touch *t = uam_uninit_touches(f->uninit, &n_touch, &total);
     if (t)
         memcpy(f->touch_keep, t, sizeof(uam_uninit_touch) * n_touch);
-    uam_machine_uninit_disarm(m);
+    uam_uninit_disarm(f->uninit);
 
     /* put back what the first run left */
     memcpy(f->map, f->map_save, f->cfg.map_size);
@@ -1310,7 +1310,7 @@ uam_status uam_fuzz_run_one(uam_fuzz *f, const uint8_t *data, size_t len, uam_fu
         uam_log(UAM_LOG_ERROR, "fuzz", "no input route selected");
         return UAM_ERR_INVALID;
     }
-    uam_machine_uninit_disarm(m);
+    uam_uninit_disarm(f->uninit);
     uam_status st = uam_snapshot_restore(m, f->snap);
     if (st != UAM_OK) {
         uam_log(UAM_LOG_ERROR, "fuzz", "restoring the begin snapshot failed");

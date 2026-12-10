@@ -1166,7 +1166,7 @@ static void test_dirty_stop(void)
         CHECK(state_hash(m) == h3, "dirty: s2 re-run %d matches", i);
     }
     /* The uninitialised-read check needs the tracking: forgetting keeps it on. */
-    CHECK(uam_machine_uninit_enable(m, 0xA5A5A5A5u) == UAM_OK, "dirty: uninit on");
+    CHECK(uam_uninit_create(m, "uninit", NULL, 0xA5A5A5A5u) != NULL, "dirty: uninit on");
     uam_snapshot_forget(m, NULL);
     CHECK(uam_machine_bus(m)->track_dirty, "dirty: tracking stays on for the uninitialised-read check");
     uam_snapshot_free(s2);

@@ -20,20 +20,21 @@
  *
  * What it does not see: a page the boot wrote even once (its other bytes stay zero in both
  * runs), a read that changes nothing the comparison looks at, and memory hardware zeroes
- * that the firmware relies on (name it with uam_machine_uninit_exclude). A guarded heap
+ * that the firmware relies on (name it with uam_uninit_exclude). A guarded heap
  * (heap.h) fills each fresh allocation with the pattern in the filled run, which also
  * covers allocations from memory the boot had already written.
  *
- * Turning it on is the caller's choice and costs nothing while it is off. When on, the
- * machine keeps a bitmap per RAM region of the pages written (saved in snapshots: a
+ * Placing it is the caller's choice and costs nothing while it is not there. When placed,
+ * the machine keeps a bitmap per RAM region of the pages written (saved in snapshots: a
  * snapshot made with it loads only with it) and the executors' first store to each page
  * takes the bus's slow path, once.
  *
- * Dependencies: machine.h.
+ * Dependencies: instrument.h, machine.h.
  */
 #ifndef UAM_UNINIT_H
 #define UAM_UNINIT_H
 
+#include "uam/instrument.h"
 #include "uam/machine.h"
 
 /* The default fill: a 32-bit value, laid down in the guest's data byte order from the
@@ -50,31 +51,41 @@ typedef struct uam_uninit_touch {
     unsigned cpu;
 } uam_uninit_touch;
 
-/* Turn it on, before the machine runs (and before a snapshot is loaded into it). */
-uam_status uam_machine_uninit_enable(uam_machine *m, uint32_t pattern);
-bool       uam_machine_uninit_enabled(const uam_machine *m);
-uint32_t   uam_machine_uninit_pattern(const uam_machine *m);
+/*
+ * The check, as the instrument `name` on machine m (instrument.h, type "uninit"): target
+ * a space of memory (uam_space_brick) to cover that space alone, or NULL for every space
+ * of memory. One per machine. Place it before the machine runs (and before a snapshot is
+ * loaded into it): its written pages are the record "uninit". It observes while disarmed
+ * and alters the guest while armed (memory reads the fill), so a snapshot taken armed
+ * names it and loads only into a machine with it armed; the fuzz harness takes and
+ * restores its snapshots disarmed. NULL with an error line: a target that is no space of
+ * memory, a second one, a name taken, out of memory. uam_instrument_remove takes it off.
+ * The calls below take it (anything else: nothing done, false, 0, UAM_ERR_INVALID).
+ */
+uam_instrument *uam_uninit_create(uam_machine *m, const char *name, uam_brick *target,
+                                  uint32_t pattern);
+uint32_t        uam_uninit_pattern(const uam_instrument *u);
 
-/* Leave [addr, addr + len) (physical, in space s; NULL: the machine's first) out: memory
- * the hardware zeroes, or that the firmware reads on purpose before writing. */
-void       uam_machine_uninit_exclude(uam_machine *m, uam_space *s, uint64_t addr, uint64_t len);
+/* Leave [addr, addr + len) (physical, in space s; NULL: its target, or the machine's
+ * first) out: memory the hardware zeroes, or that the firmware reads on purpose before
+ * writing. */
+void            uam_uninit_exclude(uam_instrument *u, uam_space *s, uint64_t addr, uint64_t len);
 
 /* Call once the boot is over, before the begin snapshot is taken: every page written so
  * far counts as written. */
-void       uam_machine_uninit_boot_done(uam_machine *m);
+void            uam_uninit_boot_done(uam_instrument *u);
 
 /* A filled run: arm after restoring the snapshot, disarm before restoring it again. */
-uam_status uam_machine_uninit_arm(uam_machine *m);
-void       uam_machine_uninit_disarm(uam_machine *m);
-bool       uam_machine_uninit_armed(const uam_machine *m);
+uam_status      uam_uninit_arm(uam_instrument *u);
+void            uam_uninit_disarm(uam_instrument *u);
+bool            uam_uninit_armed(const uam_instrument *u);
 
 /* The reads-before-writes of the armed run so far; *total counts all of them, the array
  * keeps the first UAM_UNINIT_TOUCHES. */
-const uam_uninit_touch *uam_machine_uninit_touches(const uam_machine *m, size_t *n,
-                                                   uint64_t *total);
+const uam_uninit_touch *uam_uninit_touches(const uam_instrument *u, size_t *n, uint64_t *total);
 
 /* The fill's bytes for [addr, addr + len): what an allocator puts in fresh memory while
  * the run is armed. */
-void       uam_machine_uninit_bytes(const uam_machine *m, uint64_t addr, uint8_t *buf, size_t len);
+void            uam_uninit_bytes(const uam_instrument *u, uint64_t addr, uint8_t *buf, size_t len);
 
 #endif /* UAM_UNINIT_H */

@@ -117,9 +117,10 @@ typedef struct uam_fuzz_config {
 #define UAM_FUZZ_DEFAULT_ITER_INSNS UINT64_C(10000000)
 
 /*
- * Reads of memory nothing wrote (uam/uninit.h). When the machine has it on
- * (uam_machine_uninit_enable), an iteration that ended normally and ran code the harness
- * had not seen before (or every one, uam_fuzz_set_uninit_policy) is run a second time from
+ * Reads of memory nothing wrote (uam/uninit.h). When the machine has the check
+ * (uam_uninit_create; the harness finds it by its type, "uninit"), an iteration that
+ * ended normally and ran code the harness had not seen before (or every one,
+ * uam_fuzz_set_uninit_policy) is run a second time from
  * the same snapshot with the pages nothing wrote filled with the pattern, and the two
  * runs are compared: the verdict, the instruction count, the path through the coverage
  * map and everything the devices were sent. A difference means the input made the
@@ -163,7 +164,7 @@ typedef struct uam_fuzz_result {
     uam_interrupt    irq;
     bool             guard_valid; /* CRASH_GUARD, or a CRASH_FAULT a FAULT guard raised: */
     uam_guard_hit    guard;       /* the hit (its name is valid while the guard exists) */
-    uam_fuzz_uninit_result uninit;   /* with uam_machine_uninit_enable: see above; the touch
+    uam_fuzz_uninit_result uninit;   /* with an uninit check: see above; the touch
                                    * list is valid until the next iteration */
 } uam_fuzz_result;
 
@@ -287,8 +288,8 @@ const uint32_t        *uam_fuzz_map_hits(uam_fuzz *f, size_t max, size_t *n);
 const uint32_t        *uam_fuzz_map_touched(const uam_fuzz *f, size_t *n);
 /* The per-iteration instruction budget, from now on (0: the default). */
 void                   uam_fuzz_set_iter_insns(uam_fuzz *f, uint64_t insns);
-/* Which iterations the uninitialised-read check re-runs (uam_machine_uninit_enable must
- * have been called): UAM_FUZZ_UNINIT_NEW, the default, those that ended normally and hit a
+/* Which iterations the uninitialised-read check re-runs (the machine must have an uninit
+ * check, uam_uninit_create): UAM_FUZZ_UNINIT_NEW, the default, those that ended normally and hit a
  * bucket no earlier one hit (what a campaign keeps; a second run costs as much as the
  * first); UAM_FUZZ_UNINIT_ALL, every one that ended normally (replay). */
 enum { UAM_FUZZ_UNINIT_NEW, UAM_FUZZ_UNINIT_ALL };

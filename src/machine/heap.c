@@ -20,7 +20,6 @@
 #include "uam/instrument.h"
 #include "uam/machine_core.h"
 #include "uam/state.h"
-#include "uam/uninit.h"
 
 typedef struct blk {
     uint64_t addr, size;
@@ -40,6 +39,7 @@ typedef struct piece {
 /* The instrument (its name is the heap's). */
 struct heap {
     uam_instrument   base_;
+    uam_space       *space;      /* the arena's */
     uam_bus         *bus;        /* the arena's space's */
     uint64_t         base, size;
     uint32_t         align, redzone;
@@ -211,7 +211,7 @@ static void fill_uninit(heap *h, uint64_t addr, uint64_t len)
     uint8_t buf[4096];
     while (len) {
         const uint64_t chunk = len < sizeof(buf) ? len : sizeof(buf);
-        uam_machine_uninit_bytes(h->base_.brick.machine, addr, buf, (size_t)chunk);
+        uam_machine_uninit_fill(h->base_.brick.machine, addr, buf, (size_t)chunk);
         arena_rw(h, addr, buf, chunk, true);
         addr += chunk;
         len -= chunk;
@@ -372,7 +372,7 @@ static uint64_t heap_alloc(heap *h, uint64_t size, uint64_t align, uint64_t site
         h->st.peak_bytes = h->live_bytes;
     if (h->fill_alloc >= 0 && size)
         fill(h, addr, size, h->fill_alloc);
-    if (size && uam_machine_uninit_armed(h->base_.brick.machine))
+    if (size && uam_machine_uninit_fills(h->base_.brick.machine, h->space))
         fill_uninit(h, addr, size);
     return addr;
 }
@@ -643,6 +643,7 @@ uam_instrument *uam_heap_create(uam_machine *m, const char *name, uam_brick *tar
         set_err(err, errlen, "cannot place instrument '%s' (see the log)", name ? name : "");
         return NULL;
     }
+    h->space = sp;
     h->bus = uam_space_bus(sp);
     h->base = o->base;
     h->size = o->size;

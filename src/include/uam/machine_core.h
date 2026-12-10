@@ -271,11 +271,13 @@ struct uam_machine {
     void           *snap_devs;
     uint32_t        snap_devs_n;
     uint64_t        snap_devs_id;
+    bool            instr_recheck;       /* the cached restore compares the altering
+                                          * instruments again (uam_machine_recheck_instruments) */
     /* Named inputs (uam_machine_add_input). */
     uam_machine_input *inputs;
     uint32_t           n_inputs, cap_inputs;
     struct uam_guard_record *guards;       /* the record of guard hits (guard.h); NULL: none yet */
-    struct uam_uninit *uninit;             /* uninitialised-read support (uninit.h); NULL: off */
+    struct uam_uninit *uninit;             /* the uninit instrument placed (uninit.h); NULL: none */
     char             **unrestorable;       /* uam_machine_note_unrestorable: what, remedy, ... */
     uint32_t           n_unrestorable;
     /* Commands a board offered a monitor not created yet (uam_monitor_offer_command), and
@@ -333,6 +335,14 @@ bool uam_instrument_harts(const uam_machine *m, const uam_brick *target, uint32_
 /* A snapshot restore checks the next snapshot against the machine again, in full: what it
  * compares (its bricks, its altering instruments) may have changed. */
 void uam_machine_drop_restore_cache(uam_machine *m);
+/* Lighter: an instrument's altering state changed (uam_instrument_ops.altering), nothing
+ * else; the next restore, cached or not, compares the altering instruments again. */
+void uam_machine_recheck_instruments(uam_machine *m);
+/* The uninit instrument's fill (uninit.c): whether it is armed over space s, and the fill's
+ * bytes for [addr, addr + len) (zeros without one). What a guarded heap puts in fresh
+ * blocks. */
+bool uam_machine_uninit_fills(const uam_machine *m, const uam_space *s);
+void uam_machine_uninit_fill(const uam_machine *m, uint64_t addr, uint8_t *buf, size_t len);
 
 /* Keep `name` (allocated) until the machine is freed: the name of a region that goes
  * before it (an MMIO rule removed), which a trace may still print. */

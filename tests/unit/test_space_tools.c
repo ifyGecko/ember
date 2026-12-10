@@ -20,6 +20,7 @@
 #include "uam/guard.h"
 #include "uam/heap.h"
 #include "uam/isa/riscv.h"
+#include "uam/snapshot.h"
 #include "uam/uninit.h"
 
 #include "trace.h"
@@ -275,9 +276,12 @@ static void test_uninit(void)
 {
     two t;
     build(&t);
-    CHECK(uam_machine_uninit_enable(t.m, UAM_UNINIT_DEFAULT_PATTERN) == UAM_OK, "uninit on");
-    uam_machine_uninit_boot_done(t.m);
-    CHECK(uam_machine_uninit_arm(t.m) == UAM_OK, "armed");
+    uam_instrument *u = uam_uninit_create(t.m, "uninit", NULL, UAM_UNINIT_DEFAULT_PATTERN);
+    CHECK(u && !uam_instrument_altering(u) && !strcmp(uam_brick_type_name(&u->brick), "uninit"),
+          "uninit on every space, observing");
+    CHECK(!uam_uninit_create(t.m, "uninit-2", NULL, 0), "a second one is refused");
+    uam_uninit_boot_done(u);
+    CHECK(uam_uninit_arm(u) == UAM_OK && uam_instrument_altering(u), "armed: altering");
     uam_machine_run(t.m, 20000);
     const uint64_t t3a = uam_cpu_reg_read(uam_hart_cpu(t.h0), T3 * 4, 32);
     const uint64_t t3b = uam_cpu_reg_read(uam_hart_cpu(t.h1), T3 * 4, 32);
@@ -285,14 +289,45 @@ static void test_uninit(void)
           "the unwritten RAM of both spaces reads the fill (%#llx, %#llx)",
           (unsigned long long)t3a, (unsigned long long)t3b);
     size_t n = 0;
-    const uam_uninit_touch *tc = uam_machine_uninit_touches(t.m, &n, NULL);
+    const uam_uninit_touch *tc = uam_uninit_touches(u, &n, NULL);
     bool cpu0 = false, cpu1 = false;
     for (size_t i = 0; i < n; i++) {
         cpu0 |= tc[i].cpu == 0 && tc[i].paddr == FRESH;
         cpu1 |= tc[i].cpu == 1 && tc[i].paddr == FRESH;
     }
     CHECK(cpu0 && cpu1, "a touch in each space (%zu touches)", n);
-    uam_machine_uninit_disarm(t.m);
+    uam_uninit_disarm(u);
+    CHECK(!uam_instrument_altering(u), "disarmed: observing");
+    uam_world_free(t.w);
+
+    /* On space b alone: only hart1's reads see the fill. */
+    build(&t);
+    CHECK(!uam_uninit_create(t.m, "uninit", uam_hart_brick(t.h0), 0), "a hart is no target");
+    u = uam_uninit_create(t.m, "uninit", uam_space_brick(t.b), UAM_UNINIT_DEFAULT_PATTERN);
+    CHECK(u && uam_instrument_target(u) == uam_space_brick(t.b), "uninit on b");
+    uam_uninit_boot_done(u);
+    /* The snapshot rule: one taken disarmed lacks it, one taken armed has it. */
+    uam_snapshot *plain = NULL, *armed = NULL;
+    CHECK(uam_snapshot_take(t.m, &plain) == UAM_OK, "a snapshot, disarmed");
+    CHECK(uam_snapshot_restore(t.m, plain) == UAM_OK, "restored (now cached)");
+    CHECK(uam_uninit_arm(u) == UAM_OK, "armed on b");
+    CHECK(uam_snapshot_restore(t.m, plain) != UAM_OK && uam_snapshot_error()
+          && strstr(uam_snapshot_error(), "uninit \"uninit\""),
+          "armed, the cached disarmed snapshot is refused: %s",
+          uam_snapshot_error() ? uam_snapshot_error() : "");
+    uam_machine_run(t.m, 20000);
+    const uint64_t t3a2 = uam_cpu_reg_read(uam_hart_cpu(t.h0), T3 * 4, 32);
+    const uint64_t t3b2 = uam_cpu_reg_read(uam_hart_cpu(t.h1), T3 * 4, 32);
+    CHECK(t3a2 == 0 && t3b2 == UAM_UNINIT_DEFAULT_PATTERN, "only b reads the fill (%#llx, %#llx)",
+          (unsigned long long)t3a2, (unsigned long long)t3b2);
+    CHECK(uam_snapshot_take(t.m, &armed) == UAM_OK, "a snapshot, armed");
+    uam_uninit_disarm(u);
+    CHECK(uam_snapshot_restore(t.m, armed) != UAM_OK, "disarmed, the armed snapshot is refused");
+    CHECK(uam_snapshot_restore(t.m, plain) == UAM_OK, "the disarmed one fits again");
+    uam_snapshot_free(plain);
+    uam_snapshot_free(armed);
+    uam_instrument_remove(u);
+    CHECK(!uam_machine_find_instrument_type(t.m, "uninit"), "removed");
     uam_world_free(t.w);
 }
 

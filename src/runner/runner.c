@@ -1171,7 +1171,7 @@ static int run_fuzz(uam_machine *m, const uam_fuzz_config *fz, bool cov_blocks, 
             (unsigned long long)fs->by_verdict[UAM_FUZZ_HANG],
             (unsigned long long)fs->by_verdict[UAM_FUZZ_TIMEOUT],
             (unsigned long long)fs->by_verdict[UAM_FUZZ_REJECTED]);
-    if (uam_machine_uninit_enabled(m))
+    if (uam_machine_find_instrument_type(m, "uninit"))
         fprintf(stderr, "uam-run: fuzz: uninit: %llu runs repeated with memory filled, %llu "
                 "differed\n", (unsigned long long)fs->uninit_checked,
                 (unsigned long long)fs->uninit_diverged);
@@ -2263,14 +2263,14 @@ static int run_main(int argc, char **argv, const ext_set *es)
     if (fuzz_uninit) {
         /* Before anything runs or a snapshot is loaded: the written-page record is part of a
          * snapshot made with it, and the first stores to each page have to be seen. */
-        uam_status us = uam_machine_uninit_enable(m, fuzz_uninit_pattern);
-        if (us != UAM_OK) {
-            fprintf(stderr, "uam-run: cannot turn --fuzz-uninit on: %s\n", uam_status_str(us));
+        uam_instrument *ui = uam_uninit_create(m, "uninit", NULL, fuzz_uninit_pattern);
+        if (!ui) {
+            fprintf(stderr, "uam-run: cannot turn --fuzz-uninit on (logged above)\n");
             uam_world_free(w);
             goto out_host;
         }
         for (unsigned i = 0; i < n_uninit_excl; i++)
-            uam_machine_uninit_exclude(m, NULL, uninit_excl[i].lo, uninit_excl[i].len);
+            uam_uninit_exclude(ui, NULL, uninit_excl[i].lo, uninit_excl[i].len);
     }
     for (size_t i = 0; i < cfg.n_links; i++)
         if (!uam_link_port_attached(links[i].port))

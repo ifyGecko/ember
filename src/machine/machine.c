@@ -79,6 +79,8 @@ static void drop_snap_devs(uam_machine *m)
 
 void uam_machine_drop_restore_cache(uam_machine *m) { drop_snap_devs(m); }
 
+void uam_machine_recheck_instruments(uam_machine *m) { m->instr_recheck = true; }
+
 void uam_machine_keep_name(uam_machine *m, char *name)
 {
     char **v = realloc(m->kept_names, sizeof(*v) * (m->n_kept_names + 1));
@@ -640,7 +642,6 @@ static void device_free(uam_brick *b)
 }
 
 void uam_machine_guards_fini(uam_machine *m);   /* guard.c */
-void uam_machine_uninit_fini(uam_machine *m);   /* uninit.c */
 
 void uam_machine_destroy(uam_machine *m)
 {
@@ -648,7 +649,6 @@ void uam_machine_destroy(uam_machine *m)
      * so that an owner outside the machine (a link node, a host backend) can
      * let go of its own afterwards without walking a list of freed ones. */
     uam_sched_cancel_all(&m->sched);
-    uam_machine_uninit_fini(m);
     if (m->board_fini)
         m->board_fini(m);
     m->board_fini = NULL;

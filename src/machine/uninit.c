@@ -5,13 +5,16 @@
 #include <stdlib.h>
 #include <string.h>
 
+#include "uam/instrument.h"
 #include "uam/uninit.h"
 #include "uam/machine_core.h"
 
-void uam_machine_uninit_fini(uam_machine *m);   /* machine.c */
-
+/* The instrument (type "uninit"); the machine points at it while it is placed
+ * (m->uninit), for the heap's fill and the snapshot's write tracking. */
 struct uam_uninit {
+    uam_instrument   base;
     uam_machine     *m;
+    uam_space       *only;       /* the space it covers (NULL: every space of memory) */
     uint32_t         pattern;
     uint8_t          pat[4];     /* the pattern in the guest's data byte order */
     bool             armed;
@@ -19,17 +22,18 @@ struct uam_uninit {
     uint64_t         n_touch;    /* all of them; touch[] holds the first few */
 };
 
-/* The machine's spaces of memory, i from 0: every space but the harts' register spaces,
- * which hold no RAM. NULL beyond the last. */
-static uam_bus *mem_bus(const uam_machine *m, uint32_t *i)
+/* The spaces of memory it covers, i from 0: its target, or every space of the machine but
+ * the harts' register spaces, which hold no RAM. NULL beyond the last. */
+static uam_bus *mem_bus(const struct uam_uninit *u, uint32_t *i)
 {
-    while (*i < m->nspaces && m->spaces[*i]->regs_of)
+    const uam_machine *m = u->m;
+    while (*i < m->nspaces && (m->spaces[*i]->regs_of || (u->only && m->spaces[*i] != u->only)))
         (*i)++;
     return *i < m->nspaces ? m->spaces[(*i)++]->bus : NULL;
 }
 
-#define FOR_MEM_BUS(m, bus) \
-    for (uint32_t bus##_i = 0; ((bus) = mem_bus((m), &bus##_i)) != NULL;)
+#define FOR_MEM_BUS(u, bus) \
+    for (uint32_t bus##_i = 0; ((bus) = mem_bus((u), &bus##_i)) != NULL;)
 
 /* A RAM region whose written pages a snapshot records: one with a bitmap, and the region
  * its store was made for (a store mapped into a further space is recorded once). */
@@ -41,16 +45,16 @@ static bool recorded(const uam_region *r)
 /* Written pages in snapshots: for each recorded RAM region of every space of memory, in
  * the order of the spaces and then of the map, its base and size and the words, so that a
  * snapshot made over another map is refused. */
-static void save(void *ctx, uam_state_writer *w)
+static void save(uam_brick *b, uam_state_writer *w)
 {
-    struct uam_uninit *u = ctx;
+    struct uam_uninit *u = (struct uam_uninit *)(void *)b;
     const uam_bus *bus;
     uint32_t n = 0;
-    FOR_MEM_BUS(u->m, bus)
+    FOR_MEM_BUS(u, bus)
         for (uint32_t i = 0; i < bus->n_regions; i++)
             n += recorded(bus->regions[i]);
     uam_state_put_u32(w, n);
-    FOR_MEM_BUS(u->m, bus)
+    FOR_MEM_BUS(u, bus)
         for (uint32_t i = 0; i < bus->n_regions; i++) {
             const uam_region *r = bus->regions[i];
             if (!recorded(r))
@@ -63,19 +67,19 @@ static void save(void *ctx, uam_state_writer *w)
         }
 }
 
-static void restore(void *ctx, uam_state_reader *rd)
+static void restore(uam_brick *b, uam_state_reader *rd)
 {
-    struct uam_uninit *u = ctx;
+    struct uam_uninit *u = (struct uam_uninit *)(void *)b;
     uam_bus *bus;
     uint32_t n = 0;
-    FOR_MEM_BUS(u->m, bus)
+    FOR_MEM_BUS(u, bus)
         for (uint32_t i = 0; i < bus->n_regions; i++)
             n += recorded(bus->regions[i]);
     if (uam_state_get_u32(rd) != n) {
         uam_state_fail(rd, "uninit: the snapshot covers another set of RAM regions");
         return;
     }
-    FOR_MEM_BUS(u->m, bus)
+    FOR_MEM_BUS(u, bus)
         for (uint32_t i = 0; i < bus->n_regions && uam_state_ok(rd); i++) {
             uam_region *r = bus->regions[i];
             if (!recorded(r))
@@ -91,16 +95,58 @@ static void restore(void *ctx, uam_state_reader *rd)
         }
 }
 
-static struct uam_uninit *get(const uam_machine *m) { return m->uninit; }
+static void uninit_disarm(struct uam_uninit *u);
 
-uam_status uam_machine_uninit_enable(uam_machine *m, uint32_t pattern)
+/* Removed (or the machine freed): disarmed, and the written tracking ends: the bus stops
+ * following writes unless a snapshot baseline still needs them. */
+static void destroy(uam_brick *b)
 {
-    if (m->uninit)
-        return UAM_ERR_INVALID;
-    struct uam_uninit *u = calloc(1, sizeof(*u));
+    struct uam_uninit *u = (struct uam_uninit *)(void *)b;
+    uam_bus *bus;
+    uninit_disarm(u);
+    if (!u->m->snap_base)
+        FOR_MEM_BUS(u, bus)
+            uam_bus_dirty_stop(bus);
+    if (u->m->uninit == u)
+        u->m->uninit = NULL;
+}
+
+/* It alters the guest while armed: memory reads the fill. */
+static bool altering(const uam_instrument *i)
+{
+    return ((const struct uam_uninit *)(const void *)i)->armed;
+}
+
+static const uam_instrument_ops uninit_ops = {
+    .brick = { .kind = UAM_KIND_INSTRUMENT, .type = "uninit", .save = save, .restore = restore,
+               .destroy = destroy },
+    .altering = altering,
+};
+
+static struct uam_uninit *get(const uam_instrument *i)
+{
+    return i && i->brick.type == &uninit_ops.brick ? (struct uam_uninit *)(uintptr_t)i : NULL;
+}
+
+uam_instrument *uam_uninit_create(uam_machine *m, const char *name, uam_brick *target,
+                                  uint32_t pattern)
+{
+    uam_space *only = target ? uam_brick_space(target) : NULL;
+    if (!m || (target && (!only || only->regs_of))) {
+        uam_log(UAM_LOG_ERROR, "uninit", "%s: the target is no space of memory",
+                name ? name : "uninit");
+        return NULL;
+    }
+    if (m->uninit) {
+        uam_log(UAM_LOG_ERROR, "uninit", "%s: the machine has a check already (\"%s\")",
+                name ? name : "uninit", m->uninit->base.brick.name);
+        return NULL;
+    }
+    struct uam_uninit *u = uam_instrument_new(m, name, sizeof(*u), &uninit_ops, target);
     if (!u)
-        return UAM_ERR_NOMEM;
+        return NULL;
     u->m = m;
+    u->only = only;
     u->pattern = pattern;
     /* One pattern for every space: in the byte order of the hart a tool means. */
     const uam_hart *h = uam_machine_default_hart(m);
@@ -109,39 +155,41 @@ uam_status uam_machine_uninit_enable(uam_machine *m, uint32_t pattern)
         u->pat[i] = (uint8_t)(pattern >> (be ? 24 - 8 * i : 8 * i));
     uam_status st = UAM_OK;
     uam_bus *bus;
-    FOR_MEM_BUS(m, bus)
+    FOR_MEM_BUS(u, bus)
         if (st == UAM_OK)
             st = uam_bus_written_track(bus);
     if (st == UAM_OK)
-        st = uam_machine_add_state(m, "uninit", save, restore, u);
+        st = uam_instrument_save_as(&u->base, "uninit");
     if (st != UAM_OK) {
-        free(u);
-        return st;
+        uam_instrument_remove(&u->base);
+        return NULL;
     }
     m->uninit = u;
-    return UAM_OK;
+    return &u->base;
 }
 
-bool uam_machine_uninit_enabled(const uam_machine *m) { return get(m) != NULL; }
-
-uint32_t uam_machine_uninit_pattern(const uam_machine *m)
+uint32_t uam_uninit_pattern(const uam_instrument *i)
 {
-    return get(m) ? get(m)->pattern : 0;
+    return get(i) ? get(i)->pattern : 0;
 }
 
-void uam_machine_uninit_exclude(uam_machine *m, uam_space *s, uint64_t addr, uint64_t len)
+void uam_uninit_exclude(uam_instrument *i, uam_space *s, uint64_t addr, uint64_t len)
 {
+    struct uam_uninit *u = get(i);
+    if (!u)
+        return;
     if (!s)
-        s = uam_machine_space(m);
-    if (get(m) && s && s->brick.machine == m)
+        s = u->only ? u->only : uam_machine_space(u->m);
+    if (s && s->brick.machine == u->m && (!u->only || s == u->only))
         uam_bus_written_mark(s->bus, addr, len);
 }
 
-void uam_machine_uninit_boot_done(uam_machine *m)
+void uam_uninit_boot_done(uam_instrument *i)
 {
+    struct uam_uninit *u = get(i);
     uam_bus *bus;
-    if (get(m))
-        FOR_MEM_BUS(m, bus)
+    if (u)
+        FOR_MEM_BUS(u, bus)
             uam_bus_written_merge(bus);
 }
 
@@ -163,61 +211,72 @@ static void observe(void *ctx, const uam_region *r, uint64_t off, bool write)
     u->n_touch++;
 }
 
-uam_status uam_machine_uninit_arm(uam_machine *m)
+static void uninit_disarm(struct uam_uninit *u)
 {
-    struct uam_uninit *u = get(m);
+    uam_bus *bus;
+    if (!u || !u->armed)
+        return;
+    FOR_MEM_BUS(u, bus)
+        uam_bus_lazy_disarm(bus);
+    u->armed = false;
+    uam_machine_recheck_instruments(u->m);
+}
+
+uam_status uam_uninit_arm(uam_instrument *i)
+{
+    struct uam_uninit *u = get(i);
     if (!u)
         return UAM_ERR_INVALID;
     u->n_touch = 0;
     uam_status st = UAM_OK;
     uam_bus *bus;
-    FOR_MEM_BUS(m, bus)
+    FOR_MEM_BUS(u, bus)
         if (st == UAM_OK)
             st = uam_bus_lazy_arm(bus, u->pat, observe, u);
     u->armed = true;
+    uam_machine_recheck_instruments(u->m);
     if (st != UAM_OK)
-        uam_machine_uninit_disarm(m);   /* the spaces armed before the failure */
+        uninit_disarm(u);   /* the spaces armed before the failure */
     return st;
 }
 
-void uam_machine_uninit_disarm(uam_machine *m)
+void uam_uninit_disarm(uam_instrument *i)
 {
-    struct uam_uninit *u = get(m);
-    uam_bus *bus;
-    if (!u || !u->armed)
-        return;
-    FOR_MEM_BUS(m, bus)
-        uam_bus_lazy_disarm(bus);
-    u->armed = false;
+    uninit_disarm(get(i));
 }
 
-bool uam_machine_uninit_armed(const uam_machine *m) { return get(m) && get(m)->armed; }
-
-const uam_uninit_touch *uam_machine_uninit_touches(const uam_machine *m, size_t *n,
-                                                   uint64_t *total)
+bool uam_uninit_armed(const uam_instrument *i)
 {
-    const struct uam_uninit *u = get(m);
+    return get(i) && get(i)->armed;
+}
+
+const uam_uninit_touch *uam_uninit_touches(const uam_instrument *i, size_t *n, uint64_t *total)
+{
+    const struct uam_uninit *u = get(i);
     *n = u ? (u->n_touch < UAM_UNINIT_TOUCHES ? (size_t)u->n_touch : UAM_UNINIT_TOUCHES) : 0;
     if (total)
         *total = u ? u->n_touch : 0;
     return u ? u->touch : NULL;
 }
 
-void uam_machine_uninit_bytes(const uam_machine *m, uint64_t addr, uint8_t *buf, size_t len)
+static void fill(const struct uam_uninit *u, uint64_t addr, uint8_t *buf, size_t len)
 {
-    const struct uam_uninit *u = get(m);
     for (size_t i = 0; i < len; i++)
         buf[i] = u ? u->pat[(addr + i) & 3] : 0;
 }
 
-void uam_machine_uninit_fini(uam_machine *m)
+void uam_uninit_bytes(const uam_instrument *i, uint64_t addr, uint8_t *buf, size_t len)
 {
-    /* The written tracking ends: the bus stops following writes unless a snapshot
-     * baseline still needs them. */
-    uam_bus *bus;
-    if (m->uninit && !m->snap_base)
-        FOR_MEM_BUS(m, bus)
-            uam_bus_dirty_stop(bus);
-    free(m->uninit);
-    m->uninit = NULL;
+    fill(get(i), addr, buf, len);
+}
+
+bool uam_machine_uninit_fills(const uam_machine *m, const uam_space *s)
+{
+    const struct uam_uninit *u = m->uninit;
+    return u && u->armed && (!u->only || u->only == s);
+}
+
+void uam_machine_uninit_fill(const uam_machine *m, uint64_t addr, uint8_t *buf, size_t len)
+{
+    fill(m->uninit, addr, buf, len);
 }

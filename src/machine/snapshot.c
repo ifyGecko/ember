@@ -55,7 +55,6 @@
 #include "uam/snapshot.h"
 #include "uam/machine_core.h"
 #include "uam/instrument.h"
-#include "uam/uninit.h"
 
 #define SNAP_MAGIC   "UAMSNAP"   /* 8 bytes with the NUL */
 #define SNAP_VERSION 4u
@@ -656,7 +655,7 @@ void uam_snapshot_forget(uam_machine *m, const uam_snapshot *s)
     if (!m->snap_base || (s && s->id != m->snap_base))
         return;
     m->snap_base = 0;
-    if (!uam_machine_uninit_enabled(m))
+    if (!m->uninit)   /* the uninit instrument keeps following writes */
         for (unsigned i = 0; i < uam_machine_nspaces(m); i++)
             uam_bus_dirty_stop(uam_space_bus(uam_machine_space_at(m, i)));
 }
@@ -1080,11 +1079,13 @@ uam_status uam_snapshot_restore(uam_machine *m, const uam_snapshot *s)
     }
     /* This machine's baseline is this snapshot: it was taken or restored here, so it
      * fits (the device list is the cached one). */
-    if (!(cached && m->snap_base == s->id) && !compatible(m, s, &devs)) {
+    if (!(cached && m->snap_base == s->id) ? !compatible(m, s, &devs)
+                                           : m->instr_recheck && !same_instruments(m, s)) {
         if (!cached)
             free(devs.e);
         return UAM_ERR_INVALID;
     }
+    m->instr_recheck = false;
     if (!cached) {
         m->snap_devs = devs.e;
         m->snap_devs_id = s->id;
