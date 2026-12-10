@@ -13,17 +13,22 @@
  *     (uam_space_map_shared) is copied once, with the first region over it; a later
  *     region over it records which region it shares.
  *
- * The snapshot also carries the machine's brick list as sealing made it (each brick's
- * kind, type and name, in the order placed), copied when it is taken, so that it can be
- * checked against a machine without the one it was taken of: restore refuses at the
- * first brick that differs. A hart's type is its ISA's name; a device whose ops name no
- * type is written with the empty string (shown as "?").
+ * The snapshot also carries the machine's brick list, copied when it is taken, so that it
+ * can be checked against a machine without the one it was taken of: the bricks as
+ * sealing listed them (each brick's kind, type and name, in the order placed), then the
+ * altering instruments placed when it was taken (uam/instrument.h; each one's type and
+ * name, in the order placed). Restore refuses at the first sealed brick that differs, and
+ * names the instrument where the machine lacks one the snapshot has, or has one it lacks.
+ * Observing instruments are never in it. A hart's type is its ISA's name; a device whose
+ * ops name no type is written with the empty string (shown as "?").
  *
- * File layout, format version 3 (all integers little-endian; str = u16 length + bytes,
+ * File layout, format version 4 (all integers little-endian; str = u16 length + bytes,
  * no NUL inside):
- *     "UAMSNAP\0", u32 version (3), u32 flags (0)
+ *     "UAMSNAP\0", u32 version (4), u32 flags (0)
  *     str board, str machine
  *     u32 brick count, then per brick, in the order placed: u8 kind (uam_kind), str type,
+ *         str name
+ *     u32 altering instrument count, then per instrument, in the order placed: str type,
  *         str name
  *     u64 pc, u64 icount, u64 now            (processor 0, virtual time)
  *     u64 state length, state stream
@@ -49,10 +54,11 @@
 
 #include "uam/snapshot.h"
 #include "uam/machine_core.h"
+#include "uam/instrument.h"
 #include "uam/uninit.h"
 
 #define SNAP_MAGIC   "UAMSNAP"   /* 8 bytes with the NUL */
-#define SNAP_VERSION 3u
+#define SNAP_VERSION 4u
 
 typedef struct snap_region {
     char     *name;
@@ -77,8 +83,9 @@ typedef struct dev_entry dev_entry;
 struct uam_snapshot {
     uint64_t     id;       /* unique per process; names the machine's baseline */
     char        *board, *machine;
-    uint32_t     n_bricks;
-    snap_brick  *bricks;   /* the machine's brick list, in the order placed */
+    uint32_t     n_bricks; /* the whole list: the sealed bricks, then n_instr instruments */
+    uint32_t     n_instr;
+    snap_brick  *bricks;   /* the machine's brick list, each part in the order placed */
     uint64_t     pc, icount, now;
     uint8_t     *state;
     size_t       state_len;
@@ -243,6 +250,7 @@ void uam_snapshot_get_info(const uam_snapshot *s, uam_snapshot_info *info)
     info->board = s->board;
     info->machine = s->machine;
     info->nbricks = s->n_bricks;
+    info->ninstruments = s->n_instr;
     info->pc = s->pc;
     info->icount = s->icount;
     info->now = s->now;
@@ -267,22 +275,43 @@ bool uam_snapshot_brick_at(const uam_snapshot *s, uint32_t i, uam_snapshot_brick
 
 /* ---- the brick list -------------------------------------------------------- */
 
-/* Copy the machine's sealed brick list into s. */
+/* The machine's altering instruments now, in the order placed: how many, and each into
+ * v (when not NULL). */
+static uint32_t altering_list(const uam_machine *m, const uam_brick **v)
+{
+    uint32_t n = 0;
+    for (uint32_t k = 0; k < m->n_instr; k++)
+        if (uam_instrument_altering(m->instr[k].i)) {
+            if (v)
+                v[n] = &m->instr[k].i->brick;
+            n++;
+        }
+    return n;
+}
+
+/* Copy the machine's sealed brick list, then its altering instruments, into s. */
 static bool copy_list(const uam_machine *m, uam_snapshot *s)
 {
-    s->bricks = calloc(m->nlist ? m->nlist : 1, sizeof(*s->bricks));
-    if (!s->bricks)
+    const uint32_t na = altering_list(m, NULL), n = m->nlist + na;
+    s->bricks = calloc(n ? n : 1, sizeof(*s->bricks));
+    const uam_brick **alt = calloc(na ? na : 1, sizeof(*alt));
+    if (!s->bricks || !alt) {
+        free(alt);
         return false;
-    s->n_bricks = m->nlist;
-    for (uint32_t i = 0; i < m->nlist; i++) {
-        const uam_brick *b = m->list[i];
+    }
+    altering_list(m, alt);
+    s->n_bricks = n;
+    s->n_instr = na;
+    bool ok = true;
+    for (uint32_t i = 0; i < n && ok; i++) {
+        const uam_brick *b = i < m->nlist ? m->list[i] : alt[i - m->nlist];
         s->bricks[i].kind = (uint8_t)b->type->kind;
         s->bricks[i].type = strdup(str_or_empty(b->type->type));
         s->bricks[i].name = strdup(b->name);
-        if (!s->bricks[i].type || !s->bricks[i].name)
-            return false;
+        ok = s->bricks[i].type && s->bricks[i].name;
     }
-    return true;
+    free(alt);
+    return ok;
 }
 
 /* A brick for a person: its type (or "?") and name, with its kind first if `kind`. */
@@ -294,11 +323,67 @@ static const char *brick_text(char *buf, size_t n, bool kind, uint8_t k, const c
     return buf;
 }
 
-/* Whether the snapshot's brick list is the machine's, brick for brick; refuses (logged)
- * at the first difference, or names the first brick one side lacks. */
+/* Whether the snapshot's altering instruments are the machine's, one for one in the
+ * order placed; refuses (logged), naming an instrument one side lacks, or the first one
+ * out of order. */
+static bool same_instruments(const uam_machine *m, const uam_snapshot *s)
+{
+    const uint32_t na = altering_list(m, NULL), base = s->n_bricks - s->n_instr;
+    const uam_brick **alt = calloc(na ? na : 1, sizeof(*alt));
+    if (!alt) {
+        snap_err("out of memory");
+        return false;
+    }
+    altering_list(m, alt);
+    bool ok = true;
+    char a[300];
+    /* One the snapshot was taken with that the machine lacks. */
+    for (uint32_t i = 0; i < s->n_instr && ok; i++) {
+        const snap_brick *sb = &s->bricks[base + i];
+        bool found = false;
+        for (uint32_t k = 0; k < na && !found; k++)
+            found = !strcmp(sb->name, alt[k]->name) && !strcmp(sb->type, str_or_empty(alt[k]->type->type));
+        if (!found) {
+            snap_err("the snapshot was taken with the altering instrument %s, which the machine "
+                     "does not have", brick_text(a, sizeof(a), false, sb->kind, sb->type, sb->name));
+            ok = false;
+        }
+    }
+    /* One the machine has that the snapshot was taken without. */
+    for (uint32_t k = 0; k < na && ok; k++) {
+        bool found = false;
+        for (uint32_t i = 0; i < s->n_instr && !found; i++)
+            found = !strcmp(s->bricks[base + i].name, alt[k]->name)
+                    && !strcmp(s->bricks[base + i].type, str_or_empty(alt[k]->type->type));
+        if (!found) {
+            snap_err("the machine has the altering instrument %s, which the snapshot was taken "
+                     "without", brick_text(a, sizeof(a), false, UAM_KIND_INSTRUMENT,
+                                           str_or_empty(alt[k]->type->type), alt[k]->name));
+            ok = false;
+        }
+    }
+    /* The same ones, in another order. */
+    for (uint32_t k = 0; k < na && ok; k++) {
+        const snap_brick *sb = &s->bricks[base + k];
+        if (strcmp(sb->name, alt[k]->name)) {
+            char b[300];
+            snap_err("altering instrument %u is %s in the snapshot, %s in the machine", (unsigned)k,
+                     brick_text(a, sizeof(a), false, sb->kind, sb->type, sb->name),
+                     brick_text(b, sizeof(b), false, UAM_KIND_INSTRUMENT,
+                                str_or_empty(alt[k]->type->type), alt[k]->name));
+            ok = false;
+        }
+    }
+    free(alt);
+    return ok;
+}
+
+/* Whether the snapshot's sealed brick list is the machine's, brick for brick; refuses
+ * (logged) at the first difference, or names the first brick one side lacks. */
 static bool same_list(const uam_machine *m, const uam_snapshot *s)
 {
-    const uint32_t n = s->n_bricks < m->nlist ? s->n_bricks : m->nlist;
+    const uint32_t sn = s->n_bricks - s->n_instr;
+    const uint32_t n = sn < m->nlist ? sn : m->nlist;
     char a[300], b[300];
     for (uint32_t i = 0; i < n; i++) {
         const snap_brick *sb = &s->bricks[i];
@@ -312,17 +397,17 @@ static bool same_list(const uam_machine *m, const uam_snapshot *s)
             return false;
         }
     }
-    if (s->n_bricks > n) {
+    if (sn > n) {
         const snap_brick *sb = &s->bricks[n];
         snap_err("the snapshot has %u bricks, the machine %u: the machine has no brick %u, %s",
-                 (unsigned)s->n_bricks, (unsigned)m->nlist, (unsigned)n,
+                 (unsigned)sn, (unsigned)m->nlist, (unsigned)n,
                  brick_text(a, sizeof(a), true, sb->kind, sb->type, sb->name));
         return false;
     }
     if (m->nlist > n) {
         const uam_brick *mb = m->list[n];
         snap_err("the machine has %u bricks, the snapshot %u: the snapshot has no brick %u, %s",
-                 (unsigned)m->nlist, (unsigned)s->n_bricks, (unsigned)n,
+                 (unsigned)m->nlist, (unsigned)sn, (unsigned)n,
                  brick_text(a, sizeof(a), true, (uint8_t)mb->type->kind,
                             str_or_empty(mb->type->type), mb->name));
         return false;
@@ -752,7 +837,7 @@ static bool compatible(uam_machine *m, const uam_snapshot *s, dev_table *devs)
         snap_err("machine %s is not sealed (uam_world_seal)", uam_machine_name(m));
         return false;
     }
-    if (!same_list(m, s))
+    if (!same_list(m, s) || !same_instruments(m, s))
         return false;
     for (uint32_t i = 0; i < m->nharts; i++) {
         const uam_isa *isa = m->harts[i]->cpu->isa;
@@ -1207,9 +1292,15 @@ uam_status uam_snapshot_save(const uam_snapshot *s, const char *path)
     fput_le(&sf, 0, 4);
     fput_str(&sf, s->board);
     fput_str(&sf, s->machine);
-    fput_le(&sf, s->n_bricks, 4);
-    for (uint32_t i = 0; i < s->n_bricks; i++) {
+    const uint32_t sealed = s->n_bricks - s->n_instr;
+    fput_le(&sf, sealed, 4);
+    for (uint32_t i = 0; i < sealed; i++) {
         fput_le(&sf, s->bricks[i].kind, 1);
+        fput_str(&sf, s->bricks[i].type);
+        fput_str(&sf, s->bricks[i].name);
+    }
+    fput_le(&sf, s->n_instr, 4);
+    for (uint32_t i = sealed; i < s->n_bricks; i++) {
         fput_str(&sf, s->bricks[i].type);
         fput_str(&sf, s->bricks[i].name);
     }
@@ -1324,6 +1415,7 @@ static char *fget_str(sfile *sf, bool *bad)
 #define SNAP_MAX_REGIONS 4096u
 /* The fewest bytes a brick, a region and a page take in the file. */
 #define SNAP_BRICK_MIN  5u              /* kind, two empty strings */
+#define SNAP_INSTR_MIN  4u              /* two empty strings */
 #define SNAP_REGION_MIN 27u             /* name, space, base, size, kind, mode, shares,
                                          * two names or a page count */
 #define SNAP_PAGE_MIN   9u              /* index, at least one byte */
@@ -1397,10 +1489,39 @@ uam_status uam_snapshot_load(const char *path, uam_snapshot **out)
         b->name = b->type ? fget_str(&sf, &bad) : NULL;
         if (!b->name)
             goto fail_str;
-        if (b->kind > UAM_KIND_BACKEND) {
-            snprintf(why, sizeof(why), "brick %u has an unknown kind (%u)", (unsigned)i,
+        if (b->kind > UAM_KIND_BACKEND || b->kind == UAM_KIND_INSTRUMENT) {
+            snprintf(why, sizeof(why), "brick %u has %s kind (%u)", (unsigned)i,
+                     b->kind == UAM_KIND_INSTRUMENT ? "an instrument's" : "an unknown",
                      (unsigned)b->kind);
             goto fail;
+        }
+    }
+    /* The altering instruments, after the sealed bricks. */
+    uint32_t ni = (uint32_t)fget_le(&sf, 4);
+    if (sf.err)
+        goto fail;
+    if (ni > SNAP_MAX_BRICKS - nb || (uint64_t)ni * SNAP_INSTR_MIN > sf.left) {
+        snprintf(why, sizeof(why), "an instrument count of %u is more than the file holds",
+                 (unsigned)ni);
+        goto fail;
+    }
+    if (ni) {
+        snap_brick *all = realloc(s->bricks, sizeof(*all) * (nb + ni));
+        if (!all) {
+            st = UAM_ERR_NOMEM;
+            goto fail;
+        }
+        s->bricks = all;
+        memset(&all[nb], 0, sizeof(*all) * ni);
+        for (uint32_t i = nb; i < nb + ni; i++) {
+            snap_brick *b = &all[i];
+            s->n_bricks = i + 1;
+            s->n_instr++;
+            b->kind = UAM_KIND_INSTRUMENT;
+            b->type = fget_str(&sf, &bad);
+            b->name = b->type ? fget_str(&sf, &bad) : NULL;
+            if (!b->name)
+                goto fail_str;
         }
     }
     s->pc = fget_le(&sf, 8);

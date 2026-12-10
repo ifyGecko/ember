@@ -19,7 +19,9 @@
  *
  * It does not hold host-side state (console and network backends, pacing,
  * gdb, files a disk or a flash writes through to: the machine lists those,
- * uam_machine_note_unrestorable), configuration (PC hooks, watchpoints, trace flags, JIT on/off) or
+ * uam_machine_note_unrestorable), configuration (PC hooks, watchpoints, trace flags, JIT
+ * on/off; an instrument's own state only where the instrument keeps it,
+ * uam_instrument_save_as) or
  * statistics: those belong to the program driving the machine. Nor does it
  * hold a pending stop request: restore clears it, so a machine whose
  * firmware stopped the run (or that was interrupted) runs again from the
@@ -54,10 +56,15 @@
  *
  * A snapshot is of one sealed machine and carries its brick list: every hart,
  * the address spaces, the clock and every device, in the order placed, each by
- * kind, type and name (a hart's type is its ISA). It is only restored into a
- * machine built the same way; before changing anything, restore checks the
- * board name, the whole brick list (the first difference is refused, naming
- * the brick on both sides), the backed regions (each by its space and name,
+ * kind, type and name (a hart's type is its ISA), then the altering instruments
+ * placed when it was taken (instrument.h), in the order placed, each by type and
+ * name; observing instruments are never in it, and a machine with only those
+ * placed saves what it saves without them. It is only restored into a machine
+ * built the same way and altered the same way; before changing anything, restore
+ * checks the board name, the sealed bricks (the first difference is refused,
+ * naming the brick on both sides), the altering instruments (one the machine
+ * lacks or one the snapshot was taken without is refused, naming it), the backed
+ * regions (each by its space and name,
  * then base, size, kind and which earlier region's store it shares, if any;
  * a difference names the region on both sides), the
  * register file size, and that the device and extra-state records match one
@@ -86,6 +93,7 @@ typedef struct uam_snapshot_info {
     const char *board;        /* board name ("" if the board set none) */
     const char *machine;      /* the name of the machine it was taken of */
     uint32_t    nbricks;      /* its brick list: uam_snapshot_brick_at(s, 0 .. nbricks-1) */
+    uint32_t    ninstruments; /* of them, the last: the altering instruments */
     uint64_t    pc, icount;   /* processor 0 at the snapshot */
     uint64_t    now;          /* virtual time */
     uint64_t    mem_bytes;    /* backed memory covered (RAM, ROM, ROMD; a shared store once) */
@@ -123,7 +131,9 @@ typedef struct uam_snapshot_brick {
     const char *name;         /* "hart0", "bus", "clock", "uart0" */
 } uam_snapshot_brick;
 
-/* Brick i of the list (in the order placed) into *b; false if there is no brick i. */
+/* Brick i of the list (the sealed bricks in the order placed, then the altering
+ * instruments in the order placed, of kind UAM_KIND_INSTRUMENT) into *b; false if there
+ * is no brick i. */
 bool       uam_snapshot_brick_at(const uam_snapshot *s, uint32_t i, uam_snapshot_brick *b);
 
 /* What the last refusal of take, restore, save or load in this thread logged (the

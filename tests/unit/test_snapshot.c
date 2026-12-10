@@ -2,7 +2,8 @@
  * test_snapshot.c - Unit tests for state streams (uam/state.h) and machine
  * snapshots (uam/snapshot.h): exact re-execution after restore (interpreter
  * and JIT), incremental and full restores, files, refusals, extra state,
- * timer tie order, and restoring from a PC hook.
+ * timer tie order, restoring from a PC hook, and the instruments a snapshot is taken
+ * with (the altering ones in its brick list, the observing ones nowhere).
  *
  * The machine runs a hand-encoded MIPS32 big-endian program that writes a
  * different RAM page every iteration, reads a timer-driven test device, and
@@ -21,6 +22,7 @@
 #include "uam/dev/ide.h"
 #include "uam/dev/nvme.h"
 #include "uam/dev/pci.h"
+#include "uam/instrument.h"
 #include "uam/isa/mips32.h"
 #include "uam/snapshot.h"
 #include "uam/state.h"
@@ -859,9 +861,10 @@ static void load_refused(const char *path, const uint8_t *d, size_t len, const c
     uam_snapshot_free(s);
 }
 
-/* The file layout (version 3: board, machine, the brick list, the state, then the regions,
- * each naming its space after its own name), and a file that is from an older ember
- * (version 1 or 2), truncated anywhere, has an absurd count, an
+/* The file layout (version 4: board, machine, the brick list in two parts - the sealed
+ * bricks, then the altering instruments, none here - the state, then the regions, each
+ * naming its space after its own name), and a file that is from an older ember
+ * (version 1, 2 or 3), truncated anywhere, has an absurd count, an
  * over-long string, a NUL in a string, a wrong checksum or bytes after it, is refused
  * with one line and without reading outside what it holds (run under the address
  * sanitizer, the build-asan setup). */
@@ -889,7 +892,7 @@ static void test_file_format(void)
     };
     size_t o = 0;
     CHECK(!memcmp(d, "UAMSNAP", 8), "file: magic");
-    CHECK(le32(d + 8) == 3 && le32(d + 12) == 0, "file: version 3, flags 0");
+    CHECK(le32(d + 8) == 4 && le32(d + 12) == 0, "file: version 4, flags 0");
     o = 16;
     CHECK(le16(d + o) == 9 && !memcmp(d + o + 2, "snap-test", 9), "file: board");
     o += 2 + 9;
@@ -907,6 +910,8 @@ static void test_file_format(void)
         CHECK(le16(d + o) == nl && !memcmp(d + o + 2, want[i].name, nl), "file: brick %zu name", i);
         o += 2 + nl;
     }
+    CHECK(o + 4 < len && le32(d + o) == 0, "file: no altering instrument");
+    o += 4;
     const size_t list_end = o;
     uam_snapshot *s = NULL;
     CHECK(uam_snapshot_load(path, &s) == UAM_OK, "file: loads");
@@ -943,8 +948,10 @@ static void test_file_format(void)
     load_refused(bad, t, len, "from an older ember (format version 1", "file: version 1");
     t[8] = 2;
     load_refused(bad, t, len, "from an older ember (format version 2", "file: version 2");
-    t[8] = 4;
-    load_refused(bad, t, len, "format version 4 is not one", "file: a later version");
+    t[8] = 3;
+    load_refused(bad, t, len, "from an older ember (format version 3", "file: version 3");
+    t[8] = 5;
+    load_refused(bad, t, len, "format version 5 is not one", "file: a later version");
 
     /* Every cut through the header and the list, and a spread of cuts through the rest. */
     for (size_t n = 0; n < list_end + 40; n++)
@@ -986,6 +993,14 @@ static void test_file_format(void)
     memcpy(t, d, len);
     t[list_at] = 200;
     load_refused(bad, t, len, "brick 0 has an unknown kind (200)", "file: an unknown kind");
+    memcpy(t, d, len);
+    t[list_at] = UAM_KIND_INSTRUMENT;
+    load_refused(bad, t, len, "brick 0 has an instrument's kind", "file: an instrument sealed");
+    memcpy(t, d, len);
+    t[list_end - 4] = t[list_end - 3] = t[list_end - 2] = 0xff;
+    t[list_end - 1] = 0x0f;
+    load_refused(bad, t, len, "instrument count of 268435455 is more than the file holds",
+                 "file: an absurd instrument count");
     memcpy(t, d, len);
     t[list_at + 3] ^= 0x20;   /* "Mips32be": still a string, no longer what was summed */
     load_refused(bad, t, len, "checksum mismatch", "file: a changed name");
@@ -1398,6 +1413,140 @@ static void test_hook_restore(bool jit)
     tm_free(m);
 }
 
+/* ---- instruments ------------------------------------------------------------------ */
+
+/* An instrument with a value of its own, kept as the record "probe:NAME" when asked. */
+typedef struct probe {
+    uam_instrument base;
+    uint64_t       value;
+} probe;
+
+static void probe_save(uam_brick *b, uam_state_writer *w)
+{
+    uam_state_put_u64(w, ((probe *)(void *)b)->value);
+}
+
+static void probe_restore(uam_brick *b, uam_state_reader *r)
+{
+    ((probe *)(void *)b)->value = uam_state_get_u64(r);
+}
+
+static const uam_instrument_ops watcher_ops = {
+    .brick = { .kind = UAM_KIND_INSTRUMENT, .type = "test-watcher" },
+};
+static const uam_instrument_ops patch_ops = {
+    .brick = { .kind = UAM_KIND_INSTRUMENT, .type = "test-patch", .flags = UAM_BRICK_ALTERING,
+               .save = probe_save, .restore = probe_restore },
+};
+
+static probe *place_probe(uam_machine *m, const char *name, const uam_instrument_ops *ops)
+{
+    probe *p = uam_instrument_new(m, name, sizeof(probe), ops,
+                                  uam_space_brick(uam_machine_space(m)));
+    CHECK(p, "instruments: %s placed", name);
+    return p;
+}
+
+static bool restore_names(uam_machine *m, uam_snapshot *s, const char *want, const char *what)
+{
+    bool refused = uam_snapshot_restore(m, s) == UAM_ERR_INVALID;
+    CHECK(refused && strstr(uam_snapshot_error(), want), "instruments: %s: refused, naming "
+          "\"%s\" (%s)", what, want, uam_snapshot_error());
+    return refused;
+}
+
+/* A snapshot taken with an altering instrument lists it after the sealed bricks and is
+ * refused by the machine without it and by the machine with one more, each named, in
+ * memory and from a file; its record comes back with it. An observing instrument changes
+ * nothing of what a snapshot holds: the files are the same bytes. */
+static void test_instruments(void)
+{
+    uam_machine *m = build(RAM_SIZE, false);
+    uam_machine_run(m, 3000);
+    char a[512], b[512];
+    snprintf(a, sizeof(a), "%s/uam-test-in-a-%d.snap", scratch_dir(), (int)getpid());
+    snprintf(b, sizeof(b), "%s/uam-test-in-b-%d.snap", scratch_dir(), (int)getpid());
+
+    /* Observing: the same bytes with and without (one placed, one removed again). */
+    CHECK(uam_machine_save_snapshot(m, a) == UAM_OK, "instruments: saved without");
+    probe *w1 = place_probe(m, "watch1", &watcher_ops);
+    probe *w2 = place_probe(m, "watch2", &watcher_ops);
+    uam_instrument_remove(&w2->base);
+    CHECK(uam_machine_save_snapshot(m, b) == UAM_OK, "instruments: saved with a watcher");
+    size_t la, lb;
+    uint8_t *da = read_all(a, &la), *db = read_all(b, &lb);
+    CHECK(da && db && la == lb && !memcmp(da, db, la),
+          "instruments: an observing instrument leaves the file byte for byte (%zu, %zu)", la, lb);
+    free(da);
+    free(db);
+
+    /* Altering: listed second, its record saved. */
+    probe *p = place_probe(m, "patch", &patch_ops);
+    CHECK(uam_instrument_save_as(&p->base, "probe:patch") == UAM_OK, "instruments: a record");
+    CHECK(uam_instrument_save_as(&p->base, "probe:again") == UAM_ERR_INVALID,
+          "instruments: one record per instrument");
+    p->value = 41;
+    uam_snapshot *s = NULL;
+    CHECK(uam_snapshot_take(m, &s) == UAM_OK, "instruments: taken with patch");
+    uam_snapshot_info in = { 0 };
+    uam_snapshot_brick sb = { 0 };
+    if (s)
+        uam_snapshot_get_info(s, &in);
+    CHECK(in.nbricks == 5 && in.ninstruments == 1 && uam_snapshot_brick_at(s, 4, &sb)
+          && sb.kind == UAM_KIND_INSTRUMENT && !strcmp(sb.type, "test-patch")
+          && !strcmp(sb.name, "patch"), "instruments: the sealed four, then patch (%u, %u)",
+          (unsigned)in.nbricks, (unsigned)in.ninstruments);
+    CHECK(uam_snapshot_save(s, a) == UAM_OK, "instruments: saved with patch");
+    p->value = 7;
+    CHECK(uam_snapshot_restore(m, s) == UAM_OK && p->value == 41,
+          "instruments: restored, the record with it (%llu)", (unsigned long long)p->value);
+
+    /* Without it: refused, naming it, even with the restore's check cached before. */
+    uam_instrument_remove(&p->base);
+    restore_names(m, s, "\"patch\", which the machine does not have", "without patch");
+    uam_snapshot *f = NULL;
+    CHECK(uam_snapshot_load(a, &f) == UAM_OK, "instruments: loaded");
+    if (f) {
+        uam_snapshot_get_info(f, &in);
+        CHECK(in.ninstruments == 1, "instruments: the file lists it");
+        restore_names(m, f, "test-patch \"patch\", which the machine does not have",
+                      "the file without patch");
+    }
+
+    /* With it again, and one more: refused, naming the extra one. */
+    p = place_probe(m, "patch", &patch_ops);
+    CHECK(uam_instrument_save_as(&p->base, "probe:patch") == UAM_OK, "instruments: the record");
+    CHECK(uam_snapshot_restore(m, s) == UAM_OK && p->value == 41,
+          "instruments: restored with patch placed again");
+    CHECK(!f || uam_snapshot_restore(m, f) == UAM_OK, "instruments: so is the file");
+    probe *x = place_probe(m, "extra", &patch_ops);
+    restore_names(m, s, "has the altering instrument test-patch \"extra\", which the snapshot "
+                  "was taken without", "with one more");
+    uam_instrument_remove(&x->base);
+    /* Placed in another order: refused. */
+    uam_instrument_remove(&p->base);
+    x = place_probe(m, "extra", &patch_ops);
+    p = place_probe(m, "patch", &patch_ops);
+    uam_instrument_save_as(&p->base, "probe:patch");
+    uam_snapshot *two = NULL;
+    CHECK(uam_snapshot_take(m, &two) == UAM_OK, "instruments: taken with two");
+    uam_instrument_remove(&x->base);
+    uam_instrument_remove(&p->base);
+    p = place_probe(m, "patch", &patch_ops);
+    uam_instrument_save_as(&p->base, "probe:patch");
+    x = place_probe(m, "extra", &patch_ops);
+    restore_names(m, two, "altering instrument 0 is test-patch \"extra\" in the snapshot",
+                  "in another order");
+    uam_snapshot_forget(m, NULL);
+    uam_snapshot_free(two);
+    uam_snapshot_free(f);
+    uam_snapshot_free(s);
+    (void)w1;
+    remove(a);
+    remove(b);
+    tm_free(m);
+}
+
 int main(void)
 {
     test_stream();
@@ -1419,6 +1568,7 @@ int main(void)
     test_extra_state();
     test_hook_restore(false);
     test_hook_restore(true);
+    test_instruments();
     printf("test_snapshot: %d/%d checks passed\n", n_checks - n_failed, n_checks);
     return n_failed ? 1 : 0;
 }
