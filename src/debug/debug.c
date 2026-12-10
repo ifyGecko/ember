@@ -88,6 +88,33 @@ uint64_t uam_debug_write(uam_hart *h, uint64_t addr, bool phys, const void *buf,
     return len;
 }
 
+uint64_t uam_debug_read_space(uam_space *s, uint64_t pa, void *buf, uint64_t len, char *why,
+                              size_t why_len)
+{
+    uint8_t *out = buf;
+    for (uint64_t i = 0; i < len; i++) {
+        uint64_t b;
+        if (uam_space_read(s, pa + i, 1, UAM_ACC_LE | UAM_ACC_DEBUG, &b) != UAM_OK) {
+            refused(s, pa + i, false, why, why_len);
+            return i;
+        }
+        out[i] = (uint8_t)b;
+    }
+    return len;
+}
+
+uint64_t uam_debug_write_space(uam_space *s, uint64_t pa, const void *buf, uint64_t len,
+                               char *why, size_t why_len)
+{
+    const uint8_t *in = buf;
+    for (uint64_t i = 0; i < len; i++)
+        if (uam_space_write(s, pa + i, 1, UAM_ACC_LE | UAM_ACC_DEBUG, in[i]) != UAM_OK) {
+            refused(s, pa + i, true, why, why_len);
+            return i;
+        }
+    return len;
+}
+
 bool uam_debug_parse_addr(const char *text, uint64_t *addr, bool *phys)
 {
     *phys = !strncmp(text, "p:", 2);

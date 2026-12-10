@@ -679,6 +679,10 @@ if have_rv and have_mips
   test('rv32-mips-names', sh,
     args: [files('runner/names-check.sh'), uam_test_run, fw_mixed['rv'], fw_mixed['mips']],
     suite: 'mixed', kwargs: std)
+  # hart= and space= in the monitor's commands (monitor/monitor-names-check.py).
+  test('rv32-mips-monitor', python,
+    args: [files('monitor/monitor-names-check.py'), uam_test_run, fw_mixed['rv'], fw_mixed['mips']],
+    suite: 'monitor', kwargs: std)
   test('rv32-mips-gdb', python,
     args: [files('gdb/mixed-gdb-check.py'), uam_test_run, fw_mixed['rv'], fw_mixed['mips']],
     suite: 'gdb', kwargs: std)

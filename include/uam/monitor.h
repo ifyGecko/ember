@@ -38,13 +38,14 @@
  * Commands of a board's own (a button, a device's state) are added with
  * uam_monitor_add_command; ember's own commands are listed by "help".
  *
- * Dependencies: machine.h, host.h.
+ * Dependencies: machine.h, host.h, name.h.
  */
 #ifndef UAM_MONITOR_H
 #define UAM_MONITOR_H
 
 #include "uam/host.h"
 #include "uam/machine.h"
+#include "uam/name.h"
 
 #define UAM_MONITOR_PROTOCOL 1
 
@@ -142,9 +143,22 @@ uam_status   uam_monitor_offer_command(uam_machine *m, const char *name, const c
 bool         uam_monitor_running(const uam_monitor *mon);
 /* Before uam_monitor_serve: will it start stopped (--monitor-wait, a script's "stop")? */
 bool         uam_monitor_starts_stopped(const uam_monitor *mon);
-/* The processor this client looks at ("cpu N"; 0 unless it chose another). */
-unsigned     uam_monitor_cpu_index(const uam_monitor_call *c);
-uam_cpu     *uam_monitor_cpu(const uam_monitor_call *c);
+/* The hart this client looks at ("hart NAME"; the machine's first unless it chose
+ * another): what a command that acts on one hart acts on when it is given no hart=. */
+uam_hart    *uam_monitor_hart(const uam_monitor_call *c);
+/*
+ * Names in a command (uam/name.h): the words "hart=NAME" and "space=NAME" of the call's
+ * arguments, wherever they stand, are taken out of them (uam_monitor_argc and _arg no
+ * longer see them) and resolved in the monitor's machine into *w, with uam_name_select's
+ * defaults. `allow`: UAM_SEL_HART and UAM_SEL_SPACE, what the command takes, and
+ * UAM_MONITOR_SEL_OWN: given neither, the client's hart (uam_monitor_hart) stands for
+ * hart=. false, the call failed with the reason: a selector the command does not take,
+ * one given twice, a name not found. A command whose argument is a comma list of its own
+ * (a guard's SPEC, a rule's TEXT) takes the selectors as items of that list instead, as
+ * the runner's options do (uam_name_take).
+ */
+#define UAM_MONITOR_SEL_OWN (1u << 8)
+bool         uam_monitor_where(uam_monitor_call *c, unsigned allow, uam_name_where *w);
 /* The machine's ways in and out that "send", "expect", "tap" and "link" reach: a chardev
  * by the name commands use for it (uam-run: "console"; the monitor taps its output), and
  * a link node (tap_free: its one tap is not taken, "link tap" may have it). */

@@ -72,6 +72,17 @@ class Mon:
         """Send '#tag line'; return (ok, lines, error)."""
         self.f.write("#%s %s\n" % (tag, line))
         self.f.flush()
+        return self.reply(tag)
+
+    def cmds(self, *lines):
+        """Send the lines in one write, so the monitor reads them together: a command
+        after "cont" is in before the machine runs (a short run may otherwise end, and
+        uam-run exit, before a later write reaches it). Return each one's reply."""
+        self.f.write("".join("#c%d %s\n" % (i, l) for i, l in enumerate(lines)))
+        self.f.flush()
+        return [self.reply("c%d" % i) for i in range(len(lines))]
+
+    def reply(self, tag):
         out = []
         while True:
             l = self.f.readline()
@@ -138,7 +149,7 @@ for jit in ([], ["--jit"]):
     ok, out, _ = m.cmd("status")
     st = fields(out)
     check(ok and st.get("state") == "running" and st.get("board") == "x86_64-ref"
-          and st.get("cpus") == "1" and any(l.startswith("cpu 0 pc=") for l in out),
+          and st.get("harts") == "hart0" and any(l.startswith("hart0 pc=") for l in out),
           "%s: status while running" % name)
     ok, out, _ = m.cmd("stop")
     st = fields(out)
@@ -169,7 +180,7 @@ for jit in ([], ["--jit"]):
     check(o == {"id": "j", "ok": True, "lines": [], "data": {}}, "%s: json on (%s)" % (name, o))
     o = m.jcmd("status", tag="x7")
     check(o.get("id") == "x7" and o["data"].get("state") == "running"
-          and o["lines"][0].startswith("cpu 0"), "%s: a JSON reply" % name)
+          and o["lines"][0].startswith("hart0 "), "%s: a JSON reply" % name)
     o = m.jcmd("nope")
     check(o.get("ok") is False and "unknown command" in o.get("error", ""), "%s: a JSON error" % name)
     ok, _, _ = m.cmd("json off")
@@ -334,10 +345,14 @@ for jit in ([], ["--jit"]):
     check(ok and len(out) == 3 and all(l.startswith("blk ") for l in out), "%s: history 3 (%s)" % (name, out))
     ok, out, _ = m.cmd("bt")
     check(ok and out == ["(no calls)"], "%s: bt with no calls" % name)
-    ok, out, _ = m.cmd("cpu")
-    check(ok and fields(out).get("cpu") == "0", "%s: cpu" % name)
-    ok, _, err = m.cmd("cpu 1")
-    check(ok is False, "%s: cpu refuses a processor the machine has not" % name)
+    ok, out, _ = m.cmd("hart")
+    check(ok and fields(out).get("hart") == "hart0" and fields(out).get("harts") == "hart0",
+          "%s: hart (%s)" % (name, out))
+    ok, _, err = m.cmd("hart hart1")
+    check(ok is False and 'no brick "hart1"' in err and "(harts: hart0)" in err,
+          "%s: hart refuses a hart the machine has not (%s)" % (name, err))
+    ok, _, err = m.cmd("cpu 0")
+    check(ok is False and "hart [NAME]" in err, "%s: cpu is refused, naming hart (%s)" % (name, err))
     m.cmd("cont")
     ok, _, err = m.cmd("regs")
     check(ok is False and "running" in err, "%s: regs refused while running" % name)
@@ -591,7 +606,11 @@ for jit in ([], ["--jit"]):
     ok, out2, _ = m.cmd("dev main/com1")
     check(ok and out2 == out, "%s: dev main/com1 is dev com1" % name)
     ok, _, err = m.cmd("dev other/com1")
-    check(ok is False and "no machine 'other'" in err, "%s: dev of another machine" % name)
+    check(ok is False and 'no machine "other" (machines: main)' in err,
+          "%s: dev of another machine (%s)" % (name, err))
+    ok, out3, _ = m.cmd("bricks main/com1")
+    check(ok and len(out3) == 1 and out3[0].startswith("device 16550a-uart com1 regions="),
+          "%s: bricks main/com1, the one line (%s)" % (name, out3))
     ok, _, err = m.cmd("dev hart0")
     check(ok is False and "is a hart, not a device" in err, "%s: dev of a hart" % name)
     ok, out, _ = m.cmd("dev pit")
@@ -626,9 +645,9 @@ for jit in ([], ["--jit"]):
     ok2, out2, _ = m.cmd("irq")
     check(ok and fields(out).get("held") == "0" and fields(out).get("level") == "0" and out2 == [],
           "%s: irq PATH 0 hands it back to its wire" % name)
-    for cmd, why in (("irq 4 1", "is no line"), ("irq com1:irq 1", "is an output"),
+    for cmd, why in (("irq 4 1", "an end is wanted here"), ("irq com1:irq 1", "is an output"),
                      ("irq isa0-or:in 1", "takes many wires"), ("irq hart0:nosuch 1", "has no line"),
-                     ("irq other/pic:in4 1", "no machine 'other'"), ("irq pic:in4 2", "irq [")):
+                     ("irq other/pic:in4 1", 'no machine "other"'), ("irq pic:in4 2", "irq [")):
         ok, _, err = m.cmd(cmd)
         check(ok is False and why in err, "%s: %s is refused (%s)" % (name, cmd, err))
     m.cmd("irq hart0:nmi 1")
@@ -757,8 +776,7 @@ for jit in ([], ["--jit"]):
 # an expect the run's end beats
 p, path = start_on(spin, "--monitor-wait", "-n", "300000")
 m = Mon(path)
-m.cmd("cont")
-ok, _, err = m.cmd("expect console neverprinted")
+_, (ok, _, err) = m.cmds("cont", "expect console neverprinted")
 check(ok is False and "ended" in (err or ""), "expect: the run ended first (%s)" % err)
 finish(p)
 
@@ -915,8 +933,7 @@ check(rc == 4, "... its tail never ran (exit %s)" % rc)
 # wait answers at the end of a run without --monitor-hold
 p, path = start("--monitor-wait", "-n", "100000")
 m = Mon(path)
-m.cmd("cont")
-ok, out, err = m.cmd("wait")
+_, (ok, out, err) = m.cmds("cont", "wait")
 check(ok and fields(out).get("state") == "ended", "wait: the end of the run is its answer (%s)" % err)
 finish(p)
 
@@ -974,25 +991,34 @@ check(ok is False and "digits" in err, "hex: takes digits only")
 ok, _, err = m.cmd('send console "\\x-1"')
 check(ok is False, "\\x takes hex digits only")
 ok, _, err = m.cmd("irq hart0:line40 1")
-check(ok is False and "has no line 'line40'" in err, "irq on a line the hart has not is refused")
+check(ok is False and 'has no line "line40"' in err, "irq on a line the hart has not is refused")
+ok, _, err = m.cmd("irq other/hart0:nmi 1")
+check(ok is False and 'no machine "other" (machines: main)' in err,
+      "irq: a machine the world has not is refused (%s)" % err)
 m.cmd("quit")
 finish(p)
 
-# a replayed log keeps the processor a command was for
-p, path = start("--monitor-wait", "--monitor-log", os.path.join(tmp, "cpu.log"), "-o", "cpus=2",
-                "-d", "-n", "20000")
+# a replayed log keeps the hart a command was for
+log = os.path.join(tmp, "hart.log")
+p, path = start("--monitor-wait", "--monitor-log", log, "-o", "cpus=2", "-d", "-n", "20000")
 m = Mon(path)
-m.cmd("cpu 1")
+m.cmd("hart hart1")
 m.cmd("reg rbx 0x4242")
-m.cmd("cpu 0")
+m.cmd("hart hart0")
 m.cmd("reg rbx 0x77")
+m.cmd("reg rcx 0x99 hart=hart1")
 m.cmd("cont")
 rc1, _, err1 = finish(p)
-r = subprocess.run(BASE + ["--monitor-script", os.path.join(tmp, "cpu.log"), "-o", "cpus=2", "-d",
+with open(log) as f:
+    logged = [l.split(" ", 1)[1].rstrip("\n") for l in f if l.startswith("@")]
+check(logged == ["hart hart1", "reg rbx 0x4242", "hart hart0", "reg rbx 0x77",
+                 "reg rcx 0x99 hart=hart1"], "the log names the hart a command was for (%s)" % logged)
+r = subprocess.run(BASE + ["--monitor-script", log, "-o", "cpus=2", "-d",
                            "-n", "20000", spin], capture_output=True, timeout=60)
 keep = lambda e: [l for l in e.decode().splitlines() if not l.startswith("uam-run: monitor")]
-check(r.returncode == rc1 and keep(r.stderr) == keep(err1) and b"0000000000004242" in r.stderr,
-      "a replayed log writes each register on the processor it was for")
+check(r.returncode == rc1 and keep(r.stderr) == keep(err1) and b"0000000000004242" in r.stderr
+      and b"0000000000000099" in r.stderr,
+      "a replayed log writes each register on the hart it was for")
 
 # ---- option checks ----------------------------------------------------------------------
 for args, what in (

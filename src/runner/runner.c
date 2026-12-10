@@ -334,17 +334,7 @@ static uint64_t read_mem_dump(const uam_name_where *w, const mem_dump *d, uint8_
                  (unsigned long long)d->addr);
         return 0;
     }
-    for (uint64_t i = 0; i < d->len; i++) {
-        uint64_t b;
-        if (uam_space_read(w->space, d->addr + i, 1, UAM_ACC_LE | UAM_ACC_DEBUG, &b) != UAM_OK) {
-            snprintf(why, why_len, "physical 0x%llx of space %s cannot be read",
-                     (unsigned long long)(d->addr + i),
-                     uam_brick_name(uam_space_brick(w->space)));
-            return i;
-        }
-        buf[i] = (uint8_t)b;
-    }
-    return d->len;
+    return uam_debug_read_space(w->space, d->addr, buf, d->len, why, why_len);
 }
 
 static bool dump_memory(const uam_name_where *w, const mem_dump *d)
@@ -1332,6 +1322,8 @@ typedef struct mon_run {
     FILE        *own_fp;    /* "trace file": opened here, closed at the end */
     unsigned     n_mmio;    /* "mmio-rule" rules placed */
     uint64_t     trace_lo, trace_hi, trace_after;   /* the executor trace's range */
+    uam_brick   *trace_target;   /* the executor trace's hart (-t ...,hart=; "trace on
+                                  * LIST,hart="); NULL: every hart */
 } mon_run;
 
 static const struct { const char *name; unsigned exec, rt; } trace_names[] = {
@@ -1343,22 +1335,28 @@ static const struct { const char *name; unsigned exec, rt; } trace_names[] = {
 };
 
 /* The traces placed again: the runner's ("run-trace") and the executors' ("trace", on
- * every hart), each only with flags. */
+ * r->trace_target's hart, else on every hart), each only with flags. */
 static bool mon_trace_apply(mon_run *r, unsigned exec_t, unsigned rt_t)
 {
     rtrace_remove(r->rt);
     r->rt->flags = rt_t;
-    bool ok = rtrace_place(r->rt, r->m, r->console,
-                           uam_hart_trace_out(uam_machine_default_hart(r->m)));
+    bool ok = rtrace_place(r->rt, r->m, r->console, r->rt->out);
     bool retranslate = false;
-    for (unsigned i = 0; i < uam_machine_ncpus(r->m); i++)
-        retranslate |= (exec_t ^ uam_hart_trace(uam_machine_hart(r->m, i)))
+    for (unsigned i = 0; i < uam_machine_ncpus(r->m); i++) {
+        uam_hart *h = uam_machine_hart(r->m, i);
+        const bool traced = !r->trace_target || uam_hart_brick(h) == r->trace_target;
+        retranslate |= ((traced ? exec_t : 0) ^ uam_hart_trace(h))
                        & (UAM_TRACE_BLOCKS | UAM_TRACE_IR);
+    }
     uam_instrument *et = uam_machine_find_instrument_type(r->m, "trace");
+    if (et && uam_instrument_target(et) != r->trace_target) {   /* another hart now */
+        uam_instrument_remove(et);
+        et = NULL;
+    }
     if (et && exec_t) {
         uam_trace_set_flags(et, exec_t);
     } else if (exec_t) {
-        et = uam_trace_create(r->m, "trace", NULL, exec_t);
+        et = uam_trace_create(r->m, "trace", r->trace_target, exec_t);
         ok = ok && et;
         if (et)
             uam_trace_set_range(et, r->trace_lo, r->trace_hi, r->trace_after);
@@ -1378,13 +1376,19 @@ static void mon_cmd_trace(uam_monitor_call *c, void *ctx)
     unsigned cur_t = harts_trace(r->m), cur_rt = r->rt->flags;
     if (sub && (!strcmp(sub, "on") || !strcmp(sub, "off")) && uam_monitor_argc(c) == 3) {
         unsigned t = 0, rtf = 0;
-        char err[200];
-        const char *list = uam_monitor_arg(c, 2);
-        if (!parse_trace_err(list, &t, &rtf, err, sizeof(err))) {
+        char err[400], list[256];
+        uam_name_sel sel;
+        uam_name_where wh;
+        const bool on = !strcmp(sub, "on");
+        snprintf(list, sizeof(list), "%s", uam_monitor_arg(c, 2));
+        /* LIST[,hart=NAME][,space=NAME], as -t takes it: hart= the executor traces' hart,
+         * space= the MMIO and DMA traces' space; what is not given stays as it is. */
+        if (!uam_name_take(list, on ? UAM_SEL_HART | UAM_SEL_SPACE : 0, &sel, err, sizeof(err))
+            || !uam_name_select(r->m, &sel, &wh, err, sizeof(err))
+            || !parse_trace_err(list, &t, &rtf, err, sizeof(err))) {
             uam_monitor_fail(c, "trace: %s", err);
             return;
         }
-        const bool on = !strcmp(sub, "on");
         if (on && !strcmp(list, "all") && !(cur_rt & RT_LINK))
             rtf &= ~RT_LINK;   /* "all" but link, which only the start can set */
         if (on && (rtf & RT_LINK) && !(cur_rt & RT_LINK)) {
@@ -1398,10 +1402,16 @@ static void mon_cmd_trace(uam_monitor_call *c, void *ctx)
         if (!on)
             rtf &= ~RT_LINK;   /* it stays: the taps belong to the link nodes */
         unsigned nt = on ? cur_t | t : cur_t & ~t, nrt = on ? cur_rt | rtf : cur_rt & ~rtf;
-        if (((nt ^ cur_t) & (UAM_TRACE_BLOCKS | UAM_TRACE_IR)) && uam_monitor_running(uam_monitor_of(c))) {
+        uam_brick *target = sel.hart[0] ? uam_hart_brick(wh.hart) : r->trace_target;
+        const unsigned xl = UAM_TRACE_BLOCKS | UAM_TRACE_IR;
+        if ((((nt ^ cur_t) & xl) || (target != r->trace_target && ((nt | cur_t) & xl)))
+            && uam_monitor_running(uam_monitor_of(c))) {
             uam_monitor_fail(c, "trace: blocks and ir change how code is translated: stop first");
             return;
         }
+        r->trace_target = target;
+        if (sel.space[0])
+            r->rt->only_space = wh.space;
         if (!mon_trace_apply(r, nt, nrt)) {
             uam_monitor_fail(c, "trace: cannot place it (logged)");
             return;
@@ -1427,7 +1437,7 @@ static void mon_cmd_trace(uam_monitor_call *c, void *ctx)
         r->own_fp = f;
         uam_monitor_field(c, "file", "%s", f ? path : "stderr");
     } else if (sub) {
-        uam_monitor_fail(c, "trace [on LIST | off LIST | file PATH|-]");
+        uam_monitor_fail(c, "trace [on LIST[,hart=NAME][,space=NAME] | off LIST | file PATH|-]");
         return;
     }
     char names[256] = "";
@@ -1437,16 +1447,31 @@ static void mon_cmd_trace(uam_monitor_call *c, void *ctx)
             snprintf(names + strlen(names), sizeof(names) - strlen(names), "%s%s",
                      names[0] ? "," : "", trace_names[i].name);
     uam_monitor_field(c, "traces", "%s", names[0] ? names : "none");
+    if (r->trace_target)
+        uam_monitor_field(c, "hart", "%s", uam_brick_name(r->trace_target));
+    if (r->rt->only_space)
+        uam_monitor_field(c, "space", "%s", uam_brick_name(uam_space_brick(r->rt->only_space)));
 }
 
 static void mon_cmd_mmio_rule(uam_monitor_call *c, void *ctx)
 {
     mon_run *r = ctx;
     uam_mmio_rule rule;
-    char err[160];
-    const char *text = uam_monitor_rest(c, 1);
-    if (!text) {
-        uam_monitor_fail(c, "mmio-rule ADDR[+SIZE]=POLICY[,width=N][,set=MASK][,clear=MASK]");
+    char err[400];
+    char text[512];
+    uam_name_sel sel;
+    uam_name_where wh;
+    if (!uam_monitor_rest(c, 1) || strlen(uam_monitor_rest(c, 1)) >= sizeof(text)) {
+        uam_monitor_fail(c, "mmio-rule ADDR[+SIZE]=POLICY[,width=N][,set=MASK][,clear=MASK]"
+                         "[,space=NAME]");
+        return;
+    }
+    strcpy(text, uam_monitor_rest(c, 1));
+    /* space=NAME, as --mmio-rule takes it; else the space of the client's hart, as the
+     * memory commands use. */
+    if (!uam_name_take(text, UAM_SEL_SPACE, &sel, err, sizeof(err))
+        || !uam_name_select(r->m, &sel, &wh, err, sizeof(err))) {
+        uam_monitor_fail(c, "mmio-rule: %s", err);
         return;
     }
     if (uam_mmio_rule_parse(text, &rule, err, sizeof(err)) != UAM_OK) {
@@ -1468,8 +1493,7 @@ static void mon_cmd_mmio_rule(uam_monitor_call *c, void *ctx)
      * number. */
     const int prio = UAM_PRIO_STUB + (int)UAM_MAX_MMIO_RULES + (int)r->n_mmio;
     r->n_mmio++;
-    /* In the space the selected processor executes in, as the memory commands are. */
-    uam_space *sp = uam_hart_space(uam_cpu_hart(uam_monitor_cpu(c)));
+    uam_space *sp = sel.space[0] ? wh.space : uam_hart_space(uam_monitor_hart(c));
     if (!uam_mmio_rule_create(r->m, name, uam_space_brick(sp), &rule, prio, NULL)) {
         uam_monitor_fail(c, "mmio-rule: cannot place 0x%llx+0x%llx", (unsigned long long)rule.addr,
                          (unsigned long long)rule.size);
@@ -2636,7 +2660,7 @@ static int run_main(int argc, char **argv, const ext_set *es)
         uam_trace_set_range(exec_trace, trace_lo, trace_hi, trace_after);
     rt.after = (trace_after || trace_after_rel) ? trace_after : 0;
     if ((trace && !exec_trace)
-        || !rtrace_place(&rt, m, console, uam_hart_trace_out(uam_machine_default_hart(m)))) {
+        || !rtrace_place(&rt, m, console, trace_fp ? trace_fp : stderr)) {
         fprintf(stderr, "uam-run: cannot place the --trace (logged above)\n");
         goto out_world;
     }
@@ -2901,11 +2925,12 @@ static int run_main(int argc, char **argv, const ext_set *es)
                 uam_monitor_set_rule_symbols(mon, rule_symbol, (void *)image);
             mrun = (mon_run){ .m = m, .rt = &rt, .console = console, .rules = rules,
                               .trace_lo = trace_lo, .trace_hi = trace_hi,
-                              .trace_after = trace_after };
-            uam_monitor_add_command(mon, "trace", "[on LIST | off LIST | file PATH|-]",
+                              .trace_after = trace_after, .trace_target = hart_target(&trace_at) };
+            uam_monitor_add_command(mon, "trace",
+                                    "[on LIST[,hart=NAME][,space=NAME] | off LIST | file PATH|-]",
                                     "the -t traces on or off (LIST as -t takes it), and where "
                                     "they go", 0, mon_cmd_trace, &mrun);
-            uam_monitor_add_command(mon, "mmio-rule", "RULE",
+            uam_monitor_add_command(mon, "mmio-rule", "RULE[,space=NAME]",
                                     "answer an unmodelled register (as --mmio-rule; not input)",
                                     UAM_MONITOR_STOPPED_ONLY | UAM_MONITOR_CHANGES,
                                     mon_cmd_mmio_rule, &mrun);

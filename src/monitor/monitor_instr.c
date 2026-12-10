@@ -6,26 +6,32 @@
  * stops the run stops it into the monitor (reason "break N", "guard N", "rule NAME"),
  * where "cont" goes on. Those uam-run was started with (--guard, --on) still end the run.
  *
- * Breakpoints are PC hooks; guards and watches are the machine's (uam/guard.h, STOP for
- * a guard, LOG for a watch); rules are a rule set of the monitor's (uam/rules.h,
- * "rules-monitor" in snapshots when one has a count or a delay).
+ * Breakpoints are PC hooks, on every hart or on the one hart= names; guards and watches
+ * are the machine's (uam/guard.h, STOP for a guard, LOG for a watch), in a guard set of
+ * the monitor's per space ("monitor-guards" on the machine's first, "monitor-guards-SPACE"
+ * on another one space= names); rules are a rule set of the monitor's (uam/rules.h,
+ * "rules-monitor" in snapshots when one has a count or a delay), which take hart= and
+ * space= themselves.
  */
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 
 #include "uam/guard.h"
+#include "uam/name.h"
 #include "uam/rules.h"
 #include "monitor_int.h"
 
 #define MAX_BREAKS 64u
 #define MAX_GUARDS 64u
+#define MAX_GSETS  8u
 
 typedef struct mon_break {
-    bool     used;
-    int      id;
-    uint64_t pc;
-    uint64_t hits;
+    bool      used;
+    int       id;
+    uint64_t  pc;
+    uam_hart *hart;       /* hart=: that hart's arrivals alone; NULL: every hart's */
+    uint64_t  hits;
 } mon_break;
 
 typedef struct mon_guard {
@@ -33,7 +39,9 @@ typedef struct mon_guard {
     int      id;          /* the monitor's */
     int      gid;         /* its id in the guard set (uam_guard_add_text); 0 while stepped over */
     bool     watch;       /* LOG; else STOP */
-    char     text[160];
+    uam_instrument *set;  /* the guard set of its space */
+    char     text[160];   /* as given */
+    char     spec[160];   /* without space= */
     uint64_t hits;
 } mon_guard;
 
@@ -45,7 +53,8 @@ struct mon_instr {
     mon_guard    g[MAX_GUARDS];
     int          next_g;
     int          observer;    /* its guard observer's id; < 0: none yet */
-    uam_instrument *gset;     /* its guard set, "monitor-guards" (NULL: none yet) */
+    struct { uam_space *space; uam_instrument *set; } gsets[MAX_GSETS];   /* per space */
+    unsigned     n_gsets;
     uam_instrument *rules;    /* the rule set "monitor" (NULL: none yet) */
     bool        *deleted;            /* per rule of the set (it grows with it): "rule del" */
     size_t       n_deleted;
@@ -72,7 +81,8 @@ static uam_hook_action bp_hook(void *ctx, uam_cpu *cpu, uint64_t pc)
         return UAM_HOOK_CONTINUE;
     const uint64_t sb = uam_isa_pc_state_bits(cpu->isa), a = pc & ~sb;
     for (unsigned i = 0; i < MAX_BREAKS; i++)
-        if (in->bp[i].used && (in->bp[i].pc & ~sb) == a) {
+        if (in->bp[i].used && (in->bp[i].pc & ~sb) == a
+            && (!in->bp[i].hart || in->bp[i].hart == uam_cpu_hart(cpu))) {
             in->bp[i].hits++;
             if (!in->bp_hit)
                 in->bp_hit = in->bp[i].id;
@@ -81,9 +91,9 @@ static uam_hook_action bp_hook(void *ctx, uam_cpu *cpu, uint64_t pc)
     return UAM_HOOK_CONTINUE;
 }
 
-static bool bp_hooks(mon_instr *in, uint64_t pc, bool add)
+static bool bp_hooks(mon_instr *in, uam_hart *h, uint64_t pc, bool add)
 {
-    return mon_pc_hooks(in->m, pc, bp_hook, in, add);
+    return mon_pc_hooks(in->m, h, pc, bp_hook, in, add);
 }
 
 static bool number(const char *s, uint64_t *v)
@@ -102,18 +112,23 @@ static void cmd_break(uam_monitor_call *c, void *ctx)
     if (!sub || !strcmp(sub, "list")) {
         for (unsigned i = 0; i < MAX_BREAKS; i++)
             if (in->bp[i].used)
-                uam_monitor_print(c, "%d pc=0x%llx hits=%llu", in->bp[i].id,
+                uam_monitor_print(c, "%d pc=0x%llx%s%s hits=%llu", in->bp[i].id,
                                   (unsigned long long)in->bp[i].pc,
+                                  in->bp[i].hart ? " hart=" : "",
+                                  in->bp[i].hart ? uam_brick_name(uam_hart_brick(in->bp[i].hart)) : "",
                                   (unsigned long long)in->bp[i].hits);
         return;
     }
     if (!strcmp(sub, "add")) {
         uint64_t pc;
+        uam_name_where w;
+        if (!uam_monitor_where(c, UAM_SEL_HART, &w))
+            return;
         if (uam_monitor_argc(c) != 3 || !number(uam_monitor_arg(c, 2), &pc)) {
-            uam_monitor_fail(c, "break add PC");
+            uam_monitor_fail(c, "break add PC [hart=NAME]");
             return;
         }
-        pc = mon_code_pc(c, pc);
+        pc = mon_code_pc(w.hart ? w.hart : uam_monitor_hart(c), pc);
         unsigned slot = MAX_BREAKS;
         for (unsigned i = 0; i < MAX_BREAKS; i++) {
             if (in->bp[i].used && in->bp[i].pc == pc) {
@@ -128,11 +143,11 @@ static void cmd_break(uam_monitor_call *c, void *ctx)
             uam_monitor_fail(c, "break: at most %u breakpoints", MAX_BREAKS);
             return;
         }
-        if (!bp_hooks(in, pc, true)) {
+        if (!bp_hooks(in, w.hart, pc, true)) {
             uam_monitor_fail(c, "break: cannot hook 0x%llx", (unsigned long long)pc);
             return;
         }
-        in->bp[slot] = (mon_break){ .used = true, .id = ++in->next_bp, .pc = pc };
+        in->bp[slot] = (mon_break){ .used = true, .id = ++in->next_bp, .pc = pc, .hart = w.hart };
         uam_monitor_field(c, "id", "%d", in->bp[slot].id);
         return;
     }
@@ -147,7 +162,7 @@ static void cmd_break(uam_monitor_call *c, void *ctx)
         bool found = false;
         for (unsigned i = 0; i < MAX_BREAKS; i++)
             if (in->bp[i].used && (all || in->bp[i].id == (int)id)) {
-                bp_hooks(in, in->bp[i].pc, false);
+                bp_hooks(in, in->bp[i].hart, in->bp[i].pc, false);
                 in->bp[i].used = false;
                 found = true;
             }
@@ -155,7 +170,7 @@ static void cmd_break(uam_monitor_call *c, void *ctx)
             uam_monitor_fail(c, "break: no breakpoint %s", which);
         return;
     }
-    uam_monitor_fail(c, "break add PC | del ID|all | list");
+    uam_monitor_fail(c, "break add PC [hart=NAME] | del ID|all | list");
 }
 
 /* ---- guards and watches -------------------------------------------------------- */
@@ -190,6 +205,30 @@ static void observer(void *ctx, uam_machine *m, const uam_guard_hit *hit)
     }
 }
 
+/* The monitor's guard set on space sp: placed with its first guard. NULL after saying why. */
+static uam_instrument *gset_of(uam_monitor_call *c, mon_instr *in, uam_space *sp, const char *word)
+{
+    for (unsigned k = 0; k < in->n_gsets; k++)
+        if (in->gsets[k].space == sp)
+            return in->gsets[k].set;
+    if (in->n_gsets == MAX_GSETS) {
+        uam_monitor_fail(c, "%s: guards in at most %u spaces", word, MAX_GSETS);
+        return NULL;
+    }
+    const bool first = sp == uam_machine_space(in->m);
+    char name[UAM_NAME_MAX + 24];
+    snprintf(name, sizeof(name), "monitor-guards%s%s", first ? "" : "-",
+             first ? "" : uam_brick_name(uam_space_brick(sp)));
+    uam_instrument *set = uam_guard_set_create(in->m, name, first ? NULL : uam_space_brick(sp));
+    if (!set) {
+        uam_monitor_fail(c, "%s: cannot place the monitor's guard set (see the log)", word);
+        return NULL;
+    }
+    in->gsets[in->n_gsets].space = sp;
+    in->gsets[in->n_gsets++].set = set;
+    return set;
+}
+
 static void cmd_guard_common(uam_monitor_call *c, mon_instr *in, bool watch)
 {
     const char *word = watch ? "watch" : "guard";
@@ -204,8 +243,17 @@ static void cmd_guard_common(uam_monitor_call *c, mon_instr *in, bool watch)
     if (!strcmp(sub, "add")) {
         const char *text = uam_monitor_rest(c, 2);
         if (!text || strlen(text) >= sizeof(in->g[0].text)) {
-            uam_monitor_fail(c, "%s add [p:]ADDR[-BEFORE][+AFTER][:r|w|rw]%s[,name=NAME]", word,
-                             watch ? "" : "[,stop|,fault|,log]");
+            uam_monitor_fail(c, "%s add [p:]ADDR[-BEFORE][+AFTER][:r|w|rw]%s[,name=NAME]"
+                             "[,space=NAME]", word, watch ? "" : "[,stop|,fault|,log]");
+            return;
+        }
+        char spec[sizeof(in->g[0].spec)], err[400] = "";
+        uam_name_sel sel;
+        uam_name_where w;
+        strcpy(spec, text);
+        if (!uam_name_take(spec, UAM_SEL_SPACE, &sel, err, sizeof(err))
+            || !uam_name_select(in->m, &sel, &w, err, sizeof(err))) {
+            uam_monitor_fail(c, "%s: %s", word, err);
             return;
         }
         unsigned slot = MAX_GUARDS;
@@ -218,20 +266,20 @@ static void cmd_guard_common(uam_monitor_call *c, mon_instr *in, bool watch)
         }
         if (in->observer < 0)
             in->observer = uam_machine_add_guard_observer(in->m, observer, in);
-        if (!in->gset && !(in->gset = uam_guard_set_create(in->m, "monitor-guards", NULL))) {
-            uam_monitor_fail(c, "%s: cannot place the monitor's guard set (see the log)", word);
+        uam_instrument *set = gset_of(c, in, w.space, word);
+        if (!set)
             return;
-        }
-        char err[200] = "";
-        int gid = uam_guard_add_text(in->gset, text, watch ? UAM_GUARD_LOG : UAM_GUARD_STOP,
+        int gid = uam_guard_add_text(set, spec, watch ? UAM_GUARD_LOG : UAM_GUARD_STOP,
                                      err, sizeof(err));
         if (gid <= 0) {
             uam_monitor_fail(c, "%s: %s", word, err);
             return;
         }
         mon_guard *g = &in->g[slot];
-        *g = (mon_guard){ .used = true, .id = ++in->next_g, .gid = gid, .watch = watch };
+        *g = (mon_guard){ .used = true, .id = ++in->next_g, .gid = gid, .watch = watch,
+                          .set = set };
         snprintf(g->text, sizeof(g->text), "%s", text);
+        snprintf(g->spec, sizeof(g->spec), "%s", spec);
         uam_monitor_field(c, "id", "%d", g->id);
         return;
     }
@@ -249,7 +297,7 @@ static void cmd_guard_common(uam_monitor_call *c, mon_instr *in, bool watch)
             if (!g->used || g->watch != watch || (!all && g->id != (int)id))
                 continue;
             if (g->gid > 0)
-                uam_guard_remove(in->gset, g->gid);
+                uam_guard_remove(g->set, g->gid);
             if (in->over_guard == g->id)
                 in->over_guard = 0;
             if (in->last_guard == g->id)
@@ -381,7 +429,7 @@ void mon_instr_before_run(uam_monitor *mon)
         for (unsigned i = 0; i < MAX_GUARDS; i++) {
             mon_guard *g = &in->g[i];
             if (g->used && g->id == in->last_guard && g->gid > 0) {
-                uam_guard_remove(in->gset, g->gid);
+                uam_guard_remove(g->set, g->gid);
                 g->gid = 0;
                 in->over_guard = g->id;
                 in->over_at = in->start_icount + 1;
@@ -407,7 +455,7 @@ static void guard_back(mon_instr *in)
         if (!g->used || g->id != in->over_guard)
             continue;
         char err[200];
-        g->gid = uam_guard_add_text(in->gset, g->text, g->watch ? UAM_GUARD_LOG : UAM_GUARD_STOP,
+        g->gid = uam_guard_add_text(g->set, g->spec, g->watch ? UAM_GUARD_LOG : UAM_GUARD_STOP,
                                     err, sizeof(err));
         if (g->gid <= 0) {
             g->gid = 0;
@@ -470,13 +518,14 @@ uam_status mon_add_instr_commands(uam_monitor *mon)
         uam_monitor_fn fn;
         unsigned    flags;
     } cmds[] = {
-        { "break", "add PC | del ID|all | list",
-          "breakpoints: the run stops into the monitor when a processor reaches PC", cmd_break,
+        { "break", "add PC [hart=NAME] | del ID|all | list",
+          "breakpoints: the run stops into the monitor when a hart (that one) reaches PC",
+          cmd_break,
           UAM_MONITOR_SERVE_ONLY },
-        { "guard", "add SPEC | del ID|all | list",
+        { "guard", "add SPEC[,space=NAME] | del ID|all | list",
           "guards as --guard takes them: an access stops the run into the monitor before it "
           "happens", cmd_guard, UAM_MONITOR_SERVE_ONLY },
-        { "watch", "add SPEC | del ID|all | list",
+        { "watch", "add SPEC[,space=NAME] | del ID|all | list",
           "watches as --watch takes them: each access is an event (! watch)", cmd_watch,
           UAM_MONITOR_SERVE_ONLY },
         { "rule", "add TEXT | load FILE | list | on ID | off ID | del ID",
@@ -500,8 +549,9 @@ void mon_instr_free(uam_monitor *mon)
         return;
     for (unsigned i = 0; i < MAX_BREAKS; i++)
         if (in->bp[i].used)
-            bp_hooks(in, in->bp[i].pc, false);
-    uam_instrument_remove(in->gset);   /* its guards with it */
+            bp_hooks(in, in->bp[i].hart, in->bp[i].pc, false);
+    for (unsigned k = 0; k < in->n_gsets; k++)
+        uam_instrument_remove(in->gsets[k].set);   /* their guards with them */
     if (in->observer >= 0)
         uam_machine_remove_guard_observer(in->m, in->observer);
     uam_instrument_remove(in->rules);

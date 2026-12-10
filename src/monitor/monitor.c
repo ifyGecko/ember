@@ -18,6 +18,7 @@
 
 #include "uam/machine.h"
 #include "uam/monitor.h"
+#include "uam/name.h"
 #include "monitor_int.h"
 
 #ifndef MSG_NOSIGNAL
@@ -54,7 +55,7 @@ typedef struct client {
     char    edit[512];        /* CL_CONSOLE: the line being typed */
     size_t  edit_len;
     int     esc_seq;          /* CL_CONSOLE: inside an escape sequence (1: ESC, 2: CSI) */
-    unsigned cpu;             /* the processor "cpu N" selected */
+    uam_hart *hart;           /* the hart "hart NAME" selected (NULL: the machine's first) */
     bool    failed;           /* CL_SCRIPT: a command failed */
     char    fail_why[256];
 } client;
@@ -100,6 +101,7 @@ struct uam_monitor {
     uint64_t           step_end;      /* machine icount to stop at; 0: none */
     bool               until_on, until_hit;
     uint64_t           until_pc, until_from;   /* hooked pc; machine icount when it began */
+    uam_hart          *until_hart;    /* the hart "until" watches (NULL: every hart) */
     bool               runfor_on;
     uint64_t           runfor_end, saved_max_time;
     uam_symbolize_fn   sym;
@@ -108,7 +110,8 @@ struct uam_monitor {
     mon_state         *mstate;        /* monitor_state.c */
     char               why_buf[96];   /* stop_why when it is a claimed reason */
     unsigned           next_serial;
-    unsigned           log_cpu;       /* --monitor-log: the processor the log's lines are for */
+    uam_hart          *log_hart;      /* --monitor-log: the hart the log's lines are for
+                                       * (NULL: the machine's first) */
     bool               last_failed;   /* the last command run_line ran failed */
     mon_io            *io;            /* monitor_io.c */
     FILE              *log;           /* --monitor-log */
@@ -116,7 +119,7 @@ struct uam_monitor {
     /* --monitor-script lines "@N COMMAND", in order; next is the one due next */
     struct timed { uint64_t at; char *line; } *timed;
     size_t             n_timed, next_timed;
-    client            *timed_cl;      /* runs them: a script client that lives on (its cpu) */
+    client            *timed_cl;      /* runs them: a script client that lives on (its hart) */
 };
 
 /* uam_monitor_offer_command: offered per machine (uam_machine_monitor_offers), before a
@@ -416,10 +419,28 @@ static void ev_broadcast(uam_monitor *mon, const event *e)
     }
 }
 
+/* The hart client c looks at: the one "hart NAME" selected, else the machine's first (a
+ * command that acts on one hart and is given no hart= acts on it). */
+static uam_hart *client_hart(uam_monitor *mon, const client *c)
+{
+    return c && c->hart ? c->hart : uam_machine_default_hart(mon->m);
+}
+
+static const char *hart_name(uam_hart *h)
+{
+    return uam_brick_name(uam_hart_brick(h));
+}
+
+/* The hart that ran last (where the machine stopped). */
+static uam_hart *cur_hart(uam_monitor *mon)
+{
+    uam_hart *h = uam_machine_hart(mon->m, uam_machine_current_cpu(mon->m));
+    return h ? h : client_hart(mon, NULL);
+}
+
 static const uam_cpu *cur_cpu(uam_monitor *mon)
 {
-    const uam_cpu *cpu = uam_machine_cpu(mon->m, uam_machine_current_cpu(mon->m));
-    return cpu ? cpu : uam_hart_cpu(uam_machine_default_hart(mon->m));
+    return uam_hart_cpu(cur_hart(mon));
 }
 
 void mon_event(uam_monitor *mon, const char *kind, ...)
@@ -437,10 +458,9 @@ void mon_event(uam_monitor *mon, const char *kind, ...)
 
 static void ev_where(uam_monitor *mon, event *e)
 {
-    unsigned cur = uam_machine_current_cpu(mon->m);
     const uam_cpu *cpu = cur_cpu(mon);
-    if (uam_machine_ncpus(mon->m) > 1)
-        ev_add(e, "cpu", "%u", cur);
+    if (uam_machine_nharts(mon->m) > 1)
+        ev_add(e, "hart", "%s", hart_name(cur_hart(mon)));
     ev_add(e, "pc", "0x%llx", (unsigned long long)cpu->pc);
     ev_add(e, "icount", "%llu", (unsigned long long)uam_machine_icount(mon->m));
 }
@@ -561,15 +581,54 @@ uam_monitor *uam_monitor_of(const uam_monitor_call *c) { return c->mon; }
 
 uam_machine *uam_monitor_machine(const uam_monitor *mon) { return mon->m; }
 
-unsigned uam_monitor_cpu_index(const uam_monitor_call *c)
+uam_hart *uam_monitor_hart(const uam_monitor_call *c)
 {
-    return c->cl ? c->cl->cpu : 0;
+    return client_hart(c->mon, c->cl);
 }
 
-uam_cpu *uam_monitor_cpu(const uam_monitor_call *c)
+bool uam_monitor_where(uam_monitor_call *c, unsigned allow, uam_name_where *w)
 {
-    uam_cpu *cpu = uam_machine_cpu(c->mon->m, uam_monitor_cpu_index(c));
-    return cpu ? cpu : uam_hart_cpu(uam_machine_default_hart(c->mon->m));
+    uam_name_sel sel = { 0 };
+    char err[400];
+    int kept = 1;
+    for (int i = 1; i < c->argc; i++) {
+        const char *a = c->argv[i];
+        if (strncmp(a, "hart=", 5) && strncmp(a, "space=", 6)) {   /* the command's own */
+            c->argv[kept] = c->argv[i];
+            c->rest[kept++] = c->rest[i];
+            continue;
+        }
+        char word[UAM_NAME_MAX + 8];
+        uam_name_sel one;
+        if (strlen(a) >= sizeof(word)) {
+            uam_monitor_fail(c, "%s: %.20s...: the name is too long", c->argv[0], a);
+            return false;
+        }
+        strcpy(word, a);
+        if (!uam_name_take(word, allow & (UAM_SEL_HART | UAM_SEL_SPACE), &one, err, sizeof(err))) {
+            uam_monitor_fail(c, "%s: %s", c->argv[0], err);
+            return false;
+        }
+        if ((one.hart[0] && sel.hart[0]) || (one.space[0] && sel.space[0])) {
+            uam_monitor_fail(c, "%s: %s= given twice", c->argv[0], one.hart[0] ? "hart" : "space");
+            return false;
+        }
+        if (one.hart[0])
+            memcpy(sel.hart, one.hart, sizeof(sel.hart));
+        if (one.space[0])
+            memcpy(sel.space, one.space, sizeof(sel.space));
+    }
+    c->argc = kept;
+    if (!sel.hart[0] && !sel.space[0] && (allow & UAM_MONITOR_SEL_OWN)) {
+        uam_hart *h = uam_monitor_hart(c);
+        *w = (uam_name_where){ .hart = h, .space = uam_hart_space(h), .xlate = h };
+        return true;
+    }
+    if (!uam_name_select(c->mon->m, &sel, w, err, sizeof(err))) {
+        uam_monitor_fail(c, "%s: %s", c->argv[0], err);
+        return false;
+    }
+    return true;
 }
 
 void uam_monitor_set_symbolizer(uam_monitor *mon, uam_symbolize_fn fn, void *ctx)
@@ -856,6 +915,20 @@ static bool split_args(uam_monitor_call *c, const char *line, char *scratch, cha
     }
 }
 
+/* " hart0 hart1": the names of m's harts, in buf. */
+static const char *harts_list(uam_machine *m, char *buf, size_t n)
+{
+    size_t o = 0;
+    buf[0] = 0;
+    for (unsigned i = 0; i < uam_machine_nharts(m) && o < n; i++) {
+        int k = snprintf(buf + o, n - o, " %s", hart_name(uam_machine_hart(m, i)));
+        if (k < 0)
+            break;
+        o += (size_t)k;
+    }
+    return buf;
+}
+
 static void run_line(uam_monitor *mon, client *cl, char *line)
 {
     char *p = line;
@@ -884,6 +957,7 @@ static void run_line(uam_monitor *mon, client *cl, char *line)
     }
 
     uam_monitor_call call = { .mon = mon, .cl = cl };
+    char scratch_list[512];
     char *scratch = malloc(strlen(p) + 1);
     char *why = NULL;
     if (!scratch) {
@@ -892,7 +966,10 @@ static void run_line(uam_monitor *mon, client *cl, char *line)
         call.error = strdup(why);
     } else {
         mon_cmd *cmd = find_cmd(mon, call.argv[0]);
-        if (!cmd)
+        if (!cmd && !strcmp(call.argv[0], "cpu"))   /* a hart is named, not numbered */
+            uam_monitor_fail(&call, "unknown command 'cpu': hart [NAME] selects a hart (harts:%s)",
+                             harts_list(mon->m, scratch_list, sizeof(scratch_list)));
+        else if (!cmd)
             uam_monitor_fail(&call, "unknown command '%s' (help lists them)", call.argv[0]);
         else if ((cmd->flags & UAM_MONITOR_STOPPED_ONLY) && mon->state == ST_RUNNING)
             uam_monitor_fail(&call, "%s: the machine is running (stop it first)", cmd->name);
@@ -903,9 +980,11 @@ static void run_line(uam_monitor *mon, client *cl, char *line)
             cmd->fn(&call, cmd->ctx);
         if (cmd && (cmd->flags & UAM_MONITOR_CHANGES) && mon->log && !call.error && !call.deferred) {
             const unsigned long long at = (unsigned long long)uam_machine_icount(mon->m);
-            if (cl->cpu != mon->log_cpu) {   /* which processor it was for, as the replay needs */
-                fprintf(mon->log, "@%llu cpu %u\n", at, cl->cpu);
-                mon->log_cpu = cl->cpu;
+            uam_hart *h = client_hart(mon, cl);
+            if (h != (mon->log_hart ? mon->log_hart : client_hart(mon, NULL))) {
+                /* which hart it was for, as the replay needs */
+                fprintf(mon->log, "@%llu hart %s\n", at, hart_name(h));
+                mon->log_hart = h;
             }
             fprintf(mon->log, "@%llu %s\n", at, p);
             fflush(mon->log);
@@ -1400,11 +1479,11 @@ static void cmd_status(uam_monitor_call *c, void *ctx)
     uam_monitor_field(c, "board", "%s", board ? board : "?");
     uam_monitor_field(c, "icount", "%llu", (unsigned long long)uam_machine_icount(m));
     uam_monitor_field(c, "time", "%llu", (unsigned long long)uam_clock_now(uam_machine_clock(m)));
-    unsigned n = uam_machine_ncpus(m);
-    uam_monitor_field(c, "cpus", "%u", n);
-    for (unsigned i = 0; i < n; i++) {
+    char names[512];
+    uam_monitor_field(c, "harts", "%s", harts_list(m, names, sizeof(names)) + 1);
+    for (unsigned i = 0; i < uam_machine_nharts(m); i++) {
         uam_hart *h = uam_machine_hart(m, i);
-        uam_monitor_print(c, "cpu %u pc=0x%llx icount=%llu%s", i,
+        uam_monitor_print(c, "%s pc=0x%llx icount=%llu%s", hart_name(h),
                           (unsigned long long)uam_hart_pc(h), (unsigned long long)uam_hart_icount(h),
                           uam_hart_waiting(h) ? " waiting" : "");
     }
@@ -1511,7 +1590,7 @@ static void cmd_json(uam_monitor_call *c, void *ctx)
         uam_monitor_fail(c, "json: on or off");
 }
 
-/* ---- run control: step, until, run-for, cpu -------------------------------- */
+/* ---- run control: step, until, run-for, hart ------------------------------- */
 
 static uam_hook_action until_hook(void *ctx, uam_cpu *cpu, uint64_t pc)
 {
@@ -1525,7 +1604,7 @@ static uam_hook_action until_hook(void *ctx, uam_cpu *cpu, uint64_t pc)
     return UAM_HOOK_STOP;
 }
 
-/* mon_pc_hooks on hart h alone. */
+/* pc hooks on hart h alone. */
 static bool hart_pc_hooks(uam_hart *h, uint64_t pc, uam_pc_hook_fn fn, void *ctx, bool add)
 {
     const uint64_t sb = uam_isa_pc_state_bits(uam_hart_isa(h)), at = pc & ~sb;
@@ -1538,8 +1617,11 @@ static bool hart_pc_hooks(uam_hart *h, uint64_t pc, uam_pc_hook_fn fn, void *ctx
     return !add;
 }
 
-bool mon_pc_hooks(uam_machine *m, uint64_t pc, uam_pc_hook_fn fn, void *ctx, bool add)
+bool mon_pc_hooks(uam_machine *m, uam_hart *only, uint64_t pc, uam_pc_hook_fn fn, void *ctx,
+                  bool add)
 {
+    if (only)
+        return hart_pc_hooks(only, pc, fn, ctx, add);
     for (unsigned i = 0; i < uam_machine_ncpus(m); i++) {
         if (hart_pc_hooks(uam_machine_hart(m, i), pc, fn, ctx, add))
             continue;
@@ -1550,14 +1632,14 @@ bool mon_pc_hooks(uam_machine *m, uint64_t pc, uam_pc_hook_fn fn, void *ctx, boo
     return true;
 }
 
-uint64_t mon_code_pc(const uam_monitor_call *c, uint64_t pc)
+uint64_t mon_code_pc(const uam_hart *h, uint64_t pc)
 {
-    return pc & ~uam_isa_pc_state_bits(uam_monitor_cpu(c)->isa);
+    return pc & ~uam_isa_pc_state_bits(uam_hart_isa(h));
 }
 
 static void until_hooks(uam_monitor *mon, bool add)
 {
-    mon_pc_hooks(mon->m, mon->until_pc, until_hook, mon, add);
+    mon_pc_hooks(mon->m, mon->until_hart, mon->until_pc, until_hook, mon, add);
 }
 
 /* The run that was for a step, an until or a run-for is over, however it ended. */
@@ -1629,13 +1711,17 @@ static void cmd_until(uam_monitor_call *c, void *ctx)
 {
     uam_monitor *mon = ctx;
     uint64_t pc;
+    uam_name_where w;
+    if (!uam_monitor_where(c, UAM_SEL_HART, &w))
+        return;
     if (c->argc != 2 || !parse_u64(c->argv[1], &pc)) {
-        uam_monitor_fail(c, "until: PC, an address");
+        uam_monitor_fail(c, "until: PC [hart=NAME], an address");
         return;
     }
     if (!begin_targeted(c, mon))
         return;
-    mon->until_pc = mon_code_pc(c, pc);
+    mon->until_hart = w.hart;
+    mon->until_pc = mon_code_pc(w.hart ? w.hart : uam_monitor_hart(c), pc);
     mon->until_from = uam_machine_icount(mon->m);
     mon->until_on = true;
     until_hooks(mon, true);
@@ -1662,20 +1748,25 @@ static void cmd_run_for(uam_monitor_call *c, void *ctx)
     go_targeted(c, mon);
 }
 
-static void cmd_cpu(uam_monitor_call *c, void *ctx)
+static void cmd_hart(uam_monitor_call *c, void *ctx)
 {
     uam_monitor *mon = ctx;
-    unsigned n = uam_machine_ncpus(mon->m);
-    if (c->argc > 1) {
-        uint64_t i;
-        if (!parse_u64(c->argv[1], &i) || i >= n) {
-            uam_monitor_fail(c, "cpu: 0 to %u", n - 1);
+    if (c->argc > 2) {
+        uam_monitor_fail(c, "hart [NAME]");
+        return;
+    }
+    if (c->argc == 2) {
+        char err[400];
+        uam_hart *h = uam_name_hart(mon->m, c->argv[1], err, sizeof(err));
+        if (!h) {
+            uam_monitor_fail(c, "hart: %s", err);
             return;
         }
-        c->cl->cpu = (unsigned)i;
+        c->cl->hart = h;
     }
-    uam_monitor_field(c, "cpu", "%u", c->cl->cpu);
-    uam_monitor_field(c, "cpus", "%u", n);
+    char names[512];
+    uam_monitor_field(c, "hart", "%s", hart_name(client_hart(mon, c->cl)));
+    uam_monitor_field(c, "harts", "%s", harts_list(mon->m, names, sizeof(names)) + 1);
 }
 
 /* ---- create, script, serve ------------------------------------------------- */
@@ -1711,12 +1802,13 @@ uam_monitor *uam_monitor_create(uam_machine *m, uam_host *h, const uam_monitor_c
         { "json",   "on|off",    "answer this client in JSON, one object per line", 0, cmd_json },
         { "step",   "[N]",       "run N instructions (1), then stop (answers then)", UAM_MONITOR_SERVE_ONLY,
           cmd_step },
-        { "until",  "PC",        "run until a processor reaches PC again, then stop", UAM_MONITOR_SERVE_ONLY,
+        { "until",  "PC [hart=NAME]", "run until a hart (that one) reaches PC again, then stop",
+          UAM_MONITOR_SERVE_ONLY,
           cmd_until },
         { "run-for", "TICKS",    "run for TICKS of virtual time (scheduler ticks), then stop", UAM_MONITOR_SERVE_ONLY,
           cmd_run_for },
-        { "cpu",    "[N]",       "select the processor later commands look at (this client)", 0,
-          cmd_cpu },
+        { "hart",   "[NAME]",    "select the hart later commands look at (this client)", 0,
+          cmd_hart },
     };
     for (size_t i = 0; i < UAM_ARRAY_LEN(own); i++)
         if (uam_monitor_add_command(mon, own[i].name, own[i].usage, own[i].help, own[i].flags,
@@ -1786,7 +1878,7 @@ uam_status uam_monitor_run_script(uam_monitor *mon, const char *path, char *err,
         snprintf(err, errlen, "%s: %s", path, strerror(errno));
         return UAM_ERR_FAULT;
     }
-    /* One script client for the whole session, so a "cpu N" carries over to later lines. */
+    /* One script client for the whole session, so a "hart NAME" carries over to later lines. */
     if (!mon->timed_cl && !(mon->timed_cl = calloc(1, sizeof(*mon->timed_cl)))) {
         fclose(f);
         return UAM_ERR_NOMEM;
@@ -1831,9 +1923,9 @@ uam_status uam_monitor_run_script(uam_monitor *mon, const char *path, char *err,
         mon->n_timed++;
     }
     fclose(f);
-    sc.cpu = mon->timed_cl->cpu;
+    sc.hart = mon->timed_cl->hart;
     client_lines(mon, &sc);
-    mon->timed_cl->cpu = sc.cpu;
+    mon->timed_cl->hart = sc.hart;
     free(sc.buf);
     if (sc.failed) {
         snprintf(err, errlen, "%s: %s", path, sc.fail_why);

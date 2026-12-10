@@ -14,6 +14,7 @@
 #include <sys/stat.h>
 
 #include "uam/heap.h"
+#include "uam/name.h"
 #include "uam/port.h"
 #include "uam/snapshot.h"
 #include "uam/wire.h"
@@ -225,96 +226,132 @@ static void cmd_reset(uam_monitor_call *c, void *ctx)
 {
     mon_state *st = S(ctx);
     uam_machine *m = st->m;
+    uam_name_where w;   /* the hart whose pc the reply gives */
+    if (!uam_monitor_where(c, UAM_SEL_HART | UAM_MONITOR_SEL_OWN, &w))
+        return;
     const char *kind = uam_monitor_arg(c, 1);
     bool cpu_only = kind && !strcmp(kind, "cpu");
-    if (kind && !cpu_only && strcmp(kind, "system")) {
-        uam_monitor_fail(c, "reset [system|cpu]");
+    if (uam_monitor_argc(c) > 2 || (kind && !cpu_only && strcmp(kind, "system"))) {
+        uam_monitor_fail(c, "reset [system|cpu] [hart=NAME]");
         return;
     }
     /* As a reset the guest asks for: the reset hooks first, then the reset. */
     uam_machine_perform_reset(m, cpu_only ? UAM_RESET_CPU : UAM_RESET_SYSTEM);
-    uam_monitor_field(c, "pc", "0x%llx", (unsigned long long)uam_monitor_cpu(c)->pc);
+    uam_monitor_field(c, "hart", "%s", uam_brick_name(uam_hart_brick(w.hart)));
+    uam_monitor_field(c, "pc", "0x%llx", (unsigned long long)uam_hart_pc(w.hart));
     mon_revive(st->mon, "reset");
 }
 
 /* ---- bricks ------------------------------------------------------------------------- */
 
-/* The brick a command names: `brick`, or `machine/brick` (the machine part must be this
- * machine's name). NULL, with the reason given to the client, if there is none. */
-static uam_brick *find_brick(uam_monitor_call *c, uam_machine *m, const char *cmd,
-                             const char *path)
+/* What a command names, through the resolver (uam/name.h): [MACHINE/]BRICK[:END] of this
+ * machine, or /NAME of the world. NULL, with the reason given to the client, if none. */
+static bool resolve(uam_monitor_call *c, uam_machine *m, const char *path, unsigned want,
+                    uam_name_ref *ref)
 {
-    const char *name = path, *slash = strchr(path, '/');
-    if (slash) {
-        const char *mname = uam_machine_name(m);
-        if ((size_t)(slash - path) != strlen(mname) || strncmp(path, mname, strlen(mname))) {
-            uam_monitor_fail(c, "%s: no machine '%.*s' (this one is '%s')", cmd,
-                             (int)(slash - path), path, mname);
-            return NULL;
-        }
-        name = slash + 1;
+    char err[600];
+    if (uam_name_resolve(NULL, m, path, want, ref, err, sizeof(err)) != UAM_OK) {
+        uam_monitor_fail(c, "%s: %s", uam_monitor_arg(c, 0), err);
+        return false;
     }
-    uam_brick *b = uam_machine_find(m, name);
-    if (!b)
-        uam_monitor_fail(c, "%s: no brick '%s' (bricks lists them)", cmd, path);
-    return b;
+    if (ref->machine && ref->machine != m) {
+        uam_monitor_fail(c, "%s: %s is a brick of machine %s; this monitor is machine %s's",
+                         uam_monitor_arg(c, 0), path, uam_machine_name(ref->machine),
+                         uam_machine_name(m));
+        return false;
+    }
+    return true;
+}
+
+static uam_brick *find_brick(uam_monitor_call *c, uam_machine *m, const char *path)
+{
+    uam_name_ref ref;
+    return resolve(c, m, path, UAM_NAME_BRICK, &ref) ? ref.brick : NULL;
+}
+
+/* A brick of the machine: kind, type, name; a device's regions in every space. */
+static void put_brick(uam_monitor_call *c, uam_machine *m, uam_brick *b)
+{
+    const uam_device *d = uam_brick_device(b);
+    if (!d) {
+        uam_monitor_print(c, "%s %s %s%s", uam_kind_name(uam_brick_kind(b)),
+                          uam_brick_type_name(b), uam_brick_name(b),
+                          b->type->describe ? " describe" : "");
+        return;
+    }
+    unsigned regions = 0;   /* in every space */
+    for (unsigned k = 0; k < uam_machine_nspaces(m); k++) {
+        uam_space *sp = uam_machine_space_at(m, k);
+        for (unsigned i = 0; i < uam_space_nregions(sp); i++)
+            regions += uam_region_info_of(uam_space_region_at(sp, i)).dev == d;
+    }
+    uam_monitor_print(c, "%s %s %s regions=%u%s%s", uam_kind_name(uam_brick_kind(b)),
+                      uam_brick_type_name(b) ? uam_brick_type_name(b) : "?",
+                      uam_brick_name(b), regions, uam_device_ops_of(d)->peek ? " peek" : "",
+                      b->type->describe ? " describe" : "");
+}
+
+/* An instrument: what it is placed on (a hart, a space, or the whole machine) and whether
+ * it alters the guest. */
+static void put_instrument(uam_monitor_call *c, const uam_instrument *i)
+{
+    const uam_brick *t = uam_instrument_target(i);
+    uam_monitor_print(c, "instrument %s %s on=%s %s%s", uam_brick_type_name(&i->brick),
+                      uam_brick_name(&i->brick), t ? uam_brick_name(t) : "machine",
+                      uam_instrument_altering(i) ? "altering" : "observing",
+                      i->brick.type->describe ? " describe" : "");
+}
+
+/* A backend of the world: a stream, whether it is live now; a store, its mode; and the
+ * device that took it. */
+static void put_backend(uam_monitor_call *c, uam_brick *b)
+{
+    const uam_backend *be = uam_brick_backend(b);
+    char by[160];
+    const uam_brick *t = uam_backend_taker(be);
+    if (t && uam_brick_machine(t))
+        snprintf(by, sizeof(by), "%s/%s", uam_machine_name(uam_brick_machine(t)),
+                 uam_brick_name(t));
+    else
+        snprintf(by, sizeof(by), "%s", t ? uam_brick_name(t) : "none");
+    if (uam_backend_is_store(be))
+        uam_monitor_print(c, "backend %s /%s mode=%s by=%s", uam_brick_type_name(b),
+                          uam_brick_name(b), uam_store_mode_name(uam_backend_store_mode(be)), by);
+    else
+        uam_monitor_print(c, "backend %s /%s live=%s by=%s", uam_brick_type_name(b),
+                          uam_brick_name(b), uam_backend_live(be) ? "yes" : "no", by);
 }
 
 static void cmd_bricks(uam_monitor_call *c, void *ctx)
 {
     mon_state *st = S(ctx);
     uam_machine *m = st->m;
-    for (uam_brick *b = uam_machine_next(m, NULL); b; b = uam_machine_next(m, b)) {
-        const uam_device *d = uam_brick_device(b);
-        if (!d) {
-            uam_monitor_print(c, "%s %s %s%s", uam_kind_name(uam_brick_kind(b)),
-                              uam_brick_type_name(b), uam_brick_name(b),
-                              b->type->describe ? " describe" : "");
-            continue;
-        }
-        unsigned regions = 0;   /* in every space */
-        for (unsigned k = 0; k < uam_machine_nspaces(m); k++) {
-            uam_space *sp = uam_machine_space_at(m, k);
-            for (unsigned i = 0; i < uam_space_nregions(sp); i++)
-                regions += uam_region_info_of(uam_space_region_at(sp, i)).dev == d;
-        }
-        uam_monitor_print(c, "%s %s %s regions=%u%s%s", uam_kind_name(uam_brick_kind(b)),
-                          uam_brick_type_name(b) ? uam_brick_type_name(b) : "?",
-                          uam_brick_name(b), regions, uam_device_ops_of(d)->peek ? " peek" : "",
-                          b->type->describe ? " describe" : "");
+    if (uam_monitor_argc(c) > 2) {
+        uam_monitor_fail(c, "bricks [[MACHINE/]BRICK|/NAME]");
+        return;
     }
-    /* Then the instruments, in the order placed: what each is placed on (a hart, a space,
-     * or the whole machine) and whether it alters the guest. */
-    for (unsigned k = 0; k < uam_machine_ninstruments(m); k++) {
-        const uam_instrument *i = uam_machine_instrument_at(m, k);
-        const uam_brick *t = uam_instrument_target(i);
-        uam_monitor_print(c, "instrument %s %s on=%s %s%s", uam_brick_type_name(&i->brick),
-                          uam_brick_name(&i->brick), t ? uam_brick_name(t) : "machine",
-                          uam_instrument_altering(i) ? "altering" : "observing",
-                          i->brick.type->describe ? " describe" : "");
+    if (uam_monitor_argc(c) == 2) {   /* one brick's line */
+        uam_brick *b = find_brick(c, m, uam_monitor_arg(c, 1));
+        if (!b)
+            return;
+        if (uam_brick_backend(b))
+            put_backend(c, b);
+        else if (uam_brick_kind(b) == UAM_KIND_INSTRUMENT)
+            put_instrument(c, (const uam_instrument *)(const void *)b);
+        else
+            put_brick(c, m, b);
+        return;
     }
-    /* Then the world's backends, in the order opened: a stream, whether it is live now; a
-     * store, its mode; and the device that took it. */
+    for (uam_brick *b = uam_machine_next(m, NULL); b; b = uam_machine_next(m, b))
+        put_brick(c, m, b);
+    /* Then the instruments, in the order placed. */
+    for (unsigned k = 0; k < uam_machine_ninstruments(m); k++)
+        put_instrument(c, uam_machine_instrument_at(m, k));
+    /* Then the world's backends, in the order opened. */
     uam_world *w = uam_machine_world(m);
-    for (uam_brick *b = uam_world_next(w, NULL); b; b = uam_world_next(w, b)) {
-        const uam_backend *be = uam_brick_backend(b);
-        if (!be)
-            continue;
-        char by[160];
-        const uam_brick *t = uam_backend_taker(be);
-        if (t && uam_brick_machine(t))
-            snprintf(by, sizeof(by), "%s/%s", uam_machine_name(uam_brick_machine(t)),
-                     uam_brick_name(t));
-        else
-            snprintf(by, sizeof(by), "%s", t ? uam_brick_name(t) : "none");
-        if (uam_backend_is_store(be))
-            uam_monitor_print(c, "backend %s /%s mode=%s by=%s", uam_brick_type_name(b),
-                              uam_brick_name(b),
-                              uam_store_mode_name(uam_backend_store_mode(be)), by);
-        else
-            uam_monitor_print(c, "backend %s /%s live=%s by=%s", uam_brick_type_name(b),
-                              uam_brick_name(b), uam_backend_live(be) ? "yes" : "no", by);
-    }
+    for (uam_brick *b = uam_world_next(w, NULL); b; b = uam_world_next(w, b))
+        if (uam_brick_backend(b))
+            put_backend(c, b);
 }
 
 /* A space's name: a space begins with its brick (brick.h). */
@@ -337,7 +374,7 @@ static void cmd_dev(uam_monitor_call *c, void *ctx)
         uam_monitor_fail(c, "dev [MACHINE/]NAME (bricks lists them)");
         return;
     }
-    uam_brick *b = find_brick(c, st->m, "dev", uam_monitor_arg(c, 1));
+    uam_brick *b = find_brick(c, st->m, uam_monitor_arg(c, 1));
     if (!b)
         return;
     uam_device *d = uam_brick_device(b);
@@ -480,7 +517,7 @@ static void cmd_lines(uam_monitor_call *c, void *ctx)
         return;
     }
     uam_brick *only = NULL;
-    if (uam_monitor_argc(c) == 2 && !(only = find_brick(c, st->m, "lines", uam_monitor_arg(c, 1))))
+    if (uam_monitor_argc(c) == 2 && !(only = find_brick(c, st->m, uam_monitor_arg(c, 1))))
         return;
     for (uam_brick *b = only ? only : uam_machine_next(st->m, NULL); b;
          b = only ? NULL : uam_machine_next(st->m, b))
@@ -519,7 +556,7 @@ static void cmd_ports(uam_monitor_call *c, void *ctx)
         return;
     }
     uam_brick *only = NULL;
-    if (uam_monitor_argc(c) == 2 && !(only = find_brick(c, st->m, "ports", uam_monitor_arg(c, 1))))
+    if (uam_monitor_argc(c) == 2 && !(only = find_brick(c, st->m, uam_monitor_arg(c, 1))))
         return;
     for (uam_brick *b = only ? only : uam_machine_next(st->m, NULL); b;
          b = only ? NULL : uam_machine_next(st->m, b))
@@ -529,29 +566,11 @@ static void cmd_ports(uam_monitor_call *c, void *ctx)
         uam_monitor_print(c, "(%s has no port ends)", uam_monitor_arg(c, 1));
 }
 
-/* The end a command names: [MACHINE/]BRICK:LINE. NULL, the reason given, if none. */
-static uam_line *find_end(uam_monitor_call *c, uam_machine *m, const char *cmd, const char *path)
+/* The line end a command names: [MACHINE/]BRICK:LINE. NULL, the reason given, if none. */
+static uam_line *find_end(uam_monitor_call *c, uam_machine *m, const char *path)
 {
-    const char *colon = strrchr(path, ':');
-    if (!colon || colon == path || !colon[1]) {
-        uam_monitor_fail(c, "%s: '%s' is no line (BRICK:LINE; lines lists them)", cmd, path);
-        return NULL;
-    }
-    char brick[160];
-    if ((size_t)(colon - path) >= sizeof(brick)) {
-        uam_monitor_fail(c, "%s: no brick '%.*s'", cmd, (int)(colon - path), path);
-        return NULL;
-    }
-    memcpy(brick, path, (size_t)(colon - path));
-    brick[colon - path] = 0;
-    uam_brick *b = find_brick(c, m, cmd, brick);
-    for (unsigned i = 0; b && i < uam_brick_nlines(b); i++)
-        if (!strcmp(uam_line_name(uam_brick_line_at(b, i)), colon + 1))
-            return uam_brick_line_at(b, i);
-    if (b)
-        uam_monitor_fail(c, "%s: %s has no line '%s' (lines %s lists them)", cmd, brick, colon + 1,
-                         brick);
-    return NULL;
+    uam_name_ref ref;
+    return resolve(c, m, path, UAM_NAME_LINE, &ref) ? ref.line : NULL;
 }
 
 /* "irq PATH 0|1": the monitor's own driver on an input, ORed with the wires into it (1
@@ -573,7 +592,7 @@ static void cmd_irq(uam_monitor_call *c, void *ctx)
         uam_monitor_fail(c, "irq [[MACHINE/]BRICK:LINE 0|1]");
         return;
     }
-    uam_line *l = find_end(c, st->m, "irq", uam_monitor_arg(c, 1));
+    uam_line *l = find_end(c, st->m, uam_monitor_arg(c, 1));
     if (!l)
         return;
     if (uam_line_is_out(l)) {
@@ -597,7 +616,14 @@ static void cmd_irq(uam_monitor_call *c, void *ctx)
 static void cmd_cpustate(uam_monitor_call *c, void *ctx)
 {
     (void)ctx;
-    uam_cpu *cpu = uam_monitor_cpu(c);
+    uam_name_where w;
+    if (!uam_monitor_where(c, UAM_SEL_HART | UAM_MONITOR_SEL_OWN, &w))
+        return;
+    if (uam_monitor_argc(c) != 1) {
+        uam_monitor_fail(c, "cpustate [hart=NAME]");
+        return;
+    }
+    uam_cpu *cpu = uam_hart_cpu(w.hart);
     if (!cpu->isa->dump_state) {
         uam_monitor_fail(c, "cpustate: this ISA has no dump of its state");
         return;
@@ -638,10 +664,11 @@ uam_status mon_add_state_commands(uam_monitor *mon)
         { "snap", "save NAME [FILE] | load NAME|FILE | list | write NAME FILE | read NAME FILE | "
           "drop NAME", "snapshots: keep the machine as it is, and go back to it", cmd_snap,
           UAM_MONITOR_CHANGES },
-        { "reset", "[system|cpu]", "reset the machine (or the processors only), as the guest "
-          "asking would", cmd_reset, UAM_MONITOR_CHANGES },
-        { "bricks", "", "the machine's bricks: kind, type, name; a device's regions; "
-          "then its instruments and their targets; then the world's backends", cmd_bricks, 0 },
+        { "reset", "[system|cpu] [hart=NAME]", "reset the machine (or the harts only), as the "
+          "guest asking would; the reply gives a hart's pc", cmd_reset, UAM_MONITOR_CHANGES },
+        { "bricks", "[[MACHINE/]BRICK|/NAME]", "the machine's bricks (or one): kind, type, name; "
+          "a device's regions; then its instruments and their targets; then the world's "
+          "backends", cmd_bricks, 0 },
         { "dev", "[MACHINE/]NAME", "one device: its regions, and what state it is in", cmd_dev, 0 },
         { "heap", "[ADDR]", "the board's guarded heaps; with ADDR, the block it lies in", cmd_heap, 0 },
         { "lines", "[[MACHINE/]BRICK]", "line ends (a brick's, or every one): level, and what "
@@ -650,7 +677,7 @@ uam_status mon_add_state_commands(uam_monitor *mon)
           "offer, and what each is joined to", cmd_ports, 0 },
         { "irq", "[[MACHINE/]BRICK:LINE 0|1]", "hold an input high (1) on top of its wires, or "
           "hand it back to them (0); alone, the inputs held", cmd_irq, UAM_MONITOR_CHANGES },
-        { "cpustate", "", "the processor's whole state, system registers too, as -d dumps it",
+        { "cpustate", "[hart=NAME]", "the hart's whole state, system registers too, as -d dumps it",
           cmd_cpustate, 0 },
     };
     for (size_t i = 0; i < sizeof(cmds) / sizeof(cmds[0]); i++) {

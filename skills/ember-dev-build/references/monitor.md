@@ -92,8 +92,10 @@ again after the rule, or restart. What worked goes into the board (or a journale
 `--mmio-rule`), as `diagnostics.md` says.
 
 **Stop exactly where it matters.** `--monitor-wait`, then `break add PC; cont; wait`, or
-`until PC` (runs to the next arrival at PC). `step N` steps N instructions in all; `cpu N`
-picks the processor that `regs`, `reg`, `x` and `bt` look at. Breakpoints, guards and rules
+`until PC` (runs to the next arrival at PC). `step N` steps N instructions in all; `hart NAME`
+picks the hart that `regs`, `reg`, `x` and `bt` look at, and `hart=NAME` / `space=NAME` on one
+command name another for it alone (`regs hart=hart1`, `x p:ADDR 16 space=bus`, `break add PC
+hart=hart1`; `guard add SPEC,space=NAME` as an item of the list). Breakpoints, guards and rules
 added through the monitor stop the run *into the monitor* (`reason: break 1`, `guard 2`,
 `rule NAME`), where `cont` goes on; `--break`, `--guard`, `--on` given on the command line
 still end the run as they always did.

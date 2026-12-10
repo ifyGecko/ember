@@ -2,9 +2,11 @@
  * monitor_inspect.c - The monitor's commands that look at and change the machine:
  * regs, reg, x, write, load, dump, map, history, bt.
  *
- * Memory and registers are accessed as a debugger does (uam/debug.h): a virtual
- * address as the client's processor ("cpu N") translates it, no device side effects.
- * Everything here but "map" needs the machine stopped.
+ * Memory and registers are accessed as a debugger does (uam/debug.h), no device side
+ * effects: the registers of the client's hart ("hart NAME"), or of the one hart= names;
+ * memory in the space that hart executes in, or in the one space= names, a virtual address
+ * translated as that hart (else the first that executes in the space) maps it. Everything
+ * here but "map" needs the machine stopped.
  */
 #define _POSIX_C_SOURCE 200809L   /* open_memstream */
 #include <errno.h>
@@ -101,10 +103,24 @@ static bool have_regs(uam_monitor_call *c, uam_cpu *cpu)
     return true;
 }
 
+/* The hart a register command acts on: hart=, else the client's. NULL: the call failed. */
+static uam_cpu *hart_of(uam_monitor_call *c)
+{
+    uam_name_where w;
+    return uam_monitor_where(c, UAM_SEL_HART | UAM_MONITOR_SEL_OWN, &w) ? uam_hart_cpu(w.hart)
+                                                                         : NULL;
+}
+
 static void cmd_regs(uam_monitor_call *c, void *ctx)
 {
     (void)ctx;
-    uam_cpu *cpu = uam_monitor_cpu(c);
+    uam_cpu *cpu = hart_of(c);
+    if (!cpu)
+        return;
+    if (uam_monitor_argc(c) != 1) {
+        uam_monitor_fail(c, "regs [hart=NAME]");
+        return;
+    }
     if (!have_regs(c, cpu))
         return;
     reg_walk w = { c, cpu };
@@ -132,14 +148,14 @@ static void list_name(void *ctx, const char *name, unsigned regno)
 static void cmd_reg(uam_monitor_call *c, void *ctx)
 {
     (void)ctx;
-    uam_cpu *cpu = uam_monitor_cpu(c);
-    if (!have_regs(c, cpu))
+    uam_cpu *cpu = hart_of(c);
+    if (!cpu || !have_regs(c, cpu))
         return;
     int argc = uam_monitor_argc(c);
     const char *name = uam_monitor_arg(c, 1);
     unsigned r;
     if (argc < 2 || argc > 3) {
-        uam_monitor_fail(c, "reg: NAME [VALUE]");
+        uam_monitor_fail(c, "reg: NAME [VALUE] [hart=NAME]");
         return;
     }
     if (!uam_isa_reg_by_name(cpu->isa, name, &r)) {
@@ -222,6 +238,47 @@ static void hex_lines(uam_monitor_call *c, uint64_t addr, const uint8_t *buf, ui
     }
 }
 
+/* Where a memory command reads and writes: hart= and space=, else the client's hart. */
+static bool mem_where(uam_monitor_call *c, uam_name_where *w)
+{
+    return uam_monitor_where(c, UAM_SEL_HART | UAM_SEL_SPACE | UAM_MONITOR_SEL_OWN, w);
+}
+
+/* The byte order of words in memory: the translating hart's (little endian in a space no
+ * hart executes in). */
+static bool mem_big(const uam_name_where *w)
+{
+    return w->xlate && uam_hart_big_endian(w->xlate);
+}
+
+static bool no_xlate(const uam_name_where *w, uint64_t addr, bool phys, char *why, size_t n)
+{
+    if (w->xlate || phys)
+        return false;
+    snprintf(why, n, "no hart executes in space %s to translate virtual 0x%llx (p: gives a "
+             "physical address)", uam_brick_name(uam_space_brick(w->space)),
+             (unsigned long long)addr);
+    return true;
+}
+
+static uint64_t mem_read(const uam_name_where *w, uint64_t addr, bool phys, void *buf,
+                         uint64_t len, char *why, size_t n)
+{
+    if (no_xlate(w, addr, phys, why, n))
+        return 0;
+    return w->xlate ? uam_debug_read(w->xlate, addr, phys, buf, len, why, n)
+                    : uam_debug_read_space(w->space, addr, buf, len, why, n);
+}
+
+static uint64_t mem_write(const uam_name_where *w, uint64_t addr, bool phys, const void *buf,
+                          uint64_t len, char *why, size_t n)
+{
+    if (no_xlate(w, addr, phys, why, n))
+        return 0;
+    return w->xlate ? uam_debug_write(w->xlate, addr, phys, buf, len, why, n)
+                    : uam_debug_write_space(w->space, addr, buf, len, why, n);
+}
+
 static bool get_addr(uam_monitor_call *c, int i, uint64_t *addr, bool *phys)
 {
     const char *t = uam_monitor_arg(c, i);
@@ -236,12 +293,14 @@ static bool get_addr(uam_monitor_call *c, int i, uint64_t *addr, bool *phys)
 static void cmd_x(uam_monitor_call *c, void *ctx)
 {
     (void)ctx;
-    uam_cpu *cpu = uam_monitor_cpu(c);
+    uam_name_where wh;
+    if (!mem_where(c, &wh))
+        return;
     int argc = uam_monitor_argc(c);
     uint64_t addr, len = 64;
     bool phys;
     if (argc < 2 || argc > 4) {
-        uam_monitor_fail(c, "x: [p:]ADDR [LEN] [w1|w2|w4|w8]");
+        uam_monitor_fail(c, "x: [p:]ADDR [LEN] [w1|w2|w4|w8] [hart=NAME] [space=NAME]");
         return;
     }
     if (!get_addr(c, 1, &addr, &phys))
@@ -274,12 +333,12 @@ static void cmd_x(uam_monitor_call *c, void *ctx)
         return;
     }
     char why[256] = "";
-    uint64_t got = uam_debug_read(uam_cpu_hart(cpu), addr, phys, buf, len, why, sizeof(why));
+    uint64_t got = mem_read(&wh, addr, phys, buf, len, why, sizeof(why));
     got -= got % w;
     if (!got)
         uam_monitor_fail(c, "x: %s", why);
     else {
-        hex_lines(c, addr, buf, got, w, big_endian(cpu));
+        hex_lines(c, addr, buf, got, w, mem_big(&wh));
         if (got < len)
             uam_monitor_field(c, "short", "%llu of %llu bytes: %s", (unsigned long long)got,
                               (unsigned long long)len, why);
@@ -290,13 +349,15 @@ static void cmd_x(uam_monitor_call *c, void *ctx)
 static void cmd_write(uam_monitor_call *c, void *ctx)
 {
     (void)ctx;
-    uam_cpu *cpu = uam_monitor_cpu(c);
+    uam_name_where wh;
+    if (!mem_where(c, &wh))
+        return;
     int argc = uam_monitor_argc(c);
     uint64_t addr;
     bool phys;
     unsigned w;
     if (argc < 4 || !(w = parse_width(uam_monitor_arg(c, 2)))) {
-        uam_monitor_fail(c, "write: [p:]ADDR w1|w2|w4|w8 VALUE...");
+        uam_monitor_fail(c, "write: [p:]ADDR w1|w2|w4|w8 VALUE... [hart=NAME] [space=NAME]");
         return;
     }
     if (!get_addr(c, 1, &addr, &phys))
@@ -307,7 +368,7 @@ static void cmd_write(uam_monitor_call *c, void *ctx)
         uam_monitor_fail(c, "write: out of memory");
         return;
     }
-    const bool big = big_endian(cpu);
+    const bool big = mem_big(&wh);
     for (int i = 3; i < argc; i++) {
         const char *t = uam_monitor_arg(c, i);
         char *end;
@@ -322,7 +383,7 @@ static void cmd_write(uam_monitor_call *c, void *ctx)
             p[k] = (uint8_t)(v >> (8 * (big ? w - 1 - k : k)));
     }
     char why[256] = "";
-    uint64_t done = uam_debug_write(uam_cpu_hart(cpu), addr, phys, buf, n, why, sizeof(why));
+    uint64_t done = mem_write(&wh, addr, phys, buf, n, why, sizeof(why));
     free(buf);
     if (done < n)
         uam_monitor_fail(c, "write: %llu of %zu bytes written: %s", (unsigned long long)done, n,
@@ -334,11 +395,13 @@ static void cmd_write(uam_monitor_call *c, void *ctx)
 static void cmd_load(uam_monitor_call *c, void *ctx)
 {
     (void)ctx;
-    uam_cpu *cpu = uam_monitor_cpu(c);
+    uam_name_where wh;
+    if (!mem_where(c, &wh))
+        return;
     uint64_t addr;
     bool phys;
     if (uam_monitor_argc(c) != 3) {
-        uam_monitor_fail(c, "load: [p:]ADDR FILE");
+        uam_monitor_fail(c, "load: [p:]ADDR FILE [hart=NAME] [space=NAME]");
         return;
     }
     if (!get_addr(c, 1, &addr, &phys))
@@ -359,7 +422,7 @@ static void cmd_load(uam_monitor_call *c, void *ctx)
         return;
     }
     char why[256] = "";
-    uint64_t done = uam_debug_write(uam_cpu_hart(cpu), addr, phys, buf, n, why, sizeof(why));
+    uint64_t done = mem_write(&wh, addr, phys, buf, n, why, sizeof(why));
     free(buf);
     if (done < n)
         uam_monitor_fail(c, "load: %llu of %zu bytes written: %s", (unsigned long long)done, n, why);
@@ -370,10 +433,13 @@ static void cmd_load(uam_monitor_call *c, void *ctx)
 static void cmd_dump(uam_monitor_call *c, void *ctx)
 {
     (void)ctx;
-    uam_cpu *cpu = uam_monitor_cpu(c);
+    uam_name_where wh;
+    if (!mem_where(c, &wh))
+        return;
     uam_debug_range r;
     if (uam_monitor_argc(c) != 2 || !uam_debug_parse_range(uam_monitor_arg(c, 1), &r)) {
-        uam_monitor_fail(c, "dump: [p:]ADDR+LEN[=FILE] (LEN with K/M/G, at most 1G)");
+        uam_monitor_fail(c, "dump: [p:]ADDR+LEN[=FILE] [hart=NAME] [space=NAME] (LEN with K/M/G, "
+                         "at most 1G)");
         return;
     }
     if (!r.file && r.len > X_MAX) {
@@ -386,7 +452,7 @@ static void cmd_dump(uam_monitor_call *c, void *ctx)
         return;
     }
     char why[256] = "";
-    uint64_t got = uam_debug_read(uam_cpu_hart(cpu), r.addr, r.phys, buf, r.len, why, sizeof(why));
+    uint64_t got = mem_read(&wh, r.addr, r.phys, buf, r.len, why, sizeof(why));
     if (!got) {
         uam_monitor_fail(c, "dump: %s", why);
     } else if (r.file) {
@@ -412,11 +478,23 @@ static void cmd_dump(uam_monitor_call *c, void *ctx)
 /* ---- the bus, the history, the call chain -------------------------------------- */
 
 static void map_to(void *ctx, FILE *out) { uam_machine_dump_map(ctx, out); }
+static void space_map_to(void *ctx, FILE *out) { uam_space_dump_map(ctx, out); }
 
 static void cmd_map(uam_monitor_call *c, void *ctx)
 {
     (void)ctx;
-    print_from(c, map_to, uam_monitor_machine(uam_monitor_of(c)), "  ", 0);
+    uam_name_where w;
+    const bool one = uam_monitor_argc(c) > 1;   /* space=NAME: that space's map alone */
+    if (!uam_monitor_where(c, UAM_SEL_SPACE, &w))
+        return;
+    if (uam_monitor_argc(c) != 1) {
+        uam_monitor_fail(c, "map [space=NAME]");
+        return;
+    }
+    if (one)
+        print_from(c, space_map_to, w.space, "  ", 0);
+    else
+        print_from(c, map_to, uam_monitor_machine(uam_monitor_of(c)), "  ", 0);
 }
 
 static void history_to(void *ctx, FILE *out) { uam_hart_history_print(ctx, out, ""); }
@@ -439,7 +517,10 @@ static void cmd_history(uam_monitor_call *c, void *ctx)
 {
     (void)ctx;
     uam_machine *m = uam_monitor_machine(uam_monitor_of(c));
-    uam_hart *h = uam_machine_hart(m, uam_monitor_cpu_index(c));
+    uam_name_where w;
+    if (!uam_monitor_where(c, UAM_SEL_HART, &w))
+        return;
+    uam_hart *h = w.hart ? w.hart : uam_monitor_hart(c);   /* the one shown */
     uint64_t n = 0;
     const char *sub = uam_monitor_arg(c, 1);
     if (sub && (!strcmp(sub, "on") || !strcmp(sub, "off") || !strcmp(sub, "clear"))) {
@@ -453,13 +534,14 @@ static void cmd_history(uam_monitor_call *c, void *ctx)
             const char *t = uam_monitor_arg(c, 2);
             keep = t ? strtoull(t, &end, 0) : 64;
             if ((t && (end == t || *end)) || !keep || keep > (1u << 20)) {
-                uam_monitor_fail(c, "history on [N]: N events kept per processor, 1 to %u",
+                uam_monitor_fail(c, "history on [N] [hart=NAME]: N events kept per hart, 1 to %u",
                                  1u << 20);
                 return;
             }
         }
-        histories(m, true);   /* on every hart, as many as asked for */
-        if (keep && !uam_history_create(m, "history", NULL, (uint32_t)keep))
+        histories(m, true);   /* on every hart (or hart=), as many as asked for */
+        if (keep && !uam_history_create(m, "history", w.hart ? uam_hart_brick(w.hart) : NULL,
+                                        (uint32_t)keep))
             uam_monitor_fail(c, "history: cannot keep one (see the log)");
         else
             uam_monitor_field(c, "kept", "%llu", (unsigned long long)keep);
@@ -475,7 +557,8 @@ static void cmd_history(uam_monitor_call *c, void *ctx)
         }
     }
     if (!h || !uam_hart_history_on(h)) {
-        uam_monitor_fail(c, "history: none is kept (history on N, or --history N)");
+        uam_monitor_fail(c, "history: none is kept for %s (history on N, or --history N)",
+                         h ? uam_brick_name(uam_hart_brick(h)) : "?");
         return;
     }
     print_from(c, history_to, h, "  ", (size_t)n);
@@ -499,7 +582,14 @@ static void cmd_bt(uam_monitor_call *c, void *ctx)
 {
     (void)ctx;
     uam_monitor *mon = uam_monitor_of(c);
-    bt_args a = { uam_monitor_machine(mon), uam_monitor_cpu_index(c), NULL, NULL };
+    uam_name_where w;
+    if (!uam_monitor_where(c, UAM_SEL_HART | UAM_MONITOR_SEL_OWN, &w))
+        return;
+    if (uam_monitor_argc(c) != 1) {
+        uam_monitor_fail(c, "bt [hart=NAME]");
+        return;
+    }
+    bt_args a = { uam_monitor_machine(mon), uam_hart_index(w.hart), NULL, NULL };
     a.sym = mon_symbolizer(mon, &a.sym_ctx);
     if (!uam_frames_state(uam_machine_find_instrument_type(a.m, "frames"), a.cpu)) {
         uam_monitor_fail(c, "bt: calls are not tracked (start the run with --backtrace)");
@@ -518,23 +608,25 @@ uam_status mon_add_inspect_commands(uam_monitor *mon)
         unsigned    flags;
         uam_monitor_fn fn;
     } cmds[] = {
-        { "regs", "", "the processor's registers, as the debugger view names them",
+        { "regs", "[hart=NAME]", "the hart's registers, as the debugger view names them",
           UAM_MONITOR_STOPPED_ONLY, cmd_regs },
-        { "reg", "NAME [VALUE]", "one register; with VALUE, set it first",
+        { "reg", "NAME [VALUE] [hart=NAME]", "one register; with VALUE, set it first",
           UAM_MONITOR_STOPPED_ONLY | UAM_MONITOR_CHANGES, cmd_reg },
-        { "x", "[p:]ADDR [LEN] [w1|w2|w4|w8]", "show memory (64 bytes; p: physical)",
-          UAM_MONITOR_STOPPED_ONLY, cmd_x },
-        { "write", "[p:]ADDR w1|w2|w4|w8 VALUE...", "write values to memory, in target order",
+        { "x", "[p:]ADDR [LEN] [w1|w2|w4|w8] [hart=NAME] [space=NAME]",
+          "show memory (64 bytes; p: physical)", UAM_MONITOR_STOPPED_ONLY, cmd_x },
+        { "write", "[p:]ADDR w1|w2|w4|w8 VALUE... [hart=NAME] [space=NAME]",
+          "write values to memory, in target order",
           UAM_MONITOR_STOPPED_ONLY | UAM_MONITOR_CHANGES, cmd_write },
-        { "load", "[p:]ADDR FILE", "write a file's bytes to memory",
+        { "load", "[p:]ADDR FILE [hart=NAME] [space=NAME]", "write a file's bytes to memory",
           UAM_MONITOR_STOPPED_ONLY | UAM_MONITOR_CHANGES, cmd_load },
-        { "dump", "[p:]ADDR+LEN[=FILE]", "memory as --dump-mem: shown, or raw to FILE",
-          UAM_MONITOR_STOPPED_ONLY, cmd_dump },
-        { "map", "", "the address spaces: every region, its kind, priority and name", 0, cmd_map },
-        { "history", "[N] | on [N] | off | clear",
+        { "dump", "[p:]ADDR+LEN[=FILE] [hart=NAME] [space=NAME]",
+          "memory as --dump-mem: shown, or raw to FILE", UAM_MONITOR_STOPPED_ONLY, cmd_dump },
+        { "map", "[space=NAME]", "the address spaces (or one): every region, its kind, priority "
+          "and name", 0, cmd_map },
+        { "history", "[N] | on [N] | off | clear [hart=NAME]",
           "the last N blocks, exceptions and interrupts; keep them (on), or not",
           UAM_MONITOR_STOPPED_ONLY, cmd_history },
-        { "bt", "", "the call chain (--backtrace)", UAM_MONITOR_STOPPED_ONLY, cmd_bt },
+        { "bt", "[hart=NAME]", "the call chain (--backtrace)", UAM_MONITOR_STOPPED_ONLY, cmd_bt },
     };
     for (size_t i = 0; i < sizeof(cmds) / sizeof(cmds[0]); i++) {
         uam_status st = uam_monitor_add_command(mon, cmds[i].name, cmds[i].usage, cmds[i].help,

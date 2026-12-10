@@ -31,6 +31,11 @@ uint64_t uam_debug_read(uam_hart *h, uint64_t addr, bool phys, void *buf, uint64
                         char *why, size_t why_len);
 uint64_t uam_debug_write(uam_hart *h, uint64_t addr, bool phys, const void *buf,
                          uint64_t len, char *why, size_t why_len);
+/* The same at physical address pa of space s: for a space no hart executes in. */
+uint64_t uam_debug_read_space(uam_space *s, uint64_t pa, void *buf, uint64_t len, char *why,
+                              size_t why_len);
+uint64_t uam_debug_write_space(uam_space *s, uint64_t pa, const void *buf, uint64_t len,
+                               char *why, size_t why_len);
 
 /* A memory range as written on a command line: [p:]ADDR+LEN[=FILE], LEN with an
  * optional K/M/G suffix (at most 1 GiB). `file` points into the parsed text. */

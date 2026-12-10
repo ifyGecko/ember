@@ -6,7 +6,7 @@ serial line, and a run without it does exactly what it did before (`include/uam/
 says why).
 
 The commands: run control (`stop`, `cont`, `wait`, `step`, `until`, `run-for`, `quit`),
-the machine's state (`status`, `cpu`, `regs`, `reg`, `map`, `history`, `bt`), its memory
+the machine's state (`status`, `hart`, `regs`, `reg`, `map`, `history`, `bt`), its memory
 (`x`, `write`, `load`, `dump`), live instrumentation (`break`, `guard`, `watch`, `rule`,
 `trace`, `mmio-rule`), the machine as a whole (`snap`, `reset`, `bricks`, `dev`, `heap`,
 `lines`, `irq`, `cpustate`), and its ways in and out (`send`, `expect`, `tap`, `input`, `link`).
@@ -138,7 +138,7 @@ One command per line: `[#ID ]COMMAND [ARG...]`.
   - `! running` — when a stopped machine goes on
   - `! stopped reason=monitor pc=0x9 icount=370118` — when the machine stops (`reason`:
     `monitor`, `step`, `until`, `run-for`, `break-N`, `guard-N`, `rule-NAME`, `snap`,
-    `reset`, `start`)
+    `reset`, `start`); on a machine of several harts `hart=NAME` before `pc`
   - `! ended reason=instruction-limit-reached status=0 pc=0x9 icount=50000000` — when the
     run ends
   - `! watch id=N pc=0x... what=...` — an access to a `watch`
@@ -147,11 +147,24 @@ One command per line: `[#ID ]COMMAND [ARG...]`.
     `link tap on`
 
   Each value is one word: spaces in it are written as `-`.
+- **Names** are those of `include/uam/name.h`, the runner's own: a brick is `[MACHINE/]BRICK`
+  (`com1`, `main/com1`; `/NAME` a brick of the world), a line end `[MACHINE/]BRICK:LINE`. A
+  command that acts on one hart or one space takes `hart=NAME` and `space=NAME` as words of
+  their own, anywhere after the command (`regs hart=hart1`, `x p:0x2000 16 space=bus`); a
+  command whose argument is a comma list of its own (`guard add`, `watch add`, `rule add`,
+  `mmio-rule`, `trace on`) takes them as items of that list, as uam-run's options do
+  (`guard add p:0x5000+4:w,space=bus`). With one hart or one space they are never needed.
+  A name that is not there is refused with what there is: `no brick "hart7" in machine
+  main (harts: hart0 hart1)`.
+- **The selected hart:** a command that acts on one hart and is given no `hart=` acts on the
+  client's own selection, `hart NAME` (the machine's first unless it chose another); the
+  memory commands reach the space that hart executes in. `break`, `until` and `history on`
+  without `hart=` are on every hart.
 - **Comments:** a line starting `# ` (a `#` that is not an id) is ignored.
 - **JSON:** after `json on`, that client gets one JSON object per line:
 
 ```
-{"id":"7","ok":true,"lines":["cpu 0 pc=0x9 icount=1028"],"data":{"state":"stopped","icount":"1028",...}}
+{"id":"7","ok":true,"lines":["hart0 pc=0x9 icount=1028"],"data":{"state":"stopped","icount":"1028",...}}
 {"id":"8","ok":false,"error":"unknown command 'nope' (help lists them)"}
 {"event":"stopped","reason":"monitor","pc":"0x9","icount":"1028"}
 ```
@@ -166,8 +179,9 @@ uam-run -b BOARD --monitor-script session.log fw.bin                         # t
 ```
 
 What the log holds: `reg` and `write`, `load`, `snap`, `reset`, `irq`, `input`, `send`,
-`link`, `rule`, `cpu`, `mmio-rule`, and a board's commands that say they change the
-machine (`UAM_MONITOR_CHANGES`). Run control is not in it: the instruction counts are the
+`link`, `rule`, `mmio-rule`, and a board's commands that say they change the
+machine (`UAM_MONITOR_CHANGES`); before a command for another hart than the last one, a line
+`hart NAME` that selects it. Run control is not in it: the instruction counts are the
 timeline. A run that depends on the host clock (`--realtime`, a host network) does not
 replay the same.
 
@@ -176,7 +190,7 @@ replay the same.
 - **While the machine runs,** commands are read between blocks: every 1024 blocks, and
   whenever the guest idles. Commands that read or change the machine's state (registers,
   memory, `step`, `history`, `bt`, `break`, `guard`, `watch`, `rule`, `mmio-rule`) need it
-  stopped and say so otherwise. `map`, `status`, `cpu`, `wait`, `send`, `expect`, `tap`,
+  stopped and say so otherwise. `map`, `status`, `hart`, `wait`, `send`, `expect`, `tap`,
   `link`, `trace` (but `blocks` and `ir`) and `help` work at any time. A command sent while
   the machine runs takes effect between blocks, not at an exact instruction: `break`,
   `until` and `step` are exact.
@@ -201,41 +215,41 @@ replay the same.
 | Command | What it does |
 |---|---|
 | `help [COMMAND]` | Lists the commands, or says what one does. |
-| `status` | `state` (`running`, `stopped`, `ended`), `reason` (why it is stopped: `start`, `monitor`, `step`, `until`, `run-for`, `break N`, `guard N`, `rule NAME`, `snap`, `reset`, `debugger` under gdb; or how the run ended, with `status`), `board`, `icount`, `time` (scheduler ticks), `cpus`, and one line per processor: `cpu N pc=0x... icount=N [waiting]`. |
+| `status` | `state` (`running`, `stopped`, `ended`), `reason` (why it is stopped: `start`, `monitor`, `step`, `until`, `run-for`, `break N`, `guard N`, `rule NAME`, `snap`, `reset`, `debugger` under gdb; or how the run ended, with `status`), `board`, `icount`, `time` (scheduler ticks), `harts` (their names), and one line per hart: `NAME pc=0x... icount=N [waiting]`. |
 | `stop` | Stops the machine at the next block boundary. The reply carries `state`, `pc` and `icount`. Before the start, it keeps the machine stopped. |
 | `cont` | A stopped machine goes on. Refused once the run has ended. |
 | `wait` | Replies once the machine stops (a breakpoint, a guard, a rule, another client's `stop`) or the run ends (with or without `--monitor-hold`; `state: ended` and how), with the same fields as `stop`. At once if it is not running. For scripts: `cont; wait; regs`. |
 | `step [N]` | Runs N instructions (default 1) in all, across every processor, then stops. Replies once it has stopped (`reason: step`). Needs the machine stopped; not in a script. |
-| `until PC` | Runs until a processor reaches PC again (where one stands now does not count), then stops (`reason: until`). An ARM Thumb address can be given with or without bit 0. On a machine of harts of several ISAs, PC is read as the selected processor's ISA reads it and each processor is watched with its own ISA's pc bits. |
+| `until PC [hart=NAME]` | Runs until a hart (that one, with `hart=`) reaches PC again (where one stands now does not count), then stops (`reason: until`). An ARM Thumb address can be given with or without bit 0. On a machine of harts of several ISAs, PC is read as the ISA of the `hart=` hart (else the selected one) reads it and each hart is watched with its own ISA's pc bits. |
 | `run-for TICKS` | Runs for TICKS of virtual time (scheduler ticks, as `status` shows `time`), then stops (`reason: run-for`). A `--max-ticks` limit still ends the run. |
-| `cpu [N]` | Selects the processor that `regs`, `reg`, the memory commands and `bt` look at, for this client (0 unless chosen): the memory commands reach the address space it executes in. Shows the selection. |
-| `regs` | Every register in the ISA's debugger view, as `name: 0x...`, padded to the register's width. In JSON, the members of `data`. |
-| `reg NAME [VALUE]` | One register by its debugger name (`a0`, `r3`, `rax`, `pc`). With VALUE, it is set first. Registers wider than 64 bits can be read but not set. An unknown name lists the registers. |
-| `x [p:]ADDR [LEN] [w1\|w2\|w4\|w8]` | Shows LEN bytes (64 by default, at most 64 KiB) as bytes with text, or as 2-, 4- or 8-byte words in the guest's byte order. ADDR is virtual, as the selected processor maps it; `p:` makes it physical. A read that stops early shows what it got, with `short: WHY`. |
-| `write [p:]ADDR w1\|w2\|w4\|w8 VALUE...` | Writes the values one after another, in the guest's byte order. |
-| `load [p:]ADDR FILE` | Writes a file's bytes (at most 64 MiB) to memory. |
-| `dump [p:]ADDR+LEN[=FILE]` | Memory as `--dump-mem` takes it: shown (at most 64 KiB), or the raw bytes written to FILE. |
-| `map` | The address spaces: every region with its range, kind (ram, rom, mmio, romd, alias), priority and name; on a machine of more than one space (a hart's register spaces count) each space's map follows a line `space NAME:`. Works while the machine runs. |
-| `history [N]` | The last N events (all kept, by default) of the selected processor: blocks, exceptions, interrupts. Needs a history: `--history N`, or `history on`. |
-| `history on [N] \| off \| clear` | Keep the last N events per processor (64 by default), keep none, or forget what is kept. |
-| `bt` | The selected processor's call chain, innermost first, named from an ELF image's symbols as `--backtrace` names them. Needs `--backtrace`. |
-| `break add PC \| del ID\|all \| list` | Breakpoints: the run stops into the monitor when a processor reaches PC (`reason: break ID`; PC read as for `until`), and `cont` goes on from there. `list` shows each with its hits. |
-| `guard add SPEC \| del ID\|all \| list` | Guards as `--guard` takes them (`[p:]ADDR[-BEFORE][+AFTER][:r\|w\|rw][,stop\|,fault\|,log][,name=NAME]`). A hit stops the run into the monitor at the access, before it happens (`reason: guard ID`). `cont` lets that one access happen: the guard is lifted for one instruction, then it is back. (With several processors that one instruction is the machine's next; if another processor's slice comes first, the guard stops once more at the same access, and `cont` again goes on.) An action in SPEC decides: `,log` makes it report like a watch. |
-| `watch add SPEC \| del ID\|all \| list` | Watches as `--watch` takes them: every access is an event, `! watch id=ID pc=0x... what=...`, and the run goes on (`,stop` in SPEC makes it stop like a guard). |
-| `rule add TEXT \| load FILE \| list \| on ID \| off ID \| del ID` | Rules as `--on` and `--on-file` take them (`include/uam/rules.h`), with the image's symbols. A rule's `stop` stops the run into the monitor (`reason: rule NAME`). `list` shows each rule's id, name, whether it is on, and its counts. A deleted rule keeps its id. `off` and `del` also drop the stores of a `delay=` rule still on their way. Rules with `count=` or `delay=` become part of the snapshot state (as `rules-monitor`). |
-| `trace [on LIST \| off LIST \| file PATH\|-]` | The `-t` traces (LIST as `-t` takes it; `off all` turns every one off): on, off, and where they go (`-` is stderr). Without arguments, which are on. `blocks` and `ir` change how code is translated and need the machine stopped; `link` can only be set when the run starts. |
-| `mmio-rule RULE` | Answers an unmodelled register, as `--mmio-rule` does, from now on (above every `--mmio-rule`, below every real device): the rule is placed on the address space of the selected processor as the instrument `mon-rule<N>-0x<ADDR>` (the `rule` field), a region of the map but no device. Not `input`. |
+| `hart [NAME]` | Selects the hart (by name, `[MACHINE/]NAME`) that the commands acting on one hart look at when they are given no `hart=`, for this client (the machine's first unless chosen): `regs`, `reg`, `cpustate`, `history`, `bt`, the memory commands (which reach the space it executes in), the pc `reset` replies with. Shows the selection (`hart`) and the machine's harts (`harts`). `cpu` is not a command: a hart is named. |
+| `regs [hart=NAME]` | Every register in the ISA's debugger view, as `name: 0x...`, padded to the register's width. In JSON, the members of `data`. |
+| `reg NAME [VALUE] [hart=NAME]` | One register by its debugger name (`a0`, `r3`, `rax`, `pc`), of the hart's ISA. With VALUE, it is set first. Registers wider than 64 bits can be read but not set. An unknown name lists the hart's registers. |
+| `x [p:]ADDR [LEN] [w1\|w2\|w4\|w8] [hart=NAME] [space=NAME]` | Shows LEN bytes (64 by default, at most 64 KiB) as bytes with text, or as 2-, 4- or 8-byte words in the hart's byte order. ADDR is virtual, as the hart maps it; `p:` makes it physical. With `space=` the bytes are that space's, a virtual address translated through `hart=`, else the first hart that executes there (a space no hart executes in takes physical addresses only, words little endian). A read that stops early shows what it got, with `short: WHY`. |
+| `write [p:]ADDR w1\|w2\|w4\|w8 VALUE... [hart=NAME] [space=NAME]` | Writes the values one after another, in the hart's byte order. |
+| `load [p:]ADDR FILE [hart=NAME] [space=NAME]` | Writes a file's bytes (at most 64 MiB) to memory. |
+| `dump [p:]ADDR+LEN[=FILE] [hart=NAME] [space=NAME]` | Memory as `--dump-mem` takes it: shown (at most 64 KiB), or the raw bytes written to FILE. |
+| `map [space=NAME]` | The address spaces: every region with its range, kind (ram, rom, mmio, romd, alias), priority and name; on a machine of more than one space (a hart's register spaces count) each space's map follows a line `space NAME:`. With `space=`, that space's alone. Works while the machine runs. |
+| `history [N] [hart=NAME]` | The last N events (all kept, by default) of the hart: blocks, exceptions, interrupts. Needs a history: `--history N`, or `history on`. |
+| `history on [N] [hart=NAME] \| off \| clear` | Keep the last N events per hart (64 by default), on every hart or on the `hart=` one; keep none, or forget what is kept. |
+| `bt [hart=NAME]` | The hart's call chain, innermost first, named from an ELF image's symbols as `--backtrace` names them. Needs `--backtrace`. |
+| `break add PC [hart=NAME] \| del ID\|all \| list` | Breakpoints: the run stops into the monitor when a hart (that one, with `hart=`) reaches PC (`reason: break ID`; PC read as for `until`), and `cont` goes on from there. One breakpoint per PC. `list` shows each with its hart and its hits (`1 pc=0x80020020 hart=hart1 hits=0`). |
+| `guard add SPEC[,space=NAME] \| del ID\|all \| list` | Guards as `--guard` takes them (`[p:]ADDR[-BEFORE][+AFTER][:r\|w\|rw][,stop\|,fault\|,log][,name=NAME][,space=NAME]`), in the monitor's guard set of that space (`monitor-guards` on the machine's first, `monitor-guards-SPACE` on another). A hit stops the run into the monitor at the access, before it happens (`reason: guard ID`). `cont` lets that one access happen: the guard is lifted for one instruction, then it is back. (With several processors that one instruction is the machine's next; if another processor's slice comes first, the guard stops once more at the same access, and `cont` again goes on.) An action in SPEC decides: `,log` makes it report like a watch. |
+| `watch add SPEC[,space=NAME] \| del ID\|all \| list` | Watches as `--watch` takes them: every access is an event, `! watch id=ID pc=0x... what=...`, and the run goes on (`,stop` in SPEC makes it stop like a guard). |
+| `rule add TEXT \| load FILE \| list \| on ID \| off ID \| del ID` | Rules as `--on` and `--on-file` take them (`include/uam/rules.h`: `hart=NAME`, `space=NAME` among their items), with the image's symbols. A rule's `stop` stops the run into the monitor (`reason: rule NAME`). `list` shows each rule's id, name, whether it is on, and its counts. A deleted rule keeps its id. `off` and `del` also drop the stores of a `delay=` rule still on their way. Rules with `count=` or `delay=` become part of the snapshot state (as `rules-monitor`). |
+| `trace [on LIST[,hart=NAME][,space=NAME] \| off LIST \| file PATH\|-]` | The `-t` traces (LIST as `-t` takes it; `off all` turns every one off): on, off, and where they go (`-` is stderr). Without arguments, which are on (and `hart`, `space` when one is chosen). `hart=` puts the executor traces (`blocks`, `ir`, `exc`) on that hart alone, `space=` the MMIO and DMA traces on that space alone; without them they stay where `-t` or an earlier `trace on` put them. `blocks` and `ir` change how code is translated and need the machine stopped; `link` can only be set when the run starts. |
+| `mmio-rule RULE[,space=NAME]` | Answers an unmodelled register, as `--mmio-rule` does, from now on (above every `--mmio-rule`, below every real device): the rule is placed on the address space `space=` names, else the one the selected hart executes in, as the instrument `mon-rule<N>-0x<ADDR>` (the `rule` field), a region of the map but no device. Not `input`. |
 | `snap save NAME [FILE]` | Keeps the machine as it is now, in memory as NAME (and in FILE, as `--save-snapshot` writes it). |
 | `snap load NAME\|FILE` | Puts the machine back to snapshot NAME, or to the snapshot in FILE (`--save-snapshot`'s files). It is stopped there (`reason: snap`); `cont` goes on. This also works after the run has ended under `--monitor-hold`: the run comes back. A snapshot no longer fits once an `mmio-rule` or a rule with `count=` or `delay=` was added after it, or when it is of another machine (another brick list); the reply says why, as the snapshot code logged it (`snap: 'a' does not fit the machine: brick 4 is ...`, `snap: cannot load F: the file is from an older ember ...`). |
 | `snap list \| write NAME FILE \| read NAME FILE \| drop NAME` | The snapshots kept (pc, icount, time, pages), one written to a file, one read from a file (not restored), one forgotten. |
-| `reset [system\|cpu]` | Resets the machine (devices and processors; RAM stays), or the processors only, as a reset the guest asks for would: the reset hooks first (`uam_machine_perform_reset`). Stopped there (`reason: reset`), also after the end of the run. |
-| `bricks` | Every brick of the machine in the order placed, one line each: its kind (`hart`, `space`, `clock`, `device`), its type and its name (`hart x86-64 hart0`, `space bus bus`, `clock instruction-clock clock describe`, `device 16550a-uart com1 ...`). A device also shows the regions mapped to it in every space, and whether it can be read without side effects (`peek`); any brick, whether it can describe itself (`describe`). Then the machine's instruments, in the order placed, one line each: `instrument`, its type and name, what it is placed on (`on=hart1`, `on=bus`, or `on=machine` for the whole machine) and whether it alters the guest (`altering`, which a snapshot's brick list names) or only observes (`observing`): `instrument mmio-rule mon-rule0-0x90000000 on=bus altering`, `instrument trace trace on=machine observing` (`trace on exc`). An MMIO rule is such an instrument (`map` shows its region). Then the world's backends, in the order opened, one line each: `backend`, its type, its path (`/name`: a brick of the world, of no machine), for a stream whether it is live now (its input comes from the host as the guest runs, and it is not held: `live=yes`), for a store its mode (`mode=read-only`, `volatile`, `persistent`), and the device that took it (`by=main/com1`; `by=none`): `backend chardev-stdio /console live=no by=main/com1`, `backend netdev-tap /wan live=yes by=main/nic0`, `backend blockdev-file /disk mode=volatile by=main/ahci`. uam-run names its console `/console` and each `--nic PORT=` `/PORT`; the chardev commands below name the console `console`. |
-| `dev [MACHINE/]NAME` | One device: its type, its regions (each with ` in SPACE` on a machine of more than one space), and what it says of its state (its brick type's `describe`); without that, its registers as it shows them without side effects (read through its space's peek path, as a tool's access). NAME is the device's name (`bricks` lists them), alone or after the machine's name (`main/com1`; a machine is `main` unless its board names it). |
+| `reset [system\|cpu] [hart=NAME]` | Resets the machine (devices and harts; RAM stays), or every hart only, as a reset the guest asks for would: the reset hooks first (`uam_machine_perform_reset`). Stopped there (`reason: reset`), also after the end of the run. Replies `hart` and its `pc`: the `hart=` hart's, else the selected one's. |
+| `bricks [[MACHINE/]BRICK\|/NAME]` | With a name, that brick's line alone (an instrument's, a backend's too). Without: | Every brick of the machine in the order placed, one line each: its kind (`hart`, `space`, `clock`, `device`), its type and its name (`hart x86-64 hart0`, `space bus bus`, `clock instruction-clock clock describe`, `device 16550a-uart com1 ...`). A device also shows the regions mapped to it in every space, and whether it can be read without side effects (`peek`); any brick, whether it can describe itself (`describe`). Then the machine's instruments, in the order placed, one line each: `instrument`, its type and name, what it is placed on (`on=hart1`, `on=bus`, or `on=machine` for the whole machine) and whether it alters the guest (`altering`, which a snapshot's brick list names) or only observes (`observing`): `instrument mmio-rule mon-rule0-0x90000000 on=bus altering`, `instrument trace trace on=machine observing` (`trace on exc`). An MMIO rule is such an instrument (`map` shows its region). Then the world's backends, in the order opened, one line each: `backend`, its type, its path (`/name`: a brick of the world, of no machine), for a stream whether it is live now (its input comes from the host as the guest runs, and it is not held: `live=yes`), for a store its mode (`mode=read-only`, `volatile`, `persistent`), and the device that took it (`by=main/com1`; `by=none`): `backend chardev-stdio /console live=no by=main/com1`, `backend netdev-tap /wan live=yes by=main/nic0`, `backend blockdev-file /disk mode=volatile by=main/ahci`. uam-run names its console `/console` and each `--nic PORT=` `/PORT`; the chardev commands below name the console `console`. |
+| `dev [MACHINE/]NAME` | One device: its type, its regions (each with ` in SPACE` on a machine of more than one space), and what it says of its state (its brick type's `describe`); without that, its registers as it shows them without side effects (read through its space's peek path, as a tool's access). NAME is the device's name (`bricks` lists them), alone or after the machine's name (`main/com1`; a machine is `main` unless its board names it). A brick of another machine than the monitor's is refused. |
 | `heap [ADDR]` | The board's guarded heaps (`include/uam/heap.h`): arena and counts. With ADDR, the block it lies in, live or freed, and where it was allocated and freed. |
 | `lines [[MACHINE/]BRICK]` | The line ends (`include/uam/wire.h`) of one brick, or of every brick of the machine in the order placed: one line each, `PATH in\|out LEVEL`, then what it is wired to by path (`-> a:x, b:y` from an output, in the order the wires were drawn; `<- c:z` into an input), and `(held by irq)` on an input `irq` holds high. An input's level is the OR of the outputs wired to it and of what `irq` holds. `hart0:mti in 1 <- clint:mtip0`, `isa0:out out 0 -> pic:in0, gsi2:in`, `com1:irq out 0 -> isa4:in`. A brick without ends: `(NAME has no line ends)`. |
 | `ports [[MACHINE/]BRICK]` | The port ends (`include/uam/port.h`) of one brick, or of every brick of the machine in the order placed: one line each, `PATH need\|offer TYPE`, `required` on a needing end sealing cannot leave open, then what it is joined to by path (`-> a:x` from a needing end; `<- b:y, c:z` into an offering end, in the order the joins were drawn), or `(open)`. `hart0:inta need irq-ack -> ctc:inta`, `ctc:reti offer notify <- hart0:reti`. A brick without ports: `(NAME has no port ends)`. |
 | `irq [[MACHINE/]BRICK:LINE 0\|1]` | The monitor's own driver on an input end, by path (`irq hart0:mei 1`, `irq pic:in4 1`): ORed with the wires drawn to it. `1` holds the input high whatever its wires do (they go on, and `lines` shows their levels; the input's sink sees no change while it is held); `0` hands it back to them (the sink sees the wires' level, if that differs). Replies `line`, `held`, `level` (the input's level now). Refused: an output (its brick drives it), an input that takes many wires (a wired-OR's `in`, `reset:system`), a path that names no end. A snapshot restore lets go of every held input without a call (the sinks hold what the snapshot saved); a system reset hands them back first, as `irq PATH 0`. A board's own sink that calls an input directly is no wire, and is not ORed. Without arguments, the inputs held. |
-| `cpustate` | The selected processor's whole state as the ISA dumps it (`-d`): system and control registers too. |
+| `cpustate [hart=NAME]` | The hart's whole state as the ISA dumps it (`-d`): system and control registers too. |
 | `send CHARDEV TEXT` | Types TEXT into a console as if on its host end (uam-run's console is `console`, whatever its backend: stdio, a socket, a link port), stamped with the machine's time now (`uam_stream_input`). What the guest has not taken yet is in the next snapshot. TEXT takes `\n`, `\r`, `\t`, `\0`, `\xHH`, `"quotes"` for blanks; or `hex:BYTES`. At most 4 KiB. Works while the machine runs. |
 | `expect CHARDEV PATTERN [SECONDS]` | Replies once the guest has written PATTERN (escapes as for `send`) to the console. What it wrote since this client last matched (or connected; the last 64 KiB) counts, so `send` then `expect` sees the answer even when it came first. A match is used up: the next `expect` looks after it. SECONDS (host time) bounds the wait: `error: expect: timed out`. It fails when the run ends first. Not in a script. |
 | `tap CHARDEV on\|off` | The guest's output on a console, as events to this client only: `! output chardev=console text="..."` (C escapes; a line at a time, or what has come by the next host poll). |
@@ -293,5 +307,8 @@ arguments without the machine (uam-run adds `trace` and `mmio-rule` that way).
   from gdb.
 - `uam_monitor_rest(c, i)` gives the line from argument `i` on, as typed (for text with its
   own syntax).
+- `uam_monitor_where(c, allow, &where)` takes `hart=` and `space=` off the arguments and
+  resolves them (`UAM_SEL_HART`, `UAM_SEL_SPACE`; with `UAM_MONITOR_SEL_OWN` the client's
+  hart stands in when neither is given); `uam_monitor_hart(c)` is the client's hart.
 - A name that is already taken is replaced.
 - ember names no device here: a board developer decides what a board's commands do.
