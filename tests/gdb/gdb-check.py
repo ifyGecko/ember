@@ -93,7 +93,7 @@ try:
           "four threads, one per processor")
     check(r.cmd("?") == "T05thread:1;" and r.cmd("qC") == "QC1", "stopped in thread 1")
     info = bytes.fromhex(r.cmd("qThreadExtraInfo,2")).decode()
-    check(info == "cpu 1 (waiting)", "thread 2 is cpu 1, waiting for its start-up (%s)" % info)
+    check(info == "hart1 (waiting)", "thread 2 is hart1, waiting for its start-up (%s)" % info)
     check(r.cmd("T4") == "OK" and r.cmd("T5") == "E01" and r.cmd("Hg5") == "E01",
           "thread 4 exists, 5 does not")
     # gdb accepts an amd64 description only with the whole core register set:

@@ -2,7 +2,8 @@
  * gdbstub.c - gdb remote serial protocol server (uam/gdbstub.h).
  *
  * A stub serves one client and the harts of one ISA of a machine. Each of those
- * processors is a thread (id = processor number + 1) in all-stop mode: the whole
+ * processors is a thread (id = processor number + 1, named by its hart's name in
+ * qThreadExtraInfo, which gdb's "info threads" shows) in all-stop mode: the whole
  * machine runs or stops together, a stop reply names the thread that caused it, and
  * registers, memory translation and single steps act on the thread gdb selected (Hg).
  * A machine of several ISAs has a stub per ISA, served together (uam_gdb_serve_all):
@@ -532,7 +533,7 @@ static void thread_list(uam_gdb *g)
     put_packet(g, g->out);
 }
 
-/* qThreadExtraInfo: "cpu N", and whether it waits. */
+/* qThreadExtraInfo: the hart's name, and whether it waits. */
 static void thread_info(uam_gdb *g, const char *id)
 {
     long t = thread_of(g, id);
@@ -540,9 +541,10 @@ static void thread_info(uam_gdb *g, const char *id)
         put_packet(g, "E01");
         return;
     }
-    const uam_hart *h = uam_machine_hart(g->m, (unsigned)t);
-    char text[48];
-    snprintf(text, sizeof(text), "cpu %ld%s", t, uam_hart_waiting(h) ? " (waiting)" : "");
+    uam_hart *h = uam_machine_hart(g->m, (unsigned)t);
+    char text[160];
+    snprintf(text, sizeof(text), "%s%s", uam_brick_name(uam_hart_brick(h)),
+             uam_hart_waiting(h) ? " (waiting)" : "");
     char *o = g->out;
     for (const char *c = text; *c; c++) {
         *o++ = hexd[(*c >> 4) & 15];
@@ -980,7 +982,7 @@ static const char *hart_kind(const uam_hart *h, char *buf, size_t n)
 
 uam_gdb *uam_gdb_create(uam_machine *m, uam_hart *of)
 {
-    const uam_hart *first = uam_machine_default_hart(m);
+    const uam_hart *first = uam_machine_hart(m, 0);   /* without `of`, every hart is like it */
     if (!first) {
         uam_log(UAM_LOG_ERROR, "gdb", "machine %s has no hart", uam_machine_name(m));
         return NULL;
@@ -1021,14 +1023,15 @@ uam_gdb *uam_gdb_create(uam_machine *m, uam_hart *of)
     return g;
 }
 
-/* "cpu 0, 2" (the stub's processors) into buf. */
-static const char *cpu_list(const uam_gdb *g, char *buf, size_t n)
+/* "hart0, hart2" (the stub's harts) into buf. */
+static const char *hart_list(const uam_gdb *g, char *buf, size_t n)
 {
     size_t k = 0;
     buf[0] = 0;
     for (unsigned i = 0; i < uam_machine_ncpus(g->m) && k < n; i++)
         if (own(g, i))
-            k += (size_t)snprintf(buf + k, n - k, "%s%u", k ? ", " : "cpu ", i);
+            k += (size_t)snprintf(buf + k, n - k, "%s%s", k ? ", " : "",
+                                  uam_brick_name(uam_hart_brick(uam_machine_hart(g->m, i))));
     return buf;
 }
 
@@ -1050,12 +1053,12 @@ uam_status uam_gdb_open(uam_gdb *g, const char *port)
     bool alone = true;
     for (unsigned i = 0; i < uam_machine_ncpus(g->m); i++)
         alone &= own(g, i);
-    char cpus[128];
+    char harts[256];
     if (alone)
         uam_log(UAM_LOG_WARN, "gdb", "waiting for gdb on localhost:%s", port);
     else
         uam_log(UAM_LOG_WARN, "gdb", "waiting for gdb on localhost:%s for the %s harts (%s)", port,
-                g->kind, cpu_list(g, cpus, sizeof(cpus)));
+                g->kind, hart_list(g, harts, sizeof(harts)));
     return UAM_OK;
 }
 

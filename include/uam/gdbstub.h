@@ -15,7 +15,8 @@
  * detaches, the guest keeps running to completion; when it kills, serve
  * returns UAM_STOP_REQUEST.
  *
- * A stub serves the harts of one ISA in one byte order, each a thread (id: its index + 1):
+ * A stub serves the harts of one ISA in one byte order, each a thread (id: its index + 1;
+ * named by the hart's name, "info threads" shows it):
  * gdb takes one target description and one register byte order per connection. A machine
  * of harts of several ISAs, or of one ISA in both orders, takes a stub per ISA and order
  * (uam_gdb_create with a hart of each), each opened on
