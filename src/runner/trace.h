@@ -11,6 +11,7 @@
 #include <stdio.h>
 
 #include "uam/chardev.h"
+#include "uam/instrument.h"
 #include "uam/machine.h"
 
 enum {
@@ -87,7 +88,7 @@ typedef struct rtrace {
     uam_cpu_observer  obs;
     rt_space         *spaces;             /* one per space of the machine, in its order */
     unsigned          n_spaces;
-    int               obs_id;             /* the subscriptions rtrace_attach made */
+    int               obs_id;             /* the subscriptions rtrace_place made */
     int               line_obs_id;        /* RT_IRQ: the wires' observer (-1: none) */
     const struct uam_line *wired_in;      /* a hart input a wire is changing (printed by
                                            * the wire's observer, counted by the hart's) */
@@ -107,12 +108,18 @@ typedef struct rtrace {
     size_t            len;
     bool              line_origin_ok;
     uam_origin        line_origin;
+    uam_instrument   *inst;               /* "run-trace" while placed (NULL: not) */
 } rtrace;
 
 /* A --trace token this module owns: its RT_* bit, or 0. */
 unsigned rtrace_flag(const char *tok);
-/* Install the observers the flags ask for. */
-void     rtrace_attach(rtrace *t, uam_machine *m, uam_chardev *console, FILE *out);
+/* Place the trace as the instrument "run-trace" (type "uam-run,trace", observing) on the
+ * whole machine, its observers the ones the flags ask for; with no flags nothing is
+ * placed. Either way t->out is `out` (NULL: stderr) from then on. false: it cannot be placed (logged). Removing it (rtrace_remove, or freeing the
+ * machine) takes the observers off; the summaries stay for rtrace_finish only while it
+ * is placed. */
+bool     rtrace_place(rtrace *t, uam_machine *m, uam_chardev *console, FILE *out);
+void     rtrace_remove(rtrace *t);
 /* The run stopped: a partial console line, the summaries (device registers, system
  * registers, exceptions and interrupt entries, interrupt lines). TODO: a summary of the device polling loops a run waited in, once a trace
  * can detect polling loops of any shape (the removed --trace polls could not). */
@@ -125,7 +132,5 @@ void     rtrace_restart(rtrace *t);
 struct uam_link_port;
 struct uam_link_msg;
 void     rtrace_link(void *ctx, const struct uam_link_port *p, const struct uam_link_msg *m, bool out);
-/* Remove the observers (before the machine goes). */
-void     rtrace_detach(rtrace *t);
 
 #endif /* UAM_RUNNER_TRACE_H */

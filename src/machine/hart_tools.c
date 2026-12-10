@@ -1,6 +1,6 @@
 /*
- * hart_tools.c - The instruments a hart's executor carries: compare logging (uam/cmp.h)
- * and the history (uam/hart.h).
+ * hart_tools.c - The instruments a hart's executor carries: compare logging (uam/cmp.h),
+ * the history and the executor traces (uam/hart.h).
  *
  * Each is placed on one hart or on every hart of the machine, keeps the range of harts it
  * covers (no hart is placed once it is there, so the range stays the machine's), and
@@ -137,4 +137,75 @@ void uam_history_clear(uam_instrument *i)
     const hart_span *c = (const hart_span *)(const void *)i;
     for (uint32_t k = c->lo; k < c->hi; k++)
         uam_exec_history_clear(uam_machine_exec(i->brick.machine, k));
+}
+
+/* ---- executor traces --------------------------------------------------------------- */
+
+static void trace_destroy(uam_brick *b)
+{
+    const hart_span *c = (const hart_span *)(const void *)b;
+    for (uint32_t i = c->lo; i < c->hi; i++) {
+        uam_exec *x = uam_machine_exec(b->machine, i);
+        x->trace = 0;
+        x->trace_lo = x->trace_hi = x->trace_after = 0;
+    }
+}
+
+static const uam_instrument_ops trace_ops = {
+    .brick = { .kind = UAM_KIND_INSTRUMENT, .type = "trace", .destroy = trace_destroy },
+};
+
+static const hart_span *trace_of(const uam_instrument *i)
+{
+    return i && i->brick.type == &trace_ops.brick ? (const hart_span *)(const void *)i : NULL;
+}
+
+uam_instrument *uam_trace_create(uam_machine *m, const char *name, uam_brick *target,
+                                 unsigned flags)
+{
+    uint32_t lo, hi;
+    if (!span_of(m, "trace", name, target, &lo, &hi))
+        return NULL;
+    /* One trace per hart: a second would change what the first prints. */
+    for (unsigned k = 0; k < uam_machine_ninstruments(m); k++) {
+        const hart_span *o = trace_of(uam_machine_instrument_at(m, k));
+        if (o && o->lo < hi && lo < o->hi) {
+            const uint32_t i = lo > o->lo ? lo : o->lo;
+            uam_log(UAM_LOG_ERROR, "trace", "%s: hart %s is traced already (\"%s\")",
+                    name ? name : "trace",
+                    uam_brick_name(uam_hart_brick(uam_machine_hart(m, i))), o->base.brick.name);
+            return NULL;
+        }
+    }
+    hart_span *c = uam_instrument_new(m, name, sizeof(*c), &trace_ops, target);
+    if (!c)
+        return NULL;
+    c->lo = lo;
+    c->hi = hi;
+    uam_trace_set_flags(&c->base, flags);
+    return &c->base;
+}
+
+void uam_trace_set_flags(uam_instrument *i, unsigned flags)
+{
+    const hart_span *c = trace_of(i);
+    for (uint32_t k = c ? c->lo : 0; c && k < c->hi; k++)
+        uam_machine_exec(i->brick.machine, k)->trace = flags;
+}
+
+unsigned uam_trace_flags(const uam_instrument *i)
+{
+    const hart_span *c = trace_of(i);
+    return c && c->lo < c->hi ? uam_machine_exec(i->brick.machine, c->lo)->trace : 0;
+}
+
+void uam_trace_set_range(uam_instrument *i, uint64_t lo, uint64_t hi, uint64_t after)
+{
+    const hart_span *c = trace_of(i);
+    for (uint32_t k = c ? c->lo : 0; c && k < c->hi; k++) {
+        uam_exec *x = uam_machine_exec(i->brick.machine, k);
+        x->trace_lo = lo;
+        x->trace_hi = hi;
+        x->trace_after = after;
+    }
 }

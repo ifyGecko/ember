@@ -401,6 +401,35 @@ static void test_frames(void)
     }
 }
 
+/* An executor trace on the MIPS hart alone. */
+static void test_trace(void)
+{
+    for (int sealed = 0; sealed < 2; sealed++) {
+        uam_machine *m = two_isas(sealed);
+        uam_hart *h0 = uam_machine_hart(m, 0), *h1 = uam_machine_hart(m, 1);
+        uam_instrument *one = uam_trace_create(m, "trace1", uam_hart_brick(h1), UAM_TRACE_EXC);
+        CHECK(one && !uam_instrument_altering(one) && uam_hart_trace(h1) == UAM_TRACE_EXC
+              && !uam_hart_trace(h0) && uam_trace_flags(one) == UAM_TRACE_EXC
+              && !strcmp(uam_brick_type_name(&one->brick), "trace"),
+              "sealed %d: a trace on the MIPS hart alone", sealed);
+        uam_trace_set_flags(one, UAM_TRACE_EXC | UAM_TRACE_BLOCKS);
+        uam_trace_set_range(one, 0x80000000u, 0x80001000u, 5);
+        CHECK(uam_hart_trace(h1) == (UAM_TRACE_EXC | UAM_TRACE_BLOCKS) && !uam_hart_trace(h0),
+              "sealed %d: its flags changed, on hart1 alone", sealed);
+        log_capture();
+        uam_instrument *all = uam_trace_create(m, "trace-all", NULL, UAM_TRACE_EXC);
+        const char *line = log_release();
+        CHECK(!all && strstr(line, "hart1 is traced already") && !uam_hart_trace(h0),
+              "sealed %d: a second one over hart1 refused (%s)", sealed, line);
+        uam_instrument_remove(one);
+        CHECK(!uam_hart_trace(h1), "sealed %d: removed, off", sealed);
+        all = uam_trace_create(m, "trace-all", NULL, UAM_TRACE_IR);
+        CHECK(all && uam_hart_trace(h0) == UAM_TRACE_IR && uam_hart_trace(h1) == UAM_TRACE_IR,
+              "sealed %d: on every hart", sealed);
+        uam_world_free(uam_machine_world(m));
+    }
+}
+
 /* A register of a hart, by its debugger name. */
 static uint64_t hreg(uam_cpu *c, const char *name)
 {
@@ -458,6 +487,7 @@ int main(void)
     test_history();
     test_frames();
     test_rules();
+    test_trace();
     printf("%d checks, %d failed\n", n_checks, n_failed);
     return n_failed != 0;
 }

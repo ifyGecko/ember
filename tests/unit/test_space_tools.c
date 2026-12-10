@@ -341,10 +341,14 @@ static void test_trace(void)
     static rtrace rt;
     memset(&rt, 0, sizeof(rt));
     rt.flags = RT_MMIO | RT_MMIO_SUM;
-    rtrace_attach(&rt, t.m, NULL, out);
+    CHECK(rtrace_place(&rt, t.m, NULL, out) && rt.inst
+          && uam_machine_find_instrument(t.m, "run-trace") == rt.inst
+          && !uam_instrument_target(rt.inst) && !uam_instrument_altering(rt.inst),
+          "the runner's trace, an observing instrument on the machine");
     uam_machine_run(t.m, 2000);
     rtrace_finish(&rt);
-    rtrace_detach(&rt);
+    rtrace_remove(&rt);
+    CHECK(!rt.inst && !uam_machine_ninstruments(t.m), "removed");
     fflush(out);
     rewind(out);
     char line[512];

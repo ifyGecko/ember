@@ -405,7 +405,7 @@ void rtrace_link(void *ctx, const uam_link_port *p, const uam_link_msg *m, bool 
 
 /* ---- life cycle ---------------------------------------------------------------- */
 
-void rtrace_attach(rtrace *t, uam_machine *m, uam_chardev *console, FILE *out)
+static void rtrace_attach(rtrace *t, uam_machine *m, uam_chardev *console, FILE *out)
 {
     t->m = m;
     t->out = out ? out : stderr;
@@ -606,7 +606,7 @@ void rtrace_restart(rtrace *t)
     t->exc_dropped = 0;
 }
 
-void rtrace_detach(rtrace *t)
+static void rtrace_detach(rtrace *t)
 {
     if (!t->m)
         return;
@@ -627,4 +627,41 @@ void rtrace_detach(rtrace *t)
     if ((t->flags & RT_CONSOLE) && t->console)
         uam_chardev_remove_tap(t->console, t->console_tap);
     t->m = NULL;
+}
+
+/* ---- the instrument ------------------------------------------------------------ */
+
+typedef struct rt_inst {
+    uam_instrument base;
+    rtrace        *t;
+} rt_inst;
+
+static void rt_destroy(uam_brick *b)
+{
+    rt_inst *ri = (rt_inst *)(void *)b;
+    rtrace_detach(ri->t);
+    ri->t->inst = NULL;
+}
+
+static const uam_instrument_ops rt_ops = {
+    .brick = { .kind = UAM_KIND_INSTRUMENT, .type = "uam-run,trace", .destroy = rt_destroy },
+};
+
+bool rtrace_place(rtrace *t, uam_machine *m, uam_chardev *console, FILE *out)
+{
+    t->out = out ? out : stderr;   /* where the runner's other trace lines go as well */
+    if (!t->flags)
+        return true;
+    rt_inst *ri = uam_instrument_new(m, "run-trace", sizeof(*ri), &rt_ops, NULL);
+    if (!ri)
+        return false;
+    ri->t = t;
+    t->inst = &ri->base;
+    rtrace_attach(t, m, console, out);
+    return true;
+}
+
+void rtrace_remove(rtrace *t)
+{
+    uam_instrument_remove(t->inst);
 }

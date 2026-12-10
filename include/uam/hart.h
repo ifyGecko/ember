@@ -114,7 +114,7 @@ typedef uam_hook_action (*uam_irq_hook_fn)(void *ctx, uam_cpu *cpu, const uam_in
 /* ---- traces, statistics, history ---------------------------------------------------- */
 
 enum uam_trace_flag {
-    UAM_TRACE_BLOCKS = 1u << 0,  /* each executed block's pc (uam_hart_set_trace_range) */
+    UAM_TRACE_BLOCKS = 1u << 0,  /* each executed block's pc (uam_trace_set_range) */
     UAM_TRACE_IR     = 1u << 1,  /* IR of each translated block */
     UAM_TRACE_EXC    = 1u << 2,  /* exceptions, interrupts and resets */
     /* 1u << 3: was UAM_TRACE_POLL. TODO: a trace that detects device polling loops of
@@ -275,13 +275,21 @@ void           uam_hart_set_max_block(uam_hart *h, uint32_t n);
  * the hart runs (only pcs in [lo, hi), hi = 0: all, and only once its icount reaches
  * `after`), the IR of each block it translates, its exceptions, interrupts and resets.
  * Flags that change what is translated (BLOCKS, IR) apply to blocks translated from then
- * on. The trace output is also where the hart's other diagnostics go.
+ * on (uam_hart_flush for the rest). A trace is the instrument `name` (instrument.h, type
+ * "trace", observing) on a hart, or on every hart for NULL; one per hart (a second is
+ * refused naming the hart), and uam_instrument_remove turns its harts' traces off.
+ * uam_hart_trace reads a hart's flags (0: none). The trace output is the hart's own,
+ * where its other diagnostics go as well.
  */
-void           uam_hart_set_trace(uam_hart *h, unsigned flags);
+uam_instrument *uam_trace_create(uam_machine *m, const char *name, uam_brick *target,
+                                 unsigned flags);
+void           uam_trace_set_flags(uam_instrument *trace, unsigned flags);
+unsigned       uam_trace_flags(const uam_instrument *trace);
+void           uam_trace_set_range(uam_instrument *trace, uint64_t lo, uint64_t hi,
+                                   uint64_t after);
 unsigned       uam_hart_trace(const uam_hart *h);
 void           uam_hart_set_trace_out(uam_hart *h, FILE *out);
 FILE          *uam_hart_trace_out(const uam_hart *h);
-void           uam_hart_set_trace_range(uam_hart *h, uint64_t lo, uint64_t hi, uint64_t after);
 /* The hart's own statistics (uam_machine_get_stats: every hart's, added up). */
 void           uam_hart_get_stats(const uam_hart *h, uam_exec_stats *out);
 /* Copy up to max history entries, oldest first, into out; returns how many. Print them:

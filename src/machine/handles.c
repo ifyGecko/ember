@@ -225,7 +225,6 @@ bool uam_hart_set_jit(uam_hart *h, bool on)                 { return uam_exec_se
 void uam_hart_set_chain(uam_hart *h, bool on)               { h->exec->chain = on; }
 void uam_hart_set_optimize(uam_hart *h, bool on)            { h->exec->optimize = on; }
 void uam_hart_set_verify(uam_hart *h, bool on)              { h->exec->verify = on; }
-void uam_hart_set_trace(uam_hart *h, unsigned flags)        { h->exec->trace = flags; }
 unsigned uam_hart_trace(const uam_hart *h)                  { return h->exec->trace; }
 void uam_hart_set_trace_out(uam_hart *h, FILE *out)         { h->exec->trace_out = out; }
 FILE *uam_hart_trace_out(const uam_hart *h)                 { return h->exec->trace_out; }
@@ -234,13 +233,6 @@ void uam_hart_set_max_block(uam_hart *h, uint32_t n)
 {
     if (n)
         h->exec->max_block_insns = n;
-}
-
-void uam_hart_set_trace_range(uam_hart *h, uint64_t lo, uint64_t hi, uint64_t after)
-{
-    h->exec->trace_lo = lo;
-    h->exec->trace_hi = hi;
-    h->exec->trace_after = after;
 }
 
 void uam_hart_get_stats(const uam_hart *h, uam_exec_stats *out) { *out = h->exec->stats; }

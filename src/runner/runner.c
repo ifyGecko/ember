@@ -1211,6 +1211,7 @@ typedef struct mon_run {
     uam_instrument *rules;  /* --on: their log follows the trace output */
     FILE        *own_fp;    /* "trace file": opened here, closed at the end */
     unsigned     n_mmio;    /* "mmio-rule" rules placed */
+    uint64_t     trace_lo, trace_hi, trace_after;   /* the executor trace's range */
 } mon_run;
 
 static const struct { const char *name; unsigned exec, rt; } trace_names[] = {
@@ -1221,18 +1222,33 @@ static const struct { const char *name; unsigned exec, rt; } trace_names[] = {
     { "dma", 0, RT_DMA }, { "link", 0, RT_LINK },
 };
 
-static void mon_trace_apply(mon_run *r, unsigned exec_t, unsigned rt_t)
+/* The traces placed again: the runner's ("run-trace") and the executors' ("trace", on
+ * every hart), each only with flags. */
+static bool mon_trace_apply(mon_run *r, unsigned exec_t, unsigned rt_t)
 {
-    rtrace_detach(r->rt);
+    rtrace_remove(r->rt);
     r->rt->flags = rt_t;
-    rtrace_attach(r->rt, r->m, r->console, uam_hart_trace_out(uam_machine_default_hart(r->m)));
-    for (unsigned i = 0; i < uam_machine_ncpus(r->m); i++) {
-        uam_hart *h = uam_machine_hart(r->m, i);
-        const bool retranslate = (exec_t ^ uam_hart_trace(h)) & (UAM_TRACE_BLOCKS | UAM_TRACE_IR);
-        uam_hart_set_trace(h, exec_t);
-        if (retranslate)   /* blocks are chained, and ir printed, as they are translated */
-            uam_hart_flush(h);
+    bool ok = rtrace_place(r->rt, r->m, r->console,
+                           uam_hart_trace_out(uam_machine_default_hart(r->m)));
+    bool retranslate = false;
+    for (unsigned i = 0; i < uam_machine_ncpus(r->m); i++)
+        retranslate |= (exec_t ^ uam_hart_trace(uam_machine_hart(r->m, i)))
+                       & (UAM_TRACE_BLOCKS | UAM_TRACE_IR);
+    uam_instrument *et = uam_machine_find_instrument_type(r->m, "trace");
+    if (et && exec_t) {
+        uam_trace_set_flags(et, exec_t);
+    } else if (exec_t) {
+        et = uam_trace_create(r->m, "trace", NULL, exec_t);
+        ok = ok && et;
+        if (et)
+            uam_trace_set_range(et, r->trace_lo, r->trace_hi, r->trace_after);
+    } else {
+        uam_instrument_remove(et);
     }
+    for (unsigned i = 0; retranslate && i < uam_machine_ncpus(r->m); i++)
+        uam_hart_flush(uam_machine_hart(r->m, i));   /* blocks are chained, and ir printed,
+                                                      * as they are translated */
+    return ok;
 }
 
 static void mon_cmd_trace(uam_monitor_call *c, void *ctx)
@@ -1266,7 +1282,10 @@ static void mon_cmd_trace(uam_monitor_call *c, void *ctx)
             uam_monitor_fail(c, "trace: blocks and ir change how code is translated: stop first");
             return;
         }
-        mon_trace_apply(r, nt, nrt);
+        if (!mon_trace_apply(r, nt, nrt)) {
+            uam_monitor_fail(c, "trace: cannot place it (logged)");
+            return;
+        }
         cur_t = nt;
         cur_rt = nrt;
     } else if (sub && !strcmp(sub, "file") && uam_monitor_argc(c) == 3) {
@@ -2390,8 +2409,6 @@ static int run_main(int argc, char **argv, const ext_set *es)
         uam_world_free(w);
         goto out_host;
     }
-    for (unsigned i = 0; i < uam_machine_ncpus(m); i++)
-        uam_hart_set_trace(uam_machine_hart(m, i), trace);
     /* --trace-after compares with the absolute instruction count, which a snapshot
      * restores; +N is relative to where this run starts. */
     uint64_t start_icount = uam_hart_icount(uam_machine_default_hart(m));
@@ -2401,10 +2418,16 @@ static int run_main(int argc, char **argv, const ext_set *es)
         fprintf(stderr, "uam-run: --trace-after %llu is before the snapshot (icount %llu): tracing "
                 "starts at once; --trace-after +N counts from the snapshot\n",
                 (unsigned long long)trace_after, (unsigned long long)start_icount);
-    for (unsigned i = 0; i < uam_machine_ncpus(m); i++)
-        uam_hart_set_trace_range(uam_machine_hart(m, i), trace_lo, trace_hi, trace_after);
+    uam_instrument *exec_trace = trace ? uam_trace_create(m, "trace", NULL, trace) : NULL;
+    if (exec_trace)
+        uam_trace_set_range(exec_trace, trace_lo, trace_hi, trace_after);
     rt.after = (trace_after || trace_after_rel) ? trace_after : 0;
-    rtrace_attach(&rt, m, console, uam_hart_trace_out(uam_machine_default_hart(m)));
+    if ((trace && !exec_trace)
+        || !rtrace_place(&rt, m, console, uam_hart_trace_out(uam_machine_default_hart(m)))) {
+        fprintf(stderr, "uam-run: cannot place the --trace (logged above)\n");
+        uam_world_free(w);
+        goto out_host;
+    }
     if (rt.flags & RT_LINK)
         for (unsigned k = 0; k < n_link_nodes; k++)
             uam_link_node_set_tap(link_nodes[k], rtrace_link, &rt);
@@ -2577,16 +2600,14 @@ static int run_main(int argc, char **argv, const ext_set *es)
                     link_hubs[k]);
             uam_host_destroy(host);
             host = NULL;
-            rtrace_detach(&rt);
-            uam_world_free(w);
+            uam_world_free(w);   /* the trace with it */
             rc = 2;
             goto out_host;
         }
     if (uam_host_attach(host, w) != UAM_OK) {
         uam_host_destroy(host);
         host = NULL;
-        rtrace_detach(&rt);
-        uam_world_free(w);
+        uam_world_free(w);   /* the trace with it */
         rc = 2;
         goto out_host;
     }
@@ -2641,7 +2662,9 @@ static int run_main(int argc, char **argv, const ext_set *es)
             uam_monitor_set_symbolizer(mon, bt_name, &g_bt);   /* "bt" names what --backtrace does */
             if (image)
                 uam_monitor_set_rule_symbols(mon, rule_symbol, (void *)image);
-            mrun = (mon_run){ .m = m, .rt = &rt, .console = console, .rules = rules };
+            mrun = (mon_run){ .m = m, .rt = &rt, .console = console, .rules = rules,
+                              .trace_lo = trace_lo, .trace_hi = trace_hi,
+                              .trace_after = trace_after };
             uam_monitor_add_command(mon, "trace", "[on LIST | off LIST | file PATH|-]",
                                     "the -t traces on or off (LIST as -t takes it), and where "
                                     "they go", 0, mon_cmd_trace, &mrun);
@@ -2896,8 +2919,7 @@ static int run_main(int argc, char **argv, const ext_set *es)
 
     uam_host_destroy(host);  /* detach from the executor before it goes away */
     host = NULL;
-    rtrace_detach(&rt);
-    uam_world_free(w);
+    uam_world_free(w);   /* the traces with it */
 out_host:
     uam_symtab_free(g_bt.tab);
     g_bt = (bt_syms){ 0 };
