@@ -300,10 +300,20 @@ void        uam_machine_set_monitor_offers(uam_machine *m, void *offers, uam_boa
  */
 unsigned    uam_machine_nharts(const uam_machine *m);
 uam_hart   *uam_machine_hart(uam_machine *m, unsigned i);
-/* The hart a tool acts on when it has no way to name one: the first placed (NULL before
- * one is). Its ISA, view and pc stand for the machine where a tool takes one hart's
- * (loading the runner's image, a fuzz input buffer, --dump-mem, the stop line); a tool
- * that can name a hart takes that one instead. */
+/*
+ * The hart a tool means when it names none: the first placed (NULL before one is). Every
+ * tool can name a hart (hart=, uam/name.h); this one stands in only where none is named
+ * and one hart's ISA, view, pc or byte order is wanted. Its callers, each such a place:
+ *   - uam-run: the image's hart (an --image NAME=FILE names the others); the ISA of
+ *     --log-pc register names and of --backtrace's pc mask without hart=; the instruction
+ *     count --trace-after +N counts from; the stop line's pc and the stream --history and
+ *     --backtrace print to at the end; the fuzz target without a --fuzz-begin hart=
+ *     (uam_runner_setup.hart).
+ *   - the fuzz harness: the fuzz target without uam_fuzz_config.hart (uam_fuzz_hart).
+ *   - the monitor: a client's hart until it selects one (hart NAME).
+ *   - rules: the ISA of a rule's register names without hart=.
+ *   - mmio rules and the uninit check: the byte order of a space no hart executes in.
+ */
 uam_hart   *uam_machine_default_hart(uam_machine *m);
 uam_space  *uam_machine_space(uam_machine *m);
 uam_clock  *uam_machine_clock(uam_machine *m);

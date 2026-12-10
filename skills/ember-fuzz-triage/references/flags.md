@@ -261,8 +261,8 @@ reads in order. It does not see instruction fetches, or a device writing memory 
 (`-t dma` shows that).
 
 **Firmware with an MMU.** The address of a `--watch`, a `--guard` and the `write=`/`read=`
-of a rule is virtual, and it is translated **once, as processor 0 maps data when the run
-starts** (in a plain run from a snapshot: at the snapshot). The range is then that
+of a rule is virtual, and it is translated **once, as the first hart of its space maps
+data when the run starts** (processor 0 unless `space=` or a rule's `hart=` names another) (in a plain run from a snapshot: at the snapshot). The range is then that
 physical memory, whoever touches it and through whatever mapping. If the address is not
 mapped yet at that moment, or you mean another address space (a process, a mode with its
 own view), give the physical address with `p:`. gdb's `x` and `--dump-mem` translate when

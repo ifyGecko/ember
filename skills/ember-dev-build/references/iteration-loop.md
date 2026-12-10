@@ -277,7 +277,8 @@ lines: the default is the Microsoft x64 one (UEFI DXE and later), `trace-abi i38
   calls. The address is translated to physical when the watchpoint is set, so set it once
   the guest's mapping of that address is final. Without gdb, `--watch ADDR+LEN` logs every
   access (pc, value) and `--guard ADDR+LEN:w` stops before the first write; both translate
-  ADDR as processor 0 maps it when the run starts (`p:ADDR` for a physical address).
+  ADDR as the first hart of its space maps it when the run starts (processor 0 unless
+  `,space=NAME` names another space; `p:ADDR` for a physical address).
 - Never run `pkill -f <pattern>` in the same shell command that contains the pattern; it kills
   that shell. Use `pkill -x <board>-run` or the PID.
 

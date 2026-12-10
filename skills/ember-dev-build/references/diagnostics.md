@@ -51,7 +51,8 @@ depends on what kind of address X is. All of them name the pc and the icount of 
 What `--watch` and `--guard` cover: data accesses of the processors, on any kind of
 region (RAM, ROM, a ROM device, a device's registers). They do not see instruction
 fetches (use `--log-pc` or `-t blocks`), DMA by a device (`-t dma`), or gdb and
-`--dump-mem` reads. A virtual ADDR is translated once, as processor 0 maps data when the
+`--dump-mem` reads. A virtual ADDR is translated once, as the first hart of its space
+(`,space=NAME`; processor 0 by default) maps data when the
 run starts; give `p:ADDR` for a physical address, and always for one the firmware maps
 later. The watch sits on that bus address: the same memory seen through another window
 (a flash mirror, an alias) is another address and needs its own.

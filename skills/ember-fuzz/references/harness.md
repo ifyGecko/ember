@@ -294,7 +294,8 @@ every class above exists; what the policy leaves out goes to the firmware's hand
   with TValid - `uam_x86_preset_amd_smm` where the security processor sets them - or the
   board's SMRAM windows). Where the board decodes SMRAM through the SMM view, a `--guard`
   or `--dump-mem` inside SMRAM needs `p:0x400000000000+ADDR` (`UAM_X86_SMM_VIEW` + ADDR),
-  since an unprefixed address is translated as processor 0 maps data when the run starts,
+  since an unprefixed address is translated as the first hart of its space (`space=NAME`)
+  maps data when the run starts,
   outside SMM. A `mem:` route takes no `p:`: its plain address is translated as the hart
   stores at the begin pc, so a begin pc inside SMM reaches SMRAM by itself.
 - **A processor shutdown is a `hang`, not a crash**: a triple fault, a machine check with
@@ -355,7 +356,8 @@ Guards are ember's, not the harness's (`uam/guard.h`): they work in any run, fuz
 The range is `[ADDR-BEFORE, ADDR+AFTER)` around the anchor ADDR: `0x1000+16` is the 16 bytes
 from 0x1000, `0x1000-16` the 16 in front of it, `0x1000-16+16` both, a bare `0x1000` one
 byte. Numbers are C literals; BEFORE and AFTER take a K/M suffix. ADDR is virtual,
-translated as processor 0 maps it when the run starts (after `--load-snapshot`), a page at a
+translated as the first hart of its space (`,space=NAME`; processor 0 by default) maps it
+when the run starts (after `--load-snapshot`), a page at a
 time; `p:` makes it physical. The translation is a data access's, so on the 8-bit AVR and
 PIC ADDR is the data address and ember adds the 0x800000 base ("Per ISA"). Any
 data access that overlaps the range hits it, in the directions given (default `rw`). The
