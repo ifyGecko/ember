@@ -5,7 +5,7 @@
 #   --break        hart=hart1 stops at the MIPS main, on hart1; hart=hart0 never does;
 #                  main/hart1 (the machine's name) is the same hart
 #   --log-pc       registers of the hart= hart's ISA (r29 on the MIPS, a0 on the RV32);
-#                  one of the other ISA is refused, listing the hart's
+#                  one of the other ISA is refused, listing the hart's; a symbol for the pc
 #   --snapshot-at  saved at the hart's arrival
 #   --history      the hart named alone keeps one
 #   --backtrace    the hart named alone; --guard-returns must name the same hart
@@ -41,6 +41,9 @@ grep -q "^uam-run: pc $MAIN reached (hit 1, icount [0-9]*, hart1) r29=0x8002f000
     fail "--log-pc r29 on hart1"
 grep -q "^uam-run: pc 0x1006c reached (hit 1, icount [0-9]*) a0=0x" "$T/err" ||
     fail "--log-pc a0 on hart0"
+run --log-pc main+0,a0,hart=hart0 -n 20000 >/dev/null 2>"$T/err" || true
+grep -q "^uam-run: pc 0x1006c reached (hit 1, icount [0-9]*) a0=0x" "$T/err" ||
+    fail "--log-pc main (a symbol of the image), as --break takes it"
 rc=0; run --log-pc $MAIN,a0,hart=hart1 >/dev/null 2>"$T/err" || rc=$?
 [ "$rc" -eq 2 ] && grep -q "no register 'a0' (registers: r0 r1" "$T/err" ||
     fail "--log-pc a0 on the MIPS hart not refused (exit $rc)"

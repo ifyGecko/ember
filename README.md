@@ -438,7 +438,8 @@ Three more probes for "how did it get here" and "what does it want":
   run stops at its instruction (exit 131) with a line naming the access, so `-d`,
   `--dump-mem` and `--save-snapshot` capture the machine right there. It is for bring-up runs,
   not fuzzing.
-- `--log-pc ADDR,REG,...` adds register values (as the ISA's gdb description names them:
+- `--log-pc ADDR,REG,...` (ADDR, as for `--break`, may be an ELF symbol, `SYMBOL[+OFFSET]`)
+  adds register values (as the ISA's gdb description names them:
   `a0`, `r3`, `eax`, ...; an unknown name lists them) to each arrival: a function's
   arguments, a return address.
 To see what a stalled run waits on, `--trace mmio` on the register it reads over and over

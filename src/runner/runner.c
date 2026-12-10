@@ -533,9 +533,10 @@ static void usage(FILE *out)
         "                          N instructions after the run starts\n"
         "      --log-stamp         start each log line made while the guest runs with\n"
         "                          @ICOUNT (@ICOUNT:HART, the hart's name, on other harts)\n"
-        "      --log-pc ADDR[,REG...][,hart=NAME]  log each arrival at ADDR (repeatable), with\n"
-        "                          the values of the registers named (as gdb names them: a0,\n"
-        "                          r3, eax, ...; with hart=, that hart's ISA's)\n"
+        "      --log-pc PC[,REG...][,hart=NAME]  log each arrival at PC (ADDR or\n"
+        "                          SYMBOL[+OFFSET]; repeatable), with the values of the\n"
+        "                          registers named (as gdb names them: a0, r3, eax, ...; with\n"
+        "                          hart=, that hart's ISA's)\n"
         "      --history N[,hart=NAME]  keep each processor's last N events (blocks entered,\n"
         "                          exceptions, interrupt entries) and print them at the stop\n"
         "                          (fuzzing: for each input that is not ok); --jit does not\n"
@@ -1875,15 +1876,14 @@ static int run_main(int argc, char **argv, const ext_set *es)
             char *a = take_sel("log-pc", optarg, UAM_SEL_HART, &sel);
             if (!a)
                 return 2;
-            char *end;
-            uint64_t pc = strtoull(a, &end, 0);
-            if (end == a || (*end && !(*end == ',' && end[1]))) {
-                fprintf(stderr, "uam-run: bad --log-pc '%s' (ADDR[,REG...][,hart=NAME])\n",
-                        optarg);
-                return 2;
-            }
-            if (!pc_list_add(&log_pcs, pc, sel.hart)) {
-                fprintf(stderr, "uam-run: out of memory\n");
+            char *regs = strchr(a, ',');   /* a (take_sel's copy) lives to the end */
+            if (regs)
+                *regs++ = '\0';
+            if ((regs && !*regs) || !pc_list_add(&log_pcs, 0, sel.hart)
+                || !pc_arg(&syms, "log-pc", a, &log_pcs.pc[log_pcs.n - 1], &log_pcs,
+                           log_pcs.n - 1)) {
+                fprintf(stderr, "uam-run: bad --log-pc '%s' (ADDR or SYMBOL[+OFFSET], "
+                        "[,REG...][,hart=NAME])\n", optarg);
                 return 2;
             }
             char **nt = realloc(log_pc_regs_text, sizeof(*nt) * log_pcs.cap);
@@ -1892,7 +1892,7 @@ static int run_main(int argc, char **argv, const ext_set *es)
                 return 2;
             }
             log_pc_regs_text = nt;
-            log_pc_regs_text[log_pcs.n - 1] = *end ? end + 1 : NULL;
+            log_pc_regs_text[log_pcs.n - 1] = regs;
             break;
         }
         case OPT_ON:
