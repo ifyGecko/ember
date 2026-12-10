@@ -10,6 +10,7 @@
 
 #include "uam/backend.h"
 #include "uam/machine_core.h"
+#include "uam/name.h"
 
 struct uam_fit {
     uam_world   *w;
@@ -546,12 +547,14 @@ static uam_brick *end_brick(uam_machine *m, const char *path, const char *what, 
     }
     memcpy(brick, path, (size_t)(colon - path));
     brick[colon - path] = 0;
-    uam_brick *b = strchr(brick, '/') ? uam_world_find(m->world, brick) : uam_machine_find(m, brick);
-    if (!b)
-        uam_log(UAM_LOG_ERROR, "machine", "%s: no brick \"%s\" (%s %s)", uam_machine_name(m),
-                brick, what, path);
+    uam_name_ref ref;
+    char err[400];
+    if (uam_name_resolve(m->world, m, brick, UAM_NAME_BRICK, &ref, err, sizeof(err)) != UAM_OK) {
+        uam_log(UAM_LOG_ERROR, "machine", "%s: %s %s: %s", uam_machine_name(m), what, path, err);
+        return NULL;
+    }
     *end = colon + 1;
-    return b;
+    return ref.brick;
 }
 
 static uam_line *line_at(uam_machine *m, const char *path)
