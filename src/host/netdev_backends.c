@@ -97,7 +97,7 @@ static void host_input(uam_netdev *nd, uint8_t *frame, size_t len)
         memset(frame + len, 0, UAM_NETDEV_MIN_FRAME - len);
         len = UAM_NETDEV_MIN_FRAME;
     }
-    uam_netdev_input(nd, frame, len);
+    uam_stream_input(&nd->backend, uam_backend_now(&nd->backend), frame, len);
 }
 
 /* An answer from the tun adapter's host station to the guest. */
@@ -677,7 +677,7 @@ static bool pair_send(uam_netdev *nd, const void *frame, size_t len)
     pair_nd *p = UAM_CONTAINER_OF(nd, pair_nd, nd);
     if (!p->peer)
         return false;
-    uam_netdev_input(&p->peer->nd, frame, len);
+    uam_stream_input(&p->peer->nd.backend, uam_backend_now(&p->peer->nd.backend), frame, len);
     return true;
 }
 

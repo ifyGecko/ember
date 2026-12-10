@@ -50,7 +50,8 @@ static bool port_live(const uam_link_port *p)
 static bool cd_flush(link_cd *l)
 {
     if (l->rest_off < l->rest_len)
-        l->rest_off += uam_chardev_input(&l->cd, l->rest + l->rest_off, l->rest_len - l->rest_off);
+        l->rest_off += uam_stream_input(&l->cd.backend, uam_backend_now(&l->cd.backend),
+                                        l->rest + l->rest_off, l->rest_len - l->rest_off);
     if (l->rest_off < l->rest_len)
         return false;
     l->rest_len = l->rest_off = 0;
@@ -72,7 +73,8 @@ static void cd_receive(void *ctx, const uam_link_msg *m)
     link_cd *l = ctx;
     if (m->kind != UAM_LINK_DATA || !m->len)
         return;
-    size_t took = uam_chardev_input(&l->cd, m->data, m->len);
+    size_t took = uam_stream_input(&l->cd.backend, uam_backend_now(&l->cd.backend), m->data,
+                                   m->len);
     if (took == m->len)
         return;
     uint8_t *r = realloc(l->rest, m->len - took);
@@ -187,7 +189,8 @@ static void nd_receive(void *ctx, const uam_link_msg *m)
 {
     link_nd *l = ctx;
     if (m->kind == UAM_LINK_DATA && !(m->flags & UAM_LINK_F_LOST))
-        uam_netdev_input(&l->nd, m->data, m->len);   /* counts what is too long as dropped */
+        uam_stream_input(&l->nd.backend, uam_backend_now(&l->nd.backend), m->data,
+                         m->len);   /* counts what is too long as dropped */
 }
 
 static void nd_event(void *ctx, uam_link_event ev)

@@ -373,6 +373,12 @@ void       uam_world_own_remove(uam_world *w, uam_brick *b);
 /* The world's backends (backend.c), closed the last opened first: freeing the world does it
  * after its machines. */
 void       uam_world_backends_free(uam_world *w);
+/* Stream input (uam_stream_input, backend.c): a chardev's ring (chardev.c) and a netdev's
+ * queue (netdev.c) take it and tell the stream's observers (uam_stream_observe_), then
+ * deliver; each returns what uam_stream_input does. */
+size_t     uam_chardev_enter_(uam_chardev *cd, uint64_t time, const void *buf, size_t len);
+size_t     uam_netdev_enter_(uam_netdev *nd, uint64_t time, const void *frame, size_t len);
+void       uam_stream_observe_(uam_backend *b, uint64_t time, const void *data, size_t len);
 /* The turns start afresh (uam_world_relink). */
 void       uam_world_turns_reset(uam_world *w);
 /* The host loop attached to the world (hostloop.c): the runner holds it. UAM_ERR_INVALID:

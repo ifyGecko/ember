@@ -6,6 +6,7 @@
 #include <stdlib.h>
 #include <string.h>
 
+#include "uam/machine_core.h"
 #include "uam/netdev.h"
 
 static void deliver(uam_netdev *nd)
@@ -68,29 +69,32 @@ void uam_netdev_accept_input(uam_netdev *nd)
         deliver(nd);
 }
 
-void uam_netdev_input(uam_netdev *nd, const void *frame, size_t len)
+size_t uam_netdev_enter_(uam_netdev *nd, uint64_t time, const void *frame, size_t len)
 {
     if (len > UAM_NETDEV_MTU || !nd->link_up) {
         nd->rx_dropped++;
-        return;
+        return 0;
     }
+    if (nd->backend.observers.live)
+        uam_stream_observe_(&nd->backend, time, frame, len);
     if (nd->taps.live)
         tell_taps(nd, frame, len, false);
     if (nd->receive && !nd->q_len && !nd->in_send
         && (!nd->can_receive || nd->can_receive(nd->fe_ctx))) {
         nd->receive(nd->fe_ctx, frame, len);
-        return;
+        return len;
     }
     uint8_t *copy = malloc(len ? len : 1);
     if (!copy || nd->q_len == UAM_NETDEV_QUEUE) {
         free(copy);
         nd->rx_dropped++;
-        return;
+        return 0;
     }
     memcpy(copy, frame, len);
     nd->q[(nd->q_head + nd->q_len) % UAM_NETDEV_QUEUE] = (uam_netdev_frame){ (uint16_t)len, copy };
     nd->q_len++;
     deliver(nd);
+    return len;
 }
 
 bool uam_netdev_can_input(const uam_netdev *nd)

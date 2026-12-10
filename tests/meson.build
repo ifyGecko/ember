@@ -127,7 +127,7 @@ core_dep = declare_dependency(include_directories: core_inc, dependencies: uam_d
 foreach n : ['ir', 'core', 'host', 'snapshot', 'jit', 'spin', 'codestore', 'mmio', 'cov', 'fuzz',
              'mutate', 'oracles', 'smp', 'ppc', 'avr', 'pic', 'mcs51', 'm6502', 'z80', 'xtensa',
              'arm', 'riscv', 'x86', 'mips', 'avr32', 'f80', 'rules', 'link', 'xlate', 'bricks',
-             'world', 'seal', 'clock', 'space', 'wire', 'port', 'instrument']
+             'world', 'seal', 'clock', 'space', 'wire', 'port', 'instrument', 'backends']
   test(n, executable('test_' + n, 'unit/test_' + n + '.c', dependencies: core_dep),
     suite: 'unit', kwargs: std)
 endforeach

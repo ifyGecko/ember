@@ -6,6 +6,7 @@
 #include <string.h>
 
 #include "uam/chardev.h"
+#include "uam/machine_core.h"
 
 size_t uam_chardev_write(uam_chardev *cd, const void *buf, size_t len)
 {
@@ -67,7 +68,7 @@ void uam_chardev_accept_input(uam_chardev *cd)
     deliver(cd);
 }
 
-size_t uam_chardev_input(uam_chardev *cd, const void *buf, size_t len)
+size_t uam_chardev_enter_(uam_chardev *cd, uint64_t time, const void *buf, size_t len)
 {
     const uint8_t *p = buf;
     size_t n = 0;
@@ -75,6 +76,8 @@ size_t uam_chardev_input(uam_chardev *cd, const void *buf, size_t len)
         cd->rx[(cd->rx_head + cd->rx_len) % UAM_CHARDEV_RXBUF] = p[n++];
         cd->rx_len++;
     }
+    if (n && cd->backend.observers.live)
+        uam_stream_observe_(&cd->backend, time, p, n);
     deliver(cd);
     return n;
 }

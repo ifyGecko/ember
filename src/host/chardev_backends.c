@@ -79,10 +79,11 @@ typedef struct buf_cd {
     size_t      off;   /* SEND: bytes queued; EXPECT: pattern bytes matched */
 } buf_cd;
 
-/* Queue SEND steps until one waits for ring room or an EXPECT is reached.
- * The step only advances after uam_chardev_input returns, so a frontend that
- * writes output from its receive handler finds the current step a SEND and
- * matches nothing. */
+/* Queue SEND steps until one waits for ring room or an EXPECT is reached,
+ * stamped now: when the frontend takes from the buffer, or inside the guest
+ * write that matched an EXPECT. The step only advances after uam_stream_input
+ * returns, so a frontend that writes output from its receive handler finds the
+ * current step a SEND and matches nothing. */
 static void buf_run(buf_cd *b)
 {
     while (b->cur < b->n_steps) {
@@ -92,7 +93,8 @@ static void buf_run(buf_cd *b)
                 return;
         } else {
             if (b->off < st->len)
-                b->off += uam_chardev_input(&b->cd, st->data + b->off, st->len - b->off);
+                b->off += uam_stream_input(&b->cd.backend, uam_backend_now(&b->cd.backend),
+                                           st->data + b->off, st->len - b->off);
             if (b->off < st->len)
                 return;   /* the ring is full: go on when the frontend takes some */
         }
@@ -308,7 +310,7 @@ static void stdio_filter(fd_cd *f, const uint8_t *p, size_t n)
             if (f->esc.input)
                 f->esc.input(f->esc.ctx, &c, 1);
         } else {
-            uam_chardev_input(&f->cd, &c, 1);
+            uam_stream_input(&f->cd.backend, uam_backend_now(&f->cd.backend), &c, 1);
         }
     }
 }
@@ -374,7 +376,7 @@ static void fd_poll(uam_chardev *cd)
             if (f->kind == FD_STDIO && f->raw)
                 stdio_filter(f, buf, (size_t)n);
             else
-                uam_chardev_input(cd, buf, (size_t)n);
+                uam_stream_input(&cd->backend, uam_backend_now(&cd->backend), buf, (size_t)n);
             room = UAM_CHARDEV_RXBUF - cd->rx_len;
             continue;
         }

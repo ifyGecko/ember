@@ -1,6 +1,7 @@
 /*
  * backend.c - Backends as bricks of the world (uam/backend.h): opening one under a name,
- * the world's list of them, taking, liveness, stores, closing.
+ * the world's list of them, taking, liveness, stores, closing; stream input and its
+ * observers.
  *
  * A backend is one allocation: the instance its implementation asked for, then its name.
  * The world links it into its own bricks (after its runner, if placed before) and closes
@@ -131,6 +132,7 @@ void uam_backend_close(uam_backend *b)
     if (!b)
         return;
     uam_world_own_remove(b->world, &b->brick);
+    uam_subs_free(&b->observers);
     switch (b->cls) {
     case UAM_BACKEND_CHARDEV:  uam_subs_free(&((uam_chardev *)(void *)b)->taps); break;
     case UAM_BACKEND_NETDEV:   netdev_fini((uam_netdev *)(void *)b); break;
@@ -204,4 +206,44 @@ const char *uam_store_mode_name(uam_store_mode mode)
 uam_brick *uam_backend_sealing(const uam_backend *b)
 {
     return b && b->world ? b->world->sealing : NULL;
+}
+
+/* ---- stream input ------------------------------------------------------------------------ */
+
+size_t uam_stream_input(uam_backend *b, uint64_t time, const void *data, size_t len)
+{
+    switch (b->cls) {
+    case UAM_BACKEND_CHARDEV:  return uam_chardev_enter_((uam_chardev *)(void *)b, time, data, len);
+    case UAM_BACKEND_NETDEV:   return uam_netdev_enter_((uam_netdev *)(void *)b, time, data, len);
+    case UAM_BACKEND_BLOCKDEV: break;
+    }
+    return 0;
+}
+
+uint64_t uam_backend_now(const uam_backend *b)
+{
+    const uam_brick *by = b->taker;
+    return by && by->machine ? uam_clock_now(uam_machine_clock(by->machine)) : 0;
+}
+
+void uam_stream_observe_(uam_backend *b, uint64_t time, const void *data, size_t len)
+{
+    for (uint32_t i = 0, n = uam_subs_begin(&b->observers); i < n; i++) {
+        uam_sub e;
+        if (uam_subs_at(&b->observers, i, &e))
+            ((uam_stream_observer_fn)e.fn)(e.ctx, b, time, data, len);
+    }
+    uam_subs_end(&b->observers);
+}
+
+int uam_stream_add_observer(uam_backend *b, uam_stream_observer_fn fn, void *ctx)
+{
+    return b && fn && b->cls != UAM_BACKEND_BLOCKDEV
+           ? uam_subs_add(&b->observers, (uam_sub_fn)fn, NULL, ctx) : -1;
+}
+
+void uam_stream_remove_observer(uam_backend *b, int id)
+{
+    if (b)
+        uam_subs_remove(&b->observers, id);
 }

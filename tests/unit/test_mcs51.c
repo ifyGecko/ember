@@ -482,7 +482,7 @@ static void test_serial(void)
     EQ64(lv[4], 1, "TI raises the line");
     wr(s, 0, 0x00);
     EQ64(lv[4], 0, "clearing TI lowers it");
-    uam_chardev_input(&sc->cd, "ab", 2);
+    uam_stream_input(&sc->cd.backend, 0, "ab", 2);
     EQ64(rd(s, 0) & 0x01, 0, "nothing received with REN clear");
     wr(s, 0, 0x50);                                      /* mode 1, REN */
     EQ64(rd(s, 0) & 0x05, 0x05, "RI and RB8");

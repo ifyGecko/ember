@@ -24,7 +24,8 @@
  * as a real link would.
  *
  * A netdev is a backend (backend.h): a brick of the world, opened under a name
- * and freed by the world after its machines. A device sets its frontend in its
+ * and freed by the world after its machines. Frames enter only through
+ * uam_stream_input (backend.h), stamped with their virtual time. A device sets its frontend in its
  * seal op: the netdev records the device as the one that took it.
  *
  * Dependencies: common.h, backend.h.
@@ -46,7 +47,7 @@ typedef struct uam_netdev_ops {
     /* Guest -> host. Returns false if the frame was dropped. */
     bool (*send)(uam_netdev *nd, const void *frame, size_t len);
     int  (*fd)(uam_netdev *nd);            /* -1 if none */
-    void (*poll)(uam_netdev *nd);          /* read frames, pass to uam_netdev_input() */
+    void (*poll)(uam_netdev *nd);          /* read frames, pass to uam_stream_input() */
 } uam_netdev_ops;
 
 typedef struct uam_netdev_frame {
@@ -102,7 +103,7 @@ void uam_netdev_set_frontend(uam_netdev *nd, bool (*can_receive)(void *ctx),
 void uam_netdev_accept_input(uam_netdev *nd);
 
 /* ---- backend side ---- */
-void uam_netdev_input(uam_netdev *nd, const void *frame, size_t len);
+/* A frame enters with uam_stream_input(&nd->backend, time, frame, len) (backend.h). */
 /* Room in the host -> guest queue: a backend should read more host frames. */
 bool uam_netdev_can_input(const uam_netdev *nd);
 void uam_netdev_set_link(uam_netdev *nd, bool up);

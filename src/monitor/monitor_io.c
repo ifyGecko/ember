@@ -342,7 +342,8 @@ static void cmd_send(uam_monitor_call *c, void *ctx)
         return;
     }
     cursor(io, mon_call_serial(c), (unsigned)k);   /* an expect after this sees the answer */
-    size_t queued = uam_chardev_input(io->cd[k].cd, buf, n);
+    uam_backend *b = &io->cd[k].cd->backend;
+    size_t queued = uam_stream_input(b, uam_backend_now(b), buf, n);
     if (queued < n)
         uam_monitor_fail(c, "send: the input buffer took %zu of %zu bytes", queued, n);
     else

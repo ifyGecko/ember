@@ -81,6 +81,7 @@ struct uam_backend {                /* first member of every backend; authors re
     uam_backend_class  cls;
     uam_store_mode     mode;        /* a store's */
     uam_brick         *taker;       /* the device that took it; NULL: none */
+    uam_subs           observers;   /* a stream's: uam_stream_add_observer */
 };
 
 /* The backend as itself, or NULL if the brick is not one (or is NULL). */
@@ -113,5 +114,35 @@ const char *uam_store_mode_name(uam_store_mode mode);
 /* The brick whose seal op runs in b's world now (NULL: none): what takes a stream whose
  * frontend is set (chardev.h, netdev.h). */
 uam_brick  *uam_backend_sealing(const uam_backend *b);
+
+/*
+ * Stream input. Input enters a chardev or a netdev only through uam_stream_input, stamped
+ * with `time`: the virtual time, on the clock of the machine whose device took the stream
+ * (uam_backend_now), at which it enters the stream. Stamping moves nothing: the input is
+ * queued and handed to the frontend exactly as it would be unstamped, and `time` is what
+ * the stream's observers are told. Every source passes the time it delivers at: a buffer
+ * or string when the frontend takes from it (its first bytes when it is opened: 0), a
+ * script inside the guest write that matched its prompt, a host descriptor at the poll
+ * that read it, a link message when its port delivers it, a tool (the monitor's `send`)
+ * when it injects.
+ *
+ * A chardev takes as many bytes as its receive ring has room for and returns how many; a
+ * netdev takes `data` as one frame and returns len, or 0 when it drops it (too long, the
+ * line down, the queue full). 0 for a store.
+ */
+size_t      uam_stream_input(uam_backend *b, uint64_t time, const void *data, size_t len);
+/* The time on the clock of the machine whose device took b (uam_backend_taker), or 0 while
+ * no device of a machine has taken it: the stamp of input that enters now. */
+uint64_t    uam_backend_now(const uam_backend *b);
+/* An observer of a stream's input (uam_stream_add_observer): every byte a chardev takes
+ * (`data`, `len` of what was queued) or frame a netdev's line passes (a frame a full queue
+ * drops included), with its time, before the frontend gets it. */
+typedef void (*uam_stream_observer_fn)(void *ctx, uam_backend *b, uint64_t time,
+                                       const uint8_t *data, size_t len);
+/* Observers of a stream's input, any number: a subscriber list (common.h), called in the
+ * order added. add returns an id (>= 0; -1 when out of memory, fn is NULL or b is a store);
+ * remove takes that id off, inside a call round too. Closing the stream frees the list. */
+int         uam_stream_add_observer(uam_backend *b, uam_stream_observer_fn fn, void *ctx);
+void        uam_stream_remove_observer(uam_backend *b, int id);
 
 #endif /* UAM_BACKEND_H */

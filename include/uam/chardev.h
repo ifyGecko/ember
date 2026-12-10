@@ -14,8 +14,9 @@
  *
  * A chardev is a backend (backend.h): a brick of the world, opened under a
  * name and freed by the world after its machines. Backends are created in
- * src/host (uam/host.h). Input from a host file descriptor arrives when the
- * host loop polls it; a backend created with fixed input
+ * src/host (uam/host.h). Input enters only through uam_stream_input
+ * (backend.h), stamped with its virtual time. Input from a host file
+ * descriptor arrives when the host loop polls it; a backend created with fixed input
  * (uam_chardev_buffer_create) delivers it as soon as a frontend is attached,
  * which keeps runs deterministic. A device sets its frontend in its seal op:
  * the chardev records the device as the one that took it.
@@ -49,7 +50,7 @@ typedef struct uam_chardev_ops {
     /* Host file descriptor to wait on for input, or -1. */
     int    (*fd)(uam_chardev *cd);
     /* The fd is readable (or a poll timed out): read without blocking and
-     * pass bytes to uam_chardev_input(). */
+     * pass bytes to uam_stream_input() (backend.h). */
     void   (*poll)(uam_chardev *cd);
 } uam_chardev_ops;
 
@@ -92,9 +93,9 @@ void   uam_chardev_set_frontend(uam_chardev *cd, size_t (*can_receive)(void *ctx
 void   uam_chardev_accept_input(uam_chardev *cd);
 
 /* ---- backend side ---- */
-/* Queue host input and deliver what the frontend accepts. Returns bytes
- * queued (less than len only if the buffer is full). */
-size_t uam_chardev_input(uam_chardev *cd, const void *buf, size_t len);
+/* Input enters with uam_stream_input(&cd->backend, time, buf, len) (backend.h): queued,
+ * and what the frontend accepts delivered; it returns the bytes queued (less than len
+ * only if the ring is full). */
 void   uam_chardev_quit(uam_chardev *cd);
 
 /* ---- owner side ---- */
