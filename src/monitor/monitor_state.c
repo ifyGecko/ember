@@ -17,6 +17,7 @@
 #include "uam/port.h"
 #include "uam/snapshot.h"
 #include "uam/wire.h"
+#include "uam/world.h"
 #include "monitor_int.h"
 
 #define MAX_SNAPS 32u
@@ -291,6 +292,28 @@ static void cmd_bricks(uam_monitor_call *c, void *ctx)
                           uam_brick_name(&i->brick), t ? uam_brick_name(t) : "machine",
                           uam_instrument_altering(i) ? "altering" : "observing",
                           i->brick.type->describe ? " describe" : "");
+    }
+    /* Then the world's backends, in the order opened: a stream, whether it is live now; a
+     * store, its mode; and the device that took it. */
+    uam_world *w = uam_machine_world(m);
+    for (uam_brick *b = uam_world_next(w, NULL); b; b = uam_world_next(w, b)) {
+        const uam_backend *be = uam_brick_backend(b);
+        if (!be)
+            continue;
+        char by[160];
+        const uam_brick *t = uam_backend_taker(be);
+        if (t && uam_brick_machine(t))
+            snprintf(by, sizeof(by), "%s/%s", uam_machine_name(uam_brick_machine(t)),
+                     uam_brick_name(t));
+        else
+            snprintf(by, sizeof(by), "%s", t ? uam_brick_name(t) : "none");
+        if (uam_backend_is_store(be))
+            uam_monitor_print(c, "backend %s /%s mode=%s by=%s", uam_brick_type_name(b),
+                              uam_brick_name(b),
+                              uam_store_mode_name(uam_backend_store_mode(be)), by);
+        else
+            uam_monitor_print(c, "backend %s /%s live=%s by=%s", uam_brick_type_name(b),
+                              uam_brick_name(b), uam_backend_live(be) ? "yes" : "no", by);
     }
 }
 
@@ -618,7 +641,7 @@ uam_status mon_add_state_commands(uam_monitor *mon)
         { "reset", "[system|cpu]", "reset the machine (or the processors only), as the guest "
           "asking would", cmd_reset, UAM_MONITOR_CHANGES },
         { "bricks", "", "the machine's bricks: kind, type, name; a device's regions; "
-          "then its instruments and their targets", cmd_bricks, 0 },
+          "then its instruments and their targets; then the world's backends", cmd_bricks, 0 },
         { "dev", "[MACHINE/]NAME", "one device: its regions, and what state it is in", cmd_dev, 0 },
         { "heap", "[ADDR]", "the board's guarded heaps; with ADDR, the block it lies in", cmd_heap, 0 },
         { "lines", "[[MACHINE/]BRICK]", "line ends (a brick's, or every one): level, and what "

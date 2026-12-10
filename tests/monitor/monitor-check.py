@@ -569,6 +569,10 @@ for jit in ([], ["--jit"]):
           "%s: bricks lists the hart, the space and the clock first" % name)
     check(ok and not any(l.startswith("instrument") for l in out),
           "%s: no instrument without a trace or a tool" % name)
+    be = [l for l in out if l.startswith("backend ")]
+    check(ok and len(be) == 1 and be[0].startswith("backend chardev-stdio /console live=")
+          and be[0].endswith(" by=main/com1") and out.index(be[0]) > out.index("space bus bus"),
+          "%s: bricks lists the world's backends last, with who took each (%s)" % (name, be))
     m.cmd("trace on exc,mmio")
     ok, out, _ = m.cmd("bricks")
     ins = [l for l in out if l.startswith("instrument")]
@@ -773,6 +777,12 @@ check(ev_in is not None and 'data="hi\\n"' in ev_in and ev_out is not None,
       "link tap: in and out as events (%s / %s)" % (ev_in, ev_out))
 ok, _, _ = m.cmd("expect console hi 5")
 check(ok, "expect on a console that is a link port")
+m.cmd("stop")
+ok, out, err = m.cmd("bricks")
+check(ok and "backend chardev-link /console live=no by=main/com1" in out,
+      "bricks: a console on a port with no hub is not live (%s)"
+      % ([l for l in out if "backend" in l] if ok else err))
+m.cmd("cont")
 ok, out, _ = m.cmd("link")
 check(any("rx=1" in l for l in out), "link: counts what came in")
 ok, _, err = m.cmd("link inject nosuch x")
