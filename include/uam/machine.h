@@ -532,7 +532,10 @@ typedef struct uam_board {
 /*
  * Board registry. The library contains no boards; a program registers the
  * ones it links (see uam/boards.h for the stock set, which uam-run uses).
- * Registering a name twice replaces the earlier board.
+ * Registering a name twice replaces the earlier board. The registry is process-wide:
+ * written before any world is sealed and read-only after, by any thread; a registration
+ * while a sealed world is alive is refused with UAM_ERR_SEALED and a line
+ * (docs/threads.md).
  */
 #define UAM_MAX_BOARDS 64u
 uam_status       uam_board_register_abi(const uam_board *board, const uam_abi_layout *abi);

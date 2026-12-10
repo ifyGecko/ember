@@ -371,6 +371,12 @@ static inline bool uam_world_closed(const uam_world *w)
     return w->phase == UAM_SEAL_FIXED || w->phase == UAM_SEAL_REFUSED;
 }
 
+/* Sealed worlds alive in the process (seal.c): counted when a sealing succeeds and when
+ * a sealed world is freed (uam_world_sealed_gone, from uam_world_free), never per run. The
+ * board registry refuses a registration while any is alive (machine.c). */
+unsigned   uam_sealed_worlds(void);
+void       uam_world_sealed_gone(const uam_world *w);
+
 /* Bind the machines' link nodes and attach them to the world's hub (world_link.c): the
  * link joins of sealing's phase 3. */
 uam_status uam_world_bind_nodes(uam_world *w);

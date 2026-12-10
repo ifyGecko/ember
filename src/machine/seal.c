@@ -5,6 +5,7 @@
  * fit (uam/brick.h) and what a tool requires of a world.
  */
 #include <stdarg.h>
+#include <stdatomic.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -733,6 +734,17 @@ static void machine_seal_ops(uam_machine *m)
 
 bool uam_world_sealed(const uam_world *w) { return w->phase == UAM_SEAL_FIXED; }
 
+/* Process-wide: worlds on several threads are sealed and freed at once. */
+static atomic_uint g_sealed_worlds;
+
+unsigned uam_sealed_worlds(void) { return atomic_load(&g_sealed_worlds); }
+
+void uam_world_sealed_gone(const uam_world *w)
+{
+    if (w->phase == UAM_SEAL_FIXED)
+        atomic_fetch_sub(&g_sealed_worlds, 1);
+}
+
 uam_status uam_world_seal(uam_world *w)
 {
     if (w->phase != UAM_SEAL_OPEN) {
@@ -843,5 +855,6 @@ uam_status uam_world_seal(uam_world *w)
         uam_machine *m = w->machines[i];
         uam_machine_reset(m, m->reset_pc);
     }
+    atomic_fetch_add(&g_sealed_worlds, 1);
     return UAM_OK;
 }

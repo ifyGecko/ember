@@ -4,6 +4,7 @@
  * The registry holds no boards of its own: linking the library does not pull
  * in any ISA or device. Programs register the boards they use.
  */
+#include <stdatomic.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -1299,37 +1300,54 @@ struct uam_link_port *uam_board_config_link(const uam_board_config *cfg, const c
 
 /* ---- board registry ---------------------------------------------------- */
 
-static const uam_board *registry[UAM_MAX_BOARDS];
-static size_t n_registered;
+/* Process-wide, written before any world is sealed and read by any thread after: the
+ * entries and the count are atomic, so a reader on another thread sees whole entries
+ * without a lock. Registration itself is the program's start-up, on one thread. */
+static _Atomic(const uam_board *) registry[UAM_MAX_BOARDS];
+static atomic_size_t n_registered;
 
 uam_status uam_board_register_abi(const uam_board *board, const uam_abi_layout *abi)
 {
     uam_abi_require(abi, "uam_board_register");
     if (!board || !board->name || !board->build)
         return UAM_ERR_INVALID;
-    for (size_t i = 0; i < n_registered; i++) {
-        if (strcmp(registry[i]->name, board->name) == 0) {
-            registry[i] = board;
+    const unsigned alive = uam_sealed_worlds();
+    if (alive) {
+        uam_log(UAM_LOG_ERROR, "board", "registering board \"%s\": %u sealed world%s alive; "
+                "boards are registered before any world is sealed", board->name, alive,
+                alive == 1 ? " is" : "s are");
+        return UAM_ERR_SEALED;
+    }
+    const size_t n = atomic_load(&n_registered);
+    for (size_t i = 0; i < n; i++) {
+        if (strcmp(atomic_load(&registry[i])->name, board->name) == 0) {
+            atomic_store(&registry[i], board);
             return UAM_OK;
         }
     }
-    if (n_registered == UAM_MAX_BOARDS)
+    if (n == UAM_MAX_BOARDS)
         return UAM_ERR_NOMEM;
-    registry[n_registered++] = board;
+    atomic_store(&registry[n], board);
+    atomic_store(&n_registered, n + 1);   /* the entry is whole before it is counted */
     return UAM_OK;
 }
 
 const uam_board *uam_board_find(const char *name)
 {
-    for (size_t i = 0; i < n_registered; i++)
-        if (strcmp(registry[i]->name, name) == 0)
-            return registry[i];
+    const size_t n = atomic_load(&n_registered);
+    for (size_t i = 0; i < n; i++) {
+        const uam_board *b = atomic_load(&registry[i]);
+        if (strcmp(b->name, name) == 0)
+            return b;
+    }
     return NULL;
 }
 
 void uam_board_list(FILE *out)
 {
-    for (size_t i = 0; i < n_registered; i++)
-        fprintf(out, "  %-12s %s\n", registry[i]->name,
-                registry[i]->description ? registry[i]->description : "");
+    const size_t n = atomic_load(&n_registered);
+    for (size_t i = 0; i < n; i++) {
+        const uam_board *b = atomic_load(&registry[i]);
+        fprintf(out, "  %-12s %s\n", b->name, b->description ? b->description : "");
+    }
 }

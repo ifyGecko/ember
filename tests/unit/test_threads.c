@@ -19,6 +19,9 @@
  *     the log's buffer);
  *   - two worlds sealed and freed at once, many times.
  *
+ * Then the board registry, a process-wide table: a registration while a sealed world is
+ * alive is refused.
+ *
  * Run under ThreadSanitizer (meson setup -Db_sanitize=thread) it reports any state the
  * two threads share; as a plain run it checks the results.
  */
@@ -563,6 +566,39 @@ static uint64_t seal_work(int idx)
     return h;
 }
 
+/* ---- the board registry ---------------------------------------------------------------- */
+
+static uam_status no_build(uam_world *w, const uam_board_config *cfg)
+{
+    (void)w;
+    (void)cfg;
+    return UAM_ERR_INVALID;
+}
+
+static const uam_board threads_board = { "threads-test", "a board no world builds", no_build };
+
+static void test_registry(void)
+{
+    /* A world that is not sealed, and one whose sealing was refused, hold nothing back. */
+    uam_machine *open = tm_new(&uam_isa_rv32);
+    uam_world *refused = uam_world_new();
+    CHECK(refused && uam_machine_new(refused, "main"), "registry: a machine without a hart");
+    CHECK(refused && uam_world_seal(refused) != UAM_OK, "registry: its sealing is refused");
+    CHECK(uam_board_register(&threads_board) == UAM_OK, "registry: registered");
+
+    uam_machine *m = rv_machine(0);   /* sealed and alive */
+    CHECK(uam_board_register(&threads_board) == UAM_ERR_SEALED,
+          "registry: a registration with a sealed world alive is refused");
+    uam_machine *m2 = rv_machine(1);
+    tm_free(m);
+    CHECK(uam_board_register(&threads_board) == UAM_ERR_SEALED, "registry: one sealed world left");
+    tm_free(m2);
+    CHECK(uam_board_register(&threads_board) == UAM_OK, "registry: none sealed alive: replaced");
+    CHECK(uam_board_find("threads-test") == &threads_board, "registry: found");
+    uam_world_free(refused);
+    tm_free(open);
+}
+
 int main(int argc, char **argv)
 {
     (void)argc; (void)argv;
@@ -578,6 +614,7 @@ int main(int argc, char **argv)
     pair("udp", udp_work);
     test_log_lines("log");
     pair("seal", seal_work);
+    test_registry();
     /* The parts that run guest code, again under the JIT (where the host has one). */
     uam_machine *probe = rv_machine(0);
     g_jit = uam_machine_set_jit(probe, true);

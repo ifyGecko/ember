@@ -17,6 +17,7 @@ void uam_world_free(uam_world *w)
 {
     if (!w)
         return;
+    uam_world_sealed_gone(w);
     /* The nodes leave the hub while every machine is whole (what the hub hands the ones
      * still there on a leave reaches a live device). Then the machines, the last created
      * first: their devices may still let go of a port, and their clocks disarm the nodes'
