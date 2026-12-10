@@ -932,6 +932,13 @@ static bool any_history(uam_machine *m)
     return on;
 }
 
+/* Empty the rings of every history the machine keeps (--history's, the monitor's). */
+static void clear_history(uam_machine *m)
+{
+    for (unsigned k = 0; k < uam_machine_ninstruments(m); k++)
+        uam_history_clear(uam_machine_instrument_at(m, k));   /* nothing for the others */
+}
+
 static void print_history(uam_machine *m, FILE *out)
 {
     for (unsigned i = 0, n = uam_machine_ncpus(m); i < n; i++)
@@ -972,7 +979,8 @@ static void print_backtrace(uam_machine *m, FILE *out)
             snprintf(prefix, sizeof(prefix), "backtrace: ");
         bt_syms b = g_bt;   /* the pcs are processor i's, with its ISA's state bits */
         b.mask = ~uam_isa_pc_state_bits(uam_hart_isa(uam_machine_hart(m, i)));
-        uam_machine_backtrace_print(m, i, out, prefix, bt_name, &b);
+        uam_frames_backtrace_print(uam_machine_find_instrument_type(m, "frames"), i, out, prefix,
+                                   bt_name, &b);
     }
 }
 
@@ -1041,7 +1049,7 @@ static int trace_fe_next(void *ctx, uint8_t **data, size_t *len, uint64_t *id)
     if (rc > 0) {
         rtrace_restart(t->rt);
         if (t->history)
-            uam_machine_history_clear(t->m);
+            clear_history(t->m);
         fprintf(t->rt->out, "trace: input %llu\n", (unsigned long long)*id);
     }
     return rc;
@@ -2326,10 +2334,11 @@ static int run_main(int argc, char **argv, const ext_set *es)
     if (n_return_ok && !guard_returns)
         fprintf(stderr, "uam-run: --return-ok does nothing without --guard-returns\n");
     if (guard_returns || backtrace) {
-        st = guard_returns ? uam_machine_guard_returns(m, true, returns_action)
-                           : uam_machine_track_calls(m, true);
+        uam_instrument *frames = uam_frames_create(m, "frames", NULL);
+        st = !frames ? UAM_ERR_INVALID
+           : guard_returns ? uam_frames_guard(frames, true, returns_action) : UAM_OK;
         for (unsigned i = 0; st == UAM_OK && guard_returns && i < n_return_ok; i++)
-            st = uam_machine_add_return_site(m, return_ok[i]);
+            st = uam_frames_add_return_site(frames, return_ok[i]);
         if (st != UAM_OK) {
             fprintf(stderr, "uam-run: cannot turn call tracking on\n");
             uam_world_free(w);
@@ -2376,8 +2385,8 @@ static int run_main(int argc, char **argv, const ext_set *es)
         if (rules)
             uam_rules_set_log(rules, trace_fp);
     }
-    if (history && uam_machine_set_history(m, history) != UAM_OK) {
-        fprintf(stderr, "uam-run: out of memory for --history %u\n", (unsigned)history);
+    if (history && !uam_history_create(m, "history", NULL, history)) {
+        fprintf(stderr, "uam-run: cannot keep --history %u\n", (unsigned)history);
         uam_world_free(w);
         goto out_host;
     }

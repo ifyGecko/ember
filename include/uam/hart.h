@@ -19,6 +19,7 @@
 #include <stdio.h>
 
 #include "uam/brick.h"
+#include "uam/instrument.h"
 #include "uam/isa.h"
 
 /* ---- why a run stopped -------------------------------------------------------------- */
@@ -151,8 +152,8 @@ typedef struct uam_exec_stats {
 
 /*
  * Execution history, for "how did it get here": a ring of the processor's last n events
- * (blocks it entered, exceptions it took, interrupt handlers it entered), off by default
- * (uam_machine_set_history).
+ * (blocks it entered, exceptions it took, interrupt handlers it entered), off by default:
+ * the observing instrument uam_history_create keeps one on a hart or on every hart.
  */
 typedef enum uam_hist_kind { UAM_HIST_BLOCK, UAM_HIST_EXC, UAM_HIST_IRQ } uam_hist_kind;
 typedef struct uam_hist_entry {
@@ -288,6 +289,18 @@ void           uam_hart_get_stats(const uam_hart *h, uam_exec_stats *out);
 size_t         uam_hart_history(const uam_hart *h, uam_hist_entry *out, size_t max);
 void           uam_hart_history_print(const uam_hart *h, FILE *out, const char *prefix);
 bool           uam_hart_history_on(const uam_hart *h);   /* a history ring is kept */
+/*
+ * The history as the instrument `name` (type "history", observing) on `target`: a hart, or
+ * NULL for every hart of m, each keeping its last n events (n >= 1). While a hart keeps
+ * one its native code is not chained, so that every block is seen. Placed at any time; a
+ * hart keeps one history, so a second instrument on it is refused. NULL with an error
+ * line: n of 0, a target that is not a hart of m, a hart that keeps one already, a name
+ * taken, out of memory. Removing it drops the rings. uam_history_clear empties the rings
+ * of the harts it covers (nothing for an instrument that is not a history).
+ */
+uam_instrument *uam_history_create(uam_machine *m, const char *name, uam_brick *target,
+                                   uint32_t n);
+void           uam_history_clear(uam_instrument *i);
 /* Drop the code translated for the hart: it is translated again as it runs (after a
  * change of what is translated, such as trace flags). */
 void           uam_hart_flush(uam_hart *h);

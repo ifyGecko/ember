@@ -1,5 +1,6 @@
 /*
- * hart_tools.c - The instruments a hart's executor carries: compare logging (uam/cmp.h).
+ * hart_tools.c - The instruments a hart's executor carries: compare logging (uam/cmp.h)
+ * and the history (uam/hart.h).
  *
  * Each is placed on one hart or on every hart of the machine, keeps the range of harts it
  * covers (no hart is placed once it is there, so the range stays the machine's), and
@@ -81,4 +82,59 @@ void uam_cmp_attach(uam_instrument *i, bool on)
     const hart_span *c = (const hart_span *)(const void *)i;
     for (uint32_t k = c->lo; k < c->hi; k++)
         uam_exec_cmp_attach(uam_machine_exec(i->brick.machine, k), on);
+}
+
+/* ---- history ----------------------------------------------------------------------- */
+
+static void history_destroy(uam_brick *b)
+{
+    const hart_span *c = (const hart_span *)(const void *)b;
+    for (uint32_t i = c->lo; i < c->hi; i++)
+        uam_exec_set_history(uam_machine_exec(b->machine, i), 0);
+}
+
+static const uam_instrument_ops history_ops = {
+    .brick = { .kind = UAM_KIND_INSTRUMENT, .type = "history", .destroy = history_destroy },
+};
+
+uam_instrument *uam_history_create(uam_machine *m, const char *name, uam_brick *target,
+                                   uint32_t n)
+{
+    uint32_t lo, hi;
+    if (!span_of(m, "history", name, target, &lo, &hi))
+        return NULL;
+    if (!n) {
+        uam_log(UAM_LOG_ERROR, "history", "%s: a history keeps at least one event",
+                name ? name : "history");
+        return NULL;
+    }
+    for (uint32_t i = lo; i < hi; i++)
+        if (uam_hart_history_on(uam_machine_hart(m, i))) {
+            uam_log(UAM_LOG_ERROR, "history", "%s: hart %s keeps a history already",
+                    name ? name : "history",
+                    uam_brick_name(uam_hart_brick(uam_machine_hart(m, i))));
+            return NULL;
+        }
+    hart_span *c = uam_instrument_new(m, name, sizeof(*c), &history_ops, target);
+    if (!c)
+        return NULL;
+    c->lo = lo;
+    for (uint32_t i = lo; i < hi; i++) {
+        if (uam_exec_set_history(uam_machine_exec(m, i), n) != UAM_OK) {
+            uam_log(UAM_LOG_ERROR, "history", "%s: out of memory", name);
+            uam_instrument_remove(&c->base);
+            return NULL;
+        }
+        c->hi = i + 1;
+    }
+    return &c->base;
+}
+
+void uam_history_clear(uam_instrument *i)
+{
+    if (!i || i->brick.type != &history_ops.brick)
+        return;
+    const hart_span *c = (const hart_span *)(const void *)i;
+    for (uint32_t k = c->lo; k < c->hi; k++)
+        uam_exec_history_clear(uam_machine_exec(i->brick.machine, k));
 }

@@ -421,6 +421,20 @@ static void cmd_map(uam_monitor_call *c, void *ctx)
 
 static void history_to(void *ctx, FILE *out) { uam_hart_history_print(ctx, out, ""); }
 
+/* The machine's histories (uam_history_create): cleared, or removed. */
+static void histories(uam_machine *m, bool remove)
+{
+    for (unsigned k = uam_machine_ninstruments(m); k-- > 0;) {
+        uam_instrument *i = uam_machine_instrument_at(m, k);
+        if (strcmp(uam_brick_type_name(&i->brick), "history"))
+            continue;
+        if (remove)
+            uam_instrument_remove(i);
+        else
+            uam_history_clear(i);
+    }
+}
+
 static void cmd_history(uam_monitor_call *c, void *ctx)
 {
     (void)ctx;
@@ -430,7 +444,7 @@ static void cmd_history(uam_monitor_call *c, void *ctx)
     const char *sub = uam_monitor_arg(c, 1);
     if (sub && (!strcmp(sub, "on") || !strcmp(sub, "off") || !strcmp(sub, "clear"))) {
         if (!strcmp(sub, "clear")) {
-            uam_machine_history_clear(m);
+            histories(m, false);
             return;
         }
         uint64_t keep = 0;
@@ -444,8 +458,9 @@ static void cmd_history(uam_monitor_call *c, void *ctx)
                 return;
             }
         }
-        if (uam_machine_set_history(m, (uint32_t)keep) != UAM_OK)
-            uam_monitor_fail(c, "history: out of memory");
+        histories(m, true);   /* on every hart, as many as asked for */
+        if (keep && !uam_history_create(m, "history", NULL, (uint32_t)keep))
+            uam_monitor_fail(c, "history: cannot keep one (see the log)");
         else
             uam_monitor_field(c, "kept", "%llu", (unsigned long long)keep);
         return;
@@ -476,7 +491,8 @@ typedef struct bt_args {
 static void bt_to(void *ctx, FILE *out)
 {
     bt_args *a = ctx;
-    uam_machine_backtrace_print(a->m, a->cpu, out, "", a->sym, a->sym_ctx);
+    uam_frames_backtrace_print(uam_machine_find_instrument_type(a->m, "frames"), a->cpu, out, "",
+                               a->sym, a->sym_ctx);
 }
 
 static void cmd_bt(uam_monitor_call *c, void *ctx)
@@ -485,7 +501,7 @@ static void cmd_bt(uam_monitor_call *c, void *ctx)
     uam_monitor *mon = uam_monitor_of(c);
     bt_args a = { uam_monitor_machine(mon), uam_monitor_cpu_index(c), NULL, NULL };
     a.sym = mon_symbolizer(mon, &a.sym_ctx);
-    if (!uam_machine_frames(a.m, a.cpu)) {
+    if (!uam_frames_state(uam_machine_find_instrument_type(a.m, "frames"), a.cpu)) {
         uam_monitor_fail(c, "bt: calls are not tracked (start the run with --backtrace)");
         return;
     }

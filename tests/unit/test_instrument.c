@@ -6,7 +6,8 @@
  * no hart placed once one is on a hart or the machine; reset with the machine, removed
  * with it the last placed first; observing or altering, by type or per instance.
  * Coverage (uam/coverage.h) placed on one hart and on the machine, before and after
- * sealing. Compare logging on one hart of an RV32 and a MIPS32 machine, and on both.
+ * sealing. Compare logging, the history and call tracking on one hart of an RV32 and a
+ * MIPS32 machine, and on both.
  * Snapshots with instruments: test_snapshot.c; MMIO rules: test_mmio.c.
  */
 #include <stdio.h>
@@ -17,6 +18,8 @@
 #include "test_machine.h"
 #include "uam/cmp.h"
 #include "uam/coverage.h"
+#include "uam/frames.h"
+#include "uam/guard.h"
 #include "uam/instrument.h"
 #include "uam/isa/mips32.h"
 #include "uam/isa/riscv.h"
@@ -341,12 +344,70 @@ static void test_cmp(void)
     uam_cmp_state_destroy(cs);
 }
 
+static void test_history(void)
+{
+    for (int sealed = 0; sealed < 2; sealed++) {
+        uam_machine *m = two_isas(sealed);
+        uam_hart *h0 = uam_machine_hart(m, 0), *h1 = uam_machine_hart(m, 1);
+        uam_instrument *one = uam_history_create(m, "hist1", uam_hart_brick(h1), 8);
+        CHECK(one && !uam_instrument_altering(one) && uam_hart_history_on(h1)
+              && !uam_hart_history_on(h0), "sealed %d: a history on the MIPS hart alone", sealed);
+        log_capture();
+        uam_instrument *all = uam_history_create(m, "hist-all", NULL, 8);
+        uam_instrument *none = uam_history_create(m, "hist-0", uam_hart_brick(h0), 0);
+        const char *line = log_release();
+        CHECK(!all && !none && strstr(line, "hart1 keeps a history already")
+              && strstr(line, "at least one event") && !uam_hart_history_on(h0),
+              "sealed %d: a second one on hart1 and an empty one refused (%s)", sealed, line);
+        uam_history_clear(one);
+        uam_instrument_remove(one);
+        CHECK(!uam_hart_history_on(h1), "sealed %d: removed, off", sealed);
+        all = uam_history_create(m, "hist-all", NULL, 8);
+        CHECK(all && uam_hart_history_on(h0) && uam_hart_history_on(h1),
+              "sealed %d: on every hart", sealed);
+        uam_world_free(uam_machine_world(m));
+    }
+}
+
+static void test_frames(void)
+{
+    for (int sealed = 0; sealed < 2; sealed++) {
+        uam_machine *m = two_isas(sealed);
+        uam_cpu *c0 = uam_machine_cpu(m, 0), *c1 = uam_machine_cpu(m, 1);
+        uam_brick *b0 = uam_machine_find(m, "hart0"), *b1 = uam_machine_find(m, "hart1");
+        uam_instrument *one = uam_frames_create(m, "frames", b1);
+        CHECK(one && !uam_instrument_altering(one) && c1->frames && !c0->frames
+              && uam_frames_state(one, 1) == c1->frames && !uam_frames_state(one, 0),
+              "sealed %d: call tracking on the MIPS hart alone", sealed);
+        CHECK(uam_frames_guard(one, true, UAM_GUARD_LOG) == UAM_OK && c1->frames->guard
+              && uam_frames_add_return_site(one, 0x80000100u) == UAM_OK
+              && uam_frames_guard(one, true, UAM_GUARD_FAULT) == UAM_ERR_INVALID,
+              "sealed %d: the return guard on it", sealed);
+        log_capture();
+        uam_instrument *again = uam_frames_create(m, "frames-1", b1);
+        uam_instrument *other = uam_frames_create(m, "frames-0", b0);
+        const char *line = log_release();
+        CHECK(!again && !other && strstr(line, "hart1 tracks its calls already")
+              && strstr(line, "state frames already") && !c0->frames
+              && uam_machine_ninstruments(m) == 1,
+              "sealed %d: a second on hart1, and one on hart0 (one record), refused: %s",
+              sealed, line);
+        uam_instrument_remove(one);
+        CHECK(!c1->frames, "sealed %d: removed, off", sealed);
+        other = uam_frames_create(m, "frames", NULL);
+        CHECK(other && c0->frames && c1->frames, "sealed %d: on every hart", sealed);
+        uam_world_free(uam_machine_world(m));
+    }
+}
+
 int main(void)
 {
     test_place();
     test_altering();
     test_coverage();
     test_cmp();
+    test_history();
+    test_frames();
     printf("%d checks, %d failed\n", n_checks, n_failed);
     return n_failed != 0;
 }

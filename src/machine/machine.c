@@ -640,7 +640,6 @@ static void device_free(uam_brick *b)
 }
 
 void uam_machine_guards_fini(uam_machine *m);   /* guard.c */
-void uam_machine_frames_fini(uam_machine *m);   /* frames.c */
 void uam_machine_uninit_fini(uam_machine *m);   /* uninit.c */
 void uam_machine_heaps_fini(uam_machine *m);    /* heap.c */
 
@@ -651,7 +650,6 @@ void uam_machine_destroy(uam_machine *m)
      * let go of its own afterwards without walking a list of freed ones. */
     uam_sched_cancel_all(&m->sched);
     uam_machine_guards_fini(m);
-    uam_machine_frames_fini(m);
     uam_machine_uninit_fini(m);
     if (m->board_fini)
         m->board_fini(m);
@@ -1161,22 +1159,6 @@ void uam_machine_set_max_block(uam_machine *m, uint32_t n)
 {
     for (uint32_t i = 0; i < m->nharts; i++)
         uam_hart_set_max_block(m->harts[i], n);
-}
-
-uam_status uam_machine_set_history(uam_machine *m, uint32_t n)
-{
-    for (uint32_t i = 0; i < m->nharts; i++) {
-        uam_status st = uam_exec_set_history(uam_machine_exec(m, i), n);
-        if (st != UAM_OK)
-            return st;
-    }
-    return UAM_OK;
-}
-
-void uam_machine_history_clear(uam_machine *m)
-{
-    for (uint32_t i = 0; i < m->nharts; i++)
-        uam_exec_history_clear(uam_machine_exec(m, i));
 }
 
 uam_status uam_machine_add_pass(uam_machine *m, const uam_pass *p)

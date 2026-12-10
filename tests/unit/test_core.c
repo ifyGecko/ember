@@ -714,7 +714,7 @@ static void test_history(bool jit)
     uam_hist_entry h[16];
 
     uam_machine *m = guard_program(jit);
-    EQ64(uam_machine_set_history(m, 16), UAM_OK, "history on");
+    CHECK(uam_history_create(m, "history", NULL, 16) != NULL, "history on");
     EQ64(uam_machine_run(m, 40), UAM_STOP_INSN_LIMIT, "run");
     size_t n = uam_exec_history(uam_machine_exec(m, 0), h, 16);
     CHECK(n >= 2, "%s: %zu events", bk, n);
@@ -726,7 +726,8 @@ static void test_history(bool jit)
     tm_free(m);
 
     m = guard_program(jit);
-    EQ64(uam_machine_set_history(m, 2), UAM_OK, "a short history");
+    uam_instrument *hi = uam_history_create(m, "history", NULL, 2);
+    CHECK(hi != NULL, "a short history");
     EQ64(uam_machine_run(m, 40), UAM_STOP_INSN_LIMIT, "run");
     n = uam_exec_history(uam_machine_exec(m, 0), h, 16);
     EQ64(n, 2, "only the last two kept");
@@ -734,9 +735,9 @@ static void test_history(bool jit)
     EQ64(uam_exec_history(uam_machine_exec(m, 0), h, 1), 1, "max bounds the copy");
     CHECK(h[0].icount == uam_machine_exec(m, 0)->hist[(uam_machine_exec(m, 0)->hist_pos + 1) % 2].icount,
           "%s: max 1 gives the newest", bk);
-    uam_machine_history_clear(m);
+    uam_history_clear(hi);
     EQ64(uam_exec_history(uam_machine_exec(m, 0), h, 16), 0, "cleared");
-    EQ64(uam_machine_set_history(m, 0), UAM_OK, "off");
+    uam_instrument_remove(hi);
     CHECK(!uam_machine_exec(m, 0)->hist, "off frees the ring");
     tm_free(m);
 

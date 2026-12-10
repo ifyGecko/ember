@@ -23,14 +23,15 @@
  * The exit kinds are the lifters' (docs/uam-isa.md section 7.3). Nothing here knows a
  * calling convention.
  *
- * Machines: uam_machine_set_frames (machine.h) gives every processor a state and saves
- * the stacks and the set in snapshots. Dependencies: ir.h, pass.h.
+ * Machines: the instrument uam_frames_create gives one hart or every hart a state and
+ * saves the stacks and the set in snapshots. Dependencies: instrument.h, ir.h, pass.h.
  */
 #ifndef UAM_FRAMES_H
 #define UAM_FRAMES_H
 
 #include <stdio.h>
 
+#include "uam/instrument.h"
 #include "uam/pass.h"
 
 struct uam_cpu;
@@ -126,22 +127,26 @@ const uam_pass *uam_frame_pass_get(const uam_frame_pass *fp);
  * stops tracking. Discards translated code. */
 uam_status uam_exec_set_frames(struct uam_exec *x, uam_frame_state *s);
 
-/* ---- a machine ----------------------------------------------------------- */
-
-struct uam_machine;
+/* ---- the instrument ------------------------------------------------------ */
 
 /*
- * Track calls on every processor of `m` (false: stop). The frame stacks and the set of
- * return addresses become part of the machine's state: snapshots carry them, and a
- * snapshot taken without tracking cannot be restored into a machine that tracks (nor the
- * other way round). Call it after the processors are added and before the machine runs
- * or a snapshot is taken or loaded. Discards translated code.
+ * Call tracking as the instrument `name` (type "frames", observing) on `target`: a hart of
+ * m, or NULL for every hart of m. Each hart it covers keeps a frame state; one set of
+ * return addresses serves them all. The stacks and the set are machine state: the
+ * instrument keeps them in snapshots as the record "frames" (the machine's harts' count,
+ * each hart's frames, none for a hart it does not cover, then the set), so a machine has
+ * one such instrument, and a snapshot taken with it restores only into a machine that has
+ * it, and the reverse. Place it before the machine runs, or a snapshot is taken or loaded.
+ * Placing and removing it discard translated code. NULL with an error line: a target that
+ * is not a hart of m, a hart that tracks its calls already, a name taken, the machine
+ * has the record already, out of memory.
  */
-uam_status uam_machine_track_calls(struct uam_machine *m, bool on);
-/* Processor `cpu`'s state (NULL: not tracking). */
-uam_frame_state *uam_machine_frames(const struct uam_machine *m, unsigned cpu);
+uam_instrument  *uam_frames_create(uam_machine *m, const char *name, uam_brick *target);
+/* Hart `hart`'s state under the instrument (NULL: it does not cover that hart, or is not
+ * call tracking). */
+uam_frame_state *uam_frames_state(const uam_instrument *i, unsigned hart);
 /* Its frames, innermost first; returns how many were written (at most max). */
-size_t uam_machine_backtrace(const struct uam_machine *m, unsigned cpu, uam_frame *out, size_t max);
+size_t uam_frames_backtrace(const uam_instrument *i, unsigned hart, uam_frame *out, size_t max);
 /*
  * Print them, one line each after `prefix`, innermost first: "#0 0x... called from
  * 0x..." for a call (the address is the callee, "from" the return address), "#1
@@ -149,7 +154,7 @@ size_t uam_machine_backtrace(const struct uam_machine *m, unsigned cpu, uam_fram
  * "name+0xoff" for `pc` into buf and returns true, or returns false.
  */
 typedef bool (*uam_symbolize_fn)(void *ctx, uint64_t pc, char *buf, size_t n);
-void uam_machine_backtrace_print(const struct uam_machine *m, unsigned cpu, FILE *out,
-                                 const char *prefix, uam_symbolize_fn sym, void *ctx);
+void uam_frames_backtrace_print(const uam_instrument *i, unsigned hart, FILE *out,
+                                const char *prefix, uam_symbolize_fn sym, void *ctx);
 
 #endif /* UAM_FRAMES_H */

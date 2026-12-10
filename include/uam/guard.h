@@ -69,7 +69,7 @@ typedef struct uam_guard_spec {
 } uam_guard_spec;
 
 /* What a hit is. ACCESS: an access to a guard added here. The others come from the
- * return guard (uam_machine_guard_returns) and from guarded heaps (heap.h). */
+ * return guard (uam_frames_guard) and from guarded heaps (heap.h). */
 typedef enum uam_guard_kind {
     UAM_GUARD_ACCESS,
     UAM_GUARD_RETURN,            /* a return to an address no call returns to */
@@ -144,13 +144,14 @@ int  uam_machine_add_guard_text(uam_machine *m, const char *text, uam_guard_acti
 void uam_machine_guard_report(uam_machine *m, const uam_guard_hit *hit, bool in_access);
 
 /*
- * The return guard (frames.h): report a return to an address that no call returns to,
- * with `action` (STOP or LOG). Turns call tracking on (uam_machine_track_calls) and
- * leaves it on. uam_machine_add_return_site makes `pc` a valid return target (for code
- * that jumps through a return instruction on purpose).
+ * The return guard, on call tracking (frames.h, uam_frames_create): report a return, on a
+ * hart `frames` covers, to an address that no call returns to, with `action` (STOP or
+ * LOG); off again with on false. uam_frames_add_return_site makes `pc` a valid return
+ * target (for code that jumps through a return instruction on purpose).
+ * UAM_ERR_INVALID: `frames` is not call tracking, or another action.
  */
-uam_status uam_machine_guard_returns(uam_machine *m, bool on, uam_guard_action action);
-uam_status uam_machine_add_return_site(uam_machine *m, uint64_t pc);
+uam_status uam_frames_guard(uam_instrument *frames, bool on, uam_guard_action action);
+uam_status uam_frames_add_return_site(uam_instrument *frames, uint64_t pc);
 
 /* The most recent hit (NULL before the first), and how many there have been. */
 const uam_guard_hit *uam_machine_guard_last_hit(const uam_machine *m);

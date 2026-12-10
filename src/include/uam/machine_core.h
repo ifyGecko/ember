@@ -275,7 +275,6 @@ struct uam_machine {
     uam_machine_input *inputs;
     uint32_t           n_inputs, cap_inputs;
     struct uam_guard_set *guards;          /* guarded and watched memory (guard.h); NULL: none yet */
-    struct uam_machine_frames *frames;     /* call tracking (frames.h); NULL: never turned on */
     struct uam_uninit *uninit;             /* uninitialised-read support (uninit.h); NULL: off */
     char             **unrestorable;       /* uam_machine_note_unrestorable: what, remedy, ... */
     uint32_t           n_unrestorable;

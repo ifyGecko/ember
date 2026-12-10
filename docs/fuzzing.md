@@ -413,8 +413,9 @@ compare and pop when the return matches the innermost frame; anything else calls
 call runs 1.5 times slower with it. Nothing when off. Its state (the frames and the set of return addresses)
 is machine state: `--fuzz-snapshot` and `--save-snapshot` carry it, and a snapshot taken
 without `--guard-returns`/`--backtrace` cannot be loaded with them, nor the reverse. In a
-program: `uam_machine_guard_returns`, `uam_machine_add_return_site`,
-`uam_machine_track_calls`, `uam_machine_backtrace`.
+program, call tracking is an instrument on a hart or on every hart (`uam/frames.h`):
+`uam_frames_create` (record `frames`), `uam_frames_guard`, `uam_frames_add_return_site`,
+`uam_frames_backtrace`.
 
 **The guarded heap** (`uam/heap.h`) is an allocator ember runs *in place of* the firmware's
 own, over the memory the firmware's heap used. Every block lies between redzones, every byte

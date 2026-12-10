@@ -172,12 +172,20 @@ static uam_machine *machine_for(const prog *p, backend bk)
     return m;
 }
 
+/* Call tracking on every hart, the return guard on with `action`. */
+static uam_instrument *guard_on(uam_machine *m, uam_guard_action action)
+{
+    uam_instrument *f = uam_frames_create(m, "frames", NULL);
+    return f && uam_frames_guard(f, true, action) == UAM_OK ? f : NULL;
+}
+
 static void test_return_guard(const prog *p, backend bk)
 {
     char tag[64];
     snprintf(tag, sizeof(tag), "%s/%s", p->name, bk_name[bk]);
     uam_machine *m = machine_for(p, bk);
-    CHECK(uam_machine_guard_returns(m, true, UAM_GUARD_STOP) == UAM_OK, "%s: guard on", tag);
+    uam_instrument *fr = guard_on(m, UAM_GUARD_STOP);
+    CHECK(fr, "%s: guard on", tag);
     const uam_stop_reason why = uam_machine_run(m, 1000);
     CHECK(why == UAM_STOP_GUARD, "%s: stopped with %s, expected the guard", tag, uam_stop_reason_str(why));
     const uam_guard_hit *h = uam_machine_guard_last_hit(m);
@@ -191,7 +199,7 @@ static void test_return_guard(const prog *p, backend bk)
     }
     /* the return happened; the run stopped behind it */
     EQ64(uam_machine_cpu(m, 0)->pc, p->bad_target, tag);
-    const uam_frame_state *fs = uam_machine_frames(m, 0);
+    const uam_frame_state *fs = uam_frames_state(fr, 0);
     CHECK(fs != NULL, "%s: no frame state", tag);
     if (fs) {
         EQ64(fs->bad_returns, 1, tag);
@@ -199,7 +207,7 @@ static void test_return_guard(const prog *p, backend bk)
     }
     /* f's frame went with its return; g's is still there: its return matched nothing. */
     uam_frame bt[4];
-    const size_t n = uam_machine_backtrace(m, 0, bt, 4);
+    const size_t n = uam_frames_backtrace(fr, 0, bt, 4);
     EQ64(n, 1, tag);
     if (n == 1) {
         EQ64(bt[0].ret, p->ret_g, tag);
@@ -215,20 +223,24 @@ static void test_return_modes(const prog *p, backend bk)
     snprintf(tag, sizeof(tag), "%s/%s", p->name, bk_name[bk]);
     {
         uam_machine *m = machine_for(p, bk);
-        CHECK(uam_machine_track_calls(m, true) == UAM_OK, "%s: tracking on", tag);
+        uam_instrument *fr = uam_frames_create(m, "frames", NULL);
+        CHECK(fr, "%s: tracking on", tag);
         CHECK(uam_machine_run(m, 200) == UAM_STOP_INSN_LIMIT,
               "%s: tracking alone stopped the run", tag);
         EQ64(uam_machine_guard_hits(m), 0, tag);
-        CHECK(uam_machine_frames(m, 0)->bad_returns >= 1, "%s: the bad return was not counted", tag);
-        CHECK(uam_machine_track_calls(m, false) == UAM_OK && !uam_machine_frames(m, 0), "%s: off", tag);
+        CHECK(uam_frames_state(fr, 0)->bad_returns >= 1, "%s: the bad return was not counted", tag);
+        uam_instrument_remove(fr);
+        CHECK(!uam_machine_cpu(m, 0)->frames && !uam_machine_find_instrument(m, "frames"),
+              "%s: off", tag);
         CHECK(uam_machine_run(m, 200) == UAM_STOP_INSN_LIMIT,
               "%s: runs on without tracking", tag);
         tm_free(m);
     }
     {
         uam_machine *m = machine_for(p, bk);
-        CHECK(uam_machine_guard_returns(m, true, UAM_GUARD_STOP) == UAM_OK, "%s: guard on", tag);
-        CHECK(uam_machine_add_return_site(m, p->bad_target) == UAM_OK, "%s: add site", tag);
+        uam_instrument *fr = guard_on(m, UAM_GUARD_STOP);
+        CHECK(fr, "%s: guard on", tag);
+        CHECK(uam_frames_add_return_site(fr, p->bad_target) == UAM_OK, "%s: add site", tag);
         CHECK(uam_machine_run(m, 200) == UAM_STOP_INSN_LIMIT,
               "%s: a named target stopped the run", tag);
         EQ64(uam_machine_guard_hits(m), 0, tag);
@@ -237,7 +249,8 @@ static void test_return_modes(const prog *p, backend bk)
     {
         uam_machine *m = machine_for(p, bk);
         uam_machine_set_guard_log(m, NULL);
-        CHECK(uam_machine_guard_returns(m, true, UAM_GUARD_LOG) == UAM_OK, "%s: log on", tag);
+        uam_instrument *fr = guard_on(m, UAM_GUARD_LOG);
+        CHECK(fr, "%s: log on", tag);
         CHECK(uam_machine_run(m, 200) == UAM_STOP_INSN_LIMIT,
               "%s: LOG stopped the run", tag);
         EQ64(uam_machine_guard_hits(m), 1, tag);   /* each address once */
@@ -251,20 +264,21 @@ static void test_frames_snapshot(const prog *p, backend bk)
     char tag[64];
     snprintf(tag, sizeof(tag), "%s/%s snapshot", p->name, bk_name[bk]);
     uam_machine *m = machine_for(p, bk);
-    CHECK(uam_machine_guard_returns(m, true, UAM_GUARD_STOP) == UAM_OK, "%s: guard on", tag);
+    uam_instrument *fr = guard_on(m, UAM_GUARD_STOP);
+    CHECK(fr, "%s: guard on", tag);
     /* Stop inside g: its frame is live. */
     for (int i = 0; i < 50 && uam_machine_cpu(m, 0)->pc != p->g; i++)
         uam_machine_run(m, 1);
     EQ64(uam_machine_cpu(m, 0)->pc, p->g, tag);
     uam_frame before[4], after[4];
-    const size_t nb = uam_machine_backtrace(m, 0, before, 4);
+    const size_t nb = uam_frames_backtrace(fr, 0, before, 4);
     EQ64(nb, 1, tag);
     uam_snapshot *snap = NULL;
     CHECK(uam_snapshot_take(m, &snap) == UAM_OK, "%s: take", tag);
     CHECK(uam_machine_run(m, 1000) == UAM_STOP_GUARD, "%s: first run", tag);
     for (int round = 0; round < 3 && snap; round++) {
         CHECK(uam_snapshot_restore(m, snap) == UAM_OK, "%s: restore", tag);
-        const size_t na = uam_machine_backtrace(m, 0, after, 4);
+        const size_t na = uam_frames_backtrace(fr, 0, after, 4);
         CHECK(na == nb && !memcmp(before, after, sizeof(*before) * nb), "%s: frames differ after a restore", tag);
         const uint64_t hits = uam_machine_guard_hits(m);
         CHECK(uam_machine_run(m, 1000) == UAM_STOP_GUARD, "%s: run after restore", tag);
@@ -305,11 +319,12 @@ static void test_frames_shapes(backend bk)
         w[11] = RV_RET;                  /* 2c  ret */
         p.n = 12;
         uam_machine *m = machine_for(&p, bk);
-        CHECK(uam_machine_guard_returns(m, true, UAM_GUARD_STOP) == UAM_OK, "recursion: guard on");
+        uam_instrument *fr = guard_on(m, UAM_GUARD_STOP);
+        CHECK(fr, "recursion: guard on");
         CHECK(uam_machine_run(m, 20000) == UAM_STOP_INSN_LIMIT,
               "%s: recursion stopped the run", bk_name[bk]);
         EQ64(uam_machine_cpu(m, 0)->pc, p.base + 0x0C, "recursion: back in main");
-        const uam_frame_state *fs = uam_machine_frames(m, 0);
+        const uam_frame_state *fs = uam_frames_state(fr, 0);
         EQ64(uam_machine_guard_hits(m), 0, "recursion: hits");
         EQ64(fs->bad_returns, 0, "recursion: bad returns");
         EQ64(uam_frame_depth(fs), 0, "recursion: frames left");
@@ -327,16 +342,17 @@ static void test_frames_shapes(backend bk)
         w[6] = 0xE12FFF1Eu;              /* 18  bx lr */
         p.n = 7;
         uam_machine *m = machine_for(&p, bk);
-        CHECK(uam_machine_guard_returns(m, true, UAM_GUARD_STOP) == UAM_OK, "conditional: guard on");
+        uam_instrument *fr = guard_on(m, UAM_GUARD_STOP);
+        CHECK(fr, "conditional: guard on");
         /* in f, before its return: exactly the taken call's frame */
         for (int i = 0; i < 20 && uam_machine_cpu(m, 0)->pc != p.base + 0x18; i++)
             uam_machine_run(m, 1);
         uam_frame bt[4];
-        EQ64(uam_machine_backtrace(m, 0, bt, 4), 1, "conditional: one frame in f");
+        EQ64(uam_frames_backtrace(fr, 0, bt, 4), 1, "conditional: one frame in f");
         EQ64(bt[0].ret, p.base + 0x0C, "conditional: the taken call's return address");
         CHECK(uam_machine_run(m, 200) == UAM_STOP_INSN_LIMIT,
               "%s: conditional stopped the run", bk_name[bk]);
-        const uam_frame_state *fs = uam_machine_frames(m, 0);
+        const uam_frame_state *fs = uam_frames_state(fr, 0);
         EQ64(uam_machine_guard_hits(m), 0, "conditional: hits");
         EQ64(fs->bad_returns + fs->resyncs, 0, "conditional: every return matched");
         EQ64(uam_frame_depth(fs), 0, "conditional: frames left");
