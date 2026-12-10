@@ -697,7 +697,7 @@ static void test_guards(bool jit)
     char line[256];
     uam_guard_hit_format(h, line, sizeof(line));
     CHECK(strstr(line, "read 4 at 0x80000ffc") && strstr(line, "physical 0xffc")
-          && strstr(line, "value 0x55667788"), "format: %s", line);
+          && strstr(line, "value 0x55667788") && strstr(line, "): hart0 pc 0x"), "format: %s", line);
     tm_free(m);
 
     /* Errors: an unmapped virtual range, bad specs. */

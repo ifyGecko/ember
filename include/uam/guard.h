@@ -93,6 +93,8 @@ typedef struct uam_guard_hit {
     const char      *name;        /* valid while the guard exists */
     uam_guard_action action;
     unsigned         cpu;         /* the processor that made the access (index) */
+    const char      *hart;        /* its hart's name, as the lines print it (NULL: a
+                                   * processor of no hart, printed cpuN) */
     uint64_t         pc;          /* STOP, once uam_machine_run has returned: the faulting
                                    * instruction. Otherwise the processor's pc when the
                                    * access was made (the start of its block, which may
@@ -178,7 +180,8 @@ void uam_machine_remove_guard_observer(uam_machine *m, int id);
 
 /* Where LOG hits are printed, one line each (default stderr; NULL: nowhere). */
 void uam_machine_set_guard_log(uam_machine *m, FILE *out);
-/* The one-line description used there, without a newline. */
+/* The one-line description used there, without a newline:
+ * "guard NAME (ACTION): HART pc 0x.. write 4 at 0x.. (+0) value 0x..". */
 void uam_guard_hit_format(const uam_guard_hit *hit, char *buf, size_t n);
 /* What happened, without who and where: "write 1 at 0x...: 1 past the end of the 24-byte
  * block at 0x..., allocated at 0x...", "returns to 0x..., which no call returns to". */

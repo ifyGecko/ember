@@ -402,7 +402,7 @@ or without gdb, as a log of every access with the pc that made it:
 RUN ... --watch 0x80004610+4              # works in a replay too
 ```
 ```
-guard 0x80004610+4 (log): cpu 0 pc 0x800003ec write 4 at 0x80004610 (+0) value 0x40000000 icount=436
+guard 0x80004610+4 (log): hart0 pc 0x800003ec write 4 at 0x80004610 (+0) value 0x40000000 icount=436
 ```
 
 **Where does the input sit, and who reads it?** Find the buffer the bytes land in (the
@@ -423,7 +423,7 @@ buffer it was given (this works in a replay, on any route):
 FUZZ --on 'pc=0x80000282,log a0 a1,dump a1 a0' --fuzz-replay INPUT < /dev/null
 ```
 ```
-rule pc=0x80000282: cpu 0 pc 0x80000282 a0=0x4 a1=0x80000530 icount=464
+rule pc=0x80000282: hart0 pc 0x80000282 a0=0x4 a1=0x80000530 icount=464
   0000000080000530  46 55 5a 21                                      |FUZ!|
 ```
 

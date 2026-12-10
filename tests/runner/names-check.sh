@@ -97,6 +97,6 @@ check_bad 'hart= given twice' --snapshot-at $MAIN,hart=hart1,hart=hart1
 check_bad 'hart=NAME (harts: hart0 hart1)' --on "pc=$MAIN,cpu=1,stop"
 check_bad 'unlike ISAs' --on "pc=$MAIN,set r8=1"
 rc=0; run --on "pc=$MAIN,hart=hart1,count=1,set r8=0x55,log r8" -n 20000 >/dev/null 2>"$T/err" || rc=$?
-grep -q '^rule pc=0x80020020: cpu 1 pc 0x80020020 r8=0x55 ' "$T/err" ||
+grep -q '^rule pc=0x80020020: hart1 pc 0x80020020 r8=0x55 ' "$T/err" ||
     fail "--on hart=hart1: $(cat "$T/err")"
 echo "names-check: ok"

@@ -44,10 +44,10 @@
  *
  *   set DST=EXPR store EXPR's value in DST: a register, or memory ([ADDR] below)
  *   log [EXPR...]  print a line with each EXPR's value (operands separated by spaces):
- *                  rule NAME: cpu 0 pc 0x8000123c a0=0x1 [sp+8]:4=0x20 icount=4711
- *                (cpu N: the hart's index)
+ *                  rule NAME: hart0 pc 0x8000123c a0=0x1 [sp+8]:4=0x20 icount=4711
+ *                (hart0: the hart's name)
  *                an access rule's line names the access and its instruction:
- *                  rule NAME: cpu 0 pc 0x80001230 write 4 at 0x80200010 value 0x1 icount=4711
+ *                  rule NAME: hart0 pc 0x80001230 write 4 at 0x80200010 value 0x1 icount=4711
  *   dump [p:]ADDR LEN   print that line with "dump 0xADDR+0xLEN", then the LEN bytes at
  *                ADDR (two expressions; at most 65536 bytes) as a hex dump
  *   stop         stop the run there (uam_machine_run returns UAM_STOP_HOOK), as a breakpoint

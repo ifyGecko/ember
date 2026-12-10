@@ -611,14 +611,24 @@ static bool eval(const expr *e, const fire *f, uint64_t *out, char *why, size_t 
 
 /* ---- firing ------------------------------------------------------------------- */
 
+/* The name the lines give a processor: its hart's, "cpuN" for one of no hart. */
+static const char *hart_name(const uam_cpu *cpu, char *buf, size_t n)
+{
+    if (uam_cpu_brick(cpu))
+        return uam_cpu_brick(cpu)->name;
+    snprintf(buf, n, "cpu%u", cpu->index);
+    return buf;
+}
+
 static void note_failure(rule *r, const uam_cpu *cpu, const char *what, const char *why)
 {
     r->failed++;
     if (r->told)
         return;
     r->told = true;
-    uam_log(UAM_LOG_INFO, "rules", "rule %s: %s failed: %s (cpu %u pc 0x%llx icount %llu); "
-            "its later failures are only counted", r->name, what, why, cpu->index,
+    char wb[24];
+    uam_log(UAM_LOG_INFO, "rules", "rule %s: %s failed: %s (%s pc 0x%llx icount %llu); "
+            "its later failures are only counted", r->name, what, why, hart_name(cpu, wb, sizeof(wb)),
             (unsigned long long)cpu->pc, (unsigned long long)cpu->icount);
 }
 
@@ -658,10 +668,12 @@ static void apply(rule *r, const action *a, const held *h, uam_cpu *cpu)
     }
 }
 
-/* "rule NAME: cpu N pc 0x..", and the access of an access rule. */
+/* "rule NAME: HART pc 0x..", and the access of an access rule. */
 static void log_head(const rule *r, const fire *f, FILE *out)
 {
-    fprintf(out, "rule %s: cpu %u pc 0x%llx", r->name, f->cpu->index, (unsigned long long)f->pc);
+    char wb[24];
+    fprintf(out, "rule %s: %s pc 0x%llx", r->name, hart_name(f->cpu, wb, sizeof(wb)),
+            (unsigned long long)f->pc);
     if (f->acc)
         fprintf(out, " %s %u at 0x%llx value 0x%llx", f->acc->is_write ? "write" : "read",
                 f->acc->size, (unsigned long long)f->acc->addr, (unsigned long long)f->acc->val);

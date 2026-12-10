@@ -235,8 +235,8 @@ holds, and then logs values, dumps memory, changes something, or stops.
 --on 'pc=0x800003a6,set a5=0x80000530'
 ```
 ```
-rule pc=0x80000282: cpu 0 pc 0x80000282 a0=0x4 a1=0x80000530 icount=464
-rule pc=0x80000282: cpu 0 pc 0x80000282 dump 0x80000530+0x4 icount=464
+rule pc=0x80000282: hart0 pc 0x80000282 a0=0x4 a1=0x80000530 icount=464
+rule pc=0x80000282: hart0 pc 0x80000282 dump 0x80000530+0x4 icount=464
   0000000080000530  46 55 5a 21                                      |FUZ!|
 ```
 
@@ -252,8 +252,8 @@ ends a plain run with exit status 127; in a replay it ends the input with the ve
 --watch [p:]ADDR+LEN[:r|w]      log every access by the processors; repeatable
 ```
 ```
-guard 0x80000530+4 (log): cpu 0 pc 0x800003ec write 1 at 0x80000530 (+0) value 0x46 icount=436
-guard 0x80000530+4 (log): cpu 0 pc 0x8000029a read 1 at 0x80000530 (+0) value 0x46 icount=474
+guard 0x80000530+4 (log): hart0 pc 0x800003ec write 1 at 0x80000530 (+0) value 0x46 icount=436
+guard 0x80000530+4 (log): hart0 pc 0x8000029a read 1 at 0x80000530 (+0) value 0x46 icount=474
 ```
 Each line: the instruction (`pc`), read or write, the size, the address and its offset
 into the watched range, the value, and when. Watching the input buffer gives the parser's
@@ -272,7 +272,7 @@ they are used, as the processor maps memory then.
 --guard [p:]ADDR[-BEFORE][+AFTER][:r|w|rw][,stop|,fault|,log][,name=NAME]
 ```
 ```
-uam-run: guard bad (stop): cpu 0 pc 0x800003a6 write 4 at 0x40000000 (+0) value 0x211c16
+uam-run: guard bad (stop): hart0 pc 0x800003a6 write 4 at 0x40000000 (+0) value 0x211c16
 uam-run: guarded memory access (status 0) at pc=0x800003a6 after 517 instructions
 ```
 The access is stopped **before** it happens (exit status 129; in a replay the verdict is

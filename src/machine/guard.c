@@ -158,11 +158,22 @@ void uam_guard_hit_describe(const uam_guard_hit *h, char *buf, size_t n)
         snprintf(buf + k, n - (size_t)k, ", freed at 0x%llx", (unsigned long long)h->site[1]);
 }
 
+/* Who made the access: its hart's name, "cpuN" for a processor of no hart. */
+static const char *who(const uam_guard_hit *h, char *buf, size_t n)
+{
+    if (h->hart)
+        return h->hart;
+    snprintf(buf, n, "cpu%u", h->cpu);
+    return buf;
+}
+
 /* The hits that are not an access to a guard's own range. */
 static void format_other(const uam_guard_hit *h, char *buf, size_t n)
 {
-    int k = snprintf(buf, n, "guard %s (%s): cpu %u pc 0x%llx ", h->name ? h->name : "?",
-                     uam_guard_action_str(h->action), h->cpu, (unsigned long long)h->pc);
+    char wb[24];
+    int k = snprintf(buf, n, "guard %s (%s): %s pc 0x%llx ", h->name ? h->name : "?",
+                     uam_guard_action_str(h->action), who(h, wb, sizeof(wb)),
+                     (unsigned long long)h->pc);
     if (k >= 0 && (size_t)k < n)
         uam_guard_hit_describe(h, buf + k, n - (size_t)k);
 }
@@ -179,8 +190,10 @@ void uam_guard_hit_format(const uam_guard_hit *h, char *buf, size_t n)
         snprintf(where, sizeof(where), "%llu before its start", (unsigned long long)-rel);
     else
         snprintf(where, sizeof(where), "+%llu", (unsigned long long)rel);
-    int k = snprintf(buf, n, "guard %s (%s): cpu %u pc 0x%llx %s %u at 0x%llx (%s",
-                     h->name, uam_guard_action_str(h->action), h->cpu, (unsigned long long)h->pc,
+    char wb[24];
+    int k = snprintf(buf, n, "guard %s (%s): %s pc 0x%llx %s %u at 0x%llx (%s",
+                     h->name, uam_guard_action_str(h->action), who(h, wb, sizeof(wb)),
+                     (unsigned long long)h->pc,
                      h->is_write ? "write" : "read", h->size, (unsigned long long)h->addr, where);
     if (k < 0 || (size_t)k >= n)
         return;
@@ -203,10 +216,12 @@ static void on_access(void *ctx, uint64_t pa, unsigned size, bool is_write, uint
     uam_machine *m = g->set->base.brick.machine;
     struct uam_guard_record *s = m->guards;
     unsigned hart = uam_machine_current_cpu(m);
+    const uam_cpu *cpu = uam_machine_cpu(m, hart);
     const bool refused = g->spec.action != UAM_GUARD_LOG;
     s->last = (uam_guard_hit){
         .id = g->id, .name = g->name, .action = g->spec.action, .cpu = hart,
-        .pc = uam_machine_cpu(m, hart)->insn_pc,   /* the accessing instruction */
+        .hart = uam_cpu_brick(cpu) ? uam_cpu_brick(cpu)->name : NULL,
+        .pc = cpu->insn_pc,   /* the accessing instruction */
         .addr = g->spec.addr + p->off + (pa - p->pa),   /* wraps when it starts earlier */
         .start = g->spec.addr, .len = g->spec.len, .paddr = pa, .size = size,
         .is_write = is_write, .val = refused && !is_write ? 0 : val,

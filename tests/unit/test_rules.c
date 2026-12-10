@@ -298,13 +298,13 @@ static void test_log(bool jit)
     text[n] = '\0';
     fclose(out);
     static const char *const want[] = {
-        "rule bare: cpu 0 pc 0x24 icount=9\n",
-        "rule unreadable: cpu 0 pc 0x24 [p:0x40000000]=? s2=0x0 icount=9\n",
-        "rule ops: cpu 0 pc 0x28 1+2*3=0x7 (1+2)*3=0x9 1<<4|1=0x11 5&3==3=0x1 -1>>60=0xf !0=0x1 "
+        "rule bare: hart0 pc 0x24 icount=9\n",
+        "rule unreadable: hart0 pc 0x24 [p:0x40000000]=? s2=0x0 icount=9\n",
+        "rule ops: hart0 pc 0x28 1+2*3=0x7 (1+2)*3=0x9 1<<4|1=0x11 5&3==3=0x1 -1>>60=0xf !0=0x1 "
         "~0&0xff=0xff 7-2-1=0x4 2<3&&3<=3=0x1 0||0=0x0 6^3=0x5 2>=3=0x0 1!=1=0x0 3>2=0x1 "
         "[sp+4]:1+[sp+4]:2=0xaa icount=10\n",
-        "rule mid: cpu 0 pc 0x2c a0=0x1 [sp+4]:4=0x55 [p:0x10000]:1=0x55 pc=0x2c icount=11\n",
-        "rule mid: cpu 0 pc 0x2c a0=0x2 [sp+4]:4=0x55 [p:0x10000]:1=0x55 pc=0x2c icount=14\n",
+        "rule mid: hart0 pc 0x2c a0=0x1 [sp+4]:4=0x55 [p:0x10000]:1=0x55 pc=0x2c icount=11\n",
+        "rule mid: hart0 pc 0x2c a0=0x2 [sp+4]:4=0x55 [p:0x10000]:1=0x55 pc=0x2c icount=14\n",
     };
     const char *at = text;
     for (size_t i = 0; i < UAM_ARRAY_LEN(want); i++) {
@@ -452,7 +452,7 @@ static void test_smp(bool jit)
     const size_t n = fread(text, 1, sizeof(text) - 1, out);
     text[n] = '\0';
     fclose(out);
-    CHECK(!strncmp(text, "rule pc=0x28: cpu 1 pc 0x28 a0=0x0 icount=", 42), "%s: the log names "
+    CHECK(!strncmp(text, "rule pc=0x28: hart1 pc 0x28 a0=0x0 icount=", 42), "%s: the log names "
           "the processor: %s", md, text);
 
     char err[256] = "";
@@ -498,7 +498,7 @@ static void test_access(bool jit)
           (unsigned long long)ri.fired);
     slurp(out, text, sizeof(text));
     /* after the storing instruction: pc is the next one, memory holds the value */
-    CHECK(!strcmp(text, "rule req: cpu 0 pc 0x10 write 4 at 0x8004 value 0x55 pc=0x14 addr=0x8004 "
+    CHECK(!strcmp(text, "rule req: hart0 pc 0x10 write 4 at 0x8004 value 0x55 pc=0x14 addr=0x8004 "
                         "value=0x55 [addr]=0x55 icount=5\n"), "%s: write rule's line: %s", md, text);
     CHECK(uam_machine_bus(m)->n_watches == 1, "%s: %u watches", md, (unsigned)uam_machine_bus(m)->n_watches);
     uam_instrument_remove(rs);
@@ -516,7 +516,7 @@ static void test_access(bool jit)
           "%s: read rule fired=%llu arrivals=%llu", md, (unsigned long long)info(rs, r).fired,
           (unsigned long long)info(rs, r).arrivals);
     slurp(out, text, sizeof(text));
-    CHECK(!strcmp(text, "rule read=p:0x10000: cpu 0 pc 0x18 read 4 at 0x10000 value 0x0 t3=0x0 "
+    CHECK(!strcmp(text, "rule read=p:0x10000: hart0 pc 0x18 read 4 at 0x10000 value 0x0 t3=0x0 "
                         "icount=7\n"), "%s: read rule's line: %s", md, text);
     tm_free(m);
 
@@ -530,11 +530,11 @@ static void test_access(bool jit)
     add(rs, "pc=0x14,set [[sp]]=[sp+4]");
     run(m, 5000, "access rule", jit);
     slurp(out, text, sizeof(text));
-    CHECK(!strcmp(text, "rule any: cpu 0 pc 0x8 write 4 at 0x8000 value 0x10000 icount=3\n"
-                        "rule any: cpu 0 pc 0x10 write 4 at 0x8004 value 0x55 icount=5\n"
-                        "rule v: cpu 0 pc 0x10 write 4 at 0x8004 value 0x55 icount=5\n"
-                        "rule any: cpu 0 pc 0x14 read 4 at 0x8000 value 0x10000 icount=6\n"
-                        "rule v: cpu 0 pc 0x1c read 4 at 0x8004 value 0x55 icount=8\n"),
+    CHECK(!strcmp(text, "rule any: hart0 pc 0x8 write 4 at 0x8000 value 0x10000 icount=3\n"
+                        "rule any: hart0 pc 0x10 write 4 at 0x8004 value 0x55 icount=5\n"
+                        "rule v: hart0 pc 0x10 write 4 at 0x8004 value 0x55 icount=5\n"
+                        "rule any: hart0 pc 0x14 read 4 at 0x8000 value 0x10000 icount=6\n"
+                        "rule v: hart0 pc 0x1c read 4 at 0x8004 value 0x55 icount=8\n"),
           "%s: access rules' lines:\n%s", md, text);
     tm_free(m);
 
@@ -709,16 +709,16 @@ static void test_dump(bool jit)
     run(m, 1000, "dump", jit);
     slurp(out, text, sizeof(text));
     CHECK(!strcmp(text,
-        "rule w: cpu 0 pc 0x10 write 4 at 0x8004 value 0x55 dump 0x8000+0x8 icount=5\n"
+        "rule w: hart0 pc 0x10 write 4 at 0x8004 value 0x55 dump 0x8000+0x8 icount=5\n"
         "  0000000000008000  00 00 01 00 55 00 00 00                          |....U...|\n"
-        "rule d: cpu 0 pc 0x24 dump 0x8000+0x8 icount=9\n"
+        "rule d: hart0 pc 0x24 dump 0x8000+0x8 icount=9\n"
         "  0000000000008000  00 00 01 00 55 00 00 00                          |....U...|\n"
-        "rule d: cpu 0 pc 0x24 dump p:0x1000e+0x14 icount=9\n"
+        "rule d: hart0 pc 0x24 dump p:0x1000e+0x14 icount=9\n"
         "  000000000001000e  00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00  |................|\n"
         "  000000000001001e  00 00 00 00                                      |....|\n"
-        "rule d: cpu 0 pc 0x24 dump p:0x40000000+0x4 icount=9\n"
+        "rule d: hart0 pc 0x24 dump p:0x40000000+0x4 icount=9\n"
         "  (physical 0x40000000 cannot be read)\n"
-        "rule d: cpu 0 pc 0x24 dump p:0xffffe+0x4 icount=9\n"
+        "rule d: hart0 pc 0x24 dump p:0xffffe+0x4 icount=9\n"
         "  00000000000ffffe  00 00                                            |..|\n"
         "  (physical 0x100000 cannot be read)\n"), "%s: dumps:\n%s", md, text);
     CHECK(info(rs, d).failed == 3, "%s: %llu dumps failed, not 3", md,
@@ -767,9 +767,9 @@ static void test_mips_be(bool jit)
           "failed=%llu", md, (unsigned long long)info(rs, r).failed);
     char text[512];
     slurp(out, text, sizeof(text));
-    CHECK(!strcmp(text, "rule k0: cpu 0 pc 0x80000004 write 4 at 0x80010020 value 0x80010000 "
+    CHECK(!strcmp(text, "rule k0: hart0 pc 0x80000004 write 4 at 0x80010020 value 0x80010000 "
                         "value=0x80010000 [addr]=0x80010000 [p:0x10020]:2=0x8001 icount=2\n"
-                        "rule k1: cpu 0 pc 0x80000004 write 4 at 0xa0010020 value 0x80010000 "
+                        "rule k1: hart0 pc 0x80000004 write 4 at 0xa0010020 value 0x80010000 "
                         "icount=2\n"), "%s: access rules on virtual ranges:\n%s", md, text);
     char err[256] = "";
     CHECK(uam_rules_add(rs, "write=0x00010020,len=4,log", err, sizeof(err)) < 0

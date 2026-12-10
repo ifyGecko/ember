@@ -523,7 +523,7 @@ bytes (1 unless given; in the space `space=` names, else the one the `hart=` har
 else the machine's first; virtual as that hart, or the first of the space, maps them when the
 run starts, `p:` physical), once that instruction has completed. The actions are `set DST=EXPR` (store into a register or
 into memory, `[ADDR]`), `log [EXPR...]` (a line with each value:
-`rule NAME: cpu 0 pc 0x.. a0=0x1 [sp+8]:4=0x20 icount=N`; an access rule's line also says
+`rule NAME: hart0 pc 0x.. a0=0x1 [sp+8]:4=0x20 icount=N`; an access rule's line also says
 `write 4 at 0x.. value 0x..` and names the accessing instruction), `dump [p:]ADDR LEN` (a hex
 dump of up to 64K bytes) and `stop` (exit 127, as `--break`). Expressions are C's on unsigned
 64-bit values: numbers, registers as the ISA's gdb description names them (and `pc`), the

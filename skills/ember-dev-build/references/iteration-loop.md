@@ -123,7 +123,7 @@ trace and probe, and when to use which):
 | `[error] snapshot: device X ... has no save/restore` | a device that does not take part in snapshots (`device-anatomy.md`) |
 | `[error] abi: ...` (exit 2) | board and libuam built from different ember headers: `scripts/build-ember.sh` |
 | `exc: kind=K (NAME) pc=.. cause=.. tval=.. icount=N` | `--trace exc`: every synchronous exception (kind 0 = `trap`, a guest trap; 2/3 = `load-fault`/`store-fault`; cause is ISA-defined: the MIPS ExcCode, RISC-V mcause, x86 vector, ...; `uam/isa/*.h`) |
-| `guard NAME (stop\|fault\|log): cpu N pc .. read\|write S at ..` | a `--guard` / `--watch` hit (a `--watch` line ends with `icount=N`) |
+| `guard NAME (stop\|fault\|log): HART pc .. read\|write S at ..` | a `--guard` / `--watch` hit (a `--watch` line ends with `icount=N`) |
 | `[error] z80: pc=..: load from nothing at 0x..: core halted` | an AVR, 8-bit PIC, 8051, 6502 or Z80 stopped: it has no bus-error exception to take |
 | `[warn] m6502: pc=..: JAM: the core stops until reset` | an NMOS 6502 executed a JAM opcode |
 | `[warn] chardev: console input: N byte(s) never sent, waiting for '...'` | scripted console input whose prompt never came |

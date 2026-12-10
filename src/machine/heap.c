@@ -228,6 +228,7 @@ static void report(heap *h, uam_guard_kind kind, const blk *b, uint64_t addr, ui
     const bool refused = h->action != UAM_GUARD_LOG;
     uam_guard_hit hit = {
         .kind = kind, .name = h->base_.brick.name, .action = h->action, .cpu = hart,
+        .hart = uam_cpu_brick(cpu) ? uam_cpu_brick(cpu)->name : NULL,
         .pc = in_access ? cpu->insn_pc : cpu->pc,
         .addr = addr, .paddr = paddr, .size = size, .is_write = is_write,
         .val = refused && !is_write ? 0 : val,

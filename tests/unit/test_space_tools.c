@@ -440,9 +440,9 @@ static void test_rules_space(void)
     rewind(out);
     text[fread(text, 1, sizeof(text) - 1, out)] = '\0';
     fclose(out);
-    CHECK(strstr(text, "rule h1: cpu 1 ") && strstr(text, "value=0x22")
-          && !strstr(text, "rule h1: cpu 0 ") && strstr(text, "rule first: cpu 0 ")
-          && !strstr(text, "rule first: cpu 1 "), "each rule logs its hart's stores:\n%.400s", text);
+    CHECK(strstr(text, "rule h1: hart1 ") && strstr(text, "value=0x22")
+          && !strstr(text, "rule h1: hart0 ") && strstr(text, "rule first: hart0 ")
+          && !strstr(text, "rule first: hart1 "), "each rule logs its hart's stores:\n%.400s", text);
 
     /* The selectors as a tool resolves them on this machine. */
     uam_name_sel sel = { 0 };

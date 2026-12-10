@@ -48,7 +48,7 @@ for mode in interp jit nochain; do
 done
 [ "$(wc -l <"$T/interp.r")" -eq 3 ] || fail "log: count=3 gave $(wc -l <"$T/interp.r") lines"
 head -1 "$T/interp.r" |
-    grep -Eq '^rule say: cpu 0 pc 0x80000[0-9a-f]+ a0=0x8000[0-9a-f]+ \[a0\]:1=0x55 \[sp\]=0x[0-9a-f]+ icount=[0-9]+$' ||
+    grep -Eq '^rule say: hart0 pc 0x80000[0-9a-f]+ a0=0x8000[0-9a-f]+ \[a0\]:1=0x55 \[sp\]=0x[0-9a-f]+ icount=[0-9]+$' ||
     fail "log: the first line is '$(head -1 "$T/interp.r")'"
 cmp -s "$T/interp.r" "$T/jit.r" || fail "log lines differ: interpreter vs --jit"
 cmp -s "$T/interp.r" "$T/nochain.r" || fail "log lines differ: interpreter vs --jit --no-chain"
@@ -63,7 +63,7 @@ rc=0
 $RUN --on 'pc=run_test,name=second,if [a0]:1==0x62,log a0,stop' --on 'pc=puts_,set t6=t6' -s "$FW" \
     </dev/null >"$T/out" 2>"$T/err" || rc=$?
 [ "$rc" -eq 127 ] || fail "stop: exit $rc, expected 127"
-at=$(sed -n 's/^rule second: cpu 0 pc \(0x[0-9a-f]*\) a0=0x[0-9a-f]* icount=\([0-9]*\)$/\1 \2/p' "$T/err")
+at=$(sed -n 's/^rule second: hart0 pc \(0x[0-9a-f]*\) a0=0x[0-9a-f]* icount=\([0-9]*\)$/\1 \2/p' "$T/err")
 [ -n "$at" ] || fail "stop: no log line before the stop"
 grep -q "^uam-run: rule second stopped the run at ${at% *} (icount ${at#* })\$" "$T/err" ||
     fail "stop: the stop is not attributed to the rule"
@@ -154,7 +154,7 @@ for mode in interp jit nochain; do
     grep '^rule ' "$T/$mode" >"$T/$mode.a" || fail "$mode: no access rule lines"
 done
 printf '%s\n' 0x55 0x41 0x4d >"$T/want"   # "UAM"
-sed -n 's/^rule tx: cpu 0 pc 0x[0-9a-f]* write 1 at 0x10000000 value \(0x[0-9a-f]*\) a0=0x[0-9a-f]* icount=[0-9]*$/\1/p' \
+sed -n 's/^rule tx: hart0 pc 0x[0-9a-f]* write 1 at 0x10000000 value \(0x[0-9a-f]*\) a0=0x[0-9a-f]* icount=[0-9]*$/\1/p' \
     "$T/interp.a" | cmp -s - "$T/want" || fail "access: the UART rule's lines are $(cat "$T/interp.a")"
 cmp -s "$T/interp.a" "$T/jit.a" || fail "access rule lines differ: interpreter vs --jit"
 cmp -s "$T/interp.a" "$T/nochain.a" || fail "access rule lines differ: interpreter vs --jit --no-chain"
@@ -165,7 +165,7 @@ $RUN --on 'pc=puts_,count=1,name=at,log a0' "$FW" </dev/null >/dev/null 2>"$T/er
 str=$(sed -n 's/^rule at: .* a0=\(0x[0-9a-f]*\) icount.*/\1/p' "$T/err")
 $RUN --on "read=$str,len=3,name=rd,if value==0x41,log addr-$str" "$FW" </dev/null >/dev/null 2>"$T/err" ||
     fail "the self-test failed with a read rule"
-grep -q "^rule rd: cpu 0 pc 0x[0-9a-f]* read 1 at 0x[0-9a-f]* value 0x41 addr-$str=0x1 icount=[0-9]*\$" "$T/err" ||
+grep -q "^rule rd: hart0 pc 0x[0-9a-f]* read 1 at 0x[0-9a-f]* value 0x41 addr-$str=0x1 icount=[0-9]*\$" "$T/err" ||
     fail "read: no line for the banner's second byte: $(grep '^rule' "$T/err" | head -3)"
 # (puts_ loads each byte twice: for its loop test and to send it)
 [ "$(grep -c '^rule rd: ' "$T/err")" -eq 2 ] && ! grep '^rule rd: ' "$T/err" | grep -qv ' value 0x41 ' ||
@@ -176,7 +176,7 @@ $RUN --on "read=$str,len=3,name=rd,if value==0x4d,log" --load-snapshot "$T/p.sna
 ! grep -q '^rule rd: ' "$T/err" || fail "access: the banner was read again after the snapshot"
 $RUN --on 'write=p:0x10000000,name=tx,log' --load-snapshot "$T/p.snap" "$FW" </dev/null \
     >/dev/null 2>"$T/err" || fail "the self-test failed with a UART rule from a snapshot"
-grep '^rule tx: ' "$T/err" | head -1 | grep -q '^rule tx: cpu 0 pc 0x[0-9a-f]* write 1 at 0x10000000 value 0x5b ' ||
+grep '^rule tx: ' "$T/err" | head -1 | grep -q '^rule tx: hart0 pc 0x[0-9a-f]* write 1 at 0x10000000 value 0x5b ' ||
     fail "access: no UART write seen after the snapshot"
 rc=0; $RUN --on 'write=p:0x10000000,len=0,stop' "$FW" </dev/null >/dev/null 2>"$T/err" || rc=$?
 [ "$rc" -eq 2 ] || fail "access: len=0 accepted"
@@ -184,7 +184,7 @@ rc=0; $RUN --on 'write=p:0x10000000,len=0,stop' "$FW" </dev/null >/dev/null 2>"$
 # ---- dump -----------------------------------------------------------------------------------------
 $RUN --on 'pc=puts_,count=1,name=d,dump a0 16' "$FW" </dev/null >/dev/null 2>"$T/err" ||
     fail "the self-test failed with a dump rule"
-grep -q "^rule d: cpu 0 pc 0x[0-9a-f]* dump $str+0x10 icount=[0-9]*\$" "$T/err" || fail "dump: no header line"
+grep -q "^rule d: hart0 pc 0x[0-9a-f]* dump $str+0x10 icount=[0-9]*\$" "$T/err" || fail "dump: no header line"
 grep -q "^  00000000${str#0x}  55 41 4d 20 73 65 6c 66 2d 74 65 73 74 20 28 72  |UAM self-test (r|\$" "$T/err" ||
     fail "dump: the banner's bytes are not shown: $(grep -A1 '^rule d' "$T/err")"
 
