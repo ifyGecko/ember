@@ -91,44 +91,47 @@
  * a failed action is skipped, and each is counted (uam_rule_info.failed). Nothing is
  * printed for it but one line at UAM_LOG_INFO for a rule's first failure.
  *
- * Rules are configuration, as PC hooks are: a snapshot does not hold them. The exception
- * is what decides the machine's future: how often a rule with count=N has fired, and the
- * stores of a rule with delay=N that are on their way. A set with such a rule registers
- * the extra state "rules-NAME" (uam_machine_add_state), so restoring a snapshot brings
- * both back - and a snapshot taken with rules that have a count or a delay restores only
- * into a machine with the same such rules, one taken without them only into a machine
- * without. Add them before the first snapshot is taken or restored.
+ * A rule set is an instrument on the whole machine (instrument.h, type "rules", named by
+ * its create call); cpu=N picks a hart. It observes while no rule of it stores; once one
+ * has a `set` action it alters the guest, and is in the brick list of a snapshot taken
+ * from then on: a snapshot taken with it restores only into a machine with an altering
+ * set of that name, one taken without it (before its first storing rule, too) only into a
+ * machine without. Rules are configuration, as PC hooks are: a snapshot does not hold
+ * them. The exception is what decides the machine's future: how often a rule with count=N
+ * has fired, and the stores of a rule with delay=N that are on their way. A set with such
+ * a rule keeps the record "rules-NAME" (uam_instrument_save_as, from its first such rule
+ * on), so restoring a snapshot brings both back - and a snapshot taken with rules that
+ * have a count or a delay restores only into a machine with the same such rules, one taken
+ * without them only into a machine without. Add them before the first snapshot is taken
+ * or restored.
  *
  * A hooked pc costs what a PC hook costs: blocks end there, and are not chained or
  * skipped as a spin loop (so a rule on a wait loop is checked on every pass). A watched
  * range costs what a bus watch costs: accesses to its pages take the bus's slow path.
  *
- * Dependencies: machine.h.
+ * Dependencies: instrument.h, machine.h.
  */
 #ifndef UAM_RULES_H
 #define UAM_RULES_H
 
 #include <stdio.h>
 
+#include "uam/instrument.h"
 #include "uam/machine.h"
-
-typedef struct uam_rules uam_rules;
 
 /* The value of the symbol `name`; false if there is none. */
 typedef bool (*uam_rule_symbol_fn)(void *ctx, const char *name, uint64_t *value);
 
 /*
- * A rule set for machine m, empty. `name` tells the machine's rule sets apart (a board's
- * and a tool's): it names the set's counts in snapshots and must be unique per machine.
- * Create it once the machine has its processors (after uam_machine_add_harts). NULL: out
- * of memory.
+ * A rule set, empty, as the instrument `name` on machine m: `target` is NULL (the whole
+ * machine; cpu=N picks a hart). The name tells the machine's rule sets apart (a board's
+ * and a tool's) and names the set's counts in snapshots ("rules-NAME"). Create it once the
+ * machine has its processors (after uam_machine_add_harts). NULL with an error line: a
+ * target, a name taken, out of memory. uam_instrument_remove takes its hooks, watches and
+ * state out of the machine and frees it; so does freeing the machine. The calls below
+ * take the set (anything else: nothing done, -1, false, 0 or UAM_ERR_INVALID).
  */
-uam_rules *uam_rules_create(uam_machine *m, const char *name);
-/* Take the set's hooks and state out of the machine, which must still exist. The rules
- * stay readable (uam_rules_get); they no longer run. */
-void       uam_rules_detach(uam_rules *rs);
-/* Free the set: after uam_rules_detach, or once the machine is gone (uam_world_free). */
-void       uam_rules_free(uam_rules *rs);
+uam_instrument *uam_rules_create(uam_machine *m, const char *name, uam_brick *target);
 
 /*
  * Access rules watch physical memory, so a virtual range is translated when its rule is
@@ -139,20 +142,20 @@ void       uam_rules_free(uam_rules *rs);
  * be called again whenever the mappings a rule depends on have changed; on failure err
  * names the rule and the address, and that rule is left unarmed.
  */
-void       uam_rules_arm_later(uam_rules *rs);
-uam_status uam_rules_arm(uam_rules *rs, char *err, size_t errlen);
+void       uam_rules_arm_later(uam_instrument *set);
+uam_status uam_rules_arm(uam_instrument *set, char *err, size_t errlen);
 
 /* Symbols for the rules added from now on (NULL: none). */
-void       uam_rules_set_symbols(uam_rules *rs, uam_rule_symbol_fn fn, void *ctx);
+void       uam_rules_set_symbols(uam_instrument *set, uam_rule_symbol_fn fn, void *ctx);
 /* Where `log` actions print (default stderr). */
-void       uam_rules_set_log(uam_rules *rs, FILE *out);
+void       uam_rules_set_log(uam_instrument *set, FILE *out);
 
 /* Add the rule `text` (the grammar above). Returns its index in the set, or -1 with the
  * reason in err. */
-int        uam_rules_add(uam_rules *rs, const char *text, char *err, size_t errlen);
+int        uam_rules_add(uam_instrument *set, const char *text, char *err, size_t errlen);
 /* Add the rules in the file `path`: one per line; empty lines and lines starting with '#'
  * are skipped. On a bad line nothing more is added and err names the file and line. */
-uam_status uam_rules_add_file(uam_rules *rs, const char *path, char *err, size_t errlen);
+uam_status uam_rules_add_file(uam_instrument *set, const char *path, char *err, size_t errlen);
 
 typedef struct uam_rule_info {
     const char *name;
@@ -166,8 +169,8 @@ typedef struct uam_rule_info {
     bool        waiting;    /* stores of its last firing are still on their way */
 } uam_rule_info;
 
-size_t     uam_rules_n(const uam_rules *rs);
-bool       uam_rules_get(const uam_rules *rs, size_t i, uam_rule_info *out);
+size_t     uam_rules_n(const uam_instrument *set);
+bool       uam_rules_get(const uam_instrument *set, size_t i, uam_rule_info *out);
 
 /* The last `stop` action that ran: which rule, and where (an access rule: the accessing
  * instruction; the run stops after it). False if none has. */
@@ -176,14 +179,14 @@ typedef struct uam_rule_stop {
     unsigned    cpu;
     uint64_t    pc, icount;
 } uam_rule_stop;
-bool       uam_rules_last_stop(const uam_rules *rs, uam_rule_stop *out);
+bool       uam_rules_last_stop(const uam_instrument *set, uam_rule_stop *out);
 /* Forget the last stop, so that uam_rules_last_stop says whether one happens after this. */
-void       uam_rules_clear_stop(uam_rules *rs);
+void       uam_rules_clear_stop(uam_instrument *set);
 
 /* Turn rule i off (its pc is no longer hooked, its range no longer watched, and stores
  * of a delay on their way are dropped) or on again. A rule that is off keeps its
  * place, its counts and its part of the set's snapshot state. Rules are on when added. */
-uam_status uam_rules_enable(uam_rules *rs, size_t i, bool on, char *err, size_t errlen);
-bool       uam_rules_enabled(const uam_rules *rs, size_t i);
+uam_status uam_rules_enable(uam_instrument *set, size_t i, bool on, char *err, size_t errlen);
+bool       uam_rules_enabled(const uam_instrument *set, size_t i);
 
 #endif /* UAM_RULES_H */

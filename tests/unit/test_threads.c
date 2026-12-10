@@ -312,7 +312,7 @@ static uint64_t rules_work(int idx)
     uint64_t h = 0xCBF29CE484222325ull;
     for (int round = 0; round < 100; round++) {
         uam_machine *m = rv_machine(idx);
-        uam_rules *rs = uam_rules_create(m, "threads");
+        uam_instrument *rs = uam_rules_create(m, "threads", NULL);
         CHECK(rs != NULL, "rules: set");
         if (!rs) {
             tm_free(m);
@@ -339,7 +339,6 @@ static uint64_t rules_work(int idx)
             h = fnv(h, buf, n);
             fclose(out);
         }
-        uam_rules_free(rs);
         h = digest(m, h);
         tm_free(m);
     }

@@ -1208,7 +1208,7 @@ typedef struct mon_run {
     uam_machine *m;
     rtrace      *rt;
     uam_chardev *console;
-    uam_rules   *rules;     /* --on: their log follows the trace output */
+    uam_instrument *rules;  /* --on: their log follows the trace output */
     FILE        *own_fp;    /* "trace file": opened here, closed at the end */
     unsigned     n_mmio;    /* "mmio-rule" rules placed */
 } mon_run;
@@ -1466,7 +1466,7 @@ static int run_main(int argc, char **argv, const ext_set *es)
     char **log_pc_regs_text = NULL;   /* per --log-pc: its ",REG..." (NULL: none) */
     rule_arg *rule_args = NULL;       /* --on and --on-file, in the order given */
     unsigned n_rule_args = 0, cap_rule_args = 0;
-    uam_rules *rules = NULL;
+    uam_instrument *rules = NULL;   /* the --on rule set "run", the machine's */
     const char *trace_file = NULL;
     FILE *trace_fp = NULL;
     mon_run mrun = { 0 };   /* the runner's monitor commands (trace, mmio-rule) */
@@ -2307,7 +2307,7 @@ static int run_main(int argc, char **argv, const ext_set *es)
     /* The --on rules, before a snapshot is loaded: it may hold their counts. */
     if (n_rule_args) {
         char rerr[768];
-        bool ok = (rules = uam_rules_create(m, "run")) != NULL;
+        bool ok = (rules = uam_rules_create(m, "run", NULL)) != NULL;
         if (!ok)
             fprintf(stderr, "uam-run: out of memory\n");
         else
@@ -2916,7 +2916,6 @@ out_host:
     free(break_pcs.pc);
     free(syms.r);
     free(log_hits);   /* after the machine: the log hooks counted into it */
-    uam_rules_free(rules);   /* after the machine: its hooks pointed into it */
     free(rule_args);
     free(su);         /* after the machine: it was the bus's unmapped device */
     if (mrun.own_fp)

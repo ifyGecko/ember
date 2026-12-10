@@ -21,6 +21,7 @@
 #include "uam/frames.h"
 #include "uam/guard.h"
 #include "uam/instrument.h"
+#include "uam/rules.h"
 #include "uam/isa/mips32.h"
 #include "uam/isa/riscv.h"
 
@@ -400,6 +401,54 @@ static void test_frames(void)
     }
 }
 
+/* A register of a hart, by its debugger name. */
+static uint64_t hreg(uam_cpu *c, const char *name)
+{
+    unsigned r;
+    uint64_t v = 0;
+    CHECK(uam_isa_reg_by_name(c->isa, name, &r) && c->isa->gdb->read_reg(c, r, &v), "reg %s", name);
+    return v;
+}
+
+/* A rule set is on the whole machine; cpu=N puts a rule on one hart of the two. */
+static void test_rules(void)
+{
+    static const uint8_t spin[4] = { 0x6f, 0, 0, 0 };   /* RV32 j . */
+    for (int sealed = 0; sealed < 2; sealed++) {
+        uam_machine *m = two_isas(sealed);
+        uam_space_load_bytes(uam_machine_space(m), 0x80000000u, spin, sizeof(spin));
+        /* MIPS kseg0 0x80001000 is physical 0x1000 */
+        uam_space_map_ram(uam_machine_space(m), "low", 0, 1 << 16);
+        uam_cpu *c0 = uam_machine_cpu(m, 0), *c1 = uam_machine_cpu(m, 1);
+        log_capture();
+        uam_instrument *bad = uam_rules_create(m, "on-hart1", uam_machine_find(m, "hart1"));
+        const char *line = log_release();
+        CHECK(!bad && strstr(line, "whole machine"), "sealed %d: a set on a hart refused (%s)",
+              sealed, line);
+        uam_instrument *rs = uam_rules_create(m, "rules", NULL);
+        char err[256] = "";
+        CHECK(rs && !uam_instrument_target(rs) && !uam_instrument_altering(rs)
+              && !strcmp(uam_brick_type_name(&rs->brick), "rules"), "sealed %d: a set", sealed);
+        CHECK(uam_rules_add(rs, "pc=0x80001008,cpu=1,set r8=0x55", err, sizeof(err)) >= 0,
+              "sealed %d: a rule on hart1: %s", sealed, err);
+        CHECK(uam_instrument_altering(rs), "sealed %d: storing, altering", sealed);
+        if (!sealed)
+            tm_sealed(m);   /* placed before the seal: it stays */
+        /* the MIPS hart runs through nops, the RV32 one spins */
+        uam_hart_set_pc(uam_machine_hart(m, 1), 0x80001000u);
+        const uam_stop_reason why = uam_machine_run(m, 20000);
+        CHECK(hreg(c1, "r8") == 0x55 && hreg(c0, "t0") == 0, "sealed %d: it fired on the MIPS "
+              "hart alone (%llx / %llx; %s, pc %llx)", sealed, (unsigned long long)hreg(c1, "r8"),
+              (unsigned long long)hreg(c0, "t0"), uam_stop_reason_str(why),
+              (unsigned long long)c1->pc);
+        uam_rule_info ri;
+        CHECK(uam_rules_get(rs, 0, &ri) && ri.fired == 1, "sealed %d: once", sealed);
+        uam_instrument_remove(rs);
+        CHECK(!uam_machine_ninstruments(m), "sealed %d: removed", sealed);
+        uam_world_free(uam_machine_world(m));
+    }
+}
+
 int main(void)
 {
     test_place();
@@ -408,6 +457,7 @@ int main(void)
     test_cmp();
     test_history();
     test_frames();
+    test_rules();
     printf("%d checks, %d failed\n", n_checks, n_failed);
     return n_failed != 0;
 }

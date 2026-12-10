@@ -140,14 +140,14 @@ static uint64_t word(uam_machine *m, uint64_t pa, unsigned size)
     return v;
 }
 
-static uam_rules *rules_new(uam_machine *m)
+static uam_instrument *rules_new(uam_machine *m)
 {
-    uam_rules *rs = uam_rules_create(m, "test");
+    uam_instrument *rs = uam_rules_create(m, "test", NULL);
     CHECK(rs != NULL, "rule set");
     return rs;
 }
 
-static int add(uam_rules *rs, const char *text)
+static int add(uam_instrument *rs, const char *text)
 {
     char err[256] = "";
     const int i = uam_rules_add(rs, text, err, sizeof(err));
@@ -155,7 +155,7 @@ static int add(uam_rules *rs, const char *text)
     return i;
 }
 
-static uam_rule_info info(const uam_rules *rs, int i)
+static uam_rule_info info(const uam_instrument *rs, int i)
 {
     uam_rule_info ri = { 0 };
     CHECK(uam_rules_get(rs, (size_t)i, &ri), "rule %d", i);
@@ -195,7 +195,7 @@ static void test_stand_in(bool jit)
 
     /* Through the guest's own frame: the pointer it holds, the value it expects. */
     m = build(jit, 0);
-    uam_rules *rs = rules_new(m);
+    uam_instrument *rs = rules_new(m);
     int r = add(rs, "pc=0x14,set [[sp]]=[sp+4]");
     run(m, 5000, "frame rule", jit);
     CHECK(reg(m, 0, "s2") == 1, "%s: the wait did not end", md);
@@ -209,7 +209,6 @@ static void test_stand_in(bool jit)
     CHECK(!strcmp(ri.name, "pc=0x14"), "%s: default name '%s'", md, ri.name);
     CHECK(reg(m, 0, "a0") > 100, "%s: the guest did not go on counting", md);
     tm_free(m);
-    uam_rules_free(rs);
 
     /* At a symbol's pc, a physical address, a narrower store. */
     m = build(jit, 0);
@@ -219,7 +218,6 @@ static void test_stand_in(bool jit)
     run(m, 5000, "symbol rule", jit);
     CHECK(reg(m, 0, "s2") == 1 && word(m, WORD_PA, 4) == 0x55, "%s: symbol rule", md);
     tm_free(m);
-    uam_rules_free(rs);
 
     /* Moving the pc instead: the wait is skipped and the word stays as it was. */
     m = build(jit, 0);
@@ -228,7 +226,6 @@ static void test_stand_in(bool jit)
     run(m, 5000, "pc rule", jit);
     CHECK(reg(m, 0, "s2") == 1 && word(m, WORD_PA, 4) == 0, "%s: pc rule", md);
     tm_free(m);
-    uam_rules_free(rs);
 }
 
 /* ---- conditions, stop, count ------------------------------------------------- */
@@ -237,7 +234,7 @@ static void test_cond_count(bool jit)
 {
     const char *md = mode_name(jit);
     uam_machine *m = build(jit, 0);
-    uam_rules *rs = rules_new(m);
+    uam_instrument *rs = rules_new(m);
     add(rs, "pc=0x14,set [[sp]]=[sp+4]");
     const int stop = add(rs, "pc=0x28,name=fifth,if a0==5,if t5<6,stop");
     const int inc = add(rs, "pc=0x28,count=3,set t6=t6+2");
@@ -262,12 +259,17 @@ static void test_cond_count(bool jit)
           "arrivals=%llu", md, (unsigned long long)ri.fired, (unsigned long long)ri.arrivals);
     CHECK(reg(m, 0, "t6") == 6, "%s: t6=%llu", md, (unsigned long long)reg(m, 0, "t6"));
 
-    /* Detached, the rules no longer run. */
-    uam_rules_detach(rs);
-    const uint64_t arrivals = info(rs, stop).arrivals;
-    run(m, 1000, "detached", jit);
-    CHECK(info(rs, stop).arrivals == arrivals, "%s: a detached rule ran", md);
-    uam_rules_free(rs);
+    /* Removed, the rules no longer run: an uncounted rule bumps t6 until then. */
+    add(rs, "pc=0x28,set t6=t6+1");
+    run(m, 1000, "bumping", jit);
+    CHECK(reg(m, 0, "t6") > 6, "%s: the bumping rule ran", md);
+    uam_instrument_remove(rs);
+    CHECK(uam_machine_ninstruments(m) == 0, "%s: the set is gone", md);
+    uam_cpu *c0 = uam_machine_cpu(m, 0);
+    unsigned t6;
+    CHECK(uam_isa_reg_by_name(c0->isa, "t6", &t6) && c0->isa->gdb->write_reg(c0, t6, 0), "t6=0");
+    run(m, 1000, "removed", jit);
+    CHECK(reg(m, 0, "t6") == 0, "%s: a removed rule ran", md);
     tm_free(m);
 }
 
@@ -277,7 +279,7 @@ static void test_log(bool jit)
 {
     const char *md = mode_name(jit);
     uam_machine *m = build(jit, 0);
-    uam_rules *rs = rules_new(m);
+    uam_instrument *rs = rules_new(m);
     FILE *out = tmpfile();
     CHECK(out != NULL, "tmpfile");
     uam_rules_set_log(rs, out);
@@ -314,7 +316,6 @@ static void test_log(bool jit)
         at += len;
     }
     CHECK(!*at || n_failed, "%s: more log lines than expected:\n%s", md, at);
-    uam_rules_free(rs);
     tm_free(m);
 }
 
@@ -324,7 +325,7 @@ static void test_failures(bool jit)
 {
     const char *md = mode_name(jit);
     uam_machine *m = build(jit, 0);
-    uam_rules *rs = rules_new(m);
+    uam_instrument *rs = rules_new(m);
     add(rs, "pc=0x14,set [[sp]]=[sp+4]");
     const int store = add(rs, "pc=0x28,count=2,set [p:0x40000000]:4=1,set t6=9");
     const int cond = add(rs, "pc=0x28,if [0x50000000]:4==0,stop");
@@ -342,7 +343,6 @@ static void test_failures(bool jit)
     ri = info(rs, src);
     CHECK(ri.fired == 1 && ri.failed == 1, "%s: source rule fired=%llu failed=%llu", md,
           (unsigned long long)ri.fired, (unsigned long long)ri.failed);
-    uam_rules_free(rs);
     tm_free(m);
 }
 
@@ -352,7 +352,7 @@ static void test_snapshot(bool jit)
 {
     const char *md = mode_name(jit);
     uam_machine *m = build(jit, 0);
-    uam_rules *rs = rules_new(m);
+    uam_instrument *rs = rules_new(m);
     add(rs, "pc=0x14,set [[sp]]=[sp+4]");
     const int inc = add(rs, "pc=0x28,count=3,set t6=t6+1");
     while (info(rs, inc).fired < 2 && uam_machine_cpu(m, 0)->icount < 1000)
@@ -369,7 +369,6 @@ static void test_snapshot(bool jit)
     run(m, 500, "past the count again", jit);
     CHECK(info(rs, inc).fired == 3 && reg(m, 0, "t6") == 3, "%s: the third firing again", md);
     tm_free(m);
-    uam_rules_free(rs);
 
     /* Another machine with the same counted rules takes the snapshot ... */
     m = build(jit, 0);
@@ -381,7 +380,6 @@ static void test_snapshot(bool jit)
     run(m, 500, "elsewhere", jit);
     CHECK(reg(m, 0, "t6") == 3, "%s: t6 elsewhere", md);
     tm_free(m);
-    uam_rules_free(rs);
 
     /* ... one whose counted rule differs, or that has none, does not. (Each refusal
      * logs an error.) */
@@ -390,14 +388,41 @@ static void test_snapshot(bool jit)
     add(rs, "pc=0x28,count=4,set t6=t6+1");
     CHECK(uam_snapshot_restore(m, s) != UAM_OK, "%s: restored over another counted rule", md);
     tm_free(m);
-    uam_rules_free(rs);
 
     m = build(jit, 0);
     rs = rules_new(m);
     add(rs, "pc=0x14,set [[sp]]=[sp+4]");
     CHECK(uam_snapshot_restore(m, s) != UAM_OK, "%s: restored without the counted rule", md);
     tm_free(m);
-    uam_rules_free(rs);
+    uam_snapshot_free(s);
+
+    /* A set that only watches does not alter the guest; its first storing rule makes it
+     * altering, and a snapshot taken before that is refused by name (the restore cache
+     * is dropped, so even the machine that took it checks again). */
+    m = build(jit, 0);
+    rs = rules_new(m);
+    add(rs, "pc=0x28,if a0==12345678,stop");
+    CHECK(!uam_instrument_altering(rs), "%s: a watching set observes", md);
+    s = NULL;
+    CHECK(uam_snapshot_take(m, &s) == UAM_OK && s, "%s: take before", md);
+    CHECK(uam_snapshot_restore(m, s) == UAM_OK && uam_snapshot_restore(m, s) == UAM_OK,
+          "%s: restore (and the cached restore) before", md);
+    add(rs, "pc=0x28,set t6=t6+1");
+    CHECK(uam_instrument_altering(rs), "%s: a storing set alters", md);
+    CHECK(uam_snapshot_restore(m, s) != UAM_OK && uam_snapshot_error()
+          && strstr(uam_snapshot_error(), "rules \"test\""), "%s: the earlier snapshot is "
+          "refused: %s", md, uam_snapshot_error() ? uam_snapshot_error() : "");
+    uam_snapshot_free(s);
+    s = NULL;
+    CHECK(uam_snapshot_take(m, &s) == UAM_OK && uam_snapshot_restore(m, s) == UAM_OK,
+          "%s: a snapshot taken after fits", md);
+    tm_free(m);
+    /* ... and a machine whose set does not store refuses that one. */
+    m = build(jit, 0);
+    rs = rules_new(m);
+    add(rs, "pc=0x28,if a0==12345678,stop");
+    CHECK(uam_snapshot_restore(m, s) != UAM_OK, "%s: refused by a watching set", md);
+    tm_free(m);
     uam_snapshot_free(s);
 }
 
@@ -407,7 +432,7 @@ static void test_smp(bool jit)
 {
     const char *md = mode_name(jit);
     uam_machine *m = build(jit, 1);
-    uam_rules *rs = rules_new(m);
+    uam_instrument *rs = rules_new(m);
     FILE *out = tmpfile();
     CHECK(out != NULL, "tmpfile");
     uam_rules_set_log(rs, out);
@@ -434,7 +459,6 @@ static void test_smp(bool jit)
     CHECK(uam_rules_add(rs, "pc=0x28,cpu=2,stop", err, sizeof(err)) < 0 && strstr(err, "0..1"),
           "%s: cpu=2 of two accepted (%s)", md, err);
     tm_free(m);
-    uam_rules_free(rs);
 }
 
 /* ---- access rules ------------------------------------------------------------------ */
@@ -455,7 +479,7 @@ static void test_access(bool jit)
 
     /* The guest's store of the value it expects is the request; the rule answers it. */
     uam_machine *m = build(jit, 0);
-    uam_rules *rs = rules_new(m);
+    uam_instrument *rs = rules_new(m);
     FILE *out = tmpfile();
     uam_rules_set_log(rs, out);
     int r = add(rs, "write=p:0x8004,len=4,name=req,set [[sp]]=value,log pc addr value [addr]");
@@ -470,9 +494,8 @@ static void test_access(bool jit)
     CHECK(!strcmp(text, "rule req: cpu 0 pc 0x10 write 4 at 0x8004 value 0x55 pc=0x14 addr=0x8004 "
                         "value=0x55 [addr]=0x55 icount=5\n"), "%s: write rule's line: %s", md, text);
     CHECK(uam_machine_bus(m)->n_watches == 1, "%s: %u watches", md, (unsigned)uam_machine_bus(m)->n_watches);
-    uam_rules_detach(rs);
-    CHECK(uam_machine_bus(m)->n_watches == 0, "%s: a detached access rule still watches", md);
-    uam_rules_free(rs);
+    uam_instrument_remove(rs);
+    CHECK(uam_machine_bus(m)->n_watches == 0, "%s: a removed access rule still watches", md);
     tm_free(m);
 
     /* A read rule: the value appears after the first load of the word, for the second. */
@@ -489,7 +512,6 @@ static void test_access(bool jit)
     CHECK(!strcmp(text, "rule read=p:0x10000: cpu 0 pc 0x18 read 4 at 0x10000 value 0x0 t3=0x0 "
                         "icount=7\n"), "%s: read rule's line: %s", md, text);
     tm_free(m);
-    uam_rules_free(rs);
 
     /* A range that accesses only overlap, in both directions, with a condition. */
     m = build(jit, 0);
@@ -508,7 +530,6 @@ static void test_access(bool jit)
                         "rule v: cpu 0 pc 0x1c read 4 at 0x8004 value 0x55 icount=8\n"),
           "%s: access rules' lines:\n%s", md, text);
     tm_free(m);
-    uam_rules_free(rs);
 
     /* stop: the run ends after the accessing instruction, which the record names. */
     m = build(jit, 0);
@@ -523,13 +544,12 @@ static void test_access(bool jit)
           && rsn.icount == 5, "%s: access stop's record", md);
     run(m, 100, "after the access stop", jit);
     tm_free(m);
-    uam_rules_free(rs);
 
     /* Two sets (a board's, a tool's) with rules on the same store both run, and a run that
      * ends with that instruction has run them before it returns. */
     m = build(jit, 0);
     rs = rules_new(m);
-    uam_rules *other = uam_rules_create(m, "other");
+    uam_instrument *other = uam_rules_create(m, "other", NULL);
     char oerr[256] = "";
     r = add(rs, "write=p:0x8004,len=4,set t6=value");
     const int o = uam_rules_add(other, "access=p:0x8006,set [[sp]]=value", oerr, sizeof(oerr));
@@ -540,10 +560,8 @@ static void test_access(bool jit)
           && reg(m, 0, "t6") == 0x55 && word(m, WORD_PA, 4) == 0x55,
           "%s: two sets on one store fired %llu and %llu times", md,
           (unsigned long long)info(rs, r).fired, (unsigned long long)oi.fired);
-    uam_rules_detach(other);
-    uam_rules_free(other);
+    uam_instrument_remove(other);
     tm_free(m);
-    uam_rules_free(rs);
 
     /* Armed later: nothing is watched until then. */
     m = build(jit, 0);
@@ -559,7 +577,6 @@ static void test_access(bool jit)
     CHECK(uam_rules_arm(rs, err, sizeof(err)) == UAM_OK && uam_machine_bus(m)->n_watches == 1,
           "%s: arm again", md);
     tm_free(m);
-    uam_rules_free(rs);
 
     /* Two processors run the same code: cpu=1 takes only the second one's store. */
     m = build(jit, 1);
@@ -575,7 +592,6 @@ static void test_access(bool jit)
           "%s: an access rule for both processors fired %llu times", md,
           (unsigned long long)info(rs, all).fired);
     tm_free(m);
-    uam_rules_free(rs);
 }
 
 /* ---- delay -------------------------------------------------------------------------- */
@@ -587,7 +603,7 @@ static void test_delay(bool jit)
 
     /* The answer comes 100 ticks after the wait began (at instruction 5). */
     uam_machine *m = build(jit, 0);
-    uam_rules *rs = rules_new(m);
+    uam_instrument *rs = rules_new(m);
     int r = add(rs, "pc=0x14,count=1,delay=100,set [[sp]]=[sp+4]");
     run(m, 100, "before the delay is over", jit);
     uam_rule_info ri = info(rs, r);
@@ -605,7 +621,6 @@ static void test_delay(bool jit)
           (unsigned long long)done_at[1]);
     CHECK(!info(rs, r).waiting, "%s: still waiting", md);
     tm_free(m);
-    uam_rules_free(rs);
 
     /* The value is the one of when the rule fired; it does not fire again before its
      * stores have happened. */
@@ -623,7 +638,6 @@ static void test_delay(bool jit)
           "%s: a rule with a delay fired %llu times in 1000 instructions, s2=%llu", md,
           (unsigned long long)ri.fired, (unsigned long long)reg(m, 0, "s2"));
     tm_free(m);
-    uam_rules_free(rs);
 
     /* With an access rule: the request's value, a while after the request. */
     m = build(jit, 0);
@@ -634,7 +648,6 @@ static void test_delay(bool jit)
     run(m, 60, "access rule with a delay, late", jit);
     CHECK(reg(m, 0, "s2") == 1 && word(m, WORD_PA, 4) == 0x55, "%s: access delay: late", md);
     tm_free(m);
-    uam_rules_free(rs);
 
     /* A snapshot keeps the stores that are on their way. */
     m = build(jit, 0);
@@ -654,7 +667,6 @@ static void test_delay(bool jit)
     CHECK(reg(m, 0, "s2") == 1 && word(m, WORD_PA, 4) == 0x55, "%s: the restored store did not "
           "happen", md);
     tm_free(m);
-    uam_rules_free(rs);
 
     m = build(jit, 0);
     rs = rules_new(m);
@@ -663,7 +675,6 @@ static void test_delay(bool jit)
     run(m, 90, "elsewhere", jit);
     CHECK(reg(m, 0, "s2") == 1, "%s: the store did not happen elsewhere", md);
     tm_free(m);
-    uam_rules_free(rs);
 
     /* (Refused: an error is logged.) */
     m = build(jit, 0);
@@ -671,7 +682,6 @@ static void test_delay(bool jit)
     add(rs, "pc=0x14,set [[sp]]=[sp+4]");
     CHECK(uam_snapshot_restore(m, s) != UAM_OK, "%s: restored without the rule with a delay", md);
     tm_free(m);
-    uam_rules_free(rs);
     uam_snapshot_free(s);
 }
 
@@ -682,7 +692,7 @@ static void test_dump(bool jit)
     const char *md = mode_name(jit);
     char text[2048];
     uam_machine *m = build(jit, 0);
-    uam_rules *rs = rules_new(m);
+    uam_instrument *rs = rules_new(m);
     FILE *out = tmpfile();
     uam_rules_set_log(rs, out);
     add(rs, "pc=0x14,set [[sp]]=[sp+4]");
@@ -707,7 +717,6 @@ static void test_dump(bool jit)
     CHECK(info(rs, d).failed == 3, "%s: %llu dumps failed, not 3", md,
           (unsigned long long)info(rs, d).failed);
     tm_free(m);
-    uam_rules_free(rs);
 }
 
 /* ---- byte order and virtual addresses (MIPS32 big-endian) ------------------------ */
@@ -728,7 +737,7 @@ static void test_mips_be(bool jit)
     c->isa->sysreg_write(c, 12 * 8 + 0, 0);   /* Status.ERL off: kuseg goes through the TLB */
     if (jit)
         CHECK(uam_machine_set_jit(m, true), "jit available");
-    uam_rules *rs = rules_new(m);
+    uam_instrument *rs = rules_new(m);
     FILE *out = tmpfile();
     uam_rules_set_log(rs, out);
     /* access rules on virtual ranges: kseg0, and kseg1's alias of the same bytes */
@@ -759,7 +768,6 @@ static void test_mips_be(bool jit)
     CHECK(uam_rules_add(rs, "write=0x00010020,len=4,log", err, sizeof(err)) < 0
           && strstr(err, "does not map"), "%s: an access rule on an unmapped range: %s", md, err);
     tm_free(m);
-    uam_rules_free(rs);
 }
 
 /* ---- malformed rules, rule files -------------------------------------------------- */
@@ -767,7 +775,7 @@ static void test_mips_be(bool jit)
 static void test_parse(void)
 {
     uam_machine *m = build(false, 0);
-    uam_rules *rs = rules_new(m);
+    uam_instrument *rs = rules_new(m);
     static const struct { const char *text, *why; } bad[] = {
         { "", "starts with pc=" },
         { "stop", "starts with pc=" },
@@ -862,14 +870,12 @@ static void test_parse(void)
               "a missing file: %s", err);
     }
 
-    /* Two sets on one machine need two names when both count. */
-    uam_rules *other = uam_rules_create(m, "test");
-    char err[256] = "";
-    CHECK(other && uam_rules_add(other, "pc=0x28,count=1,stop", err, sizeof(err)) < 0
-          && strstr(err, "state"), "a second counting set of the same name: %s", err);
-    uam_rules_free(other);
+    /* Two sets on one machine need two names: a set is an instrument named by its create. */
+    CHECK(!uam_rules_create(m, "test", NULL) && uam_machine_ninstruments(m) == 1,
+          "a second set of the same name");
+    CHECK(!uam_rules_create(m, "on-a-hart", uam_cpu_brick(uam_machine_cpu(m, 0))),
+          "a set on a hart is refused (cpu=N picks one)");
     tm_free(m);
-    uam_rules_free(rs);
 }
 
 int main(void)

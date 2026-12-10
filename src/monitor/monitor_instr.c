@@ -46,7 +46,7 @@ struct mon_instr {
     int          next_g;
     int          observer;    /* its guard observer's id; < 0: none yet */
     uam_instrument *gset;     /* its guard set, "monitor-guards" (NULL: none yet) */
-    uam_rules   *rules;
+    uam_instrument *rules;    /* the rule set "monitor" (NULL: none yet) */
     bool        *deleted;            /* per rule of the set (it grows with it): "rule del" */
     size_t       n_deleted;
     uam_rule_symbol_fn rsym;
@@ -272,7 +272,7 @@ static void cmd_watch(uam_monitor_call *c, void *ctx) { cmd_guard_common(c, I(ct
 static bool have_rules(uam_monitor_call *c, mon_instr *in)
 {
     if (!in->rules) {
-        in->rules = uam_rules_create(in->m, "monitor");
+        in->rules = uam_rules_create(in->m, "monitor", NULL);
         if (!in->rules) {
             uam_monitor_fail(c, "rule: out of memory");
             return false;
@@ -504,10 +504,7 @@ void mon_instr_free(uam_monitor *mon)
     uam_instrument_remove(in->gset);   /* its guards with it */
     if (in->observer >= 0)
         uam_machine_remove_guard_observer(in->m, in->observer);
-    if (in->rules) {
-        uam_rules_detach(in->rules);
-        uam_rules_free(in->rules);
-    }
+    uam_instrument_remove(in->rules);
     free(in->deleted);
     free(in);
     *mon_instr_slot(mon) = NULL;

@@ -15,8 +15,14 @@
 #include <stdlib.h>
 #include <string.h>
 
+#include "uam/instrument.h"
 #include "uam/rules.h"
 #include "uam/machine_core.h"
+
+typedef struct uam_rules uam_rules;
+
+/* The instrument as a rule set (NULL: it is not one). */
+static uam_rules *rules_of(const uam_instrument *i);
 
 #define EXPR_MAX  64            /* nodes in one expression: the evaluation stack's depth */
 #define DEPTH_MAX 32            /* nesting of ( ) and [ ] */
@@ -125,10 +131,13 @@ struct rule {
     uint64_t   arrivals, fired, failed;
 };
 
+/* The instrument (type "rules"): its name is the set's. */
 struct uam_rules {
+    uam_instrument     base;
     uam_machine       *m;
     char              *state_name;   /* "rules-NAME" */
     bool               has_state;
+    bool               alters;       /* a rule of it stores (set) */
     bool               arm_later;
     rule             **r;
     uint32_t           n, cap;
@@ -891,13 +900,19 @@ static bool arm(rule *r, char *err, size_t errlen)
     return true;
 }
 
-void uam_rules_arm_later(uam_rules *rs)
+void uam_rules_arm_later(uam_instrument *set)
 {
+    uam_rules *rs = rules_of(set);
+    if (!rs)
+        return;
     rs->arm_later = true;
 }
 
-uam_status uam_rules_arm(uam_rules *rs, char *err, size_t errlen)
+uam_status uam_rules_arm(uam_instrument *set, char *err, size_t errlen)
 {
+    uam_rules *rs = rules_of(set);
+    if (!rs)
+        return UAM_ERR_INVALID;
     for (uint32_t i = 0; i < rs->n; i++)
         if (rs->r[i]->on_access && !rs->r[i]->off && !arm(rs->r[i], err, errlen))
             return UAM_ERR_INVALID;
@@ -920,9 +935,9 @@ static uint32_t n_stateful(const uam_rules *rs)
     return n;
 }
 
-static void rules_save(void *ctx, uam_state_writer *w)
+static void rules_save(uam_brick *brick, uam_state_writer *w)
 {
-    const uam_rules *rs = ctx;
+    const uam_rules *rs = (const uam_rules *)(const void *)brick;
     uam_state_put_u32(w, n_stateful(rs));
     for (uint32_t i = 0; i < rs->n; i++) {
         const rule *r = rs->r[i];
@@ -944,9 +959,9 @@ static void rules_save(void *ctx, uam_state_writer *w)
     }
 }
 
-static void rules_restore(void *ctx, uam_state_reader *rd)
+static void rules_restore(uam_brick *brick, uam_state_reader *rd)
 {
-    uam_rules *rs = ctx;
+    uam_rules *rs = (uam_rules *)(void *)brick;
     const uint32_t n = uam_state_get_u32(rd);
     if (n != n_stateful(rs)) {
         uam_state_fail(rd, "the snapshot was taken with %u rules that have a count or a delay, "
@@ -984,24 +999,7 @@ static void rules_restore(void *ctx, uam_state_reader *rd)
 
 /* ---- the set ------------------------------------------------------------------- */
 
-uam_rules *uam_rules_create(uam_machine *m, const char *name)
-{
-    uam_rules *rs = calloc(1, sizeof(*rs));
-    if (!rs || !name)
-        goto bad;
-    rs->m = m;
-    rs->parse_cpu = -1;
-    const size_t n = strlen(name) + sizeof("rules-");
-    if (!(rs->state_name = malloc(n)))
-        goto bad;
-    snprintf(rs->state_name, n, "rules-%s", name);
-    return rs;
-bad:
-    free(rs);
-    return NULL;
-}
-
-/* The rule's memory; its watches and timer are the machine's business (uam_rules_detach). */
+/* The rule's memory; its watches and timer are the machine's business (rules_destroy). */
 static void rule_free(rule *r)
 {
     if (!r)
@@ -1027,10 +1025,10 @@ static void rule_free(rule *r)
     free(r);
 }
 
-void uam_rules_detach(uam_rules *rs)
+/* Removed: its hooks, watches, timers and record go, then the rules. */
+static void rules_destroy(uam_brick *b)
 {
-    if (!rs)
-        return;
+    uam_rules *rs = (uam_rules *)(void *)b;
     for (uint32_t i = 0; i < rs->n; i++) {
         rule *r = rs->r[i];
         if (r->hooked)
@@ -1044,30 +1042,64 @@ void uam_rules_detach(uam_rules *rs)
     }
     for (unsigned i = 0; i < uam_machine_ncpus(rs->m); i++)
         uam_exec_cancel_call(uam_machine_exec(rs->m, i), accessed, rs);
-    if (rs->has_state)
-        uam_machine_remove_state(rs->m, rs->state_name);
-    rs->has_state = false;
-}
-
-void uam_rules_free(uam_rules *rs)
-{
-    if (!rs)
-        return;
     for (uint32_t i = 0; i < rs->n; i++)
         rule_free(rs->r[i]);
     free(rs->r);
     free(rs->state_name);
-    free(rs);
 }
 
-void uam_rules_set_symbols(uam_rules *rs, uam_rule_symbol_fn fn, void *ctx)
+/* It alters the guest once a rule of it stores. */
+static bool rules_altering(const uam_instrument *i)
 {
+    return ((const uam_rules *)(const void *)i)->alters;
+}
+
+static const uam_instrument_ops rules_ops = {
+    .brick = { .kind = UAM_KIND_INSTRUMENT, .type = "rules", .save = rules_save,
+               .restore = rules_restore, .destroy = rules_destroy },
+    .altering = rules_altering,
+};
+
+static uam_rules *rules_of(const uam_instrument *i)
+{
+    return i && i->brick.type == &rules_ops.brick ? (uam_rules *)(uintptr_t)i : NULL;
+}
+
+uam_instrument *uam_rules_create(uam_machine *m, const char *name, uam_brick *target)
+{
+    if (!m || target) {
+        uam_log(UAM_LOG_ERROR, "rules", "%s: no machine, or a target: a rule set is on the "
+                "whole machine (cpu=N picks a hart)", name ? name : "rules");
+        return NULL;
+    }
+    uam_rules *rs = uam_instrument_new(m, name, sizeof(*rs), &rules_ops, NULL);
+    if (!rs)
+        return NULL;
+    rs->m = m;
+    rs->parse_cpu = -1;
+    const size_t n = strlen(name) + sizeof("rules-");
+    if (!(rs->state_name = malloc(n))) {
+        uam_instrument_remove(&rs->base);
+        return NULL;
+    }
+    snprintf(rs->state_name, n, "rules-%s", name);
+    return &rs->base;
+}
+
+void uam_rules_set_symbols(uam_instrument *set, uam_rule_symbol_fn fn, void *ctx)
+{
+    uam_rules *rs = rules_of(set);
+    if (!rs)
+        return;
     rs->sym = fn;
     rs->sym_ctx = fn ? ctx : NULL;
 }
 
-void uam_rules_set_log(uam_rules *rs, FILE *out)
+void uam_rules_set_log(uam_instrument *set, FILE *out)
 {
+    uam_rules *rs = rules_of(set);
+    if (!rs)
+        return;
     rs->log = out;
 }
 
@@ -1325,8 +1357,11 @@ static bool check_rule(const rule *r, char *err, size_t errlen)
     return false;
 }
 
-int uam_rules_add(uam_rules *rs, const char *text, char *err, size_t errlen)
+int uam_rules_add(uam_instrument *set, const char *text, char *err, size_t errlen)
 {
+    uam_rules *rs = rules_of(set);
+    if (!rs)
+        return -1;
     char *copy = strdup(text);
     rule *r = calloc(1, sizeof(*r));
     bool ok = copy && r;
@@ -1388,7 +1423,7 @@ int uam_rules_add(uam_rules *rs, const char *text, char *err, size_t errlen)
         }
     }
     if (ok && stateful(r) && !rs->has_state) {
-        if (uam_machine_add_state(rs->m, rs->state_name, rules_save, rules_restore, rs) != UAM_OK) {
+        if (uam_instrument_save_as(&rs->base, rs->state_name) != UAM_OK) {
             set_err(err, errlen, "cannot register the state '%s' (is another rule set called "
                     "the same?)", rs->state_name);
             ok = false;
@@ -1408,11 +1443,20 @@ int uam_rules_add(uam_rules *rs, const char *text, char *err, size_t errlen)
         return -1;
     }
     rs->r[rs->n] = r;
+    if (!rs->alters && r->n_set) {
+        /* From now on it alters the guest: a snapshot taken before is refused (it lacks
+         * the set), so the next restore checks again. */
+        rs->alters = true;
+        uam_machine_drop_restore_cache(rs->m);
+    }
     return (int)rs->n++;
 }
 
-uam_status uam_rules_add_file(uam_rules *rs, const char *path, char *err, size_t errlen)
+uam_status uam_rules_add_file(uam_instrument *set, const char *path, char *err, size_t errlen)
 {
+    uam_rules *rs = rules_of(set);
+    if (!rs)
+        return UAM_ERR_INVALID;
     FILE *f = fopen(path, "r");
     if (!f) {
         set_err(err, errlen, "cannot read %s", path);
@@ -1430,7 +1474,7 @@ uam_status uam_rules_add_file(uam_rules *rs, const char *path, char *err, size_t
         const char *text = trim(line);
         if (!*text || *text == '#')
             continue;
-        if (uam_rules_add(rs, text, why, sizeof(why)) < 0) {
+        if (uam_rules_add(set, text, why, sizeof(why)) < 0) {
             set_err(err, errlen, "%s:%u: %s", path, no, why);
             st = UAM_ERR_INVALID;
         }
@@ -1439,13 +1483,19 @@ uam_status uam_rules_add_file(uam_rules *rs, const char *path, char *err, size_t
     return st;
 }
 
-size_t uam_rules_n(const uam_rules *rs)
+size_t uam_rules_n(const uam_instrument *set)
 {
+    const uam_rules *rs = rules_of(set);
+    if (!rs)
+        return 0;
     return rs->n;
 }
 
-bool uam_rules_get(const uam_rules *rs, size_t i, uam_rule_info *out)
+bool uam_rules_get(const uam_instrument *set, size_t i, uam_rule_info *out)
 {
+    const uam_rules *rs = rules_of(set);
+    if (!rs)
+        return false;
     if (i >= rs->n)
         return false;
     const rule *r = rs->r[i];
@@ -1456,26 +1506,38 @@ bool uam_rules_get(const uam_rules *rs, size_t i, uam_rule_info *out)
     return true;
 }
 
-bool uam_rules_last_stop(const uam_rules *rs, uam_rule_stop *out)
+bool uam_rules_last_stop(const uam_instrument *set, uam_rule_stop *out)
 {
+    const uam_rules *rs = rules_of(set);
+    if (!rs)
+        return false;
     if (!rs->stopped)
         return false;
     *out = rs->stop;
     return true;
 }
 
-void uam_rules_clear_stop(uam_rules *rs)
+void uam_rules_clear_stop(uam_instrument *set)
 {
+    uam_rules *rs = rules_of(set);
+    if (!rs)
+        return;
     rs->stopped = false;
 }
 
-bool uam_rules_enabled(const uam_rules *rs, size_t i)
+bool uam_rules_enabled(const uam_instrument *set, size_t i)
 {
+    const uam_rules *rs = rules_of(set);
+    if (!rs)
+        return false;
     return i < rs->n && !rs->r[i]->off;
 }
 
-uam_status uam_rules_enable(uam_rules *rs, size_t i, bool on, char *err, size_t errlen)
+uam_status uam_rules_enable(uam_instrument *set, size_t i, bool on, char *err, size_t errlen)
 {
+    uam_rules *rs = rules_of(set);
+    if (!rs)
+        return UAM_ERR_INVALID;
     if (i >= rs->n) {
         set_err(err, errlen, "no rule %zu", i);
         return UAM_ERR_INVALID;
