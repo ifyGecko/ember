@@ -282,6 +282,16 @@ static void cmd_bricks(uam_monitor_call *c, void *ctx)
                           uam_brick_name(b), regions, uam_device_ops_of(d)->peek ? " peek" : "",
                           b->type->describe ? " describe" : "");
     }
+    /* Then the instruments, in the order placed: what each is placed on (a hart, a space,
+     * or the whole machine) and whether it alters the guest. */
+    for (unsigned k = 0; k < uam_machine_ninstruments(m); k++) {
+        const uam_instrument *i = uam_machine_instrument_at(m, k);
+        const uam_brick *t = uam_instrument_target(i);
+        uam_monitor_print(c, "instrument %s %s on=%s %s%s", uam_brick_type_name(&i->brick),
+                          uam_brick_name(&i->brick), t ? uam_brick_name(t) : "machine",
+                          uam_instrument_altering(i) ? "altering" : "observing",
+                          i->brick.type->describe ? " describe" : "");
+    }
 }
 
 /* A space's name: a space begins with its brick (brick.h). */
@@ -607,8 +617,8 @@ uam_status mon_add_state_commands(uam_monitor *mon)
           UAM_MONITOR_CHANGES },
         { "reset", "[system|cpu]", "reset the machine (or the processors only), as the guest "
           "asking would", cmd_reset, UAM_MONITOR_CHANGES },
-        { "bricks", "", "the machine's bricks: kind, type, name; a device's regions", cmd_bricks,
-          0 },
+        { "bricks", "", "the machine's bricks: kind, type, name; a device's regions; "
+          "then its instruments and their targets", cmd_bricks, 0 },
         { "dev", "[MACHINE/]NAME", "one device: its regions, and what state it is in", cmd_dev, 0 },
         { "heap", "[ADDR]", "the board's guarded heaps; with ADDR, the block it lies in", cmd_heap, 0 },
         { "lines", "[[MACHINE/]BRICK]", "line ends (a brick's, or every one): level, and what "

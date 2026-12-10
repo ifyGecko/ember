@@ -638,7 +638,7 @@ uam_instrument *uam_heap_create(uam_machine *m, const char *name, uam_brick *tar
     }
     char record[300];
     snprintf(record, sizeof(record), "heap/%s", name ? name : "");
-    heap *h = uam_instrument_new(m, name, sizeof(*h), &heap_ops, target);
+    heap *h = uam_instrument_new(m, name, sizeof(*h), &heap_ops, uam_space_brick(sp));
     if (!h) {
         set_err(err, errlen, "cannot place instrument '%s' (see the log)", name ? name : "");
         return NULL;

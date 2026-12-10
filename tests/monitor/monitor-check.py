@@ -567,7 +567,20 @@ for jit in ([], ["--jit"]):
     check(ok and "hart x86-64 hart0" in out and "space bus bus" in out
           and "clock instruction-clock clock describe" in out and out.index("hart x86-64 hart0") == 0,
           "%s: bricks lists the hart, the space and the clock first" % name)
-    check(ok and not any("mon-rule" in l for l in out), "%s: an mmio-rule is no brick" % name)
+    check(ok and not any(l.startswith("instrument") for l in out),
+          "%s: no instrument without a trace or a tool" % name)
+    m.cmd("trace on exc,mmio")
+    ok, out, _ = m.cmd("bricks")
+    ins = [l for l in out if l.startswith("instrument")]
+    check(ok and ins == ["instrument uam-run,trace run-trace on=machine observing",
+                         "instrument trace trace on=machine observing"]
+          and out.index(ins[0]) > out.index("space bus bus"),
+          "%s: bricks lists the instruments after the bricks, with their targets (%s)"
+          % (name, ins))
+    m.cmd("trace off all")
+    ok, out, _ = m.cmd("bricks")
+    check(ok and not any(l.startswith("instrument") for l in out),
+          "%s: trace off all takes them off" % name)
     ok, out, _ = m.cmd("dev com1")
     check(ok and fields(out).get("type") == "16550a-uart" and any(l.startswith("region com1 ") for l in out)
           and any(l.startswith("ier=0x00 lcr=") for l in out), "%s: dev com1 describes it" % name)
