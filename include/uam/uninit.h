@@ -15,7 +15,7 @@
  * is one set of pages; a hart's register spaces hold no RAM and take no part.
  * The boot runs on ordinary zeroed RAM, so a firmware that relies on zeros during its own
  * start-up is not disturbed. In the filled run each such page fills itself with the
- * pattern when it is first touched (bus.h, uam_bus_lazy_arm), so nothing is paid for RAM
+ * pattern when it is first touched, so nothing is paid for RAM
  * the run never reaches, and a restore of the snapshot puts the zeros back.
  *
  * What it does not see: a page the boot wrote even once (its other bytes stay zero in both
@@ -26,8 +26,8 @@
  *
  * Placing it is the caller's choice and costs nothing while it is not there. When placed,
  * the machine keeps a bitmap per RAM region of the pages written (saved in snapshots: a
- * snapshot made with it loads only with it) and the executors' first store to each page
- * takes the bus's slow path, once.
+ * snapshot made with it loads only with it) and each hart's first store to each page
+ * takes the slow path of memory access, once.
  *
  * Dependencies: instrument.h, machine.h.
  */
@@ -37,8 +37,10 @@
 #include "uam/instrument.h"
 #include "uam/machine.h"
 
-/* The default fill: a 32-bit value, laid down in the guest's data byte order from the
- * start of each page, so that an aligned word of it reads back as this number. */
+/* The default fill: a 32-bit value, laid down from the start of each page in the byte
+ * order of the first hart that executes in the space covered (the machine's first space
+ * when the check covers every space; uam_machine_default_hart where no hart executes
+ * there), so that an aligned word of it reads back as this number. */
 #define UAM_UNINIT_DEFAULT_PATTERN 0x1337c0d3u
 
 /* The pages a filled run touched by reading before any write, in order: where the firmware
@@ -55,7 +57,7 @@ typedef struct uam_uninit_touch {
  * The check, as the instrument `name` on machine m (instrument.h, type "uninit"): target
  * a space of memory (uam_space_brick) to cover that space alone, or NULL for every space
  * of memory. One per machine. Place it before the machine runs (and before a snapshot is
- * loaded into it): its written pages are the record "uninit". It observes while disarmed
+ * loaded into it): its written pages are the record "state/uninit". It observes while disarmed
  * and alters the guest while armed (memory reads the fill), so a snapshot taken armed
  * names it and loads only into a machine with it armed; the fuzz harness takes and
  * restores its snapshots disarmed. NULL with an error line: a target that is no space of

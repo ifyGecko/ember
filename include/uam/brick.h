@@ -16,8 +16,9 @@
  *     };
  *
  * Names. Every brick of a machine has a name, unique in that machine whatever its kind:
- * the harts are "hart0" .. "hartN-1", the machine's address space is "bus" and its clock
- * "clock", and a device has the name its board gave it. A name is [a-z0-9_.-]+, so that
+ * a hart has the name it was placed with ("hart0", "hart1", ... from uam_machine_add_harts),
+ * the machine's first address space is "bus" and its clock "clock", and a further space
+ * and a device have the names their board gave them. A name is [a-z0-9_.-]+, so that
  * `/` and `:` stay free for tools: a tool takes a brick as `machine/brick`, or `brick`
  * alone where there is one machine. Placing a second brick of a name already taken is
  * refused (UAM_ERR_EXISTS), with an error line naming both. The machine's instruments
@@ -44,7 +45,7 @@ typedef enum uam_kind {
  * resets the same way for both unless it has a reason of its own. */
 typedef enum uam_reset_kind {
     UAM_RESET_SYSTEM,  /* whole machine: devices and harts (RAM is preserved) */
-    UAM_RESET_CPU,     /* the hart only */
+    UAM_RESET_CPU,     /* every hart of the machine, no device */
     UAM_RESET_DOMAIN,  /* the devices and harts under one reset domain (machine.h) */
 } uam_reset_kind;
 

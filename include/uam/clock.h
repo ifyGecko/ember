@@ -10,7 +10,7 @@
  * sealing (100 M, a tick of 10 ns, unless it says otherwise), and every device and link
  * that counts on the clock converts with it. A device arms
  * timers for an absolute tick on the clock it counts on (uam_device_clock); the
- * executor fires due timers between blocks and stops a block early (at an
+ * running hart fires due timers between blocks and stops a block early (at an
  * instruction boundary) when the next timer comes due. While the harts wait (WFI)
  * with nothing else to do, time skips forward to the next timer.
  *

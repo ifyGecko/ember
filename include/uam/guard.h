@@ -30,15 +30,15 @@
  * data-space address, as the firmware uses it; p: reaches the space directly. A
  * physical guard may sit on any space, a hart's register space included (an MSR the
  * hart reads). Instruction fetches, debug accesses (gdb, --dump-mem) and DMA
- * (uam_space_dma_*) are exempt. Every access to a guarded page goes through the bus's
- * slow path (the JIT's direct memory access is off for that page). Guards are
+ * (uam_space_dma_*) are exempt. Every access to a guarded page goes through the
+ * space's slow path (the JIT's direct memory access is off for that page). Guards are
  * configuration, not machine state: snapshots neither save nor restore them, and
  * they stay in place across a restore. A STOP or FAULT guard ends a run or faults an
  * access; neither is altering in the instrument's sense (a guard never changes guest data
  * but by refusing an access), so a guard set is never in a snapshot's brick list.
  *
- * Built on watches (uam_space_add_watch, UAM_WATCH_FAULT) and
- * uam_exec_request_fault_stop.
+ * Built on watches (uam_space_add_watch, UAM_WATCH_FAULT) and the core's request to stop
+ * at the faulting instruction.
  *
  * Dependencies: machine.h.
  */

@@ -1,7 +1,7 @@
 /*
  * uam/device.h - The Device interface.
  *
- * A device is a register file reachable through the bus plus whatever lines
+ * A device is a register file reachable through an address space (space.h) plus whatever lines
  * (signal.h) and timers (clock.h) it owns. It is a brick (brick.h): `uam_device`
  * begins with the common base, and `uam_device_ops` begins with the brick type, which
  * holds what every brick owes (reset, save, restore, describe, destroy, the stateless
@@ -23,10 +23,10 @@
  *     }
  *
  * Devices never see the CPU, the ISA, or the IR. Offsets passed to read/write
- * are relative to the mapped base (or the absolute address for the bus's
- * unmapped fallback device). Sizes are in bytes.
+ * are relative to the mapped base (or the absolute address for a space's
+ * unmapped fallback device, uam_space_set_unmapped). Sizes are in bytes.
  *
- * Byte order and access width are the bus's job, not the device's:
+ * Byte order and access width are the address space's job, not the device's:
  *
  *   - `endian` is the device's register byte order. Registers are passed as
  *     values; the bus byte-swaps only when an access's byte order differs from

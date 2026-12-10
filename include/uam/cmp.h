@@ -21,8 +21,8 @@
  * per site (a loop's counter would fill the log otherwise), so that a fuzzer can write
  * one operand into the input where the other came from (input-to-state).
  * uam_cmp_note is the reference the interpreter runs and the JIT calls. The state is not
- * machine state: it is never in a snapshot, and the executor only points at it
- * (uam_exec_set_cmp in exec.h).
+ * machine state: it is never in a snapshot, and a hart only points at it (uam_cmp_create
+ * below).
  *
  * On a machine, compare logging is an observing instrument (instrument.h, type "cmp"):
  * uam_cmp_create puts the pass on one hart or on every hart, all reporting to one state,
@@ -91,8 +91,7 @@ uint32_t        uam_cmp_site(uint64_t pc, unsigned k);
  */
 uam_instrument *uam_cmp_create(uam_machine *m, const char *name, uam_brick *target,
                                uam_cmp_state *s);
-/* Detach the state from the harts it covers, or attach it again (uam_exec_cmp_attach):
- * no retranslation; while detached a CMPLOG costs a load and an untaken branch. Nothing
+/* Detach the state from the harts it covers, or attach it again: no retranslation; while detached a CMPLOG costs a load and an untaken branch. Nothing
  * for an instrument that is not compare logging. */
 void            uam_cmp_attach(uam_instrument *i, bool on);
 

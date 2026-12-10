@@ -2,8 +2,8 @@
  * uam/access.h - Memory access attributes, and the record of an access.
  *
  * Shared vocabulary between the IR (memory-op flags, docs/uam-isa.md section 6.1)
- * and the bus interface. Kept in its own header so that neither ir.h nor
- * bus.h depends on the other.
+ * and the memory interfaces (space.h, device.h). Kept in its own header so that
+ * ir.h and the memory interfaces do not depend on each other.
  *
  * The record of an access says who made it and in what state: a device serving an access
  * asks for it with uam_device_access (device.h), a DMA observer is handed it (space.h).

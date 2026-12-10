@@ -8,9 +8,10 @@
  * coverage scheme. All the work is done when a block is translated: the table is
  * sorted once and each instruction costs one binary search.
  *
- * Most users enable coverage through the executor (uam_exec_set_coverage in exec.h),
- * which owns a pass made here and points the hart at the coverage state. The pass
- * itself only edits IR, so it works unchanged for every ISA.
+ * Most users enable coverage through the coverage instrument (uam_coverage_create and
+ * uam_coverage_create_blocks, coverage.h), which puts a pass made here on each hart it
+ * covers and points the hart at the coverage state. The pass itself only edits IR, so it
+ * works unchanged for every ISA.
  *
  * Dependencies: pass.h.
  */
@@ -59,7 +60,8 @@ typedef struct uam_cov_range {
  * instruction) ends with a COV marked UAM_COV_SPLIT, which makes the COV of the block
  * at its next instruction not count: an ember block then stands for the whole basic
  * block, wherever ember had to cut it. contexts: every EXIT of kind EXC_RETURN is
- * preceded by a COV marked UAM_COV_ERET; see uam_exec_set_block_coverage_ex (exec.h).
+ * preceded by a COV marked UAM_COV_ERET; see uam_cov_irq_ctx (cpu.h) and
+ * uam_coverage_create_blocks (coverage.h).
  */
 typedef struct uam_cov_block_opts {
     uint32_t             mask;

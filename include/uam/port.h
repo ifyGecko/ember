@@ -43,8 +43,8 @@
  * types; a needing end joined twice; an offering end joined twice unless its type takes
  * several peers (UAM_PORT_MANY); a required end left open (that end alone); ends of two
  * machines; a join that does not run from a needing end to an offering end. A join drawn
- * after sealing is refused (UAM_ERR_SEALED). A device taken out of its machine
- * (uam_machine_remove_device) takes its joins with it, and every reference joined to one
+ * after sealing is refused (UAM_ERR_SEALED). A device taken out of its machine (by the
+ * core) takes its joins with it, and every reference joined to one
  * of its offers reads NULL again.
  *
  * The machine offers what a board would otherwise hand a callback: its reset brick

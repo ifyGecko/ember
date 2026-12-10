@@ -13,12 +13,14 @@
  *     the original would (it fits only a machine with as many processors),
  *   - virtual time and every armed timer,
  *   - each device's state (device ops save/restore, state.h),
- *   - extra state registered with uam_machine_add_state (board data, ...),
+ *   - extra state registered with uam_machine_add_state (board data, an
+ *     instrument's own state, ...), each as the record "state/NAME",
  *   - what volatile disks hold in memory (blockdev.h), with their controller,
  *   - the input a console or network stream a device of the machine took holds
  *     undelivered, and the place of a script mid-way, as the record
  *     "backend/NAME", only when there is any (backend.h: Queued input),
- *   - the executor's pending reset request and its per-arrival hook latch.
+ *   - the machine's pending reset request and stall count, and each hart's
+ *     per-arrival hook latch.
  *
  * It does not hold host-side state (the backends themselves, pacing,
  * gdb, files a disk or a flash writes through to: the machine lists those,
@@ -44,12 +46,14 @@
  *   Boot once, analyse in later processes:
  *       uam_snapshot_save(booted, "booted.snap");       // after booting
  *       ...
- *       board->build(&m, &cfg);                         // same board, same config
+ *       uam_world *w = uam_world_new();
+ *       board->build(w, &cfg);                          // same board, same config
+ *       uam_world_seal(w);
  *       uam_snapshot_load("booted.snap", &s);
- *       uam_snapshot_restore(m, s);
+ *       uam_snapshot_restore(uam_world_machine(w, 0), s);
  *
  * Restore is incremental. Taking or restoring a snapshot makes it the
- * machine's baseline and turns on the bus's dirty-page tracking (bus.h);
+ * machine's baseline and turns on dirty-page tracking in its address spaces;
  * restoring the baseline again copies back only the pages written since,
  * while restoring any other snapshot compares every page. Either way,
  * translated (and JIT-compiled) code survives for pages whose contents end up
@@ -119,7 +123,7 @@ uam_status uam_snapshot_restore(uam_machine *m, const uam_snapshot *s);
 
 void       uam_snapshot_free(uam_snapshot *s);
 /* m will not restore s again (s is about to be freed): if s is m's baseline, m forgets
- * it, the next restore of any snapshot compares every page, and the bus's dirty-page
+ * it, the next restore of any snapshot compares every page, and dirty-page
  * tracking stops unless the uninitialised-read check (uninit.h) still needs it. With s
  * NULL, m forgets whatever baseline it has. Only a matter of speed: a machine that
  * keeps a baseline it never restores stays correct. */

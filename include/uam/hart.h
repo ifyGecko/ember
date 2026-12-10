@@ -1,7 +1,8 @@
 /*
  * uam/hart.h - A hart (a hardware thread: a processor), as boards and tools see it.
  *
- * A machine's harts are bricks named "hart0" .. "hartN-1" (uam_machine_hart). A board
+ * A machine's harts are bricks (uam_machine_hart), each under the name it was placed with
+ * (uam_machine_add_hart; uam_machine_add_harts names them "hart0", "hart1", ...). A board
  * asks a hart for its registers by name and its pc, hands it to its ISA module's setters
  * (uam/isa/<isa>.h: they take the uam_hart *), and wires interrupt lines to it
  * (uam_cpu_irq_sink with the hart as its context). Tools set how a hart runs (the JIT,
@@ -117,8 +118,8 @@ enum uam_trace_flag {
     UAM_TRACE_BLOCKS = 1u << 0,  /* each executed block's pc (uam_trace_set_range) */
     UAM_TRACE_IR     = 1u << 1,  /* IR of each translated block */
     UAM_TRACE_EXC    = 1u << 2,  /* exceptions, interrupts and resets */
-    /* 1u << 3: was UAM_TRACE_POLL. TODO: a trace that detects device polling loops of
-     * any shape (see the TODO at the end of src/exec/spin.c). */
+    /* 1u << 3: free. TODO: a trace that detects device polling loops of any shape (see
+     * the TODO at the end of src/exec/spin.c). */
 };
 
 typedef struct uam_exec_stats {
@@ -166,10 +167,10 @@ typedef struct uam_hist_entry {
 
 /* ---- the hart --------------------------------------------------------------------- */
 
-/* Its brick (its name: "hart0" ..). */
+/* Its brick (its name: the one it was placed with). */
 uam_brick     *uam_hart_brick(uam_hart *h);
-/* Its index in its machine (uam_machine_hart): the order it was placed in, which names it
- * in traces and tools ("cpu 1"). */
+/* Its index in its machine (uam_machine_hart): the order it was placed in. Traces and
+ * tools name the hart by its brick's name. */
 unsigned       uam_hart_index(const uam_hart *h);
 const uam_isa *uam_hart_isa(const uam_hart *h);
 /* The id its guest reads as its own (mhartid, MPIDR's Aff0, EBase.CPUNum, PIR; on x86 id 0

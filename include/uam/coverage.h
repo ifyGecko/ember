@@ -3,7 +3,7 @@
  *
  * A coverage instrument (type "coverage", observing) puts the coverage pass (cov.h) on
  * every hart it covers - the one hart it is placed on, or every hart of the machine -
- * and counts into the caller's map (uam_exec_set_coverage, exec.h). The first hart it
+ * and counts into the caller's map (uam_cov_state, cpu.h). The first hart it
  * covers counts in the caller's state; every other one in a copy the instrument keeps
  * (same map and history shape, its own history), so an edge never joins two harts'
  * paths and the map does not depend on where slices end beyond what the guest itself
@@ -35,8 +35,9 @@
 uam_instrument *uam_coverage_create(uam_machine *m, const char *name, uam_brick *target,
                                     const uam_cov_site *sites, size_t n,
                                     uam_cov_state *state, char *err, size_t errlen);
-/* Block coverage (uam_exec_set_block_coverage_ex, exec.h), refused as above with an error
- * line: `o` NULL is the plain block mode (uam_cov_pass_create_blocks). */
+/* Block coverage (uam_cov_pass_create_blocks_ex, cov.h; with o->contexts the state's
+ * contexts are on, uam_cov_irq_ctx in cpu.h), refused as above with an error line: `o`
+ * NULL is the plain block mode (uam_cov_pass_create_blocks). */
 uam_instrument *uam_coverage_create_blocks(uam_machine *m, const char *name,
                                            uam_brick *target, uam_cov_state *state,
                                            const uam_cov_block_opts *o);

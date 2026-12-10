@@ -12,7 +12,7 @@
  *
  * WHERE is one of
  *   pc=ADDR      each time a processor arrives at ADDR, before that instruction executes
- *                (a PC hook, exec.h): a number, or an expression of numbers and symbols
+ *                (a PC hook, hart.h): a number, or an expression of numbers and symbols
  *                (main+0x10)
  *   write=[p:]ADDR[,len=N]
  *   read=[p:]ADDR[,len=N]
@@ -30,8 +30,8 @@
  *                for its first access.
  *
  *   hart=NAME    only that hart's arrivals and accesses count (uam/name.h: "hart1",
- *                "main/hart1"); without it, every hart's. The retired cpu=N is refused,
- *                naming hart=
+ *                "main/hart1"); without it, every hart's. cpu=N is refused: a hart is
+ *                named, not numbered
  *   space=NAME   an access rule's space (uam/name.h); without it, as above
  *   if COND      the rule fires only when COND is not zero (several: all of them)
  *   count=N      the rule fires at most N times
@@ -105,7 +105,7 @@
  * machine without. Rules are configuration, as PC hooks are: a snapshot does not hold
  * them. The exception is what decides the machine's future: how often a rule with count=N
  * has fired, and the stores of a rule with delay=N that are on their way. A set with such
- * a rule keeps the record "rules-NAME" (uam_instrument_save_as, from its first such rule
+ * a rule keeps the record "state/rules-NAME" (uam_instrument_save_as, from its first such rule
  * on), so restoring a snapshot brings both back - and a snapshot taken with rules that
  * have a count or a delay restores only into a machine with the same such rules, one taken
  * without them only into a machine without. Add them before the first snapshot is taken
@@ -113,7 +113,8 @@
  *
  * A hooked pc costs what a PC hook costs: blocks end there, and are not chained or
  * skipped as a spin loop (so a rule on a wait loop is checked on every pass). A watched
- * range costs what a bus watch costs: accesses to its pages take the bus's slow path.
+ * range costs what a bus watch costs: accesses to its pages take the slow path of memory
+ * access.
  *
  * Dependencies: instrument.h, machine.h.
  */
@@ -131,7 +132,7 @@ typedef bool (*uam_rule_symbol_fn)(void *ctx, const char *name, uint64_t *value)
 /*
  * A rule set, empty, as the instrument `name` on machine m: `target` is NULL (the whole
  * machine; hart=NAME picks a hart). The name tells the machine's rule sets apart (a board's
- * and a tool's) and names the set's counts in snapshots ("rules-NAME"). Create it once the
+ * and a tool's) and names the set's counts in snapshots ("state/rules-NAME"). Create it once the
  * machine has its processors (after uam_machine_add_harts). NULL with an error line: a
  * target, a name taken, out of memory. uam_instrument_remove takes its hooks, watches and
  * state out of the machine and frees it; so does freeing the machine. The calls below

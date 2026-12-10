@@ -42,7 +42,8 @@ void uam_boards_register_stock(void);
  * UAM_PRIO_STUB + i, so later rules win where rules overlap, every rule wins over
  * catch-all windows and unmapped holes, and every real device wins over the rules.
  * `in` feeds INPUT rules (required if any, and must outlive the machine); when given it
- * is also registered as the extra state "mmio-input", so snapshots carry its position.
+ * is also registered as the extra state "mmio-input" (the record "state/mmio-input"), so
+ * snapshots carry its position.
  * Before or after sealing, with the same rules when restoring a snapshot taken with
  * them. At most UAM_MAX_MMIO_RULES rules.
  */

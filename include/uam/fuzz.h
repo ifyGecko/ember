@@ -20,7 +20,7 @@
  * checks: crash pcs (an RTOS's fatal-error or exception handler), the exception observer
  * filtered by exception class, interrupts from chosen lines (a watchdog's warning
  * interrupt), a reset during an iteration, a STOP guard touched (uam/guard.h), and the
- * executor's stop reasons (fault loop, internal error; deadlock and livelock are hangs;
+ * run's stop reasons (fault loop, internal error; deadlock and livelock are hangs;
  * the instruction budget is a timeout).
  *
  * The same input after the same snapshot gives the same map and the same result, on
@@ -30,10 +30,10 @@
  * While it exists the harness adds an exception observer and, with crash interrupt lines,
  * an interrupt observer to the machine, beside any the board or other tools have (they
  * keep being called; a stop from any of them stops the run), and removes only its own on
- * destroy. It wraps the machine's reset hook, and owns the coverage map.
+ * destroy. It adds a reset hook of its own in the same way, places a coverage instrument
+ * ("fuzz-cov", coverage.h) and owns the coverage map.
  *
- * Dependencies: machine.h, snapshot.h, exec.h, guard.h, mmio_rule.h (the input
- * stream type).
+ * Dependencies: machine.h, guard.h, mmio_rule.h (the input stream type), uninit.h.
  */
 #ifndef UAM_FUZZ_H
 #define UAM_FUZZ_H
@@ -280,7 +280,7 @@ void       uam_fuzz_set_observer(uam_fuzz *f, uam_fuzz_observer_fn fn, void *ctx
 uam_status uam_fuzz_boot(uam_fuzz *f, uam_fuzz_result *r);
 /* One iteration (after uam_fuzz_boot). The machine is left where the iteration
  * stopped, for inspection. Non-OK only for harness errors (route, snapshot, or an
- * internal error of the executor, UAM_STOP_ERROR, which is never the input's fault). */
+ * internal error of the core, UAM_STOP_ERROR, which is never the input's fault). */
 uam_status uam_fuzz_run_one(uam_fuzz *f, const uint8_t *data, size_t len, uam_fuzz_result *r);
 /* The whole loop with a frontend: boot, hello (after the boot, whether or not it
  * succeeded), INIT report, one report per input, bye. */

@@ -2,8 +2,9 @@
  * uam/pass.h - IR passes: transformations applied to every newly translated block.
  *
  * A pass sees each block once, after the lifter, the optimizer and the verifier,
- * and before PC-hook marking and native compilation (exec.h). Passes run in the
- * order they were registered; the block is verified again after each one (unless
+ * and before PC-hook marking and native compilation. A board or a tool puts a pass on
+ * a hart with uam_hart_add_pass (hart.h) or on every hart with uam_machine_add_pass
+ * (machine.h). Passes run in the order they were registered; the block is verified again after each one (unless
  * verification is off), and a pass that fails or leaves invalid IR stops the run
  * with UAM_STOP_ERROR, the log naming the pass.
  *
@@ -32,8 +33,9 @@ typedef struct uam_pass {
     void       *ctx;
 } uam_pass;
 
-/* Register `p` (the struct is referenced, not copied: it must outlive the
- * registration). Registering the same pass twice is UAM_ERR_INVALID. */
+/* The core's side of the above, on one executor: register `p` (the struct is referenced,
+ * not copied: it must outlive the registration). Registering the same pass twice is
+ * UAM_ERR_INVALID. */
 uam_status uam_exec_add_pass(struct uam_exec *x, const uam_pass *p);
 /* Returns false if `p` was not registered. */
 bool       uam_exec_remove_pass(struct uam_exec *x, const uam_pass *p);

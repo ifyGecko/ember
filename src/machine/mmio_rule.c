@@ -5,7 +5,7 @@
  * A rule is an altering instrument whose region in the space has a device of the rule's
  * own as its handler, never placed in the machine: the bus dispatches to it as to any
  * device (byte order, access sizes, partial writes, traces). The instrument's ops reset
- * it, save and restore it (as the record "mmio:NAME") and take it down. Its log lines
+ * it, save and restore it (as the record "state/mmio:NAME") and take it down. Its log lines
  * carry the tag "mmio-stub", which the log readers (log_summary.py) know.
  */
 #include <stdio.h>

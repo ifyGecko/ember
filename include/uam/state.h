@@ -2,22 +2,22 @@
  * uam/state.h - State streams: how a component saves and restores its state.
  *
  * A machine snapshot (snapshot.h) is assembled from the state of each
- * component: the hart, the ISA module, the scheduler, every device, and any
- * extra state a board registers. Each component writes its own state into a
+ * component: each hart, its ISA module, the scheduler, every device, and any
+ * extra state a board or an instrument registers. Each component writes its own state into a
  * uam_state_writer and reads it back from a uam_state_reader, field by field,
  * in the same order:
  *
- *     static void my_save(uam_device *dev, uam_state_writer *w)
+ *     static void my_save(uam_brick *b, uam_state_writer *w)
  *     {
- *         my_dev *d = (my_dev *)dev;
+ *         my_dev *d = (my_dev *)b;
  *         uam_state_put_u32(w, d->ctrl);
  *         uam_state_put_bytes(w, d->fifo, sizeof(d->fifo));
  *         uam_state_put_timer(w, &d->timer);
  *         uam_state_put_signal(w, &d->irq);
  *     }
- *     static void my_restore(uam_device *dev, uam_state_reader *r)
+ *     static void my_restore(uam_brick *b, uam_state_reader *r)
  *     {
- *         my_dev *d = (my_dev *)dev;
+ *         my_dev *d = (my_dev *)b;
  *         d->ctrl = uam_state_get_u32(r);
  *         uam_state_get_bytes(r, d->fifo, sizeof(d->fifo));
  *         uam_state_get_timer(r, &d->timer);

@@ -22,7 +22,8 @@
 /*
  * Debugger view of an ISA's registers (gdb remote protocol). Registers are
  * numbered as in `target_xml`; the 'g' packet carries registers 0..n_regs-1,
- * each reg_bytes wide, in the ISA's default byte order.
+ * each reg_bytes wide, in the byte order of the harts the stub serves (uam_hart_big_endian:
+ * of a switchable ISA, the order the hart resets to).
  */
 typedef struct uam_gdb_arch {
     const char *target_xml;   /* complete target description */
@@ -131,7 +132,7 @@ typedef struct uam_lift_ctx {
      * would be a continuation (UAM_IMARK_CONT): a hook on an ordinary instruction needs
      * nothing from the lifter. A lifter that can carry the group's state into the next
      * block (cpu->priv) ends the block before a hooked continuation, so the hook fires;
-     * a hooked continuation it still emits fails translation (uam_exec_add_pc_hook). */
+     * a hooked continuation it still emits fails translation (uam_hart_add_pc_hook, hart.h). */
     bool       (*hooked)(struct uam_lift_ctx *lc, uint64_t pc);
 } uam_lift_ctx;
 
@@ -155,9 +156,9 @@ typedef struct uam_isa_reg_space {
 
 /*
  * The byte order an ISA module declares. A hart's order (uam_hart_big_endian, and
- * cpu->endian for the module) is what instruction fetch (unless the module fixes the
- * fetch order, fetch_endian), the data order a board, the debugger's register view,
- * MMIO rules and fuzz routes assume.
+ * cpu->endian for the module) is the order of its instruction fetch (unless the module
+ * fixes the fetch order, fetch_endian) and the data order that a board, the debugger's
+ * register view, MMIO rules and fuzz routes assume.
  *   LITTLE, BIG: fixed; every hart of the ISA has it.
  *   CHOSEN:      either, a parameter of the hart set before sealing
  *                (uam_hart_set_big_endian; little-endian unless the board says big) and
@@ -244,7 +245,7 @@ typedef struct uam_isa {
     /* Optional: right after irq_take returned true, the interrupt input lines (as
      * numbered for irq_input) that caused the interrupt it entered, as a bitmask.
      * Where the hardware leaves the choice among pending lines to software (MIPS),
-     * every pending enabled line. For the executor's interrupt observer (exec.h). */
+     * every pending enabled line. For the interrupt observers (uam_interrupt.lines, hart.h). */
     uint64_t   (*irq_lines)(uam_cpu *cpu);
 
     /* Optional, multiprocessor machines: `cpu` is about to run and the processor

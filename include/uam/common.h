@@ -149,12 +149,12 @@ void uam_log(uam_log_level lvl, const char *module, const char *fmt, ...)
  * processor is executing (exact while it makes a bus access, a system register access
  * or a helper call; between blocks - timers, interrupts, hooks - the next one to run) and the processor's
  * instruction count. A device's log line can then say which code touched it without the
- * device knowing anything about processors. The executor publishes its processors while
+ * device knowing anything about processors. A machine publishes its processors while
  * it runs (uam_machine_run); with nothing running (the loader, a debugger, the board being
  * built) uam_origin_get returns false.
  *
  * The provider is per host thread: each thread has its own (its own stack of nested
- * runs), and uam_origin_get answers for the executor running on the calling thread. A
+ * runs), and uam_origin_get answers for the processor running on the calling thread. A
  * thread that runs nothing (a host I/O thread, a signal handler on another thread) gets
  * false.
  */

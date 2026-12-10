@@ -8,7 +8,7 @@
  *
  * The functions declared here are the core services an ISA module may call.
  *
- * Dependencies: common.h, bus.h (forward-declared only).
+ * Dependencies: common.h (struct uam_bus, the core's, is forward-declared only).
  */
 #ifndef UAM_CPU_H
 #define UAM_CPU_H
@@ -81,10 +81,10 @@ typedef struct uam_cov_history {
  * with rotl(v, r) = ((v << r) | (v >> (bits - r))) & mask in 32-bit arithmetic.
  * `map` has mask + 1 bytes (a power of two). depth 0 means 1, so { .map, .mask } alone
  * is the classic edge (`prev` is hist[0]). Set the history with uam_cov_state_init;
- * uam_exec_set_coverage checks it. mask, depth, bits and rot are fixed while coverage
- * is on (the JIT compiles the shape in): to change them, call uam_exec_set_coverage
- * again. The state belongs to whoever enabled coverage (exec.h); it is never part of a
- * snapshot.
+ * uam_coverage_create checks it. mask, depth, bits and rot are fixed while coverage
+ * is on (the JIT compiles the shape in): to change them, remove the coverage instrument
+ * and create it again. The state belongs to whoever enabled coverage (coverage.h); it is
+ * never part of a snapshot.
  *
  * skip_repeat (also part of the shape) counts a site only when it is not the site
  * that counted last: back-to-back executions of one site, such as a loop with no
@@ -109,7 +109,8 @@ typedef struct uam_cov_touched {
 } uam_cov_touched;
 
 /*
- * Block coverage's contexts (uam_exec_set_block_coverage_ex, exec.h). An interrupt
+ * Block coverage's contexts (uam_coverage_create_blocks with contexts set, coverage.h:
+ * a block that resumes mid-way does not count). An interrupt
  * taken while a covered block is the next to run saves the history here and starts
  * the handler with an empty one. An exception return (a COV with UAM_COV_ERET, which
  * the pass puts before every EXIT of kind EXC_RETURN) lets the next COV restore the
@@ -142,7 +143,7 @@ typedef struct uam_cov_state {
     uint64_t  last_pc;                /* with skip_repeat: the site that counted last */
     /* Block coverage's contexts (see uam_cov_irq_ctx). `pending` is nonzero while
      * skip_pc or eret is set: the next COV then goes through uam_cov_count_slow
-     * (exec.h), every other one through uam_cov_count. */
+     * (the core's), every other one through uam_cov_count. */
     uint8_t   pending;
     uint8_t   eret;                   /* an exception return ran since the last COV */
     bool      contexts;               /* resumes and interrupts are handled */
@@ -247,7 +248,8 @@ typedef struct uam_cpu {
      * finds xlate_gen unmoved keeps it (snapshot.c). */
     bool                  xlate_tables;
     /* The hart's index in its machine (uam_hart_index; 0 for a processor set up without a
-     * machine), which names it in traces and tools. The id its guest reads (mhartid, MPIDR,
+     * machine). Traces name a processor by its hart's name, "cpuN" by this index for one
+     * of no hart. The id its guest reads (mhartid, MPIDR,
      * PIR, ...) is another value: uam_cpu_arch_id. */
     unsigned              index;
     uam_reservation       resv;
@@ -273,7 +275,7 @@ typedef struct uam_cpu {
     /* Diagnostics. insn_pc: the guest instruction executing now, exact while it makes a
      * bus access, a system register access or a helper call (the executors set it; between
      * blocks it is the next instruction to run). It is what uam_origin_get reports. obs:
-     * the observers of this processor (uam_cpu_observer structs, uam_exec_add_cpu_observer;
+     * the observers of this processor (uam_cpu_observer structs, uam_hart_add_cpu_observer;
      * a subscriber list, common.h); obs.live is 0 when nothing watches. */
     uint64_t              insn_pc;
     uam_subs              obs;

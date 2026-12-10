@@ -1,7 +1,7 @@
 /*
  * frames.c - Call tracking as an instrument on a hart or on every hart (uam/frames.h) and
  * the return guard on top (uam/guard.h): a frame state per hart it covers, one set of
- * return addresses, both saved in snapshots as the record "frames".
+ * return addresses, both saved in snapshots as the record "state/frames".
  */
 #include <stdlib.h>
 #include <string.h>
@@ -36,7 +36,7 @@ static void bad_return(void *ctx, uam_cpu *cpu, uint64_t pc, uint64_t target)
 
 static frames *of_brick(uam_brick *b) { return (frames *)(void *)b; }
 
-/* The record "frames": the harts' count, each hart's frames (none where not covered), the
+/* The record "state/frames": the harts' count, each hart's frames (none where not covered), the
  * set. */
 static void frames_save(uam_brick *b, uam_state_writer *w)
 {

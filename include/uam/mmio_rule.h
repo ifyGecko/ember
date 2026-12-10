@@ -22,8 +22,9 @@
  *
  * Registers are `width` bytes wide (default 4) and aligned to it within the range: a
  * narrower access reads or writes part of one register, as on real hardware. Values are
- * register values as the CPU sees them: a rule answers in the byte order of the machine's
- * processors, so `fixed:0x1` reads as 1. The first access to each register is logged
+ * register values as the CPU sees them: a rule answers in the byte order of the first hart
+ * that executes in its space (of the machine's default hart, uam_machine_default_hart,
+ * where none does), so `fixed:0x1` reads as 1. The first access to each register is logged
  * (UAM_LOG_INFO, `-v`), and a summary of each rule's accesses when it is removed or its
  * machine is freed.
  *
@@ -32,7 +33,7 @@
  * (uam/boards.h) places a list of rules that way, later rules winning where they overlap.
  *
  * Snapshots: a rule saves its access counts, its registers and their echo values as the
- * machine's state "mmio:NAME"; a snapshot taken with a rule placed is refused by a machine
+ * record "state/mmio:NAME" (uam_instrument_save_as); a snapshot taken with a rule placed is refused by a machine
  * without it, and one taken without it by a machine with it, each naming the rule. The
  * input stream's position is saved separately (uam_mmio_input_save, as extra machine
  * state). A system reset forgets the values written (the access log is kept).
@@ -94,8 +95,8 @@ bool            uam_mmio_input_exhausted(const uam_mmio_input *in);
 /* Called once, by the read that first finds the stream exhausted (a fuzz harness
  * stops the run here; that read still returns 0). */
 void            uam_mmio_input_on_exhausted(uam_mmio_input *in, void (*fn)(void *ctx), void *ctx);
-/* Extra machine state (uam_machine_add_state(m, "mmio-input", save, restore, in)):
- * the position in the stream. */
+/* Extra machine state (uam_machine_add_state(m, "mmio-input", save, restore, in): the
+ * record "state/mmio-input"): the position in the stream. */
 void            uam_mmio_input_save(void *in, uam_state_writer *w);
 void            uam_mmio_input_restore(void *in, uam_state_reader *r);
 

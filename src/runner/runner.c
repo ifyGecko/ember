@@ -2,19 +2,22 @@
  * runner.c - The stock command-line runner (uam/runner.h).
  *
  * Exit status:
- *   finisher/halt status (0 = pass) when the firmware ends the simulation,
- *   124 instruction or virtual-time limit, 125 deadlock, 126 internal error or
- *   fault loop, 127 debug trap or breakpoint, 128 livelock (waiting while timers
- *   keep firing, and no console or network input that could wake the hart),
- *   129 a --guard stopped the run, 130 interrupted (SIGINT/SIGTERM),
- *   131 an unmapped access under --unknown-mmio stop, 2 usage or setup error.
+ *   finisher/halt status when the firmware ends the simulation: 0 = pass, a status of
+ *   1..123 (or 130) as it is, any other status 1,
+ *   124 instruction or virtual-time limit (0 when --link-stop-at was reached),
+ *   125 deadlock, 126 internal error, fault loop or any other stop, 127 debug trap,
+ *   breakpoint or a rule's stop, 128 livelock (waiting while timers keep firing, and
+ *   no console or network input that could wake the hart), 129 a --guard stopped the
+ *   run, 130 interrupted (SIGINT/SIGTERM), 131 an unmapped access under
+ *   --unknown-mmio stop, 132 the link hub went away, 2 usage or setup error (a
+ *   monitor that cannot be set up included).
  * With --fuzz-replay, the most severe verdict of any input instead (uam/fuzz.h):
  *   0 ok, 20 crash (fault), 21 crash (oracle), 22 hang, 23 timeout, 24 rejected (the
  *   input route refused it), 25 crash (guard), 26 an input whose run depended on memory
  *   nothing wrote (--fuzz-uninit; below a timeout, above a rejection); of several
  *   crashes, the first one's.
- * A fuzz run that stops on an error (an internal error of the executor, a lost
- * frontend) exits 2.
+ * A fuzz run that stops on an error (an internal error of the core, a lost
+ * frontend) exits 2; one interrupted, 130.
  */
 #include <getopt.h>
 #include <errno.h>

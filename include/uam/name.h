@@ -14,7 +14,7 @@
  *
  * What a selector means, for the option or command that carries it:
  *   hart=NAME   what runs on harts (a breakpoint, a pc rule, a register name, a history,
- *               an executor trace) runs on that hart alone; without it, on every hart.
+ *               a trace) runs on that hart alone; without it, on every hart.
  *   space=NAME  what watches memory (a guard, an access rule, an MMIO rule, a memory dump,
  *               the MMIO and DMA traces) is on that space; without it, on the space the
  *               hart named by hart= executes in, else on the machine's first.

@@ -36,7 +36,7 @@
  * other's memory, the code translated from it included. A tool that attaches to memory
  * takes the space it attaches to, NULL meaning the first (a guard, a guarded heap), or a
  * hart and works in the space that hart executes in (the debugger's memory access, a rule
- * with cpu=N); a virtual address of a space is translated through its first hart
+ * with hart=NAME); a virtual address of a space is translated through its first hart
  * (uam_space_hart).
  *
  * Dependencies: common.h, access.h.

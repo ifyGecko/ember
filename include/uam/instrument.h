@@ -23,7 +23,7 @@
  * first space), as the instrument's type allows; its create function refuses the others.
  *
  * Placing and removing. An instrument is placed and removed at any time, before or after
- * sealing, while the machine runs between runs or from a hook; what it changes in the
+ * sealing, between runs or, while the machine runs, from a hook; what it changes in the
  * translated code is discarded as the instrument's type says. It is not one of the bricks
  * sealing lists (uam_machine_next): the machine keeps its instruments in the order placed,
  * apart (uam_machine_ninstruments, uam_machine_instrument_at). Its name is unique among
@@ -88,8 +88,8 @@ uam_brick *uam_instrument_target(const uam_instrument *i);
 /* Whether it alters the guest now: its type's UAM_BRICK_ALTERING, else its altering op. */
 bool       uam_instrument_altering(const uam_instrument *i);
 /*
- * Keep the instrument's state in snapshots as the machine's state part `record` (copied),
- * through its type's save and restore ops, which it must have. Once per instrument.
+ * Keep the instrument's state in snapshots as the machine's state part `record` (copied;
+ * the record "state/RECORD" in the stream), through its type's save and restore ops, which it must have. Once per instrument.
  * UAM_ERR_INVALID: no save or restore op, a record already named, or the machine has a
  * state part of that name (logged); UAM_ERR_NOMEM.
  */

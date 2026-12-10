@@ -1,14 +1,15 @@
 /*
  * uam/machine.h - Machine composition and boards.
  *
- * A machine owns one instance of each core service (bus, scheduler, hart,
- * executor) plus the devices a board creates. Boards are the only code that
- * knows concrete ISAs and devices at the same time; they build a machine
- * from a uam_board_config.
+ * A machine holds its harts (of one ISA or of several), its address spaces, its clock and
+ * the devices a board creates, in a world (world.h). Boards are the only code that knows
+ * concrete ISAs and devices at the same time; a board fills a world from a
+ * uam_board_config (uam_board.build).
  *
- * Every hart, the address space, the clock and every device of a machine is a
- * brick (brick.h) with a name unique in the machine: "hart0" .. "hartN-1", "bus",
- * "clock", and the names the board gives its devices. uam_machine_find finds any
+ * Every hart, address space, the clock and every device of a machine is a brick
+ * (brick.h) with a name unique in the machine: the harts' names ("hart0", "hart1", ...
+ * from uam_machine_add_harts), "bus" for the first address space, "clock", and the names
+ * the board gives its other spaces and its devices. uam_machine_find finds any
  * of them, uam_machine_next walks them in the order placed.
  *
  * Dependencies: everything public (this is the composition layer).
@@ -239,8 +240,9 @@ void *uam_device_new_abi(uam_machine *m, const char *name, size_t size,
                          const uam_device_ops *ops, const uam_abi_layout *abi);
 #define uam_device_new(m, name, size, ops) \
     uam_device_new_abi((m), (name), (size), (ops), UAM_ABI_LAYOUT)
-/* Reset the hart and every device; start executing at `entry` (which becomes
- * the machine's reset pc). RAM and the translation cache are preserved. Sealing performs
+/* Reset every device and every hart; `entry` becomes the machine's reset pc, where each
+ * hart starts unless the board gave it its own (uam_hart_reset_pc). RAM and the
+ * translation cache are preserved. Sealing performs
  * the first reset (world.h); a caller that loads an image resets again at its entry.
  * UAM_ERR_INVALID with an error line, the machine untouched, in a world not sealed. */
 uam_status uam_machine_reset(uam_machine *m, uint64_t entry);
@@ -368,8 +370,9 @@ void        uam_machine_stop_at_fault(uam_machine *m, uam_stop_reason why);
  * the reason logged) or `count` at a time (uam_machine_add_harts, named "hart<i>" from the
  * number placed so far). Hart i has index i (and, unless the board gives another with
  * uam_hart_set_arch_id, the architectural id i its guest reads), its own
- * registers, translation cache and JIT, and shares the machine's address space and clock,
- * which the first hart places when the board has placed neither. uam_machine_run(m, n)
+ * registers, translation cache and JIT, and shares the machine's clock and, unless the
+ * board sets another (uam_hart_set_space), its first address space; the first hart
+ * places both where the board has placed neither. uam_machine_run(m, n)
  * runs all of them, interleaved deterministically in slices of `quantum` instructions
  * (0 = default 4096; uam_machine_set_quantum), n counting every hart's instructions. The
  * ISA decides what a further hart does at reset (x86: waits for a startup IPI).
@@ -396,15 +399,15 @@ void       uam_machine_set_optimize(uam_machine *m, bool on);
 void       uam_machine_set_verify(uam_machine *m, bool on);
 void       uam_machine_set_max_block(uam_machine *m, uint32_t n);
 /*
- * Observers on every processor: each processor's executor gets the same PC
+ * Observers on every processor: each hart gets the same PC
  * hook, exception or interrupt observer, or IR pass, and callbacks receive the
  * processor that ran into them as `cpu` (cpu->index). Every hart is placed before
  * them (uam_machine_add_hart).
  */
 uam_status uam_machine_add_pc_hook(uam_machine *m, uint64_t pc, uam_pc_hook_fn fn, void *ctx);
 bool       uam_machine_remove_pc_hook(uam_machine *m, uint64_t pc, uam_pc_hook_fn fn, void *ctx);
-/* Exception observers, interrupt observers and cpu observers (uam_exec_add_exc_hook,
- * _irq_hook, _cpu_observer) on every processor: the id returned (>= 0; -1 when out of
+/* Exception observers, interrupt observers and cpu observers (uam_hart_add_exc_hook,
+ * _irq_hook, _cpu_observer, hart.h) on every processor: the id returned (>= 0; -1 when out of
  * memory) stands for the subscription on all of them, and remove takes it off all. */
 int        uam_machine_add_exc_hook(uam_machine *m, uam_exc_hook_fn fn, void *ctx);
 void       uam_machine_remove_exc_hook(uam_machine *m, int id);
@@ -414,7 +417,7 @@ int        uam_machine_add_cpu_observer(uam_machine *m, const uam_cpu_observer *
 void       uam_machine_remove_cpu_observer(uam_machine *m, int id);
 uam_status uam_machine_add_pass(uam_machine *m, const uam_pass *p);
 bool       uam_machine_remove_pass(uam_machine *m, const uam_pass *p);
-/* Every processor's executor statistics, added up. */
+/* Every hart's statistics (uam_hart_get_stats), added up. */
 void       uam_machine_get_stats(const uam_machine *m, uam_exec_stats *out);
 /* Instructions every processor has retired (their icounts added up). */
 uint64_t   uam_machine_icount(const uam_machine *m);
@@ -425,7 +428,8 @@ unsigned   uam_machine_current_cpu(void *machine);
 /*
  * Register state that is neither a device nor the hart - board-private data,
  * state an analysis keeps alongside the guest - so snapshots save and restore
- * it (snapshot.h). `name` identifies it in a snapshot and must be unique.
+ * it (snapshot.h). `name` identifies it in a snapshot, as the record "state/NAME", and
+ * must be unique.
  */
 uam_status uam_machine_add_state(uam_machine *m, const char *name, uam_state_save_fn save,
                                  uam_state_restore_fn restore, void *ctx);

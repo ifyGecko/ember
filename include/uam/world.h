@@ -52,9 +52,9 @@
  *                                                      attached to the world's hub
  *
  * Mapping RAM, ROM and aliases, a brick's own parameters (a hart's CPU model among them),
- * the function pointers a board hands an ISA module or a device by a setter, inputs,
- * state parts and the reset hook are not joins: they happen at once and call no
- * neighbour.
+ * inputs, state parts and reset hooks (a subscriber list, uam_machine_add_reset_hook) are
+ * not joins: they happen at once and call no neighbour. What one brick calls in another
+ * goes through a port (port.h), which is a join.
  *
  * Before sealing nothing runs: no brick is reset, no timer is armed, no line level reaches
  * a sink and no brick writes guest memory. Sealing does, for the whole world, in order:
@@ -243,8 +243,9 @@ uam_stop_reason uam_world_reason(const uam_world *w, unsigned i);
 /*
  * Give a node its machine: the machine's clock at `tick_hz` ticks per emulated
  * second (0: the clock's rate, uam_clock_hz), the node's state in the
- * machine's snapshots (as "link-NAME", NAME being the node's; a further node
- * of the same name as "link-NAME#2", in the order bound), and one named input
+ * machine's snapshots (as the record "state/link-NAME", NAME being the node's; a
+ * further node of the same name as "state/link-NAME#2", in the order bound), and one
+ * named input
  * per port, unless the machine already has an input of that name
  * (uam_machine_add_input, under the port's name) that hands the guest a block
  * of bytes as messages - see uam_link_input_deliver. Call it once the board is

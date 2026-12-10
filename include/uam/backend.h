@@ -45,7 +45,7 @@
  * record "backend/NAME" of that machine's snapshot, only when there is something in it: a
  * machine whose streams hold nothing saves what it saved before. The record also holds the
  * place of a source that is mid-way (a script waiting on its second prompt; `midway`
- * above). A stream that is held is not the machine's yet (input waiting for the run to
+ * below). A stream that is held is not the machine's yet (input waiting for the run to
  * start): it saves nothing, and a restore keeps what it holds, after what the snapshot
  * queued. A restore of a snapshot without the record empties the queue of every stream of
  * the machine that is not held, and leaves a source's place alone; a restore of one with

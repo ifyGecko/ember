@@ -61,7 +61,7 @@ void           uam_ret_sites_save(const uam_ret_sites *rs, struct uam_state_writ
 void           uam_ret_sites_load(uam_ret_sites *rs, struct uam_state_reader *r);
 
 /* A return at `pc` to `target`, which no frame and no call's return address matches.
- * Called from inside the block; it may ask the executor to stop. */
+ * Called from inside the block; it may stop the run. */
 typedef void (*uam_bad_return_fn)(void *ctx, struct uam_cpu *cpu, uint64_t pc, uint64_t target);
 
 /*
@@ -133,7 +133,7 @@ uam_status uam_exec_set_frames(struct uam_exec *x, uam_frame_state *s);
  * Call tracking as the instrument `name` (type "frames", observing) on `target`: a hart of
  * m, or NULL for every hart of m. Each hart it covers keeps a frame state; one set of
  * return addresses serves them all. The stacks and the set are machine state: the
- * instrument keeps them in snapshots as the record "frames" (the machine's harts' count,
+ * instrument keeps them in snapshots as the record "state/frames" (the machine's harts' count,
  * each hart's frames, none for a hart it does not cover, then the set), so a machine has
  * one such instrument, and a snapshot taken with it restores only into a machine that has
  * it, and the reverse. Place it before the machine runs, or a snapshot is taken or loaded.

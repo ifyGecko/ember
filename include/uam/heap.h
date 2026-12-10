@@ -45,7 +45,7 @@
  * The heap is an instrument (instrument.h, type "heap") that alters the guest: it replaces
  * the firmware's allocator, so a snapshot's brick list names it, and a snapshot taken with
  * it restores only into a machine that has it (and the reverse). The blocks and the
- * quarantine are machine state, the record "heap/NAME": snapshots carry them, and a fuzz
+ * quarantine are machine state, the record "state/heap/NAME": snapshots carry them, and a fuzz
  * harness's restore brings the heap back to what it was at the begin pc. Create the heap
  * before the machine runs and before a snapshot is taken or loaded.
  *
@@ -80,7 +80,7 @@ typedef struct uam_heap_opts {
 
 /*
  * A guarded heap as the instrument `name` (its name in reports, and its record
- * "heap/NAME"), on `target`: the address space the arena is in (its brick, a space of
+ * "state/heap/NAME"), on `target`: the address space the arena is in (its brick, a space of
  * memory, not a register space), or NULL for the machine's first; the accesses of the
  * harts that execute there are checked. NULL with err saying why: an empty or wrapping
  * arena, a virtual arena the space's first hart does not map, a target that is not a space

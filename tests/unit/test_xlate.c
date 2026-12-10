@@ -2,9 +2,9 @@
  * test_xlate.c - Translated code against changes made while it runs: code writes seen by
  * every executor on a bus, a region mapped or a watch added from a device in the middle
  * of a block (with JIT links in place), translations discarded from inside the block that
- * is running, the harts a machine adds after it has run (hooks, coverage and the JIT
- * carried over, also when the hart is added in the middle of a run), and a mapping of
- * one page changed (uam_cpu_xlate_changed_page) under data, under code and beside them.
+ * is running, a hart placed too late (in the middle of a run, after a run, after a hook:
+ * refused, the machine running on with the harts it has), and a mapping of one page
+ * changed (uam_cpu_xlate_changed_page) under data, under code and beside them.
  *
  * The guest is RV32 on RAM at 0x80000000, hand-encoded. Every scenario runs on the
  * interpreter and on the JIT (with chaining) and must give the interpreter's answer.
