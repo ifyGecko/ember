@@ -24,11 +24,16 @@
  * machine state: it is never in a snapshot, and the executor only points at it
  * (uam_exec_set_cmp in exec.h).
  *
- * Dependencies: pass.h.
+ * On a machine, compare logging is an observing instrument (instrument.h, type "cmp"):
+ * uam_cmp_create puts the pass on one hart or on every hart, all reporting to one state,
+ * and uam_instrument_remove takes it off again.
+ *
+ * Dependencies: instrument.h, pass.h.
  */
 #ifndef UAM_CMP_H
 #define UAM_CMP_H
 
+#include "uam/instrument.h"
 #include "uam/pass.h"
 
 /* ---- the state CMPLOG reports to ---------------------------------------- */
@@ -73,5 +78,22 @@ void            uam_cmp_pass_destroy(uam_cmp_pass *cp);
 
 /* The site id of the k-th record of the instruction at pc. */
 uint32_t        uam_cmp_site(uint64_t pc, unsigned k);
+
+/* ---- the instrument -------------------------------------------------------- */
+
+/*
+ * Compare logging as the instrument `name` on `target`: a hart of m, or NULL for every
+ * hart of m. Each hart it covers gets the compare pass, reporting to `s` (attached), which
+ * must outlive it; translated code is discarded. Placed at any time; a hart logs its
+ * compares to one state, so a second instrument on a hart is refused. NULL with an error
+ * line: no state, a target that is not a hart of m, a hart that has one already, a name
+ * taken, out of memory. Removing it takes the pass off and discards translated code.
+ */
+uam_instrument *uam_cmp_create(uam_machine *m, const char *name, uam_brick *target,
+                               uam_cmp_state *s);
+/* Detach the state from the harts it covers, or attach it again (uam_exec_cmp_attach):
+ * no retranslation; while detached a CMPLOG costs a load and an untaken branch. Nothing
+ * for an instrument that is not compare logging. */
+void            uam_cmp_attach(uam_instrument *i, bool on);
 
 #endif /* UAM_CMP_H */

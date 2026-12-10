@@ -129,6 +129,7 @@ struct uam_fuzz {
     /* compare instrumentation (uam_fuzz_set_cmp) */
     unsigned        cmp_modes;     /* UAM_FUZZ_CMP_* */
     uam_cmp_state  *cmp;
+    uam_instrument *cmp_inst;      /* "fuzz-cmp" on every hart, while cmp_modes */
     bool            cmp_armed;     /* log the next iteration's compares */
     bool            cmp_valid;     /* the log is the last iteration's */
 
@@ -504,8 +505,7 @@ void uam_fuzz_destroy(uam_fuzz *f)
     uam_machine_remove_reset_hook(m, f->reset_hook_id);   /* only its own: a board's stay */
     if (f->cov_inst)
         uam_instrument_remove(f->cov_inst);
-    if (f->cmp_modes)
-        uam_machine_set_cmp(m, NULL);
+    uam_instrument_remove(f->cmp_inst);
     uam_cmp_state_destroy(f->cmp);
     mem_disarm(&f->mem, m);
     free(f->snap_last_pc);
@@ -1325,7 +1325,7 @@ uam_status uam_fuzz_run_one(uam_fuzz *f, const uint8_t *data, size_t len, uam_fu
     if (log_cmp) {
         uam_cmp_reset(f->cmp);
         uam_cmp_set_logging(f->cmp, true);
-        uam_machine_cmp_attach(m, true);
+        uam_cmp_attach(f->cmp_inst, true);
     }
     st = f->deliver(f->deliver_ctx, m, data, len);
     if (st == UAM_ERR_REJECTED) {
@@ -1334,7 +1334,7 @@ uam_status uam_fuzz_run_one(uam_fuzz *f, const uint8_t *data, size_t len, uam_fu
         r->pc = uam_hart_pc(uam_machine_default_hart(m));
         if (log_cmp) {
             uam_cmp_set_logging(f->cmp, false);
-            uam_machine_cmp_attach(m, false);
+            uam_cmp_attach(f->cmp_inst, false);
             f->cmp_valid = true;   /* empty: nothing ran */
         }
         f->stats.iterations++;
@@ -1355,7 +1355,7 @@ uam_status uam_fuzz_run_one(uam_fuzz *f, const uint8_t *data, size_t len, uam_fu
     f->ph = PH_IDLE;
     if (log_cmp) {
         uam_cmp_set_logging(f->cmp, false);
-        uam_machine_cmp_attach(m, false);
+        uam_cmp_attach(f->cmp_inst, false);
         f->cmp_valid = true;
     }
     if (r->stop == UAM_STOP_GUARD && uam_machine_guard_last_hit(m))
@@ -1389,14 +1389,16 @@ uam_status uam_fuzz_set_cmp(uam_fuzz *f, unsigned modes)
     if (modes && !f->cmp && !(f->cmp = uam_cmp_state_create(0)))
         return UAM_ERR_NOMEM;
     f->cmp_armed = f->cmp_valid = false;
-    uam_status st = uam_machine_set_cmp(f->m, modes ? f->cmp : NULL);
-    if (st != UAM_OK) {
-        f->cmp_modes = 0;
-        return st;
-    }
+    uam_instrument_remove(f->cmp_inst);
+    f->cmp_inst = NULL;
+    f->cmp_modes = 0;
+    if (!modes)
+        return UAM_OK;
+    if (!(f->cmp_inst = uam_cmp_create(f->m, "fuzz-cmp", NULL, f->cmp)))
+        return UAM_ERR_NOMEM;
     f->cmp_modes = modes;
     /* attached only during a logged iteration */
-    uam_machine_cmp_attach(f->m, false);
+    uam_cmp_attach(f->cmp_inst, false);
     return UAM_OK;
 }
 

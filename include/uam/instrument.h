@@ -100,6 +100,9 @@ uam_status uam_instrument_save_as(uam_instrument *i, const char *record);
 unsigned        uam_machine_ninstruments(const uam_machine *m);
 uam_instrument *uam_machine_instrument_at(const uam_machine *m, unsigned i);
 uam_instrument *uam_machine_find_instrument(const uam_machine *m, const char *name);
+/* The first of its instruments, in the order placed, whose type is `type` ("coverage",
+ * "history", ...; NULL: none). For a tool that reaches an instrument it did not place. */
+uam_instrument *uam_machine_find_instrument_type(const uam_machine *m, const char *type);
 
 /* The brick as an instrument, or NULL if it is not one (or is NULL). */
 static inline uam_instrument *uam_brick_instrument(uam_brick *b)

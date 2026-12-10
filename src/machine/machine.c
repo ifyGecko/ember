@@ -1200,23 +1200,6 @@ bool uam_machine_remove_pass(uam_machine *m, const uam_pass *p)
     return any;
 }
 
-uam_status uam_machine_set_cmp(uam_machine *m, uam_cmp_state *s)
-{
-    uam_status st = UAM_OK;
-    for (uint32_t i = 0; i < m->nharts && st == UAM_OK; i++)
-        st = uam_exec_set_cmp(uam_machine_exec(m, i), s);
-    if (st != UAM_OK)
-        for (uint32_t i = 0; i < m->nharts; i++)
-            uam_exec_set_cmp(uam_machine_exec(m, i), NULL);
-    return st;
-}
-
-void uam_machine_cmp_attach(uam_machine *m, bool on)
-{
-    for (uint32_t i = 0; i < m->nharts; i++)
-        uam_exec_cmp_attach(uam_machine_exec(m, i), on);
-}
-
 void uam_machine_get_stats(const uam_machine *m, uam_exec_stats *out)
 {
     *out = (uam_exec_stats){ 0 };

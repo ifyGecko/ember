@@ -49,6 +49,31 @@ uam_instrument *uam_machine_find_instrument(const uam_machine *m, const char *na
     return NULL;
 }
 
+uam_instrument *uam_machine_find_instrument_type(const uam_machine *m, const char *type)
+{
+    for (uint32_t k = 0; type && k < m->n_instr; k++) {
+        const char *t = m->instr[k].i->brick.type->type;
+        if (t && !strcmp(t, type))
+            return m->instr[k].i;
+    }
+    return NULL;
+}
+
+bool uam_instrument_harts(const uam_machine *m, const uam_brick *target, uint32_t *lo,
+                          uint32_t *hi)
+{
+    if (!target) {
+        *lo = 0;
+        *hi = m->nharts;
+        return true;
+    }
+    if (target->machine != m || target->type->kind != UAM_KIND_HART)
+        return false;
+    *lo = uam_hart_index((const uam_hart *)(const void *)target);
+    *hi = *lo + 1;
+    return true;
+}
+
 bool uam_machine_harts_instrumented(const uam_machine *m)
 {
     for (uint32_t k = 0; k < m->n_instr; k++) {

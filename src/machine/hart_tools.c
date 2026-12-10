@@ -1,0 +1,84 @@
+/*
+ * hart_tools.c - The instruments a hart's executor carries: compare logging (uam/cmp.h).
+ *
+ * Each is placed on one hart or on every hart of the machine, keeps the range of harts it
+ * covers (no hart is placed once it is there, so the range stays the machine's), and
+ * takes off what it set on each of them when it is removed.
+ */
+#include <stdlib.h>
+#include <string.h>
+
+#include "uam/cmp.h"
+#include "uam/exec.h"
+#include "uam/machine_core.h"
+
+/* The harts an instrument covers, by index: [lo, hi). */
+typedef struct hart_span {
+    uam_instrument base;
+    uint32_t       lo, hi;
+} hart_span;
+
+/* The span of harts `target` names, or false with an error line under `tag`. */
+static bool span_of(uam_machine *m, const char *tag, const char *name, uam_brick *target,
+                    uint32_t *lo, uint32_t *hi)
+{
+    if (!m || !uam_instrument_harts(m, target, lo, hi)) {
+        uam_log(UAM_LOG_ERROR, tag, "%s: no machine, or a target that is not a hart of it",
+                name ? name : tag);
+        return false;
+    }
+    return true;
+}
+
+/* ---- compare logging -------------------------------------------------------------- */
+
+static void cmp_destroy(uam_brick *b)
+{
+    const hart_span *c = (const hart_span *)(const void *)b;
+    for (uint32_t i = c->lo; i < c->hi; i++)
+        uam_exec_set_cmp(uam_machine_exec(b->machine, i), NULL);
+}
+
+static const uam_instrument_ops cmp_ops = {
+    .brick = { .kind = UAM_KIND_INSTRUMENT, .type = "cmp", .destroy = cmp_destroy },
+};
+
+uam_instrument *uam_cmp_create(uam_machine *m, const char *name, uam_brick *target,
+                               uam_cmp_state *s)
+{
+    uint32_t lo, hi;
+    if (!span_of(m, "cmp", name, target, &lo, &hi))
+        return NULL;
+    if (!s) {
+        uam_log(UAM_LOG_ERROR, "cmp", "%s: no state to report to", name ? name : "cmp");
+        return NULL;
+    }
+    for (uint32_t i = lo; i < hi; i++)
+        if (uam_machine_exec(m, i)->cmp_state) {
+            uam_log(UAM_LOG_ERROR, "cmp", "%s: hart %s logs its compares already",
+                    name ? name : "cmp", uam_brick_name(uam_hart_brick(uam_machine_hart(m, i))));
+            return NULL;
+        }
+    hart_span *c = uam_instrument_new(m, name, sizeof(*c), &cmp_ops, target);
+    if (!c)
+        return NULL;
+    c->lo = lo;
+    for (uint32_t i = lo; i < hi; i++) {
+        if (uam_exec_set_cmp(uam_machine_exec(m, i), s) != UAM_OK) {
+            uam_log(UAM_LOG_ERROR, "cmp", "%s: out of memory", name);
+            uam_instrument_remove(&c->base);   /* off on the harts set so far */
+            return NULL;
+        }
+        c->hi = i + 1;
+    }
+    return &c->base;
+}
+
+void uam_cmp_attach(uam_instrument *i, bool on)
+{
+    if (!i || i->brick.type != &cmp_ops.brick)
+        return;
+    const hart_span *c = (const hart_span *)(const void *)i;
+    for (uint32_t k = c->lo; k < c->hi; k++)
+        uam_exec_cmp_attach(uam_machine_exec(i->brick.machine, k), on);
+}

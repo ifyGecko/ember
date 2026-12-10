@@ -328,6 +328,10 @@ void uam_machine_instruments_fini(uam_machine *m);
 /* Whether an instrument is on a hart of m or on the whole machine (no hart is placed
  * then). */
 bool uam_machine_harts_instrumented(const uam_machine *m);
+/* The harts an instrument on `target` covers, by index: [*lo, *hi), the one hart it is or
+ * every hart of m for NULL. false: target is neither (a space, a brick of another machine). */
+bool uam_instrument_harts(const uam_machine *m, const uam_brick *target, uint32_t *lo,
+                          uint32_t *hi);
 /* A snapshot restore checks the next snapshot against the machine again, in full: what it
  * compares (its bricks, its altering instruments) may have changed. */
 void uam_machine_drop_restore_cache(uam_machine *m);

@@ -395,11 +395,6 @@ uam_status uam_machine_set_history(uam_machine *m, uint32_t n);
 void       uam_machine_history_clear(uam_machine *m);
 uam_status uam_machine_add_pass(uam_machine *m, const uam_pass *p);
 bool       uam_machine_remove_pass(uam_machine *m, const uam_pass *p);
-/* Compare instrumentation on every processor (uam_exec_set_cmp), all reporting to `s`
- * (processors run one at a time, so they can share it); NULL turns it off.
- * uam_machine_cmp_attach is uam_exec_cmp_attach on every processor. */
-uam_status uam_machine_set_cmp(uam_machine *m, uam_cmp_state *s);
-void       uam_machine_cmp_attach(uam_machine *m, bool on);
 /* Every processor's executor statistics, added up. */
 void       uam_machine_get_stats(const uam_machine *m, uam_exec_stats *out);
 /* Instructions every processor has retired (their icounts added up). */

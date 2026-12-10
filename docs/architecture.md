@@ -136,7 +136,7 @@ alone, and a board-side program that names `m->bus` fails to compile
 | `fuzz_i2s.h` | Input-to-state candidates: for each compare a run logged (`cmp.h`), the inputs that put one operand where the other was found | `fuzz/i2s.c` |
 | `common.h` | Types every module shares: status codes, the bit-vector helpers that implement the IR's width rules, logging, the ABI version (`UAM_ABI_VERSION`) | the core |
 | `access.h` | Memory access attributes (byte order, alignment, physical, unprivileged, ...): the vocabulary the IR's memory ops and the bus share, so that neither header includes the other | data only |
-| `cmp.h` | The compare pass (`UAM_OP_CMPLOG` in front of each compare it recognises in the IR, flags ISAs' compares and constant offsets included) and the state it reports to: the log of a run's distinct (site, a, b), for a fuzzer's input-to-state stage | `analysis/cmp.c` (the pass), `src/exec/cmp.c` (the state, `uam_exec_set_cmp`) |
+| `cmp.h` | The compare pass (`UAM_OP_CMPLOG` in front of each compare it recognises in the IR, flags ISAs' compares and constant offsets included) and the state it reports to: the log of a run's distinct (site, a, b), for a fuzzer's input-to-state stage; on a machine, the observing instrument `uam_cmp_create` (type `cmp`, on a hart or every hart; `uam_cmp_attach` detaches and attaches its state) | `analysis/cmp.c` (the pass), `src/exec/cmp.c` (the state, `uam_exec_set_cmp`), `src/machine/hart_tools.c` (the instrument) |
 
 ## 3. Dependency rules
 
@@ -245,7 +245,9 @@ src/machine/      machine.c world.c world_link.c (a node bound to its machine, t
                   wire carried out) handles.c (harts, the space and the clock as handles) snapshot.c guard.c (guards, on bus fault watches) rules.c (rules, on PC
                   hooks) frames.c (call tracking
                   and the return guard for a machine) heap.c (the guarded heap) uninit.c (the
-                  written-page record and the fill for --fuzz-uninit)
+                  written-page record and the fill for --fuzz-uninit) instrument.c
+                  (the instruments' base) coverage.c mmio_rule.c hart_tools.c (compare
+                  logging on harts)
 src/host/         chardev_backends.c netdev_backends.c blockdev_file.c hostloop.c
                   link_wire.c (the wire protocol, the node's transport, the hub's server)
                   link_adapters.c (a port as a chardev or a netdev)

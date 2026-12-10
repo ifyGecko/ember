@@ -6,7 +6,8 @@
  * no hart placed once one is on a hart or the machine; reset with the machine, removed
  * with it the last placed first; observing or altering, by type or per instance.
  * Coverage (uam/coverage.h) placed on one hart and on the machine, before and after
- * sealing. Snapshots with instruments: test_snapshot.c; MMIO rules: test_mmio.c.
+ * sealing. Compare logging on one hart of an RV32 and a MIPS32 machine, and on both.
+ * Snapshots with instruments: test_snapshot.c; MMIO rules: test_mmio.c.
  */
 #include <stdio.h>
 #include <stdlib.h>
@@ -14,8 +15,10 @@
 #include <unistd.h>
 
 #include "test_machine.h"
+#include "uam/cmp.h"
 #include "uam/coverage.h"
 #include "uam/instrument.h"
+#include "uam/isa/mips32.h"
 #include "uam/isa/riscv.h"
 
 static int n_checks, n_failed;
@@ -288,11 +291,62 @@ static void test_coverage(void)
     }
 }
 
+/* ---- the instruments of a hart, on one hart of two unlike ones ----------------------- */
+
+/* hart0 an RV32, hart1 a big-endian MIPS32, as the rv32-mips-test board has them; sealed
+ * or not. */
+static uam_machine *two_isas(bool sealed)
+{
+    uam_machine *m = uam_machine_new(uam_world_new(), "main");
+    uam_hart *rv = uam_machine_add_hart(m, "hart0", &uam_isa_rv32);
+    uam_hart *mips = uam_machine_add_hart(m, "hart1", &uam_isa_mips32);
+    CHECK(rv && mips && uam_hart_set_big_endian(mips, true) == UAM_OK, "an RV32 and a MIPS32");
+    uam_space_map_ram(uam_machine_space(m), "ram", 0x80000000u, 1 << 16);
+    uam_machine_set_reset_pc(m, 0x80000000u);
+    if (sealed)
+        tm_sealed(m);
+    return m;
+}
+
+static void test_cmp(void)
+{
+    uam_cmp_state *cs = uam_cmp_state_create(0);
+    for (int sealed = 0; sealed < 2; sealed++) {
+        uam_machine *m = two_isas(sealed);
+        uam_cpu *c0 = uam_machine_cpu(m, 0), *c1 = uam_machine_cpu(m, 1);
+        uam_brick *b1 = uam_machine_find(m, "hart1");
+        uam_instrument *one = uam_cmp_create(m, "cmp1", b1, cs);
+        CHECK(one && uam_instrument_target(one) == b1 && !uam_instrument_altering(one)
+              && !strcmp(uam_brick_type_name(&one->brick), "cmp") && c1->cmp == cs && !c0->cmp,
+              "sealed %d: observing, on the MIPS hart alone", sealed);
+        uam_cmp_attach(one, false);
+        CHECK(!c1->cmp, "sealed %d: detached", sealed);
+        uam_cmp_attach(one, true);
+        CHECK(c1->cmp == cs && !c0->cmp, "sealed %d: attached again, on hart1 alone", sealed);
+        log_capture();
+        uam_instrument *all = uam_cmp_create(m, "cmp-all", NULL, cs);
+        const char *line = log_release();
+        CHECK(!all && strstr(line, "hart1 logs its compares already") && !c0->cmp
+              && !uam_machine_find_instrument(m, "cmp-all"),
+              "sealed %d: a second one on hart1 refused, nothing left (%s)", sealed, line);
+        uam_instrument_remove(one);
+        CHECK(!c1->cmp && !uam_machine_ninstruments(m), "sealed %d: removed, off", sealed);
+        all = uam_cmp_create(m, "cmp-all", NULL, cs);
+        CHECK(all && c0->cmp == cs && c1->cmp == cs, "sealed %d: on every hart", sealed);
+        CHECK(uam_machine_find_instrument_type(m, "cmp") == all
+              && !uam_machine_find_instrument_type(m, "coverage"), "sealed %d: found by type",
+              sealed);
+        uam_world_free(uam_machine_world(m));   /* removes it */
+    }
+    uam_cmp_state_destroy(cs);
+}
+
 int main(void)
 {
     test_place();
     test_altering();
     test_coverage();
+    test_cmp();
     printf("%d checks, %d failed\n", n_checks, n_failed);
     return n_failed != 0;
 }

@@ -76,7 +76,7 @@ machine_src = files('src/machine/machine.c', 'src/machine/world.c', 'src/machine
   'src/machine/handles.c', 'src/machine/seal.c', 'src/machine/wire.c', 'src/machine/port.c', 'src/machine/snapshot.c', 'src/machine/guard.c',
   'src/machine/frames.c', 'src/machine/heap.c', 'src/machine/uninit.c', 'src/machine/rules.c',
   'src/machine/mmio_rule.c', 'src/machine/instrument.c',
-  'src/machine/coverage.c')
+  'src/machine/coverage.c', 'src/machine/hart_tools.c')
 
 modules = {
   'core': ir_src + core_src + exec_src + analysis_src + loader_src + machine_src,
