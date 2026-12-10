@@ -5,7 +5,8 @@
  * machine; listed apart from the bricks in the order placed and found by name and path;
  * no hart placed once one is on a hart or the machine; reset with the machine, removed
  * with it the last placed first; observing or altering, by type or per instance.
- * Snapshots with instruments: test_snapshot.c.
+ * Coverage (uam/coverage.h) placed on one hart and on the machine, before and after
+ * sealing. Snapshots with instruments: test_snapshot.c; MMIO rules: test_mmio.c.
  */
 #include <stdio.h>
 #include <stdlib.h>
@@ -13,6 +14,7 @@
 #include <unistd.h>
 
 #include "test_machine.h"
+#include "uam/coverage.h"
 #include "uam/instrument.h"
 #include "uam/isa/riscv.h"
 
@@ -230,10 +232,67 @@ static void test_altering(void)
     tm_free(m);
 }
 
+/* Coverage on hart 1 alone, then on the whole machine; placed before and after sealing;
+ * one coverage per hart; removing it turns the pass off. */
+static void test_coverage(void)
+{
+    static uint8_t map[1u << 12];
+    uam_cov_state cs;
+    uam_cov_state_init(&cs, map, sizeof(map), NULL);
+    for (int sealed = 0; sealed < 2; sealed++) {
+        uam_machine *m = uam_machine_new(uam_world_new(), "main");
+        uam_hart *h0 = uam_machine_add_hart(m, "hart0", &uam_isa_rv32);
+        uam_hart *h1 = uam_machine_add_hart(m, "hart1", &uam_isa_rv32);
+        CHECK(h0 && h1, "two harts");
+        if (sealed)
+            tm_seal(m);
+        uam_cpu *c0 = uam_machine_cpu(m, 0), *c1 = uam_machine_cpu(m, 1);
+        uam_brick *b1 = uam_machine_find(m, "hart1");
+
+        uam_instrument *one = uam_coverage_create_blocks(m, "cov1", b1, &cs, NULL);
+        CHECK(one && uam_instrument_target(one) == b1 && !uam_instrument_altering(one),
+              "sealed %d: observing coverage on hart1", sealed);
+        CHECK(uam_coverage_state(one, 1) == &cs && !uam_coverage_state(one, 0)
+              && c1->cov == &cs && !c0->cov, "sealed %d: hart1 counts in the caller's state",
+              sealed);
+        log_capture();
+        uam_instrument *all = uam_coverage_create_blocks(m, "cov-all", NULL, &cs, NULL);
+        const char *line = log_release();
+        CHECK(!all && strstr(line, "hart1 has coverage already"),
+              "sealed %d: a second coverage on hart1 refused (%s)", sealed, line);
+        CHECK(!uam_machine_find_instrument(m, "cov-all") && !c0->cov,
+              "sealed %d: the refused one leaves nothing", sealed);
+        uam_instrument_remove(one);
+        CHECK(!c1->cov, "sealed %d: removed, off", sealed);
+
+        uam_cov_site site = { .pc = 0x80000000u, .a = 1, .b = 0 };
+        char err[128];
+        all = uam_coverage_create(m, "cov-all", NULL, &site, 1, &cs, err, sizeof(err));
+        CHECK(all && !uam_instrument_target(all), "sealed %d: on the machine: %s", sealed, err);
+        uam_cov_state *s1 = uam_coverage_state(all, 1);
+        CHECK(uam_coverage_state(all, 0) == &cs && c0->cov == &cs && s1 && s1 != &cs
+              && s1->map == map && c1->cov == s1 && !uam_coverage_state(all, 2),
+              "sealed %d: hart0 in the caller's state, hart1 in a copy on the same map", sealed);
+        CHECK(!uam_coverage_create(m, "cov-x", NULL, NULL, 0, &cs, err, sizeof(err))
+              && strstr(err, "no site"), "sealed %d: no site refused: %s", sealed, err);
+        log_capture();
+        CHECK(!uam_machine_add_hart(m, "hart2", &uam_isa_rv32), "sealed %d: no hart after it",
+              sealed);
+        log_release();
+        uam_instrument_remove(all);
+        CHECK(!c0->cov && !c1->cov, "sealed %d: off on both", sealed);
+        all = uam_coverage_create_blocks(m, "cov-all", NULL, &cs, NULL);
+        CHECK(all && c0->cov && c1->cov, "sealed %d: placed again; freed with the machine",
+              sealed);
+        uam_world_free(uam_machine_world(m));
+    }
+}
+
 int main(void)
 {
     test_place();
     test_altering();
+    test_coverage();
     printf("%d checks, %d failed\n", n_checks, n_failed);
     return n_failed != 0;
 }

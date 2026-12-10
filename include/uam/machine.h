@@ -395,22 +395,6 @@ uam_status uam_machine_set_history(uam_machine *m, uint32_t n);
 void       uam_machine_history_clear(uam_machine *m);
 uam_status uam_machine_add_pass(uam_machine *m, const uam_pass *p);
 bool       uam_machine_remove_pass(uam_machine *m, const uam_pass *p);
-/*
- * Coverage on every processor, into `state`'s map (uam_exec_set_coverage):
- * processor 0 counts in `state`, every other processor in a copy the machine
- * keeps (same map and history shape, its own history), so an edge never joins
- * two processors' paths and the map does not depend on where slices end
- * beyond what the guest itself does. uam_machine_cov_state(m, i) is processor
- * i's state (NULL with coverage off): reset each one's history
- * (uam_cov_reset_prev) where `state`'s would be reset.
- */
-uam_status uam_machine_set_coverage(uam_machine *m, const uam_cov_site *sites, size_t n,
-                                    uam_cov_state *state, char *err, size_t errlen);
-uam_status uam_machine_set_block_coverage(uam_machine *m, uam_cov_state *state);
-/* Block coverage with options (uam_exec_set_block_coverage_ex, exec.h) on every processor. */
-uam_status uam_machine_set_block_coverage_ex(uam_machine *m, uam_cov_state *state,
-                                             const uam_cov_block_opts *o);
-uam_cov_state *uam_machine_cov_state(uam_machine *m, unsigned i);
 /* Compare instrumentation on every processor (uam_exec_set_cmp), all reporting to `s`
  * (processors run one at a time, so they can share it); NULL turns it off.
  * uam_machine_cmp_attach is uam_exec_cmp_attach on every processor. */

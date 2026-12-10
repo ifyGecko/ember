@@ -11,6 +11,7 @@
 #include <stdlib.h>
 #include <string.h>
 
+#include "uam/coverage.h"
 #include "uam/fuzz.h"
 #include "uam/guard.h"
 #include "uam/snapshot.h"
@@ -84,6 +85,7 @@ struct uam_fuzz {
     size_t         n_hits, cap_hits;
     bool           hits_valid;     /* hits lists every set bucket: the next clear uses it */
     uam_cov_state  cov;
+    uam_instrument *cov_inst;      /* the coverage instrument ("fuzz-cov"): the pass */
     uam_cov_site  *marker;         /* sites at the begin and end pcs, counted by the hooks */
     size_t         n_marker;
     uint64_t      *snap_last_pc;   /* each processor's cov last_pc when the snapshot was taken */
@@ -253,7 +255,7 @@ static void count_marker(uam_fuzz *f, uam_cpu *cpu, uint64_t pc)
 {
     if (!f->has_cov)
         return;
-    /* in the processor's own history (uam_machine_set_coverage) */
+    /* in the processor's own history (uam_coverage_state) */
     uam_cov_state *cs = cpu->cov ? cpu->cov : &f->cov;
     for (size_t i = 0; i < f->n_marker; i++) {
         if (f->marker[i].pc == pc) {
@@ -500,8 +502,8 @@ void uam_fuzz_destroy(uam_fuzz *f)
     uam_machine_remove_exc_hook(m, f->exc_hook_id);   /* only its own: a board's stay */
     uam_machine_remove_irq_hook(m, f->irq_hook_id);
     uam_machine_remove_reset_hook(m, f->reset_hook_id);   /* only its own: a board's stay */
-    if (f->has_cov)
-        uam_machine_set_coverage(m, NULL, 0, NULL, NULL, 0);
+    if (f->cov_inst)
+        uam_instrument_remove(f->cov_inst);
     if (f->cmp_modes)
         uam_machine_set_cmp(m, NULL);
     uam_cmp_state_destroy(f->cmp);
@@ -555,6 +557,14 @@ static bool is_boundary(const uam_fuzz *f, uint64_t pc)
     return false;
 }
 
+/* No coverage pass (a new one replaces the old). */
+static void drop_coverage(uam_fuzz *f)
+{
+    if (f->cov_inst)
+        uam_instrument_remove(f->cov_inst);
+    f->cov_inst = NULL;
+}
+
 uam_status uam_fuzz_set_sites(uam_fuzz *f, const uam_cov_site *sites, size_t n,
                               const char *scheme, char *err, size_t errlen)
 {
@@ -579,8 +589,14 @@ uam_status uam_fuzz_set_sites(uam_fuzz *f, const uam_cov_site *sites, size_t n,
     free(f->marker);
     f->marker = marker;
     f->n_marker = n_marker;
-    /* With only boundary sites there is no pass at all (n_body 0 turns it off). */
-    uam_status st = uam_machine_set_coverage(f->m, body, n_body, &f->cov, err, errlen);
+    /* With only boundary sites there is no pass at all. */
+    drop_coverage(f);
+    uam_status st = UAM_OK;
+    if (n_body) {
+        f->cov_inst = uam_coverage_create(f->m, "fuzz-cov", NULL, body, n_body, &f->cov, err,
+                                          errlen);
+        st = f->cov_inst ? UAM_OK : UAM_ERR_INVALID;
+    }
     free(body);
     f->has_cov = st == UAM_OK && n;
     if (!f->has_cov)
@@ -593,7 +609,9 @@ uam_status uam_fuzz_set_block_coverage(uam_fuzz *f)
 {
     if (f->booted)
         return UAM_ERR_INVALID;
-    uam_status st = uam_machine_set_block_coverage(f->m, &f->cov);
+    drop_coverage(f);
+    f->cov_inst = uam_coverage_create_blocks(f->m, "fuzz-cov", NULL, &f->cov, NULL);
+    uam_status st = f->cov_inst ? UAM_OK : UAM_ERR_INVALID;
     f->has_cov = st == UAM_OK;
     name_scheme(f, f->has_cov ? "blocks" : "none");
     return st;
@@ -607,7 +625,9 @@ uam_status uam_fuzz_set_block_coverage_ex(uam_fuzz *f, const uam_cov_block_opts 
     uam_cov_block_opts opts = *o;
     if (!opts.mask)
         opts.mask = f->cfg.map_size - 1;
-    uam_status st = uam_machine_set_block_coverage_ex(f->m, &f->cov, &opts);
+    drop_coverage(f);
+    f->cov_inst = uam_coverage_create_blocks(f->m, "fuzz-cov", NULL, &f->cov, &opts);
+    uam_status st = f->cov_inst ? UAM_OK : UAM_ERR_INVALID;
     f->has_cov = st == UAM_OK;
     name_scheme(f, f->has_cov ? (scheme ? scheme : "blocks") : "none");
     return st;
@@ -985,7 +1005,7 @@ uam_status uam_fuzz_boot(uam_fuzz *f, uam_fuzz_result *r)
         return st;
     }
     for (unsigned i = 0; i < f->ncpus; i++) {
-        const uam_cov_state *cs = uam_machine_cov_state(m, i);
+        const uam_cov_state *cs = uam_coverage_state(f->cov_inst, i);
         f->snap_last_pc[i] = (cs ? cs : &f->cov)->last_pc;
     }
     if (f->cfg.save_snapshot) {
@@ -1199,7 +1219,7 @@ static void uninit_check(uam_fuzz *f, const uint8_t *data, size_t len, uam_fuzz_
         uam_cov_reset_prev(&f->cov);
         f->cov.last_pc = f->snap_last_pc[0];
         for (unsigned i = 1; i < f->ncpus; i++) {
-            uam_cov_state *cs = uam_machine_cov_state(m, i);
+            uam_cov_state *cs = uam_coverage_state(f->cov_inst, i);
             if (cs) {
                 uam_cov_reset_prev(cs);
                 cs->last_pc = f->snap_last_pc[i];
@@ -1292,7 +1312,7 @@ uam_status uam_fuzz_run_one(uam_fuzz *f, const uint8_t *data, size_t len, uam_fu
     uam_cov_reset_prev(&f->cov);
     f->cov.last_pc = f->snap_last_pc[0];
     for (unsigned i = 1; i < f->ncpus; i++) {
-        uam_cov_state *cs = uam_machine_cov_state(m, i);
+        uam_cov_state *cs = uam_coverage_state(f->cov_inst, i);
         if (cs) {
             uam_cov_reset_prev(cs);
             cs->last_pc = f->snap_last_pc[i];

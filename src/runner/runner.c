@@ -27,6 +27,7 @@
 #include <unistd.h>
 
 #include "uam/boards.h"
+#include "uam/coverage.h"
 #include "uam/debug.h"
 #include "uam/frames.h"
 #include "uam/fuzz.h"
@@ -2500,8 +2501,8 @@ static int run_main(int argc, char **argv, const ext_set *es)
         cov_map = calloc(1, cov_map_size);
         uam_cov_state_init(&cov_state, cov_map, (uint32_t)cov_map_size, &xs.history);
         cov_state.skip_repeat = xs.skip_repeats;
-        if (!cov_map || uam_machine_set_coverage(m, xs.sites, xs.n_sites, &cov_state, err,
-                                                 sizeof(err)) != UAM_OK) {
+        if (!cov_map || !uam_coverage_create(m, "coverage", NULL, xs.sites, xs.n_sites,
+                                             &cov_state, err, sizeof(err))) {
             fprintf(stderr, "uam-run: cannot enable coverage: %s\n", err);
             uam_world_free(w);
             goto out_host;
@@ -2518,8 +2519,8 @@ static int run_main(int argc, char **argv, const ext_set *es)
         const uam_cov_block_opts bo = { .mask = (uint32_t)cov_map_size - 1, .ranges = xs.ranges,
                                         .n_ranges = xs.n_ranges, .splits = true,
                                         .contexts = xs.contexts };
-        if (!cov_map || (xs.block_scheme ? uam_machine_set_block_coverage_ex(m, &cov_state, &bo)
-                                         : uam_machine_set_block_coverage(m, &cov_state)) != UAM_OK) {
+        if (!cov_map || !uam_coverage_create_blocks(m, "coverage", NULL, &cov_state,
+                                                    xs.block_scheme ? &bo : NULL)) {
             fprintf(stderr, "uam-run: cannot enable coverage\n");
             uam_world_free(w);
             goto out_host;

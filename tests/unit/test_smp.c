@@ -12,6 +12,7 @@
 #include <string.h>
 
 #include "test_machine.h"
+#include "uam/coverage.h"
 #include "uam/fuzz.h"
 #include "uam/isa/riscv.h"
 
@@ -290,7 +291,7 @@ static void sites(uam_cov_site *s, size_t *n)
 }
 
 /* The map after `insns` instructions of both harts, with hart 1 short of its fault. */
-static void cov_map(backend bk, uint32_t quantum, uint8_t *map, uam_cov_state **st1)
+static void cov_map(backend bk, uint32_t quantum, uint8_t *map)
 {
     uam_machine *m = build(bk, quantum);
     memset(map, 0, MAP_SIZE);
@@ -300,25 +301,24 @@ static void cov_map(backend bk, uint32_t quantum, uint8_t *map, uam_cov_state **
     size_t n;
     sites(s, &n);
     char err[128];
-    CHECK(uam_machine_set_coverage(m, s, n, &cs, err, sizeof(err)) == UAM_OK, "coverage: %s", err);
-    CHECK(uam_machine_cov_state(m, 0) == &cs, "hart 0 counts in the caller's state");
-    uam_cov_state *c1 = uam_machine_cov_state(m, 1);
+    uam_instrument *cov = uam_coverage_create(m, "cov", NULL, s, n, &cs, err, sizeof(err));
+    CHECK(cov, "coverage: %s", err);
+    CHECK(uam_coverage_state(cov, 0) == &cs, "hart 0 counts in the caller's state");
+    uam_cov_state *c1 = uam_coverage_state(cov, 1);
     CHECK(c1 && c1 != &cs && c1->map == map, "hart 1 has its own state on the same map");
     /* hart 0 and hart 1 run exactly 6000 instructions each */
     uam_machine_run(m, 12000);
     CHECK(uam_machine_cpu(m, 0)->icount + uam_machine_cpu(m, 1)->icount == 12000, "%s: ran 12000",
           bk_name[bk]);
-    if (st1)
-        *st1 = c1;
-    uam_machine_set_coverage(m, NULL, 0, NULL, NULL, 0);
-    CHECK(!uam_machine_cov_state(m, 0) && !uam_machine_cov_state(m, 1), "coverage off");
+    uam_instrument_remove(cov);
+    CHECK(!uam_machine_cpu(m, 0)->cov && !uam_machine_cpu(m, 1)->cov, "coverage off");
     tm_free(m);
 }
 
 static void test_coverage(void)
 {
     static uint8_t ref[MAP_SIZE], map[MAP_SIZE];
-    cov_map(INTERP, 4096, ref, NULL);
+    cov_map(INTERP, 4096, ref);
     unsigned hit = 0;
     for (unsigned i = 0; i < MAP_SIZE; i++)
         hit += ref[i] != 0;
@@ -326,7 +326,7 @@ static void test_coverage(void)
     for (int bk = INTERP; bk <= JIT_NOCHAIN; bk++) {
         static const uint32_t quanta[] = { 4096, 1000, 37, 1 };
         for (size_t q = 0; q < UAM_ARRAY_LEN(quanta); q++) {
-            cov_map((backend)bk, quanta[q], map, NULL);
+            cov_map((backend)bk, quanta[q], map);
             /* each hart runs 6000 instructions whatever the slicing: its own history
              * makes its edges independent of the other's */
             CHECK(!memcmp(map, ref, MAP_SIZE), "%s, quantum %u: same map", bk_name[bk],

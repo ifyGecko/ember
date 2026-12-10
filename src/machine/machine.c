@@ -665,8 +665,6 @@ void uam_machine_destroy(uam_machine *m)
     uam_run_fini(&m->run);
     uam_subs_free(&m->reset_hooks);
     free(m->snap_devs);
-    free(m->ap_cov);
-    m->ap_cov = NULL;
     /* The devices go in the reverse of the order placed (a device before the ones placed
      * ahead of it, which it may have been given): each one's destroy op, if it has one,
      * then the machine frees the allocation uam_device_new made. The harts, the space and
@@ -1202,63 +1200,6 @@ bool uam_machine_remove_pass(uam_machine *m, const uam_pass *p)
     return any;
 }
 
-/* Coverage off everywhere; with `state`, the other processors' copies of it. */
-static uam_status cov_prepare(uam_machine *m, const uam_cov_state *state)
-{
-    for (uint32_t i = 0; i < m->nharts; i++)
-        uam_exec_set_coverage(uam_machine_exec(m, i), NULL, 0, NULL, NULL, 0);
-    if (!state || m->nharts < 2)
-        return UAM_OK;
-    if (!m->ap_cov && !(m->ap_cov = calloc(m->nharts - 1, sizeof(*m->ap_cov))))
-        return UAM_ERR_NOMEM;
-    for (uint32_t i = 0; i + 1 < m->nharts; i++) {
-        m->ap_cov[i] = *state;
-        uam_cov_reset_prev(&m->ap_cov[i]);
-        m->ap_cov[i].last_pc = UAM_COV_NO_PC;
-    }
-    return UAM_OK;
-}
-
-uam_status uam_machine_set_coverage(uam_machine *m, const uam_cov_site *sites, size_t n,
-                                    uam_cov_state *state, char *err, size_t errlen)
-{
-    uam_status st = cov_prepare(m, sites && n ? state : NULL);
-    if (st == UAM_OK)
-        st = uam_exec_set_coverage(m->harts[0]->exec, sites, n, state, err, errlen);
-    for (uint32_t i = 1; st == UAM_OK && i < m->nharts && sites && n && state; i++)
-        st = uam_exec_set_coverage(m->harts[i]->exec, sites, n, &m->ap_cov[i - 1], err, errlen);
-    if (st != UAM_OK)
-        cov_prepare(m, NULL);
-    return st;
-}
-
-uam_status uam_machine_set_block_coverage(uam_machine *m, uam_cov_state *state)
-{
-    uam_status st = cov_prepare(m, state);
-    if (st == UAM_OK)
-        st = uam_exec_set_block_coverage(m->harts[0]->exec, state);
-    for (uint32_t i = 1; st == UAM_OK && i < m->nharts && state; i++)
-        st = uam_exec_set_block_coverage(m->harts[i]->exec, &m->ap_cov[i - 1]);
-    if (st != UAM_OK)
-        cov_prepare(m, NULL);
-    return st;
-}
-
-uam_status uam_machine_set_block_coverage_ex(uam_machine *m, uam_cov_state *state,
-                                            const uam_cov_block_opts *o)
-{
-    if (state)
-        state->contexts = o->contexts;   /* before the processors' copies are made */
-    uam_status st = cov_prepare(m, state);
-    if (st == UAM_OK)
-        st = uam_exec_set_block_coverage_ex(m->harts[0]->exec, state, o);
-    for (uint32_t i = 1; st == UAM_OK && i < m->nharts && state; i++)
-        st = uam_exec_set_block_coverage_ex(m->harts[i]->exec, &m->ap_cov[i - 1], o);
-    if (st != UAM_OK)
-        cov_prepare(m, NULL);
-    return st;
-}
-
 uam_status uam_machine_set_cmp(uam_machine *m, uam_cmp_state *s)
 {
     uam_status st = UAM_OK;
@@ -1274,12 +1215,6 @@ void uam_machine_cmp_attach(uam_machine *m, bool on)
 {
     for (uint32_t i = 0; i < m->nharts; i++)
         uam_exec_cmp_attach(uam_machine_exec(m, i), on);
-}
-
-uam_cov_state *uam_machine_cov_state(uam_machine *m, unsigned i)
-{
-    uam_cpu *cpu = uam_machine_cpu(m, i);
-    return cpu ? cpu->cov : NULL;
 }
 
 void uam_machine_get_stats(const uam_machine *m, uam_exec_stats *out)
