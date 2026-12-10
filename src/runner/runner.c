@@ -1779,10 +1779,13 @@ static int run_main(int argc, char **argv, const ext_set *es)
             }
             break;
         }
-        case OPT_LOG_STAMP: uam_log_stamp = true; break;
+        case OPT_LOG_STAMP: uam_log_set_stamp(true); break;
         case 's': stats = true; break;
         case 'd': dump = true; break;
-        case 'v': if (uam_log_threshold < UAM_LOG_DEBUG) uam_log_threshold++; break;
+        case 'v':
+            if (uam_log_get_threshold() < UAM_LOG_DEBUG)
+                uam_log_set_threshold(uam_log_get_threshold() + 1);
+            break;
         case 'h': usage(stdout); return 0;
         case 'o':
             if (cfg.n_options == MAX_LIST

@@ -467,7 +467,7 @@ static void test_models(void)
 
 int main(void)
 {
-    uam_log_threshold = UAM_LOG_ERROR;   /* the JAM warning is expected */
+    uam_log_set_threshold(UAM_LOG_ERROR);   /* the JAM warning is expected */
     test_reset();
     for (unsigned j = 0; j < 2; j++) {
         test_arith(&uam_m6502_nmos, j);

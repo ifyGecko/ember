@@ -13,7 +13,11 @@
  *   - a guarded heap per machine, allocating, freeing and listing the machine's heaps;
  *   - rule sets parsed and fired at once (log and dump actions);
  *   - a monitor per machine with a command the board offered before it existed;
- *   - a UDP network backend per thread, receiving frames whose bytes are checked.
+ *   - a UDP network backend per thread, receiving frames whose bytes are checked;
+ *   - two machines logging at once, stamped, stderr captured to a file: every line is one
+ *     whole line of one machine, each machine's in its own order (some lines longer than
+ *     the log's buffer);
+ *   - two worlds sealed and freed at once, many times.
  *
  * Run under ThreadSanitizer (meson setup -Db_sanitize=thread) it reports any state the
  * two threads share; as a plain run it checks the results.
@@ -452,9 +456,118 @@ static uint64_t udp_work(int idx)
     return r.h;
 }
 
+/* ---- the log: two machines logging at once ------------------------------------------ */
+
+typedef struct log_ctx {
+    int      idx;
+    unsigned n;
+} log_ctx;
+
+/* Every fifth line is longer than the log's own buffer (built again in one that fits). */
+static int log_pad(unsigned seq) { return seq % 5 == 4 ? 900 : 10 + (int)(seq % 50); }
+
+/* What pads machine idx's lines: its own letter (filled in by main, before any thread). */
+static char g_fill[2][1000];
+
+static const char *log_fill(int idx) { return g_fill[idx]; }
+
+static uam_hook_action log_hook(void *ctx, uam_cpu *cpu, uint64_t pc)
+{
+    log_ctx *l = ctx;
+    (void)cpu;
+    (void)pc;
+    uam_log(UAM_LOG_WARN, "threads", "machine %d line %u %.*s", l->idx, l->n, log_pad(l->n),
+            log_fill(l->idx));
+    l->n++;
+    return UAM_HOOK_CONTINUE;
+}
+
+#define LOG_ROUNDS 300u
+static atomic_uint g_log_lines;   /* what one run of log_work logs */
+
+static uint64_t log_work(int idx)
+{
+    uam_machine *m = rv_machine(idx);
+    log_ctx l = { .idx = idx };
+    CHECK(uam_machine_add_pc_hook(m, 4, log_hook, &l) == UAM_OK, "log: hook");
+    uam_machine_run(m, 3 * LOG_ROUNDS);
+    const uint64_t h = digest(m, fnv(0xCBF29CE484222325ull, &l.n, sizeof(l.n)));
+    atomic_store(&g_log_lines, l.n);
+    tm_free(m);
+    return h;
+}
+
+/* The pair with stderr captured; then every captured line must be one whole line of one
+ * machine, and each machine's lines in its own order, twice over (on two threads, then
+ * alone). */
+static void test_log_lines(const char *what)
+{
+    FILE *cap = tmpfile();
+    CHECK(cap != NULL, "%s: tmpfile", what);
+    if (!cap)
+        return;
+    const bool stamp = uam_log_get_stamp();
+    uam_log_set_stamp(true);
+    fflush(stderr);
+    const int saved = dup(STDERR_FILENO);
+    dup2(fileno(cap), STDERR_FILENO);
+    pair(what, log_work);
+    fflush(stderr);
+    dup2(saved, STDERR_FILENO);
+    close(saved);
+    uam_log_set_stamp(stamp);
+
+    const unsigned per_run = atomic_load(&g_log_lines);
+    unsigned seen[2] = { 0, 0 }, bad = 0;
+    static char line[4096];
+    rewind(cap);
+    while (fgets(line, sizeof(line), cap)) {
+        unsigned long long ic;
+        int mi, off = -1;
+        unsigned seq;
+        const size_t len = strlen(line);
+        if (sscanf(line, "@%llu [warn] threads: machine %d line %u %n", &ic, &mi, &seq, &off) != 3
+            || off < 0 || (mi != 0 && mi != 1) || len == 0 || line[len - 1] != '\n') {
+            if (bad++ < 3)
+                fprintf(stderr, "%s: not a whole line: %.120s\n", what, line);
+            continue;
+        }
+        const int pad = log_pad(seq);
+        bool ok = seq == seen[mi] % per_run && (size_t)off + (size_t)pad + 1 == len;
+        for (int i = 0; ok && i < pad; i++)
+            ok = line[off + i] == log_fill(mi)[0];
+        if (!ok && bad++ < 3)
+            fprintf(stderr, "%s: machine %d line %u out of place or broken: %.120s\n", what, mi,
+                    seq, line);
+        seen[mi]++;
+    }
+    fclose(cap);
+    CHECK(per_run >= LOG_ROUNDS - 1, "%s: %u lines a run", what, per_run);
+    CHECK(bad == 0, "%s: %u broken or misplaced lines", what, bad);
+    CHECK(seen[0] == 2 * per_run && seen[1] == 2 * per_run,
+          "%s: %u and %u lines, not %u each", what, seen[0], seen[1], 2 * per_run);
+}
+
+/* ---- worlds sealed and freed at once ------------------------------------------------ */
+
+static uint64_t seal_work(int idx)
+{
+    uint64_t h = 0xCBF29CE484222325ull;
+    for (int round = 0; round < 300; round++) {
+        uam_machine *m = rv_machine(idx);
+        CHECK(m && uam_world_sealed(uam_machine_world(m)), "seal: sealed");
+        uam_machine_run(m, 30);
+        h = digest(m, h);
+        tm_free(m);
+    }
+    return h;
+}
+
 int main(int argc, char **argv)
 {
     (void)argc; (void)argv;
+    memset(g_fill[0], 'a', sizeof(g_fill[0]));
+    memset(g_fill[1], 'b', sizeof(g_fill[1]));
     /* First: no Xtensa instruction has been decoded in this process yet. */
     pair("xtensa", xtensa_work);
     pair("ppc", ppc_work);
@@ -463,6 +576,8 @@ int main(int argc, char **argv)
     pair("rules", rules_work);
     pair("monitor", monitor_work);
     pair("udp", udp_work);
+    test_log_lines("log");
+    pair("seal", seal_work);
     /* The parts that run guest code, again under the JIT (where the host has one). */
     uam_machine *probe = rv_machine(0);
     g_jit = uam_machine_set_jit(probe, true);
@@ -472,6 +587,8 @@ int main(int argc, char **argv)
         pair("ppc jit", ppc_work);
         test_ppc_broadcast();
         pair("rules jit", rules_work);
+        test_log_lines("log jit");
+        pair("seal jit", seal_work);
     }
     printf("test_threads: %d checks, %d failed%s\n", atomic_load(&n_checks), atomic_load(&n_failed),
            g_jit ? "" : " (no JIT on this host)");

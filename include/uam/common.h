@@ -129,13 +129,18 @@ static inline void uam_subs_end(uam_subs *s)
 #define UAM_CONTAINER_OF(ptr, type, member) \
     ((type *)(void *)((char *)(ptr) - offsetof(type, member)))
 
-/* Minimal logging used by all modules; writes to stderr. With uam_log_stamp set
- * (the runner's --log-stamp), each line made while a processor runs starts with where
- * the guest stands: "@ICOUNT" ("@ICOUNT:HART", the hart's name, for harts other than
- * the machine's first). */
+/* Minimal logging used by all modules; writes to stderr. A line is printed when its level
+ * is at or below the threshold (UAM_LOG_WARN by default). With the stamp on (the runner's
+ * --log-stamp), each line made while a processor runs starts with where the guest stands:
+ * "@ICOUNT" ("@ICOUNT:HART", the hart's name, for harts other than the machine's first).
+ * The threshold and the stamp switch are process-wide and atomic: any thread may set or
+ * read them at any time. A line is built in one buffer and written with one call, so the
+ * lines of machines on two threads never interleave (docs/threads.md). */
 typedef enum { UAM_LOG_ERROR, UAM_LOG_WARN, UAM_LOG_INFO, UAM_LOG_DEBUG } uam_log_level;
-extern uam_log_level uam_log_threshold;
-extern bool uam_log_stamp;
+uam_log_level uam_log_get_threshold(void);
+void          uam_log_set_threshold(uam_log_level lvl);
+bool          uam_log_get_stamp(void);
+void          uam_log_set_stamp(bool on);
 void uam_log(uam_log_level lvl, const char *module, const char *fmt, ...)
     __attribute__((format(printf, 3, 4)));
 

@@ -887,11 +887,13 @@ static uam_hook_action irq_hooks_call(uam_exec *x, uam_cpu *cpu, const uam_inter
 static bool deliver(uam_exec *x, const uam_exception *exc)
 {
     if (trace_event(x)) {
+        flockfile(x->trace_out);   /* the line whole beside another thread's */
         fprintf(x->trace_out, "exc: kind=%d (%s) pc=0x%llx cause=0x%llx tval=0x%llx icount=%llu",
                 exc->kind, uam_exc_kind_str(exc->kind), (unsigned long long)exc->pc,
                 (unsigned long long)exc->cause, (unsigned long long)exc->tval,
                 (unsigned long long)x->cpu->icount);
         trace_cpu_end(x->trace_out, x->cpu);
+        funlockfile(x->trace_out);
     }
     if (x->exc_hooks.live) {
         x->cpu->pc = (exc->flags & UAM_EXC_F_CONT) ? exc->parent_pc : exc->pc;
@@ -1069,12 +1071,14 @@ static __attribute__((noinline)) bool irq_taken(uam_exec *x, uint64_t from_pc)
         uam_cpu_observe_interrupt(cpu, from_pc, cpu->pc, lines);
     }
     if (trace_event(x)) {
+        flockfile(x->trace_out);   /* the line whole beside another thread's */
         fprintf(x->trace_out, "irq: entered handler at 0x%llx from pc=0x%llx",
                 (unsigned long long)cpu->pc, (unsigned long long)from_pc);
         if (isa->irq_lines)
             fprintf(x->trace_out, " lines=0x%llx", (unsigned long long)isa->irq_lines(cpu));
         fprintf(x->trace_out, " icount=%llu", (unsigned long long)cpu->icount);
         trace_cpu_end(x->trace_out, cpu);
+        funlockfile(x->trace_out);
     }
     if (x->irq_hooks.live) {
         const uam_interrupt irq = { .from_pc = from_pc, .handler_pc = cpu->pc,
@@ -1094,11 +1098,13 @@ static __attribute__((noinline, cold)) bool do_reset(uam_run *c, uam_exec *x)
         return false;
     c->resets++;
     if (trace_event(x)) {
+        flockfile(x->trace_out);   /* the line whole beside another thread's */
         fprintf(x->trace_out, "reset: %s icount=%llu",
                 c->reset_kind == UAM_RESET_SYSTEM ? "system"
                 : c->reset_kind == UAM_RESET_CPU ? "cpu" : "domain",
                 (unsigned long long)x->cpu->icount);
         trace_cpu_end(x->trace_out, x->cpu);
+        funlockfile(x->trace_out);
     }
     c->reset_fn(c->reset_ctx, c->reset_kind);
     for (uint32_t i = 0; i < c->n_harts; i++) {

@@ -503,7 +503,7 @@ static void test_machine_offers(void)
 
 int main(void)
 {
-    uam_log_threshold = UAM_LOG_WARN;
+    uam_log_set_threshold(UAM_LOG_WARN);
     test_declare();
     test_join();
     test_order();

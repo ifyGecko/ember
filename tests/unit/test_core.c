@@ -339,13 +339,13 @@ static void test_priority(void)
      * ones (probed a bounded number of slots) stay RAZ/WI. */
     CHECK(uam_bus_map_mmio_ex(&bus, "big", 0x30000, 0x2000, big,
                               &(uam_map_attrs){ .prio = UAM_PRIO_BACKGROUND }) == UAM_OK, "map big unimp");
-    uam_log_level saved = uam_log_threshold;
-    uam_log_threshold = UAM_LOG_ERROR;   /* one warning per new offset */
+    uam_log_level saved = uam_log_get_threshold();
+    uam_log_set_threshold(UAM_LOG_ERROR);   /* one warning per new offset */
     for (uint64_t a = 0x30000; a < 0x32000; a += 4)
         EQ64(rd(&bus, a, 4, L), 0, "window reads as zero");
     for (int i = 0; i < 1000; i++)
         wr(&bus, 0x31ffc, 4, L, (uint64_t)i);
-    uam_log_threshold = saved;
+    uam_log_set_threshold(saved);
     EQ64(uam_unimp_accesses(big), 2048 + 1000, "a full table still counts accesses");
     CHECK(uam_unimp_offsets(big) > 0 && uam_unimp_offsets(big) <= 1024, "at most 1024 offsets tracked");
 
@@ -359,9 +359,9 @@ static void test_priority(void)
     CHECK(strstr(buf, "prio -1000") && strstr(buf, "prio     1"), "dump shows priorities:\n%s", buf);
 
     uam_bus_fini(&bus);
-    uam_log_threshold = UAM_LOG_ERROR;   /* its hot list */
+    uam_log_set_threshold(UAM_LOG_ERROR);   /* its hot list */
     tm_free(dm);
-    uam_log_threshold = saved;
+    uam_log_set_threshold(saved);
     free(reg);
     free(dev);
 }
@@ -2190,8 +2190,8 @@ static void test_master_abort(void)
     uam_bus bus;
     uam_bus_init(&bus);
     uam_bus_set_unmapped(&bus, ma);
-    uam_log_level saved = uam_log_threshold;
-    uam_log_threshold = UAM_LOG_ERROR;   /* its warnings are expected here */
+    uam_log_level saved = uam_log_get_threshold();
+    uam_log_set_threshold(UAM_LOG_ERROR);   /* its warnings are expected here */
     EQ64(rd(&bus, 0x12345678, 1, 0), 0xFF, "master abort: byte");
     EQ64(rd(&bus, 0x12345678, 8, 0), ~0ull, "master abort: quadword");
     CHECK(uam_bus_write(&bus, 0x12345678, 4, 0, 0) == UAM_OK, "master abort: write dropped");
@@ -2203,7 +2203,7 @@ static void test_master_abort(void)
     CHECK(!uam_master_abort_name_window(ma, 5ull << 32, 0x1000, "w", false), "no fifth window");
     uam_bus_fini(&bus);
     tm_free(dm);
-    uam_log_threshold = saved;
+    uam_log_set_threshold(saved);
 }
 
 /* ---- x86 CPUID platform hook ------------------------------------------- */

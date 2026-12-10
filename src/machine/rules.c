@@ -682,6 +682,7 @@ static void log_head(const rule *r, const fire *f, FILE *out)
 static void do_log(rule *r, const action *a, const fire *f)
 {
     FILE *out = r->set->log ? r->set->log : stderr;
+    flockfile(out);   /* one line, whole beside another thread's on the same stream */
     log_head(r, f, out);
     for (uint32_t i = 0; i < a->n_log; i++) {
         char why[96];
@@ -694,6 +695,7 @@ static void do_log(rule *r, const action *a, const fire *f)
         }
     }
     fprintf(out, " icount=%llu\n", (unsigned long long)f->cpu->icount);
+    funlockfile(out);
 }
 
 static void do_dump(rule *r, const action *a, const fire *f)
@@ -718,6 +720,7 @@ static void do_dump(rule *r, const action *a, const fire *f)
             break;
         buf[got] = (uint8_t)b;
     }
+    flockfile(out);   /* the dump whole beside another thread's on the same stream */
     log_head(r, f, out);
     fprintf(out, " dump %s0x%llx+0x%llx icount=%llu\n", a->dst.phys ? "p:" : "",
             (unsigned long long)addr, (unsigned long long)len, (unsigned long long)f->cpu->icount);
@@ -734,6 +737,7 @@ static void do_dump(rule *r, const action *a, const fire *f)
         fprintf(out, "  (%s)\n", why);
         note_failure(r, f->cpu, "dump", why);
     }
+    funlockfile(out);
     free(buf);
 }
 

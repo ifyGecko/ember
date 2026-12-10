@@ -3,13 +3,15 @@
  */
 #include <limits.h>
 #include <stdarg.h>
+#include <stdatomic.h>
 #include <stdio.h>
 #include <stdlib.h>
 
 #include "uam/common.h"
 
-uam_log_level uam_log_threshold = UAM_LOG_WARN;
-bool uam_log_stamp;
+/* Process-wide and set from any thread: relaxed atomics, which cost a plain load. */
+static atomic_int  g_log_threshold = UAM_LOG_WARN;
+static atomic_bool g_log_stamp;
 
 /* Per host thread: two machines running on two threads each report their own. */
 static _Thread_local uam_origin_fn g_origin_fn;
@@ -132,24 +134,85 @@ unsigned uam_abi_version(void)
     return UAM_ABI_VERSION;
 }
 
+uam_log_level uam_log_get_threshold(void)
+{
+    return (uam_log_level)atomic_load_explicit(&g_log_threshold, memory_order_relaxed);
+}
+
+void uam_log_set_threshold(uam_log_level lvl)
+{
+    atomic_store_explicit(&g_log_threshold, (int)lvl, memory_order_relaxed);
+}
+
+bool uam_log_get_stamp(void)
+{
+    return atomic_load_explicit(&g_log_stamp, memory_order_relaxed);
+}
+
+void uam_log_set_stamp(bool on)
+{
+    atomic_store_explicit(&g_log_stamp, on, memory_order_relaxed);
+}
+
+/* One log line into buf (cap bytes, which may be too few): the stamp when o is given, the
+ * level and module, the message and the newline. Returns the bytes the whole line takes
+ * (no terminating NUL is counted or needed); the line is whole in buf when that is at most
+ * cap. */
+static size_t log_line(char *buf, size_t cap, const uam_origin *o, const char *level,
+                       const char *module, const char *fmt, va_list ap)
+{
+    size_t n = 0;
+    int k;
+#define LOG_AT   (n < cap ? buf + n : buf)
+#define LOG_ROOM (n < cap ? cap - n : 0)
+    if (o) {
+        if (o->cpu && o->hart)
+            k = snprintf(LOG_AT, LOG_ROOM, "@%llu:%s ", (unsigned long long)o->icount, o->hart);
+        else if (o->cpu)   /* a processor of no hart */
+            k = snprintf(LOG_AT, LOG_ROOM, "@%llu:cpu%u ", (unsigned long long)o->icount, o->cpu);
+        else
+            k = snprintf(LOG_AT, LOG_ROOM, "@%llu ", (unsigned long long)o->icount);
+        n += k > 0 ? (size_t)k : 0;
+    }
+    k = snprintf(LOG_AT, LOG_ROOM, "[%s] %s: ", level, module);
+    n += k > 0 ? (size_t)k : 0;
+    k = vsnprintf(LOG_AT, LOG_ROOM, fmt, ap);
+    n += k > 0 ? (size_t)k : 0;
+    if (n < cap)
+        buf[n] = '\n';
+#undef LOG_AT
+#undef LOG_ROOM
+    return n + 1;
+}
+
 void uam_log(uam_log_level lvl, const char *module, const char *fmt, ...)
 {
     static const char *const names[] = { "error", "warn", "info", "debug" };
-    if (lvl > uam_log_threshold)
+    if ((int)lvl > atomic_load_explicit(&g_log_threshold, memory_order_relaxed))
         return;
-    va_list ap;
-    va_start(ap, fmt);
     uam_origin o;
-    if (uam_log_stamp && uam_origin_get(&o)) {
-        if (o.cpu && o.hart)
-            fprintf(stderr, "@%llu:%s ", (unsigned long long)o.icount, o.hart);
-        else if (o.cpu)   /* a processor of no hart */
-            fprintf(stderr, "@%llu:cpu%u ", (unsigned long long)o.icount, o.cpu);
-        else
-            fprintf(stderr, "@%llu ", (unsigned long long)o.icount);
+    const uam_origin *op = atomic_load_explicit(&g_log_stamp, memory_order_relaxed)
+                           && uam_origin_get(&o) ? &o : NULL;
+    /* The line is built whole and written with one call: lines from two threads never
+     * interleave. A line longer than the buffer is built again in one that fits. */
+    char stack[512], *buf = stack;
+    va_list ap, again;
+    va_start(ap, fmt);
+    va_copy(again, ap);
+    size_t len = log_line(stack, sizeof(stack), op, names[lvl], module, fmt, ap);
+    if (len > sizeof(stack)) {
+        buf = malloc(len);
+        if (buf) {
+            log_line(buf, len, op, names[lvl], module, fmt, again);
+        } else {             /* no memory: the line as far as it fits */
+            buf = stack;
+            len = sizeof(stack);
+            stack[len - 1] = '\n';
+        }
     }
-    fprintf(stderr, "[%s] %s: ", names[lvl], module);
-    vfprintf(stderr, fmt, ap);
-    fputc('\n', stderr);
+    va_end(again);
     va_end(ap);
+    fwrite(buf, 1, len, stderr);
+    if (buf != stack)
+        free(buf);
 }
