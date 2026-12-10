@@ -499,8 +499,9 @@ uam_instrument *uam_mmio_rule_create(uam_machine *m, const char *name, uam_brick
     st->space = s;
     uam_device_init(&st->dev, &rule_ops[width == 1 ? 0 : width == 2 ? 1 : width == 4 ? 2 : 3],
                     st->name);
-    /* The rule's values in the byte order of the hart a tool means. */
-    const uam_hart *h = uam_machine_default_hart(m);
+    /* The rule's values in the byte order of the space's first hart (of the hart a tool
+     * means where no hart executes in it). */
+    const uam_hart *h = uam_space_hart(s) ? uam_space_hart(s) : uam_machine_default_hart(m);
     const uam_map_attrs attrs = { .prio = prio, .endian = h && uam_hart_big_endian(h) ? UAM_ACC_BE : UAM_ACC_LE };
     uam_bus *bus = uam_space_bus(s);
     char record[300];

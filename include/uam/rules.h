@@ -25,8 +25,9 @@
  *                hart=NAME hart executes in, else in the machine's first; it is virtual,
  *                as that hart (without hart=: the first that executes in the space) maps
  *                data when the rule is armed; p: makes it physical. As for bus watches,
- *                instruction fetches, debug accesses and DMA do not count, and an instruction that touches the
- *                range more than once fires the rule once, for its first access.
+ *                instruction fetches, debug accesses and DMA do not count, and an
+ *                instruction that touches the range more than once fires the rule once,
+ *                for its first access.
  *
  *   hart=NAME    only that hart's arrivals and accesses count (uam/name.h: "hart1",
  *                "main/hart1"); without it, every hart's. The retired cpu=N is refused,

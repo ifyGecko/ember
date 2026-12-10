@@ -87,6 +87,8 @@ typedef struct rtrace {
     uint64_t          after;              /* only events once the icount reaches this */
     uam_cpu_observer  obs;
     rt_space         *spaces;             /* one per space of the machine, in its order */
+    uam_space        *only_space;         /* RT_MMIO, RT_MMIO_SUM, RT_DMA: this space's
+                                           * accesses alone (NULL: every space's) */
     unsigned          n_spaces;
     int               obs_id;             /* the subscriptions rtrace_place made */
     int               line_obs_id;        /* RT_IRQ: the wires' observer (-1: none) */

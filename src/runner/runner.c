@@ -48,9 +48,11 @@
 
 #define MAX_LIST 64
 
-/* A growable list of addresses (--log-pc, --break): no limit on how many are given. */
+/* A growable list of addresses (--log-pc, --break): no limit on how many are given. Each
+ * has the hart its hart= named ("": every hart). */
 typedef struct pc_list {
     uint64_t *pc;
+    char    (*hart)[UAM_NAME_MAX];
     unsigned  n, cap;
 } pc_list;
 
@@ -219,18 +221,96 @@ static bool write_key(const char *path, uint64_t key)
     return ok && rename(tmp, path) == 0;
 }
 
-static bool pc_list_add(pc_list *l, uint64_t pc)
+static bool pc_list_add(pc_list *l, uint64_t pc, const char *hart)
 {
     if (l->n == l->cap) {
         unsigned ncap = l->cap ? l->cap * 2 : 16;
         uint64_t *np = realloc(l->pc, sizeof(*np) * ncap);
-        if (!np)
+        if (np)
+            l->pc = np;
+        char (*nh)[UAM_NAME_MAX] = np ? realloc(l->hart, sizeof(*nh) * ncap) : NULL;
+        if (!nh)
             return false;
-        l->pc = np;
+        l->hart = nh;
         l->cap = ncap;
     }
+    snprintf(l->hart[l->n], sizeof(l->hart[0]), "%s", hart);
     l->pc[l->n++] = pc;
     return true;
+}
+
+/* ---- hart= and space= on the options (uam/name.h) ---------------------------- */
+
+/* The option texts with their selectors taken out, kept for the run (symbols and file
+ * names point into them). */
+static char **g_kept;
+static unsigned g_nkept, g_capkept;
+
+static void free_kept(void)
+{
+    for (unsigned i = 0; i < g_nkept; i++)
+        free(g_kept[i]);
+    free(g_kept);
+    g_kept = NULL;
+    g_nkept = g_capkept = 0;
+}
+
+/* `arg` without the hart= and space= items `allow` takes, which go to *sel: a copy kept
+ * for the run. NULL after saying why. */
+static char *take_sel(const char *opt, const char *arg, unsigned allow, uam_name_sel *sel)
+{
+    char err[300];
+    char *copy = strdup(arg ? arg : "");
+    if (copy && g_nkept == g_capkept) {
+        const unsigned ncap = g_capkept ? 2 * g_capkept : 32;
+        char **nk = realloc(g_kept, sizeof(*nk) * ncap);
+        if (nk) {
+            g_kept = nk;
+            g_capkept = ncap;
+        }
+    }
+    if (!copy || g_nkept == g_capkept) {
+        free(copy);
+        fprintf(stderr, "uam-run: out of memory\n");
+        return NULL;
+    }
+    g_kept[g_nkept++] = copy;
+    if (!uam_name_take(copy, allow, sel, err, sizeof(err))) {
+        fprintf(stderr, "uam-run: bad --%s '%s': %s\n", opt, arg, err);
+        return NULL;
+    }
+    return copy;
+}
+
+/* Where an option's selectors point on machine m. false after saying why. */
+static bool where_of(uam_machine *m, const char *opt, const uam_name_sel *sel, uam_name_where *w)
+{
+    char err[300];
+    if (uam_name_select(m, sel, w, err, sizeof(err)))
+        return true;
+    fprintf(stderr, "uam-run: --%s: %s\n", opt, err);
+    return false;
+}
+
+static bool where_hart(uam_machine *m, const char *opt, const char *hart, uam_name_where *w)
+{
+    uam_name_sel sel = { 0 };
+    snprintf(sel.hart, sizeof(sel.hart), "%s", hart);
+    return where_of(m, opt, &sel, w);
+}
+
+/* The target an instrument on the selected hart takes: its brick (NULL: every hart). */
+static uam_brick *hart_target(const uam_name_where *w)
+{
+    return w->hart ? uam_hart_brick(w->hart) : NULL;
+}
+
+/* A pc hook on the selected hart, else on every hart. */
+static bool add_pc_hook(uam_machine *m, const uam_name_where *w, uint64_t pc, uam_pc_hook_fn fn,
+                        void *ctx)
+{
+    return (w->hart ? uam_hart_add_pc_hook(w->hart, pc, fn, ctx)
+                    : uam_machine_add_pc_hook(m, pc, fn, ctx)) == UAM_OK;
 }
 
 /* --dump-mem: guest memory shown or saved when the run stops ([p:]ADDR+LEN[=FILE]). */
@@ -241,16 +321,33 @@ static bool parse_mem_dump(char *s, mem_dump *d)
     return uam_debug_parse_range(s, d);
 }
 
-/* Read d's bytes the way a debugger does (no device side effects), as the first processor
- * sees a virtual address. */
-static uint64_t read_mem_dump(uam_machine *m, const mem_dump *d, uint8_t *buf, char *why,
-                              size_t why_len)
+/* Read d's bytes the way a debugger does (no device side effects) in the space w selects,
+ * a virtual address as its hart (hart=, else the first that executes there) sees it. */
+static uint64_t read_mem_dump(const uam_name_where *w, const mem_dump *d, uint8_t *buf,
+                              char *why, size_t why_len)
 {
-    return uam_debug_read(uam_machine_default_hart(m), d->addr, d->phys, buf, d->len, why,
-                          why_len);
+    if (w->xlate)
+        return uam_debug_read(w->xlate, d->addr, d->phys, buf, d->len, why, why_len);
+    if (!d->phys) {
+        snprintf(why, why_len, "no hart executes in space %s to translate virtual 0x%llx "
+                 "(p: gives a physical address)", uam_brick_name(uam_space_brick(w->space)),
+                 (unsigned long long)d->addr);
+        return 0;
+    }
+    for (uint64_t i = 0; i < d->len; i++) {
+        uint64_t b;
+        if (uam_space_read(w->space, d->addr + i, 1, UAM_ACC_LE | UAM_ACC_DEBUG, &b) != UAM_OK) {
+            snprintf(why, why_len, "physical 0x%llx of space %s cannot be read",
+                     (unsigned long long)(d->addr + i),
+                     uam_brick_name(uam_space_brick(w->space)));
+            return i;
+        }
+        buf[i] = (uint8_t)b;
+    }
+    return d->len;
 }
 
-static bool dump_memory(uam_machine *m, const mem_dump *d)
+static bool dump_memory(const uam_name_where *w, const mem_dump *d)
 {
     uint8_t *buf = malloc(d->len);
     if (!buf) {
@@ -258,7 +355,7 @@ static bool dump_memory(uam_machine *m, const mem_dump *d)
         return false;
     }
     char why[256] = "";
-    uint64_t got = read_mem_dump(m, d, buf, why, sizeof(why));
+    uint64_t got = read_mem_dump(w, d, buf, why, sizeof(why));
     const char *space = d->phys ? "physical" : "virtual";
     if (got < d->len)
         fprintf(stderr, "uam-run: --dump-mem: %s 0x%llx is not readable (%s); %llu of %llu bytes%s\n",
@@ -366,6 +463,7 @@ static void usage(FILE *out)
         "                          apply there)\n"
         "      --mmio-rule RULE    answer unmodelled registers (repeatable; later rules win):\n"
         "                          ADDR[+SIZE]=POLICY[,width=N][,set=MASK][,clear=MASK]\n"
+        "                          [,space=NAME]\n"
         "                          POLICY: zero, echo, fixed:VALUE, fault, input\n"
         "      --mmio-input FILE   bytes read by 'input' rules, in order (0 once used up)\n"
         "      --console SPEC      console backend: stdio (default), stdio-raw, stdout (output\n"
@@ -401,6 +499,12 @@ static void usage(FILE *out)
         "                          implied by a --nic with a host interface\n"
         "      --virtual-time      keep virtual pacing even with host network interfaces\n"
         "      --block-insns N     max guest instructions per block (default 32)\n"
+        "  Where several harts or address spaces may be meant, an option takes hart=NAME\n"
+        "  or space=NAME (or both) as a last ,item: the brick's name (hart0, bus, as --map\n"
+        "  and -d print them), or MACHINE/NAME. Without one, a pc option means every hart,\n"
+        "  an address the machine's first space (a virtual one as the first hart that\n"
+        "  executes there maps it); space= without hart= translates through the space's\n"
+        "  first hart. A name that is not there is an error that lists the names.\n"
         "  -t, --trace LIST        comma list (all off by default; repeatable) of:\n"
         "                          blocks  every block executed (also with --jit, which does\n"
         "                                  not chain blocks while tracing)\n"
@@ -425,6 +529,8 @@ static void usage(FILE *out)
         "                          link    every message a --link port sends or hands to its\n"
         "                                  device (time, key, flags, length, first bytes)\n"
         "                          all     exc, mmio, sysreg, irq, console, dma, link\n"
+        "                          hart=NAME: blocks, ir and exc's lines of that hart alone;\n"
+        "                          space=NAME: mmio, mmio-summary and dma of that space alone\n"
         "      --trace-file FILE   write the traces (and --watch, --history, the log lines of\n"
         "                          --on rules) to FILE, not stderr\n"
         "      --trace-range LO:HI trace blocks only for pcs in [LO, HI)\n"
@@ -437,16 +543,17 @@ static void usage(FILE *out)
         "                          N instructions after the run starts\n"
         "      --log-stamp         start each log line made while the guest runs with\n"
         "                          @ICOUNT (@ICOUNT:HART, the hart's name, on other harts)\n"
-        "      --log-pc ADDR[,REG...]  log each arrival at ADDR (repeatable), with the values\n"
-        "                          of the registers named (as gdb names them: a0, r3, eax, ...)\n"
-        "      --history N         keep each processor's last N events (blocks entered,\n"
+        "      --log-pc ADDR[,REG...][,hart=NAME]  log each arrival at ADDR (repeatable), with\n"
+        "                          the values of the registers named (as gdb names them: a0,\n"
+        "                          r3, eax, ...; with hart=, that hart's ISA's)\n"
+        "      --history N[,hart=NAME]  keep each processor's last N events (blocks entered,\n"
         "                          exceptions, interrupt entries) and print them at the stop\n"
         "                          (fuzzing: for each input that is not ok); --jit does not\n"
         "                          chain blocks while it is on\n"
-        "      --backtrace         track calls and returns, and print each processor's call\n"
+        "      --backtrace[=hart=NAME]  track calls and returns, and print each processor's call\n"
         "                          stack at the stop (fuzzing: for each input that is not ok),\n"
         "                          innermost first, named from the ELF image's symbols\n"
-        "      --break ADDR        stop when ADDR is reached (repeatable)\n"
+        "      --break ADDR[,hart=NAME]  stop when ADDR is reached (repeatable)\n"
         "      --on RULE           at a pc or a data access, check a condition and act\n"
         "                          (repeatable): WHERE[,hart=NAME][,space=NAME][,if COND]\n"
         "                          [,count=N][,delay=N][,name=NAME],ACTION[,ACTION...]\n"
@@ -468,11 +575,10 @@ static void usage(FILE *out)
         "                          if: fire only when COND is not 0; count=N: at most N times;\n"
         "                          hart=NAME: that hart only (cpu=N is refused); delay=N: the\n"
         "                          stores happen N ticks after the rule fires (worked out when\n"
-        "                          it fires; it\n"
-        "                          does not fire again before). A snapshot keeps counts and\n"
-        "                          stores on their way: it loads only with the rules with a\n"
-        "                          count or delay it was saved with. Stores reach RAM only;\n"
-        "                          a rule never touches a device. E.g.\n"
+        "                          it fires; it does not fire again before). A snapshot keeps\n"
+        "                          counts and stores on their way: it loads only with the\n"
+        "                          rules with a count or delay it was saved with. Stores\n"
+        "                          reach RAM only; a rule never touches a device. E.g.\n"
         "                          --on 'pc=0x8000123c,set [[sp+8]]=[sp+12]' puts the value\n"
         "                          a firmware waits for where it looks, standing in for a\n"
         "                          coprocessor the machine does not model;\n"
@@ -483,25 +589,28 @@ static void usage(FILE *out)
         "      --guard SPEC        guard guest memory (repeatable): a data access that\n"
         "                          touches it stops the run before it happens (exit 129).\n"
         "                          SPEC: [p:]ADDR[-BEFORE][+AFTER][:r|w|rw][,stop|,fault|,log]\n"
-        "                          [,name=NAME]: the range [ADDR-BEFORE, ADDR+AFTER) (bare\n"
-        "                          ADDR: one byte), r/w/rw the accesses it catches (default\n"
-        "                          rw); fault makes the access a bus fault for the guest\n"
-        "                          instead, log only reports it. ADDR is virtual, translated\n"
-        "                          as processor 0 maps data when the run starts; p: physical\n"
+        "                          [,name=NAME][,space=NAME]: the range [ADDR-BEFORE,\n"
+        "                          ADDR+AFTER) (bare ADDR: one byte), r/w/rw the accesses it\n"
+        "                          catches (default rw); fault makes the access a bus fault\n"
+        "                          for the guest instead, log only reports it. ADDR is\n"
+        "                          virtual, translated as the space's first hart maps data\n"
+        "                          when the run starts; p: physical\n"
         "      --watch SPEC        --guard SPEC,log: report each access to it on stderr\n"
-        "      --guard-returns[=log]  stop (exit 129) when a return goes to an address that\n"
-        "                          no call instruction returns to: a smashed return address.\n"
-        "                          Returns into another task or out of a longjmp pass. =log:\n"
-        "                          report each such address once and go on (to find the ones\n"
-        "                          a firmware uses on purpose, for --return-ok)\n"
+        "      --guard-returns[=log][,hart=NAME]  stop (exit 129) when a return goes to an\n"
+        "                          address that no call instruction returns to: a smashed\n"
+        "                          return address. Returns into another task or out of a\n"
+        "                          longjmp pass. =log: report each such address once and go\n"
+        "                          on (to find the ones a firmware uses on purpose, for\n"
+        "                          --return-ok)\n"
         "      --return-ok ADDR    with --guard-returns: ADDR (or SYMBOL[+OFFSET]) is a valid\n"
         "                          return target (repeatable): code that jumps through a\n"
         "                          return instruction on purpose, such as a scheduler starting\n"
         "                          a task by returning into its entry function\n"
-        "      --dump-mem [p:]ADDR+LEN[=FILE]  when the run stops (--break, -n, ...), hex-dump\n"
-        "                          LEN bytes of guest memory at ADDR to stderr, or write them\n"
-        "                          raw to FILE (repeatable). ADDR is virtual, translated as\n"
-        "                          processor 0 sees it (as gdb does; x86: linear); p: physical\n"
+        "      --dump-mem [p:]ADDR+LEN[=FILE][,hart=NAME][,space=NAME]  when the run stops\n"
+        "                          (--break, -n, ...), hex-dump LEN bytes of guest memory at\n"
+        "                          ADDR to stderr, or write them raw to FILE (repeatable).\n"
+        "                          ADDR is virtual, translated as the hart sees it (as gdb\n"
+        "                          does; x86: linear); p: physical\n"
         "      --gdb PORT          wait for a gdb connection on localhost:PORT (a machine of\n"
         "                          several ISAs or byte orders: one per ISA and order, on\n"
         "                          PORT, PORT+1, ..., named)\n"
@@ -520,11 +629,12 @@ static void usage(FILE *out)
         "                          board and options; IMAGE is not needed)\n"
         "      --save-snapshot FILE  save a snapshot when the run stops (-n, --max-ticks,\n"
         "                          --break, SIGINT, ...), unless --snapshot-at saved one\n"
-        "      --snapshot-at ADDR  save the --save-snapshot FILE when ADDR is first reached,\n"
-        "                          then keep running (add --break ADDR to stop there)\n"
+        "      --snapshot-at ADDR[,hart=NAME]  save the --save-snapshot FILE when ADDR is first\n"
+        "                          reached, then keep running (add --break ADDR to stop there)\n"
         "      --state-digest      when the run stops, print one number for the whole guest\n"
         "                          state (what a snapshot would hold), to compare two runs\n"
-        "      --map               print the maps of the address spaces the board built\n"
+        "      --map[=space=NAME]  print the maps of the address spaces the board built (or of\n"
+        "                          that one)\n"
         "      --no-verify         skip IR verification of translated blocks\n"
         "      --no-opt            do not optimize translated blocks\n"
         "      --jit               compile blocks to native code (x86-64 and AArch64 hosts)\n"
@@ -791,9 +901,12 @@ static void put_reg_name(void *ctx, const char *name, unsigned regno)
 /* Resolve "REG,REG,..." (as the ISA's debugger view names them) into l, for the processors
  * of ISA isa; a name another ISA of machine m has is taken too (its processors resolve
  * it when they arrive). */
-static bool log_pc_regs(log_pc_ctx *l, uam_machine *m, const uam_isa *isa, const char *list,
+/* The registers of --log-pc's list: those of the hart's ISA (hart=; then only those), else
+ * those of the first hart's or of any other hart's. */
+static bool log_pc_regs(log_pc_ctx *l, uam_machine *m, uam_hart *hart, const char *list,
                         uint64_t pc)
 {
+    const uam_isa *isa = uam_hart_isa(hart ? hart : uam_machine_default_hart(m));
     char *copy = strdup(list);
     bool ok = copy != NULL;
     char *save = NULL;
@@ -802,7 +915,7 @@ static bool log_pc_regs(log_pc_ctx *l, uam_machine *m, const uam_isa *isa, const
          tok = strtok_r(NULL, ",", &save)) {
         unsigned r = 0;
         bool other = false;
-        for (unsigned i = 0; i < uam_machine_ncpus(m) && !other; i++) {
+        for (unsigned i = 0; !hart && i < uam_machine_ncpus(m) && !other; i++) {
             unsigned ignored;
             other = uam_hart_isa(uam_machine_hart(m, i)) != isa
                     && isa_reg(uam_hart_isa(uam_machine_hart(m, i)), tok, &ignored);
@@ -1420,7 +1533,7 @@ static int run_main(int argc, char **argv, const ext_set *es)
         { "history", required_argument, NULL, OPT_HISTORY },
         { "guard-returns", optional_argument, NULL, OPT_GUARD_RETURNS },
         { "return-ok", required_argument, NULL, OPT_RETURN_OK },
-        { "backtrace", no_argument, NULL, OPT_BACKTRACE },
+        { "backtrace", optional_argument, NULL, OPT_BACKTRACE },
         { "log-pc", required_argument, NULL, OPT_LOG_PC },
         { "break", required_argument, NULL, OPT_BREAK },
         { "on", required_argument, NULL, OPT_ON },
@@ -1437,7 +1550,7 @@ static int run_main(int argc, char **argv, const ext_set *es)
         { "save-snapshot", required_argument, NULL, OPT_SAVE_SNAP },
         { "snapshot-at", required_argument, NULL, OPT_SNAP_AT },
         { "state-digest", no_argument, NULL, OPT_STATE_DIGEST },
-        { "map", no_argument, NULL, OPT_MAP },
+        { "map", optional_argument, NULL, OPT_MAP },
         { "dump-mem", required_argument, NULL, OPT_DUMP_MEM },
         { "no-verify", no_argument, NULL, OPT_NO_VERIFY },
         { "no-opt", no_argument, NULL, OPT_NO_OPT },
@@ -1474,6 +1587,7 @@ static int run_main(int argc, char **argv, const ext_set *es)
     bool monitor_wait = false, monitor_hold = false;
     const char *load_snap = NULL, *save_snap = NULL, *mmio_input_path = NULL;
     static uam_mmio_rule mmio_rules[UAM_MAX_MMIO_RULES];
+    static uam_name_sel mmio_sel[UAM_MAX_MMIO_RULES];   /* each one's space= */
     size_t n_mmio_rules = 0;
     bool mmio_input_rule = false;
     uint8_t *mmio_input_data = NULL;
@@ -1505,9 +1619,16 @@ static int run_main(int argc, char **argv, const ext_set *es)
     stop_unmapped *su = NULL;
     const char *guard_texts[MAX_LIST];
     uam_guard_action guard_dflt[MAX_LIST];
+    uam_name_sel guard_sel[MAX_LIST];   /* each --guard's and --watch's space= */
     unsigned n_guards = 0;
     mem_dump mem_dumps[MAX_LIST];
+    uam_name_sel mem_sel[MAX_LIST];     /* each --dump-mem's hart= and space= */
+    uam_name_where mem_where[MAX_LIST];
     unsigned n_mem_dumps = 0;
+    /* the selectors of --snapshot-at, --history, --trace, --backtrace, --guard-returns,
+     * --map */
+    uam_name_sel snap_at_sel = { 0 }, history_sel = { 0 }, trace_sel = { 0 }, bt_sel = { 0 },
+                 returns_sel = { 0 }, map_sel = { 0 };
     bool trace_after_rel = false;
     bool state_digest = false;
     bool have_raw_base = false, have_entry = false, stats = false, dump = false, verify = true, optimize = true, use_jit = false, chain = true, realtime = false;
@@ -1582,7 +1703,17 @@ static int run_main(int argc, char **argv, const ext_set *es)
         switch (c) {
         case 'b': board_name = optarg; break;
         case 'n': max_insns = strtoull(optarg, NULL, 0); break;
-        case 't': if (!parse_trace(optarg, &trace, &rt.flags)) return 2; break;
+        case 't': {
+            uam_name_sel sel;
+            const char *list = take_sel("trace", optarg, UAM_SEL_HART | UAM_SEL_SPACE, &sel);
+            if (!list || !parse_trace(list, &trace, &rt.flags))
+                return 2;
+            if (sel.hart[0])
+                strcpy(trace_sel.hart, sel.hart);
+            if (sel.space[0])
+                strcpy(trace_sel.space, sel.space);
+            break;
+        }
         case OPT_TRACE_MMIO_RANGE: {
             char *end;
             rt.mmio_lo = strtoull(optarg, &end, 0);
@@ -1701,35 +1832,43 @@ static int run_main(int argc, char **argv, const ext_set *es)
             trace_after_rel = optarg[0] == '+';
             trace_after = strtoull(optarg + trace_after_rel, NULL, 0);
             break;
-        case OPT_BREAK:
-            if (!pc_list_add(&break_pcs, 0)
-                || !pc_arg(&syms, "break", optarg, &break_pcs.pc[break_pcs.n - 1], &break_pcs,
+        case OPT_BREAK: {
+            uam_name_sel sel;
+            const char *a = take_sel("break", optarg, UAM_SEL_HART, &sel);
+            if (!a)
+                return 2;
+            if (!pc_list_add(&break_pcs, 0, sel.hart)
+                || !pc_arg(&syms, "break", a, &break_pcs.pc[break_pcs.n - 1], &break_pcs,
                            break_pcs.n - 1)) {
-                fprintf(stderr, "uam-run: bad --break '%s' (ADDR or SYMBOL[+OFFSET])\n", optarg);
+                fprintf(stderr, "uam-run: bad --break '%s' (ADDR or SYMBOL[+OFFSET], "
+                        "[,hart=NAME])\n", optarg);
                 return 2;
             }
             break;
+        }
         case OPT_LOG_PC: {
+            uam_name_sel sel;
+            char *a = take_sel("log-pc", optarg, UAM_SEL_HART, &sel);
+            if (!a)
+                return 2;
             char *end;
-            uint64_t pc = strtoull(optarg, &end, 0);
-            if (end == optarg || (*end && !(c == OPT_LOG_PC && *end == ',' && end[1]))) {
-                fprintf(stderr, "uam-run: bad --%s '%s'%s\n", c == OPT_LOG_PC ? "log-pc" : "break",
-                        optarg, c == OPT_LOG_PC ? " (ADDR[,REG...])" : "");
+            uint64_t pc = strtoull(a, &end, 0);
+            if (end == a || (*end && !(*end == ',' && end[1]))) {
+                fprintf(stderr, "uam-run: bad --log-pc '%s' (ADDR[,REG...][,hart=NAME])\n",
+                        optarg);
                 return 2;
             }
-            if (!pc_list_add(c == OPT_LOG_PC ? &log_pcs : &break_pcs, pc)) {
+            if (!pc_list_add(&log_pcs, pc, sel.hart)) {
                 fprintf(stderr, "uam-run: out of memory\n");
                 return 2;
             }
-            if (c == OPT_LOG_PC) {
-                char **nt = realloc(log_pc_regs_text, sizeof(*nt) * log_pcs.cap);
-                if (!nt) {
-                    fprintf(stderr, "uam-run: out of memory\n");
-                    return 2;
-                }
-                log_pc_regs_text = nt;
-                log_pc_regs_text[log_pcs.n - 1] = *end ? end + 1 : NULL;
+            char **nt = realloc(log_pc_regs_text, sizeof(*nt) * log_pcs.cap);
+            if (!nt) {
+                fprintf(stderr, "uam-run: out of memory\n");
+                return 2;
             }
+            log_pc_regs_text = nt;
+            log_pc_regs_text[log_pcs.n - 1] = *end ? end + 1 : NULL;
             break;
         }
         case OPT_ON:
@@ -1748,25 +1887,44 @@ static int run_main(int argc, char **argv, const ext_set *es)
             break;
         case OPT_TRACE_FILE: trace_file = optarg; break;
         case OPT_HISTORY: {
+            const char *a = take_sel("history", optarg, UAM_SEL_HART, &history_sel);
+            if (!a)
+                return 2;
             char *end;
-            unsigned long n = strtoul(optarg, &end, 0);
+            unsigned long n = strtoul(a, &end, 0);
             if (*end || !n || n > 1000000) {
-                fprintf(stderr, "uam-run: bad --history '%s' (events to keep, 1..1000000)\n", optarg);
+                fprintf(stderr, "uam-run: bad --history '%s' (events to keep, 1..1000000, "
+                        "[,hart=NAME])\n", optarg);
                 return 2;
             }
             history = (uint32_t)n;
             break;
         }
-        case OPT_GUARD_RETURNS:
+        case OPT_GUARD_RETURNS: {
+            const char *a = take_sel("guard-returns", optarg, UAM_SEL_HART, &returns_sel);
+            if (!a)
+                return 2;
             guard_returns = true;
-            if (optarg && strcmp(optarg, "log") == 0) {
+            if (strcmp(a, "log") == 0) {
                 returns_action = UAM_GUARD_LOG;
-            } else if (optarg && strcmp(optarg, "stop") != 0) {
-                fprintf(stderr, "uam-run: bad --guard-returns=%s (stop or log)\n", optarg);
+            } else if (a[0] && strcmp(a, "stop") != 0) {
+                fprintf(stderr, "uam-run: bad --guard-returns=%s (stop or log, [,hart=NAME])\n",
+                        optarg);
                 return 2;
             }
             break;
-        case OPT_BACKTRACE: backtrace = true; break;
+        }
+        case OPT_BACKTRACE: {
+            const char *a = take_sel("backtrace", optarg, UAM_SEL_HART, &bt_sel);
+            if (!a)
+                return 2;
+            if (a[0]) {
+                fprintf(stderr, "uam-run: bad --backtrace=%s (hart=NAME)\n", optarg);
+                return 2;
+            }
+            backtrace = true;
+            break;
+        }
         case OPT_RETURN_OK:
             if (n_return_ok == MAX_LIST
                 || !pc_arg(&syms, "return-ok", optarg, &return_ok[n_return_ok], NULL, 0)) {
@@ -1781,13 +1939,18 @@ static int run_main(int argc, char **argv, const ext_set *es)
             uam_guard_spec gs;
             char gname[128], gerr[256];
             uam_guard_action a = c == OPT_WATCH ? UAM_GUARD_LOG : UAM_GUARD_STOP;
+            const char *opt = c == OPT_WATCH ? "watch" : "guard";
+            const char *text = n_guards < MAX_LIST
+                             ? take_sel(opt, optarg, UAM_SEL_SPACE, &guard_sel[n_guards]) : NULL;
+            if (n_guards < MAX_LIST && !text)
+                return 2;
             if (n_guards == MAX_LIST
-                || !uam_guard_parse(optarg, a, &gs, gname, sizeof(gname), gerr, sizeof(gerr))) {
-                fprintf(stderr, "uam-run: bad --%s: %s\n", c == OPT_WATCH ? "watch" : "guard",
+                || !uam_guard_parse(text, a, &gs, gname, sizeof(gname), gerr, sizeof(gerr))) {
+                fprintf(stderr, "uam-run: bad --%s: %s\n", opt,
                         n_guards == MAX_LIST ? "too many (at most 64)" : gerr);
                 return 2;
             }
-            guard_texts[n_guards] = optarg;
+            guard_texts[n_guards] = text;
             guard_dflt[n_guards++] = a;
             break;
         }
@@ -1806,22 +1969,43 @@ static int run_main(int argc, char **argv, const ext_set *es)
         case OPT_LOAD_SNAP: load_snap = optarg; break;
         case OPT_SAVE_SNAP: save_snap = optarg; break;
         case OPT_STATE_DIGEST: state_digest = true; break;
-        case OPT_SNAP_AT:
-            if (!pc_arg(&syms, "snapshot-at", optarg, &snap_at_pc, NULL, 0)) {
-                fprintf(stderr, "uam-run: bad --snapshot-at '%s' (ADDR or SYMBOL[+OFFSET])\n", optarg);
+        case OPT_SNAP_AT: {
+            const char *a = take_sel("snapshot-at", optarg, UAM_SEL_HART, &snap_at_sel);
+            if (!a)
+                return 2;
+            if (!pc_arg(&syms, "snapshot-at", a, &snap_at_pc, NULL, 0)) {
+                fprintf(stderr, "uam-run: bad --snapshot-at '%s' (ADDR or SYMBOL[+OFFSET], "
+                        "[,hart=NAME])\n", optarg);
                 return 2;
             }
             have_snap_at = true;
             break;
-        case OPT_MAP: show_map = true; break;
-        case OPT_DUMP_MEM:
-            if (n_mem_dumps == MAX_LIST || !parse_mem_dump(optarg, &mem_dumps[n_mem_dumps])) {
-                fprintf(stderr, "uam-run: bad --dump-mem '%s' (at most %d; [p:]ADDR+LEN[=FILE], "
-                        "LEN up to 1G)\n", optarg, MAX_LIST);
+        }
+        case OPT_MAP: {
+            const char *a = take_sel("map", optarg, UAM_SEL_SPACE, &map_sel);
+            if (!a)
+                return 2;
+            if (a[0]) {
+                fprintf(stderr, "uam-run: bad --map=%s (space=NAME)\n", optarg);
+                return 2;
+            }
+            show_map = true;
+            break;
+        }
+        case OPT_DUMP_MEM: {
+            char *a = n_mem_dumps < MAX_LIST
+                    ? take_sel("dump-mem", optarg, UAM_SEL_HART | UAM_SEL_SPACE,
+                               &mem_sel[n_mem_dumps]) : NULL;
+            if (n_mem_dumps < MAX_LIST && !a)
+                return 2;
+            if (n_mem_dumps == MAX_LIST || !parse_mem_dump(a, &mem_dumps[n_mem_dumps])) {
+                fprintf(stderr, "uam-run: bad --dump-mem '%s' (at most %d; [p:]ADDR+LEN[=FILE]"
+                        "[,hart=NAME][,space=NAME], LEN up to 1G)\n", optarg, MAX_LIST);
                 return 2;
             }
             n_mem_dumps++;
             break;
+        }
         case OPT_UNKNOWN:
             if (!strcmp(optarg, "fault"))     cfg.unknown_mmio = UAM_UNKNOWN_FAULT;
             else if (!strcmp(optarg, "zero")) cfg.unknown_mmio = UAM_UNKNOWN_ZERO;
@@ -1836,7 +2020,10 @@ static int run_main(int argc, char **argv, const ext_set *es)
                 fprintf(stderr, "uam-run: at most %u --mmio-rule options\n", UAM_MAX_MMIO_RULES);
                 return 2;
             }
-            if (uam_mmio_rule_parse(optarg, &mmio_rules[n_mmio_rules], err, sizeof(err)) != UAM_OK) {
+            const char *a = take_sel("mmio-rule", optarg, UAM_SEL_SPACE, &mmio_sel[n_mmio_rules]);
+            if (!a)
+                return 2;
+            if (uam_mmio_rule_parse(a, &mmio_rules[n_mmio_rules], err, sizeof(err)) != UAM_OK) {
                 fprintf(stderr, "uam-run: bad --mmio-rule '%s': %s\n", optarg, err);
                 return 2;
             }
@@ -2251,7 +2438,14 @@ static int run_main(int argc, char **argv, const ext_set *es)
             uam_mmio_input_on_exhausted(mmio_input, on_mmio_input_exhausted, mmio_input);
     }
     if (n_mmio_rules || mmio_input) {
-        st = uam_board_add_mmio_rules(m, mmio_rules, n_mmio_rules, mmio_input);
+        uam_space *mmio_spaces[UAM_MAX_MMIO_RULES];
+        for (size_t i = 0; i < n_mmio_rules; i++) {
+            uam_name_where wh;
+            if (!where_of(m, "mmio-rule", &mmio_sel[i], &wh))
+                goto out_world;
+            mmio_spaces[i] = wh.space == uam_machine_space(m) ? NULL : wh.space;
+        }
+        st = uam_board_add_mmio_rules(m, mmio_spaces, mmio_rules, n_mmio_rules, mmio_input);
         if (st != UAM_OK) {
             fprintf(stderr, "uam-run: --mmio-rule: %s\n", uam_status_str(st));
             goto out_world;
@@ -2299,7 +2493,14 @@ static int run_main(int argc, char **argv, const ext_set *es)
         if (!nics[i].nd->receive)
             fprintf(stderr, "uam-run: board '%s' has no network port '%s'; --nic %s=... is unused\n",
                     board_name, nics[i].name, nics[i].name);
-    if (show_map) {
+    if (show_map && map_sel.space[0]) {
+        uam_name_where wh;
+        if (!where_of(m, "map", &map_sel, &wh))
+            goto out_world;
+        fprintf(stderr, "bus map of '%s', space %s:\n", board_name,
+                uam_brick_name(uam_space_brick(wh.space)));
+        uam_space_dump_map(wh.space, stderr);
+    } else if (show_map) {
         fprintf(stderr, "bus map of '%s':\n", board_name);
         uam_machine_dump_map(m, stderr);
     }
@@ -2349,7 +2550,17 @@ static int run_main(int argc, char **argv, const ext_set *es)
     if (n_return_ok && !guard_returns)
         fprintf(stderr, "uam-run: --return-ok does nothing without --guard-returns\n");
     if (guard_returns || backtrace) {
-        uam_instrument *frames = uam_frames_create(m, "frames", NULL);
+        /* One call tracking serves both: on the hart they name, else on every hart. */
+        uam_name_where frames_at;
+        const uam_name_sel *fsel = returns_sel.hart[0] ? &returns_sel : &bt_sel;
+        if (guard_returns && backtrace && strcmp(returns_sel.hart, bt_sel.hart)) {
+            fprintf(stderr, "uam-run: --guard-returns and --backtrace share the call tracking: "
+                    "give both the same hart= (or neither)\n");
+            goto out_world;
+        }
+        if (!where_of(m, guard_returns ? "guard-returns" : "backtrace", fsel, &frames_at))
+            goto out_world;
+        uam_instrument *frames = uam_frames_create(m, "frames", hart_target(&frames_at));
         st = !frames ? UAM_ERR_INVALID
            : guard_returns ? uam_frames_guard(frames, true, returns_action) : UAM_OK;
         for (unsigned i = 0; st == UAM_OK && guard_returns && i < n_return_ok; i++)
@@ -2360,7 +2571,8 @@ static int run_main(int argc, char **argv, const ext_set *es)
         }
         if (backtrace) {
             g_bt.on = true;
-            g_bt.mask = ~uam_isa_pc_state_bits(uam_hart_isa(uam_machine_default_hart(m)));
+            g_bt.mask = ~uam_isa_pc_state_bits(uam_hart_isa(frames_at.hart ? frames_at.hart
+                                                            : uam_machine_default_hart(m)));
             g_bt.tab = image ? uam_elf_symtab(image) : NULL;
         }
     }
@@ -2398,7 +2610,10 @@ static int run_main(int argc, char **argv, const ext_set *es)
         if (rules)
             uam_rules_set_log(rules, trace_fp);
     }
-    if (history && !uam_history_create(m, "history", NULL, history)) {
+    uam_name_where history_at;
+    if (history && !where_of(m, "history", &history_sel, &history_at))
+        goto out_world;
+    if (history && !uam_history_create(m, "history", hart_target(&history_at), history)) {
         fprintf(stderr, "uam-run: cannot keep --history %u\n", (unsigned)history);
         goto out_world;
     }
@@ -2411,7 +2626,12 @@ static int run_main(int argc, char **argv, const ext_set *es)
         fprintf(stderr, "uam-run: --trace-after %llu is before the snapshot (icount %llu): tracing "
                 "starts at once; --trace-after +N counts from the snapshot\n",
                 (unsigned long long)trace_after, (unsigned long long)start_icount);
-    uam_instrument *exec_trace = trace ? uam_trace_create(m, "trace", NULL, trace) : NULL;
+    uam_name_where trace_at;
+    if (!where_of(m, "trace", &trace_sel, &trace_at))
+        goto out_world;
+    rt.only_space = trace_sel.space[0] ? trace_at.space : NULL;
+    uam_instrument *exec_trace = trace ? uam_trace_create(m, "trace", hart_target(&trace_at), trace)
+                                       : NULL;
     if (exec_trace)
         uam_trace_set_range(exec_trace, trace_lo, trace_hi, trace_after);
     rt.after = (trace_after || trace_after_rel) ? trace_after : 0;
@@ -2432,19 +2652,31 @@ static int run_main(int argc, char **argv, const ext_set *es)
     log_hits = calloc(log_pcs.n ? log_pcs.n : 1, sizeof(*log_hits));
     bool hooks_ok = log_hits != NULL;
     for (unsigned i = 0; hooks_ok && i < log_pcs.n; i++) {
-        if (log_pc_regs_text[i]
-            && !log_pc_regs(&log_hits[i], m, uam_hart_isa(uam_machine_default_hart(m)),
-                            log_pc_regs_text[i], log_pcs.pc[i])) {
+        uam_name_where wh;
+        if (!where_hart(m, "log-pc", log_pcs.hart[i], &wh)) {
             rc = 2;
             goto out_world;
         }
-        hooks_ok = uam_machine_add_pc_hook(m, log_pcs.pc[i], log_pc_hook, &log_hits[i]) == UAM_OK;
+        if (log_pc_regs_text[i]
+            && !log_pc_regs(&log_hits[i], m, wh.hart, log_pc_regs_text[i], log_pcs.pc[i])) {
+            rc = 2;
+            goto out_world;
+        }
+        hooks_ok = add_pc_hook(m, &wh, log_pcs.pc[i], log_pc_hook, &log_hits[i]);
     }
     snap_at snap_hook = { .m = m, .path = save_snap };
-    if (hooks_ok && have_snap_at)
-        hooks_ok = uam_machine_add_pc_hook(m, snap_at_pc, snapshot_at_hook, &snap_hook) == UAM_OK;
-    for (unsigned i = 0; hooks_ok && i < break_pcs.n; i++)
-        hooks_ok = uam_machine_add_pc_hook(m, break_pcs.pc[i], break_hook, NULL) == UAM_OK;
+    if (hooks_ok && have_snap_at) {
+        uam_name_where wh;
+        if (!where_of(m, "snapshot-at", &snap_at_sel, &wh))
+            goto out_world;
+        hooks_ok = add_pc_hook(m, &wh, snap_at_pc, snapshot_at_hook, &snap_hook);
+    }
+    for (unsigned i = 0; hooks_ok && i < break_pcs.n; i++) {
+        uam_name_where wh;
+        if (!where_hart(m, "break", break_pcs.hart[i], &wh))
+            goto out_world;
+        hooks_ok = add_pc_hook(m, &wh, break_pcs.pc[i], break_hook, NULL);
+    }
     if (!hooks_ok) {
         fprintf(stderr, "uam-run: cannot install the --log-pc/--break/--snapshot-at hooks\n");
         goto out_world;
@@ -2457,18 +2689,41 @@ static int run_main(int argc, char **argv, const ext_set *es)
             goto out_world;
         }
     }
-    uam_instrument *guards = n_guards ? uam_guard_set_create(m, "guards", NULL) : NULL;
-    if (n_guards && !guards) {
-        fprintf(stderr, "uam-run: cannot place the guard set of --guard and --watch\n");
-        goto out_world;
-    }
+    /* A guard set per space the guards are in: "guards" on the machine's first, "guards-SPACE"
+     * on another. */
+    uam_space *guard_space[MAX_LIST];
+    uam_instrument *guard_set[MAX_LIST];
+    unsigned n_guard_sets = 0;
     for (unsigned i = 0; i < n_guards; i++) {
         char gerr[256];
+        uam_name_where wh;
+        if (!where_of(m, guard_dflt[i] == UAM_GUARD_LOG ? "watch" : "guard", &guard_sel[i], &wh))
+            goto out_world;
+        unsigned k = 0;
+        while (k < n_guard_sets && guard_space[k] != wh.space)
+            k++;
+        if (k == n_guard_sets) {
+            const bool first = wh.space == uam_machine_space(m);
+            char gname[UAM_NAME_MAX + 8];
+            snprintf(gname, sizeof(gname), "guards%s%s", first ? "" : "-",
+                     first ? "" : uam_brick_name(uam_space_brick(wh.space)));
+            guard_space[k] = wh.space;
+            guard_set[k] = uam_guard_set_create(m, gname, first ? NULL : uam_space_brick(wh.space));
+            n_guard_sets++;
+            if (!guard_set[k]) {
+                fprintf(stderr, "uam-run: cannot place the guard set of --guard and --watch\n");
+                goto out_world;
+            }
+        }
+        uam_instrument *guards = guard_set[k];
         if (uam_guard_add_text(guards, guard_texts[i], guard_dflt[i], gerr, sizeof(gerr)) < 0) {
             fprintf(stderr, "uam-run: cannot arm '%s': %s\n", guard_texts[i], gerr);
             goto out_world;
         }
     }
+    for (unsigned i = 0; i < n_mem_dumps; i++)
+        if (!where_of(m, "dump-mem", &mem_sel[i], &mem_where[i]))
+            goto out_world;
     uam_runner_setup xs = { .m = m, .have_image = image != NULL, .image = info,
                             .have_raw_base = have_raw_base, .raw_base = raw_base,
                             .image_path = image, .cov_blocks = cov_blocks,
@@ -2867,7 +3122,7 @@ static int run_main(int argc, char **argv, const ext_set *es)
         }
     }
     for (unsigned i = 0; i < n_mem_dumps && !fuzzing; i++)
-        if (!dump_memory(m, &mem_dumps[i]) && rc == 0)
+        if (!dump_memory(&mem_where[i], &mem_dumps[i]) && rc == 0)
             rc = 2;
     if (state_digest && !fuzzing) {
         uam_snapshot *ds = NULL;
@@ -2915,8 +3170,11 @@ out_host:
     free(cov_map);   /* after the machine: the hart pointed at it */
     free(uart_input_spec);
     free(log_pcs.pc);
+    free(log_pcs.hart);
     free(log_pc_regs_text);
     free(break_pcs.pc);
+    free(break_pcs.hart);
+    free_kept();
     free(syms.r);
     free(log_hits);   /* after the machine: the log hooks counted into it */
     free(rule_args);

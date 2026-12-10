@@ -456,7 +456,8 @@ build/uam-run -t sysreg,irq,console fw.elf    # system registers, interrupt line
 can be narrowed with `--trace-range LO:HI` and `--trace-after N` (which holds back every
 trace but `ir`; the `sysreg` and `irq` summaries, and what counts as a register's first
 access, start from there too). Every trace line carries the `icount` (and `hart=NAME` on a
-hart other than the machine's first), and so do `--watch` lines, so the traces can be merged by icount.
+hart other than the machine's first), and so do `--watch` lines, so the traces can be merged
+by icount.
 An unknown trace name is an error (exit 2). With `--fuzz-replay` (or a fuzz campaign) each
 input gets its own section: `trace: input ID`, its lines, then its summaries. A block trace lists every
 block also with `--jit`: blocks are not chained while it is on. `--trace-after N` is an
@@ -489,6 +490,21 @@ build/uam-run --realtime fw.elf               # pace virtual time to the host cl
 build/uam-run --map -n 1 -b mips-ref fw.elf   # print the bus map on stderr, then run: -n 1 stops at
                                               # once (--map alone goes on; with no image the board
                                               # runs empty memory and ends with exit 126)
+```
+
+On a machine of several harts or address spaces, the options that mean one take it as a last
+item, by the brick's name (`hart0`, `bus`: what `--map` and `-d` print) or as
+`MACHINE/NAME`: `hart=NAME` on `--break`, `--log-pc` (its registers are that hart's ISA's),
+`--snapshot-at`, `--history N`, `--backtrace=hart=NAME`, `--guard-returns`, and `--trace`
+(the `blocks`, `ir` and `exc` lines); `space=NAME` on `--guard`, `--watch`, `--mmio-rule`,
+`--map=space=NAME` and `--trace` (`mmio`, `mmio-summary`, `dma`); `--dump-mem` takes
+either (a virtual address is translated as that hart, or as the first hart of the space,
+sees it). Without one, a pc option is on every hart and an address in the machine's first
+space. A name that is not there is an error that lists the names there are.
+
+```bash
+build/uam-test-run -b rv32-mips-test --image mips=mips.elf --break 0x80020020,hart=hart1 rv.elf
+build/uam-run --log-pc 0x8023f00c,a0,hart=hart1 --history 64,hart=hart1 -o cpus=2 fw.elf
 ```
 
 `--dump-mem` and gdb read memory without side effects. A device region (a ROM or flash window

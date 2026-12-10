@@ -168,7 +168,7 @@ static void test_policies(void)
     static const uint8_t bytes[] = { 0x11, 0x22, 0x33, 0x44, 0x55, 0x66, 0x77 };
     uam_mmio_input_set(in, bytes, sizeof(bytes));
     uam_mmio_input_on_exhausted(in, on_exhausted, NULL);
-    CHECK(uam_board_add_mmio_rules(m, rules, UAM_ARRAY_LEN(rules), in) == UAM_OK, "add rules");
+    CHECK(uam_board_add_mmio_rules(m, NULL, rules, UAM_ARRAY_LEN(rules), in) == UAM_OK, "add rules");
     tm_seal_at(m, 0x80000000u);
 
     uam_status st;
@@ -252,7 +252,7 @@ static void test_snapshot(void)
     uam_mmio_input *in = uam_mmio_input_create();
     static const uint8_t bytes[] = { 1, 2, 3, 4, 5, 6, 7, 8 };
     uam_mmio_input_set(in, bytes, sizeof(bytes));
-    CHECK(uam_board_add_mmio_rules(m, rules, 2, in) == UAM_OK, "add rules");
+    CHECK(uam_board_add_mmio_rules(m, NULL, rules, 2, in) == UAM_OK, "add rules");
     tm_seal_at(m, 0x80000000u);
 
     wr(m, 0x1F002004, 4, 0x1111);
@@ -350,10 +350,10 @@ static void test_refusals(void)
     uam_machine *m = build();
     uam_mmio_rule r = { .addr = 0x1F006000, .size = 4, .policy = UAM_MMIO_INPUT };
     fprintf(stderr, "(expected rule errors follow)\n");
-    CHECK(uam_board_add_mmio_rules(m, &r, 1, NULL) == UAM_ERR_INVALID, "input rule needs a stream");
+    CHECK(uam_board_add_mmio_rules(m, NULL, &r, 1, NULL) == UAM_ERR_INVALID, "input rule needs a stream");
     uam_mmio_rule odd = { .addr = 0x1F006001, .size = 4, .policy = UAM_MMIO_ZERO };
-    CHECK(uam_board_add_mmio_rules(m, &odd, 1, NULL) == UAM_ERR_INVALID, "misaligned rule refused");
-    CHECK(uam_board_add_mmio_rules(m, &odd, UAM_MAX_MMIO_RULES + 1, NULL) == UAM_ERR_INVALID,
+    CHECK(uam_board_add_mmio_rules(m, NULL, &odd, 1, NULL) == UAM_ERR_INVALID, "misaligned rule refused");
+    CHECK(uam_board_add_mmio_rules(m, NULL, &odd, UAM_MAX_MMIO_RULES + 1, NULL) == UAM_ERR_INVALID,
           "too many rules refused");
     tm_free(m);
 }
@@ -370,7 +370,7 @@ static void test_guest(void)
         uam_machine *m = build();
         uam_mmio_rule r;
         CHECK(uam_mmio_rule_parse("0x1F001000=fixed:0x12345678", &r, NULL, 0) == UAM_OK, "parse");
-        CHECK(uam_board_add_mmio_rules(m, &r, 1, NULL) == UAM_OK, "add rule");
+        CHECK(uam_board_add_mmio_rules(m, NULL, &r, 1, NULL) == UAM_OK, "add rule");
         static const uint32_t prog[] = {
             0x3C08BF00u, 0x8D091000u, 0x910A1003u, 0x3C0B8001u,
             0xAD690000u, 0xAD6A0004u, 0x1000FFFFu, 0x00000000u,

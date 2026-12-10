@@ -372,6 +372,7 @@ tests/runner/     runner-check.sh  (uam-run's debugging options: --log-pc, --dum
                   interpreter and JIT alike)
                   rules-check.sh  (--on / --on-file: pc and access rules, set, log, dump, if,
                   stop, count, delay and snapshots, with fuzzing; interpreter and JIT alike)
+                  names-check.sh  (hart= and space= on the options, on rv32-mips-test)
 tests/gdb/        gdb-check.py  (the gdb stub over the remote protocol, four processors)
                   mixed-gdb-check.py  (a stub per ISA on rv32-mips-test)
 tests/mixed/      rv.c mips.c mixed.h  (an RV32 and a big-endian MIPS32 hart sharing RAM and a
@@ -952,9 +953,10 @@ devices.
   all off by default, built on the observers above (device accesses, DMA, the processors'
   system registers, the harts' interrupt inputs, exceptions and interrupt entries, the
   console tap; the wires through a line observer, which taps them only while `irq` is on) and
-  `uam_origin`, so every line carries the icount (and `hart=NAME` off the machine's first hart) and lines from
-  different traces form one timeline. Each is an observing instrument, placed only when
-  asked for: the executors' `trace` (`-t blocks,ir,exc`) and `history` on every hart, the
+  `uam_origin`, so every line carries the icount (and `hart=NAME` off the machine's first
+  hart) and lines from different traces form one timeline. Each is an observing instrument,
+  placed only when asked for: the executors' `trace` (`-t blocks,ir,exc`) and `history` on
+  every hart (on one with `hart=NAME`), the
   runner's own `run-trace` (type `uam-run,trace`: devices, DMA, system registers, wires,
   console) on the machine; the monitor's `trace on|off` places them again. The device and DMA traces observe every address space
   of the machine, its harts' register spaces included, and name the space (`space=NAME`)
@@ -1173,6 +1175,13 @@ Implemented (`meson test -C build`):
   access rules, `--trace-file`, `--stats`, counts and delayed stores across
   `--save-snapshot`/`--load-snapshot`, access rules armed after a snapshot is loaded, and a
   counted rule under `--fuzz-replay`.
+- Option selectors: `tests/runner/names-check.sh` (`meson test -C build --suite mixed`)
+  checks `hart=` and `space=` on uam-run's options on `rv32-mips-test`: a breakpoint,
+  `--log-pc` registers, `--snapshot-at`, `--history`, `--backtrace` and a trace on one hart
+  of two unlike ones, `--dump-mem` translated through the MIPS hart, the space options on
+  `bus`, and each error (an unknown hart, space or machine, a selector an option does not
+  take, `cpu=N` in a rule) with the names there are. `test_space_tools` checks access rules
+  and the selectors on a machine of two spaces.
 - Runner options: `tests/runner/runner-check.sh` (`meson test -C build --suite runner`) checks `--log-pc`,
   `--break`, `--dump-mem`, `--trace-after` (absolute and `+N`, across a snapshot) and block
   traces with `--jit`; `tests/runner/trace-check.sh` (part of `meson test -C build --suite runner`) checks the

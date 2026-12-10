@@ -81,6 +81,7 @@ begin pc). With several inputs it is the most severe one's.
 
 ```
 --history N        the last N events of each processor before the stop
+                   (--history N,hart=NAME: of that hart alone)
 ```
 ```
 history: hart0: the last 8 events before the stop (oldest first):
@@ -133,6 +134,7 @@ writes the raw bytes to a file instead (to compare two runs with `cmp`, or load 
 
 ```
 --break ADDR       stop when ADDR is reached (plain run; exit status 127); repeatable
+                   (--break ADDR,hart=NAME: on that hart alone, by its name: hart0, hart1)
 ```
 Combine it: `--break 0xPC -d --dump-mem 0xBUF+64 --backtrace` is "show me everything just
 before this instruction". ADDR may be an ELF symbol (`--break parse`, `--break main+0x10`).

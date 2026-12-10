@@ -148,8 +148,10 @@ uam_instrument *uam_uninit_create(uam_machine *m, const char *name, uam_brick *t
     u->m = m;
     u->only = only;
     u->pattern = pattern;
-    /* One pattern for every space: in the byte order of the hart a tool means. */
-    const uam_hart *h = uam_machine_default_hart(m);
+    /* One pattern for every space: in the byte order of the first hart of its space (the
+     * one it is on, else the machine's first), or of the hart a tool means. */
+    uam_space *ps = only ? only : uam_machine_space(m);
+    const uam_hart *h = uam_space_hart(ps) ? uam_space_hart(ps) : uam_machine_default_hart(m);
     const bool be = h && uam_hart_big_endian(h);
     for (unsigned i = 0; i < 4; i++)
         u->pat[i] = (uint8_t)(pattern >> (be ? 24 - 8 * i : 8 * i));

@@ -667,7 +667,7 @@ endif
 
 # Two harts of unlike ISAs in one machine (rv32-mips-test, tests/mixed): the run on each
 # backend, split by a snapshot (kept out of the snapshot table: that table is the identity
-# gate's), and a gdb stub per ISA.
+# gate's), a gdb stub per ISA, and the options' hart= and space=.
 if have_rv and have_mips
   mixed = ['-b', 'rv32-mips-test', '--image', 'mips=' + fw_mixed['mips'].full_path()]
   runs += [['mixed', 'rv32-mips', uam_test_run, mixed, fw_mixed['rv'], both]]
@@ -675,6 +675,10 @@ if have_rv and have_mips
     args: [snapshot_check, uam_test_run, 'rv32-mips-test', fw_mixed['rv'], '1', '5000', '20000',
            '30000', '--', '--image', 'mips=' + fw_mixed['mips'].full_path(), '--quantum', '97'],
     depends: fw_mixed['mips'], suite: 'mixed', kwargs: std)
+  # hart= and space= on uam-run's options (runner/names-check.sh).
+  test('rv32-mips-names', sh,
+    args: [files('runner/names-check.sh'), uam_test_run, fw_mixed['rv'], fw_mixed['mips']],
+    suite: 'mixed', kwargs: std)
   test('rv32-mips-gdb', python,
     args: [files('gdb/mixed-gdb-check.py'), uam_test_run, fw_mixed['rv'], fw_mixed['mips']],
     suite: 'gdb', kwargs: std)

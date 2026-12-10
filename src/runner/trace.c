@@ -418,9 +418,10 @@ static void rtrace_attach(rtrace *t, uam_machine *m, uam_chardev *console, FILE 
         rt_space *sp = &t->spaces[t->n_spaces++];
         *sp = (rt_space){ .t = t, .space = uam_machine_space_at(m, i), .index = i,
                           .dev_id = -1, .dma_id = -1 };
-        if (t->flags & (RT_MMIO | RT_MMIO_SUM))
+        const bool here = !t->only_space || sp->space == t->only_space;
+        if (here && (t->flags & (RT_MMIO | RT_MMIO_SUM)))
             sp->dev_id = uam_space_add_dev_observer(sp->space, on_dev, sp);
-        if (t->flags & RT_DMA)
+        if (here && (t->flags & RT_DMA))
             sp->dma_id = uam_space_add_dma_observer(sp->space, on_dma, sp);
     }
     t->line_obs_id = (t->flags & RT_IRQ) ? uam_machine_add_line_observer(m, on_wire, t) : -1;

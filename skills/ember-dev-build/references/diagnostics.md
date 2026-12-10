@@ -258,7 +258,13 @@ you are working on.
 
 **Several processors:** every trace line ends with `hart=NAME` for harts other than the
 machine's first; `--history` prints each hart's events under its name; `-d` dumps all of
-them.
+them. To point an option at one hart or address space, end it with `hart=NAME` or
+`space=NAME` (the brick's name: `hart0`, `bus`, as `--map` and `-d` print them; or
+`MACHINE/NAME`): `hart=` on `--break`, `--log-pc` (registers of that hart's ISA),
+`--snapshot-at`, `--history N,hart=hart1`, `--backtrace=hart=hart1`, `--guard-returns`,
+`-t blocks,hart=hart1`; `space=` on `--guard`, `--watch`, `--mmio-rule`, `--map=space=NAME`,
+`-t mmio,space=NAME`; `--dump-mem` takes either. Without one: every hart, the machine's first
+space. An unknown name is refused with the names there are (exit 2).
 
 **Fuzzing triage** (ember-fuzz): in `--fuzz-replay` each input gets its own trace section
 (`trace: input ID`) and summaries, and `--history N` prints for every input that is not ok.
