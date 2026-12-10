@@ -400,7 +400,8 @@ static unsigned pick_op(uam_mutator *m)
     return m->pick_op[lo];
 }
 
-/* AFL's choose_block_len: a length in [1, limit] (limit >= 1), usually small. */
+/* A chunk length in [1, limit] (limit >= 1): a size class (1-32, 32-128 or 128-1500
+ * bytes, now and then up to 32768), then a length within it. */
 static size_t block_len(uam_mutator *m, size_t limit)
 {
     size_t lo, hi;
@@ -677,7 +678,7 @@ static void apply(uam_mutator *m, mbuf *x, unsigned op, size_t cut_len)
 
 /* ---- a mutation ------------------------------------------------------------- */
 
-/* AFL's splice: a crossover between the first and last byte in which a and the donor
+/* Splice: a crossover between the first and last byte in which a and the donor
  * differ, within their common length. false: no such point. */
 static bool splice(uam_mutator *m, mbuf *x)
 {

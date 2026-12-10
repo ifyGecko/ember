@@ -15,7 +15,7 @@ logic lives in fuzz/tools/fuzz_queue.py.
 
 The brain
   - keeps no coverage record of its own: ember judges every run (JUDGE before each
-    INPUT's reply, FIND in a batch) with AFL-style hit-count classes, and replies with
+    INPUT's reply, FIND in a batch) with hit-count classes (1, 2, 3, 4-7, ..., 128+), and replies with
     each iteration's set buckets and instruction count (SPARSE);
   - keeps a disk-backed **queue** under <out>/queue (id:NNNNNN,... names that
     record lineage) and **resumes** it on start;
@@ -1209,7 +1209,7 @@ def main():
         return e
 
     def trim(e):
-        """Have ember cut chunks out of e while its path stays the same (AFL's trim
+        """Have ember cut chunks out of e while its path stays the same (the trim
         stage): smaller entries mutate faster and splice better."""
         nonlocal trimmed_bytes
         e.trimmed = True

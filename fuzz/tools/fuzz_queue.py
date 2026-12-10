@@ -208,7 +208,7 @@ class Queue:
                 self.long_stale = self.dirty = True
 
     def cull(self):
-        """The favored set, two covers of the buckets seen. One is AFL's cull_queue: walk
+        """The favored set, two covers of the buckets seen. One is a greedy cover: walk
         the buckets; an uncovered one brings in its cheapest entry, whose buckets are then
         all covered. The cheapest entries are the shortest, and a campaign that worked
         only on those would mutate small parents only, so the walk is done a second time
@@ -241,7 +241,7 @@ class Queue:
 
     # -- skipping ---------------------------------------------------------------------
     def skip(self, e: Entry, rnd: float) -> bool:
-        """AFL's rule: while favored entries wait, skip 99% of the others; otherwise
+        """The skip rule: while favored entries wait, skip 99% of the others; otherwise
         95% of non-favored entries already fuzzed and 75% of new ones. rnd in [0, 1)."""
         if e.favored:
             return False
@@ -268,7 +268,7 @@ class Queue:
         return max(min(floor, limit), int(limit * avg / e.insns))
 
     def perf_score(self, e: Entry, avg_insns: float, avg_buckets: float) -> float:
-        """AFL's performance score: cheaper and wider than average scores higher, late
+        """The performance score: cheaper and wider than average scores higher, late
         and deep entries get a bonus. seek leaves out the cost term (every entry scores
         as if it ran in average time), and so does an entry whose instruction count is
         unknown; mmopt adds a bonus for the deepest lineages."""
@@ -327,7 +327,7 @@ class Queue:
         freq = max(1, self.path_freq.get(e.path, 1))
         lvl = e.times_chosen
         if s in ("lin", "quad"):
-            # AFL++'s fuzz_level / (freq + 1) and fuzz_level^2 / (freq + 1); the level
+            # the times chosen / (freq + 1) and its square / (freq + 1); the level
             # counts this pick, so an entry never chosen is not starved at 0
             n = lvl + 1
             f = (n if s == "lin" else n * n) / (freq + 1)

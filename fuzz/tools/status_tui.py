@@ -540,7 +540,7 @@ class MultiFeed:
 
 def render_multi(states, w, h, title="ember fuzz workers", source=None, stall_after=None,
                  now=None):
-    """One row per worker and a total (afl-whatsup style), as (text, attr) rows."""
+    """One row per worker and a total, as (text, attr) rows."""
     now = time.time() if now is None else now
     tw = min(max(w - 1, 60), 132)
     rows = [(title.center(tw), "head")]

@@ -3,12 +3,12 @@
  *
  * A mutation copies a parent input and applies a stack of 2..128 (log-uniform) havoc
  * operators to it, each picked by weight; with probability splice/1000 the parent is
- * first spliced with a donor from the mutator's corpus (AFL's rule: a crossover point
+ * first spliced with a donor from the mutator's corpus (a crossover point
  * between the first and last byte in which the two differ). Everything is deterministic
  * given uam_mutator_seed.
  *
- * The length moves both ways and evenly. The chunk operators draw their lengths the way
- * AFL's havoc does (usually 1-32 bytes, sometimes 32-128, sometimes 128-1500 and now and
+ * The length moves both ways and evenly. The chunk operators draw their lengths from size
+ * classes (usually 1-32 bytes, sometimes 32-128, sometimes 128-1500 and now and
  * then more), within a step that scales with the input: a growth (CLONE_CHUNK,
  * INSERT_BLOCK) adds up to the input's own length, a cut (DELETE_CHUNK) removes up to two
  * thirds of it. Whenever an operator that changes the length is drawn, a coin decides

@@ -5,7 +5,7 @@ on synthetic data: no ember, no sockets.
   - hit-count classes (ember keeps the coverage record: tests/fuzz/fake_brain.py);
   - path ids (same hits, same path; a count class change, a new path);
   - the favored set (the cheapest and the longest entry per bucket, greedy covers) and
-    AFL's skip rule; an entry of unknown cost ranking last and scoring as average;
+    the skip rule for entries that are not favored; an entry of unknown cost ranking last and scoring as average;
   - a stage's run limit shrinking with an entry's cost (the compare-guided stage);
   - every schedule's factor and energy behaving as specified;
   - adaptive operator weights (toward the operators that find coverage, with a floor);

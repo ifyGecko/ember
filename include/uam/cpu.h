@@ -63,8 +63,8 @@ enum { UAM_DTLB_RT, UAM_DTLB_RB, UAM_DTLB_WT, UAM_DTLB_WB };   /* read/write tag
 
 /*
  * The shape of the coverage history: how many earlier B values fold into each index,
- * and how each is rotated first. All zero is the classic one-predecessor edge
- * (AFL-style). rot[j] rotates hist[j] left within the map's width (0: no rotation);
+ * and how each is rotated first. All zero is the classic one-predecessor edge (the
+ * bucket is the block's hash xor the previous block's shifted one). rot[j] rotates hist[j] left within the map's width (0: no rotation);
  * it must be below log2(map size).
  */
 typedef struct uam_cov_history {

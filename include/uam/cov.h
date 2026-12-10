@@ -36,8 +36,10 @@ uam_status uam_cov_pass_create(const uam_cov_site *sites, size_t n, uam_cov_pass
 
 /*
  * Block mode, for use without any site list: a site at the start of every translated
- * block, A = uam_cov_block_hash(pc), B = A >> 1 (AFL's edge scheme). Approximate: an
- * ember block is not a basic block (it may end early - size limit, hooks, page ends -
+ * block, A = uam_cov_block_hash(pc), B = A >> 1. The edge from the block before counts
+ * in bucket A xor that block's B: a hashed edge, kept without any list of edges, the
+ * shift telling A->B from B->A and a block's loop to itself from no edge. Approximate:
+ * an ember block is not a basic block (it may end early - size limit, hooks, page ends -
  * or start mid-way when an interrupted block resumes), so which edges exist depends
  * on how the code was split, though never on the execution backend.
  */
