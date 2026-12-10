@@ -1,10 +1,10 @@
 # Design ideas: the fuzz brain's campaign side
 
-A design proposal for ember's fuzz brain (`fuzz/tools/fuzz_brain.py`), its mutator
-(`fuzz/tools/mutate.py`) and the protocol between the brain and ember (`--fuzz-net`, the
-UAMF protocol in [`fuzz-formats.md`](fuzz-formats.md)). Sections 0, A, B and C are now
-implemented (see "Implementation status" below); the list of other ideas at the end is
-still a backlog.
+A design proposal for ember's fuzz brain (`fuzz/tools/fuzz_brain.py`), its mutator (a
+Python `mutate.py` when this was written; ember's own `fuzz/mutate.c` in the tree) and the
+protocol between the brain and ember (`--fuzz-net`, the UAMF protocol in
+[`fuzz-formats.md`](fuzz-formats.md)). Sections 0, A, B and C are implemented (see
+"Implementation status" below); the list of other ideas at the end is a backlog.
 
 Companion reading: [`fuzzing.md`](fuzzing.md) (the harness, routes, verdicts),
 [`fuzz-formats.md`](fuzz-formats.md) (the protocol, the coverage buckets, versioning).
@@ -41,13 +41,14 @@ Built as designed, with these differences:
 - **SPARSE** (frame 7) also carries `u32 map_size` before `n`, so its header is 25 bytes;
   OPTIONS is frame 6. Both are specified in [`fuzz-formats.md`](fuzz-formats.md). The INIT
   map stays COVERAGE (it goes out before OPTIONS can arrive).
-- **Ember side:** the C scan is `uam_fuzz_map_hits` in the harness (64 bits at a time); the
-  next iteration then clears only the listed buckets. The coverage operation recording
-  first hits itself is not done (no profile has asked for it yet).
+- **Ember side:** the hit list is `uam_fuzz_map_hits` in the harness; the next iteration
+  then clears only the listed buckets. The coverage operation records each bucket it sets
+  first (`uam_cov_touched`, `uam/cpu.h`), so the list costs what the iteration set, not
+  the map size; the map is scanned only when an iteration sets more than that record holds.
 - **Byte order:** ember states it in HELLO (flags bit 15, big-endian) instead of the brain
   deriving it from the ISA name, which is not uniform across ISAs.
-- **Calibration** advises a per-input budget (5x the slowest entry) in the brain's log
-  rather than setting it: the protocol has no way to change ember's `--fuzz-iter-insns`.
+- **Calibration** advises a per-input budget (5x the slowest entry) in the brain's log;
+  the brain sets one with `--iter-insns N|auto`, carried to ember in OPTIONS (`iter_insns`).
 - **Schedules:** `fast`, `explore`, `exploit`, `coe`, `rare`, and the variants `lin`,
   `quad`, `seek`, `mmopt`. In `lin`/`quad` the level counts the current pick
   (`(fuzz_level + 1) / (freq + 1)`), so an entry never chosen is not starved at 0; `seek`
@@ -55,8 +56,10 @@ Built as designed, with these differences:
   generations of the deepest entry and 1.5 within 5 (AFL++'s current form). MOpt proper is
   still for later.
 - Files: `fuzz/tools/fuzz_queue.py` (the campaign logic), `fuzz_brain.py` (protocol and
-  loop), `mutate.py` (dictionary, `DICT_INT_ADJ`, operator records), `fuzz_launch.py`,
-  `status_tui.py --sync-dir`. Tests: `tests/fuzz/brain_unit.py`, `brain-check.sh`,
+  loop), `fuzz_dict.py` (the dictionary format), `fuzz_crashes.py` (which crash is
+  minimized when), `fuzz_launch.py`, `status_tui.py --sync-dir`; the mutator
+  (`DICT_INT_ADJ`, operator records) is ember's own, `fuzz/mutate.c` (`uam/fuzz_mutate.h`),
+  and so are the campaign record (`uam/fuzz_campaign.h`) and the stages. Tests: `tests/fuzz/brain_unit.py`, `brain-check.sh`,
   `parallel-check.sh`, `fake_brain.py`, `test_fuzz`'s hit-list check.
 - **C (LLM-assisted fuzzing)** reuses the peer-sync route of B: a helper writes inputs into
   a peer `queue/`, which the brain already imports. Added on top of it, with no protocol
@@ -74,9 +77,10 @@ Built as designed, with these differences:
 `analysis/cmp.c` (EQ/NE/ordered compares, a flags ISA's difference tested for zero,
 PowerPC's two-way `cmpw`, and `x ^ c1` / `x + c1` / `x - c1` against a constant folded to
 `x` against the constant it must equal, which PowerPC's `xoris` + `cmplwi` needs), the log
-in `src/exec/cmp.c`, the harness API (`uam_fuzz_set_cmp`, `uam_fuzz_cmp_arm`,
+in `src/exec/cmp.c`, the observing instrument that places the pass on a machine's harts
+(`uam_cmp_create`, `uam/cmp.h`), the harness API (`uam_fuzz_set_cmp`, `uam_fuzz_cmp_arm`,
 `uam_fuzz_cmp_log`), the protocol (HELLO bit 14, OPTIONS bit 1, CMP_INPUT, CMPS) and the
-brain's input-to-state stage (`fuzz/tools/cmplog.py`). From the seed `hello world!` with no
+input-to-state stage, which ember runs itself (`fuzz/i2s.c`, `uam/fuzz_i2s.h`; a STAGE frame). From the seed `hello world!` with no
 dictionary it finds the fuzz target's 32-bit magic value in 3000 executions on rv32, mips,
 arm and ppc; without it, never. Cost on the cross-ISA benchmark (JIT): +1-3% for every
 normal run while it is on (the state detached), about 2x for the one logged run per queue

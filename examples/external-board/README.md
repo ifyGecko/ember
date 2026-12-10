@@ -24,7 +24,7 @@ tests/
 ```bash
 meson setup build            # fetches ember at the revision in subprojects/ember.wrap
 meson compile -C build       # ember's libraries and build/ext-run
-meson test -C build          # registered; boot, once firmware/selftest-be.elf is there
+meson test -C build          # registered, monitor; boot, once firmware/selftest-be.elf is there
 build/ext-run -b ext-mips -o banner=hello firmware/selftest-be.elf
 build/ext-run -b ext-mips --monitor unix:mon.sock firmware/selftest-be.elf  # then, from another
                                                     # shell: ember's uam-mon mon.sock -c ext-id

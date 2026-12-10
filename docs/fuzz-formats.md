@@ -13,7 +13,7 @@ counts its own blocks (the block model below) and takes begin pcs by address or 
 | site list | `UAMS` | 1 | little-endian | `gen_sites.py` | `--cov-sites` |
 | boundary file | `UAMB` | 1 | little-endian | `gen_boundaries.py` | `--cov-boundary` |
 | coverage region | `UAMC` | 1 | the writer's | `--cov-shm` | `cov_region.py`, outside readers |
-| fuzz protocol | `UAMF` | 1 (OPTIONS, SPARSE and compare logging are optional, negotiated) | big-endian | ember and `fuzz_brain.py` | each other |
+| fuzz protocol | `UAMF` | 2 (OPTIONS, SPARSE and compare logging are optional, negotiated) | big-endian | ember and `fuzz_brain.py` | each other |
 
 Readers check the magic and the version, and refuse a file of any other version. For a
 site list or a boundary file the error names the tool that makes a current one.
@@ -215,8 +215,7 @@ thousand buckets of a map of 4 KiB to 16 MiB, so the frame, and the brain's work
 follow what the iteration touched rather than the map size. A map with more than
 map_size / 5 set buckets, for which the list would be larger, still goes as COVERAGE, so a
 brain that asks for SPARSE handles both. The INIT map, sent before OPTIONS can arrive, is
-always COVERAGE. An ember that predates OPTIONS ignores it and keeps sending COVERAGE; a
-brain that sends no OPTIONS gets COVERAGE as before. `insns` is the iteration's cost, which
+always COVERAGE. A brain that sends no OPTIONS gets COVERAGE. `insns` is the iteration's cost, which
 the brain's schedules use.
 
 **Compare logging.** An ember whose HELLO has bit 14 instruments the target's compares
@@ -229,7 +228,7 @@ bit 1 ORDER, bit 2 SIGNED, bit 3 IMM (b is a constant of the code). A compare of
 `x + c1` or `x - c1` with a constant comes as `x` against the constant `x` must equal.
 Compares with 0, of a value with itself and of two constants are left out. Without bit 1 a
 CMP_INPUT still gets an empty CMPS (n = 0). A brain sends CMP_INPUT only to an ember that
-announced it: an older one would ignore the frame and never answer. Plain INPUTs are not
+announced it: an ember without HELLO bit 14 would ignore the frame and never answer. Plain INPUTs are not
 logged; while compare logging is on they cost a load and an untaken branch per compare.
 
 **Mutation in ember.** An ember whose HELLO has bit 13 mutates inputs itself with its
@@ -266,7 +265,7 @@ timeouts is alive, not stuck: a brain's reply timeout starts anew). HAVOC_DONE t
 the batch's totals: per operator, the runs it took part in and those of them that were
 coverage FINDs (id 25 marks a splice); per path, the runs; per bucket, with EDGES, the
 runs that hit it. A HAVOC that cannot run is answered
-at once with HAVOC_DONE and its status. INPUT and CMP_INPUT keep working as before between
+at once with HAVOC_DONE and its status. INPUT and CMP_INPUT keep working between
 batches.
 
 **Stages in ember.** An ember whose HELLO has bit 12 also derives inputs from a corpus
@@ -299,8 +298,8 @@ vanished brain host through TCP keepalive, and a brain that stops answering thro
 `--fuzz-net-timeout`.
 
 **Crash reasons.** `(reason, status)` identifies a crash for deduplication; status is 64
-bits, as ember has it (version 1 carried the low 32 bits only, so pcs 4 GiB apart, or
-interrupt lines 32-63 and a reset, were one crash).
+bits, as ember has it, so pcs 4 GiB apart, interrupt lines 32-63 and a reset are crashes
+of their own.
 
 | Reason | Verdict | status |
 |---|---|---|

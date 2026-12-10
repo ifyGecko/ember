@@ -54,19 +54,22 @@ plus opaque handles. Implementations are selected at run time by the board.
 audiences outside the core, and they reach a machine only through functions taking a handle
 (`uam_machine *`, `uam_hart *`, `uam_space *`, `uam_clock *`), never through its fields:
 
-- boards compose a machine: `machine.h` (setters, the handles, devices, resets), `space.h`,
+- boards compose a machine: `world.h` (the world a board fills, its machines, sealing),
+  `machine.h` (setters, the handles, devices, resets), `space.h`,
   `clock.h`, `hart.h`, `wire.h` (wires between named line ends, the wired-OR and fan-out), `port.h` (joins between named port ends), the ISA's `isa/*.h` (whose functions take the hart), the devices'
   `dev/*.h`, `boards.h`, `loader.h`;
 - device and ISA authors write bricks: a device `brick.h`, `device.h`, `signal.h`, `wire.h`
   (its line ends), `port.h` (its port ends), `clock.h`,
-  `space.h` (DMA, a region it owns), `state.h`, `chardev.h`, `netdev.h`, `link.h`,
-  `blockdev.h`, and `machine.h` for its create function (`uam_device_new`, the machine's
+  `space.h` (DMA, a region it owns), `state.h`, `backend.h`, `chardev.h`, `netdev.h`,
+  `link.h`, `blockdev.h`, `access.h` (who makes the access it serves), and `machine.h` for its create function (`uam_device_new`, the machine's
   clock); an ISA module `isa.h`, `cpu.h` (`uam_cpu` stays an author type: what an ISA
   module works on; a board passes harts), `ir.h`;
 - tools run and inspect a machine: `machine.h` (`uam_machine_run`, `_stop`, `_set_max_time`,
   ...), `hart.h` (pc, registers by name, hooks, how a hart runs, statistics, history),
   `space.h` (regions, reads, watches), `runner.h`, `debug.h`, `gdbstub.h`, `monitor.h`,
-  `host.h`, `guard.h`, `rules.h`, `name.h` (the names every tool takes), the fuzz headers.
+  `host.h`, `instrument.h` and the instruments' headers (`coverage.h`, `guard.h`,
+  `rules.h`, `frames.h`, `heap.h`, `uninit.h`, `mmio_rule.h`), `name.h` (the names every
+  tool takes), the fuzz headers.
 
 `src/include/uam` is the core's: the layouts of a machine and of its bus,
 scheduler and executor (`machine_core.h`, `bus.h`, `sched.h`, `exec.h`) and the accessors only
@@ -92,12 +95,12 @@ alone, and a board-side program that names `m->bus` fails to compile
 | Interface | Responsibility | Implemented by |
 |---|---|---|
 | `ir.h` | IR types, opcodes, block builder API, verifier, printer | the core (data only) |
-| `isa.h` | `lift`, register descriptor table (and register lookup by the gdb description's names, `uam_isa_reg_by_name`: `--log-pc ADDR,REG`), `take_exception`, `irq_take`/`irq_wakeup`/`irq_input`, `sysreg_read`/`sysreg_write`, `byte_order` (fixed little or big, chosen per hart before sealing, or switchable at run time; `fetch_endian` when code and data differ: ARM BE8), optional `translate` (v->p, with fault sub-causes), optional `gdb` register view, `save`/`restore` of ISA-private state, optional `switch_in` (multiprocessor: state the platform keeps once for all processors follows the running one, such as a chipset's SMIACT# tracking), optional `irq_lines` (what an interrupt observer sees), optional `access_state` (the state a device sees the hart's access made in: `UAM_ACC_USER` in the least privileged mode, `UAM_ACC_SECURE` in x86 system-management mode; called on the way to a device only; RISC-V, MIPS, ARM, x86, PowerPC and AVR32 have it), optional `reg_spaces` (the hart's register spaces that are not memory, each a name and a register width: x86 `msr` 8, PowerPC `spr` and `dcr` 4, Xtensa `eri` 4). An ISA must request an exit (`uam_cpu_request_exit`) on any change that can make `irq_take` newly succeed. The `gdb` view can name pc bits that select an instruction-set state (`pc_state_bits`: ARM Thumb) | `isa/riscv`, `isa/mips32`, `isa/arm`, `isa/x86`, `isa/ppc32`, `isa/avr8`, `isa/avr32`, `isa/pic8`, `isa/mcs51`, `isa/m6502`, `isa/z80`, `isa/xtensa` |
+| `isa.h` | `lift`, register descriptor table (and register lookup by the gdb description's names, `uam_isa_reg_by_name`: `--log-pc ADDR,REG`), `take_exception`, `irq_take`/`irq_wakeup`/`irq_input`, `sysreg_read`/`sysreg_write`, `byte_order` (fixed little or big, chosen per hart before sealing, or switchable at run time, so one descriptor serves both orders: `uam_isa_mips32` and `uam_isa_xtensa` chosen, `uam_isa_arm` switchable; `fetch_endian` when code and data differ: ARM BE8), optional `translate` (v->p, with fault sub-causes), optional `gdb` register view (`uam_gdb_arch`: the target description, register numbering and widths a gdb stub serves for the harts of the ISA), `save`/`restore` of ISA-private state, optional `switch_in` (multiprocessor: state the platform keeps once for all processors follows the running one, such as a chipset's SMIACT# tracking), optional `irq_lines` (what an interrupt observer sees), optional `access_state` (the state a device sees the hart's access made in: `UAM_ACC_USER` in the least privileged mode, `UAM_ACC_SECURE` in x86 system-management mode; called on the way to a device only; RISC-V, MIPS, ARM, x86, PowerPC and AVR32 have it), optional `reg_spaces` (the hart's register spaces that are not memory, each a name and a register width: x86 `msr` 8, PowerPC `spr` and `dcr` 4, Xtensa `eri` 4). An ISA must request an exit (`uam_cpu_request_exit`) on any change that can make `irq_take` newly succeed. The `gdb` view can name pc bits that select an instruction-set state (`pc_state_bits`: ARM Thumb) | `isa/riscv`, `isa/mips32`, `isa/arm`, `isa/x86`, `isa/ppc32`, `isa/avr8`, `isa/avr32`, `isa/pic8`, `isa/mcs51`, `isa/m6502`, `isa/z80`, `isa/xtensa` |
 | `space.h` | A machine's address space as boards, devices and tools see it (`uam_space`, `uam_machine_space`): mapping RAM, ROM, ROMD and aliases (`uam_space_map_*`, the priorities; at once), devices and ROM devices (`uam_space_map_device(as, dev, base, size, attrs)`, `uam_space_map_romd`; the region named by `attrs.name` or after the device; recorded and carried out at sealing), the fallback for unmapped addresses (`uam_space_set_unmapped`, recorded), regions (found by name, enabled and moved at run time where a decode changes, refused onto another enabled region of their priority; ROMD mode, `uam_region_info`), reads and writes, DMA naming the device that masters it (`uam_space_dma_read/write(s, dev, ...)`, which DMA observers are told with its `UAM_ACC_BOARD` bits), watches and observers; further spaces of a machine (`uam_space_new`, `uam_machine_nspaces`, `uam_machine_space_at`; the first, "bus", is the machine's), a RAM or ROM store mapped into another space (`uam_space_map_shared`: one store, its dirty, written and code pages shared, each space's translations told of a write through the other); which hart executes in a space and which hart a register space is of (`uam_space_hart`, `uam_space_reg_hart`: a tool that takes a space translates a virtual address through the first), a debugger's read of one device region (`uam_space_region_peek`), the map of every space (`uam_machine_dump_map`); the core's `bus.h` is behind it | the core (`src/machine/handles.c`, `src/machine/seal.c`) |
 | `clock.h` | A machine's clock (`uam_clock`, `uam_machine_clock`; a hart's, `uam_hart_clock`): its rate, ticks per emulated second (`uam_clock_set_hz` before sealing, 100 M by default; `uam_clock_hz`), virtual time (`uam_clock_now`), timers (`uam_timer`, `uam_clock_arm`/`_cancel`), the next deadline; the core's `sched.h` is behind it. `dev/clock.h` converts a clock's ticks to a device's own rate (`uam_clock_cycles`, `uam_clock_ticks`) | the core (`src/machine/handles.c`, `src/machine/seal.c`) |
 | `hart.h` | A machine's processors as handles (`uam_hart`, `uam_machine_hart`): index (its place in the machine), architectural id (`uam_hart_set_arch_id`, before sealing; by default the index: what its guest reads as its own number), reset pc (`uam_hart_set_reset_pc`; by default the machine's), byte order (`uam_hart_set_big_endian` before sealing, for an ISA whose order is chosen or switchable; `uam_hart_big_endian`), ISA, pc, icount, whether it waits, registers by the debugger view's names (`uam_hart_reg_read`/`_write`), the places on this hart alone beside their machine-wide forms (pc hooks, `uam_hart_add_exc_hook`, `_add_irq_hook`, `_add_cpu_observer`, `_add_pass`), the address space it executes in (`uam_hart_set_space` before sealing, a space of its own machine, checked at sealing; the first space by default), its register spaces (`uam_hart_reg_space(h, "msr")`: a space of the hart, "hart0.msr", placed when first asked for before sealing, device regions only, register n at n times its width; the ISA module reads and writes it for the instructions that reach those registers with `uam_cpu_reg_space_read`/`_write`, the hart as master, and what nothing maps is the module's own policy), how it runs (`uam_hart_set_jit`, `_set_chain`, `_set_optimize`, `_set_verify`, `_set_max_block`: each hart's own, nothing copied from another; `uam_machine_set_jit` and the others set every hart), the trace output; the executor traces and the history as observing instruments on a hart or on every hart (`uam_trace_create`, type `trace`, with flags and range; `uam_history_create`, type `history`; one of each per hart), statistics; the stop reasons, hook types and trace flags; the core's `exec.h` is behind it | the core (`src/machine/handles.c`) |
 | `bus.h` | The core's (`src/include/uam`). Region map (RAM / ROM / MMIO / ROMD / alias) with priorities (real devices, then per-register MMIO rules from `UAM_PRIO_STUB`, then catch-all windows at `UAM_PRIO_BACKGROUND`), regions removed at run time (`uam_bus_unmap_mmio`, for a rule removed), software TLB, device byte order and access widths, watchpoints, fault reporting, DMA master access (`uam_bus_dma_read`/`_write`), observers of the accesses devices serve and of DMA transfers (`uam_bus_add_dev_observer`, `uam_bus_add_dma_observer`: `--trace mmio`, `--trace dma`), dirty-page tracking for snapshots, a record of the RAM pages ever written and pages that fill themselves with a pattern on first access (`uam_bus_written_*`, `uam_bus_lazy_arm`: `--fuzz-uninit`), a digest of what devices are sent (`uam_bus_set_digest`); a watch with `UAM_WATCH_FAULT` refuses the access instead of observing it (what guards are built on); the last device read (what a polling loop saw) | the core |
-| `brick.h` | The common base of every brick (`uam_brick`, first member of each) and of every brick type (`uam_brick_type`: kind, type name, flags such as `UAM_BRICK_STATELESS`, and the ops every brick owes: `reset`, `save`/`restore`, `describe`, `destroy`; `fit` and `seal`, which sealing calls (`uam/world.h`); a fit op looks over the machine with `uam_fit_next`, `uam_fit_world_next`, `uam_fit_joined` and refuses with `uam_fit_refuse`, naming both bricks); the machine's namespace: every hart (`hart0` ..), the address space (`bus`), the clock (`clock`) and every device has a name unique in its machine (`[a-z0-9_.-]+`, a second one refused with `UAM_ERR_EXISTS`), found with `uam_machine_find` and walked in the order placed with `uam_machine_next`; the per-kind casts (`uam_brick_device`, `_hart`, `_space`, `_clock`) | the core (`src/machine/machine.c`) |
+| `brick.h` | The common base of every brick (`uam_brick`, first member of each) and of every brick type (`uam_brick_type`: kind, one of a closed list (`uam_kind`: machine, hart, space, clock, wire, device, port, instrument, runner, backend), type name, flags such as `UAM_BRICK_STATELESS`, and the ops every brick owes: `reset`, `save`/`restore`, `describe`, `destroy`; `fit` and `seal`, which sealing calls (`uam/world.h`); a fit op looks over the machine with `uam_fit_next`, `uam_fit_world_next`, `uam_fit_joined` and refuses with `uam_fit_refuse`, naming both bricks); the machine's namespace: every hart (`hart0` ..), the address space (`bus`), the clock (`clock`), every device and every other brick and instrument (a wire brick, `reset`, `stop`, a reset domain) has a name unique in its machine (`[a-z0-9_.-]+`, a second one refused with `UAM_ERR_EXISTS`), found with `uam_machine_find` and walked in the order placed with `uam_machine_next`; the per-kind casts (`uam_brick_device`, `_hart`, `_space`, `_clock`) | the core (`src/machine/machine.c`) |
 | `device.h` | A device is a brick: its ops begin with its brick type (`reset`, `destroy`, `save`/`restore` or `UAM_BRICK_STATELESS`, optional `describe`: its state as text lines, for the monitor's `dev NAME`), then what is a device's alone: `read`, `write`, optional `write_masked`, optional `peek` (a side-effect-free read for `--dump-mem` and gdb), optional `sync` (brought up to the time of an access, which the address space calls before a `read`, `write` or `write_masked` of the device), the record of the access it is serving (`uam_device_access`: the master, a hart or NULL for a tool, and the flags with the master's state bits, `uam/access.h`; also for a tool's access a device makes while serving one, `uam_space_read`/`_write`: a device reaching memory on its own account uses the DMA calls, which name it; worked out only when asked: the path to a device sets two fields of its bus and restores them), declared `endian` and implemented access sizes (declarative register tables are planned); the device's clock (`uam_device_clock`), the time of the access (`uam_device_now`, what a device reads while serving one) and stall cycles an access costs (`uam_device_stall`; the instruction clock ignores them) | one file per device |
 | `state.h` | State streams: how a component writes and reads back its state (fixed-width little-endian fields, byte arrays, timers with their tie order, signal levels; sticky errors) | the core |
 | `sched.h` | The core's (`src/include/uam`). Instruction-count clock (saturating at a 2^62-tick horizon), event queue with a per-call firing budget, a kick when the earliest deadline moves (the machine turns it into an exit request), cancel-all, list consistency checks | the core |
@@ -111,33 +114,33 @@ alone, and a board-side program that names `m->bus` fails to compile
 | `link.h` | Links: timestamped messages (a payload of exact length, a key, flags, a kind; no protocol) between a device model and whatever it is connected to. Ports with a frontend and an unbounded queue; a node per machine with its clock (ticks to the hub's time unit and back), delivery at a message's time as the last thing at its tick, the grant it may run to and the waiting for more (an idle machine's promise to stay quiet), its saved state; the transport interface a hub connection implements; the hub (buses and their media, granting in the loose and exact modes, members, a node of this process attached). Three ways of keeping time, the hub's choice: free (default), loose, exact (see [`link.md`](link.md)) | `src/core/link.c`, `src/core/link_hub.c`; transports to other processes in `src/host` |
 | `world.h` | The world a board fills (`uam_board.build(world, config)`): `uam_world_new`, `uam_world_free` (its machines in the reverse order of creation, each with its bricks, the last placed first), machines created in it by name (`uam_machine_new(w, "main")`, names unique in the world), `uam_world_machine`, `uam_world_nmachines`, `uam_machine_world`, bricks found by path (`uam_world_find`: `machine/brick`, `brick` in a world of one machine, or `/name` for a brick of the world: its runner, its backends); links between its machines: a machine's link ports (`uam_machine_add_link_port`, its node named after it and held by the world, bound at the rate of the machine's clock), the world's hub (`uam_world_link_hub`), sealing (`uam_world_seal`: the recorded joins carried out, fit, the seal ops, the nodes bound, the first reset; after it nothing is placed and nothing joined (`UAM_ERR_SEALED`, one line), and before it a machine neither resets nor runs; `uam_world_sealed`, `uam_world_require` for a tool's needs; `uam_link_node_bind` for a node of the caller's own), detaching and attaching them around a restore (`uam_world_unlink`, `_relink`); the world's own bricks, of no machine, in the order placed (`uam_world_next`): its backends (`backend.h`, freed after the machines) and its runner, a brick of kind runner (`uam_world_runner`; the turn runner, type `turn-runner`, placed with `uam_world_add_turn_runner` or made by sealing, one per world), which runs one machine's harts (`uam_machine_run`) and the machines in turn (`uam_world_run`, where each machine's turns stand) and holds the host loop (`uam_host_attach(h, w)`) | `src/machine/world.c`, `src/machine/world_link.c`, `src/machine/turn_runner.c`, `src/machine/seal.c` |
 | `name.h` | Names in the tools, one grammar for every tool: `[MACHINE/]BRICK[:END]` (a brick, or a line or port end of it; `/NAME` a brick of the world) and the selectors `hart=NAME` and `space=NAME` on an option, a rule or a command that acts on one. `uam_name_resolve(w, in, path, want, &ref, err, n)` finds a brick, a line end or a port end (the machine part optional in one machine or where the name is read in one; a bare name ambiguous in a world of several), with errors that name what was not found and list what there is; `uam_name_hart`, `uam_name_space` take one of a machine's harts or spaces; `uam_name_take` takes the selectors off a comma list (the one parser of them) and `uam_name_select` resolves them with their defaults: without `hart=` what runs on harts runs on every hart, without `space=` what watches memory is on the space of `hart=`, else the machine's first; a virtual address translates through `hart=`, else the first hart of the space. The runner's options, rules and the wiring calls (`uam_wire_named`, `uam_port_join_named`) resolve through it | `src/machine/name.c` |
-| `machine.h` | Composition: a machine's harts, all equal (`uam_machine_add_hart` by name, `uam_machine_add_harts` named `hart<i>`; of any ISAs, unlike ones together; a hart after sealing or after any hart's instrument is refused; a tool that cannot name a hart takes `uam_machine_default_hart`, the first), the joins a device's create function or a board records (wires between line ends, `wire.h`; ports between port ends, `port.h`; `uam_device_set_clock`; carried out at sealing), the machine's reset requests as a brick (`uam_machine_resets`: inputs "reset:system" and "reset:cpu", which take any number of wires, and notify offers of the same names), reset domains (`uam_reset_domain(m, name, parent)`, a brick of type `reset-domain` with the line input `reset`; `uam_reset_domain_add` puts a device, a hart or a domain under one, a recorded join refused at sealing for a brick under two domains, one of another machine, a cycle; a rising edge or `uam_reset_domain_pulse` resets what is under it, between blocks, with `UAM_RESET_DOMAIN`, a hart at its reset pc; `uam_reset_domain_of`, `_member`), its stop request as a brick (`uam_machine_stops`: the notify offer "stop:status", whose argument is the exit status), a device's `UAM_ACC_BOARD` bits as a master (`uam_device_set_access_bits`, before sealing), devices created in their machine before sealing (`uam_device_new`, the common part of every device's create function: allocate, name, place; the machine frees the device after its `destroy` op, which frees only what the device allocated itself), what a board sets (`uam_machine_set_board_name`, `_set_reset_pc`, `_set_board_data`; reset hooks, any number, told the kind and the domain: `uam_machine_add_reset_hook`; a reset as the guest requests it, done now: `uam_machine_perform_reset`), the handles (`uam_machine_hart`, `_space`, `_clock`), running it (`uam_machine_run`, the world runner's entry for one machine; `_stop`, `_set_max_time`, `_set_max_stall`: a stop or reset request is the machine's and ends the block of whichever hart runs), resets (device reset line, board reset hook), board registry, board config (RAM, unknown-MMIO policy, console, options, named images, named network ports, named link ports), extra snapshot state (`uam_machine_add_state`), named inputs a board publishes (`uam_machine_add_input`: a UART FIFO, a DMA buffer), several harts (each with its own translation cache, sharing the clock and, unless set to another space, the address space; a per-processor device tells them apart by the master of the access it serves, `uam_device_access`, and `uam_machine_current_cpu` is for diagnostics) and observers on all of them (`uam_machine_add_pc_hook`, `_add_exc_hook`, `_add_irq_hook`, `_add_cpu_observer`, `_add_pass`, `_get_stats`), ABI handshake | `src/machine`, `boards/*` |
-| `snapshot.h` | Machine snapshots: take / restore in memory (incremental against the last baseline), save / load files; each carries its machine's brick list, the sealed bricks then the altering instruments, compared whole on restore (`uam_snapshot_get_info`, `uam_snapshot_brick_at`), and the last refusal's line (`uam_snapshot_error`) | `src/machine` |
-| `cpu.h` | ISA-neutral hart state (including the coverage state `UAM_OP_COV` counts into, and `insn_pc`, the instruction a bus, system register or helper access is made for), the core services ISA modules may call (`uam_cpu_xlate_changed`, the hart's register spaces `uam_cpu_reg_space_read`/`_write`, ...), and observers of system register accesses, interrupt input lines, exceptions taken and interrupt handlers entered (`uam_cpu_observer`, added with `uam_exec_add_cpu_observer`: `--trace sysreg`, `--trace irq`, the `--trace exc` summary) | the core |
+| `machine.h` | Composition: a machine's harts, all equal (`uam_machine_add_hart` by name, `uam_machine_add_harts` named `hart<i>`; of any ISAs, unlike ones together; a hart after sealing or after any hart's instrument is refused; a tool that cannot name a hart takes `uam_machine_default_hart`, the first), the joins a device's create function or a board records (wires between line ends, `wire.h`; ports between port ends, `port.h`; `uam_device_set_clock`; carried out at sealing), the machine's reset requests as a brick (`uam_machine_resets`: inputs "reset:system" and "reset:cpu", which take any number of wires, and notify offers of the same names), reset domains (`uam_reset_domain(m, name, parent)`, a brick of kind machine and type `reset-domain` with the line input `reset`, its pending request saved as the record `state/reset-domain/NAME`; `uam_reset_domain_add` puts a device, a hart or a domain under one, a recorded join refused at sealing for a brick under two domains, one of another machine, a cycle; a rising edge or `uam_reset_domain_pulse` resets what is under it, between blocks, with `UAM_RESET_DOMAIN`, a hart at its reset pc; `uam_reset_domain_of`, `_member`), its stop request as a brick (`uam_machine_stops`: the notify offer "stop:status", whose argument is the exit status), a device's `UAM_ACC_BOARD` bits as a master (`uam_device_set_access_bits`, before sealing), devices created in their machine before sealing (`uam_device_new`, the common part of every device's create function: allocate, name, place; the machine frees the device after its `destroy` op, which frees only what the device allocated itself), what a board sets (`uam_machine_set_board_name`, `_set_reset_pc`, `_set_board_data`; reset hooks, any number, told the kind and the domain: `uam_machine_add_reset_hook`; a reset as the guest requests it, done now: `uam_machine_perform_reset`), the handles (`uam_machine_hart`, `_space`, `_clock`), running it (`uam_machine_run`, the world runner's entry for one machine; `_stop`, `_set_max_time`, `_set_max_stall`: a stop or reset request is the machine's and ends the block of whichever hart runs), resets (device reset line, board reset hook), board registry (process-wide: written before any world is sealed, read by any thread after; a registration while a sealed world is alive is refused with `UAM_ERR_SEALED` and a line), board config (RAM, unknown-MMIO policy, console, options, named images, named network ports, named link ports), extra snapshot state (`uam_machine_add_state`), named inputs a board publishes (`uam_machine_add_input`: a UART FIFO, a DMA buffer), several harts (each with its own translation cache, sharing the clock and, unless set to another space, the address space; a per-processor device tells them apart by the master of the access it serves, `uam_device_access`, and `uam_machine_current_cpu` is for diagnostics) and observers on all of them (`uam_machine_add_pc_hook`, `_add_exc_hook`, `_add_irq_hook`, `_add_cpu_observer`, `_add_pass`, `_get_stats`), ABI handshake | `src/machine`, `boards/*` |
+| `snapshot.h` | Machine snapshots: take / restore in memory (incremental against the last baseline), save / load files; snapshot file format version 4; each carries its machine's brick list, the sealed bricks then the altering instruments, compared whole on restore (`uam_snapshot_get_info`, `uam_snapshot_brick_at`), and the last refusal's line (`uam_snapshot_error`) | `src/machine` |
+| `cpu.h` | ISA-neutral hart state (including the coverage state `UAM_OP_COV` counts into, and `insn_pc`, the instruction a bus, system register or helper access is made for), the core services ISA modules may call (`uam_cpu_xlate_changed`, the hart's register spaces `uam_cpu_reg_space_read`/`_write`, ...), the hart's clock (`cpu->clock`: an ISA's timers), its line and port ends (`uam_cpu_brick`, where the module's init publishes them; its inputs go into `uam_cpu_irq_sink`), its architectural id (`uam_cpu_arch_id`), the refusal of a CPU model setter after sealing (`uam_cpu_model_check`), and observers of system register accesses, interrupt input lines, exceptions taken and interrupt handlers entered (`uam_cpu_observer`, added with `uam_hart_add_cpu_observer` or on every hart `uam_machine_add_cpu_observer`: `--trace sysreg`, `--trace irq`, the `--trace exc` summary) | the core |
 | `loader.h` | ELF / raw images into guest memory, translated through a hart's reset state (a hart not reset yet is refused), and images a machine places after every system reset (`uam_machine_add_image`) | `src/loader` |
-| `exec.h` | The core's (`src/include/uam`). Run a hart: translation cache, block execution (interpreter, or JIT with optional block chaining), result handling, spin-loop skipping, reset requests, PC hooks, IR passes, edge coverage (`uam_exec_set_coverage`), compare logging (`uam_exec_set_cmp`, `uam_exec_cmp_attach`: the compare pass and the state `CMPLOG` reports to), the exception and interrupt observers (`uam_exec_add_exc_hook`, `uam_exec_add_irq_hook`), an execution history ring (`uam_exec_set_history`: `--history N`), stops at the faulting instruction, requested from inside a refused access (`uam_exec_request_fault_stop`, `uam_exec_request_stop_at_fault`: guards with `UAM_STOP_GUARD`, `--unknown-mmio stop`), a callback at the next instruction boundary, requested from inside an access (`uam_exec_request_call`: access rules), translation counters; and a machine's run state (`uam_run`, one per machine, no hart's): the harts in order, stop and reset requests (they end the block of whichever hart runs), the host bridge (polling, idle), instruction / virtual-time / stall (livelock) bounds, the idle and reset counters, the `uam_origin` provider of its host thread while it runs; the clock counts the running hart's instructions and stands still between runs; with several processors the run state interleaves them deterministically in instruction slices on the shared clock (idle skips only when all wait), calling `isa->switch_in` for the hart about to run whenever the running hart changes; where the interleaving stands is machine state, so split and restored runs interleave as one run, and a processor's load-reserved reservation ends with its slice | `src/exec/interp`, `src/exec/jit` (code generators `jit_x86`, `jit_a64`) |
-| `host.h` | Host side: the chardev/netdev backends' constructors (each takes the world and the backend's name first; which are live), the host loop (attached to a sealed world, whose runner holds it, one per world: `uam_host_attach(h, w)`; every machine of the world polls it between blocks and waits in it while idle), virtual and real-time pacing; for links: the connection of a node to a hub in another process and the server side of it, a port as a chardev or a netdev, a time as written on a command line, the host loop's part (servicing the connection; where an idle machine waits for its grant) | `src/host` |
+| `exec.h` | The core's (`src/include/uam`). Each hart's translator (`uam_exec`, its settings its own): translation cache, block execution (interpreter, or JIT with optional block chaining), result handling, spin-loop skipping, reset requests, PC hooks, IR passes, edge coverage (`uam_exec_set_coverage`), compare logging (`uam_exec_set_cmp`, `uam_exec_cmp_attach`: the compare pass and the state `CMPLOG` reports to), the exception and interrupt observers (`uam_exec_add_exc_hook`, `uam_exec_add_irq_hook`), an execution history ring (`uam_exec_set_history`: `--history N`), stops at the faulting instruction, requested from inside a refused access (`uam_exec_request_fault_stop`, `uam_exec_request_stop_at_fault`: guards with `UAM_STOP_GUARD`, `--unknown-mmio stop`), a callback at the next instruction boundary, requested from inside an access (`uam_exec_request_call`: access rules), translation counters; and a machine's run state (`uam_run`, one per machine, no hart's): the harts in order, stop and reset requests (they end the block of whichever hart runs), the host bridge (polling, idle), instruction / virtual-time / stall (livelock) bounds, the idle and reset counters, the `uam_origin` provider of its host thread while it runs; the clock counts the running hart's instructions and stands still between runs; with several processors the run state interleaves them deterministically in instruction slices on the shared clock (idle skips only when all wait), calling `isa->switch_in` for the hart about to run whenever the running hart changes; where the interleaving stands is machine state, so split and restored runs interleave as one run, and a processor's load-reserved reservation ends with its slice | `src/exec` (`interp.c`, `tcache.c`, `run.c`, `jit.c` with the code generators `jit_x86.c`, `jit_a64.c`) |
+| `host.h` | Host side: the chardev/netdev backends' constructors (each takes the world and the backend's name first; which are live; one stdio backend at a time owns the raw terminal, a second refused with a line), the host loop (attached to a sealed world, whose runner holds it, one per world: `uam_host_attach(h, w)`; every machine of the world polls it between blocks and waits in it while idle), virtual and real-time pacing; for links: the connection of a node to a hub in another process and the server side of it, a port as a chardev or a netdev, a time as written on a command line, the host loop's part (servicing the connection; where an idle machine waits for its grant) | `src/host` |
 | `debug.h` | A debugger's access to a machine: a hart's memory read and written without device side effects, in the space it executes in (virtual through its translation, or physical), the `[p:]ADDR+LEN` range syntax, registers of the ISA's debugger view; used by the gdb stub, `--dump-mem` and the monitor | `src/debug` |
 | `gdbstub.h` | gdb remote protocol server on top of hooks, watchpoints and `isa->gdb`; a stub serves the processors of one ISA in one byte order, each a thread (all-stop); a machine of several ISAs or orders takes a stub per ISA and order, served together | `src/debug` |
 | `monitor.h` | The monitor: a live command channel into a run (Unix socket, loopback TCP, stdio, Ctrl-A m on a raw stdio console), its line / JSON protocol, the run loop that stops and goes on (`uam_monitor_serve`), and commands a board adds (`uam_monitor_add_command`); `docs/monitor.md` | `src/monitor` |
 | `runner.h` | The stock command line as a library entry point (`uam_run_main`; one call at a time per process, [`threads.md`](threads.md)), and runner extensions: options plus setup/attach/finish callbacks that contribute coverage sites, iteration boundaries or a fuzz frontend without the runner knowing what they are for | `src/runner`; stock extensions in `fuzz/stock_exts.c` |
 | `boards.h` | The stock boards and their registration, and board helpers (`uam_board_add_mmio_rules`, `uam_board_add_uart_input`, `uam_board_open_disk`) | `boards/stock.c`, `boards/mmio_rules.c` |
-| `pass.h` | IR → IR transformations run on every new block, after the optimizer and before native compilation (instrumentation); block editing helpers | `analysis/*`; registered with `uam_exec_add_pass` |
+| `pass.h` | IR → IR transformations run on every new block, after the optimizer and before native compilation (instrumentation); block editing helpers | `analysis/*`; placed with `uam_hart_add_pass` or on every hart `uam_machine_add_pass` |
 | `coverage.h` | Edge coverage as an observing instrument on one hart or on every hart of the machine (`uam_coverage_create` with sites, `uam_coverage_create_blocks` with block options): the first hart it covers counts in the caller's state, the others in copies of it the instrument keeps (`uam_coverage_state`), one coverage per hart; removed, the harts count no more | `src/machine/coverage.c` |
-| `instrument.h` | Instruments: bricks of kind instrument placed on a hart, an address space or the whole machine at any time, sealed or not (`uam_instrument_new`, what an instrument's own create function calls; `uam_instrument_remove`, `_target`), named in the machine's namespace beside its bricks and listed apart from them in the order placed (`uam_machine_ninstruments`, `_instrument_at`, `_find_instrument`; `uam_machine_find` and `uam_world_find` reach them too); observing, or altering (`UAM_BRICK_ALTERING` on the type, or the `altering` op per instance: the altering ones placed when a snapshot is taken are part of its brick list); state kept in snapshots as a named record through the brick's save and restore ops (`uam_instrument_save_as`); `uam_machine_find_instrument_type` finds the first of a type. Every tool that sits on a hart, a space or the machine is one, each with its own create call: `coverage`, `mmio-rule`, `cmp`, `history`, `trace` (executor traces), `frames`, `guards`, `heap`, `rules`, `uninit`, `hook` (a board's altering pc hooks, `uam_hook_create`), and the runner's `uam-run,trace`; the monitor's `bricks` lists them with their targets | `src/machine/instrument.c` |
+| `instrument.h` | Instruments: bricks of kind instrument placed on a hart, an address space or the whole machine at any time, sealed or not (`uam_instrument_new`, what an instrument's own create function calls; `uam_instrument_remove`, `_target`), named in the machine's namespace beside its bricks and listed apart from them in the order placed (`uam_machine_ninstruments`, `_instrument_at`, `_find_instrument`; `uam_machine_find` and `uam_world_find` reach them too); observing, or altering (`UAM_BRICK_ALTERING` on the type, or the `altering` op per instance: the altering ones placed when a snapshot is taken are part of its brick list); state kept in snapshots as a named record through the brick's save and restore ops (`uam_instrument_save_as(i, "NAME")`: the record `state/NAME`); `uam_machine_find_instrument_type` finds the first of a type. Every tool that sits on a hart, a space or the machine is one, each with its own create call: `coverage`, `mmio-rule`, `cmp`, `history`, `trace` (executor traces), `frames`, `guards`, `heap`, `rules`, `uninit`, `hook` (a board's altering pc hooks, `uam_hook_create`), and the runner's `uam-run,trace`; the monitor's `bricks` lists them with their targets | `src/machine/instrument.c` |
 | `guard.h` | Guarded and watched guest memory: byte ranges of one address space (virtual or physical, around an anchor) whose data accesses stop the run at the instruction (`UAM_STOP_GUARD`), become a bus fault for the guest, or are logged, held by a guard set (`uam_guard_set_create`, an observing instrument of type `guards` on a space, the machine's first by default; `uam_guard_add` and `uam_guard_remove` put guards in and take them out); the machine's record of hits and its observers; the text form `--guard`/`--watch` and fuzz redzones use | `src/machine` (on bus fault watches and `uam_exec_request_fault_stop`) |
-| `mmio_rule.h` | Per-register MMIO rules (`zero`, `echo`, `fixed:VALUE`, `fault`, `input`, with `set`/`clear` masks and a register width), their text form (`uam_mmio_rule_parse`), the input stream `input` rules read (`uam_mmio_input`), and each rule as an altering instrument on an address space, placed and removed at any time (`uam_mmio_rule_create`, `uam_instrument_remove`, `uam_mmio_rule_info`): not a device of the machine, its state the record `mmio:NAME` | `src/machine/mmio_rule.c` |
+| `mmio_rule.h` | Per-register MMIO rules (`zero`, `echo`, `fixed:VALUE`, `fault`, `input`, with `set`/`clear` masks and a register width), their text form (`uam_mmio_rule_parse`), the input stream `input` rules read (`uam_mmio_input`), and each rule as an altering instrument on an address space, placed and removed at any time (`uam_mmio_rule_create`, `uam_instrument_remove`, `uam_mmio_rule_info`): not a device of the machine, its state the record `state/mmio:NAME` | `src/machine/mmio_rule.c` |
 | `rules.h` | Rules: at a guest pc or after a data access to a range, an optional condition on the processor's registers and memory, and actions (store into a register or RAM, at once or a number of ticks later; log values; dump memory; stop), written as text (`pc=ADDR,if COND,set DST=EXPR,...`, `write=p:ADDR,len=N,...`) with C's expressions; rule sets, per-rule counts, rules turned off and on again (`uam_rules_enable`: the monitor's `rule off`), and what a snapshot must keep (the fire counts of `count=N` rules, the pending stores of `delay=N` rules). A rule set is an instrument on the whole machine (type `rules`, `uam_rules_create`), altering from its first rule with a `set` action. What `--on`/`--on-file` use, and what a board can carry to stand in for something it does not model | `src/machine/rules.c` (on PC hooks, bus watches with `uam_exec_request_call`, scheduler timers and debug accesses) |
-| `frames.h` | Call tracking: the frame pass (`UAM_OP_FRAME` before every exit a lifter marked a call, a return or an exception return), the per-processor stack of frames it keeps, the set of return addresses, and on a machine the observing instrument `uam_frames_create` (type `frames`, on a hart or every hart, the record `frames`) and its backtrace; the return guard on top is `guard.h`'s `uam_frames_guard` | `analysis/frames.c` (the pass), `src/exec/frames.c` (the state), `src/machine/frames.c` (the instrument, snapshots, the guard) |
-| `uninit.h` | The check for reads of memory nothing wrote (`--fuzz-uninit`, opt-in), an instrument of type `uninit` (`uam_uninit_create`, one per machine) on a space or on every space of memory, observing while disarmed and altering while armed: which RAM pages the boot wrote (a bitmap per RAM store, in every address space it covers but the harts' register spaces, saved in snapshots as its record `uninit`), exclusions (physical ranges of one space), and arming the bus's lazily filled pages for a second run of an input; the fuzz harness does the comparison (`uam_fuzz_result.uninit`), the guarded heap fills fresh allocations while it is armed | `src/machine/uninit.c` (on `bus.h`: `uam_bus_written_*`, `uam_bus_lazy_arm`, and `uam_bus_set_digest` for what the devices were sent) |
-| `heap.h` | The guarded heap: an allocator for an arena of guest memory that a board runs in place of the firmware's own (the board hooks the firmware's functions; ember names none), with redzones, a quarantine and byte-exact checks of every guest access to the arena (in one address space, the instrument's target: the machine's first by default); an altering instrument of type `heap` (`uam_heap_create`, the record `heap/NAME`); hits are guard hits | `src/machine/heap.c` (on a checked bus watch, `uam_bus_add_check`) |
+| `frames.h` | Call tracking: the frame pass (`UAM_OP_FRAME` before every exit a lifter marked a call, a return or an exception return), the per-processor stack of frames it keeps, the set of return addresses, and on a machine the observing instrument `uam_frames_create` (type `frames`, on a hart or every hart, the record `state/frames`) and its backtrace; the return guard on top is `guard.h`'s `uam_frames_guard` | `analysis/frames.c` (the pass), `src/exec/frames.c` (the state), `src/machine/frames.c` (the instrument, snapshots, the guard) |
+| `uninit.h` | The check for reads of memory nothing wrote (`--fuzz-uninit`, opt-in), an instrument of type `uninit` (`uam_uninit_create`, one per machine) on a space or on every space of memory, observing while disarmed and altering while armed: which RAM pages the boot wrote (a bitmap per RAM store, in every address space it covers but the harts' register spaces, saved in snapshots as its record `state/uninit`), exclusions (physical ranges of one space), and arming the bus's lazily filled pages for a second run of an input; the fuzz harness does the comparison (`uam_fuzz_result.uninit`), the guarded heap fills fresh allocations while it is armed | `src/machine/uninit.c` (on `bus.h`: `uam_bus_written_*`, `uam_bus_lazy_arm`, and `uam_bus_set_digest` for what the devices were sent) |
+| `heap.h` | The guarded heap: an allocator for an arena of guest memory that a board runs in place of the firmware's own (the board hooks the firmware's functions; ember names none), with redzones, a quarantine and byte-exact checks of every guest access to the arena (in one address space, the instrument's target: the machine's first by default); an altering instrument of type `heap` (`uam_heap_create`, the record `state/heap/NAME`); hits are guard hits | `src/machine/heap.c` (on a checked bus watch, `uam_bus_add_check`) |
 | `fuzz.h` | The persistent-mode fuzz harness (boot to a begin pc, snapshot, one restore per input, verdicts) and its frontend interface; the replay frontend | `fuzz/` (see [`fuzzing.md`](fuzzing.md)) |
 | `cov.h` | The edge-coverage pass: `UAM_OP_COV` at a table of guest pcs (or at every block start), knowing nothing about where the table came from | `analysis/cov.c` |
 | `fuzz_campaign.h` | The campaign engine: what a fuzzer keeps between runs (the coverage classes, paths and crashes seen), the judgement of each new run against it, and batches of mutations of one corpus entry, with the input-to-state and trim stages | `fuzz/campaign.c` |
 | `fuzz_mutate.h` | The input mutator: havoc operators picked by weight, splicing, dictionaries; deterministic from its seed | `fuzz/mutate.c` |
 | `fuzz_i2s.h` | Input-to-state candidates: for each compare a run logged (`cmp.h`), the inputs that put one operand where the other was found | `fuzz/i2s.c` |
-| `common.h` | Types every module shares: status codes, the bit-vector helpers that implement the IR's width rules, logging (a threshold and a stamp switch, atomic; each line written with one call), the ABI version (`UAM_ABI_VERSION`) | the core |
-| `access.h` | Memory access attributes (byte order, alignment, physical, unprivileged, ...): the vocabulary the IR's memory ops and the bus share, so that neither header includes the other | data only |
+| `common.h` | Types every module shares: status codes, the bit-vector helpers that implement the IR's width rules, logging (a threshold and a stamp switch, atomic, `uam_log_get_threshold`/`_set_threshold`, `uam_log_get_stamp`/`_set_stamp`; each line written with one call), the origin of the current access (`uam_origin_get`, a provider per host thread), subscriber lists, the ABI version (`UAM_ABI_VERSION`) | the core |
+| `access.h` | Memory access attributes (byte order, alignment, physical, unprivileged, ...): the vocabulary the IR's memory ops and the bus share, so that neither header includes the other; and the record of an access (`uam_access`: the master, a hart or a DMA device or NULL for a tool, and the flags with the master's state bits, `UAM_ACC_USER`, `UAM_ACC_SECURE` and the board's four `UAM_ACC_BOARD`) | data only |
 | `cmp.h` | The compare pass (`UAM_OP_CMPLOG` in front of each compare it recognises in the IR, flags ISAs' compares and constant offsets included) and the state it reports to: the log of a run's distinct (site, a, b), for a fuzzer's input-to-state stage; on a machine, the observing instrument `uam_cmp_create` (type `cmp`, on a hart or every hart; `uam_cmp_attach` detaches and attaches its state) | `analysis/cmp.c` (the pass), `src/exec/cmp.c` (the state, `uam_exec_set_cmp`), `src/machine/hart_tools.c` (the instrument) |
 
 ## 3. Dependency rules
@@ -226,7 +229,7 @@ Implemented:
 include/uam/      common.h access.h ir.h isa.h cpu.h brick.h device.h signal.h wire.h port.h clock.h space.h hart.h
                   loader.h machine.h world.h backend.h chardev.h netdev.h link.h host.h debug.h gdbstub.h monitor.h runner.h boards.h
                   state.h snapshot.h pass.h cov.h cmp.h blockdev.h guard.h rules.h frames.h heap.h
-                  name.h
+                  name.h instrument.h coverage.h
                   uninit.h mmio_rule.h
                   fuzz.h fuzz_campaign.h fuzz_mutate.h fuzz_i2s.h
 include/uam/dev/  clint.h plic.h gic.h uart16550.h test_finisher.h unknown_mmio.h unimp.h
@@ -235,7 +238,8 @@ include/uam/dev/  clint.h plic.h gic.h uart16550.h test_finisher.h unknown_mmio.
                   i8237.h ide.h fdc.h vga.h lpt.h gptimer.h avr32_intc.h mcs51_timer.h
                   mcs51_serial.h mcs51_port.h z80_ctc.h pic32_intc.h
 include/uam/isa/  riscv.h mips32.h arm.h x86.h ppc.h avr.h avr32.h pic.h mcs51.h m6502.h z80.h
-                  xtensa.h
+                  xtensa.h avr_port.h mips32_port.h pic_port.h x86_port.h (the port types a
+                  device serves to a hart or calls on one)
 src/include/uam/  bus.h sched.h exec.h machine_core.h (the core's)
 src/ir/           builder.c verify.c print.c opt.c pass.c ir_eval.h
 src/core/         bus.c sched.c common.c chardev.c netdev.c state.c link.c (ports, nodes, timed
@@ -247,7 +251,9 @@ src/loader/       loader.c
 src/machine/      machine.c world.c world_link.c (a node bound to its machine, the world's hub,
                   running a world's machines in turn) seal.c (joins recorded and
                   carried out, fit, sealing's phases) wire.c (line ends, the wire bricks, a
-                  wire carried out) handles.c (harts, the space and the clock as handles) snapshot.c guard.c (guard sets, on bus fault watches) rules.c (rules, on PC
+                  wire carried out) port.c (port ends, the port types ember ships, a join
+                  carried out) turn_runner.c (the world's runner) reset_domain.c (reset
+                  domains) handles.c (harts, the space and the clock as handles) snapshot.c guard.c (guard sets, on bus fault watches) rules.c (rules, on PC
                   hooks) frames.c (call tracking
                   and the return guard, an instrument) heap.c (the guarded heap) uninit.c (the
                   written-page record and the fill for --fuzz-uninit) instrument.c
@@ -315,15 +321,17 @@ fuzz/tools/       gen_sites.py gen_boundaries.py image_resolve.py (site lists an
                   fuzz_crashes.py (which saved crash the brain minimizes, and when)
                   fuzz_launch.py (a parallel campaign of brain + ember workers)
                   status_tui.py (its status screen) cov_region.py (reads a coverage region)
-tools/            uam-run.c uam-link-hub.c (a link hub as a process) xbench.sh jitbench.sh (timing)
-                  jitprof.py (native-code profiles, docs/jit-perf.md)
+tools/            uam-run.c uam-link-hub.c (a link hub as a process) uam-mon.c (a monitor client)
+                  xbench.sh jitbench.sh (timing) jitprof.py (native-code profiles,
+                  docs/jit-perf.md) identity.sh (the identity gate: runs of two commits compared)
 examples/         external-board/ (an out-of-tree board project in the prescribed layout, built
                   with ember as its meson subproject)
 skills/           ember-dev-recon/ ember-dev-build/ ember-fuzz/ (agent skills: SKILL.md, scripts,
                   references, templates) install.sh tests/ (run-tests.sh: the skills' tooling
                   against an ember checkout; never part of the library)
 tests/boards/     test_boards.c test_boards.h uam-test-run.c  (x86_64-test and rv32-test: reference boards plus
-                  the components only the tests use; build/tests/uam-test-run) heap_hooks.c (a board's
+                  the components only the tests use; rv32-mips-test: harts of two ISAs;
+                  rv32-domain-test: reset domains; build/tests/uam-test-run) heap_hooks.c (a board's
                   hooks from a firmware's allocator to a guarded heap)
 tests/unit/       test_ir.c test_core.c test_host.c test_snapshot.c test_jit.c test_jitdiff.c
                   test_spin.c test_codestore.c test_mmio.c test_cov.c test_fuzz.c test_cov_formats.c
@@ -332,6 +340,13 @@ tests/unit/       test_ir.c test_core.c test_host.c test_snapshot.c test_jit.c t
                   test_link.c (links: ports, timed delivery, grants, the hub, two machines of a
                   world and a snapshot of both)
                   (with cov_golden.txt, its golden map hashes)
+                  test_bricks.c test_world.c test_seal.c test_clock.c test_space.c
+                  test_space_tools.c test_wire.c test_port.c test_instrument.c
+                  test_instruments.c test_backends.c test_name.c test_domain.c test_rules.c
+                  test_xlate.c test_threads.c  (the model: bricks, the world and sealing,
+                  clocks, address spaces, wires, ports, instruments, backends, names, reset
+                  domains, rules, translations against changes, threads)
+                  test_machine.h  (tm_new: a world of one machine and one hart, for the tests)
                   test_smp.c test_f80.c test_xtensa_fpu.c
                   test_ppc_fpu.c (with ppc_fpu_golden.txt: the PowerPC FPU's results and
                   FPSCR, the same on every host), and one per ISA: test_riscv.c
@@ -351,6 +366,9 @@ tests/fuzz/       fuzz-check.sh fuzztarget.h  (the harness on planted-bug firmwa
                   independence with tests/firmware/irqtarget.c, ranges, symbols)
                   oracle-check.sh  (the return guard, call stacks and the guarded heap, with
                   tests/firmware/heaptarget.c)
+                  frontier_unit.py  (fuzz_frontier.py's analysis on synthetic data)
+                  llm-check.sh  (the brain's LLM-assist route: a peer queue and a watched
+                  dictionary)
                   uninit-check.sh  (--fuzz-uninit on a planted read of RAM nothing writes: every
                   backend, the pattern, exclusions, bad options, a shared boot) uninit-heap-check.sh
                   (the same with the guarded heap's allocation fill) uninit-net-check.sh (a brain
@@ -375,17 +393,26 @@ tests/runner/     runner-check.sh  (uam-run's debugging options: --log-pc, --dum
                   names-check.sh  (hart= and space= on the options, on rv32-mips-test)
 tests/gdb/        gdb-check.py  (the gdb stub over the remote protocol, four processors)
                   mixed-gdb-check.py  (a stub per ISA on rv32-mips-test)
-tests/mixed/      rv.c mips.c mixed.h  (an RV32 and a big-endian MIPS32 hart sharing RAM and a
+tests/monitor/    monitor-check.py  (the monitor over its ways in, uam-mon)
+                  monitor-names-check.py  (hart= and space= in its commands, on rv32-mips-test)
+                  monitor-domain-check.py  (bricks and reset DOMAIN on rv32-domain-test)
+tests/headers/    header-check.sh board_side.c  (every installed header alone; a board-side
+                  program that reaches inside a machine does not compile)
+tests/mixed/      rv.c mips.c mixed.h rv-start.S mips-start.S rv.ld mips.ld  (an RV32 and a big-endian MIPS32 hart sharing RAM and a
                   mailbox, each with its own image and reset pc: rv32-mips-test)
 tests/smp/        smp_test.h  (one multiprocessor self-test for RISC-V, MIPS, ARM, PowerPC)
-tests/bench/      bench.c meson.build x86-start.S x86.ld pic32.ld  (one C benchmark for every guest ISA
-                  but the 8-bit PIC, a meson project of its own; `meson test --suite bench`
+tests/bench/      bench.c meson.build meson_options.txt x86-start.S x86.ld pic32.ld  (one C
+                  benchmark for every guest ISA but the 8-bit PIC, a meson project of its own;
+                  os.c os-{mips,ppc,x86}.S os-{mips,ppc,x86}.ld: an operating-system workload,
+                  tools/xbench.sh --os; `meson test --suite bench`
                   checks it, tools/xbench.sh times it)
 tests/firmware/       start.S selftest.c nettest.c smpstart.S smptest.c fuzztarget.c irqtarget.c
-                      heaptarget.c consoletest.c consoletest.script linktest.c link.ld  (RISC-V; the
-                      console test: scripted input; linktest: two of them exchange frames or UART
-                      bytes over a link)
-tests/net/            net-check.sh  (nettest.elf against real tap and tun interfaces)
+                      heaptarget.c consoletest.c consoletest.script linktest.c domaintest.c
+                      link.ld  (RISC-V; the console test: scripted input; linktest: two of them
+                      exchange frames or UART bytes over a link; domaintest: reset domains on
+                      rv32-domain-test)
+tests/net/            net-check.sh utun-launch.py  (nettest.elf against real tap and tun
+                      interfaces; the tun case on macOS)
 tests/firmware-mips/  start.S selftest.c smpstart.S smptest.c fuzztarget.c link.ld  (MIPS32)
 tests/firmware-arm/   start.S selftest.c smpstart.S smptest.c fuzztarget.c link.ld  (ARMv7: ARM and
                       Thumb-2 builds)
@@ -448,7 +475,7 @@ devices.
     and later rules beat earlier ones. It answers in the CPU's byte order, so a fixed value
     reads as written. Rules log the first access to each register (`-v`). A rule alters
     what the guest computes, so it is in a snapshot's brick list and its state (counts,
-    registers, echo values) is the record `mmio:NAME`, and the input position is a state
+    registers, echo values) is the record `state/mmio:NAME`, and the input position is a state
     part too: a snapshot taken with a rule is refused by a machine without it, and the
     other way round, each with one line naming the rule.
 - **Flash**: memory-mapped NOR with a command interface is a ROMD region: fetchable in ROM
@@ -556,8 +583,11 @@ devices.
   (`uam_reset_domain_add`, nested domains included), the same way between instructions,
   and nothing else; a system reset still resets every brick.
 - **HAL interception**: replace a firmware function with a native handler through a PC hook
-  (`uam_exec_add_pc_hook`): the hook reads arguments, writes results and sets the pc. Hooks are
-  placed by address; `uam_elf_symbol` (`loader.h`) gives the address of an ELF symbol.
+  on a board's altering hook instrument (`uam_hook_create`, `uam_hook_add`, `hart.h`; type
+  `hook`, so a snapshot names it): the hook reads arguments, writes results and sets the pc.
+  A hook that only watches is a plain PC hook (`uam_hart_add_pc_hook`,
+  `uam_machine_add_pc_hook`). Hooks are placed by address; `uam_elf_symbol` (`loader.h`)
+  gives the address of an ELF symbol.
 - **Stock boards**: reference boards, one per architecture, holding only what every board of
   that architecture has. They are examples and starting points, not models of any real
   board: a board emulator adds its own chipset and peripherals out of tree, on the generic
@@ -598,7 +628,8 @@ devices.
   generic components no reference board wires (the 0xB2 SMI port, storage, VGA, printer,
   virtio-net): `tests/boards/` adds them on top of the reference boards as `x86_64-test` and
   `rv32-test`, registered only by the test runner `build/tests/uam-test-run`, which also has
-  `rv32-mips-test`: an RV32 and a big-endian MIPS32 hart in one machine (`tests/mixed`).
+  `rv32-mips-test`: an RV32 and a big-endian MIPS32 hart in one machine (`tests/mixed`), and
+  `rv32-domain-test`: `rv32-ref` with two harts and reset domains (`tests/firmware/domaintest.c`).
 - **Multiprocessor machines** (`-o cpus=N` on `rv32-ref`, `mips-ref`/`mipsel-ref`,
   `arm-ref`/`armeb-ref`, `ppc-ref`, `x86_64-ref` and `xtensa-ref`/`xtensaeb-ref`): processors share the
   bus and the clock and run in deterministic instruction slices (`--quantum`). Every processor
@@ -899,7 +930,11 @@ devices.
   where their interleaving stands: a run that stops mid-slice resumes there, so split and restored
   runs interleave exactly as one run), every RAM/ROM/ROMD backing store, virtual
   time and armed timers, each device's state (`save`/`restore` over `state.h`), and extra state
-  a board or analysis registers. Taking or restoring a snapshot makes it the machine's baseline
+  a board, an instrument or a reset domain registers. The state stream holds one record per
+  part: `cpu`, `isa`, `sched`, `exec` (and `cpu/N`, `isa/N`, `exec/N` and `smp` with several
+  processors), `dev/NAME` per device, `state/NAME` per extra state (`state/mmio:NAME`,
+  `state/rules-NAME`, `state/frames`, ...), and `backend/NAME` per stream with input on its
+  way. Taking or restoring a snapshot makes it the machine's baseline
   and turns on the bus's per-4 KiB dirty bitmap: `uam_bus_page_host` withholds write access to
   clean pages, so an executor's first store to a page (JIT fast path included) goes through
   `uam_bus_write` and marks it. Restoring the baseline copies back only dirty pages; any other
@@ -913,7 +948,8 @@ devices.
   `UAM_BRICK_STATELESS`), or an armed timer nobody saved, makes taking a snapshot fail.
   A snapshot is of one sealed machine and carries its brick list as sealing made it (each
   brick's kind, type and name in the order placed: the harts, whose type is their ISA, the
-  space, the clock, the devices; `uam_snapshot_brick_at`), followed by the altering
+  spaces, the clock, the devices, the wire bricks and the machine's own `reset`, `stop` and
+  reset domains; `uam_snapshot_brick_at`), followed by the altering
   instruments placed when it was taken (`instrument.h`; their type and name in the order
   placed; observing instruments are never listed); restore checks the board name, the
   sealed bricks (refusing at the first brick that differs, naming it on both sides: `brick 4
@@ -934,7 +970,7 @@ devices.
   verifier and before PC-hook marking and the JIT, in registration order; the block is
   verified again after each. A pass may only insert ops, so guest semantics are untouched.
   Adding or removing one flushes translated code; passes are not snapshot state.
-- **Edge coverage** (`cov.h`, `uam_exec_set_coverage`): the coverage pass inserts
+- **Edge coverage** (`cov.h`; on a machine the instrument of `coverage.h`): the coverage pass inserts
   `UAM_OP_COV A, B` directly after the IMARK of each instrumented instruction
   (`uam-isa.md` §7.5): `idx = (A ^ prev) & mask; saturating map[idx]++; prev = B` at depth 1 without rotation, the
   classic edge (`uam_cov_state` folds up to seven earlier values for N-grams). The site
@@ -948,11 +984,12 @@ devices.
   (translation fails, naming the pc). Optionally a site counts only when another
   counted since (`skip_repeat`; `--cov-mode leapfrog`): a loop on one site counts once per
   entry, and no self-edge appears.
-- **Exception observer** (`uam_exec_add_exc_hook`): sees each synchronous exception before
+- **Exception observer** (`uam_hart_add_exc_hook`, on every hart `uam_machine_add_exc_hook`): sees each synchronous exception before
   the ISA takes it, with precise state, and may stop the run (`UAM_STOP_EXC_HOOK`) instead of
   delivering it. Interrupts and resets are not reported.
 - **Subscriber lists** (`common.h`): every instrument slot (device and DMA observers,
-  processor observers, exception and interrupt observers) takes any number of subscribers,
+  processor observers, exception and interrupt observers, guard observers, a chardev's and a
+  netdev's taps, the host loop's ticks, the machine's reset hooks) takes any number of subscribers,
   `add` returning an id and `remove` taking it, called in the order added; each user (the
   fuzz harness, the traces, a board) removes only its own. Exception and interrupt
   observers all see the event, and a stop from any of them stops the run.
@@ -989,9 +1026,11 @@ devices.
   loop returns at the fault's pc instead of delivering the exception, the same on the
   interpreter and the JIT and on any processor. Instruction fetches, debug accesses and DMA are
   exempt; a guarded page leaves the JIT's direct memory access. Guards are configuration, not
-  snapshot state. Every hit is recorded and goes to one observer; the fuzz harness's redzones
+  snapshot state. Every hit is recorded and goes to the guard observers (a subscriber list,
+  `uam_machine_add_guard_observer`); the fuzz harness's redzones
   are STOP guards.
-- **Rules** (`rules.h`, `--on`/`--on-file`): a pc rule is one PC hook on every processor. An
+- **Rules** (`rules.h`, `--on`/`--on-file`): a pc rule is one PC hook on every processor
+  (with `hart=NAME` only that hart's arrivals count). An
   access rule is one plain watch per physically contiguous piece of its range, in its space
   (`space=NAME`; else the one its hart, `hart=NAME`, executes in; else the machine's first;
   names resolved through `name.h` when the rule is added; a virtual range is
@@ -1013,12 +1052,12 @@ devices.
   not reported (one `info` line for a rule's first). Rules are configuration; the exception
   is what decides the machine's future, the fire count of `count=N` rules and the pending
   stores (and timer) of `delay=N` rules: a set with such a rule keeps the record
-  `rules-NAME` (its instrument's, `uam_instrument_save_as`), so a restore brings them back (every fuzz iteration meets the rule as the
+  `state/rules-NAME` (its instrument's, `uam_instrument_save_as`), so a restore brings them back (every fuzz iteration meets the rule as the
   first did) and a snapshot fits only a machine with the same such rules, told apart by a
   hash of their text. A set alters the guest once a rule of it stores: from that rule on it
   is in a snapshot's brick list, a snapshot taken before it (or without it) is refused by
-  name, and the restore cache is dropped so the next restore checks. The runner's older single-purpose options (`--break`, `--log-pc`,
-  `--snapshot-at`) are still their own hooks.
+  name, and the restore cache is dropped so the next restore checks. The runner's single-purpose options (`--break`, `--log-pc`,
+  `--snapshot-at`) are hooks of their own.
 - **Fuzz harness** (`fuzz.h`, [`fuzzing.md`](fuzzing.md)): boot to a begin pc, snapshot,
   and run each input from the snapshot through a named route (guest memory, MMIO `input`
   rules, or an input a board published such as a UART FIFO), with paired or begin-only
@@ -1106,6 +1145,19 @@ Implemented (`meson test -C build`):
 - Unit tests: IR semantics, verifier and printer (`test_ir`); bus, resets, hooks, time and
   livelock bounds, the ABI handshake (`test_core`); host backends, the host loop and console
   holding (`test_host`); state streams and snapshots under both backends (`test_snapshot`).
+- The model, one unit test per part: bricks, their names and kinds (`test_bricks`); the
+  world, its machines and backends (`test_world`); sealing, fit and every refusal after it
+  (`test_seal`); a clock's rate, `sync` and stall (`test_clock`); further address spaces,
+  shared stores and the record of an access (`test_space`); wires (`test_wire`) and ports
+  (`test_port`), each refusal naming both ends; instruments placed and removed before and
+  after sealing (`test_instrument`) and every slot a subscriber list (`test_instruments`);
+  stream input, stamped and saved (`test_backends`); reset domains (`test_domain`); translated
+  code against changes made while it runs (`test_xlate`); and two worlds on two threads at
+  once (`test_threads`, [`threads.md`](threads.md)).
+- Reset domains end to end (`--suite domains`): `rv32-domain-test` runs
+  `tests/firmware/domaintest.c` on two harts, the interpreter and the JIT, and split by
+  snapshots; `tests/monitor/monitor-domain-check.py` checks the monitor's `bricks` and
+  `reset DOMAIN`. The monitor's own checks are `--suite monitor` (`docs/monitor.md`).
 - The IR verifier runs on every translated block (on by default; `--no-verify` skips it), before
   and after the optimizer.
 - Also in `meson test -C build`: the x86 self-tests (`selftest.asm`, `smm-amd.asm`), the 6502 self-test,

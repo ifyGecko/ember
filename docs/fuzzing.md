@@ -35,7 +35,10 @@ prev = B
 last; see the ISA document).
 
 `A` and `B` are fixed when a block is translated, so the scheme is just a table of
-`(guest pc, A, B)` sites (`uam_exec_set_coverage`, `uam/exec.h`):
+`(guest pc, A, B)` sites. In a program, coverage is an observing instrument placed on one
+hart or on every hart of the machine (`uam_coverage_create` with a site table,
+`uam_coverage_create_blocks` for block coverage, `uam/coverage.h`); the monitor's `bricks`
+lists it as `instrument coverage ...`.
 
 | Scheme | A | B |
 |---|---|---|
@@ -110,7 +113,7 @@ uam-run -b rv32-ref --cov-blocks --cov-ngram 3 --cov-rotate --cov-range net_rx-n
 ```
 
 Without the stock extensions (an out-of-tree runner), `--cov-blocks` is plain edges between
-ember's blocks (`uam_exec_set_block_coverage`). In a program:
+ember's blocks (`uam_coverage_create_blocks` with no options). In a program:
 `uam_fuzz_set_block_coverage_ex` (`uam_cov_block_opts`: mask, ranges, splits, contexts).
 
 Every coverage op also records each bucket it sets first (`uam_cov_touched`), so the
@@ -243,7 +246,7 @@ the campaign goes on. Any other error from a route is a harness error and stops 
 | crash (fault) | an exception of a crashing class (`--fuzz-crash-exc`), a fetch fault loop | faulting pc | 20 |
 | crash (guard) | a STOP guard was touched: a route's redzone, a `--guard` | pc of the access | 25 |
 | crash (oracle) | a `--fuzz-crash-pc` reached, a `--fuzz-crash-irq` interrupt taken, a reset during the iteration, a non-zero halt, a debug trap | the pc (0 for a reset, the status for a halt, the crashing lines for an interrupt) | 21 |
-| hang | deadlock or livelock (also an x86 processor shutdown: a triple fault or an RSM with an invalid saved state leaves the hart idle, and only the `x86: ... hart shut down` line on stderr tells it from a wait) | the stop reason (`uam_stop_reason`: `UAM_STOP_DEADLOCK` or `UAM_STOP_LIVELOCK`, numbered as in `uam/exec.h` of this ember) | 22 |
+| hang | deadlock or livelock (also an x86 processor shutdown: a triple fault or an RSM with an invalid saved state leaves the hart idle, and only the `x86: ... hart shut down` line on stderr tells it from a wait) | the stop reason (`uam_stop_reason`: `UAM_STOP_DEADLOCK` or `UAM_STOP_LIVELOCK`, numbered as in `uam/hart.h` of this ember) | 22 |
 | timeout | `--fuzz-iter-insns` (default 1e7) exhausted | 0 | 23 |
 | rejected | the input route refused the input (`UAM_ERR_REJECTED`); nothing ran | 0 | 24 |
 
@@ -296,7 +299,7 @@ IRQ and 30 is the NMI (on `6502-ref`: 0 the UART, 1 timer 0, 30 timer 1); on the
 the interrupt of that number in the model's table (on `xtensa-ref`: 5 the UART, 10 timer 0,
 14 timer 1, the NMI).
 The interrupt is reported once the CPU has taken it
-(`uam_exec_add_irq_hook`, `uam_interrupt`: the interrupted pc, the handler pc, the lines); the
+(an interrupt observer, `uam_machine_add_irq_hook`, `uam_interrupt`: the interrupted pc, the handler pc, the lines); the
 detail is the crashing lines as a mask. Without the option no interrupt hook is installed.
 
 ### Guards (`--guard`, `--watch`)
@@ -310,8 +313,8 @@ Guards are ember's, not the harness's (`uam/guard.h`): they work in any run, fuz
 
 The range is `[ADDR-BEFORE, ADDR+AFTER)` around the anchor ADDR: `0x1000+16` is the 16 bytes
 from 0x1000, `0x1000-16` the 16 in front of it, `0x1000-16+16` both, a bare `0x1000` one
-byte. ADDR is virtual, translated as the first hart of its space (`,space=NAME`; processor 0
-by default) maps its data accesses when the run starts
+byte. ADDR is virtual, translated as the first hart of its space (`,space=NAME`; the
+machine's first space by default) maps its data accesses when the run starts
 (after `--load-snapshot`), a page at a time; `p:` makes it physical. On the 8-bit AVR and PIC,
 whose data space sits at 0x800000 on the bus, ADDR is therefore the data address the firmware
 uses, as for a `mem:` route; a bus address needs `p:`. Any data access that overlaps the
@@ -353,7 +356,8 @@ Instruction fetches, debug accesses (gdb, `--dump-mem`) and DMA are not guarded.
 page loses the JIT's direct memory access, so every access to it goes through the bus. Guards
 are not machine state: snapshots neither save nor restore them. In a program, guards live in
 a guard set, an observing instrument on one address space (`uam_guard_set_create`; `--guard`
-and `--watch` place one called `guards`, a route's redzones one called `fuzz-redzones`):
+and `--watch` place one called `guards`, `guards-SPACE` on a space other than the machine's
+first; a route's redzones one called `fuzz-redzones`):
 `uam_guard_add` (or `uam_guard_add_text` with the same text form) and `uam_guard_remove`,
 `uam_machine_guard_last_hit`, `uam_machine_add_guard_observer` for every hit (any number of
 observers, each removed by its id).
@@ -418,8 +422,8 @@ call runs 1.5 times slower with it. Nothing when off. Its state (the frames and 
 is machine state: `--fuzz-snapshot` and `--save-snapshot` carry it, and a snapshot taken
 without `--guard-returns`/`--backtrace` cannot be loaded with them, nor the reverse. In a
 program, call tracking is an instrument on a hart or on every hart (`uam/frames.h`):
-`uam_frames_create` (record `frames`), `uam_frames_guard`, `uam_frames_add_return_site`,
-`uam_frames_backtrace`.
+`uam_frames_create` (record `frames`), `uam_frames_backtrace`; the return guard on it is
+`uam_frames_guard` and `uam_frames_add_return_site` (`uam/guard.h`).
 
 **The guarded heap** (`uam/heap.h`) is an allocator ember runs *in place of* the firmware's
 own, over the memory the firmware's heap used. Every block lies between redzones, every byte
@@ -443,7 +447,7 @@ replay: d: crash-guard pc=0x80000410 (heap-double-free: frees the 24-byte block 
 
 There is no command-line switch for it, because ember does not know which functions of a
 firmware allocate, nor how they take their arguments. **The board does**: it creates the
-heap over the arena and hooks the firmware's allocation and release functions at their
+heap over the arena (`uam_heap_create`, an altering instrument on the address space) and hooks the firmware's allocation and release functions at their
 first instruction (the board's altering hook, `uam_hook_create`); each hook reads the arguments from the
 registers its calling convention uses, calls `uam_heap_alloc` / `uam_heap_free` /
 `uam_heap_realloc` / `uam_heap_calloc`, writes the result and continues at the return
@@ -543,6 +547,8 @@ executor can write it directly (so the first store to each page is slower), the 
 bit per RAM page, and a snapshot carries them. A snapshot made with it loads only with it:
 `--fuzz-snapshot` notices (the command line differs) and boots again; `--load-snapshot` of one
 made the other way fails with a message.
+In a program the check is an instrument on an address space (`uam/uninit.h`:
+`uam_uninit_create`, which `--fuzz-uninit` places as `uninit`), altering only while armed.
 
 What it misses, so that a clean result is read for what it is:
 
@@ -612,7 +618,8 @@ or hand the loop to a frontend (`uam_fuzz_run(f, &frontend, ctx)`: `hello`, an I
 with id 0, then one report per input, `bye`).
 
 **Compare logging.** `uam_fuzz_set_cmp(f, UAM_FUZZ_CMP_LOG)` instruments the target's
-compares (the compare pass, `uam/cmp.h`; `CMPLOG` in [`uam-isa.md`](uam-isa.md) §7.6).
+compares (the compare pass, `uam/cmp.h`, placed as the observing instrument `fuzz-cmp` on
+every hart, `uam_cmp_create`; `CMPLOG` in [`uam-isa.md`](uam-isa.md) §7.6).
 `uam_fuzz_cmp_arm(f)` makes the next iteration log the values its compares saw, and
 `uam_fuzz_cmp_log(f, &n, &dropped)` returns that log afterwards: the distinct
 (site, width, kind, a, b), at most 8 per site and 1024 in all. Iterations that are not
@@ -636,7 +643,7 @@ as STAGE.
   sites, and TLB-mapped code (ASIDs) is not distinguished.
 - Several processors (`-o cpus=N`) share one map: each counts in its own history, so the map
   does not depend on where the slices end, and a result's pc is that of the processor that
-  ended the iteration (a guard hit also gives its number, `uam_fuzz_result.guard.cpu`). Edges
+  ended the iteration (a guard hit also gives its hart's name, `uam_fuzz_result.guard.hart`). Edges
   between processors are not counted. `--fuzz-begin PC,hart=NAME` (and `--fuzz-end`) puts the
   boundaries on one hart, which is then the fuzz target (`uam_fuzz_config.hart`,
   `uam_fuzz_hart`: the input route's hart, the reported ISA, a fuzz peer's byte order);

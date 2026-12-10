@@ -9,6 +9,13 @@ with one module per concern.
 - [docs/uam-isa.md](docs/uam-isa.md): the IR specification (normative)
 - [docs/monitor.md](docs/monitor.md): the monitor, a live command channel into a run (`--monitor`, `uam-mon`, Ctrl-A m)
 - [docs/threads.md](docs/threads.md): the thread rules (one world per thread at a time, what the process shares, the thread sanitizer)
+- [docs/link.md](docs/link.md): links between emulations (`--link`, `uam-link-hub`, free, loose and exact time)
+- [docs/fuzzing.md](docs/fuzzing.md): coverage and the fuzz harness, its oracles, the brain
+- [docs/fuzz-formats.md](docs/fuzz-formats.md): the site list, boundary file, coverage region and fuzz protocol
+- [docs/fuzz-ideas.md](docs/fuzz-ideas.md): design notes on the fuzz brain's campaign side, and a backlog
+- [docs/jit-perf.md](docs/jit-perf.md): the JIT's performance, how to measure it;
+  [docs/jit-dead-puts-design.md](docs/jit-dead-puts-design.md) and
+  [docs/jit-carry-design.md](docs/jit-carry-design.md): two of its design steps
 
 Status: twelve guest ISAs - RV32IMAC (+Zicsr, Zifencei, M-mode) on the `rv32-ref` board,
 MIPS32r2 big/little-endian (CP0, an R4K-style TLB or fixed mapping, GPR shadow register sets,
@@ -97,16 +104,17 @@ is needed for the library and the runner.
 meson setup build                        # configure, once; the options: meson_options.txt
 meson compile -C build                   # build/uam-run, build/uam-link-hub, build/uam-mon, the libraries (build/libuam.a), the test programs
 meson test -C build                      # everything: unit tests, RISC-V, MIPS, ARM, x86, PowerPC, AVR, AVR32,
-                                         # PIC, PIC32, 8051, 6502, Z80 and Xtensa firmware self-tests, the
+                                         # PIC, PIC32, 8051, 6502, Z80 and Xtensa firmware self-tests, harts of
+                                         # two ISAs in one machine, reset domains, the
                                          # external-board example, snapshot split runs (interpreter and JIT),
-                                         # coverage and fuzzing checks, the gdb stub, the runner's debugging
+                                         # coverage and fuzzing checks, the gdb stub, the monitor, the runner's debugging
                                          # options, the cross-ISA benchmark's checksums, fuzz throughput
                                          # (and site lists, boundary files and the fuzz brain), links
                                          # between emulations and what a message costs
 meson test -C build --suite runner       # one group on its own: unit, firmware, mips, arm, x86, ppc, avr,
-                                         # avr32, pic, mcs51, pic32, 6502, z80, xtensa, mixed, example, snapshot, cov,
-                                         # fuzz, fuzz-lists, gdb, runner, link, bench, fuzz-throughput,
-                                         # link-throughput
+                                         # avr32, pic, mcs51, pic32, 6502, z80, xtensa, mixed, domains, example,
+                                         # snapshot, cov, fuzz, fuzz-lists, gdb, monitor, runner, link, bench,
+                                         # fuzz-throughput, link-throughput
 meson test -C build --list               # every test by name; `meson test -C build NAME` runs one
 meson compile -C build firmware          # every test firmware image (build/tests/firmware*/)
 meson compile -C build jitdiff-soak      # the JIT-against-interpreter differential test, at length
@@ -400,8 +408,9 @@ zero, for example a status register that must read "ready". The syntax is
 holes and under its real devices; later rules win where they overlap. Values are what the
 CPU reads, on either byte order. Registers are 4 bytes unless `width=` says otherwise. `-v`
 logs each rule's first access to each register and an access summary. A rule is an instrument
-on the address space, not a device of the board (`bricks` in the monitor does not list it), and
-the monitor's `mmio-rule` places one while the machine runs. A snapshot holds each rule's
+on the address space, not a device of the board (the monitor's `bricks` lists it among the
+instruments, `map` shows its region), and the monitor's `mmio-rule` places one while the
+machine runs. A snapshot holds each rule's
 state, so one taken with rules is restored with the same rules; a different set is refused,
 with a line naming the rule.
 
@@ -429,8 +438,8 @@ ones a bring-up step needs, all on stderr:
 
 `--trace-mmio-range LO:HI` limits the `mmio` trace (and its summary) to physical addresses in
 [LO, HI); with `-t mmio-summary` it gives the summary of that range without the per-access
-lines, and on its own it turns the `mmio` trace on. `--trace-file FILE` writes the traces (and `--watch`, `--history`) to FILE instead of
-stderr, where the logs and the runner's own lines stay.
+lines, and on its own it turns the `mmio` trace on. `--trace-file FILE` writes the traces (and `--watch`, `--history`, the log lines of `--on`
+rules) to FILE instead of stderr, where the logs and the runner's own lines stay.
 
 Three more probes for "how did it get here" and "what does it want":
 
@@ -449,7 +458,8 @@ Three more probes for "how did it get here" and "what does it want":
 To see what a stalled run waits on, `--trace mmio` on the register it reads over and over
 shows the value it keeps getting. The catch-all logs (`unknown-mmio`, `unimp`, `mmio-stub`,
 the PC `master-abort`) name the instruction of each first access (`pc=0x... icount=N`), and
-`--log-stamp` starts every log line made while the guest runs with `@ICOUNT`. All of it is
+`--log-stamp` starts every log line made while the guest runs with `@ICOUNT`
+(`@ICOUNT:HART`, the hart's name, on a hart other than the machine's first). All of it is
 the same with and without `--jit`.
 
 ```bash
@@ -508,7 +518,7 @@ sees it). Without one, a pc option is on every hart and an address in the machin
 space. A name that is not there is an error that lists the names there are.
 
 ```bash
-build/uam-test-run -b rv32-mips-test --image mips=mips.elf --break 0x80020020,hart=hart1 rv.elf
+build/tests/uam-test-run -b rv32-mips-test --image mips=mips.elf --break 0x80020020,hart=hart1 rv.elf
 build/uam-run --log-pc 0x8023f00c,a0,hart=hart1 --history 64,hart=hart1 -o cpus=2 fw.elf
 ```
 
@@ -537,8 +547,8 @@ it, in its byte order; `[p:ADDR]` is physical), in an access rule `addr` and `va
 address touched, the value stored or loaded), with
 `( ) - ~ ! * + - << >> < <= > >= == != & ^ | && ||`. `if COND` fires the rule only when COND
 is not zero, `count=N` at most N times, `hart=NAME` for that hart only (its name, `hart1`; on
-harts of unlike ISAs a rule that names a register needs it). The retired `cpu=N` is an error
-that names `hart=`. `delay=N` makes the
+harts of unlike ISAs a rule that names a register needs it). `cpu=N` is an error that
+names `hart=`. `delay=N` makes the
 rule's stores happen N ticks of virtual time after it fires, with the values and addresses
 worked out when it fired, and the rule does not fire again before: something that answers a
 request after a while. One mechanism gives conditional breakpoints, value logs, "who writes
@@ -616,7 +626,9 @@ Patterns match output of this run: after `--load-snapshot` at a prompt that is n
 use plain input (`--load-snapshot shell.snap --console 'string:help\n'`).
 
 The console and each `--nic` port are backends: bricks of the world rather than of the machine,
-named `/console` and `/PORT` (a board's disks `/KEY`), freed after the machine and in no snapshot.
+named `/console` and `/PORT` (a board's disks `/KEY`), freed after the machine and in no
+snapshot's brick list; what a stream a device took holds undelivered is the machine's state, and a
+snapshot keeps it (the record `backend/NAME`).
 A stream whose input comes from the host as the guest runs (stdio, a pty, a socket, tap, tun, UDP,
 a link to a hub in another process that keeps no exact time) is *live*: a tool that needs a
 deterministic run (`UAM_NEED_DETERMINISTIC`) refuses one a device took, unless it is held or opened
@@ -636,6 +648,14 @@ build/uam-run --load-snapshot booted.snap -n 5000000                  # resume (
 A run split by `--save-snapshot` / `--load-snapshot` is bit-identical to the uninterrupted run,
 whichever backend (interpreter or `--jit`) runs each half. Without `--snapshot-at`, the snapshot
 is saved when the run stops, Ctrl-C included.
+
+A snapshot is of one sealed machine and carries its brick list: the harts, address spaces,
+clock and devices in the order placed, then the altering instruments placed on it (MMIO
+rules, a guarded heap, a set of `--on` rules once one of them stores). It restores only into
+a machine built and altered the same way; the first difference is refused, naming the brick.
+Observing instruments (coverage, traces, guards) are not in the list; one that keeps machine
+state (the call tracking of `--guard-returns` and `--backtrace`) saves it as a record of its
+own. The file format is version 4, and a file of another version is refused with a message.
 
 In-process, `uam/snapshot.h` restores a machine in microseconds. Writes are tracked per 4 KiB
 page, so restoring the last snapshot copies back only what the guest changed, and translated or
@@ -663,7 +683,7 @@ guest-visible state. Save registers, FIFOs, latched conditions and counters, and
 configuration or host handles. Board-private state goes in with `uam_machine_add_state`.
 Taking a snapshot fails, naming the culprit, if a device has neither, or if an armed timer is
 not saved by its owner. Code that writes a RAM/ROMD backing store directly, rather than through
-the bus or `uam_bus_romd_dirty`, must report it with `uam_bus_mark_dirty`.
+the address space or `uam_space_romd_dirty`, must report it with `uam_space_mark_dirty`.
 
 ## Networking
 
@@ -771,6 +791,31 @@ of ember is copied into yours: you include its public headers (`include/uam/`) a
 `libuam.a`. They show you handles and functions, never the layout of a machine, its address
 space, clock or executors (`m->bus` does not compile): a board reaches its machine through
 `uam_machine_space`, `uam_machine_clock` and `uam_machine_hart`.
+
+### The model
+
+A board fills a **world** (`uam/world.h`): its `build(uam_world *w, const uam_board_config
+*cfg)` creates one or more **machines** in it by name (`uam_machine_new(w, "main")` for a
+board of one machine) and places their **bricks** (`uam/brick.h`): harts (`uam/hart.h`, each
+with its ISA, its own reset pc and byte order; harts of unlike ISAs may share a machine),
+address spaces (`uam/space.h`; a machine's first is `bus`, and a hart may execute in another
+or have register spaces of its own), the clock (`uam/clock.h`, with the rate it states),
+devices (`uam/device.h`) and reset domains; it draws wires between the bricks' named line
+ends (`uam/wire.h`) and joins their typed port ends (`uam/port.h`). Every brick has a name unique in its machine
+(`hart0`, `bus`, `clock`, the board's device names); tools take it as `BRICK`, or
+`MACHINE/BRICK` in a world of several machines, and a line or port end as `BRICK:END`
+(`uam/name.h`). What joins two bricks (a mapping of a device, a wire, a port join, a link
+port) is only recorded when the board says it; **sealing** the world (`uam_world_seal`)
+checks every brick and join, refuses a bad one with a line naming both ends, carries the
+joins out, then resets each machine; after it, nothing is joined and no hart, space, clock
+or device is placed.
+**Instruments** (`uam/instrument.h`) are bricks placed on a hart, an address space or the
+whole machine at any time, before or after sealing: coverage, compare logging, call
+tracking, traces, guards and the history only observe; MMIO rules, a guarded heap, `--on`
+rules that store and a board's hooks alter what the guest computes, and a snapshot names
+those. **Backends** (`uam/backend.h`: consoles, network ports, disks) are bricks of the
+world, of no machine (`/console`). A world is run by one thread at a time
+([docs/threads.md](docs/threads.md)).
 
 ### The layout
 
@@ -981,18 +1026,21 @@ of "Building a board on ember", brought up one device at a time, against a local
 clone pinned to the latest commit, with any change to ember kept as `git am`-ready patch
 files), `ember-fuzz` (the snapshot
 fuzz harness with ember's own block coverage, the brain, and opt-in site lists) and `ember-fuzz-triage` (from a crashing input to an
-explanation: replay, the runner's traces and probes, gdb on the emulation, a written report). They are plain `SKILL.md` folders; `skills/install.sh` links them
+explanation: replay, the runner's traces and probes, gdb on the emulation, a written report), and
+`ember-fuzz-llm` (a reader of the firmware feeding a running campaign: the import route, the
+import log, live dictionaries, the frontier report). They are plain `SKILL.md` folders; `skills/install.sh` links them
 into Claude Code and Qwen Code (`--claude`, `--qwen`, or `--agents` for `~/.agents/skills`).
 `skills/tests/run-tests.sh ~/ember` checks their tooling end to end. See `skills/README.md`.
 
 ## Layout
 
 ```
-include/uam/       public interfaces: common.h access.h ir.h isa.h brick.h device.h signal.h wire.h
-                   port.h clock.h space.h hart.h cpu.h loader.h machine.h state.h snapshot.h backend.h chardev.h
-                   netdev.h link.h blockdev.h host.h gdbstub.h runner.h boards.h pass.h cov.h
-                   cmp.h guard.h rules.h frames.h heap.h fuzz.h fuzz_campaign.h fuzz_mutate.h
-                   fuzz_i2s.h
+include/uam/       public interfaces: common.h access.h ir.h isa.h brick.h name.h device.h signal.h
+                   wire.h port.h clock.h space.h hart.h cpu.h loader.h machine.h world.h state.h
+                   snapshot.h backend.h chardev.h netdev.h link.h blockdev.h host.h debug.h
+                   gdbstub.h monitor.h runner.h boards.h pass.h instrument.h cov.h coverage.h
+                   cmp.h guard.h rules.h mmio_rule.h frames.h heap.h uninit.h fuzz.h
+                   fuzz_campaign.h fuzz_mutate.h fuzz_i2s.h
 include/uam/dev/   one header per device model
 include/uam/isa/   one header per ISA module (riscv.h mips32.h arm.h x86.h ppc.h avr.h avr32.h
                    pic.h mcs51.h m6502.h z80.h xtensa.h)
@@ -1005,13 +1053,15 @@ src/exec/          interpreter, translation cache, run loop, the JIT (jit.c: ana
                    linking; code generators jit_x86.c and jit_a64.c), coverage, spin-loop
                    skipping
 src/loader/        ELF / raw loaders
-src/machine/       machine lifecycle, the world and the links between its machines, resets,
-                   board registry, snapshots, guards, call tracking, the guarded heap, MMIO
-                   rules
+src/machine/       machine lifecycle, the world, its turn runner and the links between its
+                   machines, sealing, names, wires, ports, reset domains, backends, board
+                   registry, snapshots; the instruments: guards, rules, call tracking, the
+                   guarded heap, MMIO rules, coverage, the uninitialised-read check
 src/host/          chardev/netdev/block-device backends, host loop, real-time pacing; links
                    between processes (link_wire.c), a port as a chardev or netdev
                    (link_adapters.c)
-src/debug/         gdb remote stub
+src/debug/         gdb remote stub, the debugger's view of memory and registers
+src/monitor/       the monitor (uam/monitor.h): its protocol and commands
 src/runner/        the command-line runner as a library (uam_run_main)
 analysis/          IR passes (cov.c: coverage; cmp.c: compare logging; frames.c: call tracking)
 fuzz/              the persistent-mode fuzz harness, the replay frontend, the runner's fuzz
@@ -1085,12 +1135,15 @@ tools/uam-run.c    uam-run: registers the stock boards and calls uam_run_main
 tools/uam-link-hub.c  uam-link-hub: a link hub as a process (docs/link.md)
 tools/uam-mon.c    uam-mon: the monitor's client (docs/monitor.md)
 tools/             also xbench.sh / jitbench.sh (timing),
-                   jitprof.py (native-code profiles; docs/jit-perf.md)
+                   jitprof.py (native-code profiles; docs/jit-perf.md), identity.sh
+                   (whether a change leaves what a guest sees on the reference boards as it was)
 meson.build        the build (meson_options.txt: its options; tests/meson.build: the tests;
                    cross/: cross files for other hosts)
 examples/          external-board: an out-of-tree board project in the prescribed layout
 skills/            agent skills (recon, board bring-up, fuzzing), their installer and tests
-tests/unit/        IR semantics/verifier, core (bus, resets, hooks, guards, ABI), host side,
+tests/unit/        IR semantics/verifier, core (bus, resets, hooks, guards, ABI), the model (bricks,
+                   sealing, worlds, address spaces, clocks, wires, ports, names, reset domains,
+                   instruments, backends, the thread rules), host side,
                    snapshots, JIT chaining and the JIT-vs-interpreter differential test, spin
                    loops, stores next to code, MMIO rules, coverage, the fuzz harness, links
                    (test_link: ports, timed delivery, the hub, two machines in one process),
@@ -1111,8 +1164,9 @@ tests/unit/        IR semantics/verifier, core (bus, resets, hooks, guards, ABI)
                    over every input, the interrupt poll), test_z80 (interrupt modes, block
                    instruction flags, MEMPTR, the CTC) and test_xtensa (special registers per
                    model, interrupt levels, CCOMPARE, window exceptions, BREAK, the ERI)
-tests/boards/      x86_64-test and rv32-test: reference boards plus components only the tests
-                   use (storage, VGA, printer, virtio-net, a device on a link port), run by
+tests/boards/      x86_64-test, rv32-test, rv32-mips-test and rv32-domain-test: reference boards
+                   plus components only the tests use (storage, VGA, printer, virtio-net, a device
+                   on a link port, a guarded heap's hooks, harts of two ISAs, reset domains), run by
                    build/tests/uam-test-run
 tests/firmware/    bare-metal RV32 self-test, network-test, multiprocessor, fuzz-target and
                    scripted-console images, and linktest (two of them talk over a link: frames,
@@ -1151,6 +1205,9 @@ tests/cov/ tests/fuzz/  block-coverage maps across backends; the fuzz harness on
 tests/fuzz/        also site lists, boundary files, the coverage region, the fuzz protocol and
                    a session with the brain (meson test -C build --suite fuzz-lists)
 tests/gdb/         gdb-check.py: the gdb stub over the remote protocol
+tests/monitor/     monitor-check.py and its companions: the monitor's commands, names and reset domains
+tests/mixed/       an RV32 and a big-endian MIPS32 hart in one machine (rv32-mips-test)
+tests/headers/     what the installed headers show a board outside the core
 tests/runner/      runner-check.sh: --log-pc, --dump-mem, --trace-after, --guard/--watch;
                    trace-check.sh: --trace exc/mmio/mmio-summary/sysreg/irq/console/dma,
                    --history, --trace-file, --log-pc registers, --unknown-mmio stop, --log-stamp;

@@ -100,8 +100,8 @@ type run at once. So:
 
 `tests/unit/test_threads.c` starts pairs of threads behind a barrier, each building,
 running and freeing machines of its own, and compares each thread's result with the same
-work run alone: PowerPC harts walking each other's TLBs, the first Xtensa lift in the
-process, guarded heaps, rule sets, a monitor per machine, UDP backends, two machines
+work run alone: two PowerPC harts per machine whose `tlbie` reaches the machine's other
+hart and no hart of the other thread's machine, the first Xtensa lift in the process, guarded heaps, rule sets, a monitor per machine, UDP backends, two machines
 logging at once with stderr captured, and worlds sealed and freed at once; then the board
 registry's refusal and the raw terminal's second owner. The parts that run guest code run
 again under the JIT. `tests/unit/test_instruments.c` checks the origin provider per thread.

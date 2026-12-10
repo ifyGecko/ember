@@ -540,6 +540,23 @@ lifting. Which CPU models a module has, what it models and what it leaves out ar
 part of this specification: they are in [`architecture.md`](architecture.md), section 5,
 and the README's status.
 
+What a module declares besides its lifter is its descriptor, `uam_isa` (`uam/isa.h`), one
+per ISA whatever the byte order: its name, address width, byte order (below, §10a) and
+fetch order, register table and helpers; `init`, `fini` and `reset`; `take_exception`,
+`irq_take`, `irq_wakeup` and `irq_input`; `sysreg_read` and `sysreg_write`; and the
+optional ones: `translate` and `xlate_class` (§10a), `gdb` (`uam_gdb_arch`: the target
+description, register numbering and widths a gdb stub serves for the harts of this ISA in
+one byte order, with `pc_state_bits` where pc bits select an instruction set), `save` and
+`restore` of the ISA's own state, `irq_lines` (what the interrupt observer is told),
+`switch_in` (a multiprocessor machine is about to run this hart after another: state the
+platform keeps once for all processors follows it), `pc_moved` (§10b), `access_state` (§6.1)
+and `reg_spaces` (§7.4). A module reaches the rest of the machine through its hart: `init`
+publishes the hart's line ends and declares its port ends on the hart's brick
+(`uam_cpu_brick`; each input into `uam_cpu_irq_sink`), the module reads time and arms its
+timers on the hart's clock (`cpu->clock`), reads the number its guest sees as the
+processor's own with `uam_cpu_arch_id`, and a CPU model setter refuses after sealing
+(`uam_cpu_model_check`).
+
 ## 10a. Delay slots and address translation (added for MIPS32)
 
 These capabilities were added to the core when MIPS32 became the second ISA;
@@ -989,7 +1006,7 @@ imark   0x80000010 {len=4}
 The guard, if any, comes first in its own column, then the result, then the op.
 
 Each block starts with a `block 0x...: N guest insns, N ops, N temps` line. An `imark` shows
-`,cont` or `,break`. Further access attributes print as `.x`, `.al`, `.acq`, `.rel` (`.sc` for both), `.unpriv` and `.phys`. An absent operand that a later one follows prints as `_`. The instrumentation ops print like the rest (`cov.32 A, B`, `cmplog.W a, b`, `frame.W target, kind, return {call|ret|...}`), but not their flags or a `CMPLOG`'s site: a split or eret `COV` looks like a counting one.
+`,cont` or `,break`. Further access attributes print as `.x`, `.al`, `.acq`, `.rel` (`.sc` for both), `.unpriv` and `.phys`. An absent operand that a later one follows prints as `_`. The instrumentation ops print like the rest (`cov.32 A, B`, `cmplog.W a, b`, `frame.W a, b, c {call|ret|eret}`), but not their flags or a `CMPLOG`'s site: a split or eret `COV` looks like a counting one.
 Immediates below 10 are decimal and the rest hex. A register offset prints by name when the
 ISA's table has one of that width (`{reg+N}` otherwise), and a system register as `{sys 0xN}`.
 
