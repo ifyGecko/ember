@@ -120,7 +120,7 @@ alone, and a board-side program that names `m->bus` fails to compile
 | `debug.h` | A debugger's access to a machine: a hart's memory read and written without device side effects, in the space it executes in (virtual through its translation, or physical), the `[p:]ADDR+LEN` range syntax, registers of the ISA's debugger view; used by the gdb stub, `--dump-mem` and the monitor | `src/debug` |
 | `gdbstub.h` | gdb remote protocol server on top of hooks, watchpoints and `isa->gdb`; a stub serves the processors of one ISA in one byte order, each a thread (all-stop); a machine of several ISAs or orders takes a stub per ISA and order, served together | `src/debug` |
 | `monitor.h` | The monitor: a live command channel into a run (Unix socket, loopback TCP, stdio, Ctrl-A m on a raw stdio console), its line / JSON protocol, the run loop that stops and goes on (`uam_monitor_serve`), and commands a board adds (`uam_monitor_add_command`); `docs/monitor.md` | `src/monitor` |
-| `runner.h` | The stock command line as a library entry point (`uam_run_main`), and runner extensions: options plus setup/attach/finish callbacks that contribute coverage sites, iteration boundaries or a fuzz frontend without the runner knowing what they are for | `src/runner`; stock extensions in `fuzz/stock_exts.c` |
+| `runner.h` | The stock command line as a library entry point (`uam_run_main`; one call at a time per process, [`threads.md`](threads.md)), and runner extensions: options plus setup/attach/finish callbacks that contribute coverage sites, iteration boundaries or a fuzz frontend without the runner knowing what they are for | `src/runner`; stock extensions in `fuzz/stock_exts.c` |
 | `boards.h` | The stock boards and their registration, and board helpers (`uam_board_add_mmio_rules`, `uam_board_add_uart_input`, `uam_board_open_disk`) | `boards/stock.c`, `boards/mmio_rules.c` |
 | `pass.h` | IR → IR transformations run on every new block, after the optimizer and before native compilation (instrumentation); block editing helpers | `analysis/*`; registered with `uam_exec_add_pass` |
 | `coverage.h` | Edge coverage as an observing instrument on one hart or on every hart of the machine (`uam_coverage_create` with sites, `uam_coverage_create_blocks` with block options): the first hart it covers counts in the caller's state, the others in copies of it the instrument keeps (`uam_coverage_state`), one coverage per hart; removed, the harts count no more | `src/machine/coverage.c` |
@@ -136,7 +136,7 @@ alone, and a board-side program that names `m->bus` fails to compile
 | `fuzz_campaign.h` | The campaign engine: what a fuzzer keeps between runs (the coverage classes, paths and crashes seen), the judgement of each new run against it, and batches of mutations of one corpus entry, with the input-to-state and trim stages | `fuzz/campaign.c` |
 | `fuzz_mutate.h` | The input mutator: havoc operators picked by weight, splicing, dictionaries; deterministic from its seed | `fuzz/mutate.c` |
 | `fuzz_i2s.h` | Input-to-state candidates: for each compare a run logged (`cmp.h`), the inputs that put one operand where the other was found | `fuzz/i2s.c` |
-| `common.h` | Types every module shares: status codes, the bit-vector helpers that implement the IR's width rules, logging, the ABI version (`UAM_ABI_VERSION`) | the core |
+| `common.h` | Types every module shares: status codes, the bit-vector helpers that implement the IR's width rules, logging (a threshold and a stamp switch, atomic; each line written with one call), the ABI version (`UAM_ABI_VERSION`) | the core |
 | `access.h` | Memory access attributes (byte order, alignment, physical, unprivileged, ...): the vocabulary the IR's memory ops and the bus share, so that neither header includes the other | data only |
 | `cmp.h` | The compare pass (`UAM_OP_CMPLOG` in front of each compare it recognises in the IR, flags ISAs' compares and constant offsets included) and the state it reports to: the log of a run's distinct (site, a, b), for a fuzzer's input-to-state stage; on a machine, the observing instrument `uam_cmp_create` (type `cmp`, on a hart or every hart; `uam_cmp_attach` detaches and attaches its state) | `analysis/cmp.c` (the pass), `src/exec/cmp.c` (the state, `uam_exec_set_cmp`), `src/machine/hart_tools.c` (the instrument) |
 
@@ -843,6 +843,11 @@ devices.
   `max_stall` timer events with no instruction retired, a waiting hart stops skipping time and
   blocks on host input, or the run ends as a livelock if no input source exists. Each of these
   decisions is made in virtual time.
+- **Threads**: a world runs on the thread that calls it, and a machine is touched by one
+  thread at a time; two worlds run on two threads at once. What the process shares (the log,
+  the board registry, the raw terminal), what may be called from another thread or a signal
+  handler, what a brick's author must not do, and how to run the threads tests under the
+  thread sanitizer: [`threads.md`](threads.md).
 - **Hosts**: nothing a guest sees depends on the machine ember runs on. The interpreter is
   plain C11. The JIT is one host-independent core (`src/exec/jit.c`: the runtime context and C
   bridges, the deferred-write, cold-op, register-allocation and flag-fusion analyses, the code

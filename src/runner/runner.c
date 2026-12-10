@@ -838,6 +838,9 @@ static bool split_kv(char *s, const char **k, const char **v)
 
 /* ---- signals and console quit -------------------------------------------- */
 
+/* The machine (or the fuzz session) SIGINT and SIGTERM stop: one per process, as the
+ * runner is (runner.h). The handler calls only uam_fuzz_abort and uam_machine_stop, which
+ * are safe from a signal handler (machine.h). */
 static uam_machine *volatile g_machine;
 static uam_fuzz *volatile g_fuzz;
 

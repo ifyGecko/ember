@@ -23,8 +23,8 @@
  * refused, and a second owner of the raw terminal (stdin on a pseudo-terminal) is
  * refused, whichever of two threads asks first.
  *
- * Run under ThreadSanitizer (meson setup -Db_sanitize=thread) it reports any state the
- * two threads share; as a plain run it checks the results.
+ * Run under the thread sanitizer (the build is in docs/threads.md) it reports any state
+ * the two threads share; as a plain run it checks the results.
  */
 #define _XOPEN_SOURCE 700  /* posix_openpt, grantpt, unlockpt, ptsname */
 #include <arpa/inet.h>

@@ -108,9 +108,12 @@ typedef struct uam_runner_ext {
     int        (*finish)(void *st, uam_machine *m, bool fuzzed, int rc);
 } uam_runner_ext;
 
-/* The stock runner with the stock extensions. */
+/* The stock runner with the stock extensions, and with the given extensions. Not
+ * re-entrant: one call at a time per process. The runner keeps process-wide state of its
+ * own (the extensions and their option table, the machine its SIGINT/SIGTERM handler
+ * stops, the symbols of --backtrace, the --mmio-rule and trace tables, getopt's place)
+ * and runs one world on the calling thread (docs/threads.md). */
 int uam_run_main(int argc, char **argv);
-/* The stock runner with the given extensions. */
 int uam_run_main_ext(int argc, char **argv, const uam_runner_ext *const *exts, size_t n_exts);
 
 /* The stock extensions (fuzz/stock_exts.c). */

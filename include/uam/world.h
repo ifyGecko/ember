@@ -25,6 +25,11 @@
  *         uam_machine_run(m, 1000);
  *     uam_world_free(w);
  *
+ * Threads. A world, its machines and its backends are touched by one thread at a time:
+ * the one that builds, seals and runs it. Two worlds run on two threads at once; what
+ * they share in the process is atomic or written before any world runs
+ * (docs/threads.md).
+ *
  * Names. A machine's name is unique in its world and follows the brick name rule
  * ([a-z0-9_.-]+). A brick's path is "machine/brick"; where the world has one machine,
  * "brick" alone names a brick of it. The world's own bricks (its runner, its backends:

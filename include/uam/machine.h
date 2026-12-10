@@ -329,9 +329,12 @@ uam_clock  *uam_machine_clock(uam_machine *m);
  * every hart, interleaved (uam_machine_add_harts), until something stops it, or for
  * max_insns instructions in all (0: no limit). uam_machine_stop requests a stop with a
  * status (an exit code; what TRAP HALT and a test finisher report): safe from a device, a
- * hook, or a signal handler. From a device or a hook whichever hart runs stops at the next
- * instruction boundary; under the JIT a request from a
- * signal handler is seen at a block boundary at most a few thousand blocks on.
+ * hook, or a signal handler (one that interrupts the thread running the machine, or any
+ * in a program of one thread), and the only call on a machine that is; no call on a
+ * machine is safe from another thread while it runs (docs/threads.md). From a device or a
+ * hook whichever hart runs stops at the next instruction boundary; under the JIT a
+ * request from a signal handler is seen at a block boundary at most a few thousand blocks
+ * on.
  * stop_pending: a stop was requested and is still standing: a run returns
  * UAM_STOP_REQUEST at once until it is withdrawn (cancel_stop; a snapshot restore
  * withdraws it too). The time bounds are deterministic (no host time is involved): the run
@@ -496,7 +499,8 @@ uam_brick *uam_machine_resets(uam_machine *m);
  * its state, saved in snapshots as the record "state/reset-domain/NAME".
  *
  * uam_reset_domain: NULL, logged, as for any placing, or `parent` not a reset domain.
- * uam_reset_domain_pulse: the domain's reset requested (NULL or not a domain: nothing).
+ * uam_reset_domain_pulse: the domain's reset requested (NULL or not a domain: nothing);
+ * from the thread that runs the machine, not from a signal handler or another thread.
  * uam_brick_is_reset_domain: whether b is one. uam_reset_domain_of: the domain brick b
  * is put under (NULL: none). uam_reset_domain_member: the bricks put under `domain`
  * itself, in the order placed, i-th (NULL beyond the last).

@@ -443,7 +443,8 @@ Not built yet (in `TODO.md`):
 - fuzzing several live emulations together (not planned until a target needs
   it: the port as the input, from a snapshot taken after the peers' handshake,
   covers the usual cases);
-- several machines on several host threads (one process, one thread works);
+- the machines of one world on several host threads (a world of linked machines runs on
+  one thread; [`threads.md`](threads.md));
 - `uam-run` driving more than one machine;
 - a machine on more than one hub that keeps time (several buses on one hub
   are fine, and so are several hubs when at most one keeps time);
