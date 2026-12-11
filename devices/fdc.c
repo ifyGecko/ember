@@ -85,7 +85,8 @@ static int params_of(uint8_t c)
 
 static void result(fdc *f, const uint8_t *r, unsigned n)
 {
-    memcpy(f->res, r, n);
+    if (n)
+        memcpy(f->res, r, n);
     f->nres = (uint8_t)n;
     f->rpos = 0;
     f->phase = n ? PH_RESULT : PH_CMD;

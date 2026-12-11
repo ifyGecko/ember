@@ -499,7 +499,7 @@ static void command(ide_ch *c, uint8_t cmd)
 static uint64_t data_read(ide_ch *c, unsigned size)
 {
     if (c->phase != PH_DATA_IN)
-        return 0xFFFFFFFFu & ((1ull << (8 * size)) - 1);
+        return size >= 4 ? 0xFFFFFFFFu : (1ull << (8 * size)) - 1;
     uint64_t v = 0;
     for (unsigned i = 0; i < size && c->pos < c->len; i++)
         v |= (uint64_t)c->buf[c->pos++] << (8 * i);
