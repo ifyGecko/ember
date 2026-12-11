@@ -178,7 +178,8 @@ FUZZ -t blocks --trace-range 0x80000282:0x800003b8 --trace-after 480 --fuzz-repl
 ```
 
 Reading a `mmio` line: `r`/`w`, the access size in bytes, the address, the device and
-offset, the value, then the instruction that made the access. A register on the crashing
+offset, the value, ` reg=NAME` when the device names its registers (a register table),
+then the instruction that made the access. A register on the crashing
 path that `always` reads the same value, on a device that is only a stub, is the first
 suspect for an emulation gap.
 
