@@ -3729,8 +3729,8 @@ Made by the user on 2026-12-11; the text builds on them and does not reopen them
    its save layout: by default the declared registers in order; a device may state its
    own order and widths, add hidden fields, or keep its hand-written save and restore
    while the table supplies decode, reset, peek and names.
-2. Every stock family that fits a table converts in step 4 (the inventory's 1 full and 23
-   table-plus-callbacks): the library first, then a proving set, then the rest in batches
+2. Every stock family that fits a table converts in step 4 (the inventory's 1 full and 22
+   table-plus-callbacks; PCI configuration space keeps its own table and gains names, 17.11): the library first, then a proving set, then the rest in batches
    by family, each batch a stage. The 15 hand-written families stay hand-written. The
    skills' device template becomes table-based.
 3. The float core is correct as it lands: pure integer, no host float, no `__int128`
