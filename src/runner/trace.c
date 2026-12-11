@@ -7,6 +7,7 @@
 #include "uam/cpu.h"
 #include "uam/isa.h"
 #include "uam/link.h"
+#include "uam/regs.h"
 #include "uam/wire.h"
 
 #include "trace.h"
@@ -49,6 +50,15 @@ static bool in_window(const rtrace *t, bool *ok, uam_origin *o)
 
 /* ---- device accesses --------------------------------------------------------- */
 
+/* " reg=NAME" for a device that names its registers: the one at off now (after the
+ * access), nothing when no register is there. */
+static void put_reg_name(FILE *out, const uam_device *dev, uint64_t off, bool is_write)
+{
+    char buf[128];
+    if (uam_device_reg_name(dev, off, is_write, buf, sizeof(buf)))
+        fprintf(out, " reg=%s", buf);
+}
+
 static rt_reg *reg_get(rtrace *t, unsigned space, uint64_t addr)
 {
     uint32_t h = (uint32_t)(((addr + space) * UINT64_C(0x9E3779B97F4A7C15)) >> 40)
@@ -80,6 +90,7 @@ static void reg_count(rtrace *t, unsigned space, const uam_region *r, uint64_t a
         const uam_region_info ri = r ? uam_region_info_of(r) : (uam_region_info){ 0 };
         e->region = r ? ri.name : NULL;
         e->off = r ? addr - ri.base : 0;
+        e->dev = r ? ri.dev : NULL;
         e->first_pc = ok ? o->pc : 0;
     }
     if (st != UAM_OK)
@@ -111,17 +122,23 @@ static void on_dev(void *ctx, const uam_region *r, uint64_t addr, unsigned size,
     reg_count(t, sp->index, r, addr, is_write, val, st, &o, ok);
     if (!(t->flags & RT_MMIO))
         return;
+    const uam_device *dev = NULL;
+    uint64_t off = 0;
     if (r) {
         const uam_region_info ri = uam_region_info_of(r);
         fprintf(t->out, "mmio: %c %u 0x%llx %s+0x%llx = 0x%0*llx", is_write ? 'w' : 'r', size,
                 (unsigned long long)addr, ri.name ? ri.name : "?",
                 (unsigned long long)(addr - ri.base), (int)size * 2, (unsigned long long)val);
+        dev = ri.dev;
+        off = addr - ri.base;
     } else {
         fprintf(t->out, "mmio: %c %u 0x%llx unmapped = 0x%0*llx", is_write ? 'w' : 'r', size,
                 (unsigned long long)addr, (int)size * 2, (unsigned long long)val);
     }
     if (st != UAM_OK)
         fprintf(t->out, " (%s)", uam_status_str(st));
+    if (dev && uam_device_ops_of(dev)->regs)
+        put_reg_name(t->out, dev, off, is_write);
     put_space(t, sp);
     put_origin(t->out, ok, &o);
     fputc('\n', t->out);
@@ -454,6 +471,19 @@ static int reg_cmp(const void *a, const void *b)
     return x->addr < y->addr ? -1 : x->addr > y->addr;
 }
 
+/* A register's names at the summary: the read name, the write name, or "R/W" when it
+ * was read and written and the two differ. */
+static void put_reg_names(FILE *out, const rt_reg *e)
+{
+    char rn[128], wn[128];
+    const char *r = e->reads ? uam_device_reg_name(e->dev, e->off, false, rn, sizeof(rn)) : NULL;
+    const char *w = e->writes ? uam_device_reg_name(e->dev, e->off, true, wn, sizeof(wn)) : NULL;
+    if (r && w && strcmp(r, w))
+        fprintf(out, " reg=%s/%s", r, w);
+    else if (r || w)
+        fprintf(out, " reg=%s", r ? r : w);
+}
+
 static void mmio_summary(rtrace *t)
 {
     rt_reg *list = t->n_reg ? malloc(sizeof(*list) * t->n_reg) : NULL;
@@ -490,6 +520,8 @@ static void mmio_summary(rtrace *t)
                 (unsigned long long)e->first_pc);
         if (e->space < t->n_spaces)
             put_space(t, &t->spaces[e->space]);
+        if (e->dev && uam_device_ops_of(e->dev)->regs)
+            put_reg_names(t->out, e);
         fputc('\n', t->out);
     }
     if (n > 1)

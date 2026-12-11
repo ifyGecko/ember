@@ -16,6 +16,7 @@
 #include "uam/heap.h"
 #include "uam/name.h"
 #include "uam/port.h"
+#include "uam/regs.h"
 #include "uam/snapshot.h"
 #include "uam/wire.h"
 #include "uam/world.h"
@@ -317,9 +318,10 @@ static void put_brick(uam_monitor_call *c, uam_machine *m, uam_brick *b)
         for (unsigned i = 0; i < uam_space_nregions(sp); i++)
             regions += uam_region_info_of(uam_space_region_at(sp, i)).dev == d;
     }
-    uam_monitor_print(c, "%s %s %s regions=%u%s%s", uam_kind_name(uam_brick_kind(b)),
+    uam_monitor_print(c, "%s %s %s regions=%u%s%s%s", uam_kind_name(uam_brick_kind(b)),
                       uam_brick_type_name(b) ? uam_brick_type_name(b) : "?",
                       uam_brick_name(b), regions, uam_device_ops_of(d)->peek ? " peek" : "",
+                      uam_device_ops_of(d)->regs ? " regs" : "",
                       b->type->describe ? " describe" : "");
 }
 
@@ -437,11 +439,16 @@ static void cmd_dev(uam_monitor_call *c, void *ctx)
                               nsp > 1 ? space_name(sp) : "");
         }
     }
-    if (d->brick.type->describe) {
-        line_ctx lc = { c };
+    /* Its description, then its registers (a table device's default description is that
+     * listing: shown once). */
+    const bool regs = uam_device_ops_of(d)->regs != NULL;
+    line_ctx lc = { c };
+    if (d->brick.type->describe && d->brick.type->describe != uam_regs_describe)
         d->brick.type->describe(&d->brick, put_line, &lc);
+    if (regs)
+        uam_device_reg_lines(d, put_line, &lc);
+    if (d->brick.type->describe || regs)
         return;
-    }
     if (!uam_device_ops_of(d)->peek) {
         uam_monitor_print(c, "(the device can neither describe itself nor be read without "
                           "side effects)");

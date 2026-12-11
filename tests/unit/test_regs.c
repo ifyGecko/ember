@@ -13,9 +13,13 @@
 
 #include "test_machine.h"
 #include "uam/debug.h"
+#include "uam/host.h"
 #include "uam/isa/riscv.h"
+#include "uam/monitor.h"
 #include "uam/regs.h"
 #include "uam/snapshot.h"
+
+#include "trace.h"
 
 static int n_checks, n_failed;
 
@@ -2121,6 +2125,323 @@ static void test_equivalence(void)
     tm_free(m);
 }
 
+/* ---- 15. the tools' side: names, the listing, the trace, the monitor, a debugger ---- */
+
+typedef struct tdev {
+    uam_reg_device rd;
+    uint8_t  lsr, lcr, dll, idx, sel;
+    uint32_t prio[300], bk[2], ctrl;
+    uint64_t rte[2];
+    int      side;
+} tdev;
+
+static uam_status t_side(uam_reg_device *rd, const uam_reg *r, unsigned i, uint64_t *v)
+{
+    (void)r; (void)i;
+    *v = (uint64_t)((tdev *)rd)->side++;
+    return UAM_OK;
+}
+
+static uam_status t_ignore(uam_reg_device *rd, const uam_reg *r, unsigned i, uint64_t old,
+                           uint64_t val, uint64_t mask)
+{
+    (void)rd; (void)r; (void)i; (void)old; (void)val; (void)mask;
+    return UAM_OK;
+}
+
+static uam_status t_fail(uam_reg_device *rd, const uam_reg *r, unsigned i, uint64_t old,
+                         uint64_t val, uint64_t mask)
+{
+    (void)rd; (void)r; (void)i; (void)old; (void)val; (void)mask;
+    return UAM_ERR_FAULT;
+}
+
+static const uam_field t_lsr_fields[] = { { "DR", 0, 1 }, { "THRE", 5, 1 }, { "TEMT", 6, 1 } };
+static const uam_reg t_io_regs[] = {
+    { .name = "RTE.lo", .off = 0x10, .width = 4, .count = 2, .stride = 2,
+      UAM_REG_ARRAY_AT(tdev, rte), .wmask = ~0ull },
+    { .name = "RTE.hi", .off = 0x11, .width = 4, .count = 2, .stride = 2,
+      UAM_REG_ARRAY_AT(tdev, rte), .slsb = 32, .wmask = ~0ull },
+};
+static const uam_reg_table t_io = { .name = "io", .regs = t_io_regs, .nregs = 2 };
+static const uam_reg t_regs[] = {
+    { .name = "DLL", .off = 0x0, .width = 1, .flags = UAM_REG_COND, UAM_REG_AT(tdev, dll),
+      UAM_REG_COND_AT(tdev, lcr, 0x80, 0x80), .wmask = 0xFF },
+    { .name = "RBR", .off = 0x0, .width = 1, .flags = UAM_REG_RD, .read = t_side },
+    { .name = "THR", .off = 0x0, .width = 1, .flags = UAM_REG_WR, .write = t_ignore },
+    { .name = "LCR", .off = 0x3, .width = 1, UAM_REG_AT(tdev, lcr), .wmask = 0xFF },
+    { .name = "LSR", .off = 0x5, .width = 1, UAM_REG_AT(tdev, lsr), .fields = t_lsr_fields,
+      .nfields = 3 },
+    { .name = "PRIO", .off = 0x10, .width = 4, .count = 300, .stride = 4,
+      UAM_REG_ARRAY_AT(tdev, prio), .wmask = ~0ull },
+    { .name = "IDX", .off = 0x500, .width = 1, UAM_REG_AT(tdev, idx), .wmask = 0xFF },
+    { .name = "IOWIN", .off = 0x504, .width = 4, .flags = UAM_REG_WINDOW, .window = &t_io,
+      UAM_REG_INDEX_AT(tdev, idx, 0xFF) },
+    { .name = "SEL", .off = 0x510, .width = 1, UAM_REG_AT(tdev, sel), .wmask = 0xFF },
+    { .name = "BK", .off = 0x514, .width = 4, .count = 2, .flags = UAM_REG_BANK,
+      UAM_REG_BANK_AT(tdev, sel, 0xFF), UAM_REG_ARRAY_AT(tdev, bk), .wmask = ~0ull },
+    { .name = "CTRL", .off = 0x520, .width = 4, UAM_REG_AT(tdev, ctrl), .wmask = ~0ull },
+    { .name = "BAD", .off = 0x524, .width = 4, .write = t_fail },
+};
+static const uam_reg_table t_table = { .name = "tools", .regs = t_regs, .nregs = 12 };
+static const uam_device_ops t_ops = {
+    .brick = { .kind = UAM_KIND_DEVICE, .type = "test-tools", .flags = UAM_BRICK_STATELESS,
+               .describe = uam_regs_describe },
+    .read = uam_regs_read, .write = uam_regs_write, .peek = uam_regs_peek, .regs = uam_regs_view,
+};
+
+static void t_own_describe(uam_brick *b, void (*line)(void *ctx, const char *text), void *ctx)
+{
+    (void)b;
+    line(ctx, "own description");
+}
+
+static const uam_reg t_small_regs[] = {
+    { .name = "ONLY", .off = 0x0, .width = 4, .reset = 0x5 },
+};
+static const uam_reg_table t_small = { .name = "small", .regs = t_small_regs, .nregs = 1 };
+static const uam_device_ops t_own_ops = {
+    .brick = { .kind = UAM_KIND_DEVICE, .type = "test-own", .flags = UAM_BRICK_STATELESS,
+               .describe = t_own_describe },
+    .read = uam_regs_read, .write = uam_regs_write, .peek = uam_regs_peek, .regs = uam_regs_view,
+};
+
+/* A hand-written device: no regs op. */
+static uam_status th_read(uam_device *d, uint64_t off, unsigned size, uint64_t *val)
+{
+    (void)d; (void)off; (void)size;
+    *val = 0x22;
+    return UAM_OK;
+}
+
+static uam_status th_write(uam_device *d, uint64_t off, unsigned size, uint64_t val)
+{
+    (void)d; (void)off; (void)size; (void)val;
+    return UAM_OK;
+}
+
+static const uam_device_ops th_ops = {
+    .brick = { .kind = UAM_KIND_DEVICE, .type = "test-hand", .flags = UAM_BRICK_STATELESS },
+    .read = th_read, .write = th_write, .peek = th_read,
+};
+
+typedef struct lines { char l[400][96]; unsigned n; } lines;
+
+static void collect(void *ctx, const char *text)
+{
+    lines *ls = ctx;
+    if (ls->n < 400)
+        snprintf(ls->l[ls->n], sizeof(ls->l[0]), "%s", text);
+    ls->n++;
+}
+
+typedef struct each_ctx { unsigned n; uint64_t prio299, rte_hi1, bk1; } each_ctx;
+
+static void each_fn(void *ctx, const uam_reg *r, unsigned i, uint64_t off)
+{
+    each_ctx *e = ctx;
+    e->n++;
+    if (!strcmp(r->name, "PRIO") && i == 299)
+        e->prio299 = off;
+    if (!strcmp(r->name, "RTE.hi") && i == 1)
+        e->rte_hi1 = off;
+    if (!strcmp(r->name, "BK") && i == 1)
+        e->bk1 = off;
+}
+
+static char *read_all(FILE *f)
+{
+    fflush(f);
+    long n = ftell(f);
+    rewind(f);
+    char *buf = calloc(1, (size_t)n + 1);
+    if (buf && fread(buf, 1, (size_t)n, f) != (size_t)n)
+        buf[0] = 0;
+    return buf;
+}
+
+static char *mon(uam_monitor *mo, const char *cmd)
+{
+    char *out = NULL;
+    uam_monitor_execute(mo, cmd, &out);
+    return out;
+}
+
+static void test_tools(void)
+{
+    uam_machine *m = machine();
+    tdev *t = uam_reg_device_new(m, "dev", sizeof(tdev), &t_ops, &t_table);
+    tdev *o = uam_reg_device_new(m, "own", sizeof(tdev), &t_own_ops, &t_small);
+    uam_device *h = uam_device_new(m, "devb", sizeof(uam_device), &th_ops);
+    sdev *sl = uam_reg_device_new(m, "slots", sizeof(sdev), &s_ops_le, &s_table);
+    if (!t || !o || !h || !sl) {
+        CHECK(0, "the tools' devices");
+        tm_free(m);
+        return;
+    }
+    uam_reg_device_set_slots(&sl->rd, 2);
+    map(m, t, BASE, 0x1000);
+    map(m, h, BASE + 0x1000, 0x10);
+    map(m, o, BASE + 0x2000, 0x10);
+    map(m, sl, BASE + 0x3000, 0x10);
+    tm_sealed(m);
+    t->lsr = 0x60;
+    t->dll = 0x0C;
+    t->prio[3] = 1;
+    t->idx = 0x10;
+    t->rte[0] = 0x0000000200010000ull;
+    t->sel = 1;
+    t->bk[0] = 0xA;
+    t->bk[1] = 0xB;
+
+    /* The listing. */
+    static lines ls;
+    memset(&ls, 0, sizeof(ls));
+    uam_regs_describe(&t->rd.dev.brick, collect, &ls);
+    static const struct { unsigned k; const char *want; } wl[] = {
+        { 0, "+0x000 DLL = 0x0c (inactive)" },
+        { 1, "+0x000 RBR (read has side effects)" },
+        { 2, "+0x000 THR (write-only)" },
+        { 3, "+0x003 LCR = 0x00" },
+        { 4, "+0x005 LSR = 0x60  DR=0x0 THRE=0x1 TEMT=0x1" },
+        { 5, "+0x010 PRIO[0] = 0x00000000" },
+        { 8, "+0x01c PRIO[3] = 0x00000001" },
+        { 260, "+0x40c PRIO[255] = 0x00000000" },
+        { 261, "+0x410 PRIO[256..299] (44 more not shown)" },
+        { 262, "+0x500 IDX = 0x10" },
+        { 263, "+0x504 IOWIN = 0x00010000" },
+        { 264, "+0x504 IOWIN:RTE[0].lo = 0x00010000" },
+        { 265, "+0x504 IOWIN:RTE[1].lo = 0x00000000" },
+        { 266, "+0x504 IOWIN:RTE[0].hi = 0x00000002" },
+        { 267, "+0x504 IOWIN:RTE[1].hi = 0x00000000" },
+        { 268, "+0x510 SEL = 0x01" },
+        { 269, "+0x514 BK[0] = 0x0000000a" },
+        { 270, "+0x514 BK[1] = 0x0000000b" },
+        { 271, "+0x520 CTRL = 0x00000000" },
+        { 272, "+0x524 BAD = 0x00000000" },
+    };
+    CHECK(ls.n == 273, "the listing has %u lines", ls.n);
+    for (unsigned k = 0; k < sizeof(wl) / sizeof(*wl); k++)
+        CHECK(!strcmp(ls.l[wl[k].k], wl[k].want), "listing line %u: '%s', want '%s'", wl[k].k,
+              ls.l[wl[k].k], wl[k].want);
+    CHECK(t->side == 0, "the listing reads nothing with side effects");
+    lines ls2;
+    memset(&ls2, 0, sizeof(ls2));
+    uam_device_reg_lines(h, collect, &ls2);
+    CHECK(ls2.n == 0, "no listing for a device without the op");
+    each_ctx ec = { 0 };
+    uam_device_reg_each(&t->rd.dev, each_fn, &ec);
+    CHECK(ec.n == 1 + 1 + 1 + 1 + 1 + 300 + 1 + 1 + 4 + 1 + 2 + 1 + 1 && ec.prio299 == 0x4BC
+          && ec.rte_hi1 == 0x504 && ec.bk1 == 0x514, "reg_each: every instance, a window's inner "
+          "registers at its offset (%u)", ec.n);
+
+    /* Names. */
+    char nm[64];
+    const char *n;
+    n = uam_device_reg_name(&t->rd.dev, 5, false, nm, sizeof(nm));
+    CHECK(n && !strcmp(n, "LSR"), "name: plain");
+    n = uam_device_reg_name(&t->rd.dev, 0x1E, false, nm, sizeof(nm));
+    CHECK(n && !strcmp(n, "PRIO[3]"), "name: array");
+    n = uam_device_reg_name(&t->rd.dev, 0x514, true, nm, sizeof(nm));
+    CHECK(n && !strcmp(n, "BK[1]"), "name: bank");
+    t->idx = 0x13;
+    n = uam_device_reg_name(&t->rd.dev, 0x504, false, nm, sizeof(nm));
+    CHECK(n && !strcmp(n, "IOWIN:RTE[1].hi"), "name: window (%s)", n ? n : "NULL");
+    t->idx = 0x10;
+    n = uam_device_reg_name(&t->rd.dev, 0, false, nm, sizeof(nm));
+    CHECK(n && !strcmp(n, "RBR"), "name: overlay off");
+    t->lcr = 0x80;
+    n = uam_device_reg_name(&t->rd.dev, 0, false, nm, sizeof(nm));
+    CHECK(n && !strcmp(n, "DLL"), "name: overlay switched");
+    t->lcr = 0;
+    n = uam_device_reg_name(&t->rd.dev, 0, true, nm, sizeof(nm));
+    CHECK(n && !strcmp(n, "THR"), "name: the other direction");
+    n = uam_device_reg_name(&sl->rd.dev, 9, false, nm, sizeof(nm));
+    CHECK(n && !strcmp(n, "S2"), "name: a slot");
+    strcpy(nm, "untouched");
+    CHECK(!uam_device_reg_name(&t->rd.dev, 0x4F0, false, nm, sizeof(nm))
+          && !strcmp(nm, "untouched"), "name: unlisted");
+    CHECK(!uam_device_reg_name(h, 0, false, nm, sizeof(nm)), "name: a device without the op");
+
+    /* The trace. */
+    FILE *out = tmpfile();
+    static rtrace rt;
+    memset(&rt, 0, sizeof(rt));
+    rt.flags = RT_MMIO | RT_MMIO_SUM;
+    CHECK(rtrace_place(&rt, m, NULL, out), "the runner's trace");
+    wr(m, BASE + 0x520, 4, LE, 0x11);
+    wr(m, BASE + 0x524, 4, LE, 0x1);
+    wr(m, BASE + 0x1000, 4, LE, 0x22);
+    rdv(m, BASE + 0x1000, 4, LE);
+    rdv(m, BASE + 0x0, 1, LE);
+    wr(m, BASE + 0x0, 1, LE, 0x41);
+    rdv(m, BASE + 0x5, 1, LE);
+    rtrace_finish(&rt);
+    rtrace_remove(&rt);
+    char *text = read_all(out);
+    fclose(out);
+    CHECK(text && strstr(text, "mmio: w 4 0x10000520 dev+0x520 = 0x00000011 reg=CTRL\n"),
+          "trace: a table device's line names its register");
+    CHECK(text && strstr(text, "mmio: w 4 0x10000524 dev+0x524 = 0x00000001 (access fault) reg=BAD\n"),
+          "trace: after the status");
+    CHECK(text && strstr(text, "mmio: w 4 0x10001000 devb+0x0 = 0x00000022\n")
+          && strstr(text, "mmio: r 4 0x10001000 devb+0x0 = 0x00000022\n"),
+          "trace: a hand-written device's line as before");
+    CHECK(text && strstr(text, "mmio: r 1 0x10000000 dev+0x0 = 0x00 reg=RBR\n")
+          && strstr(text, "mmio: w 1 0x10000000 dev+0x0 = 0x41 reg=THR\n"),
+          "trace: a direction pair");
+    CHECK(text && strstr(text, "mmio:   0x10000520 dev+0x520: 0 reads, 1 writes (last 0x11), "
+                         "first pc=0x0 reg=CTRL\n"), "summary: reg=NAME at the end");
+    CHECK(text && strstr(text, "mmio:   0x10000000 dev+0x0: 1 reads (always 0x0), 1 writes "
+                         "(last 0x41), first pc=0x0 reg=RBR/THR\n"), "summary: a pair");
+    CHECK(text && strstr(text, "mmio:   0x10001000 devb+0x0: 1 reads (always 0x22), 1 writes "
+                         "(last 0x22), first pc=0x0\n"), "summary: a hand-written device as "
+          "before");
+    if (n_failed && text)
+        fprintf(stderr, "%s", text);
+    free(text);
+
+    /* The monitor. */
+    uam_host *host = uam_host_create();
+    uam_monitor *mo = host ? uam_monitor_create(m, host, NULL) : NULL;
+    CHECK(mo != NULL, "a monitor");
+    if (mo) {
+        char *b1 = mon(mo, "bricks dev"), *b2 = mon(mo, "bricks devb");
+        CHECK(b1 && !strcmp(b1, "device test-tools dev regions=1 peek regs describe\n"),
+              "bricks: a table device (%s)", b1 ? b1 : "");
+        CHECK(b2 && !strcmp(b2, "device test-hand devb regions=1 peek\n"),
+              "bricks: a hand-written one (%s)", b2 ? b2 : "");
+        char *d1 = mon(mo, "dev dev"), *d2 = mon(mo, "dev own"), *d3 = mon(mo, "dev devb");
+        const char *dll = d1 ? strstr(d1, "+0x000 DLL") : NULL;
+        CHECK(d1 && strstr(d1, "region dev 0x10000000+0x1000 prio 0\n+0x000 DLL = 0x0c (inactive)\n")
+              && dll && !strstr(dll + 1, "+0x000 DLL")
+              && strstr(d1, "+0x524 BAD = 0x00000000\ntype: test-tools\n"),
+              "dev: the regions, then the listing once (%s)", d1 ? d1 : "");
+        CHECK(d2 && strstr(d2, "region own 0x10002000+0x10 prio 0\nown description\n"
+                           "+0x000 ONLY = 0x00000005\n"), "dev: an own description, then the "
+              "listing (%s)", d2 ? d2 : "");
+        CHECK(d3 && strstr(d3, "region devb 0x10001000+0x10 prio 0\n+0x000 0x00000022\n")
+              && !strstr(d3, " reg"), "dev: a hand-written device's raw dump (%s)", d3 ? d3 : "");
+        free(b1);
+        free(b2);
+        free(d1);
+        free(d2);
+        free(d3);
+        uam_monitor_destroy(mo);
+    }
+    uam_host_destroy(host);
+
+    /* A debugger's refusal names the register. */
+    char why[256] = "";
+    uint8_t byte;
+    CHECK(uam_debug_read(uam_machine_hart(m, 0), BASE, true, &byte, 1, why, sizeof(why)) == 0
+          && !strcmp(why, "physical 0x10000000 is register RBR of device region 'dev' "
+                     "(test-tools), whose read has side effects"), "debug: %s", why);
+    CHECK(uam_debug_read(uam_machine_hart(m, 0), BASE + 5, true, &byte, 1, why, sizeof(why)) == 1
+          && byte == 0x60, "debug: a plain register reads");
+    tm_free(m);
+}
+
 int main(void)
 {
     test_state();
@@ -2137,6 +2458,7 @@ int main(void)
     test_kept();
     test_refusals();
     test_equivalence();
+    test_tools();
     printf("test_regs: %d checks, %d failed\n", n_checks, n_failed);
     return n_failed ? 1 : 0;
 }

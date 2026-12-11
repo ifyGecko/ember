@@ -6,6 +6,7 @@
 #include <string.h>
 
 #include "uam/debug.h"
+#include "uam/regs.h"
 
 bool uam_debug_vtop(uam_cpu *cpu, uint64_t va, uint64_t *pa)
 {
@@ -36,7 +37,15 @@ static void refused(const uam_space *sp, uint64_t pa, bool write, char *why, siz
         return;
     }
     const uam_region_info r = uam_region_info_of(found);
-    if (!write && r.kind == UAM_REGION_MMIO && r.dev && !uam_device_ops_of(r.dev)->peek)
+    char reg[128];
+    if (!write && r.kind == UAM_REGION_MMIO && r.dev && uam_device_ops_of(r.dev)->peek
+        && uam_device_ops_of(r.dev)->regs
+        && uam_device_reg_name(r.dev, pa - r.base, false, reg, sizeof(reg))) {
+        if (why && why_len)
+            snprintf(why, why_len, "physical 0x%llx is register %s of device region '%s' (%s), "
+                     "whose read has side effects", (unsigned long long)pa, reg,
+                     r.name ? r.name : "?", r.dev->brick.type->type);
+    } else if (!write && r.kind == UAM_REGION_MMIO && r.dev && !uam_device_ops_of(r.dev)->peek)
         say(why, why_len, "physical 0x%llx is device region '%s', whose device (%s) has no "
             "side-effect-free read (uam_device_ops.peek)", (unsigned long long)pa, r.name,
             r.dev->brick.type->type);

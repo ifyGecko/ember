@@ -45,6 +45,7 @@ typedef struct rt_reg {
     uint64_t    addr;
     const char *region;       /* NULL: unmapped */
     uint64_t    off;
+    const struct uam_device *dev;   /* the region's device (names its registers) */
     uint64_t    reads, writes;
     uint64_t    first_read, last_read, last_write;
     uint64_t    first_pc;
