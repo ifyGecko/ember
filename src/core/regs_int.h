@@ -85,4 +85,14 @@ static inline uint64_t regs_stored(const void *base, const uam_reg *r, unsigned 
 uam_status uam_regs_value(const uam_device *d, const uam_reg_view *v, const uam_reg *r,
                           unsigned i, uint64_t off, uint64_t *val);
 
+/*
+ * For test_regs.c alone: which path the library's read or write op (uam_regs_read,
+ * uam_regs_write) takes for an access of `size` bytes at byte offset `off` as the
+ * device's state stands now. ALONE: the inline path (an entry alone at its offset); MORE:
+ * the chain and slot path; ENGINE: the general engine, as uam_regs_access always takes.
+ * Nothing is accessed.
+ */
+enum { UAM_REGS_ROUTE_ENGINE, UAM_REGS_ROUTE_ALONE, UAM_REGS_ROUTE_MORE };
+int uam_regs_route(const uam_reg_device *rd, uint64_t off, unsigned size, bool write);
+
 #endif /* UAM_REGS_INT_H */

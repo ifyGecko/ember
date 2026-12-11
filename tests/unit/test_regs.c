@@ -3,9 +3,11 @@
  * access kind; sizes, lanes and byte order; whole registers; slots; arrays, banks,
  * windows, overlays and aliases; unlisted offsets; peek; reset; save layouts against
  * records written by hand, and a snapshot round trip; a kept save; every refusal of the
- * table check with its exact line; two table devices against hand-written twins; and the
- * tools' side (names, the listing, the trace, the monitor, a debugger's refusal).
+ * table check with its exact line; two table devices against hand-written twins; the
+ * tools' side (names, the listing, the trace, the monitor, a debugger's refusal); and the
+ * fast paths against the engine, access for access, on chains of every shape.
  */
+#include <stdarg.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -18,6 +20,9 @@
 #include "uam/monitor.h"
 #include "uam/regs.h"
 #include "uam/snapshot.h"
+
+#include "regs_mini_uart.h"
+#include "../../src/core/regs_int.h"
 
 #include "trace.h"
 
@@ -1704,235 +1709,7 @@ static void test_refusals(void)
 
 /* ---- 14. equivalence with hand-written devices -------------------------------------- */
 
-/* (a) A UART in miniature, as a table and as a switch. */
-typedef struct mu {
-    uam_reg_device rd;   /* the hand twin uses only rd.dev */
-    uint8_t  ier, lcr, dll, dlm, scr, thr_pending, n, last_thr;
-    uint8_t  fifo[16];
-    uam_signal irq;
-    unsigned shift;
-} mu;
-
-static void mu_update(mu *u)
-{
-    uam_signal_set(&u->irq, ((u->ier & 1) && u->n) || ((u->ier & 2) && u->thr_pending));
-}
-
-static uint8_t mu_pop(mu *u)
-{
-    if (!u->n)
-        return 0;
-    const uint8_t c = u->fifo[0];
-    memmove(u->fifo, u->fifo + 1, --u->n);
-    return c;
-}
-
-static uint8_t mu_iir(const mu *u)
-{
-    if ((u->ier & 2) && u->thr_pending)
-        return 0x02;
-    if ((u->ier & 1) && u->n)
-        return 0x04;
-    return 0x01;
-}
-
-static uint8_t mu_lsr(const mu *u)
-{
-    return (uint8_t)(0x60 | (u->n ? 1 : 0));
-}
-
-static uam_status mt_rbr(uam_reg_device *rd, const uam_reg *r, unsigned i, uint64_t *v)
-{
-    (void)r; (void)i;
-    *v = mu_pop((mu *)rd);
-    return UAM_OK;
-}
-
-static uam_status mt_thr(uam_reg_device *rd, const uam_reg *r, unsigned i, uint64_t old,
-                         uint64_t val, uint64_t mask)
-{
-    (void)r; (void)i; (void)old; (void)mask;
-    ((mu *)rd)->last_thr = (uint8_t)val;
-    ((mu *)rd)->thr_pending = 1;
-    return UAM_OK;
-}
-
-static uam_status mt_iir(uam_reg_device *rd, const uam_reg *r, unsigned i, uint64_t *v)
-{
-    (void)r; (void)i;
-    mu *u = (mu *)rd;
-    *v = mu_iir(u);
-    if (*v == 0x02)
-        u->thr_pending = 0;
-    return UAM_OK;
-}
-
-static uam_status mt_iir_peek(uam_reg_device *rd, const uam_reg *r, unsigned i, uint64_t *v)
-{
-    (void)r; (void)i;
-    *v = mu_iir((mu *)rd);
-    return UAM_OK;
-}
-
-static uam_status mt_fcr(uam_reg_device *rd, const uam_reg *r, unsigned i, uint64_t old,
-                         uint64_t val, uint64_t mask)
-{
-    (void)r; (void)i; (void)old; (void)mask;
-    if (val & 2)
-        ((mu *)rd)->n = 0;
-    return UAM_OK;
-}
-
-static uam_status mt_lsr(uam_reg_device *rd, const uam_reg *r, unsigned i, uint64_t *v)
-{
-    (void)r; (void)i;
-    *v = mu_lsr((mu *)rd);
-    return UAM_OK;
-}
-
-static void mt_after(uam_reg_device *rd, bool write)
-{
-    (void)write;
-    mu_update((mu *)rd);
-}
-
-static const uam_field mt_lsr_fields[] = { { "DR", 0, 1 }, { "THRE", 5, 1 }, { "TEMT", 6, 1 } };
-static const uam_reg mt_regs[] = {
-    { .name = "DLL", .off = 0, .width = 1, .flags = UAM_REG_COND, UAM_REG_AT(mu, dll),
-      UAM_REG_COND_AT(mu, lcr, 0x80, 0x80), .wmask = 0xFF },
-    { .name = "RBR", .off = 0, .width = 1, .flags = UAM_REG_RD, .read = mt_rbr },
-    { .name = "THR", .off = 0, .width = 1, .flags = UAM_REG_WR, .write = mt_thr },
-    { .name = "DLM", .off = 1, .width = 1, .flags = UAM_REG_COND, UAM_REG_AT(mu, dlm),
-      UAM_REG_COND_AT(mu, lcr, 0x80, 0x80), .wmask = 0xFF },
-    { .name = "IER", .off = 1, .width = 1, UAM_REG_AT(mu, ier), .wmask = 0x0F },
-    { .name = "IIR", .off = 2, .width = 1, .flags = UAM_REG_RD, .read = mt_iir,
-      .peek = mt_iir_peek },
-    { .name = "FCR", .off = 2, .width = 1, .flags = UAM_REG_WR, .write = mt_fcr },
-    { .name = "LCR", .off = 3, .width = 1, UAM_REG_AT(mu, lcr), .wmask = 0xFF },
-    { .name = "LSR", .off = 5, .width = 1, .flags = UAM_REG_PURE, .read = mt_lsr,
-      .fields = mt_lsr_fields, .nfields = 3 },
-    { .name = "SCR", .off = 7, .width = 1, UAM_REG_AT(mu, scr), .wmask = 0xFF },
-};
-static const uam_save_item mt_save[] = {
-    { UAM_SAVE_AT(UAM_SAVE_U8, mu, ier) }, { UAM_SAVE_AT(UAM_SAVE_U8, mu, lcr) },
-    { UAM_SAVE_AT(UAM_SAVE_U8, mu, dll) }, { UAM_SAVE_AT(UAM_SAVE_U8, mu, dlm) },
-    { UAM_SAVE_AT(UAM_SAVE_U8, mu, scr) }, { UAM_SAVE_AT(UAM_SAVE_U8, mu, thr_pending) },
-    { UAM_SAVE_AT(UAM_SAVE_U8, mu, n) }, { UAM_SAVE_AT(UAM_SAVE_BYTES, mu, fifo), .len = 16 },
-    { UAM_SAVE_AT(UAM_SAVE_SIGNAL, mu, irq) },
-};
-static const uam_reg_table mt_table = { .name = "mini-uart", .regs = mt_regs, .nregs = 10,
-                                        .flags = UAM_REGS_WHOLE, .after = mt_after,
-                                        .save = mt_save, .nsave = 9 };
-static const uam_device_ops mt_ops_le = {
-    .brick = { .kind = UAM_KIND_DEVICE, .type = "mini-uart", .reset = uam_regs_reset,
-               .save = uam_regs_save, .restore = uam_regs_restore, .describe = uam_regs_describe },
-    .read = uam_regs_read, .write = uam_regs_write, .peek = uam_regs_peek, .regs = uam_regs_view,
-};
-static const uam_device_ops mt_ops_be = {
-    .brick = { .kind = UAM_KIND_DEVICE, .type = "mini-uart", .reset = uam_regs_reset,
-               .save = uam_regs_save, .restore = uam_regs_restore, .describe = uam_regs_describe },
-    .endian = UAM_ACC_BE,
-    .read = uam_regs_read, .write = uam_regs_write, .peek = uam_regs_peek, .regs = uam_regs_view,
-};
-
-static mu *MH(uam_device *d) { return (mu *)(void *)d; }
-
-static int mh_reg(const mu *u, uint64_t off, unsigned size)
-{
-    if (!u->shift)
-        return (int)off;
-    const uint64_t w = UINT64_C(1) << u->shift, at = off & (w - 1);
-    const bool hit = uam_device_ops_of(&u->rd.dev)->endian == UAM_ACC_BE ? at + size == w : at == 0;
-    return hit ? (int)(off >> u->shift) : -1;
-}
-
-static uam_status mh_read(uam_device *d, uint64_t off, unsigned size, uint64_t *val)
-{
-    mu *u = MH(d);
-    const bool dlab = u->lcr & 0x80;
-    uint64_t v = 0;
-    switch (mh_reg(u, off, size)) {
-    case 0: v = dlab ? u->dll : mu_pop(u); break;
-    case 1: v = dlab ? u->dlm : u->ier; break;
-    case 2: v = mu_iir(u); if (v == 0x02) u->thr_pending = 0; break;
-    case 3: v = u->lcr; break;
-    case 5: v = mu_lsr(u); break;
-    case 7: v = u->scr; break;
-    default: break;
-    }
-    *val = v & uam_mask(8 * size);
-    mu_update(u);
-    return UAM_OK;
-}
-
-static uam_status mh_write(uam_device *d, uint64_t off, unsigned size, uint64_t val)
-{
-    mu *u = MH(d);
-    const bool dlab = u->lcr & 0x80;
-    const uint8_t b = (uint8_t)val;
-    switch (mh_reg(u, off, size)) {
-    case 0: if (dlab) u->dll = b; else u->last_thr = b, u->thr_pending = 1; break;
-    case 1: if (dlab) u->dlm = b; else u->ier = b & 0x0F; break;
-    case 2: if (b & 2) u->n = 0; break;
-    case 3: u->lcr = b; break;
-    case 7: u->scr = b; break;
-    default: break;
-    }
-    mu_update(u);
-    return UAM_OK;
-}
-
-static void mh_save(uam_brick *b, uam_state_writer *w)
-{
-    const mu *u = (const mu *)(const void *)uam_device_of(b);
-    uam_state_put_u8(w, u->ier);
-    uam_state_put_u8(w, u->lcr);
-    uam_state_put_u8(w, u->dll);
-    uam_state_put_u8(w, u->dlm);
-    uam_state_put_u8(w, u->scr);
-    uam_state_put_u8(w, u->thr_pending);
-    uam_state_put_u8(w, u->n);
-    uam_state_put_bytes(w, u->fifo, 16);
-    uam_state_put_signal(w, &u->irq);
-}
-
-static void mh_restore(uam_brick *b, uam_state_reader *r)
-{
-    mu *u = (mu *)(void *)uam_device_of(b);
-    u->ier = uam_state_get_u8(r);
-    u->lcr = uam_state_get_u8(r);
-    u->dll = uam_state_get_u8(r);
-    u->dlm = uam_state_get_u8(r);
-    u->scr = uam_state_get_u8(r);
-    u->thr_pending = uam_state_get_u8(r);
-    u->n = uam_state_get_u8(r);
-    uam_state_get_bytes(r, u->fifo, 16);
-    uam_state_get_signal(r, &u->irq);
-}
-
-static void mh_reset(uam_brick *b, uam_reset_kind kind)
-{
-    (void)kind;
-    mu *u = (mu *)(void *)uam_device_of(b);
-    u->ier = u->lcr = u->dll = u->dlm = u->scr = 0;
-}
-
-static const uam_device_ops mh_ops_le = {
-    .brick = { .kind = UAM_KIND_DEVICE, .type = "mini-uart-hand", .reset = mh_reset,
-               .save = mh_save, .restore = mh_restore },
-    .read = mh_read, .write = mh_write,
-};
-static const uam_device_ops mh_ops_be = {
-    .brick = { .kind = UAM_KIND_DEVICE, .type = "mini-uart-hand", .reset = mh_reset,
-               .save = mh_save, .restore = mh_restore },
-    .endian = UAM_ACC_BE, .read = mh_read, .write = mh_write,
-};
-
-static void mu_push(mu *u, uint8_t c)
-{
-    if (u->n < 16)
-        u->fifo[u->n++] = c;
-}
+/* (a) A UART in miniature, as a table and as a switch: regs_mini_uart.h. */
 
 /* (b) 4-byte registers with lanes, W1C, an array, write_masked. */
 typedef struct mr {
@@ -2442,6 +2219,365 @@ static void test_tools(void)
     tm_free(m);
 }
 
+/* ---- 16. the fast paths and the engine agree --------------------------------------- */
+
+/* Every chain shape the fast paths resolve, one longer than they take, and chains with a
+ * member they leave to the engine (a bank, a window, an alias, read-to-clear, failing
+ * callbacks). Two devices of one table: F accessed through the library's read and write
+ * ops (the fast paths where they apply), E through uam_regs_access (always the engine).
+ * Every access is compared: status, value, the callbacks' calls in order with what they
+ * were given, `after`, unlisted callbacks, and every stored byte. */
+typedef struct cdev {
+    uam_reg_device rd;
+    uint8_t  sel8, bsel, widx, pad;
+    uint16_t sel16;
+    uint32_t sel32;
+    uint64_t sel64;
+    uint32_t a, c, d, k[5], s1, bk[2], pl, plw, pl2, rc1, pl3, fl, pl4, tgt, in[2];
+    uint64_t b, e;
+    uint32_t counter;
+    /* not state: what the callbacks saw */
+    unsigned nlog;
+    char     log[512];
+} cdev;
+
+#define CD_STATE_AT offsetof(cdev, sel8)
+#define CD_STATE_END offsetof(cdev, nlog)
+
+static void cd_log(uam_reg_device *rd, const char *fmt, ...) __attribute__((format(printf, 2, 3)));
+
+static void cd_log(uam_reg_device *rd, const char *fmt, ...)
+{
+    cdev *c = (cdev *)rd;
+    va_list ap;
+    va_start(ap, fmt);
+    if (c->nlog < sizeof(c->log))
+        c->nlog += (unsigned)vsnprintf(c->log + c->nlog, sizeof(c->log) - c->nlog, fmt, ap);
+    va_end(ap);
+}
+
+static uam_status cd_read(uam_reg_device *rd, const uam_reg *r, unsigned i, uint64_t *v)
+{
+    cdev *c = (cdev *)rd;
+    *v = 0xA5A5A5A500000000ull | (uint64_t)(c->counter += 0x1011);
+    cd_log(rd, "r %s[%u] size %u; ", r->name, i, uam_regs_access_size(rd));
+    return UAM_OK;
+}
+
+/* A pure read: changes nothing. */
+static uam_status cd_pure(uam_reg_device *rd, const uam_reg *r, unsigned i, uint64_t *v)
+{
+    *v = ((cdev *)rd)->a ^ 0x0F0F0F0Fu;
+    cd_log(rd, "p %s[%u]; ", r->name, i);
+    return UAM_OK;
+}
+
+static uam_status cd_write(uam_reg_device *rd, const uam_reg *r, unsigned i, uint64_t old,
+                           uint64_t val, uint64_t mask)
+{
+    ((cdev *)rd)->counter ^= (uint32_t)val;
+    cd_log(rd, "w %s[%u] old %#llx val %#llx mask %#llx size %u; ", r->name, i,
+           (unsigned long long)old, (unsigned long long)val, (unsigned long long)mask,
+           uam_regs_access_size(rd));
+    return UAM_OK;
+}
+
+static uam_status cd_fail_read(uam_reg_device *rd, const uam_reg *r, unsigned i, uint64_t *v)
+{
+    *v = 0x77;
+    cd_log(rd, "fr %s[%u]; ", r->name, i);
+    return UAM_ERR_FAULT;
+}
+
+static uam_status cd_fail_write(uam_reg_device *rd, const uam_reg *r, unsigned i, uint64_t old,
+                                uint64_t val, uint64_t mask)
+{
+    cd_log(rd, "fw %s[%u] old %#llx val %#llx mask %#llx; ", r->name, i,
+           (unsigned long long)old, (unsigned long long)val, (unsigned long long)mask);
+    return UAM_ERR_FAULT;
+}
+
+static uam_status cd_oread(uam_reg_device *rd, const uam_reg *r, unsigned off, uint64_t *v)
+{
+    (void)r;
+    *v = 0x6600 + off;
+    cd_log(rd, "or %u; ", off);
+    return UAM_OK;
+}
+
+static uam_status cd_owrite(uam_reg_device *rd, const uam_reg *r, unsigned off, uint64_t old,
+                            uint64_t val, uint64_t mask)
+{
+    (void)r; (void)old;
+    cd_log(rd, "ow %u %#llx %#llx; ", off, (unsigned long long)val, (unsigned long long)mask);
+    return UAM_OK;
+}
+
+static void cd_after(uam_reg_device *rd, bool write)
+{
+    cd_log(rd, "after %d; ", write);
+}
+
+static const uam_reg cd_inner[] = {
+    { .name = "IN0", .off = 0, .width = 4, UAM_REG_AT(cdev, in[0]), .wmask = ~0ull },
+    { .name = "IN1", .off = 1, .width = 4, UAM_REG_AT(cdev, in[1]), .wmask = 0xFF00FF00,
+      .write = cd_write },
+};
+static const uam_reg_table cd_win = { .name = "cd-inner", .regs = cd_inner, .nregs = 2 };
+
+#define CD_COND8(m, v) .cond = { offsetof(cdev, sel8), 1, (m), (v) }
+
+static const uam_reg cd_regs[] = {
+    /* 0x00: a direction pair */
+    { .name = "RX", .off = 0x00, .width = 4, .flags = UAM_REG_RD, .read = cd_read },
+    { .name = "TX", .off = 0x00, .width = 4, .flags = UAM_REG_WR, .write = cd_write },
+    /* 0x04: an overlay over a direction pair (the 16550's offset 0) */
+    { .name = "OVA", .off = 0x04, .width = 4, .flags = UAM_REG_COND, CD_COND8(0x01, 0x01),
+      UAM_REG_AT(cdev, a), .wmask = 0x00FFFFFF, .w1c = 0xFF000000, .reset = 0x11223344 },
+    { .name = "RD2", .off = 0x04, .width = 4, .flags = UAM_REG_RD, .store = UAM_REG_INT,
+      .at = offsetof(cdev, b), .swidth = 8, .slsb = 16 },
+    { .name = "WR2", .off = 0x04, .width = 4, .flags = UAM_REG_WR, UAM_REG_AT(cdev, c),
+      .wmask = 0x00FFFFFF, .w1s = 0x80000000, .write = cd_write },
+    /* 0x08: four, an overlay of each direction over a pair; 16- and 32-bit conditions */
+    { .name = "C1", .off = 0x08, .width = 4, .flags = UAM_REG_COND | UAM_REG_RD,
+      .cond = { offsetof(cdev, sel16), 2, 0x0303, 0x0101 }, UAM_REG_AT(cdev, a) },
+    { .name = "C2", .off = 0x08, .width = 4, .flags = UAM_REG_COND | UAM_REG_WR,
+      .cond = { offsetof(cdev, sel32), 4, 0x03030303, 0x02020202 }, UAM_REG_AT(cdev, d),
+      .wmask = ~0ull, .write = cd_write },
+    { .name = "PR", .off = 0x08, .width = 4, .flags = UAM_REG_RD | UAM_REG_PURE,
+      .read = cd_pure },
+    { .name = "PW", .off = 0x08, .width = 4, .flags = UAM_REG_WR, .store = UAM_REG_INT,
+      .at = offsetof(cdev, e), .swidth = 8, .slsb = 32, .wmask = 0xFFFF0FFF },
+    /* 0x0C: five, one longer than the fast paths take; 64-bit conditions */
+    { .name = "K1", .off = 0x0C, .width = 4, .flags = UAM_REG_COND,
+      .cond = { offsetof(cdev, sel64), 8, 0xFF, 1 }, UAM_REG_AT(cdev, k[0]), .wmask = ~0ull },
+    { .name = "K2", .off = 0x0C, .width = 4, .flags = UAM_REG_COND,
+      .cond = { offsetof(cdev, sel64), 8, 0xFF, 2 }, UAM_REG_AT(cdev, k[1]), .wmask = ~0ull },
+    { .name = "K3", .off = 0x0C, .width = 4, .flags = UAM_REG_COND,
+      .cond = { offsetof(cdev, sel64), 8, 0xFF, 3 }, UAM_REG_AT(cdev, k[2]), .wmask = ~0ull },
+    { .name = "K4", .off = 0x0C, .width = 4, .flags = UAM_REG_COND,
+      .cond = { offsetof(cdev, sel64), 8, 0xFF, 4 }, UAM_REG_AT(cdev, k[3]), .wmask = ~0ull },
+    { .name = "K5", .off = 0x0C, .width = 4, UAM_REG_AT(cdev, k[4]), .wmask = ~0ull,
+      .write = cd_write },
+    /* 0x10: a condition alone (false: unlisted) */
+    { .name = "S1", .off = 0x10, .width = 4, .flags = UAM_REG_COND,
+      .cond = { offsetof(cdev, sel64), 8, 0x0400000000000004ull, 0x0400000000000004ull },
+      UAM_REG_AT(cdev, s1), .wmask = ~0ull, .read = cd_read },
+    /* 0x14: a bank in a chain (its selector 2 or 3: out of bounds, unlisted) */
+    { .name = "BK", .off = 0x14, .width = 4, .count = 2, .flags = UAM_REG_COND | UAM_REG_BANK,
+      CD_COND8(0x08, 0x08), UAM_REG_BANK_AT(cdev, bsel, 0x03), UAM_REG_ARRAY_AT(cdev, bk),
+      .wmask = ~0ull, .write = cd_write },
+    { .name = "PL", .off = 0x14, .width = 4, UAM_REG_AT(cdev, pl), .wmask = ~0ull },
+    /* 0x18: an alias in a chain (writes only) */
+    { .name = "AL", .off = 0x18, .width = 4, .flags = UAM_REG_COND | UAM_REG_WR | UAM_REG_ALIAS_SET,
+      CD_COND8(0x10, 0x10), .alias = 25, .write = cd_write },
+    { .name = "PLW", .off = 0x18, .width = 4, UAM_REG_AT(cdev, plw), .wmask = 0x0FFFFFFF,
+      .write = cd_write },
+    /* 0x1C: a window in a chain (index 2 or 3: unlisted) */
+    { .name = "WI", .off = 0x1C, .width = 4, .flags = UAM_REG_COND | UAM_REG_WINDOW,
+      CD_COND8(0x20, 0x20), .window = &cd_win, UAM_REG_INDEX_AT(cdev, widx, 0x03) },
+    { .name = "PL2", .off = 0x1C, .width = 4, UAM_REG_AT(cdev, pl2), .wmask = ~0ull,
+      .read = cd_read },
+    /* 0x20: read-to-clear in a chain (the engine reads it; a write is the fast path's) */
+    { .name = "RC1", .off = 0x20, .width = 4, .flags = UAM_REG_COND, CD_COND8(0x40, 0x40),
+      UAM_REG_AT(cdev, rc1), .wmask = ~0ull, .rc = 0x0F0F },
+    { .name = "PL3", .off = 0x20, .width = 4, UAM_REG_AT(cdev, pl3), .wmask = ~0ull },
+    /* 0x24: callbacks that fail, in a chain */
+    { .name = "FL", .off = 0x24, .width = 4, .flags = UAM_REG_COND, CD_COND8(0x80, 0x80),
+      UAM_REG_AT(cdev, fl), .wmask = ~0ull, .read = cd_fail_read, .write = cd_fail_write },
+    { .name = "PL4", .off = 0x24, .width = 4, UAM_REG_AT(cdev, pl4), .wmask = ~0ull },
+    /* 0x28: an entry alone (the inline path), the alias's target */
+    { .name = "TGT", .off = 0x28, .width = 4, UAM_REG_AT(cdev, tgt), .wmask = 0xFFFF },
+};
+#define CD_NREGS (sizeof(cd_regs) / sizeof(cd_regs[0]))
+#define CD_SPAN 0x2Cu
+
+static const uam_reg_table cd_lanes = {
+    .name = "chains", .regs = cd_regs, .nregs = CD_NREGS, .after = cd_after,
+    .unlisted = UAM_REGS_OTHER, .other_read = cd_oread, .other_write = cd_owrite };
+static const uam_reg_table cd_whole = {
+    .name = "chains", .regs = cd_regs, .nregs = CD_NREGS, .after = cd_after,
+    .flags = UAM_REGS_WHOLE, .unlisted = UAM_REGS_OTHER, .other_read = cd_oread,
+    .other_write = cd_owrite };
+static const uam_device_ops cd_ops_le = {
+    .brick = { .kind = UAM_KIND_DEVICE, .type = "chains", .reset = uam_regs_reset },
+    .read = uam_regs_read, .write = uam_regs_write, .peek = uam_regs_peek,
+};
+static const uam_device_ops cd_ops_be = {
+    .brick = { .kind = UAM_KIND_DEVICE, .type = "chains", .reset = uam_regs_reset },
+    .endian = UAM_ACC_BE, .read = uam_regs_read, .write = uam_regs_write,
+    .peek = uam_regs_peek,
+};
+
+static void cd_select(cdev *c, unsigned sel)
+{
+    c->sel8 = (uint8_t)sel;
+    c->bsel = (uint8_t)((sel >> 1) & 3);
+    c->widx = (uint8_t)((sel >> 2) & 3);
+    c->sel16 = (uint16_t)(sel * 0x0101u);
+    c->sel32 = sel * 0x01010101u;
+    c->sel64 = sel * 0x0101010101010101ull;
+}
+
+typedef struct cdrun {
+    cdev       *f, *e;
+    const char *what;
+    unsigned    diffs, accesses, fast;
+} cdrun;
+
+/* One access on both; false (and a failed check, the first few) if they differ. */
+static bool cd_one(cdrun *x, bool write, uint64_t off, unsigned size, uint64_t val)
+{
+    cdev *f = x->f, *e = x->e;
+    f->nlog = e->nlog = 0;
+    f->log[0] = e->log[0] = 0;
+    const int route = uam_regs_route(&f->rd, off, size, write);
+    uint64_t vf = 0xDEADBEEFDEADBEEFull, ve = vf;
+    uam_status sf, se;
+    if (write) {
+        sf = uam_regs_write(&f->rd.dev, off, size, val);
+        ve = val;
+        se = uam_regs_access(&e->rd, off, size, true, &ve, 0);
+        vf = ve = 0;
+    } else {
+        sf = uam_regs_read(&f->rd.dev, off, size, &vf);
+        se = uam_regs_access(&e->rd, off, size, false, &ve, 0);
+    }
+    x->accesses++;
+    x->fast += route != UAM_REGS_ROUTE_ENGINE;
+    const bool same = sf == se && vf == ve && !strcmp(f->log, e->log)
+        && !memcmp((char *)f + CD_STATE_AT, (char *)e + CD_STATE_AT, CD_STATE_END - CD_STATE_AT);
+    if (!same && x->diffs++ < 6)
+        CHECK(0, "%s: sel %#x %s %u at +%#llx (route %d): status %d/%d value %#llx/%#llx, "
+              "calls \"%s\" / \"%s\"%s", x->what, f->sel8, write ? "write" : "read", size,
+              (unsigned long long)off, route, sf, se, (unsigned long long)vf,
+              (unsigned long long)ve, f->log, e->log,
+              memcmp((char *)f + CD_STATE_AT, (char *)e + CD_STATE_AT,
+                     CD_STATE_END - CD_STATE_AT) ? ", storage differs" : "");
+    return same;
+}
+
+static const unsigned cd_sels[] = {
+    0x00, 0x01, 0x02, 0x03, 0x04, 0x05, 0x06, 0x07, 0x08, 0x09, 0x0A, 0x0B, 0x0C, 0x10, 0x11,
+    0x20, 0x24, 0x28, 0x2C, 0x40, 0x41, 0x80, 0x81, 0xFF,
+};
+
+/* What path an access at a chain takes, as uam_regs_route sees it. */
+static void cd_routes(cdev *f, unsigned shift, bool be)
+{
+    struct { unsigned sel; uint64_t off; bool write; int want; } w[] = {
+        { 0x00, 0x00, false, UAM_REGS_ROUTE_MORE },   /* RX */
+        { 0x00, 0x00, true, UAM_REGS_ROUTE_MORE },    /* TX */
+        { 0x00, 0x04, false, UAM_REGS_ROUTE_MORE },   /* RD2 */
+        { 0x00, 0x04, true, UAM_REGS_ROUTE_MORE },    /* WR2 */
+        { 0x01, 0x04, false, UAM_REGS_ROUTE_MORE },   /* OVA */
+        { 0x01, 0x04, true, UAM_REGS_ROUTE_MORE },
+        { 0x01, 0x08, false, UAM_REGS_ROUTE_MORE },   /* C1 */
+        { 0x02, 0x08, true, UAM_REGS_ROUTE_MORE },    /* C2 */
+        { 0x00, 0x08, false, UAM_REGS_ROUTE_MORE },   /* PR */
+        { 0x00, 0x08, true, UAM_REGS_ROUTE_MORE },    /* PW */
+        { 0x00, 0x0C, false, UAM_REGS_ROUTE_ENGINE }, /* five */
+        { 0x01, 0x0C, true, UAM_REGS_ROUTE_ENGINE },
+        { 0x04, 0x10, false, UAM_REGS_ROUTE_MORE },   /* S1 */
+        { 0x00, 0x10, false, UAM_REGS_ROUTE_ENGINE }, /* unlisted */
+        { 0x08, 0x14, false, UAM_REGS_ROUTE_ENGINE }, /* BK */
+        { 0x00, 0x14, false, UAM_REGS_ROUTE_MORE },   /* PL */
+        { 0x10, 0x18, true, UAM_REGS_ROUTE_ENGINE },  /* AL */
+        { 0x10, 0x18, false, UAM_REGS_ROUTE_MORE },   /* PLW: AL serves no reads */
+        { 0x20, 0x1C, false, UAM_REGS_ROUTE_ENGINE }, /* WI */
+        { 0x00, 0x1C, true, UAM_REGS_ROUTE_MORE },    /* PL2 */
+        { 0x40, 0x20, false, UAM_REGS_ROUTE_ENGINE }, /* RC1 read */
+        { 0x40, 0x20, true, UAM_REGS_ROUTE_MORE },    /* RC1 write */
+        { 0x80, 0x24, true, UAM_REGS_ROUTE_MORE },    /* FL */
+        { 0x80, 0x24, false, UAM_REGS_ROUTE_MORE },
+        { 0x00, 0x28, false, shift ? UAM_REGS_ROUTE_MORE : UAM_REGS_ROUTE_ALONE },
+    };
+    for (unsigned k = 0; k < sizeof(w) / sizeof(w[0]); k++) {
+        cd_select(f, w[k].sel);
+        const uint64_t off = w[k].off << shift;
+        const int got = uam_regs_route(&f->rd, off, 4, w[k].write);
+        CHECK(got == w[k].want, "route: shift %u sel %#x %s at +%#llx: %d, expected %d", shift,
+              w[k].sel, w[k].write ? "write" : "read", (unsigned long long)off, got, w[k].want);
+        if (shift) {
+            /* the slot rule: the lane that hits serves any size; the others go to the engine */
+            for (unsigned size = 1; size <= 4; size *= 2) {
+                const uint64_t hit = off + (be ? (1u << shift) - size : 0);
+                const int g2 = uam_regs_route(&f->rd, hit, size, w[k].write);
+                CHECK(g2 == w[k].want, "route: slot hit, size %u at +%#llx: %d", size,
+                      (unsigned long long)hit, g2);
+                const int g3 = uam_regs_route(&f->rd, hit ^ 1, size, w[k].write);
+                CHECK(size == 4 || g3 == UAM_REGS_ROUTE_ENGINE, "route: slot miss, size %u "
+                      "at +%#llx: %d", size, (unsigned long long)(hit ^ 1), g3);
+            }
+        } else {
+            CHECK(uam_regs_route(&f->rd, off, 2, w[k].write) == UAM_REGS_ROUTE_ENGINE
+                  && uam_regs_route(&f->rd, off + 1, 1, w[k].write) == UAM_REGS_ROUTE_ENGINE,
+                  "route: a narrow access at +%#llx goes to the engine", (unsigned long long)off);
+        }
+    }
+}
+
+static void test_fast(void)
+{
+    for (unsigned variant = 0; variant < 8; variant++) {
+        const bool be = variant & 1, whole = variant & 2;
+        const unsigned shift = variant & 4 ? 2 : 0;
+        uam_machine *m = machine();
+        const uam_device_ops *ops = be ? &cd_ops_be : &cd_ops_le;
+        const uam_reg_table *t = whole ? &cd_whole : &cd_lanes;
+        cdev *f = uam_reg_device_new(m, "f", sizeof(cdev), ops, t);
+        cdev *e = uam_reg_device_new(m, "e", sizeof(cdev), ops, t);
+        CHECK(f && e, "the chain devices");
+        if (!f || !e) {
+            tm_free(m);
+            return;
+        }
+        uam_reg_device_set_slots(&f->rd, shift);
+        uam_reg_device_set_slots(&e->rd, shift);
+        char what[64];
+        snprintf(what, sizeof(what), "chains %s %s shift %u", be ? "BE" : "LE",
+                 whole ? "whole" : "lanes", shift);
+        cdrun x = { .f = f, .e = e, .what = what };
+        cd_routes(f, shift, be);
+        const uint64_t span = (uint64_t)CD_SPAN << shift;
+        uint64_t pat = 0x0123456789ABCDEFull;
+        for (unsigned q = 0; q < sizeof(cd_sels) / sizeof(cd_sels[0]); q++) {
+            memset((char *)f + CD_STATE_AT, 0x5A + (int)q, CD_STATE_END - CD_STATE_AT);
+            memset((char *)e + CD_STATE_AT, 0x5A + (int)q, CD_STATE_END - CD_STATE_AT);
+            cd_select(f, cd_sels[q]);
+            cd_select(e, cd_sels[q]);
+            for (unsigned size = 1; size <= 8; size *= 2)
+                for (uint64_t off = 0; off + size <= span; off++) {
+                    pat = pat * 6364136223846793005ull + 1442695040888963407ull;
+                    cd_one(&x, true, off, size, pat);
+                    cd_one(&x, false, off, size, 0);
+                    cd_one(&x, false, off, size, 0);
+                }
+        }
+        CHECK(x.diffs == 0, "%s: %u of %u accesses differ", what, x.diffs, x.accesses);
+        CHECK(x.fast > x.accesses / 20, "%s: %u of %u accesses took a fast path", what, x.fast,
+              x.accesses);
+
+        /* Peek at a chain: the engine's, the same on both, the selected entry's value. */
+        uint64_t pv = 0;
+        cd_select(f, 0x01);
+        f->a = 0x12345678;
+        CHECK(uam_regs_peek(&f->rd.dev, 4u << shift, 4, &pv) == UAM_OK && pv == 0x12345678,
+              "%s: peek under the overlay: %#llx", what, (unsigned long long)pv);
+        cd_select(f, 0x00);
+        f->b = 0xAAAABBBBCCCCDDDDull;
+        CHECK(uam_regs_peek(&f->rd.dev, 4u << shift, 4, &pv) == UAM_OK && pv == 0xBBBBCCCC,
+              "%s: peek at the read entry: %#llx", what, (unsigned long long)pv);
+        f->nlog = 0;
+        CHECK(uam_regs_peek(&f->rd.dev, 0, 4, &pv) == UAM_ERR_FAULT && f->nlog == 0,
+              "%s: peek at a read with side effects is refused, calling nothing", what);
+        CHECK(uam_regs_peek(&f->rd.dev, 8u << shift, 4, &pv) == UAM_OK
+              && pv == (0x12345678u ^ 0x0F0F0F0Fu) && !strncmp(f->log, "p PR", 4),
+              "%s: peek at a pure read: %#llx", what, (unsigned long long)pv);
+        tm_free(m);
+    }
+}
+
 int main(void)
 {
     test_state();
@@ -2459,6 +2595,7 @@ int main(void)
     test_refusals();
     test_equivalence();
     test_tools();
+    test_fast();
     printf("test_regs: %d checks, %d failed\n", n_checks, n_failed);
     return n_failed ? 1 : 0;
 }

@@ -17,11 +17,38 @@
 
 enum { DIR_RD = 1, DIR_WR = 2 };
 
-/* What the fast path may do with an entry alone at its offset (no condition, bank,
- * window or alias, one instance, every direction it serves). */
-enum { FAST_RD = 1, FAST_RD_CB = 2, FAST_WR = 4, FAST_WR_CB = 8 };
+/* What the fast path may do with an entry (no bank, window or alias, one instance, every
+ * direction it serves): for an entry alone at its offset with no condition, in its rrec;
+ * for a member of a short chain, in its rlink. FAST_CHAIN marks a chain's head: the
+ * offset resolves through the chain's rchain. */
+enum { FAST_RD = 1, FAST_RD_CB = 2, FAST_WR = 4, FAST_WR_CB = 8, FAST_CHAIN = 16 };
+
+/* The longest chain the fast path resolves. Chains are short by construction (the check
+ * refuses an entry no access can reach, so past the first unconditional entry of each
+ * direction nothing follows): a direction pair is 2, a pair under one overlay 3 (the
+ * 16550's offset 0), an overlay of each direction over a pair 4. A direction's links,
+ * at most four of 32 bytes, are two cache lines and at most four compares; a longer chain
+ * goes to the engine, whose walk is the same rule. */
+#define CHAIN_MAX 4
 
 #define ALIAS_FLAGS (UAM_REG_ALIAS_SET | UAM_REG_ALIAS_CLR | UAM_REG_ALIAS_INV)
+
+/* A short chain as the fast path walks it: per direction (0 reads, 1 writes), the
+ * entries that serve it in chain (table) order, each with its condition copied out of the
+ * entry (cw 0: none) and what the fast path may do with it once it is the one selected. */
+typedef struct rlink {
+    const uam_reg *r;       /* the entry */
+    uint64_t cmask, cval;   /* the condition holds: (load(base + cat, cw) & cmask) == cval */
+    uint32_t cat;
+    uint8_t  cw;
+    uint8_t  fast;          /* FAST_RD .. FAST_WR_CB */
+    uint8_t  sw;            /* storage width after defaulting */
+} rlink;
+
+typedef struct rchain {
+    uint8_t n[2];
+    rlink   l[2][CHAIN_MAX];
+} rchain;
 
 /* An entry as the index sees it. Geometry is in table offsets: bytes (slots under a slot
  * shift); in a window's table, index values, one per instance. */
@@ -35,6 +62,8 @@ typedef struct rrec {
     uint8_t  dir;       /* DIR_RD | DIR_WR it serves */
     uint8_t  fast;      /* FAST_* */
     uint8_t  sw;        /* storage width after defaulting */
+    uint32_t chain;     /* FAST_CHAIN: where its rchain is, in bytes from the index's start
+                         * (the record stays 40 bytes) */
 } rrec;
 
 typedef struct rtab {
@@ -78,6 +107,7 @@ typedef struct regs_index {
     unsigned  size;     /* the size of the access being served */
     uint16_t  ntabs;
     rtab     *tabs;     /* [0]: the device's table; then each window's, once */
+    rchain   *chains;   /* the device's table's short chains (FAST_CHAIN) */
     rstep    *steps;
     uint32_t  nsteps;
     rfield   *fields;
@@ -208,6 +238,29 @@ static unsigned dir_of(const uam_reg *r)
     return d ? d : DIR_RD | DIR_WR;
 }
 
+/* What the fast path may do with entry r once it is the entry an access selected, for
+ * an entry of one instance (FAST_RD .. FAST_WR_CB; 0: the engine serves it). */
+static unsigned plain_fast(const uam_reg *r)
+{
+    if (r->flags & (UAM_REG_BANK | UAM_REG_WINDOW | ALIAS_FLAGS))
+        return 0;
+    const unsigned d = dir_of(r);
+    unsigned f = 0;
+    if ((d & DIR_RD) && !r->rc) {
+        if (r->read)
+            f |= FAST_RD_CB;
+        else if (r->store == UAM_REG_INT)
+            f |= FAST_RD;
+    }
+    if ((d & DIR_WR) && !r->sc && r->store != UAM_REG_LINE) {
+        if (r->write)
+            f |= FAST_WR_CB;
+        else if (r->store == UAM_REG_INT)
+            f |= FAST_WR;
+    }
+    return f;
+}
+
 /* ---- the table check (17.7) and what it leaves for the index ------------------------- */
 
 /* A table's chains, worked out by the check and copied into the index. */
@@ -229,7 +282,33 @@ typedef struct prep {
     uint16_t  ntabs;
     tprep     tabs[64];   /* the device's table and its windows' (a window's has none) */
     uint32_t  nsteps, nfields;
+    uint32_t  nchains;    /* heads of the device's table that chain_fits */
 } prep;
+
+/* Does the chain headed by entry h of the device's table get an rchain: one instance,
+ * at most CHAIN_MAX entries, more than one or a condition (an entry alone without one
+ * is the rrec's), conditions whose offsets fit 32 bits, and some entry the fast path
+ * could serve? */
+static bool chain_fits(const tprep *tp, unsigned h)
+{
+    const uam_reg_table *t = tp->t;
+    if (tp->inner || (t->flags & UAM_REGS_DESCRIBE) || geo_of(&t->regs[h], false).gc != 1)
+        return false;
+    unsigned n = 0;
+    bool cond = false, some = false;
+    for (int e = (int)h; e >= 0; e = (int)tp->next[e] - 1) {
+        const uam_reg *r = &t->regs[e];
+        if (++n > CHAIN_MAX)
+            return false;
+        if (r->flags & UAM_REG_COND) {
+            if (r->cond.at > UINT32_MAX)
+                return false;
+            cond = true;
+        }
+        some |= plain_fast(r) != 0;
+    }
+    return (n > 1 || cond) && some;
+}
 
 static void prep_free(prep *p)
 {
@@ -717,6 +796,9 @@ static bool prepare(prep *p, const uam_reg_table *t)
     plan_build(&o, t);
     p->nsteps = o.nsteps;
     p->nfields = o.nfields;
+    p->nchains = 0;
+    for (unsigned h = 0; h < p->tabs[0].nheads; h++)
+        p->nchains += chain_fits(&p->tabs[0], p->tabs[0].heads[h]);
     return true;
 }
 
@@ -736,6 +818,7 @@ static size_t index_bytes(const prep *p)
            + align_up(sizeof(uint64_t) * nr, 16) + align_up(p->tabs[k].nunits, 16);
     }
     n += align_up(sizeof(rstep) * p->nsteps, 16) + align_up(sizeof(rfield) * p->nfields, 16);
+    n += align_up(sizeof(rchain) * p->nchains, 16);
     return n;
 }
 
@@ -793,19 +876,38 @@ static void build_index(const prep *p, void *block, bool own)
                     if (p->tabs[q].t == r->window && p->tabs[q].inner)
                         rc->wtab = (uint16_t)q;
             const bool simple = !tp->inner && (alone[e >> 3] & (1u << (e & 7))) && g.gc == 1
-                && !(r->flags & (UAM_REG_COND | UAM_REG_BANK | UAM_REG_WINDOW | ALIAS_FLAGS))
-                && !(t->flags & UAM_REGS_DESCRIBE);
-            if (simple && (rc->dir & DIR_RD) && !r->rc) {
-                if (r->read)
-                    rc->fast |= FAST_RD_CB;
-                else if (r->store == UAM_REG_INT)
-                    rc->fast |= FAST_RD;
-            }
-            if (simple && (rc->dir & DIR_WR) && !r->sc && r->store != UAM_REG_LINE) {
-                if (r->write)
-                    rc->fast |= FAST_WR_CB;
-                else if (r->store == UAM_REG_INT)
-                    rc->fast |= FAST_WR;
+                && !(r->flags & UAM_REG_COND) && !(t->flags & UAM_REGS_DESCRIBE);
+            if (simple)
+                rc->fast = (uint8_t)plain_fast(r);
+        }
+        if (k == 0) {
+            ix->chains = bump(&at, sizeof(rchain) * p->nchains);
+            unsigned nc = 0;
+            for (unsigned h = 0; h < tp->nheads; h++) {
+                const unsigned hd = tp->heads[h];
+                if (!chain_fits(tp, hd))
+                    continue;
+                rchain *c = &ix->chains[nc++];
+                memset(c, 0, sizeof(*c));
+                for (int e = (int)hd; e >= 0; e = (int)tp->next[e] - 1) {
+                    const uam_reg *r = &t->regs[e];
+                    for (unsigned w = 0; w < 2; w++) {
+                        if (!(tb->rec[e].dir & (w ? DIR_WR : DIR_RD)))
+                            continue;
+                        rlink *l = &c->l[w][c->n[w]++];
+                        l->r = r;
+                        l->sw = tb->rec[e].sw;
+                        l->fast = (uint8_t)plain_fast(r);
+                        if (r->flags & UAM_REG_COND) {
+                            l->cw = r->cond.width;
+                            l->cat = (uint32_t)r->cond.at;
+                            l->cmask = r->cond.mask;
+                            l->cval = r->cond.val;
+                        }
+                    }
+                }
+                tb->rec[hd].fast |= FAST_CHAIN;
+                tb->rec[hd].chain = (uint32_t)((char *)c - (char *)ix);
             }
         }
         if (tb->map) {
@@ -1302,8 +1404,197 @@ uam_status uam_regs_access(uam_reg_device *rd, uint64_t off, unsigned size, bool
     return op_slow(rd, off, size, write ? OP_WRITE : OP_READ, val, write ? mask : 0);
 }
 
-/* The fast path: no slot shift, a direct map, an entry alone at its offset with one
- * instance, the access its full width at its offset. */
+/* The fast paths. Each needs a direct map and an entry of one instance with no bank, window
+ * or alias that the access selects, and serves it as the engine's serve_whole does (the
+ * engine's lane rule gives the same for an access of the register's full width at its
+ * offset): its storage or one callback, then `after`. Anything else goes to the engine
+ * unchanged.
+ *
+ * - Inline in the ops: no slot shift, an entry alone at its offset with no condition, the
+ *   access its full width at its offset.
+ * - more_read, more_write, without a slot shift: the access the full width of a short
+ *   chain at its offset (FAST_CHAIN). The chain is walked from its rchain in the engine's
+ *   order: the first entry whose direction fits and whose condition holds.
+ * - more_read, more_write, with a slot shift: the access is put through the slot rule (a
+ *   miss goes to the engine, which reads 0 and writes nothing), then the slot's entry
+ *   alone or its chain, as above, at any access size (the slot rule serves whole
+ *   registers).
+ *
+ * The ops reach more_read and more_write only for a chain's head or a slot shift, and
+ * with their own arguments: what the inline path found is looked up again, so that the
+ * inline path compiles as it did before chains had a fast path of their own (handing it
+ * on costs the inline path registers, measured: a few percent on every access it
+ * serves). */
+
+static inline const rchain *chain_of(const regs_index *ix, const rrec *rc)
+{
+    return (const rchain *)(const void *)((const char *)ix + rc->chain);
+}
+
+/* In short chain c, the entry an access in direction dir selects if the fast path can
+ * serve it (*fast, *sw: what it may do, its storage width); NULL: the engine serves the
+ * access (no entry selected: the unlisted rule; or one the fast path does not serve). */
+static inline __attribute__((always_inline)) const uam_reg *
+chain_pick(const uam_reg_device *rd, const rchain *c, unsigned dir, unsigned *fast,
+           unsigned *sw)
+{
+    const char *base = rd->base;
+    const unsigned w = dir == DIR_WR;
+    for (const rlink *l = c->l[w], *end = c->l[w] + c->n[w]; l < end; l++) {
+        if (l->cw && (regs_load(base + l->cat, l->cw) & l->cmask) != l->cval)
+            continue;
+        if (!(l->fast & (dir == DIR_WR ? FAST_WR | FAST_WR_CB : FAST_RD | FAST_RD_CB)))
+            return NULL;
+        *fast = l->fast;
+        *sw = l->sw;
+        return l->r;
+    }
+    return NULL;
+}
+
+/* With a slot shift: the entry the access's slot selects, if the fast path can serve it. */
+static inline __attribute__((always_inline)) const uam_reg *
+slot_pick(const uam_reg_device *rd, const regs_index *ix, uint64_t off, unsigned size,
+          unsigned dir, unsigned *fast, unsigned *sw)
+{
+    const rtab *tb = ix->tabs;
+    const unsigned s = rd->slot_shift;
+    const uint64_t w = UINT64_C(1) << s, at = off & (w - 1);
+    const bool hitp = (uam_device_ops_of(&rd->dev)->endian & UAM_ACC_BE) ? at + size == w
+                                                                         : at == 0;
+    const uint64_t u = (off >> s) >> tb->ushift;
+    if (!hitp || !tb->map || u >= tb->nunits || !tb->map[u])
+        return NULL;
+    const unsigned h = tb->map[u] - 1u;
+    const rrec *rc = &tb->rec[h];
+    if (rc->fast & FAST_CHAIN)
+        return chain_pick(rd, chain_of(ix, rc), dir, fast, sw);
+    if (!(rc->fast & (dir == DIR_WR ? FAST_WR | FAST_WR_CB : FAST_RD | FAST_RD_CB)))
+        return NULL;
+    *fast = rc->fast;
+    *sw = rc->sw;
+    return &tb->t->regs[h];
+}
+
+/* The mask of w bytes, w 1 to 8 (uam_mask without its test for 64 bits). */
+static inline uint64_t bytes_mask(unsigned w)
+{
+    return UINT64_MAX >> (64u - 8u * w);
+}
+
+/* Serving the entry picked: a read of `size` bytes (the register's own width without a
+ * slot shift), as serve_whole does. */
+static inline __attribute__((always_inline)) uam_status
+fast_read(uam_reg_device *rd, regs_index *ix, const uam_reg *r, unsigned f, unsigned sw,
+          unsigned size, uint64_t *val)
+{
+    const uint64_t m = bytes_mask(size < r->width ? size : r->width);
+    if (f & FAST_RD) {
+        *val = (regs_load((char *)rd->base + r->at, sw) >> r->slsb) & m;
+    } else {
+        uint64_t x = 0;
+        ix->size = size;   /* left set after the access, as the inline path leaves it */
+        const uam_status st = r->read(rd, r, 0, &x);
+        if (st != UAM_OK)
+            return st;
+        *val = x & m;
+    }
+    if (rd->table->after)
+        rd->table->after(rd, false);
+    return UAM_OK;
+}
+
+static inline __attribute__((always_inline)) uam_status
+fast_write(uam_reg_device *rd, regs_index *ix, const uam_reg *r, unsigned f, unsigned sw,
+           unsigned size, uint64_t val)
+{
+    const uint64_t wm = bytes_mask(r->width);
+    const uint64_t v = val & bytes_mask(size < r->width ? size : r->width);
+    uint64_t old = r->reset & wm;
+    if (r->store == UAM_REG_INT) {
+        void *p = (char *)rd->base + r->at;
+        const uint64_t s = regs_load(p, sw);
+        old = (s >> r->slsb) & wm;
+        uint64_t n = (old & ~r->wmask) | (v & r->wmask);
+        n &= ~(v & r->w1c);
+        n |= v & r->w1s;
+        regs_store(p, sw, (s & ~(wm << r->slsb)) | ((n & wm) << r->slsb));
+    }
+    if (f & FAST_WR_CB) {
+        ix->size = size;
+        const uam_status st = r->write(rd, r, 0, old, v, wm);
+        if (st != UAM_OK)
+            return st;
+    }
+    if (rd->table->after)
+        rd->table->after(rd, true);
+    return UAM_OK;
+}
+
+/* The chain pick without a slot shift: the access the full width of a short chain at its
+ * offset. */
+static inline __attribute__((always_inline)) const uam_reg *
+chain_at(const uam_reg_device *rd, const regs_index *ix, uint64_t off, unsigned size,
+         unsigned dir, unsigned *fast, unsigned *sw)
+{
+    const rtab *tb = ix->tabs;
+    const uint64_t u = off >> tb->ushift;
+    if (!tb->map || u >= tb->nunits || !tb->map[u])
+        return NULL;
+    const rrec *rc = &tb->rec[tb->map[u] - 1u];
+    if (!(rc->fast & FAST_CHAIN) || size != rc->gw || off != rc->lo)
+        return NULL;
+    return chain_pick(rd, chain_of(ix, rc), dir, fast, sw);
+}
+
+/* The chain or slot path, else the engine. */
+static uam_status __attribute__((noinline))
+more_read(uam_reg_device *rd, uint64_t off, unsigned size, uint64_t *val)
+{
+    regs_index *ix = index_of(rd);
+    unsigned f, sw;
+    const uam_reg *r = rd->slot_shift ? slot_pick(rd, ix, off, size, DIR_RD, &f, &sw)
+                                      : chain_at(rd, ix, off, size, DIR_RD, &f, &sw);
+    if (!r)
+        return op_slow(rd, off, size, OP_READ, val, 0);
+    return fast_read(rd, ix, r, f, sw, size, val);
+}
+
+static uam_status __attribute__((noinline))
+more_write(uam_reg_device *rd, uint64_t off, unsigned size, uint64_t val)
+{
+    regs_index *ix = index_of(rd);
+    unsigned f, sw;
+    const uam_reg *r = rd->slot_shift ? slot_pick(rd, ix, off, size, DIR_WR, &f, &sw)
+                                      : chain_at(rd, ix, off, size, DIR_WR, &f, &sw);
+    if (!r)
+        return op_slow(rd, off, size, OP_WRITE, &val, 0);
+    return fast_write(rd, ix, r, f, sw, size, val);
+}
+
+int uam_regs_route(const uam_reg_device *rd, uint64_t off, unsigned size, bool write)
+{
+    const regs_index *ix = index_of(rd);
+    const rtab *tb = ix->tabs;
+    const unsigned dir = write ? DIR_WR : DIR_RD;
+    unsigned f = 0, sw = 0;
+    if (rd->slot_shift)
+        return slot_pick(rd, ix, off, size, dir, &f, &sw) ? UAM_REGS_ROUTE_MORE
+                                                           : UAM_REGS_ROUTE_ENGINE;
+    const uint64_t u = off >> tb->ushift;
+    if (!tb->map || u >= tb->nunits || !tb->map[u])
+        return UAM_REGS_ROUTE_ENGINE;
+    const unsigned e = tb->map[u] - 1u;
+    const rrec *rc = &tb->rec[e];
+    const uam_reg *r = &tb->t->regs[e];
+    if (size != r->width || off != r->off)
+        return UAM_REGS_ROUTE_ENGINE;
+    if (rc->fast & (write ? FAST_WR | FAST_WR_CB : FAST_RD | FAST_RD_CB))
+        return UAM_REGS_ROUTE_ALONE;
+    return chain_at(rd, ix, off, size, dir, &f, &sw) ? UAM_REGS_ROUTE_MORE
+                                                     : UAM_REGS_ROUTE_ENGINE;
+}
+
 uam_status uam_regs_read(uam_device *d, uint64_t off, unsigned size, uint64_t *val)
 {
     uam_reg_device *rd = (uam_reg_device *)d;
@@ -1329,7 +1620,11 @@ uam_status uam_regs_read(uam_device *d, uint64_t off, unsigned size, uint64_t *v
                 rd->table->after(rd, false);
             return st;
         }
+        if (e && (rc->fast & FAST_CHAIN))
+            return more_read(rd, off, size, val);
     }
+    if (rd->slot_shift)
+        return more_read(rd, off, size, val);
     return op_slow(rd, off, size, OP_READ, val, 0);
 }
 
@@ -1364,7 +1659,11 @@ uam_status uam_regs_write(uam_device *d, uint64_t off, unsigned size, uint64_t v
                 rd->table->after(rd, true);
             return st;
         }
+        if (e && (rc->fast & FAST_CHAIN))
+            return more_write(rd, off, size, val);
     }
+    if (rd->slot_shift)
+        return more_write(rd, off, size, val);
     return op_slow(rd, off, size, OP_WRITE, &val, 0);
 }
 
