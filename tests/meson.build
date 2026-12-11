@@ -1,8 +1,9 @@
 # ember's tests: `meson test -C build` runs all of them, `--suite NAME` one group:
 #
-#   unit          the unit tests (tests/unit: one test_<arch>.c per ISA among them), the
-#                 JIT differential test, the fuzz tools' self-tests, what the installed
-#                 headers show outside the core (tests/headers)
+#   unit          the unit tests (tests/unit: one test_<arch>.c per ISA among them; the
+#                 device pins, against tests/unit/device_pins.txt), the JIT differential
+#                 test, the fuzz tools' self-tests, what the installed headers show outside
+#                 the core (tests/headers)
 #   firmware      the RISC-V firmware self-tests, interpreter and JIT, and scripted consoles
 #   mips arm x86 ppc avr avr32 pic mcs51 pic32 6502 z80 xtensa
 #                 each ISA's firmware self-test on its reference board, every model,
@@ -169,6 +170,18 @@ test('ppc_fpu',
     include_directories: include_directories('../isa/ppc32'),
     dependencies: core_dep),
   args: [files('unit/ppc_fpu_golden.txt')],
+  suite: 'unit', kwargs: std)
+
+# The device pins: every stock device with registers, driven standalone through a fixed
+# script, what came back hashed per group and compared with tests/unit/device_pins.txt
+# (rewritten only by hand: build/tests/test_device_pins --write tests/unit/device_pins.txt).
+# The example board's ext-id is pinned too, compiled in from its own directory.
+test('device_pins',
+  executable('test_device_pins', 'unit/test_device_pins.c',
+    '../examples/external-board/emulation/ext_id.c',
+    include_directories: include_directories('../examples/external-board/emulation'),
+    dependencies: core_dep),
+  args: [files('unit/device_pins.txt')],
   suite: 'unit', kwargs: std)
 
 # The JIT differential test: default length, and two more seeds on the baseline code
