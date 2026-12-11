@@ -21,6 +21,10 @@
  * PLIC's claim and complete with a level source held high, and one execution's device
  * restore on rv32-ref (its 16550 holding a seed's bytes, its CLINT and its PLIC).
  *
+ * Last, the library against hand-written code: the UART in miniature of test_regs.c
+ * (tests/unit/regs_mini_uart.h) as a table and as a switch, its LSR+RBR pair and a THR
+ * write through the bus, without and with a slot shift (`table` and `hand` rows).
+ *
  * Each measure is a batch whose size is chosen once (doubled until a batch takes 20 ms),
  * then timed --runs times; the best run is printed in nanoseconds per operation, and the
  * spread (worst minus best, in percent of the best) beside it. One line per measure,
@@ -69,6 +73,9 @@
 #include "uam/dev/uart16550.h"
 #include "uam/dev/vga.h"
 #include "uam/dev/virtio_net.h"
+#include "uam/regs.h"
+
+#include "../unit/regs_mini_uart.h"
 
 static unsigned    runs = 10;
 static const char *filter;
@@ -831,6 +838,77 @@ static void type_vga(void)
     bm_free(&b);
 }
 
+/* ---- the mini-UART: a table against its hand-written twin --------------------------- */
+
+/* The UART in miniature of test_regs.c (regs_mini_uart.h), placed twice on one machine:
+ * as a register table and as a switch over the same state. RBR sits in a chain of three
+ * at offset 0 (DLL under LCR.DLAB, RBR read, THR write); LSR is a pure read callback
+ * alone. The pair: LSR and RBR read per byte, the FIFO set full again (one store) every
+ * 16 pairs inside the timed loop, the same for both. THR: a write at offset 0. Without a
+ * slot shift (`mini-uart`) and with registers 4 bytes apart (`mini-uart-shift2`). */
+typedef struct mupath {
+    bm      *b;
+    mu      *u;
+    uint64_t base;
+    unsigned shift;
+} mupath;
+
+static uint64_t mu_rx_n(void *ctx, uint64_t n)
+{
+    mupath *x = ctx;
+    const uint64_t lsr = x->base + (UINT64_C(5) << x->shift), rbr = x->base;
+    uint64_t v, t = ns_now();
+    for (uint64_t i = 0; i < n; i++) {
+        if (!(i & 15))
+            x->u->n = 16;
+        uam_bus_read(x->b->bus, lsr, 1, UAM_ACC_LE, &v);
+        uam_bus_read(x->b->bus, rbr, 1, UAM_ACC_LE, &v);
+    }
+    return ns_now() - t;
+}
+
+static uint64_t mu_thr_n(void *ctx, uint64_t n)
+{
+    mupath *x = ctx;
+    uint64_t t = ns_now();
+    for (uint64_t i = 0; i < n; i++)
+        uam_bus_write(x->b->bus, x->base, 1, UAM_ACC_LE, 0x41);
+    return ns_now() - t;
+}
+
+static void mini_uart(unsigned shift)
+{
+    bm b;
+    bm_new(&b, &uam_isa_rv32);
+    mu *t = uam_reg_device_new(b.m, "ut", sizeof(mu), &mt_ops_le, &mt_table);
+    mu *h = uam_device_new(b.m, "uh", sizeof(mu), &mh_ops_le);
+    if (!t || !h)
+        fail("mini-uart");
+    uam_reg_device_set_slots(&t->rd, shift);
+    h->shift = shift;
+    uam_line_out(&t->rd.dev.brick, "irq", &t->irq);
+    uam_line_out(&h->rd.dev.brick, "irq", &h->irq);
+    bm_map(&b, &t->rd.dev, BASE(0), UINT64_C(8) << shift, NULL);
+    bm_map(&b, &h->rd.dev, BASE(1), UINT64_C(8) << shift, NULL);
+    bm_seal(&b);
+    for (unsigned k = 0; k < 16; k++)
+        t->fifo[k] = h->fifo[k] = (uint8_t)(0x41 + k);
+    const char *type = shift ? "mini-uart-shift2" : "mini-uart";
+    char label[160];
+    static const struct { const char *reg, *dir; bench_fn fn; } ways[] = {
+        { "LSR+RBR", "read", mu_rx_n }, { "THR", "write", mu_thr_n },
+    };
+    for (unsigned k = 0; k < 2; k++) {
+        mupath xt = { .b = &b, .u = t, .base = BASE(0), .shift = shift };
+        mupath xh = { .b = &b, .u = h, .base = BASE(1), .shift = shift };
+        snprintf(label, sizeof(label), "%s\t%s\ttable\t%s\tbus", type, ways[k].reg, ways[k].dir);
+        measure(label, ways[k].fn, &xt);
+        snprintf(label, sizeof(label), "%s\t%s\thand\t%s\tbus", type, ways[k].reg, ways[k].dir);
+        measure(label, ways[k].fn, &xh);
+    }
+    bm_free(&b);
+}
+
 int main(int argc, char **argv)
 {
     for (int i = 1; i < argc; i++) {
@@ -879,5 +957,7 @@ int main(int argc, char **argv)
     type_sfr();
     type_serial();
     type_vga();
+    mini_uart(0);
+    mini_uart(2);
     return 0;
 }
