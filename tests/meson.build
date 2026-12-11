@@ -38,6 +38,11 @@
 #   link-throughput-record   rewrite tests/link/throughput.ref (on a quiet machine)
 #   xbench                   time the cross-ISA benchmark (-Dxbench_args="--per-kernel")
 #
+# Built with every build, run by hand (no test, no target):
+#   regbench                 what a device register access, a save and a restore cost per
+#                            device type, for comparing two builds on one machine:
+#                            taskset -c 4 build/tests/regbench [--runs N] [--filter TEXT]
+#
 # The firmware is built with each guest's toolchain (meson_options.txt); a toolchain that is
 # not found leaves its images and the tests that run them out, and the configure summary
 # says so.
@@ -183,6 +188,10 @@ test('device_pins',
     dependencies: core_dep),
   args: [files('unit/device_pins.txt')],
   suite: 'unit', kwargs: std)
+
+# The register bench (tests/bench/regbench.c): a host program, built always, never run by
+# `meson test` (see the header comment of this file).
+executable('regbench', 'bench/regbench.c', dependencies: core_dep)
 
 # The JIT differential test: default length, and two more seeds on the baseline code
 # generator and with register allocation forced.

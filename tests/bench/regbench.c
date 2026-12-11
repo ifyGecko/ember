@@ -1,0 +1,883 @@
+/*
+ * regbench.c - What a device register access, a save and a restore cost, per device type.
+ *
+ * Every stock device type that has a register decode of its own (the 27 types of the
+ * devices with registers other than the hand-written ones) is placed on a small sealed
+ * machine of its own, as the device pins place it, and timed:
+ *
+ *   - for one register of each kind the type has (plain storage, a callback, an overlay
+ *     chosen by another register, a window behind an index, an array, an alias), a read
+ *     and a write, each two ways: `bus`, through uam_bus_read / uam_bus_write as a guest
+ *     access arrives after the JIT's bridge, and `op`, the device's own read or write op
+ *     called directly (the decode alone);
+ *   - `save`: one record into a new writer;
+ *   - `restore`: as the fuzz harness restores each execution: a reader over the record on
+ *     the machine's scheduler with a fixed id, every timer cancelled, the record read, the
+ *     timers armed again, the reader freed. The record is taken once, after a scenario
+ *     left the device busy (bytes in a FIFO, a timer armed).
+ *
+ * First the three headlines: the 16550's receive path under fuzzing (4096 bytes put into
+ * its FIFO outside the timed loop, then LSR and RBR read per byte, the pair timed), the
+ * PLIC's claim and complete with a level source held high, and one execution's device
+ * restore on rv32-ref (its 16550 holding a seed's bytes, its CLINT and its PLIC).
+ *
+ * Each measure is a batch whose size is chosen once (doubled until a batch takes 20 ms),
+ * then timed --runs times; the best run is printed in nanoseconds per operation, and the
+ * spread (worst minus best, in percent of the best) beside it. One line per measure,
+ * tab-separated, in a fixed order, so that two outputs compare by their first five fields
+ * (`join`, `paste`). Nothing else is printed and no file is written.
+ *
+ *   taskset -c 4 build/tests/regbench [--runs N] [--filter TEXT]
+ *
+ * To compare two builds, run each on the same core, in the same hour, interleaved, the
+ * best of ten each; a difference within the spread is no difference. The program sets no
+ * CPU affinity itself (the command line does).
+ */
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <time.h>
+
+#include "uam/host.h"
+#include "uam/machine_core.h"
+#include "uam/bus.h"
+#include "uam/sched.h"
+#include "uam/isa/avr32.h"
+#include "uam/isa/mcs51.h"
+#include "uam/isa/mips32.h"
+#include "uam/isa/riscv.h"
+#include "uam/isa/x86.h"
+#include "uam/isa/xtensa.h"
+#include "uam/dev/acpi_pm.h"
+#include "uam/dev/ahci.h"
+#include "uam/dev/apic.h"
+#include "uam/dev/avr32_intc.h"
+#include "uam/dev/clint.h"
+#include "uam/dev/gptimer.h"
+#include "uam/dev/hpet.h"
+#include "uam/dev/i8237.h"
+#include "uam/dev/ipi.h"
+#include "uam/dev/lpt.h"
+#include "uam/dev/mc146818.h"
+#include "uam/dev/mcs51_port.h"
+#include "uam/dev/mcs51_serial.h"
+#include "uam/dev/nvme.h"
+#include "uam/dev/pc_misc.h"
+#include "uam/dev/pci.h"
+#include "uam/dev/pic32_intc.h"
+#include "uam/dev/plic.h"
+#include "uam/dev/uart16550.h"
+#include "uam/dev/vga.h"
+#include "uam/dev/virtio_net.h"
+
+static unsigned    runs = 10;
+static const char *filter;
+
+/* ---- timing ------------------------------------------------------------------------- */
+
+static uint64_t ns_now(void)
+{
+    struct timespec ts;
+    clock_gettime(CLOCK_MONOTONIC, &ts);
+    return (uint64_t)ts.tv_sec * UINT64_C(1000000000) + (uint64_t)ts.tv_nsec;
+}
+
+/* n operations; the nanoseconds they took (what a measure prepares is not counted). */
+typedef uint64_t (*bench_fn)(void *ctx, uint64_t n);
+
+static void measure(const char *label, bench_fn fn, void *ctx)
+{
+    if (filter && !strstr(label, filter))
+        return;
+    uint64_t n = 1;
+    while (fn(ctx, n) < UINT64_C(20000000) && n < (UINT64_C(1) << 40))
+        n *= 2;
+    uint64_t best = UINT64_MAX, worst = 0;
+    for (unsigned r = 0; r < runs; r++) {
+        uint64_t ps = fn(ctx, n) * 1000 / n;   /* picoseconds per operation */
+        best = ps < best ? ps : best;
+        worst = ps > worst ? ps : worst;
+    }
+    uint64_t spread = best ? (worst - best) * 1000 / best : 0;   /* tenths of a percent */
+    printf("%s\t%llu.%llu\t%llu.%llu\n", label, (unsigned long long)(best / 1000),
+           (unsigned long long)(best % 1000 / 100), (unsigned long long)(spread / 10),
+           (unsigned long long)(spread % 10));
+    fflush(stdout);
+}
+
+/* ---- machines ----------------------------------------------------------------------- */
+
+typedef struct bm {
+    uam_machine *m;
+    uam_bus     *bus;
+    uam_sched   *sched;
+} bm;
+
+static void fail(const char *what)
+{
+    fprintf(stderr, "regbench: %s\n", what);
+    exit(1);
+}
+
+static void bm_new(bm *b, const uam_isa *isa)
+{
+    uam_world *w = uam_world_new();
+    b->m = w ? uam_machine_new(w, "main") : NULL;
+    if (!b->m || !uam_machine_add_hart(b->m, "hart0", isa))
+        fail("no machine");
+}
+
+static void bm_map(bm *b, uam_device *d, uint64_t base, uint64_t size, const char *name)
+{
+    uam_map_attrs at = { .name = name };
+    if (!d || uam_space_map_device(uam_machine_space(b->m), d, base, size, &at) != UAM_OK)
+        fail("mapping a device");
+}
+
+static void bm_seal(bm *b)
+{
+    if (uam_world_seal(uam_machine_world(b->m)) != UAM_OK)
+        fail("sealing");
+    b->bus = uam_machine_bus(b->m);
+    b->sched = uam_clock_sched(uam_machine_clock(b->m));
+}
+
+static void bm_free(bm *b)
+{
+    uam_world_free(uam_machine_world(b->m));
+}
+
+static uam_chardev *bm_cd(bm *b, const char *name)
+{
+    uam_chardev *cd = uam_chardev_null_create(uam_machine_world(b->m), name);
+    if (!cd)
+        fail("chardev");
+    return cd;
+}
+
+#define BASE(i) (UINT64_C(0x40000000) + (uint64_t)(i) * UINT64_C(0x01000000))
+
+static unsigned order_of(const uam_device *d)
+{
+    return uam_device_ops_of(d)->endian == UAM_ACC_BE ? UAM_ACC_BE : UAM_ACC_LE;
+}
+
+static void bus_wr(bm *b, uint64_t addr, unsigned size, unsigned order, uint64_t v)
+{
+    if (uam_bus_write(b->bus, addr, size, order, v) != UAM_OK)
+        fail("a setup write");
+}
+
+/* ---- one register ------------------------------------------------------------------- */
+
+typedef struct acc {
+    bm         *b;
+    uam_device *dev;
+    uint64_t    addr, off, val;
+    unsigned    size, order;
+} acc;
+
+static uint64_t bus_read_n(void *ctx, uint64_t n)
+{
+    acc *a = ctx;
+    uint64_t v, t = ns_now();
+    for (uint64_t i = 0; i < n; i++)
+        uam_bus_read(a->b->bus, a->addr, a->size, a->order, &v);
+    return ns_now() - t;
+}
+
+static uint64_t bus_write_n(void *ctx, uint64_t n)
+{
+    acc *a = ctx;
+    uint64_t t = ns_now();
+    for (uint64_t i = 0; i < n; i++)
+        uam_bus_write(a->b->bus, a->addr, a->size, a->order, a->val);
+    return ns_now() - t;
+}
+
+static uint64_t op_read_n(void *ctx, uint64_t n)
+{
+    acc *a = ctx;
+    const uam_device_ops *o = uam_device_ops_of(a->dev);
+    uint64_t v, t = ns_now();
+    for (uint64_t i = 0; i < n; i++)
+        o->read(a->dev, a->off, a->size, &v);
+    return ns_now() - t;
+}
+
+static uint64_t op_write_n(void *ctx, uint64_t n)
+{
+    acc *a = ctx;
+    const uam_device_ops *o = uam_device_ops_of(a->dev);
+    uint64_t t = ns_now();
+    for (uint64_t i = 0; i < n; i++)
+        o->write(a->dev, a->off, a->size, a->val);
+    return ns_now() - t;
+}
+
+/* A register: its name, its kind, where it is; `sel` writes its index first (a window),
+ * once, before the timed loops. */
+typedef struct breg {
+    const char *name, *kind;
+    uint64_t    off;
+    unsigned    size;
+    uint64_t    val;                /* what the writes write */
+    bool        sel;
+    uint64_t    sel_off, sel_val;
+    unsigned    sel_size;
+} breg;
+
+static void time_reg(bm *b, uam_device *d, uint64_t base, const char *type, const breg *r)
+{
+    acc a = { .b = b, .dev = d, .addr = base + r->off, .off = r->off, .val = r->val,
+              .size = r->size, .order = order_of(d) };
+    char label[160];
+    static const struct { const char *dir, *how; bench_fn fn; } ways[] = {
+        { "read", "bus", bus_read_n }, { "read", "op", op_read_n },
+        { "write", "bus", bus_write_n }, { "write", "op", op_write_n },
+    };
+    for (unsigned k = 0; k < 4; k++) {
+        if (r->sel)
+            bus_wr(b, base + r->sel_off, r->sel_size, a.order, r->sel_val);
+        snprintf(label, sizeof(label), "%s\t%s\t%s\t%s\t%s", type, r->name, r->kind,
+                 ways[k].dir, ways[k].how);
+        measure(label, ways[k].fn, &a);
+    }
+}
+
+/* ---- save and restore --------------------------------------------------------------- */
+
+typedef struct rec {
+    bm        *b;
+    uam_brick *br[3];
+    unsigned   n;
+    uint8_t   *data;
+    size_t     len;
+} rec;
+
+static void rec_take(rec *r)
+{
+    uam_state_writer *w = uam_state_writer_new(r->b->sched);
+    for (unsigned i = 0; i < r->n; i++) {
+        char name[80];
+        snprintf(name, sizeof(name), "dev/%s", r->br[i]->name);
+        uam_state_begin(w, name);
+        r->br[i]->type->save(r->br[i], w);
+        uam_state_end(w);
+    }
+    const uint8_t *d = uam_state_writer_data(w, &r->len);
+    r->data = malloc(r->len);
+    if (!r->data || !uam_state_writer_ok(w))
+        fail("a record");
+    memcpy(r->data, d, r->len);
+    uam_state_writer_free(w);
+}
+
+static uint64_t save_n(void *ctx, uint64_t n)
+{
+    rec *r = ctx;
+    char name[80];
+    snprintf(name, sizeof(name), "dev/%s", r->br[0]->name);
+    uint64_t t = ns_now();
+    for (uint64_t i = 0; i < n; i++) {
+        uam_state_writer *w = uam_state_writer_new(r->b->sched);
+        uam_state_begin(w, name);
+        r->br[0]->type->save(r->br[0], w);
+        uam_state_end(w);
+        uam_state_writer_free(w);
+    }
+    return ns_now() - t;
+}
+
+/* One reader per restore, as the fuzz harness opens one per execution. */
+static uint64_t restore_n(void *ctx, uint64_t n)
+{
+    rec *r = ctx;
+    uint64_t t = ns_now();
+    for (uint64_t i = 0; i < n; i++) {
+        uam_state_reader *rd = uam_state_reader_new(r->data, r->len, r->b->sched);
+        uam_state_reader_set_id(rd, 1);
+        uam_sched_cancel_all(r->b->sched);
+        for (unsigned k = 0; k < r->n; k++) {
+            uam_state_next(rd);
+            r->br[k]->type->restore(r->br[k], rd);
+            uam_state_leave(rd, r->br[k]->name);
+        }
+        uam_state_arm_timers(rd);
+        if (!uam_state_ok(rd))
+            fail(uam_state_error(rd));
+        uam_state_reader_free(rd);
+    }
+    return ns_now() - t;
+}
+
+static void time_state(bm *b, uam_device *d, const char *type)
+{
+    uam_brick *br = &d->brick;
+    if (!br->type->save || (br->type->flags & UAM_BRICK_STATELESS))
+        return;   /* a view: its owner saves */
+    rec r = { .b = b, .br = { br }, .n = 1 };
+    rec_take(&r);
+    char label[160];
+    snprintf(label, sizeof(label), "%s\t-\t-\tsave\t-", type);
+    measure(label, save_n, &r);
+    snprintf(label, sizeof(label), "%s\t-\t-\trestore\t-", type);
+    measure(label, restore_n, &r);
+    free(r.data);
+}
+
+/* ---- the headlines ------------------------------------------------------------------ */
+
+typedef struct rxpath {
+    bm         *b;
+    uam_device *uart;
+    uint64_t    base;
+} rxpath;
+
+static uint64_t rx_n(void *ctx, uint64_t n)
+{
+    rxpath *x = ctx;
+    uint8_t in[4096];
+    uint64_t v, spent = 0;
+    for (unsigned i = 0; i < sizeof(in); i++)
+        in[i] = (uint8_t)(i * 31 + 7);
+    for (uint64_t done = 0; done < n;) {
+        uint64_t k = n - done < sizeof(in) ? n - done : sizeof(in);
+        uam_uart16550_feed(x->uart, in, (size_t)k);
+        uint64_t t = ns_now();
+        for (uint64_t i = 0; i < k; i++) {
+            uam_bus_read(x->b->bus, x->base + 5, 1, UAM_ACC_LE, &v);   /* LSR */
+            uam_bus_read(x->b->bus, x->base + 0, 1, UAM_ACC_LE, &v);   /* RBR */
+        }
+        spent += ns_now() - t;
+        done += k;
+    }
+    return spent;
+}
+
+typedef struct claimpath {
+    bm      *b;
+    uint64_t base;
+} claimpath;
+
+static uint64_t claim_n(void *ctx, uint64_t n)
+{
+    claimpath *x = ctx;
+    uint64_t id, t = ns_now();
+    for (uint64_t i = 0; i < n; i++) {
+        uam_bus_read(x->b->bus, x->base + 0x200004, 4, UAM_ACC_LE, &id);
+        uam_bus_write(x->b->bus, x->base + 0x200004, 4, UAM_ACC_LE, id);
+    }
+    return ns_now() - t;
+}
+
+static void headlines(void)
+{
+    bm b;
+    bm_new(&b, &uam_isa_rv32);
+    uam_device *uart = uam_uart16550_create(b.m, "uart0", bm_cd(&b, "console"));
+    uam_device *clint = uam_clint_create(b.m, "clint", 1);
+    uam_device *plic = uam_plic_create(b.m, "plic", 96, 2);
+    bm_map(&b, uart, BASE(0), UAM_UART16550_SIZE, NULL);
+    bm_map(&b, clint, BASE(1), UAM_CLINT_SIZE, NULL);
+    bm_map(&b, plic, BASE(2), UAM_PLIC_SIZE, NULL);
+    bm_seal(&b);
+
+    rxpath x = { .b = &b, .uart = uart, .base = BASE(0) };
+    measure("headline\t16550\tLSR+RBR\tbus", rx_n, &x);
+
+    uam_plic_input(plic, 7, 1);                              /* a level source, held high */
+    bus_wr(&b, BASE(2) + 4 * 7, 4, UAM_ACC_LE, 1);           /* its priority */
+    bus_wr(&b, BASE(2) + 0x2000, 4, UAM_ACC_LE, 1u << 7);    /* enabled on context 0 */
+    bus_wr(&b, BASE(2) + 0x200000, 4, UAM_ACC_LE, 0);        /* threshold */
+    claimpath cp = { .b = &b, .base = BASE(2) };
+    measure("headline\triscv,plic0\tclaim+complete\tbus", claim_n, &cp);
+
+    /* One execution's restore: the seed's bytes in the FIFO, the timer compare armed,
+     * a source pending. */
+    uint8_t seed[64];
+    for (unsigned i = 0; i < sizeof(seed); i++)
+        seed[i] = (uint8_t)(0x41 + i % 26);
+    uam_uart16550_feed(uart, seed, sizeof(seed));
+    bus_wr(&b, BASE(0) + 1, 1, UAM_ACC_LE, 0x01);
+    bus_wr(&b, BASE(1) + 0x4000, 8, UAM_ACC_LE, 100000);
+    rec r = { .b = &b, .br = { &uart->brick, &clint->brick, &plic->brick }, .n = 3 };
+    rec_take(&r);
+    measure("headline\trv32-ref\trestore\t-", restore_n, &r);
+    free(r.data);
+    bm_free(&b);
+}
+
+/* ---- the types ---------------------------------------------------------------------- */
+
+/* A type of a machine of its own: the device timed, where it is, its registers. */
+typedef struct btype {
+    const char *type;
+    uam_device *dev;
+    uint64_t    base;
+    const breg *regs;
+    unsigned    nregs;
+} btype;
+
+#define NB(a) (sizeof(a) / sizeof((a)[0]))
+
+/* The type's registers, then its save and restore (none for a view: its owner saves). */
+static void run_type(bm *b, const btype *t)
+{
+    for (unsigned k = 0; k < t->nregs; k++)
+        time_reg(b, t->dev, t->base, t->type, &t->regs[k]);
+    time_state(b, t->dev, t->type);
+}
+
+/* The registers alone: the type's state is timed after a scenario of its own. */
+static void run_regs(bm *b, const btype *t)
+{
+    for (unsigned k = 0; k < t->nregs; k++)
+        time_reg(b, t->dev, t->base, t->type, &t->regs[k]);
+}
+
+static void type_ipi(void)
+{
+    static const breg regs[] = { { "DOORBELL[]", "array", 0x4, 4, 0, false, 0, 0, 0 } };
+    bm b;
+    bm_new(&b, &uam_isa_mips32);
+    uam_device *d = uam_ipi_create(b.m, "ipi", 4);
+    bm_map(&b, d, BASE(0), UAM_IPI_SIZE, NULL);
+    bm_seal(&b);
+    bus_wr(&b, BASE(0) + 8, 4, UAM_ACC_LE, 1);
+    run_type(&b, &(btype){ "uam,ipi", d, BASE(0), regs, NB(regs) });
+    bm_free(&b);
+}
+
+static void type_gptimer(void)
+{
+    static const breg regs[] = {
+        { "STATUS", "plain", 0x4, 4, 0, false, 0, 0, 0 },
+        { "LOAD", "callback", 0x8, 4, 100000, false, 0, 0, 0 },
+    };
+    bm b;
+    bm_new(&b, &uam_isa_xtensa);
+    uam_device *d = uam_gptimer_create(b.m, "timer");
+    bm_map(&b, d, BASE(0), UAM_GPTIMER_SIZE, NULL);
+    bm_seal(&b);
+    bus_wr(&b, BASE(0) + 0x8, 4, UAM_ACC_LE, 100000);
+    bus_wr(&b, BASE(0) + 0x0, 4, UAM_ACC_LE, 7);             /* counting, periodic */
+    run_type(&b, &(btype){ "uam,gptimer", d, BASE(0), regs, NB(regs) });
+    bm_free(&b);
+}
+
+static void type_uart(void)
+{
+    static const breg regs[] = {
+        { "RBR/THR", "overlay", 0x0, 1, 0x41, false, 0, 0, 0 },
+        { "LSR", "callback", 0x5, 1, 0, false, 0, 0, 0 },
+        { "SCR", "plain", 0x7, 1, 0x5A, false, 0, 0, 0 },
+    };
+    bm b;
+    bm_new(&b, &uam_isa_rv32);
+    uam_device *d = uam_uart16550_create(b.m, "uart0", bm_cd(&b, "console"));
+    bm_map(&b, d, BASE(0), UAM_UART16550_SIZE, NULL);
+    bm_seal(&b);
+    bus_wr(&b, BASE(0) + 3, 1, UAM_ACC_LE, 0x03);
+    run_regs(&b, &(btype){ "16550a-uart", d, BASE(0), regs, NB(regs) });
+    uint8_t seed[64];
+    memset(seed, 0x55, sizeof(seed));
+    uam_uart16550_feed(d, seed, sizeof(seed));                /* busy: bytes in the FIFO */
+    time_state(&b, d, "16550a-uart");
+    bm_free(&b);
+}
+
+static void type_plic(void)
+{
+    static const breg regs[] = {
+        { "PRIORITY[]", "array", 0x1C, 4, 1, false, 0, 0, 0 },
+        { "CLAIM0/COMPLETE0", "callback", 0x200004, 4, 0, false, 0, 0, 0 },
+        { "THRESHOLD0", "plain", 0x200000, 4, 0, false, 0, 0, 0 },
+    };
+    bm b;
+    bm_new(&b, &uam_isa_rv32);
+    uam_device *d = uam_plic_create(b.m, "plic", 96, 2);
+    bm_map(&b, d, BASE(0), UAM_PLIC_SIZE, NULL);
+    bm_seal(&b);
+    uam_plic_input(d, 9, 1);
+    bus_wr(&b, BASE(0) + 4 * 9, 4, UAM_ACC_LE, 2);
+    run_type(&b, &(btype){ "riscv,plic0", d, BASE(0), regs, NB(regs) });
+    bm_free(&b);
+}
+
+static void type_ioapic(void)
+{
+    static const breg regs[] = {
+        { "IOREGSEL", "plain", 0x00, 4, 0x10, false, 0, 0, 0 },
+        { "IOWIN:RTE[0].lo", "window", 0x10, 4, 0x10030, true, 0x00, 0x10, 4 },
+        { "EOI", "callback", 0x40, 4, 0x30, false, 0, 0, 0 },
+    };
+    bm b;
+    bm_new(&b, &uam_isa_x86_64);
+    uam_device *d = uam_ioapic_create(b.m, "ioapic", 0);
+    bm_map(&b, d, BASE(0), UAM_IOAPIC_SIZE, NULL);
+    bm_seal(&b);
+    run_type(&b, &(btype){ "x86,ioapic", d, BASE(0), regs, NB(regs) });
+    bm_free(&b);
+}
+
+static void type_byte(const char *type, uam_device *(*mk)(bm *b), const char *name,
+                      const char *kind, uint64_t val)
+{
+    const breg regs[] = { { name, kind, 0, 1, val, false, 0, 0, 0 } };
+    bm b;
+    bm_new(&b, &uam_isa_x86_64);
+    uam_device *d = mk(&b);
+    bm_map(&b, d, BASE(0), 1, NULL);
+    bm_seal(&b);
+    run_type(&b, &(btype){ type, d, BASE(0), regs, NB(regs) });
+    bm_free(&b);
+}
+
+static uam_device *mk_port92(bm *b) { return uam_pc_sysctl_create(b->m, "port92"); }
+static uam_device *mk_postcode(bm *b) { return uam_postcode_create(b->m, "postcode"); }
+static uam_device *mk_smi(bm *b) { return uam_smi_port_create(b->m, "smi"); }
+static uam_device *mk_debugcon(bm *b)
+{
+    return uam_debugcon_create(b->m, "debugcon", bm_cd(b, "debug"), 0xE9);
+}
+
+static void type_lpt(void)
+{
+    static const breg regs[] = {
+        { "DATA", "plain", 0x0, 1, 0x41, false, 0, 0, 0 },
+        { "CONTROL", "callback", 0x2, 1, 0x0C, false, 0, 0, 0 },
+    };
+    bm b;
+    bm_new(&b, &uam_isa_x86_64);
+    uam_device *d = uam_lpt_create(b.m, "lpt", bm_cd(&b, "printer"));
+    bm_map(&b, d, BASE(0), 3, NULL);
+    bm_seal(&b);
+    run_type(&b, &(btype){ "pc,parallel", d, BASE(0), regs, NB(regs) });
+    bm_free(&b);
+}
+
+static void type_i8237(void)
+{
+    static const breg dma1[] = {
+        { "ADDR0", "array", 0x0, 1, 0x12, false, 0, 0, 0 },
+        { "MODE", "plain", 0xB, 1, 0x46, false, 0, 0, 0 },
+        { "STATUS/COMMAND", "callback", 0x8, 1, 0x00, false, 0, 0, 0 },
+    };
+    static const breg dma2[] = {
+        { "ADDR5", "array", 0x4, 1, 0x12, false, 0, 0, 0 },
+        { "STATUS/COMMAND.2", "callback", 0x10, 1, 0x00, false, 0, 0, 0 },
+    };
+    static const breg page[] = { { "PAGE[]", "array", 0x1, 1, 0x03, false, 0, 0, 0 } };
+    bm b;
+    bm_new(&b, &uam_isa_x86_64);
+    if (uam_space_map_ram(uam_machine_space(b.m), "ram", 0, 0x10000) != UAM_OK)
+        fail("RAM");
+    uam_device *d = uam_i8237_create(b.m, "dma", uam_machine_space(b.m));
+    bm_map(&b, d, BASE(0), 16, NULL);
+    bm_map(&b, uam_i8237_dma2(d), BASE(1), 32, "dma2");
+    bm_map(&b, uam_i8237_page(d), BASE(2), 15, "dma-page");
+    bm_seal(&b);
+    bus_wr(&b, BASE(0) + 0xB, 1, UAM_ACC_LE, 0x46);          /* channel 2: single, write */
+    bus_wr(&b, BASE(0) + 0x5, 1, UAM_ACC_LE, 0xFF);
+    run_type(&b, &(btype){ "pc,8237-dma", d, BASE(0), dma1, NB(dma1) });
+    run_type(&b, &(btype){ "pc,8237-dma2", uam_i8237_dma2(d), BASE(1), dma2, NB(dma2) });
+    run_type(&b, &(btype){ "pc,dma-page", uam_i8237_page(d), BASE(2), page, NB(page) });
+    bm_free(&b);
+}
+
+static void type_rtc(void)
+{
+    static const breg bank0[] = {
+        { "INDEX", "plain", 0x0, 1, 0x0E, false, 0, 0, 0 },
+        { "DATA:RAM[0x0E]", "window", 0x1, 1, 0x5A, true, 0x0, 0x0E, 1 },
+        { "DATA:SEC", "callback", 0x1, 1, 0x30, true, 0x0, 0x00, 1 },
+    };
+    static const breg bank1[] = {
+        { "DATA1:RAM[0x10]", "window", 0x1, 1, 0x5A, true, 0x0, 0x10, 1 },
+    };
+    bm b;
+    bm_new(&b, &uam_isa_x86_64);
+    uam_device *d = uam_mc146818_create(b.m, "rtc", UINT64_C(1767225600));
+    bm_map(&b, d, BASE(0), 2, NULL);
+    bm_map(&b, uam_mc146818_bank1(d), BASE(1), 2, "rtc-bank1");
+    bm_seal(&b);
+    bus_wr(&b, BASE(0), 1, UAM_ACC_LE, 0x0B);
+    bus_wr(&b, BASE(0) + 1, 1, UAM_ACC_LE, 0x42);            /* periodic interrupt on */
+    run_type(&b, &(btype){ "pc,rtc-cmos", d, BASE(0), bank0, NB(bank0) });
+    run_type(&b, &(btype){ "pc,rtc-cmos-bank1", uam_mc146818_bank1(d), BASE(1), bank1,
+                           NB(bank1) });
+    bm_free(&b);
+}
+
+static void type_hpet(void)
+{
+    static const breg regs[] = {
+        { "GEN_CONF", "plain", 0x010, 8, 1, false, 0, 0, 0 },
+        { "MAIN_CNT", "callback", 0x0F0, 8, 0, false, 0, 0, 0 },
+        { "TIMn_COMP[]", "array", 0x108, 8, 1000000, false, 0, 0, 0 },
+    };
+    bm b;
+    bm_new(&b, &uam_isa_x86_64);
+    uam_device *d = uam_hpet_create(b.m, "hpet");
+    bm_map(&b, d, BASE(0), UAM_HPET_SIZE, NULL);
+    bm_seal(&b);
+    bus_wr(&b, BASE(0) + 0x100, 8, UAM_ACC_LE, 0x4C);        /* timer 0 periodic, enabled */
+    bus_wr(&b, BASE(0) + 0x108, 8, UAM_ACC_LE, 1000000);
+    bus_wr(&b, BASE(0) + 0x010, 8, UAM_ACC_LE, 1);
+    run_type(&b, &(btype){ "ia-pc,hpet", d, BASE(0), regs, NB(regs) });
+    bm_free(&b);
+}
+
+static void type_acpi_pm(void)
+{
+    static const breg regs[] = {
+        { "PM1_EN", "plain", 0x02, 2, 0x0121, false, 0, 0, 0 },
+        { "PM_TMR", "callback", 0x08, 4, 0, false, 0, 0, 0 },
+    };
+    const uam_acpi_pm_layout lay = { .size = 0x80, .pm1_evt = 0x00, .pm1_cnt = 0x04,
+                                     .pm_tmr = 0x08, .gpe0 = 0x20, .gpe0_len = 16,
+                                     .tmr_32bit = false };
+    bm b;
+    bm_new(&b, &uam_isa_x86_64);
+    uam_device *d = uam_acpi_pm_create(b.m, "pm", &lay, NULL);
+    bm_map(&b, d, BASE(0), lay.size, NULL);
+    bm_seal(&b);
+    bus_wr(&b, BASE(0) + 0x02, 2, UAM_ACC_LE, 0x0001);       /* the timer's interrupt on */
+    run_type(&b, &(btype){ "acpi,pm-registers", d, BASE(0), regs, NB(regs) });
+    bm_free(&b);
+}
+
+/* A PCI function's BAR placed by configuration writes, as firmware places it. */
+static uam_pci_bus *pci_bus(bm *b)
+{
+    uam_pci_bus *pb = uam_pci_bus_create(b->m, "pci", uam_machine_space(b->m),
+                                          UINT64_C(0x60000000));
+    if (!pb)
+        fail("PCI bus");
+    return pb;
+}
+
+static void pci_place(uam_pci_bus *pb, unsigned bar, uint64_t base)
+{
+    uam_pci_cfg_write(pb, 0, 1u << 3, UAM_PCI_BAR0 + 4 * bar, 4, (uint32_t)base);
+    uam_pci_cfg_write(pb, 0, 1u << 3, UAM_PCI_COMMAND, 2,
+                      UAM_PCI_CMD_MEM | UAM_PCI_CMD_MASTER);
+}
+
+static void type_ahci(void)
+{
+    static const breg regs[] = {
+        { "CCC_CTL", "plain", 0x14, 4, 0, false, 0, 0, 0 },
+        { "P_CLB[]", "array", 0x100, 4, 0x1000, false, 0, 0, 0 },
+        { "P_CMD[]", "callback", 0x118, 4, 0x10, false, 0, 0, 0 },
+    };
+    bm b;
+    bm_new(&b, &uam_isa_x86_64);
+    uam_pci_bus *pb = pci_bus(&b);
+    uam_device *d = uam_ahci_create(b.m, "ahci", 2, 0xFFFE, 0x0001, 0);
+    if (!d || uam_pci_register(pb, uam_ahci_func(d), 1, 0) != UAM_OK)
+        fail("ahci");
+    bm_seal(&b);
+    pci_place(pb, 5, BASE(1));
+    run_type(&b, &(btype){ "ahci", d, BASE(1), regs, NB(regs) });
+    bm_free(&b);
+}
+
+static void type_nvme(void)
+{
+    static const breg regs[] = {
+        { "AQA", "plain", 0x24, 4, 0x001F001F, false, 0, 0, 0 },
+        { "INTMS", "alias", 0x0C, 4, 1, false, 0, 0, 0 },
+        { "DBL[]", "array", 0x1000, 4, 0, false, 0, 0, 0 },
+        { "CSTS", "callback", 0x1C, 4, 0, false, 0, 0, 0 },
+    };
+    bm b;
+    bm_new(&b, &uam_isa_x86_64);
+    uam_pci_bus *pb = pci_bus(&b);
+    uam_device *d = uam_nvme_create(b.m, "nvme", 0xFFFE, 0x0002, 0);
+    if (!d || uam_pci_register(pb, uam_nvme_func(d), 1, 0) != UAM_OK)
+        fail("nvme");
+    bm_seal(&b);
+    pci_place(pb, 0, BASE(1));
+    run_type(&b, &(btype){ "nvme", d, BASE(1), regs, NB(regs) });
+    bm_free(&b);
+}
+
+static void type_virtio(void)
+{
+    static const breg regs[] = {
+        { "QueueSel", "plain", 0x30, 4, 0, false, 0, 0, 0 },
+        { "QueueNum[q]", "window", 0x38, 4, 64, true, 0x30, 0, 4 },
+        { "Status", "callback", 0x70, 4, 0x3, false, 0, 0, 0 },
+    };
+    bm b;
+    bm_new(&b, &uam_isa_rv32);
+    uam_netdev *na = NULL, *nb = NULL;
+    if (uam_space_map_ram(uam_machine_space(b.m), "ram", 0, 0x100000) != UAM_OK ||
+        uam_netdev_pair_create(uam_machine_world(b.m), "net-a", "net-b", &na, &nb) != UAM_OK)
+        fail("virtio partners");
+    uam_device *d = uam_virtio_net_create(b.m, "net", uam_machine_space(b.m), na, NULL);
+    bm_map(&b, d, BASE(0), UAM_VIRTIO_MMIO_SIZE, NULL);
+    bm_seal(&b);
+    run_type(&b, &(btype){ "virtio-net-mmio", d, BASE(0), regs, NB(regs) });
+    bm_free(&b);
+}
+
+static void type_clint(void)
+{
+    static const breg regs[] = {
+        { "MSIP[]", "array", 0x0, 4, 0, false, 0, 0, 0 },
+        { "MTIMECMP[]", "array", 0x4000, 8, 100000000, false, 0, 0, 0 },
+        { "MTIME", "callback", 0xBFF8, 8, 0, false, 0, 0, 0 },
+    };
+    bm b;
+    bm_new(&b, &uam_isa_rv32);
+    uam_device *d = uam_clint_create(b.m, "clint", 1);
+    bm_map(&b, d, BASE(0), UAM_CLINT_SIZE, NULL);
+    bm_seal(&b);
+    run_type(&b, &(btype){ "riscv,aclint", d, BASE(0), regs, NB(regs) });
+    bm_free(&b);
+}
+
+static void type_avr32(void)
+{
+    static const breg regs[] = {
+        { "IPR[]", "array", 0x4, 4, 0x40000010, false, 0, 0, 0 },
+        { "ICR0", "callback", 0x20C, 4, 0, false, 0, 0, 0 },
+    };
+    bm b;
+    bm_new(&b, &uam_isa_avr32);
+    uam_device *d = uam_avr32_intc_create(b.m, "intc", 32);
+    bm_map(&b, d, BASE(0), UAM_AVR32_INTC_SIZE, NULL);
+    bm_seal(&b);
+    uam_avr32_intc_input(d, 33, 1);
+    run_type(&b, &(btype){ "avr32,intc", d, BASE(0), regs, NB(regs) });
+    bm_free(&b);
+}
+
+static void type_pic32(void)
+{
+    static const breg regs[] = {
+        { "INTCON", "plain", 0x000, 4, 0x1000, false, 0, 0, 0 },
+        { "IFSSET[]", "alias", 0x038, 4, 0, false, 0, 0, 0 },
+        { "IPC[]", "array", 0x0A0, 4, 0x04040404, false, 0, 0, 0 },
+        { "INTSTAT", "callback", 0x010, 4, 0, false, 0, 0, 0 },
+    };
+    const uam_pic32_intc_config cfg = { .n_irqs = 96, .n_vectors = 64, .srs_priority = 7 };
+    bm b;
+    bm_new(&b, &uam_isa_mips32);
+    uam_device *d = uam_pic32_intc_create(b.m, "intc", &cfg);
+    bm_map(&b, d, BASE(0), UAM_PIC32_INTC_SIZE, NULL);
+    bm_seal(&b);
+    run_type(&b, &(btype){ "pic32,intc", d, BASE(0), regs, NB(regs) });
+    bm_free(&b);
+}
+
+static void type_sfr(void)
+{
+    static const breg regs[] = { { "SFR", "callback", 0x0, 1, 0x3C, false, 0, 0, 0 } };
+    bm b;
+    bm_new(&b, &uam_isa_mcs51);
+    uam_device *d = uam_mcs51_port_create(b.m, "p1");
+    bm_map(&b, d, BASE(0), 1, NULL);
+    bm_seal(&b);
+    uam_mcs51_port_set_pins(d, 0xA5);
+    run_type(&b, &(btype){ "uam,mcs51-sfr-byte", d, BASE(0), regs, NB(regs) });
+    bm_free(&b);
+}
+
+static void type_serial(void)
+{
+    static const breg regs[] = {
+        { "SCON", "plain", 0x0, 1, 0x50, false, 0, 0, 0 },
+        { "SBUF", "callback", 0x1, 1, 0x41, false, 0, 0, 0 },
+    };
+    bm b;
+    bm_new(&b, &uam_isa_mcs51);
+    uam_device *d = uam_mcs51_serial_create(b.m, "serial0", bm_cd(&b, "console"));
+    bm_map(&b, d, BASE(0), UAM_MCS51_SERIAL_SIZE, NULL);
+    bm_seal(&b);
+    run_regs(&b, &(btype){ "uam,mcs51-serial", d, BASE(0), regs, NB(regs) });
+    uint8_t in[16];
+    memset(in, 0x33, sizeof(in));
+    uam_mcs51_serial_feed(d, in, sizeof(in));                 /* busy: bytes in the FIFO */
+    time_state(&b, d, "uam,mcs51-serial");
+    bm_free(&b);
+}
+
+static void type_vga(void)
+{
+    static const breg io[] = {
+        { "MISC-WRITE", "plain", 0x12, 1, 0x67, false, 0, 0, 0 },
+        { "CRTC-DATA", "overlay", 0x25, 1, 0x50, true, 0x24, 0x0E, 1 },
+        { "SEQ[2]", "window", 0x15, 1, 0x0F, true, 0x14, 0x02, 1 },
+        { "DAC-DATA", "callback", 0x19, 1, 0x20, true, 0x18, 0x00, 1 },
+    };
+    static const breg mem[] = { { "VRAM[]", "callback", 0x18000, 1, 0x41, false, 0, 0, 0 } };
+    bm b;
+    bm_new(&b, &uam_isa_x86_64);
+    uam_pci_bus *pb = pci_bus(&b);
+    uam_device *v = uam_vga_create(b.m, "vga", 0xFFFE, 0x0004, 0);
+    if (!v || uam_pci_register(pb, uam_vga_func(v), 1, 0) != UAM_OK)
+        fail("vga");
+    bm_map(&b, uam_vga_io(v), BASE(0), UAM_VGA_IO_SIZE, "vga-io");
+    bm_map(&b, uam_vga_mem(v), BASE(1), UAM_VGA_MEM_SIZE, "vga-mem");
+    bm_seal(&b);
+    bus_wr(&b, BASE(0) + 0x12, 1, UAM_ACC_LE, 0x67);         /* colour: CRTC at 0x3D4 */
+    run_regs(&b, &(btype){ "vga", uam_vga_io(v), BASE(0), io, NB(io) });
+    time_state(&b, v, "vga");
+    run_regs(&b, &(btype){ "vga-memory", uam_vga_mem(v), BASE(1), mem, NB(mem) });
+    bm_free(&b);
+}
+
+int main(int argc, char **argv)
+{
+    for (int i = 1; i < argc; i++) {
+        if (!strcmp(argv[i], "--runs") && i + 1 < argc) {
+            runs = (unsigned)strtoul(argv[++i], NULL, 10);
+        } else if (!strcmp(argv[i], "--filter") && i + 1 < argc) {
+            filter = argv[++i];
+        } else {
+            fprintf(stderr, "usage: %s [--runs N] [--filter TEXT]\n", argv[0]);
+            return 2;
+        }
+    }
+    if (!runs)
+        runs = 1;
+    uam_log_set_threshold(UAM_LOG_ERROR);
+#if defined(__x86_64__)
+    const char *host = "x86_64";
+#elif defined(__aarch64__)
+    const char *host = "aarch64";
+#else
+    const char *host = "other";
+#endif
+    printf("# regbench: host %s, runs %u; ns per operation, best of runs, spread %%\n", host,
+           runs);
+    headlines();
+    type_ipi();
+    type_gptimer();
+    type_uart();
+    type_plic();
+    type_ioapic();
+    type_byte("pc,port92", mk_port92, "PORT92", "callback", 0x02);
+    type_byte("pc,postcode", mk_postcode, "POST", "callback", 0x55);
+    type_byte("pc,smi-port", mk_smi, "APM_CNT", "callback", 0x00);
+    type_byte("debug-console", mk_debugcon, "DATA", "callback", 0x2E);
+    type_lpt();
+    type_i8237();
+    type_rtc();
+    type_hpet();
+    type_acpi_pm();
+    type_ahci();
+    type_nvme();
+    type_virtio();
+    type_clint();
+    type_avr32();
+    type_pic32();
+    type_sfr();
+    type_serial();
+    type_vga();
+    return 0;
+}
