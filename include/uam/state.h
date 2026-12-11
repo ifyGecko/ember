@@ -46,6 +46,11 @@
  * Signals: uam_state_get_signal restores an output's level without calling
  * its sink, since the consumer restores its own view of the line.
  *
+ * Fixed-width runs: uam_state_put_raw writes bytes as they are and uam_state_take hands
+ * the next bytes of the record over in place; a layout generated from a register table
+ * (regs.h) writes and reads each run of fixed-width fields with one of them, giving the
+ * bytes the field-by-field calls give.
+ *
  * Dependencies: common.h, clock.h, signal.h.
  */
 #ifndef UAM_STATE_H
@@ -71,6 +76,9 @@ void uam_state_put_bool(uam_state_writer *w, bool v);
 void uam_state_put_bytes(uam_state_writer *w, const void *data, size_t len);
 void uam_state_put_timer(uam_state_writer *w, const uam_timer *t);
 void uam_state_put_signal(uam_state_writer *w, const uam_signal *s);
+/* n bytes as they are, with no length prefix (what n put_u8/put_u16/.. calls of the
+ * same values in little-endian order would write). */
+void uam_state_put_raw(uam_state_writer *w, const void *p, size_t n);
 
 /* ---- reading ------------------------------------------------------------ */
 
@@ -92,6 +100,9 @@ const void *uam_state_get_ref(uam_state_reader *r, size_t *len);
 bool     uam_state_at_end(const uam_state_reader *r);
 /* Read a u32 that must equal `want` (fixed configuration); fails otherwise. */
 void     uam_state_expect_u32(uam_state_reader *r, uint32_t want, const char *what);
+/* The next n bytes of the record in place, or NULL (and the stream failed) if fewer
+ * remain. For a reader that decodes fixed-width fields itself. */
+const void *uam_state_take(uam_state_reader *r, size_t n);
 
 /* Mark the stream as unusable (state from an incompatible configuration). */
 void        uam_state_fail(uam_state_reader *r, const char *fmt, ...)

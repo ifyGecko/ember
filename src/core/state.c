@@ -404,3 +404,17 @@ void uam_state_arm_timers(uam_state_reader *r)
         uam_timer_arm(r->sched, r->pending[i].t, r->pending[i].when);
     r->n_pending = 0;
 }
+
+/* ---- fixed-width runs, for layouts generated from register tables (regs.h) ---- */
+
+void uam_state_put_raw(uam_state_writer *w, const void *p, size_t n)
+{
+    uint8_t *d = n ? reserve(w, n) : NULL;
+    if (d)
+        memcpy(d, p, n);
+}
+
+const void *uam_state_take(uam_state_reader *r, size_t n)
+{
+    return take(r, n);
+}

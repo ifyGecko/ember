@@ -73,6 +73,11 @@
  * Who is asking: a device that cares asks for the record of the access it is serving
  * (uam_device_access); its read and write ops are not told.
  *
+ * Register names: the optional `regs` op gives tools a view of the device's registers
+ * (uam/regs.h defines the view): a register table device names uam_regs_view, a
+ * hand-written one may give a names-only table. Traces, the monitor and a debugger's
+ * messages use it to name registers; the core never calls it on an access.
+ *
  * Dependencies: access.h, brick.h, common.h, port.h, state.h, wire.h.
  */
 #ifndef UAM_DEVICE_H
@@ -84,6 +89,8 @@
 #include "uam/port.h"
 #include "uam/state.h"
 #include "uam/wire.h"
+
+typedef struct uam_reg_view uam_reg_view;   /* uam/regs.h */
 
 typedef struct uam_device_ops {
     uam_brick_type brick;            /* .kind = UAM_KIND_DEVICE; reset, save, restore, ... */
@@ -99,6 +106,10 @@ typedef struct uam_device_ops {
     uam_status (*peek)(uam_device *dev, uint64_t off, unsigned size, uint64_t *val);
     /* Optional: bring the device's state up to `time`, a tick of its clock (see above). */
     void (*sync)(uam_device *dev, uint64_t time);
+    /* Optional: the device's registers, for tools (uam/regs.h): fills v and returns true.
+     * A table device names uam_regs_view; a hand-written one may return a names-only
+     * table (UAM_REGS_DESCRIBE). The core never calls it on an access. */
+    bool (*regs)(const uam_device *dev, uam_reg_view *v);
 } uam_device_ops;
 
 struct uam_device {

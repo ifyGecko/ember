@@ -1,7 +1,8 @@
 # ember's tests: `meson test -C build` runs all of them, `--suite NAME` one group:
 #
 #   unit          the unit tests (tests/unit: one test_<arch>.c per ISA among them; the
-#                 device pins, against tests/unit/device_pins.txt), the JIT differential
+#                 device pins, against tests/unit/device_pins.txt; the register table
+#                 library, test_regs.c), the JIT differential
 #                 test, the fuzz tools' self-tests, what the installed headers show outside
 #                 the core (tests/headers)
 #   firmware      the RISC-V firmware self-tests, interpreter and JIT, and scripted consoles
@@ -142,6 +143,12 @@ foreach n : ['ir', 'core', 'host', 'snapshot', 'jit', 'spin', 'codestore', 'mmio
 endforeach
 # The tools that take an address space; the runner's device trace among them.
 test('space_tools', executable('test_space_tools', 'unit/test_space_tools.c',
+    '../src/runner/trace.c', include_directories: include_directories('../src/runner'),
+    dependencies: core_dep),
+  suite: 'unit', kwargs: std)
+
+# Register tables (uam/regs.h): the library, and its names in the runner's trace.
+test('regs', executable('test_regs', 'unit/test_regs.c',
     '../src/runner/trace.c', include_directories: include_directories('../src/runner'),
     dependencies: core_dep),
   suite: 'unit', kwargs: std)
