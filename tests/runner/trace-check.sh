@@ -55,8 +55,8 @@ done
 cmp -s "$T/interp.tr" "$T/jit.tr" || { diff "$T/interp.tr" "$T/jit.tr" | head >&2; fail "traces differ: interpreter vs --jit"; }
 cmp -s "$T/interp.tr" "$T/nochain.tr" || fail "traces differ: interpreter vs --jit --no-chain"
 tr="$T/interp.tr"
-grep -Eq '^mmio: r 1 0x10000005 uart0\+0x5 = 0x60 pc=0x[0-9a-f]+ icount=[0-9]+$' "$tr" || fail "no UART LSR read in the mmio trace"
-grep -Eq '^mmio: w 1 0x10000000 uart0\+0x0 = 0x55 pc=0x[0-9a-f]+ icount=[0-9]+$' "$tr" || fail "no 'U' written to THR"
+grep -Eq '^mmio: r 1 0x10000005 uart0\+0x5 = 0x60 reg=LSR pc=0x[0-9a-f]+ icount=[0-9]+$' "$tr" || fail "no UART LSR read in the mmio trace"
+grep -Eq '^mmio: w 1 0x10000000 uart0\+0x0 = 0x55 reg=THR pc=0x[0-9a-f]+ icount=[0-9]+$' "$tr" || fail "no 'U' written to THR"
 grep -Eq '^sysreg: first write 0x305 <- 0x[0-9a-f]+ pc=0x[0-9a-f]+ icount=' "$tr" || fail "no first write of mtvec"
 grep -Eq '^sysreg: first write 0xc00 <- .*system register exception' "$tr" || fail "faulting CSR write not reported"
 grep -Eq '^sysreg:   0x300: [0-9]+ reads, [0-9]+ writes' "$tr" || fail "no sysreg summary"
@@ -69,7 +69,7 @@ grep -Eq '^irq-in: plic:in10: 1 rises, 1 falls, level 0 at the stop$' "$tr" || f
 grep -Eq '^console: icount=[0-9]+ pc=0x[0-9a-f]+ "UAM self-test \(rv32imac, rv32-ref\)"$' "$tr" || fail "banner not in the console trace"
 # the first console byte is the THR write the mmio trace shows at the same icount
 ci=$(sed -n 's/^console: icount=\([0-9]*\) .*"UAM self-test.*/\1/p' "$tr")
-grep -q "^mmio: w 1 0x10000000 uart0+0x0 = 0x55 pc=0x[0-9a-f]* icount=$ci\$" "$tr" ||
+grep -q "^mmio: w 1 0x10000000 uart0+0x0 = 0x55 reg=THR pc=0x[0-9a-f]* icount=$ci\$" "$tr" ||
     fail "console line's icount ($ci) is not its first byte's"
 
 # ---- narrowing --------------------------------------------------------------------
@@ -131,7 +131,7 @@ printf 'trace: the boot to the begin pc ends\ntrace: input 1\ntrace: input 2\n' 
 cmp -s "$T/rp.s" "$T/rp.want" || { cat "$T/rp.s" >&2; fail "replay: trace sections are not boot, input 1, input 2"; }
 
 # ---- summaries (from the backend runs above) ------------------------------------------
-grep -Eq '^mmio:   0x10000005 uart0\+0x5: [1-9][0-9]* reads \(always 0x60\), 0 writes, first pc=0x[0-9a-f]+$' "$tr" ||
+grep -Eq '^mmio:   0x10000005 uart0\+0x5: [1-9][0-9]* reads \(always 0x60\), 0 writes, first pc=0x[0-9a-f]+ reg=LSR$' "$tr" ||
     fail "no summary line for the UART's LSR"
 grep -Eq '^mmio:   0x10000000 uart0\+0x0: 0 reads, [1-9][0-9]* writes \(last 0x[0-9a-f]+\)' "$tr" ||
     fail "no summary line for the UART's THR"

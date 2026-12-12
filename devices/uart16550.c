@@ -14,6 +14,7 @@
 #include <stdlib.h>
 
 #include "uam/dev/uart16550.h"
+#include "uam/regs.h"
 
 #define RX_CAP 4096u
 
@@ -31,8 +32,7 @@
 #define FCR_CLRRX 0x02u
 
 typedef struct uart {
-    uam_device dev;
-    unsigned   shift;         /* reg_shift */
+    uam_reg_device rd;        /* first: a table device is a device */
     uam_chardev *cd;
     uam_signal irq;
     uint8_t    ier, lcr, mcr, scr, fcr, dll, dlm;
@@ -41,7 +41,8 @@ typedef struct uart {
     unsigned   rx_head, rx_count;
 } uart;
 
-static uart *to_uart(uam_device *d) { return UAM_CONTAINER_OF(d, uart, dev); }
+static uart *to_uart(uam_device *d) { return UAM_CONTAINER_OF(d, uart, rd.dev); }
+static uart *of_rd(uam_reg_device *rd) { return UAM_CONTAINER_OF(rd, uart, rd); }
 
 static void update_irq(uart *u)
 {
@@ -60,102 +61,164 @@ static uint8_t iir(uart *u)
     return fifo | IIR_NONE;
 }
 
-/* With registers 2^shift bytes apart, each fills a slot that wide whose least
- * significant byte (in the device's byte order) holds it: the register an access
- * reaches, or -1 when the access misses that byte (reads 0, writes nothing). */
-static int reg_of(const uart *u, uint64_t off, unsigned size)
+/* RBR: the oldest received byte, 0 when the FIFO is empty. */
+static uam_status rbr_read(uam_reg_device *rd, const uam_reg *r, unsigned i, uint64_t *val)
 {
-    if (!u->shift)
-        return (int)off;
-    const uint64_t w = UINT64_C(1) << u->shift, at = off & (w - 1);
-    bool hit = uam_device_ops_of(&u->dev)->endian == UAM_ACC_BE ? at + size == w : at == 0;
-    return hit ? (int)(off >> u->shift) : -1;
+    (void)r; (void)i;
+    uart *u = of_rd(rd);
+    if (!u->rx_count) {
+        *val = 0;
+        return UAM_OK;
+    }
+    *val = u->rx[u->rx_head];
+    u->rx_head = (u->rx_head + 1) % RX_CAP;
+    u->rx_count--;
+    uam_chardev_accept_input(u->cd);   /* room for more host input */
+    update_irq(u);
+    return UAM_OK;
 }
 
+/* THR: the byte goes out at once, and THR is empty again. */
+static uam_status thr_write(uam_reg_device *rd, const uam_reg *r, unsigned i, uint64_t old,
+                            uint64_t val, uint64_t mask)
+{
+    (void)r; (void)i; (void)old; (void)mask;
+    uart *u = of_rd(rd);
+    const uint8_t b = (uint8_t)val;
+    uam_chardev_write(u->cd, &b, 1);
+    u->thr_pending = true;   /* transmission completes instantly */
+    update_irq(u);
+    return UAM_OK;
+}
+
+/* IER: enabling THRI latches THR empty (THR is always empty). */
+static uam_status ier_write(uam_reg_device *rd, const uam_reg *r, unsigned i, uint64_t old,
+                            uint64_t val, uint64_t mask)
+{
+    (void)r; (void)i; (void)mask;
+    uart *u = of_rd(rd);
+    if ((val & ~old) & IER_THRI)
+        u->thr_pending = true;
+    update_irq(u);
+    return UAM_OK;
+}
+
+/* IIR: reading it acknowledges a THR-empty interrupt. */
+static uam_status iir_read(uam_reg_device *rd, const uam_reg *r, unsigned i, uint64_t *val)
+{
+    (void)r; (void)i;
+    uart *u = of_rd(rd);
+    const uint8_t v = iir(u);
+    *val = v;
+    if ((v & 0x0F) == IIR_THRI) {
+        u->thr_pending = false;
+        update_irq(u);
+    }
+    return UAM_OK;
+}
+
+static uam_status iir_peek(uam_reg_device *rd, const uam_reg *r, unsigned i, uint64_t *val)
+{
+    (void)r; (void)i;
+    *val = iir(of_rd(rd));
+    return UAM_OK;
+}
+
+/* FCR: CLRRX empties the receive FIFO. */
+static uam_status fcr_write(uam_reg_device *rd, const uam_reg *r, unsigned i, uint64_t old,
+                            uint64_t val, uint64_t mask)
+{
+    (void)r; (void)i; (void)old; (void)mask;
+    uart *u = of_rd(rd);
+    if (val & FCR_CLRRX) {
+        u->rx_count = 0;
+        uam_chardev_accept_input(u->cd);
+        update_irq(u);
+    }
+    return UAM_OK;
+}
+
+/* LSR: THR always empty; data ready while the FIFO holds a byte. */
+static uam_status lsr_read(uam_reg_device *rd, const uam_reg *r, unsigned i, uint64_t *val)
+{
+    (void)r; (void)i;
+    *val = LSR_THRE | LSR_TEMT | (of_rd(rd)->rx_count ? LSR_DR : 0);
+    return UAM_OK;
+}
+
+enum { R_DLL, R_RBR, R_THR, R_DLM, R_IER, R_IIR, R_FCR, R_LCR, R_MCR, R_LSR, R_MSR, R_SCR,
+       R_COUNT };
+
+static const uam_field ier_fields[] = {
+    { "RDI", 0, 1 }, { "THRI", 1, 1 }, { "RLSI", 2, 1 }, { "MSI", 3, 1 },
+};
+static const uam_field iir_fields[] = { { "NOINT", 0, 1 }, { "IID", 1, 3 }, { "FIFO", 6, 2 } };
+static const uam_field lcr_fields[] = {
+    { "WLS", 0, 2 }, { "STB", 2, 1 }, { "PEN", 3, 1 }, { "EPS", 4, 1 }, { "SP", 5, 1 },
+    { "BC", 6, 1 }, { "DLAB", 7, 1 },
+};
+static const uam_field lsr_fields[] = { { "DR", 0, 1 }, { "THRE", 5, 1 }, { "TEMT", 6, 1 } };
+
+/* Offsets are register numbers: the slot shift (reg_shift) spaces them. Entries sharing
+ * one are tried in this order: the divisor latch under DLAB first, then by direction. */
+static const uam_reg uart_regs[R_COUNT] = {
+    [R_DLL] = { .name = "DLL", .off = 0, .width = 1, .flags = UAM_REG_COND,
+                UAM_REG_COND_AT(uart, lcr, LCR_DLAB, LCR_DLAB), UAM_REG_AT(uart, dll),
+                .wmask = 0xFF },
+    [R_RBR] = { .name = "RBR", .off = 0, .width = 1, .flags = UAM_REG_RD, .read = rbr_read },
+    [R_THR] = { .name = "THR", .off = 0, .width = 1, .flags = UAM_REG_WR, .write = thr_write },
+    [R_DLM] = { .name = "DLM", .off = 1, .width = 1, .flags = UAM_REG_COND,
+                UAM_REG_COND_AT(uart, lcr, LCR_DLAB, LCR_DLAB), UAM_REG_AT(uart, dlm),
+                .wmask = 0xFF },
+    [R_IER] = { .name = "IER", .off = 1, .width = 1, UAM_REG_AT(uart, ier), .wmask = 0x0F,
+                .write = ier_write, .fields = ier_fields, .nfields = 4 },
+    [R_IIR] = { .name = "IIR", .off = 2, .width = 1, .flags = UAM_REG_RD, .read = iir_read,
+                .peek = iir_peek, .fields = iir_fields, .nfields = 3 },
+    [R_FCR] = { .name = "FCR", .off = 2, .width = 1, .flags = UAM_REG_WR, UAM_REG_AT(uart, fcr),
+                .wmask = 0xFF, .write = fcr_write },
+    [R_LCR] = { .name = "LCR", .off = 3, .width = 1, UAM_REG_AT(uart, lcr), .wmask = 0xFF,
+                .fields = lcr_fields, .nfields = 7 },
+    [R_MCR] = { .name = "MCR", .off = 4, .width = 1, UAM_REG_AT(uart, mcr), .wmask = 0xFF },
+    [R_LSR] = { .name = "LSR", .off = 5, .width = 1, .flags = UAM_REG_PURE, .read = lsr_read,
+                .fields = lsr_fields, .nfields = 3 },
+    [R_MSR] = { .name = "MSR", .off = 6, .width = 1, .reset = 0xB0 },  /* CTS, DSR, DCD */
+    [R_SCR] = { .name = "SCR", .off = 7, .width = 1, UAM_REG_AT(uart, scr), .wmask = 0xFF },
+};
+
+/* LSR and RBR, the receive path a driver polls byte by byte, are served here; every
+ * other access goes to the table. */
 static uam_status uart_read(uam_device *d, uint64_t off, unsigned size, uint64_t *val)
 {
     uart *u = to_uart(d);
-    *val = 0;
-    switch (reg_of(u, off, size)) {
-    case 0:
-        if (u->lcr & LCR_DLAB) {
-            *val = u->dll;
-        } else if (u->rx_count) {
-            *val = u->rx[u->rx_head];
-            u->rx_head = (u->rx_head + 1) % RX_CAP;
-            u->rx_count--;
-            uam_chardev_accept_input(u->cd); /* room for more host input */
-        } else {
-            *val = 0;
-        }
-        break;
-    case 1: *val = (u->lcr & LCR_DLAB) ? u->dlm : u->ier; break;
-    case 2: {
-        uint8_t v = iir(u);
-        if ((v & 0x0F) == IIR_THRI)
-            u->thr_pending = false; /* reading IIR acknowledges THRE */
-        *val = v;
-        break;
+    const unsigned s = u->rd.slot_shift;
+    uint64_t n = off;
+    if (s) {
+        const uint64_t w = UINT64_C(1) << s, at = off & (w - 1);
+        const bool be = uam_device_ops_of(d)->endian & UAM_ACC_BE;
+        if (!(be ? at + size == w : at == 0))
+            return uam_regs_read(d, off, size, val);    /* a miss: the table reads 0 */
+        n = off >> s;
     }
-    case 3: *val = u->lcr; break;
-    case 4: *val = u->mcr; break;
-    case 5: *val = LSR_THRE | LSR_TEMT | (u->rx_count ? LSR_DR : 0); break;
-    case 6: *val = 0xB0; break; /* CTS, DSR, DCD asserted */
-    case 7: *val = u->scr; break;
-    default: *val = 0; break;
-    }
-    update_irq(u);
-    return UAM_OK;
+    if (n == 5)
+        return lsr_read(&u->rd, &uart_regs[R_LSR], 0, val);
+    if (n == 0 && !(u->lcr & LCR_DLAB))
+        return rbr_read(&u->rd, &uart_regs[R_RBR], 0, val);
+    return uam_regs_read(d, off, size, val);
 }
 
-static uam_status uart_write(uam_device *d, uint64_t off, unsigned size, uint64_t v)
+/* After the registers' reset values: no THR-empty interrupt latched; the FIFO stays. */
+static void uart_reset_hook(uam_reg_device *rd, uam_reset_kind kind)
 {
-    uart *u = to_uart(d);
-    uint8_t b = (uint8_t)v;
-    switch (reg_of(u, off, size)) {
-    case 0:
-        if (u->lcr & LCR_DLAB) {
-            u->dll = b;
-        } else {
-            uam_chardev_write(u->cd, &b, 1);
-            u->thr_pending = true; /* transmission completes instantly */
-        }
-        break;
-    case 1:
-        if (u->lcr & LCR_DLAB) {
-            u->dlm = b;
-        } else {
-            uint8_t enabled = (uint8_t)(b & ~u->ier);
-            u->ier = b & 0x0F;
-            if (enabled & IER_THRI)
-                u->thr_pending = true; /* THR is always empty */
-        }
-        break;
-    case 2:
-        u->fcr = b;
-        if (b & FCR_CLRRX) {
-            u->rx_count = 0;
-            uam_chardev_accept_input(u->cd);
-        }
-        break;
-    case 3: u->lcr = b; break;
-    case 4: u->mcr = b; break;
-    case 7: u->scr = b; break;
-    default: break;
-    }
-    update_irq(u);
-    return UAM_OK;
-}
-
-static void uart_reset(uam_brick *brick, uam_reset_kind kind)
-{
-    uam_device *d = uam_device_of(brick);
     (void)kind;
-    uart *u = to_uart(d);
-    u->ier = u->lcr = u->mcr = u->scr = u->fcr = u->dll = u->dlm = 0;
+    uart *u = of_rd(rd);
     u->thr_pending = false;
     update_irq(u);
 }
+
+static const uam_reg_table uart_table = {
+    .name = "16550", .regs = uart_regs, .nregs = R_COUNT, .flags = UAM_REGS_WHOLE,
+    .reset = uart_reset_hook,
+};
 
 static size_t uart_can_receive(void *ctx);
 static void   uart_receive(void *ctx, const uint8_t *buf, size_t len);
@@ -231,20 +294,20 @@ static void uart_describe(uam_brick *brick, void (*line)(void *ctx, const char *
 
 static const uam_device_ops uart_ops = {
     .brick = { .kind = UAM_KIND_DEVICE, .type = "16550a-uart", .seal = uart_seal,
-               .reset = uart_reset,
+               .reset = uam_regs_reset,
                .save = uart_save, .restore = uart_restore, .describe = uart_describe,
                .destroy = uart_destroy },
-    .read = uart_read,
-    .write = uart_write,
+    .read = uart_read, .write = uam_regs_write, .peek = uam_regs_peek,
+    .regs = uam_regs_view,
 };
 static const uam_device_ops uart_be_ops = {
     .brick = { .kind = UAM_KIND_DEVICE, .type = "16550a-uart", .seal = uart_seal,
-               .reset = uart_reset,
+               .reset = uam_regs_reset,
                .save = uart_save, .restore = uart_restore, .describe = uart_describe,
                .destroy = uart_destroy },
     .endian = UAM_ACC_BE,
-    .read = uart_read,
-    .write = uart_write,
+    .read = uart_read, .write = uam_regs_write, .peek = uam_regs_peek,
+    .regs = uam_regs_view,
 };
 
 static size_t uart_can_receive(void *ctx)
@@ -255,17 +318,7 @@ static size_t uart_can_receive(void *ctx)
 
 static void uart_receive(void *ctx, const uint8_t *buf, size_t len)
 {
-    uam_uart16550_feed(&((uart *)ctx)->dev, buf, len);
-}
-
-/* What a new UART is: its layout, its chardev (attached at sealing), its line. */
-static uam_device *uart_setup(uart *u, uam_chardev *cd, const uam_uart16550_cfg *cfg)
-{
-    u->shift = cfg->reg_shift;
-    u->cd = cd;
-    uam_signal_init(&u->irq);
-    uam_line_out(&u->dev.brick, "irq", &u->irq);
-    return &u->dev;
+    uam_uart16550_feed(&((uart *)ctx)->rd.dev, buf, len);
 }
 
 uam_device *uam_uart16550_create(uam_machine *m, const char *name, uam_chardev *cd)
@@ -284,8 +337,17 @@ uam_device *uam_uart16550_create_cfg(uam_machine *m, const char *name, uam_chard
                 name ? name : "", cfg->reg_shift);
         return NULL;
     }
-    uart *u = uam_device_new(m, name, sizeof(*u), cfg->endian == UAM_ACC_BE ? &uart_be_ops : &uart_ops);
-    return u ? uart_setup(u, cd, cfg) : NULL;
+    uart *u = uam_reg_device_new(m, name, sizeof(*u),
+                                 cfg->endian == UAM_ACC_BE ? &uart_be_ops : &uart_ops,
+                                 &uart_table);
+    if (!u)
+        return NULL;
+    /* What a new UART is: its layout, its chardev (attached at sealing), its line. */
+    uam_reg_device_set_slots(&u->rd, cfg->reg_shift);
+    u->cd = cd;
+    uam_signal_init(&u->irq);
+    uam_line_out(&u->rd.dev.brick, "irq", &u->irq);
+    return &u->rd.dev;
 }
 
 size_t uam_uart16550_feed(uam_device *d, const void *data, size_t len)
