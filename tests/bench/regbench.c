@@ -586,6 +586,7 @@ static void type_lpt(void)
 {
     static const breg regs[] = {
         { "DATA", "plain", 0x0, 1, 0x41, false, 0, 0, 0 },
+        { "STATUS", "plain", 0x1, 1, 0x00, false, 0, 0, 0 },
         { "CONTROL", "callback", 0x2, 1, 0x0C, false, 0, 0, 0 },
     };
     bm b;
