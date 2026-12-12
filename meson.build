@@ -21,6 +21,7 @@
 #   libuam-mcs51.a    8051 (MCS-51) ISA module   libuam-m6502.a  6502 (NMOS, 2A03, 65C02) ISA module
 #   libuam-z80.a      Z80 ISA module
 #   libuam-xtensa.a   Xtensa (LX106, LX6, LX7; little- and big-endian) ISA module
+#   libuam-fp.a       the software float core (uam/fp.h; integer arithmetic only)
 #   libuam-devices.a  stock device models        libuam-boards.a stock boards (rv32-ref, mips-ref, ...)
 #   libuam-fuzz.a     the fuzz harness and its frontends (fuzz/)
 #   libuam-host.a     host backends, links to hubs in other processes, gdb stub, the stock
@@ -78,6 +79,13 @@ machine_src = files('src/machine/machine.c', 'src/machine/world.c', 'src/machine
   'src/machine/frames.c', 'src/machine/heap.c', 'src/machine/uninit.c', 'src/machine/rules.c',
   'src/machine/mmio_rule.c', 'src/machine/instrument.c', 'src/machine/name.c',
   'src/machine/coverage.c', 'src/machine/hart_tools.c', 'src/machine/reset_domain.c')
+# The software float core (uam/fp.h): IEEE 754 binary32, binary64 and the x87's 80-bit
+# format in integer arithmetic; it needs nothing of the rest of ember.
+fp_src = files('src/fp/fp_core.c', 'src/fp/fp_conv.c', 'src/fp/fp_arch.c')
+# The core is integer arithmetic: where the compiler can, it is told so, and a
+# floating-point type in it then does not compile (tests/fp/no-host-float.sh checks the
+# objects as well, for a compiler that accepts the flag and calls a library instead).
+fp_args = cc.get_supported_arguments('-mgeneral-regs-only')
 
 modules = {
   'core': ir_src + core_src + exec_src + analysis_src + loader_src + machine_src,
@@ -101,6 +109,7 @@ modules = {
   'z80': files('isa/z80/z80_lift.c', 'isa/z80/z80_system.c'),
   'xtensa': files('isa/xtensa/xtensa_decode.c', 'isa/xtensa/xtensa_lift.c',
     'isa/xtensa/xtensa_system.c', 'isa/xtensa/xtensa_fpu.c'),
+  'fp': fp_src,
   'devices': files('devices/clint.c', 'devices/plic.c', 'devices/uart16550.c',
     'devices/test_finisher.c', 'devices/unknown_mmio.c', 'devices/unimp.c', 'devices/virtio_net.c',
     'devices/gic.c', 'devices/i8259.c', 'devices/i8254.c',
@@ -126,7 +135,9 @@ modules = {
 }
 
 # The modules outside the core: built with include/ alone, as an outside board would be.
-outside_modules = ['devices', 'boards', 'fuzz', 'host']
+outside_modules = ['devices', 'boards', 'fuzz', 'host', 'fp']
+# Compiler arguments of one module's own sources.
+module_args = {'fp': fp_args}
 # The core's part of an outside module (the host loop is the core's side of the host
 # bridge): compiled with the core's headers, archived into that module's library.
 core_parts = {
@@ -134,8 +145,10 @@ core_parts = {
 }
 
 # Every source is compiled once: each module library is built from its sources, and
-# libuam.a is made of the same objects.
+# libuam.a is made of the same objects. module_libs names each module's library (the
+# tests reach libuam-fp.a by it).
 uam_objects = []
+module_libs = {}
 foreach name, src : modules
   part_objects = []
   if name in core_parts
@@ -145,7 +158,9 @@ foreach name, src : modules
   module_lib = static_library('uam-' + name, src,
     objects: part_objects,
     include_directories: name in outside_modules ? uam_inc : core_inc,
+    c_args: module_args.get(name, []),
     install: true)
+  module_libs += {name: module_lib}
   uam_objects += module_lib.extract_all_objects(recursive: false)
   if name in core_parts
     uam_objects += part_objects

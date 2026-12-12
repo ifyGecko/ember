@@ -2,7 +2,9 @@
 #
 #   unit          the unit tests (tests/unit: one test_<arch>.c per ISA among them; the
 #                 device pins, against tests/unit/device_pins.txt; the register table
-#                 library, test_regs.c), the JIT differential
+#                 library, test_regs.c; the software floating-point core against its exact
+#                 vectors, test_fp.c, with the compiler's wide integers and without, and
+#                 no floating point of the host in it, tests/fp), the JIT differential
 #                 test, the fuzz tools' self-tests, what the installed headers show outside
 #                 the core (tests/headers)
 #   firmware      the RISC-V firmware self-tests, interpreter and JIT, and scripted consoles
@@ -184,6 +186,21 @@ test('ppc_fpu',
   args: [files('unit/ppc_fpu_golden.txt')],
   suite: 'unit', kwargs: std)
 
+# The software float core (uam/fp.h, src/fp): its vectors are computed with exact
+# arithmetic when it is built (tests/fp/gen_fp_vectors.py); the test runs them against the
+# library as built (`fp`) and against a copy compiled with the portable multiply, divide
+# and count (`fp-portable`), which print the same digest.
+fp_vectors = custom_target('fp_vectors', output: 'fp_vectors.txt',
+  input: 'fp/gen_fp_vectors.py', command: [python, '-I', '-B', '@INPUT@', '@OUTPUT@'],
+  build_by_default: true)
+test('fp', executable('test_fp', 'unit/test_fp.c', dependencies: uam_dep),
+  args: [fp_vectors], suite: 'unit', kwargs: std)
+fp_portable = static_library('uam-fp-portable', fp_src,
+  c_args: ['-DUAM_FP_PORTABLE'] + fp_args, include_directories: uam_inc)
+test('fp-portable', executable('test_fp_portable', 'unit/test_fp.c',
+    c_args: ['-DUAM_FP_PORTABLE'], link_with: fp_portable, include_directories: uam_inc),
+  args: [fp_vectors], suite: 'unit', kwargs: std)
+
 # The device pins: every stock device with registers, driven standalone through a fixed
 # script, what came back hashed per group and compared with tests/unit/device_pins.txt
 # (rewritten only by hand: build/tests/test_device_pins --write tests/unit/device_pins.txt).
@@ -226,6 +243,10 @@ test('cov_formats',
 # include/ alone, and a board-side program that names a machine's field does not.
 header_check = files('headers/header-check.sh')
 cc_cmd = meson.get_compiler('c').cmd_array()
+# No floating point of the host in the software float core: its sources, the names
+# libuam-fp.a needs and its instructions (tests/fp/no-host-float.sh).
+test('no-host-float', sh, args: [files('fp/no-host-float.sh'), src_root, module_libs['fp']] + cc_cmd,
+  suite: 'unit', kwargs: std)
 test('headers', sh, args: [header_check, 'headers', src_root] + cc_cmd, suite: 'unit', kwargs: std)
 test('headers-no-layout', sh, args: [header_check, 'layout', src_root] + cc_cmd,
   should_fail: true, suite: 'unit', kwargs: std)
