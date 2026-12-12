@@ -147,12 +147,15 @@ uam_device *uam_a20_gate_create(uam_machine *m, const char *name)
 
 /* ---- POST codes ---------------------------------------------------------- */
 
+/* One register in a table, as port 92's: the ops serve every access (port 0x80 is the
+ * I/O delay port, written in loops; any offset and size reach the latch). */
+
 typedef struct postcode {
-    uam_device dev;
+    uam_reg_device rd;    /* first: a table device is a device */
     uint8_t    last;
 } postcode;
 
-static postcode *to_post(uam_device *d) { return UAM_CONTAINER_OF(d, postcode, dev); }
+static postcode *to_post(uam_device *d) { return UAM_CONTAINER_OF(d, postcode, rd.dev); }
 
 static uam_status post_read(uam_device *d, uint64_t off, unsigned size, uint64_t *val)
 {
@@ -185,18 +188,26 @@ static void post_restore(uam_brick *brick, uam_state_reader *r)
     to_post(d)->last = uam_state_get_u8(r);
 }
 
+/* The last code survives a reset (the device has no reset op). */
+static const uam_reg post_regs[] = {
+    { .name = "POST", .off = 0, .width = 1, UAM_REG_AT(postcode, last), .wmask = 0xFF,
+      .flags = UAM_REG_KEEP },
+};
+
+static const uam_reg_table post_table = { .name = "postcode", .regs = post_regs, .nregs = 1 };
+
 static const uam_device_ops post_ops = {
     .brick = { .kind = UAM_KIND_DEVICE, .type = "pc,postcode", .save = post_save,
-               .restore = post_restore },
-    .read = post_read, .write = post_write,
+               .restore = post_restore, .describe = uam_regs_describe },
+    .read = post_read, .write = post_write, .peek = uam_regs_peek, .regs = uam_regs_view,
 };
 
 uam_device *uam_postcode_create(uam_machine *m, const char *name)
 {
-    postcode *p = uam_device_new(m, name, sizeof(*p), &post_ops);
+    postcode *p = uam_reg_device_new(m, name, sizeof(*p), &post_ops, &post_table);
     if (!p)
         return NULL;
-    return &p->dev;
+    return &p->rd.dev;
 }
 
 uint8_t uam_postcode_last(uam_device *d) { return to_post(d)->last; }
