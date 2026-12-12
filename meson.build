@@ -20,7 +20,8 @@
 #   libuam-pic.a      8-bit PIC ISA module
 #   libuam-mcs51.a    8051 (MCS-51) ISA module   libuam-m6502.a  6502 (NMOS, 2A03, 65C02) ISA module
 #   libuam-z80.a      Z80 ISA module
-#   libuam-xtensa.a   Xtensa (LX106, LX6, LX7; little- and big-endian) ISA module
+#   libuam-xtensa.a   Xtensa (LX106, LX6, LX7; little- and big-endian) ISA module (its FPU
+#                     computes on libuam-fp.a)
 #   libuam-fp.a       the software float core (uam/fp.h; integer arithmetic only)
 #   libuam-devices.a  stock device models        libuam-boards.a stock boards (rv32-ref, mips-ref, ...)
 #   libuam-fuzz.a     the fuzz harness and its frontends (fuzz/)

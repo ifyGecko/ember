@@ -5,18 +5,22 @@
  * step instructions libgcc builds __divsf3, __ieee754_sqrtf, __recipsf2 and __rsqrtsf2
  * from (DIV0.S ... DIVN.S).
  *
- * Everything is integer arithmetic on the bit patterns, so results and flags are the
- * same on every host whatever its floating-point environment, and fused operations
- * round once. Conventions:
+ * The arithmetic, the fused multiply-adds, the compares and the conversions compute on the
+ * software floating-point core (uam/fp.h) with the uam_fp_xtensa rules, so results and
+ * flags are the same on every host whatever its floating-point environment, and fused
+ * operations round once. The module keeps the decoding, the register file, FCR's
+ * rounding mode, the FSR flags, the compares' predicates, the integer result of an
+ * invalid conversion and the step instructions. Conventions:
  *  - FCR[1:0] is the rounding mode of the arithmetic, FLOAT.S/UFLOAT.S and DIVN.S;
- *    MADDN.S always rounds to nearest even; the float-to-integer conversions have their
- *    own fixed mode.
+ *    MADDN.S always rounds to nearest even; the conversions to integers have their own
+ *    fixed mode.
  *  - FSR flags (V Z O U I) are sticky ORs of what each instruction may raise (its
  *    iclass); FP exceptions never trap (the enables in FCR are ignored).
  *  - Every arithmetic NaN result is the default NaN 0x7FC00000. The ISA has no
  *    signalling NaNs, so a NaN operand raises nothing: V is raised only by an invalid
  *    operation on non-NaN operands (inf - inf, 0 * inf, an fma whose product is
- *    0 * inf, an out-of-range or NaN conversion, an ordered compare with a NaN).
+ *    0 * inf, an out-of-range or NaN conversion), and by OLT.S, OLE.S, ULT.S and ULE.S
+ *    with a NaN operand.
  *  - Subnormals are inputs and results like any other value (no flushing).
  *  - Underflow tininess is detected before rounding (the exact result's magnitude is
  *    below 2^-126); U is raised when the result is tiny and inexact.
@@ -47,6 +51,7 @@
  */
 #include <stdbool.h>
 
+#include "uam/fp.h"
 #include "xtensa.h"
 #include "xtensa_opc.h"
 
@@ -55,278 +60,61 @@ uam_status xt_fpu_exec(uam_cpu *cpu, unsigned id, uint32_t insn);
 #define SIGN  0x80000000u
 #define DNAN  0x7FC00000u
 #define PINF  0x7F800000u
-#define FMAX  0x7F7FFFFFu
 #define ONE   0x3F800000u
+#define B32   UAM_FP_B32
 
-enum { RM_NEAR, RM_ZERO, RM_UP, RM_DOWN };
+/* FCR[1:0]: to nearest even, toward zero, toward +infinity, toward -infinity. */
+static const uint8_t xt_rm[4] = { UAM_FP_RNE, UAM_FP_RTZ, UAM_FP_RUP, UAM_FP_RDN };
 
 /* FSR flag bits. */
 enum { FL_I = 1u << 7, FL_U = 1u << 8, FL_O = 1u << 9, FL_Z = 1u << 10, FL_V = 1u << 11 };
+
+/* The FSR flags of what the core raised: V Z O U I. TINY without UNDERFLOW (an exact
+ * tiny result), ROUNDED_UP, DENORMAL and the INV_* causes have no FSR bit. The core's
+ * five IEEE flags are its bits 0..4 (INVALID, DIVZERO, OVERFLOW, UNDERFLOW, INEXACT),
+ * FSR's are 11..7 in that order: a table by those five bits. */
+#define FSR5(f) (((f) & 1 ? FL_V : 0) | ((f) & 2 ? FL_Z : 0) | ((f) & 4 ? FL_O : 0) \
+                 | ((f) & 8 ? FL_U : 0) | ((f) & 16 ? FL_I : 0))
+#define FSR4(f) FSR5(f), FSR5((f) + 1), FSR5((f) + 2), FSR5((f) + 3)
+static const uint16_t fsr_of[32] = {
+    FSR4(0), FSR4(4), FSR4(8), FSR4(12), FSR4(16), FSR4(20), FSR4(24), FSR4(28),
+};
+#undef FSR4
+#undef FSR5
+
+static uint32_t fsr_flags(uint32_t f)
+{
+    return fsr_of[f & 0x1Fu];
+}
 
 static bool is_nan(uint32_t b)  { return (b & 0x7FFFFFFFu) > PINF; }
 static bool is_inf(uint32_t b)  { return (b & 0x7FFFFFFFu) == PINF; }
 static bool is_zero(uint32_t b) { return (b & 0x7FFFFFFFu) == 0; }
 
-/* (-1)^neg * sig * 2^exp. sig == 0 is a zero; a rounded-off tail may be kept as a
- * sticky 1 in bit 0. */
-typedef struct xval {
-    uint32_t neg;
-    int      exp;
-    uint64_t sig;
-} xval;
+static uam_fpv v32(uint32_t b) { return uam_fp_b32(b); }
 
-static unsigned clz64(uint64_t x)   /* x != 0 */
-{
-#if defined(__GNUC__)
-    return (unsigned)__builtin_clzll(x);
-#else
-    unsigned n = 0;
-    while (!(x >> 63)) {
-        x <<= 1;
-        n++;
-    }
-    return n;
-#endif
-}
-
-/* A finite value (zero, subnormal or normal) as sig * 2^exp, sig < 2^24. */
-static xval unpack(uint32_t b)
-{
-    xval v = { b >> 31, -149, b & 0x7FFFFFu };
-    unsigned e = (b >> 23) & 0xFF;
-    if (e) {
-        v.sig |= 0x800000u;
-        v.exp = (int)e - 150;
-    }
-    return v;
-}
-
-/* Round v (sig != 0) to binary32 with IEEE overflow, subnormal and flag rules. */
-static uint32_t round_pack(xval v, unsigned rm, uint32_t *fl)
-{
-    unsigned n = clz64(v.sig);
-    if (n == 0) {
-        v.sig = (v.sig >> 1) | (v.sig & 1);
-        v.exp++;
-    } else {
-        v.sig <<= n - 1;
-        v.exp -= (int)n - 1;
-    }
-    int e = v.exp + 62;                 /* the value is in [2^e, 2^(e+1)) */
-    bool tiny = e < -126;               /* before rounding */
-    unsigned sh = tiny ? 39u + (unsigned)(-126 - e) : 39u;
-    uint64_t m, rem, half;
-    if (sh > 63) {                      /* below half the smallest subnormal */
-        m = 0;
-        rem = 1;
-        half = 2;
-    } else {
-        m = v.sig >> sh;
-        rem = v.sig & ((UINT64_C(1) << sh) - 1);
-        half = UINT64_C(1) << (sh - 1);
-    }
-    uint32_t s = v.neg << 31;
-    if (rem) {
-        bool up;
-        *fl |= tiny ? FL_I | FL_U : FL_I;
-        switch (rm) {
-        case RM_NEAR: up = rem > half || (rem == half && (m & 1)); break;
-        case RM_UP:   up = !v.neg; break;
-        case RM_DOWN: up = v.neg; break;
-        default:      up = false; break;
-        }
-        m += up;
-    }
-    if (tiny)                           /* m <= 2^23, which packs as the smallest normal */
-        return s | (uint32_t)m;
-    if (m >> 24) {
-        m >>= 1;
-        e++;
-    }
-    if (e > 127) {
-        *fl |= FL_O | FL_I;
-        bool inf = rm == RM_NEAR || (rm == RM_UP && !v.neg) || (rm == RM_DOWN && v.neg);
-        return s | (inf ? PINF : FMAX);
-    }
-    return s | (uint32_t)(e + 127) << 23 | ((uint32_t)m & 0x7FFFFFu);
-}
-
-/* sig at bit 61 (sig has at most 48 significant bits, so this only shifts left). */
-static xval top61(xval v)
-{
-    unsigned n = clz64(v.sig) - 2;
-    v.sig <<= n;
-    v.exp -= (int)n;
-    return v;
-}
-
-/* a + b rounded once. The smaller operand is shifted right with a sticky bit: both have
- * their low 14 bits clear at bit 61, so the sticky stays well below the rounding point,
- * and a cancellation of more than one bit only happens when nothing was shifted out. */
-static uint32_t add_round(xval a, xval b, unsigned rm, uint32_t *fl)
-{
-    if (!a.sig || !b.sig) {
-        if (a.sig)
-            return round_pack(a, rm, fl);
-        if (b.sig)
-            return round_pack(b, rm, fl);
-        return (a.neg == b.neg ? a.neg : rm == RM_DOWN) ? SIGN : 0;
-    }
-    a = top61(a);
-    b = top61(b);
-    if (a.exp < b.exp || (a.exp == b.exp && a.sig < b.sig)) {
-        xval x = a;
-        a = b;
-        b = x;
-    }
-    unsigned d = (unsigned)(a.exp - b.exp);
-    if (d > 62)
-        b.sig = 1;
-    else if (d)
-        b.sig = (b.sig >> d) | ((b.sig & ((UINT64_C(1) << d) - 1)) != 0);
-    if (a.neg == b.neg) {
-        a.sig += b.sig;
-    } else {
-        a.sig -= b.sig;
-        if (!a.sig)                     /* exact cancellation */
-            return rm == RM_DOWN ? SIGN : 0;
-    }
-    return round_pack(a, rm, fl);
-}
-
-static uint32_t f_add(uint32_t a, uint32_t b, unsigned rm, uint32_t *fl)
-{
-    if (is_nan(a) || is_nan(b))
-        return DNAN;
-    if (is_inf(a)) {
-        if (is_inf(b) && (a ^ b) >> 31) {
-            *fl |= FL_V;
-            return DNAN;
-        }
-        return a;
-    }
-    if (is_inf(b))
-        return b;
-    return add_round(unpack(a), unpack(b), rm, fl);
-}
-
-static uint32_t f_mul(uint32_t a, uint32_t b, unsigned rm, uint32_t *fl)
-{
-    uint32_t s = (a ^ b) & SIGN;
-    if (is_nan(a) || is_nan(b))
-        return DNAN;
-    if (is_inf(a) || is_inf(b)) {
-        if (is_zero(a) || is_zero(b)) {
-            *fl |= FL_V;
-            return DNAN;
-        }
-        return s | PINF;
-    }
-    xval x = unpack(a), y = unpack(b);
-    xval p = { s >> 31, x.exp + y.exp, x.sig * y.sig };
-    return p.sig ? round_pack(p, rm, fl) : s;
-}
-
-/* r + (-1)^flip * s * t, rounded once. */
-static uint32_t f_fma(uint32_t r, uint32_t s, uint32_t t, uint32_t flip, unsigned rm,
-                      uint32_t *fl)
-{
-    uint32_t pneg = ((s ^ t) >> 31) ^ flip;
-    if (is_nan(r) || is_nan(s) || is_nan(t))
-        return DNAN;
-    if ((is_inf(s) && is_zero(t)) || (is_zero(s) && is_inf(t))) {
-        *fl |= FL_V;
-        return DNAN;
-    }
-    if (is_inf(s) || is_inf(t)) {
-        if (is_inf(r) && (r >> 31) != pneg) {
-            *fl |= FL_V;
-            return DNAN;
-        }
-        return pneg << 31 | PINF;
-    }
-    if (is_inf(r))
-        return r;
-    xval x = unpack(s), y = unpack(t);
-    xval p = { pneg, x.exp + y.exp, x.sig * y.sig };
-    return add_round(p, unpack(r), rm, fl);
-}
-
-/* Total order of the non-NaN values (+0 == -0). */
-static int32_t fkey(uint32_t b)
-{
-    return (b & SIGN) ? -(int32_t)(b & 0x7FFFFFFFu) : (int32_t)b;
-}
-
-/* FLOAT.S / UFLOAT.S: AR * 2^-t, rounded with FCR.RM (never tiny, never too large). */
-static uint32_t f_from_int(uint32_t a, unsigned t, bool uns, unsigned rm, uint32_t *fl)
-{
-    uint32_t neg = !uns && (a >> 31);
-    uint64_t mag = neg ? (uint64_t)(0u - a) : a;
-    if (!mag)
-        return 0;
-    xval v = { neg, -(int)t, mag };
-    return round_pack(v, rm, fl);
-}
-
-/* TRUNC.S, ROUND.S, FLOOR.S, CEIL.S, UTRUNC.S: FR * 2^t rounded with mode. Out of range
- * (and NaN) saturates and raises V; a negative UTRUNC.S result is 0x80000000. */
-static uint32_t f_to_int(uint32_t x, unsigned t, unsigned mode, bool uns, uint32_t *fl)
-{
-    uint32_t neg = x >> 31;
-    uint32_t pmax = uns ? 0xFFFFFFFFu : 0x7FFFFFFFu;
-    if (is_nan(x) || is_inf(x)) {
-        *fl |= FL_V;
-        return is_nan(x) || !neg ? pmax : SIGN;
-    }
-    xval v = unpack(x);
-    if (!v.sig)
-        return 0;
-    int k = v.exp + (int)t;
-    uint64_t n, rem = 0, half = 0;
-    if (k >= 0) {
-        n = k > 39 ? UINT64_MAX : v.sig << k;   /* > 39: at least 2^40 */
-    } else if (-k > 63) {
-        n = 0;
-        rem = 1;
-        half = 2;
-    } else {
-        unsigned sh = (unsigned)-k;
-        n = v.sig >> sh;
-        rem = v.sig & ((UINT64_C(1) << sh) - 1);
-        half = UINT64_C(1) << (sh - 1);
-    }
-    if (rem) {
-        switch (mode) {
-        case RM_NEAR: n += rem > half || (rem == half && (n & 1)); break;
-        case RM_UP:   n += !neg; break;
-        case RM_DOWN: n += neg; break;
-        default:      break;
-        }
-    }
-    if (uns && neg) {
-        if (n) {
-            *fl |= FL_V;
-            return SIGN;
-        }
-    } else if (n > (neg ? UINT64_C(0x80000000) : pmax)) {
-        *fl |= FL_V;
-        return neg ? SIGN : pmax;
-    }
-    if (rem)
-        *fl |= FL_I;
-    return neg ? (uint32_t)(0u - (uint32_t)n) : (uint32_t)n;
-}
+/* Which compare outcomes make a predicate true: bit 1 << UAM_FP_LT, _EQ, _GT, _UN. */
+#define PRED(lt, eq, gt, un) \
+    ((lt) << UAM_FP_LT | (eq) << UAM_FP_EQ | (gt) << UAM_FP_GT | (un) << UAM_FP_UN)
 
 /* ---- divide and square-root steps ---------------------------------------------- */
 
 /* Finite non-zero b = (-1)^s * M * 2^(e-23), M in [2^23, 2^24). */
 static void fnorm(uint32_t b, uint32_t *m, int *e)
 {
-    xval v = unpack(b);
-    unsigned n = clz64(v.sig) - 40;
-    *m = (uint32_t)(v.sig << n);
-    *e = v.exp + 23 - (int)n;
+    uint32_t f = b & 0x7FFFFFu, x = (b >> 23) & 0xFF;
+    if (x) {
+        *m = f | 0x800000u;
+        *e = (int)x - 127;
+        return;
+    }
+    int k = -126;
+    while (!(f & 0x800000u)) {
+        f <<= 1;
+        k--;
+    }
+    *m = f;
+    *e = k;
 }
 
 /* b = (-1)^s * X * 2^E, X = M * 2^(k-23) in [1,4), E even. */
@@ -350,12 +138,13 @@ static uint64_t isqrt64(uint64_t v)
     return r;
 }
 
-/* q * 2^exp, exact (q has at most 9 significant bits and the value is in range). */
-static uint32_t pack_exact(uint32_t neg, int exp, uint64_t q)
+/* (-1)^neg * q * 2^exp rounded in rm, its flags dropped: a seed is the module's value,
+ * not an IEEE operation. DIV0.S, SQRT0.S and RSQRT0.S are exact (q has at most 9
+ * significant bits and the value is in the normal range); RECIP0.S truncates. */
+static uint32_t pack_seed(unsigned rm, uint32_t neg, uint64_t q, int exp)
 {
-    uint32_t junk = 0;
-    xval v = { neg, exp, q };
-    return round_pack(v, RM_NEAR, &junk);
+    uam_fp_ctx cs = uam_fp_ctx_make(&uam_fp_xtensa, rm);
+    return (uint32_t)uam_fp_make(&cs, B32, neg != 0, q, exp).m;
 }
 
 /* 1/m truncated to 8 bits for m = M * 2^-23 in [1,2): q * 2^-n, q in [128, 256]. */
@@ -399,7 +188,7 @@ static uint32_t f_div0(uint32_t x)
     fsplit(x, &m, &k, &E);
     /* 1/X = (1/m) * 2^-k with m = X * 2^-k in [1,2) */
     uint64_t q = recip8(m, &n);
-    return pack_exact(x >> 31, -n - (int)k, q);
+    return pack_seed(UAM_FP_RNE, x >> 31, q, -n - (int)k);
 }
 
 static uint32_t f_sqrt0(uint32_t x)
@@ -410,7 +199,7 @@ static uint32_t f_sqrt0(uint32_t x)
     if (is_nan(x) || is_inf(x) || is_zero(x) || (x & SIGN))
         return ONE;
     fsplit(x, &m, &k, &E);
-    return pack_exact(0, -8, rsqrt8(m, k));
+    return pack_seed(UAM_FP_RNE, 0, rsqrt8(m, k), -8);
 }
 
 static uint32_t f_recip0(uint32_t x, uint32_t *fl)
@@ -429,9 +218,7 @@ static uint32_t f_recip0(uint32_t x, uint32_t *fl)
     uint64_t q = recip8(m, &n);        /* 1/x ~ q * 2^(-n-e) */
     if (7 - n - e > 127)               /* 1/x of a small subnormal: too large */
         return (x & SIGN) | PINF;
-    uint32_t junk = 0;
-    xval v = { x >> 31, -n - e, q };
-    return round_pack(v, RM_ZERO, &junk);   /* truncated, like the seed itself */
+    return pack_seed(UAM_FP_RTZ, x >> 31, q, -n - e);   /* truncated, like the seed itself */
 }
 
 static uint32_t f_rsqrt0(uint32_t x, uint32_t *fl)
@@ -452,7 +239,7 @@ static uint32_t f_rsqrt0(uint32_t x, uint32_t *fl)
     if (is_inf(x))
         return 0;
     fsplit(x, &m, &k, &E);
-    return pack_exact(0, -8 - E / 2, rsqrt8(m, k));
+    return pack_seed(UAM_FP_RNE, 0, rsqrt8(m, k), -8 - E / 2);
 }
 
 static uint32_t f_const(unsigned imm)
@@ -553,7 +340,7 @@ static uint32_t f_addexpm(uint32_t r, uint32_t s)
  * wrapped by ADDEXP.S); q + fs * y rounded once. The two wrapped exponent fields differ by
  * rel (h = 0) or 128 + rel (h = 1), |rel| <= 4, which tells the octant q's exponent is
  * in: [-65, 190] or [-190, 65]. */
-static uint32_t f_divn(uint32_t r, uint32_t s, uint32_t t, unsigned rm, uint32_t *fl)
+static uint32_t f_divn(uam_fp_ctx *c, uint32_t r, uint32_t s, uint32_t t)
 {
     unsigned fq = (r >> 23) & 0xFF, fy = (t >> 23) & 0xFF, diff = (fy - fq) & 0xFF;
     int rel, lo, hi;
@@ -573,14 +360,14 @@ static uint32_t f_divn(uint32_t r, uint32_t s, uint32_t t, unsigned rm, uint32_t
         eq += 256;
     while (eq > hi)
         eq -= 256;
-    if (is_nan(s))
-        return DNAN;
-    if (is_inf(s))
-        return ((s ^ t) & SIGN) | PINF;
-    xval q = { r >> 31, eq - 23, (r & 0x7FFFFFu) | 0x800000u };
-    xval x = unpack(s);
-    xval p = { (s ^ t) >> 31, x.exp + eq + rel - 23, x.sig * ((t & 0x7FFFFFu) | 0x800000u) };
-    return add_round(q, p, rm, fl);
+    /* q + fs * y rounded once, q = +-Q * 2^eq and y = +-Y * 2^(eq + rel): with d = +-Q
+     * (q's significand at exponent 0) and b = +-Y * 2^rel (y's at exponent rel, |rel| <= 4,
+     * so both are normal values), (fs * b + d) * 2^eq is exact before its one rounding. A
+     * NaN fs gives the default NaN, an infinite one the infinity of sign fs ^ ft, neither
+     * raising anything. */
+    uint32_t d = (r & 0x807FFFFFu) | 127u << 23;
+    uint32_t b = (t & 0x807FFFFFu) | (uint32_t)(127 + rel) << 23;
+    return (uint32_t)uam_fp_fma_scaled(c, B32, B32, v32(s), v32(b), v32(d), 0, eq).m;
 }
 
 /* ---- dispatch ------------------------------------------------------------------- */
@@ -588,55 +375,61 @@ static uint32_t f_divn(uint32_t r, uint32_t s, uint32_t t, unsigned rm, uint32_t
 uam_status xt_fpu_exec(uam_cpu *cpu, unsigned id, uint32_t insn)
 {
     unsigned r = (insn >> 12) & 15, s = (insn >> 8) & 15, t = (insn >> 4) & 15;
-    unsigned rm = xt_reg(cpu, XT_FCR) & 3;
+    uam_fp_ctx c = uam_fp_ctx_make(&uam_fp_xtensa, xt_rm[xt_reg(cpu, XT_FCR) & 3]);
     uint32_t fr = xt_reg(cpu, XT_F(r)), fs = xt_reg(cpu, XT_F(s)), ft = xt_reg(cpu, XT_F(t));
-    uint32_t fl = 0, junk = 0, res = 0;
+    uint32_t fl = 0, res = 0;
     int cmp = -1;
+    unsigned pred;
+    bool signalling = false;
 
     switch (id) {
-    case XTO_ADD_S:    res = f_add(fs, ft, rm, &fl); break;
-    case XTO_SUB_S:    res = f_add(fs, ft ^ SIGN, rm, &fl); break;
-    case XTO_MUL_S:    res = f_mul(fs, ft, rm, &fl); break;
-    case XTO_MADD_S:   res = f_fma(fr, fs, ft, 0, rm, &fl); break;
-    case XTO_MSUB_S:   res = f_fma(fr, fs, ft, 1, rm, &fl); break;
-    case XTO_MADDN_S:  res = f_fma(fr, fs, ft, 0, RM_NEAR, &junk); break;
+    case XTO_ADD_S:    res = (uint32_t)uam_fp_add(&c, B32, B32, v32(fs), v32(ft)).m; break;
+    case XTO_SUB_S:    res = (uint32_t)uam_fp_sub(&c, B32, B32, v32(fs), v32(ft)).m; break;
+    case XTO_MUL_S:    res = (uint32_t)uam_fp_mul(&c, B32, B32, v32(fs), v32(ft)).m; break;
+    case XTO_MADD_S:   /* fr + fs * ft */
+        res = (uint32_t)uam_fp_fma(&c, B32, B32, v32(fs), v32(ft), v32(fr), 0).m;
+        break;
+    case XTO_MSUB_S:   /* fr - fs * ft */
+        res = (uint32_t)uam_fp_fma(&c, B32, B32, v32(fs), v32(ft), v32(fr),
+                                   UAM_FP_NEG_PRODUCT).m;
+        break;
+    case XTO_MADDN_S: {  /* to nearest even, no flags */
+        uam_fp_ctx cn = uam_fp_ctx_make(&uam_fp_xtensa, UAM_FP_RNE);
+        res = (uint32_t)uam_fp_fma(&cn, B32, B32, v32(fs), v32(ft), v32(fr), 0).m;
+        break;
+    }
 
-    case XTO_UN_S:
-        cmp = is_nan(fs) || is_nan(ft);
-        break;
-    case XTO_OEQ_S:
-    case XTO_UEQ_S:
-        if (is_nan(fs) || is_nan(ft))
-            cmp = id == XTO_UEQ_S;
-        else
-            cmp = fkey(fs) == fkey(ft);
-        break;
-    case XTO_OLT_S:
-    case XTO_ULT_S:
-    case XTO_OLE_S:
-    case XTO_ULE_S:
-        if (is_nan(fs) || is_nan(ft)) {
-            fl |= FL_V;
-            cmp = id == XTO_ULT_S || id == XTO_ULE_S;
-        } else if (id == XTO_OLT_S || id == XTO_ULT_S) {
-            cmp = fkey(fs) < fkey(ft);
-        } else {
-            cmp = fkey(fs) <= fkey(ft);
-        }
+    /* The compares: OLT.S, OLE.S, ULT.S and ULE.S signal (V on a NaN operand). */
+    case XTO_UN_S:  pred = PRED(0, 0, 0, 1); goto compare;
+    case XTO_OEQ_S: pred = PRED(0, 1, 0, 0); goto compare;
+    case XTO_UEQ_S: pred = PRED(0, 1, 0, 1); goto compare;
+    case XTO_OLT_S: pred = PRED(1, 0, 0, 0); signalling = true; goto compare;
+    case XTO_ULT_S: pred = PRED(1, 0, 0, 1); signalling = true; goto compare;
+    case XTO_OLE_S: pred = PRED(1, 1, 0, 0); signalling = true; goto compare;
+    case XTO_ULE_S: pred = PRED(1, 1, 0, 1); signalling = true;
+    compare:
+        cmp = (int)((pred >> uam_fp_compare(&c, B32, v32(fs), v32(ft), signalling)) & 1);
         break;
 
     case XTO_FLOAT_S:
-    case XTO_UFLOAT_S:
-        res = f_from_int(xt_reg(cpu, XT_A(s)), t, id == XTO_UFLOAT_S, rm, &fl);
+    case XTO_UFLOAT_S:      /* AR[s] * 2^-t */
+        res = (uint32_t)uam_fp_from_int(&c, B32, xt_reg(cpu, XT_A(s)), 32, id == XTO_FLOAT_S,
+                                        -(int)t).m;
         break;
     case XTO_TRUNC_S:
     case XTO_ROUND_S:
     case XTO_FLOOR_S:
     case XTO_CEIL_S:
-    case XTO_UTRUNC_S: {
-        unsigned mode = id == XTO_ROUND_S ? RM_NEAR : id == XTO_FLOOR_S ? RM_DOWN
-                      : id == XTO_CEIL_S ? RM_UP : RM_ZERO;
-        xt_set_reg(cpu, XT_A(r), f_to_int(fs, t, mode, id == XTO_UTRUNC_S, &fl));
+    case XTO_UTRUNC_S: {    /* FR[s] * 2^t in the instruction's own mode */
+        uint8_t mode = id == XTO_ROUND_S ? UAM_FP_RNE : id == XTO_FLOOR_S ? UAM_FP_RDN
+                     : id == XTO_CEIL_S ? UAM_FP_RUP : UAM_FP_RTZ;
+        bool uns = id == XTO_UTRUNC_S;
+        uint32_t n = (uint32_t)uam_fp_to_int(&c, B32, v32(fs), 32, !uns, mode, (int)t);
+        /* An invalid UTRUNC.S of a negative value (not a NaN) is 0x80000000. */
+        if (uns && (c.flags & UAM_FP_INV_CVI) && !is_nan(fs) && (fs & SIGN))
+            n = SIGN;
+        xt_set_reg(cpu, XT_A(r), n);
+        fl |= fsr_flags(c.flags);
         goto flags;
     }
 
@@ -650,17 +443,19 @@ uam_status xt_fpu_exec(uam_cpu *cpu, unsigned id, uint32_t insn)
     case XTO_MKSADJ_S:  res = f_mksadj(fs, &fl); break;
     case XTO_ADDEXP_S:  res = f_addexp(fr, fs); break;
     case XTO_ADDEXPM_S: res = f_addexpm(fr, fs); break;
-    case XTO_DIVN_S:    res = f_divn(fr, fs, ft, rm, &fl); break;
+    case XTO_DIVN_S:    res = f_divn(&c, fr, fs, ft); break;
     default:
         return UAM_ERR_INVALID;
     }
 
+    fl |= fsr_flags(c.flags);
     if (cmp >= 0) {
         uint32_t br = xt_reg(cpu, XT_BR) & ~(1u << r);
         xt_set_reg(cpu, XT_BR, br | (uint32_t)cmp << r);
     } else {
         xt_set_reg(cpu, XT_F(r), res);
     }
+#undef PRED
 flags:
     if (fl)
         xt_set_reg(cpu, XT_FSR, xt_reg(cpu, XT_FSR) | fl);
