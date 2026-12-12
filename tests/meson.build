@@ -181,6 +181,17 @@ test('xtensa_fpu',
     dependencies: core_dep),
   suite: 'unit', kwargs: std)
 
+# The Xtensa FPU pinned: every instruction of the helper in the four rounding modes over
+# edge values and a fixed-seed random set, hashed per instruction and mode and compared
+# with tests/unit/xtensa_fpu_golden.txt (rewritten only by hand:
+# build/tests/test_xtensa_fpu_pin --write tests/unit/xtensa_fpu_golden.txt).
+test('xtensa_fpu_pin',
+  executable('test_xtensa_fpu_pin', 'unit/test_xtensa_fpu_pin.c', xtensa_fpu_vectors,
+    include_directories: include_directories('../isa/xtensa'),
+    dependencies: core_dep),
+  args: [files('unit/xtensa_fpu_golden.txt')],
+  suite: 'unit', kwargs: std)
+
 # The PowerPC FPU on this host against the golden hashes every host must produce.
 test('ppc_fpu',
   executable('test_ppc_fpu', 'unit/test_ppc_fpu.c',
