@@ -441,6 +441,12 @@ static const struct spot {
       0x3FF0000000000000, 0x3E70000000010000, 0, 0, 0x3FF0000020000000, 0x82064000, 0 },
     { "fmadds 1 * 1 + (2^-24 + 2^-60)", A_FORM(59, 29, 1u, 2u, 3u),
       0x3FF0000000000000, 0x3E70000000010000, 0x3FF0000000000000, 0, 0x3FF0000020000000, 0x82064000, 0 },
+    /* An exact zero sum of opposite signs is -0 toward minus infinity (IEEE 754 6.3), in
+     * single precision too, and negated by fnmadds. */
+    { "fadds 1 + -1 toward -inf: -0", A_FORM(59, 21, 1u, 2u, 0u),
+      0x3FF0000000000000, 0xBFF0000000000000, 0, 3, 0x8000000000000000, 0x00012003, 0 },
+    { "fnmadds 1 * 1 + -1 toward -inf: +0", A_FORM(59, 31, 1u, 2u, 3u),
+      0x3FF0000000000000, 0xBFF0000000000000, 0x3FF0000000000000, 3, 0, 0x00002003, 0 },
     /* Fused: inf * 2 - inf is invalid; a product beyond the double range is exact. */
     { "fmsub inf * 2 - inf: VXISI", A_FORM(63, 28, 1u, 2u, 3u),
       0x7FF0000000000000, 0x7FF0000000000000, 0x4000000000000000, 0, 0x7FF8000000000000, 0xA0811000, 0 },

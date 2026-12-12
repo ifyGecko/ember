@@ -228,13 +228,6 @@ static fres arith(enum fop op, uint64_t A, uint64_t B, uint64_t C, bool single, 
     const unsigned rm = fp_rm[fpscr & 3], neg = negate ? UAM_FP_NEG_RESULT : 0;
     uam_fp_ctx c = uam_fp_ctx_make(&uam_fp_ppc, rm);
     uam_fpv v = compute(&c, op, rf, A, B, C, neg);
-    /* A single-precision sum is first computed toward zero here, so an exact zero sum of
-     * opposite signs is +0 in every mode (round toward minus infinity included). */
-    if (single && rm == UAM_FP_RDN && op != F_MUL && op != F_DIV && op != F_SQRT
-        && op != F_RES && !(c.flags & UAM_FP_INEXACT) && !(v.m & 0x7FFFFFFFu)) {
-        uam_fp_ctx z = uam_fp_ctx_make(&uam_fp_ppc, UAM_FP_RTZ);
-        v = compute(&z, op, rf, A, B, C, neg);
-    }
     settle(&o, c.flags, rf, v, fpscr);
     if (op == F_RSQRTE && o.fi && rm != UAM_FP_RTZ) {
         /* FR: the result differs from the one computed toward zero (both roundings) */
