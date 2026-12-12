@@ -17,9 +17,10 @@
  *
  * An enabled exception (FPSCR[FEX]) with MSR[FE0,FE1] != 0 takes the program
  * exception precisely (the imprecise modes are allowed to be precise); with VE or
- * ZE set the target register is left unchanged. Not modelled: the exponent
- * adjustment of enabled overflow and underflow results (OE, UE), and the
- * non-IEEE mode (NI).
+ * ZE set the target register is left unchanged. With OE (UE) set, an overflowing
+ * (tiny) result is delivered with its exponent adjusted: multiplied by 2^-1536
+ * (2^1536) for a binary64 result, 2^-192 (2^192) for a binary32 one, then rounded
+ * (the core's `wrap`). Not modelled: the non-IEEE mode (NI).
  */
 #include "uam/fp.h"
 
@@ -148,6 +149,15 @@ static uint32_t fprf_of(uint64_t u, bool single)
 /* FPSCR[RN] -> the core's rounding mode. */
 static const uint8_t fp_rm[4] = { UAM_FP_RNE, UAM_FP_RTZ, UAM_FP_RUP, UAM_FP_RDN };
 
+/* The context of an arithmetic instruction: FPSCR[RN]'s mode, OE and UE's adjusted
+ * results. */
+static uam_fp_ctx ctx_of(uint32_t fpscr)
+{
+    uam_fp_ctx c = uam_fp_ctx_make(&uam_fp_ppc, fp_rm[fpscr & 3]);
+    c.wrap = (fpscr & OE ? UAM_FP_WRAP_OVERFLOW : 0) | (fpscr & UE ? UAM_FP_WRAP_UNDERFLOW : 0);
+    return c;
+}
+
 /* The FPSCR exception bits of what the core raised, but UX (which depends on UE). */
 static uint32_t exc_of(uint32_t fl)
 {
@@ -185,7 +195,7 @@ static void settle(fres *o, uint32_t fl, uam_fp_fmt rf, uam_fpv v, uint32_t fpsc
 static fres round_single(uint64_t x, uint32_t fpscr)
 {
     fres o;
-    uam_fp_ctx c = uam_fp_ctx_make(&uam_fp_ppc, fp_rm[fpscr & 3]);
+    uam_fp_ctx c = ctx_of(fpscr);
     uam_fpv v = uam_fp_convert(&c, UAM_FP_B32, UAM_FP_B64, uam_fp_b64(x));
     settle(&o, c.flags, UAM_FP_B32, v, fpscr);
     return o;
@@ -226,7 +236,7 @@ static fres arith(enum fop op, uint64_t A, uint64_t B, uint64_t C, bool single, 
     fres o;
     const uam_fp_fmt rf = single ? UAM_FP_B32 : UAM_FP_B64;
     const unsigned rm = fp_rm[fpscr & 3], neg = negate ? UAM_FP_NEG_RESULT : 0;
-    uam_fp_ctx c = uam_fp_ctx_make(&uam_fp_ppc, rm);
+    uam_fp_ctx c = ctx_of(fpscr);
     uam_fpv v = compute(&c, op, rf, A, B, C, neg);
     settle(&o, c.flags, rf, v, fpscr);
     if (op == F_RSQRTE && o.fi && rm != UAM_FP_RTZ) {

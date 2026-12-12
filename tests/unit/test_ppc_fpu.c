@@ -447,6 +447,14 @@ static const struct spot {
       0x3FF0000000000000, 0xBFF0000000000000, 0, 3, 0x8000000000000000, 0x00012003, 0 },
     { "fnmadds 1 * 1 + -1 toward -inf: +0", A_FORM(59, 31, 1u, 2u, 3u),
       0x3FF0000000000000, 0xBFF0000000000000, 0x3FF0000000000000, 3, 0, 0x00002003, 0 },
+    /* OE (UE) set: an overflowing (tiny) result comes with its exponent adjusted by 1536,
+     * 192 for a single-precision result; the exact adjusted value raises no XX. */
+    { "fmul DBL_MAX * 2, OE: times 2^-1536", A_FORM(63, 25, 1u, 0u, 3u),
+      0x7FEFFFFFFFFFFFFF, 0, 0x4000000000000000, 0x40, 0x1FFFFFFFFFFFFFFF, 0xD0004040, 0 },
+    { "fmuls FLT_MAX * 2, OE: times 2^-192", A_FORM(59, 25, 1u, 0u, 3u),
+      0x47EFFFFFE0000000, 0, 0x4000000000000000, 0x40, 0x3BFFFFFFE0000000, 0xD0004040, 0 },
+    { "fmul DBL_MIN * 0.5, UE: times 2^1536", A_FORM(63, 25, 1u, 0u, 3u),
+      0x0010000000000000, 0, 0x3FE0000000000000, 0x20, 0x6000000000000000, 0xC8004020, 0 },
     /* Fused: inf * 2 - inf is invalid; a product beyond the double range is exact. */
     { "fmsub inf * 2 - inf: VXISI", A_FORM(63, 28, 1u, 2u, 3u),
       0x7FF0000000000000, 0x7FF0000000000000, 0x4000000000000000, 0, 0x7FF8000000000000, 0xA0811000, 0 },
