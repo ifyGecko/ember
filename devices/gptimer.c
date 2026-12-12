@@ -5,11 +5,12 @@
 
 #include "uam/dev/gptimer.h"
 #include "uam/port.h"
+#include "uam/regs.h"
 
 enum { CTRL_EN = 1u << 0, CTRL_PERIODIC = 1u << 1, CTRL_IE = 1u << 2, STATUS_IF = 1u << 0 };
 
 typedef struct gptimer {
-    uam_device dev;
+    uam_reg_device rd;     /* first: a table device is a device */
     uam_clock *clock;
     uam_timer  t;
     uam_signal irq;
@@ -17,7 +18,8 @@ typedef struct gptimer {
     uint64_t   deadline;   /* virtual time the period ends (while counting) */
 } gptimer;
 
-static gptimer *to_gpt(uam_device *d) { return UAM_CONTAINER_OF(d, gptimer, dev); }
+static gptimer *to_gpt(uam_device *d) { return UAM_CONTAINER_OF(d, gptimer, rd.dev); }
+static gptimer *of_rd(uam_reg_device *rd) { return UAM_CONTAINER_OF(rd, gptimer, rd); }
 
 static void update_irq(gptimer *g)
 {
@@ -29,7 +31,7 @@ static void start(gptimer *g)
 {
     uam_clock_cancel(g->clock, &g->t);
     if ((g->ctrl & CTRL_EN) && g->load) {
-        g->deadline = uam_device_now(&g->dev) + g->load;
+        g->deadline = uam_device_now(&g->rd.dev) + g->load;
         uam_clock_arm(g->clock, &g->t, g->deadline);
     }
 }
@@ -47,63 +49,77 @@ static void fired(void *ctx)
     update_irq(g);
 }
 
-static uam_status gpt_read(uam_device *d, uint64_t off, unsigned size, uint64_t *val)
+/* CTRL: an EN edge starts or stops a period; IE moves the line. */
+static uam_status ctrl_write(uam_reg_device *rd, const uam_reg *r, unsigned i, uint64_t old,
+                             uint64_t val, uint64_t mask)
 {
-    (void)size;
-    gptimer *g = to_gpt(d);
-    switch (off) {
-    case 0x0: *val = g->ctrl; break;
-    case 0x4: *val = g->status; break;
-    case 0x8: *val = g->load; break;
-    case 0xC: {
-        const uint64_t now = uam_device_now(&g->dev);
-        *val = (g->ctrl & CTRL_EN) && g->load && g->deadline > now ? (uint32_t)(g->deadline - now) : 0;
-        break;
-    }
-    default:  *val = 0; break;
-    }
-    return UAM_OK;
-}
-
-static uam_status gpt_write_masked(uam_device *d, uint64_t off, unsigned size, uint64_t val, uint64_t mask)
-{
-    (void)size;
-    gptimer *g = to_gpt(d);
-    const uint32_t m = (uint32_t)mask, v = (uint32_t)val & m;
-    switch (off) {
-    case 0x0: {
-        const uint32_t old = g->ctrl;
-        g->ctrl = ((g->ctrl & ~m) | v) & (CTRL_EN | CTRL_PERIODIC | CTRL_IE);
-        if ((g->ctrl ^ old) & CTRL_EN)
-            start(g);
-        break;
-    }
-    case 0x4: g->status &= ~(v & STATUS_IF); break;
-    case 0x8:
-        g->load = (g->load & ~m) | v;
+    (void)r; (void)i; (void)val; (void)mask;
+    gptimer *g = of_rd(rd);
+    if ((g->ctrl ^ (uint32_t)old) & CTRL_EN)
         start(g);
-        break;
-    default: break;
-    }
     update_irq(g);
     return UAM_OK;
 }
 
-static uam_status gpt_write(uam_device *d, uint64_t off, unsigned size, uint64_t val)
+/* STATUS: a written IF clears it and drops the line. */
+static uam_status status_write(uam_reg_device *rd, const uam_reg *r, unsigned i, uint64_t old,
+                               uint64_t val, uint64_t mask)
 {
-    return gpt_write_masked(d, off, size, val, 0xFFFFFFFFu);
+    (void)r; (void)i; (void)old; (void)val; (void)mask;
+    update_irq(of_rd(rd));
+    return UAM_OK;
 }
 
-static void gpt_reset(uam_brick *brick, uam_reset_kind kind)
+/* LOAD: a write restarts the period. */
+static uam_status load_write(uam_reg_device *rd, const uam_reg *r, unsigned i, uint64_t old,
+                             uint64_t val, uint64_t mask)
 {
-    uam_device *d = uam_device_of(brick);
+    (void)r; (void)i; (void)old; (void)val; (void)mask;
+    start(of_rd(rd));
+    return UAM_OK;
+}
+
+/* COUNT: what is left of the period, 0 when not counting. */
+static uam_status count_read(uam_reg_device *rd, const uam_reg *r, unsigned i, uint64_t *val)
+{
+    (void)r; (void)i;
+    const gptimer *g = of_rd(rd);
+    const uint64_t now = uam_device_now(&g->rd.dev);
+    *val = (g->ctrl & CTRL_EN) && g->load && g->deadline > now ? (uint32_t)(g->deadline - now) : 0;
+    return UAM_OK;
+}
+
+enum { G_CTRL, G_STATUS, G_LOAD, G_COUNT };
+
+static const uam_field ctrl_fields[] = { { "EN", 0, 1 }, { "PERIODIC", 1, 1 }, { "IE", 2, 1 } };
+static const uam_field status_fields[] = { { "IF", 0, 1 } };
+
+static const uam_reg gpt_regs[] = {
+    [G_CTRL] = { .name = "CTRL", .off = 0x0, .width = 4, UAM_REG_AT(gptimer, ctrl),
+                 .wmask = CTRL_EN | CTRL_PERIODIC | CTRL_IE, .write = ctrl_write,
+                 .fields = ctrl_fields, .nfields = 3 },
+    [G_STATUS] = { .name = "STATUS", .off = 0x4, .width = 4, UAM_REG_AT(gptimer, status),
+                   .w1c = STATUS_IF, .write = status_write, .fields = status_fields,
+                   .nfields = 1 },
+    [G_LOAD] = { .name = "LOAD", .off = 0x8, .width = 4, UAM_REG_AT(gptimer, load),
+                 .wmask = 0xFFFFFFFFu, .write = load_write },
+    [G_COUNT] = { .name = "COUNT", .off = 0xC, .width = 4, .flags = UAM_REG_PURE,
+                  .read = count_read },
+};
+
+/* After the registers' reset values: the period stops and the line follows. */
+static void gpt_reset_hook(uam_reg_device *rd, uam_reset_kind kind)
+{
     (void)kind;
-    gptimer *g = to_gpt(d);
+    gptimer *g = of_rd(rd);
     uam_clock_cancel(g->clock, &g->t);
-    g->ctrl = g->status = g->load = 0;
     g->deadline = 0;
     update_irq(g);
 }
+
+static const uam_reg_table gpt_table = {
+    .name = "gptimer", .regs = gpt_regs, .nregs = 4, .reset = gpt_reset_hook,
+};
 
 static void gpt_destroy(uam_brick *brick)
 {
@@ -156,20 +172,21 @@ static const uam_port_notify_ops gpt_ack_ops = { .notify = gpt_ack };
 
 static const uam_device_ops gpt_ops = {
     .brick = { .kind = UAM_KIND_DEVICE, .type = "uam,gptimer", .seal = gpt_seal,
-               .reset = gpt_reset,
-               .save = gpt_save, .restore = gpt_restore, .destroy = gpt_destroy },
-    .impl_min = 4, .impl_max = 4, .read = gpt_read, .peek = gpt_read, .write = gpt_write,
-    .write_masked = gpt_write_masked,
+               .reset = uam_regs_reset, .save = gpt_save, .restore = gpt_restore,
+               .describe = uam_regs_describe, .destroy = gpt_destroy },
+    .impl_min = 4, .impl_max = 4,
+    .read = uam_regs_read, .write = uam_regs_write, .write_masked = uam_regs_write_masked,
+    .peek = uam_regs_peek, .regs = uam_regs_view,
 };
 
 uam_device *uam_gptimer_create(uam_machine *m, const char *name)
 {
-    gptimer *g = uam_device_new(m, name, sizeof(*g), &gpt_ops);
+    gptimer *g = uam_reg_device_new(m, name, sizeof(*g), &gpt_ops, &gpt_table);
     if (!g)
         return NULL;
     uam_timer_init(&g->t, fired, g);
     uam_signal_init(&g->irq);
-    uam_line_out(&g->dev.brick, "irq", &g->irq);
-    uam_port_offer_notify(&g->dev.brick, "irq", &gpt_ack_ops, g);
-    return &g->dev;
+    uam_line_out(&g->rd.dev.brick, "irq", &g->irq);
+    uam_port_offer_notify(&g->rd.dev.brick, "irq", &gpt_ack_ops, g);
+    return &g->rd.dev;
 }
