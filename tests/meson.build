@@ -45,6 +45,9 @@
 #   regbench                 what a device register access, a save and a restore cost per
 #                            device type, for comparing two builds on one machine:
 #                            taskset -c 4 build/tests/regbench [--runs N] [--filter TEXT]
+#   fpbench                  what an operation of the software floating-point core costs,
+#                            per operation and format, in nanoseconds (best of five):
+#                            taskset -c 4 build/tests/fpbench [--runs N]
 #
 # The firmware is built with each guest's toolchain (meson_options.txt); a toolchain that is
 # not found leaves its images and the tests that run them out, and the configure summary
@@ -216,6 +219,10 @@ test('device_pins',
 # The register bench (tests/bench/regbench.c): a host program, built always, never run by
 # `meson test` (see the header comment of this file).
 executable('regbench', 'bench/regbench.c', dependencies: core_dep)
+
+# The software floating-point core's bench (tests/bench/fpbench.c): built always, never
+# run by `meson test`.
+executable('fpbench', 'bench/fpbench.c', dependencies: uam_dep)
 
 # The JIT differential test: default length, and two more seeds on the baseline code
 # generator and with register allocation forced.
