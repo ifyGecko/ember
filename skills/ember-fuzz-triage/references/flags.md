@@ -145,8 +145,8 @@ before this instruction". ADDR may be an ELF symbol (`--break parse`, `--break m
 |---|---|---|
 | `exc` | exception taken, interrupt taken, reset; a summary at the stop | `exc: kind=3 (store-fault) pc=0x800003a6 cause=0x0 tval=0x40000000 icount=517` |
 | `blocks` | block executed | `blk 0x800003a2 icount=515` |
-| `mmio` | access a device serves, with the value | `mmio: r 1 0x10000005 uart0+0x5 = 0x60 pc=0x80000424 icount=294` |
-| `mmio-summary` | (at the stop) register touched: counts and values | `mmio:   0x10000005 uart0+0x5: 18 reads (always 0x60), 0 writes, first pc=0x80000424` |
+| `mmio` | access a device serves, with the value | `mmio: r 1 0x10000005 uart0+0x5 = 0x60 reg=LSR pc=0x80000424 icount=294` |
+| `mmio-summary` | (at the stop) register touched: counts and values | `mmio:   0x10000005 uart0+0x5: 18 reads (always 0x60), 0 writes, first pc=0x80000424 reg=LSR` |
 | `sysreg` | first read and first write of each system register; `sysreg-all`: every one | `sysreg: first write 0x305 <- 0x8000004c pc=0x80000010 icount=5` |
 | `irq` | change of a wired line (both ends by path) or of a hart's interrupt input | `irq-in: clint:mtip0 -> hart0:mti = 1 icount=...` |
 | `console` | line the firmware prints, with when and from where | `console: icount=312 pc=0x8000042e "ready"` |
