@@ -14,7 +14,8 @@
 #   libuam-core.a     IR, bus, scheduler, signals/chardev/netdev plumbing, links (ports,
 #                     nodes, the hub), executor, analysis passes, loader, machine, world
 #   libuam-riscv.a    RISC-V ISA module          libuam-mips.a   MIPS32 ISA module
-#   libuam-arm.a      ARM (AArch32) ISA module   libuam-ppc.a    32-bit PowerPC ISA module
+#   libuam-arm.a      ARM (AArch32) ISA module
+#   libuam-ppc.a      32-bit PowerPC ISA module (its FPU computes on libuam-fp.a)
 #   libuam-x86.a      x86-64 ISA module
 #   libuam-avr.a      8-bit AVR ISA module       libuam-avr32.a  AVR32 (A and B) ISA module
 #   libuam-pic.a      8-bit PIC ISA module
