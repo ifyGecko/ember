@@ -10,6 +10,8 @@
  *     and a write, each two ways: `bus`, through uam_bus_read / uam_bus_write as a guest
  *     access arrives after the JIT's bridge, and `op`, the device's own read or write op
  *     called directly (the decode alone);
+ *   - for an index/data window a driver goes through (the I/O APIC's), the index write
+ *     and the data access as one `pair`, through the bus;
  *   - `save`: one record into a new writer;
  *   - `restore`: as the fuzz harness restores each execution: a reader over the record on
  *     the machine's scheduler with a fixed id, every timer cancelled, the record read, the
@@ -500,6 +502,8 @@ static void type_plic(void)
         { "PRIORITY[]", "array", 0x1C, 4, 1, false, 0, 0, 0 },
         { "CLAIM0/COMPLETE0", "callback", 0x200004, 4, 0, false, 0, 0, 0 },
         { "THRESHOLD0", "plain", 0x200000, 4, 0, false, 0, 0, 0 },
+        { "ENABLE0[]", "array", 0x2000, 4, 1u << 9, false, 0, 0, 0 },
+        { "PENDING[]", "array", 0x1000, 4, 0, false, 0, 0, 0 },
     };
     bm b;
     bm_new(&b, &uam_isa_rv32);
@@ -512,12 +516,34 @@ static void type_plic(void)
     bm_free(&b);
 }
 
+/* An index register written, then the data register behind it read or written. */
+typedef struct selpair {
+    bm      *b;
+    uint64_t sel, data, idx, val;
+    bool     write;
+} selpair;
+
+static uint64_t selpair_n(void *ctx, uint64_t n)
+{
+    selpair *x = ctx;
+    uint64_t v, t = ns_now();
+    for (uint64_t i = 0; i < n; i++) {
+        uam_bus_write(x->b->bus, x->sel, 4, UAM_ACC_LE, x->idx);
+        if (x->write)
+            uam_bus_write(x->b->bus, x->data, 4, UAM_ACC_LE, x->val);
+        else
+            uam_bus_read(x->b->bus, x->data, 4, UAM_ACC_LE, &v);
+    }
+    return ns_now() - t;
+}
+
 static void type_ioapic(void)
 {
     static const breg regs[] = {
         { "IOREGSEL", "plain", 0x00, 4, 0x10, false, 0, 0, 0 },
         { "IOWIN:RTE[0].lo", "window", 0x10, 4, 0x10030, true, 0x00, 0x10, 4 },
         { "EOI", "callback", 0x40, 4, 0x30, false, 0, 0, 0 },
+        { "IOWIN:RTE[5].hi", "window", 0x10, 4, 0x01000000, true, 0x00, 0x1B, 4 },
     };
     bm b;
     bm_new(&b, &uam_isa_x86_64);
@@ -525,6 +551,13 @@ static void type_ioapic(void)
     bm_map(&b, d, BASE(0), UAM_IOAPIC_SIZE, NULL);
     bm_seal(&b);
     run_type(&b, &(btype){ "x86,ioapic", d, BASE(0), regs, NB(regs) });
+    /* A driver's whole access to a redirection entry: the index, then the data. */
+    selpair rp = { .b = &b, .sel = BASE(0), .data = BASE(0) + 0x10, .idx = 0x1A,
+                   .val = 0x10035, .write = false };
+    measure("x86,ioapic\tIOREGSEL+IOWIN:RTE[5].lo\tpair\tread\tbus", selpair_n, &rp);
+    selpair wp = rp;
+    wp.write = true;
+    measure("x86,ioapic\tIOREGSEL+IOWIN:RTE[5].lo\tpair\twrite\tbus", selpair_n, &wp);
     bm_free(&b);
 }
 
