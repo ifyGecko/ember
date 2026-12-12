@@ -200,6 +200,17 @@ test('ppc_fpu',
   args: [files('unit/ppc_fpu_golden.txt')],
   suite: 'unit', kwargs: std)
 
+# The PowerPC FPU pinned: every instruction of the helper in the four rounding modes and
+# four FPSCR environments over edge values, a fixed-seed random set and built cases, hashed
+# per instruction, mode and environment and compared with tests/unit/ppc_fpu_pin_golden.txt
+# (rewritten only by hand: build/tests/test_ppc_fpu_pin --write tests/unit/ppc_fpu_pin_golden.txt).
+test('ppc_fpu_pin',
+  executable('test_ppc_fpu_pin', 'unit/test_ppc_fpu_pin.c',
+    include_directories: include_directories('../isa/ppc32'),
+    dependencies: core_dep),
+  args: [files('unit/ppc_fpu_pin_golden.txt')],
+  suite: 'unit', kwargs: std)
+
 # The software float core (uam/fp.h, src/fp): its vectors are computed with exact
 # arithmetic when it is built (tests/fp/gen_fp_vectors.py); the test runs them against the
 # library as built (`fp`) and against a copy compiled with the portable multiply, divide
