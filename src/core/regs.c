@@ -1788,6 +1788,19 @@ static bool run_restore(uam_reg_device *rd, const regs_index *ix, const rstep *s
     return true;
 }
 
+/* An EXPECT read back: the saved u32 against want, the message formatted only when they
+ * differ (the text is uam_state_expect_u32's, on "<table> configuration"). */
+static void expect_config(const uam_reg_device *rd, uam_state_reader *r, uint32_t want)
+{
+    const uint32_t got = uam_state_get_u32(r);
+    if (!uam_state_ok(r) || got == want)
+        return;
+    char what[160];
+    snprintf(what, sizeof(what), "%s configuration", rd->table->name);
+    uam_state_fail(r, "%s is %u in the snapshot but %u in this machine", what, (unsigned)got,
+                   (unsigned)want);
+}
+
 /* A part whose repeats are counted in the device: through the stream's own calls. */
 static void dyn_item(uam_reg_device *rd, const uam_save_item *it, size_t base_at, bool ingroup,
                      unsigned k, uam_state_writer *w, uam_state_reader *r);
@@ -1892,13 +1905,10 @@ static void dyn_item(uam_reg_device *rd, const uam_save_item *it, size_t base_at
     if (it->kind == UAM_SAVE_EXPECT) {
         const unsigned wd = it->len ? it->len : 4;
         const uint32_t v = (uint32_t)regs_load(base + base_at + it->at, wd);
-        if (w) {
+        if (w)
             uam_state_put_u32(w, v);
-        } else {
-            char what[160];
-            snprintf(what, sizeof(what), "%s configuration", rd->table->name);
-            uam_state_expect_u32(r, v, what);
-        }
+        else
+            expect_config(rd, r, v);
         return;
     }
     if (it->kind == UAM_SAVE_CALL) {
@@ -1948,12 +1958,7 @@ void uam_regs_restore(uam_brick *b, uam_state_reader *r)
         switch (s->kind) {
         case S_RUN: run_restore(rd, ix, s, r); break;
         case S_TIMER: uam_state_get_timer(r, (uam_timer *)(void *)(base + s->at)); break;
-        case S_EXPECT: {
-            char what[160];
-            snprintf(what, sizeof(what), "%s configuration", rd->table->name);
-            uam_state_expect_u32(r, (uint32_t)regs_load(base + s->at, s->len), what);
-            break;
-        }
+        case S_EXPECT: expect_config(rd, r, (uint32_t)regs_load(base + s->at, s->len)); break;
         case S_BYTES: uam_state_get_bytes(r, base + s->at, s->len); break;
         case S_CALL: s->item->restore(rd, r); break;
         case S_DYN: dyn_item(rd, s->item, s->at, s->ingroup, s->k, NULL, r); break;

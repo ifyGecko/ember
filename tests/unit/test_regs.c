@@ -1339,6 +1339,62 @@ static void test_save(void)
     tm_free(m2);
 }
 
+/* An EXPECT inside a group counted in the device: read back through the stream's own calls. */
+typedef struct edev {
+    uam_reg_device rd;
+    uint32_t r;
+    uint32_t n;
+    uint16_t cfg[4];
+} edev;
+static const uam_reg e_regs[] = {
+    { .name = "R", .off = 0, .width = 4, UAM_REG_AT(edev, r), .wmask = ~0ull },
+};
+static const uam_save_item e_group[] = { { .kind = UAM_SAVE_EXPECT, .len = 2 } };
+static const uam_save_item e_save[] = {
+    { .kind = UAM_SAVE_REG, .reg = 0 },
+    { UAM_SAVE_AT(UAM_SAVE_GROUP, edev, cfg), .count = UAM_SAVE_COUNT_AT,
+      .count_at = offsetof(edev, n), .stride = 2, .items = e_group, .nitems = 1 },
+};
+static const uam_reg_table e_table = { .name = "esave", .regs = e_regs, .nregs = 1,
+                                       .save = e_save, .nsave = 2 };
+static const uam_device_ops e_ops = {
+    .brick = { .kind = UAM_KIND_DEVICE, .type = "test-expect", .reset = uam_regs_reset,
+               .save = uam_regs_save, .restore = uam_regs_restore },
+    .read = uam_regs_read, .write = uam_regs_write, .peek = uam_regs_peek, .regs = uam_regs_view,
+};
+
+static void test_save_expect(void)
+{
+    uam_machine *m = machine(), *m2 = machine();
+    edev *a = uam_reg_device_new(m, "e", sizeof(edev), &e_ops, &e_table);
+    edev *b = uam_reg_device_new(m2, "e", sizeof(edev), &e_ops, &e_table);
+    CHECK(a && b, "the expect devices");
+    if (!a || !b) {
+        tm_free(m);
+        tm_free(m2);
+        return;
+    }
+    tm_sealed(m);
+    tm_sealed(m2);
+    uam_sched *s = uam_clock_sched(uam_machine_clock(m)), *s2 = uam_clock_sched(uam_machine_clock(m2));
+    a->r = 0x1234;
+    a->n = b->n = 3;
+    for (unsigned i = 0; i < 4; i++)
+        a->cfg[i] = b->cfg[i] = (uint16_t)(10 + i);
+    rec got = record_of(&a->rd.dev.brick, s);
+    const char *e = restore_rec(&b->rd.dev.brick, got, s2);
+    CHECK(!e && b->r == 0x1234, "dynamic EXPECT: matching configurations restore (%s)",
+          e ? e : "ok");
+    b->r = 0;
+    b->cfg[1] = 7;
+    e = restore_rec(&b->rd.dev.brick, got, s2);
+    CHECK(e && strstr(e, "esave configuration is 11 in the snapshot but 7 in this machine"),
+          "dynamic EXPECT: a mismatch fails the stream with its message (%s)", e ? e : "");
+    free(got.p);
+    tm_free(m);
+    tm_free(m2);
+}
+
 /* ---- 11. a snapshot round trip ------------------------------------------------------ */
 
 static void test_snapshot(void)
@@ -2590,6 +2646,7 @@ int main(void)
     test_peek();
     test_reset();
     test_save();
+    test_save_expect();
     test_snapshot();
     test_kept();
     test_refusals();
