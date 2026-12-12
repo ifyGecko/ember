@@ -268,4 +268,140 @@ static inline int32_t uam_fpi_clamp(int64_t n)
     return (int32_t)(n > lim ? lim : n < -lim ? -lim : n);
 }
 
+/* ---- binary32 and binary64 in one word: the short paths ---------------------------- */
+
+/*
+ * The common case of a binary32 or binary64 operation whose result has the operands'
+ * format (normal operands, for most operations) is computed on the packed bits in 64-bit
+ * words, without the unpacked form, and rounded by uam_fpi_round_short below; anything
+ * else (a zero, a subnormal, an infinity or a NaN operand; a context that wraps or
+ * flushes a result out of range) returns false having raised nothing, and the operation
+ * goes the general way, which gives the same bits for the common case too. Every helper
+ * here takes the format as a constant (UAM_FP_B32 or UAM_FP_B64) and is forced inline,
+ * so each folds to the one format. The larger short paths live in a function of their
+ * own per format (UAM_FPI_NOINLINE), which the public function calls last: inlined into
+ * it, their registers would be saved and restored on every call, an x80 one too.
+ */
+#if defined(__GNUC__) || defined(__clang__)
+#define UAM_FPI_INLINE static inline __attribute__((always_inline))
+#define UAM_FPI_NOINLINE __attribute__((noinline))
+#else
+#define UAM_FPI_INLINE static inline
+#define UAM_FPI_NOINLINE
+#endif
+
+UAM_FPI_INLINE unsigned uam_fpi_fb(uam_fp_fmt f)    { return f == UAM_FP_B32 ? 23 : 52; }
+UAM_FPI_INLINE unsigned uam_fpi_sb(uam_fp_fmt f)    { return f == UAM_FP_B32 ? 31 : 63; }
+UAM_FPI_INLINE uint64_t uam_fpi_emask(uam_fp_fmt f) { return f == UAM_FP_B32 ? 0xFF : 0x7FF; }
+UAM_FPI_INLINE int32_t  uam_fpi_bias(uam_fp_fmt f)  { return f == UAM_FP_B32 ? 127 : 1023; }
+
+/* The biased exponent field. */
+UAM_FPI_INLINE uint64_t uam_fpi_efield(uam_fp_fmt f, uint64_t x)
+{
+    return (x >> uam_fpi_fb(f)) & uam_fpi_emask(f);
+}
+
+/* Whether a biased exponent field is a normal number's (neither 0 nor all ones). */
+UAM_FPI_INLINE bool uam_fpi_normal_field(uam_fp_fmt f, uint64_t e)
+{
+    return e - 1 < uam_fpi_emask(f) - 1;
+}
+
+/* The significand of a normal value with its integer bit (fb + 1 bits). */
+UAM_FPI_INLINE uint64_t uam_fpi_msig(uam_fp_fmt f, uint64_t x)
+{
+    const uint64_t one = UINT64_C(1) << uam_fpi_fb(f);
+    return (x & (one - 1)) | one;
+}
+
+/* A magnitude truncated to trunc, rounded by the mode: the sh bits below its last place
+ * are low. A carry out of trunc's top is the caller's. */
+UAM_FPI_INLINE uint64_t uam_fpi_round_bits(unsigned rm, bool neg, uint64_t trunc,
+                                           uint64_t low, unsigned sh)
+{
+    const uint64_t mask = (UINT64_C(1) << sh) - 1, half = UINT64_C(1) << (sh - 1);
+    uint64_t inc;
+    switch (rm) {
+    case UAM_FP_RNE:
+    case UAM_FP_RMM: inc = half; break;
+    case UAM_FP_RUP: inc = neg ? 0 : mask; break;
+    case UAM_FP_RDN: inc = neg ? mask : 0; break;
+    default:         inc = 0; break;
+    }
+    uint64_t kept = trunc + ((low + inc) >> sh);
+    if (rm == UAM_FP_RNE && low == half)
+        kept &= ~UINT64_C(1);                       /* a tie to the even neighbour */
+    return kept;
+}
+
+/*
+ * Round a result to the format and pack it: neg its sign, be the biased exponent of its
+ * leading bit (the value is sig * 2^(be - bias - 63)), sig with its leading bit at bit 63
+ * and everything below the kept bits in its low bits (a sticky bit, when one is kept, in
+ * bit 0). Flags into c->flags, as the general rounder raises them. An overflow gives the
+ * infinity or the largest finite value by the mode; a result below the normal range is
+ * rounded at the subnormal last place, tiny by the arch's rule. Returns false with
+ * nothing raised when the context wraps (an overflow, or a result below the normal
+ * range) or flushes (a result below the normal range): the general rounder answers those.
+ */
+UAM_FPI_INLINE bool uam_fpi_round_short(uam_fp_ctx *c, uam_fp_fmt f, bool neg, int32_t be,
+                                        uint64_t sig, uint64_t *out)
+{
+    const unsigned fb = uam_fpi_fb(f), sh = 63 - fb;
+    const uint64_t top = uam_fpi_emask(f) - 1;     /* the largest normal exponent field */
+    const uint64_t sign = (uint64_t)neg << uam_fpi_sb(f), mask = (UINT64_C(1) << sh) - 1;
+    uint64_t r;
+    if ((uint64_t)(int64_t)be - 1 >= top) {
+        if (be >= 1)
+            goto overflow;
+        goto tiny;
+    }
+    {
+        const uint64_t low = sig & mask, trunc = sig >> sh;
+        const uint64_t kept = uam_fpi_round_bits(c->rm, neg, trunc, low, sh);
+        /* kept is in [2^fb, 2^(fb + 1)]: its integer bit adds one to the field, a carry
+         * out of the significand another */
+        r = ((uint64_t)(be - 1) << fb) + kept;
+        if ((r >> fb) > top)
+            goto overflow;
+        if (low)
+            c->flags |= UAM_FP_INEXACT | (kept != trunc ? UAM_FP_ROUNDED_UP : 0);
+        *out = r | sign;
+        return true;
+    }
+overflow:
+    if (c->wrap & UAM_FP_WRAP_OVERFLOW)
+        return false;
+    {
+        const unsigned rm = c->rm;
+        const bool to_inf = rm == UAM_FP_RNE || rm == UAM_FP_RMM
+                         || (rm == UAM_FP_RUP && !neg) || (rm == UAM_FP_RDN && neg);
+        const uint64_t inf = uam_fpi_emask(f) << fb;
+        c->flags |= UAM_FP_OVERFLOW | UAM_FP_INEXACT | (to_inf ? UAM_FP_ROUNDED_UP : 0);
+        *out = (to_inf ? inf : inf - 1) | sign;
+    }
+    return true;
+tiny:
+    if ((c->wrap & UAM_FP_WRAP_UNDERFLOW) || c->ftz != UAM_FP_FTZ_OFF)
+        return false;
+    {
+        /* tiny before rounding; after rounding unless the value is just below the
+         * smallest normal (be 0) and rounds up to it at the format's precision */
+        bool tiny = true;
+        if (be == 0 && c->arch->tiny == UAM_FP_TINY_AFTER)
+            tiny = uam_fpi_round_bits(c->rm, neg, sig >> sh, sig & mask, sh)
+                   != UINT64_C(1) << (fb + 1);
+        /* the last place is the smallest subnormal's: d more bits below it */
+        const uint64_t d = (uint64_t)(1 - (int64_t)be);
+        const uint64_t s = d >= 64 ? sig != 0 : sig >> d | ((sig << (64 - d)) != 0);
+        const uint64_t low = s & mask, trunc = s >> sh;
+        const uint64_t kept = uam_fpi_round_bits(c->rm, neg, trunc, low, sh);
+        /* kept <= 2^fb: a carry to 2^fb is the smallest normal, packed as it is */
+        c->flags |= (low ? UAM_FP_INEXACT | (kept != trunc ? UAM_FP_ROUNDED_UP : 0) : 0)
+                  | (tiny ? UAM_FP_TINY | (low ? UAM_FP_UNDERFLOW : 0) : 0);
+        *out = kept | sign;
+    }
+    return true;
+}
+
 #endif /* UAM_FP_INT_H */

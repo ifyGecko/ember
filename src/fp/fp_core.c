@@ -6,7 +6,9 @@
  * Every operation builds its exact result as a sign, an exponent and a 128-bit
  * significand whose bit 0 is a sticky bit (set when anything nonzero lies below it), and
  * hands it to one rounder, which applies IEEE 754's rounding to the target's precision and
- * exponent range and reports what happened. Integer arithmetic only.
+ * exponent range and reports what happened. binary32 and binary64 first try a short path
+ * on the packed bits in 64-bit words (fp_int.h), which gives the same bits and flags for
+ * the common case and leaves everything else to the general one. Integer arithmetic only.
  */
 #include "fp_int.h"
 
@@ -25,7 +27,8 @@ static uint64_t frac_mask(uam_fp_fmt f)
 }
 
 /* Returns whether the operand is subnormal (or an x80 pseudo-denormal). */
-static bool unpack_bits(const uam_fp_arch *arch, uam_fp_fmt f, uam_fpv a, uam_fpi_unp *u)
+UAM_FPI_INLINE bool unpack_bits(const uam_fp_arch *arch, uam_fp_fmt f, uam_fpv a,
+                                uam_fpi_unp *u)
 {
     const uam_fpi_fmt *F = &uam_fpi_fmts[f];
     bool quiet_bit, sub = false;
@@ -114,7 +117,8 @@ void uam_fpi_unpack_raw(const uam_fp_arch *arch, uam_fp_fmt f, uam_fpv a, uam_fp
     (void)unpack_bits(arch, f, a, u);
 }
 
-void uam_fpi_unpack(uam_fp_ctx *c, uam_fp_fmt f, uam_fpv a, uam_fpi_unp *u)
+/* uam_fpi_unpack, inlined into this file's operations. */
+UAM_FPI_INLINE void unpack(uam_fp_ctx *c, uam_fp_fmt f, uam_fpv a, uam_fpi_unp *u)
 {
     if (unpack_bits(c->arch, f, a, u)) {
         c->flags |= UAM_FP_DENORMAL;
@@ -124,6 +128,11 @@ void uam_fpi_unpack(uam_fp_ctx *c, uam_fp_fmt f, uam_fpv a, uam_fpi_unp *u)
             u->sig = uam_fpi_u128_make(0, 0);
         }
     }
+}
+
+void uam_fpi_unpack(uam_fp_ctx *c, uam_fp_fmt f, uam_fpv a, uam_fpi_unp *u)
+{
+    unpack(c, f, a, u);
 }
 
 /* Whether a value of f is subnormal (or an x80 pseudo-denormal): for the class. */
@@ -315,6 +324,28 @@ uam_fpv uam_fpi_round(uam_fp_ctx *c, uam_fp_fmt rf, unsigned p, bool neg, int32_
     const unsigned P = F->P;
     bool rnd, sticky;
 
+    /* 0. Inside the normal range, below the largest binade: not tiny, so no wrap and no
+     * flush, the last place is the precision's and no carry overflows; steps 4 and 8
+     * alone. */
+    if (exp >= F->emin && exp < F->emax) {
+        uint64_t kept = split(sig, 128 - p, &rnd, &sticky);
+        const bool inc = round_up(c->rm, neg, kept, rnd, sticky);
+        int32_t e = exp;
+        if (inc) {
+            kept++;
+            if (kept == 0) {                /* carried out of 64 bits (p == 64) */
+                kept = UINT64_C(1) << 63;
+                e++;
+            } else if (p < 64 && kept == UINT64_C(1) << p) {
+                kept >>= 1;
+                e++;
+            }
+        }
+        if (rnd || sticky)
+            c->flags |= UAM_FP_INEXACT | (inc ? UAM_FP_ROUNDED_UP : 0);
+        return pack(rf, neg, e, e - (int32_t)(p - 1), kept);
+    }
+
     /* 1. Tininess. After rounding: rounded to p bits with an unbounded exponent, the
      * value is below 2^emin; only a value just below 2^emin can round up to it. */
     bool tiny;
@@ -468,12 +499,49 @@ static uam_fpv sum_fin(uam_fp_ctx *c, uam_fp_fmt rf, unsigned p, uam_fpi_unp x, 
     return uam_fpi_round(c, rf, p, xneg, x.exp + 1 - (int32_t)lz + scale, S);
 }
 
+/*
+ * The short path of x + y (fp_int.h): two normal values, each significand with its
+ * leading bit at bit 62, the smaller (by magnitude) shifted right by the exponent
+ * difference with every bit shifted out ORed into bit 0 (sum_fin's argument, in one
+ * word: the larger's low bits are zero; a cancellation of more than one bit happens only
+ * when nothing was shifted out). The sum fits in 64 bits.
+ */
+UAM_FPI_INLINE bool add_short(uam_fp_ctx *c, uam_fp_fmt f, uint64_t x, uint64_t y,
+                              uint64_t *out)
+{
+    const unsigned fb = uam_fpi_fb(f), sb = uam_fpi_sb(f);
+    const uint64_t absm = (UINT64_C(1) << sb) - 1;
+    if (!uam_fpi_normal_field(f, uam_fpi_efield(f, x))
+        || !uam_fpi_normal_field(f, uam_fpi_efield(f, y)))
+        return false;
+    const uint64_t sub = (x ^ y) >> sb;
+    if ((x & absm) < (y & absm)) {
+        uint64_t t = x;
+        x = y;
+        y = t;
+    }
+    const uint64_t ex = uam_fpi_efield(f, x);
+    uint64_t d = ex - uam_fpi_efield(f, y);
+    uint64_t mx = uam_fpi_msig(f, x) << (62 - fb), my = uam_fpi_msig(f, y) << (62 - fb);
+    if (d > 63)
+        d = 63;
+    my = my >> d | ((my & ((UINT64_C(1) << d) - 1)) != 0);
+    const uint64_t s = sub ? mx - my : mx + my;
+    if (!s) {                                       /* exact cancellation */
+        *out = c->rm == UAM_FP_RDN ? UINT64_C(1) << sb : 0;
+        return true;
+    }
+    const unsigned lz = uam_fpi_clz64(s);
+    return uam_fpi_round_short(c, f, (x >> sb) & 1, (int32_t)ex + 1 - (int32_t)lz, s << lz,
+                               out);
+}
+
 static uam_fpv addsub(uam_fp_ctx *c, uam_fp_fmt rf, uam_fp_fmt f, uam_fpv a, uam_fpv b,
                       bool subtract)
 {
     uam_fpi_unp u[2];
-    uam_fpi_unpack(c, f, a, &u[0]);
-    uam_fpi_unpack(c, f, b, &u[1]);
+    unpack(c, f, a, &u[0]);
+    unpack(c, f, b, &u[1]);
     if (u[0].cls == UAM_FPI_UNSUP || u[1].cls == UAM_FPI_UNSUP)
         return uam_fpi_invalid(c, rf, UAM_FP_INV_UNSUP);
     if (u[0].cls == UAM_FPI_NAN || u[1].cls == UAM_FPI_NAN) {
@@ -496,13 +564,40 @@ static uam_fpv addsub(uam_fp_ctx *c, uam_fp_fmt rf, uam_fp_fmt f, uam_fpv a, uam
     return sum_fin(c, rf, p, u[0], an, u[1], bn, 0);
 }
 
+static UAM_FPI_NOINLINE uam_fpv addsub_b32(uam_fp_ctx *c, uam_fpv a, uam_fpv b,
+                                          bool subtract)
+{
+    uint64_t r;
+    if (add_short(c, UAM_FP_B32, a.m & 0xFFFFFFFFu,
+                  (b.m ^ (uint64_t)subtract << 31) & 0xFFFFFFFFu, &r))
+        return uam_fp_b64(r);
+    return addsub(c, UAM_FP_B32, UAM_FP_B32, a, b, subtract);
+}
+
+static UAM_FPI_NOINLINE uam_fpv addsub_b64(uam_fp_ctx *c, uam_fpv a, uam_fpv b,
+                                          bool subtract)
+{
+    uint64_t r;
+    if (add_short(c, UAM_FP_B64, a.m, b.m ^ (uint64_t)subtract << 63, &r))
+        return uam_fp_b64(r);
+    return addsub(c, UAM_FP_B64, UAM_FP_B64, a, b, subtract);
+}
+
 uam_fpv uam_fp_add(uam_fp_ctx *c, uam_fp_fmt rf, uam_fp_fmt f, uam_fpv a, uam_fpv b)
 {
+    if (rf == f && f == UAM_FP_B32)
+        return addsub_b32(c, a, b, false);
+    if (rf == f && f == UAM_FP_B64)
+        return addsub_b64(c, a, b, false);
     return addsub(c, rf, f, a, b, false);
 }
 
 uam_fpv uam_fp_sub(uam_fp_ctx *c, uam_fp_fmt rf, uam_fp_fmt f, uam_fpv a, uam_fpv b)
 {
+    if (rf == f && f == UAM_FP_B32)
+        return addsub_b32(c, a, b, true);
+    if (rf == f && f == UAM_FP_B64)
+        return addsub_b64(c, a, b, true);
     return addsub(c, rf, f, a, b, true);
 }
 
@@ -529,11 +624,42 @@ static uam_fpi_u128 product(const uam_fpi_unp *a, const uam_fpi_unp *b, int32_t 
     return P;
 }
 
-uam_fpv uam_fp_mul(uam_fp_ctx *c, uam_fp_fmt rf, uam_fp_fmt f, uam_fpv a, uam_fpv b)
+/* The leading bits of the exact product of two normal values' significands, at bit 63,
+ * the bits under them ORed into bit 0; the biased exponent of its leading bit in *be.
+ * binary32: the 48-bit product itself; binary64: the 128-bit product. */
+UAM_FPI_INLINE uint64_t product_short(uam_fp_fmt f, uint64_t x, uint64_t y, int32_t *be)
+{
+    const int32_t e = (int32_t)uam_fpi_efield(f, x) + (int32_t)uam_fpi_efield(f, y)
+                    - uam_fpi_bias(f);
+    if (f == UAM_FP_B32) {
+        const uint64_t p = uam_fpi_msig(f, x) * uam_fpi_msig(f, y);   /* < 2^48 */
+        const unsigned lz = uam_fpi_clz64(p);
+        *be = e + 17 - (int32_t)lz;
+        return p << lz;
+    }
+    /* both at bit 63: the product's leading bit is 127 (*be = e + 1) or 126 (e) */
+    const uam_fpi_u128 p = uam_fpi_mul64(uam_fpi_msig(f, x) << 11, uam_fpi_msig(f, y) << 11);
+    const unsigned n = (unsigned)(p.hi >> 63) ^ 1u;
+    *be = e + 1 - (int32_t)n;
+    return (p.hi << n | ((p.lo >> 63) & n)) | ((p.lo << n) != 0);
+}
+
+UAM_FPI_INLINE bool mul_short(uam_fp_ctx *c, uam_fp_fmt f, uint64_t x, uint64_t y,
+                              uint64_t *out)
+{
+    if (!uam_fpi_normal_field(f, uam_fpi_efield(f, x))
+        || !uam_fpi_normal_field(f, uam_fpi_efield(f, y)))
+        return false;
+    int32_t be;
+    const uint64_t s = product_short(f, x, y, &be);
+    return uam_fpi_round_short(c, f, ((x ^ y) >> uam_fpi_sb(f)) & 1, be, s, out);
+}
+
+static uam_fpv mul_any(uam_fp_ctx *c, uam_fp_fmt rf, uam_fp_fmt f, uam_fpv a, uam_fpv b)
 {
     uam_fpi_unp u[2];
-    uam_fpi_unpack(c, f, a, &u[0]);
-    uam_fpi_unpack(c, f, b, &u[1]);
+    unpack(c, f, a, &u[0]);
+    unpack(c, f, b, &u[1]);
     if (u[0].cls == UAM_FPI_UNSUP || u[1].cls == UAM_FPI_UNSUP)
         return uam_fpi_invalid(c, rf, UAM_FP_INV_UNSUP);
     if (u[0].cls == UAM_FPI_NAN || u[1].cls == UAM_FPI_NAN) {
@@ -552,13 +678,65 @@ uam_fpv uam_fp_mul(uam_fp_ctx *c, uam_fp_fmt rf, uam_fp_fmt f, uam_fpv a, uam_fp
     return uam_fpi_round(c, rf, uam_fpi_prec(c, rf), neg, exp, P);
 }
 
+static UAM_FPI_NOINLINE uam_fpv mul_b32(uam_fp_ctx *c, uam_fpv a, uam_fpv b)
+{
+    uint64_t r;
+    if (mul_short(c, UAM_FP_B32, a.m & 0xFFFFFFFFu, b.m & 0xFFFFFFFFu, &r))
+        return uam_fp_b64(r);
+    return mul_any(c, UAM_FP_B32, UAM_FP_B32, a, b);
+}
+
+static UAM_FPI_NOINLINE uam_fpv mul_b64(uam_fp_ctx *c, uam_fpv a, uam_fpv b)
+{
+    uint64_t r;
+    if (mul_short(c, UAM_FP_B64, a.m, b.m, &r))
+        return uam_fp_b64(r);
+    return mul_any(c, UAM_FP_B64, UAM_FP_B64, a, b);
+}
+
+uam_fpv uam_fp_mul(uam_fp_ctx *c, uam_fp_fmt rf, uam_fp_fmt f, uam_fpv a, uam_fpv b)
+{
+    if (rf == f && f == UAM_FP_B32)
+        return mul_b32(c, a, b);
+    if (rf == f && f == UAM_FP_B64)
+        return mul_b64(c, a, b);
+    return mul_any(c, rf, f, a, b);
+}
+
 /* ---- divide --------------------------------------------------------------------- */
 
-uam_fpv uam_fp_div(uam_fp_ctx *c, uam_fp_fmt rf, uam_fp_fmt f, uam_fpv a, uam_fpv b)
+/*
+ * The short path of x / y. binary32: q = floor(X * 2^39 / Y) for the significands X and
+ * Y has 39 or 40 bits, far more than the 24 and a round bit; a nonzero remainder is the
+ * sticky bit. binary64: both significands at bit 63 (A, B); q = floor(A * 2^63 / B) lies
+ * in (2^62, 2^64), its leading bit at 63 when A >= B.
+ */
+UAM_FPI_INLINE bool div_short(uam_fp_ctx *c, uam_fp_fmt f, uint64_t x, uint64_t y,
+                              uint64_t *out)
+{
+    const uint64_t ex = uam_fpi_efield(f, x), ey = uam_fpi_efield(f, y);
+    if (!uam_fpi_normal_field(f, ex) || !uam_fpi_normal_field(f, ey))
+        return false;
+    const bool neg = ((x ^ y) >> uam_fpi_sb(f)) & 1;
+    const int32_t e = (int32_t)ex - (int32_t)ey + uam_fpi_bias(f);
+    if (f == UAM_FP_B32) {
+        const uint64_t n = uam_fpi_msig(f, x) << 39, d = uam_fpi_msig(f, y);
+        const uint64_t q = n / d | (n % d != 0);
+        const unsigned lz = uam_fpi_clz64(q);
+        return uam_fpi_round_short(c, f, neg, e + 24 - (int32_t)lz, q << lz, out);
+    }
+    const uint64_t A = uam_fpi_msig(f, x) << 11, B = uam_fpi_msig(f, y) << 11;
+    uint64_t rem;
+    const uint64_t q = uam_fpi_div128(A >> 1, A << 63, B, &rem) | (rem != 0);
+    const unsigned n = (unsigned)(q >> 63) ^ 1u;
+    return uam_fpi_round_short(c, f, neg, e - (int32_t)n, q << n, out);
+}
+
+static uam_fpv div_any(uam_fp_ctx *c, uam_fp_fmt rf, uam_fp_fmt f, uam_fpv a, uam_fpv b)
 {
     uam_fpi_unp u[2];
-    uam_fpi_unpack(c, f, a, &u[0]);
-    uam_fpi_unpack(c, f, b, &u[1]);
+    unpack(c, f, a, &u[0]);
+    unpack(c, f, b, &u[1]);
     if (u[0].cls == UAM_FPI_UNSUP || u[1].cls == UAM_FPI_UNSUP)
         return uam_fpi_invalid(c, rf, UAM_FP_INV_UNSUP);
     if (u[0].cls == UAM_FPI_NAN || u[1].cls == UAM_FPI_NAN) {
@@ -600,12 +778,98 @@ uam_fpv uam_fp_div(uam_fp_ctx *c, uam_fp_fmt rf, uam_fp_fmt f, uam_fpv a, uam_fp
     return uam_fpi_round(c, rf, uam_fpi_prec(c, rf), neg, exp, Q);
 }
 
+static UAM_FPI_NOINLINE uam_fpv div_b32(uam_fp_ctx *c, uam_fpv a, uam_fpv b)
+{
+    uint64_t r;
+    if (div_short(c, UAM_FP_B32, a.m & 0xFFFFFFFFu, b.m & 0xFFFFFFFFu, &r))
+        return uam_fp_b64(r);
+    return div_any(c, UAM_FP_B32, UAM_FP_B32, a, b);
+}
+
+static UAM_FPI_NOINLINE uam_fpv div_b64(uam_fp_ctx *c, uam_fpv a, uam_fpv b)
+{
+    uint64_t r;
+    if (div_short(c, UAM_FP_B64, a.m, b.m, &r))
+        return uam_fp_b64(r);
+    return div_any(c, UAM_FP_B64, UAM_FP_B64, a, b);
+}
+
+uam_fpv uam_fp_div(uam_fp_ctx *c, uam_fp_fmt rf, uam_fp_fmt f, uam_fpv a, uam_fpv b)
+{
+    if (rf == f && f == UAM_FP_B32)
+        return div_b32(c, a, b);
+    if (rf == f && f == UAM_FP_B64)
+        return div_b64(c, a, b);
+    return div_any(c, rf, f, a, b);
+}
+
 /* ---- square root ---------------------------------------------------------------- */
 
-uam_fpv uam_fp_sqrt(uam_fp_ctx *c, uam_fp_fmt rf, uam_fp_fmt f, uam_fpv a)
+/*
+ * floor(sqrt(n)) for n in [2^61, 2^63): Newton's iteration x' = floor((x + floor(n / x)) / 2)
+ * from the tangent of the root at 2^62 (at most 6.1% above the root on the range). From
+ * any x > 0 one step gives at least floor(sqrt(n)), and from above every step decreases
+ * x; three steps leave x at most 0.004 above the root, so one correction finishes.
+ */
+static uint64_t isqrt62(uint64_t n)
+{
+    uint64_t x = (n >> 32) + (UINT64_C(1) << 30);
+    x = (x + n / x) >> 1;
+    x = (x + n / x) >> 1;
+    x = (x + n / x) >> 1;
+    while (x * x > n)
+        x--;
+    return x;
+}
+
+/*
+ * The short path of sqrt(x), x normal and positive (the root is always normal). The
+ * value is m * 2^k with k even (m the significand, doubled when the exponent is odd);
+ * the root of N = m * 4^j is computed exactly with its remainder (the sticky bit).
+ * binary32: N = m * 2^38 in [2^61, 2^63), isqrt62 directly. binary64: N = m * 2^56 in
+ * [2^108, 2^110); isqrt62 of N >> 47 times sqrt(2) * 2^23 starts one Newton step on N
+ * (the seed is good to about 2^-31, the step to about 2^-62), then a correction.
+ */
+UAM_FPI_INLINE bool sqrt_short(uam_fp_ctx *c, uam_fp_fmt f, uint64_t x, uint64_t *out)
+{
+    const uint64_t ex = uam_fpi_efield(f, x);
+    if (!uam_fpi_normal_field(f, ex) || (x >> uam_fpi_sb(f)))
+        return false;
+    const int32_t E = (int32_t)ex - uam_fpi_bias(f);
+    const unsigned fb = uam_fpi_fb(f);
+    /* the value is m * 2^(E - fb); make the power even */
+    const unsigned odd = (unsigned)(E - (int32_t)fb) & 1u;
+    const uint64_t m = uam_fpi_msig(f, x) << odd;
+    const int32_t k = E - (int32_t)fb - (int32_t)odd;       /* even */
+    if (f == UAM_FP_B32) {
+        const uint64_t N = m << 38, root = isqrt62(N);
+        const uint64_t s = root | (N != root * root);
+        const unsigned lz = uam_fpi_clz64(s);
+        /* sqrt = root * 2^(k/2 - 19), root's leading bit at 63 - lz */
+        return uam_fpi_round_short(c, f, false, 63 - (int32_t)lz + k / 2 - 19 + uam_fpi_bias(f),
+                                   s << lz, out);
+    }
+    const uam_fpi_u128 N = uam_fpi_u128_make(m >> 8, m << 56);
+    const uint64_t y = isqrt62(m << 9);                      /* N >> 47 */
+    /* y * sqrt(2) * 2^23, sqrt(2) * 2^63 rounded up */
+    const uam_fpi_u128 t = uam_fpi_mul64(y, UINT64_C(0xB504F333F9DE6485));
+    uint64_t r = t.hi << 24 | t.lo >> 40;
+    uint64_t rem;
+    r = (r + uam_fpi_div128(N.hi, N.lo, r, &rem)) >> 1;
+    uam_fpi_u128 sq = uam_fpi_mul64(r, r);
+    while (uam_fpi_cmp128(sq, N) > 0) {
+        r--;
+        sq = uam_fpi_mul64(r, r);
+    }
+    /* r in [2^54, 2^55): sqrt = r * 2^(k/2 - 28) */
+    const uint64_t s = (r | (uam_fpi_cmp128(sq, N) != 0)) << 9;
+    return uam_fpi_round_short(c, f, false, 54 + k / 2 - 28 + uam_fpi_bias(f), s, out);
+}
+
+static uam_fpv sqrt_any(uam_fp_ctx *c, uam_fp_fmt rf, uam_fp_fmt f, uam_fpv a)
 {
     uam_fpi_unp u;
-    uam_fpi_unpack(c, f, a, &u);
+    unpack(c, f, a, &u);
     if (u.cls == UAM_FPI_UNSUP)
         return uam_fpi_invalid(c, rf, UAM_FP_INV_UNSUP);
     if (u.cls == UAM_FPI_NAN)
@@ -629,8 +893,19 @@ uam_fpv uam_fp_sqrt(uam_fp_ctx *c, uam_fp_fmt rf, uam_fp_fmt f, uam_fpv a)
     const bool odd = u.exp & 1;
     uam_fpi_u128 T = odd ? uam_fpi_u128_make(u.sig.hi, 0)                    /* sh 68 */
                          : uam_fpi_u128_make(u.sig.hi >> 1, u.sig.hi << 63); /* sh 67 */
-    uam_fpi_u128 rem = { 0, 0 }, root = { 0, 0 };
-    for (unsigned i = 0; i < 66; i++) {
+    /* The first 62 steps in one word: before step i the root is below 2^i and the
+     * remainder at most twice the root, so the trial value and the shifted remainder stay
+     * below 2^64. */
+    uint64_t q = 0, r = 0;
+    for (unsigned i = 0; i < 62; i++) {
+        q = q << 2 | T.hi >> 62;
+        T = uam_fpi_shl128(T, 2);
+        const uint64_t trial = r << 2 | 1, ge = (uint64_t)(q >= trial);
+        q -= trial & (0 - ge);
+        r = r << 1 | ge;
+    }
+    uam_fpi_u128 rem = { 0, q }, root = { 0, r };
+    for (unsigned i = 62; i < 66; i++) {
         uint64_t pair = 0;
         if (i < 64) {
             pair = T.hi >> 62;
@@ -652,7 +927,116 @@ uam_fpv uam_fp_sqrt(uam_fp_ctx *c, uam_fp_fmt rf, uam_fp_fmt f, uam_fpv a)
     return uam_fpi_round(c, rf, uam_fpi_prec(c, rf), false, exp, sig);
 }
 
+static UAM_FPI_NOINLINE uam_fpv sqrt_b32(uam_fp_ctx *c, uam_fpv a)
+{
+    uint64_t r;
+    if (sqrt_short(c, UAM_FP_B32, a.m & 0xFFFFFFFFu, &r))
+        return uam_fp_b64(r);
+    return sqrt_any(c, UAM_FP_B32, UAM_FP_B32, a);
+}
+
+static UAM_FPI_NOINLINE uam_fpv sqrt_b64(uam_fp_ctx *c, uam_fpv a)
+{
+    uint64_t r;
+    if (sqrt_short(c, UAM_FP_B64, a.m, &r))
+        return uam_fp_b64(r);
+    return sqrt_any(c, UAM_FP_B64, UAM_FP_B64, a);
+}
+
+uam_fpv uam_fp_sqrt(uam_fp_ctx *c, uam_fp_fmt rf, uam_fp_fmt f, uam_fpv a)
+{
+    if (rf == f && f == UAM_FP_B32)
+        return sqrt_b32(c, a);
+    if (rf == f && f == UAM_FP_B64)
+        return sqrt_b64(c, a);
+    return sqrt_any(c, rf, f, a);
+}
+
 /* ---- fused multiply-add ----------------------------------------------------------- */
+
+/*
+ * The short path of a*b + d (times 2^scale): three normal operands, a normal result. The
+ * exact product and the addend are placed with their leading bits at one position (62 in
+ * a word for binary32, where the product has 48 bits; 126 of 128 bits for binary64,
+ * where it has 106), the smaller shifted right with a sticky bit: sum_fin's argument.
+ */
+UAM_FPI_INLINE bool fma_short(uam_fp_ctx *c, uam_fp_fmt f, uint64_t x, uint64_t y,
+                              uint64_t z, unsigned neg, int32_t scale, uint64_t *out)
+{
+    const unsigned fb = uam_fpi_fb(f), sb = uam_fpi_sb(f);
+    const uint64_t ez = uam_fpi_efield(f, z);
+    if (!uam_fpi_normal_field(f, uam_fpi_efield(f, x))
+        || !uam_fpi_normal_field(f, uam_fpi_efield(f, y)) || !uam_fpi_normal_field(f, ez))
+        return false;
+    const bool pn = (((x ^ y) >> sb) & 1) ^ (neg & UAM_FP_NEG_PRODUCT);
+    const bool dn = ((z >> sb) & 1) ^ ((neg & UAM_FP_NEG_ADDEND) != 0);
+    const bool sub = pn != dn;
+    const uint64_t sign = (uint64_t)((neg & UAM_FP_NEG_RESULT) != 0) << sb;
+    int32_t ep = (int32_t)uam_fpi_efield(f, x) + (int32_t)uam_fpi_efield(f, y)
+               - uam_fpi_bias(f), ed = (int32_t)ez, ex;
+    bool xn;
+    unsigned lz;
+    uint64_t s;
+    if (f == UAM_FP_B32) {
+        const uint64_t p = uam_fpi_msig(f, x) * uam_fpi_msig(f, y);   /* < 2^48 */
+        lz = uam_fpi_clz64(p);
+        ep += 17 - (int32_t)lz;
+        uint64_t P = p << (lz - 1), D = uam_fpi_msig(f, z) << (62 - fb), X = P, Y = D;
+        ex = ep;
+        xn = pn;
+        int32_t ey = ed;
+        if (ep < ed || (ep == ed && P < D)) {
+            X = D;
+            Y = P;
+            ex = ed;
+            ey = ep;
+            xn = dn;
+        }
+        uint32_t d = (uint32_t)(ex - ey);
+        if (d > 63)
+            d = 63;
+        Y = Y >> d | ((Y & ((UINT64_C(1) << d) - 1)) != 0);
+        s = sub ? X - Y : X + Y;
+        if (!s) {
+            *out = (c->rm == UAM_FP_RDN ? UINT64_C(1) << sb : 0) ^ sign;
+            return true;
+        }
+        lz = uam_fpi_clz64(s);
+        s <<= lz;
+    } else {
+        /* both at bit 63, the product's leading bit 127 or 126 (its low 22 bits zero) */
+        uam_fpi_u128 p = uam_fpi_mul64(uam_fpi_msig(f, x) << 11, uam_fpi_msig(f, y) << 11);
+        const unsigned n = (unsigned)(p.hi >> 63) ^ 1u;
+        ep += 1 - (int32_t)n;
+        /* at 126: shifted right by 1 - n */
+        uam_fpi_u128 P = n ? p : uam_fpi_u128_make(p.hi >> 1, p.hi << 63 | p.lo >> 1);
+        uam_fpi_u128 D = uam_fpi_u128_make(uam_fpi_msig(f, z) << 10, 0), X = P, Y = D;
+        ex = ep;
+        xn = pn;
+        int32_t ey = ed;
+        if (ep < ed || (ep == ed && uam_fpi_cmp128(P, D) < 0)) {
+            X = D;
+            Y = P;
+            ex = ed;
+            ey = ep;
+            xn = dn;
+        }
+        const uint32_t d = (uint32_t)(ex - ey);
+        Y = uam_fpi_shr128_sticky(Y, d >= 127 ? 128 : d);
+        uam_fpi_u128 S = sub ? uam_fpi_sub128(X, Y) : uam_fpi_add128(X, Y);
+        if (uam_fpi_is0(S)) {
+            *out = (c->rm == UAM_FP_RDN ? UINT64_C(1) << sb : 0) ^ sign;
+            return true;
+        }
+        lz = uam_fpi_clz128(S);
+        S = uam_fpi_shl128(S, lz);
+        s = S.hi | (S.lo != 0);
+    }
+    if (!uam_fpi_round_short(c, f, xn, ex + 1 - (int32_t)lz + scale, s, out))
+        return false;
+    *out ^= sign;
+    return true;
+}
 
 static uam_fpv fma_any(uam_fp_ctx *c, uam_fp_fmt rf, uam_fp_fmt f, uam_fpv a, uam_fpv b,
                        uam_fpv d, unsigned neg, int32_t scale)
@@ -660,9 +1044,9 @@ static uam_fpv fma_any(uam_fp_ctx *c, uam_fp_fmt rf, uam_fp_fmt f, uam_fpv a, ua
     if (f == UAM_FP_X80)
         return uam_fpi_invalid(c, rf, UAM_FP_INV_UNSUP);
     uam_fpi_unp u[3];
-    uam_fpi_unpack(c, f, a, &u[0]);
-    uam_fpi_unpack(c, f, b, &u[1]);
-    uam_fpi_unpack(c, f, d, &u[2]);
+    unpack(c, f, a, &u[0]);
+    unpack(c, f, b, &u[1]);
+    unpack(c, f, d, &u[2]);
     if (u[0].cls == UAM_FPI_NAN || u[1].cls == UAM_FPI_NAN || u[2].cls == UAM_FPI_NAN) {
         if (c->arch->imz_qnan && u[0].cls != UAM_FPI_NAN && u[1].cls != UAM_FPI_NAN
             && u[2].cls == UAM_FPI_NAN && is_imz(&u[0], &u[1]))
@@ -715,15 +1099,42 @@ static uam_fpv fma_any(uam_fp_ctx *c, uam_fp_fmt rf, uam_fp_fmt f, uam_fpv a, ua
     return r;
 }
 
+static UAM_FPI_NOINLINE uam_fpv fma_b32(uam_fp_ctx *c, uam_fpv a, uam_fpv b, uam_fpv d,
+                                       unsigned neg, int32_t scale)
+{
+    uint64_t r;
+    if (fma_short(c, UAM_FP_B32, a.m & 0xFFFFFFFFu, b.m & 0xFFFFFFFFu, d.m & 0xFFFFFFFFu,
+                  neg, uam_fpi_clamp(scale), &r))
+        return uam_fp_b64(r);
+    return fma_any(c, UAM_FP_B32, UAM_FP_B32, a, b, d, neg, scale);
+}
+
+static UAM_FPI_NOINLINE uam_fpv fma_b64(uam_fp_ctx *c, uam_fpv a, uam_fpv b, uam_fpv d,
+                                       unsigned neg, int32_t scale)
+{
+    uint64_t r;
+    if (fma_short(c, UAM_FP_B64, a.m, b.m, d.m, neg, uam_fpi_clamp(scale), &r))
+        return uam_fp_b64(r);
+    return fma_any(c, UAM_FP_B64, UAM_FP_B64, a, b, d, neg, scale);
+}
+
 uam_fpv uam_fp_fma(uam_fp_ctx *c, uam_fp_fmt rf, uam_fp_fmt f, uam_fpv a, uam_fpv b,
                    uam_fpv d, unsigned neg)
 {
+    if (rf == f && f == UAM_FP_B32)
+        return fma_b32(c, a, b, d, neg, 0);
+    if (rf == f && f == UAM_FP_B64)
+        return fma_b64(c, a, b, d, neg, 0);
     return fma_any(c, rf, f, a, b, d, neg, 0);
 }
 
 uam_fpv uam_fp_fma_scaled(uam_fp_ctx *c, uam_fp_fmt rf, uam_fp_fmt f, uam_fpv a,
                           uam_fpv b, uam_fpv d, unsigned neg, int32_t scale)
 {
+    if (rf == f && f == UAM_FP_B32)
+        return fma_b32(c, a, b, d, neg, scale);
+    if (rf == f && f == UAM_FP_B64)
+        return fma_b64(c, a, b, d, neg, scale);
     return fma_any(c, rf, f, a, b, d, neg, scale);
 }
 
@@ -734,7 +1145,14 @@ uam_fpv uam_fp_make(uam_fp_ctx *c, uam_fp_fmt rf, bool neg, uint64_t sig, int32_
     if (!sig)
         return uam_fpi_zero(rf, neg);
     unsigned lz = uam_fpi_clz64(sig);
-    uam_fpi_u128 s = uam_fpi_u128_make(sig << lz, 0);
-    return uam_fpi_round(c, rf, uam_fpi_fmts[rf].P, neg,
-                         63 - (int32_t)lz + uam_fpi_clamp(exp), s);
+    const int32_t e = 63 - (int32_t)lz + uam_fpi_clamp(exp);
+    uint64_t r;
+    if (rf == UAM_FP_B32) {
+        if (uam_fpi_round_short(c, UAM_FP_B32, neg, e + 127, sig << lz, &r))
+            return uam_fp_b64(r);
+    } else if (rf == UAM_FP_B64) {
+        if (uam_fpi_round_short(c, UAM_FP_B64, neg, e + 1023, sig << lz, &r))
+            return uam_fp_b64(r);
+    }
+    return uam_fpi_round(c, rf, uam_fpi_fmts[rf].P, neg, e, uam_fpi_u128_make(sig << lz, 0));
 }

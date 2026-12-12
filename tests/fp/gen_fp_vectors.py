@@ -1364,7 +1364,187 @@ def gen():
                     an = 'x87' if F is X80 else ('ppc' if k & 1 else 'sse')
                     a, b = rand_pair(F, rng)
                     run(op, F, F, ARCHS[an], rm, a, b)
+
+    fast_paths()
     return time.time() - t0
+
+
+def rand_sig(F, rng):
+    """A significand of F's P bits (top bit set): a pattern that carries, ties or cancels
+    (all ones, one bit, one bit and the last), or one of a random number of significant
+    bits (so products and sums often land exactly on or next to a rounding point)."""
+    P, top = F.P, 1 << (F.P - 1)
+    k = rng.randrange(10)
+    if k == 0:
+        return (1 << P) - 1
+    if k == 1:
+        return top
+    if k == 2:
+        return top | rng.choice((1, 3, top >> 1, (top >> 1) | 1))
+    if k == 3:
+        return (1 << P) - 1 - rng.randrange(4)
+    nb = rng.randrange(1, P + 1)
+    n = (1 << (nb - 1)) | rng.getrandbits(nb - 1) | 1 if nb > 1 else 1
+    return n << (P - nb)
+
+
+def rand_exp(F, rng):
+    """A leading exponent: mostly near 1, sometimes near either end of the normal range."""
+    k = rng.randrange(8)
+    if k == 0:
+        return F.emax - rng.randrange(3)
+    if k == 1:
+        return F.emin + rng.randrange(F.P + 3)
+    if k == 2:
+        return rng.randrange(F.emin, F.emax + 1)
+    return rng.randrange(-30, 31)
+
+
+def fin_val(F, rng, neg, n, e):
+    """(-1)^neg * n * 2^(e - (P - 1)) (n of P bits) if exact in F, else None."""
+    return round_exact(F, neg, n, e - (F.P - 1))
+
+
+def fast_paths():
+    """Dense cases for the binary32/binary64 fast paths of the core: every alignment of an
+    add, products and fused sums on and next to rounding points, carries out of the
+    significand, results at both ends of the normal range, narrowing, integers and
+    compares. Every mode; the parameter sets of both tininess rules."""
+    group('fast-paths')
+    rng = Rng(0xFA57)
+    for F in (B32, B64):
+        P = F.P
+        archs = ('ppc', 'sse')
+        for d in range(P + 12):
+            for k in range(24):
+                ea = rand_exp(F, rng)
+                a = fin_val(F, rng, rng.random_bool(), rand_sig(F, rng), ea)
+                b = fin_val(F, rng, rng.random_bool(), rand_sig(F, rng), ea - d)
+                if a is None or b is None:
+                    continue
+                if k & 1:
+                    a, b = b, a
+                op = 'sub' if k & 2 else 'add'
+                for rm in MODES:
+                    run(op, F, F, ARCHS[archs[(k >> 2) & 1]], rm, a, b)
+        for k in range(3000):
+            ea, eb = rand_exp(F, rng), rand_exp(F, rng)
+            if rng.randrange(2):
+                eb = rng.randrange(-30, 31) - ea + rng.choice((0, F.emax, F.emin))
+            a = fin_val(F, rng, rng.random_bool(), rand_sig(F, rng), ea)
+            b = fin_val(F, rng, rng.random_bool(), rand_sig(F, rng), eb)
+            if a is None or b is None:
+                continue
+            for rm in MODES:
+                run('mul', F, F, ARCHS[archs[k & 1]], rm, a, b)
+                if k % 3 == 0:
+                    run('div', F, F, ARCHS[archs[k & 1]], rm, a, b)
+        for k in range(3000):
+            ea, eb = rand_exp(F, rng), rng.randrange(-30, 31)
+            a = fin_val(F, rng, rng.random_bool(), rand_sig(F, rng), ea)
+            b = fin_val(F, rng, rng.random_bool(), rand_sig(F, rng), eb)
+            if a is None or b is None:
+                continue
+            neg = rng.choice((0, 0, 1, 2, 3, 4, 8, 12))
+            pc = Ctx(ARCHS['ppc'], RNE)
+            p = op_mul(pc, F, F, a, b)
+            pd = decode(F, p, None)
+            d = None
+            if k % 3 != 2 and pd.kind == 'fin':
+                # the addend near the product: cancelling (opposite sign) or not, nudged by
+                # a few units, or shifted to any alignment below or above it
+                sh = 0 if k % 3 == 0 else rng.randrange(-P - 12, P + 12)
+                n2 = max(pd.mag.n + rng.randrange(-3, 4), 1)
+                dneg = pd.neg != bool(neg & 2)
+                if rng.randrange(3):
+                    dneg = not dneg
+                d = round_exact(F, dneg, n2, pd.mag.e + sh)
+            if d is None:
+                d = fin_val(F, rng, rng.random_bool(), rand_sig(F, rng), rand_exp(F, rng))
+            if d is None:
+                continue
+            for rm in MODES:
+                run('fma', F, F, ARCHS[archs[k & 1]], rm, a, b, d, args=(neg, 0))
+            sc = rng.randrange(-200, 201)
+            run('fmas', F, F, ARCHS['xtensa' if F is B32 else 'ppc'], rng.randrange(5), a, b, d,
+                args=(rng.choice((0, 1, 2)), sc))
+        for k in range(1000):
+            if k & 1:
+                n = rng.getrandbits(rng.randrange(1, P // 2 + 1)) | 1
+                n = n * n + rng.randrange(-1, 2)
+                if n <= 0:
+                    continue
+                a = round_exact(F, False, n, 2 * rng.randrange(-60, 20))
+            else:
+                a = fin_val(F, rng, False, rand_sig(F, rng), rand_exp(F, rng))
+            if a is None:
+                continue
+            for rm in MODES:
+                run('sqrt', F, F, ARCHS[archs[k & 1]], rm, a)
+        for k in range(1000):
+            e = rng.randrange(-8, P + 3)
+            if rng.randrange(4) == 0:
+                n = (rng.getrandbits(P) | 1) >> rng.randrange(P) << 1 | 1
+                a = round_exact(F, rng.random_bool(), n, -1)        # a tie
+            else:
+                a = fin_val(F, rng, rng.random_bool(), rand_sig(F, rng), e)
+            if a is None:
+                continue
+            for rm in MODES:
+                run('rint', F, F, ARCHS[archs[k & 1]], rm, a, args=(k & 2, 0))
+        for k in range(1500):
+            bits = rng.choice((16, 32, 32, 64, 64))
+            e = rng.choice((rng.randrange(-3, bits + 2), rng.randrange(-30, 70)))
+            a = fin_val(F, rng, rng.random_bool(), rand_sig(F, rng), e)
+            if a is None:
+                continue
+            scale = rng.choice((0, 0, rng.randrange(-8, 9)))
+            for rm in MODES:
+                run('toi', F, F, ARCHS[archs[k & 1]], rm, a,
+                    args=(bits | rng.randrange(2) << 8, scale))
+        for k in range(1500):
+            bits = rng.choice((16, 32, 64, 64))
+            nb = rng.randrange(1, bits + 1)
+            v = (1 << (nb - 1)) | rng.getrandbits(nb - 1) if nb > 1 else 1
+            if rng.randrange(2) and nb > P + 1:
+                # the bits below the precision: a tie, or a tie and one more
+                low = nb - P
+                v = (v >> low << low) | (1 << (low - 1)) | rng.choice((0, 0, 1))
+            if rng.randrange(4) == 0:
+                v = (1 << bits) - v
+            scale = rng.choice((0, 0, rng.randrange(-40, 41), rng.randrange(-1100, 1100)))
+            for rm in MODES:
+                run('fromi', F, F, ARCHS[archs[k & 1]], rm, (0, v & M64),
+                    args=(bits | rng.randrange(2) << 8, scale))
+        for k in range(2000):
+            if k & 1:
+                a, b = rand_pair(F, rng)
+            else:
+                a = fin_val(F, rng, rng.random_bool(), rand_sig(F, rng), rand_exp(F, rng))
+                b = fin_val(F, rng, rng.random_bool(), rand_sig(F, rng), rand_exp(F, rng))
+                if a is None or b is None:
+                    continue
+                if k % 4 == 0:
+                    b = a if rng.randrange(2) else negate(F, a)
+            an = ('ppc', 'sse', 'mips', 'xtensa')[k % 4]
+            run('cmp', F, F, ARCHS[an], RNE, a, b, daz=(k >> 3) & 1, args=(rng.randrange(2), 0))
+    # narrowing binary64 -> binary32: the top 24 bits carrying, the rest a tie, just
+    # under or over one, at every exponent of binary32's range and just outside it
+    for k in range(3000):
+        top = rand_sig(B32, rng)
+        low = rng.choice((0, 1 << 28, (1 << 28) + 1, (1 << 28) - 1, (1 << 29) - 1, 1,
+                          rng.getrandbits(29)))
+        e = rng.choice((rng.randrange(-30, 31), rng.randrange(-160, -120),
+                        rng.randrange(120, 130), rng.randrange(-126, 128)))
+        a = fin_val(B64, rng, rng.random_bool(), top << 29 | low, e)
+        if a is None:
+            continue
+        for rm in MODES:
+            run('cvt', B32, B64, ARCHS[('ppc', 'sse', 'mips')[k % 3]], rm, a,
+                ftz=FTZ_TINY if k % 7 == 0 else 0)
+    for k in range(500):
+        a = rand_val(B32, rng)
+        run('cvt', B64, B32, ARCHS[('ppc', 'sse')[k & 1]], rng.randrange(5), a, daz=k % 5 == 0)
 
 
 def main():

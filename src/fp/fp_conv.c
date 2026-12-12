@@ -2,7 +2,7 @@
  * fp_conv.c - The software floating-point core's conversions and the rest: between formats, to
  * and from integers, make-integral, scale, exponent and significand, remainder, compare,
  * min/max, class and quiet. Every rounded result goes through the one rounder
- * (fp_core.c).
+ * (fp_core.c), or for binary32 and binary64 through its short form (fp_int.h).
  */
 #include "fp_int.h"
 
@@ -27,7 +27,8 @@ static uam_fpv as_read(uam_fp_fmt f, uam_fpv a, const uam_fpi_unp *u)
 
 /* ---- between formats ------------------------------------------------------------- */
 
-uam_fpv uam_fp_convert(uam_fp_ctx *c, uam_fp_fmt rf, uam_fp_fmt f, uam_fpv a)
+static UAM_FPI_NOINLINE uam_fpv convert_any(uam_fp_ctx *c, uam_fp_fmt rf, uam_fp_fmt f,
+                                           uam_fpv a)
 {
     uam_fpi_unp u;
     uam_fpi_unpack(c, f, a, &u);
@@ -38,6 +39,26 @@ uam_fpv uam_fp_convert(uam_fp_ctx *c, uam_fp_fmt rf, uam_fp_fmt f, uam_fpv a)
     case UAM_FPI_ZERO:  return uam_fpi_zero(rf, u.neg);
     default:            return uam_fpi_round(c, rf, uam_fpi_fmts[rf].P, u.neg, u.exp, u.sig);
     }
+}
+
+uam_fpv uam_fp_convert(uam_fp_ctx *c, uam_fp_fmt rf, uam_fp_fmt f, uam_fpv a)
+{
+    if (f == UAM_FP_B64 && rf == UAM_FP_B32) {
+        /* a normal binary64 whose rounded value is a normal binary32 */
+        const uint64_t e = uam_fpi_efield(UAM_FP_B64, a.m);
+        uint64_t r;
+        if (uam_fpi_normal_field(UAM_FP_B64, e)
+            && uam_fpi_round_short(c, UAM_FP_B32, a.m >> 63, (int32_t)e - 1023 + 127,
+                                   uam_fpi_msig(UAM_FP_B64, a.m) << 11, &r))
+            return uam_fp_b64(r);
+    } else if (f == UAM_FP_B32 && rf == UAM_FP_B64) {
+        /* a normal binary32 is exact and normal in binary64 */
+        const uint64_t x = a.m & 0xFFFFFFFFu, e = uam_fpi_efield(UAM_FP_B32, x);
+        if (uam_fpi_normal_field(UAM_FP_B32, e))
+            return uam_fp_b64((x >> 31) << 63 | (e + 1023 - 127) << 52
+                              | (x & 0x7FFFFFu) << 29);
+    }
+    return convert_any(c, rf, f, a);
 }
 
 uam_fpv uam_fp_widen(uam_fp_fmt rf, uam_fp_fmt f, uam_fpv a)
@@ -60,8 +81,62 @@ uam_fpv uam_fp_widen(uam_fp_fmt rf, uam_fp_fmt f, uam_fpv a)
 
 /* ---- to and from integers -------------------------------------------------------- */
 
-uint64_t uam_fp_to_int(uam_fp_ctx *c, uam_fp_fmt f, uam_fpv a, unsigned bits,
-                       bool is_signed, uint8_t rm, int scale)
+/* Whether to round a magnitude n up, its fraction left-aligned in fr (bit 63 the half). */
+static inline bool int_up(unsigned rm, bool neg, uint64_t n, uint64_t fr)
+{
+    const uint64_t half = UINT64_C(1) << 63;
+    switch (rm) {
+    case UAM_FP_RNE: return fr > half || (fr == half && (n & 1));
+    case UAM_FP_RMM: return fr >= half;
+    case UAM_FP_RUP: return fr && !neg;
+    case UAM_FP_RDN: return fr && neg;
+    default:         return false;
+    }
+}
+
+/*
+ * The short path of to_int (fp_int.h): a normal operand whose scaled leading exponent is
+ * below 63, so the magnitude rounds to at most 2^63 (an out-of-range one saturates as
+ * the general path does). The significand at bit 63: the integer part above the binary
+ * point, the fraction below it left-aligned (a value below 1/2 keeps only a sticky bit).
+ */
+UAM_FPI_INLINE bool to_int_short(uam_fp_ctx *c, uam_fp_fmt f, uint64_t x, uint64_t smax,
+                                 uint64_t umax, bool is_signed, unsigned rm, int scale,
+                                 uint64_t *out)
+{
+    const uint64_t ef = uam_fpi_efield(f, x);
+    if (!uam_fpi_normal_field(f, ef))
+        return false;
+    const int32_t e = (int32_t)ef - uam_fpi_bias(f) + uam_fpi_clamp(scale);
+    if (e > 62)
+        return false;
+    const bool neg = (x >> uam_fpi_sb(f)) & 1;
+    const uint64_t s = uam_fpi_msig(f, x) << (63 - uam_fpi_fb(f));
+    uint64_t n, fr;
+    if (e >= 0) {
+        n = s >> (63 - e);
+        fr = s << e << 1;
+    } else {
+        n = 0;
+        fr = e == -1 ? s : 1;
+    }
+    const bool up = int_up(rm, neg, n, fr);
+    n += up;
+    if (is_signed ? n > smax + neg : (neg ? n != 0 : n > umax)) {
+        /* out of range: saturated by sign, no INEXACT */
+        c->flags |= UAM_FP_INVALID | UAM_FP_INV_CVI;
+        *out = is_signed ? (neg ? ~smax : smax) : (neg ? 0 : umax);
+        return true;
+    }
+    if (fr)
+        c->flags |= UAM_FP_INEXACT | (up ? UAM_FP_ROUNDED_UP : 0);
+    *out = neg ? 0 - n : n;
+    return true;
+}
+
+static UAM_FPI_NOINLINE uint64_t to_int_any(uam_fp_ctx *c, uam_fp_fmt f, uam_fpv a,
+                                           unsigned bits, bool is_signed, uint8_t rm,
+                                           int scale)
 {
     if (bits < 1)
         bits = 1;
@@ -104,6 +179,43 @@ uint64_t uam_fp_to_int(uam_fp_ctx *c, uam_fp_fmt f, uam_fpv a, unsigned bits,
     return u.neg ? 0 - n : n;
 }
 
+static UAM_FPI_NOINLINE uint64_t to_int_b32(uam_fp_ctx *c, uam_fpv a, unsigned bits,
+                                           bool is_signed, uint8_t rm, int scale)
+{
+    if (bits - 1 < 64) {
+        const uint64_t smax = (UINT64_C(1) << (bits - 1)) - 1;
+        const uint64_t umax = bits == 64 ? ~UINT64_C(0) : (UINT64_C(1) << bits) - 1;
+        uint64_t r;
+        if (to_int_short(c, UAM_FP_B32, a.m & 0xFFFFFFFFu, smax, umax, is_signed, rm, scale,
+                         &r))
+            return r;
+    }
+    return to_int_any(c, UAM_FP_B32, a, bits, is_signed, rm, scale);
+}
+
+static UAM_FPI_NOINLINE uint64_t to_int_b64(uam_fp_ctx *c, uam_fpv a, unsigned bits,
+                                           bool is_signed, uint8_t rm, int scale)
+{
+    if (bits - 1 < 64) {
+        const uint64_t smax = (UINT64_C(1) << (bits - 1)) - 1;
+        const uint64_t umax = bits == 64 ? ~UINT64_C(0) : (UINT64_C(1) << bits) - 1;
+        uint64_t r;
+        if (to_int_short(c, UAM_FP_B64, a.m, smax, umax, is_signed, rm, scale, &r))
+            return r;
+    }
+    return to_int_any(c, UAM_FP_B64, a, bits, is_signed, rm, scale);
+}
+
+uint64_t uam_fp_to_int(uam_fp_ctx *c, uam_fp_fmt f, uam_fpv a, unsigned bits,
+                       bool is_signed, uint8_t rm, int scale)
+{
+    if (f == UAM_FP_B32)
+        return to_int_b32(c, a, bits, is_signed, rm, scale);
+    if (f == UAM_FP_B64)
+        return to_int_b64(c, a, bits, is_signed, rm, scale);
+    return to_int_any(c, f, a, bits, is_signed, rm, scale);
+}
+
 uam_fpv uam_fp_from_int(uam_fp_ctx *c, uam_fp_fmt rf, uint64_t v, unsigned bits,
                         bool is_signed, int scale)
 {
@@ -118,6 +230,16 @@ uam_fpv uam_fp_from_int(uam_fp_ctx *c, uam_fp_fmt rf, uint64_t v, unsigned bits,
     if (!mag)
         return uam_fpi_zero(rf, false);
     unsigned lz = uam_fpi_clz64(mag);
+    uint64_t r;
+    if (rf == UAM_FP_B32) {
+        if (uam_fpi_round_short(c, UAM_FP_B32, neg, 63 - (int32_t)lz + uam_fpi_clamp(scale) + 127,
+                                mag << lz, &r))
+            return uam_fp_b64(r);
+    } else if (rf == UAM_FP_B64) {
+        if (uam_fpi_round_short(c, UAM_FP_B64, neg, 63 - (int32_t)lz + uam_fpi_clamp(scale) + 1023,
+                                mag << lz, &r))
+            return uam_fp_b64(r);
+    }
     return uam_fpi_round(c, rf, uam_fpi_fmts[rf].P, neg,
                          63 - (int32_t)lz + uam_fpi_clamp(scale),
                          uam_fpi_u128_make(mag << lz, 0));
@@ -139,7 +261,48 @@ static bool special1(uam_fp_ctx *c, uam_fp_fmt f, uam_fpv a, uam_fpi_unp *u, uam
     }
 }
 
-uam_fpv uam_fp_round_int(uam_fp_ctx *c, uam_fp_fmt f, uam_fpv a, bool raise_inexact)
+/*
+ * The short path of round_int: a normal operand. Integral already (its exponent at least
+ * fb): itself. Otherwise the integer part and the left-aligned fraction as in
+ * to_int_short; the rounded integer (at most 2^fb) is packed exactly.
+ */
+UAM_FPI_INLINE bool round_int_short(uam_fp_ctx *c, uam_fp_fmt f, uint64_t x,
+                                    bool raise_inexact, uint64_t *out)
+{
+    const unsigned fb = uam_fpi_fb(f), sb = uam_fpi_sb(f);
+    const uint64_t ef = uam_fpi_efield(f, x);
+    if (!uam_fpi_normal_field(f, ef))
+        return false;
+    const int32_t e = (int32_t)ef - uam_fpi_bias(f);
+    if (e >= (int32_t)fb) {
+        *out = x;
+        return true;
+    }
+    const bool neg = (x >> sb) & 1;
+    const uint64_t s = uam_fpi_msig(f, x) << (63 - fb);
+    uint64_t n, fr;
+    if (e >= 0) {
+        n = s >> (63 - e);
+        fr = s << e << 1;
+    } else {
+        n = 0;
+        fr = e == -1 ? s : 1;
+    }
+    const bool up = int_up(c->rm, neg, n, fr);
+    n += up;
+    if (raise_inexact && fr)
+        c->flags |= UAM_FP_INEXACT | (up ? UAM_FP_ROUNDED_UP : 0);
+    uint64_t r = (uint64_t)neg << sb;
+    if (n) {
+        const unsigned L = 63 - uam_fpi_clz64(n);      /* n's leading bit, at most fb */
+        r |= (uint64_t)(L + uam_fpi_bias(f)) << fb | ((n << (fb - L)) & ((UINT64_C(1) << fb) - 1));
+    }
+    *out = r;
+    return true;
+}
+
+static UAM_FPI_NOINLINE uam_fpv round_int_any(uam_fp_ctx *c, uam_fp_fmt f, uam_fpv a,
+                                             bool raise_inexact)
 {
     uam_fpi_unp u;
     uam_fpv r;
@@ -155,6 +318,19 @@ uam_fpv uam_fp_round_int(uam_fp_ctx *c, uam_fp_fmt f, uam_fpv a, bool raise_inex
         return uam_fpi_zero(f, u.neg);
     unsigned lz = uam_fpi_clz64(n);
     return uam_fpi_pack_exact(c, f, u.neg, 63 - (int32_t)lz, uam_fpi_u128_make(n << lz, 0));
+}
+
+uam_fpv uam_fp_round_int(uam_fp_ctx *c, uam_fp_fmt f, uam_fpv a, bool raise_inexact)
+{
+    uint64_t r;
+    if (f == UAM_FP_B32) {
+        if (round_int_short(c, UAM_FP_B32, a.m & 0xFFFFFFFFu, raise_inexact, &r))
+            return uam_fp_b64(r);
+    } else if (f == UAM_FP_B64) {
+        if (round_int_short(c, UAM_FP_B64, a.m, raise_inexact, &r))
+            return uam_fp_b64(r);
+    }
+    return round_int_any(c, f, a, raise_inexact);
 }
 
 uam_fpv uam_fp_scaleb(uam_fp_ctx *c, uam_fp_fmt f, uam_fpv a, int64_t n)
@@ -298,7 +474,55 @@ static int order(const uam_fpi_unp *a, const uam_fpi_unp *b)
     return a->neg ? -m : m;
 }
 
-int uam_fp_compare(uam_fp_ctx *c, uam_fp_fmt f, uam_fpv a, uam_fpv b, bool signalling)
+/*
+ * compare for binary32 and binary64 on the packed bits. The common case (each operand a
+ * zero, a normal number or an infinity) is ordered as the sign-magnitude bits are, +0
+ * equal to -0, without a branch on the values (the operands of a compare are often
+ * anything) and with nothing raised. A subnormal or NaN operand goes to compare_odd.
+ */
+UAM_FPI_INLINE int compare_key(uam_fp_fmt f, uint64_t x, uint64_t ax, uint64_t y,
+                               uint64_t ay)
+{
+    const unsigned sb = uam_fpi_sb(f);
+    /* the order key: the magnitude, negated for a negative sign */
+    const uint64_t mx = 0 - ((x >> sb) & 1), my = 0 - ((y >> sb) & 1);
+    const int64_t kx = (int64_t)((ax ^ mx) - mx), ky = (int64_t)((ay ^ my) - my);
+    return UAM_FP_EQ + (kx > ky) - (kx < ky);
+}
+
+/* A subnormal operand raises DENORMAL (and is a zero under daz) before anything else; a
+ * NaN operand gives UN with what the general path raises (INV_SNAN by the arch's
+ * convention, INV_CMP when signalling). */
+UAM_FPI_INLINE int compare_odd(uam_fp_ctx *c, uam_fp_fmt f, uint64_t x, uint64_t y,
+                               bool signalling)
+{
+    const unsigned fb = uam_fpi_fb(f), sb = uam_fpi_sb(f);
+    const uint64_t absm = (UINT64_C(1) << sb) - 1, minn = UINT64_C(1) << fb, qb = minn >> 1;
+    const uint64_t inf = uam_fpi_emask(f) << fb;
+    uint64_t ax = x & absm, ay = y & absm;
+    if (ax - 1 < minn - 1 || ay - 1 < minn - 1) {
+        c->flags |= UAM_FP_DENORMAL;
+        if (c->daz) {
+            ax = ax < minn ? 0 : ax;
+            ay = ay < minn ? 0 : ay;
+        }
+    }
+    if (ax > inf || ay > inf) {
+        uint32_t fl = signalling ? UAM_FP_INVALID | UAM_FP_INV_CMP : 0;
+        const unsigned snan = c->arch->snan;
+        /* a NaN signals when its top fraction bit is clear (IEEE) or set (legacy) */
+        const uint64_t sig_q = snan == UAM_FP_SNAN_IEEE ? 0 : qb;
+        if (snan != UAM_FP_SNAN_NONE
+            && ((ax > inf && (ax & qb) == sig_q) || (ay > inf && (ay & qb) == sig_q)))
+            fl |= UAM_FP_INVALID | UAM_FP_INV_SNAN;
+        c->flags |= fl;
+        return UAM_FP_UN;
+    }
+    return compare_key(f, x, ax, y, ay);
+}
+
+static UAM_FPI_NOINLINE int compare_any(uam_fp_ctx *c, uam_fp_fmt f, uam_fpv a, uam_fpv b,
+                                       bool signalling)
 {
     uam_fpi_unp u[2];
     uam_fpi_unpack(c, f, a, &u[0]);
@@ -316,6 +540,43 @@ int uam_fp_compare(uam_fp_ctx *c, uam_fp_fmt f, uam_fpv a, uam_fpv b, bool signa
     }
     int o = order(&u[0], &u[1]);
     return o < 0 ? UAM_FP_LT : o > 0 ? UAM_FP_GT : UAM_FP_EQ;
+}
+
+static UAM_FPI_NOINLINE int compare_odd32(uam_fp_ctx *c, uint64_t x, uint64_t y,
+                                         bool signalling)
+{
+    return compare_odd(c, UAM_FP_B32, x, y, signalling);
+}
+
+static UAM_FPI_NOINLINE int compare_odd64(uam_fp_ctx *c, uint64_t x, uint64_t y,
+                                         bool signalling)
+{
+    return compare_odd(c, UAM_FP_B64, x, y, signalling);
+}
+
+/* The common case inline, the others apart. */
+#define UAM_FPI_COMPARE(f, odd)                                                         \
+    do {                                                                                \
+        const uint64_t absm_ = (UINT64_C(1) << uam_fpi_sb(f)) - 1;                      \
+        const uint64_t minn_ = UINT64_C(1) << uam_fpi_fb(f);                            \
+        const uint64_t inf_ = uam_fpi_emask(f) << uam_fpi_fb(f);                        \
+        const uint64_t ax_ = x & absm_, ay_ = y & absm_;                                \
+        if ((ax_ - 1 < minn_ - 1) | (ay_ - 1 < minn_ - 1) | (ax_ > inf_) | (ay_ > inf_)) \
+            return odd(c, x, y, signalling);                                            \
+        return compare_key(f, x, ax_, y, ay_);                                          \
+    } while (0)
+
+int uam_fp_compare(uam_fp_ctx *c, uam_fp_fmt f, uam_fpv a, uam_fpv b, bool signalling)
+{
+    if (f == UAM_FP_B32) {
+        const uint64_t x = a.m & 0xFFFFFFFFu, y = b.m & 0xFFFFFFFFu;
+        UAM_FPI_COMPARE(UAM_FP_B32, compare_odd32);
+    }
+    if (f == UAM_FP_B64) {
+        const uint64_t x = a.m, y = b.m;
+        UAM_FPI_COMPARE(UAM_FP_B64, compare_odd64);
+    }
+    return compare_any(c, f, a, b, signalling);
 }
 
 uam_fpv uam_fp_minmax(uam_fp_ctx *c, uam_fp_fmt f, uam_fpv a, uam_fpv b, unsigned how)
