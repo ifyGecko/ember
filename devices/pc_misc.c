@@ -214,13 +214,16 @@ uint8_t uam_postcode_last(uam_device *d) { return to_post(d)->last; }
 
 /* ---- debug console ------------------------------------------------------- */
 
+/* One register in a table, as port 92's: the ops serve every access (each byte written
+ * is output; any offset and size reach the port). */
+
 typedef struct debugcon {
-    uam_device   dev;
+    uam_reg_device rd;    /* first: a table device is a device */
     uam_chardev *out;
     uint8_t      read_val;
 } debugcon;
 
-static debugcon *to_dc(uam_device *d) { return UAM_CONTAINER_OF(d, debugcon, dev); }
+static debugcon *to_dc(uam_device *d) { return UAM_CONTAINER_OF(d, debugcon, rd.dev); }
 
 static uam_status dc_read(uam_device *d, uint64_t off, unsigned size, uint64_t *val)
 {
@@ -239,20 +242,37 @@ static uam_status dc_write(uam_device *d, uint64_t off, unsigned size, uint64_t 
     return UAM_OK;
 }
 
+/* DATA reads as the board's constant; it stores nothing. */
+static uam_status dc_data_read(uam_reg_device *rd, const uam_reg *r, unsigned i,
+                               uint64_t *val)
+{
+    (void)r; (void)i;
+    *val = UAM_CONTAINER_OF(rd, debugcon, rd)->read_val;
+    return UAM_OK;
+}
+
+static const uam_reg dc_regs[] = {
+    { .name = "DATA", .off = 0, .width = 1, .flags = UAM_REG_PURE, .read = dc_data_read },
+};
+
+static const uam_reg_table dc_table = { .name = "debug-console", .regs = dc_regs, .nregs = 1 };
+
 static const uam_device_ops dc_ops = {
-    .brick = { .kind = UAM_KIND_DEVICE, .type = "debug-console", .flags = UAM_BRICK_STATELESS },
+    .brick = { .kind = UAM_KIND_DEVICE, .type = "debug-console", .flags = UAM_BRICK_STATELESS,
+               .describe = uam_regs_describe },
     .impl_min = 1, .impl_max = 1, .read = dc_read, .write = dc_write,
+    .peek = uam_regs_peek, .regs = uam_regs_view,
 };
 
 uam_device *uam_debugcon_create(uam_machine *m, const char *name, uam_chardev *out,
                                 uint8_t read_val)
 {
-    debugcon *c = uam_device_new(m, name, sizeof(*c), &dc_ops);
+    debugcon *c = uam_reg_device_new(m, name, sizeof(*c), &dc_ops, &dc_table);
     if (!c)
         return NULL;
     c->out = out;
     c->read_val = read_val;
-    return &c->dev;
+    return &c->rd.dev;
 }
 
 /* ---- master abort -------------------------------------------------------- */
