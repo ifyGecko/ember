@@ -64,7 +64,8 @@ audiences outside the core, and they reach a machine only through functions taki
   `link.h`, `blockdev.h`, `access.h` (who makes the access it serves), `regs.h` (a register
   table), and `machine.h` for its create function (`uam_device_new`, the machine's
   clock); an ISA module `isa.h`, `cpu.h` (`uam_cpu` stays an author type: what an ISA
-  module works on; a board passes harts), `ir.h`;
+  module works on; a board passes harts), `ir.h`, `fp.h` (the software floating-point core
+  its float helpers may compute on);
 - tools run and inspect a machine: `machine.h` (`uam_machine_run`, `_stop`, `_set_max_time`,
   ...), `hart.h` (pc, registers by name, hooks, how a hart runs, statistics, history),
   `space.h` (regions, reads, watches), `runner.h`, `debug.h`, `gdbstub.h`, `monitor.h`,
@@ -144,6 +145,7 @@ alone, and a board-side program that names `m->bus` fails to compile
 | `common.h` | Types every module shares: status codes, the bit-vector helpers that implement the IR's width rules, logging (a threshold and a stamp switch, atomic, `uam_log_get_threshold`/`_set_threshold`, `uam_log_get_stamp`/`_set_stamp`; each line written with one call), the origin of the current access (`uam_origin_get`, a provider per host thread), subscriber lists, the ABI version (`UAM_ABI_VERSION`) | the core |
 | `access.h` | Memory access attributes (byte order, alignment, physical, unprivileged, ...): the vocabulary the IR's memory ops and the bus share, so that neither header includes the other; and the record of an access (`uam_access`: the master, a hart or a DMA device or NULL for a tool, and the flags with the master's state bits, `UAM_ACC_USER`, `UAM_ACC_SECURE` and the board's four `UAM_ACC_BOARD`) | data only |
 | `cmp.h` | The compare pass (`UAM_OP_CMPLOG` in front of each compare it recognises in the IR, flags ISAs' compares and constant offsets included) and the state it reports to: the log of a run's distinct (site, a, b), for a fuzzer's input-to-state stage; on a machine, the observing instrument `uam_cmp_create` (type `cmp`, on a hart or every hart; `uam_cmp_attach` detaches and attaches its state) | `analysis/cmp.c` (the pass), `src/exec/cmp.c` (the state, `uam_exec_set_cmp`), `src/machine/hart_tools.c` (the instrument) |
+| `fp.h` | The software floating-point core: binary32, binary64 and the x87's 80-bit format as raw bits (`uam_fpv`), an architecture's parameter set (`uam_fp_arch`: the NaN rule and default NaN, the signalling-NaN convention, tininess before or after rounding, the invalid result of infinity times zero plus a quiet NaN) and the five sets ember defines (`uam_fp_mips`, `_ppc`, `_xtensa`, `_sse`, `_x87`), the context of a call (`uam_fp_ctx`: the set, the rounding mode, flush-to-zero and denormals-are-zero, the exponent-wrapped results, the x87 precision) and the flag word it accumulates (the IEEE exceptions, the invalid operation's causes, `TINY`, `ROUNDED_UP`, `DENORMAL`); the operations: add, subtract, multiply, divide, square root, fused multiply-add (with the negations and NaN orders of the architectures), conversions between formats and with integers, make-integral, scale, exponent, significand, the partial and full remainders, compare, min/max, class, quiet. Integer arithmetic only, no floating point of the host: the same bits on every host; linked only by a program that calls it | `src/fp/` (`fp_core.c`: reading a value, the NaN rules, the one rounder, the arithmetic; `fp_conv.c`: the conversions and the rest; `fp_arch.c`: the five sets; `fp_int.h`: the 128-bit integer helpers, with the compiler's wide integers or without) |
 
 ## 3. Dependency rules
 
@@ -151,7 +153,7 @@ Arrows point to what a module may include. Anything not listed is forbidden.
 
 ```
 ir            ← nothing (pure data + algorithms over it)
-isa/*         → ir, isa.h, state.h      (x86 and PowerPC page-table walks also bus.h:
+isa/*         → ir, isa.h, state.h, fp.h  (x86 and PowerPC page-table walks also bus.h:
                                          physical reads and accessed/referenced/changed bits;
                                          x86 also its SMM save state and port and physical
                                          helper accesses;
@@ -188,6 +190,8 @@ devices/*     → brick.h, device.h, signal.h, wire.h, port.h, clock.h, backend.
                 regs.h (a register table)
                                          (never ir, never an ISA, never the host)
 regs.h        → device.h, machine.h (its create macro passes the ABI layout), state.h
+fp.h          → nothing (stdint, stdbool)
+src/fp        → fp.h only (no host call, no floating point of the host, no libm)
 boards/*      → everything public except host.h, never src/include/uam; the only place concrete
                 modules meet
 host/, debug/ → public interfaces (chardev, netdev, link, blockdev, exec, machine, guard); never a concrete device
@@ -233,7 +237,7 @@ Implemented:
 include/uam/      common.h access.h ir.h isa.h cpu.h brick.h device.h signal.h wire.h port.h clock.h space.h hart.h
                   loader.h machine.h world.h backend.h chardev.h netdev.h link.h host.h debug.h gdbstub.h monitor.h runner.h boards.h
                   state.h snapshot.h pass.h cov.h cmp.h blockdev.h guard.h rules.h frames.h heap.h
-                  name.h instrument.h coverage.h regs.h
+                  name.h instrument.h coverage.h regs.h fp.h
                   uninit.h mmio_rule.h
                   fuzz.h fuzz_campaign.h fuzz_mutate.h fuzz_i2s.h
 include/uam/dev/  clint.h plic.h gic.h uart16550.h test_finisher.h unknown_mmio.h unimp.h
@@ -246,6 +250,10 @@ include/uam/isa/  riscv.h mips32.h arm.h x86.h ppc.h avr.h avr32.h pic.h mcs51.h
                   device serves to a hart or calls on one)
 src/include/uam/  bus.h sched.h exec.h machine_core.h (the core's)
 src/ir/           builder.c verify.c print.c opt.c pass.c ir_eval.h
+src/fp/           fp_core.c (reading a value, the NaN rules, the one rounder, the arithmetic)
+                  fp_conv.c (conversions, make-integral, scale, remainders, compare, min/max,
+                  class) fp_arch.c (the five architecture sets) fp_int.h (128-bit integer
+                  helpers, the unpacked form; libuam-fp.a)
 src/core/         bus.c sched.c common.c chardev.c netdev.c state.c link.c (ports, nodes, timed
                   delivery, grants, a node's saved state) link_hub.c (the hub: routing, granting)
                   regs.c (register tables: the check, the index, access, reset, the save plan)
@@ -354,6 +362,8 @@ tests/unit/       test_ir.c test_core.c test_host.c test_snapshot.c test_jit.c t
                   domains, rules, translations against changes, threads)
                   test_machine.h  (tm_new: a world of one machine and one hart, for the tests)
                   test_smp.c test_f80.c test_xtensa_fpu.c
+                  test_fp.c (the software floating-point core against tests/fp's exact
+                  vectors, with the compiler's wide integers and without)
                   test_ppc_fpu.c (with ppc_fpu_golden.txt: the PowerPC FPU's results and
                   FPSCR, the same on every host), and one per ISA: test_riscv.c
                   test_mips.c test_arm.c test_x86.c test_ppc.c test_avr.c test_avr32.c
@@ -402,6 +412,9 @@ tests/gdb/        gdb-check.py  (the gdb stub over the remote protocol, four pro
 tests/monitor/    monitor-check.py  (the monitor over its ways in, uam-mon)
                   monitor-names-check.py  (hart= and space= in its commands, on rv32-mips-test)
                   monitor-domain-check.py  (bricks and reset DOMAIN on rv32-domain-test)
+tests/fp/         gen_fp_vectors.py (the core's vectors by exact rational arithmetic)
+                  no-host-float.sh (no floating point of the host in the core: its sources,
+                  the names libuam-fp.a needs, its instructions)
 tests/headers/    header-check.sh board_side.c  (every installed header alone; a board-side
                   program that reaches inside a machine does not compile)
 tests/mixed/      rv.c mips.c mixed.h rv-start.S mips-start.S rv.ld mips.ld  (an RV32 and a big-endian MIPS32 hart sharing RAM and a
@@ -411,7 +424,8 @@ tests/bench/      bench.c meson.build meson_options.txt x86-start.S x86.ld pic32
                   benchmark for every guest ISA but the 8-bit PIC, a meson project of its own;
                   os.c os-{mips,ppc,x86}.S os-{mips,ppc,x86}.ld: an operating-system workload,
                   tools/xbench.sh --os; `meson test --suite bench`
-                  checks it, tools/xbench.sh times it)
+                  checks it, tools/xbench.sh times it); fpbench.c (what an operation of
+                  the software floating-point core costs; built with the tests, run by hand)
 tests/firmware/       start.S selftest.c nettest.c smpstart.S smptest.c fuzztarget.c irqtarget.c
                       heaptarget.c consoletest.c consoletest.script linktest.c domaintest.c
                       link.ld  (RISC-V; the console test: scripted input; linktest: two of them
@@ -1415,5 +1429,17 @@ Implemented (`meson test -C build`):
   every rounding control, FSCALE, FPREM and FPREM1) over special values and random operands
   of every class; on every host, a digest of its results must equal the one recorded on
   x86-64. The x86 self-test's x87 group (110-118) checks the instructions end to end.
+- The software floating-point core (`uam/fp.h`): `fp` runs `test_fp` against vectors
+  `tests/fp/gen_fp_vectors.py` writes at build time from exact rational arithmetic (every
+  operation, format, rounding mode and architecture set: specials, boundaries of the
+  subnormal range and of overflow, halfway cases, tininess before and after rounding,
+  flush-to-zero, the exponent-wrapped results, the x87 precision, the NaN rules, the
+  remainders, plus random operands), with its helpers and spot cases written from the
+  manuals; `fp-portable` runs the same test on the core built without the compiler's wide
+  integers (`UAM_FP_PORTABLE`). Both print a digest of every result and flag word, and the
+  digest is the same in both builds and on every host (x86-64 and AArch64 alike).
+  `no-host-float` checks that the core's sources name no floating-point type or header, that
+  `libuam-fp.a` needs no floating-point name and that its code has no floating-point
+  instruction, after showing on a planted one that the check catches it.
 
 Planned: riscv-tests / riscv-arch-test, golden text-form tests for the lifters.

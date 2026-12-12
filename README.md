@@ -1040,13 +1040,16 @@ include/uam/       public interfaces: common.h access.h ir.h isa.h brick.h name.
                    snapshot.h backend.h chardev.h netdev.h link.h blockdev.h host.h debug.h
                    gdbstub.h monitor.h runner.h boards.h pass.h instrument.h cov.h coverage.h
                    cmp.h guard.h rules.h mmio_rule.h frames.h heap.h uninit.h fuzz.h
-                   fuzz_campaign.h fuzz_mutate.h fuzz_i2s.h
+                   fuzz_campaign.h fuzz_mutate.h fuzz_i2s.h fp.h
 include/uam/dev/   one header per device model
 include/uam/isa/   one header per ISA module (riscv.h mips32.h arm.h x86.h ppc.h avr.h avr32.h
                    pic.h mcs51.h m6502.h z80.h xtensa.h)
 src/include/uam/   the core's own: bus.h sched.h exec.h machine_core.h (not installed; not for boards,
                    devices or tools)
 src/ir/            IR builder, verifier, printer, block optimizer, pass pipeline
+src/fp/            the software floating-point core (uam/fp.h, libuam-fp.a): IEEE binary32,
+                   binary64 and the x87's 80-bit format in integer arithmetic, the same bits
+                   on every host
 src/core/          bus, scheduler, logging, chardev/netdev plumbing, state streams, links (ports,
                    nodes, timed delivery, the hub)
 src/exec/          interpreter, translation cache, run loop, the JIT (jit.c: analyses, arena,
@@ -1150,7 +1153,10 @@ tests/unit/        IR semantics/verifier, core (bus, resets, hooks, guards, ABI)
                    multiprocessor observers, the fuzz formats and golden coverage maps, the x87's software 80-bit
                    format (against the host's x87 on x86-64), the Xtensa FPU against exact
                    arithmetic (test_xtensa_fpu), the PowerPC FPU's results and FPSCR against
-                   a golden file every host must match (test_ppc_fpu); and one test_<arch>.c
+                   a golden file every host must match (test_ppc_fpu), the software
+                   floating-point core against exact vectors on every host, with the
+                   compiler's wide integers and without (test_fp; tests/fp: the generator
+                   and the no-host-float check); and one test_<arch>.c
                    per ISA for what its self-test cannot reach (such as the CPU models and reset state, exception
                    and interrupt entry through the board's API, timers, the debugger view): test_riscv (with
                    the CLINT and PLIC), test_mips (CP0, TLB, vectored and EIC interrupts,

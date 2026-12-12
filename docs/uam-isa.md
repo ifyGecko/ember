@@ -319,7 +319,8 @@ register space (`uam_isa.reg_spaces`: a name and a register width) with
 `UAM_ERR_INVALID` means nothing serves it there and the module applies its own policy.
 
 Helpers are the pressure valve for complex semantics (floating point, crypto, `mret`-style mode
-switches). The rule of thumb: **if an operation can be expressed in fewer than ~10 core ops, do
+switches). A floating-point helper can compute on `uam/fp.h`, the software floating-point core:
+integer arithmetic, the same bits on every host. The rule of thumb: **if an operation can be expressed in fewer than ~10 core ops, do
 not make it a helper.**
 
 ### 7.5 Coverage
