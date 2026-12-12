@@ -426,13 +426,16 @@ bool uam_master_abort_name_window(uam_device *d, uint64_t base, uint64_t size, c
 
 /* ---- software SMI port ------------------------------------------------------ */
 
+/* One register in a table, as port 92's: the ops serve every access (the write raises
+ * the SMI, whose handler reads the byte back; any offset and size reach the port). */
+
 typedef struct smi_port {
-    uam_device dev;
+    uam_reg_device rd;    /* first: a table device is a device */
     uam_signal line;
     uint8_t    val;
 } smi_port;
 
-static smi_port *to_smi(uam_device *d) { return UAM_CONTAINER_OF(d, smi_port, dev); }
+static smi_port *to_smi(uam_device *d) { return UAM_CONTAINER_OF(d, smi_port, rd.dev); }
 
 static uam_status smi_read(uam_device *d, uint64_t off, unsigned size, uint64_t *val)
 {
@@ -451,12 +454,12 @@ static uam_status smi_write(uam_device *d, uint64_t off, unsigned size, uint64_t
     return UAM_OK;
 }
 
-static void smi_reset(uam_brick *brick, uam_reset_kind kind)
-{
-    uam_device *d = uam_device_of(brick);
-    (void)kind;
-    to_smi(d)->val = 0;
-}
+/* Reset (the table's): the byte 0; the line is left as it is. */
+static const uam_reg smi_regs[] = {
+    { .name = "APM_CNT", .off = 0, .width = 1, UAM_REG_AT(smi_port, val), .wmask = 0xFF },
+};
+
+static const uam_reg_table smi_table = { .name = "smi-port", .regs = smi_regs, .nregs = 1 };
 
 static void smi_save(uam_brick *brick, uam_state_writer *w)
 {
@@ -470,17 +473,18 @@ static void smi_restore(uam_brick *brick, uam_state_reader *r)
 }
 
 static const uam_device_ops smi_ops = {
-    .brick = { .kind = UAM_KIND_DEVICE, .type = "pc,smi-port", .reset = smi_reset,
-               .save = smi_save, .restore = smi_restore },
+    .brick = { .kind = UAM_KIND_DEVICE, .type = "pc,smi-port", .reset = uam_regs_reset,
+               .save = smi_save, .restore = smi_restore, .describe = uam_regs_describe },
     .impl_min = 1, .impl_max = 1, .read = smi_read, .write = smi_write,
+    .peek = uam_regs_peek, .regs = uam_regs_view,
 };
 
 uam_device *uam_smi_port_create(uam_machine *m, const char *name)
 {
-    smi_port *p = uam_device_new(m, name, sizeof(*p), &smi_ops);
+    smi_port *p = uam_reg_device_new(m, name, sizeof(*p), &smi_ops, &smi_table);
     if (!p)
         return NULL;
     uam_signal_init(&p->line);
-    uam_line_out(&p->dev.brick, "smi", &p->line);
-    return &p->dev;
+    uam_line_out(&p->rd.dev.brick, "smi", &p->line);
+    return &p->rd.dev;
 }
