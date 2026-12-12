@@ -6,16 +6,22 @@
 #include <stdlib.h>
 
 #include "uam/dev/pc_misc.h"
+#include "uam/regs.h"
 
 /* ---- System Control Port A ----------------------------------------------- */
 
+/* One register in a table (uam/regs.h): its name, reset, peek and listing come from
+ * it. The read and write ops serve every access themselves: any offset and size reach
+ * the register (uam_pci_cam_passthrough hands it the byte accesses around
+ * CONFIG_ADDRESS at offsets 1 to 3), which a table does not describe. */
+
 typedef struct sysctl {
-    uam_device dev;
+    uam_reg_device rd;    /* first: a table device is a device */
     uam_signal reset, a20;
     uint8_t    val;
 } sysctl;
 
-static sysctl *to_sysctl(uam_device *d) { return UAM_CONTAINER_OF(d, sysctl, dev); }
+static sysctl *to_sysctl(uam_device *d) { return UAM_CONTAINER_OF(d, sysctl, rd.dev); }
 
 static uam_status sysctl_read(uam_device *d, uint64_t off, unsigned size, uint64_t *val)
 {
@@ -38,15 +44,25 @@ static uam_status sysctl_write(uam_device *d, uint64_t off, unsigned size, uint6
     return UAM_OK;
 }
 
-static void sysctl_reset(uam_brick *brick, uam_reset_kind kind)
+/* After the register's reset value (0): both lines low. */
+static void sysctl_reset_hook(uam_reg_device *rd, uam_reset_kind kind)
 {
-    uam_device *d = uam_device_of(brick);
     (void)kind;
-    sysctl *s = to_sysctl(d);
-    s->val = 0;
+    sysctl *s = UAM_CONTAINER_OF(rd, sysctl, rd);
     uam_signal_set(&s->reset, 0);
     uam_signal_set(&s->a20, 0);
 }
+
+static const uam_field sysctl_fields[] = { { "RESET", 0, 1 }, { "A20", 1, 1 } };
+
+static const uam_reg sysctl_regs[] = {
+    { .name = "PORT92", .off = 0, .width = 1, UAM_REG_AT(sysctl, val), .wmask = 0x03,
+      .fields = sysctl_fields, .nfields = 2 },
+};
+
+static const uam_reg_table sysctl_table = {
+    .name = "port92", .regs = sysctl_regs, .nregs = 1, .reset = sysctl_reset_hook,
+};
 
 static void sysctl_save(uam_brick *brick, uam_state_writer *w)
 {
@@ -61,21 +77,22 @@ static void sysctl_restore(uam_brick *brick, uam_state_reader *r)
     s->a20.level = (s->val >> 1) & 1;   /* its receiver keeps its own input level */
 }
 static const uam_device_ops sysctl_ops = {
-    .brick = { .kind = UAM_KIND_DEVICE, .type = "pc,port92", .reset = sysctl_reset,
-               .save = sysctl_save, .restore = sysctl_restore },
+    .brick = { .kind = UAM_KIND_DEVICE, .type = "pc,port92", .reset = uam_regs_reset,
+               .save = sysctl_save, .restore = sysctl_restore, .describe = uam_regs_describe },
     .impl_min = 1, .impl_max = 1, .read = sysctl_read, .write = sysctl_write,
+    .peek = uam_regs_peek, .regs = uam_regs_view,
 };
 
 uam_device *uam_pc_sysctl_create(uam_machine *m, const char *name)
 {
-    sysctl *s = uam_device_new(m, name, sizeof(*s), &sysctl_ops);
+    sysctl *s = uam_reg_device_new(m, name, sizeof(*s), &sysctl_ops, &sysctl_table);
     if (!s)
         return NULL;
     uam_signal_init(&s->reset);
     uam_signal_init(&s->a20);
-    uam_line_out(&s->dev.brick, "reset", &s->reset);
-    uam_line_out(&s->dev.brick, "a20", &s->a20);
-    return &s->dev;
+    uam_line_out(&s->rd.dev.brick, "reset", &s->reset);
+    uam_line_out(&s->rd.dev.brick, "a20", &s->a20);
+    return &s->rd.dev;
 }
 
 /* ---- the A20 gate ---------------------------------------------------------- */
