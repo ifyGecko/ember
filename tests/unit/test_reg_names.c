@@ -1,0 +1,139 @@
+/*
+ * test_reg_names.c - The names-only register tables of the hand-written device families
+ * (uam/regs.h, UAM_REGS_DESCRIBE; REDESIGN 17.10, decision 5).
+ *
+ * Each family is created as a board creates it and its views are mapped as the pins map
+ * them. For every view: the device has the `regs` op and gives a names-only table; the
+ * table passes the library's checks (uam_reg_device_init, as a table device's would);
+ * every instance of every named register lies inside the view's region; and the device's
+ * access ops are its own, not the table engine's (a names-only table names, it never
+ * serves). The tables cost nothing until a tool asks: none of this runs on an access.
+ */
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+#include "test_machine.h"
+#include "uam/regs.h"
+#include "uam/space.h"
+#include "uam/isa/riscv.h"
+#include "uam/dev/i8259.h"
+
+static int fails;
+
+#define CHECK(c, ...) do {                                                              \
+        if (!(c)) {                                                                     \
+            fprintf(stderr, "FAIL: ");                                                  \
+            fprintf(stderr, __VA_ARGS__);                                               \
+            fputc('\n', stderr);                                                        \
+            fails++;                                                                    \
+        }                                                                               \
+    } while (0)
+
+static uam_status stub_read(uam_device *d, uint64_t off, unsigned size, uint64_t *val)
+{
+    (void)d; (void)off; (void)size;
+    *val = 0;
+    return UAM_OK;
+}
+
+static uam_status stub_write(uam_device *d, uint64_t off, unsigned size, uint64_t val)
+{
+    (void)d; (void)off; (void)size; (void)val;
+    return UAM_OK;
+}
+
+/* The ops a names-only table is checked with: a device's own read, as the check wants. */
+static const uam_device_ops stub_ops = {
+    .brick = { .kind = UAM_KIND_DEVICE, .type = "names-check", .flags = UAM_BRICK_STATELESS },
+    .read = stub_read, .write = stub_write,
+};
+
+typedef struct each_ctx {
+    const char *what;
+    uint64_t    size;
+    unsigned    n;
+} each_ctx;
+
+static void each(void *ctx, const uam_reg *r, unsigned i, uint64_t off)
+{
+    each_ctx *e = ctx;
+    e->n++;
+    CHECK(off + r->width <= e->size, "%s: %s instance %u at +0x%llx (%u bytes) lies outside "
+          "its %llu-byte region", e->what, r->name, i, (unsigned long long)off, r->width,
+          (unsigned long long)e->size);
+}
+
+/* One view of a family, mapped `size` bytes long. */
+static void check_view(const char *what, uam_device *d, uint64_t size)
+{
+    if (!d) {
+        CHECK(0, "%s: not created", what);
+        return;
+    }
+    const uam_device_ops *o = uam_device_ops_of(d);
+    CHECK(o->regs, "%s: no regs op", what);
+    if (!o->regs)
+        return;
+    uam_reg_view v = { 0 };
+    const bool ok = o->regs(d, &v);
+    CHECK(ok && v.table, "%s: the regs op gives no table", what);
+    if (!ok || !v.table)
+        return;
+    CHECK(v.table->flags & UAM_REGS_DESCRIBE, "%s: table %s is not names-only", what,
+          v.table->name);
+    /* The device serves its own accesses. */
+    CHECK(o->read && o->read != uam_regs_read, "%s: read is not the device's own", what);
+    CHECK(o->write && o->write != uam_regs_write, "%s: write is not the device's own", what);
+    CHECK(o->write_masked != uam_regs_write_masked, "%s: write_masked is the library's", what);
+    CHECK(o->peek != uam_regs_peek, "%s: peek is the library's", what);
+    CHECK(o->brick.reset != uam_regs_reset && o->brick.save != uam_regs_save
+          && o->brick.restore != uam_regs_restore, "%s: reset or records are the library's",
+          what);
+    /* The table passes the checks a table device's passes. */
+    uam_reg_device rd;
+    memset(&rd, 0, sizeof(rd));
+    const uam_status st = uam_reg_device_init(&rd, &stub_ops, what, v.table, NULL);
+    CHECK(st == UAM_OK, "%s: table %s refused (%d)", what, v.table->name, (int)st);
+    if (st == UAM_OK)
+        uam_reg_device_fini(&rd);
+    /* Every named register inside the region. */
+    each_ctx e = { what, size, 0 };
+    uam_device_reg_each(d, each, &e);
+    CHECK(e.n > 0, "%s: names no register", what);
+}
+
+/* ---- the families ------------------------------------------------------------------- */
+
+static void test_i8259(void)
+{
+    uam_machine *m = tm_new(&uam_isa_rv32);
+    uam_device *d = uam_i8259_create(m, "pic");
+    check_view("i8259 master", uam_i8259_master(d), 2);
+    check_view("i8259 slave", uam_i8259_slave(d), 2);
+    check_view("i8259 elcr", uam_i8259_elcr(d), 2);
+    /* Port 0 reads IRR or ISR as OCW3 selects; the write ports name every word they take. */
+    char nm[64];
+    const char *n = uam_device_reg_name(d, 0, false, nm, sizeof(nm));
+    CHECK(n && !strcmp(n, "IRR"), "i8259: port 0 read after reset: %s", n ? n : "(none)");
+    uam_space *sp = uam_machine_space(m);
+    CHECK(uam_space_map_device(sp, d, 0x20, 2, NULL) == UAM_OK, "i8259: map");
+    tm_sealed(m);
+    CHECK(uam_space_write(sp, 0x20, 1, 0, 0x0B) == UAM_OK, "i8259: OCW3");   /* read ISR */
+    n = uam_device_reg_name(d, 0, false, nm, sizeof(nm));
+    CHECK(n && !strcmp(n, "ISR"), "i8259: port 0 read after OCW3 ISR: %s", n ? n : "(none)");
+    n = uam_device_reg_name(d, 1, true, nm, sizeof(nm));
+    CHECK(n && !strcmp(n, "ICW2_ICW3_ICW4_OCW1"), "i8259: port 1 write: %s", n ? n : "(none)");
+    tm_free(m);
+}
+
+int main(void)
+{
+    test_i8259();
+    if (fails) {
+        fprintf(stderr, "%d failure(s)\n", fails);
+        return 1;
+    }
+    printf("ok\n");
+    return 0;
+}

@@ -158,6 +158,11 @@ test('regs', executable('test_regs', 'unit/test_regs.c',
     dependencies: core_dep),
   suite: 'unit', kwargs: std)
 
+# The names-only register tables of the hand-written device families.
+test('reg_names', executable('test_reg_names', 'unit/test_reg_names.c',
+    dependencies: core_dep),
+  suite: 'unit', kwargs: std)
+
 # Two host threads, each with its own origin provider.
 test('instruments', executable('test_instruments', 'unit/test_instruments.c',
     dependencies: [core_dep, dependency('threads')]),
