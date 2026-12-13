@@ -5,6 +5,14 @@
  * priority, offset or mode bit, and tells the processor (the port "eic") only
  * when the request changes. There is no acknowledge: the processor raises
  * Status.IPL in the handler, and software clears the flag.
+ *
+ * The registers are a table (uam/regs.h) built for each controller from one of its two
+ * layouts (fixed vector offsets; variable offsets with PRISS and OFFx), its counts the
+ * configuration's: reset, the register listing and the names tools show come from it.
+ * Every access is served by the device's own ops in front of it (a handler clears its
+ * flag through IFSxCLR, a driver sets IECxSET, dispatch reads INTSTAT), and a debugger's
+ * read is that same read (it has no side effects): a narrow read of a register's upper
+ * bytes, or of a CLR, SET or INV word, reads 0 there, which byte lanes would not give.
  */
 #include <stdlib.h>
 #include <string.h>
@@ -12,6 +20,7 @@
 #include "uam/access.h"
 #include "uam/dev/pic32_intc.h"
 #include "uam/isa/mips32_port.h"
+#include "uam/regs.h"
 
 #define NREG_MAX (UAM_PIC32_INTC_MAX_IRQS / 32)
 #define NO_OFFSET UAM_MIPS_EIC_NO_OFFSET
@@ -20,7 +29,8 @@
 #define INTCON_SS0  (1u << 16)
 
 typedef struct pic32_intc {
-    uam_device dev;
+    uam_reg_device rd;   /* first: a table device is a device */
+    uam_reg_table *table;   /* this controller's (its layout and counts); destroy frees it */
     uam_pic32_intc_config cfg;
     uint8_t    vec_of[UAM_PIC32_INTC_MAX_IRQS];
     unsigned   nreg;                       /* IFS/IEC registers */
@@ -34,7 +44,7 @@ typedef struct pic32_intc {
     uam_mips_port_eic_ref eic;   /* port "eic" */
 } pic32_intc;
 
-static pic32_intc *to_intc(void *d) { return UAM_CONTAINER_OF((uam_device *)d, pic32_intc, dev); }
+static pic32_intc *to_intc(void *d) { return UAM_CONTAINER_OF((uam_device *)d, pic32_intc, rd.dev); }
 
 static unsigned n_vectors(const pic32_intc *c)
 {
@@ -232,18 +242,162 @@ static uam_status intc_peek(uam_device *d, uint64_t off, unsigned size, uint64_t
     return intc_read(d, off, size, val);
 }
 
-static void intc_reset(uam_brick *brick, uam_reset_kind kind)
+/* ---- the table ----------------------------------------------------------- */
+
+static pic32_intc *of_rd(uam_reg_device *rd) { return UAM_CONTAINER_OF(rd, pic32_intc, rd); }
+
+static uam_status intstat_read(uam_reg_device *rd, const uam_reg *r, unsigned i, uint64_t *val)
 {
-    uam_device *d = uam_device_of(brick);
+    (void)r; (void)i;
+    uint32_t v, wm;
+    pic32_intc *c = of_rd(rd);
+    reg_ptr(c, c->cfg.variable_offset ? 0x020u : 0x010u, &v, &wm);
+    *val = v;
+    return UAM_OK;
+}
+
+/* IPCx: the priority and subpriority bytes of vectors 4x..4x+3. */
+static uam_status ipc_read(uam_reg_device *rd, const uam_reg *r, unsigned i, uint64_t *val)
+{
+    (void)r;
+    const pic32_intc *c = of_rd(rd);
+    uint32_t v = 0;
+    for (unsigned k = 0; k < 4 && 4 * i + k < n_vectors(c); k++)
+        v |= (uint32_t)c->ipc[4 * i + k] << (8 * k);
+    *val = v;
+    return UAM_OK;
+}
+
+static const uam_field intcon_fields[] = {
+    { "INT0EP", 0, 1 }, { "INT1EP", 1, 1 }, { "INT2EP", 2, 1 }, { "INT3EP", 3, 1 },
+    { "INT4EP", 4, 1 }, { "TPC", 8, 3 }, { "MVEC", 12, 1 }, { "SS0", 16, 1 },
+};
+static const uam_field intcon_vo_fields[] = {
+    { "INT0EP", 0, 1 }, { "INT1EP", 1, 1 }, { "INT2EP", 2, 1 }, { "INT3EP", 3, 1 },
+    { "INT4EP", 4, 1 }, { "TPC", 8, 3 }, { "MVEC", 12, 1 },
+};
+static const uam_field priss_fields[] = {
+    { "SS0", 0, 1 }, { "PRI1SS", 4, 4 }, { "PRI2SS", 8, 4 }, { "PRI3SS", 12, 4 },
+    { "PRI4SS", 16, 4 }, { "PRI5SS", 20, 4 }, { "PRI6SS", 24, 4 }, { "PRI7SS", 28, 4 },
+};
+static const uam_field intstat_fields[] = { { "VEC", 0, 6 }, { "SRIPL", 8, 3 } };
+static const uam_field intstat_vo_fields[] = { { "SIRQ", 0, 8 }, { "SRIPL", 8, 3 } };
+static const uam_field ipc_fields[] = {
+    { "IS0", 0, 2 }, { "IP0", 2, 3 }, { "IS1", 8, 2 }, { "IP1", 10, 3 },
+    { "IS2", 16, 2 }, { "IP2", 18, 3 }, { "IS3", 24, 2 }, { "IP3", 26, 3 },
+};
+
+#define INTCON_WMASK (INTCON_MVEC | (7u << 8) | 0x1Fu)
+
+/* A register with storage and its CLR, SET and INV words: `k` is the register's index in
+ * the table, its three aliases follow it. */
+#define ALIASED(nm, o, k, ...) \
+    { .name = nm, .off = (o), .width = 4, __VA_ARGS__ }, \
+    { .name = nm "CLR", .off = (o) + 4, .width = 4, .flags = UAM_REG_WR | UAM_REG_ALIAS_CLR, \
+      .alias = (k), .stride = 0x10 }, \
+    { .name = nm "SET", .off = (o) + 8, .width = 4, .flags = UAM_REG_WR | UAM_REG_ALIAS_SET, \
+      .alias = (k), .stride = 0x10 }, \
+    { .name = nm "INV", .off = (o) + 0xC, .width = 4, .flags = UAM_REG_WR | UAM_REG_ALIAS_INV, \
+      .alias = (k), .stride = 0x10 }
+/* A register the device computes, and its three words that a write leaves. */
+#define WORDS(nm, o, ...) \
+    { .name = nm, .off = (o), .width = 4, .flags = UAM_REG_PURE, __VA_ARGS__ }, \
+    { .name = nm "CLR", .off = (o) + 4, .width = 4, .flags = UAM_REG_WR, .stride = 0x10 }, \
+    { .name = nm "SET", .off = (o) + 8, .width = 4, .flags = UAM_REG_WR, .stride = 0x10 }, \
+    { .name = nm "INV", .off = (o) + 0xC, .width = 4, .flags = UAM_REG_WR, .stride = 0x10 }
+
+/* The fixed-offset layout. IEC and IPC follow the IFS registers, their offsets and the
+ * arrays' counts the controller's (table_new). Reset: everything 0; IFS is the inputs'
+ * levels again (intc_reset_hook). */
+enum { FX_INTCON = 0, FX_INTSTAT = 4, FX_IPTMR = 8, FX_IFS = 12, FX_IEC = 16, FX_IPC = 20,
+       FX_N = 24 };
+static const uam_reg fixed_regs[] = {
+    ALIASED("INTCON", 0x000, FX_INTCON, UAM_REG_AT(pic32_intc, intcon),
+            .wmask = INTCON_WMASK | INTCON_SS0, .fields = intcon_fields, .nfields = 8),
+    WORDS("INTSTAT", 0x010, .read = intstat_read, .fields = intstat_fields, .nfields = 2),
+    ALIASED("IPTMR", 0x020, FX_IPTMR, UAM_REG_AT(pic32_intc, iptmr), .wmask = 0xFFFFFFFFu),
+    ALIASED("IFS", 0x030, FX_IFS, UAM_REG_ARRAY_AT(pic32_intc, ifs), .stride = 0x10,
+            .wmask = 0xFFFFFFFFu, .flags = UAM_REG_KEEP),
+    ALIASED("IEC", 0, FX_IEC, UAM_REG_ARRAY_AT(pic32_intc, iec), .stride = 0x10,
+            .wmask = 0xFFFFFFFFu),
+    WORDS("IPC", 0, .stride = 0x10, .read = ipc_read, .fields = ipc_fields, .nfields = 8),
+};
+
+/* The variable-offset layout: PRISS after INTCON, the arrays at fixed places, OFFx. */
+enum { VO_INTCON = 0, VO_PRISS = 4, VO_INTSTAT = 8, VO_IPTMR = 12, VO_IFS = 16, VO_IEC = 20,
+       VO_IPC = 24, VO_OFF = 28, VO_N = 29 };
+static const uam_reg vo_regs[] = {
+    ALIASED("INTCON", 0x000, VO_INTCON, UAM_REG_AT(pic32_intc, intcon), .wmask = INTCON_WMASK,
+            .fields = intcon_vo_fields, .nfields = 7),
+    ALIASED("PRISS", 0x010, VO_PRISS, UAM_REG_AT(pic32_intc, priss), .wmask = 0xFFFFFFF1u,
+            .fields = priss_fields, .nfields = 8),
+    WORDS("INTSTAT", 0x020, .read = intstat_read, .fields = intstat_vo_fields, .nfields = 2),
+    ALIASED("IPTMR", 0x030, VO_IPTMR, UAM_REG_AT(pic32_intc, iptmr), .wmask = 0xFFFFFFFFu),
+    ALIASED("IFS", 0x040, VO_IFS, UAM_REG_ARRAY_AT(pic32_intc, ifs), .stride = 0x10,
+            .wmask = 0xFFFFFFFFu, .flags = UAM_REG_KEEP),
+    ALIASED("IEC", 0x0C0, VO_IEC, UAM_REG_ARRAY_AT(pic32_intc, iec), .stride = 0x10,
+            .wmask = 0xFFFFFFFFu),
+    WORDS("IPC", 0x140, .stride = 0x10, .read = ipc_read, .fields = ipc_fields, .nfields = 8),
+    { .name = "OFF", .off = OFF_OFFX, .width = 4, .stride = 4,
+      UAM_REG_ARRAY_AT(pic32_intc, off), .wmask = 0x3FFFEu },
+};
+#undef ALIASED
+#undef WORDS
+
+/* After the registers' reset values: the IPC bytes (no storage in the table) and, in the
+ * fixed layout, PRISS and the offsets it has no registers for, all 0; inputs still high
+ * request again; the request is presented anew. */
+static void intc_reset_hook(uam_reg_device *rd, uam_reset_kind kind)
+{
     (void)kind;
-    pic32_intc *c = to_intc(d);
-    c->intcon = c->priss = c->iptmr = 0;
-    memset(c->iec, 0, sizeof(c->iec));
+    pic32_intc *c = of_rd(rd);
+    if (!c->cfg.variable_offset) {
+        c->priss = 0;
+        memset(c->off, 0, sizeof(c->off));
+    }
     memset(c->ipc, 0, sizeof(c->ipc));
-    memset(c->off, 0, sizeof(c->off));
-    memcpy(c->ifs, c->level, sizeof(c->ifs));   /* inputs still high request again */
+    memcpy(c->ifs, c->level, sizeof(c->ifs));
     c->presented = false;
     recompute(c);
+}
+
+/* The table of a controller of this configuration. NULL: no memory. */
+static uam_reg_table *table_new(const uam_pic32_intc_config *cfg)
+{
+    const bool vo = cfg->variable_offset;
+    const size_t sz = vo ? sizeof(vo_regs) : sizeof(fixed_regs);
+    const unsigned nreg = cfg->n_irqs / 32, nvec = vo ? cfg->n_irqs : cfg->n_vectors;
+    uam_reg_table *t = calloc(1, sizeof(*t) + sz);
+    if (!t)
+        return NULL;
+    uam_reg *r = (uam_reg *)(t + 1);
+    memcpy(r, vo ? vo_regs : fixed_regs, sz);
+    const unsigned ifs = vo ? VO_IFS : FX_IFS, iec = vo ? VO_IEC : FX_IEC,
+                   ipc = vo ? VO_IPC : FX_IPC;
+    if (!vo) {
+        for (unsigned k = 0; k < 4; k++) {
+            r[iec + k].off = 0x030u + 0x10u * nreg + 4 * k;
+            r[ipc + k].off = 0x030u + 0x20u * nreg + 4 * k;
+        }
+    }
+    for (unsigned k = 0; k < 4; k++) {
+        r[ifs + k].count = r[iec + k].count = (uint16_t)nreg;
+        r[ipc + k].count = (uint16_t)((nvec + 3) / 4);
+    }
+    if (vo)
+        r[VO_OFF].count = (uint16_t)nvec;
+    t->name = "pic32-intc";
+    t->regs = r;
+    t->nregs = (uint16_t)(vo ? VO_N : FX_N);
+    t->reset = intc_reset_hook;
+    return t;
+}
+
+/* ---- device -------------------------------------------------------------- */
+
+static void intc_destroy(uam_brick *brick)
+{
+    free(to_intc(uam_device_of(brick))->table);
 }
 
 static void intc_save(uam_brick *brick, uam_state_writer *w)
@@ -300,12 +454,14 @@ static void intc_restore(uam_brick *brick, uam_state_reader *r)
 }
 
 static const uam_device_ops intc_ops = {
-    .brick = { .kind = UAM_KIND_DEVICE, .type = "pic32,intc", .reset = intc_reset,
-               .save = intc_save, .restore = intc_restore },
+    .brick = { .kind = UAM_KIND_DEVICE, .type = "pic32,intc", .reset = uam_regs_reset,
+               .save = intc_save, .restore = intc_restore, .destroy = intc_destroy,
+               .describe = uam_regs_describe },
     .endian = UAM_ACC_LE,
     .read = intc_read,
     .write = intc_write,
     .peek = intc_peek,
+    .regs = uam_regs_view,
 };
 
 uam_device *uam_pic32_intc_create(uam_machine *m, const char *name,
@@ -330,15 +486,19 @@ uam_device *uam_pic32_intc_create(uam_machine *m, const char *name,
         }
         vec_of[i] = (uint8_t)v;
     }
-    pic32_intc *c = uam_device_new(m, name, sizeof(*c), &intc_ops);
-    if (!c)
+    uam_reg_table *t = table_new(cfg);
+    pic32_intc *c = t ? uam_reg_device_new(m, name, sizeof(*c), &intc_ops, t) : NULL;
+    if (!c) {
+        free(t);
         return NULL;
+    }
+    c->table = t;
     c->cfg = *cfg;
     c->cfg.irq_vector = NULL;   /* copied below */
     c->nreg = cfg->n_irqs / 32;
     memcpy(c->vec_of, vec_of, cfg->n_irqs);
     c->offset = NO_OFFSET;
-    uam_line_ins(&c->dev.brick, "in", source_input, &c->dev, 0, cfg->n_irqs);
-    uam_mips_need_eic(&c->dev.brick, "eic", &c->eic, 0);
-    return &c->dev;
+    uam_line_ins(&c->rd.dev.brick, "in", source_input, &c->rd.dev, 0, cfg->n_irqs);
+    uam_mips_need_eic(&c->rd.dev.brick, "eic", &c->eic, 0);
+    return &c->rd.dev;
 }
