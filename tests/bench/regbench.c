@@ -23,6 +23,10 @@
  * PLIC's claim and complete with a level source held high, and one execution's device
  * restore on rv32-ref (its 16550 holding a seed's bytes, its CLINT and its PLIC).
  *
+ * Then the hand-written families, whose accesses no table serves (their register names
+ * are names-only tables for tools): the local APIC's EOI and TPR, the 8259's command and
+ * mask ports, the 8254's counter and control word, PCI's CONFIG_ADDRESS and CONFIG_DATA.
+ *
  * Last, the library against hand-written code: the UART in miniature of test_regs.c
  * (tests/unit/regs_mini_uart.h) as a table and as a switch, its LSR+RBR pair and a THR
  * write through the bus, without and with a slot shift (`table` and `hand` rows).
@@ -70,6 +74,8 @@
 #include "uam/dev/nvme.h"
 #include "uam/dev/pc_misc.h"
 #include "uam/dev/pci.h"
+#include "uam/dev/i8254.h"
+#include "uam/dev/i8259.h"
 #include "uam/dev/pic32_intc.h"
 #include "uam/dev/plic.h"
 #include "uam/dev/uart16550.h"
@@ -966,6 +972,83 @@ static void mini_uart(unsigned shift)
     bm_free(&b);
 }
 
+/* ---- the hand-written families -------------------------------------------------------- */
+
+static void type_lapic(void)
+{
+    static const breg regs[] = {
+        { "EOI", "callback", 0xB0, 4, 0, false, 0, 0, 0 },
+        { "TPR", "callback", 0x80, 4, 0x10, false, 0, 0, 0 },
+    };
+    bm b;
+    bm_new(&b, &uam_isa_x86_64);
+    uam_device *d = uam_lapic_create(b.m, "lapic", 100000000u, 0);
+    bm_map(&b, d, BASE(0), UAM_LAPIC_SIZE, NULL);
+    bm_seal(&b);
+    uam_lapic_set_enabled(d, true);
+    bus_wr(&b, BASE(0) + 0xF0, 4, UAM_ACC_LE, 0x1FF);        /* SVR: software enabled */
+    run_type(&b, &(btype){ "lapic", d, BASE(0), regs, NB(regs) });
+    bm_free(&b);
+}
+
+static void type_i8259(void)
+{
+    static const breg regs[] = {
+        { "IMR", "callback", 0x1, 1, 0xFB, false, 0, 0, 0 },
+        { "IRR/OCW2", "callback", 0x0, 1, 0x20, false, 0, 0, 0 },   /* a write: EOI */
+    };
+    bm b;
+    bm_new(&b, &uam_isa_x86_64);
+    uam_device *d = uam_i8259_create(b.m, "pic");
+    bm_map(&b, d, BASE(0), 2, NULL);
+    bm_map(&b, uam_i8259_slave(d), BASE(1), 2, NULL);
+    bm_seal(&b);
+    /* ICW1..ICW4, as firmware initialises the master: vectors at 0x20, cascade on 2 */
+    bus_wr(&b, BASE(0), 1, UAM_ACC_LE, 0x11);
+    bus_wr(&b, BASE(0) + 1, 1, UAM_ACC_LE, 0x20);
+    bus_wr(&b, BASE(0) + 1, 1, UAM_ACC_LE, 0x04);
+    bus_wr(&b, BASE(0) + 1, 1, UAM_ACC_LE, 0x01);
+    run_type(&b, &(btype){ "pc,8259-pic", d, BASE(0), regs, NB(regs) });
+    bm_free(&b);
+}
+
+static void type_i8254(void)
+{
+    static const breg regs[] = {
+        { "COUNTER[0]", "callback", 0x0, 1, 0x00, false, 0, 0, 0 },
+        { "CONTROL_WORD", "callback", 0x3, 1, 0x00, false, 0, 0, 0 },   /* a latch command */
+    };
+    bm b;
+    bm_new(&b, &uam_isa_x86_64);
+    uam_device *d = uam_i8254_create(b.m, "pit");
+    bm_map(&b, d, BASE(0), 4, NULL);
+    bm_seal(&b);
+    bus_wr(&b, BASE(0) + 3, 1, UAM_ACC_LE, 0x34);   /* counter 0: rate generator, lo/hi */
+    bus_wr(&b, BASE(0), 1, UAM_ACC_LE, 0x00);
+    bus_wr(&b, BASE(0), 1, UAM_ACC_LE, 0x10);
+    run_type(&b, &(btype){ "pc,8254-pit", d, BASE(0), regs, NB(regs) });
+    bm_free(&b);
+}
+
+static void type_pci_cam(void)
+{
+    static const breg regs[] = {
+        { "CONFIG_ADDRESS", "callback", 0x0, 4, 0x8000083C, false, 0, 0, 0 },
+        /* 00:01.0 +0x3C (INT_LINE): selected once, then read and written */
+        { "CONFIG_DATA", "callback", 0x4, 4, 0x0B, true, 0x0, 0x8000083C, 4 },
+    };
+    bm b;
+    bm_new(&b, &uam_isa_x86_64);
+    uam_pci_bus *pb = pci_bus(&b);
+    uam_device *d = uam_ahci_create(b.m, "ahci", 2, 0xFFFE, 0x0001, 0);
+    if (!d || uam_pci_register(pb, uam_ahci_func(d), 1, 0) != UAM_OK)
+        fail("ahci");
+    bm_map(&b, uam_pci_cam(pb), BASE(0), 8, NULL);
+    bm_seal(&b);
+    run_type(&b, &(btype){ "pci,host-cam", uam_pci_cam(pb), BASE(0), regs, NB(regs) });
+    bm_free(&b);
+}
+
 int main(int argc, char **argv)
 {
     for (int i = 1; i < argc; i++) {
@@ -1014,6 +1097,10 @@ int main(int argc, char **argv)
     type_sfr();
     type_serial();
     type_vga();
+    type_lapic();
+    type_i8259();
+    type_i8254();
+    type_pci_cam();
     mini_uart(0);
     mini_uart(2);
     return 0;
