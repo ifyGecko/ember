@@ -1115,7 +1115,7 @@ static void x86_save(uam_cpu *cpu, uam_state_writer *w)
         uam_state_put_bool(w, b[i]);
     for (unsigned i = 0; i < 8; i++) {
         uint8_t fb[10];
-        x86_f80_store(fb, s->fpr[i]);
+        x86_x87_store80(fb, s->fpr[i]);
         uam_state_put_bytes(w, fb, sizeof(fb));
     }
     uam_state_put_u32(w, (uint32_t)s->n_msrs);
@@ -1147,7 +1147,7 @@ static void x86_restore(uam_cpu *cpu, uam_state_reader *r)
     for (unsigned i = 0; i < 8; i++) {
         uint8_t fb[10];
         uam_state_get_bytes(r, fb, sizeof(fb));
-        s->fpr[i] = x86_f80_load(fb);
+        s->fpr[i] = x86_x87_load80(fb);
     }
     size_t n = uam_state_get_u32(r);
     s->n_msrs = 0;

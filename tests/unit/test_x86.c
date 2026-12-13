@@ -2000,7 +2000,7 @@ static void test_snapshot(void)
     st(m)->smm_fc = SMM_FC_LOCK;
     st(m)->mcg_status = MCG_MCIP;
     uam_x86_set_smram_window(uam_cpu_hart(c), 3, 0x200000, 0x100000, UAM_X86_SMRAM_DATA_CLOSED);
-    st(m)->fpr[5] = (x86_f80){ 0xC000000000000000ull, 0x4000 };
+    st(m)->fpr[5] = uam_fp_x80(0x4000, 0xC000000000000000ull);
     st(m)->fpu_ip = 0x1234;                                     /* FNSTENV's FIP, FDP, FOP */
     st(m)->fpu_dp = 0x5678;
     st(m)->fpu_op = 0x5D9;

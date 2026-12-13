@@ -56,7 +56,7 @@ static const uint8_t gdb_seg[6] = { X86_SEG_CS, X86_SEG_SS, X86_SEG_DS, X86_SEG_
                                     X86_SEG_FS, X86_SEG_GS };
 
 /* ST(i), the stack-relative register gdb calls st<i>. */
-static x86_f80 *st_reg(uam_cpu *cpu, unsigned i)
+static uam_fpv *st_reg(uam_cpu *cpu, unsigned i)
 {
     unsigned top = ((unsigned)uam_cpu_reg_read(cpu, X86_OFF_FSW, 16) >> 11) & 7;
     return &x86_st(cpu)->fpr[(top + i) & 7];
@@ -97,7 +97,7 @@ static bool x86_gdb_read_wide(uam_cpu *cpu, unsigned n, uint8_t *buf)
 {
     if (n < 24 || n >= 32)
         return false;
-    x86_f80_store(buf, *st_reg(cpu, n - 24));
+    x86_x87_store80(buf, *st_reg(cpu, n - 24));
     return true;
 }
 
@@ -105,7 +105,7 @@ static bool x86_gdb_write_wide(uam_cpu *cpu, unsigned n, const uint8_t *buf)
 {
     if (n < 24 || n >= 32)
         return false;
-    *st_reg(cpu, n - 24) = x86_f80_load(buf);
+    *st_reg(cpu, n - 24) = x86_x87_load80(buf);
     return true;
 }
 

@@ -167,7 +167,7 @@ static uint64_t h_fxsave(void *env, uint64_t lin, uint64_t b, uint64_t c, uam_st
     for (unsigned i = 0; i < 8; i++) {   /* ST0-7, 16 bytes apart */
         uint8_t fb[10];
         uint64_t lo = 0;
-        x86_f80_store(fb, x86_st(cpu)->fpr[(top + i) & 7]);
+        x86_x87_store80(fb, x86_st(cpu)->fpr[(top + i) & 7]);
         for (unsigned k = 0; k < 8; k++) lo |= (uint64_t)fb[k] << (8 * k);
         uint64_t hi8 = fb[8] | (uint64_t)fb[9] << 8;
         if (x86_st(cpu)->mmx) {   /* MMi in slot i: significand, exponent all ones */
@@ -201,7 +201,7 @@ static uint64_t h_fxrstor(void *env, uint64_t lin, uint64_t b, uint64_t c, uam_s
         for (unsigned k = 0; k < 8; k++) fb[k] = (uint8_t)(f[2 * i] >> (8 * k));
         fb[8] = (uint8_t)f[2 * i + 1];
         fb[9] = (uint8_t)(f[2 * i + 1] >> 8);
-        x86_st(cpu)->fpr[(top + i) & 7] = x86_f80_load(fb);
+        x86_st(cpu)->fpr[(top + i) & 7] = x86_x87_load80(fb);
         x86_st(cpu)->mm[i] = f[2 * i];   /* the significand is MMi */
     }
     uam_cpu_reg_write(cpu, X86_OFF_FCW, 16, w0 & 0xFFFF);

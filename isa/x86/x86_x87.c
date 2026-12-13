@@ -1,21 +1,22 @@
 /*
  * x86_x87.c - The x87 floating-point unit, behind the X86_H_X87 helper.
  *
- * Registers are kept in the 80-bit format and computed on in software (x86_f80.c),
- * so the results are the same on every host; only the transcendentals go through
- * the host's long double (exact on x86-64 hosts, as precise as it is elsewhere).
- * Implemented: loads and stores of every
- * memory format, the arithmetic, compare (FCOM/FUCOM/FCOMI/FICOM) and
- * conditional-move instructions, the constants, FXCH/FFREE/FINCSTP/FDECSTP,
- * FCHS/FABS/FTST/FXAM, FSQRT/FRNDINT/FSCALE/FXTRACT/FPREM/FPREM1 and the
- * transcendentals, FNSTSW/FNSTCW/FLDCW/FNCLEX/FNINIT, and FNSTENV/FLDENV/
- * FNSAVE/FRSTOR (32-bit layouts). Exceptions are always treated as masked
- * (their status flags are set; #MF is never raised), the precision-control
- * field does not round results, and arithmetic rounds to nearest whatever the
- * rounding control says (the integer conversions and FRNDINT follow it).
+ * Registers are kept in the 80-bit format and computed on by the software floating-point
+ * core (uam/fp.h, under the x87's rules, uam_fp_x87), so the results are the same on every
+ * host; only the transcendentals go through the host (x86_x87_host.c). Implemented:
+ * loads and stores of every memory format, the arithmetic, compare (FCOM/FUCOM/FCOMI/FICOM)
+ * and conditional-move instructions, the constants, FXCH/FFREE/FINCSTP/FDECSTP,
+ * FCHS/FABS/FTST/FXAM, FSQRT/FRNDINT/FSCALE/FXTRACT/FPREM/FPREM1 and the transcendentals,
+ * FNSTSW/FNSTCW/FLDCW/FNCLEX/FNINIT, and FNSTENV/FLDENV/FNSAVE/FRSTOR (32-bit layouts).
+ * Exceptions are always treated as masked (their status flags are set; #MF is never
+ * raised), the precision-control field does not round results, and arithmetic rounds to
+ * nearest whatever the rounding control says (the integer conversions and FRNDINT follow
+ * it). Only stack faults, the integer stores (IE, PE) and a division of a number by zero
+ * (ZE) set flags.
  */
-#include <math.h>
 #include <string.h>
+
+#include "uam/fp.h"
 
 #include "x86.h"
 
@@ -23,18 +24,37 @@ enum { FSW_IE = 1u << 0, FSW_ZE = 1u << 2, FSW_SF = 1u << 6, FSW_ES = 1u << 7,
        FSW_C0 = 1u << 8, FSW_C1 = 1u << 9, FSW_C2 = 1u << 10, FSW_C3 = 1u << 14 };
 #define FSW_CC (FSW_C0 | FSW_C1 | FSW_C2 | FSW_C3)
 
+#define X80 UAM_FP_X80
+#define J64 UINT64_C(0x8000000000000000)
+
 /* ---- constants ----------------------------------------------------------- */
 
-#define F80(e, m) ((x86_f80){ UINT64_C(m), (e) })
-static const x86_f80 K_ZERO = F80(0, 0), K_ONE = F80(0x3FFF, 0x8000000000000000);
+#define K(se, m) { UINT64_C(m), (se) }
+static const uam_fpv K_ZERO = K(0, 0), K_ONE = K(0x3FFF, 0x8000000000000000);
 /* FLDL2T, FLDL2E, FLDPI, FLDLG2, FLDLN2, rounded to nearest */
-static const x86_f80 K_L2T = F80(0x4000, 0xD49A784BCD1B8AFE), K_L2E = F80(0x3FFF, 0xB8AA3B295C17F0BC),
-                     K_PI  = F80(0x4000, 0xC90FDAA22168C235), K_LG2 = F80(0x3FFD, 0x9A209A84FBCFF799),
-                     K_LN2 = F80(0x3FFE, 0xB17217F7D1CF79AC);
+static const uam_fpv K_L2T = K(0x4000, 0xD49A784BCD1B8AFE), K_L2E = K(0x3FFF, 0xB8AA3B295C17F0BC),
+                     K_PI  = K(0x4000, 0xC90FDAA22168C235), K_LG2 = K(0x3FFD, 0x9A209A84FBCFF799),
+                     K_LN2 = K(0x3FFE, 0xB17217F7D1CF79AC);
+/* The real indefinite: the x87's default NaN. */
+#define INDEFINITE (uam_fp_x87.dnan[X80])
 
-/* The transcendentals, in the host's long double. */
-#define LD(v)  x86_f80_to_ld(v)
-#define F80L(v) x86_f80_from_ld(v)
+/* ---- the memory format ------------------------------------------------------ */
+
+uam_fpv x86_x87_load80(const uint8_t in[10])
+{
+    uam_fpv v = { 0, (uint16_t)(in[8] | in[9] << 8) };
+    for (unsigned i = 0; i < 8; i++)
+        v.m |= (uint64_t)in[i] << (8 * i);
+    return v;
+}
+
+void x86_x87_store80(uint8_t out[10], uam_fpv v)
+{
+    for (unsigned i = 0; i < 8; i++)
+        out[i] = (uint8_t)(v.m >> (8 * i));
+    out[8] = (uint8_t)v.se;
+    out[9] = (uint8_t)(v.se >> 8);
+}
 
 /* ---- state --------------------------------------------------------------- */
 
@@ -43,6 +63,7 @@ typedef struct fpu {
     x86_state *s;
     uint16_t   fcw, fsw;
     uint8_t    ftw;                 /* abridged: bit n = physical register n valid */
+    uam_fp_ctx c;                   /* the instruction's: nearest, 64 bits */
 } fpu;
 
 static unsigned top(const fpu *f) { return (f->fsw >> 11) & 7; }
@@ -52,29 +73,32 @@ static bool valid(const fpu *f, unsigned i) { return (f->ftw >> phys(f, i)) & 1;
 
 static void fault(fpu *f, uint16_t bits) { f->fsw |= bits; }
 
-static x86_f80 st(fpu *f, unsigned i)
+static unsigned kind(uam_fpv v) { return uam_fp_class(&uam_fp_x87, X80, v) & UAM_FP_C_KIND; }
+static bool is_nan(unsigned k) { return k == UAM_FP_C_QNAN || k == UAM_FP_C_SNAN; }
+
+static uam_fpv st(fpu *f, unsigned i)
 {
     if (!valid(f, i)) {                 /* stack underflow: the indefinite */
         fault(f, FSW_IE | FSW_SF);
         f->fsw &= (uint16_t)~FSW_C1;
-        return X86_F80_INDEFINITE;
+        return INDEFINITE;
     }
     return f->s->fpr[phys(f, i)];
 }
 
-static void set_st(fpu *f, unsigned i, x86_f80 v)
+static void set_st(fpu *f, unsigned i, uam_fpv v)
 {
     unsigned p = phys(f, i);
     f->s->fpr[p] = v;
     f->ftw |= (uint8_t)(1u << p);
 }
 
-static void push(fpu *f, x86_f80 v)
+static void push(fpu *f, uam_fpv v)
 {
     unsigned t = (top(f) - 1) & 7;
     if ((f->ftw >> t) & 1) {        /* stack overflow */
         fault(f, FSW_IE | FSW_SF | FSW_C1);
-        v = X86_F80_INDEFINITE;
+        v = INDEFINITE;
     }
     set_top(f, t);
     set_st(f, 0, v);
@@ -87,24 +111,24 @@ static void pop(fpu *f)
 }
 
 /* Set C3/C2/C0 from a comparison (C1 cleared). */
-static void set_cc(fpu *f, x86_f80 a, x86_f80 b)
+static void set_cc(fpu *f, uam_fpv a, uam_fpv b)
 {
-    const int c = x86_f80_cmp(a, b);
+    const int c = uam_fp_compare(&f->c, X80, a, b, true);
     f->fsw &= (uint16_t)~FSW_CC;
-    if (c == 2)
+    if (c == UAM_FP_UN)
         f->fsw |= FSW_C3 | FSW_C2 | FSW_C0;
-    else if (c < 0)
+    else if (c == UAM_FP_LT)
         f->fsw |= FSW_C0;
-    else if (c == 0)
+    else if (c == UAM_FP_EQ)
         f->fsw |= FSW_C3;
 }
 
 /* FCOMI/FUCOMI: ZF, PF, CF from the comparison; OF, SF, AF cleared. */
-static void set_eflags(fpu *f, x86_f80 a, x86_f80 b)
+static void set_eflags(fpu *f, uam_fpv a, uam_fpv b)
 {
-    const int c = x86_f80_cmp(a, b);
-    bool un = c == 2;
-    bool zf = un || c == 0, cf = un || c < 0;
+    const int c = uam_fp_compare(&f->c, X80, a, b, true);
+    bool un = c == UAM_FP_UN;
+    bool zf = un || c == UAM_FP_EQ, cf = un || c == UAM_FP_LT;
     uam_cpu *cpu = f->cpu;
     uam_cpu_reg_write(cpu, X86_OFF_FLAG(X86_F_ZF), 8, zf);
     uam_cpu_reg_write(cpu, X86_OFF_FLAG(X86_F_CF), 8, cf);
@@ -114,25 +138,51 @@ static void set_eflags(fpu *f, x86_f80 a, x86_f80 b)
     uam_cpu_reg_write(cpu, X86_OFF_FLAG(X86_F_AF), 8, 0);
 }
 
-/* Integer conversion under FCW.RC; out-of-range and NaN give the indefinite value. */
-static int64_t to_int(fpu *f, x86_f80 v, unsigned bits, bool trunc)
+/* FCW.RC as the core's rounding mode. */
+static const uint8_t rc_mode[4] = { UAM_FP_RNE, UAM_FP_RDN, UAM_FP_RUP, UAM_FP_RTZ };
+
+/* Whether v (|v| < 2^63) rounds in mode rm to a magnitude of 2^63: the case the integer
+ * conversions and FRNDINT get with the wrong sign (kept from the code they replace). */
+static bool rounds_to_2p63(uam_fpv v, unsigned rm)
 {
-    unsigned rc = trunc ? 3 : (f->fcw >> 10) & 3;
-    int64_t r;
-    bool inexact;
-    if (!x86_f80_to_int(v, rc, bits, &r, &inexact)) {
+    if ((v.se & 0x7FFF) != 0x403D || !(v.m >> 63))
+        return false;
+    uam_fp_ctx c = uam_fp_ctx_make(&uam_fp_x87, rm);
+    const uam_fpv r = uam_fp_round_int(&c, X80, v, false);
+    return (r.se & 0x7FFF) == 0x403E;
+}
+
+/* Integer conversion under FCW.RC; out-of-range and NaN give the indefinite value. */
+static int64_t to_int(fpu *f, uam_fpv v, unsigned bits, bool trunc)
+{
+    const unsigned rm = trunc ? UAM_FP_RTZ : rc_mode[(f->fcw >> 10) & 3];
+    uam_fp_ctx c = uam_fp_ctx_make(&uam_fp_x87, rm);
+    uint64_t r = uam_fp_to_int(&c, X80, v, bits, true, (uint8_t)rm, 0);
+    bool invalid = c.flags & UAM_FP_INVALID;
+    if (bits == 64 && rounds_to_2p63(v, rm)) {
+        /* today: a positive value rounding to 2^63 is stored as -2^63 with PE, a negative
+         * one rounding to -2^63 is out of range */
+        invalid = v.se >> 15;
+        c.flags = invalid ? UAM_FP_INVALID : UAM_FP_INEXACT;
+        r = UINT64_C(1) << 63;
+    }
+    if (invalid) {
         fault(f, FSW_IE);
         return (int64_t)(UINT64_C(1) << (bits - 1));   /* the integer indefinite */
     }
-    if (inexact)
+    if (c.flags & UAM_FP_INEXACT)
         f->fsw |= 1u << 5;   /* PE */
-    return r;
+    return (int64_t)r;
 }
 
-static x86_f80 rnd_int(fpu *f, x86_f80 v)
+static uam_fpv rnd_int(fpu *f, uam_fpv v)
 {
-    bool inexact;
-    return x86_f80_round(v, (f->fcw >> 10) & 3, &inexact);
+    const unsigned rm = rc_mode[(f->fcw >> 10) & 3];
+    uam_fp_ctx c = uam_fp_ctx_make(&uam_fp_x87, rm);
+    uam_fpv r = uam_fp_round_int(&c, X80, v, false);
+    if (rounds_to_2p63(v, rm))
+        r.se ^= 0x8000;                    /* today: 2^63 of the other sign */
+    return r;
 }
 
 /* ---- memory operands ----------------------------------------------------- */
@@ -147,65 +197,45 @@ static uam_status wr(fpu *f, uint64_t lin, unsigned size, uint64_t v)
     return x86_lin_write(f->cpu, lin, size, v, false);
 }
 
-static uam_status ld_f32(fpu *f, uint64_t lin, x86_f80 *out)
+/* m32fp and m64fp: exact; a signalling NaN is quieted. */
+static uam_status ld_fp(fpu *f, uint64_t lin, uam_fp_fmt fmt, uam_fpv *out)
 {
     uint64_t v = 0;
-    uam_status st = rd(f, lin, 4, &v);
-    *out = x86_f80_from_f32((uint32_t)v);
+    uam_status st = rd(f, lin, fmt == UAM_FP_B32 ? 4 : 8, &v);
+    *out = uam_fp_quiet(&uam_fp_x87, X80, uam_fp_widen(X80, fmt, uam_fp_b64(v)));
     return st;
 }
 
-static uam_status ld_f64(fpu *f, uint64_t lin, x86_f80 *out)
-{
-    uint64_t v = 0;
-    uam_status st = rd(f, lin, 8, &v);
-    *out = x86_f80_from_f64(v);
-    return st;
-}
-
-static uam_status ld_f80(fpu *f, uint64_t lin, x86_f80 *out)
+static uam_status ld_f80(fpu *f, uint64_t lin, uam_fpv *out)
 {
     uint64_t lo = 0, hi = 0;
     uam_status st = rd(f, lin, 8, &lo);
     if (st == UAM_OK)
         st = rd(f, lin + 8, 2, &hi);
-    uint8_t b[10];
-    for (unsigned i = 0; i < 8; i++) b[i] = (uint8_t)(lo >> (8 * i));
-    b[8] = (uint8_t)hi;
-    b[9] = (uint8_t)(hi >> 8);
-    *out = x86_f80_load(b);
+    *out = uam_fp_x80((uint16_t)hi, lo);
     return st;
 }
 
-static uam_status ld_int(fpu *f, uint64_t lin, unsigned bytes, x86_f80 *out)
+static uam_status ld_int(fpu *f, uint64_t lin, unsigned bytes, uam_fpv *out)
 {
     uint64_t v = 0;
     uam_status st = rd(f, lin, bytes, &v);
-    int64_t i = bytes == 2 ? (int16_t)v : bytes == 4 ? (int32_t)v : (int64_t)v;
-    *out = x86_f80_from_i64(i);
+    *out = uam_fp_from_int(&f->c, X80, v, 8 * bytes, true, 0);
     return st;
 }
 
 /* Stores to the narrower formats round to nearest, like the arithmetic. */
-static uam_status st_f32(fpu *f, uint64_t lin, x86_f80 v)
+static uam_status st_fp(fpu *f, uint64_t lin, uam_fp_fmt fmt, uam_fpv v)
 {
-    return wr(f, lin, 4, x86_f80_to_f32(v));
+    const uam_fpv r = uam_fp_convert(&f->c, fmt, X80, v);
+    return wr(f, lin, fmt == UAM_FP_B32 ? 4 : 8, r.m);
 }
 
-static uam_status st_f64(fpu *f, uint64_t lin, x86_f80 v)
+static uam_status st_f80(fpu *f, uint64_t lin, uam_fpv v)
 {
-    return wr(f, lin, 8, x86_f80_to_f64(v));
-}
-
-static uam_status st_f80(fpu *f, uint64_t lin, x86_f80 v)
-{
-    uint8_t b[10];
-    x86_f80_store(b, v);
-    uint64_t lo = 0;
-    for (unsigned i = 0; i < 8; i++) lo |= (uint64_t)b[i] << (8 * i);
-    uam_status st = wr(f, lin, 8, lo);
+    uam_status st = wr(f, lin, 8, v.m);
     if (st == UAM_OK)
-        st = wr(f, lin + 8, 2, b[8] | (uint64_t)b[9] << 8);
+        st = wr(f, lin + 8, 2, v.se);
     return st;
 }
 
@@ -218,8 +248,8 @@ static uint16_t full_tags(fpu *f)
         if (!((f->ftw >> p) & 1)) {
             tag = 3;
         } else {
-            const int c = x86_f80_class(f->s->fpr[p]);
-            tag = c == X86_F80_ZERO ? 1 : c == X86_F80_NORMAL ? 0 : 2;
+            const unsigned k = kind(f->s->fpr[p]);
+            tag = k == UAM_FP_C_ZERO ? 1 : k == UAM_FP_C_NORMAL ? 0 : 2;
         }
         t |= (uint16_t)(tag << (2 * p));
     }
@@ -267,28 +297,28 @@ static void finit(fpu *f)
 
 /* ---- arithmetic ---------------------------------------------------------- */
 
-/* op: 0 add, 1 mul, 4 sub (a-b), 5 subr (b-a), 6 div (a/b), 7 divr (b/a) */
-/* x / 0 with x a nonzero number raises ZE */
-static bool zero_divide(x86_f80 x, x86_f80 y)
+/* x / 0 with x neither a zero nor a NaN nor unsupported raises ZE */
+static bool zero_divide(uam_fpv x, uam_fpv y)
 {
-    const int cx = x86_f80_class(x);
-    return x86_f80_class(y) == X86_F80_ZERO && cx != X86_F80_ZERO && cx != X86_F80_NAN
-        && cx != X86_F80_UNSUPPORTED;
+    const unsigned kx = kind(x);
+    return kind(y) == UAM_FP_C_ZERO && kx != UAM_FP_C_ZERO && !is_nan(kx)
+        && kx != UAM_FP_C_UNSUPPORTED;
 }
 
-static x86_f80 arith(fpu *f, unsigned op, x86_f80 a, x86_f80 b)
+/* op: 0 add, 1 mul, 4 sub (a-b), 5 subr (b-a), 6 div (a/b), 7 divr (b/a) */
+static uam_fpv arith(fpu *f, unsigned op, uam_fpv a, uam_fpv b)
 {
     switch (op) {
-    case 0: return x86_f80_add(a, b);
-    case 1: return x86_f80_mul(a, b);
-    case 4: return x86_f80_sub(a, b);
-    case 5: return x86_f80_sub(b, a);
+    case 0: return uam_fp_add(&f->c, X80, X80, a, b);
+    case 1: return uam_fp_mul(&f->c, X80, X80, a, b);
+    case 4: return uam_fp_sub(&f->c, X80, X80, a, b);
+    case 5: return uam_fp_sub(&f->c, X80, X80, b, a);
     case 6:
         if (zero_divide(a, b)) fault(f, FSW_ZE);
-        return x86_f80_div(a, b);
+        return uam_fp_div(&f->c, X80, X80, a, b);
     default:
         if (zero_divide(b, a)) fault(f, FSW_ZE);
-        return x86_f80_div(b, a);
+        return uam_fp_div(&f->c, X80, X80, b, a);
     }
 }
 
@@ -312,15 +342,15 @@ static void fxam(fpu *f)
         f->fsw |= FSW_C3 | FSW_C0;
         return;
     }
-    x86_f80 v = f->s->fpr[phys(f, 0)];
-    if (x86_f80_sign(v)) f->fsw |= FSW_C1;
-    switch (x86_f80_class(v)) {
-    case X86_F80_NAN:       f->fsw |= FSW_C0; break;
-    case X86_F80_INF:       f->fsw |= FSW_C2 | FSW_C0; break;
-    case X86_F80_ZERO:      f->fsw |= FSW_C3; break;
-    case X86_F80_SUBNORMAL: f->fsw |= FSW_C3 | FSW_C2; break;
-    case X86_F80_NORMAL:    f->fsw |= FSW_C2; break;
-    default:                break;                  /* unsupported: 000 */
+    const uam_fpv v = f->s->fpr[phys(f, 0)];
+    if (v.se >> 15) f->fsw |= FSW_C1;
+    switch (kind(v)) {
+    case UAM_FP_C_QNAN: case UAM_FP_C_SNAN: f->fsw |= FSW_C0; break;
+    case UAM_FP_C_INF:       f->fsw |= FSW_C2 | FSW_C0; break;
+    case UAM_FP_C_ZERO:      f->fsw |= FSW_C3; break;
+    case UAM_FP_C_SUBNORMAL: f->fsw |= FSW_C3 | FSW_C2; break;
+    case UAM_FP_C_NORMAL:    f->fsw |= FSW_C2; break;
+    default:                 break;                  /* unsupported: 000 */
     }
 }
 
@@ -328,7 +358,9 @@ static void fxam(fpu *f)
 static void fprem(fpu *f, bool ieee)
 {
     unsigned qi;
-    x86_f80 r = x86_f80_rem(st(f, 0), st(f, 1), ieee, &qi);
+    const uam_fpv a = st(f, 0), b = st(f, 1);
+    uam_fpv r = uam_fp_rem(&f->c, X80, a, b, ieee ? UAM_FP_REM_NEAREST : UAM_FP_REM_TRUNC, 0,
+                           &qi, NULL);
     f->fsw &= (uint16_t)~FSW_CC;
     if (qi & 1) f->fsw |= FSW_C1;
     if (qi & 2) f->fsw |= FSW_C3;
@@ -336,14 +368,43 @@ static void fprem(fpu *f, bool ieee)
     set_st(f, 0, r);
 }
 
+/* FSCALE: ST(0) * 2^trunc(ST(1)). */
+static uam_fpv fscale(fpu *f, uam_fpv a, uam_fpv b)
+{
+    const unsigned ka = kind(a), kb = kind(b);
+    if (ka == UAM_FP_C_UNSUPPORTED || kb == UAM_FP_C_UNSUPPORTED || is_nan(ka) || is_nan(kb))
+        return uam_fp_add(&f->c, X80, X80, a, b);         /* the NaN, or the indefinite */
+    if (kb == UAM_FP_C_INF) {                  /* 0 * 2^inf and inf * 2^-inf are invalid */
+        const bool neg = a.se >> 15;
+        if (!(b.se >> 15))
+            return ka == UAM_FP_C_ZERO ? INDEFINITE : ka == UAM_FP_C_INF ? a
+                 : uam_fp_x80((uint16_t)(neg << 15 | 0x7FFF), J64);
+        return ka == UAM_FP_C_INF ? INDEFINITE : uam_fp_x80((uint16_t)(neg << 15), 0);
+    }
+    if (ka == UAM_FP_C_ZERO || ka == UAM_FP_C_INF)
+        return a;
+    uam_fp_ctx c = uam_fp_ctx_make(&uam_fp_x87, UAM_FP_RTZ);
+    const int64_t n = (int64_t)uam_fp_to_int(&c, X80, b, 64, true, UAM_FP_RTZ, 0);
+    return uam_fp_scaleb(&f->c, X80, a, n);
+}
+
+/* FXTRACT: ST(0) becomes its exponent, then its significand is pushed. */
+static void fxtract(fpu *f)
+{
+    const uam_fpv v = st(f, 0);
+    const uam_fpv e = uam_fp_logb(&f->c, X80, v), s = uam_fp_significand(&f->c, X80, v);
+    set_st(f, 0, e);
+    push(f, s);
+}
+
 /* D9 E0-FF */
 static bool d9_reg(fpu *f, unsigned modrm)
 {
-    x86_f80 a;
+    uam_fpv a, b;
     switch (modrm) {
     case 0xD0: return true;                                  /* FNOP */
-    case 0xE0: set_st(f, 0, x86_f80_neg(st(f, 0))); return true;   /* FCHS */
-    case 0xE1: set_st(f, 0, x86_f80_abs(st(f, 0))); return true;   /* FABS */
+    case 0xE0: set_st(f, 0, uam_fp_neg(X80, st(f, 0))); return true;   /* FCHS */
+    case 0xE1: set_st(f, 0, uam_fp_abs(X80, st(f, 0))); return true;   /* FABS */
     case 0xE4: set_cc(f, st(f, 0), K_ZERO); return true;     /* FTST */
     case 0xE5: fxam(f); return true;
     case 0xE8: push(f, K_ONE); return true;
@@ -353,52 +414,26 @@ static bool d9_reg(fpu *f, unsigned modrm)
     case 0xEC: push(f, K_LG2); return true;
     case 0xED: push(f, K_LN2); return true;
     case 0xEE: push(f, K_ZERO); return true;
-    case 0xF0: set_st(f, 0, F80L(exp2l(LD(st(f, 0))) - 1.0L)); return true;              /* F2XM1 */
-    case 0xF1: a = F80L(LD(st(f, 1)) * log2l(LD(st(f, 0)))); pop(f); set_st(f, 0, a); return true;   /* FYL2X */
-    case 0xF2: set_st(f, 0, F80L(tanl(LD(st(f, 0))))); f->fsw &= (uint16_t)~FSW_C2; push(f, K_ONE); return true;
-    case 0xF3: a = F80L(atan2l(LD(st(f, 1)), LD(st(f, 0)))); pop(f); set_st(f, 0, a); return true;   /* FPATAN */
-    case 0xF4: {                                             /* FXTRACT */
-        x86_f80 v = st(f, 0);
-        switch (x86_f80_class(v)) {
-        case X86_F80_ZERO:                                   /* exponent -inf */
-            set_st(f, 0, x86_f80_neg(F80(0x7FFF, 0x8000000000000000)));
-            push(f, v);
-            break;
-        case X86_F80_INF:                                    /* exponent +inf */
-            set_st(f, 0, F80(0x7FFF, 0x8000000000000000));
-            push(f, v);
-            break;
-        case X86_F80_NORMAL: case X86_F80_SUBNORMAL: {
-            int32_t e;
-            x86_f80 sig = x86_f80_xtract_sig(v, &e);
-            set_st(f, 0, x86_f80_from_i64(e));
-            push(f, sig);
-            break;
-        }
-        default: {                                           /* a NaN, quieted, twice */
-            x86_f80 q = x86_f80_class(v) == X86_F80_NAN ? x86_f80_add(v, K_ZERO) : X86_F80_INDEFINITE;
-            set_st(f, 0, q);
-            push(f, q);
-            break;
-        }
-        }
-        return true;
-    }
+    /* the transcendentals (x86_x87_host.c) */
+    case 0xF0: set_st(f, 0, x86_x87_f2xm1(st(f, 0))); return true;
+    case 0xF1: a = st(f, 0); b = st(f, 1); a = x86_x87_fyl2x(b, a); pop(f); set_st(f, 0, a); return true;
+    case 0xF2: set_st(f, 0, x86_x87_ftan(st(f, 0))); f->fsw &= (uint16_t)~FSW_C2; push(f, K_ONE); return true;
+    case 0xF3: a = st(f, 0); b = st(f, 1); a = x86_x87_fpatan(b, a); pop(f); set_st(f, 0, a); return true;
+    case 0xF4: fxtract(f); return true;
     case 0xF5: fprem(f, true); return true;
     case 0xF6: set_top(f, top(f) - 1); return true;          /* FDECSTP */
     case 0xF7: set_top(f, top(f) + 1); return true;          /* FINCSTP */
     case 0xF8: fprem(f, false); return true;
-    case 0xF9: a = F80L(LD(st(f, 1)) * log2l(LD(st(f, 0)) + 1.0L)); pop(f); set_st(f, 0, a); return true;
-    case 0xFA: set_st(f, 0, x86_f80_sqrt(st(f, 0))); return true;
-    case 0xFB: {                                             /* FSINCOS */
-        long double v = LD(st(f, 0));
-        set_st(f, 0, F80L(sinl(v))); f->fsw &= (uint16_t)~FSW_C2; push(f, F80L(cosl(v)));
+    case 0xF9: a = st(f, 0); b = st(f, 1); a = x86_x87_fyl2xp1(b, a); pop(f); set_st(f, 0, a); return true;
+    case 0xFA: set_st(f, 0, uam_fp_sqrt(&f->c, X80, X80, st(f, 0))); return true;
+    case 0xFB:                                               /* FSINCOS */
+        a = st(f, 0);
+        set_st(f, 0, x86_x87_fsin(a)); f->fsw &= (uint16_t)~FSW_C2; push(f, x86_x87_fcos(a));
         return true;
-    }
     case 0xFC: set_st(f, 0, rnd_int(f, st(f, 0))); return true;
-    case 0xFD: set_st(f, 0, x86_f80_scale(st(f, 0), st(f, 1))); return true;       /* FSCALE */
-    case 0xFE: set_st(f, 0, F80L(sinl(LD(st(f, 0))))); f->fsw &= (uint16_t)~FSW_C2; return true;
-    case 0xFF: set_st(f, 0, F80L(cosl(LD(st(f, 0))))); f->fsw &= (uint16_t)~FSW_C2; return true;
+    case 0xFD: a = st(f, 0); b = st(f, 1); set_st(f, 0, fscale(f, a, b)); return true;
+    case 0xFE: set_st(f, 0, x86_x87_fsin(st(f, 0))); f->fsw &= (uint16_t)~FSW_C2; return true;
+    case 0xFF: set_st(f, 0, x86_x87_fcos(st(f, 0))); f->fsw &= (uint16_t)~FSW_C2; return true;
     }
     return false;
 }
@@ -407,14 +442,16 @@ static bool d9_reg(fpu *f, unsigned modrm)
 static bool reg_form(fpu *f, unsigned op, unsigned modrm)
 {
     unsigned r = (modrm >> 3) & 7, i = modrm & 7;
-    x86_f80 a, b;
+    uam_fpv a, b;
     switch (op) {
     case 0xD8:
         if (r == 2 || r == 3) {
             set_cc(f, st(f, 0), st(f, i));
             if (r == 3) pop(f);
         } else {
-            set_st(f, 0, arith(f, r, st(f, 0), st(f, i)));
+            a = st(f, 0);
+            b = st(f, i);
+            set_st(f, 0, arith(f, r, a, b));
         }
         return true;
     case 0xD9:
@@ -457,7 +494,9 @@ static bool reg_form(fpu *f, unsigned op, unsigned modrm)
         /* ST(i) = ST(i) op ST(0), with the subtract/divide directions swapped */
         {
             unsigned o = r == 4 ? 5 : r == 5 ? 4 : r == 6 ? 7 : r == 7 ? 6 : r;
-            set_st(f, i, arith(f, o, st(f, i), st(f, 0)));
+            a = st(f, i);
+            b = st(f, 0);
+            set_st(f, i, arith(f, o, a, b));
         }
         if (op == 0xDE) pop(f);
         return true;
@@ -484,11 +523,11 @@ static bool reg_form(fpu *f, unsigned op, unsigned modrm)
 /* Memory forms. Returns false for an invalid encoding; *st is the access status. */
 static bool mem_form(fpu *f, unsigned op, unsigned r, uint64_t lin, uam_status *ast)
 {
-    x86_f80 v = K_ZERO;
+    uam_fpv v = K_ZERO;
     uam_status rs = UAM_OK;
     switch (op) {
     case 0xD8: case 0xDA: case 0xDC: case 0xDE:
-        rs = op == 0xD8 ? ld_f32(f, lin, &v) : op == 0xDC ? ld_f64(f, lin, &v)
+        rs = op == 0xD8 ? ld_fp(f, lin, UAM_FP_B32, &v) : op == 0xDC ? ld_fp(f, lin, UAM_FP_B64, &v)
            : ld_int(f, lin, op == 0xDA ? 4 : 2, &v);
         if (rs != UAM_OK)
             break;
@@ -501,9 +540,9 @@ static bool mem_form(fpu *f, unsigned op, unsigned r, uint64_t lin, uam_status *
         break;
     case 0xD9:
         switch (r) {
-        case 0: if ((rs = ld_f32(f, lin, &v)) == UAM_OK) push(f, v); break;
-        case 2: rs = st_f32(f, lin, st(f, 0)); break;
-        case 3: if ((rs = st_f32(f, lin, st(f, 0))) == UAM_OK) pop(f); break;
+        case 0: if ((rs = ld_fp(f, lin, UAM_FP_B32, &v)) == UAM_OK) push(f, v); break;
+        case 2: rs = st_fp(f, lin, UAM_FP_B32, st(f, 0)); break;
+        case 3: if ((rs = st_fp(f, lin, UAM_FP_B32, st(f, 0))) == UAM_OK) pop(f); break;
         case 4: rs = load_env(f, lin); break;
         case 5: { uint64_t cw = 0; if ((rs = rd(f, lin, 2, &cw)) == UAM_OK) f->fcw = (uint16_t)cw; break; }
         case 6: rs = store_env(f, lin); f->fcw |= 0x3F; break;
@@ -526,14 +565,14 @@ static bool mem_form(fpu *f, unsigned op, unsigned r, uint64_t lin, uam_status *
         break;
     case 0xDD:
         switch (r) {
-        case 0: if ((rs = ld_f64(f, lin, &v)) == UAM_OK) push(f, v); break;
+        case 0: if ((rs = ld_fp(f, lin, UAM_FP_B64, &v)) == UAM_OK) push(f, v); break;
         case 1: {
             int64_t iv = to_int(f, st(f, 0), 64, true);
             if ((rs = wr(f, lin, 8, (uint64_t)iv)) == UAM_OK) pop(f);
             break;
         }
-        case 2: rs = st_f64(f, lin, st(f, 0)); break;
-        case 3: if ((rs = st_f64(f, lin, st(f, 0))) == UAM_OK) pop(f); break;
+        case 2: rs = st_fp(f, lin, UAM_FP_B64, st(f, 0)); break;
+        case 3: if ((rs = st_fp(f, lin, UAM_FP_B64, st(f, 0))) == UAM_OK) pop(f); break;
         case 4:                                                                /* FRSTOR */
             if ((rs = load_env(f, lin)) != UAM_OK)
                 break;
@@ -588,7 +627,8 @@ uint64_t x86_h_x87(void *env, uint64_t desc, uint64_t lin, uint64_t c, uam_statu
     bool mem = (desc >> 16) & 1;
     fpu f = { cpu, s, (uint16_t)uam_cpu_reg_read(cpu, X86_OFF_FCW, 16),
               (uint16_t)uam_cpu_reg_read(cpu, X86_OFF_FSW, 16),
-              (uint8_t)uam_cpu_reg_read(cpu, X86_OFF_FTW, 8) };
+              (uint8_t)uam_cpu_reg_read(cpu, X86_OFF_FTW, 8),
+              uam_fp_ctx_make(&uam_fp_x87, UAM_FP_RNE) };
     uam_status st = UAM_OK;
     bool ok = mem ? mem_form(&f, op, (modrm >> 3) & 7, lin, &st) : reg_form(&f, op, modrm);
     if (!ok) {
