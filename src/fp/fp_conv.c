@@ -301,6 +301,41 @@ UAM_FPI_INLINE bool round_int_short(uam_fp_ctx *c, uam_fp_fmt f, uint64_t x,
     return true;
 }
 
+/* x80 operands with a normal exponent field and the integer bit set: the short paths below
+ * answer them on the raw fields (the result exact, or rounded once as the general path
+ * rounds it); everything else goes the general way. */
+static inline bool x80_normal(uam_fpv a)
+{
+    const unsigned ef = a.se & 0x7FFF;
+    return ef - 1 < 0x7FFE && (a.m >> 63);
+}
+
+/* round_int of a normal x80 operand (the 64-bit significand holds every integer below
+ * 2^64, so the rounded value is packed exactly). */
+static inline uam_fpv round_int_x80(uam_fp_ctx *c, uam_fpv a, bool raise_inexact)
+{
+    const int32_t e = (int32_t)(a.se & 0x7FFF) - 16383;
+    if (e >= 63)
+        return a;
+    const bool neg = a.se >> 15;
+    uint64_t n, fr;
+    if (e >= 0) {
+        n = a.m >> (63 - e);
+        fr = a.m << (e + 1);
+    } else {
+        n = 0;
+        fr = e == -1 ? a.m : 1;
+    }
+    const bool up = int_up(c->rm, neg, n, fr);
+    n += up;
+    if (raise_inexact && fr)
+        c->flags |= UAM_FP_INEXACT | (up ? UAM_FP_ROUNDED_UP : 0);
+    if (!n)
+        return uam_fp_x80((uint16_t)(neg << 15), 0);
+    const unsigned lz = uam_fpi_clz64(n);
+    return uam_fp_x80((uint16_t)(neg << 15 | (16383 + 63 - lz)), n << lz);
+}
+
 static UAM_FPI_NOINLINE uam_fpv round_int_any(uam_fp_ctx *c, uam_fp_fmt f, uam_fpv a,
                                              bool raise_inexact)
 {
@@ -329,12 +364,19 @@ uam_fpv uam_fp_round_int(uam_fp_ctx *c, uam_fp_fmt f, uam_fpv a, bool raise_inex
     } else if (f == UAM_FP_B64) {
         if (round_int_short(c, UAM_FP_B64, a.m, raise_inexact, &r))
             return uam_fp_b64(r);
+    } else if (x80_normal(a)) {
+        return round_int_x80(c, a, raise_inexact);
     }
     return round_int_any(c, f, a, raise_inexact);
 }
 
 uam_fpv uam_fp_scaleb(uam_fp_ctx *c, uam_fp_fmt f, uam_fpv a, int64_t n)
 {
+    if (f == UAM_FP_X80 && x80_normal(a) && n > -0x7FFE && n < 0x7FFE) {
+        const int32_t ef = (int32_t)(a.se & 0x7FFF) + (int32_t)n;
+        if (ef >= 1 && ef <= 0x7FFE)                       /* still normal: exact */
+            return uam_fp_x80((uint16_t)((a.se & 0x8000) | ef), a.m);
+    }
     uam_fpi_unp u;
     uam_fpv r;
     if (special1(c, f, a, &u, &r))
@@ -344,6 +386,14 @@ uam_fpv uam_fp_scaleb(uam_fp_ctx *c, uam_fp_fmt f, uam_fpv a, int64_t n)
 
 uam_fpv uam_fp_logb(uam_fp_ctx *c, uam_fp_fmt f, uam_fpv a)
 {
+    if (f == UAM_FP_X80 && x80_normal(a)) {                /* the exponent, exactly */
+        const int32_t e = (int32_t)(a.se & 0x7FFF) - 16383;
+        if (!e)
+            return uam_fp_x80(0, 0);
+        const uint64_t mag = (uint64_t)(e < 0 ? -e : e);
+        const unsigned lz = uam_fpi_clz64(mag);
+        return uam_fp_x80((uint16_t)((e < 0) << 15 | (16383 + 63 - lz)), mag << lz);
+    }
     uam_fpi_unp u;
     uam_fpi_unpack(c, f, a, &u);
     switch (u.cls) {
@@ -363,6 +413,8 @@ uam_fpv uam_fp_logb(uam_fp_ctx *c, uam_fp_fmt f, uam_fpv a)
 
 uam_fpv uam_fp_significand(uam_fp_ctx *c, uam_fp_fmt f, uam_fpv a)
 {
+    if (f == UAM_FP_X80 && x80_normal(a))                  /* [1, 2), exactly */
+        return uam_fp_x80((uint16_t)((a.se & 0x8000) | 16383), a.m);
     uam_fpi_unp u;
     uam_fpv r;
     if (special1(c, f, a, &u, &r))
