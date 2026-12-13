@@ -95,34 +95,18 @@ enum dop { OP_ADD, OP_SUB, OP_MUL, OP_DIV, OP_SQRT };
 
 static uam_fpv val(bool single, uint64_t u) { return single ? uam_fp_b32((uint32_t)u) : uam_fp_b64(u); }
 
-/* The old code's binary32 tininess, reproduced for now: it was read from the result
- * rounded in FCSR.RM (its toward-zero conversion was folded into the rounded one), so
- * an exact result below 2^-126 that rounds to 2^-126 was not tiny. fl: this
- * operation's flags. */
-static uint32_t old_tiny_s(uint32_t fl, uint64_t r)
-{
-    if ((fl & UAM_FP_TINY) && (r & 0x7FFFFFFFu) == 0x00800000u)
-        fl &= ~(UAM_FP_TINY | UAM_FP_UNDERFLOW);
-    return fl;
-}
-
 /* One basic operation on the bits of a and b, in c's mode, with c's flags. */
 static uint64_t arith(uam_fp_ctx *c, enum dop op, bool single, uint64_t a, uint64_t b)
 {
     const uam_fp_fmt f = single ? UAM_FP_B32 : UAM_FP_B64;
     const uam_fpv A = val(single, a), B = val(single, b);
-    const uint32_t before = c->flags;
-    uam_fpv r;
-    c->flags = 0;
     switch (op) {
-    case OP_ADD:  r = uam_fp_add(c, f, f, A, B); break;
-    case OP_SUB:  r = uam_fp_sub(c, f, f, A, B); break;
-    case OP_MUL:  r = uam_fp_mul(c, f, f, A, B); break;
-    case OP_DIV:  r = uam_fp_div(c, f, f, A, B); break;
-    default:      r = uam_fp_sqrt(c, f, f, A); break;
+    case OP_ADD:  return uam_fp_add(c, f, f, A, B).m;
+    case OP_SUB:  return uam_fp_sub(c, f, f, A, B).m;
+    case OP_MUL:  return uam_fp_mul(c, f, f, A, B).m;
+    case OP_DIV:  return uam_fp_div(c, f, f, A, B).m;
+    default:      return uam_fp_sqrt(c, f, f, A).m;
     }
-    c->flags = before | (single ? old_tiny_s(c->flags, r.m) : c->flags);
-    return r.m;
 }
 
 /* One operation of the helper: its result and X_* bits. */
@@ -170,7 +154,7 @@ static fres convert(bool to_single, uint64_t a, uint32_t f)
     uam_fp_ctx c = ctx_of(f);
     o.r = to_single ? uam_fp_convert(&c, UAM_FP_B32, UAM_FP_B64, uam_fp_b64(a)).m
                     : uam_fp_convert(&c, UAM_FP_B64, UAM_FP_B32, uam_fp_b32((uint32_t)a)).m;
-    o.x = x_of(to_single ? old_tiny_s(c.flags, o.r) : c.flags, f);
+    o.x = x_of(c.flags, f);
     return o;
 }
 
