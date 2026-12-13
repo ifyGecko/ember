@@ -11,7 +11,8 @@
  * Exceptions are always treated as masked (their status flags are set; #MF is never
  * raised). Results round in FCW.RC; add, subtract, multiply, divide and square root
  * round to FCW.PC's precision (the reserved value as 64 bits). Flags: IE for invalid
- * operations, signalling NaN and unsupported operands and ordered compares with a NaN; DE
+ * operations, signalling NaN (an m32fp/m64fp one included) and unsupported operands and
+ * ordered compares with a NaN; DE
  * for a denormal operand of an arithmetic or compare instruction or an m32fp/m64fp load (not
  * of a store, nor when IE, a NaN operand or ZE takes precedence); ZE for a division of a
  * nonzero number by zero; OE, UE and PE as the masked responses give them, C1 set when PE
@@ -234,14 +235,20 @@ static uam_status wr(fpu *f, uint64_t lin, unsigned size, uint64_t v)
     return x86_lin_write(f->cpu, lin, size, v, false);
 }
 
-/* m32fp and m64fp: exact; a signalling NaN is quieted. */
-static uam_status ld_fp(fpu *f, uint64_t lin, uam_fp_fmt fmt, uam_fpv *out)
+/* m32fp and m64fp: exact. A signalling NaN raises IE and is quieted when loaded (FLD); an
+ * operand of an arithmetic or compare instruction stays signalling for its NaN rule. */
+static uam_status ld_fp(fpu *f, uint64_t lin, uam_fp_fmt fmt, bool load, uam_fpv *out)
 {
     uint64_t v = 0;
     uam_status st = rd(f, lin, fmt == UAM_FP_B32 ? 4 : 8, &v);
-    if ((uam_fp_class(&uam_fp_x87, fmt, uam_fp_b64(v)) & UAM_FP_C_KIND) == UAM_FP_C_SUBNORMAL)
+    const unsigned k = uam_fp_class(&uam_fp_x87, fmt, uam_fp_b64(v)) & UAM_FP_C_KIND;
+    if (k == UAM_FP_C_SUBNORMAL)
         f->c.flags |= UAM_FP_DENORMAL;   /* exact in the 80-bit format, but a denormal operand */
-    *out = uam_fp_quiet(&uam_fp_x87, X80, uam_fp_widen(X80, fmt, uam_fp_b64(v)));
+    *out = uam_fp_widen(X80, fmt, uam_fp_b64(v));
+    if (load && k == UAM_FP_C_SNAN) {
+        f->c.flags |= UAM_FP_INVALID;
+        *out = uam_fp_quiet(&uam_fp_x87, X80, *out);
+    }
     return st;
 }
 
@@ -585,7 +592,8 @@ static bool mem_form(fpu *f, unsigned op, unsigned r, uint64_t lin, uam_status *
     uam_status rs = UAM_OK;
     switch (op) {
     case 0xD8: case 0xDA: case 0xDC: case 0xDE:
-        rs = op == 0xD8 ? ld_fp(f, lin, UAM_FP_B32, &v) : op == 0xDC ? ld_fp(f, lin, UAM_FP_B64, &v)
+        rs = op == 0xD8 ? ld_fp(f, lin, UAM_FP_B32, false, &v)
+           : op == 0xDC ? ld_fp(f, lin, UAM_FP_B64, false, &v)
            : ld_int(f, lin, op == 0xDA ? 4 : 2, &v);
         if (rs != UAM_OK)
             break;
@@ -598,7 +606,7 @@ static bool mem_form(fpu *f, unsigned op, unsigned r, uint64_t lin, uam_status *
         break;
     case 0xD9:
         switch (r) {
-        case 0: if ((rs = ld_fp(f, lin, UAM_FP_B32, &v)) == UAM_OK) push(f, v); break;
+        case 0: if ((rs = ld_fp(f, lin, UAM_FP_B32, true, &v)) == UAM_OK) push(f, v); break;
         case 2: rs = st_fp(f, lin, UAM_FP_B32, st(f, 0)); break;
         case 3: if ((rs = st_fp(f, lin, UAM_FP_B32, st(f, 0))) == UAM_OK) pop(f); break;
         case 4: rs = load_env(f, lin); break;
@@ -623,7 +631,7 @@ static bool mem_form(fpu *f, unsigned op, unsigned r, uint64_t lin, uam_status *
         break;
     case 0xDD:
         switch (r) {
-        case 0: if ((rs = ld_fp(f, lin, UAM_FP_B64, &v)) == UAM_OK) push(f, v); break;
+        case 0: if ((rs = ld_fp(f, lin, UAM_FP_B64, true, &v)) == UAM_OK) push(f, v); break;
         case 1: {
             int64_t iv = to_int(f, st(f, 0), 64, true);
             if ((rs = wr(f, lin, 8, (uint64_t)iv)) == UAM_OK) pop(f);
