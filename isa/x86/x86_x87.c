@@ -80,7 +80,21 @@ static bool valid(const fpu *f, unsigned i) { return (f->ftw >> phys(f, i)) & 1;
 
 static void fault(fpu *f, uint16_t bits) { f->fsw |= bits; }
 
-static unsigned kind(uam_fpv v) { return uam_fp_class(&uam_fp_x87, X80, v) & UAM_FP_C_KIND; }
+/* The class of an 80-bit value as uam_fp_class gives it under uam_fp_x87, on the fields. */
+static unsigned kind(uam_fpv v)
+{
+    const unsigned e = v.se & 0x7FFF;
+    const bool j = v.m >> 63;
+    if (!e)
+        return v.m ? UAM_FP_C_SUBNORMAL : UAM_FP_C_ZERO;   /* pseudo-denormals included */
+    if (!j)
+        return UAM_FP_C_UNSUPPORTED;                       /* unnormal, pseudo-NaN/infinity */
+    if (e != 0x7FFF)
+        return UAM_FP_C_NORMAL;
+    if (!(v.m << 1))
+        return UAM_FP_C_INF;
+    return (v.m >> 62) & 1 ? UAM_FP_C_QNAN : UAM_FP_C_SNAN;
+}
 static bool is_nan(unsigned k) { return k == UAM_FP_C_QNAN || k == UAM_FP_C_SNAN; }
 
 /* Note the operands of an operation: a NaN among them suppresses DE. */
@@ -226,11 +240,12 @@ static uam_status ld_fp(fpu *f, uint64_t lin, uam_fp_fmt fmt, bool load, uam_fpv
 {
     uint64_t v = 0;
     uam_status st = rd(f, lin, fmt == UAM_FP_B32 ? 4 : 8, &v);
-    const unsigned k = uam_fp_class(&uam_fp_x87, fmt, uam_fp_b64(v)) & UAM_FP_C_KIND;
-    if (k == UAM_FP_C_SUBNORMAL)
+    const unsigned fb = fmt == UAM_FP_B32 ? 23 : 52, eb = fmt == UAM_FP_B32 ? 8 : 11;
+    const uint64_t frac = v & ((UINT64_C(1) << fb) - 1), e = (v >> fb) & ((1u << eb) - 1);
+    if (!e && frac)
         f->c.flags |= UAM_FP_DENORMAL;   /* exact in the 80-bit format, but a denormal operand */
     *out = uam_fp_widen(X80, fmt, uam_fp_b64(v));
-    if (load && k == UAM_FP_C_SNAN) {
+    if (load && e == (1u << eb) - 1 && frac && !(frac >> (fb - 1))) {   /* signalling NaN */
         f->c.flags |= UAM_FP_INVALID;
         *out = uam_fp_quiet(&uam_fp_x87, X80, *out);
     }
