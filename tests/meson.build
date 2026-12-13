@@ -246,6 +246,17 @@ test('x86_sse_fp',
   args: [files('unit/x86_sse_fp_golden.txt')],
   suite: 'unit', kwargs: std)
 
+# The x87 (isa/x86/x86_x87.c) pinned the same way: every form (the transcendentals in groups
+# of their own, checked where the host's long double is the x87 format) in the four rounding
+# controls and four precision controls where the form rounds, in five environments (clear,
+# sticky flags, unmasked exceptions, an empty and a full stack), through the X86_H_X87
+# helper, against tests/unit/x87_golden.txt (rewritten only by hand:
+# build/tests/test_x87 --write tests/unit/x87_golden.txt).
+test('x87',
+  executable('test_x87', 'unit/test_x87.c', dependencies: core_dep),
+  args: [files('unit/x87_golden.txt')],
+  suite: 'unit', kwargs: std)
+
 # The software float core (uam/fp.h, src/fp): its vectors are computed with exact
 # arithmetic when it is built (tests/fp/gen_fp_vectors.py); the test runs them against the
 # library as built (`fp`) and against a copy compiled with the portable multiply, divide
