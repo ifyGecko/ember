@@ -258,6 +258,86 @@ static void test_z80_ctc(void)
     tm_free(m);
 }
 
+static uam_status cam_wr(uam_device *cam, uint64_t off, unsigned size, uint64_t v)
+{
+    return uam_device_ops_of(cam)->write(cam, off, size, v);
+}
+
+static const char *named(uam_device *d, uint64_t off, bool write, char *nm, size_t n)
+{
+    const char *r = uam_device_reg_name(d, off, write, nm, n);
+    return r ? r : "(none)";
+}
+
+static void test_pci(void)
+{
+    uam_machine *m = tm_new(&uam_isa_rv32);
+    uam_space *sp = uam_machine_space(m);
+    uam_pci_bus *pb = uam_pci_bus_create(m, "pci", sp, 0x10000);
+    uam_device *ahci = uam_ahci_create(m, "ahci", 2, 0x8086, 0x0001, 0);
+    uam_device *nvme = uam_nvme_create(m, "nvme", 0x8086, 0x0002, 0);
+    uam_device *ide = uam_ide_create(m, "ide", 0x8086, 0x0003, 0);
+    static uam_pci_func bridge, leaf;
+    uam_pci_bridge_init(&bridge, "bridge", 0x8086, 0x0010, 0x06040000u, NULL, NULL);
+    uam_pci_add_pcie_cap(&bridge, UAM_PCIE_ROOT_PORT, 1);
+    uam_pci_func_init(&leaf, "leaf", 0x8086, 0x0011, 0xFF000000u, NULL, NULL);
+    uam_pci_msi_init(&leaf, 2, true, true);
+    CHECK(pb && ahci && nvme && ide, "pci: devices");
+    CHECK(uam_pci_register(pb, uam_ahci_func(ahci), 1, 0) == UAM_OK
+          && uam_pci_register(pb, uam_nvme_func(nvme), 2, 0) == UAM_OK
+          && uam_pci_register(pb, uam_ide_func(ide), 4, 0) == UAM_OK
+          && uam_pci_register(pb, &bridge, 0x1F, 0) == UAM_OK
+          && uam_pci_register_at(pb, &bridge, &leaf, 0, 0) == UAM_OK, "pci: registering");
+    uam_device *cam = uam_pci_cam(pb), *ecam = uam_pci_ecam(pb);
+    char nm[96];
+    /* The CAM: CONFIG_ADDRESS, then the dword CONFIG_DATA reaches. */
+    check_view("pci cam, nothing selected", cam, 8);
+    CHECK(!strcmp(named(cam, 4, false, nm, sizeof(nm)), "CONFIG_DATA"), "pci cam: data: %s", nm);
+    CHECK(!strcmp(named(cam, 0, true, nm, sizeof(nm)), "CONFIG_ADDRESS"), "pci cam: %s", nm);
+    CHECK(cam_wr(cam, 0, 4, 0x80000000u | 1u << 11 | 0x04) == UAM_OK, "pci cam: address");
+    check_view("pci cam, 00:01.0 +0x04", cam, 8);
+    CHECK(!strcmp(named(cam, 4, true, nm, sizeof(nm)), "CONFIG_DATA:00:01.0:COMMAND"),
+          "pci cam: 00:01.0 +4: %s", nm);
+    CHECK(!strcmp(named(cam, 6, false, nm, sizeof(nm)), "CONFIG_DATA:00:01.0:STATUS"),
+          "pci cam: 00:01.0 +6: %s", nm);
+    CHECK(cam_wr(cam, 0, 4, 0x80000000u | 1u << 11 | 0x90) == UAM_OK, "pci cam: address");
+    check_view("pci cam, 00:01.0 +0x90", cam, 8);
+    CHECK(!strcmp(named(cam, 4, false, nm, sizeof(nm)), "CONFIG_DATA:00:01.0:+0x90"),
+          "pci cam: 00:01.0 +0x90: %s", nm);
+    CHECK(cam_wr(cam, 0, 4, 0x80000000u | 0x1Fu << 11 | 0x18) == UAM_OK, "pci cam: address");
+    CHECK(!strcmp(named(cam, 5, true, nm, sizeof(nm)), "CONFIG_DATA:00:1f.0:SECONDARY_BUS"),
+          "pci cam: bridge +0x19: %s", nm);
+    /* The ECAM: every function a cycle reaches, with its capabilities. */
+    check_view("pci ecam, root bus", ecam, UAM_PCI_ECAM_SIZE(256));
+    CHECK(!strcmp(named(ecam, 2u << 15 | 0x04, true, nm, sizeof(nm)), "00:02.0:COMMAND"),
+          "pci ecam: 00:02.0 +4: %s", nm);
+    CHECK(!strcmp(named(ecam, 0x1Fu << 15 | 0x1A, false, nm, sizeof(nm)),
+                  "00:1f.0:SUBORDINATE_BUS"), "pci ecam: bridge +0x1a: %s", nm);
+    const unsigned pcie = bridge.cfg[UAM_PCI_CAP_PTR];
+    CHECK(!strcmp(named(ecam, 0x1Fu << 15 | (pcie + 0x12), false, nm, sizeof(nm)),
+                  "00:1f.0:PCIE.LNKSTA"), "pci ecam: bridge link status: %s", nm);
+    const unsigned msix = uam_nvme_func(nvme)->msix_cap;
+    CHECK(msix && !strcmp(named(ecam, 2u << 15 | (msix + 2), false, nm, sizeof(nm)),
+                          "00:02.0:MSIX.CTRL"), "pci ecam: nvme MSI-X control: %s", nm);
+    CHECK(!strcmp(named(ecam, 1u << 20, false, nm, sizeof(nm)), "(none)"),
+          "pci ecam: bus 1 before the bridge forwards it: %s", nm);
+    /* The bridge forwards bus 1: its leaf, with a 64-bit maskable MSI, appears. */
+    uam_pci_cfg_write(pb, 0, 0x1F << 3, UAM_PCI_SECONDARY_BUS, 1, 1);
+    uam_pci_cfg_write(pb, 0, 0x1F << 3, UAM_PCI_SUBORDINATE_BUS, 1, 1);
+    check_view("pci ecam, with bus 1", ecam, UAM_PCI_ECAM_SIZE(256));
+    const unsigned msi = leaf.msi_cap;
+    CHECK(msi && !strcmp(named(ecam, 1u << 20 | (msi + 0x10), false, nm, sizeof(nm)),
+                         "01:00.0:MSI.MASK"), "pci ecam: leaf MSI mask: %s", nm);
+    /* With a device behind CONFIG_ADDRESS's narrower accesses, only its first byte. */
+    uam_device *thr = uam_i8254_create(m, "through");
+    uam_pci_cam_passthrough(pb, thr);
+    check_view("pci cam with a passthrough", cam, 8);
+    CHECK(!strcmp(named(cam, 1, true, nm, sizeof(nm)), "(none)"), "pci cam: +1: %s", nm);
+    uam_pci_func_fini(&leaf);
+    uam_pci_func_fini(&bridge);
+    tm_free(m);
+}
+
 int main(void)
 {
     test_i8259();
@@ -269,6 +349,7 @@ int main(void)
     test_fdc();
     test_mcs51_timer();
     test_z80_ctc();
+    test_pci();
     if (fails) {
         fprintf(stderr, "%d failure(s)\n", fails);
         return 1;

@@ -7,6 +7,7 @@
 #include <string.h>
 
 #include "uam/dev/pci.h"
+#include "uam/regs.h"
 
 /* BARs decode below RAM and real devices of the board, above catch-all windows. */
 #define PCI_BAR_PRIO (-10)
@@ -22,6 +23,7 @@ struct uam_pci_bus {
     uam_pci_port_intx_ref intx; /* port "intx": the router */
     uam_signal    intx_line[4]; /* "inta" .. "intd": the lines without a router */
     uam_pci_port_msi_ref msi;   /* port "msi" */
+    struct pci_names *names;    /* register names for tools, built when asked */
 };
 
 struct uam_pci_msix {
@@ -859,16 +861,416 @@ static void bus_restore(uam_brick *brick, uam_state_reader *r)
     update_all(pb);
 }
 
-/* No destroy: the bus allocates nothing beyond itself, which its machine frees; each
- * function's model frees what its function holds (uam_pci_func_fini). */
+/* ---- names for tools ------------------------------------------------------ */
+
+/*
+ * The configuration registers are named for tools (uam/regs.h, UAM_REGS_DESCRIBE) through
+ * the `regs` ops of the CAM and the ECAM, from what the configuration spaces hold when a
+ * tool asks: the standard header of each function (type 0 or 1), and the registers of
+ * every capability its list reaches (PCI Local Bus and PCI Express names). The CAM names
+ * CONFIG_ADDRESS and the registers of the dword CONFIG_DATA reaches now
+ * ("CONFIG_DATA:00:1f.0:COMMAND"; a byte no name covers as its offset, "+0x90"); the ECAM
+ * names every register of every function a configuration cycle reaches now
+ * ("00:1f.0:COMMAND"). A function model's own registers have no names. The tables are
+ * the bus's, built on the tool's call: the CAM's every time, the ECAM's when the functions
+ * or their capability lists changed; a table stays valid until the second call after it.
+ * Nothing on an access reaches any of this.
+ */
+
+#define NAME_LEN 48u
+
+typedef struct cfg_name {
+    uint16_t off;
+    uint8_t width;
+    const char *name;
+    const uam_field *fields;
+    uint8_t nfields;
+} cfg_name;
+
+static const uam_field command_fields[] = {
+    { "IO_SPACE", 0, 1 }, { "MEM_SPACE", 1, 1 }, { "BUS_MASTER", 2, 1 },
+    { "SPECIAL_CYCLES", 3, 1 }, { "MWI_ENABLE", 4, 1 }, { "VGA_SNOOP", 5, 1 },
+    { "PARITY_ERR_RESP", 6, 1 }, { "SERR_ENABLE", 8, 1 }, { "FAST_B2B_ENABLE", 9, 1 },
+    { "INTX_DISABLE", 10, 1 },
+};
+static const uam_field status_fields[] = {
+    { "INTX_STATUS", 3, 1 }, { "CAP_LIST", 4, 1 }, { "66MHZ", 5, 1 }, { "FAST_B2B", 7, 1 },
+    { "MDPE", 8, 1 }, { "DEVSEL_TIMING", 9, 2 }, { "STA", 11, 1 }, { "RTA", 12, 1 },
+    { "RMA", 13, 1 }, { "SSE", 14, 1 }, { "DPE", 15, 1 },
+};
+#define FIELDS(a) a, UAM_ARRAY_LEN(a)
+
+static const cfg_name hdr_common[] = {
+    { 0x00, 2, "VENDOR_ID", NULL, 0 }, { 0x02, 2, "DEVICE_ID", NULL, 0 },
+    { 0x04, 2, "COMMAND", FIELDS(command_fields) }, { 0x06, 2, "STATUS", FIELDS(status_fields) },
+    { 0x08, 1, "REVISION_ID", NULL, 0 }, { 0x09, 1, "PROG_IF", NULL, 0 },
+    { 0x0A, 1, "SUBCLASS", NULL, 0 }, { 0x0B, 1, "BASE_CLASS", NULL, 0 },
+    { 0x0C, 1, "CACHE_LINE_SIZE", NULL, 0 }, { 0x0D, 1, "LATENCY_TIMER", NULL, 0 },
+    { 0x0E, 1, "HEADER_TYPE", NULL, 0 }, { 0x0F, 1, "BIST", NULL, 0 },
+    { 0x34, 1, "CAP_PTR", NULL, 0 }, { 0x3C, 1, "INT_LINE", NULL, 0 },
+    { 0x3D, 1, "INT_PIN", NULL, 0 },
+};
+static const cfg_name hdr_type0[] = {
+    { 0x10, 4, "BAR0", NULL, 0 }, { 0x14, 4, "BAR1", NULL, 0 }, { 0x18, 4, "BAR2", NULL, 0 },
+    { 0x1C, 4, "BAR3", NULL, 0 }, { 0x20, 4, "BAR4", NULL, 0 }, { 0x24, 4, "BAR5", NULL, 0 },
+    { 0x28, 4, "CARDBUS_CIS", NULL, 0 }, { 0x2C, 2, "SUBSYS_VENDOR_ID", NULL, 0 },
+    { 0x2E, 2, "SUBSYS_ID", NULL, 0 }, { 0x30, 4, "EXP_ROM_BAR", NULL, 0 },
+    { 0x3E, 1, "MIN_GNT", NULL, 0 }, { 0x3F, 1, "MAX_LAT", NULL, 0 },
+};
+static const cfg_name hdr_type1[] = {
+    { 0x10, 4, "BAR0", NULL, 0 }, { 0x14, 4, "BAR1", NULL, 0 },
+    { 0x18, 1, "PRIMARY_BUS", NULL, 0 }, { 0x19, 1, "SECONDARY_BUS", NULL, 0 },
+    { 0x1A, 1, "SUBORDINATE_BUS", NULL, 0 }, { 0x1B, 1, "SEC_LATENCY_TIMER", NULL, 0 },
+    { 0x1C, 1, "IO_BASE", NULL, 0 }, { 0x1D, 1, "IO_LIMIT", NULL, 0 },
+    { 0x1E, 2, "SEC_STATUS", FIELDS(status_fields) }, { 0x20, 2, "MEM_BASE", NULL, 0 },
+    { 0x22, 2, "MEM_LIMIT", NULL, 0 }, { 0x24, 2, "PREF_MEM_BASE", NULL, 0 },
+    { 0x26, 2, "PREF_MEM_LIMIT", NULL, 0 }, { 0x28, 4, "PREF_BASE_UPPER", NULL, 0 },
+    { 0x2C, 4, "PREF_LIMIT_UPPER", NULL, 0 }, { 0x30, 2, "IO_BASE_UPPER", NULL, 0 },
+    { 0x32, 2, "IO_LIMIT_UPPER", NULL, 0 }, { 0x38, 4, "EXP_ROM_BAR", NULL, 0 },
+    { 0x3E, 2, "BRIDGE_CONTROL", NULL, 0 },
+};
+
+/* Capability registers, offsets from the capability's start (its ID and NEXT bytes are
+ * named for every capability). */
+static const cfg_name cap_pm[] = {
+    { 2, 2, "PMC", NULL, 0 }, { 4, 2, "PMCSR", NULL, 0 }, { 6, 1, "PMCSR_BSE", NULL, 0 },
+    { 7, 1, "DATA", NULL, 0 },
+};
+static const cfg_name cap_msix[] = {
+    { 2, 2, "CTRL", NULL, 0 }, { 4, 4, "TABLE", NULL, 0 }, { 8, 4, "PBA", NULL, 0 },
+};
+static const cfg_name cap_pcie[] = {
+    { 0x02, 2, "CAP", NULL, 0 }, { 0x04, 4, "DEVCAP", NULL, 0 }, { 0x08, 2, "DEVCTL", NULL, 0 },
+    { 0x0A, 2, "DEVSTA", NULL, 0 }, { 0x0C, 4, "LNKCAP", NULL, 0 },
+    { 0x10, 2, "LNKCTL", NULL, 0 }, { 0x12, 2, "LNKSTA", NULL, 0 },
+    { 0x14, 4, "SLTCAP", NULL, 0 }, { 0x18, 2, "SLTCTL", NULL, 0 },
+    { 0x1A, 2, "SLTSTA", NULL, 0 }, { 0x1C, 2, "RTCTL", NULL, 0 }, { 0x1E, 2, "RTCAP", NULL, 0 },
+    { 0x20, 4, "RTSTA", NULL, 0 }, { 0x24, 4, "DEVCAP2", NULL, 0 },
+    { 0x28, 2, "DEVCTL2", NULL, 0 }, { 0x2A, 2, "DEVSTA2", NULL, 0 },
+    { 0x2C, 4, "LNKCAP2", NULL, 0 }, { 0x30, 2, "LNKCTL2", NULL, 0 },
+    { 0x32, 2, "LNKSTA2", NULL, 0 },
+};
+static const cfg_name cap_ssvid[] = {
+    { 4, 2, "SSVID", NULL, 0 }, { 6, 2, "SSID", NULL, 0 },
+};
+static const cfg_name cap_sata[] = {
+    { 2, 2, "SATACR0", NULL, 0 }, { 4, 4, "SATACR1", NULL, 0 },
+};
+static const cfg_name cap_vendor[] = { { 2, 1, "LEN", NULL, 0 } };
+
+/* A table being built: its entries and their names, side by side. */
+typedef struct gen {
+    uam_reg  *regs;
+    char    (*names)[NAME_LEN];
+    unsigned  n, cap;
+    uint64_t  hash;        /* hash-only pass: no entries, the hash of what they would be */
+    bool      count_only;
+    uint8_t   used[UAM_PCI_CFG_SIZE / 8];   /* the current function's named bytes */
+} gen;
+
+static void gen_hash(gen *g, uint64_t x)
+{
+    g->hash = (g->hash ^ x) * UINT64_C(0x100000001B3);
+}
+
+/* One register at `at` in the device's region, configuration offset `off`. */
+static void gen_add(gen *g, uint32_t at, unsigned off, unsigned width, const char *pfx,
+                    const char *mid, const char *name, const uam_field *f, unsigned nf)
+{
+    if (off + width > UAM_PCI_CFG_SIZE)
+        return;
+    for (unsigned b = off; b < off + width; b++)
+        if (g->used[b / 8] & (1u << (b % 8)))
+            return;
+    for (unsigned b = off; b < off + width; b++)
+        g->used[b / 8] |= (uint8_t)(1u << (b % 8));
+    if (g->count_only) {
+        gen_hash(g, (uint64_t)at << 8 | width);
+        gen_hash(g, (uint64_t)(uintptr_t)name ^ (uint64_t)(uintptr_t)mid);
+        g->n++;
+        return;
+    }
+    if (g->n == g->cap) {
+        unsigned c = g->cap ? 2 * g->cap : 64;
+        uam_reg *r = realloc(g->regs, c * sizeof(*r));
+        if (r)
+            g->regs = r;
+        char (*nm)[NAME_LEN] = realloc(g->names, c * sizeof(*nm));
+        if (nm)
+            g->names = nm;
+        if (!r || !nm || g->n >= 0xFFFF)
+            return;
+        g->cap = c;
+    }
+    snprintf(g->names[g->n], NAME_LEN, "%s%s%s", pfx, mid ? mid : "", name);
+    g->regs[g->n++] = (uam_reg){ .off = at, .width = (uint8_t)width, .fields = f,
+                                 .nfields = (uint8_t)nf };
+}
+
+static void gen_list(gen *g, uint32_t base, unsigned cap, const char *pfx, const char *mid,
+                     const cfg_name *l, unsigned n, unsigned lo, unsigned hi)
+{
+    for (unsigned k = 0; k < n; k++) {
+        const unsigned off = cap + l[k].off;
+        if (off >= lo && off + l[k].width <= hi)
+            gen_add(g, base + off - lo, off, l[k].width, pfx, mid, l[k].name, l[k].fields,
+                    l[k].nfields);
+    }
+}
+
+/* The registers of f whose configuration offsets lie in [lo, hi), at base + (off - lo). */
+static void gen_func(gen *g, const uam_pci_func *f, uint32_t base, const char *pfx,
+                     unsigned lo, unsigned hi)
+{
+    const uint8_t *c = f->cfg;
+    memset(g->used, 0, sizeof(g->used));
+    gen_list(g, base, 0, pfx, NULL, hdr_common, UAM_ARRAY_LEN(hdr_common), lo, hi);
+    const unsigned type = c[UAM_PCI_HEADER] & 0x7F;
+    if (type == 0)
+        gen_list(g, base, 0, pfx, NULL, hdr_type0, UAM_ARRAY_LEN(hdr_type0), lo, hi);
+    else if (type == 1)
+        gen_list(g, base, 0, pfx, NULL, hdr_type1, UAM_ARRAY_LEN(hdr_type1), lo, hi);
+    if (!(c[UAM_PCI_STATUS] & UAM_PCI_STATUS_CAPS))
+        return;
+    bool pcie = false;
+    unsigned p = c[UAM_PCI_CAP_PTR] & 0xFC;
+    for (unsigned k = 0; k < 48 && p >= 0x40 && p < 0x100; k++, p = c[p + 1] & 0xFC) {
+        const unsigned id = c[p];
+        const char *mid;
+        char other[12];
+        const cfg_name *l = NULL;
+        unsigned n = 0;
+        cfg_name msi[6];
+        switch (id) {
+        case UAM_PCI_CAP_PM:     mid = "PM."; l = cap_pm; n = UAM_ARRAY_LEN(cap_pm); break;
+        case UAM_PCI_CAP_VENDOR: mid = "VNDR."; l = cap_vendor; n = 1; break;
+        case UAM_PCI_CAP_SSVID:  mid = "SSVID."; l = cap_ssvid; n = 2; break;
+        case UAM_PCI_CAP_SATA:   mid = "SATA."; l = cap_sata; n = 2; break;
+        case UAM_PCI_CAP_MSIX:   mid = "MSIX."; l = cap_msix; n = 3; break;
+        case UAM_PCI_CAP_PCIE:
+            mid = "PCIE.";
+            l = cap_pcie;
+            n = (c[p + 2] & 0xF) >= 2 ? UAM_ARRAY_LEN(cap_pcie) : 12;
+            pcie = true;
+            break;
+        case UAM_PCI_CAP_MSI: {
+            /* Its layout follows its control word: 64-bit addresses, per-vector masks. */
+            const unsigned ctl = uam_pci_get(c, p + 2, 2);
+            const bool a64 = ctl & 0x80, pvm = ctl & 0x100;
+            const unsigned d = a64 ? 0x0C : 0x08;
+            mid = "MSI.";
+            msi[n++] = (cfg_name){ 2, 2, "CTRL", NULL, 0 };
+            msi[n++] = (cfg_name){ 4, 4, "ADDR", NULL, 0 };
+            if (a64)
+                msi[n++] = (cfg_name){ 8, 4, "ADDR_HI", NULL, 0 };
+            msi[n++] = (cfg_name){ (uint16_t)d, 2, "DATA", NULL, 0 };
+            if (pvm) {
+                msi[n++] = (cfg_name){ (uint16_t)(d + 4), 4, "MASK", NULL, 0 };
+                msi[n++] = (cfg_name){ (uint16_t)(d + 8), 4, "PENDING", NULL, 0 };
+            }
+            l = msi;
+            break;
+        }
+        default:
+            snprintf(other, sizeof(other), "CAP_%02X.", id);
+            mid = other;
+            break;
+        }
+        const cfg_name hdr[] = { { 0, 1, "ID", NULL, 0 }, { 1, 1, "NEXT", NULL, 0 } };
+        if (g->count_only)
+            gen_hash(g, (uint64_t)p << 8 | id);
+        gen_list(g, base, p, pfx, mid, hdr, 2, lo, hi);
+        gen_list(g, base, p, pfx, mid, l, n, lo, hi);
+    }
+    /* PCI Express extended capabilities: each one's header. */
+    p = 0x100;
+    for (unsigned k = 0; pcie && k < 64 && p >= 0x100 && p < UAM_PCI_CFG_SIZE; k++) {
+        const uint32_t h = uam_pci_get(c, p, 4);
+        if (h == 0 || h == 0xFFFFFFFFu)
+            break;
+        char mid[16];
+        snprintf(mid, sizeof(mid), "ECAP_%04X.", (unsigned)(h & 0xFFFF));
+        if (g->count_only)
+            gen_hash(g, (uint64_t)p << 32 | h);
+        const cfg_name hdr[] = { { 0, 4, "HEADER", NULL, 0 } };
+        gen_list(g, base, p, pfx, mid, hdr, 1, lo, hi);
+        p = (h >> 20) & 0xFFC;
+    }
+}
+
+/* A built table: entries with their names, the table that holds them. */
+typedef struct pci_table {
+    uam_reg_table t;
+    gen           g;
+} pci_table;
+
+typedef struct pci_names {
+    pci_table cam[2], ecam[2];
+    unsigned  cam_at, ecam_at;
+    uint64_t  ecam_hash;
+    bool      ecam_built;
+} pci_names;
+
+static void table_free(pci_table *t)
+{
+    free(t->g.regs);
+    free(t->g.names);
+    memset(t, 0, sizeof(*t));
+}
+
+/* Start building into t (its entries kept for reuse). */
+static void table_begin(pci_table *t)
+{
+    t->g.n = 0;
+    t->g.count_only = false;
+}
+
+static bool table_end(pci_table *t, const char *name)
+{
+    for (unsigned k = 0; k < t->g.n; k++)
+        t->g.regs[k].name = t->g.names[k];
+    t->t = (uam_reg_table){ .name = name, .regs = t->g.regs, .nregs = (uint16_t)t->g.n,
+                            .flags = UAM_REGS_DESCRIBE };
+    return t->g.n > 0;
+}
+
+static pci_names *names_of(const uam_pci_bus *cpb)
+{
+    uam_pci_bus *pb = (uam_pci_bus *)(uintptr_t)cpb;
+    if (!pb->names)
+        pb->names = calloc(1, sizeof(*pb->names));
+    return pb->names;
+}
+
+static void bdf(char *buf, size_t n, unsigned bus, unsigned devfn, const char *pre)
+{
+    snprintf(buf, n, "%s%02x:%02x.%x:", pre, bus, devfn >> 3, devfn & 7);
+}
+
+static const uam_field addr_fields[] = {
+    { "REGISTER", 2, 6 }, { "FUNCTION", 8, 3 }, { "DEVICE", 11, 5 }, { "BUS", 16, 8 },
+    { "ENABLE", 31, 1 },
+};
+
+/* The bytes of the dword at reg no name covers: their offsets ("+0x91"), or the dword's
+ * when none is named. */
+static void gen_gaps(gen *g, const char *pfx, unsigned reg)
+{
+    unsigned free_bytes = 0;
+    for (unsigned b = reg; b < reg + 4; b++)
+        free_bytes += !(g->used[b / 8] & (1u << (b % 8)));
+    for (unsigned b = reg; b < reg + 4; b++) {
+        if (g->used[b / 8] & (1u << (b % 8)))
+            continue;
+        char off[8];
+        snprintf(off, sizeof(off), "+0x%02x", free_bytes == 4 ? reg : b);
+        gen_add(g, 4 + b - reg, b, free_bytes == 4 ? 4 : 1, pfx, NULL, off, NULL, 0);
+        if (free_bytes == 4)
+            break;
+    }
+}
+
+static bool cam_regs(const uam_device *d, uam_reg_view *v)
+{
+    uam_pci_bus *pb = UAM_CONTAINER_OF(d, uam_pci_bus, cam);
+    pci_names *nm = names_of(pb);
+    if (!nm)
+        return false;
+    pci_table *t = &nm->cam[nm->cam_at ^= 1];
+    table_begin(t);
+    gen *g = &t->g;
+    memset(g->used, 0, sizeof(g->used));
+    /* CONFIG_ADDRESS: only a dword access reaches it; with a device passed narrower ones
+     * (a reset-control register at the next port), its first byte alone is named. */
+    if (pb->cam_through)
+        gen_add(g, 0, 0, 1, "", NULL, "CONFIG_ADDRESS", NULL, 0);
+    else
+        gen_add(g, 0, 0, 4, "", NULL, "CONFIG_ADDRESS", FIELDS(addr_fields));
+    const uint32_t a = pb->addr;
+    const uam_pci_func *f = (a & 0x80000000u) ? find(pb, (a >> 16) & 0xFF, (a >> 8) & 0xFF)
+                                               : NULL;
+    if (!f) {
+        memset(g->used, 0, sizeof(g->used));
+        gen_add(g, 4, 0, 4, "", NULL, "CONFIG_DATA", NULL, 0);
+    } else {
+        const unsigned reg = a & 0xFC;
+        char pfx[40];
+        bdf(pfx, sizeof(pfx), (a >> 16) & 0xFF, (a >> 8) & 0xFF, "CONFIG_DATA:");
+        gen_func(g, f, 4, pfx, reg, reg + 4);
+        gen_gaps(g, pfx, reg);
+    }
+    if (!table_end(t, "pci-cam"))
+        return false;
+    v->table = &t->t;
+    return true;
+}
+
+
+/* Every function a configuration cycle reaches now, at its ECAM offset. */
+static void gen_ecam(gen *g, const uam_pci_bus *pb)
+{
+    for (const uam_pci_func *f = pb->funcs; f; f = f->next) {
+        const int bus = func_bus(f);
+        if (bus < 0)
+            continue;
+        char pfx[24];
+        bdf(pfx, sizeof(pfx), (unsigned)bus, f->devfn, "");
+        gen_func(g, f, (uint32_t)bus << 20 | f->devfn << 12, pfx, 0, UAM_PCI_CFG_SIZE);
+    }
+}
+
+static bool ecam_regs(const uam_device *d, uam_reg_view *v)
+{
+    uam_pci_bus *pb = UAM_CONTAINER_OF(d, uam_pci_bus, ecam);
+    pci_names *nm = names_of(pb);
+    if (!nm)
+        return false;
+    gen *h = calloc(1, sizeof(*h));
+    if (!h)
+        return false;
+    h->count_only = true;
+    h->hash = UINT64_C(0xCBF29CE484222325);
+    gen_ecam(h, pb);
+    const uint64_t hash = h->hash;
+    free(h);
+    if (!nm->ecam_built || hash != nm->ecam_hash) {
+        pci_table *t = &nm->ecam[nm->ecam_at ^= 1];
+        table_begin(t);
+        gen_ecam(&t->g, pb);
+        table_end(t, "pci-ecam");
+        nm->ecam_hash = hash;
+        nm->ecam_built = true;
+    }
+    pci_table *t = &nm->ecam[nm->ecam_at];
+    if (!t->t.nregs)
+        return false;
+    v->table = &t->t;
+    return true;
+}
+
+static void bus_destroy(uam_brick *brick)
+{
+    uam_pci_bus *pb = from_cam(uam_device_of(brick));
+    if (!pb->names)
+        return;
+    for (unsigned k = 0; k < 2; k++) {
+        table_free(&pb->names->cam[k]);
+        table_free(&pb->names->ecam[k]);
+    }
+    free(pb->names);
+    pb->names = NULL;
+}
+
+/* The bus's destroy frees only the names tools asked for; each function's model frees
+ * what its function holds (uam_pci_func_fini). */
 static const uam_device_ops cam_ops = {
     .brick = { .kind = UAM_KIND_DEVICE, .type = "pci,host-cam", .reset = bus_reset,
-               .save = bus_save, .restore = bus_restore },
-    .impl_min = 1, .impl_max = 4, .read = cam_read, .write = cam_write,
+               .save = bus_save, .restore = bus_restore, .destroy = bus_destroy },
+    .impl_min = 1, .impl_max = 4, .read = cam_read, .write = cam_write, .regs = cam_regs,
 };
 static const uam_device_ops ecam_ops = {
     .brick = { .kind = UAM_KIND_DEVICE, .type = "pci,host-ecam", .flags = UAM_BRICK_STATELESS },
-    .impl_min = 1, .impl_max = 4, .read = ecam_read, .write = ecam_write,
+    .impl_min = 1, .impl_max = 4, .read = ecam_read, .write = ecam_write, .regs = ecam_regs,
 };
 
 uam_pci_bus *uam_pci_bus_create(uam_machine *m, const char *name, uam_space *sys,
