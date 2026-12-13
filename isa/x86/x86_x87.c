@@ -70,6 +70,7 @@ typedef struct fpu {
     uint8_t    ftw;                 /* abridged: bit n = physical register n valid */
     uam_fp_ctx c;                   /* the instruction's: FCW.RC and FCW.PC */
     bool       nan_op;              /* a NaN operand: no DE (the NaN takes precedence) */
+    bool       stack_fault;         /* a stack overflow or underflow: only IE and SF */
 } fpu;
 
 static unsigned top(const fpu *f) { return (f->fsw >> 11) & 7; }
@@ -94,6 +95,7 @@ static uam_fpv st(fpu *f, unsigned i)
     if (!valid(f, i)) {                 /* stack underflow: the indefinite */
         fault(f, FSW_IE | FSW_SF);
         f->fsw &= (uint16_t)~FSW_C1;
+        f->stack_fault = true;
         return INDEFINITE;
     }
     return f->s->fpr[phys(f, i)];
@@ -111,6 +113,7 @@ static void push(fpu *f, uam_fpv v)
     unsigned t = (top(f) - 1) & 7;
     if ((f->ftw >> t) & 1) {        /* stack overflow */
         fault(f, FSW_IE | FSW_SF | FSW_C1);
+        f->stack_fault = true;
         v = INDEFINITE;
     }
     set_top(f, t);
@@ -154,12 +157,14 @@ static void set_eflags(fpu *f, uam_fpv a, uam_fpv b, bool ordered)
     uam_cpu_reg_write(cpu, X86_OFF_FLAG(X86_F_AF), 8, 0);
 }
 
-/* What the core raised that FSW reports: IE; ZE (a finite nonzero number divided by zero,
+/* What the core raised that FSW reports (nothing after a stack fault): IE; ZE (a finite nonzero number divided by zero,
  * FXTRACT of a zero); DE when neither of those nor a NaN operand takes precedence; OE, UE (tiny and inexact: the masked response) and PE, with C1
  * set when the result was rounded up. */
 static void report(fpu *f)
 {
     const uint32_t fl = f->c.flags;
+    if (f->stack_fault)
+        return;
     if (fl & UAM_FP_INVALID)
         f->fsw |= FSW_IE;
     else if (fl & UAM_FP_DIVZERO)
@@ -674,7 +679,7 @@ uint64_t x86_h_x87(void *env, uint64_t desc, uint64_t lin, uint64_t c, uam_statu
     fpu f = { cpu, s, (uint16_t)uam_cpu_reg_read(cpu, X86_OFF_FCW, 16),
               (uint16_t)uam_cpu_reg_read(cpu, X86_OFF_FSW, 16),
               (uint8_t)uam_cpu_reg_read(cpu, X86_OFF_FTW, 8),
-              uam_fp_ctx_make(&uam_fp_x87, UAM_FP_RNE), false };
+              uam_fp_ctx_make(&uam_fp_x87, UAM_FP_RNE), false, false };
     f.c.rm = rc_mode[(f.fcw >> 10) & 3];
     f.c.prec = pc_bits[(f.fcw >> 8) & 3];
     uam_status st = UAM_OK;
