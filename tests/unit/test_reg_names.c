@@ -242,6 +242,14 @@ static void test_fdc(void)
     tm_free(m);
 }
 
+static void test_mcs51_timer(void)
+{
+    uam_machine *m = tm_new(&uam_isa_mcs51);
+    uam_device *d = uam_mcs51_timer_create(m, "timer");
+    check_view("mcs51 timer", d, UAM_MCS51_TIMER_SIZE);
+    tm_free(m);
+}
+
 int main(void)
 {
     test_i8259();
@@ -251,6 +259,7 @@ int main(void)
     test_gic();
     test_ide();
     test_fdc();
+    test_mcs51_timer();
     if (fails) {
         fprintf(stderr, "%d failure(s)\n", fails);
         return 1;

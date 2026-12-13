@@ -5,11 +5,15 @@
  * access before the address space serves it (and the timer's callback, the interrupt
  * acknowledge and a pin change do the same first), and a timer is armed only for the
  * next overflow that would set a flag that is still clear.
+ *
+ * Register names for tools: a names-only table (uam/regs.h, UAM_REGS_DESCRIBE) through the
+ * `regs` op; the decode below does not use it, and the listing's values are tm_peek's.
  */
 #include <stdlib.h>
 
 #include "uam/dev/mcs51_timer.h"
 #include "uam/port.h"
+#include "uam/regs.h"
 
 enum { TF1 = 0x80, TR1 = 0x40, TF0 = 0x20, TR0 = 0x10, IE1 = 0x08, IT1 = 0x04, IE0 = 0x02, IT0 = 0x01 };
 enum { GATE = 0x8, CT = 0x4 };
@@ -254,12 +258,45 @@ static void tm_restore(uam_brick *brick, uam_state_reader *r)
         uam_state_get_signal(r, &m->irq[k]);
 }
 
+/* ---- names for tools (the MCS-51 user's manual's names) ---- */
+
+static const uam_field tcon_fields[] = {
+    { "IT0", 0, 1 }, { "IE0", 1, 1 }, { "IT1", 2, 1 }, { "IE1", 3, 1 }, { "TR0", 4, 1 },
+    { "TF0", 5, 1 }, { "TR1", 6, 1 }, { "TF1", 7, 1 },
+};
+/* C/T: counter when set, timer when clear (the T is active low). */
+static const uam_field tmod_fields[] = {
+    { "T0_M", 0, 2 }, { "T0_C_T_N", 2, 1 }, { "T0_GATE", 3, 1 },
+    { "T1_M", 4, 2 }, { "T1_C_T_N", 6, 1 }, { "T1_GATE", 7, 1 },
+};
+static const uam_reg tm_names[] = {
+    { .name = "TCON", .off = 0, .width = 1, .fields = tcon_fields,
+      .nfields = UAM_ARRAY_LEN(tcon_fields) },
+    { .name = "TMOD", .off = 1, .width = 1, .fields = tmod_fields,
+      .nfields = UAM_ARRAY_LEN(tmod_fields) },
+    { .name = "TL0", .off = 2, .width = 1 },
+    { .name = "TL1", .off = 3, .width = 1 },
+    { .name = "TH0", .off = 4, .width = 1 },
+    { .name = "TH1", .off = 5, .width = 1 },
+};
+static const uam_reg_table tm_table = {
+    .name = "mcs51-timer", .regs = tm_names, .nregs = UAM_ARRAY_LEN(tm_names),
+    .flags = UAM_REGS_DESCRIBE,
+};
+
+static bool tm_regs(const uam_device *d, uam_reg_view *v)
+{
+    (void)d;
+    v->table = &tm_table;
+    return true;
+}
+
 static const uam_device_ops tm_ops = {
     .brick = { .kind = UAM_KIND_DEVICE, .type = "uam,mcs51-timer", .seal = tm_seal,
                .reset = tm_reset,
                .save = tm_save, .restore = tm_restore, .destroy = tm_destroy },
     .impl_min = 1, .impl_max = 1, .read = tm_read, .peek = tm_peek, .write = tm_write,
-    .sync = tm_sync,
+    .sync = tm_sync, .regs = tm_regs,
 };
 
 static void acknowledge(m51timer *m, unsigned k);
