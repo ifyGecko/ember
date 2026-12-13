@@ -517,11 +517,11 @@ static bool reg_form(fpu *f, unsigned op, unsigned modrm)
         if (r == 5 || r == 6) { set_eflags(f, st(f, 0), st(f, i), r == 6); return true; }
         return false;
     case 0xDC: case 0xDE:
-        if (r == 2 || r == 3) {                                               /* FCOM/FCOMP aliases */
+        if (r == 2 || r == 3) {     /* DC: FCOM2, FCOMP3; DE: FCOMP5, FCOMPP (DE D9 only) */
             if (op == 0xDE && r == 3 && i != 1) return false;
             set_cc(f, st(f, 0), st(f, i), true);
-            pop(f);
-            if (op == 0xDE) pop(f);                                           /* FCOMPP */
+            if (r == 3) pop(f);
+            if (op == 0xDE) pop(f);
             return true;
         }
         /* ST(i) = ST(i) op ST(0), with the subtract/divide directions swapped */
