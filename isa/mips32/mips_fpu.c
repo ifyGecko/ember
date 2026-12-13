@@ -1,31 +1,30 @@
 /*
- * mips_fpu.c - The MIPS32 release 2 floating-point unit (CP1): single and double
- * precision, 32- and 64-bit integer conversions, the 16 compare conditions into
- * eight condition codes, unfused multiply-add (COP1X), indexed loads and stores,
- * and the FCSR's rounding mode, flags, enables and cause bits.
+ * mips_fpu.c - The MIPS32 release 2 floating-point unit (CP1): binary32 and binary64,
+ * 32- and 64-bit integer conversions, the 16 compare conditions into eight condition
+ * codes, unfused multiply-add (COP1X), indexed loads and stores, and the FCSR's rounding
+ * mode, flags, enables and cause bits.
  *
  * Status.FR selects the register model (lift-time, from cpu->priv): with FR = 1 a
- * 64-bit FPR per register; with FR = 0 32-bit registers, a double in an even/odd
+ * 64-bit FPR per register; with FR = 0 32-bit registers, a binary64 in an even/odd
  * pair (mips.h has the layout). Loads, stores and moves are lifted inline; every
  * arithmetic, conversion and compare instruction is one helper that reads its
  * operands from the register file and writes its result and FCSR.
  *
- * Arithmetic runs on the host's IEEE binary64/binary32 in FCSR.RM's rounding mode,
- * with the architecture's rules where hosts differ: NaNs use the legacy encoding
- * (quiet = fraction MSB clear), every NaN result is the default NaN (0x7FBFFFFF,
- * 0x7FF7FFFFFFFFFFFF) and a signalling NaN operand is an invalid operation; an
- * invalid conversion to an integer gives 2^31-1 (2^63-1); tininess is detected
- * before rounding. Single-precision results are computed with round-to-odd in
- * double and then rounded once, which is exact. FCSR.FS flushes subnormal results
- * to zero (inputs are used as they are). An enabled exception raises the
+ * Arithmetic, conversions and compares compute on the software floating-point core
+ * (uam/fp.h) with the MIPS rules (uam_fp_mips): NaNs use the legacy encoding (quiet =
+ * fraction MSB clear), every NaN result is the default NaN (0x7FBFFFFF,
+ * 0x7FF7FFFFFFFFFFFF) and a signalling NaN operand is an invalid operation; tininess is
+ * detected before rounding. FCSR.RM picks the core's rounding mode; the core's flags
+ * become the V Z O U I bits, U when tiny and inexact or tiny with U enabled. An invalid
+ * conversion to an integer gives 2^31-1 (2^63-1). FCSR.FS flushes subnormal results to
+ * zero, with U and I (inputs are used as they are). An enabled exception raises the
  * floating-point exception with FCSR.Cause set and the destination unchanged; no
  * operation raises Unimplemented Operation (subnormals are handled in "hardware").
- * MADD/MSUB/NMADD/NMSUB round the product, then the sum.
+ * MADD/MSUB/NMADD/NMSUB round the product, then the sum. RECIP is the correctly rounded
+ * 1 / fs, RSQRT the rounded reciprocal of the rounded square root. Integer arithmetic
+ * only: the results and FCSR bits are the same on every host.
  */
-#include <fenv.h>
-#include <float.h>
-#include <math.h>
-#include <string.h>
+#include "uam/fp.h"
 
 #include "mips.h"
 
@@ -40,13 +39,8 @@ enum { X_I = 1, X_U = 2, X_O = 4, X_Z = 8, X_V = 16 };
 
 #define S_DEFAULT_NAN 0x7FBFFFFFu
 #define D_DEFAULT_NAN UINT64_C(0x7FF7FFFFFFFFFFFF)
-
-static const int host_rm[4] = { FE_TONEAREST, FE_TOWARDZERO, FE_UPWARD, FE_DOWNWARD };
-
-static double   dbl(uint64_t u) { double d; memcpy(&d, &u, 8); return d; }
-static uint64_t dbits(double d) { uint64_t u; memcpy(&u, &d, 8); return u; }
-static float    flt(uint32_t u) { float f; memcpy(&f, &u, 4); return f; }
-static uint32_t fbits(float f)  { uint32_t u; memcpy(&u, &f, 4); return u; }
+#define S_ONE         0x3F800000u
+#define D_ONE         UINT64_C(0x3FF0000000000000)
 
 static bool d_nan(uint64_t u)  { return (u & UINT64_C(0x7FF0000000000000)) == UINT64_C(0x7FF0000000000000) && (u << 12); }
 static bool d_snan(uint64_t u) { return d_nan(u) && (u & (UINT64_C(1) << 51)); }   /* legacy: MSB set */
@@ -76,172 +70,115 @@ static void set_fcsr(uam_cpu *cpu, uint32_t v) { uam_cpu_reg_write(cpu, MIPS_FCS
 /* A result and the exceptions (X_*) the operation raised. */
 typedef struct { uint64_t r; unsigned x; } fres;
 
-/* The host's flags as X_* bits (underflow is decided separately). */
-static unsigned host_x(void)
+/* FCSR.RM -> the core's rounding mode. */
+static const uint8_t fp_rm[4] = { UAM_FP_RNE, UAM_FP_RTZ, UAM_FP_RUP, UAM_FP_RDN };
+
+/* The context of an instruction: FCSR.RM's mode, FS's flush of subnormal results. */
+static uam_fp_ctx ctx_of(uint32_t f)
 {
-    int e = fetestexcept(FE_ALL_EXCEPT);
-    return (e & FE_INEXACT ? X_I : 0) | (e & FE_OVERFLOW ? X_O : 0)
-         | (e & FE_DIVBYZERO ? X_Z : 0) | (e & FE_INVALID ? X_V : 0);
+    uam_fp_ctx c = uam_fp_ctx_make(&uam_fp_mips, fp_rm[FCSR_RM(f)]);
+    if (f & FCSR_FS)
+        c.ftz = UAM_FP_FTZ_SUBNORMAL;
+    return c;
+}
+
+/* The X_* bits of what the core raised: U when tiny and inexact, or tiny with U
+ * enabled (each operation's own tininess: UNDERFLOW is ORed per operation). */
+static unsigned x_of(uint32_t fl, uint32_t f)
+{
+    return (fl & UAM_FP_INVALID ? X_V : 0) | (fl & UAM_FP_DIVZERO ? X_Z : 0)
+         | (fl & UAM_FP_OVERFLOW ? X_O : 0) | (fl & UAM_FP_INEXACT ? X_I : 0)
+         | ((fl & UAM_FP_UNDERFLOW) || ((fl & UAM_FP_TINY) && (FCSR_ENABLES(f) & X_U)) ? X_U : 0);
 }
 
 enum dop { OP_ADD, OP_SUB, OP_MUL, OP_DIV, OP_SQRT };
 
-static double host_op(enum dop op, double a, double b)
+static uam_fpv val(bool single, uint64_t u) { return single ? uam_fp_b32((uint32_t)u) : uam_fp_b64(u); }
+
+/* The old code's binary32 tininess, reproduced for now: it was read from the result
+ * rounded in FCSR.RM (its toward-zero conversion was folded into the rounded one), so
+ * an exact result below 2^-126 that rounds to 2^-126 was not tiny. fl: this
+ * operation's flags. */
+static uint32_t old_tiny_s(uint32_t fl, uint64_t r)
 {
-    volatile double va = a, vb = b;
+    if ((fl & UAM_FP_TINY) && (r & 0x7FFFFFFFu) == 0x00800000u)
+        fl &= ~(UAM_FP_TINY | UAM_FP_UNDERFLOW);
+    return fl;
+}
+
+/* One basic operation on the bits of a and b, in c's mode, with c's flags. */
+static uint64_t arith(uam_fp_ctx *c, enum dop op, bool single, uint64_t a, uint64_t b)
+{
+    const uam_fp_fmt f = single ? UAM_FP_B32 : UAM_FP_B64;
+    const uam_fpv A = val(single, a), B = val(single, b);
+    const uint32_t before = c->flags;
+    uam_fpv r;
+    c->flags = 0;
     switch (op) {
-    case OP_ADD:  return va + vb;
-    case OP_SUB:  return va - vb;
-    case OP_MUL:  return va * vb;
-    case OP_DIV:  return va / vb;
-    default:      return sqrt(va);
+    case OP_ADD:  r = uam_fp_add(c, f, f, A, B); break;
+    case OP_SUB:  r = uam_fp_sub(c, f, f, A, B); break;
+    case OP_MUL:  r = uam_fp_mul(c, f, f, A, B); break;
+    case OP_DIV:  r = uam_fp_div(c, f, f, A, B); break;
+    default:      r = uam_fp_sqrt(c, f, f, A); break;
     }
+    if (single && (op == OP_ADD || op == OP_SUB) && c->rm == UAM_FP_RDN && r.m == 0x80000000u
+        && !(c->flags & UAM_FP_INEXACT)) {
+        /* The binary32 sum was computed toward zero first: an exact zero sum of
+         * opposite signs came out +0 toward minus infinity too. */
+        uint32_t bs = (uint32_t)b ^ (op == OP_SUB ? 0x80000000u : 0);
+        if (!((uint32_t)a == 0x80000000u && bs == 0x80000000u))
+            r.m = 0;
+    }
+    c->flags = before | (single ? old_tiny_s(c->flags, r.m) : c->flags);
+    return r.m;
 }
 
-/* Underflow from a result r (rounded) and rz (the same operation rounded toward
- * zero): tiny before rounding iff |rz| < min normal, or rz = 0 with an inexact
- * result. Signalled when tiny and inexact, or tiny with U enabled. */
-static unsigned underflow(double rz, bool inexact, bool single, bool u_enabled)
+/* One operation of the helper: its result and X_* bits. */
+static fres arith1(enum dop op, bool single, uint64_t a, uint64_t b, uint32_t f)
 {
-    double mn = single ? (double)FLT_MIN : DBL_MIN;
-    bool tiny = fabs(rz) < mn && (rz != 0 || inexact);
-    return tiny && (inexact || u_enabled) ? X_U : 0;
-}
-
-/* Flush a subnormal result to zero (FCSR.FS). */
-static void flush(fres *o, bool single)
-{
-    bool sub = single ? ((o->r & 0x7F800000u) == 0 && (o->r & 0x7FFFFFu))
-                      : ((o->r & UINT64_C(0x7FF0000000000000)) == 0 && (o->r << 12));
-    if (sub) {
-        o->r &= single ? 0x80000000u : UINT64_C(0x8000000000000000);
-        o->x |= X_U | X_I;
-    }
-}
-
-/* One basic operation in double: round-to-odd (for a single result) or in rm. */
-static fres d_arith(enum dop op, uint64_t A, uint64_t B, bool single, uint32_t f)
-{
-    fres o = { 0, 0 };
-    bool nanin = d_nan(A) || (op != OP_SQRT && d_nan(B));
-    if (d_snan(A) || (op != OP_SQRT && d_snan(B)))
-        o.x |= X_V;
-    if (nanin) {
-        o.r = single ? S_DEFAULT_NAN : D_DEFAULT_NAN;
-        return o;
-    }
-    double a = dbl(A), b = dbl(B);
-    fesetround(FE_TOWARDZERO);
-    feclearexcept(FE_ALL_EXCEPT);
-    double rz = host_op(op, a, b);
-    unsigned xz = host_x();
-    if (xz & (X_V)) {                       /* inf-inf, 0*inf, 0/0, inf/inf, sqrt(<0) */
-        o.x |= X_V;
-        o.r = single ? S_DEFAULT_NAN : D_DEFAULT_NAN;
-        fesetround(FE_TONEAREST);
-        return o;
-    }
-    if (single) {
-        /* round-to-odd in double, then once to single in rm */
-        uint64_t odd = dbits(rz);
-        if ((xz & X_I) && !isinf(rz))
-            odd |= 1;
-        double dv = dbl(odd);
-        fesetround(host_rm[FCSR_RM(f)]);
-        feclearexcept(FE_ALL_EXCEPT);
-        volatile float r = (float)dv;
-        unsigned x = host_x() & (X_O | X_I);
-        fesetround(FE_TOWARDZERO);
-        volatile float rzs = (float)dv;
-        fesetround(FE_TONEAREST);
-        bool inexact = (x & X_I) || (xz & X_I);
-        if (xz & X_Z) x |= X_Z;
-        if (inexact) x |= X_I;
-        x |= underflow((double)rzs, inexact, true, FCSR_ENABLES(f) & X_U);
-        o.r = fbits(r);
-        o.x |= x;
-        return o;
-    }
-    fesetround(host_rm[FCSR_RM(f)]);
-    feclearexcept(FE_ALL_EXCEPT);
-    double r = host_op(op, a, b);
-    unsigned x = host_x() & (X_O | X_I | X_Z);
-    fesetround(FE_TONEAREST);
-    x |= underflow(rz, x & X_I, false, FCSR_ENABLES(f) & X_U);
-    o.r = dbits(r);
-    o.x |= x;
-    return o;
-}
-
-/* Widen a single operand exactly; a NaN keeps its signalling-ness (for d_arith). */
-static uint64_t widen(uint32_t s)
-{
-    if (s_nan(s))
-        return (s_snan(s) ? UINT64_C(0x7FF8000000000000) : UINT64_C(0x7FF0000000000001));
-    return dbits((double)flt(s));
-}
-
-static fres arith(enum dop op, bool single, uint64_t a, uint64_t b, uint32_t f)
-{
-    fres o = single ? d_arith(op, widen((uint32_t)a), widen((uint32_t)b), true, f)
-                    : d_arith(op, a, b, false, f);
-    if (f & FCSR_FS)
-        flush(&o, single);
+    uam_fp_ctx c = ctx_of(f);
+    fres o;
+    o.r = arith(&c, op, single, a, b);
+    o.x = x_of(c.flags, f);
     return o;
 }
 
 /* ---- conversions ------------------------------------------------------- */
 
-/* Float (as double) to a 32- or 64-bit integer in rounding mode rm. */
-static fres to_int(double v, bool nan, int rm, bool l)
+/* To a 32- or 64-bit integer in rounding mode rm (uam_fp_rm). */
+static fres to_int(bool single, uint64_t a, uint8_t rm, bool l)
 {
-    fres o = { 0, 0 };
-    const double lim = l ? 9223372036854775808.0 : 2147483648.0;
-    uint64_t dflt = l ? UINT64_C(0x7FFFFFFFFFFFFFFF) : 0x7FFFFFFFu;
-    if (nan || isinf(v)) {
+    fres o;
+    uam_fp_ctx c = uam_fp_ctx_make(&uam_fp_mips, rm);
+    uint64_t v = uam_fp_to_int(&c, single ? UAM_FP_B32 : UAM_FP_B64, val(single, a), l ? 64 : 32,
+                               true, rm, 0);
+    if (c.flags & UAM_FP_INVALID) {
         o.x = X_V;
-        o.r = dflt;
+        o.r = l ? UINT64_C(0x7FFFFFFFFFFFFFFF) : 0x7FFFFFFFu;
         return o;
     }
-    /* The integer part and the remainder are exact; round from them (not rint, whose
-     * rounding mode the compiler may assume). */
-    double r = trunc(v), frac = v - r;
-    bool inexact = frac != 0;
-    if (inexact) {
-        switch (rm) {
-        case 0: /* nearest, ties to even */
-            if (fabs(frac) > 0.5 || (fabs(frac) == 0.5 && fmod(r, 2.0) != 0))
-                r += frac > 0 ? 1 : -1;
-            break;
-        case 2: if (frac > 0) r += 1; break;   /* toward +inf */
-        case 3: if (frac < 0) r -= 1; break;   /* toward -inf */
-        default: break;                         /* toward zero */
-        }
-    }
-    if (r >= lim || r < -lim) {
-        o.x = X_V;
-        o.r = dflt;
-        return o;
-    }
-    o.r = l ? (uint64_t)(int64_t)r : (uint32_t)(int32_t)r;
-    o.x = inexact ? X_I : 0;
+    o.r = l ? v : (uint32_t)v;
+    o.x = c.flags & UAM_FP_INEXACT ? X_I : 0;
     return o;
 }
 
 static fres int_to(int64_t v, bool single, uint32_t f)
 {
-    fres o = { 0, 0 };
-    fesetround(host_rm[FCSR_RM(f)]);
-    feclearexcept(FE_ALL_EXCEPT);
-    if (single) {
-        volatile float r = (float)v;
-        o.r = fbits(r);
-    } else {
-        volatile double r = (double)v;
-        o.r = dbits(r);
-    }
-    o.x = fetestexcept(FE_INEXACT) ? X_I : 0;
-    fesetround(FE_TONEAREST);
+    fres o;
+    uam_fp_ctx c = ctx_of(f);
+    o.r = uam_fp_from_int(&c, single ? UAM_FP_B32 : UAM_FP_B64, (uint64_t)v, 64, true, 0).m;
+    o.x = c.flags & UAM_FP_INEXACT ? X_I : 0;
+    return o;
+}
+
+/* Between the formats (CVT.S.D rounds, CVT.D.S is exact). */
+static fres convert(bool to_single, uint64_t a, uint32_t f)
+{
+    fres o;
+    uam_fp_ctx c = ctx_of(f);
+    o.r = to_single ? uam_fp_convert(&c, UAM_FP_B32, UAM_FP_B64, uam_fp_b64(a)).m
+                    : uam_fp_convert(&c, UAM_FP_B64, UAM_FP_B32, uam_fp_b32((uint32_t)a)).m;
+    o.x = x_of(to_single ? old_tiny_s(c.flags, o.r) : c.flags, f);
     return o;
 }
 
@@ -283,15 +220,15 @@ static uint64_t ri(uam_cpu *cpu, uam_status *st)
 }
 
 /* C.cond.fmt: bit 0 unordered, 1 equal, 2 less, 3 signalling (also on quiet NaNs). */
-static void compare(uam_cpu *cpu, unsigned cond, unsigned cc, bool nanA, bool nanB, bool snan,
-                    double a, double b, uam_status *st)
+static void compare(uam_cpu *cpu, unsigned cond, unsigned cc, bool single, uint64_t a, uint64_t b,
+                    uam_status *st)
 {
-    unsigned x = 0;
-    bool un = nanA || nanB;
-    if (snan || (un && (cond & 8)))
-        x |= X_V;
-    bool r = (un && (cond & 1)) || (!un && a == b && (cond & 2)) || (!un && a < b && (cond & 4));
-    if (commit(cpu, x, st))
+    uam_fp_ctx c = uam_fp_ctx_make(&uam_fp_mips, UAM_FP_RNE);
+    int k = uam_fp_compare(&c, single ? UAM_FP_B32 : UAM_FP_B64, val(single, a), val(single, b),
+                           cond & 8);
+    bool r = (k == UAM_FP_UN && (cond & 1)) || (k == UAM_FP_EQ && (cond & 2))
+          || (k == UAM_FP_LT && (cond & 4));
+    if (commit(cpu, c.flags & UAM_FP_INVALID ? X_V : 0, st))
         set_fcc(cpu, cc, r);
 }
 
@@ -305,16 +242,15 @@ static uint64_t cop1x(uam_cpu *cpu, uint32_t i, uam_status *st)
     uint32_t f = fcsr(cpu);
     uint64_t A = single ? get_s(cpu, fs) : get_d(cpu, fs), B = single ? get_s(cpu, ft) : get_d(cpu, ft);
     uint64_t C = single ? get_s(cpu, fr) : get_d(cpu, fr);
-    fres p = arith(OP_MUL, single, A, B, f);
-    fres s = arith(kind & 1 ? OP_SUB : OP_ADD, single, p.r, C, f);
-    unsigned x = p.x | s.x;
-    uint64_t r = s.r;
+    uam_fp_ctx c = ctx_of(f);
+    uint64_t p = arith(&c, OP_MUL, single, A, B);
+    uint64_t r = arith(&c, kind & 1 ? OP_SUB : OP_ADD, single, p, C);
     if (kind >= 6) {                                   /* negate a non-NaN result */
         bool nan = single ? s_nan((uint32_t)r) : d_nan(r);
         if (!nan)
             r ^= single ? 0x80000000u : UINT64_C(0x8000000000000000);
     }
-    if (commit(cpu, x, st)) {
+    if (commit(cpu, x_of(c.flags, f), st)) {
         if (single) set_s(cpu, fd, (uint32_t)r);
         else        set_d(cpu, fd, r);
     }
@@ -350,31 +286,31 @@ uint64_t mips_fpu_op(void *env, uint64_t insn, uint64_t b, uint64_t c, uam_statu
 
     uint64_t A = S ? get_s(cpu, fs) : get_d(cpu, fs);
     uint64_t B = S ? get_s(cpu, ft) : get_d(cpu, ft);
-    bool nanA = S ? s_nan((uint32_t)A) : d_nan(A), nanB = S ? s_nan((uint32_t)B) : d_nan(B);
-    bool snA = S ? s_snan((uint32_t)A) : d_snan(A), snB = S ? s_snan((uint32_t)B) : d_snan(B);
-    double a = S ? (double)flt((uint32_t)A) : dbl(A), bb = S ? (double)flt((uint32_t)B) : dbl(B);
+    bool nanA = S ? s_nan((uint32_t)A) : d_nan(A);
+    bool snA = S ? s_snan((uint32_t)A) : d_snan(A);
     fres o = { 0, 0 };
-    bool wd = D;                 /* destination format: double? */
+    bool wd = D;                 /* destination format: binary64? */
 
     if (fn >= 48) {              /* C.cond.fmt cc, fs, ft */
         if ((i >> 6) & 3)
             return ri(cpu, st);
-        compare(cpu, fn & 15, (i >> 8) & 7, nanA, nanB, snA || snB, a, bb, st);
+        compare(cpu, fn & 15, (i >> 8) & 7, S, A, B, st);
         return 0;
     }
     switch (fn) {
-    case 0: o = arith(OP_ADD, S, A, B, f); break;
-    case 1: o = arith(OP_SUB, S, A, B, f); break;
-    case 2: o = arith(OP_MUL, S, A, B, f); break;
-    case 3: o = arith(OP_DIV, S, A, B, f); break;
-    case 4: o = arith(OP_SQRT, S, A, 0, f); break;
+    case 0: o = arith1(OP_ADD, S, A, B, f); break;
+    case 1: o = arith1(OP_SUB, S, A, B, f); break;
+    case 2: o = arith1(OP_MUL, S, A, B, f); break;
+    case 3: o = arith1(OP_DIV, S, A, B, f); break;
+    case 4: o = arith1(OP_SQRT, S, A, 0, f); break;
     case 21: /* RECIP = 1 / fs */
-        o = arith(OP_DIV, S, S ? 0x3F800000u : dbits(1.0), A, f);
+        o = arith1(OP_DIV, S, S ? S_ONE : D_ONE, A, f);
         break;
     case 22: { /* RSQRT = 1 / sqrt(fs) */
-        fres q = arith(OP_SQRT, S, A, 0, f);
-        o = arith(OP_DIV, S, S ? 0x3F800000u : dbits(1.0), q.r, f);
-        o.x |= q.x;
+        uam_fp_ctx cx = ctx_of(f);
+        uint64_t q = arith(&cx, OP_SQRT, S, A, 0);
+        o.r = arith(&cx, OP_DIV, S, S ? S_ONE : D_ONE, q);
+        o.x = x_of(cx.flags, f);
         break;
     }
     case 5: case 7: /* ABS / NEG: arithmetic (legacy) on NaNs */
@@ -404,10 +340,10 @@ uint64_t mips_fpu_op(void *env, uint64_t insn, uint64_t b, uint64_t c, uam_statu
     case 8: case 9: case 10: case 11:     /* ROUND TRUNC CEIL FLOOR .L */
     case 12: case 13: case 14: case 15:   /* ... .W */
     case 36: case 37: {                   /* CVT.W CVT.L (FCSR.RM) */
-        static const int rmk[4] = { 0, 1, 2, 3 };   /* nearest, zero, +inf, -inf */
-        int rm = fn >= 36 ? (int)FCSR_RM(f) : rmk[fn & 3];
+        /* nearest, zero, +inf, -inf: the order of FCSR.RM */
+        uint8_t rm = fp_rm[fn >= 36 ? FCSR_RM(f) : (fn & 3)];
         bool l = fn >= 36 ? fn == 37 : fn < 12;
-        o = to_int(a, nanA, rm, l);
+        o = to_int(S, A, rm, l);
         if (!l) {
             if (commit(cpu, o.x, st))
                 set_s(cpu, fd, (uint32_t)o.r);
@@ -419,39 +355,13 @@ uint64_t mips_fpu_op(void *env, uint64_t insn, uint64_t b, uint64_t c, uam_statu
     case 32: /* CVT.S.D */
         if (!D)
             return ri(cpu, st);
-        {
-            fres r = { 0, 0 };
-            if (nanA) {
-                r.r = S_DEFAULT_NAN;
-                r.x = snA ? X_V : 0;
-            } else {
-                /* rounding a double to single: as an operation x + 0 in single */
-                fesetround(host_rm[FCSR_RM(f)]);
-                feclearexcept(FE_ALL_EXCEPT);
-                volatile float v = (float)a;
-                unsigned x = host_x() & (X_O | X_I);
-                fesetround(FE_TOWARDZERO);
-                volatile float vz = (float)a;
-                fesetround(FE_TONEAREST);
-                x |= underflow((double)vz, x & X_I, true, FCSR_ENABLES(f) & X_U);
-                r.r = fbits(v);
-                r.x = x;
-                if (f & FCSR_FS)
-                    flush(&r, true);
-            }
-            o = r;
-        }
+        o = convert(true, A, f);
         wd = false;
         break;
     case 33: /* CVT.D.S: exact */
         if (!S)
             return ri(cpu, st);
-        if (nanA) {
-            o.r = D_DEFAULT_NAN;
-            o.x = snA ? X_V : 0;
-        } else {
-            o.r = dbits(a);
-        }
+        o = convert(false, A, f);
         wd = true;
         break;
     default:

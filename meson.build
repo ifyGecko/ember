@@ -13,7 +13,8 @@
 # Libraries, one per module group (each is also contained in libuam.a):
 #   libuam-core.a     IR, bus, scheduler, signals/chardev/netdev plumbing, links (ports,
 #                     nodes, the hub), executor, analysis passes, loader, machine, world
-#   libuam-riscv.a    RISC-V ISA module          libuam-mips.a   MIPS32 ISA module
+#   libuam-riscv.a    RISC-V ISA module
+#   libuam-mips.a     MIPS32 ISA module (its FPU computes on libuam-fp.a)
 #   libuam-arm.a      ARM (AArch32) ISA module
 #   libuam-ppc.a      32-bit PowerPC ISA module (its FPU computes on libuam-fp.a)
 #   libuam-x86.a      x86-64 ISA module
