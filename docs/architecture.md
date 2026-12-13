@@ -145,7 +145,7 @@ alone, and a board-side program that names `m->bus` fails to compile
 | `common.h` | Types every module shares: status codes, the bit-vector helpers that implement the IR's width rules, logging (a threshold and a stamp switch, atomic, `uam_log_get_threshold`/`_set_threshold`, `uam_log_get_stamp`/`_set_stamp`; each line written with one call), the origin of the current access (`uam_origin_get`, a provider per host thread), subscriber lists, the ABI version (`UAM_ABI_VERSION`) | the core |
 | `access.h` | Memory access attributes (byte order, alignment, physical, unprivileged, ...): the vocabulary the IR's memory ops and the bus share, so that neither header includes the other; and the record of an access (`uam_access`: the master, a hart or a DMA device or NULL for a tool, and the flags with the master's state bits, `UAM_ACC_USER`, `UAM_ACC_SECURE` and the board's four `UAM_ACC_BOARD`) | data only |
 | `cmp.h` | The compare pass (`UAM_OP_CMPLOG` in front of each compare it recognises in the IR, flags ISAs' compares and constant offsets included) and the state it reports to: the log of a run's distinct (site, a, b), for a fuzzer's input-to-state stage; on a machine, the observing instrument `uam_cmp_create` (type `cmp`, on a hart or every hart; `uam_cmp_attach` detaches and attaches its state) | `analysis/cmp.c` (the pass), `src/exec/cmp.c` (the state, `uam_exec_set_cmp`), `src/machine/hart_tools.c` (the instrument) |
-| `fp.h` | The software floating-point core: binary32, binary64 and the x87's 80-bit format as raw bits (`uam_fpv`), an architecture's parameter set (`uam_fp_arch`: the NaN rule and default NaN, the signalling-NaN convention, tininess before or after rounding, the invalid result of infinity times zero plus a quiet NaN) and the five sets ember defines (`uam_fp_mips`, `_ppc`, `_xtensa`, `_sse`, `_x87`), the context of a call (`uam_fp_ctx`: the set, the rounding mode, flush-to-zero and denormals-are-zero, the exponent-wrapped results, the x87 precision) and the flag word it accumulates (the IEEE exceptions, the invalid operation's causes, `TINY`, `ROUNDED_UP`, `DENORMAL`); the operations: add, subtract, multiply, divide, square root, fused multiply-add (with the negations and NaN orders of the architectures), conversions between formats and with integers, make-integral, scale, exponent, significand, the partial and full remainders, compare, min/max, class, quiet. Integer arithmetic only, no floating point of the host: the same bits on every host; linked only by a program that calls it | `src/fp/` (`fp_core.c`: reading a value, the NaN rules, the one rounder, the arithmetic; `fp_conv.c`: the conversions and the rest; `fp_arch.c`: the five sets; `fp_int.h`: the 128-bit integer helpers, with the compiler's wide integers or without) |
+| `fp.h` | The software floating-point core: binary32, binary64 and the x87's 80-bit format as raw bits (`uam_fpv`), an architecture's parameter set (`uam_fp_arch`: the NaN rule and default NaN, the signalling-NaN convention, tininess before or after rounding, the invalid result of infinity times zero plus a quiet NaN) and the five sets ember defines (`uam_fp_mips`, `_ppc`, `_xtensa`, `_sse`, `_x87`), the context of a call (`uam_fp_ctx`: the set, the rounding mode, flush-to-zero and denormals-are-zero, the exponent-wrapped results, the x87 precision) and the flag word it accumulates (the IEEE exceptions, the invalid operation's causes, `TINY`, `ROUNDED_UP`, `DENORMAL`); the operations: add, subtract, multiply, divide, square root, fused multiply-add (with the negations and NaN orders of the architectures), conversions between formats and with integers, make-integral, scale, exponent, significand, the partial and full remainders, compare, min/max, class, quiet; and the 80-bit format's elementary functions for the x87 transcendentals (2^x - 1, y log2 x, y log2(x + 1), atan2, tan, sin and cos: below one unit in the last place, not correctly rounded, the argument of tan, sin and cos reduced with the mathematical pi). Integer arithmetic only, no floating point of the host: the same bits on every host; linked only by a program that calls it | `src/fp/` (`fp_core.c`: reading a value, the NaN rules, the one rounder, the arithmetic; `fp_conv.c`: the conversions and the rest; `fp_arch.c`: the five sets; `fp_elem.c`: the elementary functions, with their tables in `fp_elem_tab.h`; `fp_int.h`: the 128-bit integer helpers, with the compiler's wide integers or without) |
 
 ## 3. Dependency rules
 
@@ -252,7 +252,8 @@ src/include/uam/  bus.h sched.h exec.h machine_core.h (the core's)
 src/ir/           builder.c verify.c print.c opt.c pass.c ir_eval.h
 src/fp/           fp_core.c (reading a value, the NaN rules, the one rounder, the arithmetic)
                   fp_conv.c (conversions, make-integral, scale, remainders, compare, min/max,
-                  class) fp_arch.c (the five architecture sets) fp_int.h (128-bit integer
+                  class) fp_arch.c (the five architecture sets) fp_elem.c fp_elem_tab.h
+                  (the x80 elementary functions and their tables) fp_int.h (128-bit integer
                   helpers, the unpacked form; libuam-fp.a)
 src/core/         bus.c sched.c common.c chardev.c netdev.c state.c link.c (ports, nodes, timed
                   delivery, grants, a node's saved state) link_hub.c (the hub: routing, granting)
@@ -302,7 +303,7 @@ isa/z80/          z80_lift.c z80_system.c z80.h (private)
 isa/xtensa/       xtensa_decode.c xtensa_opc.h (generated) xtensa_lift.c xtensa_system.c
                   xtensa_fpu.c xtensa.h (private)
 isa/x86/          x86_decode.c x86_decode.h x86_lift*.[ch] x86_string.c x86_sse*.c x86_x87.c
-                  x86_x87_host.c x86_helpers.c
+                  x86_helpers.c
                   x86_mmu.c x86_seg.c x86_task.c x86_msr.c x86_smm.c x86_gdb.c x86_system.c
                   x86.h (private)
 devices/          clint.c plic.c gic.c uart16550.c test_finisher.c unknown_mmio.c unimp.c
@@ -423,8 +424,10 @@ tests/monitor/    monitor-check.py  (the monitor over its ways in, uam-mon)
                   monitor-names-check.py  (hart= and space= in its commands, on rv32-mips-test)
                   monitor-domain-check.py  (bricks and reset DOMAIN on rv32-domain-test)
 tests/fp/         gen_fp_vectors.py (the core's vectors by exact rational arithmetic)
+                  gen_fp_elem_tab.py (the elementary functions' tables, fp_elem_tab.h)
+                  pi_distance.py (how close an 80-bit number comes to a multiple of pi/2)
                   no-host-float.sh (no floating point of the host in the core: its sources,
-                  the names libuam-fp.a needs, its instructions)
+                  the names libuam-fp.a needs, its instructions; and in the x87 model)
 tests/headers/    header-check.sh board_side.c  (every installed header alone; a board-side
                   program that reaches inside a machine does not compile)
 tests/mixed/      rv.c mips.c mixed.h rv-start.S mips-start.S rv.ld mips.ld  (an RV32 and a big-endian MIPS32 hart sharing RAM and a
@@ -920,8 +923,8 @@ devices.
   writing only while it places a block or links a slot, and AArch64 code never touches `x18`.
   The x87 model keeps its registers in the 80-bit format and computes on them with the
   software floating-point core (`isa/x86/x86_x87.c` on `uam/fp.h`, held to a real x87 by
-  `test_f80` and `test_x87`), so x86 guests get the same answers on every host; only the
-  transcendentals use the host's `long double` (`isa/x86/x86_x87_host.c`).
+  `test_f80` and `test_x87`), so x86 guests get the same answers on every host, the
+  transcendentals included (the core's elementary functions; the library links no libm).
 - **JIT block chaining** (`src/exec/jit.h`): a compiled block whose EXIT leads to another compiled
   block jumps straight into it instead of returning to the run loop, for as long as the run loop
   would have nothing to do in between: no exit request, deadline not reached, links current.
@@ -1443,19 +1446,24 @@ Implemented (`meson test -C build`):
   way in) in each rounding control, precision control and environment (flags clear or
   sticky, exceptions unmasked, the stack empty or full) over the 80-bit format's edges and
   random operands, and checks each group's hash against `tests/unit/x87_golden.txt`, the
-  same on every host (the transcendentals' groups only where `long double` is the x87
-  format). The x86 self-test's x87 group (110-118) checks the instructions end to end.
+  same on every host, the transcendentals' groups included. The x86 self-test's x87 group
+  (110-118) checks the instructions end to end.
 - The software floating-point core (`uam/fp.h`): `fp` runs `test_fp` against vectors
   `tests/fp/gen_fp_vectors.py` writes at build time from exact rational arithmetic (every
   operation, format, rounding mode and architecture set: specials, boundaries of the
   subnormal range and of overflow, halfway cases, tininess before and after rounding,
   flush-to-zero, the exponent-wrapped results, the x87 precision, the NaN rules, the
-  remainders, plus random operands), with its helpers and spot cases written from the
-  manuals; `fp-portable` runs the same test on the core built without the compiler's wide
+  remainders, plus random operands; the elementary functions over their domains, dense
+  where they are hard, against references narrowed until they round, either neighbour of
+  the exact value accepted and their exact results pinned in a digest of their own), with
+  its helpers and spot cases written from the manuals; `fp-portable` runs the same test on the core built without the compiler's wide
   integers (`UAM_FP_PORTABLE`). Both print a digest of every result and flag word, and the
   digest is the same in both builds and on every host (x86-64 and AArch64 alike).
   `no-host-float` checks that the core's sources name no floating-point type or header, that
   `libuam-fp.a` needs no floating-point name and that its code has no floating-point
-  instruction, after showing on a planted one that the check catches it.
+  instruction, after showing on a planted one that the check catches it; the x87 model's
+  `x86_x87.c` gets the same checks (its object in `libuam-x86.a` needs only the core's and
+  its module's names). `fp-elem-tab` checks that `src/fp/fp_elem_tab.h` is what
+  `tests/fp/gen_fp_elem_tab.py` computes.
 
 Planned: riscv-tests / riscv-arch-test, golden text-form tests for the lifters.

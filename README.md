@@ -64,7 +64,7 @@ once, resume in milliseconds), a gdb stub, guarded and watched guest memory (`--
 a board puts behind a firmware's allocator, bring-up traces that are off until asked for (device accesses, system registers,
 interrupt lines, the register and value a polling loop waits for, stamped console lines), a persistent-mode fuzz harness, host console and network backends (tap, tun, UDP,
 pcap; a virtio-net device model), links that connect emulations over any channel with free, loose or exact timing (`docs/link.md`), and a library build for out-of-tree boards. C11, no
-dependencies beyond libc and libm.
+dependencies beyond libc.
 
 ## Hosts
 
@@ -72,9 +72,9 @@ Ember builds and runs on any POSIX host with a C11 compiler (GCC or Clang) that 
 `__int128`; the interpreter needs nothing more. The JIT has a code generator for x86-64
 (`src/exec/jit_x86.c`) and one for little-endian AArch64 (`src/exec/jit_a64.c`), both on
 the host-independent core in `src/exec/jit.c`; on any other host `--jit` falls back to the
-interpreter. Guest behaviour does not depend on the host, apart from the precision of x87
-transcendentals (macOS note below): the x87 model computes on the software floating-point
-core (`uam/fp.h`), and `meson test -C build` passes the same checks on both JIT hosts.
+interpreter. Guest behaviour does not depend on the host: every FPU model, the x87 and its
+transcendentals included, computes on the software floating-point core (`uam/fp.h`), and
+`meson test -C build` passes the same checks on both JIT hosts.
 
 - **Linux on x86-64 and on AArch64**: everything, tested.
 - **macOS on Apple silicon**: tested; `meson test -C build` passes every check whose
@@ -86,8 +86,7 @@ core (`uam/fp.h`), and `meson test -C build` passes the same checks on both JIT 
   segment and tun a utun interface, both needing root (`net-check` then runs as
   `sudo sh tests/net/net-check.sh build/tests/uam-test-run build/tests/firmware/nettest.elf`,
   and skips itself without it); the checks use a cross toolchain's `readelf` (or
-  LLVM's) where the host has none, and stand-ins for GNU `timeout` and `sha256sum`; x87 transcendentals compute in the host's `long double`, a `double` on Apple
-  silicon (everything else in the x87 model is exact there too).
+  LLVM's) where the host has none, and stand-ins for GNU `timeout` and `sha256sum`.
 
 To build for another host, give meson a cross file that names its compiler:
 `meson setup build-a64 --cross-file cross/aarch64-linux-gnu.ini` configures an AArch64
@@ -878,7 +877,7 @@ add_project_arguments('-D_DEFAULT_SOURCE',
   meson.get_compiler('c').get_supported_arguments('-Wshadow', '-Wstrict-prototypes', '-Wmissing-prototypes'),
   language: 'c')
 
-uam_dep = dependency('uam')      # ember: its public headers, libuam.a and libm
+uam_dep = dependency('uam')      # ember: its public headers and libuam.a
 
 subdir('emulation')              # sets board_sources
 
@@ -1083,8 +1082,8 @@ isa/ppc32/         32-bit PowerPC lifter (ppc_lift.c), floating-point unit (ppc_
                    (ppc_system.c: MSR, SPRs, exceptions, decrementer, time base) and the Book E
                    model (ppc_booke.c: interrupts, timers, TLB arrays, MAS registers)
 isa/x86/           x86-64 lifter (real, protected, virtual-8086 and long mode; x87 on the
-                   software floating-point core (x86_x87.c; the transcendentals in
-                   x86_x87_host.c), MMX, SSE/SSE2) and system architecture (segmentation, call gates, hardware
+                   software floating-point core (x86_x87.c, the transcendentals on its
+                   elementary functions), MMX, SSE/SSE2) and system architecture (segmentation, call gates, hardware
                    task switching, the I/O permission bitmap, paging, SMM with the Intel 64
                    or AMD64 save-state map, SMRAM protection (SMRR, AMD TSeg/ASeg,
                    SMMLOCK) and per-access SMRAM decode (the SMM view), A20M#, CPUID/MSRs)
