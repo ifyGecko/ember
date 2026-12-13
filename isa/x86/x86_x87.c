@@ -10,11 +10,12 @@
  * FNSTSW/FNSTCW/FLDCW/FNCLEX/FNINIT, and FNSTENV/FLDENV/FNSAVE/FRSTOR (32-bit layouts).
  * Exceptions are always treated as masked (their status flags are set; #MF is never
  * raised). Results round in FCW.RC; add, subtract, multiply, divide and square root
- * round to FCW.PC's precision (the reserved value as 64 bits). IE is raised for invalid
- * operations, signalling NaN and unsupported operands and ordered compares with a NaN, DE
+ * round to FCW.PC's precision (the reserved value as 64 bits). Flags: IE for invalid
+ * operations, signalling NaN and unsupported operands and ordered compares with a NaN; DE
  * for a denormal operand of an arithmetic or compare instruction or an m32fp/m64fp load (not
- * of a store, nor when IE, a NaN operand or ZE takes precedence); besides, only stack faults, the integer stores (PE) and a division of a number by zero
- * (ZE) set flags.
+ * of a store, nor when IE, a NaN operand or ZE takes precedence); ZE for a division of a
+ * nonzero number by zero; OE, UE and PE as the masked responses give them, C1 set when PE
+ * comes with a result rounded up; and the stack faults.
  */
 #include <string.h>
 
@@ -22,7 +23,8 @@
 
 #include "x86.h"
 
-enum { FSW_IE = 1u << 0, FSW_ZE = 1u << 2, FSW_SF = 1u << 6, FSW_ES = 1u << 7,
+enum { FSW_IE = 1u << 0, FSW_DE = 1u << 1, FSW_ZE = 1u << 2, FSW_OE = 1u << 3, FSW_UE = 1u << 4,
+       FSW_PE = 1u << 5, FSW_SF = 1u << 6, FSW_ES = 1u << 7,
        FSW_C0 = 1u << 8, FSW_C1 = 1u << 9, FSW_C2 = 1u << 10, FSW_C3 = 1u << 14 };
 #define FSW_CC (FSW_C0 | FSW_C1 | FSW_C2 | FSW_C3)
 
@@ -152,13 +154,24 @@ static void set_eflags(fpu *f, uam_fpv a, uam_fpv b, bool ordered)
 }
 
 /* What the core raised that FSW reports: IE; DE when neither IE, a NaN operand nor a zero
- * divide takes precedence. */
+ * divide takes precedence; OE, UE (tiny and inexact: the masked response) and PE, with C1
+ * set when the result was rounded up. */
 static void report(fpu *f)
 {
-    if (f->c.flags & UAM_FP_INVALID)
+    const uint32_t fl = f->c.flags;
+    if (fl & UAM_FP_INVALID)
         f->fsw |= FSW_IE;
-    else if ((f->c.flags & (UAM_FP_DENORMAL | UAM_FP_DIVZERO)) == UAM_FP_DENORMAL && !f->nan_op)
-        f->fsw |= 1u << 1;   /* DE */
+    else if ((fl & (UAM_FP_DENORMAL | UAM_FP_DIVZERO)) == UAM_FP_DENORMAL && !f->nan_op)
+        f->fsw |= FSW_DE;
+    if (fl & UAM_FP_OVERFLOW)
+        f->fsw |= FSW_OE;
+    if (fl & UAM_FP_UNDERFLOW)
+        f->fsw |= FSW_UE;
+    if (fl & UAM_FP_INEXACT) {
+        f->fsw |= FSW_PE;
+        if (fl & UAM_FP_ROUNDED_UP)
+            f->fsw |= FSW_C1;
+    }
 }
 
 /* FCW.RC as the core's rounding mode; FCW.PC as the precision of the five operations it
@@ -196,14 +209,14 @@ static int64_t to_int(fpu *f, uam_fpv v, unsigned bits, bool trunc)
         return (int64_t)(UINT64_C(1) << (bits - 1));   /* the integer indefinite */
     }
     if (c.flags & UAM_FP_INEXACT)
-        f->fsw |= 1u << 5;   /* PE */
+        f->fsw |= FSW_PE | (c.flags & UAM_FP_ROUNDED_UP ? FSW_C1 : 0);
     return (int64_t)r;
 }
 
 static uam_fpv rnd_int(fpu *f, uam_fpv v)
 {
     operands(f, v, v);
-    uam_fpv r = uam_fp_round_int(&f->c, X80, v, false);
+    uam_fpv r = uam_fp_round_int(&f->c, X80, v, true);
     if (rounds_to_2p63(v, f->c.rm))
         r.se ^= 0x8000;                    /* today: 2^63 of the other sign */
     return r;
