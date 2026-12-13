@@ -11,8 +11,9 @@
  * Exceptions are always treated as masked (their status flags are set; #MF is never
  * raised). Results round in FCW.RC; add, subtract, multiply, divide and square root
  * round to FCW.PC's precision (the reserved value as 64 bits). IE is raised for invalid
- * operations, signalling NaN and unsupported operands and ordered compares with a NaN;
- * besides, only stack faults, the integer stores (PE) and a division of a number by zero
+ * operations, signalling NaN and unsupported operands and ordered compares with a NaN, DE
+ * for a denormal operand of an arithmetic or compare instruction or an m32fp/m64fp load (not
+ * of a store, nor when IE, a NaN operand or ZE takes precedence); besides, only stack faults, the integer stores (PE) and a division of a number by zero
  * (ZE) set flags.
  */
 #include <string.h>
@@ -65,6 +66,7 @@ typedef struct fpu {
     uint16_t   fcw, fsw;
     uint8_t    ftw;                 /* abridged: bit n = physical register n valid */
     uam_fp_ctx c;                   /* the instruction's: FCW.RC and FCW.PC */
+    bool       nan_op;              /* a NaN operand: no DE (the NaN takes precedence) */
 } fpu;
 
 static unsigned top(const fpu *f) { return (f->fsw >> 11) & 7; }
@@ -76,6 +78,13 @@ static void fault(fpu *f, uint16_t bits) { f->fsw |= bits; }
 
 static unsigned kind(uam_fpv v) { return uam_fp_class(&uam_fp_x87, X80, v) & UAM_FP_C_KIND; }
 static bool is_nan(unsigned k) { return k == UAM_FP_C_QNAN || k == UAM_FP_C_SNAN; }
+
+/* Note the operands of an operation: a NaN among them suppresses DE. */
+static void operands(fpu *f, uam_fpv a, uam_fpv b)
+{
+    if (is_nan(kind(a)) || is_nan(kind(b)))
+        f->nan_op = true;
+}
 
 static uam_fpv st(fpu *f, unsigned i)
 {
@@ -115,6 +124,7 @@ static void pop(fpu *f)
  * for any NaN, an unordered one (FUCOM) for a signalling one. */
 static void set_cc(fpu *f, uam_fpv a, uam_fpv b, bool ordered)
 {
+    operands(f, a, b);
     const int c = uam_fp_compare(&f->c, X80, a, b, ordered);
     f->fsw &= (uint16_t)~FSW_CC;
     if (c == UAM_FP_UN)
@@ -128,6 +138,7 @@ static void set_cc(fpu *f, uam_fpv a, uam_fpv b, bool ordered)
 /* FCOMI/FUCOMI: ZF, PF, CF from the comparison; OF, SF, AF cleared. FCOMI is ordered. */
 static void set_eflags(fpu *f, uam_fpv a, uam_fpv b, bool ordered)
 {
+    operands(f, a, b);
     const int c = uam_fp_compare(&f->c, X80, a, b, ordered);
     bool un = c == UAM_FP_UN;
     bool zf = un || c == UAM_FP_EQ, cf = un || c == UAM_FP_LT;
@@ -140,11 +151,14 @@ static void set_eflags(fpu *f, uam_fpv a, uam_fpv b, bool ordered)
     uam_cpu_reg_write(cpu, X86_OFF_FLAG(X86_F_AF), 8, 0);
 }
 
-/* What the core raised that FSW reports: IE. */
+/* What the core raised that FSW reports: IE; DE when neither IE, a NaN operand nor a zero
+ * divide takes precedence. */
 static void report(fpu *f)
 {
     if (f->c.flags & UAM_FP_INVALID)
         f->fsw |= FSW_IE;
+    else if ((f->c.flags & (UAM_FP_DENORMAL | UAM_FP_DIVZERO)) == UAM_FP_DENORMAL && !f->nan_op)
+        f->fsw |= 1u << 1;   /* DE */
 }
 
 /* FCW.RC as the core's rounding mode; FCW.PC as the precision of the five operations it
@@ -188,6 +202,7 @@ static int64_t to_int(fpu *f, uam_fpv v, unsigned bits, bool trunc)
 
 static uam_fpv rnd_int(fpu *f, uam_fpv v)
 {
+    operands(f, v, v);
     uam_fpv r = uam_fp_round_int(&f->c, X80, v, false);
     if (rounds_to_2p63(v, f->c.rm))
         r.se ^= 0x8000;                    /* today: 2^63 of the other sign */
@@ -211,6 +226,8 @@ static uam_status ld_fp(fpu *f, uint64_t lin, uam_fp_fmt fmt, uam_fpv *out)
 {
     uint64_t v = 0;
     uam_status st = rd(f, lin, fmt == UAM_FP_B32 ? 4 : 8, &v);
+    if ((uam_fp_class(&uam_fp_x87, fmt, uam_fp_b64(v)) & UAM_FP_C_KIND) == UAM_FP_C_SUBNORMAL)
+        f->c.flags |= UAM_FP_DENORMAL;   /* exact in the 80-bit format, but a denormal operand */
     *out = uam_fp_quiet(&uam_fp_x87, X80, uam_fp_widen(X80, fmt, uam_fp_b64(v)));
     return st;
 }
@@ -236,7 +253,10 @@ static uam_status ld_int(fpu *f, uint64_t lin, unsigned bytes, uam_fpv *out)
 /* Stores to the narrower formats round in FCW.RC. */
 static uam_status st_fp(fpu *f, uint64_t lin, uam_fp_fmt fmt, uam_fpv v)
 {
+    const uint32_t before = f->c.flags;
+    operands(f, v, v);
     const uam_fpv r = uam_fp_convert(&f->c, fmt, X80, v);
+    f->c.flags &= before | ~UAM_FP_DENORMAL;          /* a store raises no DE */
     return wr(f, lin, fmt == UAM_FP_B32 ? 4 : 8, r.m);
 }
 
@@ -317,6 +337,7 @@ static bool zero_divide(uam_fpv x, uam_fpv y)
 /* op: 0 add, 1 mul, 4 sub (a-b), 5 subr (b-a), 6 div (a/b), 7 divr (b/a) */
 static uam_fpv arith(fpu *f, unsigned op, uam_fpv a, uam_fpv b)
 {
+    operands(f, a, b);
     switch (op) {
     case 0: return uam_fp_add(&f->c, X80, X80, a, b);
     case 1: return uam_fp_mul(&f->c, X80, X80, a, b);
@@ -368,6 +389,7 @@ static void fprem(fpu *f, bool ieee)
 {
     unsigned qi;
     const uam_fpv a = st(f, 0), b = st(f, 1);
+    operands(f, a, b);
     uam_fpv r = uam_fp_rem(&f->c, X80, a, b, ieee ? UAM_FP_REM_NEAREST : UAM_FP_REM_TRUNC, 0,
                            &qi, NULL);
     f->fsw &= (uint16_t)~FSW_CC;
@@ -381,8 +403,11 @@ static void fprem(fpu *f, bool ieee)
 static uam_fpv fscale(fpu *f, uam_fpv a, uam_fpv b)
 {
     const unsigned ka = kind(a), kb = kind(b);
+    operands(f, a, b);
     if (ka == UAM_FP_C_UNSUPPORTED || kb == UAM_FP_C_UNSUPPORTED || is_nan(ka) || is_nan(kb))
         return uam_fp_add(&f->c, X80, X80, a, b);         /* the NaN, or the indefinite */
+    if (ka == UAM_FP_C_SUBNORMAL || kb == UAM_FP_C_SUBNORMAL)
+        f->c.flags |= UAM_FP_DENORMAL;
     if (kb == UAM_FP_C_INF) {                  /* 0 * 2^inf and inf * 2^-inf are invalid */
         const bool neg = a.se >> 15;
         if (ka == (b.se >> 15 ? UAM_FP_C_INF : UAM_FP_C_ZERO)) {
@@ -404,6 +429,7 @@ static uam_fpv fscale(fpu *f, uam_fpv a, uam_fpv b)
 static void fxtract(fpu *f)
 {
     const uam_fpv v = st(f, 0);
+    operands(f, v, v);
     const uam_fpv e = uam_fp_logb(&f->c, X80, v), s = uam_fp_significand(&f->c, X80, v);
     set_st(f, 0, e);
     push(f, s);
@@ -437,7 +463,7 @@ static bool d9_reg(fpu *f, unsigned modrm)
     case 0xF7: set_top(f, top(f) + 1); return true;          /* FINCSTP */
     case 0xF8: fprem(f, false); return true;
     case 0xF9: a = st(f, 0); b = st(f, 1); a = x86_x87_fyl2xp1(b, a); pop(f); set_st(f, 0, a); return true;
-    case 0xFA: set_st(f, 0, uam_fp_sqrt(&f->c, X80, X80, st(f, 0))); return true;
+    case 0xFA: a = st(f, 0); operands(f, a, a); set_st(f, 0, uam_fp_sqrt(&f->c, X80, X80, a)); return true;
     case 0xFB:                                               /* FSINCOS */
         a = st(f, 0);
         set_st(f, 0, x86_x87_fsin(a)); f->fsw &= (uint16_t)~FSW_C2; push(f, x86_x87_fcos(a));
@@ -640,7 +666,7 @@ uint64_t x86_h_x87(void *env, uint64_t desc, uint64_t lin, uint64_t c, uam_statu
     fpu f = { cpu, s, (uint16_t)uam_cpu_reg_read(cpu, X86_OFF_FCW, 16),
               (uint16_t)uam_cpu_reg_read(cpu, X86_OFF_FSW, 16),
               (uint8_t)uam_cpu_reg_read(cpu, X86_OFF_FTW, 8),
-              uam_fp_ctx_make(&uam_fp_x87, UAM_FP_RNE) };
+              uam_fp_ctx_make(&uam_fp_x87, UAM_FP_RNE), false };
     f.c.rm = rc_mode[(f.fcw >> 10) & 3];
     f.c.prec = pc_bits[(f.fcw >> 8) & 3];
     uam_status st = UAM_OK;
