@@ -121,8 +121,13 @@ bad_insns() {       # bad_insns OBJECT-OR-ARCHIVE: floating-point mnemonics
     *)
         return 0 ;;
     esac
+    # an AArch64 fmov to or from a general register is a register move (a vector popcount's
+    # result, say), not floating point
     "$OBJDUMP" -d --no-show-raw-insn "$1" 2>/dev/null \
-        | awk -F'\t' 'NF >= 2 && $1 ~ /^ *[0-9a-f]+:$/ { split($2, w, " "); print w[1] }' \
+        | awk -F'\t' 'NF >= 2 && $1 ~ /^ *[0-9a-f]+:$/ {
+              split($2, w, " ")
+              if (w[1] == "fmov" && $3 ~ /(^|[ ,])[wx]([0-9]+|zr)(,|$)/) next
+              print w[1] }' \
         | grep -E "$re" | sort | uniq -c
 }
 
