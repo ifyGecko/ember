@@ -1156,7 +1156,9 @@ tests/unit/        IR semantics/verifier, core (bus, resets, hooks, guards, ABI)
                    golden files every host must match (test_ppc_fpu; test_ppc_fpu_pin, per
                    instruction, rounding mode and FPSCR environment), the MIPS FPU against
                    the PIC32 self-test's vectors (test_mips_fpu) and a golden file per
-                   instruction, rounding mode and FCSR environment (test_mips_fpu_pin), the software
+                   instruction, rounding mode and FCSR environment (test_mips_fpu_pin), the
+                   x86 SSE/SSE2 floating point against a golden file per form, rounding mode
+                   and MXCSR environment (test_x86_sse_fp), the software
                    floating-point core against exact vectors on every host, with the
                    compiler's wide integers and without (test_fp; tests/fp: the generator
                    and the no-host-float check); and one test_<arch>.c

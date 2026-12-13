@@ -974,6 +974,15 @@ The module is `isa/x86`.
   a helper, because it follows the opener's own register writes (`MOV SS`).
 - **I/O ports are memory.** A port is the physical address `UAM_X86_PIO_BASE` + port. The string forms `INS` and `OUTS` are `PHYS` `LD`/`ST` there; plain `IN` and `OUT` are one helper, which makes the same bus access and also records the I/O state an SMI handler reads.
 - **128-bit division is a helper**, as is everything that touches descriptors or system state.
+- **SSE/SSE2 floating point is one helper on the software floating-point core** (`uam/fp.h`,
+  the `uam_fp_sse` rules: the first source's NaN, the negative default NaN, tininess after
+  rounding), so results and MXCSR are the same on every host. MXCSR.RC, DAZ and FTZ (with
+  underflow masked) apply; DE follows the architecture's precedence (a NaN operand, an
+  invalid operation or a division by zero in the element come first). RCP and RSQRT are
+  the correctly rounded reciprocal and the reciprocal of the rounded square root, with the
+  architecture's special cases (a subnormal operand reads as zero, a tiny reciprocal is
+  zero) and no flag. An unmasked exception raises no #XM: the result is written and the
+  flag set as if it were masked.
 
 ## 11. Opcode numbering and extension profiles
 
