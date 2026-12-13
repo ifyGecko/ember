@@ -321,7 +321,6 @@ uam_fpv uam_fpi_round(uam_fp_ctx *c, uam_fp_fmt rf, unsigned p, bool neg, int32_
                       uam_fpi_u128 sig)
 {
     const uam_fpi_fmt *F = &uam_fpi_fmts[rf];
-    const unsigned P = F->P;
     bool rnd, sticky;
 
     /* 0. Inside the normal range, below the largest binade: not tiny, so no wrap and no
@@ -379,8 +378,9 @@ uam_fpv uam_fpi_round(uam_fp_ctx *c, uam_fp_fmt rf, unsigned p, bool neg, int32_
     }
 
     /* 4. Round at the weight of the result's last place: the precision's, or the
-     * subnormal limit's when that is coarser. */
-    int32_t L = exp - (int32_t)(p - 1), Lsub = F->emin - (int32_t)(P - 1);
+     * subnormal limit's when that is coarser (at a precision below the format's, the
+     * subnormals keep that precision's last place: emin - (p - 1)). */
+    int32_t L = exp - (int32_t)(p - 1), Lsub = F->emin - (int32_t)(p - 1);
     if (L < Lsub)
         L = Lsub;
     int32_t kk = L - exp + 127;             /* >= 128 - p >= 64 */

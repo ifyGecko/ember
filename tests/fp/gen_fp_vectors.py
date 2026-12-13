@@ -379,7 +379,7 @@ def round_real(c, F, p, neg, x):
     if tiny and c.ftz == FTZ_TINY:
         c.flags |= TINY | UNDERFLOW | INEXACT
         return zero(F, neg)
-    L = max(e - p + 1, F.emin - (F.P - 1))
+    L = max(e - p + 1, F.emin - (p - 1))       # a subnormal keeps the precision's last place
     n, inexact, up = step(x, L, c.rm, neg)
     if c.ftz == FTZ_SUBNORMAL and n and below(n, L, F.emin):
         c.flags |= TINY | UNDERFLOW | INEXACT
@@ -1111,7 +1111,8 @@ def gen():
         NP.append(val(X80, False, (1 << 64) - (1 << (63 - p)), -63))
     NP += [val(X80, False, 3, -1), val(X80, False, 1, 0), val(X80, False, 5, 0), val(X80, True, 7, -3),
            val(X80, False, (1 << 64) - 1, 16383 - 63), val(X80, False, 1, -16382),
-           val(X80, False, 3, -16384), val(X80, False, 1, -16400)]
+           val(X80, False, 3, -16384), val(X80, False, 1, -16400),
+           val(X80, False, 0x5555555555555555, -16382 - 63), val(X80, True, (1 << 63) - 1, -16382 - 63)]
     for p in (24, 53):
         for op in ('add', 'mul', 'div'):
             for rm in MODES:
