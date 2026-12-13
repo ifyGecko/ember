@@ -17,8 +17,7 @@
  * 2, 5 or 6. Unmasking an exception in MXCSR does not raise #XM: the result is
  * written as if it were masked. DAZ and FTZ are not applied and DE is never
  * set. RCPPS/RCPSS are the correctly rounded 1 / x, RSQRTPS/RSQRTSS the rounded
- * reciprocal of the rounded square root, each raising the flags of those
- * operations. Integer arithmetic only: the results and MXCSR bits are the same
+ * reciprocal of the rounded square root; they raise no flag. Integer arithmetic only: the results and MXCSR bits are the same
  * on every host.
  */
 #include <string.h>
@@ -96,7 +95,18 @@ static uam_status load(uam_cpu *cpu, uint64_t desc, uint64_t lin, unsigned bytes
 
 /* ---- element operations ------------------------------------------------- */
 
-static const uam_fpv one[2] = { { 0x3F800000u, 0 }, { UINT64_C(0x3FF0000000000000), 0 } };
+static const uam_fpv one = { 0x3F800000u, 0 };
+
+/* RCPSS/RSQRTSS on a binary32 x: the correctly rounded 1 / x, the rounded reciprocal of
+ * the rounded square root, in c's mode. The estimates raise no flag (the architecture
+ * lists no exception for them). */
+static uint64_t estimate(const uam_fp_ctx *c, unsigned op, uam_fpv x)
+{
+    uam_fp_ctx e = *c;
+    if (op == 0x52)
+        x = uam_fp_sqrt(&e, UAM_FP_B32, UAM_FP_B32, x);
+    return uam_fp_div(&e, UAM_FP_B32, UAM_FP_B32, one, x).m;
+}
 
 /* op (the 0F opcode) on the lane values a (first source) and b (second). */
 static uint64_t arith(uam_fp_ctx *c, unsigned op, uam_fp_fmt f, uint64_t a, uint64_t b)
@@ -104,8 +114,7 @@ static uint64_t arith(uam_fp_ctx *c, unsigned op, uam_fp_fmt f, uint64_t a, uint
     const uam_fpv A = { a, 0 }, B = { b, 0 };
     switch (op) {
     case 0x51: return uam_fp_sqrt(c, f, f, B).m;
-    case 0x52: return uam_fp_div(c, f, f, one[f], uam_fp_sqrt(c, f, f, B)).m;
-    case 0x53: return uam_fp_div(c, f, f, one[f], B).m;
+    case 0x52: case 0x53: return estimate(c, op, B);
     case 0x58: return uam_fp_add(c, f, f, A, B).m;
     case 0x59: return uam_fp_mul(c, f, f, A, B).m;
     case 0x5C: return uam_fp_sub(c, f, f, A, B).m;
