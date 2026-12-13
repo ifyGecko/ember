@@ -36,7 +36,7 @@ enum { FSW_IE = 1u << 0, FSW_DE = 1u << 1, FSW_ZE = 1u << 2, FSW_OE = 1u << 3, F
 
 #define K(se, m) { UINT64_C(m), (se) }
 static const uam_fpv K_ZERO = K(0, 0), K_ONE = K(0x3FFF, 0x8000000000000000);
-/* FLDL2T, FLDL2E, FLDPI, FLDLG2, FLDLN2, rounded to nearest */
+/* FLDL2T, FLDL2E, FLDPI, FLDLG2, FLDLN2, rounded to nearest (konst: in FCW.RC) */
 static const uam_fpv K_L2T = K(0x4000, 0xD49A784BCD1B8AFE), K_L2E = K(0x3FFF, 0xB8AA3B295C17F0BC),
                      K_PI  = K(0x4000, 0xC90FDAA22168C235), K_LG2 = K(0x3FFD, 0x9A209A84FBCFF799),
                      K_LN2 = K(0x3FFE, 0xB17217F7D1CF79AC);
@@ -430,6 +430,18 @@ static void fxtract(fpu *f)
     push(f, s);
 }
 
+/* A constant in FCW.RC: k is it rounded to nearest, up_near whether that rounded it up (the
+ * other direction's value is one unit in the last place away). PE is not raised. */
+static uam_fpv konst(fpu *f, uam_fpv k, bool up_near)
+{
+    const unsigned rm = f->c.rm;
+    if (up_near && (rm == UAM_FP_RDN || rm == UAM_FP_RTZ))
+        k.m--;
+    else if (!up_near && rm == UAM_FP_RUP)
+        k.m++;
+    return k;
+}
+
 /* D9 E0-FF */
 static bool d9_reg(fpu *f, unsigned modrm)
 {
@@ -441,11 +453,11 @@ static bool d9_reg(fpu *f, unsigned modrm)
     case 0xE4: set_cc(f, st(f, 0), K_ZERO, true); return true;   /* FTST */
     case 0xE5: fxam(f); return true;
     case 0xE8: push(f, K_ONE); return true;
-    case 0xE9: push(f, K_L2T); return true;
-    case 0xEA: push(f, K_L2E); return true;
-    case 0xEB: push(f, K_PI); return true;
-    case 0xEC: push(f, K_LG2); return true;
-    case 0xED: push(f, K_LN2); return true;
+    case 0xE9: push(f, konst(f, K_L2T, false)); return true;
+    case 0xEA: push(f, konst(f, K_L2E, true)); return true;
+    case 0xEB: push(f, konst(f, K_PI, true)); return true;
+    case 0xEC: push(f, konst(f, K_LG2, true)); return true;
+    case 0xED: push(f, konst(f, K_LN2, true)); return true;
     case 0xEE: push(f, K_ZERO); return true;
     /* the transcendentals (x86_x87_host.c) */
     case 0xF0: set_st(f, 0, x86_x87_f2xm1(st(f, 0))); return true;
