@@ -236,6 +236,16 @@ test('mips_fpu_pin',
   args: [files('unit/mips_fpu_pin_golden.txt')],
   suite: 'unit', kwargs: std)
 
+# The x86 SSE/SSE2 floating point pinned: every form of the float helper (and the encodings
+# it declines) in the four rounding modes and six MXCSR environments over edge values, a
+# fixed-seed random set and built cases, through the X86_H_SSE helper, hashed per form, mode
+# and environment and compared with tests/unit/x86_sse_fp_golden.txt (rewritten only by
+# hand: build/tests/test_x86_sse_fp --write tests/unit/x86_sse_fp_golden.txt).
+test('x86_sse_fp',
+  executable('test_x86_sse_fp', 'unit/test_x86_sse_fp.c', dependencies: core_dep),
+  args: [files('unit/x86_sse_fp_golden.txt')],
+  suite: 'unit', kwargs: std)
+
 # The software float core (uam/fp.h, src/fp): its vectors are computed with exact
 # arithmetic when it is built (tests/fp/gen_fp_vectors.py); the test runs them against the
 # library as built (`fp`) and against a copy compiled with the portable multiply, divide
