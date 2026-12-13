@@ -604,6 +604,7 @@ static void type_i8237(void)
         { "ADDR0", "array", 0x0, 1, 0x12, false, 0, 0, 0 },
         { "MODE", "plain", 0xB, 1, 0x46, false, 0, 0, 0 },
         { "STATUS/COMMAND", "callback", 0x8, 1, 0x00, false, 0, 0, 0 },
+        { "SINGLE_MASK", "callback", 0xA, 1, 0x02, false, 0, 0, 0 },
     };
     static const breg dma2[] = {
         { "ADDR5", "array", 0x4, 1, 0x12, false, 0, 0, 0 },
@@ -633,6 +634,8 @@ static void type_rtc(void)
         { "INDEX", "plain", 0x0, 1, 0x0E, false, 0, 0, 0 },
         { "DATA:RAM[0x0E]", "window", 0x1, 1, 0x5A, true, 0x0, 0x0E, 1 },
         { "DATA:SEC", "callback", 0x1, 1, 0x30, true, 0x0, 0x00, 1 },
+        { "DATA:A", "callback", 0x1, 1, 0x26, true, 0x0, 0x0A, 1 },
+        { "DATA:C", "callback", 0x1, 1, 0x00, true, 0x0, 0x0C, 1 },
     };
     static const breg bank1[] = {
         { "DATA1:RAM[0x10]", "window", 0x1, 1, 0x5A, true, 0x0, 0x10, 1 },
@@ -657,6 +660,7 @@ static void type_hpet(void)
         { "GEN_CONF", "plain", 0x010, 8, 1, false, 0, 0, 0 },
         { "MAIN_CNT", "callback", 0x0F0, 8, 0, false, 0, 0, 0 },
         { "TIMn_COMP[]", "array", 0x108, 8, 1000000, false, 0, 0, 0 },
+        { "GEN_INT_STS", "callback", 0x020, 8, 1, false, 0, 0, 0 },
     };
     bm b;
     bm_new(&b, &uam_isa_x86_64);
@@ -675,6 +679,8 @@ static void type_acpi_pm(void)
     static const breg regs[] = {
         { "PM1_EN", "plain", 0x02, 2, 0x0121, false, 0, 0, 0 },
         { "PM_TMR", "callback", 0x08, 4, 0, false, 0, 0, 0 },
+        { "PM1_STS", "callback", 0x00, 2, 0x0001, false, 0, 0, 0 },
+        { "GPE0_STS[]", "array", 0x20, 1, 0xFF, false, 0, 0, 0 },
     };
     const uam_acpi_pm_layout lay = { .size = 0x80, .pm1_evt = 0x00, .pm1_cnt = 0x04,
                                      .pm_tmr = 0x08, .gpe0 = 0x20, .gpe0_len = 16,
