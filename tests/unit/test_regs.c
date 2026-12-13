@@ -2107,16 +2107,19 @@ static void test_tools(void)
     tdev *o = uam_reg_device_new(m, "own", sizeof(tdev), &t_own_ops, &t_small);
     uam_device *h = uam_device_new(m, "devb", sizeof(uam_device), &th_ops);
     sdev *sl = uam_reg_device_new(m, "slots", sizeof(sdev), &s_ops_le, &s_table);
-    if (!t || !o || !h || !sl) {
+    sdev *sb = uam_reg_device_new(m, "slots-be", sizeof(sdev), &s_ops_be, &s_table);
+    if (!t || !o || !h || !sl || !sb) {
         CHECK(0, "the tools' devices");
         tm_free(m);
         return;
     }
     uam_reg_device_set_slots(&sl->rd, 2);
+    uam_reg_device_set_slots(&sb->rd, 2);
     map(m, t, BASE, 0x1000);
     map(m, h, BASE + 0x1000, 0x10);
     map(m, o, BASE + 0x2000, 0x10);
     map(m, sl, BASE + 0x3000, 0x10);
+    map(m, sb, BASE + 0x4000, 0x10);
     tm_sealed(m);
     t->lsr = 0x60;
     t->dll = 0x0C;
@@ -2189,8 +2192,15 @@ static void test_tools(void)
     t->lcr = 0;
     n = uam_device_reg_name(&t->rd.dev, 0, true, nm, sizeof(nm));
     CHECK(n && !strcmp(n, "THR"), "name: the other direction");
-    n = uam_device_reg_name(&sl->rd.dev, 9, false, nm, sizeof(nm));
+    n = uam_device_reg_name(&sl->rd.dev, 8, false, nm, sizeof(nm));
     CHECK(n && !strcmp(n, "S2"), "name: a slot");
+    CHECK(!uam_device_reg_name(&sl->rd.dev, 9, false, nm, sizeof(nm)),
+          "name: a slot's other lane (little-endian)");
+    for (unsigned at = 0; at < 4; at++) {
+        /* Big-endian: the lanes an access ending at the slot's last byte starts at. */
+        n = uam_device_reg_name(&sb->rd.dev, 8 + at, false, nm, sizeof(nm));
+        CHECK(at == 1 ? !n : n && !strcmp(n, "S2"), "name: a big-endian slot at +%u", at);
+    }
     strcpy(nm, "untouched");
     CHECK(!uam_device_reg_name(&t->rd.dev, 0x4F0, false, nm, sizeof(nm))
           && !strcmp(nm, "untouched"), "name: unlisted");

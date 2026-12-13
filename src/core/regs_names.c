@@ -103,6 +103,15 @@ const char *uam_device_reg_name(const uam_device *d, uint64_t off, bool write, c
     if (!view_of(d, &v))
         return NULL;
     const unsigned dir = write ? UAM_REG_WR : UAM_REG_RD;
+    if (v.slot_shift) {
+        /* A slot's register is reached only by an access that ends at the slot's least
+         * significant byte (17.6): at its first byte (little-endian), or ending at its
+         * last (big-endian; an access of 1, 2, 4 or 8 bytes). Other lanes name nothing. */
+        const uint64_t w = UINT64_C(1) << v.slot_shift, at = off & (w - 1), rem = w - at;
+        const bool be = uam_device_ops_of(d)->endian & UAM_ACC_BE;
+        if (be ? (rem & (rem - 1)) || rem > 8 : at != 0)
+            return NULL;
+    }
     const uint64_t x = v.slot_shift ? off >> v.slot_shift : off;
     unsigned i = 0;
     const uam_reg *r = find_in(v.table, false, v.base, x, dir, &i);
