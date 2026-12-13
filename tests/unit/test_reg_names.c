@@ -230,6 +230,18 @@ static void test_ide(void)
     tm_free(m);
 }
 
+static void test_fdc(void)
+{
+    uam_machine *m = tm_new(&uam_isa_rv32);
+    uam_device *d = uam_fdc_create(m, "fdc");
+    check_view("fdc registers", uam_fdc_regs(d), 6);
+    check_view("fdc dir", uam_fdc_dir(d), 1);
+    char nm[64];
+    const char *n = uam_device_reg_name(d, 4, true, nm, sizeof(nm));
+    CHECK(n && !strcmp(n, "DSR"), "fdc: +4 write: %s", n ? n : "(none)");
+    tm_free(m);
+}
+
 int main(void)
 {
     test_i8259();
@@ -238,6 +250,7 @@ int main(void)
     test_lapic();
     test_gic();
     test_ide();
+    test_fdc();
     if (fails) {
         fprintf(stderr, "%d failure(s)\n", fails);
         return 1;

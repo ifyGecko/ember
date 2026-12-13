@@ -6,12 +6,17 @@
  * an execution phase (immediate here; data through DMA, or the FIFO in
  * non-DMA mode) and a result phase (RQM | DIO | busy until the host has read
  * every result byte).
+ *
+ * Register names for tools: a names-only table (uam/regs.h, UAM_REGS_DESCRIBE) per view
+ * through the `regs` op; the decode below does not use it. Which byte of which phase the
+ * FIFO moves (a command, a parameter, a result, data) is not named.
  */
 #include <string.h>
 #include <stdlib.h>
 
 #include "uam/dev/fdc.h"
 #include "uam/dev/i8237.h"
+#include "uam/regs.h"
 
 #define MSR_RQM 0x80
 #define MSR_DIO 0x40
@@ -556,14 +561,73 @@ static void fdc_restore(uam_brick *brick, uam_state_reader *r)
         uam_blockdev_load(f->d[i].bd, r);
 }
 
+/* ---- names for tools (the 82077AA data sheet's names) ---- */
+
+static const uam_field dor_fields[] = {
+    { "DRIVE_SEL", 0, 2 }, { "RESET_N", 2, 1 }, { "DMA_GATE", 3, 1 }, { "MOT_EN0", 4, 1 },
+    { "MOT_EN1", 5, 1 }, { "MOT_EN2", 6, 1 }, { "MOT_EN3", 7, 1 },
+};
+static const uam_field msr_fields[] = {
+    { "DRV0_BUSY", 0, 1 }, { "DRV1_BUSY", 1, 1 }, { "DRV2_BUSY", 2, 1 },
+    { "DRV3_BUSY", 3, 1 }, { "CMD_BSY", 4, 1 }, { "NON_DMA", 5, 1 }, { "DIO", 6, 1 },
+    { "RQM", 7, 1 },
+};
+static const uam_field dsr_fields[] = {
+    { "DRATE_SEL", 0, 2 }, { "PRECOMP", 2, 3 }, { "POWER_DOWN", 6, 1 },
+    { "SW_RESET", 7, 1 },
+};
+static const uam_reg fdc_names[] = {
+    { .name = "SRA", .off = 0, .width = 1, .flags = UAM_REG_RD },
+    { .name = "SRB", .off = 1, .width = 1, .flags = UAM_REG_RD },
+    { .name = "DOR", .off = 2, .width = 1, .fields = dor_fields,
+      .nfields = UAM_ARRAY_LEN(dor_fields) },
+    { .name = "TDR", .off = 3, .width = 1 },
+    { .name = "MSR", .off = 4, .width = 1, .flags = UAM_REG_RD, .fields = msr_fields,
+      .nfields = UAM_ARRAY_LEN(msr_fields) },
+    { .name = "DSR", .off = 4, .width = 1, .flags = UAM_REG_WR, .fields = dsr_fields,
+      .nfields = UAM_ARRAY_LEN(dsr_fields) },
+    { .name = "FIFO", .off = 5, .width = 1 },
+};
+static const uam_reg_table fdc_table = {
+    .name = "82077aa", .regs = fdc_names, .nregs = UAM_ARRAY_LEN(fdc_names),
+    .flags = UAM_REGS_DESCRIBE,
+};
+
+static const uam_field dir_fields[] = { { "DSK_CHG", 7, 1 } };
+static const uam_field ccr_fields[] = { { "DRATE_SEL", 0, 2 } };
+static const uam_reg dir_names[] = {
+    { .name = "DIR", .off = 0, .width = 1, .flags = UAM_REG_RD, .fields = dir_fields,
+      .nfields = UAM_ARRAY_LEN(dir_fields) },
+    { .name = "CCR", .off = 0, .width = 1, .flags = UAM_REG_WR, .fields = ccr_fields,
+      .nfields = UAM_ARRAY_LEN(ccr_fields) },
+};
+static const uam_reg_table dir_table = {
+    .name = "82077aa-dir", .regs = dir_names, .nregs = UAM_ARRAY_LEN(dir_names),
+    .flags = UAM_REGS_DESCRIBE,
+};
+
+static bool fdc_regs(const uam_device *d, uam_reg_view *v)
+{
+    (void)d;
+    v->table = &fdc_table;
+    return true;
+}
+
+static bool dir_regs(const uam_device *d, uam_reg_view *v)
+{
+    (void)d;
+    v->table = &dir_table;
+    return true;
+}
+
 static const uam_device_ops regs_ops = {
     .brick = { .kind = UAM_KIND_DEVICE, .type = "pc,82077-fdc", .reset = fdc_reset,
                .save = fdc_save, .restore = fdc_restore },
-    .impl_min = 1, .impl_max = 1, .read = regs_read, .write = regs_write,
+    .impl_min = 1, .impl_max = 1, .read = regs_read, .write = regs_write, .regs = fdc_regs,
 };
 static const uam_device_ops dir_ops = {
     .brick = { .kind = UAM_KIND_DEVICE, .type = "pc,82077-fdc-dir", .flags = UAM_BRICK_STATELESS },
-    .impl_min = 1, .impl_max = 1, .read = dir_read, .write = dir_write,
+    .impl_min = 1, .impl_max = 1, .read = dir_read, .write = dir_write, .regs = dir_regs,
 };
 
 uam_device *uam_fdc_create(uam_machine *m, const char *name)
