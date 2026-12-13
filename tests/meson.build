@@ -211,6 +211,31 @@ test('ppc_fpu_pin',
   args: [files('unit/ppc_fpu_pin_golden.txt')],
   suite: 'unit', kwargs: std)
 
+# The MIPS FPU against the PIC32 self-test's vectors (tests/firmware-pic32/gen_fpvectors.py,
+# exact arithmetic, computed when it is built), through the helper, so that MIPS float is
+# checked without the PIC32 cross compiler.
+mips_fpu_vectors = custom_target('mips_fpvectors.h',
+  output: 'mips_fpvectors.h',
+  input: 'firmware-pic32/gen_fpvectors.py',
+  command: [python, '-I', '-B', '@INPUT@', '@OUTPUT@'])
+test('mips_fpu',
+  executable('test_mips_fpu', 'unit/test_mips_fpu.c', mips_fpu_vectors,
+    include_directories: include_directories('../isa/mips32'),
+    dependencies: core_dep),
+  suite: 'unit', kwargs: std)
+
+# The MIPS FPU pinned: every instruction of the helper (and CFC1, CTC1) in the four rounding
+# modes and four FCSR environments over edge values, a fixed-seed random set and built cases,
+# hashed per instruction, mode and environment and compared with
+# tests/unit/mips_fpu_pin_golden.txt (rewritten only by hand:
+# build/tests/test_mips_fpu_pin --write tests/unit/mips_fpu_pin_golden.txt).
+test('mips_fpu_pin',
+  executable('test_mips_fpu_pin', 'unit/test_mips_fpu_pin.c',
+    include_directories: include_directories('../isa/mips32'),
+    dependencies: core_dep),
+  args: [files('unit/mips_fpu_pin_golden.txt')],
+  suite: 'unit', kwargs: std)
+
 # The software float core (uam/fp.h, src/fp): its vectors are computed with exact
 # arithmetic when it is built (tests/fp/gen_fp_vectors.py); the test runs them against the
 # library as built (`fp`) and against a copy compiled with the portable multiply, divide
