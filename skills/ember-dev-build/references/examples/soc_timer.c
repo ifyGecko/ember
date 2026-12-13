@@ -4,35 +4,34 @@
  * COMPARE. The counter is derived from virtual time, so it never needs ticking: ember
  * fires its timer at the exact tick the match happens.
  */
+#include <stddef.h>
 #include <stdlib.h>
 
 #include "uam/clock.h"
+#include "uam/regs.h"
 
 #include "soc_timer.h"
 
-#define R_COUNT   0x0u
-#define R_COMPARE 0x4u
-#define R_CTRL    0x8u
 #define  CTRL_IRQ_EN  (1u << 1)
-#define R_STATUS  0xcu         /* W1C */
 #define  ST_MATCH     (1u << 0)
 
 typedef struct soc_timer {
-    uam_device  dev;
+    uam_reg_device rd;          /* FIRST member: a register-table device is a device */
     uam_clock  *clock;
     uam_signal  irq;
     uam_timer   match;          /* initialised once at create, re-armed, never re-initialised */
     uint64_t    ticks_per_count;
     uint64_t    base;           /* tick at which COUNT was 0 */
-    uint32_t    compare, ctrl, status;
+    uint32_t    compare, ctrl, status;   /* the registers' values: the table points at them */
 } soc_timer;
 
-static soc_timer *to_timer(uam_device *d) { return UAM_CONTAINER_OF(d, soc_timer, dev); }
+static soc_timer *to_timer(uam_device *d) { return UAM_CONTAINER_OF(d, soc_timer, rd.dev); }
+static soc_timer *of_rd(uam_reg_device *rd) { return UAM_CONTAINER_OF(rd, soc_timer, rd); }
 
 /* COUNT at the time the device acts: the access's while it serves one (uam_device_now). */
 static uint64_t count64(soc_timer *t)
 {
-    return (uam_device_now(&t->dev) - t->base) / t->ticks_per_count;
+    return (uam_device_now(&t->rd.dev) - t->base) / t->ticks_per_count;
 }
 
 static void update(soc_timer *t)
@@ -60,45 +59,62 @@ static void match_fired(void *ctx)
     update(t);
 }
 
-static uam_status timer_read(uam_device *d, uint64_t off, unsigned size, uint64_t *val)
+/* ---- the registers: a table, and a callback where an access does more than store ---- */
+
+/* COUNT: computed, not stored. PURE: reading it changes nothing, so a debugger may too. */
+static uam_status count_read(uam_reg_device *rd, const uam_reg *r, unsigned i, uint64_t *val)
 {
-    soc_timer *t = to_timer(d);
-    (void)size;
-    switch (off) {
-    case R_COUNT:   *val = (uint32_t)count64(t); break;
-    case R_COMPARE: *val = t->compare; break;
-    case R_CTRL:    *val = t->ctrl; break;
-    case R_STATUS:  *val = t->status; break;
-    default:        *val = 0; break;
-    }
+    (void)r; (void)i;
+    *val = (uint32_t)count64(of_rd(rd));
     return UAM_OK;
 }
 
-static uam_status timer_write(uam_device *d, uint64_t off, unsigned size, uint64_t v)
+/* COMPARE: the library has stored the new value; re-arm for it. */
+static uam_status compare_write(uam_reg_device *rd, const uam_reg *r, unsigned i, uint64_t old,
+                                uint64_t val, uint64_t mask)
 {
-    soc_timer *t = to_timer(d);
-    (void)size;
-    switch (off) {
-    case R_COMPARE: t->compare = (uint32_t)v; arm(t); break;
-    case R_CTRL:    t->ctrl = (uint32_t)v; break;
-    case R_STATUS:  t->status &= ~(uint32_t)v; break;
-    default: break;
-    }
-    update(t);
+    (void)r; (void)i; (void)old; (void)val; (void)mask;
+    arm(of_rd(rd));
+    update(of_rd(rd));
     return UAM_OK;
 }
 
-static void timer_reset(uam_brick *brick, uam_reset_kind kind)
+/* CTRL and STATUS: stored (STATUS: a written 1 clears, w1c); the line follows. */
+static uam_status line_write(uam_reg_device *rd, const uam_reg *r, unsigned i, uint64_t old,
+                             uint64_t val, uint64_t mask)
 {
-    uam_device *d = uam_device_of(brick);
+    (void)r; (void)i; (void)old; (void)val; (void)mask;
+    update(of_rd(rd));
+    return UAM_OK;
+}
+
+static const uam_field ctrl_fields[] = { { "IRQ_EN", 1, 1 } };
+static const uam_field status_fields[] = { { "MATCH", 0, 1 } };
+
+static const uam_reg timer_regs[] = {
+    { .name = "COUNT", .off = 0x0, .width = 4, .flags = UAM_REG_PURE, .read = count_read },
+    { .name = "COMPARE", .off = 0x4, .width = 4, UAM_REG_AT(soc_timer, compare),
+      .reset = 0xFFFFFFFFu, .wmask = 0xFFFFFFFFu, .write = compare_write },
+    { .name = "CTRL", .off = 0x8, .width = 4, UAM_REG_AT(soc_timer, ctrl),
+      .wmask = 0xFFFFFFFFu, .write = line_write, .fields = ctrl_fields, .nfields = 1 },
+    { .name = "STATUS", .off = 0xc, .width = 4, UAM_REG_AT(soc_timer, status),
+      .w1c = 0xFFFFFFFFu, .write = line_write, .fields = status_fields, .nfields = 1 },
+};
+
+/* Reset: the table sets every register to its .reset (0 unless given), then this runs. */
+static void timer_reset_hook(uam_reg_device *rd, uam_reset_kind kind)
+{
     (void)kind;
-    soc_timer *t = to_timer(d);
+    soc_timer *t = of_rd(rd);
     t->base = uam_clock_now(t->clock);
-    t->compare = UINT32_MAX;
-    t->ctrl = t->status = 0;
     uam_clock_cancel(t->clock, &t->match);   /* nothing armed until the guest asks */
     update(t);
 }
+
+/* Offsets no register covers read 0 and ignore writes (UAM_REGS_RAZ_WI, the default). */
+static const uam_reg_table timer_table = {
+    .name = "soc-timer", .regs = timer_regs, .nregs = 4, .reset = timer_reset_hook,
+};
 
 static void timer_destroy(uam_brick *brick)
 {
@@ -142,22 +158,25 @@ static void timer_restore(uam_brick *brick, uam_state_reader *r)
     uam_state_get_signal(r, &t->irq);
 }
 
+/* The library's ops serve the accesses, reset, peek and the names; the save and restore
+ * stay the device's own: the time base and the armed timer are not registers. */
 static const uam_device_ops soc_timer_ops = {
     .brick = { .kind = UAM_KIND_DEVICE, .type = "soc-timer", .seal = timer_seal,
-               .reset = timer_reset,
-               .save = timer_save, .restore = timer_restore, .destroy = timer_destroy },
-    .endian = UAM_ACC_BE, .impl_min = 4, .impl_max = 4, .read = timer_read,
-    .write = timer_write,
+               .reset = uam_regs_reset, .save = timer_save, .restore = timer_restore,
+               .describe = uam_regs_describe, .destroy = timer_destroy },
+    .endian = UAM_ACC_BE, .impl_min = 4, .impl_max = 4,
+    .read = uam_regs_read, .write = uam_regs_write, .write_masked = uam_regs_write_masked,
+    .peek = uam_regs_peek, .regs = uam_regs_view,
 };
 
 uam_device *soc_timer_create(uam_machine *m, const char *name, uint64_t ticks_per_count)
 {
-    soc_timer *t = uam_device_new(m, name, sizeof(*t), &soc_timer_ops);
+    soc_timer *t = uam_reg_device_new(m, name, sizeof(*t), &soc_timer_ops, &timer_table);
     if (!t)
         return NULL;
     t->ticks_per_count = ticks_per_count ? ticks_per_count : 1;
     uam_signal_init(&t->irq);
     uam_timer_init(&t->match, match_fired, t);
-    uam_line_out(&t->dev.brick, "irq", &t->irq);
-    return &t->dev;
+    uam_line_out(&t->rd.dev.brick, "irq", &t->irq);
+    return &t->rd.dev;
 }

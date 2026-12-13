@@ -6,21 +6,106 @@ compiled and run against ember by `skills/tests/run-tests.sh` (in the ember repo
 
 | example | shows |
 |---|---|
-| `soc_uart.c/.h` | the full device contract: registers, chardev TX/RX, a level IRQ, `write_masked` for byte stores, snapshot `save`/`restore` of a FIFO |
-| `soc_timer.c/.h` | a counter derived from virtual time, a one-shot `uam_timer` for compare-match, saving an armed timer |
-| `soc_intc.c/.h` | an interrupt controller: published input ends into one sink function + one output end; saving input levels |
-| `soc_reset.c/.h` | a reset/clock block: lock bits, self-clearing bits, non-zero dividers, a chip-reset line |
+| `soc_uart.c/.h` | a register table (`uam/regs.h`) with callbacks where an access does more than store: an RX FIFO pop with its side-effect-free `peek`, a TX write, read-only status, write-1-to-clear bits, a level IRQ after every access, logged unmodelled offsets; its own `save`/`restore` for the FIFO |
+| `soc_timer.c/.h` | a table over a counter derived from virtual time (a computed register), a one-shot `uam_timer` for compare-match armed by a write callback; its own `save` for the time base and the armed timer |
+| `soc_intc.c/.h` | an interrupt controller: published input ends into one sink function + one output end; a write-1-to-clear status; the library's generated `save` with a hidden field (the input levels) |
+| `soc_reset.c/.h` | a reset/clock block in a table: lock bits never stored, self-clearing bits (`sc`), a non-zero reset value, a chip-reset line raised by a write callback; generated `save` |
 | `reg_stride.c/.h` | putting a byte-register device for a word-spaced SoC bus behind an adapter (the stock 16550 has this built in, below); a device reaching another device of its machine |
 | `nor_flash.c/.h` | flash as a ROMD region: XIP reads from the array, commands to the device; the array is memory, so snapshots cover it |
 
 Copy one into `emulation/`, rename, and change it to the semantics the firmware shows.
+The PC examples (`examples/pc/`, `pc-platform.md`) follow the same shapes: `i801_smbus.c` and
+`pch_spi.c` are register tables over their owner's state, a PCI BAR each.
 
 **Get register semantics from the firmware's own driver, not from a datasheet guess.**
 Decompile the functions that touch the page (the RECON MMIO table lists them, or
 `get_xrefs_to` on the address). Write down exactly what each one reads, writes and polls,
 then implement that. Put those driver addresses in the device file's header comment.
 
+## Registers: a table (`uam/regs.h`), the normal way
+
+Write a device's registers as a table, not as a `switch` in a read and a write function.
+The table says where each register is, where its value lives and what a write does;
+ember's register library then serves every access (byte lanes, wider and narrower
+accesses, byte stores into a wider register), the reset, the snapshot record, a debugger's
+reads, and the names tools print: `--trace mmio` shows `reg=STATUS`, the mmio summary names
+every register, and the monitor's `dev NAME` lists each one with its value and fields.
+`examples/soc_reset.c` is the shortest complete one; `examples/soc_uart.c` has every kind of
+callback. Step by step:
+
+1. **The struct.** Its first member is `uam_reg_device rd` (a table device is a device);
+   then the values of the registers that hold one, as plain integers:
+   ```c
+   typedef struct soc_reset {
+       uam_reg_device rd;        /* FIRST member */
+       uam_signal reset;
+       uint32_t   pll_cfg, clk_ctrl, rst_ctrl;
+   } soc_reset;
+   static soc_reset *of_rd(uam_reg_device *rd) { return UAM_CONTAINER_OF(rd, soc_reset, rd); }
+   ```
+2. **One entry per register** (`uam_reg`): `name`, `off`, `width` (bytes the guest sees),
+   where the value lives (`UAM_REG_AT(soc_reset, clk_ctrl)`; none for a constant or a
+   computed register), `reset` (its value after a reset, 0 by default), and what a write
+   does to the stored bits: `wmask` (bits a write stores; 0 = read-only), `w1c`/`w1s`
+   (bits a written 1 clears or sets), `rc` (bits a read clears), `sc` (bits cleared right
+   after the write: self-clearing). `count` and `stride` make an array (`FPR[0]..FPR[4]`);
+   `fields` name bit fields for the listing. Use the hardware manual's register names.
+3. **A callback only where an access does more than that.** `read` gives a computed value
+   (mark it `UAM_REG_PURE` when reading changes nothing, so a debugger may call it too; one
+   with a side effect, a FIFO pop, gives a `peek` as well); `write` runs after the library
+   stored the value (`val` is what was written, `mask` the bytes the access wrote): start a
+   timer, raise a line, run a command. One offset with a read register and a write
+   register: two entries, `.flags = UAM_REG_RD` and `UAM_REG_WR`.
+4. **The table** (`uam_reg_table`): the entries; `reset`, a hook that runs after the
+   reset values are set (lower a line, cancel a timer); `after`, once after every guest
+   access (update an interrupt line); `unlisted`, what offsets no entry covers do (read 0
+   and ignore writes by default; `UAM_REGS_OTHER` sends them to `other_read`/`other_write`,
+   to log them or keep them as plain storage).
+5. **The ops** are the library's: `.read = uam_regs_read, .write = uam_regs_write,
+   .write_masked = uam_regs_write_masked, .peek = uam_regs_peek, .regs = uam_regs_view`,
+   and in the brick type `.reset = uam_regs_reset, .describe = uam_regs_describe`.
+6. **Snapshots.** `.save = uam_regs_save, .restore = uam_regs_restore` saves every register
+   with storage, in table order. State that is not a register (a hidden level, a line)
+   goes in an explicit layout (`.save`/`.nsave` in the table: `examples/soc_intc.c`); a
+   FIFO or an armed timer keeps the device's own `save`/`restore` (`examples/soc_uart.c`,
+   `soc_timer.c`), and the table serves the rest.
+7. **Create** with `uam_reg_device_new(m, name, sizeof(*s), &ops, &table)` instead of
+   `uam_device_new`. It checks the table first; a mistake (two registers overlapping, a
+   field wider than its register) is logged with the register's name and the function
+   returns NULL. A register view that is part of another device (a PCI BAR inside its
+   function's struct) is readied with `uam_reg_device_init(&s->bar, &ops, name, &table, s)`
+   (storage counts from `s`; the owner resets and saves it, its destroy calls
+   `uam_reg_device_fini`): `examples/pc/i801_smbus.c`.
+
+**Registers spaced 2^n bytes apart** (a byte-register block on a word-spaced SoC bus): put
+`uam_reg_device_set_slots(&s->rd, 2)` in the create function and number the registers by
+slot (`.off = 5` is the sixth register, at byte 0x14). The library then does what the
+`reg_stride` adapter does: each register is its slot's least significant byte lane, a
+whole-slot access or a byte access to that lane reaches it, the slot's other bytes read 0
+and drop writes. `reg_stride` stays for a hand-written device you do not want to touch.
+
+**A register the guest hits in a tight loop** (a status polled per byte, an interrupt
+acknowledge on every interrupt) may be served before the table: the device keeps its own
+`read` (or `write`) op, handles that offset itself and hands every other access to the
+library, so the table still names, lists and saves all of them:
+```c
+static uam_status uart_read(uam_device *d, uint64_t off, unsigned size, uint64_t *val)
+{
+    if (off == 5)                                   /* LSR, polled per byte */
+        return lsr_read(&to_uart(d)->rd, &uart_regs[R_LSR], 0, val);
+    return uam_regs_read(d, off, size, val);        /* the rest: the table */
+}
+```
+Do this only for a register a profile shows hot, and keep the entry in the table (its
+name, its listing). Ember's 16550 (`devices/uart16550.c`) is the pattern. A device whose
+accesses are written by hand anyway can still name its registers for tools: a table with
+`.flags = UAM_REGS_DESCRIBE` (names, offsets and fields only, no storage) given by its own
+`regs` op; the library never serves an access from it.
+
 ## The device contract (`uam/device.h`)
+
+What the table fills in, and what a device written by hand (`reg_stride.c`, `nor_flash.c`)
+writes itself. The shape every device has:
 
 ```c
 typedef struct soc_uart {
@@ -91,7 +176,8 @@ registers to model at all, which are plain configuration storage, which are poll
 that wants to say which code touched it (a first-access log) appends `uam_origin_format()`
 (`uam/common.h`: " pc=0x... icount=N"); it never asks for the processor itself.
 
-**Give it a `describe`.** `describe(brick, line, ctx)` calls `line(ctx, text)` once per line
+**Give it a `describe`.** A table device has one: `uam_regs_describe` lists its registers.
+A device written by hand gives its own: `describe(brick, line, ctx)` calls `line(ctx, text)` once per line
 of text saying what state the model is in (registers by name, FIFO fill, what is pending,
 the mode it is in); it must change nothing. The monitor's `dev NAME` prints it
 (`monitor.md`), so on a live run "what does the model think?" is one command instead of a
@@ -110,21 +196,25 @@ print and a rebuild. Ember's 16550 (`devices/uart16550.c`, `uart_describe`) is t
 - A narrower **write** goes to `write_masked(dev, off, size, val, mask)` (the containing
   register, `mask` = 0xFF per enabled byte) if the device has one; otherwise the bus does
   read-merge-write, which **reads the register first**. Any register with read side effects
-  (an RX FIFO pop, read-to-clear status) needs `write_masked`.
+  (an RX FIFO pop, read-to-clear status) needs `write_masked`. A table device has it:
+  `uam_regs_write_masked` writes only the bytes the access wrote, and reads nothing.
 - Ember's `uam_uart16550` defaults to byte registers at consecutive offsets. Many MIPS SoCs
   space them 4 bytes apart ("reg-shift 2"): create it with `uam_uart16550_create_cfg(m, name, cd,
   &(uam_uart16550_cfg){ .reg_shift = 2, .endian = UAM_ACC_BE })` and map
   `UAM_UART16550_REGS << reg_shift` bytes (`UAM_UART16550_SIZE` holds shifts up to 5). A
   whole-slot access or a byte access to the register's low byte reaches it; the slot's other
-  bytes read 0 and drop writes. `reg_stride` is the same layout as an adapter, for a
-  byte-register device of your own that has no spacing option.
+  bytes read 0 and drop writes. A table device of your own gets the same layout from a slot
+  shift (`uam_reg_device_set_slots`, above); `reg_stride` is the same layout as an adapter,
+  for a byte-register device written by hand.
 
 ### Snapshots: every device saves its state
 Ember snapshots a whole machine (`--save-snapshot`, `--snapshot-at`; ember's fuzz harness
 is built on them), and taking one **fails, naming the device, if any device has neither
 `save`/`restore` nor `UAM_BRICK_STATELESS`**. Write both when you create the device, not later: the same
-iteration that adds a register adds it to the stream. `examples/soc_uart.c` and
-`examples/soc_timer.c` are the patterns.
+iteration that adds a register adds it to the stream. A table device's generated record
+(`uam_regs_save`) follows its table, so a register added to the table is saved with no
+more code; `examples/soc_uart.c` and `examples/soc_timer.c` show a device's own
+`save`/`restore` for what is not a register.
 
 - **Save** everything the guest can observe or that decides future behavior: registers,
   FIFO contents (oldest first, so restore can lay them out from index 0), latched status,
@@ -156,9 +246,9 @@ Check a device with a split run (`snapshots.md`): the run must be identical
 when cut by `--save-snapshot` / `--load-snapshot` at any point.
 
 ### What a device may use
-Only the device-side interfaces: `uam/common.h access.h device.h signal.h wire.h port.h clock.h backend.h chardev.h
+Only the device-side interfaces: `uam/common.h access.h device.h regs.h signal.h wire.h port.h clock.h backend.h chardev.h
 netdev.h link.h blockdev.h state.h space.h`, `uam/machine.h` for its create function
-(`uam_device_new`), `uam_device_clock` (`uam/device.h`) in its seal op, the stock device headers `uam/dev/*.h`, an
+(`uam_device_new`, `uam_reg_device_new`), `uam_device_clock` (`uam/device.h`) in its seal op, the stock device headers `uam/dev/*.h`, an
 ISA's port types (`uam/isa/*_port.h`: a flash controller serving AVR's SPM, say), and other
 device headers of the project (`check-layering.sh` enforces this). Everything else comes from
 the board as a parameter:

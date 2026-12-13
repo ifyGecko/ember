@@ -5,10 +5,10 @@
 #   board files   *_board.[ch], *_hle.[ch], *_heap.[ch], main.c   may include any public
 #                 ember header except uam/host.h (the runner owns the host side)
 #   device files  everything else                    may include only the device-side
-#                 interfaces: common.h access.h device.h signal.h wire.h port.h clock.h
+#                 interfaces: common.h access.h device.h regs.h signal.h wire.h port.h clock.h
 #                 backend.h chardev.h netdev.h link.h blockdev.h state.h space.h, machine.h (its create
-#                 function places it in its machine with uam_device_new and takes the
-#                 machine's clock), stock device headers (uam/dev/*.h), an ISA's port types
+#                 function places it in its machine with uam_device_new or uam_reg_device_new
+#                 and takes the machine's clock), stock device headers (uam/dev/*.h), an ISA's port types
 #                 (uam/isa/*_port.h), and other device headers of this project - never an
 #                 ISA, a hart, the CPU, the executor, the IR, the loader, the host, or a
 #                 board header.
@@ -24,7 +24,7 @@ while [[ $# -gt 0 ]]; do
     case "$1" in --proj) P="$2"; shift 2;; -h|--help) sed -n '2,18p' "$0"; exit 0;; *) _die "unknown argument: $1";; esac
 done
 PROJ="$(resolve_proj "$P")"
-ALLOWED='^uam/(common|access|device|signal|wire|port|clock|backend|chardev|netdev|link|blockdev|state|space|machine)\.h$|^uam/dev/[A-Za-z0-9_]+\.h$|^uam/isa/[A-Za-z0-9]+_port\.h$'
+ALLOWED='^uam/(common|access|device|regs|signal|wire|port|clock|backend|chardev|netdev|link|blockdev|state|space|machine)\.h$|^uam/dev/[A-Za-z0-9_]+\.h$|^uam/isa/[A-Za-z0-9]+_port\.h$'
 bad=0
 shopt -s nullglob
 for f in "$PROJ"/emulation/*.[ch]; do

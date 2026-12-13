@@ -149,11 +149,12 @@ Ember's dependency rules (its `docs/architecture.md`, section 3) apply to your f
 
 | file | may include |
 |---|---|
-| device files | `uam/common.h access.h device.h signal.h wire.h port.h clock.h backend.h chardev.h netdev.h link.h blockdev.h state.h space.h machine.h`, stock device headers `uam/dev/*.h`, an ISA's port types `uam/isa/*_port.h`, other device headers of the project |
+| device files | `uam/common.h access.h device.h regs.h signal.h wire.h port.h clock.h backend.h chardev.h netdev.h link.h blockdev.h state.h space.h machine.h`, stock device headers `uam/dev/*.h`, an ISA's port types `uam/isa/*_port.h`, other device headers of the project |
 | `*_board.[ch]`, `*_hle.[ch]`, `*_heap.[ch]`, `main.c` | any public ember header except `uam/host.h` |
 
 A device is created in its machine: its create function takes the machine and a name
-first and calls `uam_device_new` (allocate, name, place), and a device with timers takes its
+first and calls `uam_reg_device_new` (a device with a register table, the normal way:
+`device-anatomy.md`) or `uam_device_new` (allocate, name, place), and a device with timers takes its
 clock in its `seal` op (`uam_device_clock`). That is all it uses of the machine; it never sees the
 CPU, the ISA, the executor or the host. What else it needs arrives as a **parameter from the
 board**: a `uam_space *` for DMA, a `uam_chardev *` / `uam_netdev *` / `uam_link_port *`

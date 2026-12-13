@@ -171,7 +171,9 @@ static uam_status build(uam_world *w, const uam_board_config *cfg)
      *   if ((st = attach(m, uart, UART_BASE, 0x100)) != UAM_OK)          (UART_BASE: RECON)
      *       return st;
      *   @IRQ_CONNECT@
-     * Every device implements save/restore (or is UAM_BRICK_STATELESS), or snapshots fail.
+     * A device's registers are a register table (uam/regs.h, references/device-anatomy.md):
+     * the library serves the accesses, the reset, the snapshot record and the names tools
+     * print. Every device implements save/restore (or is UAM_BRICK_STATELESS), or snapshots fail.
      * A register the guest needs before its device exists: --mmio-rule in run.sh (the
      * runner maps rules over the catch-all windows, under every real device).@DEVICE_NOTE@ */
     (void)attach;

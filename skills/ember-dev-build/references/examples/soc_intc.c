@@ -3,22 +3,22 @@
  * STATUS (latched, W1C) and MASK, one output to a CPU line. Demux: miscIntDemux
  * 0x........ reads STATUS & MASK and returns base_vector + bit.
  */
+#include <stddef.h>
 #include <stdlib.h>
+
+#include "uam/regs.h"
 
 #include "soc_intc.h"
 
-#define R_STATUS 0x0u   /* read: raw | latched; write 1 to clear latched bits */
-#define R_MASK   0x4u
-
 typedef struct soc_intc {
-    uam_device dev;
+    uam_reg_device rd;  /* FIRST member: a register-table device is a device */
     uam_signal out;
     uint32_t   level;   /* current input levels */
     uint32_t   latched; /* edges seen since the last ack */
     uint32_t   mask;
 } soc_intc;
 
-static soc_intc *to_intc(uam_device *d) { return UAM_CONTAINER_OF(d, soc_intc, dev); }
+static soc_intc *of_rd(uam_reg_device *rd) { return UAM_CONTAINER_OF(rd, soc_intc, rd); }
 
 static void update(soc_intc *c)
 {
@@ -38,71 +38,76 @@ static void intc_input(void *ctx, unsigned n, int level)
     update(c);
 }
 
-static uam_status intc_read(uam_device *d, uint64_t off, unsigned size, uint64_t *val)
+/* STATUS reads raw levels and latched edges together (PURE: no side effect). */
+static uam_status status_read(uam_reg_device *rd, const uam_reg *r, unsigned i, uint64_t *val)
 {
-    soc_intc *c = to_intc(d);
-    (void)size;
-    *val = off == R_STATUS ? (c->level | c->latched) : off == R_MASK ? c->mask : 0;
+    (void)r; (void)i;
+    *val = of_rd(rd)->level | of_rd(rd)->latched;
     return UAM_OK;
 }
 
-static uam_status intc_write(uam_device *d, uint64_t off, unsigned size, uint64_t v)
+/* After any write (the library already cleared or stored the bits): the output follows. */
+static uam_status line_write(uam_reg_device *rd, const uam_reg *r, unsigned i, uint64_t old,
+                             uint64_t val, uint64_t mask)
 {
-    soc_intc *c = to_intc(d);
-    (void)size;
-    if (off == R_STATUS)
-        c->latched &= ~(uint32_t)v;     /* a level that is still high shows up again */
-    else if (off == R_MASK)
-        c->mask = (uint32_t)v;
-    update(c);
+    (void)r; (void)i; (void)old; (void)val; (void)mask;
+    update(of_rd(rd));
     return UAM_OK;
 }
 
-static void intc_reset(uam_brick *brick, uam_reset_kind kind)
+enum { REG_STATUS, REG_MASK };
+
+static const uam_reg intc_regs[] = {
+    /* stored in `latched`; a written 1 clears it (w1c); a level that is still high shows
+     * up again through the read */
+    [REG_STATUS] = { .name = "STATUS", .off = 0x0, .width = 4, UAM_REG_AT(soc_intc, latched),
+                     .w1c = 0xFFFFFFFFu, .flags = UAM_REG_PURE, .read = status_read,
+                     .write = line_write },
+    [REG_MASK] = { .name = "MASK", .off = 0x4, .width = 4, UAM_REG_AT(soc_intc, mask),
+                   .wmask = 0xFFFFFFFFu, .write = line_write },
+};
+
+/* Reset: the table zeroes STATUS's store and MASK, then this runs. Inputs keep their level
+ * across a reset (their owners reset them), so the latch starts from it. */
+static void intc_reset_hook(uam_reg_device *rd, uam_reset_kind kind)
 {
-    uam_device *d = uam_device_of(brick);
     (void)kind;
-    soc_intc *c = to_intc(d);
-    c->latched = c->level;  /* inputs keep their level across a reset; their owners reset them */
-    c->mask = 0;
+    soc_intc *c = of_rd(rd);
+    c->latched = c->level;
     update(c);
 }
 
-/* Snapshots. `level` is saved too: the input lines' owners restore their own outputs
- * without calling this sink again (uam_state_get_signal), so our view must come back here. */
-static void intc_save(uam_brick *brick, uam_state_writer *w)
-{
-    uam_device *d = uam_device_of(brick);
-    soc_intc *c = to_intc(d);
-    uam_state_put_u32(w, c->level);
-    uam_state_put_u32(w, c->latched);
-    uam_state_put_u32(w, c->mask);
-    uam_state_put_signal(w, &c->out);
-}
+/* Snapshots, generated: `level` first (a hidden field, not a register: the input lines'
+ * owners restore their own outputs without calling this sink again, so our view must
+ * come back here), then the two registers, then the output line. */
+static const uam_save_item intc_save[] = {
+    { UAM_SAVE_AT(UAM_SAVE_U32, soc_intc, level) },
+    { .kind = UAM_SAVE_REG, .reg = REG_STATUS },
+    { .kind = UAM_SAVE_REG, .reg = REG_MASK },
+    { UAM_SAVE_AT(UAM_SAVE_SIGNAL, soc_intc, out) },
+};
 
-static void intc_restore(uam_brick *brick, uam_state_reader *r)
-{
-    uam_device *d = uam_device_of(brick);
-    soc_intc *c = to_intc(d);
-    c->level = uam_state_get_u32(r);
-    c->latched = uam_state_get_u32(r);
-    c->mask = uam_state_get_u32(r);
-    uam_state_get_signal(r, &c->out);
-}
+static const uam_reg_table intc_table = {
+    .name = "soc-intc", .regs = intc_regs, .nregs = 2, .reset = intc_reset_hook,
+    .save = intc_save, .nsave = 4,
+};
 
 static const uam_device_ops soc_intc_ops = {
-    .brick = { .kind = UAM_KIND_DEVICE, .type = "soc-intc", .reset = intc_reset,
-               .save = intc_save, .restore = intc_restore },
-    .endian = UAM_ACC_BE, .impl_min = 4, .impl_max = 4, .read = intc_read, .write = intc_write,
+    .brick = { .kind = UAM_KIND_DEVICE, .type = "soc-intc", .reset = uam_regs_reset,
+               .save = uam_regs_save, .restore = uam_regs_restore,
+               .describe = uam_regs_describe },
+    .endian = UAM_ACC_BE, .impl_min = 4, .impl_max = 4,
+    .read = uam_regs_read, .write = uam_regs_write, .write_masked = uam_regs_write_masked,
+    .peek = uam_regs_peek, .regs = uam_regs_view,
 };
 
 uam_device *soc_intc_create(uam_machine *m, const char *name)
 {
-    soc_intc *c = uam_device_new(m, name, sizeof(*c), &soc_intc_ops);
+    soc_intc *c = uam_reg_device_new(m, name, sizeof(*c), &soc_intc_ops, &intc_table);
     if (!c)
         return NULL;
     uam_signal_init(&c->out);
-    uam_line_out(&c->dev.brick, "out", &c->out);
-    uam_line_ins(&c->dev.brick, "in", intc_input, c, 0, 32);
-    return &c->dev;
+    uam_line_out(&c->rd.dev.brick, "out", &c->out);
+    uam_line_ins(&c->rd.dev.brick, "in", intc_input, c, 0, 32);
+    return &c->rd.dev;
 }

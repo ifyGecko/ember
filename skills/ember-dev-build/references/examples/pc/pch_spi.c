@@ -18,8 +18,11 @@
  * of the first 256 bytes (opcode menus, software sequencing, VSCC) are plain storage.
  * Local emulation model; not part of ember.
  */
+#include <stddef.h>
 #include <stdlib.h>
 #include <string.h>
+
+#include "uam/regs.h"
 
 #include "pch_spi.h"
 
@@ -46,7 +49,7 @@ enum { CYC_READ = 0, CYC_WRITE = 2, CYC_ERASE4K = 3, CYC_ERASE64K = 4, CYC_SFDP 
 
 typedef struct pch_spi {
     uam_device   dev;          /* owns everything; also the ROMD window's device */
-    uam_device   regs;         /* BAR0 */
+    uam_reg_device regs;       /* BAR0: a register table over the state below */
     uam_pci_func fn;
     uam_space   *sys;
     uam_region  *window;
@@ -69,7 +72,7 @@ typedef struct pch_spi {
 } pch_spi;
 
 static pch_spi *from_dev(uam_device *d)  { return UAM_CONTAINER_OF(d, pch_spi, dev); }
-static pch_spi *from_regs(uam_device *d) { return UAM_CONTAINER_OF(d, pch_spi, regs); }
+static pch_spi *of_regs(uam_reg_device *rd) { return UAM_CONTAINER_OF(rd, pch_spi, regs); }
 
 static uint32_t le32(const uint8_t *p)
 {
@@ -152,73 +155,141 @@ static void cycle(pch_spi *s)
 
 /* ---- SPIBAR -------------------------------------------------------------------- */
 
-static uint32_t reg_get(pch_spi *s, uint64_t off)
-{
-    if (off >= R_FDATA && off < R_FDATA + 64)
-        return le32(&s->fdata[off - R_FDATA]);
-    if (off >= R_FREG && off < R_FREG + 4 * NREG)
-        return s->freg[(off - R_FREG) / 4];
-    if (off >= R_FPR && off < R_FPR + 20)
-        return s->fpr[(off - R_FPR) / 4];
-    switch (off) {
-    case R_BFPREG: return (s->bios_base >> 12) | (s->bios_limit >> 12) << 16;
-    case R_HSFS:   return s->hsfs | s->hsfc | HS_FDOPSS | (s->fdv ? HS_FDV : 0);
-    case R_FADDR:  return s->faddr;
-    case R_FRACC:  return 0x021Bu;   /* BIOS master: reads desc/BIOS/GbE/PDR, writes BIOS */
-    case R_FDOC:   return s->fdoc;
-    case R_FDOD: {
-        uint32_t o = s->sect[(s->fdoc >> 12) & 3] + (s->fdoc & 0xFFC);
-        return s->fdv && o + 4 <= s->len ? le32(&s->image[o]) : 0xFFFFFFFFu;
-    }
-    }
-    return off + 4 <= STORE_SIZE ? le32(&s->store[off]) : 0;
-}
+/* Callbacks of the register table. The PURE reads change nothing (a debugger may read
+ * them too); `i` is the instance of an array (FDATA[i]). */
 
-static uam_status regs_read(uam_device *d, uint64_t off, unsigned size, uint64_t *val)
+static uam_status bfpreg_read(uam_reg_device *rd, const uam_reg *r, unsigned i, uint64_t *val)
 {
-    (void)size;
-    *val = reg_get(from_regs(d), off);
+    (void)r; (void)i;
+    const pch_spi *s = of_regs(rd);
+    *val = (s->bios_base >> 12) | (s->bios_limit >> 12) << 16;
     return UAM_OK;
 }
 
-static uam_status regs_write_masked(uam_device *d, uint64_t off, unsigned size, uint64_t val,
-                                    uint64_t mask)
+static uam_status hsfs_read(uam_reg_device *rd, const uam_reg *r, unsigned i, uint64_t *val)
 {
-    (void)size;
-    pch_spi *s = from_regs(d);
-    uint32_t v = (uint32_t)val, m = (uint32_t)mask;
-    uint32_t merged = (reg_get(s, off) & ~m) | (v & m);
-    if (off >= R_FDATA && off < R_FDATA + 64) {
-        for (unsigned i = 0; i < 4; i++)
-            s->fdata[off - R_FDATA + i] = (uint8_t)(merged >> (8 * i));
-    } else if (off >= R_FPR && off < R_FPR + 20) {
-        if (!(s->hsfs & HS_FLOCKDN))
-            s->fpr[(off - R_FPR) / 4] = merged;
-    } else if (off == R_HSFS) {
-        s->hsfs &= ~(v & m & HS_W1C);                 /* write 1 to clear */
-        if (v & m & HS_FLOCKDN)
-            s->hsfs |= HS_FLOCKDN;                    /* write-once lock */
-        s->hsfc = (s->hsfc & ~(m & HC_RW)) | (v & m & HC_RW);
-        if (v & m & HC_FGO)
-            cycle(s);                                 /* completes now; FGO reads 0 */
-    } else if (off == R_FADDR) {
-        s->faddr = merged & 0x7FFFFFF;
-    } else if (off == R_FDOC) {
-        s->fdoc = merged & 0x7FFC;
-    } else if (off == R_BFPREG || off == R_FRACC || off == R_FDOD ||
-               (off >= R_FREG && off < R_FREG + 4 * NREG)) {
-        /* read-only */
-    } else if (off + 4 <= STORE_SIZE) {
-        for (unsigned i = 0; i < 4; i++)
-            s->store[off + i] = (uint8_t)(merged >> (8 * i));
-    }
+    (void)r; (void)i;
+    const pch_spi *s = of_regs(rd);
+    *val = s->hsfs | s->hsfc | HS_FDOPSS | (s->fdv ? HS_FDV : 0);
     return UAM_OK;
 }
 
-static uam_status regs_write(uam_device *d, uint64_t off, unsigned size, uint64_t val)
+/* HSFSTS_CTL write: status bits clear by a 1 (FLOCKDN sets, once), the control bits
+ * store, FGO runs the cycle, which completes now (FGO reads 0). No storage: `mask` holds
+ * the bytes the access wrote. */
+static uam_status hsfs_write(uam_reg_device *rd, const uam_reg *r, unsigned i, uint64_t old,
+                             uint64_t val, uint64_t mask)
 {
-    return regs_write_masked(d, off, size, val, 0xFFFFFFFFu);
+    (void)r; (void)i; (void)old;
+    pch_spi *s = of_regs(rd);
+    uint32_t v = (uint32_t)(val & mask), m = (uint32_t)mask;
+    s->hsfs &= ~(v & HS_W1C);
+    if (v & HS_FLOCKDN)
+        s->hsfs |= HS_FLOCKDN;
+    s->hsfc = (s->hsfc & ~(m & HC_RW)) | (v & HC_RW);
+    if (v & HC_FGO)
+        cycle(s);
+    return UAM_OK;
 }
+
+/* FDATA[i]: four bytes of fdata[], little-endian whatever the host. */
+static uam_status fdata_read(uam_reg_device *rd, const uam_reg *r, unsigned i, uint64_t *val)
+{
+    (void)r;
+    *val = le32(&of_regs(rd)->fdata[4 * i]);
+    return UAM_OK;
+}
+
+static uam_status fdata_write(uam_reg_device *rd, const uam_reg *r, unsigned i, uint64_t old,
+                              uint64_t val, uint64_t mask)
+{
+    (void)r; (void)old;
+    uint8_t *p = &of_regs(rd)->fdata[4 * i];
+    for (unsigned b = 0; b < 4; b++)
+        if (mask >> (8 * b) & 0xFF)
+            p[b] = (uint8_t)(val >> (8 * b));
+    return UAM_OK;
+}
+
+static uam_status freg_read(uam_reg_device *rd, const uam_reg *r, unsigned i, uint64_t *val)
+{
+    (void)r;
+    *val = of_regs(rd)->freg[i];
+    return UAM_OK;
+}
+
+static uam_status fdod_read(uam_reg_device *rd, const uam_reg *r, unsigned i, uint64_t *val)
+{
+    (void)r; (void)i;
+    const pch_spi *s = of_regs(rd);
+    uint32_t o = s->sect[(s->fdoc >> 12) & 3] + (s->fdoc & 0xFFC);
+    *val = s->fdv && o + 4 <= s->len ? le32(&s->image[o]) : 0xFFFFFFFFu;
+    return UAM_OK;
+}
+
+/* The other dwords of the first 256 bytes (opcode menus, software sequencing, VSCC):
+ * plain storage; beyond them, reads 0. UAM_REGS_OTHER sends them here, `i` the offset. */
+static uam_status other_read(uam_reg_device *rd, const uam_reg *r, unsigned i, uint64_t *val)
+{
+    (void)r;
+    *val = i + 4 <= STORE_SIZE ? le32(&of_regs(rd)->store[i]) : 0;
+    return UAM_OK;
+}
+
+static uam_status other_write(uam_reg_device *rd, const uam_reg *r, unsigned i, uint64_t old,
+                              uint64_t val, uint64_t mask)
+{
+    (void)r; (void)old;
+    if (i + 4 > STORE_SIZE)
+        return UAM_OK;
+    uint8_t *p = &of_regs(rd)->store[i];
+    for (unsigned b = 0; b < 4; b++)
+        if (mask >> (8 * b) & 0xFF)
+            p[b] = (uint8_t)(val >> (8 * b));
+    return UAM_OK;
+}
+
+static const uam_field hsfs_fields[] = {
+    { "FDONE", 0, 1 }, { "FCERR", 1, 1 }, { "AEL", 2, 1 }, { "SCIP", 5, 1 },
+    { "FDOPSS", 13, 1 }, { "FDV", 14, 1 }, { "FLOCKDN", 15, 1 }, { "FGO", 16, 1 },
+    { "FCYCLE", 17, 4 }, { "WET", 21, 1 }, { "FDBC", 24, 6 }, { "FSMIE", 31, 1 },
+};
+static const uam_field fpr_fields[] = {
+    { "PRB", 0, 15 }, { "RPE", 15, 1 }, { "PRL", 16, 15 }, { "WPE", 31, 1 },
+};
+
+/* The SPIBAR registers. FPRn has two entries on one offset: while FLOCKDN is clear a
+ * write stores, once it is set the same register is read-only (a condition on hsfs). */
+static const uam_reg spi_regs[] = {
+    { .name = "BFPREG", .off = R_BFPREG, .width = 4, .flags = UAM_REG_PURE,
+      .read = bfpreg_read },
+    { .name = "HSFSTS_CTL", .off = R_HSFS, .width = 4, .flags = UAM_REG_PURE,
+      .read = hsfs_read, .write = hsfs_write, .fields = hsfs_fields, .nfields = 12 },
+    { .name = "FADDR", .off = R_FADDR, .width = 4, UAM_REG_AT(pch_spi, faddr),
+      .wmask = 0x7FFFFFF },
+    { .name = "FDATA", .off = R_FDATA, .width = 4, .count = 16, .stride = 4,
+      .flags = UAM_REG_PURE, .read = fdata_read, .write = fdata_write },
+    { .name = "FRACC", .off = R_FRACC, .width = 4, .reset = 0x021B },  /* a constant:
+                          * the BIOS master reads desc/BIOS/GbE/PDR, writes BIOS */
+    { .name = "FREG", .off = R_FREG, .width = 4, .count = NREG, .stride = 4,
+      .flags = UAM_REG_PURE, .read = freg_read },
+    { .name = "FPR", .off = R_FPR, .width = 4, .count = 5, .stride = 4,
+      UAM_REG_ARRAY_AT(pch_spi, fpr), .wmask = 0xFFFFFFFFu, .flags = UAM_REG_COND,
+      UAM_REG_COND_AT(pch_spi, hsfs, HS_FLOCKDN, 0), .fields = fpr_fields, .nfields = 4 },
+    { .name = "FPR", .off = R_FPR, .width = 4, .count = 5, .stride = 4,
+      UAM_REG_ARRAY_AT(pch_spi, fpr), .flags = UAM_REG_COND,
+      UAM_REG_COND_AT(pch_spi, hsfs, HS_FLOCKDN, HS_FLOCKDN), .fields = fpr_fields,
+      .nfields = 4 },
+    { .name = "FDOC", .off = R_FDOC, .width = 4, UAM_REG_AT(pch_spi, fdoc), .wmask = 0x7FFC },
+    { .name = "FDOD", .off = R_FDOD, .width = 4, .flags = UAM_REG_PURE, .read = fdod_read },
+};
+
+/* A stateless view: storage counts from the pch_spi (its `base`); the pch_spi itself
+ * resets and saves that state. */
+static const uam_reg_table spi_table = {
+    .name = "pch-spi", .regs = spi_regs, .nregs = UAM_ARRAY_LEN(spi_regs),
+    .unlisted = UAM_REGS_OTHER, .other_read = other_read, .other_write = other_write,
+};
 
 /* ---- the BIOS window: reads come from the backing store; writes go nowhere ------- */
 
@@ -281,6 +352,7 @@ static void spi_destroy(uam_brick *brick)
 {
     uam_device *d = uam_device_of(brick);
     pch_spi *s = from_dev(d);
+    uam_reg_device_fini(&s->regs);
     free(s->image);
 }
 
@@ -327,9 +399,11 @@ static const uam_device_ops spi_ops = {
 };
 static const uam_device_ops regs_ops = {
     .brick = { .kind = UAM_KIND_DEVICE, .type = "intel,pch-spi-bar",
-               .flags = UAM_BRICK_STATELESS },                 /* saved by its owner */
+               .flags = UAM_BRICK_STATELESS,                   /* reset and saved by its owner */
+               .describe = uam_regs_describe },
     .impl_min = 4, .impl_max = 4,
-    .read = regs_read, .write = regs_write, .write_masked = regs_write_masked,
+    .read = uam_regs_read, .write = uam_regs_write, .write_masked = uam_regs_write_masked,
+    .peek = uam_regs_peek, .regs = uam_regs_view,
 };
 
 /* Regions from the flash descriptor; without one, the whole image is the BIOS region. */
@@ -383,7 +457,8 @@ uam_device *pch_spi_create(uam_machine *m, const char *name, uam_space *sys, con
     name = uam_brick_name(&s->dev.brick);
     s->image = copy;
     s->len = len;
-    uam_device_init(&s->regs, &regs_ops, name);
+    if (uam_reg_device_init(&s->regs, &regs_ops, name, &spi_table, s) != UAM_OK)
+        return NULL;   /* the table was refused (logged); s stays in m, unmapped */
     s->sys = sys;
     memcpy(s->jedec, jedec_id, 3);
     parse_descriptor(s);
@@ -393,7 +468,7 @@ uam_device *pch_spi_create(uam_machine *m, const char *name, uam_space *sys, con
         return NULL;   /* it stays in m, unmapped */
     uam_pci_func *f = &s->fn;
     uam_pci_func_init(f, name, vendor, device, 0x0C800000, &spi_fn_ops, s);
-    uam_pci_func_bar(f, 0, PCH_SPI_BAR_SIZE, UAM_PCI_BAR_MEM, &s->regs);
+    uam_pci_func_bar(f, 0, PCH_SPI_BAR_SIZE, UAM_PCI_BAR_MEM, &s->regs.dev);
     return &s->dev;
 }
 

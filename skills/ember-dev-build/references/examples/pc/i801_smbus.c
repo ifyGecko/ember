@@ -9,8 +9,11 @@
  * not modelled (FAILED).
  * Local emulation model; not part of ember.
  */
+#include <stddef.h>
 #include <stdlib.h>
 #include <string.h>
+
+#include "uam/regs.h"
 
 #include "i801_smbus.h"
 
@@ -31,7 +34,7 @@ enum { CMD_QUICK = 0, CMD_BYTE = 1, CMD_BYTE_DATA = 2, CMD_WORD_DATA = 3 };
 
 typedef struct i801 {
     uam_device   dev;           /* owns everything */
-    uam_device   io;            /* BAR4 */
+    uam_reg_device io;          /* BAR4: a register table over the state below */
     uam_pci_func fn;
     /* configuration: the EEPROMs (read-only to the guest) */
     uint8_t     *spd[SPD_N];
@@ -43,7 +46,7 @@ typedef struct i801 {
 } i801;
 
 static i801 *from_dev(uam_device *d) { return UAM_CONTAINER_OF(d, i801, dev); }
-static i801 *from_io(uam_device *d)  { return UAM_CONTAINER_OF(d, i801, io); }
+static i801 *of_io(uam_reg_device *rd) { return UAM_CONTAINER_OF(rd, i801, io); }
 
 static void update_intx(i801 *s)
 {
@@ -104,31 +107,98 @@ static void transact(i801 *s)
     update_intx(s);
 }
 
-static uam_status io_read(uam_device *d, uint64_t off, unsigned size, uint64_t *val)
+/* ---- BAR4: the registers, a table over regs[] -------------------------------------- */
+
+/* HST_STS read: the value, then the INUSE semaphore is taken (a side effect: the entry
+ * gives a `peek` for debuggers, which takes nothing). */
+static uam_status sts_read(uam_reg_device *rd, const uam_reg *r, unsigned i, uint64_t *val)
 {
-    (void)size;
-    i801 *s = from_io(d);
-    *val = s->regs[off];
-    if (off == HST_STS)
-        s->regs[HST_STS] |= ST_INUSE;           /* the INUSE semaphore: reading takes it */
+    (void)r; (void)i;
+    i801 *s = of_io(rd);
+    *val = s->regs[HST_STS];
+    s->regs[HST_STS] |= ST_INUSE;
     return UAM_OK;
 }
 
-static uam_status io_write(uam_device *d, uint64_t off, unsigned size, uint64_t val)
+static uam_status sts_peek(uam_reg_device *rd, const uam_reg *r, unsigned i, uint64_t *val)
 {
-    (void)size;
-    i801 *s = from_io(d);
-    uint8_t v = (uint8_t)val;
-    if (off == HST_STS) {
-        s->regs[HST_STS] &= (uint8_t)~(v & (ST_W1C | ST_INUSE));
-        update_intx(s);
-        return UAM_OK;
-    }
-    s->regs[off] = v;
-    if (off == HST_CNT && (v & CNT_START))
-        transact(s);
+    (void)r; (void)i;
+    *val = of_io(rd)->regs[HST_STS];
     return UAM_OK;
 }
+
+/* HST_STS write: the library cleared the written w1c bits; the interrupt follows. */
+static uam_status sts_write(uam_reg_device *rd, const uam_reg *r, unsigned i, uint64_t old,
+                            uint64_t val, uint64_t mask)
+{
+    (void)r; (void)i; (void)old; (void)val; (void)mask;
+    update_intx(of_io(rd));
+    return UAM_OK;
+}
+
+/* HST_CNT write: stored; START runs the command. */
+static uam_status cnt_write(uam_reg_device *rd, const uam_reg *r, unsigned i, uint64_t old,
+                            uint64_t val, uint64_t mask)
+{
+    (void)r; (void)i; (void)old;
+    if (val & mask & CNT_START)
+        transact(of_io(rd));
+    return UAM_OK;
+}
+
+/* The other bytes of the BAR (the block, I2C and auxiliary registers, not modelled):
+ * plain storage. UAM_REGS_OTHER sends them here, `i` being the offset. */
+static uam_status other_read(uam_reg_device *rd, const uam_reg *r, unsigned i, uint64_t *val)
+{
+    (void)r;
+    *val = of_io(rd)->regs[i];
+    return UAM_OK;
+}
+
+static uam_status other_write(uam_reg_device *rd, const uam_reg *r, unsigned i, uint64_t old,
+                              uint64_t val, uint64_t mask)
+{
+    (void)r; (void)old;
+    i801 *s = of_io(rd);
+    s->regs[i] = (uint8_t)((s->regs[i] & ~mask) | (val & mask));
+    return UAM_OK;
+}
+
+static const uam_field sts_fields[] = {
+    { "HOST_BUSY", 0, 1 }, { "INTR", 1, 1 }, { "DEV_ERR", 2, 1 }, { "BUS_ERR", 3, 1 },
+    { "FAILED", 4, 1 }, { "SMBALERT_STS", 5, 1 }, { "INUSE_STS", 6, 1 }, { "BYTE_DONE_STS", 7, 1 },
+};
+static const uam_field cnt_fields[] = {
+    { "INTREN", 0, 1 }, { "KILL", 1, 1 }, { "SMB_CMD", 2, 3 }, { "LAST_BYTE", 5, 1 },
+    { "START", 6, 1 }, { "PEC_EN", 7, 1 },
+};
+
+static const uam_reg io_regs[] = {
+    { .name = "HST_STS", .off = HST_STS, .width = 1, .store = UAM_REG_INT,
+      .at = offsetof(i801, regs) + HST_STS, .swidth = 1, .w1c = ST_W1C | ST_INUSE,
+      .read = sts_read, .peek = sts_peek, .write = sts_write,
+      .fields = sts_fields, .nfields = 8 },
+    { .name = "HST_CNT", .off = HST_CNT, .width = 1, .store = UAM_REG_INT,
+      .at = offsetof(i801, regs) + HST_CNT, .swidth = 1, .wmask = 0xFF, .write = cnt_write,
+      .fields = cnt_fields, .nfields = 6 },
+    { .name = "HST_CMD", .off = HST_CMD, .width = 1, .store = UAM_REG_INT,
+      .at = offsetof(i801, regs) + HST_CMD, .swidth = 1, .wmask = 0xFF },
+    { .name = "XMIT_SLVA", .off = XMIT_SLVA, .width = 1, .store = UAM_REG_INT,
+      .at = offsetof(i801, regs) + XMIT_SLVA, .swidth = 1, .wmask = 0xFF },
+    { .name = "HST_D0", .off = HST_D0, .width = 1, .store = UAM_REG_INT,
+      .at = offsetof(i801, regs) + HST_D0, .swidth = 1, .wmask = 0xFF },
+    { .name = "HST_D1", .off = HST_D1, .width = 1, .store = UAM_REG_INT,
+      .at = offsetof(i801, regs) + HST_D1, .swidth = 1, .wmask = 0xFF },
+    { .name = "HOST_BLOCK_DB", .off = BLOCK_DB, .width = 1, .store = UAM_REG_INT,
+      .at = offsetof(i801, regs) + BLOCK_DB, .swidth = 1, .wmask = 0xFF },
+};
+
+/* A stateless view: storage counts from the i801 (its `base`), and the i801 itself
+ * resets and saves regs[] with the rest of its state. */
+static const uam_reg_table io_table = {
+    .name = "i801-smbus", .regs = io_regs, .nregs = UAM_ARRAY_LEN(io_regs),
+    .unlisted = UAM_REGS_OTHER, .other_read = other_read, .other_write = other_write,
+};
 
 static void smb_reset(uam_brick *brick, uam_reset_kind kind)
 {
@@ -144,6 +214,7 @@ static void smb_destroy(uam_brick *brick)
 {
     uam_device *d = uam_device_of(brick);
     i801 *s = from_dev(d);
+    uam_reg_device_fini(&s->io);
     for (unsigned i = 0; i < SPD_N; i++)
         free(s->spd[i]);
 }
@@ -172,8 +243,11 @@ static const uam_device_ops smb_ops = {
 };
 static const uam_device_ops io_ops = {
     .brick = { .kind = UAM_KIND_DEVICE, .type = "intel,i801-smbus-io",
-               .flags = UAM_BRICK_STATELESS },                 /* saved by its owner */
-    .impl_min = 1, .impl_max = 1, .read = io_read, .write = io_write,
+               .flags = UAM_BRICK_STATELESS,                   /* reset and saved by its owner */
+               .describe = uam_regs_describe },
+    .impl_min = 1, .impl_max = 1,
+    .read = uam_regs_read, .write = uam_regs_write, .write_masked = uam_regs_write_masked,
+    .peek = uam_regs_peek, .regs = uam_regs_view,
 };
 
 uam_device *i801_smbus_create(uam_machine *m, const char *name, uint16_t vendor, uint16_t device)
@@ -182,10 +256,11 @@ uam_device *i801_smbus_create(uam_machine *m, const char *name, uint16_t vendor,
     if (!s)
         return NULL;
     name = uam_brick_name(&s->dev.brick);
-    uam_device_init(&s->io, &io_ops, name);
+    if (uam_reg_device_init(&s->io, &io_ops, name, &io_table, s) != UAM_OK)
+        return NULL;   /* the table was refused (logged); s stays in m, unmapped */
     uam_pci_func *f = &s->fn;
     uam_pci_func_init(f, name, vendor, device, 0x0C050000, NULL, s);
-    uam_pci_func_bar(f, 4, I801_SMBUS_IO_SIZE, UAM_PCI_BAR_IO, &s->io);
+    uam_pci_func_bar(f, 4, I801_SMBUS_IO_SIZE, UAM_PCI_BAR_IO, &s->io.dev);
     f->cfg[UAM_PCI_INT_PIN] = 2;               /* INTB */
     f->wmask[HOSTC] = 0x1F;
     return &s->dev;
