@@ -718,6 +718,9 @@ static void type_ahci(void)
         { "CCC_CTL", "plain", 0x14, 4, 0, false, 0, 0, 0 },
         { "P_CLB[]", "array", 0x100, 4, 0x1000, false, 0, 0, 0 },
         { "P_CMD[]", "callback", 0x118, 4, 0x10, false, 0, 0, 0 },
+        { "P_IS[]", "callback", 0x110, 4, 0xFFFFFFFF, false, 0, 0, 0 },
+        { "P_CI[]", "callback", 0x138, 4, 0x1, false, 0, 0, 0 },
+        { "IS", "callback", 0x08, 4, 0x1, false, 0, 0, 0 },
     };
     bm b;
     bm_new(&b, &uam_isa_x86_64);
@@ -738,6 +741,8 @@ static void type_nvme(void)
         { "INTMS", "alias", 0x0C, 4, 1, false, 0, 0, 0 },
         { "DBL[]", "array", 0x1000, 4, 0, false, 0, 0, 0 },
         { "CSTS", "callback", 0x1C, 4, 0, false, 0, 0, 0 },
+        { "CQ_HDBL[]", "array", 0x1004, 4, 0, false, 0, 0, 0 },
+        { "INTMC", "alias", 0x10, 4, 1, false, 0, 0, 0 },
     };
     bm b;
     bm_new(&b, &uam_isa_x86_64);
@@ -757,6 +762,9 @@ static void type_virtio(void)
         { "QueueSel", "plain", 0x30, 4, 0, false, 0, 0, 0 },
         { "QueueNum[q]", "window", 0x38, 4, 64, true, 0x30, 0, 4 },
         { "Status", "callback", 0x70, 4, 0x3, false, 0, 0, 0 },
+        { "InterruptStatus", "plain", 0x60, 4, 0, false, 0, 0, 0 },
+        { "InterruptACK", "alias", 0x64, 4, 0x1, false, 0, 0, 0 },
+        { "QueueNotify", "callback", 0x50, 4, 0x1, false, 0, 0, 0 },
     };
     bm b;
     bm_new(&b, &uam_isa_rv32);
