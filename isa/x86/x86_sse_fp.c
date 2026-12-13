@@ -1,34 +1,56 @@
 /*
  * x86_sse_fp.c - SSE/SSE2 floating point for the X86_H_SSE helper: packed and
- * scalar single/double arithmetic, square root, reciprocal estimates, min/max,
- * compares (CMPccPS/PD/SS/SD, COMISS/UCOMISS/COMISD/UCOMISD) and the
- * conversions between single, double and integers.
+ * scalar binary32/binary64 arithmetic, square root, reciprocal estimates,
+ * min/max, compares (CMPccPS/PD/SS/SD, COMISS/UCOMISS/COMISD/UCOMISD) and the
+ * conversions between the two formats and integers.
  *
- * Arithmetic runs on the host's IEEE binary32/binary64 in MXCSR's rounding
- * mode; the exception flags it raises are accumulated in MXCSR. Unmasking
- * an exception in MXCSR does not raise #XM, and DAZ/FTZ are not applied.
+ * Every operation computes on the software floating-point core (uam/fp.h) with
+ * the SSE rules (uam_fp_sse): a NaN result is the first source's NaN, quieted
+ * (the second's when only it is a NaN), an invalid operation gives the
+ * negative default NaN (the "real indefinite"), tininess is detected after
+ * rounding; MXCSR.RC picks the rounding mode and the core's flags become IE ZE
+ * OE UE PE, ORed into MXCSR. MIN/MAX return the second source when either is a
+ * NaN or both are zeros (IE on any NaN); an invalid conversion to an integer
+ * gives the integer indefinite (the most negative integer), and a truncating
+ * one of a finite value with a fraction also sets PE. CMPcc takes its predicate
+ * from imm8 bits 2:0 but signals on a quiet NaN only when the whole imm8 is 1,
+ * 2, 5 or 6. Unmasking an exception in MXCSR does not raise #XM: the result is
+ * written as if it were masked. DAZ and FTZ are not applied and DE is never
+ * set. RCPPS/RCPSS are the correctly rounded 1 / x, RSQRTPS/RSQRTSS the rounded
+ * reciprocal of the rounded square root, each raising the flags of those
+ * operations. Integer arithmetic only: the results and MXCSR bits are the same
+ * on every host.
  */
-#include <fenv.h>
-#include <math.h>
 #include <string.h>
+
+#include "uam/fp.h"
 
 #include "x86.h"
 
 bool x86_sse_fp(uam_cpu *cpu, uint64_t desc, uint64_t lin, uam_status *st);
 
-typedef union fv { float f[4]; double d[2]; uint32_t u[4]; uint64_t q[2]; int32_t i[4]; } fv;
+/* An XMM value: two 64-bit halves; binary32 lane i is bits 32i+31..32i. */
+typedef struct xv { uint64_t q[2]; } xv;
 
 enum { MX_IE = 1u << 0, MX_ZE = 1u << 2, MX_OE = 1u << 3, MX_UE = 1u << 4, MX_PE = 1u << 5 };
 
-static fv get_x(uam_cpu *cpu, unsigned i)
+static uint32_t lane32(const xv *v, unsigned i) { return (uint32_t)(v->q[i / 2] >> (32 * (i & 1))); }
+
+static void set_lane32(xv *v, unsigned i, uint32_t x)
 {
-    fv v;
+    const unsigned sh = 32 * (i & 1);
+    v->q[i / 2] = (v->q[i / 2] & ~(UINT64_C(0xFFFFFFFF) << sh)) | (uint64_t)x << sh;
+}
+
+static xv get_x(uam_cpu *cpu, unsigned i)
+{
+    xv v;
     v.q[0] = uam_cpu_reg_read(cpu, X86_OFF_XMM(i), 64);
     v.q[1] = uam_cpu_reg_read(cpu, X86_OFF_XMM(i) + 8, 64);
     return v;
 }
 
-static void set_x(uam_cpu *cpu, unsigned i, const fv *v)
+static void set_x(uam_cpu *cpu, unsigned i, const xv *v)
 {
     uam_cpu_reg_write(cpu, X86_OFF_XMM(i), 64, v->q[0]);
     uam_cpu_reg_write(cpu, X86_OFF_XMM(i) + 8, 64, v->q[1]);
@@ -36,31 +58,26 @@ static void set_x(uam_cpu *cpu, unsigned i, const fv *v)
 
 static uint32_t mxcsr(uam_cpu *cpu) { return (uint32_t)uam_cpu_reg_read(cpu, X86_OFF_MXCSR, 32); }
 
-/* Enter MXCSR's rounding mode with clear host flags; returns the host mode. */
-static int fp_begin(uam_cpu *cpu)
+/* MXCSR.RC (nearest, down, up, zero) -> the core's rounding mode. */
+static const uint8_t rc_rm[4] = { UAM_FP_RNE, UAM_FP_RDN, UAM_FP_RUP, UAM_FP_RTZ };
+
+/* The context of an instruction: MXCSR.RC's mode. */
+static uam_fp_ctx ctx_of(uint32_t mx)
 {
-    static const int rc[4] = { FE_TONEAREST, FE_DOWNWARD, FE_UPWARD, FE_TOWARDZERO };
-    int old = fegetround();
-    fesetround(rc[(mxcsr(cpu) >> 13) & 3]);
-    feclearexcept(FE_ALL_EXCEPT);
-    return old;
+    return uam_fp_ctx_make(&uam_fp_sse, rc_rm[(mx >> 13) & 3]);
 }
 
-static void fp_end(uam_cpu *cpu, int old, uint32_t extra)
+/* ORs into MXCSR the flags of what the core raised, if any. */
+static void fp_end(uam_cpu *cpu, uint32_t mx, uint32_t fl)
 {
-    int e = fetestexcept(FE_ALL_EXCEPT);
-    uint32_t f = extra;
-    if (e & FE_INVALID)   f |= MX_IE;
-    if (e & FE_DIVBYZERO) f |= MX_ZE;
-    if (e & FE_OVERFLOW)  f |= MX_OE;
-    if (e & FE_UNDERFLOW) f |= MX_UE;
-    if (e & FE_INEXACT)   f |= MX_PE;
+    uint32_t f = (fl & UAM_FP_INVALID ? MX_IE : 0) | (fl & UAM_FP_DIVZERO ? MX_ZE : 0)
+               | (fl & UAM_FP_OVERFLOW ? MX_OE : 0) | (fl & UAM_FP_UNDERFLOW ? MX_UE : 0)
+               | (fl & UAM_FP_INEXACT ? MX_PE : 0);
     if (f)
-        uam_cpu_reg_write(cpu, X86_OFF_MXCSR, 32, mxcsr(cpu) | f);
-    fesetround(old);
+        uam_cpu_reg_write(cpu, X86_OFF_MXCSR, 32, mx | f);
 }
 
-static uam_status load(uam_cpu *cpu, uint64_t desc, uint64_t lin, unsigned bytes, fv *s)
+static uam_status load(uam_cpu *cpu, uint64_t desc, uint64_t lin, unsigned bytes, xv *s)
 {
     memset(s, 0, sizeof(*s));
     if (!X86_SSE_MEM(desc)) {
@@ -79,98 +96,79 @@ static uam_status load(uam_cpu *cpu, uint64_t desc, uint64_t lin, unsigned bytes
 
 /* ---- element operations ------------------------------------------------- */
 
-static float  minf(float a, float b)   { return a < b ? a : b; }   /* NaN or ±0: the source */
-static float  maxf(float a, float b)   { return a > b ? a : b; }
-static double mind(double a, double b) { return a < b ? a : b; }
-static double maxd(double a, double b) { return a > b ? a : b; }
+static const uam_fpv one[2] = { { 0x3F800000u, 0 }, { UINT64_C(0x3FF0000000000000), 0 } };
 
-static float arith_f(unsigned op, float a, float b)
+/* op (the 0F opcode) on the lane values a (first source) and b (second). */
+static uint64_t arith(uam_fp_ctx *c, unsigned op, uam_fp_fmt f, uint64_t a, uint64_t b)
 {
+    const uam_fpv A = { a, 0 }, B = { b, 0 };
     switch (op) {
-    case 0x51: return sqrtf(b);
-    case 0x52: return 1.0f / sqrtf(b);
-    case 0x53: return 1.0f / b;
-    case 0x58: return a + b;
-    case 0x59: return a * b;
-    case 0x5C: return a - b;
-    case 0x5D: return minf(a, b);
-    case 0x5E: return a / b;
-    default:   return maxf(a, b);
+    case 0x51: return uam_fp_sqrt(c, f, f, B).m;
+    case 0x52: return uam_fp_div(c, f, f, one[f], uam_fp_sqrt(c, f, f, B)).m;
+    case 0x53: return uam_fp_div(c, f, f, one[f], B).m;
+    case 0x58: return uam_fp_add(c, f, f, A, B).m;
+    case 0x59: return uam_fp_mul(c, f, f, A, B).m;
+    case 0x5C: return uam_fp_sub(c, f, f, A, B).m;
+    case 0x5D: return uam_fp_minmax(c, f, A, B, UAM_FP_MIN_X86).m;
+    case 0x5E: return uam_fp_div(c, f, f, A, B).m;
+    default:   return uam_fp_minmax(c, f, A, B, UAM_FP_MAX_X86).m;
     }
 }
 
-static double arith_d(unsigned op, double a, double b)
+/* CMPcc predicate (EQ LT LE UNORD NEQ NLT NLE ORD by imm8 bits 2:0) from a compare's
+ * outcome. */
+static bool cmp_pred(unsigned p, int r)
 {
-    switch (op) {
-    case 0x51: return sqrt(b);
-    case 0x58: return a + b;
-    case 0x59: return a * b;
-    case 0x5C: return a - b;
-    case 0x5D: return mind(a, b);
-    case 0x5E: return a / b;
-    default:   return maxd(a, b);
-    }
-}
-
-/* CMPcc predicate 0-7 (EQ LT LE UNORD NEQ NLT NLE ORD). Ordered compares
- * of a NaN set IE for LT/LE/NLT/NLE; quiet NaNs pass EQ/UNORD/NEQ/ORD. */
-static bool cmp_pred(unsigned p, double a, double b, uint32_t *flags)
-{
-    bool un = isnan(a) || isnan(b);
-    if (un && (p == 1 || p == 2 || p == 5 || p == 6))
-        *flags |= MX_IE;
     switch (p & 7) {
-    case 0: return !un && a == b;
-    case 1: return !un && a < b;
-    case 2: return !un && a <= b;
-    case 3: return un;
-    case 4: return un || a != b;
-    case 5: return un || !(a < b);
-    case 6: return un || !(a <= b);
-    default: return !un;
+    case 0: return r == UAM_FP_EQ;
+    case 1: return r == UAM_FP_LT;
+    case 2: return r == UAM_FP_LT || r == UAM_FP_EQ;
+    case 3: return r == UAM_FP_UN;
+    case 4: return r != UAM_FP_EQ;
+    case 5: return r != UAM_FP_LT;
+    case 6: return r != UAM_FP_LT && r != UAM_FP_EQ;
+    default: return r != UAM_FP_UN;
     }
 }
 
-static bool snan_f(float f)
-{
-    uint32_t u;
-    memcpy(&u, &f, 4);
-    return (u & 0x7F800000u) == 0x7F800000u && (u & 0x007FFFFFu) && !(u & 0x00400000u);
-}
-static bool snan_d(double d)
-{
-    uint64_t u;
-    memcpy(&u, &d, 8);
-    return (u & 0x7FF0000000000000ull) == 0x7FF0000000000000ull && (u & 0x000FFFFFFFFFFFFFull) &&
-           !(u & 0x0008000000000000ull);
-}
+/* Whether CMPcc's predicate signals on a quiet NaN: LT, LE, NLT, NLE. The whole imm8 is
+ * tested (bits 7:3 set: quiet), the predicate itself taken from bits 2:0. */
+static bool cmp_signals(unsigned imm) { return imm == 1 || imm == 2 || imm == 5 || imm == 6; }
 
-/* Double to integer of `bits` bits; out of range or NaN is the integer
- * indefinite value (the most negative integer) and sets IE. */
-static int64_t to_int(double v, unsigned bits, bool chop, uint32_t *flags)
+/* To an integer of `bits` bits, truncated (chop) or in c's mode; NaN, infinity and out of
+ * range give the integer indefinite (the most negative integer) and IE. */
+static uint64_t to_int(uam_fp_ctx *c, uam_fp_fmt f, uint64_t a, unsigned bits, bool chop)
 {
-    double r = chop ? trunc(v) : nearbyint(v);
-    double lim = bits == 32 ? 2147483648.0 : 9223372036854775808.0;
-    if (isnan(r) || r >= lim || r < -lim) {
-        *flags |= MX_IE;
-        return bits == 32 ? INT32_MIN : INT64_MIN;
+    uam_fp_ctx t = *c;
+    t.flags = 0;
+    uint64_t v = uam_fp_to_int(&t, f, uam_fp_b64(a), bits, true, chop ? UAM_FP_RTZ : c->rm, 0);
+    c->flags |= t.flags;
+    if (t.flags & UAM_FP_INVALID) {
+        /* as the host code did: a truncation of a finite value out of range that has a
+         * fraction also raises PE */
+        if (chop && !(t.flags & UAM_FP_INV_SNAN) && (uam_fp_class(&uam_fp_sse, f, uam_fp_b64(a))
+                                                     & UAM_FP_C_KIND) == UAM_FP_C_NORMAL) {
+            uam_fp_ctx w = *c;
+            w.flags = 0;
+            (void)uam_fp_to_int(&w, f, uam_fp_b64(a), 64, true, UAM_FP_RTZ, 0);
+            c->flags |= w.flags & UAM_FP_INEXACT;
+        }
+        return UINT64_C(1) << (bits - 1);
     }
-    if (r != v)
-        *flags |= MX_PE;
-    return (int64_t)r;
+    return v;
 }
 
 /* ---- the instructions ---------------------------------------------------- */
 
 #define FAIL(r) do { *st = (r); return true; } while (0)
 
-static void set_cmp_flags(uam_cpu *cpu, double a, double b)
+static void set_cmp_flags(uam_cpu *cpu, int r)
 {
     uint32_t f = x86_get_rflags(cpu) & ~(uint32_t)(RFLAGS_CF | RFLAGS_PF | RFLAGS_ZF | RFLAGS_SF |
                                                    RFLAGS_OF | RFLAGS_AF);
-    if (isnan(a) || isnan(b)) f |= RFLAGS_ZF | RFLAGS_PF | RFLAGS_CF;
-    else if (a < b)           f |= RFLAGS_CF;
-    else if (a == b)          f |= RFLAGS_ZF;
+    if (r == UAM_FP_UN)      f |= RFLAGS_ZF | RFLAGS_PF | RFLAGS_CF;
+    else if (r == UAM_FP_LT) f |= RFLAGS_CF;
+    else if (r == UAM_FP_EQ) f |= RFLAGS_ZF;
     x86_set_rflags(cpu, f);
 }
 
@@ -180,10 +178,8 @@ bool x86_sse_fp(uam_cpu *cpu, uint64_t desc, uint64_t lin, uam_status *st)
     unsigned imm = X86_SSE_IMM(desc);
     bool ps = pfx == X86_PFX_NONE, pd = pfx == X86_PFX_66;
     bool ss = pfx == X86_PFX_F3, sd = pfx == X86_PFX_F2;
-    fv d = get_x(cpu, reg), s;
-    uint32_t extra = 0;
+    xv d = get_x(cpu, reg), s;
     uam_status r;
-    int rm_old;
 
     switch (op) {
     case 0x51: case 0x58: case 0x59: case 0x5C: case 0x5D: case 0x5E: case 0x5F:
@@ -193,21 +189,16 @@ bool x86_sse_fp(uam_cpu *cpu, uint64_t desc, uint64_t lin, uam_status *st)
         unsigned bytes = ss ? 4 : sd ? 8 : 16;
         if ((r = load(cpu, desc, lin, bytes, &s)) != UAM_OK)
             FAIL(r);
-        rm_old = fp_begin(cpu);
+        const uint32_t mx = mxcsr(cpu);
+        uam_fp_ctx c = ctx_of(mx);
         if (ps || ss) {
-            for (unsigned i = 0; i < (ss ? 1u : 4u); i++) {
-                if ((op == 0x5D || op == 0x5F) && (isnan(d.f[i]) || isnan(s.f[i])))
-                    extra |= MX_IE;
-                d.f[i] = arith_f(op, d.f[i], s.f[i]);
-            }
+            for (unsigned i = 0; i < (ss ? 1u : 4u); i++)
+                set_lane32(&d, i, (uint32_t)arith(&c, op, UAM_FP_B32, lane32(&d, i), lane32(&s, i)));
         } else {
-            for (unsigned i = 0; i < (sd ? 1u : 2u); i++) {
-                if ((op == 0x5D || op == 0x5F) && (isnan(d.d[i]) || isnan(s.d[i])))
-                    extra |= MX_IE;
-                d.d[i] = arith_d(op, d.d[i], s.d[i]);
-            }
+            for (unsigned i = 0; i < (sd ? 1u : 2u); i++)
+                d.q[i] = arith(&c, op, UAM_FP_B64, d.q[i], s.q[i]);
         }
-        fp_end(cpu, rm_old, extra);
+        fp_end(cpu, mx, c.flags);
         set_x(cpu, reg, &d);
         return true;
     }
@@ -215,19 +206,22 @@ bool x86_sse_fp(uam_cpu *cpu, uint64_t desc, uint64_t lin, uam_status *st)
         unsigned bytes = ss ? 4 : sd ? 8 : 16;
         if ((r = load(cpu, desc, lin, bytes, &s)) != UAM_OK)
             FAIL(r);
-        rm_old = fp_begin(cpu);
+        const uint32_t mx = mxcsr(cpu);
+        uam_fp_ctx c = ctx_of(mx);
+        const bool sig = cmp_signals(imm);
         if (ps || ss) {
             for (unsigned i = 0; i < (ss ? 1u : 4u); i++) {
-                if (snan_f(d.f[i]) || snan_f(s.f[i])) extra |= MX_IE;
-                d.u[i] = cmp_pred(imm, d.f[i], s.f[i], &extra) ? ~0u : 0;
+                int o = uam_fp_compare(&c, UAM_FP_B32, uam_fp_b32(lane32(&d, i)),
+                                       uam_fp_b32(lane32(&s, i)), sig);
+                set_lane32(&d, i, cmp_pred(imm, o) ? ~0u : 0);
             }
         } else {
             for (unsigned i = 0; i < (sd ? 1u : 2u); i++) {
-                if (snan_d(d.d[i]) || snan_d(s.d[i])) extra |= MX_IE;
-                d.q[i] = cmp_pred(imm, d.d[i], s.d[i], &extra) ? ~0ull : 0;
+                int o = uam_fp_compare(&c, UAM_FP_B64, uam_fp_b64(d.q[i]), uam_fp_b64(s.q[i]), sig);
+                d.q[i] = cmp_pred(imm, o) ? ~UINT64_C(0) : 0;
             }
         }
-        fp_end(cpu, rm_old, extra);
+        fp_end(cpu, mx, c.flags);
         set_x(cpu, reg, &d);
         return true;
     }
@@ -236,22 +230,37 @@ bool x86_sse_fp(uam_cpu *cpu, uint64_t desc, uint64_t lin, uam_status *st)
             return false;
         if ((r = load(cpu, desc, lin, ps ? 4 : 8, &s)) != UAM_OK)
             FAIL(r);
-        double a = ps ? d.f[0] : d.d[0], b = ps ? s.f[0] : s.d[0];
-        bool sig = ps ? (snan_f(d.f[0]) || snan_f(s.f[0])) : (snan_d(d.d[0]) || snan_d(s.d[0]));
-        if (sig || (op == 0x2F && (isnan(a) || isnan(b))))
-            uam_cpu_reg_write(cpu, X86_OFF_MXCSR, 32, mxcsr(cpu) | MX_IE);
-        set_cmp_flags(cpu, a, b);
+        const uint32_t mx = mxcsr(cpu);
+        uam_fp_ctx c = ctx_of(mx);
+        int o = ps ? uam_fp_compare(&c, UAM_FP_B32, uam_fp_b32(lane32(&d, 0)),
+                                    uam_fp_b32(lane32(&s, 0)), op == 0x2F)
+                   : uam_fp_compare(&c, UAM_FP_B64, uam_fp_b64(d.q[0]), uam_fp_b64(s.q[0]),
+                                    op == 0x2F);
+        fp_end(cpu, mx, c.flags & UAM_FP_INVALID);
+        set_cmp_flags(cpu, o);
         return true;
     }
     case 0x5A: {                             /* CVTPS2PD CVTPD2PS CVTSS2SD CVTSD2SS */
         if ((r = load(cpu, desc, lin, ps ? 8 : ss ? 4 : sd ? 8 : 16, &s)) != UAM_OK)
             FAIL(r);
-        rm_old = fp_begin(cpu);
-        if (ps)      { fv o; o.d[0] = s.f[0]; o.d[1] = s.f[1]; d = o; }
-        else if (pd) { fv o = { 0 }; o.f[0] = (float)s.d[0]; o.f[1] = (float)s.d[1]; d = o; }
-        else if (ss) d.d[0] = s.f[0];
-        else         d.f[0] = (float)s.d[0];
-        fp_end(cpu, rm_old, 0);
+        const uint32_t mx = mxcsr(cpu);
+        uam_fp_ctx c = ctx_of(mx);
+        if (ps) {
+            xv o;
+            o.q[0] = uam_fp_convert(&c, UAM_FP_B64, UAM_FP_B32, uam_fp_b32(lane32(&s, 0))).m;
+            o.q[1] = uam_fp_convert(&c, UAM_FP_B64, UAM_FP_B32, uam_fp_b32(lane32(&s, 1))).m;
+            d = o;
+        } else if (pd) {
+            xv o = { { 0, 0 } };
+            set_lane32(&o, 0, (uint32_t)uam_fp_convert(&c, UAM_FP_B32, UAM_FP_B64, uam_fp_b64(s.q[0])).m);
+            set_lane32(&o, 1, (uint32_t)uam_fp_convert(&c, UAM_FP_B32, UAM_FP_B64, uam_fp_b64(s.q[1])).m);
+            d = o;
+        } else if (ss) {
+            d.q[0] = uam_fp_convert(&c, UAM_FP_B64, UAM_FP_B32, uam_fp_b32(lane32(&s, 0))).m;
+        } else {
+            set_lane32(&d, 0, (uint32_t)uam_fp_convert(&c, UAM_FP_B32, UAM_FP_B64, uam_fp_b64(s.q[0])).m);
+        }
+        fp_end(cpu, mx, c.flags);
         set_x(cpu, reg, &d);
         return true;
     }
@@ -260,12 +269,15 @@ bool x86_sse_fp(uam_cpu *cpu, uint64_t desc, uint64_t lin, uam_status *st)
             return false;
         if ((r = load(cpu, desc, lin, 16, &s)) != UAM_OK)
             FAIL(r);
-        rm_old = fp_begin(cpu);
+        const uint32_t mx = mxcsr(cpu);
+        uam_fp_ctx c = ctx_of(mx);
         for (unsigned i = 0; i < 4; i++) {
-            if (ps) d.f[i] = (float)s.i[i];
-            else    d.i[i] = (int32_t)to_int(s.f[i], 32, ss, &extra);
+            if (ps)
+                set_lane32(&d, i, (uint32_t)uam_fp_from_int(&c, UAM_FP_B32, lane32(&s, i), 32, true, 0).m);
+            else
+                set_lane32(&d, i, (uint32_t)to_int(&c, UAM_FP_B32, lane32(&s, i), 32, ss));
         }
-        fp_end(cpu, rm_old, extra);
+        fp_end(cpu, mx, c.flags);
         set_x(cpu, reg, &d);
         return true;
     }
@@ -274,16 +286,17 @@ bool x86_sse_fp(uam_cpu *cpu, uint64_t desc, uint64_t lin, uam_status *st)
             return false;
         if ((r = load(cpu, desc, lin, ss ? 8 : 16, &s)) != UAM_OK)
             FAIL(r);
-        rm_old = fp_begin(cpu);
-        fv o = { 0 };
+        const uint32_t mx = mxcsr(cpu);
+        uam_fp_ctx c = ctx_of(mx);
+        xv o = { { 0, 0 } };
         if (ss) {
-            o.d[0] = s.i[0];
-            o.d[1] = s.i[1];
+            o.q[0] = uam_fp_from_int(&c, UAM_FP_B64, lane32(&s, 0), 32, true, 0).m;
+            o.q[1] = uam_fp_from_int(&c, UAM_FP_B64, lane32(&s, 1), 32, true, 0).m;
         } else {
-            o.i[0] = (int32_t)to_int(s.d[0], 32, pd, &extra);
-            o.i[1] = (int32_t)to_int(s.d[1], 32, pd, &extra);
+            set_lane32(&o, 0, (uint32_t)to_int(&c, UAM_FP_B64, s.q[0], 32, pd));
+            set_lane32(&o, 1, (uint32_t)to_int(&c, UAM_FP_B64, s.q[1], 32, pd));
         }
-        fp_end(cpu, rm_old, extra);
+        fp_end(cpu, mx, c.flags);
         set_x(cpu, reg, &o);
         return true;
     }
@@ -298,11 +311,13 @@ bool x86_sse_fp(uam_cpu *cpu, uint64_t desc, uint64_t lin, uam_status *st)
         } else {
             v = x86_gpr(cpu, X86_SSE_RM(desc));
         }
-        int64_t iv = w == 8 ? (int64_t)v : (int64_t)(int32_t)v;
-        rm_old = fp_begin(cpu);
-        if (ss) d.f[0] = (float)iv;
-        else    d.d[0] = (double)iv;
-        fp_end(cpu, rm_old, 0);
+        const uint32_t mx = mxcsr(cpu);
+        uam_fp_ctx c = ctx_of(mx);
+        if (ss)
+            set_lane32(&d, 0, (uint32_t)uam_fp_from_int(&c, UAM_FP_B32, v, w * 8, true, 0).m);
+        else
+            d.q[0] = uam_fp_from_int(&c, UAM_FP_B64, v, w * 8, true, 0).m;
+        fp_end(cpu, mx, c.flags);
         set_x(cpu, reg, &d);
         return true;
     }
@@ -312,10 +327,12 @@ bool x86_sse_fp(uam_cpu *cpu, uint64_t desc, uint64_t lin, uam_status *st)
         if ((r = load(cpu, desc, lin, ss ? 4 : 8, &s)) != UAM_OK)
             FAIL(r);
         unsigned bits = X86_SSE_REXW(desc) ? 64 : 32;
-        rm_old = fp_begin(cpu);
-        int64_t v = to_int(ss ? (double)s.f[0] : s.d[0], bits, op == 0x2C, &extra);
-        fp_end(cpu, rm_old, extra);
-        x86_set_gpr(cpu, reg, bits == 64 ? (uint64_t)v : (uint32_t)v);
+        const uint32_t mx = mxcsr(cpu);
+        uam_fp_ctx c = ctx_of(mx);
+        uint64_t v = ss ? to_int(&c, UAM_FP_B32, lane32(&s, 0), bits, op == 0x2C)
+                        : to_int(&c, UAM_FP_B64, s.q[0], bits, op == 0x2C);
+        fp_end(cpu, mx, c.flags);
+        x86_set_gpr(cpu, reg, bits == 64 ? v : (uint32_t)v);
         return true;
     }
     default:

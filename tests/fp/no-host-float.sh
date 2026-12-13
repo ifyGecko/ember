@@ -21,7 +21,7 @@
 # The source list: each FPU file of an ISA module joins it once that module computes on
 # the core.
 files="src/fp/*.c src/fp/*.h include/uam/fp.h isa/xtensa/xtensa_fpu.c isa/ppc32/ppc_fpu.c
-isa/mips32/mips_fpu.c"
+isa/mips32/mips_fpu.c isa/x86/x86_sse_fp.c"
 allowed="memcpy memset memmove __stack_chk_fail __udivti3 __umodti3 __divti3 __modti3
 _GLOBAL_OFFSET_TABLE_"
 
