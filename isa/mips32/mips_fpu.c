@@ -121,14 +121,6 @@ static uint64_t arith(uam_fp_ctx *c, enum dop op, bool single, uint64_t a, uint6
     case OP_DIV:  r = uam_fp_div(c, f, f, A, B); break;
     default:      r = uam_fp_sqrt(c, f, f, A); break;
     }
-    if (single && (op == OP_ADD || op == OP_SUB) && c->rm == UAM_FP_RDN && r.m == 0x80000000u
-        && !(c->flags & UAM_FP_INEXACT)) {
-        /* The binary32 sum was computed toward zero first: an exact zero sum of
-         * opposite signs came out +0 toward minus infinity too. */
-        uint32_t bs = (uint32_t)b ^ (op == OP_SUB ? 0x80000000u : 0);
-        if (!((uint32_t)a == 0x80000000u && bs == 0x80000000u))
-            r.m = 0;
-    }
     c->flags = before | (single ? old_tiny_s(c->flags, r.m) : c->flags);
     return r.m;
 }
