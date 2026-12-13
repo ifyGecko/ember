@@ -15,7 +15,7 @@
  * ordered compares with a NaN; DE
  * for a denormal operand of an arithmetic or compare instruction or an m32fp/m64fp load (not
  * of a store, nor when IE, a NaN operand or ZE takes precedence); ZE for a division of a
- * nonzero number by zero; OE, UE and PE as the masked responses give them, C1 set when PE
+ * finite nonzero number by zero and FXTRACT of a zero; OE, UE and PE as the masked responses give them, C1 set when PE
  * comes with a result rounded up; and the stack faults.
  */
 #include <string.h>
@@ -154,15 +154,17 @@ static void set_eflags(fpu *f, uam_fpv a, uam_fpv b, bool ordered)
     uam_cpu_reg_write(cpu, X86_OFF_FLAG(X86_F_AF), 8, 0);
 }
 
-/* What the core raised that FSW reports: IE; DE when neither IE, a NaN operand nor a zero
- * divide takes precedence; OE, UE (tiny and inexact: the masked response) and PE, with C1
+/* What the core raised that FSW reports: IE; ZE (a finite nonzero number divided by zero,
+ * FXTRACT of a zero); DE when neither of those nor a NaN operand takes precedence; OE, UE (tiny and inexact: the masked response) and PE, with C1
  * set when the result was rounded up. */
 static void report(fpu *f)
 {
     const uint32_t fl = f->c.flags;
     if (fl & UAM_FP_INVALID)
         f->fsw |= FSW_IE;
-    else if ((fl & (UAM_FP_DENORMAL | UAM_FP_DIVZERO)) == UAM_FP_DENORMAL && !f->nan_op)
+    else if (fl & UAM_FP_DIVZERO)
+        f->fsw |= FSW_ZE;
+    else if ((fl & UAM_FP_DENORMAL) && !f->nan_op)
         f->fsw |= FSW_DE;
     if (fl & UAM_FP_OVERFLOW)
         f->fsw |= FSW_OE;
@@ -324,14 +326,6 @@ static void finit(fpu *f)
 
 /* ---- arithmetic ---------------------------------------------------------- */
 
-/* x / 0 with x neither a zero nor a NaN nor unsupported raises ZE */
-static bool zero_divide(uam_fpv x, uam_fpv y)
-{
-    const unsigned kx = kind(x);
-    return kind(y) == UAM_FP_C_ZERO && kx != UAM_FP_C_ZERO && !is_nan(kx)
-        && kx != UAM_FP_C_UNSUPPORTED;
-}
-
 /* op: 0 add, 1 mul, 4 sub (a-b), 5 subr (b-a), 6 div (a/b), 7 divr (b/a) */
 static uam_fpv arith(fpu *f, unsigned op, uam_fpv a, uam_fpv b)
 {
@@ -341,12 +335,8 @@ static uam_fpv arith(fpu *f, unsigned op, uam_fpv a, uam_fpv b)
     case 1: return uam_fp_mul(&f->c, X80, X80, a, b);
     case 4: return uam_fp_sub(&f->c, X80, X80, a, b);
     case 5: return uam_fp_sub(&f->c, X80, X80, b, a);
-    case 6:
-        if (zero_divide(a, b)) fault(f, FSW_ZE);
-        return uam_fp_div(&f->c, X80, X80, a, b);
-    default:
-        if (zero_divide(b, a)) fault(f, FSW_ZE);
-        return uam_fp_div(&f->c, X80, X80, b, a);
+    case 6: return uam_fp_div(&f->c, X80, X80, a, b);
+    default: return uam_fp_div(&f->c, X80, X80, b, a);
     }
 }
 
