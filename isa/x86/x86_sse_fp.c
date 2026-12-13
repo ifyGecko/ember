@@ -21,9 +21,12 @@
  * or binary64 instruction as a zero of its sign (and DE is then not set);
  * FTZ with the underflow exception masked (UM) returns a zero of the result's
  * sign, with UE and PE, for every result tiny after rounding; with UM clear it
- * does nothing. RCPPS/RCPSS are the correctly rounded 1 / x, RSQRTPS/RSQRTSS the rounded
- * reciprocal of the rounded square root; they raise no flag. Integer arithmetic only: the results and MXCSR bits are the same
- * on every host.
+ * does nothing. RCPPS/RCPSS are the correctly rounded 1 / x, RSQRTPS/RSQRTSS
+ * the rounded reciprocal of the rounded square root, inside the
+ * architecture's error bound; as it states, a subnormal operand is read as a
+ * zero (an infinity results) and a tiny reciprocal is a zero of its sign,
+ * whatever DAZ and FTZ, and they raise no flag. Integer arithmetic only: the
+ * results and MXCSR bits are the same on every host.
  */
 #include <string.h>
 
@@ -137,10 +140,13 @@ static const uam_fpv one = { 0x3F800000u, 0 };
 
 /* RCPSS/RSQRTSS on a binary32 x: the correctly rounded 1 / x, the rounded reciprocal of
  * the rounded square root, in c's mode. The estimates raise no flag (the architecture
- * lists no exception for them). */
+ * lists no exception for them); a subnormal operand is read as a zero and a tiny result
+ * flushed to a zero of its sign whatever DAZ and FTZ (Intel SDM, RCPPS, RSQRTPS). */
 static uint64_t estimate(const uam_fp_ctx *c, unsigned op, uam_fpv x)
 {
     uam_fp_ctx e = *c;
+    e.daz = 1;
+    e.ftz = UAM_FP_FTZ_TINY;
     if (op == 0x52)
         x = uam_fp_sqrt(&e, UAM_FP_B32, UAM_FP_B32, x);
     return uam_fp_div(&e, UAM_FP_B32, UAM_FP_B32, one, x).m;
