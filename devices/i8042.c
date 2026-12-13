@@ -8,11 +8,16 @@
  * as they enter the queue while configuration bit 6 is set, as the 8042
  * does. IRQ 1 / IRQ 12 follow the head byte and the configuration's
  * interrupt enables.
+ *
+ * Register names for tools: a names-only table (uam/regs.h, UAM_REGS_DESCRIBE) per port
+ * through the `regs` op; the decode below does not use it. What a data byte means (a
+ * controller command's parameter, a keyboard or mouse command) is not named.
  */
 #include <stdlib.h>
 #include <string.h>
 
 #include "uam/dev/i8042.h"
+#include "uam/regs.h"
 
 #define QUEUE 64u
 
@@ -352,14 +357,52 @@ static void i8042_restore(uam_brick *brick, uam_state_reader *r)
     uam_state_get_signal(r, &k->reset);
 }
 
+/* ---- names for tools (the 8042 keyboard controller as PC references name it) ---- */
+
+static const uam_reg data_names[] = {
+    { .name = "DATA", .off = 0, .width = 1 },
+};
+static const uam_reg_table data_table = {
+    .name = "8042-data", .regs = data_names, .nregs = UAM_ARRAY_LEN(data_names),
+    .flags = UAM_REGS_DESCRIBE,
+};
+
+static const uam_field status_fields[] = {
+    { "OBF", 0, 1 }, { "IBF", 1, 1 }, { "SYS", 2, 1 }, { "A2", 3, 1 }, { "INH_N", 4, 1 },
+    { "AUX_OBF", 5, 1 }, { "TIMEOUT", 6, 1 }, { "PARITY", 7, 1 },
+};
+static const uam_reg cmd_names[] = {
+    { .name = "STATUS", .off = 0, .width = 1, .flags = UAM_REG_RD, .fields = status_fields,
+      .nfields = UAM_ARRAY_LEN(status_fields) },
+    { .name = "COMMAND", .off = 0, .width = 1, .flags = UAM_REG_WR },
+};
+static const uam_reg_table cmd_table = {
+    .name = "8042-command", .regs = cmd_names, .nregs = UAM_ARRAY_LEN(cmd_names),
+    .flags = UAM_REGS_DESCRIBE,
+};
+
+static bool data_regs(const uam_device *d, uam_reg_view *v)
+{
+    (void)d;
+    v->table = &data_table;
+    return true;
+}
+
+static bool cmd_regs(const uam_device *d, uam_reg_view *v)
+{
+    (void)d;
+    v->table = &cmd_table;
+    return true;
+}
+
 static const uam_device_ops data_ops = {
     .brick = { .kind = UAM_KIND_DEVICE, .type = "pc,8042-kbc", .reset = i8042_reset,
                .save = i8042_save, .restore = i8042_restore },
-    .impl_min = 1, .impl_max = 1, .read = data_read, .write = data_wr,
+    .impl_min = 1, .impl_max = 1, .read = data_read, .write = data_wr, .regs = data_regs,
 };
 static const uam_device_ops cmd_ops = {
     .brick = { .kind = UAM_KIND_DEVICE, .type = "pc,8042-kbc-cmd", .flags = UAM_BRICK_STATELESS },
-    .impl_min = 1, .impl_max = 1, .read = cmd_read, .write = cmd_wr,
+    .impl_min = 1, .impl_max = 1, .read = cmd_read, .write = cmd_wr, .regs = cmd_regs,
 };
 
 uam_device *uam_i8042_create(uam_machine *m, const char *name)

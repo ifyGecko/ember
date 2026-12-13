@@ -17,6 +17,7 @@
 #include "uam/regs.h"
 #include "uam/space.h"
 #include "uam/isa/riscv.h"
+#include "uam/dev/i8042.h"
 #include "uam/dev/i8254.h"
 #include "uam/dev/i8259.h"
 
@@ -141,10 +142,23 @@ static void test_i8254(void)
     tm_free(m);
 }
 
+static void test_i8042(void)
+{
+    uam_machine *m = tm_new(&uam_isa_rv32);
+    uam_device *d = uam_i8042_create(m, "kbc");
+    check_view("i8042 data", uam_i8042_data(d), 1);
+    check_view("i8042 command", uam_i8042_cmd(d), 1);
+    char nm[64];
+    const char *n = uam_device_reg_name(uam_i8042_cmd(d), 0, true, nm, sizeof(nm));
+    CHECK(n && !strcmp(n, "COMMAND"), "i8042: port 64h write: %s", n ? n : "(none)");
+    tm_free(m);
+}
+
 int main(void)
 {
     test_i8259();
     test_i8254();
+    test_i8042();
     if (fails) {
         fprintf(stderr, "%d failure(s)\n", fails);
         return 1;
