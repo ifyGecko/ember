@@ -397,18 +397,25 @@ static void fxam(fpu *f)
     }
 }
 
-/* FPREM / FPREM1: complete in one step (C2 = 0), quotient bits in C0 C3 C1. */
+/* FPREM / FPREM1: when the exponents differ by more than 63, a partial step reducing the
+ * exponent by 63 (the architecture lets it be 32 to 63), C2 set and C0 C3 C1 clear: run it
+ * again; otherwise complete, C2 clear and the quotient's low bits in C0 C3 C1. */
 static void fprem(fpu *f, bool ieee)
 {
     unsigned qi;
+    bool partial;
     const uam_fpv a = st(f, 0), b = st(f, 1);
     operands(f, a, b);
-    uam_fpv r = uam_fp_rem(&f->c, X80, a, b, ieee ? UAM_FP_REM_NEAREST : UAM_FP_REM_TRUNC, 0,
-                           &qi, NULL);
+    uam_fpv r = uam_fp_rem(&f->c, X80, a, b, ieee ? UAM_FP_REM_NEAREST : UAM_FP_REM_TRUNC, 63,
+                           &qi, &partial);
     f->fsw &= (uint16_t)~FSW_CC;
-    if (qi & 1) f->fsw |= FSW_C1;
-    if (qi & 2) f->fsw |= FSW_C3;
-    if (qi & 4) f->fsw |= FSW_C0;
+    if (partial) {
+        f->fsw |= FSW_C2;
+    } else {
+        if (qi & 1) f->fsw |= FSW_C1;
+        if (qi & 2) f->fsw |= FSW_C3;
+        if (qi & 4) f->fsw |= FSW_C0;
+    }
     set_st(f, 0, r);
 }
 
