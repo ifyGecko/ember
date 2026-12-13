@@ -1154,7 +1154,9 @@ tests/unit/        IR semantics/verifier, core (bus, resets, hooks, guards, ABI)
                    format (against the host's x87 on x86-64), the Xtensa FPU against exact
                    arithmetic (test_xtensa_fpu), the PowerPC FPU's results and FPSCR against
                    golden files every host must match (test_ppc_fpu; test_ppc_fpu_pin, per
-                   instruction, rounding mode and FPSCR environment), the software
+                   instruction, rounding mode and FPSCR environment), the MIPS FPU against
+                   the PIC32 self-test's vectors (test_mips_fpu) and a golden file per
+                   instruction, rounding mode and FCSR environment (test_mips_fpu_pin), the software
                    floating-point core against exact vectors on every host, with the
                    compiler's wide integers and without (test_fp; tests/fp: the generator
                    and the no-host-float check); and one test_<arch>.c

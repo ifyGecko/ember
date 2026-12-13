@@ -677,9 +677,10 @@ Later MIPS conventions (`isa/mips32`, for PIC32-class cores), again without new 
 - **FPU** (`mips_fpu.c`): loads, stores and moves are inline (register offsets from FR at
   lift time); each arithmetic, conversion or compare is one helper on the register file
   that writes FCSR and, for an enabled exception, fails with the destination unchanged.
-  Results come from the host's IEEE arithmetic with the MIPS rules computed in software
-  (legacy NaNs and the default NaN, tininess before rounding, invalid conversions), so
-  they are the same on every host.
+  Results come from the software floating-point core (`uam/fp.h`, the `uam_fp_mips` rules:
+  legacy NaNs and the default NaN, tininess before rounding; FCSR.FS flushes subnormal
+  results), with the invalid conversions' 2^31-1 / 2^63-1 in the module, so they are the
+  same on every host.
 - **DSP ASE** (`mips_dsp.c`): the encoding is checked at lift time (reserved, or DSP Disabled
   with Status.MX clear, tagged in `cpu->priv`); LWX/LHX/LBUX are inline loads; every other
   instruction is one helper on the register file, the accumulators (ac0 = HI/LO) and

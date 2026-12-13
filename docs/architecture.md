@@ -367,7 +367,10 @@ tests/unit/       test_ir.c test_core.c test_host.c test_snapshot.c test_jit.c t
                   test_ppc_fpu.c (with ppc_fpu_golden.txt: the PowerPC FPU's results and
                   FPSCR, the same on every host), test_ppc_fpu_pin.c (with
                   ppc_fpu_pin_golden.txt: the same per instruction, rounding mode and FPSCR
-                  environment), and one per ISA: test_riscv.c
+                  environment), test_mips_fpu.c (the PIC32 self-test's FPU vectors through
+                  the MIPS helper), test_mips_fpu_pin.c (with mips_fpu_pin_golden.txt: the
+                  MIPS FPU per instruction, rounding mode and FCSR environment), and one per
+                  ISA: test_riscv.c
                   test_mips.c test_arm.c test_x86.c test_ppc.c test_avr.c test_avr32.c
                   test_pic.c test_mcs51.c test_m6502.c test_z80.c test_xtensa.c
 tests/cov/        cov-check.sh  (block-coverage maps across backends)
