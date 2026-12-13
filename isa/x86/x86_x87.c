@@ -18,9 +18,11 @@
  * finite nonzero number by zero and FXTRACT of a zero; OE, UE and PE as the masked responses give them, C1 set when PE
  * comes with a result rounded up; and the stack faults. The transcendentals (F2XM1, FYL2X,
  * FYL2XP1, FPATAN, FPTAN, FSIN, FCOS, FSINCOS) are the core's elementary functions, rounded
- * in FCW.RC at 64 bits (FCW.PC names only the five operations above); of their flags they
- * report PE and UE (C1 as above); FPTAN, FSIN, FCOS and FSINCOS clear C2, or set it and
- * leave the operand when it is out of range (|x| >= 2^63).
+ * in FCW.RC at 64 bits (FCW.PC names only the five operations above), with the flags
+ * the SDM gives them: IE for a signalling NaN, an unsupported operand or a domain error, ZE
+ * for FYL2X of a zero and FYL2XP1 of -1, DE, OE, UE, PE and C1 as above; FPTAN, FSIN, FCOS
+ * and FSINCOS clear C2, or set it and leave the operand when it is out of range
+ * (|x| >= 2^63).
  */
 #include <string.h>
 
@@ -468,13 +470,6 @@ static uam_fpv konst(fpu *f, uam_fpv k, bool up_near)
 
 /* ---- the transcendentals, on the core's elementary functions ---------------- */
 
-/* What a transcendental reports: PE and UE as the core gives them, with C1 (REDESIGN 17.22);
- * the core's other flags are dropped. */
-static void trans_flags(fpu *f)
-{
-    f->c.flags &= ~(uint32_t)(UAM_FP_INVALID | UAM_FP_DIVZERO | UAM_FP_DENORMAL | UAM_FP_OVERFLOW);
-}
-
 /* F2XM1, FYL2X, FYL2XP1, FPATAN: ST(0), or ST(1) op ST(0) into ST(1) and a pop. */
 enum { TR_F2XM1, TR_FYL2X, TR_FYL2XP1, TR_FPATAN };
 static void ftrans(fpu *f, unsigned which)
@@ -483,7 +478,6 @@ static void ftrans(fpu *f, unsigned which)
     if (which == TR_F2XM1) {
         operands(f, x, x);
         set_st(f, 0, uam_fp_x80_exp2m1(&f->c, x));
-        trans_flags(f);
         return;
     }
     const uam_fpv y = st(f, 1);
@@ -495,7 +489,6 @@ static void ftrans(fpu *f, unsigned which)
         r = uam_fp_x80_ylog2xp1(&f->c, y, x);
     else
         r = uam_fp_x80_atan2(&f->c, y, x);
-    trans_flags(f);
     pop(f);
     set_st(f, 0, r);
 }
@@ -516,7 +509,6 @@ static void ftrig(fpu *f, unsigned which)
     case TR_COS:    uam_fp_x80_sincos(&f->c, a, NULL, &r, &range); break;
     default:        uam_fp_x80_sincos(&f->c, a, &r, &co, &range); break;
     }
-    trans_flags(f);
     if (range) {
         f->fsw |= FSW_C2;
         return;
