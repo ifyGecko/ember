@@ -20,7 +20,9 @@
  * operand, an invalid operation or a division by zero in the same element
  * takes precedence. DAZ reads every subnormal source operand of a binary32
  * or binary64 instruction as a zero of its sign (and DE is then not set);
- * FTZ is not applied. RCPPS/RCPSS are the correctly rounded 1 / x, RSQRTPS/RSQRTSS the rounded
+ * FTZ with the underflow exception masked (UM) returns a zero of the result's
+ * sign, with UE and PE, for every result tiny after rounding; with UM clear it
+ * does nothing. RCPPS/RCPSS are the correctly rounded 1 / x, RSQRTPS/RSQRTSS the rounded
  * reciprocal of the rounded square root; they raise no flag. Integer arithmetic only: the results and MXCSR bits are the same
  * on every host.
  */
@@ -35,7 +37,8 @@ bool x86_sse_fp(uam_cpu *cpu, uint64_t desc, uint64_t lin, uam_status *st);
 /* An XMM value: two 64-bit halves; binary32 lane i is bits 32i+31..32i. */
 typedef struct xv { uint64_t q[2]; } xv;
 
-enum { MX_IE = 1u << 0, MX_DE = 1u << 1, MX_ZE = 1u << 2, MX_OE = 1u << 3, MX_UE = 1u << 4, MX_PE = 1u << 5, MX_DAZ = 1u << 6 };
+enum { MX_IE = 1u << 0, MX_DE = 1u << 1, MX_ZE = 1u << 2, MX_OE = 1u << 3, MX_UE = 1u << 4, MX_PE = 1u << 5, MX_DAZ = 1u << 6,
+       MX_UM = 1u << 11, MX_FTZ = 1u << 15 };
 
 static uint32_t lane32(const xv *v, unsigned i) { return (uint32_t)(v->q[i / 2] >> (32 * (i & 1))); }
 
@@ -65,11 +68,14 @@ static uint32_t mxcsr(uam_cpu *cpu) { return (uint32_t)uam_cpu_reg_read(cpu, X86
 static const uint8_t rc_rm[4] = { UAM_FP_RNE, UAM_FP_RDN, UAM_FP_RUP, UAM_FP_RTZ };
 
 /* The context of an instruction: MXCSR.RC's mode; DAZ reads every subnormal source
- * operand as a zero of its sign. */
+ * operand as a zero of its sign; FTZ, with underflow masked, makes a tiny result a zero
+ * of its sign (with UE and PE). */
 static uam_fp_ctx ctx_of(uint32_t mx)
 {
     uam_fp_ctx c = uam_fp_ctx_make(&uam_fp_sse, rc_rm[(mx >> 13) & 3]);
     c.daz = (mx & MX_DAZ) != 0;
+    if ((mx & (MX_FTZ | MX_UM)) == (MX_FTZ | MX_UM))
+        c.ftz = UAM_FP_FTZ_TINY;
     return c;
 }
 
