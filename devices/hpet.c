@@ -5,12 +5,18 @@
  * comparator arms a timer for the exact counter value it matches;
  * a periodic comparator then advances by its period. Level-triggered
  * interrupts hold their line until software clears the timer's status bit.
+ *
+ * The registers are a table (uam/regs.h): reset, peek, the register listing and the names
+ * tools show come from it. Every access is served by the device's own ops in front of
+ * it: a driver reads the main counter in loops and writes a comparator and the interrupt
+ * status for every timer event.
  */
 #include <stdio.h>
 #include <stdlib.h>
 
 #include "uam/dev/clock.h"
 #include "uam/dev/hpet.h"
+#include "uam/regs.h"
 
 #define PERIOD_FS 69841279u   /* femtoseconds per tick at 14.31818 MHz */
 
@@ -35,7 +41,7 @@ typedef struct hpet_timer {
 } hpet_timer;
 
 typedef struct hpet {
-    uam_device dev;
+    uam_reg_device rd;         /* first: a table device is a device */
     uam_clock *clock;
     uint64_t   gen_conf, isr;
     uint64_t   counter_base;   /* counter value at counter_start (while enabled) or frozen */
@@ -47,13 +53,13 @@ typedef struct hpet {
     uint16_t   vendor;         /* VENDOR_ID field of the capabilities register */
 } hpet;
 
-static hpet *from_dev(uam_device *d) { return UAM_CONTAINER_OF(d, hpet, dev); }
+static hpet *from_dev(uam_device *d) { return UAM_CONTAINER_OF(d, hpet, rd.dev); }
 
 /* The counter's input clock now: at the time of the access while one is served, at the
  * clock's now in a timer's callback. */
 static uint64_t cycles(hpet *h)
 {
-    return uam_clock_cycles(h->clock, uam_device_now(&h->dev), UAM_HPET_HZ);
+    return uam_clock_cycles(h->clock, uam_device_now(&h->rd.dev), UAM_HPET_HZ);
 }
 
 static uint64_t counter(hpet *h)
@@ -266,21 +272,95 @@ static uam_status hpet_write(uam_device *d, uint64_t off, unsigned size, uint64_
     return UAM_OK;
 }
 
+/* ---- the table ----------------------------------------------------------- */
+
+static hpet *of_rd(uam_reg_device *rd) { return UAM_CONTAINER_OF(rd, hpet, rd); }
+
+static uam_status cap_read(uam_reg_device *rd, const uam_reg *r, unsigned i, uint64_t *val)
+{
+    (void)r; (void)i;
+    *val = cap_id(of_rd(rd));
+    return UAM_OK;
+}
+
+static uam_status counter_read(uam_reg_device *rd, const uam_reg *r, unsigned i, uint64_t *val)
+{
+    (void)r; (void)i;
+    *val = counter(of_rd(rd));
+    return UAM_OK;
+}
+
+/* Tn_CONF with the routes wired (Tn_INT_ROUTE_CAP) above it. */
+static uam_status tn_conf_read(uam_reg_device *rd, const uam_reg *r, unsigned i, uint64_t *val)
+{
+    (void)r;
+    const hpet *h = of_rd(rd);
+    *val = h->tm[i].config | (uint64_t)h->route_cap << 32;
+    return UAM_OK;
+}
+
+static const uam_field cap_fields[] = {
+    { "REV_ID", 0, 8 }, { "NUM_TIM_CAP", 8, 5 }, { "COUNT_SIZE_CAP", 13, 1 },
+    { "LEG_RT_CAP", 15, 1 }, { "VENDOR_ID", 16, 16 }, { "COUNTER_CLK_PERIOD", 32, 32 },
+};
+static const uam_field conf_fields[] = { { "ENABLE_CNF", 0, 1 }, { "LEG_RT_CNF", 1, 1 } };
+static const uam_field sts_fields[] = {
+    { "T0_INT_STS", 0, 1 }, { "T1_INT_STS", 1, 1 }, { "T2_INT_STS", 2, 1 },
+};
+static const uam_field tn_fields[] = {
+    { "INT_TYPE_CNF", 1, 1 }, { "INT_ENB_CNF", 2, 1 }, { "TYPE_CNF", 3, 1 },
+    { "PER_INT_CAP", 4, 1 }, { "SIZE_CAP", 5, 1 }, { "VAL_SET_CNF", 6, 1 },
+    { "32MODE_CNF", 8, 1 }, { "INT_ROUTE_CNF", TN_ROUTE_SHIFT, 5 }, { "INT_ROUTE_CAP", 32, 32 },
+};
+
+/* Reset: GEN_CONF and GEN_INT_STS 0, each timer 64-bit capable and its comparator all
+ * ones; timer 0's periodic capability, the periods and the counter in hpet_reset_hook. */
+static const uam_reg hpet_regs[] = {
+    { .name = "GCAP_ID", .off = 0x000, .width = 8, .flags = UAM_REG_RD | UAM_REG_PURE,
+      .read = cap_read, .fields = cap_fields, .nfields = 6 },
+    { .name = "GEN_CONF", .off = 0x010, .width = 8, UAM_REG_AT(hpet, gen_conf),
+      .wmask = CFG_ENABLE | CFG_LEGACY, .fields = conf_fields, .nfields = 2 },
+    { .name = "GEN_INT_STS", .off = 0x020, .width = 8, UAM_REG_AT(hpet, isr),
+      .w1c = (1u << UAM_HPET_TIMERS) - 1, .fields = sts_fields, .nfields = UAM_HPET_TIMERS },
+    { .name = "MAIN_CNT", .off = 0x0F0, .width = 8, .flags = UAM_REG_PURE,
+      .read = counter_read },
+    { .name = "TIMn_CONF", .off = 0x100, .width = 8, .count = UAM_HPET_TIMERS, .stride = 0x20,
+      UAM_REG_AT(hpet, tm[0].config), .sstride = sizeof(hpet_timer), .reset = TN_SIZE_CAP,
+      .wmask = TN_RW_MASK, .flags = UAM_REG_PURE, .read = tn_conf_read, .fields = tn_fields,
+      .nfields = 9 },
+    { .name = "TIMn_COMP", .off = 0x108, .width = 8, .count = UAM_HPET_TIMERS, .stride = 0x20,
+      UAM_REG_AT(hpet, tm[0].cmp), .sstride = sizeof(hpet_timer), .reset = ~0ull,
+      .wmask = ~0ull },
+    { .name = "TIMn_FSB_ROUTE", .off = 0x110, .width = 8, .count = UAM_HPET_TIMERS,
+      .stride = 0x20 },   /* FSB delivery is not offered: reads 0 */
+};
+
+static void hpet_reset_hook(uam_reg_device *rd, uam_reset_kind kind)
+{
+    (void)kind;
+    hpet *h = of_rd(rd);
+    h->tm[0].config |= TN_PER_CAP;
+    for (unsigned i = 0; i < UAM_HPET_TIMERS; i++)
+        h->tm[i].period = 0;
+    h->counter_base = 0;
+    h->counter_start = cycles(h);
+}
+
+static const uam_reg_table hpet_table = {
+    .name = "hpet", .regs = hpet_regs, .nregs = sizeof(hpet_regs) / sizeof(hpet_regs[0]),
+    .reset = hpet_reset_hook,
+};
+
+/* Each timer's output is lowered and its timer cancelled first: the line it drives
+ * follows the configuration the reset is about to clear. Then the table's values. */
 static void hpet_reset(uam_brick *brick, uam_reset_kind kind)
 {
-    uam_device *d = uam_device_of(brick);
-    (void)kind;
-    hpet *h = from_dev(d);
+    hpet *h = from_dev(uam_device_of(brick));
     for (unsigned i = 0; i < UAM_HPET_TIMERS; i++) {
         drive(h, i, false);
         uam_clock_cancel(h->clock, &h->tm[i].t);
-        h->tm[i].config = TN_SIZE_CAP | (i == 0 ? TN_PER_CAP : 0);
-        h->tm[i].cmp = ~0ull;
-        h->tm[i].period = 0;
     }
-    h->gen_conf = h->isr = 0;
-    h->counter_base = 0;
-    h->counter_start = cycles(h);
+    uam_regs_reset(brick, kind);
 }
 
 static void hpet_destroy(uam_brick *brick)
@@ -295,7 +375,7 @@ static void hpet_destroy(uam_brick *brick)
 static void hpet_seal(uam_brick *brick)
 {
     hpet *h = from_dev(uam_device_of(brick));
-    h->clock = uam_device_clock(&h->dev);
+    h->clock = uam_device_clock(&h->rd.dev);
     /* The pins a comparator may be routed to (Tn_INT_ROUTE_CAP): the routes wired. */
     h->route_cap = 0;
     for (unsigned n = 0; n < HPET_ROUTES; n++) {
@@ -358,13 +438,15 @@ static void hpet_restore(uam_brick *brick, uam_state_reader *r)
 static const uam_device_ops hpet_ops = {
     .brick = { .kind = UAM_KIND_DEVICE, .type = "ia-pc,hpet", .seal = hpet_seal,
                .reset = hpet_reset,
-               .save = hpet_save, .restore = hpet_restore, .destroy = hpet_destroy },
+               .save = hpet_save, .restore = hpet_restore, .destroy = hpet_destroy,
+               .describe = uam_regs_describe },
     .impl_min = 4, .impl_max = 8, .read = hpet_read, .write = hpet_write,
+    .peek = uam_regs_peek, .regs = uam_regs_view,
 };
 
 uam_device *uam_hpet_create(uam_machine *m, const char *name)
 {
-    hpet *h = uam_device_new(m, name, sizeof(*h), &hpet_ops);
+    hpet *h = uam_reg_device_new(m, name, sizeof(*h), &hpet_ops, &hpet_table);
     if (!h)
         return NULL;
     for (unsigned i = 0; i < UAM_HPET_TIMERS; i++) {
@@ -377,10 +459,10 @@ uam_device *uam_hpet_create(uam_machine *m, const char *name)
         uam_signal_init(&h->route[n]);
     uam_signal_init(&h->legacy[0]);
     uam_signal_init(&h->legacy[1]);
-    uam_line_outs(&h->dev.brick, "route", h->route, HPET_ROUTES);
-    uam_line_out(&h->dev.brick, "legacy-irq0", &h->legacy[0]);
-    uam_line_out(&h->dev.brick, "legacy-irq8", &h->legacy[1]);
-    return &h->dev;
+    uam_line_outs(&h->rd.dev.brick, "route", h->route, HPET_ROUTES);
+    uam_line_out(&h->rd.dev.brick, "legacy-irq0", &h->legacy[0]);
+    uam_line_out(&h->rd.dev.brick, "legacy-irq8", &h->legacy[1]);
+    return &h->rd.dev;
 }
 
 bool uam_hpet_legacy(uam_device *d) { return (from_dev(d)->gen_conf & CFG_LEGACY) != 0; }

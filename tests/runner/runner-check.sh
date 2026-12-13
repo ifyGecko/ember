@@ -71,12 +71,16 @@ grep -q "^  0000000000000000  $first " "$T/log" || fail "--dump-mem: hex dump li
 $X --break 0 --dump-mem p:0xfffffffffff0+16 "$FW" </dev/null 2>"$T/log" >/dev/null || true
 grep -q 'not readable (nothing is mapped at physical 0xfffffffffff0); 0 of 16 bytes' "$T/log" ||
     fail "--dump-mem: unmapped range not reported"
-# a device region without a peek handler (HPET registers): named, and no empty file
-$X --break 0 --dump-mem p:0xfed00000+16="$T/h.bin" "$FW" </dev/null 2>"$T/log" >/dev/null || true
-grep -q "device region 'hpet', whose device (ia-pc,hpet) has no side-effect-free read" "$T/log" ||
+# a device region without a peek handler (the local APIC's registers): named, and no empty
+# file
+$X --break 0 --dump-mem p:0xfee00000+16="$T/h.bin" "$FW" </dev/null 2>"$T/log" >/dev/null || true
+grep -q "device region 'lapic', whose device (x86,xapic) has no side-effect-free read" "$T/log" ||
     fail "--dump-mem: device without peek not explained"
 grep -q "0 of 16 bytes, nothing written" "$T/log" || fail "--dump-mem: empty file not refused"
 [ ! -e "$T/h.bin" ] || fail "--dump-mem: an empty file was written"
+# a register table device (the HPET) is readable through the table's peek
+$X --break 0 --dump-mem p:0xfed00000+16="$T/h.bin" "$FW" </dev/null >/dev/null 2>&1 || true
+[ "$(wc -c <"$T/h.bin" 2>/dev/null || echo 0)" -eq 16 ] || fail "--dump-mem: HPET registers not read through peek"
 # device memory served through a peek handler (VGA text buffer) is readable
 $X -o vga=1 --break 0 --dump-mem p:0xb8000+32="$T/vga.bin" "$FW" </dev/null >/dev/null 2>&1 || true
 [ "$(wc -c <"$T/vga.bin" 2>/dev/null || echo 0)" -eq 32 ] || fail "--dump-mem: VGA memory not read through peek"
