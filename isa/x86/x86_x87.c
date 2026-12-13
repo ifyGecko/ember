@@ -10,7 +10,9 @@
  * FNSTSW/FNSTCW/FLDCW/FNCLEX/FNINIT, and FNSTENV/FLDENV/FNSAVE/FRSTOR (32-bit layouts).
  * Exceptions are always treated as masked (their status flags are set; #MF is never
  * raised). Results round in FCW.RC; add, subtract, multiply, divide and square root
- * round to FCW.PC's precision (the reserved value as 64 bits). Only stack faults, the integer stores (IE, PE) and a division of a number by zero
+ * round to FCW.PC's precision (the reserved value as 64 bits). IE is raised for invalid
+ * operations, signalling NaN and unsupported operands and ordered compares with a NaN;
+ * besides, only stack faults, the integer stores (PE) and a division of a number by zero
  * (ZE) set flags.
  */
 #include <string.h>
@@ -109,10 +111,11 @@ static void pop(fpu *f)
     set_top(f, top(f) + 1);
 }
 
-/* Set C3/C2/C0 from a comparison (C1 cleared). */
-static void set_cc(fpu *f, uam_fpv a, uam_fpv b)
+/* Set C3/C2/C0 from a comparison (C1 cleared); an ordered one (FCOM, FICOM, FTST) raises IE
+ * for any NaN, an unordered one (FUCOM) for a signalling one. */
+static void set_cc(fpu *f, uam_fpv a, uam_fpv b, bool ordered)
 {
-    const int c = uam_fp_compare(&f->c, X80, a, b, true);
+    const int c = uam_fp_compare(&f->c, X80, a, b, ordered);
     f->fsw &= (uint16_t)~FSW_CC;
     if (c == UAM_FP_UN)
         f->fsw |= FSW_C3 | FSW_C2 | FSW_C0;
@@ -122,10 +125,10 @@ static void set_cc(fpu *f, uam_fpv a, uam_fpv b)
         f->fsw |= FSW_C3;
 }
 
-/* FCOMI/FUCOMI: ZF, PF, CF from the comparison; OF, SF, AF cleared. */
-static void set_eflags(fpu *f, uam_fpv a, uam_fpv b)
+/* FCOMI/FUCOMI: ZF, PF, CF from the comparison; OF, SF, AF cleared. FCOMI is ordered. */
+static void set_eflags(fpu *f, uam_fpv a, uam_fpv b, bool ordered)
 {
-    const int c = uam_fp_compare(&f->c, X80, a, b, true);
+    const int c = uam_fp_compare(&f->c, X80, a, b, ordered);
     bool un = c == UAM_FP_UN;
     bool zf = un || c == UAM_FP_EQ, cf = un || c == UAM_FP_LT;
     uam_cpu *cpu = f->cpu;
@@ -135,6 +138,13 @@ static void set_eflags(fpu *f, uam_fpv a, uam_fpv b)
     uam_cpu_reg_write(cpu, X86_OFF_FLAG(X86_F_OF), 8, 0);
     uam_cpu_reg_write(cpu, X86_OFF_FLAG(X86_F_SF), 8, 0);
     uam_cpu_reg_write(cpu, X86_OFF_FLAG(X86_F_AF), 8, 0);
+}
+
+/* What the core raised that FSW reports: IE. */
+static void report(fpu *f)
+{
+    if (f->c.flags & UAM_FP_INVALID)
+        f->fsw |= FSW_IE;
 }
 
 /* FCW.RC as the core's rounding mode; FCW.PC as the precision of the five operations it
@@ -178,10 +188,8 @@ static int64_t to_int(fpu *f, uam_fpv v, unsigned bits, bool trunc)
 
 static uam_fpv rnd_int(fpu *f, uam_fpv v)
 {
-    const unsigned rm = rc_mode[(f->fcw >> 10) & 3];
-    uam_fp_ctx c = uam_fp_ctx_make(&uam_fp_x87, rm);
-    uam_fpv r = uam_fp_round_int(&c, X80, v, false);
-    if (rounds_to_2p63(v, rm))
+    uam_fpv r = uam_fp_round_int(&f->c, X80, v, false);
+    if (rounds_to_2p63(v, f->c.rm))
         r.se ^= 0x8000;                    /* today: 2^63 of the other sign */
     return r;
 }
@@ -377,10 +385,13 @@ static uam_fpv fscale(fpu *f, uam_fpv a, uam_fpv b)
         return uam_fp_add(&f->c, X80, X80, a, b);         /* the NaN, or the indefinite */
     if (kb == UAM_FP_C_INF) {                  /* 0 * 2^inf and inf * 2^-inf are invalid */
         const bool neg = a.se >> 15;
+        if (ka == (b.se >> 15 ? UAM_FP_C_INF : UAM_FP_C_ZERO)) {
+            f->c.flags |= UAM_FP_INVALID;
+            return INDEFINITE;
+        }
         if (!(b.se >> 15))
-            return ka == UAM_FP_C_ZERO ? INDEFINITE : ka == UAM_FP_C_INF ? a
-                 : uam_fp_x80((uint16_t)(neg << 15 | 0x7FFF), J64);
-        return ka == UAM_FP_C_INF ? INDEFINITE : uam_fp_x80((uint16_t)(neg << 15), 0);
+            return ka == UAM_FP_C_INF ? a : uam_fp_x80((uint16_t)(neg << 15 | 0x7FFF), J64);
+        return uam_fp_x80((uint16_t)(neg << 15), 0);
     }
     if (ka == UAM_FP_C_ZERO || ka == UAM_FP_C_INF)
         return a;
@@ -406,7 +417,7 @@ static bool d9_reg(fpu *f, unsigned modrm)
     case 0xD0: return true;                                  /* FNOP */
     case 0xE0: set_st(f, 0, uam_fp_neg(X80, st(f, 0))); return true;   /* FCHS */
     case 0xE1: set_st(f, 0, uam_fp_abs(X80, st(f, 0))); return true;   /* FABS */
-    case 0xE4: set_cc(f, st(f, 0), K_ZERO); return true;     /* FTST */
+    case 0xE4: set_cc(f, st(f, 0), K_ZERO, true); return true;   /* FTST */
     case 0xE5: fxam(f); return true;
     case 0xE8: push(f, K_ONE); return true;
     case 0xE9: push(f, K_L2T); return true;
@@ -447,7 +458,7 @@ static bool reg_form(fpu *f, unsigned op, unsigned modrm)
     switch (op) {
     case 0xD8:
         if (r == 2 || r == 3) {
-            set_cc(f, st(f, 0), st(f, i));
+            set_cc(f, st(f, 0), st(f, i), true);
             if (r == 3) pop(f);
         } else {
             a = st(f, 0);
@@ -462,7 +473,7 @@ static bool reg_form(fpu *f, unsigned op, unsigned modrm)
         return d9_reg(f, modrm);
     case 0xDA:
         if (modrm == 0xE9) {                                                  /* FUCOMPP */
-            set_cc(f, st(f, 0), st(f, 1));
+            set_cc(f, st(f, 0), st(f, 1), false);
             pop(f);
             pop(f);
             return true;
@@ -482,12 +493,12 @@ static bool reg_form(fpu *f, unsigned op, unsigned modrm)
                 set_st(f, 0, st(f, i));
             return true;
         }
-        if (r == 5 || r == 6) { set_eflags(f, st(f, 0), st(f, i)); return true; }
+        if (r == 5 || r == 6) { set_eflags(f, st(f, 0), st(f, i), r == 6); return true; }
         return false;
     case 0xDC: case 0xDE:
         if (r == 2 || r == 3) {                                               /* FCOM/FCOMP aliases */
             if (op == 0xDE && r == 3 && i != 1) return false;
-            set_cc(f, st(f, 0), st(f, i));
+            set_cc(f, st(f, 0), st(f, i), true);
             pop(f);
             if (op == 0xDE) pop(f);                                           /* FCOMPP */
             return true;
@@ -506,8 +517,8 @@ static bool reg_form(fpu *f, unsigned op, unsigned modrm)
         case 0: f->ftw &= (uint8_t)~(1u << phys(f, i)); return true;           /* FFREE */
         case 2: set_st(f, i, st(f, 0)); return true;
         case 3: set_st(f, i, st(f, 0)); pop(f); return true;
-        case 4: set_cc(f, st(f, 0), st(f, i)); return true;                   /* FUCOM */
-        case 5: set_cc(f, st(f, 0), st(f, i)); pop(f); return true;
+        case 4: set_cc(f, st(f, 0), st(f, i), false); return true;            /* FUCOM */
+        case 5: set_cc(f, st(f, 0), st(f, i), false); pop(f); return true;
         default: return false;
         }
     default: /* DF */
@@ -516,7 +527,7 @@ static bool reg_form(fpu *f, unsigned op, unsigned modrm)
             return true;
         }
         if (r == 0) { f->ftw &= (uint8_t)~(1u << phys(f, i)); pop(f); return true; }   /* FFREEP */
-        if (r == 5 || r == 6) { set_eflags(f, st(f, 0), st(f, i)); pop(f); return true; }
+        if (r == 5 || r == 6) { set_eflags(f, st(f, 0), st(f, i), r == 6); pop(f); return true; }
         return false;
     }
 }
@@ -533,7 +544,7 @@ static bool mem_form(fpu *f, unsigned op, unsigned r, uint64_t lin, uam_status *
         if (rs != UAM_OK)
             break;
         if (r == 2 || r == 3) {
-            set_cc(f, st(f, 0), v);
+            set_cc(f, st(f, 0), v, true);
             if (r == 3) pop(f);
         } else {
             set_st(f, 0, arith(f, r, st(f, 0), v));
@@ -642,6 +653,7 @@ uint64_t x86_h_x87(void *env, uint64_t desc, uint64_t lin, uint64_t c, uam_statu
         *ast = st;
         return 0;
     }
+    report(&f);
     if (f.fsw & ~f.fcw & 0x3F)
         f.fsw |= FSW_ES;
     s->fpu_op = (uint16_t)(((op & 7) << 8) | modrm);
