@@ -613,8 +613,11 @@ for jit in ([], ["--jit"]):
           "%s: bricks main/com1, the one line (%s)" % (name, out3))
     ok, _, err = m.cmd("dev hart0")
     check(ok is False and "is a hart, not a device" in err, "%s: dev of a hart" % name)
-    ok, out, _ = m.cmd("dev pit")
+    ok, out, _ = m.cmd("dev test")
     check(ok and any("neither describe" in l for l in out), "%s: dev of a device that cannot" % name)
+    ok, out, _ = m.cmd("dev pit")
+    check(ok and "+0x000 COUNTER[0] (not shown)" in out and "+0x003 CONTROL_WORD (write-only)" in out,
+          "%s: dev of a device with names only lists them (%s)" % (name, out))
     ok, _, err = m.cmd("dev nosuch")
     check(ok is False and "no brick" in err, "%s: dev of none" % name)
     ok, out, _ = m.cmd("heap")

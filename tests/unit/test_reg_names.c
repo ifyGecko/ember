@@ -17,6 +17,7 @@
 #include "uam/regs.h"
 #include "uam/space.h"
 #include "uam/isa/riscv.h"
+#include "uam/dev/i8254.h"
 #include "uam/dev/i8259.h"
 
 static int fails;
@@ -127,9 +128,23 @@ static void test_i8259(void)
     tm_free(m);
 }
 
+static void test_i8254(void)
+{
+    uam_machine *m = tm_new(&uam_isa_rv32);
+    uam_device *d = uam_i8254_create(m, "pit");
+    check_view("i8254 ports", uam_i8254_ports(d), 4);
+    check_view("i8254 port 61h", uam_i8254_port61(d), 1);
+    char nm[64];
+    const char *n = uam_device_reg_name(d, 2, false, nm, sizeof(nm));
+    CHECK(n && !strcmp(n, "COUNTER[2]"), "i8254: port 2: %s", n ? n : "(none)");
+    CHECK(!uam_device_reg_name(d, 3, false, nm, sizeof(nm)), "i8254: port 3 read named");
+    tm_free(m);
+}
+
 int main(void)
 {
     test_i8259();
+    test_i8254();
     if (fails) {
         fprintf(stderr, "%d failure(s)\n", fails);
         return 1;

@@ -10,11 +10,17 @@
  * Modes 0-5, the latch and read-back commands, and the LSB/MSB access
  * sequences are implemented. Mode 3 counts by one per cycle when read (the
  * output timing is exact). BCD counting is not implemented.
+ *
+ * Register names for tools: a names-only table (uam/regs.h, UAM_REGS_DESCRIBE) per view
+ * through the `regs` op; the decode below does not use it. Which byte of a count a
+ * counter port reads or takes (the LSB/MSB flip-flops, a latch, a read-back status) is
+ * not named.
  */
 #include <stdlib.h>
 
 #include "uam/dev/clock.h"
 #include "uam/dev/i8254.h"
+#include "uam/regs.h"
 
 typedef struct counter {
     uint8_t  mode, rw, bcd;
@@ -358,15 +364,57 @@ static void pit_restore(uam_brick *brick, uam_state_reader *r)
     uam_state_get_signal(r, &p->irq);
 }
 
+/* ---- names for tools (8254 data sheet; port 61h as PC chipsets name it) ---- */
+
+static const uam_field control_fields[] = {
+    { "BCD", 0, 1 }, { "M", 1, 3 }, { "RW", 4, 2 }, { "SC", 6, 2 },
+};
+static const uam_reg pit_names[] = {
+    { .name = "COUNTER", .off = 0, .width = 1, .count = 3, .stride = 1 },
+    { .name = "CONTROL_WORD", .off = 3, .width = 1, .flags = UAM_REG_WR,
+      .fields = control_fields, .nfields = UAM_ARRAY_LEN(control_fields) },
+};
+static const uam_reg_table pit_table = {
+    .name = "8254", .regs = pit_names, .nregs = UAM_ARRAY_LEN(pit_names),
+    .flags = UAM_REGS_DESCRIBE,
+};
+
+static const uam_field nmi_sc_fields[] = {
+    { "TIM_CNT2_EN", 0, 1 }, { "SPKR_DAT_EN", 1, 1 }, { "REF_TOGGLE", 4, 1 },
+    { "TMR2_OUT_STS", 5, 1 },
+};
+static const uam_reg p61_names[] = {
+    { .name = "NMI_SC", .off = 0, .width = 1, .fields = nmi_sc_fields,
+      .nfields = UAM_ARRAY_LEN(nmi_sc_fields) },
+};
+static const uam_reg_table p61_table = {
+    .name = "port61", .regs = p61_names, .nregs = UAM_ARRAY_LEN(p61_names),
+    .flags = UAM_REGS_DESCRIBE,
+};
+
+static bool pit_regs(const uam_device *d, uam_reg_view *v)
+{
+    (void)d;
+    v->table = &pit_table;
+    return true;
+}
+
+static bool p61_regs(const uam_device *d, uam_reg_view *v)
+{
+    (void)d;
+    v->table = &p61_table;
+    return true;
+}
+
 static const uam_device_ops pit_ops = {
     .brick = { .kind = UAM_KIND_DEVICE, .type = "pc,8254-pit", .seal = pit_seal,
                .reset = pit_reset,
                .save = pit_save, .restore = pit_restore, .destroy = pit_destroy },
-    .impl_min = 1, .impl_max = 1, .read = pit_read, .write = pit_write,
+    .impl_min = 1, .impl_max = 1, .read = pit_read, .write = pit_write, .regs = pit_regs,
 };
 static const uam_device_ops p61_ops = {
     .brick = { .kind = UAM_KIND_DEVICE, .type = "pc,port61", .flags = UAM_BRICK_STATELESS },
-    .impl_min = 1, .impl_max = 1, .read = p61_read, .write = p61_write,
+    .impl_min = 1, .impl_max = 1, .read = p61_read, .write = p61_write, .regs = p61_regs,
 };
 
 uam_device *uam_i8254_create(uam_machine *m, const char *name)
