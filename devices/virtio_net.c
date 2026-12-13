@@ -14,11 +14,17 @@
  *   060 InterruptStatus  064 InterruptACK  070 Status
  *   080/084 QueueDesc  090/094 QueueDriver  0a0/0a4 QueueDevice  0fc ConfigGeneration
  *   100 config: mac[6], status (u16)
+ *
+ * The registers are a table (uam/regs.h): reset, peek, the register listing and the names
+ * tools show come from it. Every access is served by the device's own ops in front of it:
+ * a driver notifies a queue for every frame it sends or buffer it gives, and reads and
+ * acknowledges the interrupt status on every interrupt.
  */
 #include <stdlib.h>
 #include <string.h>
 
 #include "uam/dev/virtio_net.h"
+#include "uam/regs.h"
 
 #define VIRTIO_MAGIC     0x74726976u   /* "virt" */
 #define VIRTIO_VENDOR    0x004d4155u   /* "UAM" */
@@ -80,19 +86,19 @@ typedef struct vq {
 } vq;
 
 typedef struct vnet {
-    uam_device  dev;
+    uam_reg_device rd;     /* first: a table device is a device */
     uam_space  *space;
     uam_netdev *nd;
-    uam_signal  irq;
-    uint8_t     mac[6];
     uint32_t    dev_feat_sel, drv_feat_sel, queue_sel, status, isr;
     uint64_t    driver_features;
     vq          q[2];
+    uam_signal  irq;
+    uint8_t     mac[6];
     bool        link_up;
     uint8_t     buf[NET_HDR_LEN + UAM_NETDEV_MTU];
 } vnet;
 
-static vnet *to_vnet(uam_device *d) { return UAM_CONTAINER_OF(d, vnet, dev); }
+static vnet *to_vnet(uam_device *d) { return UAM_CONTAINER_OF(d, vnet, rd.dev); }
 
 /* ---- guest memory (little-endian virtio structures) ----------------------- */
 
@@ -120,7 +126,7 @@ static void put_le(uint8_t *p, uint64_t v, unsigned n)
 static void broken(vnet *s, const char *why, uint64_t addr)
 {
     if (!(s->status & S_NEEDS_RESET))
-        uam_log(UAM_LOG_WARN, s->dev.brick.name, "%s (0x%llx): device needs reset", why,
+        uam_log(UAM_LOG_WARN, s->rd.dev.brick.name, "%s (0x%llx): device needs reset", why,
                 (unsigned long long)addr);
     s->status |= S_NEEDS_RESET;
     s->isr |= INT_CONFIG;
@@ -130,7 +136,7 @@ static void broken(vnet *s, const char *why, uint64_t addr)
 static bool rd16(vnet *s, uint64_t addr, uint16_t *v)
 {
     uint8_t b[2];
-    if (uam_space_dma_read(s->space, &s->dev, addr, b, 2) != UAM_OK) {
+    if (uam_space_dma_read(s->space, &s->rd.dev, addr, b, 2) != UAM_OK) {
         broken(s, "ring read fault", addr);
         return false;
     }
@@ -142,7 +148,7 @@ static bool rd_desc(vnet *s, const vq *q, unsigned i, desc *d)
 {
     uint8_t b[16];
     uint64_t a = q->desc + 16u * i;
-    if (i >= q->num || uam_space_dma_read(s->space, &s->dev, a, b, 16) != UAM_OK) {
+    if (i >= q->num || uam_space_dma_read(s->space, &s->rd.dev, a, b, 16) != UAM_OK) {
         broken(s, "bad descriptor", a);
         return false;
     }
@@ -178,8 +184,8 @@ static void push_used(vnet *s, vq *q, uint16_t head, uint32_t len)
     q->used_idx++;
     put_le(idx, q->used_idx, 2);
     uint64_t slot = q->used + 4 + 8u * ((uint16_t)(q->used_idx - 1) % q->num);
-    if (uam_space_dma_write(s->space, &s->dev, slot, e, 8) != UAM_OK
-        || uam_space_dma_write(s->space, &s->dev, q->used + 2, idx, 2) != UAM_OK)
+    if (uam_space_dma_write(s->space, &s->rd.dev, slot, e, 8) != UAM_OK
+        || uam_space_dma_write(s->space, &s->rd.dev, q->used + 2, idx, 2) != UAM_OK)
         broken(s, "used ring write fault", q->used);
 }
 
@@ -212,11 +218,11 @@ static void process_tx(vnet *s)
                 continue;    /* a device-writable buffer has no data to send */
             size_t take = d.len;
             if (take > sizeof(s->buf) - len) {
-                uam_log(UAM_LOG_WARN, s->dev.brick.name, "transmit frame too long; dropped");
+                uam_log(UAM_LOG_WARN, s->rd.dev.brick.name, "transmit frame too long; dropped");
                 ok = false;
                 break;
             }
-            if (uam_space_dma_read(s->space, &s->dev, d.addr, s->buf + len, take) != UAM_OK) {
+            if (uam_space_dma_read(s->space, &s->rd.dev, d.addr, s->buf + len, take) != UAM_OK) {
                 broken(s, "transmit buffer fault", d.addr);
                 return;
             }
@@ -261,7 +267,7 @@ static void vnet_receive(void *ctx, const uint8_t *frame, size_t len)
         if (!(d.flags & DESC_F_WRITE))
             continue;
         size_t put = total - done < d.len ? total - done : d.len;
-        if (uam_space_dma_write(s->space, &s->dev, d.addr, s->buf + done, put) != UAM_OK) {
+        if (uam_space_dma_write(s->space, &s->rd.dev, d.addr, s->buf + done, put) != UAM_OK) {
             broken(s, "receive buffer fault", d.addr);
             return;
         }
@@ -270,7 +276,7 @@ static void vnet_receive(void *ctx, const uint8_t *frame, size_t len)
     if (done < total) {
         /* No mergeable buffers: a chain too small for the frame truncates it;
          * the driver sees the short length and drops it. */
-        uam_log(UAM_LOG_DEBUG, s->dev.brick.name, "receive buffer too small (%zu < %zu)", done,
+        uam_log(UAM_LOG_DEBUG, s->rd.dev.brick.name, "receive buffer too small (%zu < %zu)", done,
                 total);
     }
     push_used(s, q, head, (uint32_t)done);
@@ -291,16 +297,112 @@ static void vnet_link_changed(void *ctx, bool up)
 
 /* ---- registers ------------------------------------------------------------ */
 
-static void vnet_reset(uam_brick *brick, uam_reset_kind kind)
+/* ---- the table ------------------------------------------------------------ */
+
+static vnet *of_rd(uam_reg_device *rd) { return UAM_CONTAINER_OF(rd, vnet, rd); }
+
+/* DeviceFeatures: the 32 bits DeviceFeaturesSel selects. */
+static uam_status dev_features_read(uam_reg_device *rd, const uam_reg *r, unsigned i,
+                                    uint64_t *val)
 {
-    uam_device *d = uam_device_of(brick);
+    (void)rd; (void)r;
+    *val = (uint32_t)(DEVICE_FEATURES >> (32 * i));
+    return UAM_OK;
+}
+
+static uam_status queue_ready_read(uam_reg_device *rd, const uam_reg *r, unsigned i,
+                                   uint64_t *val)
+{
+    (void)r;
+    *val = of_rd(rd)->q[i].ready;
+    return UAM_OK;
+}
+
+/* The net config space's status: the link. */
+static uam_status net_status_read(uam_reg_device *rd, const uam_reg *r, unsigned i,
+                                  uint64_t *val)
+{
+    (void)r; (void)i;
+    *val = of_rd(rd)->link_up ? NET_S_LINK_UP : 0;
+    return UAM_OK;
+}
+
+static const uam_field isr_fields[] = { { "VRING", 0, 1 }, { "CONFIG", 1, 1 } };
+static const uam_field status_fields[] = {
+    { "ACKNOWLEDGE", 0, 1 }, { "DRIVER", 1, 1 }, { "DRIVER_OK", 2, 1 },
+    { "FEATURES_OK", 3, 1 }, { "DEVICE_NEEDS_RESET", 6, 1 }, { "FAILED", 7, 1 },
+};
+static const uam_field net_status_fields[] = { { "LINK_UP", 0, 1 } };
+
+#define QREG(nm, o, member, lsb) \
+    { .name = (nm), .off = (o), .width = 4, .flags = UAM_REG_BANK, .count = 2, \
+      UAM_REG_BANK_AT(vnet, queue_sel, 0xFFFFFFFFu), UAM_REG_AT(vnet, q[0].member), \
+      .sstride = sizeof(vq), .slsb = (lsb), .wmask = 0xFFFFFFFFu }
+
+/* A bank whose selector is 2 or more reaches no register: it reads 0 and takes no write,
+ * as the device. Reset: every register 0; the queues' ring indexes, the driver's
+ * features and the line in vnet_reset_hook. */
+static const uam_reg vnet_regs[] = {
+    { .name = "MagicValue", .off = R_MAGIC, .width = 4, .flags = UAM_REG_RD,
+      .reset = VIRTIO_MAGIC },
+    { .name = "Version", .off = R_VERSION, .width = 4, .flags = UAM_REG_RD, .reset = 2 },
+    { .name = "DeviceID", .off = R_DEVICE_ID, .width = 4, .flags = UAM_REG_RD,
+      .reset = VIRTIO_ID_NET },
+    { .name = "VendorID", .off = R_VENDOR_ID, .width = 4, .flags = UAM_REG_RD,
+      .reset = VIRTIO_VENDOR },
+    { .name = "DeviceFeatures", .off = R_DEV_FEATURES, .width = 4, .flags = UAM_REG_RD |
+      UAM_REG_BANK | UAM_REG_PURE, .count = 2, UAM_REG_BANK_AT(vnet, dev_feat_sel, 0xFFFFFFFFu),
+      .read = dev_features_read },
+    { .name = "DeviceFeaturesSel", .off = R_DEV_FEAT_SEL, .width = 4, .flags = UAM_REG_WR,
+      UAM_REG_AT(vnet, dev_feat_sel), .wmask = 0xFFFFFFFFu },
+    { .name = "DriverFeatures", .off = R_DRV_FEATURES, .width = 4, .flags = UAM_REG_WR |
+      UAM_REG_BANK, .count = 2, UAM_REG_BANK_AT(vnet, drv_feat_sel, 0xFFFFFFFFu) },
+    { .name = "DriverFeaturesSel", .off = R_DRV_FEAT_SEL, .width = 4, .flags = UAM_REG_WR,
+      UAM_REG_AT(vnet, drv_feat_sel), .wmask = 0xFFFFFFFFu },
+    { .name = "QueueSel", .off = R_QUEUE_SEL, .width = 4, .flags = UAM_REG_WR,
+      UAM_REG_AT(vnet, queue_sel), .wmask = 0xFFFFFFFFu },
+    { .name = "QueueNumMax", .off = R_QUEUE_NUM_MAX, .width = 4, .flags = UAM_REG_RD |
+      UAM_REG_BANK, .count = 2, UAM_REG_BANK_AT(vnet, queue_sel, 0xFFFFFFFFu),
+      .reset = QUEUE_MAX },
+    QREG("QueueNum", R_QUEUE_NUM, num, 0),
+    { .name = "QueueReady", .off = R_QUEUE_READY, .width = 4, .flags = UAM_REG_BANK |
+      UAM_REG_PURE, .count = 2, UAM_REG_BANK_AT(vnet, queue_sel, 0xFFFFFFFFu),
+      .read = queue_ready_read },
+    { .name = "QueueNotify", .off = R_QUEUE_NOTIFY, .width = 4, .flags = UAM_REG_WR },
+    { .name = "InterruptStatus", .off = R_INT_STATUS, .width = 4, .flags = UAM_REG_RD,
+      UAM_REG_AT(vnet, isr), .wmask = INT_VRING | INT_CONFIG, .fields = isr_fields,
+      .nfields = 2 },
+    { .name = "InterruptACK", .off = R_INT_ACK, .width = 4, .flags = UAM_REG_WR |
+      UAM_REG_ALIAS_CLR, .alias = 13 },
+    { .name = "Status", .off = R_STATUS, .width = 4, UAM_REG_AT(vnet, status),
+      .wmask = 0xFFFFFFFFu, .fields = status_fields, .nfields = 6 },
+    QREG("QueueDescLow", R_QUEUE_DESC_LO, desc, 0),
+    QREG("QueueDescHigh", R_QUEUE_DESC_HI, desc, 32),
+    QREG("QueueDriverLow", R_QUEUE_DRV_LO, avail, 0),
+    QREG("QueueDriverHigh", R_QUEUE_DRV_HI, avail, 32),
+    QREG("QueueDeviceLow", R_QUEUE_DEV_LO, used, 0),
+    QREG("QueueDeviceHigh", R_QUEUE_DEV_HI, used, 32),
+    { .name = "ConfigGeneration", .off = R_CONFIG_GEN, .width = 4, .flags = UAM_REG_RD },
+    { .name = "MAC", .off = R_CONFIG, .width = 1, .count = 6, .stride = 1,
+      .flags = UAM_REG_RD | UAM_REG_KEEP, UAM_REG_ARRAY_AT(vnet, mac) },
+    { .name = "NetStatus", .off = R_CONFIG + 6, .width = 2, .flags = UAM_REG_RD | UAM_REG_PURE,
+      .read = net_status_read, .fields = net_status_fields, .nfields = 1 },
+};
+#undef QREG
+
+static void vnet_reset_hook(uam_reg_device *rd, uam_reset_kind kind)
+{
     (void)kind;
-    vnet *s = to_vnet(d);
-    s->dev_feat_sel = s->drv_feat_sel = s->queue_sel = s->status = s->isr = 0;
+    vnet *s = of_rd(rd);
     s->driver_features = 0;
     memset(s->q, 0, sizeof(s->q));
     uam_signal_set(&s->irq, 0);
 }
+
+static const uam_reg_table vnet_table = {
+    .name = "virtio-net", .regs = vnet_regs, .nregs = sizeof(vnet_regs) / sizeof(vnet_regs[0]),
+    .reset = vnet_reset_hook,
+};
 
 static uint8_t config_byte(const vnet *s, uint64_t off)
 {
@@ -402,7 +504,7 @@ static uam_status vnet_write(uam_device *d, uint64_t off, unsigned size, uint64_
         break;
     case R_STATUS:
         if (v == 0) {
-            vnet_reset(&d->brick, UAM_RESET_SYSTEM);
+            uam_regs_reset(&d->brick, UAM_RESET_SYSTEM);
         } else {
             bool go = (v & S_DRIVER_OK) && !(s->status & S_DRIVER_OK);
             s->status = v | (s->status & S_NEEDS_RESET);
@@ -481,12 +583,15 @@ static void vnet_restore(uam_brick *brick, uam_state_reader *r)
 
 static const uam_device_ops vnet_ops = {
     .brick = { .kind = UAM_KIND_DEVICE, .type = "virtio-net-mmio", .seal = vnet_seal,
-               .reset = vnet_reset,
-               .save = vnet_save, .restore = vnet_restore, .destroy = vnet_destroy },
+               .reset = uam_regs_reset,
+               .save = vnet_save, .restore = vnet_restore, .destroy = vnet_destroy,
+               .describe = uam_regs_describe },
     .endian = UAM_ACC_LE,
     .impl_max = 4,
     .read = vnet_read,
     .write = vnet_write,
+    .peek = uam_regs_peek,
+    .regs = uam_regs_view,
 };
 
 uam_device *uam_virtio_net_create(uam_machine *m, const char *name, uam_space *space,
@@ -497,14 +602,14 @@ uam_device *uam_virtio_net_create(uam_machine *m, const char *name, uam_space *s
         uam_log(UAM_LOG_ERROR, "virtio-net", "%s: a netdev is required", name ? name : "");
         return NULL;
     }
-    vnet *s = uam_device_new(m, name, sizeof(*s), &vnet_ops);
+    vnet *s = uam_reg_device_new(m, name, sizeof(*s), &vnet_ops, &vnet_table);
     if (!s)
         return NULL;
     s->space = space;
     s->nd = nd;
     memcpy(s->mac, mac ? mac : default_mac, 6);
     uam_signal_init(&s->irq);
-    uam_line_out(&s->dev.brick, "irq", &s->irq);
+    uam_line_out(&s->rd.dev.brick, "irq", &s->irq);
     s->link_up = true;
-    return &s->dev;
+    return &s->rd.dev;
 }
