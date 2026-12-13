@@ -250,6 +250,14 @@ static void test_mcs51_timer(void)
     tm_free(m);
 }
 
+static void test_z80_ctc(void)
+{
+    uam_machine *m = tm_new(&uam_isa_z80);
+    uam_device *d = uam_z80_ctc_create(m, "ctc");
+    check_view("z80 ctc", d, UAM_Z80_CTC_SIZE);
+    tm_free(m);
+}
+
 int main(void)
 {
     test_i8259();
@@ -260,6 +268,7 @@ int main(void)
     test_ide();
     test_fdc();
     test_mcs51_timer();
+    test_z80_ctc();
     if (fails) {
         fprintf(stderr, "%d failure(s)\n", fails);
         return 1;

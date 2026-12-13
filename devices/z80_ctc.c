@@ -1,9 +1,15 @@
 /*
  * z80_ctc.c - Z80 CTC (uam/dev/z80_ctc.h).
+ *
+ * Register names for tools: a names-only table (uam/regs.h, UAM_REGS_DESCRIBE) through the
+ * `regs` op, one port per channel; the decode below does not use it. Which word a write
+ * is (a channel control word, a time constant, the vector) depends on its value and on
+ * the control word before it, and is not named.
  */
 #include <stdlib.h>
 
 #include "uam/dev/z80_ctc.h"
+#include "uam/regs.h"
 
 enum { C_CTRL = 0x01, C_RESET = 0x02, C_TC = 0x04, C_TRIG = 0x08, C_P256 = 0x20, C_COUNTER = 0x40,
        C_IE = 0x80 };
@@ -232,11 +238,29 @@ static void ctc_reti(void *ctx, uint64_t arg)
 static const uam_port_irq_ack_ops ctc_inta_ops = { .ack = ctc_ack };
 static const uam_port_notify_ops ctc_reti_ops = { .notify = ctc_reti };
 
+/* ---- names for tools (the Z80 CTC's channels) ---- */
+
+static const uam_reg ctc_names[] = {
+    { .name = "CH", .off = 0, .width = 1, .count = 4, .stride = 1 },
+};
+static const uam_reg_table ctc_table = {
+    .name = "z80-ctc", .regs = ctc_names, .nregs = UAM_ARRAY_LEN(ctc_names),
+    .flags = UAM_REGS_DESCRIBE,
+};
+
+static bool ctc_regs(const uam_device *d, uam_reg_view *v)
+{
+    (void)d;
+    v->table = &ctc_table;
+    return true;
+}
+
 static const uam_device_ops ctc_ops = {
     .brick = { .kind = UAM_KIND_DEVICE, .type = "zilog,z80-ctc", .seal = ctc_seal,
                .reset = ctc_reset,
                .save = ctc_save, .restore = ctc_restore, .destroy = ctc_destroy },
     .impl_min = 1, .impl_max = 1, .read = ctc_read, .peek = ctc_read, .write = ctc_write,
+    .regs = ctc_regs,
 };
 
 uam_device *uam_z80_ctc_create(uam_machine *m, const char *name)
