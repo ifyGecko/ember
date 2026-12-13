@@ -2,6 +2,7 @@
  * pci.c - PCI configuration space, BAR decoding, bridges, INTx and MSI
  * (uam/dev/pci.h).
  */
+#include <stdarg.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -650,6 +651,8 @@ static void update_all(uam_pci_bus *pb)
         uam_pci_update_bars(f);
 }
 
+static bool names_ok(const uam_pci_func *f);
+
 uam_status uam_pci_register_at(uam_pci_bus *pb, uam_pci_func *bridge, uam_pci_func *f,
                                unsigned dev, unsigned fn)
 {
@@ -659,6 +662,8 @@ uam_status uam_pci_register_at(uam_pci_bus *pb, uam_pci_func *bridge, uam_pci_fu
     for (uam_pci_func *g = pb->funcs; g; g = g->next)
         if (g->parent == bridge && g->devfn == devfn)
             return UAM_ERR_INVALID;
+    if (!names_ok(f))
+        return UAM_ERR_INVALID;
     f->bus = pb;
     f->parent = bridge;
     f->devfn = devfn;
@@ -871,13 +876,17 @@ static void bus_restore(uam_brick *brick, uam_state_reader *r)
  * CONFIG_ADDRESS and the registers of the dword CONFIG_DATA reaches now
  * ("CONFIG_DATA:00:1f.0:COMMAND"; a byte no name covers as its offset, "+0x90"); the ECAM
  * names every register of every function a configuration cycle reaches now
- * ("00:1f.0:COMMAND"). A function model's own registers have no names. The tables are
- * the bus's, built on the tool's call: the CAM's every time, the ECAM's when the functions
- * or their capability lists changed; a table stays valid until the second call after it.
- * Nothing on an access reaches any of this.
+ * ("00:1f.0:COMMAND"). A function model's own registers come from its ops' `names` table
+ * (checked by uam_pci_register): they are added first, so where one shares a byte with a
+ * header or capability register, the function's name is kept and the bus's register left
+ * out (uam/dev/pci.h, "Names"). The tables are the bus's, built on the tool's call: the
+ * CAM's every time, the ECAM's when the functions or their capability lists changed; a
+ * table stays valid until the second call after it. Nothing on an access reaches any of
+ * this.
  */
 
-#define NAME_LEN 48u
+#define NAME_LEN 64u
+#define OWN_NAME_MAX 32u   /* a function's own name with its index ("PAM[6]") */
 
 typedef struct cfg_name {
     uint16_t off;
@@ -1018,12 +1027,50 @@ static void gen_list(gen *g, uint32_t base, unsigned cap, const char *pfx, const
     }
 }
 
+/* The function's own name for instance i of r: "NAME", or "NAME[i]" with the index before
+ * the first '.'; false when it is longer than OWN_NAME_MAX. */
+static bool own_name(char *buf, size_t n, const uam_reg *r, unsigned i)
+{
+    const char *dot = strchr(r->name, '.');
+    int k;
+    if (r->count <= 1)
+        k = snprintf(buf, n, "%s", r->name);
+    else if (dot)
+        k = snprintf(buf, n, "%.*s[%u]%s", (int)(dot - r->name), r->name, i, dot);
+    else
+        k = snprintf(buf, n, "%s[%u]", r->name, i);
+    return k > 0 && (unsigned)k <= OWN_NAME_MAX;
+}
+
+/* The function's own registers (its ops' `names`) in [lo, hi), before the bus's. */
+static void gen_own(gen *g, const uam_pci_func *f, uint32_t base, const char *pfx,
+                    unsigned lo, unsigned hi)
+{
+    const uam_reg_table *t = f->ops ? f->ops->names : NULL;
+    if (!t)
+        return;
+    for (unsigned e = 0; e < t->nregs; e++) {
+        const uam_reg *r = &t->regs[e];
+        const unsigned cnt = r->count > 1 ? r->count : 1;
+        for (unsigned i = 0; i < cnt; i++) {
+            const unsigned off = r->off + i * r->stride;
+            char nm[OWN_NAME_MAX + 1];
+            if (off < lo || off + r->width > hi || !own_name(nm, sizeof(nm), r, i))
+                continue;
+            if (g->count_only)
+                gen_hash(g, (uint64_t)(uintptr_t)r);
+            gen_add(g, base + off - lo, off, r->width, pfx, NULL, nm, r->fields, r->nfields);
+        }
+    }
+}
+
 /* The registers of f whose configuration offsets lie in [lo, hi), at base + (off - lo). */
 static void gen_func(gen *g, const uam_pci_func *f, uint32_t base, const char *pfx,
                      unsigned lo, unsigned hi)
 {
     const uint8_t *c = f->cfg;
     memset(g->used, 0, sizeof(g->used));
+    gen_own(g, f, base, pfx, lo, hi);
     gen_list(g, base, 0, pfx, NULL, hdr_common, UAM_ARRAY_LEN(hdr_common), lo, hi);
     const unsigned type = c[UAM_PCI_HEADER] & 0x7F;
     if (type == 0)
@@ -1096,6 +1143,117 @@ static void gen_func(gen *g, const uam_pci_func *f, uint32_t base, const char *p
         gen_list(g, base, p, pfx, mid, hdr, 1, lo, hi);
         p = (h >> 20) & 0xFFC;
     }
+}
+
+/* Whether f has a PCI Express capability, and so extended configuration space. */
+static bool has_pcie(const uam_pci_func *f)
+{
+    const uint8_t *c = f->cfg;
+    if (!(c[UAM_PCI_STATUS] & UAM_PCI_STATUS_CAPS))
+        return false;
+    unsigned p = c[UAM_PCI_CAP_PTR] & 0xFC;
+    for (unsigned k = 0; k < 48 && p >= 0x40 && p < 0x100; k++, p = c[p + 1] & 0xFC)
+        if (c[p] == UAM_PCI_CAP_PCIE)
+            return true;
+    return false;
+}
+
+static bool names_refuse(const uam_pci_func *f, const uam_reg_table *t, int k,
+                         const char *fmt, ...) __attribute__((format(printf, 4, 5)));
+
+/* One line: "registering NAME: names table T[, register K (R)]: REASON". */
+static bool names_refuse(const uam_pci_func *f, const uam_reg_table *t, int k,
+                         const char *fmt, ...)
+{
+    char reason[160], who[96] = "";
+    va_list ap;
+    va_start(ap, fmt);
+    vsnprintf(reason, sizeof(reason), fmt, ap);
+    va_end(ap);
+    if (k >= 0) {
+        const char *rn = t->regs[k].name;
+        if (rn && *rn)
+            snprintf(who, sizeof(who), ", register %d (%s)", k, rn);
+        else
+            snprintf(who, sizeof(who), ", register %d", k);
+    }
+    uam_log(UAM_LOG_ERROR, "pci", "registering %s: names table %s%s: %s",
+            f->name ? f->name : "?", t->name ? t->name : "", who, reason);
+    return false;
+}
+
+/* The function's own names (its ops' `names`) as uam/dev/pci.h's "Names" allows them; a
+ * refusal logs why. Run by uam_pci_register, never on an access. */
+static bool names_ok(const uam_pci_func *f)
+{
+    const uam_reg_table *t = f->ops ? f->ops->names : NULL;
+    if (!t)
+        return true;
+    if (!t->regs || !t->nregs)
+        return names_refuse(f, t, -1, "no registers");
+    if (t->flags != UAM_REGS_DESCRIBE)
+        return names_refuse(f, t, -1, "is not names-only (flags 0x%x, not UAM_REGS_DESCRIBE "
+                            "alone)", t->flags);
+    if (t->other_read || t->other_write || t->after || t->save || t->nsave || t->restored
+        || t->reset || t->unlisted != UAM_REGS_RAZ_WI)
+        return names_refuse(f, t, -1, "has callbacks, a save layout or an unlisted rule "
+                            "(a function's names name, they never serve)");
+    const unsigned size = has_pcie(f) ? UAM_PCI_CFG_SIZE : 0x100;
+    uint8_t used[UAM_PCI_CFG_SIZE / 8] = { 0 };
+    for (unsigned k = 0; k < t->nregs; k++) {
+        const uam_reg *r = &t->regs[k];
+        const int K = (int)k;
+        if (!r->name || !*r->name)
+            return names_refuse(f, t, K, "has no name");
+        if (r->width != 1 && r->width != 2 && r->width != 4)
+            return names_refuse(f, t, K, "width %u is not 1, 2 or 4", r->width);
+        if (r->store != UAM_REG_NONE || r->swidth || r->slsb || r->sstride || r->at)
+            return names_refuse(f, t, K, "has storage (the configuration space is the "
+                                "bus's)");
+        if (r->flags || r->cond.width || r->bank.width || r->index.width || r->window
+            || r->alias)
+            return names_refuse(f, t, K, "has flags, a condition, a bank, a window or an "
+                                "alias");
+        if (r->read || r->peek || r->write)
+            return names_refuse(f, t, K, "has callbacks");
+        if (r->reset || r->wmask || r->w1c || r->w1s || r->rc || r->sc)
+            return names_refuse(f, t, K, "has a reset value or write rules (the masks are "
+                                "the function's wmask and w1c)");
+        if (r->count == 0xFFFF)
+            return names_refuse(f, t, K, "count 65535 is reserved");
+        const unsigned cnt = r->count > 1 ? r->count : 1;
+        if (cnt > 1 && r->stride < r->width)
+            return names_refuse(f, t, K, "stride %u is less than its width %u", r->stride,
+                                r->width);
+        for (unsigned fl = 0; fl < r->nfields; fl++) {
+            const uam_field *fd = r->fields ? &r->fields[fl] : NULL;
+            if (!fd || !fd->name || !fd->bits || fd->lsb + fd->bits > 8u * r->width)
+                return names_refuse(f, t, K, "field %u lies outside its %u bits or has no "
+                                    "name", fl, 8u * r->width);
+        }
+        char nm[OWN_NAME_MAX + 1];
+        for (unsigned i = 0; i < cnt; i++) {
+            const uint64_t off = r->off + (uint64_t)i * r->stride;
+            if (!own_name(nm, sizeof(nm), r, i))
+                return names_refuse(f, t, K, "name is longer than %u characters",
+                                    OWN_NAME_MAX);
+            if (off + r->width > size)
+                return names_refuse(f, t, K, "%s at 0x%llx reaches past the function's "
+                                    "0x%x-byte configuration space%s", nm,
+                                    (unsigned long long)off, size,
+                                    size == 0x100 ? " (no PCI Express capability)" : "");
+            if (off / 4 != (off + r->width - 1) / 4)
+                return names_refuse(f, t, K, "%s at 0x%llx crosses a dword boundary", nm,
+                                    (unsigned long long)off);
+            for (uint64_t b = off; b < off + r->width; b++) {
+                if (used[b / 8] & (1u << (b % 8)))
+                    return names_refuse(f, t, K, "%s overlaps another register of the "
+                                        "table at 0x%llx", nm, (unsigned long long)b);
+                used[b / 8] |= (uint8_t)(1u << (b % 8));
+            }
+        }
+    }
+    return true;
 }
 
 /* A built table: entries with their names, the table that holds them. */

@@ -102,6 +102,32 @@ accesses are written by hand anyway can still name its registers for tools: a ta
 `.flags = UAM_REGS_DESCRIBE` (names, offsets and fields only, no storage) given by its own
 `regs` op; the library never serves an access from it.
 
+**A PCI function's own configuration registers** (a chipset's PAM, SMRAM, PMBASE ...) are
+named the same way, but through the function's `uam_pci_func_ops`, not a `regs` op: the PCI
+bus keeps the values in `cfg[]` and serves every configuration access, and it already names
+the standard header and the capabilities. `examples/pc/q35_mch.c` is the pattern
+(`mch_names`). Step by step:
+
+1. **One entry per register** at its configuration offset, as the datasheet names it:
+   `{ .name = "SMRAM", .off = 0x9D, .width = 1, .fields = smram_fields, .nfields = 5 }`.
+   Width 1, 2 or 4 (a configuration access is at most a dword): a 64-bit register is two
+   entries, `PCIEXBAR` and `PCIEXBAR_HI`. `count`/`stride` make an array (`PAM[3]`).
+   Nothing else: no storage, no `wmask` (the function's `wmask[]` and `w1c[]` stay the
+   rule), no flags, no callbacks. An active-low field takes `_N` (`ERROR_N`).
+2. **The table**: `{ .name = "q35-mch", .regs = mch_names, .nregs = UAM_ARRAY_LEN(mch_names),
+   .flags = UAM_REGS_DESCRIBE }`.
+3. **Hook it in**: `.names = &mch_names_table` in the function's `uam_pci_func_ops`.
+4. **Register as before.** `uam_pci_register` checks the table and returns
+   `UAM_ERR_INVALID` with the reason logged (`pci: registering mch: names table q35-mch,
+   register 9 (PAM1): ...`) for a register that overlaps another of the table, crosses a
+   dword boundary, or lies at 0x100 or above in a function without a PCI Express
+   capability (extended space reaches 0xFFF only with one).
+5. **See it**: `--trace mmio` prints `reg=CONFIG_DATA:00:00.0:SMRAM` for a configuration
+   write through 0xCFC (`reg=00:00.0:SMRAM` through the ECAM window); the monitor's
+   `dev pci` lists the register CONFIG_ADDRESS selects now. A byte no name covers shows
+   as its offset (`+0x91`). Where your entry shares a byte with a header or capability
+   register, your name wins and the bus's register is left out.
+
 ## The device contract (`uam/device.h`)
 
 What the table fills in, and what a device written by hand (`reg_stride.c`, `nor_flash.c`)

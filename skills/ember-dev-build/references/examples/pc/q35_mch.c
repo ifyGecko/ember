@@ -12,6 +12,7 @@
 #include <stdlib.h>
 
 #include "q35_mch.h"
+#include "uam/regs.h"
 
 const uam_port_type q35_port_smram = { .name = "q35-smram" };
 
@@ -178,9 +179,73 @@ static void mch_func_reset(uam_pci_func *f)
     update_smram(m);
 }
 
+/*
+ * The bridge's own configuration registers, named for tools: `--trace mmio` prints
+ * `reg=CONFIG_DATA:00:00.0:SMRAM` for a configuration access through 0xCFC, and the
+ * monitor's `dev` lists them. Names only (UAM_REGS_DESCRIBE): the bus keeps the values in
+ * cfg[] and serves every access, so a table here has no storage, no masks, no callbacks.
+ * The bus names the standard header itself (VENDOR_ID, COMMAND, ...). Names and bits:
+ * the Intel 3 Series Express chipset datasheet, device 0; a 64-bit register is two
+ * dwords, the high one with _HI (a configuration access is at most a dword).
+ */
+static const uam_field pciexbar_fields[] = {
+    { "PCIEXBAREN", 0, 1 }, { "LENGTH", 1, 2 }, { "BASE", 26, 6 },
+};
+static const uam_field mchbar_fields[] = { { "MCHBAREN", 0, 1 }, { "BASE", 14, 18 } };
+static const uam_field dmibar_fields[] = { { "DMIBAREN", 0, 1 }, { "BASE", 12, 20 } };
+static const uam_field ggc_fields[] = { { "IVD", 1, 1 }, { "GMS", 4, 3 }, { "GGMS", 8, 2 } };
+static const uam_field deven_fields[] = {
+    { "D0EN", 0, 1 }, { "D1EN", 1, 1 }, { "D2F0EN", 3, 1 }, { "D2F1EN", 4, 1 },
+};
+static const uam_field pam0_fields[] = { { "HIENABLE", 4, 2 } };
+static const uam_field pam_fields[] = { { "LOENABLE", 0, 2 }, { "HIENABLE", 4, 2 } };
+static const uam_field smram_fields[] = {
+    { "C_BASE_SEG", 0, 3 }, { "G_SMRAME", 3, 1 }, { "D_LCK", 4, 1 }, { "D_CLS", 5, 1 },
+    { "D_OPEN", 6, 1 },
+};
+static const uam_field esmramc_fields[] = {
+    { "T_EN", 0, 1 }, { "TSEG_SZ", 1, 2 }, { "SM_L2", 3, 1 }, { "SM_L1", 4, 1 },
+    { "SM_CACHE", 5, 1 }, { "E_SMERR", 6, 1 }, { "H_SMRAME", 7, 1 },
+};
+static const uam_field tolud_fields[] = { { "TOLUD", 4, 12 } };
+#define F(a) .fields = a, .nfields = UAM_ARRAY_LEN(a)
+
+static const uam_reg mch_names[] = {
+    { .name = "MCHBAR", .off = MCH_MCHBAR, .width = 4, F(mchbar_fields) },
+    { .name = "MCHBAR_HI", .off = MCH_MCHBAR + 4, .width = 4 },
+    { .name = "GGC", .off = MCH_GGC, .width = 2, F(ggc_fields) },
+    { .name = "DEVEN", .off = MCH_DEVEN, .width = 4, F(deven_fields) },
+    { .name = "PCIEXBAR", .off = MCH_PCIEXBAR, .width = 4, F(pciexbar_fields) },
+    { .name = "PCIEXBAR_HI", .off = MCH_PCIEXBAR + 4, .width = 4 },
+    { .name = "DMIBAR", .off = MCH_DMIBAR, .width = 4, F(dmibar_fields) },
+    { .name = "DMIBAR_HI", .off = MCH_DMIBAR + 4, .width = 4 },
+    { .name = "PAM0", .off = MCH_PAM0, .width = 1, F(pam0_fields) },
+    { .name = "PAM1", .off = MCH_PAM0 + 1, .width = 1, F(pam_fields) },
+    { .name = "PAM2", .off = MCH_PAM0 + 2, .width = 1, F(pam_fields) },
+    { .name = "PAM3", .off = MCH_PAM0 + 3, .width = 1, F(pam_fields) },
+    { .name = "PAM4", .off = MCH_PAM0 + 4, .width = 1, F(pam_fields) },
+    { .name = "PAM5", .off = MCH_PAM0 + 5, .width = 1, F(pam_fields) },
+    { .name = "PAM6", .off = MCH_PAM0 + 6, .width = 1, F(pam_fields) },
+    { .name = "SMRAM", .off = MCH_SMRAM, .width = 1, F(smram_fields) },
+    { .name = "ESMRAMC", .off = MCH_ESMRAMC, .width = 1, F(esmramc_fields) },
+    { .name = "TOM", .off = MCH_TOM, .width = 2 },
+    { .name = "TOUUD", .off = MCH_TOUUD, .width = 2 },
+    { .name = "GBSM", .off = MCH_GBSM, .width = 4 },
+    { .name = "BGSM", .off = MCH_BGSM, .width = 4 },
+    { .name = "TSEGMB", .off = MCH_TSEGMB, .width = 4 },
+    { .name = "TOLUD", .off = MCH_TOLUD, .width = 2, F(tolud_fields) },
+};
+#undef F
+
+static const uam_reg_table mch_names_table = {
+    .name = "q35-mch", .regs = mch_names, .nregs = UAM_ARRAY_LEN(mch_names),
+    .flags = UAM_REGS_DESCRIBE,
+};
+
 static const uam_pci_func_ops mch_fn_ops = {
     .config_write = mch_config_write,
     .reset = mch_func_reset,
+    .names = &mch_names_table,   /* checked by uam_pci_register */
 };
 
 static void mch_save(uam_brick *brick, uam_state_writer *w)

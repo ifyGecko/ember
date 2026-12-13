@@ -52,6 +52,21 @@
  * and every bridge above it have bus mastering enabled. The function's device
  * masters them (and the messages MSI writes to memory): the device of its
  * lowest-numbered BAR that has one, else its expansion ROM's (uam_pci_func_device).
+ *
+ * Names: tools (`--trace mmio`, the monitor's `dev`) name configuration registers
+ * through the CAM's and the ECAM's `regs` ops (uam/regs.h), from tables the bus builds
+ * when a tool asks: each function's standard header and capabilities, and the function's
+ * own registers from its ops' `names` ("CONFIG_DATA:00:00.0:PAM0", "00:00.0:PAM0").
+ * Where a register of `names` shares a byte with a header or capability register, the
+ * function's name is kept and the bus's register is left out (its other bytes go
+ * unnamed; through the CAM they show as offsets, "+0x91"). An entry of `names` gives a
+ * name, an offset, a width of 1, 2 or 4 bytes, optionally a count and stride (an array,
+ * "NAME[i]", the index before the first '.') and fields; no storage, flags, condition or
+ * callback, and so does the table (only UAM_REGS_DESCRIBE). A register crosses no dword
+ * boundary (a configuration access is at most a dword), overlaps no other of the table,
+ * and lies below 0x100, or below 0x1000 in a function with a PCI Express capability
+ * (extended configuration space); a name (with its index) is at most 32 characters.
+ * uam_pci_register refuses any other table (UAM_ERR_INVALID, logged).
  */
 #ifndef UAM_DEV_PCI_H
 #define UAM_DEV_PCI_H
@@ -118,6 +133,11 @@ typedef struct uam_pci_func_ops {
     void (*config_write)(uam_pci_func *f, unsigned off, unsigned size, uint32_t val);
     /* Optional: after the configuration space returned to its reset values. */
     void (*reset)(uam_pci_func *f);
+    /* Optional, for tools: the function's own configuration registers, a names-only table
+     * (UAM_REGS_DESCRIBE, uam/regs.h) whose offsets are configuration offsets. The CAM and
+     * the ECAM merge it into the names they build when a tool asks (see "Names" below);
+     * nothing on an access reads it. */
+    const struct uam_reg_table *names;
 } uam_pci_func_ops;
 
 typedef struct uam_pci_bar {
@@ -240,8 +260,9 @@ void         uam_pci_func_rom(uam_pci_func *f, uint64_t size, uam_device *dev);
  * reading as 0xFF beyond them; NULL with the reason logged. */
 uam_device  *uam_pci_rom_image_create(uam_machine *m, const char *name, const uint8_t *data,
                                       size_t len);
-/* Before sealing (UAM_ERR_SEALED after it: its BARs are joins), after the function's BARs
- * and ROM are described. */
+/* Before sealing (UAM_ERR_SEALED after it: its BARs are joins), after the function's BARs,
+ * ROM and capabilities are described. UAM_ERR_INVALID: the slot is taken, or the ops'
+ * `names` table is refused (see "Names" above). */
 uam_status   uam_pci_register(uam_pci_bus *pb, uam_pci_func *f, unsigned dev, unsigned fn);
 /* Register behind `bridge` (NULL: the root bus). */
 uam_status   uam_pci_register_at(uam_pci_bus *pb, uam_pci_func *bridge, uam_pci_func *f,

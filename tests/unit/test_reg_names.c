@@ -8,6 +8,8 @@
  * every instance of every named register lies inside the view's region; and the device's
  * access ops are its own, not the table engine's (a names-only table names, it never
  * serves). The tables cost nothing until a tool asks: none of this runs on an access.
+ * A PCI function's own names (uam_pci_func_ops.names) are merged by the CAM and the ECAM
+ * (the function's name wins the bytes it covers) and checked by uam_pci_register.
  */
 #include <stdio.h>
 #include <stdlib.h>
@@ -338,6 +340,205 @@ static void test_pci(void)
     tm_free(m);
 }
 
+/* ---- a PCI function's own names (uam_pci_func_ops.names) -------------------------- */
+
+static const uam_field own_ctl_fields[] = {
+    { "EN", 0, 1 }, { "MODE", 1, 2 }, { "ERROR_N", 7, 1 },
+};
+static const uam_reg own_regs[] = {
+    { .name = "CTL", .off = 0x40, .width = 4, .fields = own_ctl_fields, .nfields = 3 },
+    { .name = "SLOT", .off = 0x44, .width = 1, .count = 4, .stride = 1 },
+    { .name = "OWN_CMD", .off = 0x04, .width = 1 },     /* over COMMAND's first byte */
+    { .name = "EXT.LO", .off = 0x48, .width = 2, .count = 2, .stride = 2 },
+};
+static const uam_reg_table own_table = {
+    .name = "own", .regs = own_regs, .nregs = UAM_ARRAY_LEN(own_regs),
+    .flags = UAM_REGS_DESCRIBE,
+};
+static const uam_pci_func_ops own_ops = { .names = &own_table };
+
+static const uam_reg ext_regs[] = {
+    { .name = "XCTL", .off = 0x104, .width = 4 },
+    { .name = "LNKSTA", .off = 0x40, .width = 2 },     /* is the PCIe capability's CAP */
+};
+static const uam_reg_table ext_table = {
+    .name = "ext", .regs = ext_regs, .nregs = 2, .flags = UAM_REGS_DESCRIBE,
+};
+static const uam_pci_func_ops ext_ops = { .names = &ext_table };
+
+typedef struct lines_ctx { char found[4][160]; const char *want[4]; } lines_ctx;
+
+static void line_of(void *ctx, const char *text)
+{
+    lines_ctx *l = ctx;
+    for (unsigned k = 0; k < 4; k++)
+        if (l->want[k] && strstr(text, l->want[k]) && !l->found[k][0])
+            snprintf(l->found[k], sizeof(l->found[k]), "%s", text);
+}
+
+static uam_status own_read_cb(uam_reg_device *rd, const uam_reg *r, unsigned i,
+                              uint64_t *val)
+{
+    (void)rd; (void)r; (void)i;
+    *val = 0;
+    return UAM_OK;
+}
+
+/* One refused table: uam_pci_register says UAM_ERR_INVALID and the function is not on
+ * the bus. */
+static void refused(uam_pci_bus *pb, const char *what, const uam_reg_table *t, bool pcie)
+{
+    uam_pci_func f;
+    const uam_pci_func_ops ops = { .names = t };
+    uam_pci_func_init(&f, what, 0x8086, 0x0020, 0xFF000000u, &ops, NULL);
+    if (pcie)
+        uam_pci_add_pcie_cap(&f, UAM_PCIE_ENDPOINT, 0);
+    CHECK(uam_pci_register(pb, &f, 9, 0) == UAM_ERR_INVALID, "pci own names: %s accepted",
+          what);
+    CHECK(uam_pci_cfg_read(pb, 0, 9 << 3, 0, 2) == 0xFFFF, "pci own names: %s on the bus",
+          what);
+    uam_pci_func_fini(&f);
+}
+
+static void test_pci_own(void)
+{
+    uam_machine *m = tm_new(&uam_isa_rv32);
+    uam_space *sp = uam_machine_space(m);
+    uam_pci_bus *pb = uam_pci_bus_create(m, "pci", sp, 0x10000);
+    static uam_pci_func own, ext, plain;
+    uam_pci_func_init(&own, "own", 0x8086, 0x0030, 0xFF000000u, &own_ops, NULL);
+    uam_pci_func_init(&ext, "ext", 0x8086, 0x0031, 0xFF000000u, &ext_ops, NULL);
+    uam_pci_add_pcie_cap(&ext, UAM_PCIE_ENDPOINT, 0);
+    uam_pci_func_init(&plain, "plain", 0x8086, 0x0032, 0xFF000000u, NULL, NULL);
+    CHECK(pb && uam_pci_register(pb, &own, 3, 0) == UAM_OK
+          && uam_pci_register(pb, &ext, 5, 0) == UAM_OK
+          && uam_pci_register(pb, &plain, 6, 0) == UAM_OK, "pci own names: registering");
+    uam_device *cam = uam_pci_cam(pb), *ecam = uam_pci_ecam(pb);
+    char nm[96];
+    /* Through the CAM: the function's own names in the dword CONFIG_DATA reaches. */
+    CHECK(cam_wr(cam, 0, 4, 0x80000000u | 3u << 11 | 0x40) == UAM_OK, "pci own: address");
+    check_view("pci cam, 00:03.0 +0x40", cam, 8);
+    CHECK(!strcmp(named(cam, 4, true, nm, sizeof(nm)), "CONFIG_DATA:00:03.0:CTL"),
+          "pci cam: own +0x40: %s", nm);
+    CHECK(cam_wr(cam, 0, 4, 0x80000000u | 3u << 11 | 0x44) == UAM_OK, "pci own: address");
+    CHECK(!strcmp(named(cam, 6, false, nm, sizeof(nm)), "CONFIG_DATA:00:03.0:SLOT[2]"),
+          "pci cam: own +0x46: %s", nm);
+    CHECK(cam_wr(cam, 0, 4, 0x80000000u | 3u << 11 | 0x48) == UAM_OK, "pci own: address");
+    CHECK(!strcmp(named(cam, 6, false, nm, sizeof(nm)), "CONFIG_DATA:00:03.0:EXT[1].LO"),
+          "pci cam: own +0x4a: %s", nm);
+    /* The overlap rule: OWN_CMD wins its byte; COMMAND is left out, its other byte is an
+     * offset; STATUS, which it does not touch, keeps its name. */
+    CHECK(cam_wr(cam, 0, 4, 0x80000000u | 3u << 11 | 0x04) == UAM_OK, "pci own: address");
+    check_view("pci cam, 00:03.0 +0x04", cam, 8);
+    CHECK(!strcmp(named(cam, 4, true, nm, sizeof(nm)), "CONFIG_DATA:00:03.0:OWN_CMD"),
+          "pci cam: own +0x04: %s", nm);
+    CHECK(!strcmp(named(cam, 5, true, nm, sizeof(nm)), "CONFIG_DATA:00:03.0:+0x05"),
+          "pci cam: own +0x05: %s", nm);
+    CHECK(!strcmp(named(cam, 6, false, nm, sizeof(nm)), "CONFIG_DATA:00:03.0:STATUS"),
+          "pci cam: own +0x06: %s", nm);
+    /* The listing shows the function's names and fields like any other. */
+    CHECK(cam_wr(cam, 0, 4, 0x80000000u | 3u << 11 | 0x40) == UAM_OK, "pci own: address");
+    lines_ctx l = { .want = { "CONFIG_DATA:00:03.0:CTL" } };
+    uam_device_reg_lines(cam, line_of, &l);
+    CHECK(l.found[0][0], "pci cam: own CTL not listed");
+    printf("listing: %s\n", l.found[0]);
+    /* A function without names is unchanged: an offset. */
+    CHECK(cam_wr(cam, 0, 4, 0x80000000u | 6u << 11 | 0x40) == UAM_OK, "pci own: address");
+    CHECK(!strcmp(named(cam, 4, false, nm, sizeof(nm)), "CONFIG_DATA:00:06.0:+0x40"),
+          "pci cam: plain +0x40: %s", nm);
+    /* Through the ECAM, every function at once; extended space where there is one. */
+    check_view("pci ecam, own names", ecam, UAM_PCI_ECAM_SIZE(256));
+    CHECK(!strcmp(named(ecam, 3u << 15 | 0x40, false, nm, sizeof(nm)), "00:03.0:CTL"),
+          "pci ecam: own +0x40: %s", nm);
+    CHECK(!strcmp(named(ecam, 3u << 15 | 0x47, false, nm, sizeof(nm)), "00:03.0:SLOT[3]"),
+          "pci ecam: own +0x47: %s", nm);
+    CHECK(!strcmp(named(ecam, 3u << 15 | 0x04, true, nm, sizeof(nm)), "00:03.0:OWN_CMD"),
+          "pci ecam: own +0x04: %s", nm);
+    CHECK(!strcmp(named(ecam, 3u << 15 | 0x05, true, nm, sizeof(nm)), "(none)"),
+          "pci ecam: own +0x05: %s", nm);
+    CHECK(!strcmp(named(ecam, 3u << 15 | 0x00, false, nm, sizeof(nm)), "00:03.0:VENDOR_ID"),
+          "pci ecam: own +0x00: %s", nm);
+    CHECK(!strcmp(named(ecam, 5u << 15 | 0x104, false, nm, sizeof(nm)), "00:05.0:XCTL"),
+          "pci ecam: ext +0x104: %s", nm);
+    CHECK(!strcmp(named(ecam, 5u << 15 | 0x40, false, nm, sizeof(nm)), "00:05.0:LNKSTA"),
+          "pci ecam: ext +0x40 (own over the capability ID and NEXT): %s", nm);
+    CHECK(!strcmp(named(ecam, 5u << 15 | 0x42, false, nm, sizeof(nm)), "00:05.0:PCIE.CAP"),
+          "pci ecam: ext +0x42: %s", nm);
+    CHECK(!strcmp(named(ecam, 6u << 15 | 0x40, false, nm, sizeof(nm)), "(none)"),
+          "pci ecam: plain +0x40: %s", nm);
+    CHECK(!strcmp(named(ecam, 6u << 15 | 0x04, false, nm, sizeof(nm)), "00:06.0:COMMAND"),
+          "pci ecam: plain +0x04: %s", nm);
+
+    /* Refusals, at uam_pci_register: never on an access. */
+    static const uam_reg one = { .name = "R", .off = 0x40, .width = 4 };
+    static const uam_reg_table not_describe = { .name = "t", .regs = &one, .nregs = 1 };
+    refused(pb, "not names-only", &not_describe, false);
+    static const uam_reg_table empty = { .name = "t", .flags = UAM_REGS_DESCRIBE };
+    refused(pb, "empty", &empty, false);
+    static const uam_reg_table t_unlisted = {
+        .name = "t", .regs = &one, .nregs = 1, .flags = UAM_REGS_DESCRIBE,
+        .unlisted = UAM_REGS_FAULT,
+    };
+    refused(pb, "unlisted rule", &t_unlisted, false);
+    typedef struct st { uint32_t v; } st;
+    static const uam_reg stored = { .name = "R", .off = 0x40, .width = 4, UAM_REG_AT(st, v) };
+    static const uam_reg_table t_stored = {
+        .name = "t", .regs = &stored, .nregs = 1, .flags = UAM_REGS_DESCRIBE };
+    refused(pb, "storage", &t_stored, false);
+    static const uam_reg cb = { .name = "R", .off = 0x40, .width = 4, .read = own_read_cb };
+    static const uam_reg_table t_cb = {
+        .name = "t", .regs = &cb, .nregs = 1, .flags = UAM_REGS_DESCRIBE };
+    refused(pb, "callback", &t_cb, false);
+    static const uam_reg flg = { .name = "R", .off = 0x40, .width = 4, .flags = UAM_REG_RD };
+    static const uam_reg_table t_flags = {
+        .name = "t", .regs = &flg, .nregs = 1, .flags = UAM_REGS_DESCRIBE };
+    refused(pb, "flags", &t_flags, false);
+    static const uam_reg past = { .name = "R", .off = 0x100, .width = 4 };
+    static const uam_reg_table t_past = {
+        .name = "t", .regs = &past, .nregs = 1, .flags = UAM_REGS_DESCRIBE };
+    refused(pb, "past 0xff without PCIe", &t_past, false);
+    static const uam_reg past4k = { .name = "R", .off = 0xFFE, .width = 4 };
+    static const uam_reg_table t_past4k = {
+        .name = "t", .regs = &past4k, .nregs = 1, .flags = UAM_REGS_DESCRIBE };
+    refused(pb, "past 0xfff with PCIe", &t_past4k, true);
+    static const uam_reg arr = { .name = "R", .off = 0xF0, .width = 4, .count = 5,
+                                 .stride = 4 };
+    static const uam_reg_table t_arr = {
+        .name = "t", .regs = &arr, .nregs = 1, .flags = UAM_REGS_DESCRIBE };
+    refused(pb, "array past 0xff", &t_arr, false);
+    static const uam_reg cross = { .name = "R", .off = 0x43, .width = 2 };
+    static const uam_reg_table t_cross = {
+        .name = "t", .regs = &cross, .nregs = 1, .flags = UAM_REGS_DESCRIBE };
+    refused(pb, "across a dword", &t_cross, false);
+    static const uam_reg wide = { .name = "R", .off = 0x40, .width = 8 };
+    static const uam_reg_table t_wide = {
+        .name = "t", .regs = &wide, .nregs = 1, .flags = UAM_REGS_DESCRIBE };
+    refused(pb, "width 8", &t_wide, false);
+    static const uam_reg two[] = { { .name = "A", .off = 0x40, .width = 4 },
+                                   { .name = "B", .off = 0x42, .width = 1 } };
+    static const uam_reg_table t_two = {
+        .name = "t", .regs = two, .nregs = 2, .flags = UAM_REGS_DESCRIBE };
+    refused(pb, "overlap in the table", &t_two, false);
+    static const uam_field bad_field[] = { { "F", 6, 4 } };
+    static const uam_reg fld = { .name = "R", .off = 0x40, .width = 1, .fields = bad_field,
+                                 .nfields = 1 };
+    static const uam_reg_table t_fld = {
+        .name = "t", .regs = &fld, .nregs = 1, .flags = UAM_REGS_DESCRIBE };
+    refused(pb, "field outside", &t_fld, false);
+    static const uam_reg longn = { .name = "A_NAME_OF_MORE_THAN_32_CHARACTERS", .off = 0x40,
+                                   .width = 1 };
+    static const uam_reg_table t_long = {
+        .name = "t", .regs = &longn, .nregs = 1, .flags = UAM_REGS_DESCRIBE };
+    refused(pb, "name too long", &t_long, false);
+    /* A refused function left the bus as it was. */
+    CHECK(!strcmp(named(ecam, 3u << 15 | 0x40, false, nm, sizeof(nm)), "00:03.0:CTL"),
+          "pci ecam after refusals: %s", nm);
+    uam_pci_func_fini(&own);
+    uam_pci_func_fini(&ext);
+    uam_pci_func_fini(&plain);
+    tm_free(m);
+}
+
 int main(void)
 {
     test_i8259();
@@ -350,6 +551,7 @@ int main(void)
     test_mcs51_timer();
     test_z80_ctc();
     test_pci();
+    test_pci_own();
     if (fails) {
         fprintf(stderr, "%d failure(s)\n", fails);
         return 1;
