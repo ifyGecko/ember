@@ -9,9 +9,8 @@
  * FCHS/FABS/FTST/FXAM, FSQRT/FRNDINT/FSCALE/FXTRACT/FPREM/FPREM1 and the transcendentals,
  * FNSTSW/FNSTCW/FLDCW/FNCLEX/FNINIT, and FNSTENV/FLDENV/FNSAVE/FRSTOR (32-bit layouts).
  * Exceptions are always treated as masked (their status flags are set; #MF is never
- * raised), the precision-control field does not round results, and arithmetic rounds to
- * nearest whatever the rounding control says (the integer conversions and FRNDINT follow
- * it). Only stack faults, the integer stores (IE, PE) and a division of a number by zero
+ * raised). Results round in FCW.RC; add, subtract, multiply, divide and square root
+ * round to FCW.PC's precision (the reserved value as 64 bits). Only stack faults, the integer stores (IE, PE) and a division of a number by zero
  * (ZE) set flags.
  */
 #include <string.h>
@@ -63,7 +62,7 @@ typedef struct fpu {
     x86_state *s;
     uint16_t   fcw, fsw;
     uint8_t    ftw;                 /* abridged: bit n = physical register n valid */
-    uam_fp_ctx c;                   /* the instruction's: nearest, 64 bits */
+    uam_fp_ctx c;                   /* the instruction's: FCW.RC and FCW.PC */
 } fpu;
 
 static unsigned top(const fpu *f) { return (f->fsw >> 11) & 7; }
@@ -138,8 +137,10 @@ static void set_eflags(fpu *f, uam_fpv a, uam_fpv b)
     uam_cpu_reg_write(cpu, X86_OFF_FLAG(X86_F_AF), 8, 0);
 }
 
-/* FCW.RC as the core's rounding mode. */
+/* FCW.RC as the core's rounding mode; FCW.PC as the precision of the five operations it
+ * names (01 is reserved: 64 bits). */
 static const uint8_t rc_mode[4] = { UAM_FP_RNE, UAM_FP_RDN, UAM_FP_RUP, UAM_FP_RTZ };
+static const uint8_t pc_bits[4] = { 24, 64, 53, 64 };
 
 /* Whether v (|v| < 2^63) rounds in mode rm to a magnitude of 2^63: the case the integer
  * conversions and FRNDINT get with the wrong sign (kept from the code they replace). */
@@ -224,7 +225,7 @@ static uam_status ld_int(fpu *f, uint64_t lin, unsigned bytes, uam_fpv *out)
     return st;
 }
 
-/* Stores to the narrower formats round to nearest, like the arithmetic. */
+/* Stores to the narrower formats round in FCW.RC. */
 static uam_status st_fp(fpu *f, uint64_t lin, uam_fp_fmt fmt, uam_fpv v)
 {
     const uam_fpv r = uam_fp_convert(&f->c, fmt, X80, v);
@@ -629,6 +630,8 @@ uint64_t x86_h_x87(void *env, uint64_t desc, uint64_t lin, uint64_t c, uam_statu
               (uint16_t)uam_cpu_reg_read(cpu, X86_OFF_FSW, 16),
               (uint8_t)uam_cpu_reg_read(cpu, X86_OFF_FTW, 8),
               uam_fp_ctx_make(&uam_fp_x87, UAM_FP_RNE) };
+    f.c.rm = rc_mode[(f.fcw >> 10) & 3];
+    f.c.prec = pc_bits[(f.fcw >> 8) & 3];
     uam_status st = UAM_OK;
     bool ok = mem ? mem_form(&f, op, (modrm >> 3) & 7, lin, &st) : reg_form(&f, op, modrm);
     if (!ok) {
