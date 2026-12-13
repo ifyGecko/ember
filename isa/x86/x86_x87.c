@@ -180,32 +180,13 @@ static void report(fpu *f)
 static const uint8_t rc_mode[4] = { UAM_FP_RNE, UAM_FP_RDN, UAM_FP_RUP, UAM_FP_RTZ };
 static const uint8_t pc_bits[4] = { 24, 64, 53, 64 };
 
-/* Whether v (|v| < 2^63) rounds in mode rm to a magnitude of 2^63: the case the integer
- * conversions and FRNDINT get with the wrong sign (kept from the code they replace). */
-static bool rounds_to_2p63(uam_fpv v, unsigned rm)
-{
-    if ((v.se & 0x7FFF) != 0x403D || !(v.m >> 63))
-        return false;
-    uam_fp_ctx c = uam_fp_ctx_make(&uam_fp_x87, rm);
-    const uam_fpv r = uam_fp_round_int(&c, X80, v, false);
-    return (r.se & 0x7FFF) == 0x403E;
-}
-
 /* Integer conversion under FCW.RC; out-of-range and NaN give the indefinite value. */
 static int64_t to_int(fpu *f, uam_fpv v, unsigned bits, bool trunc)
 {
     const unsigned rm = trunc ? UAM_FP_RTZ : rc_mode[(f->fcw >> 10) & 3];
     uam_fp_ctx c = uam_fp_ctx_make(&uam_fp_x87, rm);
     uint64_t r = uam_fp_to_int(&c, X80, v, bits, true, (uint8_t)rm, 0);
-    bool invalid = c.flags & UAM_FP_INVALID;
-    if (bits == 64 && rounds_to_2p63(v, rm)) {
-        /* today: a positive value rounding to 2^63 is stored as -2^63 with PE, a negative
-         * one rounding to -2^63 is out of range */
-        invalid = v.se >> 15;
-        c.flags = invalid ? UAM_FP_INVALID : UAM_FP_INEXACT;
-        r = UINT64_C(1) << 63;
-    }
-    if (invalid) {
+    if (c.flags & UAM_FP_INVALID) {
         fault(f, FSW_IE);
         return (int64_t)(UINT64_C(1) << (bits - 1));   /* the integer indefinite */
     }
@@ -217,10 +198,7 @@ static int64_t to_int(fpu *f, uam_fpv v, unsigned bits, bool trunc)
 static uam_fpv rnd_int(fpu *f, uam_fpv v)
 {
     operands(f, v, v);
-    uam_fpv r = uam_fp_round_int(&f->c, X80, v, true);
-    if (rounds_to_2p63(v, f->c.rm))
-        r.se ^= 0x8000;                    /* today: 2^63 of the other sign */
-    return r;
+    return uam_fp_round_int(&f->c, X80, v, true);
 }
 
 /* ---- memory operands ----------------------------------------------------- */
