@@ -204,6 +204,32 @@ static void test_gic(void)
     tm_free(m);
 }
 
+static void test_ide(void)
+{
+    uam_machine *m = tm_new(&uam_isa_rv32);
+    uam_device *d = uam_ide_create(m, "ide", 0x8086, 0x7010, 0);
+    for (unsigned ch = 0; ch < 2; ch++) {
+        check_view(ch ? "ide command 1" : "ide command 0", uam_ide_cmd(d, ch), 8);
+        check_view(ch ? "ide control 1" : "ide control 0", uam_ide_ctl(d, ch), 1);
+    }
+    check_view("ide bus master", uam_ide_bm(d), 16);
+    char nm[64];
+    uam_device *c0 = uam_ide_cmd(d, 0), *k0 = uam_ide_ctl(d, 0);
+    const char *n = uam_device_reg_name(c0, 3, false, nm, sizeof(nm));
+    CHECK(n && !strcmp(n, "LBA_LOW"), "ide: +3 read: %s", n ? n : "(none)");
+    uam_space *sp = uam_machine_space(m);
+    CHECK(uam_space_map_device(sp, k0, 0x3F6, 1, NULL) == UAM_OK, "ide: map");
+    tm_sealed(m);
+    CHECK(uam_space_write(sp, 0x3F6, 1, 0, 0x80) == UAM_OK, "ide: HOB");
+    n = uam_device_reg_name(c0, 3, false, nm, sizeof(nm));
+    CHECK(n && !strcmp(n, "LBA_LOW_HOB"), "ide: +3 read with HOB: %s", n ? n : "(none)");
+    n = uam_device_reg_name(c0, 3, true, nm, sizeof(nm));
+    CHECK(n && !strcmp(n, "LBA_LOW"), "ide: +3 write: %s", n ? n : "(none)");
+    n = uam_device_reg_name(uam_ide_bm(d), 0xC, false, nm, sizeof(nm));
+    CHECK(n && !strcmp(n, "BM_PRD_ADDR[1]"), "ide: bus master +0xc: %s", n ? n : "(none)");
+    tm_free(m);
+}
+
 int main(void)
 {
     test_i8259();
@@ -211,6 +237,7 @@ int main(void)
     test_i8042();
     test_lapic();
     test_gic();
+    test_ide();
     if (fails) {
         fprintf(stderr, "%d failure(s)\n", fails);
         return 1;

@@ -5,12 +5,20 @@
  * PACKET with the byte-count limit, the HOB bytes of 48-bit commands) and the
  * bus-master interface the Programming Interface for Bus Master IDE
  * Controller (PRD tables). The drive side is ata_core.c, shared with AHCI.
+ *
+ * Register names for tools: a names-only table (uam/regs.h, UAM_REGS_DESCRIBE) per view
+ * through the `regs` op; the decode below does not use it. A task-file read names the
+ * previous byte of a 48-bit register while the device control's HOB is set (a condition
+ * on the channel's control byte, which a read does not move). The phase a command is in
+ * (what the data port moves) is not named.
  */
+#include <stddef.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 
 #include "uam/dev/ide.h"
+#include "uam/regs.h"
 #include "ata_core.h"
 
 #define PIO_MAX  (128u << 10)   /* PIO data a command (an ATAPI reply) may hold */
@@ -787,18 +795,107 @@ static void ide_restore(uam_brick *brick, uam_state_reader *r)
             uam_blockdev_load(h->ch[i].drv[k].bd, r);
 }
 
+/* ---- names for tools (ATA/ATAPI-6 task file; the bus master programming interface) ---- */
+
+#define HOB(v) .cond = { offsetof(ide_ch, ctl), 1, CTL_HOB, (v) }
+#define TF_RD(nm, o, hob) { .name = nm, .off = (o), .width = 1, \
+    .flags = UAM_REG_RD | UAM_REG_COND, HOB(hob) }
+
+static const uam_field status_fields[] = {
+    { "ERR", 0, 1 }, { "DRQ", 3, 1 }, { "DSC", 4, 1 }, { "DF", 5, 1 }, { "DRDY", 6, 1 },
+    { "BSY", 7, 1 },
+};
+static const uam_field device_fields[] = { { "LBA_HI", 0, 4 }, { "DEV", 4, 1 },
+                                           { "LBA", 6, 1 } };
+/* DATA is 16 bits wide but shares its second port with ERROR/FEATURES: named by its
+ * first byte, where every data access starts. */
+static const uam_reg cmd_names[] = {
+    { .name = "DATA", .off = 0, .width = 1 },
+    TF_RD("ERROR", 1, 0), TF_RD("FEATURES_HOB", 1, CTL_HOB),
+    { .name = "FEATURES", .off = 1, .width = 1, .flags = UAM_REG_WR },
+    TF_RD("SECTOR_COUNT", 2, 0), TF_RD("SECTOR_COUNT_HOB", 2, CTL_HOB),
+    { .name = "SECTOR_COUNT", .off = 2, .width = 1, .flags = UAM_REG_WR },
+    TF_RD("LBA_LOW", 3, 0), TF_RD("LBA_LOW_HOB", 3, CTL_HOB),
+    { .name = "LBA_LOW", .off = 3, .width = 1, .flags = UAM_REG_WR },
+    TF_RD("LBA_MID", 4, 0), TF_RD("LBA_MID_HOB", 4, CTL_HOB),
+    { .name = "LBA_MID", .off = 4, .width = 1, .flags = UAM_REG_WR },
+    TF_RD("LBA_HIGH", 5, 0), TF_RD("LBA_HIGH_HOB", 5, CTL_HOB),
+    { .name = "LBA_HIGH", .off = 5, .width = 1, .flags = UAM_REG_WR },
+    { .name = "DEVICE", .off = 6, .width = 1, .fields = device_fields,
+      .nfields = UAM_ARRAY_LEN(device_fields) },
+    { .name = "STATUS", .off = 7, .width = 1, .flags = UAM_REG_RD, .fields = status_fields,
+      .nfields = UAM_ARRAY_LEN(status_fields) },
+    { .name = "COMMAND", .off = 7, .width = 1, .flags = UAM_REG_WR },
+};
+static const uam_reg_table cmd_table = {
+    .name = "ata-command-block", .regs = cmd_names, .nregs = UAM_ARRAY_LEN(cmd_names),
+    .flags = UAM_REGS_DESCRIBE,
+};
+
+static const uam_field devctl_fields[] = { { "IEN_N", 1, 1 }, { "SRST", 2, 1 },
+                                           { "HOB", 7, 1 } };
+static const uam_reg ctl_names[] = {
+    { .name = "ALT_STATUS", .off = 0, .width = 1, .flags = UAM_REG_RD,
+      .fields = status_fields, .nfields = UAM_ARRAY_LEN(status_fields) },
+    { .name = "DEVICE_CONTROL", .off = 0, .width = 1, .flags = UAM_REG_WR,
+      .fields = devctl_fields, .nfields = UAM_ARRAY_LEN(devctl_fields) },
+};
+static const uam_reg_table ctl_table = {
+    .name = "ata-control-block", .regs = ctl_names, .nregs = UAM_ARRAY_LEN(ctl_names),
+    .flags = UAM_REGS_DESCRIBE,
+};
+
+static const uam_field bm_cmd_fields[] = { { "START", 0, 1 }, { "READ", 3, 1 } };
+static const uam_field bm_status_fields[] = {
+    { "ACTIVE", 0, 1 }, { "ERROR", 1, 1 }, { "INTERRUPT", 2, 1 }, { "DRV0_DMA", 5, 1 },
+    { "DRV1_DMA", 6, 1 }, { "SIMPLEX", 7, 1 },
+};
+/* Channel 1's registers 8 bytes after channel 0's. */
+static const uam_reg bm_names[] = {
+    { .name = "BM_COMMAND", .off = 0, .width = 1, .count = 2, .stride = 8,
+      .fields = bm_cmd_fields, .nfields = UAM_ARRAY_LEN(bm_cmd_fields) },
+    { .name = "BM_STATUS", .off = 2, .width = 1, .count = 2, .stride = 8,
+      .fields = bm_status_fields, .nfields = UAM_ARRAY_LEN(bm_status_fields) },
+    { .name = "BM_PRD_ADDR", .off = 4, .width = 4, .count = 2, .stride = 8 },
+};
+static const uam_reg_table bm_table = {
+    .name = "ide-busmaster", .regs = bm_names, .nregs = UAM_ARRAY_LEN(bm_names),
+    .flags = UAM_REGS_DESCRIBE,
+};
+
+static bool cmd_regs(const uam_device *d, uam_reg_view *v)
+{
+    v->table = &cmd_table;
+    v->base = UAM_CONTAINER_OF(d, ide_view, dev)->c;   /* the channel: HOB */
+    return true;
+}
+
+static bool ctl_regs(const uam_device *d, uam_reg_view *v)
+{
+    (void)d;
+    v->table = &ctl_table;
+    return true;
+}
+
+static bool bm_regs(const uam_device *d, uam_reg_view *v)
+{
+    (void)d;
+    v->table = &bm_table;
+    return true;
+}
+
 static const uam_device_ops bm_ops = {
     .brick = { .kind = UAM_KIND_DEVICE, .type = "ide-busmaster", .reset = ide_reset,
                .save = ide_save, .restore = ide_restore, .destroy = ide_destroy },
-    .read = bm_read, .write = bm_write,
+    .read = bm_read, .write = bm_write, .regs = bm_regs,
 };
 static const uam_device_ops cmd_ops = {
     .brick = { .kind = UAM_KIND_DEVICE, .type = "ide-command", .flags = UAM_BRICK_STATELESS },
-    .read = cmd_read, .write = cmd_write,
+    .read = cmd_read, .write = cmd_write, .regs = cmd_regs,
 };
 static const uam_device_ops ctl_ops = {
     .brick = { .kind = UAM_KIND_DEVICE, .type = "ide-control", .flags = UAM_BRICK_STATELESS },
-    .impl_min = 1, .impl_max = 1, .read = ctl_read, .write = ctl_write,
+    .impl_min = 1, .impl_max = 1, .read = ctl_read, .write = ctl_write, .regs = ctl_regs,
 };
 
 uam_device *uam_ide_create(uam_machine *m, const char *name, uint16_t vendor, uint16_t device,
