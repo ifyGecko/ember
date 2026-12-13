@@ -18,7 +18,9 @@
  * written as if it were masked. DE is set for a subnormal operand of the
  * arithmetic, compares and conversions between the formats unless a NaN
  * operand, an invalid operation or a division by zero in the same element
- * takes precedence; DAZ and FTZ are not applied. RCPPS/RCPSS are the correctly rounded 1 / x, RSQRTPS/RSQRTSS the rounded
+ * takes precedence. DAZ reads every subnormal source operand of a binary32
+ * or binary64 instruction as a zero of its sign (and DE is then not set);
+ * FTZ is not applied. RCPPS/RCPSS are the correctly rounded 1 / x, RSQRTPS/RSQRTSS the rounded
  * reciprocal of the rounded square root; they raise no flag. Integer arithmetic only: the results and MXCSR bits are the same
  * on every host.
  */
@@ -62,10 +64,13 @@ static uint32_t mxcsr(uam_cpu *cpu) { return (uint32_t)uam_cpu_reg_read(cpu, X86
 /* MXCSR.RC (nearest, down, up, zero) -> the core's rounding mode. */
 static const uint8_t rc_rm[4] = { UAM_FP_RNE, UAM_FP_RDN, UAM_FP_RUP, UAM_FP_RTZ };
 
-/* The context of an instruction: MXCSR.RC's mode. */
+/* The context of an instruction: MXCSR.RC's mode; DAZ reads every subnormal source
+ * operand as a zero of its sign. */
 static uam_fp_ctx ctx_of(uint32_t mx)
 {
-    return uam_fp_ctx_make(&uam_fp_sse, rc_rm[(mx >> 13) & 3]);
+    uam_fp_ctx c = uam_fp_ctx_make(&uam_fp_sse, rc_rm[(mx >> 13) & 3]);
+    c.daz = (mx & MX_DAZ) != 0;
+    return c;
 }
 
 /* The MXCSR flags IE ZE OE UE PE of what the core raised. */
