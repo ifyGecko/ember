@@ -6,74 +6,57 @@
  *
  *   0x0  ID       read-only: the value the board gave
  *   0x4  SCRATCH  read/write, cleared by a reset
+ *
+ * Its registers are a register table (uam/regs.h): the table says where each value lives
+ * and what a write does, and ember's register library serves the accesses, the reset, the
+ * snapshot record (the registers with storage, in table order), a debugger's reads and the
+ * names tools print (`--trace mmio`'s reg=SCRATCH, the monitor's `dev id`).
  */
+#include <stddef.h>
 #include <stdlib.h>
 
-#include "uam/state.h"
+#include "uam/regs.h"
 
 #include "ext_id.h"
 
-#define R_ID      0x0u
-#define R_SCRATCH 0x4u
-
 typedef struct ext_id {
-    uam_device dev;
-    uint32_t   id;        /* configuration: not saved */
+    uam_reg_device rd;    /* first: a table device is a device */
+    uint32_t   id;        /* configuration: not saved, kept by a reset */
     uint32_t   scratch;   /* guest-visible state: saved */
 } ext_id;
 
-static ext_id *to_id(uam_device *d) { return UAM_CONTAINER_OF(d, ext_id, dev); }
+static ext_id *to_id(uam_device *d) { return UAM_CONTAINER_OF(d, ext_id, rd.dev); }
 
-static uam_status id_read(uam_device *d, uint64_t off, unsigned size, uint64_t *val)
-{
-    ext_id *s = to_id(d);
-    (void)size;
-    switch (off) {
-    case R_ID:      *val = s->id; break;
-    case R_SCRATCH: *val = s->scratch; break;
-    default:        *val = 0; break;
-    }
-    return UAM_OK;
-}
+static const uam_reg id_regs[] = {
+    /* wmask 0: a write changes nothing; KEEP: a reset leaves it; NOSAVE: not in the record */
+    { .name = "ID", .off = 0x0, .width = 4, UAM_REG_AT(ext_id, id), .wmask = 0,
+      .flags = UAM_REG_KEEP | UAM_REG_NOSAVE },
+    /* reset 0 (the default), every bit written */
+    { .name = "SCRATCH", .off = 0x4, .width = 4, UAM_REG_AT(ext_id, scratch),
+      .wmask = 0xFFFFFFFFu },
+};
 
-static uam_status id_write(uam_device *d, uint64_t off, unsigned size, uint64_t v)
-{
-    (void)size;
-    if (off == R_SCRATCH)
-        to_id(d)->scratch = (uint32_t)v;
-    return UAM_OK;
-}
-
-static void id_reset(uam_brick *brick, uam_reset_kind kind)
-{
-    uam_device *d = uam_device_of(brick);
-    (void)kind;
-    to_id(d)->scratch = 0;
-}
-static void id_save(uam_brick *brick, uam_state_writer *w)
-{
-    uam_device *d = uam_device_of(brick);
-    uam_state_put_u32(w, to_id(d)->scratch);
-}
-static void id_restore(uam_brick *brick, uam_state_reader *r)
-{
-    uam_device *d = uam_device_of(brick);
-    to_id(d)->scratch = uam_state_get_u32(r);
-}
+/* Offsets no register covers read 0 and ignore writes (the default, UAM_REGS_RAZ_WI). */
+static const uam_reg_table id_table = {
+    .name = "ext-id", .regs = id_regs, .nregs = 2,
+};
 
 static const uam_device_ops ext_id_ops = {
-    .brick = { .kind = UAM_KIND_DEVICE, .type = "ext-id", .reset = id_reset, .save = id_save,
-               .restore = id_restore },
-    .endian = UAM_ACC_BE, .impl_min = 4, .impl_max = 4, .read = id_read, .write = id_write,
+    .brick = { .kind = UAM_KIND_DEVICE, .type = "ext-id", .reset = uam_regs_reset,
+               .save = uam_regs_save, .restore = uam_regs_restore,
+               .describe = uam_regs_describe },
+    .endian = UAM_ACC_BE, .impl_min = 4, .impl_max = 4,
+    .read = uam_regs_read, .write = uam_regs_write, .write_masked = uam_regs_write_masked,
+    .peek = uam_regs_peek, .regs = uam_regs_view,
 };
 
 uam_device *ext_id_create(uam_machine *m, const char *name, uint32_t id)
 {
-    ext_id *s = uam_device_new(m, name, sizeof(*s), &ext_id_ops);
+    ext_id *s = uam_reg_device_new(m, name, sizeof(*s), &ext_id_ops, &id_table);
     if (!s)
         return NULL;
     s->id = id;
-    return &s->dev;
+    return &s->rd.dev;
 }
 
 uint32_t ext_id_value(uam_device *dev) { return to_id(dev)->id; }
