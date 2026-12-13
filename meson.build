@@ -59,9 +59,8 @@ add_project_arguments('-D_DEFAULT_SOURCE', platform_args,
 # add them (core_inc): the core, the executor, in-tree ISA modules, the host loop, unit tests.
 uam_inc = include_directories('include')
 core_inc = include_directories('include', 'src/include')
-m_dep = cc.find_library('m', required: false)   # the x87 model uses long-double libm functions
 # macOS: the tap backend is a vmnet segment (src/host/netdev_backends.c).
-host_deps = [m_dep]
+host_deps = []
 if host_machine.system() == 'darwin'
   host_deps += dependency('appleframeworks', modules: ['vmnet'])
 endif
@@ -99,7 +98,7 @@ modules = {
   'x86': files('isa/x86/x86_decode.c', 'isa/x86/x86_lift.c',
     'isa/x86/x86_lift_ops.c', 'isa/x86/x86_lift0f.c', 'isa/x86/x86_string.c', 'isa/x86/x86_sse.c',
     'isa/x86/x86_sse_ops.c', 'isa/x86/x86_sse_fp.c', 'isa/x86/x86_x87.c',
-    'isa/x86/x86_x87_host.c', 'isa/x86/x86_helpers.c',
+    'isa/x86/x86_helpers.c',
     'isa/x86/x86_mmu.c', 'isa/x86/x86_seg.c', 'isa/x86/x86_msr.c', 'isa/x86/x86_smm.c',
     'isa/x86/x86_gdb.c', 'isa/x86/x86_system.c', 'isa/x86/x86_task.c'),
   'ppc': files('isa/ppc32/ppc_lift.c', 'isa/ppc32/ppc_fpu.c', 'isa/ppc32/ppc_mmu.c',

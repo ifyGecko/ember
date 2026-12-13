@@ -19,8 +19,6 @@
 
 #include "uam/fp.h"
 
-#include "../../isa/x86/x86.h"   /* the long double bridge of the transcendentals */
-
 static unsigned checks, failures;
 
 /* ---- the operations, on the core: nearest, 64 bits, the x87's rules ---------------- */
@@ -283,10 +281,6 @@ int main(int argc, char **argv)
         unsigned q;
         CHECK(same(f80_rem(mk(0x4001, 7ull << 61), two, true, &q), f80_neg(one)) && q == 4,
               "fprem1 7 2");
-    }
-    {   /* the host's long double round trip, exact for values of 53 bits */
-        const uam_fpv v = mk(0x3FFF, 0xC90FDAA22168C000ull);
-        CHECK(same(x86_x87_from_ld(x86_x87_to_ld(v)), v), "long double round trip");
     }
 #ifdef HOST_X87
     {

@@ -1,6 +1,7 @@
 #!/bin/sh
-# no-host-float.sh SRCROOT LIB CC...: the software float core uses no floating point of the
-# host. Three checks, so that no one compiler's behaviour is trusted:
+# no-host-float.sh SRCROOT LIB [--object ARCHIVE SOURCE]... CC...: the software float core
+# uses no floating point of the host, nor do the ISA modules' FPU files that compute on it.
+# Three checks, so that no one compiler's behaviour is trusted:
 #
 #   sources       the files below (comments included) name no floating-point type (the whole
 #                 words "float" and "double"), include none of <math.h> <fenv.h> <float.h>
@@ -18,6 +19,11 @@
 # cannot see floating point and fails. nm and objdump: $NM and $OBJDUMP, else the ones CC
 # names (-print-prog-name), else the ones for CC's target; neither found: exit 77 (skip).
 #
+# --object ARCHIVE SOURCE: the object of SOURCE (a file name, x86_x87.c) inside ARCHIVE (an
+# ISA module's library) gets the instruction check, and a symbol check of its own: it may
+# need the core's names (uam_*), its module's (the prefix of SOURCE up to its first "_")
+# and the allowed names, nothing else (no libm, no software floating-point call).
+#
 # The source list: each FPU file of an ISA module joins it once that module computes on
 # the core.
 files="src/fp/*.c src/fp/*.h include/uam/fp.h isa/xtensa/xtensa_fpu.c isa/ppc32/ppc_fpu.c
@@ -27,8 +33,14 @@ _GLOBAL_OFFSET_TABLE_"
 
 root=$1 lib=$2
 shift 2
+objects=""
+while [ "$1" = --object ]; do
+    [ $# -ge 3 ] || break
+    objects="$objects $2:$3"
+    shift 3
+done
 if [ -z "$root" ] || [ -z "$lib" ] || [ $# -eq 0 ]; then
-    echo "usage: no-host-float.sh SRCROOT LIB CC..." >&2
+    echo "usage: no-host-float.sh SRCROOT LIB [--object ARCHIVE SOURCE]... CC..." >&2
     exit 2
 fi
 fail=0
@@ -148,4 +160,37 @@ if [ -n "$bi" ]; then
     fail=1
 fi
 [ $fail = 0 ] && echo "no-host-float: sources, symbols and instructions of $(basename "$lib") clean ($machine)"
+
+# ---- the ISA modules' objects ------------------------------------------------------------
+name=ar; AR=${AR:-$(tool "$@")}
+for pair in $objects; do
+    archive=${pair%%:*} source=${pair#*:}
+    case $archive in
+    /*) ;;
+    *) archive="$PWD/$archive" ;;
+    esac
+    prefix=${source%%_*}
+    member=$("$AR" t "$archive" 2>/dev/null | grep -E "(^|_)$source\.o\$" | head -1)
+    if [ -z "$AR" ] || [ -z "$member" ]; then
+        echo "no-host-float: $source: no object in $archive" >&2
+        fail=1
+        continue
+    fi
+    mkdir "$tmp/x" && (cd "$tmp/x" && "$AR" x "$archive" "$member") || { fail=1; continue; }
+    obj="$tmp/x/$member"
+    os=$(bad_symbols "$obj" | grep -v -E "^(uam_|${prefix}_)")
+    if [ -n "$os" ]; then
+        echo "no-host-float: $source needs names outside the core, its module and the allowed list:" >&2
+        echo "$os" >&2
+        fail=1
+    fi
+    oi=$(bad_insns "$obj")
+    if [ -n "$oi" ]; then
+        echo "no-host-float: $source has floating-point instructions:" >&2
+        echo "$oi" >&2
+        fail=1
+    fi
+    [ -z "$os" ] && [ -z "$oi" ] && echo "no-host-float: symbols and instructions of $source clean ($machine)"
+    rm -rf "$tmp/x"
+done
 exit $fail

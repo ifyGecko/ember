@@ -13,9 +13,9 @@
  * FFREEP, FINCSTP, FDECSTP, FNOP, FCMOVcc; FNSTSW, FNSTCW, FLDCW, FNCLEX, FNINIT,
  * FENI/FDISI/FSETPM, FNSTENV, FLDENV, FNSAVE, FRSTOR; the encodings it refuses (FBLD and
  * FBSTP among them); and CR0.TS/EM (#NM). The transcendentals (F2XM1 FYL2X FPTAN FPATAN
- * FYL2XP1 FSIN FCOS FSINCOS) are pinned in groups of their own, under the "tr-" names:
- * they compute on the host's long double, so their groups are checked only where that is
- * the x87 format (x86-64) and skipped elsewhere.
+ * FYL2XP1 FSIN FCOS FSINCOS) are pinned in groups of their own, under the "tr-" names; like
+ * everything else they compute on the software float core (its elementary functions), so
+ * every group is checked on every host.
  *
  * Operands: the edges of the 80-bit format (zeros, denormals, pseudo-denormals, unnormals,
  * pseudo-NaNs, pseudo-infinities, infinities, quiet and signalling NaNs with payloads, both
@@ -77,14 +77,6 @@ static int n_checks, n_failed;
 
 #define J UINT64_C(0x8000000000000000)
 #define Q UINT64_C(0x4000000000000000)
-
-/* The transcendentals compute on the host's long double: their groups are checked where
- * that is the x87 format. */
-#if defined(__x86_64__) || defined(__i386__)
-#define HOST_LD_X87 1
-#else
-#define HOST_LD_X87 0
-#endif
 
 /* ---- the forms --------------------------------------------------------------------- */
 
@@ -1160,7 +1152,7 @@ static int find(const char *const *names, unsigned n, const char *s)
     return -1;
 }
 
-static unsigned n_groups, n_skipped;
+static unsigned n_groups;
 
 static void check_golden(const char *path)
 {
@@ -1191,10 +1183,6 @@ static void check_golden(const char *path)
             continue;
         }
         seen[g][rc][pc][env] = true;
-        if (forms[g].trans && !HOST_LD_X87) {
-            n_skipped++;
-            continue;
-        }
         const group *gr = &groups[g][rc][pc][env];
         CHECK(gr->count == count && gr->hash == hash,
               "%s %s %s %s: got %u cases hash %016llx, golden %u %016llx", name, rcs, pcs, envs,
@@ -1369,8 +1357,8 @@ int main(int argc, char **argv)
             return rc;
         } else {
             check_golden(golden);
-            printf("test_x87: %u groups (%u transcendental groups skipped on this host), %lu cases, "
-                   "%d checks, %d failed\n", n_groups, n_skipped, total_cases, n_checks, n_failed);
+            printf("test_x87: %u groups, %lu cases, %d checks, %d failed\n", n_groups,
+                   total_cases, n_checks, n_failed);
         }
     }
     free(cases);

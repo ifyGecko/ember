@@ -3,7 +3,7 @@
  *
  * Registers are kept in the 80-bit format and computed on by the software floating-point
  * core (uam/fp.h, under the x87's rules, uam_fp_x87), so the results are the same on every
- * host; only the transcendentals go through the host (x86_x87_host.c). Implemented:
+ * host, the transcendentals included (the core's elementary functions). Implemented:
  * loads and stores of every memory format, the arithmetic, compare (FCOM/FUCOM/FCOMI/FICOM)
  * and conditional-move instructions, the constants, FXCH/FFREE/FINCSTP/FDECSTP,
  * FCHS/FABS/FTST/FXAM, FSQRT/FRNDINT/FSCALE/FXTRACT/FPREM/FPREM1 and the transcendentals,
@@ -16,7 +16,10 @@
  * for a denormal operand of an arithmetic or compare instruction or an m32fp/m64fp load (not
  * of a store, nor when IE, a NaN operand or ZE takes precedence); ZE for a division of a
  * finite nonzero number by zero and FXTRACT of a zero; OE, UE and PE as the masked responses give them, C1 set when PE
- * comes with a result rounded up; and the stack faults.
+ * comes with a result rounded up; and the stack faults. The transcendentals (F2XM1, FYL2X,
+ * FYL2XP1, FPATAN, FPTAN, FSIN, FCOS, FSINCOS) are the core's elementary functions, rounded
+ * in FCW.RC at 64 bits (FCW.PC names only the five operations above); of their flags they
+ * report PE and UE (C1 as above); FPTAN, FSIN, FCOS and FSINCOS clear C2.
  */
 #include <string.h>
 
@@ -462,6 +465,64 @@ static uam_fpv konst(fpu *f, uam_fpv k, bool up_near)
     return k;
 }
 
+/* ---- the transcendentals, on the core's elementary functions ---------------- */
+
+/* What a transcendental reports: PE and UE as the core gives them, with C1 (REDESIGN 17.22);
+ * the core's other flags are dropped. */
+static void trans_flags(fpu *f)
+{
+    f->c.flags &= ~(uint32_t)(UAM_FP_INVALID | UAM_FP_DIVZERO | UAM_FP_DENORMAL | UAM_FP_OVERFLOW);
+}
+
+/* F2XM1, FYL2X, FYL2XP1, FPATAN: ST(0), or ST(1) op ST(0) into ST(1) and a pop. */
+enum { TR_F2XM1, TR_FYL2X, TR_FYL2XP1, TR_FPATAN };
+static void ftrans(fpu *f, unsigned which)
+{
+    const uam_fpv x = st(f, 0);
+    if (which == TR_F2XM1) {
+        operands(f, x, x);
+        set_st(f, 0, uam_fp_x80_exp2m1(&f->c, x));
+        trans_flags(f);
+        return;
+    }
+    const uam_fpv y = st(f, 1);
+    uam_fpv r;
+    operands(f, x, y);
+    if (which == TR_FYL2X)
+        r = uam_fp_x80_ylog2x(&f->c, y, x);
+    else if (which == TR_FYL2XP1)
+        r = uam_fp_x80_ylog2xp1(&f->c, y, x);
+    else
+        r = uam_fp_x80_atan2(&f->c, y, x);
+    trans_flags(f);
+    pop(f);
+    set_st(f, 0, r);
+}
+
+/* FPTAN, FSIN, FCOS, FSINCOS. C2 is cleared; an operand out of range (|x| >= 2^63) is
+ * returned as the result. FPTAN pushes 1.0, FSINCOS the cosine. */
+enum { TR_TAN, TR_SIN, TR_COS, TR_SINCOS };
+static void ftrig(fpu *f, unsigned which)
+{
+    const uam_fpv a = st(f, 0);
+    uam_fpv r = a, co = a;
+    bool range;
+    operands(f, a, a);
+    switch (which) {
+    case TR_TAN:    r = uam_fp_x80_tan(&f->c, a, &range); break;
+    case TR_SIN:    uam_fp_x80_sincos(&f->c, a, &r, NULL, &range); break;
+    case TR_COS:    uam_fp_x80_sincos(&f->c, a, NULL, &r, &range); break;
+    default:        uam_fp_x80_sincos(&f->c, a, &r, &co, &range); break;
+    }
+    trans_flags(f);
+    f->fsw &= (uint16_t)~FSW_C2;
+    set_st(f, 0, r);
+    if (which == TR_TAN)
+        push(f, K_ONE);
+    else if (which == TR_SINCOS)
+        push(f, co);
+}
+
 /* D9 E0-FF */
 static bool d9_reg(fpu *f, unsigned modrm)
 {
@@ -479,26 +540,22 @@ static bool d9_reg(fpu *f, unsigned modrm)
     case 0xEC: push(f, konst(f, K_LG2, true)); return true;
     case 0xED: push(f, konst(f, K_LN2, true)); return true;
     case 0xEE: push(f, K_ZERO); return true;
-    /* the transcendentals (x86_x87_host.c) */
-    case 0xF0: set_st(f, 0, x86_x87_f2xm1(st(f, 0))); return true;
-    case 0xF1: a = st(f, 0); b = st(f, 1); a = x86_x87_fyl2x(b, a); pop(f); set_st(f, 0, a); return true;
-    case 0xF2: set_st(f, 0, x86_x87_ftan(st(f, 0))); f->fsw &= (uint16_t)~FSW_C2; push(f, K_ONE); return true;
-    case 0xF3: a = st(f, 0); b = st(f, 1); a = x86_x87_fpatan(b, a); pop(f); set_st(f, 0, a); return true;
+    case 0xF0: ftrans(f, TR_F2XM1); return true;
+    case 0xF1: ftrans(f, TR_FYL2X); return true;
+    case 0xF2: ftrig(f, TR_TAN); return true;
+    case 0xF3: ftrans(f, TR_FPATAN); return true;
     case 0xF4: fxtract(f); return true;
     case 0xF5: fprem(f, true); return true;
     case 0xF6: set_top(f, top(f) - 1); return true;          /* FDECSTP */
     case 0xF7: set_top(f, top(f) + 1); return true;          /* FINCSTP */
     case 0xF8: fprem(f, false); return true;
-    case 0xF9: a = st(f, 0); b = st(f, 1); a = x86_x87_fyl2xp1(b, a); pop(f); set_st(f, 0, a); return true;
+    case 0xF9: ftrans(f, TR_FYL2XP1); return true;
     case 0xFA: a = st(f, 0); operands(f, a, a); set_st(f, 0, uam_fp_sqrt(&f->c, X80, X80, a)); return true;
-    case 0xFB:                                               /* FSINCOS */
-        a = st(f, 0);
-        set_st(f, 0, x86_x87_fsin(a)); f->fsw &= (uint16_t)~FSW_C2; push(f, x86_x87_fcos(a));
-        return true;
+    case 0xFB: ftrig(f, TR_SINCOS); return true;
     case 0xFC: set_st(f, 0, rnd_int(f, st(f, 0))); return true;
     case 0xFD: a = st(f, 0); b = st(f, 1); set_st(f, 0, fscale(f, a, b)); return true;
-    case 0xFE: set_st(f, 0, x86_x87_fsin(st(f, 0))); f->fsw &= (uint16_t)~FSW_C2; return true;
-    case 0xFF: set_st(f, 0, x86_x87_fcos(st(f, 0))); f->fsw &= (uint16_t)~FSW_C2; return true;
+    case 0xFE: ftrig(f, TR_SIN); return true;
+    case 0xFF: ftrig(f, TR_COS); return true;
     }
     return false;
 }

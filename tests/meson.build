@@ -137,7 +137,9 @@ uam_test_run = executable('uam-test-run',
 # ---------------------------------------------------------------------------------------
 # Unit tests are the core's tests: they and the ISA modules' own harnesses see the core's
 # headers (src/include) besides include/; everything else here builds with include/ alone.
-core_dep = declare_dependency(include_directories: core_inc, dependencies: uam_dep)
+# The library needs no libm; a few tests compare against the host's own arithmetic with it.
+m_dep = cc.find_library('m', required: false)
+core_dep = declare_dependency(include_directories: core_inc, dependencies: [uam_dep, m_dep])
 foreach n : ['ir', 'core', 'host', 'snapshot', 'jit', 'spin', 'codestore', 'mmio', 'cov', 'fuzz',
              'mutate', 'oracles', 'smp', 'ppc', 'avr', 'pic', 'mcs51', 'm6502', 'z80', 'xtensa',
              'arm', 'riscv', 'x86', 'mips', 'avr32', 'f80', 'rules', 'link', 'xlate', 'bricks',
@@ -252,7 +254,7 @@ test('x86_sse_fp',
   suite: 'unit', kwargs: std)
 
 # The x87 (isa/x86/x86_x87.c) pinned the same way: every form (the transcendentals in groups
-# of their own, checked where the host's long double is the x87 format) in the four rounding
+# of their own, checked on every host like the rest) in the four rounding
 # controls and four precision controls where the form rounds, in five environments (clear,
 # sticky flags, unmasked exceptions, an empty and a full stack), through the X86_H_X87
 # helper, against tests/unit/x87_golden.txt (rewritten only by hand:
@@ -327,8 +329,10 @@ test('cov_formats',
 header_check = files('headers/header-check.sh')
 cc_cmd = meson.get_compiler('c').cmd_array()
 # No floating point of the host in the software float core: its sources, the names
-# libuam-fp.a needs and its instructions (tests/fp/no-host-float.sh).
-test('no-host-float', sh, args: [files('fp/no-host-float.sh'), src_root, module_libs['fp']] + cc_cmd,
+# libuam-fp.a needs and its instructions; and in the x87 model, which computes on it: its
+# source and its object in libuam-x86.a (tests/fp/no-host-float.sh).
+test('no-host-float', sh, args: [files('fp/no-host-float.sh'), src_root, module_libs['fp'],
+    '--object', module_libs['x86'], 'x86_x87.c'] + cc_cmd,
   suite: 'unit', kwargs: std)
 test('headers', sh, args: [header_check, 'headers', src_root] + cc_cmd, suite: 'unit', kwargs: std)
 test('headers-no-layout', sh, args: [header_check, 'layout', src_root] + cc_cmd,

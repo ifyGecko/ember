@@ -575,20 +575,6 @@ uint64_t   x86_cr4_valid(uam_cpu *cpu);
 uint64_t    x86_h_x87(void *env, uint64_t desc, uint64_t lin, uint64_t c, uam_status *st);
 uam_fpv     x86_x87_load80(const uint8_t in[10]);
 void        x86_x87_store80(uint8_t out[10], uam_fpv v);
-/* The x87 transcendentals, in the host's long double (x86_x87_host.c), until they move to the
- * software float core: 2^x - 1, y * log2(x), y * log2(x + 1), atan(y / x) by quadrant, tan,
- * sin, cos. */
-uam_fpv     x86_x87_f2xm1(uam_fpv x);
-uam_fpv     x86_x87_fyl2x(uam_fpv y, uam_fpv x);
-uam_fpv     x86_x87_fyl2xp1(uam_fpv y, uam_fpv x);
-uam_fpv     x86_x87_fpatan(uam_fpv y, uam_fpv x);
-uam_fpv     x86_x87_ftan(uam_fpv x);
-uam_fpv     x86_x87_fsin(uam_fpv x);
-uam_fpv     x86_x87_fcos(uam_fpv x);
-/* The bridge they use: exact on x86-64 hosts, rounded to nearest into the 80-bit format
- * elsewhere. */
-long double x86_x87_to_ld(uam_fpv a);
-uam_fpv     x86_x87_from_ld(long double v);
 
 /* SMM (x86_smm.c) */
 void       x86_smm_enter(uam_cpu *cpu);
