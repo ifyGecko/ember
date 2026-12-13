@@ -11,10 +11,9 @@
  * rounding; MXCSR.RC picks the rounding mode and the core's flags become IE ZE
  * OE UE PE, ORed into MXCSR. MIN/MAX return the second source when either is a
  * NaN or both are zeros (IE on any NaN); an invalid conversion to an integer
- * gives the integer indefinite (the most negative integer), and a truncating
- * one of a finite value with a fraction also sets PE. CMPcc takes its predicate
- * from imm8 bits 2:0 but signals on a quiet NaN only when the whole imm8 is 1,
- * 2, 5 or 6. Unmasking an exception in MXCSR does not raise #XM: the result is
+ * gives the integer indefinite (the most negative integer) with IE alone.
+ * CMPcc takes its predicate from imm8 bits 2:0 but signals on a quiet NaN only
+ * when the whole imm8 is 1, 2, 5 or 6. Unmasking an exception in MXCSR does not raise #XM: the result is
  * written as if it were masked. DE is set for a subnormal operand of the
  * arithmetic, compares and conversions between the formats unless a NaN
  * operand, an invalid operation or a division by zero in the same element
@@ -191,18 +190,8 @@ static uint64_t to_int(uam_fp_ctx *c, uam_fp_fmt f, uint64_t a, unsigned bits, b
     t.flags = 0;
     uint64_t v = uam_fp_to_int(&t, f, uam_fp_b64(a), bits, true, chop ? UAM_FP_RTZ : c->rm, 0);
     c->flags |= t.flags;
-    if (t.flags & UAM_FP_INVALID) {
-        /* as the host code did: a truncation of a finite value out of range that has a
-         * fraction also raises PE */
-        if (chop && !(t.flags & UAM_FP_INV_SNAN) && (uam_fp_class(&uam_fp_sse, f, uam_fp_b64(a))
-                                                     & UAM_FP_C_KIND) == UAM_FP_C_NORMAL) {
-            uam_fp_ctx w = *c;
-            w.flags = 0;
-            (void)uam_fp_to_int(&w, f, uam_fp_b64(a), 64, true, UAM_FP_RTZ, 0);
-            c->flags |= w.flags & UAM_FP_INEXACT;
-        }
+    if (t.flags & UAM_FP_INVALID)
         return UINT64_C(1) << (bits - 1);
-    }
     return v;
 }
 
