@@ -10,8 +10,8 @@
  *     and a write, each two ways: `bus`, through uam_bus_read / uam_bus_write as a guest
  *     access arrives after the JIT's bridge, and `op`, the device's own read or write op
  *     called directly (the decode alone);
- *   - for an index/data window a driver goes through (the I/O APIC's), the index write
- *     and the data access as one `pair`, through the bus;
+ *   - for an index/data window a driver goes through (the I/O APIC's, the VGA CRT
+ *     controller's), the index write and the data access as one `pair`, through the bus;
  *   - `save`: one record into a new writer;
  *   - `restore`: as the fuzz harness restores each execution: a reader over the record on
  *     the machine's scheduler with a fixed id, every timer cancelled, the record read, the
@@ -521,18 +521,20 @@ typedef struct selpair {
     bm      *b;
     uint64_t sel, data, idx, val;
     bool     write;
+    unsigned size;      /* of both accesses; 0: 4 */
 } selpair;
 
 static uint64_t selpair_n(void *ctx, uint64_t n)
 {
     selpair *x = ctx;
+    const unsigned sz = x->size ? x->size : 4;
     uint64_t v, t = ns_now();
     for (uint64_t i = 0; i < n; i++) {
-        uam_bus_write(x->b->bus, x->sel, 4, UAM_ACC_LE, x->idx);
+        uam_bus_write(x->b->bus, x->sel, sz, UAM_ACC_LE, x->idx);
         if (x->write)
-            uam_bus_write(x->b->bus, x->data, 4, UAM_ACC_LE, x->val);
+            uam_bus_write(x->b->bus, x->data, sz, UAM_ACC_LE, x->val);
         else
-            uam_bus_read(x->b->bus, x->data, 4, UAM_ACC_LE, &v);
+            uam_bus_read(x->b->bus, x->data, sz, UAM_ACC_LE, &v);
     }
     return ns_now() - t;
 }
@@ -870,6 +872,7 @@ static void type_vga(void)
         { "CRTC-DATA", "overlay", 0x25, 1, 0x50, true, 0x24, 0x0E, 1 },
         { "SEQ[2]", "window", 0x15, 1, 0x0F, true, 0x14, 0x02, 1 },
         { "DAC-DATA", "callback", 0x19, 1, 0x20, true, 0x18, 0x00, 1 },
+        { "INPUT-STATUS-1", "callback", 0x2A, 1, 0x00, false, 0, 0, 0 },
     };
     static const breg mem[] = { { "VRAM[]", "callback", 0x18000, 1, 0x41, false, 0, 0, 0 } };
     bm b;
@@ -883,6 +886,10 @@ static void type_vga(void)
     bm_seal(&b);
     bus_wr(&b, BASE(0) + 0x12, 1, UAM_ACC_LE, 0x67);         /* colour: CRTC at 0x3D4 */
     run_regs(&b, &(btype){ "vga", uam_vga_io(v), BASE(0), io, NB(io) });
+    /* A driver's CRTC update: the index, then the data (the cursor location). */
+    selpair cp = { .b = &b, .sel = BASE(0) + 0x24, .data = BASE(0) + 0x25, .idx = 0x0F,
+                   .val = 0x50, .write = true, .size = 1 };
+    measure("vga\tCRTC-INDEX+CRTC-DATA\tpair\twrite\tbus", selpair_n, &cp);
     time_state(&b, v, "vga");
     run_regs(&b, &(btype){ "vga-memory", uam_vga_mem(v), BASE(1), mem, NB(mem) });
     bm_free(&b);
