@@ -3,12 +3,19 @@
  *
  * Register layout and FIS formats follow the Serial ATA AHCI 1.3.1
  * specification; the commands follow ATA8-ACS and, for ATAPI, MMC-6.
+ *
+ * The registers are a table (uam/regs.h) built for each controller, its port array as long
+ * as the ports it has: reset, peek, the register listing and the names tools show come
+ * from it. Every access is served by the device's own ops in front of it: a driver writes
+ * a port's command issue for every command and reads and clears the interrupt status on
+ * every interrupt.
  */
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 
 #include "uam/dev/ahci.h"
+#include "uam/regs.h"
 #include "ata_core.h"
 
 /* generic host control */
@@ -57,7 +64,8 @@ typedef struct ahci_port {
 } ahci_port;
 
 struct ahci {
-    uam_device   dev;              /* ABAR */
+    uam_reg_device rd;             /* first: a table device is a device (ABAR) */
+    uam_reg_table *table;          /* this controller's (its ports); destroy frees it */
     uam_pci_func fn;
     unsigned     nports;
     uint32_t     cap, ghc, is, cap2, bohc;
@@ -65,7 +73,7 @@ struct ahci {
     uint8_t     *buf;              /* transfer bounce buffer */
 };
 
-static ahci *from_dev(uam_device *d) { return UAM_CONTAINER_OF(d, ahci, dev); }
+static ahci *from_dev(uam_device *d) { return UAM_CONTAINER_OF(d, ahci, rd.dev); }
 
 static uint64_t le_get(const uint8_t *p, unsigned n)
 {
@@ -170,27 +178,35 @@ static void link_up(ahci *h, unsigned pi)
     send_signature(h, p);
 }
 
-static void port_reset(ahci *h, unsigned pi)
+/* A port's reset after its registers took their reset values: the drive's kind, the
+ * link (which posts the signature), nothing pending. */
+static void port_reset_rest(ahci *h, unsigned pi)
 {
     ahci_port *p = &h->port[pi];
-    ata_drive d = p->d;
-    bool atapi = d.atapi;
-    memset(p, 0, sizeof(*p));
-    p->d = d;
-    p->cmd = CMD_SUD | CMD_POD | (atapi ? CMD_ATAPI : 0);
+    p->sig_pending = false;
+    if (p->d.atapi)
+        p->cmd |= CMD_ATAPI;
     link_up(h, pi);
     p->is = 0;                      /* nothing pending after a reset */
 }
 
+/* One port (a drive attached): its registers as the table's reset gives them. */
+static void port_reset(ahci *h, unsigned pi)
+{
+    ahci_port *p = &h->port[pi];
+    ata_drive d = p->d;
+    memset(p, 0, sizeof(*p));
+    p->d = d;
+    p->cmd = CMD_SUD | CMD_POD;
+    p->tfd = 0x7F;
+    p->sig = 0xFFFFFFFFu;
+    port_reset_rest(h, pi);
+}
+
+/* The table's reset values, then ahci_reset_hook. */
 static void hba_reset(ahci *h)
 {
-    h->ghc = GHC_AE;
-    h->is = 0;
-    h->bohc = 0;
-    for (unsigned i = 0; i < h->nports; i++)
-        port_reset(h, i);
-    h->is = 0;
-    update_irq(h);
+    uam_regs_reset(&h->rd.dev.brick, UAM_RESET_SYSTEM);
 }
 
 /* ---- scatter/gather ------------------------------------------------------ */
@@ -463,20 +479,112 @@ static uam_status ahci_write(uam_device *d, uint64_t off, unsigned size, uint64_
     return ahci_write_masked(d, off, size, val, 0xFFFFFFFFu);
 }
 
-/* ---- device -------------------------------------------------------------- */
+/* ---- the table ----------------------------------------------------------- */
 
-static void ahci_reset(uam_brick *brick, uam_reset_kind kind)
+static ahci *of_rd(uam_reg_device *rd) { return UAM_CONTAINER_OF(rd, ahci, rd); }
+
+static const uam_field cap_fields[] = {
+    { "NP", 0, 5 }, { "NCS", 8, 5 }, { "SAM", 18, 1 }, { "ISS", 20, 4 }, { "SCLO", 24, 1 },
+    { "S64A", 31, 1 },
+};
+static const uam_field ghc_fields[] = { { "HR", 0, 1 }, { "IE", 1, 1 }, { "AE", 31, 1 } };
+static const uam_field bohc_fields[] = {
+    { "BOS", 0, 1 }, { "OOS", 1, 1 }, { "SOOE", 2, 1 }, { "OOC", 3, 1 }, { "BB", 4, 1 },
+};
+static const uam_field pis_fields[] = {
+    { "DHRS", 0, 1 }, { "PSS", 1, 1 }, { "PCS", 6, 1 }, { "PRCS", 22, 1 }, { "TFES", 30, 1 },
+};
+static const uam_field pcmd_fields[] = {
+    { "ST", 0, 1 }, { "SUD", 1, 1 }, { "POD", 2, 1 }, { "CLO", 3, 1 }, { "FRE", 4, 1 },
+    { "FR", 14, 1 }, { "CR", 15, 1 }, { "ATAPI", 24, 1 }, { "ICC", 28, 4 },
+};
+static const uam_field tfd_fields[] = { { "STS", 0, 8 }, { "ERR", 8, 8 } };
+static const uam_field ssts_fields[] = { { "DET", 0, 4 }, { "SPD", 4, 4 }, { "IPM", 8, 4 } };
+static const uam_field sctl_fields[] = { { "DET", 0, 4 }, { "SPD", 4, 4 }, { "IPM", 8, 4 } };
+
+#define PORT_REG(nm, r, member, ...) \
+    { .name = (nm), .off = PORT0 + (r), .width = 4, .stride = PORT_SIZE, \
+      UAM_REG_AT(ahci, port[0].member), .sstride = sizeof(ahci_port), __VA_ARGS__ }
+
+/* The registers the device decodes; CCC_*, EM_* and PxFBS read 0 (unlisted). The port
+ * array's count and PI's value are the controller's (table_new). Reset: GHC.AE, each
+ * port's CMD spun up and powered on, the link down (TFD 0x7F, SIG all ones); the drives'
+ * kind and link in ahci_reset_hook. */
+static const uam_reg ahci_regs[] = {
+    { .name = "CAP", .off = HBA_CAP, .width = 4, UAM_REG_AT(ahci, cap), .flags = UAM_REG_KEEP,
+      .fields = cap_fields, .nfields = 6 },
+    { .name = "GHC", .off = HBA_GHC, .width = 4, UAM_REG_AT(ahci, ghc), .reset = GHC_AE,
+      .wmask = GHC_IE, .fields = ghc_fields, .nfields = 3 },
+    { .name = "IS", .off = HBA_IS, .width = 4, UAM_REG_AT(ahci, is), .w1c = 0xFFFFFFFFu },
+    { .name = "PI", .off = HBA_PI, .width = 4 },
+    { .name = "VS", .off = HBA_VS, .width = 4, .reset = 0x00010301 },
+    { .name = "CAP2", .off = HBA_CAP2, .width = 4, UAM_REG_AT(ahci, cap2),
+      .flags = UAM_REG_KEEP },
+    { .name = "BOHC", .off = HBA_BOHC, .width = 4, UAM_REG_AT(ahci, bohc), .wmask = 0x0F,
+      .fields = bohc_fields, .nfields = 5 },
+    PORT_REG("P.CLB", P_CLB, clb, .wmask = ~0x3FFu),
+    PORT_REG("P.CLBU", P_CLBU, clbu, .wmask = 0xFFFFFFFFu),
+    PORT_REG("P.FB", P_FB, fb, .wmask = ~0xFFu),
+    PORT_REG("P.FBU", P_FBU, fbu, .wmask = 0xFFFFFFFFu),
+    PORT_REG("P.IS", P_IS, is, .w1c = 0xFFFFFFFFu, .fields = pis_fields, .nfields = 5),
+    PORT_REG("P.IE", P_IE, ie, .wmask = 0xFDC000FFu),
+    PORT_REG("P.CMD", P_CMD, cmd, .reset = CMD_SUD | CMD_POD,
+             .wmask = CMD_ST | CMD_FRE | CMD_ATAPI | 0x00F00000u, .fields = pcmd_fields,
+             .nfields = 9),
+    PORT_REG("P.TFD", P_TFD, tfd, .reset = 0x7F, .fields = tfd_fields, .nfields = 2),
+    PORT_REG("P.SIG", P_SIG, sig, .reset = 0xFFFFFFFFu),
+    PORT_REG("P.SSTS", P_SSTS, ssts, .fields = ssts_fields, .nfields = 3),
+    PORT_REG("P.SCTL", P_SCTL, sctl, .wmask = 0x00000FFFu, .fields = sctl_fields,
+             .nfields = 3),
+    PORT_REG("P.SERR", P_SERR, serr, .w1c = 0xFFFFFFFFu),
+    PORT_REG("P.SACT", P_SACT, sact, .w1s = 0xFFFFFFFFu),
+    PORT_REG("P.CI", P_CI, ci, .w1s = 0xFFFFFFFFu),
+    PORT_REG("P.SNTF", P_SNTF, sntf, .w1c = 0xFFFFFFFFu),
+};
+#undef PORT_REG
+
+#define NREGS (sizeof(ahci_regs) / sizeof(ahci_regs[0]))
+#define REG_PI 3
+#define REG_PORT0 7
+
+/* Each port as the table's values left it gets its drive's kind and link; then no
+ * interrupt is pending and the line follows. */
+static void ahci_reset_hook(uam_reg_device *rd, uam_reset_kind kind)
 {
-    uam_device *d = uam_device_of(brick);
     (void)kind;
-    hba_reset(from_dev(d));
+    ahci *h = of_rd(rd);
+    for (unsigned i = 0; i < h->nports; i++)
+        port_reset_rest(h, i);
+    h->is = 0;
+    update_irq(h);
 }
+
+/* The table of a controller of nports ports. NULL: no memory. */
+static uam_reg_table *table_new(unsigned nports)
+{
+    uam_reg_table *t = calloc(1, sizeof(*t) + sizeof(ahci_regs));
+    if (!t)
+        return NULL;
+    uam_reg *r = (uam_reg *)(t + 1);
+    memcpy(r, ahci_regs, sizeof(ahci_regs));
+    r[REG_PI].reset = nports >= 32 ? 0xFFFFFFFFu : (1u << nports) - 1;
+    for (unsigned k = REG_PORT0; k < NREGS; k++)
+        r[k].count = (uint16_t)nports;
+    t->name = "ahci";
+    t->regs = r;
+    t->nregs = (uint16_t)NREGS;
+    t->reset = ahci_reset_hook;
+    return t;
+}
+
+/* ---- device -------------------------------------------------------------- */
 
 static void ahci_destroy(uam_brick *brick)
 {
     uam_device *d = uam_device_of(brick);
     ahci *h = from_dev(d);
     free(h->buf);
+    free(h->table);
     uam_pci_func_fini(&h->fn);
 }
 
@@ -527,10 +635,11 @@ static void ahci_restore(uam_brick *brick, uam_state_reader *r)
 }
 
 static const uam_device_ops ahci_ops = {
-    .brick = { .kind = UAM_KIND_DEVICE, .type = "ahci", .reset = ahci_reset, .save = ahci_save,
-               .restore = ahci_restore, .destroy = ahci_destroy },
+    .brick = { .kind = UAM_KIND_DEVICE, .type = "ahci", .reset = uam_regs_reset,
+               .save = ahci_save, .restore = ahci_restore, .destroy = ahci_destroy,
+               .describe = uam_regs_describe },
     .impl_min = 4, .impl_max = 4, .read = ahci_read, .write = ahci_write,
-    .write_masked = ahci_write_masked,
+    .write_masked = ahci_write_masked, .peek = uam_regs_peek, .regs = uam_regs_view,
 };
 
 uam_device *uam_ahci_create(uam_machine *m, const char *name, unsigned nports, uint16_t vendor,
@@ -541,22 +650,25 @@ uam_device *uam_ahci_create(uam_machine *m, const char *name, unsigned nports, u
                 UAM_AHCI_MAX_PORTS);
         return NULL;
     }
-    /* Its buffer first, so that only a whole controller is placed. */
+    /* Its buffer and table first, so that only a whole controller is placed. */
     uint8_t *buf = malloc(ATA_XFER_MAX);
-    ahci *h = buf ? uam_device_new(m, name, sizeof(*h), &ahci_ops) : NULL;
+    uam_reg_table *t = table_new(nports);
+    ahci *h = buf && t ? uam_reg_device_new(m, name, sizeof(*h), &ahci_ops, t) : NULL;
     if (!h) {
         free(buf);
+        free(t);
         return NULL;
     }
     h->buf = buf;
+    h->table = t;
     h->nports = nports;
     h->cap = 1u << 31 /* S64A */ | 1u << 24 /* SCLO */ | 2u << 20 /* Gen2 */ |
              1u << 18 /* AHCI only */ | 31u << 8 /* 32 slots */ | (nports - 1);
     h->cap2 = 0;
     uam_pci_func *f = &h->fn;
-    uam_pci_func_init(f, uam_brick_name(&h->dev.brick), vendor, device, 0x01060100u | revision,
+    uam_pci_func_init(f, uam_brick_name(&h->rd.dev.brick), vendor, device, 0x01060100u | revision,
                       NULL, h);
-    uam_pci_func_bar(f, 5, nports > 30 ? 0x2000 : 0x1000, UAM_PCI_BAR_MEM, &h->dev);
+    uam_pci_func_bar(f, 5, nports > 30 ? 0x2000 : 0x1000, UAM_PCI_BAR_MEM, &h->rd.dev);
     f->cfg[UAM_PCI_INT_PIN] = 1;
     unsigned pm = uam_pci_add_cap(f, UAM_PCI_CAP_PM, 8);
     uam_pci_set(f->cfg, pm + 2, 2, 0x0003);            /* PM 1.2 */
@@ -564,7 +676,7 @@ uam_device *uam_ahci_create(uam_machine *m, const char *name, unsigned nports, u
     uam_pci_msi_init(f, 0, true, false);
     for (unsigned i = 0; i < nports; i++)
         h->port[i].sig = 0xFFFFFFFFu;
-    return &h->dev;
+    return &h->rd.dev;
 }
 
 uam_pci_func *uam_ahci_func(uam_device *d) { return &from_dev(d)->fn; }
