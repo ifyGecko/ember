@@ -12,8 +12,8 @@
  * OE UE PE, ORed into MXCSR. MIN/MAX return the second source when either is a
  * NaN or both are zeros (IE on any NaN); an invalid conversion to an integer
  * gives the integer indefinite (the most negative integer) with IE alone.
- * CMPcc takes its predicate from imm8 bits 2:0 but signals on a quiet NaN only
- * when the whole imm8 is 1, 2, 5 or 6. Unmasking an exception in MXCSR does not raise #XM: the result is
+ * CMPcc takes its predicate from imm8 bits 2:0 (bits 7:3 are ignored); LT,
+ * LE, NLT and NLE signal on a quiet NaN. Unmasking an exception in MXCSR does not raise #XM: the result is
  * written as if it were masked. DE is set for a subnormal operand of the
  * arithmetic, compares and conversions between the formats unless a NaN
  * operand, an invalid operation or a division by zero in the same element
@@ -178,9 +178,13 @@ static bool cmp_pred(unsigned p, int r)
     }
 }
 
-/* Whether CMPcc's predicate signals on a quiet NaN: LT, LE, NLT, NLE. The whole imm8 is
- * tested (bits 7:3 set: quiet), the predicate itself taken from bits 2:0. */
-static bool cmp_signals(unsigned imm) { return imm == 1 || imm == 2 || imm == 5 || imm == 6; }
+/* Whether CMPcc's predicate (imm8 bits 2:0; bits 7:3 are ignored) signals on a quiet NaN:
+ * LT, LE, NLT, NLE. */
+static bool cmp_signals(unsigned imm)
+{
+    imm &= 7;
+    return imm == 1 || imm == 2 || imm == 5 || imm == 6;
+}
 
 /* To an integer of `bits` bits, truncated (chop) or in c's mode; NaN, infinity and out of
  * range give the integer indefinite (the most negative integer) and IE. */
