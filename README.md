@@ -73,8 +73,8 @@ Ember builds and runs on any POSIX host with a C11 compiler (GCC or Clang) that 
 (`src/exec/jit_x86.c`) and one for little-endian AArch64 (`src/exec/jit_a64.c`), both on
 the host-independent core in `src/exec/jit.c`; on any other host `--jit` falls back to the
 interpreter. Guest behaviour does not depend on the host, apart from the precision of x87
-transcendentals (macOS note below): the x87 model computes in software
-(`isa/x86/x86_f80.c`), and `meson test -C build` passes the same checks on both JIT hosts.
+transcendentals (macOS note below): the x87 model computes on the software floating-point
+core (`uam/fp.h`), and `meson test -C build` passes the same checks on both JIT hosts.
 
 - **Linux on x86-64 and on AArch64**: everything, tested.
 - **macOS on Apple silicon**: tested; `meson test -C build` passes every check whose
@@ -1080,8 +1080,9 @@ isa/ppc32/         32-bit PowerPC lifter (ppc_lift.c), floating-point unit (ppc_
                    (ppc_mmu.c: BATs, segments, hashed page table), operating environment
                    (ppc_system.c: MSR, SPRs, exceptions, decrementer, time base) and the Book E
                    model (ppc_booke.c: interrupts, timers, TLB arrays, MAS registers)
-isa/x86/           x86-64 lifter (real, protected, virtual-8086 and long mode; x87 on a
-                   software 80-bit format (x86_f80.c), MMX, SSE/SSE2) and system architecture (segmentation, call gates, hardware
+isa/x86/           x86-64 lifter (real, protected, virtual-8086 and long mode; x87 on the
+                   software floating-point core (x86_x87.c; the transcendentals in
+                   x86_x87_host.c), MMX, SSE/SSE2) and system architecture (segmentation, call gates, hardware
                    task switching, the I/O permission bitmap, paging, SMM with the Intel 64
                    or AMD64 save-state map, SMRAM protection (SMRR, AMD TSeg/ASeg,
                    SMMLOCK) and per-access SMRAM decode (the SMM view), A20M#, CPUID/MSRs)
@@ -1150,8 +1151,10 @@ tests/unit/        IR semantics/verifier, core (bus, resets, hooks, guards, ABI)
                    snapshots, JIT chaining and the JIT-vs-interpreter differential test, spin
                    loops, stores next to code, MMIO rules, coverage, the fuzz harness, links
                    (test_link: ports, timed delivery, the hub, two machines in one process),
-                   multiprocessor observers, the fuzz formats and golden coverage maps, the x87's software 80-bit
-                   format (against the host's x87 on x86-64), the Xtensa FPU against exact
+                   multiprocessor observers, the fuzz formats and golden coverage maps, the x87's 80-bit
+                   operations on the core (test_f80, against the host's x87 on x86-64), the
+                   x87 against a golden file per form, rounding and precision control and
+                   environment (test_x87), the Xtensa FPU against exact
                    arithmetic (test_xtensa_fpu), the PowerPC FPU's results and FPSCR against
                    golden files every host must match (test_ppc_fpu; test_ppc_fpu_pin, per
                    instruction, rounding mode and FPSCR environment), the MIPS FPU against

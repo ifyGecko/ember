@@ -301,7 +301,8 @@ isa/m6502/        m6502_lift.c m6502_system.c m6502.h (private)
 isa/z80/          z80_lift.c z80_system.c z80.h (private)
 isa/xtensa/       xtensa_decode.c xtensa_opc.h (generated) xtensa_lift.c xtensa_system.c
                   xtensa_fpu.c xtensa.h (private)
-isa/x86/          x86_decode.c x86_decode.h x86_lift*.[ch] x86_string.c x86_sse*.c x86_x87.c x86_f80.c x86_helpers.c
+isa/x86/          x86_decode.c x86_decode.h x86_lift*.[ch] x86_string.c x86_sse*.c x86_x87.c
+                  x86_x87_host.c x86_helpers.c
                   x86_mmu.c x86_seg.c x86_task.c x86_msr.c x86_smm.c x86_gdb.c x86_system.c
                   x86.h (private)
 devices/          clint.c plic.c gic.c uart16550.c test_finisher.c unknown_mmio.c unimp.c
@@ -371,7 +372,9 @@ tests/unit/       test_ir.c test_core.c test_host.c test_snapshot.c test_jit.c t
                   the MIPS helper), test_mips_fpu_pin.c (with mips_fpu_pin_golden.txt: the
                   MIPS FPU per instruction, rounding mode and FCSR environment),
                   test_x86_sse_fp.c (with x86_sse_fp_golden.txt: the SSE/SSE2 floating point
-                  per form, rounding mode and MXCSR environment), and one per ISA:
+                  per form, rounding mode and MXCSR environment), test_x87.c (with
+                  x87_golden.txt: the x87 per form, rounding control, precision control and
+                  environment, through its helper), and one per ISA:
                   test_riscv.c
                   test_mips.c test_arm.c test_x86.c test_ppc.c test_avr.c test_avr32.c
                   test_pic.c test_mcs51.c test_m6502.c test_z80.c test_xtensa.c
@@ -915,9 +918,10 @@ devices.
   the interpreter. Elsewhere `--jit` falls back to the interpreter. The arena is mapped
   read-write-execute on Linux; on macOS it is a `MAP_JIT` mapping that the core opens for
   writing only while it places a block or links a slot, and AArch64 code never touches `x18`.
-  The x87 model keeps its registers in the 80-bit format and computes on them in software
-  (`isa/x86/x86_f80.c`, bit-exact against a real x87 in `test_f80`), so x86 guests get the
-  same answers on every host; only the transcendentals use the host's `long double`.
+  The x87 model keeps its registers in the 80-bit format and computes on them with the
+  software floating-point core (`isa/x86/x86_x87.c` on `uam/fp.h`, held to a real x87 by
+  `test_f80` and `test_x87`), so x86 guests get the same answers on every host; only the
+  transcendentals use the host's `long double` (`isa/x86/x86_x87_host.c`).
 - **JIT block chaining** (`src/exec/jit.h`): a compiled block whose EXIT leads to another compiled
   block jumps straight into it instead of returning to the run loop, for as long as the run loop
   would have nothing to do in between: no exit request, deadline not reached, links current.
@@ -1431,11 +1435,16 @@ Implemented (`meson test -C build`):
   access. `meson compile -C build jitdiff-soak` runs it at length; docs/jit-perf.md has the performance side.
   It holds whichever code generator the host has: `meson test -C build` passes on x86-64 and on
   AArch64.
-- `test_f80` checks the x87's software 80-bit format: on an x86-64 host bit for bit against
-  the host's x87 (arithmetic, square root, compares, conversions, FRNDINT and FISTP under
+- `test_f80` checks the 80-bit operations the x87 model takes from the software
+  floating-point core: on an x86-64 host bit for bit against the host's x87 (arithmetic, square root, compares, conversions, FRNDINT and FISTP under
   every rounding control, FSCALE, FPREM and FPREM1) over special values and random operands
   of every class; on every host, a digest of its results must equal the one recorded on
-  x86-64. The x86 self-test's x87 group (110-118) checks the instructions end to end.
+  x86-64. `test_x87` runs every x87 form through the helper (the interpreter's and the JIT's
+  way in) in each rounding control, precision control and environment (flags clear or
+  sticky, exceptions unmasked, the stack empty or full) over the 80-bit format's edges and
+  random operands, and checks each group's hash against `tests/unit/x87_golden.txt`, the
+  same on every host (the transcendentals' groups only where `long double` is the x87
+  format). The x86 self-test's x87 group (110-118) checks the instructions end to end.
 - The software floating-point core (`uam/fp.h`): `fp` runs `test_fp` against vectors
   `tests/fp/gen_fp_vectors.py` writes at build time from exact rational arithmetic (every
   operation, format, rounding mode and architecture set: specials, boundaries of the
