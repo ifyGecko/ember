@@ -2679,7 +2679,8 @@ work, are in 17.26; what is left is in 17.27.
 ### 17.1 What step 4 covers
 
 **Status.** Done, 2026-12-13, ABI 54 (51 before; 52 for the register library, 53 for the
-float core, 54 for its elementary functions). All 18 stages landed on main
+float core, 54 for its elementary functions); ABI 55 on 2026-12-13 for a follow-up, a PCI
+function's own register names (17.11, `1730001`). All 18 stages landed on main
 (`7ec1552..c403987`). The register library exists and every stock family that fits it has
 a table; after the checkpoint of 2026-12-12 a stock device's table gives names, reset
 values, peek and the register listing, while the device's own read and write ops keep
@@ -3129,8 +3130,15 @@ No tool takes a register name as input in step 4 (17.1).
   every register of every reachable function (`BB:DD.F:NAME`). The bus keeps two
   generations of the tables (a name a tool holds stays valid until its next call but
   one), rebuilds the ECAM's only when the functions or capability lists change, and frees
-  them in the CAM's destroy op. No header changed. A function model's own registers are
-  not named (17.27).
+  them in the CAM's destroy op. No header changed in R7. A function model's own registers
+  came after step 4 (`1730001`, ABI 55): `uam_pci_func_ops` gained an optional `names` at its
+  end, a names-only table at configuration offsets, merged into the generated tables
+  before the header and capability names, so the function's name wins the bytes it
+  covers and a generated register sharing one of them is left out; `uam_pci_register`
+  checks it (names-only, no storage, flags or callbacks, widths 1, 2 or 4, no register
+  across a dword or overlapping another, below 0x100 without a PCI Express capability)
+  and refuses with `UAM_ERR_INVALID`; nothing on an access reads it. The skills'
+  `q35_mch` names its own registers.
 - **`--mmio-rule`** stays an altering instrument answering unmodelled registers. Its
   record (`state/mmio:NAME`, in hash order) must not move, and its registers have no
   names to give.
@@ -3318,7 +3326,7 @@ the name would be the next register's (17.27).
 
 | # | Family (types) | Names | Not named | Commit |
 |---|---|---|---|---|
-| 25 | pci CAM/bus, ECAM, MSI-X | generated at ask (17.11); MSI-X through the capability | a function model's own registers | `a562fe2` |
+| 25 | pci CAM/bus, ECAM, MSI-X | generated at ask (17.11); MSI-X through the capability; a function model's own registers from its `names` (`1730001`, ABI 55) | - | `a562fe2`, `1730001` |
 | 26 | lapic (`xapic`, `xapic-window`, `x2apic-msrs`, `tsc-deadline-msr`; `apic-bus` has none) | the architecture's names, the ISR/TMR/IRR arrays, the x2APIC MSRs, `IA32_TSC_DEADLINE` | which APIC the window reaches (the names are the same) | `a74d14a` |
 | 27 | ide (`ide-command`, `ide-control`, `ide-busmaster`) | the task file (the previous bytes by HOB), DEVICE_CONTROL/ALT_STATUS, the bus-master registers | command and PIO phases | `99b9f72` |
 | 28 | fdc (2 types) | SRA, SRB, DOR, TDR, MSR/DSR, FIFO; DIR/CCR | the FIFO's command and result phases | `915e33d` |
@@ -3741,11 +3749,11 @@ a commit of its own.
 | **F6. x87 arithmetic** | `e8e2bbf` pin, `c64baf2` x80 short paths, `15a7c45` conversion (`x86_f80.c` gone), `8841209` core, `c6c1cc3`, `dee9204`, `c20fc53`, `646b6a0`, `7d426b2`, `e5eda80`, `d9ca18a`, `2e9de07`, `095e52a`, `7c0a182`, `d76089d` corrections, `4adea29` speed, `17eee69` docs | | The transcendentals moved to a fenced `x86_x87_host.c` until F7. Five corrections beyond the list and one in the core (17.22). The gate moved as expected (`x86-selftest`). Digest `0xecaf683dc06ec4d4`. |
 | **R6a. Embedded interrupt controllers** | `141b186` bench rows, `6eb3254` clint, `de8f4a9` avr32_intc, `671049f` pic32_intc | | AVR32 checked by `test_avr32`, the pins and a peek harness: no AVR32 guest image exists (no toolchain). |
 | **R6b. 8051 and VGA** | `d51cae8` bench rows, `4136c75` sfr-byte, `77aa423` serial, `e7ffa63` vga | | The VGA's I/O ports gained a peek. An 8051 run starts 30 us later (eleven tables checked at creation). |
-| **R7. Names, skills, examples** | `a2d0b92`, `80c20ea`, `9dcd4cd`, `a74d14a`, `233f874`, `99b9f72`, `915e33d`, `73dccd5`, `0b98d5c`, `a562fe2` names; `42faa07` slot-lane names; `951738f` ext-id; `325af41` skills; `7db1706` bench rows; `ca74835` docs | | Names-only tables for the ten families and PCI names without a header change (17.11); `test_reg_names`. Not done: `q35_mch`'s own names (a header change, 17.27). |
+| **R7. Names, skills, examples** | `a2d0b92`, `80c20ea`, `9dcd4cd`, `a74d14a`, `233f874`, `99b9f72`, `915e33d`, `73dccd5`, `0b98d5c`, `a562fe2` names; `42faa07` slot-lane names; `951738f` ext-id; `325af41` skills; `7db1706` bench rows; `ca74835` docs | | Names-only tables for the ten families and PCI names without a header change (17.11); `test_reg_names`. Not done in R7: `q35_mch`'s own names (a header change), made after step 4 in `1730001` (ABI 55, 17.27). |
 | **F7. x87 transcendentals** | `ac1f838` elementary functions, `a71a73a` x87 on them (`x86_x87_host.c` and libm gone), `11d37a0` C2, `3edf526` IE/ZE/DE/OE, `3654e2d` docs, `c403987` | 54 | Below one ulp on all 67 940 vectors; 21 million random operands all correctly rounded; every transcendental faster than the host path. Digest `0x23bfe03ec4b7035c`. `c403987` fixed `no-host-float` for the AArch64 build. |
 
 The ABI moved three times (R1, F1, F7), not twice: the elementary functions were new
-calls. No stage moved the snapshot format; no struct an author embeds changed size, and
+calls. A follow-up on 2026-12-13 moved it to 55 (`1730001`: `uam_pci_func_ops.names`, 17.11). No stage moved the snapshot format; no struct an author embeds changed size, and
 no create function changed. The docs (`docs/architecture.md`, the monitor, diagnostics
 and ISA guides, the README) were brought up to date in the stage whose work they
 describe; this section was brought up to date after the last stage.
@@ -3879,10 +3887,11 @@ a guest sees today unless it is fixed; each fix is a gated change of its own.
 
 **Devices**
 
-- `q35_mch` (the skills' PC example) and any other PCI function model cannot name its
-  own configuration registers: that needs an optional
-  `const struct uam_reg_table *names;` appended to `uam_pci_func_ops`
-  (`include/uam/dev/pci.h`), names-only, and an ABI version. Proposed in R7, not made.
+- Done (`1730001`, ABI 55, 2026-12-13): a PCI function model names its own configuration
+  registers through an optional `const struct uam_reg_table *names;` appended to
+  `uam_pci_func_ops` (`include/uam/dev/pci.h`), names-only, merged by the CAM and ECAM
+  with the function's name winning the bytes it covers, checked by `uam_pci_register`
+  (17.11); `q35_mch` in the skills names its registers. Proposed in R7.
 - acpi_pm: when a board's layout makes blocks overlap, the later block is left out of the
   table (no names, no peek there); a layout with no block at all gets no table (no
   names, no peek, no listing).
