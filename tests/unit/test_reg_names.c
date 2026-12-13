@@ -16,11 +16,22 @@
 #include "test_machine.h"
 #include "uam/regs.h"
 #include "uam/space.h"
+#include "uam/isa/arm.h"
+#include "uam/isa/mcs51.h"
 #include "uam/isa/riscv.h"
+#include "uam/isa/z80.h"
+#include "uam/dev/ahci.h"
 #include "uam/dev/apic.h"
+#include "uam/dev/fdc.h"
+#include "uam/dev/gic.h"
 #include "uam/dev/i8042.h"
 #include "uam/dev/i8254.h"
 #include "uam/dev/i8259.h"
+#include "uam/dev/ide.h"
+#include "uam/dev/mcs51_timer.h"
+#include "uam/dev/nvme.h"
+#include "uam/dev/pci.h"
+#include "uam/dev/z80_ctc.h"
 
 static int fails;
 
@@ -178,12 +189,28 @@ static void test_lapic(void)
     tm_free(m);
 }
 
+static void test_gic(void)
+{
+    uam_machine *m = tm_new(&uam_isa_arm);
+    uam_device *d = uam_gic_create(m, "gic", 96, 2);
+    check_view("gic distributor", d, UAM_GIC_DIST_SIZE);
+    check_view("gic cpu interface", uam_gic_cpu_iface(d), UAM_GIC_CPU_SIZE);
+    char nm[64];
+    const char *n = uam_device_reg_name(d, 0x400 + 95, true, nm, sizeof(nm));
+    CHECK(n && !strcmp(n, "GICD_IPRIORITYR[23]"), "gic: priority of id 95: %s", n ? n : "(none)");
+    CHECK(!uam_device_reg_name(d, 0x400 + 96, true, nm, sizeof(nm)), "gic: id 96 named");
+    n = uam_device_reg_name(uam_gic_cpu_iface(d), 0x0C, false, nm, sizeof(nm));
+    CHECK(n && !strcmp(n, "GICC_IAR"), "gic: 0x0c: %s", n ? n : "(none)");
+    tm_free(m);
+}
+
 int main(void)
 {
     test_i8259();
     test_i8254();
     test_i8042();
     test_lapic();
+    test_gic();
     if (fails) {
         fprintf(stderr, "%d failure(s)\n", fails);
         return 1;

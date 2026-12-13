@@ -21,11 +21,18 @@
  * The distributor device owns all state; the CPU interface is a second device,
  * "<name>-cpu", placed after it in the same machine: a view of the distributor's
  * state (stateless for snapshots) that the machine frees on its own.
+ *
+ * Register names for tools: names-only tables (uam/regs.h, UAM_REGS_DESCRIBE) through the
+ * `regs` op of each device; the decode below does not use them. The distributor's arrays
+ * count as many registers as its interrupts need: its table is built the first time a
+ * tool asks and kept by the CPU interface (freed with it). Which CPU's bank an access
+ * reaches is the accessing processor's, not named.
  */
 #include <stdio.h>
 #include <stdlib.h>
 
 #include "uam/dev/gic.h"
+#include "uam/regs.h"
 
 #define SPURIOUS 1023u
 
@@ -54,9 +61,11 @@ typedef struct gic {
 
 static gic *from_dist(uam_device *d) { return UAM_CONTAINER_OF(d, gic, dist); }
 /* The CPU interface: a device of its own that reaches into the distributor. */
+typedef struct gic_names gic_names;
 typedef struct gic_view {
     uam_device  dev;
     gic        *g;
+    gic_names  *names;          /* the distributor's names, for tools (built when asked) */
 } gic_view;
 
 static gic *from_cpu(uam_device *d) { return UAM_CONTAINER_OF(d, gic_view, dev)->g; }
@@ -534,18 +543,108 @@ static void gic_restore(uam_brick *brick, uam_state_reader *r)
     uam_state_get_bytes(r, g->owner, g->n);
 }
 
+/* ---- names for tools (the GICv2 architecture specification's names) ---- */
+
+static const uam_field typer_fields[] = { { "ITLINESNUMBER", 0, 5 }, { "CPUNUMBER", 5, 3 } };
+static const uam_field sgir_fields[] = {
+    { "SGIINTID", 0, 4 }, { "CPUTARGETLIST", 16, 8 }, { "TARGETLISTFILTER", 24, 2 },
+};
+static const uam_field iar_fields[] = { { "INTERRUPT_ID", 0, 10 }, { "CPUID", 10, 3 } };
+
+/* The distributor's names; a count of 0 is filled in from the number of interrupts
+ * (ids per register in `per`). */
+static const struct { uam_reg r; unsigned per; } dist_names[] = {
+    { { .name = "GICD_CTLR", .off = 0x000, .width = 4 }, 0 },
+    { { .name = "GICD_TYPER", .off = 0x004, .width = 4, .flags = UAM_REG_RD,
+        .fields = typer_fields, .nfields = UAM_ARRAY_LEN(typer_fields) }, 0 },
+    { { .name = "GICD_IIDR", .off = 0x008, .width = 4, .flags = UAM_REG_RD }, 0 },
+    { { .name = "GICD_ISENABLER", .off = 0x100, .width = 4, .stride = 4 }, 32 },
+    { { .name = "GICD_ICENABLER", .off = 0x180, .width = 4, .stride = 4 }, 32 },
+    { { .name = "GICD_ISPENDR", .off = 0x200, .width = 4, .stride = 4 }, 32 },
+    { { .name = "GICD_ICPENDR", .off = 0x280, .width = 4, .stride = 4 }, 32 },
+    { { .name = "GICD_ISACTIVER", .off = 0x300, .width = 4, .stride = 4 }, 32 },
+    { { .name = "GICD_ICACTIVER", .off = 0x380, .width = 4, .stride = 4 }, 32 },
+    { { .name = "GICD_IPRIORITYR", .off = 0x400, .width = 4, .stride = 4 }, 4 },
+    { { .name = "GICD_ITARGETSR", .off = 0x800, .width = 4, .stride = 4 }, 4 },
+    { { .name = "GICD_ICFGR", .off = 0xC00, .width = 4, .stride = 4 }, 16 },
+    { { .name = "GICD_SGIR", .off = 0xF00, .width = 4, .flags = UAM_REG_WR,
+        .fields = sgir_fields, .nfields = UAM_ARRAY_LEN(sgir_fields) }, 0 },
+};
+
+struct gic_names {
+    uam_reg_table t;
+    uam_reg       regs[UAM_ARRAY_LEN(dist_names)];
+};
+
+static bool dist_regs(const uam_device *d, uam_reg_view *v)
+{
+    const gic *g = UAM_CONTAINER_OF(d, gic, dist);
+    gic_view *cv = g->cpu ? UAM_CONTAINER_OF(g->cpu, gic_view, dev) : NULL;
+    if (!cv)
+        return false;
+    if (!cv->names) {
+        gic_names *nm = calloc(1, sizeof(*nm));
+        if (!nm)
+            return false;
+        for (unsigned k = 0; k < UAM_ARRAY_LEN(dist_names); k++) {
+            nm->regs[k] = dist_names[k].r;
+            if (dist_names[k].per)
+                nm->regs[k].count = (uint16_t)(g->n / dist_names[k].per);
+        }
+        nm->t = (uam_reg_table){ .name = "gicv2-dist", .regs = nm->regs,
+                                 .nregs = UAM_ARRAY_LEN(dist_names),
+                                 .flags = UAM_REGS_DESCRIBE };
+        cv->names = nm;
+    }
+    v->table = &cv->names->t;
+    return true;
+}
+
+static const uam_reg cpu_names[] = {
+    { .name = "GICC_CTLR", .off = 0x00, .width = 4 },
+    { .name = "GICC_PMR", .off = 0x04, .width = 4 },
+    { .name = "GICC_BPR", .off = 0x08, .width = 4 },
+    { .name = "GICC_IAR", .off = 0x0C, .width = 4, .flags = UAM_REG_RD, .fields = iar_fields,
+      .nfields = UAM_ARRAY_LEN(iar_fields) },
+    { .name = "GICC_EOIR", .off = 0x10, .width = 4, .flags = UAM_REG_WR, .fields = iar_fields,
+      .nfields = UAM_ARRAY_LEN(iar_fields) },
+    { .name = "GICC_RPR", .off = 0x14, .width = 4, .flags = UAM_REG_RD },
+    { .name = "GICC_HPPIR", .off = 0x18, .width = 4, .flags = UAM_REG_RD,
+      .fields = iar_fields, .nfields = UAM_ARRAY_LEN(iar_fields) },
+    { .name = "GICC_IIDR", .off = 0xFC, .width = 4, .flags = UAM_REG_RD },
+};
+static const uam_reg_table cpu_table = {
+    .name = "gicv2-cpu", .regs = cpu_names, .nregs = UAM_ARRAY_LEN(cpu_names),
+    .flags = UAM_REGS_DESCRIBE,
+};
+
+static bool cpu_regs(const uam_device *d, uam_reg_view *v)
+{
+    (void)d;
+    v->table = &cpu_table;
+    return true;
+}
+
+static void cpu_destroy(uam_brick *brick)
+{
+    free(UAM_CONTAINER_OF(uam_device_of(brick), gic_view, dev)->names);
+}
+
 static const uam_device_ops dist_ops = {
     .brick = { .kind = UAM_KIND_DEVICE, .type = "arm,gicv2-dist", .reset = gic_reset,
                .save = gic_save, .restore = gic_restore, .destroy = gic_destroy },
     .read = dist_read,
     .write = dist_write,
+    .regs = dist_regs,
 };
 
 static const uam_device_ops cpu_ops = {
-    .brick = { .kind = UAM_KIND_DEVICE, .type = "arm,gicv2-cpu", .flags = UAM_BRICK_STATELESS },
+    .brick = { .kind = UAM_KIND_DEVICE, .type = "arm,gicv2-cpu", .flags = UAM_BRICK_STATELESS,
+               .destroy = cpu_destroy },
     .impl_min = 4, .impl_max = 4,
     .read = cpu_read,
     .write = cpu_write,
+    .regs = cpu_regs,
 };
 
 uam_device *uam_gic_create(uam_machine *m, const char *name, unsigned n_irqs, unsigned n_cpus)
