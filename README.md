@@ -977,7 +977,9 @@ architecture maps, then describe your hardware. `examples/external-board/emulati
    reply: an interrupt acknowledge, a reset or stop request to the machine). That keeps a
    device reusable on the next board and testable alone.
 4. **Reuse before writing.** If `include/uam/dev/` has the part, use it; write a device
-   only for what is specific to your hardware.
+   only for what is specific to your hardware, its registers as a register table
+   (`uam/regs.h`): the library serves the accesses, the reset and the snapshot record, and
+   tools name every register.
 5. **Every device saves its state** (`save`/`restore` in its ops, or
    `UAM_BRICK_STATELESS`), so the board can be snapshotted and fuzzed from a snapshot.
 6. **Firmware and data are inputs with a fixed place.** Images live in `firmware/` and are

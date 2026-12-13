@@ -281,7 +281,9 @@ static void uart_describe(uam_brick *brick, void (*line)(void *ctx, const char *
 
 A device built on a register table (`uam/regs.h`) needs none: `uam_regs_describe` lists its
 registers, and its `regs` op gives every tool their names (`--trace mmio`'s `reg=NAME`, a
-debugger's refusal).
+debugger's refusal). A device that serves its accesses by hand can still name its registers:
+its own `regs` op gives a names-only table (`UAM_REGS_DESCRIBE`), and `dev` lists them after
+its own description, with the values its `peek` gives (`(not shown)` without one).
 
 ## A board's own commands
 
