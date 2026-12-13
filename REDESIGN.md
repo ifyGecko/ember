@@ -1,10 +1,10 @@
 # REDESIGN: a framework of bricks
 
-Status: steps 1 to 3 of section 12 are done (2026-12-06, 2026-12-08 and 2026-12-10): the
-cache fixes of the default hart; the model of section 4, which is what the tree is built
-on; and the contracts of every kind, section 16. Sections 4.5 to 4.10 describe the model
-as it landed, section 16 the contracts as they landed (16.12 says how). The next is step 4,
-specified in section 17 (2026-12-11) and not started.
+Status: steps 1 to 4 of section 12 are done (2026-12-06, 2026-12-08, 2026-12-10 and
+2026-12-13): the cache fixes of the default hart; the model of section 4, which is what the
+tree is built on; the contracts of every kind, section 16; and the register tables and the
+software float core, section 17. Sections 4.5 to 4.10 describe the model as it landed,
+sections 16 and 17 the contracts and libraries as they landed (16.12 and 17.23 say how).
 This document replaces every earlier version of itself.
 
 Ember has been used for emulating and fuzzing embedded firmware, and its defaults lean that
@@ -1733,7 +1733,7 @@ Each step leaves a board of default bricks byte-identical and is useful alone.
    domains (5.1); the thread rules (5.8). Everything after stands on this. **Done**
    (2026-12-10), as section 16 describes it.
 4. **Register tables** (6.1) and the **software float core** (6.4). Independent of the
-   rest; can run beside steps 1 to 3. Specified in section 17 (2026-12-11); not started.
+   rest; can run beside steps 1 to 3. **Done** (2026-12-13), as section 17 describes it.
 5. **Tagged caches** (5.2). Step 1 has shown what is left (3.2). The workload switches
    address space too rarely to size this step; it needs a heavier one first.
 6. **Cycle clock** (5.4): a clock per hart, cost tables, costs in both JITs, per-hart idle
@@ -2655,17 +2655,31 @@ with the images the unit tests build.
 
 ## 17. Step 4: register tables and the software float core
 
-Sections 6.1 and 6.4 say what the two libraries are and why. This section says what is
+Sections 6.1 and 6.4 say what the two libraries are and why. This section says what was
 written for step 4 of section 12, as section 16 did for step 3. It was written on
 2026-12-11 from the tree at `e354881` (ABI 51) and two inventories of it (every stock
 device's registers, records and access rules; every float implementation in the ISA
 modules and where its results depend on the host), and it replaces 6.1 and 6.4 wherever
 the two differ. Each such place is named in 17.25.
 
-Step 4 is specified and not started. The user's decisions, which the text cites as
-decision 1 to 6, are in 17.26.
+Step 4 landed between 2026-12-11 and 2026-12-13 (17.23). The subsections are kept as the
+record of what was specified, made true to the tree at `c403987`: where the tree departs
+from the plan (a name, a signature, a rule, a measurement that changed the plan), the text
+says what the tree has and why. "Before step 4" describes the tree at `e354881`. The
+user's decisions, which the text cites as decision 1 to 6, and those taken during the
+work, are in 17.26; what is left is in 17.27.
 
 ### 17.1 What step 4 covers
+
+**Status.** Done, 2026-12-13, ABI 54 (51 before; 52 for the register library, 53 for the
+float core, 54 for its elementary functions). All 18 stages landed on main
+(`7ec1552..c403987`). The register library exists and every stock family that fits it has
+a table; after the checkpoint of 2026-12-12 a stock device's table gives names, reset
+values, peek and the register listing, while the device's own read and write ops keep
+serving every register a guest touches at run time (17.13). The ten hand-written families
+with registers give names-only tables. Every float result of every ISA module computes on
+the software float core, in integer arithmetic; nothing in the library includes `<math.h>`
+or `<fenv.h>` or links libm. The identity gate moved once, as planned (17.22, x87).
 
 **In step 4:**
 
@@ -2673,62 +2687,46 @@ decision 1 to 6, are in 17.26.
   device that uses it is an ordinary device to the core.
 - An optional op by which any device, table or not, tells tools its register names
   (17.10).
-- The conversion of 24 stock device families to tables, in stages (17.16), and the
-  skills' device examples, template and `device-anatomy.md` rewritten on the library.
+- Tables for the 23 stock families that fit one (17.16), and the skills' device examples,
+  template and `device-anatomy.md` on the library.
 - Names-only tables for the ten hand-written families that have registers (decision 5,
   stage R7): their decode and records do not change.
 - `uam/fp.h`: one software float core for binary32, binary64 and the 80-bit extended
   format, in pure integer C.
 - The five float copies (MIPS, PowerPC, Xtensa, SSE, x87 on `x86_f80.c`) moved onto it,
   the host-float code and `<fenv.h>` gone from the tree, the known deviations corrected
-  and listed.
+  and listed, with the further ones the pins found (17.22).
 - x87 transcendentals in software, last.
 - Two small additions to the state stream's calls (`uam_state_take`,
   `uam_state_put_raw`, 17.8), which change no byte of any stream.
 
-**Not in step 4** (each with where it belongs):
+**Not in step 4:** the F and V profiles, float in the IR or the JIT and lazy flags (step
+7; the core's interface is what the F profile's fallback will call); half precision,
+binary128, paired single, decimal, the x87's BCD (FBLD/FBSTP stay `#UD`) and the IEEE
+754-2019 minimum/maximum (with the first ISA that needs one); the FPUs of ISAs ember lacks;
+`--mmio-rule` on the table library (17.11); register names as tool inputs (17.10);
+device bases and bus libraries (step 11); the decode or record of the 15 hand-written
+families; delivery of unmasked x87 (#MF) and SSE (#XM) exceptions (decision 6: the flags
+are right, delivery is the ISA module's later work, for which the core's `wrap` already
+gives the wrapped results); fixing the device quirks the conversion found (17.12).
 
-- The F and V profiles, float in the IR or the JIT, lazy flags (step 7). The core's
-  interface is what the F profile's software fallback will call; nothing more is built
-  for it now.
-- Half precision, binary128, paired single, decimal, the x87's BCD (FBLD/FBSTP stay
-  `#UD`), the IEEE 754-2019 minimum/maximum operations: added with the first ISA that
-  needs one.
-- The FPUs of ISAs ember lacks (ARM VFP, RISC-V F/D).
-- Rebuilding `--mmio-rule` on the table library (17.11).
-- Register names as tool *inputs* (an address in `--on`, `--watch`, `--guard`): names
-  appear in tool output only (17.10). Inputs by name come with the first tool that needs
-  them.
-- Device bases (6.5), bus libraries (6.2): step 11.
-- Changing the decode or the record of any of the 15 hand-written families.
-- Delivery of unmasked x87 (#MF) and SSE (#XM) exceptions (decision 6): step 4 makes the
-  flags right and the exceptions stay undelivered, as today. Delivery (the x87's
-  exponent-wrapped results, FSW.ES and the error signalling; the SIMD exception's
-  vector) is exception delivery in the ISA module, later work; the core's `wrap` already
-  gives the wrapped results it will need.
-- Correcting device behaviour quirks the conversion finds (17.12): kept, listed in
-  TODO.md, fixed later as separate gated changes.
+**Three rules held in every stage, beside those of section 1:**
 
-**Three rules hold in every stage, beside those of section 1:**
-
-- **Nothing on a hot path moves.** A device access is today three out-of-line calls in
-  the core (`jit_br_load`, `uam_bus_read`, `dev_read_with`) and one indirect call into
-  the device (`src/core/bus.c:722-845`). A table device is reached through exactly that:
-  the library's functions *are* its `read`, `write`, `write_masked` and `peek` ops. The
-  core gains no test and no call. What the library does inside the device's op is the
-  device's own decode, and it must cost no more than the switch it replaces on the two
-  paths that are measured: the 16550's receive path under fuzzing (`LSR` then `RBR` per
-  input byte, `tests/fuzz/throughput.py` on `rv32-ref`) and, by staying hand-written,
-  the local APIC's EOI (17.13 says how each is measured). The float helpers keep their
-  descriptors and their place behind `HELPER`; nothing emitted changes.
+- **Nothing on a hot path moves.** A device access is three out-of-line calls in the core
+  (`jit_br_load`, `uam_bus_read`, `dev_read_with`) and one indirect call into the device;
+  a table device is reached through exactly that, and the core gained no test and no
+  call. Where the library's decode cost more than the code it replaced, the device's own
+  op stayed in front (17.13). The float helpers kept their descriptors and their place
+  behind `HELPER`; nothing emitted changed.
 - **No signature of a device's `read`, `write`, `write_masked`, `peek` or `sync`
-  changes.** `uam_device_ops` gains one optional member at its end (17.10).
-- **The state stream of default bricks stays byte for byte:** every record name, every
-  byte, in every stage. No stage moves the snapshot format. Guest-visible float changes
-  are allowed only where 17.22 lists them, stage by stage, with the rows they move.
+  changed.** `uam_device_ops` gained one optional member at its end (17.10).
+- **The state stream of default bricks stayed byte for byte** in every stage; the
+  snapshot format did not move. Guest-visible float changes landed only where 17.22 lists
+  them, each in a commit of its own.
 
 Opt-in: a board, device or ISA module that uses neither library links neither (`libuam`
-is a static library, `meson.build:154`) and runs as it does today.
+is static; the float core is `libuam-fp.a` inside it, and the table engine is reached only
+through the functions a table device names).
 
 
 ### 17.2 Register tables: what a table is
@@ -2736,52 +2734,38 @@ is a static library, `meson.build:154`) and runs as it does today.
 A table is constant data: a list of registers, each with an offset, a width, where its
 value is stored, how a write changes it, what a read does, a reset value, optional
 callbacks and field names. A device that wants one embeds `uam_reg_device` as its first
-member, points its ops at the library's functions and hands the table to its create
-call. At creation the library checks the table and builds an index (17.7). From then on
-the library serves accesses, reset, save, restore, peek, `describe` and names.
+member and creates itself with `uam_reg_device_new`, handing over the table. At creation
+the library checks the table and builds an index (17.7).
 
 A table describes; it does not own the values. Storage is fields of the device's own
 struct, named by `offsetof`, so the device's own code (its timer callback, its port
-handlers, its callbacks) reads and writes `u->ier` as it does now. This is what lets a
+handlers, its callbacks) reads and writes `u->ier` as before. This is what let every
 conversion keep every hidden field where it is and every record byte where it is.
+
+A table is used in one of two ways:
+
+- **Full:** the device's ops are the library's (`uam_regs_read`, `uam_regs_write`,
+  `uam_regs_write_masked`, `uam_regs_peek`, `uam_regs_reset`, and `uam_regs_save` /
+  `uam_regs_restore` or its own), and the library serves every access. This is the normal
+  way to write a new or board-specific device where a few nanoseconds per access do not
+  matter: the example board's `ext-id` and the skills' examples are written so, and the
+  gptimer is the one stock device that is.
+- **Narrow:** the device keeps its own read and write ops for every register a guest
+  touches at run time, and the table gives names, reset values, peek, `describe` and the
+  register listing; an offset the device does not serve itself may fall through to
+  `uam_regs_read`/`uam_regs_write`. Every other stock device is converted this way
+  (17.13 says why).
 
 ### 17.3 The register header: `include/uam/regs.h`
 
 An author header (audience of 4.5: a brick's author). Dependencies: `device.h`,
-`state.h`.
+`machine.h`, `state.h`. Its opening comment carries a complete small example (a UART with
+a direction pair and a DLAB overlay). A field (`uam_field`) is a name, a low bit and a
+bit count in the register's value; a storage kind (`enum uam_reg_store`) is none (a
+constant or callbacks alone), an integer of `swidth` bytes, or a line (`uam_signal`); a
+condition (`uam_reg_cond`) is `(integer of width bytes at at) & mask == val`. The rest:
 
 ```c
-typedef struct uam_reg        uam_reg;
-typedef struct uam_reg_table  uam_reg_table;
-typedef struct uam_reg_device uam_reg_device;
-
-/* Callbacks. `r` is the entry, `i` the instance (0 for a single register, the array or
- * bank index otherwise). A callback returns a status; anything but UAM_OK ends the
- * access with it, as a device's own op does today. */
-typedef uam_status (*uam_reg_read_fn)(uam_reg_device *rd, const uam_reg *r, unsigned i,
-                                      uint64_t *val);
-/* Called after the write has been applied to the storage (if the register has storage):
- * `old` is the stored value before, `val` the value as written, `mask` the bits the
- * access wrote (all ones for a full-width write; the written lanes for a narrow one). */
-typedef uam_status (*uam_reg_write_fn)(uam_reg_device *rd, const uam_reg *r, unsigned i,
-                                       uint64_t old, uint64_t val, uint64_t mask);
-
-typedef struct uam_field {
-    const char *name;       /* "DLAB" */
-    uint8_t     lsb, bits;  /* bit position in the register's value as the device sees it */
-} uam_field;
-
-/* Where a register's value lives. */
-enum uam_reg_store {
-    UAM_REG_NONE,   /* no storage: a constant (its reset value), or callbacks alone */
-    UAM_REG_INT,    /* an unsigned integer of swidth bytes at `at`, host order */
-    UAM_REG_LINE,   /* a uam_signal at `at`: a read gives its level, a write drives it
-                     * to (val != 0) */
-};
-
-/* A condition on device state: (the integer of `width` bytes at `at`) & mask == val. */
-typedef struct uam_reg_cond { size_t at; uint8_t width; uint64_t mask, val; } uam_reg_cond;
-
 /* Entry flags. */
 #define UAM_REG_RD        (1u << 0)  /* the entry serves reads; with neither RD nor WR, */
 #define UAM_REG_WR        (1u << 1)  /* both. One offset, two registers by direction. */
@@ -2797,18 +2781,23 @@ typedef struct uam_reg_cond { size_t at; uint8_t width; uint64_t mask, val; } ua
 #define UAM_REG_NOSAVE    (1u << 10) /* left out of the default save layout */
 
 struct uam_reg {
-    const char *name;           /* "LSR"; an array prints "PRIO[5]" */
+    const char *name;           /* "LSR"; an array prints "PRIO[5]", "RTE.hi" prints
+                                 * "RTE[3].hi" (the index goes before the first '.') */
     uint32_t    off;            /* the first instance's offset in the region (in slots
-                                 * when the device sets a slot shift, 17.6) */
+                                 * when the device sets a slot shift, 17.6); in a
+                                 * window's table, the index value that selects it */
     uint8_t     width;          /* bytes the guest sees: 1, 2, 4, 8 */
     uint8_t     store;          /* enum uam_reg_store */
     uint8_t     swidth;         /* bytes of the stored integer; 0: width */
     uint8_t     slsb;           /* bit of the stored integer the register starts at (a
                                  * 64-bit value seen as two 32-bit registers) */
     uint16_t    flags;
-    uint16_t    count;          /* instances; 0 or 1: one */
-    uint32_t    stride;         /* bytes between instances in the region */
-    uint32_t    sstride;        /* bytes between instances' storage; 0: swidth */
+    uint16_t    count;          /* instances; 0 or 1: one (65535 is reserved) */
+    uint32_t    stride;         /* between instances in the region (bytes, or slots
+                                 * with a slot shift; index values in a window's
+                                 * table); 0 for a bank */
+    uint32_t    sstride;        /* bytes between instances' storage; 0: swidth (a line:
+                                 * sizeof(uam_signal)) */
     size_t      at;             /* offsetof the storage, from the instance's base (17.9) */
     uint64_t    reset;          /* value at reset; what a register with no storage reads */
     uint64_t    wmask;          /* bits a write stores */
@@ -2819,54 +2808,27 @@ struct uam_reg {
     uam_reg_cond bank;          /* UAM_REG_BANK: at/width name the selector, mask bounds it */
     const uam_reg_table *window;/* UAM_REG_WINDOW: the table the index selects in */
     uam_reg_cond index;         /* UAM_REG_WINDOW: the index (mask applied; val unused) */
-    uint16_t    alias;          /* UAM_REG_ALIAS_*: index of the register acted on */
+    uint16_t    alias;          /* UAM_REG_ALIAS_*: index of the register acted on, in
+                                 * the same table */
     uam_reg_read_fn  read;      /* optional: the value of a read */
     uam_reg_read_fn  peek;      /* optional: a side-effect-free read, where `read` has one */
     uam_reg_write_fn write;     /* optional: the action of a write */
     const uam_field *fields;    /* optional, for tools */
     uint8_t     nfields;
 };
+```
 
-/* Helpers for entries: storage by member, with its width. */
-#define UAM_REG_AT(type, member) \
-    .store = UAM_REG_INT, .at = offsetof(type, member), .swidth = sizeof(((type *)0)->member)
-#define UAM_REG_LINE_AT(type, member) .store = UAM_REG_LINE, .at = offsetof(type, member)
-#define UAM_REG_COND_AT(type, member, m, v) \
-    .flags = UAM_REG_COND, .cond = { offsetof(type, member), sizeof(((type *)0)->member), m, v }
+The callbacks (`uam_reg_read_fn`, `uam_reg_write_fn`) take the entry and the instance; a
+write callback runs after the storage was written and gets the old value, the value
+written and the lanes written. A status other than `UAM_OK` ends the access.
 
-/* A save layout item (17.8). */
-enum uam_save_kind {
-    UAM_SAVE_REG,       /* register `reg`: every instance, at its storage width */
-    UAM_SAVE_U8, UAM_SAVE_U16, UAM_SAVE_U32, UAM_SAVE_U64, UAM_SAVE_BOOL,
-    UAM_SAVE_BYTES,     /* put_bytes of `len` bytes at `at` (with its length prefix) */
-    UAM_SAVE_SIGNAL, UAM_SAVE_TIMER,
-    UAM_SAVE_EXPECT,    /* a u32 written from the integer at `at`, checked on restore
-                         * (uam_state_expect_u32): a configuration count */
-    UAM_SAVE_GROUP,     /* `items` repeated `count` times, `stride` bytes apart */
-    UAM_SAVE_CALL,      /* the device's own functions, for a variable part (a FIFO) */
-};
+Helpers for entries set only the members they name, so that they combine with any
+`.flags` (`-Woverride-init` refuses a member set twice): `UAM_REG_AT` (an integer
+member), `UAM_REG_ARRAY_AT` (an element of an array member), `UAM_REG_LINE_AT`, and
+`UAM_REG_COND_AT`, `UAM_REG_BANK_AT`, `UAM_REG_INDEX_AT` for a condition, a bank selector
+and a window index (the entry sets `UAM_REG_COND` itself).
 
-typedef struct uam_save_item {
-    uint8_t   kind;
-    uint16_t  reg;                    /* UAM_SAVE_REG */
-    size_t    at;                     /* from the base */
-    uint32_t  len;                    /* UAM_SAVE_BYTES */
-    uint16_t  count; uint32_t stride; /* repeats; count_at (if not SIZE_MAX) gives the count */
-    size_t    count_at;               /*   from a u32 in the device (ipi n, plic sources) */
-    const struct uam_save_item *items; uint16_t nitems;    /* UAM_SAVE_GROUP */
-    void (*save)(uam_reg_device *rd, uam_state_writer *w); /* UAM_SAVE_CALL */
-    void (*restore)(uam_reg_device *rd, uam_state_reader *r);
-} uam_save_item;
-
-/* Table flags. */
-#define UAM_REGS_WHOLE      (1u << 0)  /* an access of any size is served by the register
-                                        * its offset falls in, whole: a read gives the
-                                        * register's value, a write its low bytes (17.6) */
-#define UAM_REGS_DESCRIBE   (1u << 1)  /* names only: the device serves its own accesses */
-
-/* What an offset no entry covers does. */
-enum uam_regs_unlisted { UAM_REGS_RAZ_WI, UAM_REGS_FAULT, UAM_REGS_OTHER };
-
+```c
 struct uam_reg_table {
     const char      *name;            /* for messages and tools: "16550" */
     const uam_reg   *regs;
@@ -2876,10 +2838,11 @@ struct uam_reg_table {
     uam_reg_read_fn  other_read;      /* UAM_REGS_OTHER: called with r == NULL, i = offset */
     uam_reg_write_fn other_write;
     void (*after)(uam_reg_device *rd, bool write);  /* optional: after every read and
-                                                     * write that was served (not peek) */
+                                                     * write op that succeeded (not peek) */
     const uam_save_item *save;        /* NULL: the default layout (17.8) */
     uint16_t         nsave;
-    void (*restored)(uam_reg_device *rd);           /* optional: after a generated restore */
+    void (*restored)(uam_reg_device *rd);           /* optional: after a generated restore
+                                                     * that succeeded */
     void (*reset)(uam_reg_device *rd, uam_reset_kind kind); /* optional: after the
                                                      * table's reset values are applied */
 };
@@ -2891,103 +2854,83 @@ struct uam_reg_device {
     uint8_t              slot_shift;   /* registers 2^slot_shift bytes apart (17.6) */
     const void          *index;        /* the library's, built at creation */
 };
-
-/* Creating. size is the device struct's, which begins with uam_reg_device. The table is
- * checked (17.7); a refusal logs why and returns NULL, as a create function does. */
-void *uam_reg_device_new(uam_machine *m, const char *name, size_t size,
-                         const uam_device_ops *ops, const uam_reg_table *t);
-/* A register view placed in no machine (uam_device_init's case, 17.9). */
-uam_status uam_reg_device_init(uam_reg_device *rd, const uam_device_ops *ops,
-                               const char *name, const uam_reg_table *t, void *base);
-void uam_reg_device_set_base(uam_reg_device *rd, void *base);       /* before sealing */
-void uam_reg_device_set_slots(uam_reg_device *rd, unsigned shift);  /* before sealing */
-
-/* The ops: what a table device puts in its uam_device_ops and brick type. */
-uam_status uam_regs_read(uam_device *d, uint64_t off, unsigned size, uint64_t *val);
-uam_status uam_regs_write(uam_device *d, uint64_t off, unsigned size, uint64_t val);
-uam_status uam_regs_write_masked(uam_device *d, uint64_t off, unsigned size, uint64_t val,
-                                 uint64_t mask);
-uam_status uam_regs_peek(uam_device *d, uint64_t off, unsigned size, uint64_t *val);
-void uam_regs_reset(uam_brick *b, uam_reset_kind kind);
-void uam_regs_save(uam_brick *b, uam_state_writer *w);
-void uam_regs_restore(uam_brick *b, uam_state_reader *r);
-void uam_regs_describe(uam_brick *b, void (*line)(void *ctx, const char *text), void *ctx);
-bool uam_regs_view(const uam_device *d, uam_reg_view *v);          /* the `regs` op, 17.10 */
-
-/* For the device's own code, and for a device that keeps its own op and asks the
- * table for what it does not handle itself (17.13). */
-uam_status uam_regs_access(uam_reg_device *rd, uint64_t off, unsigned size, bool write,
-                           uint64_t *val, uint64_t mask);
 ```
 
-A table device's ops, the 16550's as the example:
+Table flags: `UAM_REGS_WHOLE` (any access size is served by the register its offset falls
+in, whole, 17.6) and `UAM_REGS_DESCRIBE` (names only, 17.10). The calls:
+`uam_reg_device_new` (a macro over `uam_reg_device_new_abi`, passing the caller's layout as
+`uam_device_new` does; the table is checked, 17.7, and a refusal places nothing),
+`uam_reg_device_init` and `uam_reg_device_fini` for a view placed in no machine (17.9),
+`uam_reg_device_set_base` and `_set_slots` (before sealing; a slot shift is at most 6);
+the ops `uam_regs_read`, `_write`, `_write_masked`, `_peek`, `_reset`, `_save`,
+`_restore`, `_describe` and `uam_regs_view` (the `regs` op); and for a device's own code
+`uam_regs_access` (an access the table serves, for a device that keeps its own op) and,
+inside a callback, `uam_regs_access_size`.
 
-```c
-static const uam_device_ops uart_ops = {
-    .brick = { .kind = UAM_KIND_DEVICE, .type = "16550a-uart", .reset = uam_regs_reset,
-               .save = uart_save, .restore = uart_restore,       /* kept: decision 1 */
-               .describe = uart_describe, .destroy = uart_destroy },
-    .read = uam_regs_read, .write = uam_regs_write, .peek = uam_regs_peek,
-    .regs = uam_regs_view,
-};
-```
-
-`impl_min`, `impl_max` and `endian` stay in the ops and mean what they mean (the bus's
-units and the device's byte order). The library adds nothing to them.
+A full table device names the library's functions in its ops, as the header's example
+does and the gptimer (`devices/gptimer.c`) does with its own save and restore. The
+16550's own read op serves `LSR` and `RBR` (the receive path) and hands every other
+offset to `uam_regs_read`; its writes are the table's. `impl_min`, `impl_max` and
+`endian` stay in the ops and mean what they meant (the bus's units and the device's byte
+order); the library adds nothing to them.
 
 ### 17.4 What an access does
 
-For a read at `off` of `size` bytes (the library's `read` op):
+For a read at `off` of `size` bytes (the library's `read` op, or `uam_regs_access`):
 
 1. Find the entry (17.7). With a slot shift, the offset is first divided into a slot and a
    lane; an access that misses the register's lane reads 0 and writes nothing (the
-   16550's `reg_of`, `devices/uart16550.c:66-73`).
-2. Among the entries at that offset, take the first whose direction fits (`RD`/`WR`) and
-   whose condition holds (`COND`). None: the table's `unlisted` rule.
+   16550's rule before step 4).
+2. Among the entries at that offset (a chain, in table order), take the first whose
+   direction fits (`RD`/`WR`) and whose condition holds (`COND`). None: the table's
+   `unlisted` rule (`RAZ_WI` by default; `FAULT`; `OTHER`, the table's `other_read` and
+   `other_write` with the offset as the instance).
 3. The instance: from the address for an array (`(off - r->off) / stride`, bounded by
    `count`), from the selector for a bank (out of bounds: as unlisted).
-4. A window: the inner register is looked up in `window` at the index's current value,
-   and served by the same steps.
+4. A window: the inner register is looked up in `window` by the index's current value
+   (in a window's table, `off` is the index value that selects an entry and `stride`
+   counts index values), and served by the same steps.
 5. The value: `read` callback if there is one; else the storage (an integer shifted by
-   `slsb` and masked to the width; a line's level); else `reset`. Then `rc` bits are
-   cleared in the storage.
-6. `after`, if the table has one.
+   `slsb` and cut to the width; a line's level); else `reset`. Then `rc` bits are cleared
+   in the storage.
+6. `after`, if the table has one, once per op that succeeded.
 
 For a write:
 
 1. to 4. as for a read.
-2. An alias acts on register `alias`'s storage with its masks: SET ORs, CLR clears, INV
-   inverts the written bits that are in that register's `wmask`.
+2. An alias acts on register `alias`'s storage (in the same table) with its masks: SET
+   ORs, CLR clears, INV inverts the written bits that are in that register's `wmask`.
 3. Storage: `new = (old & ~(wmask & m)) | (val & wmask & m)`, then `new &= ~(val & w1c &
-   m)`, `new |= val & w1s & m`, `m` being the access's lane mask. This is PCI's rule
-   (`devices/pci.c:698-702`) with the set mask added. A line is driven to `val != 0`.
-4. `write` callback, then `sc` bits are cleared.
+   m)`, `new |= val & w1s & m`, `m` being the access's lane mask. This is PCI's rule with
+   the set mask added. A line is driven to `val != 0`.
+4. `write` callback (with the old value, the value written and the lane mask, all in the
+   register's value as the device sees it), then `sc` bits are cleared.
 5. `after`.
+
+Inside a callback, `uam_regs_access_size` gives the size of the access being served.
 
 A peek is a read that calls no `read` callback unless the entry is `PURE` or gives
 `peek`, clears no `rc` bits and calls no `after`; a register whose read has side effects
 and no `peek` returns `UAM_ERR_FAULT` to the debugger, alone, and the refusal text names
-the register (`src/debug/debug.c:30-45` names the device today).
+the register. An `OTHER` offset refuses a peek (its callbacks may act).
 
 **Access kinds** are combinations, not a list of names: read-only is `wmask` 0;
-write-only is no storage and a `write` callback, reading `reset` (an i8237 write-only
-register reads 0xFF by `reset = 0xFF`); a constant is no storage; reserved bits are bits
-outside every mask, which read what reset put there; W1C, W1S and RC are masks;
-self-clearing command bits are `sc`; set/clear/invert aliases are flags. Write-once,
-write-zero-to-clear and a lock that changes another register's mask are callbacks: no
-stock device that converts has one (the skills' PC examples do, and keep them in
-callbacks).
+write-only is `WR` with no storage and a `write` callback; a constant is no storage,
+reading `reset`; reserved bits are bits outside every mask, which read what reset put
+there; W1C, W1S and RC are masks; self-clearing command bits are `sc`; set/clear/invert
+aliases are flags. Write-once, write-zero-to-clear and a lock that changes another
+register's mask are callbacks: no stock device that converted has one.
 
 ### 17.5 Reset
 
 `uam_regs_reset` writes each register's `reset` into its storage, for every instance,
-except `KEEP` registers and registers with no storage; a line is driven to `reset != 0`;
-then the table's `reset` hook runs with the kind. The kind is passed on and otherwise
-unused: no stock device tells a domain reset from a system reset today.
-
-A device whose reset is not "every register to a value" keeps its own `reset` op and
-calls `uam_regs_reset` from it (the 16550's FIFO stays across a reset; the RTC's reset
-values differ from its power-on values, which its create function sets).
+except `KEEP` registers and registers with no storage, in the device's table and every
+window's table; a line is driven to `reset != 0`; then the table's `reset` hook runs with
+the kind (no stock device tells a domain reset from a system reset). What is not "every
+register to a value" is the hook's (the RTC's time and RAM are `KEEP` and its hook clears
+the interrupt enables; the i8237's resets the second controller and the page bytes
+through their views' tables). A device whose reset must act before the values change
+keeps its own `reset` op and calls `uam_regs_reset` from it (the HPET).
 
 ### 17.6 Sizes, lanes and byte order
 
@@ -3001,36 +2944,46 @@ table adds:
   Field bit positions are in the register's value as the device sees it, so a field
   means the same under either byte order and the region's override still applies.
 - **Whole** (`UAM_REGS_WHOLE`): an access of any size at `off` is served by the register
-  `off` falls in, whole. This is today's behaviour of the 16550 with no slot shift, the
-  PLIC and the AVR32 interrupt controller, which ignore the size; they convert with it so
-  that nothing changes (17.12).
-- **`write_masked`** is the library's when the ops name it: a narrow write then merges
-  into the stored value and never calls a read callback. A device that has no
-  `write_masked` today, and whose narrow writes therefore read-merge-write through `read`,
-  leaves it NULL in its ops and keeps that behaviour. Which applies is chosen per device
-  so that the device pins (17.13) do not move.
-- **Slots** (`uam_reg_device_set_slots`): registers `2^shift` bytes apart, each in the
-  least significant byte lane of its slot in the device's order: the 16550's
-  `reg_shift`, and what the skills' `reg_stride` adapter does. Offsets in the table are
-  then slot numbers.
+  `off` falls in, whole. The 16550, the PLIC, the I/O APIC and the AVR32 interrupt
+  controller describe themselves so; what each device's own op does with a narrow access
+  is unchanged (17.12).
+- **`write_masked`**, when the ops name the library's, merges a narrow write into the
+  stored value without a read callback (always on the engine, 17.13).
+- **Slots** (`uam_reg_device_set_slots`, a shift of at most 6): registers `2^shift` bytes
+  apart, each in the least significant byte lane of its slot in the device's order: the
+  16550's `reg_shift`, the i8237's second controller on even ports, and what the skills'
+  `reg_stride` adapter does. Offsets in the table are then slot numbers. Tools name a
+  slot's register only at the lane that reaches it (`42faa07`).
 
 ### 17.7 Checks and the index
 
-At creation the library refuses, naming the table and the entry: a width or storage width
-not in {1, 2, 4, 8}; `slsb + 8*width` beyond the storage; two entries at one offset that
-could apply to the same access (same direction, no condition telling them apart); an
-alias, a window or a bank that names nothing; an array whose instances overlap the next
-entry; a `UAM_REGS_DESCRIBE` table in a device whose read op is the library's.
+At creation the library refuses, with one log line naming the device, the table and the
+entry, and places nothing: a malformed entry (a width or storage width not in {1, 2, 4,
+8}, bits beyond the storage, storage past the device, a count of 65535, a stride below
+the width, fields outside the register); an entry no access can reach (an earlier entry
+of the same span serves the same direction under the same or no condition) or spans that
+overlap without being the same; a malformed alias, condition, bank or window (more than
+one alias flag, a target without storage, a bank of fewer than two instances or with a
+stride, a window in a window's table or with inner registers of another width); `OTHER`
+without both callbacks; a `UAM_REGS_DESCRIBE` table in a device whose read op is the
+library's; a malformed save item. A names-only table given by a hand-written device's
+`regs` op is not checked at creation (nothing indexes it); `tests/unit/test_reg_names.c`
+checks every stock one.
 
-The index is built once, per instance, and freed with the device (it is allocated in the
-device's block by `uam_reg_device_new`):
+The index is built once per instance. `uam_reg_device_new` allocates it in the device's
+own block, so it goes with the device; `uam_reg_device_init` allocates it apart and
+`uam_reg_device_fini` (the owner's destroy op) frees it. A table that depends on the
+configuration (the PLIC's, ipi's, AHCI's, CLINT's, the AVR32 and PIC32 controllers',
+acpi_pm's, the GIC distributor's names) is built per instance and freed by the device's
+destroy op.
 
-- a table whose span is at most 1024 units of its smallest register width gets a direct
-  map: one byte per unit, the entry's number (0: none). One load finds the entry;
-- a larger one (the PLIC's 4 MiB) gets its entries sorted by offset, and a binary search
-  over them; an array is one entry, so the PLIC has about ten.
+- A table whose entries are aligned to its smallest register width, at most 255 entries,
+  spanning at most 1024 units of that width, gets a direct map: one byte per unit, the
+  chain's head (0: none). One load finds the entry.
+- Any other (the PLIC's 0x210000 bytes) gets its chains' heads sorted by offset and a
+  binary search over them; an array is one entry, so the PLIC has about ten.
 
-Entries sharing an offset (overlays, direction pairs) are chained in table order; the
+Entries sharing a span (overlays, direction pairs) are chained in table order; the
 16550's offset 0 is a chain of three (`RBR` read, `THR` write, `DLL` when `LCR.DLAB`).
 
 ### 17.8 Save and restore
@@ -3038,671 +2991,786 @@ Entries sharing an offset (overlays, direction pairs) are chained in table order
 **Default layout:** every register with storage, in table order, each instance at its
 storage width (`swidth` 1, 2, 4, 8: `put_u8` .. `put_u64`), a line as `put_signal`;
 registers without storage, `NOSAVE` ones and window registers' inner tables left out.
-Four stock devices fit it as they are (lpt, port92, postcode, smi-port), and the example
-board's `ext-id`.
+The example board's `ext-id` uses it.
 
-**An explicit layout** (`table.save`): a list of items in record order. It can name
-registers (`UAM_SAVE_REG`), hidden fields of any width, byte blocks with their length
-prefix, timers, lines, a configuration count checked on restore, a group repeated per
-channel or per hart, and the device's own functions for a variable part. This is
-decision 1's "own order and widths, hidden fields".
-
-**Kept:** a device's brick type names its own `save` and `restore`; the table supplies the
-rest. Chosen where a record holds a variable or synthesised part the item list would only
-wrap (FIFOs, packed bit fields, a VRAM image) or where the hand-written restore is the
-faster one (17.13).
-
-`uam_regs_restore` reads the items in order and then calls the table's `restored` hook,
-where a device does what its restore does besides reading (re-drive outputs, re-arm a
-timer that `uam_state_get_timer` does not, accept host input again, bounds checks a CALL
-item does not do). A failed check fails the stream with `uam_state_fail`, as today.
-
-**Cost.** At creation the item list is compiled into a plan: each maximal run of
-fixed-width integer items becomes one bounds check and straight loads. Two calls are added
-to `uam/state.h` for it; neither changes a byte of any stream:
+**An explicit layout** (`table.save`): a list of items in record order.
 
 ```c
-/* The next n bytes of the record in place, or NULL (and the stream failed) if fewer
- * remain. For a reader that decodes fixed-width fields itself. */
-const void *uam_state_take(uam_state_reader *r, size_t n);
-/* n bytes as they are, with no length prefix (what n put_u8/put_u16/.. calls of the
- * same values in little-endian order would write). */
-void        uam_state_put_raw(uam_state_writer *w, const void *p, size_t n);
+/* A save layout item (17.8). */
+enum uam_save_kind {
+    UAM_SAVE_REG,       /* register `reg`: every instance, at its storage width */
+    UAM_SAVE_U8, UAM_SAVE_U16, UAM_SAVE_U32, UAM_SAVE_U64, UAM_SAVE_BOOL,
+    UAM_SAVE_BYTES,     /* put_bytes of `len` bytes at `at` (with its length prefix) */
+    UAM_SAVE_SIGNAL, UAM_SAVE_TIMER,
+    UAM_SAVE_EXPECT,    /* a u32 written from the integer of `len` bytes (0: 4) at `at`,
+                         * checked on restore (uam_state_expect_u32): a configuration count */
+    UAM_SAVE_GROUP,     /* `items` repeated `count` times, `stride` bytes apart */
+    UAM_SAVE_CALL,      /* the device's own functions, for a variable part (a FIFO) */
+};
+
+/* An item's count taken from the device: the uint32_t at `count_at`. */
+#define UAM_SAVE_COUNT_AT 0xFFFFu
+
+typedef struct uam_save_item {
+    uint8_t   kind;
+    uint16_t  reg;                    /* UAM_SAVE_REG */
+    size_t    at;                     /* from the base (in a group: from the repeat's) */
+    uint32_t  len;                    /* UAM_SAVE_BYTES; UAM_SAVE_EXPECT: the width */
+    uint16_t  count; uint32_t stride; /* repeats (0 or 1: once; stride 0: the field's own
+                                       * width; a group's must be set); UAM_SAVE_COUNT_AT:
+                                       * count_at gives them. Every kind repeats but REG
+                                       * (in a group: the repeat's instance), CALL, EXPECT */
+    size_t    count_at;               /*   from a u32 in the device (ipi n, plic sources) */
+    const struct uam_save_item *items; uint16_t nitems;    /* UAM_SAVE_GROUP */
+    void (*save)(uam_reg_device *rd, uam_state_writer *w); /* UAM_SAVE_CALL */
+    void (*restore)(uam_reg_device *rd, uam_state_reader *r);
+} uam_save_item;
+
+#define UAM_SAVE_AT(k, type, member) .kind = (k), .at = offsetof(type, member)
 ```
 
-The fuzz harness calls every device's restore every execution
-(`src/machine/snapshot.c:1226`). A generated restore must cost no more than the
-hand-written one it replaces, measured per device by `regbench` (17.13); where it costs
-more, the device keeps its own `restore` (decision 1 allows it) and the stage says so.
+This is decision 1's "own order and widths, hidden fields". The skills' `soc_reset` and
+`soc_intc` examples use one. An `EXPECT` formats its failure message only when the check
+fails (`ec4e56a`; it had cost 17 ns on every restore).
+
+**Kept:** a device's brick type names its own `save` and `restore`; the table supplies the
+rest. **Every converted stock device kept its hand-written pair.** A generated layout was
+tried for most of them and gave the same bytes every time, and every time it was slower
+(17.13); for the i8237 and the PIC32 interrupt controller it cannot be written (their
+records interleave fields of two strides in one repeat, and a group has one stride).
+
+`uam_regs_restore` reads the items in order and then calls the table's `restored` hook
+(re-drive outputs, re-arm a timer, bounds checks a CALL item does not do). A failed
+check fails the stream with `uam_state_fail`, as before. At creation the item list is
+compiled into a plan (built for every table that is not names-only, 17.27): each run of
+fixed-width items, at most 256 bytes, is written with one `uam_state_put_raw` and read
+with one `uam_state_take`, the two calls step 4 added to `uam/state.h` (neither changes
+a byte of any stream: `put_raw` writes what the field-by-field calls would).
 
 ### 17.9 Views and owners
 
 A table belongs to one device, the one a region maps. Its storage is counted from `base`,
-which is the device itself unless set: a stateless view (`ide-control`, `pc,8237-dma2`,
-`pc,dma-page`, `pc,rtc-cmos-bank1`) sets `base` to the brick that owns the state, has a
-table of its own with its own names, and saves nothing (`UAM_BRICK_STATELESS`); the owner
-saves. A register view placed in no machine (the board's `apic-base`, an MSR view) is
-readied with `uam_reg_device_init` and named as `uam_device_init` names it; tools find it
-through the region that maps it (17.10).
+which is the device itself unless set. A stateless view (`pc,8237-dma2`, `pc,dma-page`,
+`pc,rtc-cmos-bank1`) is a `uam_reg_device` readied with `uam_reg_device_init`, sets `base`
+to the state it views (the i8237's second controller, the page bytes, the RTC's upper
+RAM), has a table of its own with its own names, and saves nothing (`UAM_BRICK_STATELESS`,
+no reset, save or restore in its brick type); the owner resets and saves. Tools find such
+a view through the region that maps it (17.10).
 
-Excluded: a view that chooses its state by who accesses it (the xAPIC window by the
-access record, the GIC's banked ids 0-31 by the current hart). Both families stay
-hand-written; a callback may still call `uam_device_access`, and no table offers banking
-by master.
+No table offers banking by master: the views that choose their state by who accesses
+(the xAPIC window, the GIC's banked ids 0-31) stayed hand-written.
 
 ### 17.10 Names for tools: the `regs` op
 
-The core learns registers through one optional op at the end of `uam_device_ops`:
+The core learns registers through one optional op at the end of `uam_device_ops`
+(`include/uam/device.h`); the view is defined in `uam/regs.h`:
 
 ```c
-/* What tools see of a table (uam/regs.h). */
-typedef struct uam_reg_view {
+    /* Optional: the device's registers, for tools (uam/regs.h): fills v and returns true.
+     * A table device names uam_regs_view; a hand-written one may return a names-only
+     * table (UAM_REGS_DESCRIBE). The core never calls it on an access. */
+    bool (*regs)(const uam_device *dev, uam_reg_view *v);
+
+/* What tools see of a table. */
+struct uam_reg_view {
     const uam_reg_table *table;
     const void          *base;        /* for conditions and window indexes */
     unsigned             slot_shift;
-} uam_reg_view;
-
-/* In uam_device_ops, after sync. Optional: the device's registers, for tools. */
-bool (*regs)(const uam_device *dev, uam_reg_view *v);
+};
 ```
 
-A table device names `uam_regs_view`. A hand-written device may name a function of its
-own that returns a `UAM_REGS_DESCRIBE` table: names, offsets, widths and fields, no
-storage and no callbacks; its decode is untouched. Stage R7 does this for the ten
-hand-written families that have registers (decision 5).
+A table device names `uam_regs_view`. A hand-written device names a function of its own
+that returns a `UAM_REGS_DESCRIBE` table: names, offsets, widths, fields and, where state
+the access does not move tells registers apart, conditions; no storage and no callbacks;
+its decode is untouched. The values in its listing come from the device's own `peek` op
+(a device without one lists names only).
 
-The tools, through two core functions (`src/core/regs_names.c`; they read the view and
-never write):
+The tools reach it through three core functions in `src/core/regs_names.c`, which uses
+nothing of the table engine: `uam_device_reg_name` (the register an access at an offset
+reached, resolved with the conditions and window indexes as they stand now, as `LSR`,
+`PRIO[5]`, `IOWIN:RTE[3].hi`), `uam_device_reg_each` (every instance of every entry, a
+window's inner registers after it) and `uam_device_reg_lines` (the listing:
+`+0xOFF NAME = 0xVALUE  FIELD=0xV ...`, the value read without side effects, or
+` (read has side effects)`, ` (write-only)`, ` (not shown)`, and ` (inactive)` after an
+overlay whose condition does not hold).
 
-```c
-/* The name of the register an access at off reached ("LSR", "PRIO[5]", "IOWIN:RTE[3].hi"),
- * resolved with the device's conditions and window indexes as they stand now. */
-const char *uam_device_reg_name(const uam_device *d, uint64_t off, bool write,
-                                char *buf, size_t n);
-/* Every register, for listings. */
-void uam_device_reg_each(const uam_device *d,
-                         void (*fn)(void *ctx, const uam_reg *r, unsigned i, uint64_t off),
-                         void *ctx);
-```
-
-- `--trace mmio` appends ` reg=NAME` after the value (and the status) on a device's line,
-  when the device has the op. Existing parsers match the line from its start up to the
-  value (`skills/ember-dev-build/scripts/log_summary.py:126`) and are not affected. The
-  `mmio-summary` lines gain the name at their end the same way. A name is resolved after
-  the access: for an overlay whose selector the access itself changed, or a window that
-  auto-increments, it is the register now at that offset (stated in the trace's help).
-- The monitor's `dev NAME` prints, after the regions and `describe`, one line per
-  register: `+0xOFF NAME = 0xVALUE  FIELD=v FIELD=v`, the value by peek (a register that
-  cannot be peeked shows `(read has side effects)`). The raw 64-unit dump stays for a
-  device without the op. `bricks` marks such a device ` regs`.
-- `uam_regs_describe` (a table device's default `describe`) prints the same lines; a
-  device that has its own `describe` keeps it, and `dev` shows both.
-- gdb, `--dump-mem` and `uam_debug_read` reach table devices through `uam_regs_peek`:
-  every table device becomes readable by a debugger, register by register. This changes
-  what tools can read, not what a guest sees.
+- `--trace mmio` appends ` reg=NAME` after the value and the status, before `space=`;
+  parsers that match the line up to the value were not affected. The `mmio-summary`
+  lines end with ` reg=NAME`, or ` reg=READ/WRITE` when the two differ. A name is
+  resolved after the access: for an overlay whose selector the access changed, or a
+  window that auto-increments, it is the register now at that offset.
+- The monitor's `dev NAME` lists, after the device's own description, every register
+  (`uam_device_reg_lines`); a table device's default description is that listing, shown
+  once. `bricks` marks such a device ` regs`.
+- gdb, `--dump-mem` and `uam_debug_read` reach table devices through their `peek`: every
+  stock table device is readable register by register (the VGA's I/O ports gained a
+  peek). A refused read names the register. Tools changed; a guest sees nothing new.
 
 No tool takes a register name as input in step 4 (17.1).
 
 ### 17.11 What stays outside
 
-- **PCI configuration space** stays its own byte table (`cfg`, `wmask`, `w1c`, `init`;
-  `include/uam/dev/pci.h:133-155`). Its masks are the table's rule (17.4) already; its
-  record is a 4096-byte image per function that must not move; its write side effects
-  (BAR decode, bridge windows, interrupt retries) are the bus's. Converting its engine
-  would change no behaviour and risk the busiest record of the x86 boards. It gains the
-  `regs` op instead: a describe-only table of the standard header (`VENDOR`, `DEVICE`,
-  `COMMAND`, `STATUS`, `BAR0`..`BAR5`, ...) and, for capabilities, names generated from
-  the capability list at the moment a tool asks. A function's own registers (a chipset
-  model's) can be named by the function in the same table.
+- **PCI configuration space** stays its own byte table (`cfg`, `wmask`, `w1c`, `init`):
+  its masks are the table's rule already, its record is a 4096-byte image per function,
+  its write side effects are the bus's. A function is not a device but is reached
+  through the CAM or the ECAM, so the names come from their `regs` ops, built inside
+  `devices/pci.c` when a tool asks, from what the configuration spaces hold then
+  (`a562fe2`): each function's standard header (type 0 or 1), every capability's ID and
+  NEXT, the registers of the PM, MSI, MSI-X, PCI Express, SSVID, SATA and vendor
+  capabilities, each extended capability's header. The CAM names `CONFIG_ADDRESS` and
+  what the dword `CONFIG_DATA` reaches now (`CONFIG_DATA:00:1f.0:COMMAND`); the ECAM
+  every register of every reachable function (`BB:DD.F:NAME`). The bus keeps two
+  generations of the tables (a name a tool holds stays valid until its next call but
+  one), rebuilds the ECAM's only when the functions or capability lists change, and frees
+  them in the CAM's destroy op. No header changed. A function model's own registers are
+  not named (17.27).
 - **`--mmio-rule`** stays an altering instrument answering unmodelled registers. Its
   record (`state/mmio:NAME`, in hash order) must not move, and its registers have no
   names to give.
-- **The ISA modules' system registers** are not devices: each is served
-  inside its ISA module.
+- **The ISA modules' system registers** are not devices: each is served inside its ISA
+  module.
 
 ### 17.12 Quirks kept
 
-A conversion keeps what the guest sees, quirks included. The ones the inventory found,
-each kept by a declared rule and listed in TODO.md as a candidate for a later, separate
-change:
+A conversion keeps what the guest sees, quirks included. The ones the inventory found
+are kept by the device's own op, which serves those accesses (17.13); the table describes
+the register as the device means it. Each is a candidate for a later, separate change
+(17.27).
 
 | Device | Quirk | Kept by |
 |---|---|---|
-| plic, avr32_intc | size ignored: a narrow read returns the low bytes whatever the lane; a byte write replaces the register | `UAM_REGS_WHOLE` |
-| 16550 (no slot shift) | size ignored | `UAM_REGS_WHOLE` |
-| pic32_intc | a narrow write to a plain alias shifts into its lane without merging | the device's own write op for the plain alias, the table for the rest |
-| virtio_net | a narrow write at an aligned offset stores a truncated value, an unaligned one is ignored | `impl` 0/4 and a write callback on the affected registers |
-| hpet, clint | lane merging done by the device for any size | lanes (the library does the same merge) |
+| plic, avr32_intc | size ignored: a narrow read returns the low bytes whatever the lane; a byte write replaces the register | the device's own ops; the table is `UAM_REGS_WHOLE` (avr32_intc's table peek equals its read everywhere; the PLIC's table alone decoded context registers only at offsets 0 and 4) |
+| 16550 (no slot shift) | size ignored | `UAM_REGS_WHOLE`; the table serves the writes |
+| pic32_intc | a narrow write to a plain alias shifts into its lane without merging; a byte read at +1..+3 of a non-OFF register reads 0 | the device's own ops and peek |
+| virtio_net | a narrow write at an aligned offset stores a truncated value, an unaligned one is ignored | the device's own ops (`impl` 0/4) |
+| hpet, clint | lane merging done by the device for any size; the CLINT reads `msip` whole at any byte | the device's own ops; the CLINT's peek is its own read (the table's lanes differ in 98 places) |
+| nvme | an 8-byte read of a 32-bit register returns it zero-extended | the device's own read (the table's peek gives the pair) |
 | GIC CPU interface | a narrow write to IAR's word read-merge-writes and claims | not converted (hand-written) |
 
-A quirk that would need a library flag used by one device stays in that device's own op
-(17.13's composition), not in the library.
+No quirk became a library flag.
 
 ### 17.13 The hot paths, and how they are measured
 
-**What a table device costs on the path.** The core path is unchanged (rule above). Inside
-the op, the library does: a load of the entry from the direct map (or a short binary
-search), a test of the entry's flags, the chain walk where an offset has overlays (one
-load and compare per condition), and then either a load of the storage or one indirect
-call to the register's callback. Against a device's own switch, which compiles to a jump
-table (one indirect branch), the difference is at most one indirect call on registers that
-have callbacks.
+**What the library's fast path serves.** The ops resolve inline only: an entry alone at
+its offset, of one instance, with no bank, window or alias, no read-to-clear bits (for a
+read) or self-clearing bits and no line (for a write), whose value is integer storage or
+one callback, accessed at its full width at its offset, in a table with a direct map and
+no slot shift. Two further paths (`4f47e38`) take a chain of at most four entries at its
+full width, and any access of a slot-shifted device that hits a slot's lane. Everything
+else goes to the engine: arrays, windows, banks, aliases, read-to-clear and self-clearing
+registers, a constant with no storage, a narrow or lane access to a wider register,
+`write_masked`, `uam_regs_access`, and every access of a table without a direct map.
 
-**The 16550 receive path.** `LSR` is a pure read callback; `RBR` is a read callback that
-pops the FIFO. The 16550 today calls `update_irq` after every access; the table gives it
-`after` only if the device pins show a difference without it (a read of a register whose
-callback changed nothing leaves the line where it is; the callbacks that change state call
-`update_irq` themselves). If the measurement below shows the path slower, the 16550 keeps
-its own `read` op, which serves `RBR` and `LSR` inline and calls `uam_regs_access` for
-every other register: the table still gives decode for the rest, reset, peek and names.
-That composition is the designed escape for any hot device, not a special case.
+**What it costs, measured.** Against a device's own code:
 
-**The local APIC EOI path** does not change: the APIC stays hand-written.
+- the best case, a single plain register, costs 2 to 4 ns more than a one-line compare
+  (the I/O APIC's `IOREGSEL` 0.9 ns as hand code, 3.2 to 5.0 ns through the table);
+- arrays, windows and large spans cost 12 to 20 ns more (the PLIC's reads 8 to 20 ns and
+  writes 84 to 108 ns through the bus; the I/O APIC's window 1.3 to 17 ns, its
+  select-then-access pair 16 to 35 ns);
+- on a fuzzed device the 16550 through the table alone cost 8 % of fuzz throughput
+  (163.9k against 178.9k executions per second), most of it in the receive path's `LSR`
+  and `RBR`;
+- a generated restore was slower than the hand-written one on every device it was tried
+  on, by 4 % to 170 % (gptimer 45.9 against 39.3 ns; AHCI 242 against 90; CLINT 46
+  against 38, and `rv32-ref`'s whole restore per execution 275 against 266 ns); 17.16
+  gives each device's figures.
+
+**The standing rule since the checkpoint (2026-12-12, decision 7): narrow conversions.**
+A stock device's table gives names (` reg=NAME`), reset values, peek and the debugger's
+reads, and the register listing. The device's own read and write ops stay in front for
+every register a guest touches at run time; only cold registers and unlisted offsets
+fall through to `uam_regs_read`/`uam_regs_write`, and only where that is not slower. The
+escape this section had planned for one hot device became the norm. Hand-written save,
+restore and describe stay unless a generated layout is byte-identical and not slower;
+none was. The library got no speed pass. The gptimer, converted before the checkpoint,
+stays a full table device (it is on no hot path); the 16550's own read serves `LSR` and
+`RBR`. A full table remains the normal way to write a new or board-specific device.
+
+Also measured: a device helper called both from the op and from a table callback can
+lose its inlining into the op (0.2 to 0.7 ns per access for the same source; the RTC's
+`reg_read` and the VGA's `port_read`/`port_write` are `always_inline` for it); and the
+tables' checks cost start-up time (about 1 % of a `-n 1` run of `x86_64-ref` and
+`rv32-ref`, 30 us of an 8051 run with eleven table devices). The local APIC's EOI path
+did not change: the APIC stayed hand-written.
 
 **Measured by:**
 
-- `tests/bench/regbench.c`, added in stage R0 against the unconverted tree so that the
-  same source builds at every reference commit: for each stock device type that converts,
-  nanoseconds per read and per write of each register class it has (plain, callback,
-  overlay, window, array), per `save` and per `restore` of the device's record; and the
-  16550's `LSR` + `RBR` pair. A stage compares its build with its reference commit's, the
-  best of ten runs each, on the same machine. Bar: the 16550 pair and every converted
-  device's `restore` no slower than the reference by more than the spread of the
-  reference's own runs.
-- The fuzz throughput suite run as an A/B, not against its recorded figure (its tolerance,
-  1.5x, `tests/fuzz/throughput.py:44`, is too wide to see this): `throughput.py --runs 5`
-  with the reference build and the new one, the `havoc` cost within 2 %. Required in every
-  stage that converts a device of `rv32-ref` (the 16550, the PLIC, the CLINT).
-- `tools/xbench.sh --per-kernel --times` and `--os` within noise against the reference,
-  in R1 and R2a (the bench touches the UART and, on x86, the APIC).
+- `tests/bench/regbench.c`, added in R0 against the unconverted tree so that the same
+  source builds at every reference commit: per device type, ns per read and write of each
+  register class (op and through the bus), per `save` and `restore` of the record, the
+  16550's `LSR` + `RBR` pair, the PLIC's claim and complete, `rv32-ref`'s whole restore
+  per execution, and a miniature UART as a table against its hand-written twin. Each
+  stage added rows for its devices and compared with its reference commit: five
+  interleaved rounds, best of each, pinned to one core.
+- Placement told from cost: with unchanged code, op rows move by 0.1 to 0.4 ns and save
+  rows of small devices by up to 25 % from layout alone. A difference counts only after
+  it survives rebuilding both sides with `-falign-functions=64` (and loops and jumps) or
+  a disassembly showing other instructions; every op row that moved in R3 to R7 was
+  placement.
+- The fuzz throughput suite as an A/B (its own 1.5x tolerance cannot see this): `havoc`
+  executions per second of `rv32-ref`'s fuzz target, reference and new build
+  interleaved, 15 to 20 rounds each, medians within 2 %, in every register stage
+  (R3 to R7 ended between 0.993 and 1.010).
+- An operating-system guest, an interrupt-heavy link test and the 8051 self-test where a
+  stage's devices sit on them, A/B, within noise.
 
-**Device pins** (stage R0): `tests/unit/test_device_pins.c` places each stock device type
-that converts, and each type of the ten hand-written families that gain names in R7
-(decision 5), on a small sealed machine, drives it through a fixed script (every listed
-offset, every size 1/2/4/8, aligned and not, each byte order a device offers; resets;
-time advanced between accesses for the time-derived registers; input pushed into stream
+**Device pins** (stage R0, `309c6e6`): `tests/unit/test_device_pins.c` places each stock
+device type with registers (the ten hand-written families included, and the example
+board's `ext-id`) on a small sealed machine, drives it through a fixed script (every
+listed offset, every size 1/2/4/8, aligned and not, each byte order a device offers;
+the unlisted offsets; resets; time advanced between accesses; input pushed into stream
 backends; lines and ports observed), and hashes what came back: values, statuses, line
-levels, port calls, and the bytes of every save record taken along the way; it also
-restores each record and checks the device saves the same bytes again. The hashes are
-recorded in `tests/unit/device_pins.txt` from the unconverted tree. Every register stage
-must leave the file unchanged. This is what holds the devices no identity row reaches
-(ahci, nvme, ide, fdc, vga, lpt and virtio-net are placed only by `x86_64-test` and
-`rv32-test` with options no row passes; acpi_pm only by the skills' fixture; avr32_intc
-only on the AVR32 board, which no row runs). Peek is left out of the pins: it is meant to
-change.
+levels, port calls, and the bytes of every save record taken along the way; it restores
+each record into a twin that must save the same bytes, and runs every case twice for
+determinism. The hashes are in `tests/unit/device_pins.txt`, rewritten only by hand
+(`--write`). After R0 no stage changed the file. The pins hold the devices no identity row
+reaches (ahci, nvme, ide, fdc, vga, lpt and virtio-net are placed only by `x86_64-test`
+and `rv32-test` with options no row passes; acpi_pm only by the skills' fixture;
+avr32_intc only on the AVR32 board, which no row runs). Peek is left out of the pins: it
+was meant to change. Where a device kept its own peek or took the table's, a throwaway
+harness compared the debugger's read with the guest's at every offset, size and byte
+order in several states (R6a, R6b).
 
 ### 17.14 Settling the register inventory's questions
 
-| # | Question | Answer, and why |
+| # | Question | Answer, and how it was settled |
 |---|---|---|
-| 1 | Save layout | Declared by the table: default, explicit items, or kept (decision 1). Every converted stock device keeps its bytes; the pins prove it. |
-| 2 | Hidden state | Save items name hidden fields by `offsetof`, in record order, next to the table (17.8); the storage stays in the device struct, so nothing moves in memory either. |
-| 3 | Owners of shared state | One table per mapped device; `base` points into the owner; the owner alone saves (17.9). Matches how the state is owned today. |
-| 4 | Widths and lanes | The bus's units stay; the table adds lanes by default and `WHOLE` for size-ignoring devices; `write_masked` is used only where today's device has it or the pins show no change; unlisted offsets follow `unlisted` (read zero, ignore writes by default: what most devices do now). |
-| 5 | Cost | Inside the device's own op, which is the library's function: no core change; direct map or binary search (17.7, 17.13). |
-| 6 | Restore cost | No more than hand-written, measured per device; else kept (17.8). |
-| 7 | Callbacks | Per register: read, peek, write-after-store with old, new and mask; a status refuses the access; a read with side effects needs `peek` or loses peek for that register alone. No per-field callbacks. |
-| 8 | Access kinds | Masks (`wmask`, `w1c`, `w1s`, `rc`, `sc`), storage none or line, aliases; write-once, W0C and locks are callbacks (17.4). |
-| 9 | Reset | Per-register value, `KEEP`, and a table hook with the kind; a device with an odd reset keeps its op and calls the library's (17.5). |
-| 10 | Arrays, banks, windows | Data: `count`/`stride`, a bank selector, an index/data window into a sub-table (17.3, 17.4). |
-| 11 | Mode-dependent layout | Conditions on device state, chained entries at one offset; a layout fixed by a create parameter (pic32's two, acpi_pm's from the board) is a table the create function chooses or builds. |
-| 12 | Field names in tools | `--trace mmio` and its summary append the register name; `dev`, `describe` and `bricks` show registers and fields; gdb and dumps read through peek; no name as input yet (17.10). |
-| 13 | describe and peek defaults | Generated for every table device; a device may give its own `describe`, and `dev` shows both; `bricks` marks ` regs`. |
-| 14 | Byte order | Fields are bit positions in the register value as the device sees it; lanes follow the device's order; the region's override applies as today (17.6). |
-| 15 | Access record | No banking by master in the table: its two users stay hand-written; a callback may ask `uam_device_access`. |
-| 16 | Which devices, which gate | All 24 families that fit (decision 2), 17.16; every stage held to the gate, the device pins and, where near a hot path, the A/B measurements. |
-| 17 | PCI config space | Stays its own byte table and record; gains names through the `regs` op (17.11). |
-| 18 | `--mmio-rule` | Stays apart; its record must not move (17.11). |
-| 19 | `sync` | The core's one call per access, as now; the table never calls it. |
-| 20 | Views in no machine | May have tables; names under the view's own name; found through the region that maps them (17.9). |
+| 1 | Save layout | Declared by the table: default, explicit items, or kept (decision 1). Every converted stock device kept its own pair: a generated layout gave the same bytes and was slower each time (17.8, 17.13). The pins prove every record unchanged. |
+| 2 | Hidden state | Stays in the device struct; save items can name hidden fields by `offsetof` in record order (17.8). Nothing moved in memory but the PLIC's arrays, now inline in its struct at the largest shape (about 6.7 KB), record unchanged. |
+| 3 | Owners of shared state | One table per mapped device; a view's `base` points into the owner; the owner alone resets and saves (17.9). |
+| 4 | Widths and lanes | The bus's units stay; the table has lanes by default, `WHOLE` for size-ignoring devices and slots; `write_masked` is the library's only in full table devices that name it; unlisted offsets follow `unlisted`. Where a device's own decode differs from the table's (the CLINT, the PIC32 controller, nvme at 8 bytes), the device's op serves the access (17.12). |
+| 5 | Cost | Inside the device's op: no core change. The table's decode loses to hand code on hot registers (17.13), so stock devices keep their own ops in front (the checkpoint's rule). |
+| 6 | Restore cost | Measured per device; never as fast as the hand-written restore, so every stock device kept its own (17.13). |
+| 7 | Callbacks | Per register: read, peek, write-after-store with old, new and mask; a status refuses the access; a read with side effects needs `peek` or loses peek for that register alone. No per-field callbacks; `uam_regs_access_size` for the size. |
+| 8 | Access kinds | Masks (`wmask`, `w1c`, `w1s`, `rc`, `sc`), storage none, integer or line, aliases; write-once, W0C and locks are callbacks (17.4). |
+| 9 | Reset | Per-register value, `KEEP`, a table hook with the kind; a device that must act first keeps its op and calls the library's (17.5). |
+| 10 | Arrays, banks, windows | Data: `count`/`stride`, a bank selector, an index/data window into a sub-table; used by the PLIC, ahci (port arrays `P[n].X`), virtio-net (queue banks), the I/O APIC, the RTC and the VGA (windows). |
+| 11 | Mode-dependent layout | Conditions on device state, chained at one offset (the 16550's DLAB, the VGA's mono/colour ports); a layout fixed by a create parameter (pic32's two, acpi_pm's from the board, the PLIC's and ahci's counts) is a table the create function chooses or builds per instance. |
+| 12 | Field names in tools | `--trace mmio` and its summary name the register; `dev`, `describe` and `bricks` show registers and fields; gdb and dumps read through peek; no name as input (17.10). Active-low fields take the `_N` suffix (`ERROR_N`, `INIT_N`). |
+| 13 | describe and peek defaults | `uam_regs_describe` and `uam_regs_peek` for table devices; a device may keep its own `describe` (the 16550 does) and its own peek (the CLINT, the PIC32 controller, the i8237's second controller, the VGA), and `dev` shows its description and the listing. |
+| 14 | Byte order | Fields are bit positions in the register value as the device sees it; lanes follow the device's order; the region's override applies as before (17.6). |
+| 15 | Access record | No banking by master in the table: its two users stayed hand-written and name their registers alike for every accessor. |
+| 16 | Which devices, which gate | All 23 families that fit (decision 2), in the narrow form after the checkpoint (17.16); every stage held to the gate, the device pins, regbench and the fuzz A/B. |
+| 17 | PCI config space | Stays its own byte table and record; the CAM and ECAM build names from it when a tool asks (17.11). |
+| 18 | `--mmio-rule` | Stays apart; its record did not move (17.11). |
+| 19 | `sync` | The core's one call per access, as before; the table never calls it. |
+| 20 | Views in no machine | `uam_reg_device_init` and `_fini`; named under the view's own name; found through the region that maps them (17.9). |
 
-### 17.15 What must not move
+### 17.15 What did not move
 
 The core's access path (`src/core/bus.c`), the `read`/`write`/`write_masked`/`peek`/`sync`
 signatures, every device record's bytes, every device's create function's signature and
-its line and port names, the order devices reset and save in, and every behaviour the
-device pins hash. A converted device's type name stays (it is in the brick list of every
-snapshot).
+its line and port names, the order devices reset and save in, every converted device's
+type name (it is in the brick list of every snapshot), and every behaviour the device
+pins hash. The one change to the pins came before any conversion: the pins found
+undefined behaviour in the IDE's 8-byte data read and the FDC's empty result (`c8f3e10`),
+and the IDE's read outside a data-in phase now gives `0xFFFFFFFF` at every size (four
+pin groups).
 
 
 ### 17.16 The conversion, family by family
 
-Class as in the inventory: **full** (a table and nothing else), **table+cb** (a table with
-callbacks), **hand** (stays hand-written). Save: **default**, **items** (an explicit
-layout), **kept** (the device's own save and restore). Batches are the stages of
-17.23.
+**Accesses**: who serves a guest's accesses. **Own**: the device's own read and write
+ops, for every reachable offset unless said; **table**: the library's. **Peek**: the
+table's (`uam_regs_peek`) or the device's own, and why. **Save**: every stock device kept
+its hand-written save and restore; the column says what a generated layout gave when it
+was tried. Commits are on main.
 
-| # | Family (types) | Class | What converts | Save | Batch |
-|---|---|---|---|---|---|
-| 1 | ipi (`uam,ipi`) | full | an array of line-backed doorbells (`UAM_REG_LINE`) | items: `EXPECT` n, the line array | R3 |
-| 2 | gptimer (`uam,gptimer`) | table+cb | CTRL (EN edge callback), STATUS (W1C), LOAD (restart callback), CURRENT (pure read callback); `write_masked` the library's, as today | items: the three registers, then `deadline`, the line, the timer | R2a |
-| 3 | uart16550 (`16550a-uart`) | table+cb | 12 registers on 8 slots: direction pairs, the DLAB overlay, IIR's acknowledging read, FCR's clear command, IER's edge; slot shift; `WHOLE` without a shift; both byte orders | kept (7-byte blob in field order, the FIFO, `accept_input` on restore; hot under fuzzing) | R2a |
-| 4 | plic (`riscv,plic0`) | table+cb | priority, pending, enable arrays, threshold and claim/complete per context; `WHOLE`; claim is a read callback with a peek | items (counts, the arrays in today's order, hidden level and in-service arrays, lines), measured; kept if slower | R2b |
-| 5 | ioapic (`x86,ioapic`) | table+cb | IOREGSEL, IOWIN (a window into ID, VER, ARB, RTE lo/hi as two 32-bit views of a 64-bit store via `slsb`), EOI | items: id, sel, lines, the 24 RTEs as u64 | R2b |
-| 6 | port92 (`pc,port92`) | table+cb | one register, A20 and the reset pulse in a write callback | default | R3 |
-| 7 | postcode (`pc,postcode`) | table+cb | one register, `KEEP` (no reset today), write callback logs | default | R3 |
-| 8 | smi-port (`pc,smi-port`) | table+cb | one register, write pulses the SMI line | default | R3 |
-| 9 | debug-console (`debug-console`) | table+cb | constant read, write callback to the stream | stateless | R3 |
-| 10 | lpt (`pc,parallel`) | table+cb | data (reads 0xFF under DIR), status constant, control (6 bits, STROBE edge) | default | R3 |
-| 11 | i8237 (`pc,8237-dma`, `-dma2`, `pc,dma-page`) | table+cb | per-channel address/count arrays through the shared flip-flop (callbacks), status RC, mask/mode/request commands; `-dma2` and the page view as views with slot shift and `base` | items (per controller, per channel groups, the page block) | R4 |
-| 12 | mc146818 (`pc,rtc-cmos`, `-bank1`) | table+cb | index register (NMI bit), data window into the 256-byte RAM with the 15 named registers; time registers, A, B, C (RC) and D as callbacks | items: the RAM block, the indexes, the time base, timers, line | R4 |
-| 13 | hpet (`ia-pc,hpet`) | table+cb | 4 global and 3x3 timer registers, 64-bit with lanes; counter, comparator and config as callbacks | items | R4 |
-| 14 | acpi_pm (`acpi,pm-registers`) | table+cb | a table built at create from the board's layout; PM1 status (W1C), enable, control (sleep callback), timer (pure callback), GPE blocks; other offsets to the board's hooks (`OTHER`) | items | R4 |
-| 15 | pci config (`uam_pci_func`) | own table | names only (17.11); the CAM, ECAM, bus and MSI-X stay | kept | R4 |
-| 16 | ahci (`ahci`) | table+cb | globals and a 30-port bank of 15 registers (array by address); W1C, doorbell, reset and link callbacks; its `write_masked` | items (globals, per-port groups, sense, then the block devices by `CALL`) | R5 |
-| 17 | nvme (`nvme`) | table+cb | controller registers, INTMS/INTMC as set/clear aliases of one store, doorbell array, MSI-X forwarded by `OTHER` | kept (packed queue bit fields, namespaces) | R5 |
-| 18 | virtio_net (`virtio-net-mmio`) | table+cb | 22 registers, queue bank by QueueSel, feature windows by their selects, config window | items | R5 |
-| 19 | clint (`riscv,aclint`) | table+cb | msip array, mtimecmp array (64-bit, lanes), mtime (callback) | items, measured; kept if slower | R6a |
-| 20 | avr32_intc (`avr32,intc`) | table+cb | IPR, IRR, ICR arrays per group; `WHOLE`; big-endian | items | R6a |
-| 21 | pic32_intc (`pic32,intc`) | table+cb | INTCON, PRISS, INTSTAT, IPTMR, IFS/IEC/IPC/OFF arrays with SET/CLR/INV aliases; two tables chosen at create | items | R6a |
-| 22 | mcs51 sfr-byte (`uam,mcs51-sfr-byte`) | table+cb | one register reading `value & pins` (pure callback), write notifies the port | items: value, pins | R6b |
-| 23 | mcs51 serial (`uam,mcs51-serial`) | table+cb | SCON, SBUF by direction | kept (FIFO) | R6b |
-| 24 | vga (`vga`; `vga-memory` stays) | table+cb | the port registers with the mono/colour overlay, the sequencer, graphics, CRTC and attribute windows (attribute flip-flop and CRTC write protection in callbacks), the DAC with auto-increment callbacks | kept (scalars, the files, VRAM) | R6b |
-| 25 | pci CAM/bus, ECAM, MSI-X | hand | nothing (index/data with routing through bridges) | kept | names: R7 |
-| 26 | lapic (5 types) | hand | nothing (EOI hot path; access-record banking) | kept | names: R7 |
-| 27 | ide (3 types) | hand | nothing (command and PIO state machine) | kept | names: R7 |
-| 28 | fdc (2 types) | hand | nothing (command protocol) | kept | names: R7 |
-| 29 | cfi_flash | hand | nothing (command cycles, no registers) | kept | none |
-| 30 | i8259 (3 types) | hand | nothing (ICW/OCW decoded by value and sequence) | kept | names: R7 |
-| 31 | i8254 (2 types) | hand | nothing (latches and flip-flops) | kept | names: R7 |
-| 32 | i8042 (2 types) | hand | nothing (command protocol) | kept | names: R7 |
-| 33 | master-abort | hand | nothing (no registers) | stateless | none |
-| 34 | gic (2 types) | hand | nothing (banking by hart, claim on read) | kept | names: R7 |
-| 35 | test_finisher | hand | nothing (meaning by size) | stateless | none |
-| 36 | unimp | hand | nothing (no registers) | stateless | none |
-| 37 | unknown_mmio | hand | nothing (hash of addresses) | kept | none |
-| 38 | mcs51_timer | hand | nothing (`sync`, mode-dependent counters) | kept | names: R7 |
-| 39 | z80_ctc | hand | nothing (write sequences) | kept | names: R7 |
+| # | Family (types) | The table holds | Accesses | Peek | Save | Stage, commit |
+|---|---|---|---|---|---|---|
+| 1 | ipi (`uam,ipi`) | `DOORBELL[n]` as lines, built per instance | own (past the last doorbell: table, RAZ/WI) | table | kept; generated slower | R3 `a745ab0` |
+| 2 | gptimer (`uam,gptimer`) | CTRL (EN edge callback), STATUS (W1C), LOAD (restart), COUNT (pure read callback) | table, `write_masked` the library's | table | kept; generated restore 45.9 vs 39.3 ns | R2a `4e029ca` |
+| 3 | uart16550 (`16550a-uart`) | 12 registers on 8 offsets: direction pairs, the DLAB overlay, IIR's acknowledging read with a peek, FCR's clear, IER's edge; slots; `WHOLE`; both byte orders | own read for `LSR` and `RBR`; table for every other read and every write | table (all but `RBR`) | kept (FIFO); own `describe` | R2a `4e2aca5` |
+| 4 | plic (`riscv,plic0`) | PRIORITY, PENDING, ENABLEn arrays, THRESHOLD and CLAIM per context (claim: read callback with a peek), built per instance; `WHOLE` | own; table only past the populated registers (RAZ/WI) | table | kept | R2b `9b295ee` |
+| 5 | ioapic (`x86,ioapic`) | IOREGSEL (8 bits, `WHOLE`), IOWIN a window into ID, VER, ARB and `RTE[24].lo`/`.hi` (two views of a 64-bit store by `slsb`), EOI | own (IOREGSEL, IOWIN, EOI) | table | kept; generated restore slower | R2b `0ebcdcf` |
+| 6 | port92 (`pc,port92`) | `PORT92` (RESET, A20) | own: offset and size ignored (reached at offsets 1-3 through the CAM's pass-through) | table | kept | R3 `ad0f58f` |
+| 7 | postcode (`pc,postcode`) | `POST`, `KEEP` | own | table | kept | R3 `948130d` |
+| 8 | smi-port (`pc,smi-port`) | `APM_CNT` | own | table | kept; generated slower | R3 `acde847` |
+| 9 | debug-console (`debug-console`) | `DATA`, a pure constant read | own | table | stateless | R3 `a5c74d5` |
+| 10 | lpt (`pc,parallel`) | DATA (0xFF under DIR), STATUS (constant), CONTROL (6 bits) | own (unlisted reads 0xFF, which RAZ cannot give) | table | kept; generated slower | R3 `4757ad9` |
+| 11 | i8237 (`pc,8237-dma`, `-dma2`, `pc,dma-page`) | one table per controller over its state (ADDR/COUNT through the flip-flop with peeks, STATUS read-to-clear, the command ports, MASK); the second controller and the page bytes as stateless views (slots, `base`); write-only ports `OTHER` (0xFF) | own (all three) | table; the second controller's own (odd ports read 0xFF) | kept; generated not expressible | R4 `e287ecf` |
+| 12 | mc146818 (`pc,rtc-cmos`, `-bank1`) | INDEX (NMI bit), DATA a window into the RAM table (time registers as pure callbacks, A with UIP, C read-to-clear with a peek, the RAM ranges `KEEP`); bank 1 as a view | own | table | kept | R4 `d991a44` |
+| 13 | hpet (`ia-pc,hpet`) | CAP, GEN_CONF, GEN_INT_STS (W1C), MAIN_CNT (pure callback), `TIMn_CONF`/`TIMn_COMP[3]`, 64-bit with lanes | own; own reset op first, then the table's | table | kept; generated restore 99 vs 83 ns | R4 `eb43bf3` |
+| 14 | acpi_pm (`acpi,pm-registers`) | built per instance from the board's layout: PM1 status/enable/control, PM_TMR (pure), GPE0 blocks; other offsets `OTHER` to the board's hooks; a layout with no block gets no table | own | table (refused at `OTHER` offsets) | kept; generated restore 48 vs 40 ns | R4 `5300231` |
+| 15 | pci config (`uam_pci_func`) | names only, generated by the CAM and ECAM at a tool's request (17.11) | own (unchanged) | the bus's | kept | R7 `a562fe2` |
+| 16 | ahci (`ahci`) | 7 global registers and 15 per port as arrays over `nports` (`P[1].CLB`), built per controller | own, with its own `write_masked` | table | kept; generated restore 242 vs 90 ns | R5 `022e75e` |
+| 17 | nvme (`nvme`) | CAP, VS, INTMS/INTMC (W1S/W1C of one store), CC, CSTS, NSSR, AQA, ASQ, ACQ, the doorbell arrays, and the MSI-X table words and PBA as pure entries (17 entries); unlisted RAZ/WI | own | table (equal to a read at every 4-byte offset) | kept | R5 `3149fdd` |
+| 18 | virtio_net (`virtio-net-mmio`) | 27 entries: queue registers banked by QueueSel, features by their selects, the queue addresses as `slsb` halves, InterruptACK an `ALIAS_CLR` of InterruptStatus, `MAC[6]`, NetStatus | own; Status 0 runs `uam_regs_reset` | table (equal to a read at sizes 1, 2, 4) | kept; generated restore 121 vs 102 ns | R5 `c1dba53` |
+| 19 | clint (`riscv,aclint`) | `MSIP[n]`, `MTIMECMP[n]` (64-bit, lanes), MTIME (pure callback), built per instance | own | own read (17.12) | kept; generated restore 46 vs 38 ns | R6a `6eb3254` |
+| 20 | avr32_intc (`avr32,intc`) | `IPR[n]`, `IRR[n]` (`KEEP`), ICR3..ICR0 (pure callbacks, the manual's order); `WHOLE`; big-endian; built per instance | own | table (equal everywhere) | kept; generated restore 150 vs 133 ns | R6a `de8f4a9` |
+| 21 | pic32_intc (`pic32,intc`) | one of two templates per instance (24 or 29 entries): each register with its CLR/SET/INV aliases, INTSTAT and IPC as pure callbacks (their CLR/SET/INV names write-only), OFF on the variable layout | own | own read (17.12) | kept; generated not expressible | R6a `671049f` |
+| 22 | mcs51 sfr-byte (`uam,mcs51-sfr-byte`) | `SFR`: `value & pins` (pure), write callback notifies the port, `KEEP` (the reset value is per instance, set by the hook) | own | table | kept; generated restore 22.7 vs 19.5 ns | R6b `4136c75` |
+| 23 | mcs51 serial (`uam,mcs51-serial`) | SCON (fields), SBUF by direction | own | table | kept (FIFO) | R6b `77aa423` |
+| 24 | vga (`vga`; `vga-memory` stays) | the I/O ports with the mono/colour overlay on MISC_OUTPUT, windows into the CRTC, sequencer, graphics and attribute tables, the DAC with auto-incrementing callbacks; other ports `OTHER` (0xFF) | own | own, new (`io_peek`; the table's refuses the 0xFF ports) | kept (scalars, files, VRAM) | R6b `e7ffa63` |
 
-Outside `devices/`, in R7: the example board's `ext-id` (full; default save), the skills'
-examples `soc_uart`, `soc_timer`, `soc_intc`, `soc_reset` and the PC examples `i801_smbus`,
-`pch_spi` (table+cb), and `q35_mch` (PCI config; names). The skills' hand-written examples
-(`nor_flash`, `superio`, `ich9_lpc`, `reg_stride`, `master_abort_log`) stay; `reg_stride`
-stays as the adapter it teaches, and `device-anatomy.md` says a slot shift does the same
-inside a table device. The test boards' devices (`test,msgport`, `test,latch`,
-`test,reset-control`) and the unit tests' 48 stub tables stay hand-written: they test the
-bus contract.
+The hand-written families keep their decode, ops, reset and records; R7 gave the ten
+with registers a names-only table through the `regs` op (decision 5). What they cannot
+name is where the register an access reaches depends on state the access itself moves:
+the name would be the next register's (17.27).
+
+| # | Family (types) | Names | Not named | Commit |
+|---|---|---|---|---|
+| 25 | pci CAM/bus, ECAM, MSI-X | generated at ask (17.11); MSI-X through the capability | a function model's own registers | `a562fe2` |
+| 26 | lapic (`xapic`, `xapic-window`, `x2apic-msrs`, `tsc-deadline-msr`; `apic-bus` has none) | the architecture's names, the ISR/TMR/IRR arrays, the x2APIC MSRs, `IA32_TSC_DEADLINE` | which APIC the window reaches (the names are the same) | `a74d14a` |
+| 27 | ide (`ide-command`, `ide-control`, `ide-busmaster`) | the task file (the previous bytes by HOB), DEVICE_CONTROL/ALT_STATUS, the bus-master registers | command and PIO phases | `99b9f72` |
+| 28 | fdc (2 types) | SRA, SRB, DOR, TDR, MSR/DSR, FIFO; DIR/CCR | the FIFO's command and result phases | `915e33d` |
+| 29 | i8259 (3 types) | IRR or ISR by the OCW3 read select, IMR, the combined ICW/OCW write ports; ELCR1/2 | which ICW or OCW a write is | `a2d0b92` |
+| 30 | i8254 (2 types) | `COUNTER0..2`, CONTROL_WORD (fields); NMI_SC at port 61h | the byte phase, latches, read-back | `80c20ea` |
+| 31 | i8042 (2 types) | DATA; STATUS (read) / COMMAND (write) | the command phases | `9dcd4cd` |
+| 32 | gic (2 types) | GICD_*, GICC_*; the distributor's built per instance on first ask | banking by CPU (the names are the same) | `233f874` |
+| 33 | mcs51_timer | TCON, TMOD, TL0, TL1, TH0, TH1 with fields; its peek gives values | none | `73dccd5` |
+| 34 | z80_ctc | `CH[0..3]` | control word, time constant or vector | `0b98d5c` |
+
+Without registers, no table: cfi_flash, master-abort, test_finisher, unimp, unknown_mmio.
+
+Outside `devices/`: the example board's `ext-id` is a full table device with the default
+save (`951738f`); the skills' examples `soc_uart`, `soc_timer`, `soc_intc`, `soc_reset`
+(explicit item layouts in the last two), `i801_smbus` and `pch_spi` are on the library,
+with `device-anatomy.md`, the template and `check-layering.sh` (`325af41`). `nor_flash`,
+`superio`, `ich9_lpc`, `reg_stride` and `master_abort_log` stay hand-written, as do the
+test boards' devices and the unit tests' stubs (they test the bus contract).
 
 
 ### 17.17 The software float core: `include/uam/fp.h`
 
-An author header for ISA modules (audience of 4.5). Implementation in `src/fp/`:
-`fp_core.c` (unpack, round, pack, the arithmetic), `fp_conv.c` (conversions, compare,
-classify), `fp_elem.c` (the extended-format elementary functions, stage F7). Pure
-integer C11: no `float`, `double`, `long double`, `<math.h>` or `<fenv.h>` in `src/fp/`
-or in any FPU file of an ISA module after its stage (a test greps for them, 17.20).
+An author header for ISA modules (audience of 4.5). Implementation in `src/fp/`, built as
+`libuam-fp.a` inside `libuam`: `fp_int.h` (the 128-bit helpers, the unpacked form, the
+binary32/binary64 short paths and their rounder; not installed), `fp_core.c` (the format
+table, reading a value, the NaN rules, the one rounder, add, subtract, multiply, divide,
+square root, the fused multiply-adds, make), `fp_conv.c` (conversions, make-integral,
+scale, exponent and significand, remainder, compare, min/max, class, quiet), `fp_arch.c`
+(the five architectures' rule sets), `fp_elem.c` with `fp_elem_tab.h` (the 80-bit
+elementary functions and their constants, F7). Pure integer C11, compiled with
+`-mgeneral-regs-only` where the compiler takes it: no `float`, `double`, `long double`,
+`<math.h>` or `<fenv.h>` in `src/fp/` or in any ISA module's FPU file (17.20).
 
 ```c
-/* A value of one format. binary32: the low 32 bits of m. binary64: m. x80: the 64-bit
- * significand with its explicit integer bit in m, sign and 15-bit exponent in se.
- * Every unused bit is 0. */
+/* A value of one format. binary32: the bits in the low 32 bits of m. binary64: the bits
+ * in m. x80: the 64-bit significand with its explicit integer bit (bit 63) in m, the sign
+ * (bit 15) and the 15-bit biased exponent in se. Every bit a format does not use is 0 in
+ * a result; in an operand it is ignored. */
 typedef struct uam_fpv { uint64_t m; uint16_t se; } uam_fpv;
 
 typedef enum uam_fp_fmt { UAM_FP_B32, UAM_FP_B64, UAM_FP_X80 } uam_fp_fmt;
 
-enum uam_fp_rm { UAM_FP_RNE, UAM_FP_RTZ, UAM_FP_RUP, UAM_FP_RDN, UAM_FP_RMM };
-
-/* What an operation raised. ORed into the context's flags; the module maps them. */
-#define UAM_FP_INVALID    (1u << 0)
-#define UAM_FP_DIVZERO    (1u << 1)
-#define UAM_FP_OVERFLOW   (1u << 2)
-#define UAM_FP_UNDERFLOW  (1u << 3)   /* tiny and inexact (IEEE 754 7.5, default handling) */
-#define UAM_FP_INEXACT    (1u << 4)
-#define UAM_FP_TINY       (1u << 5)   /* tiny by the arch's rule, exact or not */
-#define UAM_FP_ROUNDED_UP (1u << 6)   /* |result| > |exact result| (PowerPC FR, x87 C1) */
-#define UAM_FP_DENORMAL   (1u << 7)   /* an operand was subnormal, before DAZ */
-#define UAM_FP_INV_SNAN   (1u << 8)   /* the causes of INVALID, set with it */
-#define UAM_FP_INV_ISI    (1u << 9)   /* inf - inf */
-#define UAM_FP_INV_IMZ    (1u << 10)  /* inf * 0 */
-#define UAM_FP_INV_ZDZ    (1u << 11)  /* 0 / 0 */
-#define UAM_FP_INV_IDI    (1u << 12)  /* inf / inf */
-#define UAM_FP_INV_SQRT   (1u << 13)  /* sqrt of a negative */
-#define UAM_FP_INV_CVI    (1u << 14)  /* to integer: NaN, infinity, out of range */
-#define UAM_FP_INV_CMP    (1u << 15)  /* a signalling compare with a NaN */
-
-/* What an architecture fixes. A const per ISA module (and per model where they differ). */
+/* An architecture's fixed rules. A const per architecture; the five below are the
+ * architectures ember has, defined in the core (src/fp/fp_arch.c) so that the core's own
+ * tests check each set. */
 typedef struct uam_fp_arch {
     const char *name;
-    uint8_t  nan;      /* UAM_FP_NAN_DEFAULT: every NaN result is the default NaN;
-                        * UAM_FP_NAN_FIRST: the first NaN operand in the order passed,
-                        *   quieted; the default NaN for an invalid operation;
-                        * UAM_FP_NAN_X87: the x87 rule (quiet over signalling, then the
-                        *   larger significand, then the positive one) */
-    uint8_t  snan;     /* UAM_FP_SNAN_IEEE: the top fraction bit set means quiet;
-                        * UAM_FP_SNAN_LEGACY: set means signalling (MIPS legacy NaNs);
-                        * UAM_FP_SNAN_NONE: no NaN signals (every NaN is quiet) */
-    uint8_t  tiny;     /* UAM_FP_TINY_BEFORE or _AFTER rounding */
-    uint8_t  imz_qnan; /* 1: inf*0 + a quiet NaN in a fused multiply-add raises INVALID */
-    uam_fpv  dnan[3];  /* the default NaN of each format, by uam_fp_fmt */
+    uint8_t  nan;       /* enum uam_fp_nan_rule */
+    uint8_t  snan;      /* enum uam_fp_snan_rule */
+    uint8_t  tiny;      /* enum uam_fp_tiny_rule */
+    uint8_t  imz_qnan;  /* 1: a fused multiply-add whose product is inf * 0 raises
+                         * INVALID|INV_IMZ even when the addend is a NaN (quiet or
+                         * signalling); the result is still the NaN the rule picks */
+    uam_fpv  dnan[3];   /* the default NaN of each format, by uam_fp_fmt */
 } uam_fp_arch;
 
-/* What an operation is done under: set by the module from its control register. */
+extern const uam_fp_arch uam_fp_mips;    /* MIPS32 release 2 CP1, legacy NaNs */
+extern const uam_fp_arch uam_fp_ppc;     /* PowerPC (classic and Book E FPU) */
+extern const uam_fp_arch uam_fp_xtensa;  /* Xtensa floating-point coprocessor */
+extern const uam_fp_arch uam_fp_sse;     /* x86 SSE/SSE2 */
+extern const uam_fp_arch uam_fp_x87;     /* x86 x87 */
+
 typedef struct uam_fp_ctx {
     const uam_fp_arch *arch;
-    uint8_t  rm;       /* enum uam_fp_rm */
-    uint8_t  prec;     /* x80 results: 24, 53 or 64 significand bits, the exponent range
-                        * staying the format's (x87 precision control); 0: the format's */
-    uint8_t  ftz;      /* a tiny result becomes a zero of its sign, raising UNDERFLOW and
-                        * INEXACT (MIPS FCSR.FS, SSE FTZ with underflow masked) */
-    uint8_t  daz;      /* a subnormal operand is read as a zero of its sign */
-    uint8_t  wrap;     /* on overflow or underflow, deliver the exponent-wrapped result
-                        * (the bias adjustment of IEEE 754-1985 7.3/7.4 trap handlers:
-                        * 192, 1536, 24576 for the three formats) */
-    unsigned flags;    /* out: ORed by every operation */
+    uint8_t  rm;        /* enum uam_fp_rm */
+    uint8_t  prec;      /* x80 results of add, sub, mul, div and sqrt only: 24, 53 or 64
+                         * significand bits, the exponent range staying the format's (x87
+                         * precision control, which names these five operations); 0: the
+                         * format's */
+    uint8_t  ftz;       /* enum uam_fp_ftz_rule */
+    uint8_t  daz;       /* a subnormal operand (an x80 pseudo-denormal too) is read as a zero
+                         * of its sign; DENORMAL is still raised */
+    uint8_t  wrap;      /* UAM_FP_WRAP_*: on an overflow (underflow) so enabled, deliver the
+                         * result scaled by 2^-k (2^k) and rounded to the full range: k = 192,
+                         * 1536, 24576 for binary32, binary64, x80 (IEEE 754-1985 7.3/7.4) */
+    uint32_t flags;     /* out: ORed by every operation */
 } uam_fp_ctx;
+```
 
-/* Arithmetic. `f` is the operands' format, `rf` the result's: a result is rounded once,
- * to rf's precision and exponent range (PowerPC's single-precision results of double
- * operands). rf is no wider than f. */
+`rm` is `enum uam_fp_rm` (RNE, RTZ, RUP, RDN, RMM). The fixed rules: `nan` DEFAULT, FIRST
+(the first NaN operand in the operation's order, quieted) or X87 (quiet over signalling,
+then the larger significand, then the positive one); `snan` IEEE, LEGACY (MIPS) or NONE;
+`tiny` BEFORE or AFTER rounding. `ftz` is OFF, TINY (SSE's FTZ with underflow masked) or
+SUBNORMAL (MIPS FS); `wrap` holds `UAM_FP_WRAP_OVERFLOW` and `_UNDERFLOW`. The flag word
+(`flags`, only ever ORed) has INVALID, DIVZERO, OVERFLOW, UNDERFLOW, INEXACT, then TINY
+(tiny by the arch's rule, exact or not), ROUNDED_UP (PowerPC FR, x87 C1) and DENORMAL,
+and the causes of INVALID set with it: SNAN, ISI, IMZ, ZDZ, IDI, SQRT, CVI, CMP, and
+since step 4's work UNSUP (an x80 encoding the format does not define), REM and DOMAIN.
+
+```c
+/* `f` is the operands' format, `rf` the result's: a result is rounded once, to rf's
+ * precision and exponent range (PowerPC's single-precision results of binary64 operands).
+ * rf is no wider than f. A NaN result in a narrower rf keeps the top of the payload. */
 uam_fpv uam_fp_add(uam_fp_ctx *c, uam_fp_fmt rf, uam_fp_fmt f, uam_fpv a, uam_fpv b);
 uam_fpv uam_fp_sub(uam_fp_ctx *c, uam_fp_fmt rf, uam_fp_fmt f, uam_fpv a, uam_fpv b);
 uam_fpv uam_fp_mul(uam_fp_ctx *c, uam_fp_fmt rf, uam_fp_fmt f, uam_fpv a, uam_fpv b);
 uam_fpv uam_fp_div(uam_fp_ctx *c, uam_fp_fmt rf, uam_fp_fmt f, uam_fpv a, uam_fpv b);
 uam_fpv uam_fp_sqrt(uam_fp_ctx *c, uam_fp_fmt rf, uam_fp_fmt f, uam_fpv a);
-/* a*b + d with one rounding. neg: UAM_FP_NEG_PRODUCT, UAM_FP_NEG_ADDEND, UAM_FP_NEG_RESULT
- * (a NaN result is not negated). NaN order for UAM_FP_NAN_FIRST: a, b, d. B32 and B64. */
-uam_fpv uam_fp_fma(uam_fp_ctx *c, uam_fp_fmt rf, uam_fp_fmt f, uam_fpv a, uam_fpv b,
-                   uam_fpv d, unsigned neg);
-/* Remainder: UAM_FP_REM_NEAREST (IEEE remainder) or UAM_FP_REM_TRUNC; with max_step
- * nonzero a partial remainder when the exponents differ by more (x87 FPREM/FPREM1:
- * *partial set, *quot the low three quotient bits of the step). */
-uam_fpv uam_fp_rem(uam_fp_ctx *c, uam_fp_fmt f, uam_fpv a, uam_fpv b, unsigned how,
-                   unsigned max_step, unsigned *quot, bool *partial);
-uam_fpv uam_fp_round_int(uam_fp_ctx *c, uam_fp_fmt f, uam_fpv a, bool raise_inexact);
-uam_fpv uam_fp_scaleb(uam_fp_ctx *c, uam_fp_fmt f, uam_fpv a, int64_t n);
-uam_fpv uam_fp_logb(uam_fp_ctx *c, uam_fp_fmt f, uam_fpv a);   /* exact, as a value */
-
-/* Conversions. */
-uam_fpv  uam_fp_convert(uam_fp_ctx *c, uam_fp_fmt rf, uam_fp_fmt f, uam_fpv a);
-/* To an integer of `bits` (16, 32, 64), signed or not, in mode rm, after scaling by 2^scale
- * (exact). Out of range, NaN or infinity: the value saturated by sign (a NaN as
- * positive) and INVALID|INV_CVI; the module substitutes its architecture's value. */
-uint64_t uam_fp_to_int(uam_fp_ctx *c, uam_fp_fmt f, uam_fpv a, unsigned bits,
-                       bool is_signed, uint8_t rm, int scale);
-uam_fpv  uam_fp_from_int(uam_fp_ctx *c, uam_fp_fmt rf, uint64_t v, unsigned bits,
-                         bool is_signed, int scale);
-
-/* Compare: UAM_FP_LT, _EQ, _GT, _UN. signalling: any NaN raises INVALID|INV_CMP;
- * otherwise only a signalling NaN does (INVALID|INV_SNAN). */
-int      uam_fp_compare(uam_fp_ctx *c, uam_fp_fmt f, uam_fpv a, uam_fpv b, bool signalling);
-/* Class, with the sign in UAM_FP_C_NEG: ZERO, SUBNORMAL, NORMAL, INF, QNAN, SNAN,
- * UNSUPPORTED (an x80 encoding the format does not define; pseudo-denormals are
- * SUBNORMAL). Needs the arch for the signalling convention. */
-unsigned uam_fp_class(const uam_fp_arch *arch, uam_fp_fmt f, uam_fpv a);
-uam_fpv  uam_fp_quiet(const uam_fp_arch *arch, uam_fp_fmt f, uam_fpv a);
-
-/* Elementary functions on x80 (stage F7). Deterministic on every host; NOT correctly
- * rounded and NOT the bits any processor produces: the error is below one unit in the
- * last place of the 64-bit significand over the domains the x87 defines, and the result
- * is the same on every host and every build. *range is set when the operand is outside
- * the function's domain (|x| >= 2^63 for the trigonometric ones); the operand is then
- * returned unchanged. */
-uam_fpv uam_fp_x80_exp2m1(uam_fp_ctx *c, uam_fpv x);                /* 2^x - 1 */
-uam_fpv uam_fp_x80_ylog2x(uam_fp_ctx *c, uam_fpv y, uam_fpv x);     /* y * log2(x) */
-uam_fpv uam_fp_x80_ylog2xp1(uam_fp_ctx *c, uam_fpv y, uam_fpv x);   /* y * log2(x + 1) */
-uam_fpv uam_fp_x80_atan2(uam_fp_ctx *c, uam_fpv y, uam_fpv x);
-uam_fpv uam_fp_x80_tan(uam_fp_ctx *c, uam_fpv x, bool *range);
-void    uam_fp_x80_sincos(uam_fp_ctx *c, uam_fpv x, uam_fpv *s, uam_fpv *co, bool *range);
 ```
 
-**Inside.** One unpacked form for every format: class, sign, a 32-bit exponent and a
-128-bit significand in two `uint64_t` with a sticky bit. 128 bits hold a binary64
-product (106 bits) and its alignment with an addend, so the fused multiply-add of
-binary64 is exact before its one rounding; x80 has no fused multiply-add (no ISA needs
-it). One rounder takes the significand bits and exponent range of the target (binary32,
-binary64, x80 at 24, 53 or 64 bits), the mode, the tininess rule, `ftz` and `wrap`, and
-returns the flags; it is the f80 rounder's 128-bit scheme (`isa/x86/x86_f80.c:113-137`)
-with the Xtensa rounder's modes and flags (`isa/xtensa/xtensa_fpu.c:105-152`). The
-64x64-to-128 multiply, the 128-by-64 divide and count-leading-zeros are written in portable
-C; where the compiler has `unsigned __int128` or `__builtin_clzll` they may use them,
-behind one macro, and must give the same bits (17.20 tests both).
+The fused multiply-add (`uam_fp_fma`, binary32 and binary64) takes `UAM_FP_NEG_PRODUCT`,
+`_NEG_ADDEND`, `_NEG_RESULT` and `_ORDER_ADB` (NaN order a, d, b: PowerPC's frA, frB,
+frC); `uam_fp_fma_scaled` multiplies the sum by `2^scale` before its one rounding
+(Xtensa DIVN.S).
+
+The rest of the header, in short (its comments give each rule in full):
+
+- `uam_fp_rem` (exact remainder, nearest or truncated quotient, `*quot` the low three
+  quotient bits; with `max_step` nonzero, one partial step when the exponents differ by
+  more: the x87's FPREM/FPREM1 with 63), `uam_fp_round_int` (in `c->rm`, a zero keeping
+  its sign, INEXACT only when asked), `uam_fp_scaleb`, `uam_fp_logb` (exact; zero gives
+  -inf with DIVZERO), `uam_fp_significand` (with `logb`, FXTRACT).
+- Conversions: `uam_fp_convert` (rounded, `prec` not applied), `uam_fp_widen` (exact, no
+  context: a signalling NaN stays signalling, for PowerPC `lfs` and the x87's memory
+  operands), `uam_fp_to_int` (1 to 64 bits, signed or not, in a given mode after scaling
+  by `2^scale`; out of range, NaN or infinity saturates by sign with INVALID|INV_CVI and
+  the module substitutes its architecture's value), `uam_fp_from_int`, `uam_fp_make`
+  (`(-1)^neg * sig * 2^exp` rounded: constants and Xtensa's step seeds).
+- `uam_fp_compare` (LT, EQ, GT, UN; signalling or quiet), `uam_fp_minmax` (the x86
+  rule), `uam_fp_class` (pseudo-denormals are subnormal), `uam_fp_quiet`, and the inline
+  `uam_fp_abs`, `uam_fp_neg`, `uam_fp_copysign` (no flags).
+- The x80 elementary functions (F7, ABI 54): `uam_fp_x80_exp2m1`, `_ylog2x`,
+  `_ylog2xp1`, `_atan2`, `_tan`, `_sincos`. Deterministic on every host; not correctly
+  rounded and not the bits of any processor: the error is below one unit in the last
+  place of the 64-bit significand over the x87's domains (and beyond them where the
+  mathematical value exists). A result is rounded once, in `c->rm` at 64 bits (`prec`
+  does not apply: the x87's precision control names only add, subtract, multiply, divide
+  and square root), with the flags of that rounding and DENORMAL; a logarithm of a
+  negative value or a trigonometric function of an infinity raises INVALID|INV_DOMAIN.
+  `tan` and `sincos` set `*range` and return the operand unchanged when `|x| >= 2^63`.
+
+**Inside.** One unpacked form for every format: a sign, an exponent and a 128-bit
+significand in two `uint64_t` whose bit 0 is sticky. 128 bits hold a binary64 product and
+its alignment with an addend, so the fused multiply-add is exact before its one rounding;
+x80 has none (no ISA needs it; an x80 `fma` gives the default NaN with INV_UNSUP). One
+rounder takes the target's precision and exponent range (binary32, binary64, x80 at 24, 53
+or 64 bits; a subnormal x80 result at 24 or 53 bits keeps that precision's last place,
+`8841209`), the mode, the tininess rule, `ftz` and `wrap`, and reports the flags. The
+x87's and Xtensa's rounders were merged into it, neither kept.
+
+**Short paths** (`91fd482`, after F2's first measurement put Xtensa at 2.1x to 2.8x its
+old time): every binary32 and binary64 operation first tries its common case on the
+packed bits in 64-bit words, rounded by `uam_fpi_round_short` to the general rounder's
+bits and flags; special operands, `wrap` and `ftz` go the general way. fpbench, binary32,
+ns per call: add 20.7 to 5.7, multiply 13.9 to 4.5, fused multiply-add 28.4 to 8.7,
+square root 113 to 5.3, compare 8.3 to 2.1. x80 has short paths for make-integral,
+scale, exponent and significand (`c64baf2`).
+
+**The elementary functions** (`fp_elem.c`, `ac1f838`) use fixed-point Horner series in
+128 bits after table-driven argument reduction (log2 by `1/c` at `c = j/256`; `2^x - 1`
+by `x = n + i/64 + f`; atan by `c = j/64`; sine, cosine and tangent by `x * 2/pi` with
+`2/pi` to 256 bits, exact, and a table of `sin` and `cos` of `j pi/128`), about 2^-118
+relative before the one rounding. No 80-bit value below 2^63 lies closer than 2^-68.86 to
+a multiple of `pi/2` in units of `pi/2` (`tests/fp/pi_distance.py`, from the continued
+fraction of `2/pi`), so at least 124 bits of the reduced argument are right; a real x87
+reduces with a 66-bit pi and gives other values for large arguments. The tables are
+written by `tests/fp/gen_fp_elem_tab.py` and checked by the `fp-elem-tab` test.
+
+**Portability.** The 64x64 multiply and 128-by-64 divide use the compiler's 128-bit
+integer, and the leading-zero count its builtin, where they exist; with `UAM_FP_PORTABLE`,
+or without them, all three are plain 64-bit C, and the test is built both ways (17.20).
 
 ### 17.18 What stays in each module
 
 The core computes values and flags. The module keeps: decoding; its control and status
 register and how flags accumulate there (MIPS Cause/Flags/Enables, PowerPC's FPSCR with
 FX, FEX, VX, the nine VX bits from the `INV_*` causes, FR from `ROUNDED_UP`, FI from
-`INEXACT`, FPRF from the class; x87 FSW and C0-C3; MXCSR; Xtensa FSR); traps and whether
-the destination is written; the architecture's integer result on an invalid conversion;
-min/max (x86's rule); the estimate instructions' formulas; bit operations (abs, neg,
-copysign, fsel, moves); and anything the architecture leaves undocumented (Xtensa's
-division and square-root step instructions, whose seeds and exponent steps stay module
-code, their arithmetic going through the core).
+`INEXACT`, FPRF from the class; x87 FSW and C0-C3; MXCSR; Xtensa FSR), each mapped from
+the flag word by a table; traps and whether the destination is written; the
+architecture's integer result on an invalid conversion; the exception precedence it
+defines (SSE's DE after IE and ZE per element; an x87 stack fault suppressing the rest);
+the estimate instructions' formulas; bit operations (abs, neg, copysign, fsel, moves);
+x87 operand classes, read off the fields for speed (`4adea29`); and anything the
+architecture leaves undocumented (Xtensa's division and square-root step instructions,
+whose seeds and exponent steps stay module code, their arithmetic going through the
+core).
 
-### 17.19 Each copy, and what goes
+### 17.19 Each copy, and what went
 
-| Copy | Parameters | What goes | What stays |
+Lines before step 4 and at `c403987`.
+
+| Copy | Parameters | What went | What stays |
 |---|---|---|---|
-| Xtensa, `xtensa_fpu.c` (668) | `nan` DEFAULT, `snan` NONE, `tiny` as the code (before), `imz_qnan` 0, default NaN 0x7FC00000; MADDN at RNE with its flags dropped; FLOAT.S/TRUNC.S through `scale` | `f_add`, `f_mul`, `f_fma`, `round_pack`, `add_round`, `f_to_int`, `f_from_int`, `clz64` | decode, FSR/FCR, compares' predicate table, the step instructions' seeds and exponent steps |
-| PowerPC, `ppc_fpu.c` (543) | `nan` FIRST (frA, frB, frC as each instruction orders them), IEEE, before, `imz_qnan` 1, default NaN 0x7FF8000000000000; single results with `rf` B32; `wrap` from OE/UE (17.22) | `compute`, `host_rm`, every `fesetround`/`fetestexcept`, the round-to-odd single path, `fma`/`nearbyint` from libm | FPSCR logic, suppression under VE/ZE, the program exception, fsel, fctiw's 0xFFF80000 high word, fres/frsqrte formulas (now on the core: a correctly rounded single reciprocal; sqrt then divide, two roundings) |
-| MIPS, `mips_fpu.c` (587) | `nan` DEFAULT, `snan` LEGACY, before, default NaNs 0x7FBFFFFF / 0x7FF7FFFFFFFFFFFF; `ftz` from FCSR.FS | `host_op`, `host_x`, `widen`, the two evaluations, every fenv call | decode, FCSR commit and traps, unfused MADD/MSUB/NMADD/NMSUB as two core operations, RECIP and RSQRT formulas, the conversions' 0x7FFF.. result |
-| SSE, `x86_sse_fp.c` (324) | `nan` FIRST (first source, then second), IEEE, after, default NaNs 0xFFC00000 / 0xFFF8000000000000; `daz` from MXCSR.DAZ, `ftz` from MXCSR.FTZ with UM set | `arith_f`, `arith_d`, `fp_begin`/`fp_end`, the union `fv`, every host operation | decode, MXCSR, MIN/MAX, compare predicates, RCP/RSQRT formulas, the integer indefinite |
-| x87, `x86_x87.c` (611) on `x86_f80.c` (574) | `nan` X87, IEEE, after, default NaN the indefinite FFFF:C000000000000000 (and the B32/B64 ones for stores); `rm` from FCW.RC, `prec` from FCW.PC | `x86_f80.c` whole (its type becomes `uam_fpv`; the memory format load and store stay in `x86_x87.c`), the `long double` bridge, `<math.h>` (stage F7) | the stack, FSW/FCW/FTW, C0-C3, stack faults, FXAM, the instruction forms, FNSAVE/FRSTOR layouts |
+| Xtensa, `xtensa_fpu.c` (668 to 463) | `uam_fp_xtensa`: `nan` DEFAULT, `snan` NONE, tininess before, `imz_qnan` 0, default NaN 0x7FC00000; MADDN at RNE with its flags dropped; DIVN.S as `uam_fp_fma_scaled`; FLOAT.S/TRUNC.S through `scale` | the module's rounder, adder, multiplier, fused multiply-add, conversions and `clz64`; the compares' own key order (the core's compare is cheap enough) | decode, FSR/FCR, the compares' predicates as masks over the core's outcome, the step instructions' seeds and exponent steps, UTRUNC.S's substitution |
+| PowerPC, `ppc_fpu.c` (543 to 417) | `uam_fp_ppc`: `nan` FIRST (frA, frB, frC; `ORDER_ADB` for the multiply-adds), IEEE, before, `imz_qnan` 1, default NaN 0x7FF8000000000000; single results with `rf` B32; `wrap` from OE/UE (17.22) | `compute`, `host_rm`, every `fesetround`/`fetestexcept`, the round-to-odd single path, `fma`/`nearbyint` from libm | FPSCR logic, suppression under VE/ZE, the program exception, fsel, fctiw's 0xFFF80000 high word, fres (a correctly rounded single reciprocal) and frsqrte (square root then divide, two roundings) on the core |
+| MIPS, `mips_fpu.c` (587 to 473) | `uam_fp_mips`: `nan` DEFAULT, `snan` LEGACY, before, default NaNs 0x7FBFFFFF / 0x7FF7FFFFFFFFFFFF; `ftz` SUBNORMAL from FCSR.FS | `d_arith`'s two evaluations, `widen`, the round-to-odd singles, every fenv call | decode, FCSR commit and traps, unfused MADD/MSUB/NMADD/NMSUB as two core operations, RECIP (`div`) and RSQRT (`sqrt` then `div`), the conversions' 0x7FFF.. result |
+| SSE, `x86_sse_fp.c` (324 to 399) | `uam_fp_sse`: `nan` FIRST (first source, then second), IEEE, after, default NaNs 0xFFC00000 / 0xFFF8000000000000; `daz` from MXCSR.DAZ, `ftz` TINY from MXCSR.FTZ with UM set; the estimates always with `daz` and `ftz` | `arith_f`, `arith_d`, `fp_begin`/`fp_end`, the union `fv`, every host operation and cast | decode, MXCSR, DE's precedence, MIN/MAX (`uam_fp_minmax`), compare predicates, RCP/RSQRT formulas, the integer indefinite |
+| x87, `x86_x87.c` (611, on `x86_f80.c` 574, to 775) | `uam_fp_x87`: `nan` X87, IEEE, after, default NaN the indefinite FFFF:C000000000000000 (and the B32/B64 ones for stores); `rm` from FCW.RC, `prec` from FCW.PC | `x86_f80.c` whole (the registers are `uam_fpv`; the 80-bit memory load and store, used by FXSAVE/FXRSTOR, the hart record and gdb, moved into `x86_x87.c`); the transcendentals' `long double` bridge (in `x86_x87_host.c` between F6 and F7, then deleted) | the stack, FSW/FCW/FTW, C0-C3, stack faults, FXAM, the instruction forms, FNSAVE/FRSTOR layouts |
 
-After F7 nothing in the tree includes `<fenv.h>`, and `m_dep` leaves `meson.build` if
-nothing else needs it (`src/host/hostloop.c` uses `double` for real-time pacing only, no
-libm function, to be confirmed by the stage).
+Since F7 nothing in `src/`, `isa/`, `devices/`, `boards/` or `include/` includes
+`<math.h>` or `<fenv.h>`, and `m_dep` left the top-level `meson.build`: the library, the
+host loop and `uam-run` link no libm (the host loop's real-time pacing uses `double`
+arithmetic, no libm function). Three unit tests compare against the host's own
+arithmetic and link it: `test_f80`, `test_ppc_fpu`, `test_xtensa_fpu`.
 
 ### 17.20 Tests
 
-- **The core's own vectors.** `tests/fp/gen_fp_vectors.py` computes results from exact
-  rational arithmetic (Python's `fractions`; square roots by integer square root at
-  enough bits), from the two generators the tree has (`tests/firmware-pic32/gen_fpvectors.py`,
-  `tests/isa-xtensa/gen-fpu-vectors.py`): every operation of 17.17 but the elementary
-  functions, in the three formats, five rounding modes, each architecture's parameter
-  set, `ftz`, `daz`, `wrap`, and x80 at precisions 24, 53, 64; operands from edge lists and
-  a seeded generator (near-ties, near-overflow, near-underflow, subnormals, NaNs of both
-  kinds, cancellation). Built at build time; `tests/unit/test_fp.c` checks result bits and
-  the whole flag word. The test is built twice, with the portable multiply, divide and
-  count and with the compiler's wide ones, and both must pass.
-- **Each copy's own pin, before it is replaced:** PowerPC's golden file
-  (`tests/unit/ppc_fpu_golden.txt`, 7 002 080 cases); Xtensa's vectors
-  (`test_xtensa_fpu`, 13 029 plus the toolchain's sequences); `test_f80`'s digest
-  (0x7ACC62C1699CACBF over the first 100 000 pairs) and its bit-for-bit comparison with the
-  host x87 on an x86-64 host. Two pins are added before their conversions, against the
-  current code: `tests/unit/test_mips_fpu.c` (the PIC32 generator's vectors run through the
-  MIPS helper directly, so MIPS is checked without the PIC32 cross compiler) and
-  `tests/unit/test_x86_sse_fp.c` (a golden file of hashed groups like PowerPC's, every SSE
-  float instruction x 4 modes x MXCSR states, recorded on an x86-64 host, whose
-  instructions compute the architecture's results for every case the current code handles
-  correctly). An x87 instruction-layer golden file (`test_x87`, through the helper, flags
-  and C0-C3 included) is added before F6.
-- **A conversion commit leaves its pin unchanged; a correction commit moves exactly the
-  cases 17.22 lists for it,** and the pin is re-recorded in that commit with the
-  moved groups named in its message.
-- **No host float:** a test (`tests/fp/no-host-float.sh`, suite `unit`) fails when `float`,
-  `double`, `long double`, `math.h` or `fenv.h` appears in `src/fp/` or a converted FPU
-  file.
-- **A second host.** The unit suite run on AArch64 Linux, cross-built with
-  `cross/aarch64-linux-gnu.ini` (`README.md:93`), must give the same golden hashes and
-  digests: in F1 (the core) and in every conversion stage. Where no AArch64 host is at hand
-  the stage says so, and the user runs it.
-- **Speed.** No bench runs float (`docs/jit-perf.md` has no float figure). Each conversion
-  stage times its ISA's helper over its pin before and after (ns per call, best of five).
-  The core is allowed to be slower than the host-float copies it replaces (correctness
-  first, rule 10) but not by more than 2x; a stage over that stops (17.24).
+- **The core's own vectors.** `tests/fp/gen_fp_vectors.py` computes results with exact
+  rational arithmetic (square roots by integer square root at enough bits) when the tree
+  is built: every operation of 17.17 in the three formats, five rounding modes, each
+  architecture's set, `ftz`, `daz`, `wrap`, x80 at precisions 24, 53 and 64, operands from
+  edge lists and a seeded generator (near-ties, near-overflow, near-underflow, subnormals,
+  NaNs of both kinds, cancellation), a group aimed at the short paths' every alignment and
+  carry, and 67 940 elementary-function vectors whose references narrow an interval until
+  both its ends round alike: 592 344 vectors in all. `tests/unit/test_fp.c` checks result
+  bits and the whole flag word (for the elementary functions: the correctly rounded
+  result or its other neighbour, with that neighbour's flags) and prints a digest,
+  `0x23bfe03ec4b7035c` at `c403987` (the elementary vectors' own: `0xb31712006b0e8dfd`).
+  It runs as `fp` and as `fp-portable` (the core compiled with `UAM_FP_PORTABLE`), which
+  must print the same digest. A digest moves only in a commit that adds vectors or changes
+  a rule, vectors first: `0xbf62e6332cf25149` (F1), `0xdc463fe1c3b7c731` (the short paths'
+  vectors), `0xecaf683dc06ec4d4` (the reduced-precision subnormals, F6),
+  `0x23bfe03ec4b7035c` (F7). `fpbench` (`tests/bench/fpbench.c`) times each operation.
+- **Each copy's own pins.** Before its conversion, each ISA got a per-instruction golden
+  file recorded from the unchanged code, every instruction form in every rounding mode
+  and control-register environment over the same operands, hashed per group, checking
+  that nothing but the destination and the status register changes (`--write`, `--dump`,
+  `--time`; rewritten only by hand):
+
+  | ISA | Pins | Size |
+  |---|---|---|
+  | Xtensa | `xtensa_fpu_pin` (`7b6396a`); `xtensa_fpu` (33 450 vector checks, before step 4) | 140 groups, 2 695 496 cases, the toolchain's four division and square-root sequences included |
+  | PowerPC | `ppc_fpu_pin` (`387f0c6`, environments clear, sticky, `vzx`, `oeue`); `ppc_fpu` (`ppc_fpu_golden.txt`, before step 4) | 578 groups, 3 604 968 cases; 7 002 080 |
+  | MIPS | `mips_fpu` (the PIC32 generator's 2480 vectors through the helper, FR 1 and 0) and `mips_fpu_pin` (`68ab044`) | 1552 groups, 9 473 920 cases |
+  | SSE | `x86_sse_fp` (`64f01ee`, through `x86_h_sse`: clear, sticky, daz, ftz, dazftz, unmasked) | 1512 groups, 8 113 128 cases |
+  | x87 | `x87` (`e8e2bbf`, through `x86_h_x87`: per RC and PC; clear, sticky, unmasked, empty and full stack); `f80` (the 80-bit operations, digest 0x7ACC62C1699CACBF, and a bit-for-bit comparison with the host's x87 on an x86-64 host) | 5875 groups, 13 183 675 cases |
+
+- **A conversion commit left its pins unchanged** (old deviations reproduced by explicit,
+  commented steps); **each correction commit moved only its own cases**, re-recorded in
+  that commit with the moved groups and case counts in its message (17.22).
+- **No host float:** `tests/fp/no-host-float.sh` (suite `unit`) checks the sources
+  (`src/fp/` and the five FPU files: no float type, no float header, no float builtin, the
+  128-bit integer only behind its switch), the names `libuam-fp.a` needs (no software
+  float call, no libm), and the library's disassembly (no x87 or SSE/AVX arithmetic or
+  conversion on x86-64, no floating-point instruction on AArch64; register moves not
+  counted, an AArch64 `fmov` with a general register included, `c403987`), after a
+  positive control it must catch; since F7 also `x86_x87.c`'s object in `libuam-x86.a`.
+- **A second host.** Every float stage ran its pins and the core's vectors on AArch64
+  Linux (a cross build with `cross/aarch64-linux-gnu.ini`, run under user-mode
+  emulation): the same golden files and digests. The old code's own pins already differed
+  there for SSE (612 groups: the NaN chosen from two NaNs, the default NaN's sign,
+  tininess, and the x86-64 host's inexact leak); after F5 both hosts agree.
+- **Speed.** No bench runs float. Each conversion stage timed its helper over its pin
+  (`--time`, interleaved, one core) before and after, bar 2x. Xtensa first missed it
+  (2.1x to 2.8x) and the core gained its short paths; at the end: Xtensa 0.99x to 1.49x,
+  PowerPC 0.13x to 0.89x, MIPS 0.07x to 1.43x, SSE 0.29x to 1.11x, x87 arithmetic at most
+  1.77x (geometric mean about 1.2x; FSQRT 0.58x), the transcendentals all faster (F2XM1
+  72 to 34 ns, FSINCOS 145 to 58 ns).
 
 ### 17.21 Settling the float inventory's questions
 
-| # | Question | Answer, and why |
+| # | Question | Answer, and how it was settled |
 |---|---|---|
-| 1 | Reference where today is host-dependent | The architecture's manual: SSE's NaN choice, default NaN and after-rounding tininess as the x86 manual defines them; the x87 transcendentals by decision 4. |
-| 2 | Identical or corrected | Corrected (decision 3), in a commit apart from the conversion, each change listed in 17.22. |
-| 3 | Estimates | Keep today's values (correctly rounded, or two roundings): each lies inside the architecture's stated error bound, so it is a permitted result and moves no row. Flags are corrected where the architecture says an estimate raises none (17.22). |
-| 4 | Transcendentals | In integer software on the core, last stage, below one unit in the last place, deterministic, not bit-exact to a processor (decision 4). |
-| 5 | Internal form | One unpacked form with a 128-bit significand and sticky bit; binary64 fma fits; no x80 fma. |
-| 6 | Parameter model | Fixed per architecture: NaN rule, signalling convention, tininess, the inf*0+qNaN case, default NaNs. Per operation: mode, precision, ftz, daz, wrap. Left to the module: status registers, traps, conversion results on invalid, min/max, estimates (17.18). |
-| 7 | Flag interface | One flag word per operation with the invalid causes, `TINY`, `ROUNDED_UP` and `DENORMAL`; the module maps it. Lazy flags are the F profile's (step 7). |
-| 8 | Rounding modes | The four directed modes and ties-away (a parameter value, no extra code path); round-to-odd is not offered (its one use, single results through double, goes). |
+| 1 | Reference where the old result was host-dependent | The architecture's manual: SSE's NaN choice, default NaN and after-rounding tininess as the x86 manual defines them; the x87 transcendentals by decision 4. Results were checked against the host processor's x87 and SSE where it computes them (x86-64), not for the transcendentals. |
+| 2 | Identical or corrected | Corrected (decision 3), each correction in a commit apart from the conversion; the ones the pins found beyond the plan were kept by the user (17.22). |
+| 3 | Estimates | Values kept (correctly rounded, or two roundings: inside each architecture's error bound). SSE's estimates raise no flag and, as the manual states, read a subnormal operand as zero and flush a tiny reciprocal; they still follow MXCSR.RC (17.27). PowerPC's fres/frsqrte keep the module's formulas on the core. |
+| 4 | Transcendentals | In integer software on the core, the last stage, below one ulp, deterministic, not bit-exact to a processor (decision 4), met in full: no part slipped. |
+| 5 | Internal form | One unpacked form with a 128-bit significand and sticky bit; binary64 fma fits; no x80 fma; short paths in 64-bit words for binary32 and binary64. |
+| 6 | Parameter model | Fixed per architecture (`uam_fp_arch`, five sets in the core): NaN rule, signalling convention, tininess, the inf*0+NaN case, default NaNs. Per operation (`uam_fp_ctx`): mode, precision, `ftz` (two rules), `daz`, `wrap` (two bits). Left to the module: status registers, traps, conversion results on invalid, precedence, estimates (17.18). |
+| 7 | Flag interface | One flag word with the invalid causes (`INV_UNSUP`, `INV_REM` and `INV_DOMAIN` added to the plan's), `TINY`, `ROUNDED_UP` and `DENORMAL`; the module maps it by a table. Lazy flags are the F profile's (step 7). |
+| 8 | Rounding modes | The four directed modes and ties-away; round-to-odd is not offered (its one use, PowerPC's and MIPS's singles through double, went). |
 | 9 | Single precision | Native binary32 in the core; results of wider operands rounded once to `rf`. |
-| 10 | Host float | None. No build flag is needed, and no helper touches the host's environment. |
-| 11 | Trap-enabled results | The core reports; the module decides whether the destination is written. The core computes the exponent-wrapped result when asked (`wrap`); PowerPC uses it in step 4. The x87 and SSE flags are made right; delivering their unmasked exceptions is not in step 4 (decision 6). |
-| 12 | Interface and speed | One function per operation with a context pointer; the F profile's fallback will call the same. Cost bar of 17.20. |
-| 13 | Tests | One exact-rational generator for the core; each copy's pin before and after; both hosts (17.20). |
-| 14 | Gate coverage | New unit pins for MIPS and SSE before their stages; Xtensa's FPU stays covered by its unit vectors (no LX6/LX7 image in the gate); no new identity rows are needed. |
+| 10 | Host float | None, enforced by `no-host-float`. |
+| 11 | Trap-enabled results | The core reports; the module decides whether the destination is written. The core computes the exponent-wrapped result when asked (`wrap`); PowerPC uses it. The x87 and SSE flags were made right; delivering their unmasked exceptions is not in step 4 (decision 6). |
+| 12 | Interface and speed | One function per operation with a context pointer; the F profile's fallback will call the same. Bar of 17.20, met after the short paths. |
+| 13 | Tests | One exact-rational generator for the core; a per-instruction pin per ISA before its conversion; both hosts (17.20). |
+| 14 | Gate coverage | Pins for MIPS, SSE, x87, PowerPC and Xtensa per instruction; Xtensa float stays outside the gate (no LX6/LX7 image); no identity row was added. |
 | 15 | Host portability | No `__int128` or `__builtin_clzll` requirement; both paths tested. A 32-bit host is not a supported host for ember; the core does not stand in its way. |
-| 16 | Formats beyond today's | None now; min/max variants with the ISA that needs them. |
-| 17 | Order | Xtensa (already integer), PowerPC (strongest pin), MIPS, SSE (host-dependent: needs its pin first), x87 arithmetic (most corrections), x87 transcendentals. The x87 and Xtensa rounders are merged into the one rounder, neither kept. |
+| 16 | Formats beyond the old ones | None; min/max variants with the ISA that needs them. |
+| 17 | Order | Xtensa, PowerPC, MIPS, SSE, x87 arithmetic, x87 transcendentals, as planned. |
 
-### 17.22 Expected guest-visible changes
+### 17.22 Guest-visible changes
 
-Predicted from the inventory and the source; each stage confirms or corrects its own list
-before it lands, and a change found that is not listed stops the stage.
+Every change a guest can see, by ISA. **Named**: listed by this section before the work.
+**Found**: found during the work by a pin or by a check against the host processor or
+the manual, landed in a commit of its own, reported, and kept by the user (2026-12-12 and
+2026-12-13). Each commit's message gives the pin groups and cases it moves.
 
-**Xtensa.** None expected: its pin must pass unchanged. One to check against the Xtensa
-ISA reference manual: the code raises V for ULT.S and ULE.S on a NaN operand
-(`isa/xtensa/xtensa_fpu.c:614-620`) while its header (line 19) says only the ordered
-compares do; if the manual makes ULT/ULE quiet, V goes for them, the Xtensa vector
-generator changes with it, and no gate row moves (no row runs the Xtensa FPU).
+**Xtensa.** None: all 140 pin groups, the vectors and the self-tests unchanged
+(`c0a571a`). ULT.S and ULE.S keep raising V on a NaN operand: the ISA reference manual
+was not at hand to settle whether they are quiet (17.27). No gate row runs the Xtensa
+FPU.
 
-**PowerPC.** The conversion must pass `ppc_fpu_golden.txt` unchanged. The correction:
-with FPSCR[OE] or [UE] set, an overflowing or underflowing result is delivered with its
-exponent adjusted (by 1536 for a double result, 192 for a single), as the architecture
-defines, instead of as if the exception were masked (`isa/ppc32/ppc_fpu.c` header 25-27).
-Rows of the golden file that move: the groups in FPSCR states `enabled` (0xF8) and `trap`
-(0xF8 with MSR[FE0,FE1]) of the instructions that can overflow or underflow (fadd(s),
-fsub(s), fmul(s), fdiv(s), the four multiply-adds in both precisions, frsp, fres: 18
-instructions), in all four modes: up to 144 of 498 lines. Gate rows: none expected; the firmware self-test sets
-the FPSCR to 0 and never enables OE or UE (`tests/firmware-ppc/selftest.c:975-1081`).
-Non-IEEE mode stays unmodelled (its behaviour is implementation-specific).
+**PowerPC.**
 
-**MIPS.** None expected: the PIC32 vectors and `test_mips_fpu` must pass unchanged, and
-the rows `pic32-selftest-mz`, `-mz-fr0` and `-mz-um` stay identical. To check against
-the MIPS32 manual: whether FCSR.FS also flushes subnormal operands (the code flushes
-results only, header line 20); a change there is listed if the manual requires it.
+- Found, `9a9f3e5`: an exact zero sum of opposite signs in a single-precision result
+  rounding toward minus infinity is -0 (IEEE 754 6.3); it was +0 (the old code computed
+  the single result toward zero in binary64 first). fadds, fsubs and the four
+  single-precision multiply-adds: 7 840 pin cases, 3 318 `ppc_fpu` cases.
+- Named, `af1e57b`: with FPSCR[OE] or [UE] set, an overflowing or underflowing result is
+  delivered with its exponent adjusted by 1536 (double) or 192 (single), as the
+  architecture defines, instead of as if masked. 19 instructions, not the 18 listed:
+  fsqrts moves too (its binary64 operand may lie outside the single range). 64 124 pin
+  cases, 225 662 `ppc_fpu` cases.
+- Gate rows: none (the self-test sets FPSCR to 0). Non-IEEE mode stays unmodelled.
 
-**SSE.** On an x86-64 host none expected in the gate: its instructions already give the
-architecture's NaN choice, default NaN and tininess. On an AArch64 host three results
-change to the architecture's (they were the host's): the NaN chosen from two NaN operands,
-the sign of the default NaN, and UE for results that round to the smallest normal.
-Corrections, guest-visible on every host:
+**MIPS.** The plan expected none.
 
-- DE (MXCSR bit 1) set when an operand is subnormal and DAZ is clear; never set today.
-- DAZ and FTZ applied when the guest sets them; ignored today.
-- RCPPS/RCPSS/RSQRTPS/RSQRTSS raise no flag (the architecture lists no exceptions for
-  them); today they raise PE and ZE as a division does.
-- Flags no longer leak from the helper's own C code (today every host flag raised between
-  `fp_begin` and `fp_end` is read).
+- Found, `d8c043b`: the same zero sign in binary32 sums rounding toward minus infinity
+  (-0, was +0): 5 378 cases.
+- Found, `9a598ab`: a binary32 result that rounds up to 2^-126 is tiny (tininess before
+  rounding, as MIPS defines it) and raises U when inexact; the old code's
+  tininess-after-rounding came from a conversion the compiler had folded. 1 058 cases, 137
+  of them now trapping with U enabled.
+- FCSR.FS still flushes results only, not subnormal operands (17.27). Gate rows: the
+  `pic32-selftest-mz` rows identical.
 
-Gate rows: `x86-selftest` only if its SSE group (80-86) hits one of these; it uses no
-denormal operand, DAZ, FTZ or reciprocal estimate as far as read. An unmasked exception
-still raises no #XM (decision 6).
+**SSE.** On an x86-64 host the conversion moved nothing (`f1c3100`); on an AArch64 host
+three results became the architecture's (they had been the host's): the NaN chosen from
+two NaN operands, the sign of the default NaN, and UE for results that round to the
+smallest normal.
 
-**x87.** Corrections, each guest-visible:
+- Named, `ca789b5`: RCPPS, RCPSS, RSQRTPS and RSQRTSS raise no flag (the architecture
+  lists none); they raised what a division does.
+- Named, `69c319c`: DE (MXCSR bit 1) set for a subnormal operand when DAZ is clear, per
+  element, after a NaN operand, another invalid operation or a division by zero in the
+  same element, in the instructions whose exception list has it.
+- Named, `1d5453d`: DAZ applied (every subnormal binary32 or binary64 source read as a
+  zero of its sign, without DE), in the arithmetic, MIN/MAX, compares and conversions.
+- Named, `f4d2141`: FTZ applied with UM set (a tiny result becomes a zero of its sign with
+  UE and PE); with UM clear FTZ has no effect.
+- Named, `45f784d`: no flag leaks from the helper's own code: CVTTSD2SI and CVTTPD2DQ out
+  of range set IE alone (the x86-64 host had added PE).
+- Found, `1070151`: CMPPS/SS/PD/SD take whether a quiet NaN signals from imm8 bits 2:0,
+  as they take the predicate; bits 7:3 had made LT, LE, NLT, NLE quiet.
+- Found, `f520abb`: RCP and RSQRT read a subnormal operand as zero and flush a tiny
+  reciprocal to zero whatever DAZ and FTZ, as the manual states for them.
+- Gate rows: none. An unmasked exception still raises no #XM (decision 6).
 
-- Arithmetic rounds in FCW.RC and to FCW.PC's precision; today always nearest-even at 64
-  bits (`isa/x86/x86_x87.c:13-15`). Stores to m32fp and m64fp round in FCW.RC.
-- IE for invalid operations (inf-inf, 0*inf, 0/0, inf/inf, sqrt of a negative), signalling
-  NaN operands, ordered compares with a NaN; DE for subnormal operands of an arithmetic
-  instruction (not of an 80-bit load); OE, UE and PE for arithmetic; C1 set when PE is
-  raised by a result rounded up. Today only stack faults, integer conversions and zero
-  divide set flags.
-- FPREM and FPREM1 do a partial step (C2 set) when the exponents differ by more than 63;
-  today always one complete step.
-- f32/f64 loads of a signalling NaN raise IE.
+**x87 arithmetic.**
 
-Gate rows: `x86-selftest` is expected to move in its hart state at exit: FSW gains PE
-(from FDIVP's 1/3, which also rounds up, and FSQRT) and DE (FCOMIP against the
-denormal of test 118). The checks it prints are unaffected: test 115 masks C3-C0 after
-FPREM1, whose C1 is quotient bit 0, and test 118 reads FXAM's classes
-(`tests/firmware-x86/selftest.asm:712-780`). `x86-legacy`, `x86-smp` and `x86-smm-amd` are
-expected not to move (no x87 found in them; to be checked). An unmasked exception still
-raises no #MF (decision 6).
+- Named, `c6c1cc3`: FADD, FSUB, FSUBR, FMUL, FDIV, FDIVR (every form) and FSQRT round in
+  FCW.RC and to FCW.PC's 24, 53 or 64 bits (the reserved value as 64); FSCALE's
+  subnormal results and FST/FSTP m32fp/m64fp round in FCW.RC; an exact zero sum of
+  opposite signs is -0 rounding down. All had rounded to nearest at 64 bits.
+- Named, `dee9204`: IE for invalid operations (inf-inf, 0*inf, 0/0, inf/inf, the square
+  root of a negative, FPREM of an infinity or by zero, FSCALE's undefined cases),
+  signalling NaN and unsupported operands, and ordered compares with any NaN.
+- Named, `c20fc53`: DE for a denormal or pseudo-denormal operand of the arithmetic, the
+  compares and an m32fp/m64fp operand, after IE, a NaN or a zero divide; not for 80-bit
+  loads and stores, the integer stores, FCHS, FABS, FXAM.
+- Named, `646b6a0`: OE, UE and PE for the arithmetic, FSCALE, FRNDINT and the m32fp/m64fp
+  stores, and C1 when PE comes with a result rounded up (the integer stores too). An
+  unmasked UE is reported as masked.
+- Named, `7d426b2`: FPREM and FPREM1 do a partial step (C2 set) when the exponents differ
+  by more than 63, reducing by 63 places.
+- Named, `e5eda80`: FLD and the arithmetic with an m32fp/m64fp signalling NaN raise IE,
+  and the x87's NaN rule then sees the operand as signalling.
+- Found, `d9ca18a`: FRNDINT of a value that rounds to 2^63 gives 2^63 of its own sign
+  (it gave the other sign); FISTP m64 stores the indefinite with IE for +2^63 and -2^63
+  with PE for -2^63 (the reverse before).
+- Found, `2e9de07`: ZE only for a finite nonzero number divided by zero (an infinity
+  divided by zero raised it), and ZE for FXTRACT of a zero (which raised nothing).
+- Found, `095e52a`: FCOM2 (DC D0+i) does not pop, FCOMP5 (DE D0+i) pops once (they
+  popped once and twice). Found, `7c0a182`: FLDL2T, FLDL2E, FLDPI, FLDLG2, FLDLN2 round
+  in FCW.RC (always to nearest before).
+- Found, `d76089d`: a stack fault reports IE, SF and C1 alone, suppressing DE and ZE.
+  Found, `8841209` (core): at precision 24 or 53 a subnormal result keeps that
+  precision's last place (it could carry more bits).
+- Gate rows: the identity gate moved once in step 4, here, as this section expected:
+  `x86-selftest`'s final state digest (the x87 status word in its final hart state),
+  with the console unchanged and the interpreter equal to the JIT. `x86-legacy`, `x86-smp` and
+  `x86-smm-amd` did not move. A later stage's gate base must be `17eee69` or newer. An
+  unmasked exception still raises no #MF (decision 6).
 
-**x87 transcendentals (F7).** F2XM1, FYL2X, FYL2XP1, FPATAN, FPTAN, FSIN, FCOS, FSINCOS
-give the core's results instead of the host library's; FPTAN, FSIN, FCOS and FSINCOS set
-C2 and leave the operand when it is out of range (today C2 is always cleared); PE and UE
-as the core reports them. No gate row is known to run one; the stage checks.
+**x87 transcendentals.**
 
-**FBLD and FBSTP** stay `#UD`; listed as not built.
+- Named, `a71a73a`: F2XM1, FYL2X, FYL2XP1, FPATAN, FPTAN, FSIN, FCOS and FSINCOS give the
+  core's results instead of the host library's, rounded in FCW.RC, with PE, UE and C1
+  as the core reports them. Every result that moved by more than one ulp was checked
+  against the exact reference and the new one is right: the old ones ignored FCW.RC,
+  lost accuracy for small arguments of F2XM1 and FYL2XP1, rounded FYL2X twice, gave the
+  host's NaNs, and computed operands at or above 2^63.
+- Named, `11d37a0`: FPTAN, FSIN, FCOS and FSINCOS set C2 and leave the operand in ST(0)
+  (no push) when `|x| >= 2^63`; C2 was always cleared.
+- Found, `3edf526`: they also report IE (signalling NaN, unsupported operand, a
+  logarithm out of its domain, `0 * log2(0 or inf)`, `inf * log2(1)`, a trigonometric
+  function of an infinity), ZE (FYL2X of zero, FYL2XP1 of -1, with a finite nonzero y),
+  DE and OE.
+- Gate rows: none.
+
+**FBLD and FBSTP** stay `#UD`: not built.
 
 
 ### 17.23 Stages
 
 **Two tracks, landed one stage at a time on main, alternating.** The tracks touch
-disjoint files (devices, the core's tool code and the skills against `src/fp/` and the
-ISA modules' FPU files) and depend on nothing of each other, so either can pause while
-the other lands. They are not run at once because every stage's gate is taken against the
-commit it starts from (`tools/identity.sh base REF`), and the alternation keeps each
-library's shape under review before its track goes wide: the register library is checked
-by its proving set (R2a, R2b) before R3, and the float core by two ISAs with strong pins
-(F2, F3) before the two whose behaviour moves.
+disjoint files and depend on nothing of each other; they ran one at a time because each
+stage's gate is taken against the commit it starts from (`tools/identity.sh base REF`),
+and so that each library was proven (R2a, R2b; F2, F3) before its track went wide.
 
-Order: R0, R1, F1, R2a, F2, R2b, **checkpoint**, F3, R3, F4, R4, F5, R5, F6, R6a, R6b,
-R7, F7.
+Order, as planned and as landed: R0, R1, F1, R2a, F2, R2b, **checkpoint**, F3, R3, F4,
+R4, F5, R5, F6, R6a, R6b, R7, F7 (2026-12-11 to 2026-12-13).
 
-**Every stage passes:** `meson compile -C build`; `meson test -C build` (291 tests at
-`e354881`, plus those the stage adds); `tools/identity.sh base REF` identical, but the
-rows the stage lists; the device pins (from R0 on) unchanged; the `headers` test.
-**Register stages also pass** `skills/tests/run-tests.sh` (its fixtures place stock
-devices) and `regbench` against REF. Stages that touch AVR32 or big-endian Xtensa code
-check those boards by hand with the images the unit tests build (16.12's note: the gate
-has no row for them).
+**Every stage passed:** `meson compile -C build`; `meson test -C build` (291 tests at
+`e354881`; 303 Ok and 1 expected fail at `c403987`); `tools/identity.sh base REF`
+identical but for the rows the stage listed (only F6 listed any); the device pins (from
+R0 on) unchanged; the `headers` test. **Register stages also passed**
+`skills/tests/run-tests.sh` (its fixtures place stock devices; 157 passed),
+`regbench` and the fuzz A/B against REF (17.13). **Float stages also ran** their pins
+and the core's vectors on an AArch64 build (17.20). Every
+pin landed in its own first commit, recorded from the unchanged code; every correction in
+a commit of its own.
 
-| Stage | Goal | Touches | Acceptance beyond the common | ABI / snapshot | Size |
-|---|---|---|---|---|---|
-| **R0. Pins and bench** | the yardstick, on the unconverted tree | `tests/unit/test_device_pins.c`, `device_pins.txt`, `tests/bench/regbench.c`, `tests/meson.build` | the pins give the same hashes on two runs and on an AArch64 build; regbench covers every type that converts | none / none | medium: ~1000 lines of test |
-| **R1. The library** | `uam/regs.h`, `src/core/regs.c` (the ops, index, plan), the `regs` op, `uam_state_take`/`_put_raw`, the two name functions, `--trace mmio` names, `dev`/`bricks`/`describe` output, peek through tables | `include/uam/{regs,device,state}.h`, `src/core/{regs,regs_names,state}.c`, `src/runner/trace.c`, `src/monitor/monitor_state.c`, `src/debug/debug.c`, docs | `tests/unit/test_regs.c` (every kind, lanes and whole, slots, overlays, windows, banks, aliases, save plans against hand-written records, check refusals); `xbench --per-kernel --times`, `--os` within noise; no device converted, so gate and pins trivially identical | ABI +1 (`uam_device_ops.regs`, new header, two state calls) / none | large: ~1500 lines + ~700 of test |
-| **F1. The core** | `uam/fp.h` and `src/fp/`, vectors, the no-host-float test | `include/uam/fp.h`, `src/fp/*`, `tests/fp/*`, `tests/unit/test_fp.c` | the core's vectors exact, both multiply paths; AArch64 run; no ISA uses it yet | ABI +1 (new header) / none | large: ~1800 lines + generator ~600 |
-| **R2a. Proving set, part 1** | gptimer (simple; items save with hidden fields appended), 16550 (overlay, direction pairs, slots, kept save, the hot device) | `devices/gptimer.c`, `devices/uart16550.c` | regbench: the 16550 `LSR`+`RBR` pair and gptimer restore no slower; fuzz-throughput A/B within 2 %; `xbench` within noise | none / none | small |
-| **F2. Xtensa** | Xtensa's arithmetic on the core | `isa/xtensa/xtensa_fpu.c` | `test_xtensa_fpu` unchanged (both host modes); ULT/ULE checked against the manual, changed in a second commit only if the manual says so | none / none | small-medium |
-| **R2b. Proving set, part 2** | plic (big arrays, claim, whole, items save, restored every fuzz execution), ioapic (index/data window, 64-bit store seen as halves) | `devices/plic.c`, `devices/ioapic.c` | regbench: plic restore no slower, else kept and said; fuzz-throughput A/B within 2 % | none / none | medium |
-| **Checkpoint** | the library's shape reviewed on four unlike devices before it is applied widely | 17.2 to 17.15, if they moved | a note of every change R2a/R2b made to 17.2 to 17.15; the user is asked only if a contract of 17.3 changed | | |
-| **F3. PowerPC** | PowerPC on the core; then the exponent-adjusted results | `isa/ppc32/ppc_fpu.c`, `tests/unit/ppc_fpu_golden.txt` (second commit) | commit 1: golden file unchanged, `ppc-selftest`, `-booke` identical; commit 2: only the listed golden groups move; AArch64 run; helper time within 2x | none / none | medium |
-| **R3. Small devices** | ipi, port92, postcode, smi-port, debug-console, lpt | six files in `devices/` | gate identical (ipi in `mips-smptest-be`, `ppc-smptest`; the PC ones in the x86 rows) | none / none | small |
-| **F4. MIPS** | the MIPS pin, then MIPS on the core | `tests/unit/test_mips_fpu.c` (commit 1, against the current code), `isa/mips32/mips_fpu.c` | `test_mips_fpu` and the PIC32 vectors unchanged; `pic32-selftest-mz*` identical; FS checked against the manual | none / none | medium |
-| **R4. x86 platform** | i8237 (with its views), mc146818 (with bank1), hpet, acpi_pm, PCI config names | five files in `devices/`, `include/uam/dev/pci.h` (no signature change) | gate identical on the x86 rows; skills PC fixture (acpi_pm, PCI) passes | none / none | medium-large |
-| **F5. SSE** | the SSE pin, SSE on the core, then the corrections | `tests/unit/test_x86_sse_fp.c` (commit 1), `isa/x86/x86_sse_fp.c` | commit 2: SSE pin unchanged on x86-64; commit 3: only the listed cases move; `x86-selftest` identical or as listed; AArch64 run now matches x86-64 | none / none | medium |
-| **R5. Storage and network** | ahci, nvme, virtio_net | three files in `devices/` | pins (none of the three is in a gate row); the storage and network unit and firmware tests | none / none | medium-large |
-| **F6. x87 arithmetic** | the x87 pin, the x87 on the core, `x86_f80.c` gone, then the corrections | `tests/unit/test_x87.c` (commit 1), `isa/x86/x86_x87.c`, `x86_f80.c` (deleted), `x86_system.c`, `x86.h`, `tests/unit/test_f80.c` (moved to the core's API) | commit 2: the x87 pin and the f80 digest unchanged, the host-x87 comparison on x86-64 passes; commit 3: only the listed cases and rows move (`x86-selftest`'s FSW) | none / none | large |
-| **R6a. Embedded interrupt controllers** | clint, avr32_intc, pic32_intc | three files in `devices/` | gate identical (rv32, pic32 rows); AVR32 by hand; fuzz-throughput A/B within 2 % (clint) | none / none | medium |
-| **R6b. 8051 and VGA** | mcs51 sfr-byte, mcs51 serial, vga's I/O registers | three files in `devices/` | gate identical (mcs51 rows); VGA by pins and its tests | none / none | medium |
-| **R7. Skills, examples, names** | the skills' examples and template on the library, `device-anatomy.md`, the example board's `ext-id`; names-only tables for the ten hand-written families that have registers (decision 5); `docs/architecture.md` | `skills/ember-dev-build/...`, `examples/external-board/...`, `devices/` (describe tables only), docs | `skills/tests/run-tests.sh`; `tests/build-external.sh`; device pins and gate unchanged for the ten named families (no decode or record moves); `dev` lists their registers | none / none | medium |
-| **F7. x87 transcendentals** | the elementary functions in the core, the x87 on them, libm gone | `src/fp/fp_elem.c`, `tests/fp/gen_fp_vectors.py` (high-precision references), `isa/x86/x86_x87.c`, `meson.build` | errors below one ulp over the defined domains against the generator; same bits on AArch64; listed rows only | none / none | medium-large |
+| Stage | Commits | ABI | Outcome, and where it departed from the plan |
+|---|---|---|---|
+| **R0. Pins and bench** | `309c6e6` pins, `1c21252` regbench, `c8f3e10` | | Device pins and regbench on the unconverted tree. The pins found undefined behaviour in the IDE's 8-byte data read and the FDC's empty result, fixed before any conversion (four IDE pin groups, 17.15). |
+| **R1. The library** | `0debcee` library and `test_regs`, `9aa969c` names in the trace, monitor and debugger, `2bbb8b3` docs, `fa31df5` ABI; `4f47e38` fast path for chains and slots, `04590a3` bench rows | 52 | `uam/regs.h`, `regs.c`, `regs_names.c`, the `regs` op, the two state calls. The header grew beyond 17.3's plan (17.3 lists what it has); the chain and slot fast path followed when the first measurement left direction pairs and slot-shifted devices on the engine. No device converted. |
+| **F1. The core** | `f035dae` core, vectors, `no-host-float`, `30ca9fa` fpbench, `3559e4e` docs, `dfef9c9` ABI | 53 | `uam/fp.h`, `src/fp/`, `libuam-fp.a`; 370 894 vectors exact on x86-64, portable and AArch64. Beyond the plan: two flush rules, the fused multiply-add's NaN order flag, `wrap` as two bits, `fma_scaled`, `make`, `widen`, `INV_UNSUP`, `INV_REM`. Found PowerPC's zero-sign fault (settled in F3). |
+| **R2a. Proving set, part 1** | `4e029ca` gptimer, `4e2aca5` 16550, `3bd6058` docs | | The gptimer as a full table device. The 16550 through the table alone cost 8 % of fuzz throughput, so its own read serves `LSR` and `RBR` (17.13); four trace expectations gained ` reg=NAME`. Generated save slower: both kept their own. |
+| **F2. Xtensa** | `7b6396a` pin, `91fd482` core short paths, `c0a571a` conversion | | Stopped first on the 2x bar (the core's general path made Xtensa 2.1x to 2.8x slower); the user chose a speed pass on the core over relaxing the bar. With the short paths (vectors first: 521 864, digest `0xdc463fe1c3b7c731`) the conversion took 0.99x to 1.49x. Pin unchanged. ULT/ULE left open (no manual). |
+| **R2b. Proving set, part 2** | `0a96b64` bench rows, `9b295ee` plic, `0ebcdcf` ioapic; `ec4e56a` | | Both through the table alone were slower on every hot register and the PLIC's not exact; both keep their own ops for every guest register. `ec4e56a` made an `EXPECT` cheap. |
+| **Checkpoint** (2026-12-12) | | | The user decided "narrow conversions" (17.13, 17.26). No contract of 17.3 changed. |
+| **F3. PowerPC** | `387f0c6` pin, `34e7f52` conversion, `9a9f3e5` zero sign, `af1e57b` OE/UE, `513e422` docs | | No core change; every group faster than the old code. OE/UE moved 19 instructions, not 18. |
+| **R3. Small devices** | `7747c57` bench row, `a745ab0` ipi, `ad0f58f` port92, `948130d` postcode, `a5c74d5` debug-console, `acde847` smi-port, `4757ad9` lpt | | The first batch under the narrow rule; four devices ignore offset and size, which a table cannot say, so their ops serve everything. |
+| **F4. MIPS** | `68ab044` pins, `0e549da` conversion, `d8c043b` zero sign, `9a598ab` tininess, `66a3d48` docs | | Two corrections where the plan expected none (17.22); FS against the manual left open. |
+| **R4. x86 platform** | `7bbd345` bench rows, `e287ecf` i8237, `d991a44` mc146818, `eb43bf3` hpet, `5300231` acpi_pm | | PCI configuration names did not fit a device's static view and moved to R7. `--dump-mem`'s no-peek check moved from the HPET (now readable) to the local APIC. |
+| **F5. SSE** | `64f01ee` pin, `f1c3100` conversion, `ca789b5`, `69c319c`, `1d5453d`, `f4d2141`, `45f784d`, `1070151`, `f520abb` corrections, `43239ef` docs | | AArch64 now matches x86-64; two corrections beyond the list (17.22). |
+| **R5. Storage and network** | `b27ed2f` bench rows, `022e75e` ahci, `3149fdd` nvme, `c1dba53` virtio_net | | nvme lists its MSI-X table and PBA as entries instead of forwarding them by `OTHER` (with `OTHER`, peek refused 4049 of 4096 offsets). |
+| **F6. x87 arithmetic** | `e8e2bbf` pin, `c64baf2` x80 short paths, `15a7c45` conversion (`x86_f80.c` gone), `8841209` core, `c6c1cc3`, `dee9204`, `c20fc53`, `646b6a0`, `7d426b2`, `e5eda80`, `d9ca18a`, `2e9de07`, `095e52a`, `7c0a182`, `d76089d` corrections, `4adea29` speed, `17eee69` docs | | The transcendentals moved to a fenced `x86_x87_host.c` until F7. Five corrections beyond the list and one in the core (17.22). The gate moved as expected (`x86-selftest`). Digest `0xecaf683dc06ec4d4`. |
+| **R6a. Embedded interrupt controllers** | `141b186` bench rows, `6eb3254` clint, `de8f4a9` avr32_intc, `671049f` pic32_intc | | AVR32 checked by `test_avr32`, the pins and a peek harness: no AVR32 guest image exists (no toolchain). |
+| **R6b. 8051 and VGA** | `d51cae8` bench rows, `4136c75` sfr-byte, `77aa423` serial, `e7ffa63` vga | | The VGA's I/O ports gained a peek. An 8051 run starts 30 us later (eleven tables checked at creation). |
+| **R7. Names, skills, examples** | `a2d0b92`, `80c20ea`, `9dcd4cd`, `a74d14a`, `233f874`, `99b9f72`, `915e33d`, `73dccd5`, `0b98d5c`, `a562fe2` names; `42faa07` slot-lane names; `951738f` ext-id; `325af41` skills; `7db1706` bench rows; `ca74835` docs | | Names-only tables for the ten families and PCI names without a header change (17.11); `test_reg_names`. Not done: `q35_mch`'s own names (a header change, 17.27). |
+| **F7. x87 transcendentals** | `ac1f838` elementary functions, `a71a73a` x87 on them (`x86_x87_host.c` and libm gone), `11d37a0` C2, `3edf526` IE/ZE/DE/OE, `3654e2d` docs, `c403987` | 54 | Below one ulp on all 67 940 vectors; 21 million random operands all correctly rounded; every transcendental faster than the host path. Digest `0x23bfe03ec4b7035c`. `c403987` fixed `no-host-float` for the AArch64 build. |
 
-The ABI moves twice (R1, F1). Moving it once more for a stage that converts devices is not
-needed: no struct an author embeds changes size, and no create function changes.
-This document, TODO.md and the docs are brought up to date in the stage whose work they
-describe; the last stage of each track writes its part of "how step 4 landed".
+The ABI moved three times (R1, F1, F7), not twice: the elementary functions were new
+calls. No stage moved the snapshot format; no struct an author embeds changed size, and
+no create function changed. The docs (`docs/architecture.md`, the monitor, diagnostics
+and ISA guides, the README) were brought up to date in the stage whose work they
+describe; this section was brought up to date after the last stage.
 
 
-### 17.24 Risks, and when a stage stops
+### 17.24 Risks, and when a stage stopped
 
-**Risks.**
+**Risks, and what became of them.** The gate does not see most of what converts: the
+device pins did, and found two faults first (17.15); peek, left out of them, was compared
+by a harness. The library grows a flag per quirk: it did not; after R1 it gained a fast
+path, a cheaper `EXPECT` and the slot-lane naming rule, and every quirk stayed in its
+device (17.12). The table or a generated restore is slower on a fuzzed device: both
+materialised, and the escape planned for one device became the rule (17.13). FPU pins
+written by the stage that converts their code: each landed first, from unchanged code,
+and five were written, not three. An unreadable manual: Xtensa ULT/ULE and MIPS FS stay
+open (17.27). Soft float slower than host float: in F2 (2.1x to 2.8x), answered by the
+short paths; PowerPC, SSE and the transcendentals ended faster. The transcendentals'
+accuracy: F7 landed in full. No AArch64 host: user-mode emulation served, and found one
+fault of the checker itself (`c403987`).
 
-- **The gate does not see most of what converts.** Seven of the families are in no
-  identity row. The device pins are the answer; their worth depends on their scripts
-  reaching every register, both directions and every size, so R0 is reviewed for coverage
-  before any conversion.
-- **The library grows a flag per quirk.** The rule of 17.12 holds it: a quirk one device
-  needs stays in that device's own op.
-- **A generated restore or the table's decode is slower on a fuzzed device.** Measured per
-  stage; the escape (kept restore, the device's own op in front of the table) is decided
-  in advance.
-- **Three FPU pins are written by the stage that then converts the code they pin** (MIPS,
-  SSE, x87). Each pin lands in its own first commit, recorded from the unchanged code, and
-  is not edited by the conversion commit.
-- **A manual cannot be read** for one of the checks of 17.22 (Xtensa ULT/ULE, MIPS FS).
-  Today's behaviour is kept and the check is listed as open.
-- **Soft float is slower than host float.** No workload measures it; the 2x bar of 17.20
-  catches a gross loss only.
-- **The transcendentals' accuracy** costs more work than a stage holds. F7 is last and may
-  slip (decision 4).
-- **No AArch64 host.** The second-host check is then the user's.
+**Where a stage stopped and came back to the user:** F2 on the speed bar (the core speed
+pass); after R2b at the planned checkpoint (narrow conversions); F3, F4, F5, F6 and F7
+each on changes beyond 17.22's list (each landed alone, all kept); R4 on PCI names, which
+needed a contract change or R7's approach (R7's, no header change); R7 on `q35_mch`'s
+names (a header change, not made). The stop rules were those of the plan: an unlisted move of the gate or a pin, a
+contract change beyond what the proving set showed, a hot path outside its bar, a
+renamed record, type, line or port, an FPU helper over 2x, a manual contradicting a
+rule, or other bits on AArch64.
 
-**A stage stops and comes back to the user when:**
-
-- the identity gate, the device pins or an FPU pin moves anywhere this specification does
-  not list, or a listed row moves differently than predicted;
-- a contract of 17.3 or 17.17 has to change (a member, a call, a rule), beyond adding an entry
-  flag the proving set showed was missing;
-- a hot-path measure (the 16550 pair, a fuzzed device's restore, the fuzz throughput A/B,
-  the bench) is outside its bar and the escape of 17.13 does not bring it back;
-- a converted device would need its record changed, or a family would need its type name
-  or a line or port name changed;
-- an FPU helper is more than 2x slower than before its stage;
-- an architecture's manual contradicts a parameter or a correction listed here;
-- the AArch64 run of a float stage gives other bits than the x86-64 run.
+**What remains** is in 17.27; among it, behaviour no gate row sees (the Xtensa FPU, the
+AVR32 board, the big-endian Xtensa board) and device behaviour pinned as it was, not
+checked against manuals.
 
 
 ### 17.25 Departures from 6.1 and 6.4
@@ -3710,42 +3778,148 @@ describe; the last stage of each track writes its part of "how step 4 landed".
 - 6.1 names **write-once** as an access kind: here it is a callback (17.4); no stock
   device needs it.
 - 6.1 promises **MMIO traces with field names**: traces print register names; fields are
-  shown by `dev` and `describe` (17.10), where the value is at hand without a second access.
-- 6.1's "save and restore come for nothing" holds as a default; decision 1 makes the
-  layout declarable or kept, and most stock devices declare or keep theirs.
-- 6.4 takes "the 80-bit format (from `x86_f80.c`)": the core generalises that file's
-  scheme rather than keeping it, and the file goes.
+  shown by `dev` and `describe` (17.10), where the value is at hand without a second
+  access.
+- 6.1's "save and restore come for nothing" holds for a full table device with the
+  default layout (the example board's `ext-id`); every stock device kept its own save and
+  restore (decision 1, 17.8).
+- 6.1's tables that decode a device's accesses hold for a full table device; a stock
+  device's table names, resets, peeks and lists, and its own ops decode (the checkpoint,
+  17.13).
+- 6.4 takes "the 80-bit format (from `x86_f80.c`)": the core generalised that file's
+  scheme rather than keeping it, and the file is gone.
 - 6.4's "no-denormal single precision" is the `ftz`/`daz` pair of the context.
 - 6.4 calls the core "the reference for the F profile": its interface is fixed here, the
   profile is step 7's.
-- 2.1's row on hosts and 3.2's "four separate FPU implementations" become false
-  after F6; the stage that makes them false corrects them.
+- 2.1's row on hosts and 3.2's "four separate FPU implementations" and "no declarative
+  register tables" describe the tree before step 4 and are false since F6 and R1.
 
 ### 17.26 Decisions
 
-Made by the user on 2026-12-11; the text builds on them and does not reopen them.
+Decisions 1 to 6 were made by the user on 2026-12-11, before the work; the text built on
+them. 7 to 9 were made during it.
 
 1. The snapshot records of converted stock devices stay byte for byte. A table declares
    its save layout: by default the declared registers in order; a device may state its
    own order and widths, add hidden fields, or keep its hand-written save and restore
-   while the table supplies decode, reset, peek and names.
+   while the table supplies decode, reset, peek and names. *Held; every stock device kept
+   its own pair.*
 2. Every stock family that fits a table converts in step 4 (the inventory's 1 full and 22
-   table-plus-callbacks; PCI configuration space keeps its own table and gains names, 17.11): the library first, then a proving set, then the rest in batches
-   by family, each batch a stage. The 15 hand-written families stay hand-written. The
-   skills' device template becomes table-based.
+   table-plus-callbacks; PCI configuration space keeps its own table and gains names,
+   17.11): the library first, then a proving set, then the rest in batches by family,
+   each batch a stage. The 15 hand-written families stay hand-written. The skills' device
+   template becomes table-based. *Held, in the narrow form decision 7 gives.*
 3. The float core is correct as it lands: pure integer, no host float, no `__int128`
-   requirement, the same bits on every host. Where today's result is right the new one
-   matches it; where it is a deviation or host-dependent the new one is the
-   architecture's, and each such change is listed with the gate rows it moves.
+   requirement, the same bits on every host. Where the old result was right the new one
+   matches it; where it was a deviation or host-dependent the new one is the
+   architecture's, and each such change is listed with the gate rows it moves. *Held
+   (17.22).*
 4. x87 transcendentals are the last float stage: software on the new core, deterministic
    on every host, not promised bit-exact to any processor; the header says so. It can
-   slip without holding the rest.
+   slip without holding the rest. *Met in full, not slipped: integer only, deterministic,
+   argument reduction by the mathematical value of pi (2/pi to 256 bits), precision
+   control not applied, error below one ulp; libm is gone from the library, and only
+   three tests use it.*
 5. The ten hand-written families that have registers a tool could name (the local APIC,
    the GIC, the PCI CAM with ECAM, the bus and MSI-X, the i8259, the i8254, the i8042,
    ide, fdc, the 8051 timer, the Z80 CTC) each get a names-only table
    (`UAM_REGS_DESCRIBE`, given through the `regs` op, 17.10) in stage R7, with no change
    to decode or record. The five with no registers (cfi_flash, master-abort,
-   test_finisher, unimp, unknown_mmio) get none.
+   test_finisher, unimp, unknown_mmio) get none. *Landed in R7; the PCI names are built by
+   the CAM and ECAM when a tool asks, without a header change; what cannot be named is in
+   17.16 and 17.27.*
 6. Delivery of unmasked x87 (#MF) and SSE (#XM) exceptions is not in step 4. Step 4 makes
    the flags right; delivering the exception is exception delivery in the ISA module, not
-   arithmetic, and is later work (17.1).
+   arithmetic, and is later work (17.1). *Held.*
+7. **Narrow conversions** (2026-12-12, at the checkpoint after R2b). The table loses to
+   hand code on hot paths (17.13), so a stock device's table gives names, reset values,
+   peek and debugger reads and the register listing, and the device's own read and write
+   ops stay in front for every register a guest touches at run time; hand-written save,
+   restore and describe stay unless a generated layout is byte-identical and not slower;
+   no library speed pass. A full table device remains the normal way to write a new or
+   board-specific device. Active-low field names take the `_N` suffix.
+8. **The core's speed** (2026-12-12, when F2 stopped on the 2x bar): a speed pass on the
+   core (the short paths of 17.17) rather than a relaxed bar.
+9. **Every correction found beyond 17.22's list is kept** (PowerPC and MIPS zero signs,
+   MIPS tininess, SSE CMPcc imm8 and the estimates' special cases: 2026-12-12; the x87's
+   FRNDINT/FISTP at 2^63, ZE rules, FCOM2/FCOMP5, constants in RC, the stack fault's
+   suppression, the core's reduced-precision subnormals, and the transcendentals'
+   IE/ZE/DE/OE: 2026-12-13).
+
+### 17.27 Open after step 4
+
+What the stages recorded as left, and what a later reading found. None of it changes what
+a guest sees today unless it is fixed; each fix is a gated change of its own.
+
+**The register library**
+
+- The fast path (17.13) serves no array, window, bank, alias, read-to-clear or
+  self-clearing register, no constant without storage, no narrow or lane access to a
+  wider register, no `write_masked` access and nothing through `uam_regs_access`, and no
+  table without a direct map. Decision 7 left these on the engine; a speed pass is what
+  a full table device on a hot path would need first.
+- A generated save or restore lost to hand code on every device measured (17.13); not
+  profiled. The plan moves each field of a run through a byte loop (`put_le`/`get_le`)
+  into or out of one `uam_state_put_raw`/`uam_state_take` block. A group cannot hold
+  fields of two strides in one repeat, so the i8237's and the PIC32 controller's records
+  cannot be written as items.
+- A save plan is compiled for every table that is not names-only, also when the device's
+  brick names its own save and restore: memory and creation time spent for nothing on
+  every stock device.
+- The table checks and index cost start-up time (about 1 % of a `-n 1` run of
+  `x86_64-ref` and `rv32-ref`, 30 us of an 8051 run); not profiled.
+
+**Devices**
+
+- `q35_mch` (the skills' PC example) and any other PCI function model cannot name its
+  own configuration registers: that needs an optional
+  `const struct uam_reg_table *names;` appended to `uam_pci_func_ops`
+  (`include/uam/dev/pci.h`), names-only, and an ABI version. Proposed in R7, not made.
+- acpi_pm: when a board's layout makes blocks overlap, the later block is left out of the
+  table (no names, no peek there); a layout with no block at all gets no table (no
+  names, no peek, no listing).
+- Names that cannot be given because the register an access reaches depends on state the
+  access itself moves (17.16's "not named" column): naming by the written value, or
+  before the access, would be a new rule of the `regs` op.
+- The quirks of 17.12 are kept as they were.
+- ahci: `uam_ahci_attach` keeps a hand-written port reset beside the table's reset hook,
+  so a port's reset values are stated twice.
+- The device pins hold every device's behaviour as it was before step 4; none was
+  checked against its manual in step 4.
+
+**Float, per ISA**
+
+- Xtensa: whether ULT.S and ULE.S are quiet (the code raises V on a NaN operand, as the
+  ordered compares do) is unsettled without the ISA reference manual. No identity row
+  runs the Xtensa FPU: the LX6 and LX7 self-test images need toolchains the build machine
+  lacks, and the big-endian board has no row.
+- PowerPC: fres and frsqrte keep the module's formulas (a correctly rounded reciprocal;
+  the reciprocal of the rounded square root, two roundings), inside the architecture's
+  bound but not a processor's estimate tables; the non-IEEE mode (NI) is not modelled.
+  `tests/unit/test_ppc_fpu.c:321` calls `rng()` twice in one expression, whose order is
+  unspecified, so its golden file depends on the compiler's choice.
+- MIPS: FCSR.FS flushes subnormal results only; whether it also flushes subnormal
+  operands is unsettled without the MIPS32 manual.
+- SSE: RCPPS/RCPSS/RSQRTPS/RSQRTSS round their estimates in MXCSR.RC, which the manual
+  says does not affect them (the results are inside the error bound); UE for an exact
+  tiny result with UM clear follows the masked rule; DAZ is applied to the conversions
+  to integers, not checked against a processor; LDMXCSR raises no #GP for reserved bits.
+  #XM is not delivered (decision 6).
+- x87: C1 is left as it was when PE is not raised; `fpu_ip` is never set and `fpu_dp` is
+  set by every memory form; FBLD and FBSTP are `#UD`; a partial FPREM/FPREM1 reduces by
+  63 places, not checked against a processor's partial remainders; an unmasked UE is reported
+  as masked and #MF is not delivered (decision 6). The transcendentals apply no precision
+  control, reduce with the mathematical pi rather than a real x87's 66-bit pi, and were
+  checked against exact references, not against a processor.
+
+**Tests and tooling**
+
+- `-Dbuildtype=release` fails to build under `-Werror` (format truncation) in
+  `src/machine/seal.c`, `src/machine/snapshot.c:1408` and, since R1,
+  `src/core/regs.c:730`.
+- `rv32-mips-gdb` failed once during R7 and passed when run again; not investigated.
+- `skills/tests/run-tests.sh` was seen to stop silently after a failure, without its
+  summary line; not investigated.
+- The AVR32 interrupt controller was checked by `test_avr32`, the pins and a peek
+  harness only: there is no AVR32 guest image (no toolchain), and no identity row runs
+  the AVR32 board.
