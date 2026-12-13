@@ -19,7 +19,8 @@
  * comes with a result rounded up; and the stack faults. The transcendentals (F2XM1, FYL2X,
  * FYL2XP1, FPATAN, FPTAN, FSIN, FCOS, FSINCOS) are the core's elementary functions, rounded
  * in FCW.RC at 64 bits (FCW.PC names only the five operations above); of their flags they
- * report PE and UE (C1 as above); FPTAN, FSIN, FCOS and FSINCOS clear C2.
+ * report PE and UE (C1 as above); FPTAN, FSIN, FCOS and FSINCOS clear C2, or set it and
+ * leave the operand when it is out of range (|x| >= 2^63).
  */
 #include <string.h>
 
@@ -499,8 +500,9 @@ static void ftrans(fpu *f, unsigned which)
     set_st(f, 0, r);
 }
 
-/* FPTAN, FSIN, FCOS, FSINCOS. C2 is cleared; an operand out of range (|x| >= 2^63) is
- * returned as the result. FPTAN pushes 1.0, FSINCOS the cosine. */
+/* FPTAN, FSIN, FCOS, FSINCOS: C2 cleared, the result stored; FPTAN then pushes 1.0, FSINCOS
+ * the cosine. An operand out of range (|x| >= 2^63) sets C2 instead and is left in ST(0):
+ * nothing is stored or pushed. */
 enum { TR_TAN, TR_SIN, TR_COS, TR_SINCOS };
 static void ftrig(fpu *f, unsigned which)
 {
@@ -515,6 +517,10 @@ static void ftrig(fpu *f, unsigned which)
     default:        uam_fp_x80_sincos(&f->c, a, &r, &co, &range); break;
     }
     trans_flags(f);
+    if (range) {
+        f->fsw |= FSW_C2;
+        return;
+    }
     f->fsw &= (uint16_t)~FSW_C2;
     set_st(f, 0, r);
     if (which == TR_TAN)
