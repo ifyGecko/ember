@@ -12,6 +12,11 @@
  * 64-bit ICR, SELF IPI), and the timer's TSC-deadline mode arms on
  * IA32_TSC_DEADLINE. Not implemented: the thermal/performance/CMCI sources,
  * arbitration and logical-destination filtering.
+ *
+ * Register names for tools: a names-only table (uam/regs.h, UAM_REGS_DESCRIBE) through the
+ * `regs` op of the register page, the per-processor window (the same names: which APIC
+ * an access reaches is the accessing hart's, not named), the x2APIC MSR view and the
+ * TSC-deadline MSR. The decode below does not use them.
  */
 #include <stdlib.h>
 #include <string.h>
@@ -20,6 +25,7 @@
 #include "uam/dev/clock.h"
 #include "uam/dev/pci.h"
 #include "uam/port.h"
+#include "uam/regs.h"
 
 enum {
     R_ID = 0x02, R_VER = 0x03, R_TPR = 0x08, R_APR = 0x09, R_PPR = 0x0A, R_EOI = 0x0B,
@@ -630,14 +636,112 @@ static uam_status deadline_write(uam_device *d, uint64_t off, unsigned size, uin
     return UAM_OK;
 }
 
+/* ---- names for tools (the Intel SDM's local APIC register names) ---------- */
+
+static const uam_field lvt_fields[] = {
+    { "VECTOR", 0, 8 }, { "DELIVERY_MODE", 8, 3 }, { "DELIVERY_STATUS", 12, 1 },
+    { "POLARITY", 13, 1 }, { "REMOTE_IRR", 14, 1 }, { "TRIGGER_MODE", 15, 1 },
+    { "MASK", 16, 1 }, { "TIMER_MODE", 17, 2 },
+};
+static const uam_field svr_fields[] = {
+    { "VECTOR", 0, 8 }, { "APIC_ENABLE", 8, 1 }, { "FOCUS_CHECK", 9, 1 },
+    { "EOI_BCAST_SUPPRESS", 12, 1 },
+};
+static const uam_field icr_lo_fields[] = {
+    { "VECTOR", 0, 8 }, { "DELIVERY_MODE", 8, 3 }, { "DEST_MODE", 11, 1 },
+    { "DELIVERY_STATUS", 12, 1 }, { "LEVEL", 14, 1 }, { "TRIGGER_MODE", 15, 1 },
+    { "DEST_SHORTHAND", 18, 2 },
+};
+#define LVT(n) .fields = lvt_fields, .nfields = (n)
+
+/* Register r of the page at 16 * r, 4 bytes (xAPIC), or of the MSR view at 8 * r, 8 bytes
+ * (x2APIC). */
+#define APIC_REGS(P, S, W, ICR_NAME) \
+    { .name = P "ID", .off = R_ID * S, .width = W },                                    \
+    { .name = P "VERSION", .off = R_VER * S, .width = W },                              \
+    { .name = P "TPR", .off = R_TPR * S, .width = W },                                  \
+    { .name = P "PPR", .off = R_PPR * S, .width = W },                                  \
+    { .name = P "EOI", .off = R_EOI * S, .width = W },                                  \
+    { .name = P "LDR", .off = R_LDR * S, .width = W },                                  \
+    { .name = P "SVR", .off = R_SVR * S, .width = W, .fields = svr_fields,              \
+      .nfields = UAM_ARRAY_LEN(svr_fields) },                                          \
+    { .name = P "ISR", .off = R_ISR * S, .width = W, .count = 8, .stride = S },        \
+    { .name = P "TMR", .off = R_TMR * S, .width = W, .count = 8, .stride = S },        \
+    { .name = P "IRR", .off = R_IRR * S, .width = W, .count = 8, .stride = S },        \
+    { .name = P "ESR", .off = R_ESR * S, .width = W },                                  \
+    { .name = P "LVT_CMCI", .off = R_CMCI * S, .width = W, LVT(7) },                    \
+    { .name = P ICR_NAME, .off = R_ICR_LO * S, .width = W,                         \
+      .fields = icr_lo_fields, .nfields = UAM_ARRAY_LEN(icr_lo_fields) },              \
+    { .name = P "LVT_TIMER", .off = R_LVT_TIMER * S, .width = W, LVT(8) },              \
+    { .name = P "LVT_THERMAL", .off = R_LVT_THERM * S, .width = W, LVT(7) },            \
+    { .name = P "LVT_PMI", .off = R_LVT_PERF * S, .width = W, LVT(7) },                 \
+    { .name = P "LVT_LINT0", .off = R_LVT_LINT0 * S, .width = W, LVT(7) },              \
+    { .name = P "LVT_LINT1", .off = R_LVT_LINT1 * S, .width = W, LVT(7) },              \
+    { .name = P "LVT_ERROR", .off = R_LVT_ERR * S, .width = W, LVT(7) },                \
+    { .name = P "INIT_COUNT", .off = R_TIMER_INIT * S, .width = W },                    \
+    { .name = P "CUR_COUNT", .off = R_TIMER_CUR * S, .width = W },                      \
+    { .name = P "DIV_CONF", .off = R_TIMER_DIV * S, .width = W }
+
+static const uam_reg xapic_names[] = {
+    APIC_REGS("", 16, 4, "ICR_LO"),
+    { .name = "APR", .off = R_APR * 16, .width = 4 },
+    { .name = "RRD", .off = R_RRD * 16, .width = 4 },
+    { .name = "DFR", .off = R_DFR * 16, .width = 4 },
+    { .name = "ICR_HI", .off = R_ICR_HI * 16, .width = 4 },
+};
+static const uam_reg_table xapic_table = {
+    .name = "xapic", .regs = xapic_names, .nregs = UAM_ARRAY_LEN(xapic_names),
+    .flags = UAM_REGS_DESCRIBE,
+};
+
+static const uam_reg x2apic_names[] = {
+    APIC_REGS("IA32_X2APIC_", 8, 8, "ICR"),
+    { .name = "IA32_X2APIC_SELF_IPI", .off = R_SELF_IPI * 8, .width = 8 },
+};
+static const uam_reg_table x2apic_table = {
+    .name = "x2apic-msrs", .regs = x2apic_names, .nregs = UAM_ARRAY_LEN(x2apic_names),
+    .flags = UAM_REGS_DESCRIBE,
+};
+
+static const uam_reg deadline_names[] = {
+    { .name = "IA32_TSC_DEADLINE", .off = 0, .width = 8 },
+};
+static const uam_reg_table deadline_table = {
+    .name = "tsc-deadline-msr", .regs = deadline_names,
+    .nregs = UAM_ARRAY_LEN(deadline_names), .flags = UAM_REGS_DESCRIBE,
+};
+
+static bool xapic_regs(const uam_device *d, uam_reg_view *v)
+{
+    (void)d;
+    v->table = &xapic_table;
+    return true;
+}
+
+static bool x2apic_regs(const uam_device *d, uam_reg_view *v)
+{
+    (void)d;
+    v->table = &x2apic_table;
+    return true;
+}
+
+static bool deadline_regs(const uam_device *d, uam_reg_view *v)
+{
+    (void)d;
+    v->table = &deadline_table;
+    return true;
+}
+
 static const uam_device_ops x2apic_msrs_ops = {
     .brick = { .kind = UAM_KIND_DEVICE, .type = "x86,x2apic-msrs", .flags = UAM_BRICK_STATELESS },
     .impl_min = 8, .impl_max = 8, .read = x2apic_msrs_read, .write = x2apic_msrs_write,
+    .regs = x2apic_regs,
 };
 static const uam_device_ops deadline_ops = {
     .brick = { .kind = UAM_KIND_DEVICE, .type = "x86,tsc-deadline-msr",
                .flags = UAM_BRICK_STATELESS },
     .impl_min = 8, .impl_max = 8, .read = deadline_read, .write = deadline_write,
+    .regs = deadline_regs,
 };
 
 static const uam_device_ops lapic_ops = {
@@ -645,6 +749,7 @@ static const uam_device_ops lapic_ops = {
                .reset = lapic_reset,
                .save = lapic_save, .restore = lapic_restore, .destroy = lapic_destroy },
     .impl_min = 4, .impl_max = 4, .read = lapic_read, .write = lapic_write,
+    .regs = xapic_regs,
 };
 
 uam_device *uam_lapic_create(uam_machine *m, const char *name, uint64_t bus_hz,
@@ -848,6 +953,7 @@ static const uam_device_ops window_ops = {
     .brick = { .kind = UAM_KIND_DEVICE, .type = "x86,xapic-window",
                .flags = UAM_BRICK_STATELESS, .destroy = window_destroy },
     .impl_min = 4, .impl_max = 4, .read = window_read, .write = window_write,
+    .regs = xapic_regs,
 };
 
 uam_device *uam_lapic_window_create(uam_machine *m, const char *name, uam_device *const *lapics,

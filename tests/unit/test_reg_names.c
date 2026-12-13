@@ -17,6 +17,7 @@
 #include "uam/regs.h"
 #include "uam/space.h"
 #include "uam/isa/riscv.h"
+#include "uam/dev/apic.h"
 #include "uam/dev/i8042.h"
 #include "uam/dev/i8254.h"
 #include "uam/dev/i8259.h"
@@ -154,11 +155,35 @@ static void test_i8042(void)
     tm_free(m);
 }
 
+static void test_lapic(void)
+{
+    uam_machine *m = tm_new(&uam_isa_rv32);
+    uam_device *a = uam_lapic_create(m, "lapic", 100000000u, 0);
+    uam_device *win = uam_lapic_window_create(m, "lapic-window", &a, 1);
+    uam_apic_bus *bus = uam_apic_bus_create(m, "apic-bus");
+    check_view("lapic", a, UAM_LAPIC_SIZE);
+    check_view("lapic window", win, UAM_LAPIC_SIZE);
+    check_view("lapic x2apic msrs", uam_lapic_x2apic_msrs(a), 8 * UAM_LAPIC_X2APIC_MSRS);
+    check_view("lapic tsc deadline", uam_lapic_tsc_deadline_msr(a), 8);
+    CHECK(bus && !uam_device_ops_of(uam_apic_bus_device(bus))->regs,
+          "apic bus: no registers, no names");
+    char nm[64];
+    const char *n = uam_device_reg_name(a, 0xB0, true, nm, sizeof(nm));
+    CHECK(n && !strcmp(n, "EOI"), "lapic: 0xb0: %s", n ? n : "(none)");
+    n = uam_device_reg_name(win, 0x130, false, nm, sizeof(nm));
+    CHECK(n && !strcmp(n, "ISR[3]"), "lapic window: 0x130: %s", n ? n : "(none)");
+    n = uam_device_reg_name(uam_lapic_x2apic_msrs(a), 8 * 0x30, true, nm, sizeof(nm));
+    CHECK(n && !strcmp(n, "IA32_X2APIC_ICR"), "x2apic: msr 0x830: %s", n ? n : "(none)");
+    CHECK(!uam_device_reg_name(a, 0xB4, false, nm, sizeof(nm)), "lapic: 0xb4 named");
+    tm_free(m);
+}
+
 int main(void)
 {
     test_i8259();
     test_i8254();
     test_i8042();
+    test_lapic();
     if (fails) {
         fprintf(stderr, "%d failure(s)\n", fails);
         return 1;
