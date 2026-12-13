@@ -84,7 +84,7 @@ machine_src = files('src/machine/machine.c', 'src/machine/world.c', 'src/machine
   'src/machine/coverage.c', 'src/machine/hart_tools.c', 'src/machine/reset_domain.c')
 # The software float core (uam/fp.h): IEEE 754 binary32, binary64 and the x87's 80-bit
 # format in integer arithmetic; it needs nothing of the rest of ember.
-fp_src = files('src/fp/fp_core.c', 'src/fp/fp_conv.c', 'src/fp/fp_arch.c')
+fp_src = files('src/fp/fp_core.c', 'src/fp/fp_conv.c', 'src/fp/fp_arch.c', 'src/fp/fp_elem.c')
 # The core is integer arithmetic: where the compiler can, it is told so, and a
 # floating-point type in it then does not compile (tests/fp/no-host-float.sh checks the
 # objects as well, for a compiler that accepts the flag and calls a library instead).

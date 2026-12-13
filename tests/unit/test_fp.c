@@ -570,20 +570,23 @@ static void check_spots(void)
 
 enum { OP_ADD, OP_SUB, OP_MUL, OP_DIV, OP_SQRT, OP_FMA, OP_FMAS, OP_REM, OP_RINT, OP_SCALEB,
        OP_LOGB, OP_SIG, OP_CVT, OP_WIDEN, OP_TOI, OP_FROMI, OP_MAKE, OP_CMP, OP_MINMAX,
-       OP_CLASS, OP_QUIET, N_OPS };
+       OP_CLASS, OP_QUIET, OP_E2M1, OP_YL2X, OP_YL2XP1, OP_ATAN2, OP_TAN, OP_SIN, OP_COS,
+       N_OPS };
 static const char *const op_names[N_OPS] = {
     "add", "sub", "mul", "div", "sqrt", "fma", "fmas", "rem", "rint", "scaleb", "logb", "sig",
     "cvt", "widen", "toi", "fromi", "make", "cmp", "minmax", "class", "quiet",
+    "e2m1", "yl2x", "yl2xp1", "atan2", "tan", "sin", "cos",
 };
+#define OP_FIRST_ELEM OP_E2M1
 static const char *const fmt_names[3] = { "b32", "b64", "x80" };
 static const char *const rm_names[5] = { "rne", "rtz", "rup", "rdn", "rmm" };
 static const uam_fp_arch *const archs[5] = {
     &uam_fp_mips, &uam_fp_ppc, &uam_fp_xtensa, &uam_fp_sse, &uam_fp_x87,
 };
-static const char *const flag_names[18] = {
+static const char *const flag_names[19] = {
     "INVALID", "DIVZERO", "OVERFLOW", "UNDERFLOW", "INEXACT", "TINY", "ROUNDED_UP", "DENORMAL",
     "INV_SNAN", "INV_ISI", "INV_IMZ", "INV_ZDZ", "INV_IDI", "INV_SQRT", "INV_CVI", "INV_CMP",
-    "INV_UNSUP", "INV_REM",
+    "INV_UNSUP", "INV_REM", "INV_DOMAIN",
 };
 
 static int lookup(const char *const *names, unsigned n, const char *s)
@@ -621,13 +624,21 @@ static void mix(uint64_t *h, uint64_t v)   /* FNV-1a over the eight bytes */
 
 static void print_flags(FILE *f, uint32_t x)
 {
-    for (unsigned k = 0; k < 18; k++)
+    for (unsigned k = 0; k < 19; k++)
         if (x & (1u << k))
             fprintf(f, " %s", flag_names[k]);
 }
 
 static unsigned long n_vectors;
 static uint64_t digest = UINT64_C(0xCBF29CE484222325);
+
+/* The elementary functions' results are not correctly rounded, so the check above accepts
+ * either neighbour of the exact value; their exact bits and flags are pinned here instead,
+ * so a change of any one result is seen (and two hosts are seen to agree). Rewritten by
+ * hand, with the reason, when the functions or their vectors change. */
+#define ELEM_DIGEST UINT64_C(0xB31712006B0E8DFD)
+static unsigned long n_elem, n_inexact[7], n_alt[7];
+static uint64_t elem_digest = UINT64_C(0xCBF29CE484222325);
 
 static void check_vectors(const char *path)
 {
@@ -649,11 +660,13 @@ static void check_vectors(const char *path)
         if (line[0] == '#' || line[0] == '\n')
             continue;
         char op[16], rfs[8], fs[8], as[16], rms[8], A[32], B[32], D[32], R[32];
-        unsigned prec, ftz, daz, wrap, flags, x0, x1;
+        unsigned prec, ftz, daz, wrap, flags, x0, x1, altflags = 0;
         unsigned long long arg0, arg1;
-        if (sscanf(line, "%15s %7s %7s %15s %7s %u %u %u %u %llx %llx %31s %31s %31s -> %31s %x %x %x",
+        int end = 0;
+        char ALT[32];
+        if (sscanf(line, "%15s %7s %7s %15s %7s %u %u %u %u %llx %llx %31s %31s %31s -> %31s %x %x %x%n",
                    op, rfs, fs, as, rms, &prec, &ftz, &daz, &wrap, &arg0, &arg1, A, B, D, R,
-                   &flags, &x0, &x1) != 18) {
+                   &flags, &x0, &x1, &end) != 18) {
             CHECK(0, "line %lu: malformed", lineno);
             continue;
         }
@@ -666,6 +679,15 @@ static void check_vectors(const char *path)
         if (o < 0 || rf < 0 || f < 0 || rm < 0 || ai < 0 || !parse_value(A, &a)
             || !parse_value(B, &b) || !parse_value(D, &d) || !parse_value(R, &want)) {
             CHECK(0, "line %lu: unknown field", lineno);
+            continue;
+        }
+        /* an elementary function: X0 1 when the other neighbour of the exact value follows,
+         * with its flags (ALT ALTFLAGS); X1 the out-of-range flag */
+        const bool elem = o >= OP_FIRST_ELEM;
+        uam_fpv alt = { 0, 0 };
+        if (elem && x0 && (sscanf(line + end, " %31s %x", ALT, &altflags) != 2
+                           || !parse_value(ALT, &alt))) {
+            CHECK(0, "line %lu: no ALT", lineno);
             continue;
         }
         uam_fp_ctx c = uam_fp_ctx_make(archs[ai], (unsigned)rm);
@@ -705,15 +727,41 @@ static void check_vectors(const char *path)
         case OP_MINMAX: got = uam_fp_minmax(&c, F, a, b, (unsigned)arg0); break;
         case OP_CLASS:  got.m = uam_fp_class(archs[ai], F, a); break;
         case OP_QUIET:  got = uam_fp_quiet(archs[ai], F, a); break;
+        case OP_E2M1:   got = uam_fp_x80_exp2m1(&c, a); break;
+        case OP_YL2X:   got = uam_fp_x80_ylog2x(&c, a, b); break;
+        case OP_YL2XP1: got = uam_fp_x80_ylog2xp1(&c, a, b); break;
+        case OP_ATAN2:  got = uam_fp_x80_atan2(&c, a, b); break;
+        case OP_TAN:    got = uam_fp_x80_tan(&c, a, &gp); break;
+        case OP_SIN:    uam_fp_x80_sincos(&c, a, &got, NULL, &gp); break;
+        case OP_COS:    uam_fp_x80_sincos(&c, a, NULL, &got, &gp); break;
         default: break;
         }
         n_vectors++;
+        if (elem) {
+            n_elem++;
+            mix(&elem_digest, got.se);
+            mix(&elem_digest, got.m);
+            mix(&elem_digest, c.flags);
+            mix(&elem_digest, gp);
+        }
         mix(&digest, got.se);
         mix(&digest, got.m);
         mix(&digest, c.flags);
         mix(&digest, gq);
         mix(&digest, gp);
-        bool ok = same(got, want) && c.flags == flags && gq == x0 && gp == (x1 != 0);
+        bool ok;
+        if (elem) {
+            /* R with its flags, or ALT with its: an error below one unit in the last place */
+            const bool is_r = same(got, want) && c.flags == flags;
+            const bool is_alt = x0 && same(got, alt) && c.flags == altflags;
+            ok = (is_r || is_alt) && gp == (x1 != 0);
+            if (x0 && ok) {
+                n_inexact[o - OP_FIRST_ELEM]++;
+                n_alt[o - OP_FIRST_ELEM] += is_alt && !is_r;
+            }
+        } else {
+            ok = same(got, want) && c.flags == flags && gq == x0 && gp == (x1 != 0);
+        }
         n_checks++;
         if (!ok) {
             n_failed++;
@@ -755,6 +803,16 @@ int main(int argc, char **argv)
     check_helpers();
     check_spots();
     check_vectors(argv[1]);
+    if (n_elem) {
+        CHECK(elem_digest == ELEM_DIGEST, "elementary functions: digest 0x%016llx, pinned "
+              "0x%016llx", (unsigned long long)elem_digest, (unsigned long long)ELEM_DIGEST);
+        printf("test_fp: elementary functions: %lu vectors, digest 0x%016llx; inexact results "
+               "one unit from the correctly rounded one:", n_elem,
+               (unsigned long long)elem_digest);
+        for (unsigned k = 0; k < 7; k++)
+            printf(" %s %lu/%lu", op_names[OP_FIRST_ELEM + k], n_alt[k], n_inexact[k]);
+        printf("\n");
+    }
     printf("test_fp: %lu vectors, %d checks, %d failed, digest 0x%016llx\n", n_vectors,
            n_checks, n_failed, (unsigned long long)digest);
     return n_failed ? 1 : 0;

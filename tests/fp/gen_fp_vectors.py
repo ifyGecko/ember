@@ -36,7 +36,7 @@ INVALID, DIVZERO, OVERFLOW, UNDERFLOW, INEXACT = 1, 2, 4, 8, 16
 TINY, ROUNDED_UP, DENORMAL = 32, 64, 128
 INV_SNAN, INV_ISI, INV_IMZ, INV_ZDZ = 1 << 8, 1 << 9, 1 << 10, 1 << 11
 INV_IDI, INV_SQRT, INV_CVI, INV_CMP = 1 << 12, 1 << 13, 1 << 14, 1 << 15
-INV_UNSUP, INV_REM = 1 << 16, 1 << 17
+INV_UNSUP, INV_REM, INV_DOMAIN = 1 << 16, 1 << 17, 1 << 18
 
 RNE, RTZ, RUP, RDN, RMM = range(5)
 RM_NAMES = ['rne', 'rtz', 'rup', 'rdn', 'rmm']
@@ -1367,6 +1367,7 @@ def gen():
                     run(op, F, F, ARCHS[an], rm, a, b)
 
     fast_paths()
+    elem()
     return time.time() - t0
 
 
@@ -1546,6 +1547,666 @@ def fast_paths():
     for k in range(500):
         a = rand_val(B32, rng)
         run('cvt', B64, B32, ARCHS[('ppc', 'sse')[k & 1]], rng.randrange(5), a, daz=k % 5 == 0)
+
+
+# ---- the elementary functions of x80 (uam_fp_x80_*) ---------------------------------------
+#
+# They are not correctly rounded, so a case states the correctly rounded result R and its
+# flags, and, where the exact value lies strictly between two neighbours, the other one
+# (ALT) with the flags rounding to it gives: a result is right when it is R or ALT with
+# their flags (an error below one unit in the last place). Exact results (zeros,
+# infinities, 2^n - 1, y log2 2^k, NaNs, the out-of-range operand) have no ALT.
+#
+# The value of each function is computed here in Python integers, by methods of this file
+# alone (no table, no shared constant): pi by Machin's formula, ln 2 and every logarithm by
+# the series of atanh, e^w by its Taylor series, atan by its Taylor series after two
+# argument halvings, sin and cos by their Taylor series after a reduction by pi/2 computed
+# to as many bits as the argument needs. Each gives an interval known to hold the value;
+# it is rounded at both ends, and the working precision doubles until both ends round
+# alike (with the same flags), so R is the correctly rounded result.
+
+class Q:
+    """A rational n / d (d > 0), never reduced: the exact arithmetic of the small-argument
+    series, where reducing (a gcd of numbers of tens of thousands of bits) costs more than
+    it saves."""
+    __slots__ = ('n', 'd')
+
+    def __init__(self, n, d=1):
+        self.n, self.d = n, d
+
+    @staticmethod
+    def of(v):
+        return v if isinstance(v, Q) else Q(v)
+
+    def __add__(self, o):
+        o = Q.of(o)
+        if self.d == o.d:
+            return Q(self.n + o.n, self.d)
+        return Q(self.n * o.d + o.n * self.d, self.d * o.d)
+
+    __radd__ = __add__
+
+    def __neg__(self):
+        return Q(-self.n, self.d)
+
+    def __sub__(self, o):
+        return self + -Q.of(o)
+
+    def __rsub__(self, o):
+        return Q.of(o) - self
+
+    def __mul__(self, o):
+        o = Q.of(o)
+        return Q(self.n * o.n, self.d * o.d)
+
+    __rmul__ = __mul__
+
+    def __truediv__(self, o):
+        o = Q.of(o)
+        return Q(self.n * o.d, self.d * o.n) if o.n > 0 else Q(-self.n * o.d, -self.d * o.n)
+
+    def __pow__(self, k):
+        return Q(self.n ** k, self.d ** k)
+
+    def __le__(self, o):
+        o = Q.of(o)
+        return self.n * o.d <= o.n * self.d
+
+
+PI_CACHE = {}
+LN2_CACHE = {}
+
+
+def pi_fix(S):
+    """pi * 2^S within 2 units."""
+    if S not in PI_CACHE:
+        W = S + 16
+
+        def atan_inv(n):
+            s, t, k, n2 = 0, (1 << W) // n, 0, n * n
+            while t:
+                s += t // (2 * k + 1) if k % 2 == 0 else -(t // (2 * k + 1))
+                t //= n2
+                k += 1
+            return s
+        PI_CACHE[S] = (4 * (4 * atan_inv(5) - atan_inv(239))) >> 16
+    return PI_CACHE[S]
+
+
+def atanh_fix(p, q, S):
+    """atanh(p / q) * 2^S within 4 units, |p / q| <= 1/3."""
+    if p < 0:
+        return -atanh_fix(-p, q, S)
+    W = S + 16
+    x = (p << W) // q
+    x2 = x * x >> W
+    s, t, k = 0, x, 0
+    while t:
+        s += t // (2 * k + 1)
+        t = t * x2 >> W
+        k += 1
+    return s >> 16
+
+
+def ln2_fix(S):
+    """ln 2 * 2^S within 8 units."""
+    if S not in LN2_CACHE:
+        LN2_CACHE[S] = 2 * atanh_fix(1, 3, S)
+    return LN2_CACHE[S]
+
+
+def expm1_fix(a, S):
+    """(e^(a / 2^S) - 1) * 2^S within 8 units, |a / 2^S| <= 1."""
+    W = S + 16
+    neg = a < 0
+    a = abs(a) << 16
+    s, t, n = 0, a, 1
+    while t:
+        s += -t if neg and n % 2 else t
+        n += 1
+        t = (t * a >> W) // n
+    return s >> 16
+
+
+def iv_scale(lo, hi, S):
+    """The interval [lo, hi] * 2^-S as two Dy magnitudes (lo > 0), or (None, None)."""
+    if lo <= 0:
+        return None, None
+    return Dy(lo, -S), Dy(hi, -S)
+
+
+def fr_of(D):
+    """A Dy as a Q."""
+    return Q(D.n << D.e) if D.e >= 0 else Q(D.n, 1 << -D.e)
+
+
+def fr_iv(neg, lo, hi):
+    """Rationals lo <= hi (lo > 0) as (neg, Rat, Rat), or undecided."""
+    if lo <= 0:
+        return neg, None, None
+    return neg, Rat(lo.n, lo.d, 0), Rat(hi.n, hi.d, 0)
+
+
+def n_terms(W, lu, per):
+    """Terms of a series whose k-th term is about u^(per k) so that the remainder is below
+    2^-(W + 40) relative: lu = log2 u (negative)."""
+    return max(1, (W + 40) // (per * -lu) + 1) + 1
+
+
+def ln2_iv(W):
+    P = W + 40
+    L = ln2_fix(P)
+    return Q(L - 8, 1 << P), Q(L + 8, 1 << P)
+
+
+def pi_iv(W):
+    P = W + 40
+    L = pi_fix(P)
+    return Q(L - 2, 1 << P), Q(L + 2, 1 << P)
+
+
+def ref_exp2m1(x, W):
+    """2^x - 1 for a finite nonzero non-integer x (Val): (neg, lo, hi)."""
+    X = x.mag
+    neg = x.neg
+    lx = X.ilog2()
+    if lx < -20:                                   # tiny: Taylor in exact fractions
+        lo2, hi2 = ln2_iv(W)
+        ax = fr_of(X)
+        N = n_terms(W, lx, 1)
+        if not neg:                                # e^w - 1 = sum w^k/k!, increasing
+            f = lambda w: sum(w ** k / math.factorial(k) for k in range(1, N + 1))
+            wl, wh = ax * lo2, ax * hi2
+            return fr_iv(False, f(wl), f(wh) + 2 * wh ** (N + 1) / math.factorial(N + 1))
+        # 1 - e^-u = u - u^2/2 + ..., alternating
+        g = lambda u: sum((-1) ** (k + 1) * u ** k / math.factorial(k) for k in range(1, N + 1))
+        ul, uh = ax * lo2, ax * hi2
+        return fr_iv(True, g(ul) - ul ** (N + 1) / math.factorial(N + 1),
+                     g(uh) + uh ** (N + 1) / math.factorial(N + 1))
+    if lx < 0:                                     # |x| < 1: e^(x ln 2) - 1, fixed point
+        S = W + 24 - lx
+        xs = X.n << (S + X.e) if S + X.e >= 0 else X.n >> -(S + X.e)
+        w = xs * ln2_fix(S) >> S
+        v = expm1_fix(-w if neg else w, S)
+        return (v < 0,) + iv_scale(abs(v) - 64, abs(v) + 64, S)
+    if neg and lx >= 7:                            # x <= -128: -(1 - 2^x), 2^x < 2^-127
+        return True, Dy((1 << 200) - 1, -200), Dy((1 << 200) - 1, -200)
+    if not neg and lx >= 15:                       # x >= 2^15: far beyond the range
+        return False, Dy(1, 40000), Dy(1, 40000)
+    # x = n + f, n = floor(x), 0 < f < 1: 2^n e^(f ln 2) - 1
+    S = W + 24
+    xs = X.n << (S + X.e)
+    if neg:
+        xs = -xs
+    n = xs >> S
+    f = xs - (n << S)
+    E = (1 << S) + expm1_fix(f * ln2_fix(S) >> S, S)      # e^(f ln 2) * 2^S, +-16 units
+    if n >= 0:
+        return False, Dy(((E - 16) << n) - (1 << S), -S), Dy(((E + 16) << n) - (1 << S), -S)
+    lo, hi = (1 << S) - ((E + 16) >> -n) - 1, (1 << S) - ((E - 16) >> -n)
+    return (True,) + iv_scale(lo, hi, S)
+
+
+def ref_log2(z, W):
+    """log2 of a positive Dy z that is not a power of two: (neg, lo, hi)."""
+    k = z.ilog2()
+    # m = z / 2^k in [1, 2) as num / den; into (2/3, 4/3]
+    num, den = (z.n, 1 << (k - z.e)) if k >= z.e else (z.n << (z.e - k), 1)
+    if 3 * num > 4 * den:
+        den *= 2
+        k += 1
+    p, q = num - den, num + den                    # s = (m - 1)/(m + 1), |s| <= 1/7
+    ls = abs(p).bit_length() - q.bit_length()      # about log2 |s|
+    if k == 0 and ls < -20:                        # tiny: 2 atanh(s) / ln 2 in fractions
+        s = Q(abs(p), q)
+        N = n_terms(W, ls, 2)
+        h = sum(s ** (2 * j + 1) / (2 * j + 1) for j in range(N + 1))
+        r = 2 * s ** (2 * N + 3) / (2 * N + 3)
+        lo2, hi2 = ln2_iv(W)
+        return fr_iv(p < 0, 2 * h / hi2, 2 * (h + r) / lo2)
+    S = W + 24 + (max(0, -ls + 1) if k == 0 else 0)
+    l = 2 * (atanh_fix(p, q, S + 8) << S) // ln2_fix(S + 8) + (k << S)   # log2 z * 2^S
+    return (l < 0,) + iv_scale(abs(l) - 64, abs(l) + 64, S)
+
+
+def ref_ylog(y, z, W):
+    """y log2 z, y a finite nonzero Val, z a positive Dy (not a power of two)."""
+    neg, lo, hi = ref_log2(z, W)
+    if lo is None:
+        return neg, None, None
+    if isinstance(lo, Rat):
+        Y = y.mag
+        return (neg != y.neg, Rat(lo.num * Y.n, lo.den, lo.e + Y.e),
+                Rat(hi.num * Y.n, hi.den, hi.e + Y.e))
+    Y = y.mag
+    return neg != y.neg, Dy(lo.n * Y.n, lo.e + Y.e), Dy(hi.n * Y.n, hi.e + Y.e)
+
+
+def atan_fix(T, S):
+    """atan(T / 2^S) * 2^S within 64 units, 0 <= T / 2^S <= 1."""
+    one = 1 << S
+    for _ in range(2):
+        T = (T << S) // (one + math.isqrt(one * one + T * T))
+    T2 = T * T >> S
+    s, t, k = 0, T, 0
+    while t:
+        s += t // (2 * k + 1) if k % 2 == 0 else -(t // (2 * k + 1))
+        t = t * T2 >> S
+        k += 1
+    return 4 * s
+
+
+def ref_atan2(y, x, W):
+    """atan2 of finite nonzero y and x (Val): (neg, lo, hi)."""
+    Y, X = y.mag, x.mag
+    e0 = min(Y.e, X.e)
+    ya, xa = Y.n << (Y.e - e0), X.n << (X.e - e0)
+    swap = ya > xa
+    num, den = (xa, ya) if swap else (ya, xa)      # t = num / den <= 1
+    lt = Rat(num, den, 0).ilog2()
+    if lt < -20:                                   # tiny t: the series in fractions
+        t = Q(num, den)
+        N = n_terms(W, lt, 2)
+        a = sum((-1) ** j * t ** (2 * j + 1) / (2 * j + 1) for j in range(N + 1))
+        r = t ** (2 * N + 3) / (2 * N + 3)
+        lo, hi = a - r, a + r
+        if swap or x.neg:
+            plo, phi = pi_iv(W)
+            if swap:
+                lo, hi = plo / 2 - hi, phi / 2 - lo
+            if x.neg:
+                lo, hi = plo - hi, phi - lo
+        return fr_iv(y.neg, lo, hi)
+    S = W + 24 + max(0, -lt)
+    T = (num << S) // den
+    a = atan_fix(T, S)
+    err = 80
+    if swap:
+        a = (pi_fix(S) >> 1) - a
+        err += 2
+    if x.neg:
+        a = pi_fix(S) - a
+        err += 2
+    return (y.neg,) + iv_scale(a - err, a + err, S)
+
+
+def sincos_fix(r, S):
+    """(sin, cos) of r / 2^S (|r / 2^S| <= 1) times 2^S, within 8 units."""
+    s, c, t, n = 0, 0, 1 << S, 0
+    neg_r = r < 0
+    r = abs(r)
+    while t:
+        if n % 4 == 0:
+            c += t
+        elif n % 4 == 1:
+            s += t
+        elif n % 4 == 2:
+            c -= t
+        else:
+            s -= t
+        n += 1
+        t = (t * r >> S) // n
+    return (-s if neg_r else s), c
+
+
+def ref_trig(x, W):
+    """sin, cos and tan of a finite nonzero x below 2^63: three (neg, lo, hi)."""
+    X = x.mag
+    lx = X.ilog2()
+    if lx < -20:                                   # tiny: the series in fractions
+        ax = fr_of(X)
+        N = n_terms(W, lx, 2)
+        s = sum((-1) ** j * ax ** (2 * j + 1) / math.factorial(2 * j + 1) for j in range(N + 1))
+        rs = ax ** (2 * N + 3) / math.factorial(2 * N + 3)
+        c = sum((-1) ** j * ax ** (2 * j) / math.factorial(2 * j) for j in range(N + 1))
+        rc = ax ** (2 * N + 2) / math.factorial(2 * N + 2)
+        return [fr_iv(x.neg, s - rs, s + rs), fr_iv(False, c - rc, c + rc),
+                fr_iv(x.neg, (s - rs) / (c + rc), (s + rs) / (c - rc))]
+    S = W + 170 + max(0, -lx)
+    xs = X.n << (S + X.e)                          # exact
+    h = pi_fix(S + 2) >> 3                         # pi/2 * 2^S within 1 unit
+    k = (2 * xs + h) // (2 * h)                    # the nearest multiple of pi/2
+    r = xs - k * h                                 # within k units
+    s, c = sincos_fix(r, S)
+    e = k + 16
+    sv, cv = [(s, c), (c, -s), (-s, -c), (-c, s)][k & 3]
+    if x.neg:
+        sv = -sv
+    out = [(v < 0,) + iv_scale(abs(v) - e, abs(v) + e, S) for v in (sv, cv)]
+    if abs(sv) <= e or abs(cv) <= e:               # tan = sin / cos
+        out.append((False, None, None))
+    else:
+        out.append(((sv < 0) != (cv < 0), Rat(abs(sv) - e, abs(cv) + e, 0),
+                    Rat(abs(sv) + e, abs(cv) - e, 0)))
+    return out
+
+
+def round_iv(rm, prec, neg, lo, hi, flags):
+    """Round the interval [lo, hi] (magnitudes, sign neg): (R, FLAGS, ALT, ALTFLAGS), or
+    None when its ends do not round alike."""
+    def both(mode):
+        out = []
+        for x in (lo, hi):
+            c = Ctx(ARCHS['x87'], mode, prec)
+            c.flags = flags
+            out.append((round_real(c, X80, 64, neg, x), c.flags))
+        return out[0] if out[0] == out[1] else None
+    r = both(rm)
+    if r is None:
+        return None
+    if r[1] & OVERFLOW:
+        return r[0], r[1], None, 0
+    a = both(RTZ if r[1] & ROUNDED_UP else (RDN if neg else RUP))
+    if a is None:
+        return None
+    return r[0], r[1], a[0], a[1]
+
+
+def emit_elem(op, rm, prec, A, B, R, flags, alt=None, altflags=0, rng_flag=0):
+    out_lines.append('%s x80 x80 x87 %s %d 0 0 0 0 0 %s %s %s -> %s %08x %x %x%s' % (
+        op, RM_NAMES[rm], prec, hexv(A), hexv(B), hexv(ZV), hexv(R), flags,
+        1 if alt is not None else 0, rng_flag,
+        (' %s %08x' % (hexv(alt), altflags)) if alt is not None else ''))
+    group_counts[current_group[0]] = group_counts.get(current_group[0], 0) + 1
+
+
+QNAN_IND = (0xFFFF, 0xC000000000000000)
+
+
+def elem_special(op, c, ops):
+    """A case its operands decide: ('val', R) with c.flags raised; ('pi', k, neg) for
+    k pi/4 with a sign (rounded as a computed value); ('range',); or None (computed).
+    ops: the decoded operands in the function's order (y, x for the two-operand ones)."""
+    if any(v.kind == 'unsup' for v in ops):
+        return 'val', invalid(c, X80, INV_UNSUP)
+    if any(v.kind == 'nan' for v in ops):
+        return 'val', nan_result(c, X80, ops)
+    if op == 'e2m1':
+        x, = ops
+        if x.kind == 'zero':
+            return 'val', zero(X80, x.neg)
+        if x.kind == 'inf':
+            return 'val', (inf(X80, False) if not x.neg else (0xBFFF, 1 << 63))
+        if x.mag.ilog2() >= 15:                        # an overflow, or -(1 - 2^x)
+            return None
+        n, exact, _ = x.mag.split(0)
+        if exact:                                      # an integer: 2^n - 1
+            if not x.neg:
+                return 'val', round_real(c, X80, 64, False, Dy((1 << n) - 1, 0))
+            return 'val', round_real(c, X80, 64, True, Dy((1 << n) - 1, -n))
+        return None
+    if op in ('yl2x', 'yl2xp1'):
+        y, x = ops
+        if x.kind == 'zero':
+            if op == 'yl2x':
+                lkind, lneg = 'inf', True              # log2 0 = -inf
+            else:
+                lkind, lneg = 'zero', x.neg            # log2(1 +- 0) = +-0
+        elif x.kind == 'inf':
+            if x.neg:
+                return 'val', invalid(c, X80, INV_DOMAIN)
+            lkind, lneg = 'inf', False
+        else:
+            if op == 'yl2x':
+                z = x.mag if not x.neg else None
+            else:
+                s = sadd((-x.mag.n if x.neg else x.mag.n, x.mag.e), (1, 0))   # 1 + x
+                z = Dy(s[0], s[1]) if s[0] > 0 else (0 if s[0] == 0 else None)
+            if z is None:
+                return 'val', invalid(c, X80, INV_DOMAIN)
+            if z == 0:
+                lkind, lneg = 'inf', True
+            else:
+                k = z.ilog2()
+                lneg = k < 0
+                if z.n & (z.n - 1):
+                    lkind = 'fin'
+                elif k == 0:
+                    lkind = 'zero'
+                else:
+                    lkind = 'int'
+        if lkind == 'inf':
+            if y.kind == 'zero':
+                return 'val', invalid(c, X80, INV_IMZ)
+            if lneg and y.kind == 'fin':
+                c.flags |= DIVZERO
+            return 'val', inf(X80, y.neg != lneg)
+        if lkind == 'zero':
+            if y.kind == 'inf':
+                return 'val', invalid(c, X80, INV_IMZ)
+            return 'val', zero(X80, y.neg != lneg)
+        if y.kind == 'inf':
+            return 'val', inf(X80, y.neg != lneg)
+        if y.kind == 'zero':
+            return 'val', zero(X80, y.neg != lneg)
+        if lkind == 'int':
+            return 'val', round_real(c, X80, 64, y.neg != lneg, Dy(y.mag.n * abs(k), y.mag.e))
+        return None
+    if op == 'atan2':
+        y, x = ops
+        if y.kind == 'zero':
+            return ('pi', 4, y.neg) if x.neg else ('val', zero(X80, y.neg))
+        if y.kind == 'inf':
+            if x.kind == 'inf':
+                return 'pi', 3 if x.neg else 1, y.neg
+            return 'pi', 2, y.neg
+        if x.kind == 'inf':
+            return ('pi', 4, y.neg) if x.neg else ('val', zero(X80, y.neg))
+        if x.kind == 'zero':
+            return 'pi', 2, y.neg
+        return None
+    x, = ops                                           # tan, sin, cos
+    if x.kind == 'inf':
+        return 'val', invalid(c, X80, INV_DOMAIN)
+    if x.kind == 'zero':
+        return 'val', ((0x3FFF, 1 << 63) if op == 'cos' else zero(X80, x.neg))
+    if x.mag.ilog2() >= 63:
+        return ('range',)
+    return None
+
+
+def elem_ref(op, ops, sp, W):
+    """The computed value of a case: (neg, lo, hi) with lo or hi None when undecided."""
+    if sp is not None:                                 # k pi/4
+        _, k, neg = sp
+        S = W + 24
+        v = pi_fix(S + 2) * k >> 4
+        return neg, Dy(v - 4, -S), Dy(v + 4, -S)
+    if op == 'e2m1':
+        return ref_exp2m1(ops[0], W)
+    if op == 'yl2x':
+        return ref_ylog(ops[0], ops[1].mag, W)
+    if op == 'yl2xp1':
+        x = ops[1]
+        s = sadd((-x.mag.n if x.neg else x.mag.n, x.mag.e), (1, 0))
+        return ref_ylog(ops[0], Dy(s[0], s[1]), W)
+    if op == 'atan2':
+        return ref_atan2(ops[0], ops[1], W)
+    return ref_trig(ops[0], W)[('sin', 'cos', 'tan').index(op)]
+
+
+def elem_case(op, args, rms_precs):
+    """One operand list in every (mode, prec) given."""
+    A = args[0]
+    B = args[1] if len(args) > 1 else ZV
+    W, iv = 128, None
+    for rm, prec in rms_precs:
+        c = Ctx(ARCHS['x87'], rm, prec)
+        ops = [c.read(X80, v) for v in args]
+        sp = elem_special(op, c, ops)
+        if sp is not None and sp[0] == 'val':
+            emit_elem(op, rm, prec, A, B, sp[1], c.flags)
+            continue
+        if sp is not None and sp[0] == 'range':
+            emit_elem(op, rm, prec, A, B, A, c.flags, rng_flag=1)
+            continue
+        while True:
+            if iv is None:
+                iv = elem_ref(op, ops, sp, W)
+            r = None
+            if iv is not None and iv[1] is not None:
+                r = round_iv(rm, prec, iv[0], iv[1], iv[2], c.flags)
+            if r is not None:
+                break
+            W *= 2
+            iv = None
+            if W > 1 << 16:
+                raise ValueError('elementary reference: %s %s undecided' % (op, args))
+        emit_elem(op, rm, prec, A, B, r[0], r[1], r[2], r[3])
+
+
+def x80v(neg, n, e):
+    """n * 2^e as x80 bits, n < 2^64: below the normal range its low bits are dropped."""
+    lim = X80.emin - (X80.P - 1)
+    if e < lim:
+        n, e = max(1, n >> (lim - e)), lim
+    return encode(X80, neg, n, e)
+
+
+def near_half_pi_multiples():
+    """x80 values closest to multiples of pi/2: from the continued fraction of 2^(e-62)/pi
+    for each binade below 2^63, and the neighbours of k pi/2 for small k."""
+    S = 1400
+    P = pi_fix(S)
+    out = []
+    for e in range(-1, 63):
+        # alpha = 2^(e - 62) / pi = num / den
+        num, den = (1 << S) << max(0, e - 62), P << max(0, 62 - e)
+        h0, h1, k0, k1 = 0, 1, 1, 0
+        a, b = num, den
+        while b:
+            q = a // b
+            h0, h1 = h1, q * h1 + h0
+            k0, k1 = k1, q * k1 + k0
+            if k1 >= 1 << 64:
+                break
+            if k1.bit_length() >= 40:
+                out.append(x80v(False, k1, e - 63))
+            a, b = b, a - q * b
+    for k in range(1, 40):
+        # k pi/2 rounded to 64 bits, and a neighbour
+        v = Rat(k * P, 2, -S)
+        L = v.ilog2() - 63
+        n, _, _ = v.split(L)
+        for d in (0, 1, -1):
+            out.append(x80v(False, n + d, L))
+    return out
+
+
+def elem():
+    rng = Rng(0xE1E7)
+    modes = [(rm, 0) for rm in MODES]
+    fast = [(RNE, 0), (RDN, 64), (RUP, 53), (RTZ, 24)]
+    E = edges(X80)
+
+    def rnd_x(lo, hi, neg=None):
+        e = rng.randrange(lo, hi)
+        n = (1 << 63) | rng.getrandbits(63)
+        return x80v(rng.random_bool() if neg is None else neg, n, e - 63)
+
+    group('elem-e2m1')
+    xs = list(E)
+    for k in range(1, 70):
+        xs.append(x80v(False, 1, -k))
+        xs.append(x80v(True, (1 << 63) | rng.getrandbits(63), -k - 63))
+    for k in range(70, 16446, 397):
+        xs.append(x80v(rng.random_bool(), (1 << 63) | rng.getrandbits(63), -k - 63))
+    for d in range(1, 6):                          # around +-1 and +-0.5
+        for base in ((1 << 63), (1 << 62)):
+            for sg in (False, True):
+                xs.append(x80v(sg, (1 << 64) - d, -64))
+                xs.append(x80v(sg, (1 << 63) + d, -63))
+    for _ in range(300):
+        xs.append(rnd_x(-12, 0))                   # inside [-1, 1]
+    for v in (2, 3, 10, 63, 64, 65, 127, 129, 1000, 16383, 16384, 16385, 32768):
+        xs.append(x80v(False, v, 0))
+        xs.append(x80v(True, v, 0))
+    for _ in range(80):
+        xs.append(rnd_x(0, 16))                    # outside: up to 2^16
+    xs += [x80v(False, (1 << 64) - 1, 14 - 63), x80v(False, (1 << 63) | 1, 14 - 63)]
+    for x in xs:
+        elem_case('e2m1', [x], modes)
+
+    group('elem-yl2x')
+    ys = [x80v(False, 1, 0), x80v(True, 1, 0), x80v(False, 3, -1), x80v(True, 0xC90FDAA22168C235, -62),
+          x80v(False, 1, -16382), x80v(False, (1 << 64) - 1, 16383 - 63), (0, 1)]
+    xs = [x for x in E]
+    for d in range(1, 8):
+        xs.append(x80v(False, (1 << 63) + d, -63))     # 1 + d ulp
+        xs.append(x80v(False, (1 << 64) - d, -64))     # 1 - d ulp/2
+    for k in (-16445, -16400, -1000, -64, -1, 1, 2, 63, 64, 1000, 16383):
+        xs.append(x80v(False, 1, k))                   # powers of two
+    for _ in range(150):
+        xs.append(rnd_x(-3, 3, False))
+    for _ in range(60):
+        xs.append(rnd_x(-16382, 16384, False))
+    for x in xs:
+        for y in ys:
+            elem_case('yl2x', [y, x], fast)
+    for x in E + xs[len(E):len(E) + 30]:
+        for y in E[::2]:
+            elem_case('yl2x', [y, x], [(RNE, 0)])
+    for _ in range(400):
+        x, y = rnd_x(-40, 40, False), rnd_x(-80, 80)
+        elem_case('yl2x', [y, x], modes)
+
+    group('elem-yl2xp1')
+    lim = x80v(False, 0x95F619980C4336F7, -65)          # about 1 - sqrt(2)/2
+    xs = list(E) + [lim, (0x8000 | lim[0], lim[1])]
+    for k in list(range(1, 80)) + list(range(80, 16446, 501)):
+        xs.append(x80v(rng.random_bool(), (1 << 63) | rng.getrandbits(63), -k - 63))
+        xs.append(x80v(False, 1, -k))
+    for _ in range(200):
+        xs.append(rnd_x(-10, -1))                      # the documented domain
+    for k in (1, 2, 3, 10, 63, 64):                    # 1 + x a power of two
+        xs.append(x80v(False, (1 << k) - 1, 0))
+        xs.append(x80v(True, (1 << k) - 1, -k))
+    for d in range(1, 4):
+        xs.append(x80v(True, (1 << 64) - d, -64))      # -1 + d ulp/2
+        xs.append(x80v(True, (1 << 63) + d, -63))      # below -1
+    for _ in range(60):
+        xs.append(rnd_x(0, 16384, False))
+        xs.append(rnd_x(-1, 0, True))
+    for x in xs:
+        for y in ys:
+            elem_case('yl2xp1', [y, x], fast)
+    for x in E:
+        for y in E[::2]:
+            elem_case('yl2xp1', [y, x], [(RNE, 0)])
+    for _ in range(400):
+        x, y = rnd_x(-30, -1), rnd_x(-80, 80)
+        elem_case('yl2xp1', [y, x], modes)
+
+    group('elem-atan2')
+    for y in E:
+        for x in E:
+            elem_case('atan2', [y, x], [(RNE, 0)] if (E.index(x) + E.index(y)) % 3 else fast)
+    for _ in range(500):
+        y = rnd_x(-30, 30)
+        x = rnd_x(-30, 30)
+        elem_case('atan2', [y, x], modes)
+    for _ in range(150):                              # tiny and huge ratios, equal ones
+        y = rnd_x(-16000, 16000)
+        x = rnd_x(-16000, 16000)
+        elem_case('atan2', [y, x], fast)
+        m = (1 << 63) | rng.getrandbits(63)
+        e = rng.randrange(-100, 100)
+        elem_case('atan2', [x80v(rng.random_bool(), m, e), x80v(rng.random_bool(), m + rng.randrange(-2, 3), e)], fast)
+
+    group('elem-trig')
+    xs = list(E) + near_half_pi_multiples()
+    for k in list(range(1, 80)) + list(range(80, 16446, 333)):
+        xs.append(x80v(rng.random_bool(), (1 << 63) | rng.getrandbits(63), -k - 63))
+        xs.append(x80v(False, 1, -k))
+    for _ in range(300):
+        xs.append(rnd_x(-2, 4))
+    for _ in range(200):
+        xs.append(rnd_x(4, 63))
+    xs += [x80v(False, (1 << 64) - 1, 62 - 63), x80v(True, (1 << 64) - 1, 62 - 63),
+           x80v(False, 1, 63), x80v(True, (1 << 63) + 1, 0)]
+    for x in xs:
+        for op in ('sin', 'cos', 'tan'):
+            elem_case(op, [x], modes)
 
 
 def main():

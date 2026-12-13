@@ -64,6 +64,9 @@ enum uam_fp_rm { UAM_FP_RNE, UAM_FP_RTZ, UAM_FP_RUP, UAM_FP_RDN, UAM_FP_RMM };
 #define UAM_FP_INV_CMP    (1u << 15)  /* a signalling compare (or x86 min/max) with a NaN */
 #define UAM_FP_INV_UNSUP  (1u << 16)  /* an x80 encoding the format does not define */
 #define UAM_FP_INV_REM    (1u << 17)  /* a remainder of an infinity, or by zero */
+#define UAM_FP_INV_DOMAIN (1u << 18)  /* an elementary function outside its domain: the
+                                       * logarithm of a negative value, the sine, cosine
+                                       * or tangent of an infinity */
 
 /* ---- what an architecture fixes ----------------------------------------------------- */
 
@@ -279,6 +282,43 @@ static inline uam_fpv uam_fp_copysign(uam_fp_fmt f, uam_fpv a, uam_fpv sign_of)
     a = uam_fp_abs(f, a);
     return neg ? uam_fp_neg(f, a) : a;
 }
+
+/* ---- elementary functions of the x80 format ------------------------------------------ */
+
+/*
+ * Deterministic on every host; NOT correctly rounded and NOT the bits any processor
+ * produces: the error is below one unit in the last place of the 64-bit significand over
+ * the domains the x87 defines (and beyond them, where the mathematical value exists), and
+ * the result is the same on every host and every build. A result is rounded once, in c->rm
+ * at 64 bits (c->prec does not apply), with the flags of that rounding (INEXACT,
+ * ROUNDED_UP, TINY, UNDERFLOW, OVERFLOW) and DENORMAL for a subnormal operand. NaN
+ * operands follow the arch's rule; an unsupported x80 encoding gives the default NaN with
+ * INVALID|INV_UNSUP. Exact cases are exact: 2^n - 1 for an integer n, y log2 2^k,
+ * y log2(1 + x) where 1 + x is a power of two, results of zeros and infinities.
+ */
+/* 2^x - 1. +-0 gives +-0, +inf +inf, -inf -1; outside [-1, 1] the mathematical value. */
+uam_fpv uam_fp_x80_exp2m1(uam_fp_ctx *c, uam_fpv x);
+/* y * log2(x). x < 0 (-inf, -0 excepted): INVALID|INV_DOMAIN; x = +-0: -inf with y's sign
+ * inverted, DIVZERO for a finite y; 0 * log2(0 or inf) and inf * log2(1): INVALID|INV_IMZ;
+ * log2(1) is +0 (a zero of y's sign results). */
+uam_fpv uam_fp_x80_ylog2x(uam_fp_ctx *c, uam_fpv y, uam_fpv x);
+/* y * log2(x + 1), computed without forming x + 1 for small x; the x87 defines
+ * |x| < 1 - sqrt(2)/2, this the whole range: x < -1 or -inf INVALID|INV_DOMAIN, x = -1 as
+ * log2(0) above; +-0 gives a zero of the sign of y times x. */
+uam_fpv uam_fp_x80_ylog2xp1(uam_fp_ctx *c, uam_fpv y, uam_fpv x);
+/* atan2(y, x) in [-pi, pi], the sign of y; the zeros and infinities as IEEE 754 9.2.1
+ * (atan2(+-0, -0) = +-pi, atan2(+-inf, -inf) = +-3pi/4, ...), no flag for them but the
+ * rounding's. */
+uam_fpv uam_fp_x80_atan2(uam_fp_ctx *c, uam_fpv y, uam_fpv x);
+/* tan x, and sin x and cos x: *range is set when |x| >= 2^63 (outside the x87's domain);
+ * the operand is then returned unchanged (in both outputs) and nothing is raised; otherwise
+ * *range is cleared. The argument is reduced with the mathematical pi (to 256 bits, enough
+ * for every x80 below 2^63), so for large arguments the result is the mathematical one and
+ * differs from a real x87, which reduces with a 66-bit pi. +-0: tan and sin +-0, cos 1;
+ * +-inf: INVALID|INV_DOMAIN. sincos: either output may be NULL (that result is then
+ * neither computed nor rounded, and raises nothing). */
+uam_fpv uam_fp_x80_tan(uam_fp_ctx *c, uam_fpv x, bool *range);
+void    uam_fp_x80_sincos(uam_fp_ctx *c, uam_fpv x, uam_fpv *s, uam_fpv *co, bool *range);
 
 
 #endif /* UAM_FP_H */

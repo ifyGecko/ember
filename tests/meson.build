@@ -276,6 +276,9 @@ fp_portable = static_library('uam-fp-portable', fp_src,
 test('fp-portable', executable('test_fp_portable', 'unit/test_fp.c',
     c_args: ['-DUAM_FP_PORTABLE'], link_with: fp_portable, include_directories: uam_inc),
   args: [fp_vectors], suite: 'unit', kwargs: std)
+# The elementary functions' constants (src/fp/fp_elem_tab.h) are what their script computes.
+test('fp-elem-tab', python, args: ['-I', '-B', files('fp/gen_fp_elem_tab.py'), '--check',
+    files('../src/fp/fp_elem_tab.h')], suite: 'unit', kwargs: std)
 
 # The device pins: every stock device with registers, driven standalone through a fixed
 # script, what came back hashed per group and compared with tests/unit/device_pins.txt
