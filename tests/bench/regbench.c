@@ -818,6 +818,8 @@ static void type_pic32(void)
         { "IFSSET[]", "alias", 0x038, 4, 0, false, 0, 0, 0 },
         { "IPC[]", "array", 0x0A0, 4, 0x04040404, false, 0, 0, 0 },
         { "INTSTAT", "callback", 0x010, 4, 0, false, 0, 0, 0 },
+        { "IFSCLR[]", "alias", 0x034, 4, 0x1, false, 0, 0, 0 },
+        { "IECSET[]", "alias", 0x068, 4, 0x1, false, 0, 0, 0 },
     };
     const uam_pic32_intc_config cfg = { .n_irqs = 96, .n_vectors = 64, .srs_priority = 7 };
     bm b;
