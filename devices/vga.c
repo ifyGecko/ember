@@ -4,37 +4,47 @@
  * Display memory is stored with the four planes interleaved: plane p's byte at
  * offset o is vram[o * 4 + p], so chain-4 addressing (mode 13h) is the linear
  * address itself.
+ *
+ * The I/O ports are a register table (uam/regs.h), the sequencer's, graphics
+ * controller's, CRT controller's and attribute controller's data ports windows into
+ * their files: reset, the register listing and the names tools show come from it.
+ * Every access is served by the device's own ops in front of the table (a BIOS sets a
+ * mode through the index/data pairs, a driver polls input status 1), and a peek by the
+ * device's own read without its side effects.
  */
 #include <stdlib.h>
 #include <string.h>
 
 #include "uam/dev/vga.h"
+#include "uam/regs.h"
 
 typedef struct vga {
-    uam_device   io;            /* owns the state */
-    uam_device   mem;
-    uam_pci_func fn;
-    uint8_t      misc, vss, feature;
-    uint8_t      seq_idx, seq[8];
-    uint8_t      crtc_idx, crtc[0x20];
-    uint8_t      gc_idx, gc[16];
-    uint8_t      attr_idx, attr[0x20];
-    bool         attr_ff;       /* attribute controller: next write is data */
-    uint8_t      dac_mask, dac_state, dac_rd, dac_wr, dac_sub;
-    uint8_t      dac[256][3];
-    uint8_t      latch[4];
-    uint32_t     status_reads;  /* input status 1 reads: the retrace pattern */
-    uint8_t      vram[UAM_VGA_VRAM_SIZE];
+    uam_reg_device io;            /* first, owns the state: a table device is a device */
+    uam_device     mem;
+    uam_pci_func   fn;
+    uint8_t        misc, vss, feature;
+    uint8_t        seq_idx, seq[8];
+    uint8_t        crtc_idx, crtc[0x20];
+    uint8_t        gc_idx, gc[16];
+    uint8_t        attr_idx, attr[0x20];
+    bool           attr_ff;       /* attribute controller: next write is data */
+    uint8_t        dac_mask, dac_state, dac_rd, dac_wr, dac_sub;
+    uint8_t        dac[256][3];
+    uint8_t        latch[4];
+    uint32_t       status_reads;  /* input status 1 reads: the retrace pattern */
+    uint8_t        vram[UAM_VGA_VRAM_SIZE];
 } vga;
 
-static vga *from_io(uam_device *d)  { return UAM_CONTAINER_OF(d, vga, io); }
+static vga *from_io(uam_device *d)  { return UAM_CONTAINER_OF(d, vga, io.dev); }
 static vga *from_mem(uam_device *d) { return UAM_CONTAINER_OF(d, vga, mem); }
 
 /* ---- ports ------------------------------------------------------------------ */
 
 static bool color(const vga *v) { return v->misc & 1; }
 
-static uint8_t port_read(vga *v, unsigned port)
+/* A port's value; `peek` leaves the attribute flip-flop, the status pattern and the DAC's
+ * read position where they are. Inline in both callers: the guest's path keeps its own. */
+static inline __attribute__((always_inline)) uint8_t port_get(vga *v, unsigned port, bool peek)
 {
     if (((port == 0x3B4 || port == 0x3B5 || port == 0x3BA) && color(v)) ||
         ((port == 0x3D4 || port == 0x3D5 || port == 0x3DA) && !color(v)))
@@ -51,6 +61,8 @@ static uint8_t port_read(vga *v, unsigned port)
     case 0x3C8: return v->dac_wr;
     case 0x3C9: {
         uint8_t b = v->dac[v->dac_rd][v->dac_sub];
+        if (peek)
+            return b;
         if (++v->dac_sub == 3) {
             v->dac_sub = 0;
             v->dac_rd++;
@@ -64,15 +76,24 @@ static uint8_t port_read(vga *v, unsigned port)
     case 0x3B4: case 0x3D4: return v->crtc_idx;
     case 0x3B5: case 0x3D5: return v->crtc_idx < 0x19 ? v->crtc[v->crtc_idx] : 0xFF;
     case 0x3BA: case 0x3DA: {                           /* input status 1 */
-        v->attr_ff = false;
-        uint32_t n = v->status_reads++;
+        uint32_t n = v->status_reads;
+        if (!peek) {
+            v->attr_ff = false;
+            v->status_reads++;
+        }
         return (uint8_t)((n & 1) | ((n & 4) ? 0x08 : 0));   /* blanking, vertical retrace */
     }
     default: return 0xFF;
     }
 }
 
-static void port_write(vga *v, unsigned port, uint8_t b)
+static inline __attribute__((always_inline)) uint8_t port_read(vga *v, unsigned port)
+{
+    return port_get(v, port, false);
+}
+
+/* Inline in each caller too: the table's callbacks share it with the guest's path. */
+static inline __attribute__((always_inline)) void port_write(vga *v, unsigned port, uint8_t b)
 {
     if (((port == 0x3B4 || port == 0x3B5 || port == 0x3BA) && color(v)) ||
         ((port == 0x3D4 || port == 0x3D5 || port == 0x3DA) && !color(v)))
@@ -125,6 +146,15 @@ static uam_status io_read(uam_device *d, uint64_t off, unsigned size, uint64_t *
     *val = 0;
     for (unsigned i = 0; i < size; i++)
         *val |= (uint64_t)port_read(v, 0x3B0 + (unsigned)off + i) << (8 * i);
+    return UAM_OK;
+}
+
+static uam_status io_peek(uam_device *d, uint64_t off, unsigned size, uint64_t *val)
+{
+    vga *v = from_io(d);
+    *val = 0;
+    for (unsigned i = 0; i < size; i++)
+        *val |= (uint64_t)port_get(v, 0x3B0 + (unsigned)off + i, true) << (8 * i);
     return UAM_OK;
 }
 
@@ -408,28 +438,300 @@ bool uam_vga_render(uam_device *d, uint32_t *rgb, unsigned maxw, unsigned maxh, 
     return true;
 }
 
-/* ---- lifecycle ------------------------------------------------------------------ */
+/* ---- the register table --------------------------------------------------------- */
 
-static void vga_reset(uam_brick *brick, uam_reset_kind kind)
+static vga *of_rd(uam_reg_device *rd) { return UAM_CONTAINER_OF(rd, vga, io); }
+
+/* Input status 1: a read clears the attribute flip-flop and steps the retrace pattern. */
+static uam_status status1_read(uam_reg_device *rd, const uam_reg *r, unsigned i, uint64_t *val)
 {
-    uam_device *d = uam_device_of(brick);
+    (void)i;
+    *val = port_read(of_rd(rd), 0x3B0 + r->off);
+    return UAM_OK;
+}
+
+static uam_status status1_peek(uam_reg_device *rd, const uam_reg *r, unsigned i, uint64_t *val)
+{
+    (void)i;
+    *val = port_get(of_rd(rd), 0x3B0 + r->off, true);
+    return UAM_OK;
+}
+
+/* The attribute controller's port: index and data by its flip-flop. */
+static uam_status attr_write(uam_reg_device *rd, const uam_reg *r, unsigned i, uint64_t old,
+                             uint64_t val, uint64_t mask)
+{
+    (void)r; (void)i; (void)old; (void)mask;
+    port_write(of_rd(rd), 0x3C0, (uint8_t)val);
+    return UAM_OK;
+}
+
+/* The DAC: an index written starts a colour's three components; the data port steps
+ * through them and on to the next colour. */
+static uam_status dac_index_written(uam_reg_device *rd, const uam_reg *r, unsigned i,
+                                    uint64_t old, uint64_t val, uint64_t mask)
+{
+    (void)i; (void)old; (void)mask;
+    port_write(of_rd(rd), 0x3B0 + r->off, (uint8_t)val);
+    return UAM_OK;
+}
+
+static uam_status dac_data_read(uam_reg_device *rd, const uam_reg *r, unsigned i, uint64_t *val)
+{
+    (void)r; (void)i;
+    *val = port_read(of_rd(rd), 0x3C9);
+    return UAM_OK;
+}
+
+static uam_status dac_data_peek(uam_reg_device *rd, const uam_reg *r, unsigned i, uint64_t *val)
+{
+    (void)r; (void)i;
+    *val = port_get(of_rd(rd), 0x3C9, true);
+    return UAM_OK;
+}
+
+static uam_status dac_data_write(uam_reg_device *rd, const uam_reg *r, unsigned i, uint64_t old,
+                                 uint64_t val, uint64_t mask)
+{
+    (void)r; (void)i; (void)old; (void)mask;
+    port_write(of_rd(rd), 0x3C9, (uint8_t)val);
+    return UAM_OK;
+}
+
+/* CRTC registers 0-7 while VSYNC_END's PROTECT is set: the write is undone, but for
+ * OVERFLOW's bit 4 (line compare bit 8). */
+static uam_status crtc_protected(uam_reg_device *rd, const uam_reg *r, unsigned i, uint64_t old,
+                                 uint64_t val, uint64_t mask)
+{
+    (void)i; (void)mask;
+    vga *v = of_rd(rd);
+    if (v->crtc[0x11] & 0x80)
+        v->crtc[r->off] = r->off == 7 ? (uint8_t)((old & ~0x10u) | (val & 0x10))
+                                      : (uint8_t)old;
+    return UAM_OK;
+}
+
+/* Ports no register answers (and the inactive monochrome or colour set, a CRT controller
+ * index past its registers): read 0xFF, writes ignored. */
+static uam_status ff_read(uam_reg_device *rd, const uam_reg *r, unsigned i, uint64_t *val)
+{
+    (void)rd; (void)r; (void)i;
+    *val = 0xFF;
+    return UAM_OK;
+}
+
+static uam_status ignore_write(uam_reg_device *rd, const uam_reg *r, unsigned i, uint64_t old,
+                               uint64_t val, uint64_t mask)
+{
+    (void)rd; (void)r; (void)i; (void)old; (void)val; (void)mask;
+    return UAM_OK;
+}
+
+#define FILE_REG(nm, file, i, rst, wm) \
+    { .name = nm, .off = (i), .width = 1, .store = UAM_REG_INT, \
+      .at = offsetof(vga, file) + (i), .swidth = 1, .reset = (rst), .wmask = (wm) }
+
+static const uam_field reset_fields[] = { { "AR_N", 0, 1 }, { "SR_N", 1, 1 } };
+static const uam_field memmode_fields[] = {
+    { "EXT_MEM", 1, 1 }, { "OE_DIS", 2, 1 }, { "CHAIN4", 3, 1 },
+};
+
+/* The sequencer (index & 7): registers 5-7 read back what they hold and take no writes. */
+static const uam_reg seq_regs[] = {
+    { .name = "RESET", .off = 0, .width = 1, .store = UAM_REG_INT, .at = offsetof(vga, seq),
+      .swidth = 1, .wmask = 0xFF, .fields = reset_fields, .nfields = 2 },
+    FILE_REG("CLOCKING_MODE", seq, 1, 0, 0xFF),
+    FILE_REG("MAP_MASK", seq, 2, 0x0F, 0xFF),
+    FILE_REG("CHAR_MAP_SELECT", seq, 3, 0, 0xFF),
+    { .name = "MEMORY_MODE", .off = 4, .width = 1, .store = UAM_REG_INT,
+      .at = offsetof(vga, seq) + 4, .swidth = 1, .reset = 0x04, .wmask = 0xFF,
+      .fields = memmode_fields, .nfields = 3 },
+    FILE_REG("SR05", seq, 5, 0, 0), FILE_REG("SR06", seq, 6, 0, 0), FILE_REG("SR07", seq, 7, 0, 0),
+};
+
+static const uam_reg_table seq_table = {
+    .name = "vga-sequencer", .regs = seq_regs, .nregs = sizeof(seq_regs) / sizeof(seq_regs[0]),
+};
+
+static const uam_field gcmode_fields[] = {
+    { "WRITE_MODE", 0, 2 }, { "READ_MODE", 3, 1 }, { "HOST_OE", 4, 1 }, { "SHIFT", 5, 2 },
+};
+static const uam_field gcmisc_fields[] = {
+    { "ALPHA_DIS", 0, 1 }, { "CHAIN_OE", 1, 1 }, { "MEMORY_MAP", 2, 2 },
+};
+
+/* The graphics controller (index & 15): registers 9-15 read back, take no writes. */
+static const uam_reg gc_regs[] = {
+    FILE_REG("SET_RESET", gc, 0, 0, 0xFF),
+    FILE_REG("ENABLE_SET_RESET", gc, 1, 0, 0xFF),
+    FILE_REG("COLOR_COMPARE", gc, 2, 0, 0xFF),
+    FILE_REG("DATA_ROTATE", gc, 3, 0, 0xFF),
+    FILE_REG("READ_MAP_SELECT", gc, 4, 0, 0xFF),
+    { .name = "MODE", .off = 5, .width = 1, .store = UAM_REG_INT, .at = offsetof(vga, gc) + 5,
+      .swidth = 1, .wmask = 0xFF, .fields = gcmode_fields, .nfields = 4 },
+    { .name = "MISC", .off = 6, .width = 1, .store = UAM_REG_INT, .at = offsetof(vga, gc) + 6,
+      .swidth = 1, .wmask = 0xFF, .fields = gcmisc_fields, .nfields = 3 },
+    FILE_REG("COLOR_DONT_CARE", gc, 7, 0, 0xFF),
+    FILE_REG("BIT_MASK", gc, 8, 0xFF, 0xFF),
+    FILE_REG("GR09", gc, 9, 0, 0), FILE_REG("GR0A", gc, 10, 0, 0),
+    FILE_REG("GR0B", gc, 11, 0, 0), FILE_REG("GR0C", gc, 12, 0, 0),
+    FILE_REG("GR0D", gc, 13, 0, 0), FILE_REG("GR0E", gc, 14, 0, 0),
+    FILE_REG("GR0F", gc, 15, 0, 0),
+};
+
+static const uam_reg_table gc_table = {
+    .name = "vga-graphics", .regs = gc_regs, .nregs = sizeof(gc_regs) / sizeof(gc_regs[0]),
+};
+
+#define CRTC_PROT(nm, i) \
+    { .name = nm, .off = (i), .width = 1, .store = UAM_REG_INT, \
+      .at = offsetof(vga, crtc) + (i), .swidth = 1, .wmask = 0xFF, .write = crtc_protected }
+
+static const uam_field vsync_end_fields[] = { { "VSYNC_END", 0, 4 }, { "PROTECT", 7, 1 } };
+
+/* The CRT controller (the whole index; past LINE_COMPARE nothing answers). */
+static const uam_reg crtc_regs[] = {
+    CRTC_PROT("HTOTAL", 0), CRTC_PROT("HDISP_END", 1), CRTC_PROT("HBLANK_START", 2),
+    CRTC_PROT("HBLANK_END", 3), CRTC_PROT("HSYNC_START", 4), CRTC_PROT("HSYNC_END", 5),
+    CRTC_PROT("VTOTAL", 6), CRTC_PROT("OVERFLOW", 7),
+    FILE_REG("PRESET_ROW_SCAN", crtc, 8, 0, 0xFF),
+    FILE_REG("MAX_SCAN_LINE", crtc, 9, 0, 0xFF),
+    FILE_REG("CURSOR_START", crtc, 10, 0, 0xFF),
+    FILE_REG("CURSOR_END", crtc, 11, 0, 0xFF),
+    FILE_REG("START_ADDR_HI", crtc, 12, 0, 0xFF),
+    FILE_REG("START_ADDR_LO", crtc, 13, 0, 0xFF),
+    FILE_REG("CURSOR_LOC_HI", crtc, 14, 0, 0xFF),
+    FILE_REG("CURSOR_LOC_LO", crtc, 15, 0, 0xFF),
+    FILE_REG("VSYNC_START", crtc, 16, 0, 0xFF),
+    { .name = "VSYNC_END", .off = 17, .width = 1, .store = UAM_REG_INT,
+      .at = offsetof(vga, crtc) + 17, .swidth = 1, .wmask = 0xFF, .fields = vsync_end_fields,
+      .nfields = 2 },
+    FILE_REG("VDISP_END", crtc, 18, 0, 0xFF),
+    FILE_REG("OFFSET", crtc, 19, 0, 0xFF),
+    FILE_REG("UNDERLINE_LOC", crtc, 20, 0, 0xFF),
+    FILE_REG("VBLANK_START", crtc, 21, 0, 0xFF),
+    FILE_REG("VBLANK_END", crtc, 22, 0, 0xFF),
+    FILE_REG("MODE_CONTROL", crtc, 23, 0, 0xFF),
+    FILE_REG("LINE_COMPARE", crtc, 24, 0, 0xFF),
+};
+
+static const uam_reg_table crtc_table = {
+    .name = "vga-crtc", .regs = crtc_regs, .nregs = sizeof(crtc_regs) / sizeof(crtc_regs[0]),
+};
+
+/* The attribute controller as its data port reads it (index & 0x1F; the writes go
+ * through the index port's flip-flop). Registers 0x15-0x1F read back, take no writes. */
+static const uam_reg attr_regs[] = {
+    { .name = "PALETTE", .off = 0, .width = 1, .count = 16, .stride = 1,
+      UAM_REG_ARRAY_AT(vga, attr), .wmask = 0xFF },
+    FILE_REG("MODE_CONTROL", attr, 0x10, 0, 0xFF),
+    FILE_REG("OVERSCAN_COLOR", attr, 0x11, 0, 0xFF),
+    FILE_REG("COLOR_PLANE_ENABLE", attr, 0x12, 0, 0xFF),
+    FILE_REG("HPAN", attr, 0x13, 0, 0xFF),
+    FILE_REG("COLOR_SELECT", attr, 0x14, 0, 0xFF),
+    FILE_REG("AR15", attr, 0x15, 0, 0), FILE_REG("AR16", attr, 0x16, 0, 0),
+    FILE_REG("AR17", attr, 0x17, 0, 0), FILE_REG("AR18", attr, 0x18, 0, 0),
+    FILE_REG("AR19", attr, 0x19, 0, 0), FILE_REG("AR1A", attr, 0x1A, 0, 0),
+    FILE_REG("AR1B", attr, 0x1B, 0, 0), FILE_REG("AR1C", attr, 0x1C, 0, 0),
+    FILE_REG("AR1D", attr, 0x1D, 0, 0), FILE_REG("AR1E", attr, 0x1E, 0, 0),
+    FILE_REG("AR1F", attr, 0x1F, 0, 0),
+};
+
+static const uam_reg_table attr_table = {
+    .name = "vga-attribute", .regs = attr_regs, .nregs = sizeof(attr_regs) / sizeof(attr_regs[0]),
+};
+
+static const uam_field misc_fields[] = {
+    { "IOAS", 0, 1 }, { "ERAM", 1, 1 }, { "CS", 2, 2 }, { "OE_PAGE", 5, 1 }, { "HSYNCP", 6, 1 },
+    { "VSYNCP", 7, 1 },
+};
+static const uam_field status0_fields[] = { { "SS", 4, 1 } };
+static const uam_field status1_fields[] = { { "DD", 0, 1 }, { "VRETRACE", 3, 1 } };
+static const uam_field attr_index_fields[] = { { "INDEX", 0, 5 }, { "PAS", 5, 1 } };
+
+#define P(port) ((port) - 0x3B0)
+/* The CRT controller's ports and input status 1 at base (0x3B4 or 0x3D4), answering while
+ * MISC_OUTPUT's IOAS is io (0: monochrome, 1: colour). */
+#define CRTC_SET(base, io) \
+    { .name = "CRTC_INDEX", .off = P(base), .width = 1, UAM_REG_AT(vga, crtc_idx), \
+      .wmask = 0xFF, .flags = UAM_REG_COND, UAM_REG_COND_AT(vga, misc, 1, io) }, \
+    { .name = "CRTC_DATA", .off = P(base) + 1, .width = 1, .window = &crtc_table, \
+      UAM_REG_INDEX_AT(vga, crtc_idx, 0xFF), .flags = UAM_REG_COND | UAM_REG_WINDOW, \
+      UAM_REG_COND_AT(vga, misc, 1, io) }, \
+    { .name = "INPUT_STATUS_1", .off = P(base) + 6, .width = 1, .read = status1_read, \
+      .peek = status1_peek, .fields = status1_fields, .nfields = 2, \
+      .flags = UAM_REG_COND | UAM_REG_RD, UAM_REG_COND_AT(vga, misc, 1, io) }, \
+    { .name = "FEATURE_CONTROL", .off = P(base) + 6, .width = 1, UAM_REG_AT(vga, feature), \
+      .wmask = 0xFF, .flags = UAM_REG_COND | UAM_REG_WR, UAM_REG_COND_AT(vga, misc, 1, io) }
+
+/* Offsets are port - 0x3B0. The CRT controller and input status 1 answer at 0x3Bx or
+ * 0x3Dx as MISC_OUTPUT's IOAS selects. Reset: every register 0 but the sequencer's map
+ * mask (0x0F) and memory mode (planar, 0x04), the bit mask (0xFF) and the DAC mask
+ * (0xFF); the palette, the DAC's colours and display memory are kept (vga_reset_hook
+ * clears the hidden state). */
+static const uam_reg io_regs[] = {
+    CRTC_SET(0x3B4, 0),
+    { .name = "ATTR_INDEX", .off = P(0x3C0), .width = 1, UAM_REG_AT(vga, attr_idx),
+      .flags = UAM_REG_RD, .fields = attr_index_fields, .nfields = 2 },
+    { .name = "ATTR_INDEX_DATA", .off = P(0x3C0), .width = 1, .flags = UAM_REG_WR,
+      .write = attr_write },
+    { .name = "ATTR_DATA", .off = P(0x3C1), .width = 1, .flags = UAM_REG_RD | UAM_REG_WINDOW,
+      .window = &attr_table, UAM_REG_INDEX_AT(vga, attr_idx, 0x1F) },
+    { .name = "INPUT_STATUS_0", .off = P(0x3C2), .width = 1, .reset = 0x10,
+      .flags = UAM_REG_RD, .fields = status0_fields, .nfields = 1 },
+    { .name = "MISC_OUTPUT", .off = P(0x3C2), .width = 1, UAM_REG_AT(vga, misc), .wmask = 0xFF,
+      .flags = UAM_REG_WR, .fields = misc_fields, .nfields = 6 },
+    { .name = "VIDEO_ENABLE", .off = P(0x3C3), .width = 1, UAM_REG_AT(vga, vss), .wmask = 0xFF },
+    { .name = "SEQ_INDEX", .off = P(0x3C4), .width = 1, UAM_REG_AT(vga, seq_idx), .wmask = 0xFF },
+    { .name = "SEQ_DATA", .off = P(0x3C5), .width = 1, .flags = UAM_REG_WINDOW,
+      .window = &seq_table, UAM_REG_INDEX_AT(vga, seq_idx, 7) },
+    { .name = "DAC_MASK", .off = P(0x3C6), .width = 1, UAM_REG_AT(vga, dac_mask), .reset = 0xFF,
+      .wmask = 0xFF },
+    { .name = "DAC_STATE", .off = P(0x3C7), .width = 1, UAM_REG_AT(vga, dac_state),
+      .flags = UAM_REG_RD },
+    { .name = "DAC_READ_INDEX", .off = P(0x3C7), .width = 1, UAM_REG_AT(vga, dac_rd),
+      .wmask = 0xFF, .flags = UAM_REG_WR, .write = dac_index_written },
+    { .name = "DAC_WRITE_INDEX", .off = P(0x3C8), .width = 1, UAM_REG_AT(vga, dac_wr),
+      .wmask = 0xFF, .write = dac_index_written },
+    { .name = "DAC_DATA", .off = P(0x3C9), .width = 1, .read = dac_data_read,
+      .peek = dac_data_peek, .write = dac_data_write },
+    { .name = "FEATURE_CONTROL", .off = P(0x3CA), .width = 1, UAM_REG_AT(vga, feature),
+      .flags = UAM_REG_RD },
+    { .name = "MISC_OUTPUT", .off = P(0x3CC), .width = 1, UAM_REG_AT(vga, misc),
+      .flags = UAM_REG_RD, .fields = misc_fields, .nfields = 6 },
+    { .name = "GC_INDEX", .off = P(0x3CE), .width = 1, UAM_REG_AT(vga, gc_idx), .wmask = 0xFF },
+    { .name = "GC_DATA", .off = P(0x3CF), .width = 1, .flags = UAM_REG_WINDOW,
+      .window = &gc_table, UAM_REG_INDEX_AT(vga, gc_idx, 15) },
+    CRTC_SET(0x3D4, 1),
+};
+
+static void vga_reset_hook(uam_reg_device *rd, uam_reset_kind kind);
+
+static const uam_reg_table io_table = {
+    .name = "vga", .regs = io_regs, .nregs = sizeof(io_regs) / sizeof(io_regs[0]),
+    .unlisted = UAM_REGS_OTHER, .other_read = ff_read, .other_write = ignore_write,
+    .reset = vga_reset_hook,
+};
+
+#undef P
+#undef CRTC_SET
+#undef CRTC_PROT
+#undef FILE_REG
+
+/* After the table's values: the CRT controller's bytes past its registers, the
+ * flip-flop, the DAC's component, the latches and the status pattern. */
+static void vga_reset_hook(uam_reg_device *rd, uam_reset_kind kind)
+{
     (void)kind;
-    vga *v = from_io(d);
-    v->misc = v->vss = v->feature = 0;
-    v->seq_idx = v->crtc_idx = v->gc_idx = v->attr_idx = 0;
-    memset(v->seq, 0, sizeof(v->seq));
-    memset(v->crtc, 0, sizeof(v->crtc));
-    memset(v->gc, 0, sizeof(v->gc));
-    memset(v->attr, 0, sizeof(v->attr));
-    v->seq[4] = 0x04;                                   /* planar until a mode is set */
-    v->seq[2] = 0x0F;
-    v->gc[8] = 0xFF;
+    vga *v = of_rd(rd);
+    memset(v->crtc + 0x19, 0, sizeof(v->crtc) - 0x19);
     v->attr_ff = false;
-    v->dac_mask = 0xFF;
-    v->dac_state = v->dac_rd = v->dac_wr = v->dac_sub = 0;
+    v->dac_sub = 0;
     memset(v->latch, 0, sizeof(v->latch));
     v->status_reads = 0;
 }
+
+/* ---- lifecycle ------------------------------------------------------------------ */
 
 static void vga_destroy(uam_brick *brick)
 {
@@ -475,9 +777,11 @@ static void vga_restore(uam_brick *brick, uam_state_reader *r)
 }
 
 static const uam_device_ops io_ops = {
-    .brick = { .kind = UAM_KIND_DEVICE, .type = "vga", .reset = vga_reset, .save = vga_save,
-               .restore = vga_restore, .destroy = vga_destroy },
-    .impl_min = 1, .impl_max = 1, .read = io_read, .write = io_write,
+    .brick = { .kind = UAM_KIND_DEVICE, .type = "vga", .reset = uam_regs_reset,
+               .save = vga_save, .restore = vga_restore, .destroy = vga_destroy,
+               .describe = uam_regs_describe },
+    .impl_min = 1, .impl_max = 1, .read = io_read, .write = io_write, .peek = io_peek,
+    .regs = uam_regs_view,
 };
 static const uam_device_ops mem_ops = {
     .brick = { .kind = UAM_KIND_DEVICE, .type = "vga-memory", .flags = UAM_BRICK_STATELESS },
@@ -487,13 +791,13 @@ static const uam_device_ops mem_ops = {
 uam_device *uam_vga_create(uam_machine *m, const char *name, uint16_t vendor, uint16_t device,
                            uint8_t revision)
 {
-    vga *v = uam_device_new(m, name, sizeof(*v), &io_ops);
+    vga *v = uam_reg_device_new(m, name, sizeof(*v), &io_ops, &io_table);
     if (!v)
         return NULL;
-    const char *nm = uam_brick_name(&v->io.brick);
+    const char *nm = uam_brick_name(&v->io.dev.brick);
     uam_device_init(&v->mem, &mem_ops, nm);
     uam_pci_func_init(&v->fn, nm, vendor, device, 0x03000000u | revision, NULL, v);
-    return &v->io;
+    return &v->io.dev;
 }
 
 uam_device   *uam_vga_io(uam_device *d)   { return d; }
