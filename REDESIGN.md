@@ -94,7 +94,7 @@ asks for schedule variation, 5.8) a seed. Promised to be identical:
 | interpreter and both JITs | always (today, `test_jitdiff`) |
 | how a run is cut: stops, snapshots, grants | always (today) |
 | number of host threads | always (new; rule 9) |
-| x86-64 and AArch64 hosts | always, native float and vectors included (5.2). Today: tested for the x87's software format, and for the PowerPC FPU helpers, which compute on the host's FPU and are pinned by a vector file that passes on both (`tests/unit/test_ppc_fpu.c`). The MIPS FPU and x86 SSE float, which also compute on the host's FPU, are not checked |
+| x86-64 and AArch64 hosts | always, native float and vectors included (5.2). Since step 4 (section 17) every guest float result (Xtensa, PowerPC, MIPS, SSE, the x87 with its transcendentals) comes from the software float core in integer arithmetic, with nothing computed on the host's FPU; each ISA's pin file and the core's vectors give the same digests on both hosts (17.20) |
 | versions of ember | not promised; a snapshot names its version and its machine's bricks |
 
 Identical means the guest's state and everything the guest observes. Where blocks are cut,
@@ -215,10 +215,12 @@ Speed:
 
 Generic work a board author repeats today:
 
-- no declarative register tables (planned in `docs/architecture.md`);
+- no declarative register tables (planned in `docs/architecture.md`); since step 4: `uam/regs.h`
+  (section 17);
 - peripheral buses: PCI, ATA and links only;
 - no video, audio or controller backend (the VGA renders into a buffer nothing shows);
-- four separate FPU implementations (MIPS, PowerPC, Xtensa, x87);
+- four separate FPU implementations (MIPS, PowerPC, Xtensa, x87); since step 4: one
+  software core, `uam/fp.h` (section 17);
 - no raw NAND, no eMMC.
 
 ISA coverage: x86-64 is the only 64-bit guest. Missing are AArch64, RV64, MIPS64, PPC64,
@@ -1535,6 +1537,8 @@ restore, reset, the monitor's `describe`, MMIO traces with field names, and a si
 free `peek`. *Why first among the libraries:* it is where device authors spend their time
 and where their bugs are. It also pays most of what a device owes under 4.4.
 
+Built in step 4 as `uam/regs.h` (17.2 to 17.16; departures from this paragraph in 17.25).
+
 ### 6.2 Peripheral buses
 
 A small framework each (a controller side, a device side, addressing, the transfer), plus
@@ -1563,6 +1567,9 @@ as parameters (default NaN, flush to zero, tininess detection, no-denormal singl
 precision). The reference for the F profile and the replacement for the per-ISA copies.
 The PowerPC helpers' vector file (`tests/unit/ppc_fpu_golden.txt`) is a ready test for
 that ISA's parameters.
+
+Built in step 4 as `uam/fp.h` (17.17 to 17.22; departures from this paragraph in 17.25);
+`x86_f80.c` is gone.
 
 ### 6.5 Device bases
 
@@ -3791,8 +3798,9 @@ checked against manuals.
 - 6.4's "no-denormal single precision" is the `ftz`/`daz` pair of the context.
 - 6.4 calls the core "the reference for the F profile": its interface is fixed here, the
   profile is step 7's.
-- 2.1's row on hosts and 3.2's "four separate FPU implementations" and "no declarative
-  register tables" describe the tree before step 4 and are false since F6 and R1.
+- 2.1's row on hosts was rewritten after step 4; 3.2's "four separate FPU implementations"
+  and "no declarative register tables" describe the tree before step 4 and now say so, and
+  6.1 and 6.4 each end with a pointer here.
 
 ### 17.26 Decisions
 

@@ -91,5 +91,6 @@ Measured with `tools/xbench.sh --os` (`tests/bench/os.c`); counters from `--stat
 
 ## Redesign
 
-`REDESIGN.md` section 12 is the order of work. Steps 1 to 3 are done (2026-12-06,
-2026-12-08, 2026-12-10); the next is step 4.
+`REDESIGN.md` section 12 is the order of work. Steps 1 to 4 are done (2026-12-06,
+2026-12-08, 2026-12-10, 2026-12-13); the next is step 5, which needs a heavier workload
+first. What step 4 left open is in `REDESIGN.md` 17.27.
