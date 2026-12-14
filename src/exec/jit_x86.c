@@ -357,10 +357,13 @@ static void test_bool(uam_jit *j, opnd o)
     }
 }
 
-/* call fn (through rax) */
-static void call_bridge(uam_jit *j, const void *fn)
+/* call fn (through rax); --jit-code writes the move of its address as its name */
+#define call_bridge(j, fn) call_bridge_((j), (fn), #fn)
+static void call_bridge_(uam_jit *j, const void *fn, const char *name)
 {
+    const size_t at = j->n;
     mov_imm(j, RAX, (uint64_t)(uintptr_t)fn);
+    jit_reloc(j, at, name);
     g8(j, 0xFF); modrm_reg(j, 2, RAX);             /* call rax */
 }
 

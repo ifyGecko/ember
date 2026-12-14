@@ -331,6 +331,21 @@ void jit_mark(uam_jit *j, unsigned kind, uint32_t idx)
     j->marks[j->n_marks++] = (jit_opmark){ (uint32_t)j->n, idx, (uint8_t)kind };
 }
 
+void jit_reloc(uam_jit *j, size_t at, const char *name)
+{
+    if (!j->code_out || j->n > CBUF_MAX)
+        return;
+    if (j->n_relocs == j->cap_relocs) {
+        uint32_t cap = j->cap_relocs ? 2 * j->cap_relocs : 64;
+        struct jit_reloc *r = realloc(j->relocs, sizeof(*r) * cap);
+        if (!r)
+            return;   /* the file then shows the address bytes: a difference, not a crash */
+        j->relocs = r;
+        j->cap_relocs = cap;
+    }
+    j->relocs[j->n_relocs++] = (struct jit_reloc){ at, j->n - at, name };
+}
+
 bool jit_grow(uam_jit *j, void *p, uint32_t *cap, uint32_t need, size_t size)
 {
     if (need <= *cap)
@@ -1169,7 +1184,61 @@ uam_jit *uam_jit_create(uam_exec *x)
     const char *om = getenv("UAM_JIT_OPMAP");
     if (om && *om)
         j->opmap = fopen(om, "a");
+    const char *co = getenv("UAM_JIT_CODE");
+    if (co && *co)
+        j->code_out = fopen(co, "a");
     return j;
+}
+
+/* --jit-code: the block just compiled, as placed (before jit.c writes the link slots'
+ * sites, which are host addresses): a header with what keys it (hart, ISA, guest pc,
+ * privilege level, code key) and its size, then its bytes in hex, 32 to a line, every
+ * instruction that places a host address written as {the name of what it addresses},
+ * then the code offsets of the constant EXITs' jumps (the slots' sites). Nothing in it
+ * depends on where the arena or the library was mapped. */
+static void write_code(uam_jit *j, const uam_block *blk, bool recycled)
+{
+    FILE *f = j->code_out;
+    const uam_cpu *cpu = j->x->cpu;
+    if (recycled)
+        fputs("arena recycled\n", f);
+    fprintf(f, "block cpu%u %s pc=0x%llx priv=%u key=0x%llx bytes=%zu\n", cpu->index,
+            cpu->isa->name, (unsigned long long)blk->guest_pc, cpu->priv,
+            (unsigned long long)cpu->code_key, j->n);
+    unsigned col = 0;
+    uint32_t r = 0;
+    for (size_t i = 0; i < j->n;) {
+        fputs(col ? " " : "  ", f);
+        while (r < j->n_relocs && (j->relocs[r].pos < i || !j->relocs[r].len))
+            r++;   /* none overlap; an empty one names nothing */
+        if (r < j->n_relocs && j->relocs[r].pos == i) {
+            fprintf(f, "{%s}", j->relocs[r].name);
+            col += (unsigned)j->relocs[r].len;
+            i += j->relocs[r].len;
+            r++;
+        } else {
+            fprintf(f, "%02x", j->cb[i]);
+            col++;
+            i++;
+        }
+        if (col >= 32) {
+            fputc('\n', f);
+            col = 0;
+        }
+    }
+    if (col)
+        fputc('\n', f);
+    if (j->n_slots) {
+        fprintf(f, "  slots at 0x%zx:", j->slots_off);
+        for (unsigned k = 0; k < j->n_slots; k++) {
+            if (j->slot_pc[k] == LINK_NONE)
+                fputs(" -", f);
+            else
+                fprintf(f, " 0x%zx", j->slot_site[k]);
+        }
+        fputc('\n', f);
+    }
+    fflush(f);
 }
 
 /* Describe the block just placed at `code` in the perf map and the op map. */
@@ -1210,6 +1279,9 @@ void uam_jit_destroy(uam_jit *j)
         fclose(j->perf_map);
     if (j->opmap)
         fclose(j->opmap);
+    if (j->code_out)
+        fclose(j->code_out);
+    free(j->relocs);
     free(j->marks);
     free(j->sites);
     free(j->site_refs);
@@ -1249,6 +1321,7 @@ static void compile_reset(uam_jit *j, const uam_block *blk)
     j->overflow = false;
     j->n_slots = j->n_slot_refs = 0;
     j->n_marks = 0;
+    j->n_relocs = 0;
     j->n_sites = j->n_site_refs = j->n_stubs = j->n_snaps = 0;
     j->flag_temp = UAM_REF_NONE;
     j->cur = (jit_site){ blk->guest_pc, blk->guest_pc, 0 };
@@ -1261,11 +1334,18 @@ bool uam_jit_compile(uam_jit *j, uam_block *blk)
     j->dset = -1;   /* jit_dset */
     if (!jit_host_compile(j, blk) || j->overflow) {
         blk->backend = UAM_JIT_INTERP;
+        if (j->code_out) {
+            fprintf(j->code_out, "block cpu%u %s pc=0x%llx priv=%u key=0x%llx interpreted\n",
+                    j->x->cpu->index, j->x->cpu->isa->name, (unsigned long long)blk->guest_pc,
+                    j->x->cpu->priv, (unsigned long long)j->x->cpu->code_key);
+            fflush(j->code_out);
+        }
         return true;
     }
     if (j->n > j->arena_size - j->arena_base)
         return false;   /* a single block larger than the arena: impossible in practice */
-    if (j->arena_used + j->n > j->arena_size) {
+    const bool recycle = j->arena_used + j->n > j->arena_size;
+    if (recycle) {
         /* Arena full: drop every compiled block (and every link), then restart this one. */
         uam_tcache_flush(&j->x->tc);
         j->x->stats.jit_arena_flushes++;
@@ -1275,6 +1355,8 @@ bool uam_jit_compile(uam_jit *j, uam_block *blk)
         if (j->opmap)
             fputs("R\n", j->opmap);   /* the addresses below are reused from here on */
     }
+    if (j->code_out)
+        write_code(j, blk, recycle);
     uint8_t *code = j->arena + j->arena_used;
     /* a constant EXIT's slot records where its jump instruction is */
     for (unsigned k = 0; k < j->n_slots; k++) {

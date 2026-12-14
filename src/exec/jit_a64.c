@@ -347,10 +347,14 @@ static void patch_to(uam_jit *j, size_t pos, size_t target)
 }
 static void patch(uam_jit *j, size_t pos) { patch_to(j, pos, j->n); }
 
-/* call fn (through x16; clobbers x0..x17 and x30) */
-static void call_bridge(uam_jit *j, const void *fn)
+/* call fn (through x16; clobbers x0..x17 and x30); --jit-code writes the moves of its
+ * address as its name */
+#define call_bridge(j, fn) call_bridge_((j), (fn), #fn)
+static void call_bridge_(uam_jit *j, const void *fn, const char *name)
 {
+    const size_t at = j->n;
     mov_imm(j, X16, (uint64_t)(uintptr_t)fn);
+    jit_reloc(j, at, name);
     g32(j, 0xD63F0000u | X16 << 5);                    /* blr x16 */
 }
 

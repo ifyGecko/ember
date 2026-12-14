@@ -660,6 +660,10 @@ static void usage(FILE *out)
         "      --jit-opmap FILE    with --jit, append which IR instruction each piece of\n"
         "                          native code came from to FILE, for tools/jitprof.py (env\n"
         "                          UAM_JIT_OPMAP=FILE)\n"
+        "      --jit-code FILE     with --jit, write each compiled block's native code to FILE\n"
+        "                          (emptied first), keyed by hart, guest pc and privilege, host\n"
+        "                          addresses written as names: two builds that emit the same\n"
+        "                          code write the same file (env UAM_JIT_CODE=FILE)\n"
         "      --cov-blocks        coverage of ember's blocks, a split block counting once (the\n"
         "                          default when fuzzing without --cov-sites; for a plain run,\n"
         "                          ask for it); --cov-ngram, --cov-rotate, --cov-mode,\n"
@@ -1557,7 +1561,7 @@ static int run_main(int argc, char **argv, const ext_set *es)
            OPT_FUZZ_BEGIN, OPT_FUZZ_END, OPT_FUZZ_INPUT, OPT_FUZZ_CRASH_PC, OPT_FUZZ_CRASH_EXC,
            OPT_FUZZ_ITER_INSNS, OPT_FUZZ_REPLAY, OPT_FUZZ_CRASH_IRQ, OPT_ENTRY, OPT_FUZZ_BEGIN_SKIP,
            OPT_FUZZ_SNAPSHOT, OPT_FUZZ_UNINIT, OPT_FUZZ_UNINIT_EXCLUDE,
-           OPT_DUMP_MEM, OPT_PERF_MAP, OPT_JIT_OPMAP, OPT_TRACE_MMIO_RANGE,
+           OPT_DUMP_MEM, OPT_PERF_MAP, OPT_JIT_OPMAP, OPT_JIT_CODE, OPT_TRACE_MMIO_RANGE,
            OPT_LOG_STAMP, OPT_TRACE_FILE, OPT_HISTORY, OPT_GUARD_RETURNS, OPT_RETURN_OK,
            OPT_BACKTRACE, OPT_ON, OPT_ON_FILE, OPT_MONITOR, OPT_MONITOR_WAIT, OPT_MONITOR_HOLD,
            OPT_MONITOR_SCRIPT, OPT_MONITOR_LOG, OPT_EXT_BASE = 1000 };
@@ -1619,6 +1623,7 @@ static int run_main(int argc, char **argv, const ext_set *es)
         { "no-chain", no_argument, NULL, OPT_NO_CHAIN },
         { "perf-map", no_argument, NULL, OPT_PERF_MAP },
         { "jit-opmap", required_argument, NULL, OPT_JIT_OPMAP },
+        { "jit-code", required_argument, NULL, OPT_JIT_CODE },
         { "cov-blocks", no_argument, NULL, OPT_COV_BLOCKS },
         { "cov-out", required_argument, NULL, OPT_COV_OUT },
         { "cov-map-size", required_argument, NULL, OPT_COV_MAP_SIZE },
@@ -1887,6 +1892,16 @@ static int run_main(int argc, char **argv, const ext_set *es)
         /* read by the JIT when it is created (docs/jit-perf.md) */
         case OPT_PERF_MAP: setenv("UAM_PERF_MAP", "1", 1); break;
         case OPT_JIT_OPMAP: setenv("UAM_JIT_OPMAP", optarg, 1); break;
+        case OPT_JIT_CODE: {
+            FILE *f = fopen(optarg, "w");   /* every JIT of the run appends to it */
+            if (!f) {
+                fprintf(stderr, "uam-run: --jit-code %s: %s\n", optarg, strerror(errno));
+                return 2;
+            }
+            fclose(f);
+            setenv("UAM_JIT_CODE", optarg, 1);
+            break;
+        }
         case OPT_BLOCK_INSNS: block_insns = (unsigned)strtoul(optarg, NULL, 0); break;
         case OPT_TRACE_RANGE: {
             char *end;

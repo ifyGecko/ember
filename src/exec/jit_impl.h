@@ -279,6 +279,13 @@ struct uam_jit {
     FILE        *opmap;      /* UAM_JIT_OPMAP=FILE: code offset -> IR instruction */
     jit_opmark  *marks;      /* per-compile, only with opmap */
     uint32_t     n_marks, cap_marks;
+    /* UAM_JIT_CODE=FILE (uam-run --jit-code): each placed block's code, written so that
+     * the files of two builds are equal when the emitted instructions are (write_code).
+     * relocs: per compile, only while the file is open, the instructions that place a
+     * host address as an immediate (jit_reloc), written as the name of what it is. */
+    FILE        *code_out;
+    struct jit_reloc { size_t pos, len; const char *name; } *relocs;
+    uint32_t     n_relocs, cap_relocs;
 };
 
 #define OFF(f)  ((int32_t)offsetof(uam_jit_ctx, f))
@@ -294,6 +301,10 @@ struct uam_jit {
 
 /* Note that the code from here on belongs to `kind` (of IR instruction `idx`). */
 void     jit_mark(uam_jit *j, unsigned kind, uint32_t idx);
+/* The code from `at` to the end of the code so far places the host address of `name`
+ * (a bridge's or helper's entry) as an immediate: --jit-code writes those bytes as
+ * {name}. Records nothing unless the file is open; never changes what is emitted. */
+void     jit_reloc(uam_jit *j, size_t at, const char *name);
 /* Make room for `need` elements of `size` bytes in *p; on failure the block is not
  * compiled (j->overflow). */
 bool     jit_grow(uam_jit *j, void *p, uint32_t *cap, uint32_t need, size_t size);
