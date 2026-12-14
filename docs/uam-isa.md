@@ -616,7 +616,11 @@ all are ISA-neutral and unused by ISAs that do not need them.
   data-TLB entries that mapping may have made go, and only if the translation cache holds
   code fetched through a mapping containing `vaddr` (or code whose translation stopped at a
   fetch that failed, which depends on a page it was not fetched from) does `xlate_gen`
-  move. Data entries of other pages stay, and so do the links of translated code. Such an
+  move. Data entries of other pages stay, and so do the links of translated code. A page
+  that gains a translation where it had none (a TLB entry written over a page no entry
+  mapped) calls `uam_cpu_xlate_appeared_page(cpu, vaddr)` instead: no data-TLB entry can
+  hold it, so none goes, and `xlate_gen` moves only if the translation cache holds code
+  whose translation stopped at a fetch that failed (MIPS `TLBWI`/`TLBWR`). Such an
   ISA reports in `uam_xlate.page_shift` the size of every mapping larger than a page, so
   that a large page goes whole (x86-64 `INVLPG`; MIPS `TLBWI`/`TLBWR` of 4 KiB pages, larger ones use
   the full call; PowerPC `tlbie`; ARM's TLB maintenance by MVA). An answer that came from

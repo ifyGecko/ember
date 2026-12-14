@@ -235,8 +235,8 @@ typedef struct uam_cpu {
      * (uam_cpu_request_exit), as for a change of priv. */
     uint64_t              code_key;
     uint32_t              xlate_gen;       /* bumped by uam_cpu_xlate_changed() */
-    /* Bumped by every uam_cpu_xlate_changed_page(): a snapshot restore that finds it moved
-     * drops every translation (snapshot.c). */
+    /* Bumped by every uam_cpu_xlate_changed_page() and uam_cpu_xlate_appeared_page(): a
+     * snapshot restore that finds it moved drops every translation (snapshot.c). */
     uint32_t              xlate_pages;
     /* The executor's translation cache, which uam_cpu_xlate_changed_page asks whether
      * code was fetched through a page (NULL: assume so). */
@@ -454,6 +454,15 @@ static inline void uam_cpu_xlate_changed(uam_cpu *cpu)
  * Every answer isa->translate gives through a mapping larger than a page must report its
  * size (uam_xlate.page_shift) for an ISA that calls this. */
 void uam_cpu_xlate_changed_page(uam_cpu *cpu, uint64_t vaddr);
+
+/* The page holding vaddr gained a translation where it had none (a TLB entry written over
+ * a page that no entry mapped): call it instead of uam_cpu_xlate_changed_page for such a
+ * page, and only when the ISA knows nothing translated it before. Nothing cached can hold
+ * a translation the page did not have: no data-TLB entry goes, and translated code goes
+ * only if the executor's translation cache holds a block whose translation stopped at a
+ * fetch that failed (which may have been this page's). Mappings larger than a page are as
+ * for uam_cpu_xlate_changed_page. */
+void uam_cpu_xlate_appeared_page(uam_cpu *cpu, uint64_t vaddr);
 
 /*
  * Register n of the hart's register space `which` (an index into isa->reg_spaces, isa.h),

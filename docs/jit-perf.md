@@ -55,7 +55,8 @@ stats: links epochs-xlate=... epochs-tc=... epochs-key=... unlinks=... links=...
 
 - The last line is what changes of translation cost, for a guest that runs an operating
   system: `translation changes` counts the moves of `cpu->xlate_gen` (every
-  `uam_cpu_xlate_changed`, and a `uam_cpu_xlate_changed_page` under translated code),
+  `uam_cpu_xlate_changed`, a `uam_cpu_xlate_changed_page` under translated code, and a
+  `uam_cpu_xlate_appeared_page` while a block that stopped at a failed fetch is cached),
   `blocks dropped` the translated blocks found stale at lookup (and translated again if
   they run again), `data-tlb flushes` flushes of the JIT's data TLB (all its sets, or
   the set of one privilege class handed to another), `fills` the entries the JIT made in

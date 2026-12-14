@@ -4,7 +4,8 @@
  * of a block (with JIT links in place), translations discarded from inside the block that
  * is running, a hart placed too late (in the middle of a run, after a run, after a hook:
  * refused, the machine running on with the harts it has), and a mapping of one page
- * changed (uam_cpu_xlate_changed_page) under data, under code and beside them. Then MIPS
+ * changed (uam_cpu_xlate_changed_page) under data, under code and beside them, and one
+ * that gains a translation (uam_cpu_xlate_appeared_page). Then MIPS
  * TLB writes (REDESIGN 18.4.3): over an entry of the current ASID, of another ASID, a G
  * entry and an invalid half; a new entry over a page another entry maps and over a page
  * nothing mapped; a block that stopped at a page nothing mapped, the page then mapped; a
@@ -200,7 +201,7 @@ static uam_status pg_translate(uam_cpu *cpu, uint64_t va, uam_xlate_kind kind, u
         return UAM_OK;
     }
     const uint32_t i = (uint32_t)(va - VWIN) >> 12;
-    if (i >= 16) {
+    if (i >= 16 || !vmap[i]) {   /* vmap[i] 0: page i has no translation */
         out->fault = 1;
         return UAM_ERR_XLATE;
     }
@@ -532,6 +533,55 @@ static void test_page_remap_big(bool jit)
     EQ64(reg(uam_machine_cpu(m, 0), A1), 0x3001, "page 1: the new mapping too");
     EQ64(uam_machine_cpu(m, 0)->dtlb_flushes, k.flushes, "no data-TLB flush");
     big_base = 0;
+    tm_free(m);
+}
+
+/* A page that had no translation gains one (uam_cpu_xlate_appeared_page): no data-TLB
+ * entry goes and translated code keeps its links. A block whose translation stopped at a
+ * fetch that failed goes, and then runs on into the page. */
+static void test_page_appeared(bool jit)
+{
+    ctl c;
+    uam_machine *m = build_paged(&c, jit);
+    uam_cpu *cpu = uam_machine_cpu(m, 0);
+    CHECK(cpu->isa->sysreg_write(cpu, 0x305, END) == UAM_OK, "mtvec");   /* faults spin at END */
+    const uint32_t frame4 = vmap[4], frame6 = vmap[6];
+    vmap[4] = vmap[6] = 0;
+    PUT(uam_machine_bus(m), X, LW(A0, 0, S1), LW(A1, 0, T0), J(X + 8, END));
+    setreg(cpu, S1, VWIN);
+    setreg(cpu, T0, VWIN + 0x1000u);
+    run_at(m, X);
+    run_at(m, X);
+    const counts k = counts_of(m);
+    const uint64_t drops = cpu->dtlb_page_drops, pages = cpu->xlate_pages;
+    vmap[4] = frame4;
+    uam_cpu_xlate_appeared_page(cpu, VWIN + 0x4000u);
+    EQ64(cpu->xlate_pages, pages + 1, "the translation state moved (a restore drops it)");
+    run_at(m, X);
+    counts n = counts_of(m);
+    EQ64(n.xgen, k.xgen, "no block stopped at a failed fetch: translated code kept");
+    EQ64(n.epochs, k.epochs, "no epoch move");
+    EQ64(n.flushes, k.flushes, "no data-TLB flush");
+    EQ64(n.fills, k.fills, "no fill: both pages' entries kept");
+    EQ64(cpu->dtlb_page_drops, drops, "no data-TLB entry dropped");
+    setreg(cpu, T0, VWIN + 0x4000u);
+    run_at(m, X);
+    EQ64(reg(cpu, A1), 0x1004, "the page that appeared is read");
+
+    /* code at the end of page 5 runs into page 6, which has no translation: the fetch
+     * fails, the fault goes to END */
+    PUT(uam_machine_bus(m), vmap[5] + 0xFF8u, ADDI(A2, A2, 1), ADDI(A2, A2, 1));
+    PUT(uam_machine_bus(m), frame6, ADDI(A2, A2, 100), JALR(ZERO, A3, 0));
+    setreg(cpu, A2, 0);
+    run_at(m, VWIN + 0x5FF8u);
+    EQ64(reg(cpu, A2), 2, "the code before the page boundary ran");
+    CHECK(uam_machine_exec(m, 0)->tc.n_unbounded > 0, "a block stopped at the failed fetch");
+    const uint32_t xgen = cpu->xlate_gen;
+    vmap[6] = frame6;
+    uam_cpu_xlate_appeared_page(cpu, VWIN + 0x6000u);
+    EQ64(cpu->xlate_gen, xgen + 1, "that block goes");
+    run_at(m, VWIN + 0x5FF8u);
+    EQ64(reg(cpu, A2), 104, "and the code runs on into the page");
     tm_free(m);
 }
 
@@ -879,6 +929,7 @@ int main(void)
         test_page_remap(jit);
         test_page_remap_big(jit);
         test_page_snapshot(jit);
+        test_page_appeared(jit);
         test_mips_old_entry(jit);
         test_mips_new_entry(jit);
         test_mips_fetch_appeared(jit);

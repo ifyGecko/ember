@@ -90,6 +90,16 @@ void uam_cpu_xlate_changed_page(uam_cpu *cpu, uint64_t vaddr)
     uam_cpu_request_exit(cpu);
 }
 
+void uam_cpu_xlate_appeared_page(uam_cpu *cpu, uint64_t vaddr)
+{
+    (void)vaddr;   /* a failed fetch is not recorded by page: any such block counts */
+    cpu->xlate_pages++;   /* a snapshot restore takes the page's translation away again */
+    if (cpu->code_cache && !cpu->code_cache->n_unbounded)
+        return;
+    cpu->xlate_gen++;
+    uam_cpu_request_exit(cpu);
+}
+
 void uam_cpu_irq_sink(void *hart, unsigned line, int level)
 {
     uam_cpu *cpu = uam_hart_cpu(hart);
