@@ -27,6 +27,15 @@ if have_mips
       output: 'selftest-' + end + '.dis', input: fw_mips['selftest-' + end], capture: true,
       command: [find_program(tools[2] + 'objdump'), '-d', '@INPUT@'])
   endforeach
+  # The operating-system images (os_fw in tests/meson.build), big-endian, for mips-ref.
+  foreach name, expect : os_fw_expect
+    fw_mips += {name: custom_target('mips-' + name,
+      output: name + '.elf', input: [files('../bench/os-mips.S', '../bench/os.c'), expect],
+      depend_files: files('../bench/os-mips.ld'),
+      command: [mips_be_gcc, '-march=mips32r2', '-mabi=32', '-mno-abicalls', '-G0', '-EB', os_fw_cflags,
+        os_fw[name], '-include', '@INPUT2@', '-Wl,-T,' + mips_dir / '../bench/os-mips.ld', '@INPUT0@',
+        '@INPUT1@', '-o', '@OUTPUT@'])}
+  endforeach
   # The same image without its ELF wrapper, for the raw-image path (--raw-base, --entry).
   fw_mips += {'fuzztarget-be.bin': custom_target('mips-fuzztarget-be-bin',
     output: 'fuzztarget-be.bin', input: fw_mips['fuzztarget-be'],

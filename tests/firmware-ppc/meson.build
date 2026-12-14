@@ -34,6 +34,15 @@ if have_ppc
       output: name + '.dis', input: fw_ppc[name], capture: true,
       command: [ppc_objdump, '-d', '@INPUT@'])
   endforeach
+  # The operating-system images (os_fw in tests/meson.build), for ppc-ref.
+  foreach name, expect : os_fw_expect
+    fw_ppc += {name: custom_target('ppc-' + name,
+      output: name + '.elf', input: [files('../bench/os-ppc.S', '../bench/os.c'), expect],
+      depend_files: files('../bench/os-ppc.ld'),
+      command: [ppc_gcc, '-m32', '-mbig-endian', '-mcpu=powerpc', '-mno-altivec', '-mno-vsx', '-msdata=none',
+        '-G0', '-Wa,-mregnames', '-msoft-float', os_fw_cflags, os_fw[name], '-include', '@INPUT2@',
+        '-Wl,-T,' + ppc_dir / '../bench/os-ppc.ld', '@INPUT0@', '@INPUT1@', '-o', '@OUTPUT@'])}
+  endforeach
   # The same image without its ELF wrapper, for the raw-image path (--raw-base, --entry).
   fw_ppc += {'fuzztarget.bin': custom_target('ppc-fuzztarget-bin',
     output: 'fuzztarget.bin', input: fw_ppc['fuzztarget'],

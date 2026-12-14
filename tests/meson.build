@@ -68,6 +68,36 @@ std = {'workdir': src_root, 'timeout': 1800}
 alone = {'workdir': src_root, 'timeout': 3600, 'is_parallel': false}
 
 firmware_all = []
+# The operating-system workload as self-checking firmware (REDESIGN 18.5): tests/bench/os.c
+# with four processes switching address spaces every round, 200 rounds a process, with
+# shared code (os-h4) and with each process's code a copy of its own at the same address
+# (os-h4p), built per ISA in tests/firmware-{x86,ppc,mips} with tests/bench's start code,
+# link scripts and flags. The host build's results are compiled into each image
+# (OS_EXPECT); the guest ends with the failure code if its own differ. Needs a C compiler
+# for the build machine (to run the host build): without one, the images are left out.
+os_fw = {
+  'os-h4': ['-DNPROC=4', '-DYIELD_EVERY=1', '-DOS_ROUNDS=200'],
+  'os-h4p': ['-DNPROC=4', '-DYIELD_EVERY=1', '-DOS_ROUNDS=200', '-DPRIVATE_CODE=1'],
+}
+os_fw_src = files('bench/os.c')
+os_fw_cflags = ['-O2', '-g', '-std=gnu11', '-Wall', '-Wextra', '-ffreestanding', '-fno-builtin',
+  '-fno-pic', '-fno-stack-protector', '-fno-unwind-tables', '-fno-asynchronous-unwind-tables',
+  '-fno-tree-loop-distribute-patterns', '-nostdlib', '-nostartfiles', '-fno-jump-tables',
+  '-static', '-no-pie', '-Wl,--build-id=none', '-Wl,--no-warn-rwx-segments']
+os_fw_expect = {}   # name -> the header with the host build's results
+if add_languages('c', native: true, required: false)
+  foreach name, defs : os_fw
+    os_host = executable(name + '-host', os_fw_src, native: true,
+      c_args: ['-O2', '-std=gnu11', '-Wall', '-Wextra', '-DBENCH_HOST'] + defs)
+    os_fw_expect += {name: custom_target(name + '-expect',
+      output: name + '-expect.h', input: os_host,
+      command: [sh, '-ec', '''
+        r=$("$1" | sed -n 's/^os: //p')
+        [ -n "$r" ] || { echo "no results from $1" >&2; exit 1; }
+        echo "#define OS_EXPECT { 0x$(echo $r | sed 's/ /u, 0x/g')u }" >"$2"
+        ''', 'sh', '@INPUT@', '@OUTPUT@'])}
+  endforeach
+endif
 subdir('firmware')
 subdir('firmware-mips')
 subdir('firmware-arm')
@@ -114,6 +144,7 @@ summary({
   'MIPS': have_mips,
   'ARM': have_arm,
   'x86 (nasm)': have_x86,
+  'x86-64 OS images (gcc)': have_x86_os,
   'PowerPC': have_ppc,
   'PIC32': have_pic32,
   'AVR': have_avr,
@@ -842,6 +873,27 @@ if have_rv
     args: [files('monitor/monitor-domain-check.py'), uam_test_run, rv['domaintest']],
     suite: 'monitor', kwargs: std)
 endif
+
+# The operating-system images (os_fw above): on each backend, split by snapshots, and in
+# the identity gate's table (decision 2 of REDESIGN 18.11), on x86_64-ref, ppc-ref and
+# mips-ref.
+OS_SPLITS = ['200000', '2000000', '10000000']   # instructions: all three images run more than 13 M
+foreach name, expect : os_fw_expect
+  os_rows = []
+  if have_x86_os
+    os_rows += [['x86', 'x86_64-ref', fw_x86[name], raw0]]
+  endif
+  if have_ppc
+    os_rows += [['ppc', 'ppc-ref', fw_ppc[name], []]]
+  endif
+  if have_mips
+    os_rows += [['mips', 'mips-ref', fw_mips[name], []]]
+  endif
+  foreach r : os_rows
+    runs += [[r[0], name, uam_run, ['-b', r[1], '--stats'] + r[3], r[2], both]]
+    snapshots += [[r[0] + '-' + name, uam_run, r[1], r[2], OS_SPLITS + ['--'] + r[3]]]
+  endforeach
+endforeach
 
 # ---------------------------------------------------------------------------------------
 # Registration

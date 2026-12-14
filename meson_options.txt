@@ -14,6 +14,8 @@ option('mipsel_cross', type: 'string', value: 'mipsel-linux-gnu-',
   description: 'Little-endian MIPS toolchain prefix (also the PIC32 firmware)')
 option('arm_cross', type: 'string', value: '',
   description: 'ARM toolchain prefix (empty: arm-linux-gnueabi- or arm-none-eabi-, the first found)')
+option('x86_cross', type: 'string', value: '',
+  description: 'x86-64 GCC toolchain prefix (empty: x86_64-linux-gnu- or x86_64-elf-, the first found; the operating-system images, os-h4 and os-h4p)')
 option('ppc_cross', type: 'string', value: 'powerpc64le-linux-gnu-',
   description: 'PowerPC toolchain prefix (any GCC for PowerPC, 32- or 64-bit)')
 option('avr_cross', type: 'string', value: 'avr-',
