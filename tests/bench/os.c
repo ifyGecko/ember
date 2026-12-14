@@ -22,6 +22,22 @@
  * each process's kernel data is its own and the timer's pages feed nothing. A stale
  * translation (a page reached through its old frame after OS_REMAP, or another
  * process's page after a switch) changes it.
+ *
+ * Parameters (REDESIGN 18.5; tests/bench/meson.build builds the variants, tools/xbench.sh
+ * --os runs them), each defaulting to the workload above:
+ *   OS_ROUNDS     rounds per process (10000)
+ *   NPROC         processes (2; at most 32)
+ *   YIELD_EVERY   a process yields every YIELD_EVERY rounds (64; 1: every round)
+ *   UPAGES        user data pages per process (192)
+ *   KPAGES        kernel data pages per process (128)
+ *   PRIVATE_CODE  1: each process's two code pages are a physical copy of its own, at the
+ *                 same virtual address (0: every process runs the same frames)
+ *   KPTI          (x86-64, os-x86.S) defined: the kernel reloads CR3 with a root of its
+ *                 own at every entry and the process's at every exit, and maps itself
+ *                 without global pages (otherwise it maps itself global, CR4.PGE set)
+ *   OS_EXPECT     the host build's results, { r0, r1, ... }: the guest compares its own
+ *                 with them and ends with the failure code on a difference (the firmware
+ *                 tests' self-checking images)
  */
 #include <stddef.h>
 #include <stdint.h>
@@ -29,9 +45,21 @@
 #ifndef OS_ROUNDS
 #define OS_ROUNDS 10000u    /* rounds per process */
 #endif
+#ifndef NPROC
 #define NPROC   2u
+#endif
+#ifndef UPAGES
 #define UPAGES  192u        /* user data pages per process */
+#endif
+#ifndef KPAGES
 #define KPAGES  128u        /* kernel data pages per process */
+#endif
+#ifndef YIELD_EVERY
+#define YIELD_EVERY 64u
+#endif
+#ifndef PRIVATE_CODE
+#define PRIVATE_CODE 0
+#endif
 #define TPAGES  16u         /* the timer's pages */
 #define PAGE    4096u
 
@@ -159,7 +187,7 @@ USER void user_main(uint32_t pid)
         sum += usys(OS_WORK, sum);
         if ((it & 7) == 7)
             usys(OS_REMAP, sum);
-        if ((it & 63) == 63)
+        if (it % YIELD_EVERY == YIELD_EVERY - 1)
             usys(OS_YIELD, 0);
     }
     usys(OS_EXIT, sum);
@@ -227,6 +255,14 @@ void kernel_syscall(void);
 void arch_user_enter(void) __attribute__((noreturn));   /* into g_frame (the glue) */
 extern char __utext_lma[];
 #define U_PAGE_VA(i) (U_BASE + (i) * PAGE)
+/* The physical frame of process p's first code page: the image's own (`shared`), or
+ * with PRIVATE_CODE a copy of its own (main makes them). */
+#if PRIVATE_CODE
+static uint32_t code_frame[NPROC];
+#define CODE_FRAME(p, shared) ((void)(shared), code_frame[p])
+#else
+#define CODE_FRAME(p, shared) (shared)
+#endif
 
 #if defined(__mips__)
 
@@ -263,7 +299,7 @@ static void arch_init(void)
     const uint32_t code = (uint32_t)(uintptr_t)__utext_lma & 0x1FFFFFFFu;
     for (uint32_t p = 0; p < NPROC; p++)
         for (uint32_t i = 0; i < U_CODE_PAGES; i++)
-            set_page(p, i, ELO(code + i * PAGE));
+            set_page(p, i, ELO(CODE_FRAME(p, code) + i * PAGE));
     MTC0(11, 0, MFC0(9, 0) + TIMER_PERIOD);   /* Compare */
 }
 
@@ -393,7 +429,7 @@ static void arch_init(void)
         pdpt[p][3] = (uint64_t)(uintptr_t)hipd | 3;
         updir[p][0] = (uint64_t)(uintptr_t)upt[p] | 7;
         for (uint32_t i = 0; i < U_CODE_PAGES; i++)
-            upt[p][i] = (code + i * PAGE) | 5;   /* present, user, read only */
+            upt[p][i] = (CODE_FRAME(p, code) + i * PAGE) | 5;   /* present, user, read only */
     }
     LAPIC(0xF0) = 0x1FF;                         /* enabled, spurious vector 0xFF */
     LAPIC(0x3E0) = 0xB;                          /* divide by 1 */
@@ -410,9 +446,19 @@ static void arch_unmap_page(uint32_t p, uint32_t pg)
     __asm__ volatile("invlpg (%0)" : : "r"((uint64_t)U_PAGE_VA(U_DATA_PAGE + pg)) : "memory");
 }
 
+#ifdef KPTI
+extern uint64_t kpml4[512];
+uint64_t kpti_kcr3, kpti_ucr3;   /* the roots the glue loads at entry and at exit */
+#endif
+
 static void arch_switch(uint32_t p)
 {
+#ifdef KPTI
+    kpti_kcr3 = (uint64_t)(uintptr_t)kpml4;
+    kpti_ucr3 = (uint64_t)(uintptr_t)pml4[p];
+#else
     __asm__ volatile("mov %0, %%cr3" : : "r"((uint64_t)(uintptr_t)pml4[p]) : "memory");
+#endif
 }
 
 static void arch_frame_init(uint32_t p, ureg *f, uint32_t entry, uint32_t sp)
@@ -488,7 +534,7 @@ static void arch_init(void)
     const uint32_t code = (uint32_t)(uintptr_t)__utext_lma;
     for (uint32_t p = 0; p < NPROC; p++)
         for (uint32_t i = 0; i < U_CODE_PAGES; i++)
-            pte_set(0x100u + p, U_PAGE_VA(i), (code + i * PAGE) | 3u);   /* read only */
+            pte_set(0x100u + p, U_PAGE_VA(i), (CODE_FRAME(p, code) + i * PAGE) | 3u);   /* read only */
     __asm__ volatile("mtmsr %0\n\tisync" : : "r"(MSR_KERNEL));
     MTSPR(22, TIMER_PERIOD);   /* DEC */
 }
@@ -567,6 +613,18 @@ static void os_remap(uint32_t p, uint32_t arg)
     arch_unmap_page(p, pg);
 }
 
+#if defined(OS_EXPECT) && !defined(BENCH_HOST)
+/* The host build's results (OS_EXPECT): equal to the guest's? */
+static int expected(void)
+{
+    static const uint32_t want[NPROC] = OS_EXPECT;
+    for (uint32_t p = 0; p < NPROC; p++)
+        if (result[p] != want[p])
+            return 0;
+    return 1;
+}
+#endif
+
 static void finish(void)
 {
     puts_("os:");
@@ -634,6 +692,12 @@ static void next_process(void)
         }
     }
     finish();
+#ifdef OS_EXPECT
+    if (!expected()) {
+        puts_("os: not the host's results\n");
+        board_finish(0x3333);
+    }
+#endif
     board_finish(0x5555);
 }
 
@@ -675,6 +739,16 @@ int main(void);
 int main(void)
 {
     give_frames();
+#if PRIVATE_CODE
+    {   /* a copy of the code per process, in the frames after the stacks */
+        const uint32_t image = (uint32_t)(uintptr_t)__utext_lma & 0x1FFFFFFFu;
+        uint32_t cf = FRAMES_BASE + NPROC * (UPAGES + 1) * PAGE + NPROC * PAGE;
+        for (uint32_t p = 0; p < NPROC; p++, cf += U_CODE_PAGES * PAGE) {
+            code_frame[p] = cf;
+            memcpy(kptr(cf), kptr(image), U_CODE_PAGES * PAGE);
+        }
+    }
+#endif
     arch_init();
     uint32_t f = FRAMES_BASE + NPROC * (UPAGES + 1) * PAGE;
     for (uint32_t p = 0; p < NPROC; p++) {

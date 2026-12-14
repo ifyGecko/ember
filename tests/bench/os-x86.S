@@ -3,7 +3,8 @@
  * (os.c): a flat image at physical 0, entered in real mode at 0 (--raw-base 0
  * --entry 0). Switches to long mode with the low 1 GiB identity mapped in 2 MiB
  * supervisor pages and the local APIC's page (os.c builds each process's tables on
- * them), and calls main. SYSCALL enters syscall_entry, which saves the registers to
+ * them), global with CR4.PGE set as a kernel without page-table isolation maps itself
+ * (with KPTI: not global, PGE clear), and calls main. SYSCALL enters syscall_entry, which saves the registers to
  * g_frame, calls kernel_syscall on the kernel stack and returns to user mode from
  * g_frame (which a process switch has replaced) with SYSRET. The timer's interrupt
  * gate (vector 0x40) is taken from user mode only, on the task state segment's stack.
@@ -34,16 +35,23 @@ pm32:
     movl    $kpdpt + 7, kpml4           /* user pages live under it too */
     movl    $kpd + 3, kpdpt
     movl    $hipd + 3, kpdpt + 24
+#ifdef KPTI
+#define KGLOBAL 0
+#define CR4_SET 0x20                    /* PAE */
+#else
+#define KGLOBAL 0x100                   /* G: the kernel is the same in every space */
+#define CR4_SET 0xA0                    /* PAE, PGE */
+#endif
     movl    $kpd, %edi                  /* 512 x 2 MiB: present, writable, large */
-    movl    $0x83, %eax
+    movl    $0x83 | KGLOBAL, %eax
 1:  movl    %eax, (%edi)
     addl    $0x200000, %eax
     addl    $8, %edi
     cmpl    $kpd + 4096, %edi
     jne     1b
-    movl    $0xFEE0009B, hipd + 8 * 0x1F7   /* the local APIC: uncached */
+    movl    $0xFEE0009B | KGLOBAL, hipd + 8 * 0x1F7   /* the local APIC: uncached */
     movl    %cr4, %eax
-    orl     $0x20, %eax                 /* PAE */
+    orl     $CR4_SET, %eax
     movl    %eax, %cr4
     movl    $kpml4, %eax
     movl    %eax, %cr3
@@ -108,10 +116,18 @@ syscall_entry:
     movq    %r15, g_frame + 8 * 14
     movq    %rcx, g_frame + 8 * 16
     movq    %r11, g_frame + 8 * 17
+#ifdef KPTI
+    movq    kpti_kcr3, %rax             /* the kernel's own root at every entry */
+    movq    %rax, %cr3
+#endif
     call    kernel_syscall
 
     .globl arch_user_enter
 arch_user_enter:
+#ifdef KPTI
+    movq    kpti_ucr3, %rax             /* the process's root at every exit */
+    movq    %rax, %cr3
+#endif
     movq    g_frame + 8 * 16, %rcx
     movq    g_frame + 8 * 17, %r11
     movq    g_frame + 8 * 0, %rax

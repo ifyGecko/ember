@@ -11,7 +11,10 @@
     .set noat
 
 #define U_BASE  0x00400000
-#define NPAIRS  98
+#ifndef UPAGES
+#define UPAGES  192                     /* os.c's */
+#endif
+#define NPAIRS  ((4 + UPAGES) / 2)      /* os.c's: the data pages from U_BASE's fifth on */
 
     .section .text.init, "ax"
     .org 0x000

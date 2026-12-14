@@ -123,32 +123,55 @@ if x86_gcc.found()
 endif
 
 # The operating-system workload (os.c; docs/jit-perf.md) on mips-ref, x86_64-ref and
-# ppc-ref, and natively for the host, whose output the guests' must equal.
-osdefs = get_option('os_rounds') > 0 ? ['-DOS_ROUNDS=@0@'.format(get_option('os_rounds'))] : []
-executable('os-host', 'os.c',
-  c_args: ['-O2', '-std=gnu11', '-Wall', '-Wextra', '-DBENCH_HOST'] + osdefs)
-oscommon = common + osdefs + ['-fno-jump-tables']
-os_guests = {
-  'os-mips.elf': [mips_gcc, mips_flags + ['-EB'] + oscommon + ldcommon, 'os-mips'],
-  'os-ppc.elf': [ppc_gcc, ppc_flags + ['-msoft-float'] + oscommon + ldcommon, 'os-ppc'],
+# ppc-ref, and natively for the host, whose output the guests' must equal; one build per
+# variant (REDESIGN 18.5): orig, os.c's defaults; m4, four processes yielding every 8th
+# round; h4, four yielding every round; h8, eight yielding every round with 32 user and
+# 16 kernel pages; h4p and h8p, as h4 and h8 with each process's code a copy of its own at
+# the same virtual address; kpti (x86-64 only), as m4 with the root reloaded at every
+# kernel entry and exit and the kernel not global. All but orig run 5000 rounds a process
+# unless -Dos_rounds says otherwise.
+os_rounds = get_option('os_rounds')
+os_variants = {
+  '': [],
+  '-m4': ['-DNPROC=4', '-DYIELD_EVERY=8'],
+  '-h4': ['-DNPROC=4', '-DYIELD_EVERY=1'],
+  '-h8': ['-DNPROC=8', '-DYIELD_EVERY=1', '-DUPAGES=32', '-DKPAGES=16'],
+  '-h4p': ['-DNPROC=4', '-DYIELD_EVERY=1', '-DPRIVATE_CODE=1'],
+  '-h8p': ['-DNPROC=8', '-DYIELD_EVERY=1', '-DUPAGES=32', '-DKPAGES=16', '-DPRIVATE_CODE=1'],
+  '-kpti': ['-DNPROC=4', '-DYIELD_EVERY=8', '-DKPTI'],
 }
-foreach out, v : os_guests
-  if v[0].found()
-    custom_target(out,
-      output: out, input: files(v[2] + '.S', 'os.c'), depend_files: files(v[2] + '.ld'),
-      build_by_default: true,
-      command: [v[0], v[1], '-Wl,-T,' + here / v[2] + '.ld', '@INPUT@', '-o', '@OUTPUT@'])
+foreach sfx, vdefs : os_variants
+  osdefs = vdefs
+  if os_rounds > 0
+    osdefs += '-DOS_ROUNDS=@0@'.format(os_rounds)
+  elif sfx != ''
+    osdefs += '-DOS_ROUNDS=5000'
+  endif
+  executable('os-host' + sfx, 'os.c',
+    c_args: ['-O2', '-std=gnu11', '-Wall', '-Wextra', '-DBENCH_HOST'] + osdefs)
+  oscommon = common + osdefs + ['-fno-jump-tables']
+  os_guests = {
+    'os-mips' + sfx + '.elf': [mips_gcc, mips_flags + ['-EB'] + oscommon + ldcommon, 'os-mips'],
+    'os-ppc' + sfx + '.elf': [ppc_gcc, ppc_flags + ['-msoft-float'] + oscommon + ldcommon, 'os-ppc'],
+  }
+  foreach out, v : os_guests
+    if v[0].found() and sfx != '-kpti'
+      custom_target(out,
+        output: out, input: files(v[2] + '.S', 'os.c'), depend_files: files(v[2] + '.ld'),
+        build_by_default: true,
+        command: [v[0], v[1], '-Wl,-T,' + here / v[2] + '.ld', '@INPUT@', '-o', '@OUTPUT@'])
+    endif
+  endforeach
+  if x86_gcc.found()
+    os_x86_elf = custom_target('os-x86' + sfx + '.elf',
+      output: 'os-x86' + sfx + '.elf', input: files('os-x86.S', 'os.c'), depend_files: files('os-x86.ld'),
+      command: [x86_gcc, '-m64', '-mno-red-zone', '-mgeneral-regs-only', oscommon, ldcommon,
+        '-Wl,-T,' + here / 'os-x86.ld', '@INPUT@', '-o', '@OUTPUT@'])
+    custom_target('os-x86' + sfx + '.bin',
+      output: 'os-x86' + sfx + '.bin', input: os_x86_elf, build_by_default: true,
+      command: [find_program(x86_prefix + 'objcopy'), '-O', 'binary', '@INPUT@', '@OUTPUT@'])
   endif
 endforeach
-if x86_gcc.found()
-  os_x86_elf = custom_target('os-x86.elf',
-    output: 'os-x86.elf', input: files('os-x86.S', 'os.c'), depend_files: files('os-x86.ld'),
-    command: [x86_gcc, '-m64', '-mno-red-zone', '-mgeneral-regs-only', oscommon, ldcommon,
-      '-Wl,-T,' + here / 'os-x86.ld', '@INPUT@', '-o', '@OUTPUT@'])
-  custom_target('os-x86.bin',
-    output: 'os-x86.bin', input: os_x86_elf, build_by_default: true,
-    command: [find_program(x86_prefix + 'objcopy'), '-O', 'binary', '@INPUT@', '@OUTPUT@'])
-endif
 
 # AVR (avr-ref, model eplus): the data does not fit a part's SRAM, so the board runs with
 # --ram 0xFE00 (SRAM up to the end of the 64 KiB data space) and the stack starts there.

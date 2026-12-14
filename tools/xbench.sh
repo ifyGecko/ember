@@ -18,10 +18,16 @@
 # prints each kernel's time_s per guest, and their geometric mean: the table to compare two
 # builds by, as the ratios hide a change that speeds up every guest alike.
 #
-# --os runs the operating-system workload instead (tests/bench/os.c: a kernel and two
-# user processes, system calls, a timer, page remapping, address-space switches) on
-# mips-ref, x86_64-ref and ppc-ref (variants os-mips, os-x86, os-ppc), checked against
-# its host build, in the default table; --os-rounds sets its rounds per process.
+# --os runs the operating-system workload instead (tests/bench/os.c: a kernel and user
+# processes, system calls, a timer, page remapping, address-space switches) on mips-ref,
+# x86_64-ref and ppc-ref, each variant checked against its own host build, in the default
+# table: os-mips, os-x86, os-ppc (two processes, a switch every 64 rounds) and, for each
+# ISA, the variants of REDESIGN 18.5: -m4 (four processes, a switch every 8 rounds), -h4
+# (four, every round), -h8 (eight, every round, smaller working sets), -h4p and -h8p (as
+# -h4 and -h8 with each process's code a private copy at the same address) and on x86-64
+# -kpti (as -m4 with the root reloaded at every kernel entry and exit, the kernel not
+# global); tests/bench/meson.build has their parameters. --os-rounds sets the rounds per
+# process of every variant (default: 10000 for the first three, 5000 for the others).
 #
 # --check is the quick correctness run of `meson test --suite bench`: 2 rounds, one run
 # each, with the interpreter and with the JIT (the operating-system workload too, in 64
@@ -37,8 +43,8 @@
 # with --check also mcs51, 6502, 65c02 and z80 (when SDCC built them): the 8051 needs some
 # 450 million instructions a round, the 6502 some 180 million and the Z80 some 137 million
 # (SDCC's 64-bit arithmetic), hundreds of times RV32's, so timing them takes --variants
-# (and a small --rounds); with --check also os-mips, os-x86 and os-ppc, which --os runs
-# alone.
+# (and a small --rounds); with --check also every operating-system variant (os-*), which
+# --os runs alone.
 # Exits non-zero if any guest's console differs from the host build's.
 set -eu
 
@@ -66,8 +72,11 @@ done
 
 if [ -z "$variants" ]; then
     variants="rv32 mips mipsel arm thumb thumb-be ppc x86 avr avr32a avr32b pic32mx pic32mm pic32mz lx106 lx6 lx7"
-    [ $check = 0 ] || variants="$variants mcs51 6502 65c02 z80 os-mips os-x86 os-ppc"
-    [ $os = 0 ] || variants="os-mips os-x86 os-ppc"
+    os_all="os-mips os-x86 os-ppc"
+    for v in m4 h4 h8 h4p h8p; do os_all="$os_all os-mips-$v os-x86-$v os-ppc-$v"; done
+    os_all="$os_all os-x86-kpti"
+    [ $check = 0 ] || variants="$variants mcs51 6502 65c02 z80 $os_all"
+    [ $os = 0 ] || variants=$os_all
 fi
 
 if command -v sha256sum >/dev/null 2>&1; then sha256() { sha256sum; }; else sha256() { shasum -a 256; }; fi
@@ -100,7 +109,6 @@ run_all() {
     out=$base${1:+-k$1}${3:-}
     build_bench "$out" "$1"
     bench_ref=$("$out/bench-host" | sha256 | cut -c1-12)
-    os_ref=$("$out/os-host" | sha256 | cut -c1-12)
     for v in $variants; do
         extra= ref=$bench_ref
         case $v in
@@ -125,15 +133,19 @@ run_all() {
         lx106)    board=xtensa-ref img=bench-lx106.elf extra="-o model=lx106";;
         lx6)      board=xtensa-ref img=bench-lx6.elf extra="-o model=lx6";;
         lx7)      board=xtensa-ref img=bench-lx7.elf extra="-o model=lx7";;
-        os-mips)  board=mips-ref   img=os-mips.elf ref=$os_ref;;
-        os-x86)   board=x86_64-ref img=os-x86.bin extra="--raw-base 0 --entry 0" ref=$os_ref;;
-        os-ppc)   board=ppc-ref    img=os-ppc.elf ref=$os_ref;;
+        os-mips*) board=mips-ref   img=$v.elf;;
+        os-x86*)  board=x86_64-ref img=$v.bin extra="--raw-base 0 --entry 0";;
+        os-ppc*)  board=ppc-ref    img=$v.elf;;
         *) echo "xbench.sh: unknown variant $v" >&2; exit 2;;
         esac
         if [ ! -f "$out/$img" ]; then
             echo "xbench.sh: $v skipped (no $img: its toolchain was not found)" >&2
             continue
         fi
+        case $v in   # an operating-system variant: its own host build (os-host-SUFFIX)
+        os-*) rest=${v#os-*-}; [ "$rest" = "$v" ] && sfx= || sfx=-$rest
+              ref=$("$out/os-host$sfx" | sha256 | cut -c1-12);;
+        esac
         # shellcheck disable=SC2086
         row=$("$here/tools/jitbench.sh" --runs "$runs" --label "$v$([ -n "$mode" ] || echo /interp)" -- \
               "$run" -b "$board" $extra $mode --stats "$out/$img")
