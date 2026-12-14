@@ -3190,6 +3190,27 @@ static int run_main(int argc, char **argv, const ext_set *es)
                 (unsigned long long)s->xlate_changes, (unsigned long long)s->blocks_dropped,
                 (unsigned long long)s->dtlb_flushes, (unsigned long long)s->jit_dtlb_fills,
                 (unsigned long long)s->jit_epochs);
+        fprintf(stderr, "stats: xlate switches=%llu full=%llu pages=%llu pages-code=%llu "
+                "pages-unbounded=%llu isa-walks=%llu dtlb-page-drops=%llu dtlb-kept=%llu\n",
+                (unsigned long long)s->xlate_switches, (unsigned long long)s->xlate_full,
+                (unsigned long long)s->xlate_page_calls, (unsigned long long)s->xlate_page_code,
+                (unsigned long long)s->xlate_page_unbounded, (unsigned long long)s->isa_walks,
+                (unsigned long long)s->dtlb_page_drops, (unsigned long long)s->dtlb_kept);
+        fprintf(stderr, "stats: tcache remaps-held=%llu remaps-failed=%llu dropped-key=%llu "
+                "dropped-code=%llu replaced=%llu flushes=%llu full-flushes=%llu max-blocks=%llu\n",
+                (unsigned long long)s->remaps_held, (unsigned long long)s->remaps_failed,
+                (unsigned long long)s->blocks_dropped_key, (unsigned long long)s->blocks_dropped_code,
+                (unsigned long long)s->blocks_replaced, (unsigned long long)s->tcache_flushes,
+                (unsigned long long)s->tcache_full_flushes, (unsigned long long)s->tcache_max_blocks);
+        if (s->blocks_compiled)
+            fprintf(stderr, "stats: links epochs-xlate=%llu epochs-tc=%llu epochs-key=%llu "
+                    "unlinks=%llu links=%llu slot-links=%llu dtlb-handoffs=%llu "
+                    "arena-flushes=%llu\n",
+                    (unsigned long long)s->jit_epochs_xlate, (unsigned long long)s->jit_epochs_tc,
+                    (unsigned long long)s->jit_epochs_key, (unsigned long long)s->jit_unlinks,
+                    (unsigned long long)s->jit_links, (unsigned long long)s->jit_slot_links,
+                    (unsigned long long)s->jit_dtlb_handoffs,
+                    (unsigned long long)s->jit_arena_flushes);
         if (mmio_input)
             fprintf(stderr, "stats: mmio input used=%zu of %zu bytes\n",
                     uam_mmio_input_pos(mmio_input), mmio_input_len);

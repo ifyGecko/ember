@@ -1199,6 +1199,14 @@ void uam_machine_get_stats(const uam_machine *m, uam_exec_stats *out)
         out->jit_store_calls += s->jit_store_calls;
         out->jit_dtlb_fills += s->jit_dtlb_fills;
         out->jit_epochs += s->jit_epochs;
+        out->jit_epochs_xlate += s->jit_epochs_xlate;
+        out->jit_epochs_tc += s->jit_epochs_tc;
+        out->jit_epochs_key += s->jit_epochs_key;
+        out->jit_unlinks += s->jit_unlinks;
+        out->jit_links += s->jit_links;
+        out->jit_slot_links += s->jit_slot_links;
+        out->jit_dtlb_handoffs += s->jit_dtlb_handoffs;
+        out->jit_arena_flushes += s->jit_arena_flushes;
     }
     /* The counters kept elsewhere than in the translators' stats. */
     out->idle_ticks += m->run.idle_ticks;
@@ -1209,6 +1217,23 @@ void uam_machine_get_stats(const uam_machine *m, uam_exec_stats *out)
         out->blocks_dropped += x->tc.dropped;
         out->dtlb_flushes += x->cpu->dtlb_flushes;
         out->xlate_changes += x->cpu->xlate_gen;
+        out->xlate_switches += x->cpu->xlate_switches;
+        out->xlate_full += x->cpu->xlate_full;
+        out->xlate_page_calls += x->cpu->xlate_page_calls;
+        out->xlate_page_code += x->cpu->xlate_page_code;
+        out->xlate_page_unbounded += x->cpu->xlate_page_unbounded;
+        out->isa_walks += x->cpu->isa_walks;
+        out->dtlb_page_drops += x->cpu->dtlb_page_drops;
+        out->dtlb_kept += x->cpu->dtlb_kept;
+        out->remaps_held += x->tc.remaps_held;
+        out->remaps_failed += x->tc.remaps_failed;
+        out->blocks_dropped_key += x->tc.dropped_key;
+        out->blocks_dropped_code += x->tc.dropped_code;
+        out->blocks_replaced += x->tc.replaced;
+        out->tcache_flushes += x->tc.flushes;
+        out->tcache_full_flushes += x->tc.flushes_full;
+        if (x->tc.max_blocks > out->tcache_max_blocks)
+            out->tcache_max_blocks = x->tc.max_blocks;
     }
 }
 

@@ -168,6 +168,7 @@ static void dtlb_enter(uam_jit *j)
         if (!(cpu->dtlb_clean & 1u << s)) {
             uam_cpu_dtlb_flush_set(cpu, s);
             cpu->dtlb_flushes++;
+            j->x->stats.jit_dtlb_handoffs++;
         }
         j->dtlb_owner[s] = c;
         j->dtlb_owned |= (uint8_t)(1u << s);
@@ -1267,6 +1268,7 @@ bool uam_jit_compile(uam_jit *j, uam_block *blk)
     if (j->arena_used + j->n > j->arena_size) {
         /* Arena full: drop every compiled block (and every link), then restart this one. */
         uam_tcache_flush(&j->x->tc);
+        j->x->stats.jit_arena_flushes++;
         j->arena_used = j->arena_base;   /* the shared stubs stay */
         j->arena_gen++;
         j->n_linked = 0;                 /* the linked jumps are gone with their code */
@@ -1341,9 +1343,19 @@ void uam_jit_run(uam_jit *j, const uam_block *blk, uint64_t *temps, uam_jit_chai
         || cpu->priv != j->key_priv || cpu->code_key != j->key_code) {
         jc->epoch++;
         x->stats.jit_epochs++;
+        if (j->key_valid) {
+            if (cpu->xlate_gen != j->key_xgen)
+                x->stats.jit_epochs_xlate++;
+            else if (x->tc.gen != j->key_tc)
+                x->stats.jit_epochs_tc++;
+            else
+                x->stats.jit_epochs_key++;
+        }
         for (uint32_t k = 0; k < j->n_linked; k++)
-            if (j->linked[k].gen == j->arena_gen)   /* else gone with its code */
+            if (j->linked[k].gen == j->arena_gen) {   /* else gone with its code */
                 link_direct(j, j->linked[k].slot, NULL);
+                x->stats.jit_unlinks++;
+            }
         j->n_linked = 0;
         j->key_valid = true;
         j->key_tc = x->tc.gen;
@@ -1365,8 +1377,10 @@ void uam_jit_run(uam_jit *j, const uam_block *blk, uint64_t *temps, uam_jit_chai
                     j->linked[j->n_linked].slot = j->pend_slot;
                     j->linked[j->n_linked++].gen = j->arena_gen;
                     link_direct(j, j->pend_slot, body);
+                    x->stats.jit_links++;
                 }
             } else {
+                x->stats.jit_slot_links++;
                 arena_write(true);
                 j->pend_slot->entry = (uint64_t)(uintptr_t)body;
                 j->pend_slot->pc = blk->guest_pc;

@@ -134,6 +134,8 @@ static uam_status xlate(uam_cpu *cpu, uint32_t ea, bool fetch, bool store, bool 
         }
     }
 
+    if (!debug)
+        cpu->isa_walks++;   /* statistics: the software TLB missed */
     uint32_t pa;
     unsigned acc;
     if (bat_lookup(s, ea, fetch, pr, &pa, &acc)) {

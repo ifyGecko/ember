@@ -574,6 +574,7 @@ static uam_status ppc_sysreg_write(uam_cpu *cpu, uint32_t id, uint64_t v64)
     }
     if (id >= PPC_SR_SR0 && id < PPC_SR_SR0 + 16) {
         s->s.sr[id - PPC_SR_SR0] = v;
+        cpu->xlate_switches++;
         ppc_tlb_flush(s);
         uam_cpu_xlate_changed(cpu);
         return UAM_OK;
@@ -647,6 +648,7 @@ static uint64_t helper_mtsrin(void *env, uint64_t rs, uint64_t rb, uint64_t c, u
     (void)c; (void)st;
     uam_cpu *cpu = env;
     ppc_st(cpu)->s.sr[(uint32_t)rb >> 28] = (uint32_t)rs;
+    cpu->xlate_switches++;
     ppc_tlb_flush(ppc_st(cpu));
     uam_cpu_xlate_changed(cpu);
     return 0;

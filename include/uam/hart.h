@@ -149,6 +149,46 @@ typedef struct uam_exec_stats {
     uint64_t blocks_dropped;     /* stale blocks dropped at lookup (uam_tcache.dropped) */
     uint64_t dtlb_flushes;       /* data-TLB flushes, whole or one set (uam_cpu.dtlb_flushes) */
     uint64_t xlate_changes;      /* uam_cpu_xlate_changed calls (uam_cpu.xlate_gen) */
+    /* Changes of translation in detail (REDESIGN 18.5): what an address-space switch, a
+     * page invalidation and a link epoch cost. Counted always, each on a path that is
+     * already slow (never on a path native code or the interpreter's loop takes per
+     * instruction, nor on a lookup that finds its block); uam-run prints them with --stats
+     * only. Those kept by the processor (uam_cpu, cpu.h) and by the translation cache
+     * (uam_tcache) are summed by uam_machine_get_stats, as the four above are. */
+    uint64_t xlate_switches;     /* address-space switches: x86 CR3 loads, classic PowerPC
+                                  * segment register writes, MIPS ASID changes */
+    uint64_t xlate_full;         /* full changes (uam_cpu_xlate_changed), switches included */
+    uint64_t xlate_page_calls;   /* page changes (uam_cpu_xlate_changed_page) */
+    uint64_t xlate_page_code;    /* of those, the ones that moved xlate_gen */
+    uint64_t xlate_page_unbounded; /* of those, the ones that moved it only because a block
+                                    * that is not remappable was cached */
+    uint64_t isa_walks;          /* ISA translations from guest tables after its own cache
+                                  * missed (x86 page walks; classic PowerPC BAT and hashed
+                                  * table lookups) */
+    uint64_t dtlb_page_drops;    /* data-TLB entries dropped by page changes */
+    uint64_t dtlb_kept;          /* data-TLB entries kept across a switch: 0 until a hart's
+                                  * caches can be kept (REDESIGN 18.2) */
+    uint64_t remaps_held;        /* mapped blocks revalidated after xlate_gen moved: still
+                                  * mapped where they were fetched from, kept */
+    uint64_t remaps_failed;      /* ... not (or not remappable): dropped */
+    uint64_t blocks_dropped_key; /* blocks dropped: their pc looked up under another
+                                  * privilege level or code key */
+    uint64_t blocks_dropped_code;/* blocks dropped: a code page of theirs was written */
+    uint64_t blocks_replaced;    /* blocks replaced by a new translation at their pc */
+    uint64_t tcache_flushes;     /* translation cache emptied (every block discarded) */
+    uint64_t tcache_full_flushes;/* of those, because it held its most blocks */
+    uint64_t tcache_max_blocks;  /* the most blocks one hart's cache held at once (the
+                                  * largest over the harts) */
+    uint64_t jit_epochs_xlate;   /* link epochs that moved because xlate_gen did */
+    uint64_t jit_epochs_tc;      /* ... else because the translation cache's generation did
+                                  * (a block dropped, replaced or flushed, code written) */
+    uint64_t jit_epochs_key;     /* ... else because the privilege level or code key changed
+                                  * (the first epoch of a JIT counts under none of the three) */
+    uint64_t jit_unlinks;        /* direct links unpatched when an epoch moved */
+    uint64_t jit_links;          /* direct links made (a constant EXIT patched) */
+    uint64_t jit_slot_links;     /* jump-table and computed-exit entries made */
+    uint64_t jit_dtlb_handoffs;  /* data-TLB sets emptied to serve another privilege class */
+    uint64_t jit_arena_flushes;  /* the JIT's code arena filled: every compiled block dropped */
 } uam_exec_stats;
 
 /*

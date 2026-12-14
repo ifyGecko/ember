@@ -300,6 +300,34 @@ typedef struct uam_cpu {
     /* The brick that stands for this processor in its machine (hart.h), which the ISA's
      * callbacks to a board pass on; NULL for a processor set up without a machine. */
     uam_hart             *hart;
+    /* Statistics of changes of translation (uam_exec_stats, hart.h), each counted where a
+     * change is already slow, never on a path native code or the interpreter's loop takes
+     * per instruction. Not state: a snapshot neither saves nor restores them. Last in the
+     * struct: no offset native code uses moves.
+     *   xlate_full      uam_cpu_xlate_changed calls
+     *   xlate_switches  address-space switches, counted by the ISA where its guest
+     *                   switches (x86 CR3 loads, PowerPC segment register writes, MIPS
+     *                   ASID changes); each is also a full change
+     *   xlate_page_calls      uam_cpu_xlate_changed_page calls
+     *   xlate_page_code       of those, the ones that moved xlate_gen
+     *   xlate_page_unbounded  of those, the ones that moved it only because a block that
+     *                         is not remappable was cached (uam_tcache.n_unbounded)
+     *   isa_walks       translations the ISA made from guest tables after its own cache
+     *                   missed (x86 page walks, classic PowerPC BAT and hashed-table
+     *                   lookups)
+     *   dtlb_page_drops data-TLB entries page changes dropped (a full change empties the
+     *                   data TLB uncounted: counting would read every entry)
+     *   dtlb_kept       data-TLB entries a switch kept: 0 until a hart's caches can be
+     *                   kept (REDESIGN 18.2)
+     * Eight fields, 64 bytes: what follows uam_cpu keeps its place within a cache line. */
+    uint64_t              xlate_full;
+    uint64_t              xlate_switches;
+    uint64_t              xlate_page_calls;
+    uint64_t              xlate_page_code;
+    uint64_t              xlate_page_unbounded;
+    uint64_t              isa_walks;
+    uint64_t              dtlb_page_drops;
+    uint64_t              dtlb_kept;
 } uam_cpu;
 
 /*
@@ -409,6 +437,7 @@ static inline void uam_cpu_request_exit(uam_cpu *cpu)
  * (uam_xlate.fixed == false) is discarded before it runs again. */
 static inline void uam_cpu_xlate_changed(uam_cpu *cpu)
 {
+    cpu->xlate_full++;
     cpu->xlate_gen++;
     cpu->xlate_tables = false;   /* nothing translated before this is still cached */
     uam_cpu_dtlb_flush(cpu);

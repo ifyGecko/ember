@@ -58,10 +58,14 @@ static void dtlb_drop(uam_cpu *cpu, uint64_t vaddr)
             const unsigned i = (unsigned)(first + k) & (UAM_DTLB_SIZE - 1);
             uint64_t *rt = uam_cpu_dtlb_ent(cpu, s, UAM_DTLB_RT, i);
             uint64_t *wt = uam_cpu_dtlb_ent(cpu, s, UAM_DTLB_WT, i);
-            if (*rt != UAM_DTLB_NONE && *rt >> (sh - UAM_PAGE_SHIFT) == unit)
+            if (*rt != UAM_DTLB_NONE && *rt >> (sh - UAM_PAGE_SHIFT) == unit) {
                 *rt = UAM_DTLB_NONE;
-            if (*wt != UAM_DTLB_NONE && (*wt & ~UAM_DTLB_CODE) >> (sh - UAM_PAGE_SHIFT) == unit)
+                cpu->dtlb_page_drops++;
+            }
+            if (*wt != UAM_DTLB_NONE && (*wt & ~UAM_DTLB_CODE) >> (sh - UAM_PAGE_SHIFT) == unit) {
                 *wt = UAM_DTLB_NONE;
+                cpu->dtlb_page_drops++;
+            }
         }
     }
 }
@@ -69,9 +73,14 @@ static void dtlb_drop(uam_cpu *cpu, uint64_t vaddr)
 void uam_cpu_xlate_changed_page(uam_cpu *cpu, uint64_t vaddr)
 {
     cpu->xlate_pages++;
+    cpu->xlate_page_calls++;
     dtlb_drop(cpu, vaddr);
     if (cpu->code_cache && !uam_tcache_code_at(cpu->code_cache, vaddr))
         return;
+    cpu->xlate_page_code++;
+    if (cpu->code_cache && cpu->code_cache->n_unbounded
+        && !uam_tcache_code_pages_at(cpu->code_cache, vaddr))
+        cpu->xlate_page_unbounded++;
     /* As uam_cpu_xlate_changed for code. Translations cached from tables in guest
      * memory (cpu->xlate_tables) are still cached elsewhere: that stays as it is. */
     cpu->xlate_gen++;

@@ -821,8 +821,10 @@ static uam_status mips_sysreg_write(uam_cpu *cpu, uint32_t id, uint64_t v64)
     case CP0_ENTRYHI: {
         uint32_t old_asid = s->c.entryhi & ENTRYHI_ASID;
         s->c.entryhi = v & (ENTRYHI_VPN2 | ENTRYHI_ASID);
-        if ((v & ENTRYHI_ASID) != old_asid)
+        if ((v & ENTRYHI_ASID) != old_asid) {
+            cpu->xlate_switches++;
             uam_cpu_xlate_changed(cpu); /* the address space switched */
+        }
         break;
     }
     case CP0_STATUS:

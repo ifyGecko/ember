@@ -169,6 +169,8 @@ static uam_status xlate(uam_cpu *cpu, uint64_t va, uam_xlate_kind kind, bool use
         if (!cached) {
             uint64_t base;
             uint32_t f;
+            if (kind != UAM_XLATE_DEBUG)
+                cpu->isa_walks++;   /* statistics: the walk cache missed */
             if (!walk(cpu, va, &base, &shift, &perm, &f)) {
                 *fault = f | (kind == UAM_XLATE_STORE ? PFEC_W : 0) | (user ? PFEC_U : 0) |
                          (kind == UAM_XLATE_FETCH && (s->efer & EFER_NXE) ? PFEC_I : 0);

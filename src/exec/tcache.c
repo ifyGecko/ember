@@ -43,6 +43,8 @@ uam_status uam_tcache_init(uam_tcache *tc, uam_bus *bus)
     tc->dropped = 0;
     tc->code_shifts = 0;
     tc->n_unbounded = 0;
+    tc->remaps_held = tc->remaps_failed = tc->dropped_key = tc->dropped_code = 0;
+    tc->replaced = tc->flushes = tc->flushes_full = tc->max_blocks = 0;
     tc->buckets = calloc(tc->n_buckets, sizeof(*tc->buckets));
     tc->recent = calloc(TC_RECENT, sizeof(*tc->recent));
     tc->code_count = calloc(1u << TC_CODE_BITS, sizeof(*tc->code_count));
@@ -90,8 +92,11 @@ static void code_count(uam_tcache *tc, const uam_block *blk, bool mapped, bool r
 
 bool uam_tcache_code_at(const uam_tcache *tc, uint64_t vaddr)
 {
-    if (tc->n_unbounded)
-        return true;
+    return tc->n_unbounded || uam_tcache_code_pages_at(tc, vaddr);
+}
+
+bool uam_tcache_code_pages_at(const uam_tcache *tc, uint64_t vaddr)
+{
     for (uint64_t m = tc->code_shifts; m; m &= m - 1) {
         const unsigned sh = (unsigned)__builtin_ctzll(m);
         if (tc->code_count[code_slot(vaddr, sh)])
@@ -134,6 +139,7 @@ void uam_tcache_flush(uam_tcache *tc)
     tc->n_unbounded = 0;
     tc->n_blocks = 0;
     tc->gen++;
+    tc->flushes++;
 }
 
 void uam_tcache_reap(uam_tcache *tc)
@@ -161,26 +167,30 @@ static uint64_t code_key(const uam_tcache *tc)
     return tc->code_key ? *tc->code_key : 0;
 }
 
-static bool still_valid(uam_tcache *tc, struct uam_tc_entry *e, unsigned priv, uint64_t key,
-                        uint32_t xlate_gen)
+/* Why an entry cannot serve a lookup (0: it can). */
+enum { TC_VALID, TC_OTHER_KEY, TC_CODE_CHANGED, TC_UNMAPPED };
+
+static int still_valid(uam_tcache *tc, struct uam_tc_entry *e, unsigned priv, uint64_t key,
+                       uint32_t xlate_gen)
 {
     const uam_block *blk = e->blk;
     if (e->priv != priv || e->code_key != key)
-        return false;
+        return TC_OTHER_KEY;
     if (e->checked != tc->bus->code_gen) {   /* no code page changed since: skip the lookups */
         for (uint32_t i = 0; i < blk->n_pages; i++)
             if (uam_bus_page_gen(tc->bus, blk->page[i]) != blk->page_gen[i])
-                return false;
+                return TC_CODE_CHANGED;
         e->checked = tc->bus->code_gen;
     }
     if (e->mapped && e->xlate_gen != xlate_gen) {
         /* The mappings may have changed: keep the block if its pages still
          * translate to where it was fetched from. */
         if (!e->remappable || !tc->remap || !tc->remap(tc->remap_ctx, blk))
-            return false;
+            return TC_UNMAPPED;
+        tc->remaps_held++;
         e->xlate_gen = xlate_gen;
     }
-    return true;
+    return TC_VALID;
 }
 
 uam_block *uam_tcache_lookup(uam_tcache *tc, uint64_t pc, unsigned priv, uint32_t xlate_gen)
@@ -193,7 +203,7 @@ uam_block *uam_tcache_find(uam_tcache *tc, uint64_t pc, unsigned priv, uint32_t 
 {
     const uint64_t key = code_key(tc);
     struct uam_tc_entry *r = tc->recent[recent_slot(pc)];
-    if (r && r->pc == pc && still_valid(tc, r, priv, key, xlate_gen)) {
+    if (r && r->pc == pc && still_valid(tc, r, priv, key, xlate_gen) == TC_VALID) {
         if (spin)
             *spin = &r->spin;
         return r->blk;
@@ -203,12 +213,19 @@ uam_block *uam_tcache_find(uam_tcache *tc, uint64_t pc, unsigned priv, uint32_t 
         struct uam_tc_entry *e = *pp;
         if (e->pc != pc)
             continue;
-        if (still_valid(tc, e, priv, key, xlate_gen)) {
+        const int why = still_valid(tc, e, priv, key, xlate_gen);
+        if (why == TC_VALID) {
             tc->recent[recent_slot(pc)] = e;
             if (spin)
                 *spin = &e->spin;
             return e->blk;
         }
+        if (why == TC_UNMAPPED)
+            tc->remaps_failed++;
+        else if (why == TC_OTHER_KEY)
+            tc->dropped_key++;
+        else
+            tc->dropped_code++;
         /* Stale: its code was overwritten, its mapping changed, or it was
          * translated at another privilege level or code key. Drop it (only the run loop looks
          * blocks up, between blocks: none of this executor's is running). */
@@ -257,8 +274,10 @@ static void grow_buckets(uam_tcache *tc)
 uam_status uam_tcache_insert_ex(uam_tcache *tc, uam_block *blk, unsigned priv, bool mapped,
                                 uint32_t xlate_gen, bool remappable)
 {
-    if (tc->n_blocks >= TC_MAX_BLOCKS)
+    if (tc->n_blocks >= TC_MAX_BLOCKS) {
         uam_tcache_flush(tc);
+        tc->flushes_full++;
+    }
     if (tc->n_blocks >= 2 * tc->n_buckets)
         grow_buckets(tc);
     struct uam_tc_entry **head = &tc->buckets[hash_pc(blk->guest_pc, tc->n_buckets)];
@@ -268,6 +287,7 @@ uam_status uam_tcache_insert_ex(uam_tcache *tc, uam_block *blk, unsigned priv, b
             code_count(tc, blk, mapped, remappable, 1);
             uam_block_free(e->blk);   /* translate() inserts between blocks */
             tc->gen++;
+            tc->replaced++;
             e->blk = blk;
             e->priv = priv;
             e->code_key = code_key(tc);
@@ -294,6 +314,8 @@ uam_status uam_tcache_insert_ex(uam_tcache *tc, uam_block *blk, unsigned priv, b
     e->next = *head;
     *head = e;
     tc->n_blocks++;
+    if (tc->n_blocks > tc->max_blocks)
+        tc->max_blocks = tc->n_blocks;
     code_count(tc, blk, mapped, remappable, 1);
     return UAM_OK;
 }

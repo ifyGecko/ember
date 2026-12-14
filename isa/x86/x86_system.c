@@ -891,6 +891,7 @@ uam_status x86_sysreg_write(uam_cpu *cpu, uint32_t id, uint64_t val)
     case X86_SR_CR2: s->cr2 = val; return UAM_OK;
     case X86_SR_CR3:
         s->cr3 = val;
+        cpu->xlate_switches++;
         x86_tlb_flush(cpu);
         uam_cpu_xlate_changed(cpu);
         return UAM_OK;

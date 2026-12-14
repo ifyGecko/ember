@@ -113,12 +113,35 @@ typedef struct uam_tcache {
      * they depend on a page they were not fetched from): while there are any, every
      * address may lie under code. */
     uint32_t              n_unbounded;
+    /* Statistics (uam_exec_stats), counted where blocks are dropped, inserted and
+     * flushed, never on a lookup that finds its block. Eight fields, 64 bytes: the
+     * executor's later fields keep their places within their cache lines.
+     *   remaps_held     revalidations through `remap` after xlate_gen moved that held
+     *   remaps_failed   ... that did not, or a block not remappable: dropped
+     *   dropped_key     blocks dropped because the pc was looked up under another
+     *                   privilege level or code key
+     *   dropped_code    blocks dropped because a code page was written
+     *   replaced        inserts at a pc that held a block (the old one freed)
+     *   flushes         uam_tcache_flush calls (every block discarded)
+     *   flushes_full    of those, the ones because TC_MAX_BLOCKS was reached
+     *   max_blocks      the most blocks held at once */
+    uint64_t              remaps_held;
+    uint64_t              remaps_failed;
+    uint64_t              dropped_key;
+    uint64_t              dropped_code;
+    uint64_t              replaced;
+    uint64_t              flushes;
+    uint64_t              flushes_full;
+    uint64_t              max_blocks;
 } uam_tcache;
 
 uam_status uam_tcache_init(uam_tcache *tc, uam_bus *bus);
 /* May a block in the cache have been fetched through a mapping that contains vaddr?
  * False only if none was (uam_cpu_xlate_changed_page). */
 bool       uam_tcache_code_at(const uam_tcache *tc, uint64_t vaddr);
+/* As uam_tcache_code_at without the blocks that are not remappable (n_unbounded): may a
+ * block's own pages lie under vaddr? (Statistics: why a page change moved xlate_gen.) */
+bool       uam_tcache_code_pages_at(const uam_tcache *tc, uint64_t vaddr);
 void       uam_tcache_fini(uam_tcache *tc);
 /* Returns the block for pc if present and still valid (see above). */
 uam_block *uam_tcache_lookup(uam_tcache *tc, uint64_t pc, unsigned priv, uint32_t xlate_gen);
