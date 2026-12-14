@@ -688,14 +688,17 @@ static uam_machine *m_machine(bool jit)
     tm_seal_at(m, M_CODE);
     for (uint32_t v = 0; v < 0x400; v += 0x80)
         M_PUT(m, M_REFILL + v, M_SPIN, M_NOP);
+    /* written once: writing code drops the JIT's data TLB, which the tests look into */
+    M_PUT(m, M_SCRATCH, M_TLBWI, M_SPIN, M_NOP);
+    M_PUT(m, M_SCRATCH + 0x40, M_TLBWR, M_SPIN, M_NOP);
     m_sysw(m, CP0_STATUS, 0);
     m_sysw(m, CP0_ENTRYHI, 1);
     return m;
 }
 
-/* TLBWI (or TLBWR, Random being one entry above Wired) of entry idx, under ASID asid. The
- * TLB instruction runs at M_SCRATCH; EntryHi keeps the ASID afterwards. */
-static void m_tlb_write(uam_machine *m, uint32_t insn, unsigned idx, uint32_t va, unsigned asid,
+/* TLBWI (at M_SCRATCH) or TLBWR (at M_SCRATCH + 0x40, Random choosing an entry at or above
+ * Wired) of entry idx, under ASID asid; EntryHi keeps the ASID afterwards. */
+static void m_tlb_write(uam_machine *m, uint32_t at, unsigned idx, uint32_t va, unsigned asid,
                         uint32_t lo0, uint32_t lo1)
 {
     m_sysw(m, CP0_INDEX, idx);
@@ -703,11 +706,10 @@ static void m_tlb_write(uam_machine *m, uint32_t insn, unsigned idx, uint32_t va
     m_sysw(m, CP0_ENTRYLO0, lo0);
     m_sysw(m, CP0_ENTRYLO1, lo1);
     m_sysw(m, CP0_PAGEMASK, 0);
-    M_PUT(m, M_SCRATCH, insn, M_SPIN, M_NOP);
-    m_run(m, M_SCRATCH, 4);
-    EQ64(uam_machine_cpu(m, 0)->pc, M_SCRATCH + 4, "the TLB write ran");
+    m_run(m, at, 4);
+    EQ64(uam_machine_cpu(m, 0)->pc, at + 4, "the TLB write ran");
 }
-#define m_tlbwi(m, idx, va, asid, lo0, lo1) m_tlb_write((m), M_TLBWI, (idx), (va), (asid), (lo0), (lo1))
+#define m_tlbwi(m, idx, va, asid, lo0, lo1) m_tlb_write((m), M_SCRATCH, (idx), (va), (asid), (lo0), (lo1))
 
 /* Two loads, of t0's and t3's addresses, into t1 and t2: true if both ran (no exception).
  * Run twice before a TLB write, so that the JIT's data TLB holds both pages. */
@@ -765,8 +767,10 @@ static void test_mips_old_entry(bool jit)
     EQ64(m_gpr(m, M_T1), 0x102, "new even page");
     EQ64(m_gpr(m, M_T2), 0x103, "new odd page");
 
-    /* G: entry 2 at 0x700000 global, then rewritten to an ASID entry elsewhere */
-    m_tlbwi(m, 2, 0x00700000u, 1, M_VD(M_FRAME(4)) | M_LO_G, M_VD(M_FRAME(5)) | M_LO_G);
+    /* G: entry 2 at 0x700000 global, written under ASID 3 and read under ASID 1, then
+     * rewritten to an ASID entry elsewhere */
+    m_tlbwi(m, 2, 0x00700000u, 3, M_VD(M_FRAME(4)) | M_LO_G, M_VD(M_FRAME(5)) | M_LO_G);
+    m_sysw(m, CP0_ENTRYHI, 1);
     for (int k = 0; k < 2; k++)
         CHECK(m_loads(m, 0x00700000u, 0x00701000u), "the G entry's pages read");
     EQ64(m_gpr(m, M_T2), 0x105, "G odd page");
@@ -838,7 +842,7 @@ static void test_mips_new_entry(bool jit)
     EQ64(m_gpr(m, M_T1), 0x106, "the new even page");
     EQ64(m_gpr(m, M_T2), 0x107, "the new odd page");
     /* TLBWR (Random above Wired) over it all: whatever it replaces, the results hold */
-    m_tlb_write(m, M_TLBWR, 0, 0x00A00000u, 1, M_VD(M_FRAME(8)), M_VD(M_FRAME(9)));
+    m_tlb_write(m, M_SCRATCH + 0x40, 0, 0x00A00000u, 1, M_VD(M_FRAME(8)), M_VD(M_FRAME(9)));
     CHECK(m_loads(m, 0x00A00000u, 0x00A01000u), "after TLBWR");
     CHECK(m_gpr(m, M_T1) == 0x106 || m_gpr(m, M_T1) == 0x108, "even page: one of the two entries");
     tm_free(m);
