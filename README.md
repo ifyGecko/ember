@@ -172,7 +172,8 @@ The PowerPC self-test needs a GCC for PowerPC: by default `powerpc64le-linux-gnu
 builds the 32-bit big-endian code with `-m32 -mbig-endian`; a 32-bit one works too
 (`meson configure build -Dppc_cross=powerpc-linux-gnu-`).
 
-The x86 self-tests are assembled with `nasm`; the BIOS boot and gdb stub checks need `python3`,
+The x86 self-tests are assembled with `nasm`; the x86-64 operating-system images (os-h4,
+os-h4p) need a GCC for x86-64 (`x86_64-linux-gnu-gcc` or `x86_64-elf-gcc`, or `-Dx86_cross=`); the BIOS boot and gdb stub checks need `python3`,
 as do the 8051, 6502, Z80, Xtensa and PIC32 firmware builds and their checks, the fuzz
 tools' self-tests in `meson test -C build --suite unit`, and `meson test -C build --suite fuzz-lists`. That target's generator
 check needs `rizin` with `rzpipe` (it is skipped without them) and also runs the Ghidra
@@ -248,6 +249,8 @@ build/uam-run --jit --no-chain fw.elf          # return to the run loop after ev
 build/uam-run --jit --perf-map fw.elf          # /tmp/perf-PID.map: perf names compiled blocks by guest pc
 build/uam-run --jit --jit-opmap ops.txt fw.elf # which IR op each piece of native code came from
                                                # (tools/jitprof.py; docs/jit-perf.md)
+build/uam-run --jit --jit-code code.txt fw.elf # the native code of every block, comparable across
+                                               # builds (tools/identity.sh code; docs/jit-perf.md)
 build/uam-run --no-opt path/to/firmware.elf    # skip the block optimizer
 build/uam-run --cov-blocks --cov-out cov.map fw.elf  # block coverage map of a plain run
 build/uam-run --fuzz-begin handler --fuzz-input uart0 --fuzz-replay crashes/ fw.elf  # fuzz: block coverage by default
@@ -1186,10 +1189,11 @@ tests/boards/      x86_64-test, rv32-test, rv32-mips-test and rv32-domain-test: 
 tests/firmware/    bare-metal RV32 self-test, network-test, multiprocessor, fuzz-target and
                    scripted-console images, and linktest (two of them talk over a link: frames,
                    UART bytes, or words through a device of the board's own)
-tests/firmware-mips/ bare-metal MIPS32 self-test (big and little endian), fuzz target, multiprocessor test
+tests/firmware-mips/ bare-metal MIPS32 self-test (big and little endian), fuzz target, multiprocessor test,
+                   the operating-system images os-h4 and os-h4p (from tests/bench/os.c)
 tests/firmware-arm/ bare-metal ARMv7 self-test (ARM and Thumb-2, LE and BE8), fuzz target, multiprocessor test
 tests/firmware-ppc/ bare-metal 32-bit PowerPC self-test (classic and Book E builds), multiprocessor
-                   test and fuzz target
+                   test and fuzz target, the operating-system images os-h4 and os-h4p
 tests/firmware-avr/ 8-bit AVR self-test, one build per core family (flag vectors from the
                    manual's equations: gen_vectors.py), and fuzz target
 tests/firmware-avr32/ AVR32 self-test (AVR32A and AVR32B builds) and fuzz target
@@ -1213,7 +1217,7 @@ tests/firmware-pic32/ self-test for the pic32-ref board (MIPS32 and microMIPS on
                    on mx, microMIPS on mm) and fuzz targets
 tests/isa-mips/    the MIPS16e, microMIPS and DSP decoders checked against binutils
 tests/firmware-x86/ x86-64 self-test, multiprocessor, legacy (tasks, V86, MMX), AMD SMM and BIOS
-                   ROM tests (nasm)
+                   ROM tests (nasm); the operating-system images os-h4 and os-h4p (GCC)
 tests/smp/         the multiprocessor self-test shared by RISC-V, MIPS, ARM and PowerPC
 tests/snapshot/    snapshot-check.sh: split runs must equal the uninterrupted run
 tests/cov/ tests/fuzz/  block-coverage maps across backends; the fuzz harness on planted bugs

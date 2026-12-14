@@ -35,6 +35,9 @@ With `-s`/`--stats`, `uam-run` prints these lines besides the block counters:
 stats: time=3.921s instructions=1000000000 MIPS=255.0 translate=0.157s ir ops lifted=... final=... code bytes=...
 stats: jit calls eval=... load=... store=...
 stats: translation changes=... blocks dropped=... data-tlb flushes=... fills=... link epochs=...
+stats: xlate switches=... full=... pages=... pages-code=... pages-unbounded=... isa-walks=... dtlb-page-drops=... dtlb-kept=...
+stats: tcache remaps-held=... remaps-failed=... dropped-key=... dropped-code=... replaced=... flushes=... full-flushes=... max-blocks=...
+stats: links epochs-xlate=... epochs-tc=... epochs-key=... unlinks=... links=... slot-links=... dtlb-handoffs=... arena-flushes=...
 ```
 
 - `time` is the host wall time of the run. `instructions` is the guest instructions it
@@ -58,8 +61,32 @@ stats: translation changes=... blocks dropped=... data-tlb flushes=... fills=...
   the set of one privilege class handed to another), `fills` the entries the JIT made in
   it after an access through the bridge, and `link epochs` how often the JIT dropped
   every link between blocks.
-
-The translate, IR-op, code-byte and jit-call counters are in `uam_exec_stats` (`uam_machine_get_stats` sums the processors); time, instructions and MIPS are computed by the runner.
+- The next three lines take those apart (REDESIGN 18.5). They are counted always, on
+  paths that are already slow (a change of translation, a lookup that finds a stale
+  block, a link, an arena flush), never on a path native code or the interpreter's loop
+  takes per instruction, and printed only here:
+  - `xlate`: `switches` address-space switches (the x86 CR3 load and task switch, the
+    classic PowerPC `mtsr`/`mtsrin`, the MIPS ASID change); `full` full changes
+    (`uam_cpu_xlate_changed`); `pages` page changes (`uam_cpu_xlate_changed_page`),
+    `pages-code` those that moved `xlate_gen` because the page may hold translated code,
+    and `pages-unbounded` those that moved it only because a block that cannot be
+    remapped was cached; `isa-walks` the page-table walks of the ISA's own cache (x86's
+    walk cache, PowerPC's software TLB) on a miss; `dtlb-page-drops` the JIT data-TLB
+    entries page changes dropped; `dtlb-kept` the entries a switch kept (0 until a hart's
+    caches can be kept across a switch).
+  - `tcache`: at a lookup that finds a block of another `xlate_gen`, `remaps-held` the
+    revalidations that kept it and `remaps-failed` those that did not (its page moved or
+    is gone); `dropped-key` blocks dropped for another key (privilege level, mode) and
+    `dropped-code` for a code write; `replaced` blocks replaced at insertion; `flushes`
+    whole-cache flushes, `full-flushes` those because the cache was full; `max-blocks`
+    the most blocks it held (the largest of the processors').
+  - `links` (with `--jit`): `link epochs` by cause, `epochs-xlate` (a move of
+    `xlate_gen`), `epochs-tc` (of the translation cache's generation) and `epochs-key`
+    (of the key; the first epoch counts here); `unlinks` direct links unpatched,
+    `links` direct links made, `slot-links` jump-table and computed-exit entries made;
+    `dtlb-handoffs` data-TLB sets handed to another privilege class; `arena-flushes` code
+    arena recycles.
+ IR-op, code-byte and jit-call counters are in `uam_exec_stats` (`uam_machine_get_stats` sums the processors); time, instructions and MIPS are computed by the runner.
 
 ### Profiling native code
 
@@ -90,6 +117,21 @@ anonymous mapping. Two runner options describe it:
   - `R` marks an arena recycle: addresses after it are reused.
 
 Both are cheap enough to leave on in a timed run.
+
+- **`--jit-code FILE`** (env `UAM_JIT_CODE=FILE`) writes the native code itself, each
+  block as the JIT places it:
+
+  ```
+  block cpu<n> <isa> pc=0x<guest pc> priv=<level> key=0x<code key> bytes=<size>
+    <hex bytes, 32 a line; a host address placed as an immediate is written {its name}>
+  slots at 0x<offset>: 0x<exit offset> / - ...
+  ```
+
+  A block left to the interpreter is written `... interpreted`, an arena recycle `arena
+  recycled`. The callee of every helper call is written by name and the link slots as
+  emitted, before they are patched, so nothing depends on where the arena or the library
+  was mapped: two builds that emit the same code write the same file. That is the
+  emitted-code check, `tools/identity.sh code REF` (below). Not meant for timed runs.
 
 `tools/jitprof.py` joins a perf profile with the op map:
 
@@ -127,19 +169,47 @@ A change to the JIT is checked before it is timed:
 - `meson compile -C build jitdiff-soak` is the same differential test at length
   (`-Djitdiff_blocks=N` random blocks per seed, default 200000);
 - `meson test -C build --suite bench` requires the host build's checksums from the bench on
-  every guest, interpreted and compiled, and from the operating-system workload below.
+  every guest, interpreted and compiled, and from every variant of the operating-system
+  workload below;
+- `tools/identity.sh base REF` runs every row of the snapshot table on REF's runners and
+  the tree's, interpreter and JIT, and compares what the guest sees (console, hart state,
+  `--state-digest`); `tools/identity.sh code REF` runs every row and every operating-
+  system variant (at 64 rounds) on the JIT with `--jit-code` and `--stats` at REF and in
+  the tree and compares the code: equal when a change emits the same native code. REF
+  needs `--jit-code` for `code` (`--state-digest` for `base`); an older REF is refused,
+  so for it build REF with the commit that added `--jit-code` applied and use
+  `identity.sh code-record RBUILD DIR` and `identity.sh compare`.
 
 `tools/xbench.sh --os` times the operating-system workload (`tests/bench/os.c`): a small
-kernel and two user processes on mips-ref, x86_64-ref and ppc-ref. Each process touches a
+kernel and user processes on mips-ref, x86_64-ref and ppc-ref. The default (`os-mips`,
+`os-x86`, `os-ppc`) has two processes, as below. Each process touches a
 word in each of 192 data pages in user mode, then makes a system call in which the kernel
 touches 128 pages of its own; every 8th round the kernel moves one of the process's pages
 to another frame and invalidates that one page, every 64th round it switches address
 space, and a timer interrupts throughout. On MIPS the TLB is refilled in software (16
 entries for 98 page pairs: a refill every few accesses), x86 uses 4-level page tables with
 SYSCALL/SYSRET, INVLPG and CR3 reloads, PowerPC BATs and a hashed page table with MSR[IR],
-[DR] and [PR] switched on every exception entry and `rfi`. The bare-metal bench never
-changes privilege; this one does it some 20 000 times per run, so it shows what those
-changes cost.
+[DR] and [PR] switched on every exception entry and `rfi`; the x86 kernel maps itself
+with global pages (CR4.PGE), as a kernel without page-table isolation does. The bare-metal
+bench never changes privilege; this one does it some 20 000 times per run, so it shows what
+those changes cost.
+
+Its shape is set at build time (`os.c`'s head lists the parameters), and `--os` runs these
+variants of it too, each checked against its own host build (`tests/bench/meson.build` has
+their parameters; all but the default run 5000 rounds a process, `--os-rounds` sets every
+variant's):
+
+| variant | processes | a switch every | data pages (user / kernel) | code |
+|---|---|---|---|---|
+| (default) | 2 | 64 rounds | 192 / 128 | shared |
+| `-m4` | 4 | 8 rounds | 192 / 128 | shared |
+| `-h4` | 4 | round | 192 / 128 | shared |
+| `-h8` | 8 | round | 32 / 16 | shared |
+| `-h4p`, `-h8p` | as `-h4`, `-h8` | | | each process its own copy at the same address |
+| `-kpti` (x86-64) | 4 | 8 rounds | 192 / 128 | shared; CR3 reloaded at every kernel entry and exit, the kernel not global |
+
+`os-h4` and `os-h4p` at 200 rounds are also firmware tests on all three boards and rows
+of the identity table (`tests/meson.build`, `os_fw`).
 
 ## External workloads used for the log below
 

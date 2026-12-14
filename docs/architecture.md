@@ -435,8 +435,9 @@ tests/mixed/      rv.c mips.c mixed.h rv-start.S mips-start.S rv.ld mips.ld  (an
 tests/smp/        smp_test.h  (one multiprocessor self-test for RISC-V, MIPS, ARM, PowerPC)
 tests/bench/      bench.c meson.build meson_options.txt x86-start.S x86.ld pic32.ld  (one C
                   benchmark for every guest ISA but the 8-bit PIC, a meson project of its own;
-                  os.c os-{mips,ppc,x86}.S os-{mips,ppc,x86}.ld: an operating-system workload,
-                  tools/xbench.sh --os; `meson test --suite bench`
+                  os.c os-{mips,ppc,x86}.S os-{mips,ppc,x86}.ld: an operating-system workload
+                  and its variants, tools/xbench.sh --os (os-h4 and os-h4p, built from it in
+                  tests/firmware-{x86,ppc,mips}, are firmware tests); `meson test --suite bench`
                   checks it, tools/xbench.sh times it); fpbench.c (what an operation of
                   the software floating-point core costs; built with the tests, run by hand)
 tests/firmware/       start.S selftest.c nettest.c smpstart.S smptest.c fuzztarget.c irqtarget.c
@@ -475,7 +476,9 @@ tests/isa-mips/       mips16-dec.c mips16-check.py umips-dec.c umips-check.py ds
                       dsp-check.py gen-umips-dsp.py  (the MIPS16e, microMIPS and DSP decoders
                       against the GNU disassemblers)
 tests/firmware-x86/   selftest.asm smp.asm legacy.asm smm-amd.asm biosrom.asm bios-check.py
-                      (x86-64, built with nasm: flat images entered in real mode, and a BIOS ROM)
+                      (x86-64, built with nasm: flat images entered in real mode, and a BIOS ROM;
+                      os-h4 and os-h4p built with GCC from tests/bench/os.c, as in
+                      tests/firmware-ppc and tests/firmware-mips)
 ```
 
 Planned: more passes in `analysis/` (taint), an Intel HEX loader, more boards and
@@ -1294,7 +1297,10 @@ Implemented (`meson test -C build`):
   them with the tree's on every row of the snapshot table, interpreter and JIT: console
   output, hart state at exit and `--state-digest` (one number for the component state and
   memory a snapshot would hold). The `identity` test checks that each row repeats and that
-  both backends give one digest.
+  both backends give one digest. The rows include the operating-system images os-h4 and
+  os-h4p on x86_64-ref, ppc-ref and mips-ref (self-checking: the host build's results are
+  compiled in). `tools/identity.sh code REF` compares the native code the JIT emits
+  (`--jit-code`) on every row and every operating-system variant of tests/bench.
 - Snapshot determinism: `tests/snapshot/snapshot-check.sh` splits a run with `--save-snapshot`
   / `--load-snapshot` at several points and requires the same console output, pc and icount as
   the uninterrupted run, with the interpreter and the JIT on either side.
