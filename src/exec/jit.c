@@ -1398,6 +1398,20 @@ static void link_direct(const uam_jit *j, const jit_slot *s, const uint8_t *targ
     arena_sync(site, 4);
 }
 
+/* The link epoch's value for (priv, code) in the current base epoch: the one it was
+ * given, else a new one (the oldest key's triple taken when all are in use). */
+static uint64_t key_epoch(uam_jit *j, unsigned priv, uint64_t code)
+{
+    for (unsigned k = 0; k < j->n_keyval; k++)
+        if (j->keyval[k].priv == priv && j->keyval[k].code == code)
+            return j->keyval[k].value;
+    unsigned k = j->n_keyval < JIT_KEYS ? j->n_keyval++ : j->keyval_next;
+    if (j->n_keyval == JIT_KEYS)
+        j->keyval_next = (k + 1) % JIT_KEYS;
+    j->keyval[k] = (struct jit_keyval){ priv, code, ++j->epoch_last };
+    return j->epoch_last;
+}
+
 void uam_jit_run(uam_jit *j, const uam_block *blk, uint64_t *temps, uam_jit_chain *chain,
                  uam_block_result *res)
 {
@@ -1411,48 +1425,58 @@ void uam_jit_run(uam_jit *j, const uam_block *blk, uint64_t *temps, uam_jit_chai
      * that level). */
     if (!jc->dtlb_ok || cpu->priv != jc->dtlb_priv)
         dtlb_enter(j);
-    /* A linked block may have become invalid since the epoch was set: kill all links.
-     * Those native code compares (computed EXITs, the jump table) die with the epoch;
-     * the direct jumps of constant EXITs are unlinked here, one by one. Native code runs
-     * between two such points with the links it had at the first or made since, exactly
-     * as it does with slots compared against jc->epoch.
-     * The code key (cpu.h) is part of the epoch like the privilege level. Ending the block
-     * that changes it (the ISA requests an exit) is not enough on its own: the jump table
-     * is shared by every block and matches the target pc alone, so a block translated
-     * under one key could reach, through an entry made under another, a block translated
-     * under that other key. */
+    /* Links belong to an epoch: the base epoch, and within it the value of the current
+     * privilege level and code key (key_epoch). A linked block may have become invalid
+     * when the base epoch moves (a block freed or replaced, a translation changed): then
+     * every link dies. Those native code compares (computed EXITs, the jump table) die
+     * with the value; the direct jumps of constant EXITs are unlinked here, one by one.
+     * Native code runs between two such points with the links it had at the first or
+     * made since, exactly as it does with slots compared against jc->epoch.
+     * A change of key alone keeps every link. A block is found under its own key only
+     * (the translation cache), native code chains only while the key is unchanged (a
+     * bridge that changes the level stops the chain, a code-key change requests an exit,
+     * and a stopped chain records no link), and a pending link is made only under the
+     * key its block missed under (below): so a direct link joins two blocks of one key
+     * and stays right until the base epoch moves. The jump table is shared by every
+     * block and matches the target pc alone; its entries, and the computed EXITs'
+     * slots, carry the value of the key they were made under, and code running under
+     * another key compares another value and misses. */
     if (!j->key_valid || x->tc.gen != j->key_tc || cpu->xlate_gen != j->key_xgen
         || cpu->priv != j->key_priv || cpu->code_key != j->key_code) {
-        jc->epoch++;
         x->stats.jit_epochs++;
-        if (j->key_valid) {
-            if (cpu->xlate_gen != j->key_xgen)
-                x->stats.jit_epochs_xlate++;
-            else if (x->tc.gen != j->key_tc)
-                x->stats.jit_epochs_tc++;
-            else
-                x->stats.jit_epochs_key++;
-        }
-        uint64_t unlinked = 0;
-        for (uint32_t k = 0; k < j->n_linked; k++)
-            if (j->linked[k].gen == j->arena_gen) {   /* else gone with its code */
-                link_direct(j, j->linked[k].slot, NULL);
-                unlinked++;
+        if (!j->key_valid || x->tc.gen != j->key_tc || cpu->xlate_gen != j->key_xgen) {
+            if (j->key_valid) {
+                if (cpu->xlate_gen != j->key_xgen)
+                    x->stats.jit_epochs_xlate++;
+                else
+                    x->stats.jit_epochs_tc++;
             }
-        x->stats.jit_unlinks += unlinked;
-        j->n_linked = 0;
-        j->key_valid = true;
-        j->key_tc = x->tc.gen;
-        j->key_xgen = cpu->xlate_gen;
+            uint64_t unlinked = 0;
+            for (uint32_t k = 0; k < j->n_linked; k++)
+                if (j->linked[k].gen == j->arena_gen) {   /* else gone with its code */
+                    link_direct(j, j->linked[k].slot, NULL);
+                    unlinked++;
+                }
+            x->stats.jit_unlinks += unlinked;
+            j->n_linked = 0;
+            j->n_keyval = j->keyval_next = 0;
+            j->key_valid = true;
+            j->key_tc = x->tc.gen;
+            j->key_xgen = cpu->xlate_gen;
+        } else {
+            x->stats.jit_epochs_key++;
+        }
         j->key_priv = cpu->priv;
         j->key_code = cpu->code_key;
+        jc->epoch = key_epoch(j, cpu->priv, cpu->code_key);
     }
     /* The last native block's EXIT missed its link and led here: link it. The run loop
      * just validated blk for the current epoch and has nothing to do before entering it
      * that it would not also check at the EXIT (no hook on blk: chain->link). The slot
      * may be in the arena (a block's own) or in jc (the jump table). */
     if (j->pend_slot) {
-        if (chain->link && j->pend_arena == j->arena_gen && blk->guest_pc == j->pend_pc) {
+        if (chain->link && j->pend_arena == j->arena_gen && blk->guest_pc == j->pend_pc
+            && cpu->priv == j->pend_priv && cpu->code_key == j->pend_code) {
             const uint8_t *body = (const uint8_t *)blk->backend + j->body_off;
             if (j->pend_slot->epoch == LINK_DIRECT) {
                 /* a constant EXIT that missed is unlinked: not in the list yet */
@@ -1497,6 +1521,8 @@ void uam_jit_run(uam_jit *j, const uam_block *blk, uint64_t *temps, uam_jit_chai
         j->pend_slot = jc->link_slot;
         j->pend_pc = res->pc;
         j->pend_arena = j->arena_gen;
+        j->pend_priv = j->key_priv;   /* the key at entry: chaining never changes it */
+        j->pend_code = j->key_code;
     }
 }
 

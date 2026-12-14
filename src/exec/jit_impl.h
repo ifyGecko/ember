@@ -185,11 +185,21 @@ struct uam_jit {
     size_t       body_off;   /* prologue length: chained jumps enter here */
     unsigned     jtab_bits;  /* jump table entries used: 1 << jtab_bits (UAM_JIT_JTAB_BITS) */
     uint32_t     arena_gen;  /* bumped when the arena is recycled */
-    /* what the link epoch was last computed from */
+    /* What the link epoch was last computed from. The base epoch (key_tc, key_xgen) moves
+     * with the translation cache's generation and xlate_gen: every direct link is then
+     * unlinked and the values below are forgotten. Within it, jc.epoch is the value of the
+     * current (privilege level, code key), key_priv and key_code: one of up to JIT_KEYS
+     * triples, a key seen first in the base epoch drawing a new value from epoch_last
+     * (never repeated, so no link made under a forgotten key can match), the oldest
+     * triple giving way when all are taken. A change of key alone unlinks nothing. */
     bool         key_valid;
     uint32_t     key_tc, key_xgen;
     unsigned     key_priv;
     uint64_t     key_code;   /* cpu->code_key */
+#define JIT_KEYS 8u
+    struct jit_keyval { unsigned priv; uint64_t code, value; } keyval[JIT_KEYS];
+    unsigned     n_keyval, keyval_next;   /* triples in use; the oldest (taken next) */
+    uint64_t     epoch_last; /* the last value drawn */
     /* Data-TLB sets (cpu.h). A privilege class gets a set the first time it is seen,
      * the least recently entered one, and keeps it while the JIT lives (compiled code
      * names its set); classes beyond DTLB_CLASSES take class % UAM_DTLB_SETS. A set
@@ -202,10 +212,13 @@ struct uam_jit {
     uint8_t      dtlb_owned;
     uint64_t     dtlb_used[UAM_DTLB_SETS], dtlb_clock;
     int          dset;       /* the set of the block being compiled (-1: none yet) */
-    /* an EXIT that missed its link in the last native run, to link to the next block */
+    /* an EXIT that missed its link in the last native run, to link to the next block if
+     * that is at pend_pc and runs under the key the missing block ran under */
     jit_slot    *pend_slot;
     uint64_t     pend_pc;
     uint32_t     pend_arena;
+    unsigned     pend_priv;
+    uint64_t     pend_code;
     /* per-compile scratch */
     uint8_t      cb[CBUF_MAX];
     size_t       n;

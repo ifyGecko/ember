@@ -1556,11 +1556,45 @@ static void level_links(void)
         for (unsigned k = 0; k < nk; k++)
             lk_round(k, miss);   /* warm-up */
         memset(miss, 0, sizeof(miss));
+        const uint64_t unlinks = ex.stats.jit_unlinks;
         for (unsigned round = 0; round < 6; round++)
             for (unsigned k = 0; k < nk; k++)
                 lk_round(k, miss);
         printf("test_jitdiff: links: %u keys alternating: misses direct=%u slot=%u table=%u\n",
                nk, miss[0], miss[1], miss[2]);
+        /* a change of key keeps every link: only the jump table's entry, which the keys
+         * share at LK_T2, is made again */
+        checks++;
+        if (miss[0] || miss[1] || ex.stats.jit_unlinks != unlinks) {
+            fprintf(stderr, "FAIL links: %u keys alternating: links lost at a change of key "
+                    "(misses direct=%u slot=%u, unlinks=%llu)\n", nk, miss[0], miss[1],
+                    (unsigned long long)(ex.stats.jit_unlinks - unlinks));
+            failures++;
+        }
+    }
+
+    /* eight keys fit; a ninth takes the oldest key's value, and that key, back, gets a
+     * new one: its slots miss (none of its old entries may match), its direct links stay */
+    cpu.xlate_gen++;
+    for (unsigned k = 0; k < 8; k++)
+        lk_round(k, miss);
+    memset(miss, 0, sizeof(miss));
+    for (unsigned k = 0; k < 8; k++)
+        lk_round(k, miss);
+    checks++;
+    if (miss[0] || miss[1]) {
+        fprintf(stderr, "FAIL links: eight keys: links lost (misses direct=%u slot=%u)\n",
+                miss[0], miss[1]);
+        failures++;
+    }
+    lk_round(8, miss);
+    memset(miss, 0, sizeof(miss));
+    lk_round(0, miss);
+    checks++;
+    if (miss[0] || miss[1] != 1) {
+        fprintf(stderr, "FAIL links: the key a ninth one displaced: misses direct=%u (want 0) "
+                "slot=%u (want 1)\n", miss[0], miss[1]);
+        failures++;
     }
 
     /* every key's links die when the translation changes */
@@ -1591,6 +1625,12 @@ static void level_links(void)
             lk_round(k, miss);
     printf("test_jitdiff: links: %u keys cycling: misses direct=%u slot=%u table=%u\n",
            LK_KEYS, miss[0], miss[1], miss[2]);
+    checks++;
+    if (miss[0] > LK_KEYS) {   /* at most each key's first link after the last epoch */
+        fprintf(stderr, "FAIL links: %u keys cycling: direct links lost (%u misses)\n", LK_KEYS,
+                miss[0]);
+        failures++;
+    }
 
     for (unsigned k = 0; k < LK_KEYS; k++) {
         uam_block_free(lk[k].src_direct);
