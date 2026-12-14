@@ -93,5 +93,6 @@ Measured with `tools/xbench.sh --os` (`tests/bench/os.c`); counters from `--stat
 
 `REDESIGN.md` section 12 is the order of work. Steps 1 to 4 are done (2026-12-06,
 2026-12-08, 2026-12-10, 2026-12-13); the next is step 5 as `REDESIGN.md` section 18
-specifies it (kept caches, several translations per pc, the refill path). What step 4 left
-open is in `REDESIGN.md` 17.27.
+specifies it (kept caches, several translations per pc, the refill path) and step 6 as
+section 19 specifies it (the cycle clock), step 5's stage 0 first. What step 4 left open
+is in `REDESIGN.md` 17.27.
