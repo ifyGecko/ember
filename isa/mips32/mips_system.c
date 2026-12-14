@@ -402,39 +402,67 @@ static uint32_t tlb_random(uam_cpu *cpu)
     return n - 1 - (uint32_t)(cpu->icount % (n - wired));
 }
 
-/* Translations the entry e made or now makes change: those of its two 4 KiB pages, else
- * (larger pages) every one. With keep set, the pages whose EntryLo bit is set in it do
- * not change. */
-static void tlb_entry_changed(uam_cpu *cpu, const mips_tlb_entry *e, unsigned keep)
-{
-    if (e->mask) {
-        uam_cpu_xlate_changed(cpu);
-        return;
-    }
-    for (unsigned k = 0; k < 2; k++)
-        if (!(keep & 1u << k))
-            uam_cpu_xlate_changed_page(cpu, e->vpn2 + 0x1000u * k);
-}
-
+/*
+ * A TLB write (TLBWI, TLBWR) changes the translations of the pages the old or the new
+ * entry matches under the current ASID, and only those: a change of ASID is a full change,
+ * so nothing cached came from an entry of another ASID. Per 4 KiB page:
+ * - the old entry's page, if the entry could answer (G, or the current ASID) and that
+ *   half was valid: a page change. An invalid half answered with an exception, which no
+ *   cache keeps as a translation (a block that met the failed fetch counts as anywhere);
+ * - the new entry's page, if it is reachable under the current ASID: a page change if an
+ *   entry matched it before the write (the old one included), else the page had no
+ *   translation and gains one: no data-TLB entry nor valid block can hold it, and only
+ *   blocks that met a failed fetch go (uam_cpu_xlate_appeared_page).
+ * A half written as it was under the same tag changes nothing, and a page is changed once.
+ * An entry of larger pages, old or new, changes every translation.
+ */
 static void tlb_write(uam_cpu *cpu, uint32_t idx)
 {
     mips_state *s = mips_st(cpu);
     mips_tlb_entry *e = &s->c.tlb[idx % s->cfg.tlb_entries];
     const mips_tlb_entry old = *e;
-    e->mask = s->c.pagemask & PAGEMASK_MASK;
-    e->vpn2 = s->c.entryhi & ENTRYHI_VPN2 & ~e->mask;
-    e->asid = (uint8_t)(s->c.entryhi & ENTRYHI_ASID);
+    const uint8_t asid = (uint8_t)(s->c.entryhi & ENTRYHI_ASID);
+    const uint32_t mask = s->c.pagemask & PAGEMASK_MASK;
+    const uint32_t vpn2 = s->c.entryhi & ENTRYHI_VPN2 & ~mask;
+    /* Before the write: whether some entry matched each of the new entry's pages. */
+    bool matched[2] = { false, false };
+    if (!mask && !old.mask)
+        for (unsigned k = 0; k < 2; k++)
+            matched[k] = tlb_match(s, vpn2 + 0x1000u * k) >= 0;
+    e->mask = mask;
+    e->vpn2 = vpn2;
+    e->asid = asid;
     e->g = (s->c.entrylo0 & s->c.entrylo1 & ENTRYLO_G) != 0;
     e->lo[0] = s->c.entrylo0 & ENTRYLO_MASK & ~ENTRYLO_G;
     e->lo[1] = s->c.entrylo1 & ENTRYLO_MASK & ~ENTRYLO_G;
-    /* The pages the old entry mapped, and those the new one maps (which another entry, or
-     * none, mapped before): of the same pages under the same ASID, those that changed. */
-    unsigned keep = 0;
-    if (old.mask == e->mask && old.vpn2 == e->vpn2 && old.asid == e->asid && old.g == e->g)
-        keep = (old.lo[0] == e->lo[0] ? 1u : 0) | (old.lo[1] == e->lo[1] ? 2u : 0);
-    tlb_entry_changed(cpu, &old, keep);
-    if (old.mask != e->mask || old.vpn2 != e->vpn2)
-        tlb_entry_changed(cpu, e, 0);
+    if (old.mask || e->mask) {
+        uam_cpu_xlate_changed(cpu);
+        return;
+    }
+    const bool same_tag = old.vpn2 == e->vpn2 && old.asid == e->asid && old.g == e->g;
+    const bool old_answers = old.g || old.asid == asid;
+    const bool new_answers = e->g || e->asid == asid;   /* EntryHi's ASID: always */
+    unsigned done = 0;   /* the old entry's pages changed, by half */
+    for (unsigned k = 0; k < 2; k++) {
+        if (same_tag && old.lo[k] == e->lo[k])
+            continue;
+        if (old_answers && (old.lo[k] & ENTRYLO_V)) {
+            uam_cpu_xlate_changed_page(cpu, old.vpn2 + 0x1000u * k);
+            done |= 1u << k;
+        }
+    }
+    if (!new_answers)
+        return;
+    for (unsigned k = 0; k < 2; k++) {
+        if (same_tag && old.lo[k] == e->lo[k])
+            continue;
+        if (old.vpn2 == e->vpn2 && (done & 1u << k))
+            continue;
+        if (matched[k])
+            uam_cpu_xlate_changed_page(cpu, e->vpn2 + 0x1000u * k);
+        else
+            uam_cpu_xlate_appeared_page(cpu, e->vpn2 + 0x1000u * k);
+    }
 }
 
 /* TLB instruction helpers: privileged, no operands. */
