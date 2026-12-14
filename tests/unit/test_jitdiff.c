@@ -1353,6 +1353,258 @@ static void level_priv(void)
     printf("test_jitdiff: privilege: data-TLB per level checked\n");
 }
 
+/* ---- links across privilege levels and code keys --------------------------------- */
+
+/* The JIT's links as the run loop makes them: a block runs with a chain budget, its EXIT
+ * misses, and the next block the run loop enters at the EXIT's target gets linked to it.
+ * The run loop keeps one block per (pc, privilege level, code key); here each key has its
+ * own blocks at the same pcs: a source at LK_SRC whose EXIT goes to LK_T1 (a constant
+ * target: a direct link) or to the pc in the address slot (computed: the EXIT's own slot,
+ * then the jump table), and targets at LK_T1 and LK_T2 that write the key's marker and
+ * leave to LK_OUT, where no block is. A run of a source that chains must land in a target
+ * of its own key: the marker says which one ran. */
+#define LK_SRC  0x5000u
+#define LK_T1   0x6000u
+#define LK_T2   0x6100u
+#define LK_OUT  0x7000u
+#define LK_MARK 8u        /* regfile offset of the marker */
+#define LK_KEYS 10u
+
+typedef struct lk_key {
+    unsigned   priv;
+    uint64_t   code;
+    uam_block *src_direct, *src_computed, *t1, *t2;
+} lk_key;
+
+static lk_key   lk[LK_KEYS];
+static unsigned lk_n;
+
+static uint64_t lk_marker(unsigned k, unsigned t) { return 0x4D00u + 16u * k + t; }
+
+static uam_block *lk_target(uam_builder *b, uint64_t pc, uint64_t marker)
+{
+    uam_builder_begin(b, pc);
+    uam_imark(b, pc, 4);
+    uam_put(b, 64, LK_MARK, uam_imm(b, marker), NONE);
+    uam_exit(b, NONE, uam_imm(b, LK_OUT), UAM_EXIT_JUMP);
+    return uam_builder_finish(b);
+}
+
+static uam_block *lk_source(uam_builder *b, bool computed)
+{
+    uam_builder_begin(b, LK_SRC);
+    uam_imark(b, LK_SRC, 4);
+    uam_exit(b, NONE, computed ? uam_get(b, 64, ADDR_SLOTS) : uam_imm(b, LK_T1), UAM_EXIT_JUMP);
+    return uam_builder_finish(b);
+}
+
+static void lk_enter(unsigned k)
+{
+    cpu.priv = lk[k].priv;
+    cpu.code_key = lk[k].code;
+}
+
+/* One block run as the run loop runs it (it may chain and be linked to). */
+static uam_block_result lk_run(const uam_block *blk, uint32_t *hops)
+{
+    uam_jit_chain ch = { .budget = 8, .link = true };
+    uam_block_result r;
+    memset(regfile + LK_MARK, 0, 8);
+    cpu.exit_request = false;
+    cpu.icount_deadline = UINT64_MAX;
+    uam_jit_run(ex.jit, blk, temps, &ch, &r);
+    *hops = ch.hops;
+    return r;
+}
+
+static uint64_t lk_mark(void)
+{
+    uint64_t v;
+    memcpy(&v, regfile + LK_MARK, 8);
+    return v;
+}
+
+static void lk_fail(const char *what, unsigned k, uint64_t got, uint64_t want)
+{
+    fprintf(stderr, "FAIL links: %s (key %u: priv %u, code key 0x%llx): got 0x%llx, want 0x%llx\n",
+            what, k, lk[k].priv, (unsigned long long)lk[k].code, (unsigned long long)got,
+            (unsigned long long)want);
+    failures++;
+}
+
+/* Key k runs its source (constant or computed EXIT to `target`) to its end, as the run
+ * loop would: if the EXIT chained, the target block that ran must be k's; if it missed,
+ * the run loop enters k's target block next (which links the EXIT to it). Returns
+ * whether the source chained. */
+static bool lk_go(unsigned k, bool computed, uint64_t target)
+{
+    lk_enter(k);
+    for (unsigned i = 0; i < 4; i++)
+        regfile[ADDR_SLOTS + i] = (uint8_t)(target >> (8 * i));
+    memset(regfile + ADDR_SLOTS + 4, 0, 4);
+    const uam_block *tb = target == LK_T1 ? lk[k].t1 : lk[k].t2;
+    const uint64_t want = lk_marker(k, target == LK_T1 ? 1 : 2);
+    uint32_t hops;
+    uam_block_result r = lk_run(computed ? lk[k].src_computed : lk[k].src_direct, &hops);
+    checks++;
+    if (r.kind != UAM_BR_NEXT) {
+        lk_fail("source did not end in NEXT", k, r.kind, UAM_BR_NEXT);
+        return false;
+    }
+    if (hops) {
+        if (lk_mark() != want || r.pc != LK_OUT)
+            lk_fail(computed ? "computed EXIT chained into another key's block"
+                             : "direct link into another key's block", k, lk_mark(), want);
+        return true;
+    }
+    if (r.pc != target || lk_mark() != 0) {
+        lk_fail("unchained source ended elsewhere", k, r.pc, target);
+        return false;
+    }
+    r = lk_run(tb, &hops);
+    checks++;
+    if (r.kind != UAM_BR_NEXT || r.pc != LK_OUT || lk_mark() != want)
+        lk_fail("target block", k, lk_mark(), want);
+    return false;
+}
+
+/* Every way a source reaches its target, for key k: a direct link, the computed EXIT's
+ * own slot (LK_T1) and the jump table (LK_T2, the slot holding LK_T1). Each is run until
+ * it chains (a miss, its link, then the chain); miss[w] counts the runs of way w that
+ * missed. */
+static void lk_round(unsigned k, unsigned miss[3])
+{
+    for (unsigned w = 0; w < 3; w++) {
+        unsigned tries = 0;
+        while (!lk_go(k, w != 0, w == 2 ? LK_T2 : LK_T1)) {
+            miss[w]++;
+            if (++tries == 3) {
+                lk_fail("a source never chained", k, w, 0);
+                break;
+            }
+        }
+    }
+}
+
+/* A pending link must not be made after the key changed between the miss and the next
+ * block (an interrupt taken by the run loop, a hook): the run loop then enters a block of
+ * the new key at the same pc. Key a's source misses (in a new epoch, so that nothing is
+ * linked; for the jump table, after its own slot is linked to LK_T1); key b's target at
+ * that pc runs; back at key a, the source must not reach b's block. */
+static void lk_pending(unsigned a, unsigned b, bool computed, uint64_t target)
+{
+    cpu.xlate_gen++;
+    if (target == LK_T2)
+        (void)lk_go(a, true, LK_T1);
+    lk_enter(a);
+    for (unsigned i = 0; i < 4; i++)
+        regfile[ADDR_SLOTS + i] = (uint8_t)(target >> (8 * i));
+    memset(regfile + ADDR_SLOTS + 4, 0, 4);
+    uint32_t hops;
+    uam_block_result r = lk_run(computed ? lk[a].src_computed : lk[a].src_direct, &hops);
+    checks++;
+    if (hops || r.pc != target) {
+        lk_fail("pending: the source chained after an epoch move", a, hops, 0);
+        return;
+    }
+    lk_enter(b);   /* the key changes before the run loop's next block */
+    const uint64_t want = lk_marker(b, target == LK_T1 ? 1 : 2);
+    r = lk_run(target == LK_T1 ? lk[b].t1 : lk[b].t2, &hops);
+    checks++;
+    if (lk_mark() != want)
+        lk_fail("pending: the other key's target block", b, lk_mark(), want);
+    (void)lk_go(a, computed, target);   /* a must never reach b's block */
+    (void)lk_go(a, computed, target);
+}
+
+static void level_links(void)
+{
+    with_mem = false;
+    dev_exit_at = 0;
+    uam_builder b;
+    uam_builder_init(&b, 32);
+    lk_n = LK_KEYS;
+    for (unsigned k = 0; k < LK_KEYS; k++) {
+        lk[k].priv = k & 1;
+        lk[k].code = k >> 1 ? 0x5500u + (k >> 1) : 0;
+        lk_enter(k);
+        lk[k].src_direct = lk_source(&b, false);
+        lk[k].src_computed = lk_source(&b, true);
+        lk[k].t1 = lk_target(&b, LK_T1, lk_marker(k, 1));
+        lk[k].t2 = lk_target(&b, LK_T2, lk_marker(k, 2));
+        uam_jit_compile(ex.jit, lk[k].src_direct);
+        uam_jit_compile(ex.jit, lk[k].src_computed);
+        uam_jit_compile(ex.jit, lk[k].t1);
+        uam_jit_compile(ex.jit, lk[k].t2);
+    }
+    memset(regfile, 0, REGFILE);
+    cpu.icount = ICOUNT0;
+
+    /* a pending link and a change of key before the next block, at the same pc: direct,
+     * computed slot, jump table; by privilege level and by code key */
+    static const unsigned pairs[][2] = { { 0, 1 }, { 1, 0 }, { 0, 2 }, { 3, 2 } };
+    for (unsigned p = 0; p < UAM_ARRAY_LEN(pairs); p++) {
+        lk_pending(pairs[p][0], pairs[p][1], false, LK_T1);
+        lk_pending(pairs[p][0], pairs[p][1], true, LK_T1);
+        lk_pending(pairs[p][0], pairs[p][1], true, LK_T2);
+    }
+
+    /* two keys alternating (privilege level), then four (level and code key) */
+    unsigned miss[3];
+    for (unsigned nk = 2; nk <= 4; nk += 2) {
+        memset(miss, 0, sizeof(miss));
+        for (unsigned k = 0; k < nk; k++)
+            lk_round(k, miss);   /* warm-up */
+        memset(miss, 0, sizeof(miss));
+        for (unsigned round = 0; round < 6; round++)
+            for (unsigned k = 0; k < nk; k++)
+                lk_round(k, miss);
+        printf("test_jitdiff: links: %u keys alternating: misses direct=%u slot=%u table=%u\n",
+               nk, miss[0], miss[1], miss[2]);
+    }
+
+    /* every key's links die when the translation changes */
+    for (unsigned k = 0; k < 4; k++)
+        lk_round(k, miss);
+    cpu.xlate_gen++;
+    for (unsigned k = 0; k < 4; k++) {
+        lk_enter(k);
+        for (unsigned w = 0; w < 2; w++) {
+            for (unsigned i = 0; i < 8; i++)
+                regfile[ADDR_SLOTS + i] = (uint8_t)((uint64_t)LK_T1 >> (8 * i));
+            uint32_t hops;
+            (void)lk_run(w ? lk[k].src_computed : lk[k].src_direct, &hops);
+            checks++;
+            if (hops)
+                lk_fail("a link survived a change of translation", k, hops, 0);
+            (void)lk_run(lk[k].t1, &hops);   /* links it again */
+        }
+    }
+
+    /* ten keys cycling, forwards and backwards: more keys than the JIT keeps values for */
+    memset(miss, 0, sizeof(miss));
+    for (unsigned round = 0; round < 4; round++)
+        for (unsigned k = 0; k < LK_KEYS; k++)
+            lk_round(k, miss);
+    for (unsigned round = 0; round < 3; round++)
+        for (unsigned k = LK_KEYS; k-- > 0;)
+            lk_round(k, miss);
+    printf("test_jitdiff: links: %u keys cycling: misses direct=%u slot=%u table=%u\n",
+           LK_KEYS, miss[0], miss[1], miss[2]);
+
+    for (unsigned k = 0; k < LK_KEYS; k++) {
+        uam_block_free(lk[k].src_direct);
+        uam_block_free(lk[k].src_computed);
+        uam_block_free(lk[k].t1);
+        uam_block_free(lk[k].t2);
+    }
+    uam_builder_free(&b);
+    cpu.priv = 0;
+    cpu.code_key = 0;
+    memset(regfile, 0, REGFILE);
+    printf("test_jitdiff: links: %u keys, pending links across a change of key checked\n", lk_n);
+}
+
 int main(int argc, char **argv)
 {
     unsigned n = argc > 1 ? (unsigned)strtoul(argv[1], NULL, 0) : 3000;
@@ -1363,6 +1615,7 @@ int main(int argc, char **argv)
     level_c();
     level_d();
     level_priv();
+    level_links();
     level_b(n, seed);
     uam_exec_fini(&ex);
     printf("test_jitdiff: %d/%d checks passed\n", checks - failures, checks);
