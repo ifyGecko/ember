@@ -5,6 +5,7 @@ Status: steps 1 to 4 of section 12 are done (2026-12-06, 2026-12-08, 2026-12-10 
 tree is built on; the contracts of every kind, section 16; and the register tables and the
 software float core, section 17. Sections 4.5 to 4.10 describe the model as it landed,
 sections 16 and 17 the contracts and libraries as they landed (16.12 and 17.23 say how).
+Step 5 is specified (2026-12-14), section 18, and not yet built.
 This document replaces every earlier version of itself.
 
 Ember has been used for emulating and fuzzing embedded firmware, and its defaults lean that
@@ -1741,8 +1742,11 @@ Each step leaves a board of default bricks byte-identical and is useful alone.
    (2026-12-10), as section 16 describes it.
 4. **Register tables** (6.1) and the **software float core** (6.4). Independent of the
    rest; can run beside steps 1 to 3. **Done** (2026-12-13), as section 17 describes it.
-5. **Tagged caches** (5.2). Step 1 has shown what is left (3.2). The workload switches
-   address space too rarely to size this step; it needs a heavier one first.
+5. **Kept caches, several translations per pc, the refill path** (5.2), shrunk after a
+   sizing study: entries kept across an address-space switch where the ISA proves them
+   unchanged (x86-64 and classic PowerPC, opt-in), several translations per pc, and the
+   refill path (MIPS first). Full tagging is deferred until a board runs a busy
+   multi-process operating system (18.1). **Specified** (2026-12-14), section 18.
 6. **Cycle clock** (5.4): a clock per hart, cost tables, costs in both JITs, per-hart idle
    and spin skipping; the clock tree. Needed by steps 10 and 13; steps 8 and 9 do not wait
    for it.
@@ -1791,11 +1795,15 @@ Left out on purpose until the bricks exist:
   ISA?
 - Which host instructions are bit-exact for which guest float modes (x87, a non-IEEE vector
   mode, single precision without denormals)?
-- The three cache fixes of 5.2 recovered 1.4x (MIPS) to 6.7x (PowerPC) on the OS workload.
-  How much is left for tagging on a guest that switches address space as often as a busy
-  operating system does? The workload does not show it.
+- (Answered 2026-12-13 by the sizing study of 18.1: a perfect tag would save 9 to 12 % of
+  the run at the tree's switch rate, 42 to 49 % at 12 to 18 switches per M guest
+  instructions and 82 to 88 % at 95 to 247, where user data does not collide, and costs
+  about 1 % on every default board's inline probe; much of what a realistic layout can
+  reach needs a proof that an entry is unchanged, not a tag. Step 5 builds that, and
+  tagging waits for 18.1's condition.)
 - Does the number of data-TLB sets stay a build-time constant, or become what a hart
-  allocates for the classes its ISA has?
+  allocates for the classes its ISA has? (Step 5 leaves it: four sets, and a scope byte
+  beside each entry on a kept hart, 18.2.3.)
 - Bus timing: how many real machines need the stepped interpreter, and is the offset
   scheme's interrupt sample point enough for the rest?
 - How does the fuzz harness treat a board of several machines: every machine restored, or
@@ -3940,3 +3948,743 @@ a guest sees today unless it is fixed; each fix is a gated change of its own.
 - The AVR32 interrupt controller was checked by `test_avr32`, the pins and a peek
   harness only: there is no AVR32 guest image (no toolchain), and no identity row runs
   the AVR32 board.
+
+---
+
+## 18. Step 5: caches kept across a switch, several translations per pc, the refill path
+
+Section 5.2 says what the hart's memory caches are and why. This section says what will be
+written for step 5 of section 12, as sections 16 and 17 did for steps 3 and 4. It was
+written on 2026-12-13 from the tree at `3f173bb` (ABI 55), an inventory of every cache a
+change of address space or of mode throws away, and a sizing study on operating-system
+workloads built for it (18.1; stage 0 brings the workloads into the tree, 18.5). The user
+shrank the step after the study (2026-12-13) and accepted the rest on 2026-12-14; the
+decisions are in 18.11, and the text cites them as decision 0 to 5. It replaces 5.2's
+*tagged* brick and section 12's step 5 wherever they differ; 18.9 names each place. File
+and line references are to `3f173bb`.
+
+The step builds three things: entries **kept** across an address-space switch where the
+ISA proves them unchanged (x86-64 and classic PowerPC, a brick a board places);
+**several translations per pc**, so processes running different code at one virtual
+address stop evicting each other; and a cheaper **refill path**, MIPS first, without
+changing what the guest sees. Full tagging (a guest ASID, PCID or PID, or an ember-side
+space id, as a cache tag) is deferred until a board runs a busy multi-process operating
+system (18.1).
+
+### 18.1 What step 5 covers, and why it shrank
+
+**The study.** Variants of the tree's operating-system workload (`tests/bench/os.c` on
+x86-64, PowerPC and MIPS) with more processes, more frequent switches, private code and a
+kernel that reloads the root at every entry; JIT, x86-64 host, medians of 15 interleaved
+rounds, every round checked against the host build's output. "Share" is the fraction of
+the guest's run time saved:
+
+| Workload (switches per M guest instructions, x86 / PPC / MIPS) | x86-64 | PowerPC | MIPS |
+|---|---|---|---|
+| orig, the tree's workload (1.6 / 2.5 / 1.6) | perfect tag 12 %, kernel set kept 5 %, code kept 0 % | 9 %, 3 %, 0 % | no valid bound |
+| m4: 4 processes (12 / 18 / 12) | 49 %, 21 %, 1 % | 42 %, 15 %, 1 % | no valid bound |
+| h4: 4 processes, a yield every round (95 / 140 / 94) | 87 %, 35 %, 1 % | 82 %, 28 %, 3 % | no valid bound |
+| kpti: the root reloaded at every kernel entry (247) | 88 %, 35 %, 1 % | | |
+| h4p / h8p: private code at one address, against shared | 2.8x / 8.2x slower | 1.8x / 3.5x slower | 1.3x / 2.4x slower |
+| a tag ORed into every inline probe, default boards | +1.0 % bench geomean (+3.7 % on MIPS), fuzz havoc -0.4 % | | |
+| the fuzz throughput workload | 0 switches, 0 full changes | | |
+
+How to read it:
+
+- **Perfect tag** (no flush at the switch) is a bound only on variants with user data at
+  disjoint virtual addresses, where no kept entry can be stale.
+- **Kernel set kept** kept, at a switch, the current privilege class's data-TLB set and
+  the translated code. It was correct on these workloads only because their kernel never
+  touches user memory, and on x86 their kernel maps itself without global pages. It is
+  therefore the upper bound of a rule ember cannot use (18.2.2), not what the global-page
+  rule of item 1 delivers; that is measured in stage 7 on the workload with a global
+  kernel. A guest that keeps its kernel non-global (the kpti variant, any kernel with
+  page-table isolation) gains about nothing from item 1 on x86-64.
+- **Code kept** kept only translated code and links: 0 to 4 % everywhere.
+- **MIPS gives no bound:** a run that skips the switch flush executes other instructions
+  (h4 with disjoint data: 212 913 474 against 212 726 221), so it is not a run of the same
+  guest (18.4.1).
+
+**What follows from it.** A full tag pays only far above the switch rates ember runs today
+(1.6 to 2.5 per M on the tree's workload, 12 to 18 on a busy system), costs about 1 % on
+every default board unless its emission is per board, and needs an id allocator, wrap
+rules and a second generation counter. Much of the gain that a realistic layout can reach
+(the kernel's mappings) needs no tag, only a proof that an entry is the same in the next
+space. The two other losses the study found have nothing to do with switches: one
+translation per pc (h4p, h8p), and on MIPS the refill handler's page invalidations and
+privilege changes.
+
+**In step 5:**
+
+- the **kept** brick of the hart's memory caches (18.2): on x86-64 and classic PowerPC an
+  opted-in hart drops, at a switch, only the data-TLB and walk-cache entries its ISA cannot
+  prove unchanged; a hart setter, an ISA capability, a fit check;
+- **several translations per pc** in the translation cache of every hart (18.3), a change
+  to the default hart;
+- **link epochs per privilege key**, **refill invalidations that name only what changed**
+  and **failed fetches recorded by page** (18.4), changes to the default hart, motivated by
+  MIPS and generic;
+- the study's workloads in `tests/bench`, short self-checking variants in the firmware
+  tests and the identity gate, its counters as `--stats` fields, and a check that emitted
+  code did not change (18.5);
+- the AVR32 `tlbr` fix (18.10).
+
+**Not in step 5:** a cache tag of any kind (guest ASID, PCID, PID or an ember space id);
+x86 PCID, `INVPCID` and CR3 bit 63 (PCIDE stays settable as today, `x86_msr.c:134`, and
+every CR3 load still drops every non-global entry, which the architecture always permits);
+Book E (its `tlbwe`, `tlbivax` and PID writes stay full changes, `ppc_booke.c:382-386`,
+`:979-985`; decision 5); ARM's ASID and nG, AVR32's ASID, Xtensa; shared translations and
+translations by content (step 12).
+
+**Deferred, and what reopens it.** Tagging is reopened when a board, in or out of the tree,
+runs a multi-process operating system that the `--stats` counters of 18.5 show above 50
+switches per M guest instructions with the kept brick placed; or a kernel that maps itself
+non-global (page-table isolation, where the kept brick keeps nothing on x86-64: the kpti
+variant shows it); or a guest whose processes share no kernel mapping at all. The figures
+above are the starting point.
+
+**Three rules hold in every stage, beside those of section 1:**
+
+- **No emitted instruction changes.** Neither JIT emits a byte more or less for any board,
+  opted in or not: the data probe, the code probe and the chain are as at `3f173bb`. Every
+  new field of a struct native code addresses (`uam_cpu`, `uam_jit_ctx`) is appended after
+  every field it addresses, so no displacement moves; what is new lives in C on slow paths:
+  the data-TLB fill, the switch, the block lookup after a miss, the epoch change.
+- **No guest-visible change on a default board, and no instruction count moves.** Items 2
+  and 3 change the default hart; each is a change of what ember caches, never of what it
+  translates, and each stage shows it on the identity gate, on the instruction counts of
+  every OS variant (interpreter and both JITs) and on the host checksum.
+- **The state stream does not move.** No cache content, scope, epoch value or candidate
+  list is saved; the snapshot format stays 4; restore drops what it drops today
+  (`snapshot.c:1365-1380`).
+
+### 18.2 Item 1: the kept brick
+
+#### 18.2.1 Today
+
+- A switch is a full change on both ISAs: an x86 CR3 load (`x86_system.c:892-896`) or a
+  task switch with a new CR3 (`x86_task.c:288-292`) calls `x86_tlb_flush` and
+  `uam_cpu_xlate_changed`; a PowerPC `mtsr` (`ppc_system.c:575-579`) or `mtsrin`
+  (`:645-652`) calls `ppc_tlb_flush` and `uam_cpu_xlate_changed`, even when the value
+  written equals the old one.
+- `uam_cpu_xlate_changed` (`cpu.h:410-416`) moves `xlate_gen`, clears `xlate_tables`,
+  empties every data-TLB set (`uam_cpu_dtlb_flush`, `cpu.h:378-384`) and requests an exit.
+  The link epoch moves with `xlate_gen` (`jit.c:1340-1353`), and every mapped block is
+  revalidated at its next lookup through `block_still_mapped` (`run.c:64-81`,
+  `tcache.c:176-182`).
+- The x86 walk cache (256 entries, `isa/x86/x86.h:366-373`) is stamped with `xlate_gen`
+  (`x86_mmu.c:159`, `:183`), so a move empties it; `x86_tlb_flush` also clears it
+  (`x86_mmu.c:23-28`). The x86 walk does not read PTE.G (`x86_mmu.c:54-136`).
+- The PowerPC software TLB (256 sets each side, `ppc.h:173-185`) is keyed by page and
+  problem state only (`ppc_mmu.c:130`); `ppc_tlb_flush` empties it (`ppc_mmu.c:30-34`).
+- On h4 a switch discards about 650 data-TLB entries, 91 to 100 % of all fills land within
+  10 000 instructions of a switch, and each fill costs an ISA walk.
+
+#### 18.2.2 What makes an entry the same in the next space
+
+An entry may survive a switch only if ember can show, from state it holds and memory it
+reads, that a translation made now would give the same answer, and the architecture says
+the switch does not oblige the processor to forget it. Three candidates were examined:
+
+- **The kernel's privilege class** (the study's "kernel set kept"): rejected. A kernel
+  reads user memory in kernel mode (a copy from user space, a signal frame), so the
+  kernel's set holds the old process's user pages; keeping it gives the new process the
+  old one's pages. It was correct on the study's workloads because of what their kernel
+  touches, not by proof.
+- **PowerPC segments and BATs:** an effective address translates through its BAT if one
+  matches (`ppc_mmu.c:139-151`), else through `sr[ea >> 28]` and the hashed table
+  (`ppc_mmu.c:153-178`). An answer therefore depends on one segment register, the BATs,
+  SDR1, the table and MSR (in the privilege key). A write of segment register n that
+  changes its value can change only answers in segment n; one that writes the same value
+  changes nothing. The architecture's TLB is tagged by VSID and `mtsr` invalidates nothing
+  in it, so a guest cannot rely on an `mtsr` to refresh an edited PTE (it must `tlbie`, as
+  `ppc_mmu.c:18-22` already states).
+- **x86 global pages, with the path proved:** the architecture lets a CR3 load keep an
+  entry whose leaf has G with CR4.PGE set, and only those; a non-global PTE edited and
+  followed by a CR3 load must be seen new, so nothing non-global can be kept, whatever
+  ember proves about the tables. G alone is the guest's promise that the page is mapped
+  alike in every space. Ember does not take the promise: it keeps a global entry only if
+  the new root reaches the same table above it (18.2.3), so a guest that maps a "global"
+  page differently in two spaces gets the new space's mapping, as today.
+
+#### 18.2.3 Design
+
+**Scopes.** An ISA that can keep gives every translation a *scope*: a number 1..64 naming
+the part of its translation state the answer depends on, or 0 for "any change drops it".
+A switch names the scopes it changed; entries of other scopes stay. The core knows nothing
+of segments or global pages.
+
+- **PowerPC classic:** scope n + 1 for an answer through segment register n (1..16);
+  scope 17 for a BAT answer and for an answer with translation off (neither reads a
+  segment register). A write of segment register n with a new value changes scope n + 1;
+  with the same value it changes nothing. BAT and SDR1 writes, `tlbia`, reset and restore
+  stay full changes; `tlbie` stays a page change, broadcast as today
+  (`ppc_system.c:655-670`); MSR[IR/DR/PR] stay in the privilege key.
+- **x86-64:** scope 0 for every answer but a global one (leaf G with CR4.PGE set, paging
+  on). A global answer belongs to its *region*: the 1 GiB of `va >> 30` under 4-level and
+  PAE paging, the 4 MiB of `va >> 22` under 32-bit paging. The ISA keeps a table of up to
+  64 regions per hart (`x86_state.keep_region`, not saved), assigned as global answers
+  arrive; the scope is the region's slot + 1, or 0 when the table is full. At a CR3 load
+  (and a task switch that loads CR3) with PGE set, for each region in the table the ISA
+  reads the path above it under the old and the new root: 4-level, the PML4E's P, RW, US
+  and XD bits and the whole PDPTE; PAE, the PDPTE; 32-bit, the PDE. A region whose path
+  differs is a changed scope; so is scope 0. Equal paths reach the same physical table with
+  the same inherited permissions, so every translation below is the same at the switch.
+  CR4.PGE, PAE, PSE, SMEP, SMAP, LA57, CR0.PG/PE/WP, EFER.NXE, SMM entry and RSM, the SMRAM
+  setters, A20M, SIPI, reset and restore stay full changes (`x86_system.c:803-806`,
+  `:897-904`; `x86_smm.c:396-398`, `:436-438`); a full change empties the region table.
+  `INVLPG` stays a page change (`x86_system.c:937-940`), which drops a global page like
+  any other.
+
+**The core call,** beside `uam_cpu_xlate_changed` and `_page` (`include/uam/cpu.h`):
+
+```c
+/* The ISA's translations of the scopes in `scopes` changed (bit n - 1: scope n), and
+ * those of scope 0 (isa.h, uam_xlate.scope); the rest still hold. On a hart whose caches
+ * are kept (hart.h): xlate_gen moves and an exit is requested as by
+ * uam_cpu_xlate_changed, the data-TLB entries of those scopes go and the others stay,
+ * and xlate_tables stays set if any kept entry came from tables. On any other hart:
+ * uam_cpu_xlate_changed. The ISA drops its own walk cache by the same rule. */
+void uam_cpu_xlate_changed_scopes(uam_cpu *cpu, uint64_t scopes);
+```
+
+Appended to `uam_xlate` (`include/uam/isa.h`), and to the end of `uam_cpu`:
+
+```c
+    /* The part of the ISA's translation state this answer depends on, for a hart whose
+     * caches are kept: 1..64 in the ISA's own numbering, or 0 for an answer every change
+     * drops (uam_cpu_xlate_changed_scopes). An ISA that keeps nothing leaves it 0. */
+    uint8_t  scope;
+```
+
+```c
+    /* Harts whose caches are kept (hart.h): the scope of each data-TLB entry, a byte per
+     * entry (UAM_DTLB_SETS sets, read entries then write entries), and the scopes some
+     * entry holds (bit n - 1: scope n). NULL and 0 on other harts. Last in the struct:
+     * no offset native code uses moves. */
+    uint8_t              *dtlb_scope;
+    uint64_t              dtlb_scopes;
+```
+
+`dtlb_fill` (`jit.c:80-117`) records the scope beside the entry when `dtlb_scope` is set.
+`uam_cpu_xlate_changed_scopes` skips every set marked clean and every scope not in
+`dtlb_scopes`, and scans the scope bytes of the rest (8 KiB at most), setting the tags of
+changed scopes to `UAM_DTLB_NONE`. A full change, a set handed to another class
+(`jit.c:164-174`) and a bus change (`run.c:1163-1166`) empty the scope state with the
+entries.
+
+The ISA's walk cache follows the same rule. x86: an entry gains its scope (a byte in the
+padding of `x86_tlb_ent`); after the scoped change moves `xlate_gen`, the ISA restamps
+with the new generation every entry of the old one whose scope stays (256 entries).
+PowerPC: a changed segment drops the software TLB's entries of that segment that did not
+come from registers (`ppc_tlb_entry.regs`, `ppc.h:176-182`).
+
+**Translated code.** In the first form (stage 6) the switch still moves `xlate_gen`, so
+mapped blocks revalidate and links die as today; only the data side is kept. The study's
+"code kept" gained 0 to 4 %, so the code side is a stage of its own, built only if stage
+6's counters show the remaps of kernel blocks worth it (stage 9): a second generation
+`xlate_kept_gen`, moved only by changes that drop kept scopes; a translation-cache entry
+whose pages all came through kept scopes stores it, and `still_valid` skips the remap
+while it is unchanged. Links still die with `xlate_gen`.
+
+**Who opts in, and how.** A hart parameter set before sealing, like its byte order
+(`hart.h:182-190`), named after 5.2's table of the hart's memory caches:
+
+```c
+/* How the hart's memory caches meet a change of address space (REDESIGN 5.2, 18.2):
+ *   UAM_CACHES_FLUSHED  a switch empties the data TLB and the ISA's walk cache (default)
+ *   UAM_CACHES_KEPT     a switch drops only what its ISA cannot prove unchanged
+ * A kept hart is the processor's TLB as its architecture describes it: a guest that
+ * edits a mapping and relies on a switch, not the architecture's invalidation, to see
+ * the edit may see the old mapping, as on the processor; a flushed hart shows the new.
+ * Before sealing; UAM_ERR_SEALED after it. Sealing refuses KEPT on a hart whose ISA cannot
+ * keep (isa.h, keeps_scopes), naming the hart and its ISA. Not in a snapshot: parameters
+ * are not compared (4.9) and caches are not state. */
+typedef enum uam_hart_caches { UAM_CACHES_FLUSHED, UAM_CACHES_KEPT } uam_hart_caches;
+uam_status      uam_hart_set_caches(uam_hart *h, uam_hart_caches c);
+uam_hart_caches uam_hart_caches_of(const uam_hart *h);
+```
+
+```c
+    /* Optional: whether a hart of this ISA, as its model was sealed, gives scopes and
+     * calls uam_cpu_xlate_changed_scopes at its switches (UAM_CACHES_KEPT). NULL: never. */
+    bool       (*keeps_scopes)(const uam_cpu *cpu);
+```
+
+x86 answers yes; PowerPC answers yes for the classic models and no for Book E. The runner
+gains `--caches kept|flushed` (every hart; refused with the fit line on an ISA that cannot
+keep). On a flushed hart both ISAs take today's path at every switch site, unchanged:
+`uam_cpu_xlate_changed_scopes` is not called, and translate sets a scope that nothing
+reads.
+
+#### 18.2.4 Correctness, by guest action
+
+The invariant: on a kept hart, every data-TLB and walk-cache entry gives what a translation
+made now would give, or what the processor's own TLB is allowed by the architecture to
+still give after the guest's last invalidation. That second clause is the class of
+staleness that exists today, between INVLPG or `tlbie` points, on every hart; step 5 adds
+no other (decision 1).
+
+| Guest action | Flushed hart (today) | Kept hart |
+|---|---|---|
+| x86 CR3 load, PGE clear | full | scopes: all of scope 0, and nothing is global: full in effect |
+| x86 CR3 load, PGE set | full | scope 0 (every non-global entry) and every region whose path differs |
+| x86 CR3 load of the same value | full | as any CR3 load: non-global entries go, as the architecture requires |
+| x86 task switch with a new CR3 (`x86_task.c:288-292`) | full | as a CR3 load |
+| x86 CR4.PGE set or cleared, any other CR4 paging bit | full | full; the region table is emptied |
+| x86 INVLPG of a global page | page | page: dropped in every set and scope, and from the walk cache |
+| x86 a global PTE edited, no INVLPG, then CR3 loaded | the new PTE is seen | the old may be seen, as on the processor (decision 1) |
+| x86 a non-global PTE edited, then CR3 loaded | the new PTE is seen | the new PTE is seen (scope 0 dropped) |
+| x86 a page mapped "global" differently in two spaces | the new space's | the new space's when the paths differ; when they are the same the tables are the same |
+| x86 SMM entry, RSM, SMRAM and SMRR setters, A20M | full | full |
+| x86 CR0.PG/PE/WP, EFER.NXE, LMA | full | full |
+| PowerPC `mtsr`/`mtsrin`, new value | full | segment n: its data-TLB and software-TLB entries; BAT entries in it kept |
+| PowerPC `mtsr`/`mtsrin`, same value | full | nothing |
+| PowerPC BAT, SDR1, `tlbia`, reset | full | full |
+| PowerPC `tlbie` | page, every hart | page, every hart |
+| PowerPC a PTE edited, no `tlbie`, then `mtsr` of another segment | the new PTE is seen | the old may be seen, as the architecture allows (decision 1) |
+| snapshot restore, fuzz restore | full unless nothing moved (`snapshot.c:1373-1380`) | the same: x86 paging and the hashed table set `xlate_tables`, so a restore is full and empties the region table |
+
+Instruction counts cannot move on a guest that keeps its architecture's rules: on both ISAs
+a miss is a walk, not an exception, so whether an entry was kept or refilled changes only
+host work. The study's no-flush runs confirmed it (same counts, every round checked).
+
+**Interpreter and JITs.** The interpreter has no data TLB; it translates every access
+through the walk cache (`execops.h:41-94`), which keeps by the same rule, so a kept entry
+and a fresh walk give the same answer on both, for every guest that invalidates as its
+architecture requires (what `test_jitdiff` and the gate promise today). A guest that uses
+an entry it edited without invalidating can see different answers on the two backends
+today (the walk cache holds 256 entries, the data TLB 4 x 1024, their victims differ), and
+still can. **SMP:** every cache stays per hart; a switch acts on its own hart; PowerPC
+`tlbie` broadcasts as today; x86 shootdowns stay guest IPIs and INVLPG.
+
+#### 18.2.5 What each backend emits, and memory
+
+Nothing changes in either JIT or in the interpreter's loop. The default hart's fill gains
+one untaken test of `cpu->dtlb_scope` on its slow path, and translate on both ISAs computes
+a byte. Memory on a kept hart: 8 KiB of scope bytes, a 64-entry region table on x86
+(512 B); nothing on a flushed hart but two fields of `uam_cpu`.
+
+**The switch's own cost.** The scan of 18.2.3 reads up to 8 KiB per switch where today's
+flush writes 128 KiB; at 250 switches per M (kpti) that is 2 MB per M instructions. If
+stage 6 shows the scan at more than 2 % of an h8 run, a fill list per scope replaces it
+(each fill appends its index; a scoped change walks the lists of the changed scopes; an
+overflow empties the set), decided by an A/B of the two on h8 and kpti before stage 7.
+
+### 18.3 Item 2: several translations per pc
+
+#### 18.3.1 Today
+
+The translation cache keeps one entry per guest pc (`tcache.c:15-26`). A lookup that finds
+the pc under another privilege or code key, or a block whose remap fails, frees it and
+bumps `tc->gen` (`tcache.c:212-224`); an insert at an existing pc replaces it and bumps
+`tc->gen` (`tcache.c:264-280`). `tc->gen` is in the link epoch (`jit.c:1340`), so each
+such drop also unlinks every chained block. Two processes with their own code at one
+address therefore retranslate at every switch: 480 to 1 720 translations per M on h4p and
+h8p against 0.3 to 1 with shared code, 574 to 1 999 remap failures per M, and 1.3x to 8.2x
+the time.
+
+#### 18.3.2 Design
+
+An entry is told apart by what `still_valid` and `block_still_mapped` check today:
+(pc, priv, code key) and the physical code pages (`blk->page[0..n_pages)`), with the bus
+page generations as before.
+
+- **Bound:** at most K entries per pc, K a constant of `tcache.c` (8 to start; stage 4
+  measures K = 4, 8 and 16 on h4p and h8p and keeps the smallest within 5 % of the best).
+  `TC_MAX_BLOCKS` and its full flush stay (`tcache.c:11`, `:260-261`).
+- **Lookup** (`uam_tcache_find`): the `recent` slot first, as today. On a miss there, or on
+  a recent entry of an old `xlate_gen`, the pc's entries are taken in chain order: one of
+  the current key and `xlate_gen` is returned at once; otherwise the pc's first page is
+  translated once (a FETCH, as `block_still_mapped` does) and the first entry of the
+  current key whose page 0 matches is checked as today (its second page translated only if
+  it has one), stamped with the current `xlate_gen` and returned. An entry that does not
+  match is left in place: it is the block of another space or another key, not a stale
+  one.
+- **Dropped:** an entry whose code changed (bus page generation, as today,
+  `tcache.c:170-175`) at the lookup that finds it; the least recently returned entry of a
+  pc that already holds K, when a new one is inserted. Each drop frees its block and bumps
+  `tc->gen`, as today; a mismatch no longer does.
+- **Insert:** never replaces an entry of another key or other pages.
+- **Code-page filter and `n_unbounded`:** each entry counts as today (`tcache.c:65-89`).
+- **Links and the epoch:** a direct link or jump-table entry is made within one epoch to
+  the block the lookup returned in it. A switch moves `xlate_gen`, hence the epoch, before
+  another space's block can be returned at the same pc, so no link crosses spaces. The
+  candidates not chosen hold no links (their links died with the epoch that moved).
+- **Spin state** (`uam_tc_entry.spin`, `run.c:1261-1285`) stays per entry.
+
+#### 18.3.3 Correctness
+
+The block returned is the one today's code would have produced: same pc, priv and code key,
+same physical code under an unchanged bus generation, so the same IR (a lift is a function
+of those). The guest sees the same execution. What could differ is the side effects of the
+translations the lookup itself makes. A FETCH translate has one guest-visible effect in the
+tree: the PowerPC hashed table's referenced bit, written on a software-TLB miss
+(`ppc_mmu.c:182-185`); x86 writes no accessed bits (`x86_mmu.c:7-9`), and MIPS, Book E,
+AVR32 and Xtensa answer from registers. The lookup translates the pc's page, which today's
+remap or lift translates too, and a second page only for an entry whose first page matched;
+such an entry was lifted from the same physical bytes under the same key and crosses at the
+same instruction, so the lift that today would replace it fetches that page as well. The
+set of pages whose referenced bits are set is the same; the gate's PowerPC rows and the OS
+variants' digests check it (18.5).
+
+Interpreter and JITs share the cache, so both change alike. Snapshot and fuzz restore keep
+translations as today (restore never touches the candidate lists; entries revalidate). No
+counted instruction moves.
+
+#### 18.3.4 Emitted code and memory
+
+No emitted change; the lookup is C between blocks, and a pc with one entry takes today's
+path (the `recent` hit). An entry grows by 8 bytes (a last-returned stamp). Memory grows
+only at pcs with several live variants: at most K - 1 extra blocks and their JIT code each.
+The JIT arena fills sooner where variants abound; its full flush (`jit.c:1267-1275`) is
+counted (`--stats`, 18.5) and watched on h8p.
+
+### 18.4 Item 3: the refill path, and links across privilege changes
+
+#### 18.4.1 Today, and why MIPS has no bound
+
+- **Refill:** a TLB write (`tlb_write` and `tlb_entry_changed`, `mips_system.c:406-436`)
+  invalidates the old entry's two pages (a half whose EntryLo is unchanged under the same
+  tag is kept, `:432-434`) and, when the new entry maps other pages, the new entry's two
+  pages too, under any ASID: up to four `uam_cpu_xlate_changed_page` calls per write. On
+  orig: 40 491 page changes per M against about 9 500 refills per M (half the 19 074
+  privilege epochs per M), so about four per refill in practice.
+- **Code epochs from those:** a page change moves `xlate_gen` when `uam_tcache_code_at`
+  answers yes (`cpu.c:69-79`). It answers yes for every address while one mapped block is
+  not remappable (`tcache.c:93-94`), and a block is not remappable when its lift met a
+  failed fetch (`run.c:827-831`). The MIPS lifter runs on into the next page and stops at a
+  failed fetch (`mips_lift.c:790-796`, `:806-808`) or traps on a delay slot it cannot fetch
+  (`mips_lift.c:350-363`), so one such block makes every refill's page changes move
+  `xlate_gen`. On orig 275 370 page changes moved it; the count that found them counts
+  every page while such a block exists, so it may overcount the pages that really hold
+  code, and how many moved through `n_unbounded` is not known (stage 0 counts it apart).
+- **Privilege epochs:** the refill handler runs with EXL set, a kernel-mode privilege key
+  (`mips_system.c:153-178`); the link epoch includes `cpu->priv` (`jit.c:1340-1341`), so
+  each refill moves it twice and unpatches every direct link each time: about 18 000
+  epochs per M and 10.8 M unlinks per orig run. x86 (whose key includes the interrupt
+  shadow, `x86_system.c:112-145`) and PowerPC pay the same at 250 to 1 900 epochs per M.
+- **ASID switch:** a change of EntryHi.ASID is a full change (`mips_system.c:821-826`),
+  1.6 to 206 per M.
+
+MIPS translations come from the software-refilled TLB (`tlb_translate`,
+`mips_system.c:294-329`): a miss is an architectural exception (`MIPS_XF_REFILL`) that runs
+the guest's refill handler. A run that skips `uam_cpu_xlate_changed` at the ASID change
+used data-TLB entries and blocks validated under one ASID under the next without asking
+`tlb_match`; the refills the new process should have taken were not taken, and the
+instruction count moved. On x86 and PowerPC a miss is a walk and nothing architectural
+follows it, so the counts did not move. For item 3 this is the rule: **a cached MIPS
+translation may exist only while `tlb_translate` would give it now**; any change that keeps
+more must be shown not to remove or add a single TLB exception, which the instruction count
+of every MIPS variant gates exactly.
+
+#### 18.4.2 Link epochs per privilege key (generic, the default hart)
+
+Today the epoch moves for (tc.gen, xlate_gen, priv, code key) alike. It is split:
+
+- The **base epoch** moves when `tc->gen` or `xlate_gen` moves; then, as today, every
+  direct link is unpatched and the per-key values below are forgotten.
+- `jc->epoch` becomes the **value of the current (priv, code key)** within the base epoch:
+  `uam_jit` (not `uam_jit_ctx`, whose layout native code addresses) holds up to eight
+  (priv, code key, value) triples; a key seen first in the base epoch draws a new value
+  from a counter that never repeats; the ninth key evicts the oldest triple. A change of
+  key sets `jc->epoch` and unlinks nothing.
+- A pending link (`jit.c:1358-1378`) is made only if `cpu->priv` and `cpu->code_key` equal
+  those of the block that missed (`pend_priv`, `pend_code`, recorded with `pend_slot`).
+
+Why it holds: a block is found under its own key only (`tcache.c:168`); native code chains
+only while the key is unchanged (a bridge that changes priv stops the chain,
+`jit.c:47-55`; a code-key change requests an exit, `cpu.h:231-236`); so a direct link from
+a block of key k goes to a block found under k in the same base epoch, and stays right
+until the base epoch moves. The jump table and the computed-exit slots carry the value of
+the key they were made under; code running under another key compares against another
+value and misses. Values are never reused, so no entry of a forgotten key can match. The
+pend guard closes the one path where a key changes between a miss and its link (an
+interrupt taken by the run loop, `run.c:1192-1194`, or a hook): without it, a link made
+after the change would survive into the old key, which today's epoch move at the return
+prevented.
+
+Nothing emitted changes: native code compares `jc->epoch` as before
+(`jit_x86.c:873-893`, and the same on AArch64). The interpreter has no links. Memory: 8
+triples, 192 bytes.
+
+#### 18.4.3 Refill invalidations that name only what changed (MIPS, the default hart)
+
+`tlb_write` calls, for each page of the old and the new entry:
+
+- **the old entry's page:** `uam_cpu_xlate_changed_page` only if that entry could have
+  answered under the current ASID (G set, or its ASID the current one) and that page's
+  EntryLo had V set; otherwise no cached translation can have come from it (an ASID change
+  is a full change, and an invalid half answers with an exception, which is not cached);
+- **the new entry's page:** if it is reachable under the current ASID and some other entry
+  matched that page before the write (`tlb_match` before the write, 16 entries), a page
+  change as today; if none did, the page had no translation, so no data-TLB entry and no
+  valid block can hold it, and only blocks that depend on its fetch failing must go: a new
+  call `uam_cpu_xlate_appeared_page` moves `xlate_gen` only if the translation cache holds
+  such a block there (18.4.4), and touches no data-TLB entry;
+- a new entry not reachable under the current ASID: nothing.
+
+Large pages (mask set) stay full changes (`mips_system.c:410-413`). `tlbwi` follows the
+same rule; today's keep of an unchanged half (`mips_system.c:432-434`) stays. The
+invariant of 18.4.1 holds by construction: a translation can change only where the old or
+the new entry matches under the current ASID, and each such page is handled.
+
+#### 18.4.4 Failed fetches recorded by page (generic, the default hart)
+
+A block whose lift met a failed fetch records the failing address (`uam_block` gains
+`uint64_t fail_va`, `UINT64_MAX` when none) instead of counting as not remappable.
+`block_still_mapped` checks, beside its pages, that `fail_va` still fails to translate
+(any failing status); the code-page filter counts `fail_va`'s page like a code page, so a
+change of that page moves `xlate_gen` and nothing else does. `n_unbounded` stays for a
+fetch that fails for any reason other than translation (a bus fault), which the filter
+cannot place. A block that stopped short and one that trapped on the fetch are both kept
+exactly while the fetch would still fail, which is what each depends on. This also serves
+the x86 and PowerPC lifters, which run into an unmapped page the same way.
+
+#### 18.4.5 The ASID switch keeps the unmapped segments (MIPS, optional)
+
+With the scopes of 18.2, MIPS can declare: scope 1 for an answer from kseg0/kseg1 or the
+fixed mapping (no TLB), scope 2 for one from a G entry, 0 for one from an ASID entry. An
+EntryHi ASID change then changes scope 0, plus a page change for each page of an entry
+whose ASID is the new one (16 entries at most: a G entry it could now shadow in
+`tlb_match`'s order). This is exact on every guest (the TLB is registers, nothing is left
+to the guest's discipline), so it needs no brick; it is built only if stage 8's bar is met.
+
+No emitted change in any of 18.4.2 to 18.4.5. `uam_block` grows by 8 bytes (an ABI change:
+the struct is public, `ir.h:254-272`).
+
+### 18.5 What must not move, and how it is measured
+
+**Every stage passes:** `meson compile -C build`; `meson test -C build` (303 Ok and 1
+expected fail at `3f173bb`, plus what the stage adds); `tools/identity.sh base REF`
+identical, with the rows of decision 2 from stage 0 on; the `headers` test; the fuzz
+throughput A/B (havoc, REF and new interleaved, 15 to 20 rounds, medians within 2 %);
+`tools/xbench.sh --per-kernel --times` against REF within noise on every guest; and the
+emitted-code check below, identical.
+
+**The emitted-code check** (stage 0, kept for the steps after: step 6 gates on it too). A
+runner diagnostic, `--jit-code FILE` (off by default, as every diagnostic), writes each
+compiled block's bytes keyed by guest pc and privilege key; every host address the emitter
+places as an immediate (the entry of a bridge or helper, `call_bridge`,
+`jit_x86.c:361-363`, and its AArch64 twin) is written as its name, so the files of two
+builds compare. `tools/identity.sh` gains `code REF`: every row of the table and every OS
+variant, on the JIT, at REF and at the tree, the files identical and `--stats`'s
+`code_bytes` equal. REF must hold `--jit-code` (any commit from stage 0 on), as REF must
+hold `--state-digest` for the gate.
+
+**The OS variants are the measuring instrument.** For each, at REF and at the stage,
+pinned (`taskset`), interleaved, 15 rounds: guest run time (`stats: time`), the instruction
+count (must be equal, and equal between interpreter and JIT), the host checksum, and the
+`--stats` counters.
+
+**Workloads into the tree (stage 0).** `tests/bench/os.c` takes the study's parameters
+(`NPROC`, `YIELD_EVERY`, `UPAGES`, `KPAGES`, `PRIVATE_CODE`, and on x86 `KPTI`), and the
+x86 kernel maps itself global with CR4.PGE set (`os-x86.S:35-47` today writes PDEs `0x83`
+and sets only PAE), as a kernel without page-table isolation does; the kpti variant keeps
+it non-global. `tools/xbench.sh --os` gains the variants `os-{x86,ppc,mips}` (orig),
+`-m4`, `-h4`, `-h4p`, `-h8p` and `os-x86-kpti`, each checked against its own host build.
+The disjoint-data variants that bounded a perfect tag are not brought in; their figures
+are 18.1's. The orig x86 image changes by the global bit (which ember reads nowhere
+today); its time is re-recorded in stage 0, before any item.
+
+**Firmware tests (stage 0).** The toolchains are on the build machine
+(`x86_64-linux-gnu-gcc`, `powerpc-linux-gnu-gcc`, `mips-linux-gnu-gcc`;
+`tests/firmware-x86` uses nasm today, so it gains the bench's gcc lookup): `os.c` is built
+at 200 rounds as `os-h4` and `os-h4p` per ISA, self-checking against the host build's
+output at build time; a run takes well under a second. The six join the identity table
+(decision 2), which gives interpreter = JIT and REF = stage on each. With the kept brick,
+two rows with `--caches kept`: `os-h4` on PowerPC from stage 6, `os-h4` on x86-64 from
+stage 7 (sealing refuses it before). The heavy variants stay in `xbench --os`.
+
+**New unit tests.**
+
+- `tests/unit/test_keep.c` (stage 6, x86 in stage 7): adversarial sequences, each run on
+  the interpreter, on the JIT, flushed and kept: every row of the table in 18.2.4 for a
+  guest that keeps the rules (results equal across the four runs), and the rule-breaking
+  rows (results as decision 1 says); a "global" page mapped differently under two roots
+  with different and with equal paths; 4-level, PAE and 32-bit paging; 65 regions (table
+  full); PowerPC BAT over a segment, the same value rewritten, `mtsrin`, `tlbie` on four
+  harts.
+- `test_jitdiff` (stage 1): a privilege change between blocks at the same pc (interrupt
+  taken by the run loop) with a pending link, both keys alternating, jump table and
+  computed exits; blocks at one pc under two keys.
+- `test_xlate` (stages 2, 3, 4): a block that stopped at an unmapped page, the page then
+  mapped (the block must not keep the old end where it trapped); refills of the old
+  entry's pages under the current ASID, another ASID, G; a new entry over a page another
+  entry maps; two processes with different code at one pc, alternating, with K exceeded.
+- `test_avr32` (stage 0): the `tlbr` case of 18.10.
+
+**Counters (stage 0).** `uam_exec_stats` fields (`hart.h:125-152`), each one increment on
+a path that is already slow, counted always and printed only by `--stats` (decision 3):
+switches (`uam_cpu_xlate_changed_scopes` calls and the full changes at switch sites), page
+changes, page changes that moved `xlate_gen`, of those the ones that did so only because
+of `n_unbounded`, remaps that held and that failed, link epochs by cause (`tc.gen`,
+`xlate_gen`, key), direct links unpatched, ISA walks (x86 and PowerPC walk-cache misses),
+kept data-TLB entries (kept harts), JIT arena flushes. A run without `--stats` prints
+nothing new. The study's windowed counters ("fills within 10 000 instructions of a
+switch") are not landed: they cost a compare on every fill.
+
+**On an AArch64 host:** every stage's unit tests and the firmware rows run on a cross build
+under user-mode emulation, as in step 4 (17.20); no timing.
+
+### 18.6 Expected results, and the bars
+
+From the study (ranges; x86 / PowerPC / MIPS):
+
+| Item | orig | m4 | h4 | h4p, h8p | kpti |
+|---|---|---|---|---|---|
+| 1, kept, data side | at most +3-5 % / +2-3 % / - | at most +15-21 % / +10-15 % / - | at most +25-35 % / +20-28 % / - | as h4 | about 0 (kernel not global) |
+| 1, code side (stage 9) | 0 / 0 | 0-1 % | 1-4 % | | 0-1 % |
+| 2 | 0 | 0 | 0 | 2-2.8x, 5-8x / 1.6-1.8x, 2.5-3.5x / 1.2-1.3x, 1.8-2.4x faster | 0 |
+| 3, links per key | 0-2 % / 1-4 % / an estimate of 1.2-2x | same | same | | 1-3 % |
+| 3, refills and failed fetches | - / - / 0-10 % beyond the line above | | | | |
+
+Item 1's ranges are those of "kernel set kept" less its code share: an upper bound of
+another rule (18.1). On x86 the global-page rule keeps only what the kernel maps global
+and whose path is the same in both spaces, so it may land well below; on PowerPC every
+segment the switch does not rewrite is kept, which for a kernel in its own segments is
+close to the bound. The walk caches are kept too, which the study's runs did not do.
+MIPS's range for links per key is an estimate from the counts (10.8 M unlinks and as many
+relinks through the run loop per orig run, about 1.4 s), not a bound: none could be
+measured (18.4.1).
+
+**The bars.** An item, or a sub-item, that misses its bar is not landed; its stage records
+the measurement and stops.
+
+- **Item 1, per ISA:** on its m4 variant at least +8 % (x86) or +5 % (PowerPC), orig not
+  slower by more than 1 %, and every default board unchanged (gate, emitted code, bench,
+  fuzz A/B). The code side (stage 9) lands only at +3 % or more on h4.
+- **Item 2:** h4p at least 1.5x faster on x86 and on PowerPC; no shared-code variant, bench
+  kernel or fuzz A/B slower beyond its bar.
+- **Item 3:** links per key: MIPS orig at least +10 %, and x86 and PowerPC orig not slower;
+  refill invalidations and failed fetches, each: at least +3 % on some MIPS variant, or half
+  the `xlate_gen` moves of page changes gone by the counter, and nothing slower; the ASID
+  keep (18.4.5): +3 % on MIPS h4 or h8.
+
+### 18.7 Stages
+
+**Landed one at a time on main,** each with `tools/identity.sh base REF` against the commit
+it starts from, one behaviour change per commit, pins and measuring first. Order: 0, 1,
+2, 3, 4, 5, 6, **checkpoint**, 7, 8, 9, 10. Stage 0 also builds the instruments step 6
+uses (section 12's order): the emitted-code check and the `--stats` additions are built
+here once, and step 6 starts on a tree that has them.
+
+| Stage | Goal | Touches | Gate beyond 18.5 | ABI | Size |
+|---|---|---|---|---|---|
+| **0. Instruments** | counters in `--stats`; the emitted-code check (`--jit-code`, `identity.sh code`); `os.c` parameters and the x86 global kernel; `xbench --os` variants; firmware `os-h4`/`os-h4p` per ISA and their six identity rows; the AVR32 fix in a commit of its own with its test (decision 4) | `include/uam/hart.h`, `src/exec/{cpu,tcache,jit,jit_x86,jit_a64,run}.c`, isa x86/ppc walk counters, `isa/avr32/avr32_system.c`, `src/runner/runner.c`, `tools/identity.sh`, `tools/xbench.sh`, `tests/bench/*`, `tests/firmware-{x86,ppc,mips}`, `tests/unit/test_avr32.c`, `tests/meson.build` | no behaviour change but the AVR32 fix (no gate row runs AVR32): gate identical but for the new rows; REF times of every variant recorded | 56 (stats grow) | medium |
+| **1. Links per key** | 18.4.2 | `src/exec/jit.c`, `jit_impl.h`, `test_jitdiff.c` | emitted code identical; MIPS orig bar; x86/PPC not slower | none | small |
+| **2. Refill invalidations** | 18.4.3, with `uam_cpu_xlate_appeared_page` | `isa/mips32/mips_system.c`, `src/exec/cpu.c`, `include/uam/cpu.h`, `test_xlate.c` | MIPS instruction counts equal on every variant; bar | 57 (new call) | small |
+| **3. Failed fetches by page** | 18.4.4, if stage 0's counter shows `n_unbounded` moves | `include/uam/ir.h`, `src/exec/{run,tcache}.c`, `test_xlate.c` | counts equal everywhere; bar | 58 (`uam_block`) | small |
+| **4. Several entries per pc** | K = 4, 8, 16 on h4p/h8p (throwaway), then the chosen K | `src/exec/tcache.c`, `src/include/uam/exec.h`, `test_xlate.c` | PowerPC rows and variant digests identical; bar | none | medium |
+| **5. Scopes in the core** | `uam_xlate.scope`, `uam_cpu_xlate_changed_scopes`, scope bytes, `uam_hart_set_caches`, `keeps_scopes`, the fit check, `--caches`; no ISA keeps yet | `include/uam/{isa,cpu,hart}.h`, `src/exec/{cpu,jit}.c`, `src/machine/seal.c`, runner | identical everywhere (nothing calls the new path); default fill path within noise | 59 | medium |
+| **6. PowerPC classic keeps** | 18.2.3 for segments and BATs; `test_keep` PowerPC part; the PowerPC kept row | `isa/ppc32/ppc_{system,mmu}.c`, `test_keep.c`, `tests/meson.build` | PowerPC bar on m4; the scan's cost (18.2.5) measured on h8 | none | small-medium |
+| **Checkpoint** | the first measured win of item 1 reviewed before the second ISA: the scan or the fill list; whether stage 9 is worth building | this section, if it moved | the user is asked only if a contract of 18.2.3 must change | | |
+| **7. x86-64 keeps** | global pages, regions, the path check, the walk cache's restamp; `test_keep` x86 part; the x86 kept row | `isa/x86/x86_{mmu,system,task}.c`, `x86.h`, `test_keep.c` | x86 bar on m4; kpti unchanged within noise | none | medium |
+| **8. MIPS ASID keep** (optional) | 18.4.5 | `isa/mips32/mips_system.c` | MIPS counts equal; bar | none | small |
+| **9. Kept code** (optional) | `xlate_kept_gen`; kept blocks skip the remap | `include/uam/cpu.h`, `src/exec/{tcache,run}.c` | bar on h4 | 60 | small |
+| **10. Docs** | `docs/jit-perf.md` ("Changes of translation"), `docs/architecture.md`, the hart guide, REDESIGN 3.2, 5.2, 12, 14 and this section as landed | docs | | | small |
+
+The order puts the default-hart changes that need no new interface first (1, 2, 3, 4), so
+the opt-in brick is measured on a tree that has them, and its gain is not counted twice.
+Stage 1 is the smallest change with the largest expected win; stage 2 the smallest
+MIPS-only one. ABI numbers assume every stage lands and no stage of step 6 lands between;
+otherwise each stage that moves the ABI takes the next number when it lands.
+
+**A stage stops and comes back to the user when:** the gate, an instruction count or a
+host checksum moves where this section does not list it; a stage claiming no emitted
+change shows one; a default board's bench, OS variant or fuzz A/B is outside its bar; a
+keep rule turns out to need a property of the guest beyond its architecture's rules; a
+header changes beyond what the stage lists; the AArch64 run of a unit test or firmware row
+differs from the x86-64 one.
+
+### 18.8 Risks
+
+- **The gate has no operating system in it.** Decision 2's rows are the answer; until
+  stage 0 lands, no other stage of this step starts.
+- **A keep rule wrong in a corner** (a region path compared at the wrong level, a BAT that
+  covers half a segment, a scope byte not cleared with its set): `test_keep` runs every
+  case on four configurations; the kept rows run in the gate from stages 6 and 7 on.
+- **The x86 path check reads guest memory at every CR3 load** (four reads per region):
+  under 1 % of a switch's refills with one or two regions; counted and timed on h4, kpti.
+- **The scan at high switch rates** (18.2.5) and **a fuller JIT arena** (item 2): measured
+  at stage 6 and on h8p; K is measured, not guessed.
+- **Links per key and a missed path:** the pend guard is the one known path; `test_jitdiff`
+  drives interrupts between blocks, hooks that move the pc, and code-key changes.
+- **MIPS, an exception hidden:** any slip in 18.4.3 removes or adds a refill and moves an
+  instruction count, which every MIPS variant compares exactly.
+- **The study's figures are upper bounds of other rules** (18.1): item 1's first form keeps
+  only data, and on x86 only global pages with an unchanged path, so it may land below
+  them; the bars allow for it.
+- **No AArch64 host:** correctness under user-mode emulation only; unlinking there costs a
+  cache maintenance per link, so stage 1 is likely worth more on that host than measured.
+
+### 18.9 Departures from 3.2, 5.2, section 12 and section 14
+
+- 5.2's **tagged** brick is not built. Its place in the table is taken by **kept**: "a
+  switch keeps what the ISA proves the same in every space"; tagged stays deferred, with
+  18.1's condition.
+- 5.2: "The ISA module supplies an address-space id ... A switch changes the current id and
+  flushes nothing": no id; a switch drops what changed.
+- 5.2: the translation cache's key "(pc and id; global and fixed mappings exempt)": several
+  entries per pc told apart by their physical pages, no id (18.3).
+- 5.2: "`xlate_gen` splits in two": not in the first form; stage 9 adds `xlate_kept_gen`
+  if it pays.
+- 5.2: "The JIT's link epoch and jump table" carry the id: they carry a value per
+  privilege and code key (18.4.2), which answers 3.2's "every change of privilege unlinks
+  the chained blocks".
+- 3.2's "translated blocks are keyed by virtual pc, one block per pc" stops being true at
+  stage 4; "some invalidations that name an address still drop everything" stays true for
+  Book E, AVR32, Xtensa and MIPS large pages.
+- Section 12's step 5 was "tagged caches" and waited for a heavier workload: it is this
+  section, and stage 0 brings the workload. Section 14's question on what tagging gains
+  on a busy guest is answered by 18.1.
+
+### 18.10 The AVR32 `tlbr` defect
+
+`h_tlb`'s `tlbr` (`avr32_system.c:786-790`) loads TLBEHI from the entry, its ASID field
+included, and calls nothing. Ember's translation reads the current ASID from TLBEHI
+(`tlb_match`, `avr32_system.c:448-449`), and a TLBEHI write that changes it is a full
+change (`:661-664`). After a `tlbr` that brings another ASID, the interpreter translates
+under the new ASID while the JIT's data TLB and the translated blocks still hold the old
+one's answers: the two backends disagree, and the JIT disagrees with ember's own model. It
+is a real defect, in the window between the `tlbr` and the guest's restoring TLBEHI (a
+kernel that dumps its TLB saves and restores TLBEHI around it).
+
+The test: in `tests/unit/test_avr32.c`, with its `tlb_write` helper (`:775-779`), two DTLB
+entries for one virtual page under ASIDs 1 and 2 with other frames; under ASID 1 load the
+page twice (the second from the JIT's data TLB); set MMUCR.DRP to the ASID-2 entry; `tlbr`;
+load the page: the interpreter gives ASID 2's frame, the JIT today ASID 1's. The fix is one
+test, as MIPS `tlbr` has it (`mips_system.c:452-458`): a full change when the entry's ASID
+differs from TLBEHI's. It lands in stage 0, in a commit of its own with the test (decision
+4); no gate row runs AVR32 and no AVR32 toolchain is on the build machine, so the unit test
+is the check.
+
+### 18.11 Decisions
+
+Decision 0 was made by the user on 2026-12-13, after the sizing study; 1 to 5 on
+2026-12-14. Every recommendation of the specification was accepted; the text builds on
+them.
+
+0. **The step is shrunk to three items** (2026-12-13): entries kept across an
+   address-space switch on x86-64 and classic PowerPC, opt-in; several translations per
+   pc; the refill path, MIPS first. Full tagging by guest ASID, PCID or PID or an
+   ember-side space id is deferred until a board runs a busy multi-process operating
+   system (18.1 has the reopen condition and the study's figures). *Not taken: a full tag
+   on every cache now, at about 1 % on every default board.*
+1. **A kept hart may show a guest that breaks its architecture's invalidation rules the
+   old mapping, as the processor would**; the brick's header says so (18.2.3, 18.2.4).
+   *Not taken: kept harts exactly equal to flushed ones for every guest, under which x86
+   keeps nothing and item 1 falls below its bar.*
+2. **Six short OS rows enter the identity gate** (`os-h4` and `os-h4p` on x86-64, PowerPC
+   and MIPS, 200 rounds), plus two opted-in rows from the keep stages; the heavy variants
+   stay in the bench (18.5). *Not taken: no rows (digests compared by hand), or the heavy
+   variants as rows (the gate's time doubles).*
+3. **Cache counters are counted always, on already-slow paths, and printed only by
+   `--stats`** (18.5). *Not taken: a switch of their own, or no counters in the tree.*
+4. **The AVR32 `tlbr` defect is fixed in stage 0,** in its own commit with a test (18.10).
+   *Not taken: listed in TODO.md and left.*
+5. **Book E is not in step 5.** Its `tlbwe` and `tlbivax` are full changes, so a Book E
+   operating system loses to those as MIPS does to its refills, not to PID writes; no
+   Book E multi-process workload exists. The next Book E work is a page-precise `tlbwe`
+   (18.4.3's rule), then TID 0 entries kept at a PID write as a scope. *Not taken: TID 0
+   as a scope in stage 6, unmeasured.*
