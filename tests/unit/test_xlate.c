@@ -4,18 +4,25 @@
  * of a block (with JIT links in place), translations discarded from inside the block that
  * is running, a hart placed too late (in the middle of a run, after a run, after a hook:
  * refused, the machine running on with the harts it has), and a mapping of one page
- * changed (uam_cpu_xlate_changed_page) under data, under code and beside them.
+ * changed (uam_cpu_xlate_changed_page) under data, under code and beside them. Then MIPS
+ * TLB writes (REDESIGN 18.4.3): over an entry of the current ASID, of another ASID, a G
+ * entry and an invalid half; a new entry over a page another entry maps and over a page
+ * nothing mapped; a block that stopped at a page nothing mapped, the page then mapped; a
+ * snapshot restore after a page appeared.
  *
- * The guest is RV32 on RAM at 0x80000000, hand-encoded. Every scenario runs on the
- * interpreter and on the JIT (with chaining) and must give the interpreter's answer.
+ * The guest is RV32 on RAM at 0x80000000, hand-encoded (the MIPS tests: MIPS32
+ * little-endian on RAM at physical 0). Every scenario runs on the interpreter and on the
+ * JIT (with chaining) and must give the interpreter's answer.
  */
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 
+#include "../../isa/mips32/mips.h"
 #include "test_machine.h"
 #include "uam/device.h"
 #include "uam/frames.h"
+#include "uam/isa/mips32.h"
 #include "uam/isa/riscv.h"
 #include "uam/snapshot.h"
 
@@ -554,6 +561,312 @@ static void test_page_snapshot(bool jit)
     tm_free(m);
 }
 
+/* ---- MIPS TLB writes (REDESIGN 18.4.3) ---------------------------------------------- */
+
+/* A little-endian MIPS32 hart on RAM at physical 0 (kseg0 0x80000000), every exception
+ * vector a branch to itself, Status 0 (kernel mode, BEV, EXL and ERL clear), EntryHi's ASID
+ * 1 (the reset TLB's entries, all zero, belong to ASID 0). Mapped pages are in kuseg. */
+#define M_CODE    0x80001000u
+#define M_SCRATCH 0x80000F00u
+#define M_REFILL  0x80000000u   /* the TLB refill vector (EXL clear) */
+#define M_GENERAL 0x80000180u
+#define M_LO_G    0x1u
+#define M_LO_V    0x2u
+#define M_LO_D    0x4u
+#define M_PFN(pa) (((uint32_t)(pa) >> 12) << 6)
+#define M_VD(pa)  (M_PFN(pa) | M_LO_V | M_LO_D)
+
+enum { M_T0 = 8, M_T1 = 9, M_T2 = 10, M_T3 = 11 };
+
+#define M_I(op, rs, rt, imm) ((uint32_t)(op) << 26 | (uint32_t)(rs) << 21 | (uint32_t)(rt) << 16 \
+                              | ((uint32_t)(imm) & 0xFFFF))
+#define M_ADDIU(rt, rs, imm) M_I(0x09, rs, rt, imm)
+#define M_LW(rt, off, base)  M_I(0x23, base, rt, off)
+#define M_BEQ(rs, rt, off)   M_I(0x04, rs, rt, off)   /* off: instructions from the slot */
+#define M_NOP   0x00000000u
+#define M_SPIN  0x1000FFFFu   /* b . */
+#define M_TLBWI 0x42000002u
+#define M_TLBWR 0x42000006u
+
+/* Words at physical address pa, little-endian. */
+static void m_put(uam_machine *m, uint32_t pa, const uint32_t *w, size_t n)
+{
+    for (size_t i = 0; i < n; i++) {
+        const uint8_t b[4] = { (uint8_t)w[i], (uint8_t)(w[i] >> 8), (uint8_t)(w[i] >> 16), (uint8_t)(w[i] >> 24) };
+        CHECK(uam_bus_load_bytes(uam_machine_bus(m), (pa & 0x1FFFFFFFu) + 4 * i, b, 4) == UAM_OK, "load 0x%x", pa);
+    }
+}
+#define M_PUT(m, pa, ...) m_put((m), (pa), (const uint32_t[]){ __VA_ARGS__ }, \
+                                sizeof((const uint32_t[]){ __VA_ARGS__ }) / 4)
+
+static uint32_t m_gpr(uam_machine *m, unsigned r)
+{
+    return (uint32_t)uam_cpu_reg_read(uam_machine_cpu(m, 0), MIPS_REG_OFF(r), 32);
+}
+static void m_setr(uam_machine *m, unsigned r, uint32_t v)
+{
+    uam_cpu_reg_write(uam_machine_cpu(m, 0), MIPS_REG_OFF(r), 32, v);
+}
+static void m_sysw(uam_machine *m, uint32_t id, uint32_t v)
+{
+    CHECK(uam_machine_cpu(m, 0)->isa->sysreg_write(uam_machine_cpu(m, 0), id, v) == UAM_OK, "write CP0 %u", (unsigned)id);
+}
+static uint32_t m_sysr(uam_machine *m, uint32_t id)
+{
+    uint64_t v = 0;
+    CHECK(uam_machine_cpu(m, 0)->isa->sysreg_read(uam_machine_cpu(m, 0), id, &v) == UAM_OK, "read CP0 %u", (unsigned)id);
+    return (uint32_t)v;
+}
+
+/* Run from pc for n instructions, in kernel mode with EXL clear. */
+static void m_run(uam_machine *m, uint32_t pc, uint64_t n)
+{
+    m_sysw(m, CP0_STATUS, 0);
+    uam_machine_cpu(m, 0)->pc = pc;
+    uam_machine_run(m, n);
+}
+
+static uam_machine *m_machine(bool jit)
+{
+    uam_machine *m = tm_new_order(&uam_isa_mips32, false);
+    CHECK(m, "machine init");
+    if (!m)
+        exit(1);
+    CHECK(uam_bus_map_ram(uam_machine_bus(m), "ram", 0, 0x100000) == UAM_OK, "map RAM");
+    if (jit)
+        CHECK(uam_machine_set_jit(m, true), "JIT");
+    tm_seal_at(m, M_CODE);
+    for (uint32_t v = 0; v < 0x400; v += 0x80)
+        M_PUT(m, M_REFILL + v, M_SPIN, M_NOP);
+    m_sysw(m, CP0_STATUS, 0);
+    m_sysw(m, CP0_ENTRYHI, 1);
+    return m;
+}
+
+/* TLBWI (or TLBWR, Random being one entry above Wired) of entry idx, under ASID asid. The
+ * TLB instruction runs at M_SCRATCH; EntryHi keeps the ASID afterwards. */
+static void m_tlb_write(uam_machine *m, uint32_t insn, unsigned idx, uint32_t va, unsigned asid,
+                        uint32_t lo0, uint32_t lo1)
+{
+    m_sysw(m, CP0_INDEX, idx);
+    m_sysw(m, CP0_ENTRYHI, va | asid);
+    m_sysw(m, CP0_ENTRYLO0, lo0);
+    m_sysw(m, CP0_ENTRYLO1, lo1);
+    m_sysw(m, CP0_PAGEMASK, 0);
+    M_PUT(m, M_SCRATCH, insn, M_SPIN, M_NOP);
+    m_run(m, M_SCRATCH, 4);
+    EQ64(uam_machine_cpu(m, 0)->pc, M_SCRATCH + 4, "the TLB write ran");
+}
+#define m_tlbwi(m, idx, va, asid, lo0, lo1) m_tlb_write((m), M_TLBWI, (idx), (va), (asid), (lo0), (lo1))
+
+/* Two loads, of t0's and t3's addresses, into t1 and t2: true if both ran (no exception).
+ * Run twice before a TLB write, so that the JIT's data TLB holds both pages. */
+#define M_LOADS (M_CODE + 0x100)
+static bool m_loads(uam_machine *m, uint32_t a, uint32_t b)
+{
+    m_setr(m, M_T0, a);
+    m_setr(m, M_T3, b);
+    m_setr(m, M_T1, 0xDEAD);
+    m_setr(m, M_T2, 0xDEAD);
+    m_run(m, M_LOADS, 8);
+    return uam_machine_cpu(m, 0)->pc == M_LOADS + 8;
+}
+
+/* The hart took a TLB refill on a load or fetch at EPC epc. */
+static void m_expect_refill(uam_machine *m, uint32_t epc, bool bd, const char *what)
+{
+    CHECK(uam_machine_cpu(m, 0)->pc == M_REFILL, "%s: at the refill vector (pc 0x%llx)", what,
+          (unsigned long long)uam_machine_cpu(m, 0)->pc);
+    EQ64((m_sysr(m, CP0_CAUSE) & CAUSE_EXC_MASK) >> CAUSE_EXC_SHIFT, EXC_TLBL, what);
+    EQ64(m_sysr(m, CP0_EPC), epc, what);
+    CHECK(!(m_sysr(m, CP0_CAUSE) & CAUSE_BD) == !bd, "%s: Cause.BD %s", what, bd ? "set" : "clear");
+}
+
+/* Data at the frames: word 0 of frame 0x20000 + 0x1000 * i is 0x100 + i. */
+static void m_frames(uam_machine *m)
+{
+    for (uint32_t i = 0; i < 16; i++)
+        M_PUT(m, 0x20000u + 0x1000u * i, 0x100u + i);
+    M_PUT(m, M_LOADS, M_LW(M_T1, 0, M_T0), M_LW(M_T2, 0, M_T3), M_SPIN, M_NOP);
+}
+#define M_FRAME(i) (0x20000u + 0x1000u * (i))
+
+/* A TLB write over an entry whose pages were read (their data-TLB entries made), the
+ * entry's ASID the current one, another one, or G (the reads first ran under it): every
+ * load of the old pages afterwards takes a refill, and a page the write leaves as it was
+ * keeps its data. */
+static void test_mips_old_entry(bool jit)
+{
+    uam_machine *m = m_machine(jit);
+    m_frames(m);
+
+    /* the current ASID: entry 1 at 0x400000, then rewritten to 0x600000 */
+    m_tlbwi(m, 1, 0x00400000u, 1, M_VD(M_FRAME(0)), M_VD(M_FRAME(1)));
+    for (int k = 0; k < 2; k++)
+        CHECK(m_loads(m, 0x00400000u, 0x00401000u), "the old entry's pages read");
+    EQ64(m_gpr(m, M_T1), 0x100, "even page");
+    EQ64(m_gpr(m, M_T2), 0x101, "odd page");
+    m_tlbwi(m, 1, 0x00600000u, 1, M_VD(M_FRAME(2)), M_VD(M_FRAME(3)));
+    CHECK(!m_loads(m, 0x00400000u, 0x00401000u), "the old even page: gone");
+    m_expect_refill(m, M_LOADS, false, "ASID: the old even page");
+    CHECK(!m_loads(m, 0x00401000u, 0x00401000u), "the old odd page: gone");
+    m_expect_refill(m, M_LOADS, false, "ASID: the old odd page");
+    CHECK(m_loads(m, 0x00600000u, 0x00601000u), "the new entry's pages");
+    EQ64(m_gpr(m, M_T1), 0x102, "new even page");
+    EQ64(m_gpr(m, M_T2), 0x103, "new odd page");
+
+    /* G: entry 2 at 0x700000 global, then rewritten to an ASID entry elsewhere */
+    m_tlbwi(m, 2, 0x00700000u, 1, M_VD(M_FRAME(4)) | M_LO_G, M_VD(M_FRAME(5)) | M_LO_G);
+    for (int k = 0; k < 2; k++)
+        CHECK(m_loads(m, 0x00700000u, 0x00701000u), "the G entry's pages read");
+    EQ64(m_gpr(m, M_T2), 0x105, "G odd page");
+    m_tlbwi(m, 2, 0x00780000u, 1, M_VD(M_FRAME(6)), M_VD(M_FRAME(7)));
+    CHECK(!m_loads(m, 0x00700000u, 0x00700000u), "the old G even page: gone");
+    m_expect_refill(m, M_LOADS, false, "G: the old even page");
+    CHECK(!m_loads(m, 0x00701000u, 0x00701000u), "the old G odd page: gone");
+    m_expect_refill(m, M_LOADS, false, "G: the old odd page");
+
+    /* another ASID: entry 3 at 0x500000 under ASID 2, read under it; back to ASID 1, the
+     * entry rewritten (ASID 1, elsewhere); under ASID 2 again, its pages are gone */
+    m_tlbwi(m, 3, 0x00500000u, 2, M_VD(M_FRAME(8)), M_VD(M_FRAME(9)));
+    for (int k = 0; k < 2; k++)
+        CHECK(m_loads(m, 0x00500000u, 0x00501000u), "ASID 2's pages read");
+    EQ64(m_gpr(m, M_T1), 0x108, "ASID 2 even page");
+    m_sysw(m, CP0_ENTRYHI, 1);
+    CHECK(!m_loads(m, 0x00500000u, 0x00500000u), "under ASID 1: no mapping");
+    m_expect_refill(m, M_LOADS, false, "ASID 1 at ASID 2's page");
+    m_tlbwi(m, 3, 0x00580000u, 1, M_VD(M_FRAME(10)), M_VD(M_FRAME(11)));
+    CHECK(m_loads(m, 0x00580000u, 0x00581000u), "the rewritten entry's pages");
+    EQ64(m_gpr(m, M_T2), 0x10B, "rewritten odd page");
+    m_sysw(m, CP0_ENTRYHI, 2);
+    CHECK(!m_loads(m, 0x00500000u, 0x00500000u), "ASID 2 again: its old page is gone");
+    m_expect_refill(m, M_LOADS, false, "ASID 2: the old page");
+    m_sysw(m, CP0_ENTRYHI, 1);
+
+    /* an invalid half: entry 4's odd page not valid, the entry rewritten with it valid and
+     * the even page unchanged */
+    m_tlbwi(m, 4, 0x00800000u, 1, M_VD(M_FRAME(12)), M_PFN(M_FRAME(13)));
+    for (int k = 0; k < 2; k++)
+        CHECK(m_loads(m, 0x00800000u, 0x00800000u), "the valid half read");
+    CHECK(!m_loads(m, 0x00801000u, 0x00801000u), "the invalid half faults");
+    EQ64((m_sysr(m, CP0_CAUSE) & CAUSE_EXC_MASK) >> CAUSE_EXC_SHIFT, EXC_TLBL, "TLB invalid");
+    EQ64(uam_machine_cpu(m, 0)->pc, M_GENERAL, "TLB invalid: the general vector");
+    m_tlbwi(m, 4, 0x00800000u, 1, M_VD(M_FRAME(12)), M_VD(M_FRAME(13)));
+    CHECK(m_loads(m, 0x00800000u, 0x00801000u), "both halves now");
+    EQ64(m_gpr(m, M_T1), 0x10C, "the even half as it was");
+    EQ64(m_gpr(m, M_T2), 0x10D, "the odd half, valid now");
+    tm_free(m);
+}
+
+/* A new entry over a page another entry maps (a lower index, which tlb_match finds
+ * first): the page's data-TLB entry goes and the new frame is read. And a new entry over a
+ * page nothing mapped: its data is read at once. */
+static void test_mips_new_entry(bool jit)
+{
+    uam_machine *m = m_machine(jit);
+    m_frames(m);
+    m_tlbwi(m, 5, 0x00900000u, 1, M_VD(M_FRAME(0)), M_VD(M_FRAME(1)));
+    for (int k = 0; k < 2; k++)
+        CHECK(m_loads(m, 0x00900000u, 0x00901000u), "entry 5's pages read");
+    EQ64(m_gpr(m, M_T1), 0x100, "entry 5 even page");
+    m_tlbwi(m, 0, 0x00900000u, 1, M_VD(M_FRAME(2)), M_PFN(M_FRAME(3)));
+    CHECK(m_loads(m, 0x00900000u, 0x00900000u), "entry 0 over entry 5");
+    EQ64(m_gpr(m, M_T1), 0x102, "entry 0's frame");
+    CHECK(!m_loads(m, 0x00901000u, 0x00901000u), "entry 0's invalid half answers now");
+    EQ64(uam_machine_cpu(m, 0)->pc, M_GENERAL, "TLB invalid over a valid page");
+    /* a higher index under a lower one changes nothing */
+    m_tlbwi(m, 6, 0x00900000u, 1, M_VD(M_FRAME(4)), M_VD(M_FRAME(5)));
+    CHECK(m_loads(m, 0x00900000u, 0x00900000u), "entry 0 still answers");
+    EQ64(m_gpr(m, M_T1), 0x102, "entry 0's frame still");
+
+    /* a page nothing maps: a refill; then mapped, read */
+    CHECK(!m_loads(m, 0x00A00000u, 0x00A00000u), "unmapped");
+    m_expect_refill(m, M_LOADS, false, "an unmapped page");
+    m_tlbwi(m, 7, 0x00A00000u, 1, M_VD(M_FRAME(6)), M_VD(M_FRAME(7)));
+    for (int k = 0; k < 2; k++)
+        CHECK(m_loads(m, 0x00A00000u, 0x00A01000u), "mapped now");
+    EQ64(m_gpr(m, M_T1), 0x106, "the new even page");
+    EQ64(m_gpr(m, M_T2), 0x107, "the new odd page");
+    /* TLBWR (Random above Wired) over it all: whatever it replaces, the results hold */
+    m_tlb_write(m, M_TLBWR, 0, 0x00A00000u, 1, M_VD(M_FRAME(8)), M_VD(M_FRAME(9)));
+    CHECK(m_loads(m, 0x00A00000u, 0x00A01000u), "after TLBWR");
+    CHECK(m_gpr(m, M_T1) == 0x106 || m_gpr(m, M_T1) == 0x108, "even page: one of the two entries");
+    tm_free(m);
+}
+
+/* A block that stopped at a page nothing maps: a branch at the end of a page whose delay
+ * slot lies on it (the slot's fetch takes a refill, BD), and straight code running into it.
+ * Another entry then maps the page: the branch and its slot run (the block must not keep
+ * the end where it trapped), and so does the code after the page boundary. */
+static void test_mips_fetch_appeared(bool jit)
+{
+    uam_machine *m = m_machine(jit);
+    m_tlbwi(m, 1, 0x00B00000u, 1, M_VD(M_FRAME(0)), M_VD(M_FRAME(1)));
+    M_PUT(m, M_FRAME(1) + 0xFF4u, M_ADDIU(M_T1, M_T1, 1), M_ADDIU(M_T1, M_T1, 1), M_BEQ(0, 0, 1));   /* to 0xB02004 */
+    M_PUT(m, M_FRAME(2), M_ADDIU(M_T2, M_T2, 1), M_SPIN, M_NOP, M_SPIN, M_NOP);
+    m_setr(m, M_T1, 0);
+    m_setr(m, M_T2, 0);
+    for (int k = 0; k < 2; k++) {
+        m_run(m, 0x00B01FFCu, 8);
+        m_expect_refill(m, 0x00B01FFCu, true, "the slot's page unmapped");
+        m_run(m, 0x00B01FF4u, 8);
+        m_expect_refill(m, 0x00B01FFCu, true, "the slot's page unmapped, from the block's start");
+    }
+    EQ64(m_gpr(m, M_T1), 4, "the instructions before the branch ran");
+    EQ64(m_gpr(m, M_T2), 0, "the slot did not run");
+    m_tlbwi(m, 2, 0x00B02000u, 1, M_VD(M_FRAME(2)), M_VD(M_FRAME(3)));
+    m_run(m, 0x00B01FFCu, 8);
+    EQ64(uam_machine_cpu(m, 0)->pc, 0x00B02004u, "the branch and its slot ran");
+    EQ64(m_gpr(m, M_T2), 1, "the slot");
+    m_run(m, 0x00B01FF4u, 8);
+    EQ64(uam_machine_cpu(m, 0)->pc, 0x00B02004u, "from the block's start too");
+    EQ64(m_gpr(m, M_T1), 6, "the instructions before the branch");
+    EQ64(m_gpr(m, M_T2), 2, "the slot again");
+
+    /* straight code over the end of entry 3's odd page into a page nothing maps */
+    m_tlbwi(m, 3, 0x00C00000u, 1, M_VD(M_FRAME(4)), M_VD(M_FRAME(5)));
+    M_PUT(m, M_FRAME(5) + 0xFF8u, M_ADDIU(M_T1, M_T1, 1), M_ADDIU(M_T1, M_T1, 1));
+    M_PUT(m, M_FRAME(6), M_ADDIU(M_T2, M_T2, 1), M_SPIN, M_NOP);
+    m_setr(m, M_T1, 0);
+    m_setr(m, M_T2, 0);
+    for (int k = 0; k < 2; k++) {
+        m_run(m, 0x00C01FF8u, 8);
+        m_expect_refill(m, 0x00C02000u, false, "the next page unmapped");
+    }
+    EQ64(m_gpr(m, M_T1), 4, "the code before the page boundary ran");
+    m_tlbwi(m, 4, 0x00C02000u, 1, M_VD(M_FRAME(6)), M_VD(M_FRAME(7)));
+    m_run(m, 0x00C01FF8u, 7);
+    EQ64(uam_machine_cpu(m, 0)->pc, 0x00C02004u, "ran on into the mapped page");
+    EQ64(m_gpr(m, M_T1), 6, "before the boundary");
+    EQ64(m_gpr(m, M_T2), 1, "after it");
+    tm_free(m);
+}
+
+/* A snapshot taken while a page has no translation; the page then mapped and read; the
+ * restore takes the mapping away again, and a read of the page takes a refill (the data
+ * TLB must not keep what it filled after the snapshot). */
+static void test_mips_appeared_snapshot(bool jit)
+{
+    uam_machine *m = m_machine(jit);
+    m_frames(m);
+    m_tlbwi(m, 1, 0x00400000u, 1, M_VD(M_FRAME(0)), M_VD(M_FRAME(1)));
+    for (int k = 0; k < 2; k++)
+        CHECK(m_loads(m, 0x00400000u, 0x00401000u), "entry 1's pages");
+    uam_snapshot *snap = NULL;
+    CHECK(uam_snapshot_take(m, &snap) == UAM_OK, "snapshot");
+    m_tlbwi(m, 2, 0x00D00000u, 1, M_VD(M_FRAME(2)), M_VD(M_FRAME(3)));
+    for (int k = 0; k < 2; k++)
+        CHECK(m_loads(m, 0x00D00000u, 0x00D01000u), "the page that appeared");
+    EQ64(m_gpr(m, M_T1), 0x102, "its data");
+    CHECK(uam_snapshot_restore(m, snap) == UAM_OK, "restore");
+    CHECK(!m_loads(m, 0x00D00000u, 0x00D00000u), "after the restore: not mapped");
+    m_expect_refill(m, M_LOADS, false, "the restored TLB");
+    CHECK(m_loads(m, 0x00400000u, 0x00401000u), "entry 1's pages still");
+    EQ64(m_gpr(m, M_T2), 0x101, "entry 1's odd page");
+    uam_snapshot_free(snap);
+    tm_free(m);
+}
+
 int main(void)
 {
     for (int jit = 0; jit < 2; jit++) {
@@ -566,6 +879,10 @@ int main(void)
         test_page_remap(jit);
         test_page_remap_big(jit);
         test_page_snapshot(jit);
+        test_mips_old_entry(jit);
+        test_mips_new_entry(jit);
+        test_mips_fetch_appeared(jit);
+        test_mips_appeared_snapshot(jit);
     }
     printf("test_xlate: %d/%d checks passed\n", n_checks - n_failed, n_checks);
     return n_failed ? 1 : 0;
