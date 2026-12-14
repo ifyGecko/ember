@@ -354,7 +354,8 @@ static void call_bridge_(uam_jit *j, const void *fn, const char *name)
 {
     const size_t at = j->n;
     mov_imm(j, X16, (uint64_t)(uintptr_t)fn);
-    jit_reloc(j, at, name);
+    if (__builtin_expect(j->code_out != NULL, 0))   /* only while --jit-code writes */
+        jit_reloc(j, at, name);
     g32(j, 0xD63F0000u | X16 << 5);                    /* blr x16 */
 }
 

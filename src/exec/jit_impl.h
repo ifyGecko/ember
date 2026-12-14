@@ -304,7 +304,7 @@ void     jit_mark(uam_jit *j, unsigned kind, uint32_t idx);
 /* The code from `at` to the end of the code so far places the host address of `name`
  * (a bridge's or helper's entry) as an immediate: --jit-code writes those bytes as
  * {name}. Records nothing unless the file is open; never changes what is emitted. */
-void     jit_reloc(uam_jit *j, size_t at, const char *name);
+void     jit_reloc(uam_jit *j, size_t at, const char *name) __attribute__((cold));
 /* Make room for `need` elements of `size` bytes in *p; on failure the block is not
  * compiled (j->overflow). */
 bool     jit_grow(uam_jit *j, void *p, uint32_t *cap, uint32_t need, size_t size);

@@ -45,9 +45,11 @@ void uam_cpu_observe_interrupt_(uam_cpu *cpu, uint64_t from_pc, uint64_t handler
 }
 
 /* Drop the data-TLB entries a mapping containing vaddr may have made: in each set, those
- * of the pages that share vaddr's unit of that set's largest mapping size. */
-static void dtlb_drop(uam_cpu *cpu, uint64_t vaddr)
+ * of the pages that share vaddr's unit of that set's largest mapping size. Returns how
+ * many it dropped (counted here, added to the statistics once by the caller). */
+static uint64_t dtlb_drop(uam_cpu *cpu, uint64_t vaddr)
 {
+    uint64_t dropped = 0;
     for (unsigned s = 0; s < UAM_DTLB_SETS; s++) {
         if (cpu->dtlb_clean & 1u << s)
             continue;
@@ -60,21 +62,22 @@ static void dtlb_drop(uam_cpu *cpu, uint64_t vaddr)
             uint64_t *wt = uam_cpu_dtlb_ent(cpu, s, UAM_DTLB_WT, i);
             if (*rt != UAM_DTLB_NONE && *rt >> (sh - UAM_PAGE_SHIFT) == unit) {
                 *rt = UAM_DTLB_NONE;
-                cpu->dtlb_page_drops++;
+                dropped++;
             }
             if (*wt != UAM_DTLB_NONE && (*wt & ~UAM_DTLB_CODE) >> (sh - UAM_PAGE_SHIFT) == unit) {
                 *wt = UAM_DTLB_NONE;
-                cpu->dtlb_page_drops++;
+                dropped++;
             }
         }
     }
+    return dropped;
 }
 
 void uam_cpu_xlate_changed_page(uam_cpu *cpu, uint64_t vaddr)
 {
     cpu->xlate_pages++;
     cpu->xlate_page_calls++;
-    dtlb_drop(cpu, vaddr);
+    cpu->dtlb_page_drops += dtlb_drop(cpu, vaddr);
     if (cpu->code_cache && !uam_tcache_code_at(cpu->code_cache, vaddr))
         return;
     cpu->xlate_page_code++;

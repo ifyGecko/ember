@@ -1433,11 +1433,13 @@ void uam_jit_run(uam_jit *j, const uam_block *blk, uint64_t *temps, uam_jit_chai
             else
                 x->stats.jit_epochs_key++;
         }
+        uint64_t unlinked = 0;
         for (uint32_t k = 0; k < j->n_linked; k++)
             if (j->linked[k].gen == j->arena_gen) {   /* else gone with its code */
                 link_direct(j, j->linked[k].slot, NULL);
-                x->stats.jit_unlinks++;
+                unlinked++;
             }
+        x->stats.jit_unlinks += unlinked;
         j->n_linked = 0;
         j->key_valid = true;
         j->key_tc = x->tc.gen;

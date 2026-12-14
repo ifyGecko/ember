@@ -363,7 +363,8 @@ static void call_bridge_(uam_jit *j, const void *fn, const char *name)
 {
     const size_t at = j->n;
     mov_imm(j, RAX, (uint64_t)(uintptr_t)fn);
-    jit_reloc(j, at, name);
+    if (__builtin_expect(j->code_out != NULL, 0))   /* only while --jit-code writes */
+        jit_reloc(j, at, name);
     g8(j, 0xFF); modrm_reg(j, 2, RAX);             /* call rax */
 }
 
