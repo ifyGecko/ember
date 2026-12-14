@@ -90,6 +90,7 @@ enum { EV_UNREC = 0x00, EV_MULTI = 0x04, EV_NMI = 0x10, EV_BKPT = 0x1C, EV_PRIV 
 #define RETE  0xD603u
 #define BKPT  0xD673u                 /* breakpoint */
 #define TLBW  0xD663u
+#define TLBR  0xD643u
 static uint32_t MOVI(unsigned rd, unsigned k8) { return 0x3000u | (k8 & 0xFF) << 4 | rd; }
 static uint32_t LDW(unsigned rd, unsigned rp, unsigned d) { return 0x6000u | rp << 9 | (d >> 2) << 4 | rd; }
 static uint32_t STW(unsigned rp, unsigned d, unsigned rs) { return 0x8100u | rp << 9 | (d >> 2) << 4 | rs; }
@@ -108,6 +109,7 @@ static void test_encodings(void)
     enc(RETE, 2, A32_RETE_16, "rete");
     enc(BKPT, 2, A32_BREAKPOINT_16, "breakpoint");
     enc(TLBW, 2, A32_TLBW_16, "tlbw");
+    enc(TLBR, 2, A32_TLBR_16, "tlbr");
     enc(MOVI(8, 0x55), 2, A32_MOV_RI_16, "mov r8, 0x55");
     enc(LDW(0, 1, 0), 2, A32_LD_W_DISP_16, "ld.w r0, r1[0]");
     enc(LDW(12, 12, 0), 2, A32_LD_W_DISP_16, "ld.w r12, r12[0]");
@@ -859,6 +861,36 @@ static void test_mmu(bool jit)
     done(m, jit);
 }
 
+/* tlbr loads TLBEHI from the entry, its ASID included (the AVR32 tlbr defect of REDESIGN 18.10): an entry of
+ * another ASID changes what the current ASID translates, on the JIT's data TLB as in the
+ * interpreter. Two DTLB entries map one page under ASIDs 1 and 2 to other frames; under
+ * ASID 1 the page is loaded twice (the second load from the data TLB, on the JIT), tlbr
+ * reads the ASID-2 entry, and the next load must see ASID 2's frame. */
+static void test_tlbr_asid(bool jit)
+{
+    uam_machine *m = machine(&uam_avr32b_ref, jit);
+    const uint32_t code = 0x80000000u + CODE_OFF;
+    sysw(m, A_SR, MODE(M_SUP));
+    tlb_write(m, false, 0, 0x00400000u | 1, LO(0x00030000u, 0, 2, 1));   /* ASID 1, 4 KB, priv RW */
+    tlb_write(m, false, 1, 0x00400000u | 2, LO(0x00040000u, 0, 2, 1));   /* ASID 2: another frame */
+    p32(m, 0x00030010u, 0x11111111u);
+    p32(m, 0x00040010u, 0x22222222u);
+    sysw(m, A_MMUCR, (sysr(m, A_MMUCR) & ~(63u << 14)) | 1u << 14 | 1);   /* DRP: the ASID-2 entry; paging */
+    sysw(m, A_TLBEHI, 1);
+    uint32_t a = p16(m, code, LDW(0, 1, 0));
+    a = p16(m, a, LDW(2, 1, 0));
+    a = p16(m, a, TLBR);
+    a = p16(m, a, LDW(3, 1, 0));
+    p16(m, a, SPIN);
+    setr(m, 1, 0x00400010u);
+    run(m, code, 4);
+    EQ64(r(m, 0), 0x11111111u, "tlbr: ASID 1's frame");
+    EQ64(r(m, 2), 0x11111111u, "tlbr: again (on the JIT, from its data TLB)");
+    EQ64(sysr(m, A_TLBEHI) & 0xFF, 2, "tlbr: TLBEHI holds the entry's ASID");
+    EQ64(r(m, 3), 0x22222222u, "tlbr: then ASID 2's frame");
+    done(m, jit);
+}
+
 /* ---- the debugger view --------------------------------------------------------------- */
 
 enum { G_SP = 13, G_LR = 14, G_PC = 15, G_SR = 16, G_N = 17 };
@@ -1008,6 +1040,7 @@ int main(void)
         test_rete(&b_noshadow, jit);
         test_mpu(jit);
         test_mmu(jit);
+        test_tlbr_asid(jit);
     }
     printf("test_avr32: %d/%d checks passed\n", n_checks - n_failed, n_checks);
     return n_failed ? 1 : 0;

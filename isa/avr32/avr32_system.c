@@ -785,8 +785,11 @@ static uint64_t h_tlb(void *env, uint64_t op, uint64_t b, uint64_t c, uam_status
     unsigned ptr = (s->mmucr >> (ins ? 26 : 14)) & 63;
     if (op == 0) {                         /* tlbr */
         if (ptr < s->cfg.mmu_entries) {
+            const uint32_t old = s->tlbehi;
             s->tlbehi = (t[ptr].hi & ~(1u << 8)) | (ins ? 1u << 8 : 0);
             s->tlbelo = t[ptr].lo;
+            if ((old ^ s->tlbehi) & 0xFF)
+                uam_cpu_xlate_changed(cpu);   /* the entry's ASID is now the current one */
         }
     } else if (op == 1) {                  /* tlbw */
         if (ptr < s->cfg.mmu_entries) {
