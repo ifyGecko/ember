@@ -122,6 +122,7 @@ uam_status uam_ppc_configure(uam_hart *hart, const uam_ppc_config *cfg)
     if (model != UAM_OK)
         return model;
     ppc_st(cpu)->cfg = *cfg;
+    ppc_xmode_update(cpu);
     return UAM_OK;
 }
 
@@ -812,6 +813,7 @@ static uam_status ppc_init(uam_cpu *cpu)
         return UAM_ERR_NOMEM;
     cpu->isa_state = s;
     s->cfg = uam_ppc_ref;
+    ppc_xmode_update(cpu);
     s->cpu = cpu;
     uam_timer_init(&s->dec_timer, dec_fire, cpu);
     uam_timer_init(&s->fit_timer, ppc_booke_timer_fire, cpu);
@@ -852,6 +854,7 @@ static void ppc_reset(uam_cpu *cpu, uint64_t entry)
     memset(&s->s, 0, sizeof(s->s));
     memset(s->impl_spr, 0, sizeof(s->impl_spr));
     s->hfault = PPC_HF_NONE;
+    ppc_xmode_update(cpu);
     ppc_tlb_flush(s);
     for (size_t i = 0; i < cpu->regfile_size; i++)
         cpu->regfile[i] = 0;

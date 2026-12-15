@@ -228,6 +228,9 @@ typedef struct ppc_state {
     uam_timer              dec_timer;
     uint8_t                intlines;  /* levels of UAM_PPC_IRQ_INT(0..7) */
     bool                   sreset_level, mcp_level;
+    /* How ppc_translate translates (ppc_xmode_update): PPC_XMODE_CLASSIC, _BOOKE (the
+     * model), or _KEPT (classic, on a hart whose caches are kept: each answer's scope). */
+    uint8_t                xmode;
     uint64_t               taken_lines;  /* irq_lines: what the last interrupt came from */
     unsigned               hfault;    /* PPC_HF_*, for the failing helper */
     uint32_t               hf_ea, hf_dsisr;
@@ -277,6 +280,11 @@ void       ppc_checkstop(uam_cpu *cpu, uint32_t pc);
 uam_cpu   *ppc_next_hart(uam_cpu *cpu);
 
 static inline bool ppc_booke(const ppc_state *s) { return s->cfg.model == UAM_PPC_MODEL_BOOKE; }
+enum { PPC_XMODE_CLASSIC, PPC_XMODE_BOOKE, PPC_XMODE_KEPT };
+/* Set xmode from the model and from whether the hart's caches are kept (cpu->dtlb_scope,
+ * allocated at sealing before the reset sealing does): at init, at uam_ppc_configure and
+ * at every reset. */
+void ppc_xmode_update(uam_cpu *cpu);
 
 /* ppc_booke.c: the Book E operating environment */
 bool       ppc_booke_config_ok(const uam_ppc_config *c);

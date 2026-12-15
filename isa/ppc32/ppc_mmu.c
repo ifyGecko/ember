@@ -211,7 +211,7 @@ static uam_status xlate(uam_cpu *cpu, uint32_t ea, bool fetch, bool store, bool 
 }
 
 /*
- * xlate on a hart whose caches are kept (cpu->dtlb_scope), with the answer's scope: an
+ * xlate on a hart whose caches are kept (PPC_XMODE_KEPT), with the answer's scope: an
  * answer that came from registers alone came through a BAT or with translation off (the
  * software TLB holds only BAT and hashed-table answers, regs telling them apart), every
  * other one through its segment register. Apart, so the default path's xlate stays as it
@@ -225,14 +225,24 @@ static __attribute__((noinline)) uam_status xlate_scoped(uam_cpu *cpu, uint32_t 
     return st;
 }
 
+void ppc_xmode_update(uam_cpu *cpu)
+{
+    ppc_state *s = ppc_st(cpu);
+    s->xmode = ppc_booke(s) ? PPC_XMODE_BOOKE : cpu->dtlb_scope ? PPC_XMODE_KEPT : PPC_XMODE_CLASSIC;
+}
+
+/* One test of xmode, where there was one of the model: a classic hart that does not keep
+ * takes xlate as it was before scopes. */
 uam_status ppc_translate(uam_cpu *cpu, uint64_t vaddr, uam_xlate_kind kind, uam_xlate *out)
 {
-    if (ppc_booke(ppc_st(cpu)))
-        return ppc_booke_translate(cpu, (uint32_t)vaddr, kind == UAM_XLATE_FETCH,
-                                   kind == UAM_XLATE_STORE, kind == UAM_XLATE_DEBUG, out);
-    if (__builtin_expect(cpu->dtlb_scope != NULL, 0))
+    const ppc_state *s = ppc_st(cpu);
+    if (__builtin_expect(s->xmode != PPC_XMODE_CLASSIC, 0)) {
+        if (s->xmode == PPC_XMODE_BOOKE)
+            return ppc_booke_translate(cpu, (uint32_t)vaddr, kind == UAM_XLATE_FETCH,
+                                       kind == UAM_XLATE_STORE, kind == UAM_XLATE_DEBUG, out);
         return xlate_scoped(cpu, (uint32_t)vaddr, kind == UAM_XLATE_FETCH,
                             kind == UAM_XLATE_STORE, kind == UAM_XLATE_DEBUG, out);
+    }
     return xlate(cpu, (uint32_t)vaddr, kind == UAM_XLATE_FETCH, kind == UAM_XLATE_STORE,
                  kind == UAM_XLATE_DEBUG, out);
 }
