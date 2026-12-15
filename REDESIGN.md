@@ -1,11 +1,12 @@
 # REDESIGN: a framework of bricks
 
-Status: steps 1 to 4 of section 12 are done (2026-12-06, 2026-12-08, 2026-12-10 and
-2026-12-13): the cache fixes of the default hart; the model of section 4, which is what the
-tree is built on; the contracts of every kind, section 16; and the register tables and the
-software float core, section 17. Sections 4.5 to 4.10 describe the model as it landed,
-sections 16 and 17 the contracts and libraries as they landed (16.12 and 17.23 say how).
-Steps 5 and 6 are specified (2026-12-14), sections 18 and 19, and not yet built.
+Status: steps 1 to 5 of section 12 are done (2026-12-06, 2026-12-08, 2026-12-10,
+2026-12-13 and 2026-12-15): the cache fixes of the default hart; the model of section 4,
+which is what the tree is built on; the contracts of every kind, section 16; the register
+tables and the software float core, section 17; and kept caches, several translations per
+pc and the refill path, section 18. Sections 4.5 to 4.10 describe the model as it landed,
+sections 16, 17 and 18 the contracts, libraries and caches as they landed (16.12, 17.23
+and 18.7 say how). Step 6 is specified (2026-12-14), section 19, and not yet built.
 This document replaces every earlier version of itself.
 
 Ember has been used for emulating and fuzzing embedded firmware, and its defaults lean that
@@ -192,23 +193,18 @@ Speed:
 - **Block-at-a-time translation,** guest registers in memory between blocks.
 - **A guest operating system throws cached work away** (audited, and measured since on
   `tools/xbench.sh --os`; `docs/jit-perf.md`, "Changes of translation"). Three of the
-  losses first listed here are fixed (5.2). What stands:
-  - every address-space switch calls `uam_cpu_xlate_changed`: the data TLB (4 sets of
-    2 x 1024 entries, a set per privilege class) is cleared, every chain link is unpatched
-    one by one, the ISA's walk cache is dropped, and each translated block re-runs
-    `isa->translate` at its next lookup. Nothing is tagged with an address-space id; x86
-    has no PCID, ARM models no ASID;
-  - **every change of privilege unlinks the chained blocks** (the link epoch moves): each
-    system call and interrupt. 4.66 M epochs on MIPS in the workload;
-  - a block whose mapping went away is dropped at its next lookup and lifted again when the
-    mapping returns: 336 016 times on MIPS in the workload, most of what that guest still
-    pays;
+  losses first listed here were fixed in step 1 (5.2) and three more in step 5 (section
+  18): a change of privilege or code key unlinks nothing, a block whose mapping went away
+  stays for when it returns, and a pc keeps up to eight blocks. What stands:
+  - every address-space switch on a default hart calls `uam_cpu_xlate_changed`: the data
+    TLB (4 sets of 2 x 1024 entries, a set per privilege class) is cleared, every chain
+    link is unpatched, the ISA's walk cache is dropped, and each translated block re-runs
+    `isa->translate` at its next lookup. A hart a board opts into the kept brick (5.2;
+    x86-64, classic PowerPC and MIPS) drops only what its ISA cannot prove unchanged.
+    Nothing is tagged with an address-space id; x86 has no PCID, ARM models no ASID;
   - some invalidations that name an address still drop everything (Book E, AVR32, Xtensa,
     MIPS pages larger than 4 KiB), and so do mode changes outside PowerPC (MIPS
-    `Status.ERL`, ARM `SCTLR.M`, x86 CR0/CR4/`EFER.NXE`, SMM entry and exit);
-  - translated blocks are keyed by virtual pc, one block per pc: two processes with
-    different code at one address evict each other at every switch, and so does code run
-    under two privilege keys.
+    `Status.ERL`, ARM `SCTLR.M`, x86 CR0/CR4/`EFER.NXE`, SMM entry and exit).
 - **A translation cache per processor.** 64 processors translate one kernel 64 times.
 - **Reloaded code is retranslated** (overlays, programs copied into place again and again).
 - **Time is skipped only when every processor waits.** A waiting processor gives up its
@@ -910,8 +906,9 @@ Measured on a guest that behaves like an operating system (`tools/xbench.sh --os
 paging, system calls, timer interrupts, single-page invalidations, address-space
 switches), JIT, before and after the three: MIPS 3.30 s to 2.36 s (1.40x), x86-64 0.613 s
 to 0.094 s (6.5x), PowerPC 0.492 s to 0.073 s (6.7x). The bare-metal bench and the fuzz
-throughput stayed within noise. What is left for the bricks below is in 3.2: links that do
-not survive a privilege change, blocks dropped and lifted again, one block per pc.
+throughput stayed within noise. Step 5 (section 18) fixed what that left on the default
+hart (links that did not survive a privilege change, blocks dropped and lifted again, one
+block per pc) and built the kept brick below; what still stands is in 3.2.
 
 **Bricks: the translator**
 
@@ -939,13 +936,19 @@ of like harts.
 | Brick | What it is | Cost |
 |---|---|---|
 | **flushed** (default) | data TLB and translated blocks keyed by virtual address; an address-space switch clears them; today, with the three fixes above | a refill after each switch |
-| **tagged** | data TLB and translations tagged with an address-space id | one more operation in the inline probe; wider keys |
+| **kept** (step 5, section 18) | an address-space switch drops only what the ISA cannot prove unchanged (x86-64: global pages whose path from the root is the same; classic PowerPC: all but the segment written; MIPS: unmapped and global answers); blocks whose code was fetched through such answers, and the direct links between them, stay; `uam_hart_set_caches`, x86-64, classic PowerPC and MIPS | 41 KiB per hart; a guest that relies on a switch instead of its architecture's invalidation may see an old mapping, as on the processor |
+| **tagged** (deferred, 18.1) | data TLB and translations tagged with an address-space id | one more operation in the inline probe; wider keys |
 | **shared translations** | one translation cache for a group of like harts | read-mostly sharing; readers take no lock (the JIT has epochs already) |
 | **translations by content** | translated code kept by a hash of the guest code | a hash per translated block |
 
 *Why tagged:* a guest with processes switches address space constantly, and each switch
 clears the data TLB, unlinks every chained block and makes every block prove its mapping
-again. This gates every operating-system guest: a router's, a server's.
+again. This gates every operating-system guest: a router's, a server's. Step 5 sized it
+(18.1): a tag pays only far above the switch rates ember's workloads reach, and costs about
+1 % on every default board, while much of what a realistic guest can gain (its kernel's
+mappings) needs only a proof that an entry is the same in the next space. So step 5 built
+**kept** and several translations per pc, and tagged waits for 18.1's condition. The design
+below is tagged's, as specified; 18.9 says where step 5 departs from it.
 
 - The ISA module supplies an address-space id with its translation state (x86 PCID or the
   page-table root, ARM's ASID, MIPS and AVR32 EntryHi, Book E's PID). A switch changes the
@@ -1605,6 +1608,7 @@ refuses with the two bricks and the reason. The rules known now:
 | stepped interpreter | a cycle clock | the region tier on the same hart |
 | region tier | a block-translated hart | |
 | host-mapped space | regions of whole pages with an 8-bit address unit | guards, redzones and the uninitialised-read check on that space; fuzzing |
+| kept caches | an ISA module that keeps (`isa->keeps_scopes`): x86-64, classic PowerPC, MIPS | |
 | tagged caches | an ISA module that supplies an address-space id | |
 | shared translations | harts of one ISA and one model | |
 | a hart whose ISA emits a profile | a backend and passes that know the profile | |
@@ -1692,13 +1696,13 @@ beyond the defaults.
 | Machine | Bricks placed |
 |---|---|
 | Microcontroller firmware | none: today, unchanged |
-| Router running an OS | tagged caches; peripheral buses, MDIO, NAND |
+| Router running an OS | kept caches (tagged if 18.1's condition is met); peripheral buses, MDIO, NAND |
 | SoC with unlike cores sharing RAM | unlike harts; an address space per core; clock tree and reset domains; cycle clock |
 | DSP board | cycle clock; word-addressed regions; an ISA with the Q profile; devices with `sync` |
 | 8-bit / 16-bit console | cycle clock with bus timing; devices with `sync`; video, audio, input; recorder |
 | Console with a main processor and DMA-coupled vector coprocessors | a machine per processor; ports and shared regions; threaded runner; cycle clocks (cost 1); translations by content; ISAs with V and F; region tier; a device doing host-side rendering |
 | Server board, firmware phase | further address spaces (SMM) |
-| Server board, OS with every core busy | tagged caches; shared translations; cycle clock (cost 1); the speculative hart runner if it proves out |
+| Server board, OS with every core busy | kept or tagged caches; shared translations; cycle clock (cost 1); the speculative hart runner if it proves out |
 | Host processors plus a management controller | two machines; ports and cross-machine wires; threaded runner |
 
 ---
@@ -1749,13 +1753,14 @@ Each step leaves a board of default bricks byte-identical and is useful alone.
    rest; can run beside steps 1 to 3. **Done** (2026-12-13), as section 17 describes it.
 5. **Kept caches, several translations per pc, the refill path** (5.2), shrunk after a
    sizing study: entries kept across an address-space switch where the ISA proves them
-   unchanged (x86-64 and classic PowerPC, opt-in), several translations per pc, and the
-   refill path (MIPS first). Full tagging is deferred until a board runs a busy
-   multi-process operating system (18.1). **Specified** (2026-12-14), section 18.
+   unchanged (x86-64, classic PowerPC and MIPS, opt-in), several translations per pc, and
+   the refill path (MIPS first). Full tagging is deferred until a board runs a busy
+   multi-process operating system (18.1). **Done** (2026-12-15), as section 18 describes
+   it.
 6. **Cycle clock** (5.4): a clock per hart, cost tables, costs in both JITs, per-hart idle
    and spin skipping; the clock tree. Needed by steps 10 and 13; steps 8 and 9 do not wait
-   for it. **Specified** (2026-12-14), section 19; it goes ahead with step 5, after step 5's
-   stage 0, whose instruments it uses.
+   for it. **Specified** (2026-12-14), section 19; step 5's stage 0 built the instruments
+   it uses.
 7. **V and F profiles** (5.2), interpreter and both JITs. Independent of threading.
 8. **Boards of several machines** (5.7): shared regions and cross-machine wires under the
    turn runner; the tools on several machines; fuzzing such a board.
@@ -1805,11 +1810,12 @@ Left out on purpose until the bricks exist:
   the run at the tree's switch rate, 42 to 49 % at 12 to 18 switches per M guest
   instructions and 82 to 88 % at 95 to 247, where user data does not collide, and costs
   about 1 % on every default board's inline probe; much of what a realistic layout can
-  reach needs a proof that an entry is unchanged, not a tag. Step 5 builds that, and
-  tagging waits for 18.1's condition.)
+  reach needs a proof that an entry is unchanged, not a tag. Step 5 built that (the kept
+  brick: x86-64 h4 0.68 and PowerPC h4 0.77 of a flushed hart's time, 18.6), and tagging
+  waits for 18.1's condition.)
 - Does the number of data-TLB sets stay a build-time constant, or become what a hart
-  allocates for the classes its ISA has? (Step 5 leaves it: four sets, and a scope byte
-  beside each entry on a kept hart, 18.2.3.)
+  allocates for the classes its ISA has? (Step 5 left it: four sets; a kept hart adds
+  41 KiB beside them, a scope byte and list links per entry, 18.2.3.)
 - Bus timing: how many real machines need the stepped interpreter, and is the offset
   scheme's interrupt sample point enough for the rest?
 - How does the fuzz harness treat a board of several machines: every machine restored, or
@@ -1918,7 +1924,7 @@ open-drain, value and level-shifter wires (with the first board that needs one);
 cross-machine wires, shared regions, the tools on several machines and fuzzing them
 (step 8); a bus with children as a port type, slots and unplugging (step 11); the
 threaded runner (step 9); the recorder, video, audio and input (step 10); tagged caches
-(step 5).
+(step 5, which built kept caches instead and deferred tagging, 18.1).
 
 Three rules hold in every stage, beside those of section 1:
 
@@ -5033,7 +5039,8 @@ deadline, limit, wait site, consumer of the instruction count, and the hot paths
 interpreter and both JITs); the user accepted every recommendation on 2026-12-14, and the
 decisions, which the text cites as decision 1 to 8, are in 19.21. It replaces 5.4, 5.6
 and 5.8 wherever they differ; 19.19 names each place. File and line references are to
-`3f173bb`.
+`62dfb2c`, the tree step 5 left (ABI 58, section 18); the code they cite is as it was at
+`3f173bb`, where only its lines moved.
 
 ### 19.1 What step 6 covers
 
@@ -5076,12 +5083,13 @@ and 5.8 wherever they differ; 19.19 names each place. File and line references a
   `src/exec/spin.c:192-201`), per-hart time across machines (the link subsystem joins
   machines' clocks, unchanged).
 
-**Order against step 5** (decision 8). Steps 5 and 6 both go ahead, step 5 first where
-they share instruments: step 5's stage 0 (18.7) builds the emitted-code check and the
-`--stats` additions once, and this step's C0 starts on a tree that has them and builds
-neither again. Beyond that the two steps touch different code (step 5 the translation
-cache, the data-TLB fill and the MMUs; step 6 the clocks, the run loop and the IMARK's
-emission) and their stages land one at a time, each gated against the commit it starts
+**Order against step 5** (decision 8). Step 5 landed first (section 18, 2026-12-15). Its
+stage 0 built the instruments the two share: the emitted-code check (`--jit-code`,
+`tools/identity.sh code`, `83f2be1`, `3dd64af`) and the `--stats` counters of translation
+changes (`532ed87`); this step's C0 starts on a tree that has them and builds neither
+again. The two steps touch different code (step 5 the translation cache, the data-TLB
+fill, the link epoch and the MMUs; step 6 the clocks, the run loop and the IMARK's
+emission); this step's stages land one at a time, each gated against the commit it starts
 from.
 
 **Three rules hold in every stage, beside those of section 1:**
@@ -5120,7 +5128,7 @@ of the manual and nothing else.
 | the machine's timeline | the machine's clock (the root) | root ticks | on an instruction clock as today (`now = icount + idle`, `src/include/uam/sched.h:52`); on a cycle machine, the time of the running hart, or the point every hart has reached between slices (19.9) |
 
 On the **instruction clock** nothing changes: time is the instruction count plus idle
-ticks, one clock follows the running hart (`run.c:198-203`), and `cpu->cycles` is not
+ticks, one clock follows the running hart (`run.c:193-198`), and `cpu->cycles` is not
 read.
 
 On a **cycle clock** `icount` keeps counting instructions and stays the unit of everything
@@ -5274,14 +5282,14 @@ uint64_t icount_stop;
 
 The two fields keep their names (16.1's rule against renaming without a change of
 state; on the instruction clock their meaning is today's), and the comment states the
-unit. `uam_cpu_request_exit` (`include/uam/cpu.h:400-405`) is unchanged. The new field
+unit. `uam_cpu_request_exit` (`include/uam/cpu.h:442-447`) is unchanged. The new field
 moves `uam_cpu`'s layout: ABI.
 
 At sealing, a hart whose clock is a cycle clock gets `x->cycles = true` in its translator
 (`uam_exec`); the run loop, the interpreter and the JIT choose their form from it
 (19.6, 19.7), and the lift builder is told (19.5). The machine's clock brick becomes the
 type `timeline` (it keeps its name `clock` and its place in the list, after the first
-hart, `src/machine/machine.c:569-575`), and each cycle clock and node is a brick of kind
+hart, `src/machine/machine.c:570-576`), and each cycle clock and node is a brick of kind
 clock with types `cycle-clock` and `clock-node`.
 
 ### 19.5 Costs in the IR: `uam/ir.h` and the lifter's calls
@@ -5363,10 +5371,10 @@ one source by a compile-time constant (`static inline` with a `const bool cyc`),
 the run loop calls the instantiation of its own form: the instruction-clock instantiation
 is today's code.
 
-**The run loop** (`run_loop`, `src/exec/run.c:1128`) is instantiated the same way and
+**The run loop** (`run_loop`, `src/exec/run.c:1123`) is instantiated the same way and
 chosen once per slice (`run_on`), not per block. Its cycle form differs at three places:
 
-1. **The deadline** (`run.c:1245-1253`), in the hart's cycles:
+1. **The deadline** (`run.c:1240-1248`), in the hart's cycles:
 
    ```
    deadline = min( cyc(next timer),          the hart's first cycle at or past it
@@ -5398,10 +5406,10 @@ the data-TLB checks) is unchanged and runs on the timeline.
 ### 19.7 The hot path in native code
 
 **What the JIT emits today:** per checked IMARK, x86-64 `inc r13 ; jg stub`
-(`src/exec/jit_x86.c:1517-1528`), AArch64 `adds x23,x23,#1 ; b.gt stub`
-(`src/exec/jit_a64.c:1496-1499`); `r13`/`x23` is `icount - icount_stop`, negative until
+(`src/exec/jit_x86.c:1521-1532`), AArch64 `adds x23,x23,#1 ; b.gt stub`
+(`src/exec/jit_a64.c:1501-1504`); `r13`/`x23` is `icount - icount_stop`, negative until
 the block must stop. The check works because "old count >= stop" is "old + 1 > stop" (the
-comment at `jit_x86.c:1523-1526`). **With an add of c > 1 the same pair would test
+comment at `jit_x86.c:1527-1530`). **With an add of c > 1 the same pair would test
 "old > stop - c" and stop up to c - 1 cycles early.** Three forms keep the stop point
 exact; C0 measures them and the rule below chooses.
 
@@ -5481,7 +5489,7 @@ hart's IR is unchanged (19.5), so the same emitter sees the same input and emits
 same bytes. The interpreter and the run loop are instantiated per form at compile time,
 and the instruction-clock instantiation is today's body. Checked, not assumed: the
 emitted-code check of 18.5 (block bytes and `--stats`'s code bytes,
-`src/runner/runner.c:3172-3176`) is identical on every gate row in every stage; the gate;
+`src/runner/runner.c:3211-3215`) is identical on every gate row in every stage; the gate;
 the bench within noise.
 
 **The rebase and a bridge that changes time.** Today `ic_rebase` reconstitutes the
@@ -5495,7 +5503,7 @@ of a default board changes the count.
 
 ### 19.8 Idle and spin
 
-**One hart, idle.** As today (`run.c:1197-1207`, `idle()` `run.c:976-1016`), on the
+**One hart, idle.** As today (`run.c:1192-1202`, `idle()` `run.c:971-1011`), on the
 timeline: the hart's time jumps to `cyc(next timer)`, the first of its cycles at or past
 the timer; idle cycles are counted for `--stats`; the stall-round count, the livelock and
 deadlock stops and the host bridge's shortening of a skip are unchanged and read root
@@ -5508,11 +5516,11 @@ no wake, has its time set to its slice deadline (19.9: the round's end or the ne
 whichever first) and gives up the slice. It costs nothing, its time keeps up with the
 others', and its wake is seen at its own time, not one round of the others' quanta later
 (today's behaviour, which stays on the instruction clock). When a whole round retired
-nothing, the machine skips to the next timer as today (`run.c:1434-1449`).
+nothing, the machine skips to the next timer as today (`run.c:1429-1444`).
 Deterministic: the catch-up target is a function of the timer list and the round, both
 guest state.
 
-**Spin skipping** (`src/exec/spin.c`, `run.c:1255-1285`). On a cycle hart the pass is
+**Spin skipping** (`src/exec/spin.c`, `run.c:1250-1280`). On a cycle hart the pass is
 evaluated first (`uam_spin_fixed` already runs one pass on a copy of the register file,
 `spin.c:110-190`); the evaluation also sums the pass's cost, static and dynamic. With the
 state fixed, every pass costs the same, so `k = (deadline - cycles) / pass_cost` whole
@@ -5534,7 +5542,7 @@ boundary, so publishing them later changes nothing a run computes.
 
 Stage C8, after the checkpoint (decision 1).
 
-**Rounds of time.** On a cycle machine the turn runner (`run_smp`, `run.c:1374-1453`)
+**Rounds of time.** On a cycle machine the turn runner (`run_smp`, `run.c:1369-1448`)
 runs rounds of `--quantum` **root ticks**, not instructions: round n covers the timeline
 `[n q, (n+1) q)`. Each hart, in hart order, runs from its own time to its slice deadline,
 `min(round end, next timer)`. **A timer is a barrier:** no hart passes it, every hart
@@ -5555,7 +5563,7 @@ slot, the ARM generic timer, MIPS Compare live in the ISA module or a device) to
 hart's clock where it wants that hart's time; the ISA modules' counters read
 `cpu->clock`, which is the hart's own clock (19.14).
 
-**What stays.** A reservation is dropped at a slice end (`run.c:1424`); the stall count
+**What stays.** A reservation is dropped at a slice end (`run.c:1419`); the stall count
 is rounds in which no hart retired an instruction; `-n` counts every hart's instructions
 (each hart's run gets the rest as an instruction bound, 19.6); the record of where the
 round stands is in snapshots (19.13).
@@ -5578,7 +5586,7 @@ equivalence of 19.16. Step 10 replaces "plus its static cost" by "plus the acces
 offset": in form L that is the flush's immediate `p` becoming the offset, nothing more.
 
 **`uam_device_stall(dev, cycles)` takes effect on a cycle clock** (decision 6;
-`src/machine/seal.c:713-718` is a no-op today): it adds `cycles` of the accessing hart's
+`src/machine/seal.c:720-725` is a no-op today): it adds `cycles` of the accessing hart's
 clock to that hart's `cpu->cycles` (the master is in the access record, 16.3; a stall
 from a tool's access or a device's DMA does nothing). The interpreter reads `cpu->cycles`
 directly; both JITs reload it after the bridge (19.7). The rest of the instruction, its
@@ -5711,15 +5719,15 @@ from C8.
 | Consumer | Instruction clock | Cycle machine: what a user sees change |
 |---|---|---|
 | `-n/--max-insns` (`machine.h:376-377`) | instructions | instructions, exact (19.6) |
-| `--quantum` (`runner.c:1867`) | instructions per slice | root ticks per round (19.9) |
-| `--max-ticks`, `max_time` (`runner.c:2919-2922`) | ticks | root ticks |
-| `--max-stall` (`run.c:957-967`) | rounds retiring nothing | the same |
+| `--quantum` (`runner.c:1880`) | instructions per slice | root ticks per round (19.9) |
+| `--max-ticks`, `max_time` (`runner.c:2958-2961`) | ticks | root ticks |
+| `--max-stall` (`run.c:952-962`) | rounds retiring nothing | the same |
 | fuzz `iter_insns`, `boot_insns`, `r->insns` (`fuzz/harness.c:1066-1088`) | instructions | instructions; a fuzz timeout is still `INSN_LIMIT` or `TIME_LIMIT` |
 | throughput "instructions per exec" (`tests/fuzz/throughput.py:269-283`) | derived | derived, the same meaning |
 | `--trace-after`, `@ICOUNT`, `--snapshot-at`, `--log-pc`, count breakpoints | instructions | instructions |
-| trace and history stamps (`icount=`, `run.c:289-341`, `src/runner/trace.c:32`) | instructions | instructions; no new field (rule 5) |
-| exit lines, `cpu N: icount=` (`runner.c:3219-3220`) | as today | ` cycles=N` added for a hart on a cycle clock |
-| `--stats` (`runner.c:3158-3176`) | as today | per hart: cycles, idle cycles |
+| trace and history stamps (`icount=`, `run.c:284-336`, `src/runner/trace.c:32`) | instructions | instructions; no new field (rule 5) |
+| exit lines, `cpu N: icount=` (`runner.c:3279-3280`) | as today | ` cycles=N` added for a hart on a cycle clock |
+| `--stats` (`runner.c:3197-3215`) | as today | per hart: cycles, idle cycles |
 | monitor `icount`, `time`, `runfor`, `step` (`src/monitor/monitor.c:1480-1487`, `:1741-1747`; `monitor_instr.c:422-473`) | as today | `time` is the timeline; `runfor` root ticks; `step` instructions; `hart` shows cycles |
 | gdb limits and steps (`src/debug/gdbstub.c:862-907`) | instructions | instructions |
 | rules `delay=N` (`src/machine/rules.c:789`) | ticks, on the scheduler | root ticks, through `uam_clock_arm` on the machine's clock (C1) |
@@ -5729,7 +5737,7 @@ from C8.
 | devices | ticks | the count of the clock the board joins them to |
 | MIPS Count, PPC TB/DEC, ARM CNTPCT, AVR32 COUNT, Xtensa CCOUNT, x86 TSC | the machine clock | the hart's clock: cycles (and MIPS's half rate, PPC's `tb_div`, as parameters of the module) |
 | RISC-V `mcycle`, `minstret` (`isa/riscv/rv_system.c:155-167`) | both instructions | `mcycle` the hart's cycles (C8), `minstret` instructions |
-| MIPS Random (`mips_system.c:402`), x86 SMM `io_icount`, `hook_fired_icount`, `last_fetch_fault_icount`, `stall_icount` | instructions | instructions: "no instruction in between" holds as today |
+| MIPS Random (`mips_system.c:437`), x86 SMM `io_icount`, `hook_fired_icount`, `last_fetch_fault_icount`, `stall_icount` | instructions | instructions: "no instruction in between" holds as today |
 | spin skip | instructions | instructions and the pass's cost (19.8) |
 | snapshot header | first hart's pc, icount, now | the same, `now` the timeline |
 
@@ -5737,8 +5745,9 @@ from C8.
 
 **Must not move, in any stage:** every default board's console, `-d` output and state
 digest (the identity gate, `tools/identity.sh base REF`: its 35 rows on both backends,
-70 runs, and the rows step 5 adds, 18.5); the emitted code of every gate row on both
-backends (the emitted-code check of 18.5, which step 5's stage 0 builds); the device
+70 runs, and the rows step 5 added: 88 runs and 176 files at `f210378`, 18.5); the
+emitted code of every gate row and OS variant (the emitted-code check of 18.5, which step
+5's stage 0 built: 63 runs and 126 files at `f210378`); the device
 pins (`tests/unit/test_device_pins.c`, `device_pins.txt`, which advance time through the
 scheduler); the snapshot format version and every record name and byte of a default
 machine; the speed of a default board: `tools/xbench.sh --per-kernel --times` and `--os`
@@ -5801,7 +5810,7 @@ recorded when they land.
 closed by at most one ABI version; **pins and the measurement first; a proving set of
 two ISAs, one static and one dynamic; a checkpoint before widening.** One behaviour
 change per commit: a stage that both adds a mechanism and switches something to it lands
-the mechanism first, unused. C0 starts after step 5's stage 0 (19.1): the emitted-code
+the mechanism first, unused. C0 starts on the tree step 5 left (19.1): the emitted-code
 check and the `--stats` additions it relies on are step 5's, and C0 builds neither.
 
 | Stage | Goal | Touches | Gate beyond the common | ABI / snapshot | Size | Stops on |
@@ -5820,8 +5829,8 @@ check and the `--stats` additions it relies on are step 5's, and C0 builds neith
 
 C1 and C2 are independent of the JIT and land before anything a guest can see. The ABI
 moves in C1, C2, C3, C5 and C7 (five times; C5 and C7 only if a model config gains its
-member, 19.5); each takes the next number when it lands, after those of the step 5 stages
-before it.
+member, 19.5); each takes the next number when it lands. Step 5 left the ABI at 58, so
+the first is 59.
 
 ### 19.18 Risks, and when a stage stops
 
@@ -5891,10 +5900,10 @@ Facts the code contradicts were corrected in place when this section was written
 - 4.10 says which boards the 70 runs leave out (`avr32-ref`, `xtensaeb-ref`; Xtensa only
   as lx106).
 - 5.4 says where today's deadline check is (not at a block's first instruction or a
-  continuation, `jit_x86.c:1506`, `jit_a64.c:1480`, `interp.c:89`), and that its one
+  continuation, `jit_x86.c:1510`, `jit_a64.c:1485`, `interp.c:89`), and that its one
   add and one branch rely on an increment of one.
 - 16.2 names the counters that read the instruction count rather than the clock
-  (`rv_system.c:155-167`, `mips_system.c:402`, `isa/x86/x86.h:481-484`) and the three
+  (`rv_system.c:155-167`, `mips_system.c:437`, `isa/x86/x86.h:494-497`) and the three
   users that are not devices and still name the scheduler (rules, the link node, the
   host loop; `rules.c:789`, `link.c:196-229`, `hostloop.c:275`), which C1 moves onto
   clock calls.
@@ -5902,7 +5911,7 @@ Facts the code contradicts were corrected in place when this section was written
 5.6's "the scheduler [calls `sync`] before the device's own events" is not corrected: 16.6
 records the departure and the code follows 16.6 (`devices/mcs51_timer.c:141-145`). The
 comment of `src/include/uam/sched.h:6-11` describes one hart (with several, `idle`
-absorbs the others' counts, `run.c:198-203`); C1 corrects it.
+absorbs the others' counts, `run.c:193-198`); C1 corrects it.
 
 ### 19.21 Decisions
 
@@ -5931,5 +5940,6 @@ and the text builds on them.
    reprograms a prescaler unfollowed.*
 8. **Order: step 5 (shrunk) and step 6 both go ahead, step 5's stages first where they
    share instruments.** The emitted-code check and the `--stats` additions are built once,
-   in step 5's stage 0 (18.7), and C0 uses them (19.1, 19.17). *Not taken: step 6 alone
+   in step 5's stage 0 (18.7; built, `532ed87`, `83f2be1`), and C0 uses them (19.1,
+   19.17). *Not taken: step 6 alone
    next, step 5 waiting; or steps 7 or 8 before step 6.*

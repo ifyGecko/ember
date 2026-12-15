@@ -2,8 +2,8 @@
 
 What is left after step 3 of the redesign (2026-12-10, tree at `031de54`, ABI 51). The
 fix round of 2026-12-06 (`git log 9c79d26..f952ea2`; measurements in `docs/jit-perf.md`,
-"Changes of translation") and step 3 (`REDESIGN.md` 16.12) are the record of what was
-closed. The design work is in `REDESIGN.md`.
+"Changes of translation"), step 3 (`REDESIGN.md` 16.12) and step 5 (`REDESIGN.md` 18.7)
+are the record of what was closed. The design work is in `REDESIGN.md`.
 
 Every item says how it is known:
 
@@ -16,26 +16,21 @@ Reproduce before fixing, and add the reproducer as a test.
 
 Measured with `tools/xbench.sh --os` (`tests/bench/os.c`); counters from `--stats`.
 
-- **MIPS translates the same blocks again and again.** 336 016 blocks dropped in the
-  workload: a user code page whose TLB entry a `tlbwr` evicted fails revalidation at lookup
-  and its block is freed, then lifted again when the entry returns. Keeping the block and
-  only missing would remove most of what MIPS still pays. *(seen)*
-- **Links do not survive a privilege change.** 4.66 M link epochs on MIPS, about 81 k on
-  PowerPC and 48 k on x86 in the workload: every system call and interrupt unlinks.
-  *(seen)*
-- **One block per address.** The translation cache holds one block per pc, so code run
-  under two privilege keys (PowerPC with IR on and off, for one) is lifted again at each
-  switch. Rare in the workload (7 drops). *(seen)*
 - **Invalidations that name an address but still drop everything:** Book E `tlbwe` and
   `tlbivax`, AVR32 and Xtensa TLB writes, MIPS entries larger than 4 KiB, ARM's
   inner-shareable operations. *(read)*
-- **Mode changes that keep the mappings but still invalidate:** MIPS `Status.ERL` and ASID
-  changes, ARM `SCTLR.M`, x86 CR0/CR4/`EFER.NXE`, SMM entry and exit, A20M. Each may go
-  only when every bit that changes an answer of `isa->translate` is in the privilege key.
-  *(read)*
+- **Mode changes that keep the mappings but still invalidate:** MIPS `Status.ERL`, MIPS
+  ASID changes on a hart whose caches are flushed (a kept hart drops only the answers of
+  ASID entries and the global pages the new ASID shadows, `REDESIGN.md` 18.4.5), ARM
+  `SCTLR.M`, x86 CR0/CR4/`EFER.NXE`, SMM entry and exit, A20M. Each may go only when
+  every bit that changes an answer of `isa->translate` is in the privilege key. *(read)*
+- **A data-TLB fill translates the access a second time** (`dtlb_fill` in
+  `src/exec/jit.c`, after the bridge's access translated it): a walk-cache lookup or an
+  ISA walk per fill on every hart. *(read)*
 - **The data TLB is 4 sets, 128 KiB a hart** (`sizeof(uam_cpu)` went from 33 000 to
-  131 312 bytes). 8 sets were not measured: the workload has at most 3 classes per ISA.
-  Allocate on first use if many-hart machines feel it. *(seen)*
+  131 312 bytes); a hart whose caches are kept adds 41 KiB of keep state. 8 sets were not
+  measured: the workload has at most 3 classes per ISA. Allocate on first use if many-hart
+  machines feel it. *(seen)*
 - **AArch64 hosts:** a probe of a set beyond 32 KiB costs one more instruction, and the
   round was timed on an x86-64 host only. Time it on AArch64 hardware. *(read)*
 
@@ -91,8 +86,7 @@ Measured with `tools/xbench.sh --os` (`tests/bench/os.c`); counters from `--stat
 
 ## Redesign
 
-`REDESIGN.md` section 12 is the order of work. Steps 1 to 4 are done (2026-12-06,
-2026-12-08, 2026-12-10, 2026-12-13); the next is step 5 as `REDESIGN.md` section 18
-specifies it (kept caches, several translations per pc, the refill path) and step 6 as
-section 19 specifies it (the cycle clock), step 5's stage 0 first. What step 4 left open
-is in `REDESIGN.md` 17.27.
+`REDESIGN.md` section 12 is the order of work. Steps 1 to 5 are done (2026-12-06,
+2026-12-08, 2026-12-10, 2026-12-13, 2026-12-15); the next is step 6 as section 19
+specifies it (the cycle clock). What step 4 left open is in `REDESIGN.md` 17.27, what
+step 5 left open (kept caches, several translations per pc, the refill path) in 18.12.
