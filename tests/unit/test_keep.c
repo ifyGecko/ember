@@ -607,6 +607,53 @@ static void test_lists_flush(void)
     tm_free(m);
 }
 
+/*
+ * Scope 0 alone after a full change (a hart that keeps nothing, as under a kernel mapped
+ * non-global): any scoped change drops every entry. Scope 0 and then other scopes: the
+ * scope-0 entries are dropped with the scope named, the others kept and counted; so after.
+ */
+static void test_lists_loose(void)
+{
+    kp_init();
+    static bool want[NBIG];
+    for (uint32_t i = 0; i < NBIG; i++)
+        bscope[i] = i < 64u ? 0u : (uint8_t)(1u + i % 2u);   /* 0 .. 63: scope 0; then 1, 2 */
+    uam_machine *m = build(true, UAM_CACHES_KEPT);
+    uam_cpu *c = uam_machine_cpu(m, 0);
+    run_loop(m, 0, UAM_DTLB_SIZE);
+    uam_cpu_xlate_changed(c);
+    run_loop(m, 0, 64);
+    for (uint32_t i = 0; i < UAM_DTLB_SIZE; i++)
+        want[i] = i < 64u;
+    EQ64(held_wrong(m, 0, UAM_DTLB_SIZE, want), 0, "scope 0 alone filled");
+    EQ64(c->dtlb_scopes, UINT64_MAX, "scope 0 held: every bit");
+    uint64_t kept0 = c->dtlb_kept;
+    uam_cpu_xlate_changed_scopes(c, BIT(5));
+    for (uint32_t i = 0; i < UAM_DTLB_SIZE; i++)
+        want[i] = false;
+    EQ64(held_wrong(m, 0, UAM_DTLB_SIZE, want), 0, "a scope nothing holds named: scope 0 goes");
+    EQ64(c->dtlb_kept, kept0, "nothing kept");
+    EQ64(c->dtlb_scopes, 0, "no scope held");
+    EQ64(c->dtlb_clean, (1u << UAM_DTLB_SETS) - 1u, "every set clean");
+
+    run_loop(m, 0, 64);
+    run_loop(m, 64, 16);   /* scopes 1 and 2, eight pages each */
+    kept0 = c->dtlb_kept;
+    uam_cpu_xlate_changed_scopes(c, BIT(1));
+    for (uint32_t i = 0; i < UAM_DTLB_SIZE; i++)
+        want[i] = i >= 64u && i < 80u && bscope[i] == 2u;
+    EQ64(held_wrong(m, 0, UAM_DTLB_SIZE, want), 0, "scope 0 and scope 1 dropped, scope 2 kept");
+    EQ64(c->dtlb_kept - kept0, 2u * 8u, "scope 2's pages kept, counted");
+    EQ64(c->dtlb_scopes, BIT(2), "scope 2 held");
+
+    run_loop(m, 0, 64);   /* scope 0 beside scope 2 */
+    kept0 = c->dtlb_kept;
+    uam_cpu_xlate_changed_scopes(c, BIT(3));
+    EQ64(held_wrong(m, 0, UAM_DTLB_SIZE, want), 0, "scope 0 dropped again, scope 2 kept");
+    EQ64(c->dtlb_kept - kept0, 2u * 8u, "counted");
+    tm_free(m);
+}
+
 /* Classes by epoch: a test ISA whose privilege class is the epoch, so a fifth epoch takes
  * the set of the least recently entered class from it. */
 static unsigned kp_epoch;
@@ -1787,6 +1834,7 @@ int main(void)
     test_lists_many();
     test_lists_refill();
     test_lists_flush();
+    test_lists_loose();
     test_lists_handoff();
     test_ppc_scopes();
     test_ppc_fit();
