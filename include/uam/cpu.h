@@ -318,9 +318,11 @@ typedef struct uam_cpu {
      *                   lookups)
      *   dtlb_page_drops data-TLB entries page changes dropped (a full change empties the
      *                   data TLB uncounted: counting would read every entry)
-     *   dtlb_kept       data-TLB entries uam_cpu_xlate_changed_scopes kept where it read
-     *                   them (harts whose caches are kept, hart.h; a change of scopes no
-     *                   entry holds keeps every entry unread and uncounted) */
+     *   dtlb_kept       data-TLB entries uam_cpu_xlate_changed_scopes kept: on a hart
+     *                   whose caches are kept (hart.h), the entries of the other scopes in
+     *                   the sets it visited (an entry a page change dropped counts until its
+     *                   slot is filled again); a change of scopes no entry holds keeps every
+     *                   entry uncounted */
     uint64_t              xlate_full;
     uint64_t              xlate_switches;
     uint64_t              xlate_page_calls;
@@ -330,10 +332,12 @@ typedef struct uam_cpu {
     uint64_t              dtlb_page_drops;
     uint64_t              dtlb_kept;
     /* Harts whose caches are kept (hart.h): the scope of each data-TLB entry, a byte per
-     * entry (UAM_DTLB_SETS sets, read entries then write entries), and the scopes some
-     * entry holds (bit n - 1: scope n; every bit once an entry of scope 0 is held, which
-     * has no bit of its own). NULL and 0 on other harts. Last in the struct: no offset
-     * native code uses moves. */
+     * entry (UAM_DTLB_SETS sets, read entries then write entries; 0xFF for one no fill has
+     * noted since its scope last changed or its set was emptied), the first member of the
+     * core's state of those harts (it lists each scope's entries, so a scoped change
+     * visits only the entries it drops); and the scopes some entry holds (bit n - 1:
+     * scope n; every bit once an entry of scope 0 is held, which has no bit of its own).
+     * NULL and 0 on other harts. Last in the struct: no offset native code uses moves. */
     uint8_t              *dtlb_scope;
     uint64_t              dtlb_scopes;
 } uam_cpu;

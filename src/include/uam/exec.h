@@ -495,4 +495,11 @@ void            uam_exec_flush(uam_exec *x);
  * unavailable on this host. Call after uam_exec_init, before running. */
 bool            uam_exec_set_jit(uam_exec *x, bool on);
 
+/* A kept hart's scope state (cpu.h, dtlb_scope; cpu.c): allocated at sealing; a data-TLB
+ * fill notes its entry's scope before it writes the entry (s: the set, idx: the index in
+ * its array); a set handed to another privilege class is emptied with its entries. */
+uam_status uam_cpu_keep_alloc(uam_cpu *cpu);
+void       uam_cpu_keep_note(uam_cpu *cpu, unsigned s, bool write, unsigned idx, unsigned scope);
+void       uam_cpu_keep_set_flushed(uam_cpu *cpu, unsigned s);
+
 #endif /* UAM_EXEC_H */

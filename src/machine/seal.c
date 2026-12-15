@@ -792,15 +792,13 @@ uam_status uam_world_seal(uam_world *w)
         return UAM_ERR_INVALID;
     }
 
-    /* A kept hart's scope bytes (cpu.h, dtlb_scope): one per data-TLB entry. */
+    /* A kept hart's scope state (cpu.h, dtlb_scope): a byte per data-TLB entry and the
+     * lists of each scope's entries. */
     uam_status st = UAM_OK;
     for (unsigned i = 0; i < w->n && st == UAM_OK; i++)
-        for (uint32_t h = 0; h < w->machines[i]->nharts && st == UAM_OK; h++) {
-            uam_cpu *cpu = w->machines[i]->harts[h]->cpu;
-            if (w->machines[i]->harts[h]->caches == UAM_CACHES_KEPT && !cpu->dtlb_scope
-                && !(cpu->dtlb_scope = calloc(2u * UAM_DTLB_SETS * UAM_DTLB_SIZE, 1)))
-                st = UAM_ERR_NOMEM;
-        }
+        for (uint32_t h = 0; h < w->machines[i]->nharts && st == UAM_OK; h++)
+            if (w->machines[i]->harts[h]->caches == UAM_CACHES_KEPT)
+                st = uam_cpu_keep_alloc(w->machines[i]->harts[h]->cpu);
 
     /* Each hart executes in its space from here: what its executor binds to a bus (the
      * translation cache, the code-write subscription) is that space's. */

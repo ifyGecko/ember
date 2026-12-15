@@ -45,8 +45,8 @@ struct uam_hart {
     uint64_t       reset_pc;   /* where a reset starts it (uam_hart_set_reset_pc), if
                                 * own_reset_pc; otherwise the machine's reset pc */
     bool           own_reset_pc;
-    uam_hart_caches caches;    /* uam_hart_set_caches; a kept hart's scope bytes
-                                * (cpu->dtlb_scope) are allocated at sealing */
+    uam_hart_caches caches;    /* uam_hart_set_caches; a kept hart's scope state
+                                * (cpu->dtlb_scope) is allocated at sealing */
 };
 
 struct uam_space {             /* type "bus"; the machine's first is named "bus" */
