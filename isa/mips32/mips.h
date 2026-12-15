@@ -182,6 +182,16 @@ typedef struct mips_tlb_entry {
     uint32_t lo[2];   /* EntryLo0/1 without the G bit: PFN[25:6] C[5:3] D[2] V[1] */
 } mips_tlb_entry;
 
+/* mips_state.xmode. */
+enum { MIPS_XMODE_FLUSHED, MIPS_XMODE_KEPT };
+
+/* The scopes of answers on a kept hart (uam_xlate.scope, REDESIGN 18.4.5): an answer that
+ * reads no TLB entry (kseg0, kseg1, kuseg while ERL is set, the fixed mapping), one from a
+ * global entry, and 0 for one from an entry of the current ASID, which an ASID change
+ * drops. */
+#define MIPS_SCOPE_UNMAPPED 1u
+#define MIPS_SCOPE_G        2u
+
 /* CP0 state cleared by a reset. */
 typedef struct mips_cp0 {
     uint32_t status;
@@ -215,6 +225,9 @@ typedef struct mips_state {
     uint8_t         endian; /* UAM_ACC_LE or UAM_ACC_BE */
     bool            erl_seen; /* last Status.ERL seen (it changes kuseg's mapping) */
     uint8_t         hfault; /* MIPS_HF_*: why the last helper failed */
+    /* How mips_translate translates, set at reset: MIPS_XMODE_FLUSHED, or _KEPT on a hart
+     * whose caches are kept (cpu->dtlb_scope, allocated at sealing): each answer's scope. */
+    uint8_t         xmode;
     mips_eic        eic;    /* the external controller's request (Config3.VEIC) */
     uam_signal      timer_line, swint_line[2];
     mips_cp0        c;

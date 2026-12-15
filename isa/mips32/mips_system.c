@@ -303,7 +303,8 @@ static int tlb_match(const mips_state *s, uint32_t va)
     return -1;
 }
 
-static uam_status tlb_translate(const mips_state *s, uint32_t va, uam_xlate_kind kind, uam_xlate *out)
+static inline __attribute__((always_inline)) uam_status
+tlb_translate_t(const mips_state *s, uint32_t va, uam_xlate_kind kind, uam_xlate *out, const bool kept)
 {
     int i = tlb_match(s, va);
     if (i < 0) {
@@ -326,7 +327,20 @@ static uam_status tlb_translate(const mips_state *s, uint32_t va, uam_xlate_kind
     out->fixed = false;
     out->regs_only = true;   /* the TLB is CP0 state */
     out->page_shift = e->mask ? (uint8_t)(32 - __builtin_clz(page_mask)) : 0;
+    if (kept)
+        out->scope = e->g ? MIPS_SCOPE_G : 0;
     return UAM_OK;
+}
+
+static uam_status tlb_translate(const mips_state *s, uint32_t va, uam_xlate_kind kind, uam_xlate *out)
+{
+    return tlb_translate_t(s, va, kind, out, false);
+}
+
+static uam_status tlb_translate_kept(const mips_state *s, uint32_t va, uam_xlate_kind kind,
+                                     uam_xlate *out)
+{
+    return tlb_translate_t(s, va, kind, out, true);
 }
 
 /* Data translation depends on the mode alone (the TLB, ASID and ERL changes call
@@ -336,14 +350,19 @@ static unsigned mips_xlate_class(unsigned priv)
     return MIPS_PRIV_MODE(priv);
 }
 
-static uam_status mips_translate(uam_cpu *cpu, uint64_t vaddr, uam_xlate_kind kind, uam_xlate *out)
+/* The translation, and on a kept hart (`kept`) each answer's scope (mips.h): a template,
+ * so the default hart's copy is the translation as it was before scopes. */
+static inline __attribute__((always_inline)) uam_status
+translate(const mips_state *s, unsigned priv, uint64_t vaddr, uam_xlate_kind kind, uam_xlate *out,
+          const bool kept)
 {
-    const mips_state *s = mips_st(cpu);
     uint32_t va = (uint32_t)vaddr;
-    unsigned mode = kind == UAM_XLATE_DEBUG ? MIPS_KERNEL : MIPS_PRIV_MODE(cpu->priv);
+    unsigned mode = kind == UAM_XLATE_DEBUG ? MIPS_KERNEL : MIPS_PRIV_MODE(priv);
     bool fmt = CFG0_MT(s->cfg.config0) == 3;
 
     out->fixed = true;
+    if (kept)
+        out->scope = MIPS_SCOPE_UNMAPPED;   /* tlb_translate sets its own */
     /* Instructions are word-aligned, or halfword-aligned with a compressed ISA
      * (whose blocks fetch at pc & ~1; the lifter checks MIPS32 alignment). */
     if (kind == UAM_XLATE_FETCH && (va & (mips_compressed(s) ? 1u : 3u))) {
@@ -363,7 +382,7 @@ static uam_status mips_translate(uam_cpu *cpu, uint64_t vaddr, uam_xlate_kind ki
             out->fixed = false;                   /* also changes with ERL */
             return UAM_OK;
         }
-        return tlb_translate(s, va, kind, out);
+        return kept ? tlb_translate_kept(s, va, kind, out) : tlb_translate(s, va, kind, out);
     }
     if (va >= 0xC0000000u && va < 0xE0000000u) { /* sseg / kseg2 */
         if (mode == MIPS_USER) {
@@ -374,7 +393,7 @@ static uam_status mips_translate(uam_cpu *cpu, uint64_t vaddr, uam_xlate_kind ki
             out->paddr = va;
             return UAM_OK;
         }
-        return tlb_translate(s, va, kind, out);
+        return kept ? tlb_translate_kept(s, va, kind, out) : tlb_translate(s, va, kind, out);
     }
     if (mode != MIPS_KERNEL) {                    /* kseg0, kseg1, kseg3 */
         out->fault = MIPS_XF_ADDR;
@@ -385,10 +404,26 @@ static uam_status mips_translate(uam_cpu *cpu, uint64_t vaddr, uam_xlate_kind ki
             out->paddr = va;
             return UAM_OK;
         }
-        return tlb_translate(s, va, kind, out);
+        return kept ? tlb_translate_kept(s, va, kind, out) : tlb_translate(s, va, kind, out);
     }
     out->paddr = va & 0x1FFFFFFFu;                /* kseg0 / kseg1 */
     return UAM_OK;
+}
+
+static __attribute__((noinline)) uam_status translate_kept(const mips_state *s, unsigned priv,
+                                                           uint64_t vaddr, uam_xlate_kind kind,
+                                                           uam_xlate *out)
+{
+    return translate(s, priv, vaddr, kind, out, true);
+}
+
+/* One test of xmode: a hart that does not keep takes the translation as it was. */
+static uam_status mips_translate(uam_cpu *cpu, uint64_t vaddr, uam_xlate_kind kind, uam_xlate *out)
+{
+    const mips_state *s = mips_st(cpu);
+    if (__builtin_expect(s->xmode != MIPS_XMODE_FLUSHED, 0))
+        return translate_kept(s, cpu->priv, vaddr, kind, out);
+    return translate(s, cpu->priv, vaddr, kind, out, false);
 }
 
 /* Random: deterministic stand-in for the free-running counter, always in
@@ -1058,6 +1093,7 @@ static void mips_reset(uam_cpu *cpu, uint64_t entry)
         uam_clock_cancel(cpu->clock, &s->timer);
     memset(&s->c, 0, sizeof(s->c));
     s->endian = cpu->endian;   /* the hart's order, fixed at sealing */
+    s->xmode = cpu->dtlb_scope ? MIPS_XMODE_KEPT : MIPS_XMODE_FLUSHED;   /* likewise */
     /* Reset state: ERL and BEV set, interrupts off (MIPS cold reset). */
     s->c.status = ST_BEV | ST_ERL;
     s->c.ebase = 0x80000000u;
