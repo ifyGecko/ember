@@ -11,6 +11,11 @@
  * remapped page's scope named) runs on the interpreter and on the JIT, kept and flushed,
  * with equal results and equal state digests; the one that breaks them (a page remapped,
  * its scope not named) reads the old page on a kept hart's JIT, as decision 1 allows.
+ * Entry by entry, on a kept hart's JIT: every scope at once (1024 entries in each array of
+ * a set, scopes 0 .. 64); slots retaken by pages of other scopes, a page change and a
+ * refill; a full change, and a set handed to a fifth privilege class, between fills and a
+ * scoped change: each change drops exactly the held entries of the scopes it names and of
+ * scope 0, and counts the ones it keeps.
  *
  * PowerPC classic: a guest with segments mapped by the hashed page table and a BAT over a
  * segment, through every PowerPC action of 18.2.4 (a segment register written with a new
@@ -52,7 +57,7 @@ static int n_checks, n_failed;
 
 /* ---- RV32 ------------------------------------------------------------------------ */
 
-enum { ZERO = 0, T0 = 5, A0 = 10, A1 = 11, A2 = 12, A3 = 13, S2 = 18 };   /* s2..s6: bases */
+enum { ZERO = 0, T0 = 5, T1 = 6, T2 = 7, A0 = 10, A1 = 11, A2 = 12, A3 = 13, S2 = 18 };   /* s2..s6: bases */
 
 static inline uint32_t LW(unsigned rd, int32_t off, unsigned rs1)
 {
@@ -65,6 +70,25 @@ static inline uint32_t JAL(unsigned rd, uint32_t at, uint32_t to)
          | ((o >> 12) & 0xFF) << 12 | rd << 7 | 0x6F;
 }
 #define J(at, to) JAL(ZERO, (at), (to))
+static inline uint32_t SW(unsigned rs2, int32_t off, unsigned rs1)
+{
+    return ((uint32_t)off >> 5 & 0x7F) << 25 | rs2 << 20 | rs1 << 15 | 2u << 12
+         | ((uint32_t)off & 0x1F) << 7 | 0x23;
+}
+static inline uint32_t ADD(unsigned rd, unsigned rs1, unsigned rs2)
+{
+    return rs2 << 20 | rs1 << 15 | rd << 7 | 0x33;
+}
+static inline uint32_t ADDI(unsigned rd, unsigned rs1, int32_t imm)
+{
+    return ((uint32_t)imm & 0xFFF) << 20 | rs1 << 15 | rd << 7 | 0x13;
+}
+static inline uint32_t BNE(unsigned rs1, unsigned rs2, uint32_t at, uint32_t to)
+{
+    uint32_t o = to - at;
+    return ((o >> 12) & 1) << 31 | ((o >> 5) & 0x3F) << 25 | rs2 << 20 | rs1 << 15 | 1u << 12
+         | ((o >> 1) & 0xF) << 8 | ((o >> 11) & 1) << 7 | 0x63;
+}
 
 #define RAM      0x80000000u
 #define RAM_SIZE 0x00010000u
@@ -72,6 +96,10 @@ static inline uint32_t JAL(unsigned rd, uint32_t at, uint32_t to)
 #define END      0x80002000u
 #define VWIN     0x40000000u
 #define PHYS2    0x90000000u   /* 2 MiB the window maps to */
+#define VBIG     0x50000000u   /* NBIG pages: page i of scope bscope[i], frame i % 512 of PHYS2 */
+#define NBIG     2048u
+#define LOOP     0x80003000u   /* a0 = VBIG page, a2 = pages: a word of each loaded, stored */
+#define XE       0x80004000u   /* + 0x100 * e: X's loads, for class epoch e (test_lists_handoff) */
 
 static void put(uam_bus *bus, uint32_t at, const uint32_t *w, size_t n)
 {
@@ -88,12 +116,19 @@ static void setreg(uam_cpu *c, unsigned r, uint32_t v) { uam_cpu_reg_write(c, 4 
 
 static uint32_t vmap[16];
 static uint8_t  scope_of[16];
+static uint8_t  bscope[NBIG];
 static bool     keeps = true;
 
 static uam_status kp_translate(uam_cpu *cpu, uint64_t va, uam_xlate_kind kind, uam_xlate *out)
 {
     (void)cpu; (void)kind;
     out->regs_only = true;
+    if (va >= VBIG && va < VBIG + NBIG * 0x1000u) {
+        const uint32_t i = (uint32_t)(va - VBIG) >> 12;
+        out->paddr = PHYS2 + ((i & 0x1FFu) << 12) + (va & 0xFFFu);
+        out->scope = bscope[i];
+        return UAM_OK;
+    }
     if (va < VWIN || va >= VWIN + 0x10000u) {
         out->paddr = va;
         out->fixed = true;
@@ -119,6 +154,7 @@ static void kp_init(void)
     kp_isa.name = "rv32-keep";
     kp_isa.translate = kp_translate;
     kp_isa.keeps_scopes = kp_keeps;
+    kp_isa.xlate_class = NULL;
     keeps = true;
     /* pages 1, 2, 3 of scopes 1, 2, 3; page 4 of scope 0; page 5 of scope 64 */
     memset(scope_of, 0, sizeof(scope_of));
@@ -148,6 +184,8 @@ static uam_machine *build(bool jit, uam_hart_caches caches)
     PUT(bus, X, LW(A0, 0, S2), LW(A1, 0, S2 + 1), LW(A2, 0, S2 + 2), LW(A3, 0, S2 + 3),
         LW(T0, 0, S2 + 4), J(X + 20, END));
     PUT(bus, END, J(END, END));
+    PUT(bus, LOOP, LW(T1, 0, A0), SW(T1, 0, A0), ADD(A0, A0, T2), ADDI(A2, A2, -1),
+        BNE(A2, ZERO, LOOP + 16, LOOP), J(LOOP + 20, END));
     for (unsigned i = 0; i < 5; i++)
         setreg(uam_machine_cpu(m, 0), S2 + i, VWIN + 0x1000u * (i + 1));
     return m;
@@ -360,6 +398,249 @@ static void test_four(void)
         EQ64(stale[k].p[4], k == 3 ? 0x1005 : 0x2005,
              k == 3 ? "kept JIT: page 5's old entry stays (decision 1)" : "page 5 read new");
     }
+}
+
+/* ---- many entries: what a scoped change drops, entry by entry ------------------------- */
+
+/* LOOP over pages first .. first + n - 1 of VBIG: a read and a write entry for each. */
+static void run_loop(uam_machine *m, uint32_t first, uint32_t n)
+{
+    uam_cpu *c = uam_machine_cpu(m, 0);
+    setreg(c, A0, VBIG + 0x1000u * first);
+    setreg(c, A2, n);
+    setreg(c, T2, 0x1000u);
+    c->pc = LOOP;
+    uam_machine_run(m, 5u * n + 20u);
+    EQ64(c->pc, END, "the loop ran to the end");
+}
+
+/* Does an entry of array a (UAM_DTLB_RT or _WT) of any set hold VBIG's page i? */
+static bool held_big(uam_machine *m, uint32_t i, unsigned a)
+{
+    uam_cpu *c = uam_machine_cpu(m, 0);
+    const uint64_t vpage = (VBIG >> 12) + i;
+    for (unsigned s = 0; s < UAM_DTLB_SETS; s++)
+        if ((*uam_cpu_dtlb_ent(c, s, a, (unsigned)vpage & (UAM_DTLB_SIZE - 1)) & ~UAM_DTLB_CODE) == vpage)
+            return true;
+    return false;
+}
+
+/* Pages first .. first + n - 1 whose read or write entry is not as want[i] says. */
+static unsigned held_wrong(uam_machine *m, uint32_t first, uint32_t n, const bool *want)
+{
+    unsigned wrong = 0;
+    for (uint32_t i = first; i < first + n; i++)
+        wrong += (held_big(m, i, UAM_DTLB_RT) != want[i]) + (held_big(m, i, UAM_DTLB_WT) != want[i]);
+    return wrong;
+}
+
+/*
+ * The 1024 entries of each array of a set, of every scope (scope 0 and 1..64): changes of
+ * a few scopes at once, then of one scope at a time with a refill halfway, drop exactly
+ * the entries of the scopes they name and of scope 0; the kept ones are counted; at the
+ * end nothing is held and every set is clean.
+ */
+static void test_lists_many(void)
+{
+    kp_init();
+    static bool want[NBIG];
+    for (uint32_t i = 0; i < NBIG; i++)
+        bscope[i] = (uint8_t)(i % 65u);
+    uam_machine *m = build(true, UAM_CACHES_KEPT);
+    uam_cpu *c = uam_machine_cpu(m, 0);
+    run_loop(m, 0, UAM_DTLB_SIZE);
+    run_loop(m, 0, UAM_DTLB_SIZE);
+    for (uint32_t i = 0; i < UAM_DTLB_SIZE; i++)
+        want[i] = true;
+    EQ64(held_wrong(m, 0, UAM_DTLB_SIZE, want), 0, "every page filled, read and write");
+    EQ64(c->dtlb_scopes, UINT64_MAX, "scope 0 held: every bit");
+
+    uint64_t kept0 = c->dtlb_kept;
+    unsigned left = 0;
+    uam_cpu_xlate_changed_scopes(c, BIT(3) | BIT(17) | BIT(64));
+    for (uint32_t i = 0; i < UAM_DTLB_SIZE; i++) {
+        const unsigned sc = bscope[i];
+        want[i] = sc != 0 && sc != 3 && sc != 17 && sc != 64;
+        left += want[i];
+    }
+    EQ64(held_wrong(m, 0, UAM_DTLB_SIZE, want), 0, "scopes 3, 17, 64 and 0 dropped, the rest kept");
+    EQ64(c->dtlb_kept - kept0, 2u * left, "the kept entries counted");
+    EQ64(c->dtlb_scopes, ~(BIT(3) | BIT(17) | BIT(64)), "the scopes held");
+
+    for (unsigned n = 1; n <= 64; n++) {
+        if (n == 33) {   /* refill: every page again, scope 0 too */
+            run_loop(m, 0, UAM_DTLB_SIZE);
+            uam_cpu_xlate_changed_scopes(c, 0);
+            for (uint32_t i = 0; i < UAM_DTLB_SIZE; i++)
+                want[i] = bscope[i] != 0;
+            EQ64(held_wrong(m, 0, UAM_DTLB_SIZE, want), 0, "refilled, scope 0 alone dropped");
+        }
+        kept0 = c->dtlb_kept;
+        left = 0;
+        bool had = false;   /* a change of a scope nothing holds keeps all, uncounted */
+        for (uint32_t i = 0; i < UAM_DTLB_SIZE; i++)
+            had |= bscope[i] == n && want[i];
+        uam_cpu_xlate_changed_scopes(c, BIT(n));
+        for (uint32_t i = 0; i < UAM_DTLB_SIZE; i++) {
+            if (bscope[i] == n)
+                want[i] = false;
+            left += want[i];
+        }
+        unsigned wrong = held_wrong(m, 0, UAM_DTLB_SIZE, want);
+        CHECK(wrong == 0, "scope %u changed: %u entries wrong", n, wrong);
+        CHECK(c->dtlb_kept - kept0 == (had ? 2u * left : 0u), "scope %u changed: kept %llu, "
+              "want %u", n, (unsigned long long)(c->dtlb_kept - kept0), had ? 2u * left : 0u);
+    }
+    EQ64(c->dtlb_scopes, ~(UINT64_C(0xFFFFFFFF) << 32), "scopes 1 .. 32, refilled, held");
+    uam_cpu_xlate_changed_scopes(c, UINT64_MAX);
+    for (uint32_t i = 0; i < UAM_DTLB_SIZE; i++)
+        want[i] = false;
+    EQ64(held_wrong(m, 0, UAM_DTLB_SIZE, want), 0, "every scope changed: nothing held");
+    EQ64(c->dtlb_scopes, 0, "no scope held");
+    EQ64(c->dtlb_clean, (1u << UAM_DTLB_SETS) - 1u, "every set clean");
+    tm_free(m);
+}
+
+/*
+ * Entries whose slot a page of another scope takes (pages i and i + 1024 share an index),
+ * taken from the head, the middle and the tail of their scope's list and next to entries
+ * taken before; one a page change dropped and the guest refilled, of its scope and of
+ * another: each change of one scope drops exactly the entries of that scope held now.
+ */
+static uint32_t resident[UAM_DTLB_SIZE];   /* the page each slot holds (VBIG's index is 0) */
+
+static void loop_resident(uam_machine *m, uint32_t first, uint32_t n)
+{
+    run_loop(m, first, n);
+    for (uint32_t i = first; i < first + n; i++)
+        resident[i & (UAM_DTLB_SIZE - 1)] = i;
+}
+
+static void test_lists_refill(void)
+{
+    kp_init();
+    static bool want[NBIG];
+    for (uint32_t i = 0; i < UAM_DTLB_SIZE; i++) {
+        bscope[i] = (uint8_t)(1u + i % 7u);
+        bscope[UAM_DTLB_SIZE + i] = (uint8_t)(1u + (i + 3u) % 7u);
+    }
+    uam_machine *m = build(true, UAM_CACHES_KEPT);
+    uam_cpu *c = uam_machine_cpu(m, 0);
+    loop_resident(m, 0, UAM_DTLB_SIZE);
+    loop_resident(m, 0, UAM_DTLB_SIZE);
+    /* each scope's list holds its pages newest first: 1016 .. 1023 are at the heads,
+     * 490 .. 511 in the middle (500 .. 511 taken before 490 .. 499, their neighbours),
+     * 0 .. 11 at the tails */
+    loop_resident(m, UAM_DTLB_SIZE + 1016u, 8);
+    loop_resident(m, UAM_DTLB_SIZE + 500u, 12);
+    loop_resident(m, UAM_DTLB_SIZE + 490u, 10);
+    loop_resident(m, UAM_DTLB_SIZE, 12);
+    loop_resident(m, 600, 8);   /* already held: no fill */
+    /* page 700 dropped and refilled as it was; page 701 dropped and refilled of scope 7 */
+    uam_cpu_xlate_changed_page(c, VBIG + 700u * 0x1000u);
+    uam_cpu_xlate_changed_page(c, VBIG + 701u * 0x1000u);
+    bscope[701] = 7;
+    loop_resident(m, 700, 2);
+    /* and slot 3 taken back by page 3 */
+    loop_resident(m, 3, 1);
+    for (uint32_t i = 0; i < NBIG; i++)
+        want[i] = resident[i & (UAM_DTLB_SIZE - 1)] == i;
+    EQ64(held_wrong(m, 0, NBIG, want), 0, "the pages each slot took last held");
+    for (unsigned n = 1; n <= 7; n++) {
+        const uint64_t kept0 = c->dtlb_kept;
+        unsigned left = 0;
+        uam_cpu_xlate_changed_scopes(c, BIT(n));
+        for (uint32_t i = 0; i < NBIG; i++) {
+            if (bscope[i] == n)
+                want[i] = false;
+            left += want[i];
+        }
+        unsigned wrong = held_wrong(m, 0, NBIG, want);
+        CHECK(wrong == 0, "scope %u changed: %u entries wrong", n, wrong);
+        EQ64(c->dtlb_kept - kept0, 2u * left, "the kept entries counted");
+    }
+    EQ64(c->dtlb_scopes, 0, "nothing held");
+    tm_free(m);
+}
+
+/* A full change between fills and a scoped change: what was filled before it is gone and
+ * not counted; what was filled after it is dropped and kept by scope. */
+static void test_lists_flush(void)
+{
+    kp_init();
+    static bool want[NBIG];
+    for (uint32_t i = 0; i < NBIG; i++)
+        bscope[i] = (uint8_t)(1u + i % 8u);
+    uam_machine *m = build(true, UAM_CACHES_KEPT);
+    uam_cpu *c = uam_machine_cpu(m, 0);
+    run_loop(m, 0, UAM_DTLB_SIZE);
+    run_loop(m, 0, UAM_DTLB_SIZE);
+    uam_cpu_xlate_changed(c);
+    for (uint32_t i = 0; i < UAM_DTLB_SIZE; i++)
+        want[i] = false;
+    EQ64(held_wrong(m, 0, UAM_DTLB_SIZE, want), 0, "a full change: nothing held");
+    EQ64(c->dtlb_scopes, 0, "and no scope");
+    run_loop(m, 16, 16);   /* scopes 1 .. 8, two pages each */
+    for (uint32_t i = 16; i < 32; i++)
+        want[i] = bscope[i] != 1;
+    const uint64_t kept0 = c->dtlb_kept;
+    uam_cpu_xlate_changed_scopes(c, BIT(1));
+    EQ64(held_wrong(m, 0, UAM_DTLB_SIZE, want), 0, "scope 1 of the refill dropped");
+    EQ64(c->dtlb_kept - kept0, 2u * 14u, "the 14 pages of other scopes kept, counted");
+    EQ64(c->dtlb_scopes, BIT(2) | BIT(3) | BIT(4) | BIT(5) | BIT(6) | BIT(7) | BIT(8),
+         "the scopes held");
+    tm_free(m);
+}
+
+/* Classes by epoch: a test ISA whose privilege class is the epoch, so a fifth epoch takes
+ * the set of the least recently entered class from it. */
+static unsigned kp_epoch;
+static unsigned kp_class(unsigned priv)
+{
+    return priv + 4u * kp_epoch;
+}
+
+/*
+ * A data-TLB set handed to another class: the entries the old class filled go with it and
+ * are not counted after; the new class's entries are dropped and kept by scope.
+ */
+static void test_lists_handoff(void)
+{
+    kp_init();
+    kp_isa.xlate_class = kp_class;
+    for (unsigned i = 6; i <= 10; i++)
+        scope_of[i] = (uint8_t)i;   /* pages 6 .. 10: scopes 6 .. 10 */
+    uam_machine *m = build(true, UAM_CACHES_KEPT);
+    uam_cpu *c = uam_machine_cpu(m, 0);
+    uam_bus *bus = uam_machine_bus(m);
+    for (uint32_t e = 0; e < 5; e++) {
+        const uint32_t x = XE + 0x100u * e;
+        PUT(bus, x, LW(A0, 0, S2), LW(A1, 0, S2 + 1), LW(A2, 0, S2 + 2), LW(A3, 0, S2 + 3),
+            LW(T0, 0, S2 + 4), J(x + 20, END));
+    }
+    uam_exec_stats st;
+    for (uint32_t e = 0; e < 5; e++) {
+        kp_epoch = e;
+        for (unsigned i = 0; i < 5; i++)   /* epochs 0 .. 3: pages 1 .. 5; epoch 4: 6 .. 10 */
+            setreg(c, S2 + i, VWIN + 0x1000u * (i + (e == 4 ? 6u : 1u)));
+        for (unsigned r = 0; r < 2; r++) {
+            c->pc = XE + 0x100u * e;
+            uam_machine_run(m, 20);
+            EQ64(c->pc, END, "ran to the end");
+        }
+        uam_hart_get_stats(uam_machine_hart(m, 0), &st);
+        EQ64(st.jit_dtlb_handoffs, e == 4 ? 1u : 0u, "a set handed over at the fifth class");
+    }
+    for (unsigned i = 1; i <= 10; i++)
+        CHECK(held(m, i), "page %u held", i);
+    const uint64_t kept0 = c->dtlb_kept;
+    uam_cpu_xlate_changed_scopes(c, BIT(2) | BIT(7));
+    CHECK(!held(m, 2) && !held(m, 4) && !held(m, 7), "pages 2, 4 (scope 0) and 7 dropped");
+    CHECK(held(m, 1) && held(m, 3) && held(m, 5) && held(m, 6) && held(m, 8) && held(m, 9)
+          && held(m, 10), "the others kept");
+    EQ64(c->dtlb_kept - kept0, 3u * 3u + 4u, "pages 1, 3, 5 in three sets, 6, 8, 9, 10 in one");
+    kp_epoch = 0;
+    tm_free(m);
 }
 
 /* ---- PowerPC classic ------------------------------------------------------------------ */
@@ -804,6 +1085,10 @@ int main(void)
     test_kept_entries();
     test_flushed();
     test_four();
+    test_lists_many();
+    test_lists_refill();
+    test_lists_flush();
+    test_lists_handoff();
     test_ppc_scopes();
     test_ppc_fit();
     test_ppc_kept_entries();
