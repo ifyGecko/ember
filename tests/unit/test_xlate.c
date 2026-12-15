@@ -611,6 +611,138 @@ static void test_page_snapshot(bool jit)
     tm_free(m);
 }
 
+/* ---- several address spaces with their own code at one pc (REDESIGN 18.3) ------------ */
+
+/* Space s maps the window's page 2 to a frame of its own (and page 6, for the block that
+ * crosses into it); a switch is a full change of translation, as an address-space switch
+ * is. In each frame of page 2: at 0, a2 += s + 1 and a jump to 0x400 (a constant EXIT, a
+ * direct link once chained); at 0x400, a2 += 16 * (s + 1) and back through a3 (END). X
+ * enters the window through t0 (a computed EXIT: the jump table). */
+#define SP_FRAME(s)  (PHYS2 + 0x200000u + 0x2000u * (uint32_t)(s))   /* page 2's frame */
+#define SP_FRAME6(s) (SP_FRAME(s) + 0x1000u)                          /* page 6's frame */
+#define SP_N 20
+
+static void sp_put(uam_machine *m, unsigned s)
+{
+    const uint32_t f = SP_FRAME(s), pc = VWIN + 0x2000u;
+    PUT(uam_machine_bus(m), f, ADDI(A2, A2, (int32_t)s + 1), J(pc + 4, pc + 0x400u));
+    PUT(uam_machine_bus(m), f + 0x400u, ADDI(A2, A2, 16 * ((int32_t)s + 1)), JALR(ZERO, A3, 0));
+    PUT(uam_machine_bus(m), SP_FRAME6(s), ADDI(A2, A2, 100 * ((int32_t)s + 1)), JALR(ZERO, A3, 0));
+}
+
+static void sp_switch(uam_machine *m, unsigned s)
+{
+    vmap[2] = SP_FRAME(s);
+    vmap[6] = SP_FRAME6(s);
+    uam_cpu_xlate_changed(uam_machine_cpu(m, 0));
+}
+
+/* Run space s from X into the window; a2 must be its own code's sum (want, 0: as
+ * sp_put wrote it). */
+static void sp_run_want(uam_machine *m, unsigned s, uint32_t want, const char *what)
+{
+    uam_cpu *cpu = uam_machine_cpu(m, 0);
+    setreg(cpu, A2, 0);
+    setreg(cpu, T0, VWIN + 0x2000u);
+    run_at(m, X);
+    if (!want)
+        want = 17 * (s + 1);
+    CHECK(reg(cpu, A2) == want, "%s: space %u ran a2=%u, want %u", what, s, reg(cpu, A2), want);
+}
+#define sp_run(m, s, what) sp_run_want((m), (s), 0, (what))
+
+/* The block at the end of page 5 (shared) runs on into page 6 (each space's own). */
+static void sp_run_cross(uam_machine *m, unsigned s, const char *what)
+{
+    uam_cpu *cpu = uam_machine_cpu(m, 0);
+    setreg(cpu, A2, 0);
+    run_at(m, VWIN + 0x5FF8u);
+    CHECK(reg(cpu, A2) == 100 * (s + 1), "%s: space %u crossed a2=%u, want %u", what, s,
+          reg(cpu, A2), 100 * (s + 1));
+}
+
+static uam_machine *sp_machine(ctl *c, bool jit)
+{
+    uam_machine *m = build_paged(c, jit);
+    PUT(uam_machine_bus(m), X, JALR(ZERO, T0, 0));
+    PUT(uam_machine_bus(m), vmap[5] + 0xFF8u, ADDI(A1, A1, 1), ADDI(A1, A1, 1));
+    for (unsigned s = 0; s < SP_N; s++)
+        sp_put(m, s);
+    return m;
+}
+
+/* Two spaces alternating, then SP_N round robin (more than any number of entries a pc
+ * keeps), then a code write to one space's frame, then the block that crosses pages. */
+static void test_spaces_one_pc(bool jit)
+{
+    ctl c;
+    uam_machine *m = sp_machine(&c, jit);
+    for (unsigned r = 0; r < 12; r++) {
+        sp_switch(m, r & 1);
+        sp_run(m, r & 1, "two spaces");
+    }
+    for (unsigned r = 0; r < 3 * SP_N; r++) {
+        sp_switch(m, r % SP_N);
+        sp_run(m, r % SP_N, "round robin");
+    }
+    for (unsigned r = 0; r < 8; r++) {   /* back to two after the round robin */
+        sp_switch(m, r & 1);
+        sp_run(m, r & 1, "two again");
+    }
+    /* space 0's first instruction rewritten while space 1 runs: space 0 runs its new code,
+     * space 1 its own */
+    CHECK(uam_bus_write(uam_machine_bus(m), SP_FRAME(0), 4, UAM_ACC_LE,
+                        ADDI(A2, A2, 50 - 16)) == UAM_OK, "rewrite space 0");
+    for (unsigned r = 0; r < 6; r++) {
+        sp_switch(m, r & 1);
+        sp_run_want(m, r & 1, r & 1 ? 0 : 50, "after the write");
+    }
+    CHECK(uam_bus_write(uam_machine_bus(m), SP_FRAME(0), 4, UAM_ACC_LE, ADDI(A2, A2, 1)) == UAM_OK,
+          "space 0 back");
+    for (unsigned r = 0; r < 6; r++) {
+        sp_switch(m, r & 1);
+        sp_run(m, r & 1, "after the write back");
+    }
+    /* the block that crosses: page 5 the same frame in every space, page 6 each one's */
+    uam_cpu *cpu = uam_machine_cpu(m, 0);
+    setreg(cpu, A1, 0);
+    for (unsigned r = 0; r < 3 * SP_N; r++) {
+        unsigned s = r < 12 ? (r & 1) : r % SP_N;
+        sp_switch(m, s);
+        sp_run_cross(m, s, "crossing");
+    }
+    EQ64(reg(cpu, A1), 2 * 3 * SP_N, "the shared page's two instructions ran every time");
+    tm_free(m);
+}
+
+/* A snapshot taken in space 0; space 1 runs; the restore (with the test's own mapping put
+ * back, as the restored guest's tables would be) runs space 0's code again. */
+static void test_spaces_snapshot(bool jit)
+{
+    ctl c;
+    uam_machine *m = sp_machine(&c, jit);
+    for (unsigned r = 0; r < 4; r++) {
+        sp_switch(m, r & 1);
+        sp_run(m, r & 1, "before the snapshot");
+    }
+    sp_switch(m, 0);
+    sp_run(m, 0, "at the snapshot");
+    uam_snapshot *snap = NULL;
+    CHECK(uam_snapshot_take(m, &snap) == UAM_OK, "snapshot");
+    sp_switch(m, 1);
+    sp_run(m, 1, "after the snapshot");
+    vmap[2] = SP_FRAME(0);
+    vmap[6] = SP_FRAME6(0);
+    CHECK(uam_snapshot_restore(m, snap) == UAM_OK, "restore");
+    sp_run(m, 0, "restored");
+    sp_switch(m, 1);
+    sp_run(m, 1, "restored, then space 1");
+    sp_switch(m, 0);
+    sp_run(m, 0, "restored, then space 0");
+    uam_snapshot_free(snap);
+    tm_free(m);
+}
+
 /* ---- MIPS TLB writes (REDESIGN 18.4.3) ---------------------------------------------- */
 
 /* A little-endian MIPS32 hart on RAM at physical 0 (kseg0 0x80000000), every exception
@@ -959,6 +1091,8 @@ int main(void)
         test_page_remap_big(jit);
         test_page_snapshot(jit);
         test_page_appeared(jit);
+        test_spaces_one_pc(jit);
+        test_spaces_snapshot(jit);
         test_mips_old_entry(jit);
         test_mips_new_entry(jit);
         test_mips_fetch_appeared(jit);
