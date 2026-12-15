@@ -362,15 +362,20 @@ typedef struct x86_sysseg { uint64_t base; uint32_t limit; uint16_t sel, attr; }
 typedef struct x86_msr_ent { uint32_t msr; uint64_t val; } x86_msr_ent;
 
 /* A tiny direct-mapped cache of page walks (non-architectural; flushed with
- * every uam_cpu_xlate_changed() through xlate_gen, a page's by x86_tlb_flush_page). */
+ * every uam_cpu_xlate_changed() through xlate_gen, a page's by x86_tlb_flush_page; on a
+ * hart whose caches are kept, a CR3 load restamps the entries whose scope it keeps). */
 #define X86_TLB_SIZE 256u
 typedef struct x86_tlb_ent {
     uint64_t vpage;      /* linear page number, UINT64_MAX = invalid */
     uint64_t ppage;      /* physical page base */
     uint8_t  perm;       /* bit0 writable, bit1 user, bit2 executable */
     uint8_t  shift;      /* log2 of the size of the page the walk found */
+    uint8_t  scope;      /* kept harts: the answer's scope (x86_mmu.c); unset on others */
     uint32_t gen;
 } x86_tlb_ent;
+
+/* The regions a kept hart's global answers belong to (x86_mmu.c): slot i is scope i + 1. */
+#define X86_KEEP_REGIONS 64u
 
 typedef struct x86_state {
     uint64_t cr0, cr2, cr3, cr4, cr8;
@@ -401,6 +406,10 @@ typedef struct x86_state {
     bool     shutdown;            /* triple fault: the hart stops */
     bool     wait_sipi;           /* an application processor waiting for a startup IPI */
     bool     int_shadow;          /* X86_PRIV_SHADOW: no event before the next instruction */
+    /* How x86_translate translates: 0, or 1 on a hart whose caches are kept (each answer's
+     * scope). Set with the power-on state from cpu->dtlb_scope, which sealing allocates
+     * before the reset it does; in this line because translate reads in_smm. */
+    uint8_t  xmode;
     /* SMM I/O state (I/O instruction restart): the I/O instruction executing
      * (recorded by X86_H_IO, valid while icount == io_icount), what an SMI
      * it raised latched, and what the SMM handler may restart */
@@ -456,6 +465,10 @@ typedef struct x86_state {
     unsigned           n_pkg;
 
     x86_tlb_ent tlb[X86_TLB_SIZE];
+    /* Kept harts: the regions of the global answers (x86_mmu.c), slot i of scope i + 1,
+     * assigned as they arrive; emptied with the walk cache (x86_tlb_flush). Not saved. */
+    uint64_t keep_region[X86_KEEP_REGIONS];
+    unsigned n_keep_regions;
 } x86_state;
 
 static inline x86_state *x86_st(uam_cpu *cpu) { return (x86_state *)cpu->isa_state; }
@@ -506,6 +519,11 @@ uam_status x86_translate(uam_cpu *cpu, uint64_t vaddr, uam_xlate_kind kind, uam_
 uam_status x86_lin_read(uam_cpu *cpu, uint64_t lin, unsigned size, uint64_t *val, bool sup);
 uam_status x86_lin_write(uam_cpu *cpu, uint64_t lin, unsigned size, uint64_t val, bool sup);
 void       x86_tlb_flush(uam_cpu *cpu);
+/* A CR3 load of v (MOV to CR3, a task switch): a switch. On a hart whose caches are kept,
+ * the global answers of the regions whose path above the page tables is the same under
+ * the new root stay, in the data TLB and the walk cache (REDESIGN 18.2.3); every other
+ * hart drops everything, as at any change of translation. */
+void       x86_cr3_load(uam_cpu *cpu, uint64_t v);
 /* INVLPG: drop the cached walks of the page (of whatever size) holding linear address va. */
 void       x86_tlb_flush_page(uam_cpu *cpu, uint64_t va);
 /* A physical address as the processor emits it: bit 20 cleared under A20M#;

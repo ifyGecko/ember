@@ -1616,21 +1616,21 @@ static void test_x86_paging32(bool kept)
         xw(m, pd + 4, 4, (r ? ptb : pta) | 3);
         xw(m, pd + 8, 4, pts | 3);
     }
-    xw(m, pta, 4, 0x300000u | XG | 3);
-    xw(m, ptb, 4, 0x310000u | XG | 3);
-    xw(m, pts, 4, 0x320000u | XG | 3);
+    xw(m, pta + 4, 4, 0x300000u | XG | 3);
+    xw(m, ptb + 4, 4, 0x310000u | XG | 3);
+    xw(m, pts + 8, 4, 0x320000u | XG | 3);
     xm_paging(c, CR4_PSE | CR4_PGE, pda, false);
     XM_EXPECT(c, kept, 0x123000u, 0x123000u, 1, 1, what);
-    XM_EXPECT(c, kept, 0x400000u, 0x300000u, 2, 1, what);
-    XM_EXPECT(c, kept, 0x800000u, 0x320000u, 3, 1, what);
+    XM_EXPECT(c, kept, 0x401000u, 0x300000u, 2, 1, what);
+    XM_EXPECT(c, kept, 0x802000u, 0x320000u, 3, 1, what);
     xsysw(c, X86_SR_CR3, pdb);
     XM_EXPECT(c, kept, 0x123000u, 0x123000u, 1, kept ? 0 : 1, what);
-    XM_EXPECT(c, kept, 0x400000u, 0x310000u, 2, 1, what);
-    XM_EXPECT(c, kept, 0x800000u, 0x320000u, 3, kept ? 0 : 1, what);
-    xw(m, pts, 4, 0x330000u | XG | 3);   /* the rule broken */
+    XM_EXPECT(c, kept, 0x401000u, 0x310000u, 2, 1, what);
+    XM_EXPECT(c, kept, 0x802000u, 0x320000u, 3, kept ? 0 : 1, what);
+    xw(m, pts + 8, 4, 0x330000u | XG | 3);   /* the rule broken */
     xsysw(c, X86_SR_CR3, pda);
-    XM_EXPECT(c, kept, 0x800000u, kept ? 0x320000u : 0x330000u, 3, kept ? 0 : 1, what);
-    XM_EXPECT(c, kept, 0x400000u, 0x300000u, 2, 1, what);
+    XM_EXPECT(c, kept, 0x802000u, kept ? 0x320000u : 0x330000u, 3, kept ? 0 : 1, what);
+    XM_EXPECT(c, kept, 0x401000u, 0x300000u, 2, 1, what);
     tm_free(m);
 }
 
@@ -1650,22 +1650,22 @@ static void test_x86_pae(bool kept)
     xw(m, pdptb + 8, 8, pdb | 1);
     xw(m, pd0, 8, 0 | XPS | XG | 3);
     xw(m, pd0 + 8, 8, pt0 | 3);
-    xw(m, pt0, 8, 0x300000u | XG | 3);
-    xw(m, pt0 + 8, 8, 0x301000u | 3);
+    xw(m, pt0 + 8 * 0x10, 8, 0x300000u | XG | 3);
+    xw(m, pt0 + 8 * 0x11, 8, 0x301000u | 3);
     xw(m, pda, 8, pta | 3);
     xw(m, pdb, 8, ptb | 3);
-    xw(m, pta, 8, 0x310000u | XG | 3);
-    xw(m, ptb, 8, 0x320000u | XG | 3);
+    xw(m, pta + 8 * 0x12, 8, 0x310000u | XG | 3);
+    xw(m, ptb + 8 * 0x12, 8, 0x320000u | XG | 3);
     xm_paging(c, CR4_PAE | CR4_PGE, pdpta, false);
-    XM_EXPECT(c, kept, 0x200000u, 0x300000u, 1, 1, what);
-    XM_EXPECT(c, kept, 0x201000u, 0x301000u, 0, 1, what);
-    XM_EXPECT(c, kept, 0x40000000u, 0x310000u, 2, 1, what);
-    XM_EXPECT(c, kept, 0x1000u, 0x1000u, 1, 1, what);
+    XM_EXPECT(c, kept, 0x210000u, 0x300000u, 1, 1, what);
+    XM_EXPECT(c, kept, 0x211000u, 0x301000u, 0, 1, what);
+    XM_EXPECT(c, kept, 0x40012000u, 0x310000u, 2, 1, what);
+    XM_EXPECT(c, kept, 0x3000u, 0x3000u, 1, 1, what);
     xsysw(c, X86_SR_CR3, pdptb);
-    XM_EXPECT(c, kept, 0x200000u, 0x300000u, 1, kept ? 0 : 1, what);
-    XM_EXPECT(c, kept, 0x201000u, 0x301000u, 0, 1, what);
-    XM_EXPECT(c, kept, 0x40000000u, 0x320000u, 2, 1, what);
-    XM_EXPECT(c, kept, 0x1000u, 0x1000u, 1, kept ? 0 : 1, what);
+    XM_EXPECT(c, kept, 0x210000u, 0x300000u, 1, kept ? 0 : 1, what);
+    XM_EXPECT(c, kept, 0x211000u, 0x301000u, 0, 1, what);
+    XM_EXPECT(c, kept, 0x40012000u, 0x320000u, 2, 1, what);
+    XM_EXPECT(c, kept, 0x3000u, 0x3000u, 1, kept ? 0 : 1, what);
     tm_free(m);
 }
 
@@ -1747,8 +1747,8 @@ static void test_x86_task(bool kept)
         xw(m, pd, 4, 0 | XPS | XG | 3);
         xw(m, pd + 4, 4, (r ? ptb : pta) | 3);
     }
-    xw(m, pta, 4, 0x300000u | XG | 3);
-    xw(m, ptb, 4, 0x310000u | XG | 3);
+    xw(m, pta + 4, 4, 0x300000u | XG | 3);
+    xw(m, ptb + 4, 4, 0x310000u | XG | 3);
     const uint64_t tss_desc = 0x0000890000000067ull;   /* 32-bit TSS, available, limit 0x67 */
     xw(m, XC_GDT, 8, 0);
     xw(m, XC_GDT + 8, 8, 0x00CF9A000000FFFFull);
@@ -1769,16 +1769,16 @@ static void test_x86_task(bool kept)
           && x86_load_seg_nocheck(c, X86_SEG_SS, 0x10) == UAM_OK
           && x86_load_seg_nocheck(c, X86_SEG_DS, 0x10) == UAM_OK
           && x86_ltr(c, 0x18) == UAM_OK, "%s: protected mode", what);
-    XM_EXPECT(c, kept, 0x100000u, 0x100000u, 1, 1, what);
-    XM_EXPECT(c, kept, 0x400000u, 0x300000u, 2, 1, what);
+    XM_EXPECT(c, kept, 0x123000u, 0x123000u, 1, 1, what);
+    XM_EXPECT(c, kept, 0x401000u, 0x300000u, 2, 1, what);
     const uint64_t sw = c->xlate_switches, full = c->xlate_full;
     uint64_t pc = 0;
     CHECK(x86_task_switch(c, 0x20, X86_TASK_JMP, XC_X, false, 0, &pc) == UAM_OK, "%s: switch", what);
     EQ64(x86_st(c)->cr3, pdb, what);
     EQ64(c->xlate_switches, sw + 1, what);
     EQ64(c->xlate_full, full + (kept ? 0 : 1), what);
-    XM_EXPECT(c, kept, 0x100000u, 0x100000u, 1, kept ? 0 : 1, what);
-    XM_EXPECT(c, kept, 0x400000u, 0x310000u, 2, 1, what);
+    XM_EXPECT(c, kept, 0x123000u, 0x123000u, 1, kept ? 0 : 1, what);
+    XM_EXPECT(c, kept, 0x401000u, 0x310000u, 2, 1, what);
     tm_free(m);
 }
 
@@ -1825,6 +1825,14 @@ static void test_x86_scopes(bool kept)
     tm_free(m);
 }
 
+/* Sealing: kept accepted on x86-64, the scope state allocated. */
+static void test_x86_fit(void)
+{
+    uam_machine *m = x_build(false, UAM_CACHES_KEPT);
+    CHECK(uam_machine_cpu(m, 0)->dtlb_scope != NULL, "x86: a kept hart sealed");
+    tm_free(m);
+}
+
 int main(void)
 {
     test_param();
@@ -1841,7 +1849,8 @@ int main(void)
     test_ppc_kept_entries();
     test_ppc_four();
     test_ppc_tlbie_harts();
-    for (unsigned k = 0; k < 1; k++) {   /* flushed only until x86 keeps */
+    test_x86_fit();
+    for (unsigned k = 0; k < 2; k++) {
         const bool kept = k == 1;
         test_x86_scopes(kept);
         x_entries(false, kept);
@@ -1853,7 +1862,7 @@ int main(void)
         test_x86_task(kept);
         test_x86_pcide(kept);
     }
-    test_x86_four(false);
+    test_x86_four(true);
     printf("test_keep: %d/%d checks passed\n", n_checks - n_failed, n_checks);
     return n_failed ? 1 : 0;
 }

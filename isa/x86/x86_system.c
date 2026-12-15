@@ -166,6 +166,13 @@ static void sipi_notify(void *hart, uint64_t vector) { uam_x86_sipi(hart, (uint8
 static const uam_port_notify_ops sipi_ops = { .notify = sipi_notify };
 static const uam_port_value_ops tsc_ops = { .read = uam_x86_read_tsc };
 
+/* Every x86 hart keeps across a CR3 load what it proves the same (x86_cr3_load). */
+static bool x86_keeps_scopes(const uam_cpu *cpu)
+{
+    (void)cpu;
+    return true;
+}
+
 static uam_status x86_init(uam_cpu *cpu)
 {
     x86_state *s = calloc(1, sizeof(x86_state));
@@ -247,6 +254,7 @@ static void power_on_state(uam_cpu *cpu, uint64_t entry)
     uam_cpu_reg_write(cpu, X86_OFF_FCW, 16, 0x37F);
     for (unsigned i = 0; i < X86_TLB_SIZE; i++)
         s->tlb[i].vpage = UINT64_MAX;
+    s->xmode = cpu->dtlb_scope != NULL;   /* a kept hart (allocated before sealing's reset) */
 
     cpu->priv = ~0u;
     x86_update_priv(cpu);
@@ -890,15 +898,15 @@ uam_status x86_sysreg_write(uam_cpu *cpu, uint32_t id, uint64_t val)
     case X86_SR_CR0: return write_cr0(cpu, val);
     case X86_SR_CR2: s->cr2 = val; return UAM_OK;
     case X86_SR_CR3:
-        s->cr3 = val;
-        cpu->xlate_switches++;
-        x86_tlb_flush(cpu);
-        uam_cpu_xlate_changed(cpu);
+        x86_cr3_load(cpu, val);
         return UAM_OK;
     case X86_SR_CR4:
         if ((val & ~x86_cr4_valid(cpu)) || ((s->efer & EFER_LMA) && !(val & CR4_PAE)))
             return x86_raise(cpu, X86_EXC_GP, true, 0);   /* a bit of a feature CPUID lacks */
-        if ((val ^ s->cr4) & (CR4_PAE | CR4_PSE | CR4_PGE | CR4_SMEP | CR4_SMAP | CR4_LA57)) {
+        /* PCIDE cleared drops global entries too: a full change where they outlive a CR3
+         * load (a kept hart) */
+        if (((val ^ s->cr4) & (CR4_PAE | CR4_PSE | CR4_PGE | CR4_SMEP | CR4_SMAP | CR4_LA57))
+            || (s->xmode && (s->cr4 & ~val & CR4_PCIDE))) {
             x86_tlb_flush(cpu);
             uam_cpu_xlate_changed(cpu);
         }
@@ -1204,6 +1212,7 @@ const uam_isa uam_isa_x86_64 = {
     .sysreg_read    = x86_sysreg_read,
     .sysreg_write   = x86_sysreg_write,
     .translate      = x86_translate,
+    .keeps_scopes   = x86_keeps_scopes,
     .xlate_class    = x86_xlate_class,
     .gdb            = &x86_gdb,
     .dump_state     = x86_dump_state,

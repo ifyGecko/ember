@@ -285,12 +285,8 @@ uam_status x86_task_switch(uam_cpu *cpu, uint16_t sel, enum x86_task_reason why,
     /* commit: from here on, faults belong to the new task */
     s->tr = (x86_sysseg){ nbase, nlimit, sel, (uint16_t)(nattr | TSS_BUSY) };
     s->cr0 |= CR0_TS;
-    if (n32 && (s->cr0 & CR0_PG) && nt.cr3 != s->cr3) {
-        s->cr3 = nt.cr3;
-        cpu->xlate_switches++;
-        x86_tlb_flush(cpu);
-        uam_cpu_xlate_changed(cpu);
-    }
+    if (n32 && (s->cr0 & CR0_PG) && nt.cr3 != s->cr3)
+        x86_cr3_load(cpu, nt.cr3);
     uint32_t fl = n32 ? nt.eflags : (x86_get_rflags(cpu) & 0xFFFF0000u & ~(uint32_t)RFLAGS_VM) | (nt.eflags & 0xFFFF);
     x86_set_rflags(cpu, fl | RFLAGS_ALWAYS_1);
     for (unsigned i = 0; i < 8; i++) {
