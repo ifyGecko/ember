@@ -344,7 +344,7 @@ static uam_status tlb_translate_kept(const mips_state *s, uint32_t va, uam_xlate
 }
 
 /* Data translation depends on the mode alone (the TLB, ASID and ERL changes call
- * uam_cpu_xlate_changed). */
+ * uam_cpu_xlate_changed, its _page or, on a kept hart, its _scopes). */
 static unsigned mips_xlate_class(unsigned priv)
 {
     return MIPS_PRIV_MODE(priv);
@@ -439,8 +439,9 @@ static uint32_t tlb_random(uam_cpu *cpu)
 
 /*
  * A TLB write (TLBWI, TLBWR) changes the translations of the pages the old or the new
- * entry matches under the current ASID, and only those: a change of ASID is a full change,
- * so nothing cached came from an entry of another ASID. Per 4 KiB page:
+ * entry matches under the current ASID, and only those: a change of ASID drops every answer
+ * of an entry of the old ASID (asid_changed), so nothing cached came from an entry of
+ * another ASID. Per 4 KiB page:
  * - the old entry's page, if the entry could answer (G, or the current ASID) and that
  *   half was valid: a page change. An invalid half answered with an exception, which no
  *   cache keeps as a translation (a block that met the failed fetch counts as anywhere);
@@ -500,6 +501,52 @@ static void tlb_write(uam_cpu *cpu, uint32_t idx)
     }
 }
 
+/*
+ * EntryHi's ASID changed (an EntryHi write, TLBR): an address-space switch. On a hart whose
+ * caches are flushed, a full change. On one whose caches are kept (REDESIGN 18.4.5) the
+ * answers that read no TLB entry (MIPS_SCOPE_UNMAPPED) do not depend on the ASID, and
+ * those of a global entry (MIPS_SCOPE_G) still hold unless an entry of the new ASID now
+ * comes first in tlb_match's order for that page: scope 0 changes (every answer of an
+ * entry of the old ASID goes), plus a page change for each page of an entry of the new
+ * ASID that a global entry after it also matches. An entry of larger pages of the new
+ * ASID that could shadow one changes every translation.
+ */
+static void asid_changed(uam_cpu *cpu)
+{
+    mips_state *s = mips_st(cpu);
+    if (s->xmode == MIPS_XMODE_FLUSHED) {
+        uam_cpu_xlate_changed(cpu);
+        return;
+    }
+    const uint8_t asid = (uint8_t)(s->c.entryhi & ENTRYHI_ASID);
+    const unsigned n = s->cfg.tlb_entries;
+    unsigned last_g = 0;   /* one past the last global entry */
+    for (unsigned i = 0; i < n; i++)
+        if (s->c.tlb[i].g)
+            last_g = i + 1;
+    for (unsigned i = 0; i + 1 < last_g; i++) {
+        const mips_tlb_entry *e = &s->c.tlb[i];
+        if (e->g || e->asid != asid)
+            continue;
+        for (unsigned k = 0; k < 2; k++) {
+            const uint32_t va = e->vpn2 + ((e->mask >> 1) + 0x1000u) * k;
+            bool shadows = false;
+            for (unsigned j = i + 1; j < last_g && !shadows; j++) {
+                const mips_tlb_entry *g = &s->c.tlb[j];
+                shadows = g->g && ((va ^ g->vpn2) & ~(g->mask | e->mask | 0x1FFFu)) == 0;
+            }
+            if (!shadows)
+                continue;
+            if (e->mask) {
+                uam_cpu_xlate_changed(cpu);
+                return;
+            }
+            uam_cpu_xlate_changed_page(cpu, va);
+        }
+    }
+    uam_cpu_xlate_changed_scopes(cpu, 0);
+}
+
 /* TLB instruction helpers: privileged, no operands. */
 static uint64_t helper_tlbr(void *env, uint64_t a, uint64_t b, uint64_t c, uam_status *st)
 {
@@ -518,7 +565,7 @@ static uint64_t helper_tlbr(void *env, uint64_t a, uint64_t b, uint64_t c, uam_s
     s->c.entrylo0 = e->lo[0] | g;
     s->c.entrylo1 = e->lo[1] | g;
     if (e->asid != old_asid)
-        uam_cpu_xlate_changed(cpu);
+        asid_changed(cpu);
     return 0;
 }
 
@@ -886,7 +933,7 @@ static uam_status mips_sysreg_write(uam_cpu *cpu, uint32_t id, uint64_t v64)
         s->c.entryhi = v & (ENTRYHI_VPN2 | ENTRYHI_ASID);
         if ((v & ENTRYHI_ASID) != old_asid) {
             cpu->xlate_switches++;
-            uam_cpu_xlate_changed(cpu); /* the address space switched */
+            asid_changed(cpu);   /* the address space switched */
         }
         break;
     }
@@ -1359,6 +1406,13 @@ static unsigned mips_access_state(const uam_cpu *cpu)
     return effective_mode(cpu->isa_state) == MIPS_USER ? UAM_ACC_USER : 0;
 }
 
+/* Every model keeps across an ASID change (asid_changed). */
+static bool mips_keeps_scopes(const uam_cpu *cpu)
+{
+    (void)cpu;
+    return true;
+}
+
 #define MIPS_COMMON                                   \
     .addr_width     = 32,                             \
     .regfile_size   = MIPS_REGFILE_SIZE,              \
@@ -1376,6 +1430,7 @@ static unsigned mips_access_state(const uam_cpu *cpu)
     .sysreg_read    = mips_sysreg_read,               \
     .sysreg_write   = mips_sysreg_write,              \
     .translate      = mips_translate,                 \
+    .keeps_scopes   = mips_keeps_scopes,              \
     .xlate_class    = mips_xlate_class,               \
     .gdb            = &mips_gdb,                      \
     .dump_state     = mips_dump_state,                \

@@ -47,9 +47,13 @@
  * change a translation (EntryHi written with another ASID and with the same one, TLBR
  * bringing another ASID, Wired, TLBP, TLBWR, TLBWI over a global entry, Status.ERL set and
  * cleared, a snapshot restore), with kseg0, kseg1 and kseg2 reads across each, on the
- * interpreter and on the JIT, flushed: the reads after each and the state digests equal;
- * what each switch drops; each answer's scope (none on a flushed hart), with ERL set, in
- * user mode and under the fixed mapping.
+ * interpreter and on the JIT, flushed and kept: the reads after each and the state digests
+ * equal (a kept MIPS hart keeps by the TLB, which is registers: no guest can tell it from a
+ * flushed one); what each switch keeps (kseg0, kseg1 and the global pages no entry of the
+ * new ASID comes before) and drops, with its page changes and full changes; an odd page
+ * shadowed with no larger page held; each answer's scope (kseg0, kseg1, ERL and the fixed
+ * mapping 1, a global entry 2, an ASID entry 0; none on a flushed hart), in user mode too;
+ * kept accepted at sealing on a TLB model and a fixed-mapping one.
  */
 #include <stdio.h>
 #include <stdlib.h>
@@ -2425,6 +2429,19 @@ static void test_mips_odd(bool jit, bool kept)
     tm_free(m);
 }
 
+/* Sealing: kept accepted on a TLB model and on a fixed-mapping one. */
+static void test_mips_fit(void)
+{
+    uam_machine *m = mp_build(false, UAM_CACHES_KEPT);
+    CHECK(uam_machine_cpu(m, 0)->dtlb_scope != NULL, "mips: a kept hart sealed");
+    tm_free(m);
+    m = tm_new_order(&uam_isa_mips32, false);
+    CHECK(uam_mips_configure(uam_machine_hart(m, 0), &uam_mips_m16_ref) == UAM_OK, "mips: FMT model");
+    CHECK(uam_hart_set_caches(uam_machine_hart(m, 0), UAM_CACHES_KEPT) == UAM_OK, "mips: kept");
+    CHECK(tm_seal(m) != NULL, "mips: a kept fixed-mapping hart sealed");
+    tm_free(m);
+}
+
 int main(void)
 {
     test_param();
@@ -2457,12 +2474,15 @@ int main(void)
         test_x86_lin(kept);
     }
     test_x86_four(true);
-    test_mips_scopes(false);
-    mp_entries(false, false);
-    mp_entries(true, false);
-    test_mips_odd(false, false);
-    test_mips_odd(true, false);
-    test_mips_four(2);
+    test_mips_fit();
+    for (unsigned k = 0; k < 2; k++) {
+        test_mips_scopes(k == 1);
+        mp_entries(false, k == 1);
+        mp_entries(true, k == 1);
+        test_mips_odd(false, k == 1);
+        test_mips_odd(true, k == 1);
+    }
+    test_mips_four(4);
     printf("test_keep: %d/%d checks passed\n", n_checks - n_failed, n_checks);
     return n_failed ? 1 : 0;
 }
