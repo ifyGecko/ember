@@ -183,6 +183,10 @@ typedef struct ppc_tlb_entry {
  * translation space of its kind of access. */
 #define PPC_TLB_KEY(pr, ts) ((unsigned)(pr) | (unsigned)(ts) << 1)
 #define PPC_TLB_NONE 0xFFFFFFFFu
+/* The scopes of classic answers (uam_xlate.scope, REDESIGN 18.2.3): through segment
+ * register n, n + 1; through a BAT or with translation off, 17. */
+#define PPC_SCOPE_SEG(ea)  ((uint8_t)(((uint32_t)(ea) >> 28) + 1u))
+#define PPC_SCOPE_REGS     17u
 
 /* Architected state cleared by a reset. */
 typedef struct ppc_sys {

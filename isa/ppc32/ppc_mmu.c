@@ -20,6 +20,10 @@
  * the problem state it was made in; software that edits a PTE invalidates it
  * with tlbie, as the architecture requires. tlbie reaches every PowerPC hart on
  * the same bus, as the broadcast does on a real system bus.
+ *
+ * Each answer names the part of the state it depends on (uam_xlate.scope, for a hart
+ * whose caches are kept): segment register n's answers are of scope n + 1, BAT answers
+ * and those with translation off of scope 17 (neither reads a segment register).
  */
 #include "uam/bus.h"
 
@@ -121,6 +125,7 @@ static uam_status xlate(uam_cpu *cpu, uint32_t ea, bool fetch, bool store, bool 
     if (!(msr & (fetch ? MSR_IR : MSR_DR))) {
         out->paddr = ea;
         out->regs_only = true;
+        out->scope = PPC_SCOPE_REGS;
         return UAM_OK;
     }
 
@@ -130,6 +135,7 @@ static uam_status xlate(uam_cpu *cpu, uint32_t ea, bool fetch, bool store, bool 
         if (te->vpage == ea >> 12 && te->key == PPC_TLB_KEY(pr, 0) && (!store || te->write_ok)) {
             out->paddr = (te->ppage << 12) | (ea & 0xFFF);
             out->regs_only = te->regs;
+            out->scope = te->regs ? PPC_SCOPE_REGS : PPC_SCOPE_SEG(ea);   /* a BAT's, or its segment's */
             return UAM_OK;
         }
     }
@@ -145,6 +151,7 @@ static uam_status xlate(uam_cpu *cpu, uint32_t ea, bool fetch, bool store, bool 
         }
         out->paddr = pa;
         out->regs_only = true;
+        out->scope = PPC_SCOPE_REGS;
         if (te)
             *te = (ppc_tlb_entry){ .vpage = ea >> 12, .ppage = pa >> 12, .read_ok = true,
                                    .write_ok = acc == 2, .regs = true,
@@ -178,6 +185,7 @@ static uam_status xlate(uam_cpu *cpu, uint32_t ea, bool fetch, bool store, bool 
         return UAM_ERR_XLATE;
     }
     out->paddr = (w1 & 0xFFFFF000u) | (ea & 0xFFF);
+    out->scope = PPC_SCOPE_SEG(ea);
     if (debug)
         return UAM_OK;
 

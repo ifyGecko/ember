@@ -15,7 +15,8 @@
  * PowerPC classic: a guest with segments mapped by the hashed page table and a BAT over a
  * segment, through every PowerPC action of 18.2.4 (a segment register written with a new
  * value and with the same one, by mtsr and mtsrin; a PTE edited and tlbie; a BAT, SDR1,
- * tlbia), on the interpreter and on the JIT: the reads after each and the state digests.
+ * tlbia), on the interpreter and on the JIT: the reads after each and the state digests;
+ * the scope translate gives each answer (segment n: n + 1; a BAT, translation off: 17).
  */
 #include <stdio.h>
 #include <stdlib.h>
@@ -568,6 +569,28 @@ static uint64_t p_guest(bool jit, uam_hart_caches caches, uint32_t *stale)
     return dig;
 }
 
+/* The scope of each answer: segment n's n + 1, a BAT's (over segment 4) and translation
+ * off's 17, from the walk and from the software TLB alike. */
+static void test_ppc_scopes(void)
+{
+    uam_machine *m = p_build(false, UAM_CACHES_FLUSHED, 1);
+    uam_cpu *c = uam_machine_cpu(m, 0);
+    static const unsigned want[5] = { 2, 2, 3, 4, 17 };
+    for (unsigned pass = 0; pass < 2; pass++)   /* a walk, then the software TLB's entry */
+        for (unsigned i = 0; i < 5; i++) {
+            uam_xlate x = { 0 };
+            CHECK(c->isa->translate(c, p_ea[i], UAM_XLATE_LOAD, &x) == UAM_OK, "ppc: translate");
+            EQ64(x.scope, want[i], pass ? "ppc: scope, software TLB" : "ppc: scope, walk");
+        }
+    uam_xlate x = { 0 };
+    CHECK(c->isa->translate(c, P_X, UAM_XLATE_FETCH, &x) == UAM_OK, "ppc: fetch, IR off");
+    EQ64(x.scope, 17, "ppc: scope, translation off");
+    x = (uam_xlate){ 0 };
+    CHECK(c->isa->translate(c, 0x10000000u + 0x10000u, UAM_XLATE_LOAD, &x) != UAM_OK,
+          "ppc: an unmapped page faults");
+    tm_free(m);
+}
+
 /* Flushed harts: interpreter = JIT, every edit seen. */
 static void test_ppc_flushed(void)
 {
@@ -586,6 +609,7 @@ int main(void)
     test_kept_entries();
     test_flushed();
     test_four();
+    test_ppc_scopes();
     test_ppc_flushed();
     printf("test_keep: %d/%d checks passed\n", n_checks - n_failed, n_checks);
     return n_failed ? 1 : 0;
