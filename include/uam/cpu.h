@@ -336,8 +336,9 @@ typedef struct uam_cpu {
      * noted since its scope last changed or its set was emptied), the first member of the
      * core's state of those harts (it lists each scope's entries, so a scoped change
      * visits only the entries it drops); and the scopes some entry holds (bit n - 1:
-     * scope n; every bit once an entry of scope 0 is held, which has no bit of its own).
-     * NULL and 0 on other harts. Last in the struct: no offset native code uses moves. */
+     * scope n; every bit once an entry of scope 0 is held, which has no bit of its own;
+     * 0 while every entry held is of scope 0 and filled since the data TLB held nothing,
+     * none of them listed: a scoped change drops them all). NULL and 0 on other harts. Last in the struct: no offset native code uses moves. */
     uint8_t              *dtlb_scope;
     uint64_t              dtlb_scopes;
 } uam_cpu;

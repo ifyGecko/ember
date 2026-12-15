@@ -626,7 +626,7 @@ static void test_lists_loose(void)
     for (uint32_t i = 0; i < UAM_DTLB_SIZE; i++)
         want[i] = i < 64u;
     EQ64(held_wrong(m, 0, UAM_DTLB_SIZE, want), 0, "scope 0 alone filled");
-    EQ64(c->dtlb_scopes, UINT64_MAX, "scope 0 held: every bit");
+    EQ64(c->dtlb_scopes, 0, "on no list: no bit");
     uint64_t kept0 = c->dtlb_kept;
     uam_cpu_xlate_changed_scopes(c, BIT(5));
     for (uint32_t i = 0; i < UAM_DTLB_SIZE; i++)
@@ -638,6 +638,7 @@ static void test_lists_loose(void)
 
     run_loop(m, 0, 64);
     run_loop(m, 64, 16);   /* scopes 1 and 2, eight pages each */
+    EQ64(c->dtlb_scopes, UINT64_MAX, "scope 0 listed: every bit");
     kept0 = c->dtlb_kept;
     uam_cpu_xlate_changed_scopes(c, BIT(1));
     for (uint32_t i = 0; i < UAM_DTLB_SIZE; i++)
