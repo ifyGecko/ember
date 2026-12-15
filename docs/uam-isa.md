@@ -645,8 +645,8 @@ all are ISA-neutral and unused by ISAs that do not need them.
   `keeps_scopes` (whether a hart of its sealed model does) and gives each answer a
   `uam_xlate.scope`: 1..64 naming the part of its translation state the answer depends
   on, 0 for one every change drops (only a kept hart's fills read it, so a translate may
-  leave it unset on other harts and keep its default path as it was: classic PowerPC
-  and x86 do, from a copy of their translate they take only on a kept hart). A board opts a hart in with
+  leave it unset on other harts and keep its default path as it was: classic PowerPC,
+  x86 and MIPS do, from a copy of their translate they take only on a kept hart). A board opts a hart in with
   `uam_hart_set_caches(h, UAM_CACHES_KEPT)` before sealing (sealing refuses it, naming the
   hart and its ISA, where `keeps_scopes` is NULL or says no); at its switches the ISA then
   calls `uam_cpu_xlate_changed_scopes(cpu, scopes)` (bit n - 1: scope n): `xlate_gen`
@@ -670,6 +670,14 @@ all are ISA-neutral and unused by ISAs that do not need them.
   walk cache keeps the entries of the others. A load that changes every region held is a
   full change, as are the CR0, CR4 (and CR4.PCIDE cleared, on a kept hart) and EFER.NXE
   changes, A20M#, SMM entry and RSM, the SMRAM settings, INIT, reset and restore.
+  MIPS keeps across an ASID change (an EntryHi write, TLBR), every model: an answer that
+  reads no TLB entry (kseg0, kseg1, kuseg with ERL set, the fixed mapping) is of scope 1,
+  a global entry's of scope 2, an ASID entry's of scope 0. The change drops scope 0 and
+  makes a page change of each page of an entry of the new ASID that comes before a
+  global entry over that page in the TLB's match order (a full change if that entry is
+  of larger pages); TLB writes stay page changes, and ERL, reset and restore full
+  changes. The TLB is registers, so a kept MIPS hart answers as a flushed one for every
+  guest.
 
 - **Executor stop marks (`UAM_IMARK_BREAK`).** The executor (never a lifter)
   may set this flag on an `IMARK` of a translated block so the block ends
