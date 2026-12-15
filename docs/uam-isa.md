@@ -653,7 +653,11 @@ all are ISA-neutral and unused by ISAs that do not need them.
   hart that did not opt in the call is `uam_cpu_xlate_changed`. A kept hart is the
   processor's TLB as its architecture describes it: a guest that edits a mapping and
   relies on a switch rather than the architecture's invalidation may see the old mapping.
-  No ISA of the tree keeps yet.
+  Classic PowerPC keeps: an answer through segment register n is of scope n + 1, a BAT's
+  or one with translation off of scope 17; a segment register written with a new value
+  changes its scope alone (its software-TLB entries that did not come from a BAT go too),
+  one written with the value it holds changes nothing; BAT and SDR1 writes, `tlbia`,
+  reset and restore stay full changes. Book E keeps nothing.
 
 - **Executor stop marks (`UAM_IMARK_BREAK`).** The executor (never a lifter)
   may set this flag on an `IMARK` of a translated block so the block ends

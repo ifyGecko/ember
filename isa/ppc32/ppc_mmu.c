@@ -18,7 +18,9 @@
  * Like a hardware TLB, successful translations are kept (the software TLB below)
  * until tlbie, tlbia, or a change of the segment registers, SDR1 or a BAT, each under
  * the problem state it was made in; software that edits a PTE invalidates it
- * with tlbie, as the architecture requires. tlbie reaches every PowerPC hart on
+ * with tlbie, as the architecture requires. On a hart whose caches are kept (hart.h) a
+ * segment register written with a new value drops only its segment's entries that did
+ * not come from a BAT, and one written with the value it holds drops nothing. tlbie reaches every PowerPC hart on
  * the same bus, as the broadcast does on a real system bus.
  *
  * Each answer names the part of the state it depends on (uam_xlate.scope, for a hart
@@ -35,6 +37,18 @@ void ppc_tlb_flush(ppc_state *s)
 {
     for (unsigned i = 0; i < PPC_TLB_SETS; i++)
         s->itlb[i].vpage = s->dtlb[i].vpage = PPC_TLB_NONE;
+}
+
+void ppc_tlb_flush_segment(ppc_state *s, unsigned n)
+{
+    /* A segment register changed: the entries of its segment made through it, not those
+     * a BAT made (regs). */
+    for (unsigned i = 0; i < PPC_TLB_SETS; i++) {
+        if (s->itlb[i].vpage >> 16 == n && !s->itlb[i].regs)
+            s->itlb[i].vpage = PPC_TLB_NONE;
+        if (s->dtlb[i].vpage >> 16 == n && !s->dtlb[i].regs)
+            s->dtlb[i].vpage = PPC_TLB_NONE;
+    }
 }
 
 void ppc_tlb_flush_page(ppc_state *s, uint32_t ea)

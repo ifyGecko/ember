@@ -261,6 +261,7 @@ uint32_t ppc_dp_to_sp(uint64_t d);
 uam_status ppc_translate(uam_cpu *cpu, uint64_t vaddr, uam_xlate_kind kind, uam_xlate *out);
 void       ppc_tlb_flush(ppc_state *s);
 void       ppc_tlb_flush_page(ppc_state *s, uint32_t ea);
+void       ppc_tlb_flush_segment(ppc_state *s, unsigned n);
 uam_status ppc_mem_rw(uam_cpu *cpu, uint32_t ea, unsigned size, bool store, uint64_t *val);
 bool       ppc_peek_insn(uam_cpu *cpu, uint32_t pc, uint32_t *insn);
 

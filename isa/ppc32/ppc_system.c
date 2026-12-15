@@ -146,6 +146,13 @@ static unsigned ppc_xlate_class(unsigned priv)
     return priv & (PPC_PRIV_PR | PPC_PRIV_DR);
 }
 
+/* The classic models keep across a segment register write (sr_write); Book E keeps
+ * nothing (its TLB writes and PID changes stay full changes). */
+static bool ppc_keeps_scopes(const uam_cpu *cpu)
+{
+    return !ppc_booke((const ppc_state *)cpu->isa_state);
+}
+
 static void dec_timer_update(uam_cpu *cpu);
 
 /* Set the MSR. Writes to LE and ILE are ignored (the processor is big-endian), and
@@ -550,6 +557,29 @@ static uam_status ppc_sysreg_read(uam_cpu *cpu, uint32_t id, uint64_t *val)
     return UAM_OK;
 }
 
+/*
+ * A write of segment register n (mtsr, mtsrin, a debugger's): an address-space switch.
+ * On a hart whose caches are flushed, a full change, as for any value. On one whose
+ * caches are kept (cpu->dtlb_scope, REDESIGN 18.2.3): only segment n's answers can change,
+ * and only if the value does; BAT answers in segment n stay.
+ */
+static void sr_write(uam_cpu *cpu, unsigned n, uint32_t v)
+{
+    ppc_state *s = ppc_st(cpu);
+    cpu->xlate_switches++;
+    if (!cpu->dtlb_scope) {
+        s->s.sr[n] = v;
+        ppc_tlb_flush(s);
+        uam_cpu_xlate_changed(cpu);
+        return;
+    }
+    if (s->s.sr[n] == v)
+        return;
+    s->s.sr[n] = v;
+    ppc_tlb_flush_segment(s, n);
+    uam_cpu_xlate_changed_scopes(cpu, UINT64_C(1) << n);   /* scope n + 1: bit n */
+}
+
 static uam_status ppc_sysreg_write(uam_cpu *cpu, uint32_t id, uint64_t v64)
 {
     ppc_state *s = ppc_st(cpu);
@@ -573,10 +603,7 @@ static uam_status ppc_sysreg_write(uam_cpu *cpu, uint32_t id, uint64_t v64)
         }
     }
     if (id >= PPC_SR_SR0 && id < PPC_SR_SR0 + 16) {
-        s->s.sr[id - PPC_SR_SR0] = v;
-        cpu->xlate_switches++;
-        ppc_tlb_flush(s);
-        uam_cpu_xlate_changed(cpu);
+        sr_write(cpu, id - PPC_SR_SR0, v);
         return UAM_OK;
     }
     uint32_t *bat = bat_reg(s, id);
@@ -646,11 +673,7 @@ static uint64_t helper_mfsrin(void *env, uint64_t rb, uint64_t b, uint64_t c, ua
 static uint64_t helper_mtsrin(void *env, uint64_t rs, uint64_t rb, uint64_t c, uam_status *st)
 {
     (void)c; (void)st;
-    uam_cpu *cpu = env;
-    ppc_st(cpu)->s.sr[(uint32_t)rb >> 28] = (uint32_t)rs;
-    cpu->xlate_switches++;
-    ppc_tlb_flush(ppc_st(cpu));
-    uam_cpu_xlate_changed(cpu);
+    sr_write(env, (uint32_t)rb >> 28, (uint32_t)rs);
     return 0;
 }
 
@@ -1095,6 +1118,7 @@ const uam_isa uam_isa_ppc32 = {
     .sysreg_write   = ppc_sysreg_write,
     .translate      = ppc_translate,
     .xlate_class    = ppc_xlate_class,
+    .keeps_scopes   = ppc_keeps_scopes,
     .gdb            = &ppc_gdb,
     .dump_state     = ppc_dump_state,
     .save           = ppc_save,
