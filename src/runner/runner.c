@@ -664,6 +664,12 @@ static void usage(FILE *out)
         "                          (emptied first), keyed by hart, guest pc and privilege, host\n"
         "                          addresses written as names: two builds that emit the same\n"
         "                          code write the same file (env UAM_JIT_CODE=FILE)\n"
+        "      --caches kept|flushed  how every hart's memory caches meet an address-space\n"
+        "                          switch: flushed (the default) empties them; kept drops only\n"
+        "                          what the ISA cannot prove unchanged, as the processor's TLB\n"
+        "                          does (a guest that relies on a switch, not an invalidation,\n"
+        "                          to see an edited mapping may see the old one). Refused on an\n"
+        "                          ISA that cannot keep\n"
         "      --cov-blocks        coverage of ember's blocks, a split block counting once (the\n"
         "                          default when fuzzing without --cov-sites; for a plain run,\n"
         "                          ask for it); --cov-ngram, --cov-rotate, --cov-mode,\n"
@@ -1564,7 +1570,7 @@ static int run_main(int argc, char **argv, const ext_set *es)
            OPT_DUMP_MEM, OPT_PERF_MAP, OPT_JIT_OPMAP, OPT_JIT_CODE, OPT_TRACE_MMIO_RANGE,
            OPT_LOG_STAMP, OPT_TRACE_FILE, OPT_HISTORY, OPT_GUARD_RETURNS, OPT_RETURN_OK,
            OPT_BACKTRACE, OPT_ON, OPT_ON_FILE, OPT_MONITOR, OPT_MONITOR_WAIT, OPT_MONITOR_HOLD,
-           OPT_MONITOR_SCRIPT, OPT_MONITOR_LOG, OPT_EXT_BASE = 1000 };
+           OPT_MONITOR_SCRIPT, OPT_MONITOR_LOG, OPT_CACHES, OPT_EXT_BASE = 1000 };
     static const struct option opts[] = {
         { "board", required_argument, NULL, 'b' },
         { "raw-base", required_argument, NULL, OPT_RAW_BASE },
@@ -1624,6 +1630,7 @@ static int run_main(int argc, char **argv, const ext_set *es)
         { "perf-map", no_argument, NULL, OPT_PERF_MAP },
         { "jit-opmap", required_argument, NULL, OPT_JIT_OPMAP },
         { "jit-code", required_argument, NULL, OPT_JIT_CODE },
+        { "caches", required_argument, NULL, OPT_CACHES },
         { "cov-blocks", no_argument, NULL, OPT_COV_BLOCKS },
         { "cov-out", required_argument, NULL, OPT_COV_OUT },
         { "cov-map-size", required_argument, NULL, OPT_COV_MAP_SIZE },
@@ -1697,6 +1704,7 @@ static int run_main(int argc, char **argv, const ext_set *es)
                  returns_sel = { 0 }, map_sel = { 0 };
     bool trace_after_rel = false;
     bool state_digest = false;
+    uam_hart_caches caches = UAM_CACHES_FLUSHED;
     bool have_raw_base = false, have_entry = false, stats = false, dump = false, verify = true, optimize = true, use_jit = false, chain = true, realtime = false;
     bool show_map = false, virtual_time = false, cov_blocks = false;
     const char *cov_out = NULL;
@@ -1889,6 +1897,16 @@ static int run_main(int argc, char **argv, const ext_set *es)
         case OPT_NO_OPT: optimize = false; break;
         case OPT_JIT: use_jit = true; break;
         case OPT_NO_CHAIN: chain = false; break;
+        case OPT_CACHES:
+            if (!strcmp(optarg, "kept"))
+                caches = UAM_CACHES_KEPT;
+            else if (!strcmp(optarg, "flushed"))
+                caches = UAM_CACHES_FLUSHED;
+            else {
+                fprintf(stderr, "uam-run: --caches %s: kept or flushed\n", optarg);
+                return 2;
+            }
+            break;
         /* read by the JIT when it is created (docs/jit-perf.md) */
         case OPT_PERF_MAP: setenv("UAM_PERF_MAP", "1", 1); break;
         case OPT_JIT_OPMAP: setenv("UAM_JIT_OPMAP", optarg, 1); break;
@@ -2548,6 +2566,12 @@ static int run_main(int argc, char **argv, const ext_set *es)
             goto out_world;
         }
     }
+    /* --caches: every hart's; sealing refuses kept on an ISA that cannot keep. */
+    for (unsigned i = 0; caches != UAM_CACHES_FLUSHED && i < uam_machine_nharts(m); i++)
+        if ((st = uam_hart_set_caches(uam_machine_hart(m, i), caches)) != UAM_OK) {
+            fprintf(stderr, "uam-run: --caches: %s\n", uam_status_str(st));
+            goto out_world;
+        }
     /* Sealing joins what the board and the runner placed (the board's link ports join the
      * world's hub) and performs the machine's first reset; the image is loaded after it. */
     if ((st = uam_world_seal(w)) != UAM_OK) {

@@ -251,6 +251,8 @@ build/uam-run --jit --jit-opmap ops.txt fw.elf # which IR op each piece of nativ
                                                # (tools/jitprof.py; docs/jit-perf.md)
 build/uam-run --jit --jit-code code.txt fw.elf # the native code of every block, comparable across
                                                # builds (tools/identity.sh code; docs/jit-perf.md)
+build/uam-run --caches kept fw.elf             # every hart keeps across an address-space switch what
+                                               # its ISA proves unchanged (refused on an ISA that keeps none)
 build/uam-run --no-opt path/to/firmware.elf    # skip the block optimizer
 build/uam-run --cov-blocks --cov-out cov.map fw.elf  # block coverage map of a plain run
 build/uam-run --fuzz-begin handler --fuzz-input uart0 --fuzz-replay crashes/ fw.elf  # fuzz: block coverage by default

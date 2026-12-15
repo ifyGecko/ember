@@ -415,6 +415,13 @@ if have_rv
   test('console-script', uam_run,
     args: ['--jit', '--console', 'script:tests/firmware/consoletest.script', rv['consoletest']],
     suite: 'firmware', kwargs: std)
+  # --caches: flushed is the default; kept is refused at sealing on an ISA that cannot keep
+  # (RV32 keeps nothing).
+  test('caches-flushed', uam_run, args: ['--jit', '--caches', 'flushed', rv['selftest']],
+    suite: 'firmware', kwargs: std)
+  test('caches-kept-refused', sh,
+    args: [files('expect-exit.sh'), '2', uam_run, '--caches', 'kept', rv['selftest']],
+    suite: 'firmware', kwargs: std)
 
   snapshots += [
     ['rv32-selftest', uam_run, 'rv32-ref', rv['selftest'], ['1', '3000', '6900']],
