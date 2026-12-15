@@ -644,7 +644,9 @@ all are ISA-neutral and unused by ISAs that do not need them.
   An ISA that can prove some answers unchanged across an address-space switch supplies
   `keeps_scopes` (whether a hart of its sealed model does) and gives each answer a
   `uam_xlate.scope`: 1..64 naming the part of its translation state the answer depends
-  on, 0 for one every change drops. A board opts a hart in with
+  on, 0 for one every change drops (only a kept hart's fills read it, so a translate may
+  leave it unset on other harts and keep its default path as it was: classic PowerPC
+  does, from a copy of its translate it takes only on a kept hart). A board opts a hart in with
   `uam_hart_set_caches(h, UAM_CACHES_KEPT)` before sealing (sealing refuses it, naming the
   hart and its ISA, where `keeps_scopes` is NULL or says no); at its switches the ISA then
   calls `uam_cpu_xlate_changed_scopes(cpu, scopes)` (bit n - 1: scope n): `xlate_gen`

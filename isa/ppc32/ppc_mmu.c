@@ -23,9 +23,10 @@
  * not come from a BAT, and one written with the value it holds drops nothing. tlbie reaches every PowerPC hart on
  * the same bus, as the broadcast does on a real system bus.
  *
- * Each answer names the part of the state it depends on (uam_xlate.scope, for a hart
- * whose caches are kept): segment register n's answers are of scope n + 1, BAT answers
- * and those with translation off of scope 17 (neither reads a segment register).
+ * On a hart whose caches are kept, each answer names the part of the state it depends on
+ * (uam_xlate.scope): segment register n's answers are of scope n + 1, BAT answers and
+ * those with translation off of scope 17 (neither reads a segment register). Another hart
+ * takes a translate that sets no scope.
  */
 #include "uam/bus.h"
 
@@ -139,7 +140,6 @@ static uam_status xlate(uam_cpu *cpu, uint32_t ea, bool fetch, bool store, bool 
     if (!(msr & (fetch ? MSR_IR : MSR_DR))) {
         out->paddr = ea;
         out->regs_only = true;
-        out->scope = PPC_SCOPE_REGS;
         return UAM_OK;
     }
 
@@ -149,7 +149,6 @@ static uam_status xlate(uam_cpu *cpu, uint32_t ea, bool fetch, bool store, bool 
         if (te->vpage == ea >> 12 && te->key == PPC_TLB_KEY(pr, 0) && (!store || te->write_ok)) {
             out->paddr = (te->ppage << 12) | (ea & 0xFFF);
             out->regs_only = te->regs;
-            out->scope = te->regs ? PPC_SCOPE_REGS : PPC_SCOPE_SEG(ea);   /* a BAT's, or its segment's */
             return UAM_OK;
         }
     }
@@ -165,7 +164,6 @@ static uam_status xlate(uam_cpu *cpu, uint32_t ea, bool fetch, bool store, bool 
         }
         out->paddr = pa;
         out->regs_only = true;
-        out->scope = PPC_SCOPE_REGS;
         if (te)
             *te = (ppc_tlb_entry){ .vpage = ea >> 12, .ppage = pa >> 12, .read_ok = true,
                                    .write_ok = acc == 2, .regs = true,
@@ -199,7 +197,6 @@ static uam_status xlate(uam_cpu *cpu, uint32_t ea, bool fetch, bool store, bool 
         return UAM_ERR_XLATE;
     }
     out->paddr = (w1 & 0xFFFFF000u) | (ea & 0xFFF);
-    out->scope = PPC_SCOPE_SEG(ea);
     if (debug)
         return UAM_OK;
 
@@ -213,11 +210,29 @@ static uam_status xlate(uam_cpu *cpu, uint32_t ea, bool fetch, bool store, bool 
     return UAM_OK;
 }
 
+/*
+ * xlate on a hart whose caches are kept (cpu->dtlb_scope), with the answer's scope: an
+ * answer that came from registers alone came through a BAT or with translation off (the
+ * software TLB holds only BAT and hashed-table answers, regs telling them apart), every
+ * other one through its segment register. Apart, so the default path's xlate stays as it
+ * is.
+ */
+static __attribute__((noinline)) uam_status xlate_scoped(uam_cpu *cpu, uint32_t ea, bool fetch,
+                                                         bool store, bool debug, uam_xlate *out)
+{
+    const uam_status st = xlate(cpu, ea, fetch, store, debug, out);
+    out->scope = out->regs_only ? PPC_SCOPE_REGS : PPC_SCOPE_SEG(ea);
+    return st;
+}
+
 uam_status ppc_translate(uam_cpu *cpu, uint64_t vaddr, uam_xlate_kind kind, uam_xlate *out)
 {
     if (ppc_booke(ppc_st(cpu)))
         return ppc_booke_translate(cpu, (uint32_t)vaddr, kind == UAM_XLATE_FETCH,
                                    kind == UAM_XLATE_STORE, kind == UAM_XLATE_DEBUG, out);
+    if (__builtin_expect(cpu->dtlb_scope != NULL, 0))
+        return xlate_scoped(cpu, (uint32_t)vaddr, kind == UAM_XLATE_FETCH,
+                            kind == UAM_XLATE_STORE, kind == UAM_XLATE_DEBUG, out);
     return xlate(cpu, (uint32_t)vaddr, kind == UAM_XLATE_FETCH, kind == UAM_XLATE_STORE,
                  kind == UAM_XLATE_DEBUG, out);
 }

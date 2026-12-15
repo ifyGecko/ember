@@ -21,8 +21,8 @@
  * segment, through every PowerPC action of 18.2.4 (a segment register written with a new
  * value and with the same one, by mtsr and mtsrin; a PTE edited and tlbie; a BAT, SDR1,
  * tlbia), on the interpreter and on the JIT, flushed and kept: the reads after each and
- * the state digests equal on all four; the scope translate gives each answer (segment n:
- * n + 1; a BAT, translation off: 17); what each action keeps on a kept hart (data-TLB
+ * the state digests equal on all four; the scope translate gives each answer on a kept
+ * hart (segment n: n + 1; a BAT, translation off: 17; none on a flushed one); what each action keeps on a kept hart (data-TLB
  * entries, and software-TLB entries by the ISA walks a rerun makes) and drops on a
  * flushed one; Book E refused at sealing; tlbie on four kept harts. With the rule broken
  * (a PTE edited without tlbie, another segment's register rewritten) a kept hart reads the
@@ -871,26 +871,30 @@ static uint64_t p_guest(bool jit, uam_hart_caches caches, uint32_t *stale)
     return dig;
 }
 
-/* The scope of each answer: segment n's n + 1, a BAT's (over segment 4) and translation
- * off's 17, from the walk and from the software TLB alike. */
+/* The scope of each answer on a kept hart: segment n's n + 1, a BAT's (over segment 4) and
+ * translation off's 17, from the walk and from the software TLB alike. A flushed hart's
+ * translate leaves the scope as it was (its default path sets none). */
 static void test_ppc_scopes(void)
 {
-    uam_machine *m = p_build(false, UAM_CACHES_FLUSHED, 1);
-    uam_cpu *c = uam_machine_cpu(m, 0);
-    static const unsigned want[5] = { 2, 2, 3, 4, 17 };
-    for (unsigned pass = 0; pass < 2; pass++)   /* a walk, then the software TLB's entry */
-        for (unsigned i = 0; i < 5; i++) {
-            uam_xlate x = { 0 };
-            CHECK(c->isa->translate(c, p_ea[i], UAM_XLATE_LOAD, &x) == UAM_OK, "ppc: translate");
-            EQ64(x.scope, want[i], pass ? "ppc: scope, software TLB" : "ppc: scope, walk");
-        }
-    uam_xlate x = { 0 };
-    CHECK(c->isa->translate(c, P_X, UAM_XLATE_FETCH, &x) == UAM_OK, "ppc: fetch, IR off");
-    EQ64(x.scope, 17, "ppc: scope, translation off");
-    x = (uam_xlate){ 0 };
-    CHECK(c->isa->translate(c, 0x10000000u + 0x10000u, UAM_XLATE_LOAD, &x) != UAM_OK,
-          "ppc: an unmapped page faults");
-    tm_free(m);
+    for (unsigned k = 0; k < 2; k++) {
+        const bool kept = k == 1;
+        uam_machine *m = p_build(false, kept ? UAM_CACHES_KEPT : UAM_CACHES_FLUSHED, 1);
+        uam_cpu *c = uam_machine_cpu(m, 0);
+        static const unsigned want[5] = { 2, 2, 3, 4, 17 };
+        for (unsigned pass = 0; pass < 2; pass++)   /* a walk, then the software TLB's entry */
+            for (unsigned i = 0; i < 5; i++) {
+                uam_xlate x = { 0 };
+                CHECK(c->isa->translate(c, p_ea[i], UAM_XLATE_LOAD, &x) == UAM_OK, "ppc: translate");
+                EQ64(x.scope, kept ? want[i] : 0, pass ? "ppc: scope, software TLB" : "ppc: scope, walk");
+            }
+        uam_xlate x = { 0 };
+        CHECK(c->isa->translate(c, P_X, UAM_XLATE_FETCH, &x) == UAM_OK, "ppc: fetch, IR off");
+        EQ64(x.scope, kept ? 17 : 0, "ppc: scope, translation off");
+        x = (uam_xlate){ 0 };
+        CHECK(c->isa->translate(c, 0x10000000u + 0x10000u, UAM_XLATE_LOAD, &x) != UAM_OK,
+              "ppc: an unmapped page faults");
+        tm_free(m);
+    }
 }
 
 /*
