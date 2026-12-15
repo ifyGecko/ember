@@ -641,6 +641,19 @@ all are ISA-neutral and unused by ISAs that do not need them.
   it has seen, so a change of `cpu->priv` that keeps the class (ARM's IT state, x86's
   interrupt shadow) costs it nothing, and a system call finds the kernel's entries and
   then the user's still in place. Without it every value of `cpu->priv` is a class.
+  An ISA that can prove some answers unchanged across an address-space switch supplies
+  `keeps_scopes` (whether a hart of its sealed model does) and gives each answer a
+  `uam_xlate.scope`: 1..64 naming the part of its translation state the answer depends
+  on, 0 for one every change drops. A board opts a hart in with
+  `uam_hart_set_caches(h, UAM_CACHES_KEPT)` before sealing (sealing refuses it, naming the
+  hart and its ISA, where `keeps_scopes` is NULL or says no); at its switches the ISA then
+  calls `uam_cpu_xlate_changed_scopes(cpu, scopes)` (bit n - 1: scope n): `xlate_gen`
+  moves as at a full change, the JIT's data-TLB entries of the named scopes and of scope
+  0 go and the others stay, and the ISA drops its own walk cache by the same rule. On a
+  hart that did not opt in the call is `uam_cpu_xlate_changed`. A kept hart is the
+  processor's TLB as its architecture describes it: a guest that edits a mapping and
+  relies on a switch rather than the architecture's invalidation may see the old mapping.
+  No ISA of the tree keeps yet.
 
 - **Executor stop marks (`UAM_IMARK_BREAK`).** The executor (never a lifter)
   may set this flag on an `IMARK` of a translated block so the block ends

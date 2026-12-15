@@ -112,6 +112,10 @@ typedef struct uam_xlate {
      * (UAM_PAGE_SHIFT); 0 for a page. Needed only from an ISA that calls
      * uam_cpu_xlate_changed_page (cpu.h). */
     uint8_t  page_shift;
+    /* The part of the ISA's translation state this answer depends on, for a hart whose
+     * caches are kept: 1..64 in the ISA's own numbering, or 0 for an answer every change
+     * drops (uam_cpu_xlate_changed_scopes). An ISA that keeps nothing leaves it 0. */
+    uint8_t  scope;
 } uam_xlate;
 
 /* Context handed to lift(): where to emit, and how to read code. */
@@ -230,6 +234,10 @@ typedef struct uam_isa {
      * stores depend on (a pure function of priv). Levels with the same class share the
      * JIT's data-TLB entries; NULL means the whole of priv. */
     unsigned   (*xlate_class)(unsigned priv);
+    /* Optional: whether a hart of this ISA, as its model was sealed, gives scopes and
+     * calls uam_cpu_xlate_changed_scopes at its switches (UAM_CACHES_KEPT, hart.h). NULL:
+     * never. */
+    bool       (*keeps_scopes)(const uam_cpu *cpu);
 
     /* Optional: debugger register access (gdb remote protocol, see gdbstub.h). */
     const uam_gdb_arch *gdb;

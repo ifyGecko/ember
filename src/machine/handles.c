@@ -82,6 +82,30 @@ bool uam_hart_big_endian(const uam_hart *h)
     return h->cpu->endian & UAM_ACC_BE;
 }
 
+uam_status uam_hart_set_caches(uam_hart *h, uam_hart_caches c)
+{
+    uam_machine *m = h->brick.machine;
+    if (m && uam_world_closed(m->world)) {
+        uam_log(UAM_LOG_ERROR, "machine", "%s/%s: setting how its caches meet a switch: the "
+                "world is %s", uam_machine_name(m), h->name, uam_world_sealed(m->world)
+                ? "sealed" : "refused at sealing");
+        return UAM_ERR_SEALED;
+    }
+    if (c != UAM_CACHES_FLUSHED && c != UAM_CACHES_KEPT) {
+        uam_log(UAM_LOG_ERROR, "machine", "%s/%s: setting how its caches meet a switch: %d "
+                "is neither UAM_CACHES_FLUSHED nor UAM_CACHES_KEPT",
+                m ? uam_machine_name(m) : "?", h->name, (int)c);
+        return UAM_ERR_INVALID;
+    }
+    h->caches = c;   /* checked against the ISA (keeps_scopes) when the world is sealed */
+    return UAM_OK;
+}
+
+uam_hart_caches uam_hart_caches_of(const uam_hart *h)
+{
+    return h->caches;
+}
+
 void uam_hart_set_reset_pc(uam_hart *h, uint64_t pc)
 {
     h->reset_pc = pc;

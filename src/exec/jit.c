@@ -68,6 +68,15 @@ static int jit_fault(uam_jit_ctx *jc, uam_status st, uint64_t addr, uint32_t xf,
     return 1;
 }
 
+/* A kept hart's fill: the scope of the entry, and the scopes held (cpu.h, dtlb_scopes;
+ * scope 0, which has no bit, sets every bit). */
+static __attribute__((noinline)) void dtlb_note_scope(uam_cpu *cpu, unsigned s, bool write,
+                                                     unsigned idx, unsigned scope)
+{
+    cpu->dtlb_scope[(s * 2u + (write ? 1u : 0u)) * UAM_DTLB_SIZE + idx] = (uint8_t)scope;
+    cpu->dtlb_scopes |= scope - 1u < 64u ? UINT64_C(1) << (scope - 1u) : UINT64_MAX;
+}
+
 /*
  * After a successful access, cache the page in the data-TLB so later accesses to it
  * take the inline fast path. Only RAM (both directions) and ROM (reads) are cached:
@@ -75,7 +84,8 @@ static int jit_fault(uam_jit_ctx *jc, uam_status st, uint64_t addr, uint32_t xf,
  * owned by one region and unwatched (uam_bus_page_host enforces both). A RAM page that
  * holds translated code goes into the write set tagged DTLB_CODE, with its code-line
  * mask in jc->clines: stores to it stay inline only where they miss the code. Device
- * and ROMD pages are never cached.
+ * and ROMD pages are never cached. On a hart whose caches are kept (cpu.h, dtlb_scope) the
+ * answer's scope is noted beside the entry.
  */
 static void dtlb_fill(uam_jit_ctx *jc, uint64_t addr, uint32_t flags, unsigned size, bool write)
 {
@@ -86,9 +96,9 @@ static void dtlb_fill(uam_jit_ctx *jc, uint64_t addr, uint32_t flags, unsigned s
         return;   /* the level changed in this block (its set is not known here), or no set */
     uint64_t pa;
     uint32_t xf = 0;
-    unsigned shift;
+    unsigned shift, scope;
     if (uam_execops_xlate_shift(cpu, addr, write ? UAM_XLATE_STORE : UAM_XLATE_LOAD,
-                                flags & ~UAM_ACC_ALIGNED, size, &pa, &xf, &shift) != UAM_OK)
+                                flags & ~UAM_ACC_ALIGNED, size, &pa, &xf, &shift, &scope) != UAM_OK)
         return;
     const uam_region *r = uam_bus_find(cpu->bus, pa);
     if (!r || (r->kind != UAM_REGION_RAM && !(r->kind == UAM_REGION_ROM && !write)))
@@ -106,6 +116,8 @@ static void dtlb_fill(uam_jit_ctx *jc, uint64_t addr, uint32_t flags, unsigned s
     cpu->dtlb_clean &= (uint8_t)~(1u << s);
     if (shift > cpu->dtlb_shift[s])
         cpu->dtlb_shift[s] = (uint8_t)shift;   /* a page invalidation drops its whole unit */
+    if (__builtin_expect(cpu->dtlb_scope != NULL, 0))   /* a kept hart: the entry's scope */
+        dtlb_note_scope(cpu, s, write, idx, scope);
     if (write) {
         *uam_cpu_dtlb_ent(cpu, s, UAM_DTLB_WT, idx) = lines ? vpage | DTLB_CODE : vpage;
         *uam_cpu_dtlb_ent(cpu, s, UAM_DTLB_WB, idx) = base;

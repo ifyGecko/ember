@@ -166,8 +166,8 @@ typedef struct uam_exec_stats {
                                   * missed (x86 page walks; classic PowerPC BAT and hashed
                                   * table lookups) */
     uint64_t dtlb_page_drops;    /* data-TLB entries dropped by page changes */
-    uint64_t dtlb_kept;          /* data-TLB entries kept across a switch: 0 until a hart's
-                                  * caches can be kept (REDESIGN 18.2) */
+    uint64_t dtlb_kept;          /* data-TLB entries kept across a switch (harts whose
+                                  * caches are kept, uam_hart_set_caches; cpu.h) */
     uint64_t remaps_held;        /* mapped blocks revalidated after xlate_gen moved: still
                                   * mapped where they were fetched from, kept */
     uint64_t remaps_failed;      /* ... not (or not remappable): dropped */
@@ -228,6 +228,18 @@ uam_status     uam_hart_set_big_endian(uam_hart *h, bool big);
 /* The hart's order: its ISA's fixed one, else the one its board set (a switchable ISA's
  * reset order, whatever its guest has switched to since). */
 bool           uam_hart_big_endian(const uam_hart *h);
+/* How the hart's memory caches meet a change of address space (REDESIGN 5.2, 18.2):
+ *   UAM_CACHES_FLUSHED  a switch empties the data TLB and the ISA's walk cache (default)
+ *   UAM_CACHES_KEPT     a switch drops only what its ISA cannot prove unchanged
+ * A kept hart is the processor's TLB as its architecture describes it: a guest that
+ * edits a mapping and relies on a switch, not the architecture's invalidation, to see
+ * the edit may see the old mapping, as on the processor; a flushed hart shows the new.
+ * Before sealing; UAM_ERR_SEALED after it. Sealing refuses KEPT on a hart whose ISA cannot
+ * keep (isa.h, keeps_scopes), naming the hart and its ISA. Not in a snapshot: parameters
+ * are not compared (4.9) and caches are not state. */
+typedef enum uam_hart_caches { UAM_CACHES_FLUSHED, UAM_CACHES_KEPT } uam_hart_caches;
+uam_status      uam_hart_set_caches(uam_hart *h, uam_hart_caches c);
+uam_hart_caches uam_hart_caches_of(const uam_hart *h);
 /* Where a reset starts the hart: the machine's reset pc (uam_machine_set_reset_pc, or the
  * entry passed to uam_machine_reset) unless the board gives the hart its own, which every
  * later reset of the hart uses instead. Takes effect at the next reset (sealing's is the

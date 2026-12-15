@@ -307,7 +307,8 @@ typedef struct uam_cpu {
      *   xlate_full      uam_cpu_xlate_changed calls
      *   xlate_switches  address-space switches, counted by the ISA where its guest
      *                   switches (x86 CR3 loads, PowerPC segment register writes, MIPS
-     *                   ASID changes); each is also a full change
+     *                   ASID changes); on a hart whose caches are flushed each is also a
+     *                   full change
      *   xlate_page_calls      uam_cpu_xlate_changed_page calls
      *   xlate_page_code       of those, the ones that moved xlate_gen
      *   xlate_page_unbounded  of those, the ones that moved it only because a block that
@@ -317,9 +318,9 @@ typedef struct uam_cpu {
      *                   lookups)
      *   dtlb_page_drops data-TLB entries page changes dropped (a full change empties the
      *                   data TLB uncounted: counting would read every entry)
-     *   dtlb_kept       data-TLB entries a switch kept: 0 until a hart's caches can be
-     *                   kept (REDESIGN 18.2)
-     * Eight fields, 64 bytes: what follows uam_cpu keeps its place within a cache line. */
+     *   dtlb_kept       data-TLB entries uam_cpu_xlate_changed_scopes kept where it read
+     *                   them (harts whose caches are kept, hart.h; a change of scopes no
+     *                   entry holds keeps every entry unread and uncounted) */
     uint64_t              xlate_full;
     uint64_t              xlate_switches;
     uint64_t              xlate_page_calls;
@@ -328,6 +329,13 @@ typedef struct uam_cpu {
     uint64_t              isa_walks;
     uint64_t              dtlb_page_drops;
     uint64_t              dtlb_kept;
+    /* Harts whose caches are kept (hart.h): the scope of each data-TLB entry, a byte per
+     * entry (UAM_DTLB_SETS sets, read entries then write entries), and the scopes some
+     * entry holds (bit n - 1: scope n; every bit once an entry of scope 0 is held, which
+     * has no bit of its own). NULL and 0 on other harts. Last in the struct: no offset
+     * native code uses moves. */
+    uint8_t              *dtlb_scope;
+    uint64_t              dtlb_scopes;
 } uam_cpu;
 
 /*
@@ -406,6 +414,7 @@ static inline void uam_cpu_dtlb_flush_set(uam_cpu *cpu, unsigned s)
 static inline void uam_cpu_dtlb_flush(uam_cpu *cpu)
 {
     cpu->dtlb_flushes++;
+    cpu->dtlb_scopes = 0;
     for (unsigned s = 0; s < UAM_DTLB_SETS; s++)
         if (!(cpu->dtlb_clean & 1u << s))
             uam_cpu_dtlb_flush_set(cpu, s);
@@ -443,6 +452,14 @@ static inline void uam_cpu_xlate_changed(uam_cpu *cpu)
     uam_cpu_dtlb_flush(cpu);
     uam_cpu_request_exit(cpu);
 }
+
+/* The ISA's translations of the scopes in `scopes` changed (bit n - 1: scope n), and
+ * those of scope 0 (isa.h, uam_xlate.scope); the rest still hold. On a hart whose caches
+ * are kept (hart.h): xlate_gen moves and an exit is requested as by
+ * uam_cpu_xlate_changed, the data-TLB entries of those scopes go and the others stay,
+ * and xlate_tables stays as it was. On any other hart: uam_cpu_xlate_changed. The ISA
+ * drops its own walk cache by the same rule. */
+void uam_cpu_xlate_changed_scopes(uam_cpu *cpu, uint64_t scopes);
 
 /* The ISA's mapping of the page holding vaddr changed, whatever that mapping's size (an
  * invalidation that names an address or a single TLB entry; call it for each page such

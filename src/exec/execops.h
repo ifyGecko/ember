@@ -37,12 +37,15 @@ static inline bool uam_execops_resv_covers(const uam_reservation *r, uint64_t ad
  * raise address-misaligned in preference to a translation fault). Returns the physical
  * address, or a non-OK status with the ISA's fault sub-cause in *xfault.
  */
-/* As uam_execops_xlate, and *shift = uam_xlate.page_shift of the answer (0 untranslated). */
+/* As uam_execops_xlate, and *shift = uam_xlate.page_shift of the answer, *scope its
+ * uam_xlate.scope (both 0 untranslated). */
 static inline uam_status uam_execops_xlate_shift(uam_cpu *cpu, uint64_t vaddr, uam_xlate_kind kind,
                                                  unsigned flags, unsigned size, uint64_t *paddr,
-                                                 uint32_t *xfault, unsigned *shift)
+                                                 uint32_t *xfault, unsigned *shift,
+                                                 unsigned *scope)
 {
     *shift = 0;
+    *scope = 0;
     if ((flags & UAM_ACC_ALIGNED) && (vaddr & (size - 1)))
         return UAM_ERR_MISALIGNED;
     if (!cpu->isa->translate || (flags & UAM_ACC_PHYS)) {
@@ -56,6 +59,7 @@ static inline uam_status uam_execops_xlate_shift(uam_cpu *cpu, uint64_t vaddr, u
     *paddr = x.paddr;
     *xfault = x.fault;
     *shift = x.page_shift;
+    *scope = x.scope;
     return st;
 }
 
@@ -63,8 +67,8 @@ static inline uam_status uam_execops_xlate(uam_cpu *cpu, uint64_t vaddr, uam_xla
                                            unsigned flags, unsigned size, uint64_t *paddr,
                                            uint32_t *xfault)
 {
-    unsigned shift;
-    return uam_execops_xlate_shift(cpu, vaddr, kind, flags, size, paddr, xfault, &shift);
+    unsigned shift, scope;
+    return uam_execops_xlate_shift(cpu, vaddr, kind, flags, size, paddr, xfault, &shift, &scope);
 }
 
 /*

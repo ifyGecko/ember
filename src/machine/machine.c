@@ -502,6 +502,7 @@ static void hart_free(uam_hart *h)
         if (h->cpu->isa_state)
             h->cpu->isa->fini(h->cpu);
         free(h->cpu->regfile);
+        free(h->cpu->dtlb_scope);
     }
     hart_core_free((hart_core *)(void *)h->cpu);   /* cpu is the core's first member */
     uam_brick_lines_free(&h->brick);

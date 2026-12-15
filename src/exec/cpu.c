@@ -90,6 +90,53 @@ void uam_cpu_xlate_changed_page(uam_cpu *cpu, uint64_t vaddr)
     uam_cpu_request_exit(cpu);
 }
 
+/* Scope sc (a data-TLB entry's byte) is among the changed: scope 0 and anything above 64
+ * always are. */
+static inline bool scope_changed(unsigned sc, uint64_t scopes)
+{
+    return sc - 1u >= 64u || (scopes >> (sc - 1u) & 1u);
+}
+
+void uam_cpu_xlate_changed_scopes(uam_cpu *cpu, uint64_t scopes)
+{
+    if (!cpu->dtlb_scope) {   /* a flushed hart */
+        uam_cpu_xlate_changed(cpu);
+        return;
+    }
+    cpu->xlate_gen++;   /* translated code revalidates and links die, as at a full change */
+    uam_cpu_request_exit(cpu);
+    /* Nothing held in a changed scope: every entry stays, unread and uncounted (no entry
+     * of scope 0 is held unless every bit is set). */
+    if (cpu->dtlb_scopes != UINT64_MAX && !(cpu->dtlb_scopes & scopes))
+        return;
+    uint64_t held = 0, kept = 0;
+    for (unsigned s = 0; s < UAM_DTLB_SETS; s++) {
+        if (cpu->dtlb_clean & 1u << s)
+            continue;
+        uint64_t in_set = 0;
+        for (unsigned a = 0; a < 2; a++) {
+            const uint8_t *sc = cpu->dtlb_scope + (s * 2u + a) * UAM_DTLB_SIZE;
+            const unsigned arr = a ? UAM_DTLB_WT : UAM_DTLB_RT;
+            for (unsigned i = 0; i < UAM_DTLB_SIZE; i++) {
+                uint64_t *tag = uam_cpu_dtlb_ent(cpu, s, arr, i);
+                if (scope_changed(sc[i], scopes))
+                    *tag = UAM_DTLB_NONE;
+                else if (*tag != UAM_DTLB_NONE) {
+                    in_set++;
+                    held |= UINT64_C(1) << (sc[i] - 1u);
+                }
+            }
+        }
+        if (!in_set) {   /* nothing left in it: a flush skips it */
+            cpu->dtlb_clean |= (uint8_t)(1u << s);
+            cpu->dtlb_shift[s] = 0;
+        }
+        kept += in_set;
+    }
+    cpu->dtlb_scopes = held;
+    cpu->dtlb_kept += kept;
+}
+
 void uam_cpu_xlate_appeared_page(uam_cpu *cpu, uint64_t vaddr)
 {
     (void)vaddr;   /* a failed fetch is not recorded by page: any such block counts */
