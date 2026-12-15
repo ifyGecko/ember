@@ -646,7 +646,7 @@ all are ISA-neutral and unused by ISAs that do not need them.
   `uam_xlate.scope`: 1..64 naming the part of its translation state the answer depends
   on, 0 for one every change drops (only a kept hart's fills read it, so a translate may
   leave it unset on other harts and keep its default path as it was: classic PowerPC
-  does, from a copy of its translate it takes only on a kept hart). A board opts a hart in with
+  and x86 do, from a copy of their translate they take only on a kept hart). A board opts a hart in with
   `uam_hart_set_caches(h, UAM_CACHES_KEPT)` before sealing (sealing refuses it, naming the
   hart and its ISA, where `keeps_scopes` is NULL or says no); at its switches the ISA then
   calls `uam_cpu_xlate_changed_scopes(cpu, scopes)` (bit n - 1: scope n): `xlate_gen`
@@ -660,6 +660,16 @@ all are ISA-neutral and unused by ISAs that do not need them.
   changes its scope alone (its software-TLB entries that did not come from a BAT go too),
   one written with the value it holds changes nothing; BAT and SDR1 writes, `tlbia`,
   reset and restore stay full changes. Book E keeps nothing.
+  x86 keeps global pages: an answer whose leaf has G, with CR4.PGE set, is of its
+  region's scope (the 1 GiB of `va >> 30` under 4-level and PAE paging, the 4 MiB of
+  `va >> 22` under 32-bit paging; the first 64 regions seen get scopes 1..64), every other
+  answer of scope 0. A CR3 load (`mov` to CR3, a task switch) reads, for each region, the
+  path above its tables under the old and the new root (4-level: the PML4 entry's P,
+  R/W, U/S and XD and the whole PDPT entry; PAE: the PDPT entry; 32-bit: the page
+  directory entry) and changes the regions whose path differs or is not present; the
+  walk cache keeps the entries of the others. A load that changes every region held is a
+  full change, as are the CR0, CR4 (and CR4.PCIDE cleared, on a kept hart) and EFER.NXE
+  changes, A20M#, SMM entry and RSM, the SMRAM settings, INIT, reset and restore.
 
 - **Executor stop marks (`UAM_IMARK_BREAK`).** The executor (never a lifter)
   may set this flag on an `IMARK` of a translated block so the block ends

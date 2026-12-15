@@ -73,8 +73,8 @@ stats: links epochs-xlate=... epochs-tc=... epochs-key=... unlinks=... links=...
     and `pages-unbounded` those that moved it only because a block that cannot be
     remapped was cached; `isa-walks` the page-table walks of the ISA's own cache (x86's
     walk cache, PowerPC's software TLB) on a miss; `dtlb-page-drops` the JIT data-TLB
-    entries page changes dropped; `dtlb-kept` the entries a switch kept (0 until a hart's
-    caches can be kept across a switch).
+    entries page changes dropped; `dtlb-kept` the entries a switch kept (0 on a hart whose
+    caches are not kept, `--caches kept`).
   - `tcache` (a pc keeps up to eight blocks: those of other privilege levels, modes and
     address spaces stay): at a lookup that finds only blocks of another `xlate_gen`,
     `remaps-held` the revalidations that kept one and `remaps-failed` the lookups that
