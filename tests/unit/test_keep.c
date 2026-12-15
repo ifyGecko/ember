@@ -11,12 +11,18 @@
  * remapped page's scope named) runs on the interpreter and on the JIT, kept and flushed,
  * with equal results and equal state digests; the one that breaks them (a page remapped,
  * its scope not named) reads the old page on a kept hart's JIT, as decision 1 allows.
+ *
+ * PowerPC classic: a guest with segments mapped by the hashed page table and a BAT over a
+ * segment, through every PowerPC action of 18.2.4 (a segment register written with a new
+ * value and with the same one, by mtsr and mtsrin; a PTE edited and tlbie; a BAT, SDR1,
+ * tlbia), on the interpreter and on the JIT: the reads after each and the state digests.
  */
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 
 #include "test_machine.h"
+#include "uam/isa/ppc.h"
 #include "uam/isa/riscv.h"
 #include "uam/snapshot.h"
 
@@ -350,12 +356,237 @@ static void test_four(void)
     }
 }
 
+/* ---- PowerPC classic ------------------------------------------------------------------ */
+
+/*
+ * A classic ppc32 machine, RAM at 0. Code runs with instruction translation off and data
+ * translation on, in supervisor state. The hashed page table is at 0x10000 (SDR1
+ * 0x00010000, 64 KiB); segments 1, 2 and 3 map their first pages by it, and DBAT0 covers
+ * the first 128 KiB of segment 4, over a page segment 4's PTE maps elsewhere. X loads one
+ * word from each of five pages into r3..r7; each snippet does one guest action and
+ * branches to END.
+ */
+#define P_X      0x1000u
+#define P_END    0x2000u
+#define P_SNIP   0x3000u          /* + 0x10 * k: snippet k */
+#define P_HTAB   0x10000u
+#define P_FRAME  0x100000u        /* + 0x1000 * i: frame of page i; + P_ALT: its other */
+#define P_ALT    0x80000u
+#define P_BAT    0x200000u        /* DBAT0's frame; + P_ALT its other */
+
+#define SR_MSR   0x1000u
+#define SR_SR0   0x1100u
+#define SPR_SDR1 25u
+#define SPR_DBAT0U 536u
+#define SPR_DBAT0L 537u
+#define MSR_ME   0x1000u
+#define MSR_DR   0x0010u
+
+enum { SN_MTSR1, SN_MTSR2, SN_MTSR3, SN_MTSR4, SN_MTSRIN, SN_TLBIE, SN_DBAT0L, SN_SDR1, SN_TLBIA };
+#define SNIP(k) (P_SNIP + 0x10u * (k))
+
+/* The five effective addresses X reads, and the pages they show at first. */
+static const uint32_t p_ea[5] = { 0x10000000u, 0x10001000u, 0x20000000u, 0x30000000u, 0x40000000u };
+
+static uint32_t P_LWZ(unsigned rd, unsigned ra) { return 32u << 26 | rd << 21 | ra << 16; }
+static uint32_t P_B(uint32_t at, uint32_t to) { return 0x48000000u | ((to - at) & 0x03FFFFFCu); }
+static uint32_t P_MTSR(unsigned sr, unsigned rs) { return 0x7C0001A4u | rs << 21 | sr << 16; }
+static uint32_t P_MTSPR(unsigned spr, unsigned rs)
+{
+    return 0x7C0003A6u | rs << 21 | (spr & 0x1F) << 16 | (spr >> 5) << 11;
+}
+
+static void p_put(uam_machine *m, uint32_t pa, uint32_t w)
+{
+    uint8_t b[4] = { (uint8_t)(w >> 24), (uint8_t)(w >> 16), (uint8_t)(w >> 8), (uint8_t)w };
+    CHECK(uam_bus_load_bytes(uam_machine_bus(m), pa, b, 4) == UAM_OK, "ppc: load 0x%x", pa);
+}
+
+static void p_sysw(uam_cpu *c, uint32_t id, uint32_t v)
+{
+    CHECK(c->isa->sysreg_write(c, id, v) == UAM_OK, "ppc: sysreg 0x%x", id);
+}
+
+/* The PTE of (vsid, ea): slot 0 of its primary group (the test's groups never collide). */
+static void p_pte(uam_machine *m, uint32_t vsid, uint32_t ea, uint32_t pa)
+{
+    const uint32_t pidx = (ea >> 12) & 0xFFFF, hash = (vsid & 0x7FFFF) ^ pidx;
+    const uint32_t pteg = P_HTAB | (hash & 0x3FF) << 6;
+    p_put(m, pteg, 0x80000000u | vsid << 7 | (pidx >> 10));
+    p_put(m, pteg + 4, (pa & 0xFFFFF000u) | 0x180u | 2u);   /* R, C set; PP read/write */
+}
+
+/* Segment n's VSIDs: 0x100 + n at first, 0x200 + n the other. */
+#define VS(n)  (0x100u + (n))
+#define VS2(n) (0x200u + (n))
+
+/* One hart's registers: segments, SDR1, DBAT0, MSR and X's bases. */
+static void p_hart_setup(uam_cpu *c)
+{
+    for (unsigned n = 0; n < 16; n++)
+        p_sysw(c, SR_SR0 + n, VS(n));
+    p_sysw(c, SPR_SDR1, P_HTAB);
+    p_sysw(c, SPR_DBAT0U, 0x40000002u);          /* EA 0x40000000, 128 KiB, Vs */
+    p_sysw(c, SPR_DBAT0L, P_BAT | 2u);           /* read/write */
+    p_sysw(c, SR_MSR, MSR_ME | MSR_DR);
+    for (unsigned i = 0; i < 5; i++)
+        uam_cpu_reg_write(c, 4 * (14 + i), 32, p_ea[i]);
+}
+
+/* A machine of `harts` classic harts, sealed; page i's frame holds 0x1000 + i, its other
+ * 0x2000 + i; segment 4's PTE frame (under the BAT) 0x1005 / 0x2005. */
+static uam_machine *p_build(bool jit, uam_hart_caches caches, unsigned harts)
+{
+    uam_machine *m = tm_new(&uam_isa_ppc32);
+    if (!m)
+        exit(1);
+    if (harts > 1)
+        CHECK(uam_machine_add_harts(m, &uam_isa_ppc32, harts - 1) == UAM_OK, "ppc: harts");
+    for (unsigned h = 0; h < harts; h++)
+        CHECK(uam_hart_set_caches(uam_machine_hart(m, h), caches) == UAM_OK, "ppc: caches");
+    CHECK(uam_bus_map_ram(uam_machine_bus(m), "ram", 0, 0x400000u) == UAM_OK, "ppc: RAM");
+    tm_seal_at(m, P_END);
+    if (jit)
+        CHECK(uam_machine_set_jit(m, true), "ppc: JIT");
+    for (unsigned i = 0; i < 6; i++) {
+        p_put(m, P_FRAME + 0x1000u * i, 0x1000u + i);
+        p_put(m, P_FRAME + 0x1000u * i + P_ALT, 0x2000u + i);
+    }
+    p_put(m, P_BAT, 0x1004u);
+    p_put(m, P_BAT + P_ALT, 0x2004u);
+    for (unsigned n = 1; n <= 3; n++) {
+        p_pte(m, VS(n), p_ea[n == 1 ? 0 : n], P_FRAME + 0x1000u * (n == 1 ? 0 : n));
+        p_pte(m, VS2(n), p_ea[n == 1 ? 0 : n], P_FRAME + 0x1000u * (n == 1 ? 0 : n) + P_ALT);
+    }
+    p_pte(m, VS(1), p_ea[1], P_FRAME + 0x1000u);
+    p_pte(m, VS2(1), p_ea[1], P_FRAME + 0x1000u + P_ALT);
+    p_pte(m, VS(4), p_ea[4], P_FRAME + 0x5000u);
+    p_pte(m, VS2(4), p_ea[4], P_FRAME + 0x5000u + P_ALT);
+    for (unsigned i = 0; i < 5; i++)
+        p_put(m, P_X + 4 * i, P_LWZ(3 + i, 14 + i));
+    p_put(m, P_X + 20, P_B(P_X + 20, P_END));
+    p_put(m, P_END, P_B(P_END, P_END));
+    for (unsigned k = 0; k <= SN_TLBIA; k++) {
+        uint32_t a = k <= SN_MTSR4 ? P_MTSR(k + 1, 20)
+                   : k == SN_MTSRIN ? 0x7C0001E4u | 20u << 21 | 21u << 11   /* mtsrin r20,r21 */
+                   : k == SN_TLBIE ? 0x7C000264u | 21u << 11                /* tlbie r21 */
+                   : k == SN_DBAT0L ? P_MTSPR(SPR_DBAT0L, 20)
+                   : k == SN_SDR1 ? P_MTSPR(SPR_SDR1, 20)
+                   : 0x7C0002E4u;                                          /* tlbia */
+        p_put(m, SNIP(k), a);
+        p_put(m, SNIP(k) + 4, 0x7C0004ACu);                     /* sync */
+        p_put(m, SNIP(k) + 8, P_B(SNIP(k) + 8, P_END));
+    }
+    for (unsigned h = 0; h < harts; h++)
+        p_hart_setup(uam_machine_cpu(m, h));
+    return m;
+}
+
+/* Every hart from pc to END (the others at END wait there). */
+static void p_run(uam_machine *m, unsigned h, uint32_t pc)
+{
+    uam_machine_cpu(m, h)->pc = pc;
+    uam_machine_run(m, 100);
+    EQ64(uam_machine_cpu(m, h)->pc, P_END, "ppc: ran to the end");
+}
+
+/* A guest action on hart h: snippet k with r20 = a, r21 = b. */
+static void p_act(uam_machine *m, unsigned h, unsigned k, uint32_t a, uint32_t b)
+{
+    uam_cpu *c = uam_machine_cpu(m, h);
+    uam_cpu_reg_write(c, 4 * 20, 32, a);
+    uam_cpu_reg_write(c, 4 * 21, 32, b);
+    p_run(m, h, SNIP(k));
+}
+
+static reads p_reads(uam_machine *m, unsigned h)
+{
+    uam_cpu *c = uam_machine_cpu(m, h);
+    reads r;
+    for (unsigned i = 0; i < 5; i++)
+        r.p[i] = (uint32_t)uam_cpu_reg_read(c, 4 * (3 + i), 32);
+    return r;
+}
+
+static bool reads_are(reads r, uint32_t a, uint32_t b, uint32_t c, uint32_t d, uint32_t e)
+{
+    return r.p[0] == a && r.p[1] == b && r.p[2] == c && r.p[3] == d && r.p[4] == e;
+}
+#define CHECK_READS(r, a, b, c, d, e, what) \
+    CHECK(reads_are((r), a, b, c, d, e), "%s: %x %x %x %x %x", (what), \
+          (r).p[0], (r).p[1], (r).p[2], (r).p[3], (r).p[4])
+
+/*
+ * One guest on each configuration given: every action of 18.2.4's PowerPC rows for a
+ * guest that keeps the rules, the reads checked after each; the state digest at the end.
+ * Then the rule broken (a PTE edited without tlbie, another segment's register rewritten):
+ * its read returned in *stale.
+ */
+static uint64_t p_guest(bool jit, uam_hart_caches caches, uint32_t *stale)
+{
+    uam_machine *m = p_build(jit, caches, 1);
+    p_run(m, 0, P_X);
+    p_run(m, 0, P_X);
+    CHECK_READS(p_reads(m, 0), 0x1000, 0x1001, 0x1002, 0x1003, 0x1004, "ppc: first reads");
+    p_act(m, 0, SN_MTSR2, VS2(2), 0);                       /* segment 2, a new value */
+    p_run(m, 0, P_X);
+    CHECK_READS(p_reads(m, 0), 0x1000, 0x1001, 0x2002, 0x1003, 0x1004, "ppc: mtsr 2");
+    p_act(m, 0, SN_MTSR1, VS(1), 0);                        /* segment 1, the same value */
+    p_run(m, 0, P_X);
+    CHECK_READS(p_reads(m, 0), 0x1000, 0x1001, 0x2002, 0x1003, 0x1004, "ppc: mtsr 1 same");
+    p_act(m, 0, SN_MTSRIN, VS2(3), p_ea[3]);                /* segment 3 by mtsrin */
+    p_run(m, 0, P_X);
+    CHECK_READS(p_reads(m, 0), 0x1000, 0x1001, 0x2002, 0x2003, 0x1004, "ppc: mtsrin 3");
+    p_act(m, 0, SN_MTSR4, VS2(4), 0);                       /* the BAT's segment */
+    p_run(m, 0, P_X);
+    CHECK_READS(p_reads(m, 0), 0x1000, 0x1001, 0x2002, 0x2003, 0x1004, "ppc: mtsr 4 under the BAT");
+    p_pte(m, VS(1), p_ea[1], P_FRAME + 0x1000u + P_ALT);    /* a PTE edited, then tlbie */
+    p_act(m, 0, SN_TLBIE, 0, p_ea[1]);
+    p_run(m, 0, P_X);
+    CHECK_READS(p_reads(m, 0), 0x1000, 0x2001, 0x2002, 0x2003, 0x1004, "ppc: tlbie");
+    p_act(m, 0, SN_DBAT0L, P_BAT + P_ALT + 2u, 0);          /* a BAT rewritten */
+    p_run(m, 0, P_X);
+    CHECK_READS(p_reads(m, 0), 0x1000, 0x2001, 0x2002, 0x2003, 0x2004, "ppc: DBAT0L");
+    p_act(m, 0, SN_MTSR1, VS2(1), 0);                       /* segment 1, a new value */
+    p_run(m, 0, P_X);
+    CHECK_READS(p_reads(m, 0), 0x2000, 0x2001, 0x2002, 0x2003, 0x2004, "ppc: mtsr 1");
+    p_act(m, 0, SN_SDR1, P_HTAB, 0);                        /* SDR1, tlbia: full changes */
+    p_act(m, 0, SN_TLBIA, 0, 0);
+    p_run(m, 0, P_X);
+    CHECK_READS(p_reads(m, 0), 0x2000, 0x2001, 0x2002, 0x2003, 0x2004, "ppc: SDR1, tlbia");
+    uam_snapshot *s = NULL;
+    CHECK(uam_snapshot_take(m, &s) == UAM_OK, "ppc: snapshot");
+    const uint64_t dig = s ? uam_snapshot_digest(s) : 0;
+    uam_snapshot_free(s);
+    /* the rule broken: page 0's PTE edited, no tlbie; segment 3 rewritten */
+    p_pte(m, VS2(1), p_ea[0], P_FRAME);
+    p_act(m, 0, SN_MTSR3, VS(3), 0);
+    p_run(m, 0, P_X);
+    *stale = p_reads(m, 0).p[0];
+    EQ64(p_reads(m, 0).p[3], 0x1003, "ppc: segment 3 read new");
+    tm_free(m);
+    return dig;
+}
+
+/* Flushed harts: interpreter = JIT, every edit seen. */
+static void test_ppc_flushed(void)
+{
+    uint32_t stale[2];
+    uint64_t dig[2];
+    for (unsigned k = 0; k < 2; k++)
+        dig[k] = p_guest(k, UAM_CACHES_FLUSHED, &stale[k]);
+    EQ64(dig[1], dig[0], "ppc: JIT digest = interpreter's");
+    for (unsigned k = 0; k < 2; k++)
+        EQ64(stale[k], 0x1000, "ppc: a flushed hart sees the edit at any segment write");
+}
+
 int main(void)
 {
     test_param();
     test_kept_entries();
     test_flushed();
     test_four();
+    test_ppc_flushed();
     printf("test_keep: %d/%d checks passed\n", n_checks - n_failed, n_checks);
     return n_failed ? 1 : 0;
 }
