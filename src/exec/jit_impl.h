@@ -187,7 +187,8 @@ struct uam_jit {
     uint32_t     arena_gen;  /* bumped when the arena is recycled */
     /* What the link epoch was last computed from. The base epoch (key_tc, key_xgen) moves
      * with the translation cache's generation and xlate_gen: every direct link is then
-     * unlinked and the values below are forgotten. Within it, jc.epoch is the value of the
+     * unlinked (on a kept hart, but those between kept blocks after a change of translation
+     * alone: jit.c) and the values below are forgotten. Within it, jc.epoch is the value of the
      * current (privilege level, code key), key_priv and key_code: one of up to JIT_KEYS
      * triples, a key seen first in the base epoch drawing a new value from epoch_last
      * (never repeated, so no link made under a forgotten key can match), the oldest

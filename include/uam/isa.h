@@ -114,7 +114,9 @@ typedef struct uam_xlate {
     uint8_t  page_shift;
     /* The part of the ISA's translation state this answer depends on, for a hart whose
      * caches are kept: 1..64 in the ISA's own numbering, or 0 for an answer every change
-     * drops (uam_cpu_xlate_changed_scopes). An ISA that keeps nothing leaves it 0. */
+     * drops (uam_cpu_xlate_changed_scopes). Read on such a hart only: an ISA that keeps
+     * nothing leaves it 0, and one that keeps may leave it as it found it on any other hart
+     * (classic PowerPC, x86 and MIPS set it only on a kept hart). */
     uint8_t  scope;
 } uam_xlate;
 

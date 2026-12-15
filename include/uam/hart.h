@@ -145,7 +145,7 @@ typedef struct uam_exec_stats {
     uint64_t jit_store_calls;    /* stores through the bridge */
     /* What translation changes cost (the slow paths that count them) */
     uint64_t jit_dtlb_fills;     /* data-TLB entries made after a bridge access */
-    uint64_t jit_epochs;         /* times the JIT's link epoch moved (links dropped) */
+    uint64_t jit_epochs;         /* times the JIT's link epoch moved (by cause: below) */
     uint64_t blocks_dropped;     /* stale blocks dropped at lookup (uam_tcache.dropped) */
     uint64_t dtlb_flushes;       /* data-TLB flushes, whole or one set (uam_cpu.dtlb_flushes) */
     uint64_t xlate_changes;      /* uam_cpu_xlate_changed calls (uam_cpu.xlate_gen) */
@@ -157,7 +157,8 @@ typedef struct uam_exec_stats {
      * (uam_tcache) are summed by uam_machine_get_stats, as the four above are. */
     uint64_t xlate_switches;     /* address-space switches: x86 CR3 loads, classic PowerPC
                                   * segment register writes, MIPS ASID changes */
-    uint64_t xlate_full;         /* full changes (uam_cpu_xlate_changed), switches included */
+    uint64_t xlate_full;         /* full changes (uam_cpu_xlate_changed), a flushed hart's
+                                  * switches included */
     uint64_t xlate_page_calls;   /* page changes (uam_cpu_xlate_changed_page) */
     uint64_t xlate_page_code;    /* of those, the ones that moved xlate_gen */
     uint64_t xlate_page_unbounded; /* of those, the ones that moved it only because a block
@@ -168,13 +169,14 @@ typedef struct uam_exec_stats {
     uint64_t dtlb_page_drops;    /* data-TLB entries dropped by page changes */
     uint64_t dtlb_kept;          /* data-TLB entries kept across a switch (harts whose
                                   * caches are kept, uam_hart_set_caches; cpu.h) */
-    uint64_t remaps_held;        /* mapped blocks revalidated after xlate_gen moved: still
-                                  * mapped where they were fetched from, kept */
-    uint64_t remaps_failed;      /* ... not (or not remappable): dropped */
+    uint64_t remaps_held;        /* mapped blocks whose pages, translated again after
+                                  * xlate_gen moved, are still where they were fetched from */
+    uint64_t remaps_failed;      /* lookups whose revalidation kept no block (those found
+                                  * elsewhere stay), and blocks not remappable, dropped */
     uint64_t blocks_dropped_key; /* blocks dropped: their pc looked up under another
-                                  * privilege level or code key */
+                                  * privilege level or code key (none: a pc keeps both) */
     uint64_t blocks_dropped_code;/* blocks dropped: a code page of theirs was written */
-    uint64_t blocks_replaced;    /* blocks replaced by a new translation at their pc */
+    uint64_t blocks_replaced;    /* blocks freed at an insert, their pc holding its most */
     uint64_t tcache_flushes;     /* translation cache emptied (every block discarded) */
     uint64_t tcache_full_flushes;/* of those, because it held its most blocks */
     uint64_t tcache_max_blocks;  /* the most blocks one hart's cache held at once (the
@@ -184,7 +186,8 @@ typedef struct uam_exec_stats {
                                   * (a block dropped, replaced or flushed, code written) */
     uint64_t jit_epochs_key;     /* ... else because the privilege level or code key changed
                                   * (the first epoch of a JIT counts under none of the three) */
-    uint64_t jit_unlinks;        /* direct links unpatched when an epoch moved */
+    uint64_t jit_unlinks;        /* direct links unpatched when an epoch moved (a change of
+                                  * key alone unpatches none) */
     uint64_t jit_links;          /* direct links made (a constant EXIT patched) */
     uint64_t jit_slot_links;     /* jump-table and computed-exit entries made */
     uint64_t jit_dtlb_handoffs;  /* data-TLB sets emptied to serve another privilege class */

@@ -19,7 +19,7 @@ struct uam_tc_entry {
     unsigned             priv;       /* privilege level the block was translated at */
     uint64_t             code_key;   /* the ISA's code key it was translated under (cpu.h) */
     bool                 mapped;     /* fetched through a non-fixed translation */
-    bool                 remappable; /* may be revalidated through tc->remap */
+    bool                 remappable; /* may be revalidated through tc->page_of */
     uint32_t             xlate_gen;  /* cpu->xlate_gen at translation (if mapped) */
     uint32_t             checked;    /* bus->code_gen when its pages were last found valid */
     int8_t               spin;       /* spin.h: 0 undecided, 1 spin-loop candidate, -1 not */
