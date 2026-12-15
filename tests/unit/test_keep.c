@@ -40,6 +40,16 @@
  * PAE paging (regions and their paths); 65 regions (the table full); a walk-cache entry a
  * full change left stale not brought back by a switch; a task switch that loads CR3;
  * CR4.PCIDE cleared.
+ *
+ * MIPS32: a TLB of global entries and entries of three ASIDs, some of which come before a
+ * global entry over the same page in tlb_match's order (one of them invalid, one inside a
+ * 16 KiB global entry, one of 16 KiB itself), through every action that changes or might
+ * change a translation (EntryHi written with another ASID and with the same one, TLBR
+ * bringing another ASID, Wired, TLBP, TLBWR, TLBWI over a global entry, Status.ERL set and
+ * cleared, a snapshot restore), with kseg0, kseg1 and kseg2 reads across each, on the
+ * interpreter and on the JIT, flushed: the reads after each and the state digests equal;
+ * what each switch drops; each answer's scope (none on a flushed hart), with ERL set, in
+ * user mode and under the fixed mapping.
  */
 #include <stdio.h>
 #include <stdlib.h>
@@ -47,6 +57,7 @@
 
 #include "../../isa/x86/x86.h"
 #include "test_machine.h"
+#include "uam/isa/mips32.h"
 #include "uam/isa/ppc.h"
 #include "uam/isa/riscv.h"
 #include "uam/isa/x86.h"
@@ -1917,6 +1928,503 @@ static void test_x86_fit(void)
     tm_free(m);
 }
 
+/* ---- MIPS32 ----------------------------------------------------------------------------- */
+
+/*
+ * A little-endian mips32r2 hart (16-entry TLB), RAM at physical 0 (32 MiB), code in kseg0
+ * in kernel mode, every exception vector a branch to itself (EBase 0x80000000: refill at
+ * +0, the general vector at +0x180). The TLB (set up under ASIDs 1, 2 and 3; then ASID 1):
+ *
+ *   idx  ASID  pair at      the page read          what it shows
+ *    0    2    0x00806000   H (odd, invalid)       an invalid entry of ASID 2 over G entry 11
+ *    1    2    0x00600000   C -> F(5)              ASID 2 over G entry 8 (comes first)
+ *    2    1    0x00500000   B -> F(2)              ASID 1's B
+ *    3    G    0x00700000   D -> F(6)              G before ASID 2's entry 9
+ *    4    2    0x0100A000   L2 -> F(11)            a 4 KiB ASID 2 pair inside G entry 12 (16 KiB)
+ *    5    3    0x00400000   A -> 0x140000 (16 KiB) a large ASID 3 entry over G entry 6
+ *    6    G    0x00400000   A -> F(0)
+ *    7    2    0x00500000   B -> F(3)              ASID 2's B
+ *    8    G    0x00600000   C -> F(4)
+ *    9    2    0x00700000   D -> F(7)              never answers: entry 3 comes first
+ *   10    G    0xC0004000   E (odd) -> F(8)        kseg2 through a G entry
+ *   11    G    0x00806000   H -> F(9)
+ *   12    G    0x01008000   L, L2 (16 KiB) -> 0x180000
+ *   13-15                   free (Wired 13: TLBWR writes here)
+ *
+ * X loads nine pages into t0..t7 and t9 (bases in s0..s7, t8): kseg0, kseg1, A, B, C, D, E,
+ * L, L2. Under ASID 1 they read 0xA0 0xA1 F0 F2 F4 F6 F8 0x5180 0x5182; under ASID 2 B, C and
+ * L2 read F3, F5, F11. M_L1 loads one word at a0 into v0. Snippets do one guest action
+ * (a1 its operand) and spin.
+ */
+#define MP_X       0x80001000u
+#define MP_XEND    (MP_X + 9 * 4)
+#define MP_L1      0x80001100u
+#define MP_SNIP    0x80001200u      /* + 0x20 * k */
+#define MP_FRAME(i) (0x100000u + 0x1000u * (i))
+#define MP_LO_G    0x1u
+#define MP_VD(pa)  (((uint32_t)(pa) >> 12) << 6 | 0x6u)   /* valid, dirty */
+#define MP_PFN(pa) (((uint32_t)(pa) >> 12) << 6)
+#define MP_CP0(r, s) ((r) << 3 | (s))
+#define MP_INDEX    MP_CP0(0, 0)
+#define MP_LO0      MP_CP0(2, 0)
+#define MP_LO1      MP_CP0(3, 0)
+#define MP_PAGEMASK MP_CP0(5, 0)
+#define MP_WIRED    MP_CP0(6, 0)
+#define MP_ENTRYHI  MP_CP0(10, 0)
+#define MP_STATUS   MP_CP0(12, 0)
+#define MP_CAUSE    MP_CP0(13, 0)
+#define MP_ERL      0x4u
+#define MP_KSU_USER 0x10u
+#define MP_SPIN     0x1000FFFFu      /* b . */
+#define MP_EHB      0x000000C0u
+#define MP_LW(rt, base) (0x23u << 26 | (uint32_t)(base) << 21 | (uint32_t)(rt) << 16)
+#define MP_MTC0(rt, rd) (0x40800000u | (uint32_t)(rt) << 16 | (uint32_t)(rd) << 11)
+
+enum { SM_ENTRYHI, SM_WIRED, SM_TLBR, SM_TLBWR, SM_TLBWI, SM_TLBP, SM_N };
+#define SM(k) (MP_SNIP + 0x20u * (k))
+
+static const uint32_t mp_va[9] = { 0x80020000u, 0xA0021000u, 0x00400000u, 0x00500000u,
+                                   0x00600000u, 0x00700000u, 0xC0005000u, 0x01008000u,
+                                   0x0100A000u };
+#define MP_H 0x00807000u
+#define MP_J 0x00907000u   /* TLBWR's odd page */
+
+static void mp_put(uam_machine *m, uint32_t va, uint32_t w)
+{
+    const uint8_t b[4] = { (uint8_t)w, (uint8_t)(w >> 8), (uint8_t)(w >> 16), (uint8_t)(w >> 24) };
+    CHECK(uam_bus_load_bytes(uam_machine_bus(m), va & 0x1FFFFFFFu, b, 4) == UAM_OK, "mips: load 0x%x", va);
+}
+
+static void mp_sysw(uam_cpu *c, uint32_t id, uint32_t v)
+{
+    CHECK(c->isa->sysreg_write(c, id, v) == UAM_OK, "mips: CP0 0x%x", id);
+}
+
+static uint32_t mp_sysr(uam_cpu *c, uint32_t id)
+{
+    uint64_t v = 0;
+    CHECK(c->isa->sysreg_read(c, id, &v) == UAM_OK, "mips: read CP0 0x%x", id);
+    return (uint32_t)v;
+}
+
+static uint32_t mp_reg(uam_cpu *c, unsigned r) { return (uint32_t)uam_cpu_reg_read(c, 4 * r, 32); }
+static void mp_setr(uam_cpu *c, unsigned r, uint32_t v) { uam_cpu_reg_write(c, 4 * r, 32, v); }
+
+/* Run from pc for n instructions with Status `status` (kernel mode unless it says user). */
+static void mp_run(uam_machine *m, uint32_t pc, uint32_t status, uint64_t n)
+{
+    uam_cpu *c = uam_machine_cpu(m, 0);
+    mp_sysw(c, MP_STATUS, status);
+    c->pc = pc;
+    uam_machine_run(m, n);
+}
+
+/* A guest action: snippet k with a1 = a. */
+static void mp_act(uam_machine *m, unsigned k, uint32_t a)
+{
+    uam_cpu *c = uam_machine_cpu(m, 0);
+    mp_setr(c, 5, a);
+    mp_run(m, SM(k), 0, 16);
+    uint32_t end = SM(k);
+    while (end < SM(k) + 0x20u) {   /* the snippet's spin */
+        uint64_t w = 0;
+        uam_bus_read(uam_machine_bus(m), end & 0x1FFFFFFFu, 4, UAM_ACC_LE | UAM_ACC_PHYS, &w);
+        if (w == MP_SPIN)
+            break;
+        end += 4;
+    }
+    EQ64(c->pc, end, "mips: the action ran");
+}
+
+/* A TLB entry written by TLBWI, under ASID asid (EntryHi left with it). */
+static void mp_tlbwi(uam_machine *m, unsigned idx, uint32_t va, unsigned asid, uint32_t lo0,
+                     uint32_t lo1, uint32_t mask)
+{
+    uam_cpu *c = uam_machine_cpu(m, 0);
+    mp_sysw(c, MP_INDEX, idx);
+    mp_sysw(c, MP_ENTRYHI, va | asid);
+    mp_sysw(c, MP_LO0, lo0);
+    mp_sysw(c, MP_LO1, lo1);
+    mp_sysw(c, MP_PAGEMASK, mask);
+    mp_act(m, SM_TLBWI, 0);
+}
+
+static uam_machine *mp_build(bool jit, uam_hart_caches caches)
+{
+    uam_machine *m = tm_new_order(&uam_isa_mips32, false);
+    if (!m)
+        exit(1);
+    CHECK(uam_hart_set_caches(uam_machine_hart(m, 0), caches) == UAM_OK, "mips: caches");
+    CHECK(uam_bus_map_ram(uam_machine_bus(m), "ram", 0, 0x2000000u) == UAM_OK, "mips: RAM");
+    tm_seal_at(m, MP_X);
+    if (jit)
+        CHECK(uam_machine_set_jit(m, true), "mips: JIT");
+    uam_cpu *c = uam_machine_cpu(m, 0);
+    for (uint32_t v = 0; v < 0x400; v += 0x80) {
+        mp_put(m, 0x80000000u + v, MP_SPIN);
+        mp_put(m, 0x80000004u + v, 0);
+    }
+    for (unsigned i = 0; i < 16; i++)
+        mp_put(m, MP_FRAME(i), 0x1000u + i);
+    mp_put(m, 0x80020000u, 0xA0);
+    mp_put(m, 0x80021000u, 0xA1);
+    mp_put(m, 0x80140000u, 0x5140);
+    mp_put(m, 0x80180000u, 0x5180);
+    mp_put(m, 0x80182000u, 0x5182);
+    for (unsigned i = 2; i < 9; i++)   /* kuseg with ERL set: va itself */
+        if (mp_va[i] < 0x80000000u)
+            mp_put(m, mp_va[i] | 0x80000000u, 0xE0 + i);
+    for (unsigned i = 0; i < 9; i++) {
+        mp_put(m, MP_X + 4 * i, MP_LW(i < 8 ? 8 + i : 25, i < 8 ? 16 + i : 24));
+        mp_setr(c, i < 8 ? 16 + i : 24, mp_va[i]);
+    }
+    mp_put(m, MP_XEND, MP_SPIN);
+    mp_put(m, MP_L1, MP_LW(2, 4));
+    mp_put(m, MP_L1 + 4, MP_SPIN);
+    static const uint32_t snip[SM_N][3] = {
+        [SM_ENTRYHI] = { MP_MTC0(5, 10), MP_EHB, 0 },
+        [SM_WIRED]   = { MP_MTC0(5, 6), MP_EHB, 0 },
+        [SM_TLBR]    = { MP_MTC0(5, 0), MP_EHB, 0x42000001u },
+        [SM_TLBWR]   = { 0x42000006u, MP_EHB, 0 },
+        [SM_TLBWI]   = { 0x42000002u, MP_EHB, 0 },
+        [SM_TLBP]    = { 0x42000008u, MP_EHB, 0 },
+    };
+    for (unsigned k = 0; k < SM_N; k++) {
+        unsigned at = 0;
+        for (unsigned i = 0; i < 3; i++)
+            if (snip[k][i])
+                mp_put(m, SM(k) + 4 * at++, snip[k][i]);
+        mp_put(m, SM(k) + 4 * at, MP_EHB);
+        mp_put(m, SM(k) + 4 * at + 4, MP_SPIN);
+        mp_put(m, SM(k) + 4 * at + 8, 0);
+    }
+    mp_sysw(c, MP_STATUS, 0);
+    const uint32_t g = MP_LO_G;
+    mp_tlbwi(m, 0, MP_H & ~0x1FFFu, 2, MP_PFN(MP_FRAME(10)), MP_PFN(MP_FRAME(10)), 0);
+    mp_tlbwi(m, 1, 0x00600000u, 2, MP_VD(MP_FRAME(5)), MP_VD(MP_FRAME(5)), 0);
+    mp_tlbwi(m, 2, 0x00500000u, 1, MP_VD(MP_FRAME(2)), MP_VD(MP_FRAME(2)), 0);
+    mp_tlbwi(m, 3, 0x00700000u, 1, MP_VD(MP_FRAME(6)) | g, MP_VD(MP_FRAME(6)) | g, 0);
+    mp_tlbwi(m, 4, 0x0100A000u, 2, MP_VD(MP_FRAME(11)), MP_VD(MP_FRAME(11)), 0);
+    mp_tlbwi(m, 5, 0x00400000u, 3, MP_VD(0x140000u), MP_VD(0x144000u), 0x6000u);
+    mp_tlbwi(m, 6, 0x00400000u, 1, MP_VD(MP_FRAME(0)) | g, MP_VD(MP_FRAME(1)) | g, 0);
+    mp_tlbwi(m, 7, 0x00500000u, 2, MP_VD(MP_FRAME(3)), MP_VD(MP_FRAME(3)), 0);
+    mp_tlbwi(m, 8, 0x00600000u, 1, MP_VD(MP_FRAME(4)) | g, MP_VD(MP_FRAME(4)) | g, 0);
+    mp_tlbwi(m, 9, 0x00700000u, 2, MP_VD(MP_FRAME(7)), MP_VD(MP_FRAME(7)), 0);
+    mp_tlbwi(m, 10, 0xC0004000u, 1, MP_VD(MP_FRAME(12)) | g, MP_VD(MP_FRAME(8)) | g, 0);
+    mp_tlbwi(m, 11, MP_H & ~0x1FFFu, 1, MP_VD(MP_FRAME(9)) | g, MP_VD(MP_FRAME(9)) | g, 0);
+    mp_tlbwi(m, 12, 0x01008000u, 1, MP_VD(0x180000u) | g, MP_VD(0x184000u) | g, 0x6000u);
+    mp_sysw(c, MP_WIRED, 0);
+    mp_sysw(c, MP_ENTRYHI, 1);
+    return m;
+}
+
+typedef struct mreads { uint32_t p[9]; } mreads;
+
+/* X from its start to its spin. */
+static mreads mp_x(uam_machine *m, uint32_t status)
+{
+    uam_cpu *c = uam_machine_cpu(m, 0);
+    for (unsigned i = 0; i < 9; i++)
+        mp_setr(c, i < 8 ? 8 + i : 25, 0xDEAD);
+    mp_run(m, MP_X, status, 12);
+    EQ64(c->pc, MP_XEND, "mips: X ran to its end");
+    mreads r;
+    for (unsigned i = 0; i < 9; i++)
+        r.p[i] = mp_reg(c, i < 8 ? 8 + i : 25);
+    return r;
+}
+
+static bool mreads_are(mreads r, const uint32_t *w)
+{
+    for (unsigned i = 0; i < 9; i++)
+        if (r.p[i] != w[i])
+            return false;
+    return true;
+}
+#define CHECK_MREADS(r, what, ...) do {                                                    \
+        const uint32_t w_[9] = { __VA_ARGS__ };                                            \
+        CHECK(mreads_are((r), w_), "%s: %x %x %x %x %x %x %x %x %x", (what), (r).p[0],     \
+              (r).p[1], (r).p[2], (r).p[3], (r).p[4], (r).p[5], (r).p[6], (r).p[7], (r).p[8]); \
+    } while (0)
+#define MR_ASID1 0xA0, 0xA1, 0x1000, 0x1002, 0x1004, 0x1006, 0x1008, 0x5180, 0x5182
+#define MR_ASID2 0xA0, 0xA1, 0x1000, 0x1003, 0x1005, 0x1006, 0x1008, 0x5180, 0x100B
+
+/* One load at va (M_L1): true and *v if it ran, false at an exception (*v: the vector). */
+static bool mp_l1(uam_machine *m, uint32_t va, uint32_t *v)
+{
+    uam_cpu *c = uam_machine_cpu(m, 0);
+    mp_setr(c, 4, va);
+    mp_setr(c, 2, 0xDEAD);
+    mp_run(m, MP_L1, 0, 3);
+    const bool ok = c->pc == MP_L1 + 4;
+    *v = ok ? mp_reg(c, 2) : (uint32_t)c->pc;
+    return ok;
+}
+
+/* Which of X's nine pages hart c's data TLB holds, as bits 0..8. */
+static unsigned mp_held_set(uam_cpu *c)
+{
+    unsigned b = 0;
+    for (unsigned i = 0; i < 9; i++) {
+        const uint64_t vpage = mp_va[i] >> UAM_PAGE_SHIFT;
+        for (unsigned s = 0; s < UAM_DTLB_SETS; s++)
+            if (*uam_cpu_dtlb_ent(c, s, UAM_DTLB_RT, (unsigned)vpage & (UAM_DTLB_SIZE - 1)) == vpage)
+                b |= 1u << i;
+    }
+    return b;
+}
+
+/*
+ * One guest on a configuration: every MIPS action that changes or might change a
+ * translation, the reads checked after each; the state digest at the end. A kept hart
+ * keeps by the TLB, which is registers: no guest can tell it from a flushed one.
+ */
+static uint64_t mp_guest(bool jit, uam_hart_caches caches)
+{
+    uam_machine *m = mp_build(jit, caches);
+    uam_cpu *c = uam_machine_cpu(m, 0);
+    uint32_t v;
+    for (unsigned k = 0; k < 2; k++) {
+        CHECK_MREADS(mp_x(m, 0), "mips: ASID 1", MR_ASID1);
+        CHECK(mp_l1(m, MP_H, &v) && v == 0x1009, "mips: H under ASID 1 (G): %x", v);
+    }
+    /* ASID 2: B, C (G entry 8 shadowed by entry 1) and L2 (inside 16 KiB G entry 12,
+     * shadowed by entry 4) change; H's G entry is shadowed by an invalid entry: TLB invalid */
+    mp_act(m, SM_ENTRYHI, 2);
+    CHECK_MREADS(mp_x(m, 0), "mips: ASID 2", MR_ASID2);
+    CHECK(!mp_l1(m, MP_H, &v) && v == 0x80000180u, "mips: H under ASID 2: TLB invalid (pc %x)", v);
+    EQ64(mp_sysr(c, MP_CAUSE) >> 2 & 31, 2, "mips: H: TLBL");
+    CHECK_MREADS(mp_x(m, 0), "mips: ASID 2 again", MR_ASID2);
+    /* EntryHi's VPN2 rewritten, the ASID as it was: nothing */
+    mp_act(m, SM_ENTRYHI, 0x12345000u | 2);
+    CHECK_MREADS(mp_x(m, 0), "mips: EntryHi VPN2", MR_ASID2);
+    /* back to ASID 1 */
+    mp_act(m, SM_ENTRYHI, 1);
+    CHECK_MREADS(mp_x(m, 0), "mips: ASID 1 back", MR_ASID1);
+    CHECK(mp_l1(m, MP_H, &v) && v == 0x1009, "mips: H under ASID 1 again: %x", v);
+    /* TLBR of entry 7 brings ASID 2 into EntryHi */
+    mp_act(m, SM_TLBR, 7);
+    EQ64(mp_sysr(c, MP_ENTRYHI), 0x00500000u | 2, "mips: TLBR's EntryHi");
+    CHECK_MREADS(mp_x(m, 0), "mips: TLBR to ASID 2", MR_ASID2);
+    mp_act(m, SM_TLBR, 2);   /* entry 2: ASID 1 */
+    CHECK_MREADS(mp_x(m, 0), "mips: TLBR to ASID 1", MR_ASID1);
+    /* Wired, TLBP: nothing; TLBWR (Random at or above Wired 13) maps J */
+    mp_act(m, SM_WIRED, 13);
+    mp_sysw(c, MP_ENTRYHI, (MP_J & ~0x1FFFu) | 1);
+    mp_act(m, SM_TLBP, 0);
+    CHECK(mp_sysr(c, MP_INDEX) & 0x80000000u, "mips: TLBP finds no J");
+    CHECK(!mp_l1(m, MP_J, &v) && v == 0x80000000u, "mips: J unmapped: a refill (pc %x)", v);
+    mp_sysw(c, MP_LO0, MP_VD(MP_FRAME(13)));
+    mp_sysw(c, MP_LO1, MP_VD(MP_FRAME(14)));
+    mp_sysw(c, MP_PAGEMASK, 0);
+    mp_act(m, SM_TLBWR, 0);
+    CHECK(mp_l1(m, MP_J, &v) && v == 0x100E, "mips: J after TLBWR: %x", v);
+    CHECK_MREADS(mp_x(m, 0), "mips: after TLBWR", MR_ASID1);
+    mp_act(m, SM_TLBP, 0);
+    CHECK(mp_sysr(c, MP_INDEX) >= 13 && mp_sysr(c, MP_INDEX) < 16, "mips: TLBP finds J above Wired");
+    /* ASID 3: entry 5 (16 KiB) over A's G entry 6: a full change */
+    mp_act(m, SM_ENTRYHI, 3);
+    CHECK(mp_l1(m, mp_va[2], &v) && v == 0x5140, "mips: A under ASID 3: %x", v);
+    CHECK(mp_l1(m, mp_va[5], &v) && v == 0x1006, "mips: D under ASID 3: %x", v);
+    CHECK(mp_l1(m, mp_va[0], &v) && v == 0xA0, "mips: kseg0 under ASID 3: %x", v);
+    mp_act(m, SM_ENTRYHI, 1);
+    CHECK_MREADS(mp_x(m, 0), "mips: ASID 1 after 3", MR_ASID1);
+    /* ERL: kuseg unmapped, and mapped again */
+    CHECK_MREADS(mp_x(m, MP_ERL), "mips: ERL", 0xA0, 0xA1, 0xE2, 0xE3, 0xE4, 0xE5, 0x1008, 0xE7, 0xE8);
+    CHECK_MREADS(mp_x(m, 0), "mips: ERL clear", MR_ASID1);
+    mp_act(m, SM_ENTRYHI, 2);
+    CHECK_MREADS(mp_x(m, MP_ERL), "mips: ERL under ASID 2", 0xA0, 0xA1, 0xE2, 0xE3, 0xE4, 0xE5, 0x1008, 0xE7, 0xE8);
+    CHECK_MREADS(mp_x(m, 0), "mips: ERL clear under ASID 2", MR_ASID2);
+    /* a TLBWI over G entry 8 (C) under ASID 2: entry 1 still comes first */
+    mp_tlbwi(m, 8, 0x00600000u, 2, MP_VD(MP_FRAME(15)), MP_VD(MP_FRAME(15)), 0);
+    CHECK_MREADS(mp_x(m, 0), "mips: entry 8 rewritten", MR_ASID2);
+    mp_act(m, SM_ENTRYHI, 1);
+    CHECK(!mp_l1(m, mp_va[4], &v) && v == 0x80000000u, "mips: C under ASID 1 now: a refill (pc %x)", v);
+    mp_tlbwi(m, 8, 0x00600000u, 1, MP_VD(MP_FRAME(4)) | MP_LO_G, MP_VD(MP_FRAME(4)) | MP_LO_G, 0);
+    CHECK_MREADS(mp_x(m, 0), "mips: entry 8 G again", MR_ASID1);
+    uam_snapshot *s = NULL;
+    CHECK(uam_snapshot_take(m, &s) == UAM_OK, "mips: snapshot");
+    const uint64_t dig = s ? uam_snapshot_digest(s) : 0;
+    /* a restore to ASID 1's state from under ASID 2 */
+    mp_act(m, SM_ENTRYHI, 2);
+    CHECK_MREADS(mp_x(m, 0), "mips: ASID 2 before the restore", MR_ASID2);
+    CHECK(s && uam_snapshot_restore(m, s) == UAM_OK, "mips: restore");
+    CHECK_MREADS(mp_x(m, 0), "mips: restored ASID 1", MR_ASID1);
+    uam_snapshot_free(s);
+    tm_free(m);
+    return dig;
+}
+
+/* Four configurations (interpreter or JIT, flushed or kept): equal reads and digests. */
+static void test_mips_four(unsigned configs)
+{
+    uint64_t dig[4];
+    for (unsigned k = 0; k < configs; k++)
+        dig[k] = mp_guest(k & 1, k & 2 ? UAM_CACHES_KEPT : UAM_CACHES_FLUSHED);
+    for (unsigned k = 1; k < configs; k++)
+        EQ64(dig[k], dig[0], "mips: state digest = the flushed interpreter's");
+}
+
+/*
+ * What each switch keeps: the JIT's data-TLB entries of X's pages, the switch's full
+ * changes and page changes; on the interpreter, the same counts (it has no data TLB).
+ */
+static void mp_entries(bool jit, bool kept)
+{
+    uam_machine *m = mp_build(jit, kept ? UAM_CACHES_KEPT : UAM_CACHES_FLUSHED);
+    uam_cpu *c = uam_machine_cpu(m, 0);
+    char what[64];
+    snprintf(what, sizeof(what), "mips %s %s", jit ? "JIT" : "interpreter", kept ? "kept" : "flushed");
+    mp_x(m, 0);
+    mp_x(m, 0);
+    if (jit)
+        EQ64(mp_held_set(c), 0x1FF, what);
+    uint64_t full = c->xlate_full, pages = c->xlate_page_calls, sw = c->xlate_switches;
+    uint32_t gen = c->xlate_gen;
+
+    /* 1 -> 2: kseg0, kseg1 and the G pages no entry of ASID 2 comes before stay (A, D, E);
+     * B (ASID 1), C and L2 (shadowed) go, and L with L2 (one 16 KiB unit) */
+    mp_act(m, SM_ENTRYHI, 2);
+    EQ64(c->xlate_switches, sw + 1, what);
+    CHECK(c->xlate_gen != gen, "%s: 1 -> 2: xlate_gen moved", what);
+    EQ64(c->xlate_full, full + (kept ? 0 : 1), what);
+    EQ64(c->xlate_page_calls, pages + (kept ? 6 : 0), what);   /* H, C and L2's pairs */
+    if (jit)
+        EQ64(mp_held_set(c), kept ? 0x67u : 0u, what);
+    if (jit && kept)
+        CHECK(c->dtlb_kept >= 5, "%s: kept entries counted (%llu)", what, (unsigned long long)c->dtlb_kept);
+    mp_x(m, 0);
+    if (jit)
+        EQ64(mp_held_set(c), 0x1FF, what);
+
+    /* EntryHi's VPN2, the same ASID: nothing */
+    gen = c->xlate_gen, full = c->xlate_full, sw = c->xlate_switches;
+    mp_act(m, SM_ENTRYHI, 0x12345000u | 2);
+    EQ64(c->xlate_gen, gen, what);
+    EQ64(c->xlate_full, full, what);
+    EQ64(c->xlate_switches, sw, what);
+    if (jit)
+        EQ64(mp_held_set(c), 0x1FF, what);
+
+    /* 2 -> 1: no entry of ASID 1 comes before a G entry over its pages: no page change;
+     * the G pages stay (L now too), B, C, L2 go */
+    full = c->xlate_full, pages = c->xlate_page_calls;
+    mp_act(m, SM_ENTRYHI, 1);
+    EQ64(c->xlate_full, full + (kept ? 0 : 1), what);
+    EQ64(c->xlate_page_calls, pages, what);
+    if (jit)
+        EQ64(mp_held_set(c), kept ? 0xE7u : 0u, what);
+    mp_x(m, 0);
+
+    /* TLBR to ASID 2: as an EntryHi write, but counted as no switch */
+    full = c->xlate_full, pages = c->xlate_page_calls, sw = c->xlate_switches;
+    mp_act(m, SM_TLBR, 7);
+    EQ64(c->xlate_switches, sw, what);
+    EQ64(c->xlate_full, full + (kept ? 0 : 1), what);
+    EQ64(c->xlate_page_calls, pages + (kept ? 6 : 0), what);
+    if (jit)
+        EQ64(mp_held_set(c), kept ? 0x67u : 0u, what);
+    mp_act(m, SM_TLBR, 2);
+    mp_x(m, 0);
+
+    /* Wired, TLBP: nothing */
+    gen = c->xlate_gen, full = c->xlate_full;
+    mp_act(m, SM_WIRED, 13);
+    mp_act(m, SM_TLBP, 0);
+    EQ64(c->xlate_gen, gen, what);
+    EQ64(c->xlate_full, full, what);
+    if (jit)
+        EQ64(mp_held_set(c), 0x1FF, what);
+
+    /* 1 -> 3: entry 5 (16 KiB, ASID 3) comes before G entry 6: a full change */
+    full = c->xlate_full;
+    mp_act(m, SM_ENTRYHI, 3);
+    EQ64(c->xlate_full, full + 1, what);
+    if (jit)
+        EQ64(mp_held_set(c), 0, what);
+    mp_act(m, SM_ENTRYHI, 1);
+    mp_x(m, 0);
+
+    /* ERL set and cleared: full changes */
+    full = c->xlate_full;
+    mp_x(m, MP_ERL);
+    EQ64(c->xlate_full, full + 1, what);
+    mp_x(m, 0);
+    EQ64(c->xlate_full, full + 2, what);
+    tm_free(m);
+}
+
+/* The scope of each answer: on a kept hart kseg0, kseg1, kuseg with ERL set and the fixed
+ * mapping 1, a G entry's 2, an ASID entry's 0; on a flushed hart none. */
+static void test_mips_scopes(bool kept)
+{
+    char what[48];
+    snprintf(what, sizeof(what), "mips scopes %s", kept ? "kept" : "flushed");
+    uam_machine *m = mp_build(false, kept ? UAM_CACHES_KEPT : UAM_CACHES_FLUSHED);
+    uam_cpu *c = uam_machine_cpu(m, 0);
+    static const unsigned want[9] = { 1, 1, 2, 0, 2, 2, 2, 2, 2 };
+    for (unsigned i = 0; i < 9; i++) {
+        uam_xlate x = { 0 };
+        CHECK(c->isa->translate(c, mp_va[i], UAM_XLATE_LOAD, &x) == UAM_OK, "%s: translate", what);
+        EQ64(x.scope, kept ? want[i] : 0, what);
+    }
+    uam_xlate x = { 0 };
+    CHECK(c->isa->translate(c, MP_X, UAM_XLATE_FETCH, &x) == UAM_OK, "%s: fetch", what);
+    EQ64(x.scope, kept ? 1 : 0, what);
+    mp_sysw(c, MP_STATUS, MP_ERL);
+    x = (uam_xlate){ 0 };
+    CHECK(c->isa->translate(c, mp_va[3], UAM_XLATE_LOAD, &x) == UAM_OK, "%s: ERL", what);
+    EQ64(x.scope, kept ? 1 : 0, what);
+    mp_sysw(c, MP_STATUS, MP_KSU_USER);   /* user mode: kuseg alone */
+    for (unsigned i = 2; i < 6; i++) {
+        x = (uam_xlate){ 0 };
+        CHECK(c->isa->translate(c, mp_va[i], UAM_XLATE_LOAD, &x) == UAM_OK, "%s: user", what);
+        EQ64(x.scope, kept ? want[i] : 0, what);
+    }
+    x = (uam_xlate){ 0 };
+    CHECK(c->isa->translate(c, mp_va[0], UAM_XLATE_LOAD, &x) != UAM_OK, "%s: user kseg0", what);
+    tm_free(m);
+
+    /* the fixed mapping (no TLB) */
+    m = tm_new_order(&uam_isa_mips32, false);
+    CHECK(uam_mips_configure(uam_machine_hart(m, 0), &uam_mips_m16_ref) == UAM_OK, "mips: FMT model");
+    CHECK(uam_hart_set_caches(uam_machine_hart(m, 0), kept ? UAM_CACHES_KEPT : UAM_CACHES_FLUSHED)
+          == UAM_OK, "mips: caches");
+    CHECK(uam_bus_map_ram(uam_machine_bus(m), "ram", 0, 0x10000u) == UAM_OK, "mips: RAM");
+    tm_seal_at(m, 0x80000000u);
+    c = uam_machine_cpu(m, 0);
+    mp_sysw(c, MP_STATUS, 0);
+    static const uint32_t fva[3] = { 0x00001000u, 0x80001000u, 0xC0001000u };
+    for (unsigned i = 0; i < 3; i++) {
+        x = (uam_xlate){ 0 };
+        CHECK(c->isa->translate(c, fva[i], UAM_XLATE_LOAD, &x) == UAM_OK, "%s: FMT", what);
+        EQ64(x.scope, kept ? 1 : 0, what);
+    }
+    tm_free(m);
+}
+
+/* An entry of the new ASID over a G entry's odd page, with no larger page in the data TLB
+ * (whose unit would drop both halves at once): the odd page's G answer goes. */
+static void test_mips_odd(bool jit, bool kept)
+{
+    char what[48];
+    snprintf(what, sizeof(what), "mips odd page %s %s", jit ? "JIT" : "interpreter", kept ? "kept" : "flushed");
+    uam_machine *m = mp_build(jit, kept ? UAM_CACHES_KEPT : UAM_CACHES_FLUSHED);
+    mp_tlbwi(m, 5, 0x80000000u, 1, 0, 0, 0);   /* the 16 KiB entries out: they never match */
+    mp_tlbwi(m, 12, 0x80002000u, 1, 0, 0, 0);
+    mp_tlbwi(m, 13, 0x00A00000u, 1, MP_VD(MP_FRAME(12)) | MP_LO_G, MP_VD(MP_FRAME(13)) | MP_LO_G, 0);
+    mp_tlbwi(m, 4, 0x00A00000u, 2, MP_PFN(MP_FRAME(12)), MP_VD(MP_FRAME(14)), 0);
+    mp_sysw(uam_machine_cpu(m, 0), MP_ENTRYHI, 1);
+    uint32_t v;
+    for (unsigned k = 0; k < 2; k++)
+        CHECK(mp_l1(m, 0x00A01000u, &v) && v == 0x100D, "%s: ASID 1: %x", what, v);
+    mp_act(m, SM_ENTRYHI, 2);
+    CHECK(mp_l1(m, 0x00A01000u, &v) && v == 0x100E, "%s: ASID 2: %x", what, v);
+    mp_act(m, SM_ENTRYHI, 1);
+    CHECK(mp_l1(m, 0x00A01000u, &v) && v == 0x100D, "%s: ASID 1 again: %x", what, v);
+    tm_free(m);
+}
+
 int main(void)
 {
     test_param();
@@ -1949,6 +2457,12 @@ int main(void)
         test_x86_lin(kept);
     }
     test_x86_four(true);
+    test_mips_scopes(false);
+    mp_entries(false, false);
+    mp_entries(true, false);
+    test_mips_odd(false, false);
+    test_mips_odd(true, false);
+    test_mips_four(2);
     printf("test_keep: %d/%d checks passed\n", n_checks - n_failed, n_checks);
     return n_failed ? 1 : 0;
 }
