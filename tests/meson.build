@@ -957,6 +957,29 @@ endforeach
 custom_target('identity-list', output: 'identity.list',
   command: [sh, files('../tools/identity.sh'), 'list', '@OUTPUT@'] + identity_rows,
   build_by_default: true)
+# A run cut anywhere ends where the whole run ends (REDESIGN 19.16): each single-hart row of
+# that table built in-process (unit/test_cut.c) and run whole, then cut at seeded points by
+# instruction limits, snapshots taken and restored, and pc hooks, on each backend.
+test_cut = executable('test_cut', 'unit/test_cut.c', 'boards/test_boards.c', 'boards/heap_hooks.c',
+  dependencies: core_dep)
+foreach s : snapshots
+  extra = []
+  past = false
+  foreach a : s[4]
+    if past
+      extra += a
+    elif a == '--'
+      past = true
+    endif
+  endforeach
+  smp = false
+  foreach a : extra
+    smp = smp or a.startswith('cpus=')
+  endforeach
+  if not s[0].startswith('example-') and not smp
+    test('cut-' + s[0], test_cut, args: [s[0], s[2], s[3]] + extra, suite: 'cut', kwargs: std)
+  endif
+endforeach
 # The gate's own footing: every row gives the same output, state and digest twice, and the
 # same digest on the interpreter and the JIT.
 test('identity', sh, args: [files('../tools/identity.sh'), 'self', build_root],
