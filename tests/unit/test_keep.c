@@ -54,6 +54,15 @@
  * shadowed with no larger page held; each answer's scope (kseg0, kseg1, ERL and the fixed
  * mapping 1, a global entry 2, an ASID entry 0; none on a flushed hart), in user mode too;
  * kept accepted at sealing on a TLB model and a fixed-mapping one.
+ *
+ * Translated code, on each of the three: blocks over two pages of two scopes, one branching
+ * to the other (a link on the JIT) and one running across both, with two frames of code per
+ * page; a switch of another scope, of each page's scope, of the same value, a page change, a
+ * full change (alone, before a switch with nothing run between, and twice with the code run
+ * between), a guest store into a code frame, and a page of data that becomes code then moves:
+ * every configuration runs the code each page maps now, with equal state digests. With the
+ * rule broken (a PTE edited without its invalidation, then a switch) a flushed hart runs the
+ * new code; a kept x86 hart may run the old (decision 1).
  */
 #include <stdio.h>
 #include <stdlib.h>
@@ -2442,6 +2451,535 @@ static void test_mips_fit(void)
     tm_free(m);
 }
 
+/* ---- translated code ------------------------------------------------------------------ */
+
+/*
+ * Code fetched through translations that change. Each ISA's guest has three blocks over two
+ * pages of two scopes (PowerPC segments 5 and 6, x86 regions 1 and 2, MIPS a G entry and,
+ * for its second page, an entry of the current ASID): A at the end of the first page sets
+ * one register and branches to B at the start of the second, which sets another and
+ * branches to END (a link A -> B when the JIT chains); C, at the first page's last bytes,
+ * sets two registers and runs on into the second page through B's code (one block over
+ * both pages). Each page has two frames of code, version 1 and version 2: A sets 0xA0 + v,
+ * B 0xB0 + v, C 0xC0 + v and 0xD0 + v. A switch of each kind, a page change, a full change,
+ * a store into a code frame, and a page that becomes code, then A and C run again: every
+ * configuration (interpreter or JIT, flushed or kept) runs the code each page maps now.
+ */
+#define CODE_A(v) (0xA0u + (v))
+#define CODE_B(v) (0xB0u + (v))
+#define CODE_C(v) (0xC0u + (v))
+#define CODE_D(v) (0xD0u + (v))
+typedef struct code_seen { uint32_t a, b, c, d, cb; } code_seen;   /* cb: B's from C's run */
+#define CHECK_SEEN(s, va, vb, vc, what) \
+    CHECK((s).a == CODE_A(va) && (s).b == CODE_B(vb) && (s).c == CODE_C(vc) && (s).d == CODE_D(vc) \
+          && (s).cb == CODE_B(vb), "%s: A %x B %x C %x %x B %x", (what), (s).a, (s).b, (s).c, \
+          (s).d, (s).cb)
+
+/* PowerPC: instruction translation on, data translation off (a store reaches the frame);
+ * IBAT0 over the first 128 KiB (END, the snippets); A at 0x5FFFF000, C at 0x5FFFFFF8
+ * (segment 5), B at 0x60000000 (segment 6); E at 0x70000000 (segment 7), code later. */
+#define PC_A      0x5FFFF000u
+#define PC_C      0x5FFFFFF8u
+#define PC_B      0x60000000u
+#define PC_E      0x70000000u
+#define PC_FA(v)  (0x140000u + ((v) == 2 ? P_ALT : 0u))
+#define PC_FB(v)  (0x141000u + ((v) == 2 ? P_ALT : 0u))
+#define PC_FE(v)  (0x142000u + ((v) == 2 ? P_ALT : 0u))
+#define PC_STORE  SNIP(SN_TLBIA + 1)
+#define MSR_IR    0x0020u
+static uint32_t P_LI(unsigned rd, uint32_t v) { return 0x38000000u | rd << 21 | (v & 0xFFFFu); }
+static uint32_t P_BA(uint32_t to) { return 0x48000002u | (to & 0x03FFFFFCu); }
+
+/* Version v of A and C (frame of the first page) and of B (the second's). */
+static void pc_code(uam_machine *m, unsigned v)
+{
+    p_put(m, PC_FA(v), P_LI(3, CODE_A(v)));
+    p_put(m, PC_FA(v) + 4, P_B(PC_A + 4, PC_B));
+    p_put(m, PC_FA(v) + 0xFF8, P_LI(5, CODE_C(v)));
+    p_put(m, PC_FA(v) + 0xFFC, P_LI(6, CODE_D(v)));
+    p_put(m, PC_FB(v), P_LI(4, CODE_B(v)));
+    p_put(m, PC_FB(v) + 4, P_BA(P_END));
+}
+
+static uam_machine *pc_build(bool jit, uam_hart_caches caches)
+{
+    uam_machine *m = p_build(jit, caches, 1);
+    uam_cpu *c = uam_machine_cpu(m, 0);
+    for (unsigned v = 1; v <= 2; v++) {
+        pc_code(m, v);
+        p_put(m, PC_FE(v), 0xE0u + v);   /* data at first */
+        p_pte(m, v == 1 ? VS(5) : VS2(5), PC_A, PC_FA(v));
+        p_pte(m, v == 1 ? VS(6) : VS2(6), PC_B, PC_FB(v));
+        p_pte(m, v == 1 ? VS(7) : VS2(7), PC_E, PC_FE(v));
+    }
+    p_put(m, PC_STORE, 0x92950000u);                /* stw r20, 0(r21) */
+    p_put(m, PC_STORE + 4, 0x7C0004ACu);            /* sync */
+    p_put(m, PC_STORE + 8, P_B(PC_STORE + 8, P_END));
+    p_sysw(c, 528, 0x00000002u);                    /* IBAT0U: EA 0, 128 KiB, Vs */
+    p_sysw(c, 529, 0x00000002u);                    /* IBAT0L: PA 0 */
+    p_sysw(c, SR_MSR, MSR_ME | MSR_IR);
+    return m;
+}
+
+/* A, then C, from the start: what each set. */
+static code_seen pc_seen(uam_machine *m)
+{
+    uam_cpu *c = uam_machine_cpu(m, 0);
+    code_seen s;
+    for (unsigned r = 3; r <= 6; r++)
+        uam_cpu_reg_write(c, 4 * r, 32, 0);
+    p_run(m, 0, PC_A);
+    s.a = (uint32_t)uam_cpu_reg_read(c, 4 * 3, 32);
+    s.b = (uint32_t)uam_cpu_reg_read(c, 4 * 4, 32);
+    p_run(m, 0, PC_C);
+    s.c = (uint32_t)uam_cpu_reg_read(c, 4 * 5, 32);
+    s.d = (uint32_t)uam_cpu_reg_read(c, 4 * 6, 32);
+    s.cb = (uint32_t)uam_cpu_reg_read(c, 4 * 4, 32);
+    return s;
+}
+
+/* Segment register n written with value vs (mtsrin). */
+static void pc_sr(uam_machine *m, unsigned n, uint32_t vs)
+{
+    p_act(m, 0, SN_MTSRIN, vs, n << 28);
+}
+
+/* A guest store of word w at physical pa (data translation off). */
+static void pc_store(uam_machine *m, uint32_t pa, uint32_t w)
+{
+    uam_cpu *c = uam_machine_cpu(m, 0);
+    uam_cpu_reg_write(c, 4 * 20, 32, w);
+    uam_cpu_reg_write(c, 4 * 21, 32, pa);
+    p_run(m, 0, PC_STORE);
+}
+
+/*
+ * One PowerPC guest on a configuration: the code seen after each action (a guest that keeps
+ * the rules); the state digest at the end. Then the rule broken (A's PTE edited, no tlbie,
+ * another segment's register rewritten): A's register returned in *stale.
+ */
+static uint64_t pc_guest(bool jit, uam_hart_caches caches, uint32_t *stale)
+{
+    uam_machine *m = pc_build(jit, caches);
+    uam_cpu *c = uam_machine_cpu(m, 0);
+    for (unsigned k = 0; k < 2; k++)
+        CHECK_SEEN(pc_seen(m), 1, 1, 1, "ppc code: first");
+    pc_sr(m, 7, VS2(7));                                    /* another scope */
+    CHECK_SEEN(pc_seen(m), 1, 1, 1, "ppc code: segment 7");
+    pc_sr(m, 7, VS(7));
+    CHECK_SEEN(pc_seen(m), 1, 1, 1, "ppc code: segment 7 back");
+    pc_sr(m, 6, VS2(6));                                    /* B's scope (C's second page) */
+    CHECK_SEEN(pc_seen(m), 1, 2, 1, "ppc code: segment 6");
+    pc_sr(m, 5, VS2(5));                                    /* A's and C's */
+    CHECK_SEEN(pc_seen(m), 2, 2, 2, "ppc code: segment 5");
+    pc_sr(m, 5, VS2(5));                                    /* the same value */
+    CHECK_SEEN(pc_seen(m), 2, 2, 2, "ppc code: segment 5 same");
+    pc_sr(m, 6, VS(6));
+    CHECK_SEEN(pc_seen(m), 2, 1, 2, "ppc code: segment 6 back");
+    p_pte(m, VS2(5), PC_A, PC_FA(1));                       /* a page change: tlbie */
+    p_act(m, 0, SN_TLBIE, 0, PC_A);
+    CHECK_SEEN(pc_seen(m), 1, 1, 1, "ppc code: tlbie");
+    p_pte(m, VS(6), PC_B, PC_FB(2));                        /* a full change: tlbia */
+    p_act(m, 0, SN_TLBIA, 0, 0);
+    CHECK_SEEN(pc_seen(m), 1, 2, 1, "ppc code: tlbia");
+    /* a full change, then a scoped one of another segment, nothing run in between */
+    p_pte(m, VS2(5), PC_A, PC_FA(2));
+    p_act(m, 0, SN_TLBIA, 0, 0);
+    pc_sr(m, 7, VS2(7));
+    CHECK_SEEN(pc_seen(m), 2, 2, 2, "ppc code: tlbia, segment 7");
+    /* two full changes, the code run between them; then a scoped one of another segment */
+    p_act(m, 0, SN_TLBIA, 0, 0);
+    CHECK_SEEN(pc_seen(m), 2, 2, 2, "ppc code: tlbia again");
+    p_pte(m, VS2(5), PC_A, PC_FA(1));
+    p_act(m, 0, SN_TLBIA, 0, 0);
+    pc_sr(m, 7, VS(7));
+    CHECK_SEEN(pc_seen(m), 1, 2, 1, "ppc code: tlbia twice, segment 7");
+    pc_sr(m, 7, VS2(7));
+    pc_store(m, PC_FA(1), P_LI(3, 0xA7));                   /* A's code written */
+    pc_store(m, PC_FB(2) + 4, P_BA(P_END));                 /* B's written with what it holds */
+    code_seen s = pc_seen(m);
+    CHECK(s.a == 0xA7 && s.b == CODE_B(2) && s.c == CODE_C(1), "ppc code: a store into A: %x %x %x",
+          s.a, s.b, s.c);
+    pc_store(m, PC_FA(1), P_LI(3, CODE_A(1)));
+    CHECK_SEEN(pc_seen(m), 1, 2, 1, "ppc code: A written back");
+    /* E: a page of data under segment 7 (VS2: frame 2) becomes code, then the segment moves */
+    pc_store(m, PC_FE(2), P_LI(7, 0xE2));
+    pc_store(m, PC_FE(2) + 4, P_BA(P_END));
+    pc_store(m, PC_FE(1), P_LI(7, 0xE1));
+    pc_store(m, PC_FE(1) + 4, P_BA(P_END));
+    for (unsigned k = 0; k < 2; k++) {
+        p_run(m, 0, PC_E);
+        EQ64(uam_cpu_reg_read(c, 4 * 7, 32), 0xE2, "ppc code: E became code");
+    }
+    pc_sr(m, 7, VS(7));
+    p_run(m, 0, PC_E);
+    EQ64(uam_cpu_reg_read(c, 4 * 7, 32), 0xE1, "ppc code: E's segment moved");
+    CHECK_SEEN(pc_seen(m), 1, 2, 1, "ppc code: last");
+    uam_snapshot *sn = NULL;
+    CHECK(uam_snapshot_take(m, &sn) == UAM_OK, "ppc code: snapshot");
+    const uint64_t dig = sn ? uam_snapshot_digest(sn) : 0;
+    uam_snapshot_free(sn);
+    /* the rule broken: A's PTE edited, no tlbie; segment 7 rewritten */
+    p_pte(m, VS2(5), PC_A, PC_FA(2));
+    p_pte(m, VS(5), PC_A, PC_FA(2));
+    pc_sr(m, 7, VS2(7));
+    *stale = pc_seen(m).a;
+    tm_free(m);
+    return dig;
+}
+
+/* Four configurations: equal code seen and state digests; with the rule broken, a kept hart
+ * may run the old code (decision 1), a flushed one runs the new. */
+static void test_ppc_code(void)
+{
+    uint32_t stale[4];
+    uint64_t dig[4];
+    for (unsigned k = 0; k < 4; k++)
+        dig[k] = pc_guest(k & 1, k & 2 ? UAM_CACHES_KEPT : UAM_CACHES_FLUSHED, &stale[k]);
+    for (unsigned k = 1; k < 4; k++)
+        EQ64(dig[k], dig[0], "ppc code: state digest = the flushed interpreter's");
+    for (unsigned k = 0; k < 2; k++)
+        EQ64(stale[k], CODE_A(2), "ppc code: flushed: the edit seen at any segment write");
+}
+
+/* x86-64 (x_build's guest under roots A, B, C, CR4.PGE set): A at 0x7FFFF000 and C at
+ * 0x7FFFFFF4 in region 1 (a global page whose page table differs under root B: frame 2
+ * there), B at 0x80000000 in region 2 (a global page, one table under every root); E at
+ * 0x80001000, a page not global. Frames in the first 2 MiB, where a store reaches them. */
+#define XK_A      0x7FFFF000u
+#define XK_C      0x7FFFFFF4u
+#define XK_B      0x80000000u
+#define XK_E      0x80001000u
+#define XK_FA(v)  (0x180000u + 0x1000u * ((v) - 1))
+#define XK_FB(v)  (0x182000u + 0x1000u * ((v) - 1))
+#define XK_FE(v)  (0x184000u + 0x1000u * ((v) - 1))
+#define XK_PTA    0x23000u   /* region 1's last page table under A and C, and under B */
+#define XK_PTB    0x24000u
+#define XK_STORE  XSNIP(XS_N)
+#define XK_PTE(pt, va) ((pt) + 8u * (((va) >> 12) & 511u))
+
+/* mov r32, imm32 (r < 8) or of r8d..r15d (r >= 8) at `at`: its length */
+static unsigned xk_mov(uam_machine *m, uint64_t at, unsigned r, uint32_t v)
+{
+    if (r < 8) {
+        XPUT(m, at, (uint8_t)(0xB8 + r), (uint8_t)v, (uint8_t)(v >> 8), (uint8_t)(v >> 16),
+             (uint8_t)(v >> 24));
+        return 5;
+    }
+    XPUT(m, at, 0x41, (uint8_t)(0xB8 + r - 8), (uint8_t)v, (uint8_t)(v >> 8), (uint8_t)(v >> 16),
+         (uint8_t)(v >> 24));
+    return 6;
+}
+
+/* jmp rel32 placed at frame address `at`, the instruction being at va */
+static void xk_jmp(uam_machine *m, uint32_t at, uint64_t va, uint64_t to)
+{
+    const uint32_t d = (uint32_t)(to - (va + 5));
+    XPUT(m, at, 0xE9, (uint8_t)d, (uint8_t)(d >> 8), (uint8_t)(d >> 16), (uint8_t)(d >> 24));
+}
+
+static void xk_code(uam_machine *m, unsigned v)
+{
+    xk_mov(m, XK_FA(v), X86_RSI, CODE_A(v));
+    xk_jmp(m, XK_FA(v) + 5, XK_A + 5, XK_B);
+    xk_mov(m, XK_FA(v) + 0xFF4, X86_R12, CODE_C(v));
+    xk_mov(m, XK_FA(v) + 0xFFA, X86_R13, CODE_D(v));
+    xk_mov(m, XK_FB(v), X86_RDI, CODE_B(v));
+    xk_jmp(m, XK_FB(v) + 5, XK_B + 5, XC_END);
+}
+
+static uam_machine *xk_build(bool jit, uam_hart_caches caches)
+{
+    uam_machine *m = x_build(jit, caches);
+    for (unsigned v = 1; v <= 2; v++) {
+        xk_code(m, v);
+        xw(m, XK_FE(v), 4, 0xE0u + v);   /* data at first */
+    }
+    xw(m, XT_PDA1 + 8 * 511, 8, XK_PTA | 7);
+    xw(m, XT_PDB1 + 8 * 511, 8, XK_PTB | 7);
+    xw(m, XK_PTE(XK_PTA, XK_A), 8, XK_FA(1) | XG | 3);
+    xw(m, XK_PTE(XK_PTB, XK_A), 8, XK_FA(2) | XG | 3);
+    xw(m, XK_PTE(XT_PTS, XK_B), 8, XK_FB(1) | XG | 3);
+    xw(m, XK_PTE(XT_PTS, XK_E), 8, XK_FE(1) | 3);
+    XPUT(m, XK_STORE, 0x89, 0x18, 0x90, 0x90);   /* mov [rax], ebx */
+    xjmp(m, XK_STORE + 4, XC_END);
+    return m;
+}
+
+static code_seen xk_seen(uam_machine *m)
+{
+    uam_cpu *c = uam_machine_cpu(m, 0);
+    static const unsigned r[4] = { X86_RSI, X86_RDI, X86_R12, X86_R13 };
+    for (unsigned i = 0; i < 4; i++)
+        x86_set_gpr(c, r[i], 0);
+    code_seen s;
+    x_run(m, XK_A);
+    EQ64(c->pc, XC_END, "x86 code: A ran to the end");
+    s.a = (uint32_t)x86_gpr(c, X86_RSI);
+    s.b = (uint32_t)x86_gpr(c, X86_RDI);
+    x_run(m, XK_C);
+    EQ64(c->pc, XC_END, "x86 code: C ran to the end");
+    s.c = (uint32_t)x86_gpr(c, X86_R12);
+    s.d = (uint32_t)x86_gpr(c, X86_R13);
+    s.cb = (uint32_t)x86_gpr(c, X86_RDI);
+    return s;
+}
+
+/* A guest store of the 32-bit w at physical (= virtual, region 0) pa. */
+static void xk_store(uam_machine *m, uint32_t pa, uint32_t w)
+{
+    uam_cpu *c = uam_machine_cpu(m, 0);
+    x86_set_gpr(c, X86_RAX, pa);
+    x86_set_gpr(c, X86_RBX, w);
+    x_run(m, XK_STORE);
+    EQ64(c->pc, XC_END, "x86 code: the store ran");
+}
+
+/* CR4.PGE cleared and set again: two full changes */
+static void xk_pge(uam_machine *m)
+{
+    x_act(m, XS_CR4, CR4_PAE);
+    x_act(m, XS_CR4, CR4_PAE | CR4_PGE);
+}
+
+/* One x86 guest on a configuration, as pc_guest; the rule broken: B's global PTE edited, no
+ * INVLPG, a switch to another root. */
+static uint64_t xk_guest(bool jit, uam_hart_caches caches, uint32_t *stale)
+{
+    uam_machine *m = xk_build(jit, caches);
+    uam_cpu *c = uam_machine_cpu(m, 0);
+    for (unsigned k = 0; k < 2; k++)
+        CHECK_SEEN(xk_seen(m), 1, 1, 1, "x86 code: first");
+    x_act(m, XS_CR3, XT_PML4C);                          /* region 1 and 2's paths as A's */
+    CHECK_SEEN(xk_seen(m), 1, 1, 1, "x86 code: root C");
+    x_act(m, XS_CR3, XT_PML4B);                          /* region 1's differs */
+    CHECK_SEEN(xk_seen(m), 2, 1, 2, "x86 code: root B");
+    x_act(m, XS_CR3, XT_PML4B);                          /* the same root */
+    CHECK_SEEN(xk_seen(m), 2, 1, 2, "x86 code: root B again");
+    x_act(m, XS_CR3, XT_PML4A);
+    CHECK_SEEN(xk_seen(m), 1, 1, 1, "x86 code: root A");
+    xw(m, XK_PTE(XT_PTS, XK_B), 8, XK_FB(2) | XG | 3);   /* a page change: INVLPG */
+    x_act(m, XS_INVLPG, XK_B);
+    CHECK_SEEN(xk_seen(m), 1, 2, 1, "x86 code: INVLPG");
+    xw(m, XK_PTE(XT_PTS, XK_B), 8, XK_FB(1) | XG | 3);   /* full changes: PGE cleared, set */
+    xk_pge(m);
+    CHECK_SEEN(xk_seen(m), 1, 1, 1, "x86 code: PGE");
+    /* full changes, then a switch that keeps region 1, nothing run in between */
+    xw(m, XK_PTE(XK_PTA, XK_A), 8, XK_FA(2) | XG | 3);
+    xk_pge(m);
+    x_act(m, XS_CR3, XT_PML4C);
+    CHECK_SEEN(xk_seen(m), 2, 1, 2, "x86 code: PGE, root C");
+    /* full changes, the code run, full changes again, then that switch */
+    xk_pge(m);
+    CHECK_SEEN(xk_seen(m), 2, 1, 2, "x86 code: PGE again");
+    xw(m, XK_PTE(XK_PTA, XK_A), 8, XK_FA(1) | XG | 3);
+    xk_pge(m);
+    x_act(m, XS_CR3, XT_PML4A);
+    CHECK_SEEN(xk_seen(m), 1, 1, 1, "x86 code: PGE twice, root A");
+    xk_store(m, XK_FA(1) + 1, 0xA7);                     /* A's immediate written */
+    code_seen s = xk_seen(m);
+    CHECK(s.a == 0xA7 && s.b == CODE_B(1) && s.c == CODE_C(1), "x86 code: a store into A: %x %x %x",
+          s.a, s.b, s.c);
+    xk_store(m, XK_FA(1) + 1, CODE_A(1));
+    CHECK_SEEN(xk_seen(m), 1, 1, 1, "x86 code: A written back");
+    /* E: a page of data (not global) becomes code, then its PTE moves and CR3 is loaded */
+    for (unsigned v = 1; v <= 2; v++) {   /* mov ebx, 0xE0 + v; jmp END; two nops */
+        uint8_t b[12] = { 0xBB, (uint8_t)(0xE0 + v), 0, 0, 0, 0xE9, 0, 0, 0, 0, 0x90, 0x90 };
+        const uint32_t d = (uint32_t)(XC_END - (XK_E + 10));
+        memcpy(b + 6, &d, 4);
+        for (unsigned i = 0; i < 12; i += 4) {
+            uint32_t w;
+            memcpy(&w, b + i, 4);
+            xk_store(m, XK_FE(v) + i, w);
+        }
+    }
+    for (unsigned k = 0; k < 2; k++) {
+        x_run(m, XK_E);
+        EQ64(x86_gpr(c, X86_RBX) & 0xFFFFFFFFu, 0xE1, "x86 code: E became code");
+    }
+    xw(m, XK_PTE(XT_PTS, XK_E), 8, XK_FE(2) | 3);
+    x_act(m, XS_CR3, XT_PML4A);
+    x_run(m, XK_E);
+    EQ64(x86_gpr(c, X86_RBX) & 0xFFFFFFFFu, 0xE2, "x86 code: E's PTE moved");
+    CHECK_SEEN(xk_seen(m), 1, 1, 1, "x86 code: last");
+    uam_snapshot *sn = NULL;
+    CHECK(uam_snapshot_take(m, &sn) == UAM_OK, "x86 code: snapshot");
+    const uint64_t dig = sn ? uam_snapshot_digest(sn) : 0;
+    uam_snapshot_free(sn);
+    /* the rule broken: B's global PTE edited, no INVLPG; a switch to C */
+    xw(m, XK_PTE(XT_PTS, XK_B), 8, XK_FB(2) | XG | 3);
+    x_act(m, XS_CR3, XT_PML4C);
+    *stale = xk_seen(m).b;
+    tm_free(m);
+    return dig;
+}
+
+static void test_x86_code(void)
+{
+    uint32_t stale[4];
+    uint64_t dig[4];
+    for (unsigned k = 0; k < 4; k++)
+        dig[k] = xk_guest(k & 1, k & 2 ? UAM_CACHES_KEPT : UAM_CACHES_FLUSHED, &stale[k]);
+    for (unsigned k = 1; k < 4; k++)
+        EQ64(dig[k], dig[0], "x86 code: state digest = the flushed interpreter's");
+    for (unsigned k = 0; k < 4; k++)
+        EQ64(stale[k], k & 2 ? CODE_B(1) : CODE_B(2),
+             k & 2 ? "x86 code: kept: the global PTE edit without INVLPG unseen (decision 1)"
+                   : "x86 code: flushed: the edit seen at any CR3 load");
+}
+
+/* MIPS (mp_build's hart, its TLB rewritten): A at 0x00C01F00 and C at 0x00C01FF8 in the odd
+ * page of a G entry (scope 2), B at 0x00C02000 in the even page of an entry of the current
+ * ASID: under ASID 1 frames FA1 and FB1, under ASID 2 B's is FB2, under ASID 3 an entry
+ * before the G one maps A's page to FA2 (a page change at the switch). E at 0x00C05000, a
+ * G page of data at first. B ends in a spin at 0x00C02004. */
+#define MK_A      0x00C01F00u
+#define MK_C      0x00C01FF8u
+#define MK_B      0x00C02000u
+#define MK_SPIN   (MK_B + 4)
+#define MK_E      0x00C05000u
+#define MK_FA(v)  (0x300000u + 0x1000u * ((v) - 1))
+#define MK_FB(v)  (0x302000u + 0x1000u * ((v) - 1))
+#define MK_FE(v)  (0x304000u + 0x1000u * ((v) - 1))
+#define MK_FX     0x306000u
+#define MK_STORE  SM(SM_N)
+#define MK_K0(pa) (0x80000000u | (pa))
+static uint32_t MP_LI(unsigned rt, uint32_t v) { return 0x24000000u | rt << 16 | (v & 0xFFFFu); }
+static uint32_t MP_JUMP(uint32_t to) { return 0x08000000u | (to >> 2 & 0x03FFFFFFu); }
+
+static void mk_code(uam_machine *m, unsigned v)
+{
+    const uint32_t a = MK_K0(MK_FA(v)) + (MK_A & 0xFFFu), cc = MK_K0(MK_FA(v)) + (MK_C & 0xFFFu);
+    mp_put(m, a, MP_LI(2, CODE_A(v)));
+    mp_put(m, a + 4, MP_JUMP(MK_B));
+    mp_put(m, a + 8, 0);
+    mp_put(m, cc, MP_LI(6, CODE_C(v)));
+    mp_put(m, cc + 4, MP_LI(7, CODE_D(v)));
+    mp_put(m, MK_K0(MK_FB(v)), MP_LI(3, CODE_B(v)));
+    mp_put(m, MK_K0(MK_FB(v)) + 4, MP_SPIN);
+    mp_put(m, MK_K0(MK_FB(v)) + 8, 0);
+}
+
+static uam_machine *mk_build(bool jit, uam_hart_caches caches)
+{
+    uam_machine *m = mp_build(jit, caches);
+    const uint32_t g = MP_LO_G;
+    for (unsigned v = 1; v <= 2; v++) {
+        mk_code(m, v);
+        mp_put(m, MK_K0(MK_FE(v)), 0xE0u + v);   /* data at first */
+    }
+    mp_put(m, MK_STORE, 0xAC850000u);            /* sw a1, 0(a0) */
+    mp_put(m, MK_STORE + 4, MP_EHB);
+    mp_put(m, MK_STORE + 8, MP_SPIN);
+    mp_put(m, MK_STORE + 12, 0);
+    for (unsigned i = 0; i < 13; i++)            /* mp_build's entries out: never matched */
+        mp_tlbwi(m, i, 0x7F000000u + 0x2000u * i, 0xFF, 0, 0, 0);
+    mp_tlbwi(m, 0, 0x00C00000u, 3, MP_VD(MK_FX), MP_VD(MK_FA(2)), 0);
+    mp_tlbwi(m, 1, 0x00C02000u, 1, MP_VD(MK_FB(1)), MP_VD(MK_FX), 0);
+    mp_tlbwi(m, 2, 0x00C00000u, 1, MP_VD(MK_FX) | g, MP_VD(MK_FA(1)) | g, 0);
+    mp_tlbwi(m, 3, 0x00C02000u, 2, MP_VD(MK_FB(2)), MP_VD(MK_FX), 0);
+    mp_tlbwi(m, 4, 0x00C02000u, 3, MP_VD(MK_FB(1)), MP_VD(MK_FX), 0);
+    mp_tlbwi(m, 5, 0x00C04000u, 1, MP_VD(MK_FX) | g, MP_VD(MK_FE(1)) | g, 0);
+    mp_sysw(uam_machine_cpu(m, 0), MP_ENTRYHI, 1);
+    return m;
+}
+
+static code_seen mk_seen(uam_machine *m)
+{
+    uam_cpu *c = uam_machine_cpu(m, 0);
+    static const unsigned r[4] = { 2, 3, 6, 7 };
+    for (unsigned i = 0; i < 4; i++)
+        mp_setr(c, r[i], 0);
+    code_seen s;
+    mp_run(m, MK_A, 0, 8);
+    EQ64(c->pc, MK_SPIN, "mips code: A ran to B's spin");
+    s.a = mp_reg(c, 2);
+    s.b = mp_reg(c, 3);
+    mp_run(m, MK_C, 0, 8);
+    EQ64(c->pc, MK_SPIN, "mips code: C ran to B's spin");
+    s.c = mp_reg(c, 6);
+    s.d = mp_reg(c, 7);
+    s.cb = mp_reg(c, 3);
+    return s;
+}
+
+/* A guest store of w at kseg0 address a. */
+static void mk_store(uam_machine *m, uint32_t a, uint32_t w)
+{
+    uam_cpu *c = uam_machine_cpu(m, 0);
+    mp_setr(c, 4, a);
+    mp_setr(c, 5, w);
+    mp_run(m, MK_STORE, 0, 6);
+    EQ64(c->pc, MK_STORE + 8, "mips code: the store ran");
+}
+
+/* One MIPS guest on a configuration, as pc_guest (a MIPS TLB is registers: no rule to
+ * break). */
+static uint64_t mk_guest(bool jit, uam_hart_caches caches)
+{
+    uam_machine *m = mk_build(jit, caches);
+    uam_cpu *c = uam_machine_cpu(m, 0);
+    for (unsigned k = 0; k < 2; k++)
+        CHECK_SEEN(mk_seen(m), 1, 1, 1, "mips code: ASID 1");
+    mp_act(m, SM_ENTRYHI, 2);                                  /* B's page moves */
+    CHECK_SEEN(mk_seen(m), 1, 2, 1, "mips code: ASID 2");
+    mp_act(m, SM_ENTRYHI, 1);
+    CHECK_SEEN(mk_seen(m), 1, 1, 1, "mips code: ASID 1 again");
+    mp_act(m, SM_ENTRYHI, 3);                                  /* A's page shadowed */
+    CHECK_SEEN(mk_seen(m), 2, 1, 2, "mips code: ASID 3");
+    mp_act(m, SM_ENTRYHI, 1);
+    CHECK_SEEN(mk_seen(m), 1, 1, 1, "mips code: ASID 1 after 3");
+    mp_tlbwi(m, 2, 0x00C00000u, 1, MP_VD(MK_FX) | MP_LO_G, MP_VD(MK_FA(2)) | MP_LO_G, 0);
+    CHECK_SEEN(mk_seen(m), 2, 1, 2, "mips code: the G entry rewritten");
+    mp_act(m, SM_ENTRYHI, 2);
+    CHECK_SEEN(mk_seen(m), 2, 2, 2, "mips code: ASID 2, G rewritten");
+    mp_tlbwi(m, 2, 0x00C00000u, 1, MP_VD(MK_FX) | MP_LO_G, MP_VD(MK_FA(1)) | MP_LO_G, 0);
+    mp_act(m, SM_ENTRYHI, 1);
+    CHECK_SEEN(mk_seen(m), 1, 1, 1, "mips code: G back");
+    mp_run(m, MK_STORE + 8, MP_ERL, 2);                       /* ERL set and cleared: full */
+    CHECK_SEEN(mk_seen(m), 1, 1, 1, "mips code: ERL");
+    mp_act(m, SM_ENTRYHI, 2);
+    mk_store(m, MK_K0(MK_FA(1)) + (MK_A & 0xFFFu), MP_LI(2, 0xA7));   /* A's code written */
+    code_seen s = mk_seen(m);
+    CHECK(s.a == 0xA7 && s.b == CODE_B(2) && s.c == CODE_C(1), "mips code: a store into A: %x %x %x",
+          s.a, s.b, s.c);
+    mk_store(m, MK_K0(MK_FA(1)) + (MK_A & 0xFFFu), MP_LI(2, CODE_A(1)));
+    mp_act(m, SM_ENTRYHI, 1);
+    CHECK_SEEN(mk_seen(m), 1, 1, 1, "mips code: A written back");
+    /* E: a G page of data becomes code; then its entry moves */
+    for (unsigned v = 1; v <= 2; v++) {
+        const uint32_t e = MK_K0(MK_FE(v)) + (MK_E & 0xFFFu);
+        mk_store(m, e, MP_LI(8, 0xE0u + v));
+        mk_store(m, e + 4, MP_SPIN);
+        mk_store(m, e + 8, 0);
+    }
+    for (unsigned k = 0; k < 2; k++) {
+        mp_run(m, MK_E, 0, 4);
+        EQ64(mp_reg(c, 8), 0xE1, "mips code: E became code");
+    }
+    mp_tlbwi(m, 5, 0x00C04000u, 1, MP_VD(MK_FX) | MP_LO_G, MP_VD(MK_FE(2)) | MP_LO_G, 0);
+    mp_act(m, SM_ENTRYHI, 2);
+    mp_run(m, MK_E, 0, 4);
+    EQ64(mp_reg(c, 8), 0xE2, "mips code: E's entry moved");
+    mp_act(m, SM_ENTRYHI, 1);
+    CHECK_SEEN(mk_seen(m), 1, 1, 1, "mips code: last");
+    uam_snapshot *sn = NULL;
+    CHECK(uam_snapshot_take(m, &sn) == UAM_OK, "mips code: snapshot");
+    const uint64_t dig = sn ? uam_snapshot_digest(sn) : 0;
+    uam_snapshot_free(sn);
+    tm_free(m);
+    return dig;
+}
+
+static void test_mips_code(void)
+{
+    uint64_t dig[4];
+    for (unsigned k = 0; k < 4; k++)
+        dig[k] = mk_guest(k & 1, k & 2 ? UAM_CACHES_KEPT : UAM_CACHES_FLUSHED);
+    for (unsigned k = 1; k < 4; k++)
+        EQ64(dig[k], dig[0], "mips code: state digest = the flushed interpreter's");
+}
+
 int main(void)
 {
     test_param();
@@ -2483,6 +3021,9 @@ int main(void)
         test_mips_odd(true, k == 1);
     }
     test_mips_four(4);
+    test_ppc_code();
+    test_x86_code();
+    test_mips_code();
     printf("test_keep: %d/%d checks passed\n", n_checks - n_failed, n_checks);
     return n_failed ? 1 : 0;
 }
