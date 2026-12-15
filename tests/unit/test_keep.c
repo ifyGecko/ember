@@ -62,7 +62,8 @@
  * between), a guest store into a code frame, and a page of data that becomes code then moves:
  * every configuration runs the code each page maps now, with equal state digests. With the
  * rule broken (a PTE edited without its invalidation, then a switch) a flushed hart runs the
- * new code; a kept x86 hart may run the old (decision 1).
+ * new code; a kept hart may run the old (decision 1). On a kept hart's JIT, a switch of a
+ * scope no block's page is in revalidates no block (kept blocks need no new translation).
  */
 #include <stdio.h>
 #include <stdlib.h>
@@ -2475,6 +2476,13 @@ typedef struct code_seen { uint32_t a, b, c, d, cb; } code_seen;   /* cb: B's fr
           && (s).cb == CODE_B(vb), "%s: A %x B %x C %x %x B %x", (what), (s).a, (s).b, (s).c, \
           (s).d, (s).cb)
 
+/* Lookups' revalidations so far: what a kept block saves. */
+static uint64_t code_remaps(uam_machine *m)
+{
+    const uam_exec *x = uam_machine_exec(m, 0);
+    return x->tc.remaps_held + x->tc.remaps_failed;
+}
+
 /* PowerPC: instruction translation on, data translation off (a store reaches the frame);
  * IBAT0 over the first 128 KiB (END, the snippets); A at 0x5FFFF000, C at 0x5FFFFFF8
  * (segment 5), B at 0x60000000 (segment 6); E at 0x70000000 (segment 7), code later. */
@@ -2564,6 +2572,18 @@ static uint64_t pc_guest(bool jit, uam_hart_caches caches, uint32_t *stale)
     uam_cpu *c = uam_machine_cpu(m, 0);
     for (unsigned k = 0; k < 2; k++)
         CHECK_SEEN(pc_seen(m), 1, 1, 1, "ppc code: first");
+    /* before any switch: a full change, the code run, A's PTE edited, a full change, then
+     * the first switch (of another segment) */
+    p_act(m, 0, SN_TLBIA, 0, 0);
+    CHECK_SEEN(pc_seen(m), 1, 1, 1, "ppc code: tlbia first");
+    p_pte(m, VS(5), PC_A, PC_FA(2));
+    p_act(m, 0, SN_TLBIA, 0, 0);
+    pc_sr(m, 7, VS2(7));
+    CHECK_SEEN(pc_seen(m), 2, 1, 2, "ppc code: tlbia, the first switch");
+    p_pte(m, VS(5), PC_A, PC_FA(1));
+    p_act(m, 0, SN_TLBIA, 0, 0);
+    pc_sr(m, 7, VS(7));
+    CHECK_SEEN(pc_seen(m), 1, 1, 1, "ppc code: back to the first");
     pc_sr(m, 7, VS2(7));                                    /* another scope */
     CHECK_SEEN(pc_seen(m), 1, 1, 1, "ppc code: segment 7");
     pc_sr(m, 7, VS(7));
@@ -2638,8 +2658,10 @@ static void test_ppc_code(void)
         dig[k] = pc_guest(k & 1, k & 2 ? UAM_CACHES_KEPT : UAM_CACHES_FLUSHED, &stale[k]);
     for (unsigned k = 1; k < 4; k++)
         EQ64(dig[k], dig[0], "ppc code: state digest = the flushed interpreter's");
-    for (unsigned k = 0; k < 2; k++)
-        EQ64(stale[k], CODE_A(2), "ppc code: flushed: the edit seen at any segment write");
+    for (unsigned k = 0; k < 4; k++)
+        EQ64(stale[k], k & 2 ? CODE_A(1) : CODE_A(2),
+             k & 2 ? "ppc code: kept: the unflushed PTE edit unseen (decision 1)"
+                   : "ppc code: flushed: the edit seen at any segment write");
 }
 
 /* x86-64 (x_build's guest under roots A, B, C, CR4.PGE set): A at 0x7FFFF000 and C at
@@ -2750,6 +2772,18 @@ static uint64_t xk_guest(bool jit, uam_hart_caches caches, uint32_t *stale)
     uam_cpu *c = uam_machine_cpu(m, 0);
     for (unsigned k = 0; k < 2; k++)
         CHECK_SEEN(xk_seen(m), 1, 1, 1, "x86 code: first");
+    /* before any switch: full changes, the code run, A's PTE edited, full changes, then the
+     * first switch (one that keeps region 1) */
+    xk_pge(m);
+    CHECK_SEEN(xk_seen(m), 1, 1, 1, "x86 code: PGE first");
+    xw(m, XK_PTE(XK_PTA, XK_A), 8, XK_FA(2) | XG | 3);
+    xk_pge(m);
+    x_act(m, XS_CR3, XT_PML4C);
+    CHECK_SEEN(xk_seen(m), 2, 1, 2, "x86 code: PGE, the first switch");
+    xw(m, XK_PTE(XK_PTA, XK_A), 8, XK_FA(1) | XG | 3);
+    xk_pge(m);
+    x_act(m, XS_CR3, XT_PML4A);
+    CHECK_SEEN(xk_seen(m), 1, 1, 1, "x86 code: back to the first");
     x_act(m, XS_CR3, XT_PML4C);                          /* region 1 and 2's paths as A's */
     CHECK_SEEN(xk_seen(m), 1, 1, 1, "x86 code: root C");
     x_act(m, XS_CR3, XT_PML4B);                          /* region 1's differs */
@@ -2980,6 +3014,50 @@ static void test_mips_code(void)
         EQ64(dig[k], dig[0], "mips code: state digest = the flushed interpreter's");
 }
 
+/* What a kept block saves (JIT and interpreter, kept and flushed): after a switch of a scope
+ * no code is in, running the code revalidates nothing on a kept hart, every block on a
+ * flushed one; after a switch of A's scope, A and C are revalidated on either. PowerPC: segment 7 and 5; x86:
+ * root C (region 512's path differs) and root B. */
+static void test_code_kept(void)
+{
+    for (unsigned k = 0; k < 4; k++) {
+        const bool jit = k & 1, kept = k & 2;
+        const uam_hart_caches caches = kept ? UAM_CACHES_KEPT : UAM_CACHES_FLUSHED;
+        char what[64];
+        snprintf(what, sizeof(what), "code kept, %s %s", jit ? "JIT" : "interpreter",
+                 kept ? "kept" : "flushed");
+        uam_machine *m = pc_build(jit, caches);
+        pc_seen(m);
+        pc_sr(m, 7, VS2(7));   /* every block revalidated once: found through its scopes */
+        pc_seen(m);
+        pc_sr(m, 7, VS(7));
+        uint64_t r = code_remaps(m);
+        CHECK_SEEN(pc_seen(m), 1, 1, 1, what);
+        CHECK(kept ? code_remaps(m) == r : code_remaps(m) > r, "%s: ppc, another segment: %llu",
+              what, (unsigned long long)(code_remaps(m) - r));
+        pc_sr(m, 5, VS2(5));
+        r = code_remaps(m);
+        CHECK_SEEN(pc_seen(m), 2, 1, 2, what);
+        CHECK(code_remaps(m) > r, "%s: ppc, A's segment", what);
+        tm_free(m);
+
+        m = xk_build(jit, caches);
+        xk_seen(m);
+        x_act(m, XS_CR3, XT_PML4C);
+        xk_seen(m);
+        x_act(m, XS_CR3, XT_PML4A);
+        r = code_remaps(m);
+        CHECK_SEEN(xk_seen(m), 1, 1, 1, what);
+        CHECK(kept ? code_remaps(m) == r : code_remaps(m) > r, "%s: x86, root A: %llu", what,
+              (unsigned long long)(code_remaps(m) - r));
+        x_act(m, XS_CR3, XT_PML4B);
+        r = code_remaps(m);
+        CHECK_SEEN(xk_seen(m), 2, 1, 2, what);
+        CHECK(code_remaps(m) > r, "%s: x86, root B", what);
+        tm_free(m);
+    }
+}
+
 int main(void)
 {
     test_param();
@@ -3024,6 +3102,7 @@ int main(void)
     test_ppc_code();
     test_x86_code();
     test_mips_code();
+    test_code_kept();
     printf("test_keep: %d/%d checks passed\n", n_checks - n_failed, n_checks);
     return n_failed ? 1 : 0;
 }

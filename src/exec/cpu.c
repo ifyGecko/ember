@@ -122,6 +122,15 @@ typedef struct keep_state {
     uint8_t  live0[UAM_DTLB_SETS];
     uint32_t held[UAM_DTLB_SETS];
     bool     loose;   /* the entries held are all of scope 0, and on no list */
+    /* Translated code (uam_cpu_keep_stamp): a clock that moves at every scoped change,
+     * and once more before one that finds xlate_gen moved by another change since the
+     * last (floor: that value, floor_gen: xlate_gen then); changed[n - 1] is the clock of
+     * the last change of scope n; seen_gen is xlate_gen after the last scoped change
+     * (seen: there was one). */
+    bool     seen;
+    uint32_t seen_gen, floor_gen;
+    uint64_t clock, floor;
+    uint64_t changed[64];
 } keep_state;
 
 static inline keep_state *keep_of(uam_cpu *cpu)
@@ -155,8 +164,30 @@ uam_status uam_cpu_keep_alloc(uam_cpu *cpu)
     for (unsigned s = 0; s < UAM_DTLB_SETS; s++)
         keep_set_empty(k, s);
     k->loose = false;
+    k->seen = false;
+    k->seen_gen = k->floor_gen = 0;
+    k->clock = k->floor = 0;
+    memset(k->changed, 0, sizeof(k->changed));
     cpu->dtlb_scope = k->scope;
     return UAM_OK;
+}
+
+uint64_t uam_cpu_keep_stamp(const uam_cpu *cpu)
+{
+    const keep_state *k = (const keep_state *)(const void *)cpu->dtlb_scope;
+    /* after another change the next scoped change has not seen yet: the floor it sets */
+    return k->seen && cpu->xlate_gen == k->seen_gen ? k->clock : k->clock + 1u;
+}
+
+bool uam_cpu_keep_holds(const uam_cpu *cpu, unsigned sc0, unsigned sc1, uint64_t stamp,
+                        uint32_t gen)
+{
+    const keep_state *k = (const keep_state *)(const void *)cpu->dtlb_scope;
+    if (!sc0 || !k->seen || cpu->xlate_gen != k->seen_gen)
+        return false;   /* xlate_gen moved by another change since the last scoped one */
+    if (stamp < k->floor || (stamp == k->floor && gen != k->floor_gen))
+        return false;   /* proven before another change */
+    return k->changed[sc0 - 1u] <= stamp && (!sc1 || k->changed[sc1 - 1u] <= stamp);
 }
 
 void uam_cpu_keep_set_flushed(uam_cpu *cpu, unsigned s)
@@ -288,9 +319,18 @@ void uam_cpu_xlate_changed_scopes(uam_cpu *cpu, uint64_t scopes)
         uam_cpu_xlate_changed(cpu);
         return;
     }
-    cpu->xlate_gen++;   /* translated code revalidates and links die, as at a full change */
-    uam_cpu_request_exit(cpu);
     keep_state *k = keep_of(cpu);
+    if (!k->seen || cpu->xlate_gen != k->seen_gen) {   /* another change since the last */
+        k->floor = ++k->clock;
+        k->floor_gen = cpu->xlate_gen;
+    }
+    k->clock++;
+    for (uint64_t w = scopes; w; w &= w - 1u)
+        k->changed[__builtin_ctzll(w)] = k->clock;
+    cpu->xlate_gen++;   /* translated code revalidates (but kept blocks) and links die */
+    k->seen = true;
+    k->seen_gen = cpu->xlate_gen;
+    uam_cpu_request_exit(cpu);
     if (k->loose) {   /* every entry held is of scope 0: all go */
         for (unsigned s = 0; s < UAM_DTLB_SETS; s++)
             if (!(cpu->dtlb_clean & 1u << s))

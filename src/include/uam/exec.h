@@ -85,15 +85,20 @@ struct uam_tc_entry;
  *   - if any of its code was fetched through a non-fixed mapping
  *     (uam_xlate.fixed == false), cpu->xlate_gen is unchanged - or, after it
  *     changed, its pages still translate to the physical pages it was fetched from
- *     (`page_of`; then the entry is re-stamped with the new generation). Blocks whose
+ *     (`page_of`; then the entry is re-stamped with the new generation), or, on a hart
+ *     whose caches are kept, they were found so through kept scopes that no change has
+ *     touched since (uam_cpu_keep_holds; then no page is translated). Blocks whose
  *     lift saw a failed translation are never revalidated that way (uam_tcache_insert_ex).
  * An entry whose code was written is dropped at the lookup that finds it; one of another
  * key, or whose pages translate elsewhere now, is left for the space or key it belongs
  * to; the least recently returned entry of a pc goes when the pc holds its most.
  */
 /* The physical page (UAM_PAGE_MASK) a block at pc fetches page i of (0: its first
- * instruction's, 1: the next) through a translation for fetch; false if there is none. */
-typedef bool (*uam_tcache_page_fn)(void *ctx, uint64_t pc, unsigned i, uint64_t *page);
+ * instruction's, 1: the next) through a translation for fetch; false if there is none.
+ * *scope: that translation's scope on a hart whose caches are kept (uam_xlate.scope), 0
+ * for a fixed one and on any other hart. */
+typedef bool (*uam_tcache_page_fn)(void *ctx, uint64_t pc, unsigned i, uint64_t *page,
+                                   uint8_t *scope);
 typedef struct uam_tcache {
     struct uam_tc_entry **buckets;  /* chained hash on guest pc */
     uint32_t              n_buckets;/* power of two; doubles as blocks are added */
@@ -105,8 +110,8 @@ typedef struct uam_tcache {
     uam_tcache_page_fn    page_of;  /* optional, see above (NULL: never revalidated) */
     void                 *page_ctx;
     struct uam_tc_entry  *retired;  /* flushed, not yet freed (uam_tcache_reap) */
-    const uint64_t       *code_key; /* the hart's code key (NULL: always 0); the executor
-                                     * points it at cpu->code_key */
+    const uam_cpu        *cpu;      /* the hart: its code key (cpu.h), and whether its
+                                     * caches are kept (NULL: key always 0, nothing kept) */
     uint64_t              dropped;  /* stale blocks dropped at lookup (statistics) */
     /* The virtual pages mapped blocks (fetched through a non-fixed mapping) were fetched
      * from: a counting filter over (va >> page_shift, page_shift), one bit per page_shift
@@ -501,5 +506,15 @@ bool            uam_exec_set_jit(uam_exec *x, bool on);
 uam_status uam_cpu_keep_alloc(uam_cpu *cpu);
 void       uam_cpu_keep_note(uam_cpu *cpu, unsigned s, bool write, unsigned idx, unsigned scope);
 void       uam_cpu_keep_set_flushed(uam_cpu *cpu, unsigned s);
+/* Translated code on a kept hart (the translation cache, REDESIGN 18.2.3): a block whose
+ * pages were found, now, where its code was fetched from, through translations of scopes
+ * sc0 and sc1 (sc1 0: one page), records uam_cpu_keep_stamp and xlate_gen. Later, while
+ * uam_cpu_keep_holds, every change of translation since has been a scoped change of other
+ * scopes, so its pages still translate there: it needs no new translation. False for a
+ * scope 0, and after any other change (full, page, a page that appeared) until a block is
+ * found anew. */
+uint64_t   uam_cpu_keep_stamp(const uam_cpu *cpu);
+bool       uam_cpu_keep_holds(const uam_cpu *cpu, unsigned sc0, unsigned sc1, uint64_t stamp,
+                              uint32_t gen);
 
 #endif /* UAM_EXEC_H */

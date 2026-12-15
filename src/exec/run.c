@@ -60,7 +60,7 @@ const char *uam_exc_kind_str(uam_exc_kind k)
 
 /* uam_tcache_page_fn: the physical page a block at pc fetches its page i from now (the
  * first instruction's page, and the next page for a block that crosses into it). */
-static bool block_page(void *ctx, uint64_t pc, unsigned i, uint64_t *page)
+static bool block_page(void *ctx, uint64_t pc, unsigned i, uint64_t *page, uint8_t *scope)
 {
     uam_exec *x = ctx;
     uam_cpu *cpu = x->cpu;
@@ -71,6 +71,7 @@ static bool block_page(void *ctx, uint64_t pc, unsigned i, uint64_t *page)
     if (!xl.fixed && !xl.regs_only)
         cpu->xlate_tables = true;
     *page = xl.paddr & UAM_PAGE_MASK;
+    *scope = cpu->dtlb_scope && !xl.fixed ? xl.scope : 0;
     return st == UAM_OK;
 }
 
@@ -99,7 +100,7 @@ uam_status uam_exec_init(uam_exec *x, uam_cpu *cpu, uam_sched *sched)
     uam_status st = uam_tcache_init(&x->tc, cpu->bus);
     x->tc.page_of = cpu->isa->translate ? block_page : NULL;
     x->tc.page_ctx = x;
-    x->tc.code_key = &cpu->code_key;
+    x->tc.cpu = cpu;
     cpu->code_cache = &x->tc;   /* what uam_cpu_xlate_changed_page asks */
     /* Every executor on the bus hears of code writes and map changes. */
     if (st == UAM_OK && (st = uam_bus_add_code_write_hook(cpu->bus, on_code_write, x)) != UAM_OK)

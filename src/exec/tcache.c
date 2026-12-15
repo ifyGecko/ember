@@ -23,7 +23,11 @@ struct uam_tc_entry {
     uint32_t             xlate_gen;  /* cpu->xlate_gen at translation (if mapped) */
     uint32_t             checked;    /* bus->code_gen when its pages were last found valid */
     int8_t               spin;       /* spin.h: 0 undecided, 1 spin-loop candidate, -1 not */
+    /* A kept hart's (uam_cpu_keep_holds): the scopes its pages were last found through
+     * (ksc[0] 0: not found so, or not all through kept scopes), and the stamp then */
+    uint8_t              ksc[2];
     struct uam_tc_entry *next;
+    uint64_t             kstamp;
 };
 
 static uint32_t recent_slot(uint64_t pc) { return (uint32_t)(pc >> 1) & (TC_RECENT - 1); }
@@ -40,7 +44,7 @@ uam_status uam_tcache_init(uam_tcache *tc, uam_bus *bus)
     tc->n_blocks = 0;
     tc->bus = bus;
     tc->retired = NULL;
-    tc->code_key = NULL;
+    tc->cpu = NULL;
     tc->dropped = 0;
     tc->code_shifts = 0;
     tc->n_unbounded = 0;
@@ -165,7 +169,7 @@ void uam_tcache_fini(uam_tcache *tc)
 /* The code key current now (cpu.h): what blocks are looked up and inserted under. */
 static uint64_t code_key(const uam_tcache *tc)
 {
-    return tc->code_key ? *tc->code_key : 0;
+    return tc->cpu ? tc->cpu->code_key : 0;
 }
 
 /* Has a code page of the entry's block been written since it was translated? */
@@ -217,7 +221,9 @@ find_slow(uam_tcache *tc, uint64_t pc, unsigned priv, uint64_t key, uint32_t xla
     struct uam_tc_entry **head = &tc->buckets[hash_pc(pc, tc->n_buckets)];
     struct uam_tc_entry **pp = head, *found = NULL;
     uint64_t page[2];
+    uint8_t scope[2] = { 0, 0 };
     int have = 0;   /* pages translated: bit i set when page[i] holds page i */
+    const uam_cpu *kept = tc->cpu && tc->cpu->dtlb_scope ? tc->cpu : NULL;
     bool fail0 = false, fail1 = false, tried = false;
     while (*pp) {
         struct uam_tc_entry *e = *pp;
@@ -247,18 +253,26 @@ find_slow(uam_tcache *tc, uint64_t pc, unsigned priv, uint64_t key, uint32_t xla
             found = e;
             break;
         }
+        if (kept && e->ksc[0] && uam_cpu_keep_holds(kept, e->ksc[0], e->ksc[1], e->kstamp,
+                                                     e->xlate_gen)) {
+            /* found through kept scopes no change has touched since: still there */
+            e->xlate_gen = xlate_gen;
+            e->kstamp = uam_cpu_keep_stamp(kept);
+            found = e;
+            break;
+        }
         const uam_block *blk = e->blk;
         bool ok = true;
         if (blk->n_pages > 0) {
             tried = true;
             if (!(have & 1) && !fail0) {
-                fail0 = !tc->page_of(tc->page_ctx, pc, 0, &page[0]);
+                fail0 = !tc->page_of(tc->page_ctx, pc, 0, &page[0], &scope[0]);
                 have |= fail0 ? 0 : 1;
             }
             ok = (have & 1) && page[0] == blk->page[0];
             if (ok && blk->n_pages > 1) {
                 if (!(have & 2) && !fail1) {
-                    fail1 = !tc->page_of(tc->page_ctx, pc, 1, &page[1]);
+                    fail1 = !tc->page_of(tc->page_ctx, pc, 1, &page[1], &scope[1]);
                     have |= fail1 ? 0 : 2;
                 }
                 ok = (have & 2) && page[1] == blk->page[1];
@@ -267,6 +281,14 @@ find_slow(uam_tcache *tc, uint64_t pc, unsigned priv, uint64_t key, uint32_t xla
         if (ok) {
             tc->remaps_held++;
             e->xlate_gen = xlate_gen;
+            if (kept) {   /* a page not translated (no pages) or of scope 0: not kept */
+                const bool two = blk->n_pages > 1;
+                const bool all = blk->n_pages > 0 && scope[0] && (!two || scope[1]);
+                e->ksc[0] = all ? scope[0] : 0;
+                e->ksc[1] = all && two ? scope[1] : 0;
+                if (all)
+                    e->kstamp = uam_cpu_keep_stamp(kept);
+            }
             found = e;
             break;
         }
@@ -368,6 +390,8 @@ uam_status uam_tcache_insert_ex(uam_tcache *tc, uam_block *blk, unsigned priv, b
     e->xlate_gen = xlate_gen;
     e->checked = tc->bus->code_gen;
     e->spin = 0;
+    e->ksc[0] = e->ksc[1] = 0;   /* its lift's translations' scopes are not known */
+    e->kstamp = 0;
     e->next = *head;
     *head = e;
     tc->n_blocks++;
