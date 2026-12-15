@@ -6,10 +6,11 @@
  * runs on the interpreter after uam_optimize, and on the JIT before and after the
  * optimizer, with an empty data-TLB (bridge paths) and a warm one (inline paths).
  * Every run starts from the same state and must end with the same block result, the
- * same register file, RAM, icount and reservation, and the same log of observable
+ * same register file, RAM, icount, clock and reservation, and the same log of observable
  * events: each device access, sysreg access and state-reading helper call records
- * the address/id, the value and a hash of the register file at that moment, so guest
- * state must also agree at every point where something outside the block can see it.
+ * the address/id, the value, a hash of the register file and the clock's now at that
+ * moment, so guest state and time must also agree at every point where something
+ * outside the block can see them.
  *
  * Level A runs every pure op at every valid width with temp and immediate operands
  * over edge and random values. Level C runs fixed shapes the optimizer rewrites
@@ -84,8 +85,9 @@ static uint64_t val(unsigned w)
 
 /* ---- the observable world: hash, event log -------------------------------- */
 
-static uam_cpu  cpu;
-static uint8_t  regfile[REGFILE];
+static uam_cpu   cpu;
+static uint8_t   regfile[REGFILE];
+static uam_sched sched;
 
 static uint64_t regfile_hash(void)
 {
@@ -96,7 +98,7 @@ static uint64_t regfile_hash(void)
 }
 
 enum { EV_DEV_RD, EV_DEV_WR, EV_SYSRD, EV_SYSWR, EV_HELPER };
-typedef struct ev { uint32_t kind, id; uint64_t a, b, h; } ev;
+typedef struct ev { uint32_t kind, id; uint64_t a, b, h, t; } ev;   /* t: the clock's now */
 #define MAX_EV 256
 static ev       events[MAX_EV];
 static unsigned n_ev;
@@ -104,7 +106,7 @@ static unsigned n_ev;
 static void log_ev(uint32_t kind, uint32_t id, uint64_t a, uint64_t b)
 {
     if (n_ev < MAX_EV)
-        events[n_ev] = (ev){ kind, id, a, b, regfile_hash() };
+        events[n_ev] = (ev){ kind, id, a, b, regfile_hash(), uam_sched_now(&sched) };
     n_ev++;
 }
 
@@ -200,7 +202,6 @@ static const uam_isa test_isa = {
 
 static uam_bus     bus;
 static uam_region *ram;
-static uam_sched   sched;
 static uam_exec    ex;
 static uam_device  dev;
 static uint64_t    temps[4096];
@@ -234,6 +235,7 @@ typedef struct state {
     uint8_t          regfile[REGFILE];
     uint8_t          ram[RAM_SIZE];
     uint64_t         icount, deadline, dev_counter;
+    uint64_t         now;          /* the clock's now (uam_sched_now): icount + idle */
     bool             exit_request;
     uam_reservation  resv;
 } state;
@@ -268,6 +270,7 @@ static void capture(state *s)
     if (with_mem)
         memcpy(s->ram, ram->host, RAM_SIZE);
     s->icount = cpu.icount;
+    s->now = uam_sched_now(&sched);
     s->deadline = cpu.icount_deadline;
     s->exit_request = cpu.exit_request;
     s->resv = cpu.resv;
@@ -337,6 +340,8 @@ static bool same_outcome(const outcome *a, const outcome *b, bool verbose)
                  a->s.ram[i], b->s.ram[i]);
     DIFF(a->s.icount != b->s.icount, "icount %llu vs %llu", (unsigned long long)a->s.icount,
          (unsigned long long)b->s.icount);
+    DIFF(a->s.now != b->s.now, "clock now %llu vs %llu", (unsigned long long)a->s.now,
+         (unsigned long long)b->s.now);
     DIFF(a->s.dev_counter != b->s.dev_counter, "device state differs");
     DIFF(a->s.exit_request != b->s.exit_request, "exit_request %d vs %d", a->s.exit_request,
          b->s.exit_request);
@@ -346,11 +351,12 @@ static bool same_outcome(const outcome *a, const outcome *b, bool verbose)
     DIFF(a->n_ev != b->n_ev, "%u events vs %u", a->n_ev, b->n_ev);
     for (unsigned i = 0; i < a->n_ev && i < b->n_ev && i < MAX_EV; i++)
         DIFF(memcmp(&a->ev[i], &b->ev[i], sizeof(ev)) != 0,
-             "event %u: kind %u id %u a 0x%llx b 0x%llx regs %016llx  vs  kind %u id %u a 0x%llx b 0x%llx regs %016llx",
+             "event %u: kind %u id %u a 0x%llx b 0x%llx regs %016llx at %llu  vs  kind %u id %u a 0x%llx b 0x%llx regs %016llx at %llu",
              i, a->ev[i].kind, a->ev[i].id, (unsigned long long)a->ev[i].a,
-             (unsigned long long)a->ev[i].b, (unsigned long long)a->ev[i].h, b->ev[i].kind,
+             (unsigned long long)a->ev[i].b, (unsigned long long)a->ev[i].h,
+             (unsigned long long)a->ev[i].t, b->ev[i].kind,
              b->ev[i].id, (unsigned long long)b->ev[i].a, (unsigned long long)b->ev[i].b,
-             (unsigned long long)b->ev[i].h);
+             (unsigned long long)b->ev[i].h, (unsigned long long)b->ev[i].t);
 #undef DIFF
     return ok;
 }
