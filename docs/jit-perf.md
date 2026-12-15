@@ -61,7 +61,8 @@ stats: links epochs-xlate=... epochs-tc=... epochs-key=... unlinks=... links=...
   they run again), `data-tlb flushes` flushes of the JIT's data TLB (all its sets, or
   the set of one privilege class handed to another), `fills` the entries the JIT made in
   it after an access through the bridge, and `link epochs` how often the JIT dropped
-  every link between blocks.
+  every link between blocks (on a hart whose caches are kept, every link but those
+  between blocks a change of translation left in place).
 - The next three lines take those apart (REDESIGN 18.5). They are counted always, on
   paths that are already slow (a change of translation, a lookup that finds a stale
   block, a link, an arena flush), never on a path native code or the interpreter's loop

@@ -1470,7 +1470,8 @@ void uam_jit_run(uam_jit *j, const uam_block *blk, uint64_t *temps, uam_jit_chai
     /* Links belong to an epoch: the base epoch, and within it the value of the current
      * privilege level and code key (key_epoch). A linked block may have become invalid
      * when the base epoch moves (a block freed or replaced, a translation changed): then
-     * every link dies. Those native code compares (computed EXITs, the jump table) die
+     * every link dies, but on a kept hart the direct links between kept blocks after a
+     * change of translation alone (below). Those native code compares (computed EXITs, the jump table) die
      * with the value; the direct jumps of constant EXITs are unlinked here, one by one.
      * Native code runs between two such points with the links it had at the first or
      * made since, exactly as it does with slots compared against jc->epoch.
