@@ -27,14 +27,29 @@
  * flushed one; Book E refused at sealing; tlbie on four kept harts. With the rule broken
  * (a PTE edited without tlbie, another segment's register rewritten) a kept hart reads the
  * old page on either backend, a flushed one the new.
+ *
+ * x86-64: a 64-bit guest under three roots (regions whose path is the same in each, one
+ * whose page table differs, one whose PML4 entry is read-only under one root), through
+ * every x86 action of 18.2.4 (CR3 loads of another root and of the same one, INVLPG of a
+ * global page, a non-global PTE edited then CR3, CR4.PGE cleared and set, a store under the
+ * read-only root, CR0.WP, EFER.NXE, A20M#, SMM entry and RSM), on the interpreter and on
+ * the JIT, flushed (and, once x86 keeps, kept): the reads after each and the state
+ * digests equal; what each action keeps (data-TLB entries, walks); with the rule broken (a
+ * global PTE edited without INVLPG, then CR3) a kept hart reads the old page, a flushed one
+ * the new. Without running code: each answer's scope; 32-bit paging with 4 MiB pages and
+ * PAE paging (regions and their paths); 65 regions (the table full); a walk-cache entry a
+ * full change left stale not brought back by a switch; a task switch that loads CR3;
+ * CR4.PCIDE cleared.
  */
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 
+#include "../../isa/x86/x86.h"
 #include "test_machine.h"
 #include "uam/isa/ppc.h"
 #include "uam/isa/riscv.h"
+#include "uam/isa/x86.h"
 #include "uam/snapshot.h"
 
 static int n_checks, n_failed;
@@ -1083,6 +1098,686 @@ static void test_ppc_tlbie_harts(void)
     }
 }
 
+/* ---- x86-64 --------------------------------------------------------------------------- */
+
+/*
+ * A 64-bit guest at CPL 0, RAM over the first 4 MiB, under three roots A, B and C with 4-level
+ * paging, CR4.PGE set. Region 0 (the first GiB) is the same table in every root: a global
+ * 2 MiB page over the first 2 MiB (code, stack, tables) and a page table with a global page
+ * (page 0) and a non-global one (page 1). Region 1 has a table of each root's own: a
+ * "global" page (2) mapped to other frames under A and B, and a non-global one (3). Region 2
+ * is one table under every root: a global page (4). Region 512 (PML4 entry 1) is one table
+ * under every root, read-only under C: a global page (5). X reads one word of each page into
+ * eax, ebx, ecx, edx, edi and ebp; each snippet does one guest action and jumps to END;
+ * every vector's handler spins at XH.
+ */
+#define XC_X      0x1000u
+#define XC_END    0x1100u
+#define XC_SNIP   0x1200u   /* + 0x20 * k */
+#define XC_H      0x1F00u   /* every vector's handler: jmp $ */
+#define XC_GDT    0x5000u
+#define XC_IDT    0x6000u
+#define XC_STACK  0x9000u
+#define XC_TSS    0x7000u   /* the 32-bit guest's two TSSes, 0x100 apart */
+enum { XT_PML4A = 0x10000, XT_PML4B = 0x11000, XT_PML4C = 0x12000, XT_PDPTA = 0x13000,
+       XT_PDPTB = 0x14000, XT_PDPTC = 0x15000, XT_PDK = 0x16000, XT_PTK = 0x17000,
+       XT_PDA1 = 0x18000, XT_PDB1 = 0x19000, XT_PTA1 = 0x1A000, XT_PTB1 = 0x1B000,
+       XT_PDS = 0x1C000, XT_PTS = 0x1D000, XT_PDPTD = 0x20000, XT_PDD = 0x21000,
+       XT_PTD = 0x22000 };
+/* The six pages X reads, and their frames under A (word 0: 0x1000 + i) and B (0x2000 + i
+ * where B's differ). */
+static const uint64_t x_va[6] = { 0x210000u, 0x211000u, 0x40012000u, 0x40013000u, 0x80014000u,
+                                  0x8000015000ull };
+static const uint32_t x_fa[6] = { 0x300000u, 0x301000u, 0x302000u, 0x303000u, 0x304000u, 0x305000u };
+static const uint32_t x_fb[6] = { 0x300000u, 0x301000u, 0x312000u, 0x313000u, 0x304000u, 0x305000u };
+#define XF_ALT0 0x310000u   /* other frames of pages 0 and 1: 0x2000, 0x2001 */
+#define XF_ALT1 0x311000u
+#define XF_ALT2 0x320000u   /* 0x3000 */
+#define XG      0x100u      /* G */
+#define XPS     0x80u       /* PS */
+enum { XS_CR3, XS_CR4, XS_CR0, XS_INVLPG, XS_STORE, XS_N };
+#define XSNIP(k) (XC_SNIP + 0x20u * (k))
+static const unsigned x_dst[6] = { X86_RAX, X86_RBX, X86_RCX, X86_RDX, X86_RDI, X86_RBP };
+
+static void xw(uam_machine *m, uint64_t a, unsigned size, uint64_t v)
+{
+    CHECK(uam_bus_write(uam_machine_bus(m), a, size, UAM_ACC_LE, v) == UAM_OK, "x86: write 0x%llx",
+          (unsigned long long)a);
+}
+
+static void xput(uam_machine *m, uint64_t a, const uint8_t *b, size_t n)
+{
+    CHECK(uam_bus_load_bytes(uam_machine_bus(m), a, b, n) == UAM_OK, "x86: code at 0x%llx",
+          (unsigned long long)a);
+}
+#define XPUT(m, a, ...) xput((m), (a), (const uint8_t[]){ __VA_ARGS__ }, \
+                             sizeof((const uint8_t[]){ __VA_ARGS__ }))
+
+static void xsysw(uam_cpu *c, uint32_t id, uint64_t v)
+{
+    CHECK(c->isa->sysreg_write(c, id, v) == UAM_OK, "x86: sysreg %u", (unsigned)id);
+}
+
+/* jmp from `at` (5 bytes) to `to`. */
+static void xjmp(uam_machine *m, uint32_t at, uint32_t to)
+{
+    const uint32_t d = to - (at + 5);
+    XPUT(m, at, 0xE9, (uint8_t)d, (uint8_t)(d >> 8), (uint8_t)(d >> 16), (uint8_t)(d >> 24));
+}
+
+/* The page tables of the three roots (see above). */
+static void x_tables(uam_machine *m)
+{
+    const uint64_t pml4[3] = { XT_PML4A, XT_PML4B, XT_PML4C };
+    const uint64_t pdpt[3] = { XT_PDPTA, XT_PDPTB, XT_PDPTC };
+    for (unsigned r = 0; r < 3; r++) {
+        xw(m, pml4[r], 8, pdpt[r] | 7);
+        xw(m, pml4[r] + 8, 8, XT_PDPTD | (r == 2 ? 1u : 3u));   /* C: read-only */
+        xw(m, pdpt[r], 8, XT_PDK | 3);
+        xw(m, pdpt[r] + 8, 8, (r == 1 ? XT_PDB1 : XT_PDA1) | 7);
+        xw(m, pdpt[r] + 16, 8, XT_PDS | 3);
+    }
+    xw(m, XT_PDK, 8, 0 | XPS | XG | 3);                 /* 0-2 MiB: global, large */
+    xw(m, XT_PDK + 8, 8, XT_PTK | 3);
+    xw(m, XT_PTK + 8 * 0x10, 8, x_fa[0] | XG | 3);      /* page 0: global */
+    xw(m, XT_PTK + 8 * 0x11, 8, x_fa[1] | 3);           /* page 1: not global */
+    xw(m, XT_PDA1, 8, XT_PTA1 | 7);
+    xw(m, XT_PDB1, 8, XT_PTB1 | 7);
+    xw(m, XT_PTA1 + 8 * 0x12, 8, x_fa[2] | XG | 3);     /* page 2: "global" in each root */
+    xw(m, XT_PTB1 + 8 * 0x12, 8, x_fb[2] | XG | 3);
+    xw(m, XT_PTA1 + 8 * 0x13, 8, x_fa[3] | 3);          /* page 3 */
+    xw(m, XT_PTB1 + 8 * 0x13, 8, x_fb[3] | 3);
+    xw(m, XT_PDS, 8, XT_PTS | 3);
+    xw(m, XT_PTS + 8 * 0x14, 8, x_fa[4] | XG | 3);      /* page 4 */
+    xw(m, XT_PDPTD, 8, XT_PDD | 3);
+    xw(m, XT_PDD, 8, XT_PTD | 3);
+    xw(m, XT_PTD + 8 * 0x15, 8, x_fa[5] | XG | 3);      /* page 5 */
+}
+
+/* A sealed machine in 64-bit mode under root A: the tables, the frames, X, END, the
+ * snippets and the handlers. */
+static uam_machine *x_build(bool jit, uam_hart_caches caches)
+{
+    uam_machine *m = tm_new(&uam_isa_x86_64);
+    if (!m)
+        exit(1);
+    CHECK(uam_hart_set_caches(uam_machine_hart(m, 0), caches) == UAM_OK, "x86: caches");
+    CHECK(uam_bus_map_ram(uam_machine_bus(m), "ram", 0, 0x400000u) == UAM_OK, "x86: RAM");
+    tm_seal_at(m, XC_X);
+    if (jit)
+        CHECK(uam_machine_set_jit(m, true), "x86: JIT");
+    uam_cpu *c = uam_machine_cpu(m, 0);
+    x_tables(m);
+    for (unsigned i = 0; i < 6; i++) {
+        xw(m, x_fa[i], 4, 0x1000u + i);
+        if (x_fb[i] != x_fa[i])
+            xw(m, x_fb[i], 4, 0x2000u + i);
+    }
+    xw(m, XF_ALT0, 4, 0x2000);
+    xw(m, XF_ALT1, 4, 0x2001);
+    xw(m, XF_ALT2, 4, 0x3000);
+    /* X: mov eax,[r8]; mov ebx,[r9]; mov ecx,[r10]; mov edx,[r11]; mov edi,[r14];
+     * mov ebp,[r15]; jmp END */
+    XPUT(m, XC_X, 0x41, 0x8B, 0x00, 0x41, 0x8B, 0x19, 0x41, 0x8B, 0x0A, 0x41, 0x8B, 0x13,
+         0x41, 0x8B, 0x3E, 0x41, 0x8B, 0x2F);
+    xjmp(m, XC_X + 18, XC_END);
+    XPUT(m, XC_END, 0xEB, 0xFE);
+    XPUT(m, XC_H, 0xEB, 0xFE);
+    XPUT(m, XSNIP(XS_CR3), 0x0F, 0x22, 0xD8, 0x90);    /* mov cr3, rax */
+    XPUT(m, XSNIP(XS_CR4), 0x0F, 0x22, 0xE0, 0x90);    /* mov cr4, rax */
+    XPUT(m, XSNIP(XS_CR0), 0x0F, 0x22, 0xC0, 0x90);    /* mov cr0, rax */
+    XPUT(m, XSNIP(XS_INVLPG), 0x0F, 0x01, 0x38, 0x90); /* invlpg [rax] */
+    XPUT(m, XSNIP(XS_STORE), 0x41, 0x89, 0x1C, 0x24);    /* mov [r12], ebx */
+    for (unsigned k = 0; k < XS_N; k++)
+        xjmp(m, XSNIP(k) + 4, XC_END);
+    /* GDT: null, 64-bit code 0x08, data 0x10; every vector an interrupt gate to XH */
+    xw(m, XC_GDT, 8, 0);
+    xw(m, XC_GDT + 8, 8, 0x00AF9A000000FFFFull);
+    xw(m, XC_GDT + 16, 8, 0x00CF92000000FFFFull);
+    for (unsigned v = 0; v < 32; v++) {
+        xw(m, XC_IDT + 16 * v, 8, (XC_H & 0xFFFF) | (uint64_t)0x08 << 16 | (uint64_t)0x8E << 40);
+        xw(m, XC_IDT + 16 * v + 8, 8, 0);
+    }
+    xsysw(c, X86_SR_GDTR_BASE, XC_GDT);
+    xsysw(c, X86_SR_GDTR_LIMIT, 23);
+    xsysw(c, X86_SR_IDTR_BASE, XC_IDT);
+    xsysw(c, X86_SR_IDTR_LIMIT, 32 * 16 - 1);
+    xsysw(c, X86_SR_CR4, CR4_PAE | CR4_PGE);
+    xsysw(c, X86_SR_CR3, XT_PML4A);
+    CHECK(x86_wrmsr(c, MSR_EFER, EFER_LME | EFER_NXE) == UAM_OK, "x86: EFER");
+    xsysw(c, X86_SR_CR0, CR0_ET | CR0_PE | CR0_PG | CR0_WP);
+    CHECK(x86_st(c)->efer & EFER_LMA, "x86: long mode");
+    CHECK(x86_load_seg_nocheck(c, X86_SEG_CS, 0x08) == UAM_OK
+          && x86_load_seg_nocheck(c, X86_SEG_SS, 0x10) == UAM_OK
+          && x86_load_seg_nocheck(c, X86_SEG_DS, 0x10) == UAM_OK, "x86: segments");
+    const unsigned base[6] = { X86_R8, X86_R9, X86_R10, X86_R11, X86_R14, X86_R15 };
+    for (unsigned i = 0; i < 6; i++)
+        x86_set_gpr(c, base[i], x_va[i]);
+    x86_set_gpr(c, X86_R12, x_va[5]);
+    return m;
+}
+
+/* From pc until END (or a handler); the stack reset first. */
+static void x_run(uam_machine *m, uint32_t pc)
+{
+    uam_cpu *c = uam_machine_cpu(m, 0);
+    x86_set_gpr(c, X86_RSP, XC_STACK);
+    c->pc = pc;
+    uam_machine_run(m, 400);
+}
+
+static void x_run_x(uam_machine *m)
+{
+    x_run(m, XC_X);
+    EQ64(uam_machine_cpu(m, 0)->pc, XC_END, "x86: X ran to the end");
+}
+
+/* Snippet k with rax = a (rbx = page 5's word, for the store); to END. */
+static void x_act(uam_machine *m, unsigned k, uint64_t a)
+{
+    uam_cpu *c = uam_machine_cpu(m, 0);
+    x86_set_gpr(c, X86_RAX, a);
+    x86_set_gpr(c, X86_RBX, 0x1005);
+    x_run(m, XSNIP(k));
+    EQ64(c->pc, XC_END, "x86: a snippet ran to the end");
+}
+
+typedef struct xreads { uint32_t p[6]; } xreads;
+static xreads x_reads(uam_machine *m)
+{
+    xreads r;
+    for (unsigned i = 0; i < 6; i++)
+        r.p[i] = (uint32_t)x86_gpr(uam_machine_cpu(m, 0), x_dst[i]);
+    return r;
+}
+#define CHECK_XREADS(m, a, b, c, d, e, f, what) do {                                   \
+        const xreads r_ = x_reads(m);                                                  \
+        CHECK(r_.p[0] == (a) && r_.p[1] == (b) && r_.p[2] == (c) && r_.p[3] == (d)     \
+              && r_.p[4] == (e) && r_.p[5] == (f), "%s: %x %x %x %x %x %x", (what),    \
+              r_.p[0], r_.p[1], r_.p[2], r_.p[3], r_.p[4], r_.p[5]);                   \
+    } while (0)
+
+/* Which of X's six pages the hart's data TLB holds in a read entry, as bits 0..5. */
+static unsigned x_held_set(uam_cpu *c)
+{
+    unsigned b = 0;
+    for (unsigned i = 0; i < 6; i++) {
+        const uint64_t vpage = x_va[i] >> UAM_PAGE_SHIFT;
+        for (unsigned s = 0; s < UAM_DTLB_SETS; s++)
+            if (*uam_cpu_dtlb_ent(c, s, UAM_DTLB_RT, (unsigned)vpage & (UAM_DTLB_SIZE - 1)) == vpage)
+                b |= 1u << i;
+    }
+    return b;
+}
+
+/*
+ * One guest on a configuration: every x86 action of 18.2.4 for a guest that keeps the
+ * rules, the reads checked after each; the state digest at the end. Then the rule broken (a
+ * global PTE edited without INVLPG, CR3 loaded): its read returned in *stale.
+ */
+static uint64_t x_guest(bool jit, uam_hart_caches caches, uint32_t *stale)
+{
+    uam_machine *m = x_build(jit, caches);
+    uam_cpu *c = uam_machine_cpu(m, 0);
+    x_run_x(m);
+    x_run_x(m);
+    CHECK_XREADS(m, 0x1000, 0x1001, 0x1002, 0x1003, 0x1004, 0x1005, "x86: under A");
+    x_act(m, XS_CR3, XT_PML4B);                                   /* a switch to B */
+    x_run_x(m);
+    CHECK_XREADS(m, 0x1000, 0x1001, 0x2002, 0x2003, 0x1004, 0x1005, "x86: under B");
+    x_act(m, XS_CR3, XT_PML4B);                                   /* the same value */
+    x_run_x(m);
+    CHECK_XREADS(m, 0x1000, 0x1001, 0x2002, 0x2003, 0x1004, 0x1005, "x86: B again");
+    x_act(m, XS_CR3, XT_PML4A);
+    x_run_x(m);
+    CHECK_XREADS(m, 0x1000, 0x1001, 0x1002, 0x1003, 0x1004, 0x1005, "x86: back to A");
+    xw(m, XT_PTK + 8 * 0x10, 8, XF_ALT0 | XG | 3);                /* a global PTE, INVLPG */
+    x_act(m, XS_INVLPG, x_va[0]);
+    x_run_x(m);
+    CHECK_XREADS(m, 0x2000, 0x1001, 0x1002, 0x1003, 0x1004, 0x1005, "x86: INVLPG of a global page");
+    xw(m, XT_PTK + 8 * 0x11, 8, XF_ALT1 | 3);                     /* a PTE, then CR3 */
+    x_act(m, XS_CR3, XT_PML4A);
+    x_run_x(m);
+    CHECK_XREADS(m, 0x2000, 0x2001, 0x1002, 0x1003, 0x1004, 0x1005, "x86: a non-global PTE, CR3");
+    x_act(m, XS_CR4, CR4_PAE);                                    /* PGE clear */
+    x_run_x(m);
+    CHECK_XREADS(m, 0x2000, 0x2001, 0x1002, 0x1003, 0x1004, 0x1005, "x86: PGE clear");
+    xw(m, XT_PTK + 8 * 0x10, 8, x_fa[0] | XG | 3);                /* G without PGE, CR3 */
+    x_act(m, XS_CR3, XT_PML4B);
+    x_run_x(m);
+    CHECK_XREADS(m, 0x1000, 0x2001, 0x2002, 0x2003, 0x1004, 0x1005, "x86: G without PGE");
+    x_act(m, XS_CR4, CR4_PAE | CR4_PGE);                          /* PGE set again */
+    x_act(m, XS_CR3, XT_PML4A);
+    x_run_x(m);
+    CHECK_XREADS(m, 0x1000, 0x2001, 0x1002, 0x1003, 0x1004, 0x1005, "x86: PGE set");
+    x_act(m, XS_STORE, 0);                                        /* a store to page 5 */
+    x_act(m, XS_CR3, XT_PML4C);                                   /* C: page 5 read-only */
+    x_run(m, XSNIP(XS_STORE));
+    EQ64(c->pc, XC_H, "x86: a store to page 5 under C faults");
+    EQ64(x86_st(c)->cr2, x_va[5], "x86: CR2");
+    x_run_x(m);
+    CHECK_XREADS(m, 0x1000, 0x2001, 0x1002, 0x1003, 0x1004, 0x1005, "x86: under C");
+    x_act(m, XS_CR0, CR0_ET | CR0_PE | CR0_PG);                   /* CR0.WP clear: a full change */
+    x_run(m, XSNIP(XS_STORE));
+    EQ64(c->pc, XC_END, "x86: a supervisor store to a read-only page, WP clear");
+    x_act(m, XS_CR0, CR0_ET | CR0_PE | CR0_PG | CR0_WP);
+    x_act(m, XS_CR3, XT_PML4A);
+    x_run_x(m);
+    uam_snapshot *s = NULL;
+    CHECK(uam_snapshot_take(m, &s) == UAM_OK, "x86: snapshot");
+    const uint64_t dig = s ? uam_snapshot_digest(s) : 0;
+    uam_snapshot_free(s);
+    /* the rule broken: page 0's global PTE edited, no INVLPG; a switch to B */
+    xw(m, XT_PTK + 8 * 0x10, 8, XF_ALT2 | XG | 3);
+    x_act(m, XS_CR3, XT_PML4B);
+    x_run_x(m);
+    *stale = x_reads(m).p[0];
+    EQ64(x_reads(m).p[2], 0x2002, "x86: page 2 read through B");
+    tm_free(m);
+    return dig;
+}
+
+/* Four configurations (interpreter or JIT, flushed or kept); kept ones only when `kept`. */
+static void test_x86_four(bool kept)
+{
+    uint32_t stale[4];
+    uint64_t dig[4];
+    const unsigned n = kept ? 4 : 2;
+    for (unsigned k = 0; k < n; k++)
+        dig[k] = x_guest(k & 1, k & 2 ? UAM_CACHES_KEPT : UAM_CACHES_FLUSHED, &stale[k]);
+    for (unsigned k = 1; k < n; k++)
+        EQ64(dig[k], dig[0], "x86: state digest = the flushed interpreter's");
+    for (unsigned k = 0; k < n; k++)
+        EQ64(stale[k], k & 2 ? 0x1000 : 0x3000,
+             k & 2 ? "x86: kept: the global PTE edit without INVLPG unseen (decision 1)"
+                   : "x86: flushed: the edit seen at any CR3 load");
+}
+
+/*
+ * What each action keeps on a kept hart: the JIT's data-TLB entries, and the walk cache's
+ * (ISA walks when X runs again: on the interpreter every access goes through it). The same
+ * on a flushed hart: every action but INVLPG drops everything.
+ */
+static void x_entries(bool jit, bool kept)
+{
+    uam_machine *m = x_build(jit, kept ? UAM_CACHES_KEPT : UAM_CACHES_FLUSHED);
+    uam_cpu *c = uam_machine_cpu(m, 0);
+    char what[64];
+    snprintf(what, sizeof(what), "x86 %s %s", jit ? "JIT" : "interpreter", kept ? "kept" : "flushed");
+    x_run_x(m);
+    x_run_x(m);
+    if (jit)
+        EQ64(x_held_set(c), 0x3F, what);
+    uint64_t walks, sw = c->xlate_switches, full = c->xlate_full;
+    uint32_t gen = c->xlate_gen;
+
+    /* A to B: the global pages of regions 0, 2 and 512 stay; region 1's path differs */
+    x_act(m, XS_CR3, XT_PML4B);
+    EQ64(c->xlate_switches, sw + 1, what);
+    CHECK(c->xlate_gen != gen, "%s: CR3: xlate_gen moved", what);
+    EQ64(c->xlate_full, full + (kept ? 0 : 1), what);
+    if (jit)
+        EQ64(x_held_set(c), kept ? 0x31u : 0u, what);
+    if (jit && kept)
+        EQ64(c->dtlb_kept, 3, what);
+    walks = c->isa_walks;
+    x_run_x(m);
+    EQ64(c->isa_walks - walks, kept ? 3 : 6, what);   /* pages 1, 2 and 3 */
+
+    /* B again: the non-global pages go, the global ones stay (page 2's region included) */
+    full = c->xlate_full;
+    x_act(m, XS_CR3, XT_PML4B);
+    EQ64(c->xlate_full, full + (kept ? 0 : 1), what);
+    if (jit)
+        EQ64(x_held_set(c), kept ? 0x35u : 0u, what);
+    walks = c->isa_walks;
+    x_run_x(m);
+    EQ64(c->isa_walks - walks, kept ? 2 : 6, what);
+
+    /* B to C: region 1's table differs, and region 512's PML4 entry is read-only */
+    x_act(m, XS_CR3, XT_PML4C);
+    if (jit)
+        EQ64(x_held_set(c), kept ? 0x11u : 0u, what);
+    walks = c->isa_walks;
+    x_run_x(m);
+    EQ64(c->isa_walks - walks, kept ? 4 : 6, what);
+    CHECK_XREADS(m, 0x1000, 0x1001, 0x1002, 0x1003, 0x1004, 0x1005, what);
+
+    /* INVLPG of a global page: that page alone, on either */
+    x_act(m, XS_INVLPG, x_va[0]);
+    if (jit)
+        EQ64(x_held_set(c), 0x3Eu, what);
+    walks = c->isa_walks;
+    x_run_x(m);
+    EQ64(c->isa_walks - walks, 1, what);
+
+    /* full changes: CR4.PGE, CR0.WP, EFER.NXE, A20M#, SMM entry and RSM */
+    for (unsigned a = 0; a < 5; a++) {
+        x_run_x(m);
+        full = c->xlate_full;
+        switch (a) {
+        case 0: x_act(m, XS_CR4, CR4_PAE); x_act(m, XS_CR4, CR4_PAE | CR4_PGE); break;
+        case 1: x_act(m, XS_CR0, CR0_ET | CR0_PE | CR0_PG); break;
+        case 2: CHECK(x86_wrmsr(c, MSR_EFER, EFER_LME | EFER_LMA) == UAM_OK, "%s: EFER", what); break;
+        case 3:
+            uam_cpu_irq_sink(uam_machine_hart(m, 0), UAM_X86_IRQ_A20M, 1);
+            uam_cpu_irq_sink(uam_machine_hart(m, 0), UAM_X86_IRQ_A20M, 0);
+            break;
+        case 4: {
+            uam_cpu_irq_sink(uam_machine_hart(m, 0), UAM_X86_IRQ_SMI, 1);
+            uam_cpu_irq_sink(uam_machine_hart(m, 0), UAM_X86_IRQ_SMI, 0);
+            CHECK(c->isa->irq_take(c) && x86_st(c)->in_smm, "%s: SMM entered", what);
+            uint64_t pc = 0;
+            CHECK(x86_smm_rsm(c, 0, &pc) == UAM_OK && !x86_st(c)->in_smm, "%s: RSM", what);
+            break;
+        }
+        }
+        CHECK(c->xlate_full > full, "%s: action %u a full change", what, a);
+        if (jit)
+            EQ64(x_held_set(c), 0, what);
+        walks = c->isa_walks;
+        x_run_x(m);
+        CHECK(c->isa_walks - walks >= 6, "%s: action %u: %llu walks", what, a,
+              (unsigned long long)(c->isa_walks - walks));
+        CHECK_XREADS(m, 0x1000, 0x1001, 0x1002, 0x1003, 0x1004, 0x1005, what);
+    }
+    tm_free(m);
+}
+
+/*
+ * A machine for the tests that translate without running code: RAM over the first 4 MiB,
+ * sealed, the processor in protected mode with paging off. pcid: CPUID reports PCID (the
+ * board's CPUID port), so CR4.PCIDE can be set.
+ */
+static void xm_cpuid(void *ctx, uint32_t leaf, uint32_t sub, uint32_t r[4])
+{
+    (void)ctx;
+    if (leaf == 1 && sub == 0)
+        r[2] |= 1u << 17;
+}
+static const uam_x86_port_cpuid_ops xm_cpuid_ops = { .cpuid = xm_cpuid };
+
+static uam_machine *xm_build(bool kept, bool pcid)
+{
+    uam_machine *m = tm_new(&uam_isa_x86_64);
+    if (!m)
+        exit(1);
+    CHECK(uam_hart_set_caches(uam_machine_hart(m, 0), kept ? UAM_CACHES_KEPT : UAM_CACHES_FLUSHED)
+          == UAM_OK, "x86: caches");
+    CHECK(uam_bus_map_ram(uam_machine_bus(m), "ram", 0, 0x400000u) == UAM_OK, "x86: RAM");
+    if (pcid) {
+        uam_brick *pb = tm_receiver(m, "plat", NULL, NULL, 0);
+        uam_x86_offer_cpuid(pb, "cpuid", &xm_cpuid_ops, NULL);
+        CHECK(uam_port_join_named(m, "hart0:cpuid", "plat:cpuid") == UAM_OK, "x86: CPUID port");
+    }
+    tm_seal_at(m, XC_X);
+    return m;
+}
+
+/* Translate va for a load: its physical address (0 on a fault), its scope in *scope and
+ * the walks it made in *walks. */
+static uint64_t xm_tr(uam_cpu *c, uint64_t va, unsigned *scope, unsigned *walks)
+{
+    uam_xlate x = { 0 };
+    const uint64_t w = c->isa_walks;
+    const uam_status st = c->isa->translate(c, va, UAM_XLATE_LOAD, &x);
+    if (scope)
+        *scope = x.scope;
+    if (walks)
+        *walks = (unsigned)(c->isa_walks - w);
+    return st == UAM_OK ? x.paddr : 0;
+}
+
+/* Paging on: cr4 (PAE and PGE or PSE and PGE), root, and long mode if lm. */
+static void xm_paging(uam_cpu *c, uint64_t cr4, uint64_t root, bool lm)
+{
+    xsysw(c, X86_SR_CR4, cr4);
+    xsysw(c, X86_SR_CR3, root);
+    if (lm)
+        CHECK(x86_wrmsr(c, MSR_EFER, EFER_LME) == UAM_OK, "x86: EFER");
+    xsysw(c, X86_SR_CR0, CR0_ET | CR0_PE | CR0_PG | CR0_WP);
+}
+
+/* Expect: translate va gives pa with `walks` walks (and, on a kept hart, scope `scope`;
+ * on a flushed one none). */
+#define XM_EXPECT(c, kept, va, pa, sc, w, what) do {                                    \
+        unsigned s_, w_;                                                               \
+        const uint64_t p_ = xm_tr((c), (va), &s_, &w_);                                \
+        CHECK(p_ == (pa) && s_ == ((kept) ? (unsigned)(sc) : 0u) && w_ == (unsigned)(w),\
+              "%s: va 0x%llx: pa 0x%llx scope %u walks %u (want 0x%llx %u %u)", (what), \
+              (unsigned long long)(va), (unsigned long long)p_, s_, w_,                \
+              (unsigned long long)(pa), (kept) ? (unsigned)(sc) : 0u, (unsigned)(w));   \
+    } while (0)
+
+/*
+ * 32-bit paging with 4 MiB pages: regions of 4 MiB (va >> 22). Region 0 a global 4 MiB
+ * page under both roots, region 1 a page table of each root's own, region 2 one page table
+ * under both. A switch keeps regions 0 and 2; region 1 is walked again and reads the new
+ * root's page. Then a global PTE of region 2 edited without INVLPG and a switch: a kept
+ * hart may still give the old frame (decision 1), a flushed one gives the new.
+ */
+static void test_x86_paging32(bool kept)
+{
+    char what[48];
+    snprintf(what, sizeof(what), "x86 32-bit paging %s", kept ? "kept" : "flushed");
+    uam_machine *m = xm_build(kept, false);
+    uam_cpu *c = uam_machine_cpu(m, 0);
+    const uint32_t pda = 0x10000, pdb = 0x11000, pta = 0x12000, ptb = 0x13000, pts = 0x14000;
+    for (unsigned r = 0; r < 2; r++) {
+        const uint32_t pd = r ? pdb : pda;
+        xw(m, pd, 4, 0 | XPS | XG | 3);
+        xw(m, pd + 4, 4, (r ? ptb : pta) | 3);
+        xw(m, pd + 8, 4, pts | 3);
+    }
+    xw(m, pta, 4, 0x300000u | XG | 3);
+    xw(m, ptb, 4, 0x310000u | XG | 3);
+    xw(m, pts, 4, 0x320000u | XG | 3);
+    xm_paging(c, CR4_PSE | CR4_PGE, pda, false);
+    XM_EXPECT(c, kept, 0x123000u, 0x123000u, 1, 1, what);
+    XM_EXPECT(c, kept, 0x400000u, 0x300000u, 2, 1, what);
+    XM_EXPECT(c, kept, 0x800000u, 0x320000u, 3, 1, what);
+    xsysw(c, X86_SR_CR3, pdb);
+    XM_EXPECT(c, kept, 0x123000u, 0x123000u, 1, kept ? 0 : 1, what);
+    XM_EXPECT(c, kept, 0x400000u, 0x310000u, 2, 1, what);
+    XM_EXPECT(c, kept, 0x800000u, 0x320000u, 3, kept ? 0 : 1, what);
+    xw(m, pts, 4, 0x330000u | XG | 3);   /* the rule broken */
+    xsysw(c, X86_SR_CR3, pda);
+    XM_EXPECT(c, kept, 0x800000u, kept ? 0x320000u : 0x330000u, 3, kept ? 0 : 1, what);
+    XM_EXPECT(c, kept, 0x400000u, 0x300000u, 2, 1, what);
+    tm_free(m);
+}
+
+/* PAE paging: regions of 1 GiB (va >> 30), the path a PDPTE. PDPTE 0 the same under both
+ * roots, PDPTE 1 each root's own. */
+static void test_x86_pae(bool kept)
+{
+    char what[48];
+    snprintf(what, sizeof(what), "x86 PAE %s", kept ? "kept" : "flushed");
+    uam_machine *m = xm_build(kept, false);
+    uam_cpu *c = uam_machine_cpu(m, 0);
+    const uint32_t pdpta = 0x10000, pdptb = 0x10020, pd0 = 0x11000, pda = 0x12000, pdb = 0x13000,
+                   pt0 = 0x14000, pta = 0x15000, ptb = 0x16000;
+    xw(m, pdpta, 8, pd0 | 1);
+    xw(m, pdptb, 8, pd0 | 1);
+    xw(m, pdpta + 8, 8, pda | 1);
+    xw(m, pdptb + 8, 8, pdb | 1);
+    xw(m, pd0, 8, 0 | XPS | XG | 3);
+    xw(m, pd0 + 8, 8, pt0 | 3);
+    xw(m, pt0, 8, 0x300000u | XG | 3);
+    xw(m, pt0 + 8, 8, 0x301000u | 3);
+    xw(m, pda, 8, pta | 3);
+    xw(m, pdb, 8, ptb | 3);
+    xw(m, pta, 8, 0x310000u | XG | 3);
+    xw(m, ptb, 8, 0x320000u | XG | 3);
+    xm_paging(c, CR4_PAE | CR4_PGE, pdpta, false);
+    XM_EXPECT(c, kept, 0x200000u, 0x300000u, 1, 1, what);
+    XM_EXPECT(c, kept, 0x201000u, 0x301000u, 0, 1, what);
+    XM_EXPECT(c, kept, 0x40000000u, 0x310000u, 2, 1, what);
+    XM_EXPECT(c, kept, 0x1000u, 0x1000u, 1, 1, what);
+    xsysw(c, X86_SR_CR3, pdptb);
+    XM_EXPECT(c, kept, 0x200000u, 0x300000u, 1, kept ? 0 : 1, what);
+    XM_EXPECT(c, kept, 0x201000u, 0x301000u, 0, 1, what);
+    XM_EXPECT(c, kept, 0x40000000u, 0x320000u, 2, 1, what);
+    XM_EXPECT(c, kept, 0x1000u, 0x1000u, 1, kept ? 0 : 1, what);
+    tm_free(m);
+}
+
+/* 4-level tables with one global page in each of the first n regions: region k's page at
+ * (k << 30) + (k << 12), frame 0x300000 + (k << 12); every PDPTE the same table. */
+static void xm_regions(uam_machine *m, unsigned n)
+{
+    const uint32_t pml4 = 0x10000, pdpt = 0x11000, pd = 0x12000, pt = 0x13000;
+    xw(m, pml4, 8, pdpt | 3);
+    for (unsigned k = 0; k < n; k++) {
+        xw(m, pdpt + 8 * k, 8, pd | 3);
+        xw(m, pt + 8 * k, 8, (0x300000u + (k << 12)) | XG | 3);
+    }
+    xw(m, pd, 8, pt | 3);
+}
+#define XM_RVA(k) (((uint64_t)(k) << 30) + ((uint64_t)(k) << 12))
+
+/* 65 regions: the first 64 take the table's slots (scopes 1..64), the 65th has none (scope
+ * 0: every switch drops it). A switch keeps the 64. A full change empties the table. */
+static void test_x86_regions(bool kept)
+{
+    char what[48];
+    snprintf(what, sizeof(what), "x86 65 regions %s", kept ? "kept" : "flushed");
+    uam_machine *m = xm_build(kept, false);
+    uam_cpu *c = uam_machine_cpu(m, 0);
+    xm_regions(m, 65);
+    xm_paging(c, CR4_PAE | CR4_PGE, 0x10000, true);
+    for (unsigned k = 0; k < 65; k++)
+        XM_EXPECT(c, kept, XM_RVA(k), 0x300000u + (k << 12), k < 64 ? k + 1 : 0, 1, what);
+    xsysw(c, X86_SR_CR3, 0x10000);
+    for (unsigned k = 0; k < 65; k++)
+        XM_EXPECT(c, kept, XM_RVA(k), 0x300000u + (k << 12), k < 64 ? k + 1 : 0,
+                  kept && k < 64 ? 0 : 1, what);
+    xsysw(c, X86_SR_CR4, CR4_PAE);                 /* PGE: a full change */
+    xsysw(c, X86_SR_CR4, CR4_PAE | CR4_PGE);
+    XM_EXPECT(c, kept, XM_RVA(64), 0x300000u + (64u << 12), 1, 1, what);
+    XM_EXPECT(c, kept, XM_RVA(0), 0x300000u, 2, 1, what);
+    tm_free(m);
+}
+
+/*
+ * The walk cache keeps only what the switch kept: an entry a full change made stale (A20M#
+ * asserted: the walk now reads another page table) is not brought back by a later switch.
+ * Region 0's page table for 0x400000 is at 0x11E000; with bit 20 forced to 0 the walk reads
+ * the one at 0x01E000, which maps another frame.
+ */
+static void test_x86_stale_gen(bool kept)
+{
+    char what[48];
+    snprintf(what, sizeof(what), "x86 walk cache generation %s", kept ? "kept" : "flushed");
+    uam_machine *m = xm_build(kept, false);
+    uam_cpu *c = uam_machine_cpu(m, 0);
+    xm_regions(m, 1);
+    xw(m, 0x12000 + 16, 8, 0x11E000u | 3);
+    xw(m, 0x11E000u, 8, 0x230000u | XG | 3);
+    xw(m, 0x01E000u, 8, 0x231000u | XG | 3);
+    xm_paging(c, CR4_PAE | CR4_PGE, 0x10000, true);
+    XM_EXPECT(c, kept, 0x400000u, 0x230000u, 1, 1, what);
+    uam_cpu_irq_sink(uam_machine_hart(m, 0), UAM_X86_IRQ_A20M, 1);
+    xsysw(c, X86_SR_CR3, 0x10000);
+    XM_EXPECT(c, kept, 0x400000u, 0x231000u, 1, 1, what);
+    XM_EXPECT(c, kept, 0x400000u, 0x231000u, 1, 0, what);
+    tm_free(m);
+}
+
+/*
+ * A task switch that loads CR3 (32-bit protected mode, 32-bit paging, from the TSS at
+ * 0x7000 to the one at 0x7100 whose CR3 is the other root): as a CR3 load.
+ */
+static void test_x86_task(bool kept)
+{
+    char what[48];
+    snprintf(what, sizeof(what), "x86 task switch %s", kept ? "kept" : "flushed");
+    uam_machine *m = xm_build(kept, false);
+    uam_cpu *c = uam_machine_cpu(m, 0);
+    const uint32_t pda = 0x10000, pdb = 0x11000, pta = 0x12000, ptb = 0x13000;
+    for (unsigned r = 0; r < 2; r++) {
+        const uint32_t pd = r ? pdb : pda;
+        xw(m, pd, 4, 0 | XPS | XG | 3);
+        xw(m, pd + 4, 4, (r ? ptb : pta) | 3);
+    }
+    xw(m, pta, 4, 0x300000u | XG | 3);
+    xw(m, ptb, 4, 0x310000u | XG | 3);
+    const uint64_t tss_desc = 0x0000890000000067ull;   /* 32-bit TSS, available, limit 0x67 */
+    xw(m, XC_GDT, 8, 0);
+    xw(m, XC_GDT + 8, 8, 0x00CF9A000000FFFFull);
+    xw(m, XC_GDT + 16, 8, 0x00CF92000000FFFFull);
+    xw(m, XC_GDT + 24, 8, tss_desc | (uint64_t)XC_TSS << 16);
+    xw(m, XC_GDT + 32, 8, tss_desc | (uint64_t)(XC_TSS + 0x100) << 16);
+    const uint32_t t2 = XC_TSS + 0x100;
+    xw(m, t2 + 0x1C, 4, pdb);                 /* CR3 */
+    xw(m, t2 + 0x20, 4, XC_X);                /* EIP */
+    xw(m, t2 + 0x24, 4, 2);                   /* EFLAGS */
+    const uint16_t sel[6] = { 0x10, 0x08, 0x10, 0x10, 0x10, 0x10 };   /* ES CS SS DS FS GS */
+    for (unsigned i = 0; i < 6; i++)
+        xw(m, t2 + 0x48 + 4 * i, 2, sel[i]);
+    xsysw(c, X86_SR_GDTR_BASE, XC_GDT);
+    xsysw(c, X86_SR_GDTR_LIMIT, 39);
+    xm_paging(c, CR4_PSE | CR4_PGE, pda, false);
+    CHECK(x86_load_seg_nocheck(c, X86_SEG_CS, 0x08) == UAM_OK
+          && x86_load_seg_nocheck(c, X86_SEG_SS, 0x10) == UAM_OK
+          && x86_load_seg_nocheck(c, X86_SEG_DS, 0x10) == UAM_OK
+          && x86_ltr(c, 0x18) == UAM_OK, "%s: protected mode", what);
+    XM_EXPECT(c, kept, 0x100000u, 0x100000u, 1, 1, what);
+    XM_EXPECT(c, kept, 0x400000u, 0x300000u, 2, 1, what);
+    const uint64_t sw = c->xlate_switches, full = c->xlate_full;
+    uint64_t pc = 0;
+    CHECK(x86_task_switch(c, 0x20, X86_TASK_JMP, XC_X, false, 0, &pc) == UAM_OK, "%s: switch", what);
+    EQ64(x86_st(c)->cr3, pdb, what);
+    EQ64(c->xlate_switches, sw + 1, what);
+    EQ64(c->xlate_full, full + (kept ? 0 : 1), what);
+    XM_EXPECT(c, kept, 0x100000u, 0x100000u, 1, kept ? 0 : 1, what);
+    XM_EXPECT(c, kept, 0x400000u, 0x310000u, 2, 1, what);
+    tm_free(m);
+}
+
+/* CR4.PCIDE cleared: every TLB entry goes, global ones included (a full change on a kept
+ * hart; a flushed hart keeps nothing across a switch, and its path is as it was). */
+static void test_x86_pcide(bool kept)
+{
+    char what[48];
+    snprintf(what, sizeof(what), "x86 PCIDE %s", kept ? "kept" : "flushed");
+    uam_machine *m = xm_build(kept, true);
+    uam_cpu *c = uam_machine_cpu(m, 0);
+    xm_regions(m, 1);
+    xm_paging(c, CR4_PAE | CR4_PGE, 0x10000, true);
+    xsysw(c, X86_SR_CR4, CR4_PAE | CR4_PGE | CR4_PCIDE);
+    XM_EXPECT(c, kept, XM_RVA(0), 0x300000u, 1, 1, what);
+    xsysw(c, X86_SR_CR3, 0x10000);
+    XM_EXPECT(c, kept, XM_RVA(0), 0x300000u, 1, kept ? 0 : 1, what);
+    const uint64_t full = c->xlate_full;
+    xsysw(c, X86_SR_CR4, CR4_PAE | CR4_PGE);
+    EQ64(c->xlate_full, full + (kept ? 1 : 0), what);
+    XM_EXPECT(c, kept, XM_RVA(0), 0x300000u, 1, kept ? 1 : 0, what);
+    tm_free(m);
+}
+
+/* The scope of each answer on a kept hart: a global page's region's slot + 1 in the order
+ * regions first appear, 0 for a page that is not global; from the walk and from the walk
+ * cache alike. A flushed hart's translate leaves it as it was. */
+static void test_x86_scopes(bool kept)
+{
+    char what[48];
+    snprintf(what, sizeof(what), "x86 scopes %s", kept ? "kept" : "flushed");
+    uam_machine *m = x_build(false, kept ? UAM_CACHES_KEPT : UAM_CACHES_FLUSHED);
+    uam_cpu *c = uam_machine_cpu(m, 0);
+    static const unsigned want[6] = { 1, 0, 2, 0, 3, 4 };
+    for (unsigned pass = 0; pass < 2; pass++)
+        for (unsigned i = 0; i < 6; i++)
+            XM_EXPECT(c, kept, x_va[i], x_fa[i], want[i], pass ? 0 : 1, what);
+    uam_xlate x = { 0 };
+    CHECK(c->isa->translate(c, XC_X, UAM_XLATE_FETCH, &x) == UAM_OK, "%s: fetch", what);
+    EQ64(x.scope, kept ? 1 : 0, what);
+    x = (uam_xlate){ 0 };
+    CHECK(c->isa->translate(c, 0xC0000000u, UAM_XLATE_LOAD, &x) != UAM_OK, "%s: unmapped", what);
+    EQ64(x.scope, 0, what);
+    tm_free(m);
+}
+
 int main(void)
 {
     test_param();
@@ -1098,6 +1793,19 @@ int main(void)
     test_ppc_kept_entries();
     test_ppc_four();
     test_ppc_tlbie_harts();
+    for (unsigned k = 0; k < 1; k++) {   /* flushed only until x86 keeps */
+        const bool kept = k == 1;
+        test_x86_scopes(kept);
+        x_entries(false, kept);
+        x_entries(true, kept);
+        test_x86_paging32(kept);
+        test_x86_pae(kept);
+        test_x86_regions(kept);
+        test_x86_stale_gen(kept);
+        test_x86_task(kept);
+        test_x86_pcide(kept);
+    }
+    test_x86_four(false);
     printf("test_keep: %d/%d checks passed\n", n_checks - n_failed, n_checks);
     return n_failed ? 1 : 0;
 }
