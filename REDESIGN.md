@@ -5482,6 +5482,60 @@ more than 10 % slower; take P only if L misses and P meets it; A only if neither
 cleanly on AArch64.** 5.4 expected "about neutral"; this is the number that says so. The
 prototype is not landed; its figures go into this section.
 
+**C0's figures (2026-12-15, at `7176d64`).** The prototype: L, A and P in both emitters,
+chosen at JIT creation by an environment switch, on a unit-cost cycle hart (`cycles` =
+`icount` at every native entry; the native code keeps `cycles - stop` in r13/x23 and
+writes the instruction count at bridges and exits, k). It put `cycles` at the end of
+`uam_cpu` so that no offset native code uses moved. Correct on both hosts: `test_jitdiff`
+with the time pin, 125300 checks per form (P's mid-block slow paths, which need the run
+loop, skipped there: 617 on x86-64); the identity gate's 176 files under each form equal
+to the instruction clock's (AArch64: the cross build under user-mode emulation, equal to
+x86-64's too); with the form unset, the gate and the emitted-code check identical to
+`7176d64`. Speed on x86-64 (Ryzen 9 7950X, `taskset -c 4`, 11 interleaved rounds,
+medians; the xbench kernels built at 2000 rounds; the 19 full-length OS variants); "pa"
+marks a figure averaged over four placements (dead pads of 0, 0x1C0, 0x640, 0xA80 bytes
+in the runner, geometric mean of the four ratios); a ratio above 1 is slower:
+
+| Against | Kernels, 12 ISAs (96) | AVR kernels (8) | OS variants (19) | Fuzz havoc rv32 / 8051 | 8051 plain |
+|---|---|---|---|---|---|
+| form unset / `7176d64` (default hart) | 1.0007, worst 1.023 (pa) | 1.0014 | 1.0084, worst 1.025 os-mips-h4, MIPS 1.018 (pa) | 0.997 / 1.012 | 0.999 |
+| L, `inc r13 ; jge` at p = 1 / unset | **1.0156, worst 1.091 list/x86** (pa) | 1.0068, worst 1.018 | 1.0102, worst 1.020 os-ppc-m4 (pa) | 0.998 / 0.985 | 1.002 |
+| L as tabled, `add r13,1 ; jge` / unset | 1.024 (104 with AVR), worst 1.120 matmul/lx106, 1.113 crc/rv32 | in the 104 | 1.013, worst 1.039 | | |
+| A / unset | 1.069 (104), worst 1.180 matmul/pic32mx | in the 104 | 1.028, worst 1.098 os-ppc | 0.995 / 0.973 | 0.880 |
+| P / unset | 0.922, worst 1.083 list/thumb (pa) | 0.991 | 0.997, worst 1.010 (pa) | 0.994 / 1.008 | 1.199 |
+
+The unmarked rows are at one placement (pad 0). L with the table's `add r13,1` misses the
+per-kernel bar (two kernels over 10 %); the same form with `inc r13` where p is 1 (one
+byte shorter, the same flags for `jge`) meets it: 1.0149 over all 104 kernels, no kernel
+over 10 % (the worst, list/x86, at 1.091 placement-averaged), OS 1.010, the 8051 fuzz
+target within 1.5 % (havoc 0.985, i2s 0.987, trim 0.986). A misses. P is faster than the
+instruction clock itself (it drops today's per-instruction check) and meets the bar too.
+**The rule takes L** (with `inc` where p = 1). The default hart's cost is the
+prototype's: run-time switches in the run loop and in `uam_jit_run`; with the run-loop
+switches it was 1.019 on the OS variants (MIPS 1.042), without them 1.008 (MIPS 1.018),
+the rest of the default figures within noise; the instantiation per form at compile time
+(19.6) is what keeps the default path free of them.
+
+Emitted bytes (`--stats` code bytes over the emitted-code check's 63 runs, geometric mean
+of each run's ratio to the instruction clock; bytes per block over all of them):
+
+| Host | Instruction clock | L | A | P |
+|---|---|---|---|---|
+| x86-64 | 1481 per block | 1.067 (`inc`; 1.072 with `add`), 1583 | 1.077, 1581 | 0.933, 1499 |
+| AArch64 | 1341 per block | 1.172, 1573 | 1.154, 1541 | 1.022, 1488 |
+
+The two sub-choices. **The instruction count at exits:** the memory add costs nothing
+measurable on x86-64 (form L with the chained exit's `add qword [r14+icount],k` left out:
+crc/rv32 0.096 s either way, against 0.103 s for the `add r13,1` encoding); on AArch64 it
+is three instructions (`ldr ; add ; str`, 12 bytes) at every exit, stop stub and bridge,
+against one `add x14,x14,#k` with x14 (plus a store before and a load after each bridge,
+x14 being caller-saved), most of AArch64's 17 % growth against x86-64's 7 %: x14 is the
+cheaper choice there by instruction count (no AArch64 hardware here to time it). **The
+deadline cache:** against today's deadline, form L with the cache 1.0004 on the kernels and
+1.0006 on the OS variants, with the 128-bit multiply and divide recomputed per block
+0.9993 and 1.0004: within noise either way (the run loop is reached once per unchained
+exit, not per block).
+
 **Proof by construction that nothing changes without a cycle clock.** The emitter
 branches on `x->cycles` once per IMARK, bridge and exit *at translate time*; the
 instruction-clock branch is the present code, textually unchanged. An instruction-clock
@@ -5826,6 +5880,10 @@ check and the `--stats` additions it relies on are step 5's, and C0 builds neith
 | **C7. AVR, 6502, PIC** | the remaining tables, one ISA per commit group: pin, table, board option, firmware row | `isa/{avr8,m6502,pic8}/*`, their boards and tests | as C5 per ISA | +1 (model config members) / none | large | as C5 |
 | **C8. Several harts** | rounds of time, timers as barriers, per-hart catch-up, the monotone timeline, `rounds` record; `-o clock=unit` on multi-hart boards; `mcycle` reads cycles on a cycle clock (its own commit); `rv32-mips-test` at two rates | `src/exec/run.c`, `src/machine/snapshot.c`, `isa/riscv/rv_system.c`, boards, `tests/smp/`, `tests/mixed/` | SMP cycle rows recorded and stable across backends, cuts and repeated runs; default SMP rows identical | none / `rounds` | large | an interleaving that depends on the backend or the cut |
 | **C9. Docs and the record** | `docs/architecture.md` (time, the 8-bit timing lines `:850-902`), the clock guide, the skills' board template (a commented cycle-clock block), REDESIGN section 19 as landed, TODO | docs, skills, REDESIGN | `skills/tests/run-tests.sh`; `tests/build-external.sh` | none / none | small-medium | |
+
+**C0 landed** (2026-12-15): the pins (`dc0a4f8`, `b1c3974`; the `cut` suite, one test
+per single-hart gate row, 39 rows), identical on two runs and under AArch64; the forms
+measured and L chosen (19.7, figures there); no ABI, layout or emitted-code change.
 
 C1 and C2 are independent of the JIT and land before anything a guest can see. The ABI
 moves in C1, C2, C3, C5 and C7 (five times; C5 and C7 only if a model config gains its
