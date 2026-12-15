@@ -901,8 +901,8 @@ foreach name, expect : os_fw_expect
     snapshots += [[r[0] + '-' + name, uam_run, r[1], r[2], OS_SPLITS + ['--'] + r[3]]]
   endforeach
 endforeach
-# The same image on harts whose caches are kept (REDESIGN 18.5): os-h4 on classic PowerPC
-# and on x86-64.
+# The same image on harts whose caches are kept (REDESIGN 18.5): os-h4 on classic PowerPC,
+# on x86-64 and on MIPS.
 kept = ['--caches', 'kept']
 if have_ppc and 'os-h4' in os_fw_expect
   runs += [['ppc', 'os-h4-kept', uam_run, ['-b', 'ppc-ref', '--stats'] + kept, fw_ppc['os-h4'], both]]
@@ -913,6 +913,10 @@ if have_x86_os and 'os-h4' in os_fw_expect
             fw_x86['os-h4'], both]]
   snapshots += [['x86-os-h4-kept', uam_run, 'x86_64-ref', fw_x86['os-h4'],
                  OS_SPLITS + ['--'] + raw0 + kept]]
+endif
+if have_mips and 'os-h4' in os_fw_expect
+  runs += [['mips', 'os-h4-kept', uam_run, ['-b', 'mips-ref', '--stats'] + kept, fw_mips['os-h4'], both]]
+  snapshots += [['mips-os-h4-kept', uam_run, 'mips-ref', fw_mips['os-h4'], OS_SPLITS + ['--'] + kept]]
 endif
 
 # ---------------------------------------------------------------------------------------
