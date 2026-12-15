@@ -1782,6 +1782,89 @@ static void test_x86_task(bool kept)
     tm_free(m);
 }
 
+/*
+ * 4-level, two roots of their own PML4 and PDPT. Region 0's PDPT entry names the same page
+ * directory under both, writable under A and read-only under B: its path differs, so a
+ * store there faults after the switch. Region 1's is the same writable entry: kept.
+ */
+static void test_x86_path_bits(bool kept)
+{
+    char what[48];
+    snprintf(what, sizeof(what), "x86 path bits %s", kept ? "kept" : "flushed");
+    uam_machine *m = xm_build(kept, false);
+    uam_cpu *c = uam_machine_cpu(m, 0);
+    const uint32_t pml4a = 0x10000, pml4b = 0x11000, pdpta = 0x12000, pdptb = 0x13000,
+                   pd = 0x14000, pt = 0x15000;
+    xw(m, pml4a, 8, pdpta | 3);
+    xw(m, pml4b, 8, pdptb | 3);
+    xw(m, pdpta, 8, pd | 3);
+    xw(m, pdptb, 8, pd | 1);
+    xw(m, pdpta + 8, 8, pd | 3);
+    xw(m, pdptb + 8, 8, pd | 3);
+    xw(m, pd, 8, pt | 3);
+    xw(m, pt + 8 * 0x10, 8, 0x300000u | XG | 3);
+    xw(m, pt + 8 * 0x11, 8, 0x301000u | XG | 3);
+    xm_paging(c, CR4_PAE | CR4_PGE, pml4a, true);
+    const uint64_t va0 = 0x10000u, va1 = 0x40011000u;
+    for (unsigned r = 0; r < 2; r++) {
+        if (r)
+            xsysw(c, X86_SR_CR3, pml4b);
+        for (unsigned k = 0; k < 2; k++) {
+            uam_xlate x = { 0 };
+            const uint64_t w = c->isa_walks;
+            const uam_status st = c->isa->translate(c, k ? va1 : va0, UAM_XLATE_STORE, &x);
+            const bool ok = !(r == 1 && k == 0);
+            CHECK((st == UAM_OK) == ok && (!ok || x.paddr == (k ? 0x301000u : 0x300000u)),
+                  "%s: root %c, region %u: a store %s", what, r ? 'B' : 'A', k,
+                  ok ? "goes through" : "faults");
+            if (r == 1 && k == 1)
+                EQ64(c->isa_walks - w, kept ? 0u : 1u, "region 1 kept: no walk");
+        }
+    }
+    tm_free(m);
+}
+
+/*
+ * A linear access from C (x86_lin_read) on a kept hart fills the walk cache with a scope:
+ * a global page of region 0 at 0x10000 takes walk-cache entry 0x10; a read of 0x40010000
+ * (region 1, not global, each root's own page table) takes the entry over. A switch keeps
+ * region 0 and not region 1: the read after it reads the new root's frame.
+ */
+static void test_x86_lin(bool kept)
+{
+    char what[48];
+    snprintf(what, sizeof(what), "x86 linear access %s", kept ? "kept" : "flushed");
+    uam_machine *m = xm_build(kept, false);
+    uam_cpu *c = uam_machine_cpu(m, 0);
+    const uint32_t pml4a = 0x10000, pml4b = 0x11000, pdpta = 0x12000, pdptb = 0x13000,
+                   pd = 0x14000, pt = 0x15000, pda = 0x16000, pdb = 0x17000, pta = 0x18000,
+                   ptb = 0x19000;
+    xw(m, pml4a, 8, pdpta | 3);
+    xw(m, pml4b, 8, pdptb | 3);
+    xw(m, pdpta, 8, pd | 3);
+    xw(m, pdptb, 8, pd | 3);
+    xw(m, pdpta + 8, 8, pda | 3);
+    xw(m, pdptb + 8, 8, pdb | 3);
+    xw(m, pd, 8, pt | 3);
+    xw(m, pt + 8 * 0x10, 8, 0x300000u | XG | 3);
+    xw(m, pda, 8, pta | 3);
+    xw(m, pdb, 8, ptb | 3);
+    xw(m, pta + 8 * 0x10, 8, 0x320000u | 3);
+    xw(m, ptb + 8 * 0x10, 8, 0x330000u | 3);
+    xw(m, 0x320000u, 4, 0xAAAA);
+    xw(m, 0x330000u, 4, 0xBBBB);
+    xm_paging(c, CR4_PAE | CR4_PGE, pml4a, true);
+    XM_EXPECT(c, kept, 0x10000u, 0x300000u, 1, 1, what);
+    uint64_t v = 0;
+    CHECK(x86_lin_read(c, 0x40010000u, 4, &v, true) == UAM_OK && v == 0xAAAA,
+          "%s: root A reads 0x%llx", what, (unsigned long long)v);
+    xsysw(c, X86_SR_CR3, pml4b);
+    v = 0;
+    CHECK(x86_lin_read(c, 0x40010000u, 4, &v, true) == UAM_OK && v == 0xBBBB,
+          "%s: root B reads 0x%llx (want 0xbbbb)", what, (unsigned long long)v);
+    tm_free(m);
+}
+
 /* CR4.PCIDE cleared: every TLB entry goes, global ones included (a full change on a kept
  * hart; a flushed hart keeps nothing across a switch, and its path is as it was). */
 static void test_x86_pcide(bool kept)
@@ -1861,6 +1944,8 @@ int main(void)
         test_x86_stale_gen(kept);
         test_x86_task(kept);
         test_x86_pcide(kept);
+        test_x86_path_bits(kept);
+        test_x86_lin(kept);
     }
     test_x86_four(true);
     printf("test_keep: %d/%d checks passed\n", n_checks - n_failed, n_checks);
