@@ -103,6 +103,11 @@ void uam_cpu_xlate_changed_page(uam_cpu *cpu, uint64_t vaddr)
  * KEEP_L0) mark the lists that are not empty, and held[s] counts the entries on them.
  * Emptied: every set at the first fill after a full flush (cpu->dtlb_scopes is 0 then, and
  * no entry is), a set handed to another class (uam_cpu_keep_set_flushed).
+ *
+ * Loose: from a fill of scope 0 into a data TLB that holds nothing, until the first fill of
+ * another scope, no list is kept: every entry held is of scope 0, a scoped change drops
+ * them all, and that first fill puts them on their sets' KEEP_L0 lists (keep_adopt). A
+ * hart that keeps nothing (a kernel mapped non-global) so pays nothing per fill.
  */
 #define KEEP_L0  64u
 #define KEEP_NIL 0xFFFFu
@@ -115,6 +120,7 @@ typedef struct keep_state {
     uint64_t live[UAM_DTLB_SETS];
     uint8_t  live0[UAM_DTLB_SETS];
     uint32_t held[UAM_DTLB_SETS];
+    bool     loose;   /* the entries held are all of scope 0, and on no list */
 } keep_state;
 
 static inline keep_state *keep_of(uam_cpu *cpu)
@@ -147,6 +153,7 @@ uam_status uam_cpu_keep_alloc(uam_cpu *cpu)
         return UAM_ERR_NOMEM;
     for (unsigned s = 0; s < UAM_DTLB_SETS; s++)
         keep_set_empty(k, s);
+    k->loose = false;
     cpu->dtlb_scope = k->scope;
     return UAM_OK;
 }
@@ -166,13 +173,48 @@ static inline void keep_mark(keep_state *k, unsigned s, unsigned l, bool on)
         k->live[s] &= ~(UINT64_C(1) << l);
 }
 
+/* Leave loose: every entry held goes on its set's KEEP_L0 list. */
+static void keep_adopt(uam_cpu *cpu, keep_state *k)
+{
+    for (unsigned s = 0; s < UAM_DTLB_SETS; s++) {
+        if (cpu->dtlb_clean & 1u << s)
+            continue;
+        for (unsigned a = 0; a < 2u; a++)
+            for (unsigned i = 0; i < UAM_DTLB_SIZE; i++) {
+                if (*uam_cpu_dtlb_ent(cpu, s, a ? UAM_DTLB_WT : UAM_DTLB_RT, i) == UAM_DTLB_NONE)
+                    continue;
+                const unsigned pos = (s * 2u + a) << UAM_DTLB_BITS | i, h = k->head[s][KEEP_L0];
+                k->scope[pos] = 0;
+                k->next[pos] = (uint16_t)h;
+                k->prev[pos] = KEEP_NIL;
+                if (h != KEEP_NIL)
+                    k->prev[h] = (uint16_t)pos;
+                k->head[s][KEEP_L0] = (uint16_t)pos;
+                k->live0[s] = 1;
+                k->held[s]++;
+            }
+    }
+    k->loose = false;
+}
+
 void uam_cpu_keep_note(uam_cpu *cpu, unsigned s, bool write, unsigned idx, unsigned scope)
 {
     keep_state *k = keep_of(cpu);
-    if (!cpu->dtlb_scopes)   /* no entry is held (a full flush): every list goes */
-        for (unsigned t = 0; t < UAM_DTLB_SETS; t++)
-            keep_set_empty(k, t);
     const unsigned l = keep_list(scope);
+    if (!cpu->dtlb_scopes) {   /* no entry is held (a full flush): every list goes */
+        if (!k->loose)         /* (loose, none is on one) */
+            for (unsigned t = 0; t < UAM_DTLB_SETS; t++)
+                keep_set_empty(k, t);
+        k->loose = l == KEEP_L0;
+        if (k->loose) {
+            cpu->dtlb_scopes = UINT64_MAX;
+            return;
+        }
+    } else if (k->loose) {
+        if (l == KEEP_L0)
+            return;
+        keep_adopt(cpu, k);
+    }
     const unsigned pos = (s * 2u + (write ? 1u : 0u)) << UAM_DTLB_BITS | idx;
     const unsigned was = k->scope[pos];
     k->scope[pos] = (uint8_t)(l == KEEP_L0 ? 0u : scope);
@@ -229,6 +271,14 @@ void uam_cpu_xlate_changed_scopes(uam_cpu *cpu, uint64_t scopes)
     if (cpu->dtlb_scopes != UINT64_MAX && !(cpu->dtlb_scopes & scopes))
         return;
     keep_state *k = keep_of(cpu);
+    if (k->loose) {   /* every entry held is of scope 0: all go */
+        for (unsigned s = 0; s < UAM_DTLB_SETS; s++)
+            if (!(cpu->dtlb_clean & 1u << s))
+                uam_cpu_dtlb_flush_set(cpu, s);
+        cpu->dtlb_scopes = 0;
+        k->loose = false;
+        return;
+    }
     uint64_t held = 0, kept = 0;
     for (unsigned s = 0; s < UAM_DTLB_SETS; s++) {
         if (cpu->dtlb_clean & 1u << s)
