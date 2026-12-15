@@ -76,20 +76,24 @@ uam_block_result uam_interp_block(uam_cpu *cpu, const uam_block *blk,
 struct uam_tc_entry;
 
 /*
- * Blocks are keyed by guest (virtual) pc. A block stays valid while
+ * Blocks are keyed by guest (virtual) pc, with up to a few entries per pc (processes that
+ * run their own code at one address keep theirs). An entry serves a lookup while
  *   - the generation of every (physical) code page it covers is unchanged
  *     (the bus bumps it on any write to a page holding translated code),
  *   - the hart runs at the privilege level the block was translated at, and under the
  *     same code key (cpu->code_key, through `code_key`; NULL: always 0), and
  *   - if any of its code was fetched through a non-fixed mapping
  *     (uam_xlate.fixed == false), cpu->xlate_gen is unchanged - or, after it
- *     changed, the `remap` callback confirms that the block's pages still
- *     translate to the same physical pages (then the block is kept and
- *     re-stamped with the new generation). Blocks whose lift saw a failed
- *     translation are never revalidated that way (uam_tcache_insert_ex).
- * Stale blocks are dropped lazily at lookup.
+ *     changed, its pages still translate to the physical pages it was fetched from
+ *     (`page_of`; then the entry is re-stamped with the new generation). Blocks whose
+ *     lift saw a failed translation are never revalidated that way (uam_tcache_insert_ex).
+ * An entry whose code was written is dropped at the lookup that finds it; one of another
+ * key, or whose pages translate elsewhere now, is left for the space or key it belongs
+ * to; the least recently returned entry of a pc goes when the pc holds its most.
  */
-typedef bool (*uam_tcache_remap_fn)(void *ctx, const uam_block *blk);
+/* The physical page (UAM_PAGE_MASK) a block at pc fetches page i of (0: its first
+ * instruction's, 1: the next) through a translation for fetch; false if there is none. */
+typedef bool (*uam_tcache_page_fn)(void *ctx, uint64_t pc, unsigned i, uint64_t *page);
 typedef struct uam_tcache {
     struct uam_tc_entry **buckets;  /* chained hash on guest pc */
     uint32_t              n_buckets;/* power of two; doubles as blocks are added */
@@ -98,8 +102,8 @@ typedef struct uam_tcache {
     uint32_t              gen;      /* bumped whenever a block is freed or may have gone
                                      * stale (code write); JIT block links depend on it */
     uam_bus              *bus;
-    uam_tcache_remap_fn   remap;    /* optional, see above */
-    void                 *remap_ctx;
+    uam_tcache_page_fn    page_of;  /* optional, see above (NULL: never revalidated) */
+    void                 *page_ctx;
     struct uam_tc_entry  *retired;  /* flushed, not yet freed (uam_tcache_reap) */
     const uint64_t       *code_key; /* the hart's code key (NULL: always 0); the executor
                                      * points it at cpu->code_key */
@@ -116,12 +120,13 @@ typedef struct uam_tcache {
     /* Statistics (uam_exec_stats), counted where blocks are dropped, inserted and
      * flushed, never on a lookup that finds its block. Eight fields, 64 bytes: the
      * executor's later fields keep their places within their cache lines.
-     *   remaps_held     revalidations through `remap` after xlate_gen moved that held
-     *   remaps_failed   ... that did not, or a block not remappable: dropped
+     *   remaps_held     revalidations through `page_of` after xlate_gen moved that held
+     *   remaps_failed   lookups whose revalidation found no entry, and blocks not
+     *                   remappable dropped after xlate_gen moved
      *   dropped_key     blocks dropped because the pc was looked up under another
-     *                   privilege level or code key
+     *                   privilege level or code key (none since a pc keeps several)
      *   dropped_code    blocks dropped because a code page was written
-     *   replaced        inserts at a pc that held a block (the old one freed)
+     *   replaced        blocks freed at an insert, the pc holding its most entries
      *   flushes         uam_tcache_flush calls (every block discarded)
      *   flushes_full    of those, the ones because TC_MAX_BLOCKS was reached
      *   max_blocks      the most blocks held at once */
@@ -148,7 +153,7 @@ uam_block *uam_tcache_lookup(uam_tcache *tc, uint64_t pc, unsigned priv, uint32_
 uam_status uam_tcache_insert(uam_tcache *tc, uam_block *blk, unsigned priv, bool mapped,
                              uint32_t xlate_gen);
 /* As uam_tcache_insert; `remappable` false keeps the block from being
- * revalidated through `remap` (it also depended on a translation that failed
+ * revalidated through `page_of` (it also depended on a translation that failed
  * while it was lifted, e.g. a fetch that cut it short). */
 uam_status uam_tcache_insert_ex(uam_tcache *tc, uam_block *blk, unsigned priv, bool mapped,
                                 uint32_t xlate_gen, bool remappable);

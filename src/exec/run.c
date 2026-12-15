@@ -58,26 +58,20 @@ const char *uam_exc_kind_str(uam_exc_kind k)
     return "?";
 }
 
-/* uam_tcache_remap_fn: do the block's virtual pages still map where its code
- * was fetched from? (The first instruction's page, and the next page for a
- * block that crosses into it.) */
-static bool block_still_mapped(void *ctx, const uam_block *blk)
+/* uam_tcache_page_fn: the physical page a block at pc fetches its page i from now (the
+ * first instruction's page, and the next page for a block that crosses into it). */
+static bool block_page(void *ctx, uint64_t pc, unsigned i, uint64_t *page)
 {
     uam_exec *x = ctx;
     uam_cpu *cpu = x->cpu;
-    if (!cpu->isa->translate || blk->n_pages == 0)
-        return true;
-    uint64_t va = blk->guest_pc & ~uam_isa_pc_state_bits(cpu->isa);
-    for (uint32_t i = 0; i < blk->n_pages; i++) {
-        uint64_t v = i == 0 ? va : (va & UAM_PAGE_MASK) + UAM_PAGE_SIZE;
-        uam_xlate xl = { 0 };
-        uam_status st = cpu->isa->translate(cpu, v, UAM_XLATE_FETCH, &xl);
-        if (!xl.fixed && !xl.regs_only)
-            cpu->xlate_tables = true;
-        if (st != UAM_OK || (xl.paddr & UAM_PAGE_MASK) != blk->page[i])
-            return false;
-    }
-    return true;
+    uint64_t va = pc & ~uam_isa_pc_state_bits(cpu->isa);
+    uint64_t v = i == 0 ? va : (va & UAM_PAGE_MASK) + UAM_PAGE_SIZE;
+    uam_xlate xl = { 0 };
+    uam_status st = cpu->isa->translate(cpu, v, UAM_XLATE_FETCH, &xl);
+    if (!xl.fixed && !xl.regs_only)
+        cpu->xlate_tables = true;
+    *page = xl.paddr & UAM_PAGE_MASK;
+    return st == UAM_OK;
 }
 
 /* Bus code-write subscriber: the running block may just have overwritten its own code,
@@ -103,8 +97,8 @@ uam_status uam_exec_init(uam_exec *x, uam_cpu *cpu, uam_sched *sched)
     x->trace_out = stderr;
     uam_builder_init(&x->b, cpu->isa->addr_width);
     uam_status st = uam_tcache_init(&x->tc, cpu->bus);
-    x->tc.remap = block_still_mapped;
-    x->tc.remap_ctx = x;
+    x->tc.page_of = cpu->isa->translate ? block_page : NULL;
+    x->tc.page_ctx = x;
     x->tc.code_key = &cpu->code_key;
     cpu->code_cache = &x->tc;   /* what uam_cpu_xlate_changed_page asks */
     /* Every executor on the bus hears of code writes and map changes. */

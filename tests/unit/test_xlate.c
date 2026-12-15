@@ -673,30 +673,51 @@ static uam_machine *sp_machine(ctl *c, bool jit)
 
 /* Two spaces alternating, then SP_N round robin (more than any number of entries a pc
  * keeps), then a code write to one space's frame, then the block that crosses pages. */
+static uint64_t sp_translated(uam_machine *m) { return uam_machine_exec(m, 0)->stats.blocks_translated; }
+
 static void test_spaces_one_pc(bool jit)
 {
     ctl c;
     uam_machine *m = sp_machine(&c, jit);
+    uam_exec *x = uam_machine_exec(m, 0);
+    uint64_t t = 0, held = 0;
     for (unsigned r = 0; r < 12; r++) {
+        if (r == 2) {
+            t = sp_translated(m);
+            held = x->tc.remaps_held;
+        }
         sp_switch(m, r & 1);
         sp_run(m, r & 1, "two spaces");
     }
+    EQ64(sp_translated(m), t, "two spaces: each keeps its blocks, nothing translated again");
+    CHECK(x->tc.remaps_held >= held + 2 * 10, "their entries revalidated at each switch");
+    EQ64(x->tc.dropped, 0, "nothing dropped");
+    EQ64(x->tc.replaced, 0, "nothing replaced");
     for (unsigned r = 0; r < 3 * SP_N; r++) {
         sp_switch(m, r % SP_N);
         sp_run(m, r % SP_N, "round robin");
     }
+    CHECK(x->tc.replaced > 0, "more spaces than a pc keeps: the least recent go");
+    CHECK(x->tc.n_blocks < 2 * SP_N, "a pc keeps a bounded number (%u blocks)", x->tc.n_blocks);
+    EQ64(x->tc.dropped, 0, "none dropped for a mismatch");
     for (unsigned r = 0; r < 8; r++) {   /* back to two after the round robin */
+        if (r == 2)
+            t = sp_translated(m);
         sp_switch(m, r & 1);
         sp_run(m, r & 1, "two again");
     }
+    EQ64(sp_translated(m), t, "two again: nothing translated after one round each");
     /* space 0's first instruction rewritten while space 1 runs: space 0 runs its new code,
      * space 1 its own */
+    t = sp_translated(m);
     CHECK(uam_bus_write(uam_machine_bus(m), SP_FRAME(0), 4, UAM_ACC_LE,
                         ADDI(A2, A2, 50 - 16)) == UAM_OK, "rewrite space 0");
     for (unsigned r = 0; r < 6; r++) {
         sp_switch(m, r & 1);
         sp_run_want(m, r & 1, r & 1 ? 0 : 50, "after the write");
     }
+    EQ64(sp_translated(m), t + 2, "only space 0's two blocks (its written page) again");
+    EQ64(x->tc.dropped_code, 2, "and dropped for the write");
     CHECK(uam_bus_write(uam_machine_bus(m), SP_FRAME(0), 4, UAM_ACC_LE, ADDI(A2, A2, 1)) == UAM_OK,
           "space 0 back");
     for (unsigned r = 0; r < 6; r++) {
@@ -708,10 +729,27 @@ static void test_spaces_one_pc(bool jit)
     setreg(cpu, A1, 0);
     for (unsigned r = 0; r < 3 * SP_N; r++) {
         unsigned s = r < 12 ? (r & 1) : r % SP_N;
+        if (r == 2)
+            t = sp_translated(m);
+        if (r == 12)
+            EQ64(sp_translated(m), t, "crossing, two spaces: each keeps its block");
         sp_switch(m, s);
         sp_run_cross(m, s, "crossing");
     }
     EQ64(reg(cpu, A1), 2 * 3 * SP_N, "the shared page's two instructions ran every time");
+
+    /* one pc under two privilege levels and two code keys: each finds its own block, and a
+     * lookup under the other leaves it */
+    EQ64(x->tc.dropped_key, 0, "nothing dropped for another key");
+    const uint32_t g = cpu->xlate_gen;
+    CHECK(uam_tcache_lookup(&x->tc, X, cpu->priv, g) != NULL, "X under its level");
+    CHECK(uam_tcache_lookup(&x->tc, X, cpu->priv ^ 1, g) == NULL, "X under another level: none");
+    CHECK(uam_tcache_lookup(&x->tc, X, cpu->priv, g) != NULL, "X under its level: still there");
+    cpu->code_key = 5;
+    CHECK(uam_tcache_lookup(&x->tc, X, cpu->priv, g) == NULL, "X under another code key: none");
+    cpu->code_key = 0;
+    CHECK(uam_tcache_lookup(&x->tc, X, cpu->priv, g) != NULL, "X under its key: still there");
+    EQ64(x->tc.dropped_key, 0, "still nothing dropped for another key");
     tm_free(m);
 }
 

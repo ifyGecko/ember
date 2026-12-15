@@ -75,10 +75,13 @@ stats: links epochs-xlate=... epochs-tc=... epochs-key=... unlinks=... links=...
     walk cache, PowerPC's software TLB) on a miss; `dtlb-page-drops` the JIT data-TLB
     entries page changes dropped; `dtlb-kept` the entries a switch kept (0 until a hart's
     caches can be kept across a switch).
-  - `tcache`: at a lookup that finds a block of another `xlate_gen`, `remaps-held` the
-    revalidations that kept it and `remaps-failed` those that did not (its page moved or
-    is gone); `dropped-key` blocks dropped for another key (privilege level, mode) and
-    `dropped-code` for a code write; `replaced` blocks replaced at insertion; `flushes`
+  - `tcache` (a pc keeps up to eight blocks: those of other privilege levels, modes and
+    address spaces stay): at a lookup that finds only blocks of another `xlate_gen`,
+    `remaps-held` the revalidations that kept one and `remaps-failed` the lookups that
+    kept none (its pages moved or are gone; the blocks stay for the space they belong
+    to), with blocks that can never be revalidated, dropped; `dropped-key` blocks dropped
+    for another key (none now) and `dropped-code` for a code write; `replaced` blocks
+    freed at insertion because their pc held its most; `flushes`
     whole-cache flushes, `full-flushes` those because the cache was full; `max-blocks`
     the most blocks it held (the largest of the processors').
   - `links` (with `--jit`): `link epochs` by cause, `epochs-xlate` (a move of
