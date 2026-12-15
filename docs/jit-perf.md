@@ -74,8 +74,8 @@ stats: links epochs-xlate=... epochs-tc=... epochs-key=... unlinks=... links=...
     and `pages-unbounded` those that moved it only because a block that cannot be
     remapped was cached; `isa-walks` the page-table walks of the ISA's own cache (x86's
     walk cache, PowerPC's software TLB) on a miss; `dtlb-page-drops` the JIT data-TLB
-    entries page changes dropped; `dtlb-kept` the entries a switch kept (0 on a hart whose
-    caches are not kept, `--caches kept`).
+    entries page changes dropped; `dtlb-kept` the entries switches kept, in the sets they
+    visited (0 on a hart whose caches are not kept, `--caches kept`; step 7 below).
   - `tcache` (a pc keeps up to eight blocks: those of other privilege levels, modes and
     address spaces stay): at a lookup that finds only blocks of another `xlate_gen`,
     `remaps-held` the revalidations that kept one and `remaps-failed` the lookups that
@@ -672,6 +672,110 @@ Over the whole section: MIPS 1.40x, x86 6.5x, PowerPC 6.7x. The bare-metal bench
 Nor does fuzzing (`tests/fuzz/throughput.py`, rv32-ref, three runs each, execs/s): havoc
 184 k before, 178-184 k after steps 1 and 2; i2s 149-161 k, 152-159 k; trim 128 k, 125-128 k.
 
+### Steps 4 to 7: step 5 of the redesign (`REDESIGN.md` section 18)
+
+Steps 4 to 6 change every hart; step 7 is a brick a board places. The ratios below are run
+times, new over old (below 1 faster), from the stages' own measurements: JIT, `taskset`,
+medians of 11 to 21 interleaved rounds; "4p" marks the geometric mean over four code
+placements of each build (a single build moves 1 to 2 % with placement alone), the others
+are one placement. Every instruction count and checksum stayed as it was, kept or flushed,
+on the interpreter and the JIT.
+
+**Step 4: link epochs per privilege key.** The epoch the JIT links under was one value
+for the translation cache's generation, `xlate_gen`, the privilege level and the code key
+together, so every system call and interrupt unpatched every direct link. Now a base epoch
+moves with the first two and unlinks; within it each (privilege, code key) has a value of
+its own (up to eight remembered, never reused), and a change of key switches the value and
+unlinks nothing. `epochs-key` counts those switches; `unlinks` the links unpatched. MIPS
+orig unpatches 3 216 360 links a run instead of 11 881 646. Time: MIPS orig 4p 0.899, m4
+4p 0.863, h4 0.761; PowerPC orig 4p 0.754; x86 orig 4p 0.925; no variant slower.
+
+**Step 5: a MIPS TLB write changes only what it changed.** The old entry's pages change
+only if that entry could have answered under the current ASID with a valid half; a new
+entry's page that no entry mapped before gains a translation
+(`uam_cpu_xlate_appeared_page`), which drops no data-TLB entry. `pages-code` (the page
+changes that moved `xlate_gen`) fell by 50 to 85 % on the MIPS variants; the time did not
+move (4p 0.987 to 1.013).
+
+**Step 6: up to eight blocks per pc.** The translation cache keeps the blocks of other
+privilege keys and other address spaces at one pc (told apart by their physical pages), the
+most recently returned first; a ninth evicts the least recently returned (`replaced`). A
+block whose mapping went away is no longer freed: it stays for when its mapping returns,
+which is what MIPS paid for most (336 016 blocks dropped and lifted again a run; now none,
+and orig translates 166 blocks). Time: private code at one address x86 h4p 0.361, h8p
+0.128; PowerPC h4p 0.564, h8p 0.291; MIPS orig 0.361, m4 0.431, h4 0.708, h4p 0.506, h8p
+0.290. Shared-code h8 is 0.6 to 0.9 % slower (4p), likely the bucket walk before a
+revalidation. Peak memory on h4p, h8p and MIPS orig fell from 72-77 MB to 12-14 MB: the
+JIT arena no longer fills with copies.
+
+After steps 4 to 6, the default variants on a default hart, one run (JIT, `taskset`):
+
+| image | time | translation changes | blocks dropped | data-tlb flushes | fills | link epochs | unlinks |
+|---|---|---|---|---|---|---|---|
+| mips | 0.765 s | 336 025 | 0 | 320 | 7 300 771 | 3 985 934 | 2 208 924 |
+| x86 | 0.085 s | 324 | 0 | 327 | 224 961 | 47 955 | 11 401 |
+| ppc | 0.054 s | 339 | 0 | 344 | 231 363 | 81 285 | 17 906 |
+
+`link epochs` still counts every switch of key; `unlinks` is what they cost now.
+
+**Step 7: caches kept across a switch** (`uam_hart_set_caches(h, UAM_CACHES_KEPT)`,
+`uam-run --caches kept`; x86-64, classic PowerPC and MIPS; refused at sealing on any
+other ISA). On a default hart every address-space switch is a full change: the data TLB,
+the ISA's walk cache and every link go, and each block translates its pages again at its
+next lookup. On a kept hart the ISA gives each translation a scope (the part of its
+translation state the answer depends on), and a switch names the scopes it changed:
+
+- x86-64: a CR3 load keeps the global pages (leaf G, CR4.PGE set) whose path from the
+  root is the same under the new root; every non-global answer goes, as the architecture
+  requires. A kernel that maps itself non-global (`-kpti`) keeps nothing.
+- classic PowerPC: a write of segment register n with a new value drops segment n's
+  answers; BAT answers and the other segments stay; the same value drops nothing.
+- MIPS: an ASID change keeps the answers of the unmapped segments and of global entries,
+  except on a page an entry of the new ASID now shadows.
+
+The data-TLB entries of each scope are on lists threaded through the entries (41 KiB a
+hart), so a switch visits only what it drops. A block whose code was fetched through
+kept scopes is returned with no translation, and the direct links between two such blocks
+survive the switch (jump-table and computed-exit entries do not). MIPS keeps no code this
+way: its kernel code is unmapped (never revalidated) and its user code belongs to an ASID.
+
+Kept over flushed, after the whole step (one placement):
+
+| ISA | orig | m4 | h4 | h8 | h8p | kpti |
+|---|---|---|---|---|---|---|
+| x86 | 0.94 | 0.79 | 0.68 | 0.73 | | 1.02 |
+| ppc | 0.96 | 0.83 | 0.77 | 0.72 | 0.72 | |
+| mips | 1.02 | | 0.90 | | 0.93 | |
+
+MIPS orig and m4 are 2 % slower kept (4p 1.020, 1.017): with few switches the lists cost
+more than they save. That is why MIPS keeps only on a kept hart.
+
+The counters on h4, flushed and kept (one run):
+
+| image | full | dtlb-kept | fills | isa-walks | remaps-held | unlinks |
+|---|---|---|---|---|---|---|
+| x86 flushed | 20 014 | 0 | 13 063 806 | 6 701 504 | 352 525 | 327 201 |
+| x86 kept | 10 | 28 516 457 | 7 693 394 | 3 892 203 | 100 960 | 78 465 |
+| ppc flushed | 20 029 | 0 | 13 100 282 | 6 635 435 | 733 222 | 694 138 |
+| ppc kept | 9 | 27 426 594 | 7 694 279 | 3 871 739 | 122 555 | 100 037 |
+| mips flushed | 20 007 | 0 | 12 995 034 | 0 | 278 672 | 1 108 127 |
+| mips kept | 3 | 27 894 010 | 7 693 626 | 0 | 278 672 | 1 108 127 |
+
+How to read them for a guest of your own:
+
+- `xlate switches` per million instructions says whether a kept hart can pay: the tree's
+  orig variants switch 1.6 to 2.5 times per M and gain at most 6 %; h4 switches about 95
+  times per M.
+- On a kept hart `full` should be a handful (reset, paging turned on); if it is close to
+  `switches`, nothing is kept: on x86, a kernel mapped without global pages (`dtlb-kept`
+  0, as `-kpti` shows), or a CR3 load whose new root reaches none of the old regions.
+- `dtlb-kept` is how many data-TLB entries the switches left in place (in the sets they
+  visited); `fills` and `isa-walks` falling are the gain.
+- `remaps-held` falling is translated code found with no new translation; `unlinks`
+  falling is links between kept blocks that survived.
+- `remaps-failed` and `replaced` high on a default hart mean blocks of several spaces at
+  one pc; `dropped-key` is always 0 now.
+
 ## Not done yet
 
 - **The x86 gap** (x86 at about 1.35-1.65x RV32's kernel time): writes live at block exits.
@@ -682,14 +786,9 @@ Nor does fuzzing (`tests/fuzz/throughput.py`, rv32-ref, three runs each, execs/s
 - **"Option B" for icount.** Count and check the deadline once at block entry instead of
   an add and a branch per instruction (step 17). It changes how stopping at a deadline is
   implemented, so it needs sign-off.
-- **Links that survive a privilege change.** Each one moves the epoch, which unlinks
-  every direct jump (step 18) and kills every slot. The bench never changes privilege;
-  the operating-system workload (`--os`) does at every system call and timer tick: 81 292
-  epochs on PowerPC, 47 955 on x86, 4.66 M on MIPS after the steps above.
-- **Blocks dropped on a fetch that faults at revalidation.** A block whose code page's
-  translation fails when it is looked up (its TLB entry evicted, on MIPS) is dropped and
-  translated again after the refill; a miss that keeps it would save MIPS's 336 016
-  translations on the operating-system workload.
+- **A data-TLB fill translates the access a second time** (`dtlb_fill`, after the bridge's
+  access translated it): a walk-cache lookup or an ISA walk per fill.
+- **The rest of step 5's open list** is `REDESIGN.md` 18.12.
 - **Page invalidation for the other ISAs:** Book E `tlbivax` and `tlbwe`, AVR32, Xtensa,
   MIPS entries larger than 4 KiB, and ARM's inner-shareable TLB maintenance (which also
   does not reach the other processors) still invalidate everything.

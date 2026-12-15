@@ -121,7 +121,7 @@ alone, and a board-side program that names `m->bus` fails to compile
 | `snapshot.h` | Machine snapshots: take / restore in memory (incremental against the last baseline), save / load files; snapshot file format version 4; each carries its machine's brick list, the sealed bricks then the altering instruments, compared whole on restore (`uam_snapshot_get_info`, `uam_snapshot_brick_at`), and the last refusal's line (`uam_snapshot_error`) | `src/machine` |
 | `cpu.h` | ISA-neutral hart state (including the coverage state `UAM_OP_COV` counts into, and `insn_pc`, the instruction a bus, system register or helper access is made for), the core services ISA modules may call (`uam_cpu_xlate_changed`, `uam_cpu_xlate_changed_scopes` for a switch on a hart whose caches are kept, the hart's register spaces `uam_cpu_reg_space_read`/`_write`, ...), the hart's clock (`cpu->clock`: an ISA's timers), its line and port ends (`uam_cpu_brick`, where the module's init publishes them; its inputs go into `uam_cpu_irq_sink`), its architectural id (`uam_cpu_arch_id`), the refusal of a CPU model setter after sealing (`uam_cpu_model_check`), and observers of system register accesses, interrupt input lines, exceptions taken and interrupt handlers entered (`uam_cpu_observer`, added with `uam_hart_add_cpu_observer` or on every hart `uam_machine_add_cpu_observer`: `--trace sysreg`, `--trace irq`, the `--trace exc` summary) | the core |
 | `loader.h` | ELF / raw images into guest memory, translated through a hart's reset state (a hart not reset yet is refused), and images a machine places after every system reset (`uam_machine_add_image`) | `src/loader` |
-| `exec.h` | The core's (`src/include/uam`). Each hart's translator (`uam_exec`, its settings its own): translation cache, block execution (interpreter, or JIT with optional block chaining), result handling, spin-loop skipping, reset requests, PC hooks, IR passes, edge coverage (`uam_exec_set_coverage`), compare logging (`uam_exec_set_cmp`, `uam_exec_cmp_attach`: the compare pass and the state `CMPLOG` reports to), the exception and interrupt observers (`uam_exec_add_exc_hook`, `uam_exec_add_irq_hook`), an execution history ring (`uam_exec_set_history`: `--history N`), stops at the faulting instruction, requested from inside a refused access (`uam_exec_request_fault_stop`, `uam_exec_request_stop_at_fault`: guards with `UAM_STOP_GUARD`, `--unknown-mmio stop`), a callback at the next instruction boundary, requested from inside an access (`uam_exec_request_call`: access rules), translation counters; and a machine's run state (`uam_run`, one per machine, no hart's): the harts in order, stop and reset requests (they end the block of whichever hart runs), the host bridge (polling, idle), instruction / virtual-time / stall (livelock) bounds, the idle and reset counters, the `uam_origin` provider of its host thread while it runs; the clock counts the running hart's instructions and stands still between runs; with several processors the run state interleaves them deterministically in instruction slices on the shared clock (idle skips only when all wait), calling `isa->switch_in` for the hart about to run whenever the running hart changes; where the interleaving stands is machine state, so split and restored runs interleave as one run, and a processor's load-reserved reservation ends with its slice | `src/exec` (`interp.c`, `tcache.c`, `run.c`, `jit.c` with the code generators `jit_x86.c`, `jit_a64.c`) |
+| `exec.h` | The core's (`src/include/uam`). Each hart's translator (`uam_exec`, its settings its own): translation cache (up to eight blocks per pc: those of other privilege keys and address spaces stay), block execution (interpreter, or JIT with optional block chaining), result handling, spin-loop skipping, reset requests, PC hooks, IR passes, edge coverage (`uam_exec_set_coverage`), compare logging (`uam_exec_set_cmp`, `uam_exec_cmp_attach`: the compare pass and the state `CMPLOG` reports to), the exception and interrupt observers (`uam_exec_add_exc_hook`, `uam_exec_add_irq_hook`), an execution history ring (`uam_exec_set_history`: `--history N`), stops at the faulting instruction, requested from inside a refused access (`uam_exec_request_fault_stop`, `uam_exec_request_stop_at_fault`: guards with `UAM_STOP_GUARD`, `--unknown-mmio stop`), a callback at the next instruction boundary, requested from inside an access (`uam_exec_request_call`: access rules), translation counters; and a machine's run state (`uam_run`, one per machine, no hart's): the harts in order, stop and reset requests (they end the block of whichever hart runs), the host bridge (polling, idle), instruction / virtual-time / stall (livelock) bounds, the idle and reset counters, the `uam_origin` provider of its host thread while it runs; the clock counts the running hart's instructions and stands still between runs; with several processors the run state interleaves them deterministically in instruction slices on the shared clock (idle skips only when all wait), calling `isa->switch_in` for the hart about to run whenever the running hart changes; where the interleaving stands is machine state, so split and restored runs interleave as one run, and a processor's load-reserved reservation ends with its slice | `src/exec` (`interp.c`, `tcache.c`, `run.c`, `jit.c` with the code generators `jit_x86.c`, `jit_a64.c`) |
 | `host.h` | Host side: the chardev/netdev backends' constructors (each takes the world and the backend's name first; which are live; one stdio backend at a time owns the raw terminal, a second refused with a line), the host loop (attached to a sealed world, whose runner holds it, one per world: `uam_host_attach(h, w)`; every machine of the world polls it between blocks and waits in it while idle), virtual and real-time pacing; for links: the connection of a node to a hub in another process and the server side of it, a port as a chardev or a netdev, a time as written on a command line, the host loop's part (servicing the connection; where an idle machine waits for its grant) | `src/host` |
 | `debug.h` | A debugger's access to a machine: a hart's memory read and written without device side effects, in the space it executes in (virtual through its translation, or physical), the `[p:]ADDR+LEN` range syntax, registers of the ISA's debugger view; used by the gdb stub, `--dump-mem` and the monitor | `src/debug` |
 | `gdbstub.h` | gdb remote protocol server on top of hooks, watchpoints and `isa->gdb`; a stub serves the processors of one ISA in one byte order, each a thread (all-stop); a machine of several ISAs or orders takes a stub per ISA and order, served together | `src/debug` |
@@ -755,7 +755,9 @@ devices.
   MSR[DR] (Book E: IS and DS), so that a change of them or of PR alone (every exception and
   `rfi`) keeps every translation. Like a hardware TLB, successful translations are kept until
   the guest invalidates them (tlbie/tlbivax reach every processor of the machine), each under
-  the problem state (Book E: and address space) it was made in. MSR[POW] (Book E: MSR[WE]) sleeps until an interrupt the processor can
+  the problem state (Book E: and address space) it was made in. On a classic hart whose
+  caches are kept, a segment register written with a new value drops only that segment's
+  translations, and one written with the value it holds drops nothing. MSR[POW] (Book E: MSR[WE]) sleeps until an interrupt the processor can
   take. A Book E timer has a scheduler event only while its interrupt or reset could happen.
   Not modelled: Book E little-endian pages (E), debug address compares, the 40x and 8xx
   privileged architectures, AltiVec and SPE.
@@ -938,7 +940,10 @@ devices.
   other targets (a switch, a return to many callers) go through a jump table shared by all
   blocks, indexed by a hash of the target pc and linked the same way. Links belong to an epoch that
   moves on whenever a linked block may be invalid (a block freed or a code page written, a
-  translation or privilege change). Interrupts are still taken only by the run loop, so an ISA
+  change of translation); within it each privilege level and code key has a value of its
+  own, so a system call or an interrupt unlinks nothing. On a hart whose caches are kept,
+  a change of translation alone leaves the direct links between blocks it left in place.
+  Interrupts are still taken only by the run loop, so an ISA
   must request an exit on anything that can make `irq_take` newly succeed (`isa.h`). Chained runs
   are bit-identical to unchained ones and to the interpreter; `--no-chain` turns it off. Native
   code counts instructions in a register against the point where it must stop, and rereads that
@@ -946,6 +951,31 @@ devices.
   hook takes effect at the next instruction, as on the interpreter. A stop requested from a
   signal handler (`uam_machine_stop`) is seen when native code next returns to the run loop: within
   the host poll interval, or 4096 blocks without one.
+- **A hart's memory caches across an address-space switch** (`hart.h`,
+  `uam_hart_set_caches`; the runner's `--caches kept|flushed`): by default (flushed) a
+  switch (an x86 CR3 load, a PowerPC segment register write, a MIPS ASID change) empties
+  the JIT's data TLB and the ISA's walk cache, unlinks every block and makes each block
+  translate its pages again at its next lookup. A board may make a hart **kept** before
+  sealing, on x86-64, classic PowerPC and MIPS (sealing refuses it on any other ISA and on
+  Book E, naming the hart): a switch then drops only what its ISA cannot prove unchanged
+  (x86: every non-global answer, and the global pages whose path under the new root
+  differs; PowerPC: the written segment's answers; MIPS: the ASID entries' answers and the
+  global pages an entry of the new ASID shadows), and keeps translated code found through
+  what stays and the direct links between such blocks. A kept hart promises that every
+  answer it keeps is what a translation made now would give, or what the processor's own
+  TLB may still give after the guest's last invalidation. That is the visible difference:
+  a guest that edits a mapping and relies on a switch instead of its architecture's
+  invalidation (INVLPG, `tlbie`) to see the edit may see the old mapping, in its data and
+  in the code it runs, as on the processor; a flushed hart shows the new one. A MIPS
+  guest sees no difference (its TLB is registers), and a guest that invalidates as its
+  architecture requires runs the same instructions either way. It pays on a guest whose
+  processes switch often: on the operating-system workload with four processes and a
+  switch every round, a kept hart takes 0.68 (x86-64), 0.77 (PowerPC) and 0.90 (MIPS) of
+  a flushed one's time. It pays little where switches are rare (the two-process default
+  variant: 0.94 and 0.96, MIPS 2 % slower), and nothing on x86-64 under a kernel that maps
+  itself non-global (page-table isolation): every CR3 load is then a full change. It costs
+  41 KiB a hart and is not in a snapshot. `--stats` shows what it keeps
+  (`docs/jit-perf.md`, "Changes of translation").
 - **Stores next to code** (JIT): the bus records which 64-byte lines of a page hold translated
   code, and only a write to such a line drops that code. The JIT's data-TLB keeps a page that
   holds code in its write set under a tag the inline probe cannot match; a store that misses

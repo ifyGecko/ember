@@ -646,13 +646,17 @@ all are ISA-neutral and unused by ISAs that do not need them.
   `uam_xlate.scope`: 1..64 naming the part of its translation state the answer depends
   on, 0 for one every change drops (only a kept hart's fills read it, so a translate may
   leave it unset on other harts and keep its default path as it was: classic PowerPC,
-  x86 and MIPS do, from a copy of their translate they take only on a kept hart). A board opts a hart in with
+  x86 and MIPS do, from a copy of their translate they take only on a kept hart, chosen
+  by one test of a mode byte in their state). A board opts a hart in with
   `uam_hart_set_caches(h, UAM_CACHES_KEPT)` before sealing (sealing refuses it, naming the
   hart and its ISA, where `keeps_scopes` is NULL or says no); at its switches the ISA then
   calls `uam_cpu_xlate_changed_scopes(cpu, scopes)` (bit n - 1: scope n): `xlate_gen`
   moves as at a full change, the JIT's data-TLB entries of the named scopes and of scope
-  0 go and the others stay, and the ISA drops its own walk cache by the same rule. On a
-  hart that did not opt in the call is `uam_cpu_xlate_changed`. A kept hart is the
+  0 go and the others stay, and the ISA drops its own walk cache by the same rule. A
+  translated block whose pages were last found through scopes no change has touched
+  since is returned with no new translation, and a direct link between two such blocks
+  survives the change (jump-table and computed-exit entries do not). On a hart that did
+  not opt in the call is `uam_cpu_xlate_changed`. A kept hart is the
   processor's TLB as its architecture describes it: a guest that edits a mapping and
   relies on a switch rather than the architecture's invalidation may see the old mapping.
   Classic PowerPC keeps: an answer through segment register n is of scope n + 1, a BAT's

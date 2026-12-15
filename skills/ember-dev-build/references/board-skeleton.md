@@ -146,6 +146,11 @@ order:
    `uam_hart_set_big_endian(h, true)` on each processor makes it big-endian (little is the
    default; an ISA of one order refuses the other; on ARM it is the order the processor
    resets with, BE8, which the guest may switch).
+   A processor that runs a multi-process operating system on x86-64, classic PowerPC or
+   MIPS may take `uam_hart_set_caches(h, UAM_CACHES_KEPT)`: an address-space switch then
+   keeps the translations its ISA proves unchanged, as the processor's TLB does
+   (`docs/architecture.md`; `--caches kept` tries it on any board without a rebuild).
+   Firmware that never switches address spaces gains nothing; leave the default.
    A SoC of unlike cores (an application core and a DSP or microcontroller beside it) adds
    each with `uam_machine_add_hart(m, "name", &uam_isa_...)`: they share the bus and take
    turns the same way, each with its own image (`uam_machine_add_image(m, h, ...)`) and
