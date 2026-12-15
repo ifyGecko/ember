@@ -509,9 +509,10 @@ static void tlb_write(uam_cpu *cpu, uint32_t idx)
  * comes first in tlb_match's order for that page: scope 0 changes (every answer of an
  * entry of the old ASID goes), plus a page change for each page of an entry of the new
  * ASID that a global entry after it also matches. An entry of larger pages of the new
- * ASID that could shadow one changes every translation.
+ * ASID that could shadow one changes every translation. Cold, out of the hot code's way:
+ * placed among it, it cost a flushed hart's single-process run 4 % (layout alone).
  */
-static void asid_changed(uam_cpu *cpu)
+static __attribute__((cold, noinline)) void asid_changed(uam_cpu *cpu)
 {
     mips_state *s = mips_st(cpu);
     if (s->xmode == MIPS_XMODE_FLUSHED) {
