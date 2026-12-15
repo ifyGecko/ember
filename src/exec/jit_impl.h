@@ -233,6 +233,18 @@ struct uam_jit {
      * a recycle as well). */
     struct jit_linked { jit_slot *slot; uint32_t gen; } *linked;
     uint32_t     n_linked, cap_linked;
+    /* A hart whose caches are kept (cpu->dtlb_scope): the translation-cache entries of the
+     * block each linked jump is in and of the block it goes to (linked[k] joins
+     * ends[k].from to ends[k].to; NULL: not known), for a change of translation that both
+     * survive (uam_tcache_kept), recorded once an entry may be kept (tc.kept_any); the
+     * arena's compiled blocks in the order of their code, to tell which block a jump is
+     * in; the translation cache's generation at the last native run's end (pend_tc):
+     * while it holds, the block the pending slot is in lives. */
+    struct jit_link_ends { const struct uam_tc_entry *from, *to; } *ends;
+    uint32_t     n_ends, cap_ends;   /* linked[k] has no ends known for k >= n_ends */
+    struct jit_start { const uint8_t *code; const uam_block *blk; } *starts;
+    uint32_t     n_starts, cap_starts;
+    uint32_t     pend_tc;
     struct { size_t pos; uint16_t slot, off; } slot_ref[3 * MAX_SLOTS];   /* pc-relative
                                         * references to a slot's field, to patch */
     unsigned     n_slot_refs;

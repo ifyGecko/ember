@@ -102,6 +102,8 @@ typedef bool (*uam_tcache_page_fn)(void *ctx, uint64_t pc, unsigned i, uint64_t 
 typedef struct uam_tcache {
     struct uam_tc_entry **buckets;  /* chained hash on guest pc */
     uint32_t              n_buckets;/* power of two; doubles as blocks are added */
+    bool                  kept_any; /* an entry was found through kept scopes (a kept
+                                     * hart's, uam_tcache_kept): until then none can be */
     struct uam_tc_entry **recent;   /* direct-mapped by pc: entries found lately */
     uint32_t              n_blocks;
     uint32_t              gen;      /* bumped whenever a block is freed or may have gone
@@ -155,6 +157,13 @@ bool       uam_tcache_code_pages_at(const uam_tcache *tc, uint64_t vaddr);
 void       uam_tcache_fini(uam_tcache *tc);
 /* Returns the block for pc if present and still valid (see above). */
 uam_block *uam_tcache_lookup(uam_tcache *tc, uint64_t pc, unsigned priv, uint32_t xlate_gen);
+/* The entry holding blk (NULL: none), and whether, on a hart whose caches are kept, it is
+ * still found where its code was fetched from with no new translation: its pages were
+ * last found through kept scopes, and nothing has changed them since (uam_cpu_keep_holds).
+ * A lookup of its pc, privilege level and code key now returns it (no other entry can
+ * have its pages there) unless its code was written (the bus page generation). */
+const struct uam_tc_entry *uam_tcache_entry_of(const uam_tcache *tc, const uam_block *blk);
+bool       uam_tcache_kept(const uam_tcache *tc, const struct uam_tc_entry *e);
 uam_status uam_tcache_insert(uam_tcache *tc, uam_block *blk, unsigned priv, bool mapped,
                              uint32_t xlate_gen);
 /* As uam_tcache_insert; `remappable` false keeps the block from being

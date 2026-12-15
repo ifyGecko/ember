@@ -1315,6 +1315,8 @@ void uam_jit_destroy(uam_jit *j)
     free(j->use_cur);
     free(j->use_pos);
     free(j->linked);
+    free(j->ends);
+    free(j->starts);
     free(j);
 }
 
@@ -1356,7 +1358,8 @@ bool uam_jit_compile(uam_jit *j, uam_block *blk)
         j->x->stats.jit_arena_flushes++;
         j->arena_used = j->arena_base;   /* the shared stubs stay */
         j->arena_gen++;
-        j->n_linked = 0;                 /* the linked jumps are gone with their code */
+        j->n_linked = j->n_ends = 0;     /* the linked jumps are gone with their code */
+        j->n_starts = 0;
         if (j->opmap)
             fputs("R\n", j->opmap);   /* the addresses below are reused from here on */
     }
@@ -1377,6 +1380,9 @@ bool uam_jit_compile(uam_jit *j, uam_block *blk)
     j->x->stats.code_bytes += j->n;
     write_profile_maps(j, blk, code);
     j->arena_used += (j->n + 15) & ~(size_t)15;   /* keep 16-byte alignment */
+    if (j->x->cpu->dtlb_scope
+        && jit_grow(j, &j->starts, &j->cap_starts, j->n_starts + 1, sizeof(*j->starts)))
+        j->starts[j->n_starts++] = (struct jit_start){ code, blk };
     blk->backend = code;
     blk->backend_free = NULL;                      /* bulk-freed with the arena */
     return true;
@@ -1401,6 +1407,37 @@ static void link_direct(const uam_jit *j, const jit_slot *s, const uint8_t *targ
     jit_host_link(site, target);
     arena_write(false);
     arena_sync(site, 4);
+}
+
+/* A kept hart: the translation-cache entry of the block whose code holds `at` (a slot or
+ * a jump of the current arena), or NULL. Only while that block lives. */
+static const struct uam_tc_entry *entry_holding(const uam_jit *j, const void *at)
+{
+    const uint8_t *p = at;
+    uint32_t lo = 0, hi = j->n_starts;   /* the last start at or below p */
+    while (lo < hi) {
+        const uint32_t mid = lo + (hi - lo) / 2;
+        if (j->starts[mid].code <= p)
+            lo = mid + 1;
+        else
+            hi = mid;
+    }
+    return lo ? uam_tcache_entry_of(&j->x->tc, j->starts[lo - 1].blk) : NULL;
+}
+
+/* A kept hart's link about to be made (linked[n_linked], from the pending slot to blk):
+ * its ends (none known for the links before it that have none). The slot's block lives
+ * while pend_tc holds. */
+static void link_ends(uam_jit *j, const uam_block *blk)
+{
+    uam_exec *x = j->x;
+    if (!jit_grow(j, &j->ends, &j->cap_ends, j->n_linked + 1, sizeof(struct jit_link_ends)))
+        return;   /* this link has none (n_ends stays) */
+    while (j->n_ends < j->n_linked)
+        j->ends[j->n_ends++] = (struct jit_link_ends){ NULL, NULL };
+    const struct uam_tc_entry *to = uam_tcache_entry_of(&x->tc, blk);
+    j->ends[j->n_ends++] = (struct jit_link_ends){
+        to && x->tc.gen == j->pend_tc ? entry_holding(j, j->pend_slot) : NULL, to };
 }
 
 /* The link epoch's value for (priv, code) in the current base epoch: the one it was
@@ -1456,14 +1493,28 @@ void uam_jit_run(uam_jit *j, const uam_block *blk, uint64_t *temps, uam_jit_chai
                 else
                     x->stats.jit_epochs_tc++;
             }
+            /* A kept hart whose translations alone changed (no block freed or
+             * stale): a link stays if the blocks at both its ends are still found where
+             * their code was fetched from with no new translation (uam_tcache_kept). The
+             * lookup would return its target now, the one block of that pc, key and
+             * pages; and its own block is that of its pc for the same reason. */
+            const bool keep = cpu->dtlb_scope && j->key_valid && x->tc.gen == j->key_tc;
             uint64_t unlinked = 0;
+            uint32_t n = 0;
             for (uint32_t k = 0; k < j->n_linked; k++)
                 if (j->linked[k].gen == j->arena_gen) {   /* else gone with its code */
+                    if (keep && k < j->n_ends && j->ends[k].from && j->ends[k].to
+                        && uam_tcache_kept(&x->tc, j->ends[k].from)
+                        && uam_tcache_kept(&x->tc, j->ends[k].to)) {
+                        j->linked[n] = j->linked[k];
+                        j->ends[n++] = j->ends[k];
+                        continue;
+                    }
                     link_direct(j, j->linked[k].slot, NULL);
                     unlinked++;
                 }
             x->stats.jit_unlinks += unlinked;
-            j->n_linked = 0;
+            j->n_linked = j->n_ends = n;
             j->n_keyval = j->keyval_next = 0;
             j->key_valid = true;
             j->key_tc = x->tc.gen;
@@ -1487,6 +1538,8 @@ void uam_jit_run(uam_jit *j, const uam_block *blk, uint64_t *temps, uam_jit_chai
                 /* a constant EXIT that missed is unlinked: not in the list yet */
                 if (jit_grow(j, &j->linked, &j->cap_linked, j->n_linked + 1,
                              sizeof(struct jit_linked))) {
+                    if (cpu->dtlb_scope && x->tc.kept_any)
+                        link_ends(j, blk);
                     j->linked[j->n_linked].slot = j->pend_slot;
                     j->linked[j->n_linked++].gen = j->arena_gen;
                     link_direct(j, j->pend_slot, body);
@@ -1528,6 +1581,7 @@ void uam_jit_run(uam_jit *j, const uam_block *blk, uint64_t *temps, uam_jit_chai
         j->pend_arena = j->arena_gen;
         j->pend_priv = j->key_priv;   /* the key at entry: chaining never changes it */
         j->pend_code = j->key_code;
+        j->pend_tc = x->tc.gen;
     }
 }
 

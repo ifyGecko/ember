@@ -62,8 +62,10 @@
  * between), a guest store into a code frame, and a page of data that becomes code then moves:
  * every configuration runs the code each page maps now, with equal state digests. With the
  * rule broken (a PTE edited without its invalidation, then a switch) a flushed hart runs the
- * new code; a kept hart may run the old (decision 1). On a kept hart's JIT, a switch of a
- * scope no block's page is in revalidates no block (kept blocks need no new translation).
+ * new code; a kept hart may run the old (decision 1). On a kept hart, a switch of a scope no
+ * block's page is in revalidates no block (kept blocks need no new translation) and, on the
+ * JIT, unlinks no jump between two kept blocks; one of B's scope unlinks A's jump to B; a
+ * store into B, which A jumps to, is run at once.
  */
 #include <stdio.h>
 #include <stdlib.h>
@@ -2476,11 +2478,15 @@ typedef struct code_seen { uint32_t a, b, c, d, cb; } code_seen;   /* cb: B's fr
           && (s).cb == CODE_B(vb), "%s: A %x B %x C %x %x B %x", (what), (s).a, (s).b, (s).c, \
           (s).d, (s).cb)
 
-/* Lookups' revalidations so far: what a kept block saves. */
+/* Lookups' revalidations and unlinked jumps so far: what a kept block saves. */
 static uint64_t code_remaps(uam_machine *m)
 {
     const uam_exec *x = uam_machine_exec(m, 0);
     return x->tc.remaps_held + x->tc.remaps_failed;
+}
+static uint64_t code_unlinks(uam_machine *m)
+{
+    return uam_machine_exec(m, 0)->stats.jit_unlinks;
 }
 
 /* PowerPC: instruction translation on, data translation off (a store reaches the frame);
@@ -2615,9 +2621,14 @@ static uint64_t pc_guest(bool jit, uam_hart_caches caches, uint32_t *stale)
     pc_sr(m, 7, VS(7));
     CHECK_SEEN(pc_seen(m), 1, 2, 1, "ppc code: tlbia twice, segment 7");
     pc_sr(m, 7, VS2(7));
-    pc_store(m, PC_FA(1), P_LI(3, 0xA7));                   /* A's code written */
-    pc_store(m, PC_FB(2) + 4, P_BA(P_END));                 /* B's written with what it holds */
+    pc_store(m, PC_FB(2), P_LI(4, 0xB7));                   /* B's code written (A jumps to it) */
     code_seen s = pc_seen(m);
+    CHECK(s.a == CODE_A(1) && s.b == 0xB7 && s.cb == 0xB7, "ppc code: a store into B: %x %x %x",
+          s.a, s.b, s.cb);
+    pc_store(m, PC_FB(2), P_LI(4, CODE_B(2)));
+    CHECK_SEEN(pc_seen(m), 1, 2, 1, "ppc code: B written back");
+    pc_store(m, PC_FA(1), P_LI(3, 0xA7));                   /* A's code written */
+    s = pc_seen(m);
     CHECK(s.a == 0xA7 && s.b == CODE_B(2) && s.c == CODE_C(1), "ppc code: a store into A: %x %x %x",
           s.a, s.b, s.c);
     pc_store(m, PC_FA(1), P_LI(3, CODE_A(1)));
@@ -2810,8 +2821,14 @@ static uint64_t xk_guest(bool jit, uam_hart_caches caches, uint32_t *stale)
     xk_pge(m);
     x_act(m, XS_CR3, XT_PML4A);
     CHECK_SEEN(xk_seen(m), 1, 1, 1, "x86 code: PGE twice, root A");
-    xk_store(m, XK_FA(1) + 1, 0xA7);                     /* A's immediate written */
+    xk_store(m, XK_FB(1) + 1, 0xB7);                     /* B's immediate (A jumps to B) */
     code_seen s = xk_seen(m);
+    CHECK(s.a == CODE_A(1) && s.b == 0xB7 && s.cb == 0xB7, "x86 code: a store into B: %x %x %x",
+          s.a, s.b, s.cb);
+    xk_store(m, XK_FB(1) + 1, CODE_B(1));
+    CHECK_SEEN(xk_seen(m), 1, 1, 1, "x86 code: B written back");
+    xk_store(m, XK_FA(1) + 1, 0xA7);                     /* A's immediate written */
+    s = xk_seen(m);
     CHECK(s.a == 0xA7 && s.b == CODE_B(1) && s.c == CODE_C(1), "x86 code: a store into A: %x %x %x",
           s.a, s.b, s.c);
     xk_store(m, XK_FA(1) + 1, CODE_A(1));
@@ -2973,8 +2990,14 @@ static uint64_t mk_guest(bool jit, uam_hart_caches caches)
     mp_run(m, MK_STORE + 8, MP_ERL, 2);                       /* ERL set and cleared: full */
     CHECK_SEEN(mk_seen(m), 1, 1, 1, "mips code: ERL");
     mp_act(m, SM_ENTRYHI, 2);
-    mk_store(m, MK_K0(MK_FA(1)) + (MK_A & 0xFFFu), MP_LI(2, 0xA7));   /* A's code written */
+    mk_store(m, MK_K0(MK_FB(2)), MP_LI(3, 0xB7));                     /* B's code written */
     code_seen s = mk_seen(m);
+    CHECK(s.a == CODE_A(1) && s.b == 0xB7 && s.cb == 0xB7, "mips code: a store into B: %x %x %x",
+          s.a, s.b, s.cb);
+    mk_store(m, MK_K0(MK_FB(2)), MP_LI(3, CODE_B(2)));
+    CHECK_SEEN(mk_seen(m), 1, 2, 1, "mips code: B written back");
+    mk_store(m, MK_K0(MK_FA(1)) + (MK_A & 0xFFFu), MP_LI(2, 0xA7));   /* A's code written */
+    s = mk_seen(m);
     CHECK(s.a == 0xA7 && s.b == CODE_B(2) && s.c == CODE_C(1), "mips code: a store into A: %x %x %x",
           s.a, s.b, s.c);
     mk_store(m, MK_K0(MK_FA(1)) + (MK_A & 0xFFFu), MP_LI(2, CODE_A(1)));
@@ -3016,8 +3039,11 @@ static void test_mips_code(void)
 
 /* What a kept block saves (JIT and interpreter, kept and flushed): after a switch of a scope
  * no code is in, running the code revalidates nothing on a kept hart, every block on a
- * flushed one; after a switch of A's scope, A and C are revalidated on either. PowerPC: segment 7 and 5; x86:
- * root C (region 512's path differs) and root B. */
+ * flushed one; after a switch of A's scope, A and C are revalidated on either. On the JIT,
+ * the switch of another scope (the switch's own snippet run twice before, so that every
+ * block is found through its scopes) unlinks nothing on a kept hart, every link on a flushed
+ * one; a switch of B's scope unlinks A's jump to B on either. PowerPC: segments 7, 6 and 5;
+ * x86: roots C and A (region 512's path differs), then B (region 1's). */
 static void test_code_kept(void)
 {
     for (unsigned k = 0; k < 4; k++) {
@@ -3028,28 +3054,50 @@ static void test_code_kept(void)
                  kept ? "kept" : "flushed");
         uam_machine *m = pc_build(jit, caches);
         pc_seen(m);
-        pc_sr(m, 7, VS2(7));   /* every block revalidated once: found through its scopes */
-        pc_seen(m);
-        pc_sr(m, 7, VS(7));
+        for (unsigned i = 0; i < 2; i++) {
+            pc_sr(m, 7, VS2(7));
+            pc_seen(m);
+            pc_sr(m, 7, VS(7));
+            pc_seen(m);
+        }
+        uint64_t u = code_unlinks(m);
+        pc_sr(m, 7, VS2(7));
         uint64_t r = code_remaps(m);
         CHECK_SEEN(pc_seen(m), 1, 1, 1, what);
         CHECK(kept ? code_remaps(m) == r : code_remaps(m) > r, "%s: ppc, another segment: %llu",
               what, (unsigned long long)(code_remaps(m) - r));
+        if (jit)
+            CHECK(kept ? code_unlinks(m) == u : code_unlinks(m) > u,
+                  "%s: ppc, another segment unlinked %llu", what,
+                  (unsigned long long)(code_unlinks(m) - u));
+        u = code_unlinks(m);
+        pc_sr(m, 6, VS2(6));
+        CHECK_SEEN(pc_seen(m), 1, 2, 1, what);
+        if (jit)
+            CHECK(code_unlinks(m) > u, "%s: ppc, B's segment", what);
         pc_sr(m, 5, VS2(5));
         r = code_remaps(m);
-        CHECK_SEEN(pc_seen(m), 2, 1, 2, what);
+        CHECK_SEEN(pc_seen(m), 2, 2, 2, what);
         CHECK(code_remaps(m) > r, "%s: ppc, A's segment", what);
         tm_free(m);
 
         m = xk_build(jit, caches);
         xk_seen(m);
+        for (unsigned i = 0; i < 2; i++) {
+            x_act(m, XS_CR3, XT_PML4C);
+            xk_seen(m);
+            x_act(m, XS_CR3, XT_PML4A);
+            xk_seen(m);
+        }
+        u = code_unlinks(m);
         x_act(m, XS_CR3, XT_PML4C);
-        xk_seen(m);
-        x_act(m, XS_CR3, XT_PML4A);
         r = code_remaps(m);
         CHECK_SEEN(xk_seen(m), 1, 1, 1, what);
-        CHECK(kept ? code_remaps(m) == r : code_remaps(m) > r, "%s: x86, root A: %llu", what,
+        CHECK(kept ? code_remaps(m) == r : code_remaps(m) > r, "%s: x86, root C: %llu", what,
               (unsigned long long)(code_remaps(m) - r));
+        if (jit)
+            CHECK(kept ? code_unlinks(m) == u : code_unlinks(m) > u,
+                  "%s: x86, root C unlinked %llu", what, (unsigned long long)(code_unlinks(m) - u));
         x_act(m, XS_CR3, XT_PML4B);
         r = code_remaps(m);
         CHECK_SEEN(xk_seen(m), 2, 1, 2, what);

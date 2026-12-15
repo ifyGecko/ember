@@ -327,7 +327,7 @@ void uam_cpu_xlate_changed_scopes(uam_cpu *cpu, uint64_t scopes)
     k->clock++;
     for (uint64_t w = scopes; w; w &= w - 1u)
         k->changed[__builtin_ctzll(w)] = k->clock;
-    cpu->xlate_gen++;   /* translated code revalidates (but kept blocks) and links die */
+    cpu->xlate_gen++;   /* code revalidates and links die (but kept blocks and links) */
     k->seen = true;
     k->seen_gen = cpu->xlate_gen;
     uam_cpu_request_exit(cpu);

@@ -41,6 +41,7 @@ static uint32_t hash_pc(uint64_t pc, uint32_t n)
 uam_status uam_tcache_init(uam_tcache *tc, uam_bus *bus)
 {
     tc->n_buckets = TC_INITIAL_BUCKETS;
+    tc->kept_any = false;
     tc->n_blocks = 0;
     tc->bus = bus;
     tc->retired = NULL;
@@ -189,6 +190,21 @@ static inline bool code_changed(uam_tcache *tc, struct uam_tc_entry *e)
     return e->checked != tc->bus->code_gen && code_pages_changed(tc, e);
 }
 
+const struct uam_tc_entry *uam_tcache_entry_of(const uam_tcache *tc, const uam_block *blk)
+{
+    for (const struct uam_tc_entry *e = tc->buckets[hash_pc(blk->guest_pc, tc->n_buckets)]; e;
+         e = e->next)
+        if (e->blk == blk)
+            return e;
+    return NULL;
+}
+
+bool uam_tcache_kept(const uam_tcache *tc, const struct uam_tc_entry *e)
+{
+    return e->mapped && e->ksc[0] && tc->cpu && tc->cpu->dtlb_scope
+        && uam_cpu_keep_holds(tc->cpu, e->ksc[0], e->ksc[1], e->kstamp, e->xlate_gen);
+}
+
 uam_block *uam_tcache_lookup(uam_tcache *tc, uint64_t pc, unsigned priv, uint32_t xlate_gen)
 {
     return uam_tcache_find(tc, pc, priv, xlate_gen, NULL);
@@ -286,8 +302,10 @@ find_slow(uam_tcache *tc, uint64_t pc, unsigned priv, uint64_t key, uint32_t xla
                 const bool all = blk->n_pages > 0 && scope[0] && (!two || scope[1]);
                 e->ksc[0] = all ? scope[0] : 0;
                 e->ksc[1] = all && two ? scope[1] : 0;
-                if (all)
+                if (all) {
                     e->kstamp = uam_cpu_keep_stamp(kept);
+                    tc->kept_any = true;
+                }
             }
             found = e;
             break;
