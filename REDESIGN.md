@@ -5988,6 +5988,43 @@ translations). No time a guest sees moves; the cycle rows' emitted code differs 
 the bridges' names. `clock=cycle` over the instruction clock: havoc 0.97, i2s 0.99,
 trim 0.98 (were 0.70, 0.70, 0.54 measured again).
 
+**C6 landed** (2026-12-16, ABI 62): the Z80's T-states and the CIP-51's system clocks.
+`04d33ea` the Z80 table in the lifter (main and ED opcode maps; DD/FD the main figure plus
+4, the (IX+d) forms 19 and their INC/DEC 23; CB 8, (HL) 15, BIT (HL) 12; DDCB 23, BIT 20;
+a prefix that does nothing 4; an undefined ED 8), set on the IMARK where the block charges
+costs, and the dynamic costs as COSTs under the instruction's own condition before its
+exits: JR cc and DJNZ +5, CALL cc +7, RET cc +6, a repeating block instruction +5 each
+time it repeats; `a9d37c2`, `12e99e8` `-o clock=insn|cycle|unit` and `-o osc=` on
+`z80-ref` (on `cycle` the root is the oscillator, 4000000 Hz by default, `hart0.clock` at
+its rate charging the table, the CTC on that clock); `dfd3d4e` `selftest-cycles` (a
+sequence of 1136 T-states timed twice by the CTC at two phases, a delay loop of 7618
+T-states with 10 CTC interrupts, a JR spin counted in time), rows on both models;
+`045dae9` the CIP-51 column (`UAM_MCS51_TIMING_CIP51`, a new value of the existing
+member, no layout change; divider 1) and its taken branches, one clock more under the
+branch's condition (`mcs51_taken[column]`); `600597f` `clock=cycle` takes `cip51`: the
+hart counts system clocks at the oscillator's rate and Timer 0/1 a twelfth of them on a
+node `timer.clock` (the prescaler at reset; the clock-control register is not modelled);
+`f35e343` `selftest-cycles-cip51` (a sequence of 169 clocks run 12 times so a count of the
+/12 timer is exact at any phase: 173; a delay loop of 25003 clocks with 10 Timer 0
+interrupts) and the CIP-51 self-test on the cycle clock. Both pins were transcribed apart
+from the lifter (`cycles_z80_manual.inc`, `cycles_cip51_manual.inc`) and every opcode runs
+alone both ways on both backends (615371 and 46216 checks); 23 single-line mutants all
+caught. As landed: the Z80 models share one table, so its config gains no member (19.5's
+"each model config gains a member" not followed); interrupt acceptance costs no T-states
+on either ISA, as C5; HALT costs 4, then the idle catch-up. **Not met:** spin skipping on
+Z80 loops: every Z80 instruction advances R, so a JR or DJNZ self-loop writes a register
+each pass and `uam_spin_candidate` refuses it on any clock (`JR $` for 10^8 instructions
+2.31 s skipping, 2.30 s not; the 8051's `SJMP $` 0.004 s against 1.72 s); widening the
+detection is outside step 6 (19.1) and would touch the default path, so the JR loop's time
+is pinned without it. And the Z80 fuzz target on `clock=cycle` runs at 0.52 of the
+instruction clock's havoc throughput (i2s 0.82, trim 0.93) at the same plain speed, while
+`clock=unit` on the same machinery reaches 0.99: the table's costs of 4 to 23 a
+instruction make it, not yet traced. For the checkpoint. Default rows: the identity gate's
+196 files and the emitted code's 136 of f64a39e's rows are identical (12 and 6 new, the
+three new cycle rows); OS images x86 0.996 to 1.005, ppc 0.987 to 1.000, mips 0.998 to
+1.009; fuzz rv32 havoc 0.998. Z80 kernels on `clock=cycle` over the default: geomean
+1.040, worst 1.072; the 8051 fuzz target havoc 0.97, i2s 0.98, trim 0.98.
+
 C1 and C2 are independent of the JIT and land before anything a guest can see. The ABI
 moves in C1, C2, C3, C5 and C7 (five times; C5 and C7 only if a model config gains its
 member, 19.5); each takes the next number when it lands. Step 5 left the ABI at 58, so
