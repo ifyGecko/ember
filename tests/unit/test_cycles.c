@@ -8,7 +8,8 @@
  *   - a timer's deadline and the time limit, on a clock of ratio 1 and of 2/3 (the first
  *     cycle at whose tick they are due, and the conversions both ways);
  *   - the instruction bound (-n) exact whatever the costs, and anchored: the same stops on
- *     both backends;
+ *     both backends; at costs above one, stops at the ends of blocks but the last, as many
+ *     blocks as the instruction clock runs;
  *   - an idle skip to a timer, and a spin loop skipped at its own pass cost in time;
  *   - a device's stall, real for the hart's accesses and not a tool's;
  *   - the time read from within a block (the root's, a node's, a device's), every ratio;
@@ -163,11 +164,16 @@ typedef struct probedev {
     uint64_t    root_at[4], node_at[4];
 } probedev;
 
+static uint64_t fire_log[256];   /* the hart's cycles at each firing (test_bound_blocks) */
+static unsigned n_fire_log;
+
 static void probe_fire(void *ctx)
 {
     probedev *p = ctx;
     p->fires++;
     p->fired_cycles = uam_hart_cycles(uam_machine_hart(p->m, 0));
+    if (n_fire_log < UAM_ARRAY_LEN(fire_log))
+        fire_log[n_fire_log++] = p->fired_cycles;
     p->fired_now = uam_clock_now(uam_machine_clock(p->m));
     woken = true;
     if (p->period)
@@ -514,6 +520,130 @@ static void test_bound(void)
     printf("bound: the same stops on both backends (%u differ)\n", differ);
 }
 
+/* The cycles of the first n instructions of a loop of six whose pass p (from 1) costs
+ * cost[i] + (i == dyn ? p : 0) for its instruction i (the model). */
+static uint64_t loop_cycles(const unsigned cost[6], unsigned dyn, uint64_t n)
+{
+    uint64_t c = 0;
+    for (uint64_t i = 0; i < n; i++)
+        c += cost[i % 6] + (i % 6 == dyn ? i / 6 + 1 : 0);
+    return c;
+}
+
+/* The instruction bound by whole blocks (run.c, bound_by_blocks): at costs above one, a
+ * dynamic one among them, a run to n stops at the ends of blocks only and, the last time, at
+ * n, so it runs as many blocks as the instruction clock does, the cycles those instructions
+ * cost, on both backends and at both ratios; a hop counts at the size of the largest block
+ * (a block of eight and one of three). A dynamic cost before the last instruction may stop
+ * the last block sooner (the second loop): then the run goes on from there, as exact. A timer
+ * fires at the cycles it fires at with no bound. */
+static void test_bound_blocks(void)
+{
+    /* x1 counts the passes; CYC costs one more than x1 */
+    const uint32_t loop[] = { INSN(NOP, 0, 3), INSN(NOP, 0, 2), INSN(ADDI, 1, 1),
+                              INSN(NOP, 0, 4), INSN(CYC, 1, 0), INSN(J, 0, -5) };
+    static const unsigned loop_cost[6] = { 3, 2, 1, 4, 1, 1 };
+    const uint32_t early[] = { INSN(ADDI, 1, 1), INSN(CYC, 1, 0), INSN(NOP, 0, 3),
+                               INSN(NOP, 0, 2), INSN(NOP, 0, 5), INSN(J, 0, -5) };
+    static const unsigned early_cost[6] = { 1, 1, 3, 2, 5, 1 };
+    /* eight NOPs (one block, the toy's longest), then ADDI, CYC, J back: 8 + 3 */
+    const uint32_t two[] = { INSN(NOP, 0, 2), INSN(NOP, 0, 3), INSN(NOP, 0, 2), INSN(NOP, 0, 5),
+                             INSN(NOP, 0, 2), INSN(NOP, 0, 2), INSN(NOP, 0, 7), INSN(NOP, 0, 2),
+                             INSN(ADDI, 1, 1), INSN(CYC, 1, 0), INSN(J, 0, -10) };
+    static const uint32_t ratio[][2] = { { 1, 1 }, { 1, 12 } };
+    const bool was = jit_on;
+    for (size_t r = 0; r < UAM_ARRAY_LEN(ratio); r++) {
+        for (uint64_t n = 1; n < 500; n += 1 + n / 7) {
+            for (int b = 0; b < 2; b++) {
+                jit_on = b;
+                uam_exec_stats st;
+                rig g = rig_new(ratio[r][0], ratio[r][1], false, loop, UAM_ARRAY_LEN(loop));
+                uam_stop_reason why = uam_machine_run(g.m, n);
+                uam_hart_get_stats(g.h, &st);
+                CHECK(why == UAM_STOP_INSN_LIMIT && icount(&g) == n
+                      && cycles(&g) == loop_cycles(loop_cost, 4, n)
+                      && st.blocks_executed == (n + 5) / 6,
+                      "%u/%u loop -n %llu: %s at %llu, %llu cycles (%llu), %llu blocks",
+                      ratio[r][0], ratio[r][1], ULL(n), uam_stop_reason_str(why), ULL(icount(&g)),
+                      ULL(cycles(&g)), ULL(loop_cycles(loop_cost, 4, n)),
+                      ULL(st.blocks_executed));
+                rig_free(&g);
+
+                g = rig_new(ratio[r][0], ratio[r][1], false, early, UAM_ARRAY_LEN(early));
+                why = uam_machine_run(g.m, n);
+                CHECK(why == UAM_STOP_INSN_LIMIT && icount(&g) == n
+                      && cycles(&g) == loop_cycles(early_cost, 1, n),
+                      "%u/%u early -n %llu: %s at %llu, %llu cycles (%llu)", ratio[r][0],
+                      ratio[r][1], ULL(n), uam_stop_reason_str(why), ULL(icount(&g)),
+                      ULL(cycles(&g)), ULL(loop_cycles(early_cost, 1, n)));
+                rig_free(&g);
+
+                g = rig_new(ratio[r][0], ratio[r][1], false, two, UAM_ARRAY_LEN(two));
+                why = uam_machine_run(g.m, n);
+                uam_hart_get_stats(g.h, &st);
+                uint64_t c = 0;
+                for (uint64_t i = 0; i < n; i++)
+                    c += i % 11 < 8 ? ((const unsigned[]){ 2, 3, 2, 5, 2, 2, 7, 2 })[i % 11]
+                       : i % 11 == 9 ? 1 + i / 11 + 1 : 1;
+                CHECK(why == UAM_STOP_INSN_LIMIT && icount(&g) == n && cycles(&g) == c
+                      && st.blocks_executed == n / 11 * 2 + (n % 11 > 8 ? 2 : n % 11 > 0),
+                      "%u/%u two blocks -n %llu: %s at %llu, %llu cycles (%llu), %llu blocks",
+                      ratio[r][0], ratio[r][1], ULL(n), uam_stop_reason_str(why),
+                      ULL(icount(&g)), ULL(cycles(&g)), ULL(c), ULL(st.blocks_executed));
+                rig_free(&g);
+            }
+        }
+        /* with a timer: it fires where it fires in a run with no bound, as many times as
+         * that run's firings come before the bound's cycles (the loop fires what is due
+         * after it checks the bound) */
+        for (int b = 0; b < 2; b++) {
+            jit_on = b;
+            uint64_t ref[256];
+            unsigned n_ref;
+            {
+                rig g = rig_new(ratio[r][0], ratio[r][1], false, loop, UAM_ARRAY_LEN(loop));
+                g.p->period = 97;
+                uam_clock_arm(g.p->clk, &g.p->t, 97);
+                n_fire_log = 0;
+                uam_machine_run(g.m, 600);
+                n_ref = n_fire_log;
+                memcpy(ref, fire_log, sizeof(ref));
+                rig_free(&g);
+            }
+            CHECK(n_ref > 4 && n_ref < UAM_ARRAY_LEN(fire_log), "%u firings", n_ref);
+            for (uint64_t n = 1; n < 500; n += 1 + n / 9) {
+                rig g = rig_new(ratio[r][0], ratio[r][1], false, loop, UAM_ARRAY_LEN(loop));
+                g.p->period = 97;
+                uam_clock_arm(g.p->clk, &g.p->t, 97);
+                n_fire_log = 0;
+                const uam_stop_reason why = uam_machine_run(g.m, n);
+                unsigned want = 0;
+                while (want < n_ref && ref[want] < cycles(&g))
+                    want++;
+                CHECK(why == UAM_STOP_INSN_LIMIT && icount(&g) == n
+                      && cycles(&g) == loop_cycles(loop_cost, 4, n) && n_fire_log == want
+                      && !memcmp(fire_log, ref, want * sizeof(*ref)),
+                      "%u/%u timer -n %llu: %s at %llu, %llu cycles, %u firings (%u)",
+                      ratio[r][0], ratio[r][1], ULL(n), uam_stop_reason_str(why),
+                      ULL(icount(&g)), ULL(cycles(&g)), n_fire_log, want);
+                rig_free(&g);
+            }
+        }
+        /* in pieces: every piece ends at its bound */
+        for (int b = 0; b < 2; b++) {
+            jit_on = b;
+            rig g = rig_new(ratio[r][0], ratio[r][1], false, two, UAM_ARRAY_LEN(two));
+            bool exact = true;
+            for (uint64_t i = 1; i <= 60 && exact; i++)
+                exact = uam_machine_run(g.m, i) == UAM_STOP_INSN_LIMIT
+                        && icount(&g) == i * (i + 1) / 2;
+            CHECK(exact, "%u/%u pieces: at %llu", ratio[r][0], ratio[r][1], ULL(icount(&g)));
+            rig_free(&g);
+        }
+    }
+    jit_on = was;
+}
+
 /* ---- idle and stall --------------------------------------------------------------------- */
 
 static void test_idle_stall(void)
@@ -845,6 +975,7 @@ int main(void)
         test_snapshots();
     }
     test_bound();
+    test_bound_blocks();
     test_fit();
     CHECK(n_native > 0, "blocks run natively on the JIT: %llu", ULL(n_native));
     printf("test_cycles: %d checks, %d failed\n", n_checks, n_failed);
