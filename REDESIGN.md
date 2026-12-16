@@ -5270,20 +5270,24 @@ uint64_t   uam_hart_cycles(const uam_hart *h);
 ```
 
 ```c
-/* cpu.h, in uam_cpu after icount. */
+/* cpu.h, in uam_cpu as today. */
 uint64_t icount;          /* instructions issued (IMARKs executed), on every clock */
-uint64_t cycles;          /* on a cycle clock: this hart's time, in its clock's cycles */
 /* The deadline and native stop, in the unit the hart's clock counts: instructions on
  * the instruction clock, cycles on a cycle clock. */
 uint64_t icount_deadline;
 bool     exit_request;
 uint64_t icount_stop;
+...
+/* cpu.h, last in uam_cpu. */
+uint64_t cycles;          /* on a cycle clock: this hart's time, in its clock's cycles */
 ```
 
 The two fields keep their names (16.1's rule against renaming without a change of
 state; on the instruction clock their meaning is today's), and the comment states the
 unit. `uam_cpu_request_exit` (`include/uam/cpu.h:442-447`) is unchanged. The new field
-moves `uam_cpu`'s layout: ABI.
+goes at the end of `uam_cpu`, not after `icount`: there it would move offsets native code
+uses and change default rows' emitted bytes, which 19.15 forbids (C0's prototype and C1
+place it last). It changes `uam_cpu`'s size: ABI.
 
 At sealing, a hart whose clock is a cycle clock gets `x->cycles = true` in its translator
 (`uam_exec`); the run loop, the interpreter and the JIT choose their form from it
@@ -5884,6 +5888,14 @@ check and the `--stats` additions it relies on are step 5's, and C0 builds neith
 **C0 landed** (2026-12-15): the pins (`dc0a4f8`, `b1c3974`; the `cut` suite, one test
 per single-hart gate row, 39 rows), identical on two runs and under AArch64; the forms
 measured and L chosen (19.7, figures there); no ABI, layout or emitted-code change.
+
+**C1 landed** (2026-12-15, ABI 59): `cpu->cycles` and the timer's `clock` and `due`, each
+last in its struct; rules, the link node and the host loop on clock calls (two core-side
+ones beside clock.h's, `uam_clock_skip_to` and `uam_clock_next_other`); the `sched.h`
+comment corrected; the interpreter's cycle form built from `interp.c` in a unit of its own
+(`interp_cycles.c`) and the run loop's body in `run_loop.inc`, included twice, the cycle
+form unreachable. `interp.c`'s and `run.c`'s objects disassemble as before; the gate, the
+emitted code and the pins identical; bench and fuzz A/B within noise.
 
 C1 and C2 are independent of the JIT and land before anything a guest can see. The ABI
 moves in C1, C2, C3, C5 and C7 (five times; C5 and C7 only if a model config gains its
