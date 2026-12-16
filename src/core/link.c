@@ -40,8 +40,7 @@ struct uam_link_node {
     char            name[UAM_LINK_NAME_MAX];
     uam_link_port **ports;
     unsigned        n_ports;
-    uam_clock      *clock;
-    uam_sched      *sched;         /* clock's scheduler */
+    uam_clock      *clock;         /* NULL: no clock (yet) */
     uint64_t        tick_hz, unit_hz;
     uam_link_sync   sync;
     const uam_link_transport *ops;
@@ -80,13 +79,13 @@ uint64_t uam_link_node_to_ticks(const uam_link_node *n, uint64_t time)
 
 uint64_t uam_link_node_time(const uam_link_node *n)
 {
-    return n->sched ? uam_link_node_from_ticks(n, uam_sched_now(n->sched)) : 0;
+    return n->clock ? uam_link_node_from_ticks(n, uam_clock_now(n->clock)) : 0;
 }
 
 /* Messages are delivered at their time (not on arrival). */
 static bool stamped(const uam_link_node *n)
 {
-    return n->sched && n->sync != UAM_LINK_FREE;
+    return n->clock && n->sync != UAM_LINK_FREE;
 }
 
 bool uam_link_node_timed(const uam_link_node *n)
@@ -193,14 +192,14 @@ static bool pend_insert(uam_link_node *n, qmsg q)
 
 static void arm_delivery(uam_link_node *n)
 {
-    if (!n->sched)
+    if (!n->clock)
         return;
     if (!n->n_pend) {
-        uam_timer_cancel(n->sched, &n->deliver_t);
+        uam_clock_cancel(n->clock, &n->deliver_t);
         return;
     }
     if (!n->deliver_t.armed || n->deliver_t.when > n->pend[0].tick)
-        uam_timer_arm(n->sched, &n->deliver_t, n->pend[0].tick);
+        uam_clock_arm(n->clock, &n->deliver_t, n->pend[0].tick);
 }
 
 /* Hand over everything due. A delivery is the last thing to happen at its tick:
@@ -209,10 +208,9 @@ static void arm_delivery(uam_link_node *n)
 static void delivery_fire(void *ctx)
 {
     uam_link_node *n = ctx;
-    uam_sched *s = n->sched;
-    uint64_t now = uam_sched_now(s);
-    if (s->head && s->head->when <= now) {
-        uam_timer_arm(s, &n->deliver_t, s->head->when);
+    uint64_t now = uam_clock_now(n->clock), next = uam_clock_next(n->clock);
+    if (next <= now) {
+        uam_clock_arm(n->clock, &n->deliver_t, next);
         return;
     }
     size_t due = 0;
@@ -238,8 +236,8 @@ static uam_status enqueue(uam_link_port *p, const uam_link_msg *m, uint64_t tick
         return UAM_ERR_INVALID;
     if (!copy_msg(&q, m))
         return UAM_ERR_NOMEM;
-    uint64_t now = n->sched ? uam_sched_now(n->sched) : 0;
-    if (n->sched && tick >= now && tick != 0) {
+    uint64_t now = n->clock ? uam_clock_now(n->clock) : 0;
+    if (n->clock && tick >= now && tick != 0) {
         if (!pend_insert(n, q)) {
             free_msg(&q);
             return UAM_ERR_NOMEM;
@@ -247,7 +245,7 @@ static uam_status enqueue(uam_link_port *p, const uam_link_msg *m, uint64_t tick
         arm_delivery(n);
         return UAM_OK;
     }
-    if (may_be_late && n->sched && tick && tick < now) {
+    if (may_be_late && n->clock && tick && tick < now) {
         q.m.flags |= UAM_LINK_F_LATE;
         p->st.late++;
     }
@@ -319,9 +317,9 @@ static void retry_fire(void *ctx)
 
 void uam_link_port_retry(uam_link_port *p, uint64_t ticks)
 {
-    uam_sched *s = p->node->sched;
-    if (s && !p->retry_t.armed)
-        uam_timer_arm(s, &p->retry_t, uam_sched_now(s) + (ticks ? ticks : 1));
+    uam_clock *c = p->node->clock;
+    if (c && !p->retry_t.armed)
+        uam_clock_arm(c, &p->retry_t, uam_clock_now(c) + (ticks ? ticks : 1));
 }
 
 bool uam_link_port_attached(const uam_link_port *p) { return p->receive != NULL; }
@@ -455,21 +453,19 @@ uam_link_port *uam_link_node_port(const uam_link_node *n, unsigned index)
 /* A node that waits for grants keeps a timer at the tick it may not pass. */
 static void arm_grant(uam_link_node *n)
 {
-    if (!n->sched)
+    if (!n->clock)
         return;
     if (!uam_link_node_timed(n) || n->grant_tick == UINT64_MAX)
-        uam_timer_cancel(n->sched, &n->grant_t);
+        uam_clock_cancel(n->clock, &n->grant_t);
     else
-        uam_timer_arm(n->sched, &n->grant_t, n->grant_tick);
+        uam_clock_arm(n->clock, &n->grant_t, n->grant_tick);
 }
 
 uam_status uam_link_node_set_clock(uam_link_node *n, uam_clock *clock, uint64_t tick_hz)
 {
-    uam_sched *sched = clock ? uam_clock_sched(clock) : NULL;
-    if (!n || !sched || !tick_hz || (n->sched && n->sched != sched))
+    if (!n || !clock || !tick_hz || (n->clock && n->clock != clock))
         return UAM_ERR_INVALID;
     n->clock = clock;
-    n->sched = sched;
     n->tick_hz = tick_hz;
     n->grant_tick = uam_link_node_to_ticks(n, n->grant_time);
     arm_grant(n);
@@ -480,14 +476,13 @@ uam_clock *uam_link_node_clock(const uam_link_node *n) { return n->clock; }
 
 void uam_link_node_clear_clock(uam_link_node *n)
 {
-    if (!n || !n->sched)
+    if (!n || !n->clock)
         return;
-    uam_timer_cancel(n->sched, &n->deliver_t);
-    uam_timer_cancel(n->sched, &n->grant_t);
+    uam_clock_cancel(n->clock, &n->deliver_t);
+    uam_clock_cancel(n->clock, &n->grant_t);
     for (unsigned i = 0; i < n->n_ports; i++)
-        uam_timer_cancel(n->sched, &n->ports[i]->retry_t);
+        uam_clock_cancel(n->clock, &n->ports[i]->retry_t);
     n->clock = NULL;
-    n->sched = NULL;
     n->tick_hz = 0;
 }
 
@@ -583,7 +578,7 @@ void uam_link_node_grant(uam_link_node *n, uint64_t time)
         return;
     n->grant_time = time;
     n->grant_tick = uam_link_node_to_ticks(n, time);
-    if (n->sched && n->grant_t.armed)
+    if (n->clock && n->grant_t.armed)
         arm_grant(n);
 }
 
@@ -594,8 +589,8 @@ void uam_link_node_set_lost(uam_link_node *n)
     if (n->lost || !n->ops)
         return;
     n->lost = true;
-    if (n->sched)
-        uam_timer_cancel(n->sched, &n->grant_t);
+    if (n->clock)
+        uam_clock_cancel(n->clock, &n->grant_t);
     port_events(n, UAM_LINK_EV_DOWN);
     if (n->lost_fn)
         n->lost_fn(n->lost_ctx);
@@ -662,7 +657,7 @@ static void grant_fire(void *ctx)
     uam_link_node *n = ctx;
     if (!uam_link_node_timed(n))
         return;
-    uint64_t now = uam_sched_now(n->sched);
+    uint64_t now = uam_clock_now(n->clock);
     if (n->grant_tick > now) {          /* moved while the timer was due */
         arm_grant(n);
         return;
@@ -677,30 +672,27 @@ static void grant_fire(void *ctx)
     if (ok)
         arm_grant(n);
     else                                 /* asked to stop: the run ends within a block */
-        uam_timer_arm(n->sched, &n->grant_t, now + 1);
+        uam_clock_arm(n->clock, &n->grant_t, now + 1);
 }
 
 /* The earliest timer other than the grant timer. */
 static uint64_t next_own_event(const uam_link_node *n)
 {
-    for (const uam_timer *t = n->sched->head; t; t = t->next)
-        if (t != &n->grant_t)
-            return t->when;
-    return UINT64_MAX;
+    return uam_clock_next_other(n->clock, &n->grant_t);
 }
 
 int uam_link_node_idle(uam_link_node *n, uint64_t limit, bool promise)
 {
     if (!uam_link_node_timed(n))
         return 0;
-    uam_sched *s = n->sched;
-    uint64_t now = uam_sched_now(s), g = n->grant_tick, event = next_own_event(n);
+    uam_clock *c = n->clock;
+    uint64_t now = uam_clock_now(c), g = n->grant_tick, event = next_own_event(n);
     if (event <= g)
         return 0;
-    uam_timer_cancel(s, &n->grant_t);
+    uam_clock_cancel(c, &n->grant_t);
     if (now < g) {
-        uam_sched_skip_to(s, g < limit ? g : limit);
-        now = uam_sched_now(s);
+        uam_clock_skip_to(c, g < limit ? g : limit);
+        now = uam_clock_now(c);
     }
     if (now < g || now >= limit) {
         arm_grant(n);
@@ -854,5 +846,5 @@ void uam_link_node_restore(uam_link_node *n, uam_state_reader *r)
     n->grant_tick = uam_link_node_to_ticks(n, n->grant_time);
     /* Saved without a hub, restored with one that keeps time: start waiting. */
     if (!grant_armed && uam_link_node_timed(n) && n->grant_tick != UINT64_MAX)
-        uam_timer_arm(n->sched, &n->grant_t, n->grant_tick);
+        uam_clock_arm(n->clock, &n->grant_t, n->grant_tick);
 }

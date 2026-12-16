@@ -518,3 +518,12 @@ uint64_t uam_clock_now(const uam_clock *c)                    { return uam_sched
 void     uam_clock_arm(uam_clock *c, uam_timer *t, uint64_t when) { uam_timer_arm(c->sched, t, when); }
 void     uam_clock_cancel(uam_clock *c, uam_timer *t)         { uam_timer_cancel(c->sched, t); }
 uint64_t uam_clock_next(const uam_clock *c)                   { return uam_sched_next(c->sched); }
+void     uam_clock_skip_to(uam_clock *c, uint64_t when)       { uam_sched_skip_to(c->sched, when); }
+
+uint64_t uam_clock_next_other(const uam_clock *c, const uam_timer *t)
+{
+    for (const uam_timer *p = c->sched->head; p; p = p->next)
+        if (p != t)
+            return p->when;
+    return UINT64_MAX;
+}

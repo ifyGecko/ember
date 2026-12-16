@@ -48,6 +48,13 @@ typedef struct uam_sched {
 void     uam_sched_init(uam_sched *s, const uint64_t *icount);
 /* The scheduler behind a clock (the machine's: uam_machine_clock). */
 uam_sched *uam_clock_sched(uam_clock *c);
+/* Two clock calls beside clock.h's, for the core's own users that keep time without a
+ * device (the link node): they name the clock, never its scheduler.
+ * uam_clock_skip_to: time skips forward to `when` while the machine idles (as
+ * uam_sched_skip_to). uam_clock_next_other: the earliest armed deadline of a timer other
+ * than `t`, or UINT64_MAX. */
+void     uam_clock_skip_to(uam_clock *c, uint64_t when);
+uint64_t uam_clock_next_other(const uam_clock *c, const uam_timer *t);
 void     uam_sched_set_kick(uam_sched *s, uam_sched_kick_fn fn, void *ctx);
 
 /* uam_sched_skip_to saturates at UAM_SCHED_TIME_MAX (clock.h). */
