@@ -6025,6 +6025,34 @@ three new cycle rows); OS images x86 0.996 to 1.005, ppc 0.987 to 1.000, mips 0.
 1.009; fuzz rv32 havoc 0.998. Z80 kernels on `clock=cycle` over the default: geomean
 1.040, worst 1.072; the 8051 fuzz target havoc 0.97, i2s 0.98, trim 0.98.
 
+**C6b landed** (2026-12-16, ABI 62): the Z80 fuzz target's havoc bar, at its edge. The
+cause, measured: no timer runs in that target, so every round of a timed-out exec ended at
+the instruction bound, a time bound that the Z80's costs of 4 to 23 reach part-way through
+a block, about sixty times an exec, each at a new pc; the target's library code shares a
+64-byte line with a variable written every exec, so its page's blocks are dropped every
+exec and those stops were translated again each time (2.5 times the instruction clock's
+translations; translation four fifths of an exec). `b67400c` where the bound is what stops
+a hart whose blocks charge costs, the run loop bounds it by whole blocks: a block that fits
+runs with the timers' deadline only and chains into as many more as fit at the size of the
+largest block the hart translated (`uam_exec.max_guest`, at the end of the struct); the
+block the limit falls inside runs alone, to a deadline at the start of the instruction it
+stops at, from the block's static costs. Every run stops at its bound with the cycles it
+had, timers fire where they fired, the translations are the instruction clock's; no
+emitted code changes. `d800cf0` three costed loops to bounds 1 to 500, with dynamic costs
+before and after the bound's instruction, blocks of two sizes, a timer and runs in pieces,
+at 1 and 1/12, both backends (12 of 13 single-line mutants caught, the 13th equivalent:
+`<` for `<=` where the two deadlines are equal; 272 failures on 8d3727f).
+Departure: at costs above one the bound is by whole blocks, not only a time bound (19.6;
+still no instruction compare in native code). `clock=cycle` over the instruction clock, 12
+rounds: havoc 0.953 (0.941 in an earlier set), i2s 0.970, trim 0.931 (were 0.395, 0.811,
+0.933); 8051 havoc 0.978, i2s 0.972, trim 0.968. **Not met:** trim, and havoc with no
+margin: the rest is the cycle form's dearer translation (about 3 %, made large by the
+target's retranslation) and its dynamic costs (about 3 %). Left open: native help (a hop
+budget refilled from a bridge), folding a guarded COST into the exit after it, or placing
+that target's code off the written line. Default rows: identity 196 and code 136 files
+identical to 8d3727f; OS images 0.991 to 1.007; fuzz rv32 havoc 1.004; Z80 kernels on
+`clock=cycle` over the default geomean 1.029, worst 1.066.
+
 C1 and C2 are independent of the JIT and land before anything a guest can see. The ABI
 moves in C1, C2, C3, C5 and C7 (five times; C5 and C7 only if a model config gains its
 member, 19.5); each takes the next number when it lands. Step 5 left the ABI at 58, so
