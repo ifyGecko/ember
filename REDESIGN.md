@@ -5897,6 +5897,16 @@ comment corrected; the interpreter's cycle form built from `interp.c` in a unit 
 form unreachable. `interp.c`'s and `run.c`'s objects disassemble as before; the gate, the
 emitted code and the pins identical; bench and fuzz A/B within noise.
 
+**C2 landed** (2026-12-16, ABI 60): clock nodes on any machine (`uam_clock_node`,
+`_node_set`, `_gate`, `_parent`, `_rate`, and `uam_clock_node_set_parent` beside them),
+their fit rules and run-time refusals; epochs and the exact rescale in the scheduler
+(`f6e0937`, `1511b6f`); `clock/NAME` records and each saved timer's clock index and count,
+written only where nodes are placed (`585f6b8`). `test_clock_tree` checks count and tick
+against a 256-bit reference, random trees under random changes, gates and reparenting
+against a tick-by-tick model, and snapshot round trips; `test_seal` the fit rules. Parked
+timers wait at `UINT64_MAX`, not `UAM_SCHED_TIME_MAX`, which time reaches. No in-tree
+board places a node; the gate, the emitted code and the pins identical.
+
 C1 and C2 are independent of the JIT and land before anything a guest can see. The ABI
 moves in C1, C2, C3, C5 and C7 (five times; C5 and C7 only if a model config gains its
 member, 19.5); each takes the next number when it lands. Step 5 left the ABI at 58, so
