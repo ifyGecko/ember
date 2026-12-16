@@ -184,13 +184,19 @@ uint64_t uam_clock_count_at(const uam_clock *c, uint64_t T);
 uint64_t uam_clock_tick_of(const uam_clock *c, uint64_t cnt);
 /* A cycle clock: the first of its counts at whose tick the timeline is at or past T (its
  * epoch's c0 if T is at or before t0): count(T - 1) + 1 by the epoch, the hart's deadline
- * for a timer due at T. Saturating at UINT64_MAX. */
+ * for a timer due at T. Saturating at UINT64_MAX. Inline at ratio 1 (no division) and at
+ * a whole divider (a division in 64 bits); uam_cycle_first_ratio otherwise. */
 uint64_t uam_cycle_first_ratio(const uam_cycle_node *cc, uint64_t T);
 static inline uint64_t uam_cycle_first(const uam_cycle_node *cc, uint64_t T)
 {
     const uam_node_clock *c = &cc->node;
-    if (c->num != c->den)
-        return uam_cycle_first_ratio(cc, T);
+    if (c->num != c->den) {
+        if (c->num != 1 || T <= c->t0)
+            return uam_cycle_first_ratio(cc, T);
+        /* a whole divider: count(T - 1) + 1 in 64 bits (< 2^64 / den + c0 + 1) */
+        const uint64_t r = (T - 1 - c->t0) / c->den;
+        return r >= UINT64_MAX - c->c0 ? UINT64_MAX : c->c0 + r + 1;
+    }
     if (T <= c->t0)   /* ratio 1: no division */
         return c->c0;
     return T - c->t0 > UINT64_MAX - c->c0 ? UINT64_MAX : c->c0 + (T - c->t0);
@@ -210,11 +216,30 @@ static inline void uam_cycle_catch_up(uam_sched *s, uam_cycle_node *cc)
         return;
     uam_cycle_catch_up_moved(s, cc);
 }
+/* uam_clock_tick_of of a cycle clock: its first tick at count `cyc`. At a whole divider
+ * (num 1: a clock at 1/den of the root, an 8051's twelfth) a multiply, t0 + (cyc - c0) *
+ * den, saturating as uam_clock_tick_of does (uam_cycle_tick_whole); at any other ratio
+ * the division. */
+static inline uint64_t uam_cycle_tick_whole(const uam_cycle_node *cc, uint64_t cyc)
+{
+    const uam_node_clock *c = &cc->node;
+    if (cyc <= c->c0)
+        return c->t0;
+    uint64_t d, r;
+    if (__builtin_mul_overflow(cyc - c->c0, c->den, &d) || __builtin_add_overflow(d, c->t0, &r))
+        return UINT64_MAX;
+    return r;
+}
+static inline uint64_t uam_cycle_tick(const uam_cycle_node *cc, uint64_t cyc)
+{
+    return cc->node.num == 1 ? uam_cycle_tick_whole(cc, cyc)
+                             : uam_clock_tick_of(&cc->node.clock, cyc);
+}
 /* The hart's cycles moved (a cost, a stall): the timeline with them. */
 static inline void uam_cycle_moved(uam_cycle_node *cc)
 {
     if (cc->shadow)
-        cc->tl = uam_clock_tick_of(&cc->node.clock, *cc->cycles);
+        cc->tl = uam_cycle_tick(cc, *cc->cycles);
 }
 
 /* Arm t on node c for its count `due` (clock.h: uam_clock_arm on a node). */

@@ -261,6 +261,58 @@ static void test_exact(void)
     printf("count/tick: %u mismatches against the reference\n", mism);
 }
 
+/* A cycle clock's tick of a count and first count at or past a tick (sched.h: the multiply
+ * and the 64-bit division at a whole divider, the 128-bit paths at any other ratio)
+ * against the reference: tick(c), and count(T - 1) + 1 past t0. */
+static void test_cycle_exact(void)
+{
+    uam_sched s;
+    uam_sched_init(&s, NULL);
+    uam_clock root = { .sched = &s };
+    uam_cycle_node cc = { .node = { .clock = { .brick = { .type = &uam_cycle_clock_type },
+                                               .sched = &s },
+                                    .parent = &root, .running = true } };
+    static const uint64_t dens[] = { 1, 2, 3, 12, 32, 1000, 0xffffffffu, UINT64_MAX / 3,
+                                     UINT64_MAX };
+    unsigned mism = 0, whole = 0;
+    for (int i = 0; i < 200000; i++) {
+        uam_node_clock *c = &cc.node;
+        if (rnd() % 4) {   /* a whole divider */
+            c->num = 1;
+            c->den = rnd() & 1 ? dens[rnd() % UAM_ARRAY_LEN(dens)] : 1 + pick(UINT64_MAX - 1);
+            whole++;
+        } else {
+            uint64_t a = pick(UINT64_MAX) | 1, b = pick(UINT64_MAX) | 1;
+            c->num = a < b ? a : b;
+            c->den = a < b ? b : a;
+        }
+        c->t0 = pick(UINT64_MAX);
+        c->c0 = pick(UINT64_MAX);
+        const uint64_t cnt = rnd() & 1 ? c->c0 + pick(UINT64_MAX) : pick(UINT64_MAX);
+        const uint64_t wt = ref_tick(c->t0, c->c0, c->num, c->den, cnt);
+        const uint64_t gt = uam_cycle_tick(&cc, cnt);
+        mism += gt != wt;
+        CHECK(gt == wt, "cycle tick: t0 %llu c0 %llu %llu/%llu c %llu: %llu, the reference %llu",
+              (unsigned long long)c->t0, (unsigned long long)c->c0, (unsigned long long)c->num,
+              (unsigned long long)c->den, (unsigned long long)cnt, (unsigned long long)gt,
+              (unsigned long long)wt);
+        const uint64_t T = rnd() & 1 ? c->t0 + pick(UINT64_MAX) : pick(UINT64_MAX);
+        uint64_t wf = c->c0;
+        if (T > c->t0) {
+            wf = ref_count(c->t0, c->c0, c->num, c->den, T - 1);
+            wf = wf == UINT64_MAX ? UINT64_MAX : wf + 1;
+        }
+        const uint64_t gf = uam_cycle_first(&cc, T);
+        mism += gf != wf;
+        CHECK(gf == wf, "cycle first: t0 %llu c0 %llu %llu/%llu T %llu: %llu, the reference %llu",
+              (unsigned long long)c->t0, (unsigned long long)c->c0, (unsigned long long)c->num,
+              (unsigned long long)c->den, (unsigned long long)T, (unsigned long long)gf,
+              (unsigned long long)wf);
+    }
+    printf("cycle tick/first: %u mismatches against the reference (%u at whole dividers)\n",
+           mism, whole);
+}
+
 /* ---- a machine with a random tree, and the model ---------------------------------------- */
 
 #define MAXC 8     /* clocks: 0 the root, then nodes */
@@ -1035,6 +1087,7 @@ static void test_snapshots(void)
 int main(void)
 {
     test_exact();
+    test_cycle_exact();
     test_refusals();
     test_tree();
     test_limits();
