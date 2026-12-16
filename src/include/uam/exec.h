@@ -377,6 +377,9 @@ uam_status      uam_run_add(uam_run *r, uam_exec *x);
 /* Run the harts until something stops them. max_insns (every hart's instructions
  * together) = 0 means no limit. */
 uam_stop_reason uam_run_harts(uam_run *r, uint64_t max_insns);
+/* The same for a machine whose hart counts on a cycle clock (run_cycles.c): the run loop's
+ * cycle form, the clock following the hart's time. */
+uam_stop_reason uam_run_harts_cycles(uam_run *r, uint64_t max_insns);
 /* Request a stop. Safe to call from a device, a hook, or a signal handler. From
  * a device or a hook whichever hart runs stops at the next instruction boundary. So it
  * does for a signal handler under the interpreter; native code learns of a request made

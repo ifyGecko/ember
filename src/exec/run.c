@@ -1,5 +1,9 @@
 /*
  * run.c - The hart run loop (uam/exec.h).
+ *
+ * Built twice: here for harts on the instruction clock, and by run_cycles.c with
+ * UAM_RUN_CYCLES 1 for a hart on a cycle clock (REDESIGN 19.6), which compiles only the
+ * run loop and what it calls (each public function but uam_run_harts is this unit's).
  */
 #include <stdlib.h>
 #include <string.h>
@@ -10,6 +14,10 @@
 #include "jit.h"
 #include "spin.h"
 
+#ifndef UAM_RUN_CYCLES
+#define UAM_RUN_CYCLES 0
+#endif
+
 #define DEFAULT_MAX_BLOCK_INSNS 32u
 /* Without a host poll to bound it, the blocks native code may chain through before it
  * comes back to the run loop. Nothing a block does needs the bound (whatever the run loop
@@ -17,6 +25,7 @@
  * code sees it only here. */
 #define CHAIN_MAX 4096u
 
+#if !UAM_RUN_CYCLES   /* the cycle unit (run_cycles.c) builds the run loop alone */
 const char *uam_stop_reason_str(uam_stop_reason r)
 {
     switch (r) {
@@ -57,6 +66,7 @@ const char *uam_exc_kind_str(uam_exc_kind k)
     }
     return "?";
 }
+#endif
 
 /* uam_tcache_page_fn: the physical page a block at pc fetches its page i from now (the
  * first instruction's page, and the next page for a block that crosses into it). */
@@ -86,6 +96,7 @@ static void on_code_write(void *ctx, uint64_t page)
     uam_cpu_request_exit(x->cpu);
 }
 
+#if !UAM_RUN_CYCLES
 uam_status uam_exec_init(uam_exec *x, uam_cpu *cpu, uam_sched *sched)
 {
     memset(x, 0, sizeof(*x));
@@ -183,6 +194,7 @@ bool uam_exec_set_jit(uam_exec *x, bool on)
     uam_exec_flush(x);   /* recompile everything through the new backend */
     return x->use_jit;
 }
+#endif
 
 /* ---- the run state ------------------------------------------------------- */
 
@@ -197,6 +209,7 @@ static void clock_on(uam_sched *s, const uint64_t *count)
     s->idle = now - *count;   /* modulo 2^64 */
 }
 
+#if !UAM_RUN_CYCLES
 /* Hart `cpu` runs next: the clock counts its instructions; NULL: none runs, the
  * clock stands still. */
 static void run_on(uam_run *r, uam_cpu *cpu)
@@ -204,7 +217,20 @@ static void run_on(uam_run *r, uam_cpu *cpu)
     clock_on(r->sched, cpu ? &cpu->icount : &standing_still);
     r->running = cpu;
 }
+#else
+/* Hart `cpu`, on a cycle clock, runs next: the timeline follows its time (run_cycles.c);
+ * NULL: none runs, the clock stands still. */
+static void run_on(uam_run *r, uam_cpu *cpu)
+{
+    if (cpu)
+        cycles_on(r, cpu);
+    else
+        clock_on(r->sched, &standing_still);
+    r->running = cpu;
+}
+#endif
 
+#if !UAM_RUN_CYCLES
 void uam_run_init(uam_run *r, uam_sched *sched)
 {
     memset(r, 0, sizeof(*r));
@@ -261,9 +287,11 @@ void uam_exec_request_fault_stop(uam_exec *x, uint64_t *pc_out)
 {
     uam_exec_request_stop_at_fault(x, pc_out, UAM_STOP_GUARD);
 }
+#endif
 
 /* ---- execution history ------------------------------------------------- */
 
+#if !UAM_RUN_CYCLES
 uam_status uam_exec_set_history(uam_exec *x, uint32_t n)
 {
     uam_hist_entry *h = NULL;
@@ -280,6 +308,7 @@ void uam_exec_history_clear(uam_exec *x)
 {
     x->hist_n = x->hist_pos = 0;
 }
+#endif
 
 static void hist_add(uam_exec *x, uam_hist_kind kind, uam_exc_kind exc, uint64_t pc, uint64_t a,
                      uint64_t b)
@@ -291,6 +320,7 @@ static void hist_add(uam_exec *x, uam_hist_kind kind, uam_exc_kind exc, uint64_t
         x->hist_n++;
 }
 
+#if !UAM_RUN_CYCLES
 size_t uam_exec_history(const uam_exec *x, uam_hist_entry *out, size_t max)
 {
     size_t n = x->hist_n < max ? x->hist_n : max;
@@ -300,6 +330,7 @@ size_t uam_exec_history(const uam_exec *x, uam_hist_entry *out, size_t max)
         out[i] = x->hist[(start + i) % x->hist_cap];
     return n;
 }
+#endif
 
 /* The name a trace gives a processor: its hart's, "cpuN" for one of no hart. */
 static const char *cpu_name(const uam_cpu *cpu, char *buf, size_t n)
@@ -311,6 +342,7 @@ static const char *cpu_name(const uam_cpu *cpu, char *buf, size_t n)
     return buf;
 }
 
+#if !UAM_RUN_CYCLES
 void uam_exec_history_print(const uam_exec *x, FILE *out, const char *prefix)
 {
     if (!x->hist)
@@ -338,6 +370,7 @@ void uam_exec_history_print(const uam_exec *x, FILE *out, const char *prefix)
         }
     }
 }
+#endif
 
 /* A requested fault stop (uam_exec_request_fault_stop): at the faulting instruction
  * when the block raised `exc`, else where the block left the processor. */
@@ -352,6 +385,7 @@ static uam_stop_reason fault_stopped(uam_exec *x, const uam_exception *exc)
     return x->fault_stop_why;
 }
 
+#if !UAM_RUN_CYCLES
 void uam_exec_request_call(uam_exec *x, uam_pc_hook_fn fn, void *ctx)
 {
     uam_cpu_request_exit(x->cpu);
@@ -373,6 +407,7 @@ void uam_exec_cancel_call(uam_exec *x, uam_pc_hook_fn fn, void *ctx)
         return;
     }
 }
+#endif
 
 /* The requested calls (uam_exec_request_call), between blocks. True: a callee stops the run. */
 static bool called(uam_exec *x)
@@ -387,6 +422,7 @@ static bool called(uam_exec *x)
     return stop;
 }
 
+#if !UAM_RUN_CYCLES
 void uam_run_request_reset(uam_run *r, uam_reset_kind kind)
 {
     /* The kind kept is the widest requested in the same window: a system reset subsumes
@@ -416,9 +452,11 @@ void uam_run_set_host(uam_run *r, const uam_run_host *host)
     if (!r->host.poll_interval)
         r->host.poll_interval = 1024;
 }
+#endif
 
 /* ---- PC hooks ---------------------------------------------------------- */
 
+#if !UAM_RUN_CYCLES
 static unsigned hook_bit(uint64_t pc)
 {
     return (unsigned)(((pc >> 1) * UINT64_C(0x9E3779B97F4A7C15)) >> 54); /* 0..1023 */
@@ -516,6 +554,7 @@ bool uam_exec_remove_pass(uam_exec *x, const uam_pass *p)
     }
     return false;
 }
+#endif
 
 /* Run the registered passes over a new block. A pass may only insert ops, so the guest
  * instruction count must survive it; the block is verified after each pass. */
@@ -905,6 +944,7 @@ static bool deliver(uam_exec *x, const uam_exception *exc)
     return true;
 }
 
+#if !UAM_RUN_CYCLES
 int uam_exec_add_exc_hook(uam_exec *x, uam_exc_hook_fn fn, void *ctx)
 {
     return fn ? uam_subs_add(&x->exc_hooks, (uam_sub_fn)fn, NULL, ctx) : -1;
@@ -934,6 +974,7 @@ void uam_exec_remove_cpu_observer(uam_exec *x, int id)
 {
     uam_subs_remove(&x->cpu->obs, id);
 }
+#endif
 
 static bool trace_block(const uam_exec *x, uint64_t pc)
 {
@@ -1119,32 +1160,26 @@ static __attribute__((noinline, cold)) bool do_reset(uam_run *c, uam_exec *x)
 
 /* Run x's processor until `limit` (its icount) or a stop. In a slice (smp),
  * reaching the limit is STOP_SLICE and waiting is STOP_IDLE: the caller
- * decides. Requests, the host bridge and resets are the run state's. */
+ * decides. Requests, the host bridge and resets are the run state's. In the cycle unit
+ * (run_cycles.c) the same loop with `cyc` true: the cycle form, for a hart on a cycle
+ * clock (run_loop.inc). Each form in a unit of its own: this one is compiled exactly as
+ * before, the compiler deciding what to inline into it with one caller of each helper in
+ * view. */
 static uam_stop_reason run_loop(uam_exec *x, uint64_t limit, uint64_t tlimit, bool smp)
 {
-    const bool cyc = false;
-#include "run_loop.inc"
-}
-
-/* The cycle form, the same loop with `cyc` true (run_loop.inc). Nothing calls it yet: a
- * hart on a cycle clock, whose slices would choose it, comes with the cycle clock (C3).
- * Every build compiles it; having no caller it is not emitted, so run_loop is compiled
- * exactly as before, the compiler deciding what to inline into it with one caller of each
- * helper in view. */
-static __attribute__((unused)) uam_stop_reason
-run_loop_cycles(uam_exec *x, uint64_t limit, uint64_t tlimit, bool smp)
-{
-    const bool cyc = true;
+    const bool cyc = UAM_RUN_CYCLES;
 #include "run_loop.inc"
 }
 
 /* ---- multiprocessor scheduling ------------------------------------------ */
 
+#if !UAM_RUN_CYCLES
 bool uam_exec_instrumented(const uam_exec *x)
 {
     return x->n_hooks || x->n_passes || x->exc_hooks.live || x->irq_hooks.live
         || x->cpu->obs.live || x->hist || x->cov_pass || x->cmp_pass || x->frame_pass;
 }
+#endif
 
 static uam_stop_reason run_smp(uam_run *x, uint64_t max_insns)
 {

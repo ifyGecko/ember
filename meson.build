@@ -72,7 +72,8 @@ core_src = files('src/core/common.c', 'src/core/bus.c', 'src/core/sched.c', 'src
   'src/core/regs.c', 'src/core/regs_names.c')
 exec_src = files('src/exec/interp.c', 'src/exec/tcache.c', 'src/exec/run.c', 'src/exec/cpu.c',
   'src/exec/jit.c', 'src/exec/jit_x86.c', 'src/exec/jit_a64.c', 'src/exec/coverage.c',
-  'src/exec/cmp.c', 'src/exec/frames.c', 'src/exec/spin.c', 'src/exec/interp_cycles.c')
+  'src/exec/cmp.c', 'src/exec/frames.c', 'src/exec/spin.c', 'src/exec/interp_cycles.c',
+  'src/exec/run_cycles.c')
 analysis_src = files('analysis/cov.c', 'analysis/cmp.c', 'analysis/frames.c')
 loader_src = files('src/loader/loader.c')
 machine_src = files('src/machine/machine.c', 'src/machine/world.c', 'src/machine/world_link.c',
