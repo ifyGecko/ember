@@ -787,6 +787,16 @@ if have_z80
      ['1', '5000', '100000', '180200', '180400', '180600', '180700']],
     ['z80-selftest-cmos', uam_run, 'z80-ref', fw_z80['selftest-cmos'], ['777', '180500', '--', '-o', 'model=cmos']],
   ]
+  # On a cycle clock (REDESIGN 19.12): the instruction timing measured with the CTC. (The
+  # self-test's own interrupt checks count on a CTC period of 64 instructions, shorter in
+  # T-states than its service routine: it does not run on a cycle clock.)
+  cycle = ['-o', 'clock=cycle']
+  foreach m : z80_models
+    runs += [['z80', 'selftest-cycles-' + m, uam_run, ['-b', 'z80-ref', '-o', 'model=' + m, '--stats'] + cycle,
+              fw_z80['selftest-cycles'], both]]
+    snapshots += [['z80-selftest-cycles-' + m, uam_run, 'z80-ref', fw_z80['selftest-cycles'],
+                   ['1', '500', '1000', '1500', '2500', '4000', '5000', '--', '-o', 'model=' + m] + cycle]]
+  endforeach
 endif
 if have_z80_fuzz
   fuzzes += [['z80', 'z80-ref', [fw_z80_fuzz[0].full_path()], no_traps + {'FUZZ_CHECK_ARGS': '--ram 0xFF00'}, [fw_z80_fuzz]]]

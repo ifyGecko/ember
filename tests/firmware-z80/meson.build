@@ -1,6 +1,7 @@
 # The Z80 self-test, once per z80-ref model (boards/z80_ref.c), assembled with sdasz80: the
 # model's part, the common part and the generated vectors, as one source, linked at 0 into
-# a raw image. The fuzz target is built with SDCC's z80 port and our start code (crt0.s)
+# a raw image. selftest-cycles.s, on its own: the instruction timing, measured with the
+# CTC (on z80-ref with -o clock=cycle). The fuzz target is built with SDCC's z80 port and our start code (crt0.s)
 # instead of its own: fuzztarget.bin and its symbols (fuzztarget.bin.syms, for
 # tests/fuzz/fuzz-check.sh).
 
@@ -32,6 +33,16 @@ if have_z80
         "$makebin" -p -s 65536 "$work/selftest.ihx" "$bin"
         ''', 'sh', sdasz80, sdldz80, makebin, '@INPUT@', '@PRIVATE_DIR@', '@OUTPUT@'])}
   endforeach
+  fw_z80 += {'selftest-cycles': custom_target('z80-selftest-cycles',
+    output: 'selftest-cycles.bin',
+    input: 'selftest-cycles.s',
+    command: [sh, '-ec', '''
+      sdas=$1 sdld=$2 makebin=$3 src=$4 work=$5 bin=$6
+      mkdir -p "$work"
+      "$sdas" -l -o "$work/selftest-cycles.rel" "$src"
+      "$sdld" -m -i "$work/selftest-cycles.ihx" "$work/selftest-cycles.rel" > /dev/null
+      "$makebin" -p -s 65536 "$work/selftest-cycles.ihx" "$bin"
+      ''', 'sh', sdasz80, sdldz80, makebin, '@INPUT@', '@PRIVATE_DIR@', '@OUTPUT@'])}
   foreach name, t : fw_z80
     firmware_all += t
   endforeach
