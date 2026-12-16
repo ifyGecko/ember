@@ -752,6 +752,14 @@ if have_mcs51
     snapshots += [['mcs51-selftest-cycles-' + m, uam_run, 'mcs51-ref', fw_mcs51['selftest-cycles'],
                    ['1', '300', '420', '470', '900', '1600', '1910', '--', '-o', 'model=' + m] + cycle]]
   endforeach
+  # The CIP-51's timing, its taken branches included, measured with Timer 0, and its
+  # self-test with the timers counting twelfths of the system clock.
+  runs += [['mcs51', 'selftest-cycles-cip51', uam_run, ['-b', 'mcs51-ref', '-o', 'model=cip51', '--stats'] + cycle,
+            fw_mcs51['selftest-cycles-cip51'], both]]
+  runs += [['mcs51', 'selftest-cip51-cycle', uam_run, ['-b', 'mcs51-ref', '-o', 'model=cip51', '--stats'] + cycle,
+            fw_mcs51['selftest-cip51'], both]]
+  snapshots += [['mcs51-selftest-cycles-cip51', uam_run, 'mcs51-ref', fw_mcs51['selftest-cycles-cip51'],
+                 ['1', '300', '700', '1100', '2500', '6000', '9000', '--', '-o', 'model=cip51'] + cycle]]
 endif
 if have_mcs51_fuzz
   fuzzes += [['mcs51', 'mcs51-ref', [fw_mcs51_fuzz[0].full_path()], no_traps, [fw_mcs51_fuzz]]]

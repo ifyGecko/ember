@@ -2,7 +2,7 @@
 # the common part, the model's part and the generated arithmetic vectors, as one source.
 # The CIP-51 image also carries three code banks (bank.asm, laid out by mkimage.py).
 # selftest-cycles.asm, on its own: the instruction timing, measured with Timer 0 (on
-# mcs51-ref with -o clock=cycle).
+# mcs51-ref with -o clock=cycle); selftest-cycles-cip51.asm the same on the CIP-51.
 # The fuzz target is built with SDCC: fuzztarget.bin and its symbols (fuzztarget.bin.syms,
 # for tests/fuzz/fuzz-check.sh).
 
@@ -49,6 +49,9 @@ if have_mcs51
       command: [python, files('mkimage.py'), '@OUTPUT@', '@INPUT@']),
     'selftest-cycles': custom_target('mcs51-selftest-cycles',
       output: 'selftest-cycles.bin', input: 'selftest-cycles.asm',
+      command: [as31_cmd, '@OUTPUT@', '@INPUT@', '-Fbin']),
+    'selftest-cycles-cip51': custom_target('mcs51-selftest-cycles-cip51',
+      output: 'selftest-cycles-cip51.bin', input: 'selftest-cycles-cip51.asm',
       command: [as31_cmd, '@OUTPUT@', '@INPUT@', '-Fbin']),
   }
   foreach name, t : fw_mcs51
