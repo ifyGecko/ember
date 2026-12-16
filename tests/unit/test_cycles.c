@@ -458,7 +458,8 @@ static void test_deadlines(void)
  * the hart ran, not on where the run loop came round. The interpreter comes round after
  * every block, the JIT after a chain of them; both stop at the same instructions, so they
  * execute the same blocks, and every run ends at exactly its bound. With a timer firing
- * on the way (the loop comes round for it too), at ratio 1 and 1/12. */
+ * on the way (the loop comes round for it too), at ratio 1 and 1/12; at a cost of one the
+ * stops are the instruction clock's. */
 static void test_bound(void)
 {
     const uint32_t code[] = { INSN(NOP, 0, 3), INSN(NOP, 0, 2), INSN(ADDI, 1, 1),
@@ -492,6 +493,20 @@ static void test_bound(void)
                       "%llu and %llu on the JIT", ratio[r][0], ratio[r][1], timer, ULL(n),
                       ULL(cyc[0]), ULL(st[0].blocks_executed), ULL(cyc[1]),
                       ULL(st[1].blocks_executed));
+                /* at a cost of one, cycles - icount stays put: the bound's deadline is the
+                 * bound, and a run stops only at the ends of the loop's six-instruction block
+                 * and at its bound, as on the instruction clock */
+                for (int b = 0; !timer && b < 2; b++) {
+                    jit_on = b;
+                    rig g = rig_new(ratio[r][0], ratio[r][1], true, code, UAM_ARRAY_LEN(code));
+                    CHECK(uam_machine_run(g.m, n) == UAM_STOP_INSN_LIMIT && icount(&g) == n,
+                          "unit cost -n %llu", ULL(n));
+                    uam_hart_get_stats(g.h, &st[b]);
+                    CHECK(st[b].blocks_executed == (n + 5) / 6,
+                          "%u/%u unit cost %s -n %llu: %llu blocks", ratio[r][0], ratio[r][1],
+                          b ? "jit" : "interp", ULL(n), ULL(st[b].blocks_executed));
+                    rig_free(&g);
+                }
             }
         }
     }
