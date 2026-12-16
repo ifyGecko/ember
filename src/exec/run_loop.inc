@@ -8,9 +8,10 @@
  *
  * and in which `cyc` is a compile-time constant. The two forms differ only where time is
  * the hart's: the deadline is in its cycles, the instruction limit becomes a time bound,
- * a spin pass counts its cycles, and blocks run on the interpreter's cycle form. On a
- * cycle clock the timeline follows the hart's time (sched.h, uam_cycle_node): whenever it
- * moved without the hart (an idle skip, a skip from outside), the hart catches up first.
+ * a spin pass counts its cycles, and blocks run in the cycle form of the JIT or of the
+ * interpreter. On a cycle clock the timeline follows the hart's time (sched.h,
+ * uam_cycle_node): whenever it moved without the hart (an idle skip, a skip from outside),
+ * the hart catches up first.
  */
     uam_cpu *cpu = x->cpu;
     const uam_isa *isa = cpu->isa;
@@ -220,7 +221,7 @@
          * (jit.h, chaining) while nothing would make this loop act differently:
          * up to the next host poll, and never while tracing blocks. */
         uam_block_result r;
-        if (!cyc && blk->backend && blk->backend != UAM_JIT_INTERP) {
+        if (blk->backend && blk->backend != UAM_JIT_INTERP) {
             uam_jit_chain ch = { .budget = 0, .link = false };
             if (x->chain && !(x->trace & UAM_TRACE_BLOCKS) && !x->hist) {
                 ch.budget = !c->host.poll ? CHAIN_MAX
@@ -230,14 +231,18 @@
                 ch.link = !(x->n_hooks && uam_exec_has_pc_hook(x, blk->guest_pc))
                           && !(spin && *spin > 0);
             }
+#if UAM_RUN_CYCLES
+            uam_jit_run_cycles(x->jit, blk, x->temps, &ch, &r);
+#else
             uam_jit_run(x->jit, blk, x->temps, &ch, &r);
+#endif
             x->stats.blocks_native += 1 + ch.hops;
             x->stats.blocks_executed += ch.hops;
             x->stats.blocks_chained += ch.hops;
             if (c->host.poll)
                 c->blocks_since_poll += ch.hops;
         }
-        else if (cyc)   /* no native code counts cycles (the JIT declines, C4 adds it) */
+        else if (cyc)   /* a block the JIT did not compile, in the interpreter's cycle form */
             r = uam_interp_block_cycles(cpu, blk, &isa->helpers, x->temps);
         else
             r = uam_interp_block(cpu, blk, &isa->helpers, x->temps);

@@ -612,6 +612,100 @@ static void ic_rebase(uam_jit *j)
     g8(j, 0x49); g8(j, 0x29); g8(j, 0xCD);                         /* sub r13, rcx */
 }
 
+/*
+ * The cycle form (REDESIGN 19.7, form L; j->cyc): r13 = cycles - ic_base at the start of
+ * the current instruction, whose static cost j->cp is pending, and j->ck IMARKs whose
+ * count cpu->icount does not hold yet. Each way out of native code settles both.
+ */
+
+/* r13 += c: inc for 1, else add; lea (keeps the host flags) if `flags` */
+static void r13_add(uam_jit *j, int64_t c, bool flags)
+{
+    if (!c)
+        return;
+    if (flags) {
+        g8(j, 0x4D); g8(j, 0x8D);                                  /* lea r13, [r13+c] */
+        if (fits_s8(c)) { g8(j, 0x6D); g8(j, (uint8_t)c); }
+        else { g8(j, 0xAD); g32(j, (uint32_t)c); }
+    } else if (c == 1) {
+        g8(j, 0x49); g8(j, 0xFF); modrm_reg(j, 0, R13);            /* inc r13 */
+    } else {
+        g8(j, 0x49);
+        if (fits_s8(c)) { g8(j, 0x83); modrm_reg(j, 0, R13); g8(j, (uint8_t)c); }   /* add r13, c */
+        else { g8(j, 0x81); modrm_reg(j, 0, R13); g32(j, (uint32_t)c); }
+    }
+}
+/* add qword [r14+icount], k */
+static void icount_add(uam_jit *j, int64_t k)
+{
+    if (!k)
+        return;
+    g8(j, 0x49);
+    if (fits_s8(k)) { g8(j, 0x83); modrm_mem(j, 0, R14, CPU(icount)); g8(j, (uint8_t)k); }
+    else { g8(j, 0x81); modrm_mem(j, 0, R14, CPU(icount)); g32(j, (uint32_t)k); }
+}
+/* A way out of native code: the pending cost and count settled (the emitter's own stay
+ * pending: the code that follows is on another path). */
+static void cyc_settle(uam_jit *j)
+{
+    r13_add(j, j->cp, false);
+    icount_add(j, j->ck);
+}
+/* Before a bridge: cpu->cycles = ic_base + r13 + cp, the count settled. Clobbers rax. */
+static void cyc_flush(uam_jit *j)
+{
+    ld_mem(j, RAX, RBX, OFF(ic_base));
+    if (j->cp) {                                                   /* lea rax, [rax+r13+cp] */
+        g8(j, 0x4A); g8(j, 0x8D);
+        if (fits_s8(j->cp)) { g8(j, 0x44); g8(j, 0x28); g8(j, (uint8_t)j->cp); }
+        else { g8(j, 0x84); g8(j, 0x28); g32(j, j->cp); }
+    } else {
+        rex(j, 1, 1, 0, 0); g8(j, 0x01); modrm_reg(j, R13, RAX);   /* add rax, r13 */
+    }
+    st_mem(j, RAX, R14, CPU(cycles));
+    icount_add(j, j->ck);
+}
+/* After a bridge (the reloading rebase): r13 = cpu->cycles - cpu->icount_stop, so that
+ * whatever the bridge did to the hart's time (a stall, an exit request) is seen at the
+ * next stop test. Clobbers rcx, not rax (the bridge's result). */
+static void cyc_reload(uam_jit *j)
+{
+    ld_mem(j, R13, R14, CPU(cycles));
+    ld_mem(j, RCX, R14, CPU(icount_stop));
+    st_mem(j, RCX, RBX, OFF(ic_base));
+    g8(j, 0x49); g8(j, 0x29); g8(j, 0xCD);                         /* sub r13, rcx */
+}
+/* After a bridge's fault test (the epilogue takes the settled state): a path that joins
+ * one which did not call the bridge (an inline access, a false guard) has the cost and
+ * count pending again; otherwise nothing is pending from here on. */
+static void cyc_after(uam_jit *j, bool repend)
+{
+    if (repend) {
+        r13_add(j, -(int64_t)j->cp, false);
+        icount_add(j, -(int64_t)j->ck);
+    } else {
+        j->cp = j->ck = 0;
+    }
+}
+/* Around a bridge that may read time: the form's flush and rebase. */
+static void br_flush(uam_jit *j)
+{
+    if (j->cyc)
+        cyc_flush(j);
+    else
+        ic_flush(j);
+}
+static void br_rebase(uam_jit *j)
+{
+    if (j->cyc)
+        cyc_reload(j);
+    else
+        ic_rebase(j);
+}
+/* call jit_br_<f>, or on a cycle translation jit_brc_<f> */
+#define call_bridge_t(j, f) \
+    do { if ((j)->cyc) call_bridge(j, jit_brc_##f); else call_bridge(j, jit_br_##f); } while (0)
+
 /* Before a bridge call that may fault: jc->site = the current instruction's site
  * record (one per instruction, emitted after the code). Clobbers rax. */
 static void emit_site(uam_jit *j)
@@ -858,8 +952,17 @@ static void emit_chain(uam_jit *j, const uam_block *blk, uam_ref target, unsigne
     if (!fixed)
         load_operand(j, RCX, blk, target, aw);                      /* rcx = the target pc */
     /* if (icount >= icount_stop (exit request or deadline)) goto out */
-    g8(j, 0x4D); g8(j, 0x85); g8(j, 0xED);                          /* test r13, r13 */
-    const size_t stop = jcc_fwd(j, 0x89);                           /* jns */
+    size_t stop;
+    if (j->cyc && j->cp) {   /* the cycle form: settled, the test is the next one's start */
+        icount_add(j, j->ck);
+        r13_add(j, j->cp, false);
+        stop = jcc_fwd(j, 0x8D);                                    /* jge */
+    } else {
+        if (j->cyc)
+            icount_add(j, j->ck);
+        g8(j, 0x4D); g8(j, 0x85); g8(j, 0xED);                      /* test r13, r13 */
+        stop = jcc_fwd(j, 0x89);                                    /* jns */
+    }
     /* if (!chain_left--) goto spent: the hop is counted here, and given back on a miss */
     g8(j, 0x83); modrm_mem(j, 5, RBX, OFF(chain_left)); g8(j, 1);   /* sub dword [chain_left], 1 */
     const size_t spent = jcc_fwd(j, 0x82);                          /* jb */
@@ -933,9 +1036,11 @@ bool jit_host_pure_inline(const uam_jit *j, uam_opcode op)
     }
 }
 
-static bool op_supported(uam_opcode op)
+static bool op_supported(const uam_jit *j, uam_opcode op)
 {
     switch (op) {
+    case UAM_OP_COST:   /* only on a block of a hart that charges costs (ir.h) */
+        return j->cyc;
     case UAM_OP_IMARK: case UAM_OP_GET: case UAM_OP_PUT: case UAM_OP_LD: case UAM_OP_ST:
     case UAM_OP_EXIT: case UAM_OP_COV: case UAM_OP_CMPLOG: case UAM_OP_FRAME:
         return true;
@@ -1419,7 +1524,7 @@ bool jit_host_compile(uam_jit *j, const uam_block *blk)
     const unsigned aw = blk->addr_width;
     for (uint32_t i = 0; i < blk->n_insn; i++) {
         uam_opcode op = (uam_opcode)blk->insn[i].op;
-        if (!op_supported(op))
+        if (!op_supported(j, op))
             return false;
     }
 
@@ -1436,7 +1541,10 @@ bool jit_host_compile(uam_jit *j, const uam_block *blk)
     ld_mem(j, RBP, RBX, OFF(temps));
     ld_mem(j, R14, RBX, OFF(cpu));
     ld_mem(j, R15, RBX, OFF(regfile));
-    ld_mem(j, R13, R14, CPU(icount));              /* r13 = icount - ic_base (kept in a register) */
+    if (j->cyc)
+        ld_mem(j, R13, R14, CPU(cycles));          /* r13 = cycles - ic_base */
+    else
+        ld_mem(j, R13, R14, CPU(icount));          /* r13 = icount - ic_base (kept in a register) */
     rex(j, 1, 1, 0, 0); g8(j, 0x2B); modrm_mem(j, R13, RBX, OFF(ic_base));
     j->body_off = j->n;                            /* chained jumps enter here */
 
@@ -1509,9 +1617,12 @@ bool jit_host_compile(uam_jit *j, const uam_block *blk)
             const bool brk = in->flags & UAM_IMARK_BREAK;
             const bool check = !first && !cont && !brk;
             if (!first && !cont && brk) {
+                if (j->cyc)
+                    cyc_settle(j);
                 set_res_pc_imm(j, UAM_BR_INTERRUPTED, pc);
                 epi[n_epi++] = jmp_fwd(j);
             }
+            const bool at_first = first;
             first = false;
             /* A continuation keeps the parent of the instruction it continues. */
             j->cur.parent_pc = cont ? j->cur.parent_pc : pc;
@@ -1519,6 +1630,25 @@ bool jit_host_compile(uam_jit *j, const uam_block *blk)
             j->cur.cont = cont;
             j->cur_emitted = false;
             jit_mark(j, MK_IMARK_PC, i);
+            if (j->cyc) {
+                /* The cycle form: the previous instruction's cost makes r13 this one's
+                 * start, which the stop test compares (stop if start >= stop); this one's
+                 * cost is pending until the next IMARK. The first adds nothing (its start
+                 * is the block's); a bridge before leaves nothing pending (cp 0). */
+                if (at_first) {
+                } else if (!check) {
+                    r13_add(j, j->cp, j->flag_temp != UAM_REF_NONE);
+                } else if (j->cp) {
+                    r13_add(j, j->cp, false);                        /* inc / add r13, cp */
+                    jit_stub_add(j, blk, jcc_fwd(j, 0x8D), pc, i);   /* jge */
+                } else {
+                    g8(j, 0x4D); g8(j, 0x85); g8(j, 0xED);           /* test r13, r13 */
+                    jit_stub_add(j, blk, jcc_fwd(j, 0x89), pc, i);   /* jns */
+                }
+                j->cp = uam_imark_cost(in);
+                j->ck++;
+                break;
+            }
             if (j->flag_temp != UAM_REF_NONE) {   /* keep the flags (a CONT imark: no check) */
                 g8(j, 0x4D); g8(j, 0x8D); g8(j, 0x6D); g8(j, 0x01);  /* lea r13, [r13+1] */
             } else {
@@ -1529,6 +1659,19 @@ bool jit_host_compile(uam_jit *j, const uam_block *blk)
              * back and replays the deferred writes still pending. */
             if (check)
                 jit_stub_add(j, blk, jcc_fwd(j, 0x8F), pc, i);       /* jg */
+            break;
+        }
+        case UAM_OP_COST: {   /* a cycle translation only (op_supported): r13 += a. No
+                               * compare's flags live across it (jit_fusable), so an add. */
+            const opnd o = opnd_of(j, blk, in->a, W);
+            if (o.kind == O_IMM && o.imm <= INT32_MAX) {
+                r13_add(j, (int64_t)o.imm, false);
+            } else {
+                const int r = o.kind == O_REG ? o.reg : RAX;
+                if (o.kind != O_REG)
+                    load(j, RAX, o, W);
+                rex(j, 1, r >= 8, 0, 1); g8(j, 0x01); modrm_reg(j, r, R13);   /* add r13, r */
+            }
             break;
         }
         case UAM_OP_GET:
@@ -1569,7 +1712,7 @@ bool jit_host_compile(uam_jit *j, const uam_block *blk)
                     patch(j, miss[k]);
             }
             jit_mark(j, MK_SLOW, i);
-            ic_flush(j);                                /* the bridge may read time */
+            br_flush(j);                                /* the bridge may read time */
             if (emit_replays(j, blk, i, MK_SLOW) || ra != RDX)
                 load(j, RDX, ao, aw);                   /* rdx = addr (again) */
             emit_site(j);
@@ -1578,10 +1721,12 @@ bool jit_host_compile(uam_jit *j, const uam_block *blk)
             mov_rr(j, RDI, RBX);
             mov_imm(j, RDX, in->flags);
             mov_imm(j, RCX, size);
-            call_bridge(j, jit_br_load);
-            ic_rebase(j);
+            call_bridge_t(j, load);
+            br_rebase(j);
             g8(j, 0x85); modrm_reg(j, RAX, RAX);        /* test eax, eax */
             epi[n_epi++] = jcc_fwd(j, 0x85);            /* jnz epilogue (fault) */
+            if (j->cyc)
+                cyc_after(j, fast || guarded);
             jit_ra_save(j, true);
             ld_mem(j, rd, RBX, OFF(scratch));
             if (fast)
@@ -1592,7 +1737,7 @@ bool jit_host_compile(uam_jit *j, const uam_block *blk)
             if (in->flags & UAM_ACC_X) {               /* store-conditional: always the bridge */
                 load_operand(j, R11, blk, in->b, W);
                 load_operand(j, RDX, blk, in->a, aw);
-                ic_flush(j);
+                br_flush(j);
                 emit_site(j);
                 jit_ra_save(j, false);
                 mov_rr(j, RSI, RDX);
@@ -1600,10 +1745,12 @@ bool jit_host_compile(uam_jit *j, const uam_block *blk)
                 mov_rr(j, RDI, RBX);
                 mov_imm(j, RCX, in->flags);
                 mov_imm(j, R8, W / 8);
-                call_bridge(j, jit_br_store_x);
-                ic_rebase(j);
+                call_bridge_t(j, store_x);
+                br_rebase(j);
                 g8(j, 0x85); modrm_reg(j, RAX, RAX);        /* test eax, eax */
                 epi[n_epi++] = jcc_fwd(j, 0x85);
+                if (j->cyc)
+                    cyc_after(j, guarded);
                 jit_ra_save(j, true);
                 if (has_dst)
                     ld_mem(j, rd, RBX, OFF(scratch));
@@ -1651,7 +1798,7 @@ bool jit_host_compile(uam_jit *j, const uam_block *blk)
                 done_code = jcc_fwd(j, 0x84);                      /* je done */
             }
             jit_mark(j, MK_SLOW, i);
-            ic_flush(j);
+            br_flush(j);
             if (emit_replays(j, blk, i, MK_SLOW))       /* r11 (the value) is kept */
                 load(j, RDX, ao, aw);                   /* rdx = addr again */
             emit_site(j);
@@ -1661,10 +1808,12 @@ bool jit_host_compile(uam_jit *j, const uam_block *blk)
             mov_rr(j, RDI, RBX);
             mov_imm(j, RCX, in->flags);
             mov_imm(j, R8, size);
-            call_bridge(j, jit_br_store);
-            ic_rebase(j);
+            call_bridge_t(j, store);
+            br_rebase(j);
             g8(j, 0x85); modrm_reg(j, RAX, RAX);        /* test eax, eax */
             epi[n_epi++] = jcc_fwd(j, 0x85);
+            if (j->cyc)
+                cyc_after(j, fast || guarded);
             jit_ra_save(j, true);
             if (fast) {
                 patch(j, done);
@@ -1681,17 +1830,19 @@ bool jit_host_compile(uam_jit *j, const uam_block *blk)
             else
                 mov_imm(j, RCX, 0);
             load_operand(j, R11, blk, in->a, aw);       /* addr */
-            ic_flush(j);
+            br_flush(j);
             emit_site(j);
             jit_ra_save(j, false);
             mov_rr(j, RSI, R11);
             mov_imm(j, R8, in->flags);
             mov_imm(j, R9, (uint32_t)op | (cas ? 0 : (uint32_t)in->aux << 8) | (uint32_t)W << 16);
             mov_rr(j, RDI, RBX);
-            call_bridge(j, jit_br_rmw);
-            ic_rebase(j);
+            call_bridge_t(j, rmw);
+            br_rebase(j);
             g8(j, 0x85); modrm_reg(j, RAX, RAX);        /* test eax, eax */
             epi[n_epi++] = jcc_fwd(j, 0x85);
+            if (j->cyc)
+                cyc_after(j, guarded);
             jit_ra_save(j, true);
             if (has_dst)
                 ld_mem(j, rd, RBX, OFF(scratch));
@@ -1707,35 +1858,41 @@ bool jit_host_compile(uam_jit *j, const uam_block *blk)
             if (j->n_slots < MAX_SLOTS) {
                 emit_chain(j, blk, in->a, aw, epi, &n_epi);
             } else {
+                if (j->cyc)
+                    cyc_settle(j);
                 set_res_pc(j, UAM_BR_NEXT, blk, in->a, aw);
                 epi[n_epi++] = jmp_fwd(j);
             }
             break;
         case UAM_OP_SYSRD:
-            ic_flush(j);
+            br_flush(j);
             emit_site(j);
             jit_ra_save(j, false);
             mov_rr(j, RDI, RBX);
             mov_imm(j, RSI, in->aux);
-            call_bridge(j, jit_br_sysrd);
-            ic_rebase(j);
+            call_bridge_t(j, sysrd);
+            br_rebase(j);
             g8(j, 0x85); modrm_reg(j, RAX, RAX);        /* test eax, eax */
             epi[n_epi++] = jcc_fwd(j, 0x85);          /* jnz epilogue (fault) */
+            if (j->cyc)
+                cyc_after(j, guarded);
             jit_ra_save(j, true);
             ld_mem(j, rd, RBX, OFF(scratch));
             mask_reg(j, rd, W);
             break;
         case UAM_OP_SYSWR:
             load_operand(j, RDX, blk, in->a, W);
-            ic_flush(j);
+            br_flush(j);
             emit_site(j);
             jit_ra_save(j, false);
             mov_rr(j, RDI, RBX);
             mov_imm(j, RSI, in->aux);
-            call_bridge(j, jit_br_syswr);
-            ic_rebase(j);
+            call_bridge_t(j, syswr);
+            br_rebase(j);
             g8(j, 0x85); modrm_reg(j, RAX, RAX);        /* test eax, eax */
             epi[n_epi++] = jcc_fwd(j, 0x85);
+            if (j->cyc)
+                cyc_after(j, guarded);
             jit_ra_save(j, true);
             break;
         case UAM_OP_HELPER: {
@@ -1743,7 +1900,7 @@ bool jit_host_compile(uam_jit *j, const uam_block *blk)
              * after the live registers are saved */
             const uam_ref args[3] = { in->a, in->b, in->c };
             const int regs[3] = { RDX, RCX, R8 };
-            ic_flush(j);
+            br_flush(j);
             emit_site(j);
             jit_ra_save(j, false);
             for (unsigned k = 0; k < 3; k++) {
@@ -1754,10 +1911,12 @@ bool jit_host_compile(uam_jit *j, const uam_block *blk)
             }
             mov_rr(j, RDI, RBX);
             mov_imm(j, RSI, in->aux);
-            call_bridge(j, jit_br_helper);
-            ic_rebase(j);
+            call_bridge_t(j, helper);
+            br_rebase(j);
             g8(j, 0x85); modrm_reg(j, RAX, RAX);        /* test eax, eax */
             epi[n_epi++] = jcc_fwd(j, 0x85);          /* jnz epilogue (fault) */
+            if (j->cyc)
+                cyc_after(j, guarded);
             jit_ra_save(j, true);
             if (has_dst)
                 ld_mem(j, rd, RBX, OFF(scratch));
@@ -1774,10 +1933,14 @@ bool jit_host_compile(uam_jit *j, const uam_block *blk)
             g8(j, 0xC7); modrm_mem(j, 0, RBX, REXC(kind)); g32(j, UAM_EXC_TRAP);
             g8(j, 0xC7); modrm_mem(j, 0, RBX, RES(trap_class)); g32(j, in->aux);
             g8(j, 0xC7); modrm_mem(j, 0, RBX, RES(kind)); g32(j, UAM_BR_TRAP);
+            if (j->cyc)
+                cyc_settle(j);
             epi[n_epi++] = jmp_fwd(j);
             break;
         case UAM_OP_WAIT:
             set_res_pc(j, UAM_BR_WAIT, blk, in->a, aw);
+            if (j->cyc)
+                cyc_settle(j);
             epi[n_epi++] = jmp_fwd(j);
             break;
         case UAM_OP_COV:
@@ -1821,7 +1984,11 @@ bool jit_host_compile(uam_jit *j, const uam_block *blk)
     jit_mark(j, MK_STUB, 0);
     for (uint32_t k = 0; k < j->n_stubs; k++) {
         patch(j, j->stubs[k].pos);
-        g8(j, 0x49); g8(j, 0xFF); modrm_reg(j, 1, R13);              /* dec r13: not executed */
+        if (j->cyc) {   /* r13 is this instruction's start: the count of those before it */
+            icount_add(j, j->stubs[k].ck);
+        } else {
+            g8(j, 0x49); g8(j, 0xFF); modrm_reg(j, 1, R13);          /* dec r13: not executed */
+        }
         /* the replay, with the temps it reads where they were at the IMARK (a replay of
          * immediates reads none) */
         jit_stub_regs(j, k, true);
@@ -1836,7 +2003,13 @@ bool jit_host_compile(uam_jit *j, const uam_block *blk)
         patch(j, epi[k]);
     free(epi);
     jit_mark(j, MK_EPILOGUE, 0);
-    ic_flush(j);
+    if (j->cyc) {   /* cpu->cycles = r13 + ic_base; the count is settled on every path */
+        ld_mem(j, RAX, RBX, OFF(ic_base));
+        rex(j, 1, 1, 0, 0); g8(j, 0x01); modrm_reg(j, R13, RAX);   /* add rax, r13 */
+        st_mem(j, RAX, R14, CPU(cycles));
+    } else {
+        ic_flush(j);
+    }
     g8(j, 0x48); g8(j, 0x83); g8(j, 0xC4); g8(j, 0x08);  /* add rsp, 8 */
     g8(j, 0x41); g8(j, 0x5F);                            /* pop r15 */
     g8(j, 0x41); g8(j, 0x5E);                            /* pop r14 */

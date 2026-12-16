@@ -12,8 +12,9 @@
  *   - a device's stall, real for the hart's accesses and not a tool's;
  *   - snapshots taken mid-run restoring to the run's continuation, on both ratios, and
  *     refused across a default machine and a cycle machine both ways;
- *   - the JIT declining the hart: the same results, nothing compiled;
  *   - sealing's refusals (no hart on a cycle clock, two harts, another machine's clock).
+ * Every case runs on the interpreter and on the JIT (whose cycle form compiles the hart's
+ * blocks, REDESIGN 19.7), to the same cycle.
  */
 #include <stdio.h>
 #include <stdlib.h>
@@ -25,12 +26,15 @@
 #include "uam/snapshot.h"
 
 static int n_checks, n_failed;
+static bool jit_on;          /* the cases' machines run on the JIT */
+static uint64_t n_native;    /* blocks the JIT ran natively, over the JIT's cases */
 
 #define CHECK(cond, ...) do {                                              \
         n_checks++;                                                        \
         if (!(cond)) {                                                     \
             n_failed++;                                                    \
-            fprintf(stderr, "FAIL %s:%d: ", __FILE__, __LINE__);           \
+            fprintf(stderr, "FAIL %s:%d (%s): ", __FILE__, __LINE__,       \
+                    jit_on ? "jit" : "interpreter");                       \
             fprintf(stderr, __VA_ARGS__);                                  \
             fputc('\n', stderr);                                           \
         }                                                                  \
@@ -260,11 +264,16 @@ static rig rig_new(uint32_t mul, uint32_t div, bool unit, const uint32_t *code, 
     }
     for (size_t i = 0; i < n; i++)
         uam_space_write(sp, 4 * i, 4, UAM_ACC_LE, code[i]);
+    if (jit_on)
+        CHECK(uam_machine_set_jit(g.m, true), "the JIT");
     return g;
 }
 
 static void rig_free(rig *g)
 {
+    uam_exec_stats st;
+    uam_hart_get_stats(g->h, &st);
+    n_native += st.blocks_native;
     tm_free(g->m);
     g->m = NULL;
 }
@@ -298,20 +307,21 @@ static void test_costs(void)
         INSN(HALT, 0, 0),     /* 1 */
     };
     const uint64_t want = 5 + 1 + 1 + 4 + 5000 + 1 + 7 + 1;
-    for (int jit = 0; jit < 2; jit++) {
+    {
         rig g = rig_new(1, 1, false, code, UAM_ARRAY_LEN(code));
         uam_machine_set_verify(g.m, true);
-        uam_machine_set_jit(g.m, jit);
         uam_stop_reason why = uam_machine_run(g.m, 0);
         CHECK(why == UAM_STOP_HALT, "halts (%s)", uam_stop_reason_str(why));
-        CHECK(cycles(&g) == want, "jit %d: costs %llu, want %llu", jit, ULL(cycles(&g)), ULL(want));
+        CHECK(cycles(&g) == want, "costs %llu, want %llu", ULL(cycles(&g)), ULL(want));
         CHECK(icount(&g) == 10, "icount %llu", ULL(icount(&g)));
         CHECK(now(&g) == want, "the timeline at ratio 1: %llu", ULL(now(&g)));
         uam_exec_stats st;
         uam_hart_get_stats(g.h, &st);
-        CHECK(st.blocks_native == 0 && st.blocks_compiled == 0,
-              "jit %d: nothing compiled (%llu, %llu)", jit, ULL(st.blocks_native),
-              ULL(st.blocks_compiled));
+        /* on the JIT every block natively, costs of each kind included */
+        CHECK(jit_on ? st.blocks_native > 0 && st.blocks_compiled > 0 && !st.blocks_interp
+                     : st.blocks_native == 0 && st.blocks_compiled == 0,
+              "compiled and run natively on the JIT only (%llu, %llu, %llu interpreted)",
+              ULL(st.blocks_native), ULL(st.blocks_compiled), ULL(st.blocks_interp));
         rig_free(&g);
     }
     /* unit cost: one per instruction */
@@ -705,11 +715,15 @@ static void test_fit(void)
 int main(void)
 {
     toy_init();
-    test_costs();
-    test_deadlines();
-    test_idle_stall();
-    test_snapshots();
+    for (int b = 0; b < 2; b++) {
+        jit_on = b;
+        test_costs();
+        test_deadlines();
+        test_idle_stall();
+        test_snapshots();
+    }
     test_fit();
+    CHECK(n_native > 0, "blocks run natively on the JIT: %llu", ULL(n_native));
     printf("test_cycles: %d checks, %d failed\n", n_checks, n_failed);
     return n_failed ? 1 : 0;
 }

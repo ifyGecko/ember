@@ -58,7 +58,10 @@
  * every call it makes into C, which is where a block's own doing can change it: a
  * request made there stops the block at the next IMARK, as on the interpreter. One made
  * from outside the run (a signal handler: uam_machine_stop) is seen when native code next
- * comes back to the run loop, which the chain budget bounds.
+ * comes back to the run loop, which the chain budget bounds. On a hart on a cycle clock
+ * the register holds its cycles instead, relative to the same stop, at the start of the
+ * instruction being run; each IMARK adds the cost of the one before it (REDESIGN 19.7,
+ * uam_jit_run_cycles).
  */
 #ifndef UAM_JIT_H
 #define UAM_JIT_H

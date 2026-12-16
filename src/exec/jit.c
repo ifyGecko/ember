@@ -1393,14 +1393,16 @@ static void compile_reset(uam_jit *j, const uam_block *blk)
 
 bool uam_jit_compile(uam_jit *j, uam_block *blk)
 {
-    /* A hart on a cycle clock runs on the interpreter's cycle form: no native code counts
-     * its cycles (REDESIGN 19.6; the JIT's cycle form is C4's). Nothing is translated. */
+    compile_reset(j, blk);
+    /* The form, per translation: a hart on a cycle clock gets the cycle form (REDESIGN
+     * 19.7; it runs through uam_jit_run_cycles), any other today's code. */
     const uam_clock *clk = j->x ? j->x->cpu->clock : NULL;   /* NULL: a bare executor */
-    if (clk && uam_clock_is_cycle(clk)) {
+    j->cyc = clk && uam_clock_is_cycle(clk);
+    j->cp = j->ck = 0;
+    if (j->cyc && !JIT_HOST_CYCLES) {
         blk->backend = UAM_JIT_INTERP;
         return true;
     }
-    compile_reset(j, blk);
     j->dset = -1;   /* jit_dset */
     if (!jit_host_compile(j, blk) || j->overflow) {
         blk->backend = UAM_JIT_INTERP;
