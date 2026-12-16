@@ -28,6 +28,15 @@ static void clock_describe(uam_brick *b, void (*line)(void *ctx, const char *tex
 
 static const uam_brick_type clock_type = { .kind = UAM_KIND_CLOCK, .type = "instruction-clock",
                                            .describe = clock_describe };
+/* The machine's clock of a machine whose hart counts on a cycle clock: the timeline,
+ * which follows that hart's time (REDESIGN 19.4). */
+static const uam_brick_type timeline_type = { .kind = UAM_KIND_CLOCK, .type = "timeline",
+                                              .describe = clock_describe };
+
+void uam_machine_clock_timeline(uam_machine *m)
+{
+    m->clock.brick.type = &timeline_type;
+}
 
 const char *uam_kind_name(uam_kind kind)
 {

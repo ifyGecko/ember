@@ -73,30 +73,71 @@ static void node_fit(uam_brick *b, uam_fit *f)
 const uam_brick_type uam_clock_node_type = { .kind = UAM_KIND_CLOCK, .type = "clock-node",
                                              .fit = node_fit, .describe = node_describe };
 
-uam_clock *uam_clock_node(uam_machine *m, const char *name, uam_clock *parent, uint32_t mul,
-                          uint32_t div)
+static void cycle_describe(uam_brick *b, void (*line)(void *ctx, const char *text), void *ctx)
+{
+    node_describe(b, line, ctx);
+    const uam_cycle_node *cc = uam_cycle_of(&as_node(b)->clock);
+    char t[128];
+    snprintf(t, sizeof(t), "its hart's time; %llu cycles skipped while it waited",
+             (unsigned long long)cc->idle);
+    line(ctx, t);
+}
+
+/* A node's fit rules, and a cycle clock's own (REDESIGN 19.3): exactly one hart counts on
+ * it, and (until several harts keep time apart) that hart is its machine's only one. */
+static void cycle_fit(uam_brick *b, uam_fit *f)
+{
+    node_fit(b, f);
+    const uam_clock *c = &as_node(b)->clock;
+    uam_machine *m = b->machine;
+    const uam_hart *first = NULL;
+    for (uint32_t h = 0; h < m->nharts; h++) {
+        if (m->harts[h]->cpu->clock != c)
+            continue;
+        if (first)
+            uam_fit_refuse(f, b, &m->harts[h]->brick, "a cycle clock is counted on by one "
+                           "hart, and %s counts on it too", first->name);
+        else
+            first = m->harts[h];
+    }
+    if (!first)
+        uam_fit_refuse(f, b, m->nharts ? &m->harts[0]->brick : NULL, "a cycle clock is counted "
+                       "on by one hart (uam_hart_set_clock), and no hart does");
+    else if (m->nharts > 1)
+        uam_fit_refuse(f, b, &m->harts[first == m->harts[0] ? 1 : 0]->brick, "a hart on a "
+                       "cycle clock is its machine's only hart (several harts keeping time "
+                       "apart are not modelled yet)");
+}
+
+const uam_brick_type uam_cycle_clock_type = { .kind = UAM_KIND_CLOCK, .type = "cycle-clock",
+                                              .fit = cycle_fit, .describe = cycle_describe };
+
+/* A node or a cycle clock (`type`, allocated `size` bytes, the node first) placed in m. */
+static uam_clock *place_clock(uam_machine *m, const char *name, uam_clock *parent, uint32_t mul,
+                              uint32_t div, const uam_brick_type *type, size_t size)
 {
     const char *why = !m ? "no machine" : !parent ? "no parent clock"
                     : !mul || !div ? "a multiplier and a divider are at least 1"
                     : m->clock_nodes.n >= UINT16_MAX - 1 ? "too many clock nodes" : NULL;
     if (why) {
-        uam_log(UAM_LOG_ERROR, "machine", "placing clock-node \"%s\": %s", name ? name : "", why);
+        uam_log(UAM_LOG_ERROR, "machine", "placing %s \"%s\": %s", type->type,
+                name ? name : "", why);
         return NULL;
     }
     uam_clock_nodes *all = &m->clock_nodes;
     uam_node_clock **v = realloc(all->v, sizeof(*v) * (all->n + 1));
-    uam_node_clock *c = calloc(1, sizeof(*c));
+    uam_node_clock *c = calloc(1, size);
     char *nm = name ? strdup(name) : NULL;
     if (v)
         all->v = v;
     if (!v || !c || !nm) {
-        uam_log(UAM_LOG_ERROR, "machine", "placing clock-node \"%s\": out of memory",
+        uam_log(UAM_LOG_ERROR, "machine", "placing %s \"%s\": out of memory", type->type,
                 name ? name : "");
         free(c);
         free(nm);
         return NULL;
     }
-    *c = (uam_node_clock){ .clock = { .brick = { .type = &uam_clock_node_type, .name = nm },
+    *c = (uam_node_clock){ .clock = { .brick = { .type = type, .name = nm },
                                       .sched = &m->sched },
                            .parent = parent, .mul = mul, .div = div, .open = true,
                            .running = true, .num = 1, .den = 1, .name = nm, .all = all };
@@ -108,6 +149,19 @@ uam_clock *uam_clock_node(uam_machine *m, const char *name, uam_clock *parent, u
     all->v[all->n++] = c;
     c->index = (uint16_t)all->n;
     return &c->clock;
+}
+
+uam_clock *uam_clock_node(uam_machine *m, const char *name, uam_clock *parent, uint32_t mul,
+                          uint32_t div)
+{
+    return place_clock(m, name, parent, mul, div, &uam_clock_node_type, sizeof(uam_node_clock));
+}
+
+uam_clock *uam_cycle_clock(uam_machine *m, const char *name, uam_clock *parent, uint32_t mul,
+                           uint32_t div)
+{
+    return place_clock(m, name, parent, mul, div, &uam_cycle_clock_type,
+                       sizeof(uam_cycle_node));
 }
 
 /* Every hart whose clock is x or below it. */
@@ -175,6 +229,10 @@ static uam_status node_try(uam_clock *cl, const uam_clock_try *tr, const char *w
         }
     }
     uam_sched_change(&m->sched, c, tr, uam_sched_now(&m->sched));
+    /* The hart on a cycle clock below took its epoch at its own time: the timeline follows
+     * it under the new ratio from here, if it runs (else from its next run). */
+    if (m->cycle && m->run.running && uam_clock_below(&m->cycle->node.clock, cl, NULL))
+        uam_cycle_follow(&m->sched, m->cycle);
     harts_leave(m, cl);
     return UAM_OK;
 }
@@ -255,6 +313,25 @@ void uam_machine_clocks_seal(uam_machine *m)
         all->v[i]->t0 = now;
         all->v[i]->c0 = 0;
     }
+    /* A cycle clock: bound to its hart (fit found exactly one, the machine's only), its
+     * epoch at the hart's time; the root becomes the timeline; the hart's blocks charge
+     * costs unless it is on unit cost. */
+    for (uint32_t i = 0; i < all->n; i++) {
+        if (!uam_clock_is_cycle(&all->v[i]->clock))
+            continue;
+        uam_cycle_node *cc = uam_cycle_of(&all->v[i]->clock);
+        for (uint32_t h = 0; h < m->nharts; h++) {
+            uam_hart *hart = m->harts[h];
+            if (hart->cpu->clock != &cc->node.clock)
+                continue;
+            cc->cycles = &hart->cpu->cycles;
+            cc->node.c0 = hart->cpu->cycles;
+            hart->exec->b.costs = !hart->unit_cost;
+            m->cycle = cc;
+        }
+    }
+    if (m->cycle)
+        uam_machine_clock_timeline(m);
     uam_sched_retime(&m->sched);
 }
 

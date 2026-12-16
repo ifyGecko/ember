@@ -118,7 +118,7 @@ uam_stop_reason uam_machine_run(uam_machine *m, uint64_t max_insns)
                 uam_machine_name(m));
         return UAM_STOP_ERROR;
     }
-    return uam_run_harts(&m->run, max_insns);
+    return m->cycle ? uam_run_harts_cycles(&m->run, max_insns) : uam_run_harts(&m->run, max_insns);
 }
 
 /* ---- the machines of a world in turn --------------------------------------------------- */

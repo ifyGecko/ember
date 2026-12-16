@@ -68,13 +68,14 @@ void     uam_timer_init(uam_timer *t, uam_timer_fn fn, void *ctx);
 /* The root's rate: ticks per emulated second. A parameter of the machine's clock, set
  * before sealing (UAM_ERR_SEALED after it; 0 is refused with UAM_ERR_INVALID); a
  * machine's clock has UAM_CLOCK_DEFAULT_HZ unless its board sets another. On a clock node
- * UAM_ERR_INVALID: its rate is its ratio. uam_clock_hz is any clock's rate rounded down. */
+ * or a cycle clock UAM_ERR_INVALID: its rate is its ratio. uam_clock_hz is any clock's rate rounded down. */
 #define UAM_CLOCK_DEFAULT_HZ UINT64_C(100000000)
 uam_status uam_clock_set_hz(uam_clock *c, uint64_t hz);
 uint64_t   uam_clock_hz(const uam_clock *c);
 
-/* The clock's count now: the root's ticks, a node's cycles. A device serving an access
- * asks uam_device_now (device.h) instead: the time of that access. */
+/* The clock's count now: the root's ticks, a node's cycles, a cycle clock's hart's time. A
+ * device serving an access asks uam_device_now (device.h) instead: the time of that
+ * access. */
 uint64_t uam_clock_now(const uam_clock *c);
 /* Arm `t` for the count `when` of clock c, absolute (re-arming an armed timer moves it,
  * to this clock if it was on another); cancel it. */
@@ -104,6 +105,21 @@ uam_clock *uam_clock_node(uam_machine *m, const char *name, uam_clock *parent, u
 uam_status uam_clock_node_set(uam_clock *c, uint32_t mul, uint32_t div);
 uam_status uam_clock_gate(uam_clock *c, bool running);
 uam_status uam_clock_node_set_parent(uam_clock *c, uam_clock *parent);
+
+/* ---- Cycle clocks ----
+ * uam_cycle_clock places a cycle clock named `name` in m, below `parent` at parent * mul /
+ * div, as uam_clock_node does a node: a clock its hart advances (uam_hart_set_clock, hart.h)
+ * by the cost of what the hart runs, in cycles. Its count (uam_clock_now) is the hart's time,
+ * uam_hart_cycles; the machine's clock, the root, is then its timeline, which follows that
+ * time: the hart stands at the first root tick at which its clock reaches its count. A
+ * timer armed on it is armed for a count of it, and a device the board joins to it
+ * (uam_device_set_clock) counts its cycles. Its ratio and gate change as a node's do (a
+ * gate is never closed above a hart's clock). Sealing refuses a cycle clock no hart counts
+ * on or more than one does, and, until several harts keep time apart, a machine of more
+ * than one hart where one counts on a cycle clock. Before sealing (NULL, logged, if
+ * refused). */
+uam_clock *uam_cycle_clock(uam_machine *m, const char *name, uam_clock *parent, uint32_t mul,
+                           uint32_t div);
 
 /* ---- Every clock ---- */
 /* Its parent; NULL: the root. */

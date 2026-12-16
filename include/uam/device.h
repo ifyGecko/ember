@@ -164,8 +164,10 @@ const uam_access *uam_device_access(const uam_device *dev);
 unsigned   uam_device_access_bits(const uam_device *dev);
 
 /* Inside an access op: this access costs its master `cycles` more of its clock (a wait
- * state, a bus the device holds). The effect arrives with a clock that counts cycles; the
- * instruction clock counts instructions and ignores it. */
+ * state, a bus the device holds). A hart on a cycle clock (hart.h) is that much later from
+ * here on: its later accesses and its next instruction see the stalled time. The
+ * instruction clock counts instructions and ignores it, as does an access of a tool or of
+ * a device's DMA. */
 void       uam_device_stall(uam_device *dev, uint64_t cycles);
 
 /* Ready a device under `name`, which the device keeps pointing at. uam_device_new

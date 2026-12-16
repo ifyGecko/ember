@@ -1,0 +1,715 @@
+/*
+ * test_cycles.c - A hart on a cycle clock (clock.h, hart.h; REDESIGN section 19, C3).
+ *
+ * A toy instruction set (rv32's hart with a lifter of its own) whose instructions carry
+ * their costs through each of the IR's ways (ir.h): an IMARK's static cost, a cost above
+ * what an IMARK holds, a guarded UAM_OP_COST and a computed one. Checked, to the cycle:
+ *   - what each costs, and that a hart on unit cost pays one cycle per instruction;
+ *   - a timer's deadline and the time limit, on a clock of ratio 1 and of 2/3 (the first
+ *     cycle at whose tick they are due, and the conversions both ways);
+ *   - the instruction bound (-n) exact whatever the costs;
+ *   - an idle skip to a timer, and a spin loop skipped at its own pass cost in time;
+ *   - a device's stall, real for the hart's accesses and not a tool's;
+ *   - snapshots taken mid-run restoring to the run's continuation, on both ratios, and
+ *     refused across a default machine and a cycle machine both ways;
+ *   - the JIT declining the hart: the same results, nothing compiled;
+ *   - sealing's refusals (no hart on a cycle clock, two harts, another machine's clock).
+ */
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <unistd.h>
+
+#include "test_machine.h"
+#include "uam/isa/riscv.h"
+#include "uam/snapshot.h"
+
+static int n_checks, n_failed;
+
+#define CHECK(cond, ...) do {                                              \
+        n_checks++;                                                        \
+        if (!(cond)) {                                                     \
+            n_failed++;                                                    \
+            fprintf(stderr, "FAIL %s:%d: ", __FILE__, __LINE__);           \
+            fprintf(stderr, __VA_ARGS__);                                  \
+            fputc('\n', stderr);                                           \
+        }                                                                  \
+    } while (0)
+
+#define ULL(x) ((unsigned long long)(x))
+
+/* ---- the toy instruction set --------------------------------------------------------- */
+
+/* One 32-bit little-endian word per instruction: op | r << 8 | imm << 16. Registers are
+ * rv32's x1..x15 (4 bytes each from offset 0). */
+enum { NOP, ADDI, DBNZ, J, ST, LD, WAIT, HALT, CYC, BIG, CYCG };
+
+#define INSN(op, r, imm) ((uint32_t)(op) | (uint32_t)(r) << 8 | (uint32_t)((imm) & 0xffff) << 16)
+#define DEV_BASE 0x8000u
+
+static uam_status toy_lift(uam_lift_ctx *lc)
+{
+    uam_builder *b = lc->b;
+    uint64_t pc = lc->pc;
+    for (unsigned n = 0; n < lc->max_insns && n < 8; n++, pc += 4) {
+        uint64_t w;
+        if (lc->fetch(lc, pc, 4, &w) != UAM_OK) {
+            if (!n)
+                return UAM_ERR_FAULT;
+            break;
+        }
+        const unsigned op = w & 0xff, r = (w >> 8) & 0xf;
+        const uint32_t imm = (uint32_t)(w >> 16) & 0xffff;
+        const int32_t simm = (int16_t)imm;
+        uam_imark(b, pc, 4);
+        switch (op) {
+        case NOP:
+            uam_cost(b, imm);   /* 0 and 1: one cycle */
+            break;
+        case ADDI:
+            uam_put(b, 32, 4 * r, uam_binop(b, UAM_OP_ADD, 32, uam_get(b, 32, 4 * r),
+                                            uam_imm(b, (uint32_t)simm)), UAM_REF_NONE);
+            break;
+        case DBNZ: {   /* x[r]--, and to pc + 4 * simm while not 0; taken costs 2 more */
+            uam_ref v = uam_binop(b, UAM_OP_SUB, 32, uam_get(b, 32, 4 * r), uam_imm(b, 1));
+            uam_put(b, 32, 4 * r, v, UAM_REF_NONE);
+            uam_ref taken = uam_binop(b, UAM_OP_NE, 32, v, uam_imm(b, 0));
+            uam_cost_dyn(b, uam_imm(b, 2), taken);
+            uam_exit(b, taken, uam_imm(b, pc + 4 * (int64_t)simm), UAM_EXIT_JUMP);
+            uam_exit(b, UAM_REF_NONE, uam_imm(b, pc + 4), UAM_EXIT_JUMP);
+            return UAM_OK;
+        }
+        case J:
+            uam_exit(b, UAM_REF_NONE, uam_imm(b, pc + 4 * (int64_t)simm), UAM_EXIT_JUMP);
+            return UAM_OK;
+        case ST:
+            uam_st(b, 32, UAM_ACC_LE, uam_imm(b, DEV_BASE + 4 * imm), uam_get(b, 32, 4 * r),
+                   UAM_REF_NONE);
+            break;
+        case LD:
+            uam_put(b, 32, 4 * r, uam_ld(b, 32, UAM_ACC_LE, uam_imm(b, DEV_BASE + 4 * imm),
+                                         UAM_REF_NONE), UAM_REF_NONE);
+            break;
+        case WAIT:
+            uam_wait(b, uam_imm(b, pc + 4));
+            return UAM_OK;
+        case HALT:
+            uam_trap(b, UAM_REF_NONE, UAM_TRAP_HALT, uam_get(b, 32, 4 * r), uam_imm(b, 0));
+            return UAM_OK;
+        case CYC:   /* costs x[r] more, computed only where costs are charged */
+            if (uam_lift_cycles(b))
+                uam_cost_dyn(b, uam_get(b, 32, 4 * r), UAM_REF_NONE);
+            break;
+        case CYCG:  /* costs imm more while x[r] is not 0: a guarded constant */
+            uam_cost_dyn(b, uam_imm(b, imm), uam_binop(b, UAM_OP_NE, 32, uam_get(b, 32, 4 * r),
+                                                       uam_imm(b, 0)));
+            break;
+        case BIG:   /* imm thousand cycles: above what an IMARK holds */
+            uam_cost(b, imm * 1000u);
+            break;
+        default:
+            return UAM_ERR_INVALID;
+        }
+    }
+    uam_exit(b, UAM_REF_NONE, uam_imm(b, pc), UAM_EXIT_JUMP);
+    return UAM_OK;
+}
+
+static bool woken;   /* the wake condition a timer sets */
+
+static bool toy_wakeup(uam_cpu *cpu)
+{
+    (void)cpu;
+    return woken;
+}
+
+static bool toy_take(uam_cpu *cpu)
+{
+    (void)cpu;
+    return false;
+}
+
+static uam_isa toy;
+
+static void toy_init(void)
+{
+    toy = uam_isa_rv32;
+    toy.name = "toy";
+    toy.lift = toy_lift;
+    toy.irq_take = toy_take;
+    toy.irq_wakeup = toy_wakeup;
+}
+
+/* ---- a device: reads record their time and stall; its timer -------------------------- */
+
+typedef struct probedev {
+    uam_device  dev;
+    uam_machine *m;
+    uam_clock  *clk;          /* its timer's clock */
+    uam_timer   t;
+    uint64_t    period;       /* re-arms every period counts of clk; 0: once */
+    bool        stop;         /* a firing stops the run */
+    uint64_t    stall;        /* cycles each read stalls */
+    uam_clock  *retime;       /* the first write sets it to 1/2 of its parent, then 1/1 */
+    unsigned    writes;
+    uint64_t    reads, read_at[4], fires, fired_cycles, fired_now;
+} probedev;
+
+static void probe_fire(void *ctx)
+{
+    probedev *p = ctx;
+    p->fires++;
+    p->fired_cycles = uam_hart_cycles(uam_machine_hart(p->m, 0));
+    p->fired_now = uam_clock_now(uam_machine_clock(p->m));
+    woken = true;
+    if (p->period)
+        uam_clock_arm(p->clk, &p->t, uam_clock_now(p->clk) + p->period);
+    if (p->stop)
+        uam_machine_stop(p->m, 7);
+}
+
+static uam_status probe_read(uam_device *dev, uint64_t off, unsigned size, uint64_t *val)
+{
+    probedev *p = UAM_CONTAINER_OF(dev, probedev, dev);
+    (void)off;
+    (void)size;
+    if (p->reads < 4)
+        p->read_at[p->reads] = uam_device_now(dev);
+    p->reads++;
+    *val = p->reads;
+    if (p->stall)
+        uam_device_stall(dev, p->stall);
+    return UAM_OK;
+}
+
+static uam_status probe_write(uam_device *dev, uint64_t off, unsigned size, uint64_t val)
+{
+    probedev *p = UAM_CONTAINER_OF(dev, probedev, dev);
+    (void)off; (void)size; (void)val;
+    if (p->retime) {   /* 1/2, then 1/1 again (an epoch whose t0 and c0 differ) */
+        const uint32_t div = ++p->writes == 1 ? 2 : 1;
+        CHECK(uam_clock_node_set(p->retime, 1, div) == UAM_OK, "the ratio changed");
+    }
+    return UAM_OK;
+}
+
+static void probe_save(uam_brick *b, uam_state_writer *w)
+{
+    probedev *p = UAM_CONTAINER_OF(b, probedev, dev.brick);
+    uam_state_put_timer(w, &p->t);
+    uam_state_put_u64(w, p->fires);
+    uam_state_put_u64(w, p->reads);
+    uam_state_put_bool(w, woken);
+}
+
+static void probe_restore(uam_brick *b, uam_state_reader *r)
+{
+    probedev *p = UAM_CONTAINER_OF(b, probedev, dev.brick);
+    uam_state_get_timer(r, &p->t);
+    p->fires = uam_state_get_u64(r);
+    p->reads = uam_state_get_u64(r);
+    woken = uam_state_get_bool(r);
+}
+
+static void probe_destroy(uam_brick *b)
+{
+    probedev *p = UAM_CONTAINER_OF(b, probedev, dev.brick);
+    uam_clock_cancel(p->clk, &p->t);
+}
+
+static const uam_device_ops probe_ops = {
+    .brick = { .kind = UAM_KIND_DEVICE, .type = "test-probe", .save = probe_save,
+               .restore = probe_restore, .destroy = probe_destroy },
+    .read = probe_read, .write = probe_write,
+};
+
+/* ---- machines ------------------------------------------------------------------------ */
+
+typedef struct rig {
+    uam_machine *m;
+    uam_hart    *h;
+    uam_clock   *cc;    /* the cycle clock; NULL: the hart is on the instruction clock */
+    probedev    *p;
+} rig;
+
+/* The toy on a cycle clock at root * mul / div (mul 0: on the instruction clock), unit cost
+ * or not, its program at 0, the probe at DEV_BASE; sealed. */
+static rig rig_new(uint32_t mul, uint32_t div, bool unit, const uint32_t *code, size_t n)
+{
+    rig g = { 0 };
+    woken = false;
+    g.m = tm_new(&toy);
+    CHECK(g.m, "the machine");
+    g.h = uam_machine_hart(g.m, 0);
+    uam_space *sp = uam_machine_space(g.m);
+    CHECK(uam_space_map_ram(sp, "ram", 0, 0x4000) == UAM_OK, "ram");
+    g.p = uam_device_new(g.m, "probe", sizeof(probedev), &probe_ops);
+    g.p->m = g.m;
+    uam_timer_init(&g.p->t, probe_fire, g.p);
+    CHECK(uam_space_map_device(sp, &g.p->dev, DEV_BASE, 0x100, NULL) == UAM_OK, "probe");
+    uam_clock *root = uam_machine_clock(g.m);
+    if (mul) {
+        g.cc = uam_cycle_clock(g.m, "hart0.cycles", root, mul, div);
+        CHECK(g.cc && uam_hart_set_clock(g.h, g.cc) == UAM_OK, "the hart on a cycle clock");
+        CHECK(uam_hart_set_unit_cost(g.h, unit) == UAM_OK, "unit cost %d", unit);
+    }
+    g.p->clk = root;
+    if (!tm_seal_at(g.m, 0)) {
+        fprintf(stderr, "FAIL: sealing the test's machine\n");
+        exit(1);
+    }
+    for (size_t i = 0; i < n; i++)
+        uam_space_write(sp, 4 * i, 4, UAM_ACC_LE, code[i]);
+    return g;
+}
+
+static void rig_free(rig *g)
+{
+    tm_free(g->m);
+    g->m = NULL;
+}
+
+static uint64_t cycles(const rig *g) { return uam_hart_cycles(g->h); }
+static uint64_t icount(const rig *g) { return uam_hart_icount(g->h); }
+static uint64_t now(const rig *g)    { return uam_clock_now(uam_machine_clock(g->m)); }
+
+/* tick(c) and first(T) of a clock at mul/div of the root from 0, 0 (the model). */
+static uint64_t m_tick(uint64_t c, uint32_t mul, uint32_t div)
+{
+    return (c * div + mul - 1) / mul;
+}
+static uint64_t m_first(uint64_t T, uint32_t mul, uint32_t div)
+{
+    return T ? (T - 1) * mul / div + 1 : 0;
+}
+
+/* ---- costs ----------------------------------------------------------------------------- */
+
+static void test_costs(void)
+{
+    const uint32_t code[] = {
+        INSN(NOP, 0, 5),      /* 5 */
+        INSN(NOP, 0, 0),      /* 1 */
+        INSN(ADDI, 1, 3),     /* 1 */
+        INSN(CYC, 1, 0),      /* 1 + x1 = 4 */
+        INSN(BIG, 0, 5),      /* 5000: 4095 in the IMARK, 905 a COST */
+        INSN(ADDI, 2, 3),     /* 1 */
+        INSN(DBNZ, 2, 0),     /* x2 3 -> 0: taken twice (3 each), then 1 */
+        INSN(HALT, 0, 0),     /* 1 */
+    };
+    const uint64_t want = 5 + 1 + 1 + 4 + 5000 + 1 + 7 + 1;
+    for (int jit = 0; jit < 2; jit++) {
+        rig g = rig_new(1, 1, false, code, UAM_ARRAY_LEN(code));
+        uam_machine_set_verify(g.m, true);
+        uam_machine_set_jit(g.m, jit);
+        uam_stop_reason why = uam_machine_run(g.m, 0);
+        CHECK(why == UAM_STOP_HALT, "halts (%s)", uam_stop_reason_str(why));
+        CHECK(cycles(&g) == want, "jit %d: costs %llu, want %llu", jit, ULL(cycles(&g)), ULL(want));
+        CHECK(icount(&g) == 10, "icount %llu", ULL(icount(&g)));
+        CHECK(now(&g) == want, "the timeline at ratio 1: %llu", ULL(now(&g)));
+        uam_exec_stats st;
+        uam_hart_get_stats(g.h, &st);
+        CHECK(st.blocks_native == 0 && st.blocks_compiled == 0,
+              "jit %d: nothing compiled (%llu, %llu)", jit, ULL(st.blocks_native),
+              ULL(st.blocks_compiled));
+        rig_free(&g);
+    }
+    /* unit cost: one per instruction */
+    rig g = rig_new(1, 1, true, code, UAM_ARRAY_LEN(code));
+    uam_machine_set_verify(g.m, true);
+    CHECK(uam_machine_run(g.m, 0) == UAM_STOP_HALT, "halts");
+    CHECK(cycles(&g) == 10 && icount(&g) == 10, "unit cost: %llu cycles", ULL(cycles(&g)));
+    rig_free(&g);
+    /* the instruction clock: no cycles */
+    g = rig_new(0, 0, false, code, UAM_ARRAY_LEN(code));
+    CHECK(uam_machine_run(g.m, 0) == UAM_STOP_HALT, "halts");
+    CHECK(cycles(&g) == 0 && icount(&g) == 10 && now(&g) == 10, "instruction clock: %llu %llu",
+          ULL(cycles(&g)), ULL(now(&g)));
+    rig_free(&g);
+}
+
+/* ---- deadlines, the time limit, the instruction bound, spin ----------------------------- */
+
+/* A loop of `cost` + 1 cycles a pass, NOP then J: a spin loop (a pass changes nothing). */
+static void test_deadlines(void)
+{
+    const uint32_t code[] = { INSN(NOP, 0, 3), INSN(J, 0, -1) };
+    /* boundaries at 4k and 4k + 3: a timer due at T fires at the first at or past T */
+    const uint64_t Ts[] = { 100, 101, 102, 103, 104, 1000000000ull };
+    for (size_t i = 0; i < UAM_ARRAY_LEN(Ts); i++) {
+        rig g = rig_new(1, 1, false, code, 2);
+        g.p->stop = true;
+        uam_clock_arm(uam_machine_clock(g.m), &g.p->t, Ts[i]);
+        uam_stop_reason why = uam_machine_run(g.m, 0);
+        uint64_t want = Ts[i] % 4 == 0 || Ts[i] % 4 == 3 ? Ts[i] : Ts[i] + (Ts[i] % 4 == 1 ? 2 : 1);
+        CHECK(why == UAM_STOP_REQUEST || why == UAM_STOP_HALT, "stops (%s)", uam_stop_reason_str(why));
+        CHECK(g.p->fires == 1 && g.p->fired_cycles == want && g.p->fired_now == want,
+              "T %llu: fired at cycles %llu now %llu, want %llu", ULL(Ts[i]),
+              ULL(g.p->fired_cycles), ULL(g.p->fired_now), ULL(want));
+        uam_exec_stats st;
+        uam_hart_get_stats(g.h, &st);
+        if (Ts[i] > 1000000)   /* in time: the passes counted, not run */
+            CHECK(st.blocks_executed > Ts[i] / 4 - 4, "%llu blocks", ULL(st.blocks_executed));
+        rig_free(&g);
+    }
+    /* spin loops whose pass has a guarded cost, its guard false (x7 0) or true (x7 1):
+     * passes of 2 or 7 cycles, skipped at their own cost */
+    for (int on = 0; on < 2; on++) {
+        const uint32_t g[] = { INSN(ADDI, 7, on), INSN(CYCG, 7, 5), INSN(J, 0, -1) };
+        const uint64_t T = 100000001, pass = on ? 7 : 2;
+        rig q = rig_new(1, 1, false, g, 3);
+        uam_clock_arm(uam_machine_clock(q.m), &q.p->t, T);
+        uam_machine_set_max_time(q.m, T + 100);
+        CHECK(uam_machine_run(q.m, 0) == UAM_STOP_TIME_LIMIT, "to the time limit");
+        /* boundaries: 1, then 1 + k * pass and 1 + k * pass + pass - 1 */
+        uint64_t want = 1;
+        while (want < T) {
+            const uint64_t r = (want - 1) % pass;
+            want += r == 0 ? pass - 1 : 1;
+        }
+        /* cycles and instructions agree: 1, then CYCG (1 or 6) and J (1) a pass */
+        const uint64_t n = icount(&q) - 1;
+        CHECK(cycles(&q) == 1 + n / 2 * pass + (n % 2) * (pass - 1),
+              "guarded spin %d: %llu cycles for %llu instructions", on, ULL(cycles(&q)),
+              ULL(icount(&q)));
+        CHECK(q.p->fired_cycles == want && q.p->fired_now == want,
+              "guarded spin %d: fired at %llu, want %llu", on, ULL(q.p->fired_cycles), ULL(want));
+        rig_free(&q);
+    }
+
+    /* ratio 2/3, one cycle per instruction: deadline first(T), conversions exact */
+    const uint32_t one[] = { INSN(NOP, 0, 0), INSN(J, 0, -1) };
+    for (uint64_t T = 1; T < 40; T++) {
+        rig g = rig_new(2, 3, false, one, 2);
+        g.p->stop = true;
+        uam_clock_arm(uam_machine_clock(g.m), &g.p->t, T);
+        uam_machine_run(g.m, 0);
+        const uint64_t c = m_first(T, 2, 3);
+        CHECK(g.p->fired_cycles == c && g.p->fired_now == m_tick(c, 2, 3),
+              "2/3, T %llu: fired at %llu (now %llu), want %llu (%llu)", ULL(T),
+              ULL(g.p->fired_cycles), ULL(g.p->fired_now), ULL(c), ULL(m_tick(c, 2, 3)));
+        CHECK(m_tick(c, 2, 3) >= T && (c == 0 || m_tick(c - 1, 2, 3) < T), "the model's first");
+        rig_free(&g);
+    }
+    /* the time limit, at ratio 1 and 2/3 */
+    for (int r = 0; r < 2; r++) {
+        const uint32_t mul = r ? 2 : 1, div = r ? 3 : 1;
+        rig g = rig_new(mul, div, false, code, 2);
+        uam_machine_set_max_time(g.m, 1001);
+        uam_stop_reason why = uam_machine_run(g.m, 0);
+        const uint64_t f = m_first(1001, mul, div);
+        uint64_t want = f;   /* the first boundary at or past first(1001) */
+        while (want % 4 != 0 && want % 4 != 3)
+            want++;
+        CHECK(why == UAM_STOP_TIME_LIMIT && cycles(&g) == want && now(&g) == m_tick(want, mul, div),
+              "time limit %u/%u: %s at %llu (now %llu), want %llu", mul, div,
+              uam_stop_reason_str(why), ULL(cycles(&g)), ULL(now(&g)), ULL(want));
+        rig_free(&g);
+    }
+    /* the instruction bound: exact, whatever the costs, in one run and in pieces */
+    for (uint64_t n = 1; n < 30; n++) {
+        rig g = rig_new(1, 1, false, code, 2);
+        uam_stop_reason why = uam_machine_run(g.m, n);
+        CHECK(why == UAM_STOP_INSN_LIMIT && icount(&g) == n, "-n %llu: %llu", ULL(n), ULL(icount(&g)));
+        CHECK(cycles(&g) == (n / 2) * 4 + (n % 2) * 3, "-n %llu: %llu cycles", ULL(n), ULL(cycles(&g)));
+        rig_free(&g);
+    }
+    rig g = rig_new(1, 1, false, code, 2);
+    for (int i = 0; i < 100; i++)
+        uam_machine_run(g.m, 7);
+    CHECK(icount(&g) == 700 && cycles(&g) == 350 * 4, "pieces: %llu %llu", ULL(icount(&g)),
+          ULL(cycles(&g)));
+    rig_free(&g);
+}
+
+/* ---- idle and stall --------------------------------------------------------------------- */
+
+static void test_idle_stall(void)
+{
+    const uint32_t code[] = { INSN(WAIT, 0, 0), INSN(HALT, 0, 0) };
+    for (int r = 0; r < 2; r++) {
+        const uint32_t mul = r ? 2 : 1, div = r ? 3 : 1;
+        rig g = rig_new(mul, div, false, code, 2);
+        uam_clock_arm(uam_machine_clock(g.m), &g.p->t, 500);
+        CHECK(uam_machine_run(g.m, 0) == UAM_STOP_HALT, "halts");
+        const uint64_t c = m_first(500, mul, div);
+        CHECK(g.p->fired_cycles == c && g.p->fired_now == m_tick(c, mul, div),
+              "%u/%u: woken at %llu (now %llu)", mul, div, ULL(g.p->fired_cycles),
+              ULL(g.p->fired_now));
+        CHECK(cycles(&g) == c + 1 && now(&g) == m_tick(c + 1, mul, div) && icount(&g) == 2,
+              "%u/%u: halted at %llu (now %llu)", mul, div, ULL(cycles(&g)), ULL(now(&g)));
+        CHECK(uam_hart_idle_cycles(g.h) == c - 1, "%u/%u: idle %llu", mul, div,
+              ULL(uam_hart_idle_cycles(g.h)));
+        rig_free(&g);
+    }
+    /* stalls: the hart's, at ratio 1 and 2/3 and on unit cost; a tool's read is free */
+    const uint32_t ld[] = { INSN(LD, 1, 0), INSN(LD, 2, 0), INSN(HALT, 0, 0) };
+    for (int r = 0; r < 3; r++) {
+        const uint32_t mul = r == 1 ? 2 : 1, div = r == 1 ? 3 : 1;
+        rig g = rig_new(mul, div, r == 2, ld, 3);
+        g.p->stall = 10;
+        uint64_t v;
+        uam_space_read(uam_machine_space(g.m), DEV_BASE, 4, UAM_ACC_LE, &v);
+        CHECK(cycles(&g) == 0, "a tool's access does not stall the hart");
+        CHECK(uam_machine_run(g.m, 0) == UAM_STOP_HALT, "halts");
+        CHECK(cycles(&g) == 23 && icount(&g) == 3, "%u/%u: stalled to %llu", mul, div,
+              ULL(cycles(&g)));
+        CHECK(g.p->read_at[1] == m_tick(1, mul, div) && g.p->read_at[2] == m_tick(12, mul, div),
+              "%u/%u: the reads' times %llu %llu", mul, div, ULL(g.p->read_at[1]),
+              ULL(g.p->read_at[2]));
+        rig_free(&g);
+    }
+    /* the hart's clock's ratio changed by its own store: the timeline follows it at once */
+    const uint32_t rt[] = { INSN(NOP, 0, 0), INSN(ST, 0, 0), INSN(LD, 1, 0), INSN(LD, 1, 0),
+                            INSN(ST, 0, 0), INSN(LD, 1, 0), INSN(HALT, 0, 0) };
+    rig q = rig_new(1, 1, false, rt, UAM_ARRAY_LEN(rt));
+    q.p->retime = q.cc;
+    CHECK(uam_machine_run(q.m, 0) == UAM_STOP_HALT, "halts");
+    /* the store at cycle 2: epoch (2, 2) at 1/2; the loads at cycles 3 and 4; the store at
+     * cycle 5 (tick 8): epoch (8, 5) at 1/1; the load at cycle 6 */
+    CHECK(q.p->read_at[0] == 4 && q.p->read_at[1] == 6 && q.p->read_at[2] == 9,
+          "ratio changed: reads at %llu %llu %llu", ULL(q.p->read_at[0]),
+          ULL(q.p->read_at[1]), ULL(q.p->read_at[2]));
+    CHECK(cycles(&q) == 7 && now(&q) == 10, "ratio changed: %llu cycles, now %llu",
+          ULL(cycles(&q)), ULL(now(&q)));
+    rig_free(&q);
+
+    /* a stall in the last instruction of a run, at 2/3: the timeline stands after it */
+    q = rig_new(2, 3, false, ld, 3);
+    q.p->stall = 10;
+    CHECK(uam_machine_run(q.m, 1) == UAM_STOP_INSN_LIMIT, "one instruction");
+    CHECK(cycles(&q) == 11 && now(&q) == m_tick(11, 2, 3), "after a stall: %llu, now %llu",
+          ULL(cycles(&q)), ULL(now(&q)));
+    rig_free(&q);
+
+    /* on the instruction clock a stall changes nothing */
+    rig g = rig_new(0, 0, false, ld, 3);
+    g.p->stall = 10;
+    CHECK(uam_machine_run(g.m, 0) == UAM_STOP_HALT && now(&g) == 3, "no stall: %llu", ULL(now(&g)));
+    rig_free(&g);
+}
+
+/* ---- snapshots ---------------------------------------------------------------------------- */
+
+typedef struct ending {
+    uint64_t cycles, icount, now, fires, x2, idle;
+} ending;
+
+static ending end_of(const rig *g)
+{
+    return (ending){ cycles(g), icount(g), now(g), g->p->fires,
+                     uam_cpu_reg_read(uam_machine_cpu(g->m, 0), 8, 32),
+                     uam_hart_idle_cycles(g->h) };
+}
+
+static bool same(ending a, ending b)
+{
+    return a.cycles == b.cycles && a.icount == b.icount && a.now == b.now && a.fires == b.fires
+        && a.x2 == b.x2;
+}
+
+/* A loop with costs, a load, a computed cost and a wait, woken by a periodic timer on the
+ * cycle clock (or the root). */
+static const uint32_t snap_code[] = {
+    INSN(NOP, 0, 3), INSN(ADDI, 2, 1), INSN(CYC, 2, 0), INSN(LD, 3, 0), INSN(BIG, 0, 0),
+    INSN(WAIT, 0, 0), INSN(J, 0, -6),
+};
+
+static rig snap_rig(uint32_t mul, uint32_t div, bool on_cycles)
+{
+    rig g = rig_new(mul, div, false, snap_code, UAM_ARRAY_LEN(snap_code));
+    g.p->clk = on_cycles ? g.cc : uam_machine_clock(g.m);
+    g.p->period = 37;
+    g.p->stall = 2;
+    uam_clock_arm(g.p->clk, &g.p->t, 37);
+    return g;
+}
+
+typedef struct hook_state {
+    uam_machine  *m;
+    unsigned      at, n, back;   /* take at arrival `at`; restore at arrival `back` (0: never) */
+    uam_snapshot *s;
+    uint64_t      icount;
+} hook_state;
+
+static hook_state hook_snap;
+
+static uam_hook_action snap_hook(void *ctx, uam_cpu *cpu, uint64_t pc)
+{
+    hook_state *h = ctx;
+    (void)pc;
+    if (++h->n == h->at) {
+        CHECK(uam_snapshot_take(h->m, &h->s) == UAM_OK, "taken from a hook");
+        h->icount = cpu->icount;
+    } else if (h->n == h->back) {
+        CHECK(uam_snapshot_restore(h->m, h->s) == UAM_OK, "restored from a hook");
+    }
+    return UAM_HOOK_CONTINUE;
+}
+
+static void test_snapshots(void)
+{
+    for (int r = 0; r < 4; r++) {
+        const uint32_t mul = r & 1 ? 2 : 1, div = r & 1 ? 3 : 1;
+        const bool on_cycles = r & 2;
+        rig whole = snap_rig(mul, div, on_cycles);
+        woken = false;
+        uam_machine_run(whole.m, 3000);
+        const ending w = end_of(&whole);
+        rig_free(&whole);
+
+        for (uint64_t cut = 1; cut < 3000; cut += 211) {
+            rig g = snap_rig(mul, div, on_cycles);
+            woken = false;
+            uam_machine_run(g.m, cut);
+            uam_snapshot *s = NULL;
+            CHECK(uam_snapshot_take(g.m, &s) == UAM_OK, "taken at %llu", ULL(cut));
+            uam_machine_run(g.m, 3000 - cut);
+            const ending a = end_of(&g);
+            CHECK(same(a, w), "%u/%u%s cut %llu: the run in two (%llu %llu %llu %llu) is the "
+                  "whole (%llu %llu %llu %llu)", mul, div, on_cycles ? " (timer on cycles)" : "",
+                  ULL(cut), ULL(a.cycles), ULL(a.icount), ULL(a.now), ULL(a.fires), ULL(w.cycles),
+                  ULL(w.icount), ULL(w.now), ULL(w.fires));
+            CHECK(uam_snapshot_restore(g.m, s) == UAM_OK, "restored");
+            uam_machine_run(g.m, 3000 - cut);
+            const ending b = end_of(&g);
+            CHECK(same(b, w), "%u/%u%s cut %llu: restored and run (%llu %llu %llu %llu)", mul,
+                  div, on_cycles ? " (timer on cycles)" : "", ULL(cut), ULL(b.cycles),
+                  ULL(b.icount), ULL(b.now), ULL(b.fires));
+            uam_snapshot_free(s);
+            rig_free(&g);
+        }
+    }
+    /* taken from a pc hook while the hart runs (the timeline following its cycles), and
+     * restored after the run, on both ratios */
+    for (int r = 0; r < 2; r++) {
+        const uint32_t mul = r ? 2 : 1, div = r ? 3 : 1;
+        rig whole = snap_rig(mul, div, true);
+        woken = false;
+        uam_machine_run(whole.m, 3000);
+        const ending w = end_of(&whole);
+        rig_free(&whole);
+        rig g = snap_rig(mul, div, true);
+        hook_snap = (hook_state){ .m = g.m, .at = 40 };
+        CHECK(uam_hart_add_pc_hook(g.h, 12, snap_hook, &hook_snap) == UAM_OK, "hook");
+        woken = false;
+        uam_machine_run(g.m, 3000);
+        CHECK(same(end_of(&g), w), "%u/%u: a hook changes nothing", mul, div);
+        CHECK(hook_snap.s && uam_snapshot_restore(g.m, hook_snap.s) == UAM_OK, "restored");
+        uam_machine_run(g.m, 3000 - hook_snap.icount);
+        const ending b = end_of(&g);
+        CHECK(same(b, w), "%u/%u: from a hook's snapshot (%llu %llu %llu %llu) to the whole "
+              "(%llu %llu %llu %llu)", mul, div, ULL(b.cycles), ULL(b.icount), ULL(b.now),
+              ULL(b.fires), ULL(w.cycles), ULL(w.icount), ULL(w.now), ULL(w.fires));
+        uam_snapshot_free(hook_snap.s);
+        rig_free(&g);
+
+        /* restored from a hook while the hart runs: the run goes on from there to the end */
+        g = snap_rig(mul, div, true);
+        hook_snap = (hook_state){ .m = g.m, .at = 40, .back = 70 };
+        CHECK(uam_hart_add_pc_hook(g.h, 12, snap_hook, &hook_snap) == UAM_OK, "hook");
+        woken = false;
+        uam_machine_run(g.m, 3000);
+        const ending c = end_of(&g);
+        CHECK(same(c, w), "%u/%u: restored from a hook (%llu %llu %llu %llu) to the whole "
+              "(%llu %llu %llu %llu)", mul, div, ULL(c.cycles), ULL(c.icount), ULL(c.now),
+              ULL(c.fires), ULL(w.cycles), ULL(w.icount), ULL(w.now), ULL(w.fires));
+        uam_snapshot_free(hook_snap.s);
+        rig_free(&g);
+    }
+
+    /* across a default machine and a cycle machine: refused both ways */
+    rig a = snap_rig(1, 1, false), d = rig_new(0, 0, false, snap_code, UAM_ARRAY_LEN(snap_code));
+    uam_snapshot *sa = NULL, *sd = NULL;
+    uam_machine_run(a.m, 100);
+    uam_machine_run(d.m, 100);
+    CHECK(uam_snapshot_take(a.m, &sa) == UAM_OK && uam_snapshot_take(d.m, &sd) == UAM_OK, "taken");
+    fflush(stderr);
+    const int saved = dup(2);
+    FILE *null = fopen("/dev/null", "w");
+    dup2(fileno(null), 2);
+    const uam_status x = uam_snapshot_restore(d.m, sa), y = uam_snapshot_restore(a.m, sd);
+    fflush(stderr);
+    dup2(saved, 2);
+    close(saved);
+    fclose(null);
+    CHECK(x != UAM_OK, "a cycle machine's snapshot on a default machine: refused");
+    CHECK(y != UAM_OK, "a default machine's snapshot on a cycle machine: refused");
+    uam_snapshot_free(sa);
+    uam_snapshot_free(sd);
+    rig_free(&a);
+    rig_free(&d);
+}
+
+/* ---- sealing ------------------------------------------------------------------------------ */
+
+static bool seals_quietly(uam_machine *m)
+{
+    fflush(stderr);
+    const int saved = dup(2);
+    FILE *null = fopen("/dev/null", "w");
+    dup2(fileno(null), 2);
+    const bool ok = uam_world_seal(uam_machine_world(m)) == UAM_OK;
+    fflush(stderr);
+    dup2(saved, 2);
+    close(saved);
+    fclose(null);
+    return ok;
+}
+
+static void test_fit(void)
+{
+    /* a cycle clock no hart counts on */
+    uam_machine *m = tm_new(&toy);
+    CHECK(uam_cycle_clock(m, "c", uam_machine_clock(m), 1, 1), "placed");
+    CHECK(!seals_quietly(m), "a cycle clock without a hart: refused");
+    tm_free(m);
+    /* two harts, one on a cycle clock */
+    m = tm_new(&toy);
+    CHECK(uam_machine_add_hart(m, "hart1", &toy), "a second hart");
+    uam_clock *c = uam_cycle_clock(m, "c", uam_machine_clock(m), 1, 1);
+    CHECK(uam_hart_set_clock(uam_machine_hart(m, 0), c) == UAM_OK, "on c");
+    CHECK(!seals_quietly(m), "two harts with a cycle clock: refused");
+    tm_free(m);
+    /* two harts on one cycle clock */
+    m = tm_new(&toy);
+    CHECK(uam_machine_add_hart(m, "hart1", &toy), "a second hart");
+    c = uam_cycle_clock(m, "c", uam_machine_clock(m), 1, 1);
+    uam_hart_set_clock(uam_machine_hart(m, 0), c);
+    uam_hart_set_clock(uam_machine_hart(m, 1), c);
+    CHECK(!seals_quietly(m), "two harts on one cycle clock: refused");
+    tm_free(m);
+    /* a clock of another machine */
+    m = tm_new(&toy);
+    uam_machine *o = uam_machine_new(uam_machine_world(m), "other");
+    c = uam_cycle_clock(o, "c", uam_machine_clock(o), 1, 1);
+    uam_hart_set_clock(uam_machine_hart(m, 0), c);
+    CHECK(!seals_quietly(m), "another machine's clock: refused");
+    tm_free(m);
+    /* after sealing: refused */
+    rig g = rig_new(1, 1, false, snap_code, 1);
+    fflush(stderr);
+    const int saved = dup(2);
+    FILE *null = fopen("/dev/null", "w");
+    dup2(fileno(null), 2);
+    CHECK(uam_hart_set_clock(g.h, uam_machine_clock(g.m)) == UAM_ERR_SEALED, "set_clock sealed");
+    CHECK(uam_hart_set_unit_cost(g.h, true) == UAM_ERR_SEALED, "unit cost sealed");
+    CHECK(uam_clock_set_hz(g.cc, 5) == UAM_ERR_INVALID, "a cycle clock's rate is its ratio");
+    fflush(stderr);
+    dup2(saved, 2);
+    close(saved);
+    fclose(null);
+    rig_free(&g);
+}
+
+int main(void)
+{
+    toy_init();
+    test_costs();
+    test_deadlines();
+    test_idle_stall();
+    test_snapshots();
+    test_fit();
+    printf("test_cycles: %d checks, %d failed\n", n_checks, n_failed);
+    return n_failed ? 1 : 0;
+}

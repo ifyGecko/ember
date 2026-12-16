@@ -514,8 +514,7 @@ static void test_clock_nodes(void)
     CHECK(count_lines(log, "fit:") == 1, "b fits 64 bits: %s", log);
     tm_free(m);
 
-    /* A closed gate above a hart's clock (the hart is put on c by reaching in, as C3's
-     * uam_hart_set_clock will). */
+    /* A closed gate above a hart's clock. */
     m = tm_new(&uam_isa_rv32);
     root = uam_machine_clock(m);
     a = uam_clock_node(m, "a", root, 1, 2);
@@ -523,7 +522,7 @@ static void test_clock_nodes(void)
     c = uam_clock_node(m, "c", a, 1, 1);
     CHECK(uam_clock_gate(a, false) == UAM_OK && uam_clock_gate(b, false) == UAM_OK,
           "gates closed before sealing");
-    uam_machine_cpu(m, 0)->clock = c;
+    CHECK(uam_hart_set_clock(uam_machine_hart(m, 0), c) == UAM_OK, "the hart on c");
     log = seal_refused(uam_machine_world(m), "a gate above a hart's clock");
     CHECK(HAS_LINE(log, "fit:", "main/a (clock-node)", "main/hart0 (rv32imac)", "gate"), "%s", log);
     CHECK(count_lines(log, "fit:") == 1, "b's gate is above no hart's clock: %s", log);

@@ -385,6 +385,9 @@ static void fit_rules(uam_world *w, uam_fit *f)
             if (hart->space && hart->space->brick.machine != m)
                 uam_fit_refuse(f, &hart->brick, &hart->space->brick,
                                "a hart executes in an address space of its own machine");
+            if (hart->cpu->clock != &m->clock && hart->cpu->clock->brick.machine != m)
+                uam_fit_refuse(f, &hart->brick, &hart->cpu->clock->brick,
+                               "a hart counts on a clock of its own machine");
             const uam_isa *isa = hart->cpu->isa;
             if (hart->caches == UAM_CACHES_KEPT
                 && !(isa->keeps_scopes && isa->keeps_scopes(hart->cpu)))
@@ -717,11 +720,19 @@ uint64_t uam_device_now(const uam_device *dev)
     return c ? uam_clock_now(c) : 0;
 }
 
-/* The instruction clock counts instructions, not cycles: a stall has nothing to lengthen. */
+/* The instruction clock counts instructions, not cycles: a stall has nothing to lengthen.
+ * A hart on a cycle clock (its machine's only one) is `cycles` later when it masters the
+ * access; a tool's access or a device's DMA is not. */
 void uam_device_stall(uam_device *dev, uint64_t cycles)
 {
-    (void)dev;
-    (void)cycles;
+    uam_machine *m = dev ? dev->brick.machine : NULL;
+    if (!m || !m->cycle)
+        return;
+    const uam_access *a = uam_device_access(dev);
+    if (!a || !a->master || a->master != &m->harts[0]->brick)
+        return;
+    *m->cycle->cycles += cycles;
+    uam_cycle_moved(m->cycle);
 }
 
 /* Phase 4 for one machine: the seal op of every brick placed since the last time. */

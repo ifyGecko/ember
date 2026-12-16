@@ -47,6 +47,7 @@ struct uam_hart {
     bool           own_reset_pc;
     uam_hart_caches caches;    /* uam_hart_set_caches; a kept hart's scope state
                                 * (cpu->dtlb_scope) is allocated at sealing */
+    bool           unit_cost;  /* uam_hart_set_unit_cost */
 };
 
 struct uam_space {             /* type "bus"; the machine's first is named "bus" */
@@ -63,6 +64,9 @@ struct uam_space {             /* type "bus"; the machine's first is named "bus"
  * every join is carried out and before the bricks' seal ops; the machine going frees them. */
 void uam_machine_clocks_seal(uam_machine *m);
 void uam_machine_clocks_free(uam_machine *m);
+/* The machine's clock becomes the timeline of a machine whose hart counts on a cycle
+ * clock (its brick type "timeline", machine.c), at sealing. */
+void uam_machine_clock_timeline(uam_machine *m);
 
 /* What a tool asked of the world before it was sealed (uam_world_require), checked again
  * at sealing. */
@@ -331,6 +335,9 @@ struct uam_machine {
     /* Its clock nodes (clock_node.c, sched.h), last, so that no member before moves for
      * them. */
     uam_clock_nodes    clock_nodes;
+    /* The cycle clock its hart counts on (clock_node.c, sched.h), from sealing on; NULL: its
+     * harts are on the instruction clock. Last, likewise. */
+    struct uam_cycle_node *cycle;
 };
 
 /* Instruments (instrument.c): the system reset of each, in the order placed (its type's

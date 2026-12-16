@@ -10,9 +10,11 @@
  */
 #include "uam/exec.h"
 
-/* The timeline follows the time of the hart about to run (run_on). */
-static const uint64_t *cycles_count(uam_cpu *cpu) { return &cpu->cycles; }
-#define cycles_on(r, cpu) clock_on((r)->sched, cycles_count(cpu))
+#include "uam/sched.h"
+
+/* The timeline follows the time of the hart about to run (run_on), which catches up with
+ * it first if the timeline moved ahead while it did not run. */
+#define cycles_on(r, cpu) uam_cycle_catch_up((r)->sched, uam_cycle_of((cpu)->clock))
 
 #pragma GCC diagnostic ignored "-Wunused-function"
 #define UAM_RUN_CYCLES 1

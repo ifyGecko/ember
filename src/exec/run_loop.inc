@@ -1,21 +1,27 @@
 /*
- * run_loop.inc - The body of the run loop (run.c), included there twice: once in
- * run_loop, with `cyc` false, for a hart on the instruction clock, and once in
- * run_loop_cycles, with `cyc` true, for a hart on a cycle clock (REDESIGN 19.6). Not a
+ * run_loop.inc - The body of the run loop (run.c), included in run_loop: with `cyc`
+ * false in run.c, for a hart on the instruction clock, and with `cyc` true
+ * (UAM_RUN_CYCLES) in run_cycles.c, for a hart on a cycle clock (REDESIGN 19.6). Not a
  * header: the statements of a function whose parameters are
  *
  *     uam_exec *x, uint64_t limit, uint64_t tlimit, bool smp
  *
  * and in which `cyc` is a compile-time constant. The two forms differ only where time is
  * the hart's: the deadline is in its cycles, the instruction limit becomes a time bound,
- * a spin pass counts its cycles, and blocks run on the interpreter's cycle form. Until
- * clocks have ratios and instructions have costs (C2, C3), a cycle is an instruction and
- * the clock reads the instruction count.
+ * a spin pass counts its cycles, and blocks run on the interpreter's cycle form. On a
+ * cycle clock the timeline follows the hart's time (sched.h, uam_cycle_node): whenever it
+ * moved without the hart (an idle skip, a skip from outside), the hart catches up first.
  */
     uam_cpu *cpu = x->cpu;
     const uam_isa *isa = cpu->isa;
     uam_run *c = x->run;
+#if UAM_RUN_CYCLES
+    uam_cycle_node *const cc = uam_cycle_of(cpu->clock);
+#endif
     for (;;) {
+#if UAM_RUN_CYCLES
+        uam_cycle_catch_up(x->sched, cc);
+#endif
         /* No block of this processor runs here: free what a flush retired. */
         if (x->tc.retired)
             uam_tcache_reap(&x->tc);
@@ -136,16 +142,21 @@
         if (deadline - cpu->icount > tlimit - now)
             deadline = cpu->icount + (tlimit - now);
         cpu->icount_deadline = deadline < limit ? deadline : limit;
-        if (cyc) {
-            /* The cycle form: in the hart's cycles. The instruction limit is a time bound:
-             * every instruction costs at least one cycle, so a deadline `left` cycles away
-             * lets at most `left` instructions start (limit > icount here: left >= 1). */
+#if UAM_RUN_CYCLES
+        {
+            /* The cycle form: in the hart's cycles, the first at whose tick the timer is due
+             * (the time limit reached); now is tick(at), so both are past at. The
+             * instruction limit is a time bound: every instruction costs at least one
+             * cycle, so a deadline `left` cycles away lets at most `left` instructions
+             * start (limit > icount here: left >= 1). */
             const uint64_t at = cpu->cycles, left = limit - cpu->icount;
-            deadline = next == UINT64_MAX ? UINT64_MAX : next <= now ? at : at + (next - now);
-            if (deadline - at > tlimit - now)
-                deadline = at + (tlimit - now);
+            const uint64_t end = uam_cycle_first(cc, tlimit);
+            deadline = next == UINT64_MAX ? UINT64_MAX : next <= now ? at : uam_cycle_first(cc, next);
+            if (deadline > end)
+                deadline = end;
             cpu->icount_deadline = deadline - at > left ? at + left : deadline;
         }
+#endif
 
         /* 6b. A spin loop whose next pass would change nothing but icount (spin.h):
          * account for every whole pass before the deadline and the next host poll at
@@ -157,22 +168,33 @@
             && !(x->n_hooks && uam_exec_has_pc_hook(x, cpu->pc))) {
             if (*spin == 0)
                 *spin = uam_spin_candidate(blk) ? SPIN_CAND : -1;
+#if !UAM_RUN_CYCLES
             uint64_t k = *spin > 0 && cpu->icount_deadline > cpu->icount
                        ? (cpu->icount_deadline - cpu->icount) / blk->n_guest : 0;
-            if (cyc)   /* the cycle form: the passes that start before the deadline */
-                k = *spin > 0 && cpu->icount_deadline > cpu->cycles
-                  ? (cpu->icount_deadline - cpu->cycles) / blk->n_guest : 0;
+#else       /* the cycle form: at most this many passes start before the deadline (each
+             * costs at least n_guest cycles); their cost is known once the pass is */
+            uint64_t k = *spin > 0 && cpu->icount_deadline > cpu->cycles
+                       ? (cpu->icount_deadline - cpu->cycles) / blk->n_guest : 0;
+#endif
+            uint64_t room = UINT64_MAX;
             if (c->host.poll) {   /* no poll in between */
-                uint64_t room = c->blocks_since_poll < c->host.poll_interval
-                              ? c->host.poll_interval - c->blocks_since_poll : 0;
+                room = c->blocks_since_poll < c->host.poll_interval
+                     ? c->host.poll_interval - c->blocks_since_poll : 0;
                 k = k < room ? k : room;
             }
             bool never = false;
-            if (k && uam_spin_fixed(cpu, blk, x->temps, &never)) {
+            if (k && uam_spin_fixed(cpu, blk, x->temps, &never)
+#if UAM_RUN_CYCLES
+                /* the passes that start before the deadline, at the pass's own cost */
+                && (k = spin_passes(cpu, blk, x->temps, room)) != 0
+#endif
+                ) {
                 *spin = SPIN_CAND;
                 cpu->icount += k * blk->n_guest;
-                if (cyc)   /* a cycle per instruction until instructions have costs */
-                    cpu->cycles += k * blk->n_guest;
+#if UAM_RUN_CYCLES
+                cpu->cycles += k * uam_spin_pass_cost(blk, x->temps);
+                uam_cycle_moved(cc);
+#endif
                 x->stats.blocks_executed += k;
                 if (blk->backend && blk->backend != UAM_JIT_INTERP)
                     x->stats.blocks_native += k;
@@ -180,7 +202,7 @@
                     c->blocks_since_poll += (uint32_t)(k - 1);
                 continue;
             }
-            if (k)
+            if (k)   /* (the cycle form: a fixed pass with no room before the deadline too) */
                 *spin = never || *spin - SPIN_CAND + 1 >= SPIN_GIVE_UP ? -1 : *spin + 1;
         }
 
@@ -215,7 +237,7 @@
             if (c->host.poll)
                 c->blocks_since_poll += ch.hops;
         }
-        else if (cyc)   /* no native code counts cycles yet (C4) */
+        else if (cyc)   /* no native code counts cycles (the JIT declines, C4 adds it) */
             r = uam_interp_block_cycles(cpu, blk, &isa->helpers, x->temps);
         else
             r = uam_interp_block(cpu, blk, &isa->helpers, x->temps);

@@ -261,6 +261,8 @@ uint64_t uam_clock_count_at(const uam_clock *cl, uint64_t T)
 {
     if (!uam_clock_is_node(cl))
         return T;
+    if (uam_clock_is_cycle(cl) && uam_cycle_of(cl)->cycles)
+        return *uam_cycle_of(cl)->cycles;   /* its hart's time, which the timeline follows */
     const uam_node_clock *c = uam_node_of(cl);
     if (!c->running || T <= c->t0)
         return c->c0;
@@ -278,6 +280,48 @@ uint64_t uam_clock_tick_of(const uam_clock *cl, uint64_t cnt)
     const u128 k = (u128)(cnt - c->c0) * c->den;      /* < 2^128 */
     const u128 r = k / c->num + (k % c->num != 0) + c->t0;
     return r > UINT64_MAX ? UINT64_MAX : (uint64_t)r;
+}
+
+uint64_t uam_cycle_first(const uam_cycle_node *cc, uint64_t T)
+{
+    const uam_node_clock *c = &cc->node;
+    if (T <= c->t0)
+        return c->c0;
+    const u128 r = (u128)(T - 1 - c->t0) * c->num / c->den + c->c0 + 1;
+    return r > UINT64_MAX ? UINT64_MAX : (uint64_t)r;
+}
+
+void uam_cycle_follow(uam_sched *s, uam_cycle_node *cc)
+{
+    const uam_node_clock *c = &cc->node;
+    const uint64_t cyc = *cc->cycles;
+    if (c->num == c->den) {   /* tick(x) = t0 + (x - c0) from here on: no work per cycle */
+        cc->shadow = false;
+        s->icount = cc->cycles;
+        s->idle = uam_clock_tick_of(&c->clock, cyc) - cyc;   /* modulo 2^64 */
+    } else {
+        cc->shadow = true;
+        cc->tl = uam_clock_tick_of(&c->clock, cyc);
+        s->icount = &cc->tl;
+        s->idle = 0;
+    }
+}
+
+void uam_cycle_catch_up(uam_sched *s, uam_cycle_node *cc)
+{
+    const uam_node_clock *c = &cc->node;
+    if (cc->shadow ? s->icount == &cc->tl && !s->idle
+                   : s->icount == cc->cycles && s->idle == c->t0 - c->c0 && c->num == c->den)
+        return;   /* the timeline stands where the hart does */
+    const uint64_t now = uam_sched_now(s);
+    if (now > uam_clock_tick_of(&c->clock, *cc->cycles)) {
+        const uint64_t to = uam_cycle_first(cc, now);
+        if (to > *cc->cycles) {
+            cc->idle += to - *cc->cycles;
+            *cc->cycles = to;
+        }
+    }
+    uam_cycle_follow(s, cc);
 }
 
 void uam_sched_arm_on(uam_sched *s, uam_clock *c, uam_timer *t, uint64_t due)

@@ -96,17 +96,54 @@ struct uam_node_clock {
     const uam_clock_nodes *all;  /* its machine's nodes */
 };
 
-/* The brick type of a clock node ("clock-node", clock_node.c). */
+/* The brick types of a clock node ("clock-node") and of a cycle clock ("cycle-clock"),
+ * clock_node.c. */
 extern const uam_brick_type uam_clock_node_type;
+extern const uam_brick_type uam_cycle_clock_type;
 
+/* A derived clock: a node, or a cycle clock (a node too, below); not the root. */
 static inline bool uam_clock_is_node(const uam_clock *c)
 {
-    return c->brick.type == &uam_clock_node_type;
+    return c->brick.type == &uam_clock_node_type || c->brick.type == &uam_cycle_clock_type;
+}
+static inline bool uam_clock_is_cycle(const uam_clock *c)
+{
+    return c->brick.type == &uam_cycle_clock_type;
 }
 /* The node a clock is (uam_clock_is_node). */
 static inline uam_node_clock *uam_node_of(const uam_clock *c)
 {
     return UAM_CONTAINER_OF((uam_clock *)c, uam_node_clock, clock);
+}
+
+/*
+ * A cycle clock (clock.h, uam_cycle_clock): a node whose count is not derived from the
+ * timeline but is its hart's time, cpu->cycles, which the hart advances by the cost of
+ * what it runs; the timeline follows it instead. Its ratio, gate, epoch and index are a
+ * node's (it is in the machine's node table, of type uam_cycle_clock_type), and its
+ * timers are a node's: a count of it, at the tick the hart reaches it, tick(due). With
+ * its hart running, the timeline stands at tick(cycles) (sched.h's `now`):
+ *
+ *   ratio 1 (num == den): the scheduler counts the hart's cycles themselves, icount =
+ *     &cpu->cycles and idle = t0 - c0, so that nothing is done per instruction;
+ *   otherwise: it counts `tl`, which the run loop and the interpreter's cycle form set to
+ *     tick(cycles) whenever cycles move (shadow true).
+ *
+ * When the timeline has moved ahead of the hart (an idle skip, a skip of the host or a
+ * link node, between runs), the hart catches up to the first of its cycles at or past it,
+ * uam_cycle_first: those are its idle cycles.
+ */
+typedef struct uam_cycle_node {
+    uam_node_clock node;       /* first: a cycle clock is a node */
+    uint64_t      *cycles;     /* its hart's cpu->cycles (sealing binds it); NULL before */
+    uint64_t       tl;         /* the timeline while the ratio is not 1 (shadow) */
+    bool           shadow;     /* the scheduler counts tl, kept at tick(*cycles) */
+    uint64_t       idle;       /* cycles its hart caught up while waiting (--stats) */
+} uam_cycle_node;
+
+static inline uam_cycle_node *uam_cycle_of(const uam_clock *c)
+{
+    return UAM_CONTAINER_OF((uam_clock *)c, uam_cycle_node, node.clock);
 }
 
 /* The deadline of a timer on a stopped clock: parked, still in the list and still saved,
@@ -145,6 +182,23 @@ bool     uam_clock_below(const uam_clock *c, const uam_clock *x, const uam_clock
  * at UINT64_MAX). */
 uint64_t uam_clock_count_at(const uam_clock *c, uint64_t T);
 uint64_t uam_clock_tick_of(const uam_clock *c, uint64_t cnt);
+/* A cycle clock: the first of its counts at whose tick the timeline is at or past T (its
+ * epoch's c0 if T is at or before t0): count(T - 1) + 1 by the epoch, the hart's deadline
+ * for a timer due at T. Saturating at UINT64_MAX. */
+uint64_t uam_cycle_first(const uam_cycle_node *cc, uint64_t T);
+/* Point s at the hart's time under cc's epoch (above): the timeline now stands at
+ * tick(*cc->cycles). */
+void     uam_cycle_follow(uam_sched *s, uam_cycle_node *cc);
+/* The hart catches up with the timeline if it is ahead (its cycles to uam_cycle_first of
+ * now, counted idle), then s follows it. Cheap when nothing moved. */
+void     uam_cycle_catch_up(uam_sched *s, uam_cycle_node *cc);
+/* The hart's cycles moved (a cost, a stall): the timeline with them. */
+static inline void uam_cycle_moved(uam_cycle_node *cc)
+{
+    if (cc->shadow)
+        cc->tl = uam_clock_tick_of(&cc->node.clock, *cc->cycles);
+}
+
 /* Arm t on node c for its count `due` (clock.h: uam_clock_arm on a node). */
 void     uam_sched_arm_on(uam_sched *s, uam_clock *c, uam_timer *t, uint64_t due);
 /* Carry out a setting of node x already found to fit (`tr->x == x`) at root tick T:

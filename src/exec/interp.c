@@ -68,9 +68,15 @@ static uam_block_result fault(uam_exc_kind kind, const insn_pos *p, uint64_t tva
 #define UAM_INTERP_CYCLES 0
 #endif
 #if UAM_INTERP_CYCLES
+#include "uam/sched.h"
 #define INTERP_BLOCK uam_interp_block_cycles
+/* The hart's cycles moved: a timeline that does not count them itself (a cycle clock whose
+ * ratio is not 1, sched.h) moves with them, so that what the instruction asks of a device
+ * sees its time. */
+#define CYCLES_MOVED() do { if (cc) uam_cycle_moved(cc); } while (0)
 #else
 #define INTERP_BLOCK uam_interp_block
+#define CYCLES_MOVED() ((void)0)
 #endif
 
 uam_block_result INTERP_BLOCK(uam_cpu *cpu, const uam_block *blk,
@@ -83,6 +89,11 @@ uam_block_result INTERP_BLOCK(uam_cpu *cpu, const uam_block *blk,
     insn_pos pos = { .pc = blk->guest_pc, .parent_pc = blk->guest_pc, .cont = false };
     uint32_t xf = 0;  /* translation fault sub-cause */
     bool first = true;
+#if UAM_INTERP_CYCLES
+    /* its clock, a cycle clock (NULL: none, a bare processor of a test) */
+    uam_cycle_node *const cc = cpu->clock && uam_clock_is_cycle(cpu->clock)
+                             ? uam_cycle_of(cpu->clock) : NULL;
+#endif
 
     for (uint32_t i = 0; i < blk->n_insn; i++) {
         const uam_insn *in = &blk->insn[i];
@@ -116,14 +127,17 @@ uam_block_result INTERP_BLOCK(uam_cpu *cpu, const uam_block *blk,
             pos.cont = cont;
             cpu->insn_pc = pc;
             cpu->icount++;
-            if (cyc)   /* its static cost: charged once its IMARK runs, as it may fault */
+            if (cyc) {   /* its static cost: charged once its IMARK runs, as it may fault */
                 cpu->cycles += uam_imark_cost(in);
+                CYCLES_MOVED();
+            }
             break;
         }
 
 #if UAM_INTERP_CYCLES
         case UAM_OP_COST:   /* a dynamic cost (ir.h), only on a hart that charges costs */
             cpu->cycles += opnd(blk, t, in->a, W);
+            CYCLES_MOVED();
             break;
 #endif
 

@@ -36,6 +36,7 @@ void     uam_jit_run(uam_jit *j, const uam_block *blk, uint64_t *t, uam_jit_chai
 
 #include "../ir/ir_eval.h"
 #include "execops.h"
+#include "uam/sched.h"
 
 /* ---- C bridges ----------------------------------------------------------------- */
 
@@ -1337,6 +1338,13 @@ static void compile_reset(uam_jit *j, const uam_block *blk)
 
 bool uam_jit_compile(uam_jit *j, uam_block *blk)
 {
+    /* A hart on a cycle clock runs on the interpreter's cycle form: no native code counts
+     * its cycles (REDESIGN 19.6; the JIT's cycle form is C4's). Nothing is translated. */
+    const uam_clock *clk = j->x ? j->x->cpu->clock : NULL;   /* NULL: a bare executor */
+    if (clk && uam_clock_is_cycle(clk)) {
+        blk->backend = UAM_JIT_INTERP;
+        return true;
+    }
     compile_reset(j, blk);
     j->dset = -1;   /* jit_dset */
     if (!jit_host_compile(j, blk) || j->overflow) {

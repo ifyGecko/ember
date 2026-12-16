@@ -1158,6 +1158,18 @@ static __attribute__((noinline, cold)) bool do_reset(uam_run *c, uam_exec *x)
 #define STOP_IDLE  ((uam_stop_reason)0x101)   /* the processor waits */
 #define STOP_RESYNC ((uam_stop_reason)0x102)  /* a snapshot was restored: slice state is new */
 
+#if UAM_RUN_CYCLES
+/* A fixed spin pass (uam_spin_fixed true, its values in t) of a hart on a cycle clock: how
+ * many passes start before its deadline, at most `room`. */
+static uint64_t spin_passes(const uam_cpu *cpu, const uam_block *blk, const uint64_t *t,
+                            uint64_t room)
+{
+    const uint64_t cost = uam_spin_pass_cost(blk, t);
+    const uint64_t k = (cpu->icount_deadline - cpu->cycles) / cost;
+    return k < room ? k : room;
+}
+#endif
+
 /* Run x's processor until `limit` (its icount) or a stop. In a slice (smp),
  * reaching the limit is STOP_SLICE and waiting is STOP_IDLE: the caller
  * decides. Requests, the host bridge and resets are the run state's. In the cycle unit

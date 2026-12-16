@@ -258,8 +258,24 @@ void           uam_hart_set_pc(uam_hart *h, uint64_t pc);
 /* Instructions the hart has issued. */
 uint64_t       uam_hart_icount(const uam_hart *h);
 /* The clock the hart counts on: its machine's (one instruction clock follows whichever
- * hart runs). Its ISA module reads time and arms its own timers there. */
+ * hart runs) unless the board set another. Its ISA module reads time and arms its own
+ * timers there. */
 uam_clock     *uam_hart_clock(const uam_hart *h);
+/* The clock the hart counts on, a clock of its machine: the root, a node or a cycle clock
+ * (clock.h). On a cycle clock the hart keeps time of its own, in that clock's cycles, which
+ * every instruction advances by its cost; on any other its time is the instruction clock's.
+ * Before sealing (UAM_ERR_SEALED after it); sealing refuses a clock of another machine,
+ * naming both. */
+uam_status     uam_hart_set_clock(uam_hart *h, uam_clock *c);
+/* On a cycle clock: charge one cycle per instruction whatever the CPU model's costs (the
+ * honest choice for a core whose documented timings are a fiction); an ISA without costs
+ * charges one cycle per instruction anyway. Before sealing (UAM_ERR_SEALED after it). */
+uam_status     uam_hart_set_unit_cost(uam_hart *h, bool unit);
+/* The hart's time: its cycle clock's count (cycles since sealing, with the ones it skipped
+ * while waiting); 0 on any other clock. uam_hart_idle_cycles: of them, those skipped while
+ * it waited (an idle skip to a timer, a catch-up with the timeline). */
+uint64_t       uam_hart_cycles(const uam_hart *h);
+uint64_t       uam_hart_idle_cycles(const uam_hart *h);
 /* The address space the hart executes in: its fetches, loads and stores go there. The
  * machine's first (uam_machine_space) unless the board sets another of the machine's
  * before sealing (UAM_ERR_SEALED after it; the space is of the hart's machine, which

@@ -106,6 +106,49 @@ uam_hart_caches uam_hart_caches_of(const uam_hart *h)
     return h->caches;
 }
 
+/* A setting of a hart before sealing: false (logged) once its world is closed. */
+static bool hart_open(const uam_hart *h, const char *what)
+{
+    uam_machine *m = h->brick.machine;
+    if (m && uam_world_closed(m->world)) {
+        uam_log(UAM_LOG_ERROR, "machine", "%s/%s: setting %s: the world is %s",
+                uam_machine_name(m), h->name, what, uam_world_sealed(m->world) ? "sealed"
+                : "refused at sealing");
+        return false;
+    }
+    return true;
+}
+
+uam_status uam_hart_set_clock(uam_hart *h, uam_clock *c)
+{
+    if (!c) {
+        uam_log(UAM_LOG_ERROR, "machine", "%s: setting its clock: no clock", h->name);
+        return UAM_ERR_INVALID;
+    }
+    if (!hart_open(h, "its clock"))
+        return UAM_ERR_SEALED;
+    h->cpu->clock = c;   /* checked at sealing: a clock of its machine (fit_rules) */
+    return UAM_OK;
+}
+
+uam_status uam_hart_set_unit_cost(uam_hart *h, bool unit)
+{
+    if (!hart_open(h, "unit cost"))
+        return UAM_ERR_SEALED;
+    h->unit_cost = unit;
+    return UAM_OK;
+}
+
+uint64_t uam_hart_cycles(const uam_hart *h)
+{
+    return uam_clock_is_cycle(h->cpu->clock) ? h->cpu->cycles : 0;
+}
+
+uint64_t uam_hart_idle_cycles(const uam_hart *h)
+{
+    return uam_clock_is_cycle(h->cpu->clock) ? uam_cycle_of(h->cpu->clock)->idle : 0;
+}
+
 void uam_hart_set_reset_pc(uam_hart *h, uint64_t pc)
 {
     h->reset_pc = pc;
