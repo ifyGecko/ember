@@ -843,17 +843,17 @@ static bool save_components(uam_machine *m, uam_state_writer *w, dev_table *devs
         uam_state_end(w);
     }
     /* Clock nodes: epoch, ratio and gate as set, parent (0 the root, a node its index). */
-    for (uint32_t i = 0; i < m->sched.n_nodes; i++) {
-        const uam_clock *c = m->sched.nodes[i];
+    for (uint32_t i = 0; i < m->clock_nodes.n; i++) {
+        const uam_node_clock *c = m->clock_nodes.v[i];
         char key[300];
-        snprintf(key, sizeof(key), "clock/%s", c->brick.name);
+        snprintf(key, sizeof(key), "clock/%s", c->clock.brick.name);
         uam_state_begin(w, key);
         uam_state_put_u64(w, c->t0);
         uam_state_put_u64(w, c->c0);
         uam_state_put_u32(w, c->mul);
         uam_state_put_u32(w, c->div);
         uam_state_put_bool(w, c->open);
-        uam_state_put_u16(w, c->parent->index);
+        uam_state_put_u16(w, uam_clock_is_node(c->parent) ? uam_node_of(c->parent)->index : 0);
         uam_state_end(w);
     }
     for (uint32_t i = 0; i < devs->n; i++) {
@@ -941,6 +941,8 @@ uam_status uam_snapshot_take(uam_machine *m, uam_snapshot **out)
     }
     uam_snapshot *s = calloc(1, sizeof(*s));
     uam_state_writer *w = uam_state_writer_new(&m->sched);
+    if (w)
+        uam_state_writer_set_nodes(w, &m->clock_nodes);
     dev_table devs = { 0 };
     if (!s || !w || !dev_table_build(m, &devs)) {
         free(s);
@@ -1052,8 +1054,8 @@ static rec_kind classify(uam_machine *m, dev_table *devs, const char *name, uam_
     if (!strcmp(name, "sched")) return REC_SCHED;
     if (!strcmp(name, "smp") && m->nharts > 1) return REC_SMP;
     if (!strncmp(name, "clock/", 6)) {
-        for (uint32_t i = 0; i < m->sched.n_nodes; i++)
-            if (!strcmp(m->sched.nodes[i]->brick.name, name + 6)) {
+        for (uint32_t i = 0; i < m->clock_nodes.n; i++)
+            if (!strcmp(m->clock_nodes.v[i]->clock.brick.name, name + 6)) {
                 *idx = i;
                 return REC_CLOCK;
             }
@@ -1195,7 +1197,7 @@ static bool compatible(uam_machine *m, const uam_snapshot *s, dev_table *devs)
 
     unsigned want_dev = devs->n;
     /* cpu, isa and exec per processor, sched, smp with several, one per clock node */
-    unsigned want_core = 3 * m->nharts + 1 + (m->nharts > 1 ? 1 : 0) + m->sched.n_nodes;
+    unsigned want_core = 3 * m->nharts + 1 + (m->nharts > 1 ? 1 : 0) + m->clock_nodes.n;
     if (n_core == want_core && n_dev == want_dev && n_part < m->n_state_parts) {
         for (uint32_t i = 0; i < m->n_state_parts; i++) {
             char rec[160];
@@ -1218,7 +1220,7 @@ static bool compatible(uam_machine *m, const uam_snapshot *s, dev_table *devs)
 
 /* A clock node's record (save_components): its settings and epoch as saved; its ratio is
  * derived again once every node's record is read. */
-static void restore_clock(uam_machine *m, uam_clock *c, uam_state_reader *r)
+static void restore_clock(uam_machine *m, uam_node_clock *c, uam_state_reader *r)
 {
     const uint64_t t0 = uam_state_get_u64(r), c0 = uam_state_get_u64(r);
     const uint32_t mul = uam_state_get_u32(r), div = uam_state_get_u32(r);
@@ -1226,8 +1228,8 @@ static void restore_clock(uam_machine *m, uam_clock *c, uam_state_reader *r)
     const uint16_t parent = uam_state_get_u16(r);
     if (!uam_state_ok(r))
         return;
-    if (!mul || !div || parent > m->sched.n_nodes || parent == c->index) {
-        uam_state_fail(r, "clock/%s: a ratio %u/%u, parent %u", c->brick.name, (unsigned)mul,
+    if (!mul || !div || parent > m->clock_nodes.n || parent == c->index) {
+        uam_state_fail(r, "clock/%s: a ratio %u/%u, parent %u", c->clock.brick.name, (unsigned)mul,
                        (unsigned)div, (unsigned)parent);
         return;
     }
@@ -1236,7 +1238,7 @@ static void restore_clock(uam_machine *m, uam_clock *c, uam_state_reader *r)
     c->mul = mul;
     c->div = div;
     c->open = open;
-    c->parent = parent ? m->sched.nodes[parent - 1] : &m->clock;
+    c->parent = parent ? &m->clock_nodes.v[parent - 1]->clock : &m->clock;
 }
 
 static bool restore_components(uam_machine *m, const uam_snapshot *s, dev_table *devs)
@@ -1246,6 +1248,7 @@ static bool restore_components(uam_machine *m, const uam_snapshot *s, dev_table 
         snap_err("out of memory");
         return false;
     }
+    uam_state_reader_set_nodes(r, &m->clock_nodes);
     uam_state_reader_set_id(r, s->id);
     uam_run *run = &m->run;
     /* Owners re-arm their own timers; anything they do not re-arm stays idle. */
@@ -1272,7 +1275,7 @@ static bool restore_components(uam_machine *m, const uam_snapshot *s, dev_table 
             if (run->slice_cpu >= m->nharts)
                 uam_state_fail(r, "smp: processor out of range");
             break;
-        case REC_CLOCK: restore_clock(m, m->sched.nodes[i], r); break;
+        case REC_CLOCK: restore_clock(m, m->clock_nodes.v[i], r); break;
         case REC_DEV:   d->brick.type->restore(&d->brick, r); break;
         case REC_PART:  p->restore(p->ctx, r); break;
         case REC_STREAM: {
@@ -1288,7 +1291,7 @@ static bool restore_components(uam_machine *m, const uam_snapshot *s, dev_table 
     /* Every node's ratio follows from the settings restored, before a timer is armed on it. */
     uam_clock *bad;
     uam_clock_why why;
-    if (uam_state_ok(r) && !uam_sched_derive_all(&m->sched, m->clock.hz, &bad, &why))
+    if (uam_state_ok(r) && !uam_sched_derive_all(&m->clock_nodes, m->clock.hz, &bad, &why))
         uam_state_fail(r, "clock/%s: its settings do not fit (%s)", bad->brick.name,
                        why == UAM_CLOCK_FASTER ? "faster than the root"
                        : why == UAM_CLOCK_WIDE ? "beyond 64 bits" : "parents in a cycle");

@@ -22,6 +22,7 @@ struct uam_state_writer {
     size_t            rec_len_at;   /* offset of the open record's length field */
     bool              in_rec;
     const uam_sched  *sched;
+    const uam_clock_nodes *nodes;   /* uam_state_writer_set_nodes; NULL: none */
     const uam_timer **timers;       /* timers saved so far */
     size_t            n_timers, cap_timers;
     uint64_t          id;           /* uam_state_writer_set_id */
@@ -43,6 +44,7 @@ struct uam_state_reader {
     char           msg[192];
     char           name[256];   /* current record's name */
     uam_sched     *sched;
+    const uam_clock_nodes *nodes;   /* uam_state_reader_set_nodes; NULL: none */
     pending_timer *pending;
     size_t         n_pending, cap_pending;
     uint64_t       id;          /* uam_state_reader_set_id */
@@ -143,9 +145,9 @@ void uam_state_put_timer(uam_state_writer *w, const uam_timer *t)
     uam_state_put_bool(w, t->armed);
     uam_state_put_u64(w, t->armed ? t->when : 0);
     uam_state_put_u32(w, t->armed ? timer_rank(w->sched, t) : 0);
-    if (w->sched && w->sched->n_nodes) {
+    if (w->nodes && w->nodes->n) {
         const bool node = t->armed && t->clock;
-        uam_state_put_u16(w, node ? t->clock->index : 0);
+        uam_state_put_u16(w, node ? uam_node_of(t->clock)->index : 0);
         uam_state_put_u64(w, node ? t->due : 0);
     }
     if (w->err)
@@ -217,6 +219,16 @@ uam_state_reader *uam_state_reader_new(const uint8_t *data, size_t len, uam_sche
     r->len = r->end = len;
     r->sched = sched;
     return r;
+}
+
+void uam_state_writer_set_nodes(uam_state_writer *w, const uam_clock_nodes *nodes)
+{
+    w->nodes = nodes;
+}
+
+void uam_state_reader_set_nodes(uam_state_reader *r, const uam_clock_nodes *nodes)
+{
+    r->nodes = nodes;
 }
 
 void     uam_state_writer_set_id(uam_state_writer *w, uint64_t id) { w->id = id; }
@@ -329,15 +341,15 @@ void uam_state_get_timer(uam_state_reader *r, uam_timer *t)
     uint32_t rank = uam_state_get_u32(r);
     uam_clock *clock = NULL;
     uint64_t due = 0;
-    if (r->sched && r->sched->n_nodes) {   /* the clock it is armed on (uam_state_put_timer) */
+    if (r->nodes && r->nodes->n) {   /* the clock it is armed on (uam_state_put_timer) */
         const uint16_t idx = uam_state_get_u16(r);
         due = uam_state_get_u64(r);
-        if (!r->err && idx > r->sched->n_nodes) {
+        if (!r->err && idx > r->nodes->n) {
             uam_state_fail(r, "a timer on clock %u, of %u", (unsigned)idx,
-                           (unsigned)r->sched->n_nodes + 1);
+                           (unsigned)r->nodes->n + 1);
             return;
         }
-        clock = idx ? r->sched->nodes[idx - 1] : NULL;
+        clock = idx ? &r->nodes->v[idx - 1]->clock : NULL;
     }
     if (r->err)
         return;

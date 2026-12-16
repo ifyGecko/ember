@@ -328,6 +328,9 @@ struct uam_machine {
     /* Its instruments (instrument.h), in the order placed, apart from its bricks. */
     uam_instr_slot    *instr;
     uint32_t           n_instr, cap_instr;
+    /* Its clock nodes (clock_node.c, sched.h), last, so that no member before moves for
+     * them. */
+    uam_clock_nodes    clock_nodes;
 };
 
 /* Instruments (instrument.c): the system reset of each, in the order placed (its type's

@@ -22,21 +22,24 @@ static const char *why_text(uam_clock_why w)
     return "?";
 }
 
-static uam_clock *as_node(uam_brick *b) { return UAM_CONTAINER_OF(b, uam_clock, brick); }
+static uam_node_clock *as_node(uam_brick *b)
+{
+    return uam_node_of(UAM_CONTAINER_OF(b, uam_clock, brick));
+}
 
 /* The root's rate, which every node's rate in Hz is a fraction of. */
 static uint64_t root_hz(const uam_clock *c) { return c->brick.machine->clock.hz; }
 
 static void node_describe(uam_brick *b, void (*line)(void *ctx, const char *text), void *ctx)
 {
-    const uam_clock *c = as_node(b);
+    const uam_node_clock *c = as_node(b);
     uint64_t num, den;
-    uam_clock_rate(c, &num, &den);
+    uam_clock_rate(&c->clock, &num, &den);
     char t[256];
     snprintf(t, sizeof(t), "%s * %u / %u, %s; %llu/%llu Hz; now %llu", c->parent->brick.name,
              (unsigned)c->mul, (unsigned)c->div, !c->open ? "gated"
              : c->running ? "running" : "stopped by a gate above", (unsigned long long)num,
-             (unsigned long long)den, (unsigned long long)uam_clock_now(c));
+             (unsigned long long)den, (unsigned long long)uam_clock_now(&c->clock));
     line(ctx, t);
 }
 
@@ -44,7 +47,7 @@ static void node_describe(uam_brick *b, void (*line)(void *ctx, const char *text
  * brick. */
 static void node_fit(uam_brick *b, uam_fit *f)
 {
-    const uam_clock *c = as_node(b);
+    const uam_node_clock *c = as_node(b);
     uam_machine *m = b->machine;
     if (c->parent->brick.machine != m) {
         uam_fit_refuse(f, b, &c->parent->brick, "a clock node's parent is a clock of its own "
@@ -53,7 +56,7 @@ static void node_fit(uam_brick *b, uam_fit *f)
     }
     uint64_t num, den;
     bool run;
-    const uam_clock_why w = uam_clock_derive(c, NULL, m->clock.hz, &num, &den, &run);
+    const uam_clock_why w = uam_clock_derive(&c->clock, NULL, m->clock.hz, &num, &den, &run);
     if (w != UAM_CLOCK_FITS) {
         uam_fit_refuse(f, b, w == UAM_CLOCK_CYCLE ? &c->parent->brick : &m->clock.brick,
                        "a clock node: %s", why_text(w));
@@ -61,30 +64,31 @@ static void node_fit(uam_brick *b, uam_fit *f)
     }
     for (uint32_t h = 0; !c->open && h < m->nharts; h++) {
         const uam_clock *hc = m->harts[h]->cpu->clock;
-        if (hc && uam_clock_below(hc, c, NULL))
+        if (hc && uam_clock_below(hc, &c->clock, NULL))
             uam_fit_refuse(f, b, &m->harts[h]->brick, "a clock node's gate is closed above the "
                            "clock a hart counts on");
     }
 }
 
-static const uam_brick_type node_type = { .kind = UAM_KIND_CLOCK, .type = "clock-node",
-                                          .fit = node_fit, .describe = node_describe };
+const uam_brick_type uam_clock_node_type = { .kind = UAM_KIND_CLOCK, .type = "clock-node",
+                                             .fit = node_fit, .describe = node_describe };
 
 uam_clock *uam_clock_node(uam_machine *m, const char *name, uam_clock *parent, uint32_t mul,
                           uint32_t div)
 {
     const char *why = !m ? "no machine" : !parent ? "no parent clock"
                     : !mul || !div ? "a multiplier and a divider are at least 1"
-                    : m->sched.n_nodes >= UINT16_MAX - 1 ? "too many clock nodes" : NULL;
+                    : m->clock_nodes.n >= UINT16_MAX - 1 ? "too many clock nodes" : NULL;
     if (why) {
         uam_log(UAM_LOG_ERROR, "machine", "placing clock-node \"%s\": %s", name ? name : "", why);
         return NULL;
     }
-    uam_clock **v = realloc(m->sched.nodes, sizeof(*v) * (m->sched.n_nodes + 1));
-    uam_clock *c = calloc(1, sizeof(*c));
+    uam_clock_nodes *all = &m->clock_nodes;
+    uam_node_clock **v = realloc(all->v, sizeof(*v) * (all->n + 1));
+    uam_node_clock *c = calloc(1, sizeof(*c));
     char *nm = name ? strdup(name) : NULL;
     if (v)
-        m->sched.nodes = v;
+        all->v = v;
     if (!v || !c || !nm) {
         uam_log(UAM_LOG_ERROR, "machine", "placing clock-node \"%s\": out of memory",
                 name ? name : "");
@@ -92,17 +96,18 @@ uam_clock *uam_clock_node(uam_machine *m, const char *name, uam_clock *parent, u
         free(nm);
         return NULL;
     }
-    *c = (uam_clock){ .brick = { .type = &node_type, .name = nm }, .sched = &m->sched,
-                      .parent = parent, .mul = mul, .div = div, .open = true, .running = true,
-                      .num = 1, .den = 1, .name = nm };
-    if (uam_machine_place_brick(m, &c->brick) != UAM_OK) {
+    *c = (uam_node_clock){ .clock = { .brick = { .type = &uam_clock_node_type, .name = nm },
+                                      .sched = &m->sched },
+                           .parent = parent, .mul = mul, .div = div, .open = true,
+                           .running = true, .num = 1, .den = 1, .name = nm, .all = all };
+    if (uam_machine_place_brick(m, &c->clock.brick) != UAM_OK) {
         free(c);
         free(nm);
         return NULL;
     }
-    m->sched.nodes[m->sched.n_nodes++] = c;
-    c->index = (uint16_t)m->sched.n_nodes;
-    return c;
+    all->v[all->n++] = c;
+    c->index = (uint16_t)all->n;
+    return &c->clock;
 }
 
 /* Every hart whose clock is x or below it. */
@@ -117,10 +122,11 @@ static void harts_leave(uam_machine *m, const uam_clock *x)
 
 /* Try setting `tr` on node c: before sealing it is recorded (sealing checks it), after
  * sealing it is checked and carried out at the timeline's now, or refused. */
-static uam_status node_try(uam_clock *c, const uam_clock_try *tr, const char *what)
+static uam_status node_try(uam_clock *cl, const uam_clock_try *tr, const char *what)
 {
-    uam_machine *m = c ? c->brick.machine : NULL;
-    const char *why = !c ? "no clock" : !c->parent ? "the root has no ratio, gate or parent (its rate is "
+    uam_machine *m = cl ? cl->brick.machine : NULL;
+    uam_node_clock *c = cl && uam_clock_is_node(cl) ? uam_node_of(cl) : NULL;
+    const char *why = !cl ? "no clock" : !c ? "the root has no ratio, gate or parent (its rate is "
                       "uam_clock_set_hz's)"
                     : !tr->parent ? "no parent clock"
                     : !tr->mul || !tr->div ? "a multiplier and a divider are at least 1" : NULL;
@@ -131,7 +137,7 @@ static uam_status node_try(uam_clock *c, const uam_clock_try *tr, const char *wh
         why = "its parent is a clock of another machine";
     if (why) {
         uam_log(sealed ? UAM_LOG_DEBUG : UAM_LOG_ERROR, "machine", "%s/%s: %s: %s",
-                m ? uam_machine_name(m) : "?", c ? c->brick.name : "?", what, why);
+                m ? uam_machine_name(m) : "?", cl ? cl->brick.name : "?", what, why);
         return UAM_ERR_INVALID;
     }
     if (tr->parent == c->parent && tr->mul == c->mul && tr->div == c->div && tr->open == c->open)
@@ -144,16 +150,16 @@ static uam_status node_try(uam_clock *c, const uam_clock_try *tr, const char *wh
         return UAM_OK;
     }
     /* Every clock below c as it would be, and every hart's clock below c. */
-    for (uint32_t i = 0; i < m->sched.n_nodes; i++) {
-        const uam_clock *y = m->sched.nodes[i];
-        if (!uam_clock_below(y, c, NULL))
+    for (uint32_t i = 0; i < m->clock_nodes.n; i++) {
+        const uam_clock *y = &m->clock_nodes.v[i]->clock;
+        if (!uam_clock_below(y, cl, NULL))
             continue;
         uint64_t num, den;
         bool run;
         const uam_clock_why w = uam_clock_derive(y, tr, m->clock.hz, &num, &den, &run);
         if (w != UAM_CLOCK_FITS) {
             uam_log(UAM_LOG_DEBUG, "machine", "%s/%s: %s: refused, %s %s", uam_machine_name(m),
-                    c->brick.name, what, y == c ? "it:" : y->brick.name, why_text(w));
+                    cl->brick.name, what, y == cl ? "it:" : y->brick.name, why_text(w));
             return UAM_ERR_INVALID;
         }
     }
@@ -161,44 +167,58 @@ static uam_status node_try(uam_clock *c, const uam_clock_try *tr, const char *wh
         const uam_clock *hc = m->harts[h]->cpu->clock;
         uint64_t num, den;
         bool run = true;
-        if (hc && uam_clock_below(hc, c, NULL)
+        if (hc && uam_clock_below(hc, cl, NULL)
             && uam_clock_derive(hc, tr, m->clock.hz, &num, &den, &run) == UAM_CLOCK_FITS && !run) {
             uam_log(UAM_LOG_DEBUG, "machine", "%s/%s: %s: refused, a gate would close above the "
-                    "clock of %s", uam_machine_name(m), c->brick.name, what, m->harts[h]->name);
+                    "clock of %s", uam_machine_name(m), cl->brick.name, what, m->harts[h]->name);
             return UAM_ERR_INVALID;
         }
     }
     uam_sched_change(&m->sched, c, tr, uam_sched_now(&m->sched));
-    harts_leave(m, c);
+    harts_leave(m, cl);
     return UAM_OK;
+}
+
+/* c's settings as a try on it (nothing, the root's: node_try refuses them). */
+static uam_clock_try as_set(uam_clock *c)
+{
+    if (!c || !uam_clock_is_node(c))
+        return (uam_clock_try){ .x = c };
+    const uam_node_clock *n = uam_node_of(c);
+    return (uam_clock_try){ .x = c, .parent = n->parent, .mul = n->mul, .div = n->div,
+                            .open = n->open };
 }
 
 uam_status uam_clock_node_set(uam_clock *c, uint32_t mul, uint32_t div)
 {
-    const uam_clock_try tr = { .x = c, .parent = c ? c->parent : NULL, .mul = mul, .div = div,
-                               .open = c && c->open };
+    uam_clock_try tr = as_set(c);
+    tr.mul = mul;
+    tr.div = div;
     return node_try(c, &tr, "setting its ratio");
 }
 
 uam_status uam_clock_gate(uam_clock *c, bool running)
 {
-    const uam_clock_try tr = { .x = c, .parent = c ? c->parent : NULL, .mul = c ? c->mul : 0,
-                               .div = c ? c->div : 0, .open = running };
+    uam_clock_try tr = as_set(c);
+    tr.open = running;
     return node_try(c, &tr, running ? "opening its gate" : "closing its gate");
 }
 
 uam_status uam_clock_node_set_parent(uam_clock *c, uam_clock *parent)
 {
-    const uam_clock_try tr = { .x = c, .parent = parent, .mul = c ? c->mul : 0,
-                               .div = c ? c->div : 0, .open = c && c->open };
+    uam_clock_try tr = as_set(c);
+    tr.parent = parent;
     return node_try(c, &tr, "setting its parent");
 }
 
-uam_clock *uam_clock_parent(const uam_clock *c) { return c->parent; }
+uam_clock *uam_clock_parent(const uam_clock *c)
+{
+    return uam_clock_is_node(c) ? uam_node_of(c)->parent : NULL;
+}
 
 void uam_clock_rate(const uam_clock *c, uint64_t *num, uint64_t *den)
 {
-    if (!c->parent) {
+    if (!uam_clock_is_node(c)) {
         *num = c->hz;
         *den = 1;
         return;
@@ -226,24 +246,26 @@ void uam_clock_rate(const uam_clock *c, uint64_t *num, uint64_t *den)
  * a timer armed on a node before it moved to its deadline. */
 void uam_machine_clocks_seal(uam_machine *m)
 {
-    if (!m->sched.n_nodes)
+    uam_clock_nodes *all = &m->clock_nodes;
+    if (!all->n)
         return;
     const uint64_t now = m->sched.icount ? uam_sched_now(&m->sched) : 0;
-    (void)uam_sched_derive_all(&m->sched, m->clock.hz, NULL, NULL);
-    for (uint32_t i = 0; i < m->sched.n_nodes; i++) {
-        m->sched.nodes[i]->t0 = now;
-        m->sched.nodes[i]->c0 = 0;
+    (void)uam_sched_derive_all(all, m->clock.hz, NULL, NULL);
+    for (uint32_t i = 0; i < all->n; i++) {
+        all->v[i]->t0 = now;
+        all->v[i]->c0 = 0;
     }
     uam_sched_retime(&m->sched);
 }
 
 void uam_machine_clocks_free(uam_machine *m)
 {
-    for (uint32_t i = 0; i < m->sched.n_nodes; i++) {
-        free(m->sched.nodes[i]->name);
-        free(m->sched.nodes[i]);
+    uam_clock_nodes *all = &m->clock_nodes;
+    for (uint32_t i = 0; i < all->n; i++) {
+        free(all->v[i]->name);
+        free(all->v[i]);
     }
-    free(m->sched.nodes);
-    m->sched.nodes = NULL;
-    m->sched.n_nodes = 0;
+    free(all->v);
+    all->v = NULL;
+    all->n = 0;
 }

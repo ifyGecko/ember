@@ -16,8 +16,6 @@ void uam_sched_init(uam_sched *s, const uint64_t *icount)
     s->head = NULL;
     s->kick = NULL;
     s->kick_ctx = NULL;
-    s->nodes = NULL;
-    s->n_nodes = 0;
 }
 
 void uam_sched_set_kick(uam_sched *s, uam_sched_kick_fn fn, void *ctx)
@@ -189,16 +187,28 @@ static const uam_clock *setting(const uam_clock *x, const uam_clock_try *tr, uin
         *open = tr->open;
         return tr->parent;
     }
-    *mul = x->mul;
-    *div = x->div;
-    *open = x->open;
-    return x->parent;
+    if (!uam_clock_is_node(x)) {
+        *mul = *div = 1;
+        *open = true;
+        return NULL;
+    }
+    const uam_node_clock *n = uam_node_of(x);
+    *mul = n->mul;
+    *div = n->div;
+    *open = n->open;
+    return n->parent;
+}
+
+/* How many steps a walk up from c takes at most: one per node of its machine. */
+static uint32_t walk_limit(const uam_clock *c)
+{
+    return uam_clock_is_node(c) && uam_node_of(c)->all ? uam_node_of(c)->all->n : 0;
 }
 
 uam_clock_why uam_clock_derive(const uam_clock *c, const uam_clock_try *tr, uint64_t hz,
                                uint64_t *num, uint64_t *den, bool *running)
 {
-    const uint32_t limit = c->sched ? c->sched->n_nodes : 0;
+    const uint32_t limit = walk_limit(c);
     u128 n = 1, d = 1;
     bool run = true;
     uint32_t steps = 0;
@@ -235,7 +245,7 @@ uam_clock_why uam_clock_derive(const uam_clock *c, const uam_clock_try *tr, uint
 
 bool uam_clock_below(const uam_clock *c, const uam_clock *x, const uam_clock_try *tr)
 {
-    const uint32_t limit = c->sched ? c->sched->n_nodes : 0;
+    const uint32_t limit = walk_limit(c);
     uint32_t steps = 0;
     for (const uam_clock *y = c; y && steps <= limit; steps++) {
         if (y == x)
@@ -247,20 +257,22 @@ bool uam_clock_below(const uam_clock *c, const uam_clock *x, const uam_clock_try
     return false;
 }
 
-uint64_t uam_clock_count_at(const uam_clock *c, uint64_t T)
+uint64_t uam_clock_count_at(const uam_clock *cl, uint64_t T)
 {
-    if (!c->parent)
+    if (!uam_clock_is_node(cl))
         return T;
+    const uam_node_clock *c = uam_node_of(cl);
     if (!c->running || T <= c->t0)
         return c->c0;
     const u128 r = (u128)(T - c->t0) * c->num / c->den + c->c0;
     return r > UINT64_MAX ? UINT64_MAX : (uint64_t)r;
 }
 
-uint64_t uam_clock_tick_of(const uam_clock *c, uint64_t cnt)
+uint64_t uam_clock_tick_of(const uam_clock *cl, uint64_t cnt)
 {
-    if (!c->parent)
+    if (!uam_clock_is_node(cl))
         return cnt;
+    const uam_node_clock *c = uam_node_of(cl);
     if (cnt <= c->c0)
         return c->t0;
     const u128 k = (u128)(cnt - c->c0) * c->den;      /* < 2^128 */
@@ -270,7 +282,7 @@ uint64_t uam_clock_tick_of(const uam_clock *c, uint64_t cnt)
 
 void uam_sched_arm_on(uam_sched *s, uam_clock *c, uam_timer *t, uint64_t due)
 {
-    const uint64_t when = c->running ? uam_clock_tick_of(c, due) : UAM_SCHED_PARKED;
+    const uint64_t when = uam_node_of(c)->running ? uam_clock_tick_of(c, due) : UAM_SCHED_PARKED;
     uam_timer_arm(s, t, when);
     t->clock = c;
     t->due = due;
@@ -300,7 +312,8 @@ static bool retime(uam_sched *s, const uam_clock *x)
     while (moved) {
         uam_timer *t = moved;
         moved = t->next;
-        t->when = t->clock->running ? uam_clock_tick_of(t->clock, t->due) : UAM_SCHED_PARKED;
+        t->when = uam_node_of(t->clock)->running ? uam_clock_tick_of(t->clock, t->due)
+                                                 : UAM_SCHED_PARKED;
         insert(s, t);
     }
     const bool changed = s->head != old_head || (s->head ? s->head->when : UINT64_MAX) != old_when;
@@ -311,14 +324,15 @@ static bool retime(uam_sched *s, const uam_clock *x)
 
 void uam_sched_retime(uam_sched *s) { (void)retime(s, NULL); }
 
-bool uam_sched_change(uam_sched *s, uam_clock *x, const uam_clock_try *tr, uint64_t T)
+bool uam_sched_change(uam_sched *s, uam_node_clock *x, const uam_clock_try *tr, uint64_t T)
 {
+    const uam_clock_nodes *all = x->all;
     /* 1. The epochs, under the old ratio: x and every clock below it (the same clocks
      * before and after, whatever x's parent becomes). */
-    for (uint32_t i = 0; i < s->n_nodes; i++) {
-        uam_clock *y = s->nodes[i];
-        if (uam_clock_below(y, x, NULL)) {
-            y->c0 = uam_clock_count_at(y, T);
+    for (uint32_t i = 0; i < all->n; i++) {
+        uam_node_clock *y = all->v[i];
+        if (uam_clock_below(&y->clock, &x->clock, NULL)) {
+            y->c0 = uam_clock_count_at(&y->clock, T);
             y->t0 = T;
         }
     }
@@ -327,25 +341,26 @@ bool uam_sched_change(uam_sched *s, uam_clock *x, const uam_clock_try *tr, uint6
     x->mul = tr->mul;
     x->div = tr->div;
     x->open = tr->open;
-    for (uint32_t i = 0; i < s->n_nodes; i++) {
-        uam_clock *y = s->nodes[i];
-        if (uam_clock_below(y, x, NULL))
-            (void)uam_clock_derive(y, NULL, 0, &y->num, &y->den, &y->running);
+    for (uint32_t i = 0; i < all->n; i++) {
+        uam_node_clock *y = all->v[i];
+        if (uam_clock_below(&y->clock, &x->clock, NULL))
+            (void)uam_clock_derive(&y->clock, NULL, 0, &y->num, &y->den, &y->running);
     }
     /* 3. The timers on them. */
-    return retime(s, x);
+    return retime(s, &x->clock);
 }
 
-bool uam_sched_derive_all(uam_sched *s, uint64_t hz, uam_clock **bad, uam_clock_why *why)
+bool uam_sched_derive_all(const uam_clock_nodes *nodes, uint64_t hz, uam_clock **bad,
+                          uam_clock_why *why)
 {
-    for (uint32_t i = 0; i < s->n_nodes; i++) {
-        uam_clock *y = s->nodes[i];
+    for (uint32_t i = 0; i < nodes->n; i++) {
+        uam_node_clock *y = nodes->v[i];
         uint64_t num, den;
         bool run;
-        const uam_clock_why w = uam_clock_derive(y, NULL, hz, &num, &den, &run);
+        const uam_clock_why w = uam_clock_derive(&y->clock, NULL, hz, &num, &den, &run);
         if (w != UAM_CLOCK_FITS) {
             if (bad)
-                *bad = y;
+                *bad = &y->clock;
             if (why)
                 *why = w;
             return false;

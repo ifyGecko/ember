@@ -213,7 +213,8 @@ static void test_exact(void)
     uam_sched s;
     uam_sched_init(&s, NULL);
     uam_clock root = { .sched = &s };
-    uam_clock c = { .sched = &s, .parent = &root, .running = true };
+    uam_node_clock c = { .clock = { .brick = { .type = &uam_clock_node_type }, .sched = &s },
+                         .parent = &root, .running = true };
     unsigned mism = 0;
     for (int i = 0; i < 200000; i++) {
         uint64_t a = pick(UINT64_MAX), b = pick(UINT64_MAX);
@@ -227,7 +228,7 @@ static void test_exact(void)
         c.c0 = pick(UINT64_MAX);
         const uint64_t T = rnd() & 1 ? c.t0 + pick(UINT64_MAX) : pick(UINT64_MAX);
         const uint64_t want = ref_count(c.t0, c.c0, c.num, c.den, T);
-        const uint64_t got = uam_clock_count_at(&c, T);
+        const uint64_t got = uam_clock_count_at(&c.clock, T);
         mism += got != want;
         CHECK(got == want, "count: t0 %llu c0 %llu %llu/%llu T %llu: %llu, the reference %llu",
               (unsigned long long)c.t0, (unsigned long long)c.c0, (unsigned long long)c.num,
@@ -235,7 +236,7 @@ static void test_exact(void)
               (unsigned long long)want);
         const uint64_t cnt = rnd() & 1 ? c.c0 + pick(UINT64_MAX) : pick(UINT64_MAX);
         const uint64_t wt = ref_tick(c.t0, c.c0, c.num, c.den, cnt);
-        const uint64_t gt = uam_clock_tick_of(&c, cnt);
+        const uint64_t gt = uam_clock_tick_of(&c.clock, cnt);
         mism += gt != wt;
         CHECK(gt == wt, "tick: t0 %llu c0 %llu %llu/%llu c %llu: %llu, the reference %llu",
               (unsigned long long)c.t0, (unsigned long long)c.c0, (unsigned long long)c.num,
@@ -245,14 +246,15 @@ static void test_exact(void)
          * and not one tick before. */
         if (cnt > c.c0 && gt != UINT64_MAX && gt > c.t0
             && ref_count(c.t0, c.c0, c.num, c.den, gt) != UINT64_MAX) {
-            CHECK(uam_clock_count_at(&c, gt) >= cnt && uam_clock_count_at(&c, gt - 1) < cnt,
+            CHECK(uam_clock_count_at(&c.clock, gt) >= cnt
+                  && uam_clock_count_at(&c.clock, gt - 1) < cnt,
                   "inverse: c %llu at tick %llu", (unsigned long long)cnt, (unsigned long long)gt);
         }
     }
     /* A stopped clock stands. */
     c.running = false;
     c.c0 = 77;
-    CHECK(uam_clock_count_at(&c, c.t0 + 1000000) == 77, "a stopped clock's count stands");
+    CHECK(uam_clock_count_at(&c.clock, c.t0 + 1000000) == 77, "a stopped clock's count stands");
     /* The root is the identity. */
     CHECK(uam_clock_count_at(&root, 12345) == 12345 && uam_clock_tick_of(&root, 999) == 999,
           "the root counts its ticks");
@@ -1017,7 +1019,8 @@ static void test_snapshots(void)
               "nodes %s, %s: %s (%s)", other[k].n1 ? other[k].n1 : "-",
               other[k].n2 ? other[k].n2 : "-", uam_status_str(st), uam_snapshot_error());
         if (other[k].ok) {
-            CHECK(y && x && uam_clock_parent(y) == x && y->mul == 2 && y->div == 3 && !x->open
+            CHECK(y && x && uam_clock_parent(y) == x && uam_node_of(y)->mul == 2
+                  && uam_node_of(y)->div == 3 && !uam_node_of(x)->open
                   && uam_clock_now(y) == uam_clock_now(b) && uam_clock_now(x) == uam_clock_now(a),
                   "the snapshot's settings, parents and counts");
         }

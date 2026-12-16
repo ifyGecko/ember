@@ -60,28 +60,54 @@ typedef struct uam_sched {
     uam_timer        *head;     /* armed timers, sorted by `when` */
     uam_sched_kick_fn kick;
     void             *kick_ctx;
-    /* The machine's clock nodes, in the order placed (node i has index i + 1); NULL, 0:
-     * none, and then nothing of a node is read anywhere. */
-    uam_clock       **nodes;
-    uint32_t          n_nodes;
 } uam_sched;
 
 /* A clock brick: the machine's clock (the root: type "instruction-clock", name "clock")
- * standing for its scheduler, or a clock node (type "clock-node"). A node's fields are
- * zero on the root. */
+ * standing for its scheduler, or the first member of a clock node (uam_node_clock below,
+ * of type uam_clock_node_type: what tells a node). */
 struct uam_clock {
     uam_brick  brick;
     uam_sched *sched;
-    uint64_t   hz;             /* the root's: ticks per emulated second (uam_clock_set_hz) */
-    uam_clock *parent;         /* a node's parent; NULL: this is the root */
-    uint32_t   mul, div;       /* a node's ratio to its parent, as set */
-    bool       open;           /* a node's own gate (uam_clock_gate) */
+    uint64_t   hz;             /* the root's: ticks per emulated second (uam_clock_set_hz);
+                                * 0 on a node */
+};
+
+typedef struct uam_node_clock uam_node_clock;
+
+/* A machine's clock nodes, in the order placed (node i has index i + 1); NULL, 0: none,
+ * and then nothing of a node is read anywhere. The machine holds it (clock_nodes, last in
+ * uam_machine) and every node points at it. */
+typedef struct uam_clock_nodes {
+    uam_node_clock **v;
+    uint32_t         n;
+} uam_clock_nodes;
+
+/* A clock node: its clock brick, then what only a node has. */
+struct uam_node_clock {
+    uam_clock  clock;          /* its hz 0 */
+    uam_clock *parent;         /* its parent: the root or another node */
+    uint32_t   mul, div;       /* its ratio to its parent, as set */
+    bool       open;           /* its own gate (uam_clock_gate) */
     bool       running;        /* derived: no gate on its path is closed */
     uint16_t   index;          /* among the machine's clocks: 0 the root, nodes from 1 */
     uint64_t   num, den;       /* derived: its ratio to the root, reduced, num <= den */
     uint64_t   t0, c0;         /* its epoch: root tick and count */
-    char      *name;           /* a node's, owned */
+    char      *name;           /* owned */
+    const uam_clock_nodes *all;  /* its machine's nodes */
 };
+
+/* The brick type of a clock node ("clock-node", clock_node.c). */
+extern const uam_brick_type uam_clock_node_type;
+
+static inline bool uam_clock_is_node(const uam_clock *c)
+{
+    return c->brick.type == &uam_clock_node_type;
+}
+/* The node a clock is (uam_clock_is_node). */
+static inline uam_node_clock *uam_node_of(const uam_clock *c)
+{
+    return UAM_CONTAINER_OF((uam_clock *)c, uam_node_clock, clock);
+}
 
 /* The deadline of a timer on a stopped clock: parked, still in the list and still saved,
  * converted again when the clock runs. Beyond the time horizon (clock.h), so that it never
@@ -124,13 +150,18 @@ void     uam_sched_arm_on(uam_sched *s, uam_clock *c, uam_timer *t, uint64_t due
 /* Carry out a setting of node x already found to fit (`tr->x == x`) at root tick T:
  * the epochs, the setting, the derived values, the timers (above). Returns whether the
  * earliest deadline changed (the kick is called then). */
-bool     uam_sched_change(uam_sched *s, uam_clock *x, const uam_clock_try *tr, uint64_t T);
+bool     uam_sched_change(uam_sched *s, uam_node_clock *x, const uam_clock_try *tr, uint64_t T);
 /* Every armed timer on a node moved to the tick of its due under its clock's epoch now
  * (sealing: a timer armed before it). */
 void     uam_sched_retime(uam_sched *s);
 /* Derive every node again from its settings (sealing, a restore): false if one does not
  * fit (the first such in *bad). */
-bool     uam_sched_derive_all(uam_sched *s, uint64_t hz, uam_clock **bad, uam_clock_why *why);
+bool     uam_sched_derive_all(const uam_clock_nodes *nodes, uint64_t hz, uam_clock **bad,
+                              uam_clock_why *why);
+/* The clock nodes of the machine a state writer or reader serves (snapshot.c; none unless
+ * set): with nodes, a timer's record names its clock (uam_state_put_timer). */
+void     uam_state_writer_set_nodes(struct uam_state_writer *w, const uam_clock_nodes *nodes);
+void     uam_state_reader_set_nodes(struct uam_state_reader *r, const uam_clock_nodes *nodes);
 
 void     uam_sched_init(uam_sched *s, const uint64_t *icount);
 /* The scheduler behind a clock (the machine's: uam_machine_clock). */

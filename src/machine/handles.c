@@ -497,9 +497,9 @@ void uam_space_remove_dma_observer(uam_space *s, int id) { uam_bus_remove_dma_ob
 uam_status uam_clock_set_hz(uam_clock *c, uint64_t hz)
 {
     uam_machine *m = c ? c->brick.machine : NULL;
-    if (!c || !hz || c->parent) {
+    if (!c || !hz || uam_clock_is_node(c)) {
         uam_log(UAM_LOG_ERROR, "machine", "setting a clock's rate: %s", !c ? "no clock"
-                : c->parent ? "a clock node's rate is its ratio (uam_clock_node_set)"
+                : uam_clock_is_node(c) ? "a clock node's rate is its ratio (uam_clock_node_set)"
                 : "a rate is at least 1 tick per second");
         return UAM_ERR_INVALID;
     }
@@ -515,7 +515,7 @@ uam_status uam_clock_set_hz(uam_clock *c, uint64_t hz)
 
 uint64_t uam_clock_hz(const uam_clock *c)
 {
-    if (!c->parent)
+    if (!uam_clock_is_node(c))
         return c->hz;
     uint64_t num, den;
     uam_clock_rate(c, &num, &den);
@@ -527,12 +527,12 @@ uint64_t uam_clock_hz(const uam_clock *c)
 uint64_t uam_clock_now(const uam_clock *c)
 {
     const uint64_t now = uam_sched_now(c->sched);
-    return c->parent ? uam_clock_count_at(c, now) : now;
+    return uam_clock_is_node(c) ? uam_clock_count_at(c, now) : now;
 }
 
 void uam_clock_arm(uam_clock *c, uam_timer *t, uint64_t when)
 {
-    if (c->parent) {
+    if (uam_clock_is_node(c)) {
         uam_sched_arm_on(c->sched, c, t, when);
         return;
     }
@@ -544,7 +544,7 @@ void uam_clock_cancel(uam_clock *c, uam_timer *t) { uam_timer_cancel(c->sched, t
 
 uint64_t uam_clock_next(const uam_clock *c)
 {
-    if (!c->parent)
+    if (!uam_clock_is_node(c))
         return uam_sched_next(c->sched);
     uint64_t due = UINT64_MAX;
     for (const uam_timer *t = c->sched->head; t; t = t->next)
