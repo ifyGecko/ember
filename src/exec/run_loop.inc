@@ -18,6 +18,9 @@
     uam_run *c = x->run;
 #if UAM_RUN_CYCLES
     uam_cycle_node *const cc = uam_cycle_of(cpu->clock);
+    /* The instruction bound's anchor (below): cycles - icount where it was last set. */
+    uint64_t slack = 0;
+    bool anchored = false;
 #endif
     for (;;) {
 #if UAM_RUN_CYCLES
@@ -149,13 +152,25 @@
              * (the time limit reached); now is tick(at), so both are past at. The
              * instruction limit is a time bound: every instruction costs at least one
              * cycle, so a deadline `left` cycles away lets at most `left` instructions
-             * start (limit > icount here: left >= 1). */
-            const uint64_t at = cpu->cycles, left = limit - cpu->icount;
+             * start (limit > icount here: left >= 1).
+             * The bound is anchored: limit + (cycles - icount) as they stood when it was
+             * set, which stays safe while cycles - icount does not fall (every instruction
+             * adds at least as much to cycles as to icount): `room` cycles away, at most
+             * `room` <= `left` instructions start. It is set again when the hart reaches it
+             * (room 0) or it would not be safe (a restore), not each time the loop comes
+             * round (a timer, a host poll, a chain's end), so that where a block stops for
+             * it depends on what the hart ran since, not on when the loop came round. */
+            const uint64_t at = cpu->cycles, left = limit - cpu->icount, d = at - cpu->icount;
+            if (!anchored || d < slack || d - slack >= left) {
+                slack = d;
+                anchored = true;
+            }
+            const uint64_t room = left - (d - slack);
             const uint64_t end = uam_cycle_first(cc, tlimit);
             deadline = next == UINT64_MAX ? UINT64_MAX : next <= now ? at : uam_cycle_first(cc, next);
             if (deadline > end)
                 deadline = end;
-            cpu->icount_deadline = deadline - at > left ? at + left : deadline;
+            cpu->icount_deadline = deadline - at > room ? at + room : deadline;
         }
 #endif
 

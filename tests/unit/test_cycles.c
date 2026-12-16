@@ -7,7 +7,8 @@
  *   - what each costs, and that a hart on unit cost pays one cycle per instruction;
  *   - a timer's deadline and the time limit, on a clock of ratio 1 and of 2/3 (the first
  *     cycle at whose tick they are due, and the conversions both ways);
- *   - the instruction bound (-n) exact whatever the costs;
+ *   - the instruction bound (-n) exact whatever the costs, and anchored: the same stops on
+ *     both backends;
  *   - an idle skip to a timer, and a spin loop skipped at its own pass cost in time;
  *   - a device's stall, real for the hart's accesses and not a tool's;
  *   - the time read from within a block (the root's, a node's, a device's), every ratio;
@@ -453,6 +454,51 @@ static void test_deadlines(void)
     rig_free(&g);
 }
 
+/* The instruction bound, anchored (run_loop.inc): where a block stops for it depends on what
+ * the hart ran, not on where the run loop came round. The interpreter comes round after
+ * every block, the JIT after a chain of them; both stop at the same instructions, so they
+ * execute the same blocks, and every run ends at exactly its bound. With a timer firing
+ * on the way (the loop comes round for it too), at ratio 1 and 1/12. */
+static void test_bound(void)
+{
+    const uint32_t code[] = { INSN(NOP, 0, 3), INSN(NOP, 0, 2), INSN(ADDI, 1, 1),
+                              INSN(NOP, 0, 4), INSN(CYC, 1, 0), INSN(J, 0, -5) };
+    static const uint32_t ratio[][2] = { { 1, 1 }, { 1, 12 } };
+    const bool was = jit_on;
+    unsigned differ = 0;
+    for (size_t r = 0; r < UAM_ARRAY_LEN(ratio); r++) {
+        for (int timer = 0; timer < 2; timer++) {
+            for (uint64_t n = 1; n < 400; n += 1 + n / 8) {
+                uam_exec_stats st[2];
+                uint64_t cyc[2];
+                for (int b = 0; b < 2; b++) {
+                    jit_on = b;
+                    rig g = rig_new(ratio[r][0], ratio[r][1], false, code, UAM_ARRAY_LEN(code));
+                    if (timer) {
+                        g.p->period = 97;
+                        uam_clock_arm(g.p->clk, &g.p->t, 97);
+                    }
+                    const uam_stop_reason why = uam_machine_run(g.m, n);
+                    CHECK(why == UAM_STOP_INSN_LIMIT && icount(&g) == n,
+                          "%u/%u timer %d -n %llu: %s at %llu", ratio[r][0], ratio[r][1], timer,
+                          ULL(n), uam_stop_reason_str(why), ULL(icount(&g)));
+                    uam_hart_get_stats(g.h, &st[b]);
+                    cyc[b] = cycles(&g);
+                    rig_free(&g);
+                }
+                differ += st[0].blocks_executed != st[1].blocks_executed;
+                CHECK(cyc[0] == cyc[1] && st[0].blocks_executed == st[1].blocks_executed,
+                      "%u/%u timer %d -n %llu: %llu cycles, %llu blocks on the interpreter, "
+                      "%llu and %llu on the JIT", ratio[r][0], ratio[r][1], timer, ULL(n),
+                      ULL(cyc[0]), ULL(st[0].blocks_executed), ULL(cyc[1]),
+                      ULL(st[1].blocks_executed));
+            }
+        }
+    }
+    jit_on = was;
+    printf("bound: the same stops on both backends (%u differ)\n", differ);
+}
+
 /* ---- idle and stall --------------------------------------------------------------------- */
 
 static void test_idle_stall(void)
@@ -783,6 +829,7 @@ int main(void)
         test_readers();
         test_snapshots();
     }
+    test_bound();
     test_fit();
     CHECK(n_native > 0, "blocks run natively on the JIT: %llu", ULL(n_native));
     printf("test_cycles: %d checks, %d failed\n", n_checks, n_failed);
