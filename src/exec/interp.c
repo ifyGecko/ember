@@ -77,7 +77,7 @@ uam_block_result INTERP_BLOCK(uam_cpu *cpu, const uam_block *blk,
                               const uam_helper_table *helpers, uint64_t *t)
 {
     /* The form: true on a cycle clock, where the stop test reads cpu->cycles and every
-     * instruction advances it (one cycle each until instructions have costs, C3). */
+     * instruction advances it by its cost (ir.h: its IMARK's, and a COST's). */
     const bool cyc = UAM_INTERP_CYCLES;
     const unsigned aw = blk->addr_width;
     insn_pos pos = { .pc = blk->guest_pc, .parent_pc = blk->guest_pc, .cont = false };
@@ -116,10 +116,16 @@ uam_block_result INTERP_BLOCK(uam_cpu *cpu, const uam_block *blk,
             pos.cont = cont;
             cpu->insn_pc = pc;
             cpu->icount++;
-            if (cyc)
-                cpu->cycles++;
+            if (cyc)   /* its static cost: charged once its IMARK runs, as it may fault */
+                cpu->cycles += uam_imark_cost(in);
             break;
         }
+
+#if UAM_INTERP_CYCLES
+        case UAM_OP_COST:   /* a dynamic cost (ir.h), only on a hart that charges costs */
+            cpu->cycles += opnd(blk, t, in->a, W);
+            break;
+#endif
 
         case UAM_OP_GET:
             t[in->dst] = uam_cpu_reg_read(cpu, in->aux, W);

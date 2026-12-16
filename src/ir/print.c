@@ -55,8 +55,11 @@ void uam_print_insn(FILE *out, const uam_block *blk, const uam_insn *in, const u
     if (in->op == UAM_OP_IMARK) {
         fputs("imark   ", out);
         print_ref(out, blk, in->a);
-        fprintf(out, " {len=%u%s%s}\n", in->aux, (in->flags & UAM_IMARK_CONT) ? ",cont" : "",
+        fprintf(out, " {len=%u%s%s", in->aux, (in->flags & UAM_IMARK_CONT) ? ",cont" : "",
                 (in->flags & UAM_IMARK_BREAK) ? ",break" : "");
+        if (in->flags & UAM_IMARK_COST_MASK)
+            fprintf(out, ",cost=%u", (unsigned)uam_imark_cost(in));
+        fputs("}\n", out);
         return;
     }
 

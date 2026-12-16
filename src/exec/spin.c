@@ -53,6 +53,7 @@ bool uam_spin_candidate(const uam_block *blk)
                 return false;
             continue;
         case UAM_OP_FENCE:
+        case UAM_OP_COST:   /* time only: a pass from a fixed state costs the same */
             continue;
         case UAM_OP_GET: {
             const uint32_t lo = in->aux, hi = in->aux + (in->width + 7) / 8;
@@ -123,6 +124,7 @@ bool uam_spin_fixed(uam_cpu *cpu, const uam_block *blk, uint64_t *t, bool *never
         switch ((uam_opcode)in->op) {
         case UAM_OP_IMARK:
         case UAM_OP_FENCE:
+        case UAM_OP_COST:    /* its value is in t when the pass is done (uam_spin_pass_cost) */
             break;
         case UAM_OP_GET: {   /* as uam_cpu_reg_read */
             uint64_t v = 0;
@@ -188,6 +190,20 @@ bool uam_spin_fixed(uam_cpu *cpu, const uam_block *blk, uint64_t *t, bool *never
         }
     }
     return false;
+}
+
+uint64_t uam_spin_pass_cost(const uam_block *blk, const uint64_t *t)
+{
+    uint64_t c = 0;
+    for (uint32_t i = 0; i < blk->n_insn; i++) {
+        const uam_insn *in = &blk->insn[i];
+        if (in->op == UAM_OP_IMARK)
+            c += uam_imark_cost(in);
+        else if (in->op == UAM_OP_COST
+                 && (uam_ref_is_none(in->guard) || opnd(blk, t, in->guard, 1)))
+            c += opnd(blk, t, in->a, in->width);
+    }
+    return c;
 }
 
 /*

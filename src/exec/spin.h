@@ -32,6 +32,10 @@ bool uam_spin_candidate(const uam_block *blk);
  * block can never qualify (a load that is not from plain RAM or ROM). */
 bool uam_spin_fixed(uam_cpu *cpu, const uam_block *blk, uint64_t *t, bool *never);
 
+/* After uam_spin_fixed returned true, with the same `t`: the pass's cost in cycles of a
+ * cycle clock (ir.h), its IMARKs' static costs and the COSTs it ran. At least n_guest. */
+uint64_t uam_spin_pass_cost(const uam_block *blk, const uint64_t *t);
+
 /* Spin state of a cached block: 0 undecided, -1 never a candidate, SPIN_CAND + n a
  * candidate whose last n checks failed in a row. After SPIN_GIVE_UP failures it is
  * treated as never: a candidate that does not qualify (whatever the reason) gets its

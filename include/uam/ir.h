@@ -114,7 +114,9 @@ enum uam_op_prop {
     /* instrumentation (inserted by passes, never by lifters) */                \
     X(COV,     "cov",     2, UAM_RK_NONE, UAM_P_EFFECT)                         \
     X(CMPLOG,  "cmplog",  2, UAM_RK_NONE, UAM_P_EFFECT)                         \
-    X(FRAME,   "frame",   3, UAM_RK_NONE, UAM_P_EFFECT)
+    X(FRAME,   "frame",   3, UAM_RK_NONE, UAM_P_EFFECT)                         \
+    /* time (a hart on a cycle clock only) */                                   \
+    X(COST,    "cost",    1, UAM_RK_NONE, UAM_P_GUARD | UAM_P_EFFECT)
 
 typedef enum uam_opcode {
 #define UAM_X_ENUM(name, mn, nsrc, rk, props) UAM_OP_##name,
@@ -209,6 +211,23 @@ typedef enum uam_exit_kind {
 #define UAM_IMARK_BREAK 0x2u
 
 /*
+ * Bits 4..15 of an IMARK's flags: the instruction's static cost in cycles of the hart's
+ * clock, 1 to UAM_IMARK_COST_MAX; 0 means 1. Set only on blocks of a hart that charges
+ * costs on a cycle clock (uam_cost); an instruction-clock hart's blocks never carry it.
+ */
+#define UAM_IMARK_COST_SHIFT 4
+#define UAM_IMARK_COST_MAX   4095u
+#define UAM_IMARK_COST_MASK  (UAM_IMARK_COST_MAX << UAM_IMARK_COST_SHIFT)
+
+/*
+ * UAM_OP_COST a: the hart's time advances by the value of a (a temp or an immediate of
+ * the op's width, 1..64 bits, zero-extended), there. Guardable; an effect: never removed,
+ * never moved across an IMARK or an EXIT. Emitted only on blocks of a hart that charges
+ * costs on a cycle clock (uam_cost_dyn): a cost known only at run time (a taken branch, a
+ * skip, a page crossing), added to the instruction's static cost.
+ */
+
+/*
  * CMPLOG kind flags (the `flags` field on a CMPLOG instruction, section 7.6): what the
  * guest compared. A difference tested for zero (a flags ISA's compare) is EQ; a sign or
  * overflow test of it is ORDER | SIGNED.
@@ -272,6 +291,13 @@ typedef struct uam_block {
 } uam_block;
 
 void uam_block_free(uam_block *blk);
+
+/* An IMARK's static cost in cycles (UAM_IMARK_COST_SHIFT): 1 unless it carries another. */
+static inline uint32_t uam_imark_cost(const uam_insn *in)
+{
+    const uint32_t c = (uint32_t)in->flags >> UAM_IMARK_COST_SHIFT;
+    return c ? c : 1;
+}
 
 /* ------------------------------------------------------------------------ */
 /* Register and helper descriptors (sections 3.2, 7.4)                       */
@@ -346,6 +372,10 @@ typedef struct uam_builder {
     uint32_t  n_pages;
     uint64_t  page[2];
     bool      oom;   /* sticky allocation failure; finish() returns NULL */
+    /* The block is for a hart that charges costs on a cycle clock (uam_lift_cycles): set by
+     * the executor at sealing, kept by uam_builder_begin. In what was the struct's tail
+     * padding: its size and every other member's offset are as they were. */
+    bool      costs;
 } uam_builder;
 
 void      uam_builder_init(uam_builder *b, unsigned addr_width);
@@ -390,6 +420,20 @@ void    uam_trap(uam_builder *b, uam_ref guard, uam_trap_class cls, uam_ref caus
 void    uam_wait(uam_builder *b, uam_ref next_pc);
 uam_ref uam_helper(uam_builder *b, const uam_helper_table *ht, uint32_t id,
                    uam_ref a, uam_ref bb, uam_ref c, uam_ref guard);
+
+/*
+ * Costs (a hart on a cycle clock). uam_lift_cycles: does this block charge costs (a hart
+ * on a cycle clock that charges its model's costs, not one cycle per instruction)? A
+ * lifter computes a dynamic cost's operand only when it does. uam_cost: the static cost
+ * of the last IMARK, in cycles (0 and 1 both mean one; a cost above UAM_IMARK_COST_MAX is
+ * the IMARK's maximum and a COST of the rest, emitted where the call stands). uam_cost_dyn: emit
+ * UAM_OP_COST a under `guard` (UAM_REF_NONE: always). Both do nothing on a block that does
+ * not charge costs, so a lifter calls them unconditionally and the blocks of every other
+ * hart are what they would be without the calls.
+ */
+bool    uam_lift_cycles(const uam_builder *b);
+void    uam_cost(uam_builder *b, uint32_t cycles);
+void    uam_cost_dyn(uam_builder *b, uam_ref a, uam_ref guard);
 
 /* ------------------------------------------------------------------------ */
 /* Optimizer                                                                 */

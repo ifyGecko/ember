@@ -136,7 +136,7 @@ static bool check_insn(vstate *v, const uam_insn *in, unsigned aw)
             return fail(v, "imark needs an immediate pc of address width");
         if (in->aux == 0)
             return fail(v, "imark length must be non-zero");
-        if (in->flags & ~(UAM_IMARK_CONT | UAM_IMARK_BREAK))
+        if (in->flags & ~(UAM_IMARK_CONT | UAM_IMARK_BREAK | UAM_IMARK_COST_MASK))
             return fail(v, "imark has unknown flags");
         if ((in->flags & UAM_IMARK_CONT) && v->idx == 0)
             return fail(v, "continuation imark cannot start a block");
@@ -315,6 +315,10 @@ static bool check_insn(vstate *v, const uam_insn *in, unsigned aw)
         return use(v, in->a, W, "a") && use(v, in->b, 1, "b") && use(v, in->c, W, "c")
             && define(v, in->dst, 0);
     }
+
+    case UAM_OP_COST:
+        return use(v, in->a, W, "cycles") && none(v, in->b, "b") && none(v, in->c, "c")
+            && define(v, in->dst, 0);
 
     case UAM_OP__COUNT:
         break;

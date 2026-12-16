@@ -276,3 +276,34 @@ uam_ref uam_helper(uam_builder *b, const uam_helper_table *ht, uint32_t id,
     unsigned rw = (ht && id < ht->count) ? ht->desc[id].result_width : 0;
     return uam_emit(b, UAM_OP_HELPER, rw ? rw : b->addr_width, 0, id, guard, a, bb, c, rw);
 }
+
+/* ---- costs (a hart on a cycle clock) ------------------------------------- */
+
+bool uam_lift_cycles(const uam_builder *b)
+{
+    return b->costs;
+}
+
+void uam_cost_dyn(uam_builder *b, uam_ref a, uam_ref guard)
+{
+    if (!b->costs)
+        return;
+    const unsigned w = uam_builder_ref_width(b, a);
+    uam_emit(b, UAM_OP_COST, w ? w : 64, 0, 0, guard, a, NONE, NONE, 0);
+}
+
+void uam_cost(uam_builder *b, uint32_t cycles)
+{
+    if (!b->costs)
+        return;
+    uint32_t i = b->n_insn;
+    while (i && b->insn[i - 1].op != UAM_OP_IMARK)
+        i--;
+    if (!i)
+        return;   /* no IMARK yet: nothing to charge */
+    uam_insn *in = &b->insn[i - 1];
+    const uint32_t s = cycles > UAM_IMARK_COST_MAX ? UAM_IMARK_COST_MAX : cycles ? cycles : 1;
+    in->flags = (uint16_t)((in->flags & ~UAM_IMARK_COST_MASK) | (s << UAM_IMARK_COST_SHIFT));
+    if (cycles > UAM_IMARK_COST_MAX)
+        uam_cost_dyn(b, uam_imm(b, cycles - UAM_IMARK_COST_MAX), NONE);
+}
