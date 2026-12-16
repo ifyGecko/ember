@@ -8,7 +8,7 @@
  * parsed once into postfix node lists and evaluated on a small stack, against that
  * processor's registers (the ISA's debugger view) and memory (debug accesses: no device
  * side effects, no watches). A rule with a delay computes its stores when it fires and
- * carries them out from a scheduler timer.
+ * carries them out from a timer on the machine's clock.
  */
 #include <ctype.h>
 #include <stdarg.h>
@@ -786,7 +786,7 @@ static uam_hook_action fire_rule(rule *r, const fire *f)
     if (r->delay) {
         r->waiting = true;
         r->wait_cpu = f->cpu->index;
-        uam_timer_arm(&rs->m->sched, &r->timer, uam_sched_now(&rs->m->sched) + r->delay);
+        uam_clock_arm(&rs->m->clock, &r->timer, uam_clock_now(&rs->m->clock) + r->delay);
     }
     return ret;
 }
@@ -1063,7 +1063,7 @@ static void rules_destroy(uam_brick *b)
         disarm(r);
         r->hit = false;
         if (r->delay)
-            uam_timer_cancel(&rs->m->sched, &r->timer);
+            uam_clock_cancel(&rs->m->clock, &r->timer);
         r->waiting = false;
     }
     for (unsigned i = 0; i < uam_machine_ncpus(rs->m); i++)
@@ -1585,7 +1585,7 @@ uam_status uam_rules_enable(uam_instrument *set, size_t i, bool on, char *err, s
         disarm(r);
         r->hit = false;
         if (r->delay && r->waiting) {   /* stores on their way do not happen either */
-            uam_timer_cancel(&rs->m->sched, &r->timer);
+            uam_clock_cancel(&rs->m->clock, &r->timer);
             r->waiting = false;
         }
         r->off = true;
