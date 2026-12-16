@@ -5928,6 +5928,24 @@ gate, the emitted code, the pins and default snapshots identical. Unit cost on t
 interpreter costs 13 % over the instruction clock (geometric mean of five kernels and an
 OS image, worst 18 % on x86): 19.15's 5 % bar is not met on the interpreter.
 
+**C4 landed** (2026-12-16): a hart on a cycle clock runs in native code on both hosts, form
+L of 19.7 (`ff880e5` entry and bridges unused, `db69cf8` x86-64 with the run loop's
+switch, `ae358a5` the JIT against the interpreter in time, `a55d45e` AArch64, `6a845e1`
+frameless bridges, `d2e2228` constants past 2^31 and 2^32). No ABI or snapshot change;
+`uam_jit` gains `cyc`, `cp` and `ck` at its end. As landed: the count pending at an IMARK
+(`cp`, and the IMARKs not yet in the instruction count, `ck`) is subtracted back where a
+path that called a bridge joins one that did not; a bridge on a timeline that shadows the
+cycles (ratio other than 1) goes through a wrapper that makes it follow first; on AArch64
+x14 holds the instruction count and every C call stores and reloads it; a COST from a
+spilled temp takes two instructions and none uses `lea`. test_jitdiff's time part (random,
+pattern, long and ring blocks with random costs, stalls and deadlines) passes on both
+hosts, test_cycles runs every case on both backends, `cutu-*` rows run the cut suite on
+unit cost; 58 single-line mutants all caught. The 19.15 bar is met on the JIT: unit cost
+over the instruction clock 1.2 % on the kernels (worst 9.3 %), 2.0 % on the OS images
+(worst 2.9 %). Emitted default code, the pins and identity unchanged; default speed
+within 0.5 % except the MIPS OS images at 2 %, a layout effect (the reference with the
+same code shift is as slow).
+
 C1 and C2 are independent of the JIT and land before anything a guest can see. The ABI
 moves in C1, C2, C3, C5 and C7 (five times; C5 and C7 only if a model config gains its
 member, 19.5); each takes the next number when it lands. Step 5 left the ABI at 58, so
