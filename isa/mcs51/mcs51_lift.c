@@ -366,6 +366,36 @@ static uam_ref xdata_ri(m51_lifter *L, unsigned i)
     return bin(L, UAM_OP_ADD, 32, a, imm(L, UAM_MCS51_XDATA_BASE));
 }
 
+/* ---- time ------------------------------------------------------------------------- */
+
+/* The cycles each opcode costs, per timing column (uam/isa/mcs51.h), as an opcode map:
+ * row = high nibble, column = low nibble. CLASSIC: machine cycles (12 oscillator periods)
+ * from the MCS-51 family user's manual's instruction set table, where an instruction
+ * takes 12, 24 or 48 oscillator periods. No 8051 instruction's time depends on its
+ * operands or on a branch being taken. 0xA5, undefined, stops into the debugger: it is
+ * charged one cycle, what the table says for an instruction it does not list. */
+static const uint8_t mcs51_cycles[UAM_MCS51_TIMING__COUNT][256] = {
+    [UAM_MCS51_TIMING_CLASSIC] = {
+    /*      x0 x1 x2 x3 x4 x5 x6 x7 x8 x9 xA xB xC xD xE xF */
+    /* 0 */  1, 2, 2, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1,   /* NOP AJMP LJMP RR INC */
+    /* 1 */  2, 2, 2, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1,   /* JBC ACALL LCALL RRC DEC */
+    /* 2 */  2, 2, 2, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1,   /* JB AJMP RET RL ADD */
+    /* 3 */  2, 2, 2, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1,   /* JNB ACALL RETI RLC ADDC */
+    /* 4 */  2, 2, 1, 2, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1,   /* JC AJMP ORL */
+    /* 5 */  2, 2, 1, 2, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1,   /* JNC ACALL ANL */
+    /* 6 */  2, 2, 1, 2, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1,   /* JZ AJMP XRL */
+    /* 7 */  2, 2, 2, 2, 1, 2, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1,   /* JNZ ACALL ORL C JMP MOV # */
+    /* 8 */  2, 2, 2, 2, 4, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2,   /* SJMP AJMP ANL C MOVC DIV MOV dir */
+    /* 9 */  2, 2, 2, 2, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1,   /* MOV DPTR ACALL MOV bit MOVC SUBB */
+    /* A */  2, 2, 1, 2, 4, 1, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2,   /* ORL C/ AJMP MOV C INC DPTR MUL - MOV ,dir */
+    /* B */  2, 2, 1, 1, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2,   /* ANL C/ ACALL CPL CJNE */
+    /* C */  2, 2, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1,   /* PUSH AJMP CLR SWAP XCH */
+    /* D */  2, 2, 1, 1, 1, 2, 1, 1, 2, 2, 2, 2, 2, 2, 2, 2,   /* POP ACALL SETB DA DJNZ XCHD DJNZ */
+    /* E */  2, 2, 2, 2, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1,   /* MOVX AJMP MOVX CLR MOV A */
+    /* F */  2, 2, 2, 2, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1,   /* MOVX ACALL MOVX CPL MOV ,A */
+    },
+};
+
 /* ---- instructions ---------------------------------------------------------------- */
 
 unsigned mcs51_insn_len(uint8_t op)
@@ -659,6 +689,8 @@ uam_status mcs51_lift(uam_lift_ctx *lc)
             uam_imark_cont(lc->b, pc, len);
         else
             uam_imark(lc->b, pc, len);
+        if (uam_lift_cycles(lc->b) && s->cfg.timing != UAM_MCS51_TIMING_NONE)
+            uam_cost(lc->b, mcs51_cycles[s->cfg.timing][L.op]);
         lift_result r = lift_insn(&L);
         pc = next_pc(&L);
         if (r == LIFT_END)
