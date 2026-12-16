@@ -298,54 +298,38 @@ int jit_br_helper(uam_jit_ctx *jc, uint32_t id, uint64_t a, uint64_t b, uint64_t
 
 /* The bridges of a cycle translation: native code has written cpu->cycles; a timeline
  * that counts a shadow of them (a ratio other than 1) follows before the bridge can read
- * the time (sched.h, uam_cycle_moved; at ratio 1 it counts cpu->cycles itself). */
-static inline void cycles_written(uam_jit_ctx *jc)
+ * the time (sched.h, uam_cycle_moved; at ratio 1 it counts cpu->cycles itself). Each is a
+ * test and a jump to the bridge: the shadowed case, a call to make first, is a function
+ * of its own, so that the usual one sets up no frame. */
+static inline bool cycles_shadowed(const uam_jit_ctx *jc)
 {
-    uam_cycle_moved(uam_cycle_of(jc->cpu->clock));
+    return uam_cycle_of(jc->cpu->clock)->shadow;
 }
-
-int jit_brc_load(uam_jit_ctx *jc, uint64_t addr, uint32_t flags, uint32_t size)
-{
-    cycles_written(jc);
-    return jit_br_load(jc, addr, flags, size);
-}
-
-int jit_brc_store(uam_jit_ctx *jc, uint64_t addr, uint64_t val, uint32_t flags, uint32_t size)
-{
-    cycles_written(jc);
-    return jit_br_store(jc, addr, val, flags, size);
-}
-
-int jit_brc_store_x(uam_jit_ctx *jc, uint64_t addr, uint64_t val, uint32_t flags, uint32_t size)
-{
-    cycles_written(jc);
-    return jit_br_store_x(jc, addr, val, flags, size);
-}
-
-int jit_brc_rmw(uam_jit_ctx *jc, uint64_t addr, uint64_t b, uint64_t c, uint32_t flags,
-                uint32_t packed)
-{
-    cycles_written(jc);
-    return jit_br_rmw(jc, addr, b, c, flags, packed);
-}
-
-int jit_brc_sysrd(uam_jit_ctx *jc, uint32_t id)
-{
-    cycles_written(jc);
-    return jit_br_sysrd(jc, id);
-}
-
-int jit_brc_syswr(uam_jit_ctx *jc, uint32_t id, uint64_t val)
-{
-    cycles_written(jc);
-    return jit_br_syswr(jc, id, val);
-}
-
-int jit_brc_helper(uam_jit_ctx *jc, uint32_t id, uint64_t a, uint64_t b, uint64_t c)
-{
-    cycles_written(jc);
-    return jit_br_helper(jc, id, a, b, c);
-}
+#define JIT_BRC(name, params, args)                                                    \
+    __attribute__((noinline, cold)) static int brc_##name##_moved params             \
+    {                                                                                  \
+        uam_cycle_moved(uam_cycle_of(jc->cpu->clock));                                 \
+        return jit_br_##name args;                                                     \
+    }                                                                                  \
+    int jit_brc_##name params                                                          \
+    {                                                                                  \
+        if (__builtin_expect(cycles_shadowed(jc), 0))                                  \
+            return brc_##name##_moved args;                                            \
+        return jit_br_##name args;                                                     \
+    }
+JIT_BRC(load, (uam_jit_ctx *jc, uint64_t addr, uint32_t flags, uint32_t size),
+        (jc, addr, flags, size))
+JIT_BRC(store, (uam_jit_ctx *jc, uint64_t addr, uint64_t val, uint32_t flags, uint32_t size),
+        (jc, addr, val, flags, size))
+JIT_BRC(store_x, (uam_jit_ctx *jc, uint64_t addr, uint64_t val, uint32_t flags, uint32_t size),
+        (jc, addr, val, flags, size))
+JIT_BRC(rmw, (uam_jit_ctx *jc, uint64_t addr, uint64_t b, uint64_t c, uint32_t flags,
+              uint32_t packed), (jc, addr, b, c, flags, packed))
+JIT_BRC(sysrd, (uam_jit_ctx *jc, uint32_t id), (jc, id))
+JIT_BRC(syswr, (uam_jit_ctx *jc, uint32_t id, uint64_t val), (jc, id, val))
+JIT_BRC(helper, (uam_jit_ctx *jc, uint32_t id, uint64_t a, uint64_t b, uint64_t c),
+        (jc, id, a, b, c))
+#undef JIT_BRC
 
 void jit_br_cmplog(struct uam_cmp_state *s, uint64_t packed, uint64_t a, uint64_t b)
 {
