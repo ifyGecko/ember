@@ -27,6 +27,20 @@
  *   test_jitdiff [blocks [seed]]     (default 3000 blocks, seed 1; meson compile -C build jitdiff-soak
  *                                     runs many more)
  *
+ * The time part (after the summary line of the above) runs the same comparisons on a
+ * hart on a cycle clock (REDESIGN 19.7): the interpreter's cycle form against the JIT's.
+ * Its blocks carry random static costs (1 to 4095) and dynamic ones (UAM_OP_COST, guarded
+ * and computed), its clock a random ratio to the root (at ratio 1 the scheduler counts the
+ * hart's cycles, otherwise a shadow of them), its deadlines are in cycles, and every run
+ * must also end with the same cycles and its events at the same time; the observer device
+ * stalls the hart now and then (as uam_device_stall does), which native code must see
+ * when the bridge returns. Level T: random blocks of level B with every deadline up to the
+ * block's cost and random ones beyond; level TC and TD: level C's and level D's patterns
+ * so; level TL: long blocks (a pending count past 127); level TR: rings of such blocks run
+ * as the run loop runs them, chained and linked, with timers armed on the
+ * root that fire between blocks: both backends must stop where the other does and fire
+ * the timers in the same order at the same time.
+ *
  * A failure prints the seed and a shrunk block (instructions deleted while the
  * failure persists).
  */
@@ -56,6 +70,7 @@
 #define NONE       UAM_REF_NONE
 
 static int failures, checks;
+static bool timed;   /* the time part: the hart on a cycle clock (cnode, below) */
 
 /* ---- deterministic randomness ------------------------------------------------- */
 
@@ -88,6 +103,7 @@ static uint64_t val(unsigned w)
 static uam_cpu   cpu;
 static uint8_t   regfile[REGFILE];
 static uam_sched sched;
+static uam_cycle_node cnode;   /* the time part's cycle clock, of cpu.cycles */
 
 static uint64_t regfile_hash(void)
 {
@@ -97,7 +113,7 @@ static uint64_t regfile_hash(void)
     return h;
 }
 
-enum { EV_DEV_RD, EV_DEV_WR, EV_SYSRD, EV_SYSWR, EV_HELPER };
+enum { EV_DEV_RD, EV_DEV_WR, EV_SYSRD, EV_SYSWR, EV_HELPER, EV_TIMER };
 typedef struct ev { uint32_t kind, id; uint64_t a, b, h, t; } ev;   /* t: the clock's now */
 #define MAX_EV 256
 static ev       events[MAX_EV];
@@ -119,6 +135,10 @@ static void dev_access(void)
 {
     if (++dev_accesses == dev_exit_at)
         uam_cpu_request_exit(&cpu);
+    if (timed && !(dev_counter & 3)) {   /* the time part: a stall, as uam_device_stall makes */
+        cpu.cycles += 1 + (dev_counter >> 2 & 7);
+        uam_cycle_moved(&cnode);
+    }
 }
 static uam_status dev_read(uam_device *d, uint64_t off, unsigned size, uint64_t *v)
 {
@@ -236,6 +256,7 @@ typedef struct state {
     uint8_t          ram[RAM_SIZE];
     uint64_t         icount, deadline, dev_counter;
     uint64_t         now;          /* the clock's now (uam_sched_now): icount + idle */
+    uint64_t         cycles;       /* the hart's cycles (the time part) */
     bool             exit_request;
     uam_reservation  resv;
 } state;
@@ -256,6 +277,9 @@ static void restore(const state *s)
     if (with_mem)
         memcpy(ram->host, s->ram, RAM_SIZE);
     cpu.icount = s->icount;
+    cpu.cycles = s->cycles;
+    if (timed)   /* the timeline at the hart's cycles (sched.h) */
+        uam_cycle_follow(&sched, &cnode);
     cpu.icount_deadline = s->deadline;
     cpu.exit_request = s->exit_request;
     cpu.resv = s->resv;
@@ -271,6 +295,7 @@ static void capture(state *s)
         memcpy(s->ram, ram->host, RAM_SIZE);
     s->icount = cpu.icount;
     s->now = uam_sched_now(&sched);
+    s->cycles = cpu.cycles;
     s->deadline = cpu.icount_deadline;
     s->exit_request = cpu.exit_request;
     s->resv = cpu.resv;
@@ -292,12 +317,16 @@ static void run_one(uam_block *blk, bool jit, bool cold, outcome *o)
     restore(&start);
     poison_temps();
     if (!jit) {
-        o->r = uam_interp_block(&cpu, blk, &test_isa.helpers, temps);
+        o->r = timed ? uam_interp_block_cycles(&cpu, blk, &test_isa.helpers, temps)
+                     : uam_interp_block(&cpu, blk, &test_isa.helpers, temps);
     } else {
         if (cold)
             uam_cpu_dtlb_flush(&cpu);
         uam_jit_chain ch = { .budget = 0, .link = false };
-        uam_jit_run(ex.jit, blk, temps, &ch, &o->r);
+        if (timed)
+            uam_jit_run_cycles(ex.jit, blk, temps, &ch, &o->r);
+        else
+            uam_jit_run(ex.jit, blk, temps, &ch, &o->r);
     }
     capture(&o->s);
     o->n_ev = n_ev;
@@ -342,6 +371,8 @@ static bool same_outcome(const outcome *a, const outcome *b, bool verbose)
          (unsigned long long)b->s.icount);
     DIFF(a->s.now != b->s.now, "clock now %llu vs %llu", (unsigned long long)a->s.now,
          (unsigned long long)b->s.now);
+    DIFF(a->s.cycles != b->s.cycles, "cycles %llu vs %llu", (unsigned long long)a->s.cycles,
+         (unsigned long long)b->s.cycles);
     DIFF(a->s.dev_counter != b->s.dev_counter, "device state differs");
     DIFF(a->s.exit_request != b->s.exit_request, "exit_request %d vs %d", a->s.exit_request,
          b->s.exit_request);
@@ -453,6 +484,11 @@ static void report(uam_block *raw, const char *what)
     fprintf(stderr, "  start: icount %llu deadline %llu exit_request %d device exit at %u\n",
             (unsigned long long)start.icount, (unsigned long long)start.deadline,
             start.exit_request, dev_exit_at);
+    if (timed)
+        fprintf(stderr, "  cycles %llu, clock %llu/%llu of the root from (%llu, %llu)\n",
+                (unsigned long long)start.cycles, (unsigned long long)cnode.node.num,
+                (unsigned long long)cnode.node.den, (unsigned long long)cnode.node.t0,
+                (unsigned long long)cnode.node.c0);
     diff_block(raw, true);
     uam_block_free(raw);
 }
@@ -1183,6 +1219,28 @@ static void gen_safe(gen *g)
     }
 }
 
+/* The time part: a dynamic cost, a small constant or a computed one, maybe guarded (the
+ * builder charges costs: b->costs); with `big`, now and then a constant past 2^12 or 2^24. */
+static bool big_costs;
+static void gen_cost(gen *g)
+{
+    /* one call a statement: the draws in a fixed order on every host */
+    const unsigned w = widths[1 + rn(4)];
+    uam_ref a;
+    if (big_costs && chance(8)) {
+        const uint64_t c = chance(50) ? 4096 + rn(1u << 20) : (1u << 24) + rn(1000);
+        a = uam_imm(g->b, c);
+    } else if (chance(40)) {
+        a = uam_imm(g->b, rn(9));
+    } else {
+        const uam_ref x = operand(g, w);
+        const uam_ref m = uam_imm(g->b, rn(2) ? 15 : 3);
+        a = uam_binop(g->b, UAM_OP_AND, w, x, m);
+    }
+    const uam_ref gd = guard(g, 40);
+    uam_cost_dyn(g->b, a, gd);
+}
+
 static uam_block *gen_block(uam_builder *b, unsigned aw)
 {
     gen g = { .b = b, .aw = aw, .pc = 0x2000 };
@@ -1199,8 +1257,11 @@ static uam_block *gen_block(uam_builder *b, unsigned aw)
         unsigned n1 = rn(4), n2 = 1 + rn(7);
         for (unsigned i = 0; i < n1; i++)
             gen_faulting(&g);
-        for (unsigned i = 0; i < n2; i++)
+        for (unsigned i = 0; i < n2; i++) {
+            if (timed && chance(20))
+                gen_cost(&g);
             gen_safe(&g);
+        }
         g.pc += 4;
     }
     unsigned t = rn(10);
@@ -1651,6 +1712,411 @@ static void level_links(void)
     printf("test_jitdiff: links: %u keys, pending links across a change of key checked\n", lk_n);
 }
 
+/* ---- the time part: a hart on a cycle clock ---------------------------------------- */
+
+#define CYCLES0 50000u
+
+/* A cycle clock for cpu.cycles: ratio 1 half the time, else num/den < 1, from an epoch
+ * near the start (sched.h, uam_cycle_node; what sealing builds, without a machine). */
+static void t_clock(void)
+{
+    memset(&cnode, 0, sizeof(cnode));
+    cnode.node.clock.brick.type = &uam_cycle_clock_type;
+    cnode.node.open = cnode.node.running = true;
+    const uint64_t den = chance(50) ? 1 : 2 + rn(6);
+    cnode.node.den = cnode.node.div = (uint32_t)den;
+    cnode.node.num = cnode.node.mul = den == 1 ? 1 : 1 + rn((unsigned)den - 1);
+    cnode.node.t0 = rn(5000);
+    cnode.node.c0 = CYCLES0 - rn(100);
+    cnode.cycles = &cpu.cycles;
+    cpu.clock = &cnode.node.clock;
+}
+
+/* Random static costs on every IMARK: mostly 1 (written as 0 or 1), some 2..20, a few up
+ * to the most an IMARK holds. */
+static void t_costs(uam_block *blk)
+{
+    for (uint32_t i = 0; i < blk->n_insn; i++) {
+        uam_insn *in = &blk->insn[i];
+        if (in->op != UAM_OP_IMARK)
+            continue;
+        const unsigned r = rn(100);
+        const uint32_t c = r < 55 ? rn(2) : r < 85 ? 2 + rn(3) : r < 96 ? 5 + rn(16)
+                         : 21 + rn(UAM_IMARK_COST_MAX - 20);
+        in->flags = (uint16_t)((in->flags & ~UAM_IMARK_COST_MASK) | c << UAM_IMARK_COST_SHIFT);
+    }
+}
+
+/* Every stop case of a block in time: none; every deadline from the start to past its
+ * whole cost (at most 48 of them); 8 random ones within it; an exit already requested;
+ * the device requesting one at its first or second access. */
+static unsigned t_cases(uam_block *raw, const char *what)
+{
+    start.deadline = UINT64_MAX;
+    start.exit_request = false;
+    dev_exit_at = 0;
+    restore(&start);
+    poison_temps();
+    (void)uam_interp_block_cycles(&cpu, raw, &test_isa.helpers, temps);
+    const uint64_t cost = cpu.cycles - start.cycles;
+    const unsigned nd = cost + 2 < 48 ? (unsigned)cost + 2 : 48;
+    unsigned runs = 0;
+    for (unsigned s = 0; s < 1 + nd + 8 + 3; s++) {
+        start.deadline = UINT64_MAX;
+        start.exit_request = false;
+        dev_exit_at = 0;
+        if (s >= 1 && s <= nd)
+            start.deadline = start.cycles + s - 1;
+        else if (s > nd && s <= nd + 8)
+            start.deadline = start.cycles + rnd() % (cost + 2);
+        else if (s == nd + 9)
+            start.exit_request = true;
+        else if (s > nd + 9)
+            dev_exit_at = s - nd - 9;
+        checks++;
+        runs++;
+        if (diff_block(raw, false)) {
+            char w[160];
+            snprintf(w, sizeof(w), "%s (stop case %u, deadline %llu)", what, s,
+                     (unsigned long long)start.deadline);
+            report(clone_block(raw), w);
+            break;
+        }
+    }
+    return runs;
+}
+
+static void level_t(unsigned n, uint64_t seed)
+{
+    uam_builder b32, b64;
+    uam_builder_init(&b32, 32);
+    uam_builder_init(&b64, 64);
+    b32.costs = b64.costs = true;
+    with_mem = true;
+    unsigned made = 0, runs = 0;
+    for (unsigned i = 0; i < n && failures < 5; i++) {
+        rng_state = seed * 0xC2B2AE3D27D4EB4FULL + i + 1;
+        t_clock();
+        unsigned aw = chance(50) ? 32 : 64;
+        uam_block *raw = gen_block(aw == 32 ? &b32 : &b64, aw);
+        char err[256];
+        if (!raw || !verify_block(raw, err, sizeof(err))) {
+            fprintf(stderr, "test_jitdiff: generator made an invalid block (time, block %u): %s\n",
+                    i, err);
+            failures++;
+            uam_block_free(raw);
+            continue;
+        }
+        t_costs(raw);
+        made++;
+        random_start();
+        start.cycles = CYCLES0 + rn(1000);
+        char what[96];
+        snprintf(what, sizeof(what), "level T: block %u of seed %llu (aw %u)", i,
+                 (unsigned long long)seed, aw);
+        runs += t_cases(raw, what);
+        uam_block_free(raw);
+    }
+    uam_builder_free(&b32);
+    uam_builder_free(&b64);
+    printf("test_jitdiff: time: level T: %u random blocks, %u start states, seed %llu\n", made,
+           runs, (unsigned long long)seed);
+}
+
+/* Level TC: level C's patterns in time (pattern 8 keeps a compare's flags across a
+ * continuation IMARK, whose cost is then added without touching them). */
+static void level_tc(void)
+{
+    uam_builder b;
+    uam_builder_init(&b, 32);
+    b.costs = true;
+    with_mem = false;
+    unsigned n = 0;
+    for (unsigned p = 0; p < 10 && failures < 5; p++)
+        for (unsigned it = 0; it < 60; it++) {
+            t_clock();
+            pattern(&b, p);
+            uam_block *blk = uam_builder_finish(&b);
+            t_costs(blk);
+            for (unsigned i = 0; i < ADDR_SLOTS; i++)
+                start.regfile[i] = chance(40) ? (uint8_t)rn(2) : (uint8_t)val(8);
+            start.icount = ICOUNT0;
+            start.cycles = CYCLES0 + rn(1000);
+            char what[64];
+            snprintf(what, sizeof(what), "level TC: pattern %u", p);
+            n += t_cases(blk, what);
+            uam_block_free(blk);
+        }
+    uam_builder_free(&b);
+    printf("test_jitdiff: time: level TC: %u pattern runs\n", n);
+}
+
+/* Level TL: long blocks (130 to 400 instructions, a device load now and then, costs): a
+ * count of more than 127 instructions pending at a stop, a bridge or the exit. */
+static void level_tl(void)
+{
+    uam_builder b;
+    uam_builder_init(&b, 32);
+    b.costs = true;
+    with_mem = true;
+    unsigned n = 0;
+    for (unsigned it = 0; it < 24 && failures < 5; it++) {
+        t_clock();
+        gen g = { .b = &b, .aw = 32, .pc = 0x6000 };
+        uam_builder_begin(&b, g.pc);
+        const unsigned len = 130 + rn(270);
+        for (unsigned i = 0; i < len; i++, g.pc += 4) {
+            uam_imark(&b, g.pc, 4);
+            if (chance(2))
+                gen_cost(&g);
+            if (i > 120 && chance(3)) {
+                const unsigned at = 4 * rn(8);
+                uam_put(&b, 32, at, uam_ld(&b, 32, UAM_ACC_LE, uam_imm(&b, DEV_BASE + 8), NONE),
+                        NONE);
+            }
+            const unsigned at = 32 + 4 * rn(4);
+            const uam_ref x = operand(&g, 32), y = operand(&g, 32);
+            uam_put(&b, 32, at, uam_binop(&b, UAM_OP_ADD, 32, x, y), NONE);
+        }
+        uam_exit(&b, NONE, uam_imm(&b, 0x6000), UAM_EXIT_JUMP);
+        uam_block *blk = uam_builder_finish(&b);
+        for (uint32_t i = 0; i < blk->n_insn; i++)   /* small costs: deadlines past 127 */
+            if (blk->insn[i].op == UAM_OP_IMARK)
+                blk->insn[i].flags = (uint16_t)((blk->insn[i].flags & ~UAM_IMARK_COST_MASK)
+                                                | rn(3) << UAM_IMARK_COST_SHIFT);
+        random_start();
+        start.cycles = CYCLES0 + rn(1000);
+        char what[64];
+        snprintf(what, sizeof(what), "level TL: block %u (%u instructions)", it, len);
+        n += t_cases(blk, what);
+        /* and deadlines past the first 127 instructions */
+        for (unsigned d = 0; d < 24 && failures < 5; d++) {
+            start.deadline = start.cycles + 128 + rn(len);
+            start.exit_request = false;
+            dev_exit_at = 0;
+            checks++;
+            n++;
+            if (diff_block(blk, false)) {
+                report(clone_block(blk), what);
+                break;
+            }
+        }
+        uam_block_free(blk);
+    }
+    uam_builder_free(&b);
+    printf("test_jitdiff: time: level TL: %u long-block runs\n", n);
+}
+
+static void level_td(void)
+{
+    uam_builder b;
+    uam_builder_init(&b, 32);
+    with_mem = true;
+    unsigned n = 0;
+    for (unsigned p = 0; p < 9 && failures < 5; p++)
+        for (unsigned it = 0; it < 40; it++) {
+            t_clock();
+            d_pattern(&b, p);
+            uam_block *blk = uam_builder_finish(&b);
+            t_costs(blk);
+            random_start();
+            start.cycles = CYCLES0 + rn(1000);
+            char what[64];
+            snprintf(what, sizeof(what), "level TD: pattern %u", p);
+            n += t_cases(blk, what);
+            uam_block_free(blk);
+        }
+    uam_builder_free(&b);
+    printf("test_jitdiff: time: level TD: %u pattern runs\n", n);
+}
+
+/* Level TR: a ring of blocks at TR_PC + 0x100 k, each a few instructions with costs (a
+ * device load among them: a bridge that reads the time), ending in an EXIT to the next or
+ * (computed, through an address slot) to another, with now and then a guarded EXIT out of
+ * the middle; three timers on the root, each re-armed at its own period from its
+ * callback. Run as the run loop runs a hart on a cycle clock: fire what is due, the
+ * deadline at the first cycle at or past the next timer (or the end), a block. */
+#define TR_PC   0x8000u
+#define TR_N    6u
+#define TR_END  3000u      /* root ticks the run goes on for */
+
+typedef struct tr_timer { uam_timer t; unsigned id; uint64_t period; } tr_timer;
+static tr_timer tr_timers[3];
+static uint64_t tr_hops, tr_fires, tr_stops;   /* chained blocks, timers fired, blocks stopped */
+
+static void tr_fire(void *ctx)
+{
+    tr_timer *x = ctx;
+    log_ev(EV_TIMER, x->id, cpu.cycles, cpu.icount);
+    tr_fires++;
+    uam_timer_arm(&sched, &x->t, uam_sched_now(&sched) + x->period);
+}
+
+static uam_block *tr_block(uam_builder *b, unsigned k)
+{
+    gen g = { .b = b, .aw = 32, .pc = TR_PC + 0x100u * k };
+    uam_builder_begin(b, g.pc);
+    const unsigned n = 1 + rn(5);
+    for (unsigned i = 0; i < n; i++, g.pc += 4) {
+        uam_imark(b, g.pc, 4);
+        if (chance(30))
+            gen_cost(&g);
+        if (chance(30)) {
+            const unsigned at = 4 * rn(8);
+            uam_put(b, 32, at, uam_ld(b, 32, UAM_ACC_LE, uam_imm(b, DEV_BASE + 8), NONE), NONE);
+        }
+        const unsigned at = 32 + 4 * rn(4);
+        const uam_ref x = operand(&g, 32), y = operand(&g, 32);
+        uam_put(b, 32, at, uam_binop(b, UAM_OP_ADD, 32, x, y), NONE);
+        if (i + 1 < n && chance(15)) {
+            const uam_ref gd = temp_of(&g, 1);
+            uam_exit(b, gd, uam_imm(b, TR_PC + 0x100u * rn(TR_N)), UAM_EXIT_JUMP);
+        }
+    }
+    if (chance(70))
+        uam_exit(b, NONE, uam_imm(b, TR_PC + 0x100u * ((k + 1) % TR_N)), UAM_EXIT_JUMP);
+    else   /* slot 0..TR_N-1 holds the pc of ring block (k + slot) % TR_N */
+        uam_exit(b, NONE, uam_get(b, 32, ADDR_SLOTS + 8 * rn(TR_N)), UAM_EXIT_JUMP);
+    return uam_builder_finish(b);
+}
+
+/* One run of the ring from `st`, on the JIT (chaining up to `budget` blocks a run) or on
+ * the interpreter. */
+static void tr_run(uam_block *const *ring, bool jit, uint32_t budget, const state *st,
+                   const uint64_t first[3], outcome *o)
+{
+    restore(st);
+    poison_temps();
+    uam_sched_cancel_all(&sched);
+    for (unsigned k = 0; k < 3; k++)
+        uam_timer_arm(&sched, &tr_timers[k].t, first[k]);
+    uint64_t pc = TR_PC;
+    o->r = (uam_block_result){ .kind = UAM_BR_NEXT, .pc = pc };
+    for (unsigned guard = 0; guard < 100000; guard++) {
+        if (uam_sched_now(&sched) >= TR_END)
+            break;
+        uam_sched_run_due(&sched);
+        const uint64_t next = uam_sched_next(&sched), now = uam_sched_now(&sched);
+        uint64_t deadline = next == UINT64_MAX ? UINT64_MAX
+                          : next <= now ? cpu.cycles : uam_cycle_first(&cnode, next);
+        const uint64_t end = uam_cycle_first(&cnode, TR_END);
+        cpu.icount_deadline = deadline < end ? deadline : end;
+        cpu.exit_request = false;
+        const uam_block *blk = ring[(pc - TR_PC) / 0x100u];
+        if (jit) {
+            uam_jit_chain ch = { .budget = budget, .link = true };
+            uam_jit_run_cycles(ex.jit, blk, temps, &ch, &o->r);
+            tr_hops += ch.hops;
+            tr_stops += o->r.kind == UAM_BR_INTERRUPTED;
+        } else {
+            o->r = uam_interp_block_cycles(&cpu, blk, &test_isa.helpers, temps);
+        }
+        if (o->r.kind != UAM_BR_NEXT && o->r.kind != UAM_BR_INTERRUPTED)
+            break;
+        pc = o->r.pc;
+    }
+    capture(&o->s);
+    o->n_ev = n_ev;
+    memcpy(o->ev, events, sizeof(ev) * (n_ev < MAX_EV ? n_ev : MAX_EV));
+}
+
+static void level_tr(unsigned rounds)
+{
+    uam_builder b;
+    uam_builder_init(&b, 32);
+    b.costs = true;
+    with_mem = false;
+    dev_exit_at = 0;
+    for (unsigned k = 0; k < 3; k++) {
+        tr_timers[k].id = k;
+        uam_timer_init(&tr_timers[k].t, tr_fire, &tr_timers[k]);
+    }
+    unsigned runs = 0;
+    for (unsigned r = 0; r < rounds && failures < 5; r++) {
+        t_clock();
+        uam_block *raw[TR_N], *opt[TR_N];
+        for (unsigned k = 0; k < TR_N; k++) {
+            raw[k] = tr_block(&b, k);
+            t_costs(raw[k]);
+            /* small costs: many blocks and timer events in a run */
+            for (uint32_t i = 0; i < raw[k]->n_insn; i++)
+                if (raw[k]->insn[i].op == UAM_OP_IMARK && uam_imark_cost(&raw[k]->insn[i]) > 20)
+                    raw[k]->insn[i].flags &= (uint16_t)~UAM_IMARK_COST_MASK;
+            opt[k] = clone_block(raw[k]);
+            if (!uam_optimize(opt[k]))
+                failures++;
+            uam_jit_compile(ex.jit, opt[k]);
+        }
+        random_start();
+        memset(start.regfile, 0, 64);
+        for (unsigned s = 0; s < TR_N; s++) {
+            const uint64_t t = TR_PC + 0x100u * ((s + r) % TR_N);
+            memset(start.regfile + ADDR_SLOTS + 8 * s, 0, 8);
+            memcpy(start.regfile + ADDR_SLOTS + 8 * s, &t, 4);
+        }
+        start.cycles = CYCLES0 + rn(1000);
+        start.deadline = UINT64_MAX;
+        start.exit_request = false;
+        uint64_t first[3];
+        for (unsigned k = 0; k < 3; k++) {
+            first[k] = rn(400);
+            tr_timers[k].period = 1 + rn(k == 0 ? 40 : 400);
+        }
+        static outcome ref, got;
+        tr_run(raw, false, 0, &start, first, &ref);
+        for (unsigned v = 0; v < 3; v++) {
+            const uint32_t budget = v == 0 ? 0 : v == 1 ? 1 + rn(3) : 64;
+            tr_run(opt, true, budget, &start, first, &got);
+            checks++;
+            runs++;
+            if (!same_outcome(&ref, &got, false)) {
+                failures++;
+                fprintf(stderr, "FAIL level TR: round %u, chain budget %u (clock %llu/%llu):\n",
+                        r, budget, (unsigned long long)cnode.node.num,
+                        (unsigned long long)cnode.node.den);
+                same_outcome(&ref, &got, true);
+                for (unsigned k = 0; k < TR_N; k++)
+                    uam_print_block(stderr, raw[k], NULL);
+                break;
+            }
+        }
+        uam_sched_cancel_all(&sched);
+        for (unsigned k = 0; k < TR_N; k++) {
+            uam_block_free(raw[k]);
+            uam_block_free(opt[k]);
+        }
+    }
+    uam_builder_free(&b);
+    printf("test_jitdiff: time: level TR: %u ring runs: %llu blocks chained, %llu stopped in "
+           "a block, %llu timers fired\n", runs, (unsigned long long)tr_hops,
+           (unsigned long long)tr_stops, (unsigned long long)tr_fires);
+}
+
+static void level_time(unsigned n, uint64_t seed)
+{
+    const int c0 = checks, f0 = failures;
+    rng_state = seed ^ 0x7469D3E5ULL;
+    t_clock();
+    if (uam_exec_init(&ex, &cpu, &sched) != UAM_OK || !uam_exec_set_jit(&ex, true)) {
+        fprintf(stderr, "test_jitdiff: time: no JIT\n");
+        failures++;
+        return;
+    }
+    timed = true;
+    big_costs = true;
+    level_t(n / 2, seed);
+    level_tc();
+    level_td();
+    level_tl();
+    big_costs = false;   /* the rings run many blocks */
+    level_tr(300);
+    timed = false;
+    uam_exec_fini(&ex);
+    cpu.clock = NULL;
+    printf("test_jitdiff: time: %d/%d checks passed\n", (checks - c0) - (failures - f0),
+           checks - c0);
+}
+
 int main(int argc, char **argv)
 {
     unsigned n = argc > 1 ? (unsigned)strtoul(argv[1], NULL, 0) : 3000;
@@ -1665,5 +2131,6 @@ int main(int argc, char **argv)
     level_b(n, seed);
     uam_exec_fini(&ex);
     printf("test_jitdiff: %d/%d checks passed\n", checks - failures, checks);
+    level_time(n, seed);
     return failures ? 1 : 0;
 }

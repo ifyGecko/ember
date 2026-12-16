@@ -4,17 +4,19 @@
  * clock keeps.
  *
  * One single-hart row of the identity gate's table (as test_cut.c takes it) is built as
- * uam-run builds it and run to its end four ways:
+ * uam-run builds it and run to its end five ways:
  *
  *   insn       the row as it is (the instruction clock);
  *   node       the hart on a clock node of ratio 1/1, "<hart>.clock" (still the instruction
  *              clock: a snapshot's timers then name their clocks as a cycle machine's do);
  *   unit       -o clock=unit (boards.h), on the interpreter;
- *   unit-jit   -o clock=unit with the JIT asked for, which declines the hart.
+ *   insn-jit   the row on the JIT;
+ *   unit-jit   -o clock=unit on the JIT, in its cycle form (REDESIGN 19.7).
  *
  * Each must end as the insn run does: the stop reason and status, the hart's pc and
  * instruction count, the clock's now, the console's output and the hart's state as -d
- * prints it; the unit runs' cycles equal their now. The snapshots taken at the end are
+ * prints it; the unit runs' cycles equal their now; unit-jit ends as insn-jit does and as
+ * unit does, cycles included, and ran blocks natively. The snapshots taken at the end are
  * compared record by record with the node run's, but for the records of time ("sched",
  * "timeline", "clock/..."), which a cycle machine writes differently by design (19.13), and
  * with every region byte for byte. (The digest of the whole state covers those records, so
@@ -85,8 +87,8 @@ static bool parse_row(int argc, char **argv, row *r)
 
 /* ---- a machine of the row, its console captured ------------------------------------- */
 
-enum way { INSN, NODE, UNIT, UNIT_JIT, N_WAYS };
-static const char *const way_name[N_WAYS] = { "insn", "node", "unit", "unit-jit" };
+enum way { INSN, NODE, UNIT, UNIT_JIT, INSN_JIT, N_WAYS };
+static const char *const way_name[N_WAYS] = { "insn", "node", "unit", "unit-jit", "insn-jit" };
 
 typedef struct run {
     uam_world   *w;
@@ -150,7 +152,7 @@ static bool build(run *r, const row *rw, enum way way)
                        rw->have_raw_base ? rw->raw_base : uam_machine_reset_pc(r->m), &info) != UAM_OK)
         return false;
     uam_machine_reset(r->m, rw->have_entry ? rw->entry : info.entry);
-    if (way == UNIT_JIT && !uam_machine_set_jit(r->m, true))
+    if ((way == UNIT_JIT || way == INSN_JIT) && !uam_machine_set_jit(r->m, true))
         return false;
     uam_machine_set_max_stall(r->m, UAM_DEFAULT_MAX_STALL);
     return true;
@@ -161,7 +163,7 @@ static bool build(run *r, const row *rw, enum way way)
 typedef struct ending {
     uam_stop_reason why;
     int64_t         status;
-    uint64_t        pc, icount, now, cycles, out_len, out_hash, dump_hash;
+    uint64_t        pc, icount, now, cycles, out_len, out_hash, dump_hash, native;
     uint8_t        *snap;      /* the snapshot file's bytes */
     size_t          snap_len;
 } ending;
@@ -205,6 +207,9 @@ static ending run_way(const row *rw, enum way way)
     ending e = { .why = why, .status = uam_machine_stop_status(r.m), .pc = uam_hart_pc(h),
                  .icount = uam_hart_icount(h), .now = uam_clock_now(uam_machine_clock(r.m)),
                  .cycles = uam_hart_cycles(h), .out_len = r.len, .out_hash = fnv(r.out, r.len) };
+    uam_exec_stats st;
+    uam_hart_get_stats(h, &st);
+    e.native = st.blocks_native;
     char *dump = NULL;
     size_t dump_len = 0;
     FILE *f = open_memstream(&dump, &dump_len);
@@ -365,8 +370,8 @@ static void print_ending(const char *what, const ending *e)
             e->icount, e->now, e->cycles, e->out_len, e->out_hash, e->dump_hash);
 }
 
-static void check(const row *rw, enum way way, const ending *want, const ending *got,
-                  const ending *snap_ref)
+static void check(const row *rw, enum way base, enum way way, const ending *want,
+                  const ending *got, const ending *snap_ref)
 {
     checks++;
     bool ok = got->why == want->why && got->status == want->status && got->pc == want->pc
@@ -375,10 +380,14 @@ static void check(const row *rw, enum way way, const ending *want, const ending 
            && got->dump_hash == want->dump_hash;
     if (way == UNIT || way == UNIT_JIT)
         ok = ok && got->cycles == got->now;
+    if (way == UNIT_JIT)   /* the JIT's cycle form ran */
+        ok = ok && got->native > 0;
+    if (base == UNIT)      /* to the cycle */
+        ok = ok && got->cycles == want->cycles;
     if (!ok) {
-        fprintf(stderr, "FAIL %s: the %s run ends elsewhere than the instruction clock's\n",
-                rw->name, way_name[way]);
-        print_ending("insn", want);
+        fprintf(stderr, "FAIL %s: the %s run ends elsewhere than the %s run\n",
+                rw->name, way_name[way], way_name[base]);
+        print_ending(way_name[base], want);
         print_ending(way_name[way], got);
     }
     if (snap_ref && !same_snapshot(rw, way_name[way], snap_ref, got))
@@ -406,9 +415,11 @@ int main(int argc, char **argv)
                 uam_stop_reason_str(e[INSN].why));
         return 1;
     }
-    check(&rw, NODE, &e[INSN], &e[NODE], NULL);
-    check(&rw, UNIT, &e[INSN], &e[UNIT], &e[NODE]);
-    check(&rw, UNIT_JIT, &e[INSN], &e[UNIT_JIT], &e[NODE]);
+    check(&rw, INSN, NODE, &e[INSN], &e[NODE], NULL);
+    check(&rw, INSN, UNIT, &e[INSN], &e[UNIT], &e[NODE]);
+    check(&rw, INSN, INSN_JIT, &e[INSN], &e[INSN_JIT], NULL);
+    check(&rw, INSN_JIT, UNIT_JIT, &e[INSN_JIT], &e[UNIT_JIT], &e[NODE]);
+    check(&rw, UNIT, UNIT_JIT, &e[UNIT], &e[UNIT_JIT], NULL);
     printf("test_unit_cost: %s: %" PRIu64 " instructions, now %" PRIu64 ", %" PRIu64
            " cycles: %d/%d ways alike\n", rw.name, e[INSN].icount, e[INSN].now,
            e[UNIT].cycles, checks - failures, checks);

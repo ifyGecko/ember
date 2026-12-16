@@ -978,11 +978,14 @@ foreach s : snapshots
   endforeach
   if not s[0].startswith('example-') and not smp
     test('cut-' + s[0], test_cut, args: [s[0], s[2], s[3]] + extra, suite: 'cut', kwargs: std)
+    # the same row on a unit-cost cycle clock (-o clock=unit): its cycles are cut too
+    test('cutu-' + s[0], test_cut, args: [s[0], s[2], s[3]] + extra + ['-o', 'clock=unit'],
+      suite: 'cut', kwargs: std)
   endif
 endforeach
 # Unit-cost equivalence (REDESIGN 19.16): each of those rows on a cycle clock charging one
-# cycle per instruction (-o clock=unit; on the interpreter, the JIT declining the hart) ends
-# as on the instruction clock (unit/test_unit_cost.c).
+# cycle per instruction (-o clock=unit; on the interpreter and on the JIT's cycle form) ends
+# as on the instruction clock, and the two backends to the cycle (unit/test_unit_cost.c).
 test_unit_cost = executable('test_unit_cost', 'unit/test_unit_cost.c', 'boards/test_boards.c',
   'boards/heap_hooks.c', dependencies: core_dep)
 foreach s : snapshots
