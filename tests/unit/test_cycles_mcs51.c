@@ -8,7 +8,9 @@
  * instruction count moves by one. Each opcode runs from two machine states that take
  * every conditional branch one way and then the other (JZ/JNZ, JC/JNC, JB/JNB/JBC, CJNE,
  * DJNZ), which an 8051 times alike. The same runs on the instruction clock and on a
- * unit-cost cycle clock cost one per instruction, as before the table.
+ * unit-cost cycle clock cost one per instruction, as before the table. And mcs51-ref's
+ * clock options build what its comment says: the root at osc, the hart's cycle clock at
+ * 1/12 of it charging the model's column, the timer block on the hart's clock.
  *
  * The table is this test's own transcription of the MCS-51 family user's manual's
  * instruction set table (oscillator periods per instruction form: 12, 24 or 48), written
@@ -21,7 +23,9 @@
 #include <string.h>
 
 #include "test_machine.h"
+#include "uam/boards.h"
 #include "uam/isa/mcs51.h"
+#include "uam/world.h"
 
 static int n_checks, n_failed;
 static bool jit_on;
@@ -397,8 +401,64 @@ static void run_all(const uam_mcs51_config *cfg, clock_kind k, const uint8_t *wa
     }
 }
 
+/* mcs51-ref built with options; NULL if the board refuses them. */
+static uam_world *board(const char *model, const char *clock, const char *osc)
+{
+    uam_board_option o[3] = { { "model", model } };
+    size_t n = 1;
+    if (clock)
+        o[n++] = (uam_board_option){ "clock", clock };
+    if (osc)
+        o[n++] = (uam_board_option){ "osc", osc };
+    uam_world *w = uam_world_new();
+    const uam_board_config cfg = { .options = o, .n_options = n };
+    if (uam_board_mcs51_ref.build(w, &cfg) != UAM_OK || uam_world_seal(w) != UAM_OK) {
+        uam_world_free(w);
+        return NULL;
+    }
+    return w;
+}
+
+static void test_board(void)
+{
+    static const struct { const char *clock, *osc; uint64_t hz; bool cyc; } cases[] = {
+        { NULL, NULL, UAM_CLOCK_DEFAULT_HZ, false },
+        { "insn", NULL, UAM_CLOCK_DEFAULT_HZ, false },
+        { "cycle", NULL, 11059200, true },
+        { "cycle", "24000000", 24000000, true },
+        { "insn", "12000000", 12000000, false },
+        { "unit", "12000000", 12000000, false },
+    };
+    for (size_t i = 0; i < UAM_ARRAY_LEN(cases); i++) {
+        uam_world *w = board("8052", cases[i].clock, cases[i].osc);
+        CHECK(w, "mcs51-ref clock=%s osc=%s builds", cases[i].clock, cases[i].osc);
+        if (!w)
+            continue;
+        uam_machine *m = uam_world_machine(w, 0);
+        uam_clock *root = uam_machine_clock(m), *hc = uam_hart_clock(uam_machine_hart(m, 0));
+        CHECK(uam_clock_hz(root) == cases[i].hz, "clock=%s osc=%s: the root at %llu Hz", cases[i].clock,
+              cases[i].osc, ULL(uam_clock_hz(root)));
+        uam_clock *tc = uam_device_clock(uam_device_of(uam_machine_find(m, "timer")));
+        if (cases[i].cyc) {
+            uint64_t num, den;
+            uam_clock_rate(hc, &num, &den);
+            CHECK(hc != root && num * 12 == cases[i].hz * den, "the hart's clock at osc / 12: %llu / %llu",
+                  ULL(num), ULL(den));
+            CHECK(tc == hc, "the timers count on the hart's clock");
+        } else {
+            CHECK(tc == root, "clock=%s: the timers on the root", cases[i].clock);
+        }
+        uam_world_free(w);
+    }
+    CHECK(!board("cip51", "cycle", NULL), "cip51 has no column: clock=cycle refused");
+    CHECK(!board("8052", "cycle", "0"), "osc=0 refused");
+    CHECK(!board("8052", "cycle", "12MHz"), "osc=12MHz refused");
+    CHECK(!board("8052", "cycles", NULL), "clock=cycles refused");
+}
+
 int main(void)
 {
+    test_board();
     /* the manual's table, by opcode: every opcode once but the undefined one */
     uint8_t cycles[256] = { 0 };
     for (size_t i = 0; i < UAM_ARRAY_LEN(manual); i++) {
