@@ -47,8 +47,11 @@
  * with n when it takes source n: join it to the peripheral's acknowledge. Line 0 is
  * source 0 (INT0).
  *
- * Time. Every instruction is one tick of virtual time, whatever its cycle count on the
- * part: timers count instructions.
+ * Time. On the machine's instruction clock every instruction is one tick of virtual
+ * time, whatever its cycle count on the part. On a cycle clock (clock.h, hart.h) each
+ * instruction costs what the model's timing column says, in cycles of the hart's clock
+ * (a board derives that clock from its oscillator by uam_mcs51_osc_per_cycle); a model
+ * with no column costs one cycle per instruction.
  */
 #ifndef UAM_ISA_MCS51_H
 #define UAM_ISA_MCS51_H
@@ -87,17 +90,35 @@ typedef struct uam_mcs51_config {
     uint8_t     sfrpage;     /* SFR page register: SFR paging */
     uint16_t    bank_from;   /* code banking window start (0: no banking), a
                               * multiple of 0x10000 - bank_from */
+    uint8_t     timing;      /* the column of the module's cycle table its instructions
+                              * are charged from on a cycle clock (UAM_MCS51_TIMING_*) */
 } uam_mcs51_config;
 
+/* Timing columns. NONE: no table, one cycle per instruction. CLASSIC: machine cycles of
+ * 12 oscillator periods, 1, 2 or 4 per instruction, as the MCS-51 family user's manual's
+ * instruction set table gives them (12, 24 or 48 oscillator periods); no instruction's
+ * time depends on its operands or on a branch being taken. */
+enum { UAM_MCS51_TIMING_NONE, UAM_MCS51_TIMING_CLASSIC, UAM_MCS51_TIMING__COUNT };
+
+/* Oscillator periods per cycle of cfg's timing column: the divider a board puts between
+ * its oscillator and the hart's cycle clock (12 for CLASSIC); 0 for a model with none. */
+static inline unsigned uam_mcs51_osc_per_cycle(const uam_mcs51_config *cfg)
+{
+    return cfg->timing == UAM_MCS51_TIMING_CLASSIC ? 12u : 0u;
+}
+
 /* Reference models naming no part. */
-extern const uam_mcs51_config uam_mcs51_8051_ref;   /* 128 B RAM, 5 sources, 2 levels, P2 page */
+extern const uam_mcs51_config uam_mcs51_8051_ref;   /* 128 B RAM, 5 sources, 2 levels, P2 page,
+                                                     * classic timing */
 extern const uam_mcs51_config uam_mcs51_8052_ref;   /* 256 B RAM, 6 sources, IPH (4 levels),
-                                                     * two DPTRs (AUXR1 at 0xA2), P2 page */
+                                                     * two DPTRs (AUXR1 at 0xA2), P2 page,
+                                                     * classic timing */
 extern const uam_mcs51_config uam_mcs51_cip51_ref;  /* 256 B RAM, 23 sources (EIE1/EIE2 at
                                                      * 0xE6/0xE7, EIP1/EIP2 at 0xF6/0xF7),
                                                      * 2 levels, EMI0CN-style page at 0xAA,
                                                      * SFR paging (SFRPAGE at 0x84), code
-                                                     * banking from 0x8000 */
+                                                     * banking from 0x8000; no timing
+                                                     * column yet */
 
 /* Select the CPU model of an 8051 hart. Takes effect at the next reset; set before sealing.
  * Returns UAM_ERR_INVALID if hart is not an 8051 hart or cfg is malformed; UAM_ERR_SEALED

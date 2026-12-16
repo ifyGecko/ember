@@ -24,10 +24,11 @@
 
 const uam_mcs51_config uam_mcs51_8051_ref = {
     .name = "mcs51-8051-ref", .iram_size = 128, .n_sources = 5, .xpage = UAM_MCS51_SFR_P2,
+    .timing = UAM_MCS51_TIMING_CLASSIC,
 };
 const uam_mcs51_config uam_mcs51_8052_ref = {
     .name = "mcs51-8052-ref", .iram_size = 256, .n_sources = 6, .iph = 0xB7, .dps = 0xA2,
-    .xpage = UAM_MCS51_SFR_P2,
+    .xpage = UAM_MCS51_SFR_P2, .timing = UAM_MCS51_TIMING_CLASSIC,
 };
 const uam_mcs51_config uam_mcs51_cip51_ref = {
     .name = "mcs51-cip51-ref", .iram_size = 256, .n_sources = 23,
@@ -45,7 +46,8 @@ uam_status uam_mcs51_configure(uam_hart *hart, const uam_mcs51_config *cfg)
         || cfg->n_sources == 0 || cfg->n_sources > UAM_MCS51_SOURCES
         || !sfr_ok(cfg->iph) || !sfr_ok(cfg->dps) || !sfr_ok(cfg->dpl1) || !sfr_ok(cfg->xpage)
         || !sfr_ok(cfg->sfrpage) || (cfg->dpl1 && !cfg->dps)
-        || (cfg->bank_from && cfg->bank_from % (0x10000u - cfg->bank_from)))
+        || (cfg->bank_from && cfg->bank_from % (0x10000u - cfg->bank_from))
+        || cfg->timing >= UAM_MCS51_TIMING__COUNT)
         return UAM_ERR_INVALID;
     for (unsigned k = 0; k < 3; k++)
         if (!sfr_ok(cfg->eie[k]) || !sfr_ok(cfg->eip[k]) || !sfr_ok(cfg->eiph[k]))
