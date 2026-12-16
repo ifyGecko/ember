@@ -10,6 +10,7 @@
  *   - the instruction bound (-n) exact whatever the costs;
  *   - an idle skip to a timer, and a spin loop skipped at its own pass cost in time;
  *   - a device's stall, real for the hart's accesses and not a tool's;
+ *   - the time read from within a block (the root's, a node's, a device's), every ratio;
  *   - snapshots taken mid-run restoring to the run's continuation, on both ratios, and
  *     refused across a default machine and a cycle machine both ways;
  *   - sealing's refusals (no hart on a cycle clock, two harts, another machine's clock).
@@ -157,6 +158,8 @@ typedef struct probedev {
     uam_clock  *retime;       /* the first write sets it to 1/2 of its parent, then 1/1 */
     unsigned    writes;
     uint64_t    reads, read_at[4], fires, fired_cycles, fired_now;
+    uam_clock  *node;         /* a plain node: reads record the root's and its now too */
+    uint64_t    root_at[4], node_at[4];
 } probedev;
 
 static void probe_fire(void *ctx)
@@ -177,8 +180,13 @@ static uam_status probe_read(uam_device *dev, uint64_t off, unsigned size, uint6
     probedev *p = UAM_CONTAINER_OF(dev, probedev, dev);
     (void)off;
     (void)size;
-    if (p->reads < 4)
+    if (p->reads < 4) {
         p->read_at[p->reads] = uam_device_now(dev);
+        if (p->node) {
+            p->root_at[p->reads] = uam_clock_now(uam_machine_clock(p->m));
+            p->node_at[p->reads] = uam_clock_now(p->node);
+        }
+    }
     p->reads++;
     *val = p->reads;
     if (p->stall)
@@ -237,8 +245,10 @@ typedef struct rig {
 } rig;
 
 /* The toy on a cycle clock at root * mul / div (mul 0: on the instruction clock), unit cost
- * or not, its program at 0, the probe at DEV_BASE; sealed. */
-static rig rig_new(uint32_t mul, uint32_t div, bool unit, const uint32_t *code, size_t n)
+ * or not, its program at 0, the probe at DEV_BASE; sealed. With `node_div`, a plain node at
+ * 1/node_div of the root (the probe's `node`), the probe's clock if `join`. */
+static rig rig_node(uint32_t mul, uint32_t div, bool unit, const uint32_t *code, size_t n,
+                    uint32_t node_div, bool join)
 {
     rig g = { 0 };
     woken = false;
@@ -258,6 +268,12 @@ static rig rig_new(uint32_t mul, uint32_t div, bool unit, const uint32_t *code, 
         CHECK(uam_hart_set_unit_cost(g.h, unit) == UAM_OK, "unit cost %d", unit);
     }
     g.p->clk = root;
+    if (node_div) {
+        g.p->node = uam_clock_node(g.m, "slow", root, 1, node_div);
+        CHECK(g.p->node, "the node");
+        if (join)
+            CHECK(uam_device_set_clock(&g.p->dev, g.p->node) == UAM_OK, "the probe on the node");
+    }
     if (!tm_seal_at(g.m, 0)) {
         fprintf(stderr, "FAIL: sealing the test's machine\n");
         exit(1);
@@ -267,6 +283,11 @@ static rig rig_new(uint32_t mul, uint32_t div, bool unit, const uint32_t *code, 
     if (jit_on)
         CHECK(uam_machine_set_jit(g.m, true), "the JIT");
     return g;
+}
+
+static rig rig_new(uint32_t mul, uint32_t div, bool unit, const uint32_t *code, size_t n)
+{
+    return rig_node(mul, div, unit, code, n, 0, false);
 }
 
 static void rig_free(rig *g)
@@ -499,6 +520,45 @@ static void test_idle_stall(void)
     rig_free(&g);
 }
 
+/* ---- reading the time from within an instruction ------------------------------------------ */
+
+/* Native code does not bring the timeline up to the hart's cycles as it runs (sched.h, the
+ * shadow at a ratio other than 1): every reader a device access can reach does, so that a
+ * load in the middle of a block reads the time of its cycle. The root's now, a plain node's
+ * count, uam_device_now on the machine's clock and on a node joined, at a whole divider
+ * (1/12), another ratio (2/3) and ratio 1, after costs added in the same block. */
+static void test_readers(void)
+{
+    const uint32_t code[] = { INSN(NOP, 0, 3), INSN(LD, 1, 0), INSN(NOP, 0, 5), INSN(LD, 2, 0),
+                              INSN(LD, 3, 0), INSN(HALT, 0, 0) };
+    const uint64_t at[3] = { 4, 10, 11 };   /* the loads' cycles: their costs charged */
+    static const uint32_t ratio[][2] = { { 1, 12 }, { 2, 3 }, { 1, 1 } };
+    for (size_t r = 0; r < UAM_ARRAY_LEN(ratio); r++) {
+        const uint32_t mul = ratio[r][0], div = ratio[r][1];
+        for (int join = 0; join < 2; join++) {
+            rig g = rig_node(mul, div, false, code, UAM_ARRAY_LEN(code), 3, join);
+            CHECK(uam_machine_run(g.m, 0) == UAM_STOP_HALT, "halts");
+            CHECK(g.p->reads == 3, "three reads: %llu", ULL(g.p->reads));
+            for (unsigned k = 0; k < 3; k++) {
+                const uint64_t T = m_tick(at[k], mul, div);
+                CHECK(g.p->root_at[k] == T && g.p->node_at[k] == T / 3
+                      && g.p->read_at[k] == (join ? T / 3 : T),
+                      "%u/%u%s: load %u at cycle %llu: root %llu, node %llu, device %llu; want "
+                      "%llu, %llu", mul, div, join ? " (joined)" : "", k, ULL(at[k]),
+                      ULL(g.p->root_at[k]), ULL(g.p->node_at[k]), ULL(g.p->read_at[k]), ULL(T),
+                      ULL(T / 3));
+            }
+            CHECK(cycles(&g) == 12 && now(&g) == m_tick(12, mul, div), "%u/%u: %llu cycles, now %llu",
+                  mul, div, ULL(cycles(&g)), ULL(now(&g)));
+            uam_exec_stats st;
+            uam_hart_get_stats(g.h, &st);
+            CHECK(!jit_on || (st.blocks_native == 1 && !st.blocks_interp),
+                  "%u/%u: one block, native on the JIT (%llu)", mul, div, ULL(st.blocks_native));
+            rig_free(&g);
+        }
+    }
+}
+
 /* ---- snapshots ---------------------------------------------------------------------------- */
 
 typedef struct ending {
@@ -720,6 +780,7 @@ int main(void)
         test_costs();
         test_deadlines();
         test_idle_stall();
+        test_readers();
         test_snapshots();
     }
     test_fit();

@@ -569,6 +569,8 @@ uint64_t uam_clock_hz(const uam_clock *c)
  * conversions (sched.h). */
 uint64_t uam_clock_now(const uam_clock *c)
 {
+    if (c->brick.machine)
+        uam_machine_time_sync(c->brick.machine);
     const uint64_t now = uam_sched_now(c->sched);
     return uam_clock_is_node(c) ? uam_clock_count_at(c, now) : now;
 }

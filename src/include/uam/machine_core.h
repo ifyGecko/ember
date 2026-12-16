@@ -340,6 +340,15 @@ struct uam_machine {
     struct uam_cycle_node *cycle;
 };
 
+/* A cycle machine's timeline brought up to its hart's cycles before it is read: native code
+ * and its bridges leave the shadow behind (sched.h, uam_cycle_node); nothing on any other
+ * machine. */
+static inline void uam_machine_time_sync(const uam_machine *m)
+{
+    if (m->cycle)
+        uam_cycle_moved(m->cycle);
+}
+
 /* Instruments (instrument.c): the system reset of each, in the order placed (its type's
  * reset op); every one left removed, the last placed first, as the machine is freed. */
 void uam_machine_instruments_reset(uam_machine *m);

@@ -228,6 +228,7 @@ static uam_status node_try(uam_clock *cl, const uam_clock_try *tr, const char *w
             return UAM_ERR_INVALID;
         }
     }
+    uam_machine_time_sync(m);   /* a change from a device: at the time of its access */
     uam_sched_change(&m->sched, c, tr, uam_sched_now(&m->sched));
     /* The hart on a cycle clock below took its epoch at its own time: the timeline follows
      * it under the new ratio from here, if it runs (else from its next run). */

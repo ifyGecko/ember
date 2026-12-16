@@ -126,8 +126,12 @@ static inline uam_node_clock *uam_node_of(const uam_clock *c)
  *
  *   ratio 1 (num == den): the scheduler counts the hart's cycles themselves, icount =
  *     &cpu->cycles and idle = t0 - c0, so that nothing is done per instruction;
- *   otherwise: it counts `tl`, which the run loop and the interpreter's cycle form set to
- *     tick(cycles) whenever cycles move (shadow true).
+ *   otherwise: it counts `tl`, tick(cycles) (shadow true). The run loop and the
+ *     interpreter's cycle form set it whenever cycles move; native code does not, nor do
+ *     its bridges: the run loop sets it once native code returns, and what reads the time
+ *     from within a bridge sets it first (uam_machine_time_sync: uam_clock_now,
+ *     uam_device_now, a clock's change), so that a reader sees what it would have had the
+ *     timeline followed every cycle.
  *
  * When the timeline has moved ahead of the hart (an idle skip, a skip of the host or a
  * link node, between runs), the hart catches up to the first of its cycles at or past it,
@@ -235,7 +239,7 @@ static inline uint64_t uam_cycle_tick(const uam_cycle_node *cc, uint64_t cyc)
     return cc->node.num == 1 ? uam_cycle_tick_whole(cc, cyc)
                              : uam_clock_tick_of(&cc->node.clock, cyc);
 }
-/* The hart's cycles moved (a cost, a stall): the timeline with them. */
+/* The hart's cycles moved (a cost, a stall), or the time is read: the timeline with them. */
 static inline void uam_cycle_moved(uam_cycle_node *cc)
 {
     if (cc->shadow)

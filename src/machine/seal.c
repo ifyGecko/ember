@@ -714,8 +714,10 @@ uam_clock *uam_device_clock(const uam_device *dev)
 uint64_t uam_device_now(const uam_device *dev)
 {
     const uam_machine *m = dev ? dev->brick.machine : NULL;
-    if (m && m->joined && !m->n_clock_joins)   /* the machine's clock: one call, as reading it */
+    if (m && m->joined && !m->n_clock_joins) {   /* the machine's clock: as reading it */
+        uam_machine_time_sync(m);
         return uam_sched_now(&m->sched);
+    }
     const uam_clock *c = uam_device_clock(dev);
     return c ? uam_clock_now(c) : 0;
 }

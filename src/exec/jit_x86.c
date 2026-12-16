@@ -703,9 +703,6 @@ static void br_rebase(uam_jit *j)
     else
         ic_rebase(j);
 }
-/* call jit_br_<f>, or on a cycle translation jit_brc_<f> */
-#define call_bridge_t(j, f) \
-    do { if ((j)->cyc) call_bridge(j, jit_brc_##f); else call_bridge(j, jit_br_##f); } while (0)
 
 /* Before a bridge call that may fault: jc->site = the current instruction's site
  * record (one per instruction, emitted after the code). Clobbers rax. */
@@ -1722,7 +1719,7 @@ bool jit_host_compile(uam_jit *j, const uam_block *blk)
             mov_rr(j, RDI, RBX);
             mov_imm(j, RDX, in->flags);
             mov_imm(j, RCX, size);
-            call_bridge_t(j, load);
+            call_bridge(j, jit_br_load);
             br_rebase(j);
             g8(j, 0x85); modrm_reg(j, RAX, RAX);        /* test eax, eax */
             epi[n_epi++] = jcc_fwd(j, 0x85);            /* jnz epilogue (fault) */
@@ -1746,7 +1743,7 @@ bool jit_host_compile(uam_jit *j, const uam_block *blk)
                 mov_rr(j, RDI, RBX);
                 mov_imm(j, RCX, in->flags);
                 mov_imm(j, R8, W / 8);
-                call_bridge_t(j, store_x);
+                call_bridge(j, jit_br_store_x);
                 br_rebase(j);
                 g8(j, 0x85); modrm_reg(j, RAX, RAX);        /* test eax, eax */
                 epi[n_epi++] = jcc_fwd(j, 0x85);
@@ -1809,7 +1806,7 @@ bool jit_host_compile(uam_jit *j, const uam_block *blk)
             mov_rr(j, RDI, RBX);
             mov_imm(j, RCX, in->flags);
             mov_imm(j, R8, size);
-            call_bridge_t(j, store);
+            call_bridge(j, jit_br_store);
             br_rebase(j);
             g8(j, 0x85); modrm_reg(j, RAX, RAX);        /* test eax, eax */
             epi[n_epi++] = jcc_fwd(j, 0x85);
@@ -1838,7 +1835,7 @@ bool jit_host_compile(uam_jit *j, const uam_block *blk)
             mov_imm(j, R8, in->flags);
             mov_imm(j, R9, (uint32_t)op | (cas ? 0 : (uint32_t)in->aux << 8) | (uint32_t)W << 16);
             mov_rr(j, RDI, RBX);
-            call_bridge_t(j, rmw);
+            call_bridge(j, jit_br_rmw);
             br_rebase(j);
             g8(j, 0x85); modrm_reg(j, RAX, RAX);        /* test eax, eax */
             epi[n_epi++] = jcc_fwd(j, 0x85);
@@ -1871,7 +1868,7 @@ bool jit_host_compile(uam_jit *j, const uam_block *blk)
             jit_ra_save(j, false);
             mov_rr(j, RDI, RBX);
             mov_imm(j, RSI, in->aux);
-            call_bridge_t(j, sysrd);
+            call_bridge(j, jit_br_sysrd);
             br_rebase(j);
             g8(j, 0x85); modrm_reg(j, RAX, RAX);        /* test eax, eax */
             epi[n_epi++] = jcc_fwd(j, 0x85);          /* jnz epilogue (fault) */
@@ -1888,7 +1885,7 @@ bool jit_host_compile(uam_jit *j, const uam_block *blk)
             jit_ra_save(j, false);
             mov_rr(j, RDI, RBX);
             mov_imm(j, RSI, in->aux);
-            call_bridge_t(j, syswr);
+            call_bridge(j, jit_br_syswr);
             br_rebase(j);
             g8(j, 0x85); modrm_reg(j, RAX, RAX);        /* test eax, eax */
             epi[n_epi++] = jcc_fwd(j, 0x85);
@@ -1912,7 +1909,7 @@ bool jit_host_compile(uam_jit *j, const uam_block *blk)
             }
             mov_rr(j, RDI, RBX);
             mov_imm(j, RSI, in->aux);
-            call_bridge_t(j, helper);
+            call_bridge(j, jit_br_helper);
             br_rebase(j);
             g8(j, 0x85); modrm_reg(j, RAX, RAX);        /* test eax, eax */
             epi[n_epi++] = jcc_fwd(j, 0x85);          /* jnz epilogue (fault) */

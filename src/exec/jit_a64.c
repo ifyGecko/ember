@@ -721,9 +721,6 @@ static void br_flush(uam_jit *j)
     else
         ic_flush(j);
 }
-/* call jit_br_<f>, or on a cycle translation jit_brc_<f> */
-#define call_bridge_t(j, f) \
-    do { if ((j)->cyc) call_bridge(j, jit_brc_##f); else call_bridge(j, jit_br_##f); } while (0)
 
 /* Before a bridge call that may fault: jc->site = the current instruction's site
  * record (one per instruction, emitted after the code). Clobbers x0. */
@@ -1699,7 +1696,7 @@ bool jit_host_compile(uam_jit *j, const uam_block *blk)
             mov_rr(j, X0, JC);
             mov_imm(j, X2, in->flags);
             mov_imm(j, X3, size);
-            call_bridge_t(j, load);
+            call_bridge(j, jit_br_load);
             bridge_leave(j, epi, &n_epi, fast || guarded);
             ld64(j, rd, JC, OFF(scratch));
             if (fast)
@@ -1716,7 +1713,7 @@ bool jit_host_compile(uam_jit *j, const uam_block *blk)
                 mov_rr(j, X0, JC);
                 mov_imm(j, X3, in->flags);
                 mov_imm(j, X4, W / 8);
-                call_bridge_t(j, store_x);
+                call_bridge(j, jit_br_store_x);
                 bridge_leave(j, epi, &n_epi, guarded);
                 if (has_dst)
                     ld64(j, rd, JC, OFF(scratch));
@@ -1770,7 +1767,7 @@ bool jit_host_compile(uam_jit *j, const uam_block *blk)
             mov_rr(j, X0, JC);
             mov_imm(j, X3, in->flags);
             mov_imm(j, X4, size);
-            call_bridge_t(j, store);
+            call_bridge(j, jit_br_store);
             bridge_leave(j, epi, &n_epi, fast || guarded);
             if (fast) {
                 patch(j, done);
@@ -1791,7 +1788,7 @@ bool jit_host_compile(uam_jit *j, const uam_block *blk)
             mov_imm(j, X4, in->flags);
             mov_imm(j, X5, (uint32_t)op | (cas ? 0 : (uint32_t)in->aux << 8) | (uint32_t)W << 16);
             mov_rr(j, X0, JC);
-            call_bridge_t(j, rmw);
+            call_bridge(j, jit_br_rmw);
             bridge_leave(j, epi, &n_epi, guarded);
             if (has_dst)
                 ld64(j, rd, JC, OFF(scratch));
@@ -1817,7 +1814,7 @@ bool jit_host_compile(uam_jit *j, const uam_block *blk)
             bridge_enter(j);
             mov_rr(j, X0, JC);
             mov_imm(j, X1, in->aux);
-            call_bridge_t(j, sysrd);
+            call_bridge(j, jit_br_sysrd);
             bridge_leave(j, epi, &n_epi, guarded);
             ld64(j, rd, JC, OFF(scratch));
             mask_reg(j, rd, W);
@@ -1827,7 +1824,7 @@ bool jit_host_compile(uam_jit *j, const uam_block *blk)
             bridge_enter(j);
             mov_rr(j, X0, JC);
             mov_imm(j, X1, in->aux);
-            call_bridge_t(j, syswr);
+            call_bridge(j, jit_br_syswr);
             bridge_leave(j, epi, &n_epi, guarded);
             break;
         case UAM_OP_HELPER: {
@@ -1842,7 +1839,7 @@ bool jit_host_compile(uam_jit *j, const uam_block *blk)
             }
             mov_rr(j, X0, JC);
             mov_imm(j, X1, in->aux);
-            call_bridge_t(j, helper);
+            call_bridge(j, jit_br_helper);
             bridge_leave(j, epi, &n_epi, guarded);
             if (has_dst)
                 ld64(j, rd, JC, OFF(scratch));

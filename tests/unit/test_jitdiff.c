@@ -121,6 +121,10 @@ static unsigned n_ev;
 
 static void log_ev(uint32_t kind, uint32_t id, uint64_t a, uint64_t b)
 {
+    /* the time as a reader in the core sees it: a shadow brought up to the hart's cycles
+     * first (native code leaves it behind, sched.h; uam_machine_time_sync) */
+    if (cnode.cycles)
+        uam_cycle_moved(&cnode);
     if (n_ev < MAX_EV)
         events[n_ev] = (ev){ kind, id, a, b, regfile_hash(), uam_sched_now(&sched) };
     n_ev++;

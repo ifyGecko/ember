@@ -142,18 +142,6 @@ int      jit_br_sysrd(uam_jit_ctx *jc, uint32_t id);
 int      jit_br_syswr(uam_jit_ctx *jc, uint32_t id, uint64_t val);
 /* HELPER: the ISA's C function, as the interpreter calls it */
 int      jit_br_helper(uam_jit_ctx *jc, uint32_t id, uint64_t a, uint64_t b, uint64_t c);
-/* The same for a cycle translation (uam_jit.cyc): the bridge after the hart's timeline,
- * if the scheduler counts a shadow of the hart's cycles (sched.h, a ratio other than 1),
- * has followed the cycles native code has just written. */
-int      jit_brc_load(uam_jit_ctx *jc, uint64_t addr, uint32_t flags, uint32_t size);
-int      jit_brc_store(uam_jit_ctx *jc, uint64_t addr, uint64_t val, uint32_t flags, uint32_t size);
-int      jit_brc_store_x(uam_jit_ctx *jc, uint64_t addr, uint64_t val, uint32_t flags,
-                         uint32_t size);
-int      jit_brc_rmw(uam_jit_ctx *jc, uint64_t addr, uint64_t b, uint64_t c, uint32_t flags,
-                     uint32_t packed);
-int      jit_brc_sysrd(uam_jit_ctx *jc, uint32_t id);
-int      jit_brc_syswr(uam_jit_ctx *jc, uint32_t id, uint64_t val);
-int      jit_brc_helper(uam_jit_ctx *jc, uint32_t id, uint64_t a, uint64_t b, uint64_t c);
 /* a pure op through the interpreter's evaluator; packed = op | width << 8 | src_w << 16 */
 uint64_t jit_br_eval(uam_jit_ctx *jc, uint32_t packed, uint64_t x, uint64_t y, uint64_t z);
 /* CMPLOG: uam_cmp_note(s, site, wk, a, b) with packed = site | (uint64_t)wk << 32 (no jc:
