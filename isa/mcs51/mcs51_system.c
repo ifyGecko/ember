@@ -8,8 +8,9 @@
  *
  * Not modelled: the one instruction the 8051 runs after RETI before the next interrupt
  * (it runs none here; after a write to IE or IP it does run one), power-down mode
- * (PCON.PD idles like PCON.IDL, until an interrupt), instruction timing (every
- * instruction is one tick of virtual time) and the SFR page stack's own registers.
+ * (PCON.PD idles like PCON.IDL, until an interrupt) and the SFR page stack's own
+ * registers. Instruction timing is modelled on a cycle clock, per the model's column
+ * (mcs51_lift.c); on the instruction clock every instruction is one tick.
  */
 #include <stdio.h>
 #include <stdlib.h>

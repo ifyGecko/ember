@@ -23,6 +23,20 @@
  * finisher (byte commands: uam/dev/test_finisher.h). An 8051 has one processor:
  * -o cpus is 1.
  *
+ * Time, -o clock=insn|cycle|unit (insn the default) and -o osc=HZ:
+ *   insn   the machine's instruction clock: every instruction one tick, the timers
+ *          counting instructions
+ *   cycle  the oscillator is the root clock, at osc (default 11059200 Hz, the classic
+ *          crystal for standard serial rates); the hart counts machine cycles on a cycle
+ *          clock "hart0.clock" of the model's divider (12 oscillator periods), each
+ *          instruction charged from the model's timing column (uam/isa/mcs51.h), and
+ *          Timer 0/1 count those machine cycles. A model without a column (cip51) is
+ *          refused.
+ *   unit   a cycle clock at the root's own rate, one cycle per instruction, every device
+ *          where it is (boards.h, uam_board_clock_option)
+ * osc given with insn or unit sets the root's rate; absent, they keep the machine's
+ * default rate.
+ *
  * The board places and records; the caller seals the world, which maps the devices,
  * connects the lines and resets the machine (uam/world.h).
  */
@@ -73,6 +87,41 @@ static uam_status map_sfr(uam_machine *m, unsigned sfr, uint64_t size, uam_devic
         st = uam_space_map_device(uam_machine_space(m), d, UAM_MCS51_SFR_BASE + p * 0x100u + sfr, size,
                                   NULL);
     return st;
+}
+
+/* -o osc= and -o clock= (above). */
+static uam_status clock_options(uam_machine *m, const uam_board_config *cfg, const mcs51_model *md,
+                                uam_device *timer)
+{
+    const char *osc = uam_board_config_option(cfg, "osc");
+    const char *clock = uam_board_config_option(cfg, "clock");
+    const bool cycle = clock && strcmp(clock, "cycle") == 0;
+    uint64_t hz = UINT64_C(11059200);
+    if (osc) {
+        char *end;
+        hz = strtoull(osc, &end, 0);
+        if (!*osc || *end || !hz) {
+            uam_log(UAM_LOG_ERROR, "mcs51-ref", "osc=%s: the oscillator's rate in Hz", osc);
+            return UAM_ERR_INVALID;
+        }
+    }
+    uam_status st = UAM_OK;
+    if ((osc || cycle) && (st = uam_clock_set_hz(uam_machine_clock(m), hz)) != UAM_OK)
+        return st;
+    if (!cycle)
+        return uam_board_clock_option(m, cfg);   /* insn or unit */
+    const unsigned div = uam_mcs51_osc_per_cycle(md->cfg);
+    if (!div) {
+        uam_log(UAM_LOG_ERROR, "mcs51-ref", "clock=cycle: model %s has no cycle table", md->name);
+        return UAM_ERR_INVALID;
+    }
+    uam_hart *h = uam_machine_hart(m, 0);
+    uam_clock *mc = uam_cycle_clock(m, "hart0.clock", uam_machine_clock(m), 1, div);
+    if (!mc)
+        return UAM_ERR_INVALID;
+    if ((st = uam_hart_set_clock(h, mc)) != UAM_OK || (st = uam_hart_set_unit_cost(h, false)) != UAM_OK)
+        return st;
+    return uam_device_set_clock(timer, mc);   /* Timer 0/1 count machine cycles */
 }
 
 /* A device the machine has created (NULL: its create function failed, logged). */
@@ -185,20 +234,15 @@ static uam_status mcs51_ref_build(uam_world *w, const uam_board_config *cfg)
                                                                      : UAM_UNKNOWN_POLICY_ZERO);
         if (!um)
             return UAM_ERR_INVALID;
-        return uam_space_set_unmapped(space, um);
+        if ((st = uam_space_set_unmapped(space, um)) != UAM_OK)
+            return st;
     }
-    return UAM_OK;
-}
-
-/* The board, and -o clock=insn|unit on its harts (boards.h). */
-static uam_status mcs51_ref_build_clocked(uam_world *w, const uam_board_config *cfg)
-{
-    const uam_status st = mcs51_ref_build(w, cfg);
-    return st != UAM_OK ? st : uam_board_clock_option(uam_world_machine(w, 0), cfg);
+    return clock_options(m, cfg, md, timer);
 }
 
 const uam_board uam_board_mcs51_ref = {
     .name = "mcs51-ref",
-    .description = "8051 reference board (-o model=8051|8052|cip51; timers, serial port, ports, test finisher)",
-    .build = mcs51_ref_build_clocked,
+    .description = "8051 reference board (-o model=8051|8052|cip51, clock=insn|cycle|unit, osc=HZ; timers, "
+                   "serial port, ports, test finisher)",
+    .build = mcs51_ref_build,
 };

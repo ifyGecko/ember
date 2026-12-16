@@ -8,10 +8,12 @@
  *   2 TL0   3 TL1   4 TH0   5 TH1
  * Modes 0 (13 bits), 1 (16 bits), 2 (8 bits, reloaded from THx) and 3 (Timer 0 as two
  * 8-bit timers, TH0 run by TR1 and setting TF1; Timer 1 stopped). A timer counts one
- * per tick of virtual time (one per instruction) while TRx is set and, with GATE, INTx
- * is high; as a counter (C/T) it counts the falling edges of its T pin, which nothing
- * drives here, so it does not count. INTx: with ITx set a falling edge sets IEx, which
- * taking the interrupt clears; with ITx clear IEx follows the pin (low = request).
+ * per cycle of its clock (uam_device_clock: a machine cycle when the board joins it to
+ * the hart's cycle clock, one instruction on the machine's instruction clock) while TRx
+ * is set and, with GATE, INTx is high; as a counter (C/T) it counts the falling edges of
+ * its T pin, which nothing drives here, so it does not count. INTx: with ITx set a
+ * falling edge sets IEx, which taking the interrupt clears; with ITx clear IEx follows
+ * the pin (low = request).
  *
  * Interrupt lines, in the 8051's source order: IE0, TF0, IE1, TF1 (the ends below). Wire
  * line k to the core's source k and join the core's acknowledge of that source to the
@@ -33,7 +35,8 @@
 
 #define UAM_MCS51_TIMER_SIZE 6u
 
-/* The timers in m, counting on m's clock (NULL with the reason logged). */
+/* The timers in m, counting on the device's clock: m's unless the board joins them to
+ * another (uam_device_set_clock). NULL with the reason logged. */
 uam_device *uam_mcs51_timer_create(uam_machine *m, const char *name);
 /* Drive pin INTn (n = 0, 1): level 1 high (idle), 0 low (asserted). For uam_signal
  * connections the input is the pin number. */
