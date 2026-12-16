@@ -315,6 +315,38 @@ static void test_faults_and_stops(void)
     CHECK(r.kind == UAM_BR_TRAP && r.trap_class == UAM_TRAP_HALT && r.exc.cause == 42, "trap");
 }
 
+/* The interpreter's two forms (REDESIGN 19.6): the instruction clock's stops on icount and
+ * leaves cycles alone; the cycle clock's stops on cycles and counts one per instruction. */
+static uam_block *four_insns(void)
+{
+    begin();
+    for (uint64_t pc = 0x104; pc < 0x110; pc += 4)
+        uam_imark(&B, pc, 4);
+    uam_exit(&B, NONE, uam_imm(&B, 0x110), UAM_EXIT_JUMP);
+    return finish_checked();
+}
+
+static void test_clock_forms(void)
+{
+    uam_block *blk = four_insns();
+    cpu.cycles = 100;
+    cpu.icount_deadline = 102;   /* far ahead in instructions, two away in cycles */
+    uam_block_result r = uam_interp_block(&cpu, blk, NULL, temps);
+    CHECK(r.kind == UAM_BR_NEXT && r.pc == 0x110 && cpu.icount == 4 && cpu.cycles == 100,
+          "instruction clock: runs on icount, cycles untouched");
+    cpu.icount = 0;
+    cpu.icount_deadline = 102;
+    r = uam_interp_block_cycles(&cpu, blk, NULL, temps);
+    CHECK(r.kind == UAM_BR_INTERRUPTED && r.pc == 0x108 && cpu.icount == 2 && cpu.cycles == 102,
+          "cycle clock: stops at the deadline in cycles, a cycle per instruction");
+    cpu.icount_deadline = 102;   /* at the deadline already: the first instruction still runs */
+    r = uam_interp_block_cycles(&cpu, blk, NULL, temps);
+    CHECK(r.kind == UAM_BR_INTERRUPTED && r.pc == 0x104 && cpu.icount == 3 && cpu.cycles == 103,
+          "cycle clock: never stops before a block's first instruction");
+    uam_block_free(blk);
+    cpu.cycles = 0;
+}
+
 /* ---- verifier ---------------------------------------------------------- */
 
 static bool verifies(uam_block *blk, const char *expect_substr)
@@ -427,6 +459,7 @@ int main(void)
     test_memory();
     test_guards();
     test_faults_and_stops();
+    test_clock_forms();
     test_verifier();
     test_printer();
     uam_builder_free(&B);

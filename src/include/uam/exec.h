@@ -68,6 +68,12 @@ typedef struct uam_block_result {
 /* Execute one block. `temps` must hold at least blk->n_temp entries. */
 uam_block_result uam_interp_block(uam_cpu *cpu, const uam_block *blk,
                                   const uam_helper_table *helpers, uint64_t *temps);
+/* The same for a hart on a cycle clock (REDESIGN 19.6): the stop test reads cpu->cycles
+ * against icount_deadline, and every instruction advances cpu->cycles beside icount (by
+ * one cycle until instruction costs exist). Built from uam_interp_block's source, whose
+ * instruction-clock code it leaves as it was; nothing calls it yet. */
+uam_block_result uam_interp_block_cycles(uam_cpu *cpu, const uam_block *blk,
+                                         const uam_helper_table *helpers, uint64_t *temps);
 
 /* ------------------------------------------------------------------------ */
 /* Translation cache                                                         */

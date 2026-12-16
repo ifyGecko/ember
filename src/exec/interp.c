@@ -8,6 +8,13 @@
  *
  * Temporaries are stored zero-extended to 64 bits and always masked to their
  * width, so operands can be read without re-masking.
+ *
+ * The block loop has two forms from this one source (REDESIGN 19.6), told apart by the
+ * compile-time constant `cyc`: uam_interp_block for a hart on the instruction clock, built
+ * here, and uam_interp_block_cycles for a hart on a cycle clock, built from this file by
+ * interp_cycles.c (UAM_INTERP_CYCLES 1). Each in a translation unit of its own: the
+ * instruction clock's form is compiled exactly as it was, the compiler deciding what to
+ * inline into it with no other caller in view.
  */
 #include <stdio.h>
 #include <stdlib.h>
@@ -57,9 +64,21 @@ static uam_block_result fault(uam_exc_kind kind, const insn_pos *p, uint64_t tva
 
 #define mem_fault_kind(st, store) uam_execops_fault_kind((st), (store))
 
-uam_block_result uam_interp_block(uam_cpu *cpu, const uam_block *blk,
-                                  const uam_helper_table *helpers, uint64_t *t)
+#ifndef UAM_INTERP_CYCLES
+#define UAM_INTERP_CYCLES 0
+#endif
+#if UAM_INTERP_CYCLES
+#define INTERP_BLOCK uam_interp_block_cycles
+#else
+#define INTERP_BLOCK uam_interp_block
+#endif
+
+uam_block_result INTERP_BLOCK(uam_cpu *cpu, const uam_block *blk,
+                              const uam_helper_table *helpers, uint64_t *t)
 {
+    /* The form: true on a cycle clock, where the stop test reads cpu->cycles and every
+     * instruction advances it (one cycle each until instructions have costs, C3). */
+    const bool cyc = UAM_INTERP_CYCLES;
     const unsigned aw = blk->addr_width;
     insn_pos pos = { .pc = blk->guest_pc, .parent_pc = blk->guest_pc, .cont = false };
     uint32_t xf = 0;  /* translation fault sub-cause */
@@ -88,7 +107,7 @@ uam_block_result uam_interp_block(uam_cpu *cpu, const uam_block *blk,
              * the block here for an executor hook. */
             if (!first && !cont
                 && ((in->flags & UAM_IMARK_BREAK) || cpu->exit_request
-                    || cpu->icount >= cpu->icount_deadline))
+                    || (cyc ? cpu->cycles : cpu->icount) >= cpu->icount_deadline))
                 return (uam_block_result){ .kind = UAM_BR_INTERRUPTED, .pc = pc };
             first = false;
             /* A continuation keeps the parent of the instruction it continues. */
@@ -97,6 +116,8 @@ uam_block_result uam_interp_block(uam_cpu *cpu, const uam_block *blk,
             pos.cont = cont;
             cpu->insn_pc = pc;
             cpu->icount++;
+            if (cyc)
+                cpu->cycles++;
             break;
         }
 

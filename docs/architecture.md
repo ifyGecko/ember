@@ -259,8 +259,9 @@ src/core/         bus.c sched.c common.c chardev.c netdev.c state.c link.c (port
                   delivery, grants, a node's saved state) link_hub.c (the hub: routing, granting)
                   regs.c (register tables: the check, the index, access, reset, the save plan)
                   regs_names.c (register names, the listing, the regs op) regs_int.h
-src/exec/         interp.c tcache.c run.c cpu.c jit.c jit_x86.c jit_a64.c coverage.c cmp.c frames.c spin.c jit.h
-                  jit_impl.h execops.h spin.h
+src/exec/         interp.c interp_cycles.c (the interpreter's cycle form) tcache.c run.c cpu.c jit.c
+                  jit_x86.c jit_a64.c coverage.c cmp.c frames.c spin.c jit.h jit_impl.h execops.h
+                  spin.h
 analysis/         cov.c (the edge-coverage pass) cmp.c (the compare pass) frames.c (the frame pass)
 src/loader/       loader.c
 src/machine/      machine.c world.c world_link.c (a node bound to its machine, the world's hub,
