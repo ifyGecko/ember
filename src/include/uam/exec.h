@@ -297,6 +297,10 @@ typedef struct uam_exec {
     /* uam_exec_set_history: a ring of the last hist_cap events (hist == NULL: off) */
     struct uam_hist_entry *hist;
     uint32_t         hist_cap, hist_n, hist_pos;
+
+    /* A hart on a cycle clock: the most instructions (n_guest) of a block it translated,
+     * and so of any block a chained jump enters (run.c, bound_by_blocks). */
+    uint32_t         max_guest;
 } uam_exec;
 
 /*

@@ -1180,6 +1180,44 @@ static uint64_t spin_passes(const uam_cpu *cpu, const uam_block *blk, const uint
 }
 #endif
 
+#if UAM_RUN_CYCLES
+/* The instruction bound of a hart on a cycle clock, by whole blocks, where it stops the hart
+ * before the timers do and instructions may cost more than one cycle (run_loop.inc, 7): at
+ * most `left` (>= 1) more instructions may start, and `timed` is the deadline of the timers
+ * and the time limit in its cycles. Read as a time bound (6) it stops blocks part-way
+ * wherever a cycle count falls, at pcs no block starts at, each a new translation (and
+ * again whenever the code's page is written); this one stops them at their ends, but for
+ * the last block. Sets icount_deadline and returns how many blocks may be entered by
+ * chaining:
+ *   - blk fits in `left`: no deadline but the timers', and as many hops as fit whole at the
+ *     size of the largest block translated (max_guest: only translated blocks are chained
+ *     into);
+ *   - the limit falls inside blk: no hop, and the deadline where its instruction number
+ *     `left` starts if no dynamic cost or stall comes before it: that one and those after it
+ *     start at or past the deadline (one before it may too, after a dynamic cost or a stall:
+ *     sooner, which is safe, and the loop comes round with the rest).
+ * Either way at most `left` instructions start, the bound of 19.6, and a run stops at its
+ * bound where the time bound stopped it: at the first instruction past it that may stop. */
+static __attribute__((noinline)) uint32_t bound_by_blocks(uam_exec *x, const uam_block *blk,
+                                                         uint64_t left, uint64_t timed)
+{
+    uam_cpu *cpu = x->cpu;
+    if (blk->n_guest <= left) {
+        cpu->icount_deadline = timed;
+        const uint64_t k = (left - blk->n_guest) / (x->max_guest ? x->max_guest : 1);
+        return k < UINT32_MAX ? (uint32_t)k : UINT32_MAX;
+    }
+    uint64_t at = cpu->cycles, n = 0;
+    for (uint32_t i = 0; i < blk->n_insn && n < left; i++)
+        if (blk->insn[i].op == UAM_OP_IMARK) {
+            at += uam_imark_cost(&blk->insn[i]);
+            n++;
+        }
+    cpu->icount_deadline = at < timed ? at : timed;
+    return 0;
+}
+#endif
+
 /* Run x's processor until `limit` (its icount) or a stop. In a slice (smp),
  * reaching the limit is STOP_SLICE and waiting is STOP_IDLE: the caller
  * decides. Requests, the host bridge and resets are the run state's. In the cycle unit

@@ -7,11 +7,12 @@
  *     uam_exec *x, uint64_t limit, uint64_t tlimit, bool smp
  *
  * and in which `cyc` is a compile-time constant. The two forms differ only where time is
- * the hart's: the deadline is in its cycles, the instruction limit becomes a time bound,
- * a spin pass counts its cycles, and blocks run in the cycle form of the JIT or of the
- * interpreter. On a cycle clock the timeline follows the hart's time (sched.h,
- * uam_cycle_node): whenever it moved without the hart (an idle skip, a skip from outside),
- * the hart catches up first.
+ * the hart's: the deadline is in its cycles, the instruction limit becomes a time bound
+ * (and, where instructions may cost more than one cycle, a bound by whole blocks: run.c,
+ * bound_by_blocks), a spin pass counts its cycles, and blocks run in the cycle form of
+ * the JIT or of the interpreter. On a cycle clock the timeline follows the hart's time
+ * (sched.h, uam_cycle_node): whenever it moved without the hart (an idle skip, a skip from
+ * outside), the hart catches up first.
  */
     uam_cpu *cpu = x->cpu;
     const uam_isa *isa = cpu->isa;
@@ -135,6 +136,11 @@
                     return why;
                 continue;
             }
+#if UAM_RUN_CYCLES
+            /* the most instructions a block of this hart has (the bound by blocks, 7) */
+            if (blk->n_guest > x->max_guest)
+                x->max_guest = blk->n_guest;
+#endif
         }
 
         /* 6. Deadline: stop the block when the next timer comes due, or at
@@ -159,7 +165,9 @@
              * `room` <= `left` instructions start. It is set again when the hart reaches it
              * (room 0) or it would not be safe (a restore), not each time the loop comes
              * round (a timer, a host poll, a chain's end), so that where a block stops for
-             * it depends on what the hart ran since, not on when the loop came round. */
+             * it depends on what the hart ran since, not on when the loop came round. Where
+             * it binds and costs may exceed one, 7 trades it for the bound by whole blocks
+             * once 6b (which counts spin passes against it) is past. */
             const uint64_t at = cpu->cycles, left = limit - cpu->icount, d = at - cpu->icount;
             if (!anchored || d < slack || d - slack >= left) {
                 slack = d;
@@ -236,6 +244,13 @@
          * (jit.h, chaining) while nothing would make this loop act differently:
          * up to the next host poll, and never while tracing blocks. */
         uam_block_result r;
+#if UAM_RUN_CYCLES
+        /* The instruction bound by whole blocks (bound_by_blocks) where it is what stops the
+         * hart (6: icount_deadline below the timers' deadline) and instructions may cost more
+         * than one cycle (at a cost of one the time bound stops exactly at the limit). */
+        const uint32_t hops = x->b.costs && cpu->icount_deadline < deadline
+                            ? bound_by_blocks(x, blk, limit - cpu->icount, deadline) : UINT32_MAX;
+#endif
         if (blk->backend && blk->backend != UAM_JIT_INTERP) {
             uam_jit_chain ch = { .budget = 0, .link = false };
             if (x->chain && !(x->trace & UAM_TRACE_BLOCKS) && !x->hist) {
@@ -247,6 +262,8 @@
                           && !(spin && *spin > 0);
             }
 #if UAM_RUN_CYCLES
+            if (ch.budget > hops)
+                ch.budget = hops;
             uam_jit_run_cycles(x->jit, blk, x->temps, &ch, &r);
 #else
             uam_jit_run(x->jit, blk, x->temps, &ch, &r);
