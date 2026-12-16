@@ -17,6 +17,7 @@
 typedef struct host_seat {
     struct uam_host *h;
     uam_run         *run;
+    uam_clock       *clock;   /* the machine's: its timeline */
 } host_seat;
 
 struct uam_host {
@@ -267,12 +268,12 @@ void uam_host_poll(uam_host *h, int timeout_ms)
 
 /* The pacing origin: the host clock now, and the virtual time of the machine whose run
  * started it (a world's machines keep one another's time through their hub). */
-static void pacing_start(uam_host *h, const uam_run *run)
+static void pacing_start(uam_host *h, const host_seat *seat)
 {
     if (!h->started) {
         h->started = true;
         h->t0_ns = host_ns();
-        h->v0 = uam_sched_now(run->sched);
+        h->v0 = uam_clock_now(seat->clock);
     }
 }
 
@@ -307,8 +308,8 @@ static void bridge_poll(void *ctx)
     uam_host_poll(h, 0);
     if (h->pacing != UAM_PACE_REALTIME)
         return;
-    pacing_start(h, run);
-    uint64_t v = uam_sched_now(run->sched);
+    pacing_start(h, seat);
+    uint64_t v = uam_clock_now(seat->clock);
     /* Ahead of the host clock by more than allowed: wait, servicing input. */
     while (!run->stop_request && v > host_virtual_now(h) + h->max_ahead)
         uam_host_poll(h, ms_until(due_ns(h, v - h->max_ahead)));
@@ -340,7 +341,7 @@ static bool bridge_idle(void *ctx, uint64_t ticks, uint64_t *skip)
     /* Asked to wait for host input alone (the executor gave up on the timers)
      * while timers are armed: the other nodes wait for this one's time to
      * move, so let it. */
-    if (timed && ticks == UINT64_MAX && uam_sched_next(run->sched) != UINT64_MAX) {
+    if (timed && ticks == UINT64_MAX && uam_clock_next(seat->clock) != UINT64_MAX) {
         *skip = 0;
         return true;
     }
@@ -360,8 +361,8 @@ static bool bridge_idle(void *ctx, uint64_t ticks, uint64_t *skip)
         return true;
     }
 
-    pacing_start(h, run);
-    uint64_t now_v = uam_sched_now(run->sched);
+    pacing_start(h, seat);
+    uint64_t now_v = uam_clock_now(seat->clock);
     if (ticks == UINT64_MAX && !has_fds(h))
         return false;
     int timeout = ticks == UINT64_MAX ? 1000 : ms_until(due_ns(h, now_v + ticks));
@@ -396,7 +397,8 @@ uam_status uam_host_attach(uam_host *h, uam_world *w)
     h->n_seats = uam_world_nmachines(w);
     h->started = false;
     for (unsigned i = 0; i < h->n_seats; i++) {
-        h->seats[i] = (host_seat){ .h = h, .run = uam_machine_run_state(uam_world_machine(w, i)) };
+        uam_machine *m = uam_world_machine(w, i);
+        h->seats[i] = (host_seat){ .h = h, .run = uam_machine_run_state(m), .clock = &m->clock };
         uam_run_host bridge = { .poll = bridge_poll, .idle = bridge_idle, .ctx = &h->seats[i],
                                 .poll_interval = 1024 };
         uam_run_set_host(h->seats[i].run, &bridge);
