@@ -3,7 +3,14 @@
  *
  * Virtual time is measured in ticks:
  *
- *     now = instructions issued (the hart's icount) + ticks skipped while idle
+ *     now = *icount + idle
+ *
+ * `icount` points at the instruction count of the hart running now (the run loop points
+ * it there when a hart's slice starts, run_on in src/exec/run.c), or at a count that
+ * stands still while none runs. Switching keeps `now`: `idle` takes up the difference, so
+ * it holds the instructions every other hart has issued as well as the ticks skipped
+ * while every hart waited. With one hart, now is its instruction count plus the ticks
+ * skipped while it waited.
  *
  * No host time is ever consulted, so a run is fully deterministic. Devices
  * arm timers for an absolute tick; the executor fires due timers between
@@ -31,8 +38,8 @@
 typedef void (*uam_sched_kick_fn)(void *ctx);
 
 typedef struct uam_sched {
-    const uint64_t   *icount;   /* the hart's instruction counter */
-    uint64_t          idle;     /* ticks skipped while idle */
+    const uint64_t   *icount;   /* the running hart's instruction counter (above) */
+    uint64_t          idle;     /* now - *icount: the other harts' counts, ticks skipped */
     uam_timer        *head;     /* armed timers, sorted by `when` */
     uam_sched_kick_fn kick;
     void             *kick_ctx;
