@@ -48,6 +48,8 @@ enum { X0 = 0, X1 = 1, X2 = 2, X3 = 3, X4 = 4, X5 = 5, X9 = 9, X10 = 10, X11 = 1
        X13 = 13, X16 = 16, X17 = 17, X19 = 19, X20 = 20, X21 = 21, X22 = 22, X23 = 23,
        X24 = 24, X25 = 25, X26 = 26, X27 = 27, X28 = 28, X29 = 29, X30 = 30, XZR = 31, SP = 31 };
 enum { JC = X19, TMP = X20, CPUR = X21, RF = X22, IC = X23 };
+enum { X14 = 14 };   /* a cycle translation's instruction count (CNT, below) */
+enum { CNT = X14 };
 
 /* Registers that hold temps, the callee-saved ones first (they survive bridge calls).
  * x14 and x15 stay free. */
@@ -55,8 +57,8 @@ enum { JC = X19, TMP = X20, CPUR = X21, RF = X22, IC = X23 };
 static const int ra_regs[RA_POOL_MAX] = { X24, X25, X26, X27, X28, X9, X10, X11, X12, X13 };
 
 /* Condition codes. */
-enum { CC_EQ = 0, CC_NE = 1, CC_HS = 2, CC_LO = 3, CC_VS = 6, CC_HI = 8, CC_LS = 9, CC_LT = 11,
-       CC_GT = 12, CC_LE = 13 };
+enum { CC_EQ = 0, CC_NE = 1, CC_HS = 2, CC_LO = 3, CC_VS = 6, CC_HI = 8, CC_LS = 9, CC_GE = 10,
+       CC_LT = 11, CC_GT = 12, CC_LE = 13 };
 
 #define A64_NOP 0xD503201Fu
 #define A64_BRK 0xD4200000u
@@ -356,7 +358,11 @@ static void call_bridge_(uam_jit *j, const void *fn, const char *name)
     mov_imm(j, X16, (uint64_t)(uintptr_t)fn);
     if (__builtin_expect(j->code_out != NULL, 0))   /* only while --jit-code writes */
         jit_reloc(j, at, name);
+    if (j->cyc)   /* the cycle form's count lives in x14, which a call does not keep */
+        st64(j, CNT, CPUR, CPU(icount));
     g32(j, 0xD63F0000u | X16 << 5);                    /* blr x16 */
+    if (j->cyc)
+        ld64(j, CNT, CPUR, CPU(icount));
 }
 
 /* ---- operands ------------------------------------------------------------------- */
@@ -630,6 +636,94 @@ static void ic_rebase(uam_jit *j)
     addsub_reg(j, true, true, false, IC, IC, X16, 0);
 }
 
+/*
+ * The cycle form (REDESIGN 19.7, form L; j->cyc): x23 = cycles - ic_base at the start of
+ * the current instruction, whose static cost j->cp is pending, and x14 the instruction
+ * count but for the j->ck IMARKs not added yet. x14 is caller-saved: every call stores it
+ * to cpu->icount and loads it back (call_bridge_). Each way out of native code settles
+ * both, and the epilogue writes them.
+ */
+
+/* rd += c (c may be negative). Clobbers x16 if |c| >= 2^24. */
+static void reg_add(uam_jit *j, int rd, int64_t c)
+{
+    const bool sub = c < 0;
+    const uint64_t v = sub ? (uint64_t)-c : (uint64_t)c;
+    if (!v)
+        return;
+    if (v < 0x1000) {
+        addsub_imm(j, sub, true, false, rd, rd, (uint32_t)v, false);
+    } else if (v < 0x1000000) {
+        addsub_imm(j, sub, true, false, rd, rd, (uint32_t)(v >> 12), true);
+        if (v & 0xFFF)
+            addsub_imm(j, sub, true, false, rd, rd, (uint32_t)v & 0xFFF, false);
+    } else {
+        mov_imm(j, X16, v);
+        addsub_reg(j, sub, true, false, rd, rd, X16, 0);
+    }
+}
+/* ldr / str rt, cpu->cycles: the last member of uam_cpu, past a scaled offset's reach,
+ * so through x16 = x21 + its upper bits. Clobbers x16. */
+static void cycles_mem(uam_jit *j, bool load, int rt)
+{
+    const int32_t off = CPU(cycles);
+    if (off < 0x8000 || off >= 0x1000000) {
+        mem(j, 3, load, rt, CPUR, off);
+        return;
+    }
+    addsub_imm(j, false, true, false, X16, CPUR, (uint32_t)off >> 12, true);
+    mem(j, 3, load, rt, X16, off & 0xFFF);
+}
+/* A way out of native code: the pending cost and count settled (the emitter's own stay
+ * pending: the code that follows is on another path). */
+static void cyc_settle(uam_jit *j)
+{
+    reg_add(j, IC, j->cp);
+    reg_add(j, CNT, j->ck);
+}
+/* Before a bridge: cpu->cycles = ic_base + x23 + cp, the count settled (the call stores
+ * it). Clobbers x16, x17. */
+static void cyc_flush(uam_jit *j)
+{
+    ld64(j, X17, JC, OFF(ic_base));
+    addsub_reg(j, false, true, false, X17, X17, IC, 0);
+    reg_add(j, X17, j->cp);
+    cycles_mem(j, false, X17);
+    reg_add(j, CNT, j->ck);
+}
+/* After a bridge (the reloading rebase): x23 = cpu->cycles - cpu->icount_stop, so that
+ * whatever the bridge did to the hart's time (a stall, an exit request) is seen at the
+ * next stop test. Clobbers x16, not x0 (the bridge's result). */
+static void cyc_reload(uam_jit *j)
+{
+    cycles_mem(j, true, IC);
+    ld64(j, X16, CPUR, CPU(icount_stop));
+    st64(j, X16, JC, OFF(ic_base));
+    addsub_reg(j, true, true, false, IC, IC, X16, 0);
+}
+/* After a bridge's fault test (the epilogue takes the settled state): a path that joins
+ * one which did not call the bridge (an inline access, a false guard) has the cost and
+ * count pending again; otherwise nothing is pending from here on. */
+static void cyc_after(uam_jit *j, bool repend)
+{
+    if (repend) {
+        reg_add(j, IC, -(int64_t)j->cp);
+        reg_add(j, CNT, -(int64_t)j->ck);
+    } else {
+        j->cp = j->ck = 0;
+    }
+}
+static void br_flush(uam_jit *j)
+{
+    if (j->cyc)
+        cyc_flush(j);
+    else
+        ic_flush(j);
+}
+/* call jit_br_<f>, or on a cycle translation jit_brc_<f> */
+#define call_bridge_t(j, f) \
+    do { if ((j)->cyc) call_bridge(j, jit_brc_##f); else call_bridge(j, jit_br_##f); } while (0)
+
 /* Before a bridge call that may fault: jc->site = the current instruction's site
  * record (one per instruction, emitted after the code). Clobbers x0. */
 static void emit_site(uam_jit *j)
@@ -877,7 +971,16 @@ static void emit_chain(uam_jit *j, const uam_block *blk, uam_ref target, unsigne
     if (!fixed)
         load_operand(j, X1, blk, target, aw);              /* x1 = the target pc */
     /* if (icount >= icount_stop (exit request or deadline) || !chain_left) goto out */
-    const size_t stop = tbz_fwd(j, IC, 63);                /* x23 is not negative */
+    size_t stop;
+    if (j->cyc && j->cp) {   /* the cycle form: settled, the test is the next one's start */
+        reg_add(j, CNT, j->ck);
+        addsub_imm(j, false, true, true, IC, IC, j->cp, false);   /* adds x23, x23, #cp */
+        stop = bcond_fwd(j, CC_GE);
+    } else {
+        if (j->cyc)
+            reg_add(j, CNT, j->ck);
+        stop = tbz_fwd(j, IC, 63);                         /* x23 is not negative */
+    }
     mem(j, 2, true, X17, JC, OFF(chain_left));
     const size_t spent = cbz_fwd(j, false, X17);
     if (fixed) {
@@ -950,9 +1053,11 @@ bool jit_host_pure_inline(const uam_jit *j, uam_opcode op)
     }
 }
 
-static bool op_supported(uam_opcode op)
+static bool op_supported(const uam_jit *j, uam_opcode op)
 {
     switch (op) {
+    case UAM_OP_COST:   /* only on a block of a hart that charges costs (ir.h) */
+        return j->cyc;
     case UAM_OP_IMARK: case UAM_OP_GET: case UAM_OP_PUT: case UAM_OP_LD: case UAM_OP_ST:
     case UAM_OP_EXIT: case UAM_OP_COV: case UAM_OP_CMPLOG: case UAM_OP_FRAME:
         return true;
@@ -1381,14 +1486,23 @@ static bool emit_replays(uam_jit *j, const uam_block *blk, uint32_t i, unsigned 
  * call-clobbered temps. */
 static void bridge_enter(uam_jit *j)
 {
-    ic_flush(j);
+    br_flush(j);
     emit_site(j);
     jit_ra_save(j, false);
 }
 
-/* After a bridge returning int: to the epilogue on a fault, then the temps back. */
-static void bridge_leave(uam_jit *j, size_t *epi, unsigned *n_epi)
+/* After a bridge returning int: to the epilogue on a fault, then the temps back. On a
+ * cycle translation the rebase comes first (the epilogue writes the time), then the
+ * pending cost and count as the joining path has them (cyc_after). */
+static void bridge_leave(uam_jit *j, size_t *epi, unsigned *n_epi, bool repend)
 {
+    if (j->cyc) {
+        cyc_reload(j);
+        epi[(*n_epi)++] = cbz_fwd(j, true, X0);           /* cbnz w0: fault */
+        cyc_after(j, repend);
+        jit_ra_save(j, true);
+        return;
+    }
     epi[(*n_epi)++] = cbz_fwd(j, true, X0);               /* cbnz w0: fault */
     ic_rebase(j);
     jit_ra_save(j, true);
@@ -1399,7 +1513,7 @@ bool jit_host_compile(uam_jit *j, const uam_block *blk)
     const unsigned aw = blk->addr_width;
     for (uint32_t i = 0; i < blk->n_insn; i++) {
         uam_opcode op = (uam_opcode)blk->insn[i].op;
-        if (!op_supported(op))
+        if (!op_supported(j, op))
             return false;
     }
 
@@ -1413,7 +1527,12 @@ bool jit_host_compile(uam_jit *j, const uam_block *blk)
     ld64(j, TMP, JC, OFF(temps));
     ld64(j, CPUR, JC, OFF(cpu));
     ld64(j, RF, JC, OFF(regfile));
-    ld64(j, IC, CPUR, CPU(icount));                        /* x23 = icount - ic_base (kept in a register) */
+    if (j->cyc) {
+        cycles_mem(j, true, IC);                           /* x23 = cycles - ic_base */
+        ld64(j, CNT, CPUR, CPU(icount));                   /* x14 = icount */
+    } else {
+        ld64(j, IC, CPUR, CPU(icount));                    /* x23 = icount - ic_base (kept in a register) */
+    }
     ld64(j, X17, JC, OFF(ic_base));
     addsub_reg(j, true, true, false, IC, IC, X17, 0);
     j->body_off = j->n;                                    /* chained jumps enter here */
@@ -1484,9 +1603,12 @@ bool jit_host_compile(uam_jit *j, const uam_block *blk)
             const bool brk = in->flags & UAM_IMARK_BREAK;
             const bool check = !first && !cont && !brk;
             if (!first && !cont && brk) {
+                if (j->cyc)
+                    cyc_settle(j);
                 set_res_pc_imm(j, UAM_BR_INTERRUPTED, pc);
                 epi[n_epi++] = b_fwd(j);
             }
+            const bool at_first = first;
             first = false;
             /* A continuation keeps the parent of the instruction it continues. */
             j->cur.parent_pc = cont ? j->cur.parent_pc : pc;
@@ -1494,6 +1616,26 @@ bool jit_host_compile(uam_jit *j, const uam_block *blk)
             j->cur.cont = cont;
             j->cur_emitted = false;
             jit_mark(j, MK_IMARK_PC, i);
+            if (j->cyc) {
+                /* The cycle form: the previous instruction's cost makes x23 this one's
+                 * start, which the stop test compares (stop if start >= stop); this one's
+                 * cost is pending until the next IMARK. The first adds nothing (its start
+                 * is the block's); a bridge before leaves nothing pending (cp 0). An add
+                 * without the check keeps the flags. */
+                if (at_first) {
+                } else if (!check) {
+                    reg_add(j, IC, j->cp);
+                } else if (j->cp) {
+                    addsub_imm(j, false, true, true, IC, IC, j->cp, false);  /* adds x23, x23, #cp */
+                    jit_stub_add(j, blk, bcond_fwd(j, CC_GE), pc, i);
+                } else {
+                    addsub_imm(j, true, true, true, XZR, IC, 0, false);     /* cmp x23, #0 */
+                    jit_stub_add(j, blk, bcond_fwd(j, CC_GE), pc, i);
+                }
+                j->cp = uam_imark_cost(in);
+                j->ck++;
+                break;
+            }
             /* icount++; and if (icount >= icount_stop) stop here, before this instruction:
              * x23 was not negative, so it is positive now. An out-of-line stub, which
              * takes the count back and replays the deferred writes still pending. Without
@@ -1501,6 +1643,17 @@ bool jit_host_compile(uam_jit *j, const uam_block *blk)
             addsub_imm(j, false, true, check, IC, IC, 1, false);
             if (check)
                 jit_stub_add(j, blk, bcond_fwd(j, CC_GT), pc, i);
+            break;
+        }
+        case UAM_OP_COST: {   /* a cycle translation only (op_supported): x23 += a */
+            const opnd o = opnd_of(j, blk, in->a, W);
+            if (o.kind == O_IMM && o.imm < 0x1000000) {
+                reg_add(j, IC, (int64_t)o.imm);
+            } else {
+                const int r = src(j, o, X16, W);
+                addsub_reg(j, false, true, false, IC, IC, r, 0);       /* add x23, x23, xN */
+            }
+            j->hf = j->hf_in;                          /* an add without flags */
             break;
         }
         case UAM_OP_GET:
@@ -1536,7 +1689,7 @@ bool jit_host_compile(uam_jit *j, const uam_block *blk)
                     patch(j, miss[k]);
             }
             jit_mark(j, MK_SLOW, i);
-            ic_flush(j);                                /* the bridge may read time */
+            br_flush(j);                                /* the bridge may read time */
             if (emit_replays(j, blk, i, MK_SLOW) || ra != X2)
                 load(j, X2, ao, aw);                    /* x2 = addr (again) */
             emit_site(j);
@@ -1545,8 +1698,8 @@ bool jit_host_compile(uam_jit *j, const uam_block *blk)
             mov_rr(j, X0, JC);
             mov_imm(j, X2, in->flags);
             mov_imm(j, X3, size);
-            call_bridge(j, jit_br_load);
-            bridge_leave(j, epi, &n_epi);
+            call_bridge_t(j, load);
+            bridge_leave(j, epi, &n_epi, fast || guarded);
             ld64(j, rd, JC, OFF(scratch));
             if (fast)
                 patch(j, done);
@@ -1562,8 +1715,8 @@ bool jit_host_compile(uam_jit *j, const uam_block *blk)
                 mov_rr(j, X0, JC);
                 mov_imm(j, X3, in->flags);
                 mov_imm(j, X4, W / 8);
-                call_bridge(j, jit_br_store_x);
-                bridge_leave(j, epi, &n_epi);
+                call_bridge_t(j, store_x);
+                bridge_leave(j, epi, &n_epi, guarded);
                 if (has_dst)
                     ld64(j, rd, JC, OFF(scratch));
                 break;
@@ -1606,7 +1759,7 @@ bool jit_host_compile(uam_jit *j, const uam_block *blk)
                 done_code = cbz_fwd(j, false, X0);
             }
             jit_mark(j, MK_SLOW, i);
-            ic_flush(j);
+            br_flush(j);
             if (emit_replays(j, blk, i, MK_SLOW))       /* x3 (the value) is kept */
                 load(j, X2, ao, aw);                    /* x2 = addr again */
             emit_site(j);
@@ -1616,8 +1769,8 @@ bool jit_host_compile(uam_jit *j, const uam_block *blk)
             mov_rr(j, X0, JC);
             mov_imm(j, X3, in->flags);
             mov_imm(j, X4, size);
-            call_bridge(j, jit_br_store);
-            bridge_leave(j, epi, &n_epi);
+            call_bridge_t(j, store);
+            bridge_leave(j, epi, &n_epi, fast || guarded);
             if (fast) {
                 patch(j, done);
                 patch(j, done_code);
@@ -1637,8 +1790,8 @@ bool jit_host_compile(uam_jit *j, const uam_block *blk)
             mov_imm(j, X4, in->flags);
             mov_imm(j, X5, (uint32_t)op | (cas ? 0 : (uint32_t)in->aux << 8) | (uint32_t)W << 16);
             mov_rr(j, X0, JC);
-            call_bridge(j, jit_br_rmw);
-            bridge_leave(j, epi, &n_epi);
+            call_bridge_t(j, rmw);
+            bridge_leave(j, epi, &n_epi, guarded);
             if (has_dst)
                 ld64(j, rd, JC, OFF(scratch));
             break;
@@ -1653,6 +1806,8 @@ bool jit_host_compile(uam_jit *j, const uam_block *blk)
             if (j->n_slots < MAX_SLOTS) {
                 emit_chain(j, blk, in->a, aw, epi, &n_epi);
             } else {
+                if (j->cyc)
+                    cyc_settle(j);
                 set_res_pc(j, UAM_BR_NEXT, blk, in->a, aw);
                 epi[n_epi++] = b_fwd(j);
             }
@@ -1661,8 +1816,8 @@ bool jit_host_compile(uam_jit *j, const uam_block *blk)
             bridge_enter(j);
             mov_rr(j, X0, JC);
             mov_imm(j, X1, in->aux);
-            call_bridge(j, jit_br_sysrd);
-            bridge_leave(j, epi, &n_epi);
+            call_bridge_t(j, sysrd);
+            bridge_leave(j, epi, &n_epi, guarded);
             ld64(j, rd, JC, OFF(scratch));
             mask_reg(j, rd, W);
             break;
@@ -1671,8 +1826,8 @@ bool jit_host_compile(uam_jit *j, const uam_block *blk)
             bridge_enter(j);
             mov_rr(j, X0, JC);
             mov_imm(j, X1, in->aux);
-            call_bridge(j, jit_br_syswr);
-            bridge_leave(j, epi, &n_epi);
+            call_bridge_t(j, syswr);
+            bridge_leave(j, epi, &n_epi, guarded);
             break;
         case UAM_OP_HELPER: {
             const uam_ref args[3] = { in->a, in->b, in->c };
@@ -1686,8 +1841,8 @@ bool jit_host_compile(uam_jit *j, const uam_block *blk)
             }
             mov_rr(j, X0, JC);
             mov_imm(j, X1, in->aux);
-            call_bridge(j, jit_br_helper);
-            bridge_leave(j, epi, &n_epi);
+            call_bridge_t(j, helper);
+            bridge_leave(j, epi, &n_epi, guarded);
             if (has_dst)
                 ld64(j, rd, JC, OFF(scratch));
             break;
@@ -1703,10 +1858,14 @@ bool jit_host_compile(uam_jit *j, const uam_block *blk)
             mov_imm(j, X0, UAM_EXC_TRAP);      st32(j, X0, JC, REXC(kind));
             mov_imm(j, X0, in->aux);           st32(j, X0, JC, RES(trap_class));
             mov_imm(j, X0, UAM_BR_TRAP);       st32(j, X0, JC, RES(kind));
+            if (j->cyc)
+                cyc_settle(j);
             epi[n_epi++] = b_fwd(j);
             break;
         case UAM_OP_WAIT:
             set_res_pc(j, UAM_BR_WAIT, blk, in->a, aw);
+            if (j->cyc)
+                cyc_settle(j);
             epi[n_epi++] = b_fwd(j);
             break;
         case UAM_OP_COV:
@@ -1750,7 +1909,10 @@ bool jit_host_compile(uam_jit *j, const uam_block *blk)
     jit_mark(j, MK_STUB, 0);
     for (uint32_t k = 0; k < j->n_stubs; k++) {
         patch(j, j->stubs[k].pos);
-        addsub_imm(j, true, true, false, IC, IC, 1, false);    /* x23--: not executed */
+        if (j->cyc)   /* x23 is this instruction's start: the count of those before it */
+            reg_add(j, CNT, j->stubs[k].ck);
+        else
+            addsub_imm(j, true, true, false, IC, IC, 1, false);    /* x23--: not executed */
         /* the replay, with the temps it reads where they were at the IMARK (a replay of
          * immediates reads none) */
         jit_stub_regs(j, k, true);
@@ -1765,7 +1927,14 @@ bool jit_host_compile(uam_jit *j, const uam_block *blk)
         patch(j, epi[k]);
     free(epi);
     jit_mark(j, MK_EPILOGUE, 0);
-    ic_flush(j);
+    if (j->cyc) {   /* cpu->cycles = x23 + ic_base, cpu->icount = x14: settled on every path */
+        ld64(j, X17, JC, OFF(ic_base));
+        addsub_reg(j, false, true, false, X17, X17, IC, 0);
+        cycles_mem(j, false, X17);
+        st64(j, CNT, CPUR, CPU(icount));
+    } else {
+        ic_flush(j);
+    }
     for (int r = 4; r >= 0; r--)
         stp_ldp(j, true, PAIR_OFF, X19 + 2 * r, X20 + 2 * r, 2 + 2 * r);
     stp_ldp(j, true, PAIR_POST, X29, X30, 12);             /* ldp x29, x30, [sp], #96 */

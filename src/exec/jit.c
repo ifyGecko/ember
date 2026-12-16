@@ -1399,10 +1399,6 @@ bool uam_jit_compile(uam_jit *j, uam_block *blk)
     const uam_clock *clk = j->x ? j->x->cpu->clock : NULL;   /* NULL: a bare executor */
     j->cyc = clk && uam_clock_is_cycle(clk);
     j->cp = j->ck = 0;
-    if (j->cyc && !JIT_HOST_CYCLES) {
-        blk->backend = UAM_JIT_INTERP;
-        return true;
-    }
     j->dset = -1;   /* jit_dset */
     if (!jit_host_compile(j, blk) || j->overflow) {
         blk->backend = UAM_JIT_INTERP;

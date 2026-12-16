@@ -29,13 +29,6 @@
 #if defined(__x86_64__) || (defined(__aarch64__) && defined(__AARCH64EL__))
 #define UAM_JIT_HOST 1
 #endif
-/* The code generator emits the cycle form (uam_jit.cyc); without it a hart on a cycle
- * clock runs on the interpreter's. */
-#if defined(__x86_64__)
-#define JIT_HOST_CYCLES 1
-#else
-#define JIT_HOST_CYCLES 0
-#endif
 
 /*
  * The host flags as a value. After the host instruction that computed a - b (a subtract
