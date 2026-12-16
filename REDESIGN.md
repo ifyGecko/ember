@@ -5907,6 +5907,27 @@ against a tick-by-tick model, and snapshot round trips; `test_seal` the fit rule
 timers wait at `UINT64_MAX`, not `UAM_SCHED_TIME_MAX`, which time reaches. No in-tree
 board places a node; the gate, the emitted code and the pins identical.
 
+**C3 landed** (2026-12-16, ABI 61): instruction costs in the IR (an IMARK's static cost in
+its flag bits 4..15, `UAM_OP_COST` with or without a guard, `uam_lift_cycles`,
+`uam_cost`, `uam_cost_dyn`; `2398689`); the run loop's cycle form in a unit of its own,
+`run_cycles.c` (`d3394c0`); cycle clocks (`uam_cycle_clock`, `uam_hart_set_clock`,
+`uam_hart_set_unit_cost`, `uam_hart_cycles`, and `uam_hart_idle_cycles` for `--stats`),
+their fit rules, the timeline following the hart (counting its cycles at ratio 1,
+following them otherwise), deadlines at the first cycle at or past a tick, catch-up,
+spin passes at their own cost, real stalls, the JIT declining the hart, and `timeline`
+with the hart's cycles in its `clock/NAME` (`6c1d65a`); `-o clock=insn|unit` on every
+stock board and `x86_64-test`, and the `cycles` suite of unit-cost equivalence on the 39
+single-hart rows (`13db874`); `--stats` per hart (`e046e9f`); the deadline and catch-up
+inline, without a division at ratio 1 (`a8a4180`). As landed: the first cycle at
+or past T is `count(T - 1) + 1` (the `ceil` form of 19.6 is not its inverse below ratio
+1, e.g. 2/3 at T = 2); the guard of a dynamic cost is `uam_cost_dyn`'s argument (19.5's
+`uam_guard` does not exist); no deadline cache; a cycle machine's digest differs from the
+instruction clock's by its records of time, so the suite compares every other record and
+the regions. A machine of several harts with a cycle clock is refused at sealing (C8). The
+gate, the emitted code, the pins and default snapshots identical. Unit cost on the
+interpreter costs 13 % over the instruction clock (geometric mean of five kernels and an
+OS image, worst 18 % on x86): 19.15's 5 % bar is not met on the interpreter.
+
 C1 and C2 are independent of the JIT and land before anything a guest can see. The ABI
 moves in C1, C2, C3, C5 and C7 (five times; C5 and C7 only if a model config gains its
 member, 19.5); each takes the next number when it lands. Step 5 left the ABI at 58, so
