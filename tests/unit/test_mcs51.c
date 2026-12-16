@@ -340,7 +340,9 @@ static void test_configure(void)
     c.timing = UAM_MCS51_TIMING__COUNT;
     CHECK(uam_mcs51_configure(uam_machine_hart(m, 0), &c) == UAM_ERR_INVALID, "no such timing column");
     EQ64(uam_mcs51_osc_per_cycle(&uam_mcs51_8051_ref), 12, "the classic column's divider");
-    EQ64(uam_mcs51_osc_per_cycle(&uam_mcs51_cip51_ref), 0, "no column, no divider");
+    EQ64(uam_mcs51_osc_per_cycle(&uam_mcs51_cip51_ref), 1, "the CIP-51 column's divider: none");
+    c.timing = UAM_MCS51_TIMING_NONE;
+    EQ64(uam_mcs51_osc_per_cycle(&c), 0, "no column, no divider");
     EQ64(uam_mcs51_config_of(uam_machine_hart(m, 0))->bank_from, 0xC000, "the last valid model stays");
     CHECK(uam_mcs51_config_of(NULL) == NULL, "no cpu");
     tm_free(m);

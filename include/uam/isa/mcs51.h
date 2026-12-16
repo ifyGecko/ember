@@ -97,14 +97,18 @@ typedef struct uam_mcs51_config {
 /* Timing columns. NONE: no table, one cycle per instruction. CLASSIC: machine cycles of
  * 12 oscillator periods, 1, 2 or 4 per instruction, as the MCS-51 family user's manual's
  * instruction set table gives them (12, 24 or 48 oscillator periods); no instruction's
- * time depends on its operands or on a branch being taken. */
-enum { UAM_MCS51_TIMING_NONE, UAM_MCS51_TIMING_CLASSIC, UAM_MCS51_TIMING__COUNT };
+ * time depends on its operands or on a branch being taken. CIP51: system clocks of the
+ * pipelined core, 1 to 8 per instruction, as the CIP-51 instruction set summary gives
+ * them, a conditional branch taking one clock more when taken. */
+enum { UAM_MCS51_TIMING_NONE, UAM_MCS51_TIMING_CLASSIC, UAM_MCS51_TIMING_CIP51,
+       UAM_MCS51_TIMING__COUNT };
 
 /* Oscillator periods per cycle of cfg's timing column: the divider a board puts between
- * its oscillator and the hart's cycle clock (12 for CLASSIC); 0 for a model with none. */
+ * its oscillator and the hart's cycle clock (12 for CLASSIC, 1 for CIP51: the system
+ * clock); 0 for a model with none. */
 static inline unsigned uam_mcs51_osc_per_cycle(const uam_mcs51_config *cfg)
 {
-    return cfg->timing == UAM_MCS51_TIMING_CLASSIC ? 12u : 0u;
+    return cfg->timing == UAM_MCS51_TIMING_CLASSIC ? 12u : cfg->timing == UAM_MCS51_TIMING_CIP51 ? 1u : 0u;
 }
 
 /* Reference models naming no part. */
@@ -117,8 +121,7 @@ extern const uam_mcs51_config uam_mcs51_cip51_ref;  /* 256 B RAM, 23 sources (EI
                                                      * 0xE6/0xE7, EIP1/EIP2 at 0xF6/0xF7),
                                                      * 2 levels, EMI0CN-style page at 0xAA,
                                                      * SFR paging (SFRPAGE at 0x84), code
-                                                     * banking from 0x8000; no timing
-                                                     * column yet */
+                                                     * banking from 0x8000, CIP-51 timing */
 
 /* Select the CPU model of an 8051 hart. Takes effect at the next reset; set before sealing.
  * Returns UAM_ERR_INVALID if hart is not an 8051 hart or cfg is malformed; UAM_ERR_SEALED

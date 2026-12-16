@@ -335,8 +335,14 @@ static lift_result jump(m51_lifter *L, uint16_t t)
     return LIFT_END;
 }
 
+/* The cycles a conditional branch (JC JNC JZ JNZ JB JNB JBC CJNE DJNZ) adds when it is
+ * taken, per column: none on the classic 8051, one system clock on the CIP-51. */
+static const uint8_t mcs51_taken[UAM_MCS51_TIMING__COUNT] = { [UAM_MCS51_TIMING_CIP51] = 1 };
+
 static lift_result branch(m51_lifter *L, uam_ref cond, uint16_t t)
 {
+    if (uam_lift_cycles(L->b) && mcs51_taken[L->cfg->timing])
+        uam_cost_dyn(L->b, imm(L, mcs51_taken[L->cfg->timing]), cond);
     uam_exit(L->b, cond, imm(L, t), UAM_EXIT_JUMP);
     return jump(L, next_pc(L));
 }
@@ -393,6 +399,27 @@ static const uint8_t mcs51_cycles[UAM_MCS51_TIMING__COUNT][256] = {
     /* D */  2, 2, 1, 1, 1, 2, 1, 1, 2, 2, 2, 2, 2, 2, 2, 2,   /* POP ACALL SETB DA DJNZ XCHD DJNZ */
     /* E */  2, 2, 2, 2, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1,   /* MOVX AJMP MOVX CLR MOV A */
     /* F */  2, 2, 2, 2, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1,   /* MOVX ACALL MOVX CPL MOV ,A */
+    },
+    /* CIP51: system clocks of the pipelined core, from the CIP-51 instruction set summary;
+     * a conditional branch's entry is its time not taken (mcs51_taken adds the rest). */
+    [UAM_MCS51_TIMING_CIP51] = {
+    /*      x0 x1 x2 x3 x4 x5 x6 x7 x8 x9 xA xB xC xD xE xF */
+    /* 0 */  1, 3, 4, 1, 1, 2, 2, 2, 1, 1, 1, 1, 1, 1, 1, 1,   /* NOP AJMP LJMP RR INC */
+    /* 1 */  3, 3, 4, 1, 1, 2, 2, 2, 1, 1, 1, 1, 1, 1, 1, 1,   /* JBC ACALL LCALL RRC DEC */
+    /* 2 */  3, 3, 5, 1, 2, 2, 2, 2, 1, 1, 1, 1, 1, 1, 1, 1,   /* JB AJMP RET RL ADD */
+    /* 3 */  3, 3, 5, 1, 2, 2, 2, 2, 1, 1, 1, 1, 1, 1, 1, 1,   /* JNB ACALL RETI RLC ADDC */
+    /* 4 */  2, 3, 2, 3, 2, 2, 2, 2, 1, 1, 1, 1, 1, 1, 1, 1,   /* JC AJMP ORL */
+    /* 5 */  2, 3, 2, 3, 2, 2, 2, 2, 1, 1, 1, 1, 1, 1, 1, 1,   /* JNC ACALL ANL */
+    /* 6 */  2, 3, 2, 3, 2, 2, 2, 2, 1, 1, 1, 1, 1, 1, 1, 1,   /* JZ AJMP XRL */
+    /* 7 */  2, 3, 2, 3, 2, 3, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2,   /* JNZ ACALL ORL C JMP MOV # */
+    /* 8 */  3, 3, 2, 3, 8, 3, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2,   /* SJMP AJMP ANL C MOVC DIV MOV dir */
+    /* 9 */  3, 3, 2, 3, 2, 2, 2, 2, 1, 1, 1, 1, 1, 1, 1, 1,   /* MOV DPTR ACALL MOV bit MOVC SUBB */
+    /* A */  2, 3, 2, 1, 4, 1, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2,   /* ORL C/ AJMP MOV C INC DPTR MUL - MOV ,dir */
+    /* B */  2, 3, 2, 1, 3, 3, 4, 4, 3, 3, 3, 3, 3, 3, 3, 3,   /* ANL C/ ACALL CPL CJNE */
+    /* C */  2, 3, 2, 1, 1, 2, 2, 2, 1, 1, 1, 1, 1, 1, 1, 1,   /* PUSH AJMP CLR SWAP XCH */
+    /* D */  2, 3, 2, 1, 1, 3, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2,   /* POP ACALL SETB DA DJNZ XCHD DJNZ */
+    /* E */  3, 3, 3, 3, 1, 2, 2, 2, 1, 1, 1, 1, 1, 1, 1, 1,   /* MOVX AJMP MOVX CLR MOV A */
+    /* F */  3, 3, 3, 3, 1, 2, 2, 2, 1, 1, 1, 1, 1, 1, 1, 1,   /* MOVX ACALL MOVX CPL MOV ,A */
     },
 };
 

@@ -1,5 +1,6 @@
 /*
- * test_cycles_mcs51.c - The 8051's instruction timing on a cycle clock (REDESIGN 19.12, C5).
+ * test_cycles_mcs51.c - The 8051's instruction timing on a cycle clock (REDESIGN 19.12, C5
+ * and C6).
  *
  * Every opcode, on the 8051 and 8052 reference models, run alone (one instruction, -n 1)
  * on a one-hart machine whose hart counts machine cycles on a cycle clock at 1/12 of the
@@ -17,6 +18,12 @@
  * apart from the lifter's opcode map (isa/mcs51/mcs51_lift.c), one row per opcode in the
  * manual's order (arithmetic, logical, data transfer, boolean, branching). The undefined
  * opcode 0xA5 stops into the debugger (the core's TRAP DEBUG): it is charged one cycle.
+ *
+ * The CIP-51 model the same way on a cycle clock at the root's rate (its system clock),
+ * against a second table, cycles_cip51_manual.inc, the test's own transcription of the
+ * CIP-51 instruction set summary (clocks not taken / taken), from five states between
+ * which every conditional branch goes both ways; whether it went is read from the pc it
+ * left (every operand byte 5: a relative target five bytes on).
  */
 #include <stdio.h>
 #include <stdlib.h>
@@ -304,6 +311,8 @@ static const form manual[] = {
     /* 0xA5: reserved */
 };
 
+#include "cycles_cip51_manual.inc"
+
 #define UNDEFINED 0xA5u
 #define CODE      0x1000u   /* opcode i at CODE + 4 * i */
 
@@ -329,7 +338,8 @@ static uam_machine *rig(const uam_mcs51_config *cfg, clock_kind k, uint8_t b)
         uam_clock *root = uam_machine_clock(m);
         CHECK(uam_clock_set_hz(root, 11059200) == UAM_OK, "the oscillator");
         const unsigned div = k == CLOCK_CYCLE ? uam_mcs51_osc_per_cycle(cfg) : 1;
-        CHECK(div == (k == CLOCK_CYCLE ? 12u : 1u), "the model's divider %u", div);
+        CHECK(div == (k == CLOCK_CYCLE && cfg->timing == UAM_MCS51_TIMING_CLASSIC ? 12u : 1u),
+              "the model's divider %u", div);
         uam_clock *mc = uam_cycle_clock(m, "hart0.clock", root, 1, div);
         CHECK(mc && uam_hart_set_clock(h, mc) == UAM_OK, "the hart on a cycle clock");
         CHECK(uam_hart_set_unit_cost(h, k == CLOCK_UNIT) == UAM_OK, "unit cost");
@@ -347,15 +357,16 @@ static uam_machine *rig(const uam_mcs51_config *cfg, clock_kind k, uint8_t b)
 /* The state an opcode starts from: internal RAM, A and CY all `v` (0 or 1). With v = 0 and
  * operand bytes 0 the conditional branches go one way, with v = 1 and operands 5 the other
  * (bit address 0 is bit 0 of byte 0x20; direct address 0 and R0..R7 hold v). */
-static void state(uam_machine *m, const uam_mcs51_config *cfg, uint8_t v)
+static void state_a(uam_machine *m, const uam_mcs51_config *cfg, uint8_t v, uint8_t a)
 {
     uam_hart *h = uam_machine_hart(m, 0);
-    for (unsigned a = 0; a < cfg->iram_size; a++)
-        uam_mcs51_iram_write(h, a, v);
+    for (unsigned i = 0; i < cfg->iram_size; i++)
+        uam_mcs51_iram_write(h, i, v);
     uam_cpu *c = uam_machine_cpu(m, 0);
-    c->regfile[REG_A] = v;
-    c->regfile[REG_CY] = v;
+    c->regfile[REG_A] = a;
+    c->regfile[REG_CY] = v & 1;
 }
+static void state(uam_machine *m, const uam_mcs51_config *cfg, uint8_t v) { state_a(m, cfg, v, v); }
 
 /* Run each opcode alone, from both states, on a fresh machine whose hart is on clock k:
  * `want` gives each opcode's cycles (NULL: one per instruction). */
@@ -398,6 +409,47 @@ static void run_all(const uam_mcs51_config *cfg, clock_kind k, const uint8_t *wa
               "%s on the %s: %llu blocks native, %llu interpreted", cfg->name, kind[k],
               ULL(st.blocks_native), ULL(st.blocks_interp));
         tm_free(m);
+    }
+}
+
+/* The CIP-51: every opcode alone, operand bytes 5, from five states (internal RAM v, A a,
+ * CY v & 1): JC/JNC, JZ/JNZ, JB/JNB/JBC (bit 5 of byte 0x20), CJNE (5 against A, R5,
+ * Rn and @Ri) and DJNZ each go both ways between them. `want`/`taken`: the clocks. */
+static void run_cip51(const uint8_t *want, const uint8_t *want_taken)
+{
+    static const uint8_t st[5][2] = { { 0, 0 }, { 1, 1 }, { 5, 5 }, { 0xFF, 0xFF }, { 0, 1 } };
+    const uam_mcs51_config *cfg = &uam_mcs51_cip51_ref;
+    uint8_t seen[256] = { 0 };
+    for (unsigned way = 0; way < 5; way++) {
+        uam_machine *m = rig(cfg, CLOCK_CYCLE, 5);
+        uam_hart *h = uam_machine_hart(m, 0);
+        uam_clock *root = uam_machine_clock(m);
+        for (unsigned op = 0; op < 256; op++) {
+            state_a(m, cfg, st[way][0], st[way][1]);
+            const uint16_t at = (uint16_t)(CODE + 4 * op);
+            uam_hart_set_pc(h, at);
+            const uint64_t c0 = uam_hart_cycles(h), t0 = uam_clock_now(root);
+            uam_machine_run(m, 1);
+            const uint64_t dc = uam_hart_cycles(h) - c0, dt = uam_clock_now(root) - t0;
+            /* a conditional branch: taken if it left for its target, five bytes on */
+            const bool two = op == 0x40 || op == 0x50 || op == 0x60 || op == 0x70 || (op & 0xF8) == 0xD8;
+            const bool three = op == 0x10 || op == 0x20 || op == 0x30 || (op >= 0xB4 && op <= 0xBF) || op == 0xD5;
+            int tk = -1;
+            if (two || three) {
+                const uint16_t next = (uint16_t)(at + (two ? 2 : 3)), pc = (uint16_t)uam_hart_pc(h);
+                CHECK(pc == next || pc == next + 5, "cip51 0x%02X: pc %04X", op, pc);
+                tk = pc != next;
+                seen[op] |= (uint8_t)(1u << tk);
+            }
+            const uint64_t w = tk == 1 ? want_taken[op] : want[op];
+            CHECK(dc == w && dt == w, "cip51 0x%02X (state %u%s): %llu clocks, %llu root ticks, the summary %llu",
+                  op, way, tk == 1 ? ", taken" : tk == 0 ? ", not taken" : "", ULL(dc), ULL(dt), ULL(w));
+        }
+        tm_free(m);
+    }
+    for (unsigned op = 0; op < 256; op++) {
+        CHECK(!want_taken[op] || seen[op] == 3, "cip51 0x%02X: taken and not taken both run (%u)", op, seen[op]);
+        CHECK(!seen[op] || want_taken[op], "cip51 0x%02X: a branch the summary gives no taken time", op);
     }
 }
 
@@ -450,7 +502,6 @@ static void test_board(void)
         }
         uam_world_free(w);
     }
-    CHECK(!board("cip51", "cycle", NULL), "cip51 has no column: clock=cycle refused");
     CHECK(!board("8052", "cycle", "0"), "osc=0 refused");
     CHECK(!board("8052", "cycle", "12MHz"), "osc=12MHz refused");
     CHECK(!board("8052", "cycles", NULL), "clock=cycles refused");
@@ -480,6 +531,26 @@ int main(void)
             run_all(models[mi], CLOCK_UNIT, NULL);
             run_all(models[mi], CLOCK_INSN, NULL);
         }
+    }
+    /* the CIP-51's summary, by opcode, the same way */
+    uint8_t clocks[256] = { 0 }, taken[256] = { 0 };
+    for (size_t i = 0; i < UAM_ARRAY_LEN(cip51_manual); i++) {
+        const cip_form *f = &cip51_manual[i];
+        CHECK(f->clocks >= 1 && f->clocks <= 8 && (!f->taken || f->taken == f->clocks + 1), "%s: %u/%u",
+              f->name, f->clocks, f->taken);
+        CHECK(!clocks[f->op] && f->op != UNDEFINED, "%s: 0x%02X twice", f->name, f->op);
+        clocks[f->op] = f->clocks;
+        taken[f->op] = f->taken;
+    }
+    for (unsigned op = 0; op < 256; op++)
+        CHECK(op == UNDEFINED || clocks[op], "cip51 0x%02X: not in the table", op);
+    clocks[UNDEFINED] = 1;
+    CHECK(uam_mcs51_cip51_ref.timing == UAM_MCS51_TIMING_CIP51, "cip51: the CIP-51 column");
+    for (int j = 0; j < 2; j++) {
+        jit_on = j;
+        run_cip51(clocks, taken);
+        run_all(&uam_mcs51_cip51_ref, CLOCK_UNIT, NULL);
+        run_all(&uam_mcs51_cip51_ref, CLOCK_INSN, NULL);
     }
     printf("test_cycles_mcs51: %d checks, %d failed\n", n_checks, n_failed);
     return n_failed ? 1 : 0;

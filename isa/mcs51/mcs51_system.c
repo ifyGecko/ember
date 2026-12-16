@@ -34,7 +34,7 @@ const uam_mcs51_config uam_mcs51_8052_ref = {
 const uam_mcs51_config uam_mcs51_cip51_ref = {
     .name = "mcs51-cip51-ref", .iram_size = 256, .n_sources = 23,
     .eie = { 0xE6, 0xE7 }, .eip = { 0xF6, 0xF7 }, .xpage = 0xAA, .sfrpage = 0x84,
-    .bank_from = 0x8000,
+    .bank_from = 0x8000, .timing = UAM_MCS51_TIMING_CIP51,
 };
 
 static bool sfr_ok(uint8_t a) { return a == 0 || a >= 0x80; }
