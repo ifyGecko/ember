@@ -5,10 +5,11 @@
  * and NMI entry (with the acknowledge port for IM 0 and IM 2), the debugger view
  * and snapshots.
  *
- * Not modelled: instruction timing (every instruction is one tick of virtual time), R
- * counting while HALT waits, IM 0 with an instruction other than RST p or CALL nn on the
- * data bus, and the NMOS core losing IFF2 in LD A,I/R when an interrupt is accepted
- * during it.
+ * Instruction timing is modelled on a cycle clock (T-states, z80_lift.c); on the
+ * instruction clock every instruction is one tick. Not modelled: the T-states of taking
+ * an interrupt, R counting while HALT waits, IM 0 with an instruction other than RST p
+ * or CALL nn on the data bus, and the NMOS core losing IFF2 in LD A,I/R when an
+ * interrupt is accepted during it.
  */
 #include <stdio.h>
 #include <stdlib.h>

@@ -11,9 +11,10 @@
  *     number in bits 2-1.
  * A read returns the channel's down-counter.
  *
- * Time: a timer counts one per 16 or 256 ticks of virtual time (instructions on a Z80
- * board); a counter counts uam_z80_ctc_trigger() calls. At zero the channel reloads and,
- * with bit 7 set, requests an interrupt. The line is high while a request is pending that
+ * Time: a timer counts one per 16 or 256 cycles of its clock (uam_device_clock: T-states
+ * when the board joins it to the hart's cycle clock, instructions on the machine's
+ * instruction clock); a counter counts uam_z80_ctc_trigger() calls. At zero the
+ * channel reloads and, with bit 7 set, requests an interrupt. The line is high while a request is pending that
  * no channel of higher or equal priority being serviced blocks. The CPU's interrupt
  * acknowledge returns the vector and puts the channel in service, and each RETI ends the
  * service of the highest-priority channel. Not modelled: the ZC/TO outputs and the
@@ -36,7 +37,8 @@
 
 #define UAM_Z80_CTC_SIZE 4u
 
-/* A CTC in m, counting on m's clock (NULL with the reason logged). */
+/* A CTC in m, counting on m's clock unless the board joins it to another
+ * (uam_device_set_clock); NULL with the reason logged. */
 uam_device *uam_z80_ctc_create(uam_machine *m, const char *name);
 /* True while the CTC asks for the interrupt (its line is high). */
 bool        uam_z80_ctc_pending(uam_device *dev);

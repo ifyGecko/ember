@@ -14,7 +14,14 @@
  * and 5 (from the result, from MEMPTR for BIT n,(HL), from the pc for repeating block
  * instructions, from Q for SCF and CCF), MEMPTR itself, chains of DD/FD prefixes (the last
  * one counts), the ED opcodes that do nothing, and R counting every opcode fetch (bit 7
- * kept). Every instruction, prefixes included, is one tick of virtual time.
+ * kept).
+ *
+ * Time. On the machine's instruction clock every instruction, prefixes included, is one
+ * tick of virtual time. On a cycle clock (clock.h, hart.h) each instruction costs its
+ * T-states as the Z80 CPU user manual counts them, a taken conditional JR, DJNZ, CALL or
+ * RET and a repeating iteration of LDIR and its kind their extra T-states; the cycle
+ * clock runs at the processor's clock. Both models share the table. Taking an interrupt
+ * costs no T-states here (the part's acknowledge and call take 11 to 19).
  *
  * Memory. ember puts the two address spaces on the one bus:
  *   memory (64 KiB)         bus 0x00000 + address
