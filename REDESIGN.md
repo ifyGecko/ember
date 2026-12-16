@@ -5976,6 +5976,18 @@ follow; the same table at ratio 1 reaches 0.95 on havoc), and the instruction bo
 read as a time bound, which stops blocks part-way when costs exceed one, so blocks start
 at new pcs (251 translations against 78 on the same inputs). For the checkpoint.
 
+**C5b landed** (2026-12-16, ABI 62): the bar met. `545f7ab` a whole divider (num 1)
+follows by a multiply and finds a count by one 64-bit division (the values unchanged);
+`a5c3880` a shadowed timeline is no longer followed at every bridge (the `jit_brc_*`
+wrappers are gone): native code and bridges leave it behind, the run loop brings it up
+after native code, and the readers a bridge can reach (`uam_clock_now`, `uam_device_now`,
+a clock change) bring it up first; `2c2d6c4` the instruction bound, a time bound on a
+cycle clock, is set where it was reached rather than at every pass of the run loop, so a
+repeated input stops at the same pcs (the trim figure measured one timed-out input's new
+translations). No time a guest sees moves; the cycle rows' emitted code differs only in
+the bridges' names. `clock=cycle` over the instruction clock: havoc 0.97, i2s 0.99,
+trim 0.98 (were 0.70, 0.70, 0.54 measured again).
+
 C1 and C2 are independent of the JIT and land before anything a guest can see. The ABI
 moves in C1, C2, C3, C5 and C7 (five times; C5 and C7 only if a model config gains its
 member, 19.5); each takes the next number when it lands. Step 5 left the ABI at 58, so
