@@ -134,8 +134,15 @@ static uam_status z80_ref_build(uam_world *w, const uam_board_config *cfg)
     return UAM_OK;
 }
 
+/* The board, and -o clock=insn|unit on its harts (boards.h). */
+static uam_status z80_ref_build_clocked(uam_world *w, const uam_board_config *cfg)
+{
+    const uam_status st = z80_ref_build(w, cfg);
+    return st != UAM_OK ? st : uam_board_clock_option(uam_world_machine(w, 0), cfg);
+}
+
 const uam_board uam_board_z80_ref = {
     .name = "z80-ref",
     .description = "Z80 reference board (-o model=nmos|cmos; 64 KiB RAM, a 16550, a CTC and a test finisher on I/O ports)",
-    .build = z80_ref_build,
+    .build = z80_ref_build_clocked,
 };

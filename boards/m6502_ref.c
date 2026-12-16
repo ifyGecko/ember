@@ -131,8 +131,15 @@ static uam_status m6502_ref_build(uam_world *w, const uam_board_config *cfg)
     return UAM_OK;
 }
 
+/* The board, and -o clock=insn|unit on its harts (boards.h). */
+static uam_status m6502_ref_build_clocked(uam_world *w, const uam_board_config *cfg)
+{
+    const uam_status st = m6502_ref_build(w, cfg);
+    return st != UAM_OK ? st : uam_board_clock_option(uam_world_machine(w, 0), cfg);
+}
+
 const uam_board uam_board_m6502_ref = {
     .name = "6502-ref",
     .description = "6502 reference board (-o model=nmos|2a03|65c02; NS16550A UART, timers, test finisher)",
-    .build = m6502_ref_build,
+    .build = m6502_ref_build_clocked,
 };

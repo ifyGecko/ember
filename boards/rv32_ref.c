@@ -123,9 +123,16 @@ static uam_status rv32_ref_build(uam_world *w, const uam_board_config *cfg)
     return UAM_OK;
 }
 
+/* The board, and -o clock=insn|unit on its harts (boards.h). */
+static uam_status rv32_ref_build_clocked(uam_world *w, const uam_board_config *cfg)
+{
+    const uam_status st = rv32_ref_build(w, cfg);
+    return st != UAM_OK ? st : uam_board_clock_option(uam_world_machine(w, 0), cfg);
+}
+
 const uam_board uam_board_rv32_ref = {
     .name = "rv32-ref",
     .description = "RV32IMAC reference board (CLINT, PLIC, NS16550A, test finisher; "
                    "-o cpus=N harts)",
-    .build = rv32_ref_build,
+    .build = rv32_ref_build_clocked,
 };

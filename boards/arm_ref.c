@@ -129,16 +129,30 @@ static uam_status armeb_ref_build(uam_world *w, const uam_board_config *cfg)
     return arm_ref_build_order(w, cfg, true);
 }
 
+/* The board, and -o clock=insn|unit on its harts (boards.h). */
+static uam_status arm_ref_build_clocked(uam_world *w, const uam_board_config *cfg)
+{
+    const uam_status st = arm_ref_build(w, cfg);
+    return st != UAM_OK ? st : uam_board_clock_option(uam_world_machine(w, 0), cfg);
+}
+
 const uam_board uam_board_arm_ref = {
     .name = "arm-ref",
     .description = "ARMv7-A reference board (GIC, generic timer, NS16550A UART, test finisher; "
                    "-o cpus=N)",
-    .build = arm_ref_build,
+    .build = arm_ref_build_clocked,
 };
+
+/* The board, and -o clock=insn|unit on its harts (boards.h). */
+static uam_status armeb_ref_build_clocked(uam_world *w, const uam_board_config *cfg)
+{
+    const uam_status st = armeb_ref_build(w, cfg);
+    return st != UAM_OK ? st : uam_board_clock_option(uam_world_machine(w, 0), cfg);
+}
 
 const uam_board uam_board_armeb_ref = {
     .name = "armeb-ref",
     .description = "ARMv7-A big-endian (BE8) reference board (GIC, generic timer, NS16550A UART, "
                    "test finisher; -o cpus=N)",
-    .build = armeb_ref_build,
+    .build = armeb_ref_build_clocked,
 };

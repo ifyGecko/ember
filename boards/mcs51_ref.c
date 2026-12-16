@@ -190,8 +190,15 @@ static uam_status mcs51_ref_build(uam_world *w, const uam_board_config *cfg)
     return UAM_OK;
 }
 
+/* The board, and -o clock=insn|unit on its harts (boards.h). */
+static uam_status mcs51_ref_build_clocked(uam_world *w, const uam_board_config *cfg)
+{
+    const uam_status st = mcs51_ref_build(w, cfg);
+    return st != UAM_OK ? st : uam_board_clock_option(uam_world_machine(w, 0), cfg);
+}
+
 const uam_board uam_board_mcs51_ref = {
     .name = "mcs51-ref",
     .description = "8051 reference board (-o model=8051|8052|cip51; timers, serial port, ports, test finisher)",
-    .build = mcs51_ref_build,
+    .build = mcs51_ref_build_clocked,
 };

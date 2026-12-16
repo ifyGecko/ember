@@ -597,8 +597,15 @@ static uam_status x86_ref_build(uam_world *w, const uam_board_config *cfg)
     return uam_space_set_unmapped(space, um);
 }
 
+/* The board, and -o clock=insn|unit on its harts (boards.h). */
+static uam_status x86_ref_build_clocked(uam_world *w, const uam_board_config *cfg)
+{
+    const uam_status st = x86_ref_build(w, cfg);
+    return st != UAM_OK ? st : uam_board_clock_option(uam_world_machine(w, 0), cfg);
+}
+
 const uam_board uam_board_x86_64_ref = {
     .name = "x86_64-ref",
     .description = "x86-64 PC of generic components: 8259/8254/RTC, APICs, PCI config, CFI flash",
-    .build = x86_ref_build,
+    .build = x86_ref_build_clocked,
 };

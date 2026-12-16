@@ -5,7 +5,9 @@
 #include <string.h>
 
 #include "uam/boards.h"
+#include "uam/clock.h"
 #include "uam/dev/uart16550.h"
+#include "uam/hart.h"
 #include "uam/world.h"
 
 void uam_boards_register_stock(void)
@@ -59,4 +61,27 @@ uam_status uam_board_open_disk(uam_machine *m, const uam_board_config *cfg, cons
         return UAM_ERR_INVALID;
     *out = uam_blockdev_open_file(uam_machine_world(m), key, path, sector_size, flags);
     return *out ? UAM_OK : UAM_ERR_INVALID;
+}
+
+uam_status uam_board_clock_option(uam_machine *m, const uam_board_config *cfg)
+{
+    const char *v = uam_board_config_option(cfg, "clock");
+    if (!v || !strcmp(v, "insn"))
+        return UAM_OK;
+    if (strcmp(v, "unit")) {
+        uam_log(UAM_LOG_ERROR, "board", "clock=%s: insn or unit", v);
+        return UAM_ERR_INVALID;
+    }
+    for (unsigned i = 0; i < uam_machine_nharts(m); i++) {
+        uam_hart *h = uam_machine_hart(m, i);
+        char name[96];
+        snprintf(name, sizeof(name), "%s.clock", uam_brick_name(uam_hart_brick(h)));
+        uam_clock *c = uam_cycle_clock(m, name, uam_machine_clock(m), 1, 1);
+        uam_status st = c ? uam_hart_set_clock(h, c) : UAM_ERR_INVALID;
+        if (st == UAM_OK)
+            st = uam_hart_set_unit_cost(h, true);
+        if (st != UAM_OK)
+            return st;
+    }
+    return UAM_OK;
 }

@@ -115,14 +115,28 @@ static uam_status mips_ref_build_le(uam_world *w, const uam_board_config *cfg)
     return mips_ref_build_order(w, cfg, false);
 }
 
+/* The board, and -o clock=insn|unit on its harts (boards.h). */
+static uam_status mips_ref_build_be_clocked(uam_world *w, const uam_board_config *cfg)
+{
+    const uam_status st = mips_ref_build_be(w, cfg);
+    return st != UAM_OK ? st : uam_board_clock_option(uam_world_machine(w, 0), cfg);
+}
+
 const uam_board uam_board_mips_ref = {
     .name = "mips-ref",
     .description = "MIPS32 big-endian reference board (NS16550A UART, test finisher; -o cpus=N)",
-    .build = mips_ref_build_be,
+    .build = mips_ref_build_be_clocked,
 };
+
+/* The board, and -o clock=insn|unit on its harts (boards.h). */
+static uam_status mips_ref_build_le_clocked(uam_world *w, const uam_board_config *cfg)
+{
+    const uam_status st = mips_ref_build_le(w, cfg);
+    return st != UAM_OK ? st : uam_board_clock_option(uam_world_machine(w, 0), cfg);
+}
 
 const uam_board uam_board_mipsel_ref = {
     .name = "mipsel-ref",
     .description = "MIPS32 little-endian reference board (NS16550A UART, test finisher; -o cpus=N)",
-    .build = mips_ref_build_le,
+    .build = mips_ref_build_le_clocked,
 };

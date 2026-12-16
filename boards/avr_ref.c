@@ -156,8 +156,15 @@ static uam_status avr_ref_build(uam_world *w, const uam_board_config *cfg)
     return UAM_OK;
 }
 
+/* The board, and -o clock=insn|unit on its harts (boards.h). */
+static uam_status avr_ref_build_clocked(uam_world *w, const uam_board_config *cfg)
+{
+    const uam_status st = avr_ref_build(w, cfg);
+    return st != UAM_OK ? st : uam_board_clock_option(uam_world_machine(w, 0), cfg);
+}
+
 const uam_board uam_board_avr_ref = {
     .name = "avr-ref",
     .description = "8-bit AVR reference board (-o model=e|eplus|xm|xt|rc; NS16550A UART, timer, test finisher)",
-    .build = avr_ref_build,
+    .build = avr_ref_build_clocked,
 };

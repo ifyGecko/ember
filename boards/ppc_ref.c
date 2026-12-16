@@ -136,9 +136,16 @@ static uam_status ppc_ref_build(uam_world *w, const uam_board_config *cfg)
     return UAM_OK;
 }
 
+/* The board, and -o clock=insn|unit on its harts (boards.h). */
+static uam_status ppc_ref_build_clocked(uam_world *w, const uam_board_config *cfg)
+{
+    const uam_status st = ppc_ref_build(w, cfg);
+    return st != UAM_OK ? st : uam_board_clock_option(uam_world_machine(w, 0), cfg);
+}
+
 const uam_board uam_board_ppc_ref = {
     .name = "ppc-ref",
     .description = "32-bit PowerPC reference board (NS16550A UART, test finisher, boot ROM; "
                    "-o cpus=N, -o model=classic|booke)",
-    .build = ppc_ref_build,
+    .build = ppc_ref_build_clocked,
 };

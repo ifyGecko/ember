@@ -116,9 +116,16 @@ static uam_status avr32_ref_build(uam_world *w, const uam_board_config *cfg)
     return UAM_OK;
 }
 
+/* The board, and -o clock=insn|unit on its harts (boards.h). */
+static uam_status avr32_ref_build_clocked(uam_world *w, const uam_board_config *cfg)
+{
+    const uam_status st = avr32_ref_build(w, cfg);
+    return st != UAM_OK ? st : uam_board_clock_option(uam_world_machine(w, 0), cfg);
+}
+
 const uam_board uam_board_avr32_ref = {
     .name = "avr32-ref",
     .description = "AVR32 reference board (interrupt controller, NS16550A UART, test finisher; "
                    "-o model=a|b: AVR32A with MPU or AVR32B with MMU)",
-    .build = avr32_ref_build,
+    .build = avr32_ref_build_clocked,
 };

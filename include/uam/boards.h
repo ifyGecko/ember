@@ -72,4 +72,15 @@ uam_status uam_board_add_uart_input(uam_machine *m, const char *name, uam_device
 uam_status uam_board_open_disk(uam_machine *m, const uam_board_config *cfg, const char *key,
                                uint32_t sector_size, uam_blockdev **out);
 
+/*
+ * The time of m's harts, option "clock" (-o clock=insn|unit): "insn" (the default, the
+ * option absent) leaves them on the machine's instruction clock; "unit" puts each hart on
+ * a cycle clock of its own (clock.h), "<hart>.clock" at the root's rate, charging one
+ * cycle per instruction (uam_hart_set_unit_cost) and leaving every device where it is.
+ * Sealing refuses a machine of more than one hart with a cycle clock (clock.h). Any other
+ * value is UAM_ERR_INVALID, logged. Before sealing; a board calls it once its harts are
+ * placed.
+ */
+uam_status uam_board_clock_option(uam_machine *m, const uam_board_config *cfg);
+
 #endif /* UAM_BOARDS_H */

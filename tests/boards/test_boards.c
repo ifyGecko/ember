@@ -261,6 +261,7 @@ static uam_status add_display(x86_test *t, const uam_board_config *cfg, uam_pci_
 
 static uam_status x86_test_build(uam_world *w, const uam_board_config *cfg)
 {
+    /* the reference board's, -o clock=insn|unit included */
     uam_status st = uam_board_x86_64_ref.build(w, cfg);
     if (st != UAM_OK)
         return st;
