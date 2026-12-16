@@ -3260,6 +3260,14 @@ static int run_main(int argc, char **argv, const ext_set *es)
             fprintf(stderr, "stats: coverage map=%llu bytes, buckets hit=%llu\n",
                     (unsigned long long)cov_map_size, (unsigned long long)hit);
         }
+        /* A hart on a clock of its own (-o clock=unit, a board's cycle clock): its time. */
+        for (unsigned i = 0, n = uam_machine_ncpus(m); i < n; i++) {
+            uam_hart *h = uam_machine_hart(m, i);
+            if (uam_hart_clock(h) != uam_machine_clock(m))
+                fprintf(stderr, "stats: hart %u cycles=%llu idle cycles=%llu\n", i,
+                        (unsigned long long)uam_hart_cycles(h),
+                        (unsigned long long)uam_hart_idle_cycles(h));
+        }
     }
     if (cov_out && !fuzzing) {
         FILE *f = fopen(cov_out, "wb");
