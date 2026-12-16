@@ -1220,7 +1220,8 @@ static void gen_safe(gen *g)
 }
 
 /* The time part: a dynamic cost, a small constant or a computed one, maybe guarded (the
- * builder charges costs: b->costs); with `big`, now and then a constant past 2^12 or 2^24. */
+ * builder charges costs: b->costs); with big_costs, now and then a constant past 2^12,
+ * 2^24, 2^31 or 2^32. */
 static bool big_costs;
 static void gen_cost(gen *g)
 {
@@ -1228,7 +1229,9 @@ static void gen_cost(gen *g)
     const unsigned w = widths[1 + rn(4)];
     uam_ref a;
     if (big_costs && chance(8)) {
-        const uint64_t c = chance(50) ? 4096 + rn(1u << 20) : (1u << 24) + rn(1000);
+        static const uint64_t past[4] = { 1u << 12, 1u << 24, 1u << 31, UINT64_C(1) << 32 };
+        const unsigned k = rn(4);
+        const uint64_t c = past[k] + rn(k ? 1000 : 1u << 20);
         a = uam_imm(g->b, c);
     } else if (chance(40)) {
         a = uam_imm(g->b, rn(9));
