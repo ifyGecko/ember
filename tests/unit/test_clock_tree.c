@@ -15,10 +15,12 @@
  *     of the multipliers and dividers;
  *   - the refusals (a clock faster than the root, the root's ratio, set_hz on a node, a
  *     parent of another machine or below the node, a gate above a hart's clock);
+ *   - snapshots: a run saved and restored at a random tick continues as the run did.
  */
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <unistd.h>
 
 #include "test_machine.h"
 #include "uam/isa/riscv.h"
@@ -886,12 +888,154 @@ static void test_refusals(void)
     uam_log_set_threshold(UAM_LOG_WARN);
 }
 
+/* ---- snapshots ---------------------------------------------------------------------------- */
+
+/* The counts of every clock, folded. */
+static uint64_t counts_digest(const sim *s)
+{
+    uint64_t h = 0xcbf29ce484222325u;
+    for (int i = 0; i < s->n; i++)
+        h = (h ^ uam_clock_now(s->c[i])) * 0x100000001b3u;
+    return h;
+}
+
+#define SNAP_TICKS 1500
+
+/* Run seed's machine from tick `from` to SNAP_TICKS with random operations, the counts'
+ * digest of every tick into dig. */
+static void snap_run(sim *s, int from, uint64_t *dig)
+{
+    for (int k = from; k < SNAP_TICKS; k++) {
+        sim_step(s);
+        dig[k] = counts_digest(s);
+        if (rnd_below(5) == 0)
+            sim_op(s, false);
+    }
+}
+
+static void test_snapshots(void)
+{
+    char path[512];
+    const char *dir = getenv("TMPDIR");
+    snprintf(path, sizeof(path), "%s/uam-test-clock-tree-%d.snap", dir && *dir ? dir : "/tmp",
+             (int)getpid());
+    static uint64_t dig_a[SNAP_TICKS], dig_b[SNAP_TICKS];
+    static uint32_t log_a[1 << 12][2];
+    unsigned checked = 0;
+    for (int seed = 0; seed < 60; seed++) {
+        /* A: uninterrupted. */
+        sim a;
+        const uint64_t seed_rng = 0x5eed0000u + (uint64_t)seed * 0x9e3779b97f4a7c15u;
+        rng = seed_rng;
+        if (!sim_new(&a, 2 + (int)rnd_below(MAXC - 1))) {
+            CHECK(0, "seed %d: the machine", seed);
+            sim_free(&a);
+            continue;
+        }
+        n_fired = 0;
+        snap_run(&a, 0, dig_a);
+        const unsigned n_a = n_fired < UAM_ARRAY_LEN(log_a) ? n_fired : UAM_ARRAY_LEN(log_a);
+        memcpy(log_a, fired_log, sizeof(log_a[0]) * n_a);
+        sim_free(&a);
+
+        /* B: the same run, a snapshot at tick S written to a file and read back, the run
+         * on to the end; then restored and run on again from S. */
+        sim b;
+        rng = seed_rng;
+        sim_new(&b, 2 + (int)rnd_below(MAXC - 1));
+        const int S = 1 + (int)(((uint64_t)seed * 2654435761u) % (SNAP_TICKS - 1));
+        n_fired = 0;
+        for (int k = 0; k < S; k++) {
+            sim_step(&b);
+            dig_b[k] = counts_digest(&b);
+            if (rnd_below(5) == 0)
+                sim_op(&b, false);
+        }
+        uam_snapshot *snap = NULL, *loaded = NULL;
+        CHECK(uam_snapshot_take(b.m, &snap) == UAM_OK, "seed %d: taken: %s", seed,
+              uam_snapshot_error());
+        CHECK(snap && uam_snapshot_save(snap, path) == UAM_OK
+              && uam_snapshot_load(path, &loaded) == UAM_OK, "seed %d: saved and loaded", seed);
+        unlink(path);
+        const uint64_t rng_at = rng;
+        const unsigned fired_at = n_fired;
+        snap_run(&b, S, dig_b);
+        CHECK(n_fired == n_a && !memcmp(fired_log, log_a, sizeof(log_a[0]) * n_a)
+              && !memcmp(dig_a, dig_b, sizeof(dig_a)), "seed %d: taking a snapshot at %d "
+              "changed the run", seed, S);
+        for (int round = 0; round < 2 && loaded; round++) {
+            CHECK(uam_snapshot_restore(b.m, round ? loaded : snap) == UAM_OK, "seed %d: restored: %s",
+                  seed, uam_snapshot_error());
+            CHECK(counts_digest(&b) == dig_a[S - 1], "seed %d: the counts restored at %d", seed, S);
+            rng = rng_at;
+            n_fired = fired_at;
+            memset(dig_b, 0, sizeof(dig_b));
+            snap_run(&b, S, dig_b);
+            CHECK(n_fired == n_a && !memcmp(fired_log + fired_at, log_a + fired_at,
+                                            sizeof(log_a[0]) * (n_a - fired_at))
+                  && !memcmp(dig_a + S, dig_b + S, sizeof(dig_a[0]) * (SNAP_TICKS - S)),
+                  "seed %d: restored at %d (%s), the run differs from the uninterrupted one",
+                  seed, S, round ? "from the file" : "in memory");
+            checked++;
+        }
+        uam_snapshot_free(snap);
+        uam_snapshot_free(loaded);
+        sim_free(&b);
+    }
+
+    /* Restoring into a machine whose nodes differ is refused at the brick list; one whose
+     * nodes are the same but set otherwise takes the snapshot's settings. */
+    sim p;
+    rng = 7;
+    uam_machine *m = tm_new(&uam_isa_rv32);
+    uam_clock *a = uam_clock_node(m, "a", uam_machine_clock(m), 1, 2);
+    uam_clock *b = uam_clock_node(m, "b", a, 1, 3);
+    tm_sealed(m);
+    cur_sched = uam_machine_sched(m);
+    uam_clock_skip_to(uam_machine_clock(m), 600);
+    CHECK(uam_clock_node_set(b, 2, 3) == UAM_OK && uam_clock_gate(a, false) == UAM_OK, "settings");
+    uam_snapshot *snap = NULL;
+    CHECK(uam_snapshot_take(m, &snap) == UAM_OK, "taken");
+    struct { const char *n1, *n2; bool ok; const char *says; } other[] = {
+        { "a", "b", true, NULL },
+        { "a", "c", false, "brick" },
+        { "b", "a", false, "brick" },
+        { "a", NULL, false, "brick" },
+        { NULL, NULL, false, "brick" },
+    };
+    for (unsigned k = 0; k < UAM_ARRAY_LEN(other); k++) {
+        uam_machine *o = tm_new(&uam_isa_rv32);
+        uam_clock *x = other[k].n1 ? uam_clock_node(o, other[k].n1, uam_machine_clock(o), 1, 1) : NULL;
+        uam_clock *y = other[k].n2 ? uam_clock_node(o, other[k].n2, uam_machine_clock(o), 1, 5) : NULL;
+        tm_sealed(o);
+        cur_sched = uam_machine_sched(o);
+        uam_log_set_threshold(other[k].ok ? UAM_LOG_WARN : (uam_log_level)-1);
+        const uam_status st = uam_snapshot_restore(o, snap);
+        uam_log_set_threshold(UAM_LOG_WARN);
+        CHECK((st == UAM_OK) == other[k].ok && (other[k].ok || strstr(uam_snapshot_error(),
+                                                                       other[k].says)),
+              "nodes %s, %s: %s (%s)", other[k].n1 ? other[k].n1 : "-",
+              other[k].n2 ? other[k].n2 : "-", uam_status_str(st), uam_snapshot_error());
+        if (other[k].ok) {
+            CHECK(y && x && uam_clock_parent(y) == x && y->mul == 2 && y->div == 3 && !x->open
+                  && uam_clock_now(y) == uam_clock_now(b) && uam_clock_now(x) == uam_clock_now(a),
+                  "the snapshot's settings, parents and counts");
+        }
+        tm_free(o);
+    }
+    uam_snapshot_free(snap);
+    tm_free(m);
+    (void)p;
+    printf("snapshots: %u restores continue as the uninterrupted run\n", checked);
+}
+
 int main(void)
 {
     test_exact();
     test_refusals();
     test_tree();
     test_limits();
+    test_snapshots();
     printf("%d checks, %d failed\n", n_checks, n_failed);
     return n_failed ? 1 : 0;
 }

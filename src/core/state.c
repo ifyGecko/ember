@@ -31,6 +31,8 @@ typedef struct pending_timer {
     uam_timer *t;
     uint64_t   when;
     uint32_t   rank;
+    uam_clock *clock;      /* the node it is armed on; NULL: the root */
+    uint64_t   due;
 } pending_timer;
 
 struct uam_state_reader {
@@ -129,14 +131,23 @@ static uint32_t timer_rank(const uam_sched *s, const uam_timer *t)
     return UINT32_MAX;
 }
 
-/* A timer is saved as its deadline on the machine's timeline (`when`) and its rank: every
- * timer is armed on the machine's clock, whose timers keep `clock` NULL and `due` unused
- * (clock.h), so neither is in the stream. */
+/* A timer is saved as its deadline on the machine's timeline (`when`) and its rank. On a
+ * machine with clock nodes (and only there) it is followed by the index of the clock it is
+ * armed on among the machine's clocks (0 the root, a node its index, sched.h) and its
+ * deadline in that clock's count (`due`; 0 on the root), so that a restore arms it on its
+ * clock for its count, under the clock's restored epoch. A machine without nodes arms
+ * every timer on the root, whose timers keep `clock` NULL and `due` unused (clock.h): its
+ * stream is what it always was. */
 void uam_state_put_timer(uam_state_writer *w, const uam_timer *t)
 {
     uam_state_put_bool(w, t->armed);
     uam_state_put_u64(w, t->armed ? t->when : 0);
     uam_state_put_u32(w, t->armed ? timer_rank(w->sched, t) : 0);
+    if (w->sched && w->sched->n_nodes) {
+        const bool node = t->armed && t->clock;
+        uam_state_put_u16(w, node ? t->clock->index : 0);
+        uam_state_put_u64(w, node ? t->due : 0);
+    }
     if (w->err)
         return;
     if (w->n_timers == w->cap_timers) {
@@ -316,6 +327,18 @@ void uam_state_get_timer(uam_state_reader *r, uam_timer *t)
     bool armed = uam_state_get_bool(r);
     uint64_t when = uam_state_get_u64(r);
     uint32_t rank = uam_state_get_u32(r);
+    uam_clock *clock = NULL;
+    uint64_t due = 0;
+    if (r->sched && r->sched->n_nodes) {   /* the clock it is armed on (uam_state_put_timer) */
+        const uint16_t idx = uam_state_get_u16(r);
+        due = uam_state_get_u64(r);
+        if (!r->err && idx > r->sched->n_nodes) {
+            uam_state_fail(r, "a timer on clock %u, of %u", (unsigned)idx,
+                           (unsigned)r->sched->n_nodes + 1);
+            return;
+        }
+        clock = idx ? r->sched->nodes[idx - 1] : NULL;
+    }
     if (r->err)
         return;
     /* Whatever the timer was doing before, it is idle until the restored
@@ -334,7 +357,8 @@ void uam_state_get_timer(uam_state_reader *r, uam_timer *t)
         r->pending = np;
         r->cap_pending = ncap;
     }
-    r->pending[r->n_pending++] = (pending_timer){ .t = t, .when = when, .rank = rank };
+    r->pending[r->n_pending++] = (pending_timer){ .t = t, .when = when, .rank = rank,
+                                                  .clock = clock, .due = due };
 }
 
 void uam_state_get_signal(uam_state_reader *r, uam_signal *s)
@@ -403,8 +427,15 @@ void uam_state_arm_timers(uam_state_reader *r)
     if (!r->sched || !r->n_pending)
         return;
     qsort(r->pending, r->n_pending, sizeof(*r->pending), by_rank);
-    for (size_t i = 0; i < r->n_pending; i++)
-        uam_timer_arm(r->sched, r->pending[i].t, r->pending[i].when);
+    for (size_t i = 0; i < r->n_pending; i++) {
+        const pending_timer *p = &r->pending[i];
+        if (p->clock) {   /* its deadline follows from its clock's restored epoch */
+            uam_sched_arm_on(r->sched, p->clock, p->t, p->due);
+        } else {
+            uam_timer_arm(r->sched, p->t, p->when);
+            p->t->clock = NULL;
+        }
+    }
     r->n_pending = 0;
 }
 

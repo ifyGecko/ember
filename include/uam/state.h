@@ -38,9 +38,10 @@
  * configuration that must match (e.g. a FIFO depth or a source count).
  *
  * Timers: uam_state_put_timer records whether a timer is armed, its deadline,
- * and its place among timers with the same deadline. uam_state_get_timer
+ * and its place among timers with the same deadline; on a machine with clock nodes
+ * (clock.h), also the clock it is armed on and its count there. uam_state_get_timer
  * defers arming until the whole snapshot is read, then arms every restored
- * timer in its original order, so ties fire exactly as they would have.
+ * timer, on its clock, in its original order, so ties fire exactly as they would have.
  * Taking a snapshot fails if an armed timer is not saved by its owner.
  *
  * Signals: uam_state_get_signal restores an output's level without calling
