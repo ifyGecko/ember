@@ -828,8 +828,10 @@ uam_status uam_world_seal(uam_world *w)
                 }
             }
         }
-    for (unsigned i = 0; i < w->n; i++)
+    for (unsigned i = 0; i < w->n; i++) {
         w->machines[i]->joined = true;
+        uam_machine_clocks_seal(w->machines[i]);
+    }
     if (st == UAM_OK)
         st = uam_world_bind_nodes(w);
     if (st != UAM_OK) {

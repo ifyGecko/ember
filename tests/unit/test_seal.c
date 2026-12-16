@@ -464,6 +464,85 @@ static void test_fit_rules(void)
     tm_free(m);
 }
 
+/* Clock nodes (REDESIGN 19.3): a parent of another machine, parents in a cycle, a clock
+ * faster than the root, a ratio beyond 64 bits, a closed gate above a hart's clock; each
+ * refusal names the node and the other brick. */
+static void test_clock_nodes(void)
+{
+    uam_world *w = uam_world_new();
+    uam_machine *x = uam_machine_new(w, "x"), *y = uam_machine_new(w, "y");
+    uam_machine_add_hart(x, "hart0", &uam_isa_rv32);
+    uam_machine_add_hart(y, "hart0", &uam_isa_rv32);
+    CHECK(uam_clock_node(x, "n", uam_machine_clock(y), 1, 2), "another machine's parent, recorded");
+    const char *log = seal_refused(w, "another machine's parent");
+    CHECK(HAS_LINE(log, "fit:", "x/n (clock-node)", "y/clock (instruction-clock)", "own machine"),
+          "%s", log);
+    uam_world_free(w);
+
+    uam_machine *m = tm_new(&uam_isa_rv32);
+    uam_clock *root = uam_machine_clock(m);
+    uam_clock *a = uam_clock_node(m, "a", root, 1, 2), *b = uam_clock_node(m, "b", a, 1, 2);
+    CHECK(uam_clock_node_set_parent(a, b) == UAM_OK, "a cycle, recorded before sealing");
+    log = seal_refused(uam_machine_world(m), "a cycle");
+    CHECK(HAS_LINE(log, "fit:", "main/a (clock-node)", "main/b (clock-node)", "cycle"), "%s", log);
+    CHECK(HAS_LINE(log, "fit:", "main/b (clock-node)", "main/a (clock-node)", "cycle"), "%s", log);
+    tm_free(m);
+
+    m = tm_new(&uam_isa_rv32);
+    root = uam_machine_clock(m);
+    a = uam_clock_node(m, "a", root, 3, 2);
+    b = uam_clock_node(m, "b", root, 1, 2);
+    uam_clock *c = uam_clock_node(m, "c", b, 4, 1);
+    log = seal_refused(uam_machine_world(m), "faster than the root");
+    CHECK(HAS_LINE(log, "fit:", "main/a (clock-node)", "main/clock (instruction-clock)",
+                   "faster than the root"), "%s", log);
+    CHECK(HAS_LINE(log, "fit:", "main/c (clock-node)", "main/clock (instruction-clock)",
+                   "faster than the root"), "%s", log);
+    CHECK(count_lines(log, "fit:") == 2, "b fits: %s", log);
+    (void)c;
+    tm_free(m);
+
+    /* 64 bits: 2^-32 * 2^-32 * 3^-1 needs more; and a rate in Hz whose terms do not. */
+    m = tm_new(&uam_isa_rv32);
+    root = uam_machine_clock(m);
+    a = uam_clock_node(m, "a", root, 1, 0xffffffffu);
+    b = uam_clock_node(m, "b", a, 1, 0xfffffffbu);
+    c = uam_clock_node(m, "c", b, 1, 3);
+    log = seal_refused(uam_machine_world(m), "terms beyond 64 bits");
+    CHECK(HAS_LINE(log, "fit:", "main/c (clock-node)", "main/clock (instruction-clock)", "64 bits"),
+          "%s", log);
+    CHECK(count_lines(log, "fit:") == 1, "b fits 64 bits: %s", log);
+    tm_free(m);
+
+    /* A closed gate above a hart's clock (the hart is put on c by reaching in, as C3's
+     * uam_hart_set_clock will). */
+    m = tm_new(&uam_isa_rv32);
+    root = uam_machine_clock(m);
+    a = uam_clock_node(m, "a", root, 1, 2);
+    b = uam_clock_node(m, "b", root, 1, 2);
+    c = uam_clock_node(m, "c", a, 1, 1);
+    CHECK(uam_clock_gate(a, false) == UAM_OK && uam_clock_gate(b, false) == UAM_OK,
+          "gates closed before sealing");
+    uam_machine_cpu(m, 0)->clock = c;
+    log = seal_refused(uam_machine_world(m), "a gate above a hart's clock");
+    CHECK(HAS_LINE(log, "fit:", "main/a (clock-node)", "main/hart0 (rv32imac)", "gate"), "%s", log);
+    CHECK(count_lines(log, "fit:") == 1, "b's gate is above no hart's clock: %s", log);
+    tm_free(m);
+
+    /* All fit: sealed, and the node's brick listed. */
+    m = tm_new(&uam_isa_rv32);
+    root = uam_machine_clock(m);
+    a = uam_clock_node(m, "a", root, 2, 3);
+    CHECK(a && uam_clock_gate(a, false) == UAM_OK && tm_seal(m), "a gated node seals");
+    CHECK(uam_machine_find(m, "a") == &a->brick && a->brick.type->kind == UAM_KIND_CLOCK
+          && !strcmp(a->brick.type->type, "clock-node"), "listed as a clock-node");
+    log_capture();
+    CHECK(!uam_clock_node(m, "late", root, 1, 1), "no node after sealing");
+    log = log_release();
+    CHECK(strstr(log, "late") && strstr(log, "sealed"), "refused: %s", log);
+    tm_free(m);
+}
+
 /* Several refusals, all reported; a refused world joined nothing, ran nothing, and takes
  * nothing more. */
 static void test_refused(void)
@@ -803,6 +882,7 @@ int main(void)
     test_byte_order();
     test_phases();
     test_fit_rules();
+    test_clock_nodes();
     test_refused();
     test_after();
     test_unsealed();

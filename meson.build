@@ -77,7 +77,7 @@ analysis_src = files('analysis/cov.c', 'analysis/cmp.c', 'analysis/frames.c')
 loader_src = files('src/loader/loader.c')
 machine_src = files('src/machine/machine.c', 'src/machine/world.c', 'src/machine/world_link.c',
   'src/machine/turn_runner.c', 'src/machine/backend.c',
-  'src/machine/handles.c', 'src/machine/seal.c', 'src/machine/wire.c', 'src/machine/port.c', 'src/machine/snapshot.c', 'src/machine/guard.c',
+  'src/machine/handles.c', 'src/machine/clock_node.c', 'src/machine/seal.c', 'src/machine/wire.c', 'src/machine/port.c', 'src/machine/snapshot.c', 'src/machine/guard.c',
   'src/machine/frames.c', 'src/machine/heap.c', 'src/machine/uninit.c', 'src/machine/rules.c',
   'src/machine/mmio_rule.c', 'src/machine/instrument.c', 'src/machine/name.c',
   'src/machine/coverage.c', 'src/machine/hart_tools.c', 'src/machine/reset_domain.c')

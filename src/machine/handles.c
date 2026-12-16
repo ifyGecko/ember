@@ -497,8 +497,9 @@ void uam_space_remove_dma_observer(uam_space *s, int id) { uam_bus_remove_dma_ob
 uam_status uam_clock_set_hz(uam_clock *c, uint64_t hz)
 {
     uam_machine *m = c ? c->brick.machine : NULL;
-    if (!c || !hz) {
+    if (!c || !hz || c->parent) {
         uam_log(UAM_LOG_ERROR, "machine", "setting a clock's rate: %s", !c ? "no clock"
+                : c->parent ? "a clock node's rate is its ratio (uam_clock_node_set)"
                 : "a rate is at least 1 tick per second");
         return UAM_ERR_INVALID;
     }
@@ -512,12 +513,45 @@ uam_status uam_clock_set_hz(uam_clock *c, uint64_t hz)
     return UAM_OK;
 }
 
-uint64_t uam_clock_hz(const uam_clock *c) { return c->hz; }
+uint64_t uam_clock_hz(const uam_clock *c)
+{
+    if (!c->parent)
+        return c->hz;
+    uint64_t num, den;
+    uam_clock_rate(c, &num, &den);
+    return num / den;
+}
 
-uint64_t uam_clock_now(const uam_clock *c)                    { return uam_sched_now(c->sched); }
-void     uam_clock_arm(uam_clock *c, uam_timer *t, uint64_t when) { uam_timer_arm(c->sched, t, when); }
-void     uam_clock_cancel(uam_clock *c, uam_timer *t)         { uam_timer_cancel(c->sched, t); }
-uint64_t uam_clock_next(const uam_clock *c)                   { return uam_sched_next(c->sched); }
+/* The root's paths are today's; a node's count and deadlines are the scheduler's
+ * conversions (sched.h). */
+uint64_t uam_clock_now(const uam_clock *c)
+{
+    const uint64_t now = uam_sched_now(c->sched);
+    return c->parent ? uam_clock_count_at(c, now) : now;
+}
+
+void uam_clock_arm(uam_clock *c, uam_timer *t, uint64_t when)
+{
+    if (c->parent) {
+        uam_sched_arm_on(c->sched, c, t, when);
+        return;
+    }
+    uam_timer_arm(c->sched, t, when);
+    t->clock = NULL;
+}
+
+void uam_clock_cancel(uam_clock *c, uam_timer *t) { uam_timer_cancel(c->sched, t); }
+
+uint64_t uam_clock_next(const uam_clock *c)
+{
+    if (!c->parent)
+        return uam_sched_next(c->sched);
+    uint64_t due = UINT64_MAX;
+    for (const uam_timer *t = c->sched->head; t; t = t->next)
+        if (t->clock == c && t->due < due)
+            due = t->due;
+    return due;
+}
 void     uam_clock_skip_to(uam_clock *c, uint64_t when)       { uam_sched_skip_to(c->sched, when); }
 
 uint64_t uam_clock_next_other(const uam_clock *c, const uam_timer *t)

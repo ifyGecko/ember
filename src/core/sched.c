@@ -270,7 +270,7 @@ uint64_t uam_clock_tick_of(const uam_clock *c, uint64_t cnt)
 
 void uam_sched_arm_on(uam_sched *s, uam_clock *c, uam_timer *t, uint64_t due)
 {
-    const uint64_t when = c->running ? uam_clock_tick_of(c, due) : UAM_SCHED_TIME_MAX;
+    const uint64_t when = c->running ? uam_clock_tick_of(c, due) : UAM_SCHED_PARKED;
     uam_timer_arm(s, t, when);
     t->clock = c;
     t->due = due;
@@ -300,7 +300,7 @@ static bool retime(uam_sched *s, const uam_clock *x)
     while (moved) {
         uam_timer *t = moved;
         moved = t->next;
-        t->when = t->clock->running ? uam_clock_tick_of(t->clock, t->due) : UAM_SCHED_TIME_MAX;
+        t->when = t->clock->running ? uam_clock_tick_of(t->clock, t->due) : UAM_SCHED_PARKED;
         insert(s, t);
     }
     const bool changed = s->head != old_head || (s->head ? s->head->when : UINT64_MAX) != old_when;

@@ -21,6 +21,19 @@
  * A timer is embedded in its owner (a device) and saved with it (state.h:
  * uam_state_put_timer / uam_state_get_timer).
  *
+ * Clock nodes. The machine's clock (uam_machine_clock) is the root: the machine's
+ * timeline, in ticks. A board may derive clocks from it, on any machine: a clock node
+ * has a parent (the root or another node), a multiplier and a divider (its rate is its
+ * parent's times mul / div) and a gate. No clock runs faster than the root, so every
+ * cycle of every clock ends on a distinct tick of the root. A node counts its own cycles:
+ * uam_clock_now is its count, and a timer armed on it is armed for a count of it, which
+ * the machine's one scheduler orders on the timeline. A node's ratio, gate and parent may
+ * change at any time, sealed or not; its count is continuous across a change (the cycle
+ * in progress restarts at the change) and stands while a gate on its path is closed, and
+ * every timer armed on it or below it keeps its count and moves to the tick at which the
+ * clock reaches it, exactly (integer arithmetic, no remainder carried). A device that
+ * counts the cycles of its clock therefore needs nothing when its rate changes.
+ *
  * Dependencies: common.h.
  */
 #ifndef UAM_CLOCK_H
@@ -28,18 +41,19 @@
 
 #include "uam/common.h"
 
-typedef struct uam_clock uam_clock;
-typedef struct uam_timer uam_timer;
+typedef struct uam_clock   uam_clock;
+typedef struct uam_timer   uam_timer;
+typedef struct uam_machine uam_machine;
 typedef void (*uam_timer_fn)(void *ctx);
 
 struct uam_timer {              /* the clock's to link and unlink: owners read nothing here */
-    uint64_t     when;   /* absolute tick of the machine's timeline (its clock) */
+    uint64_t     when;   /* absolute tick of the machine's timeline (the root clock) */
     uam_timer_fn fn;
     void        *ctx;
     bool         armed;
     uam_timer   *next;   /* sorted by when, ties in the order armed; owned by the clock */
-    uam_clock   *clock;  /* the clock it was last armed on; NULL: the machine's clock */
-    uint64_t     due;    /* its deadline in that clock's count; unused on the machine's */
+    uam_clock   *clock;  /* the clock it was last armed on; NULL: the root */
+    uint64_t     due;    /* its deadline in that clock's count; unused on the root */
 };
 
 /* The virtual-time horizon: time saturates here, and a run stops (UAM_STOP_TIME_LIMIT)
@@ -51,20 +65,51 @@ struct uam_timer {              /* the clock's to link and unlink: owners read n
  * when a re-initialised timer that is still linked is armed again. */
 void     uam_timer_init(uam_timer *t, uam_timer_fn fn, void *ctx);
 
-/* The clock's rate: ticks per emulated second. A parameter of the clock, set before
- * sealing (UAM_ERR_SEALED after it; 0 is refused with UAM_ERR_INVALID); a machine's clock
- * has UAM_CLOCK_DEFAULT_HZ unless its board sets another. */
+/* The root's rate: ticks per emulated second. A parameter of the machine's clock, set
+ * before sealing (UAM_ERR_SEALED after it; 0 is refused with UAM_ERR_INVALID); a
+ * machine's clock has UAM_CLOCK_DEFAULT_HZ unless its board sets another. On a clock node
+ * UAM_ERR_INVALID: its rate is its ratio. uam_clock_hz is any clock's rate rounded down. */
 #define UAM_CLOCK_DEFAULT_HZ UINT64_C(100000000)
 uam_status uam_clock_set_hz(uam_clock *c, uint64_t hz);
 uint64_t   uam_clock_hz(const uam_clock *c);
 
-/* The clock's time now, in ticks. A device serving an access asks uam_device_now
- * (device.h) instead: the time of that access. */
+/* The clock's count now: the root's ticks, a node's cycles. A device serving an access
+ * asks uam_device_now (device.h) instead: the time of that access. */
 uint64_t uam_clock_now(const uam_clock *c);
-/* Arm `t` for the absolute tick `when` (re-arming an armed timer moves it); cancel it. */
+/* Arm `t` for the count `when` of clock c, absolute (re-arming an armed timer moves it,
+ * to this clock if it was on another); cancel it. */
 void     uam_clock_arm(uam_clock *c, uam_timer *t, uint64_t when);
 void     uam_clock_cancel(uam_clock *c, uam_timer *t);
-/* The earliest armed deadline, or UINT64_MAX if none. */
+/* The root: the earliest armed deadline of the machine, on the timeline. A node: the
+ * earliest count a timer is armed for on it. UINT64_MAX if none. */
 uint64_t uam_clock_next(const uam_clock *c);
+
+/* ---- Clock nodes (above) ----
+ * uam_clock_node places a node named `name` in m, below `parent` (a clock of m), at
+ * parent * mul / div (mul, div >= 1), its gate open; before sealing (NULL, logged, if
+ * refused). Sealing refuses a node whose parent is of another machine or whose parents
+ * form a cycle, a clock faster than the root, a ratio whose terms (the product of the
+ * multipliers over the product of the dividers on its path, reduced, and its rate in Hz)
+ * do not fit 64 bits, and a hart's clock with a closed gate above it.
+ *
+ * Any time, sealed or not: a node's new ratio to its parent, its gate, its parent. After
+ * sealing a change takes effect at the timeline's now and rescales every timer armed on
+ * the node and below it; refused with UAM_ERR_INVALID, changing nothing, where the result
+ * would not seal (zero terms, a clock faster than the root, terms beyond 64 bits, a gate
+ * closed above a hart's clock, a parent of another machine or below the node), and on
+ * the root, whose rate is its hz. A refusal after sealing is the guest's doing and is
+ * logged at the debug level; the device that asked decides what its register reads back. */
+uam_clock *uam_clock_node(uam_machine *m, const char *name, uam_clock *parent, uint32_t mul,
+                          uint32_t div);
+uam_status uam_clock_node_set(uam_clock *c, uint32_t mul, uint32_t div);
+uam_status uam_clock_gate(uam_clock *c, bool running);
+uam_status uam_clock_node_set_parent(uam_clock *c, uam_clock *parent);
+
+/* ---- Every clock ---- */
+/* Its parent; NULL: the root. */
+uam_clock *uam_clock_parent(const uam_clock *c);
+/* Its exact rate in Hz, num / den reduced (the root's: hz / 1); 0 / 1 for a node whose
+ * ratio does not fit (before sealing refuses it). */
+void       uam_clock_rate(const uam_clock *c, uint64_t *num, uint64_t *den);
 
 #endif /* UAM_CLOCK_H */

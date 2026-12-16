@@ -38,7 +38,7 @@
  * A stopped clock's count stands at c0. A change of a node's ratio, gate or parent at T
  * gives it and every clock below it a new epoch at T (c0 = count(T) under the old ratio:
  * a cycle in progress restarts) and moves every armed timer on them to the tick of its
- * `due` under the new epoch (UAM_SCHED_TIME_MAX while stopped: parked), taken out and put
+ * `due` under the new epoch (UAM_SCHED_PARKED while stopped), taken out and put
  * back in order of (new `when`, old position), so that ties keep their order.
  *
  * Dependencies: common.h, clock.h, brick.h.
@@ -82,6 +82,12 @@ struct uam_clock {
     uint64_t   t0, c0;         /* its epoch: root tick and count */
     char      *name;           /* a node's, owned */
 };
+
+/* The deadline of a timer on a stopped clock: parked, still in the list and still saved,
+ * converted again when the clock runs. Beyond the time horizon (clock.h), so that it never
+ * fires, and the scheduler's "no deadline", so that a machine whose harts wait with only
+ * parked timers is seen waiting on nothing. */
+#define UAM_SCHED_PARKED UINT64_MAX
 
 /* A setting being tried on node `x` (NULL: none): the path walk reads these for x instead
  * of its own. */

@@ -59,6 +59,11 @@ struct uam_space {             /* type "bus"; the machine's first is named "bus"
 
 /* struct uam_clock, the machine's clock and its clock nodes as bricks: sched.h. */
 
+/* Clock nodes (clock_node.c): sealing derives each node's ratio and starts its epoch, once
+ * every join is carried out and before the bricks' seal ops; the machine going frees them. */
+void uam_machine_clocks_seal(uam_machine *m);
+void uam_machine_clocks_free(uam_machine *m);
+
 /* What a tool asked of the world before it was sealed (uam_world_require), checked again
  * at sealing. */
 typedef struct uam_world_need_rec {

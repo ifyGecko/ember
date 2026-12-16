@@ -5,7 +5,10 @@
  * worth, the number of ticks per emulated second (e.g. 1000000000: one instruction is a
  * nanosecond), and the board states it once on its clock. A device with its own input
  * clock (an 8254 at 1.193182 MHz, an ACPI timer at 3.579545 MHz) converts with these
- * helpers through the clock it counts on, exactly and without drift.
+ * helpers through the clock it counts on, exactly and without drift as long as that
+ * clock's rate never changes and is a whole number of Hz (uam_clock_hz is the rate
+ * rounded down): every clock a board does not reprogram. A device on a clock node whose
+ * ratio changes at run time (clock.h) counts that clock's cycles (uam_clock_now) instead.
  */
 #ifndef UAM_DEV_CLOCK_H
 #define UAM_DEV_CLOCK_H

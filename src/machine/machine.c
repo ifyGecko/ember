@@ -687,6 +687,7 @@ void uam_machine_destroy(uam_machine *m)
         n = b->next;
         uam_reset_domain_free(b);
     }
+    uam_machine_clocks_free(m);   /* the clock nodes, whose bricks were on the list */
     m->n_wires = 0;
     m->bricks = m->bricks_last = m->sealed_upto = NULL;
     for (uint32_t i = 0; i < m->n_joins; i++)
