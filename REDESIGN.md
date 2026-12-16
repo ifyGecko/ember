@@ -5946,6 +5946,36 @@ over the instruction clock 1.2 % on the kernels (worst 9.3 %), 2.0 % on the OS i
 within 0.5 % except the MIPS OS images at 2 %, a layout effect (the reference with the
 same code shift is as slow).
 
+**C5 landed** (2026-12-16, ABI 62): the 8051's machine cycles on a cycle clock. `ef31f46`
+the model's timing column (`uam_mcs51_config.timing`, last, in the struct's tail padding:
+its size, 32, and offsets unchanged; `UAM_MCS51_TIMING_NONE` or `_CLASSIC`, and
+`uam_mcs51_osc_per_cycle`, the column's divider); `7fb1eb6` the classic column, an opcode
+map in the lifter (`mcs51_cycles[column][256]`, room for C6's), set on the IMARK by
+`uam_cost` only where the block charges costs, and `test_cycles_mcs51`; `f1a231c`,
+`77fbf38` `-o clock=insn|cycle|unit` and `-o osc=` on `mcs51-ref`: on `cycle` the root is
+the oscillator (11059200 Hz by default, the classic crystal), `hart0.clock` its twelfth,
+the timer block on that clock; `dd4c0d6` the pin checks what the options build; `be5eb6a`
+`selftest-cycles` (a sequence of 134 machine cycles timed by Timer 0, summed by hand per
+line, and a delay loop of 2067 cycles ending in 10 Timer 0 interrupts), with rows on the
+8051 and 8052 models. The pin's table was transcribed apart from the lifter's, from the
+manual's instruction list rather than an opcode map: the two agree on all 255 defined
+opcodes, and the firmware's measurement agrees with both. As landed: the CIP-51 model
+names no column yet and `clock=cycle` refuses it; `osc` sets the root on every clock,
+and without it `insn` and `unit` keep the machine's default rate; 0xA5 is charged one
+cycle; interrupt entry costs no cycles (the part's hardware call takes two), which the
+firmware's interrupt count does not depend on; a row that chooses its clock gets no
+`cutu-` or `cycles-` twin. The identity gate's 176 files and the emitted code's 126 of
+c56af8d's rows are identical (8 and 4 new), and the cut, cycles and jitdiff output too.
+Default speed within noise: OS images x86 1.003, ppc 0.997, mips 1.007 (one of four
+placements 2 to 5 % slower; a reference padded to the same text addresses did not
+reproduce it); kernels 1.002; fuzz rv32 havoc 1.005. **19.15's 8051 fuzz bar is not
+met:** on `clock=cycle` the fuzz target runs at 0.72 of the instruction clock's havoc
+throughput (i2s 0.74, trim 0.55). Two parts of C3's and C4's mechanism make it: the
+timeline shadowing the hart's cycles at 1/12 (every bridge and helper call makes it
+follow; the same table at ratio 1 reaches 0.95 on havoc), and the instruction bound
+read as a time bound, which stops blocks part-way when costs exceed one, so blocks start
+at new pcs (251 translations against 78 on the same inputs). For the checkpoint.
+
 C1 and C2 are independent of the JIT and land before anything a guest can see. The ABI
 moves in C1, C2, C3, C5 and C7 (five times; C5 and C7 only if a model config gains its
 member, 19.5); each takes the next number when it lands. Step 5 left the ABI at 58, so
