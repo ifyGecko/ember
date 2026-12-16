@@ -741,6 +741,17 @@ if have_mcs51
     ['mcs51-selftest-cip51', uam_run, 'mcs51-ref', fw_mcs51['selftest-cip51'],
      ['777', '265100', '265400', '--', '-o', 'model=cip51']],
   ]
+  # On a cycle clock (REDESIGN 19.12): the instruction timing measured with Timer 0, and
+  # the self-test with its timers counting machine cycles.
+  cycle = ['-o', 'clock=cycle']
+  foreach m : ['8051', '8052']
+    runs += [['mcs51', 'selftest-cycles-' + m, uam_run, ['-b', 'mcs51-ref', '-o', 'model=' + m, '--stats'] + cycle,
+              fw_mcs51['selftest-cycles'], both]]
+    runs += [['mcs51', 'selftest-' + m + '-cycle', uam_run, ['-b', 'mcs51-ref', '-o', 'model=' + m, '--stats'] + cycle,
+              fw_mcs51['selftest-' + m], both]]
+    snapshots += [['mcs51-selftest-cycles-' + m, uam_run, 'mcs51-ref', fw_mcs51['selftest-cycles'],
+                   ['1', '300', '420', '470', '900', '1600', '1910', '--', '-o', 'model=' + m] + cycle]]
+  endforeach
 endif
 if have_mcs51_fuzz
   fuzzes += [['mcs51', 'mcs51-ref', [fw_mcs51_fuzz[0].full_path()], no_traps, [fw_mcs51_fuzz]]]
@@ -978,9 +989,12 @@ foreach s : snapshots
   endforeach
   if not s[0].startswith('example-') and not smp
     test('cut-' + s[0], test_cut, args: [s[0], s[2], s[3]] + extra, suite: 'cut', kwargs: std)
-    # the same row on a unit-cost cycle clock (-o clock=unit): its cycles are cut too
-    test('cutu-' + s[0], test_cut, args: [s[0], s[2], s[3]] + extra + ['-o', 'clock=unit'],
-      suite: 'cut', kwargs: std)
+    # the same row on a unit-cost cycle clock (-o clock=unit): its cycles are cut too; a
+    # row that chooses its clock is cut on that clock alone
+    if not ('clock=cycle' in extra)
+      test('cutu-' + s[0], test_cut, args: [s[0], s[2], s[3]] + extra + ['-o', 'clock=unit'],
+        suite: 'cut', kwargs: std)
+    endif
   endif
 endforeach
 # Unit-cost equivalence (REDESIGN 19.16): each of those rows on a cycle clock charging one
@@ -1002,7 +1016,7 @@ foreach s : snapshots
   foreach a : extra
     smp = smp or a.startswith('cpus=')
   endforeach
-  if not s[0].startswith('example-') and not smp
+  if not s[0].startswith('example-') and not smp and not ('clock=cycle' in extra)
     test('cycles-' + s[0], test_unit_cost, args: [s[0], s[2], s[3]] + extra, suite: 'cycles',
       kwargs: std)
   endif

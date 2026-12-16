@@ -1,6 +1,8 @@
 # The 8051 self-test, once per mcs51-ref model (boards/mcs51_ref.c), assembled with as31:
 # the common part, the model's part and the generated arithmetic vectors, as one source.
 # The CIP-51 image also carries three code banks (bank.asm, laid out by mkimage.py).
+# selftest-cycles.asm, on its own: the instruction timing, measured with Timer 0 (on
+# mcs51-ref with -o clock=cycle).
 # The fuzz target is built with SDCC: fuzztarget.bin and its symbols (fuzztarget.bin.syms,
 # for tests/fuzz/fuzz-check.sh).
 
@@ -45,6 +47,9 @@ if have_mcs51
       input: [mcs51_main['cip51'], mcs51_banks],
       depend_files: files('mkimage.py'),
       command: [python, files('mkimage.py'), '@OUTPUT@', '@INPUT@']),
+    'selftest-cycles': custom_target('mcs51-selftest-cycles',
+      output: 'selftest-cycles.bin', input: 'selftest-cycles.asm',
+      command: [as31_cmd, '@OUTPUT@', '@INPUT@', '-Fbin']),
   }
   foreach name, t : fw_mcs51
     firmware_all += t
