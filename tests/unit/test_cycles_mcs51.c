@@ -23,7 +23,8 @@
  * against a second table, cycles_cip51_manual.inc, the test's own transcription of the
  * CIP-51 instruction set summary (clocks not taken / taken), from five states between
  * which every conditional branch goes both ways; whether it went is read from the pc it
- * left (every operand byte 5: a relative target five bytes on).
+ * left (every operand byte 5: a relative target five bytes on). And on clock=cycle
+ * mcs51-ref puts its timers on a node at a twelfth of the system clock.
  */
 #include <stdio.h>
 #include <stdlib.h>
@@ -500,6 +501,21 @@ static void test_board(void)
         } else {
             CHECK(tc == root, "clock=%s: the timers on the root", cases[i].clock);
         }
+        uam_world_free(w);
+    }
+    uam_world *w = board("cip51", "cycle", NULL);
+    CHECK(w, "cip51 on clock=cycle builds");
+    if (w) {
+        uam_machine *m = uam_world_machine(w, 0);
+        uam_clock *root = uam_machine_clock(m), *hc = uam_hart_clock(uam_machine_hart(m, 0));
+        uam_clock *tc = uam_device_clock(uam_device_of(uam_machine_find(m, "timer")));
+        uint64_t num, den;
+        uam_clock_rate(hc, &num, &den);
+        CHECK(uam_clock_hz(root) == 11059200 && hc != root && num == 11059200 * den,
+              "cip51: the hart's clock at the system clock, %llu / %llu", ULL(num), ULL(den));
+        uam_clock_rate(tc, &num, &den);
+        CHECK(tc != hc && tc != root && uam_clock_parent(tc) == root && num * 12 == 11059200 * den,
+              "cip51: the timers on a node at a twelfth of it, %llu / %llu", ULL(num), ULL(den));
         uam_world_free(w);
     }
     CHECK(!board("8052", "cycle", "0"), "osc=0 refused");

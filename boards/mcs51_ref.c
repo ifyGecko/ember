@@ -27,10 +27,13 @@
  *   insn   the machine's instruction clock: every instruction one tick, the timers
  *          counting instructions
  *   cycle  the oscillator is the root clock, at osc (default 11059200 Hz, the classic
- *          crystal for standard serial rates); the hart counts machine cycles on a cycle
- *          clock "hart0.clock" of the model's divider (12 oscillator periods), each
- *          instruction charged from the model's timing column (uam/isa/mcs51.h), and
- *          Timer 0/1 count those machine cycles. A model without a column (cip51) is
+ *          crystal for standard serial rates); the hart counts cycles on a cycle clock
+ *          "hart0.clock" of the model's divider, each instruction charged from the
+ *          model's timing column (uam/isa/mcs51.h). 8051 and 8052: machine cycles of 12
+ *          oscillator periods, and Timer 0/1 count those machine cycles. cip51: system
+ *          clocks, the oscillator's own rate, and Timer 0/1 count a twelfth of them, on
+ *          a clock node "timer.clock" (the timers' prescaler as the part has it at reset;
+ *          its clock-control register is not modelled). A model without a column is
  *          refused.
  *   unit   a cycle clock at the root's own rate, one cycle per instruction, every device
  *          where it is (boards.h, uam_board_clock_option)
@@ -125,6 +128,10 @@ static uam_status clock_options(uam_machine *m, const uam_board_config *cfg, con
         return UAM_ERR_INVALID;
     if ((st = uam_hart_set_clock(h, mc)) != UAM_OK || (st = uam_hart_set_unit_cost(h, false)) != UAM_OK)
         return st;
+    if (md->cfg->timing == UAM_MCS51_TIMING_CIP51) {   /* Timer 0/1 count system clocks / 12 */
+        uam_clock *tc = uam_clock_node(m, "timer.clock", uam_machine_clock(m), 1, 12);
+        return tc ? uam_device_set_clock(timer, tc) : UAM_ERR_INVALID;
+    }
     return uam_device_set_clock(timer, mc);   /* Timer 0/1 count machine cycles */
 }
 
