@@ -8,6 +8,7 @@
 #include <stdlib.h>
 
 #include "uam/sched.h"
+#include "uam/hot.h"
 
 void uam_sched_init(uam_sched *s, const uint64_t *icount)
 {
@@ -108,11 +109,13 @@ void uam_sched_cancel_all(uam_sched *s)
     }
 }
 
+UAM_HOT("70_sched")
 uint64_t uam_sched_next(const uam_sched *s)
 {
     return s->head ? s->head->when : UINT64_MAX;
 }
 
+UAM_HOT("70_sched")
 unsigned uam_sched_run_due(uam_sched *s)
 {
     unsigned fired = 0;

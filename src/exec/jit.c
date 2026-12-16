@@ -40,6 +40,7 @@ void     uam_jit_run_cycles(uam_jit *j, const uam_block *blk, uint64_t *t, uam_j
 #include "../ir/ir_eval.h"
 #include "execops.h"
 #include "uam/sched.h"
+#include "uam/hot.h"
 
 /* ---- C bridges ----------------------------------------------------------------- */
 
@@ -48,6 +49,7 @@ void     uam_jit_run_cycles(uam_jit *j, const uam_block *blk, uint64_t *t, uam_j
  * new level) before the next block, so stop chaining. A helper may change cpu->priv
  * without an exit request (an exception return); a timer armed earlier usually
  * requests an exit too (the machine's scheduler kick). */
+UAM_HOT("30_jit")
 static void chain_check(uam_jit_ctx *jc)
 {
     if (jc->cpu->bus->direct_gen != jc->dgen || jc->cpu->bus->write_gen != jc->wgen
@@ -82,6 +84,7 @@ static int jit_fault(uam_jit_ctx *jc, uam_status st, uint64_t addr, uint32_t xf,
  * and ROMD pages are never cached. On a hart whose caches are kept (cpu.h, dtlb_scope) the
  * answer's scope is noted beside the entry.
  */
+UAM_HOT("30_jit")
 static void dtlb_fill(uam_jit_ctx *jc, uint64_t addr, uint32_t flags, unsigned size, bool write)
 {
     uam_cpu *cpu = jc->cpu;
@@ -185,6 +188,7 @@ static void dtlb_enter(uam_jit *j)
     j->dtlb_used[s] = ++j->dtlb_clock;
 }
 
+UAM_HOT("30_jit")
 int jit_br_load(uam_jit_ctx *jc, uint64_t addr, uint32_t flags, uint32_t size)
 {
     uint32_t xf = 0;
@@ -200,6 +204,7 @@ int jit_br_load(uam_jit_ctx *jc, uint64_t addr, uint32_t flags, uint32_t size)
     return 0;
 }
 
+UAM_HOT("30_jit")
 int jit_br_store(uam_jit_ctx *jc, uint64_t addr, uint64_t val, uint32_t flags, uint32_t size)
 {
     uint32_t xf = 0;
@@ -254,6 +259,7 @@ static int jit_fault_simple(uam_jit_ctx *jc, uam_exc_kind kind, uint64_t tval)
     return 1;
 }
 
+UAM_HOT("30_jit")
 int jit_br_sysrd(uam_jit_ctx *jc, uint32_t id)
 {
     uint64_t v = 0;
@@ -268,6 +274,7 @@ int jit_br_sysrd(uam_jit_ctx *jc, uint32_t id)
     return 0;
 }
 
+UAM_HOT("30_jit")
 int jit_br_syswr(uam_jit_ctx *jc, uint32_t id, uint64_t val)
 {
     uam_cpu *cpu = jc->cpu;
@@ -279,6 +286,7 @@ int jit_br_syswr(uam_jit_ctx *jc, uint32_t id, uint64_t val)
 }
 
 /* Arguments and result masked to their declared widths, as the interpreter does. */
+UAM_HOT("30_jit")
 int jit_br_helper(uam_jit_ctx *jc, uint32_t id, uint64_t a, uint64_t b, uint64_t c)
 {
     const uam_helper_desc *hd = &jc->helpers->desc[id];
@@ -1439,6 +1447,7 @@ bool uam_jit_compile(uam_jit *j, uam_block *blk)
  * must be in the code placed since the arena was last recycled, and be such a jump:
  * anything else would be a JIT bug that writes into code it does not own, silently, so
  * it stops the process instead. */
+UAM_HOT("30_jit")
 static void link_direct(const uam_jit *j, const jit_slot *s, const uint8_t *target)
 {
     uint8_t *site = (uint8_t *)(uintptr_t)s->entry;
@@ -1499,6 +1508,7 @@ static uint64_t key_epoch(uam_jit *j, unsigned priv, uint64_t code)
     return j->epoch_last;
 }
 
+UAM_HOT("30_jit")
 void uam_jit_run(uam_jit *j, const uam_block *blk, uint64_t *temps, uam_jit_chain *chain,
                  uam_block_result *res)
 {

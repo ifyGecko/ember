@@ -13,9 +13,18 @@
 
 #include "jit.h"
 #include "spin.h"
+#include "uam/hot.h"
 
 #ifndef UAM_RUN_CYCLES
 #define UAM_RUN_CYCLES 0
+#endif
+
+/* The instruction clock's run loop and what it calls per block are the run's hot path
+ * (hot.h); the cycle unit's copies stay where its object puts them. */
+#if UAM_RUN_CYCLES
+#define RUN_HOT
+#else
+#define RUN_HOT UAM_HOT("10_run")
 #endif
 
 #define DEFAULT_MAX_BLOCK_INSNS 32u
@@ -70,6 +79,7 @@ const char *uam_exc_kind_str(uam_exc_kind k)
 
 /* uam_tcache_page_fn: the physical page a block at pc fetches its page i from now (the
  * first instruction's page, and the next page for a block that crosses into it). */
+RUN_HOT
 static bool block_page(void *ctx, uint64_t pc, unsigned i, uint64_t *page, uint8_t *scope)
 {
     uam_exec *x = ctx;
@@ -1177,6 +1187,7 @@ static uint64_t spin_passes(const uam_cpu *cpu, const uam_block *blk, const uint
  * clock (run_loop.inc). Each form in a unit of its own: this one is compiled exactly as
  * before, the compiler deciding what to inline into it with one caller of each helper in
  * view. */
+RUN_HOT
 static uam_stop_reason run_loop(uam_exec *x, uint64_t limit, uint64_t tlimit, bool smp)
 {
     const bool cyc = UAM_RUN_CYCLES;

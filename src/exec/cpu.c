@@ -9,6 +9,7 @@
 #include "uam/exec.h"
 #include "uam/isa.h"
 #include "uam/world.h"
+#include "uam/hot.h"
 
 /* One call round over cpu->obs: every observer with callback `cb` gets the event. */
 #define OBSERVE(cpu, cb, ...) do {                                              \
@@ -73,6 +74,7 @@ static uint64_t dtlb_drop(uam_cpu *cpu, uint64_t vaddr)
     return dropped;
 }
 
+UAM_HOT("20_cpu")
 void uam_cpu_xlate_changed_page(uam_cpu *cpu, uint64_t vaddr)
 {
     cpu->xlate_pages++;

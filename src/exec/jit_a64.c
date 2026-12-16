@@ -40,6 +40,7 @@
 
 #include <stdlib.h>
 #include <string.h>
+#include "uam/hot.h"
 
 /* ---- the compiler ------------------------------------------------------ */
 
@@ -1987,6 +1988,7 @@ bool jit_host_link_site(const uint8_t *site)
     return (in & 0xFC000000u) == 0x14000000u;                 /* b */
 }
 
+UAM_HOT("40_jit_host")
 void jit_host_link(uint8_t *site, const uint8_t *target)
 {
     /* site is a b: to the next instruction, the miss path, when unlinked */

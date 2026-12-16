@@ -8,6 +8,7 @@
 
 #include "uam/bus.h"
 #include "uam/device.h"
+#include "uam/hot.h"
 
 /* bus maps dev. A device placed in no machine (a register view) learns the machine whose
  * spaces map it, where uam_device_access looks for its record; buses of a second machine
@@ -531,6 +532,7 @@ static bool shadowed(const uam_bus *bus, uint32_t upto, uint64_t base, uint64_t 
  * whole access. RES_SPLIT: the access spans regions (serve it bytewise).
  * RES_NONE: nothing is mapped at any of its bytes.
  */
+UAM_HOT("60_bus")
 static res_kind resolve(uam_bus *bus, uint64_t addr, unsigned size, hit *h)
 {
     const uint64_t page = addr & UAM_PAGE_MASK;
@@ -605,6 +607,7 @@ static res_kind resolve(uam_bus *bus, uint64_t addr, unsigned size, hit *h)
     return RES_ONE;
 }
 
+UAM_HOT("60_bus")
 const uam_region *uam_bus_find(const uam_bus *bus, uint64_t addr)
 {
     return winner(bus, addr, NULL);
@@ -855,6 +858,7 @@ static uint64_t line_mask(uint64_t off, uint64_t len)
 
 /* Bytes [off, off+len) of r's backing store changed. A page with translated
  * code loses it (new generation, hook) when a written line holds code. */
+UAM_HOT("60_bus")
 static void note_write(uam_bus *bus, uam_region *r, uint64_t off, uint64_t len)
 {
     /* The region's copies of the store's arrays: the store itself only when code changes. */
@@ -888,6 +892,7 @@ static void note_code_change(uam_bus *bus, uam_region *r, uint64_t off)
 }
 
 /* Mark the pages of r's backing store in [off, off+len) dirty (len > 0). */
+UAM_HOT("60_bus")
 static void mark_dirty(uam_region *r, uint64_t off, uint64_t len)
 {
     for (uint64_t p = off >> UAM_PAGE_SHIFT; p <= (off + len - 1) >> UAM_PAGE_SHIFT; p++) {
@@ -967,6 +972,7 @@ void uam_bus_remove_dev_observer(uam_bus *bus, int id)
     uam_subs_remove(&bus->dev_obs, id);
 }
 
+UAM_HOT("60_bus")
 uam_status uam_bus_read(uam_bus *bus, uint64_t addr, unsigned size, unsigned attrs, uint64_t *val)
 {
     if (!valid_size(size))
@@ -1057,6 +1063,7 @@ static inline void digest_dev_write(uam_bus *bus, uint64_t addr, unsigned size, 
     bus->dev_digest = d ^ (d >> 29);
 }
 
+UAM_HOT("60_bus")
 uam_status uam_bus_write(uam_bus *bus, uint64_t addr, unsigned size, unsigned attrs, uint64_t val)
 {
     if (!valid_size(size))
@@ -1601,6 +1608,7 @@ void uam_bus_mark_code(uam_bus *bus, uint64_t addr)
     uam_bus_mark_code_range(bus, addr & UAM_PAGE_MASK, UAM_PAGE_SIZE);
 }
 
+UAM_HOT("60_bus")
 static uint8_t *page_host(uam_bus *bus, uint64_t paddr, bool write, const uint64_t **lines)
 {
     const uint64_t page = paddr & UAM_PAGE_MASK;

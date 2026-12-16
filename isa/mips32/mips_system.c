@@ -40,6 +40,7 @@
 
 #include "mips.h"
 #include "uam/wire.h"
+#include "uam/hot.h"
 
 /* ------------------------------------------------------------------------ */
 /* Register descriptors                                                      */
@@ -163,6 +164,7 @@ static unsigned effective_mode(const mips_state *s)
 
 /* Call after any change to Status: keeps cpu->priv (which tags translated
  * code) current, and reports ERL changes, which remap kuseg. */
+UAM_HOT("80_mips")
 static void mode_update(uam_cpu *cpu)
 {
     mips_state *s = mips_st(cpu);
@@ -291,6 +293,7 @@ static const uam_mips_port_eic_ops eic_ops = { .request = uam_mips_eic_input };
 #define CONTEXT_PTE    0xFF800000u  /* PTEBase; BadVPN2 is bits 22:4 */
 
 /* Index of the entry matching va under the current ASID, or -1. */
+UAM_HOT("80_mips")
 static int tlb_match(const mips_state *s, uint32_t va)
 {
     uint8_t asid = (uint8_t)(s->c.entryhi & ENTRYHI_ASID);
@@ -332,6 +335,7 @@ tlb_translate_t(const mips_state *s, uint32_t va, uam_xlate_kind kind, uam_xlate
     return UAM_OK;
 }
 
+UAM_HOT("80_mips")
 static uam_status tlb_translate(const mips_state *s, uint32_t va, uam_xlate_kind kind, uam_xlate *out)
 {
     return tlb_translate_t(s, va, kind, out, false);
@@ -418,6 +422,7 @@ static __attribute__((noinline)) uam_status translate_kept(const mips_state *s, 
 }
 
 /* One test of xmode: a hart that does not keep takes the translation as it was. */
+UAM_HOT("80_mips")
 static uam_status mips_translate(uam_cpu *cpu, uint64_t vaddr, uam_xlate_kind kind, uam_xlate *out)
 {
     const mips_state *s = mips_st(cpu);
@@ -452,6 +457,7 @@ static uint32_t tlb_random(uam_cpu *cpu)
  * A half written as it was under the same tag changes nothing, and a page is changed once.
  * An entry of larger pages, old or new, changes every translation.
  */
+UAM_HOT("80_mips")
 static void tlb_write(uam_cpu *cpu, uint32_t idx)
 {
     mips_state *s = mips_st(cpu);
@@ -582,6 +588,7 @@ static uint64_t helper_tlbwi(void *env, uint64_t a, uint64_t b, uint64_t c, uam_
     return 0;
 }
 
+UAM_HOT("80_mips")
 static uint64_t helper_tlbwr(void *env, uint64_t a, uint64_t b, uint64_t c, uam_status *st)
 {
     (void)a; (void)b; (void)c;
@@ -651,6 +658,7 @@ static void srs_switch(uam_cpu *cpu, unsigned css)
  * shadow sets the set `ss` (SRSCtl.ESS for exceptions) becomes current, the
  * old one recorded in PSS. Handlers run in microMIPS when Config3.ISAOnExc says so.
  */
+UAM_HOT("80_mips")
 static void enter_exception_at(uam_cpu *cpu, uint32_t exccode, uint32_t pc, bool cont,
                                uint32_t parent_pc, uint32_t vector, unsigned ss)
 {
@@ -712,6 +720,7 @@ static uint32_t xlate_exception(mips_state *s, uint32_t xf, bool store, uint32_t
     }
 }
 
+UAM_HOT("80_mips")
 static void mips_take_exception(uam_cpu *cpu, const uam_exception *e)
 {
     mips_state *s = mips_st(cpu);
@@ -771,6 +780,7 @@ static unsigned vi_vector(const mips_state *s)
     return n;
 }
 
+UAM_HOT("80_mips")
 static bool mips_irq_take(uam_cpu *cpu)
 {
     mips_state *s = mips_st(cpu);
@@ -866,6 +876,7 @@ static uint32_t intctl_read(const mips_state *s)
     return v;
 }
 
+UAM_HOT("80_mips")
 static uam_status mips_sysreg_read(uam_cpu *cpu, uint32_t id, uint64_t *val)
 {
     mips_state *s = mips_st(cpu);
@@ -907,6 +918,7 @@ static uam_status mips_sysreg_read(uam_cpu *cpu, uint32_t id, uint64_t *val)
     return UAM_OK;
 }
 
+UAM_HOT("80_mips")
 static uam_status mips_sysreg_write(uam_cpu *cpu, uint32_t id, uint64_t v64)
 {
     mips_state *s = mips_st(cpu);
@@ -992,6 +1004,7 @@ static uam_status mips_sysreg_write(uam_cpu *cpu, uint32_t id, uint64_t v64)
 /* ERET helper                                                               */
 /* ------------------------------------------------------------------------ */
 
+UAM_HOT("80_mips")
 static uint64_t helper_eret(void *env, uint64_t a, uint64_t b, uint64_t c, uam_status *st)
 {
     (void)a; (void)b; (void)c;

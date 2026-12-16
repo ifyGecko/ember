@@ -6,6 +6,7 @@
 #include "uam/exec.h"
 
 #include "spin.h"
+#include "uam/hot.h"
 
 #define TC_INITIAL_BUCKETS 4096u
 #define TC_MAX_BLOCKS      (1u << 18)   /* flush everything beyond this */
@@ -96,6 +97,7 @@ static void code_count(uam_tcache *tc, const uam_block *blk, bool mapped, bool r
         tc->code_shifts |= UINT64_C(1) << (sh & 63);
 }
 
+UAM_HOT("50_tcache")
 bool uam_tcache_code_at(const uam_tcache *tc, uint64_t vaddr)
 {
     return tc->n_unbounded || uam_tcache_code_pages_at(tc, vaddr);
@@ -231,6 +233,7 @@ static void drop_entry(uam_tcache *tc, struct uam_tc_entry **pp)
  * The pc's pages are translated at most once each, and only for such an entry. Entries of
  * another key or another space stay; those whose code was written, or that can never be
  * revalidated, go. The entry returned moves to the front of its chain. */
+UAM_HOT("50_tcache")
 static __attribute__((noinline)) struct uam_tc_entry *
 find_slow(uam_tcache *tc, uint64_t pc, unsigned priv, uint64_t key, uint32_t xlate_gen)
 {
@@ -326,6 +329,7 @@ find_slow(uam_tcache *tc, uint64_t pc, unsigned priv, uint64_t key, uint32_t xla
     return found;
 }
 
+UAM_HOT("50_tcache")
 uam_block *uam_tcache_find(uam_tcache *tc, uint64_t pc, unsigned priv, uint32_t xlate_gen,
                            int8_t **spin)
 {

@@ -42,6 +42,7 @@
 
 #include <stdlib.h>
 #include <string.h>
+#include "uam/hot.h"
 
 /* ---- the compiler ------------------------------------------------------ */
 
@@ -2070,6 +2071,7 @@ bool jit_host_init(uam_jit *j)
 
 bool jit_host_link_site(const uint8_t *site) { return site[-1] == 0xE9; }   /* jmp rel32 */
 
+UAM_HOT("40_jit_host")
 void jit_host_link(uint8_t *site, const uint8_t *target)
 {
     /* site is the rel32 of a jmp: 0 falls through to the miss path */
