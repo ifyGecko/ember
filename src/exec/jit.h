@@ -92,5 +92,12 @@ typedef struct uam_jit_chain {
  * and possibly the blocks it chains into. */
 void     uam_jit_run(uam_jit *j, const uam_block *blk, uint64_t *temps, uam_jit_chain *chain,
                      uam_block_result *res);
+/* The same for a block compiled for a hart on a cycle clock (sched.h; uam_jit_compile
+ * gives such a hart's blocks the cycle form): native code stops at the first instruction
+ * that starts at or past the deadline in the hart's cycles (cpu->icount_deadline), and
+ * leaves cpu->cycles, cpu->icount and the timeline where the interpreter's cycle form
+ * would (REDESIGN 19.7). */
+void     uam_jit_run_cycles(uam_jit *j, const uam_block *blk, uint64_t *temps,
+                            uam_jit_chain *chain, uam_block_result *res);
 
 #endif /* UAM_JIT_H */

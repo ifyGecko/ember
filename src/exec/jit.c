@@ -23,6 +23,9 @@ bool     uam_jit_compile(uam_jit *j, uam_block *blk) { (void)j; blk->backend = U
 void     uam_jit_run(uam_jit *j, const uam_block *blk, uint64_t *t, uam_jit_chain *c,
                      uam_block_result *r)
 { (void)j; (void)blk; (void)t; (void)c; (void)r; }
+void     uam_jit_run_cycles(uam_jit *j, const uam_block *blk, uint64_t *t, uam_jit_chain *c,
+                            uam_block_result *r)
+{ (void)j; (void)blk; (void)t; (void)c; (void)r; }
 
 #else
 
@@ -293,6 +296,57 @@ int jit_br_helper(uam_jit_ctx *jc, uint32_t id, uint64_t a, uint64_t b, uint64_t
     return 0;
 }
 
+/* The bridges of a cycle translation: native code has written cpu->cycles; a timeline
+ * that counts a shadow of them (a ratio other than 1) follows before the bridge can read
+ * the time (sched.h, uam_cycle_moved; at ratio 1 it counts cpu->cycles itself). */
+static inline void cycles_written(uam_jit_ctx *jc)
+{
+    uam_cycle_moved(uam_cycle_of(jc->cpu->clock));
+}
+
+int jit_brc_load(uam_jit_ctx *jc, uint64_t addr, uint32_t flags, uint32_t size)
+{
+    cycles_written(jc);
+    return jit_br_load(jc, addr, flags, size);
+}
+
+int jit_brc_store(uam_jit_ctx *jc, uint64_t addr, uint64_t val, uint32_t flags, uint32_t size)
+{
+    cycles_written(jc);
+    return jit_br_store(jc, addr, val, flags, size);
+}
+
+int jit_brc_store_x(uam_jit_ctx *jc, uint64_t addr, uint64_t val, uint32_t flags, uint32_t size)
+{
+    cycles_written(jc);
+    return jit_br_store_x(jc, addr, val, flags, size);
+}
+
+int jit_brc_rmw(uam_jit_ctx *jc, uint64_t addr, uint64_t b, uint64_t c, uint32_t flags,
+                uint32_t packed)
+{
+    cycles_written(jc);
+    return jit_br_rmw(jc, addr, b, c, flags, packed);
+}
+
+int jit_brc_sysrd(uam_jit_ctx *jc, uint32_t id)
+{
+    cycles_written(jc);
+    return jit_br_sysrd(jc, id);
+}
+
+int jit_brc_syswr(uam_jit_ctx *jc, uint32_t id, uint64_t val)
+{
+    cycles_written(jc);
+    return jit_br_syswr(jc, id, val);
+}
+
+int jit_brc_helper(uam_jit_ctx *jc, uint32_t id, uint64_t a, uint64_t b, uint64_t c)
+{
+    cycles_written(jc);
+    return jit_br_helper(jc, id, a, b, c);
+}
+
 void jit_br_cmplog(struct uam_cmp_state *s, uint64_t packed, uint64_t a, uint64_t b)
 {
     uam_cmp_note(s, (uint32_t)packed, (uint32_t)(packed >> 32), a, b);
@@ -404,6 +458,7 @@ void jit_stub_add(uam_jit *j, const uam_block *blk, size_t pos, uint64_t pc, uin
         for (unsigned e = 0; e < nr; e++)
             j->snaps[j->n_snaps++] = (jit_snap){ j->rd[e], j->reg_of[j->rd[e]] };
     j->stubs[j->n_stubs].n_snap = j->n_snaps - j->stubs[j->n_stubs].snap;
+    j->stubs[j->n_stubs].ck = j->ck;
     j->n_stubs++;
 }
 
@@ -1592,6 +1647,20 @@ void uam_jit_run(uam_jit *j, const uam_block *blk, uint64_t *temps, uam_jit_chai
         j->pend_code = j->key_code;
         j->pend_tc = x->tc.gen;
     }
+}
+
+/* A cycle translation runs as any other, its stop register cycles - icount_stop. The clip
+ * above, made against the instruction count, holds for it too: time ends at
+ * UAM_SCHED_TIME_MAX (2^62 root ticks) and a cycle clock is no faster than the root, so
+ * the hart's cycles stay below 2^62 past its epoch's count and stop - cycles is a signed
+ * number; a deadline clipped JIT_IC_FAR instructions on stops at worst at the end of
+ * time, before it, which is harmless as on the instruction clock. */
+void uam_jit_run_cycles(uam_jit *j, const uam_block *blk, uint64_t *temps,
+                        uam_jit_chain *chain, uam_block_result *res)
+{
+    uam_jit_run(j, blk, temps, chain, res);
+    /* a timeline that counts a shadow of the hart's cycles follows them (sched.h) */
+    uam_cycle_moved(uam_cycle_of(j->x->cpu->clock));
 }
 
 #endif /* UAM_JIT_HOST */

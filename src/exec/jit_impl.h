@@ -142,6 +142,18 @@ int      jit_br_sysrd(uam_jit_ctx *jc, uint32_t id);
 int      jit_br_syswr(uam_jit_ctx *jc, uint32_t id, uint64_t val);
 /* HELPER: the ISA's C function, as the interpreter calls it */
 int      jit_br_helper(uam_jit_ctx *jc, uint32_t id, uint64_t a, uint64_t b, uint64_t c);
+/* The same for a cycle translation (uam_jit.cyc): the bridge after the hart's timeline,
+ * if the scheduler counts a shadow of the hart's cycles (sched.h, a ratio other than 1),
+ * has followed the cycles native code has just written. */
+int      jit_brc_load(uam_jit_ctx *jc, uint64_t addr, uint32_t flags, uint32_t size);
+int      jit_brc_store(uam_jit_ctx *jc, uint64_t addr, uint64_t val, uint32_t flags, uint32_t size);
+int      jit_brc_store_x(uam_jit_ctx *jc, uint64_t addr, uint64_t val, uint32_t flags,
+                         uint32_t size);
+int      jit_brc_rmw(uam_jit_ctx *jc, uint64_t addr, uint64_t b, uint64_t c, uint32_t flags,
+                     uint32_t packed);
+int      jit_brc_sysrd(uam_jit_ctx *jc, uint32_t id);
+int      jit_brc_syswr(uam_jit_ctx *jc, uint32_t id, uint64_t val);
+int      jit_brc_helper(uam_jit_ctx *jc, uint32_t id, uint64_t a, uint64_t b, uint64_t c);
 /* a pure op through the interpreter's evaluator; packed = op | width << 8 | src_w << 16 */
 uint64_t jit_br_eval(uam_jit_ctx *jc, uint32_t packed, uint64_t x, uint64_t y, uint64_t z);
 /* CMPLOG: uam_cmp_note(s, site, wk, a, b) with packed = site | (uint64_t)wk << 32 (no jc:
@@ -255,9 +267,10 @@ struct uam_jit {
     uint32_t     n_sites, cap_sites;
     struct { size_t pos; uint32_t site; } *site_refs;   /* site addresses to patch */
     uint32_t     n_site_refs, cap_site_refs;
-    struct { size_t pos; uint64_t pc; uint32_t i, snap, n_snap; } *stubs;  /* out-of-line
+    struct { size_t pos; uint64_t pc; uint32_t i, snap, n_snap, ck; } *stubs;  /* out-of-line
                                         * IMARK stops: the branch to patch, the imark, its
-                                        * temps' registers there */
+                                        * temps' registers there, and (a cycle translation)
+                                        * the instructions whose count is still pending */
     uint32_t     n_stubs, cap_stubs;
     /* deferred register writes (jit_defer_analyze; docs/jit-dead-puts-design.md) */
     bool         defer;      /* on unless UAM_JIT_NODEFER */
@@ -312,6 +325,13 @@ struct uam_jit {
     FILE        *code_out;
     struct jit_reloc { size_t pos, len; const char *name; } *relocs;
     uint32_t     n_relocs, cap_relocs;
+    /* The block being compiled is for a hart on a cycle clock (REDESIGN 19.7, form L): its
+     * stop register holds cycles - stop at the start of the current instruction, whose
+     * static cost is pending (cp, added at the next IMARK or wherever the code leaves),
+     * and the instruction count is written where C can read it, ck IMARKs at a time
+     * (each code generator's cyc_settle). Set per translation by uam_jit_compile. */
+    bool         cyc;
+    uint32_t     cp, ck;
 };
 
 #define OFF(f)  ((int32_t)offsetof(uam_jit_ctx, f))
