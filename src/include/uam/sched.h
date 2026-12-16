@@ -25,11 +25,28 @@
  * The scheduler is the clock brick's implementation (uam_clock, clock.h: the timer, the
  * time horizon and the functions boards and devices call). This header is the core's.
  *
- * Dependencies: common.h, clock.h.
+ * Clock nodes (clock.h, uam_clock_node): a clock derived from its parent by a multiplier
+ * and a divider, behind a gate. Its ratio to the root (the machine's clock) is num/den:
+ * the product of the multipliers over the product of the dividers on its path, reduced,
+ * never above 1; it runs while no gate on its path is closed. Since its epoch (root tick
+ * t0, count c0), with T a root tick (the timeline, uam_sched_now):
+ *
+ *     count(T) = c0 + floor((T - t0) * num / den)      cycles completed by tick T
+ *     tick(c)  = t0 + ceil((c - c0) * den / num)       the first tick at which it reaches c
+ *
+ * computed in 128 bits, so exact: count(T) >= c exactly when T >= tick(c) (for c > c0).
+ * A stopped clock's count stands at c0. A change of a node's ratio, gate or parent at T
+ * gives it and every clock below it a new epoch at T (c0 = count(T) under the old ratio:
+ * a cycle in progress restarts) and moves every armed timer on them to the tick of its
+ * `due` under the new epoch (UAM_SCHED_TIME_MAX while stopped: parked), taken out and put
+ * back in order of (new `when`, old position), so that ties keep their order.
+ *
+ * Dependencies: common.h, clock.h, brick.h.
  */
 #ifndef UAM_SCHED_H
 #define UAM_SCHED_H
 
+#include "uam/brick.h"
 #include "uam/clock.h"
 #include "uam/common.h"
 
@@ -43,7 +60,71 @@ typedef struct uam_sched {
     uam_timer        *head;     /* armed timers, sorted by `when` */
     uam_sched_kick_fn kick;
     void             *kick_ctx;
+    /* The machine's clock nodes, in the order placed (node i has index i + 1); NULL, 0:
+     * none, and then nothing of a node is read anywhere. */
+    uam_clock       **nodes;
+    uint32_t          n_nodes;
 } uam_sched;
+
+/* A clock brick: the machine's clock (the root: type "instruction-clock", name "clock")
+ * standing for its scheduler, or a clock node (type "clock-node"). A node's fields are
+ * zero on the root. */
+struct uam_clock {
+    uam_brick  brick;
+    uam_sched *sched;
+    uint64_t   hz;             /* the root's: ticks per emulated second (uam_clock_set_hz) */
+    uam_clock *parent;         /* a node's parent; NULL: this is the root */
+    uint32_t   mul, div;       /* a node's ratio to its parent, as set */
+    bool       open;           /* a node's own gate (uam_clock_gate) */
+    bool       running;        /* derived: no gate on its path is closed */
+    uint16_t   index;          /* among the machine's clocks: 0 the root, nodes from 1 */
+    uint64_t   num, den;       /* derived: its ratio to the root, reduced, num <= den */
+    uint64_t   t0, c0;         /* its epoch: root tick and count */
+    char      *name;           /* a node's, owned */
+};
+
+/* A setting being tried on node `x` (NULL: none): the path walk reads these for x instead
+ * of its own. */
+typedef struct uam_clock_try {
+    const uam_clock *x;
+    const uam_clock *parent;
+    uint32_t         mul, div;
+    bool             open;
+} uam_clock_try;
+
+/* Why a clock's derived ratio cannot be had. */
+typedef enum uam_clock_why {
+    UAM_CLOCK_FITS,            /* it can: num <= den, every term within 64 bits */
+    UAM_CLOCK_CYCLE,           /* its path comes back to a clock on it */
+    UAM_CLOCK_WIDE,            /* a term of its ratio to the root, or of its rate in Hz,
+                                * needs more than 64 bits */
+    UAM_CLOCK_FASTER,          /* it would run faster than the root */
+} uam_clock_why;
+
+/* Walk c's path to the root under `tr` (NULL: as set): its ratio to the root, reduced,
+ * and whether it runs. `hz` is the root's rate: the rate num * hz / den must fit 64 bits
+ * reduced too (0: not checked). */
+uam_clock_why uam_clock_derive(const uam_clock *c, const uam_clock_try *tr, uint64_t hz,
+                               uint64_t *num, uint64_t *den, bool *running);
+/* Whether c is x or below it (under `tr`, NULL: as set). */
+bool     uam_clock_below(const uam_clock *c, const uam_clock *x, const uam_clock_try *tr);
+/* The count of clock c at root tick T (T itself for the root), and the first root tick at
+ * which a running node reaches count `cnt` (its epoch's t0 if it has already; saturating
+ * at UINT64_MAX). */
+uint64_t uam_clock_count_at(const uam_clock *c, uint64_t T);
+uint64_t uam_clock_tick_of(const uam_clock *c, uint64_t cnt);
+/* Arm t on node c for its count `due` (clock.h: uam_clock_arm on a node). */
+void     uam_sched_arm_on(uam_sched *s, uam_clock *c, uam_timer *t, uint64_t due);
+/* Carry out a setting of node x already found to fit (`tr->x == x`) at root tick T:
+ * the epochs, the setting, the derived values, the timers (above). Returns whether the
+ * earliest deadline changed (the kick is called then). */
+bool     uam_sched_change(uam_sched *s, uam_clock *x, const uam_clock_try *tr, uint64_t T);
+/* Every armed timer on a node moved to the tick of its due under its clock's epoch now
+ * (sealing: a timer armed before it). */
+void     uam_sched_retime(uam_sched *s);
+/* Derive every node again from its settings (sealing, a restore): false if one does not
+ * fit (the first such in *bad). */
+bool     uam_sched_derive_all(uam_sched *s, uint64_t hz, uam_clock **bad, uam_clock_why *why);
 
 void     uam_sched_init(uam_sched *s, const uint64_t *icount);
 /* The scheduler behind a clock (the machine's: uam_machine_clock). */

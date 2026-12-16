@@ -16,6 +16,8 @@ void uam_sched_init(uam_sched *s, const uint64_t *icount)
     s->head = NULL;
     s->kick = NULL;
     s->kick_ctx = NULL;
+    s->nodes = NULL;
+    s->n_nodes = 0;
 }
 
 void uam_sched_set_kick(uam_sched *s, uam_sched_kick_fn fn, void *ctx)
@@ -62,6 +64,16 @@ static void check_unlinked(const uam_sched *s, const uam_timer *t)
     }
 }
 #endif
+
+/* Link t into the list after every timer whose deadline is not later. */
+static void insert(uam_sched *s, uam_timer *t)
+{
+    uam_timer **pp = &s->head;
+    while (*pp && (*pp)->when <= t->when)
+        pp = &(*pp)->next;
+    t->next = *pp;
+    *pp = t;
+}
 
 void uam_timer_arm(uam_sched *s, uam_timer *t, uint64_t when)
 {
@@ -151,4 +163,196 @@ unsigned uam_sched_count(const uam_sched *s)
     for (const uam_timer *t = s->head; t; t = t->next)
         n++;
     return n;
+}
+
+/* ---- clock nodes ----------------------------------------------------------------------- */
+
+typedef unsigned __int128 u128;
+
+static u128 gcd128(u128 a, u128 b)
+{
+    while (b) {
+        u128 r = a % b;
+        a = b;
+        b = r;
+    }
+    return a;
+}
+
+/* x's settings, or the ones being tried on it. */
+static const uam_clock *setting(const uam_clock *x, const uam_clock_try *tr, uint32_t *mul,
+                                uint32_t *div, bool *open)
+{
+    if (tr && tr->x == x) {
+        *mul = tr->mul;
+        *div = tr->div;
+        *open = tr->open;
+        return tr->parent;
+    }
+    *mul = x->mul;
+    *div = x->div;
+    *open = x->open;
+    return x->parent;
+}
+
+uam_clock_why uam_clock_derive(const uam_clock *c, const uam_clock_try *tr, uint64_t hz,
+                               uint64_t *num, uint64_t *den, bool *running)
+{
+    const uint32_t limit = c->sched ? c->sched->n_nodes : 0;
+    u128 n = 1, d = 1;
+    bool run = true;
+    uint32_t steps = 0;
+    for (const uam_clock *x = c;;) {
+        uint32_t mul, div;
+        bool open;
+        const uam_clock *p = setting(x, tr, &mul, &div, &open);
+        if (!p && (!tr || tr->x != x))
+            break;                          /* x is the root */
+        if (!p || p->sched != c->sched || ++steps > limit)
+            return UAM_CLOCK_CYCLE;         /* no root of c's machine at the end */
+        run = run && open;
+        n *= mul;
+        d *= div;
+        const u128 g = gcd128(n, d);
+        n /= g;
+        d /= g;
+        if (n > UINT64_MAX || d > UINT64_MAX)
+            return UAM_CLOCK_WIDE;
+        x = p;
+    }
+    if (n > d)
+        return UAM_CLOCK_FASTER;
+    if (hz) {
+        const uint64_t g = (uint64_t)gcd128(hz, d);
+        if ((u128)(hz / g) * n > UINT64_MAX)
+            return UAM_CLOCK_WIDE;
+    }
+    *num = (uint64_t)n;
+    *den = (uint64_t)d;
+    *running = run;
+    return UAM_CLOCK_FITS;
+}
+
+bool uam_clock_below(const uam_clock *c, const uam_clock *x, const uam_clock_try *tr)
+{
+    const uint32_t limit = c->sched ? c->sched->n_nodes : 0;
+    uint32_t steps = 0;
+    for (const uam_clock *y = c; y && steps <= limit; steps++) {
+        if (y == x)
+            return true;
+        uint32_t mul, div;
+        bool open;
+        y = setting(y, tr, &mul, &div, &open);
+    }
+    return false;
+}
+
+uint64_t uam_clock_count_at(const uam_clock *c, uint64_t T)
+{
+    if (!c->parent)
+        return T;
+    if (!c->running || T <= c->t0)
+        return c->c0;
+    const u128 r = (u128)(T - c->t0) * c->num / c->den + c->c0;
+    return r > UINT64_MAX ? UINT64_MAX : (uint64_t)r;
+}
+
+uint64_t uam_clock_tick_of(const uam_clock *c, uint64_t cnt)
+{
+    if (!c->parent)
+        return cnt;
+    if (cnt <= c->c0)
+        return c->t0;
+    const u128 k = (u128)(cnt - c->c0) * c->den;      /* < 2^128 */
+    const u128 r = k / c->num + (k % c->num != 0) + c->t0;
+    return r > UINT64_MAX ? UINT64_MAX : (uint64_t)r;
+}
+
+void uam_sched_arm_on(uam_sched *s, uam_clock *c, uam_timer *t, uint64_t due)
+{
+    const uint64_t when = c->running ? uam_clock_tick_of(c, due) : UAM_SCHED_TIME_MAX;
+    uam_timer_arm(s, t, when);
+    t->clock = c;
+    t->due = due;
+}
+
+/* Every armed timer on x or below it (x NULL: on any node): out in list order, each to
+ * the tick of its due under its clock's epoch, back in order of (new when, old position).
+ * Taken out in list order and put back one by one after every deadline not later, the
+ * moved ones keep their order among equal deadlines and follow the others'. Whether the
+ * earliest deadline changed (the kick is called then). */
+static bool retime(uam_sched *s, const uam_clock *x)
+{
+    const uam_timer *old_head = s->head;
+    const uint64_t old_when = old_head ? old_head->when : UINT64_MAX;
+    uam_timer *moved = NULL, **tail = &moved;
+    for (uam_timer **pp = &s->head; *pp;) {
+        uam_timer *t = *pp;
+        if (t->clock && (!x || uam_clock_below(t->clock, x, NULL))) {
+            *pp = t->next;
+            t->next = NULL;
+            *tail = t;
+            tail = &t->next;
+        } else {
+            pp = &t->next;
+        }
+    }
+    while (moved) {
+        uam_timer *t = moved;
+        moved = t->next;
+        t->when = t->clock->running ? uam_clock_tick_of(t->clock, t->due) : UAM_SCHED_TIME_MAX;
+        insert(s, t);
+    }
+    const bool changed = s->head != old_head || (s->head ? s->head->when : UINT64_MAX) != old_when;
+    if (changed && s->kick)
+        s->kick(s->kick_ctx);
+    return changed;
+}
+
+void uam_sched_retime(uam_sched *s) { (void)retime(s, NULL); }
+
+bool uam_sched_change(uam_sched *s, uam_clock *x, const uam_clock_try *tr, uint64_t T)
+{
+    /* 1. The epochs, under the old ratio: x and every clock below it (the same clocks
+     * before and after, whatever x's parent becomes). */
+    for (uint32_t i = 0; i < s->n_nodes; i++) {
+        uam_clock *y = s->nodes[i];
+        if (uam_clock_below(y, x, NULL)) {
+            y->c0 = uam_clock_count_at(y, T);
+            y->t0 = T;
+        }
+    }
+    /* 2. The setting, and what follows from it below x. */
+    x->parent = (uam_clock *)tr->parent;
+    x->mul = tr->mul;
+    x->div = tr->div;
+    x->open = tr->open;
+    for (uint32_t i = 0; i < s->n_nodes; i++) {
+        uam_clock *y = s->nodes[i];
+        if (uam_clock_below(y, x, NULL))
+            (void)uam_clock_derive(y, NULL, 0, &y->num, &y->den, &y->running);
+    }
+    /* 3. The timers on them. */
+    return retime(s, x);
+}
+
+bool uam_sched_derive_all(uam_sched *s, uint64_t hz, uam_clock **bad, uam_clock_why *why)
+{
+    for (uint32_t i = 0; i < s->n_nodes; i++) {
+        uam_clock *y = s->nodes[i];
+        uint64_t num, den;
+        bool run;
+        const uam_clock_why w = uam_clock_derive(y, NULL, hz, &num, &den, &run);
+        if (w != UAM_CLOCK_FITS) {
+            if (bad)
+                *bad = y;
+            if (why)
+                *why = w;
+            return false;
+        }
+        y->num = num;
+        y->den = den;
+        y->running = run;
+    }
+    return true;
 }

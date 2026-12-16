@@ -57,11 +57,7 @@ struct uam_space {             /* type "bus"; the machine's first is named "bus"
                                 * only; the hart is the master of every access) */
 };
 
-struct uam_clock {             /* type "instruction-clock", name "clock" */
-    uam_brick  brick;
-    uam_sched *sched;
-    uint64_t   hz;             /* ticks per emulated second (uam_clock_set_hz) */
-};
+/* struct uam_clock, the machine's clock and its clock nodes as bricks: sched.h. */
 
 /* What a tool asked of the world before it was sealed (uam_world_require), checked again
  * at sealing. */
