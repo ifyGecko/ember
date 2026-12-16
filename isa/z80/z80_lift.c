@@ -18,6 +18,9 @@
  *    core's shadow flag (set by EI, cleared by that instruction) makes irq_take wait.
  *  - Repeating block instructions do one iteration and exit to themselves while they
  *    repeat.
+ *  - On a cycle clock (uam_lift_cycles) each instruction costs its T-states, and a taken
+ *    conditional JR, DJNZ, CALL or RET and a repeating iteration their extra T-states
+ *    (a COST under the branch's condition); otherwise the IR is as without them.
  */
 #include "z80.h"
 
@@ -452,6 +455,88 @@ static void decode(z80_lifter *L)
     }
 }
 
+/* ---- time ------------------------------------------------------------------------- */
+
+/* T-states, from the Z80 CPU user manual's per-instruction counts, as opcode maps (row =
+ * high nibble, column = low nibble). A conditional branch's entry is its time not taken; a
+ * repeating block instruction's is the iteration that ends it. The prefix bytes' own
+ * entries (CB DD ED FD) are not read. */
+static const uint8_t z80_t_main[256] = {
+/*      x0  x1  x2  x3  x4  x5  x6  x7  x8  x9  xA  xB  xC  xD  xE  xF */
+/* 0 */  4, 10,  7,  6,  4,  4,  7,  4,  4, 11,  7,  6,  4,  4,  7,  4,  /* NOP LD BC,nn ... RRCA */
+/* 1 */  8, 10,  7,  6,  4,  4,  7,  4, 12, 11,  7,  6,  4,  4,  7,  4,  /* DJNZ ... JR ... RRA */
+/* 2 */  7, 10, 16,  6,  4,  4,  7,  4,  7, 11, 16,  6,  4,  4,  7,  4,  /* JR NZ LD (nn),HL ... CPL */
+/* 3 */  7, 10, 13,  6, 11, 11, 10,  4,  7, 11, 13,  6,  4,  4,  7,  4,  /* JR NC LD (nn),A ... CCF */
+/* 4 */  4,  4,  4,  4,  4,  4,  7,  4,  4,  4,  4,  4,  4,  4,  7,  4,  /* LD r,r' / LD r,(HL) */
+/* 5 */  4,  4,  4,  4,  4,  4,  7,  4,  4,  4,  4,  4,  4,  4,  7,  4,
+/* 6 */  4,  4,  4,  4,  4,  4,  7,  4,  4,  4,  4,  4,  4,  4,  7,  4,
+/* 7 */  7,  7,  7,  7,  7,  7,  4,  7,  4,  4,  4,  4,  4,  4,  7,  4,  /* LD (HL),r HALT LD A,r */
+/* 8 */  4,  4,  4,  4,  4,  4,  7,  4,  4,  4,  4,  4,  4,  4,  7,  4,  /* ALU A,r / ALU A,(HL) */
+/* 9 */  4,  4,  4,  4,  4,  4,  7,  4,  4,  4,  4,  4,  4,  4,  7,  4,
+/* A */  4,  4,  4,  4,  4,  4,  7,  4,  4,  4,  4,  4,  4,  4,  7,  4,
+/* B */  4,  4,  4,  4,  4,  4,  7,  4,  4,  4,  4,  4,  4,  4,  7,  4,
+/* C */  5, 10, 10, 10, 10, 11,  7, 11,  5, 10, 10,  0, 10, 17,  7, 11,  /* RET cc POP JP CALL PUSH RST */
+/* D */  5, 10, 10, 11, 10, 11,  7, 11,  5,  4, 10, 11, 10,  0,  7, 11,  /* OUT (n),A EXX IN A,(n) */
+/* E */  5, 10, 10, 19, 10, 11,  7, 11,  5,  4, 10,  4, 10,  0,  7, 11,  /* EX (SP),HL JP (HL) EX DE,HL */
+/* F */  5, 10, 10,  4, 10, 11,  7, 11,  5,  6, 10,  4, 10,  0,  7, 11,  /* DI LD SP,HL EI */
+};
+/* ED xx: 8 (two opcode fetches) where the manual lists nothing, as the core does nothing. */
+static const uint8_t z80_t_ed[256] = {
+/*      x0  x1  x2  x3  x4  x5  x6  x7  x8  x9  xA  xB  xC  xD  xE  xF */
+/* 0 */  8,  8,  8,  8,  8,  8,  8,  8,  8,  8,  8,  8,  8,  8,  8,  8,
+/* 1 */  8,  8,  8,  8,  8,  8,  8,  8,  8,  8,  8,  8,  8,  8,  8,  8,
+/* 2 */  8,  8,  8,  8,  8,  8,  8,  8,  8,  8,  8,  8,  8,  8,  8,  8,
+/* 3 */  8,  8,  8,  8,  8,  8,  8,  8,  8,  8,  8,  8,  8,  8,  8,  8,
+/* 4 */ 12, 12, 15, 20,  8, 14,  8,  9, 12, 12, 15, 20,  8, 14,  8,  9,  /* IN OUT SBC/ADC LD NEG RETN IM LD I/R */
+/* 5 */ 12, 12, 15, 20,  8, 14,  8,  9, 12, 12, 15, 20,  8, 14,  8,  9,  /* ... LD A,I / LD A,R */
+/* 6 */ 12, 12, 15, 20,  8, 14,  8, 18, 12, 12, 15, 20,  8, 14,  8, 18,  /* ... RRD RLD */
+/* 7 */ 12, 12, 15, 20,  8, 14,  8,  8, 12, 12, 15, 20,  8, 14,  8,  8,
+/* 8 */  8,  8,  8,  8,  8,  8,  8,  8,  8,  8,  8,  8,  8,  8,  8,  8,
+/* 9 */  8,  8,  8,  8,  8,  8,  8,  8,  8,  8,  8,  8,  8,  8,  8,  8,
+/* A */ 16, 16, 16, 16,  8,  8,  8,  8, 16, 16, 16, 16,  8,  8,  8,  8,  /* LDI CPI INI OUTI, LDD ... */
+/* B */ 16, 16, 16, 16,  8,  8,  8,  8, 16, 16, 16, 16,  8,  8,  8,  8,  /* LDIR ... (the last iteration) */
+/* C */  8,  8,  8,  8,  8,  8,  8,  8,  8,  8,  8,  8,  8,  8,  8,  8,
+/* D */  8,  8,  8,  8,  8,  8,  8,  8,  8,  8,  8,  8,  8,  8,  8,  8,
+/* E */  8,  8,  8,  8,  8,  8,  8,  8,  8,  8,  8,  8,  8,  8,  8,  8,
+/* F */  8,  8,  8,  8,  8,  8,  8,  8,  8,  8,  8,  8,  8,  8,  8,  8,
+};
+/* The T-states a taken branch or a repeating block instruction adds to its entry above:
+ * JR cc and DJNZ 5 (12 and 13), CALL cc 7 (17), RET cc 6 (11), LDIR and its kind 5 (21). */
+enum { Z80_T_JR = 5, Z80_T_CALL = 7, Z80_T_RET = 6, Z80_T_REPEAT = 5 };
+
+/* The instruction's T-states (not taken), from its prefixes and opcode. With DD or FD an
+ * instruction takes the prefix's fetch, 4, more than without, except where (HL) becomes
+ * (IX+d): those read the displacement and add it, 19 (INC and DEC (IX+d) 23); DD CB d
+ * op is 23 (BIT 20). */
+static unsigned z80_tstates(const z80_lifter *L)
+{
+    if (L->prefix_nop)
+        return 4;
+    const uint8_t op = L->op;
+    if (L->page == 0xCB) {
+        const bool bitop = (op >> 6) == 1;
+        if (L->idx)
+            return bitop ? 20 : 23;
+        return (op & 7) != 6 ? 8 : bitop ? 12 : 15;
+    }
+    if (L->page == 0xED)
+        return z80_t_ed[op];
+    if (!L->idx)
+        return z80_t_main[op];
+    const unsigned x = op >> 6, y = (op >> 3) & 7, z = op & 7;
+    if (op != 0x76 && ((x == 0 && y == 6 && (z == 4 || z == 5 || z == 6))
+                       || (x == 1 && (y == 6 || z == 6)) || (x == 2 && z == 6)))
+        return x == 0 && z != 6 ? 23 : 19;
+    return z80_t_main[op] + 4u;
+}
+
+/* A dynamic cost: `t` more T-states when c holds (a block that charges costs only). */
+static void cost_if(z80_lifter *L, uam_ref c, unsigned t)
+{
+    if (uam_lift_cycles(L->b))
+        uam_cost_dyn(L->b, imm(L, t), c);
+}
+
 /* ---- the main page ------------------------------------------------------------------ */
 
 static lift_result lift_main(z80_lifter *L)
@@ -492,6 +577,7 @@ static lift_result lift_main(z80_lifter *L)
                 uam_ref c = bin(L, UAM_OP_NE, 8, b, imm(L, 0));
                 qput(L, 8, Z80_B, b);
                 qput_g(L, 16, Z80_WZ, imm(L, rel(L)), c);
+                cost_if(L, c, Z80_T_JR);
                 return branch(L, c, rel(L), UAM_EXIT_JUMP);
             }
             case 3:                                                     /* JR */
@@ -500,6 +586,7 @@ static lift_result lift_main(z80_lifter *L)
             default: {                                                  /* JR cc */
                 uam_ref c = cond(L, y - 4);
                 qput_g(L, 16, Z80_WZ, imm(L, rel(L)), c);
+                cost_if(L, c, Z80_T_JR);
                 return branch(L, c, rel(L), UAM_EXIT_JUMP);
             }
             }
@@ -589,6 +676,7 @@ static lift_result lift_main(z80_lifter *L)
         uam_ref c = cond(L, y);
         uam_ref t = pop16_g(L, c);
         qput_g(L, 16, Z80_WZ, t, c);
+        cost_if(L, c, Z80_T_RET);
         commit(L);
         uam_exit(L->b, c, zext(L, 32, t), UAM_EXIT_RET);
         uam_exit(L->b, NONE, imm(L, next_pc(L)), UAM_EXIT_JUMP);
@@ -673,6 +761,7 @@ static lift_result lift_main(z80_lifter *L)
         uam_ref c = cond(L, y);
         push16_g(L, imm(L, next_pc(L)), c);
         qput(L, 16, Z80_WZ, imm(L, L->nn));
+        cost_if(L, c, Z80_T_CALL);
         return branch(L, c, L->nn, UAM_EXIT_CALL);
     }
     case 5:
@@ -740,6 +829,7 @@ static uam_ref pc_xy(z80_lifter *L, uam_ref f)
 static lift_result repeat(z80_lifter *L, uam_ref rep)
 {
     qput_g(L, 16, Z80_WZ, imm(L, (uint16_t)(L->pc + 1)), rep);
+    cost_if(L, rep, Z80_T_REPEAT);
     return branch(L, rep, L->pc, UAM_EXIT_JUMP);
 }
 
@@ -956,6 +1046,8 @@ uam_status z80_lift(uam_lift_ctx *lc)
             uam_imark_cont(lc->b, pc, L.len);
         else
             uam_imark(lc->b, pc, L.len);
+        if (uam_lift_cycles(lc->b))
+            uam_cost(lc->b, z80_tstates(&L));
         if (clear_shadow)
             uam_syswr(lc->b, 8, Z80_SYS_SHADOW, uam_imm(lc->b, 0), NONE);
         /* R counts the opcode fetches. */
