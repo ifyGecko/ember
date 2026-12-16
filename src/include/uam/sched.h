@@ -185,13 +185,31 @@ uint64_t uam_clock_tick_of(const uam_clock *c, uint64_t cnt);
 /* A cycle clock: the first of its counts at whose tick the timeline is at or past T (its
  * epoch's c0 if T is at or before t0): count(T - 1) + 1 by the epoch, the hart's deadline
  * for a timer due at T. Saturating at UINT64_MAX. */
-uint64_t uam_cycle_first(const uam_cycle_node *cc, uint64_t T);
+uint64_t uam_cycle_first_ratio(const uam_cycle_node *cc, uint64_t T);
+static inline uint64_t uam_cycle_first(const uam_cycle_node *cc, uint64_t T)
+{
+    const uam_node_clock *c = &cc->node;
+    if (c->num != c->den)
+        return uam_cycle_first_ratio(cc, T);
+    if (T <= c->t0)   /* ratio 1: no division */
+        return c->c0;
+    return T - c->t0 > UINT64_MAX - c->c0 ? UINT64_MAX : c->c0 + (T - c->t0);
+}
 /* Point s at the hart's time under cc's epoch (above): the timeline now stands at
  * tick(*cc->cycles). */
 void     uam_cycle_follow(uam_sched *s, uam_cycle_node *cc);
 /* The hart catches up with the timeline if it is ahead (its cycles to uam_cycle_first of
- * now, counted idle), then s follows it. Cheap when nothing moved. */
-void     uam_cycle_catch_up(uam_sched *s, uam_cycle_node *cc);
+ * now, counted idle), then s follows it. Inline when nothing moved: s counts the hart's
+ * cycles under its epoch (ratio 1), or its shadow with nothing added. */
+void     uam_cycle_catch_up_moved(uam_sched *s, uam_cycle_node *cc);
+static inline void uam_cycle_catch_up(uam_sched *s, uam_cycle_node *cc)
+{
+    const uam_node_clock *c = &cc->node;
+    if (cc->shadow ? s->icount == &cc->tl && !s->idle
+                   : s->icount == cc->cycles && s->idle == c->t0 - c->c0 && c->num == c->den)
+        return;
+    uam_cycle_catch_up_moved(s, cc);
+}
 /* The hart's cycles moved (a cost, a stall): the timeline with them. */
 static inline void uam_cycle_moved(uam_cycle_node *cc)
 {

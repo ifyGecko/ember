@@ -282,7 +282,7 @@ uint64_t uam_clock_tick_of(const uam_clock *cl, uint64_t cnt)
     return r > UINT64_MAX ? UINT64_MAX : (uint64_t)r;
 }
 
-uint64_t uam_cycle_first(const uam_cycle_node *cc, uint64_t T)
+uint64_t uam_cycle_first_ratio(const uam_cycle_node *cc, uint64_t T)
 {
     const uam_node_clock *c = &cc->node;
     if (T <= c->t0)
@@ -307,12 +307,9 @@ void uam_cycle_follow(uam_sched *s, uam_cycle_node *cc)
     }
 }
 
-void uam_cycle_catch_up(uam_sched *s, uam_cycle_node *cc)
+void uam_cycle_catch_up_moved(uam_sched *s, uam_cycle_node *cc)
 {
     const uam_node_clock *c = &cc->node;
-    if (cc->shadow ? s->icount == &cc->tl && !s->idle
-                   : s->icount == cc->cycles && s->idle == c->t0 - c->c0 && c->num == c->den)
-        return;   /* the timeline stands where the hart does */
     const uint64_t now = uam_sched_now(s);
     if (now > uam_clock_tick_of(&c->clock, *cc->cycles)) {
         const uint64_t to = uam_cycle_first(cc, now);
