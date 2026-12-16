@@ -1,0 +1,265 @@
+/*
+ * run_loop.inc - The body of the run loop (run.c), included there twice: once in
+ * run_loop, with `cyc` false, for a hart on the instruction clock, and once in
+ * run_loop_cycles, with `cyc` true, for a hart on a cycle clock (REDESIGN 19.6). Not a
+ * header: the statements of a function whose parameters are
+ *
+ *     uam_exec *x, uint64_t limit, uint64_t tlimit, bool smp
+ *
+ * and in which `cyc` is a compile-time constant. The two forms differ only where time is
+ * the hart's: the deadline is in its cycles, the instruction limit becomes a time bound,
+ * a spin pass counts its cycles, and blocks run on the interpreter's cycle form. Until
+ * clocks have ratios and instructions have costs (C2, C3), a cycle is an instruction and
+ * the clock reads the instruction count.
+ */
+    uam_cpu *cpu = x->cpu;
+    const uam_isa *isa = cpu->isa;
+    uam_run *c = x->run;
+    for (;;) {
+        /* No block of this processor runs here: free what a flush retired. */
+        if (x->tc.retired)
+            uam_tcache_reap(&x->tc);
+        /* Between blocks the origin (uam_origin) is the next instruction: what timers,
+         * interrupts and hooks that run now act before. */
+        cpu->insn_pc = cpu->pc;
+        if (x->fault_stop)   /* asked for between blocks (a hook, a device's timer) */
+            return fault_stopped(x, NULL);
+        if (x->n_calls && called(x))
+            return UAM_STOP_HOOK;
+        if (c->stop_request)
+            return UAM_STOP_REQUEST;
+        if (c->smp_resync)   /* a snapshot restored mid-slice */
+            return STOP_RESYNC;
+
+        /* 0. Reset requested (by a device, between instructions). */
+        if (c->reset_request) {
+            if (!do_reset(c, x))
+                return UAM_STOP_RESET;
+            continue;
+        }
+        if (cpu->icount >= limit)
+            return smp ? STOP_SLICE : UAM_STOP_INSN_LIMIT;
+        if (uam_sched_now(x->sched) >= tlimit)
+            return UAM_STOP_TIME_LIMIT;
+
+        /* Keep the JIT data-TLB coherent with the bus: any mapping, code-page or
+         * ROMD change bumps bus->direct_gen. (A translation change drops what it must
+         * itself: uam_cpu_xlate_changed all of it, uam_cpu_xlate_changed_page a page.) */
+        if (x->jit && cpu->bus->direct_gen != x->seen_dgen) {
+            uam_cpu_dtlb_flush(cpu);
+            x->seen_dgen = cpu->bus->direct_gen;
+            x->seen_wgen = cpu->bus->write_gen;
+        } else if (x->jit && cpu->bus->write_gen != x->seen_wgen) {
+            /* Direct write access was withdrawn (dirty tracking starts over: a snapshot
+             * taken or restored); what is mapped where did not change, loads keep theirs. */
+            uam_cpu_dtlb_flush_writes(cpu);
+            x->seen_wgen = cpu->bus->write_gen;
+        }
+
+        /* 1. Time: fire due timers. Host input is polled periodically. A timer
+         * that keeps re-arming itself in the past fills the firing budget:
+         * go round again, so that stop requests (signals) are still seen. */
+        if (uam_sched_run_due(x->sched) == UAM_SCHED_MAX_FIRE
+            && uam_sched_next(x->sched) <= uam_sched_now(x->sched)) {
+            /* No host input is delivered in here: a storm is stuck either way. */
+            c->stall = stall_rounds(c) + 1;
+            if (stalled(c))
+                return UAM_STOP_LIVELOCK;
+            continue;
+        }
+        if (c->host.poll && ++c->blocks_since_poll >= c->host.poll_interval) {
+            c->blocks_since_poll = 0;
+            c->host.poll(c->host.ctx);
+        }
+        cpu->exit_request = false;
+
+        /* 2. Interrupts: only ever taken between blocks. */
+        const uint64_t from_pc = cpu->pc;
+        if (isa->irq_take(cpu) && !irq_taken(x, from_pc))
+            return UAM_STOP_IRQ_HOOK;
+
+        /* 3. Idle: skip virtual time to the next event (or wait for the host). */
+        if (cpu->waiting) {
+            if (isa->irq_wakeup(cpu)) {
+                cpu->waiting = false;
+            } else {
+                if (smp)
+                    return STOP_IDLE;
+                uam_stop_reason why = idle(c, tlimit);
+                if (why != UAM_STOP_NONE)
+                    return why;
+                continue;
+            }
+        }
+
+        /* 4. PC hooks, once per arrival at a hooked pc. */
+        if (x->n_hooks && uam_exec_has_pc_hook(x, cpu->pc)
+            && !(x->hook_fired && x->hook_fired_pc == cpu->pc
+                 && x->hook_fired_icount == cpu->icount)) {
+            uint64_t pc = cpu->pc;
+            uint32_t restores = cpu->restores;
+            bool stop = run_hooks(x);
+            /* A hook that moved the pc (not by restoring a snapshot, which brings the
+             * state that goes with its pc): an instruction group split at this hook
+             * does not continue (isa->pc_moved). */
+            if (cpu->pc != pc && cpu->restores == restores && isa->pc_moved)
+                isa->pc_moved(cpu);
+            if (stop)
+                return UAM_STOP_HOOK;
+            /* A hook that emulated the function it hooks and returned for it. */
+            if (cpu->pc != pc && cpu->frames)
+                uam_frame_hook_return(cpu->frames, cpu->pc);
+            if (cpu->pc != pc || c->stop_request || c->reset_request || c->smp_resync
+                || x->fault_stop)
+                continue;
+        }
+
+        /* 5. Find or translate the block. */
+        int8_t *spin = NULL;   /* the block's spin state (spin.h), if it is cached */
+        uam_block *blk = uam_tcache_find(&x->tc, cpu->pc, cpu->priv, cpu->xlate_gen, &spin);
+        if (!blk) {
+            uam_stop_reason why = UAM_STOP_NONE;
+            blk = translate_missing(x, &why);
+            if (!blk) {
+                if (why != UAM_STOP_NONE)
+                    return why;
+                continue;
+            }
+        }
+
+        /* 6. Deadline: stop the block when the next timer comes due, or at
+         * the time limit (now < tlimit <= UAM_SCHED_TIME_MAX: no overflow). */
+        uint64_t next = uam_sched_next(x->sched), now = uam_sched_now(x->sched);
+        uint64_t deadline = next == UINT64_MAX ? UINT64_MAX
+                          : next <= now        ? cpu->icount
+                                               : cpu->icount + (next - now);
+        if (deadline - cpu->icount > tlimit - now)
+            deadline = cpu->icount + (tlimit - now);
+        cpu->icount_deadline = deadline < limit ? deadline : limit;
+        if (cyc) {
+            /* The cycle form: in the hart's cycles. The instruction limit is a time bound:
+             * every instruction costs at least one cycle, so a deadline `left` cycles away
+             * lets at most `left` instructions start (limit > icount here: left >= 1). */
+            const uint64_t at = cpu->cycles, left = limit - cpu->icount;
+            deadline = next == UINT64_MAX ? UINT64_MAX : next <= now ? at : at + (next - now);
+            if (deadline - at > tlimit - now)
+                deadline = at + (tlimit - now);
+            cpu->icount_deadline = deadline - at > left ? at + left : deadline;
+        }
+
+        /* 6b. A spin loop whose next pass would change nothing but icount (spin.h):
+         * account for every whole pass before the deadline and the next host poll at
+         * once, as the passes and the rounds of this loop between them would have,
+         * then go round again. Not while blocks are traced or the pc is hooked.
+         * TODO: a trace that detects device polling loops of any shape; the removed
+         * --trace polls hung off this check (see the TODO at the end of spin.c). */
+        if (spin && *spin >= 0 && !(x->trace & UAM_TRACE_BLOCKS)
+            && !(x->n_hooks && uam_exec_has_pc_hook(x, cpu->pc))) {
+            if (*spin == 0)
+                *spin = uam_spin_candidate(blk) ? SPIN_CAND : -1;
+            uint64_t k = *spin > 0 && cpu->icount_deadline > cpu->icount
+                       ? (cpu->icount_deadline - cpu->icount) / blk->n_guest : 0;
+            if (cyc)   /* the cycle form: the passes that start before the deadline */
+                k = *spin > 0 && cpu->icount_deadline > cpu->cycles
+                  ? (cpu->icount_deadline - cpu->cycles) / blk->n_guest : 0;
+            if (c->host.poll) {   /* no poll in between */
+                uint64_t room = c->blocks_since_poll < c->host.poll_interval
+                              ? c->host.poll_interval - c->blocks_since_poll : 0;
+                k = k < room ? k : room;
+            }
+            bool never = false;
+            if (k && uam_spin_fixed(cpu, blk, x->temps, &never)) {
+                *spin = SPIN_CAND;
+                cpu->icount += k * blk->n_guest;
+                if (cyc)   /* a cycle per instruction until instructions have costs */
+                    cpu->cycles += k * blk->n_guest;
+                x->stats.blocks_executed += k;
+                if (blk->backend && blk->backend != UAM_JIT_INTERP)
+                    x->stats.blocks_native += k;
+                if (c->host.poll)
+                    c->blocks_since_poll += (uint32_t)(k - 1);
+                continue;
+            }
+            if (k)
+                *spin = never || *spin - SPIN_CAND + 1 >= SPIN_GIVE_UP ? -1 : *spin + 1;
+        }
+
+
+        if (x->hist)
+            hist_add(x, UAM_HIST_BLOCK, UAM_EXC_TRAP, blk->guest_pc, 0, 0);
+        if (x->trace && trace_block(x, blk->guest_pc)) {
+            fprintf(x->trace_out, "blk 0x%llx icount=%llu", (unsigned long long)blk->guest_pc,
+                    (unsigned long long)cpu->icount);
+            trace_cpu_end(x->trace_out, cpu);
+        }
+
+        /* 7. Execute (native if compiled, else interpreted) and act on the result.
+         * Native code may run on into further blocks without coming back here
+         * (jit.h, chaining) while nothing would make this loop act differently:
+         * up to the next host poll, and never while tracing blocks. */
+        uam_block_result r;
+        if (!cyc && blk->backend && blk->backend != UAM_JIT_INTERP) {
+            uam_jit_chain ch = { .budget = 0, .link = false };
+            if (x->chain && !(x->trace & UAM_TRACE_BLOCKS) && !x->hist) {
+                ch.budget = !c->host.poll ? CHAIN_MAX
+                          : c->blocks_since_poll < c->host.poll_interval
+                              ? c->host.poll_interval - 1 - c->blocks_since_poll : 0;
+                /* A spin loop's EXIT back to itself must come back here (6b). */
+                ch.link = !(x->n_hooks && uam_exec_has_pc_hook(x, blk->guest_pc))
+                          && !(spin && *spin > 0);
+            }
+            uam_jit_run(x->jit, blk, x->temps, &ch, &r);
+            x->stats.blocks_native += 1 + ch.hops;
+            x->stats.blocks_executed += ch.hops;
+            x->stats.blocks_chained += ch.hops;
+            if (c->host.poll)
+                c->blocks_since_poll += ch.hops;
+        }
+        else if (cyc)   /* no native code counts cycles yet (C4) */
+            r = uam_interp_block_cycles(cpu, blk, &isa->helpers, x->temps);
+        else
+            r = uam_interp_block(cpu, blk, &isa->helpers, x->temps);
+        x->stats.blocks_executed++;
+
+        switch (r.kind) {
+        case UAM_BR_INTERRUPTED:
+            /* Block coverage: the block that resumes here is no new block. */
+            if (cpu->cov && cpu->cov->contexts)
+                uam_cov_skip_at(cpu->cov, r.pc);
+            /* fall through */
+        case UAM_BR_NEXT:
+            cpu->pc = r.pc;
+            if (x->fault_stop)
+                return fault_stopped(x, NULL);
+            break;
+        case UAM_BR_WAIT:
+            cpu->pc = r.pc;
+            cpu->waiting = true;
+            if (x->fault_stop)
+                return fault_stopped(x, NULL);
+            break;
+        case UAM_BR_FAULT:
+            if (x->fault_stop)
+                return fault_stopped(x, &r.exc);
+            if (!deliver(x, &r.exc))
+                return UAM_STOP_EXC_HOOK;
+            break;
+        case UAM_BR_TRAP:
+            switch (r.trap_class) {
+            case UAM_TRAP_EXCEPTION:
+                if (x->fault_stop)
+                    return fault_stopped(x, &r.exc);
+                if (!deliver(x, &r.exc))
+                    return UAM_STOP_EXC_HOOK;
+                break;
+            case UAM_TRAP_DEBUG:
+                cpu->pc = r.pc;
+                return UAM_STOP_DEBUG;
+            case UAM_TRAP_HALT:
+                cpu->pc = r.pc;
+                c->stop_status = (int64_t)r.exc.cause;
+                return UAM_STOP_HALT;
+            }
+            break;
+        }
+    }
