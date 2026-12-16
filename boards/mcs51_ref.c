@@ -96,6 +96,10 @@ static uam_status clock_options(uam_machine *m, const uam_board_config *cfg, con
     const char *osc = uam_board_config_option(cfg, "osc");
     const char *clock = uam_board_config_option(cfg, "clock");
     const bool cycle = clock && strcmp(clock, "cycle") == 0;
+    if (clock && !cycle && strcmp(clock, "insn") && strcmp(clock, "unit")) {
+        uam_log(UAM_LOG_ERROR, "mcs51-ref", "clock=%s: insn, cycle or unit", clock);
+        return UAM_ERR_INVALID;
+    }
     uint64_t hz = UINT64_C(11059200);
     if (osc) {
         char *end;
