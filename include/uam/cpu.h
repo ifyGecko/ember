@@ -219,8 +219,11 @@ typedef struct uam_cpu {
     uint64_t              pc;
     uint8_t              *regfile;
     size_t                regfile_size;
-    uint64_t              icount;          /* instructions issued (IMARKs executed) */
-    uint64_t              icount_deadline; /* stop at an IMARK once icount reaches this */
+    uint64_t              icount;          /* instructions issued (IMARKs executed), on every clock */
+    /* The deadline and the native stop are in the unit of the clock the hart counts on:
+     * instructions (icount) on the instruction clock, cycles (`cycles`, below) on a cycle
+     * clock. */
+    uint64_t              icount_deadline; /* stop at an IMARK once the count reaches this */
     bool                  exit_request;    /* stop at the next IMARK (section 9) */
     /* For native code: exit_request ? 0 : icount_deadline, so that one test per IMARK
      * covers both. The JIT sets it on entry and reads it there and after every call it
@@ -341,6 +344,10 @@ typedef struct uam_cpu {
      * none of them listed: a scoped change drops them all). NULL and 0 on other harts. Last in the struct: no offset native code uses moves. */
     uint8_t              *dtlb_scope;
     uint64_t              dtlb_scopes;
+    /* On a cycle clock: this hart's time, in its clock's cycles; it advances by the cost of
+     * what the hart runs. Not read on the instruction clock, where time is the instruction
+     * count (sched.h). Last in the struct: no offset native code uses moves. */
+    uint64_t              cycles;
 } uam_cpu;
 
 /*

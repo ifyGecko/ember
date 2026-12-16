@@ -129,6 +129,9 @@ static uint32_t timer_rank(const uam_sched *s, const uam_timer *t)
     return UINT32_MAX;
 }
 
+/* A timer is saved as its deadline on the machine's timeline (`when`) and its rank: every
+ * timer is armed on the machine's clock, whose timers keep `clock` NULL and `due` unused
+ * (clock.h), so neither is in the stream. */
 void uam_state_put_timer(uam_state_writer *w, const uam_timer *t)
 {
     uam_state_put_bool(w, t->armed);

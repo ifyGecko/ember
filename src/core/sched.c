@@ -31,6 +31,8 @@ void uam_timer_init(uam_timer *t, uam_timer_fn fn, void *ctx)
     t->ctx = ctx;
     t->armed = false;
     t->next = NULL;
+    t->clock = NULL;
+    t->due = 0;
 }
 
 static void unlink_timer(uam_sched *s, uam_timer *t)

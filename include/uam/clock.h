@@ -33,11 +33,13 @@ typedef struct uam_timer uam_timer;
 typedef void (*uam_timer_fn)(void *ctx);
 
 struct uam_timer {              /* the clock's to link and unlink: owners read nothing here */
-    uint64_t     when;   /* absolute tick */
+    uint64_t     when;   /* absolute tick of the machine's timeline (its clock) */
     uam_timer_fn fn;
     void        *ctx;
     bool         armed;
-    uam_timer   *next;   /* sorted list, owned by the clock */
+    uam_timer   *next;   /* sorted by when, ties in the order armed; owned by the clock */
+    uam_clock   *clock;  /* the clock it was last armed on; NULL: the machine's clock */
+    uint64_t     due;    /* its deadline in that clock's count; unused on the machine's */
 };
 
 /* The virtual-time horizon: time saturates here, and a run stops (UAM_STOP_TIME_LIMIT)
