@@ -11,7 +11,8 @@
  * read from the pc it left, and the taken time is checked on the taken runs. The same
  * runs on the instruction clock and on a unit-cost cycle clock cost one per instruction.
  * Loops of JR in time: a timer due in the middle of a pass fires at the first instruction
- * boundary at or past it, on both backends, with spin skipping allowed and not.
+ * boundary at or past it, on both backends, with spin skipping allowed and not. And
+ * z80-ref's clock options build what its comment says.
  *
  * The table is this test's own transcription of the Z80 CPU user manual's T-state counts
  * of the documented instructions (cycles_z80_manual.inc, written apart from the lifter's
@@ -27,6 +28,7 @@
 #include <string.h>
 
 #include "test_machine.h"
+#include "uam/boards.h"
 #include "uam/isa/z80.h"
 #include "uam/world.h"
 
@@ -349,6 +351,61 @@ static void test_loops(void)
     unsetenv("UAM_SPIN_SKIP");
 }
 
+/* ---- z80-ref's options ------------------------------------------------------------------- */
+
+static uam_world *board(const char *clock, const char *osc)
+{
+    uam_board_option o[2];
+    size_t n = 0;
+    if (clock)
+        o[n++] = (uam_board_option){ "clock", clock };
+    if (osc)
+        o[n++] = (uam_board_option){ "osc", osc };
+    uam_world *w = uam_world_new();
+    const uam_board_config cfg = { .options = o, .n_options = n };
+    if (uam_board_z80_ref.build(w, &cfg) != UAM_OK || uam_world_seal(w) != UAM_OK) {
+        uam_world_free(w);
+        return NULL;
+    }
+    return w;
+}
+
+static void test_board(void)
+{
+    static const struct { const char *clock, *osc; uint64_t hz; bool cyc; } cases[] = {
+        { NULL, NULL, UAM_CLOCK_DEFAULT_HZ, false },
+        { "insn", NULL, UAM_CLOCK_DEFAULT_HZ, false },
+        { "cycle", NULL, 4000000, true },
+        { "cycle", "6000000", 6000000, true },
+        { "insn", "8000000", 8000000, false },
+        { "unit", "8000000", 8000000, false },
+    };
+    for (size_t i = 0; i < UAM_ARRAY_LEN(cases); i++) {
+        uam_world *w = board(cases[i].clock, cases[i].osc);
+        CHECK(w, "z80-ref clock=%s osc=%s builds", cases[i].clock, cases[i].osc);
+        if (!w)
+            continue;
+        uam_machine *m = uam_world_machine(w, 0);
+        uam_clock *root = uam_machine_clock(m), *hc = uam_hart_clock(uam_machine_hart(m, 0));
+        CHECK(uam_clock_hz(root) == cases[i].hz, "clock=%s osc=%s: the root at %llu Hz", cases[i].clock,
+              cases[i].osc, ULL(uam_clock_hz(root)));
+        uam_clock *cc = uam_device_clock(uam_device_of(uam_machine_find(m, "ctc")));
+        if (cases[i].cyc) {
+            uint64_t num, den;
+            uam_clock_rate(hc, &num, &den);
+            CHECK(hc != root && num == cases[i].hz * den, "the hart's clock at osc: %llu / %llu", ULL(num),
+                  ULL(den));
+            CHECK(cc == hc, "the CTC counts on the hart's clock");
+        } else {
+            CHECK(cc == root, "clock=%s: the CTC on the root", cases[i].clock);
+        }
+        uam_world_free(w);
+    }
+    CHECK(!board("cycle", "0"), "osc=0 refused");
+    CHECK(!board("cycle", "4MHz"), "osc=4MHz refused");
+    CHECK(!board("cycles", NULL), "clock=cycles refused");
+}
+
 int main(void)
 {
     fill_table();
@@ -357,6 +414,7 @@ int main(void)
         for (unsigned op = 0; op < 256; op++)
             CHECK(!alone(p, op) || op == 0xFB || (TS[p][op] >= 4 && TS[p][op] <= 23),
                   "%s%02X: %u T-states", page_name[p], op, TS[p][op]);
+    test_board();
     static const uam_z80_config *const models[] = { &uam_z80_nmos_ref, &uam_z80_cmos_ref };
     for (int j = 0; j < 2; j++) {
         jit_on = j;
