@@ -9,7 +9,9 @@
  *     cycle at whose tick they are due, and the conversions both ways);
  *   - the instruction bound (-n) exact whatever the costs, and anchored: the same stops on
  *     both backends; at costs above one, stops at the ends of blocks but the last, as many
- *     blocks as the instruction clock runs;
+ *     blocks as the instruction clock runs; on the JIT a chain under that bound refilled in
+ *     native code, coming back to the run loop only for the last blocks;
+ *   - a taken branch's cost added on its EXIT's way out by the JIT, stopped anywhere;
  *   - an idle skip to a timer, and a spin loop skipped at its own pass cost in time;
  *   - a device's stall, real for the hart's accesses and not a tool's;
  *   - the time read from within a block (the root's, a node's, a device's), every ratio;
@@ -55,7 +57,7 @@ static uint64_t n_native;    /* blocks the JIT ran natively, over the JIT's case
 
 /* One 32-bit little-endian word per instruction: op | r << 8 | imm << 16. Registers are
  * rv32's x1..x15 (4 bytes each from offset 0). */
-enum { NOP, ADDI, DBNZ, J, ST, LD, WAIT, HALT, CYC, BIG, CYCG };
+enum { NOP, ADDI, DBNZ, J, ST, LD, WAIT, HALT, CYC, BIG, CYCG, JR };
 
 #define INSN(op, r, imm) ((uint32_t)(op) | (uint32_t)(r) << 8 | (uint32_t)((imm) & 0xffff) << 16)
 #define DEV_BASE 0x8000u
@@ -94,6 +96,9 @@ static uam_status toy_lift(uam_lift_ctx *lc)
         }
         case J:
             uam_exit(b, UAM_REF_NONE, uam_imm(b, pc + 4 * (int64_t)simm), UAM_EXIT_JUMP);
+            return UAM_OK;
+        case JR:    /* to x[r], computed */
+            uam_exit(b, UAM_REF_NONE, uam_get(b, 32, 4 * r), UAM_EXIT_JUMP);
             return UAM_OK;
         case ST:
             uam_st(b, 32, UAM_ACC_LE, uam_imm(b, DEV_BASE + 4 * imm), uam_get(b, 32, 4 * r),
@@ -169,6 +174,7 @@ typedef struct probedev {
     uint64_t    fired_c1;     /* hart 1's cycles at the last firing (several harts) */
     uam_clock  *node;         /* a plain node: reads record the root's and its now too */
     uint64_t    root_at[4], node_at[4];
+    uint64_t    arm_on_write; /* the first write arms its timer this many counts of clk on */
 } probedev;
 
 static uint64_t fire_log[256];   /* the hart's cycles at each firing (test_bound_blocks) */
@@ -219,6 +225,8 @@ static uam_status probe_write(uam_device *dev, uint64_t off, unsigned size, uint
 {
     probedev *p = UAM_CONTAINER_OF(dev, probedev, dev);
     (void)off; (void)size; (void)val;
+    if (p->arm_on_write && !p->writes++)
+        uam_clock_arm(p->clk, &p->t, uam_clock_now(p->clk) + p->arm_on_write);
     if (p->retime) {   /* 1/2, then 1/1 again (an epoch whose t0 and c0 differ) */
         const uint32_t div = ++p->writes == 1 ? 2 : 1;
         CHECK(uam_clock_node_set(p->retime, 1, div) == UAM_OK, "the ratio changed");
@@ -653,6 +661,146 @@ static void test_bound_blocks(void)
                         && icount(&g) == i * (i + 1) / 2;
             CHECK(exact, "%u/%u pieces: at %llu", ratio[r][0], ratio[r][1], ULL(icount(&g)));
             rig_free(&g);
+        }
+    }
+    jit_on = was;
+}
+
+/* The chain's budget under the bound by whole blocks refilled in native code (jit.c,
+ * jit_br_refill): long runs of a loop of a block of eight and one of three, and of a
+ * block of eight once and then a loop of two by a computed jump, end at their bound with the cycles they
+ * cost and as many blocks as the instruction clock runs, on both backends and at both
+ * ratios, and on the JIT the second comes back to the run loop a few times only (the last
+ * blocks before the bound, one at a time, and once per CHAIN_MAX hops as on the instruction
+ * clock) where with a budget given per pass of the run loop it came back each time that ran
+ * out (a hop counted at eight, a pass of two). A store in such a chain that arms a timer: the timer fires at
+ * the cycles it fires at on the interpreter. */
+static void test_bound_refill(void)
+{
+    const uint32_t two[] = { INSN(NOP, 0, 2), INSN(NOP, 0, 3), INSN(NOP, 0, 2), INSN(NOP, 0, 5),
+                             INSN(NOP, 0, 2), INSN(NOP, 0, 2), INSN(NOP, 0, 7), INSN(NOP, 0, 2),
+                             INSN(ADDI, 1, 1), INSN(CYC, 1, 0), INSN(J, 0, -10) };
+    /* x2 = 32 and seven NOPs, then the loop of two at 32 by a computed jump */
+    const uint32_t once[] = { INSN(ADDI, 2, 32), INSN(NOP, 0, 3), INSN(NOP, 0, 2), INSN(NOP, 0, 5),
+                              INSN(NOP, 0, 2), INSN(NOP, 0, 2), INSN(NOP, 0, 7), INSN(NOP, 0, 2),
+                              INSN(ADDI, 1, 1), INSN(JR, 2, 0) };
+    const uint32_t arm[] = { INSN(NOP, 0, 2), INSN(NOP, 0, 3), INSN(NOP, 0, 2), INSN(NOP, 0, 5),
+                             INSN(NOP, 0, 2), INSN(NOP, 0, 2), INSN(NOP, 0, 7), INSN(NOP, 0, 2),
+                             INSN(ADDI, 1, 1), INSN(ST, 1, 0), INSN(J, 0, -10) };
+    static const uint64_t ns[] = { 97, 1000, 4321, 20000, 65537 };
+    static const uint32_t ratio[][2] = { { 1, 1 }, { 1, 12 } };
+    const bool was = jit_on;
+    for (size_t r = 0; r < UAM_ARRAY_LEN(ratio); r++)
+        for (size_t i = 0; i < UAM_ARRAY_LEN(ns); i++)
+            for (int b = 0; b < 2; b++) {
+                const uint64_t n = ns[i];
+                jit_on = b;
+                rig g = rig_new(ratio[r][0], ratio[r][1], false, two, UAM_ARRAY_LEN(two));
+                const uam_stop_reason why = uam_machine_run(g.m, n);
+                uam_exec_stats st;
+                uam_hart_get_stats(g.h, &st);
+                uint64_t c = 0;
+                for (uint64_t k = 0; k < n; k++)
+                    c += k % 11 < 8 ? ((const unsigned[]){ 2, 3, 2, 5, 2, 2, 7, 2 })[k % 11]
+                       : k % 11 == 9 ? 1 + k / 11 + 1 : 1;
+                CHECK(why == UAM_STOP_INSN_LIMIT && icount(&g) == n && cycles(&g) == c
+                      && st.blocks_executed == n / 11 * 2 + (n % 11 > 8 ? 2 : n % 11 > 0),
+                      "%u/%u refill -n %llu (%s): %s at %llu, %llu cycles (%llu), %llu blocks",
+                      ratio[r][0], ratio[r][1], ULL(n), b ? "jit" : "interp",
+                      uam_stop_reason_str(why), ULL(icount(&g)), ULL(cycles(&g)), ULL(c),
+                      ULL(st.blocks_executed));
+                rig_free(&g);
+
+                g = rig_new(ratio[r][0], ratio[r][1], false, once, UAM_ARRAY_LEN(once));
+                const uam_stop_reason w2 = uam_machine_run(g.m, n);
+                uam_hart_get_stats(g.h, &st);
+                const uint64_t rounds = st.blocks_executed - st.blocks_chained;
+                c = 24 + (n - 8);
+                CHECK(w2 == UAM_STOP_INSN_LIMIT && icount(&g) == n && cycles(&g) == c
+                      && st.blocks_executed == 1 + (n - 8 + 1) / 2 && (!b || rounds <= 8 + st.blocks_executed / 4096),
+                      "%u/%u refill once -n %llu (%s): %s at %llu, %llu cycles (%llu), %llu "
+                      "blocks, %llu from the run loop", ratio[r][0], ratio[r][1], ULL(n),
+                      b ? "jit" : "interp", uam_stop_reason_str(w2), ULL(icount(&g)),
+                      ULL(cycles(&g)), ULL(c), ULL(st.blocks_executed), ULL(rounds));
+                rig_free(&g);
+            }
+    for (size_t r = 0; r < UAM_ARRAY_LEN(ratio); r++)
+        for (uint64_t d = 1; d < 3000; d += 1 + d / 3) {
+            uint64_t fired[2], at[2];
+            for (int b = 0; b < 2; b++) {
+                jit_on = b;
+                rig g = rig_new(ratio[r][0], ratio[r][1], false, arm, UAM_ARRAY_LEN(arm));
+                g.p->arm_on_write = d;
+                uam_machine_run(g.m, 5000);
+                fired[b] = g.p->fires ? g.p->fired_cycles : 0;
+                at[b] = cycles(&g);
+                rig_free(&g);
+            }
+            CHECK(fired[0] && fired[0] == fired[1] && at[0] == at[1],
+                  "%u/%u armed %llu on: fired at %llu and %llu, ended at %llu and %llu",
+                  ratio[r][0], ratio[r][1], ULL(d), ULL(fired[0]), ULL(fired[1]), ULL(at[0]),
+                  ULL(at[1]));
+        }
+    jit_on = was;
+}
+
+/* A taken branch's cycles, a guarded constant COST right before its guarded EXIT, which the
+ * JIT adds on that EXIT's way out (jit_cost_folds): in a loop of such branches a timer due
+ * at every tick in turn fires at the same cycle on both backends, and the bound at every
+ * count stops it with the cycles the branches cost, at ratio 1 and 1/12; run whole,
+ * chained, it costs what it costs. */
+static void test_fold(void)
+{
+    const uint32_t code[] = { INSN(ADDI, 2, 40), INSN(NOP, 0, 3), INSN(DBNZ, 2, -1),
+                              INSN(ADDI, 3, 1), INSN(DBNZ, 3, -1), INSN(HALT, 0, 0) };
+    /* the ADDI, 40 NOPs of 3, 39 DBNZ taken (3) and the last (1), ADDI, DBNZ not taken, HALT: 242 */
+    const uint64_t whole = 1 + 40 * 3 + 39 * 3 + 1 + 1 + 1 + 1;
+    static const uint32_t ratio[][2] = { { 1, 1 }, { 1, 12 } };
+    const bool was = jit_on;
+    for (size_t r = 0; r < UAM_ARRAY_LEN(ratio); r++) {
+        for (int b = 0; b < 2; b++) {
+            jit_on = b;
+            rig g = rig_new(ratio[r][0], ratio[r][1], false, code, UAM_ARRAY_LEN(code));
+            CHECK(uam_machine_run(g.m, 0) == UAM_STOP_HALT && cycles(&g) == whole
+                  && icount(&g) == 1 + 80 + 3, "%u/%u fold whole (%s): %llu cycles (%llu), %llu",
+                  ratio[r][0], ratio[r][1], b ? "jit" : "interp", ULL(cycles(&g)), ULL(whole),
+                  ULL(icount(&g)));
+            rig_free(&g);
+        }
+        const uint64_t ticks = m_tick(whole - 8, ratio[r][0], ratio[r][1]);   /* all before HALT */
+        for (uint64_t t = 1; t <= ticks; t++) {
+            uint64_t f[2], end[2];
+            for (int b = 0; b < 2; b++) {
+                jit_on = b;
+                rig g = rig_new(ratio[r][0], ratio[r][1], false, code, UAM_ARRAY_LEN(code));
+                uam_clock_arm(g.p->clk, &g.p->t, t);
+                const uam_stop_reason why = uam_machine_run(g.m, 0);
+                f[b] = g.p->fires == 1 ? g.p->fired_cycles : 0;
+                end[b] = why == UAM_STOP_HALT ? cycles(&g) : 0;
+                rig_free(&g);
+            }
+            CHECK(f[0] == f[1] && f[0] >= m_first(t, ratio[r][0], ratio[r][1])
+                  && end[0] == whole && end[1] == whole,
+                  "%u/%u fold timer at %llu: fired at %llu and %llu, ended at %llu and %llu",
+                  ratio[r][0], ratio[r][1], ULL(t), ULL(f[0]), ULL(f[1]), ULL(end[0]), ULL(end[1]));
+        }
+        for (uint64_t k = 1; k < 84; k++) {
+            uint64_t c[2];
+            for (int b = 0; b < 2; b++) {
+                jit_on = b;
+                rig g = rig_new(ratio[r][0], ratio[r][1], false, code, UAM_ARRAY_LEN(code));
+                const uam_stop_reason why = uam_machine_run(g.m, k);
+                CHECK(why == UAM_STOP_INSN_LIMIT && icount(&g) == k, "fold -n %llu: %s at %llu",
+                      ULL(k), uam_stop_reason_str(why), ULL(icount(&g)));
+                c[b] = cycles(&g);
+                rig_free(&g);
+            }
+            /* k instructions: the ADDI, then NOP 3 and DBNZ (3 taken, 1 the last) */
+            uint64_t want = 1;
+            for (uint64_t q = 1; q < k; q++)
+                want += q <= 80 ? (q % 2 ? 3 : q < 80 ? 3 : 1) : 1;
+            CHECK(c[0] == c[1] && c[0] == want, "%u/%u fold -n %llu: %llu and %llu cycles (%llu)",
+                  ratio[r][0], ratio[r][1], ULL(k), ULL(c[0]), ULL(c[1]), ULL(want));
         }
     }
     jit_on = was;
@@ -1295,6 +1443,8 @@ int main(void)
     }
     test_bound();
     test_bound_blocks();
+    test_bound_refill();
+    test_fold();
     test_fit();
     CHECK(n_native > 0, "blocks run natively on the JIT: %llu", ULL(n_native));
     printf("test_cycles: %d checks, %d failed\n", n_checks, n_failed);
