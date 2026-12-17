@@ -468,7 +468,8 @@ static void usage(FILE *out)
         "                          no input source, stop (exit 128, livelock)\n"
         "                          (default 4194304; 0 = never)\n"
         "      --quantum N         with several processors, run each N instructions at a\n"
-        "                          time before the next (default 4096)\n"
+        "                          time before the next (default 4096); harts on cycle\n"
+        "                          clocks (-o clock=unit) take turns in rounds of N ticks\n"
         "      --ram SIZE          RAM size in bytes (suffix K/M/G allowed)\n"
         "      --unknown-mmio P    unmapped accesses: fault (default), zero, echo, or stop: the\n"
         "                          first one does not happen and the run stops at its\n"
@@ -3283,7 +3284,12 @@ static int run_main(int argc, char **argv, const ext_set *es)
     if (dump) {
         for (unsigned i = 0, n = uam_machine_ncpus(m); i < n; i++) {
             uam_hart *h = uam_machine_hart(m, i);
-            if (n > 1)
+            if (n > 1 && uam_hart_clock(h) != uam_machine_clock(m))   /* its own time too */
+                fprintf(stderr, "cpu %u: icount=%llu cycles=%llu%s\n", i,
+                        (unsigned long long)uam_hart_icount(h),
+                        (unsigned long long)uam_hart_cycles(h),
+                        uam_hart_waiting(h) ? " waiting" : "");
+            else if (n > 1)
                 fprintf(stderr, "cpu %u: icount=%llu%s\n", i,
                         (unsigned long long)uam_hart_icount(h),
                         uam_hart_waiting(h) ? " waiting" : "");
