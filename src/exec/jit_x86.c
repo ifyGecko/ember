@@ -1595,6 +1595,14 @@ bool jit_host_compile(uam_jit *j, const uam_block *blk)
             rd = jit_ra_dst(j, in->dst, w0, w1);
         }
 
+        /* A cycle translation's guarded constant cost that the EXIT after it takes along. */
+        const uint32_t fold = j->cyc ? jit_cost_folds(j, blk, i) : 0;
+        if (fold) {
+            j->cfold = fold;
+            jit_ra_free_dead(j, blk);
+            continue;
+        }
+
         /* Guard on an effectful op. */
         size_t guard_skip = 0;
         bool guarded = false;
@@ -1865,7 +1873,11 @@ bool jit_host_compile(uam_jit *j, const uam_block *blk)
              * interleaved only between blocks. FENCE.INSN needs nothing either: code
              * writes invalidate translations and the block ends here (see interp.c). */
             break;
-        case UAM_OP_EXIT:
+        case UAM_OP_EXIT: {
+            /* a cost folded into it (jit_cost_folds) is pending on its way out only */
+            const uint32_t cp = j->cp;
+            j->cp += j->cfold;
+            j->cfold = 0;
             jit_mark(j, MK_CHAIN, i);
             if (j->n_slots < MAX_SLOTS) {
                 emit_chain(j, blk, in->a, aw, epi, &n_epi);
@@ -1875,7 +1887,9 @@ bool jit_host_compile(uam_jit *j, const uam_block *blk)
                 set_res_pc(j, UAM_BR_NEXT, blk, in->a, aw);
                 epi[n_epi++] = jmp_fwd(j);
             }
+            j->cp = cp;
             break;
+        }
         case UAM_OP_SYSRD:
             br_flush(j);
             emit_site(j);

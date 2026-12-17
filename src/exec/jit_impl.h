@@ -330,6 +330,8 @@ struct uam_jit {
      * uam_jit_run_cycles; refill_cap 0 = none. */
     uint64_t     refill_limit;
     uint32_t     refill_cap;
+    /* A COST folded into the EXIT after it (jit_cost_folds): added there to cp */
+    uint32_t     cfold;
 };
 
 #define OFF(f)  ((int32_t)offsetof(uam_jit_ctx, f))
@@ -387,6 +389,9 @@ void     jit_ra_save(uam_jit *j, bool restore);
  * the guard or the select condition of the next insn (past a continuation IMARK, whose
  * icount increment must then leave the flags alone). */
 bool     jit_fusable(const uam_jit *j, const uam_block *blk, uint32_t i);
+/* A cycle translation's COST at insn i that the EXIT after it adds on its way out: what it
+ * adds, or 0 (jit.c). */
+uint32_t jit_cost_folds(const uam_jit *j, const uam_block *blk, uint32_t i);
 /* The condition on flags `hf` that is the result of the compare, carry or overflow op
  * `in`, if they hold one: then the op is a set-on-condition and no compare. */
 bool     jit_hf_cond(const jit_hf *hf, const uam_block *blk, const uam_insn *in, jit_hcond *c);

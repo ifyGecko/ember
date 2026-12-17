@@ -686,6 +686,26 @@ void jit_ra_save(uam_jit *j, bool restore)
     }
 }
 
+/* A cycle translation's dynamic cost of a constant under a guard that the EXIT right after
+ * it has too (a taken branch's cycles): what it adds, to be added on that EXIT's way out
+ * instead (each code generator's emit_chain, with the cost pending: the guard holds there
+ * exactly when the COST would have added it, and nothing comes between), or 0. Only where
+ * the two sums stay within an IMARK's cost (every code generator adds that as one
+ * immediate). */
+uint32_t jit_cost_folds(const uam_jit *j, const uam_block *blk, uint32_t i)
+{
+    const uam_insn *in = &blk->insn[i];
+    if (!j->cyc || in->op != UAM_OP_COST || uam_ref_is_none(in->guard) || uam_ref_is_imm(in->guard)
+        || !uam_ref_is_imm(in->a) || i + 1 >= blk->n_insn || j->dfr[i + 1] || j->cold[i + 1])
+        return 0;
+    const uam_insn *x = &blk->insn[i + 1];
+    const uint64_t c = blk->imm[uam_ref_index(in->a)];
+    if (x->op != UAM_OP_EXIT || x->guard != in->guard || !c
+        || c > UAM_IMARK_COST_MAX - j->cp)
+        return 0;
+    return (uint32_t)c;
+}
+
 bool jit_fusable(const uam_jit *j, const uam_block *blk, uint32_t i)
 {
     const uam_insn *in = &blk->insn[i];
@@ -1387,7 +1407,7 @@ bool uam_jit_compile(uam_jit *j, uam_block *blk)
      * 19.7; it runs through uam_jit_run_cycles), any other today's code. */
     const uam_clock *clk = j->x ? j->x->cpu->clock : NULL;   /* NULL: a bare executor */
     j->cyc = clk && uam_clock_is_cycle(clk);
-    j->cp = j->ck = 0;
+    j->cp = j->ck = j->cfold = 0;
     j->dset = -1;   /* jit_dset */
     if (!jit_host_compile(j, blk) || j->overflow) {
         blk->backend = UAM_JIT_INTERP;
