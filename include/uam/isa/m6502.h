@@ -36,7 +36,16 @@
  * WAI (WDC) waits for an interrupt request, whether or not I masks it; STP, and the
  * NMOS JAM opcodes, stop the core until the next reset.
  *
- * Time. Every instruction is one tick of virtual time, whatever its cycle count.
+ * Time. On the machine's instruction clock every instruction is one tick of virtual time,
+ * whatever its cycle count. On a cycle clock (clock.h, hart.h) each instruction costs its
+ * clock cycles from the model's timing column (uam_m6502_config.timing): a read through
+ * abs,X, abs,Y or (zp),Y one more when indexing crosses a page, a taken branch one more
+ * and one more again when its target is in another page than the next instruction, BRA
+ * one more on such a page crossing, and on a CMOS core ADC and SBC one more in decimal
+ * mode. NMOS undocumented opcodes cost by stated rules (a combined read-modify-write as
+ * the read-modify-write of its mode, LAX as LDA, SAX as STA, a NOP as a read in its mode,
+ * a JAM 2); a 65C02's unused opcodes cost the W65C02S data sheet's figures; WAI and STP 2
+ * up to the wait or the stop. Taking an interrupt costs no cycles here (the part's take 7).
  */
 #ifndef UAM_ISA_M6502_H
 #define UAM_ISA_M6502_H
@@ -74,7 +83,16 @@ typedef struct uam_m6502_config {
     bool        bitops;    /* CMOS: RMB, SMB, BBR and BBS (Rockwell and WDC); else 1-byte NOPs */
     bool        wai_stp;   /* CMOS: WAI and STP (WDC); else 1-byte NOPs */
     uint8_t     magic;     /* NMOS: the constant XAA and LXA OR into A (it varies by chip) */
+    uint8_t     timing;    /* the cycle clock's column: uam_m6502_timing */
 } uam_m6502_config;
+
+/* The columns of instruction timing on a cycle clock (Time, above). */
+typedef enum uam_m6502_timing {
+    UAM_M6502_TIMING_DATASHEET,   /* the MOS 6500 table on an NMOS core, the Rockwell R65C02
+                                     matrix on a CMOS one */
+    UAM_M6502_TIMING_W65C02S,     /* a CMOS core as the WDC W65C02S: a read-modify-write
+                                     abs,X 6, one more on a page crossing (the matrix: 7) */
+} uam_m6502_timing;
 
 extern const uam_m6502_config uam_m6502_nmos;     /* NMOS 6502 / 6510 */
 extern const uam_m6502_config uam_m6502_2a03;     /* NMOS without decimal mode */
@@ -82,8 +100,8 @@ extern const uam_m6502_config uam_m6502_w65c02;   /* WDC W65C02S: bit operations
 extern const uam_m6502_config uam_m6502_r65c02;   /* Rockwell R65C02: bit operations */
 
 /* Select the CPU model of a 6502 hart. Takes effect at the next reset; set before sealing.
- * Returns UAM_ERR_INVALID if hart is not a 6502 hart or cfg is malformed (CMOS options on
- * an NMOS model); UAM_ERR_SEALED once the world is sealed (the model stands). */
+ * Returns UAM_ERR_INVALID if hart is not a 6502 hart or cfg is malformed (CMOS options or
+ * the W65C02S timing on an NMOS model, a timing beyond uam_m6502_timing); UAM_ERR_SEALED once the world is sealed (the model stands). */
 uam_status uam_m6502_configure(uam_hart *hart, const uam_m6502_config *cfg);
 /* The model in effect, or NULL if hart is not a 6502 hart. */
 const uam_m6502_config *uam_m6502_config_of(uam_hart *hart);

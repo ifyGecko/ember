@@ -6,9 +6,10 @@
  * wired-OR IRQ, the NMI edge, the set-overflow input), STP and JAM, decimal arithmetic,
  * the debugger view and snapshots.
  *
- * Not modelled: instruction timing (every instruction is one tick of virtual time), an
- * NMI arriving during BRK's interrupt sequence (which on NMOS takes it with BRK's B
- * bit), and the IRQ poll of a taken branch that crosses no page (the chip delays the
+ * Instruction timing is modelled on a cycle clock (the model's timing column,
+ * m6502_lift.c); on the instruction clock every instruction is one tick. Not modelled:
+ * the cycles of taking an interrupt, an NMI arriving during BRK's interrupt sequence
+ * (which on NMOS takes it with BRK's B bit), and the IRQ poll of a taken branch that crosses no page (the chip delays the
  * interrupt by one instruction there; here it is taken after the branch).
  */
 #include <stdio.h>
@@ -29,6 +30,7 @@ const uam_m6502_config uam_m6502_2a03 = {
 };
 const uam_m6502_config uam_m6502_w65c02 = {
     .name = "m6502-w65c02", .cmos = true, .decimal = true, .bitops = true, .wai_stp = true,
+    .timing = UAM_M6502_TIMING_W65C02S,
 };
 const uam_m6502_config uam_m6502_r65c02 = {
     .name = "m6502-r65c02", .cmos = true, .decimal = true, .bitops = true,
@@ -38,7 +40,8 @@ uam_status uam_m6502_configure(uam_hart *hart, const uam_m6502_config *cfg)
 {
     uam_cpu *cpu = uam_hart_cpu(hart);
     if (!cpu || !uam_m6502_is(cpu->isa) || !cpu->isa_state || !cfg
-        || (!cfg->cmos && (cfg->bitops || cfg->wai_stp)))
+        || (!cfg->cmos && (cfg->bitops || cfg->wai_stp || cfg->timing != UAM_M6502_TIMING_DATASHEET))
+        || cfg->timing > UAM_M6502_TIMING_W65C02S)
         return UAM_ERR_INVALID;
     uam_status model = uam_cpu_model_check(cpu, "uam_m6502_configure");
     if (model != UAM_OK)

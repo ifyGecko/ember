@@ -13,6 +13,10 @@
  *  - Loads, stores and system accesses come before register writes (the commit rule).
  *  - An NMOS read-modify-write instruction stores the byte it read before the result,
  *    as the chip does: a device register sees both writes.
+ * On a cycle clock (uam_lift_cycles) each instruction costs its cycles from the model's
+ * timing column (m6502_cycles below), and a COST under a condition adds what depends on
+ * the run: a page crossed by an indexed read, a branch taken (and taken to another page);
+ * otherwise the IR is as without them.
  * Not modelled: the dummy reads of indexed modes that cross a page and the other bus
  * cycles that only timing or a device's read side effects could show.
  */
@@ -157,6 +161,7 @@ typedef struct m65_lifter {
     decoded                  d;
     bool                     dec;     /* decimal arithmetic (D, on a model with it) */
     bool                     end;     /* the block ends after this instruction */
+    bool                     page;    /* a cycle more when indexing crosses a page */
 } m65_lifter;
 
 /* ---- IR shorthands ------------------------------------------------------------- */
@@ -177,6 +182,13 @@ static uam_ref bit(m65_lifter *L, unsigned w, uam_ref v, unsigned n)
 {
     return trunc_(L, 1, n ? bin(L, UAM_OP_LSHR, w, v, imm(L, n)) : v);
 }
+/* A dynamic cost: n more cycles when c holds (a block that charges costs only). */
+static void cost_if(m65_lifter *L, uam_ref c, unsigned n)
+{
+    if (uam_lift_cycles(L->b))
+        uam_cost_dyn(L->b, imm(L, n), c);
+}
+
 static uam_ref and8(m65_lifter *L, uam_ref x, uam_ref y) { return bin(L, UAM_OP_AND, 8, x, y); }
 static uam_ref or8(m65_lifter *L, uam_ref x, uam_ref y) { return bin(L, UAM_OP_OR, 8, x, y); }
 
@@ -239,6 +251,9 @@ static uam_ref ea(m65_lifter *L, uam_ref *base)
         a = zp_ptr(L, imm(L, L->b1));
         break;
     }
+    if (L->page && bse != NONE)   /* indexing carried into the high byte */
+        cost_if(L, bin(L, UAM_OP_NE, 16, bin(L, UAM_OP_AND, 16, bin(L, UAM_OP_XOR, 16, a, bse), imm(L, 0xFF00)),
+                       imm(L, 0)), 1);
     if (base)
         *base = bse;
     return a;
@@ -371,8 +386,12 @@ static lift_result jump(m65_lifter *L, uint16_t t)
     return LIFT_END;
 }
 
+/* A page crossing of a taken branch: its target in another page than the next instruction. */
+static bool far(const m65_lifter *L, uint16_t t) { return ((t ^ next_pc(L)) & 0xFF00) != 0; }
+
 static lift_result branch(m65_lifter *L, uam_ref cond, uint16_t t)
 {
+    cost_if(L, cond, 1u + far(L, t));   /* taken: one more, and one more to another page */
     uam_exit(L->b, cond, imm(L, t), UAM_EXIT_JUMP);
     return jump(L, next_pc(L));
 }
@@ -738,6 +757,78 @@ static lift_result lift_insn(m65_lifter *L)
     return LIFT_CONTINUE;
 }
 
+/* ---- time ----------------------------------------------------------------------- */
+
+/* Cycles of an instruction on the model's timing column, from the MOS 6500 data sheet's
+ * table (NMOS), the Rockwell R65C02 matrix and the WDC W65C02S data sheet (CMOS), by
+ * kind of operation and addressing mode: what a run can add is left out (a branch taken,
+ * cost_if in branch; a page crossed by an indexed read, ea, where *page says so). An
+ * NMOS undocumented opcode costs by the rules of uam/isa/m6502.h (as the documented
+ * instruction of its kind and mode), a 65C02's unused opcode the W65C02S caveats' figure
+ * for its column. dec: decimal ADC/SBC (a CMOS core takes a cycle more); target: a
+ * BRA's. */
+static unsigned m6502_cycles(const uam_m6502_config *c, decoded d, uint8_t op, bool dec, bool far_bra,
+                             bool *page)
+{
+    *page = false;
+    switch (d.op) {
+    case O_BRK: return 7;
+    case O_JSR: case O_RTS: case O_RTI: return 6;
+    case O_PHA: case O_PHP: case O_PHX: case O_PHY: return 3;
+    case O_PLA: case O_PLP: case O_PLX: case O_PLY: return 4;
+    case O_JMP: return d.mode == M_ABS ? 3 : d.mode == M_IAX || c->cmos ? 6 : 5;
+    case O_BRA: return 3u + far_bra;
+    case O_RMB: case O_SMB: case O_BBR: case O_BBS: return 5;
+    case O_JAM: case O_WAI: case O_STP: return 2;
+    case O_NOP:
+        if (!c->cmos || op == 0xEA)
+            break;   /* NMOS: a read in its mode */
+        switch (d.mode) {   /* a 65C02's unused opcodes */
+        case M_IMP: return 1;
+        case M_IMM: return 2;
+        case M_ZP:  return 3;
+        case M_ZPX: return 4;
+        default:    return op == 0x5C ? 8 : 4;
+        }
+    case O_STA: case O_STX: case O_STY: case O_STZ: case O_SAX: case O_SHA: case O_SHX: case O_SHY:
+    case O_TAS:
+        switch (d.mode) {
+        case M_ZP:  return 3;
+        case M_ZPX: case M_ZPY: case M_ABS: return 4;
+        case M_ABX: case M_ABY: case M_IZP: return 5;
+        default:    return 6;   /* (zp,X), (zp),Y */
+        }
+    case O_ASL: case O_LSR: case O_ROL: case O_ROR: case O_INC: case O_DEC: case O_TSB: case O_TRB:
+    case O_SLO: case O_RLA: case O_SRE: case O_RRA: case O_DCP: case O_ISC:
+        switch (d.mode) {
+        case M_ACC: return 2;
+        case M_ZP:  return 5;
+        case M_ZPX: case M_ABS: return 6;
+        case M_ABX:
+            if (c->timing == UAM_M6502_TIMING_W65C02S) {
+                *page = true;
+                return 6;
+            }
+            return 7;
+        case M_ABY: return 7;
+        default:    return 8;   /* (zp,X), (zp),Y */
+        }
+    default:
+        break;
+    }
+    switch (d.mode) {   /* reads, branches not taken, and what takes no operand */
+    case M_IMP: case M_ACC: case M_IMM: case M_REL: return 2u + (c->cmos && dec && (d.op == O_ADC || d.op == O_SBC));
+    case M_ZP:  return 3u + (c->cmos && dec && (d.op == O_ADC || d.op == O_SBC));
+    case M_ZPX: case M_ZPY: case M_ABS: case M_ABX: case M_ABY:
+        *page = d.mode == M_ABX || d.mode == M_ABY;
+        return 4u + (c->cmos && dec && (d.op == O_ADC || d.op == O_SBC));
+    case M_IZX: return 6u + (c->cmos && dec && (d.op == O_ADC || d.op == O_SBC));
+    default:   /* (zp),Y, (zp) */
+        *page = d.mode == M_IZY;
+        return 5u + (c->cmos && dec && (d.op == O_ADC || d.op == O_SBC));
+    }
+}
+
 uam_status m6502_lift(uam_lift_ctx *lc)
 {
     const m6502_state *st = m6502_st(lc->cpu);
@@ -765,6 +856,11 @@ uam_status m6502_lift(uam_lift_ctx *lc)
                          .op = (uint8_t)byte[0], .b1 = (uint8_t)byte[1], .b2 = (uint8_t)byte[2],
                          .d = decode(cfg, (uint8_t)byte[0]), .dec = dec };
         uam_imark(lc->b, pc, len);
+        if (uam_lift_cycles(lc->b)) {
+            bool page;
+            uam_cost(lc->b, m6502_cycles(cfg, L.d, L.op, dec, far(&L, rel(&L, L.b1)), &page));
+            L.page = page;
+        }
         const lift_result r = lift_insn(&L);
         pc = next_pc(&L);
         if (r == LIFT_END)
