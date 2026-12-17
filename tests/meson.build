@@ -686,6 +686,17 @@ if have_avr
     ['avr-selftest-xm', uam_run, 'avr-ref', fw_avr['selftest-xm'], ['777', '150000', '260000', '--', '-o', 'model=xm']],
     ['avr-selftest-rc', uam_run, 'avr-ref', fw_avr['selftest-rc'], ['300', '7000', '14000', '--', '-o', 'model=rc']],
   ]
+  # On a cycle clock (REDESIGN 19.12): the instruction timing measured with the timer, and
+  # the self-test with its timer counting clocks.
+  cycle = ['-o', 'clock=cycle']
+  foreach m : avr_models
+    runs += [['avr', 'selftest-cycles-' + m, uam_run, ['-b', 'avr-ref', '-o', 'model=' + m, '--stats'] + cycle,
+              fw_avr['selftest-cycles-' + m], both]]
+    runs += [['avr', 'selftest-' + m + '-cycle', uam_run, ['-b', 'avr-ref', '-o', 'model=' + m, '--stats'] + cycle,
+              fw_avr['selftest-' + m], both]]
+    snapshots += [['avr-selftest-cycles-' + m, uam_run, 'avr-ref', fw_avr['selftest-cycles-' + m],
+                   ['1', '500', '1000', '2000', '2600', '3000', '3300', '--', '-o', 'model=' + m] + cycle]]
+  endforeach
   fuzzes += [['avr', 'avr-ref', [fw_avr['fuzztarget']], no_traps, []]]
 endif
 

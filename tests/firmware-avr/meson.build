@@ -1,5 +1,6 @@
 # The 8-bit AVR self-test, once per avr-ref model (boards/avr_ref.c): the part named gives
-# the compiler the model's memory layout; the devices are the board's own.
+# the compiler the model's memory layout; the devices are the board's own. The cycle
+# self-test (selftest-cycles.c, run with -o clock=cycle) is built for the same parts.
 #
 #   model  part          device base  flag vectors  program memory above 64 KiB
 #   e      atmega328p    0x00E0       medium        -
@@ -38,6 +39,11 @@ if have_avr
       depends: vectors,
       command: [avr_gcc, '-mmcu=' + v[0], avr_flags, '-I' + meson.current_build_dir() / 'vectors-' + m,
         '-DDEV_BASE=' + v[1], '-DMODEL_NAME="' + m + '"', v[3], '@INPUT@', '-o', '@OUTPUT@'])}
+    fw_avr += {'selftest-cycles-' + m: custom_target('avr-selftest-cycles-' + m,
+      output: 'selftest-cycles-' + m + '.elf',
+      input: 'selftest-cycles.c',
+      command: [avr_gcc, '-mmcu=' + v[0], avr_flags, '-mno-relax', '-DDEV_BASE=' + v[1],
+        '-DMODEL_NAME="' + m + '"', '@INPUT@', '-o', '@OUTPUT@'])}   # CALL and JMP stay
     firmware_all += custom_target('avr-selftest-' + m + '-dis',
       output: 'selftest-' + m + '.dis', input: fw_avr['selftest-' + m], capture: true,
       command: [avr_objdump, '-d', '@INPUT@'])
