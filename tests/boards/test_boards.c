@@ -538,13 +538,30 @@ static uam_status rv32_mips_test_build(uam_world *w, const uam_board_config *cfg
     if ((st = uam_machine_add_image(m, mips, mips_image, 0, &info)) != UAM_OK)
         return st;
     uam_hart_set_reset_pc(mips, info.entry);
+    /* -o clock=insn|unit (boards.h); on unit, -o mips-div=N: the MIPS hart's clock at 1/N
+     * of the root's rate, two harts at two rates (REDESIGN 19.9) */
+    if ((st = uam_board_clock_option(m, cfg)) != UAM_OK)
+        return st;
+    const char *div = uam_board_config_option(cfg, "mips-div");
+    if (div) {
+        char *end;
+        const unsigned long n = strtoul(div, &end, 0);
+        if (*end || !n || n > UINT32_MAX || uam_hart_clock(mips) == uam_machine_clock(m)) {
+            uam_log(UAM_LOG_ERROR, "rv32-mips-test", "mips-div=%s: a divider from 1, with "
+                    "-o clock=unit", div);
+            return UAM_ERR_INVALID;
+        }
+        if ((st = uam_clock_node_set(uam_hart_clock(mips), 1, (uint32_t)n)) != UAM_OK)
+            return st;
+    }
     return UAM_OK;
 }
 
 const uam_board test_board_rv32_mips = {
     .name = "rv32-mips-test",
     .description = "an RV32 hart and a big-endian MIPS32 hart sharing RAM, each from its own "
-                   "image (the RV32 one the runner's, --image mips=PATH; tests only)",
+                   "image (the RV32 one the runner's, --image mips=PATH; -o clock=insn|unit, "
+                   "and with unit -o mips-div=N, the MIPS hart at 1/N of the rate; tests only)",
     .build = rv32_mips_test_build,
 };
 
