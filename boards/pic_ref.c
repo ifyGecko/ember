@@ -14,6 +14,11 @@
  *
  * -o xinst=1 turns on PIC18's extended instruction set (the XINST configuration bit).
  *
+ * Time: -o clock=insn (default) or unit counts one tick per instruction; -o clock=cycle
+ * counts instruction cycles (each four oscillator periods) from the family's instruction
+ * set table on a cycle clock at a quarter of the oscillator, -o osc=HZ (default 4000000),
+ * and the timer counts those instruction cycles (the parts' timers count Fosc/4).
+ *
  * Every data address the core does not own is RAM, except PIC18's 0x800-0xF5F (nothing).
  * On the 14-bit families the last 16 bytes of each bank (0x70-0x7F) are one common RAM, as
  * on the parts. The devices, from the device base:
@@ -165,16 +170,55 @@ static uam_status pic_ref_build(uam_world *w, const uam_board_config *cfg)
     return UAM_OK;
 }
 
-/* The board, and -o clock=insn|unit on its harts (boards.h). */
+/* -o clock= and -o osc=: the machine's clock is the oscillator; on clock=cycle the hart
+ * counts instruction cycles on a clock at a quarter of it, as the timer (if any) does. */
+static uam_status clock_options(uam_machine *m, const uam_board_config *cfg, uam_device *timer)
+{
+    const char *osc = uam_board_config_option(cfg, "osc");
+    const char *clock = uam_board_config_option(cfg, "clock");
+    const bool cycle = clock && strcmp(clock, "cycle") == 0;
+    if (clock && !cycle && strcmp(clock, "insn") && strcmp(clock, "unit")) {
+        uam_log(UAM_LOG_ERROR, "pic-ref", "clock=%s: insn, cycle or unit", clock);
+        return UAM_ERR_INVALID;
+    }
+    uint64_t hz = UINT64_C(4000000);
+    if (osc) {
+        char *end;
+        hz = strtoull(osc, &end, 0);
+        if (!*osc || *end || !hz) {
+            uam_log(UAM_LOG_ERROR, "pic-ref", "osc=%s: the oscillator in Hz", osc);
+            return UAM_ERR_INVALID;
+        }
+    }
+    uam_status st = UAM_OK;
+    if ((osc || cycle) && (st = uam_clock_set_hz(uam_machine_clock(m), hz)) != UAM_OK)
+        return st;
+    if (!cycle)
+        return uam_board_clock_option(m, cfg);   /* insn or unit */
+    uam_hart *h = uam_machine_hart(m, 0);
+    uam_clock *hc = uam_cycle_clock(m, "hart0.clock", uam_machine_clock(m), 1, 4);
+    if (!hc)
+        return UAM_ERR_INVALID;
+    if ((st = uam_hart_set_clock(h, hc)) != UAM_OK || (st = uam_hart_set_unit_cost(h, false)) != UAM_OK)
+        return st;
+    return timer ? uam_device_set_clock(timer, hc) : UAM_OK;
+}
+
+/* The board, and its clock options. */
 static uam_status pic_ref_build_clocked(uam_world *w, const uam_board_config *cfg)
 {
     const uam_status st = pic_ref_build(w, cfg);
-    return st != UAM_OK ? st : uam_board_clock_option(uam_world_machine(w, 0), cfg);
+    if (st != UAM_OK)
+        return st;
+    uam_machine *m = uam_world_machine(w, 0);
+    uam_brick *t = uam_machine_find(m, "timer0");
+    return clock_options(m, cfg, t ? uam_device_of(t) : NULL);
 }
 
 const uam_board uam_board_pic_ref = {
     .name = "pic-ref",
-    .description = "8-bit PIC reference board (-o model=baseline|mid|enhanced|pic18, xinst=1; "
+    .description = "8-bit PIC reference board (-o model=baseline|mid|enhanced|pic18, xinst=1, "
+                   "clock=insn|cycle|unit, osc=HZ; "
                    "NS16550A UART, timer, test finisher)",
     .build = pic_ref_build_clocked,
 };
