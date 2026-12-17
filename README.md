@@ -10,6 +10,7 @@ with one module per concern.
 - [docs/monitor.md](docs/monitor.md): the monitor, a live command channel into a run (`--monitor`, `uam-mon`, Ctrl-A m)
 - [docs/threads.md](docs/threads.md): the thread rules (one world per thread at a time, what the process shares, the thread sanitizer)
 - [docs/link.md](docs/link.md): links between emulations (`--link`, `uam-link-hub`, free, loose and exact time)
+- [docs/clock.md](docs/clock.md): clocks: the instruction clock, cycle clocks with cost tables (`-o clock=cycle|unit`), clock nodes and rate changes
 - [docs/fuzzing.md](docs/fuzzing.md): coverage and the fuzz harness, its oracles, the brain
 - [docs/fuzz-formats.md](docs/fuzz-formats.md): the site list, boundary file, coverage region and fuzz protocol
 - [docs/fuzz-ideas.md](docs/fuzz-ideas.md): design notes on the fuzz brain's campaign side, and a backlog
@@ -267,7 +268,8 @@ exit 2, after the board is built and before anything runs. A board's source says
 it reads (`uam_board_config_option`). Every reference board takes `--ram SIZE` and, but `avr-ref`, `avr32-ref`, `pic-ref`,
 `pic32-ref`, `mcs51-ref`, `6502-ref` and `z80-ref`,
 `-o cpus=N` (up to 8; `x86_64-ref` 64, Xtensa 4)
-(`--quantum N`: instructions each processor runs before the next, default 4096); `ppc-ref` takes
+(`--quantum N`: instructions each processor runs before the next, default 4096; root ticks per round on cycle
+clocks); `ppc-ref` takes
 `-o model=classic|booke` (default `classic`). `--map` prints any board's map on stderr. Default
 RAM is 128 MiB at 0x80000000 on `rv32-ref`, 32 MiB at physical 0 on `mips-ref`, 64 MiB at 0 on
 `arm-ref` and `ppc-ref` (which also has a 1 MiB boot ROM at 0xfff00000), 512 MiB on `x86_64-ref`,
@@ -295,6 +297,12 @@ image built with SDCC runs as a raw binary (`makebin -p`).
 64 KiB of RAM (`--ram` sets less), and on I/O ports (the low byte decoded) a 16550 (the
 console, ports 0x00-0x07), a Z80 CTC (0x10-0x13), whose vectors serve interrupt mode 2, and
 the test finisher (0xF0); images are raw binaries loaded at 0.
+Every stock board takes `-o clock=insn|unit` (default `insn`, one tick per instruction; `unit` gives
+each hart time of its own at one cycle per instruction, and several harts then take turns in rounds of
+`--quantum` ticks). `mcs51-ref`, `z80-ref`, `avr-ref`, `6502-ref` and `pic-ref` also take `-o clock=cycle`
+(each instruction costs what the model's manual says: machine cycles, T-states, clocks or instruction
+cycles; the board's timers count them) and `-o osc=HZ` (the oscillator, with any clock); `--stats` prints
+each hart's cycles. See [`docs/clock.md`](docs/clock.md).
 `xtensa-ref` (little-endian) and `xtensaeb-ref` (big-endian) take `-o model=lx106|lx6|lx7`
 (default `lx6`; the cores of the ESP8266, ESP32 and ESP32-S3, with their options, interrupt
 tables and vectors) and `-o cpus=N` (1-4; PRID 0xCDCD, 0xABAB, ...): RAM at 0x40000000, where

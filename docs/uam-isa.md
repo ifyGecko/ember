@@ -53,7 +53,8 @@ A **hart** (hardware thread) executing UAM-IR has:
 | temporaries       | Block-local SSA values `t0, t1, …`. They do not survive past the end of the block. |
 | guest memory      | Reached only through the bus interface, with access attributes (§6). |
 | system registers  | Reached only through the ISA module's `sysreg` handler (§7.3). |
-| `icount`          | Instructions issued. Incremented by every executed `IMARK`. It drives virtual time. |
+| `icount`          | Instructions issued. Incremented by every executed `IMARK`. It drives virtual time on the instruction clock. |
+| `cycles`          | On a hart whose clock is a cycle clock only: the hart's time, in cycles of its clock. Every executed `IMARK` adds its instruction's static cost, every executed `COST` its operand (§7.3). Deadlines are then in cycles. |
 | reservation       | The exclusive-access monitor used by `LD.X`/`ST.X` (§6.3). |
 
 Execution proceeds **one block at a time**:
@@ -73,7 +74,7 @@ A backend may go straight from one block's `EXIT` into the next block, without t
 steps in between (the JIT's block chaining), only when those steps would do nothing: no exit
 request pending (§9) and the deadline not reached (the instruction count at which the run
 loop wants control back: the next timer event or the end of a slice, `cpu->icount_deadline`),
-the same test an `IMARK` makes. The result must
+the same test an `IMARK` makes (in cycles on a cycle clock). The result must
 be the same as running the loop.
 
 ---
@@ -170,8 +171,9 @@ Ops that accept a guard: `PUT, LD, ST, AMO, CAS, SYSRD, SYSWR, HELPER (effectful
 | Select | `SELECT` | 1 |
 | Control | `EXIT` | 1 |
 | System / escape | `SYSRD SYSWR TRAP WAIT HELPER` | 5 |
+| Time | `COST` (only on blocks of a hart that charges costs on a cycle clock, §7.3) | 1 |
 | Instrumentation | `COV CMPLOG FRAME` (inserted by passes only, §7.5, §7.6, §7.7) | 3 |
-| **Total** | | **50** (47 + 3) |
+| **Total** | | **51** (48 + 3) |
 
 Some opcodes are left out on purpose. `NOT`, `NEG`, `MOV`, `SGT`/`UGT`, `ROTL`, `MULHSU`, and
 partial-register insert/extract are all short compositions of the ops above (§10). Leaving them
@@ -283,7 +285,7 @@ Comparisons and flag ops take W-bit operands and produce a 1-bit result.
 
 | Op | Form | Semantics |
 |---|---|---|
-| `IMARK` | `IMARK pc {aux=len}` | Starts guest instruction `pc` of `len` bytes. Records the *current instruction pc* for faults, increments `icount`, and is the point where pending exit requests are honoured (§9), except at the block's first `IMARK`, so every block makes progress, and at continuations (an `IMARK` flagged `UAM_IMARK_CONT`: an instruction that must retire together with the one before it, such as a MIPS delay slot; §10a). |
+| `IMARK` | `IMARK pc {aux=len}` | Starts guest instruction `pc` of `len` bytes. Records the *current instruction pc* for faults, increments `icount`, and is the point where pending exit requests are honoured (§9), except at the block's first `IMARK`, so every block makes progress, and at continuations (an `IMARK` flagged `UAM_IMARK_CONT`: an instruction that must retire together with the one before it, such as a MIPS delay slot; §10a). Bits 4 to 15 of its flags (`UAM_IMARK_COST_SHIFT`, at most `UAM_IMARK_COST_MAX`, 4095) are the instruction's static cost in cycles of the hart's clock, 0 meaning 1; set (`uam_cost`) only on blocks of a hart that charges costs on a cycle clock, never on an instruction-clock hart's blocks. On such a hart the `IMARK` adds that cost to `cycles`, and the deadline test compares the instruction's start in cycles. |
 | `GET` | `dst:W = GET {aux=offset}` | Read the register file. Pure storage, no side effects. |
 | `PUT` | `[g] PUT val {aux=offset}` | Write the register file. Pure storage, no side effects. |
 | `SYSRD` | `[g] dst:W = SYSRD {aux=id}` | Read system register `id` through the ISA module's handler. May have side effects (counters, read-to-clear) and may fault (illegal or privileged). |
@@ -291,6 +293,7 @@ Comparisons and flag ops take W-bit operands and produce a 1-bit result.
 | `HELPER` | `[g] dst = HELPER a,b,c {aux=id}` | Call a native function registered by an ISA module or analysis pass (§7.4). |
 | `TRAP` | `[g] TRAP cause, tval {aux=class}` | Raise a synchronous event (`tval` is the value that goes with the cause, as in `uam_exception`: a faulting address, or whatever the ISA defines). Ends the block. Classes: `EXCEPTION` (guest exception, passed to `isa->take_exception` in a `uam_exception` with an ISA-defined `cause`), `DEBUG` (stop into the emulator's debugger, not the guest), `HALT` (stop emulation, e.g. semihosting exit). |
 | `WAIT` | `WAIT next_pc` | The hart idles until `isa->irq_wakeup` is true (an interrupt pending and enabled, whether or not interrupts are globally on). The scheduler may fast-forward virtual time to the next event, and execution resumes at `next_pc`. Terminator. |
+| `COST` | `[g] COST a` | The hart's time (`cycles`) advances by `a` (a temporary or an immediate of the op's width, zero-extended), there: a cost known only at run time (a taken branch, a skip, a page crossing), added to the instruction's static cost. An effect: never removed, never moved across an `IMARK` or an `EXIT`. Emitted (`uam_cost_dyn`) only on blocks of a hart that charges costs on a cycle clock; every instruction costs at least one cycle in all. |
 | `EXIT` | `[g] EXIT target {aux=kind}` | Leave the block and continue at `target`. An immediate target is a *direct* exit, a temporary target an *indirect* one; the JIT may chain both. Kinds `JUMP`, `CALL`, `RET`, `EXC_RETURN`, `RETRY` are hints for analysis (call graphs, the call tracker of §7.7) and do not change semantics; `RETRY` marks an exit that sends the hart back to run the block's own code another way (Xtensa's loop-end check), not a guest branch. A lifter marks `CALL` every transfer that leaves a return address behind and `RET` every transfer through one (`jr ra`, `blr`, `bx lr`, a pop of the pc, `ret`), conditional ones included; transfers that only look like one stay `JUMP`: x86 far calls and returns (firmware switches segments, modes and privilege with them), and a return directly behind a push on the AVR, 8051, 6502 and Z80 (the jump-table idiom; the lifter reads the bytes before the return, and a misreading takes a return for a jump). |
 
 ### 7.4 Helpers
@@ -1062,7 +1065,7 @@ imark   0x80000010 {len=4}
 The guard, if any, comes first in its own column, then the result, then the op.
 
 Each block starts with a `block 0x...: N guest insns, N ops, N temps` line. An `imark` shows
-`,cont` or `,break`. Further access attributes print as `.x`, `.al`, `.acq`, `.rel` (`.sc` for both), `.unpriv` and `.phys`. An absent operand that a later one follows prints as `_`. The instrumentation ops print like the rest (`cov.32 A, B`, `cmplog.W a, b`, `frame.W a, b, c {call|ret|eret}`), but not their flags or a `CMPLOG`'s site: a split or eret `COV` looks like a counting one.
+`,cont` or `,break`, and `,cost=N` where it carries a static cost. Further access attributes print as `.x`, `.al`, `.acq`, `.rel` (`.sc` for both), `.unpriv` and `.phys`. An absent operand that a later one follows prints as `_`. The instrumentation ops print like the rest (`cov.32 A, B`, `cmplog.W a, b`, `frame.W a, b, c {call|ret|eret}`), but not their flags or a `CMPLOG`'s site: a split or eret `COV` looks like a counting one.
 Immediates below 10 are decimal and the rest hex. A register offset prints by name when the
 ISA's table has one of that width (`{reg+N}` otherwise), and a system register as `{sys 0xN}`.
 

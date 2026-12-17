@@ -165,6 +165,20 @@ prints one tab-separated row:
 
 On a VM without a PMU the host-instruction column is `-`; use the median time there.
 
+Two builds differ by more than their code. **Byte-identical copies of one runner file
+time differently**: on the MIPS operating-system image, eight fresh copies of one build
+spread over 3 % and a ninth was 8 % slower, each stable over runs (the physical pages the
+file got decide it; no number of rounds removes it). Compare several fresh copies of each
+runner, at least four a side, interleaved. **Code placement** moves a guest that leaves
+native code often (a software-refilled TLB) by a few per cent with every function it runs
+the same: the run's hot path (the run loop, the JIT's entry, bridges and linking, the
+translation cache, the bus's slow paths, the scheduler's next deadline, MIPS's TLB and
+exception code) is placed together, ahead of the rest of the code, by `UAM_HOT(key)`
+(`src/include/uam/hot.h`; an ELF link with the default GNU link script sorts those
+sections, other linkers and Mach-O are untested), so its layout changes only with it. A
+function a profile shows hot on that path belongs in the group; to tell placement from
+work, time the reference with the same shift of code (a pad) and compare.
+
 ### Checking a change
 
 A change to the JIT is checked before it is timed:
