@@ -22,6 +22,12 @@
  *    two-word instruction is a NOP).
  * An encoding the model does not have stops into the debugger (TRAP DEBUG): these cores
  * have no illegal-instruction exception.
+ *
+ * On a cycle clock (uam_lift_cycles) each instruction costs its instruction cycles from the
+ * family's instruction set table (pic_cycles below); a COST under a condition adds what a
+ * run decides: a skip taken, a PIC18 branch taken, a write to PCL that a constant address
+ * does not show (through an FSR), and on the enhanced core an indirect access whose FSR
+ * points into program memory. Otherwise the IR is as without them.
  */
 #include "pic.h"
 
@@ -47,6 +53,8 @@ typedef struct pic_lifter {
     unsigned              nq;
     uam_ref               pcl_target;  /* a constant write to PCL: the jump target */
     uam_ref               redirect;    /* a run-time core write's result (PCL written) */
+    unsigned              cost;        /* the instruction's static cycles (on a cycle clock) */
+    bool                  prog_cost;   /* the program-memory access cycle is charged */
 } pic_lifter;
 
 /* ---- IR shorthands ------------------------------------------------------------- */
@@ -82,6 +90,13 @@ static uam_ref bit(pic_lifter *L, unsigned w, uam_ref v, unsigned n)
 {
     return trunc_(L, 1, n ? bin(L, UAM_OP_LSHR, w, v, imm(L, n)) : v);
 }
+/* A dynamic cost: n more cycles when c holds (a block that charges costs only). */
+static void cost_if(pic_lifter *L, uam_ref c, unsigned n)
+{
+    if (uam_lift_cycles(L->b))
+        uam_cost_dyn(L->b, imm(L, n), c);
+}
+
 static uam_ref get8(pic_lifter *L, uint32_t off) { return uam_get(L->b, 8, off); }
 static uam_ref get16(pic_lifter *L, uint32_t off) { return uam_get(L->b, 16, off); }
 
@@ -106,6 +121,7 @@ static void commit(pic_lifter *L)
 static lift_result debug_stop(pic_lifter *L)
 {
     L->nq = 0;
+    uam_cost(L->b, 1);   /* an encoding the model lacks: one cycle, whatever its neighbours take */
     uam_trap(L->b, NONE, UAM_TRAP_DEBUG, imm(L, 0), imm(L, L->pc));
     return LIFT_END;
 }
@@ -436,6 +452,16 @@ static access resolve(pic_lifter *L, uint32_t f, unsigned abit)
     }
 }
 
+/* An enhanced-core access through an FSR pointing into program memory: one cycle more,
+ * once per instruction. */
+static void prog_time(pic_lifter *L, const access *x)
+{
+    if (!L->prog_cost) {
+        L->prog_cost = true;
+        cost_if(L, x->prog, 1);
+    }
+}
+
 /* Read the operand. */
 static uam_ref rd(pic_lifter *L, const access *x)
 {
@@ -456,8 +482,10 @@ static uam_ref rd(pic_lifter *L, const access *x)
     }
     uam_ref m = uam_ld(L->b, 8, LE, x->a, mem);
     v = uam_ref_is_none(v) ? m : bin(L, UAM_OP_OR, 8, v, m);   /* a false guard leaves 0 */
-    if (!uam_ref_is_none(x->prog))
+    if (!uam_ref_is_none(x->prog)) {
+        prog_time(L, x);
         v = bin(L, UAM_OP_OR, 8, v, uam_ld(L->b, 8, LE | UAM_ACC_PHYS, x->paddr, x->prog));
+    }
     return v;
 }
 
@@ -472,6 +500,8 @@ static void wr(pic_lifter *L, const access *x, uam_ref v)
             uam_st(L->b, 8, LE, imm(L, x->addr), v, NONE);
         return;
     }
+    if (!uam_ref_is_none(x->prog))
+        prog_time(L, x);
     uam_ref mem = x->ok;
     if (x->maybe_core) {
         uam_ref ic = is_core(L, x->a);
@@ -489,16 +519,26 @@ static void upd(pic_lifter *L, const access *x)
         qput(L, 16, PIC_FSR(x->upd), x->upd_val);
 }
 
+/* A write to PCL modifies the PC: a one-cycle instruction takes two. r: the run-time core
+ * write's result (bit 0: PCL written), or NONE for a write the lifter saw. */
+static void pc_written(pic_lifter *L, uam_ref r)
+{
+    if (uam_lift_cycles(L->b) && L->cost < 2)
+        cost_if(L, uam_ref_is_none(r) ? NONE : trunc_(L, 1, r), 1);
+}
+
 /* End an instruction: commit, then any jump a PCL write made. */
 static lift_result finish(pic_lifter *L)
 {
     commit(L);
     if (!uam_ref_is_none(L->pcl_target)) {
+        pc_written(L, NONE);
         uam_exit(L->b, NONE, L->pcl_target, UAM_EXIT_JUMP);
         return LIFT_END;
     }
     if (!uam_ref_is_none(L->redirect)) {
         uam_ref r = zext(L, 32, L->redirect);
+        pc_written(L, r);
         uam_exit(L->b, trunc_(L, 1, r), bin(L, UAM_OP_AND, 32, r, imm(L, L->pcmask)), UAM_EXIT_JUMP);
     }
     return LIFT_CONTINUE;
@@ -509,13 +549,16 @@ static lift_result skip_if(pic_lifter *L, uam_ref cond)
 {
     commit(L);
     if (!uam_ref_is_none(L->pcl_target)) {   /* a skip that also wrote PCL: the jump wins */
+        pc_written(L, NONE);
         uam_exit(L->b, NONE, L->pcl_target, UAM_EXIT_JUMP);
         return LIFT_END;
     }
     if (!uam_ref_is_none(L->redirect)) {
         uam_ref r = zext(L, 32, L->redirect);
+        pc_written(L, r);
         uam_exit(L->b, trunc_(L, 1, r), bin(L, UAM_OP_AND, 32, r, imm(L, L->pcmask)), UAM_EXIT_JUMP);
     }
+    cost_if(L, cond, 1);   /* skipping (past the jump's exit): the next word runs as a NOP cycle */
     uam_exit(L->b, cond, imm(L, (next_pc(L) + 2) & L->pcmask), UAM_EXIT_JUMP);
     uam_exit(L->b, NONE, imm(L, next_pc(L)), UAM_EXIT_JUMP);
     return LIFT_END;
@@ -1242,6 +1285,7 @@ static lift_result lift_p18(pic_lifter *L)
             if (hi & 1)
                 c = not1(L, c);
             const int32_t k = (int32_t)uam_sext(w & 0xFF, 8);
+            cost_if(L, c, 1);   /* taken: two cycles */
             uam_exit(L->b, c, imm(L, (uint32_t)(next_pc(L) + 2 * k) & L->pcmask), UAM_EXIT_JUMP);
             uam_exit(L->b, NONE, imm(L, next_pc(L)), UAM_EXIT_JUMP);
             return LIFT_END;
@@ -1271,6 +1315,43 @@ static lift_result lift_p18(pic_lifter *L)
         }
     default:                                                                 /* 1111: NOP */
         return LIFT_CONTINUE;
+    }
+}
+
+/* ---- time ----------------------------------------------------------------------- */
+
+/* Instruction cycles (four oscillator periods each) of the instruction whose first word
+ * is w, from the family's instruction set table: what changes the PC unconditionally, a
+ * return, a two-word instruction, a table read or write 2; everything else 1, a skip or
+ * PIC18 branch not taken, a PCL write not yet seen (cost_if adds the rest). An encoding
+ * the model lacks (a debug stop) costs 1. */
+static unsigned pic_cycles(const pic_state *s, uint32_t w)
+{
+    const bool xinst = (s->cfg.features & UAM_PIC_F_XINST) != 0;
+    switch (s->cfg.core) {
+    case UAM_PIC_BASELINE:
+        return w >= 0x800 && w < 0xC00 ? 2 : 1;                       /* RETLW, CALL, GOTO */
+    case UAM_PIC_MID:
+    case UAM_PIC_ENHANCED: {
+        const bool e = s->cfg.core == UAM_PIC_ENHANCED;
+        if (w == 0x0008 || w == 0x0009 || (w >> 12) == 0x2)            /* RETURN, RETFIE, CALL, GOTO */
+            return 2;
+        if (!e)
+            return (w >> 10) == 0xD ? 2 : 1;                          /* RETLW */
+        if (w == 0x000A || w == 0x000B || (w >> 9) == 0x19 || (w >> 8) == 0x34)
+            return 2;                                                 /* CALLW, BRW, BRA, RETLW */
+        return 1;
+    }
+    default: {
+        const unsigned hi = w >> 8;
+        if ((w >= 0x0008 && w <= 0x0013) || hi == 0x0C)                /* TBLRD/TBLWT, RETFIE, RETURN, RETLW */
+            return 2;
+        if ((w >> 12) == 0xC || (w >> 12) == 0xD || hi == 0xEC || hi == 0xED || hi == 0xEE || hi == 0xEF)
+            return 2;                                                 /* MOVFF, BRA, RCALL, CALL, LFSR, GOTO */
+        if (xinst && (w == 0x0014 || hi == 0xEB || ((hi == 0xE8 || hi == 0xE9) && (w & 0xC0) == 0xC0)))
+            return 2;                                                 /* CALLW, MOVSF/MOVSS, ADDULNK/SUBULNK */
+        return 1;
+    }
     }
 }
 
@@ -1317,6 +1398,10 @@ uam_status pic_lift(uam_lift_ctx *lc)
                          .pcmask = pcmask, .xinst = (s->cfg.features & UAM_PIC_F_XINST) != 0,
                          .pcl_target = NONE, .redirect = NONE };
         uam_imark(lc->b, pc, L.len);
+        if (uam_lift_cycles(lc->b)) {
+            L.cost = pic_cycles(s, L.w);
+            uam_cost(lc->b, L.cost);
+        }
         lift_result r;
         switch (L.core) {
         case UAM_PIC_BASELINE: r = lift_baseline(&L); break;
