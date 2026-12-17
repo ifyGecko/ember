@@ -737,6 +737,19 @@ if have_pic
     ['pic-selftest-mid', uam_run, 'pic-ref', fw_pic['selftest-mid'], ['300', '5200', '5300', '--', '-o', 'model=mid']],
     ['pic-selftest-baseline', uam_run, 'pic-ref', fw_pic['selftest-baseline'], ['300', '1300', '--', '-o', 'model=baseline']],
   ]
+  # On a cycle clock (REDESIGN 19.12): the instruction timing measured with the timer, and
+  # the self-test with its timer counting instruction cycles.
+  cycle = ['-o', 'clock=cycle']
+  foreach m : pic_models
+    runs += [['pic', 'selftest-' + m + '-cycle', uam_run, ['-b', 'pic-ref', '-o', 'model=' + m, '--stats'] + cycle,
+              fw_pic['selftest-' + m], both]]
+  endforeach
+  foreach m : ['mid', 'enhanced', 'pic18']
+    runs += [['pic', 'selftest-cycles-' + m, uam_run, ['-b', 'pic-ref', '-o', 'model=' + m, '--stats'] + cycle,
+              fw_pic['selftest-cycles-' + m], both]]
+    snapshots += [['pic-selftest-cycles-' + m, uam_run, 'pic-ref', fw_pic['selftest-cycles-' + m],
+                   ['1', '60', '120', '200', '300', '400', '--', '-o', 'model=' + m] + cycle]]
+  endforeach
   fuzzes += [['pic', 'pic-ref', [fw_pic['fuzztarget']], no_traps + {'FUZZ_CHECK_NO_MAGIC': '1'}, []]]
 endif
 
