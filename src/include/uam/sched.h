@@ -136,6 +136,15 @@ static inline uam_node_clock *uam_node_of(const uam_clock *c)
  * When the timeline has moved ahead of the hart (an idle skip, a skip of the host or a
  * link node, between runs), the hart catches up to the first of its cycles at or past it,
  * uam_cycle_first: those are its idle cycles.
+ *
+ * On a machine of several harts (`shared`, REDESIGN 19.9) the harts keep time apart and
+ * take turns in rounds of time (run.c); the timeline is monotone: the latest time any hart
+ * has shown it. A hart that runs is followed through its shadow at every ratio, `tl` being
+ * the later of `lo` (the timeline when its turn began) and tick(cycles); a hart behind the
+ * timeline runs from its own time and does not catch up to it (it catches up only when it
+ * waits, to the end of its turn, run.c). `cur` is the machine's slot naming the cycle clock
+ * of the hart that runs (uam_machine.cycle, machine_core.h), which the run loop points at
+ * each hart's as its turn begins, so that the readers sync that hart's shadow.
  */
 typedef struct uam_cycle_node {
     uam_node_clock node;       /* first: a cycle clock is a node */
@@ -143,6 +152,10 @@ typedef struct uam_cycle_node {
     uint64_t       tl;         /* the timeline while the ratio is not 1 (shadow) */
     bool           shadow;     /* the scheduler counts tl, kept at tick(*cycles) */
     uint64_t       idle;       /* cycles its hart caught up while waiting (--stats) */
+    /* Several harts (above); 0, false and NULL on a machine of one. */
+    uint64_t       lo;         /* the timeline when its hart's turn began: tl is not below */
+    bool           shared;     /* its machine has several harts, each on a cycle clock */
+    struct uam_cycle_node **cur;   /* the machine's slot of the running hart's cycle clock */
 } uam_cycle_node;
 
 static inline uam_cycle_node *uam_cycle_of(const uam_clock *c)
@@ -206,11 +219,13 @@ static inline uint64_t uam_cycle_first(const uam_cycle_node *cc, uint64_t T)
     return T - c->t0 > UINT64_MAX - c->c0 ? UINT64_MAX : c->c0 + (T - c->t0);
 }
 /* Point s at the hart's time under cc's epoch (above): the timeline now stands at
- * tick(*cc->cycles). */
+ * tick(*cc->cycles) (several harts: at the later of that and lo). */
 void     uam_cycle_follow(uam_sched *s, uam_cycle_node *cc);
 /* The hart catches up with the timeline if it is ahead (its cycles to uam_cycle_first of
  * now, counted idle), then s follows it. Inline when nothing moved: s counts the hart's
- * cycles under its epoch (ratio 1), or its shadow with nothing added. */
+ * cycles under its epoch (ratio 1), or its shadow with nothing added. On a machine of
+ * several harts the hart does not catch up: the timeline stands where it is (lo = now)
+ * and follows the hart from there once it is past. */
 void     uam_cycle_catch_up_moved(uam_sched *s, uam_cycle_node *cc);
 static inline void uam_cycle_catch_up(uam_sched *s, uam_cycle_node *cc)
 {
@@ -239,11 +254,14 @@ static inline uint64_t uam_cycle_tick(const uam_cycle_node *cc, uint64_t cyc)
     return cc->node.num == 1 ? uam_cycle_tick_whole(cc, cyc)
                              : uam_clock_tick_of(&cc->node.clock, cyc);
 }
-/* The hart's cycles moved (a cost, a stall), or the time is read: the timeline with them. */
+/* The hart's cycles moved (a cost, a stall), or the time is read: the timeline with them,
+ * never below where it stood when the hart's turn began (lo: 0 on a machine of one hart). */
 static inline void uam_cycle_moved(uam_cycle_node *cc)
 {
-    if (cc->shadow)
-        cc->tl = uam_cycle_tick(cc, *cc->cycles);
+    if (cc->shadow) {
+        const uint64_t t = uam_cycle_tick(cc, *cc->cycles);
+        cc->tl = t < cc->lo ? cc->lo : t;
+    }
 }
 
 /* Arm t on node c for its count `due` (clock.h: uam_clock_arm on a node). */
@@ -296,6 +314,9 @@ uint64_t uam_sched_next(const uam_sched *s);
  * UAM_SCHED_MAX_FIRE of them. Returns the number fired; more may still be due
  * (uam_sched_next() <= now) when it returns UAM_SCHED_MAX_FIRE. */
 unsigned uam_sched_run_due(uam_sched *s);
+/* The same for timers whose deadline is <= T, whatever now is: on a machine of several harts
+ * on cycle clocks, where a timer fires once every hart has reached it (run.c, rounds). */
+unsigned uam_sched_run_due_to(uam_sched *s, uint64_t T);
 /* Idle: advance time to `when` (no-op if in the past), saturating at
  * UAM_SCHED_TIME_MAX. */
 void     uam_sched_skip_to(uam_sched *s, uint64_t when);

@@ -374,7 +374,9 @@ void        uam_machine_stop_at_fault(uam_machine *m, uam_stop_reason why);
  * board sets another (uam_hart_set_space), its first address space; the first hart
  * places both where the board has placed neither. uam_machine_run(m, n)
  * runs all of them, interleaved deterministically in slices of `quantum` instructions
- * (0 = default 4096; uam_machine_set_quantum), n counting every hart's instructions. The
+ * (0 = default 4096; uam_machine_set_quantum), n counting every hart's instructions; harts
+ * on cycle clocks (clock.h) keep time apart and take turns in rounds of `quantum` root
+ * ticks instead, no hart passing a timer before every hart has reached it. The
  * ISA decides what a further hart does at reset (x86: waits for a startup IPI).
  * Snapshots hold every hart and where the interleaving stands, so a restored machine
  * interleaves exactly as the original would.

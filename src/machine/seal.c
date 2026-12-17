@@ -723,18 +723,24 @@ uint64_t uam_device_now(const uam_device *dev)
 }
 
 /* The instruction clock counts instructions, not cycles: a stall has nothing to lengthen.
- * A hart on a cycle clock (its machine's only one) is `cycles` later when it masters the
- * access; a tool's access or a device's DMA is not. */
+ * A hart on a cycle clock is `cycles` of its clock later when it masters the access; a
+ * tool's access or a device's DMA is not. */
 void uam_device_stall(uam_device *dev, uint64_t cycles)
 {
     uam_machine *m = dev ? dev->brick.machine : NULL;
     if (!m || !m->cycle)
         return;
     const uam_access *a = uam_device_access(dev);
-    if (!a || !a->master || a->master != &m->harts[0]->brick)
+    if (!a || !a->master)
         return;
-    *m->cycle->cycles += cycles;
-    uam_cycle_moved(m->cycle);
+    for (uint32_t h = 0; h < m->nharts; h++) {
+        if (a->master != &m->harts[h]->brick)
+            continue;
+        uam_cycle_node *cc = uam_cycle_of(m->harts[h]->cpu->clock);
+        *cc->cycles += cycles;
+        uam_cycle_moved(cc);
+        return;
+    }
 }
 
 /* Phase 4 for one machine: the seal op of every brick placed since the last time. */

@@ -50,6 +50,17 @@
         }
         if (cpu->icount >= limit)
             return smp ? STOP_SLICE : UAM_STOP_INSN_LIMIT;
+#if UAM_RUN_CYCLES
+        /* Several harts (run.c, rounds of time): `tlimit` is the end of the hart's turn, and
+         * the turn is over once the hart's own time reaches it or the next timer, which
+         * fires only when every hart has reached it (the timeline may be ahead of this
+         * hart: another hart has run past). */
+        if (smp) {
+            const uint64_t next = uam_sched_next(x->sched);
+            if (cpu->cycles >= uam_cycle_first(cc, next < tlimit ? next : tlimit))
+                return STOP_SLICE;
+        } else
+#endif
         if (uam_sched_now(x->sched) >= tlimit)
             return UAM_STOP_TIME_LIMIT;
 
@@ -69,7 +80,11 @@
 
         /* 1. Time: fire due timers. Host input is polled periodically. A timer
          * that keeps re-arming itself in the past fills the firing budget:
-         * go round again, so that stop requests (signals) are still seen. */
+         * go round again, so that stop requests (signals) are still seen. (Several harts on
+         * cycle clocks: between turns, run.c.) */
+#if UAM_RUN_CYCLES
+        if (!smp)
+#endif
         if (uam_sched_run_due(x->sched) == UAM_SCHED_MAX_FIRE
             && uam_sched_next(x->sched) <= uam_sched_now(x->sched)) {
             /* No host input is delivered in here: a storm is stuck either way. */
@@ -174,10 +189,17 @@
                 anchored = true;
             }
             const uint64_t room = left - (d - slack);
-            const uint64_t end = uam_cycle_first(cc, tlimit);
-            deadline = next == UINT64_MAX ? UINT64_MAX : next <= now ? at : uam_cycle_first(cc, next);
-            if (deadline > end)
-                deadline = end;
+            if (smp) {   /* the turn's barrier, in the hart's own time */
+                deadline = uam_cycle_first(cc, next < tlimit ? next : tlimit);
+                if (deadline <= at)   /* reached since the check above (a hook's timer) */
+                    continue;
+            } else {
+                const uint64_t end = uam_cycle_first(cc, tlimit);
+                deadline = next == UINT64_MAX ? UINT64_MAX : next <= now ? at
+                                                           : uam_cycle_first(cc, next);
+                if (deadline > end)
+                    deadline = end;
+            }
             cpu->icount_deadline = deadline - at > room ? at + room : deadline;
         }
 #endif

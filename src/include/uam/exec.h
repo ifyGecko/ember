@@ -312,7 +312,8 @@ typedef struct uam_exec {
  * the idle and reset counters of the statistics. Where the interleaving stands (slice_*)
  * is machine state: a run that stops mid-slice resumes there, so splitting a run into
  * several - or saving and restoring a snapshot in between - interleaves exactly as one
- * run would.
+ * run would. Harts on cycle clocks take turns in rounds of `quantum` root ticks instead
+ * (run.c), each to its own time's barrier.
  */
 typedef struct uam_run {
     /* Read between every two blocks, so together at the start. */
@@ -336,7 +337,8 @@ typedef struct uam_run {
                                       * (NULL at the start of a run of several) */
     uint64_t         retired;        /* instructions all processors retired */
     uint32_t         slice_cpu;      /* the processor whose slice is current */
-    uint64_t         slice_left;     /* instructions left in it (0: a fresh slice) */
+    uint64_t         slice_left;     /* instructions left in it (0: a fresh slice); harts on
+                                      * cycle clocks: the round's end tick (0: not begun) */
     bool             round_ran;      /* a processor has run in the current round */
     uint64_t         slice_base;     /* the running processor's icount when slice_left was set */
     bool             in_run;         /* inside uam_run_harts */
@@ -381,8 +383,9 @@ uam_status      uam_run_add(uam_run *r, uam_exec *x);
 /* Run the harts until something stops them. max_insns (every hart's instructions
  * together) = 0 means no limit. */
 uam_stop_reason uam_run_harts(uam_run *r, uint64_t max_insns);
-/* The same for a machine whose hart counts on a cycle clock (run_cycles.c): the run loop's
- * cycle form, the clock following the hart's time. */
+/* The same for a machine whose harts count on cycle clocks (run_cycles.c): the run loop's
+ * cycle form, the clock following the hart's time; several harts take turns in rounds of
+ * `quantum` root ticks (run.c). */
 uam_stop_reason uam_run_harts_cycles(uam_run *r, uint64_t max_insns);
 /* Request a stop. Safe to call from a device, a hook, or a signal handler. From
  * a device or a hook whichever hart runs stops at the next instruction boundary. So it

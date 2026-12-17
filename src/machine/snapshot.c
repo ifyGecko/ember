@@ -9,7 +9,8 @@
  *     nodes (and only such a machine) adds "clock/<name>" per node, in the order placed
  *     (its epoch, its ratio and gate as set, its parent; a cycle clock its hart's cycles),
  *     and each timer saved names the clock it is armed on (state.c); a machine whose
- *     hart counts on a cycle clock has "timeline" (now, floor) in place of "sched";
+ *     harts count on cycle clocks has "timeline" (now, floor) in place of "sched", and
+ *     with several harts "rounds" (where the rounds of time stand) in place of "smp";
  *   - memory: a copy of each RAM/ROM/ROMD backing store, held in an anonymous
  *     mapping so that all-zero pages, which are never copied, cost nothing. The regions
  *     are those of every address space of the machine, in the order the spaces were
@@ -819,18 +820,40 @@ static bool save_components(uam_machine *m, uam_state_writer *w, dev_table *devs
     /* Virtual time, as the first hart's offset (the clock follows the processor
      * running, which a PC hook taking this snapshot mid-slice may not be). */
     if (m->cycle) {
-        /* A machine whose hart counts on a cycle clock: the timeline's now and floor (one
-         * hart: the floor is now; the hart's time is its cycle clock's record). */
+        /* A machine whose harts count on cycle clocks: the timeline's now and floor (one
+         * hart: the floor is now; several: the tick every hart has reached, the least of
+         * their times; a hart's time is its cycle clock's record). */
+        uint64_t floor = uam_sched_now(&m->sched);
+        for (uint32_t i = 0; m->nharts > 1 && i < m->nharts; i++) {
+            const uam_cpu *cpu = uam_machine_cpu(m, i);
+            const uint64_t t = uam_clock_tick_of(cpu->clock, cpu->cycles);
+            floor = i == 0 || t < floor ? t : floor;
+        }
         uam_state_begin(w, "timeline");
         uam_state_put_u64(w, uam_sched_now(&m->sched));
-        uam_state_put_u64(w, uam_sched_now(&m->sched));
+        uam_state_put_u64(w, floor);
         uam_state_end(w);
     } else {
         uam_state_begin(w, "sched");
         uam_state_put_u64(w, uam_sched_now(&m->sched) - uam_machine_first_hart(m)->cpu->icount);
         uam_state_end(w);
     }
-    if (m->nharts > 1) {
+    if (m->nharts > 1 && m->cycle) {
+        /* Where the rounds of time stand (run.c): the hart whose turn it is, the round's
+         * end (0: not begun), whether a hart has retired an instruction in it. Mid-turn (a
+         * pc hook), the running hart's turn goes on; what it ran so far counts. The part of
+         * the round before a timer is not kept: it is the round's end or the next timer,
+         * both restored. */
+        const uam_run *x = &m->run;
+        bool ran = x->round_ran;
+        if (x->running)
+            ran |= x->running->icount != x->slice_base;
+        uam_state_begin(w, "rounds");
+        uam_state_put_u32(w, x->slice_cpu);
+        uam_state_put_u64(w, x->slice_left);
+        uam_state_put_bool(w, ran);
+        uam_state_end(w);
+    } else if (m->nharts > 1) {
         /* Where the interleaving stands. Mid-slice (a PC hook), the running
          * processor has used part of its slice since slice_left was set. */
         const uam_run *x = &m->run;
@@ -1034,7 +1057,7 @@ uam_status uam_snapshot_take(uam_machine *m, uam_snapshot **out)
 /* ---- restore -------------------------------------------------------------- */
 
 typedef enum { REC_CPU, REC_ISA, REC_SCHED, REC_TIMELINE, REC_EXEC, REC_SMP, REC_CLOCK, REC_DEV, REC_PART,
-               REC_STREAM, REC_UNKNOWN } rec_kind;
+               REC_STREAM, REC_UNKNOWN, REC_ROUNDS } rec_kind;
 
 /* "base" (processor 0) or "base/<n>" for a processor this machine has: its number in *idx. */
 static bool per_cpu(const uam_machine *m, const char *name, const char *base, uint32_t *idx)
@@ -1065,7 +1088,8 @@ static rec_kind classify(uam_machine *m, dev_table *devs, const char *name, uam_
     if (per_cpu(m, name, "exec", idx)) return REC_EXEC;
     if (!strcmp(name, "sched") && !m->cycle) return REC_SCHED;
     if (!strcmp(name, "timeline") && m->cycle) return REC_TIMELINE;
-    if (!strcmp(name, "smp") && m->nharts > 1) return REC_SMP;
+    if (!strcmp(name, "smp") && m->nharts > 1 && !m->cycle) return REC_SMP;
+    if (!strcmp(name, "rounds") && m->nharts > 1 && m->cycle) return REC_ROUNDS;
     if (!strncmp(name, "clock/", 6)) {
         for (uint32_t i = 0; i < m->clock_nodes.n; i++)
             if (!strcmp(m->clock_nodes.v[i]->clock.brick.name, name + 6)) {
@@ -1177,6 +1201,7 @@ static bool compatible(uam_machine *m, const uam_snapshot *s, dev_table *devs)
         uint32_t idx;
         switch (classify(m, devs, name, &d, &p, &idx)) {
         case REC_CPU: case REC_ISA: case REC_SCHED: case REC_TIMELINE: case REC_EXEC: case REC_SMP: case REC_CLOCK:
+        case REC_ROUNDS:
             n_core++;
             break;
         case REC_DEV:
@@ -1289,18 +1314,21 @@ static bool restore_components(uam_machine *m, const uam_snapshot *s, dev_table 
         case REC_TIMELINE: {
             timeline = uam_state_get_u64(r);
             const uint64_t floor = uam_state_get_u64(r);
-            if (uam_state_ok(r) && floor != timeline)
-                uam_state_fail(r, "timeline: a floor (%llu) apart from now (%llu) on one hart",
-                               (unsigned long long)floor, (unsigned long long)timeline);
+            if (uam_state_ok(r) && (m->nharts > 1 ? floor > timeline : floor != timeline))
+                uam_state_fail(r, "timeline: a floor (%llu) %s now (%llu)",
+                               (unsigned long long)floor,
+                               m->nharts > 1 ? "past" : "apart from", (unsigned long long)timeline);
             break;
         }
         case REC_EXEC:  restore_exec(m, i, r); break;
+        case REC_ROUNDS:   /* as the instruction clock's slices: the hart, the round's end */
         case REC_SMP:
             run->slice_cpu = uam_state_get_u32(r);
             run->slice_left = uam_state_get_u64(r);
             run->round_ran = uam_state_get_bool(r);
-            if (run->slice_cpu >= m->nharts)
-                uam_state_fail(r, "smp: processor out of range");
+            /* (rounds: every hart may have had its turn, what is due not yet fired) */
+            if (run->slice_cpu > m->nharts || (!m->cycle && run->slice_cpu == m->nharts))
+                uam_state_fail(r, "%s: processor out of range", m->cycle ? "rounds" : "smp");
             break;
         case REC_CLOCK: restore_clock(m, m->clock_nodes.v[i], r); break;
         case REC_DEV:   d->brick.type->restore(&d->brick, r); break;

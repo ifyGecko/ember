@@ -77,7 +77,8 @@ uam_status uam_board_open_disk(uam_machine *m, const uam_board_config *cfg, cons
  * option absent) leaves them on the machine's instruction clock; "unit" puts each hart on
  * a cycle clock of its own (clock.h), "<hart>.clock" at the root's rate, charging one
  * cycle per instruction (uam_hart_set_unit_cost) and leaving every device where it is.
- * Sealing refuses a machine of more than one hart with a cycle clock (clock.h). Any other
+ * Several harts then keep time apart and take turns in rounds of --quantum root ticks
+ * (uam_machine_set_quantum: time, not instructions, on such a machine). Any other
  * value is UAM_ERR_INVALID, logged. Before sealing; a board calls it once its harts are
  * placed.
  */

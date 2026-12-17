@@ -130,6 +130,20 @@ unsigned uam_sched_run_due(uam_sched *s)
     return fired;
 }
 
+unsigned uam_sched_run_due_to(uam_sched *s, uint64_t T)
+{
+    unsigned fired = 0;
+    while (fired < UAM_SCHED_MAX_FIRE && s->head && s->head->when <= T) {
+        uam_timer *t = s->head;
+        s->head = t->next;
+        t->next = NULL;
+        t->armed = false;
+        t->fn(t->ctx); /* may re-arm itself */
+        fired++;
+    }
+    return fired;
+}
+
 void uam_sched_skip_to(uam_sched *s, uint64_t when)
 {
     uint64_t now = uam_sched_now(s);
@@ -298,13 +312,13 @@ void uam_cycle_follow(uam_sched *s, uam_cycle_node *cc)
 {
     const uam_node_clock *c = &cc->node;
     const uint64_t cyc = *cc->cycles;
-    if (c->num == c->den) {   /* tick(x) = t0 + (x - c0) from here on: no work per cycle */
+    if (c->num == c->den && !cc->shared) {   /* tick(x) = t0 + (x - c0): no work per cycle */
         cc->shadow = false;
         s->icount = cc->cycles;
         s->idle = uam_clock_tick_of(&c->clock, cyc) - cyc;   /* modulo 2^64 */
     } else {
         cc->shadow = true;
-        cc->tl = uam_clock_tick_of(&c->clock, cyc);
+        uam_cycle_moved(cc);   /* tick(cyc), not below lo */
         s->icount = &cc->tl;
         s->idle = 0;
     }
@@ -314,6 +328,11 @@ void uam_cycle_catch_up_moved(uam_sched *s, uam_cycle_node *cc)
 {
     const uam_node_clock *c = &cc->node;
     const uint64_t now = uam_sched_now(s);
+    if (cc->shared) {   /* several harts: the hart runs from its own time (sched.h) */
+        cc->lo = now;
+        uam_cycle_follow(s, cc);
+        return;
+    }
     if (now > uam_clock_tick_of(&c->clock, *cc->cycles)) {
         const uint64_t to = uam_cycle_first(cc, now);
         if (to > *cc->cycles) {
@@ -375,7 +394,15 @@ bool uam_sched_change(uam_sched *s, uam_node_clock *x, const uam_clock_try *tr, 
      * before and after, whatever x's parent becomes). */
     for (uint32_t i = 0; i < all->n; i++) {
         uam_node_clock *y = all->v[i];
-        if (uam_clock_below(&y->clock, &x->clock, NULL)) {
+        if (!uam_clock_below(&y->clock, &x->clock, NULL))
+            continue;
+        if (uam_clock_is_cycle(&y->clock) && uam_cycle_of(&y->clock)->cycles) {
+            /* a cycle clock at its hart's own time: on a machine of one hart, T (the
+             * timeline follows the hart); of several, the hart may stand behind it */
+            const uint64_t c = *uam_cycle_of(&y->clock)->cycles;
+            y->t0 = uam_clock_tick_of(&y->clock, c);
+            y->c0 = c;
+        } else {
             y->c0 = uam_clock_count_at(&y->clock, T);
             y->t0 = T;
         }

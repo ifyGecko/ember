@@ -84,15 +84,20 @@ static void cycle_describe(uam_brick *b, void (*line)(void *ctx, const char *tex
 }
 
 /* A node's fit rules, and a cycle clock's own (REDESIGN 19.3): exactly one hart counts on
- * it, and (until several harts keep time apart) that hart is its machine's only one. */
+ * it, and every hart of its machine counts on a cycle clock (the instruction clock follows
+ * whichever hart runs and cannot stand beside a hart counting its own time); the cycle
+ * clock of the first hart on one says so, once. */
 static void cycle_fit(uam_brick *b, uam_fit *f)
 {
     node_fit(b, f);
     const uam_clock *c = &as_node(b)->clock;
     uam_machine *m = b->machine;
-    const uam_hart *first = NULL;
+    const uam_hart *first = NULL, *first_cycle = NULL;
     for (uint32_t h = 0; h < m->nharts; h++) {
-        if (m->harts[h]->cpu->clock != c)
+        const uam_clock *hc = m->harts[h]->cpu->clock;
+        if (!first_cycle && hc && uam_clock_is_cycle(hc))
+            first_cycle = m->harts[h];
+        if (hc != c)
             continue;
         if (first)
             uam_fit_refuse(f, b, &m->harts[h]->brick, "a cycle clock is counted on by one "
@@ -100,13 +105,18 @@ static void cycle_fit(uam_brick *b, uam_fit *f)
         else
             first = m->harts[h];
     }
-    if (!first)
+    if (!first) {
         uam_fit_refuse(f, b, m->nharts ? &m->harts[0]->brick : NULL, "a cycle clock is counted "
                        "on by one hart (uam_hart_set_clock), and no hart does");
-    else if (m->nharts > 1)
-        uam_fit_refuse(f, b, &m->harts[first == m->harts[0] ? 1 : 0]->brick, "a hart on a "
-                       "cycle clock is its machine's only hart (several harts keeping time "
-                       "apart are not modelled yet)");
+        return;
+    }
+    for (uint32_t h = 0; first == first_cycle && h < m->nharts; h++) {
+        const uam_clock *hc = m->harts[h]->cpu->clock;
+        if (!hc || !uam_clock_is_cycle(hc))
+            uam_fit_refuse(f, b, &m->harts[h]->brick, "every hart of a machine counts on a "
+                           "cycle clock, or none does, and %s counts on %s", m->harts[h]->name,
+                           hc ? hc->brick.name : "none");
+    }
 }
 
 const uam_brick_type uam_cycle_clock_type = { .kind = UAM_KIND_CLOCK, .type = "cycle-clock",
@@ -314,9 +324,11 @@ void uam_machine_clocks_seal(uam_machine *m)
         all->v[i]->t0 = now;
         all->v[i]->c0 = 0;
     }
-    /* A cycle clock: bound to its hart (fit found exactly one, the machine's only), its
-     * epoch at the hart's time; the root becomes the timeline; the hart's blocks charge
-     * costs unless it is on unit cost. */
+    /* A cycle clock: bound to its hart (fit found exactly one), its epoch at the hart's
+     * time; the root becomes the timeline; the hart's blocks charge costs unless it is on
+     * unit cost. With several harts (each on a cycle clock: fit) the harts keep time apart
+     * (sched.h, `shared`) and m->cycle names the running hart's clock, the first's until
+     * one runs. */
     for (uint32_t i = 0; i < all->n; i++) {
         if (!uam_clock_is_cycle(&all->v[i]->clock))
             continue;
@@ -329,8 +341,14 @@ void uam_machine_clocks_seal(uam_machine *m)
             cc->node.c0 = hart->cpu->cycles;
             hart->exec->b.costs = !hart->unit_cost;
             m->cycle = cc;
+            if (m->nharts > 1) {
+                cc->shared = true;
+                cc->cur = &m->cycle;
+            }
         }
     }
+    if (m->cycle && m->nharts > 1)
+        m->cycle = uam_cycle_of(m->harts[0]->cpu->clock);
     if (m->cycle)
         uam_machine_clock_timeline(m);
     uam_sched_retime(&m->sched);

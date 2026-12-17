@@ -115,9 +115,12 @@ uam_status uam_clock_node_set_parent(uam_clock *c, uam_clock *parent);
  * timer armed on it is armed for a count of it, and a device the board joins to it
  * (uam_device_set_clock) counts its cycles. Its ratio and gate change as a node's do (a
  * gate is never closed above a hart's clock). Sealing refuses a cycle clock no hart counts
- * on or more than one does, and, until several harts keep time apart, a machine of more
- * than one hart where one counts on a cycle clock. Before sealing (NULL, logged, if
- * refused). */
+ * on or more than one does, and a machine where one hart counts on a cycle clock and
+ * another does not. Harts of one machine each on a cycle clock keep time apart: they take
+ * turns in rounds of root ticks (uam_machine_set_quantum), no hart passing a timer before
+ * every hart has reached it, and the timeline is the latest time a hart has shown it, so
+ * that it never goes back; a device on a hart's own clock counts that hart's time. Before
+ * sealing (NULL, logged, if refused). */
 uam_clock *uam_cycle_clock(uam_machine *m, const char *name, uam_clock *parent, uint32_t mul,
                            uint32_t div);
 

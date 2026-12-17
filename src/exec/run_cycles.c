@@ -13,8 +13,16 @@
 #include "uam/sched.h"
 
 /* The timeline follows the time of the hart about to run (run_on), which catches up with
- * it first if the timeline moved ahead while it did not run. */
-#define cycles_on(r, cpu) uam_cycle_catch_up((r)->sched, uam_cycle_of((cpu)->clock))
+ * it first if the timeline moved ahead while it did not run (on a machine of one hart; of
+ * several, the timeline stands until the hart is past it, and the machine's readers sync
+ * this hart's time: sched.h, uam_cycle_node). */
+static inline void cycles_on(uam_run *r, uam_cpu *cpu)
+{
+    uam_cycle_node *cc = uam_cycle_of(cpu->clock);
+    if (cc->cur)
+        *cc->cur = cc;
+    uam_cycle_catch_up(r->sched, cc);
+}
 
 #pragma GCC diagnostic ignored "-Wunused-function"
 #define UAM_RUN_CYCLES 1
