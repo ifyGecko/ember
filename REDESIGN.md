@@ -6103,6 +6103,48 @@ with its dynamic costs removed (a scratch build) 0.94 and 0.90: about 3 % is the
 crossing and branch COSTs, the rest the cycle form itself on that target; left for the
 checkpoint, no core change.
 
+**C8 landed** (2026-12-16, ABI 63, unchanged: no public layout or call moved): several
+harts on cycle clocks. `2af312f` the core: sealing refuses a machine where one hart counts
+on a cycle clock and another does not, and no longer one of several harts each on its
+own; the turn runner's cycle form (`run.c` under `UAM_RUN_CYCLES`, the default turn runner
+and run loop untouched, their objects as before) runs rounds of `--quantum` root ticks,
+the round's end `(now / q + 1) q` set as it begins and held in `slice_left`; each hart in
+hart order runs to its barrier, `min(round end, next timer, time limit)`, in its own
+cycles, read again as timers are armed and cancelled; what is due fires between turns
+once the floor (the least of the harts' ticks) has reached it (`uam_sched_run_due_to`),
+the time limit when the floor reaches it; a waiting hart catches up to its barrier,
+counted idle, and gives up its turn; a round where nothing retired and nothing woke
+skips as the instruction clock does; the reservation is dropped at each turn's end; the
+instruction limit only stops a run (a delay slot may pass it by one, the rest saturating
+at 0), never ends a turn, so cuts do not move the interleaving. The timeline is monotone:
+every hart of such a machine is followed through its shadow (ratio 1 too), never below
+`lo`, the timeline as its turn began; the machine's `cycle` names the running hart's
+clock; a stall lengthens the master hart's time; a rate change puts a cycle clock's epoch
+at its hart's own time. Snapshots: `timeline` keeps the floor (at most now), `rounds`
+(the hart whose turn it is, the round's end, whether a hart retired in it, the running
+hart's work so far included) replaces `smp`; default snapshots unchanged. `71ffa93` the
+-d lines gain ` cycles=N` per hart on its own clock. `13c0cef` `mcycle` reads the hart's
+clock where it has its own (`uam_clock_parent`), else instructions. `de4c402`
+`rv32-mips-test` `-o clock=unit` and `-o mips-div=N`. `904f06c`, `c99411c`, and the edge
+cases after the mutants: the five SMP rows on `-o clock=unit` join the identity table and
+snapshot splits, the mixed board at one rate and at two, `test_cut` for several harts
+(every hart's pc, count, cycles and state; seven rows pinned by digest with `--pin`),
+`test_cycles` rounds (barriers at quanta 7 to 4096 and rates 1/2 and 2/3, a timer past a
+round's end, catch-up, both waiting, stall, rate change, monotone reads, cuts, restores
+and hook snapshots on both backends). As landed (departures from 19.9, 19.13): the
+barrier is read again mid-turn, not only at round boundaries; the part of the round
+before a timer is not saved (it is computed); a timer fires with now at the latest time a
+hart has shown (at 2/3 a tick past it); a hart after the first in a round reads the
+timeline as the first left it. Gates: identity base 260 files and code 168, only the 5 new
+rows differ (20 and 10 files: the reference refuses them); the seven SMP cycle rows give
+one digest on the interpreter and the JIT, x86-64 and AArch64, cut by limits, snapshots
+and hooks, and twenty runs each the same; default OS images 0.988 to 1.009, fuzz rv32 havoc 0.9999,
+the 8051 target on a cycle clock havoc 0.996; four harts on `clock=unit` over the default
+on the bench (JIT): rv32 1.022, PowerPC 1.033, x86-64 1.041 (the interpreter's 1.30 is
+mostly its single-hart cycle form, 1.22). Mutants: 16, all caught but two equivalent in
+effect (the running hart's work in `rounds`, seen only by the stall count, and naming
+the running hart's clock, which only the first hart of a round can pass).
+
 C1 and C2 are independent of the JIT and land before anything a guest can see. The ABI
 moves in C1, C2, C3, C5 and C7 (five times; C5 and C7 only if a model config gains its
 member, 19.5); each takes the next number when it lands. Step 5 left the ABI at 58, so
