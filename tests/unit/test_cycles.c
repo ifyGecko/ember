@@ -15,7 +15,13 @@
  *   - the time read from within a block (the root's, a node's, a device's), every ratio;
  *   - snapshots taken mid-run restoring to the run's continuation, on both ratios, and
  *     refused across a default machine and a cycle machine both ways;
- *   - sealing's refusals (no hart on a cycle clock, two harts, another machine's clock).
+ *   - several harts each on a cycle clock (REDESIGN 19.9): a timer fires once every hart
+ *     has reached it, each at the first cycle of its own clock there, whatever the
+ *     quantum; a waiting hart catches up to it; every hart waiting skips to it; the time
+ *     devices read never goes back; two rates; snapshots mid-round and the two backends
+ *     ending alike;
+ *   - sealing's refusals (no hart on a cycle clock, one of two harts on one, two harts on
+ *     one, another machine's clock).
  * Every case runs on the interpreter and on the JIT (whose cycle form compiles the hart's
  * blocks, REDESIGN 19.7), to the same cycle.
  */
@@ -160,6 +166,7 @@ typedef struct probedev {
     uam_clock  *retime;       /* the first write sets it to 1/2 of its parent, then 1/1 */
     unsigned    writes;
     uint64_t    reads, read_at[4], fires, fired_cycles, fired_now;
+    uint64_t    fired_c1;     /* hart 1's cycles at the last firing (several harts) */
     uam_clock  *node;         /* a plain node: reads record the root's and its now too */
     uint64_t    root_at[4], node_at[4];
 } probedev;
@@ -175,6 +182,8 @@ static void probe_fire(void *ctx)
     if (n_fire_log < UAM_ARRAY_LEN(fire_log))
         fire_log[n_fire_log++] = p->fired_cycles;
     p->fired_now = uam_clock_now(uam_machine_clock(p->m));
+    if (uam_machine_nharts(p->m) > 1)
+        p->fired_c1 = uam_hart_cycles(uam_machine_hart(p->m, 1));
     woken = true;
     if (p->period)
         uam_clock_arm(p->clk, &p->t, uam_clock_now(p->clk) + p->period);
@@ -182,11 +191,16 @@ static void probe_fire(void *ctx)
         uam_machine_stop(p->m, 7);
 }
 
+static uint64_t read_log[512];   /* every read's time (test_rounds) */
+static unsigned n_read_log;
+
 static uam_status probe_read(uam_device *dev, uint64_t off, unsigned size, uint64_t *val)
 {
     probedev *p = UAM_CONTAINER_OF(dev, probedev, dev);
     (void)off;
     (void)size;
+    if (n_read_log < UAM_ARRAY_LEN(read_log))
+        read_log[n_read_log++] = uam_device_now(dev);
     if (p->reads < 4) {
         p->read_at[p->reads] = uam_device_now(dev);
         if (p->node) {
@@ -902,6 +916,245 @@ static void test_snapshots(void)
     rig_free(&d);
 }
 
+/* ---- several harts ------------------------------------------------------------------------ */
+
+typedef struct rig2 {
+    uam_machine *m;
+    uam_hart    *h[2];
+    probedev    *p;
+} rig2;
+
+/* Two toys, hart i on a cycle clock at root * mul[i] / div[i], costs as lifted, hart 0 from
+ * 0 and hart 1 from `entry1`, in rounds of `quantum` ticks; the probe at DEV_BASE, its timer
+ * on the root; sealed. */
+static rig2 rig2_new(const uint32_t mul[2], const uint32_t div[2], const uint32_t *code,
+                     size_t n, uint64_t entry1, uint32_t quantum)
+{
+    rig2 g = { 0 };
+    woken = false;
+    n_read_log = 0;
+    g.m = tm_new(&toy);
+    CHECK(g.m && uam_machine_add_hart(g.m, "hart1", &toy), "the machine");
+    uam_space *sp = uam_machine_space(g.m);
+    CHECK(uam_space_map_ram(sp, "ram", 0, 0x4000) == UAM_OK, "ram");
+    g.p = uam_device_new(g.m, "probe", sizeof(probedev), &probe_ops);
+    g.p->m = g.m;
+    g.p->clk = uam_machine_clock(g.m);
+    uam_timer_init(&g.p->t, probe_fire, g.p);
+    CHECK(uam_space_map_device(sp, &g.p->dev, DEV_BASE, 0x100, NULL) == UAM_OK, "probe");
+    for (unsigned i = 0; i < 2; i++) {
+        g.h[i] = uam_machine_hart(g.m, i);
+        char name[16];
+        snprintf(name, sizeof(name), "hart%u.cycles", i);
+        uam_clock *c = uam_cycle_clock(g.m, name, uam_machine_clock(g.m), mul[i], div[i]);
+        CHECK(c && uam_hart_set_clock(g.h[i], c) == UAM_OK, "hart %u on a cycle clock", i);
+    }
+    uam_hart_set_reset_pc(g.h[1], entry1);
+    uam_machine_set_quantum(g.m, quantum);
+    if (!tm_seal_at(g.m, 0)) {
+        fprintf(stderr, "FAIL: sealing the test's machine of two harts\n");
+        exit(1);
+    }
+    for (size_t i = 0; i < n; i++)
+        uam_space_write(sp, 4 * i, 4, UAM_ACC_LE, code[i]);
+    if (jit_on)
+        CHECK(uam_machine_set_jit(g.m, true), "the JIT");
+    return g;
+}
+
+static uint64_t cyc2(const rig2 *g, unsigned i) { return uam_hart_cycles(g->h[i]); }
+
+static void rig2_free(rig2 *g)
+{
+    for (unsigned i = 0; i < 2; i++) {
+        uam_exec_stats st;
+        uam_hart_get_stats(g->h[i], &st);
+        n_native += st.blocks_native;
+    }
+    tm_free(g->m);
+    g->m = NULL;
+}
+
+typedef struct ending2 {
+    uint64_t c[2], ic[2], now, fires, reads, x2[2];
+} ending2;
+
+static ending2 end2_of(const rig2 *g)
+{
+    ending2 e = { .now = uam_clock_now(uam_machine_clock(g->m)), .fires = g->p->fires,
+                  .reads = g->p->reads };
+    for (unsigned i = 0; i < 2; i++) {
+        e.c[i] = cyc2(g, i);
+        e.ic[i] = uam_hart_icount(g->h[i]);
+        e.x2[i] = uam_cpu_reg_read(uam_machine_cpu(g->m, i), 8, 32);
+    }
+    return e;
+}
+
+static bool same2(ending2 a, ending2 b)
+{
+    return !memcmp(&a, &b, sizeof(a));
+}
+
+#define E2(e) ULL((e).c[0]), ULL((e).c[1]), ULL((e).ic[0]), ULL((e).ic[1]), ULL((e).now), \
+              ULL((e).fires), ULL((e).reads)
+#define E2F "cycles %llu %llu, icount %llu %llu, now %llu, fires %llu, reads %llu"
+
+static void test_rounds(void)
+{
+    static const uint32_t quanta[] = { 7, 97, 4096 };
+    /* A timer is a barrier: neither hart passes it, it fires once both have reached it, each
+     * at its own clock's first cycle there (hart 1 at half the rate, then 2/3), whatever the
+     * round. */
+    const uint32_t spin[] = { INSN(NOP, 0, 0), INSN(J, 0, -1) };
+    static const uint32_t rates[][2] = { { 1, 2 }, { 2, 3 } };
+    for (size_t r = 0; r < UAM_ARRAY_LEN(rates); r++) {
+        const uint32_t mul[2] = { 1, rates[r][0] }, div[2] = { 1, rates[r][1] };
+        for (size_t q = 0; q < UAM_ARRAY_LEN(quanta); q++) {
+            rig2 g = rig2_new(mul, div, spin, 2, 0, quanta[q]);
+            g.p->stop = true;
+            uam_clock_arm(g.p->clk, &g.p->t, 1000);
+            uam_machine_run(g.m, 0);
+            /* (now: the later of the harts' ticks, hart 1's first cycle past 1000 at 2/3) */
+            const uint64_t c1 = m_first(1000, mul[1], div[1]), t1 = m_tick(c1, mul[1], div[1]);
+            CHECK(g.p->fires == 1 && g.p->fired_cycles == 1000 && g.p->fired_c1 == c1
+                  && g.p->fired_now == (t1 > 1000 ? t1 : 1000),
+                  "%u/%u, quantum %u: the timer at 1000 fired with the harts at %llu and %llu "
+                  "(want 1000, %llu), now %llu", mul[1], div[1], quanta[q],
+                  ULL(g.p->fired_cycles), ULL(g.p->fired_c1), ULL(c1), ULL(g.p->fired_now));
+            rig2_free(&g);
+        }
+    }
+
+    /* A hart that waits catches up to the barrier (counted idle), and is woken there; the
+     * time limit stops both harts where it falls in each one's time. */
+    const uint32_t wait[] = { INSN(NOP, 0, 0), INSN(J, 0, -1), INSN(WAIT, 0, 0),
+                              INSN(NOP, 0, 0), INSN(J, 0, -1) };
+    const uint32_t half[2] = { 1, 1 }, halfd[2] = { 1, 2 };
+    for (size_t q = 0; q < UAM_ARRAY_LEN(quanta); q++) {
+        rig2 g = rig2_new(half, halfd, wait, 5, 8, quanta[q]);
+        uam_clock_arm(g.p->clk, &g.p->t, 1000);
+        uam_machine_set_max_time(g.m, 2000);
+        CHECK(uam_machine_run(g.m, 0) == UAM_STOP_TIME_LIMIT, "quantum %u: the time limit",
+              quanta[q]);
+        CHECK(g.p->fired_cycles == 1000 && g.p->fired_c1 == 500,
+              "quantum %u: woken at %llu, %llu", quanta[q], ULL(g.p->fired_cycles),
+              ULL(g.p->fired_c1));
+        CHECK(uam_hart_idle_cycles(g.h[1]) == 499 && uam_hart_idle_cycles(g.h[0]) == 0,
+              "quantum %u: idle %llu %llu", quanta[q], ULL(uam_hart_idle_cycles(g.h[0])),
+              ULL(uam_hart_idle_cycles(g.h[1])));
+        CHECK(cyc2(&g, 0) == 2000 && cyc2(&g, 1) == 1000 && now(&(rig){ .m = g.m }) == 2000,
+              "quantum %u: stopped at %llu, %llu", quanta[q], ULL(cyc2(&g, 0)), ULL(cyc2(&g, 1)));
+        rig2_free(&g);
+    }
+
+    /* Every hart waits: time skips to the timer, which wakes both there. */
+    const uint32_t both[] = { INSN(WAIT, 0, 0), INSN(HALT, 0, 0) };
+    for (size_t q = 0; q < UAM_ARRAY_LEN(quanta); q++) {
+        rig2 g = rig2_new(half, halfd, both, 2, 0, quanta[q]);
+        uam_clock_arm(g.p->clk, &g.p->t, 5000);
+        CHECK(uam_machine_run(g.m, 0) == UAM_STOP_HALT, "quantum %u: halts", quanta[q]);
+        CHECK(g.p->fired_cycles == 5000 && g.p->fired_c1 == 2500 && g.p->fired_now == 5000,
+              "quantum %u: both waiting, woken at %llu, %llu (now %llu)", quanta[q],
+              ULL(g.p->fired_cycles), ULL(g.p->fired_c1), ULL(g.p->fired_now));
+        rig2_free(&g);
+    }
+
+    /* The time devices read never goes back, though the harts' times interleave: hart 1, at
+     * half the rate, reads behind where hart 0 has shown it. */
+    const uint32_t loads[] = { INSN(LD, 1, 0), INSN(J, 0, -1) };
+    for (size_t q = 0; q < UAM_ARRAY_LEN(quanta); q++) {
+        rig2 g = rig2_new(half, halfd, loads, 2, 0, quanta[q]);
+        uam_machine_set_max_time(g.m, 600);
+        CHECK(uam_machine_run(g.m, 0) == UAM_STOP_TIME_LIMIT, "quantum %u: the time limit",
+              quanta[q]);
+        bool mono = n_read_log > 300;
+        for (unsigned k = 1; k < n_read_log; k++)
+            mono = mono && read_log[k] >= read_log[k - 1];
+        CHECK(mono, "quantum %u: %u reads, the time never back", quanta[q], n_read_log);
+        CHECK(now(&(rig){ .m = g.m }) == 600, "quantum %u: now %llu", quanta[q],
+              ULL(now(&(rig){ .m = g.m })));
+        rig2_free(&g);
+    }
+
+    /* Snapshots mid-round, a hart at 2/3 and one at 1/2 with costs, loads that stall, waits
+     * and a periodic timer: a run cut and resumed, and restored, ends as the whole run, on
+     * this backend and on the other. */
+    const uint32_t m3[2] = { 2, 1 }, d3[2] = { 3, 2 };
+    rig2 whole = rig2_new(m3, d3, snap_code, UAM_ARRAY_LEN(snap_code), 4, 97);
+    whole.p->period = 37;
+    whole.p->stall = 2;
+    uam_clock_arm(whole.p->clk, &whole.p->t, 37);
+    uam_machine_run(whole.m, 6000);
+    const ending2 w = end2_of(&whole);
+    rig2_free(&whole);
+    {
+        const bool was = jit_on;
+        jit_on = !jit_on;
+        rig2 o = rig2_new(m3, d3, snap_code, UAM_ARRAY_LEN(snap_code), 4, 97);
+        o.p->period = 37;
+        o.p->stall = 2;
+        uam_clock_arm(o.p->clk, &o.p->t, 37);
+        uam_machine_run(o.m, 6000);
+        const ending2 e = end2_of(&o);
+        rig2_free(&o);
+        jit_on = was;
+        CHECK(same2(e, w), "the other backend: " E2F " (want " E2F ")", E2(e), E2(w));
+    }
+    CHECK(w.fires > 50 && w.reads > 50, "the timer and the loads: %llu, %llu", ULL(w.fires),
+          ULL(w.reads));
+    for (uint64_t cut = 1; cut < 6000; cut += 487) {
+        rig2 g = rig2_new(m3, d3, snap_code, UAM_ARRAY_LEN(snap_code), 4, 97);
+        g.p->period = 37;
+        g.p->stall = 2;
+        uam_clock_arm(g.p->clk, &g.p->t, 37);
+        uam_machine_run(g.m, cut);
+        const uint64_t done = uam_hart_icount(g.h[0]) + uam_hart_icount(g.h[1]);
+        uam_snapshot *s = NULL;
+        CHECK(uam_snapshot_take(g.m, &s) == UAM_OK, "taken at %llu", ULL(cut));
+        uam_machine_set_jit(g.m, !jit_on);   /* the rest on the other backend */
+        uam_machine_run(g.m, 6000 - done);
+        const ending2 a = end2_of(&g);
+        CHECK(same2(a, w), "cut %llu: " E2F " (want " E2F ")", ULL(cut), E2(a), E2(w));
+        CHECK(uam_snapshot_restore(g.m, s) == UAM_OK, "restored");
+        uam_machine_run(g.m, 6000 - done);
+        const ending2 b = end2_of(&g);
+        CHECK(same2(b, w), "cut %llu, restored: " E2F " (want " E2F ")", ULL(cut), E2(b), E2(w));
+        uam_snapshot_free(s);
+        rig2_free(&g);
+    }
+    /* Taken from a pc hook mid-turn (hart 1's), and restored from a later one, the run going
+     * on from there; and that snapshot restored after the run, run to the end. */
+    for (int back = 0; back < 2; back++) {
+        rig2 g = rig2_new(m3, d3, snap_code, UAM_ARRAY_LEN(snap_code), 4, 97);
+        g.p->period = 37;
+        g.p->stall = 2;
+        uam_clock_arm(g.p->clk, &g.p->t, 37);
+        hook_snap = (hook_state){ .m = g.m, .at = 30, .back = back ? 61 : 0 };
+        CHECK(uam_hart_add_pc_hook(g.h[1], 12, snap_hook, &hook_snap) == UAM_OK, "hook");
+        uam_machine_run(g.m, 6000);
+        CHECK(hook_snap.s && hook_snap.n > (back ? 61u : 30u), "the hook ran %u times",
+              hook_snap.n);
+        if (back) {   /* (the restore gave back what ran between: 6000 counts it) */
+            const uint64_t done = uam_hart_icount(g.h[0]) + uam_hart_icount(g.h[1]);
+            if (done < 6000)
+                uam_machine_run(g.m, 6000 - done);
+        }
+        const ending2 a = end2_of(&g);
+        CHECK(same2(a, w), "a hook's snapshot%s: " E2F " (want " E2F ")",
+              back ? " restored mid-run" : "", E2(a), E2(w));
+        if (!back) {
+            CHECK(hook_snap.s && uam_snapshot_restore(g.m, hook_snap.s) == UAM_OK, "restored");
+            const uint64_t done = uam_hart_icount(g.h[0]) + uam_hart_icount(g.h[1]);
+            uam_machine_run(g.m, 6000 - done);
+            const ending2 b = end2_of(&g);
+            CHECK(same2(b, w), "from a hook's snapshot: " E2F " (want " E2F ")", E2(b), E2(w));
+        }
+        uam_snapshot_free(hook_snap.s);
+        rig2_free(&g);
+    }
+}
+
 /* ---- sealing ------------------------------------------------------------------------------ */
 
 static bool seals_quietly(uam_machine *m)
@@ -930,7 +1183,15 @@ static void test_fit(void)
     CHECK(uam_machine_add_hart(m, "hart1", &toy), "a second hart");
     uam_clock *c = uam_cycle_clock(m, "c", uam_machine_clock(m), 1, 1);
     CHECK(uam_hart_set_clock(uam_machine_hart(m, 0), c) == UAM_OK, "on c");
-    CHECK(!seals_quietly(m), "two harts with a cycle clock: refused");
+    CHECK(!seals_quietly(m), "two harts, one on a cycle clock: refused");
+    tm_free(m);
+    /* two harts, each on a cycle clock of its own: sealed */
+    m = tm_new(&toy);
+    CHECK(uam_machine_add_hart(m, "hart1", &toy), "a second hart");
+    for (unsigned i = 0; i < 2; i++)
+        uam_hart_set_clock(uam_machine_hart(m, i),
+                           uam_cycle_clock(m, i ? "c1" : "c0", uam_machine_clock(m), 1, 1 + i));
+    CHECK(seals_quietly(m), "two harts, each on a cycle clock: sealed");
     tm_free(m);
     /* two harts on one cycle clock */
     m = tm_new(&toy);
@@ -973,6 +1234,7 @@ int main(void)
         test_idle_stall();
         test_readers();
         test_snapshots();
+        test_rounds();
     }
     test_bound();
     test_bound_blocks();

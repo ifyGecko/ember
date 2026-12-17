@@ -1,10 +1,11 @@
 /*
  * test_cut.c - A run cut anywhere ends where the whole run ends (REDESIGN 19.16).
  *
- * One single-hart row of the identity gate's table (tools/identity.sh: a board, an image,
- * the runner's arguments) is built here as uam-run builds it, run to its end in one call
- * of uam_machine_run, and then again cut at seeded points, each way on the interpreter and
- * on the JIT:
+ * One row of the identity gate's table (tools/identity.sh: a board, an image, the
+ * runner's arguments), of one hart or of several on cycle clocks (whose rounds of time,
+ * REDESIGN 19.9, must not depend on the backend or the cut either), is built here as
+ * uam-run builds it, run to its end in one call of uam_machine_run, and then again cut at
+ * seeded points, each way on the interpreter and on the JIT:
  *
  *   limits     the run in pieces of seeded lengths (instruction limits, which fall inside
  *              blocks), some of them a single instruction long;
@@ -15,8 +16,9 @@
  *              stopped at, the run in one piece;
  *   mixed      the three together, the backend switched at every cut.
  *
- * Each must end as the whole run does: the stop reason and status, the hart's pc and
- * instruction count, the clock's now, the console's output, the hart's state as -d prints
+ * Each must end as the whole run does: the stop reason and status, the first hart's pc and
+ * instruction count (with several harts, every hart's pc, instruction count, cycles and
+ * state), the clock's now, the console's output, the hart's state as -d prints
  * it, and the digest of the whole guest state (what uam-run --state-digest prints). A run
  * with hooks differs from one without in a snapshot's record of the last hook that fired
  * (the translator's, not the guest's): the hooks run is held to the whole run but for the
@@ -25,7 +27,7 @@
  * print the same lines.
  *
  *   test_cut [--ahead] NAME BOARD IMAGE [-o KEY=VALUE]... [--raw-base A] [--entry A]
- *            [--caches kept]
+ *            [--caches kept] [--quantum N] [--image NAME=PATH]
  *
  * --ahead is not among the pins: at 7176d64 it finds two rows that do not end alike (an
  * x86 guest that turns x2APIC mode on in the stretch, a Book E run that reaches its end in
@@ -56,8 +58,11 @@ typedef struct row {
     const char      *name, *board, *image;
     uam_board_option opts[MAX_OPTS];
     size_t           n_opts;
+    uam_board_image  images[MAX_OPTS];
+    size_t           n_images;
     bool             have_raw_base, have_entry, kept;
     uint64_t         raw_base, entry;
+    uint32_t         quantum;
 } row;
 
 static bool parse_row(int argc, char **argv, row *r)
@@ -83,8 +88,15 @@ static bool parse_row(int argc, char **argv, row *r)
             r->entry = strtoull(v, NULL, 0);
         } else if (!strcmp(a, "--caches")) {
             r->kept = !strcmp(v, "kept");
+        } else if (!strcmp(a, "--quantum")) {
+            r->quantum = (uint32_t)strtoul(v, NULL, 0);
+        } else if (!strcmp(a, "--image")) {
+            const char *eq = strchr(v, '=');
+            if (!eq || r->n_images == MAX_OPTS)
+                return false;
+            r->images[r->n_images++] = (uam_board_image){ strndup(v, (size_t)(eq - v)), eq + 1 };
         } else {
-            return false;   /* an argument the gate's single-hart rows do not use */
+            return false;   /* an argument the gate's rows do not use */
         }
     }
     return true;
@@ -127,7 +139,8 @@ static bool build(run *r, const row *rw, bool jit)
     uam_chardev *cd = r->w ? uam_chardev_null_create(r->w, "console") : NULL;
     if (!cd || uam_chardev_add_tap(cd, console_tap, r) < 0)
         return false;
-    uam_board_config cfg = { .console = cd, .options = rw->opts, .n_options = rw->n_opts };
+    uam_board_config cfg = { .console = cd, .options = rw->opts, .n_options = rw->n_opts,
+                             .images = rw->images, .n_images = rw->n_images };
     const uam_board *b = uam_board_find(rw->board);
     if (!b || b->build(r->w, &cfg) != UAM_OK || uam_world_nmachines(r->w) != 1)
         return false;
@@ -146,6 +159,8 @@ static bool build(run *r, const row *rw, bool jit)
     if (jit && !uam_machine_set_jit(r->m, true))
         return false;
     uam_machine_set_max_stall(r->m, UAM_DEFAULT_MAX_STALL);
+    if (rw->quantum)
+        uam_machine_set_quantum(r->m, rw->quantum);
     return true;
 }
 
@@ -162,6 +177,7 @@ typedef struct ending {
     uam_stop_reason why;
     int64_t         status;
     uint64_t        pc, icount, now, digest, out_len, out_hash, dump_hash;
+    uint64_t        harts_hash;   /* every hart's pc, instruction count and cycles */
 } ending;
 
 static uint64_t fnv(const uint8_t *p, size_t n)
@@ -170,6 +186,15 @@ static uint64_t fnv(const uint8_t *p, size_t n)
     for (size_t i = 0; i < n; i++)
         h = (h ^ p[i]) * 1099511628211ULL;
     return h;
+}
+
+/* Every hart's instructions together: what uam_machine_run's limit counts. */
+static uint64_t machine_icount(uam_machine *m)
+{
+    uint64_t n = 0;
+    for (unsigned i = 0; i < uam_machine_nharts(m); i++)
+        n += uam_hart_icount(uam_machine_hart(m, i));
+    return n;
 }
 
 static ending ending_of(run *r, uam_stop_reason why)
@@ -182,11 +207,22 @@ static ending ending_of(run *r, uam_stop_reason why)
     size_t dump_len = 0;
     FILE *f = open_memstream(&dump, &dump_len);
     if (f) {
-        uam_hart_isa(h)->dump_state(uam_hart_cpu(h), f);
+        for (unsigned i = 0; i < uam_machine_nharts(r->m); i++) {
+            uam_hart *k = uam_machine_hart(r->m, i);
+            uam_hart_isa(k)->dump_state(uam_hart_cpu(k), f);
+            fprintf(f, "%u: pc=%" PRIx64 " icount=%" PRIu64 " cycles=%" PRIu64 "\n", i,
+                    uam_hart_pc(k), uam_hart_icount(k), uam_hart_cycles(k));
+        }
         fclose(f);
         e.dump_hash = fnv((const uint8_t *)dump, dump_len);
     }
     free(dump);
+    e.harts_hash = 0;
+    for (unsigned i = 0; i < uam_machine_nharts(r->m); i++) {
+        uam_hart *k = uam_machine_hart(r->m, i);
+        const uint64_t v[3] = { uam_hart_pc(k), uam_hart_icount(k), uam_hart_cycles(k) };
+        e.harts_hash = fnv((const uint8_t *)v, sizeof(v)) ^ (e.harts_hash * 31);
+    }
     uam_snapshot *s = NULL;
     if (uam_snapshot_take(r->m, &s) == UAM_OK) {
         e.digest = uam_snapshot_digest(s);
@@ -200,15 +236,16 @@ static bool same_ending(const ending *a, const ending *b, bool digest)
     return a->why == b->why && a->status == b->status && a->pc == b->pc
         && a->icount == b->icount && a->now == b->now && (!digest || a->digest == b->digest)
         && a->out_len == b->out_len && a->out_hash == b->out_hash
-        && a->dump_hash == b->dump_hash;
+        && a->dump_hash == b->dump_hash && a->harts_hash == b->harts_hash;
 }
 
 static void print_ending(const char *what, const ending *e)
 {
     fprintf(stderr, "    %-8s %s status=%" PRId64 " pc=0x%" PRIx64 " icount=%" PRIu64
             " now=%" PRIu64 " digest=%016" PRIx64 " console=%" PRIu64 "/%016" PRIx64
-            " -d=%016" PRIx64 "\n", what, uam_stop_reason_str(e->why), e->status, e->pc,
-            e->icount, e->now, e->digest, e->out_len, e->out_hash, e->dump_hash);
+            " -d=%016" PRIx64 " harts=%016" PRIx64 "\n", what, uam_stop_reason_str(e->why),
+            e->status, e->pc, e->icount, e->now, e->digest, e->out_len, e->out_hash,
+            e->dump_hash, e->harts_hash);
 }
 
 /* ---- seeded points ------------------------------------------------------------------- */
@@ -297,19 +334,19 @@ static ending cut_run(const row *rw, bool jit, unsigned how, uint64_t total, uin
         at[n] = s ? snap_at[j++] : lim[i++];
         is_snap[n++] = s;
     }
-    uam_hart *h = uam_machine_default_hart(r.m);
+    const unsigned nharts = uam_machine_nharts(r.m);
     uam_stop_reason why = UAM_STOP_INSN_LIMIT;
     bool on_jit = jit;
     *n_cuts = 0;
     for (unsigned k = 0; k < n && why == UAM_STOP_INSN_LIMIT; k++) {
-        uint64_t ic = uam_hart_icount(h);
+        uint64_t ic = machine_icount(r.m);
         if (at[k] > ic)
             why = uam_machine_run(r.m, at[k] - ic);
         if (why != UAM_STOP_INSN_LIMIT)
             break;
         (*n_cuts)++;
-        if (!jit && how == CUT_LIMITS && n_stop_pcs < MAX_PCS)
-            stop_pcs[n_stop_pcs++] = uam_hart_pc(h);
+        if (!jit && how == CUT_LIMITS && n_stop_pcs < MAX_PCS)   /* each hart's in turn */
+            stop_pcs[n_stop_pcs++] = uam_hart_pc(uam_machine_hart(r.m, k % nharts));
         if (how & CUT_SWITCH) {
             on_jit = !on_jit;
             uam_machine_set_jit(r.m, on_jit);
@@ -386,8 +423,20 @@ int main(int argc, char **argv)
     uam_boards_register_stock();
     uam_board_register(&test_board_x86_64);
     uam_board_register(&test_board_rv32);
+    uam_board_register(&test_board_rv32_mips);
 
     const ending whole = whole_run(&rw, false), whole_jit = whole_run(&rw, true);
+    uint64_t total = 0;   /* every hart's instructions in the whole run */
+    {
+        run r;
+        if (!build(&r, &rw, false)) {
+            fprintf(stderr, "test_cut: %s: cannot build the machine\n", rw.name);
+            return 2;
+        }
+        (void)uam_machine_run(r.m, 0);
+        total = machine_icount(r.m);
+        destroy(&r);
+    }
     check(&rw, "the JIT's whole run", &whole, &whole_jit, true);
     if (whole.why != UAM_STOP_REQUEST && whole.why != UAM_STOP_HALT) {
         fprintf(stderr, "FAIL %s: the whole run did not end (%s)\n", rw.name,
@@ -412,7 +461,7 @@ int main(int argc, char **argv)
         }
         for (int jit = 0; jit < 2; jit++) {
             uint64_t n_cuts = 0, hits = 0;
-            ending e = cut_run(&rw, jit, cuts[c].how, whole.icount, seed + 7 * c, &n_cuts, &hits);
+            ending e = cut_run(&rw, jit, cuts[c].how, total, seed + 7 * c, &n_cuts, &hits);
             char what[64];
             snprintf(what, sizeof(what), "%s on the %s", cuts[c].name, jit ? "JIT" : "interpreter");
             if (cuts[c].how == CUT_HOOKS && !jit)

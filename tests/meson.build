@@ -403,6 +403,7 @@ if have_rv
   runs += [
     ['firmware', 'selftest', uam_run, ['--stats'], rv['selftest'], both],
     ['firmware', 'smptest', uam_run, ['-o', 'cpus=4'], rv['smptest'], both],
+    ['firmware', 'smptest-unit', uam_run, ['-o', 'cpus=4', '-o', 'clock=unit'], rv['smptest'], both],
   ]
   # Scripted console input: queued at power-on it is eaten by the boot (the run times out
   # at the prompt); released by the prompt it reaches the shell.
@@ -428,6 +429,9 @@ if have_rv
     ['rv32-selftest', uam_run, 'rv32-ref', rv['selftest'], ['1', '3000', '6900']],
     ['rv32-smptest', uam_run, 'rv32-ref', rv['smptest'],
      ['3000', '70001', '--', '-o', 'cpus=4', '--quantum', '97']],
+    # several harts on cycle clocks: rounds of time (REDESIGN 19.9)
+    ['rv32-smptest-unit', uam_run, 'rv32-ref', rv['smptest'],
+     ['3000', '70001', '--', '-o', 'cpus=4', '--quantum', '97', '-o', 'clock=unit']],
   ]
   covs += [['rv32-selftest', 'rv32-ref', rv['selftest'], []]]
   fuzzes += [['rv32', 'rv32-ref', [rv['fuzztarget']], {}, []]]
@@ -483,12 +487,16 @@ if have_mips
     ['mips', 'selftest-el', uam_run, ['-b', 'mipsel-ref', '--stats'], fw_mips['selftest-el'], both],
     ['mips', 'smptest-be', uam_run, ['-b', 'mips-ref', '-o', 'cpus=4'], fw_mips['smptest-be'], ['interp']],
     ['mips', 'smptest-el', uam_run, ['-b', 'mipsel-ref', '-o', 'cpus=4'], fw_mips['smptest-el'], ['jit']],
+    ['mips', 'smptest-el-unit', uam_run, ['-b', 'mipsel-ref', '-o', 'cpus=4', '-o', 'clock=unit'],
+     fw_mips['smptest-el'], both],
   ]
   snapshots += [
     ['mips-selftest-be', uam_run, 'mips-ref', fw_mips['selftest-be'], ['777', '6000', '11800']],
     ['mips-selftest-el', uam_run, 'mipsel-ref', fw_mips['selftest-el'], ['5000']],
     ['mips-smptest-be', uam_run, 'mips-ref', fw_mips['smptest-be'],
      ['50000', '--', '-o', 'cpus=4', '--quantum', '333']],
+    ['mips-smptest-be-unit', uam_run, 'mips-ref', fw_mips['smptest-be'],
+     ['50000', '--', '-o', 'cpus=4', '--quantum', '333', '-o', 'clock=unit']],
   ]
   covs += [
     ['mips-selftest-be', 'mips-ref', fw_mips['selftest-be'], []],
@@ -517,6 +525,8 @@ if have_arm
     ['arm', 'selftest-arm-be', uam_run, ['-b', 'armeb-ref', '--stats'], fw_arm['selftest-arm-be'], both],
     ['arm', 'selftest-thumb-be', uam_run, ['-b', 'armeb-ref', '--stats'], fw_arm['selftest-thumb-be'], both],
     ['arm', 'smptest-arm', uam_run, ['-b', 'arm-ref', '-o', 'cpus=4'], fw_arm['smptest-arm'], ['interp']],
+    ['arm', 'smptest-arm-unit', uam_run, ['-b', 'arm-ref', '-o', 'cpus=4', '-o', 'clock=unit'],
+     fw_arm['smptest-arm'], both],
     ['arm', 'smptest-thumb-be', uam_run, ['-b', 'armeb-ref', '-o', 'cpus=4'], fw_arm['smptest-thumb-be'], ['jit']],
   ]
   snapshots += [
@@ -525,6 +535,8 @@ if have_arm
     ['arm-selftest-thumb-be', uam_run, 'armeb-ref', fw_arm['selftest-thumb-be'], ['2500', '52000', '66000']],
     ['arm-smptest-thumb-be', uam_run, 'armeb-ref', fw_arm['smptest-thumb-be'],
      ['40000', '--', '-o', 'cpus=4', '--quantum', '211']],
+    ['arm-smptest-thumb-be-unit', uam_run, 'armeb-ref', fw_arm['smptest-thumb-be'],
+     ['40000', '--', '-o', 'cpus=4', '--quantum', '211', '-o', 'clock=unit']],
   ]
   covs += [
     ['arm-selftest-arm', 'arm-ref', fw_arm['selftest-arm'], []],
@@ -567,6 +579,8 @@ if have_x86
     ['x86', 'smm-amd-confine', uam_test_run,
      ['-b', 'x86_64-test', '-o', 'smm-map=amd64', '-o', 'smm-confine=1'] + raw0, fw_x86['smm-amd'], ['interp']],
     ['x86', 'smp', uam_run, ['-b', 'x86_64-ref', '-o', 'cpus=4'] + raw0, fw_x86['smp'], both],
+    ['x86', 'smp-unit', uam_run, ['-b', 'x86_64-ref', '-o', 'cpus=4', '-o', 'clock=unit'] + raw0,
+     fw_x86['smp'], both],
   ]
   test('bios', python, args: [files('firmware-x86/bios-check.py'), uam_test_run, fw_x86['biosrom']],
     suite: 'x86', kwargs: std)
@@ -577,6 +591,9 @@ if have_x86
      ['200', '370', '420', '2000', '14000', '--', '-o', 'smm-map=amd64'] + raw0],
     ['x86-smp', uam_run, 'x86_64-ref', fw_x86['smp'],
      ['1', '5000', '20001', '40000', '--', '-o', 'cpus=4', '--quantum', '1000'] + raw0],
+    ['x86-smp-unit', uam_run, 'x86_64-ref', fw_x86['smp'],
+     ['1', '5000', '20001', '40000', '--', '-o', 'cpus=4', '--quantum', '1000', '-o', 'clock=unit']
+     + raw0],
   ]
   # The gdb stub over the remote protocol, on a four-processor machine.
   test('gdb-stub', python,
@@ -613,12 +630,16 @@ if have_ppc
   runs += [
     ['ppc', 'selftest', uam_run, ['-b', 'ppc-ref', '--stats'], fw_ppc['selftest'], both],
     ['ppc', 'smptest', uam_run, ['-b', 'ppc-ref', '-o', 'cpus=4'], fw_ppc['smptest'], both],
+    ['ppc', 'smptest-unit', uam_run, ['-b', 'ppc-ref', '-o', 'cpus=4', '-o', 'clock=unit'],
+     fw_ppc['smptest'], both],
     ['ppc', 'selftest-booke', uam_run, ['-b', 'ppc-ref'] + booke + ['--stats'], fw_ppc['selftest-booke'], both],
   ]
   snapshots += [
     ['ppc-selftest', uam_run, 'ppc-ref', fw_ppc['selftest'], ['777', '7300', '21000', '39800', '40400', '41000']],
     ['ppc-smptest', uam_run, 'ppc-ref', fw_ppc['smptest'],
      ['50000', '120001', '--', '-o', 'cpus=4', '--quantum', '97']],
+    ['ppc-smptest-unit', uam_run, 'ppc-ref', fw_ppc['smptest'],
+     ['50000', '120001', '--', '-o', 'cpus=4', '--quantum', '97', '-o', 'clock=unit']],
     ['ppc-selftest-booke', uam_run, 'ppc-ref', fw_ppc['selftest-booke'],
      ['1', '8000', '8400', '9500', '11900', '13000', '14850', '--'] + booke],
   ]
@@ -911,6 +932,7 @@ endif
 # Two harts of unlike ISAs in one machine (rv32-mips-test, tests/mixed): the run on each
 # backend, split by a snapshot (kept out of the snapshot table: that table is the identity
 # gate's), a gdb stub per ISA, and the options' hart= and space=.
+mixed_cuts = []
 if have_rv and have_mips
   mixed = ['-b', 'rv32-mips-test', '--image', 'mips=' + fw_mixed['mips'].full_path()]
   runs += [['mixed', 'rv32-mips', uam_test_run, mixed, fw_mixed['rv'], both]]
@@ -918,6 +940,19 @@ if have_rv and have_mips
     args: [snapshot_check, uam_test_run, 'rv32-mips-test', fw_mixed['rv'], '1', '5000', '20000',
            '30000', '--', '--image', 'mips=' + fw_mixed['mips'].full_path(), '--quantum', '97'],
     depends: fw_mixed['mips'], suite: 'mixed', kwargs: std)
+  # The two harts on cycle clocks (REDESIGN 19.9), at one rate and at two (the MIPS hart's
+  # clock at half the root's): the run, split by a snapshot, and cut anywhere.
+  foreach rate : [['unit', []], ['div2', ['-o', 'mips-div=2']]]
+    timed = ['--image', 'mips=' + fw_mixed['mips'].full_path(), '--quantum', '97',
+             '-o', 'clock=unit'] + rate[1]
+    runs += [['mixed', 'rv32-mips-' + rate[0], uam_test_run, ['-b', 'rv32-mips-test'] + timed,
+              fw_mixed['rv'], both]]
+    test('rv32-mips-snapshot-' + rate[0], sh,
+      args: [snapshot_check, uam_test_run, 'rv32-mips-test', fw_mixed['rv'], '1', '5000',
+             '12001', '20000', '--'] + timed,
+      depends: fw_mixed['mips'], suite: 'mixed', kwargs: std)
+    mixed_cuts += [['rv32-mips-' + rate[0], fw_mixed['rv'], timed]]
+  endforeach
   # hart= and space= on uam-run's options (runner/names-check.sh).
   test('rv32-mips-names', sh,
     args: [files('runner/names-check.sh'), uam_test_run, fw_mixed['rv'], fw_mixed['mips']],
@@ -1023,7 +1058,8 @@ custom_target('identity-list', output: 'identity.list',
   command: [sh, files('../tools/identity.sh'), 'list', '@OUTPUT@'] + identity_rows,
   build_by_default: true)
 # A run cut anywhere ends where the whole run ends (REDESIGN 19.16): each single-hart row of
-# that table built in-process (unit/test_cut.c) and run whole, then cut at seeded points by
+# that table, and each row of several harts on cycle clocks (19.9; and the mixed rows on
+# them), built in-process (unit/test_cut.c) and run whole, then cut at seeded points by
 # instruction limits, snapshots taken and restored, and pc hooks, on each backend.
 test_cut = executable('test_cut', 'unit/test_cut.c', 'boards/test_boards.c', 'boards/heap_hooks.c',
   dependencies: core_dep)
@@ -1041,15 +1077,20 @@ foreach s : snapshots
   foreach a : extra
     smp = smp or a.startswith('cpus=')
   endforeach
-  if not s[0].startswith('example-') and not smp
+  # (several harts: on cycle clocks only, whose rounds of time end alike however cut)
+  if not s[0].startswith('example-') and (not smp or 'clock=unit' in extra)
     test('cut-' + s[0], test_cut, args: [s[0], s[2], s[3]] + extra, suite: 'cut', kwargs: std)
     # the same row on a unit-cost cycle clock (-o clock=unit): its cycles are cut too; a
     # row that chooses its clock is cut on that clock alone
-    if not ('clock=cycle' in extra)
+    if not ('clock=cycle' in extra) and not ('clock=unit' in extra)
       test('cutu-' + s[0], test_cut, args: [s[0], s[2], s[3]] + extra + ['-o', 'clock=unit'],
         suite: 'cut', kwargs: std)
     endif
   endif
+endforeach
+foreach c : mixed_cuts
+  test('cut-' + c[0], test_cut, args: [c[0], 'rv32-mips-test', c[1]] + c[2], suite: 'cut',
+    kwargs: std)
 endforeach
 # Unit-cost equivalence (REDESIGN 19.16): each of those rows on a cycle clock charging one
 # cycle per instruction (-o clock=unit; on the interpreter and on the JIT's cycle form) ends
