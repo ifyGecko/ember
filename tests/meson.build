@@ -1063,6 +1063,17 @@ custom_target('identity-list', output: 'identity.list',
 # instruction limits, snapshots taken and restored, and pc hooks, on each backend.
 test_cut = executable('test_cut', 'unit/test_cut.c', 'boards/test_boards.c', 'boards/heap_hooks.c',
   dependencies: core_dep)
+# The rows of several harts on cycle clocks, recorded (REDESIGN 19.16): the whole run's
+# digest, on every backend and host. A change that moves the rounds' interleaving moves it.
+cut_pins = {
+  'rv32-smptest-unit': '9554274e8cd10df6',
+  'mips-smptest-be-unit': '8b4c50a47d87703f',
+  'arm-smptest-thumb-be-unit': '001a1e272eab4443',
+  'x86-smp-unit': '8c575563c7decea1',
+  'ppc-smptest-unit': '51a1e9a484b88872',
+  'rv32-mips-unit': 'd42e8ae4d1603e3b',
+  'rv32-mips-div2': 'f1786c6411edd781',
+}
 foreach s : snapshots
   extra = []
   past = false
@@ -1079,7 +1090,9 @@ foreach s : snapshots
   endforeach
   # (several harts: on cycle clocks only, whose rounds of time end alike however cut)
   if not s[0].startswith('example-') and (not smp or 'clock=unit' in extra)
-    test('cut-' + s[0], test_cut, args: [s[0], s[2], s[3]] + extra, suite: 'cut', kwargs: std)
+    pin = s[0] in cut_pins ? ['--pin', cut_pins[s[0]]] : []
+    test('cut-' + s[0], test_cut, args: pin + [s[0], s[2], s[3]] + extra, suite: 'cut',
+      kwargs: std)
     # the same row on a unit-cost cycle clock (-o clock=unit): its cycles are cut too; a
     # row that chooses its clock is cut on that clock alone
     if not ('clock=cycle' in extra) and not ('clock=unit' in extra)
@@ -1089,8 +1102,8 @@ foreach s : snapshots
   endif
 endforeach
 foreach c : mixed_cuts
-  test('cut-' + c[0], test_cut, args: [c[0], 'rv32-mips-test', c[1]] + c[2], suite: 'cut',
-    kwargs: std)
+  test('cut-' + c[0], test_cut, args: ['--pin', cut_pins[c[0]], c[0], 'rv32-mips-test', c[1]]
+    + c[2], suite: 'cut', kwargs: std)
 endforeach
 # Unit-cost equivalence (REDESIGN 19.16): each of those rows on a cycle clock charging one
 # cycle per instruction (-o clock=unit; on the interpreter and on the JIT's cycle form) ends

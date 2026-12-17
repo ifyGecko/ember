@@ -26,8 +26,12 @@
  * row's name and the whole run's length, so two runs of the test do the same cuts and
  * print the same lines.
  *
- *   test_cut [--ahead] NAME BOARD IMAGE [-o KEY=VALUE]... [--raw-base A] [--entry A]
- *            [--caches kept] [--quantum N] [--image NAME=PATH]
+ *   test_cut [--ahead] [--pin DIGEST] NAME BOARD IMAGE [-o KEY=VALUE]... [--raw-base A]
+ *            [--entry A] [--caches kept] [--quantum N] [--image NAME=PATH]
+ *
+ * --pin: the whole run's digest must be DIGEST (hex), on either backend and any host: the
+ * ending of a row recorded once (the rows of several harts on cycle clocks, whose
+ * interleaving is the rounds' and must not move).
  *
  * --ahead is not among the pins: at 7176d64 it finds two rows that do not end alike (an
  * x86 guest that turns x2APIC mode on in the stretch, a Book E run that reaches its end in
@@ -410,14 +414,24 @@ static void check(const row *rw, const char *what, const ending *want, const end
 int main(int argc, char **argv)
 {
     row rw;
-    if (argc > 1 && !strcmp(argv[1], "--ahead")) {
-        ahead = true;
-        argv++;
-        argc--;
+    const char *pin = NULL;
+    for (;;) {
+        if (argc > 1 && !strcmp(argv[1], "--ahead")) {
+            ahead = true;
+            argv++;
+            argc--;
+        } else if (argc > 2 && !strcmp(argv[1], "--pin")) {
+            pin = argv[2];
+            argv += 2;
+            argc -= 2;
+        } else {
+            break;
+        }
     }
     if (!parse_row(argc, argv, &rw)) {
-        fprintf(stderr, "usage: test_cut [--ahead] NAME BOARD IMAGE [-o KEY=VALUE]... "
-                "[--raw-base A] [--entry A] [--caches kept]\n");
+        fprintf(stderr, "usage: test_cut [--ahead] [--pin DIGEST] NAME BOARD IMAGE "
+                "[-o KEY=VALUE]... [--raw-base A] [--entry A] [--caches kept] [--quantum N] "
+                "[--image NAME=PATH]\n");
         return 2;
     }
     uam_boards_register_stock();
@@ -446,6 +460,14 @@ int main(int argc, char **argv)
     printf("test_cut: %s: %" PRIu64 " instructions, status %" PRId64 ", now %" PRIu64
            ", digest %016" PRIx64 "\n", rw.name, whole.icount, whole.status, whole.now,
            whole.digest);
+    if (pin) {
+        checks++;
+        if (strtoull(pin, NULL, 16) != whole.digest) {
+            failures++;
+            fprintf(stderr, "FAIL %s: the whole run's digest %016" PRIx64 " is not the one "
+                    "recorded, %s\n", rw.name, whole.digest, pin);
+        }
+    }
 
     uint64_t seed = fnv((const uint8_t *)rw.name, strlen(rw.name));
     static const struct { const char *name; unsigned how; } cuts[] = {
