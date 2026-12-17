@@ -174,7 +174,8 @@ typedef struct probedev {
     uint64_t    fired_c1;     /* hart 1's cycles at the last firing (several harts) */
     uam_clock  *node;         /* a plain node: reads record the root's and its now too */
     uint64_t    root_at[4], node_at[4];
-    uint64_t    arm_on_write; /* the first write arms its timer this many counts of clk on */
+    uint64_t    arm_on_write; /* write arm_write (0: the first) arms its timer this many */
+    unsigned    arm_write;    /* counts of clk on */
 } probedev;
 
 static uint64_t fire_log[256];   /* the hart's cycles at each firing (test_bound_blocks) */
@@ -225,7 +226,7 @@ static uam_status probe_write(uam_device *dev, uint64_t off, unsigned size, uint
 {
     probedev *p = UAM_CONTAINER_OF(dev, probedev, dev);
     (void)off; (void)size; (void)val;
-    if (p->arm_on_write && !p->writes++)
+    if (p->arm_on_write && p->writes++ == p->arm_write)
         uam_clock_arm(p->clk, &p->t, uam_clock_now(p->clk) + p->arm_on_write);
     if (p->retime) {   /* 1/2, then 1/1 again (an epoch whose t0 and c0 differ) */
         const uint32_t div = ++p->writes == 1 ? 2 : 1;
@@ -673,8 +674,9 @@ static void test_bound_blocks(void)
  * ratios, and on the JIT the second comes back to the run loop a few times only (the last
  * blocks before the bound, one at a time, and once per CHAIN_MAX hops as on the instruction
  * clock) where with a budget given per pass of the run loop it came back each time that ran
- * out (a hop counted at eight, a pass of two). A store in such a chain that arms a timer: the timer fires at
- * the cycles it fires at on the interpreter. */
+ * out (a hop counted at eight, a pass of two). A store in such a chain that arms a timer,
+ * in any pass up to past the one whose exit finds the first budget spent: the timer fires
+ * (if before the bound) at the cycles it fires at on the interpreter. */
 static void test_bound_refill(void)
 {
     const uint32_t two[] = { INSN(NOP, 0, 2), INSN(NOP, 0, 3), INSN(NOP, 0, 2), INSN(NOP, 0, 5),
@@ -725,20 +727,22 @@ static void test_bound_refill(void)
                 rig_free(&g);
             }
     for (size_t r = 0; r < UAM_ARRAY_LEN(ratio); r++)
-        for (uint64_t d = 1; d < 3000; d += 1 + d / 3) {
+        for (unsigned w = 0; w < 480; w += w < 400 ? 37 : 1)
+        for (uint64_t d = 1; d < 3000; d += w ? 2 + d : 1 + d / 3) {
             uint64_t fired[2], at[2];
             for (int b = 0; b < 2; b++) {
                 jit_on = b;
                 rig g = rig_new(ratio[r][0], ratio[r][1], false, arm, UAM_ARRAY_LEN(arm));
                 g.p->arm_on_write = d;
+                g.p->arm_write = w;
                 uam_machine_run(g.m, 5000);
                 fired[b] = g.p->fires ? g.p->fired_cycles : 0;
                 at[b] = cycles(&g);
                 rig_free(&g);
             }
-            CHECK(fired[0] && fired[0] == fired[1] && at[0] == at[1],
-                  "%u/%u armed %llu on: fired at %llu and %llu, ended at %llu and %llu",
-                  ratio[r][0], ratio[r][1], ULL(d), ULL(fired[0]), ULL(fired[1]), ULL(at[0]),
+            CHECK((fired[0] || w) && fired[0] == fired[1] && at[0] == at[1],
+                  "%u/%u armed %llu on at write %u: fired at %llu and %llu, ended at %llu and %llu",
+                  ratio[r][0], ratio[r][1], ULL(d), w, ULL(fired[0]), ULL(fired[1]), ULL(at[0]),
                   ULL(at[1]));
         }
     jit_on = was;
