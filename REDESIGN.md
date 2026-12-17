@@ -1,12 +1,12 @@
 # REDESIGN: a framework of bricks
 
-Status: steps 1 to 5 of section 12 are done (2026-12-06, 2026-12-08, 2026-12-10,
-2026-12-13 and 2026-12-15): the cache fixes of the default hart; the model of section 4,
-which is what the tree is built on; the contracts of every kind, section 16; the register
-tables and the software float core, section 17; and kept caches, several translations per
-pc and the refill path, section 18. Sections 4.5 to 4.10 describe the model as it landed,
-sections 16, 17 and 18 the contracts, libraries and caches as they landed (16.12, 17.23
-and 18.7 say how). Step 6 is specified (2026-12-14), section 19, and not yet built.
+Status: steps 1 to 6 of section 12 are done (2026-12-06, 2026-12-08, 2026-12-10,
+2026-12-13, 2026-12-15 and 2026-12-17): the cache fixes of the default hart; the model of
+section 4, which is what the tree is built on; the contracts of every kind, section 16;
+the register tables and the software float core, section 17; kept caches, several
+translations per pc and the refill path, section 18; and the cycle clock, section 19.
+Sections 4.5 to 4.10 describe the model as it landed, sections 16 to 19 the contracts,
+libraries, caches and clocks as they landed (16.12, 17.23, 18.7 and 19.17 say how).
 This document replaces every earlier version of itself.
 
 Ember has been used for emulating and fuzzing embedded firmware, and its defaults lean that
@@ -163,7 +163,10 @@ Structure:
   harts runs at 1/N of the timer rate, a hart's time depends on what the others did, and
   no instruction costs more than another. A clock has a rate (16.2), but a machine has
   one clock. The 8051, 6502, Z80, AVR and PIC cores list instruction timing as not
-  modelled.
+  modelled. Since step 6 (section 19) this is the default brick only: a board may put
+  each hart on a cycle clock of its own, charging the model's cost table (the five 8-bit
+  families) or one cycle per instruction (any ISA), and harts on cycle clocks keep time
+  apart in rounds of time.
 - **A hart's address space is fixed at sealing.** A machine may hold further address
   spaces and harts of unlike ISAs (16.3, 16.7), but no space is chosen by a hart's state:
   x86 port I/O and the SMM view, the AVR and PIC data spaces and the 8051's SFRs are still
@@ -177,7 +180,8 @@ Structure:
   open-drain wire, no value wider than a level, no latency.
 - **No clock tree or power domain.** `uam/dev/clock.h` converts a clock's ticks to a
   device frequency; reset is the machine's, a reset domain's (16.9) and each brick's
-  `reset` op.
+  `reset` op. Since step 6 a board may place clock nodes (a multiplier, a divider, a gate,
+  changed at run time with exact rescale, 19.11); power domains are still missing.
 - **Topology is fixed when the board is built.** No hot-plug path exists.
 - **The tools address one machine:** runner, monitor, gdb stub, rules, guards, traces.
   They name its harts and spaces (16.9). Fuzzing is refused on hubs.
@@ -208,7 +212,8 @@ Speed:
 - **A translation cache per processor.** 64 processors translate one kernel 64 times.
 - **Reloaded code is retranslated** (overlays, programs copied into place again and again).
 - **Time is skipped only when every processor waits.** A waiting processor gives up its
-  slice, but the clock still runs at the others' pace.
+  slice, but the clock still runs at the others' pace. On cycle clocks (step 6) a waiting
+  hart catches up to the end of its turn at once (19.8).
 - **A software data-TLB probe per access,** and a count per instruction.
 
 Generic work a board author repeats today:
@@ -1124,6 +1129,11 @@ scheme is tested against.
 **Default:** one instruction clock per machine, one root: today's `uam_sched` behind the new
 names.
 
+Built in step 6 (section 19): cycle clocks with cost tables for the five 8-bit families
+and a unit-cost cycle clock for any ISA, costs in the interpreter and both JITs, per-hart
+idle and spin skipping, several harts in rounds of time, and the clock tree with exact
+rescale; departures from this section in 19.19. Bus timing is step 10's.
+
 ### 5.5 Wire
 
 A line between parts.
@@ -1178,7 +1188,8 @@ the device lazily up to the timestamp of whatever touches it.
   it before a read or write of a device that has one; the scheduler before the device's own
   events.
 - Optional return from an access: **stall cycles**, added to the accessing hart's clock (a
-  wait state, a DMA that steals cycles). Ignored on an instruction clock.
+  wait state, a DMA that steals cycles). Ignored on an instruction clock. Built as
+  `uam_device_stall`; real on a cycle clock since step 6 (19.10).
 - A device takes the time of the access from its clock (5.4), reads access attributes if it
   cares (5.3), and sits under a reset domain (5.1).
 - A device that masters the bus (DMA) names its address space and carries a master id.
@@ -1368,8 +1379,9 @@ lockstep.
 *The design:* optimistic epochs with ordered commit.
 
 - **The semantics do not move.** The result is defined by the turn runner: slices of
-  `--quantum` instructions per hart, in hart order, round after round. Nothing below may
-  change which interleaving that is.
+  `--quantum` instructions per hart, in hart order, round after round (on harts with
+  cycle clocks, since step 6, rounds of `--quantum` root ticks with timers as barriers,
+  19.9). Nothing below may change which interleaving that is.
 - **An epoch is R rounds.** R is a matter of speed only and never visible to the guest, so
   it may adapt freely: longer after an epoch that committed whole, halved after a conflict
   [Samsara]. A round of the default quantum is a few microseconds of host work, far too
@@ -1603,6 +1615,7 @@ refuses with the two bricks and the reason. The rules known now:
 
 | Brick | Needs | Refuses |
 |---|---|---|
+| cycle clock (19.3) | every hart of its machine on a cycle clock, one hart per cycle clock | a clock faster than the root; a closed gate above a hart's clock; a parent of another machine or a cycle of parents |
 | speculative hart runner | a cycle clock on its machine | |
 | bus timing | a cycle clock; an ISA module that marks access offsets | a host-mapped space on pages a device watches |
 | stepped interpreter | a cycle clock | the region tier on the same hart |
@@ -1759,8 +1772,9 @@ Each step leaves a board of default bricks byte-identical and is useful alone.
    it.
 6. **Cycle clock** (5.4): a clock per hart, cost tables, costs in both JITs, per-hart idle
    and spin skipping; the clock tree. Needed by steps 10 and 13; steps 8 and 9 do not wait
-   for it. **Specified** (2026-12-14), section 19; step 5's stage 0 built the instruments
-   it uses.
+   for it. **Done** (2026-12-17), as section 19 describes it: cost tables for the five
+   8-bit families, a unit-cost cycle clock for any ISA, several harts in rounds of time,
+   clock nodes changed at run time; what is open is in 19.22.
 7. **V and F profiles** (5.2), interpreter and both JITs. Independent of threading.
 8. **Boards of several machines** (5.7): shared regions and cross-machine wires under the
    turn runner; the tools on several machines; fuzzing such a board.
@@ -1952,7 +1966,7 @@ Before step 3: `uam_clock` was a handle on the machine's one scheduler; a device
 in its seal op (`uam_device_clock`); nine devices used it. Boards passed a tick rate to
 five device create functions by hand and another to their links, ISA modules reached the
 scheduler through `cpu->sched` (73 uses), and nothing but the machine's clock could be
-made. The last is still so (a second kind of clock is step 6's).
+made. The last stayed so until step 6 (clock nodes and cycle clocks, 19.3).
 
 ```c
 /* A clock's rate: ticks per emulated second. A parameter, set before sealing; the
@@ -2292,7 +2306,7 @@ void uam_device_stall(uam_device *dev, uint64_t cycles);
   calls.
 - `uam_device_stall` adds to the clock of the hart that made the access where that clock
   counts cycles. The instruction clock ignores it: the call is the contract, and its
-  effect arrives with the cycle clock (step 6).
+  effect arrived with the cycle clock (step 6, 19.10).
 - The one device in the tree that caught up by hand (the 8051's timers) was converted to
   `sync`, with nothing a guest sees changing; it is the one device with a `sync` op.
 

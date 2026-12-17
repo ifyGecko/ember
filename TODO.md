@@ -2,8 +2,8 @@
 
 What is left after step 3 of the redesign (2026-12-10, tree at `031de54`, ABI 51). The
 fix round of 2026-12-06 (`git log 9c79d26..f952ea2`; measurements in `docs/jit-perf.md`,
-"Changes of translation"), step 3 (`REDESIGN.md` 16.12) and step 5 (`REDESIGN.md` 18.7)
-are the record of what was closed. The design work is in `REDESIGN.md`.
+"Changes of translation"), step 3 (`REDESIGN.md` 16.12), step 5 (`REDESIGN.md` 18.7) and
+step 6 (`REDESIGN.md` 19.17) are the record of what was closed. The design work is in `REDESIGN.md`.
 
 Every item says how it is known:
 
@@ -76,6 +76,48 @@ Measured with `tools/xbench.sh --os` (`tests/bench/os.c`); counters from `--stat
   bound by convention once the board is built and before the first snapshot; a world's
   own nodes are bound by sealing. *(read)*
 
+## Left open by step 6
+
+The cycle clock (`REDESIGN.md` 19.22 has the detail). Accepted by the user and not
+defects: the Z80 fuzz target's figures on `-o clock=cycle` (havoc 0.94 to 0.95, trim
+0.91 to 0.96 of the instruction clock), and Z80 jump-to-self loops that are never
+spin-skipped (every instruction advances R; skipping them needs a wider spin detection).
+
+- **The 6502 fuzz target on `-o clock=cycle`:** i2s 0.939 of the instruction clock
+  (0.957 averaged over layouts), havoc 0.945 (0.963), at the 0.95 bar only within noise.
+  *(seen)*
+- **The Z80 fuzz target's code shares a 64-byte line with a variable written every
+  exec,** so its page's blocks are translated again every exec, on both clocks. *(seen)*
+- **A few bytes of padding at each chained exit move a fuzz target 0.92 to 1.00** (the
+  6502's, on the instruction clock alone). *(seen)*
+- **Two restore defects** (`test_cut --ahead`, a snapshot restored into a machine that
+  has run past it): `x86-selftest` keeps x2APIC on after a restore past the
+  IA32_APIC_BASE write (status 62, both backends); `ppc-selftest-booke` on the JIT,
+  restored at the run's end, differs in two 64-bit values of its digest. *(seen)*
+- **A stop requested from a timer callback, followed by a spin skip in the same pass of
+  the run loop, jumps the hart to the time horizon** before the stop is seen; the default
+  clock too. *(read)*
+- **A guest spinning on a jump-to-self that is not skipped, with no timer armed, runs
+  until an instruction or time limit.** *(seen)*
+- **`bench-mips.elf` and `bench-arm.elf` at `-o cpus=4` never finish,** on the default
+  clock too. *(seen)*
+- **`test_jitdiff`'s `random_start` draws in argument-evaluation order,** so its
+  sequence depends on the compiler. *(read)*
+- **The arena-recycle flaw fixed in `test_jitdiff`'s ring test (`7746f74`) may remain at
+  its other sites that compile several blocks.** *(read)*
+- **`uam_sched_next` could be inlined** into the cycle run loop's deadline. *(read)*
+- **The PowerPC and x86 ISA hot functions are not in the `UAM_HOT` group**
+  (`src/include/uam/hot.h`); the group needs the default GNU ELF link script, and other
+  linkers and Mach-O are untested. *(read)*
+- **Not modelled:** the clocks of interrupt entry on every ISA, the CIP-51's
+  clock-control register and interrupt latency, AVRxt's extra clocks for data in
+  NVM-mapped space; the monitor's `hart` shows no cycles. *(read)*
+- **Stale comments:** `isa/pic8/pic_system.c`'s header still lists instruction timing as
+  not modelled; `include/uam/clock.h` and `src/include/uam/sched.h` open with the
+  instruction clock's `now` only. *(read)*
+- **No PIC kernel in the bench, and no timing on AArch64 hardware or macOS** for any
+  cycle-clock figure. *(read)*
+
 ## Build and tools
 
 - **Sanitizer builds do not link the ext-run and pkgconfig tests.** *(seen)*
@@ -86,7 +128,7 @@ Measured with `tools/xbench.sh --os` (`tests/bench/os.c`); counters from `--stat
 
 ## Redesign
 
-`REDESIGN.md` section 12 is the order of work. Steps 1 to 5 are done (2026-12-06,
-2026-12-08, 2026-12-10, 2026-12-13, 2026-12-15); the next is step 6 as section 19
-specifies it (the cycle clock). What step 4 left open is in `REDESIGN.md` 17.27, what
-step 5 left open (kept caches, several translations per pc, the refill path) in 18.12.
+`REDESIGN.md` section 12 is the order of work. Steps 1 to 6 are done (2026-12-06,
+2026-12-08, 2026-12-10, 2026-12-13, 2026-12-15, 2026-12-17). What step 4 left open is in
+`REDESIGN.md` 17.27, what step 5 left open (kept caches, several translations per pc, the
+refill path) in 18.12, what step 6 left open (the cycle clock) in 19.22.
