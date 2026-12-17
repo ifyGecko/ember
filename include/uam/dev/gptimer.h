@@ -1,7 +1,8 @@
 /*
- * uam/dev/gptimer.h - A general-purpose timer: one down-counter in virtual-time ticks,
- * one-shot or periodic, with an interrupt line. For boards whose CPU architecture has
- * no timer of its own (8-bit AVR).
+ * uam/dev/gptimer.h - A general-purpose timer: one down-counter in ticks of its clock
+ * (the machine's, or the one the board joins it to: a hart's cycle clock counts that
+ * hart's cycles), one-shot or periodic, with an interrupt line. For boards whose CPU
+ * architecture has no timer of its own (8-bit AVR).
  *
  * Register map (offsets from base), 32 bits each, little-endian; any access width
  * (an 8-bit CPU programs a register a byte at a time):
