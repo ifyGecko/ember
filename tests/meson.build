@@ -790,6 +790,17 @@ if have_6502
     ['6502-selftest-65c02', uam_run, '6502-ref', fw_6502['selftest-65c02'],
      ['777', '40000', '86400', '86900', '87200', '--', '-o', 'model=65c02']],
   ]
+  # On a cycle clock (REDESIGN 19.12): the instruction timing measured with timer 0, and
+  # the self-test with its timers counting cycles.
+  cycle = ['-o', 'clock=cycle']
+  foreach m : m6502_models
+    runs += [['6502', 'selftest-cycles-' + m, uam_run, ['-b', '6502-ref', '-o', 'model=' + m, '--stats'] + cycle,
+              fw_6502['selftest-cycles-' + m], both]]
+    runs += [['6502', 'selftest-' + m + '-cycle', uam_run, ['-b', '6502-ref', '-o', 'model=' + m, '--stats'] + cycle,
+              fw_6502['selftest-' + m], both]]
+    snapshots += [['6502-selftest-cycles-' + m, uam_run, '6502-ref', fw_6502['selftest-cycles-' + m],
+                   ['1', '100', '300', '500', '600', '800', '1000', '--', '-o', 'model=' + m] + cycle]]
+  endforeach
 endif
 if have_6502_fuzz
   fuzzes += [['6502', '6502-ref', [fw_6502_fuzz[0].full_path()], no_traps, [fw_6502_fuzz]]]

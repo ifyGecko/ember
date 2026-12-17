@@ -1,6 +1,7 @@
 # The 6502 self-test, once per 6502-ref model (boards/m6502_ref.c), assembled with
 # sdas6500: the common part, the model's part and the generated instruction vectors, as
 # one source, linked at 0x8000 (the board's ROM) and written as a raw image of the ROM.
+# The cycle self-test (selftest-cycles.s, run with -o clock=cycle) likewise, per model.
 # The fuzz target is built with SDCC (mos6502): fuzztarget.bin and its symbols
 # (fuzztarget.bin.syms, for tests/fuzz/fuzz-check.sh).
 
@@ -31,6 +32,22 @@ if have_6502
         "$sdas" -los "$work/selftest.rel" "$src"
         "$sdld" -i "$work/selftest.ihx" "$work/selftest.rel" > /dev/null
         "$@" "$work/selftest.ihx" "$bin"
+        ''', 'sh', sdas6500, sdld, '@INPUT@', '@PRIVATE_DIR@', '@OUTPUT@', python, files('ihx2bin.py')])}
+    # The cycle self-test: the model's symbols in front of the one source.
+    src = custom_target('6502-selftest-cycles-' + m + '-s',
+      output: 'selftest-cycles-' + m + '.s', input: 'selftest-cycles.s', capture: true,
+      command: [sh, '-ec', 'echo "CMOS = $1"; echo "DECIMAL = $2"; cat "$3"', 'sh',
+        m == '65c02' ? '1' : '0', m == '2a03' ? '0' : '1', '@INPUT@'])
+    fw_6502 += {'selftest-cycles-' + m: custom_target('6502-selftest-cycles-' + m,
+      output: 'selftest-cycles-' + m + '.bin',
+      input: src,
+      depend_files: files('ihx2bin.py'),
+      command: [sh, '-ec', '''
+        sdas=$1 sdld=$2 src=$3 work=$4 bin=$5; shift 5
+        mkdir -p "$work"
+        "$sdas" -los "$work/selftest-cycles.rel" "$src"
+        "$sdld" -i "$work/selftest-cycles.ihx" "$work/selftest-cycles.rel" > /dev/null
+        "$@" "$work/selftest-cycles.ihx" "$bin"
         ''', 'sh', sdas6500, sdld, '@INPUT@', '@PRIVATE_DIR@', '@OUTPUT@', python, files('ihx2bin.py')])}
   endforeach
   foreach name, t : fw_6502
