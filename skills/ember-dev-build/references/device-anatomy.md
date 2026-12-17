@@ -337,15 +337,19 @@ LED blink), read the **disassembly**.
   `ticks_per_count` from `uam_clock_hz` in its `seal` op. The MIPS CP0 Count advances at
   ticks/2, the PowerPC time base and decrementer every `tb_div` ticks, Xtensa CCOUNT, the ARM
   generic timer's count, AVR32 COUNT, the CLINT's `mtime` and the 8051 timers one per tick (one
-  per instruction), the Z80 CTC one per 16 or 256 ticks.
+  per instruction on the instruction clock), the Z80 CTC one per 16 or 256 ticks. A tick is a
+  count of the device's clock (`uam_device_clock`): on a hart's cycle clock that is a CPU cycle
+  (an 8051 machine cycle, a Z80 T-state), and the same device code then counts cycles
+  (`docs/clock.md`).
 - Derive counters from the time of the access, `uam_device_now(&s->dev)`, in `read`,
   `write` and what they call (`examples/soc_timer.c`: `(now - base) / ticks_per_count`);
   never tick them in a loop. A device whose state moves with time may instead catch up
   lazily in an optional `sync(dev, time)` op, which the address space calls with the time
   of the access before every `read`, `write` and `write_masked` (not before `peek`, nor for
   a debugger's access); the scheduler does not call it, so its timer callback calls the
-  same catch-up first. `uam_device_stall(dev, cycles)` in an access op states a wait state;
-  ember's instruction clock ignores it.
+  same catch-up first. `uam_device_stall(dev, cycles)` in an access op states a wait state:
+  on a cycle clock it adds that many cycles to the accessing hart's time, on the instruction
+  clock it does nothing.
 - `uam_timer_init` once at create; `uam_clock_arm(clock, &t, absolute_tick)` to (re)arm;
   `uam_clock_cancel` in `reset` and `destroy`; save it in `save`. Never re-initialise an
   armed timer.

@@ -27,7 +27,7 @@ just needed it. That keeps the work bounded and every step verifiable.
 
 ## Ember is deterministic: use it
 Virtual time is counted in guest instructions (plus the ticks an idle hart skips to its next
-timer), harts run on one host thread, and host time is never read (unless `--realtime` or a
+timer; on a hart the board puts on a cycle clock, in its cycles), harts run on one host thread, and host time is never read (unless `--realtime` or a
 host network interface is attached). The same image, board and
 input give **the same run, instruction for instruction**. Consequences:
 

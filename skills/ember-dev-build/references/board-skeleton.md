@@ -136,7 +136,7 @@ order:
    processor (the CPU model of step 2, a timer or interrupt line wired to one, a
    per-processor device: `uam_device_access(dev)->master` tells a device which hart is asking) is done
    for each. The processors share the bus and the clock and take turns, `--quantum N`
-   instructions each (default 4096), deterministically. How the others start is the
+   instructions each (default 4096; ticks of time on cycle clocks, below), deterministically. How the others start is the
    board's to model, as the hardware does it: held in reset or parked in a loop until the
    boot processor releases them (a register of your reset block, an IPI device; a PC's
    wait for SIPI is in `pc-platform.md`). A processor that starts elsewhere takes
@@ -151,6 +151,22 @@ order:
    keeps the translations its ISA proves unchanged, as the processor's TLB does
    (`docs/architecture.md`; `--caches kept` tries it on any board without a rebuild).
    Firmware that never switches address spaces gains nothing; leave the default.
+   **Time** is the machine's instruction clock by default: one tick per instruction,
+   whatever the instruction, at the rate `uam_clock_set_hz(uam_machine_clock(m), HZ)`
+   states (100 MHz if the board states none). Keep it unless the firmware depends on
+   instruction timing (a delay loop calibrated in cycles, a timer measured against code,
+   a bit-banged protocol): then put the processor on a cycle clock,
+   `uam_cycle_clock(m, "hart0.clock", uam_machine_clock(m), 1, DIV)` and
+   `uam_hart_set_clock(h, clock)`, with the root at the oscillator's rate and DIV the
+   oscillator periods per cycle (12 for a classic 8051, 4 for a PIC, 1 for a Z80, AVR or
+   6502), and join the timers that count CPU cycles to that clock
+   (`uam_device_set_clock(timer, clock)`). The 8051, Z80, AVR, 6502 and 8-bit PIC
+   modules charge each instruction its manual's cost; any other ISA charges one cycle
+   per instruction (`uam_hart_set_unit_cost`), which still gives each processor time of
+   its own (several processors then take turns in rounds of `--quantum` ticks).
+   `uam_board_clock_option(m, cfg)` gives a board `-o clock=insn|unit`. The template's
+   `build` has the block, commented; `docs/clock.md` is the guide (clock nodes for a
+   prescaler or PLL the firmware programs, rate changes, what is not cycle-exact).
    A SoC of unlike cores (an application core and a DSP or microcontroller beside it) adds
    each with `uam_machine_add_hart(m, "name", &uam_isa_...)`: they share the bus and take
    turns the same way, each with its own image (`uam_machine_add_image(m, h, ...)`) and

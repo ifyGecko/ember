@@ -153,6 +153,30 @@ static uam_status build(uam_world *w, const uam_board_config *cfg)
     uam_machine_set_board_name(m, "@BOARD@");
     uam_machine_set_reset_pc(m, BOARD_RESET_VEC);
 @CPU_MODEL@
+    /* Time (docs/clock.md). By default the machine's clock counts instructions: one tick
+     * per instruction, at 100 MHz unless the board states its rate. Keep that unless the
+     * firmware depends on instruction timing (delay loops calibrated in cycles, a timer
+     * read against code, a bit-banged protocol). Then, before sealing (uam/clock.h,
+     * uam/hart.h):
+     *
+     *   uam_clock *osc = uam_machine_clock(m);
+     *   uam_clock_set_hz(osc, OSC_HZ);                        (RECON: the crystal)
+     *   uam_clock *hc = uam_cycle_clock(m, "hart0.clock", osc, 1, DIV);
+     *   if (!hc || (st = uam_hart_set_clock(uam_machine_hart(m, 0), hc)) != UAM_OK)
+     *       return hc ? st : UAM_ERR_INVALID;
+     *
+     * DIV is the oscillator periods per CPU cycle (12 for a classic 8051, 4 for a PIC, 1
+     * for a Z80, AVR or 6502). The 8051, Z80, AVR, 6502 and PIC modules then charge each
+     * instruction its manual's cost; any other ISA one cycle per instruction. A timer that
+     * counts CPU cycles joins the hart's clock once created:
+     *
+     *   uam_device_set_clock(timer, hc);
+     *
+     * With several processors put each on a cycle clock of its own ("hart1.clock", ...),
+     * or call uam_board_clock_option(m, cfg) (uam/boards.h) to offer -o clock=insn|unit.
+     * A prescaler or PLL the firmware programs is a clock node (uam_clock_node) that its
+     * clock-control device changes with uam_clock_node_set / uam_clock_gate. */
+
     board *b = calloc(1, sizeof(*b));
     if (!b)
         return UAM_ERR_NOMEM;
