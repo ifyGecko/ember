@@ -6053,6 +6053,56 @@ that target's code off the written line. Default rows: identity 196 and code 136
 identical to 8d3727f; OS images 0.991 to 1.007; fuzz rv32 havoc 1.004; Z80 kernels on
 `clock=cycle` over the default geomean 1.029, worst 1.066.
 
+**C7 landed** (2026-12-16, ABI 63): AVR, 6502 and 8-bit PIC on a cycle clock, one group
+each: the board's `-o clock=insn|cycle|unit` and `-o osc=` (on `cycle` the root is the
+oscillator, the hart on `hart0.clock`, the board's timers on that clock), the table set on
+the IMARK by `uam_cost` with what a run decides as COSTs under the instruction's own
+condition, a pin against a transcription written apart from the lifter (every first word
+or opcode alone, on both backends, from states that take every way), and a
+`selftest-cycles` timed by the board's timer with snapshot rows. AVR: `c5fbf55`
+`avr-ref` (16 MHz default, the timer counting CPU clocks); `f67fd93` the columns of AVRe
+and AVRe+, AVRxm, AVRxt and AVRrc (one more for a 22-bit PC on calls and returns), a
+taken branch +1, a skip +1 per word skipped, and `test_cycles_avr` (2952425 checks);
+`93cc72e`, `0af3099` `selftest-cycles` on all five models (sequences of 71 to 108 clocks,
+a loop of 2003 clocks). 6502: `65e2074` `6502-ref` (1 MHz default, both timers);
+`fc613bd` `uam_m6502_config.timing` (last, in the tail padding: size and offsets
+unchanged; `UAM_M6502_TIMING_DATASHEET` or `_W65C02S`, the 65c02 model names the latter,
+refused on NMOS), the NMOS and CMOS columns by operation and mode, an indexed read that
+crosses a page +1 under the crossing, a branch or BBR/BBS taken +1 and +1 to another page,
+CMOS decimal ADC/SBC +1, and `test_cycles_6502` (115688 checks); `27b31a1`
+`selftest-cycles` per model (141 NMOS, 182 CMOS; a loop of 803 cycles). PIC: `17930ca`
+`pic-ref` (4 MHz default; `hart0.clock` a quarter of it, the instruction cycle, the timer
+on it; the baseline model has no timer); `e06d41e` the families' tables (2 for GOTO, CALL,
+the returns, the enhanced core's BRA, BRW, CALLW, PIC18's BRA, RCALL, MOVFF, LFSR, the
+table reads and writes and the extended two-cycle forms), a skip that skips +1 (on PIC18
+the skipped second word of a two-word instruction then runs as a NOP: the table's 3 over
+two instructions), a PIC18 branch taken +1, a PCL write +1 on a one-cycle instruction
+(static where its address is constant, under the core write's result through an FSR or
+BSR), an enhanced indirect access through an FSR into program memory +1, and
+`test_cycles_pic` (2117584 checks, 6332916 at every word); `984effe` `selftest-cycles`
+on mid (27), enhanced (45) and PIC18 (38), a loop of 401 cycles. Each table's
+single-line mutants: AVR 27, 6502 23, PIC 34 (those that did not build replaced by
+variants), all caught but one PIC mutant that was equivalent (a guard on the skip's cost
+that the jump's exit already gave; the code was removed). As landed (departures from 19.5, 19.12): the AVR and PIC configs gain no
+member (the core and the PC width or XINST name the column); AVRxm loads one clock less
+below 0x1000 and AVRrc's "a/b" read as below 0x40 / not, a reading of the manual; DES is
+1 after a DES word in program memory; SPM costs 1; AVRxt's extra clocks for NVM-mapped
+data are not modelled; the 6502's undocumented NMOS opcodes and the 65C02's unused ones
+by stated rules, JAM, WAI and STP 2; the W65C02S read-modify-write abs,X 6; the mid-range
+OPTION and TRIS, which its table lacks, and the enhanced core's 0x0040 NOP form 1; an
+encoding a model lacks (a debug stop) 1 on every ISA; interrupt entry 0 as before.
+Default rows: the identity gate's 240 files and the emitted code's 158 of 8807978's rows
+are identical but for the 11 new rows (44 and 22 files); OS images 0.988 to 1.004 (one
+set's mips 1.029 did not reproduce: 0.992 in the next); fuzz rv32 havoc 1.000. Kernels on
+`clock=cycle` over the default: AVR geomean 1.013 (worst 1.039), 6502 1.067 (1.143),
+65c02 1.062 (1.105); PIC has no kernel variant. Fuzz targets on `clock=cycle` over the
+instruction clock: AVR havoc 0.981, i2s 0.992, trim 0.989; PIC 1.008, 0.988, 0.989.
+**Not met:** the 6502 target: havoc 0.906, i2s 0.938, trim 0.961. The same target on
+`clock=unit` gives 0.952 and 0.927 (the machinery, as C6b's Z80 before its fix), and
+with its dynamic costs removed (a scratch build) 0.94 and 0.90: about 3 % is the page
+crossing and branch COSTs, the rest the cycle form itself on that target; left for the
+checkpoint, no core change.
+
 C1 and C2 are independent of the JIT and land before anything a guest can see. The ABI
 moves in C1, C2, C3, C5 and C7 (five times; C5 and C7 only if a model config gains its
 member, 19.5); each takes the next number when it lands. Step 5 left the ABI at 58, so
