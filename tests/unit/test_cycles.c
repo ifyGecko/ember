@@ -1008,20 +1008,25 @@ static void test_rounds(void)
      * round. */
     const uint32_t spin[] = { INSN(NOP, 0, 0), INSN(J, 0, -1) };
     static const uint32_t rates[][2] = { { 1, 2 }, { 2, 3 } };
-    for (size_t r = 0; r < UAM_ARRAY_LEN(rates); r++) {
+    /* (a round's end at 1000 and the timer at 1001, past it: at 2/3 hart 1 stands at tick
+     * 1001 when the round ends, hart 0 at 1000; the timer waits for hart 0) */
+    static const uint32_t bq[] = { 7, 97, 1000, 4096 };
+    for (size_t r = 0; r < UAM_ARRAY_LEN(rates); r++)
+    for (uint64_t T = 1000; T <= 1001; T++) {
         const uint32_t mul[2] = { 1, rates[r][0] }, div[2] = { 1, rates[r][1] };
-        for (size_t q = 0; q < UAM_ARRAY_LEN(quanta); q++) {
-            rig2 g = rig2_new(mul, div, spin, 2, 0, quanta[q]);
+        for (size_t q = 0; q < UAM_ARRAY_LEN(bq); q++) {
+            rig2 g = rig2_new(mul, div, spin, 2, 0, bq[q]);
             g.p->stop = true;
-            uam_clock_arm(g.p->clk, &g.p->t, 1000);
+            uam_clock_arm(g.p->clk, &g.p->t, T);
             uam_machine_run(g.m, 0);
-            /* (now: the later of the harts' ticks, hart 1's first cycle past 1000 at 2/3) */
-            const uint64_t c1 = m_first(1000, mul[1], div[1]), t1 = m_tick(c1, mul[1], div[1]);
-            CHECK(g.p->fires == 1 && g.p->fired_cycles == 1000 && g.p->fired_c1 == c1
-                  && g.p->fired_now == (t1 > 1000 ? t1 : 1000),
-                  "%u/%u, quantum %u: the timer at 1000 fired with the harts at %llu and %llu "
-                  "(want 1000, %llu), now %llu", mul[1], div[1], quanta[q],
-                  ULL(g.p->fired_cycles), ULL(g.p->fired_c1), ULL(c1), ULL(g.p->fired_now));
+            /* (now: the later of the harts' ticks, hart 1's first cycle past T at 2/3) */
+            const uint64_t c1 = m_first(T, mul[1], div[1]), t1 = m_tick(c1, mul[1], div[1]);
+            CHECK(g.p->fires == 1 && g.p->fired_cycles == T && g.p->fired_c1 == c1
+                  && g.p->fired_now == (t1 > T ? t1 : T),
+                  "%u/%u, quantum %u: the timer at %llu fired with the harts at %llu and %llu "
+                  "(want %llu, %llu), now %llu", mul[1], div[1], bq[q], ULL(T),
+                  ULL(g.p->fired_cycles), ULL(g.p->fired_c1), ULL(T), ULL(c1),
+                  ULL(g.p->fired_now));
             rig2_free(&g);
         }
     }
@@ -1048,15 +1053,67 @@ static void test_rounds(void)
         rig2_free(&g);
     }
 
-    /* Every hart waits: time skips to the timer, which wakes both there. */
+    /* Every hart waits: time skips to the timer, which wakes both there (at 4, a cycle
+     * past where the waits leave them: the catch-up of one cycle). */
     const uint32_t both[] = { INSN(WAIT, 0, 0), INSN(HALT, 0, 0) };
-    for (size_t q = 0; q < UAM_ARRAY_LEN(quanta); q++) {
+    static const uint64_t wake_at[] = { 5000, 4 };
+    for (size_t q = 0; q < UAM_ARRAY_LEN(quanta); q++)
+    for (size_t k = 0; k < UAM_ARRAY_LEN(wake_at); k++) {
+        const uint64_t T = wake_at[k];
         rig2 g = rig2_new(half, halfd, both, 2, 0, quanta[q]);
-        uam_clock_arm(g.p->clk, &g.p->t, 5000);
+        uam_clock_arm(g.p->clk, &g.p->t, T);
+        uam_machine_set_max_time(g.m, 100000);
         CHECK(uam_machine_run(g.m, 0) == UAM_STOP_HALT, "quantum %u: halts", quanta[q]);
-        CHECK(g.p->fired_cycles == 5000 && g.p->fired_c1 == 2500 && g.p->fired_now == 5000,
-              "quantum %u: both waiting, woken at %llu, %llu (now %llu)", quanta[q],
-              ULL(g.p->fired_cycles), ULL(g.p->fired_c1), ULL(g.p->fired_now));
+        CHECK(g.p->fired_cycles == T && g.p->fired_c1 == T / 2 && g.p->fired_now == T,
+              "quantum %u: both waiting, woken at %llu, %llu (now %llu; want %llu)", quanta[q],
+              ULL(g.p->fired_cycles), ULL(g.p->fired_c1), ULL(g.p->fired_now), ULL(T));
+        rig2_free(&g);
+    }
+
+    /* A device's stall lengthens the time of the hart whose access it is (hart 1 here),
+     * not another's. */
+    const uint32_t stl[] = { INSN(WAIT, 0, 0), INSN(J, 0, -1), INSN(LD, 1, 0), INSN(HALT, 0, 0) };
+    {
+        rig2 g = rig2_new(half, half, stl, 4, 8, 97);
+        g.p->stall = 10;
+        CHECK(uam_machine_run(g.m, 0) == UAM_STOP_HALT, "halts");
+        CHECK(cyc2(&g, 1) == 12 && cyc2(&g, 0) == 97, "the stall: hart 1 at %llu (want 12), "
+              "hart 0 at %llu (want 97)", ULL(cyc2(&g, 1)), ULL(cyc2(&g, 0)));
+        rig2_free(&g);
+    }
+
+    /* Hart 1 changes its own clock's rate (its store: 1/2) while behind the timeline that
+     * hart 0 has run ahead: the new epoch is at hart 1's own time (cycle 2, tick 2), so the
+     * timer at 1000 finds it at 2 + 998 / 2. */
+    const uint32_t rt[] = { INSN(NOP, 0, 0), INSN(J, 0, -1), INSN(NOP, 0, 0), INSN(ST, 0, 0),
+                            INSN(NOP, 0, 0), INSN(J, 0, -1) };
+    for (size_t q = 0; q < UAM_ARRAY_LEN(quanta); q++) {
+        rig2 g = rig2_new(half, half, rt, UAM_ARRAY_LEN(rt), 8, quanta[q]);
+        g.p->retime = uam_hart_clock(g.h[1]);
+        g.p->stop = true;
+        uam_clock_arm(g.p->clk, &g.p->t, 1000);
+        uam_machine_run(g.m, 0);
+        CHECK(g.p->fired_cycles == 1000 && g.p->fired_c1 == 501,
+              "quantum %u: rate changed behind the timeline: fired at %llu, %llu (want 1000, "
+              "501)", quanta[q], ULL(g.p->fired_cycles), ULL(g.p->fired_c1));
+        rig2_free(&g);
+    }
+
+    /* Loads in the middle of a block, after costs, by the hart whose turn begins the round
+     * (past where the timeline stood): the device reads its time, on the JIT's native code
+     * too (readers sync the running hart's clock, followed through its shadow at ratio 1
+     * on a machine of several harts). A later hart's reads in the round see the timeline
+     * as the first left it (the monotone timeline). */
+    const uint32_t mid[] = { INSN(NOP, 0, 3), INSN(LD, 1, 0), INSN(NOP, 0, 5), INSN(LD, 2, 0),
+                             INSN(WAIT, 0, 0), INSN(J, 0, -1), INSN(LD, 1, 0), INSN(WAIT, 0, 0),
+                             INSN(J, 0, -1) };
+    {
+        rig2 g = rig2_new(half, half, mid, UAM_ARRAY_LEN(mid), 24, 97);
+        uam_machine_set_max_time(g.m, 500);
+        uam_machine_run(g.m, 0);
+        CHECK(n_read_log == 3 && read_log[0] == 4 && read_log[1] == 10 && read_log[2] == 97,
+              "loads read at %llu %llu %llu (want 4 10 97; %u reads)", ULL(read_log[0]),
+              ULL(read_log[1]), ULL(read_log[2]), n_read_log);
         rig2_free(&g);
     }
 
