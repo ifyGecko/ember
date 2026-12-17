@@ -3,6 +3,7 @@
  * rv32-ref: the reset state (and the interrupt line levels it keeps), which CSRs exist
  * and their WARL behaviour (mstatus, mie, mip, mtvec, mepc, misa, PMP read-as-zero, the
  * read-only space, no S-mode, debug or F CSRs), the 64-bit counters written in halves,
+ * mcycle counting a cycle clock's cycles where the hart counts on one,
  * CSR instructions that write a read-only CSR by their rs1 field alone, trap entry and
  * MRET (mstatus.MIE/MPIE/MPP, the LR reservation dropped), precise mepc inside a block,
  * mtval of illegal compressed instructions, the atomics' access and alignment faults,
@@ -24,6 +25,7 @@
 
 #include "test_machine.h"
 #include "uam/boards.h"
+#include "uam/clock.h"
 #include "uam/dev/clint.h"
 #include "uam/dev/plic.h"
 #include "uam/isa/riscv.h"
@@ -609,6 +611,35 @@ static void test_wfi(bool jit)
     tm_free(m);
 }
 
+/* mcycle on a cycle clock counts the hart's cycles (idle and stalls too), minstret its
+ * instructions; written, it counts on from there; mcountinhibit stops it. */
+static void test_mcycle(bool jit)
+{
+    uam_machine *m = machine_open(jit);
+    uam_hart *h = uam_machine_hart(m, 0);
+    uam_clock *cc = uam_cycle_clock(m, "hart0.clock", uam_machine_clock(m), 1, 1);
+    CHECK(cc && uam_hart_set_clock(h, cc) == UAM_OK && uam_hart_set_unit_cost(h, true) == UAM_OK,
+          "the hart on a cycle clock");
+    machine_ready(tm_seal_at(m, CODE));
+    uam_cpu *c = uam_machine_cpu(m, 0);
+    const uint32_t w[] = { J_SELF };
+    prog(m, CODE, w, 1);
+    run(m, CODE, 10);
+    c->cycles += 100;   /* time the hart spent not retiring: a wait or a stall */
+    EQ64(csrr(c, CSR_MCYCLE), 110, "mcycle: the hart's cycles");
+    EQ64(csrr(c, CSR_MINSTRET), 10, "minstret: its instructions");
+    csrw(c, CSR_MCYCLE, 5);
+    run(m, CODE, 3);
+    EQ64(csrr(c, CSR_MCYCLE), 8, "mcycle counts on from a write");
+    csrw(c, CSR_MCOUNTINHIBIT, 1);
+    c->cycles += 50;
+    EQ64(csrr(c, CSR_MCYCLE), 8, "mcountinhibit.CY stops it");
+    csrw(c, CSR_MCOUNTINHIBIT, 0);
+    c->cycles += 7;
+    EQ64(csrr(c, CSR_MCYCLE), 15, "and it counts on again");
+    tm_free(m);
+}
+
 /* ---- CLINT and PLIC ---------------------------------------------------------------- */
 
 /* A CLINT for hart 0 in m (machine_open's), then m sealed and made ready (machine_ready). */
@@ -945,6 +976,7 @@ int main(void)
         test_traps(jit);
         test_faults(jit);
         test_wfi(jit);
+        test_mcycle(jit);
     }
     test_mret_pending();
     printf("test_riscv: %d/%d checks passed\n", n_checks - n_failed, n_checks);

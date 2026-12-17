@@ -152,18 +152,27 @@ static void rv_irq_input(uam_cpu *cpu, unsigned line, int level)
 /* mcountinhibit's bit for counter n (0: mcycle, 1: minstret). */
 static uint32_t inhibit_bit(unsigned n) { return n ? 4u : 1u; }
 
-/* Counter n: one cycle per instruction, unless mcountinhibit stops it. */
+/* What counter n counts: minstret the instructions retired; mcycle the hart's time where it
+ * counts on a clock of its own (a cycle clock: its cycles, clock.h), else the instructions
+ * too (one cycle per instruction on the machine's instruction clock). */
+static uint64_t counted(uam_cpu *cpu, unsigned n)
+{
+    return n == 0 && cpu->clock && uam_clock_parent(cpu->clock) ? uam_clock_now(cpu->clock)
+                                                                 : cpu->icount;
+}
+
+/* Counter n, unless mcountinhibit stops it. */
 static uint64_t counter(uam_cpu *cpu, unsigned n)
 {
     const rv_state *s = rv_st(cpu);
     return (s->mcountinhibit & inhibit_bit(n)) ? s->counter_base[n]
-                                               : cpu->icount + s->counter_base[n];
+                                               : counted(cpu, n) + s->counter_base[n];
 }
 
 static void set_counter(uam_cpu *cpu, unsigned n, uint64_t v)
 {
     rv_state *s = rv_st(cpu);
-    s->counter_base[n] = (s->mcountinhibit & inhibit_bit(n)) ? v : v - cpu->icount;
+    s->counter_base[n] = (s->mcountinhibit & inhibit_bit(n)) ? v : v - counted(cpu, n);
 }
 
 static void set_countinhibit(uam_cpu *cpu, uint32_t v)
