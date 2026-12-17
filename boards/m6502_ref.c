@@ -22,6 +22,18 @@
  * peripheral's do: the core does not acknowledge interrupts. A 6502 has one
  * processor: -o cpus is 1.
  *
+ * Time, -o clock=insn|cycle|unit (insn the default) and -o osc=HZ:
+ *   insn   the machine's instruction clock: every instruction one tick, the timers
+ *          counting instructions
+ *   cycle  the CPU clock (phi2) is the root clock, at osc (default 1000000 Hz); the hart
+ *          counts cycles on a cycle clock "hart0.clock" at that rate, each instruction
+ *          charged its cycles from the model's column (uam/isa/m6502.h), and both timers
+ *          count those cycles
+ *   unit   a cycle clock at the root's own rate, one cycle per instruction, every device
+ *          where it is (boards.h, uam_board_clock_option)
+ * osc given with insn or unit sets the root's rate; absent, they keep the machine's
+ * default rate.
+ *
  * The board places and records; the caller seals the world, which maps the devices,
  * connects the lines and resets the machine (uam/world.h).
  */
@@ -131,15 +143,52 @@ static uam_status m6502_ref_build(uam_world *w, const uam_board_config *cfg)
     return UAM_OK;
 }
 
-/* The board, and -o clock=insn|unit on its harts (boards.h). */
+/* -o osc= and -o clock= (above). */
+static uam_status clock_options(uam_machine *m, const uam_board_config *cfg)
+{
+    const char *osc = uam_board_config_option(cfg, "osc");
+    const char *clock = uam_board_config_option(cfg, "clock");
+    const bool cycle = clock && strcmp(clock, "cycle") == 0;
+    if (clock && !cycle && strcmp(clock, "insn") && strcmp(clock, "unit")) {
+        uam_log(UAM_LOG_ERROR, "6502-ref", "clock=%s: insn, cycle or unit", clock);
+        return UAM_ERR_INVALID;
+    }
+    uint64_t hz = UINT64_C(1000000);
+    if (osc) {
+        char *end;
+        hz = strtoull(osc, &end, 0);
+        if (!*osc || *end || !hz) {
+            uam_log(UAM_LOG_ERROR, "6502-ref", "osc=%s: the CPU clock in Hz", osc);
+            return UAM_ERR_INVALID;
+        }
+    }
+    uam_status st = UAM_OK;
+    if ((osc || cycle) && (st = uam_clock_set_hz(uam_machine_clock(m), hz)) != UAM_OK)
+        return st;
+    if (!cycle)
+        return uam_board_clock_option(m, cfg);   /* insn or unit */
+    uam_hart *h = uam_machine_hart(m, 0);
+    uam_clock *hc = uam_cycle_clock(m, "hart0.clock", uam_machine_clock(m), 1, 1);
+    if (!hc)
+        return UAM_ERR_INVALID;
+    if ((st = uam_hart_set_clock(h, hc)) != UAM_OK || (st = uam_hart_set_unit_cost(h, false)) != UAM_OK)
+        return st;
+    for (int t = 0; t < 2; t++)   /* the timers count CPU cycles */
+        if ((st = uam_device_set_clock(uam_device_of(uam_machine_find(m, t ? "timer1" : "timer0")), hc)) != UAM_OK)
+            return st;
+    return UAM_OK;
+}
+
+/* The board, and its clock options. */
 static uam_status m6502_ref_build_clocked(uam_world *w, const uam_board_config *cfg)
 {
     const uam_status st = m6502_ref_build(w, cfg);
-    return st != UAM_OK ? st : uam_board_clock_option(uam_world_machine(w, 0), cfg);
+    return st != UAM_OK ? st : clock_options(uam_world_machine(w, 0), cfg);
 }
 
 const uam_board uam_board_m6502_ref = {
     .name = "6502-ref",
-    .description = "6502 reference board (-o model=nmos|2a03|65c02; NS16550A UART, timers, test finisher)",
+    .description = "6502 reference board (-o model=nmos|2a03|65c02, clock=insn|cycle|unit, osc=HZ; NS16550A UART, "
+                   "timers, test finisher)",
     .build = m6502_ref_build_clocked,
 };
