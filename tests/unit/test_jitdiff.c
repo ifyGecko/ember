@@ -2052,8 +2052,15 @@ static void level_tr(unsigned rounds)
             opt[k] = clone_block(raw[k]);
             if (!uam_optimize(opt[k]))
                 failures++;
-            uam_jit_compile(ex.jit, opt[k]);
         }
+        /* the arena filling up while the ring compiles drops the blocks compiled before:
+         * compile the ring again, into the fresh arena */
+        const uint64_t flushes = ex.stats.jit_arena_flushes;
+        for (unsigned k = 0; k < TR_N; k++)
+            uam_jit_compile(ex.jit, opt[k]);
+        if (ex.stats.jit_arena_flushes != flushes)
+            for (unsigned k = 0; k < TR_N; k++)
+                uam_jit_compile(ex.jit, opt[k]);
         random_start();
         memset(start.regfile, 0, 64);
         for (unsigned s = 0; s < TR_N; s++) {
