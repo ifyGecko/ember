@@ -103,14 +103,15 @@ static bool starts(const char *s, const char *p) { return strncmp(s, p, strlen(p
 
 /* A state: SREG's flags all 0 or all 1, the registers r0-r25 (their number, 0x00 or
  * 0xFF), the I/O registers 0-31 0x00 or 0xFF, the instruction after each slot one word
- * (NOP) or two (LDS), and the pointers X, Y, Z (and LDS's address) in the I/O space or
- * in SRAM. */
+ * (NOP) or two (LDS), and the pointers X, Y, Z (and LDS's address) at 0x0010 and 0x2100,
+ * and at the first address past each I/O space, AVRrc's 0x0040 and AVRxm's 0x1000 (a
+ * pre-decrement there reads the last address in it). */
 typedef struct state { uint8_t sreg, regs, io; bool next2; uint16_t ptr; } state;
 static const state states[4] = {
     { 0x00, 1, 0x00, false, 0x0010 },
     { 0xFF, 0xFF, 0xFF, true, 0x2100 },
-    { 0xFF, 0x00, 0x00, true, 0x0010 },
-    { 0x00, 0xFF, 0xFF, false, 0x2100 },
+    { 0xFF, 0x00, 0x00, true, 0x0040 },
+    { 0x00, 0xFF, 0xFF, false, 0x1000 },
 };
 
 typedef enum { CLOCK_INSN, CLOCK_UNIT, CLOCK_CYCLE } clock_kind;
