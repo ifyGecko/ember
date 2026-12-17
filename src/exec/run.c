@@ -1191,7 +1191,8 @@ static uint64_t spin_passes(const uam_cpu *cpu, const uam_block *blk, const uint
  * chaining:
  *   - blk fits in `left`: no deadline but the timers', and as many hops as fit whole at the
  *     size of the largest block translated (max_guest: only translated blocks are chained
- *     into);
+ *     into); when they run out native code is given the next such budget where it is
+ *     (jit.c, jit_br_refill), not the run loop, which would give the same;
  *   - the limit falls inside blk: no hop, and the deadline where its instruction number
  *     `left` starts if no dynamic cost or stall comes before it: that one and those after it
  *     start at or past the deadline (one before it may too, after a dynamic cost or a stall:

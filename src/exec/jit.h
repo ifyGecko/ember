@@ -39,7 +39,8 @@
  * The jump is taken only when returning to the run loop would change nothing: no exit
  * request (stop, reset, interrupt line change, code write, translation change - the
  * same condition an IMARK checks), the deadline not reached (no timer due, no budget
- * exhausted), chain budget left (host polling), and the link current: a slot's epoch
+ * exhausted), chain budget left (host polling; on a cycle clock under the instruction
+ * bound by whole blocks, refilled by jit_br_refill), and the link current: a slot's epoch
  * compared, or a constant EXIT's jump still linked. The
  * epoch moves on whenever a linked block may have become invalid: a block freed or
  * gone stale (uam_tcache.gen) or a translation change (cpu->xlate_gen). Within one
@@ -102,5 +103,10 @@ void     uam_jit_run(uam_jit *j, const uam_block *blk, uint64_t *temps, uam_jit_
  * would (REDESIGN 19.7). */
 void     uam_jit_run_cycles(uam_jit *j, const uam_block *blk, uint64_t *temps,
                             uam_jit_chain *chain, uam_block_result *res);
+/* Before uam_jit_run_cycles, for that run only: its chain runs under the instruction bound
+ * by whole blocks (run.c, bound_by_blocks), up to `limit` instructions, and when its hop
+ * budget runs out it may take up to `cap` more hops in all, as many at a time as blocks
+ * of the hart's largest size still fit whole before the limit (jit.c, jit_br_refill). */
+void     uam_jit_chain_refill(uam_jit *j, uint64_t limit, uint32_t cap);
 
 #endif /* UAM_JIT_H */

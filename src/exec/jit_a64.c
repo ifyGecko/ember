@@ -979,6 +979,7 @@ static void emit_chain(uam_jit *j, const uam_block *blk, uam_ref target, unsigne
             reg_add(j, CNT, j->ck);
         stop = tbz_fwd(j, IC, 63);                         /* x23 is not negative */
     }
+    const size_t hop = j->n;
     mem(j, 2, true, X17, JC, OFF(chain_left));
     const size_t spent = cbz_fwd(j, false, X17);
     if (fixed) {
@@ -1024,8 +1025,22 @@ static void emit_chain(uam_jit *j, const uam_block *blk, uam_ref target, unsigne
             patch(j, miss[k]);
     }
     st64(j, X0, JC, OFF(link_slot));                       /* a miss: the slot or the entry */
-    patch(j, stop);
-    patch(j, spent);
+    if (j->cyc) {   /* the cycle form: a budget under the instruction bound may be refilled */
+        const size_t missed = b_fwd(j);
+        patch(j, spent);
+        if (!fixed)
+            st64(j, X1, JC, OFF(scratch));                 /* keep the target pc */
+        mov_rr(j, X0, JC);
+        call_bridge(j, jit_br_refill);
+        if (!fixed)
+            ld64(j, X1, JC, OFF(scratch));
+        patch_to(j, cbz_fwd(j, true, X0), hop);            /* cbnz w0, hop */
+        patch(j, stop);
+        patch(j, missed);
+    } else {
+        patch(j, stop);
+        patch(j, spent);
+    }
     /* out: res = (NEXT, pc) */
     if (fixed) {
         set_res_pc_imm(j, UAM_BR_NEXT, pc);

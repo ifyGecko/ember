@@ -26,6 +26,8 @@ void     uam_jit_run(uam_jit *j, const uam_block *blk, uint64_t *t, uam_jit_chai
 void     uam_jit_run_cycles(uam_jit *j, const uam_block *blk, uint64_t *t, uam_jit_chain *c,
                             uam_block_result *r)
 { (void)j; (void)blk; (void)t; (void)c; (void)r; }
+void     uam_jit_chain_refill(uam_jit *j, uint64_t limit, uint32_t cap)
+{ (void)j; (void)limit; (void)cap; }
 
 #else
 
@@ -58,6 +60,36 @@ static void chain_check(uam_jit_ctx *jc)
         jc->chain_budget -= jc->chain_left;   /* keeps the hop count */
         jc->chain_left = 0;
     }
+}
+
+/* A cycle translation's chain that spent its hop budget under the instruction bound by
+ * whole blocks (run.c, bound_by_blocks; uam_jit_chain_refill). The run loop would come
+ * round only to give it the next budget, so it is given here, by the same rule: as many
+ * blocks as fit whole before the limit at the size of the largest block the hart has
+ * translated (none is translated while native code runs), within what the host poll
+ * allows. Not where chain_check would stop the chain: a bridge of the last block may
+ * have stopped it with no hop left to take back, which leaves no trace in the budget
+ * (of what it checks, the generations only grow, and a timer armed and gone again or a
+ * level left and taken back leave the run loop nothing to do). The instruction count
+ * is settled at an exit (cpu->icount). */
+int jit_br_refill(uam_jit_ctx *jc)
+{
+    uam_jit *j = (uam_jit *)(void *)((char *)jc - offsetof(uam_jit, jc));
+    const uam_cpu *cpu = jc->cpu;
+    if (!j->refill_cap || cpu->icount >= j->refill_limit
+        || cpu->bus->direct_gen != jc->dgen || cpu->bus->write_gen != jc->wgen
+        || cpu->priv != jc->priv || uam_sched_next(jc->sched) != jc->next_when)
+        return 0;
+    const uint32_t g = j->x->max_guest;
+    uint64_t k = (j->refill_limit - cpu->icount) / (g ? g : 1);
+    if (k > j->refill_cap)
+        k = j->refill_cap;
+    if (!k)
+        return 0;
+    j->refill_cap -= (uint32_t)k;
+    jc->chain_left = (uint32_t)k;
+    jc->chain_budget += (uint32_t)k;
+    return 1;
 }
 
 static int jit_fault(uam_jit_ctx *jc, uam_status st, uint64_t addr, uint32_t xf, bool store)
@@ -1616,9 +1648,16 @@ void uam_jit_run_cycles(uam_jit *j, const uam_block *blk, uint64_t *temps,
                         uam_jit_chain *chain, uam_block_result *res)
 {
     uam_jit_run(j, blk, temps, chain, res);
+    j->refill_cap = 0;   /* for this run only */
     /* a timeline that counts a shadow of the hart's cycles follows them now: native code
      * and its bridges leave it behind (sched.h, uam_cycle_node) */
     uam_cycle_moved(uam_cycle_of(j->x->cpu->clock));
+}
+
+void uam_jit_chain_refill(uam_jit *j, uint64_t limit, uint32_t cap)
+{
+    j->refill_limit = limit;
+    j->refill_cap = cap;
 }
 
 #endif /* UAM_JIT_HOST */

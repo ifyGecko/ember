@@ -962,6 +962,7 @@ static void emit_chain(uam_jit *j, const uam_block *blk, uam_ref target, unsigne
         stop = jcc_fwd(j, 0x89);                                    /* jns */
     }
     /* if (!chain_left--) goto spent: the hop is counted here, and given back on a miss */
+    const size_t hop = j->n;
     g8(j, 0x83); modrm_mem(j, 5, RBX, OFF(chain_left)); g8(j, 1);   /* sub dword [chain_left], 1 */
     const size_t spent = jcc_fwd(j, 0x82);                          /* jb */
     if (fixed) {
@@ -1005,6 +1006,19 @@ static void emit_chain(uam_jit *j, const uam_block *blk, uam_ref target, unsigne
     st_mem(j, RAX, RBX, OFF(link_slot));
     const size_t missed = jmp_fwd(j);
     patch(j, spent);
+    if (j->cyc) {   /* the cycle form: a budget under the instruction bound may be refilled */
+        if (!fixed)
+            st_mem(j, RCX, RBX, OFF(scratch));                      /* keep the target pc */
+        mov_rr(j, RDI, RBX);
+        call_bridge(j, jit_br_refill);
+        if (!fixed)
+            ld_mem(j, RCX, RBX, OFF(scratch));
+        g8(j, 0x85); modrm_reg(j, RAX, RAX);                        /* test eax, eax */
+        const size_t again = jcc_fwd(j, 0x85);                      /* jnz hop */
+        const int32_t rel = (int32_t)hop - (int32_t)(again + 4);
+        if (again + 4 <= CBUF_MAX)
+            memcpy(&j->cb[again], &rel, 4);
+    }
     g8(j, 0xC7); modrm_mem(j, 0, RBX, OFF(chain_left)); g32(j, 0);  /* chain_left = 0 again */
     patch(j, stop);
     patch(j, missed);

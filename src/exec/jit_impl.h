@@ -142,6 +142,9 @@ int      jit_br_sysrd(uam_jit_ctx *jc, uint32_t id);
 int      jit_br_syswr(uam_jit_ctx *jc, uint32_t id, uint64_t val);
 /* HELPER: the ISA's C function, as the interpreter calls it */
 int      jit_br_helper(uam_jit_ctx *jc, uint32_t id, uint64_t a, uint64_t b, uint64_t c);
+/* A cycle translation's chain that spent its hop budget (jit.c): 1 if it may go on, with
+ * chain_left and chain_budget raised by the blocks that still fit; 0 to stop. */
+int      jit_br_refill(uam_jit_ctx *jc);
 /* a pure op through the interpreter's evaluator; packed = op | width << 8 | src_w << 16 */
 uint64_t jit_br_eval(uam_jit_ctx *jc, uint32_t packed, uint64_t x, uint64_t y, uint64_t z);
 /* CMPLOG: uam_cmp_note(s, site, wk, a, b) with packed = site | (uint64_t)wk << 32 (no jc:
@@ -320,6 +323,13 @@ struct uam_jit {
      * (each code generator's cyc_settle). Set per translation by uam_jit_compile. */
     bool         cyc;
     uint32_t     cp, ck;
+    /* A cycle translation's chain under the instruction bound by whole blocks (run.c,
+     * bound_by_blocks): when its hop budget runs out, jit_br_refill gives it the blocks
+     * that still fit before refill_limit (an instruction count), at most refill_cap more
+     * in all (what the host poll allows). Set by uam_jit_chain_refill for one run of
+     * uam_jit_run_cycles; refill_cap 0 = none. */
+    uint64_t     refill_limit;
+    uint32_t     refill_cap;
 };
 
 #define OFF(f)  ((int32_t)offsetof(uam_jit_ctx, f))

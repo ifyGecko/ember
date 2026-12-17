@@ -284,8 +284,13 @@
                           && !(spin && *spin > 0);
             }
 #if UAM_RUN_CYCLES
-            if (ch.budget > hops)
+            if (ch.budget > hops) {
+                /* blk fits whole (bound_by_blocks gave hops): the chain's budget is refilled
+                 * in native code by the same rule (jit.c, jit_br_refill) up to what it had */
+                if (blk->n_guest <= limit - cpu->icount)
+                    uam_jit_chain_refill(x->jit, limit, ch.budget - hops);
                 ch.budget = hops;
+            }
             uam_jit_run_cycles(x->jit, blk, x->temps, &ch, &r);
 #else
             uam_jit_run(x->jit, blk, x->temps, &ch, &r);
