@@ -20,6 +20,11 @@
  *    writes (the commit rule).
  * An encoding the model does not have stops into the debugger (TRAP DEBUG): an AVR
  * has no illegal-instruction exception.
+ *
+ * On a cycle clock (uam_lift_cycles) each instruction costs its clocks from the core's
+ * column of the AVR Instruction Set Manual (avr_cycles below), a taken branch or skip its
+ * extra clocks, and a load on AVRxm or AVRrc one clock more where it reaches past the I/O
+ * space (a COST under the condition); otherwise the IR is as without them.
  */
 #include "avr.h"
 
@@ -72,12 +77,20 @@ static uam_ref bit(avr_lifter *L, unsigned w, uam_ref v, unsigned n)
 
 static lift_result debug_stop(avr_lifter *L)
 {
+    uam_cost(L->b, 1);   /* an encoding the model does not have: one clock */
     uam_trap(L->b, NONE, UAM_TRAP_DEBUG, imm(L, 0), imm(L, L->pc));
     return LIFT_END;
 }
 #define ILLEGAL() return debug_stop(L)
 
 static bool has(const avr_lifter *L, unsigned f) { return (L->cfg->features & f) != 0; }
+
+/* A dynamic cost: n more clocks when c holds (a block that charges costs only). */
+static void cost_if(avr_lifter *L, uam_ref c, unsigned n)
+{
+    if (uam_lift_cycles(L->b))
+        uam_cost_dyn(L->b, imm(L, n), c);
+}
 static bool rc(const avr_lifter *L) { return L->core == UAM_AVR_RC; }
 static bool xm(const avr_lifter *L) { return L->core == UAM_AVR_XM; }
 static bool pc22(const avr_lifter *L) { return avr_pc22(L->cfg); }
@@ -264,6 +277,17 @@ static void st_data(avr_lifter *L, uam_ref a, uam_ref v)
     uam_ref c = is_core(L, a);
     uam_helper(L->b, &uam_isa_avr.helpers, AVR_HELPER_CORE_WR, a, v, NONE, c);
     uam_st(L->b, 8, LE, a, v, not1(L, c));
+}
+
+/* A load through a pointer or RAMPD on AVRxm, or through a pointer on AVRrc, at data
+ * address a: one clock more than avr_cycles charges unless a is in the I/O space (AVRxm
+ * 0x0000-0x0FFF, the manual's "one cycle can be deducted" for I/O registers; AVRrc
+ * 0x00-0x3F, the first of its two figures read the same way). */
+static void load_time(avr_lifter *L, uam_ref a)
+{
+    if (!uam_lift_cycles(L->b) || (!xm(L) && !rc(L)))
+        return;
+    cost_if(L, not1(L, bin(L, UAM_OP_ULT, 32, a, imm(L, xm(L) ? 0x1000 : 0x40))), 1);
 }
 
 /* ---- pointers ------------------------------------------------------------------- */
@@ -470,7 +494,9 @@ static unsigned next_words(avr_lifter *L)
 /* Skip the next instruction if `cond`. */
 static lift_result skip_if(avr_lifter *L, uam_ref cond)
 {
-    const uint32_t over = (next_pc(L) + 2 * next_words(L)) & L->pcmask;
+    const unsigned words = next_words(L);
+    const uint32_t over = (next_pc(L) + 2 * words) & L->pcmask;
+    cost_if(L, cond, words);   /* a skip takes a clock per word skipped */
     uam_exit(L->b, cond, imm(L, over), UAM_EXIT_JUMP);
     uam_exit(L->b, NONE, imm(L, next_pc(L)), UAM_EXIT_JUMP);
     return LIFT_END;
@@ -490,10 +516,12 @@ static lift_result lift_ldst_ptr(avr_lifter *L, bool store, unsigned reg, unsign
     else if (disp)
         a = ptr_mask(L, bin(L, UAM_OP_ADD, 32, ptr, imm(L, disp)));
     uam_ref v = NONE;
-    if (store)
+    if (store) {
         st_data(L, a, get8(L, reg));
-    else
+    } else {
+        load_time(L, a);
         v = ld_data(L, a);
+    }
     if (mode == 1)
         ptr_put(L, p, ptr_mask(L, bin(L, UAM_OP_ADD, 32, ptr, imm(L, 1))));
     else if (mode == 2)
@@ -556,6 +584,7 @@ static lift_result lift_1001_00(avr_lifter *L)
             uam_ref a = bin(L, UAM_OP_OR, 32, imm(L, k),
                             bin(L, UAM_OP_SHL, 32, zext(L, 32, uam_get(L->b, 8, AVR_RAMPD)), imm(L, 16)));
             if (store) { st_data(L, a, get8(L, d)); return LIFT_CONTINUE; }
+            load_time(L, a);
             put8(L, d, ld_data(L, a));
             return LIFT_CONTINUE;
         }
@@ -722,6 +751,95 @@ static lift_result lift_lds16(avr_lifter *L)
     return LIFT_CONTINUE;
 }
 
+/* ---- time ----------------------------------------------------------------------- */
+
+/* The manual's four clock columns: AVRe (and AVRe+, which shares its timing), AVRxm,
+ * AVRxt, AVRrc. */
+enum { COL_E, COL_XM, COL_XT, COL_RC };
+static unsigned avr_column(uam_avr_core c)
+{
+    return c == UAM_AVR_XM ? COL_XM : c == UAM_AVR_XT ? COL_XT : c == UAM_AVR_RC ? COL_RC : COL_E;
+}
+
+/* By column: a call (RCALL, ICALL) and CALL with a 16-bit PC (one more with a 22-bit
+ * PC), EICALL, a return, PUSH, POP, SBI/CBI, SBIC/SBIS not skipping. */
+static const uint8_t t_rcall[4] = { 3, 2, 2, 3 }, t_call[4] = { 4, 3, 3, 0 }, t_eicall[4] = { 4, 3, 3, 0 },
+                     t_ret[4] = { 4, 4, 4, 6 }, t_push[4] = { 2, 1, 1, 1 }, t_pop[4] = { 2, 2, 2, 3 },
+                     t_sbi[4] = { 2, 1, 1, 1 }, t_sbic[4] = { 1, 2, 1, 1 };
+
+/* Loads and stores through a pointer, by column and form: plain (X, Y, Z), post-increment,
+ * pre-decrement, displacement (LDD/STD with q > 0). A load's figure on AVRxm and AVRrc is
+ * the one for the I/O space; load_time adds the clock for the rest. */
+static const uint8_t t_ld[4][4] = { { 2, 2, 2, 2 }, { 1, 1, 2, 2 }, { 2, 2, 2, 2 }, { 1, 2, 2, 0 } };
+static const uint8_t t_st[4][4] = { { 2, 2, 2, 2 }, { 1, 1, 2, 2 }, { 1, 1, 1, 1 }, { 1, 1, 2, 0 } };
+
+/* Clocks of the instruction whose first word is w, from the AVR Instruction Set Manual's
+ * per-core columns: a branch or skip not taken (cost_if adds the rest), a load in the I/O
+ * space on AVRxm and AVRrc (load_time adds the rest). DES costs 2 after another
+ * instruction and 1 after a DES (the manual's note); prev_des says whether the word before
+ * it in program memory is one. SPM, whose time is the device's programming time, and an
+ * encoding the model lacks (a debug stop) cost 1. */
+static unsigned avr_cycles(uint16_t w, uam_avr_core core, bool pc22, bool prev_des)
+{
+    const unsigned col = avr_column(core), x = pc22 ? 1 : 0;
+    switch (w >> 12) {
+    case 0x0:
+        return (w & 0xFE00) == 0x0200 ? 2 : 1;                         /* MULS, MULSU, FMUL... */
+    case 0x8: case 0xA: {
+        if (col == COL_RC && (w >> 12) == 0xA)
+            return (w & 0x0800) ? 1 : 2;                                /* STS, LDS (16-bit) */
+        const bool q = (w & 0x2C07) != 0, st = (w >> 9) & 1;
+        if (col == COL_RC && q)
+            return 1;
+        return st ? t_st[col][q ? 3 : 0] : t_ld[col][q ? 3 : 0];
+    }
+    case 0x9:
+        break;
+    case 0xC:
+        return 2;                                                       /* RJMP */
+    case 0xD:
+        return t_rcall[col] + x;                                        /* RCALL */
+    default:
+        return 1;
+    }
+    const unsigned low = w & 0xF;
+    const bool st = (w >> 9) & 1;
+    switch ((w >> 8) & 0xF) {
+    case 0x0: case 0x1: case 0x2: case 0x3:
+        switch (low) {
+        case 0x0:                                                       /* LDS / STS */
+            if (col == COL_RC)
+                return 1;
+            return st ? 2 : col == COL_E ? 2 : col == COL_XM ? 2 : 3;
+        case 0x1: case 0x9: case 0xD: return st ? t_st[col][1] : t_ld[col][1];
+        case 0x2: case 0xA: case 0xE: return st ? t_st[col][2] : t_ld[col][2];
+        case 0xC:                     return st ? t_st[col][0] : t_ld[col][0];
+        case 0x4: case 0x5: case 0x6: case 0x7: return st ? 2 : 3;     /* XCH.., LPM, ELPM */
+        case 0xF:                     return st ? t_push[col] : t_pop[col];
+        default:                      return 1;
+        }
+    case 0x4: case 0x5:
+        if (!(w & 0x8) || low == 0xA)
+            return 1;                                                   /* one operand */
+        if ((w & 0xFF0F) == 0x940B)
+            return prev_des ? 1 : 2;                                    /* DES */
+        if ((w & 0xFE0C) == 0x940C)
+            return (w & 2) ? t_call[col] + x : 3;                       /* CALL, JMP */
+        switch (w) {
+        case 0x9409: case 0x9419: return 2;                             /* IJMP, EIJMP */
+        case 0x9509:              return t_rcall[col] + x;              /* ICALL */
+        case 0x9519:              return t_eicall[col];                 /* EICALL */
+        case 0x9508: case 0x9518: return t_ret[col] + x;                /* RET, RETI */
+        case 0x95C8: case 0x95D8: return 3;                             /* LPM, ELPM */
+        default:                  return 1;
+        }
+    case 0x6: case 0x7: return 2;                                       /* ADIW, SBIW */
+    case 0x8: case 0xA: return t_sbi[col];                              /* CBI, SBI */
+    case 0x9: case 0xB: return t_sbic[col];                             /* SBIC, SBIS */
+    default:            return 2;                                       /* MUL */
+    }
+}
+
 unsigned avr_insn_words(uint16_t w, uam_avr_core c)
 {
     if ((w & 0xFC0F) == 0x9000)                       /* LDS / STS */
@@ -814,6 +932,7 @@ static lift_result lift_insn(avr_lifter *L)
             uam_ref c = flag(L, w & 7);
             if (w & 0x0400)
                 c = not1(L, c);
+            cost_if(L, c, 1);
             uam_exit(L->b, c, imm(L, rel_target(L, k)), UAM_EXIT_JUMP);
             uam_exit(L->b, NONE, imm(L, next_pc(L)), UAM_EXIT_JUMP);
             return LIFT_END;
@@ -869,6 +988,13 @@ uam_status avr_lift(uam_lift_ctx *lc)
             uam_imark_cont(lc->b, pc, L.len);
         else
             uam_imark(lc->b, pc, L.len);
+        if (uam_lift_cycles(lc->b)) {
+            uint64_t before = 0;
+            const bool prev_des = (w & 0xFF0F) == 0x940B
+                               && lc->fetch(lc, (pc - 2) & pcmask, 2, &before) == UAM_OK
+                               && (before & 0xFF0F) == 0x940B;
+            uam_cost(lc->b, avr_cycles((uint16_t)w, s->cfg.core, avr_pc22(&s->cfg), prev_des));
+        }
         lift_result r = lift_insn(&L);
         pc = (pc + L.len) & pcmask;
         if (r == LIFT_END)

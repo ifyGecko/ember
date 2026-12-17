@@ -35,6 +35,16 @@
  * gates all but NMI and is left alone, round-robin among level-0/low-level vectors when
  * enabled. Many peripherals clear their interrupt flag when the CPU takes the vector.
  *
+ * Time. On the machine's instruction clock every instruction is one tick of virtual
+ * time. On a cycle clock (clock.h, hart.h) each instruction costs its clocks from the
+ * core family's column of the AVR Instruction Set Manual (AVRe and AVRe+ share one; a
+ * call or return one more with a 22-bit PC), a taken branch or skip its extra clocks (one
+ * per word skipped), and on AVRxm and AVRrc a load one clock more past the I/O space
+ * (AVRxm data addresses 0x1000 and up, AVRrc 0x40 and up). Accesses are timed as internal
+ * RAM: an AVRxt load from program memory mapped in the data space costs no more here.
+ * DES costs 2, or 1 when the word before it in program memory is a DES. SPM costs 1 (the
+ * part's programming time is the device's), and taking an interrupt costs no clocks.
+ *
  * Ports (uam/port.h), which the board joins: the hart needs "ack1" .. "ack63", notify
  * ends it calls with vector v when it takes v (a peripheral that clears its flag then
  * offers the acknowledge: uam/dev/gptimer.h's "irq"), and "spm" (uam/isa/avr_port.h),

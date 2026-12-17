@@ -7,10 +7,11 @@
  * part of the core because RETI ends their levels), the core's own I/O registers, SPM
  * and DES, the debugger view and snapshots.
  *
- * Not modelled: the one instruction an AVRe core runs after RETI before the next
- * interrupt (it runs none here; after SEI it does run one), configuration change
- * protection (CCP accepts any value and protects nothing), the watchdog, fuses and
- * instruction timing (every instruction is one tick of virtual time).
+ * Instruction timing is modelled on a cycle clock (the core's column of clocks,
+ * avr_lift.c); on the instruction clock every instruction is one tick. Not modelled: the
+ * clocks of taking an interrupt, the one instruction an AVRe core runs after RETI before
+ * the next interrupt (it runs none here; after SEI it does run one), configuration change
+ * protection (CCP accepts any value and protects nothing), the watchdog and fuses.
  */
 #include <stdio.h>
 #include <stdlib.h>
