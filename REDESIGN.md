@@ -5032,107 +5032,116 @@ a guest sees on a default board; each fix is a gated change of its own.
 ## 19. Step 6: the cycle clock
 
 Section 5.4 says what a clock is and why a cycle clock; 5.6 says what stall cycles are;
-5.8 what the runners promise. This section says what will be written for step 6 of
-section 12, as section 18 does for step 5. It was written on 2026-12-13 from the tree at
-`3f173bb` (ABI 55) and an inventory of time, counting and cost in it (every clock, timer,
-deadline, limit, wait site, consumer of the instruction count, and the hot paths of the
-interpreter and both JITs); the user accepted every recommendation on 2026-12-14, and the
-decisions, which the text cites as decision 1 to 8, are in 19.21. It replaces 5.4, 5.6
-and 5.8 wherever they differ; 19.19 names each place. File and line references are to
-`62dfb2c`, the tree step 5 left (ABI 58, section 18); the code they cite is as it was at
-`3f173bb`, where only its lines moved.
+5.8 what the runners promise. This section says what was written for step 6 of section
+12, as section 18 did for step 5. It was written on 2026-12-13 from the tree at `3f173bb`
+(ABI 55) and an inventory of time, counting and cost in it (every clock, timer, deadline,
+limit, wait site, consumer of the instruction count, and the hot paths of the interpreter
+and both JITs); the user accepted every recommendation on 2026-12-14, and those
+decisions, which the text cites as decision 1 to 8, are in 19.21 with the ones taken
+during the work. It replaces 5.4, 5.6 and 5.8 wherever they differ; 19.19 names each
+place.
+
+Step 6 landed between 2026-12-15 and 2026-12-17 (19.17). The subsections are kept as the
+record of what was specified, made true to the tree at `b8febd8` (ABI 63): where the tree
+departs from the plan (a name, a signature, a formula, a measurement that changed the
+plan), the text says what the tree has and why. "Before step 6" describes the tree at
+`7176d64` (ABI 58), where step 5 left it. File references are to `b8febd8`; what is left
+is in 19.22.
 
 ### 19.1 What step 6 covers
 
-**In step 6:**
+**Status.** Done, 2026-12-17, ABI 63 (58 before; 59 for `cpu->cycles` and the timer's
+clock, 60 for clock nodes, 61 for instruction costs in the IR, 62 for the 8051's timing
+column, 63 for the 6502's). Every stage landed on main (`dc0a4f8..b8febd8`, 19.17), with
+three stages beyond the plan that met the fuzz bar on a cycle clock (C5b, C6b, C7b) and two
+fixes of code placement (`815530b`, `a37448d`). A board that places no cycle clock and no
+clock node runs ember as before step 6: the identity gate, the emitted code of every gate
+row and the device pins were identical at every stage, and a default machine's snapshots
+did not move a byte.
+
+**In step 6, as landed:**
 
 - **Instructions and time apart.** `cpu->icount` stays a count of instructions on every
-  hart. A hart on a cycle clock counts its own time beside it, in cycles, and only time
-  is what its deadlines, timers and devices see (19.2).
+  hart. A hart on a cycle clock counts its own time beside it, `cpu->cycles`, and only
+  time is what its deadlines, timers and devices see (19.2).
 - **A cycle clock per hart:** a clock brick a hart advances by the cost of what it runs,
   derived from the machine's root clock by a ratio (19.3, 19.4).
-- **Costs:** a static cost on every instruction marker and one new IR op for a cost
-  known only at run time (a taken branch, a skip, a page crossing), emitted by lifters
-  only for a hart on a cycle clock (19.5; decision 5).
-- **Both JITs and the interpreter** charge costs and stop a block exactly where they stop
-  it today, in time instead of instructions (19.6, 19.7).
+- **Costs:** a static cost in every instruction marker's flags and one new IR op,
+  `UAM_OP_COST`, for a cost known only at run time (a taken branch, a skip, a page
+  crossing), emitted by lifters only for a hart that charges costs (19.5; decision 5).
+- **The interpreter and both JITs** charge costs and stop a block where the instruction
+  clock would, in time instead of instructions (19.6, 19.7).
 - **Idle and spin skipping per hart** (19.8), and per-hart time on a machine of several
-  harts under the turn runner, after the checkpoint (19.9; decisions 1 and 2).
+  harts in rounds of time under the turn runner (19.9; decisions 1 and 2).
 - **`uam_device_stall` takes effect** on a cycle clock (19.10; decision 6).
 - **The clock tree:** nodes with a parent, a multiplier, a divider and a gate, on any
-  machine, changed at run time with every pending timer below rescaled exactly (19.11;
-  decision 7).
-- **Cost tables** for the five 8-bit families, whose documents give a cycle count per
-  instruction, the proving set first; their reference boards stay on the instruction
-  clock and opt in to a cycle clock (19.12; decisions 3 and 4).
+  machine, changed at run time (ratio, gate and parent) with every pending timer below
+  rescaled exactly (19.11; decision 7).
+- **Cost tables** for the five 8-bit families, every model: the 8051 and 8052, the
+  CIP-51, the Z80, the AVR cores, the 6502 models and the 8-bit PIC families; their
+  reference boards stay on the instruction clock and take `-o clock=cycle` (19.12;
+  decisions 3 and 4).
 - **A unit-cost cycle clock:** per-hart time at one cycle per instruction for any ISA,
-  the honest brick for cores whose cycle count is a fiction (5.4).
+  `-o clock=unit` on every stock board (19.12).
 
 **Not in step 6**, each with the step that owns it:
 
 - Bus timing: a cycle offset per access inside an instruction, interrupts sampled at a
   marked cycle, wait states of a region, a DMA that steals another hart's cycles, the
-  stepped interpreter (step 10). Step 6 leaves the hooks step 10 needs (19.10).
+  stepped interpreter (step 10). Step 6 left the hooks step 10 needs (19.10).
 - The threaded runner and the atomic publication of a machine's clock and promise
-  (step 9); 19.8 says what a cycle machine will publish, so nothing is rebuilt.
+  (step 9); 19.8 says what a cycle machine has to publish.
 - The speculative hart runner (step 13); 19.9 states the properties it relies on.
 - Cycle tables for out-of-order or deeply pipelined cores (x86-64 and the 32-bit ISAs):
   they get the unit-cost cycle clock only (decision 3).
 - Baud timing of serial ports, power domains, PLLs beyond multiplier, divider and gate, a
-  node gating a hart's own clock, widened spin detection (the TODO at
-  `src/exec/spin.c:192-201`), per-hart time across machines (the link subsystem joins
-  machines' clocks, unchanged).
+  gate above a hart's own clock, widened spin detection (the TODO at the end of
+  `src/exec/spin.c`), the clocks an interrupt's entry takes (19.12), per-hart time across
+  machines (the link subsystem joins machines' clocks, unchanged).
 
 **Order against step 5** (decision 8). Step 5 landed first (section 18, 2026-12-15). Its
 stage 0 built the instruments the two share: the emitted-code check (`--jit-code`,
 `tools/identity.sh code`, `83f2be1`, `3dd64af`) and the `--stats` counters of translation
-changes (`532ed87`); this step's C0 starts on a tree that has them and builds neither
-again. The two steps touch different code (step 5 the translation cache, the data-TLB
-fill, the link epoch and the MMUs; step 6 the clocks, the run loop and the IMARK's
-emission); this step's stages land one at a time, each gated against the commit it starts
-from.
+changes (`532ed87`); C0 started on a tree that had them and built neither again.
 
-**Three rules hold in every stage, beside those of section 1:**
+**The three rules, and how they held:**
 
-- **Nothing on a hot path moves for a hart without a cycle clock.** Its IR, the JIT's
-  emitted code for it (the same bytes, checked by the emitted-code check of 18.5 on every
-  gate row, 19.15), the interpreter's per-op loop and the run loop's per-block work gain
-  no instruction and no indirection. Every choice between the two clocks is made when a
-  block is translated or when a hart is sealed, never per instruction.
+- **Nothing on a hot path moved for a hart without a cycle clock.** The emitted-code check
+  was identical on every gate row in every stage; `interp.c` and `run.c` compile their
+  default forms from the same preprocessed text as before (each cycle form is a
+  translation unit of its own, 19.6), checked by disassembly; the speed of default boards
+  is in 19.15. The one regression the bench showed (MIPS OS images, about 2 % after C4)
+  was code placement, not work, and was fixed by grouping the hot path (`a37448d`, 19.15).
 - **No signature of a device's `read`, `write`, `write_masked`, `peek` or `sync`
-  changes.** A device counts the cycles of the clock the board joins it to; the stock
-  devices on the 8-bit boards need no code change to count cycles (19.12).
-- **The state stream of default bricks stays byte for byte,** and the snapshot format's
-  version does not move. New records appear only on a machine that holds a cycle clock
-  or a clock node (19.13).
-
-Opt-in: a board that places no cycle clock and no clock node runs today's ember, by
-construction and by the gate.
+  changed.** The stock devices on the 8-bit boards count cycles with no code change: a
+  board joins them to the hart's clock (19.12).
+- **The state stream of default bricks stayed byte for byte,** and the snapshot format's
+  version stayed 4. New records appear only on a machine that holds a cycle clock or a
+  clock node (19.13).
 
 ### 19.2 The model: cycles, instructions and time
 
 **What a cycle is.** The unit in which the CPU model's own documentation states its
 instruction timings: a machine cycle of twelve oscillator periods for the classic 8051, a
-system clock for the pipelined 8051 model (`cip51`), a T-state for the Z80, a clock for
-the AVR and 6502 cores, an instruction cycle (four oscillator periods) for the 8-bit PIC
-cores. A hart's cycle clock runs at the rate of that cycle; the board derives it from its
-oscillator with a divider (19.3). A cost table is in these units, so it is a transcription
-of the manual and nothing else.
+system clock for the CIP-51, a T-state for the Z80, a clock for the AVR and 6502 cores, an
+instruction cycle (four oscillator periods) for the 8-bit PIC cores. A hart's cycle clock
+runs at the rate of that cycle; the board derives it from its oscillator (the root) with a
+divider (19.3). A cost table is in these units: a transcription of the manual.
 
 **Three counts.**
 
 | Count | Where | Unit | Who advances it |
 |---|---|---|---|
-| instructions | `cpu->icount`, every hart | instructions (IMARKs executed, as today, `include/uam/cpu.h:222`) | every hart, on either clock |
+| instructions | `cpu->icount`, every hart | instructions (IMARKs executed) | every hart, on either clock |
 | a hart's time | `cpu->cycles`, a hart on a cycle clock | cycles of its clock | that hart alone: costs, stalls, idle catch-up |
-| the machine's timeline | the machine's clock (the root) | root ticks | on an instruction clock as today (`now = icount + idle`, `src/include/uam/sched.h:52`); on a cycle machine, the time of the running hart, or the point every hart has reached between slices (19.9) |
+| the machine's timeline | the machine's clock (the root) | root ticks | on an instruction clock, the instruction counts plus idle ticks (`src/include/uam/sched.h`, the header comment); on a cycle machine, the tick the running hart stands at, never going back (19.9) |
 
-On the **instruction clock** nothing changes: time is the instruction count plus idle
-ticks, one clock follows the running hart (`run.c:193-198`), and `cpu->cycles` is not
-read.
+On the **instruction clock** nothing changed: time is the instruction count plus idle
+ticks, one clock follows the running hart (`run_on`, `src/exec/run.c`), and
+`cpu->cycles` is not read.
 
 On a **cycle clock** `icount` keeps counting instructions and stays the unit of everything
-that counts instructions today: `-n`, the fuzz budgets and "instructions per exec", the
+that counted instructions before: `-n`, the fuzz budgets and "instructions per exec", the
 `@ICOUNT` and `--trace-after` origins, trace and history stamps, gdb and monitor steps,
 `minstret`, MIPS Random, and the "no instruction in between" checks
 (`hook_fired_icount`, `last_fetch_fault_icount`, `stall_icount`, x86 SMM `io_icount`).
@@ -5141,90 +5150,95 @@ Time is `cpu->cycles`: what the hart's deadline check compares, what its clock's
 
 **Costs are at least one cycle.** A static cost is 1 to 4095; a dynamic cost adds 0 or
 more. So time strictly increases with every instruction, and an instruction limit can be
-turned into a time bound (19.6): L cycles of budget run at most L instructions.
+turned into a time bound (19.6): L cycles of budget let at most L instructions start.
 
 **Units when rates differ.** Every clock counts its own cycles; the timeline counts root
 ticks. A clock X other than the root has an exact ratio to the root, `r = num/den` (the
 product of the multipliers over the product of the dividers on its path, reduced), with
 `r <= 1`: the root is the fastest clock of its machine (a fit rule and a run-time
-refusal, 19.11), so every cycle edge of every clock falls on a distinct root tick and
-every event lands exactly. Since the last change of its ratio (its epoch: root tick `t0`,
-count `c0`):
+refusal, 19.11), so every cycle edge of every clock falls on a distinct root tick. Since
+the last change of its ratio (its epoch: root tick `t0`, count `c0`):
 
 ```
 count_X(T) = c0 + floor((T - t0) * num / den)     cycles of X completed by root tick T
 tick_X(c)  = t0 + ceil((c - c0) * den / num)      the first root tick at which X reaches c
+first_X(T) = count_X(T - 1) + 1                   the first count whose tick is at or past T
 ```
 
-The two are exact inverses (`count_X(T) >= c` exactly when `T >= tick_X(c)`), computed
-in 128 bits, with no remainder carried and so no drift however often a rate changes. A
-hart on cycle clock H stands at timeline tick `tick_H(cpu->cycles)`; a hart's count is
-its own and is never recomputed from the timeline. With `num = den = 1` both are the
-identity and the run loop takes no multiply (19.6).
+`count` and `tick` are exact inverses (`count_X(T) >= c` exactly when `T >= tick_X(c)`),
+computed in 128 bits with no remainder carried, so there is no drift however often a rate
+changes (`uam_clock_count_at`, `uam_clock_tick_of`, `src/core/sched.c`). `first` is what
+a hart's deadline uses (`uam_cycle_first`): the plan's `c0 + ceil((T - t0) * num / den)`
+is not the inverse of `tick` below ratio 1 (at 2/3 and T = 2 it gives count 2, whose tick
+is 3). At ratio 1 all three are the identity and take no multiply or division; at a whole
+divider (`num` = 1, an 8051's twelfth) `tick` is a multiply and `first` one 64-bit
+division (`545f7ab`). A hart on cycle clock H stands at timeline tick
+`tick_H(cpu->cycles)`; a hart's count is its own and is never recomputed from the
+timeline.
 
 **Exactness.** Integer arithmetic only, every conversion in one direction rounded one
 way (a deadline up, a count down), every quantity a function of guest state. Nothing in
-19.6 to 19.11 depends on how a run is cut, on the backend, on the host or on host time.
+19.6 to 19.11 depends on how a run is cut, on the backend, on the host or on host time:
+the cut suites, the JIT-against-interpreter tests and the AArch64 runs of 19.16 say so
+for every row they hold.
 
 ### 19.3 The clock header: `include/uam/clock.h`
 
-What a board sees. `uam_clock_now`, `_arm`, `_cancel`, `_next`, `_set_hz` and `_hz` keep
+What a board sees. `uam_clock_now`, `_arm`, `_cancel`, `_next`, `_set_hz` and `_hz` kept
 their signatures and, on an instruction clock, their behaviour.
 
 ```c
-/* ---- The root: the machine's clock (uam_machine_clock), as today ----
- * Its rate is set before sealing (uam_clock_set_hz). It is the machine's timeline. Its
- * type is "instruction-clock" unless a hart of the machine counts on a cycle clock;
- * then sealing makes it a "timeline" (19.4). Every other clock below is derived from it. */
-
 /* ---- Clock nodes: a derived clock, on any machine (5.4's "clock tree node") ---- */
 uam_clock *uam_clock_node(uam_machine *m, const char *name, uam_clock *parent,
-                          uint32_t mul, uint32_t div);    /* before sealing; mul, div >= 1 */
-/* Any time, sealed or not: the node's new ratio to its parent, or its gate. A change takes
- * effect at the time of the call (uam_device_now of the calling device, else the
- * timeline's now) and rescales every pending timer on this node and below (19.11). A
- * cycle in progress restarts at the change. UAM_ERR_INVALID: a clock below would run
- * faster than the root, or a hart counts on a clock below a gate. */
+                          uint32_t mul, uint32_t div);   /* before sealing; mul, div >= 1 */
+/* Any time, sealed or not: a node's ratio to its parent, its gate, its parent. After
+ * sealing a change takes effect at the timeline's now (brought up to the time of the
+ * access that asked, 19.7) and rescales every timer armed on the node and below it
+ * (19.11); UAM_ERR_INVALID, changing nothing, where the result would not seal. */
 uam_status uam_clock_node_set(uam_clock *c, uint32_t mul, uint32_t div);
 uam_status uam_clock_gate(uam_clock *c, bool running);
+uam_status uam_clock_node_set_parent(uam_clock *c, uam_clock *parent);
 
 /* ---- Cycle clocks: a clock its hart advances (5.4's "cycle clock") ---- */
 uam_clock *uam_cycle_clock(uam_machine *m, const char *name, uam_clock *parent,
-                           uint32_t mul, uint32_t div);    /* before sealing */
+                           uint32_t mul, uint32_t div);   /* before sealing */
 
 /* ---- Every clock ---- */
-uam_clock *uam_clock_parent(const uam_clock *c);           /* NULL: the root */
-/* The exact rate in Hz, num/den (uam_clock_hz stays: the rate rounded down). */
+uam_clock *uam_clock_parent(const uam_clock *c);          /* NULL: the root */
+/* The exact rate in Hz, num/den reduced (uam_clock_hz: the rate rounded down). */
 void       uam_clock_rate(const uam_clock *c, uint64_t *num, uint64_t *den);
 ```
 
+`uam_clock_node_set_parent` is beyond the plan: the stage's brief asked for reparenting,
+and it is tried and refused as the other two settings are.
+
 - **A clock's count.** `uam_clock_now(c)` is the count of `c` at the timeline's now:
   ticks for the root, cycles for a node (`count_X`), the hart's `cpu->cycles` for a cycle
-  clock. A node's count is continuous across a change of its ratio and stands while it
-  is gated; a device that counts the cycles of its clock therefore needs nothing when
-  the rate changes (19.11).
-- **Timers are armed in their clock's count,** as today in ticks: `uam_clock_arm(c, t,
-  when)` with `when` a count of `c`. The machine's one scheduler orders every clock's
-  timers on the timeline (16.2, 5.4).
+  clock. A node's count is continuous across a change of its ratio and stands while a
+  gate on its path is closed; a device that counts the cycles of its clock needs nothing
+  when the rate changes (19.11).
+- **Timers are armed in their clock's count:** `uam_clock_arm(c, t, when)` with `when` a
+  count of `c`; `uam_clock_next(c)` on a node is the earliest count armed on it. The
+  machine's one scheduler orders every clock's timers on the timeline.
 - **`uam_clock_set_hz` is for the root.** On a node or a cycle clock it returns
-  `UAM_ERR_INVALID`: their rate is their ratio. The root's rate stays fixed at sealing.
-- **The conversions of `uam/dev/clock.h`** (`uam_clock_cycles`, `uam_clock_ticks`,
-  `:16-30`) are exact for a clock whose rate never changes, which is every clock a board
-  does not reprogram; their comment says so. A device on a clock that changes rate counts
-  that clock's cycles instead, as the gptimer, the CTC and the 8051's timers already do.
-  The constructor is named `uam_cycle_clock` because `uam_clock_cycles` is that
-  conversion.
-- **A board writes, for an 8051 at 11.0592 MHz:**
+  `UAM_ERR_INVALID`: their rate is their ratio. `uam_clock_hz` of a node is its rate
+  rounded down.
+- **The conversions of `uam/dev/clock.h`** (`uam_clock_cycles`, `uam_clock_ticks`) are
+  exact for a clock whose rate never changes. A device on a clock that changes rate counts
+  that clock's cycles instead, as the gptimer, the CTC and the 8051's timers do. The
+  constructor is named `uam_cycle_clock` because `uam_clock_cycles` is that conversion.
+- **A board writes, for an 8051 at 11.0592 MHz** (`boards/mcs51_ref.c`, `clock=cycle`):
 
   ```c
-  uam_clock *osc = uam_machine_clock(m);
-  uam_clock_set_hz(osc, 11059200);
-  uam_clock *mc = uam_cycle_clock(m, "hart0.clock", osc, 1, 12);   /* a machine cycle */
-  uam_hart_set_clock(h, mc);
+  uam_clock_set_hz(uam_machine_clock(m), 11059200);
+  uam_clock *mc = uam_cycle_clock(m, "hart0.clock", uam_machine_clock(m), 1,
+                                  uam_mcs51_osc_per_cycle(cfg));     /* 12: a machine cycle */
+  uam_hart_set_clock(uam_machine_hart(m, 0), mc);
   uam_device_set_clock(timer, mc);         /* Timer 0 and 1 count machine cycles */
   ```
 
-**The timer,** an author type whose size is in the ABI handshake, gains two members:
+**The timer,** an author type whose size is in the ABI handshake, gained two members, last
+(ABI 59):
 
 ```c
 struct uam_timer {              /* the clock's to link and unlink: owners read nothing here */
@@ -5232,453 +5246,469 @@ struct uam_timer {              /* the clock's to link and unlink: owners read n
     uam_timer_fn fn;
     void        *ctx;
     bool         armed;
-    uam_timer   *next;   /* sorted by when, ties in the order armed */
+    uam_timer   *next;   /* sorted by when, ties in the order armed; owned by the clock */
     uam_clock   *clock;  /* the clock it was last armed on; NULL: the root */
     uint64_t     due;    /* its deadline in that clock's count; unused on the root */
 };
 ```
 
-Arming on the root stores what it stores today (`when`) and nothing else; arming on any
-other clock stores `clock`, `due` and `when = tick_X(due)`. The scheduler's code
-(`src/core/sched.c:64-125`) does not change: it orders `when` as now.
+Arming on the root stores `when` and sets `clock` to NULL, so a timer moved from a node to
+the root is no longer rescaled with the node; arming on any other clock stores `clock`,
+`due` and `when = tick_X(due)`, or `UAM_SCHED_PARKED` while the clock is stopped.
 
-**Fit rules** (each a refusal naming both bricks, `tests/unit/test_seal.c`):
+**Behind the header** (the core's `src/include/uam/sched.h`). `struct uam_clock` stays
+`{brick, sched, hz}`: the root and the first member of every derived clock. A node is a
+`uam_node_clock` (the clock, then parent, `mul`, `div`, its own gate, the derived ratio
+`num/den`, whether it runs, its index among the machine's clocks, its epoch `t0`, `c0`,
+its name); a cycle clock is a `uam_cycle_node`, a node whose count is its hart's
+`cpu->cycles`, with the shadow of 19.7 and the several-hart fields of 19.9. The node
+table is the machine's last member (`uam_machine.clock_nodes`), so neither `uam_sched` nor
+any offset of `uam_machine` moved (`815530b`). The scheduler gained what the plan said it
+would not need: `src/core/sched.c` has the epochs, the exact rescale of 19.11, parked
+timers, the whole-divider multiply, and `uam_sched_run_due_to` for several harts (19.9).
+`uam_sched_now` and the timer list's order are as before, and an instruction-clock
+machine runs the old paths: the root's `arm` and `next` are the scheduler's own.
+
+**Fit rules** (each a refusal naming the clock and the reason, `tests/unit/test_seal.c`,
+`tests/unit/test_clock_tree.c`):
 
 - every hart of a machine counts on a cycle clock, or none does (the instruction clock
   follows whichever hart runs and cannot stand beside a hart counting its own time);
+  since C8 several harts each on its own cycle clock are allowed;
 - a cycle clock is counted on by exactly one hart (devices may also count on it);
+- a hart's clock is of its machine;
 - a node's or cycle clock's parent is of its machine, and parents form no cycle;
-- no clock is faster than the root at sealing (`r <= 1`);
-- a hart's clock has no gate above it that is closed at sealing.
+- no clock is faster than the root, and the terms of a ratio (and of its rate in Hz)
+  fit 64 bits;
+- a hart's clock has no gate above it that is closed.
 
 What is fixed at sealing (4.3's row "which clock brick a hart counts on, and its tick
-scheme"): whether a hart counts cycles, and whether it charges its model's table or one
+scheme"): whether a hart counts cycles, and whether it charges its model's costs or one
 cycle per instruction. What may change at any time (4.3's "a clock node's rate"): a
-node's ratio and gate.
+node's ratio, gate and parent.
+
+**Calls beyond 19.3's plan, all public:** `uam_clock_node_set_parent` (above),
+`uam_hart_idle_cycles` (19.4, for `--stats`), `uam_board_clock_option` (`uam/boards.h`:
+`-o clock=insn|unit` on every stock board, 19.12), `uam_mcs51_osc_per_cycle`
+(`uam/isa/mcs51.h`: the divider a board puts between an 8051's oscillator and its cycle
+clock) and the 6502's `uam_m6502_timing` (19.5).
 
 ### 19.4 Harts on a cycle clock: `uam/hart.h`, `uam/cpu.h`
 
 ```c
-/* hart.h. A recorded join (4.7): sealing sets cpu->clock to c. Before sealing. */
+/* hart.h. Before sealing (UAM_ERR_SEALED after it). The clock the hart counts on: the
+ * root, a node or a cycle clock; on a cycle clock the hart keeps time of its own. */
 uam_status uam_hart_set_clock(uam_hart *h, uam_clock *c);
-/* Before sealing: charge one cycle per instruction whatever the CPU model's table says
- * (the honest brick for an out-of-order core, 5.4). An ISA without a table charges one
- * cycle per instruction anyway. */
+/* On a cycle clock: charge one cycle per instruction whatever the CPU model's costs (the
+ * honest brick for an out-of-order core, 5.4). An ISA without a table charges one cycle
+ * per instruction anyway. */
 uam_status uam_hart_set_unit_cost(uam_hart *h, bool unit);
-/* The hart's time: its clock's count. 0 on an instruction clock. */
+/* The hart's time: its cycle clock's count; 0 on any other clock. Of them, those skipped
+ * while it waited (an idle skip, a catch-up with the timeline). */
 uint64_t   uam_hart_cycles(const uam_hart *h);
+uint64_t   uam_hart_idle_cycles(const uam_hart *h);
 ```
 
 ```c
-/* cpu.h, in uam_cpu as today. */
+/* cpu.h, in uam_cpu as before. */
 uint64_t icount;          /* instructions issued (IMARKs executed), on every clock */
-/* The deadline and native stop, in the unit the hart's clock counts: instructions on
- * the instruction clock, cycles on a cycle clock. */
+/* The deadline and native stop, in the unit the hart's clock counts: instructions
+ * (icount) on the instruction clock, cycles on a cycle clock. */
 uint64_t icount_deadline;
 bool     exit_request;
 uint64_t icount_stop;
 ...
-/* cpu.h, last in uam_cpu. */
+/* cpu.h, last in uam_cpu (ABI 59). */
 uint64_t cycles;          /* on a cycle clock: this hart's time, in its clock's cycles */
 ```
 
 The two fields keep their names (16.1's rule against renaming without a change of
-state; on the instruction clock their meaning is today's), and the comment states the
-unit. `uam_cpu_request_exit` (`include/uam/cpu.h:442-447`) is unchanged. The new field
-goes at the end of `uam_cpu`, not after `icount`: there it would move offsets native code
-uses and change default rows' emitted bytes, which 19.15 forbids (C0's prototype and C1
-place it last). It changes `uam_cpu`'s size: ABI.
+state); their comment states the unit. `cycles` is the last member, not beside `icount`,
+where it would move offsets native code uses and change default rows' emitted bytes (C0's
+prototype and C1 placed it last; on AArch64 its offset is past a scaled load's reach and
+costs one more instruction, 19.7). `uam_cpu_request_exit` is unchanged.
 
-At sealing, a hart whose clock is a cycle clock gets `x->cycles = true` in its translator
-(`uam_exec`); the run loop, the interpreter and the JIT choose their form from it
-(19.6, 19.7), and the lift builder is told (19.5). The machine's clock brick becomes the
-type `timeline` (it keeps its name `clock` and its place in the list, after the first
-hart, `src/machine/machine.c:570-576`), and each cycle clock and node is a brick of kind
-clock with types `cycle-clock` and `clock-node`.
+At sealing a hart on a cycle clock that charges costs sets its builder's flag
+(`uam_builder.costs`, in the struct's tail padding), which `uam_lift_cycles` returns
+(19.5); the machine records the clock in `uam_machine.cycle` (its last member), and the
+run loop, the interpreter and the JIT choose their form from the hart's clock (19.6,
+19.7). The machine's clock brick becomes the type `timeline` (it keeps its name `clock`
+and its place in the list); each cycle clock and node is a brick of kind clock with type
+`cycle-clock` or `clock-node`. The cycle clock's epoch is taken at sealing at the
+timeline's now with `c0 = cycles`.
 
 ### 19.5 Costs in the IR: `uam/ir.h` and the lifter's calls
 
-**A static cost on the instruction marker.** IMARK's `flags` (16 bits) has two bits in use
-(`UAM_IMARK_CONT` 0x1, `UAM_IMARK_BREAK` 0x2, `include/uam/ir.h:170`, `:209`):
+**A static cost on the instruction marker.** Bits 4 to 15 of an IMARK's flags
+(`UAM_IMARK_COST_SHIFT`, `UAM_IMARK_COST_MAX` 4095, `UAM_IMARK_COST_MASK`) hold the
+instruction's static cost in cycles of the hart's clock; 0, every instruction-clock
+block's value, means 1 (`uam_imark_cost`). The printer shows it as `,cost=N`. 4095 is
+AArch64's add immediate, so a static cost is one host instruction on both hosts; a cost
+above it is the maximum on the IMARK and a COST of the rest.
+
+**A dynamic cost: one new op** (decision 5), last in the opcode table (51 ops):
 
 ```c
-/* Bits 4..15 of an IMARK's flags: the instruction's static cost in cycles of the hart's
- * clock, 1 to 4095; 0 (every lifter's IMARK today) means 1. Set only for a hart on a
- * cycle clock (uam_cost); an instruction-clock hart's blocks never carry it. */
-#define UAM_IMARK_COST_SHIFT 4
-#define UAM_IMARK_COST_MAX   4095u
-static inline uint32_t uam_imark_cost(const uam_insn *in)
-{
-    uint32_t c = in->flags >> UAM_IMARK_COST_SHIFT;
-    return c ? c : 1;
-}
+/* UAM_OP_COST a: the hart's time advances by the value of a (a temp or an immediate of
+ * the op's width, 1..64 bits, zero-extended), there. Guardable; an effect: never removed,
+ * never moved across an IMARK or an EXIT. */
 ```
 
-4095 is AArch64's add immediate, so a static cost is always one host instruction on both
-hosts (19.7). A cost beyond it is the rest added by a dynamic cost.
+A taken branch is the guarded form (guard = the branch condition, `a` = the extra
+cycles); a page crossing, a skip of one or two words, or a PCL write through an FSR
+computes `a` (or its guard) with ordinary ops first. One op covered every data-dependent
+cost of the tables in 19.12.
 
-**A dynamic cost: one new op** (decision 5).
+**The lifter's calls** (`include/uam/ir.h`, the builder):
 
 ```c
-/* UAM_OP_COST a: the hart's time advances by the value of a (a temp or an immediate,
- * width 1..64, zero-extended), now. An effect: never removed, never moved across an
- * IMARK, a bridge or an EXIT. Emitted only for a hart on a cycle clock. */
+bool uam_lift_cycles(const uam_builder *b);   /* does this block charge costs? */
+void uam_cost(uam_builder *b, uint32_t cycles);   /* the static cost of the last IMARK */
+void uam_cost_dyn(uam_builder *b, uam_ref a, uam_ref guard);   /* UAM_OP_COST a under guard */
 ```
 
-A taken branch is the guarded form (`guard` = the branch condition, `a` = the extra
-cycles); a page crossing, a skip of one or two words, or a multiply whose time depends on
-its operand computes `a` with ordinary ops first. One op covers every data-dependent cost
-of the tables in 19.12, and the interpreter and both JITs implement it alike.
+The guard is `uam_cost_dyn`'s argument (`UAM_REF_NONE`: always), as on every other
+emitter; the plan's "`uam_guard`" does not exist. Both calls do nothing on a block that
+does not charge costs (an instruction-clock hart, or one on unit cost), so a lifter calls
+them unconditionally and **an instruction-clock hart's IR is as before, byte for byte**.
+A lifter that computes a dynamic cost's operand does so only under `uam_lift_cycles`: the
+first form of the PIC's PCL-write cost emitted its operand's ops on every clock, and the
+emitted-code check caught it on the default PIC rows before it landed (C7). The verifier
+admits the cost bits and the op; the optimizer keeps COST in place as an effect;
+`blk->n_guest` keeps counting IMARKs; the spin candidate test accepts COST, and
+`uam_spin_pass_cost` (`src/exec/spin.h`) sums a fixed pass's cost (19.8).
 
-**The lifter's calls** (`include/uam/ir.h`, builder):
+**Where the table lives.** In the ISA module's lifter, per CPU model (5.4): an opcode map
+per timing column. The plan said each 8-bit model config gains a member naming its
+column; two did:
 
-```c
-bool uam_lift_cycles(const uam_builder *b);  /* is this block for a cycle-clocked hart? */
-void uam_cost(uam_builder *b, uint32_t cycles);  /* the static cost of the last IMARK */
-void uam_cost_dyn(uam_builder *b, uam_ref a);    /* emit UAM_OP_COST a (with the guard */
-                                                 /* set by uam_guard, as for any op) */
-```
+| ISA | What names the column |
+|---|---|
+| 8051 | `uam_mcs51_config.timing` (ABI 62, in the struct's tail padding: size and offsets unchanged): `UAM_MCS51_TIMING_NONE`, `_CLASSIC`, and `_CIP51`, a value added in C6 without an ABI change (no layout moved) |
+| 6502 | `uam_m6502_config.timing` (ABI 63, in the tail padding): `UAM_M6502_TIMING_DATASHEET` or `_W65C02S`; the latter refused on an NMOS model |
+| Z80 | nothing: both models share one table |
+| AVR | the core family and the PC width the config already has |
+| PIC | the family and XINST the config already has |
 
-Both do nothing when the hart is on an instruction clock or charges unit cost, so a
-lifter calls them unconditionally and **an instruction-clock hart's IR is today's byte
-for byte**: the property every later proof by construction stands on. The verifier
-(`src/ir/verify.c:139`) admits the cost bits and the op; the optimizer keeps COST in
-place like a store; `blk->n_guest` keeps counting IMARKs (`src/ir/opt.c:508-517`); the
-spin candidate test (`src/exec/spin.c:17-100`) accepts COST as pure (19.8).
-
-**Where the table lives.** In the ISA module, per CPU model (5.4): each 8-bit module's
-model config (`uam_mcs51_config` and its peers, public in `uam/isa/*.h`) gains one member
-naming its timing column, so a board's own model chooses a column like the reference
-ones. A board does not edit a table in step 6: memory wait states, the board-side reason
-to, are bus timing (step 10). Where the table says nothing (an ISA without one, or the
-unit-cost parameter), every instruction costs one cycle.
+A board's own model chooses a column as the reference ones do. A board does not edit a
+table in step 6: memory wait states, the board-side reason to, are bus timing (step 10).
+Where the table says nothing (an ISA without one, a model with no column, or unit cost),
+every instruction costs one cycle.
 
 ### 19.6 What a block does on a cycle hart: interpreter and run loop
 
-**The interpreter** (`src/exec/interp.c:81-101`), per IMARK on a cycle hart:
+**The interpreter's cycle form** (`src/exec/interp_cycles.c`, which compiles `interp.c`
+with `UAM_INTERP_CYCLES` 1), per IMARK:
 
 ```c
 if (!first && !cont && (BREAK || cpu->exit_request || cpu->cycles >= cpu->icount_deadline))
-    return INTERRUPTED;                       /* before this instruction, as today */
+    return INTERRUPTED;                       /* before this instruction, as before */
 ...
 cpu->icount++;
 cpu->cycles += uam_imark_cost(in);
 ```
 
-and `UAM_OP_COST` adds its operand to `cpu->cycles`. The stop point is today's rule read
-in time: a block stops before the first instruction (not the block's first, not a
+and `UAM_OP_COST` adds its operand to `cpu->cycles`. After each move the timeline's
+shadow is set where one is kept (19.7). The stop point is the instruction clock's rule
+read in time: a block stops before the first instruction (not the block's first, not a
 continuation) whose start is at or past the deadline; an instruction that starts before
-the deadline runs whole even if it ends past it, as a processor finishes an instruction
-before it takes an interrupt. A faulting instruction is charged its static cost (its
-IMARK ran); an interrupted one is not. The interpreter's loop is instantiated twice from
-one source by a compile-time constant (`static inline` with a `const bool cyc`), and
-the run loop calls the instantiation of its own form: the instruction-clock instantiation
-is today's code.
+the deadline runs whole even if it ends past it. A faulting instruction is charged its
+static cost (its IMARK ran); an interrupted one is not.
 
-**The run loop** (`run_loop`, `src/exec/run.c:1123`) is instantiated the same way and
-chosen once per slice (`run_on`), not per block. Its cycle form differs at three places:
+**The run loop's cycle form** (`src/exec/run_cycles.c`, which compiles `run.c` with
+`UAM_RUN_CYCLES` 1; the loop's body is `src/exec/run_loop.inc`, included by both forms
+with `cyc` a compile-time constant). `uam_machine_run` dispatches on `uam_machine.cycle`,
+once per run. The plan's always-inline `run_loop_form(..., const bool cyc)` changed the
+default's code (its stack frame, its register allocation and what the compiler inlined
+around it), so each cycle form is a translation unit of its own and the default forms'
+objects disassemble as before (C1). The cycle form differs at four places:
 
-1. **The deadline** (`run.c:1240-1248`), in the hart's cycles:
+1. **The deadline,** in the hart's cycles:
 
    ```
-   deadline = min( cyc(next timer),          the hart's first cycle at or past it
-                   cyc(time limit),
-                   cyc(slice end),            several harts only (19.9)
-                   cycles + insns_left )      the instruction limit as a time bound
-   cyc(T)   = c0 + ceil((T - t0) * num / den)     (= T when num = den = 1)
+   deadline = min( first(next timer),        the hart's first cycle at or past it
+                   first(time limit),
+                   first(barrier),           several harts only (19.9)
+                   the instruction bound )   (2 and 3 below)
    ```
 
-   `cyc(next timer)` is cached by (timer head's `when`, the clock's epoch generation):
-   a block pays two compares unless the head or the epoch moved, and the identity ratio
-   pays none. A timer on the hart's own clock (`clock == cpu->clock`) gives its `due`
-   directly.
+   computed per block, inline without a division at ratio 1 and with one 64-bit division
+   at a whole divider (`a8a4180`, `545f7ab`); no deadline cache was built (C0 measured
+   none needed, 19.7).
 2. **The instruction limit as a time bound.** Every instruction costs at least one
-   cycle, so a deadline of `cycles + L` lets at most L instructions start (instruction
-   j starts at `cycles + j` or later). The block may stop sooner (costs above one); the
-   loop comes round with the rest. Near the end of a budget this converges in a few
-   rounds (each runs at least `L / max cost` instructions; a 10^8 budget at Z80 costs
-   ends in a few hundred), and with L = 1 it runs exactly one instruction, as gdb's
-   step wants. So `-n`, the slice of a single-hart run, the fuzz budgets, the gdb and
-   monitor steps and `--snapshot-at` stay **exact in instructions** with no instruction
-   compare in native code. On the instruction clock the same formula is today's
-   (`cycles` is `icount`).
-3. **Idle and spin** (19.8).
+   cycle, so a deadline `room` cycles away lets at most `room` instructions start. The
+   bound is anchored where it is set (`2c2d6c4`): `limit + (cycles - icount)` as they
+   stood then, which stays safe while `cycles - icount` does not fall, and is set again
+   only when reached or after a restore. Setting it at every pass of the loop (C3, C4)
+   made where a block stopped depend on the host poll's phase, so a repeated fuzz input
+   stopped at new mid-block pcs and was translated again (C5b). At a cost of one it stops
+   exactly where the instruction clock does (`061ee72`). `-n`, the slice of a run, the
+   fuzz budgets, the gdb and monitor steps and `--snapshot-at` stay exact in
+   instructions, with no instruction compare in native code.
+3. **The bound by whole blocks** (`b67400c`; departure, C6b). Where the instruction bound
+   is what stops a hart whose blocks charge costs (it falls before the timers' deadline),
+   the run loop bounds it by whole blocks instead (`bound_by_blocks`, `src/exec/run.c`):
+   a block that fits runs with the timers' deadline only and chains into as many more as
+   fit at the size of the largest block the hart translated (`uam_exec.max_guest`, last
+   in the struct); the block the limit falls inside runs alone, to a deadline at the
+   start of the instruction it stops at, from its static costs. Read as a time bound
+   alone, the Z80's costs of 4 to 23 reached the bound part-way through a block about
+   sixty times per timed-out fuzz exec, each at a new pc. Since C7b the chain's hop budget
+   is refilled in native code by the same rule (`07689fb`: `uam_jit_chain_refill` and
+   `jit_br_refill`, 19.7), so a chain of blocks shorter than `max_guest` does not come
+   back to the run loop at every hop budget. Every run stops at its bound with the cycles
+   it had and timers fire where they fired; the translations are the instruction clock's.
+4. **Idle, catch-up and spin** (19.8).
 
 Everything else in the loop (firing due timers, interrupts between blocks, hooks, reset,
 the data-TLB checks) is unchanged and runs on the timeline.
 
 ### 19.7 The hot path in native code
 
-**What the JIT emits today:** per checked IMARK, x86-64 `inc r13 ; jg stub`
-(`src/exec/jit_x86.c:1521-1532`), AArch64 `adds x23,x23,#1 ; b.gt stub`
-(`src/exec/jit_a64.c:1501-1504`); `r13`/`x23` is `icount - icount_stop`, negative until
-the block must stop. The check works because "old count >= stop" is "old + 1 > stop" (the
-comment at `jit_x86.c:1527-1530`). **With an add of c > 1 the same pair would test
-"old > stop - c" and stop up to c - 1 cycles early.** Three forms keep the stop point
-exact; C0 measures them and the rule below chooses.
+**What the JIT emitted before step 6, and still emits for a default hart:** per checked
+IMARK, x86-64 `inc r13 ; jg stub`, AArch64 `adds x23,x23,#1 ; b.gt stub`; `r13`/`x23` is
+`icount - icount_stop`, negative until the block must stop. With an add of c > 1 the same
+pair would test "old > stop - c" and stop up to c - 1 cycles early. C0 prototyped three
+forms that keep the stop point exact (L, A and P, below) and measured them; the rule took
+L.
 
-**Form L (lag): add the previous instruction's cost at the next marker.** The register
-holds `cycles - stop` at the *start* of the current instruction; the current
-instruction's static cost is *pending* (p), a translate-time constant, until the next
-IMARK adds it. At IMARK i, p is `c(i-1)`; adding it gives the start of i, which is exactly
-the quantity the stop test compares:
+**Form L (lag), as landed** (`db69cf8` x86-64, `a55d45e` AArch64). The stop register holds
+`cycles - stop` at the *start* of the current instruction; the current instruction's
+static cost is *pending* (`cp`, a translate-time constant) until the next IMARK adds it;
+`ck` counts the IMARKs not yet added to the instruction count. Both live in the emitter
+(`uam_jit.cyc`, `.cp`, `.ck`, at the end of the struct):
 
-| Place | x86-64 | AArch64 | Today |
-|---|---|---|---|
-| prologue | `mov r13,[r14+cycles] ; sub r13,[rbx+ic_base]` | `ldr x23,[x21,#cycles] ; ldr x17,[x19,#ic_base] ; sub x23,x23,x17` | same count, other offset |
-| first IMARK of a block | nothing (p = 0); p := c(0) | nothing | `inc` / `adds` |
-| checked IMARK, p > 0 | `add r13,p ; jge stub` (add+jcc fuse) | `adds x23,x23,#p ; b.ge stub` | 2 / 2 |
-| checked IMARK, p = 0 (after a bridge) | `test r13,r13 ; jns stub` | `cmp x23,#0 ; b.ge stub` | 2 / 2 |
-| unchecked (CONT) | `add r13,p`, or `lea r13,[r13+p]` with flags live | `add x23,x23,#p` | 1 / 1 |
-| UAM_OP_COST | `add r13,reg` (or `add r13,[rbp+k]` spilled) | `add x23,x23,xN` | new |
-| stop stub | no undo (the register is the stop point already) | no undo | `dec` / `sub` removed |
-| bridge before | `mov rax,[rbx+ic_base] ; lea rax,[rax+r13+p] ; mov [r14+cycles],rax ; add qword [r14+icount],k` | `ldr x17,[x19,#ic_base] ; add x17,x17,x23 ; add x17,x17,#p ; str x17,[x21,#cycles]` + icount (3) | 3 / 3 |
-| bridge after | `mov r13,[r14+cycles] ; mov rcx,[r14+icount_stop] ; mov [rbx+ic_base],rcx ; sub r13,rcx` ; p := 0 | `ldr x23,[x21,#cycles] ; ldr x16,[x21,#icount_stop] ; str x16,[x19,#ic_base] ; sub x23,x23,x16` | 4 / 5 |
-| chained EXIT | `add qword [r14+icount],k ; add r13,p ; jge out` | icount (3) ; `adds x23,x23,#p ; b.ge out` | `test ; jns` / `tbz` |
-| any other way out (epilogue, fault, BREAK) | `add r13,p` and the icount add on that path, then the shared epilogue | the same | |
-
-`k` is the number of IMARKs since the last place the instruction count was written, a
-translate-time constant: a block is straight-line with guarded exits, so both p and k
-are known at every point. The instruction count leaves the hot register on a cycle
-hart: it is written where the run loop or C can read it (bridges, exits), never per
-instruction.
+| Place | x86-64 | AArch64 |
+|---|---|---|
+| where the cycles live | `r13` = `cycles - stop` | `x23` = `cycles - stop` |
+| where the instruction count lives | memory: `add qword [r14+icount],k` where it must be settled | `x14` (`CNT`), caller-saved: stored before and reloaded after every C call |
+| first IMARK of a block | nothing; `cp` := its cost | nothing |
+| checked IMARK, `cp` = 1 | `inc r13 ; jge stub` | `adds x23,x23,#1 ; b.ge stub` |
+| checked IMARK, `cp` > 1 | `add r13,cp ; jge stub` | `adds x23,x23,#cp ; b.ge stub` |
+| checked IMARK, `cp` = 0 (after a bridge) | `test r13,r13 ; jns stub` | `cmp x23,#0 ; b.ge stub` |
+| unchecked (CONT) | `add r13,cp` (`lea` with flags live) | `add x23,x23,#cp` |
+| `UAM_OP_COST` | `add r13,reg`; two instructions from a spilled temp | `add x23,x23,xN` |
+| stop stub | no undo (the register is the stop point); the count settled | the same |
+| bridge before (`cyc_flush`) | `cycles = ic_base + r13 + cp`, the count settled | the same, `cycles` through `x16` (past a scaled offset's reach) |
+| bridge after (`cyc_reload`, the reloading rebase) | `r13 = cycles - icount_stop` | the same |
+| chained EXIT | the count settled; `add r13,cp ; jge out` (`cp` 0: `test ; jns`) | the count settled; `adds ; b.ge` |
+| any other way out | `cyc_settle`: `cp` and `ck` added, then the shared epilogue | the same |
 
 Why the stop point is exact: at a checked IMARK i the register is `start(i) - stop`
 (previous static costs added, dynamic costs added where they ran, a bridge's reload
 included), and the stub is taken exactly when `start(i) >= stop`, the interpreter's
-test. Every observable place (a bridge, an exit, a stop) sees `start + p` or `start`, as
-the interpreter's eager add does. On the default path the stop test is untouched.
+test. **Departures from the plan's table, as landed:**
 
-**Form A (check, then add):** `test r13,r13 ; jns stub ; add r13,c(i)` on x86-64 (one
-uop more per checked instruction than today); `tbz x23,#63,stub ; add x23,x23,#c` on
-AArch64 (`tbz` reaches 32 KiB and a block's code may be 64 KiB, `CBUF_MAX`,
-`src/exec/jit_impl.h:158`, so a far stub needs `cmp ; b.ge`). Simpler than L, slower.
+- `inc` where the pending cost is one (C0's figures: `add r13,1` missed the per-kernel
+  bar, `inc` met it).
+- **Repend at joins after a bridge.** A bridge sits on a slow path (an inline access's
+  miss, a guarded call); its path settles `cp` and `ck` before the call, the path that
+  skipped it does not, so after the call the bridge's path takes them back (`cyc_after`,
+  `sub r13,cp` and the count's subtraction) and the two join with the same pending
+  state.
+- **The timeline is brought up by its readers, not at bridges.** At a ratio other than
+  1 the scheduler counts a shadow of the hart's time (`uam_cycle_node.tl`, sched.h). C4
+  moved the shadow at every bridge through wrappers (`jit_brc_*`) that called a 128-bit
+  division; that cost the 8051 fuzz target a quarter of its throughput (C5). Since C5b
+  (`a5c3880`) native code and its bridges leave the shadow behind; the run loop brings it
+  up when native code returns, and every reader a bridge can reach brings it up first:
+  `uam_clock_now`, `uam_device_now` and a clock change, through `uam_machine_time_sync`
+  (`src/include/uam/machine_core.h`). The wrappers are gone; both emitters call the
+  `jit_br_*` bridges of the instruction clock.
+- **A guarded constant COST right before an EXIT under the same guard is folded into
+  that EXIT's pending cost** (`edd5640`, `jit_cost_folds`): the taken branch's cost is
+  added on its exit's way out only. The 6502's, AVR's, PIC's and CIP-51's branch costs
+  fold; the Z80's do not (its writes come between the COST and the exit).
+- **The spent path calls `jit_br_refill`.** A cycle translation's chained exit whose hop
+  budget is spent calls the refill bridge (19.6, 3), which gives the next budget from the
+  settled count or refuses where `chain_check` would stop, and jumps back to the hop if
+  it gave one. Cycle form only; the instruction clock's spent path is as before.
+- The plan's sub-choice for the instruction count: on AArch64 `x14`, as C0 recommended by
+  instruction count; on x86-64 the memory add, which C0 measured as free there.
 
-**Form P (per block):** no per-instruction work. The static cost of a run of
-instructions is added once where it ends (folded into the chain test: `add r13,S ; jge
-out`), and a check `cmp r13,-R ; jge slow` stands at the block's entry and at the first
-IMARK after each bridge or COST, R being the static cost from there to the start of the
-run's last checkable instruction: if the deadline cannot fall inside, nothing more is
-checked. The slow path stops at that IMARK if `start >= stop` (as L does, so an exit
-request from a bridge still stops before the next instruction); otherwise it returns to
-the run loop with the pc of that instruction, and the run loop runs the rest of the block
-on the interpreter, which stops exactly. Deadlines fall inside a block once per timer
-event, so the slow path is rare. Fastest in principle; the most emitter work, and a block
-lifted at a mid-block pc after every deadline.
+**What C0 measured, and the rule** (2026-12-15, at `7176d64`). The prototype (in a
+throwaway worktree, not landed) built L, A and P in both emitters on a unit-cost cycle
+hart and measured them on x86-64 (Ryzen 9 7950X, `taskset -c 4`, 11 interleaved rounds,
+medians; the xbench kernels at 2000 rounds; the 19 OS variants; "pa" averages four
+placements of the runner's code). AArch64 was decided by instruction counts and checked
+for correctness under user-mode emulation: no AArch64 hardware was available.
 
-**What C0 measures, and the rule.** C0 (19.17) builds L, A and P in a throwaway worktree
-on x86-64 (and on AArch64 hardware if there is any; without it, AArch64 is decided by
-instruction counts and checked for correctness under user-mode emulation, as step 4's
-float stages were), and measures a unit-cost cycle clock against the instruction clock
-on the same build:
+| Against the instruction clock | Kernels, 12 ISAs (96) | OS variants (19) | Fuzz havoc rv32 / 8051 |
+|---|---|---|---|
+| prototype with no form / `7176d64` (default hart) | 1.0007, worst 1.023 (pa) | 1.0084, worst 1.025 (pa) | 0.997 / 1.012 |
+| **L, `inc` at `cp` = 1** | **1.0156, worst 1.091 list/x86 (pa)** | 1.0102, worst 1.020 (pa) | 0.998 / 0.985 |
+| L with `add r13,1` | 1.024, worst 1.120 matmul/lx106 | 1.013, worst 1.039 | |
+| A: check, then add | 1.069, worst 1.180 matmul/pic32mx | 1.028, worst 1.098 | 0.995 / 0.973 |
+| P: one check per block, slow path on the interpreter | 0.922, worst 1.083 (pa) | 0.997 (pa) | 0.994 / 1.008 |
 
-- `tools/xbench.sh --per-kernel --times` and `--os`, the kernels of every ISA with a
-  reference board;
-- the fuzz throughput A/B (`tests/fuzz/throughput.py`, 15 to 20 interleaved rounds,
-  medians) on `rv32-ref` and on the 8051 fuzz target (`tests/firmware-mcs51/fuzztarget.c`);
-- two sub-choices: the instruction count at exits as a memory add (above) or, on
-  AArch64, in the free caller-saved register `x14` (`jit_a64.c:52-53`: x14 and x15 stay
-  free; saved around bridges by the flush), and the deadline cache of 19.6 against
-  recomputing it per block.
+The rule (L if within 5 % geometric mean and no kernel over 10 %; P only if L misses) took
+L. P is faster than the instruction clock itself (it drops the per-instruction check) but
+lifts a block at a mid-block pc after every deadline and needs the most emitter work.
+Emitted bytes, L over the instruction clock in the prototype: x86-64 1.067, AArch64 1.172
+with the count in memory; as landed with `x14` (C4), +6.7 % and +8.5 %. A deadline cache against recomputing the
+deadline per block: within noise either way (the run loop is reached once per unchained
+exit, not per block), so none was built.
 
-**Take L if it is within 5 % of the instruction clock (geometric mean) and no kernel is
-more than 10 % slower; take P only if L misses and P meets it; A only if neither builds
-cleanly on AArch64.** 5.4 expected "about neutral"; this is the number that says so. The
-prototype is not landed; its figures go into this section.
+**Proof by construction that nothing changes without a cycle clock, as checked.** The
+emitter branches on `j->cyc` at translate time, once per IMARK, bridge and exit; the
+instruction-clock branch is the code as it was, textually. An instruction-clock hart's IR
+is as before (19.5), so the same emitter sees the same input and emits the same bytes.
+`uam_jit_run` is as before (the cycle entry, `uam_jit_run_cycles`, shares inline parts
+with it and its object was checked by disassembly). Checked at every stage: the
+emitted-code check of 18.5 identical on every default row; the identity gate; the bench.
 
-**C0's figures (2026-12-15, at `7176d64`).** The prototype: L, A and P in both emitters,
-chosen at JIT creation by an environment switch, on a unit-cost cycle hart (`cycles` =
-`icount` at every native entry; the native code keeps `cycles - stop` in r13/x23 and
-writes the instruction count at bridges and exits, k). It put `cycles` at the end of
-`uam_cpu` so that no offset native code uses moved. Correct on both hosts: `test_jitdiff`
-with the time pin, 125300 checks per form (P's mid-block slow paths, which need the run
-loop, skipped there: 617 on x86-64); the identity gate's 176 files under each form equal
-to the instruction clock's (AArch64: the cross build under user-mode emulation, equal to
-x86-64's too); with the form unset, the gate and the emitted-code check identical to
-`7176d64`. Speed on x86-64 (Ryzen 9 7950X, `taskset -c 4`, 11 interleaved rounds,
-medians; the xbench kernels built at 2000 rounds; the 19 full-length OS variants); "pa"
-marks a figure averaged over four placements (dead pads of 0, 0x1C0, 0x640, 0xA80 bytes
-in the runner, geometric mean of the four ratios); a ratio above 1 is slower:
-
-| Against | Kernels, 12 ISAs (96) | AVR kernels (8) | OS variants (19) | Fuzz havoc rv32 / 8051 | 8051 plain |
-|---|---|---|---|---|---|
-| form unset / `7176d64` (default hart) | 1.0007, worst 1.023 (pa) | 1.0014 | 1.0084, worst 1.025 os-mips-h4, MIPS 1.018 (pa) | 0.997 / 1.012 | 0.999 |
-| L, `inc r13 ; jge` at p = 1 / unset | **1.0156, worst 1.091 list/x86** (pa) | 1.0068, worst 1.018 | 1.0102, worst 1.020 os-ppc-m4 (pa) | 0.998 / 0.985 | 1.002 |
-| L as tabled, `add r13,1 ; jge` / unset | 1.024 (104 with AVR), worst 1.120 matmul/lx106, 1.113 crc/rv32 | in the 104 | 1.013, worst 1.039 | | |
-| A / unset | 1.069 (104), worst 1.180 matmul/pic32mx | in the 104 | 1.028, worst 1.098 os-ppc | 0.995 / 0.973 | 0.880 |
-| P / unset | 0.922, worst 1.083 list/thumb (pa) | 0.991 | 0.997, worst 1.010 (pa) | 0.994 / 1.008 | 1.199 |
-
-The unmarked rows are at one placement (pad 0). L with the table's `add r13,1` misses the
-per-kernel bar (two kernels over 10 %); the same form with `inc r13` where p is 1 (one
-byte shorter, the same flags for `jge`) meets it: 1.0149 over all 104 kernels, no kernel
-over 10 % (the worst, list/x86, at 1.091 placement-averaged), OS 1.010, the 8051 fuzz
-target within 1.5 % (havoc 0.985, i2s 0.987, trim 0.986). A misses. P is faster than the
-instruction clock itself (it drops today's per-instruction check) and meets the bar too.
-**The rule takes L** (with `inc` where p = 1). The default hart's cost is the
-prototype's: run-time switches in the run loop and in `uam_jit_run`; with the run-loop
-switches it was 1.019 on the OS variants (MIPS 1.042), without them 1.008 (MIPS 1.018),
-the rest of the default figures within noise; the instantiation per form at compile time
-(19.6) is what keeps the default path free of them.
-
-Emitted bytes (`--stats` code bytes over the emitted-code check's 63 runs, geometric mean
-of each run's ratio to the instruction clock; bytes per block over all of them):
-
-| Host | Instruction clock | L | A | P |
-|---|---|---|---|---|
-| x86-64 | 1481 per block | 1.067 (`inc`; 1.072 with `add`), 1583 | 1.077, 1581 | 0.933, 1499 |
-| AArch64 | 1341 per block | 1.172, 1573 | 1.154, 1541 | 1.022, 1488 |
-
-The two sub-choices. **The instruction count at exits:** the memory add costs nothing
-measurable on x86-64 (form L with the chained exit's `add qword [r14+icount],k` left out:
-crc/rv32 0.096 s either way, against 0.103 s for the `add r13,1` encoding); on AArch64 it
-is three instructions (`ldr ; add ; str`, 12 bytes) at every exit, stop stub and bridge,
-against one `add x14,x14,#k` with x14 (plus a store before and a load after each bridge,
-x14 being caller-saved), most of AArch64's 17 % growth against x86-64's 7 %: x14 is the
-cheaper choice there by instruction count (no AArch64 hardware here to time it). **The
-deadline cache:** against today's deadline, form L with the cache 1.0004 on the kernels and
-1.0006 on the OS variants, with the 128-bit multiply and divide recomputed per block
-0.9993 and 1.0004: within noise either way (the run loop is reached once per unchained
-exit, not per block).
-
-**Proof by construction that nothing changes without a cycle clock.** The emitter
-branches on `x->cycles` once per IMARK, bridge and exit *at translate time*; the
-instruction-clock branch is the present code, textually unchanged. An instruction-clock
-hart's IR is unchanged (19.5), so the same emitter sees the same input and emits the
-same bytes. The interpreter and the run loop are instantiated per form at compile time,
-and the instruction-clock instantiation is today's body. Checked, not assumed: the
-emitted-code check of 18.5 (block bytes and `--stats`'s code bytes,
-`src/runner/runner.c:3211-3215`) is identical on every gate row in every stage; the gate;
-the bench within noise.
-
-**The rebase and a bridge that changes time.** Today `ic_rebase` reconstitutes the
-absolute count from the register and does not reload `cpu->icount`, so a bridge that
-wrote the count would be overwritten at the next flush. On a cycle hart the after-bridge
-sequence *reloads* `cpu->cycles` (the table above; four instructions on x86-64 as today,
-four on AArch64 against five), so whatever a bridge adds to `cpu->cycles` takes effect
-before the next stop test: a stall (19.10), a rate change's restart of the hart's epoch
-(which moves no count, 19.11). The instruction clock's rebase does not change: no bridge
-of a default board changes the count.
+**The reloading rebase.** On a cycle hart the code after a bridge reloads `cpu->cycles`,
+so whatever a bridge adds to the hart's time takes effect before the next stop test: a
+stall (19.10), an exit request. The instruction clock's rebase is unchanged.
 
 ### 19.8 Idle and spin
 
-**One hart, idle.** As today (`run.c:1192-1202`, `idle()` `run.c:971-1011`), on the
-timeline: the hart's time jumps to `cyc(next timer)`, the first of its cycles at or past
-the timer; idle cycles are counted for `--stats`; the stall-round count, the livelock and
-deadlock stops and the host bridge's shortening of a skip are unchanged and read root
-ticks. The WAIT instruction costs what its table says (`test_core.c:2028`'s "WAIT took
-one tick" pins the instruction clock and stays as it is; a cycle-clock twin pins the
-table's cost).
+**One hart, idle.** As before on the timeline: the timeline skips to the next timer, and
+the hart catches up to `first(now)`, the first of its cycles at or past the timeline;
+those cycles are its idle cycles (`uam_hart_idle_cycles`, `--stats`). Catch-up happens
+whenever the timeline is ahead of the hart: an idle skip, a skip of the host bridge or of
+a link node, the start of a run, a restore from a hook (`uam_cycle_catch_up`, inline when
+nothing moved). The stall count, the livelock and deadlock stops and the host bridge's
+shortening of a skip are unchanged and read root ticks. A WAIT instruction costs what its
+table says; the Z80's HALT costs 4 T-states, then the hart idles.
 
-**Several harts, idle: each hart catches up.** On a cycle machine a hart that waits, with
-no wake, has its time set to its slice deadline (19.9: the round's end or the next timer,
-whichever first) and gives up the slice. It costs nothing, its time keeps up with the
-others', and its wake is seen at its own time, not one round of the others' quanta later
-(today's behaviour, which stays on the instruction clock). When a whole round retired
-nothing, the machine skips to the next timer as today (`run.c:1429-1444`).
-Deterministic: the catch-up target is a function of the timer list and the round, both
-guest state.
+**Several harts, idle: each hart catches up.** On a cycle machine a hart that waits with
+no wake has its time set to its barrier (19.9: the round's end or the next timer,
+whichever first), counted idle, and gives up its turn. When a whole round retired nothing
+and no hart woke, the machine skips to the next timer as the instruction clock does.
+Deterministic: the catch-up target is a function of the timer list and the round.
 
-**Spin skipping** (`src/exec/spin.c`, `run.c:1250-1280`). On a cycle hart the pass is
-evaluated first (`uam_spin_fixed` already runs one pass on a copy of the register file,
-`spin.c:110-190`); the evaluation also sums the pass's cost, static and dynamic. With the
-state fixed, every pass costs the same, so `k = (deadline - cycles) / pass_cost` whole
-passes are added at once: `k * pass_cost` to `cpu->cycles`, `k * n_guest` to
-`cpu->icount`. Dynamic costs in a pass are allowed (a Z80 `JR NZ,$` is taken every pass).
-The deadline already holds the instruction bound, so the skip never passes an instruction
-limit (`pass_cost >= n_guest`). With several harts the skip stops at the slice end, as
-today, so no other hart's write is skipped over. Nothing else changes: the candidate test,
-the give-up count, `UAM_SPIN_SKIP=0`.
+**Spin skipping** (`src/exec/spin.c`, step 6b of the run loop). On a cycle hart the pass
+is evaluated first (`uam_spin_fixed` runs one pass on a copy of the register file), and
+its cost, static and dynamic, summed (`uam_spin_pass_cost`). With the state fixed every
+pass costs the same, so the passes that start before the deadline are added at once:
+their cost to `cpu->cycles`, their instructions to `cpu->icount`. The deadline already
+holds the instruction bound, so the skip never passes an instruction limit. Nothing else
+changed: the candidate test, the give-up count, `UAM_SPIN_SKIP=0`. Measured: the 8051's
+`SJMP $` for 10^8 instructions takes 0.004 s with skipping against 1.72 s without.
+
+**Z80 jump-to-self loops are never skipped, on any clock.** Every Z80 instruction adds
+its opcode fetches to R, so a `JR $` or `DJNZ $` pass writes a register and
+`uam_spin_candidate` refuses it (`JR $` for 10^8 instructions: 2.31 s with skipping on,
+2.30 s off). Skipping them needs a wider spin detection (a register advanced by a constant
+per pass), which 19.1 leaves outside step 6 and which would touch the default path; the
+user accepted it as it is (19.21). The loop's time is pinned without skipping
+(`selftest-cycles` on the Z80).
 
 **What the threaded runner (step 9) will read.** A machine, not a hart, is the unit of
-threading (5.8). A cycle machine keeps, as plain fields of its run state, the two numbers
-step 9 will publish atomically: its **floor**, the timeline tick every hart has reached
-(the start of the current round, or of the part of it before a timer), and its
-**promise**, the next timer's `when`. Both are functions of guest state at a round
-boundary, so publishing them later changes nothing a run computes.
+threading (5.8). A cycle machine's two numbers step 9 has to publish are its **floor**,
+the least of its harts' ticks (what the `timeline` record saves, 19.13), and its
+**promise**, the next timer's `when` (the scheduler's head). Both are functions of guest
+state at the end of a round. Step 6 added no field for either: the floor is computed where
+it is needed (`floor_of`, `src/exec/run.c`), the promise is read from the timer list.
 
 ### 19.9 Several harts on cycle clocks
 
-Stage C8, after the checkpoint (decision 1).
+Stage C8 (decision 1), `43abf3a`. The cycle form of the turn runner is `run_smp` under
+`UAM_RUN_CYCLES` in `src/exec/run.c`; the instruction clock's turn runner and run loop
+are untouched (their objects as before).
 
-**Rounds of time.** On a cycle machine the turn runner (`run_smp`, `run.c:1369-1448`)
-runs rounds of `--quantum` **root ticks**, not instructions: round n covers the timeline
-`[n q, (n+1) q)`. Each hart, in hart order, runs from its own time to its slice deadline,
-`min(round end, next timer)`. **A timer is a barrier:** no hart passes it, every hart
-reaches it, then it fires, then the round goes on. Interrupts it raises are seen by each
-hart at its own time of the timer. Harts' times differ by at most one quantum.
+**Rounds of time.** A round covers `--quantum` **root ticks** (default 4096): when a round
+begins (no hart running) its end is `(now / q + 1) q`, held in the run state's
+`slice_left`. Each hart in hart order runs from its own time to its **barrier**,
+`min(round end, time limit, next timer)`, in its own cycles (`first(barrier)`). **A timer
+is a barrier:** no hart passes it; after every hart has had its turn, what is due where all
+of them stand fires (`uam_sched_run_due_to` at the floor, the least of the harts' ticks),
+and the round goes on if the floor is short of its end. The time limit stops the run when
+the floor reaches it. The instruction limit only stops a run, mid-turn, never ends a turn,
+so cuts do not move the interleaving (a MIPS delay slot may pass it by one, the rest of
+the limit saturating at 0).
 
-**What a shared device sees** (decision 2). Inside the round, hart 0 has run to the
-round's end before hart 1 starts, so hart 1 may touch a device at an earlier time than
-hart 0 did. The machine's timeline is kept **monotone**: it is the latest time any hart
-has shown it (at an access, a bridge, a slice end), and a device on the root or on a node
-reads that. A device on a hart's own clock reads that hart's count. So a device never
-sees time go back (every lazy device computes `now - last`, unsigned), the error is
-bounded by the quantum, and the order of accesses inside a round is the turn order, which
-is what it is today.
+**As landed, beyond the plan:**
 
-**Per-hart devices.** A board joins each hart's local timer device (the LAPIC, a CLINT
-slot, the ARM generic timer, MIPS Compare live in the ISA module or a device) to that
-hart's clock where it wants that hart's time; the ISA modules' counters read
-`cpu->clock`, which is the hart's own clock (19.14).
+- **The barrier is read again mid-turn,** as timers are armed and cancelled, not only at
+  round boundaries: a timer a device arms in a hart's turn is a barrier at once. Every arm
+  happens at a deterministic point of the hart's own instruction stream, so this does not
+  depend on the backend or the cut (pinned, 19.16).
+- **The part of the round before a timer is not saved:** it is `min(round end, next
+  timer)`, both restored.
+- **A timer may fire one tick late against its own `when` at an unlike ratio:** it fires
+  with the timeline at the latest time a hart has shown it, which at 2/3 can be a tick
+  past the floor (the hart's first cycle past tick 1000 is at tick 1001).
+- **A hart after the first in a round reads the timeline as the first left it** (the
+  monotone timeline below); one that runs past it moves it on.
+- **A reservation (LR/SC, LL/SC) is dropped at each turn's end** (when the hart reaches its
+  barrier or waits), as the instruction clock drops it at a slice end.
 
-**What stays.** A reservation is dropped at a slice end (`run.c:1419`); the stall count
-is rounds in which no hart retired an instruction; `-n` counts every hart's instructions
-(each hart's run gets the rest as an instruction bound, 19.6); the record of where the
-round stands is in snapshots (19.13).
+**What a shared device sees** (decision 2). Inside a round hart 0 has run to its barrier
+before hart 1 starts, so hart 1 may touch a device at an earlier time than hart 0 did.
+The timeline is kept **monotone**: every hart of such a machine is followed through its
+shadow (at ratio 1 too), never below `lo`, the timeline as its turn began; a device on the
+root or on a node reads that. A device on a hart's own clock reads that hart's count. So
+a device never sees time go back, the error is bounded by the quantum, and the order of
+accesses inside a round is the turn order. The machine's `cycle` slot names the running
+hart's clock (`uam_cycle_node.cur`), so the readers of 19.7 bring up that hart's shadow.
+A stall lengthens the time of the hart that mastered the access; a rate change takes a
+cycle clock's epoch at its hart's own time.
 
-**What the speculative runner (step 13) relies on**, and step 6 guarantees: a hart's
-cycles depend only on what it ran, the stalls of its own accesses and catch-ups to
-deadlines computed at round boundaries; its clock state is three plain words in its
-`uam_cpu` and its clock (`cycles`, `icount`, the epoch), cheap to copy per slice; and an
-epoch ends at the next timer, as a slice does here.
+**Per-hart devices.** A board joins each hart's local timer device to that hart's clock
+where it wants that hart's time; the ISA modules' counters read `cpu->clock`, the hart's
+own clock (19.14). RISC-V `mcycle` reads the hart's clock where it has one of its own
+(`940cce8`).
 
-**Unlike harts at unlike rates** (`rv32-mips-test` with two cycle clocks, `tests/mixed/`)
-are the case the rounds of time are for; a test board holds it (19.16).
+**What stays.** The stall count is rounds in which no hart retired an instruction; `-n`
+counts every hart's instructions; where the rounds stand is in snapshots (19.13).
+
+**What the speculative runner (step 13) relies on,** and step 6 gives: a hart's cycles
+depend only on what it ran, the stalls of its own accesses and catch-ups to barriers that
+are functions of guest state; its clock state is a few plain words (`cycles`, `icount`,
+its clock's epoch and shadow); and a turn ends at the next timer, as an epoch would.
+
+**Unlike harts at unlike rates:** `rv32-mips-test` takes `-o clock=unit` and, with it,
+`-o mips-div=N`, the MIPS hart's clock at 1/N of the root (`57020bd`); its rows run at one
+rate and at two (19.16).
 
 ### 19.10 Stall, and the time of an access
 
-**Time of an access stays what it is:** the accessing hart's time after its instruction
-was counted, now the instruction's start plus its static cost and the dynamic costs
-already run. On a cycle clock with unit cost that is today's number, which keeps the
+**The time of an access stayed what it was:** the accessing hart's time after its
+instruction was counted, now the instruction's start plus its static cost and the dynamic
+costs already run. On unit cost that is the instruction clock's number, which keeps the
 equivalence of 19.16. Step 10 replaces "plus its static cost" by "plus the access's
-offset": in form L that is the flush's immediate `p` becoming the offset, nothing more.
+offset": in form L that is the flush's immediate `cp` becoming the offset.
 
-**`uam_device_stall(dev, cycles)` takes effect on a cycle clock** (decision 6;
-`src/machine/seal.c:720-725` is a no-op today): it adds `cycles` of the accessing hart's
-clock to that hart's `cpu->cycles` (the master is in the access record, 16.3; a stall
-from a tool's access or a device's DMA does nothing). The interpreter reads `cpu->cycles`
-directly; both JITs reload it after the bridge (19.7). The rest of the instruction, its
-later accesses and the next stop test see the stalled time. On the instruction clock it
-stays ignored, which `tests/unit/test_clock.c:266-277` pins.
-
-Why here and not in step 10: the reload after a bridge is the cycle form's rebase anyway
-(it costs nothing more than today's), so step 10 would otherwise change the cycle
-clock's emitted code a second time; the semantics is the one 16.6 wrote; and the call is
-already the contract and already in the skills' device example
-(`skills/ember-dev-build/references/examples/reg_stride.c`). What stays for step 10 is
-what needs offsets: a stall at the cycle of the access, and a DMA stealing cycles from a
-hart that made no access.
+**`uam_device_stall(dev, cycles)` takes effect on a cycle machine** (decision 6;
+`src/machine/seal.c`): it adds `cycles` of the accessing hart's clock to that hart's
+`cpu->cycles` (the master is in the access record; a stall from a tool's access or a
+device's DMA does nothing). The interpreter reads `cpu->cycles` directly; both JITs reload
+it after the bridge (19.7). The rest of the instruction and the next stop test see the
+stalled time. On the instruction clock it stays ignored (`tests/unit/test_clock.c` pins
+it); `test_cycles` pins it on a cycle clock. What stays for step 10 is what needs offsets:
+a stall at the cycle of the access, and a DMA stealing cycles from a hart that made no
+access.
 
 ### 19.11 The clock tree at run time: rate changes and exact rescale
 
-Nodes change ratio and gate after sealing (decision 7). **A change at root tick T** of
-node X's ratio (`uam_clock_node_set`) or gate:
+Nodes change ratio, gate and parent after sealing (decision 7). **A change at root tick
+T** (`uam_sched_change`, called by `uam_clock_node_set`, `uam_clock_gate` and
+`uam_clock_node_set_parent` through one try, `node_try` in `src/machine/clock_node.c`):
 
-1. X and every clock below it take a new epoch at T: `c0 = count(T)` under the old ratio
-   (the partial cycle in progress restarts at T, as the header states), `t0 = T`. A
-   cycle clock below takes its epoch at its hart's own time with `c0 = cpu->cycles`.
-2. Every armed timer on X or below keeps its `due` (a count of its clock, which did not
-   move) and gets `when = tick(due)` under the new epoch. The affected timers are taken
-   out and put back in order of (new `when`, old position), so ties keep their order:
-   exact, deterministic, and independent of how the list was built.
-3. A gated clock's count stands; its timers park (`when` = `UAM_SCHED_TIME_MAX`, still in
-   the list, still saved) and are converted again when the gate opens.
-4. Each hart whose clock is X or below is asked to leave its block
-   (`uam_cpu_request_exit`), so the run loop computes its deadline in the new ratio.
-5. A setting that would make a clock below faster than the root, or close a gate above a
-   hart's clock, is refused with `UAM_ERR_INVALID` and changes nothing; the device that
-   asked decides what its register reads back. Gating a hart's clock is power
-   management, not step 6's; a core's sleep is its WAIT (19.8).
+1. A setting equal to the current one is a no-op: no epoch is taken, the cycle in
+   progress goes on.
+2. The setting is checked first for every clock below the node and every hart's clock
+   below it; a setting that would make a clock faster than the root, leave a term beyond
+   64 bits, close a gate above a hart's clock, or name a parent of another machine or
+   below the node is refused with `UAM_ERR_INVALID`, logged at the debug level (it is the
+   guest's doing), and changes nothing; the device that asked decides what its register
+   reads back.
+3. T is the timeline's now after it is brought up to the asking access's time
+   (`uam_machine_time_sync`). The node and every clock below it take a new epoch at T:
+   `c0 = count(T)` under the old ratio (the cycle in progress restarts at T), `t0 = T`. A
+   cycle clock below takes its epoch at its hart's own time, `(tick(cycles), cycles)`
+   (equal to T with one hart).
+4. Every armed timer on the node or below keeps its `due` and gets `when = tick(due)`
+   under the new epoch; the affected timers are taken out in list order and put back in
+   order of (new `when`, old position), so ties keep their order.
+5. A stopped clock's count stands; its timers park at `UAM_SCHED_PARKED` (`UINT64_MAX`,
+   sched.h), still in the list and still saved, and are converted again when the gate
+   opens. The plan named `UAM_SCHED_TIME_MAX`, which the timeline reaches: a parked
+   timer would have fired at the horizon (`test_limits` caught it).
+6. Each hart whose clock is below the node is asked to leave its block, so the run loop
+   computes its deadline in the new ratio.
 
 Cost: a walk of the timer list per change; a change is a guest register write, not a hot
 path.
@@ -5687,580 +5717,364 @@ path.
 counts the cycles of its clock, and a clock's count is continuous across a change, so
 `now - last` stays right with no code in the device. **Devices with a fixed input rate**
 (PIT, ACPI PM, HPET) convert root ticks with a constant: a board that wants them to follow
-a clock places them on a node of their rate whose ratio never changes, which they already
-allow (`uam_device_set_clock`). The LAPIC's `bus_hz` parameter stays the LAPIC's.
+a clock places them on a node of their rate whose ratio never changes. The LAPIC's
+`bus_hz` parameter stays the LAPIC's.
 
 **Who changes a node:** a board's clock-controller device, in its write op; an ISA module
 through `cpu->clock`'s parent where an architecture has a clock register. No reference
-board has either in step 6; the tree is exercised by a test device (19.16).
+board does either in step 6: the CIP-51's clock-control register is not modelled, and
+`mcs51-ref` places its timer prescaler as a fixed node (19.12). The tree is exercised by
+`test_clock_tree` (19.16).
 
 ### 19.12 Cost tables for the ISAs, and the devices on those boards
 
 **Which ISAs** (decision 3): the five 8-bit families, every model, whose documents give a
-cycle count per instruction and whose firmware counts on it; the proving set (the 8051
-and cip51, the Z80) first.
+cycle count per instruction; the proving set (the 8051 and CIP-51, the Z80) first.
 
-| ISA, models | Unit | Dynamic costs | Source | Device that counts cycles on its board |
+| ISA, models | Unit | Dynamic costs | Source | Device that counts cycles on `clock=cycle` |
 |---|---|---|---|---|
-| 8051, 8052 | machine cycle (12 oscillator periods): 1, 2 or 4 | none | the MCS-51 family user's manual, instruction set table (oscillator periods per instruction) | Timer 0/1 (`devices/mcs51_timer.c`) on the hart's clock: one count per machine cycle, as the core counts |
-| cip51 | system clock | taken conditional branches (the "n/m" entries) | the CIP-51 instruction set summary of the data sheets of parts with that core | the same timers, on the system clock or a /12 node per the model |
-| Z80 (nmos, cmos) | T-state | JR cc, DJNZ, CALL cc, RET cc taken; LDIR/LDDR/CPIR/CPDR/INIR/INDR/OTIR/OTDR repeating | the Z80 CPU user manual's T-state counts | the CTC (`devices/z80_ctc.c`) on the hart's clock: its prescaler of 16 or 256 counts T-states, as the part's does |
-| AVR (e, eplus, xm, xt, rc) | clock | branches and skips taken (1/2/3 by the size of what is skipped); per-core columns for loads, stores, calls, returns, PUSH/POP | the AVR instruction set manual's per-core cycle columns | the gptimer on the hart's clock (`boards/avr_ref.c:122`) |
-| 6502 (nmos, 2a03, 65c02) | clock | branch taken (+1, +2 crossing a page), indexed reads crossing a page (+1), 65C02 decimal ADC/SBC (+1) | the 6500 family programming manual's cycle appendix; the 65C02's data sheet for its differences | the gptimer (`boards/m6502_ref.c:106-107`) |
-| PIC (baseline, mid, enhanced, pic18) | instruction cycle (4 oscillator periods) | skips taken (2, 3 for a two-word PIC18 instruction), PIC18 conditional branches taken | the instruction set summaries of the data sheets of each core family | the gptimer (`boards/pic_ref.c:134`) |
+| 8051, 8052 | machine cycle (12 oscillator periods): 1, 2 or 4 | none | the MCS-51 family user's manual, instruction set table | Timer 0/1 (`devices/mcs51_timer.c`) on the hart's clock: one count per machine cycle |
+| CIP-51 | system clock | taken conditional branches, +1 under the branch's condition | the CIP-51 instruction set summary of the data sheets of parts with that core | Timer 0/1 on a node `timer.clock` at a twelfth of the system clock (the prescaler at reset) |
+| Z80 (nmos, cmos) | T-state | JR cc and DJNZ +5, CALL cc +7, RET cc +6 taken; a repeating block instruction +5 each time it repeats | the Z80 CPU user manual's T-state counts | the CTC (`devices/z80_ctc.c`) on the hart's clock: its prescaler of 16 or 256 counts T-states |
+| AVR (e, eplus, xm, xt, rc) | clock | a taken branch +1, a skip +1 per word skipped; per-core columns for loads, stores, calls, returns, PUSH/POP | the AVR instruction set manual's per-core cycle columns | the gptimer on the hart's clock |
+| 6502 (nmos, 2a03, 65c02) | clock | a taken branch or BBR/BBS +1, +1 more to another page; an indexed read crossing a page +1; 65C02 decimal ADC/SBC +1 | the 6500 family programming manual's cycle tables; the W65C02S data sheet | both gptimers |
+| PIC (baseline, mid, enhanced, pic18) | instruction cycle (4 oscillator periods) | a skip that skips +1 (on PIC18 the skipped second word runs as a one-cycle NOP: the table's 3 over two instructions); a PIC18 branch taken +1; a PCL write +1 on a one-cycle instruction (static where the address is constant, computed through an FSR or BSR); an enhanced-core indirect access to program memory +1 | the instruction set summaries of each family's data sheets | the gptimer on the hart's clock (the baseline model has none) |
 
-Every module's comment that "instruction timing (every instruction is one tick of
-virtual time)" is not modelled (`isa/avr8/avr_system.c:10-13`,
-`isa/m6502/m6502_system.c:9`, `isa/mcs51/mcs51_system.c:11-12`, `isa/z80/z80_system.c:8`,
-`isa/pic8/pic_system.c:12-13`) becomes "modelled on a cycle clock, per the model's column;
-on the instruction clock, one tick". The 6502 lifter's dummy reads of page-crossing
-indexed modes (`m6502_lift.c:16-17`) stay out: their *time* is charged, the extra
-*access* is bus timing.
+**Approximations recorded per ISA** (each a reading of the manual or a rule where it says
+nothing; the C5, C6 and C7 rows of 19.17 have their commits):
+
+- **Every ISA: interrupt entry costs 0 cycles.** The manuals give the clocks of taking an
+  interrupt (the 8051's hardware call takes two machine cycles); no table charges them,
+  and no self-test's interrupt count depends on them. An encoding a model lacks (a debug
+  stop) costs 1.
+- **8051:** 0xA5 (undefined, a debug stop) costs 1.
+- **CIP-51:** the clock-control register that sets the timers' prescaler is not modelled;
+  the timers stay at a twelfth.
+- **Z80:** DD/FD forms are the main table's figure plus 4, the (IX+d) operand forms 19,
+  their INC/DEC 23; CB 8, (HL) 15, BIT (HL) 12; DDCB 23, BIT 20; a prefix that does
+  nothing 4; an undefined ED 8; JP cc 10 both ways; HALT 4.
+- **AVR:** AVRxm loads one clock less below 0x1000 (I/O); AVRrc's "a/b" read as below
+  0x40 / not; DES 1 after a DES word in program memory; SPM 1; AVRxt's extra clocks for
+  data reads from NVM-mapped space are not modelled.
+- **6502:** the NMOS undocumented opcodes and the 65C02's unused ones by stated rules;
+  JAM, WAI and STP 2; the W65C02S read-modify-write abs,X 6 (+1 crossing). The dummy reads
+  of page-crossing indexed modes stay out: their *time* is charged, the extra *access* is
+  bus timing.
+- **PIC:** the mid-range OPTION and TRIS, which its table lacks, and the enhanced core's
+  0x0040 NOP form cost 1; a skip that writes PCL charges no skip.
+
+Every module's comment that instruction timing is not modelled became "modelled on a
+cycle clock, per the model's column; on the instruction clock, one tick", but for
+`isa/pic8/pic_system.c`'s header comment, which still lists it as not modelled (19.22).
+The 8051's and the CTC's device headers say what a count is on either clock. The 8051
+serial port's baud timing stays unmodelled.
 
 **How each is tested** (three ways, each catching what the others cannot):
 
-1. **A cycle pin per ISA** (`tests/unit/test_cycles_<isa>.c`): every opcode, every model,
-   run alone on a cycle-clocked one-hart machine, its time compared with a table the
-   test transcribes itself from the same document, each dynamic case on both paths. Two
-   transcriptions, written apart, catch a misread entry in either.
-2. **A firmware self-test that measures with the board's own timer:** start it, run a
-   fixed sequence (branches taken and not), stop, compare the count with the sum worked
-   out by hand from the manual and written in the source; then a delay loop calibrated in
-   cycles must end in the documented number of timer interrupts. Built with the tree's
-   toolchains (`as31`, `sdasz80`, `avr-gcc`, `sdas6500`, `gpasm`, all on the build
-   machine); each is a new identity row on both backends.
-3. **Interpreter = JIT in time** and **cut-anywhere** (19.16), on those rows.
+1. **A cycle pin per ISA** (`tests/unit/test_cycles_<isa>.c`): every opcode or first
+   word, every model, run alone on a cycle-clocked one-hart machine on both backends, its
+   time compared with a table transcribed apart from the lifter, by another agent from
+   the same documents (`tests/unit/cycles_*_manual.inc`, their reading rules in each
+   file's header), each dynamic case on both paths. The 8051's two transcriptions agreed
+   on all 255 defined opcodes; one W65C02S entry was corrected by hand from the
+   per-opcode matrix. Checks: Z80 615371, CIP-51 46216, AVR 2952425, 6502 115688, PIC
+   2117584 (6332916 at every word). Each pin also checks what its board's clock options
+   build.
+2. **A firmware self-test that measures with the board's own timer** (`selftest-cycles`
+   per family, in `tests/firmware-<isa>/`): a fixed sequence timed by the timer, compared
+   with a sum worked out by hand per line in the source, and a delay loop calibrated in
+   cycles that must end in a documented number of timer interrupts (the 8051: 134 machine
+   cycles, a loop of 2067 with 10 interrupts; the Z80: 1136 T-states timed at two phases,
+   7618 with 10 interrupts; the CIP-51: 169 clocks run 12 times; AVR, 6502 and PIC per
+   model). Built with the tree's toolchains; each is a set of identity rows on both
+   backends and through snapshots.
+3. **Interpreter = JIT in time** and **cut anywhere** (19.16), on those rows.
 
-The 8051's timer header (`include/uam/dev/mcs51_timer.h:10-11`, "one per tick of virtual
-time (one per instruction)") becomes "one per cycle of its clock: a machine cycle when the
-board joins it to the hart's clock". The 8051 serial port's baud timing stays unmodelled
-(`include/uam/dev/mcs51_serial.h:9-11`).
+**The reference boards** (decision 4) stay on the instruction clock by default. Each
+8-bit board takes `-o clock=insn|cycle|unit` (`insn` the default) and `-o osc=HZ`:
 
-**The reference boards** (decision 4) stay on the instruction clock by default: each
-8-bit board takes `-o clock=insn|cycle|unit` (`insn` the default) and `-o osc=HZ` (its
-oscillator, the root's rate, with a documented default per board). `cycle` places the
-hart's cycle clock with the model's divider and table and joins its timers to it; the
-cycle runs are new identity rows. `unit` places a cycle clock at the root's own rate,
-charging one cycle per instruction, and leaves every device where it is: the brick of
-the equivalence check (19.16). Every single-hart board of the gate (reference and test
-boards, `x86_64-test` included) takes `-o clock=insn|unit` from C3; the multi-hart ones
-from C8.
+| Board | `osc` default on `cycle` | The hart's clock on `cycle` | Devices joined to it |
+|---|---|---|---|
+| `mcs51-ref` | 11059200 (the classic serial-rate crystal) | `hart0.clock` at the model's divider (`uam_mcs51_osc_per_cycle`: 12, or 1 on the CIP-51) | Timer 0/1; on `cip51` a node `timer.clock` at 1/12 of the root |
+| `z80-ref` | 4000000 | `hart0.clock` at the root's rate | the CTC |
+| `avr-ref` | 16000000 | `hart0.clock` at the root's rate | the timer |
+| `6502-ref` | 1000000 | `hart0.clock` at the root's rate | both timers |
+| `pic-ref` | 4000000 | `hart0.clock` at a quarter of the root (the instruction cycle) | the timer |
+
+`osc` sets the root's rate on every clock; without it `insn` and `unit` keep the
+machine's default rate, so the default rows do not move. A model with no column refuses
+`clock=cycle`. `unit` places a cycle clock at the root's own rate, charging one cycle per
+instruction, and leaves every device where it is: the brick of the equivalence check
+(19.16). Every stock board takes `-o clock=insn|unit` through `uam_board_clock_option`
+(`uam/boards.h`; `x86_64-test` through `x86_64-ref`'s build), the boards of several harts
+since C8: each hart gets `<hart>.clock`.
 
 ### 19.13 Snapshots
 
 - **Default bricks: no byte moves.** No new record, field or flag; the format stays
-  version 4 (`src/machine/snapshot.c:25-41`); the `sched` and `smp` records as they are.
+  version 4 (`src/machine/snapshot.c`); the `sched` and `smp` records as they were.
+  Checked by writing default snapshots with the old and the new runner and comparing them
+  byte for byte, and by restoring each in the other.
 - **A machine with a cycle clock or a node** (and only such a machine):
-  - its brick list holds `timeline`, `cycle-clock` and `clock-node` bricks (4.9's list
-    takes any type);
-  - one record per clock other than the root, `clock/NAME`: epoch (`t0`, `c0`), ratio
-    (`mul`, `div` as set), gate, and for a cycle clock the hart's `cycles`;
-  - `timeline` in place of `sched`: the timeline's now and floor (the `sched` record's
-    "now minus the first hart's icount", `snapshot.c:815-819`, means nothing when harts
-    count time apart);
-  - `rounds` in place of `smp` on several harts: the hart whose slice it is, the round's
-    end tick, the part of the round before a timer, whether any hart ran
-    (`snapshot.c:820-840` is the instruction form);
-  - a timer saved by its owner gains a `u16` index of its clock among the machine's
-    clocks, so restore arms it on that clock with its `due` (`uam_state_put_timer`,
-    `src/core/state.c:132-150`; the reader re-arms in rank order as now, `:311-335`).
-    The state writer and reader stay bound to the machine's one scheduler
-    (`include/uam/state.h:124`, `:134`).
-- **The header's** `u64 pc, u64 icount, u64 now` (`snapshot.c:33`) keeps its layout:
-  `now` is the timeline's.
-- **Cut anywhere.** A snapshot between blocks, at an instruction limit inside a block
-  (19.6's convergence stops between instructions) or from a pc hook restores to the same
-  continuation; pinned per stage (19.16).
+  - its brick list holds `timeline`, `cycle-clock` and `clock-node` bricks, so a snapshot
+    of a cycle machine is refused by an instruction-clock machine and the other way round
+    (the brick types differ);
+  - one record per clock other than the root, `clock/NAME`: the epoch (`t0`, `c0`), the
+    ratio as set (`mul`, `div`), the gate, the parent's index (0 the root), and for a cycle
+    clock the hart's `cycles`; restore re-derives and validates every clock before any
+    timer is armed;
+  - `timeline` in place of `sched`: the timeline's now and its floor (the least of the
+    harts' ticks; with one hart, now);
+  - `rounds` in place of `smp` on several harts: the hart whose turn it is, the round's
+    end (0: not begun), whether a hart retired an instruction in it (the running hart's
+    work so far included, when a pc hook takes it mid-turn); the part of the round before
+    a timer is not kept (19.9);
+  - every saved timer gains a `u16` index of its clock among the machine's clocks and its
+    `u64` due (`uam_state_put_timer`, `src/core/state.c`), so restore arms it on that clock
+    with its due; the reader re-arms in rank order as before.
+- **The header's** `u64 pc, u64 icount, u64 now` keeps its layout: `now` is the timeline's.
+- **Cut anywhere.** A snapshot between blocks, at an instruction limit inside a block, or
+  from a pc hook restores to the same continuation, on one hart and on several (19.16).
 
 ### 19.14 Consumers: what each reads after step 6
 
 | Consumer | Instruction clock | Cycle machine: what a user sees change |
 |---|---|---|
-| `-n/--max-insns` (`machine.h:376-377`) | instructions | instructions, exact (19.6) |
-| `--quantum` (`runner.c:1880`) | instructions per slice | root ticks per round (19.9) |
-| `--max-ticks`, `max_time` (`runner.c:2958-2961`) | ticks | root ticks |
-| `--max-stall` (`run.c:952-962`) | rounds retiring nothing | the same |
-| fuzz `iter_insns`, `boot_insns`, `r->insns` (`fuzz/harness.c:1066-1088`) | instructions | instructions; a fuzz timeout is still `INSN_LIMIT` or `TIME_LIMIT` |
-| throughput "instructions per exec" (`tests/fuzz/throughput.py:269-283`) | derived | derived, the same meaning |
+| `-n/--max-insns` | instructions | instructions, exact (19.6) |
+| `--quantum` | instructions per slice | root ticks per round (19.9); its help says so |
+| `--max-ticks` | ticks | root ticks |
+| `--max-stall` | rounds retiring nothing | the same |
+| fuzz `iter_insns`, `boot_insns`, a run's instructions | instructions | instructions; a fuzz timeout is still an instruction or time limit |
+| throughput "instructions per exec" (`tests/fuzz/throughput.py`) | derived | derived, the same meaning |
 | `--trace-after`, `@ICOUNT`, `--snapshot-at`, `--log-pc`, count breakpoints | instructions | instructions |
-| trace and history stamps (`icount=`, `run.c:284-336`, `src/runner/trace.c:32`) | instructions | instructions; no new field (rule 5) |
-| exit lines, `cpu N: icount=` (`runner.c:3279-3280`) | as today | ` cycles=N` added for a hart on a cycle clock |
-| `--stats` (`runner.c:3197-3215`) | as today | per hart: cycles, idle cycles |
-| monitor `icount`, `time`, `runfor`, `step` (`src/monitor/monitor.c:1480-1487`, `:1741-1747`; `monitor_instr.c:422-473`) | as today | `time` is the timeline; `runfor` root ticks; `step` instructions; `hart` shows cycles |
-| gdb limits and steps (`src/debug/gdbstub.c:862-907`) | instructions | instructions |
-| rules `delay=N` (`src/machine/rules.c:789`) | ticks, on the scheduler | root ticks, through `uam_clock_arm` on the machine's clock (C1) |
-| console scripted input, stream stamps (`src/machine/backend.c:223-227`) | patterns; ticks | patterns; root ticks |
-| real-time pacing (`src/host/hostloop.c:268-315`) | ticks at `--realtime` TPS | root ticks at that rate; its rate still from the option (`TODO.md:77-79`, not step 6's) |
-| link node (`src/machine/world_link.c:69-70`, `src/core/link.c`) | the machine's clock | the root; the idle promise and delivery read the timeline (C1 moves them onto clock calls) |
+| trace and history stamps (`icount=`) | instructions | instructions; no new field |
+| `-d`: the `cpu N:` line of each hart (machines of several harts) | `icount=N` | ` cycles=N` added for a hart on a clock of its own (`5af360d`); a one-hart `-d` has no such line |
+| `--stats` | as before | `stats: hart N cycles=N idle cycles=N` for a hart on a clock of its own (`e046e9f`) |
+| monitor `icount`, `time`, `runfor`, `step`, `hart` | as before | `time` is the timeline; `runfor` root ticks; `step` instructions; `hart` shows no cycles (19.22) |
+| gdb limits and steps | instructions | instructions |
+| rules `delay=N` | ticks | root ticks, through `uam_clock_arm` on the machine's clock (`737898d`) |
+| console scripted input, stream stamps | patterns; ticks | patterns; root ticks |
+| real-time pacing (`src/host/hostloop.c`) | ticks at `--realtime` TPS | root ticks at that rate, through clock calls (`d7aa6dd`); its rate still from the option (TODO) |
+| link node (`src/core/link.c`) | the machine's clock | the root, through clock calls (`b2aafe1`; `uam_clock_skip_to`, `uam_clock_next_other`) |
 | devices | ticks | the count of the clock the board joins them to |
-| MIPS Count, PPC TB/DEC, ARM CNTPCT, AVR32 COUNT, Xtensa CCOUNT, x86 TSC | the machine clock | the hart's clock: cycles (and MIPS's half rate, PPC's `tb_div`, as parameters of the module) |
-| RISC-V `mcycle`, `minstret` (`isa/riscv/rv_system.c:155-167`) | both instructions | `mcycle` the hart's cycles (C8), `minstret` instructions |
-| MIPS Random (`mips_system.c:437`), x86 SMM `io_icount`, `hook_fired_icount`, `last_fetch_fault_icount`, `stall_icount` | instructions | instructions: "no instruction in between" holds as today |
+| MIPS Count, PPC TB/DEC, ARM CNTPCT, Xtensa CCOUNT (`cpu->clock`) | the machine clock | the hart's clock: its cycles (MIPS's half rate, PPC's `tb_div` as before) |
+| RISC-V `mcycle`, `minstret` (`isa/riscv/rv_system.c`) | both instructions | `mcycle` the hart's clock where it has one of its own (`940cce8`), `minstret` instructions |
+| MIPS Random, x86 SMM `io_icount`, `hook_fired_icount`, `last_fetch_fault_icount`, `stall_icount` | instructions | instructions: "no instruction in between" holds as before |
 | spin skip | instructions | instructions and the pass's cost (19.8) |
 | snapshot header | first hart's pc, icount, now | the same, `now` the timeline |
 
-### 19.15 What must not move, and how it is measured
+The plan put ` cycles=N` on the exit line and a `hart` field in the monitor; what landed
+is above.
 
-**Must not move, in any stage:** every default board's console, `-d` output and state
-digest (the identity gate, `tools/identity.sh base REF`: its 35 rows on both backends,
-70 runs, and the rows step 5 added: 88 runs and 176 files at `f210378`, 18.5); the
-emitted code of every gate row and OS variant (the emitted-code check of 18.5, which step
-5's stage 0 built: 63 runs and 126 files at `f210378`); the device
-pins (`tests/unit/test_device_pins.c`, `device_pins.txt`, which advance time through the
-scheduler); the snapshot format version and every record name and byte of a default
-machine; the speed of a default board: `tools/xbench.sh --per-kernel --times` and `--os`
-within noise, the fuzz throughput A/B on `rv32-ref` within 2 % (17.13's method); the 5
-SMP rows' interleaving; the meaning of every instruction count on every machine.
+### 19.15 What did not move, and the bars as measured
 
-**Bars for a cycle-clocked hart** (new): unit-cost cycle clock within 5 % (geometric
-mean, no kernel over 10 %) of the instruction clock on the bench (19.7); the 8051 fuzz
-target on a cycle clock within 5 % of its instruction-clock throughput.
+**Did not move, in any stage:** every default board's console, `-d` output and state
+digest (the identity gate, `tools/identity.sh base REF`: 176 files at C0, 260 at C8 and
+C7b with the rows step 6 added); the emitted code of every default gate row (the
+emitted-code check of 18.5: 126 files at C0, 168 at C8); the device pins; the snapshot
+format version and every record name and byte of a default machine; the five default SMP
+rows' interleaving; the meaning of every instruction count on every machine. Where a
+stage added rows (the cycle and unit rows), the reference refuses them and the gate
+reports them as different files; each stage named them.
 
-**Every stage passes:** `meson compile -C build`; `meson test -C build`; the identity gate
-identical but for rows the stage lists (none of the default rows moves in any stage); the
-emitted-code check; the device pins; the `headers` test; the bench and fuzz A/B against
-REF; `skills/tests/run-tests.sh` where a stage touches a template or a device header;
-from C3, the unit-cost equivalence (19.16); from C5, the new cycle rows. Stages that touch
-AVR32 or big-endian Xtensa code check them by hand (16.12's note).
+**Default speed, per stage** (against the commit it started from; OS images over four
+placements from C2 on, kernels, fuzz rv32 havoc): within noise in every stage but two
+regressions of code placement. C2 cost the MIPS OS images 1.5 % (0.5 % after `815530b`)
+and C4 another 1.6 %, with every hot function byte for byte the same and every `--stats`
+counter equal: the hot
+functions of the executor, the bus and the MIPS module lay in four objects far apart in
+the order archive extraction gave them, and every object added between them moved them
+against each other. `815530b` took the node table off the machine's hot layout (C2's data
+part); `a37448d` placed the hot path in one group of sections, ordered, with `UAM_HOT(key)`
+(`src/include/uam/hot.h`: 37 marks on the run loop, the JIT's entry, bridges and linking,
+the translation cache, the bus's slow paths, the scheduler's next deadline and MIPS's TLB,
+translation and exception code; about 24 KiB). After it the MIPS OS images ran at 0.992
+of `e10ea17` and moving the whole group changed their time by about 1 % at most. The
+group needs an ELF link with the default GNU link script, which sorts `.text.sorted.*`;
+other linkers were not tried, and on Mach-O the macro does nothing (untested). After
+`a37448d` every stage's default figures were 0.987 to 1.009 on the OS images and
+0.998 to 1.005 on fuzz rv32 havoc.
+
+**How it was measured.** `tools/xbench.sh --per-kernel --times` and `--os`, `taskset -c
+4`, interleaved rounds, medians; the fuzz throughput A/B (`tests/fuzz/throughput.py`, 12
+interleaved rounds). A finding of the placement work (`a37448d`): byte-identical copies
+of one runner file time differently, ±1.5 % per file on the MIPS OS image (of nine copies,
+one 8 % slower), stable over runs, decided by the physical pages the file got; no number of
+rounds removes it. From then on each side pooled at least four fresh copies of its runner.
+
+**Bars for a cycle-clocked hart** (19.7's rule: unit cost within 5 % geometric mean of the
+instruction clock, no kernel over 10 %; a fuzz target on a cycle clock within 5 % of its
+instruction-clock throughput), as measured:
+
+| Measure | Figure | Bar |
+|---|---|---|
+| JIT, `clock=unit` over `insn`, kernels | 1.012 (C4), 1.008 (C5b); worst 1.09 to 1.11 on 2 ms kernels, 0.98 to 1.01 on recheck | met |
+| JIT, `clock=unit` over `insn`, OS images | 1.020 (C4), 1.019 (C5b); worst 1.029 to 1.034 | met |
+| interpreter, `clock=unit` over `insn` | 1.133 (five kernels and an OS image, worst x86 1.184) | the bar is the JIT's; not met on the interpreter |
+| four harts, `clock=unit` over `insn`, JIT (`bench-*.elf -o cpus=4`) | rv32 1.022, PowerPC 1.033, x86-64 1.041 (the interpreter 1.30, of which 1.22 is its single-hart cycle form) | no bar names several harts |
+| 8-bit kernels on `clock=cycle` over the default | Z80 1.029 (worst 1.066), AVR 1.013 (1.039), 6502 1.037 (1.080), 65c02 1.022 (1.056); PIC has no kernel variant | met |
+| fuzz, `clock=cycle` over `insn`: 8051 | havoc 0.97 to 1.00, i2s 0.97 to 0.99, trim 0.97 to 0.98 (C5 before C5b: 0.72, 0.74, 0.55) | met |
+| fuzz: AVR | havoc 0.981, i2s 0.992, trim 0.989 | met |
+| fuzz: PIC | 1.008, 0.988, 0.989 | met |
+| fuzz: 6502 | havoc 0.945, i2s 0.939, trim 0.985 at the shipped layout; averaged over eight paddings at the chained exits, havoc 0.963, i2s 0.957 (C7 before C7b: 0.906, 0.938, 0.961) | havoc at the bar within noise; i2s below it |
+| fuzz: Z80 | havoc 0.94 to 0.95, i2s 0.96 to 0.98, trim 0.91 to 0.96 over the sets of C6b and C7b (C6 before C6b: 0.52, 0.82, 0.93) | accepted by the user as they are (19.21) |
+
+The Z80 and 6502 targets are dear on a cycle clock because translation is most of an exec
+there and the cycle form's translation is about 3 % dearer (its code 7 % larger), and
+because their taken branches' COSTs cost about 3 % (folded into the exit on the 6502 since
+C7b, 19.7). The Z80 target's library code shares a 64-byte line with a variable it writes
+every exec, so the blocks of its page are translated again every exec on both clocks
+(19.22). The 6502 target alone moves 0.92 to 1.00 on the instruction clock with a few
+bytes of padding at each chained exit.
 
 ### 19.16 Tests
 
-- **Pins first** (C0), recorded from the unchanged tree: `test_jitdiff` compares, beside
-  `icount` (`tests/unit/test_jitdiff.c:338`), the clock's now and the time of every
-  device access (a recording device) on random programs; a cut-anywhere test
-  (`tests/unit/test_cut.c`) runs each single-hart gate row whole and cut at seeded points
-  (instruction limits inside blocks, snapshots taken and restored, pc hooks) and compares
-  the end state.
-- **The clock tree** (`tests/unit/test_clock_tree.c`, C2): exactness of `count`/`tick`
-  against a reference in arbitrary precision over random ratios; random sequences of rate
-  changes and gates with armed timers, firing times compared with the reference, ties in
-  order; snapshot round trip with pending timers on several clocks; the refusals (faster
-  than the root, a gate above a hart, `set_hz` on a node).
-- **The cycle core** (`tests/unit/test_cycles.c`, C3): a test ISA module's table with
-  costs 1 to 4095 and dynamic costs; deadlines inside a multi-cycle instruction (the
-  instruction finishes, the next stops); the instruction bound's convergence (`-n 1`,
-  `-n` of each value up to a block's length); idle catch-up to a timer between two cycle
-  edges; spin skips with dynamic costs; stalls; interpreter against both JITs on all of
-  it.
-- **Unit-cost equivalence** (from C3 on the interpreter, C4 on the JITs): every
-  single-hart gate row with `-o clock=unit` gives the same console and the same `-d`
-  (less the new `cycles=` field) as the row on the instruction clock: per-hart time at one
-  cycle per instruction is today's time, so this checks the whole cycle path, deadlines,
-  idle, spin and devices included, against 30 known rows on both backends. Rows whose
-  guest reads `mcycle` are listed if C8's change reaches them.
+- **Pins first** (C0, from the unchanged tree): `test_jitdiff` compares, beside `icount`,
+  the clock's now after every run and the time of every device access on random
+  programs; `test_cut` (suite `cut`, one test `cut-NAME` per single-hart gate row, 39
+  rows) runs each row whole and cut at seeded points (instruction limits inside blocks,
+  snapshots taken and restored, pc hooks, backend switches) and compares stop reason,
+  status, pc, count, now, console, `-d` and state digest.
+- **The clock tree** (`tests/unit/test_clock_tree.c`, C2): count and tick against a
+  256-bit reference, at whole dividers too; random trees under random changes, gates and
+  reparenting against a tick-by-tick model, firing times and tie order; snapshot round
+  trips with pending timers on several clocks; the refusals. `test_seal` the fit rules.
+- **The cycle core** (`tests/unit/test_cycles.c`, from C3): costs 1 to 4095 and dynamic
+  costs; deadlines inside a multi-cycle instruction; the instruction bound's convergence
+  and anchoring, by whole blocks and refilled (C5b, C6b, C7b); idle catch-up between two
+  cycle edges; spin skips with dynamic costs; stalls; the readers that bring the timeline
+  up; rounds of several harts (barriers at quanta 7 to 4096 and rates 1/2 and 2/3, a
+  timer past a round's end, a catch-up of one cycle, both waiting, a stall, a rate change,
+  monotone reads, cuts, restores and hook snapshots); every case on both backends.
+- **The JIT against the interpreter in time** (`test_jitdiff`'s time part, C4): random,
+  pattern, long and ring blocks with random costs, guarded and computed COSTs, random
+  ratios, stalls and deadlines, chained runs, constants past 2^31 and 2^32.
+- **Unit-cost equivalence** (`tests/unit/test_unit_cost.c`, suite `cycles`, from C3 on
+  the interpreter and C4 on the JIT): every single-hart gate row with `-o clock=unit`
+  gives the same console and the same `-d` and every state record but those of time as
+  the row on the instruction clock; `cutu-NAME` runs the cut suite on unit cost. A row
+  that chooses its clock gets no twin.
 - **Per-ISA cycle pins and firmware rows** (C5 to C7, 19.12).
-- **Several harts** (C8): the SMP self-tests on unit-cost cycle clocks as new rows (a new
-  interleaving each, recorded once); `rv32-mips-test` with two harts at two rates;
-  per-hart idle (a waiting hart's wake time equals its timer); snapshots mid-round.
-- `test_core.c:2028` ("WAIT took one tick") and `test_clock.c:266-277` ("a stall
-  changes nothing") stay as pins of the instruction clock; each gets a cycle-clock twin.
+- **Several harts** (C8): the five SMP self-tests on `-o clock=unit` and `rv32-mips-test`
+  at one rate and at two, in the identity table and snapshot splits; `test_cut` for
+  several harts, whose seven rows' endings are pinned by digest (`test_cut --pin`), on
+  both backends and on AArch64; twenty runs of each SMP row give one digest.
+- `test_core.c`'s "WAIT took one tick" and `test_clock.c`'s "a stall changes nothing"
+  stay as pins of the instruction clock; `test_cycles` holds their cycle-clock twins.
+- **Mutants** per stage in a scratch worktree, single-line, each caught or argued
+  equivalent in the stage's row of 19.17.
 
-**Expected guest-visible changes: none on any default board, in any stage.** On a board
-that opts in: timers count cycles, so delay loops and timer-calibrated code take the
-documented time; the 8051's timers count machine cycles instead of instructions and the
-CTC T-states; ISA counters count cycles; idle harts catch up at once; several harts
-interleave by time, a round being `--quantum` root ticks. The cycle rows are new rows,
-recorded when they land.
+**Guest-visible changes: none on any default board, in any stage.** On a board that opts
+in: timers count cycles, so delay loops and timer-calibrated code take the documented
+time; the 8051's timers count machine cycles and the CTC T-states; ISA counters count
+cycles; idle harts catch up at once; several harts interleave by time, a round being
+`--quantum` root ticks. The cycle rows are new rows, recorded when they landed.
 
 ### 19.17 Stages
 
-**Landed one at a time on main,** each gated against the commit it starts from, each
-closed by at most one ABI version; **pins and the measurement first; a proving set of
-two ISAs, one static and one dynamic; a checkpoint before widening.** One behaviour
-change per commit: a stage that both adds a mechanism and switches something to it lands
-the mechanism first, unused. C0 starts on the tree step 5 left (19.1): the emitted-code
-check and the `--stats` additions it relies on are step 5's, and C0 builds neither.
+**Landed one at a time on main,** each gated against the commit it started from, each
+closing with its paragraph in this section (folded into the table below at C9). Order as
+landed: C0, C1, C2, C3, C4, C5, C5b, C6, C6b, (checkpoint), C7, C8, C7b, C9. C5b, C6b and
+C7b were not in the plan: each met a fuzz bar a stage before it missed. **Every stage
+passed:** `meson compile -C build`; `meson test -C build` (333 Ok and 1 expected fail at
+C0's start; 579 Ok and 1 expected fail at C7b); `tools/identity.sh base REF` and `code
+REF` identical but for the rows the stage added; the pins against REF's binaries; the
+device pins; `skills/tests/run-tests.sh` (157 passed); the default bench and fuzz A/B;
+the stage's own suites on an AArch64 cross build under user-mode emulation; single-line
+mutants in a scratch worktree.
 
-| Stage | Goal | Touches | Gate beyond the common | ABI / snapshot | Size | Stops on |
-|---|---|---|---|---|---|---|
-| **C0. Pins and measurement** | the pins of 19.16; forms L, A, P prototyped in a worktree and measured (19.7), not landed; uses step 5's emitted-code check and `--stats` | `tests/unit/test_jitdiff.c`, `tests/unit/test_cut.c`; a worktree | pins identical on two runs and on AArch64 (user-mode); the figures recorded in 19.7 | none / none | medium: ~700 lines of test | no form within the bar (to the user) |
-| **C1. Core plumbing, default only** | `cpu->cycles`; the timer's `clock` and `due`; rules, link node and host loop through clock calls, not the scheduler; the `sched.h` comment corrected; run loop and interpreter split into two instantiations, only the default one reachable | `include/uam/{cpu,clock}.h`, `src/core/{sched,state}.c`, `src/exec/{run,interp}.c`, `src/machine/rules.c`, `src/core/link.c`, `src/host/hostloop.c` | gate, emitted code, pins identical; bench within noise; fuzz A/B within 2 % | +1 (`uam_cpu`, `uam_timer` sizes) / none | small-medium | any default number moving |
-| **C2. The clock tree** | `uam_clock_node`, `_node_set`, `_gate`, `_rate`, `_parent`; epochs; exact rescale; `clock/NAME` records and timer clock indices; fit rules; works on instruction-clock machines | `include/uam/clock.h`, `src/core/sched.c`, `src/machine/{handles,seal,snapshot}.c`, `src/core/state.c` | `test_clock_tree`; `test_seal` refusals; gate identical | +1 / new records where nodes are placed | medium-large: ~900 + ~600 test | a rescale that is not exact against the reference |
-| **C3. The cycle clock on the interpreter** | `uam_cycle_clock`, `uam_hart_set_clock`, `_set_unit_cost`, `uam_hart_cycles`; IMARK cost, `UAM_OP_COST`, the builder's calls; the cycle run loop (deadline, instruction bound, idle, spin); stall real; `timeline` record; the JIT declines cycle harts (`UAM_JIT_INTERP`); `-o clock=insn\|unit` on single-hart boards; per-hart cycles in `--stats` | `include/uam/{ir,hart,device}.h`, `src/ir/{builder,verify,opt}.c`, `src/exec/{run,interp,spin}.c`, `src/machine/*`, `boards/*` | `test_cycles`; unit-cost equivalence on the interpreter for every single-hart row; gate identical | +1 / `timeline`, `clock/NAME` | large: ~1200 + ~800 test | equivalence failing on a row; a default number moving |
-| **C4. Both JITs** | the form C0 chose, x86-64 then AArch64 (one commit each), the reloading rebase | `src/exec/{jit,jit_x86,jit_a64}.c`, `jit_impl.h` | `test_jitdiff` in time; equivalence on the JIT; emitted code of default rows identical; the cycle bar of 19.15; AArch64 correctness under user-mode | none / none | large: ~500 per host + tests | the bar missed (to the user, with P's figures) |
-| **C5. Proving set 1: the 8051** | the 8051/8052 machine-cycle table (static only); `-o clock=cycle`, `-o osc=` on `mcs51-ref`; Timer 0/1 on the hart's clock; the cycle pin; `selftest-cycles` | `isa/mcs51/*`, `include/uam/isa/mcs51.h`, `boards/mcs51_ref.c`, `tests/unit/test_cycles_mcs51.c`, `tests/firmware-mcs51/` | new rows identical on both backends and through snapshots; the two default mcs51 rows identical | +1 (model config member) / none | medium | the firmware's hand sums and the table disagree with the manual's reading |
-| **C6. Proving set 2: the Z80 and cip51** | T-states with dynamic costs; the CTC on the hart's clock; cip51's taken branches; pins and firmware rows | `isa/z80/*`, `isa/mcs51/*`, `boards/z80_ref.c`, tests, `tests/firmware-z80/` | as C5; spin skips on `JR`-loops counted in time | none / none | medium | a dynamic-cost case the COST op cannot say |
-| **Checkpoint** | the mechanism reviewed on two unlike ISAs: the cost of the cycle path as measured, the API as two boards use it, what C5/C6 changed in 19.3 to 19.7 | this section | a note of every change; the user is asked only if a contract changed or a bar was missed | | | |
-| **C7. AVR, 6502, PIC** | the remaining tables, one ISA per commit group: pin, table, board option, firmware row | `isa/{avr8,m6502,pic8}/*`, their boards and tests | as C5 per ISA | +1 (model config members) / none | large | as C5 |
-| **C8. Several harts** | rounds of time, timers as barriers, per-hart catch-up, the monotone timeline, `rounds` record; `-o clock=unit` on multi-hart boards; `mcycle` reads cycles on a cycle clock (its own commit); `rv32-mips-test` at two rates | `src/exec/run.c`, `src/machine/snapshot.c`, `isa/riscv/rv_system.c`, boards, `tests/smp/`, `tests/mixed/` | SMP cycle rows recorded and stable across backends, cuts and repeated runs; default SMP rows identical | none / `rounds` | large | an interleaving that depends on the backend or the cut |
-| **C9. Docs and the record** | `docs/architecture.md` (time, the 8-bit timing lines `:850-902`), the clock guide, the skills' board template (a commented cycle-clock block), REDESIGN section 19 as landed, TODO | docs, skills, REDESIGN | `skills/tests/run-tests.sh`; `tests/build-external.sh` | none / none | small-medium | |
+| Stage | Commits | ABI | What it changed, and where it departed from the plan |
+|---|---|---|---|
+| **C0. Pins and measurement** | `dc0a4f8` jitdiff in time, `b1c3974` `test_cut`, `3896c45` | | The pins (19.16), identical on two runs and under AArch64; forms L, A and P prototyped and measured, L chosen (19.7). No ABI, layout or emitted-code change. |
+| **C1. Core plumbing** | `cb3755f` sched.h comment, `737898d` rules, `d7aa6dd` host loop, `b2aafe1` link node, `e528fcc` `cpu->cycles` and the timer's `clock`, `due`; `b7865d8` interpreter's two forms, `25fcf02` run loop's two forms; `e10ea17` | 59 | Rules, link node and host loop on clock calls (two core-side ones beside clock.h's: `uam_clock_skip_to`, `uam_clock_next_other`). The always-inline two-form loop moved the default's code; each cycle form became a unit of its own (19.6). Objects of `interp.c` and `run.c` disassemble as before. |
+| **C2. The clock tree** | `17c0e1d` node arithmetic, `d129628` nodes, fit rules, run-time refusals, `842d79f` records and timer clock indices; `7bdb306`; `815530b` nodes off the machine's hot layout | 60 | Beyond 19.3: `uam_clock_node_set_parent`; a setting equal to the current one a no-op; parked timers at `UINT64_MAX`; a root arm clears `clock`; `clock/NAME` carries the parent index. `815530b` moved the node table out of `uam_sched` to the end of `uam_machine` (no offset moved). |
+| **C3. The cycle clock on the interpreter** | `2398689` IR costs, `d3394c0` `run_cycles.c`, `6c1d65a` cycle clocks, `13db874` `-o clock=insn\|unit` and the `cycles` suite, `e046e9f` `--stats`, `a8a4180` inline deadline; `9936d62` | 61 | `uam_hart_idle_cycles` and `uam_board_clock_option` beyond the plan; `first` as `count(T-1)+1` (19.2); the guard as `uam_cost_dyn`'s argument; no deadline cache; the JIT declined cycle harts until C4. Unit cost on the interpreter 1.13 over the instruction clock (19.15). |
+| **C4. Both JITs** | `ff880e5` entry and bridges, `db69cf8` x86-64, `ae358a5` jitdiff in time and `cutu-` rows, `a55d45e` AArch64, `6a845e1` frameless bridges, `d2e2228` constants past 2^31; `c56af8d` | | Form L (19.7) with repend at joins, `x14` for the count on AArch64, `jit_brc_*` wrappers for a shadowed timeline (gone in C5b). The bar met (19.15). Default MIPS OS images 2 % slower: placement (19.15). |
+| **C5. The 8051** | `ef31f46` timing column, `7fb1eb6` table and pin, `f1a231c` board options, `be5eb6a` `selftest-cycles`, `77fbf38`, `dd4c0d6`; `0ec5313` | 62 | The CIP-51 got no column yet. Fuzz bar missed: 0.72 of the instruction clock's havoc. |
+| **Placement** | `a37448d` `UAM_HOT` | | The hot path grouped (19.15). |
+| **C5b. The 8051 fuzz bar** | `545f7ab` whole divider, `a5c3880` timeline brought up by its readers, `2c2d6c4` bound anchored, `061ee72`; `f64a39e` | | Havoc 0.97, i2s 0.99, trim 0.98. No time a guest sees moved; the cycle rows' code differs only in the bridges' names. |
+| **C6. The Z80 and the CIP-51** | `04d33ea` Z80 table, `a9d37c2` board options, `12e99e8`, `dfd3d4e` `selftest-cycles`; `045dae9` CIP-51 column, `600597f` board, `f35e343` `selftest-cycles-cip51`; `8d3727f` | | No Z80 config member; `UAM_MCS51_TIMING_CIP51` a new value without an ABI change. Z80 jump-to-self loops not skipped (19.8). Z80 fuzz havoc 0.52. |
+| **C6b. The Z80 fuzz bar** | `b67400c` bound by whole blocks, `d800cf0`; `8807978` | | Havoc 0.953 (0.941 in an earlier set), trim 0.931: havoc at the bar, trim below it. |
+| **Checkpoint** | | | No contract of 19.3 to 19.5 changed beyond what the stages' rows record; the Z80's fuzz figures and its unskipped loops were accepted by the user (19.21). |
+| **C7. AVR, 6502, PIC** | AVR `f63168a`, `19a8598`, `091f7e9`, `b69dfa2`; 6502 `53008d5`, `d7b207e`, `7505645`; PIC `24c481f`, `68a1e26`, `607dc3c`; `9c7e441` | 63 | Only the 6502 config gained a member; the approximations of 19.12. Fuzz AVR and PIC met; 6502 havoc 0.906 missed. |
+| **C8. Several harts** | `43abf3a` rounds, `5af360d` `-d` and `--quantum`'s help, `940cce8` `mcycle`, `57020bd` `rv32-mips-test`, `e0d4788` SMP rows and cut, `87b1ce5` `--pin`, `304f91f` edges; `39bde64` | | 19.9's departures. Seven SMP cycle rows give one digest on both backends, both hosts, cut by limits, snapshots and hooks, and over twenty runs each. |
+| **C7b. The 6502 fuzz bar** | `07689fb` chain budget refilled in native code, `edd5640` COST folded into its exit, `37c048d`, `7746f74` jitdiff harness, `dfbbd29`; `b8febd8` | | Run-loop entries per havoc batch 996608 to 282085. 6502 havoc 0.945 (0.963 averaged over layouts). `7746f74` fixed a harness flaw the longer spent path exposed on AArch64 (19.22). |
+| **C9. Docs and the record** | this section, the documents (19.20) | | |
 
-**C0 landed** (2026-12-15): the pins (`dc0a4f8`, `b1c3974`; the `cut` suite, one test
-per single-hart gate row, 39 rows), identical on two runs and under AArch64; the forms
-measured and L chosen (19.7, figures there); no ABI, layout or emitted-code change.
+The ABI moved five times (C1, C2, C3, C5, C7), as planned; no stage moved the snapshot
+format's version.
 
-**C1 landed** (2026-12-15, ABI 59): `cpu->cycles` and the timer's `clock` and `due`, each
-last in its struct; rules, the link node and the host loop on clock calls (two core-side
-ones beside clock.h's, `uam_clock_skip_to` and `uam_clock_next_other`); the `sched.h`
-comment corrected; the interpreter's cycle form built from `interp.c` in a unit of its own
-(`interp_cycles.c`) and the run loop's body in `run_loop.inc`, included twice, the cycle
-form unreachable. `interp.c`'s and `run.c`'s objects disassemble as before; the gate, the
-emitted code and the pins identical; bench and fuzz A/B within noise.
+### 19.18 Risks, and what became of them
 
-**C2 landed** (2026-12-16, ABI 60): clock nodes on any machine (`uam_clock_node`,
-`_node_set`, `_gate`, `_parent`, `_rate`, and `uam_clock_node_set_parent` beside them),
-their fit rules and run-time refusals; epochs and the exact rescale in the scheduler
-(`f6e0937`, `1511b6f`); `clock/NAME` records and each saved timer's clock index and count,
-written only where nodes are placed (`585f6b8`). `test_clock_tree` checks count and tick
-against a 256-bit reference, random trees under random changes, gates and reparenting
-against a tick-by-tick model, and snapshot round trips; `test_seal` the fit rules. Parked
-timers wait at `UINT64_MAX`, not `UAM_SCHED_TIME_MAX`, which time reaches. No in-tree
-board places a node; the gate, the emitted code and the pins identical.
+- **A path out of native code that forgets the pending cost or the count:** the jitdiff
+  in time and the unit-cost equivalence were the net, and the mutants of every JIT stage
+  (C4: 58 on two hosts) were all caught.
+- **The cycle path costs more than 5.4 expected:** on the JIT it did not on kernels and
+  OS images (19.15); on fuzz targets with heavy translation and short blocks it did, and
+  three stages beyond the plan were spent on it (C5b, C6b, C7b).
+- **The two forms of the run loop and interpreter move the default's code:** they did, and
+  were made units of their own (C1); placement moved the default MIPS OS images twice,
+  answered by grouping the hot path (19.15).
+- **A misread manual:** two transcriptions and a firmware measurement per ISA agreed after
+  the corrections each stage records.
+- **Several harts is new semantics:** its rows were recorded once and pinned; no
+  interleaving depends on the backend, the host, the cut or repetition.
+- **Timer struct growth:** the pins and fuzz A/B in C1 did not move.
+- **No AArch64 hardware:** correctness under user-mode emulation at every stage; speed
+  argued from instruction counts only (19.22).
 
-**C3 landed** (2026-12-16, ABI 61): instruction costs in the IR (an IMARK's static cost in
-its flag bits 4..15, `UAM_OP_COST` with or without a guard, `uam_lift_cycles`,
-`uam_cost`, `uam_cost_dyn`; `2398689`); the run loop's cycle form in a unit of its own,
-`run_cycles.c` (`d3394c0`); cycle clocks (`uam_cycle_clock`, `uam_hart_set_clock`,
-`uam_hart_set_unit_cost`, `uam_hart_cycles`, and `uam_hart_idle_cycles` for `--stats`),
-their fit rules, the timeline following the hart (counting its cycles at ratio 1,
-following them otherwise), deadlines at the first cycle at or past a tick, catch-up,
-spin passes at their own cost, real stalls, the JIT declining the hart, and `timeline`
-with the hart's cycles in its `clock/NAME` (`6c1d65a`); `-o clock=insn|unit` on every
-stock board and `x86_64-test`, and the `cycles` suite of unit-cost equivalence on the 39
-single-hart rows (`13db874`); `--stats` per hart (`e046e9f`); the deadline and catch-up
-inline, without a division at ratio 1 (`a8a4180`). As landed: the first cycle at
-or past T is `count(T - 1) + 1` (the `ceil` form of 19.6 is not its inverse below ratio
-1, e.g. 2/3 at T = 2); the guard of a dynamic cost is `uam_cost_dyn`'s argument (19.5's
-`uam_guard` does not exist); no deadline cache; a cycle machine's digest differs from the
-instruction clock's by its records of time, so the suite compares every other record and
-the regions. A machine of several harts with a cycle clock is refused at sealing (C8). The
-gate, the emitted code, the pins and default snapshots identical. Unit cost on the
-interpreter costs 13 % over the instruction clock (geometric mean of five kernels and an
-OS image, worst 18 % on x86): 19.15's 5 % bar is not met on the interpreter.
-
-**C4 landed** (2026-12-16): a hart on a cycle clock runs in native code on both hosts, form
-L of 19.7 (`ff880e5` entry and bridges unused, `db69cf8` x86-64 with the run loop's
-switch, `ae358a5` the JIT against the interpreter in time, `a55d45e` AArch64, `6a845e1`
-frameless bridges, `d2e2228` constants past 2^31 and 2^32). No ABI or snapshot change;
-`uam_jit` gains `cyc`, `cp` and `ck` at its end. As landed: the count pending at an IMARK
-(`cp`, and the IMARKs not yet in the instruction count, `ck`) is subtracted back where a
-path that called a bridge joins one that did not; a bridge on a timeline that shadows the
-cycles (ratio other than 1) goes through a wrapper that makes it follow first; on AArch64
-x14 holds the instruction count and every C call stores and reloads it; a COST from a
-spilled temp takes two instructions and none uses `lea`. test_jitdiff's time part (random,
-pattern, long and ring blocks with random costs, stalls and deadlines) passes on both
-hosts, test_cycles runs every case on both backends, `cutu-*` rows run the cut suite on
-unit cost; 58 single-line mutants all caught. The 19.15 bar is met on the JIT: unit cost
-over the instruction clock 1.2 % on the kernels (worst 9.3 %), 2.0 % on the OS images
-(worst 2.9 %). Emitted default code, the pins and identity unchanged; default speed
-within 0.5 % except the MIPS OS images at 2 %, a layout effect (the reference with the
-same code shift is as slow).
-
-**C5 landed** (2026-12-16, ABI 62): the 8051's machine cycles on a cycle clock. `ef31f46`
-the model's timing column (`uam_mcs51_config.timing`, last, in the struct's tail padding:
-its size, 32, and offsets unchanged; `UAM_MCS51_TIMING_NONE` or `_CLASSIC`, and
-`uam_mcs51_osc_per_cycle`, the column's divider); `7fb1eb6` the classic column, an opcode
-map in the lifter (`mcs51_cycles[column][256]`, room for C6's), set on the IMARK by
-`uam_cost` only where the block charges costs, and `test_cycles_mcs51`; `f1a231c`,
-`77fbf38` `-o clock=insn|cycle|unit` and `-o osc=` on `mcs51-ref`: on `cycle` the root is
-the oscillator (11059200 Hz by default, the classic crystal), `hart0.clock` its twelfth,
-the timer block on that clock; `dd4c0d6` the pin checks what the options build; `be5eb6a`
-`selftest-cycles` (a sequence of 134 machine cycles timed by Timer 0, summed by hand per
-line, and a delay loop of 2067 cycles ending in 10 Timer 0 interrupts), with rows on the
-8051 and 8052 models. The pin's table was transcribed apart from the lifter's, from the
-manual's instruction list rather than an opcode map: the two agree on all 255 defined
-opcodes, and the firmware's measurement agrees with both. As landed: the CIP-51 model
-names no column yet and `clock=cycle` refuses it; `osc` sets the root on every clock,
-and without it `insn` and `unit` keep the machine's default rate; 0xA5 is charged one
-cycle; interrupt entry costs no cycles (the part's hardware call takes two), which the
-firmware's interrupt count does not depend on; a row that chooses its clock gets no
-`cutu-` or `cycles-` twin. The identity gate's 176 files and the emitted code's 126 of
-c56af8d's rows are identical (8 and 4 new), and the cut, cycles and jitdiff output too.
-Default speed within noise: OS images x86 1.003, ppc 0.997, mips 1.007 (one of four
-placements 2 to 5 % slower; a reference padded to the same text addresses did not
-reproduce it); kernels 1.002; fuzz rv32 havoc 1.005. **19.15's 8051 fuzz bar is not
-met:** on `clock=cycle` the fuzz target runs at 0.72 of the instruction clock's havoc
-throughput (i2s 0.74, trim 0.55). Two parts of C3's and C4's mechanism make it: the
-timeline shadowing the hart's cycles at 1/12 (every bridge and helper call makes it
-follow; the same table at ratio 1 reaches 0.95 on havoc), and the instruction bound
-read as a time bound, which stops blocks part-way when costs exceed one, so blocks start
-at new pcs (251 translations against 78 on the same inputs). For the checkpoint.
-
-**C5b landed** (2026-12-16, ABI 62): the bar met. `545f7ab` a whole divider (num 1)
-follows by a multiply and finds a count by one 64-bit division (the values unchanged);
-`a5c3880` a shadowed timeline is no longer followed at every bridge (the `jit_brc_*`
-wrappers are gone): native code and bridges leave it behind, the run loop brings it up
-after native code, and the readers a bridge can reach (`uam_clock_now`, `uam_device_now`,
-a clock change) bring it up first; `2c2d6c4` the instruction bound, a time bound on a
-cycle clock, is set where it was reached rather than at every pass of the run loop, so a
-repeated input stops at the same pcs (the trim figure measured one timed-out input's new
-translations). No time a guest sees moves; the cycle rows' emitted code differs only in
-the bridges' names. `clock=cycle` over the instruction clock: havoc 0.97, i2s 0.99,
-trim 0.98 (were 0.70, 0.70, 0.54 measured again).
-
-**C6 landed** (2026-12-16, ABI 62): the Z80's T-states and the CIP-51's system clocks.
-`04d33ea` the Z80 table in the lifter (main and ED opcode maps; DD/FD the main figure plus
-4, the (IX+d) forms 19 and their INC/DEC 23; CB 8, (HL) 15, BIT (HL) 12; DDCB 23, BIT 20;
-a prefix that does nothing 4; an undefined ED 8), set on the IMARK where the block charges
-costs, and the dynamic costs as COSTs under the instruction's own condition before its
-exits: JR cc and DJNZ +5, CALL cc +7, RET cc +6, a repeating block instruction +5 each
-time it repeats; `a9d37c2`, `12e99e8` `-o clock=insn|cycle|unit` and `-o osc=` on
-`z80-ref` (on `cycle` the root is the oscillator, 4000000 Hz by default, `hart0.clock` at
-its rate charging the table, the CTC on that clock); `dfd3d4e` `selftest-cycles` (a
-sequence of 1136 T-states timed twice by the CTC at two phases, a delay loop of 7618
-T-states with 10 CTC interrupts, a JR spin counted in time), rows on both models;
-`045dae9` the CIP-51 column (`UAM_MCS51_TIMING_CIP51`, a new value of the existing
-member, no layout change; divider 1) and its taken branches, one clock more under the
-branch's condition (`mcs51_taken[column]`); `600597f` `clock=cycle` takes `cip51`: the
-hart counts system clocks at the oscillator's rate and Timer 0/1 a twelfth of them on a
-node `timer.clock` (the prescaler at reset; the clock-control register is not modelled);
-`f35e343` `selftest-cycles-cip51` (a sequence of 169 clocks run 12 times so a count of the
-/12 timer is exact at any phase: 173; a delay loop of 25003 clocks with 10 Timer 0
-interrupts) and the CIP-51 self-test on the cycle clock. Both pins were transcribed apart
-from the lifter (`cycles_z80_manual.inc`, `cycles_cip51_manual.inc`) and every opcode runs
-alone both ways on both backends (615371 and 46216 checks); 23 single-line mutants all
-caught. As landed: the Z80 models share one table, so its config gains no member (19.5's
-"each model config gains a member" not followed); interrupt acceptance costs no T-states
-on either ISA, as C5; HALT costs 4, then the idle catch-up. **Not met:** spin skipping on
-Z80 loops: every Z80 instruction advances R, so a JR or DJNZ self-loop writes a register
-each pass and `uam_spin_candidate` refuses it on any clock (`JR $` for 10^8 instructions
-2.31 s skipping, 2.30 s not; the 8051's `SJMP $` 0.004 s against 1.72 s); widening the
-detection is outside step 6 (19.1) and would touch the default path, so the JR loop's time
-is pinned without it. And the Z80 fuzz target on `clock=cycle` runs at 0.52 of the
-instruction clock's havoc throughput (i2s 0.82, trim 0.93) at the same plain speed, while
-`clock=unit` on the same machinery reaches 0.99: the table's costs of 4 to 23 a
-instruction make it, not yet traced. For the checkpoint. Default rows: the identity gate's
-196 files and the emitted code's 136 of f64a39e's rows are identical (12 and 6 new, the
-three new cycle rows); OS images x86 0.996 to 1.005, ppc 0.987 to 1.000, mips 0.998 to
-1.009; fuzz rv32 havoc 0.998. Z80 kernels on `clock=cycle` over the default: geomean
-1.040, worst 1.072; the 8051 fuzz target havoc 0.97, i2s 0.98, trim 0.98.
-
-**C6b landed** (2026-12-16, ABI 62): the Z80 fuzz target's havoc bar, at its edge. The
-cause, measured: no timer runs in that target, so every round of a timed-out exec ended at
-the instruction bound, a time bound that the Z80's costs of 4 to 23 reach part-way through
-a block, about sixty times an exec, each at a new pc; the target's library code shares a
-64-byte line with a variable written every exec, so its page's blocks are dropped every
-exec and those stops were translated again each time (2.5 times the instruction clock's
-translations; translation four fifths of an exec). `b67400c` where the bound is what stops
-a hart whose blocks charge costs, the run loop bounds it by whole blocks: a block that fits
-runs with the timers' deadline only and chains into as many more as fit at the size of the
-largest block the hart translated (`uam_exec.max_guest`, at the end of the struct); the
-block the limit falls inside runs alone, to a deadline at the start of the instruction it
-stops at, from the block's static costs. Every run stops at its bound with the cycles it
-had, timers fire where they fired, the translations are the instruction clock's; no
-emitted code changes. `d800cf0` three costed loops to bounds 1 to 500, with dynamic costs
-before and after the bound's instruction, blocks of two sizes, a timer and runs in pieces,
-at 1 and 1/12, both backends (12 of 13 single-line mutants caught, the 13th equivalent:
-`<` for `<=` where the two deadlines are equal; 272 failures on 8d3727f).
-Departure: at costs above one the bound is by whole blocks, not only a time bound (19.6;
-still no instruction compare in native code). `clock=cycle` over the instruction clock, 12
-rounds: havoc 0.953 (0.941 in an earlier set), i2s 0.970, trim 0.931 (were 0.395, 0.811,
-0.933); 8051 havoc 0.978, i2s 0.972, trim 0.968. **Not met:** trim, and havoc with no
-margin: the rest is the cycle form's dearer translation (about 3 %, made large by the
-target's retranslation) and its dynamic costs (about 3 %). Left open: native help (a hop
-budget refilled from a bridge), folding a guarded COST into the exit after it, or placing
-that target's code off the written line. Default rows: identity 196 and code 136 files
-identical to 8d3727f; OS images 0.991 to 1.007; fuzz rv32 havoc 1.004; Z80 kernels on
-`clock=cycle` over the default geomean 1.029, worst 1.066.
-
-**C7 landed** (2026-12-16, ABI 63): AVR, 6502 and 8-bit PIC on a cycle clock, one group
-each: the board's `-o clock=insn|cycle|unit` and `-o osc=` (on `cycle` the root is the
-oscillator, the hart on `hart0.clock`, the board's timers on that clock), the table set on
-the IMARK by `uam_cost` with what a run decides as COSTs under the instruction's own
-condition, a pin against a transcription written apart from the lifter (every first word
-or opcode alone, on both backends, from states that take every way), and a
-`selftest-cycles` timed by the board's timer with snapshot rows. AVR: `c5fbf55`
-`avr-ref` (16 MHz default, the timer counting CPU clocks); `f67fd93` the columns of AVRe
-and AVRe+, AVRxm, AVRxt and AVRrc (one more for a 22-bit PC on calls and returns), a
-taken branch +1, a skip +1 per word skipped, and `test_cycles_avr` (2952425 checks);
-`93cc72e`, `0af3099` `selftest-cycles` on all five models (sequences of 71 to 108 clocks,
-a loop of 2003 clocks). 6502: `65e2074` `6502-ref` (1 MHz default, both timers);
-`fc613bd` `uam_m6502_config.timing` (last, in the tail padding: size and offsets
-unchanged; `UAM_M6502_TIMING_DATASHEET` or `_W65C02S`, the 65c02 model names the latter,
-refused on NMOS), the NMOS and CMOS columns by operation and mode, an indexed read that
-crosses a page +1 under the crossing, a branch or BBR/BBS taken +1 and +1 to another page,
-CMOS decimal ADC/SBC +1, and `test_cycles_6502` (115688 checks); `27b31a1`
-`selftest-cycles` per model (141 NMOS, 182 CMOS; a loop of 803 cycles). PIC: `17930ca`
-`pic-ref` (4 MHz default; `hart0.clock` a quarter of it, the instruction cycle, the timer
-on it; the baseline model has no timer); `e06d41e` the families' tables (2 for GOTO, CALL,
-the returns, the enhanced core's BRA, BRW, CALLW, PIC18's BRA, RCALL, MOVFF, LFSR, the
-table reads and writes and the extended two-cycle forms), a skip that skips +1 (on PIC18
-the skipped second word of a two-word instruction then runs as a NOP: the table's 3 over
-two instructions), a PIC18 branch taken +1, a PCL write +1 on a one-cycle instruction
-(static where its address is constant, under the core write's result through an FSR or
-BSR), an enhanced indirect access through an FSR into program memory +1, and
-`test_cycles_pic` (2117584 checks, 6332916 at every word); `984effe` `selftest-cycles`
-on mid (27), enhanced (45) and PIC18 (38), a loop of 401 cycles. Each table's
-single-line mutants: AVR 27, 6502 23, PIC 34 (those that did not build replaced by
-variants), all caught but one PIC mutant that was equivalent (a guard on the skip's cost
-that the jump's exit already gave; the code was removed). As landed (departures from 19.5, 19.12): the AVR and PIC configs gain no
-member (the core and the PC width or XINST name the column); AVRxm loads one clock less
-below 0x1000 and AVRrc's "a/b" read as below 0x40 / not, a reading of the manual; DES is
-1 after a DES word in program memory; SPM costs 1; AVRxt's extra clocks for NVM-mapped
-data are not modelled; the 6502's undocumented NMOS opcodes and the 65C02's unused ones
-by stated rules, JAM, WAI and STP 2; the W65C02S read-modify-write abs,X 6; the mid-range
-OPTION and TRIS, which its table lacks, and the enhanced core's 0x0040 NOP form 1; an
-encoding a model lacks (a debug stop) 1 on every ISA; interrupt entry 0 as before.
-Default rows: the identity gate's 240 files and the emitted code's 158 of 8807978's rows
-are identical but for the 11 new rows (44 and 22 files); OS images 0.988 to 1.004 (one
-set's mips 1.029 did not reproduce: 0.992 in the next); fuzz rv32 havoc 1.000. Kernels on
-`clock=cycle` over the default: AVR geomean 1.013 (worst 1.039), 6502 1.067 (1.143),
-65c02 1.062 (1.105); PIC has no kernel variant. Fuzz targets on `clock=cycle` over the
-instruction clock: AVR havoc 0.981, i2s 0.992, trim 0.989; PIC 1.008, 0.988, 0.989.
-**Not met:** the 6502 target: havoc 0.906, i2s 0.938, trim 0.961. The same target on
-`clock=unit` gives 0.952 and 0.927 (the machinery, as C6b's Z80 before its fix), and
-with its dynamic costs removed (a scratch build) 0.94 and 0.90: about 3 % is the page
-crossing and branch COSTs, the rest the cycle form itself on that target; left for the
-checkpoint, no core change.
-
-**C8 landed** (2026-12-16, ABI 63, unchanged: no public layout or call moved): several
-harts on cycle clocks. `2af312f` the core: sealing refuses a machine where one hart counts
-on a cycle clock and another does not, and no longer one of several harts each on its
-own; the turn runner's cycle form (`run.c` under `UAM_RUN_CYCLES`, the default turn runner
-and run loop untouched, their objects as before) runs rounds of `--quantum` root ticks,
-the round's end `(now / q + 1) q` set as it begins and held in `slice_left`; each hart in
-hart order runs to its barrier, `min(round end, next timer, time limit)`, in its own
-cycles, read again as timers are armed and cancelled; what is due fires between turns
-once the floor (the least of the harts' ticks) has reached it (`uam_sched_run_due_to`),
-the time limit when the floor reaches it; a waiting hart catches up to its barrier,
-counted idle, and gives up its turn; a round where nothing retired and nothing woke
-skips as the instruction clock does; the reservation is dropped at each turn's end; the
-instruction limit only stops a run (a delay slot may pass it by one, the rest saturating
-at 0), never ends a turn, so cuts do not move the interleaving. The timeline is monotone:
-every hart of such a machine is followed through its shadow (ratio 1 too), never below
-`lo`, the timeline as its turn began; the machine's `cycle` names the running hart's
-clock; a stall lengthens the master hart's time; a rate change puts a cycle clock's epoch
-at its hart's own time. Snapshots: `timeline` keeps the floor (at most now), `rounds`
-(the hart whose turn it is, the round's end, whether a hart retired in it, the running
-hart's work so far included) replaces `smp`; default snapshots unchanged. `71ffa93` the
--d lines gain ` cycles=N` per hart on its own clock. `13c0cef` `mcycle` reads the hart's
-clock where it has its own (`uam_clock_parent`), else instructions. `de4c402`
-`rv32-mips-test` `-o clock=unit` and `-o mips-div=N`. `904f06c`, `c99411c`, and the edge
-cases after the mutants: the five SMP rows on `-o clock=unit` join the identity table and
-snapshot splits, the mixed board at one rate and at two, `test_cut` for several harts
-(every hart's pc, count, cycles and state; seven rows pinned by digest with `--pin`),
-`test_cycles` rounds (barriers at quanta 7 to 4096 and rates 1/2 and 2/3, a timer past a
-round's end, catch-up, both waiting, stall, rate change, monotone reads, cuts, restores
-and hook snapshots on both backends). As landed (departures from 19.9, 19.13): the
-barrier is read again mid-turn, not only at round boundaries; the part of the round
-before a timer is not saved (it is computed); a timer fires with now at the latest time a
-hart has shown (at 2/3 a tick past it); a hart after the first in a round reads the
-timeline as the first left it. Gates: identity base 260 files and code 168, only the 5 new
-rows differ (20 and 10 files: the reference refuses them); the seven SMP cycle rows give
-one digest on the interpreter and the JIT, x86-64 and AArch64, cut by limits, snapshots
-and hooks, and twenty runs each the same; default OS images 0.988 to 1.009, fuzz rv32 havoc 0.9999,
-the 8051 target on a cycle clock havoc 0.996; four harts on `clock=unit` over the default
-on the bench (JIT): rv32 1.022, PowerPC 1.033, x86-64 1.041 (the interpreter's 1.30 is
-mostly its single-hart cycle form, 1.22). Mutants: 16, all caught but two equivalent in
-effect (the running hart's work in `rounds`, seen only by the stall count, and naming
-the running hart's clock, which only the first hart of a round can pass).
-
-**C7b landed** (2026-12-17, ABI 63, unchanged): the 6502 target on `clock=cycle`.
-Measured at 39bde64 (a throughput havoc batch of 42001 inputs): the same 65 translations
-and blocks on every clock, but 996608 entries from the run loop on the cycle clock
-against 144421 on the instruction clock: the instruction bound by whole blocks (C6b) gave
-each chain `(left - n_guest) / max_guest` hops, max_guest 32 (parse's blocks) against hot
-blocks of 2 and 9 instructions, so each round spent a fraction of what was left, ~34
-rounds per timed-out exec at ~36 ns; the taken branches' guarded COSTs about 3 % more.
-`07689fb` where the block fits whole, the run loop hands the chain the limit and the rest
-of the poll's allowance (`uam_jit_chain_refill`), and a cycle translation's chained exit
-whose hop budget is spent calls `jit_br_refill`, which gives the next budget by the same
-rule from the settled count, not where chain_check would stop (entries 996608 to 282085,
-the same virtual time and cycles); `edd5640` a guarded constant COST right before an EXIT
-under the same guard is added to that EXIT's pending cost (6502, AVR, PIC, CIP-51; not
-the Z80, whose writes come between); `37c048d`, `0c1a634` `test_cycles` (refill loops at
-bounds 97 to 65537 and ratios 1 and 1/12, the run loop's entries bounded, timers armed in
-the pass whose budget runs out, taken branches at every tick and count, both backends);
-`bc1a7ca` jitdiff's ring compiled again when the arena fills while it compiles (a harness
-flaw the longer spent path exposed on AArch64). As landed (departures from 19.6, 19.7):
-the cycle form's spent path calls a bridge and may jump back to the hop; a guarded COST
-before its EXIT is emitted with the EXIT. Gates: identity base 260 files identical, code
-only the 20 cycle and unit rows differ (40 files); default OS images 0.995 to 1.007, fuzz
-rv32 havoc 1.0005; 6502 kernels on `clock=cycle` over the default geomean 1.037 (worst
-1.080), 65c02 1.022 (1.056). Fuzz targets on `clock=cycle` over the instruction clock: 6502
-havoc 0.945, i2s 0.939, trim 0.985 (before 0.900, 0.938, 0.966); 8051 0.988, 0.990, 0.973;
-Z80 0.945, 0.975, 0.959. **Not met at this build's layout:** 6502 havoc 0.945; the target
-moves 0.92 to 1.00 on the instruction clock alone with a few bytes of padding at each
-chained exit, and averaged over eight paddings the cycle/insn havoc is 0.963 (0.926
-before), i2s 0.957 (0.948). Mutants: 17 single-line, 2 did not build; 8 caught, 7 without
-a visible effect (checks that only drop the refill or the fold, bound the host poll, or
-that an exit request already covers).
-
-C1 and C2 are independent of the JIT and land before anything a guest can see. The ABI
-moves in C1, C2, C3, C5 and C7 (five times; C5 and C7 only if a model config gains its
-member, 19.5); each takes the next number when it lands. Step 5 left the ABI at 58, so
-the first is 59.
-
-### 19.18 Risks, and when a stage stops
-
-**Risks.**
-
-- **A path out of native code that forgets the pending cost** (form L) or the instruction
-  count gives a time that differs from the interpreter's by one instruction's cost. The
-  jitdiff in time over random programs with random costs, and the unit-cost equivalence
-  over 30 rows, are the net; the pending cost is one variable in the emitter, written by
-  one function at every way out.
-- **The cycle path costs more than 5.4 expected.** C0 measures before anything lands; P
-  is the fallback; the bar is a decision the checkpoint can revisit, not a surprise in C4.
-- **The two instantiations of the run loop and interpreter move the default's code**
-  (inlining, layout). The emitted-code check says nothing about C; the bench does, with
-  17.13's rule: a difference counts only after it survives rebuilding both sides aligned,
-  or a disassembly shows other instructions.
-- **A misread manual:** two transcriptions and a firmware measurement per ISA.
-- **The gate sees cycle machines only** through the new rows and the equivalence; the
-  cycle pins and `test_clock_tree` carry the rest.
-- **Several harts** (C8) is new semantics (device time ahead of a hart by up to a quantum,
-  timers as barriers); its rows are recorded once and then pinned.
-- **Timer struct growth** touches every device's layout: the pins and fuzz A/B in C1.
-- **No AArch64 hardware:** speed on AArch64 is then argued from instruction counts
-  (19.7's table: equal per instruction, one more per chained exit).
-
-**A stage stops and comes back to the user when:** the gate, the emitted code or the
-device pins move on a default row; a default speed measure is outside its bar; the cycle
-bar is missed with every form; a contract of 19.3 to 19.5 has to change beyond what the
-proving set showed; a manual contradicts a table or a firmware sum; an interleaving or a
-time differs between backends, hosts, repeated runs or cuts; a record name or a brick
-type would have to change.
+**A stage stopped and came back to the user** when a bar was missed: C5 (8051 fuzz), C6
+(Z80 fuzz, Z80 spin skips), C7 (6502 fuzz). Each time a follow-up stage met the bar or
+the user accepted the figure (19.21).
 
 ### 19.19 Departures from 5.4, 5.6 and 5.8 as written
 
 - **5.4, "the increment becomes an add of the instruction's cost, and the deadline check
-  stays per instruction":** the check stays at the places it is today (not a block's
-  first instruction, not a continuation); the add is of the *previous* instruction's cost
-  (form L), or per block (form P) if C0 so decides. The instruction count leaves the hot
-  register on a cycle hart.
+  stays per instruction":** the check stays at the places it was (not a block's first
+  instruction, not a continuation); the add is of the *previous* instruction's cost (form
+  L). The instruction count left the hot register on a cycle hart.
 - **5.4, "where the cost depends on the outcome, the lifter emits the addition on that
-  path":** one op, `UAM_OP_COST`, guarded or computed, not an addition per path.
+  path":** one op, `UAM_OP_COST`, guarded or computed, not an addition per path; the JIT
+  folds a guarded constant one into the exit it guards.
 - **5.4, "a hart's time never depends on another hart":** holds for its count; what it
-  reads from a shared device is the machine's monotone timeline, which may be ahead of
-  its own by up to a quantum (19.9).
+  reads from a shared device is the machine's monotone timeline, which may be ahead of its
+  own by up to a quantum (19.9).
 - **5.4, "the scheduler orders events of all clocks on one timeline":** yes, in root ticks;
   and no clock may be faster than the root, so the root is the board's fastest rate.
-- **5.4, "clock tree node: a derived clock, multiplier, divider, gate":** as written; a
-  gate may not stand above a hart's clock in step 6.
-- **5.4, cycle clock "a table per CPU model":** per model column; a unit-cost parameter of
-  the hart is the out-of-order brick, not a separate brick type.
-- **5.6, stall cycles "ignored on an instruction clock":** as written, and on a cycle clock
-  they take effect in step 6, not with bus timing.
+- **5.4, "clock tree node: a derived clock, multiplier, divider, gate":** as written, and
+  a parent that may change; a gate may not stand above a hart's clock in step 6.
+- **5.4, cycle clock "a table per CPU model":** a column per model in the lifter, named by
+  a config member, a value of one, or the model's own fields (19.5); unit cost is a
+  parameter of the hart, not a separate brick type.
+- **5.4, "idle and spin skipping are then per hart":** idle is; spin skipping is per hart
+  where it applies, and never on Z80 loops (19.8).
+- **5.6, stall cycles "ignored on an instruction clock":** as written, and on a cycle
+  clock they take effect in step 6, not with bus timing.
 - **5.8, the turn runner's "slices of `--quantum` instructions per hart" and the threaded
   runner's "the JIT checks an instruction budget":** on a cycle machine the slice and the
-  budget are time; instruction limits are kept exact through the time bound of 19.6.
+  budget are time; instruction limits are kept exact through the time bound of 19.6, by
+  whole blocks where costs exceed one.
 - **5.2 and 4.3:** unchanged; the hart's clock and its cost scheme are among what is fixed
   at sealing.
 
-### 19.20 Older sections corrected
+### 19.20 Older sections and documents corrected
 
-Facts the code contradicts were corrected in place when this section was written:
+When this section was written (2026-12-13): 3.2 listed the 8051 with the cores that did
+not model instruction timing; 4.2's sketch named the cycle clock's constructor
+`uam_cycle_clock`; 4.10 said which boards the 70 runs left out; 5.4 said where the
+deadline check was and that its one add and one branch rely on an increment of one; 16.2
+named the counters that read the instruction count rather than the clock and the three
+users that were not devices and still named the scheduler (C1 moved them onto clock
+calls). 5.6's "the scheduler [calls `sync`] before the device's own events" is not
+corrected: 16.6 records the departure and the code follows 16.6.
 
-- 3.2 lists the 8051 with the cores that do not model instruction timing
-  (`isa/mcs51/mcs51_system.c:11-12`).
-- 4.2's sketch names the cycle clock's constructor `uam_cycle_clock` (`uam_clock_cycles`
-  is the conversion of `uam/dev/clock.h:16-30`).
-- 4.10 says which boards the 70 runs leave out (`avr32-ref`, `xtensaeb-ref`; Xtensa only
-  as lx106).
-- 5.4 says where today's deadline check is (not at a block's first instruction or a
-  continuation, `jit_x86.c:1510`, `jit_a64.c:1485`, `interp.c:89`), and that its one
-  add and one branch rely on an increment of one.
-- 16.2 names the counters that read the instruction count rather than the clock
-  (`rv_system.c:155-167`, `mips_system.c:437`, `isa/x86/x86.h:494-497`) and the three
-  users that are not devices and still name the scheduler (rules, the link node, the
-  host loop; `rules.c:789`, `link.c:196-229`, `hostloop.c:275`), which C1 moves onto
-  clock calls.
-
-5.6's "the scheduler [calls `sync`] before the device's own events" is not corrected: 16.6
-records the departure and the code follows 16.6 (`devices/mcs51_timer.c:141-145`). The
-comment of `src/include/uam/sched.h:6-11` describes one hart (with several, `idle`
-absorbs the others' counts, `run.c:193-198`); C1 corrects it.
+At C9 (2026-12-17): the status at the top, 3.2's bullets on one clock and on no clock
+tree, a closing pointer under 5.4, 5.6 and 5.8, section 7's fit table, section 12's step
+6, and section 14; `TODO.md`; `docs/architecture.md` (time, the multiprocessor and
+8-bit lines, the headers' rows), a new guide `docs/clock.md`, `docs/uam-isa.md` (the
+COST op and an IMARK's cost bits), the README (`-o clock=`, `-o osc=`, `--quantum`), and
+the skills (the board template's commented cycle-clock block, the device guide's stall
+and counter lines, the deterministic-run paragraph, the recon table's timing column).
 
 ### 19.21 Decisions
 
@@ -6274,9 +6088,9 @@ and the text builds on them.
 2. **A shared device sees the machine's monotone timeline; a device on a hart's own clock
    sees that hart's count** (19.9). *Not taken: the accessing hart's own time, under which
    time can go back between two accesses and every lazy device needs a guard.*
-3. **All five 8-bit families get cost tables** (8051/8052 and cip51, Z80, AVR, 6502, PIC,
-   every model), the proving set first (19.12). *Not taken: the proving set only, or also
-   in-order 32-bit cores, better done with bus timing.*
+3. **All five 8-bit families get cost tables** (8051/8052 and CIP-51, Z80, AVR, 6502,
+   PIC, every model), the proving set first (19.12). *Not taken: the proving set only, or
+   also in-order 32-bit cores, better done with bus timing.*
 4. **The 8-bit reference boards stay on the instruction clock by default;** `-o
    clock=cycle` and `-o osc=` opt in, and the cycle runs are new identity rows (19.12).
    *Not taken: a cycle clock by default, which moves 13 default rows once.*
@@ -6288,7 +6102,86 @@ and the text builds on them.
    taken: nodes fixed at sealing, which leaves 5.4's exact rescale unmet and firmware that
    reprograms a prescaler unfollowed.*
 8. **Order: step 5 (shrunk) and step 6 both go ahead, step 5's stages first where they
-   share instruments.** The emitted-code check and the `--stats` additions are built once,
-   in step 5's stage 0 (18.7; built, `532ed87`, `83f2be1`), and C0 uses them (19.1,
-   19.17). *Not taken: step 6 alone
-   next, step 5 waiting; or steps 7 or 8 before step 6.*
+   share instruments.** The emitted-code check and the `--stats` additions were built
+   once, in step 5's stage 0 (18.7; `532ed87`, `83f2be1`), and C0 used them (19.1).
+   *Not taken: step 6 alone next, step 5 waiting; or steps 7 or 8 before step 6.*
+
+**Taken during the work:**
+
+- **`cpu->cycles` last in `uam_cpu`,** and the default forms of the run loop and the
+  interpreter chosen at compile time with no run-time switch (the orchestrator's ruling
+  for C1, from C0's figures).
+- **Form L with `inc` where the pending cost is one** (C0, by 19.7's rule).
+- **The fuzz bars were met by follow-up stages rather than relaxed:** C5b, C6b, C7b,
+  each a change of the mechanism with no time a guest sees moving.
+- **Accepted as they are, by the user:** the Z80 fuzz target's figures on a cycle clock
+  (19.15), and Z80 jump-to-self loops not skipped (19.8), which need wider spin detection
+  outside step 6.
+
+### 19.22 Open after step 6
+
+What the stages recorded as left, and what a later reading found. None of it changes what
+a guest sees on a default board; each fix is a gated change of its own.
+
+**Speed on a cycle clock**
+
+- The 6502 fuzz target on `clock=cycle`: i2s at 0.939 of the instruction clock (0.957
+  averaged over layouts), and havoc at the bar only within noise (0.945; 0.963 averaged).
+  What is left is the bound's tail (blocks shorter than `max_guest` run one at a time near
+  the limit, about 0.7 %), the cycle form's dearer translation and the layout itself.
+- The Z80 fuzz target's code shares a 64-byte line with a variable it writes every exec,
+  so the blocks of its page are translated again every exec, on both clocks; translation
+  is then most of an exec and every cost of the cycle form's translation shows. A firmware
+  placement off that line would change what the target measures; the engine does nothing
+  about a code line written by data next to it.
+- Layout sensitivity at chained exits: a few bytes of padding at each chained exit move
+  the 6502 target 0.92 to 1.00 on the instruction clock alone. A JIT matter, not a cycle
+  clock's.
+- The interpreter's cycle form costs 1.13 to 1.22 over its instruction clock; no bar was
+  set for it.
+- `uam_sched_next` could be inlined into the run loop's deadline.
+- The PowerPC and x86 ISA hot functions (their translation, sysreg and interrupt code)
+  are not in the `UAM_HOT` group: their OS runs are about 70 % in native code and moved
+  less than 0.5 %. The group itself is laid out only by an ELF link with the default GNU
+  link script; other linkers and Mach-O hosts are untested.
+- No figure on AArch64 hardware for any stage: correctness only, under user-mode
+  emulation.
+
+**Defects found, not fixed**
+
+- Two restore defects, found on the unchanged tree by `test_cut --ahead` (opt-in, not
+  registered: a snapshot restored into a machine that has run past it): on `x86-selftest`
+  a restore after the run passed the IA32_APIC_BASE write leaves x2APIC on and the guest
+  fails (status 62), on both backends; on `ppc-selftest-booke` with the JIT a restore
+  taken at the run's end gives a digest that differs in two 64-bit values (likely a timer
+  deadline).
+- A stop requested from a timer callback, followed by a spin skip in the same pass of the
+  run loop, jumps the hart to the time horizon before the stop is seen; the default clock
+  does it too (the pass's spin skip does not look at the stop request).
+- A guest spinning on a jump-to-self that cannot be skipped (a Z80 `JR $`) with no timer
+  armed runs until an instruction or time limit; there is no stall to detect.
+- `bench-mips.elf` and `bench-arm.elf` at `-o cpus=4` never finish, on the default clock
+  too (secondary harts running the bench image); not looked into.
+- `test_jitdiff`'s `random_start` draws random numbers in argument-evaluation order, so
+  its sequence depends on the compiler.
+- The arena-recycle flaw `7746f74` fixed in `test_jitdiff`'s ring test (blocks compiled
+  before a recycle ran their dropped code) may remain at the test's other sites that
+  compile several blocks.
+- `isa/pic8/pic_system.c`'s header comment still lists instruction timing as not
+  modelled; `include/uam/clock.h`'s and `src/include/uam/sched.h`'s opening comments
+  describe only the instruction clock's `now`.
+
+**Not modelled, by choice in step 6**
+
+- The clocks of interrupt entry, on every ISA (19.12).
+- The CIP-51's clock-control register (its timers stay at a twelfth) and its interrupt
+  latency; AVRxt's extra clocks for data in NVM-mapped space; the 8051 serial port's baud
+  timing.
+- No reference board changes a clock node at run time; the tree is exercised by tests.
+- The monitor's `hart` command shows no cycles (19.14).
+- Z80 jump-to-self loops are not spin-skipped (accepted, 19.21).
+
+**Tests and tools**
+
+- No kernel variant of the bench runs the PIC, so no PIC cycle-clock kernel figure exists.
+- macOS is untested, as before step 6.
