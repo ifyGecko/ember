@@ -6145,6 +6145,37 @@ mostly its single-hart cycle form, 1.22). Mutants: 16, all caught but two equiva
 effect (the running hart's work in `rounds`, seen only by the stall count, and naming
 the running hart's clock, which only the first hart of a round can pass).
 
+**C7b landed** (2026-12-17, ABI 63, unchanged): the 6502 target on `clock=cycle`.
+Measured at 39bde64 (a throughput havoc batch of 42001 inputs): the same 65 translations
+and blocks on every clock, but 996608 entries from the run loop on the cycle clock
+against 144421 on the instruction clock: the instruction bound by whole blocks (C6b) gave
+each chain `(left - n_guest) / max_guest` hops, max_guest 32 (parse's blocks) against hot
+blocks of 2 and 9 instructions, so each round spent a fraction of what was left, ~34
+rounds per timed-out exec at ~36 ns; the taken branches' guarded COSTs about 3 % more.
+`07689fb` where the block fits whole, the run loop hands the chain the limit and the rest
+of the poll's allowance (`uam_jit_chain_refill`), and a cycle translation's chained exit
+whose hop budget is spent calls `jit_br_refill`, which gives the next budget by the same
+rule from the settled count, not where chain_check would stop (entries 996608 to 282085,
+the same virtual time and cycles); `edd5640` a guarded constant COST right before an EXIT
+under the same guard is added to that EXIT's pending cost (6502, AVR, PIC, CIP-51; not
+the Z80, whose writes come between); `37c048d`, `0c1a634` `test_cycles` (refill loops at
+bounds 97 to 65537 and ratios 1 and 1/12, the run loop's entries bounded, timers armed in
+the pass whose budget runs out, taken branches at every tick and count, both backends);
+`bc1a7ca` jitdiff's ring compiled again when the arena fills while it compiles (a harness
+flaw the longer spent path exposed on AArch64). As landed (departures from 19.6, 19.7):
+the cycle form's spent path calls a bridge and may jump back to the hop; a guarded COST
+before its EXIT is emitted with the EXIT. Gates: identity base 260 files identical, code
+only the 20 cycle and unit rows differ (40 files); default OS images 0.995 to 1.007, fuzz
+rv32 havoc 1.0005; 6502 kernels on `clock=cycle` over the default geomean 1.037 (worst
+1.080), 65c02 1.022 (1.056). Fuzz targets on `clock=cycle` over the instruction clock: 6502
+havoc 0.945, i2s 0.939, trim 0.985 (before 0.900, 0.938, 0.966); 8051 0.988, 0.990, 0.973;
+Z80 0.945, 0.975, 0.959. **Not met at this build's layout:** 6502 havoc 0.945; the target
+moves 0.92 to 1.00 on the instruction clock alone with a few bytes of padding at each
+chained exit, and averaged over eight paddings the cycle/insn havoc is 0.963 (0.926
+before), i2s 0.957 (0.948). Mutants: 17 single-line, 2 did not build; 8 caught, 7 without
+a visible effect (checks that only drop the refill or the fold, bound the host poll, or
+that an exit request already covers).
+
 C1 and C2 are independent of the JIT and land before anything a guest can see. The ABI
 moves in C1, C2, C3, C5 and C7 (five times; C5 and C7 only if a model config gains its
 member, 19.5); each takes the next number when it lands. Step 5 left the ABI at 58, so
