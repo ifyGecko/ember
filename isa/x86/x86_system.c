@@ -1223,4 +1223,7 @@ const uam_isa uam_isa_x86_64 = {
     .access_state   = x86_access_state,
     .reg_spaces     = x86_reg_spaces,
     .n_reg_spaces   = UAM_ARRAY_LEN(x86_reg_spaces),
+    .profiles       = UAM_PROFILE_F,
+    .fp_arch        = &uam_fp_sse,
+    .fp_fold        = x86_fp_fold,
 };

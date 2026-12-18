@@ -155,6 +155,7 @@ static uint64_t h_idivq(void *env, uint64_t d, uint64_t b, uint64_t c, uam_statu
 static uint64_t h_fxsave(void *env, uint64_t lin, uint64_t b, uint64_t c, uam_status *st)
 {
     CPU; (void)b; (void)c;
+    uam_cpu_fp_fold(cpu);   /* MXCSR as the guest reads it */
     if (lin & 15) { *st = x86_raise(cpu, X86_EXC_GP, true, 0); return 0; }
     uint64_t w0 = uam_cpu_reg_read(cpu, X86_OFF_FCW, 16) | uam_cpu_reg_read(cpu, X86_OFF_FSW, 16) << 16 |
                   uam_cpu_reg_read(cpu, X86_OFF_FTW, 8) << 32;
@@ -186,6 +187,7 @@ static uint64_t h_fxsave(void *env, uint64_t lin, uint64_t b, uint64_t c, uam_st
 static uint64_t h_fxrstor(void *env, uint64_t lin, uint64_t b, uint64_t c, uam_status *st)
 {
     CPU; (void)b; (void)c;
+    uam_cpu_fp_fold(cpu);   /* first, so that a flag the restored MXCSR clears stays clear */
     if (lin & 15) { *st = x86_raise(cpu, X86_EXC_GP, true, 0); return 0; }
     uint64_t w0 = 0, w3 = 0, x[32], f[16];
     CHECK(x86_lin_read(cpu, lin, 8, &w0, false));
@@ -354,4 +356,6 @@ const uam_helper_desc x86_helpers[X86_H__COUNT] = {
     H(X86_H_IO,       "x86_io",       3, 0,  RWF, h_io),
     H(X86_H_IO_PORT,  "x86_io_port",  3, 64, RWF, h_io_port),
     H(X86_H_SHADOW,   "x86_shadow",   0, 0,  RW,  h_shadow),
+    H(X86_H_STMXCSR,  "x86_stmxcsr",  0, 64, RW,  x86_h_stmxcsr),
+    H(X86_H_LDMXCSR,  "x86_ldmxcsr",  1, 0,  RW,  x86_h_ldmxcsr),
 };

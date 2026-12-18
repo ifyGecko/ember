@@ -389,8 +389,12 @@ static lr grp15(xl *x)
     switch (sub) {
     case 0: x_helper(x, X86_H_FXSAVE, o.lin, NONE, NONE); return LR_CONT;
     case 1: x_helper(x, X86_H_FXRSTOR, o.lin, NONE, NONE); return LR_CONT;
-    case 2: uam_put(x->b, 32, X86_OFF_MXCSR, x_ld(x, 32, o.lin), NONE); return LR_CONT;
-    case 3: x_st(x, 32, o.lin, uam_get(x->b, 32, X86_OFF_MXCSR)); return LR_CONT;
+    case 2:   /* LDMXCSR: the F ops' flags folded before the write */
+        x_helper(x, X86_H_LDMXCSR, x_zext(x, 64, 32, x_ld(x, 32, o.lin)), NONE, NONE);
+        return LR_CONT;
+    case 3:   /* STMXCSR: folded, then stored */
+        x_st(x, 32, o.lin, x_trunc(x, 32, 64, x_helper(x, X86_H_STMXCSR, NONE, NONE, NONE)));
+        return LR_CONT;
     case 7: return LR_CONT;   /* CLFLUSH */
     }
     return x_ud(x);

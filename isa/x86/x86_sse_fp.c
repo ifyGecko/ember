@@ -64,7 +64,13 @@ static void set_x(uam_cpu *cpu, unsigned i, const xv *v)
     uam_cpu_reg_write(cpu, X86_OFF_XMM(i) + 8, 64, v->q[1]);
 }
 
-static uint32_t mxcsr(uam_cpu *cpu) { return (uint32_t)uam_cpu_reg_read(cpu, X86_OFF_MXCSR, 32); }
+/* MXCSR as the guest reads it: the flags of the F ops (lifted SSE forms) folded in first,
+ * so that what the helper ORs in, and what it reads, are on top of them. */
+static uint32_t mxcsr(uam_cpu *cpu)
+{
+    uam_cpu_fp_fold(cpu);
+    return (uint32_t)uam_cpu_reg_read(cpu, X86_OFF_MXCSR, 32);
+}
 
 /* MXCSR.RC (nearest, down, up, zero) -> the core's rounding mode. */
 static const uint8_t rc_rm[4] = { UAM_FP_RNE, UAM_FP_RDN, UAM_FP_RUP, UAM_FP_RTZ };
@@ -109,6 +115,32 @@ static void fp_end(uam_cpu *cpu, uint32_t mx, uint32_t f)
 {
     if (f)
         uam_cpu_reg_write(cpu, X86_OFF_MXCSR, 32, mx | f);
+}
+
+/* ---- the F profile's fold, STMXCSR, LDMXCSR ------------------------------- */
+
+void x86_fp_fold(uam_cpu *cpu)
+{
+    const uint32_t f = mx_of(cpu->fp.acc);
+    cpu->fp.acc = cpu->fp.last = 0;
+    if (f)
+        uam_cpu_reg_write(cpu, X86_OFF_MXCSR, 32, uam_cpu_reg_read(cpu, X86_OFF_MXCSR, 32) | f);
+}
+
+uint64_t x86_h_stmxcsr(void *env, uint64_t a, uint64_t b, uint64_t c, uam_status *st)
+{
+    (void)a; (void)b; (void)c; (void)st;
+    return mxcsr(env);
+}
+
+/* The fold first, so that a flag the new value clears stays clear. */
+uint64_t x86_h_ldmxcsr(void *env, uint64_t v, uint64_t b, uint64_t c, uam_status *st)
+{
+    uam_cpu *cpu = env;
+    (void)b; (void)c; (void)st;
+    uam_cpu_fp_fold(cpu);
+    uam_cpu_reg_write(cpu, X86_OFF_MXCSR, 32, (uint32_t)v);
+    return 0;
 }
 
 static bool is_nan(uam_fp_fmt f, uint64_t x)

@@ -328,6 +328,8 @@ enum {
     X86_H_IO,            /* (IOMisc, rip, memory address): INS/OUTS begin their access */
     X86_H_IO_PORT,       /* (IOMisc, rip, value) -> value: IN/OUT, recorded and done */
     X86_H_SHADOW,        /* (): the next block starts in an interrupt shadow (cannot fault) */
+    X86_H_STMXCSR,       /* () -> MXCSR, the F ops' flags folded in first (cannot fault) */
+    X86_H_LDMXCSR,       /* (value): MXCSR = value, after the fold (cannot fault) */
     X86_H__COUNT
 };
 extern const uam_helper_desc x86_helpers[X86_H__COUNT];
@@ -500,6 +502,13 @@ static inline uint64_t x86_gpr(uam_cpu *cpu, unsigned r) { return uam_cpu_reg_re
 static inline void x86_set_gpr(uam_cpu *cpu, unsigned r, uint64_t v) { uam_cpu_reg_write(cpu, X86_OFF_GPR(r), 64, v); }
 /* current rIP (pc minus CS base) */
 static inline uint64_t x86_rip(uam_cpu *cpu) { return cpu->pc - x86_seg_base(cpu, X86_SEG_CS); }
+
+/* SSE float (x86_sse_fp.c). The F profile's fold (uam_isa.fp_fold): the IE ZE OE UE PE of
+ * the flags the hart's F ops accumulated (cpu->fp.acc) ORed into MXCSR; both words cleared.
+ * DE is not among them: the lifter puts it in MXCSR itself (x86_sse.c). */
+void     x86_fp_fold(uam_cpu *cpu);
+uint64_t x86_h_stmxcsr(void *env, uint64_t a, uint64_t b, uint64_t c, uam_status *st);
+uint64_t x86_h_ldmxcsr(void *env, uint64_t v, uint64_t b, uint64_t c, uam_status *st);
 
 /* Record a fault for take_exception (helpers / sysreg handlers); returns UAM_ERR_FAULT. */
 uam_status x86_raise(uam_cpu *cpu, unsigned vec, bool has_err, uint32_t err);
