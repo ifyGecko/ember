@@ -173,7 +173,8 @@ Ops that accept a guard: `PUT, LD, ST, AMO, CAS, SYSRD, SYSWR, HELPER (effectful
 | System / escape | `SYSRD SYSWR TRAP WAIT HELPER` | 5 |
 | Time | `COST` (only on blocks of a hart that charges costs on a cycle clock, §7.3) | 1 |
 | Instrumentation | `COV CMPLOG FRAME` (inserted by passes only, §7.5, §7.6, §7.7) | 3 |
-| **Total** | | **51** (48 + 3) |
+| **Total, base set** | | **51** (48 + 3) |
+| Profile F (§7.8, §11) | `FADD FSUB FMUL FDIV FSQRT FMA FCVT FTOI FFROMI FCMP FCLASS FENV` (only in blocks of an ISA that declares F) | 12 |
 
 Some opcodes are left out on purpose. `NOT`, `NEG`, `MOV`, `SGT`/`UGT`, `ROTL`, `MULHSU`, and
 partial-register insert/extract are all short compositions of the ops above (§10). Leaving them
@@ -433,6 +434,62 @@ exception return).
 What the tracker keeps, and the return guard built on it, is in `frames.h` and
 `docs/fuzzing.md` ("Memory oracles").
 
+### 7.8 The F profile: scalar floating point
+
+The F ops compute on binary32 and binary64 values held as base values (a binary32 in 32
+bits, a binary64 in 64): no new width, register class or change to `GET`, `PUT`, `LD` or
+`ST`. They have no semantics of their own: each op is a call of the software floating-point
+core (`uam/fp.h`) under the architecture rules of the hart (`cpu->fp.arch`, the ISA's
+`fp_arch`) and the op's *environment*, so a result and its flags are the same bits on every
+host and every backend. Only an ISA module that declares the profile (`uam_isa.profiles`
+with `UAM_PROFILE_F`) emits them; the verifier rejects them in any other block (§8 rule 13).
+
+An op's width `W` is its operand format, 32 or 64 (`FFROMI`'s is its result format). `env`
+is a 32-bit value: the rounding mode (`enum uam_fp_rm`) in bits 0 to 2, the flush rule
+(`enum uam_fp_ftz_rule`) in bits 3 and 4, denormals-are-zero in bit 5 and the wrapped
+results (`UAM_FP_WRAP_*`) in bits 6 and 7 (`UAM_F_ENV`); bits 8 to 31 are ignored, and env 0
+is round to nearest with no flush and no wrap. A lifter computes it from the guest's control
+register with base ops; a guest that changes its rounding mode writes a register, and
+nothing is translated again. Flags of `aux` are `UAM_F_*` (`ir.h`).
+
+| Op | Form | Result | The core |
+|---|---|---|---|
+| `FADD` `FSUB` `FMUL` `FDIV` | `dst = Fop.W a, b, env` | W, or 32 with `RF32` (W 64: rounded once to binary32) | `uam_fp_add` .. `uam_fp_div` |
+| `FSQRT` | `dst = FSQRT.W a, _, env` | as above | `uam_fp_sqrt` |
+| `FMA` | `FENV env` then `dst = FMA.W a, b, c` | as above: a*b + c, one rounding | `uam_fp_fma`; the negations and the NaN order a, c, b (`UAM_FP_NEG_*`, `UAM_FP_ORDER_ADB`) in aux (`UAM_F_FMA(neg)`) |
+| `FCVT` | `dst = FCVT.W a, _, env` | the other format (W 32: 64 bits; W 64: 32 bits) | `uam_fp_convert`; with `EXACT` (W 32 only, no env) `uam_fp_widen`: exact, no flags, a signalling NaN stays signalling |
+| `FTOI` | `dst = FTOI.W a, b, env` | 32 bits, 64 with `I64`; signed with `SIGNED` | `uam_fp_to_int`, toward zero with `TRUNC` and otherwise in env's mode, after a scale by 2^`UAM_F_SCALE` (a signed byte of aux). An invalid conversion gives the core's saturated value, or with `INVCONST` the operand `b` (of the result's width; empty otherwise) |
+| `FFROMI` | `dst = FFROMI.W a, _, env` | W | `uam_fp_from_int` of the integer `a` of 32 bits (64 with `I64`), signed with `SIGNED`, times 2^`UAM_F_SCALE` |
+| `FCMP` | `dst = FCMP.W a, b [, env]` | 8 bits: 0 less, 1 equal, 2 greater, 3 unordered | `uam_fp_compare`, signalling with `SIGNALLING`. env may be empty (env 0); a compare reads only its denormals-are-zero bit |
+| `FCLASS` | `dst = FCLASS.W a` | 8 bits, `UAM_FP_C_*` | `uam_fp_class`; raises nothing |
+| `FENV` | `FENV env` (width 32) | none | the environment of the `FMA` directly after it, the only F op whose operands leave no room for one |
+
+**Flags.** Every op but `FCLASS`, `FENV` and an exact `FCVT` ORs the `UAM_FP_*` flags it
+raised into the hart's accumulator `cpu->fp.acc`; with `REPORT` (the same ops) it also
+replaces `cpu->fp.last` with them and `UAM_FP_LAST_SET`, for status fields that hold the
+last operation's flags rather than sticky ones (MIPS Cause, PowerPC FI, FR and FPRF; the
+class comes from an `FCLASS` the lifter emits beside it). Neither word is in the register
+file. The ISA module's `fp_fold` merges both into its status register in the register
+file, by its own rules, and clears them; the core calls it (`uam_cpu_fp_fold`) before
+anything outside native code reads or writes the hart's state (a snapshot save and so a
+state digest, `-d`, the debugger's and the monitor's register reads and writes, a switch
+to the hart), and a snapshot restore clears both words. The module itself folds wherever
+the guest reads its status register, and before the guest writes its flag bits, so that a
+cleared flag stays cleared. The status register then holds whatever eager computation
+would have put there, at every point where anything can see it.
+
+**Placement.** Every F op is an effect: it is never removed (an unused result included),
+merged with another, constant-folded or moved past an `IMARK`, an `EXIT` or another F op.
+No F op takes a guard or faults; a conditional one is computed and its result chosen with
+`SELECT`. An `FENV` stands directly before its `FMA`: neither the optimizer nor a pass puts
+anything between them (`pass.h`). x86 `MIN`/`MAX` and compare predicates need no op of
+their own: an `FCMP` and `SELECT`s or `EQ`s. Packed forms are one F op per lane on lanes
+taken out of 64-bit values with `TRUNC` and `LSHR`.
+
+**Backends.** The interpreter calls one entry point of the core per op, format and variant
+(`src/fp/fp_call.c`). A JIT emitter that does not know the F ops declines a block that holds
+one, which then runs on the interpreter.
+
 ---
 
 ## 8. Block well-formedness
@@ -476,6 +533,11 @@ The verifier (run on every lifted block unless disabled with `--no-verify`) enfo
     guard and no destination, and comes before an `EXIT` of its kind (`CALL`, `RET`,
     `EXC_RETURN`) with only fences, other `FRAME`s and `COV` markers between; its `b` is that
     exit's guard (an immediate if the exit has none), and a call's `a` is an immediate.
+13. **Profiles.** An op of a profile (§11) appears only in a block of an ISA that declares the
+    profile (`uam_verify_ctx.profiles`). An F op (§7.8) has width 32 or 64 (`FENV` 32), no
+    guard and no `flags`, only the aux bits its op takes (`RF32` at width 64 only), the
+    operands and the result width of the table in §7.8, an environment of 32 bits; an `FENV`
+    is directly followed by an `FMA` and every `FMA` directly follows an `FENV`.
 
 The verifier runs after the lifter, again after the optimizer, and after each pass. The
 optimizer (`uam_optimize`) keeps side effects, `IMARK`s and the order of the remaining `PUT`s;
@@ -1034,14 +1096,23 @@ The module is `isa/x86`.
 
 ## 11. Opcode numbering and extension profiles
 
-| Range | Profile |
-|---|---|
-| `0x00–0x3F` | **Core** (this document) |
-| `0x40–0x7F` | **F**: native floating point (reserved; until defined, floating point uses `HELPER`) |
-| `0x80–0xBF` | **V**: 128-bit and vector lanes (reserved) |
-| `0xC0–0xFF` | Implementation-private (debug and experimental only; never emitted by shipped lifters) |
+Opcode numbers are the order of the one table in `ir.h` (`UAM_OPCODES`); they appear in no
+file format. New opcodes go at its end, so existing ones keep their numbers. A *profile* is a
+set of opcodes beyond the base set, named by a bit, not by a range of numbers: its ops carry
+the property `UAM_P_PROF_<name>` in `uam_opinfo_table`, an ISA module declares the profiles
+its lifter may emit (`uam_isa.profiles`), and a pass the ones it knows (`uam_pass.profiles`).
 
-Only Core is implemented; the verifier rejects any opcode at or above `UAM_OP__COUNT`.
+| Profile | Bit | Opcodes | State |
+|---|---|---|---|
+| **Base** | | `IMARK` to `COST` (§5) | every ISA, every backend |
+| **F**: scalar binary32 and binary64 floating point (§7.8) | `UAM_PROFILE_F`, ops `UAM_P_PROF_F` | `FADD` to `FENV`, appended after `COST` | defined; the interpreter runs every op; no ISA declares it yet, and floating point uses `HELPER` |
+| **V**: 128-bit and vector lanes | none yet | none | not defined |
+
+The verifier rejects an opcode at or above `UAM_OP__COUNT`, and an op of a profile the
+block's ISA did not declare. Sealing refuses a hart whose ISA declares a profile that a pass
+placed on it does not know (a `fit:` line naming the hart and the pass), and placing such a
+pass on a sealed world's hart is refused the same way. The interpreter knows every profile;
+a JIT emitter that lacks an op declines the block, which the interpreter then runs.
 
 ---
 
@@ -1065,7 +1136,7 @@ imark   0x80000010 {len=4}
 The guard, if any, comes first in its own column, then the result, then the op.
 
 Each block starts with a `block 0x...: N guest insns, N ops, N temps` line. An `imark` shows
-`,cont` or `,break`, and `,cost=N` where it carries a static cost. Further access attributes print as `.x`, `.al`, `.acq`, `.rel` (`.sc` for both), `.unpriv` and `.phys`. An absent operand that a later one follows prints as `_`. The instrumentation ops print like the rest (`cov.32 A, B`, `cmplog.W a, b`, `frame.W a, b, c {call|ret|eret}`), but not their flags or a `CMPLOG`'s site: a split or eret `COV` looks like a counting one.
+`,cont` or `,break`, and `,cost=N` where it carries a static cost. Further access attributes print as `.x`, `.al`, `.acq`, `.rel` (`.sc` for both), `.unpriv` and `.phys`. An absent operand that a later one follows prints as `_`. The instrumentation ops print like the rest (`cov.32 A, B`, `cmplog.W a, b`, `frame.W a, b, c {call|ret|eret}`), but not their flags or a `CMPLOG`'s site: a split or eret `COV` looks like a counting one. An F op prints its operands up to the last present one and its aux bits by name (`t3:32  = fadd.64 t1, t2, t0 {rf32,report}`, `fma.64 t1, t2, t3 {neg=2}`, `ffromi.32 t1, _, t0 {i64,scale=-3}`).
 Immediates below 10 are decimal and the rest hex. A register offset prints by name when the
 ISA's table has one of that width (`{reg+N}` otherwise), and a system register as `{sys 0xN}`.
 
