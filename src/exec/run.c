@@ -543,6 +543,8 @@ uam_status uam_exec_add_pass(uam_exec *x, const uam_pass *p)
     for (uint32_t i = 0; i < x->n_passes; i++)
         if (x->passes[i] == p)
             return UAM_ERR_INVALID;
+    if (uam_fit_pass(x->cpu, p) != UAM_OK)
+        return UAM_ERR_INVALID;
     if (x->n_passes == x->cap_passes) {
         uint32_t ncap = x->cap_passes ? x->cap_passes * 2 : 4;
         const uam_pass **np = realloc(x->passes, sizeof(*np) * ncap);
@@ -593,7 +595,8 @@ static uam_status run_passes(uam_exec *x, uam_block *blk)
                      n_guest, blk->n_guest);
         if (ok && x->verify) {
             uam_verify_ctx vc = { .regfile_size = isa->regfile_size, .helpers = &isa->helpers,
-                                  .max_guest_insns = x->max_block_insns };
+                                  .max_guest_insns = x->max_block_insns,
+                                  .profiles = isa->profiles };
             ok = uam_verify(blk, &vc, err, sizeof(err));
         }
         if (!ok) {
@@ -808,7 +811,8 @@ static uam_block *translate(uam_exec *x, uint64_t pc, uam_status *st, uam_except
     if (x->verify) {
         char err[256];
         uam_verify_ctx vc = { .regfile_size = isa->regfile_size, .helpers = &isa->helpers,
-                              .max_guest_insns = x->max_block_insns };
+                              .max_guest_insns = x->max_block_insns,
+                              .profiles = isa->profiles };
         if (!uam_verify(blk, &vc, err, sizeof(err))) {
             uam_log(UAM_LOG_ERROR, "exec", "lifter produced an invalid block at 0x%llx: %s",
                     (unsigned long long)pc, err);
@@ -827,7 +831,8 @@ static uam_block *translate(uam_exec *x, uint64_t pc, uam_status *st, uam_except
         if (x->verify) {
             char err[256];
             uam_verify_ctx vc = { .regfile_size = isa->regfile_size, .helpers = &isa->helpers,
-                                  .max_guest_insns = x->max_block_insns };
+                                  .max_guest_insns = x->max_block_insns,
+                                  .profiles = isa->profiles };
             if (!uam_verify(blk, &vc, err, sizeof(err))) {
                 uam_log(UAM_LOG_ERROR, "exec", "optimizer produced an invalid block at 0x%llx: %s",
                         (unsigned long long)pc, err);

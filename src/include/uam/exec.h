@@ -513,6 +513,11 @@ void            uam_exec_history_print(const uam_exec *x, FILE *out, const char 
  * tracking among them), an exception, interrupt or processor observer, or a history. */
 bool            uam_exec_instrumented(const uam_exec *x);
 
+/* The fit rule of a pass placed on a sealed world's hart (seal.c): UAM_ERR_INVALID, with a
+ * "fit:" error line, if cpu's ISA declares an IR profile p does not know; UAM_OK otherwise,
+ * and always before sealing (which checks every pass placed by then). */
+uam_status      uam_fit_pass(const uam_cpu *cpu, const uam_pass *p);
+
 /* Discard every translation of x's processor: blocks are translated again, through the
  * current hooks and passes, when next reached. Safe at any time, also from something the
  * running block called (a device, a helper, a watch): the rest of that block runs as it was

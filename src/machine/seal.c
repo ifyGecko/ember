@@ -371,6 +371,33 @@ static void fit_domains(uam_machine *m, uam_fit *f)
     }
 }
 
+/* A pass on a hart whose ISA declares a profile the pass does not know (UAM_PROFILE_*,
+ * ir.h): the refusal's parts, "main/hart0 (x86-64)", "pass cmplog" and "profile F not
+ * known"; false if the pass knows every profile the ISA declares. */
+static bool pass_misfit(const uam_cpu *cpu, const uam_pass *p, char *who, char *other,
+                        char *reason)
+{
+    const uint32_t unknown = cpu->isa->profiles & ~p->profiles;
+    if (!unknown)
+        return false;
+    if (cpu->hart)
+        brick_text(&cpu->hart->brick, who, 200);
+    else
+        snprintf(who, 200, "cpu%u", cpu->index);
+    snprintf(other, 200, "pass %s", p->name ? p->name : "?");
+    snprintf(reason, 200, "profile %s not known", (unknown & UAM_PROFILE_F) ? "F" : "?");
+    return true;
+}
+
+uam_status uam_fit_pass(const uam_cpu *cpu, const uam_pass *p)
+{
+    char who[200], other[200], reason[200];
+    if (!cpu->model_fixed || !pass_misfit(cpu, p, who, other, reason))
+        return UAM_OK;   /* before sealing, sealing checks it (fit_rules) */
+    uam_log(UAM_LOG_ERROR, "fit", "%s and %s: %s", who, other, reason);
+    return UAM_ERR_INVALID;
+}
+
 /* The world's own rules over what was placed and recorded. */
 static void fit_rules(uam_world *w, uam_fit *f)
 {
@@ -395,6 +422,12 @@ static void fit_rules(uam_world *w, uam_fit *f)
                                "(uam_hart_set_caches), and %s %s", isa->name,
                                isa->keeps_scopes ? "keeps none on this model"
                                                  : "keeps none (isa.h, keeps_scopes)");
+            /* every pass placed on the hart knows the profiles its ISA declares */
+            for (uint32_t k = 0; isa->profiles && k < hart->exec->n_passes; k++) {
+                char who[200], other[200], why[200];
+                if (pass_misfit(hart->cpu, hart->exec->passes[k], who, other, why))
+                    refuse_text(w, &f->refusals, who, other, why);
+            }
         }
         for (uint32_t k = 0; k < m->n_joins; k++) {
             const uam_join *j = &m->joins[k];
@@ -865,8 +898,11 @@ uam_status uam_world_seal(uam_world *w)
     /* 5. Fix: no more bricks or joins; the CPU models stand. */
     w->phase = UAM_SEAL_FIXED;
     for (unsigned i = 0; i < w->n; i++)
-        for (uint32_t h = 0; h < w->machines[i]->nharts; h++)
-            w->machines[i]->harts[h]->cpu->model_fixed = true;
+        for (uint32_t h = 0; h < w->machines[i]->nharts; h++) {
+            uam_cpu *cpu = w->machines[i]->harts[h]->cpu;
+            cpu->model_fixed = true;
+            cpu->fp.arch = cpu->isa->fp_arch;   /* the F profile's rules (cpu.h) */
+        }
 
     /* 6. List: each machine's bricks in the order placed. */
     for (unsigned i = 0; i < w->n; i++) {
