@@ -21,6 +21,7 @@
 
 #include "uam/bus.h"
 #include "uam/exec.h"
+#include "uam/fp_call.h"
 #include "uam/machine_core.h"
 
 #include "../ir/ir_eval.h"
@@ -42,6 +43,31 @@ static uint64_t eval_pure(const uam_insn *in, uint64_t x, uint64_t y, uint64_t z
         return r;
     fprintf(stderr, "uam interp: opcode %u is not pure\n", in->op);
     abort();
+}
+
+/* An F op (docs/uam-isa.md section 7.8), insn i of the block: a call of the core's entry
+ * point (uam/fp_call.h) with the hart's float context; its result. An FMA's environment is
+ * the operand of the FENV right before it. Out of line: no ISA a default board runs emits
+ * one. */
+static __attribute__((noinline)) uint64_t exec_fop(uam_cpu *cpu, const uam_block *blk,
+                                                   const uint64_t *t, uint32_t i)
+{
+    const uam_insn *in = &blk->insn[i];
+    const uam_opcode op = (uam_opcode)in->op;
+    const unsigned W = in->width;
+    uint32_t env = 0;
+    uint64_t b = 0, c = 0;
+    if (op == UAM_OP_FMA) {
+        env = (uint32_t)opnd(blk, t, blk->insn[i - 1].a, 32);
+        c = opnd(blk, t, in->c, W);
+    } else if (!uam_ref_is_none(in->c)) {
+        env = (uint32_t)opnd(blk, t, in->c, 32);
+    }
+    const unsigned aw = op == UAM_OP_FFROMI ? ((in->aux & UAM_F_I64) ? 64 : 32) : W;
+    const uint64_t a = opnd(blk, t, in->a, aw);
+    if (!uam_ref_is_none(in->b))
+        b = opnd(blk, t, in->b, op == UAM_OP_FTOI ? uam_fop_dst_width(op, W, in->aux) : W);
+    return uam_fpj_entry(op, W, in->aux)(&cpu->fp, env, a, b, c, in->aux);
 }
 
 /* Where the current guest instruction stands, for precise exception reports. */
@@ -282,6 +308,14 @@ uam_block_result INTERP_BLOCK(uam_cpu *cpu, const uam_block *blk,
                 uam_frame_eret(fs);
             break;
         }
+
+        case UAM_OP_FADD: case UAM_OP_FSUB: case UAM_OP_FMUL: case UAM_OP_FDIV:
+        case UAM_OP_FSQRT: case UAM_OP_FMA: case UAM_OP_FCVT: case UAM_OP_FTOI:
+        case UAM_OP_FFROMI: case UAM_OP_FCMP: case UAM_OP_FCLASS:
+            t[in->dst] = exec_fop(cpu, blk, t, i);
+            break;
+        case UAM_OP_FENV:   /* its FMA, right after it, reads its operand */
+            break;
 
         default: {
             /* Pure computation. */
