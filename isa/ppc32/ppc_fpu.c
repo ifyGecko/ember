@@ -312,7 +312,9 @@ uint64_t ppc_helper_fp(void *env, uint64_t insn, uint64_t unused_b, uint64_t unu
     const unsigned op = i >> 26, d = (i >> 21) & 31, ra = (i >> 16) & 31, rb = (i >> 11) & 31;
     const unsigned rc = (i >> 6) & 31, xo = (i >> 1) & 0x3FF;
     const bool a_form = (xo & 0x1F) >= 16, single = op == 59;
-    uam_cpu_fp_fold(cpu);   /* the FPSCR as the guest reads it, FR and FI this one replaces */
+    if (cpu->fp.acc | cpu->fp.last)   /* the FPSCR as the guest reads it, FR and FI this
+                                       * one replaces */
+        ppc_fp_fold(cpu);
     const uint32_t old = (uint32_t)uam_cpu_reg_read(cpu, PPC_FPSCR_OFF, 32);
     uint32_t f = old;
     bool arithmetic = false, explicit_fpscr = false;
