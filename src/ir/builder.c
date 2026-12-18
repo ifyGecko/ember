@@ -277,6 +277,41 @@ uam_ref uam_helper(uam_builder *b, const uam_helper_table *ht, uint32_t id,
     return uam_emit(b, UAM_OP_HELPER, rw ? rw : b->addr_width, 0, id, guard, a, bb, c, rw);
 }
 
+/* ---- the F profile ---------------------------------------------------------- */
+
+unsigned uam_fop_dst_width(uam_opcode op, unsigned w, uint32_t aux)
+{
+    switch (op) {
+    case UAM_OP_FADD: case UAM_OP_FSUB: case UAM_OP_FMUL: case UAM_OP_FDIV:
+    case UAM_OP_FSQRT: case UAM_OP_FMA:
+        return (aux & UAM_F_RF32) ? 32 : w;
+    case UAM_OP_FCVT:
+        return w == 32 ? 64 : 32;
+    case UAM_OP_FTOI:
+        return (aux & UAM_F_I64) ? 64 : 32;
+    case UAM_OP_FFROMI:
+        return w;
+    case UAM_OP_FCMP: case UAM_OP_FCLASS:
+        return 8;
+    default:
+        return 0;
+    }
+}
+
+uam_ref uam_fop(uam_builder *b, uam_opcode op, unsigned w, uint32_t aux, uam_ref a,
+                uam_ref bb, uam_ref env)
+{
+    return uam_emit(b, op, w, 0, aux, NONE, a, bb, env, uam_fop_dst_width(op, w, aux));
+}
+
+uam_ref uam_fma(uam_builder *b, unsigned w, uint32_t aux, uam_ref a, uam_ref bb, uam_ref c,
+                uam_ref env)
+{
+    uam_emit(b, UAM_OP_FENV, 32, 0, 0, NONE, env, NONE, NONE, 0);
+    return uam_emit(b, UAM_OP_FMA, w, 0, aux, NONE, a, bb, c,
+                    uam_fop_dst_width(UAM_OP_FMA, w, aux));
+}
+
 /* ---- costs (a hart on a cycle clock) ------------------------------------- */
 
 bool uam_lift_cycles(const uam_builder *b)

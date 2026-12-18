@@ -11,7 +11,9 @@
  * Rules for a pass:
  *   - it may only insert ops: guest-semantic ops and IMARKs are never removed,
  *     reordered or changed, so the block still behaves as the guest code does;
- *   - it must work for every ISA (it sees only IR);
+ *   - it must work for every ISA (it sees only IR), and know the IR profiles of the
+ *     harts it is placed on (uam_pass.profiles); a pass that knows F never inserts
+ *     between an FENV and the FMA after it;
  *   - it is not machine state: passes are not saved in snapshots (like PC hooks).
  * Registering or removing a pass discards all translated code.
  *
@@ -31,6 +33,10 @@ typedef struct uam_pass {
     const char *name;
     uam_status (*run)(void *ctx, uam_block *blk);
     void       *ctx;
+    /* The IR profiles (UAM_PROFILE_*, ir.h) whose ops the pass knows: sealing refuses a
+     * hart whose ISA declares a profile that a pass placed on it does not know, and so
+     * does placing such a pass on a sealed world's hart. 0: base ops only. */
+    uint32_t    profiles;
 } uam_pass;
 
 /* The core's side of the above, on one executor: register `p` (the struct is referenced,

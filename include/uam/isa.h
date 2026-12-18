@@ -283,6 +283,19 @@ typedef struct uam_isa {
      * them. A board asks for one by name; any other name is refused. */
     const uam_isa_reg_space *reg_spaces;
     unsigned                 n_reg_spaces;
+
+    /* IR profiles this module's lifter may emit (UAM_PROFILE_F, ir.h); 0: base ops only.
+     * Every hart of the ISA gets them; sealing refuses a pass placed on such a hart that
+     * does not know them (uam_pass.profiles). */
+    uint32_t                 profiles;
+    /* With UAM_PROFILE_F: the architecture's fixed rules (uam/fp.h; cpu->fp.arch, set at
+     * sealing), and the fold of the hart's accumulated flags (cpu->fp.acc, .last) into the
+     * module's status register in the register file, with the module's own rules; it
+     * clears both words. The core calls it (through uam_cpu_fp_fold) before every read of
+     * the hart's state from outside native code; the module calls it wherever the guest
+     * reads its status register, and before the guest writes the register's flag bits. */
+    const struct uam_fp_arch *fp_arch;
+    void                     (*fp_fold)(uam_cpu *cpu);
 } uam_isa;
 
 /* The bits of a pc that select an instruction-set state rather than an address

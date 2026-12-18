@@ -21,6 +21,7 @@ typedef struct uam_hart uam_hart;
 typedef struct uam_brick uam_brick;
 struct uam_clock;
 struct uam_tcache;
+struct uam_fp_arch;
 
 typedef struct uam_reservation {
     bool     valid;
@@ -215,6 +216,25 @@ static inline void uam_cov_count(uam_cov_state *s, uint64_t pc, uint32_t a, uint
     s->hist[0] = b;
 }
 
+/*
+ * The hart's float context (the F profile, docs/uam-isa.md section 7.8): what its F ops
+ * compute under and the flags they raised, beside the register file and never in it. A
+ * snapshot does not save it: it is folded into the ISA's status register before every save
+ * (uam_cpu_fp_fold) and cleared by a restore.
+ *   arch  the architecture's fixed rules (isa->fp_arch), set at sealing; NULL on a hart
+ *         whose ISA declares no F profile
+ *   acc   the UAM_FP_* flags (uam/fp.h) ORed by every F op since the last fold
+ *   last  the flag word of the last F op with UAM_F_REPORT, with UAM_FP_LAST_SET; 0 when
+ *         none ran since the last fold
+ */
+#define UAM_FP_LAST_SET (1u << 31)
+
+typedef struct uam_cpu_fp {
+    const struct uam_fp_arch *arch;
+    uint32_t                  acc;
+    uint32_t                  last;
+} uam_cpu_fp;
+
 typedef struct uam_cpu {
     uint64_t              pc;
     uint8_t              *regfile;
@@ -348,6 +368,9 @@ typedef struct uam_cpu {
      * what the hart runs. Not read on the instruction clock, where time is the instruction
      * count (sched.h). Last in the struct: no offset native code uses moves. */
     uint64_t              cycles;
+    /* The float context of the F profile (uam_cpu_fp above). Last in the struct: no offset
+     * native code uses moves. */
+    uam_cpu_fp            fp;
 } uam_cpu;
 
 /*

@@ -47,6 +47,37 @@ static void print_mem_flags(FILE *out, unsigned f)
     if (f & UAM_ACC_PHYS)    fputs(".phys", out);
 }
 
+/* An F op's aux bits, as {rf32,report,...}; nothing when there are none. */
+static void print_fop_aux(FILE *out, const uam_insn *in)
+{
+    static const struct { uint32_t bit; const char *name; } bits[] = {
+        { UAM_F_RF32, "rf32" }, { UAM_F_REPORT, "report" }, { UAM_F_EXACT, "exact" },
+        { UAM_F_SIGNALLING, "signalling" }, { UAM_F_SIGNED, "signed" }, { UAM_F_TRUNC, "trunc" },
+        { UAM_F_I64, "i64" }, { UAM_F_INVCONST, "invconst" },
+    };
+    const bool fma = in->op == UAM_OP_FMA;
+    const bool conv = in->op == UAM_OP_FTOI || in->op == UAM_OP_FFROMI;
+    const char *sep = " {";
+    for (unsigned k = 0; k < UAM_ARRAY_LEN(bits); k++) {
+        if (fma && bits[k].bit > UAM_F_REPORT)
+            break;
+        if (in->aux & bits[k].bit) {
+            fprintf(out, "%s%s", sep, bits[k].name);
+            sep = ",";
+        }
+    }
+    if (fma && (in->aux >> UAM_F_FMA_SHIFT & 0xF)) {
+        fprintf(out, "%sneg=%u", sep, (unsigned)(in->aux >> UAM_F_FMA_SHIFT & 0xF));
+        sep = ",";
+    }
+    if (conv && uam_f_scale(in->aux)) {
+        fprintf(out, "%sscale=%d", sep, uam_f_scale(in->aux));
+        sep = ",";
+    }
+    if (*sep == ',')
+        fputs("}", out);
+}
+
 void uam_print_insn(FILE *out, const uam_block *blk, const uam_insn *in, const uam_print_ctx *ctx)
 {
     const uam_opinfo *oi = &uam_opinfo_table[in->op];
@@ -83,7 +114,7 @@ void uam_print_insn(FILE *out, const uam_block *blk, const uam_insn *in, const u
 
     const uam_ref srcs[3] = { in->a, in->b, in->c };
     unsigned n = oi->n_src;
-    if (in->op == UAM_OP_HELPER) {
+    if (in->op == UAM_OP_HELPER || (oi->props & UAM_P_PROF_F)) {
         n = 0;
         for (unsigned i = 0; i < 3; i++)
             if (!uam_ref_is_none(srcs[i]))
@@ -129,6 +160,8 @@ void uam_print_insn(FILE *out, const uam_block *blk, const uam_insn *in, const u
             fprintf(out, " {helper %u}", in->aux);
         break;
     default:
+        if (oi->props & UAM_P_PROF_F)
+            print_fop_aux(out, in);
         break;
     }
     fputc('\n', out);

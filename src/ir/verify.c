@@ -108,6 +108,92 @@ static bool check_mem_flags(vstate *v, const uam_insn *in)
     return true;
 }
 
+/* An F op (section 7.8): the block's ISA declared the profile, the format, the operands
+ * and aux bits each op has, FENV paired with the FMA right after it. */
+static bool check_fop(vstate *v, const uam_insn *in)
+{
+    const unsigned W = in->width;
+    const uam_opcode op = (uam_opcode)in->op;
+    const uint32_t aux = in->aux;
+    if (!v->ctx || !(v->ctx->profiles & UAM_PROFILE_F))
+        return fail(v, "an F op in a block of an ISA that declares no F profile");
+    if (in->flags)
+        return fail(v, "an F op has no flags");
+    if (op == UAM_OP_FENV) {
+        const uam_insn *next = v->idx + 1 < v->blk->n_insn ? &v->blk->insn[v->idx + 1] : NULL;
+        if (W != 32 || aux)
+            return fail(v, "fenv has width 32 and no aux");
+        if (!next || next->op != UAM_OP_FMA)
+            return fail(v, "fenv must directly precede an fma");
+        return use(v, in->a, 32, "env") && none(v, in->b, "b") && none(v, in->c, "c")
+            && define(v, in->dst, 0);
+    }
+    if (W != 32 && W != 64)
+        return fail(v, "F op width must be 32 or 64");
+    uint32_t allowed = 0;
+    bool env = true;   /* operand c is the environment */
+    switch (op) {
+    case UAM_OP_FADD: case UAM_OP_FSUB: case UAM_OP_FMUL: case UAM_OP_FDIV:
+    case UAM_OP_FSQRT: case UAM_OP_FMA:
+        allowed = UAM_F_REPORT | (W == 64 ? UAM_F_RF32 : 0);
+        if (op == UAM_OP_FMA)
+            allowed |= UAM_F_FMA(0xF);
+        break;
+    case UAM_OP_FCVT:
+        allowed = (aux & UAM_F_EXACT) ? UAM_F_EXACT : UAM_F_REPORT | (W == 32 ? UAM_F_EXACT : 0);
+        env = !(aux & UAM_F_EXACT);
+        break;
+    case UAM_OP_FTOI:
+        allowed = UAM_F_REPORT | UAM_F_SIGNED | UAM_F_TRUNC | UAM_F_I64 | UAM_F_INVCONST
+                | UAM_F_SCALE(0xFF);
+        break;
+    case UAM_OP_FFROMI:
+        allowed = UAM_F_REPORT | UAM_F_SIGNED | UAM_F_I64 | UAM_F_SCALE(0xFF);
+        break;
+    case UAM_OP_FCMP:
+        allowed = UAM_F_REPORT | UAM_F_SIGNALLING;
+        break;
+    default:   /* FCLASS */
+        env = false;
+        break;
+    }
+    if (aux & ~allowed)
+        return fail(v, "aux 0x%x has bits the op does not take", aux & ~allowed);
+
+    /* the value operands */
+    bool ok;
+    switch (op) {
+    case UAM_OP_FADD: case UAM_OP_FSUB: case UAM_OP_FMUL: case UAM_OP_FDIV: case UAM_OP_FCMP:
+        ok = use(v, in->a, W, "a") && use(v, in->b, W, "b");
+        break;
+    case UAM_OP_FMA: {
+        const uam_insn *prev = v->idx ? &v->blk->insn[v->idx - 1] : NULL;
+        if (!prev || prev->op != UAM_OP_FENV)
+            return fail(v, "fma must directly follow an fenv");
+        return use(v, in->a, W, "a") && use(v, in->b, W, "b") && use(v, in->c, W, "c")
+            && define(v, in->dst, uam_fop_dst_width(op, W, aux));
+    }
+    case UAM_OP_FTOI:
+        ok = use(v, in->a, W, "a")
+            && ((aux & UAM_F_INVCONST) ? use(v, in->b, uam_fop_dst_width(op, W, aux), "invalid")
+                                       : none(v, in->b, "b"));
+        break;
+    case UAM_OP_FFROMI:
+        ok = use(v, in->a, (aux & UAM_F_I64) ? 64 : 32, "a") && none(v, in->b, "b");
+        break;
+    default:   /* FSQRT, FCVT, FCLASS */
+        ok = use(v, in->a, W, "a") && none(v, in->b, "b");
+        break;
+    }
+    if (!ok)
+        return false;
+    if (!env || (op == UAM_OP_FCMP && uam_ref_is_none(in->c)))
+        ok = none(v, in->c, "c");
+    else
+        ok = use(v, in->c, 32, "env");
+    return ok && define(v, in->dst, uam_fop_dst_width(op, W, aux));
+}
+
 static bool check_insn(vstate *v, const uam_insn *in, unsigned aw)
 {
     const unsigned W = in->width;
@@ -319,6 +405,11 @@ static bool check_insn(vstate *v, const uam_insn *in, unsigned aw)
     case UAM_OP_COST:
         return use(v, in->a, W, "cycles") && none(v, in->b, "b") && none(v, in->c, "c")
             && define(v, in->dst, 0);
+
+    case UAM_OP_FADD: case UAM_OP_FSUB: case UAM_OP_FMUL: case UAM_OP_FDIV:
+    case UAM_OP_FSQRT: case UAM_OP_FMA: case UAM_OP_FCVT: case UAM_OP_FTOI:
+    case UAM_OP_FFROMI: case UAM_OP_FCMP: case UAM_OP_FCLASS: case UAM_OP_FENV:
+        return check_fop(v, in);
 
     case UAM_OP__COUNT:
         break;

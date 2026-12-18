@@ -42,7 +42,17 @@ enum uam_op_prop {
     UAM_P_FAULT  = 1u << 1, /* may fault; constrained by the commit rule (section 8.5) */
     UAM_P_EFFECT = 1u << 2, /* has side effects; never removed or reordered freely */
     UAM_P_TERM   = 1u << 3, /* terminates the block (EXIT only when unguarded) */
+    UAM_P_PROF_F = 1u << 4, /* belongs to the F profile (section 7.8): only in blocks of an
+                             * ISA that declares UAM_PROFILE_F */
 };
+
+/*
+ * IR profiles (section 11): sets of opcodes beyond the base set, each named by a bit. An
+ * ISA module declares the profiles its lifter may emit (uam_isa.profiles), a pass those it
+ * knows (uam_pass.profiles); the verifier rejects an op of a profile the block's ISA did
+ * not declare (uam_verify_ctx.profiles).
+ */
+#define UAM_PROFILE_F (1u << 0)   /* scalar binary32 and binary64 floating point */
 
 /*
  * X(name, mnemonic, n_src, result_kind, props)
@@ -116,7 +126,20 @@ enum uam_op_prop {
     X(CMPLOG,  "cmplog",  2, UAM_RK_NONE, UAM_P_EFFECT)                         \
     X(FRAME,   "frame",   3, UAM_RK_NONE, UAM_P_EFFECT)                         \
     /* time (a hart on a cycle clock only) */                                   \
-    X(COST,    "cost",    1, UAM_RK_NONE, UAM_P_GUARD | UAM_P_EFFECT)
+    X(COST,    "cost",    1, UAM_RK_NONE, UAM_P_GUARD | UAM_P_EFFECT)           \
+    /* F profile: scalar floating point on base values (section 7.8) */         \
+    X(FADD,    "fadd",    3, UAM_RK_SPECIAL, UAM_P_EFFECT | UAM_P_PROF_F)       \
+    X(FSUB,    "fsub",    3, UAM_RK_SPECIAL, UAM_P_EFFECT | UAM_P_PROF_F)       \
+    X(FMUL,    "fmul",    3, UAM_RK_SPECIAL, UAM_P_EFFECT | UAM_P_PROF_F)       \
+    X(FDIV,    "fdiv",    3, UAM_RK_SPECIAL, UAM_P_EFFECT | UAM_P_PROF_F)       \
+    X(FSQRT,   "fsqrt",   3, UAM_RK_SPECIAL, UAM_P_EFFECT | UAM_P_PROF_F)       \
+    X(FMA,     "fma",     3, UAM_RK_SPECIAL, UAM_P_EFFECT | UAM_P_PROF_F)       \
+    X(FCVT,    "fcvt",    3, UAM_RK_SPECIAL, UAM_P_EFFECT | UAM_P_PROF_F)       \
+    X(FTOI,    "ftoi",    3, UAM_RK_SPECIAL, UAM_P_EFFECT | UAM_P_PROF_F)       \
+    X(FFROMI,  "ffromi",  3, UAM_RK_SPECIAL, UAM_P_EFFECT | UAM_P_PROF_F)       \
+    X(FCMP,    "fcmp",    3, UAM_RK_SPECIAL, UAM_P_EFFECT | UAM_P_PROF_F)       \
+    X(FCLASS,  "fclass",  1, UAM_RK_SPECIAL, UAM_P_EFFECT | UAM_P_PROF_F)       \
+    X(FENV,    "fenv",    1, UAM_RK_NONE,    UAM_P_EFFECT | UAM_P_PROF_F)
 
 typedef enum uam_opcode {
 #define UAM_X_ENUM(name, mn, nsrc, rk, props) UAM_OP_##name,
@@ -237,6 +260,62 @@ typedef enum uam_exit_kind {
 #define UAM_CMP_SIGNED    0x4u   /* the ordering is signed */
 #define UAM_CMP_IMM       0x8u   /* b is a constant of the code (an immediate) */
 #define UAM_CMP_KIND_MASK 0xFu
+
+/*
+ * The F profile (docs/uam-isa.md section 7.8). An F op's width W is its operand format: 32
+ * (binary32 in 32 bits) or 64 (binary64 in 64 bits); FFROMI's is its result format. Every
+ * F op computes as the software float core (uam/fp.h) under the hart's architecture rules
+ * (cpu->fp.arch) and ORs the flags it raised into cpu->fp.acc. Every F op is an effect: never
+ * removed, merged, folded or moved past an IMARK, an EXIT or another F op; none takes a
+ * guard, none faults.
+ *
+ *   FADD/FSUB/FMUL/FDIV a, b, env   result W, or 32 with UAM_F_RF32 (W 64: rounded once to
+ *                                   binary32)
+ *   FSQRT a, _, env                 as FADD
+ *   FMA a, b, c                     a*b + c, one rounding, result as FADD; its environment
+ *                                   is the operand of the FENV directly before it; the
+ *                                   negations and the NaN order in UAM_F_FMA(neg)
+ *   FCVT a, _, env                  to the other format (W 32: a 64-bit result; W 64: a
+ *                                   32-bit one); with UAM_F_EXACT (W 32 only) exact, no env,
+ *                                   no flags (a signalling NaN stays signalling)
+ *   FTOI a, b, env                  to an integer of 32 bits, or 64 with UAM_F_I64; signed
+ *                                   with UAM_F_SIGNED; rounded toward zero with UAM_F_TRUNC,
+ *                                   else in env's mode; scaled by 2^UAM_F_SCALE first. An
+ *                                   invalid conversion gives the core's saturated value, or
+ *                                   with UAM_F_INVCONST operand b (of the result's width;
+ *                                   empty otherwise)
+ *   FFROMI a, _, env                from the integer a of 32 bits (64 with UAM_F_I64), signed
+ *                                   with UAM_F_SIGNED, times 2^UAM_F_SCALE; result W
+ *   FCMP a, b [, env]               8 bits: 0 less, 1 equal, 2 greater, 3 unordered;
+ *                                   UAM_F_SIGNALLING: every NaN raises INVALID. env may be
+ *                                   empty (env 0: only its daz field matters to a compare)
+ *   FCLASS a                        8 bits: the class (UAM_FP_C_*, uam/fp.h); no flags
+ *   FENV a                          a is the environment of the FMA right after it
+ *
+ * env, a 32-bit value: rounding mode (enum uam_fp_rm) in bits 0..2, the flush rule (enum
+ * uam_fp_ftz_rule) in bits 3..4, denormals-are-zero in bit 5, the wrapped results
+ * (UAM_FP_WRAP_*) in bits 6..7; bits 8..31 are ignored. Env 0 is round to nearest, no flush,
+ * no wrap. UAM_F_REPORT (not on FCLASS, FENV or an exact FCVT): the op's flags also replace
+ * cpu->fp.last (with UAM_FP_LAST_SET).
+ */
+#define UAM_F_ENV(rm, ftz, daz, wrap) \
+    ((uint32_t)(rm) | (uint32_t)(ftz) << 3 | (uint32_t)(daz) << 5 | (uint32_t)(wrap) << 6)
+#define UAM_F_RF32         0x1u       /* FADD..FDIV, FSQRT, FMA at W 64: a binary32 result */
+#define UAM_F_REPORT       0x2u       /* the flags also go to cpu->fp.last */
+#define UAM_F_EXACT        0x4u       /* FCVT at W 32: exact widening */
+#define UAM_F_SIGNALLING   0x8u       /* FCMP: a signalling compare */
+#define UAM_F_SIGNED       0x10u      /* FTOI, FFROMI: a signed integer */
+#define UAM_F_TRUNC        0x20u      /* FTOI: toward zero, whatever env's mode */
+#define UAM_F_I64          0x40u      /* FTOI: a 64-bit result; FFROMI: a 64-bit source */
+#define UAM_F_INVCONST     0x80u      /* FTOI: an invalid conversion gives operand b */
+#define UAM_F_FMA_SHIFT    4u         /* FMA: UAM_FP_NEG_* and UAM_FP_ORDER_ADB (uam/fp.h) */
+#define UAM_F_FMA(neg)     (((uint32_t)(neg) & 0xFu) << UAM_F_FMA_SHIFT)
+#define UAM_F_SCALE_SHIFT  8u         /* FTOI, FFROMI: the scale, a signed byte */
+#define UAM_F_SCALE(s)     (((uint32_t)(s) & 0xFFu) << UAM_F_SCALE_SHIFT)
+static inline int uam_f_scale(uint32_t aux) { return (int8_t)(uint8_t)(aux >> UAM_F_SCALE_SHIFT); }
+
+/* The width of an F op's result (0: none) from its opcode, width W and aux. */
+unsigned uam_fop_dst_width(uam_opcode op, unsigned w, uint32_t aux);
 
 /* TRAP classes (section 7.3). */
 typedef enum uam_trap_class {
@@ -420,6 +499,13 @@ void    uam_trap(uam_builder *b, uam_ref guard, uam_trap_class cls, uam_ref caus
 void    uam_wait(uam_builder *b, uam_ref next_pc);
 uam_ref uam_helper(uam_builder *b, const uam_helper_table *ht, uint32_t id,
                    uam_ref a, uam_ref bb, uam_ref c, uam_ref guard);
+/* F profile (section 7.8). uam_fop: any F op but FMA and FENV, its destination sized by
+ * uam_fop_dst_width (NONE for an operand the op leaves empty). uam_fma: FENV env, then
+ * FMA a, b, c. */
+uam_ref uam_fop(uam_builder *b, uam_opcode op, unsigned w, uint32_t aux, uam_ref a,
+                uam_ref bb, uam_ref env);
+uam_ref uam_fma(uam_builder *b, unsigned w, uint32_t aux, uam_ref a, uam_ref bb, uam_ref c,
+                uam_ref env);
 
 /*
  * Costs (a hart on a cycle clock). uam_lift_cycles: does this block charge costs (a hart
@@ -459,6 +545,7 @@ typedef struct uam_verify_ctx {
     size_t                  regfile_size;   /* bound for GET/PUT */
     const uam_helper_table *helpers;        /* may be NULL if no HELPER ops */
     uint32_t                max_guest_insns;/* 0 = unlimited */
+    uint32_t                profiles;       /* UAM_PROFILE_*: what the block's ISA declared */
 } uam_verify_ctx;
 
 /* Returns true if the block is well formed; otherwise writes a reason. */
