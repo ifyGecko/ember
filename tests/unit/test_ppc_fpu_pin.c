@@ -38,7 +38,9 @@
  * UAM_ERR_ILLEGAL (the only one the FPU helper fails with) and the hart's helper fault.
  * lfs and stfs load and store a word in guest memory: the helper column of their record
  * is the lifted instruction's (the register loaded, the word stored), the other column is
- * the conversion function's as before.
+ * the conversion function's as before. The code key is kept after a case's FPSCR is
+ * written as the FPSCR instructions keep it (its enabled cases' float on the helper), and
+ * the F ops' flags are folded after each run, before the FPSCR is read.
  *
  * Integer arithmetic only: the test uses no floating point of the host, so nothing in it
  * depends on the host's rounding or flags. Every random draw is a statement of its own.
@@ -728,7 +730,9 @@ static uam_status lifted_exec(uint32_t insn, unsigned *hf, const char *name, uns
         stop[i] = (uint8_t)(UINT32_C(0x7FE00008) >> (24 - 8 * i));
     }
     uint64_t at = lp_place(&lp, code, 4, stop, 4);
-    switch (lp_run(&lp, at, at + 4)) {
+    const int r = lp_run(&lp, at, at + 4);
+    uam_cpu_fp_fold(cpu);   /* the FPSCR as the guest would read it */
+    switch (r) {
     case LP_DONE:
         *hf = ppc_st(cpu)->hfault;
         return UAM_OK;
@@ -851,6 +855,8 @@ static void run_insn(unsigned g, unsigned rm, unsigned env)
         wr(PPC_FPR_OFF(rB), 64, p->b);
         wr(PPC_FPR_OFF(rC), 64, p->c);
         wr(PPC_FPSCR_OFF, 32, fpscr);
+        if (lifted >= 0)
+            ppc_update_code_key(cpu);
         set_msr(fe);
         ppc_st(cpu)->hfault = 0;
         const uint64_t dprev = rd(PPC_FPR_OFF(rD), 64);

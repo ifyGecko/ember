@@ -91,6 +91,15 @@
 #define PPC_PRIV_IR 16u   /* MSR[IR], Book E MSR[IS] */
 #define PPC_PRIV_DR 32u   /* MSR[DR], Book E MSR[DS] */
 
+/* cpu->code_key (ppc_update_code_key): the FPSCR enables an exception (VE, OE, UE, ZE or
+ * XE), so the floating-point forms stay on the PPC_HELPER_FP helper (REDESIGN 20.16
+ * decision 5) instead of becoming F ops. Kept current where the guest writes the FPSCR
+ * (the helper's mtfsf, mtfsfi, mtfsb0, mtfsb1), at reset and restore, and by the
+ * debugger's FPSCR write; a write from elsewhere outside (a register write by name) is
+ * seen at the next of these, and until then the F ops, which give what the helper gives
+ * with nothing enabled, run. */
+#define PPC_KEY_FPTRAP (UINT64_C(1) << 0)
+
 /* Special purpose registers the architecture defines. */
 enum {
     SPR_XER = 1, SPR_LR = 8, SPR_CTR = 9, SPR_DSISR = 18, SPR_DAR = 19, SPR_DEC = 22,
@@ -259,6 +268,9 @@ uint64_t ppc_helper_sp2dp(void *env, uint64_t a, uint64_t b, uint64_t c, uam_sta
 uint64_t ppc_helper_dp2sp(void *env, uint64_t a, uint64_t b, uint64_t c, uam_status *st);
 uint64_t ppc_sp_to_dp(uint32_t s);
 uint32_t ppc_dp_to_sp(uint64_t d);
+/* The F profile's fold (uam_isa.fp_fold): the flags of the hart's F ops into the FPSCR;
+ * both words cleared. */
+void     ppc_fp_fold(uam_cpu *cpu);
 
 /* ppc_mmu.c */
 uam_status ppc_translate(uam_cpu *cpu, uint64_t vaddr, uam_xlate_kind kind, uam_xlate *out);
@@ -278,6 +290,7 @@ uam_status ppc_impl_read(uam_cpu *cpu, unsigned spr, uint64_t *val);
 uam_status ppc_impl_write(uam_cpu *cpu, unsigned spr, uint32_t v);
 void       ppc_checkstop(uam_cpu *cpu, uint32_t pc);
 uam_cpu   *ppc_next_hart(uam_cpu *cpu);
+void       ppc_update_code_key(uam_cpu *cpu);   /* PPC_KEY_FPTRAP from the FPSCR */
 
 static inline bool ppc_booke(const ppc_state *s) { return s->cfg.model == UAM_PPC_MODEL_BOOKE; }
 enum { PPC_XMODE_CLASSIC, PPC_XMODE_BOOKE, PPC_XMODE_KEPT };

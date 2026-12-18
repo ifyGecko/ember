@@ -25,6 +25,7 @@
 #include <string.h>
 
 #include "uam/clock.h"
+#include "uam/fp.h"
 
 #include "ppc.h"
 #include "uam/wire.h"
@@ -846,6 +847,18 @@ static void ppc_fini(uam_cpu *cpu)
     cpu->isa_state = NULL;
 }
 
+/* The code key: PPC_KEY_FPTRAP while the FPSCR enables an exception (VE, OE, UE, ZE, XE:
+ * its float forms are lifted to the helper then). A change requests an exit, as one of
+ * priv does. */
+void ppc_update_code_key(uam_cpu *cpu)
+{
+    const uint64_t k = (uam_cpu_reg_read(cpu, PPC_FPSCR_OFF, 32) & 0xF8u) ? PPC_KEY_FPTRAP : 0;
+    if (k != cpu->code_key) {
+        cpu->code_key = k;
+        uam_cpu_request_exit(cpu);
+    }
+}
+
 static void ppc_reset(uam_cpu *cpu, uint64_t entry)
 {
     ppc_state *s = ppc_st(cpu);
@@ -858,6 +871,7 @@ static void ppc_reset(uam_cpu *cpu, uint64_t entry)
     ppc_tlb_flush(s);
     for (size_t i = 0; i < cpu->regfile_size; i++)
         cpu->regfile[i] = 0;
+    ppc_update_code_key(cpu);   /* the FPSCR is 0 */
     /* The time base starts at zero; the decrementer at -1, so that it raises
      * nothing until software writes it. */
     if (cpu->clock)
@@ -995,6 +1009,7 @@ static void ppc_restore(uam_cpu *cpu, uam_state_reader *r)
     s->hfault = PPC_HF_NONE;
     ppc_tlb_flush(s);
     cpu->priv = ppc_booke(s) ? ppc_booke_priv(s) : priv_of(y->msr);
+    ppc_update_code_key(cpu);   /* the FPSCR's enables (the register file is restored first) */
 }
 
 /* ------------------------------------------------------------------------ */
@@ -1069,8 +1084,10 @@ static bool ppc_gdb_write(uam_cpu *cpu, unsigned n, uint64_t v)
         uam_cpu_reg_write(cpu, PPC_OV_OFF, 8, (v >> 30) & 1);
         uam_cpu_reg_write(cpu, PPC_CA_OFF, 8, (v >> 29) & 1);
         uam_cpu_reg_write(cpu, PPC_BC_OFF, 8, v & 0x7F);
-    } else if (n == 70) uam_cpu_reg_write(cpu, PPC_FPSCR_OFF, 32, v);
-    else return false;
+    } else if (n == 70) {
+        uam_cpu_reg_write(cpu, PPC_FPSCR_OFF, 32, v);
+        ppc_update_code_key(cpu);
+    } else return false;
     return true;
 }
 
@@ -1130,4 +1147,7 @@ const uam_isa uam_isa_ppc32 = {
     .access_state   = ppc_access_state,
     .reg_spaces     = ppc_reg_spaces,
     .n_reg_spaces   = UAM_ARRAY_LEN(ppc_reg_spaces),
+    .profiles       = UAM_PROFILE_F,
+    .fp_arch        = &uam_fp_ppc,
+    .fp_fold        = ppc_fp_fold,
 };

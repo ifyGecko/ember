@@ -168,6 +168,35 @@ static uint32_t exc_of(uint32_t fl)
          | (fl & UAM_FP_OVERFLOW ? OX : 0) | (fl & UAM_FP_INEXACT ? XX : 0);
 }
 
+/*
+ * The F profile's fold (uam_isa.fp_fold). The exceptions of the flags the hart's F ops
+ * accumulated (cpu->fp.acc) are raised as the helper raises an operation's (FX for each
+ * one that was clear; UX for a tiny result that is inexact, or with UE set), FR and FI are
+ * replaced by those of the last reporting F op (cpu->fp.last, when one ran), and the
+ * summaries VX and FEX are recomputed, as the helper does after every instruction that is
+ * not a move; both words cleared. The lifter keeps FPRF in the register itself: it is not
+ * a flag. F ops run only while nothing is enabled (the code key's PPC_KEY_FPTRAP), so
+ * nothing they raise traps or suppresses a result.
+ */
+void ppc_fp_fold(uam_cpu *cpu)
+{
+    const uint32_t acc = cpu->fp.acc, last = cpu->fp.last;
+    if (!acc && !last)
+        return;
+    cpu->fp.acc = cpu->fp.last = 0;
+    const uint32_t f0 = (uint32_t)uam_cpu_reg_read(cpu, PPC_FPSCR_OFF, 32);
+    uint32_t exc = exc_of(acc) | (acc & UAM_FP_INV_CMP ? VXVC : 0);
+    if ((acc & UAM_FP_UNDERFLOW) || ((acc & UAM_FP_TINY) && (f0 & UE)))
+        exc |= UX;
+    uint32_t f = raise(f0, exc);
+    if (last & UAM_FP_LAST_SET)
+        f = (f & ~(FR | FI)) | (last & UAM_FP_ROUNDED_UP ? FR : 0)
+          | (last & UAM_FP_INEXACT ? FI : 0);
+    f = summarise(f);
+    if (f != f0)
+        uam_cpu_reg_write(cpu, PPC_FPSCR_OFF, 32, f);
+}
+
 /* ---- arithmetic ---------------------------------------------------------- */
 
 enum fop { F_ADD, F_SUB, F_MUL, F_DIV, F_SQRT, F_MADD, F_MSUB, F_RES, F_RSQRTE };
@@ -283,6 +312,7 @@ uint64_t ppc_helper_fp(void *env, uint64_t insn, uint64_t unused_b, uint64_t unu
     const unsigned op = i >> 26, d = (i >> 21) & 31, ra = (i >> 16) & 31, rb = (i >> 11) & 31;
     const unsigned rc = (i >> 6) & 31, xo = (i >> 1) & 0x3FF;
     const bool a_form = (xo & 0x1F) >= 16, single = op == 59;
+    uam_cpu_fp_fold(cpu);   /* the FPSCR as the guest reads it, FR and FI this one replaces */
     const uint32_t old = (uint32_t)uam_cpu_reg_read(cpu, PPC_FPSCR_OFF, 32);
     uint32_t f = old;
     bool arithmetic = false, explicit_fpscr = false;
@@ -403,6 +433,8 @@ uint64_t ppc_helper_fp(void *env, uint64_t insn, uint64_t unused_b, uint64_t unu
     if (write)
         uam_cpu_reg_write(cpu, PPC_FPR_OFF(d), 64, o.r);
     uam_cpu_reg_write(cpu, PPC_FPSCR_OFF, 32, f);
+    if (explicit_fpscr)
+        ppc_update_code_key(cpu);   /* the enables may have changed (PPC_KEY_FPTRAP) */
     if (i & 1)   /* Rc: CR1 = FX FEX VX OX */
         uam_cpu_reg_write(cpu, PPC_CR_OFF(1), 8, f >> 28);
 
