@@ -134,7 +134,9 @@ uint64_t x86_h_ldmxcsr(void *env, uint64_t v, uint64_t b, uint64_t c, uam_status
 }
 
 /* The checks the helper makes before an SSE instruction (x86_sse_ops.c), for a block's
- * forms lifted to F ops: #UD under CR0.EM or without CR4.OSFXSR, #NM under CR0.TS. */
+ * forms lifted to F ops: #UD under CR0.EM or without CR4.OSFXSR, #NM under CR0.TS. Returns
+ * the F ops' environment (UAM_F_ENV) of MXCSR, as ctx_of reads it: RC's mode, FTZ while UM
+ * is set, DAZ. */
 uint64_t x86_h_sse_check(void *env, uint64_t a, uint64_t b, uint64_t c, uam_status *st)
 {
     uam_cpu *cpu = env;
@@ -144,7 +146,10 @@ uint64_t x86_h_sse_check(void *env, uint64_t a, uint64_t b, uint64_t c, uam_stat
         *st = x86_raise(cpu, X86_EXC_UD, false, 0);
     else if (xs->cr0 & CR0_TS)
         *st = x86_raise(cpu, X86_EXC_NM, false, 0);
-    return 0;
+    const uint32_t mx = (uint32_t)uam_cpu_reg_read(cpu, X86_OFF_MXCSR, 32);
+    return UAM_F_ENV(rc_rm[(mx >> 13) & 3],
+                     (mx & (MX_FTZ | MX_UM)) == (MX_FTZ | MX_UM) ? UAM_FP_FTZ_TINY : UAM_FP_FTZ_OFF,
+                     (mx & MX_DAZ) != 0, 0);
 }
 
 static uam_status load(uam_cpu *cpu, uint64_t desc, uint64_t lin, unsigned bytes, xv *s)

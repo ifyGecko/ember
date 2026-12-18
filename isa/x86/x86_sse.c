@@ -186,7 +186,7 @@ static lr movd_q(xl *x, unsigned p)
  *
  * The first float instruction of a block checks that SSE may run (X86_H_SSE_CHECK: #UD
  * under CR0.EM or without CR4.OSFXSR, #NM under CR0.TS, as the helper) and computes what
- * the block's float instructions share: the environment and DAZ. An instruction that
+ * the block's float instructions share: the environment of MXCSR, which the check returns. An instruction that
  * emits another helper or a SYSWR makes the next one do it again.
  *
  * While MXCSR unmasks an exception (the code key's X86_KEY_SSE_TRAP), every float form
@@ -206,23 +206,20 @@ static void f_begin(xl *x)
 {
     if (x->fp_ready)
         return;
-    x_helper(x, X86_H_SSE_CHECK, NONE, NONE, NONE);
-    uam_ref mx = uam_get(x->b, 32, X86_OFF_MXCSR);
-    /* rm: RC nearest, down, up, zero -> UAM_FP_RNE 0, RDN 3, RUP 2, RTZ 1, that is -RC & 3;
-     * ftz (bit 3, UAM_FP_FTZ_TINY): FTZ (bit 15) and UM (bit 11); daz (bit 5): DAZ (bit 6) */
-    _Static_assert(UAM_F_ENV(0, UAM_FP_FTZ_TINY, 1, 0) == 0x28u, "env layout");
-    _Static_assert(UAM_FP_RDN == 3 && UAM_FP_RUP == 2 && UAM_FP_RTZ == 1, "rounding modes");
-    uam_ref rm = x_bin(x, UAM_OP_AND, 32,
-                       x_bin(x, UAM_OP_SUB, 32, x_imm(x, 0), x_bin(x, UAM_OP_LSHR, 32, mx, x_imm(x, 13))),
-                       x_imm(x, 3));
-    uam_ref ftz = x_bin(x, UAM_OP_AND, 32,
-                        x_bin(x, UAM_OP_AND, 32, x_bin(x, UAM_OP_LSHR, 32, mx, x_imm(x, 12)),
-                              x_bin(x, UAM_OP_LSHR, 32, mx, x_imm(x, 8))),
-                        x_imm(x, 8));
-    uam_ref daz = x_bin(x, UAM_OP_AND, 32, x_bin(x, UAM_OP_LSHR, 32, mx, x_imm(x, 1)), x_imm(x, 0x20));
-    x->fp_env = x_bin(x, UAM_OP_OR, 32, x_bin(x, UAM_OP_OR, 32, rm, ftz), daz);
-    x->fp_daz = x_bin(x, UAM_OP_NE, 32, daz, x_imm(x, 0));
+    /* the check returns the environment of MXCSR (UAM_F_ENV: RC's mode, FTZ while UM is
+     * set, DAZ in bit 5) */
+    x->fp_env = x_helper(x, X86_H_SSE_CHECK, NONE, NONE, NONE);
+    x->fp_daz = NONE;
     x->fp_ready = true;
+}
+
+/* MXCSR.DAZ, 1 bit, from the environment (MIN and MAX only): once per block. */
+static uam_ref f_daz(xl *x)
+{
+    if (x->fp_daz == NONE)
+        x->fp_daz = x_bin(x, UAM_OP_NE, 32, x_bin(x, UAM_OP_AND, 32, x->fp_env, x_imm(x, 0x20)),
+                          x_imm(x, 0));
+    return x->fp_daz;
 }
 
 /* Is the w-bit value v subnormal? */
@@ -249,7 +246,7 @@ static uam_ref f_arith(xl *x, unsigned k, unsigned w, uam_ref a, uam_ref b)
         uam_ref take = x_bin(x, UAM_OP_EQ, 8, o, x_imm(x, k == FK_MIN ? UAM_FP_LT : UAM_FP_GT));
         uam_ref ord = x_bin(x, UAM_OP_NE, 8, o, x_imm(x, UAM_FP_UN));
         uam_ref r = uam_select(x->b, w, take, a, b);
-        uam_ref flush = b1(x, UAM_OP_AND, b1(x, UAM_OP_AND, x->fp_daz, ord), f_rawsub(x, w, r));
+        uam_ref flush = b1(x, UAM_OP_AND, b1(x, UAM_OP_AND, f_daz(x), ord), f_rawsub(x, w, r));
         return uam_select(x->b, w, flush, x_bin(x, UAM_OP_AND, w, r, x_imm(x, f_sign[i])), r);
     }
     return uam_fop(x->b, fop[k], w, 0, a, b, x->fp_env);

@@ -359,6 +359,6 @@ const uam_helper_desc x86_helpers[X86_H__COUNT] = {
     H(X86_H_SHADOW,   "x86_shadow",   0, 0,  RW,  h_shadow),
     H(X86_H_STMXCSR,  "x86_stmxcsr",  0, 64, RW,  x86_h_stmxcsr),
     H(X86_H_LDMXCSR,  "x86_ldmxcsr",  1, 0,  RW,  x86_h_ldmxcsr),
-    H(X86_H_SSE_CHECK, "x86_sse_check", 0, 0, UAM_HELPER_READS_STATE | UAM_HELPER_MAY_FAULT,
+    H(X86_H_SSE_CHECK, "x86_sse_check", 0, 32, UAM_HELPER_READS_STATE | UAM_HELPER_MAY_FAULT,
       x86_h_sse_check),
 };
