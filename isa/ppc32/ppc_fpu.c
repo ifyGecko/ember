@@ -287,7 +287,7 @@ uint64_t ppc_helper_fp(void *env, uint64_t insn, uint64_t unused_b, uint64_t unu
     uint32_t f = old;
     bool arithmetic = false, explicit_fpscr = false;
     fres o = { 0 };
-    bool write = false;
+    bool write = false, move = false;
 
     if (a_form) {
         uint64_t A = fpr(cpu, ra), B = fpr(cpu, rb), C = fpr(cpu, rc);
@@ -342,10 +342,11 @@ uint64_t ppc_helper_fp(void *env, uint64_t insn, uint64_t unused_b, uint64_t unu
             o.exc = exc;
             break;
         }
-        case 40: o.r = B ^ D_SIGN; write = true; break;            /* fneg */
-        case 72: o.r = B; write = true; break;                     /* fmr */
-        case 136: o.r = B | D_SIGN; write = true; break;           /* fnabs */
-        case 264: o.r = B & ~D_SIGN; write = true; break;          /* fabs */
+        /* the moves do not alter the FPSCR (not even its summaries) */
+        case 40: o.r = B ^ D_SIGN; write = move = true; break;     /* fneg */
+        case 72: o.r = B; write = move = true; break;              /* fmr */
+        case 136: o.r = B | D_SIGN; write = move = true; break;    /* fnabs */
+        case 264: o.r = B & ~D_SIGN; write = move = true; break;   /* fabs */
         case 583: o.r = UINT64_C(0xFFF8000000000000) | f; write = true; break;  /* mffs */
         case 64: { /* mcrfs: copy a field to the CR, clear its exception bits */
             unsigned sf = (i >> 18) & 7;
@@ -396,7 +397,8 @@ uint64_t ppc_helper_fp(void *env, uint64_t insn, uint64_t unused_b, uint64_t unu
               | (fprf_of(o.r, single || xo == 12 || (xo & 0x1F) == 24) << FPRF_SHIFT);
         }
     }
-    f = summarise(f);
+    if (!move)
+        f = summarise(f);
 
     if (write)
         uam_cpu_reg_write(cpu, PPC_FPR_OFF(d), 64, o.r);
