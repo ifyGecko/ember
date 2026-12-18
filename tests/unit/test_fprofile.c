@@ -19,9 +19,10 @@
  *      it held). Each vector runs as a plain op and as a reporting one; FTOI also with its
  *      invalid-result constant and toward zero by aux; env with junk in its ignored bits by
  *      turns; FCMP without env where env is 0;
- *   3. the backends: the interpreter on the block as lifted and as optimized. A JIT, where
- *      the host has one, declines every block holding an F op (until its emitter knows the
- *      ops), so the interpreter runs those; checked here;
+ *   3. the backends: the interpreter on the block as lifted and as optimized, and the JIT,
+ *      where the host has one, on both: every block compiled natively (each F op a call of
+ *      the core's entry point, REDESIGN 20.8) and equal to the interpreter in the result
+ *      and the whole flag word;
  *   4. the core: the fit rule (sealing refuses a pass that does not know F on a hart whose
  *      ISA declares it, and so does placing one on a sealed world's hart), cpu->fp.arch set
  *      at sealing, the fold before a save, a register read and a register write, and a
@@ -367,11 +368,13 @@ static uint64_t get_le(unsigned off, unsigned bytes)
     return v;
 }
 
-/* The backends a case runs on. F2 adds the JITs here. */
-enum { B_INTERP, B_INTERP_OPT, B__COUNT };
-static const char *const bname[B__COUNT] = { "interp", "interp+opt" };
+/* The backends a case runs on: the JIT's where the host has one (have_jit). */
+enum { B_INTERP, B_INTERP_OPT, B_JIT, B_JIT_OPT, B__COUNT };
+static const char *const bname[B__COUNT] = { "interp", "interp+opt", "jit", "jit+opt" };
+static uam_exec ex;
+static bool have_jit;
 
-static void run_case(const fcase *k, const uam_block *blk, fout *o)
+static void run_case(const fcase *k, const uam_block *blk, bool jit, fout *o)
 {
     memset(regfile, 0xA5, sizeof(regfile));
     put_le(OFF_A, k->a, 8);
@@ -379,7 +382,14 @@ static void run_case(const fcase *k, const uam_block *blk, fout *o)
     put_le(OFF_C, k->c, 8);
     put_le(OFF_ENV, k->env, 4);
     cpu.fp = (uam_cpu_fp){ k->arch, k->acc0, k->last0 };
-    o->r = uam_interp_block(&cpu, blk, &f_isa.helpers, temps);
+    if (jit) {
+        uam_jit_chain ch = { .budget = 0, .link = false };
+        for (unsigned i = 0; i < UAM_ARRAY_LEN(temps); i++)   /* nothing read from before */
+            temps[i] = UINT64_C(0x5A5A5A5A5A5A5A5A) + i;
+        uam_jit_run(ex.jit, blk, temps, &ch, &o->r);
+    } else {
+        o->r = uam_interp_block(&cpu, blk, &f_isa.helpers, temps);
+    }
     o->result = get_le(OFF_R, uam_fop_dst_width(k->op, k->w, k->aux) / 8);
     o->acc = cpu.fp.acc;
     o->last = cpu.fp.last;
@@ -387,9 +397,7 @@ static void run_case(const fcase *k, const uam_block *blk, fout *o)
 
 static uint64_t digest = UINT64_C(0xCBF29CE484222325);
 static unsigned long n_cases, n_vectors, per_op[N_OPS], per_arch[5], n_mismatch;
-static bool jit_declines = true;   /* every block was declined by the JIT (part 3) */
-static uam_exec ex;
-static bool have_jit;
+static bool jit_compiles = true;   /* every block was compiled by the JIT (part 3) */
 
 /* Run case k, expecting `want` and the vector's flags. */
 static void check_case(uam_builder *b, const fcase *k, uint64_t want, uint32_t flags,
@@ -412,15 +420,22 @@ static void check_case(uam_builder *b, const fcase *k, uint64_t want, uint32_t f
         return;
     }
     if (have_jit) {
+        uam_jit_compile(ex.jit, raw);
         uam_jit_compile(ex.jit, opt);
-        jit_declines &= opt->backend == UAM_JIT_INTERP;
+        jit_compiles &= raw->backend != UAM_JIT_INTERP && opt->backend != UAM_JIT_INTERP;
     }
     const bool report = k->aux & UAM_F_REPORT;
     const uint32_t want_acc = k->acc0 | flags;
     const uint32_t want_last = report ? flags | UAM_FP_LAST_SET : k->last0;
     for (int v = 0; v < B__COUNT; v++) {
+        const bool jit = v == B_JIT || v == B_JIT_OPT;
+        if (jit && !have_jit)
+            continue;
+        const uam_block *blk = v == B_INTERP || v == B_JIT ? raw : opt;
+        if (jit && blk->backend == UAM_JIT_INTERP)
+            continue;   /* counted by jit_compiles */
         fout got;
-        run_case(k, v == B_INTERP ? raw : opt, &got);
+        run_case(k, blk, jit, &got);
         if (v == B_INTERP) {
             mix(&digest, got.result);
             mix(&digest, got.acc);
@@ -440,7 +455,7 @@ static void check_case(uam_builder *b, const fcase *k, uint64_t want, uint32_t f
                         k->aux, k->env, k->env_none ? " (none)" : "", k->arch->name, k->form,
                         k->a, k->b, k->c, want, want_acc, want_last, got.result, got.acc,
                         got.last, (int)got.r.kind, got.r.pc);
-                uam_print_block(stderr, v == B_INTERP ? raw : opt, NULL);
+                uam_print_block(stderr, blk, NULL);
             }
         }
     }
@@ -702,7 +717,7 @@ int main(int argc, char **argv)
     check_ir();
     check_vectors(argv[1]);
     if (have_jit)
-        CHECK(jit_declines, "the JIT compiled a block holding an F op");
+        CHECK(jit_compiles, "the JIT declined a block holding an F op");
     check_core();
 
     printf("test_fprofile: %lu vectors (", n_vectors);
@@ -712,7 +727,8 @@ int main(int argc, char **argv)
     for (unsigned k = 0; k < 5; k++)
         printf(" %s %lu", archs[k]->name, per_arch[k]);
     printf("), %lu cases on %u backends%s, %d checks, %d failed, digest 0x%016llx\n", n_cases,
-           (unsigned)B__COUNT, have_jit ? " (the JIT declines every one)" : "", n_checks,
+           have_jit ? 4u : 2u, have_jit ? " (two of them the JIT's, every block compiled)" : "",
+           n_checks,
            n_failed, (unsigned long long)digest);
     return n_failed ? 1 : 0;
 }

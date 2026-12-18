@@ -911,6 +911,43 @@ static void emit_frame(uam_jit *j, const uam_block *blk, const uam_insn *in)
         patch(j, skip);
 }
 
+/*
+ * An F op but FENV (docs/uam-isa.md section 7.8; REDESIGN 20.8, the reference path): a
+ * call of the core's entry point fn(&cpu->fp, env, a, b, c, aux), its result into rd. Not
+ * a bridge: the core touches nothing but cpu->fp (the flag words, REPORT's included, are
+ * the entry point's), cannot fault, stop the block or change what chain_check watches,
+ * so icount is not flushed, no site is recorded and no fault test follows. The live temps
+ * in caller-saved registers are saved around it. Every argument register but rdx and rcx
+ * is a temp register an operand may be in: the operands go first to rdx, rcx and r11
+ * (scratch), then c to r8, and only then are rsi, rdi and r9 written. Out of line and cold:
+ * no ISA a default board runs emits one.
+ */
+static __attribute__((noinline, cold)) void emit_fop(uam_jit *j, const uam_block *blk,
+                                                     uint32_t i, int rd)
+{
+    jit_fop f;
+    jit_fop_args(blk, i, &f);
+    jit_ra_save(j, false);
+    load_operand(j, RDX, blk, f.a, f.aw);
+    if (!uam_ref_is_none(f.b))
+        load_operand(j, RCX, blk, f.b, f.bw);
+    const bool env_reg = !uam_ref_is_none(f.env) && !uam_ref_is_imm(f.env);
+    if (env_reg)
+        load_operand(j, R11, blk, f.env, 32);
+    if (!uam_ref_is_none(f.c))
+        load_operand(j, R8, blk, f.c, blk->insn[i].width);
+    if (env_reg)
+        mov_rr32(j, RSI, R11);
+    else
+        mov_imm(j, RSI, uam_ref_is_none(f.env) ? 0 : blk->imm[uam_ref_index(f.env)] & 0xFFFFFFFFu);
+    mov_imm(j, R9, blk->insn[i].aux);
+    lea_disp(j, 64, RDI, R14, CPU(fp));                    /* rdi = &cpu->fp */
+    call_bridge_(j, (const void *)f.fn, f.name);
+    jit_ra_save(j, true);
+    if (rd != RAX)
+        mov_rr(j, rd, RAX);
+}
+
 /* Store a block result into jc and jump to the epilogue. */
 static void set_res_pc(uam_jit *j, uint32_t kind, const uam_block *blk, uam_ref target, unsigned aw)
 {
@@ -1059,6 +1096,10 @@ static bool op_supported(const uam_jit *j, uam_opcode op)
     case UAM_OP_SYSRD: case UAM_OP_SYSWR: case UAM_OP_TRAP: case UAM_OP_WAIT:
     case UAM_OP_HELPER: case UAM_OP_AMO: case UAM_OP_CAS: case UAM_OP_FENCE:
         return true;
+    case UAM_OP_FADD: case UAM_OP_FSUB: case UAM_OP_FMUL: case UAM_OP_FDIV:
+    case UAM_OP_FSQRT: case UAM_OP_FMA: case UAM_OP_FCVT: case UAM_OP_FTOI:
+    case UAM_OP_FFROMI: case UAM_OP_FCMP: case UAM_OP_FCLASS: case UAM_OP_FENV:
+        return true;   /* the F profile: calls of the core (emit_fop) */
     default:
         break;
     }
@@ -1981,6 +2022,13 @@ bool jit_host_compile(uam_jit *j, const uam_block *blk)
             break;
         case UAM_OP_FRAME:
             emit_frame(j, blk, in);
+            break;
+        case UAM_OP_FADD: case UAM_OP_FSUB: case UAM_OP_FMUL: case UAM_OP_FDIV:
+        case UAM_OP_FSQRT: case UAM_OP_FMA: case UAM_OP_FCVT: case UAM_OP_FTOI:
+        case UAM_OP_FFROMI: case UAM_OP_FCMP: case UAM_OP_FCLASS:
+            emit_fop(j, blk, i, rd);
+            break;
+        case UAM_OP_FENV:   /* nothing: its FMA, right after it, reads its operand */
             break;
         default:
             emit_pure(j, blk, in, rd);
