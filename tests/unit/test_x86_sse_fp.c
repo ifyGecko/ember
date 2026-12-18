@@ -35,6 +35,17 @@
  *   test_x86_sse_fp --write FILE        write the hashes (a new golden file; by hand only)
  *   test_x86_sse_fp --dump FILE [INSN]  write every case, one per line (or only INSN's)
  *   test_x86_sse_fp --time [INSN]       ns per helper call over each group's cases
+ *   test_x86_sse_fp --lifted interp|jit GOLDEN | --dump FILE [INSN]
+ *                                       the same cases through lifted code (lifted_pin.h):
+ *                                       each case's instruction in guest memory, in 64-bit
+ *                                       mode, run on the interpreter or the JIT, checked
+ *                                       against the same golden file
+ *
+ * Through lifted code, a case whose instruction raises an exception stops there (the
+ * exception is not delivered): the helper's status of that exception is UAM_ERR_FAULT
+ * (x86_raise's), the pending vector the hart's. A memory operand is addressed absolutely
+ * ([disp32] through a SIB byte), so the encoding's ModRM.rm is not the descriptor's: the
+ * descriptor hashed is the case's, as in the helper's run.
  *
  * Integer arithmetic only: the test uses no floating point of the host, so nothing in it
  * depends on the host's rounding or flags. Every random draw is a statement of its own.
@@ -45,6 +56,7 @@
 #include <time.h>
 
 #include "../../isa/x86/x86.h"
+#include "lifted_pin.h"
 #include "test_machine.h"
 #include "uam/isa/x86.h"
 
@@ -827,6 +839,101 @@ static void scramble(uint32_t seed)
 }
 
 static uint64_t rd(uint32_t off, unsigned w) { return uam_cpu_reg_read(cpu, off, w); }
+
+/* ---- through lifted code -------------------------------------------------------------- */
+
+static int lifted = -1;     /* the backend of --lifted: 0 the interpreter, 1 the JIT */
+static lp_ctx lp;
+
+#define L_GDT   0x4000u
+#define L_PT    0x5000u     /* three tables: PML4, PDPT, PD */
+#define L_CODE  0x10000u
+#define L_CODE_SIZE (RAM_SIZE - L_CODE)
+
+static void bus_wr64(uint64_t a, uint64_t v)
+{
+    CHECK(uam_bus_write(uam_machine_bus(m), a, 8, UAM_ACC_LE, v) == UAM_OK, "write at 0x%llx",
+          (unsigned long long)a);
+}
+
+static void sysw(uint32_t id, uint64_t v)
+{
+    CHECK(cpu->isa->sysreg_write(cpu, id, v) == UAM_OK, "write sysreg %u", (unsigned)id);
+}
+
+/* 64-bit mode, flat, the first 2 MiB identity-mapped, SSE enabled (CR4.OSFXSR). */
+static void lifted_mode(void)
+{
+    bus_wr64(L_GDT, 0);
+    bus_wr64(L_GDT + 8, UINT64_C(0x00AF9A000000FFFF));      /* 0x08: 64-bit code */
+    bus_wr64(L_GDT + 16, UINT64_C(0x00CF92000000FFFF));     /* 0x10: data */
+    sysw(X86_SR_GDTR_BASE, L_GDT);
+    sysw(X86_SR_GDTR_LIMIT, 23);
+    bus_wr64(L_PT, (L_PT + 0x1000) | 3);
+    bus_wr64(L_PT + 0x1000, (L_PT + 0x2000) | 3);
+    bus_wr64(L_PT + 0x2000, 0x83);                          /* 0-2 MiB, large */
+    sysw(X86_SR_CR4, CR4_PAE | CR4_OSFXSR);
+    sysw(X86_SR_CR3, L_PT);
+    CHECK(x86_wrmsr(cpu, MSR_EFER, EFER_LME) == UAM_OK, "EFER.LME");
+    sysw(X86_SR_CR0, (x86_st(cpu)->cr0 & ~(uint64_t)(CR0_EM | CR0_TS)) | CR0_PE | CR0_PG);
+    CHECK(x86_load_seg_nocheck(cpu, X86_SEG_CS, 0x08) == UAM_OK
+          && x86_load_seg_nocheck(cpu, X86_SEG_SS, 0x10) == UAM_OK
+          && x86_load_seg_nocheck(cpu, X86_SEG_DS, 0x10) == UAM_OK
+          && x86_load_seg_nocheck(cpu, X86_SEG_ES, 0x10) == UAM_OK, "segments");
+    CHECK(x86_priv_code(cpu->priv) == X86_CODE64, "64-bit code");
+}
+
+/* The instruction of descriptor desc (a memory operand at lin), followed by UD2; returns
+ * its address and sets *end to UD2's. */
+static uint64_t lifted_place(uint64_t desc, uint64_t lin, bool has_imm, uint64_t *end)
+{
+    static const uint8_t ud2[2] = { 0x0F, 0x0B };
+    static const uint8_t pfx_byte[4] = { 0, 0x66, 0xF3, 0xF2 };     /* X86_PFX_* */
+    uint8_t b[16];
+    unsigned n = 0;
+    const unsigned reg = X86_SSE_REG(desc), rm = X86_SSE_RM(desc), mem = X86_SSE_MEM(desc);
+    if (pfx_byte[X86_SSE_PFX(desc)])
+        b[n++] = pfx_byte[X86_SSE_PFX(desc)];
+    const unsigned rex = (X86_SSE_REXW(desc) ? 8u : 0) | (reg >> 3) << 2 | (mem ? 0 : rm >> 3);
+    if (rex)
+        b[n++] = (uint8_t)(0x40 | rex);
+    b[n++] = 0x0F;
+    b[n++] = (uint8_t)X86_SSE_OP(desc);
+    if (mem) {
+        b[n++] = (uint8_t)(0x04 | (reg & 7) << 3);          /* [disp32], through a SIB byte */
+        b[n++] = 0x25;
+        for (unsigned i = 0; i < 4; i++)
+            b[n++] = (uint8_t)(lin >> (8 * i));
+    } else {
+        b[n++] = (uint8_t)(0xC0 | (reg & 7) << 3 | (rm & 7));
+    }
+    if (has_imm)
+        b[n++] = (uint8_t)X86_SSE_IMM(desc);
+    uint64_t at = lp_place(&lp, b, n, ud2, sizeof ud2);
+    *end = at + n;
+    return at;
+}
+
+/* Run the case's instruction through lifted code: its status and the pending exception as
+ * the helper's run gives them. */
+static uam_status lifted_exec(uint64_t desc, uint64_t lin, bool has_imm, const char *name,
+                              unsigned k)
+{
+    uint64_t end, at = lifted_place(desc, lin, has_imm, &end);
+    switch (lp_run(&lp, at, end)) {
+    case LP_DONE:
+        return UAM_OK;
+    case LP_FAULT:
+        if (lp.exc.kind == UAM_EXC_HELPER)
+            return UAM_ERR_FAULT;
+        /* fall through */
+    default:
+        CHECK(0, "%s case %u: lifted run at 0x%llx stopped with exception kind %d at 0x%llx",
+              name, k, (unsigned long long)at, lp.n_exc ? (int)lp.exc.kind : -1,
+              (unsigned long long)cpu->pc);
+        return (uam_status)0x7EEE;
+    }
+}
 static void wr(uint32_t off, unsigned w, uint64_t v) { uam_cpu_reg_write(cpu, off, w, v); }
 
 typedef struct group {
@@ -929,7 +1036,10 @@ static void run_insn(unsigned g, unsigned rc, unsigned env)
         const uint64_t d0 = rd(doff, 64), d1 = dlen == 16 ? rd(doff + 8, 64) : 0;
 
         uam_status st = UAM_OK;
-        x86_h_sse(cpu, desc, lin, 0, &st);
+        if (lifted >= 0)
+            st = lifted_exec(desc, lin, d->kind == K_CMP, d->name, k);
+        else
+            x86_h_sse(cpu, desc, lin, 0, &st);
 
         bool others = true;
         for (unsigned b = 0; b < X86_REGFILE_SIZE; b++) {
@@ -1166,6 +1276,14 @@ int main(int argc, char **argv)
 {
     const char *golden = NULL, *out = NULL;
     bool timing = false;
+    if (argc >= 3 && !strcmp(argv[1], "--lifted")) {     /* then GOLDEN or --dump */
+        lifted = lp_backend(argv[2]);
+        argv[2] = argv[0];
+        argv += 2;
+        argc -= 2;
+        if (lifted < 0 || argc < 2 || !strcmp(argv[1], "--write") || !strcmp(argv[1], "--time"))
+            argc = 0;
+    }
     if (argc >= 3 && !strcmp(argv[1], "--write")) {
         out = argv[2];
     } else if (argc >= 3 && !strcmp(argv[1], "--dump")) {
@@ -1180,19 +1298,24 @@ int main(int argc, char **argv)
     } else if (argc == 2) {
         golden = argv[1];
     } else {
-        fprintf(stderr, "usage: %s GOLDEN | --write FILE | --dump FILE [INSN] | --time [INSN]\n",
-                argv[0]);
+        fprintf(stderr, "usage: %s [--lifted interp|jit] GOLDEN | [--lifted interp|jit] --dump FILE"
+                " [INSN] | --write FILE | --time [INSN]\n", argv[0]);
         return 2;
     }
 
     m = tm_new(&uam_isa_x86_64);
-    if (!m || uam_bus_map_ram(uam_machine_bus(m), "ram", 0, RAM_SIZE) != UAM_OK) {
+    if (!m || uam_bus_map_ram(uam_machine_bus(m), "ram", 0, RAM_SIZE) != UAM_OK
+        || (lifted == 1 && !uam_machine_set_jit(m, true))) {
         fprintf(stderr, "machine init failed\n");
         return 1;
     }
     tm_seal_at(m, 0x1000);
     cpu = uam_machine_cpu(m, 0);
     x86_st(cpu)->cr4 |= CR4_OSFXSR;
+    if (lifted >= 0) {
+        lifted_mode();
+        lp_init(&lp, m, L_CODE, L_CODE_SIZE, 0);
+    }
 
     if (timing) {
         time_all(argc >= 3 ? argv[2] : NULL);
@@ -1216,8 +1339,14 @@ int main(int argc, char **argv)
     }
 
     check_golden(golden);
+    if (lifted >= 0) {
+        CHECK(lp_backend_held(&lp, lifted), "the blocks did not run on the %s",
+              lifted ? "JIT" : "interpreter");
+        lp_fini(&lp);
+    }
     tm_free(m);
-    printf("test_x86_sse_fp: %u groups, %lu cases, %d checks, %d failed\n", n_groups,
-           total_cases, n_checks, n_failed);
+    printf("test_x86_sse_fp%s%s: %u groups, %lu cases, %d checks, %d failed\n",
+           lifted >= 0 ? " --lifted " : "", lifted == 0 ? "interp" : lifted == 1 ? "jit" : "",
+           n_groups, total_cases, n_checks, n_failed);
     return n_failed ? 1 : 0;
 }

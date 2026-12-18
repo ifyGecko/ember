@@ -16,6 +16,18 @@
  *   test_xtensa_fpu_pin --write FILE        write the hashes (a new golden file; by hand only)
  *   test_xtensa_fpu_pin --dump FILE [INSN]  write every case, one per line (or only INSN's)
  *   test_xtensa_fpu_pin --time [INSN]       ns per helper call over each group's cases
+ *   test_xtensa_fpu_pin --lifted interp|jit GOLDEN | --dump FILE [INSN]
+ *                                           the same cases through lifted code
+ *                                           (lifted_pin.h): each case's instruction (each
+ *                                           sequence whole) in guest memory on an LX6 hart,
+ *                                           run on the interpreter or the JIT, checked
+ *                                           against the same golden file
+ *
+ * Through lifted code the hart's register file is the test's, copied in before the run and
+ * back after it, with the words that steer the hart rather than the case set first:
+ * CPENABLE's coprocessor 0 on, the zero-overhead loop off (LBEG, LEND, LCOUNT, LOOPEN 0),
+ * LITBASE, WCHECK and CALLINC 0. A sequence runs whole, MOV.S and NEG.S as the lifter
+ * lifts them.
  *
  * Integer arithmetic only: the test uses no floating point of the host, so nothing in it
  * depends on the host's rounding or flags. The bare register file is the hart (as in
@@ -28,6 +40,9 @@
 
 #include "../../isa/xtensa/xtensa.h"
 #include "../../isa/xtensa/xtensa_opc.h"
+#include "lifted_pin.h"
+#include "test_machine.h"
+#include "uam/isa/xtensa.h"
 #include "xtensa_fpu_vectors.h"   /* generated: tests/isa-xtensa/gen-fpu-vectors.py */
 
 uam_status xt_fpu_exec(uam_cpu *cpu, unsigned id, uint32_t insn);
@@ -556,6 +571,51 @@ static uam_cpu cpu;
 static uint32_t rd(uint32_t off) { return xt_reg(&cpu, off); }
 static void wr(uint32_t off, uint32_t v) { xt_set_reg(&cpu, off, v); }
 
+/* ---- through lifted code -------------------------------------------------------------- */
+
+static int lifted = -1;     /* the backend of --lifted: 0 the interpreter, 1 the JIT */
+static lp_ctx lp;
+static uam_machine *lm;     /* the lifted runs' machine */
+static uam_cpu *lcpu;
+
+#define L_RAM   0x00100000u
+#define L_CODE  0x00010000u
+
+/* The words that steer the hart, set before a lifted run (and before the test's copy of
+ * the register file is taken to compare). */
+static void lifted_steady(void)
+{
+    if (lifted < 0)
+        return;
+    wr(XT_CPENABLE, 1);
+    wr(XT_LBEG, 0);
+    wr(XT_LEND, 0);
+    wr(XT_LCOUNT, 0);
+    wr(XT_LOOPEN, 0);
+    wr(XT_LITBASE, 0);
+    wr(XT_WCHECK, 0);
+    wr(XT_CALLINC, 0);
+}
+
+/* Run the n instruction words (24 bits each) through lifted code, followed by ILL, with
+ * the test's register file. */
+static uam_status lifted_exec(const uint32_t *insn, unsigned n, const char *name, unsigned k)
+{
+    uint8_t code[240];
+    static const uint8_t ill[3] = { 0, 0, 0 };
+    for (unsigned j = 0; j < n; j++)
+        for (unsigned i = 0; i < 3; i++)
+            code[3 * j + i] = (uint8_t)(insn[j] >> (8 * i));    /* little-endian */
+    uint64_t at = lp_place(&lp, code, 3 * n, ill, sizeof ill);
+    memcpy(lcpu->regfile, regs, sizeof regs);
+    int r = lp_run(&lp, at, at + 3 * n);
+    memcpy(regs, lcpu->regfile, sizeof regs);
+    CHECK(r == LP_DONE, "%s case %u (0x%06x): lifted run stopped with exception kind %d cause %llu"
+          " at 0x%llx", name, k, (unsigned)insn[0], lp.n_exc ? (int)lp.exc.kind : -1,
+          (unsigned long long)lp.exc.cause, (unsigned long long)lcpu->pc);
+    return r == LP_DONE ? UAM_OK : (uam_status)0x7EEE;
+}
+
 /* Fill the register file with a different pattern for each case (copied from
  * test_xtensa_fpu.c). */
 static void scramble(uint32_t seed)
@@ -655,9 +715,11 @@ static void run_insn(unsigned g, unsigned m)
         uint32_t fcr = m | p->fcr_hi;
         wr(XT_FCR, fcr);
         wr(XT_FSR, p->fsr_in);
+        lifted_steady();
         uint8_t before[XT_REGFILE_SIZE];
         memcpy(before, regs, sizeof before);
-        uam_status st = xt_fpu_exec(&cpu, d->id, insn);
+        uam_status st = lifted >= 0 ? lifted_exec(&insn, 1, gname(g), k)
+                                    : xt_fpu_exec(&cpu, d->id, insn);
         bool others = true;
         for (unsigned b = 0; b < XT_REGFILE_SIZE; b++)
             if (regs[b] != before[b] && !(b >= dest && b < dest + 4)
@@ -686,6 +748,16 @@ static uint32_t run_prog(unsigned q, uint32_t a, uint32_t b, unsigned fcr)
     wr(XT_F(2), b);
     wr(XT_FCR, fcr);
     wr(XT_FSR, 0);
+    if (lifted >= 0) {
+        uint32_t w[80];
+        unsigned n = xt_fpu_progs[q].n;
+        if (n > 79)
+            return 1;
+        for (unsigned k = 0; k < n; k++)
+            w[k] = st[k].insn;
+        lifted_steady();
+        return lifted_exec(w, n, seqname[q], 0) != UAM_OK;
+    }
     for (unsigned k = 0; k < xt_fpu_progs[q].n; k++) {
         unsigned r = (st[k].insn >> 12) & 15, s = (st[k].insn >> 8) & 15;
         if (st[k].id == XTO_MOV_S)
@@ -949,6 +1021,14 @@ int main(int argc, char **argv)
 {
     const char *golden = NULL, *out = NULL;
     bool timing = false;
+    if (argc >= 3 && !strcmp(argv[1], "--lifted")) {     /* then GOLDEN or --dump */
+        lifted = lp_backend(argv[2]);
+        argv[2] = argv[0];
+        argv += 2;
+        argc -= 2;
+        if (lifted < 0 || argc < 2 || !strcmp(argv[1], "--write") || !strcmp(argv[1], "--time"))
+            argc = 0;
+    }
     if (argc >= 3 && !strcmp(argv[1], "--write")) {
         out = argv[2];
     } else if (argc >= 3 && !strcmp(argv[1], "--dump")) {
@@ -963,8 +1043,8 @@ int main(int argc, char **argv)
     } else if (argc == 2) {
         golden = argv[1];
     } else {
-        fprintf(stderr, "usage: %s GOLDEN | --write FILE | --dump FILE [INSN] | --time [INSN]\n",
-                argv[0]);
+        fprintf(stderr, "usage: %s [--lifted interp|jit] GOLDEN | [--lifted interp|jit] --dump FILE"
+                " [INSN] | --write FILE | --time [INSN]\n", argv[0]);
         return 2;
     }
     (void)xt_fpu_vecs;          /* the generated header's vectors are test_xtensa_fpu's */
@@ -972,6 +1052,21 @@ int main(int argc, char **argv)
 
     cpu.regfile = regs;
     cpu.regfile_size = sizeof regs;
+    if (lifted >= 0) {
+        lm = tm_new(&uam_isa_xtensa);
+        if (!lm || uam_bus_map_ram(uam_machine_bus(lm), "ram", 0, L_RAM) != UAM_OK
+            || (lifted == 1 && !uam_machine_set_jit(lm, true))) {
+            fprintf(stderr, "machine init failed\n");
+            return 1;
+        }
+        tm_seal_at(lm, L_CODE);
+        lcpu = uam_machine_cpu(lm, 0);
+        if (lcpu->regfile_size != sizeof regs) {
+            fprintf(stderr, "the hart's register file is not the test's\n");
+            return 1;
+        }
+        lp_init(&lp, lm, L_CODE, L_RAM - L_CODE, 0);
+    }
 
     if (timing) {
         time_all(argc >= 3 ? argv[2] : NULL);
@@ -988,7 +1083,14 @@ int main(int argc, char **argv)
         return write_golden(out);
 
     check_golden(golden);
-    printf("test_xtensa_fpu_pin: %u groups, %lu cases, %d checks, %d failed\n",
+    if (lifted >= 0) {
+        CHECK(lp_backend_held(&lp, lifted), "the blocks did not run on the %s",
+              lifted ? "JIT" : "interpreter");
+        lp_fini(&lp);
+        tm_free(lm);
+    }
+    printf("test_xtensa_fpu_pin%s%s: %u groups, %lu cases, %d checks, %d failed\n",
+           lifted >= 0 ? " --lifted " : "", lifted == 0 ? "interp" : lifted == 1 ? "jit" : "",
            (unsigned)(N_GROUPS * 4), total_cases, n_checks, n_failed);
     return n_failed ? 1 : 0;
 }

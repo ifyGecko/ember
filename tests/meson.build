@@ -224,12 +224,19 @@ test('xtensa_fpu',
 # edge values and a fixed-seed random set, hashed per instruction and mode and compared
 # with tests/unit/xtensa_fpu_golden.txt (rewritten only by hand:
 # build/tests/test_xtensa_fpu_pin --write tests/unit/xtensa_fpu_golden.txt).
-test('xtensa_fpu_pin',
-  executable('test_xtensa_fpu_pin', 'unit/test_xtensa_fpu_pin.c', xtensa_fpu_vectors,
-    include_directories: include_directories('../isa/xtensa'),
-    dependencies: core_dep),
-  args: [files('unit/xtensa_fpu_golden.txt')],
+# This pin, the MIPS pin and the x86 SSE pin below also run their cases through lifted code
+# (REDESIGN 20.12): each case's instruction in guest memory, run on the interpreter
+# (-lifted-interp) and on the JIT (-lifted-jit), against the same golden file
+# (tests/unit/lifted_pin.h).
+test_xtensa_fpu_pin = executable('test_xtensa_fpu_pin', 'unit/test_xtensa_fpu_pin.c',
+  xtensa_fpu_vectors, include_directories: include_directories('../isa/xtensa'),
+  dependencies: core_dep)
+test('xtensa_fpu_pin', test_xtensa_fpu_pin, args: [files('unit/xtensa_fpu_golden.txt')],
   suite: 'unit', kwargs: std)
+foreach backend : ['interp', 'jit']
+  test('xtensa_fpu_pin-lifted-' + backend, test_xtensa_fpu_pin,
+    args: ['--lifted', backend, files('unit/xtensa_fpu_golden.txt')], suite: 'unit', kwargs: std)
+endforeach
 
 # The PowerPC FPU on this host against the golden hashes every host must produce.
 test('ppc_fpu',
@@ -268,22 +275,27 @@ test('mips_fpu',
 # hashed per instruction, mode and environment and compared with
 # tests/unit/mips_fpu_pin_golden.txt (rewritten only by hand:
 # build/tests/test_mips_fpu_pin --write tests/unit/mips_fpu_pin_golden.txt).
-test('mips_fpu_pin',
-  executable('test_mips_fpu_pin', 'unit/test_mips_fpu_pin.c',
-    include_directories: include_directories('../isa/mips32'),
-    dependencies: core_dep),
-  args: [files('unit/mips_fpu_pin_golden.txt')],
+test_mips_fpu_pin = executable('test_mips_fpu_pin', 'unit/test_mips_fpu_pin.c',
+  include_directories: include_directories('../isa/mips32'), dependencies: core_dep)
+test('mips_fpu_pin', test_mips_fpu_pin, args: [files('unit/mips_fpu_pin_golden.txt')],
   suite: 'unit', kwargs: std)
+foreach backend : ['interp', 'jit']
+  test('mips_fpu_pin-lifted-' + backend, test_mips_fpu_pin,
+    args: ['--lifted', backend, files('unit/mips_fpu_pin_golden.txt')], suite: 'unit', kwargs: std)
+endforeach
 
 # The x86 SSE/SSE2 floating point pinned: every form of the float helper (and the encodings
 # it declines) in the four rounding modes and six MXCSR environments over edge values, a
 # fixed-seed random set and built cases, through the X86_H_SSE helper, hashed per form, mode
 # and environment and compared with tests/unit/x86_sse_fp_golden.txt (rewritten only by
 # hand: build/tests/test_x86_sse_fp --write tests/unit/x86_sse_fp_golden.txt).
-test('x86_sse_fp',
-  executable('test_x86_sse_fp', 'unit/test_x86_sse_fp.c', dependencies: core_dep),
-  args: [files('unit/x86_sse_fp_golden.txt')],
+test_x86_sse_fp = executable('test_x86_sse_fp', 'unit/test_x86_sse_fp.c', dependencies: core_dep)
+test('x86_sse_fp', test_x86_sse_fp, args: [files('unit/x86_sse_fp_golden.txt')],
   suite: 'unit', kwargs: std)
+foreach backend : ['interp', 'jit']
+  test('x86_sse_fp-lifted-' + backend, test_x86_sse_fp,
+    args: ['--lifted', backend, files('unit/x86_sse_fp_golden.txt')], suite: 'unit', kwargs: std)
+endforeach
 
 # The x87 (isa/x86/x86_x87.c) pinned the same way: every form (the transcendentals in groups
 # of their own, checked on every host like the rest) in the four rounding
