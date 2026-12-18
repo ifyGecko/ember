@@ -443,6 +443,119 @@ static lr f_comis_form(xl *x, unsigned p)
     return LR_CONT;
 }
 
+/* CVTPS2PD CVTPD2PS CVTSS2SD CVTSD2SS (0F 5A: no prefix, 66, F3, F2). DE for a subnormal
+ * source (its result is no NaN). CVTPD2PS clears the upper half. */
+static lr f_cvt_fmt_form(xl *x, unsigned p)
+{
+    const unsigned reg = x->in.reg;
+    const bool from32 = p == X86_PFX_NONE || p == X86_PFX_F3;
+    const unsigned n = (p == X86_PFX_F3 || p == X86_PFX_F2) ? 1 : 2;   /* elements */
+    f_begin(x);
+    fsrc s = f_src(x, p == X86_PFX_F3 ? 4 : p == X86_PFX_66 ? 16 : 8);
+    uam_ref de = NONE, r[2];
+    for (unsigned i = 0; i < n; i++) {
+        uam_ref a = from32 ? (n == 1 ? s.q[0] : lane(x, s.q[0], i)) : s.q[i];
+        r[i] = uam_fop(x->b, UAM_OP_FCVT, from32 ? 32 : 64, 0, a, NONE, x->fp_env);
+        f_de(x, &de, f_sub(x, from32 ? 32 : 64, a));
+    }
+    if (from32) {                       /* binary64 results: q0 (and q1) */
+        set_xmm(x, reg, 0, r[0]);
+        if (n == 2)
+            set_xmm(x, reg, 1, r[1]);
+    } else if (n == 1) {                /* CVTSD2SS: lane 0, the rest kept */
+        uam_put(x->b, 32, X86_OFF_XMM(reg), r[0], NONE);
+    } else {                            /* CVTPD2PS: lanes 0 and 1, the upper half zero */
+        set_xmm(x, reg, 0, lanes(x, r[0], r[1]));
+        set_xmm(x, reg, 1, x_imm(x, 0));
+    }
+    f_end(x, de);
+    return LR_CONT;
+}
+
+/* To a 32-bit integer from the element a of width w: in the mode or truncated; NaN,
+ * infinity and out of range give the integer indefinite 0x80000000 (IE). */
+static uam_ref f_toi32(xl *x, unsigned w, uam_ref a, bool chop)
+{
+    return uam_fop(x->b, UAM_OP_FTOI, w, UAM_F_SIGNED | UAM_F_INVCONST | (chop ? UAM_F_TRUNC : 0),
+                   a, x_imm(x, 0x80000000u), x->fp_env);
+}
+
+/* From the signed 32-bit integer a to the format of width w. */
+static uam_ref f_fromi32(xl *x, unsigned w, uam_ref a)
+{
+    return uam_fop(x->b, UAM_OP_FFROMI, w, UAM_F_SIGNED, a, NONE, x->fp_env);
+}
+
+/* CVTDQ2PS CVTPS2DQ CVTTPS2DQ (0F 5B: no prefix, 66, F3): four lanes. No DE. */
+static lr f_cvt_dq_ps_form(xl *x, unsigned p)
+{
+    const unsigned reg = x->in.reg;
+    f_begin(x);
+    fsrc s = f_src(x, 16);
+    uam_ref r[2];
+    for (unsigned h = 0; h < 2; h++) {
+        uam_ref l[2];
+        for (unsigned i = 0; i < 2; i++) {
+            uam_ref a = lane(x, s.q[h], i);
+            l[i] = p == X86_PFX_NONE ? f_fromi32(x, 32, a) : f_toi32(x, 32, a, p == X86_PFX_F3);
+        }
+        r[h] = lanes(x, l[0], l[1]);
+    }
+    set_xmm(x, reg, 0, r[0]);
+    set_xmm(x, reg, 1, r[1]);
+    return LR_CONT;
+}
+
+/* CVTTPD2DQ CVTPD2DQ CVTDQ2PD (0F E6: 66, F2, F3): two elements; the integer results in
+ * lanes 0 and 1 with the upper half zero. No DE. */
+static lr f_cvt_dq_pd_form(xl *x, unsigned p)
+{
+    const unsigned reg = x->in.reg;
+    f_begin(x);
+    fsrc s = f_src(x, p == X86_PFX_F3 ? 8 : 16);
+    if (p == X86_PFX_F3) {              /* CVTDQ2PD */
+        uam_ref r0 = f_fromi32(x, 64, lane(x, s.q[0], 0));
+        uam_ref r1 = f_fromi32(x, 64, lane(x, s.q[0], 1));
+        set_xmm(x, reg, 0, r0);
+        set_xmm(x, reg, 1, r1);
+        return LR_CONT;
+    }
+    uam_ref l0 = f_toi32(x, 64, s.q[0], p == X86_PFX_66);
+    uam_ref l1 = f_toi32(x, 64, s.q[1], p == X86_PFX_66);
+    set_xmm(x, reg, 0, lanes(x, l0, l1));
+    set_xmm(x, reg, 1, x_imm(x, 0));
+    return LR_CONT;
+}
+
+/* CVTSI2SS / CVTSI2SD (F3/F2 0F 2A): from a 32-bit (64 with REX.W) integer register or
+ * memory operand into the low element. No DE. */
+static lr f_cvt_si_form(xl *x, unsigned p)
+{
+    const unsigned w = p == X86_PFX_F3 ? 32 : 64, iw = x->in.rex_w ? 64 : 32;
+    f_begin(x);
+    xop o = x_rm(x);
+    uam_ref v = x_rd(x, &o, iw);
+    uam_ref r = uam_fop(x->b, UAM_OP_FFROMI, w, UAM_F_SIGNED | (iw == 64 ? UAM_F_I64 : 0), v, NONE,
+                        x->fp_env);
+    uam_put(x->b, w, X86_OFF_XMM(x->in.reg), r, NONE);
+    return LR_CONT;
+}
+
+/* CVT(T)SS2SI / CVT(T)SD2SI (F3/F2 0F 2C 2D): to a 32-bit (64 with REX.W) register, the
+ * integer indefinite on an invalid conversion. No DE. */
+static lr f_cvt_tosi_form(xl *x, unsigned p)
+{
+    const unsigned w = p == X86_PFX_F3 ? 32 : 64, iw = x->in.rex_w ? 64 : 32;
+    f_begin(x);
+    fsrc s = f_src(x, w / 8);
+    uint32_t aux = UAM_F_SIGNED | UAM_F_INVCONST | (x->in.op == 0x2C ? UAM_F_TRUNC : 0)
+                 | (iw == 64 ? UAM_F_I64 : 0);
+    uam_ref r = uam_fop(x->b, UAM_OP_FTOI, w, aux, s.q[0], x_imm(x, UINT64_C(1) << (iw - 1)),
+                        x->fp_env);
+    x_setreg(x, x->in.reg, iw, r);
+    return LR_CONT;
+}
+
 /* A float form lifted to F ops, or false: the helper's. */
 static bool sse_float(xl *x, unsigned p, lr *res)
 {
@@ -461,6 +574,27 @@ static bool sse_float(xl *x, unsigned p, lr *res)
         if (p != X86_PFX_NONE && p != X86_PFX_66)
             return false;
         *res = f_comis_form(x, p);
+        return true;
+    case 0x5A: *res = f_cvt_fmt_form(x, p); return true;
+    case 0x5B:
+        if (p == X86_PFX_F2)
+            return false;
+        *res = f_cvt_dq_ps_form(x, p);
+        return true;
+    case 0xE6:
+        if (p == X86_PFX_NONE)
+            return false;
+        *res = f_cvt_dq_pd_form(x, p);
+        return true;
+    case 0x2A:
+        if (p != X86_PFX_F3 && p != X86_PFX_F2)
+            return false;   /* the MMX forms */
+        *res = f_cvt_si_form(x, p);
+        return true;
+    case 0x2C: case 0x2D:
+        if (p != X86_PFX_F3 && p != X86_PFX_F2)
+            return false;
+        *res = f_cvt_tosi_form(x, p);
         return true;
     }
     return false;
