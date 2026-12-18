@@ -27,6 +27,18 @@
  *   test_ppc_fpu_pin --write FILE        write the hashes (a new golden file; by hand only)
  *   test_ppc_fpu_pin --dump FILE [INSN]  write every case, one per line (or only INSN's)
  *   test_ppc_fpu_pin --time [INSN]       ns per helper call over each group's cases
+ *   test_ppc_fpu_pin --lifted interp|jit GOLDEN | --dump FILE [INSN]
+ *                                        the same cases through lifted code (lifted_pin.h):
+ *                                        each case's instruction in guest memory (real
+ *                                        mode), run on the interpreter or the JIT, checked
+ *                                        against the same golden file
+ *
+ * Through lifted code, a case whose instruction raises an exception stops there (the
+ * exception is not delivered) and is recorded as the helper's run records it: status
+ * UAM_ERR_ILLEGAL (the only one the FPU helper fails with) and the hart's helper fault.
+ * lfs and stfs load and store a word in guest memory: the helper column of their record
+ * is the lifted instruction's (the register loaded, the word stored), the other column is
+ * the conversion function's as before.
  *
  * Integer arithmetic only: the test uses no floating point of the host, so nothing in it
  * depends on the host's rounding or flags. Every random draw is a statement of its own.
@@ -36,6 +48,7 @@
 #include <string.h>
 #include <time.h>
 
+#include "lifted_pin.h"
 #include "test_machine.h"
 #include "uam/isa/ppc.h"
 #include "ppc.h"
@@ -695,6 +708,44 @@ static void set_msr(uint32_t fe)
 }
 
 static uint64_t rd(uint32_t off, unsigned w) { return uam_cpu_reg_read(cpu, off, w); }
+
+/* ---- through lifted code -------------------------------------------------------------- */
+
+static int lifted = -1;     /* the backend of --lifted: 0 the interpreter, 1 the JIT */
+static lp_ctx lp;
+
+#define L_RAM   0x00100000u
+#define L_DATA  0x00008000u     /* lfs's and stfs's word */
+#define L_CODE  0x00010000u
+
+/* Run the instruction word through lifted code, followed by `tw 31,0,0`: the status of the
+ * helper's run (*hf its helper fault). */
+static uam_status lifted_exec(uint32_t insn, unsigned *hf, const char *name, unsigned k)
+{
+    uint8_t code[4], stop[4];
+    for (unsigned i = 0; i < 4; i++) {
+        code[i] = (uint8_t)(insn >> (24 - 8 * i));          /* big-endian */
+        stop[i] = (uint8_t)(UINT32_C(0x7FE00008) >> (24 - 8 * i));
+    }
+    uint64_t at = lp_place(&lp, code, 4, stop, 4);
+    switch (lp_run(&lp, at, at + 4)) {
+    case LP_DONE:
+        *hf = ppc_st(cpu)->hfault;
+        return UAM_OK;
+    case LP_FAULT:
+        if (lp.exc.kind == UAM_EXC_HELPER) {
+            *hf = ppc_st(cpu)->hfault;
+            return UAM_ERR_ILLEGAL;
+        }
+        /* fall through */
+    default:
+        CHECK(0, "%s case %u (0x%08x): lifted run stopped with exception kind %d cause %llu at 0x%llx",
+              name, k, (unsigned)insn, lp.n_exc ? (int)lp.exc.kind : -1,
+              (unsigned long long)lp.exc.cause, (unsigned long long)cpu->pc);
+        *hf = 0xEE;
+        return (uam_status)0x7EEE;
+    }
+}
 static void wr(uint32_t off, unsigned w, uint64_t v) { uam_cpu_reg_write(cpu, off, w, v); }
 
 typedef struct group {
@@ -753,14 +804,31 @@ static void run_conv(unsigned g)
         const pcase *p = &cases[k];
         uam_status st = UAM_OK;
         uint64_t in[N_IN] = { 0, 0, 0, 0, 0, 0, 0 }, out[N_OUT] = { 0, 0, 0, 0 };
+        if (lifted >= 0) {       /* lfs f1, 0(r3) / stfs f1, 0(r3) */
+            unsigned hf = 0;
+            set_msr(0);
+            wr(PPC_GPR_OFF(3), 32, L_DATA);
+            if (d->kind == K_LFS) {
+                uam_bus_write(uam_machine_bus(m), L_DATA, 4, UAM_ACC_BE, (uint32_t)p->a);
+                st = lifted_exec(48u << 26 | 1u << 21 | 3u << 16, &hf, d->name, k);
+                out[1] = rd(PPC_FPR_OFF(1), 64);
+            } else {
+                wr(PPC_FPR_OFF(1), 64, p->b);
+                st = lifted_exec(52u << 26 | 1u << 21 | 3u << 16, &hf, d->name, k);
+                uam_bus_read(uam_machine_bus(m), L_DATA, 4, UAM_ACC_BE, &out[1]);
+            }
+            CHECK(hf == 0, "%s case %u: helper fault %u", d->name, k, hf);
+        }
         if (d->kind == K_LFS) {
             in[3] = p->a;
             out[0] = ppc_sp_to_dp((uint32_t)p->a);
-            out[1] = ppc_helper_sp2dp(cpu, p->a, 0, 0, &st);
+            if (lifted < 0)
+                out[1] = ppc_helper_sp2dp(cpu, p->a, 0, 0, &st);
         } else {
             in[4] = p->b;
             out[0] = ppc_dp_to_sp(p->b);
-            out[1] = ppc_helper_dp2sp(cpu, p->b, 0, 0, &st);
+            if (lifted < 0)
+                out[1] = ppc_helper_dp2sp(cpu, p->b, 0, 0, &st);
         }
         out[3] = (uint64_t)st;
         record(g, 0, E_CLEAR, in, out);
@@ -790,7 +858,13 @@ static void run_insn(unsigned g, unsigned rm, unsigned env)
         memcpy(before, cpu->regfile, sizeof before);
 
         uam_status st = UAM_OK;
-        ppc_helper_fp(cpu, insn, 0, 0, &st);
+        unsigned hf;
+        if (lifted >= 0) {
+            st = lifted_exec(insn, &hf, d->name, k);
+        } else {
+            ppc_helper_fp(cpu, insn, 0, 0, &st);
+            hf = ppc_st(cpu)->hfault;
+        }
 
         bool others = true;
         for (unsigned b = 0; b < PPC_REGFILE_SIZE; b++) {
@@ -805,7 +879,7 @@ static void run_insn(unsigned g, unsigned rm, unsigned env)
               (unsigned)insn, others ? "MSR changed" : "another register written");
         const uint64_t in[N_IN] = { insn, fpscr, fe, p->a, p->b, p->c, dprev };
         const uint64_t out[N_OUT] = { rd(PPC_FPR_OFF(rD), 64), rd(PPC_FPSCR_OFF, 32), cr_all(),
-                                      (uint64_t)st << 8 | ppc_st(cpu)->hfault };
+                                      (uint64_t)st << 8 | hf };
         record(g, rm, env, in, out);
     }
 }
@@ -1020,6 +1094,14 @@ int main(int argc, char **argv)
 {
     const char *golden = NULL, *out = NULL;
     bool timing = false;
+    if (argc >= 3 && !strcmp(argv[1], "--lifted")) {     /* then GOLDEN or --dump */
+        lifted = lp_backend(argv[2]);
+        argv[2] = argv[0];
+        argv += 2;
+        argc -= 2;
+        if (lifted < 0 || argc < 2 || !strcmp(argv[1], "--write") || !strcmp(argv[1], "--time"))
+            argc = 0;
+    }
     if (argc >= 3 && !strcmp(argv[1], "--write")) {
         out = argv[2];
     } else if (argc >= 3 && !strcmp(argv[1], "--dump")) {
@@ -1034,18 +1116,21 @@ int main(int argc, char **argv)
     } else if (argc == 2) {
         golden = argv[1];
     } else {
-        fprintf(stderr, "usage: %s GOLDEN | --write FILE | --dump FILE [INSN] | --time [INSN]\n",
-                argv[0]);
+        fprintf(stderr, "usage: %s [--lifted interp|jit] GOLDEN | [--lifted interp|jit] --dump FILE"
+                " [INSN] | --write FILE | --time [INSN]\n", argv[0]);
         return 2;
     }
 
     m = tm_new(&uam_isa_ppc32);
-    if (!m) {
+    if (!m || (lifted >= 0 && uam_bus_map_ram(uam_machine_bus(m), "ram", 0, L_RAM) != UAM_OK)
+        || (lifted == 1 && !uam_machine_set_jit(m, true))) {
         fprintf(stderr, "machine init failed\n");
         return 1;
     }
     cpu = uam_machine_cpu(m, 0);
     tm_seal_at(m, 0);
+    if (lifted >= 0)
+        lp_init(&lp, m, L_CODE, L_RAM - L_CODE, 0);
 
     if (timing) {
         time_all(argc >= 3 ? argv[2] : NULL);
@@ -1067,8 +1152,14 @@ int main(int argc, char **argv)
     }
 
     check_golden(golden);
+    if (lifted >= 0) {
+        CHECK(lp_backend_held(&lp, lifted), "the blocks did not run on the %s",
+              lifted ? "JIT" : "interpreter");
+        lp_fini(&lp);
+    }
     tm_free(m);
-    printf("test_ppc_fpu_pin: %u groups, %lu cases, %d checks, %d failed\n", n_groups,
-           total_cases, n_checks, n_failed);
+    printf("test_ppc_fpu_pin%s%s: %u groups, %lu cases, %d checks, %d failed\n",
+           lifted >= 0 ? " --lifted " : "", lifted == 0 ? "interp" : lifted == 1 ? "jit" : "",
+           n_groups, total_cases, n_checks, n_failed);
     return n_failed ? 1 : 0;
 }

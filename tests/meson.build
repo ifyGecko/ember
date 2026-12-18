@@ -251,12 +251,16 @@ test('ppc_fpu',
 # four FPSCR environments over edge values, a fixed-seed random set and built cases, hashed
 # per instruction, mode and environment and compared with tests/unit/ppc_fpu_pin_golden.txt
 # (rewritten only by hand: build/tests/test_ppc_fpu_pin --write tests/unit/ppc_fpu_pin_golden.txt).
-test('ppc_fpu_pin',
-  executable('test_ppc_fpu_pin', 'unit/test_ppc_fpu_pin.c',
-    include_directories: include_directories('../isa/ppc32'),
-    dependencies: core_dep),
-  args: [files('unit/ppc_fpu_pin_golden.txt')],
+# Its cases also run through lifted code on the interpreter and the JIT, as the pins above.
+test_ppc_fpu_pin = executable('test_ppc_fpu_pin', 'unit/test_ppc_fpu_pin.c',
+  include_directories: include_directories('../isa/ppc32'),
+  dependencies: core_dep)
+test('ppc_fpu_pin', test_ppc_fpu_pin, args: [files('unit/ppc_fpu_pin_golden.txt')],
   suite: 'unit', kwargs: std)
+foreach backend : ['interp', 'jit']
+  test('ppc_fpu_pin-lifted-' + backend, test_ppc_fpu_pin,
+    args: ['--lifted', backend, files('unit/ppc_fpu_pin_golden.txt')], suite: 'unit', kwargs: std)
+endforeach
 
 # The MIPS FPU against the PIC32 self-test's vectors (tests/firmware-pic32/gen_fpvectors.py,
 # exact arithmetic, computed when it is built), through the helper, so that MIPS float is
