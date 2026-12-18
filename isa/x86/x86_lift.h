@@ -30,9 +30,7 @@ typedef struct xl {
      * CR4 or MXCSR), so the next float instruction checks and computes them again. */
     bool          fp_ready;
     uam_ref       fp_env;    /* the F ops' environment (UAM_F_ENV) from MXCSR */
-    uam_ref       fp_daz;    /* MXCSR.DAZ, 1 bit */
-    uam_ref       fp_dm[2];  /* binary32/64 magnitude mask, 0 under DAZ (no DE then) */
-    uam_ref       fp_mxde;   /* MXCSR with DE set */
+    uam_ref       fp_daz;    /* MXCSR.DAZ, 1 bit (MIN and MAX read their result as DAZ does) */
 } xl;
 
 typedef enum { LR_CONT, LR_END } lr;
