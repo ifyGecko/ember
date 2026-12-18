@@ -1096,6 +1096,49 @@ static void clear_history(uam_machine *m)
         uam_history_clear(uam_machine_instrument_at(m, k));   /* nothing for the others */
 }
 
+/* --stats: the HELPER ops executed, in all and by helper, most called first (the float and
+ * vector units' helpers among them: REDESIGN 20.9). */
+typedef struct helper_count { const char *name; uint64_t n; } helper_count;
+typedef struct helper_counts { helper_count *v; size_t n, cap; bool oom; } helper_counts;
+
+static void add_helper_count(void *ctx, const char *name, uint64_t n)
+{
+    helper_counts *c = ctx;
+    if (c->n == c->cap) {
+        size_t cap = c->cap ? 2 * c->cap : 64;
+        helper_count *v = realloc(c->v, cap * sizeof *v);
+        if (!v) {
+            c->oom = true;
+            return;
+        }
+        c->v = v;
+        c->cap = cap;
+    }
+    c->v[c->n++] = (helper_count){ name, n };
+}
+
+static int by_calls(const void *a, const void *b)
+{
+    const helper_count *x = a, *y = b;
+    return x->n != y->n ? (x->n < y->n ? 1 : -1) : strcmp(x->name, y->name);
+}
+
+static void print_helper_calls(uam_machine *m)
+{
+    helper_counts c = { 0 };
+    uam_machine_helper_calls(m, add_helper_count, &c);
+    uint64_t total = 0;
+    for (size_t i = 0; i < c.n; i++)
+        total += c.v[i].n;
+    if (c.n)
+        qsort(c.v, c.n, sizeof *c.v, by_calls);
+    fprintf(stderr, "stats: helper calls=%llu", (unsigned long long)total);
+    for (size_t i = 0; i < c.n; i++)
+        fprintf(stderr, " %s=%llu", c.v[i].name, (unsigned long long)c.v[i].n);
+    fprintf(stderr, "%s\n", c.oom ? " (out of memory: not all listed)" : "");
+    free(c.v);
+}
+
 static void print_history(uam_machine *m, FILE *out)
 {
     for (unsigned i = 0, n = uam_machine_ncpus(m); i < n; i++)
@@ -2771,6 +2814,11 @@ static int run_main(int argc, char **argv, const ext_set *es)
     if (use_jit && !uam_machine_set_jit(m, true))
         fprintf(stderr, "uam-run: the JIT is unavailable on this host; using the interpreter\n");
     uam_machine_set_max_block(m, block_insns);   /* 0: the default */
+    if (stats && !fuzzing && uam_machine_count_helpers(m, true) != UAM_OK) {
+        fprintf(stderr, "uam-run: out of memory\n");
+        rc = 2;
+        goto out_world;
+    }
     log_hits = calloc(log_pcs.n ? log_pcs.n : 1, sizeof(*log_hits));
     bool hooks_ok = log_hits != NULL;
     for (unsigned i = 0; hooks_ok && i < log_pcs.n; i++) {
@@ -3269,6 +3317,8 @@ static int run_main(int argc, char **argv, const ext_set *es)
                         (unsigned long long)uam_hart_cycles(h),
                         (unsigned long long)uam_hart_idle_cycles(h));
         }
+        if (!fuzzing)
+            print_helper_calls(m);
     }
     if (cov_out && !fuzzing) {
         FILE *f = fopen(cov_out, "wb");
