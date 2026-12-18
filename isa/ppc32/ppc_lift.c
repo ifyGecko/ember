@@ -22,6 +22,8 @@
  * Instruction fields are extracted with C shifts; comments use the PowerPC
  * books' bit numbering (bit 0 is the most significant).
  */
+#include "uam/fp.h"
+
 #include "ppc.h"
 
 #define NONE UAM_REF_NONE
@@ -51,6 +53,7 @@ typedef struct pl {
     uint32_t         pc;
     uint32_t         raw;
     unsigned         priv;
+    uam_ref          fp_env;   /* the block's float environment (f_env); NONE: not yet */
 } pl;
 
 /* ---- operand helpers --------------------------------------------------- */
@@ -462,6 +465,57 @@ static lift_result fp_store(pl *L, uint32_t i, uam_ref ea, unsigned kind, bool u
     return LIFT_SEQ;
 }
 
+/*
+ * Floating point on F ops (REDESIGN 20.10). While the FPSCR enables no exception (the
+ * code key's PPC_KEY_FPTRAP clear) a form whose FPSCR effect the fold (ppc_fp_fold) can
+ * give is lifted to F ops on the PowerPC rule set (uam_fp_ppc), reporting (UAM_F_REPORT)
+ * where the form replaces FR and FI: the fold raises the exception bits and FX, takes FR
+ * and FI from the last report and summarises VX and FEX, as the helper does. Every other
+ * form stays on the helper, and so does every form while an exception is enabled
+ * (decision 5): the record forms (Rc = 1: CR1 copies the FPSCR, which the helper folds
+ * first), the FPSCR instructions, and the forms that set FPRF or FPCC, which a report does
+ * not carry (the arithmetic and multiply-adds, frsp, fres, frsqrte, the compares); fsel.
+ */
+
+/* The environment of the FPSCR (UAM_F_ENV): RN is the core's rounding mode as it stands
+ * (nearest, zero, +inf, -inf); OE and UE, the wrapped results, are clear wherever F ops
+ * run. One per block: only the helper's FPSCR instructions change RN. */
+_Static_assert(UAM_FP_RNE == 0 && UAM_FP_RTZ == 1 && UAM_FP_RUP == 2 && UAM_FP_RDN == 3,
+               "FPSCR[RN] is the core's rounding mode");
+static uam_ref f_env(pl *L)
+{
+    if (uam_ref_is_none(L->fp_env))
+        L->fp_env = bin(L, UAM_OP_AND, uam_get(L->b, 32, PPC_FPSCR_OFF), imm(L, 3));
+    return L->fp_env;
+}
+
+/* A form of opcode 59 or 63 on F ops; false: it stays on the helper. */
+static bool lift_fop(pl *L, uint32_t i)
+{
+    if (RCB(i) || OPCD(i) != 63)
+        return false;
+    switch (XO10(i)) {
+    case 14: case 15: { /* fctiw, fctiwz: to a signed word, saturating; FPRF kept */
+        /* frD's low word is the integer, its high word 0xFFF80000; a NaN gives
+         * 0x0000000080000000 */
+        uam_builder *b = L->b;
+        const uint64_t sign = UINT64_C(1) << 63, exp = UINT64_C(0x7FF0000000000000);
+        uam_ref e = f_env(L), x = fpr(L, RB(i));
+        uam_ref v = uam_fop(b, UAM_OP_FTOI, 64,
+                            UAM_F_REPORT | UAM_F_SIGNED | (XO10(i) == 15 ? UAM_F_TRUNC : 0),
+                            x, NONE, e);
+        uam_ref nan = uam_binop(b, UAM_OP_ULT, 64, imm(L, exp),
+                                uam_binop(b, UAM_OP_AND, 64, x, imm(L, ~sign)));
+        uam_ref r = uam_binop(b, UAM_OP_OR, 64, uam_unop(b, UAM_OP_ZEXT, 64, v),
+                              imm(L, UINT64_C(0xFFF8000000000000)));
+        fpr_w(L, RD(i), uam_select(b, 64, nan, imm(L, 0x80000000u), r));
+        return true;
+    }
+    default:
+        return false;
+    }
+}
+
 /* Opcodes 59 and 63. Moves without Rc are plain bit operations; everything else
  * (arithmetic, rounding, conversions, compares, FPSCR) runs in the FP helper. */
 static lift_result lift_fp_arith(pl *L, uint32_t i)
@@ -507,7 +561,10 @@ static lift_result lift_fp_arith(pl *L, uint32_t i)
         fpr_w(L, RD(i), v);
         return LIFT_SEQ;
     }
+    if (!(L->lc->cpu->code_key & PPC_KEY_FPTRAP) && lift_fop(L, i))
+        return LIFT_SEQ;
     helper(L, PPC_HELPER_FP, imm(L, i), NONE);
+    L->fp_env = NONE;   /* an FPSCR instruction may change RN */
     return LIFT_SEQ;
 }
 
@@ -1081,7 +1138,8 @@ static bool is_branch(uint32_t i)
 
 uam_status ppc_lift(uam_lift_ctx *lc)
 {
-    pl L = { .lc = lc, .b = lc->b, .s = ppc_st(lc->cpu), .priv = lc->cpu->priv };
+    pl L = { .lc = lc, .b = lc->b, .s = ppc_st(lc->cpu), .priv = lc->cpu->priv,
+             .fp_env = NONE };
     uint32_t pc = (uint32_t)lc->pc;
     bool trace = L.priv & (PPC_PRIV_SE | PPC_PRIV_BE);
     uint32_t limit = trace ? 1 : lc->max_insns;
