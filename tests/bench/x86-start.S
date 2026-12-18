@@ -37,7 +37,11 @@ pm32:
     cmpl    $pd + 4096, %edi
     jne     1b
     movl    %cr4, %eax
+#ifdef BENCH_SSE
+    orl     $0x620, %eax                /* PAE, OSFXSR, OSXMMEXCPT: fbench.c's SSE float */
+#else
     orl     $0x20, %eax                 /* PAE */
+#endif
     movl    %eax, %cr4
     movl    $pml4, %eax
     movl    %eax, %cr3

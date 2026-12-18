@@ -5,7 +5,7 @@
 #
 #   meson setup DIR tests/bench [-Drounds=N] [-Donly=K] && meson compile -C DIR
 #
-#   -Drounds=N   rounds per kernel (default: bench.c's BENCH_ROUNDS)
+#   -Drounds=N   rounds per kernel (default: bench.c's BENCH_ROUNDS, fbench.c's FBENCH_ROUNDS)
 #   -Donly=K     run kernel K only
 # A guest whose toolchain is not found is left out (meson_options.txt names them).
 
@@ -20,11 +20,14 @@ sh = find_program('sh')
 python = find_program('python3')
 
 defs = []
+fdefs = []   # fbench.c's
 if get_option('rounds') > 0
   defs += '-DBENCH_ROUNDS=@0@'.format(get_option('rounds'))
+  fdefs += '-DFBENCH_ROUNDS=@0@'.format(get_option('rounds'))
 endif
 if get_option('only') >= 0
   defs += '-DBENCH_ONLY=@0@'.format(get_option('only'))
+  fdefs += '-DFBENCH_ONLY=@0@'.format(get_option('only'))
 endif
 
 executable('bench-host', 'bench.c',
@@ -120,6 +123,44 @@ if x86_gcc.found()
   custom_target('bench-x86.bin',
     output: 'bench-x86.bin', input: x86_elf, build_by_default: true,
     command: [find_program(x86_prefix + 'objcopy'), '-O', 'binary', '@INPUT@', '@OUTPUT@'])
+endif
+
+# The float and vector kernels (fbench.c; REDESIGN 20.12) on x86_64-ref with SSE scalar
+# float (fbench-x86) and with the x87 (fbench-x87), on ppc-ref with its FPU and on pic32-ref
+# model mz with the FPU and the DSP ASE, and natively for the host (fbench-host: the
+# reference for fbench-x86, whose float is the host's). tools/xbench.sh --float runs them.
+fcommon = ['-O2', '-g', '-std=gnu11', '-Wall', '-Wextra', '-ffreestanding', '-fno-builtin', '-fno-pic',
+  '-fno-stack-protector', '-fno-unwind-tables', '-fno-asynchronous-unwind-tables',
+  '-fno-tree-loop-distribute-patterns', '-fno-tree-vectorize', '-fno-math-errno', '-nostdlib',
+  '-nostartfiles'] + fdefs
+fbench = files('fbench.c')
+executable('fbench-host', fbench,
+  c_args: ['-O2', '-std=gnu11', '-Wall', '-Wextra', '-fno-tree-vectorize', '-fno-math-errno',
+    '-ffp-contract=off', '-DBENCH_HOST'] + fdefs)
+fguests = {
+  'fbench-ppc.elf': [ppc_gcc, ['-m32', '-mbig-endian', '-mcpu=750', '-mhard-float', '-mno-altivec', '-mno-vsx',
+    '-msdata=none', '-G0', '-Wa,-mregnames'] + fcommon + ldcommon, fw + '-ppc/start.S', fw + '-ppc/link.ld'],
+  'fbench-pic32mz.elf': [mipsel_gcc, ['-march=mips32r2', '-mhard-float', '-mfp64', '-mdspr2', '-DBENCH_PIC32',
+    '-mabi=32', '-mno-abicalls', '-G0', '-EL'] + fcommon + ldcommon + ['-fno-optimize-sibling-calls'],
+    fw + '-pic32/start.S', here / 'pic32.ld'],
+}
+foreach out, v : fguests
+  if v[0].found()
+    custom_target(out,
+      output: out, input: fbench, depend_files: files(v[2], v[3]), build_by_default: true,
+      command: [v[0], v[1], '-Wl,-T,' + v[3], v[2], '@INPUT@', '-o', '@OUTPUT@'])
+  endif
+endforeach
+if x86_gcc.found()
+  foreach name, fpmath : {'fbench-x86': [], 'fbench-x87': ['-mfpmath=387']}
+    f_elf = custom_target(name + '.elf',
+      output: name + '.elf', input: files('x86-start.S', 'fbench.c'), depend_files: files('x86.ld'),
+      command: [x86_gcc, '-m64', '-mno-red-zone', '-DBENCH_SSE', fpmath, fcommon, ldcommon,
+        '-Wl,-T,' + here / 'x86.ld', '@INPUT@', '-o', '@OUTPUT@'])
+    custom_target(name + '.bin',
+      output: name + '.bin', input: f_elf, build_by_default: true,
+      command: [find_program(x86_prefix + 'objcopy'), '-O', 'binary', '@INPUT@', '@OUTPUT@'])
+  endforeach
 endif
 
 # The operating-system workload (os.c; docs/jit-perf.md) on mips-ref, x86_64-ref and
