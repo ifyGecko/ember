@@ -23,6 +23,11 @@
  * MMIO), AMO/CAS, helpers, sysregs, traps, and exits to constant and computed pcs.
  * Each one runs with every instruction deadline, with an exit already requested, and
  * with the device requesting an exit at its first and second access.
+ * Level F runs level B's blocks with F-profile ops among them (docs/uam-isa.md section
+ * 7.8): every op, both formats, random aux bits, operands (float edge values among them)
+ * and environments (immediate, computed from the register file as a lifter does, shared
+ * between ops, absent for a compare), under a rule set drawn per block and with something
+ * in the hart's flag words already; the flag words (cpu->fp.acc, last) must agree too.
  *
  *   test_jitdiff [blocks [seed]]     (default 3000 blocks, seed 1; meson compile -C build jitdiff-soak
  *                                     runs many more)
@@ -35,7 +40,7 @@
  * must also end with the same cycles and its events at the same time; the observer device
  * stalls the hart now and then (as uam_device_stall does), which native code must see
  * when the bridge returns. Level T: random blocks of level B with every deadline up to the
- * block's cost and random ones beyond; level TC and TD: level C's and level D's patterns
+ * block's cost and random ones beyond (level TF: so with F ops); level TC and TD: level C's and level D's patterns
  * so; level TL: long blocks (a pending count past 127); level TR: rings of such blocks run
  * as the run loop runs them, chained and linked, with timers armed on the
  * root that fire between blocks: both backends must stop where the other does and fire
@@ -51,6 +56,7 @@
 #include "uam/bus.h"
 #include "uam/device.h"
 #include "uam/exec.h"
+#include "uam/fp.h"
 #include "uam/ir.h"
 #include "uam/isa.h"
 #include "uam/sched.h"
@@ -263,6 +269,7 @@ typedef struct state {
     uint64_t         cycles;       /* the hart's cycles (the time part) */
     bool             exit_request;
     uam_reservation  resv;
+    uint32_t         fp_acc, fp_last;   /* the hart's float flag words (cpu->fp) */
 } state;
 
 typedef struct outcome {
@@ -273,6 +280,8 @@ typedef struct outcome {
 } outcome;
 
 static state start;      /* the state every run of the current block starts from */
+static bool  fops;       /* level F, TF: blocks hold F ops (gen_fop) */
+static unsigned long f_ops, f_declined;   /* F ops generated; blocks the JIT declined there */
 static bool  with_mem;   /* level A blocks touch no memory: skip RAM copies */
 
 static void restore(const state *s)
@@ -287,6 +296,8 @@ static void restore(const state *s)
     cpu.icount_deadline = s->deadline;
     cpu.exit_request = s->exit_request;
     cpu.resv = s->resv;
+    cpu.fp.acc = s->fp_acc;
+    cpu.fp.last = s->fp_last;
     dev_counter = s->dev_counter;
     dev_accesses = 0;
     n_ev = 0;
@@ -303,6 +314,8 @@ static void capture(state *s)
     s->deadline = cpu.icount_deadline;
     s->exit_request = cpu.exit_request;
     s->resv = cpu.resv;
+    s->fp_acc = cpu.fp.acc;
+    s->fp_last = cpu.fp.last;
     s->dev_counter = dev_counter;
 }
 
@@ -383,6 +396,9 @@ static bool same_outcome(const outcome *a, const outcome *b, bool verbose)
     DIFF(a->s.resv.valid != b->s.resv.valid
          || (a->s.resv.valid && (a->s.resv.addr != b->s.resv.addr || a->s.resv.size != b->s.resv.size)),
          "reservation differs");
+    DIFF(a->s.fp_acc != b->s.fp_acc || a->s.fp_last != b->s.fp_last,
+         "float flags acc %08x last %08x vs acc %08x last %08x", a->s.fp_acc, a->s.fp_last,
+         b->s.fp_acc, b->s.fp_last);
     DIFF(a->n_ev != b->n_ev, "%u events vs %u", a->n_ev, b->n_ev);
     for (unsigned i = 0; i < a->n_ev && i < b->n_ev && i < MAX_EV; i++)
         DIFF(memcmp(&a->ev[i], &b->ev[i], sizeof(ev)) != 0,
@@ -413,7 +429,8 @@ static uam_block *clone_block(const uam_block *s)
 
 static bool verify_block(const uam_block *blk, char *err, size_t n)
 {
-    uam_verify_ctx vc = { .regfile_size = REGFILE, .helpers = &test_isa.helpers };
+    uam_verify_ctx vc = { .regfile_size = REGFILE, .helpers = &test_isa.helpers,
+                          .profiles = UAM_PROFILE_F };
     return uam_verify(blk, &vc, err, n);
 }
 
@@ -432,6 +449,8 @@ static int diff_block(const uam_block *raw, bool verbose)
     }
     uam_jit_compile(ex.jit, b0);
     uam_jit_compile(ex.jit, b1);
+    if (fops)   /* level F, TF: an F op never makes the JIT decline a block */
+        f_declined += (b0->backend == UAM_JIT_INTERP) + (b1->backend == UAM_JIT_INTERP);
     run_one(b0, false, false, &ref);
     for (int v = V_INTERP_OPT; v < V__COUNT && !bad; v++) {
         uam_block *blk = v == V_JIT ? b0 : b1;
@@ -994,6 +1013,8 @@ typedef struct gen {
     unsigned     nt[5];
     bool         put_seen;   /* the current instruction has written a register */
     uint64_t     pc;
+    uam_ref      env[8];     /* level F: computed environments, to be shared */
+    unsigned     nenv;
 } gen;
 
 static unsigned widx(unsigned w) { return w == 1 ? 0 : w == 8 ? 1 : w == 16 ? 2 : w == 32 ? 3 : 4; }
@@ -1187,9 +1208,15 @@ static uam_ref exit_target(gen *g)
     return uam_get(g->b, g->aw, ADDR_SLOTS + 8 * rn(8));
 }
 
+static void gen_fop(gen *g);
+
 /* One op that cannot fault. */
 static void gen_safe(gen *g)
 {
+    if (fops && chance(30)) {
+        gen_fop(g);
+        return;
+    }
     unsigned r = rn(20);
     if (r < 9) {
         gen_pure(g);
@@ -1248,6 +1275,119 @@ static void gen_cost(gen *g)
     uam_cost_dyn(g->b, a, gd);
 }
 
+/* Level F: float edge values of format w (zeros, infinities, NaNs quiet and signalling,
+ * the smallest subnormal and normal, the largest finite, one), or level B's operands. */
+static uam_ref f_operand(gen *g, unsigned w)
+{
+    static const uint64_t edge[2][10] = {
+        { 0, 0x80000000u, 0x7F800000u, 0xFF800000u, 0x7FC00000u, 0x7F800001u, 1, 0x00800000u,
+          0x7F7FFFFFu, 0x3F800000u },
+        { 0, UINT64_C(0x8000000000000000), UINT64_C(0x7FF0000000000000),
+          UINT64_C(0xFFF0000000000000), UINT64_C(0x7FF8000000000000),
+          UINT64_C(0x7FF0000000000001), 1, UINT64_C(0x0010000000000000),
+          UINT64_C(0x7FEFFFFFFFFFFFFF), UINT64_C(0x3FF0000000000000) },
+    };
+    if (chance(25))
+        return uam_imm(g->b, edge[w == 64][rn(10)]);
+    return operand(g, w);
+}
+
+/* An environment (UAM_F_ENV): an immediate, with junk in its ignored bits now and then; one
+ * computed from the register file with base ops as a lifter computes it (valid fields:
+ * rounding mode 0..3, either flush rule, daz, wrap); one computed before; or none, where
+ * the op may have none. */
+static uam_ref f_env(gen *g, bool may_none)
+{
+    const unsigned r = rn(10);
+    if (may_none && r < 2)
+        return NONE;
+    if (r < 5) {
+        const unsigned rm = rn(5), ftz = rn(3), daz = rn(2), wrap = rn(4);
+        const uint32_t junk = chance(30) ? (uint32_t)rnd() & 0xFFFFFF00u : 0;
+        return uam_imm(g->b, UAM_F_ENV(rm, ftz, daz, wrap) | junk);
+    }
+    if (g->nenv && chance(50))
+        return g->env[rn(g->nenv)];
+    const uam_ref x = temp_of(g, 32);
+    const uam_ref m = uam_imm(g->b, chance(50) ? 0xFF00F3u : 0xFF00EBu);
+    const uam_ref e = uam_binop(g->b, UAM_OP_AND, 32, x, m);
+    g->env[g->nenv < 8 ? g->nenv++ : rn(8)] = e;
+    return e;
+}
+
+/* One F op (docs/uam-isa.md section 7.8) with random aux bits, operands and environment;
+ * its result joins the temps. One draw a statement: the same block on every host. */
+static void gen_fop(gen *g)
+{
+    static const uam_opcode ops[] = {
+        UAM_OP_FADD, UAM_OP_FSUB, UAM_OP_FMUL, UAM_OP_FDIV, UAM_OP_FSQRT, UAM_OP_FMA,
+        UAM_OP_FCVT, UAM_OP_FTOI, UAM_OP_FFROMI, UAM_OP_FCMP, UAM_OP_FCLASS,
+    };
+    const uam_opcode op = ops[rn(UAM_ARRAY_LEN(ops))];
+    const unsigned w = chance(50) ? 32 : 64;
+    uint32_t aux = chance(30) ? UAM_F_REPORT : 0;
+    uam_ref a = NONE, bb = NONE, c = NONE, env = NONE, r;
+    switch (op) {
+    case UAM_OP_FCLASS:
+        aux = 0;
+        a = f_operand(g, w);
+        r = uam_fop(g->b, op, w, aux, a, NONE, NONE);
+        break;
+    case UAM_OP_FCVT:
+        a = f_operand(g, w);
+        if (w == 32 && chance(25)) {
+            aux = UAM_F_EXACT;
+        } else {
+            env = f_env(g, false);
+        }
+        r = uam_fop(g->b, op, w, aux, a, NONE, env);
+        break;
+    case UAM_OP_FTOI: {
+        if (chance(50)) aux |= UAM_F_SIGNED;
+        if (chance(40)) aux |= UAM_F_TRUNC;
+        if (chance(50)) aux |= UAM_F_I64;
+        if (chance(20)) aux |= UAM_F_SCALE((int)rn(9) - 4);
+        a = f_operand(g, w);
+        if (chance(30)) {
+            aux |= UAM_F_INVCONST;
+            bb = operand(g, (aux & UAM_F_I64) ? 64 : 32);
+        }
+        env = f_env(g, false);
+        r = uam_fop(g->b, op, w, aux, a, bb, env);
+        break;
+    }
+    case UAM_OP_FFROMI:
+        if (chance(50)) aux |= UAM_F_SIGNED;
+        if (chance(50)) aux |= UAM_F_I64;
+        if (chance(20)) aux |= UAM_F_SCALE((int)rn(9) - 4);
+        a = operand(g, (aux & UAM_F_I64) ? 64 : 32);
+        env = f_env(g, false);
+        r = uam_fop(g->b, op, w, aux, a, NONE, env);
+        break;
+    case UAM_OP_FCMP:
+        if (chance(50)) aux |= UAM_F_SIGNALLING;
+        a = f_operand(g, w);
+        bb = f_operand(g, w);
+        env = f_env(g, true);
+        r = uam_fop(g->b, op, w, aux, a, bb, env);
+        break;
+    default:   /* FADD .. FDIV, FSQRT, FMA */
+        if (w == 64 && chance(30)) aux |= UAM_F_RF32;
+        if (op == UAM_OP_FMA) aux |= UAM_F_FMA(rn(16));
+        a = f_operand(g, w);
+        if (op != UAM_OP_FSQRT)
+            bb = f_operand(g, w);
+        if (op == UAM_OP_FMA)
+            c = f_operand(g, w);
+        env = f_env(g, false);
+        r = op == UAM_OP_FMA ? uam_fma(g->b, w, aux, a, bb, c, env)
+                             : uam_fop(g->b, op, w, aux, a, bb, env);
+        break;
+    }
+    add_temp(g, uam_fop_dst_width(op, w, aux), r);
+    f_ops++;
+}
+
 static uam_block *gen_block(uam_builder *b, unsigned aw)
 {
     gen g = { .b = b, .aw = aw, .pc = 0x2000 };
@@ -1303,20 +1443,51 @@ static void random_start(void)
     }
 }
 
-static void level_b(unsigned n, uint64_t seed)
+/* Level F (fops): the rule set a block runs under and what the hart's flag words hold
+ * before it, drawn after the block and its start state. */
+static void f_start(void)
+{
+    static const uam_fp_arch *const archs[5] = { &uam_fp_sse, &uam_fp_mips, &uam_fp_ppc,
+                                                 &uam_fp_xtensa, &uam_fp_x87 };
+    cpu.fp.arch = archs[rn(5)];
+    start.fp_acc = chance(50) ? (uint32_t)rnd() & 0xFFu : 0;
+    start.fp_last = chance(50) ? (uint32_t)rnd() & 0xFFu : 0;
+}
+
+/* After level F, TF: every block compiled (checked); no F ops, a hart of no rule set,
+ * flag words of 0. */
+static void f_end(const char *lv)
+{
+    checks++;
+    if (f_declined) {
+        failures++;
+        fprintf(stderr, "FAIL level %s: the JIT declined %lu blocks holding F ops\n", lv, f_declined);
+    }
+    printf("test_jitdiff: %slevel %s: %lu F ops, every block compiled natively\n",
+           timed ? "time: " : "", lv, f_ops);
+    f_ops = f_declined = 0;
+    fops = false;
+    cpu.fp = (uam_cpu_fp){ 0 };
+    start.fp_acc = start.fp_last = 0;
+}
+
+static void level_b(unsigned n, uint64_t seed, bool f)
 {
     uam_builder b32, b64;
     uam_builder_init(&b32, 32);
     uam_builder_init(&b64, 64);
     with_mem = true;
+    fops = f;
+    const char *const lv = f ? "F" : "B";
     unsigned made = 0, runs = 0;
     for (unsigned i = 0; i < n && failures < 5; i++) {
-        rng_state = seed * 0x9E3779B97F4A7C15ULL + i + 1;
+        rng_state = seed * (f ? 0xD6E8FEB86659FD93ULL : 0x9E3779B97F4A7C15ULL) + i + 1;
         unsigned aw = chance(50) ? 32 : 64;
         uam_block *raw = gen_block(aw == 32 ? &b32 : &b64, aw);
         char err[256];
         if (!raw || !verify_block(raw, err, sizeof(err))) {
-            fprintf(stderr, "test_jitdiff: generator made an invalid block (block %u): %s\n", i, err);
+            fprintf(stderr, "test_jitdiff: generator made an invalid block (level %s, block %u): %s\n",
+                    lv, i, err);
             if (raw)
                 uam_print_block(stderr, raw, NULL);
             failures++;
@@ -1325,6 +1496,8 @@ static void level_b(unsigned n, uint64_t seed)
         }
         made++;
         random_start();
+        if (f)
+            f_start();
         /* stop conditions: none, every deadline, an exit already requested, the device
          * requesting one at its first or second access */
         bool bad = false;
@@ -1342,8 +1515,8 @@ static void level_b(unsigned n, uint64_t seed)
             runs++;
             if (diff_block(raw, false)) {
                 char what[96];
-                snprintf(what, sizeof(what), "level B: block %u of seed %llu (aw %u, stop case %u)",
-                         i, (unsigned long long)seed, aw, s);
+                snprintf(what, sizeof(what), "level %s: block %u of seed %llu (aw %u, stop case %u)",
+                         lv, i, (unsigned long long)seed, aw, s);
                 report(raw, what);
                 bad = true;
             }
@@ -1353,8 +1526,10 @@ static void level_b(unsigned n, uint64_t seed)
     }
     uam_builder_free(&b32);
     uam_builder_free(&b64);
-    printf("test_jitdiff: level B: %u random blocks, %u start states, seed %llu\n", made, runs,
-           (unsigned long long)seed);
+    if (f)
+        f_end(lv);
+    printf("test_jitdiff: level %s: %u random blocks, %u start states, seed %llu\n", lv, made,
+           runs, (unsigned long long)seed);
 }
 
 /* ---- privilege: data-TLB entries belong to one privilege level ----------------- */
@@ -1793,23 +1968,25 @@ static unsigned t_cases(uam_block *raw, const char *what)
     return runs;
 }
 
-static void level_t(unsigned n, uint64_t seed)
+static void level_t(unsigned n, uint64_t seed, bool f)
 {
     uam_builder b32, b64;
     uam_builder_init(&b32, 32);
     uam_builder_init(&b64, 64);
     b32.costs = b64.costs = true;
     with_mem = true;
+    fops = f;
+    const char *const lv = f ? "TF" : "T";
     unsigned made = 0, runs = 0;
     for (unsigned i = 0; i < n && failures < 5; i++) {
-        rng_state = seed * 0xC2B2AE3D27D4EB4FULL + i + 1;
+        rng_state = seed * (f ? 0x94D049BB133111EBULL : 0xC2B2AE3D27D4EB4FULL) + i + 1;
         t_clock();
         unsigned aw = chance(50) ? 32 : 64;
         uam_block *raw = gen_block(aw == 32 ? &b32 : &b64, aw);
         char err[256];
         if (!raw || !verify_block(raw, err, sizeof(err))) {
-            fprintf(stderr, "test_jitdiff: generator made an invalid block (time, block %u): %s\n",
-                    i, err);
+            fprintf(stderr, "test_jitdiff: generator made an invalid block (time, level %s, block %u): %s\n",
+                    lv, i, err);
             failures++;
             uam_block_free(raw);
             continue;
@@ -1818,16 +1995,20 @@ static void level_t(unsigned n, uint64_t seed)
         made++;
         random_start();
         start.cycles = CYCLES0 + rn(1000);
+        if (f)
+            f_start();
         char what[96];
-        snprintf(what, sizeof(what), "level T: block %u of seed %llu (aw %u)", i,
+        snprintf(what, sizeof(what), "level %s: block %u of seed %llu (aw %u)", lv, i,
                  (unsigned long long)seed, aw);
         runs += t_cases(raw, what);
         uam_block_free(raw);
     }
     uam_builder_free(&b32);
     uam_builder_free(&b64);
-    printf("test_jitdiff: time: level T: %u random blocks, %u start states, seed %llu\n", made,
-           runs, (unsigned long long)seed);
+    if (f)
+        f_end(lv);
+    printf("test_jitdiff: time: level %s: %u random blocks, %u start states, seed %llu\n", lv,
+           made, runs, (unsigned long long)seed);
 }
 
 /* Level TC: level C's patterns in time (pattern 8 keeps a compare's flags across a
@@ -2118,7 +2299,8 @@ static void level_time(unsigned n, uint64_t seed)
     }
     timed = true;
     big_costs = true;
-    level_t(n / 2, seed);
+    level_t(n / 2, seed, false);
+    level_t(n / 6, seed, true);
     level_tc();
     level_td();
     level_tl();
@@ -2142,7 +2324,8 @@ int main(int argc, char **argv)
     level_d();
     level_priv();
     level_links();
-    level_b(n, seed);
+    level_b(n, seed, false);
+    level_b(n / 3, seed, true);
     uam_exec_fini(&ex);
     printf("test_jitdiff: %d/%d checks passed\n", checks - failures, checks);
     level_time(n, seed);
