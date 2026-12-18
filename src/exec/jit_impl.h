@@ -127,6 +127,10 @@ typedef struct uam_jit_ctx {
     jit_slot                jtab[1u << JTAB_BITS];   /* the jump table (uses 1 << jtab_bits) */
     /* For a write-set entry tagged DTLB_CODE: the page's code-line mask (jit.c, dtlb_fill) */
     const uint64_t         *clines[UAM_DTLB_SETS][UAM_DTLB_SIZE];
+    /* The hart's helper-call counts (uam_machine_count_helpers), NULL when not counting:
+     * jit_br_helper tests it, one load from the context it already holds. Last: no
+     * offset native code uses moves. */
+    uint64_t               *helper_calls;
 } uam_jit_ctx;
 
 /* The C bridges native code calls (jc first). Those returning int return 1 on a fault,

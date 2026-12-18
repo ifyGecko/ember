@@ -1191,12 +1191,14 @@ uam_status uam_machine_count_helpers(uam_machine *m, bool on)
     for (uint32_t i = 0; i < m->nharts; i++) {
         uam_hart *h = m->harts[i];
         if (!on) {
+            uam_exec_set_helper_calls(h->exec, NULL);
             free(h->helper_calls);
             h->helper_calls = NULL;
         } else if (!h->helper_calls && h->cpu->isa->helpers.count) {
             h->helper_calls = calloc(h->cpu->isa->helpers.count, sizeof *h->helper_calls);
             if (!h->helper_calls)
                 return UAM_ERR_NOMEM;
+            uam_exec_set_helper_calls(h->exec, h->helper_calls);
         }
     }
     return UAM_OK;

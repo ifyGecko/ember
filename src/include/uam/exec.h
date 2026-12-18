@@ -524,6 +524,9 @@ void            uam_exec_flush(uam_exec *x);
  * whether the JIT is on: false (and the interpreter stays) when code generation is
  * unavailable on this host. Call after uam_exec_init, before running. */
 bool            uam_exec_set_jit(uam_exec *x, bool on);
+/* Hand the JIT, if there is one, where its helper bridge counts calls (the hart's
+ * helper_calls, uam_machine_count_helpers; NULL: not counting). */
+void            uam_exec_set_helper_calls(uam_exec *x, uint64_t *counts);
 
 /* A kept hart's scope state (cpu.h, dtlb_scope; cpu.c): allocated at sealing; a data-TLB
  * fill notes its entry's scope before it writes the entry (s: the set, idx: the index in

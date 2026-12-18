@@ -20,6 +20,7 @@
 
 uam_jit *uam_jit_create(uam_exec *x) { (void)x; return NULL; }
 void     uam_jit_destroy(uam_jit *j) { (void)j; }
+void     uam_jit_set_helper_calls(uam_jit *j, uint64_t *counts) { (void)j; (void)counts; }
 bool     uam_jit_compile(uam_jit *j, uam_block *blk) { (void)j; blk->backend = UAM_JIT_INTERP; return true; }
 void     uam_jit_run(uam_jit *j, const uam_block *blk, uint64_t *t, uam_jit_chain *c,
                      uam_block_result *r)
@@ -329,8 +330,8 @@ int jit_br_helper(uam_jit_ctx *jc, uint32_t id, uint64_t a, uint64_t b, uint64_t
         v[k] = args[k] & uam_mask(hd->arg_width[k]);
     uam_status st = UAM_OK;
     jc->cpu->insn_pc = jc->site->pc;
-    if (jc->cpu->hart && jc->cpu->hart->helper_calls)   /* uam_machine_count_helpers */
-        jc->cpu->hart->helper_calls[id]++;
+    if (jc->helper_calls)   /* uam_machine_count_helpers */
+        jc->helper_calls[id]++;
     uint64_t r = hd->fn(jc->cpu, v[0], v[1], v[2], &st);
     chain_check(jc);
     if (st != UAM_OK)
@@ -1227,6 +1228,7 @@ uam_jit *uam_jit_create(uam_exec *x)
     j->jc.cpu = x->cpu;
     j->jc.regfile = x->cpu->regfile;
     j->jc.helpers = &x->cpu->isa->helpers;
+    j->jc.helper_calls = x->cpu->hart ? x->cpu->hart->helper_calls : NULL;
     j->jc.sched = x->sched;
     j->jc.stats = &x->stats;
     /* UAM_JIT_REGS=N allocates temps to only N registers (0: none), to test spilling. */
@@ -1341,6 +1343,11 @@ static void write_profile_maps(uam_jit *j, const uam_block *blk, const uint8_t *
         fputc('\n', j->opmap);
     }
     fflush(j->opmap);
+}
+
+void uam_jit_set_helper_calls(uam_jit *j, uint64_t *counts)
+{
+    j->jc.helper_calls = counts;
 }
 
 void uam_jit_destroy(uam_jit *j)

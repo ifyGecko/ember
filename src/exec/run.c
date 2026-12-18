@@ -189,6 +189,12 @@ void uam_exec_flush(uam_exec *x)
         uam_tcache_reap(&x->tc);   /* no block of x is running */
 }
 
+void uam_exec_set_helper_calls(uam_exec *x, uint64_t *counts)
+{
+    if (x->jit)   /* a JIT made later reads them from the hart */
+        uam_jit_set_helper_calls(x->jit, counts);
+}
+
 bool uam_exec_set_jit(uam_exec *x, bool on)
 {
     if (on == x->use_jit)

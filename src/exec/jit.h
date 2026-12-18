@@ -79,6 +79,8 @@ typedef struct uam_jit uam_jit;
  * native code generation is unavailable on this host. */
 uam_jit *uam_jit_create(uam_exec *x);
 void     uam_jit_destroy(uam_jit *j);
+/* Where the helper bridge counts calls (uam_machine_count_helpers; NULL: nowhere). */
+void     uam_jit_set_helper_calls(uam_jit *j, uint64_t *counts);
 
 /* Compile `blk` (verified and optimized). Sets blk->backend to the entry point, or to
  * UAM_JIT_INTERP if the block must be interpreted. Returns false only on a hard error
