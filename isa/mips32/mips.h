@@ -40,6 +40,14 @@ enum { MIPS_KERNEL = 0, MIPS_SUPERVISOR = 1, MIPS_USER = 2 };
 #define MIPS_PRIV_FR      (1u << 5)
 #define MIPS_PRIV_MX      (1u << 6)
 
+/* cpu->code_key (mips_update_code_key): FCSR sets an Enable, so the CP1 arithmetic forms
+ * stay on the MIPS_HELPER_FPU helper (REDESIGN 20.16 decision 5) instead of becoming F ops.
+ * Kept current where the guest writes FCSR (CTC1), at reset and restore, and by the
+ * debugger's FCSR write; a write from elsewhere outside (a register write by name) is seen
+ * at the next of these, and until then the F ops, which give what the helper gives with
+ * nothing enabled, run. */
+#define MIPS_KEY_FPTRAP  (UINT64_C(1) << 0)
+
 /* CP0 register numbers, encoded as reg*8 + sel (matches mfc0/mtc0 fields). */
 #define CP0(reg, sel) (((reg) << 3) | (sel))
 enum {
@@ -363,5 +371,6 @@ uint64_t    mips_dsp_op(void *env, uint64_t insn, uint64_t b, uint64_t c, uam_st
 /* mips_system.c */
 extern const uam_helper_desc mips_helpers[MIPS_HELPER__COUNT];
 uint32_t mips_count_now(uam_cpu *cpu);
+void     mips_update_code_key(uam_cpu *cpu);   /* MIPS_KEY_FPTRAP from FCSR */
 
 #endif /* UAM_MIPS_INTERNAL_H */

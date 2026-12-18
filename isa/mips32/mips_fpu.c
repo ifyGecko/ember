@@ -402,6 +402,7 @@ uint64_t mips_ctc1(void *env, uint64_t fs, uint64_t v64, uint64_t c, uam_status 
     default: return 0;
     }
     set_fcsr(cpu, f);
+    mips_update_code_key(cpu);   /* the Enables may have changed (MIPS_KEY_FPTRAP) */
     /* Cause bits whose Enable is set (or E) raise the exception at once. */
     if ((((f >> 12) & 0x1F) & FCSR_ENABLES(f)) || (f & (1u << 17))) {
         mips_st(cpu)->hfault = MIPS_HF_FPE;
@@ -415,6 +416,90 @@ uint64_t mips_ctc1(void *env, uint64_t fs, uint64_t v64, uint64_t c, uam_status 
 static uam_ref ea(ml *L, unsigned base, uint32_t off)
 {
     return mips_bin(L, UAM_OP_ADD, mips_reg_r(L, base), mips_imm(L, off));
+}
+
+/*
+ * CP1 on F ops (REDESIGN 20.10). While no FCSR Enable is set (the code key's
+ * MIPS_KEY_FPTRAP clear) an arithmetic form is lifted to F ops on the MIPS rule set
+ * (uam_fp_mips), each reporting (UAM_F_REPORT) what the helper puts in Cause, so that the
+ * fold (mips_fp_fold) gives FCSR's Flags and Cause as the helper leaves them. The forms an
+ * F op cannot report as the helper does stay on it: MOVF, MOVT, MOVZ and MOVN (Cause is
+ * cleared only when they move), RSQRT and the COP1X multiply-adds (Cause is the union of
+ * two roundings' exceptions, and an F op's report replaces the last one), the reserved
+ * encodings; so does every form while an Enable is set (decision 5).
+ */
+
+/* The environment of FCSR (UAM_F_ENV): RM is the core's mode as it stands (nearest, zero,
+ * +inf, -inf), FS the flush of subnormal results. The optimiser keeps one per block. */
+_Static_assert(UAM_FP_RNE == 0 && UAM_FP_RTZ == 1 && UAM_FP_RUP == 2 && UAM_FP_RDN == 3,
+               "FCSR.RM is the core's rounding mode");
+_Static_assert(UAM_F_ENV(0, UAM_FP_FTZ_SUBNORMAL, 0, 0) == FCSR_FS >> 20, "FS in env");
+static uam_ref f_env(ml *L)
+{
+    uam_ref f = uam_get(L->b, 32, MIPS_FCSR_OFF);
+    uam_ref fs = mips_bin(L, UAM_OP_AND, mips_bin(L, UAM_OP_LSHR, f, mips_imm(L, 20)),
+                          mips_imm(L, FCSR_FS >> 20));
+    return mips_bin(L, UAM_OP_OR, mips_bin(L, UAM_OP_AND, f, mips_imm(L, 3)), fs);
+}
+
+/* Register n as a binary32 (dbl false) or binary64 (or a 32- or 64-bit integer). */
+static uam_ref f_get(ml *L, bool fr, bool dbl, unsigned n)
+{
+    return dbl ? uam_get(L->b, 64, fpr_off64(fr, n)) : uam_get(L->b, 32, fpr_off32(fr, n));
+}
+
+static void f_put(ml *L, bool fr, bool dbl, unsigned n, uam_ref v)
+{
+    if (dbl)
+        uam_put(L->b, 64, fpr_off64(fr, n), v, NONE);
+    else
+        uam_put(L->b, 32, fpr_off32(fr, n), v, NONE);
+}
+
+/* A COP1 S or D, W or L form on F ops; false: it stays on the helper. */
+static bool lift_fop(ml *L, uint32_t i, bool fr)
+{
+    const unsigned fmt = (i >> 21) & 31, ft = (i >> 16) & 31, fs = (i >> 11) & 31;
+    const unsigned fd = (i >> 6) & 31, fn = i & 0x3F;
+    const uint32_t R = UAM_F_REPORT;
+    if (fmt != 16 && fmt != 17)
+        return false;
+    const bool D = fmt == 17;
+    const unsigned w = D ? 64 : 32;
+    switch (fn) {
+    case 0: case 1: case 2: case 3: { /* ADD SUB MUL DIV */
+        static const uam_opcode op[4] = { UAM_OP_FADD, UAM_OP_FSUB, UAM_OP_FMUL, UAM_OP_FDIV };
+        uam_ref a = f_get(L, fr, D, fs), b = f_get(L, fr, D, ft);
+        f_put(L, fr, D, fd, uam_fop(L->b, op[fn], w, R, a, b, f_env(L)));
+        return true;
+    }
+    case 4: /* SQRT */
+        f_put(L, fr, D, fd, uam_fop(L->b, UAM_OP_FSQRT, w, R, f_get(L, fr, D, fs), NONE, f_env(L)));
+        return true;
+    case 21: /* RECIP: 1 / fs, correctly rounded */
+        f_put(L, fr, D, fd, uam_fop(L->b, UAM_OP_FDIV, w, R, uam_imm(L->b, D ? D_ONE : S_ONE),
+                                     f_get(L, fr, D, fs), f_env(L)));
+        return true;
+    case 5: case 7: { /* ABS NEG: on a NaN the default NaN, INVALID for a signalling one */
+        /* A quiet compare of fs with itself: unordered on a NaN, INVALID (its report) on a
+         * signalling one, nothing else. */
+        uam_ref a = f_get(L, fr, D, fs);
+        uam_ref k = uam_fop(L->b, UAM_OP_FCMP, w, R, a, a, NONE);
+        uam_ref nan = uam_binop(L->b, UAM_OP_EQ, 8, k, uam_imm(L->b, UAM_FP_UN));
+        const uint64_t sign = D ? UINT64_C(0x8000000000000000) : 0x80000000u;
+        uam_ref v = fn == 5 ? uam_binop(L->b, UAM_OP_AND, w, a, uam_imm(L->b, ~sign & uam_mask(w)))
+                            : uam_binop(L->b, UAM_OP_XOR, w, a, uam_imm(L->b, sign));
+        f_put(L, fr, D, fd, uam_select(L->b, w, nan, uam_imm(L->b, D ? D_DEFAULT_NAN : S_DEFAULT_NAN), v));
+        return true;
+    }
+    case 6: /* MOV: Cause cleared, as by an operation that raised nothing (a compare of
+             * two zeros, reporting) */
+        f_put(L, fr, D, fd, f_get(L, fr, D, fs));
+        uam_fop(L->b, UAM_OP_FCMP, 32, R, uam_imm(L->b, 0), uam_imm(L->b, 0), NONE);
+        return true;
+    default:
+        return false;
+    }
 }
 
 lift_result mips_lift_fpu(ml *L, uint32_t i)
@@ -486,6 +571,8 @@ lift_result mips_lift_fpu(ml *L, uint32_t i)
         mips_helper(L, MIPS_HELPER_CTC1, mips_imm(L, fs), mips_reg_r(L, rt), NONE);
         return LIFT_SEQ;
     case 0x10: case 0x11: case 0x14: case 0x15: /* S D W L */
+        if (!(L->lc->cpu->code_key & MIPS_KEY_FPTRAP) && lift_fop(L, i, fr))
+            return LIFT_SEQ;
         mips_helper(L, MIPS_HELPER_FPU, mips_imm(L, i), NONE, NONE);
         return LIFT_SEQ;
     default:

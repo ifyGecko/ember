@@ -213,6 +213,7 @@ static ending ending_of(run *r, uam_stop_reason why)
     if (f) {
         for (unsigned i = 0; i < uam_machine_nharts(r->m); i++) {
             uam_hart *k = uam_machine_hart(r->m, i);
+            uam_cpu_fp_fold(uam_hart_cpu(k));   /* the float status as -d shows it */
             uam_hart_isa(k)->dump_state(uam_hart_cpu(k), f);
             fprintf(f, "%u: pc=%" PRIx64 " icount=%" PRIu64 " cycles=%" PRIu64 "\n", i,
                     uam_hart_pc(k), uam_hart_icount(k), uam_hart_cycles(k));

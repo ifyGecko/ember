@@ -39,7 +39,9 @@
  * UAM_ERR_ILLEGAL (the only one the FPU helpers fail with) and the hart's helper fault;
  * a Reserved Instruction the lifter raises itself (COP1 formats it does not hand to the
  * helper) is the helper's MIPS_HF_RI. CFC1 reads into a general register, CTC1 writes
- * from one (the helper's return value, always 0 for CTC1, is recorded as 0).
+ * from one (the helper's return value, always 0 for CTC1, is recorded as 0). The code key
+ * is kept after a case's FCSR is written as CTC1 keeps it (its enabled cases' float on the
+ * helper), and the F ops' flags are folded after each run, before FCSR is read.
  *
  * Integer arithmetic only: the test uses no floating point of the host, so nothing in it
  * depends on the host's rounding or flags. Every random draw is a statement of its own.
@@ -919,7 +921,9 @@ static uam_status lifted_exec(uint32_t insn, uint8_t *hf, const char *name, unsi
     }
     uint64_t at = lp_place(&lp, code, 4, stop, 4);
     *hf = mips_st(cpu)->hfault;
-    switch (lp_run(&lp, at, at + 4)) {
+    const int r = lp_run(&lp, at, at + 4);
+    uam_cpu_fp_fold(cpu);   /* FCSR as the guest would read it */
+    switch (r) {
     case LP_DONE:
         *hf = mips_st(cpu)->hfault;
         return UAM_OK;
@@ -1004,6 +1008,8 @@ static void run_ctl(unsigned g, unsigned rm, unsigned env)
         const uint32_t fcsr = env_fcsr(env, rm, p);
         scramble(g * 1000003u + k);
         wr(MIPS_FCSR_OFF, 32, fcsr);
+        if (lifted >= 0)
+            mips_update_code_key(cpu);
         if (lifted >= 0 && d->kind == K_CTC1)
             wr(MIPS_REG_OFF(L_CTL_GPR), 32, p->a);
         mips_st(cpu)->hfault = 0;
@@ -1062,6 +1068,8 @@ static void run_insn(unsigned g, unsigned rm, unsigned env)
             put(rS, fr, d->src, p->a);
         }
         wr(MIPS_FCSR_OFF, 32, fcsr);
+        if (lifted >= 0)   /* as CTC1 keeps it: the enabled cases' float on the helper */
+            mips_update_code_key(cpu);
         mips_st(cpu)->hfault = 0;
         uint8_t before[MIPS_REGFILE_SIZE];
         memcpy(before, cpu->regfile, sizeof before);

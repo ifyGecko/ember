@@ -181,6 +181,17 @@ static void mode_update(uam_cpu *cpu)
     }
 }
 
+/* The code key: MIPS_KEY_FPTRAP while FCSR sets an Enable (its float forms are lifted to
+ * the helper then). A change requests an exit, as one of priv does. */
+void mips_update_code_key(uam_cpu *cpu)
+{
+    const uint64_t k = (uam_cpu_reg_read(cpu, MIPS_FCSR_OFF, 32) & (0x1Fu << 7)) ? MIPS_KEY_FPTRAP : 0;
+    if (k != cpu->code_key) {
+        cpu->code_key = k;
+        uam_cpu_request_exit(cpu);
+    }
+}
+
 /* CP0 and privileged instructions are usable in kernel mode or with CU0. */
 static bool cp0_usable(uam_cpu *cpu)
 {
@@ -1172,6 +1183,7 @@ static void mips_reset(uam_cpu *cpu, uint64_t entry)
         cpu->regfile[i] = 0;
     s->erl_seen = !(s->c.status & ST_ERL); /* force mode_update to report the ERL state */
     mode_update(cpu);
+    mips_update_code_key(cpu);   /* FCSR is 0 */
     /* A processor whose reset ISA is microMIPS (Config3.ISA 1 or 3) starts there. */
     if (mips_umips(s) == 1 || mips_umips(s) == 3)
         entry |= 1;
@@ -1307,6 +1319,7 @@ static void mips_restore(uam_cpu *cpu, uam_state_reader *r)
     s->timer_line.level = c->timer_ip;
     s->swint_line[0].level = (c->cause >> CAUSE_IP_SHIFT) & 1;
     s->swint_line[1].level = (c->cause >> (CAUSE_IP_SHIFT + 1)) & 1;
+    mips_update_code_key(cpu);   /* FCSR's Enables (the register file is restored first) */
 }
 
 /* ------------------------------------------------------------------------ */
@@ -1387,6 +1400,7 @@ static bool mips_gdb_write(uam_cpu *cpu, unsigned n, uint64_t v)
     }
     if (n == 70 && mips_has_fpu(s)) {
         uam_cpu_reg_write(cpu, MIPS_FCSR_OFF, 32, v);
+        mips_update_code_key(cpu);
         return true;
     }
     if (n == 0 || (n >= 38 && n < GDB_MIPS_NREGS) || n == 35 || n == 36)
