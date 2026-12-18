@@ -323,6 +323,15 @@ fp_portable = static_library('uam-fp-portable', fp_src,
 test('fp-portable', executable('test_fp_portable', 'unit/test_fp.c',
     c_args: ['-DUAM_FP_PORTABLE'], link_with: fp_portable, include_directories: uam_inc),
   args: [fp_vectors], suite: 'unit', kwargs: std)
+# The F profile (docs/uam-isa.md section 7.8): every F op over the same vectors as IR blocks
+# on the interpreter (and its JIT check), the IR's rules for it and the core's folds and fit
+# rule (tests/unit/test_fprofile.c); built also with the core compiled with UAM_FP_PORTABLE,
+# both printing the same digest.
+test('fprofile', executable('test_fprofile', 'unit/test_fprofile.c', dependencies: core_dep),
+  args: [fp_vectors], suite: 'unit', kwargs: std)
+test('fprofile-portable', executable('test_fprofile_portable', 'unit/test_fprofile.c',
+    c_args: ['-DUAM_FP_PORTABLE'], link_whole: fp_portable, dependencies: core_dep),
+  args: [fp_vectors], suite: 'unit', kwargs: std)
 # The elementary functions' constants (src/fp/fp_elem_tab.h) are what their script computes.
 test('fp-elem-tab', python, args: ['-I', '-B', files('fp/gen_fp_elem_tab.py'), '--check',
     files('../src/fp/fp_elem_tab.h')], suite: 'unit', kwargs: std)
