@@ -3,6 +3,8 @@
 #
 #   tools/xbench.sh [--runs N] [--interp] [--rounds N] [--only K] [--per-kernel [--times]]
 #                   [--os [--os-rounds N]] [--check] [--run UAM_RUN] [--out DIR] [--variants LIST]
+#   tools/xbench.sh --float [--interp] [--rounds N] [--copies N] [--ref UAM_RUN] [--run UAM_RUN]
+#                   [--out DIR] [--variants LIST]
 #
 # Builds tests/bench (a meson project; rounds and the kernel passed through), runs each guest build on its
 # reference board with --jit (--interp: the interpreter) under tools/jitbench.sh, and
@@ -29,12 +31,27 @@
 # global); tests/bench/meson.build has their parameters. --os-rounds sets the rounds per
 # process of every variant (default: 10000 for the first three, 5000 for the others).
 #
+# --float runs the float and vector kernels instead (tests/bench/fbench.c; REDESIGN 20.11
+# and 20.12), each kernel on its own, on x86_64-ref with SSE scalar float (x86) and with the
+# x87 (x87), on ppc-ref (ppc) and on pic32-ref model mz (pic32mz), at fbench.c's full rounds
+# unless --rounds says otherwise. The runner is copied --copies times (default 4) and the
+# copies run in turn, pinned to one processor (taskset -c 4, where taskset is found); with
+# --ref, as many copies of a second runner (the build to compare with) run interleaved with
+# them, copy by copy. Each kernel's time is the median of its copies' `stats: time=`.
+# Prints one tab-separated row per kernel and variant:
+#
+#   kernel variant guest_insns time_s MIPS [ref_s ratio] ok
+#
+# ratio is time_s / ref_s, the figure 20.11's bars are set on. ok: every copy (and every copy
+# of the reference) printed the same console, and on x86 the host build's (whose float is
+# the guest's); WRONG otherwise.
+#
 # --check is the quick correctness run of `meson test --suite bench`: 2 rounds, one run
 # each, with the interpreter and with the JIT (the operating-system workload too, in 64
 # rounds).
 #
 # Builds go to DIR (default build/firmware-bench), DIR-kN per kernel, DIR-check.
-# Variants (default all): rv32 mips mipsel arm thumb thumb-be ppc x86 avr avr32a avr32b
+# Variants (default all; with --float: x86 x87 ppc pic32mz): rv32 mips mipsel arm thumb thumb-be ppc x86 avr avr32a avr32b
 #   pic32mx pic32mm pic32mz lx106 lx6 lx7
 # (the AVR32 ones only when tests/bench built them: an AVR32 toolchain, AVR32_CROSS; the
 # Xtensa ones likewise: XTENSA_LX106_CROSS, XTENSA_LX6_CROSS, XTENSA_LX7_CROSS; these and
@@ -50,6 +67,7 @@ set -eu
 
 here=$(cd "$(dirname "$0")/.." && pwd)
 runs=5 mode=--jit rounds= os_rounds= only= per_kernel=0 times=0 check=0 os=0 run=$here/build/uam-run
+float=0 copies=4 ref=
 base=$here/build/firmware-bench
 variants=
 while [ $# -gt 0 ]; do
@@ -66,11 +84,16 @@ while [ $# -gt 0 ]; do
     --run) run=$2; shift 2;;
     --out) base=$2; shift 2;;
     --variants) variants=$2; shift 2;;
+    --float) float=1; shift;;
+    --copies) copies=$2; shift 2;;
+    --ref) ref=$2; shift 2;;
     *) echo "xbench.sh: unknown option $1" >&2; exit 2;;
     esac
 done
 
-if [ -z "$variants" ]; then
+if [ -z "$variants" ] && [ $float = 1 ]; then
+    variants="x86 x87 ppc pic32mz"
+elif [ -z "$variants" ]; then
     variants="rv32 mips mipsel arm thumb thumb-be ppc x86 avr avr32a avr32b pic32mx pic32mm pic32mz lx106 lx6 lx7"
     os_all="os-mips os-x86 os-ppc"
     for v in m4 h4 h8 h4p h8p; do os_all="$os_all os-mips-$v os-x86-$v os-ppc-$v"; done
@@ -155,9 +178,74 @@ run_all() {
     done
 }
 
+# float_kernels: the --float table (see above).
+float_kernels() {
+    pin=
+    command -v taskset >/dev/null 2>&1 && pin="taskset -c 4"
+    sides="new"
+    [ -z "$ref" ] || sides="new ref"
+    for side in $sides; do
+        [ $side = new ] && src=$run || src=$ref
+        [ -x "$src" ] || { echo "xbench.sh: no runner $src" >&2; exit 2; }
+        i=1
+        while [ $i -le "$copies" ]; do cp "$src" "$tmp/$side-$i"; i=$((i + 1)); done
+    done
+    printf 'kernel\tvariant\tguest_insns\ttime_s\tMIPS%s\tok\n' "$([ -z "$ref" ] || printf '\tref_s\tratio')"
+    k=0
+    while :; do
+        dir=$base-k$k
+        build_bench "$dir" $k
+        "$dir/fbench-host" > "$tmp/host"
+        name=$(sed -n '1s/^fb: \([^ ]*\) .*/\1/p' "$tmp/host")
+        [ "$name" != total ] || break
+        for v in $variants; do
+            case $v in
+            x86)     args="-b x86_64-ref --raw-base 0 --entry 0" img=fbench-x86.bin;;
+            x87)     args="-b x86_64-ref --raw-base 0 --entry 0" img=fbench-x87.bin;;
+            ppc)     args="-b ppc-ref" img=fbench-ppc.elf;;
+            pic32mz) args="-b pic32-ref -o model=mz --ram 0x20000" img=fbench-pic32mz.elf;;
+            *) echo "xbench.sh: no fbench variant $v (x86 x87 ppc pic32mz)" >&2; exit 2;;
+            esac
+            if [ ! -f "$dir/$img" ]; then
+                echo "xbench.sh: $v skipped (no $img: its toolchain was not found)" >&2
+                continue
+            fi
+            : > "$tmp/t-new"; : > "$tmp/t-ref"; rm -f "$tmp/con"
+            ok=ok
+            i=1
+            while [ $i -le "$copies" ]; do
+                for side in $sides; do
+                    # shellcheck disable=SC2086
+                    $pin "$tmp/$side-$i" $args $mode --stats "$dir/$img" </dev/null \
+                        >"$tmp/out" 2>"$tmp/err" || true
+                    line=$(grep -a '^stats: time=' "$tmp/err" | tail -1 || true)
+                    [ -n "$line" ] || { echo "xbench.sh: $v $name: no stats line:" >&2; tail -5 "$tmp/err" >&2; exit 1; }
+                    echo "$line" | sed -n 's/.*time=\([0-9.]*\)s instructions=\([0-9]*\).*/\1 \2/p' >> "$tmp/t-$side"
+                    [ -f "$tmp/con" ] || cp "$tmp/out" "$tmp/con"
+                    cmp -s "$tmp/out" "$tmp/con" || ok=WRONG
+                done
+                i=$((i + 1))
+            done
+            [ $v != x86 ] || cmp -s "$tmp/con" "$tmp/host" || ok=WRONG
+            med() { sort -n "$1" | awk '{ t[NR] = $1; n = $2 } END { m = NR % 2 ? t[(NR + 1) / 2] : (t[NR / 2] + t[NR / 2 + 1]) / 2; printf "%s %.4f %.1f", n, m, (m > 0 ? n / m / 1e6 : 0) }'; }
+            set -- $(med "$tmp/t-new")
+            row=$(printf '%s\t%s\t%s\t%s\t%s' "$name" "$v" "$1" "$2" "$3")
+            if [ -n "$ref" ]; then
+                r=$(med "$tmp/t-ref" | cut -d' ' -f2)
+                row=$(printf '%s\t%s\t%s' "$row" "$r" "$(awk -v a="$2" -v b="$r" 'BEGIN { printf "%.3f", (b > 0 ? a / b : 0) }')")
+            fi
+            printf '%s\t%s\n' "$row" "$ok"
+            printf '%s\n' "$ok" >> "$tmp/rows"
+        done
+        k=$((k + 1))
+    done
+}
+
 # Row columns: 1 board, then jitbench's (2 label, 4 time_s, 5 MIPS,
 # 6 host_insn_per_guest, 7 translate_s, 13 guest_insns), 14 ok.
-if [ $check = 1 ]; then
+if [ $float = 1 ]; then
+    float_kernels
+elif [ $check = 1 ]; then
     mode=; run_all "" "$tmp/rows" -check
     mode=--jit; run_all "" "$tmp/rows" -check
     cut -f2,14 "$tmp/rows"
