@@ -364,6 +364,85 @@ static lr f_arith_form(xl *x, unsigned k, unsigned p)
     return LR_CONT;
 }
 
+/* CMPccPS/PD/SS/SD (0F C2): imm8 bits 2:0 pick EQ LT LE UNORD NEQ NLT NLE ORD (bits 7:3 are
+ * ignored); LT, LE, NLT and NLE signal on a quiet NaN. An element is all ones or zero. */
+static uam_ref f_cmp_elem(xl *x, unsigned w, uam_ref a, uam_ref b, unsigned imm, uam_ref *de)
+{
+    const unsigned pr = imm & 7;
+    const bool sig = pr == 1 || pr == 2 || pr == 5 || pr == 6;
+    uam_ref o = uam_fop(x->b, UAM_OP_FCMP, w, sig ? UAM_F_SIGNALLING : 0, a, b, x->fp_env);
+    uam_ref ord = x_bin(x, UAM_OP_NE, 8, o, x_imm(x, UAM_FP_UN));
+    f_de(x, de, b1(x, UAM_OP_AND, b1(x, UAM_OP_OR, f_sub(x, w, a), f_sub(x, w, b)), ord));
+    uam_ref t;
+    switch (pr) {
+    case 0:  t = x_bin(x, UAM_OP_EQ, 8, o, x_imm(x, UAM_FP_EQ)); break;
+    case 1:  t = x_bin(x, UAM_OP_EQ, 8, o, x_imm(x, UAM_FP_LT)); break;
+    case 2:  t = x_bin(x, UAM_OP_ULE, 8, o, x_imm(x, UAM_FP_EQ)); break;     /* LT or EQ */
+    case 3:  t = x_bin(x, UAM_OP_EQ, 8, o, x_imm(x, UAM_FP_UN)); break;
+    case 4:  t = x_bin(x, UAM_OP_NE, 8, o, x_imm(x, UAM_FP_EQ)); break;
+    case 5:  t = x_bin(x, UAM_OP_NE, 8, o, x_imm(x, UAM_FP_LT)); break;
+    case 6:  t = x_bin(x, UAM_OP_ULT, 8, x_imm(x, UAM_FP_EQ), o); break;     /* GT or UN */
+    default: t = ord; break;
+    }
+    return x_sext(x, w, 1, t);
+}
+
+static lr f_cmp_form(xl *x, unsigned p)
+{
+    _Static_assert(UAM_FP_LT == 0 && UAM_FP_EQ == 1 && UAM_FP_GT == 2 && UAM_FP_UN == 3,
+                   "FCMP outcomes");
+    const bool scalar = p == X86_PFX_F3 || p == X86_PFX_F2;
+    const unsigned w = (p == X86_PFX_NONE || p == X86_PFX_F3) ? 32 : 64;
+    const unsigned reg = x->in.reg, imm = (unsigned)x->in.imm & 0xFF;
+    f_begin(x);
+    fsrc s = f_src(x, scalar ? w / 8 : 16);
+    uam_ref de = NONE;
+    if (scalar) {
+        uam_ref d = uam_get(x->b, w, X86_OFF_XMM(reg));
+        uam_put(x->b, w, X86_OFF_XMM(reg), f_cmp_elem(x, w, d, s.q[0], imm, &de), NONE);
+        f_end(x, de);
+        return LR_CONT;
+    }
+    uam_ref r[2];
+    for (unsigned h = 0; h < 2; h++) {
+        uam_ref d = xmm(x, reg, h);
+        if (w == 64) {
+            r[h] = f_cmp_elem(x, 64, d, s.q[h], imm, &de);
+        } else {
+            uam_ref l0 = f_cmp_elem(x, 32, lane(x, d, 0), lane(x, s.q[h], 0), imm, &de);
+            uam_ref l1 = f_cmp_elem(x, 32, lane(x, d, 1), lane(x, s.q[h], 1), imm, &de);
+            r[h] = lanes(x, l0, l1);
+        }
+    }
+    set_xmm(x, reg, 0, r[0]);
+    set_xmm(x, reg, 1, r[1]);
+    f_end(x, de);
+    return LR_CONT;
+}
+
+/* (U)COMISS / (U)COMISD (0F 2E 2F, no prefix or 66): unordered ZF PF CF, less CF, equal ZF,
+ * greater none; OF SF AF cleared. COMIS signals on a quiet NaN. */
+static lr f_comis_form(xl *x, unsigned p)
+{
+    const unsigned w = p == X86_PFX_NONE ? 32 : 64;
+    f_begin(x);
+    fsrc s = f_src(x, w / 8);
+    uam_ref a = uam_get(x->b, w, X86_OFF_XMM(x->in.reg));
+    uam_ref o = uam_fop(x->b, UAM_OP_FCMP, w, x->in.op == 0x2F ? UAM_F_SIGNALLING : 0, a, s.q[0],
+                        x->fp_env);
+    uam_ref un = x_bin(x, UAM_OP_EQ, 8, o, x_imm(x, UAM_FP_UN));
+    uam_ref de = b1(x, UAM_OP_AND, b1(x, UAM_OP_OR, f_sub(x, w, a), f_sub(x, w, s.q[0])),
+                    x_bin(x, UAM_OP_NE, 8, o, x_imm(x, UAM_FP_UN)));
+    x_setflag(x, X86_F_ZF, x_trunc(x, 1, 8, o));   /* EQ 1, UN 3 */
+    x_setflag(x, X86_F_PF, un);
+    x_setflag(x, X86_F_CF, b1(x, UAM_OP_OR, un, x_bin(x, UAM_OP_EQ, 8, o, x_imm(x, UAM_FP_LT))));
+    x_setflag(x, X86_F_OF, x_imm(x, 0));
+    x_setflag(x, X86_F_SF, x_imm(x, 0));
+    x_setflag(x, X86_F_AF, x_imm(x, 0));
+    f_end(x, de);
+    return LR_CONT;
+}
+
 /* A float form lifted to F ops, or false: the helper's. */
 static bool sse_float(xl *x, unsigned p, lr *res)
 {
@@ -377,6 +456,12 @@ static bool sse_float(xl *x, unsigned p, lr *res)
     case 0x5D: *res = f_arith_form(x, FK_MIN, p); return true;
     case 0x5E: *res = f_arith_form(x, FK_DIV, p); return true;
     case 0x5F: *res = f_arith_form(x, FK_MAX, p); return true;
+    case 0xC2: *res = f_cmp_form(x, p); return true;
+    case 0x2E: case 0x2F:
+        if (p != X86_PFX_NONE && p != X86_PFX_66)
+            return false;
+        *res = f_comis_form(x, p);
+        return true;
     }
     return false;
 }
