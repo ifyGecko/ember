@@ -276,16 +276,35 @@ static fsrc f_src(xl *x, unsigned bytes)
     return s;
 }
 
-/* binary32 lane i (0 or 1) of the 64-bit value q, and two lanes back into one */
+/* binary32 lane i (0 or 1) of the 64-bit value q */
 static uam_ref lane(xl *x, uam_ref q, unsigned i)
 {
     return x_trunc(x, 32, 64, i ? x_bin(x, UAM_OP_LSHR, 64, q, x_imm(x, 32)) : q);
 }
 
-static uam_ref lanes(xl *x, uam_ref l0, uam_ref l1)
+/* binary32 lane i (0 to 3) of xmm[r], read and written on its own 32 bits */
+static uam_ref xlane(xl *x, unsigned r, unsigned i)
 {
-    return x_bin(x, UAM_OP_OR, 64, x_zext(x, 64, 32, l0),
-                 x_bin(x, UAM_OP_SHL, 64, x_zext(x, 64, 32, l1), x_imm(x, 32)));
+    return uam_get(x->b, 32, X86_OFF_XMM(r) + 4u * i);
+}
+
+static void set_xlane(xl *x, unsigned r, unsigned i, uam_ref v)
+{
+    uam_put(x->b, 32, X86_OFF_XMM(r) + 4u * i, v, NONE);
+}
+
+/* The first n binary32 lanes of the source operand (8 or 16 bytes): each its own GET from
+ * a register; from memory, 64-bit loads split into lanes. */
+static void f_src_lanes(xl *x, unsigned n, uam_ref *l)
+{
+    if (x->in.mod == 3) {
+        for (unsigned i = 0; i < n; i++)
+            l[i] = xlane(x, x->in.rm, i);
+        return;
+    }
+    fsrc s = f_src(x, n == 4 ? 16 : 8);
+    for (unsigned i = 0; i < n; i++)
+        l[i] = lane(x, s.q[i / 2], i & 1);
 }
 
 /* ADD SUB MUL DIV SQRT MIN MAX in PS SS PD SD (0F 51 58 59 5C 5D 5E 5F) */
@@ -295,6 +314,15 @@ static lr f_arith_form(xl *x, unsigned k, unsigned p)
     const unsigned w = (p == X86_PFX_NONE || p == X86_PFX_F3) ? 32 : 64;
     const unsigned reg = x->in.reg;
     f_begin(x);
+    if (!scalar && w == 32) {           /* PS: lane by lane on 32-bit GETs and PUTs */
+        uam_ref sl[4], r[4];
+        f_src_lanes(x, 4, sl);
+        for (unsigned i = 0; i < 4; i++)
+            r[i] = f_arith(x, k, 32, xlane(x, reg, i), sl[i]);
+        for (unsigned i = 0; i < 4; i++)
+            set_xlane(x, reg, i, r[i]);
+        return LR_CONT;
+    }
     fsrc s = f_src(x, scalar ? w / 8 : 16);
     if (scalar) {
         uam_ref d = uam_get(x->b, w, X86_OFF_XMM(reg));
@@ -302,16 +330,8 @@ static lr f_arith_form(xl *x, unsigned k, unsigned p)
         return LR_CONT;
     }
     uam_ref r[2];
-    for (unsigned h = 0; h < 2; h++) {
-        uam_ref d = xmm(x, reg, h);
-        if (w == 64) {
-            r[h] = f_arith(x, k, 64, d, s.q[h]);
-        } else {
-            uam_ref l0 = f_arith(x, k, 32, lane(x, d, 0), lane(x, s.q[h], 0));
-            uam_ref l1 = f_arith(x, k, 32, lane(x, d, 1), lane(x, s.q[h], 1));
-            r[h] = lanes(x, l0, l1);
-        }
-    }
+    for (unsigned h = 0; h < 2; h++)
+        r[h] = f_arith(x, k, 64, xmm(x, reg, h), s.q[h]);
     set_xmm(x, reg, 0, r[0]);
     set_xmm(x, reg, 1, r[1]);
     return LR_CONT;
@@ -346,6 +366,15 @@ static lr f_cmp_form(xl *x, unsigned p)
     const unsigned w = (p == X86_PFX_NONE || p == X86_PFX_F3) ? 32 : 64;
     const unsigned reg = x->in.reg, imm = (unsigned)x->in.imm & 0xFF;
     f_begin(x);
+    if (!scalar && w == 32) {           /* PS: lane by lane on 32-bit GETs and PUTs */
+        uam_ref sl[4], r[4];
+        f_src_lanes(x, 4, sl);
+        for (unsigned i = 0; i < 4; i++)
+            r[i] = f_cmp_elem(x, 32, xlane(x, reg, i), sl[i], imm);
+        for (unsigned i = 0; i < 4; i++)
+            set_xlane(x, reg, i, r[i]);
+        return LR_CONT;
+    }
     fsrc s = f_src(x, scalar ? w / 8 : 16);
     if (scalar) {
         uam_ref d = uam_get(x->b, w, X86_OFF_XMM(reg));
@@ -353,16 +382,8 @@ static lr f_cmp_form(xl *x, unsigned p)
         return LR_CONT;
     }
     uam_ref r[2];
-    for (unsigned h = 0; h < 2; h++) {
-        uam_ref d = xmm(x, reg, h);
-        if (w == 64) {
-            r[h] = f_cmp_elem(x, 64, d, s.q[h], imm);
-        } else {
-            uam_ref l0 = f_cmp_elem(x, 32, lane(x, d, 0), lane(x, s.q[h], 0), imm);
-            uam_ref l1 = f_cmp_elem(x, 32, lane(x, d, 1), lane(x, s.q[h], 1), imm);
-            r[h] = lanes(x, l0, l1);
-        }
-    }
+    for (unsigned h = 0; h < 2; h++)
+        r[h] = f_cmp_elem(x, 64, xmm(x, reg, h), s.q[h], imm);
     set_xmm(x, reg, 0, r[0]);
     set_xmm(x, reg, 1, r[1]);
     return LR_CONT;
@@ -396,12 +417,16 @@ static lr f_cvt_fmt_form(xl *x, unsigned p)
     const bool from32 = p == X86_PFX_NONE || p == X86_PFX_F3;
     const unsigned n = (p == X86_PFX_F3 || p == X86_PFX_F2) ? 1 : 2;   /* elements */
     f_begin(x);
-    fsrc s = f_src(x, p == X86_PFX_F3 ? 4 : p == X86_PFX_66 ? 16 : 8);
-    uam_ref r[2];
-    for (unsigned i = 0; i < n; i++) {
-        uam_ref a = from32 ? (n == 1 ? s.q[0] : lane(x, s.q[0], i)) : s.q[i];
-        r[i] = uam_fop(x->b, UAM_OP_FCVT, from32 ? 32 : 64, 0, a, NONE, x->fp_env);
+    uam_ref a[2], r[2];
+    if (from32 && n == 2) {             /* CVTPS2PD: the two low lanes */
+        f_src_lanes(x, 2, a);
+    } else {
+        fsrc s = f_src(x, p == X86_PFX_F3 ? 4 : p == X86_PFX_66 ? 16 : 8);
+        a[0] = s.q[0];
+        a[1] = s.q[1];
     }
+    for (unsigned i = 0; i < n; i++)
+        r[i] = uam_fop(x->b, UAM_OP_FCVT, from32 ? 32 : 64, 0, a[i], NONE, x->fp_env);
     if (from32) {                       /* binary64 results: q0 (and q1) */
         set_xmm(x, reg, 0, r[0]);
         if (n == 2)
@@ -409,7 +434,8 @@ static lr f_cvt_fmt_form(xl *x, unsigned p)
     } else if (n == 1) {                /* CVTSD2SS: lane 0, the rest kept */
         uam_put(x->b, 32, X86_OFF_XMM(reg), r[0], NONE);
     } else {                            /* CVTPD2PS: lanes 0 and 1, the upper half zero */
-        set_xmm(x, reg, 0, lanes(x, r[0], r[1]));
+        set_xlane(x, reg, 0, r[0]);
+        set_xlane(x, reg, 1, r[1]);
         set_xmm(x, reg, 1, x_imm(x, 0));
     }
     return LR_CONT;
@@ -434,18 +460,12 @@ static lr f_cvt_dq_ps_form(xl *x, unsigned p)
 {
     const unsigned reg = x->in.reg;
     f_begin(x);
-    fsrc s = f_src(x, 16);
-    uam_ref r[2];
-    for (unsigned h = 0; h < 2; h++) {
-        uam_ref l[2];
-        for (unsigned i = 0; i < 2; i++) {
-            uam_ref a = lane(x, s.q[h], i);
-            l[i] = p == X86_PFX_NONE ? f_fromi32(x, 32, a) : f_toi32(x, 32, a, p == X86_PFX_F3);
-        }
-        r[h] = lanes(x, l[0], l[1]);
-    }
-    set_xmm(x, reg, 0, r[0]);
-    set_xmm(x, reg, 1, r[1]);
+    uam_ref a[4], r[4];
+    f_src_lanes(x, 4, a);
+    for (unsigned i = 0; i < 4; i++)
+        r[i] = p == X86_PFX_NONE ? f_fromi32(x, 32, a[i]) : f_toi32(x, 32, a[i], p == X86_PFX_F3);
+    for (unsigned i = 0; i < 4; i++)
+        set_xlane(x, reg, i, r[i]);
     return LR_CONT;
 }
 
@@ -455,17 +475,20 @@ static lr f_cvt_dq_pd_form(xl *x, unsigned p)
 {
     const unsigned reg = x->in.reg;
     f_begin(x);
-    fsrc s = f_src(x, p == X86_PFX_F3 ? 8 : 16);
     if (p == X86_PFX_F3) {              /* CVTDQ2PD */
-        uam_ref r0 = f_fromi32(x, 64, lane(x, s.q[0], 0));
-        uam_ref r1 = f_fromi32(x, 64, lane(x, s.q[0], 1));
+        uam_ref a[2];
+        f_src_lanes(x, 2, a);
+        uam_ref r0 = f_fromi32(x, 64, a[0]);
+        uam_ref r1 = f_fromi32(x, 64, a[1]);
         set_xmm(x, reg, 0, r0);
         set_xmm(x, reg, 1, r1);
         return LR_CONT;
     }
+    fsrc s = f_src(x, 16);
     uam_ref l0 = f_toi32(x, 64, s.q[0], p == X86_PFX_66);
     uam_ref l1 = f_toi32(x, 64, s.q[1], p == X86_PFX_66);
-    set_xmm(x, reg, 0, lanes(x, l0, l1));
+    set_xlane(x, reg, 0, l0);
+    set_xlane(x, reg, 1, l1);
     set_xmm(x, reg, 1, x_imm(x, 0));
     return LR_CONT;
 }
