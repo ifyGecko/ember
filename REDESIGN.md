@@ -6199,3 +6199,631 @@ a guest sees on a default board; each fix is a gated change of its own.
 
 - No kernel variant of the bench runs the PIC, so no PIC cycle-clock kernel figure exists.
 - macOS is untested, as before step 6.
+
+---
+
+## 20. Step 7: the V and F profiles
+
+Section 5.2 says what an IR profile is and why V and F; 6.4 and section 17 say what the
+software float core is. This section says what will be written for step 7 of section 12,
+as sections 18 and 19 do for steps 5 and 6. It was written on 2026-12-17 from the tree at
+`8ab9c72` (ABI 63) and a sizing study made for it (20.1; the notes, every figure and how
+to reproduce it are in `plans/step7/sizing.md`, untracked). It is a draft: the decisions
+of 20.16 are the user's, and the text marks where it builds on a recommendation. It
+replaces 5.2's profile rules, 6.4's last sentence and section 14's two questions on
+profiles wherever they differ; 20.15 names each place. File and line references are to
+`8ab9c72`.
+
+### 20.1 What step 7 covers, and why it shrank
+
+**What the lifters do today.** Every float or vector instruction that computes is one
+`HELPER` op: a C call that decodes the instruction word or a descriptor again at run
+time, reads and writes the register file through `uam_cpu_reg_read`/`_write`, builds a
+`uam_fp_ctx` from the control register, calls the core and maps the flags into the status
+register. Only moves, bitwise logic and sign operations are IR.
+
+| ISA | Decoded | Inline IR | One helper per instruction | Not decoded |
+|---|---|---|---|---|
+| x86-64 | SSE, SSE2 (map 0F), MMX forms, x87 | 128-bit moves as 64-bit pairs, MOVSS/MOVSD, half moves, MOVD/MOVQ, the bitwise ops (`x86_sse.c`) | `x86_sse` (every other SSE/SSE2 form: 18 float opcodes in `x86_sse_fp.c`, 69 integer cases in `x86_sse_ops.c`), `x86_x87` (every x87 form) | 0F38, 0F3A (#UD), AVX |
+| PowerPC | FPU | double loads and stores, fmr, fneg, fabs, fnabs | `ppc_fp`, and the pure `ppc_sp2dp`/`ppc_dp2sp` of lfs/stfs | AltiVec, SPE |
+| MIPS32 (PIC32MZ) | CP1, DSP ASE | loads, stores, moves; LWX/LHX/LBUX | `mips_fpu`, `mips_cfc1`, `mips_ctc1`, `mips_dsp` | MSA |
+| Xtensa LX6/LX7 | FPU (binary32) | loads, stores, moves | `xt_fpu` | |
+| AVR32 | DSP, SIMD (packed 8/16-bit in 32-bit registers) | | `avr32_dsp`, `avr32_simd` | FPU |
+| ARMv7-A, RISC-V, 8-bit ISAs | none: VFP and NEON are UNDEFINED (`isa/arm/arm_lift.c:946`), RV32IMAC has no F or D | | | |
+
+**The study.** Twelve guest kernels (dot product, 16x16 matrix multiply, square root and
+divide, conversions, a 128-bit copy, packed integer and packed float loops, MIPS DSP),
+each with an integer kernel of the same shape, built for x86-64 (SSE2 scalar float, and
+`-mfpmath=387`), PowerPC and PIC32MZ; JIT on x86-64; four copies of a scratch runner,
+interleaved, medians, `taskset -c 4`. The scratch runner could make the float and vector
+helpers return at once (the call stays) or drop their HELPER ops, so a kernel's time
+splits into helper bodies, the call and the rest; the guest instruction count was the same
+in every mode. On the interpreter the same split gives 34 to 42 % in helpers (x86 ddot and
+vint, PowerPC and PIC32MZ ddot): there the dispatch of every op dominates, and step 7 can
+win at most 1.5x to 1.7x.
+
+| | x86 SSE | x87 | PowerPC | PIC32MZ |
+|---|---|---|---|---|
+| float kernels: share of run time in float/vector helpers | 96.5 to 98.9 % | 98.5 to 99.3 % | 94.5 to 98.4 % | 94.4 to 98.2 % |
+| guest M instructions per second, float kernels / integer kernel of the same shape | 47 to 87 / 2591 to 2921 | 32 to 62 / 2596 to 2862 | 62 to 158 / 4245 to 4267 | 84 to 282 / 2962 to 4402 |
+| helper body, ns per call | 26 to 37 scalar, 61 packed binary32 | 30 to 42 | 9 to 29 (lfs's pure helper lowers the low end) | 12 to 19; DSP 6 to 8 |
+| the call (bridge, spills), ns | 6.0 to 6.2 | 6.2 to 6.3 | 5.4 to 6.6 | 5.9 to 6.2 |
+
+One operation by each route, ns, in isolation (operands from and result to memory standing
+for the register file):
+
+| Route | add b64 | div b64 | sqrt b64 | b64 to i32 | compare | addps | paddb |
+|---|---|---|---|---|---|---|---|
+| today's helper, body and call | 41.7 | 41.1 | 43.4 | 37.0 | 34.8 | 67 to 72 | about 32 |
+| the core called directly (`fpbench`: 4 to 10 for every binary32/64 operation) | 5.1 | 5.3 | 8.2 | 4.2 | 2.3 | 21.8 | 0.6 in C |
+| the host instruction, with the result check of 20.4 | 0.56 | 0.84 | 3.8 | 0.37 | 1.1 | 2.9 | 0.6 |
+| the same with the host's flags read and cleared per operation | 4.5 | | | | | | |
+
+**Which host results are exact** (x86-64; SSE scalar instructions and FMA3 against the
+core under each rule set, add to fma, conversions and compares, binary32 and binary64,
+four rounding modes, SSE also with FTZ and DAZ, operands half special): with the SSE rule
+set, 8 800 000 cases and not one difference in result bits or in IE, ZE, OE, UE, PE (and
+DE under the SSE module's precedence). With the MIPS, PowerPC and Xtensa rule sets, no
+difference in any result that is not a NaN; differences in NaN results (choice, payload,
+default NaN), in UE for results that round up to the smallest normal (tininess before
+rounding: 17 564 of 250 000 aimed cases rounding to nearest), and in IE of unordered
+compares (MIPS legacy and Xtensa signalling rules). Every result whose exponent field is
+neither 0, 1 nor all ones agreed with the core in bits and in every flag but DE, under
+all four rule sets (1 994 960 such cases each for SSE, MIPS and PowerPC, 919 085 for
+Xtensa). AArch64 hosts were not measured: there is no hardware, and user-mode emulation
+computes their float in its own software.
+
+**Who does this work.** Over every identity-gate row the runner could count (63 of 65;
+`x86-selftest` and `x86-smm-amd` use the test board's runner): float and vector helpers
+are called 14 times in `x86-legacy`, 96 in each PowerPC self-test and about 7 750 in each
+`pic32-selftest-mz` row (2 529 FPU, 5 220 DSP, 2 % of its instructions), and never in any
+other row, in the nine operating-system rows, the bench or the fuzz targets. The tree's
+own workloads do not move whatever step 7 does; what moves is float and SIMD code on
+boards out of the tree (signal processing on PIC32MZ and Xtensa LX6/LX7 parts, x86 firmware
+built with SSE, the media and game code of section 12's later machines), which runs 12x
+to 81x slower per guest instruction than integer code today.
+
+**What follows from it.**
+
+- The cost is in the wrapping, not in the arithmetic: the core is 4 to 10 ns, the helper
+  around it 20 to 60. An F profile whose operations call the core directly removes most of
+  the cost on every host and needs no proof of exactness: the result is the core's by
+  construction. Projected from the per-call figures, x86 scalar float kernels run in about
+  a fifth of their time, PowerPC and PIC32MZ in a third to a half.
+- Host instructions buy another factor of 5 to 10 where they are exact, and the study
+  found a rule that makes them exact on x86-64 for all four rule sets: redo in the core
+  every result that is zero, subnormal, in the smallest normal binade, infinite or NaN.
+  Flags must then be lazy: reading the host's flags per operation costs 18 times the
+  operation.
+- V has one consumer in the tree, x86 SSE2 (packed integer at 32 ns per instruction
+  against about 0.6 natively). MIPS DSP and AVR32 SIMD work on 32-bit registers and belong
+  to Q (section 12, step 12). NEON, AltiVec and a vector-only ISA have no lifter. A V
+  profile now would be designed for one ISA and checked by one; 20.6 gives its model so
+  that the question of section 14 has an answer, and the profile waits.
+
+**In step 7:**
+
+- **The F profile** in the IR: scalar binary32 and binary64 operations on base values
+  (20.2, 20.3), declared by the ISA module, refused at sealing by a pass that does not
+  know it.
+- **The core's direct entry points** for backends (`src/fp`), and the interpreter and both
+  JITs implementing every F op by calling them (20.7, 20.8): the reference path, exact on
+  every host by construction.
+- **Lazy flags:** a per-hart accumulator the core ORs into, folded into the ISA's status
+  register only where something reads it (20.5).
+- **Conversion of four FPUs,** one stage each: SSE scalar and packed float (packed as one
+  F op per lane), MIPS CP1, PowerPC, Xtensa (20.10).
+- **Host instructions on the x86-64 JIT** under the result check, after a checkpoint
+  (20.8); **on the AArch64 JIT** only after the same checks pass on AArch64 hardware.
+- Pins through lifted code, float kernels in `tests/bench`, float rows in the identity
+  gate, a host-exactness test (20.12).
+
+**Not in step 7:**
+
+- **The V profile** (20.6). Reopened when a lifter for NEON, AltiVec or a vector-only ISA
+  is written, or when `--stats` (20.11) shows a board's run spending more than 10 % of its
+  instructions' time in `x86_sse` integer forms.
+- **The x87.** Its values are 80 bits wide, wider than any base value; no AArch64 host has
+  the format; it stays one helper (decision 6).
+- **MIPS DSP, AVR32 DSP and SIMD:** Q profile (step 12).
+- **Trap-enabled environments:** an instruction lifted while its exception is enabled
+  (MIPS FCSR enables, PowerPC FPSCR VE/OE/UE/ZE/XE, Xtensa has none) keeps today's helper
+  (decision 5). Delivery of #XM and #MF stays out (17.26, decision 6).
+- **Estimates and step instructions:** SSE RCP/RSQRT, PowerPC fres/frsqrte, Xtensa's
+  division and square-root seeds stay module code (5.2: estimates are always software).
+- **x86 MIN/MAX and the SSE compare predicates** need no op of their own: an FCMP and
+  SELECTs (20.3).
+
+**Three rules hold in every stage, beside those of section 1:**
+
+- **No guest-visible bit moves.** Every F op's result and flags are the core's under the
+  ISA's rule set, the same core the helpers call today; a conversion stage changes how the
+  bits are reached, never which. The identity gate's state digests and consoles are
+  identical on every row in every stage, and each ISA's pin gives its golden file through
+  lifted code on both backends before and after.
+- **Nothing on a hart whose ISA emits no F op moves.** RISC-V, ARM, AVR, AVR32, PIC, 8051,
+  6502 and Z80 rows keep their emitted code byte for byte (the emitted-code check, 18.5);
+  so do the blocks without a float instruction on x86, PowerPC, MIPS and Xtensa rows.
+- **The state stream does not move.** The accumulator lives beside the register file, not
+  in it, and is folded before every save, digest and dump (20.5); the snapshot format
+  stays as it is and no record changes.
+
+### 20.2 The model: what a profile is as landed code
+
+**A profile is a set of opcodes and a bit.** `include/uam/ir.h` keeps one X-macro; the F
+opcodes are appended after `COST` with the property bit `UAM_P_PROF_F`, so existing values
+keep their numbers (the rule of `ir.h:51`). docs/uam-isa.md section 11 reserved the
+ranges 0x40-0x7F and 0x80-0xBF; opcode numbers appear in no file format, so section 11 is
+rewritten to name profiles by their bit (decision 9).
+
+**An ISA module declares what it emits**, in `uam_isa`:
+
+```c
+    /* IR profiles this module's lifter may emit (UAM_PROFILE_F); 0: base ops only. */
+    uint32_t                 profiles;
+    /* With UAM_PROFILE_F: the architecture's fixed rules, and the fold of the hart's
+     * accumulated flags into the module's status register (20.5). */
+    const uam_fp_arch       *fp_arch;
+    void                   (*fp_fold)(uam_cpu *cpu);
+```
+
+**A pass declares what it knows** (`uam_pass` in `include/uam/pass.h` gains a
+`profiles` word). Sealing refuses a hart whose ISA declares a profile that a pass placed
+on it (coverage, compare logging, the call tracker, a board's own) does not know: "fit:
+hart0 and pass cmplog: profile F not known". The interpreter knows every profile. A JIT
+emitter that lacks an op already declines the block (`op_supported`, `jit_x86.c:1050`,
+`jit_a64.c:1069`) and the interpreter runs it: a matter of speed, not of semantics, and
+from stage F2 on both emitters know every F op, before any ISA declares F. The verifier
+rejects an F op in a block whose ISA did not declare F.
+
+**Values.** F ops take and give base values: a binary32 in 32 bits, a binary64 in 64. No
+new width, no new register class, no change to `GET`, `PUT`, `LD`, `ST`, the register
+allocator or the spill code. The format is the op's width (32 or 64), the result format
+a field of `aux` (PowerPC's single results of double operands).
+
+**The hart's float context** (`uam_cpu`, appended after every field native code
+addresses, as 18.1's rule requires):
+
+```c
+typedef struct uam_cpu_fp {
+    const uam_fp_arch *arch;   /* isa->fp_arch, at sealing */
+    uint32_t           acc;    /* UAM_FP_* flags ORed by every F op since the last fold */
+    uint32_t           last;   /* the flags of the last F op that reports (20.5) */
+} uam_cpu_fp;
+```
+
+**The environment is an operand.** Every F op that rounds takes the environment as a
+value: `rm | ftz << 3 | daz << 5 | wrap << 6`, the fields of `uam_fp_ctx` (17.17). The
+lifter computes it from the guest's control register with base ops (x86: MXCSR's RC
+reordered, FTZ, DAZ; MIPS: FCSR's RM and FS; PowerPC: FPSCR's RN, OE, UE; Xtensa: FCR's
+RM), and the optimiser's common-subexpression pass leaves one computation per block. A
+guest that changes its rounding mode (LDMXCSR, CTC1, mtfsf, WUR FCR) does what it does
+today, a register write; nothing is retranslated and no code key holds the mode
+(decision 4).
+
+### 20.3 The F opcodes
+
+Eleven ops. `w` is 32 or 64 (the operand format); `env` a 32-bit value as above; flags
+handling is `aux` bits (20.5).
+
+| Op | Operands | Result | Core |
+|---|---|---|---|
+| `FADD`, `FSUB`, `FMUL`, `FDIV` | a, b, env | w (or 32 with `aux` RF32) | `uam_fp_add` .. `_div` |
+| `FSQRT` | a, env | as above | `uam_fp_sqrt` |
+| `FMA` | a, b, c (env from the `FENV` directly before it) | w | `uam_fp_fma`, the negation and NaN-order flags in `aux` |
+| `FCVT` | a, env | the other width | `uam_fp_convert`; with `aux` EXACT, `uam_fp_widen` (lfs, no env) |
+| `FTOI` | a, env | 32 or 64 (`aux`: signed, truncating or in env's mode) | `uam_fp_to_int`; `aux` says what an invalid conversion gives: the core's saturation, or a constant in operand b (x86's 0x80000000, MIPS's 0x7FFFFFFF) |
+| `FFROMI` | a (`aux`: 32 or 64 bits, signed), env | w | `uam_fp_from_int` |
+| `FCMP` | a, b (`aux`: signalling) | 8 bits: LT 0, EQ 1, GT 2, UN 3 | `uam_fp_compare` |
+| `FCLASS` | a | 8 bits, `UAM_FP_C_*` | `uam_fp_class` (PowerPC FPRF, x86 none) |
+| `FENV` | a | none | sets the environment of the next F op that has no env operand (FMA only); an effect, never moved |
+
+The IR's operand count is three, so FMA's environment comes through `FENV` directly before
+it, an op the verifier pairs with the FMA that follows. MIN and MAX (x86's rule: the
+second operand on a NaN or two zeros) are `FCMP` and `SELECT`; the SSE predicates of
+CMPcc are `FCMP` and `EQ`/`SELECT`; COMISS/UCOMISS map the outcome to ZF, PF and CF.
+Packed SSE forms are one F op per lane on lanes taken from 64-bit `GET`s by `TRUNC` and
+`LSHR`, and put back by `ZEXT`, `SHL` and `OR`.
+
+Every F op is `UAM_P_EFFECT` in step 7 (it writes the accumulator): never removed,
+merged or moved past an `IMARK`, an `EXIT` or another F op. Constant folding of F ops is
+not done. A later step may relax this with measurements; nothing in the study needs it.
+
+### 20.4 Exactness: the rule per guest and host
+
+**The reference path** (every host, every rule set): the core, called through its direct
+entry points. Exact by definition.
+
+**A host instruction** may replace the call only where all of these hold, decided when the
+block is compiled and checked at run time:
+
+1. the op is `FADD`, `FSUB`, `FMUL`, `FDIV`, `FSQRT`, `FMA` (with a host fused
+   multiply-add), `FCVT` binary64 to binary32, or `FFROMI`;
+2. the op's environment is the host's default (round to nearest, no flush, no wrap):
+   checked at run time against the env operand, one compare;
+3. the op does not report (20.5);
+4. the result's exponent field is neither 0, 1 nor all ones: checked at run time. Any
+   other result is redone by the core from the same operands, and only the core's result
+   and flags stand.
+
+Under these, IEEE 754 fixes the result bits, INEXACT and OVERFLOW, and nothing else can be
+raised; 20.1's study shows it on x86-64 for the SSE, MIPS, PowerPC and Xtensa rule sets
+with no exception. For the SSE rule set on an x86-64 host, rule 2 may be widened to every
+rounding mode, FTZ and DAZ with the host's MXCSR set from env (the study: no difference
+in 8.8 million cases); whether to do so is measured in stage F7 (a mode switch around an
+op cost 1.1 ns against 0.56).
+
+| Guest rule set | x86-64 host | AArch64 host |
+|---|---|---|
+| SSE | native under 1 to 4; every env if F7 measures it worth it | under 1 to 4, after F8's hardware checks |
+| MIPS (legacy NaNs, tininess before, FS flush) | under 1 to 4 | after F8 |
+| PowerPC (FR, FI, FPRF per op) | under 1 to 4, ops whose report is dead only | after F8 |
+| Xtensa | under 1 to 4 | after F8 |
+| x87 | not an F op (decision 6) | |
+
+On an AArch64 host the architecture's description gives four rounding modes, FZ, a
+default NaN, a NaN choice that prefers a signalling operand and tininess before rounding
+unless FPCR.AH is set; each of these lands in a result rule 4 sends to the core. This is a
+reading, not a measurement, and stage F8 lands nothing until `test_fp_host` (20.12) passes
+on AArch64 hardware.
+
+Reciprocal and square-root estimates, NaN payloads and the x87 are never native (5.2).
+
+### 20.5 Flags: lazy accumulation and the fold
+
+**On the reference path** the core ORs the op's flags into `cpu->fp.acc` (the context the
+entry point gets is the hart's). Nothing else happens per op.
+
+**On the native path** the host's sticky flags accumulate in its own status register
+(MXCSR, FPSR) across the native F ops of a translation: they are cleared before the first
+native op of a translated block and read, mapped (INEXACT, OVERFLOW, and on an x86-64 host
+DENORMAL for the SSE rule set) and ORed into `cpu->fp.acc` at every way out of native code
+of a block that holds one: its exits, every bridge and helper call, the cold path of rule
+4, and the chain's return to the run loop. After a bridge returns, the flags are cleared
+again (C code may compute in float: the host loop's pacing does). The cost is per block,
+not per op; F7 measures it.
+
+**Reporting ops.** MIPS FCSR.Cause, PowerPC FPSCR FI, FR and FPRF, are the last
+operation's, not sticky. An F op with `aux` REPORT also writes its own flags to
+`cpu->fp.last` (the class for FPRF comes from `FCLASS`, which the lifter emits only where
+the module needs it). A reporting op takes the reference path. A pass may clear REPORT on
+an op when a later reporting op of the same block overwrites `last` with no way out
+between them that could observe it (the ways out are those of the cross-instruction dead
+writes, `docs/jit-dead-puts-design.md`); whether this pays for PowerPC and MIPS is F7's
+measurement, and without it those ISAs stay on the reference path.
+
+**The fold.** `isa->fp_fold(cpu)` merges `acc` and `last` into the module's status
+register in the register file and clears them, with the module's own rules (MIPS Flags and
+Cause; PowerPC FX, VX and the VX causes from the `INV_*` bits, FI, FR, FPRF; MXCSR's six
+flags; Xtensa FSR). It is called:
+
+- by the core before every read of a hart's state from outside native code: save,
+  `--state-digest`, `-d`, the debugger's and the monitor's register reads and writes, a
+  restore (which also clears both words), `switch_in`;
+- by the module wherever the guest reads the status register: STMXCSR and FXSAVE, CFC1,
+  mffs, mcrfs and every `Rc=1` form that copies FPSCR to CR1, RUR FSR; each becomes a call
+  to a small helper of the module that folds and returns the register, or keeps its
+  existing helper with a fold added;
+- by the module wherever the guest writes its status register's flag bits (LDMXCSR,
+  CTC1, mtfsf and friends, WUR FSR), before the write, so a cleared flag stays cleared.
+
+Since the fold runs before every observation, the state stream, digests and dumps are
+those of today, byte for byte: the guest's status register holds then what the eager
+helpers would have put there.
+
+### 20.6 The V profile: how small it can stay (section 14's question)
+
+Not built in step 7. This is the model the evidence supports, so that whoever reopens it
+starts here.
+
+**Evidence.** The 69 integer cases of `x86_sse_ops.c` (SSE2 and MMX), read one by one,
+map onto these generic operations with a lane width field (8, 16, 32, 64), except two:
+
+| Generic op | SSE2 forms it covers |
+|---|---|
+| `VADD`, `VSUB` (wrap; signed or unsigned saturating) | PADDB/W/D/Q, PSUBB/W/D/Q, PADDS*, PADDUS*, PSUBS*, PSUBUS* |
+| `VMUL` (low half; high half signed or unsigned; widening of even lanes) | PMULLW, PMULHW, PMULHUW, PMULUDQ |
+| `VMIN`, `VMAX` (signed or unsigned) | PMINUB, PMAXUB, PMINSW, PMAXSW |
+| `VAVG` (unsigned, rounding) | PAVGB, PAVGW |
+| `VCMP` (EQ, signed GT; lanes to all-ones or zero masks) | PCMPEQB/W/D, PCMPGTB/W/D |
+| `VSHL`, `VLSHR`, `VASHR` (by an immediate or by a scalar) | PSLLW/D/Q, PSRLW/D/Q, PSRAW/D, the 71-73 groups |
+| `VPERM` (a constant byte index per result byte from two sources, or zero) | PUNPCK*, PSHUFD, PSHUFLW, PSHUFHW, PSLLDQ, PSRLDQ, SHUFPS, SHUFPD, UNPCK*PS/PD |
+| `VNARROW` (signed or unsigned saturation) | PACKSSWB, PACKSSDW, PACKUSWB |
+| `VMASK` (lane sign bits to a scalar) | PMOVMSKB, MOVMSKPS/PD |
+| `VINS`, `VEXT` (a lane to or from a scalar) | PINSRW, PEXTRW |
+| bitwise ops on 64-bit halves (base IR, already) | PAND, PANDN, POR, PXOR |
+| two or three of the above | PMADDWD, PSADBW |
+
+Eleven opcodes and a lane field, a 128-bit value width, and F ops taking a lane count for
+packed float. From the architectures' descriptions, not from a lifter: NEON's integer set
+adds pairwise operations, widening and narrowing by halves, by-element multiplies and a
+table lookup (`VTBL`, a `VPERM` with run-time indices); AltiVec adds `vperm` (the same),
+saturating sums across lanes and a multiply-sum; a vector-only coprocessor adds
+predication and a length. A **dynamic `VPERM`** and **pairwise/across reductions** are the
+two additions the next consumer would bring; fifteen opcodes would cover the four. 128-bit
+temporaries would need the JIT to allocate host vector registers (or 64-bit pairs) and the
+interpreter a second temp array: that is the bulk of V's cost, and the reason to build it
+for more than one ISA at once.
+
+**What a V profile would win today**, from the study: the x86 vint kernel spends 97.8 % of
+its time in 26 ns helper bodies and 6 ns calls per instruction; host SIMD does each in
+about 0.6 ns, base-IR SWAR in about 1.3 (PADDB on two 64-bit halves). The reopening rule of
+20.1 is the share at which that matters to a board.
+
+### 20.7 The interpreter, and the core's entry points
+
+`src/fp/fp_call.c` (new, built into `libuam-fp.a`, integer only like the rest; the header
+`src/include/uam/fp_call.h` is private to the library and its backends) gives one entry
+point per op and format with plain integer arguments, so a backend calls it like a bridge:
+
+```c
+uint64_t uam_fpj_add64(uam_cpu_fp *h, uint32_t env, uint64_t a, uint64_t b);
+uint64_t uam_fpj_add32(uam_cpu_fp *h, uint32_t env, uint64_t a, uint64_t b);
+/* ... sub, mul, div, sqrt, fma (env, a, b, c), cvt, toi, fromi, cmp, class */
+```
+
+Each builds a `uam_fp_ctx` on its stack from `h->arch` and `env`, calls the core, ORs the
+flags into `h->acc` (and `h->last` for the REPORT variants, `uam_fpj_*_r`). The study's
+direct-call figures (4.2 to 8.2 ns) are this shape.
+
+The interpreter executes an F op by calling the entry point with `&cpu->fp`; its operand
+temps are unchanged.
+
+### 20.8 The JITs
+
+**The reference path, both hosts.** An F op is a call, not a bridge: the core touches
+nothing but `cpu->fp`, cannot fault and cannot change what `chain_check` watches, so the
+pc and instruction count are not flushed (`br_flush`), `insn_pc` is not written and no
+fault test follows. x86-64:
+
+```
+    jit_ra_save(j, false)            ; live temps in caller-saved registers
+    lea   rdi, [rbx + OFF(fp)]
+    mov   esi, env  ; mov rdx, a ; mov rcx, b    (load_operand)
+    call  uam_fpj_add64
+    jit_ra_save(j, true)
+    mov   rd, rax
+```
+
+AArch64 the same with x0 to x3 and `blr`. The register pool and its kept part
+(`jit_impl.h:183-185`) are unchanged.
+
+**The native path, x86-64** (stage F7), for an op that meets 20.4's rules 1 and 3 at
+compile time:
+
+```
+    movq  xmm0, ra ; movq xmm1, rb ; addsd xmm0, xmm1 ; movq rd, xmm0
+    test  renv, renv ; jnz cold                   (rule 2: env 0 is the default)
+    mov   rax, rd ; shr rax, 52 ; and eax, 0x7FF
+    sub   eax, 2 ; cmp eax, 0x7FD ; jae cold     (rule 4)
+  cold:                                          (out of line)
+    the reference path's call with the same operands, into rd ; jmp back
+```
+
+xmm0 to xmm2 are scratch and never live across an op; nothing else in the JIT holds an
+xmm register. The block's first native op is preceded by a clear of MXCSR's flags, and
+every way out by the fold of 20.5 (`stmxcsr`, map, `or` into `cpu->fp.acc`, `ldmxcsr`).
+
+**The native path, AArch64** (stage F8): `fmov d0, xa` ... `fadd`, `fmov xd, d0`, the same
+two checks with `ubfx`, FPSR in place of MXCSR. Landed only under 20.4's last paragraph.
+
+**What the optimiser and passes learn.** `uam_optimize` treats F ops as effects (20.3) and
+CSEs the env computation like any pure op; the dead-write analysis treats a REPORT op as a
+write of `cpu->fp.last` (20.5). Coverage, compare logging and the call tracker see F ops as
+ops they do not instrument and declare F known in F2; compare logging of `FCMP` is not in
+step 7 (20.17).
+
+### 20.9 Snapshots, the tools, fuzzing
+
+- **Snapshots:** no change of format or record (20.1's third rule; the fold of 20.5).
+- **gdb and the monitor:** register reads and writes fold first; float registers read as
+  today (they are in the register file).
+- **Traces:** `-t ir` prints F ops (`fadd.64 t3, t1, t2, env`); no other trace changes.
+- **`--stats`** gains, under the switch it already is, a line of helper calls by name and
+  of F ops by path (reference, native, cold): the reopening rule of 20.1 reads it. Off by
+  default; a run without `--stats` pays nothing.
+- **Fuzzing:** coverage and the snapshot restore are untouched; restore clears `acc` and
+  `last` after the module's state is in place. Compare logging of float compares is not
+  added (20.17).
+
+### 20.10 Each FPU's conversion
+
+| ISA | Becomes F ops | Stays as it is |
+|---|---|---|
+| x86 SSE (`x86_sse.c`, `x86_sse_fp.c`) | ADD/SUB/MUL/DIV/SQRT SS/SD/PS/PD; MIN/MAX (FCMP+SELECT); CMPcc, COMISS/UCOMISS (FCMP); CVT* between formats and integers; STMXCSR and FXSAVE fold | RCP/RSQRT (helper), the integer forms (helper until V), LDMXCSR as a PUT after a fold |
+| MIPS CP1 (`mips_fpu.c`) | arithmetic, MADD family as two F ops (unfused, as today), conversions, C.cond with FCMP and REPORT; CFC1/CTC1 fold | RECIP/RSQRT (as two F ops, the module's formula), any instruction while an enable bit is set (helper) |
+| PowerPC (`ppc_fpu.c`) | arithmetic with REPORT and FCLASS, fmadd family (FMA, NaN order a, d, b), frsp, fctiw/fctiwz (FTOI with the module's high word), fcmpu/fcmpo, lfs (FCVT EXACT), stfs (FCVT) | fres, frsqrte, fsel as IR (it computes nothing), mtfsf/mffs folding helpers, anything under an enable bit |
+| Xtensa (`xtensa_fpu.c`) | ADD/SUB/MUL/MADD/MSUB.S, conversions, compares (FCMP and the module's predicate masks) | DIV0, SQRT0, NEXP01, ADDEXP, MKDADJ, MKSADJ, DIVN, MADDN (their seeds and steps) |
+
+### 20.11 What must not move, and how it is measured
+
+**Must not move, in any stage:** every row's console, `-d` output and state digest
+(`tools/identity.sh base REF`), with the new float rows of F0 among them; the emitted code
+of every row whose ISA emits no F op and of every block without a float instruction
+(`tools/identity.sh code REF`, whose differing blocks each stage lists and which must hold
+a float instruction); each ISA's pin through lifted code on both backends; the device pins;
+the snapshot format and every record; the speed of a default board: `tools/xbench.sh
+--per-kernel --times` and `--os` within noise, the fuzz throughput A/B on `rv32-ref` within
+2 % (17.13's method, four placements where a figure rests on 2 %).
+
+**The bars** (a stage that misses one stops and comes back, 20.13). Measured on F0's
+kernels in `tests/bench`, JIT, the time of a kernel against today's time of the same
+kernel at REF, four copies a side, interleaved, medians:
+
+| Path | Bar | The study's projection |
+|---|---|---|
+| reference path, x86 SSE scalar float kernels (sdot, ddot, smat, dmat, dsqdiv, cvt) | 0.35 | about 0.2 |
+| reference path, SSE packed float (vflt) | 0.6 | about 0.45 |
+| reference path, PowerPC and PIC32MZ float kernels | 0.6 | 0.3 to 0.5 |
+| reference path, Xtensa (no image: each pin form through lifted code, per call) | 0.6 | about 0.5 |
+| native path, x86-64, scalar float kernels of every converted ISA | 0.15, and at most 0.5 of the reference path's | 0.05 to 0.1 |
+| interpreter, float kernels | 1.0 (no slower) | |
+| integer kernels, every ISA, both backends | within noise | 1.0 |
+
+A per-form check beside the kernels: each pin's `--time`, through lifted code, no form
+slower than today's helper.
+
+### 20.12 Tests
+
+- **Pins through lifted code** (F0): the pin tests of 17.20 (`test_x86_sse_fp`,
+  `test_mips_fpu_pin`, `test_ppc_fpu_pin`, `test_xtensa_fpu_pin`) gain a mode that lifts
+  each case's instruction into a block and runs it on the interpreter and on the JIT,
+  against the same golden files. Recorded on the unchanged tree; every later stage must
+  give the same files.
+- **`test_fprofile`** (F1, F2): every F op over the core's vectors (`fp_vectors.txt`,
+  binary32 and binary64 rows, every mode, rule set, `ftz`, `daz`, `wrap`) as IR blocks on
+  the interpreter and both JITs, result bits and the whole flag word (`acc`, `last`); built
+  also with `UAM_FP_PORTABLE`. On an x86-64 host with the native path, the same vectors
+  with env 0 through it (most go cold; the point is that the cold path is right).
+- **`test_fp_host`** (F7): the study's differential, seeded: host instruction under the
+  result check against the core for the four rule sets, every op of 20.4's rule 1, zero
+  differences required; the SSE rule set also in every mode with FTZ/DAZ. On AArch64 it is
+  F8's gate and runs on hardware.
+- **`test_jitdiff`** generates F ops with random operands and envs (F2) and native ones
+  (F7, F8).
+- **Firmware rows** (F0): `tests/bench/fbench.c` (the study's kernels) built at a few
+  rounds as `x86-fbench`, `x87-fbench`, `ppc-fbench`, `pic32-fbench` in the identity
+  table, self-checking against the host build where the float is the host's (SSE), and
+  pinned by their recorded digests elsewhere; at full rounds in `tools/xbench.sh --float`
+  for the bars.
+- **`no-host-float`** keeps checking `src/fp/` and the FPU files; the JIT emitters are the
+  only place host float instructions appear, and only behind F7/F8's checks.
+
+**Expected guest-visible changes: none,** in any stage, on any board.
+
+### 20.13 Stages
+
+Landed one at a time on main, each gated against the commit it starts from, each closed by
+at most one ABI version; pins and measurement first; one ISA as the proving set; a
+checkpoint before widening and one before any host instruction. One behaviour change per
+commit.
+
+| Stage | What | Files | Gate beyond 20.11's | ABI / snapshot | Size | Stops on |
+|---|---|---|---|---|---|---|
+| **F0. Pins and measurement** | pins through lifted code; `fbench.c` and its rows; `--stats` helper-call line; `xbench --float` | `tests/unit/test_{x86_sse_fp,mips_fpu_pin,ppc_fpu_pin,xtensa_fpu_pin}.c`, `tests/bench/`, `tests/meson.build`, `tools/xbench.sh`, `src/runner/runner.c` | lifted pins equal the golden files on both backends; new rows stable over two runs and both backends | none / none | medium | a pin that differs through lifted code (a lifter fault found: to the user) |
+| **F1. The profile in the IR** | the F opcodes, verifier, printer, `uam_isa.profiles/fp_arch/fp_fold`, `uam_cpu.fp`, the fit rule, `fp_call.c`, the interpreter; the fold calls in save, digest, dump, gdb, monitor, restore | `include/uam/{ir,isa,cpu}.h`, `src/ir/`, `src/fp/fp_call.c`, `src/exec/interp.c`, `src/machine/`, `src/debug/`, `src/monitor/`, `docs/uam-isa.md` | `test_fprofile` on the interpreter; gate and emitted code identical (no ISA emits) | +1 / none | medium | |
+| **F2. Both JITs, reference path** | the call of 20.8, x86-64 then AArch64 (one commit each) | `src/exec/{jit,jit_x86,jit_a64}.c` | `test_fprofile`, `test_jitdiff` with F ops, on both hosts (AArch64 under user-mode emulation for correctness) | none / none | small-medium | |
+| **F3. SSE** | 20.10's x86 row; STMXCSR/FXSAVE/LDMXCSR fold | `isa/x86/x86_sse.c`, `x86_sse_fp.c`, `x86_lift0f.c`, `x86_system.c` | lifted SSE pin unchanged; gate identical; emitted code moves only in float blocks; reference-path bars for SSE | none / none | medium | a bar missed; a pin moved |
+| **Checkpoint** | the model as SSE used it, the bars as measured; the user is asked only if a contract of 20.2 to 20.5 changed or a bar was missed | this section | | | | |
+| **F4. MIPS CP1** | 20.10's row; REPORT for Cause; enables keep the helper | `isa/mips32/mips_fpu.c`, `mips_system.c` | lifted MIPS pin; `pic32-selftest-mz*` and `pic32-fbench` identical; bar | none / none | medium | as F3 |
+| **F5. PowerPC** | 20.10's row; REPORT and FCLASS for FPSCR | `isa/ppc32/ppc_fpu.c`, `ppc_lift.c`, `ppc_system.c` | lifted PowerPC pin (578 groups); PowerPC rows; bar | none / none | medium-large | FPSCR semantics that REPORT cannot carry |
+| **F6. Xtensa** | 20.10's row | `isa/xtensa/xtensa_fpu.c`, `xtensa_lift.c` | lifted Xtensa pin; per-form bar (no image, no row: 17.27) | none / none | medium | |
+| **Checkpoint** | before any host instruction: the reference path's figures on all four, and the question of 20.4's SSE widening | | | | | |
+| **F7. Native, x86-64** | 20.8's native path; flag folding at ways out; the REPORT-clearing pass if its measurement pays; SSE first, then the others one commit each | `src/exec/jit_x86.c`, `jit.c`, `src/ir/opt.c` | `test_fp_host`; `test_fprofile` through the native path; native bars | none / none | medium-large | a difference in `test_fp_host`; a bar missed |
+| **F8. Native, AArch64** | the same on AArch64 | `src/exec/jit_a64.c` | `test_fp_host` and the bars on AArch64 hardware | none / none | medium | no hardware: the stage is not landed and the reference path stays |
+| **F9. Docs and the record** | `docs/architecture.md`, `docs/uam-isa.md` (sections 7.4, 10, 11), `docs/jit-perf.md`, the skills where they name helpers, this section as landed, TODO | docs, skills, REDESIGN | `skills/tests/run-tests.sh` | none / none | small | |
+
+The ABI moves once (F1: `uam_isa`, `uam_cpu`). F0's `--stats` line is diagnostic output,
+not an interface.
+
+### 20.14 Risks, and when a stage stops
+
+- **The gate sees little float.** Fourteen SSE calls, 96 PowerPC and about 7 750 MIPS
+  ones over the whole table. The lifted pins (millions of cases per ISA) and the fbench
+  rows carry the proof; the gate carries the rest of each ISA.
+- **The emitted-code check moves** on every block that holds a float instruction, so it
+  no longer proves those blocks unchanged. The lifted pins and `test_fprofile` replace it
+  there; each stage lists the blocks that moved and each must hold a float instruction.
+- **A fold forgotten** at one observation point gives a status register without its
+  flags. Every observation point is listed in 20.5; the lifted pins compare the status
+  register after every case, and `test_fprofile` the flag word.
+- **Spills around the call** on register-hungry blocks (packed SSE as four lane ops). The
+  bars include vflt; the fallback is a packed SSE form left on its helper.
+- **AArch64 unmeasured** for speed and for host exactness: F8 lands nothing without
+  hardware.
+- **Host flags polluted by C code** between native ops: cleared after every bridge
+  (20.5); `test_fp_host` runs with a float-computing bridge in the block.
+
+**A stage stops and comes back to the user when:** a pin through lifted code or a gate
+digest moves; emitted code moves in a block without a float instruction; a bar of 20.11
+is missed; `test_fp_host` finds a difference; a contract of 20.2 to 20.5 has to change
+beyond what SSE showed; a fold point is found that 20.5 does not list.
+
+### 20.15 Departures from 5.2 and 6.4 as written
+
+- **5.2, "V and F" as one step:** F only; V waits for its reopening rule (20.1), with its
+  model in 20.6.
+- **5.2's F, "native float with rounding, NaN propagation, denormal and flag behaviour
+  stated per op":** stated per architecture (`uam_fp_arch`, the hart's) and per op's
+  environment operand, not per opcode; the opcodes are format-generic.
+- **5.2, "a native op is followed by a check of its result, and a NaN is redone in
+  software":** the check is wider: zero, subnormal, the smallest normal binade, infinity
+  and NaN go to the core, which is what makes every rule set exact under one rule.
+- **5.2, "flags lazily: computed only when the guest can read them":** computed always on
+  the reference path (an OR, as cheap as not), folded only where read; on the native path
+  taken from the host per block.
+- **5.2's opcode ranges and docs/uam-isa.md section 11:** opcodes appended with a profile
+  bit (decision 9).
+- **5.2, "a backend or pass that does not know a profile is a fit failure":** for passes
+  as written; a JIT emitter that lacks an op interprets that block, as it does today for
+  any op it declines, and both emitters know every F op before an ISA emits one.
+- **5.2's table, "V ... for SSE, NEON, AltiVec, vector-only coprocessor ISAs" and 3.2's
+  "float and SIMD go through HELPER":** both remain true of the vector half after step 7.
+- **6.4, "the reference for the F profile":** the F profile has no semantics of its own:
+  each op is defined as a call of the core.
+- **Section 14's two questions:** answered in 20.6 (V's size, from SSE2's 69 forms and the
+  three architectures' descriptions) and 20.4 (host exactness, measured on x86-64 for the
+  four rule sets; AArch64 from the architecture's text, to be measured; the x87 never
+  native; a non-IEEE mode such as PowerPC NI is not modelled at all, 17.27).
+
+### 20.16 Decisions for the user
+
+1. **The shape of step 7.** (a) F as 20.1 says, V deferred with its reopening rule; (b)
+   F and V now, V for SSE2 alone; (c) all of step 7 deferred until a board shows float
+   work. Evidence: helpers are 94 to 99 % of float kernels' time on every float ISA, the
+   reference path is small and exact by construction, but nothing in the tree's own
+   workloads runs float; V has one ISA to serve and test it. *Recommended: (a).*
+2. **Order of paths.** (a) the reference path on both JITs first, host instructions as
+   F7/F8 after a checkpoint; (b) host instructions from the start; (c) the reference path
+   only. Evidence: the reference path gives 0.2 to 0.5 of today's time with no exactness
+   question; host instructions another 5 to 10x where 20.4's rule holds. *Recommended: (a).*
+3. **Who gets the profile.** (a) the ISA module declares it and every hart of that ISA
+   uses it, as 5.2 says; (b) a brick a board places per hart, the default staying on
+   helpers. Evidence: guest bits are the same by construction and the pins prove it;
+   under (a) the emitted code of float blocks moves on default boards, under (b) step 7
+   adds a choice nobody needs to make. *Recommended: (a).*
+4. **The environment.** (a) an operand computed from the guest's control register in IR,
+   dynamic; (b) in the code key, retranslating on every mode change; (c) read by the
+   entry point from the register file. Evidence: (a) leaves LDMXCSR, CTC1 and mtfsf
+   plain register writes and costs one CSE'd computation per block; (b) is cheapest per
+   op but couples translation to a register firmware may write in loops; (c) needs the
+   module's layout in the core. *Recommended: (a).*
+5. **Trap-enabled environments.** (a) lifted to today's helper while an enable bit is
+   set (the enables join the privilege or code key of MIPS and PowerPC); (b) F ops with a
+   trap check after each. Evidence: no firmware in the tree enables FPU traps; (b) puts a
+   check on every op of every guest. *Recommended: (a).*
+6. **The x87.** (a) stays on its helper; (b) x80 F ops on the reference path only.
+   Evidence: 80-bit values do not fit a base value, no AArch64 host has the format, and
+   x87 code in firmware is rare (none in the 63 gate rows counted); its kernels are
+   the slowest (30 to 42 ns per call). *Recommended: (a).*
+7. **Host instructions on AArch64.** (a) only after `test_fp_host` and the bars pass on
+   AArch64 hardware; (b) from the architecture's description, tested under user-mode
+   emulation. Evidence: user-mode emulation computes float in software and cannot show a
+   processor's behaviour. *Recommended: (a).*
+8. **The bars** of 20.11: 0.35 and 0.6 for the reference path, 0.15 for the native path,
+   the interpreter no slower. Options: these, or none beyond "faster than today".
+   *Recommended: these.*
+9. **Opcode numbering.** (a) F ops appended after `COST` with a profile bit, section 11
+   rewritten; (b) a gap so F ops sit at 0x40. Evidence: opcode numbers are in no file
+   format; a gap makes `uam_opinfo_table` sparse. *Recommended: (a).*
+10. **SSE packed float.** (a) one F op per lane in step 7; (b) left on the helper until V.
+    Evidence: vflt's helper costs 61 ns per instruction; four reference calls cost about
+    22 and four native lanes about 3. *Recommended: (a).*
+
+### 20.17 Open before step 7
+
+What the study could not measure, and what step 7 leaves:
+
+- **No AArch64 figure** of any kind: neither the helper path's cost nor the host's float
+  behaviour (20.4).
+- **The interpreter's share** was measured on four kernels only (`plans/step7/sizing.md`,
+  section 6): 34 to 42 % of their time in helpers.
+- **Xtensa LX6/LX7 and AVR32 have no toolchain** on the build machine: Xtensa's figures
+  are its pin's per-call times; AVR32's DSP and SIMD were not timed.
+- **The JIT's spill cost around a direct call** was not measured apart from the bridge's
+  6 ns.
+- **Workloads:** no float-heavy firmware exists in the tree; the bars rest on kernels
+  written for the study.
+- **Compare logging of float compares** (`FCMP` as a CMPLOG source) and float-aware
+  mutation are not in step 7.
+- **The x87, MIPS DSP, AVR32 DSP and SIMD and the SSE integer forms** stay helpers.
