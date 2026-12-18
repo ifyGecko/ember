@@ -3343,6 +3343,7 @@ static int run_main(int argc, char **argv, const ext_set *es)
                 fprintf(stderr, "cpu %u: icount=%llu%s\n", i,
                         (unsigned long long)uam_hart_icount(h),
                         uam_hart_waiting(h) ? " waiting" : "");
+            uam_cpu_fp_fold(uam_hart_cpu(h));
             uam_hart_isa(h)->dump_state(uam_hart_cpu(h), stderr);
         }
     }

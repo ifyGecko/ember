@@ -807,6 +807,7 @@ static bool save_components(uam_machine *m, uam_state_writer *w, dev_table *devs
     for (uint32_t i = 0; i < m->nharts; i++) {
         uam_cpu *cpu = uam_machine_cpu(m, i);
         char key[32];
+        uam_cpu_fp_fold(cpu);   /* the status register as the guest would read it (cpu.h) */
         uam_state_begin(w, cpu_key(key, sizeof(key), "cpu", i));
         save_cpu(cpu, w);
         uam_state_end(w);
@@ -1494,6 +1495,9 @@ uam_status uam_snapshot_restore(uam_machine *m, const uam_snapshot *s)
      * rebuild each time. */
     for (uint32_t i = 0; i < m->nharts; i++) {
         uam_cpu *cpu = uam_machine_cpu(m, i);
+        /* what F ops raised since the snapshot belongs to the run that is undone: its
+         * status register is the one just restored (cpu.h, uam_cpu_fp) */
+        cpu->fp.acc = cpu->fp.last = 0;
         if (same_base && !cpu->xlate_tables && cpu->xlate_gen == uam_machine_exec(m, i)->base_xgen
             && cpu->xlate_pages == uam_machine_exec(m, i)->base_xpages)
             uam_cpu_request_exit(cpu);

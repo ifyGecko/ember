@@ -674,6 +674,7 @@ static void cmd_cpustate(uam_monitor_call *c, void *ctx)
         uam_monitor_fail(c, "cpustate: %s", strerror(errno));
         return;
     }
+    uam_cpu_fp_fold(cpu);
     cpu->isa->dump_state(cpu, f);
     fclose(f);
     for (char *p = text, *nl; p && *p; p = nl ? nl + 1 : NULL) {

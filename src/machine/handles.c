@@ -285,6 +285,15 @@ int uam_hart_add_cpu_observer(uam_hart *h, const uam_cpu_observer *obs)
 
 void uam_hart_remove_cpu_observer(uam_hart *h, int id) { uam_exec_remove_cpu_observer(h->exec, id); }
 
+void uam_cpu_fp_fold(uam_cpu *cpu)
+{
+    if (!(cpu->fp.acc | cpu->fp.last))
+        return;
+    if (cpu->isa->fp_fold)
+        cpu->isa->fp_fold(cpu);
+    cpu->fp.acc = cpu->fp.last = 0;
+}
+
 uam_status uam_hart_add_pass(uam_hart *h, const uam_pass *p)  { return uam_exec_add_pass(h->exec, p); }
 bool uam_hart_remove_pass(uam_hart *h, const uam_pass *p)     { return uam_exec_remove_pass(h->exec, p); }
 

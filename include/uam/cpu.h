@@ -547,6 +547,13 @@ void uam_cpu_set_pc(uam_cpu *cpu, uint64_t pc);
  * and `setter` and returns UAM_ERR_SEALED. */
 uam_status uam_cpu_model_check(const uam_cpu *cpu, const char *setter);
 
+/* Before anything outside native code reads or writes the hart's state (a save or state
+ * digest, a dump, a debugger's or the monitor's register access, a switch to the hart): merge
+ * the flags its F ops accumulated (cpu->fp) into its ISA's status register (isa->fp_fold)
+ * and clear them. Nothing is done on a hart whose F ops raised and reported nothing since
+ * the last fold, nor on one whose ISA declares no fold. */
+void uam_cpu_fp_fold(uam_cpu *cpu);
+
 /* Side-effect-free read of guest memory (instruction bits for tval, debugger). */
 uam_status uam_cpu_peek(uam_cpu *cpu, uint64_t addr, unsigned size, uint64_t *val);
 

@@ -181,6 +181,7 @@ bool uam_debug_reg_read(uam_cpu *cpu, unsigned regno, uint64_t *val, uint8_t *bu
     unsigned n = uam_debug_reg_size(cpu, regno);
     if (!n)
         return false;
+    uam_cpu_fp_fold(cpu);   /* the float status as the guest reads it */
     if (n > 8)
         return n <= UAM_DEBUG_REG_MAX && a->read_wide && buf && a->read_wide(cpu, regno, buf);
     uint64_t v = 0;
@@ -197,6 +198,7 @@ bool uam_debug_reg_write(uam_cpu *cpu, unsigned regno, uint64_t val, const uint8
     unsigned n = uam_debug_reg_size(cpu, regno);
     if (!n)
         return false;
+    uam_cpu_fp_fold(cpu);   /* first, so that a flag the write clears stays clear */
     if (n > 8)
         return n <= UAM_DEBUG_REG_MAX && a->write_wide && buf && a->write_wide(cpu, regno, buf);
     return a->write_reg && a->write_reg(cpu, regno, val);

@@ -1329,8 +1329,10 @@ static uam_stop_reason run_smp(uam_run *x, uint64_t max_insns)
             run_on(x, cpu);
             if (cpu != x->switched_in) {
                 x->switched_in = cpu;
-                if (cpu->isa->switch_in)
+                if (cpu->isa->switch_in) {
+                    uam_cpu_fp_fold(cpu);
                     cpu->isa->switch_in(cpu);
+                }
             }
             const uint64_t before = cpu->icount;
             x->slice_base = before;
@@ -1430,8 +1432,10 @@ static uam_stop_reason run_smp(uam_run *x, uint64_t max_insns)
                 /* The running processor changes: what the platform keeps once for
                  * every processor is switched to this one's. */
                 x->switched_in = cpu;
-                if (cpu->isa->switch_in)
+                if (cpu->isa->switch_in) {
+                    uam_cpu_fp_fold(cpu);
                     cpu->isa->switch_in(cpu);
+                }
             }
             uint64_t before = cpu->icount;
             x->slice_base = before;
