@@ -151,7 +151,8 @@ typedef struct uam_fp_ctx {
     uint8_t  wrap;      /* UAM_FP_WRAP_*: on an overflow (underflow) so enabled, deliver the
                          * result scaled by 2^-k (2^k) and rounded to the full range: k = 192,
                          * 1536, 24576 for binary32, binary64, x80 (IEEE 754-1985 7.3/7.4) */
-    uint32_t flags;     /* out: ORed by every operation */
+    uint32_t flags;     /* out: ORed by every operation; bits 28-31 are the core's own
+                         * (clear on entry, never set on return) */
 } uam_fp_ctx;
 
 static inline uam_fp_ctx uam_fp_ctx_make(const uam_fp_arch *arch, unsigned rm)

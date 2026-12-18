@@ -594,6 +594,18 @@ static void check_spots(void)
         (void)uam_fp_add(&c, UAM_FP_B32, UAM_FP_B32, sub32, qnan32);
         (void)uam_fp_mul(&c, UAM_FP_B32, UAM_FP_B32, one32, one32);
         CHECK(c.flags == 0, "DEN_YIELD: two operations, no DENORMAL");
+        /* the word's INVALID and DIVZERO are not this operation's: its DENORMAL stays */
+        c = ctx(&uam_fp_sse, UAM_FP_RNE);
+        c.flags = UAM_FP_INVALID | UAM_FP_DIVZERO;
+        SPOT("DEN_YIELD: the word's INVALID and DIVZERO", uam_fp_mul(&c, UAM_FP_B64, UAM_FP_B64,
+             sub64, sub64), B64V(0), c,
+             UAM_FP_INVALID | UAM_FP_DIVZERO | UAM_FP_DENORMAL | UAM_FP_UNDERFLOW
+             | UAM_FP_INEXACT | UAM_FP_TINY);
+        c = ctx(&uam_fp_sse, UAM_FP_RNE);
+        c.flags = UAM_FP_INVALID | UAM_FP_DENORMAL;
+        SPOT("DEN_YIELD: the word's flags after an invalid operation", uam_fp_sqrt(&c,
+             UAM_FP_B64, UAM_FP_B64, B64V(0x8000000000000001)), B64V(0xFFF8000000000000), c,
+             UAM_FP_DENORMAL | INV(UAM_FP_INV_SQRT));
     }
 
     /* Integral values, scaling, exponent, significand. */

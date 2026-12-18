@@ -27,7 +27,7 @@ static uam_fpv as_read(uam_fp_fmt f, uam_fpv a, const uam_fpi_unp *u)
 
 /* ---- between formats ------------------------------------------------------------- */
 
-static uam_fpv convert_op(uam_fp_ctx *c, uam_fp_fmt rf, uam_fp_fmt f, uam_fpv a)
+UAM_FPI_INLINE uam_fpv convert_op(uam_fp_ctx *c, uam_fp_fmt rf, uam_fp_fmt f, uam_fpv a)
 {
     uam_fpi_unp u;
     uam_fpi_unpack(c, f, a, &u);
@@ -40,13 +40,13 @@ static uam_fpv convert_op(uam_fp_ctx *c, uam_fp_fmt rf, uam_fp_fmt f, uam_fpv a)
     }
 }
 
-/* The slow path, under the arch's denormal rule (uam_fpi_den_begin). */
+/* The slow path, under the arch's denormal rule (uam_fpi_den_pend). */
 static UAM_FPI_NOINLINE uam_fpv convert_any(uam_fp_ctx *c, uam_fp_fmt rf, uam_fp_fmt f,
                                            uam_fpv a)
 {
-    const uint32_t saved = uam_fpi_den_begin(c);
     const uam_fpv r = convert_op(c, rf, f, a);
-    UAM_FPI_DEN_END(c, saved, uam_fpi_isnan(f, a));
+    if (c->flags & UAM_FPI_DEN_PEND)
+        uam_fpi_den_resolve(c, uam_fpi_isnan(f, a));
     return r;
 }
 
@@ -143,7 +143,7 @@ UAM_FPI_INLINE bool to_int_short(uam_fp_ctx *c, uam_fp_fmt f, uint64_t x, uint64
     return true;
 }
 
-static uint64_t to_int_op(uam_fp_ctx *c, uam_fp_fmt f, uam_fpv a, unsigned bits,
+UAM_FPI_INLINE uint64_t to_int_op(uam_fp_ctx *c, uam_fp_fmt f, uam_fpv a, unsigned bits,
                           bool is_signed, uint8_t rm, int scale)
 {
     if (bits < 1)
@@ -187,14 +187,14 @@ static uint64_t to_int_op(uam_fp_ctx *c, uam_fp_fmt f, uam_fpv a, unsigned bits,
     return u.neg ? 0 - n : n;
 }
 
-/* The slow path, under the arch's denormal rule: an integer result (uam_fpi_den_begin). */
+/* The slow path, under the arch's denormal rule: an integer result (uam_fpi_den_pend). */
 static UAM_FPI_NOINLINE uint64_t to_int_any(uam_fp_ctx *c, uam_fp_fmt f, uam_fpv a,
                                            unsigned bits, bool is_signed, uint8_t rm,
                                            int scale)
 {
-    const uint32_t saved = uam_fpi_den_begin(c);
     const uint64_t r = to_int_op(c, f, a, bits, is_signed, rm, scale);
-    UAM_FPI_DEN_END(c, saved, true);
+    if (c->flags & UAM_FPI_DEN_PEND)
+        uam_fpi_den_resolve(c, true);
     return r;
 }
 
@@ -355,7 +355,7 @@ static inline uam_fpv round_int_x80(uam_fp_ctx *c, uam_fpv a, bool raise_inexact
     return uam_fp_x80((uint16_t)(neg << 15 | (16383 + 63 - lz)), n << lz);
 }
 
-static uam_fpv round_int_op(uam_fp_ctx *c, uam_fp_fmt f, uam_fpv a, bool raise_inexact)
+UAM_FPI_INLINE uam_fpv round_int_op(uam_fp_ctx *c, uam_fp_fmt f, uam_fpv a, bool raise_inexact)
 {
     uam_fpi_unp u;
     uam_fpv r;
@@ -373,13 +373,13 @@ static uam_fpv round_int_op(uam_fp_ctx *c, uam_fp_fmt f, uam_fpv a, bool raise_i
     return uam_fpi_pack_exact(c, f, u.neg, 63 - (int32_t)lz, uam_fpi_u128_make(n << lz, 0));
 }
 
-/* The slow path, under the arch's denormal rule (uam_fpi_den_begin). */
+/* The slow path, under the arch's denormal rule (uam_fpi_den_pend). */
 static UAM_FPI_NOINLINE uam_fpv round_int_any(uam_fp_ctx *c, uam_fp_fmt f, uam_fpv a,
                                              bool raise_inexact)
 {
-    const uint32_t saved = uam_fpi_den_begin(c);
     const uam_fpv r = round_int_op(c, f, a, raise_inexact);
-    UAM_FPI_DEN_END(c, saved, uam_fpi_isnan(f, a));
+    if (c->flags & UAM_FPI_DEN_PEND)
+        uam_fpi_den_resolve(c, uam_fpi_isnan(f, a));
     return r;
 }
 
@@ -398,7 +398,7 @@ uam_fpv uam_fp_round_int(uam_fp_ctx *c, uam_fp_fmt f, uam_fpv a, bool raise_inex
     return round_int_any(c, f, a, raise_inexact);
 }
 
-static uam_fpv scaleb_op(uam_fp_ctx *c, uam_fp_fmt f, uam_fpv a, int64_t n)
+UAM_FPI_INLINE uam_fpv scaleb_op(uam_fp_ctx *c, uam_fp_fmt f, uam_fpv a, int64_t n)
 {
     if (f == UAM_FP_X80 && x80_normal(a) && n > -0x7FFE && n < 0x7FFE) {
         const int32_t ef = (int32_t)(a.se & 0x7FFF) + (int32_t)n;
@@ -414,13 +414,13 @@ static uam_fpv scaleb_op(uam_fp_ctx *c, uam_fp_fmt f, uam_fpv a, int64_t n)
 
 uam_fpv uam_fp_scaleb(uam_fp_ctx *c, uam_fp_fmt f, uam_fpv a, int64_t n)
 {
-    const uint32_t saved = uam_fpi_den_begin(c);
     const uam_fpv r = scaleb_op(c, f, a, n);
-    UAM_FPI_DEN_END(c, saved, uam_fpi_isnan(f, a));
+    if (c->flags & UAM_FPI_DEN_PEND)
+        uam_fpi_den_resolve(c, uam_fpi_isnan(f, a));
     return r;
 }
 
-static uam_fpv logb_op(uam_fp_ctx *c, uam_fp_fmt f, uam_fpv a)
+UAM_FPI_INLINE uam_fpv logb_op(uam_fp_ctx *c, uam_fp_fmt f, uam_fpv a)
 {
     if (f == UAM_FP_X80 && x80_normal(a)) {                /* the exponent, exactly */
         const int32_t e = (int32_t)(a.se & 0x7FFF) - 16383;
@@ -449,13 +449,13 @@ static uam_fpv logb_op(uam_fp_ctx *c, uam_fp_fmt f, uam_fpv a)
 
 uam_fpv uam_fp_logb(uam_fp_ctx *c, uam_fp_fmt f, uam_fpv a)
 {
-    const uint32_t saved = uam_fpi_den_begin(c);
     const uam_fpv r = logb_op(c, f, a);
-    UAM_FPI_DEN_END(c, saved, uam_fpi_isnan(f, a));
+    if (c->flags & UAM_FPI_DEN_PEND)
+        uam_fpi_den_resolve(c, uam_fpi_isnan(f, a));
     return r;
 }
 
-static uam_fpv significand_op(uam_fp_ctx *c, uam_fp_fmt f, uam_fpv a)
+UAM_FPI_INLINE uam_fpv significand_op(uam_fp_ctx *c, uam_fp_fmt f, uam_fpv a)
 {
     if (f == UAM_FP_X80 && x80_normal(a))                  /* [1, 2), exactly */
         return uam_fp_x80((uint16_t)((a.se & 0x8000) | 16383), a.m);
@@ -468,15 +468,15 @@ static uam_fpv significand_op(uam_fp_ctx *c, uam_fp_fmt f, uam_fpv a)
 
 uam_fpv uam_fp_significand(uam_fp_ctx *c, uam_fp_fmt f, uam_fpv a)
 {
-    const uint32_t saved = uam_fpi_den_begin(c);
     const uam_fpv r = significand_op(c, f, a);
-    UAM_FPI_DEN_END(c, saved, uam_fpi_isnan(f, a));
+    if (c->flags & UAM_FPI_DEN_PEND)
+        uam_fpi_den_resolve(c, uam_fpi_isnan(f, a));
     return r;
 }
 
 /* ---- remainder ----------------------------------------------------------------- */
 
-static uam_fpv rem_op(uam_fp_ctx *c, uam_fp_fmt f, uam_fpv a, uam_fpv b, unsigned how,
+UAM_FPI_INLINE uam_fpv rem_op(uam_fp_ctx *c, uam_fp_fmt f, uam_fpv a, uam_fpv b, unsigned how,
                       unsigned max_step, unsigned *quot, bool *partial)
 {
     unsigned qdummy;
@@ -559,9 +559,9 @@ static uam_fpv rem_op(uam_fp_ctx *c, uam_fp_fmt f, uam_fpv a, uam_fpv b, unsigne
 uam_fpv uam_fp_rem(uam_fp_ctx *c, uam_fp_fmt f, uam_fpv a, uam_fpv b, unsigned how,
                    unsigned max_step, unsigned *quot, bool *partial)
 {
-    const uint32_t saved = uam_fpi_den_begin(c);
     const uam_fpv r = rem_op(c, f, a, b, how, max_step, quot, partial);
-    UAM_FPI_DEN_END(c, saved, uam_fpi_isnan(f, a) || uam_fpi_isnan(f, b));
+    if (c->flags & UAM_FPI_DEN_PEND)
+        uam_fpi_den_resolve(c, uam_fpi_isnan(f, a) || uam_fpi_isnan(f, b));
     return r;
 }
 
@@ -636,7 +636,7 @@ UAM_FPI_INLINE int compare_odd(uam_fp_ctx *c, uam_fp_fmt f, uint64_t x, uint64_t
     return compare_key(f, x, ax, y, ay);
 }
 
-static int compare_op(uam_fp_ctx *c, uam_fp_fmt f, uam_fpv a, uam_fpv b, bool signalling)
+UAM_FPI_INLINE int compare_op(uam_fp_ctx *c, uam_fp_fmt f, uam_fpv a, uam_fpv b, bool signalling)
 {
     uam_fpi_unp u[2];
     uam_fpi_unpack(c, f, a, &u[0]);
@@ -656,13 +656,13 @@ static int compare_op(uam_fp_ctx *c, uam_fp_fmt f, uam_fpv a, uam_fpv b, bool si
     return o < 0 ? UAM_FP_LT : o > 0 ? UAM_FP_GT : UAM_FP_EQ;
 }
 
-/* The slow path, under the arch's denormal rule (uam_fpi_den_begin). */
+/* The slow path, under the arch's denormal rule (uam_fpi_den_pend). */
 static UAM_FPI_NOINLINE int compare_any(uam_fp_ctx *c, uam_fp_fmt f, uam_fpv a, uam_fpv b,
                                        bool signalling)
 {
-    const uint32_t saved = uam_fpi_den_begin(c);
     const int r = compare_op(c, f, a, b, signalling);
-    UAM_FPI_DEN_END(c, saved, uam_fpi_isnan(f, a) || uam_fpi_isnan(f, b));
+    if (c->flags & UAM_FPI_DEN_PEND)
+        uam_fpi_den_resolve(c, uam_fpi_isnan(f, a) || uam_fpi_isnan(f, b));
     return r;
 }
 
@@ -703,7 +703,7 @@ int uam_fp_compare(uam_fp_ctx *c, uam_fp_fmt f, uam_fpv a, uam_fpv b, bool signa
     return compare_any(c, f, a, b, signalling);
 }
 
-static uam_fpv minmax_op(uam_fp_ctx *c, uam_fp_fmt f, uam_fpv a, uam_fpv b, unsigned how)
+UAM_FPI_INLINE uam_fpv minmax_op(uam_fp_ctx *c, uam_fp_fmt f, uam_fpv a, uam_fpv b, unsigned how)
 {
     uam_fpi_unp u[2];
     uam_fpi_unpack(c, f, a, &u[0]);
@@ -724,9 +724,9 @@ static uam_fpv minmax_op(uam_fp_ctx *c, uam_fp_fmt f, uam_fpv a, uam_fpv b, unsi
 
 uam_fpv uam_fp_minmax(uam_fp_ctx *c, uam_fp_fmt f, uam_fpv a, uam_fpv b, unsigned how)
 {
-    const uint32_t saved = uam_fpi_den_begin(c);
     const uam_fpv r = minmax_op(c, f, a, b, how);
-    UAM_FPI_DEN_END(c, saved, uam_fpi_isnan(f, a) || uam_fpi_isnan(f, b));
+    if (c->flags & UAM_FPI_DEN_PEND)
+        uam_fpi_den_resolve(c, uam_fpi_isnan(f, a) || uam_fpi_isnan(f, b));
     return r;
 }
 

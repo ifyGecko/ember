@@ -291,35 +291,44 @@ static inline int32_t uam_fpi_clamp(int64_t n)
 #endif
 
 /*
- * The arch's denormal rule (uam_fp_arch.den) over one operation. Only the slow paths read
- * an operand as subnormal, so only they apply it: under UAM_FP_DEN_ANY the two calls do
- * nothing; otherwise the operation runs on a cleared flag word (so that what it raised is
- * seen apart from what the word held), and its DENORMAL is dropped when an operand is a
- * NaN (`quiet`, which also says "an integer result"), under daz, or when it raised INVALID
- * or DIVZERO; the word then gets back what it held. `quiet` is evaluated only under the
- * rule.
+ * The arch's denormal rule (uam_fp_arch.den) over one operation, at no cost to an operation
+ * with no subnormal operand. Under UAM_FP_DEN_ANY a subnormal operand raises DENORMAL where
+ * it is read. Under UAM_FP_DEN_YIELD it raises nothing under daz; otherwise the first one
+ * an operation reads makes the decision pending (uam_fpi_den_pend): what the word held of
+ * INVALID, DIVZERO and DENORMAL moves to private bits, so that what the operation raises
+ * is seen apart, and DENORMAL is raised with UAM_FPI_DEN_PEND. The operation's slow path
+ * resolves it on its way out (uam_fpi_den_resolve): DENORMAL is dropped when an operand is
+ * a NaN (`quiet`, which also says "an integer result") or the operation raised INVALID or
+ * DIVZERO, and the word gets back what it held. No private bit leaves an operation.
  */
-UAM_FPI_INLINE uint32_t uam_fpi_den_begin(uam_fp_ctx *c)
-{
-    const uint32_t saved = c->flags;
-    if (c->arch->den != UAM_FP_DEN_ANY)
-        c->flags = 0;
-    return saved;
-}
+#define UAM_FPI_DEN_PEND    (1u << 31)
+#define UAM_FPI_DEN_HELD_IV (1u << 30)    /* INVALID was in the word before */
+#define UAM_FPI_DEN_HELD_DZ (1u << 29)    /* DIVZERO was */
+#define UAM_FPI_DEN_HELD_DN (1u << 28)    /* DENORMAL was */
 
-UAM_FPI_INLINE void uam_fpi_den_apply(uam_fp_ctx *c, uint32_t saved, bool quiet)
+static inline void uam_fpi_den_pend(uam_fp_ctx *c)
 {
     uint32_t f = c->flags;
-    if (quiet || c->daz || (f & (UAM_FP_INVALID | UAM_FP_DIVZERO)))
-        f &= ~UAM_FP_DENORMAL;
-    c->flags = saved | f;
+    if (!(f & UAM_FPI_DEN_PEND))
+        f = (f & ~(uint32_t)(UAM_FP_INVALID | UAM_FP_DIVZERO | UAM_FP_DENORMAL))
+          | UAM_FPI_DEN_PEND
+          | (f & UAM_FP_INVALID ? UAM_FPI_DEN_HELD_IV : 0)
+          | (f & UAM_FP_DIVZERO ? UAM_FPI_DEN_HELD_DZ : 0)
+          | (f & UAM_FP_DENORMAL ? UAM_FPI_DEN_HELD_DN : 0);
+    c->flags = f | UAM_FP_DENORMAL;
 }
 
-#define UAM_FPI_DEN_END(c, saved, quiet)                                                \
-    do {                                                                                \
-        if ((c)->arch->den != UAM_FP_DEN_ANY)                                           \
-            uam_fpi_den_apply((c), (saved), (quiet));                                   \
-    } while (0)
+static inline void uam_fpi_den_resolve(uam_fp_ctx *c, bool quiet)
+{
+    uint32_t f = c->flags;
+    if (quiet || (f & (UAM_FP_INVALID | UAM_FP_DIVZERO)))
+        f &= ~UAM_FP_DENORMAL;
+    f |= (f & UAM_FPI_DEN_HELD_IV ? UAM_FP_INVALID : 0)
+       | (f & UAM_FPI_DEN_HELD_DZ ? UAM_FP_DIVZERO : 0)
+       | (f & UAM_FPI_DEN_HELD_DN ? UAM_FP_DENORMAL : 0);
+    c->flags = f & ~(uint32_t)(UAM_FPI_DEN_PEND | UAM_FPI_DEN_HELD_IV | UAM_FPI_DEN_HELD_DZ
+                               | UAM_FPI_DEN_HELD_DN);
+}
 
 /* Whether a value of f is a NaN (an x80 pseudo-NaN too). */
 UAM_FPI_INLINE bool uam_fpi_isnan(uam_fp_fmt f, uam_fpv a)
