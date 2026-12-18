@@ -85,7 +85,8 @@ os_fw_cflags = ['-O2', '-g', '-std=gnu11', '-Wall', '-Wextra', '-ffreestanding',
   '-fno-tree-loop-distribute-patterns', '-nostdlib', '-nostartfiles', '-fno-jump-tables',
   '-static', '-no-pie', '-Wl,--build-id=none', '-Wl,--no-warn-rwx-segments']
 os_fw_expect = {}   # name -> the header with the host build's results
-if add_languages('c', native: true, required: false)
+have_native_c = add_languages('c', native: true, required: false)
+if have_native_c
   foreach name, defs : os_fw
     os_host = executable(name + '-host', os_fw_src, native: true,
       c_args: ['-O2', '-std=gnu11', '-Wall', '-Wextra', '-DBENCH_HOST'] + defs)
@@ -1030,6 +1031,71 @@ if have_mips and 'os-h4' in os_fw_expect
   runs += [['mips', 'os-h4-kept', uam_run, ['-b', 'mips-ref', '--stats'] + kept, fw_mips['os-h4'], both]]
   snapshots += [['mips-os-h4-kept', uam_run, 'mips-ref', fw_mips['os-h4'], OS_SPLITS + ['--'] + kept]]
 endif
+
+# The float and vector kernels (tests/bench/fbench.c, REDESIGN 20.12) at 16 rounds, as
+# tests/bench builds them for tools/xbench.sh --float: on x86_64-ref with SSE scalar float
+# (x86-fbench) and with the x87 (x87-fbench), on ppc-ref with its FPU (ppc-fbench), on
+# pic32-ref model mz with the FPU and the DSP ASE (pic32-fbench); on each backend, split by
+# snapshots, and in the identity gate's table. x86-fbench checks its results against the
+# host build's (FBENCH_EXPECT; the guest's float is the host's) and ends with the failure
+# code if one differs; the others are pinned by their digests in the identity gate.
+FB_ROUNDS = '-DFBENCH_ROUNDS=16'
+FB_SPLITS = ['100000', '1000000', '5000000']   # instructions: every image runs about 8 M
+fb_src = files('bench/fbench.c')
+fb_cflags = ['-O2', '-g', '-std=gnu11', '-Wall', '-Wextra', '-ffreestanding', '-fno-builtin', '-fno-pic',
+  '-fno-stack-protector', '-fno-unwind-tables', '-fno-asynchronous-unwind-tables',
+  '-fno-tree-loop-distribute-patterns', '-fno-tree-vectorize', '-fno-math-errno', '-nostdlib',
+  '-nostartfiles', '-static', '-no-pie', '-Wl,--build-id=none', '-Wl,--no-warn-rwx-segments', FB_ROUNDS]
+fb_rows = []   # [suite, row, board, image, extra args]
+if have_native_c and x86_gcc.found()
+  fb_host = executable('fbench-host', fb_src, native: true,
+    c_args: ['-O2', '-std=gnu11', '-Wall', '-Wextra', '-fno-tree-vectorize', '-fno-math-errno',
+      '-ffp-contract=off', '-DBENCH_HOST', FB_ROUNDS])
+  fb_expect = custom_target('fbench-expect',
+    output: 'fbench-expect.h', input: fb_host,
+    command: [sh, '-ec', '''
+      r=$("$1" | sed -n '/^fb: total /d; s/^fb: [a-z0-9]* //p')
+      [ $(echo $r | wc -w) = 12 ] || { echo "not 12 results from $1" >&2; exit 1; }
+      echo "#define FBENCH_EXPECT { 0x$(echo $r | sed 's/ /u, 0x/g')u }" >"$2"
+      ''', 'sh', '@INPUT@', '@OUTPUT@'])
+  fb_objcopy = find_program(x86_os_prefix + 'objcopy')
+  foreach name, v : {'x86-fbench': [[], ['-include', '@INPUT2@']], 'x87-fbench': [['-mfpmath=387'], []]}
+    fb_elf = custom_target(name + '-elf',
+      output: name + '.elf', input: [files('bench/x86-start.S'), fb_src, fb_expect],
+      depend_files: files('bench/x86.ld'),
+      command: [x86_gcc, '-m64', '-mno-red-zone', '-DBENCH_SSE', v[0], v[1], fb_cflags,
+        '-Wl,-T,' + src_root / 'tests/bench/x86.ld', '@INPUT0@', '@INPUT1@', '-o', '@OUTPUT@'])
+    fb_bin = custom_target(name,
+      output: name + '.bin', input: fb_elf,
+      command: [fb_objcopy, '-O', 'binary', '@INPUT@', '@OUTPUT@'])
+    firmware_all += fb_bin
+    fb_rows += [['x86', name, 'x86_64-ref', fb_bin, raw0]]
+  endforeach
+endif
+if have_ppc
+  fb_img = custom_target('ppc-fbench',
+    output: 'ppc-fbench.elf', input: files('firmware-ppc/start.S', 'bench/fbench.c'),
+    depend_files: files('firmware-ppc/link.ld'),
+    command: [ppc_gcc, '-m32', '-mbig-endian', '-mcpu=750', '-mhard-float', '-mno-altivec', '-mno-vsx',
+      '-msdata=none', '-G0', '-Wa,-mregnames', fb_cflags,
+      '-Wl,-T,' + src_root / 'tests/firmware-ppc/link.ld', '@INPUT@', '-o', '@OUTPUT@'])
+  firmware_all += fb_img
+  fb_rows += [['ppc', 'ppc-fbench', 'ppc-ref', fb_img, []]]
+endif
+if have_pic32
+  fb_img = custom_target('pic32-fbench',
+    output: 'pic32-fbench.elf', input: files('firmware-pic32/start.S', 'bench/fbench.c'),
+    depend_files: files('bench/pic32.ld'),
+    command: [pic32_gcc, '-march=mips32r2', '-mhard-float', '-mfp64', '-mdspr2', '-DBENCH_PIC32', '-mabi=32',
+      '-mno-abicalls', '-G0', '-EL', '-fno-optimize-sibling-calls', fb_cflags,
+      '-Wl,-T,' + src_root / 'tests/bench/pic32.ld', '@INPUT@', '-o', '@OUTPUT@'])
+  firmware_all += fb_img
+  fb_rows += [['pic32', 'pic32-fbench', 'pic32-ref', fb_img, ['-o', 'model=mz']]]
+endif
+foreach r : fb_rows
+  runs += [[r[0], r[1], uam_run, ['-b', r[2]] + r[4], r[3], both]]
+  snapshots += [[r[1], uam_run, r[2], r[3], FB_SPLITS + ['--'] + r[4]]]
+endforeach
 
 # ---------------------------------------------------------------------------------------
 # Registration
