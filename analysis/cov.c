@@ -229,7 +229,8 @@ static uam_cov_pass *alloc_pass(void)
 {
     uam_cov_pass *cp = calloc(1, sizeof(*cp));
     if (cp)
-        cp->pass = (uam_pass){ .name = "coverage", .run = cov_run, .ctx = cp };
+        cp->pass = (uam_pass){ .name = "coverage", .run = cov_run, .ctx = cp,
+                               .profiles = UAM_PROFILE_F };   /* only IMARKs and exits */
     return cp;
 }
 

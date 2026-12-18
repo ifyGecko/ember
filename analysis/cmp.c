@@ -197,7 +197,8 @@ uam_status uam_cmp_pass_create(uam_cmp_pass **out)
     *out = cp;
     if (!cp)
         return UAM_ERR_NOMEM;
-    cp->pass = (uam_pass){ .name = "compare", .run = cmp_run, .ctx = cp };
+    cp->pass = (uam_pass){ .name = "compare", .run = cmp_run, .ctx = cp,
+                           .profiles = UAM_PROFILE_F };   /* FCMP is not logged (20.17) */
     return UAM_OK;
 }
 

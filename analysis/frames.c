@@ -114,7 +114,8 @@ uam_frame_pass *uam_frame_pass_create(uint64_t pc_mask, void (*site)(void *ctx, 
     uam_frame_pass *fp = calloc(1, sizeof(*fp));
     if (!fp)
         return NULL;
-    fp->pass = (uam_pass){ .name = "frames", .run = frames_run, .ctx = fp };
+    fp->pass = (uam_pass){ .name = "frames", .run = frames_run, .ctx = fp,
+                           .profiles = UAM_PROFILE_F };   /* F ops are not exits */
     fp->pc_mask = pc_mask;
     fp->site = site;
     fp->ctx = ctx;
