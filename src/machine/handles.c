@@ -238,6 +238,7 @@ uam_status uam_hart_reg_read(uam_hart *h, const char *name, uint64_t *val)
     const uam_gdb_arch *a = reg_find(h, name, &regno);
     if (!a || !a->read_reg)
         return UAM_ERR_INVALID;
+    uam_cpu_fp_fold(h->cpu);   /* the float status as the guest reads it */
     uint64_t v = 0;
     if (!a->read_reg(h->cpu, regno, &v))
         return UAM_ERR_INVALID;
@@ -249,7 +250,10 @@ uam_status uam_hart_reg_write(uam_hart *h, const char *name, uint64_t val)
 {
     unsigned regno;
     const uam_gdb_arch *a = reg_find(h, name, &regno);
-    if (!a || !a->write_reg || !a->write_reg(h->cpu, regno, val))
+    if (!a || !a->write_reg)
+        return UAM_ERR_INVALID;
+    uam_cpu_fp_fold(h->cpu);   /* first, so that a flag the write clears stays clear */
+    if (!a->write_reg(h->cpu, regno, val))
         return UAM_ERR_INVALID;
     return UAM_OK;
 }
@@ -292,6 +296,14 @@ void uam_cpu_fp_fold(uam_cpu *cpu)
     if (cpu->isa->fp_fold)
         cpu->isa->fp_fold(cpu);
     cpu->fp.acc = cpu->fp.last = 0;
+}
+
+void uam_hart_cpu_reset(uam_hart *h)
+{
+    /* what F ops raised before the reset belongs to the state it replaces: dropped, not
+     * folded (cpu.h, uam_cpu_fp) */
+    h->cpu->fp.acc = h->cpu->fp.last = 0;
+    h->cpu->isa->reset(h->cpu, uam_hart_reset_pc(h));
 }
 
 uam_status uam_hart_add_pass(uam_hart *h, const uam_pass *p)  { return uam_exec_add_pass(h->exec, p); }

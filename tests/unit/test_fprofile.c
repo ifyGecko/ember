@@ -41,9 +41,13 @@
 #include "uam/debug.h"
 #include "uam/exec.h"
 #include "uam/fp.h"
+#include "uam/instrument.h"
 #include "uam/ir.h"
 #include "uam/isa.h"
 #include "uam/isa/riscv.h"
+#include "uam/machine.h"
+#include "uam/rules.h"
+#include "uam/space.h"
 #include "uam/snapshot.h"
 #include "uam/world.h"
 
@@ -661,8 +665,12 @@ static void check_core(void)
     w = uam_world_new();
     m = uam_machine_new(w, "main");
     h = uam_machine_add_hart(m, "hart0", &rvf);
+    CHECK(uam_space_map_ram(uam_machine_space(m), "ram", 0, 0x1000) == UAM_OK, "map ram");
     CHECK(h && uam_hart_add_pass(h, &knows) == UAM_OK && uam_world_seal(w) == UAM_OK,
           "a pass that knows F");
+    static const uint8_t spin[4] = { 0x6F, 0, 0, 0 };   /* 0: jal x0, 0 */
+    CHECK(uam_space_load_bytes(uam_machine_space(m), 0, spin, sizeof(spin)) == UAM_OK,
+          "load the loop");
     uam_cpu *c = uam_hart_cpu(h);
     CHECK(c->fp.arch == &uam_fp_mips && c->fp.acc == 0 && c->fp.last == 0,
           "cpu->fp after sealing: arch %s", c->fp.arch ? c->fp.arch->name : "(none)");
@@ -693,6 +701,54 @@ static void check_core(void)
     c->fp.last = UAM_FP_LAST_SET | UAM_FP_DIVZERO;
     CHECK(s && uam_snapshot_restore(uam_world_machine(w, 0), s) == UAM_OK && folds == 3
           && c->fp.acc == 0 && c->fp.last == 0, "a restore clears the words (%u folds)", folds);
+
+    /* the public register access by name folds first, as the debugger's does */
+    c->fp.acc = UAM_FP_UNDERFLOW;
+    CHECK(uam_hart_reg_read(h, "a0", &v) == UAM_OK && folds == 4 && fold_acc == UAM_FP_UNDERFLOW
+          && c->fp.acc == 0, "a register read by name folds first (%u)", folds);
+    c->fp.last = UAM_FP_LAST_SET | UAM_FP_INVALID;
+    CHECK(uam_hart_reg_write(h, "a0", v) == UAM_OK && folds == 5
+          && fold_last == (UAM_FP_LAST_SET | UAM_FP_INVALID) && c->fp.last == 0,
+          "a register write by name folds first (%u)", folds);
+    CHECK(uam_hart_reg_read(h, "a0", &v) == UAM_OK && uam_hart_reg_write(h, "a0", v) == UAM_OK
+          && folds == 5, "nothing accumulated: no fold by name (%u)", folds);
+    c->fp.acc = UAM_FP_INEXACT;
+    CHECK(uam_hart_reg_read(h, "no-such", &v) == UAM_ERR_INVALID && folds == 5
+          && c->fp.acc == UAM_FP_INEXACT, "no register by that name: no fold (%u)", folds);
+    c->fp.acc = 0;
+
+    /* the rules engine: a rule's register read (log) and its register write (set) */
+    FILE *null = fopen("/dev/null", "w");
+    CHECK(null != NULL, "open /dev/null");
+    uam_instrument *rs = uam_rules_create(m, "fold", NULL);
+    char err[128] = "";
+    CHECK(rs && uam_rules_add(rs, "pc=0,log a1", err, sizeof(err)) >= 0, "log rule: %s", err);
+    uam_rules_set_log(rs, null);
+    c->fp.acc = UAM_FP_OVERFLOW;
+    CHECK(uam_machine_run(m, 1) == UAM_STOP_INSN_LIMIT && folds == 6 && fold_acc == UAM_FP_OVERFLOW
+          && c->fp.acc == 0, "a rule's register read folds first (%u)", folds);
+    CHECK(uam_machine_run(m, 1) == UAM_STOP_INSN_LIMIT && folds == 6,
+          "a rule with nothing accumulated folds nothing (%u)", folds);
+    uam_instrument_remove(rs);
+    rs = uam_rules_create(m, "fold", NULL);
+    CHECK(rs && uam_rules_add(rs, "pc=0,set a1=7", err, sizeof(err)) >= 0, "set rule: %s", err);
+    c->fp.last = UAM_FP_LAST_SET | UAM_FP_OVERFLOW;
+    CHECK(uam_machine_run(m, 1) == UAM_STOP_INSN_LIMIT && folds == 7
+          && fold_last == (UAM_FP_LAST_SET | UAM_FP_OVERFLOW) && c->fp.last == 0
+          && uam_hart_reg_read(h, "a1", &v) == UAM_OK && v == 7,
+          "a rule's register write folds first (%u)", folds);
+    uam_instrument_remove(rs);
+    fclose(null);
+
+    /* a reset clears both words, unfolded: they belong to the state it replaces */
+    c->fp.acc = UAM_FP_INEXACT;
+    c->fp.last = UAM_FP_LAST_SET | UAM_FP_INEXACT;
+    CHECK(uam_machine_reset(m, 0) == UAM_OK && folds == 7 && c->fp.acc == 0 && c->fp.last == 0,
+          "a machine reset clears the words (%u folds)", folds);
+    c->fp.acc = UAM_FP_DIVZERO;
+    c->fp.last = UAM_FP_LAST_SET;
+    CHECK(uam_machine_perform_reset(m, UAM_RESET_CPU, NULL) == UAM_OK && folds == 7
+          && c->fp.acc == 0 && c->fp.last == 0, "a hart reset clears the words (%u folds)", folds);
     uam_snapshot_free(s);
     uam_snapshot_free(s2);
     uam_world_free(w);

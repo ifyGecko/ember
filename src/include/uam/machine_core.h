@@ -479,6 +479,10 @@ uam_bus   *uam_machine_bus(uam_machine *m);
 uam_sched *uam_machine_sched(uam_machine *m);
 uam_exec  *uam_machine_exec(uam_machine *m, unsigned i);   /* NULL beyond the last */
 uam_exec  *uam_hart_exec(uam_hart *h);
+/* Reset hart h's processor at its reset address (isa->reset, uam_hart_reset_pc). The flags
+ * its F ops accumulated since the last fold (cpu->fp.acc, .last) are cleared, not folded:
+ * they belong to the state the reset replaces. Every reset of a hart goes through here. */
+void       uam_hart_cpu_reset(uam_hart *h);
 uam_run   *uam_machine_run_state(uam_machine *m);
 uam_bus   *uam_space_bus(uam_space *s);
 

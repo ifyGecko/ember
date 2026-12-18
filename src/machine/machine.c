@@ -960,14 +960,14 @@ uam_status uam_machine_reset(uam_machine *m, uint64_t entry)
             b->type->reset(b, UAM_RESET_SYSTEM);
     uam_machine_instruments_reset(m);
     for (uint32_t i = 0; i < m->nharts; i++)
-        m->harts[i]->cpu->isa->reset(m->harts[i]->cpu, uam_hart_reset_pc(m->harts[i]));
+        uam_hart_cpu_reset(m->harts[i]);
     m->was_reset = true;
     if (m->n_images) {
         /* The images go in through the harts' reset state; the harts are reset once more
          * so that what a reset reads from memory (a vector) finds them. */
         uam_machine_load_images(m);
         for (uint32_t i = 0; i < m->nharts; i++)
-            m->harts[i]->cpu->isa->reset(m->harts[i]->cpu, uam_hart_reset_pc(m->harts[i]));
+            uam_hart_cpu_reset(m->harts[i]);
     }
     return UAM_OK;
 }

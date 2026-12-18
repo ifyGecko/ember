@@ -175,7 +175,7 @@ static void domain_reset(uam_machine *m, uam_brick *d)
             continue;
         uam_hart *h = uam_brick_hart(b);
         if (h)
-            h->cpu->isa->reset(h->cpu, uam_hart_reset_pc(h));
+            uam_hart_cpu_reset(h);
         else if (b->type->reset)
             b->type->reset(b, UAM_RESET_DOMAIN);
     }
@@ -188,7 +188,7 @@ void uam_machine_reset_now(uam_machine *m, uam_reset_kind kind, uam_brick *domai
         uam_machine_reset(m, m->reset_pc);
     } else if (kind == UAM_RESET_CPU) {
         for (uint32_t i = 0; i < m->nharts; i++)
-            m->harts[i]->cpu->isa->reset(m->harts[i]->cpu, uam_hart_reset_pc(m->harts[i]));
+            uam_hart_cpu_reset(m->harts[i]);
     } else {
         domain_reset(m, domain);
     }

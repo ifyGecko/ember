@@ -567,6 +567,7 @@ static bool eval(const expr *e, const fire *f, uint64_t *out, char *why, size_t 
         case N_ADDR:  st[sp++] = f->acc->addr; continue;
         case N_VALUE: st[sp++] = f->acc->val; continue;
         case N_REG:
+            uam_cpu_fp_fold(f->cpu);   /* the float status as the guest reads it */
             if (!f->cpu->isa->gdb->read_reg(f->cpu, nd->regno, &a)) {
                 snprintf(why, n, "a register cannot be read");
                 return false;
@@ -658,6 +659,7 @@ static void apply(rule *r, const action *a, const held *h, uam_cpu *cpu)
         uam_cpu_set_pc(cpu, h->val);
         break;
     case LV_REG:
+        uam_cpu_fp_fold(cpu);   /* first, so that a flag the write clears stays clear */
         if (!cpu->isa->gdb->write_reg || !cpu->isa->gdb->write_reg(cpu, a->dst.regno, h->val))
             note_failure(r, cpu, "set", "the register cannot be written");
         break;

@@ -911,6 +911,8 @@ static uam_hook_action log_pc_hook(void *ctx, uam_cpu *cpu, uint64_t pc)
     l->hits++;
     fprintf(stderr, "uam-run: pc 0x%llx reached (hit %llu, icount %llu%s)", (unsigned long long)pc,
             (unsigned long long)l->hits, (unsigned long long)cpu->icount, cpu_tag(cpu, tag, sizeof(tag)));
+    if (l->n_regs)
+        uam_cpu_fp_fold(cpu);   /* the float status as the guest reads it */
     for (unsigned i = 0; i < l->n_regs; i++) {
         uint64_t v;
         unsigned r = l->regno[i];
