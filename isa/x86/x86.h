@@ -124,6 +124,14 @@ enum { X86_CODE16 = 0, X86_CODE32 = 1, X86_CODE64 = 2 };
 #define X86_PRIV_SHADOW     (1u << 10)
 #define X86_PRIV_SMMCHK     (1u << 11)
 
+/* cpu->code_key (x86_update_code_key): the CS base the lifter bakes into 16- and 32-bit
+ * code, and this bit: MXCSR unmasks an SSE exception, so the SSE float forms stay on the
+ * X86_H_SSE helper (REDESIGN 20.16 decision 5) instead of becoming F ops. Kept current
+ * where the guest writes MXCSR (LDMXCSR, FXRSTOR) and at reset and restore; a write from
+ * outside (a debugger) is seen at the next of these, and until then the F ops, which give
+ * what the helper gives, run. */
+#define X86_KEY_SSE_TRAP    (UINT64_C(1) << 63)
+
 /* The hart's register spaces (uam_isa.reg_spaces): the MSRs, 8 bytes each. */
 enum { X86_REG_SPACE_MSR };
 /* X86_H_LOAD_SEG's segment argument: also open an interrupt shadow (MOV SS, POP SS). */
@@ -330,6 +338,7 @@ enum {
     X86_H_SHADOW,        /* (): the next block starts in an interrupt shadow (cannot fault) */
     X86_H_STMXCSR,       /* () -> MXCSR, the F ops' flags folded in first (cannot fault) */
     X86_H_LDMXCSR,       /* (value): MXCSR = value, after the fold (cannot fault) */
+    X86_H_SSE_CHECK,     /* (): may SSE run? #UD (CR0.EM, no CR4.OSFXSR), #NM (CR0.TS) */
     X86_H__COUNT
 };
 extern const uam_helper_desc x86_helpers[X86_H__COUNT];
@@ -509,6 +518,7 @@ static inline uint64_t x86_rip(uam_cpu *cpu) { return cpu->pc - x86_seg_base(cpu
 void     x86_fp_fold(uam_cpu *cpu);
 uint64_t x86_h_stmxcsr(void *env, uint64_t a, uint64_t b, uint64_t c, uam_status *st);
 uint64_t x86_h_ldmxcsr(void *env, uint64_t v, uint64_t b, uint64_t c, uam_status *st);
+uint64_t x86_h_sse_check(void *env, uint64_t a, uint64_t b, uint64_t c, uam_status *st);
 
 /* Record a fault for take_exception (helpers / sysreg handlers); returns UAM_ERR_FAULT. */
 uam_status x86_raise(uam_cpu *cpu, unsigned vec, bool has_err, uint32_t err);

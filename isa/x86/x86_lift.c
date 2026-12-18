@@ -1043,9 +1043,16 @@ uam_status x86_lift(uam_lift_ctx *lc)
         x.end = false;
         x.sti_shadow = false;
 
+        const uint32_t first = lc->b->n_insn;
         lr r = (ds == X86_DEC_UD) ? x_ud(&x) : lift_insn(&x);
         if (r == LR_END)
             return UAM_OK;
+        for (uint32_t i = first; i < lc->b->n_insn && x.fp_ready; i++) {
+            /* another helper or a SYSWR may change CR0, CR4 or MXCSR (x86_lift.h) */
+            const uam_insn *e = &lc->b->insn[i];
+            if (e->op == UAM_OP_SYSWR || (e->op == UAM_OP_HELPER && e->aux != X86_H_SSE_CHECK))
+                x.fp_ready = false;
+        }
         if (x.end) {
             uam_exit(lc->b, NONE, uam_imm(lc->b, x.next), UAM_EXIT_JUMP);
             return UAM_OK;

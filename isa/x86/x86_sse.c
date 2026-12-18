@@ -3,10 +3,13 @@
  *
  * The data moves and bitwise operations that compiled firmware runs in its
  * memory and structure copies are inlined as pairs of 64-bit GET/PUT/LD/ST.
- * Every other SSE instruction (unpacks, shuffles, packed compares and
- * arithmetic, 0F38/0F3A) goes to the X86_H_SSE helper with a descriptor of
- * the decoded instruction. MMX forms (no mandatory 66 prefix on an integer
- * op) are not supported and raise #UD there.
+ * The binary32 and binary64 arithmetic, compares and conversions are F ops
+ * (the F profile, docs/uam-isa.md section 7.8), one per element, computing as
+ * the X86_H_SSE helper does (x86_sse_fp.c; see "SSE float on F ops" below).
+ * Every other SSE instruction (unpacks, shuffles, packed integer compares and
+ * arithmetic, the reciprocal estimates, 0F38/0F3A) goes to the X86_H_SSE
+ * helper with a descriptor of the decoded instruction. MMX forms (no mandatory
+ * 66 prefix on an integer op) go to it too.
  */
 #include "x86_lift.h"
 
@@ -170,11 +173,222 @@ static lr movd_q(xl *x, unsigned p)
     return sse_helper(x);
 }
 
+/* ---- SSE float on F ops ----------------------------------------------------------- */
+
+/*
+ * The float forms of the X86_H_SSE helper (x86_sse_fp.c) as F ops: one op per element on
+ * the hart's SSE rule set (uam_fp_sse), with the environment of MXCSR (RC, FTZ while UM is
+ * set, DAZ), so every result and flag is the helper's. The flags IE ZE OE UE PE go to the
+ * hart's accumulator and reach MXCSR at the fold (x86_fp_fold). DE does not: the helper's
+ * DE has precedence rules per element that the accumulated flags cannot carry (a NaN
+ * result or an unordered compare, an invalid operation, a division by zero in the same
+ * element take it away; DAZ and the integer conversions never raise it), so it is
+ * computed here from the operands and the result and ORed into MXCSR at once.
+ *
+ * The first float instruction of a block checks that SSE may run (X86_H_SSE_CHECK: #UD
+ * under CR0.EM or without CR4.OSFXSR, #NM under CR0.TS, as the helper) and computes what
+ * the block's float instructions share: the environment, DAZ, MXCSR with DE. An
+ * instruction that emits another helper or a SYSWR makes the next one do it again.
+ *
+ * While MXCSR unmasks an exception (the code key's X86_KEY_SSE_TRAP), every float form
+ * stays on the helper.
+ */
+
+enum { FK_ADD, FK_SUB, FK_MUL, FK_DIV, FK_SQRT, FK_MIN, FK_MAX };
+
+static const uint64_t f_abs[2]  = { 0x7FFFFFFFu, UINT64_C(0x7FFFFFFFFFFFFFFF) };
+static const uint64_t f_sign[2] = { 0x80000000u, UINT64_C(0x8000000000000000) };
+static const uint64_t f_inf[2]  = { 0x7F800000u, UINT64_C(0x7FF0000000000000) };
+static const uint64_t f_minn[2] = { 0x00800000u, UINT64_C(0x0010000000000000) };   /* smallest normal */
+
+static uam_ref b1(xl *x, uam_opcode op, uam_ref a, uam_ref b) { return x_bin(x, op, 1, a, b); }
+
+/* The block's shared values (see above): emitted by its first float instruction. */
+static void f_begin(xl *x)
+{
+    if (x->fp_ready)
+        return;
+    x_helper(x, X86_H_SSE_CHECK, NONE, NONE, NONE);
+    uam_ref mx = uam_get(x->b, 32, X86_OFF_MXCSR);
+    /* rm: RC nearest, down, up, zero -> UAM_FP_RNE 0, RDN 3, RUP 2, RTZ 1, that is -RC & 3;
+     * ftz (bit 3, UAM_FP_FTZ_TINY): FTZ (bit 15) and UM (bit 11); daz (bit 5): DAZ (bit 6) */
+    _Static_assert(UAM_F_ENV(0, UAM_FP_FTZ_TINY, 1, 0) == 0x28u, "env layout");
+    _Static_assert(UAM_FP_RDN == 3 && UAM_FP_RUP == 2 && UAM_FP_RTZ == 1, "rounding modes");
+    uam_ref rm = x_bin(x, UAM_OP_AND, 32,
+                       x_bin(x, UAM_OP_SUB, 32, x_imm(x, 0), x_bin(x, UAM_OP_LSHR, 32, mx, x_imm(x, 13))),
+                       x_imm(x, 3));
+    uam_ref ftz = x_bin(x, UAM_OP_AND, 32,
+                        x_bin(x, UAM_OP_AND, 32, x_bin(x, UAM_OP_LSHR, 32, mx, x_imm(x, 12)),
+                              x_bin(x, UAM_OP_LSHR, 32, mx, x_imm(x, 8))),
+                        x_imm(x, 8));
+    uam_ref daz = x_bin(x, UAM_OP_AND, 32, x_bin(x, UAM_OP_LSHR, 32, mx, x_imm(x, 1)), x_imm(x, 0x20));
+    x->fp_env = x_bin(x, UAM_OP_OR, 32, x_bin(x, UAM_OP_OR, 32, rm, ftz), daz);
+    x->fp_daz = x_bin(x, UAM_OP_NE, 32, daz, x_imm(x, 0));
+    for (unsigned i = 0; i < 2; i++)
+        x->fp_dm[i] = uam_select(x->b, i ? 64 : 32, x->fp_daz, x_imm(x, 0), x_imm(x, f_abs[i]));
+    x->fp_mxde = x_bin(x, UAM_OP_OR, 32, mx, x_imm(x, 2));   /* MXCSR.DE */
+    x->fp_ready = true;
+}
+
+/* Is the w-bit value v subnormal (and DAZ clear)? */
+static uam_ref f_sub(xl *x, unsigned w, uam_ref v)
+{
+    const unsigned i = w == 64;
+    uam_ref m = x_bin(x, UAM_OP_AND, w, v, x->fp_dm[i]);
+    return x_bin(x, UAM_OP_ULT, w, x_bin(x, UAM_OP_SUB, w, m, x_imm(x, 1)), x_imm(x, f_minn[i] - 1));
+}
+
+/* Is the w-bit value v subnormal, whatever DAZ? */
+static uam_ref f_rawsub(xl *x, unsigned w, uam_ref v)
+{
+    const unsigned i = w == 64;
+    uam_ref m = x_bin(x, UAM_OP_AND, w, v, x_imm(x, f_abs[i]));
+    return x_bin(x, UAM_OP_ULT, w, x_bin(x, UAM_OP_SUB, w, m, x_imm(x, 1)), x_imm(x, f_minn[i] - 1));
+}
+
+/* Is the w-bit value v not a NaN? */
+static uam_ref f_notnan(xl *x, unsigned w, uam_ref v)
+{
+    const unsigned i = w == 64;
+    return x_bin(x, UAM_OP_ULE, w, x_bin(x, UAM_OP_AND, w, v, x_imm(x, f_abs[i])), x_imm(x, f_inf[i]));
+}
+
+/* *de |= d */
+static void f_de(xl *x, uam_ref *de, uam_ref d)
+{
+    *de = (*de == NONE) ? d : b1(x, UAM_OP_OR, *de, d);
+}
+
+/* After an instruction's results: MXCSR.DE if an element raised it. */
+static void f_end(xl *x, uam_ref de)
+{
+    if (de != NONE)
+        uam_put(x->b, 32, X86_OFF_MXCSR, x->fp_mxde, de);
+}
+
+/* One element of the arithmetic k on the w-bit values a (first source) and b (second). */
+static uam_ref f_arith(xl *x, unsigned k, unsigned w, uam_ref a, uam_ref b, uam_ref *de)
+{
+    static const uam_opcode fop[] = { [FK_ADD] = UAM_OP_FADD, [FK_SUB] = UAM_OP_FSUB,
+                                      [FK_MUL] = UAM_OP_FMUL, [FK_DIV] = UAM_OP_FDIV };
+    const unsigned i = w == 64;
+    if (k == FK_SQRT) {
+        uam_ref r = uam_fop(x->b, UAM_OP_FSQRT, w, 0, b, NONE, x->fp_env);
+        f_de(x, de, b1(x, UAM_OP_AND, f_sub(x, w, b), f_notnan(x, w, r)));
+        return r;
+    }
+    uam_ref sub = b1(x, UAM_OP_OR, f_sub(x, w, a), f_sub(x, w, b));
+    if (k == FK_MIN || k == FK_MAX) {
+        /* The first source if it is below (above) the second; the second on a NaN (IE,
+         * any NaN: a signalling compare) or two zeros; read as DAZ reads it but on a NaN. */
+        uam_ref o = uam_fop(x->b, UAM_OP_FCMP, w, UAM_F_SIGNALLING, a, b, x->fp_env);
+        uam_ref take = x_bin(x, UAM_OP_EQ, 8, o, x_imm(x, k == FK_MIN ? UAM_FP_LT : UAM_FP_GT));
+        uam_ref ord = x_bin(x, UAM_OP_NE, 8, o, x_imm(x, UAM_FP_UN));
+        uam_ref r = uam_select(x->b, w, take, a, b);
+        uam_ref flush = b1(x, UAM_OP_AND, b1(x, UAM_OP_AND, x->fp_daz, ord), f_rawsub(x, w, r));
+        f_de(x, de, b1(x, UAM_OP_AND, sub, ord));
+        return uam_select(x->b, w, flush, x_bin(x, UAM_OP_AND, w, r, x_imm(x, f_sign[i])), r);
+    }
+    uam_ref r = uam_fop(x->b, fop[k], w, 0, a, b, x->fp_env);
+    uam_ref d = b1(x, UAM_OP_AND, sub, f_notnan(x, w, r));
+    if (k == FK_DIV)   /* a subnormal over a zero divides by zero: no DE */
+        d = b1(x, UAM_OP_AND, d, x_bin(x, UAM_OP_NE, w, x_bin(x, UAM_OP_AND, w, b, x_imm(x, f_abs[i])),
+                                       x_imm(x, 0)));
+    f_de(x, de, d);
+    return r;
+}
+
+/* The source operand of a float form: `bytes` (4, 8 or 16) from memory, or the register's
+ * low 32 or 64 bits, or both halves. q[1] is NONE below 16 bytes. */
+typedef struct fsrc { uam_ref q[2]; } fsrc;
+
+static fsrc f_src(xl *x, unsigned bytes)
+{
+    fsrc s = { { NONE, NONE } };
+    const unsigned w = bytes == 4 ? 32 : 64;
+    if (x->in.mod == 3) {
+        s.q[0] = uam_get(x->b, w, X86_OFF_XMM(x->in.rm));
+        if (bytes == 16)
+            s.q[1] = uam_get(x->b, 64, X86_OFF_XMM(x->in.rm) + 8);
+        return s;
+    }
+    uam_ref lin = x_rm(x).lin;
+    s.q[0] = x_ld(x, w, lin);
+    if (bytes == 16)
+        s.q[1] = x_ld(x, 64, x_bin(x, UAM_OP_ADD, 64, lin, x_imm(x, 8)));
+    return s;
+}
+
+/* binary32 lane i (0 or 1) of the 64-bit value q, and two lanes back into one */
+static uam_ref lane(xl *x, uam_ref q, unsigned i)
+{
+    return x_trunc(x, 32, 64, i ? x_bin(x, UAM_OP_LSHR, 64, q, x_imm(x, 32)) : q);
+}
+
+static uam_ref lanes(xl *x, uam_ref l0, uam_ref l1)
+{
+    return x_bin(x, UAM_OP_OR, 64, x_zext(x, 64, 32, l0),
+                 x_bin(x, UAM_OP_SHL, 64, x_zext(x, 64, 32, l1), x_imm(x, 32)));
+}
+
+/* ADD SUB MUL DIV SQRT MIN MAX in PS SS PD SD (0F 51 58 59 5C 5D 5E 5F) */
+static lr f_arith_form(xl *x, unsigned k, unsigned p)
+{
+    const bool scalar = p == X86_PFX_F3 || p == X86_PFX_F2;
+    const unsigned w = (p == X86_PFX_NONE || p == X86_PFX_F3) ? 32 : 64;
+    const unsigned reg = x->in.reg;
+    f_begin(x);
+    fsrc s = f_src(x, scalar ? w / 8 : 16);
+    uam_ref de = NONE;
+    if (scalar) {
+        uam_ref d = uam_get(x->b, w, X86_OFF_XMM(reg));
+        uam_ref r = f_arith(x, k, w, d, s.q[0], &de);
+        uam_put(x->b, w, X86_OFF_XMM(reg), r, NONE);
+        f_end(x, de);
+        return LR_CONT;
+    }
+    uam_ref r[2];
+    for (unsigned h = 0; h < 2; h++) {
+        uam_ref d = xmm(x, reg, h);
+        if (w == 64) {
+            r[h] = f_arith(x, k, 64, d, s.q[h], &de);
+        } else {
+            uam_ref l0 = f_arith(x, k, 32, lane(x, d, 0), lane(x, s.q[h], 0), &de);
+            uam_ref l1 = f_arith(x, k, 32, lane(x, d, 1), lane(x, s.q[h], 1), &de);
+            r[h] = lanes(x, l0, l1);
+        }
+    }
+    set_xmm(x, reg, 0, r[0]);
+    set_xmm(x, reg, 1, r[1]);
+    f_end(x, de);
+    return LR_CONT;
+}
+
+/* A float form lifted to F ops, or false: the helper's. */
+static bool sse_float(xl *x, unsigned p, lr *res)
+{
+    if (x->lc->cpu->code_key & X86_KEY_SSE_TRAP)
+        return false;
+    switch (x->in.op) {
+    case 0x51: *res = f_arith_form(x, FK_SQRT, p); return true;
+    case 0x58: *res = f_arith_form(x, FK_ADD, p); return true;
+    case 0x59: *res = f_arith_form(x, FK_MUL, p); return true;
+    case 0x5C: *res = f_arith_form(x, FK_SUB, p); return true;
+    case 0x5D: *res = f_arith_form(x, FK_MIN, p); return true;
+    case 0x5E: *res = f_arith_form(x, FK_DIV, p); return true;
+    case 0x5F: *res = f_arith_form(x, FK_MAX, p); return true;
+    }
+    return false;
+}
+
 lr x_lift_sse(xl *x)
 {
     unsigned p = pfx(x);
     if (x->in.map != X86_MAP_0F)
         return sse_helper(x);
+    lr fr;
+    if (sse_float(x, p, &fr))
+        return fr;
     switch (x->in.op) {
     case 0x10: case 0x11:
         if (p == X86_PFX_F3) return movs_scalar(x, 32, x->in.op & 1);

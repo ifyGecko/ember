@@ -90,10 +90,13 @@ void x86_seg_set_real(uam_cpu *cpu, unsigned seg, uint16_t sel)
 
 /* The lifter bakes the CS base into 16- and 32-bit code (a relative branch's IP wrap, the
  * I/O-restart RIP): blocks are keyed by it there. 64-bit code ignores the base and keeps
- * the key 0, so a 64-bit guest never changes it. */
+ * the key 0, so a 64-bit guest never changes it. And whether MXCSR unmasks an exception
+ * (X86_KEY_SSE_TRAP): its float forms are lifted to the helper then. */
 void x86_update_code_key(uam_cpu *cpu)
 {
     uint64_t k = x86_priv_code(cpu->priv) == X86_CODE64 ? 0 : x86_seg_base(cpu, X86_SEG_CS);
+    if ((uam_cpu_reg_read(cpu, X86_OFF_MXCSR, 32) & 0x1F80u) != 0x1F80u)
+        k |= X86_KEY_SSE_TRAP;
     if (k != cpu->code_key) {
         cpu->code_key = k;
         uam_cpu_request_exit(cpu);

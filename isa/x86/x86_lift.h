@@ -24,6 +24,15 @@ typedef struct xl {
     uam_ref       sp;        /* stack pointer as updated so far in this insn, or NONE */
     bool          end;       /* this instruction ends the block */
     bool          sti_shadow;/* the next instruction must retire with this one */
+    /* SSE float on F ops (x86_sse.c): what the block's float instructions share once the
+     * first has checked that SSE may run (X86_H_SSE_CHECK). The block driver clears fp_ready
+     * after an instruction that emits another helper or a SYSWR (either may change CR0,
+     * CR4 or MXCSR), so the next float instruction checks and computes them again. */
+    bool          fp_ready;
+    uam_ref       fp_env;    /* the F ops' environment (UAM_F_ENV) from MXCSR */
+    uam_ref       fp_daz;    /* MXCSR.DAZ, 1 bit */
+    uam_ref       fp_dm[2];  /* binary32/64 magnitude mask, 0 under DAZ (no DE then) */
+    uam_ref       fp_mxde;   /* MXCSR with DE set */
 } xl;
 
 typedef enum { LR_CONT, LR_END } lr;

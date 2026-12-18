@@ -212,6 +212,7 @@ static uint64_t h_fxrstor(void *env, uint64_t lin, uint64_t b, uint64_t c, uam_s
     uam_cpu_reg_write(cpu, X86_OFF_MXCSR, 32, w3 & 0xFFFF);
     for (unsigned i = 0; i < 32; i++)
         uam_cpu_reg_write(cpu, X86_OFF_XMM(i / 2) + (i & 1) * 8, 64, x[i]);
+    x86_update_code_key(cpu);   /* the masks may have changed (X86_KEY_SSE_TRAP) */
     return 0;
 }
 
@@ -358,4 +359,6 @@ const uam_helper_desc x86_helpers[X86_H__COUNT] = {
     H(X86_H_SHADOW,   "x86_shadow",   0, 0,  RW,  h_shadow),
     H(X86_H_STMXCSR,  "x86_stmxcsr",  0, 64, RW,  x86_h_stmxcsr),
     H(X86_H_LDMXCSR,  "x86_ldmxcsr",  1, 0,  RW,  x86_h_ldmxcsr),
+    H(X86_H_SSE_CHECK, "x86_sse_check", 0, 0, UAM_HELPER_READS_STATE | UAM_HELPER_MAY_FAULT,
+      x86_h_sse_check),
 };

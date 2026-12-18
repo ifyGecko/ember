@@ -920,7 +920,9 @@ static uam_status lifted_exec(uint64_t desc, uint64_t lin, bool has_imm, const c
                               unsigned k)
 {
     uint64_t end, at = lifted_place(desc, lin, has_imm, &end);
-    switch (lp_run(&lp, at, end)) {
+    const int r = lp_run(&lp, at, end);
+    uam_cpu_fp_fold(cpu);   /* MXCSR as the guest would read it */
+    switch (r) {
     case LP_DONE:
         return UAM_OK;
     case LP_FAULT:
@@ -1016,6 +1018,8 @@ static void run_insn(unsigned g, unsigned rc, unsigned env)
             wr(X86_OFF_XMM(reg) + 8, 64, p->d[1]);
         }
         wr(X86_OFF_MXCSR, 32, mx);
+        if (lifted >= 0)   /* as LDMXCSR keeps it: the unmasked cases' float on the helper */
+            x86_update_code_key(cpu);
         x86_set_rflags(cpu, fl);
         x86_st(cpu)->pend_valid = false;
         x86_st(cpu)->pend_vec = 0;

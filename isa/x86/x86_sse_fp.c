@@ -140,6 +140,21 @@ uint64_t x86_h_ldmxcsr(void *env, uint64_t v, uint64_t b, uint64_t c, uam_status
     (void)b; (void)c; (void)st;
     uam_cpu_fp_fold(cpu);
     uam_cpu_reg_write(cpu, X86_OFF_MXCSR, 32, (uint32_t)v);
+    x86_update_code_key(cpu);   /* the masks may have changed (X86_KEY_SSE_TRAP) */
+    return 0;
+}
+
+/* The checks the helper makes before an SSE instruction (x86_sse_ops.c), for a block's
+ * forms lifted to F ops: #UD under CR0.EM or without CR4.OSFXSR, #NM under CR0.TS. */
+uint64_t x86_h_sse_check(void *env, uint64_t a, uint64_t b, uint64_t c, uam_status *st)
+{
+    uam_cpu *cpu = env;
+    const x86_state *xs = x86_st(cpu);
+    (void)a; (void)b; (void)c;
+    if ((xs->cr0 & CR0_EM) || !(xs->cr4 & CR4_OSFXSR))
+        *st = x86_raise(cpu, X86_EXC_UD, false, 0);
+    else if (xs->cr0 & CR0_TS)
+        *st = x86_raise(cpu, X86_EXC_NM, false, 0);
     return 0;
 }
 
