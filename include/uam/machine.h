@@ -421,6 +421,16 @@ uam_status uam_machine_add_pass(uam_machine *m, const uam_pass *p);
 bool       uam_machine_remove_pass(uam_machine *m, const uam_pass *p);
 /* Every hart's statistics (uam_hart_get_stats), added up. */
 void       uam_machine_get_stats(const uam_machine *m, uam_exec_stats *out);
+/* Helper calls by helper, a diagnostic (uam-run's --stats): off by default, and then the
+ * executors pay one test per HELPER op. On (count_helpers true, for the harts placed;
+ * UAM_ERR_NOMEM if the counts cannot be allocated), every hart counts each HELPER op it
+ * executes, on the interpreter or the JIT; false drops the counts. helper_calls calls fn
+ * once per helper called at least once, with the counts of every hart of its ISA added up,
+ * in the order of the ISAs' helper tables. Not state: no snapshot holds them. */
+uam_status uam_machine_count_helpers(uam_machine *m, bool on);
+void       uam_machine_helper_calls(const uam_machine *m,
+                                    void (*fn)(void *ctx, const char *name, uint64_t calls),
+                                    void *ctx);
 /* Instructions every processor has retired (their icounts added up). */
 uint64_t   uam_machine_icount(const uam_machine *m);
 /* The processor running now (its index; 0 between runs and with one), for diagnostics

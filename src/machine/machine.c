@@ -517,6 +517,7 @@ static void hart_free(uam_hart *h)
     uam_brick_lines_free(&h->brick);
     uam_brick_ports_free(&h->brick);
     free(h->reg_spaces);   /* the spaces are the machine's */
+    free(h->helper_calls);
     free(h->name);
     free(h);
 }
@@ -1183,6 +1184,46 @@ bool uam_machine_remove_pass(uam_machine *m, const uam_pass *p)
     for (uint32_t i = 0; i < m->nharts; i++)
         any |= uam_exec_remove_pass(uam_machine_exec(m, i), p);
     return any;
+}
+
+uam_status uam_machine_count_helpers(uam_machine *m, bool on)
+{
+    for (uint32_t i = 0; i < m->nharts; i++) {
+        uam_hart *h = m->harts[i];
+        if (!on) {
+            free(h->helper_calls);
+            h->helper_calls = NULL;
+        } else if (!h->helper_calls && h->cpu->isa->helpers.count) {
+            h->helper_calls = calloc(h->cpu->isa->helpers.count, sizeof *h->helper_calls);
+            if (!h->helper_calls)
+                return UAM_ERR_NOMEM;
+        }
+    }
+    return UAM_OK;
+}
+
+void uam_machine_helper_calls(const uam_machine *m,
+                              void (*fn)(void *ctx, const char *name, uint64_t calls), void *ctx)
+{
+    for (uint32_t i = 0; i < m->nharts; i++) {
+        const uam_hart *h = m->harts[i];
+        const uam_helper_table *t = &h->cpu->isa->helpers;
+        if (!h->helper_calls)
+            continue;
+        bool seen_isa = false;   /* an earlier hart of the same table has reported it */
+        for (uint32_t j = 0; j < i && !seen_isa; j++)
+            seen_isa = m->harts[j]->helper_calls && m->harts[j]->cpu->isa->helpers.desc == t->desc;
+        if (seen_isa)
+            continue;
+        for (uint32_t k = 0; k < t->count; k++) {
+            uint64_t n = 0;
+            for (uint32_t j = i; j < m->nharts; j++)
+                if (m->harts[j]->helper_calls && m->harts[j]->cpu->isa->helpers.desc == t->desc)
+                    n += m->harts[j]->helper_calls[k];
+            if (n)
+                fn(ctx, t->desc[k].name ? t->desc[k].name : "?", n);
+        }
+    }
 }
 
 void uam_machine_get_stats(const uam_machine *m, uam_exec_stats *out)

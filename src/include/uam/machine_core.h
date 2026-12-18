@@ -48,6 +48,9 @@ struct uam_hart {
     uam_hart_caches caches;    /* uam_hart_set_caches; a kept hart's scope state
                                 * (cpu->dtlb_scope) is allocated at sealing */
     bool           unit_cost;  /* uam_hart_set_unit_cost */
+    /* uam_machine_count_helpers: HELPER ops executed, one count per entry of the ISA's
+     * helper table (NULL: not counting, the default). Not state. */
+    uint64_t      *helper_calls;
 };
 
 struct uam_space {             /* type "bus"; the machine's first is named "bus" */

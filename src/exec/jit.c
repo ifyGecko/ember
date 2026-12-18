@@ -14,6 +14,7 @@
  * loads, so linking one needs no such step.
  */
 #include "jit_impl.h"
+#include "uam/machine_core.h"
 
 #if !defined(UAM_JIT_HOST)
 
@@ -328,6 +329,8 @@ int jit_br_helper(uam_jit_ctx *jc, uint32_t id, uint64_t a, uint64_t b, uint64_t
         v[k] = args[k] & uam_mask(hd->arg_width[k]);
     uam_status st = UAM_OK;
     jc->cpu->insn_pc = jc->site->pc;
+    if (jc->cpu->hart && jc->cpu->hart->helper_calls)   /* uam_machine_count_helpers */
+        jc->cpu->hart->helper_calls[id]++;
     uint64_t r = hd->fn(jc->cpu, v[0], v[1], v[2], &st);
     chain_check(jc);
     if (st != UAM_OK)

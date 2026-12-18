@@ -21,6 +21,7 @@
 
 #include "uam/bus.h"
 #include "uam/exec.h"
+#include "uam/machine_core.h"
 
 #include "../ir/ir_eval.h"
 #include "execops.h"
@@ -232,6 +233,8 @@ uam_block_result INTERP_BLOCK(uam_cpu *cpu, const uam_block *blk,
             const uam_ref refs[3] = { in->a, in->b, in->c };
             for (unsigned k = 0; k < hd->n_args; k++)
                 args[k] = opnd(blk, t, refs[k], hd->arg_width[k]);
+            if (cpu->hart && cpu->hart->helper_calls)   /* uam_machine_count_helpers */
+                cpu->hart->helper_calls[in->aux]++;
             uam_status st = UAM_OK;
             uint64_t v = hd->fn(cpu, args[0], args[1], args[2], &st);
             if (st != UAM_OK)
