@@ -13,8 +13,10 @@
  * from it. Traps, status registers, integer results of an invalid conversion and the
  * estimate instructions stay in the module.
  *
- * Opt-in: the core is its own library (libuam-fp.a, inside libuam.a); a program that
- * calls none of it links none of it.
+ * The core is its own library (libuam-fp.a, inside libuam.a). The executor runs the F
+ * profile's ops (docs/uam-isa.md section 7.8) through its entry points (src/fp/fp_call.c),
+ * so a program that runs guest code links the arithmetic; one that does neither links none
+ * of it.
  */
 #ifndef UAM_FP_H
 #define UAM_FP_H
