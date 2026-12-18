@@ -456,6 +456,27 @@ static void f_put(ml *L, bool fr, bool dbl, unsigned n, uam_ref v)
         uam_put(L->b, 32, fpr_off32(fr, n), v, NONE);
 }
 
+/* C.cond.fmt cc, fs, ft: condition code cc (FCSR bit 23, then 25..31) set if the compare's
+ * outcome is one the condition names (bit 0 unordered, 1 equal, 2 less); bit 3 signalling.
+ * The compare reports INVALID, the only exception it raises, as the helper's Cause. */
+static void lift_compare(ml *L, uint32_t i, bool fr, bool D)
+{
+    const unsigned cond = i & 15, cc = (i >> 8) & 7, ft = (i >> 16) & 31, fs = (i >> 11) & 31;
+    const unsigned pos = cc ? 24 + cc : 23;
+    const uint32_t names = (cond & 1 ? 1u << UAM_FP_UN : 0) | (cond & 2 ? 1u << UAM_FP_EQ : 0)
+                         | (cond & 4 ? 1u << UAM_FP_LT : 0);
+    uam_ref k = uam_fop(L->b, UAM_OP_FCMP, D ? 64 : 32,
+                        UAM_F_REPORT | (cond & 8 ? UAM_F_SIGNALLING : 0),
+                        f_get(L, fr, D, fs), f_get(L, fr, D, ft), NONE);
+    uam_ref f = mips_bin(L, UAM_OP_AND, uam_get(L->b, 32, MIPS_FCSR_OFF), mips_imm(L, ~(1u << pos)));
+    if (names) {
+        uam_ref r = mips_bin(L, UAM_OP_LSHR, mips_imm(L, names), uam_unop(L->b, UAM_OP_ZEXT, 32, k));
+        r = mips_bin(L, UAM_OP_AND, r, mips_imm(L, 1));
+        f = mips_bin(L, UAM_OP_OR, f, mips_bin(L, UAM_OP_SHL, r, mips_imm(L, pos)));
+    }
+    uam_put(L->b, 32, MIPS_FCSR_OFF, f, NONE);
+}
+
 /* A COP1 S or D, W or L form on F ops; false: it stays on the helper. */
 static bool lift_fop(ml *L, uint32_t i, bool fr)
 {
@@ -498,7 +519,10 @@ static bool lift_fop(ml *L, uint32_t i, bool fr)
         uam_fop(L->b, UAM_OP_FCMP, 32, R, uam_imm(L->b, 0), uam_imm(L->b, 0), NONE);
         return true;
     default:
-        return false;
+        if (fn < 48 || ((i >> 6) & 3))   /* C.cond with nonzero bits 7:6 is reserved */
+            return false;
+        lift_compare(L, i, fr, D);
+        return true;
     }
 }
 
