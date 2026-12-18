@@ -66,9 +66,10 @@ FMTS = {'b32': B32, 'b64': B64, 'x80': X80}
 
 
 class Arch:
-    def __init__(self, name, nan, snan, tiny, imz, dnan):
+    def __init__(self, name, nan, snan, tiny, imz, dnan, den='any'):
         self.name, self.nan, self.snan, self.tiny, self.imz = name, nan, snan, tiny, imz
         self.dnan = dnan        # format name -> (se, m)
+        self.den = den          # when DENORMAL is reported: 'any' or 'yield' (uam_fp_den_rule)
 
 
 ARCHS = {
@@ -83,7 +84,7 @@ ARCHS = {
                     'x80': (0x7FFF, 0xC000000000000000)}),
     'sse': Arch('sse', 'first', 'ieee', 'after', 0,
                 {'b32': (0, 0xFFC00000), 'b64': (0, 0xFFF8000000000000),
-                 'x80': (0xFFFF, 0xC000000000000000)}),
+                 'x80': (0xFFFF, 0xC000000000000000)}, 'yield'),
     'x87': Arch('x87', 'x87', 'ieee', 'after', 0,
                 {'b32': (0, 0xFFC00000), 'b64': (0, 0xFFF8000000000000),
                  'x80': (0xFFFF, 0xC000000000000000)}),
@@ -869,7 +870,26 @@ def run(op, rf, f, arch, rm, A=ZV, B=ZV, Dd=ZV, prec=0, ftz=0, daz=0, wrap=0, ar
         R = op_quiet(arch, f, A)
     else:
         raise ValueError(op)
+    den_rule(c, op, f, A, B, Dd)
     emit(op, rf, f, arch, rm, c, args, A, B, Dd, R, x0, x1)
+
+
+# The float operands of each operation that reads any (by its letters in run()).
+FLOAT_OPERANDS = {'add': 2, 'sub': 2, 'mul': 2, 'div': 2, 'rem': 2, 'cmp': 2, 'minmax': 2,
+                  'fma': 3, 'fmas': 3, 'sqrt': 1, 'rint': 1, 'scaleb': 1, 'logb': 1,
+                  'sig': 1, 'cvt': 1, 'toi': 1}
+
+
+def den_rule(c, op, f, A, B, Dd):
+    """The arch's denormal rule over the operation just done: under 'yield' DENORMAL stays
+    only when no operand is a NaN, daz is off, neither INVALID nor DIVZERO was raised and
+    the result is not an integer (uam_fp_den_rule)."""
+    if c.arch.den == 'any' or not c.flags & DENORMAL:
+        return
+    ops = (A, B, Dd)[:FLOAT_OPERANDS.get(op, 0)]
+    if (op == 'toi' or c.daz or c.flags & (INVALID | DIVZERO)
+            or any(decode(f, v, c.arch).kind == 'nan' for v in ops)):
+        c.flags &= ~DENORMAL
 
 
 # ---- operands ----------------------------------------------------------------------------

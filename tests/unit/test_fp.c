@@ -527,17 +527,74 @@ static void check_spots(void)
          B32V(0x80000000), UAM_FP_MAX_X86), B32V(0x80000000), c, 0);
     c = ctx(&uam_fp_sse, UAM_FP_RNE);
     c.daz = 1;
-    SPOT("MINSS under DAZ: the subnormal read as zero", uam_fp_minmax(&c, UAM_FP_B32, B32V(0x00000001),
-         one32, UAM_FP_MIN_X86), B32V(0), c, UAM_FP_DENORMAL);
+    SPOT("MINSS under DAZ: the subnormal read as zero, no DENORMAL", uam_fp_minmax(&c, UAM_FP_B32,
+         B32V(0x00000001), one32, UAM_FP_MIN_X86), B32V(0), c, 0);
 
-    /* Denormal operands. */
+    /* Denormal operands, and the rule sets' denormal rules (uam_fp_arch.den). */
+    c = ctx(&uam_fp_ppc, UAM_FP_RNE);
+    c.daz = 1;
+    SPOT("DAZ: a subnormal operand is a zero, DENORMAL raised (DEN_ANY)", uam_fp_add(&c, UAM_FP_B64,
+         UAM_FP_B64, B64V(0x0000000000000001), B64V(0)), B64V(0), c, UAM_FP_DENORMAL);
     c = ctx(&uam_fp_sse, UAM_FP_RNE);
     c.daz = 1;
-    SPOT("DAZ: a subnormal operand is a zero, DENORMAL raised", uam_fp_add(&c, UAM_FP_B64, UAM_FP_B64,
-         B64V(0x0000000000000001), B64V(0)), B64V(0), c, UAM_FP_DENORMAL);
+    SPOT("DAZ: a subnormal operand is a zero, no DENORMAL (DEN_YIELD)", uam_fp_add(&c, UAM_FP_B64,
+         UAM_FP_B64, B64V(0x0000000000000001), B64V(0)), B64V(0), c, 0);
     c = ctx(&uam_fp_sse, UAM_FP_RNE);
     SPOT("a subnormal operand raises DENORMAL", uam_fp_add(&c, UAM_FP_B64, UAM_FP_B64,
          B64V(0x0000000000000001), one64), one64, c, UAM_FP_DENORMAL | UAM_FP_INEXACT);
+    {
+        const uam_fpv sub32 = B32V(0x00000001), qnan32 = B32V(0x7FC00000);
+        const uam_fpv sub64 = B64V(0x0000000000000001), zero64 = B64V(0);
+        const uam_fp_arch *const any[4] = { &uam_fp_mips, &uam_fp_ppc, &uam_fp_xtensa, &uam_fp_x87 };
+        for (unsigned k = 0; k < 4; k++)
+            CHECK(any[k]->den == UAM_FP_DEN_ANY, "%s: DEN_ANY", any[k]->name);
+        CHECK(uam_fp_sse.den == UAM_FP_DEN_YIELD, "sse: DEN_YIELD");
+        /* a NaN operand takes it away; under DEN_ANY it stays */
+        c = ctx(&uam_fp_sse, UAM_FP_RNE);
+        SPOT("DEN_YIELD: a NaN operand first", uam_fp_add(&c, UAM_FP_B32, UAM_FP_B32, sub32, qnan32),
+             B32V(0x7FC00000), c, 0);
+        c = ctx(&uam_fp_ppc, UAM_FP_RNE);
+        SPOT("DEN_ANY: with a NaN operand", uam_fp_add(&c, UAM_FP_B32, UAM_FP_B32, sub32, qnan32),
+             B32V(0x7FC00000), c, UAM_FP_DENORMAL);
+        /* so do an invalid operation and a division by zero */
+        c = ctx(&uam_fp_sse, UAM_FP_RNE);
+        SPOT("DEN_YIELD: the square root of a negative subnormal is invalid", uam_fp_sqrt(&c,
+             UAM_FP_B64, UAM_FP_B64, B64V(0x8000000000000001)), B64V(0xFFF8000000000000), c,
+             INV(UAM_FP_INV_SQRT));
+        c = ctx(&uam_fp_sse, UAM_FP_RNE);
+        SPOT("DEN_YIELD: a subnormal over zero divides by zero", uam_fp_div(&c, UAM_FP_B64,
+             UAM_FP_B64, sub64, zero64), B64V(0x7FF0000000000000), c, UAM_FP_DIVZERO);
+        c = ctx(&uam_fp_x87, UAM_FP_RNE);
+        SPOT("DEN_ANY: a subnormal over zero", uam_fp_div(&c, UAM_FP_B64, UAM_FP_B64, sub64,
+             zero64), B64V(0x7FF0000000000000), c, UAM_FP_DIVZERO | UAM_FP_DENORMAL);
+        /* a conversion to an integer never reports it */
+        c = ctx(&uam_fp_sse, UAM_FP_RNE);
+        CHECK(uam_fp_to_int(&c, UAM_FP_B32, sub32, 32, true, UAM_FP_RNE, 0) == 0
+              && c.flags == UAM_FP_INEXACT, "DEN_YIELD: to an integer, no DENORMAL");
+        c = ctx(&uam_fp_ppc, UAM_FP_RNE);
+        CHECK(uam_fp_to_int(&c, UAM_FP_B32, sub32, 32, true, UAM_FP_RNE, 0) == 0
+              && c.flags == (UAM_FP_INEXACT | UAM_FP_DENORMAL), "DEN_ANY: to an integer");
+        /* compares: an unordered one takes it away, an ordered one keeps it */
+        c = ctx(&uam_fp_sse, UAM_FP_RNE);
+        CHECK(uam_fp_compare(&c, UAM_FP_B32, sub32, qnan32, false) == UAM_FP_UN && c.flags == 0,
+              "DEN_YIELD: an unordered compare");
+        c = ctx(&uam_fp_sse, UAM_FP_RNE);
+        CHECK(uam_fp_compare(&c, UAM_FP_B32, sub32, one32, false) == UAM_FP_LT
+              && c.flags == UAM_FP_DENORMAL, "DEN_YIELD: an ordered compare");
+        c = ctx(&uam_fp_xtensa, UAM_FP_RNE);
+        CHECK(uam_fp_compare(&c, UAM_FP_B32, sub32, qnan32, false) == UAM_FP_UN
+              && c.flags == UAM_FP_DENORMAL, "DEN_ANY: an unordered compare");
+        /* the rule is per operation: what the word held stays, a later operation's own
+         * DENORMAL is still dropped */
+        c = ctx(&uam_fp_sse, UAM_FP_RNE);
+        c.flags = UAM_FP_DENORMAL | UAM_FP_INEXACT;
+        SPOT("DEN_YIELD: the word's DENORMAL stays", uam_fp_add(&c, UAM_FP_B32, UAM_FP_B32, sub32,
+             qnan32), B32V(0x7FC00000), c, UAM_FP_DENORMAL | UAM_FP_INEXACT);
+        c = ctx(&uam_fp_sse, UAM_FP_RNE);
+        (void)uam_fp_add(&c, UAM_FP_B32, UAM_FP_B32, sub32, qnan32);
+        (void)uam_fp_mul(&c, UAM_FP_B32, UAM_FP_B32, one32, one32);
+        CHECK(c.flags == 0, "DEN_YIELD: two operations, no DENORMAL");
+    }
 
     /* Integral values, scaling, exponent, significand. */
     c = ctx(&uam_fp_x87, UAM_FP_RNE);

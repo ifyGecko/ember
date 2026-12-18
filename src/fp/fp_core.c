@@ -536,8 +536,8 @@ UAM_FPI_INLINE bool add_short(uam_fp_ctx *c, uam_fp_fmt f, uint64_t x, uint64_t 
                                out);
 }
 
-static uam_fpv addsub(uam_fp_ctx *c, uam_fp_fmt rf, uam_fp_fmt f, uam_fpv a, uam_fpv b,
-                      bool subtract)
+static uam_fpv addsub_op(uam_fp_ctx *c, uam_fp_fmt rf, uam_fp_fmt f, uam_fpv a, uam_fpv b,
+                         bool subtract)
 {
     uam_fpi_unp u[2];
     unpack(c, f, a, &u[0]);
@@ -562,6 +562,16 @@ static uam_fpv addsub(uam_fp_ctx *c, uam_fp_fmt rf, uam_fp_fmt f, uam_fpv a, uam
     if (u[1].cls == UAM_FPI_ZERO)
         return uam_fpi_round(c, rf, p, an, u[0].exp, u[0].sig);
     return sum_fin(c, rf, p, u[0], an, u[1], bn, 0);
+}
+
+/* The slow path, under the arch's denormal rule (uam_fpi_den_begin). */
+static uam_fpv addsub(uam_fp_ctx *c, uam_fp_fmt rf, uam_fp_fmt f, uam_fpv a, uam_fpv b,
+                      bool subtract)
+{
+    const uint32_t saved = uam_fpi_den_begin(c);
+    const uam_fpv r = addsub_op(c, rf, f, a, b, subtract);
+    UAM_FPI_DEN_END(c, saved, uam_fpi_isnan(f, a) || uam_fpi_isnan(f, b));
+    return r;
 }
 
 static UAM_FPI_NOINLINE uam_fpv addsub_b32(uam_fp_ctx *c, uam_fpv a, uam_fpv b,
@@ -655,7 +665,7 @@ UAM_FPI_INLINE bool mul_short(uam_fp_ctx *c, uam_fp_fmt f, uint64_t x, uint64_t 
     return uam_fpi_round_short(c, f, ((x ^ y) >> uam_fpi_sb(f)) & 1, be, s, out);
 }
 
-static uam_fpv mul_any(uam_fp_ctx *c, uam_fp_fmt rf, uam_fp_fmt f, uam_fpv a, uam_fpv b)
+static uam_fpv mul_op(uam_fp_ctx *c, uam_fp_fmt rf, uam_fp_fmt f, uam_fpv a, uam_fpv b)
 {
     uam_fpi_unp u[2];
     unpack(c, f, a, &u[0]);
@@ -676,6 +686,14 @@ static uam_fpv mul_any(uam_fp_ctx *c, uam_fp_fmt rf, uam_fp_fmt f, uam_fpv a, ua
     int32_t exp;
     uam_fpi_u128 P = product(&u[0], &u[1], &exp);
     return uam_fpi_round(c, rf, uam_fpi_prec(c, rf), neg, exp, P);
+}
+
+static uam_fpv mul_any(uam_fp_ctx *c, uam_fp_fmt rf, uam_fp_fmt f, uam_fpv a, uam_fpv b)
+{
+    const uint32_t saved = uam_fpi_den_begin(c);
+    const uam_fpv r = mul_op(c, rf, f, a, b);
+    UAM_FPI_DEN_END(c, saved, uam_fpi_isnan(f, a) || uam_fpi_isnan(f, b));
+    return r;
 }
 
 static UAM_FPI_NOINLINE uam_fpv mul_b32(uam_fp_ctx *c, uam_fpv a, uam_fpv b)
@@ -732,7 +750,7 @@ UAM_FPI_INLINE bool div_short(uam_fp_ctx *c, uam_fp_fmt f, uint64_t x, uint64_t 
     return uam_fpi_round_short(c, f, neg, e - (int32_t)n, q << n, out);
 }
 
-static uam_fpv div_any(uam_fp_ctx *c, uam_fp_fmt rf, uam_fp_fmt f, uam_fpv a, uam_fpv b)
+static uam_fpv div_op(uam_fp_ctx *c, uam_fp_fmt rf, uam_fp_fmt f, uam_fpv a, uam_fpv b)
 {
     uam_fpi_unp u[2];
     unpack(c, f, a, &u[0]);
@@ -776,6 +794,14 @@ static uam_fpv div_any(uam_fp_ctx *c, uam_fp_fmt rf, uam_fp_fmt f, uam_fpv a, ua
     uint64_t q2 = uam_fpi_div128(r1, 0, B, &r2);
     uam_fpi_u128 Q = uam_fpi_u128_make(q1, q2 | (r2 != 0));
     return uam_fpi_round(c, rf, uam_fpi_prec(c, rf), neg, exp, Q);
+}
+
+static uam_fpv div_any(uam_fp_ctx *c, uam_fp_fmt rf, uam_fp_fmt f, uam_fpv a, uam_fpv b)
+{
+    const uint32_t saved = uam_fpi_den_begin(c);
+    const uam_fpv r = div_op(c, rf, f, a, b);
+    UAM_FPI_DEN_END(c, saved, uam_fpi_isnan(f, a) || uam_fpi_isnan(f, b));
+    return r;
 }
 
 static UAM_FPI_NOINLINE uam_fpv div_b32(uam_fp_ctx *c, uam_fpv a, uam_fpv b)
@@ -866,7 +892,7 @@ UAM_FPI_INLINE bool sqrt_short(uam_fp_ctx *c, uam_fp_fmt f, uint64_t x, uint64_t
     return uam_fpi_round_short(c, f, false, 54 + k / 2 - 28 + uam_fpi_bias(f), s, out);
 }
 
-static uam_fpv sqrt_any(uam_fp_ctx *c, uam_fp_fmt rf, uam_fp_fmt f, uam_fpv a)
+static uam_fpv sqrt_op(uam_fp_ctx *c, uam_fp_fmt rf, uam_fp_fmt f, uam_fpv a)
 {
     uam_fpi_unp u;
     unpack(c, f, a, &u);
@@ -925,6 +951,14 @@ static uam_fpv sqrt_any(uam_fp_ctx *c, uam_fp_fmt rf, uam_fp_fmt f, uam_fpv a)
     sig.lo |= !uam_fpi_is0(rem);
     int32_t exp = (u.exp - (odd ? 1 : 0)) / 2;
     return uam_fpi_round(c, rf, uam_fpi_prec(c, rf), false, exp, sig);
+}
+
+static uam_fpv sqrt_any(uam_fp_ctx *c, uam_fp_fmt rf, uam_fp_fmt f, uam_fpv a)
+{
+    const uint32_t saved = uam_fpi_den_begin(c);
+    const uam_fpv r = sqrt_op(c, rf, f, a);
+    UAM_FPI_DEN_END(c, saved, uam_fpi_isnan(f, a));
+    return r;
 }
 
 static UAM_FPI_NOINLINE uam_fpv sqrt_b32(uam_fp_ctx *c, uam_fpv a)
@@ -1038,8 +1072,8 @@ UAM_FPI_INLINE bool fma_short(uam_fp_ctx *c, uam_fp_fmt f, uint64_t x, uint64_t 
     return true;
 }
 
-static uam_fpv fma_any(uam_fp_ctx *c, uam_fp_fmt rf, uam_fp_fmt f, uam_fpv a, uam_fpv b,
-                       uam_fpv d, unsigned neg, int32_t scale)
+static uam_fpv fma_op(uam_fp_ctx *c, uam_fp_fmt rf, uam_fp_fmt f, uam_fpv a, uam_fpv b,
+                      uam_fpv d, unsigned neg, int32_t scale)
 {
     if (f == UAM_FP_X80)
         return uam_fpi_invalid(c, rf, UAM_FP_INV_UNSUP);
@@ -1096,6 +1130,15 @@ static uam_fpv fma_any(uam_fp_ctx *c, uam_fp_fmt rf, uam_fp_fmt f, uam_fpv a, ua
     }
     if (neg & UAM_FP_NEG_RESULT)        /* every NaN result returned above */
         r = uam_fp_neg(rf, r);
+    return r;
+}
+
+static uam_fpv fma_any(uam_fp_ctx *c, uam_fp_fmt rf, uam_fp_fmt f, uam_fpv a, uam_fpv b,
+                       uam_fpv d, unsigned neg, int32_t scale)
+{
+    const uint32_t saved = uam_fpi_den_begin(c);
+    const uam_fpv r = fma_op(c, rf, f, a, b, d, neg, scale);
+    UAM_FPI_DEN_END(c, saved, uam_fpi_isnan(f, a) || uam_fpi_isnan(f, b) || uam_fpi_isnan(f, d));
     return r;
 }
 

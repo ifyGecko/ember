@@ -54,7 +54,8 @@ enum uam_fp_rm { UAM_FP_RNE, UAM_FP_RTZ, UAM_FP_RUP, UAM_FP_RDN, UAM_FP_RMM };
 #define UAM_FP_TINY       (1u << 5)   /* a nonzero result tiny by the arch's rule, exact or not */
 #define UAM_FP_ROUNDED_UP (1u << 6)   /* |delivered result| > |exact result| (PowerPC FR, x87 C1) */
 #define UAM_FP_DENORMAL   (1u << 7)   /* an operand was subnormal (or an x80 pseudo-denormal),
-                                       * before denormals-are-zero */
+                                       * before denormals-are-zero; when, by the arch's
+                                       * denormal rule (uam_fp_arch.den) */
 /* The causes of INVALID, each set together with it. */
 #define UAM_FP_INV_SNAN   (1u << 8)   /* a signalling NaN operand */
 #define UAM_FP_INV_ISI    (1u << 9)   /* inf - inf (an add, a subtract, a fused sum) */
@@ -85,6 +86,14 @@ enum uam_fp_snan_rule {
     UAM_FP_SNAN_LEGACY, /* the top fraction bit set means signalling (MIPS legacy NaNs) */
     UAM_FP_SNAN_NONE,   /* no NaN signals: every NaN is quiet */
 };
+enum uam_fp_den_rule {
+    UAM_FP_DEN_ANY,     /* DENORMAL for every operation with a subnormal operand, under
+                         * denormals-are-zero too, whatever else it raises */
+    UAM_FP_DEN_YIELD,   /* DENORMAL only where nothing that takes precedence over a denormal
+                         * operand is there: not under denormals-are-zero, not when an
+                         * operand is a NaN, not when the operation raises INVALID or
+                         * DIVZERO, never for a conversion to an integer (x86 SSE MXCSR.DE) */
+};
 enum uam_fp_tiny_rule {
     UAM_FP_TINY_BEFORE, /* tiny: the exact result is nonzero and below the smallest normal */
     UAM_FP_TINY_AFTER,  /* tiny: rounded to the result's precision with an unbounded
@@ -103,6 +112,8 @@ typedef struct uam_fp_arch {
                          * INVALID|INV_IMZ even when the addend is a NaN (quiet or
                          * signalling); the result is still the NaN the rule picks */
     uam_fpv  dnan[3];   /* the default NaN of each format, by uam_fp_fmt */
+    uint8_t  den;       /* enum uam_fp_den_rule: when an operation reports DENORMAL; the rule
+                         * holds per operation, so a DENORMAL already in the flag word stays */
 } uam_fp_arch;
 
 extern const uam_fp_arch uam_fp_mips;    /* MIPS32 release 2 CP1, legacy NaNs */
@@ -136,7 +147,7 @@ typedef struct uam_fp_ctx {
                          * format's */
     uint8_t  ftz;       /* enum uam_fp_ftz_rule */
     uint8_t  daz;       /* a subnormal operand (an x80 pseudo-denormal too) is read as a zero
-                         * of its sign; DENORMAL is still raised */
+                         * of its sign; DENORMAL is still raised under UAM_FP_DEN_ANY */
     uint8_t  wrap;      /* UAM_FP_WRAP_*: on an overflow (underflow) so enabled, deliver the
                          * result scaled by 2^-k (2^k) and rounded to the full range: k = 192,
                          * 1536, 24576 for binary32, binary64, x80 (IEEE 754-1985 7.3/7.4) */

@@ -290,6 +290,47 @@ static inline int32_t uam_fpi_clamp(int64_t n)
 #define UAM_FPI_NOINLINE
 #endif
 
+/*
+ * The arch's denormal rule (uam_fp_arch.den) over one operation. Only the slow paths read
+ * an operand as subnormal, so only they apply it: under UAM_FP_DEN_ANY the two calls do
+ * nothing; otherwise the operation runs on a cleared flag word (so that what it raised is
+ * seen apart from what the word held), and its DENORMAL is dropped when an operand is a
+ * NaN (`quiet`, which also says "an integer result"), under daz, or when it raised INVALID
+ * or DIVZERO; the word then gets back what it held. `quiet` is evaluated only under the
+ * rule.
+ */
+UAM_FPI_INLINE uint32_t uam_fpi_den_begin(uam_fp_ctx *c)
+{
+    const uint32_t saved = c->flags;
+    if (c->arch->den != UAM_FP_DEN_ANY)
+        c->flags = 0;
+    return saved;
+}
+
+UAM_FPI_INLINE void uam_fpi_den_apply(uam_fp_ctx *c, uint32_t saved, bool quiet)
+{
+    uint32_t f = c->flags;
+    if (quiet || c->daz || (f & (UAM_FP_INVALID | UAM_FP_DIVZERO)))
+        f &= ~UAM_FP_DENORMAL;
+    c->flags = saved | f;
+}
+
+#define UAM_FPI_DEN_END(c, saved, quiet)                                                \
+    do {                                                                                \
+        if ((c)->arch->den != UAM_FP_DEN_ANY)                                           \
+            uam_fpi_den_apply((c), (saved), (quiet));                                   \
+    } while (0)
+
+/* Whether a value of f is a NaN (an x80 pseudo-NaN too). */
+UAM_FPI_INLINE bool uam_fpi_isnan(uam_fp_fmt f, uam_fpv a)
+{
+    if (f == UAM_FP_B32)
+        return (a.m & 0x7FFFFFFFu) > 0x7F800000u;
+    if (f == UAM_FP_B64)
+        return (a.m & ~(UINT64_C(1) << 63)) > UINT64_C(0x7FF0000000000000);
+    return (a.se & 0x7FFFu) == 0x7FFFu && (a.m << 1) != 0;
+}
+
 UAM_FPI_INLINE unsigned uam_fpi_fb(uam_fp_fmt f)    { return f == UAM_FP_B32 ? 23 : 52; }
 UAM_FPI_INLINE unsigned uam_fpi_sb(uam_fp_fmt f)    { return f == UAM_FP_B32 ? 31 : 63; }
 UAM_FPI_INLINE uint64_t uam_fpi_emask(uam_fp_fmt f) { return f == UAM_FP_B32 ? 0xFF : 0x7FF; }

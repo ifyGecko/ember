@@ -379,7 +379,7 @@ static uam_fpv zero(bool neg) { return uam_fpi_zero(X80, neg); }
 static uam_fpv inf(bool neg)  { return uam_fpi_inf(X80, neg); }
 
 /* y log2 x of operands already read, x positive finite, y finite nonzero or not. */
-uam_fpv uam_fp_x80_ylog2x(uam_fp_ctx *c, uam_fpv y, uam_fpv x)
+static uam_fpv x80_ylog2x_op(uam_fp_ctx *c, uam_fpv y, uam_fpv x)
 {
     uam_fpi_unp u[2];
     uam_fpi_unpack(c, X80, y, &u[0]);
@@ -425,7 +425,15 @@ uam_fpv uam_fp_x80_ylog2x(uam_fp_ctx *c, uam_fpv y, uam_fpv x)
     return w_round(c, w_mul(l, w_of(uy)));
 }
 
-uam_fpv uam_fp_x80_ylog2xp1(uam_fp_ctx *c, uam_fpv y, uam_fpv x)
+uam_fpv uam_fp_x80_ylog2x(uam_fp_ctx *c, uam_fpv y, uam_fpv x)
+{
+    const uint32_t saved = uam_fpi_den_begin(c);
+    const uam_fpv r = x80_ylog2x_op(c, y, x);
+    UAM_FPI_DEN_END(c, saved, uam_fpi_isnan(X80, y) || uam_fpi_isnan(X80, x));
+    return r;
+}
+
+static uam_fpv x80_ylog2xp1_op(uam_fp_ctx *c, uam_fpv y, uam_fpv x)
 {
     uam_fpi_unp u[2];
     uam_fpi_unpack(c, X80, y, &u[0]);
@@ -478,9 +486,17 @@ uam_fpv uam_fp_x80_ylog2xp1(uam_fp_ctx *c, uam_fpv y, uam_fpv x)
     return w_round(c, w_mul(log2_wide(z), w_of(uy)));
 }
 
+uam_fpv uam_fp_x80_ylog2xp1(uam_fp_ctx *c, uam_fpv y, uam_fpv x)
+{
+    const uint32_t saved = uam_fpi_den_begin(c);
+    const uam_fpv r = x80_ylog2xp1_op(c, y, x);
+    UAM_FPI_DEN_END(c, saved, uam_fpi_isnan(X80, y) || uam_fpi_isnan(X80, x));
+    return r;
+}
+
 /* ---- 2^x - 1 ------------------------------------------------------------------------- */
 
-uam_fpv uam_fp_x80_exp2m1(uam_fp_ctx *c, uam_fpv x)
+static uam_fpv x80_exp2m1_op(uam_fp_ctx *c, uam_fpv x)
 {
     uam_fpi_unp u;
     uam_fpi_unpack(c, X80, x, &u);
@@ -530,6 +546,14 @@ uam_fpv uam_fp_x80_exp2m1(uam_fp_ctx *c, uam_fpv x)
     return w_round(c, w_add(A, w_int(true, 1)));
 }
 
+uam_fpv uam_fp_x80_exp2m1(uam_fp_ctx *c, uam_fpv x)
+{
+    const uint32_t saved = uam_fpi_den_begin(c);
+    const uam_fpv r = x80_exp2m1_op(c, x);
+    UAM_FPI_DEN_END(c, saved, uam_fpi_isnan(X80, x));
+    return r;
+}
+
 /* ---- atan2 ----------------------------------------------------------------------------- */
 
 /* atan t, 0 < t <= 1. */
@@ -551,7 +575,7 @@ static wide atan_w(wide t)
     return w_add(w_fix(false, ELEM_ATAN_T[j], 128), atan_small(d));
 }
 
-uam_fpv uam_fp_x80_atan2(uam_fp_ctx *c, uam_fpv y, uam_fpv x)
+static uam_fpv x80_atan2_op(uam_fp_ctx *c, uam_fpv y, uam_fpv x)
 {
     uam_fpi_unp u[2];
     uam_fpi_unpack(c, X80, y, &u[0]);
@@ -601,6 +625,14 @@ uam_fpv uam_fp_x80_atan2(uam_fp_ctx *c, uam_fpv y, uam_fpv x)
     }
     a.neg = yn;
     return w_round(c, a);
+}
+
+uam_fpv uam_fp_x80_atan2(uam_fp_ctx *c, uam_fpv y, uam_fpv x)
+{
+    const uint32_t saved = uam_fpi_den_begin(c);
+    const uam_fpv r = x80_atan2_op(c, y, x);
+    UAM_FPI_DEN_END(c, saved, uam_fpi_isnan(X80, y) || uam_fpi_isnan(X80, x));
+    return r;
 }
 
 /* ---- sin, cos, tan ----------------------------------------------------------------- */
@@ -720,7 +752,7 @@ static bool trig_operand(uam_fp_ctx *c, uam_fpv x, uam_fpi_unp *u, bool *range, 
     return u->cls == UAM_FPI_FIN;                                 /* a zero: the caller's */
 }
 
-uam_fpv uam_fp_x80_tan(uam_fp_ctx *c, uam_fpv x, bool *range)
+static uam_fpv x80_tan_op(uam_fp_ctx *c, uam_fpv x, bool *range)
 {
     uam_fpi_unp u;
     uam_fpv r;
@@ -746,7 +778,15 @@ uam_fpv uam_fp_x80_tan(uam_fp_ctx *c, uam_fpv x, bool *range)
     return w_round(c, v);
 }
 
-void uam_fp_x80_sincos(uam_fp_ctx *c, uam_fpv x, uam_fpv *s, uam_fpv *co, bool *range)
+uam_fpv uam_fp_x80_tan(uam_fp_ctx *c, uam_fpv x, bool *range)
+{
+    const uint32_t saved = uam_fpi_den_begin(c);
+    const uam_fpv r = x80_tan_op(c, x, range);
+    UAM_FPI_DEN_END(c, saved, uam_fpi_isnan(X80, x));
+    return r;
+}
+
+static void x80_sincos_op(uam_fp_ctx *c, uam_fpv x, uam_fpv *s, uam_fpv *co, bool *range)
 {
     uam_fpi_unp u;
     uam_fpv r;
@@ -790,4 +830,11 @@ void uam_fp_x80_sincos(uam_fp_ctx *c, uam_fpv x, uam_fpv *s, uam_fpv *co, bool *
         }
         *co = w_round(c, v);
     }
+}
+
+void uam_fp_x80_sincos(uam_fp_ctx *c, uam_fpv x, uam_fpv *s, uam_fpv *co, bool *range)
+{
+    const uint32_t saved = uam_fpi_den_begin(c);
+    x80_sincos_op(c, x, s, co, range);
+    UAM_FPI_DEN_END(c, saved, uam_fpi_isnan(X80, x));
 }
