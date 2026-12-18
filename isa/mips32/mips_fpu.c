@@ -6,9 +6,12 @@
  *
  * Status.FR selects the register model (lift-time, from cpu->priv): with FR = 1 a
  * 64-bit FPR per register; with FR = 0 32-bit registers, a binary64 in an even/odd
- * pair (mips.h has the layout). Loads, stores and moves are lifted inline; every
- * arithmetic, conversion and compare instruction is one helper that reads its
- * operands from the register file and writes its result and FCSR.
+ * pair (mips.h has the layout). Loads, stores and moves are lifted inline. While no FCSR
+ * Enable is set, the arithmetic, conversion and compare instructions are lifted to F ops
+ * (the IR's F profile, below: the same core under the same rules), whose flags reach FCSR
+ * through the hart's accumulator and the fold (mips_fp_fold); the rest, and every form
+ * while an Enable is set, is one helper that reads its operands from the register file and
+ * writes its result and FCSR.
  *
  * Arithmetic, conversions and compares compute on the software floating-point core
  * (uam/fp.h) with the MIPS rules (uam_fp_mips): NaNs use the legacy encoding (quiet =
@@ -483,6 +486,16 @@ static bool lift_fop(ml *L, uint32_t i, bool fr)
     const unsigned fmt = (i >> 21) & 31, ft = (i >> 16) & 31, fs = (i >> 11) & 31;
     const unsigned fd = (i >> 6) & 31, fn = i & 0x3F;
     const uint32_t R = UAM_F_REPORT;
+    if (fmt == 20 || fmt == 21) {   /* CVT.S.W CVT.D.W CVT.S.L CVT.D.L */
+        if (fn != 32 && fn != 33)
+            return false;
+        const bool L64 = fmt == 21;
+        f_put(L, fr, fn == 33, fd,
+              uam_fop(L->b, UAM_OP_FFROMI, fn == 33 ? 64 : 32,
+                      R | UAM_F_SIGNED | (L64 ? UAM_F_I64 : 0), f_get(L, fr, L64, fs), NONE,
+                      f_env(L)));
+        return true;
+    }
     if (fmt != 16 && fmt != 17)
         return false;
     const bool D = fmt == 17;
@@ -513,6 +526,31 @@ static bool lift_fop(ml *L, uint32_t i, bool fr)
         f_put(L, fr, D, fd, uam_select(L->b, w, nan, uam_imm(L->b, D ? D_DEFAULT_NAN : S_DEFAULT_NAN), v));
         return true;
     }
+    case 8: case 9: case 10: case 11:     /* ROUND TRUNC CEIL FLOOR .L */
+    case 12: case 13: case 14: case 15:   /* ... .W */
+    case 36: case 37: {                   /* CVT.L CVT.W in FCSR.RM */
+        /* Signed; an invalid conversion gives 2^31-1 (2^63-1). The four fixed modes are
+         * FCSR.RM's order, the core's (f_env). */
+        const bool l = fn >= 36 ? fn == 37 : fn < 12;
+        uam_ref env = fn >= 36 ? f_env(L) : uam_imm(L->b, fn & 3);
+        uam_ref inv = uam_imm(L->b, l ? UINT64_C(0x7FFFFFFFFFFFFFFF) : 0x7FFFFFFFu);
+        f_put(L, fr, l, fd, uam_fop(L->b, UAM_OP_FTOI, w,
+                                     R | UAM_F_SIGNED | UAM_F_INVCONST | (l ? UAM_F_I64 : 0),
+                                     f_get(L, fr, D, fs), inv, env));
+        return true;
+    }
+    case 32: /* CVT.S.D */
+        if (!D)
+            return false;
+        f_put(L, fr, false, fd, uam_fop(L->b, UAM_OP_FCVT, 64, R, f_get(L, fr, true, fs), NONE,
+                                         f_env(L)));
+        return true;
+    case 33: /* CVT.D.S: exact, but a signalling NaN is invalid (the default NaN) */
+        if (D)
+            return false;
+        f_put(L, fr, true, fd, uam_fop(L->b, UAM_OP_FCVT, 32, R, f_get(L, fr, false, fs), NONE,
+                                        f_env(L)));
+        return true;
     case 6: /* MOV: Cause cleared, as by an operation that raised nothing (a compare of
              * two zeros, reporting) */
         f_put(L, fr, D, fd, f_get(L, fr, D, fs));
