@@ -351,6 +351,9 @@ lift_result mips_lift_fpu(ml *L, uint32_t i);
 uint64_t mips_fpu_op(void *env, uint64_t insn, uint64_t b, uint64_t c, uam_status *st);
 uint64_t mips_cfc1(void *env, uint64_t fs, uint64_t b, uint64_t c, uam_status *st);
 uint64_t mips_ctc1(void *env, uint64_t fs, uint64_t v, uint64_t c, uam_status *st);
+/* The F profile's fold (uam_isa.fp_fold): the flags of the hart's F ops into FCSR's Flags
+ * and Cause; both words cleared. */
+void     mips_fp_fold(uam_cpu *cpu);
 
 /* mips_dsp.c: the DSP ASE in MIPS32 encoding (SPECIAL3 and REGIMM BPOSGE32 aside). */
 lift_result mips_lift_dsp(ml *L, uint32_t i);

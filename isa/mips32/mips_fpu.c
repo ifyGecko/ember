@@ -62,6 +62,8 @@ static uint64_t get_d(uam_cpu *cpu, unsigned n) { return uam_cpu_reg_read(cpu, f
 static void set_s(uam_cpu *cpu, unsigned n, uint32_t v) { uam_cpu_reg_write(cpu, fpr_off32(fr64(cpu), n), 32, v); }
 static void set_d(uam_cpu *cpu, unsigned n, uint64_t v) { uam_cpu_reg_write(cpu, fpr_off64(fr64(cpu), n), 64, v); }
 
+/* FCSR as it stands in the register file: the helpers below fold the F ops' flags into it
+ * first (mips_fp_fold), where they enter. */
 static uint32_t fcsr(uam_cpu *cpu) { return (uint32_t)uam_cpu_reg_read(cpu, MIPS_FCSR_OFF, 32); }
 static void set_fcsr(uam_cpu *cpu, uint32_t v) { uam_cpu_reg_write(cpu, MIPS_FCSR_OFF, 32, v); }
 
@@ -89,6 +91,23 @@ static unsigned x_of(uint32_t fl, uint32_t f)
     return (fl & UAM_FP_INVALID ? X_V : 0) | (fl & UAM_FP_DIVZERO ? X_Z : 0)
          | (fl & UAM_FP_OVERFLOW ? X_O : 0) | (fl & UAM_FP_INEXACT ? X_I : 0)
          | ((fl & UAM_FP_UNDERFLOW) || ((fl & UAM_FP_TINY) && (FCSR_ENABLES(f) & X_U)) ? X_U : 0);
+}
+
+/* The F profile's fold (uam_isa.fp_fold): the exceptions of the flags the hart's F ops
+ * accumulated (cpu->fp.acc) ORed into FCSR.Flags, and Cause replaced by those of the last
+ * reporting F op (cpu->fp.last, when one ran), each mapped as the helper maps an
+ * operation's (x_of); both words cleared. F ops run only while no Enable is set (the code
+ * key's MIPS_KEY_FPTRAP), so nothing they raise traps. */
+void mips_fp_fold(uam_cpu *cpu)
+{
+    const uint32_t acc = cpu->fp.acc, last = cpu->fp.last;
+    cpu->fp.acc = cpu->fp.last = 0;
+    const uint32_t f0 = fcsr(cpu);
+    uint32_t f = f0 | (uint32_t)x_of(acc, f0) << 2;
+    if (last & UAM_FP_LAST_SET)
+        f = (f & ~FCSR_CAUSE_MASK) | (uint32_t)x_of(last, f0) << 12;
+    if (f != f0)
+        set_fcsr(cpu, f);
 }
 
 enum dop { OP_ADD, OP_SUB, OP_MUL, OP_DIV, OP_SQRT };
@@ -238,6 +257,7 @@ uint64_t mips_fpu_op(void *env, uint64_t insn, uint64_t b, uint64_t c, uam_statu
     (void)b; (void)c;
     uam_cpu *cpu = env;
     uint32_t i = (uint32_t)insn;
+    uam_cpu_fp_fold(cpu);   /* FCSR as the guest reads it, the Cause this one replaces */
     if ((i >> 26) == 0x13)
         return cop1x(cpu, i, st);
 
@@ -356,6 +376,7 @@ uint64_t mips_cfc1(void *env, uint64_t fs, uint64_t b, uint64_t c, uam_status *s
 {
     (void)b; (void)c; (void)st;
     uam_cpu *cpu = env;
+    uam_cpu_fp_fold(cpu);   /* FCSR as the guest reads it */
     uint32_t f = fcsr(cpu);
     switch ((unsigned)fs) {
     case 0:  return mips_st(cpu)->cfg.fir;
@@ -371,6 +392,7 @@ uint64_t mips_ctc1(void *env, uint64_t fs, uint64_t v64, uint64_t c, uam_status 
 {
     (void)c;
     uam_cpu *cpu = env;
+    uam_cpu_fp_fold(cpu);   /* first, so that a flag or Cause bit the write clears stays clear */
     uint32_t f = fcsr(cpu), v = (uint32_t)v64;
     switch ((unsigned)fs) {
     case 25: f = (f & ~0xFE800000u) | ((v & 0xFEu) << 24) | ((v & 1u) << 23); break;

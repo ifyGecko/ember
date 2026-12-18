@@ -985,6 +985,8 @@ static uam_status break_run(void *ctx, uam_block *blk)
     return uam_block_insert(blk, &at, &t, 1);
 }
 
+/* The passes here ignore every op they do not look for, F ops too (a hart of an ISA that
+ * declares the F profile refuses a pass that does not know it). */
 static void test_passes(const prog *p)
 {
     run_out base, out;
@@ -992,25 +994,26 @@ static void test_passes(const prog *p)
     run_prog(p, BK_INTERP, &none, &base);
 
     for (int bk = 0; bk < 3; bk++) {
-        uam_pass noop = { .name = "noop", .run = noop_run };
+        uam_pass noop = { .name = "noop", .run = noop_run, .profiles = UAM_PROFILE_F };
         run_cfg c = { .mode = COV_NONE, .pass = &noop };
         run_prog(p, (backend)bk, &c, &out);
         CHECK(same_state(&out, &base), "%s/%s: a no-op pass changes nothing", p->name, bk_name[bk]);
 
         uint64_t n_imark = 0;
-        uam_pass count = { .name = "count", .run = count_run, .ctx = &n_imark };
+        uam_pass count = { .name = "count", .run = count_run, .ctx = &n_imark,
+                          .profiles = UAM_PROFILE_F };
         c.pass = &count;
         run_prog(p, (backend)bk, &c, &out);
         CHECK(same_state(&out, &base), "%s/%s: a counting pass changes nothing", p->name, bk_name[bk]);
         CHECK(n_imark > 0 && n_imark >= p->n - 1, "%s/%s: the pass saw %llu imarks", p->name,
               bk_name[bk], (unsigned long long)n_imark);
     }
-    uam_pass fail = { .name = "failing", .run = fail_run };
+    uam_pass fail = { .name = "failing", .run = fail_run, .profiles = UAM_PROFILE_F };
     run_cfg c = { .mode = COV_NONE, .pass = &fail };
     fprintf(stderr, "(expected pass errors follow)\n");
     run_prog(p, BK_INTERP, &c, &out);
     EQ64(out.why, UAM_STOP_ERROR, "a failing pass stops the run");
-    uam_pass brk = { .name = "breaking", .run = break_run };
+    uam_pass brk = { .name = "breaking", .run = break_run, .profiles = UAM_PROFILE_F };
     c.pass = &brk;
     run_prog(p, BK_INTERP, &c, &out);
     EQ64(out.why, UAM_STOP_ERROR, "a pass producing invalid IR stops the run");
@@ -1018,7 +1021,8 @@ static void test_passes(const prog *p)
     /* Registration. */
     uam_machine *m = (p->big ? tm_new_order(p->isa, true) : tm_new(p->isa));
     CHECK(m, "machine init");
-    uam_pass a = { .name = "a", .run = noop_run }, b = { .name = "b", .run = noop_run };
+    uam_pass a = { .name = "a", .run = noop_run, .profiles = UAM_PROFILE_F },
+             b = { .name = "b", .run = noop_run, .profiles = UAM_PROFILE_F };
     CHECK(uam_exec_add_pass(uam_machine_exec(m, 0), &a) == UAM_OK, "add a");
     CHECK(uam_exec_add_pass(uam_machine_exec(m, 0), &a) == UAM_ERR_INVALID, "adding twice is rejected");
     CHECK(uam_exec_add_pass(uam_machine_exec(m, 0), &b) == UAM_OK, "add b");

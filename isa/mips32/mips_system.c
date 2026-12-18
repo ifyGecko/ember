@@ -37,6 +37,7 @@
 #include <string.h>
 
 #include "uam/clock.h"
+#include "uam/fp.h"
 
 #include "mips.h"
 #include "uam/wire.h"
@@ -1098,7 +1099,8 @@ const uam_helper_desc mips_helpers[MIPS_HELPER__COUNT] = {
     },
     [MIPS_HELPER_CFC1] = {
         .name = "mips_cfc1", .n_args = 1, .arg_width = { 32 }, .result_width = 32,
-        .effect = UAM_HELPER_READS_STATE, .fn = mips_cfc1,
+        .effect = UAM_HELPER_READS_STATE | UAM_HELPER_WRITES_STATE,   /* the fold writes FCSR */
+        .fn = mips_cfc1,
     },
     [MIPS_HELPER_CTC1] = {
         .name = "mips_ctc1", .n_args = 2, .arg_width = { 32, 32 }, .result_width = 0,
@@ -1451,7 +1453,10 @@ static bool mips_keeps_scopes(const uam_cpu *cpu)
     .save           = mips_save,                      \
     .restore        = mips_restore,                   \
     .irq_lines      = mips_irq_lines,                 \
-    .access_state   = mips_access_state
+    .access_state   = mips_access_state,              \
+    .profiles       = UAM_PROFILE_F,                  \
+    .fp_arch        = &uam_fp_mips,                   \
+    .fp_fold        = mips_fp_fold
 
 /* Either byte order, the hart's (uam_hart_set_big_endian): read at reset into s->endian,
  * which the lifters put on every access and Config.BE reports. */
