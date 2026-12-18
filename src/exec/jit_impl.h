@@ -25,6 +25,7 @@
 #include "jit.h"
 #include "uam/bus.h"
 #include "uam/cpu.h"
+#include "uam/fp_call.h"
 
 #if defined(__x86_64__) || (defined(__aarch64__) && defined(__AARCH64EL__))
 #define UAM_JIT_HOST 1
@@ -405,6 +406,19 @@ bool     jit_hf_wanted(const uam_jit *j, const uam_block *blk, uint32_t i);
 /* The current instruction's site record (one per instruction, emitted after the code),
  * and a reference to it at code offset `pos` to patch. Returns false on failure. */
 bool     jit_site_ref(uam_jit *j, size_t pos);
+/* An F op as a code generator calls it (REDESIGN 20.8's reference path): the core's entry
+ * point (uam/fp_call.h), whose arguments are (&cpu->fp, env, a, b, c, aux); its name, for
+ * --jit-code; and the op's operands with the widths they are read at (NONE: the argument
+ * is not read by the entry point; env NONE stands for 0). An FMA's env is the operand of
+ * the FENV right before it. Insn i of blk is any F op but FENV. */
+typedef struct jit_fop {
+    uam_fpj_fn  fn;
+    const char *name;
+    uam_ref     a, b, c, env;
+    unsigned    aw, bw;     /* the widths of a and b (c's is the op's) */
+} jit_fop;
+void     jit_fop_args(const uam_block *blk, uint32_t i, jit_fop *f);
+
 /* Record an IMARK stop stub: the branch at `pos` leaves for it, at insn i of pc `pc`. */
 void     jit_stub_add(uam_jit *j, const uam_block *blk, size_t pos, uint64_t pc, uint32_t i);
 /* Around a stub's replay: make reg_of show the temps' registers at the stub's IMARK

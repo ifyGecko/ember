@@ -366,6 +366,57 @@ uint64_t jit_br_eval(uam_jit_ctx *jc, uint32_t packed, uint64_t x, uint64_t y, u
 
 /* ---- compiler support ---------------------------------------------------------- */
 
+/* The names of the F profile's entry points (uam/fp_call.h), as uam_fpj_entry picks them:
+ * [w64][rf32][report] of the ops rounded like FADD, [w64][report] of the others. */
+#define FPJ_ROUNDED(o)                                                                  \
+    { { { "uam_fpj_" o "32", "uam_fpj_" o "32_r" }, { NULL, NULL } },                   \
+      { { "uam_fpj_" o "64", "uam_fpj_" o "64_r" }, { "uam_fpj_" o "64s", "uam_fpj_" o "64s_r" } } }
+#define FPJ_PAIR(o) { { "uam_fpj_" o "32", "uam_fpj_" o "32_r" }, { "uam_fpj_" o "64", "uam_fpj_" o "64_r" } }
+static const char *const fpj_rounded[6][2][2][2] = {
+    FPJ_ROUNDED("add"), FPJ_ROUNDED("sub"), FPJ_ROUNDED("mul"), FPJ_ROUNDED("div"),
+    FPJ_ROUNDED("sqrt"), FPJ_ROUNDED("fma"),
+};
+static const char *const fpj_pair[4][2][2] = {
+    FPJ_PAIR("cvt"), FPJ_PAIR("toi"), FPJ_PAIR("fromi"), FPJ_PAIR("cmp"),
+};
+#undef FPJ_PAIR
+#undef FPJ_ROUNDED
+
+void jit_fop_args(const uam_block *blk, uint32_t i, jit_fop *f)
+{
+    const uam_insn *in = &blk->insn[i];
+    const uam_opcode op = (uam_opcode)in->op;
+    const unsigned W = in->width, wi = W == 64;
+    const unsigned r = (in->aux & UAM_F_REPORT) != 0, s = (in->aux & UAM_F_RF32) != 0;
+    f->fn = uam_fpj_entry(op, W, in->aux);
+    f->a = in->a;
+    f->b = in->b;
+    f->c = op == UAM_OP_FMA ? in->c : UAM_REF_NONE;
+    f->env = op == UAM_OP_FMA ? blk->insn[i - 1].a : in->c;
+    f->aw = op == UAM_OP_FFROMI ? ((in->aux & UAM_F_I64) ? 64 : 32) : W;
+    f->bw = op == UAM_OP_FTOI ? uam_fop_dst_width(op, W, in->aux) : W;
+    switch (op) {
+    case UAM_OP_FADD: case UAM_OP_FSUB: case UAM_OP_FMUL: case UAM_OP_FDIV:
+    case UAM_OP_FSQRT: case UAM_OP_FMA: {
+        static const uam_opcode order[6] = { UAM_OP_FADD, UAM_OP_FSUB, UAM_OP_FMUL, UAM_OP_FDIV,
+                                             UAM_OP_FSQRT, UAM_OP_FMA };
+        unsigned k = 0;
+        while (order[k] != op)
+            k++;
+        f->name = fpj_rounded[k][wi][s][r];
+        break;
+    }
+    case UAM_OP_FCVT:
+        f->name = (in->aux & UAM_F_EXACT) ? "uam_fpj_widen32" : fpj_pair[0][wi][r];
+        break;
+    case UAM_OP_FTOI:   f->name = fpj_pair[1][wi][r]; break;
+    case UAM_OP_FFROMI: f->name = fpj_pair[2][wi][r]; break;
+    case UAM_OP_FCMP:   f->name = fpj_pair[3][wi][r]; break;
+    case UAM_OP_FCLASS: f->name = wi ? "uam_fpj_class64" : "uam_fpj_class32"; break;
+    default:            f->name = NULL; break;
+    }
+}
+
 static const char *const mark_name[] = { "prologue", "op", "imark-pc", "slow", "chain", "stub",
                                          "epilogue", "slots", "replay", "code-st" };
 
@@ -513,8 +564,16 @@ unsigned jit_insn_reads(const uam_jit *j, const uam_block *blk, uint32_t i)
 {
     uam_ref *out = j->rd;
     unsigned n = 0;
-    if (!j->dfr[i] && !j->cold[i])
-        n = push_reads(j, &blk->insn[i], false, out, n);
+    if (!j->dfr[i] && !j->cold[i]) {
+        /* An FMA reads the operand of the FENV right before it (its environment) and the
+         * FENV, which emits nothing, reads nothing: so that operand stays live up to the
+         * FMA. Neither takes a guard, so an FMA reads at most 4. */
+        const uam_insn *in = &blk->insn[i];
+        if (in->op != UAM_OP_FENV)
+            n = push_reads(j, in, false, out, n);
+        if (in->op == UAM_OP_FMA)
+            n = push_reads(j, &blk->insn[i - 1], true, out, n);
+    }
     for (uint32_t e = j->clo_start[i]; e < j->clo_start[i + 1]; e++)
         n = push_reads(j, &blk->insn[j->clo_list[e]], false, out, n);
     for (uint32_t e = j->obs_start[i]; e < j->obs_start[i + 1]; e++)
