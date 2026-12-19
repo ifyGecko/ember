@@ -454,10 +454,10 @@ nothing is translated again. Flags of `aux` are `UAM_F_*` (`ir.h`).
 
 | Op | Form | Result | The core |
 |---|---|---|---|
-| `FADD` `FSUB` `FMUL` `FDIV` | `dst = Fop.W a, b, env` | W, or 32 with `RF32` (W 64: rounded once to binary32) | `uam_fp_add` .. `uam_fp_div` |
+| `FADD` `FSUB` `FMUL` `FDIV` | `dst = Fop.W a, b, env` | W, or 32 with `RF32` (W 64: rounded once to binary32; 64 again with `WIDEN`) | `uam_fp_add` .. `uam_fp_div` |
 | `FSQRT` | `dst = FSQRT.W a, _, env` | as above | `uam_fp_sqrt` |
 | `FMA` | `FENV env` then `dst = FMA.W a, b, c` | as above: a*b + c, one rounding | `uam_fp_fma`; the negations and the NaN order a, c, b (`UAM_FP_NEG_*`, `UAM_FP_ORDER_ADB`) in aux (`UAM_F_FMA(neg)`) |
-| `FCVT` | `dst = FCVT.W a, _, env` | the other format (W 32: 64 bits; W 64: 32 bits) | `uam_fp_convert`; with `EXACT` (W 32 only, no env) `uam_fp_widen`: exact, no flags, a signalling NaN stays signalling |
+| `FCVT` | `dst = FCVT.W a, _, env` | the other format (W 32: 64 bits; W 64: 32 bits, 64 with `WIDEN`) | `uam_fp_convert`; with `EXACT` (W 32 only, no env) `uam_fp_widen`: exact, no flags, a signalling NaN stays signalling |
 | `FTOI` | `dst = FTOI.W a, b, env` | 32 bits, 64 with `I64`; signed with `SIGNED` | `uam_fp_to_int`, toward zero with `TRUNC` and otherwise in env's mode, after a scale by 2^`UAM_F_SCALE` (a signed byte of aux). An invalid conversion gives the core's saturated value, or with `INVCONST` the operand `b` (of the result's width; empty otherwise) |
 | `FFROMI` | `dst = FFROMI.W a, _, env` | W | `uam_fp_from_int` of the integer `a` of 32 bits (64 with `I64`), signed with `SIGNED`, times 2^`UAM_F_SCALE` |
 | `FCMP` | `dst = FCMP.W a, b [, env]` | 8 bits: 0 less, 1 equal, 2 greater, 3 unordered | `uam_fp_compare`, signalling with `SIGNALLING`. env may be empty (env 0); a compare reads only its denormals-are-zero bit |
@@ -465,18 +465,37 @@ nothing is translated again. Flags of `aux` are `UAM_F_*` (`ir.h`).
 | `FENV` | `FENV env` (width 32) | none | the environment of the `FMA` directly after it, the only F op whose operands leave no room for one |
 
 **Flags.** Every op but `FCLASS`, `FENV` and an exact `FCVT` ORs the `UAM_FP_*` flags it
-raised into the hart's accumulator `cpu->fp.acc`; with `REPORT` (the same ops) it also
-replaces `cpu->fp.last` with them and `UAM_FP_LAST_SET`, for status fields that hold the
-last operation's flags rather than sticky ones (MIPS Cause, PowerPC FI, FR and FPRF; the
-class comes from an `FCLASS` the lifter emits beside it). Neither word is in the register
-file. The ISA module's `fp_fold` merges both into its status register in the register
-file, by its own rules, and clears them; the core calls it (`uam_cpu_fp_fold`) before
-anything outside native code reads or writes the hart's state (a snapshot save and so a
-state digest, `-d`, the debugger's and the monitor's register reads and writes, a switch
-to the hart), and a snapshot restore clears both words. The module itself folds wherever
-the guest reads its status register, and before the guest writes its flag bits, so that a
-cleared flag stays cleared. The status register then holds whatever eager computation
-would have put there, at every point where anything can see it.
+raised into the hart's accumulator `cpu->fp.acc`. Status fields that hold the last
+operation's outcome rather than sticky flags (MIPS Cause; PowerPC FR, FI, FPRF and FPCC)
+come from the op's *reports*, `aux` bits of the same ops, which the op's call of the core
+does along with the operation:
+
+| Bit | On | What the op also does |
+|---|---|---|
+| `REPORT` | every op that raises flags | replaces `cpu->fp.last` with its flags and `UAM_FP_LAST_SET` |
+| `REPORT_OR` | the same, not with `REPORT` | ORs its flags and `UAM_FP_LAST_SET` into `cpu->fp.last`: a guest instruction made of several rounding steps, whose status is what all of them raised |
+| `RCLASS` | `FADD` .. `FMA`, `FCVT`, `FFROMI` | sets `cpu->fp.res` to the class of its result (`UAM_FP_C_*`, of the result's format) in bits 0 to 4 with `UAM_FP_RES_CLASS_SET`; the compare outcome there is cleared |
+| `RCMP` | `FCMP` | replaces the compare outcome in `cpu->fp.res` (bits 8 and 9, the op's result) with `UAM_FP_RES_CMP_SET`; the class there is kept |
+
+So an ISA's fold tells three kinds of report apart by what is set: a *result* report
+(`REPORT` and `RCLASS`: the instruction replaces the last flags, the result class and the
+compare outcome, as a PowerPC arithmetic instruction replaces FR, FI and FPRF), a *flags*
+report (`REPORT`: only the last flags, as a conversion to an integer replaces FR and FI and
+leaves FPRF) and a *compare* report (`RCMP`: only the outcome, as a compare replaces FPCC
+and leaves FR, FI and the rest of FPRF). Applying the class first and then the outcome gives
+the status field of any sequence. `WIDEN`, with `RF32` on `FADD` .. `FMA` at W 64 and on
+`FCVT` at W 64, delivers the binary32 result as the binary64 of the same value (exact, no
+flags) in the same call: PowerPC's single-precision results, kept in binary64 registers.
+
+None of the three words is in the register file. The ISA module's `fp_fold` merges them
+into its status register in the register file, by its own rules, and clears them; the core
+calls it (`uam_cpu_fp_fold`) before anything outside native code reads or writes the hart's
+state (a snapshot save and so a state digest, `-d`, the debugger's and the monitor's
+register reads and writes, a switch to the hart), and a snapshot restore or a reset of the
+hart clears the words. The module itself folds wherever the guest reads its status
+register, and before the guest writes its flag bits, so that a cleared flag stays cleared.
+The status register then holds whatever eager computation would have put there, at every
+point where anything can see it.
 
 **Placement.** Every F op is an effect: it is never removed (an unused result included),
 merged with another, constant-folded or moved past an `IMARK`, an `EXIT` or another F op.
@@ -486,9 +505,12 @@ anything between them (`pass.h`). x86 `MIN`/`MAX` and compare predicates need no
 their own: an `FCMP` and `SELECT`s or `EQ`s. Packed forms are one F op per lane on lanes
 taken out of 64-bit values with `TRUNC` and `LSHR`.
 
-**Backends.** The interpreter calls one entry point of the core per op, format and variant
-(`src/fp/fp_call.c`). A JIT emitter that does not know the F ops declines a block that holds
-one, which then runs on the interpreter.
+**Backends.** The interpreter and both JITs call one entry point of the core per op, format
+and variant (`src/fp/fp_call.c`); an op with any of `REPORT_OR`, `RCLASS`, `RCMP` or `WIDEN`
+calls an entry point of its own that reads those bits at run time, so an op without them
+costs what it did before and one with them adds no IR op and no second call. A JIT emitter
+that does not know the F ops declines a block that holds one, which then runs on the
+interpreter.
 
 ---
 
@@ -535,7 +557,8 @@ The verifier (run on every lifted block unless disabled with `--no-verify`) enfo
     exit's guard (an immediate if the exit has none), and a call's `a` is an immediate.
 13. **Profiles.** An op of a profile (§11) appears only in a block of an ISA that declares the
     profile (`uam_verify_ctx.profiles`). An F op (§7.8) has width 32 or 64 (`FENV` 32), no
-    guard and no `flags`, only the aux bits its op takes (`RF32` at width 64 only), the
+    guard and no `flags`, only the aux bits its op takes (`RF32` at width 64 only; `WIDEN`
+    with `RF32`, or on an `FCVT` of width 64; not `REPORT` and `REPORT_OR` together), the
     operands and the result width of the table in §7.8, an environment of 32 bits; an `FENV`
     is directly followed by an `FMA` and every `FMA` directly follows an `FENV`.
 
