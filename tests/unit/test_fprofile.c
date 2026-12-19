@@ -25,8 +25,10 @@
  *      without env where env is 0;
  *   3. the backends: the interpreter on the block as lifted and as optimized, and the JIT,
  *      where the host has one, on both: every block compiled natively (each F op a call of
- *      the core's entry point, REDESIGN 20.8) and equal to the interpreter in the result
- *      and the whole flag word;
+ *      the core's entry point, REDESIGN 20.8, or on the x86-64 JIT a host instruction where
+ *      the native path's rules allow) and equal to the interpreter in the result and the
+ *      whole flag word; each plain case at env 0 runs once more from an accumulator holding
+ *      INEXACT and ROUNDED_UP, so that the native path keeps what its checks let through;
  *   4. the core: the fit rule (sealing refuses a pass that does not know F on a hart whose
  *      ISA declares it, and so does placing one on a sealed world's hart), cpu->fp.arch set
  *      at sealing, the fold before a save, a register read and a register write (also when
@@ -455,6 +457,7 @@ static uint64_t digest = UINT64_C(0xCBF29CE484222325);
 static uint64_t xdigest = UINT64_C(0xCBF29CE484222325);   /* of the extended reports' cases */
 static unsigned long n_cases, n_vectors, per_op[N_OPS], per_arch[5], n_mismatch;
 static bool jit_compiles = true;   /* every block was compiled by the JIT (part 3) */
+static bool no_digest;             /* a case run again, kept out of the digests */
 
 /* The format of an F op's float result (FCMP, FTOI: none, B64 given). */
 static uam_fp_fmt result_fmt(const fcase *k)
@@ -535,7 +538,7 @@ static void check_case(uam_builder *b, const fcase *k, uint64_t want, uint32_t f
             continue;   /* counted by jit_compiles */
         fout got;
         run_case(k, blk, jit, &got);
-        if (v == B_INTERP) {
+        if (v == B_INTERP && !no_digest) {
             uint64_t *d = extended ? &xdigest : &digest;
             mix(d, got.result);
             mix(d, got.acc);
@@ -702,6 +705,16 @@ static void check_vectors(const char *path)
             if (r == 2)   /* the extended reports (uam_fpj_*_x) */
                 kr.aux |= extend(&kr, seq);
             check_case(&b, &kr, want, o == OP_CLASS || o == OP_WIDEN ? 0 : flags, lineno, o);
+        }
+        /* the plain op once more from an accumulator holding INEXACT and ROUNDED_UP: on the
+         * x86-64 JIT one at env 0 then runs on the native path (jit_x86.c, its rule 5) and
+         * goes cold only by the result and operand checks. Not in the digest. */
+        if (have_jit && reports && (k.env & 0xFF) == 0) {
+            fcase kn = k;
+            kn.acc0 |= UAM_FP_INEXACT | UAM_FP_ROUNDED_UP;
+            no_digest = true;
+            check_case(&b, &kn, want, flags, lineno, o);
+            no_digest = false;
         }
         seq++;
     }

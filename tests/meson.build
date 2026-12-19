@@ -336,6 +336,15 @@ test('fprofile', executable('test_fprofile', 'unit/test_fprofile.c', dependencie
 test('fprofile-portable', executable('test_fprofile_portable', 'unit/test_fprofile.c',
     c_args: ['-DUAM_FP_PORTABLE'], link_whole: fp_portable, dependencies: core_dep),
   args: [fp_vectors], suite: 'unit', kwargs: std)
+# The x86-64 JIT's native F ops (REDESIGN 20.4, 20.8) against the core: every op the native
+# path may take over aimed operands, every rule set and environment, and the cold path's
+# count where the rules send an op to the core (tests/unit/test_fp_host.c). Longer:
+# build/tests/test_fp_host --cases N [--seed S]; per-op timing: --time.
+test_fp_host = executable('test_fp_host', 'unit/test_fp_host.c', dependencies: core_dep)
+test('fp_host', test_fp_host, suite: 'unit', kwargs: std)
+# the same without the host's fused multiply-add (the baseline code generator: FMA calls)
+test('fp_host-baseline', test_fp_host, args: ['--seed', '2'], env: {'UAM_JIT_BASELINE': '1'},
+  suite: 'unit', kwargs: std)
 # The elementary functions' constants (src/fp/fp_elem_tab.h) are what their script computes.
 test('fp-elem-tab', python, args: ['-I', '-B', files('fp/gen_fp_elem_tab.py'), '--check',
     files('../src/fp/fp_elem_tab.h')], suite: 'unit', kwargs: std)

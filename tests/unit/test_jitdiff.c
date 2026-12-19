@@ -1319,8 +1319,34 @@ static uam_ref f_env(gen *g, bool may_none)
     return e;
 }
 
+/* The environment of an op shaped for the x86-64 JIT's native path: env 0 as an immediate
+ * (with junk in its ignored bits by turns), or computed from the register file with its low
+ * byte cleared, shared between ops. */
+static uam_ref f_env0(gen *g)
+{
+    const unsigned r = rn(4);
+    if (r == 0)
+        return uam_imm(g->b, chance(50) ? 0 : (uint32_t)rnd() & 0xFFFFFF00u);
+    if (r == 1 && g->nenv)
+        return g->env[rn(g->nenv)];
+    const uam_ref e = uam_binop(g->b, UAM_OP_AND, 32, temp_of(g, 32), uam_imm(g->b, 0xFF00FF00u));
+    g->env[g->nenv < 8 ? g->nenv++ : rn(8)] = e;
+    return e;
+}
+
+/* aux of an op shaped for the native path: no report, and no RF32 on an arithmetic op */
+static uint32_t f_aux0(uam_opcode op, uint32_t aux)
+{
+    aux &= ~(UAM_F_REPORT | UAM_F_REPORT_OR | UAM_F_RCLASS | UAM_F_RCMP);
+    if (op != UAM_OP_FCVT)
+        aux &= ~(UAM_F_RF32 | UAM_F_WIDEN);
+    return aux;
+}
+
 /* One F op (docs/uam-isa.md section 7.8) with random aux bits, operands and environment;
- * its result joins the temps. One draw a statement: the same block on every host. */
+ * its result joins the temps. One draw a statement: the same block on every host. About a
+ * third are shaped for the x86-64 JIT's native path (no report, env 0 or one whose low
+ * byte is clear: f_aux0, f_env0), which takes those its rules allow. */
 static void gen_fop(gen *g)
 {
     static const uam_opcode ops[] = {
@@ -1330,6 +1356,7 @@ static void gen_fop(gen *g)
     const uam_opcode op = ops[rn(UAM_ARRAY_LEN(ops))];
     const unsigned w = chance(50) ? 32 : 64;
     const unsigned rk = rn(20);   /* a report replacing or ORed into last, or none */
+    const bool plain = chance(35);   /* shaped for the native path */
     uint32_t aux = rk < 6 ? UAM_F_REPORT : rk < 9 ? UAM_F_REPORT_OR : 0;
     uam_ref a = NONE, bb = NONE, c = NONE, env = NONE, r;
     switch (op) {
@@ -1345,8 +1372,9 @@ static void gen_fop(gen *g)
         } else {
             if (chance(30)) aux |= UAM_F_RCLASS;
             if (w == 64 && chance(30)) aux |= UAM_F_WIDEN;
-            env = f_env(g, false);
+            env = plain ? f_env0(g) : f_env(g, false);
         }
+        if (plain) aux = f_aux0(op, aux);
         r = uam_fop(g->b, op, w, aux, a, NONE, env);
         break;
     case UAM_OP_FTOI: {
@@ -1359,7 +1387,8 @@ static void gen_fop(gen *g)
             aux |= UAM_F_INVCONST;
             bb = operand(g, (aux & UAM_F_I64) ? 64 : 32);
         }
-        env = f_env(g, false);
+        env = plain ? f_env0(g) : f_env(g, false);
+        if (plain) aux = f_aux0(op, aux);
         r = uam_fop(g->b, op, w, aux, a, bb, env);
         break;
     }
@@ -1369,7 +1398,8 @@ static void gen_fop(gen *g)
         if (chance(20)) aux |= UAM_F_SCALE((int)rn(9) - 4);
         if (chance(20)) aux |= UAM_F_RCLASS;
         a = operand(g, (aux & UAM_F_I64) ? 64 : 32);
-        env = f_env(g, false);
+        env = plain ? f_env0(g) : f_env(g, false);
+        if (plain) aux = f_aux0(op, aux);
         r = uam_fop(g->b, op, w, aux, a, NONE, env);
         break;
     case UAM_OP_FCMP:
@@ -1377,7 +1407,8 @@ static void gen_fop(gen *g)
         if (chance(30)) aux |= UAM_F_RCMP;
         a = f_operand(g, w);
         bb = f_operand(g, w);
-        env = f_env(g, true);
+        env = plain ? f_env0(g) : f_env(g, true);
+        if (plain) aux = f_aux0(op, aux);
         r = uam_fop(g->b, op, w, aux, a, bb, env);
         break;
     default:   /* FADD .. FDIV, FSQRT, FMA */
@@ -1390,7 +1421,8 @@ static void gen_fop(gen *g)
             bb = f_operand(g, w);
         if (op == UAM_OP_FMA)
             c = f_operand(g, w);
-        env = f_env(g, false);
+        env = plain ? f_env0(g) : f_env(g, false);
+        if (plain) aux = f_aux0(op, aux);
         r = op == UAM_OP_FMA ? uam_fma(g->b, w, aux, a, bb, c, env)
                              : uam_fop(g->b, op, w, aux, a, bb, env);
         break;
