@@ -564,9 +564,10 @@ static uam_ref funnel(lifter *L, uam_ref hi, uam_ref lo, uam_ref sa)
  * sticky, so no op reports: the fold (xt_fp_fold) ORs the accumulated flags into FSR, at
  * RUR FSR and WUR FSR (XT_H_FSR) and wherever the core reads the hart's state. The enables
  * in FCR never trap, so no state keeps these forms on the helper. MADDN.S (no flags, always
- * to nearest), CONST.S and the divide and square-root steps stay on it, and so do the
- * seven compares: an FCMP and the insertion of the predicate's bit into BR take the
- * interpreter about twice the helper's time (the FCMP alone is cheaper than the helper).
+ * to nearest) and the divide and square-root steps stay on it (CONST.S is an immediate,
+ * below), and so do the seven compares: an FCMP and the insertion of the predicate's bit
+ * into BR take the interpreter about twice the helper's time (the FCMP alone is cheaper
+ * than the helper).
  */
 _Static_assert(UAM_FP_RNE == 0 && UAM_FP_RTZ == 1 && UAM_FP_RUP == 2 && UAM_FP_RDN == 3,
                "FCR[1:0] is the core's rounding mode");
@@ -650,6 +651,11 @@ static lres lift_fp(lifter *L)
     case XTO_MOV_S: wr(L, XT_F(r), get(L, XT_F(s))); return R_NEXT;
     case XTO_NEG_S: wr(L, XT_F(r), bin(L, UAM_OP_XOR, 32, get(L, XT_F(s)), imm(L, 0x80000000u))); return R_NEXT;
     case XTO_ABS_S: wr(L, XT_F(r), and_(L, get(L, XT_F(s)), 0x7FFFFFFFu)); return R_NEXT;
+    case XTO_CONST_S: {   /* computes nothing: the helper's constants (xtensa_fpu.c) */
+        static const uint32_t k[4] = { 0, 0x3F800000u, 0x40000000u, 0x3F000000u };
+        wr(L, XT_F(r), imm(L, s < 4 ? k[s] : 0));
+        return R_NEXT;
+    }
     case XTO_RFR: wr(L, XT_A(r), get(L, XT_F(s))); return R_NEXT;
     case XTO_WFR: wr(L, XT_F(r), ar(L, s)); return R_NEXT;
     case XTO_MOVEQZ_S: case XTO_MOVNEZ_S: case XTO_MOVLTZ_S: case XTO_MOVGEZ_S:
