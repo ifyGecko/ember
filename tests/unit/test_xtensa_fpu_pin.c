@@ -23,8 +23,14 @@
  *                                           run on the interpreter or the JIT, checked
  *                                           against the same golden file
  *
+ *   test_xtensa_fpu_pin --lifted interp|jit --time [INSN]
+ *                                           ns per instruction through lifted code: each
+ *                                           case's instruction LT_COPIES times in one block
+ *                                           against the stop instruction alone
+ *
  * Through lifted code the hart's register file is the test's, copied in before the run and
- * back after it, with the words that steer the hart rather than the case set first:
+ * back after it (the F ops' flags folded into FSR first), with the words that steer the
+ * hart rather than the case set first:
  * CPENABLE's coprocessor 0 on, the zero-overhead loop off (LBEG, LEND, LCOUNT, LOOPEN 0),
  * LITBASE, WCHECK and CALLINC 0. A sequence runs whole, MOV.S and NEG.S as the lifter
  * lifts them.
@@ -609,6 +615,7 @@ static uam_status lifted_exec(const uint32_t *insn, unsigned n, const char *name
     uint64_t at = lp_place(&lp, code, 3 * n, ill, sizeof ill);
     memcpy(lcpu->regfile, regs, sizeof regs);
     int r = lp_run(&lp, at, at + 3 * n);
+    uam_cpu_fp_fold(lcpu);   /* FSR as the guest would read it */
     memcpy(regs, lcpu->regfile, sizeof regs);
     CHECK(r == LP_DONE, "%s case %u (0x%06x): lifted run stopped with exception kind %d cause %llu"
           " at 0x%llx", name, k, (unsigned)insn[0], lp.n_exc ? (int)lp.exc.kind : -1,
@@ -1017,6 +1024,111 @@ static void time_all(const char *only)
     }
 }
 
+/* Through lifted code: each case's instruction LT_COPIES times in a row before the stop
+ * instruction, run from the case's register file, against the stop instruction alone run
+ * from the same register files; best of T_RUNS runs of T_PASSES passes each. A sequence
+ * runs whole, against the stop instruction alone, per step it holds. */
+#define LT_COPIES 16u
+
+static uint64_t time_lifted_runs(const uint8_t *img, const uint64_t *at, unsigned n)
+{
+    uint64_t best = UINT64_MAX;
+    for (unsigned run = 0; run < T_RUNS; run++) {
+        uint64_t t0 = now_ns();
+        for (unsigned pass = 0; pass < T_PASSES; pass++)
+            for (unsigned k = 0; k < n; k++) {
+                memcpy(lcpu->regfile, img + (size_t)k * XT_REGFILE_SIZE, XT_REGFILE_SIZE);
+                lp_run(&lp, at[2 * k], at[2 * k + 1]);
+            }
+        uint64_t dt = now_ns() - t0;
+        if (dt < best)
+            best = dt;
+    }
+    return best;
+}
+
+static void time_lifted(const char *only)
+{
+    static const uint8_t ill[3] = { 0, 0, 0 };
+    printf("# insn\tmode\tcases\tns per instruction through lifted code on the %s"
+           " (best of %u, %u passes, %u copies)\n", lifted ? "JIT" : "interpreter", T_RUNS,
+           T_PASSES, LT_COPIES);
+    uint8_t *img = NULL;
+    uint64_t *at = NULL, *at0 = NULL;
+    for (unsigned g = 0; g < N_GROUPS; g++) {
+        if (only && strcmp(only, gname(g)))
+            continue;
+        gen_group(g);
+        img = realloc(img, (size_t)n_cases * XT_REGFILE_SIZE);
+        at = realloc(at, (size_t)n_cases * 2 * sizeof *at);
+        at0 = realloc(at0, (size_t)n_cases * 2 * sizeof *at0);
+        if (!img || !at || !at0) {
+            fprintf(stderr, "out of memory\n");
+            exit(1);
+        }
+        for (unsigned m = 0; m < 4; m += 3) {
+            if (g < N_INSNS && m == 3 && !time_rm(insns[g].id))
+                continue;
+            if (g >= N_INSNS && m == 3)
+                continue;
+            uint64_t steps = LT_COPIES;
+            lp_clear(&lp);   /* every place of the group in the code area at once */
+            uam_hart_flush(uam_machine_hart(lm, 0));
+            for (unsigned k = 0; k < n_cases; k++) {
+                uint8_t code[240];
+                unsigned len;
+                if (g < N_INSNS) {
+                    const insn_def *d = &insns[g];
+                    unsigned r, s, t;
+                    uint32_t insn = encode(d, k, &cases[k], &r, &s, &t);
+                    scramble(g * 1000003u + k);
+                    load(d, &cases[k], r, s, t);
+                    wr(XT_FCR, m | cases[k].fcr_hi);
+                    wr(XT_FSR, 0);
+                    for (unsigned j = 0; j < LT_COPIES; j++)
+                        for (unsigned i = 0; i < 3; i++)
+                            code[3 * j + i] = (uint8_t)(insn >> (8 * i));
+                    len = 3 * LT_COPIES;
+                } else {
+                    const xt_fpu_step *st = xt_fpu_progs[g - N_INSNS].steps;
+                    unsigned n = xt_fpu_progs[g - N_INSNS].n;
+                    scramble(~(g * 1000003u + k));
+                    for (unsigned f = 0; f < 16; f++)
+                        wr(XT_F(f), 0);
+                    wr(XT_F(1), cases[k].a);
+                    wr(XT_F(2), cases[k].b);
+                    wr(XT_FCR, m);
+                    wr(XT_FSR, 0);
+                    for (unsigned j = 0; j < n; j++)
+                        for (unsigned i = 0; i < 3; i++)
+                            code[3 * j + i] = (uint8_t)(st[j].insn >> (8 * i));
+                    len = 3 * n;
+                    steps = n;
+                }
+                lifted_steady();
+                memcpy(img + (size_t)k * XT_REGFILE_SIZE, regs, XT_REGFILE_SIZE);
+                at[2 * k] = lp_place(&lp, code, len, ill, sizeof ill);
+                at[2 * k + 1] = at[2 * k] + len;
+                at0[2 * k] = at0[2 * k + 1] = lp_place(&lp, code, 0, ill, sizeof ill);
+            }
+            for (unsigned k = 0; k < n_cases; k++) {
+                memcpy(lcpu->regfile, img + (size_t)k * XT_REGFILE_SIZE, XT_REGFILE_SIZE);
+                if (lp_run(&lp, at[2 * k], at[2 * k + 1]) != LP_DONE) {
+                    fprintf(stderr, "%s case %u: the lifted run did not complete\n", gname(g), k);
+                    exit(1);
+                }
+            }
+            uint64_t with = time_lifted_runs(img, at, n_cases);
+            uint64_t without = time_lifted_runs(img, at0, n_cases);
+            uam_cpu_fp_fold(lcpu);
+            print_row(gname(g), m, n_cases, with, without, (uint64_t)n_cases * T_PASSES * steps);
+        }
+    }
+    free(img);
+    free(at);
+    free(at0);
+}
+
 int main(int argc, char **argv)
 {
     const char *golden = NULL, *out = NULL;
@@ -1026,7 +1138,7 @@ int main(int argc, char **argv)
         argv[2] = argv[0];
         argv += 2;
         argc -= 2;
-        if (lifted < 0 || argc < 2 || !strcmp(argv[1], "--write") || !strcmp(argv[1], "--time"))
+        if (lifted < 0 || argc < 2 || !strcmp(argv[1], "--write"))
             argc = 0;
     }
     if (argc >= 3 && !strcmp(argv[1], "--write")) {
@@ -1044,7 +1156,7 @@ int main(int argc, char **argv)
         golden = argv[1];
     } else {
         fprintf(stderr, "usage: %s [--lifted interp|jit] GOLDEN | [--lifted interp|jit] --dump FILE"
-                " [INSN] | --write FILE | --time [INSN]\n", argv[0]);
+                " [INSN] | --write FILE | [--lifted interp|jit] --time [INSN]\n", argv[0]);
         return 2;
     }
     (void)xt_fpu_vecs;          /* the generated header's vectors are test_xtensa_fpu's */
@@ -1069,7 +1181,10 @@ int main(int argc, char **argv)
     }
 
     if (timing) {
-        time_all(argc >= 3 ? argv[2] : NULL);
+        if (lifted >= 0)
+            time_lifted(argc >= 3 ? argv[2] : NULL);
+        else
+            time_all(argc >= 3 ? argv[2] : NULL);
         free(cases);
         return 0;
     }
