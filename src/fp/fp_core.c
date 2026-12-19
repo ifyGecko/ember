@@ -596,12 +596,35 @@ static UAM_FPI_NOINLINE uam_fpv addsub_b64(uam_fp_ctx *c, uam_fpv a, uam_fpv b,
     return addsub(c, UAM_FP_B64, UAM_FP_B64, a, b, subtract);
 }
 
+/*
+ * A binary64 operand of an op rounded to binary32 (PowerPC's single-precision forms) that
+ * is a normal binary32 value, as that value: the op's exact result, and so its rounding
+ * to binary32 and every flag, are those of the binary32 op on the narrowed operands. False
+ * for anything else (zeros, values outside binary32's normal range or with more bits,
+ * infinities, NaNs), which the general path takes.
+ */
+#define NOT_B32 UINT64_MAX
+static inline uint64_t narrow_b32(uam_fpv a)
+{
+    const uint64_t e = a.m >> 52 & 0x7FF;
+    if (e - 897 > 1150 - 897 || (a.m & 0x1FFFFFFFu))
+        return NOT_B32;
+    return (a.m >> 63) << 31 | (e - 896) << 23 | (a.m >> 29 & 0x7FFFFF);
+}
+/* Checked after the paths of one format, so that those cost what they did. */
+#define MIXED(rf, f) ((rf) == UAM_FP_B32 && (f) == UAM_FP_B64)
+
 uam_fpv uam_fp_add(uam_fp_ctx *c, uam_fp_fmt rf, uam_fp_fmt f, uam_fpv a, uam_fpv b)
 {
     if (rf == f && f == UAM_FP_B32)
         return addsub_b32(c, a, b, false);
     if (rf == f && f == UAM_FP_B64)
         return addsub_b64(c, a, b, false);
+    if (MIXED(rf, f)) {
+        const uint64_t x = narrow_b32(a), y = narrow_b32(b);
+        if (x != NOT_B32 && y != NOT_B32)
+            return addsub_b32(c, uam_fp_b32((uint32_t)x), uam_fp_b32((uint32_t)y), false);
+    }
     return addsub(c, rf, f, a, b, false);
 }
 
@@ -611,6 +634,11 @@ uam_fpv uam_fp_sub(uam_fp_ctx *c, uam_fp_fmt rf, uam_fp_fmt f, uam_fpv a, uam_fp
         return addsub_b32(c, a, b, true);
     if (rf == f && f == UAM_FP_B64)
         return addsub_b64(c, a, b, true);
+    if (MIXED(rf, f)) {
+        const uint64_t x = narrow_b32(a), y = narrow_b32(b);
+        if (x != NOT_B32 && y != NOT_B32)
+            return addsub_b32(c, uam_fp_b32((uint32_t)x), uam_fp_b32((uint32_t)y), true);
+    }
     return addsub(c, rf, f, a, b, true);
 }
 
@@ -721,6 +749,11 @@ uam_fpv uam_fp_mul(uam_fp_ctx *c, uam_fp_fmt rf, uam_fp_fmt f, uam_fpv a, uam_fp
         return mul_b32(c, a, b);
     if (rf == f && f == UAM_FP_B64)
         return mul_b64(c, a, b);
+    if (MIXED(rf, f)) {
+        const uint64_t x = narrow_b32(a), y = narrow_b32(b);
+        if (x != NOT_B32 && y != NOT_B32)
+            return mul_b32(c, uam_fp_b32((uint32_t)x), uam_fp_b32((uint32_t)y));
+    }
     return mul_any(c, rf, f, a, b);
 }
 
@@ -829,6 +862,11 @@ uam_fpv uam_fp_div(uam_fp_ctx *c, uam_fp_fmt rf, uam_fp_fmt f, uam_fpv a, uam_fp
         return div_b32(c, a, b);
     if (rf == f && f == UAM_FP_B64)
         return div_b64(c, a, b);
+    if (MIXED(rf, f)) {
+        const uint64_t x = narrow_b32(a), y = narrow_b32(b);
+        if (x != NOT_B32 && y != NOT_B32)
+            return div_b32(c, uam_fp_b32((uint32_t)x), uam_fp_b32((uint32_t)y));
+    }
     return div_any(c, rf, f, a, b);
 }
 
@@ -986,6 +1024,11 @@ uam_fpv uam_fp_sqrt(uam_fp_ctx *c, uam_fp_fmt rf, uam_fp_fmt f, uam_fpv a)
         return sqrt_b32(c, a);
     if (rf == f && f == UAM_FP_B64)
         return sqrt_b64(c, a);
+    if (MIXED(rf, f)) {
+        const uint64_t x = narrow_b32(a);
+        if (x != NOT_B32)
+            return sqrt_b32(c, uam_fp_b32((uint32_t)x));
+    }
     return sqrt_any(c, rf, f, a);
 }
 
@@ -1171,6 +1214,12 @@ uam_fpv uam_fp_fma(uam_fp_ctx *c, uam_fp_fmt rf, uam_fp_fmt f, uam_fpv a, uam_fp
         return fma_b32(c, a, b, d, neg, 0);
     if (rf == f && f == UAM_FP_B64)
         return fma_b64(c, a, b, d, neg, 0);
+    if (MIXED(rf, f)) {
+        const uint64_t x = narrow_b32(a), y = narrow_b32(b), z = narrow_b32(d);
+        if (x != NOT_B32 && y != NOT_B32 && z != NOT_B32)
+            return fma_b32(c, uam_fp_b32((uint32_t)x), uam_fp_b32((uint32_t)y),
+                           uam_fp_b32((uint32_t)z), neg, 0);
+    }
     return fma_any(c, rf, f, a, b, d, neg, 0);
 }
 
