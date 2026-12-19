@@ -425,11 +425,12 @@ static uam_ref ea(ml *L, unsigned base, uint32_t off)
  * CP1 on F ops (REDESIGN 20.10). While no FCSR Enable is set (the code key's
  * MIPS_KEY_FPTRAP clear) an arithmetic form is lifted to F ops on the MIPS rule set
  * (uam_fp_mips), each reporting (UAM_F_REPORT) what the helper puts in Cause, so that the
- * fold (mips_fp_fold) gives FCSR's Flags and Cause as the helper leaves them. The forms an
- * F op cannot report as the helper does stay on it: MOVF, MOVT, MOVZ and MOVN (Cause is
- * cleared only when they move), RSQRT and the COP1X multiply-adds (Cause is the union of
- * two roundings' exceptions, and an F op's report replaces the last one), the reserved
- * encodings; so does every form while an Enable is set (decision 5).
+ * fold (mips_fp_fold) gives FCSR's Flags and Cause as the helper leaves them. RSQRT and the
+ * COP1X multiply-adds are two rounding steps whose Cause is what both raised: the first
+ * step reports (UAM_F_REPORT), the second ORs its flags into that report
+ * (UAM_F_REPORT_OR). The forms an F op cannot report as the helper does stay on it: MOVF,
+ * MOVT, MOVZ and MOVN (Cause is cleared only when they move), the reserved encodings; so
+ * does every form while an Enable is set (decision 5).
  */
 
 /* The environment of FCSR (UAM_F_ENV): RM is the core's mode as it stands (nearest, zero,
@@ -514,6 +515,13 @@ static bool lift_fop(ml *L, uint32_t i, bool fr)
         f_put(L, fr, D, fd, uam_fop(L->b, UAM_OP_FDIV, w, R, uam_imm(L->b, D ? D_ONE : S_ONE),
                                      f_get(L, fr, D, fs), f_env(L)));
         return true;
+    case 22: { /* RSQRT: 1 / sqrt(fs), each step rounded; Cause is what both raised */
+        uam_ref env = f_env(L);
+        uam_ref q = uam_fop(L->b, UAM_OP_FSQRT, w, R, f_get(L, fr, D, fs), NONE, env);
+        f_put(L, fr, D, fd, uam_fop(L->b, UAM_OP_FDIV, w, UAM_F_REPORT_OR,
+                                     uam_imm(L->b, D ? D_ONE : S_ONE), q, env));
+        return true;
+    }
     case 5: case 7: { /* ABS NEG: on a NaN the default NaN, INVALID for a signalling one */
         /* A quiet compare of fs with itself: unordered on a NaN, INVALID (its report) on a
          * signalling one, nothing else. */
@@ -564,6 +572,34 @@ static bool lift_fop(ml *L, uint32_t i, bool fr)
     }
 }
 
+/* COP1X MADD MSUB NMADD NMSUB .S .D fd, fr, fs, ft: fs * ft rounded, then +- fr rounded (two
+ * F ops, unfused); Cause is what both steps raised (the sum's report ORed into the
+ * product's). NMADD and NMSUB negate a result that is not a NaN. False: it stays on the
+ * helper (the reserved formats and functions). */
+static bool lift_madd(ml *L, uint32_t i, bool fr)
+{
+    const unsigned rr = (i >> 21) & 31, ft = (i >> 16) & 31, fs = (i >> 11) & 31;
+    const unsigned fd = (i >> 6) & 31, fn = i & 0x3F, kind = fn >> 3;
+    if (kind < 4 || (fn & 7) > 1)
+        return false;
+    const bool D = (fn & 7) == 1;
+    const unsigned w = D ? 64 : 32;
+    uam_ref env = f_env(L);
+    uam_ref p = uam_fop(L->b, UAM_OP_FMUL, w, UAM_F_REPORT, f_get(L, fr, D, fs),
+                        f_get(L, fr, D, ft), env);
+    uam_ref r = uam_fop(L->b, kind & 1 ? UAM_OP_FSUB : UAM_OP_FADD, w, UAM_F_REPORT_OR, p,
+                        f_get(L, fr, D, rr), env);
+    if (kind >= 6) {
+        const uint64_t sign = D ? UINT64_C(0x8000000000000000) : 0x80000000u;
+        const uint64_t inf = D ? UINT64_C(0x7FF0000000000000) : 0x7F800000u;
+        uam_ref mag = uam_binop(L->b, UAM_OP_AND, w, r, uam_imm(L->b, ~sign & uam_mask(w)));
+        uam_ref nan = uam_binop(L->b, UAM_OP_ULT, w, uam_imm(L->b, inf), mag);
+        r = uam_select(L->b, w, nan, r, uam_binop(L->b, UAM_OP_XOR, w, r, uam_imm(L->b, sign)));
+    }
+    f_put(L, fr, D, fd, r);
+    return true;
+}
+
 lift_result mips_lift_fpu(ml *L, uint32_t i)
 {
     if (!(L->priv & MIPS_PRIV_CU1)) {
@@ -606,6 +642,8 @@ lift_result mips_lift_fpu(ml *L, uint32_t i)
             return LIFT_SEQ;
         case 0x0F: return LIFT_SEQ;                                  /* PREFX */
         default:
+            if (!(L->lc->cpu->code_key & MIPS_KEY_FPTRAP) && lift_madd(L, i, fr))
+                return LIFT_SEQ;
             mips_helper(L, MIPS_HELPER_FPU, mips_imm(L, i), NONE, NONE);
             return LIFT_SEQ;
         }
