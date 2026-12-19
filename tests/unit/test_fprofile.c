@@ -15,20 +15,25 @@
  *      (each a GET of the register file or an immediate, by turns), the op, a PUT of its
  *      result and an EXIT, run on every backend below from a hart whose flag words hold
  *      something already: the result's bits, acc (what it held, ORed with the vector's
- *      flags) and last (the vector's flags with UAM_FP_LAST_SET for a reporting op, else what
- *      it held). Each vector runs as a plain op and as a reporting one; FTOI also with its
- *      invalid-result constant and toward zero by aux; env with junk in its ignored bits by
- *      turns; FCMP without env where env is 0;
+ *      flags), last (the vector's flags with UAM_FP_LAST_SET for a reporting op, ORed into
+ *      what it held for an op with UAM_F_REPORT_OR, else what it held) and res (the result's
+ *      class with UAM_F_RCLASS, the compare's outcome beside the class it held with
+ *      UAM_F_RCMP, else what it held). Each vector runs as a plain op, as a reporting one and
+ *      with the extended reports (UAM_F_REPORT or UAM_F_REPORT_OR by turns, RCLASS or RCMP,
+ *      a binary32 result widened with UAM_F_WIDEN); FTOI also with its invalid-result
+ *      constant and toward zero by aux; env with junk in its ignored bits by turns; FCMP
+ *      without env where env is 0;
  *   3. the backends: the interpreter on the block as lifted and as optimized, and the JIT,
  *      where the host has one, on both: every block compiled natively (each F op a call of
  *      the core's entry point, REDESIGN 20.8) and equal to the interpreter in the result
  *      and the whole flag word;
  *   4. the core: the fit rule (sealing refuses a pass that does not know F on a hart whose
  *      ISA declares it, and so does placing one on a sealed world's hart), cpu->fp.arch set
- *      at sealing, the fold before a save, a register read and a register write, and a
- *      restore clearing both words.
+ *      at sealing, the fold before a save, a register read and a register write (also when
+ *      only the result word holds something), and a restore and a reset clearing the words.
  *
- * A digest of every vector's outcome is printed, the same from both builds of this test
+ * A digest of every vector's outcome is printed (and one of the extended reports' cases),
+ * the same from both builds of this test
  * (`fprofile`, and `fprofile-portable` with the core compiled with UAM_FP_PORTABLE) on every
  * host.
  */
@@ -121,6 +126,38 @@ static void e_add(uam_builder *b, uam_ref x, uam_ref y, uam_ref env)
 static void e_add_s(uam_builder *b, uam_ref x, uam_ref y, uam_ref env)
 {
     uam_put(b, 32, OFF_R, uam_fop(b, UAM_OP_FADD, 64, UAM_F_RF32 | UAM_F_REPORT, x, y, env), NONE);
+}
+static void e_reports(uam_builder *b, uam_ref x, uam_ref y, uam_ref env)
+{
+    uam_put(b, 64, OFF_R, uam_fop(b, UAM_OP_FADD, 64,
+                                  UAM_F_RF32 | UAM_F_WIDEN | UAM_F_REPORT_OR | UAM_F_RCLASS,
+                                  x, y, env), NONE);
+    uam_put(b, 64, OFF_C, uam_fop(b, UAM_OP_FCVT, 64, UAM_F_REPORT | UAM_F_RCLASS | UAM_F_WIDEN,
+                                  y, NONE, env), NONE);
+    uam_put(b, 8, OFF_C + 1, uam_fop(b, UAM_OP_FCMP, 64, UAM_F_RCMP, x, y, NONE), NONE);
+    uam_put(b, 64, OFF_A, uam_fma(b, 64, UAM_F_RCLASS | UAM_F_FMA(UAM_FP_ORDER_ADB), x, y, x, env),
+            NONE);
+}
+static void e_bad_both(uam_builder *b, uam_ref x, uam_ref y, uam_ref env)
+{
+    uam_fop(b, UAM_OP_FMUL, 64, UAM_F_REPORT | UAM_F_REPORT_OR, x, y, env);
+}
+static void e_bad_widen(uam_builder *b, uam_ref x, uam_ref y, uam_ref env)
+{
+    uam_fop(b, UAM_OP_FSUB, 64, UAM_F_WIDEN, x, y, env);   /* WIDEN needs RF32 */
+}
+static void e_bad_widen32(uam_builder *b, uam_ref x, uam_ref y, uam_ref env)
+{
+    (void)y;
+    uam_fop(b, UAM_OP_FCVT, 32, UAM_F_WIDEN, uam_unop(b, UAM_OP_TRUNC, 32, x), NONE, env);
+}
+static void e_bad_rcmp(uam_builder *b, uam_ref x, uam_ref y, uam_ref env)
+{
+    uam_fop(b, UAM_OP_FDIV, 64, UAM_F_RCMP, x, y, env);
+}
+static void e_bad_rclass(uam_builder *b, uam_ref x, uam_ref y, uam_ref env)
+{
+    uam_fop(b, UAM_OP_FCMP, 64, UAM_F_RCLASS, x, y, env);
 }
 static void e_add_dead(uam_builder *b, uam_ref x, uam_ref y, uam_ref env)
 {
@@ -239,6 +276,15 @@ static void check_ir(void)
           && strstr(p, "t8:8   = fclass.64 t0\n"), "printed:\n%s", p);
     uam_block_free(blk);
 
+    blk = small_block(&b, e_reports);
+    CHECK(verifies(blk, UAM_PROFILE_F, err, sizeof(err)), "reports: %s", err);
+    p = printed(blk);
+    CHECK(strstr(p, "t3:64  = fadd.64 t0, t1, t2 {rf32,report-or,rclass,widen}\n")
+          && strstr(p, "t4:64  = fcvt.64 t1, _, t2 {report,rclass,widen}\n")
+          && strstr(p, "t5:8   = fcmp.64 t0, t1 {rcmp}\n")
+          && strstr(p, "= fma.64 t0, t1, t0 {rclass,neg=8}\n"), "printed:\n%s", p);
+    uam_block_free(blk);
+
     static const struct { emit_fn fn; const char *what, *why; } bad[] = {
         { e_fma_alone,  "an fma alone",        "must directly follow an fenv" },
         { e_fenv_alone, "an fenv alone",       "must directly precede an fma" },
@@ -247,6 +293,11 @@ static void check_ir(void)
         { e_bad_width,  "fmul.16",             "width must be 32 or 64" },
         { e_guarded,    "a guarded fadd",      "does not accept a guard" },
         { e_no_env,     "an fdiv with no env", "missing operand env" },
+        { e_bad_both,   "report and report-or", "report and report-or together" },
+        { e_bad_widen,  "fsub widen",          "widen without rf32" },
+        { e_bad_widen32, "fcvt.32 widen",      "bits the op does not take" },
+        { e_bad_rcmp,   "fdiv rcmp",           "bits the op does not take" },
+        { e_bad_rclass, "fcmp rclass",         "bits the op does not take" },
     };
     for (unsigned k = 0; k < UAM_ARRAY_LEN(bad); k++) {
         blk = small_block(&b, bad[k].fn);
@@ -325,13 +376,13 @@ typedef struct fcase {
     const uam_fp_arch *arch;
     uint64_t   a, b, c;
     unsigned   form;        /* bit k: operand k (a, b, c, env) an immediate, else a GET */
-    uint32_t   acc0, last0; /* the flag words before */
+    uint32_t   acc0, last0, res0; /* the flag words before */
 } fcase;
 
 typedef struct fout {
     uam_block_result r;
     uint64_t result;
-    uint32_t acc, last;
+    uint32_t acc, last, res;
 } fout;
 
 /* The case as a block: imark, the operands, the op, the result to the register file, exit. */
@@ -385,7 +436,7 @@ static void run_case(const fcase *k, const uam_block *blk, bool jit, fout *o)
     put_le(OFF_B, k->b, 8);
     put_le(OFF_C, k->c, 8);
     put_le(OFF_ENV, k->env, 4);
-    cpu.fp = (uam_cpu_fp){ k->arch, k->acc0, k->last0, 0 };
+    cpu.fp = (uam_cpu_fp){ k->arch, k->acc0, k->last0, k->res0 };
     if (jit) {
         uam_jit_chain ch = { .budget = 0, .link = false };
         for (unsigned i = 0; i < UAM_ARRAY_LEN(temps); i++)   /* nothing read from before */
@@ -397,13 +448,46 @@ static void run_case(const fcase *k, const uam_block *blk, bool jit, fout *o)
     o->result = get_le(OFF_R, uam_fop_dst_width(k->op, k->w, k->aux) / 8);
     o->acc = cpu.fp.acc;
     o->last = cpu.fp.last;
+    o->res = cpu.fp.res;
 }
 
 static uint64_t digest = UINT64_C(0xCBF29CE484222325);
+static uint64_t xdigest = UINT64_C(0xCBF29CE484222325);   /* of the extended reports' cases */
 static unsigned long n_cases, n_vectors, per_op[N_OPS], per_arch[5], n_mismatch;
 static bool jit_compiles = true;   /* every block was compiled by the JIT (part 3) */
 
-/* Run case k, expecting `want` and the vector's flags. */
+/* The format of an F op's float result (FCMP, FTOI: none, B64 given). */
+static uam_fp_fmt result_fmt(const fcase *k)
+{
+    switch (k->op) {
+    case UAM_OP_FCVT:   return k->w == 64 ? UAM_FP_B32 : UAM_FP_B64;
+    case UAM_OP_FFROMI: return k->w == 64 ? UAM_FP_B64 : UAM_FP_B32;
+    default:            return k->w == 32 || (k->aux & UAM_F_RF32) ? UAM_FP_B32 : UAM_FP_B64;
+    }
+}
+
+/* The aux bits of case k's run with the extended reports: the flags replacing last or ORed
+ * into it by turns (FTOI: ORed, its replacing run being the plain reporting one), the
+ * result's class or a compare's outcome, a binary32 result widened. */
+static uint32_t extend(const fcase *k, unsigned long seq)
+{
+    uint32_t aux = (seq >> 7 & 1) || k->op == UAM_OP_FTOI ? UAM_F_REPORT_OR : UAM_F_REPORT;
+    switch (k->op) {
+    case UAM_OP_FCMP:
+        return aux | UAM_F_RCMP;
+    case UAM_OP_FTOI:
+        return aux;
+    case UAM_OP_FCVT:
+        return aux | UAM_F_RCLASS | (k->w == 64 ? UAM_F_WIDEN : 0);
+    case UAM_OP_FFROMI:
+        return aux | UAM_F_RCLASS;
+    default:
+        return aux | UAM_F_RCLASS | (k->aux & UAM_F_RF32 ? UAM_F_WIDEN : 0);
+    }
+}
+
+/* Run case k, expecting `want` (the op's result in its format, before any widening) and
+ * the vector's flags. */
 static void check_case(uam_builder *b, const fcase *k, uint64_t want, uint32_t flags,
                        unsigned long lineno, int o)
 {
@@ -428,9 +512,20 @@ static void check_case(uam_builder *b, const fcase *k, uint64_t want, uint32_t f
         uam_jit_compile(ex.jit, opt);
         jit_compiles &= raw->backend != UAM_JIT_INTERP && opt->backend != UAM_JIT_INTERP;
     }
-    const bool report = k->aux & UAM_F_REPORT;
+    const bool report = k->aux & UAM_F_REPORT, report_or = k->aux & UAM_F_REPORT_OR;
+    const bool extended = k->aux & UAM_F_XBITS;
     const uint32_t want_acc = k->acc0 | flags;
-    const uint32_t want_last = report ? flags | UAM_FP_LAST_SET : k->last0;
+    const uint32_t want_last = report    ? flags | UAM_FP_LAST_SET
+                             : report_or ? k->last0 | flags | UAM_FP_LAST_SET : k->last0;
+    uint32_t want_res = k->res0;
+    if (k->aux & UAM_F_RCLASS)
+        want_res = uam_fp_class(k->arch, result_fmt(k), (uam_fpv){ want, 0 })
+                 | UAM_FP_RES_CLASS_SET;
+    if (k->aux & UAM_F_RCMP)
+        want_res = (k->res0 & (UAM_FP_RES_CLASS | UAM_FP_RES_CLASS_SET))
+                 | (uint32_t)want << UAM_FP_RES_CMP_SHIFT | UAM_FP_RES_CMP_SET;
+    if (k->aux & UAM_F_WIDEN)
+        want = uam_fp_widen(UAM_FP_B64, UAM_FP_B32, uam_fp_b32((uint32_t)want)).m;
     for (int v = 0; v < B__COUNT; v++) {
         const bool jit = v == B_JIT || v == B_JIT_OPT;
         if (jit && !have_jit)
@@ -441,24 +536,28 @@ static void check_case(uam_builder *b, const fcase *k, uint64_t want, uint32_t f
         fout got;
         run_case(k, blk, jit, &got);
         if (v == B_INTERP) {
-            mix(&digest, got.result);
-            mix(&digest, got.acc);
-            mix(&digest, got.last);
+            uint64_t *d = extended ? &xdigest : &digest;
+            mix(d, got.result);
+            mix(d, got.acc);
+            mix(d, got.last);
+            if (extended)
+                mix(d, got.res);
         }
         const bool ok = got.r.kind == UAM_BR_NEXT && got.r.pc == PC0 + 4 && got.result == want
-                     && got.acc == want_acc && got.last == want_last;
+                     && got.acc == want_acc && got.last == want_last && got.res == want_res;
         n_checks++;
         if (!ok) {
             n_failed++;
             if (++n_mismatch <= 20) {
                 fprintf(stderr, "MISMATCH line %lu (%s), %s: %s.%u aux 0x%x env 0x%x%s arch %s "
                         "form %u a %" PRIx64 " b %" PRIx64 " c %" PRIx64 "\n"
-                        "  want %" PRIx64 " acc %08x last %08x\n"
-                        "  got  %" PRIx64 " acc %08x last %08x (result kind %d pc 0x%" PRIx64 ")\n",
+                        "  want %" PRIx64 " acc %08x last %08x res %08x\n"
+                        "  got  %" PRIx64 " acc %08x last %08x res %08x (result kind %d pc 0x%"
+                        PRIx64 ")\n",
                         lineno, op_names[o], bname[v], uam_opinfo_table[k->op].mnemonic, k->w,
                         k->aux, k->env, k->env_none ? " (none)" : "", k->arch->name, k->form,
-                        k->a, k->b, k->c, want, want_acc, want_last, got.result, got.acc,
-                        got.last, (int)got.r.kind, got.r.pc);
+                        k->a, k->b, k->c, want, want_acc, want_last, want_res, got.result,
+                        got.acc, got.last, got.res, (int)got.r.kind, got.r.pc);
                 uam_print_block(stderr, blk, NULL);
             }
         }
@@ -590,14 +689,18 @@ static void check_vectors(const char *path)
         k.form = (unsigned)(seq % 16);
         k.acc0 = (seq & 1) ? UAM_FP_INV_DOMAIN | UAM_FP_INV_REM : 0;
         k.last0 = (seq & 4) ? UAM_FP_LAST_SET | UAM_FP_INV_REM : 0;
+        k.res0 = (seq & 2) ? UAM_FP_RES_CLASS_SET | UAM_FP_C_INF | UAM_FP_RES_CMP_SET
+                             | UAM_FP_UN << UAM_FP_RES_CMP_SHIFT : 0;
         n_vectors++;
         per_op[o]++;
         per_arch[ai]++;
         const bool reports = o != OP_CLASS && o != OP_WIDEN;
-        for (unsigned r = 0; r < (reports ? 2u : 1u); r++) {
+        for (unsigned r = 0; r < (reports ? 3u : 1u); r++) {
             fcase kr = k;
-            if (r)
+            if (r == 1)
                 kr.aux |= UAM_F_REPORT;
+            if (r == 2)   /* the extended reports (uam_fpj_*_x) */
+                kr.aux |= extend(&kr, seq);
             check_case(&b, &kr, want, o == OP_CLASS || o == OP_WIDEN ? 0 : flags, lineno, o);
         }
         seq++;
@@ -610,14 +713,15 @@ static void check_vectors(const char *path)
 /* ---- 4. the core: fit, sealing, folds, restore ----------------------------------------- */
 
 static unsigned folds;
-static uint32_t fold_acc, fold_last;
+static uint32_t fold_acc, fold_last, fold_res;
 
 static void test_fold(uam_cpu *c)
 {
     folds++;
     fold_acc = c->fp.acc;
     fold_last = c->fp.last;
-    c->fp.acc = c->fp.last = 0;
+    fold_res = c->fp.res;
+    c->fp.acc = c->fp.last = 0;   /* res: left to the core (uam_cpu_fp_fold) */
 }
 
 static uam_status pass_run(void *ctx, uam_block *blk)
@@ -672,7 +776,7 @@ static void check_core(void)
     CHECK(uam_space_load_bytes(uam_machine_space(m), 0, spin, sizeof(spin)) == UAM_OK,
           "load the loop");
     uam_cpu *c = uam_hart_cpu(h);
-    CHECK(c->fp.arch == &uam_fp_mips && c->fp.acc == 0 && c->fp.last == 0,
+    CHECK(c->fp.arch == &uam_fp_mips && c->fp.acc == 0 && c->fp.last == 0 && c->fp.res == 0,
           "cpu->fp after sealing: arch %s", c->fp.arch ? c->fp.arch->name : "(none)");
     fprintf(stderr, "(an expected refusal follows)\n");
     CHECK(uam_hart_add_pass(h, &base) == UAM_ERR_INVALID, "a base pass placed after sealing");
@@ -696,11 +800,23 @@ static void check_core(void)
     c->fp.last = UAM_FP_LAST_SET;
     CHECK(uam_debug_reg_write(c, 1, v, NULL) && folds == 3 && fold_last == UAM_FP_LAST_SET
           && c->fp.last == 0, "a register write folds first (%u)", folds);
+    /* the result word alone is something to fold, and the core clears it after the fold */
+    c->fp.res = UAM_FP_RES_CMP_SET | UAM_FP_GT << UAM_FP_RES_CMP_SHIFT;
+    CHECK(uam_debug_reg_read(c, 1, &v, NULL) && folds == 4
+          && fold_res == (UAM_FP_RES_CMP_SET | UAM_FP_GT << UAM_FP_RES_CMP_SHIFT)
+          && c->fp.res == 0, "a register read folds a compare report first (%u)", folds);
+    c->fp.res = UAM_FP_RES_CLASS_SET | UAM_FP_C_ZERO;
+    CHECK(uam_debug_reg_write(c, 1, v, NULL) && folds == 5
+          && fold_res == (UAM_FP_RES_CLASS_SET | UAM_FP_C_ZERO) && c->fp.res == 0,
+          "a register write folds a result report first (%u)", folds);
+    folds = 3;   /* the counts below as they were without the two above */
     /* a restore clears both words, unfolded */
     c->fp.acc = UAM_FP_DIVZERO;
     c->fp.last = UAM_FP_LAST_SET | UAM_FP_DIVZERO;
+    c->fp.res = UAM_FP_RES_CLASS_SET | UAM_FP_C_NORMAL;
     CHECK(s && uam_snapshot_restore(uam_world_machine(w, 0), s) == UAM_OK && folds == 3
-          && c->fp.acc == 0 && c->fp.last == 0, "a restore clears the words (%u folds)", folds);
+          && c->fp.acc == 0 && c->fp.last == 0 && c->fp.res == 0,
+          "a restore clears the words (%u folds)", folds);
 
     /* the public register access by name folds first, as the debugger's does */
     c->fp.acc = UAM_FP_UNDERFLOW;
@@ -743,12 +859,15 @@ static void check_core(void)
     /* a reset clears both words, unfolded: they belong to the state it replaces */
     c->fp.acc = UAM_FP_INEXACT;
     c->fp.last = UAM_FP_LAST_SET | UAM_FP_INEXACT;
-    CHECK(uam_machine_reset(m, 0) == UAM_OK && folds == 7 && c->fp.acc == 0 && c->fp.last == 0,
-          "a machine reset clears the words (%u folds)", folds);
+    c->fp.res = UAM_FP_RES_CMP_SET;
+    CHECK(uam_machine_reset(m, 0) == UAM_OK && folds == 7 && c->fp.acc == 0 && c->fp.last == 0
+          && c->fp.res == 0, "a machine reset clears the words (%u folds)", folds);
     c->fp.acc = UAM_FP_DIVZERO;
     c->fp.last = UAM_FP_LAST_SET;
+    c->fp.res = UAM_FP_RES_CLASS_SET | UAM_FP_C_SNAN;
     CHECK(uam_machine_perform_reset(m, UAM_RESET_CPU, NULL) == UAM_OK && folds == 7
-          && c->fp.acc == 0 && c->fp.last == 0, "a hart reset clears the words (%u folds)", folds);
+          && c->fp.acc == 0 && c->fp.last == 0 && c->fp.res == 0,
+          "a hart reset clears the words (%u folds)", folds);
     uam_snapshot_free(s);
     uam_snapshot_free(s2);
     uam_world_free(w);
@@ -782,9 +901,9 @@ int main(int argc, char **argv)
     printf("; rule sets");
     for (unsigned k = 0; k < 5; k++)
         printf(" %s %lu", archs[k]->name, per_arch[k]);
-    printf("), %lu cases on %u backends%s, %d checks, %d failed, digest 0x%016llx\n", n_cases,
-           have_jit ? 4u : 2u, have_jit ? " (two of them the JIT's, every block compiled)" : "",
-           n_checks,
-           n_failed, (unsigned long long)digest);
+    printf("), %lu cases on %u backends%s, %d checks, %d failed, digest 0x%016llx, extended "
+           "reports 0x%016llx\n", n_cases, have_jit ? 4u : 2u,
+           have_jit ? " (two of them the JIT's, every block compiled)" : "", n_checks, n_failed,
+           (unsigned long long)digest, (unsigned long long)xdigest);
     return n_failed ? 1 : 0;
 }

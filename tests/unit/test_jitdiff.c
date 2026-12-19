@@ -24,10 +24,12 @@
  * Each one runs with every instruction deadline, with an exit already requested, and
  * with the device requesting an exit at its first and second access.
  * Level F runs level B's blocks with F-profile ops among them (docs/uam-isa.md section
- * 7.8): every op, both formats, random aux bits, operands (float edge values among them)
- * and environments (immediate, computed from the register file as a lifter does, shared
- * between ops, absent for a compare), under a rule set drawn per block and with something
- * in the hart's flag words already; the flag words (cpu->fp.acc, last) must agree too.
+ * 7.8): every op, both formats, random aux bits (the reports that replace last, OR into it,
+ * store the result's class or a compare's outcome, and RF32 results widened among them),
+ * operands (float edge values among them) and environments (immediate, computed from the
+ * register file as a lifter does, shared between ops, absent for a compare), under a rule
+ * set drawn per block and with something in the hart's flag words already; the flag words
+ * (cpu->fp.acc, last, res) must agree too.
  *
  *   test_jitdiff [blocks [seed]]     (default 3000 blocks, seed 1; meson compile -C build jitdiff-soak
  *                                     runs many more)
@@ -269,7 +271,7 @@ typedef struct state {
     uint64_t         cycles;       /* the hart's cycles (the time part) */
     bool             exit_request;
     uam_reservation  resv;
-    uint32_t         fp_acc, fp_last;   /* the hart's float flag words (cpu->fp) */
+    uint32_t         fp_acc, fp_last, fp_res;   /* the hart's float flag words (cpu->fp) */
 } state;
 
 typedef struct outcome {
@@ -298,6 +300,7 @@ static void restore(const state *s)
     cpu.resv = s->resv;
     cpu.fp.acc = s->fp_acc;
     cpu.fp.last = s->fp_last;
+    cpu.fp.res = s->fp_res;
     dev_counter = s->dev_counter;
     dev_accesses = 0;
     n_ev = 0;
@@ -316,6 +319,7 @@ static void capture(state *s)
     s->resv = cpu.resv;
     s->fp_acc = cpu.fp.acc;
     s->fp_last = cpu.fp.last;
+    s->fp_res = cpu.fp.res;
     s->dev_counter = dev_counter;
 }
 
@@ -396,9 +400,9 @@ static bool same_outcome(const outcome *a, const outcome *b, bool verbose)
     DIFF(a->s.resv.valid != b->s.resv.valid
          || (a->s.resv.valid && (a->s.resv.addr != b->s.resv.addr || a->s.resv.size != b->s.resv.size)),
          "reservation differs");
-    DIFF(a->s.fp_acc != b->s.fp_acc || a->s.fp_last != b->s.fp_last,
-         "float flags acc %08x last %08x vs acc %08x last %08x", a->s.fp_acc, a->s.fp_last,
-         b->s.fp_acc, b->s.fp_last);
+    DIFF(a->s.fp_acc != b->s.fp_acc || a->s.fp_last != b->s.fp_last || a->s.fp_res != b->s.fp_res,
+         "float flags acc %08x last %08x res %08x vs acc %08x last %08x res %08x", a->s.fp_acc,
+         a->s.fp_last, a->s.fp_res, b->s.fp_acc, b->s.fp_last, b->s.fp_res);
     DIFF(a->n_ev != b->n_ev, "%u events vs %u", a->n_ev, b->n_ev);
     for (unsigned i = 0; i < a->n_ev && i < b->n_ev && i < MAX_EV; i++)
         DIFF(memcmp(&a->ev[i], &b->ev[i], sizeof(ev)) != 0,
@@ -1325,7 +1329,8 @@ static void gen_fop(gen *g)
     };
     const uam_opcode op = ops[rn(UAM_ARRAY_LEN(ops))];
     const unsigned w = chance(50) ? 32 : 64;
-    uint32_t aux = chance(30) ? UAM_F_REPORT : 0;
+    const unsigned rk = rn(20);   /* a report replacing or ORed into last, or none */
+    uint32_t aux = rk < 6 ? UAM_F_REPORT : rk < 9 ? UAM_F_REPORT_OR : 0;
     uam_ref a = NONE, bb = NONE, c = NONE, env = NONE, r;
     switch (op) {
     case UAM_OP_FCLASS:
@@ -1338,6 +1343,8 @@ static void gen_fop(gen *g)
         if (w == 32 && chance(25)) {
             aux = UAM_F_EXACT;
         } else {
+            if (chance(30)) aux |= UAM_F_RCLASS;
+            if (w == 64 && chance(30)) aux |= UAM_F_WIDEN;
             env = f_env(g, false);
         }
         r = uam_fop(g->b, op, w, aux, a, NONE, env);
@@ -1360,12 +1367,14 @@ static void gen_fop(gen *g)
         if (chance(50)) aux |= UAM_F_SIGNED;
         if (chance(50)) aux |= UAM_F_I64;
         if (chance(20)) aux |= UAM_F_SCALE((int)rn(9) - 4);
+        if (chance(20)) aux |= UAM_F_RCLASS;
         a = operand(g, (aux & UAM_F_I64) ? 64 : 32);
         env = f_env(g, false);
         r = uam_fop(g->b, op, w, aux, a, NONE, env);
         break;
     case UAM_OP_FCMP:
         if (chance(50)) aux |= UAM_F_SIGNALLING;
+        if (chance(30)) aux |= UAM_F_RCMP;
         a = f_operand(g, w);
         bb = f_operand(g, w);
         env = f_env(g, true);
@@ -1373,6 +1382,8 @@ static void gen_fop(gen *g)
         break;
     default:   /* FADD .. FDIV, FSQRT, FMA */
         if (w == 64 && chance(30)) aux |= UAM_F_RF32;
+        if ((aux & UAM_F_RF32) && chance(40)) aux |= UAM_F_WIDEN;
+        if (chance(30)) aux |= UAM_F_RCLASS;
         if (op == UAM_OP_FMA) aux |= UAM_F_FMA(rn(16));
         a = f_operand(g, w);
         if (op != UAM_OP_FSQRT)
@@ -1452,6 +1463,7 @@ static void f_start(void)
     cpu.fp.arch = archs[rn(5)];
     start.fp_acc = chance(50) ? (uint32_t)rnd() & 0xFFu : 0;
     start.fp_last = chance(50) ? (uint32_t)rnd() & 0xFFu : 0;
+    start.fp_res = chance(50) ? (uint32_t)rnd() & 0x7FFu : 0;
 }
 
 /* After level F, TF: every block compiled (checked); no F ops, a hart of no rule set,
@@ -1468,7 +1480,7 @@ static void f_end(const char *lv)
     f_ops = f_declined = 0;
     fops = false;
     cpu.fp = (uam_cpu_fp){ 0 };
-    start.fp_acc = start.fp_last = 0;
+    start.fp_acc = start.fp_last = start.fp_res = 0;
 }
 
 static void level_b(unsigned n, uint64_t seed, bool f)
