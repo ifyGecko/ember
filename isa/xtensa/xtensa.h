@@ -158,6 +158,8 @@ bool xt_sr_ok(const uam_xtensa_config *cfg, unsigned sr, bool write, bool xsr);
 /* xtensa_fpu.c: one FP coprocessor instruction (id: enum xt_opid; insn: the
  * little-endian instruction word) on the register file. */
 uam_status xt_fpu_exec(uam_cpu *cpu, unsigned id, uint32_t insn);
+/* The F profile's fold (uam_isa.fp_fold): the flags of the hart's F ops into FSR. */
+void xt_fp_fold(uam_cpu *cpu);
 
 /* Helper ids. */
 enum {
@@ -168,6 +170,7 @@ enum {
     XT_H_TLB,         /* a: id, b: AR[t], c: AR[s]; region protection (returns RxTLB) */
     XT_H_ERI_RD,      /* a: address */
     XT_H_ERI_WR,      /* a: address, b: value */
+    XT_H_FSR,         /* folds the F ops' flags into FSR; a: 1 writes b to FSR; returns FSR */
     XT_H__COUNT
 };
 

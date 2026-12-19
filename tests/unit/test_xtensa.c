@@ -992,6 +992,48 @@ static void test_eri(bool jit)
     tm_free(m);
 }
 
+/* ---- FSR and the F ops' flags ---------------------------------------------------------- */
+
+static uint32_t RUR(unsigned r, unsigned ur) { return 0xE30000u | r << 12 | ur << 4; }
+static uint32_t WUR(unsigned t, unsigned ur) { return 0xF30000u | ur << 8 | t << 4; }
+static uint32_t FOP(uint32_t match, unsigned r, unsigned s, unsigned t)
+{
+    return match | r << 12 | s << 8 | t << 4;
+}
+#define UR_FSR 233u
+#define FSR_I  0x80u
+
+/* The F ops' flags reach FSR where the guest reads it (RUR FSR), a write of FSR (WUR) is
+ * not undone by flags raised before it, and the hart's state shows them when read from
+ * outside. */
+static void test_fsr_fold(bool be, bool jit)
+{
+    uam_machine *m = machine(be, &uam_xtensa_lx6, jit);
+    uint32_t a = put(m, CODE, FOP(0x2a0000u, 0, 1, 2));   /* mul.s f0, f1, f2: inexact */
+    a = put(m, a, RUR(4, UR_FSR));
+    a = put(m, a, FOP(0x2a0000u, 0, 1, 2));
+    a = put(m, a, WUR(5, UR_FSR));                         /* FSR = 0 */
+    a = put(m, a, FOP(0x0a0000u, 3, 6, 6));               /* add.s f3, f6, f6: exact */
+    a = put(m, a, RUR(7, UR_FSR));
+    a = put(m, a, FOP(0x2a0000u, 0, 1, 2));
+    spin(m, a);
+    sysw(m, SR_CPENABLE, 1);
+    set(m, XT_F(1), 0x3EAAAAABu);
+    set(m, XT_F(2), 0x3EAAAAABu);
+    set(m, XT_F(6), 0x3F800000u);
+    seta(m, 4, 0);
+    seta(m, 5, 0);
+    seta(m, 7, 1);
+    set(m, XT_FSR, 0);
+    run(m, CODE, 9);
+    EQ64(a_(m, 4), FSR_I, "RUR FSR after an inexact MUL.S");
+    EQ64(a_(m, 7), 0, "RUR FSR after WUR FSR 0 and an exact ADD.S");
+    EQ64(reg(m, XT_F(3)), 0x40000000u, "ADD.S result");
+    uam_cpu_fp_fold(uam_machine_cpu(m, 0));
+    EQ64(reg(m, XT_FSR), FSR_I, "FSR after the last MUL.S, folded");
+    tm_free(m);
+}
+
 /* ---- the debugger view --------------------------------------------------------------- */
 
 enum { G_PC = 0, G_A0 = 1, G_SAR = 17, G_PS = 18, G_WB = 19, G_WS = 20, G_LBEG = 21, G_LEND = 22,
@@ -1239,6 +1281,8 @@ int main(void)
         test_faults(jit);
         test_break(jit);
         test_eri(jit);
+        test_fsr_fold(LE, jit);
+        test_fsr_fold(BE, jit);
         for (size_t k = 0; k < UAM_ARRAY_LEN(models); k++) {
             test_endian(LE, models[k], jit);
             test_endian(BE, models[k], jit);

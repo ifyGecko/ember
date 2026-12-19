@@ -523,6 +523,14 @@ static lres lift_ur(lifter *L)
     default:
         return illegal(L);
     }
+    if (off == XT_FSR) {   /* through the fold of the F ops' flags (xt_fp_fold) */
+        if (L->id == XTO_RUR)
+            wr(L, XT_A(L->r), uam_helper(L->b, &xt_helpers, XT_H_FSR, imm(L, 0), imm(L, 0),
+                                         NONE, NONE));
+        else
+            uam_helper(L->b, &xt_helpers, XT_H_FSR, imm(L, 1), ar(L, L->t), NONE, NONE);
+        return R_NEXT;
+    }
     if (L->id == XTO_RUR)
         wr(L, XT_A(L->r), get(L, off));
     else

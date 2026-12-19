@@ -13,6 +13,7 @@
 
 #include "xtensa.h"
 #include "xtensa_opc.h"
+#include "uam/fp.h"
 #include "uam/wire.h"
 
 #define L1(t) { UAM_XT_INT_##t, 1 }
@@ -769,6 +770,17 @@ static uint64_t h_eri_wr(void *env, uint64_t a, uint64_t b, uint64_t c, uam_stat
     return 0;
 }
 
+/* RUR FSR and WUR FSR: FSR as the guest reads it, the F ops' flags folded in first; a write
+ * after that fold, so that a flag it clears stays clear. */
+static uint64_t h_fsr(void *env, uint64_t a, uint64_t b, uint64_t c, uam_status *st)
+{
+    (void)c; (void)st;
+    uam_cpu_fp_fold(env);
+    if (a)
+        xt_set_reg(env, XT_FSR, (uint32_t)b);
+    return xt_reg(env, XT_FSR);
+}
+
 #define RW (UAM_HELPER_READS_STATE | UAM_HELPER_WRITES_STATE)
 static const uam_helper_desc xt_helper_desc[XT_H__COUNT] = {
     [XT_H_ENTRY]  = { "xt_entry", 1, { 32 }, 0, RW | UAM_HELPER_MAY_FAULT, h_entry },
@@ -778,6 +790,7 @@ static const uam_helper_desc xt_helper_desc[XT_H__COUNT] = {
     [XT_H_TLB]    = { "xt_tlb", 3, { 32, 32, 32 }, 32, RW, h_tlb },
     [XT_H_ERI_RD] = { "xt_rer", 1, { 32 }, 32, RW, h_eri_rd },
     [XT_H_ERI_WR] = { "xt_wer", 2, { 32, 32 }, 0, RW, h_eri_wr },
+    [XT_H_FSR]    = { "xt_fsr", 2, { 32, 32 }, 32, RW, h_fsr },
 };
 const uam_helper_table xt_helpers = { xt_helper_desc, XT_H__COUNT };
 
@@ -1118,4 +1131,5 @@ const uam_isa uam_isa_xtensa = {
     .translate = xt_translate, .gdb = &xt_gdb, .dump_state = xt_dump_state,
     .save = xt_save, .restore = xt_restore, .irq_lines = xt_irq_lines,
     .reg_spaces = xt_reg_spaces, .n_reg_spaces = UAM_ARRAY_LEN(xt_reg_spaces),
+    .profiles = UAM_PROFILE_F, .fp_arch = &uam_fp_xtensa, .fp_fold = xt_fp_fold,
 };

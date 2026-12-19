@@ -87,6 +87,17 @@ static uint32_t fsr_flags(uint32_t f)
     return fsr_of[f & 0x1Fu];
 }
 
+/* The F profile's fold (uam_isa.fp_fold): the FSR flags of what the hart's F ops raised
+ * (cpu->fp.acc) ORed into FSR, as the helper ORs an instruction's; FSR has no field of the
+ * last operation's, so nothing reports. The core clears the words. */
+void xt_fp_fold(uam_cpu *cpu)
+{
+    const uint32_t fl = fsr_flags(cpu->fp.acc);
+    cpu->fp.acc = cpu->fp.last = 0;
+    if (fl)
+        xt_set_reg(cpu, XT_FSR, xt_reg(cpu, XT_FSR) | fl);
+}
+
 static bool is_nan(uint32_t b)  { return (b & 0x7FFFFFFFu) > PINF; }
 static bool is_inf(uint32_t b)  { return (b & 0x7FFFFFFFu) == PINF; }
 static bool is_zero(uint32_t b) { return (b & 0x7FFFFFFFu) == 0; }
