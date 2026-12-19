@@ -610,7 +610,9 @@ static void differential(unsigned long cases)
         else
             operands(v, o + 3);
         const unsigned envform = rn(4) == 0 ? 1 + rn(2) : ENV_REG;
-        if (n % 64 == 0) {   /* the operands as immediates */
+        /* the operands as immediates, a block compiled per case: at most 8000 of them, so
+         * that the code arena never fills (its recycling would free the blocks above) */
+        if (n % 64 == 0 && n / 64 < 8000) {
             uam_block *ib = make_block(&b, v, envform, false, o);
             one_case(v, vi, ib, envform, o, true);
             uam_block_free(ib);
