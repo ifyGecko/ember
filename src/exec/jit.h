@@ -115,11 +115,14 @@ void     uam_jit_chain_refill(uam_jit *j, uint64_t limit, uint32_t cap);
  * there is a host instruction, checked at run time and redone by the core where a check
  * fails (the cold path). What this JIT may emit: UAM_JIT_FN_ON, the native path at all
  * (off on other hosts and with UAM_JIT_FNATIVE=0 in the environment); UAM_JIT_FN_FMA, FMA
- * too (a host fused multiply-add, not under UAM_JIT_BASELINE). uam_jit_fp_cold: the F ops
- * its code has sent to the cold path so far. */
-#define UAM_JIT_FN_ON  1u
-#define UAM_JIT_FN_FMA 2u
+ * too (a host fused multiply-add, not under UAM_JIT_BASELINE). For tests: after
+ * uam_jit_fp_count(j), the blocks it compiles count the F ops their code sends to the cold
+ * path, which uam_jit_fp_cold reads (without it, the cold path counts nothing). */
+#define UAM_JIT_FN_ON    1u
+#define UAM_JIT_FN_FMA   2u
+#define UAM_JIT_FN_COUNT 4u
 unsigned uam_jit_fnative(const uam_jit *j);
+void     uam_jit_fp_count(uam_jit *j);
 uint64_t uam_jit_fp_cold(const uam_jit *j);
 
 #endif /* UAM_JIT_H */

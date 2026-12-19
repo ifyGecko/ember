@@ -132,8 +132,9 @@ typedef struct uam_jit_ctx {
      * jit_br_helper tests it, one load from the context it already holds. Last: no
      * offset native code uses moves. */
     uint64_t               *helper_calls;
-    /* F ops the x86-64 code generator's native path sent to the core (its cold path,
-     * which counts here; uam_jit_fp_cold). After helper_calls: nothing before it moves. */
+    /* F ops the x86-64 code generator's native path sent to the core (its cold path
+     * counts here under uam_jit_fp_count; uam_jit_fp_cold). After helper_calls: nothing
+     * before it moves. */
     uint64_t                fp_cold;
 } uam_jit_ctx;
 

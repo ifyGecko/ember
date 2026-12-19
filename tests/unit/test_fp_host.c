@@ -3,8 +3,9 @@
  * software float core.
  *
  *   test_fp_host [--cases N] [--seed S]    the differential (default 2000000 cases)
- *   test_fp_host --time                    ns per F op through the JIT, by op (run it again
- *                                          with UAM_JIT_FNATIVE=0 for the reference path)
+ *   test_fp_host --time [ENV]              ns per F op through the JIT, by op, under ENV
+ *                                          (default 0; run it again with UAM_JIT_FNATIVE=0
+ *                                          for the reference path)
  *
  * Every op the native path may take (FADD, FSUB, FMUL, FDIV, FSQRT, FMA with each sign
  * variant, FCVT binary64 to binary32 plain and widened, FFROMI from each integer kind and
@@ -638,7 +639,7 @@ static double now_s(void)
 
 /* ns per op: a block of 32 such ops on normal operands with inexact results, env 0 from the
  * register file, the accumulator full. */
-static void time_ops(void)
+static void time_ops(uint32_t env0)
 {
     static const struct { uam_opcode op; unsigned w; uint32_t aux; const char *name; } t[] = {
         { UAM_OP_FADD, 32, 0, "fadd.32" }, { UAM_OP_FADD, 64, 0, "fadd.64" },
@@ -651,8 +652,8 @@ static void time_ops(void)
     };
     uam_builder b;
     uam_builder_init(&b, 64);
-    printf("# op\tns per op through the JIT (%s; best of 5)\n",
-           (fnative & UAM_JIT_FN_ON) ? "native path" : "reference path");
+    printf("# op\tns per op through the JIT (%s, env 0x%x; best of 5)\n",
+           (fnative & UAM_JIT_FN_ON) ? "native path" : "reference path", env0);
     for (unsigned k = 0; k < UAM_ARRAY_LEN(t); k++) {
         const variant v = { t[k].op, t[k].w, t[k].aux, true };
         uam_builder_begin(&b, PC0);
@@ -679,6 +680,7 @@ static void time_ops(void)
         double best = 1e30;
         for (unsigned rep = 0; rep < 5; rep++) {
             memset(regfile, 0, sizeof(regfile));
+            put_le(OFF_ENV, env0);
             for (unsigned i = 0; i < 6; i++)
                 put_le(OFF_OP(i), v.op == UAM_OP_FFROMI && i < 3 ? 1234567 + 7 * i
                                   : v.w == 64 ? ops64[i] : ops32[i]);
@@ -704,15 +706,19 @@ int main(int argc, char **argv)
 {
     unsigned long cases = 2000000;
     bool timing = false;
+    uint32_t time_env = 0;
     for (int i = 1; i < argc; i++) {
         if (!strcmp(argv[i], "--cases") && i + 1 < argc)
             cases = strtoul(argv[++i], NULL, 0);
         else if (!strcmp(argv[i], "--seed") && i + 1 < argc)
             rs = strtoull(argv[++i], NULL, 0) | 1;
-        else if (!strcmp(argv[i], "--time"))
+        else if (!strcmp(argv[i], "--time")) {
             timing = true;
+            if (i + 1 < argc && argv[i + 1][0] != '-')
+                time_env = (uint32_t)strtoul(argv[++i], NULL, 0);
+        }
         else {
-            fprintf(stderr, "usage: %s [--cases N] [--seed S] | --time\n", argv[0]);
+            fprintf(stderr, "usage: %s [--cases N] [--seed S] | --time [ENV]\n", argv[0]);
             return 2;
         }
     }
@@ -730,9 +736,10 @@ int main(int argc, char **argv)
     }
     fnative = uam_jit_fnative(ex.jit);
     if (timing) {
-        time_ops();
+        time_ops(time_env);
         return 0;
     }
+    uam_jit_fp_count(ex.jit);
     make_variants();
     differential(cases);
     CHECK(!(fnative & UAM_JIT_FN_ON) || (n_kept > 0 && n_cold > 0),

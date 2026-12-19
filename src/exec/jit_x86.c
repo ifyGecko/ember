@@ -974,7 +974,8 @@ static void emit_fop_call(uam_jit *j, const uam_block *blk, uint32_t i, const ji
  *      DIVZERO). FCVT needs no test: a subnormal binary64 is a zero in binary32 (rule 4).
  *
  * Any op that fails a run-time test is redone by the core from the same operands (the
- * reference path's call: its result and flags all that stand; counted in jc->fp_cold).
+ * reference path's call: its result and flags all that stand; counted in jc->fp_cold
+ * under uam_jit_fp_count).
  * Why the host's result is the core's where all hold: with zero or normal operands and a
  * result whose exponent field is 2 to max-1 (so neither zero, subnormal, tiny under either
  * tininess rule, overflowed nor a NaN), IEEE 754 fixes the result bits in round to
@@ -1181,8 +1182,10 @@ static void emit_fop_native(uam_jit *j, const uam_block *blk, uint32_t i, int rd
     const size_t join = jmp_fwd(j);
     for (unsigned k = 0; k < nc; k++)
         patch(j, cold[k]);
-    /* cold: the reference path, counted */
-    rex(j, 1, 0, 0, 0); g8(j, 0xFF); modrm_mem(j, 0, RBX, OFF(fp_cold)); /* inc qword [fp_cold] */
+    /* cold: the reference path */
+    if (j->fnative & UAM_JIT_FN_COUNT) {   /* tests only: a chain of stores to one place */
+        rex(j, 1, 0, 0, 0); g8(j, 0xFF); modrm_mem(j, 0, RBX, OFF(fp_cold)); /* inc [fp_cold] */
+    }
     emit_fop_call(j, blk, i, f);
     patch(j, join);
     if (rd != RAX)
