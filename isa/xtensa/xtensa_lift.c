@@ -19,6 +19,7 @@
 
 #include "xtensa.h"
 #include "xtensa_opc.h"
+#include "uam/fp.h"
 
 #define NONE UAM_REF_NONE
 #define MAX_BLOCK 64u
@@ -553,6 +554,69 @@ static uam_ref funnel(lifter *L, uam_ref hi, uam_ref lo, uam_ref sa)
     return trunc_(L, 32, bin(L, UAM_OP_LSHR, 64, v, z64(L, sa)));
 }
 
+/*
+ * The FP coprocessor's computations on F ops (REDESIGN 20.10), on the Xtensa rule set
+ * (uam_fp_xtensa), as xtensa_fpu.c's helper computes them: ADD.S SUB.S MUL.S, MADD.S and
+ * MSUB.S (one FMA each), FLOAT.S and UFLOAT.S (FFROMI scaled by 2^-t), TRUNC.S ROUND.S
+ * FLOOR.S CEIL.S UTRUNC.S (FTOI scaled by 2^t in the instruction's own mode; an invalid
+ * UTRUNC.S of a negative value that is not a NaN gives 0x80000000).
+ * FCR[1:0] is the core's rounding mode as it stands (the environment); FSR's flags are
+ * sticky, so no op reports: the fold (xt_fp_fold) ORs the accumulated flags into FSR, at
+ * RUR FSR and WUR FSR (XT_H_FSR) and wherever the core reads the hart's state. The enables
+ * in FCR never trap, so no state keeps these forms on the helper. MADDN.S (no flags, always
+ * to nearest), CONST.S and the divide and square-root steps stay on it, and so do the
+ * seven compares: an FCMP and the insertion of the predicate's bit into BR take the
+ * interpreter about twice the helper's time (the FCMP alone is cheaper than the helper).
+ */
+_Static_assert(UAM_FP_RNE == 0 && UAM_FP_RTZ == 1 && UAM_FP_RUP == 2 && UAM_FP_RDN == 3,
+               "FCR[1:0] is the core's rounding mode");
+
+static uam_ref fenv(lifter *L) { return and_(L, get(L, XT_FCR), 3); }
+
+/* True if the instruction was lifted to F ops. */
+static bool lift_fop(lifter *L)
+{
+    unsigned r = L->r, s = L->sf, t = L->t;
+    switch (L->id) {
+    case XTO_ADD_S: case XTO_SUB_S: case XTO_MUL_S: {
+        uam_opcode op = L->id == XTO_ADD_S ? UAM_OP_FADD : L->id == XTO_SUB_S ? UAM_OP_FSUB
+                      : UAM_OP_FMUL;
+        wr(L, XT_F(r), uam_fop(L->b, op, 32, 0, get(L, XT_F(s)), get(L, XT_F(t)), fenv(L)));
+        return true;
+    }
+    case XTO_MADD_S: case XTO_MSUB_S:   /* fr +- fs * ft, one rounding */
+        wr(L, XT_F(r), uam_fma(L->b, 32, UAM_F_FMA(L->id == XTO_MSUB_S ? UAM_FP_NEG_PRODUCT : 0),
+                               get(L, XT_F(s)), get(L, XT_F(t)), get(L, XT_F(r)), fenv(L)));
+        return true;
+    case XTO_FLOAT_S: case XTO_UFLOAT_S:   /* AR[s] * 2^-t */
+        wr(L, XT_F(r), uam_fop(L->b, UAM_OP_FFROMI, 32,
+                               (L->id == XTO_FLOAT_S ? UAM_F_SIGNED : 0) | UAM_F_SCALE(-(int)t),
+                               ar(L, s), NONE, fenv(L)));
+        return true;
+    case XTO_TRUNC_S: case XTO_ROUND_S: case XTO_FLOOR_S: case XTO_CEIL_S: {
+        /* FR[s] * 2^t in the instruction's mode; an invalid one saturates (the core's) */
+        unsigned rm = L->id == XTO_ROUND_S ? UAM_FP_RNE : L->id == XTO_FLOOR_S ? UAM_FP_RDN
+                    : L->id == XTO_CEIL_S ? UAM_FP_RUP : UAM_FP_RTZ;
+        wr(L, XT_A(r), uam_fop(L->b, UAM_OP_FTOI, 32, UAM_F_SIGNED | UAM_F_SCALE(t),
+                               get(L, XT_F(s)), NONE, imm(L, rm)));
+        return true;
+    }
+    case XTO_UTRUNC_S: {
+        /* An invalid one: 0x80000000 for a negative value that is not a NaN, else the
+         * core's saturation, 0xFFFFFFFF (a NaN counts as positive). */
+        uam_ref f = get(L, XT_F(s));
+        uam_ref neg = bin(L, UAM_OP_ULT, 32, bin(L, UAM_OP_XOR, 32, f, imm(L, 0x80000000u)),
+                          imm(L, 0x7F800001u));
+        uam_ref inv = sel(L, neg, imm(L, 0x80000000u), imm(L, 0xFFFFFFFFu));
+        wr(L, XT_A(r), uam_fop(L->b, UAM_OP_FTOI, 32, UAM_F_INVCONST | UAM_F_SCALE(t), f, inv,
+                               imm(L, UAM_FP_RTZ)));
+        return true;
+    }
+    default:
+        return false;
+    }
+}
+
 static lres lift_fp(lifter *L)
 {
     unsigned r = L->r, s = L->sf, t = L->t;
@@ -603,6 +667,8 @@ static lres lift_fp(lifter *L)
         return R_NEXT;
     }
     default:
+        if (lift_fop(L))
+            return R_NEXT;
         uam_helper(L->b, &xt_helpers, XT_H_FPU, imm(L, L->w), imm(L, L->id), NONE, NONE);
         return R_NEXT;
     }
