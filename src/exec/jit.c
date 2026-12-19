@@ -30,6 +30,8 @@ void     uam_jit_run_cycles(uam_jit *j, const uam_block *blk, uint64_t *t, uam_j
 { (void)j; (void)blk; (void)t; (void)c; (void)r; }
 void     uam_jit_chain_refill(uam_jit *j, uint64_t limit, uint32_t cap)
 { (void)j; (void)limit; (void)cap; }
+unsigned uam_jit_fnative(const uam_jit *j) { (void)j; return 0; }
+uint64_t uam_jit_fp_cold(const uam_jit *j) { (void)j; return 0; }
 
 #else
 
@@ -1424,6 +1426,9 @@ void uam_jit_set_helper_calls(uam_jit *j, uint64_t *counts)
 {
     j->jc.helper_calls = counts;
 }
+
+unsigned uam_jit_fnative(const uam_jit *j) { return j ? j->fnative : 0; }
+uint64_t uam_jit_fp_cold(const uam_jit *j) { return j ? j->jc.fp_cold : 0; }
 
 void uam_jit_destroy(uam_jit *j)
 {

@@ -132,6 +132,9 @@ typedef struct uam_jit_ctx {
      * jit_br_helper tests it, one load from the context it already holds. Last: no
      * offset native code uses moves. */
     uint64_t               *helper_calls;
+    /* F ops the x86-64 code generator's native path sent to the core (its cold path,
+     * which counts here; uam_jit_fp_cold). After helper_calls: nothing before it moves. */
+    uint64_t                fp_cold;
 } uam_jit_ctx;
 
 /* The C bridges native code calls (jc first). Those returning int return 1 on a fault,
@@ -184,6 +187,7 @@ struct uam_jit {
     size_t       arena_base; /* the shared stubs at the start of the arena (kept on recycle) */
     uam_jit_ctx  jc;         /* reused across block runs */
     bool         popcnt;     /* POPCNT is inline (else it uses the C evaluator) */
+    unsigned     fnative;    /* UAM_JIT_FN_*: the native F ops the code generator may emit */
     /* the registers temps are allocated to (jit_host_init): pool[0 .. pool_kept) survive
      * bridge calls, the others are saved around them while they hold a live temp */
     const int   *pool;

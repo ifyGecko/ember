@@ -40,8 +40,11 @@
 
 #if defined(__x86_64__)
 
+#include <cpuid.h>
+#include <stddef.h>
 #include <stdlib.h>
 #include <string.h>
+#include "uam/fp.h"
 #include "uam/hot.h"
 
 /* ---- the compiler ------------------------------------------------------ */
@@ -922,11 +925,9 @@ static void emit_frame(uam_jit *j, const uam_block *blk, const uam_insn *in)
  * (scratch), then c to r8, and only then are rsi, rdi and r9 written. Out of line and cold:
  * no ISA a default board runs emits one.
  */
-static __attribute__((noinline, cold)) void emit_fop(uam_jit *j, const uam_block *blk,
-                                                     uint32_t i, int rd)
+static void emit_fop_call(uam_jit *j, const uam_block *blk, uint32_t i, const jit_fop *fp)
 {
-    jit_fop f;
-    jit_fop_args(blk, i, &f);
+    const jit_fop f = *fp;
     jit_ra_save(j, false);
     load_operand(j, RDX, blk, f.a, f.aw);
     if (!uam_ref_is_none(f.b))
@@ -944,6 +945,260 @@ static __attribute__((noinline, cold)) void emit_fop(uam_jit *j, const uam_block
     lea_disp(j, 64, RDI, R14, CPU(fp));                    /* rdi = &cpu->fp */
     call_bridge_(j, (const void *)f.fn, f.name);
     jit_ra_save(j, true);
+}
+
+/*
+ * The native path of an F op (REDESIGN 20.4 and 20.8): a host SSE2 instruction (FMA3 for
+ * FMA) in place of the core's call, for an op that meets 20.4's four rules and two more
+ * checks of its own, rules 1 and 3 when the block is compiled, the others at run time
+ * (fop_native, emit_fop_native):
+ *
+ *   1. FADD, FSUB, FMUL, FDIV, FSQRT and FMA (with a host fused multiply-add) at their own
+ *      width (no RF32), FCVT binary64 to binary32 (with WIDEN too: the binary32 result
+ *      widened again is exact and raises nothing), FFROMI (but from an unsigned 64-bit
+ *      integer, which SSE2 cannot convert);
+ *   2. env is the host's default: its bits 0 to 7 zero (the rest is ignored), a test of
+ *      its low byte; the host thread's MXCSR is the default (round to nearest, no flush,
+ *      no denormals-are-zero, every exception masked) when the block is compiled;
+ *   3. no report: none of REPORT, REPORT_OR, RCLASS, RCMP;
+ *   4. the result's exponent field (in the result's format) is neither 0, 1 nor all ones;
+ *   5. the hart's accumulator already holds INEXACT and ROUNDED_UP. Of the core's flags
+ *      those two are all an op kept by the other rules can raise (IEEE 754 fixes the
+ *      result and whether it is inexact; the core also records whether it rounded up in
+ *      magnitude, PowerPC's FR and the x87's C1, in acc as in last), so the native op
+ *      need not raise any: ORing them in again changes nothing. The host's MXCSR is never
+ *      read or written;
+ *   6. no float operand is subnormal (nor the smallest normal of zero fraction, which the
+ *      cheap test takes along): every rule set raises DENORMAL for one where the result is
+ *      finite and nonzero (SSE's DEN_YIELD gives way only to a NaN operand, INVALID or
+ *      DIVZERO). FCVT needs no test: a subnormal binary64 is a zero in binary32 (rule 4).
+ *
+ * Any op that fails a run-time test is redone by the core from the same operands (the
+ * reference path's call: its result and flags all that stand; counted in jc->fp_cold).
+ * Why the host's result is the core's where all hold: with zero or normal operands and a
+ * result whose exponent field is 2 to max-1 (so neither zero, subnormal, tiny under either
+ * tininess rule, overflowed nor a NaN), IEEE 754 fixes the result bits in round to
+ * nearest, and the core raises nothing but INEXACT and ROUNDED_UP. A NaN operand gives a
+ * NaN, an infinite one an infinity, a NaN or a zero, and a zero operand a zero or exactly
+ * the other operand (a sum) or the addend (a fused sum): rule 4 sends each of these to the
+ * core but the last kind, which is exact on both. MIPS's legacy NaNs and Xtensa's ones are
+ * NaNs to the host too, so their results go cold.
+ */
+static bool fn_low(uint64_t v, unsigned w)   /* rule 6's test of an immediate operand */
+{
+    return w == 64 ? ((v << 1) - 1) >> 53 == 0 : ((uint32_t)(v << 1) - 1u) >> 24 == 0;
+}
+
+static bool host_mxcsr_default(void)
+{
+    uint32_t m;
+    __asm__ volatile("stmxcsr %0" : "=m"(m));
+    return (m & 0xFFFFFFC0u) == 0x1F80u;
+}
+
+/* Rules 1 and 3 (and 2's MXCSR) for insn i (f: its arguments, jit_fop_args), when the block
+ * is compiled. An immediate env or operand that rule 2 or 6 would send cold at every run
+ * leaves the op on the reference path. */
+static bool fop_native(const uam_jit *j, const uam_block *blk, uint32_t i, const jit_fop *f)
+{
+    const uam_insn *in = &blk->insn[i];
+    const uint32_t aux = in->aux;
+    if (!(j->fnative & UAM_JIT_FN_ON)
+        || (aux & (UAM_F_REPORT | UAM_F_REPORT_OR | UAM_F_RCLASS | UAM_F_RCMP)))
+        return false;
+    bool floats = true;   /* the operands are float values */
+    switch (in->op) {
+    case UAM_OP_FADD: case UAM_OP_FSUB: case UAM_OP_FMUL: case UAM_OP_FDIV: case UAM_OP_FSQRT:
+        if (aux & UAM_F_RF32)
+            return false;
+        break;
+    case UAM_OP_FMA:
+        if (!(j->fnative & UAM_JIT_FN_FMA) || (aux & UAM_F_RF32))
+            return false;
+        break;
+    case UAM_OP_FCVT:
+        if (in->width != 64)
+            return false;
+        floats = false;   /* rule 6 is rule 4's there */
+        break;
+    case UAM_OP_FFROMI: {
+        const int s = uam_f_scale(aux);
+        if (((aux & UAM_F_I64) && !(aux & UAM_F_SIGNED)) || (in->width == 32 && s < -126))
+            return false;
+        floats = false;
+        break;
+    }
+    default:
+        return false;
+    }
+    if (uam_ref_is_imm(f->env) && (blk->imm[uam_ref_index(f->env)] & 0xFF))
+        return false;
+    const uam_ref ops[3] = { f->a, f->b, f->c };
+    for (unsigned k = 0; floats && k < 3; k++)
+        if (uam_ref_is_imm(ops[k]) && fn_low(blk->imm[uam_ref_index(ops[k])], in->width))
+            return false;
+    return host_mxcsr_default();
+}
+
+/* movq xmm_x, o (w 64) or movd xmm_x, o (w 32). An immediate goes through rax. */
+static void fn_to_xmm(uam_jit *j, int x, opnd o, unsigned w)
+{
+    if (o.kind == O_IMM) {
+        mov_imm(j, RAX, o.imm);
+        o = (opnd){ O_REG, 0, 0, RAX };
+    }
+    g8(j, 0x66);
+    if (o.kind == O_REG) {
+        rex(j, w == 64, x >= 8, 0, o.reg >= 8);
+        g8(j, 0x0F); g8(j, 0x6E); modrm_reg(j, x, o.reg);
+    } else {
+        rex(j, w == 64, x >= 8, 0, 0);
+        g8(j, 0x0F); g8(j, 0x6E); modrm_mem(j, x, RBP, o.disp);
+    }
+}
+
+/* Rule 6 on the operand o (not an immediate): rax = 2 * o - 1, shifted right past the
+ * exponent field's low bit: zero for a subnormal o, or the smallest normal of zero
+ * fraction (a zero gives all ones, so it stays). Adds the jz to cold. */
+static void fn_low_check(uam_jit *j, opnd o, unsigned w, size_t *cold, unsigned *nc)
+{
+    if (o.kind == O_REG) {
+        rex(j, w == 64, 0, o.reg >= 8, o.reg >= 8);
+        g8(j, 0x8D); modrm_sib(j, RAX, o.reg, o.reg, 0, 0);          /* lea rax, [r + r] */
+    } else {
+        load(j, RAX, o, w);
+        alu_rr(j, ALU_ADD, w, RAX, RAX);
+    }
+    alu(j, ALU_SUB, w, RAX, (opnd){ O_IMM, 1, 0, 0 });
+    shift_imm(j, SH_SHR, w, RAX, w == 64 ? 53 : 24);
+    cold[(*nc)++] = jcc_fwd(j, 0x84);                                /* jz cold */
+}
+
+/* The host instruction(s) of insn `in` on xmm0 (a), xmm1 (b), xmm2 (c) or rdx (FFROMI's
+ * integer), the result in rax; rule 4 on it (rcx scratch), its jae to cold in *cold. */
+static void fn_op(uam_jit *j, const uam_insn *in, size_t *cold, unsigned *nc)
+{
+    const unsigned W = in->width;
+    const uint8_t pfx = W == 64 ? 0xF2 : 0xF3;   /* the sd and ss forms */
+    unsigned rw = W;                              /* the result's format */
+    switch (in->op) {
+    case UAM_OP_FADD: case UAM_OP_FSUB: case UAM_OP_FMUL: case UAM_OP_FDIV: {
+        static const uint8_t opc[4] = { 0x58, 0x5C, 0x59, 0x5E };
+        g8(j, pfx); g8(j, 0x0F); g8(j, opc[in->op - UAM_OP_FADD]); g8(j, 0xC1); /* xmm0, xmm1 */
+        break;
+    }
+    case UAM_OP_FSQRT:
+        g8(j, pfx); g8(j, 0x0F); g8(j, 0x51); g8(j, 0xC0);           /* sqrts? xmm0, xmm0 */
+        break;
+    case UAM_OP_FMA: {
+        /* a*b + c with the product's and the addend's signs; a negated result is the same
+         * sum with both negated (round to nearest is symmetric; zeros and NaNs go cold) */
+        const unsigned neg = in->aux >> UAM_F_FMA_SHIFT & 0xFu;
+        unsigned np = neg & UAM_FP_NEG_PRODUCT ? 1 : 0, na = neg & UAM_FP_NEG_ADDEND ? 1 : 0;
+        if (neg & UAM_FP_NEG_RESULT) {
+            np ^= 1;
+            na ^= 1;
+        }
+        /* vf[n]madd/vf[n]msub213s?: xmm0 = +-(xmm1 * xmm0) +- xmm2 (VEX.66.0F38, vvvv xmm1) */
+        g8(j, 0xC4); g8(j, 0xE2); g8(j, W == 64 ? 0xF1 : 0x71);
+        g8(j, (uint8_t)(0xA9 + 2 * (na | np << 1))); g8(j, 0xC2);
+        break;
+    }
+    case UAM_OP_FCVT:
+        g8(j, 0xF2); g8(j, 0x0F); g8(j, 0x5A); g8(j, 0xC0);          /* cvtsd2ss xmm0, xmm0 */
+        rw = 32;
+        break;
+    case UAM_OP_FFROMI: {
+        const bool src64 = (in->aux & UAM_F_I64) || !(in->aux & UAM_F_SIGNED);
+        g8(j, 0x66); g8(j, 0x0F); g8(j, 0xEF); g8(j, 0xC0);          /* pxor xmm0, xmm0 */
+        g8(j, pfx); rex(j, src64, 0, 0, 0);
+        g8(j, 0x0F); g8(j, 0x2A); modrm_reg(j, 0, RDX);              /* cvtsi2s? xmm0, rdx */
+        const int s = uam_f_scale(in->aux);
+        if (s) {   /* times 2^s: exact wherever rule 4 keeps the result */
+            mov_imm(j, RAX, W == 64 ? (uint64_t)(1023 + s) << 52 : (uint64_t)(127 + s) << 23);
+            fn_to_xmm(j, 1, (opnd){ O_REG, 0, 0, RAX }, W);
+            g8(j, pfx); g8(j, 0x0F); g8(j, 0x59); g8(j, 0xC1);       /* muls? xmm0, xmm1 */
+        }
+        break;
+    }
+    default:
+        break;
+    }
+    g8(j, 0x66); rex(j, rw == 64, 0, 0, 0); g8(j, 0x0F); g8(j, 0x7E); g8(j, 0xC0); /* mov? rax, xmm0 */
+    /* rule 4: the exponent field minus 2, below max - 2 */
+    rex(j, rw == 64, 0, 0, 0);
+    g8(j, 0x8D); modrm_sib(j, RCX, RAX, RAX, 0, 0);                   /* lea rcx, [rax + rax] */
+    shift_imm(j, SH_SHR, rw, RCX, rw == 64 ? 53 : 24);
+    alu(j, ALU_SUB, 32, RCX, (opnd){ O_IMM, 2, 0, 0 });
+    alu(j, ALU_CMP, 32, RCX, (opnd){ O_IMM, rw == 64 ? 0x7FD : 0xFD, 0, 0 });
+    cold[(*nc)++] = jcc_fwd(j, 0x83);                                /* jae cold */
+    if (in->op == UAM_OP_FCVT && (in->aux & UAM_F_WIDEN)) {
+        g8(j, 0xF3); g8(j, 0x0F); g8(j, 0x5A); g8(j, 0xC0);          /* cvtss2sd xmm0, xmm0 */
+        g8(j, 0x66); rex(j, 1, 0, 0, 0); g8(j, 0x0F); g8(j, 0x7E); g8(j, 0xC0); /* movq rax, xmm0 */
+    }
+}
+
+/* Insn i natively (fop_native holds), its result into rd. */
+static void emit_fop_native(uam_jit *j, const uam_block *blk, uint32_t i, int rd, const jit_fop *f)
+{
+    const uam_insn *in = &blk->insn[i];
+    const unsigned W = in->width;
+    size_t cold[8];
+    unsigned nc = 0;
+    /* rule 2 at run time: env's low byte zero */
+    if (!uam_ref_is_none(f->env) && !uam_ref_is_imm(f->env)) {
+        const opnd e = opnd_of(j, blk, f->env, 32);
+        if (e.kind == O_REG) {
+            rex_rb(j, 0, e.reg, true); g8(j, 0xF6); modrm_reg(j, 0, e.reg); g8(j, 0xFF);
+        } else {
+            g8(j, 0xF6); modrm_mem(j, 0, RBP, e.disp); g8(j, 0xFF);  /* test byte [env], 0xff */
+        }
+        cold[nc++] = jcc_fwd(j, 0x85);                               /* jnz cold */
+    }
+    /* rule 5: (~acc & (INEXACT | ROUNDED_UP)) == 0 */
+    rex(j, 0, 0, 0, 1); g8(j, 0x8B);
+    modrm_mem(j, RAX, R14, CPU(fp) + (int32_t)offsetof(uam_cpu_fp, acc));   /* mov eax, acc */
+    g8(j, 0xF7); g8(j, 0xD0);                                        /* not eax */
+    g8(j, 0xA8); g8(j, (uint8_t)(UAM_FP_INEXACT | UAM_FP_ROUNDED_UP)); /* test al, imm8 */
+    cold[nc++] = jcc_fwd(j, 0x85);                                   /* jnz cold */
+    if (in->op == UAM_OP_FFROMI) {
+        load_operand(j, RDX, blk, f->a, f->aw);
+    } else {
+        const uam_ref ops[3] = { f->a, f->b, f->c };
+        opnd o[3];
+        for (unsigned k = 0; k < 3; k++) {
+            if (uam_ref_is_none(ops[k]))
+                continue;
+            o[k] = opnd_of(j, blk, ops[k], W);
+            if (in->op != UAM_OP_FCVT && o[k].kind != O_IMM)   /* rule 6 */
+                fn_low_check(j, o[k], W, cold, &nc);
+        }
+        for (unsigned k = 0; k < 3; k++)
+            if (!uam_ref_is_none(ops[k]))
+                fn_to_xmm(j, (int)k, o[k], W);
+    }
+    fn_op(j, in, cold, &nc);
+    const size_t join = jmp_fwd(j);
+    for (unsigned k = 0; k < nc; k++)
+        patch(j, cold[k]);
+    /* cold: the reference path, counted */
+    rex(j, 1, 0, 0, 0); g8(j, 0xFF); modrm_mem(j, 0, RBX, OFF(fp_cold)); /* inc qword [fp_cold] */
+    emit_fop_call(j, blk, i, f);
+    patch(j, join);
+    if (rd != RAX)
+        mov_rr(j, rd, RAX);
+}
+
+static __attribute__((noinline, cold)) void emit_fop(uam_jit *j, const uam_block *blk,
+                                                     uint32_t i, int rd)
+{
+    jit_fop f;
+    jit_fop_args(blk, i, &f);
+    if (fop_native(j, blk, i, &f)) {
+        emit_fop_native(j, blk, i, rd, &f);
+        return;
+    }
+    emit_fop_call(j, blk, i, &f);
     if (rd != RAX)
         mov_rr(j, rd, RAX);
 }
@@ -2134,7 +2389,20 @@ bool jit_host_init(uam_jit *j)
 {
     const char *base = getenv("UAM_JIT_BASELINE");
     __builtin_cpu_init();
-    j->popcnt = __builtin_cpu_supports("popcnt") && !(base && *base && strcmp(base, "0") != 0);
+    const bool baseline = base && *base && strcmp(base, "0") != 0;
+    j->popcnt = __builtin_cpu_supports("popcnt") && !baseline;
+    /* The native F ops (REDESIGN 20.8): SSE2, always there; FMA3 where CPUID says so and
+     * the OS saves the AVX state (XCR0 bits 1 and 2). UAM_JIT_FNATIVE=0 turns them off. */
+    const char *fn = getenv("UAM_JIT_FNATIVE");
+    j->fnative = fn && strcmp(fn, "0") == 0 ? 0 : UAM_JIT_FN_ON;
+    unsigned a, b, c, d;
+    if (j->fnative && !baseline && __get_cpuid(1, &a, &b, &c, &d)
+        && (c & (1u << 12 | 1u << 27 | 1u << 28)) == (1u << 12 | 1u << 27 | 1u << 28)) {
+        uint32_t lo, hi;
+        __asm__ volatile("xgetbv" : "=a"(lo), "=d"(hi) : "c"(0));
+        if ((lo & 6) == 6)
+            j->fnative |= UAM_JIT_FN_FMA;
+    }
     j->pool = ra_regs;
     j->pool_max = RA_POOL_MAX;
     j->pool_kept = 1;                              /* r12 */

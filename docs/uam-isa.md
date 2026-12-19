@@ -508,7 +508,12 @@ taken out of 64-bit values with `TRUNC` and `LSHR`.
 **Backends.** The interpreter and both JITs call one entry point of the core per op, format
 and variant (`src/fp/fp_call.c`); an op with any of `REPORT_OR`, `RCLASS`, `RCMP` or `WIDEN`
 calls an entry point of its own that reads those bits at run time, so an op without them
-costs what it did before and one with them adds no IR op and no second call. A JIT emitter
+costs what it did before and one with them adds no IR op and no second call. The x86-64
+JIT may instead execute an op as a host instruction where its result and flags cannot
+differ from the core's (no report, env 0, the accumulator already holding `INEXACT` and
+`ROUNDED_UP`, no subnormal operand, a result neither zero, subnormal, in the smallest
+normal binade, infinite nor a NaN, all checked at run time), and redoes it by the call
+otherwise (`src/exec/jit_x86.c`); what a block computes is the same either way. A JIT emitter
 that does not know the F ops declines a block that holds one, which then runs on the
 interpreter.
 
