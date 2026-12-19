@@ -268,8 +268,8 @@ uint64_t ppc_helper_sp2dp(void *env, uint64_t a, uint64_t b, uint64_t c, uam_sta
 uint64_t ppc_helper_dp2sp(void *env, uint64_t a, uint64_t b, uint64_t c, uam_status *st);
 uint64_t ppc_sp_to_dp(uint32_t s);
 uint32_t ppc_dp_to_sp(uint64_t d);
-/* The F profile's fold (uam_isa.fp_fold): the flags of the hart's F ops into the FPSCR;
- * both words cleared. */
+/* The F profile's fold (uam_isa.fp_fold): the flags and reports of the hart's F ops into
+ * the FPSCR; the words cleared. */
 void     ppc_fp_fold(uam_cpu *cpu);
 
 /* ppc_mmu.c */

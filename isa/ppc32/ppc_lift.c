@@ -40,6 +40,7 @@
 #define UIMM(i)  ((i) & 0xFFFFu)
 #define CRFD(i)  (((i) >> 23) & 7u)
 #define CRFS(i)  (((i) >> 18) & 7u)
+#define FRC(i)   (((i) >> 6) & 31u)    /* frC of the A forms */
 #define MB(i)    (((i) >> 6) & 31u)
 #define ME(i)    (((i) >> 1) & 31u)
 #define SPRN(i)  ((((i) >> 16) & 31u) | (((i) >> 6) & 0x3E0u))
@@ -468,13 +469,17 @@ static lift_result fp_store(pl *L, uint32_t i, uam_ref ea, unsigned kind, bool u
 /*
  * Floating point on F ops (REDESIGN 20.10). While the FPSCR enables no exception (the
  * code key's PPC_KEY_FPTRAP clear) a form whose FPSCR effect the fold (ppc_fp_fold) can
- * give is lifted to F ops on the PowerPC rule set (uam_fp_ppc), reporting (UAM_F_REPORT)
- * where the form replaces FR and FI: the fold raises the exception bits and FX, takes FR
- * and FI from the last report and summarises VX and FEX, as the helper does. Every other
- * form stays on the helper, and so does every form while an exception is enabled
- * (decision 5): the record forms (Rc = 1: CR1 copies the FPSCR, which the helper folds
- * first), the FPSCR instructions, and the forms that set FPRF or FPCC, which a report does
- * not carry (the arithmetic and multiply-adds, frsp, fres, frsqrte, the compares); fsel.
+ * give is lifted to F ops on the PowerPC rule set (uam_fp_ppc), each reporting what the
+ * form replaces (ir.h, cpu.h): the arithmetic forms, the multiply-adds and frsp a result
+ * report (UAM_F_REPORT and UAM_F_RCLASS: FR, FI and FPRF), fctiw and fctiwz a flags report
+ * (UAM_F_REPORT: FR and FI), fcmpu and fcmpo a compare report (UAM_F_RCMP: FPCC alone).
+ * The fold raises the exception bits and FX from the accumulated flags, replaces those
+ * fields from the reports and summarises VX and FEX, as the helper does. A single-precision
+ * result is rounded once to binary32 and delivered as its binary64 in the same call
+ * (UAM_F_RF32 and UAM_F_WIDEN). Every other form stays on the helper, and so does every
+ * form while an exception is enabled (decision 5): the record forms (Rc = 1: CR1 copies the
+ * FPSCR, which the helper folds first), the FPSCR instructions, fres and frsqrte (their FR
+ * and FI are the helper's own), fsel.
  */
 
 /* The environment of the FPSCR (UAM_F_ENV): RN is the core's rounding mode as it stands
@@ -492,13 +497,58 @@ static uam_ref f_env(pl *L)
 /* A form of opcode 59 or 63 on F ops; false: it stays on the helper. */
 static bool lift_fop(pl *L, uint32_t i)
 {
-    if (RCB(i) || OPCD(i) != 63)
+    if (RCB(i))
         return false;
-    switch (XO10(i)) {
+    uam_builder *b = L->b;
+    const unsigned xo = XO10(i);
+    if ((xo & 0x1F) >= 16) {   /* the A forms: frD = frA op frB, frA * frC [+-] frB */
+        /* single (opcode 59): rounded once to binary32, delivered as its binary64 */
+        const uint32_t aux = UAM_F_REPORT | UAM_F_RCLASS
+                           | (OPCD(i) == 59 ? UAM_F_RF32 | UAM_F_WIDEN : 0);
+        uam_opcode op;
+        unsigned neg = 0;
+        switch (xo & 0x1F) {
+        case 18: op = UAM_OP_FDIV; break;
+        case 20: op = UAM_OP_FSUB; break;
+        case 21: op = UAM_OP_FADD; break;
+        case 22: op = UAM_OP_FSQRT; break;
+        case 25: op = UAM_OP_FMUL; break;
+        case 28: op = UAM_OP_FMA; neg = UAM_FP_NEG_ADDEND; break;                       /* fmsub */
+        case 29: op = UAM_OP_FMA; break;                                                /* fmadd */
+        case 30: op = UAM_OP_FMA; neg = UAM_FP_NEG_ADDEND | UAM_FP_NEG_RESULT; break;   /* fnmsub */
+        case 31: op = UAM_OP_FMA; neg = UAM_FP_NEG_RESULT; break;                       /* fnmadd */
+        default: return false;   /* fsel, fres, frsqrte */
+        }
+        uam_ref e = f_env(L), v;
+        if (op == UAM_OP_FMA)   /* frA * frC + frB, NaNs in the order frA, frB, frC */
+            v = uam_fma(b, 64, aux | UAM_F_FMA(UAM_FP_ORDER_ADB | neg), fpr(L, RA(i)),
+                        fpr(L, FRC(i)), fpr(L, RB(i)), e);
+        else if (op == UAM_OP_FSQRT)
+            v = uam_fop(b, op, 64, aux, fpr(L, RB(i)), NONE, e);
+        else
+            v = uam_fop(b, op, 64, aux, fpr(L, RA(i)), fpr(L, op == UAM_OP_FMUL ? FRC(i) : RB(i)), e);
+        fpr_w(L, RD(i), v);
+        return true;
+    }
+    if (OPCD(i) != 63)
+        return false;
+    switch (xo) {
+    case 12: /* frsp: rounded to binary32, delivered as its binary64 */
+        fpr_w(L, RD(i), uam_fop(b, UAM_OP_FCVT, 64, UAM_F_REPORT | UAM_F_RCLASS | UAM_F_WIDEN,
+                                fpr(L, RB(i)), NONE, f_env(L)));
+        return true;
+    case 0: case 32: { /* fcmpu, fcmpo: CR field crfD and FPCC; fcmpo signals on any NaN */
+        uam_ref r = uam_fop(b, UAM_OP_FCMP, 64, UAM_F_RCMP | (xo == 32 ? UAM_F_SIGNALLING : 0),
+                            fpr(L, RA(i)), fpr(L, RB(i)), NONE);
+        /* the outcome (less, equal, greater, unordered) to 8, 2, 4, 1 */
+        uam_ref sh = bin(L, UAM_OP_SHL, zx(L, 32, r), imm(L, 2));
+        put8(L, PPC_CR_OFF(CRFD(i)),
+             tr(L, 8, bin(L, UAM_OP_AND, bin(L, UAM_OP_LSHR, imm(L, 0x1428), sh), imm(L, 0xF))));
+        return true;
+    }
     case 14: case 15: { /* fctiw, fctiwz: to a signed word, saturating; FPRF kept */
         /* frD's low word is the integer, its high word 0xFFF80000; a NaN gives
          * 0x0000000080000000 */
-        uam_builder *b = L->b;
         const uint64_t sign = UINT64_C(1) << 63, exp = UINT64_C(0x7FF0000000000000);
         uam_ref e = f_env(L), x = fpr(L, RB(i));
         uam_ref v = uam_fop(b, UAM_OP_FTOI, 64,

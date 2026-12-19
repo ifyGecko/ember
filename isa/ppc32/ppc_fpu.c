@@ -168,22 +168,37 @@ static uint32_t exc_of(uint32_t fl)
          | (fl & UAM_FP_OVERFLOW ? OX : 0) | (fl & UAM_FP_INEXACT ? XX : 0);
 }
 
+/* FPRF of a result class (UAM_FP_C_*, cpu->fp.res), as fprf_of gives it: a NaN 0x11,
+ * an infinity 0x09 / 0x05, a zero 0x12 / 0x02, a denormal 0x18 / 0x14, a normal number
+ * 0x08 / 0x04 (negative / positive). */
+static const uint8_t class_fprf[2][8] = {
+    { 0, 0x02, 0x14, 0x04, 0x05, 0x11, 0x11, 0x11 },
+    { 0, 0x12, 0x18, 0x08, 0x09, 0x11, 0x11, 0x11 },
+};
+
+/* fcmpu / fcmpo's CR field (and FPCC) for the core's outcome. */
+static const uint8_t cmp_cr[4] = { [UAM_FP_LT] = 8, [UAM_FP_GT] = 4, [UAM_FP_EQ] = 2,
+                                   [UAM_FP_UN] = 1 };
+
 /*
  * The F profile's fold (uam_isa.fp_fold). The exceptions of the flags the hart's F ops
  * accumulated (cpu->fp.acc) are raised as the helper raises an operation's (FX for each
- * one that was clear; UX for a tiny result that is inexact, or with UE set), FR and FI are
- * replaced by those of the last reporting F op (cpu->fp.last, when one ran), and the
- * summaries VX and FEX are recomputed, as the helper does after every instruction that is
- * not a move; both words cleared. The lifter keeps FPRF in the register itself: it is not
- * a flag. F ops run only while nothing is enabled (the code key's PPC_KEY_FPTRAP), so
- * nothing they raise traps or suppresses a result.
+ * one that was clear; UX for a tiny result that is inexact, or with UE set; VXVC for a
+ * signalling compare's NaN); FR and FI are replaced by those of the last reporting F op
+ * (cpu->fp.last, when one ran: an arithmetic form, frsp, fctiw, fctiwz); FPRF by the class
+ * of the last arithmetic or frsp result (cpu->fp.res's class), then FPCC by the outcome of
+ * a compare after it (cpu->fp.res's outcome, which leaves FPRF's C, FR and FI as they
+ * are); and the summaries VX and FEX are recomputed, as the helper does after every
+ * instruction that is not a move. The words cleared. F ops run only while nothing is
+ * enabled (the code key's PPC_KEY_FPTRAP), so nothing they raise traps or suppresses a
+ * result.
  */
 void ppc_fp_fold(uam_cpu *cpu)
 {
-    const uint32_t acc = cpu->fp.acc, last = cpu->fp.last;
-    if (!acc && !last)
+    const uint32_t acc = cpu->fp.acc, last = cpu->fp.last, res = cpu->fp.res;
+    if (!acc && !last && !res)
         return;
-    cpu->fp.acc = cpu->fp.last = 0;
+    cpu->fp.acc = cpu->fp.last = cpu->fp.res = 0;
     const uint32_t f0 = (uint32_t)uam_cpu_reg_read(cpu, PPC_FPSCR_OFF, 32);
     uint32_t exc = exc_of(acc) | (acc & UAM_FP_INV_CMP ? VXVC : 0);
     if ((acc & UAM_FP_UNDERFLOW) || ((acc & UAM_FP_TINY) && (f0 & UE)))
@@ -192,6 +207,12 @@ void ppc_fp_fold(uam_cpu *cpu)
     if (last & UAM_FP_LAST_SET)
         f = (f & ~(FR | FI)) | (last & UAM_FP_ROUNDED_UP ? FR : 0)
           | (last & UAM_FP_INEXACT ? FI : 0);
+    if (res & UAM_FP_RES_CLASS_SET)
+        f = (f & ~FPRF) | (uint32_t)class_fprf[(res & UAM_FP_C_NEG) != 0][res & 7]
+                          << FPRF_SHIFT;
+    if (res & UAM_FP_RES_CMP_SET)
+        f = (f & ~FPCC) | (uint32_t)cmp_cr[(res & UAM_FP_RES_CMP) >> UAM_FP_RES_CMP_SHIFT]
+                          << FPRF_SHIFT;
     f = summarise(f);
     if (f != f0)
         uam_cpu_reg_write(cpu, PPC_FPSCR_OFF, 32, f);
@@ -295,10 +316,6 @@ static fres to_int(uint64_t B, bool toward_zero, uint32_t fpscr)
 
 static uint64_t fpr(uam_cpu *cpu, unsigned r) { return uam_cpu_reg_read(cpu, PPC_FPR_OFF(r), 64); }
 
-/* fcmpu / fcmpo's CR field for the core's outcome. */
-static const uint8_t cmp_cr[4] = { [UAM_FP_LT] = 8, [UAM_FP_GT] = 4, [UAM_FP_EQ] = 2,
-                                   [UAM_FP_UN] = 1 };
-
 /*
  * One instruction of opcode 59 or 63 (the lifter checked the encoding and that the
  * FPU is usable). Writes frD, the FPSCR and, for record forms, CR1.
@@ -312,8 +329,8 @@ uint64_t ppc_helper_fp(void *env, uint64_t insn, uint64_t unused_b, uint64_t unu
     const unsigned op = i >> 26, d = (i >> 21) & 31, ra = (i >> 16) & 31, rb = (i >> 11) & 31;
     const unsigned rc = (i >> 6) & 31, xo = (i >> 1) & 0x3FF;
     const bool a_form = (xo & 0x1F) >= 16, single = op == 59;
-    if (cpu->fp.acc | cpu->fp.last)   /* the FPSCR as the guest reads it, FR and FI this
-                                       * one replaces */
+    if (cpu->fp.acc | cpu->fp.last | cpu->fp.res)   /* the FPSCR as the guest reads it, FR
+                                                     * and FI this one replaces */
         ppc_fp_fold(cpu);
     const uint32_t old = (uint32_t)uam_cpu_reg_read(cpu, PPC_FPSCR_OFF, 32);
     uint32_t f = old;
