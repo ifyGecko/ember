@@ -291,18 +291,18 @@ void uam_hart_remove_cpu_observer(uam_hart *h, int id) { uam_exec_remove_cpu_obs
 
 void uam_cpu_fp_fold(uam_cpu *cpu)
 {
-    if (!(cpu->fp.acc | cpu->fp.last))
+    if (!(cpu->fp.acc | cpu->fp.last | cpu->fp.res))
         return;
     if (cpu->isa->fp_fold)
         cpu->isa->fp_fold(cpu);
-    cpu->fp.acc = cpu->fp.last = 0;
+    cpu->fp.acc = cpu->fp.last = cpu->fp.res = 0;
 }
 
 void uam_hart_cpu_reset(uam_hart *h)
 {
     /* what F ops raised before the reset belongs to the state it replaces: dropped, not
      * folded (cpu.h, uam_cpu_fp) */
-    h->cpu->fp.acc = h->cpu->fp.last = 0;
+    h->cpu->fp.acc = h->cpu->fp.last = h->cpu->fp.res = 0;
     h->cpu->isa->reset(h->cpu, uam_hart_reset_pc(h));
 }
 

@@ -132,26 +132,28 @@ static bool check_fop(vstate *v, const uam_insn *in)
         return fail(v, "F op width must be 32 or 64");
     uint32_t allowed = 0;
     bool env = true;   /* operand c is the environment */
+    const uint32_t report = UAM_F_REPORT | UAM_F_REPORT_OR;
     switch (op) {
     case UAM_OP_FADD: case UAM_OP_FSUB: case UAM_OP_FMUL: case UAM_OP_FDIV:
     case UAM_OP_FSQRT: case UAM_OP_FMA:
-        allowed = UAM_F_REPORT | (W == 64 ? UAM_F_RF32 : 0);
+        allowed = report | UAM_F_RCLASS | (W == 64 ? UAM_F_RF32 | UAM_F_WIDEN : 0);
         if (op == UAM_OP_FMA)
             allowed |= UAM_F_FMA(0xF);
         break;
     case UAM_OP_FCVT:
-        allowed = (aux & UAM_F_EXACT) ? UAM_F_EXACT : UAM_F_REPORT | (W == 32 ? UAM_F_EXACT : 0);
+        allowed = (aux & UAM_F_EXACT) ? UAM_F_EXACT
+                : report | UAM_F_RCLASS | (W == 32 ? UAM_F_EXACT : UAM_F_WIDEN);
         env = !(aux & UAM_F_EXACT);
         break;
     case UAM_OP_FTOI:
-        allowed = UAM_F_REPORT | UAM_F_SIGNED | UAM_F_TRUNC | UAM_F_I64 | UAM_F_INVCONST
+        allowed = report | UAM_F_SIGNED | UAM_F_TRUNC | UAM_F_I64 | UAM_F_INVCONST
                 | UAM_F_SCALE(0xFF);
         break;
     case UAM_OP_FFROMI:
-        allowed = UAM_F_REPORT | UAM_F_SIGNED | UAM_F_I64 | UAM_F_SCALE(0xFF);
+        allowed = report | UAM_F_RCLASS | UAM_F_SIGNED | UAM_F_I64 | UAM_F_SCALE(0xFF);
         break;
     case UAM_OP_FCMP:
-        allowed = UAM_F_REPORT | UAM_F_SIGNALLING;
+        allowed = report | UAM_F_RCMP | UAM_F_SIGNALLING;
         break;
     default:   /* FCLASS */
         env = false;
@@ -159,6 +161,10 @@ static bool check_fop(vstate *v, const uam_insn *in)
     }
     if (aux & ~allowed)
         return fail(v, "aux 0x%x has bits the op does not take", aux & ~allowed);
+    if ((aux & report) == report)
+        return fail(v, "report and report-or together");
+    if ((aux & UAM_F_WIDEN) && op != UAM_OP_FCVT && !(aux & UAM_F_RF32))
+        return fail(v, "widen without rf32");
 
     /* the value operands */
     bool ok;

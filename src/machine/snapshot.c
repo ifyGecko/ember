@@ -1497,7 +1497,7 @@ uam_status uam_snapshot_restore(uam_machine *m, const uam_snapshot *s)
         uam_cpu *cpu = uam_machine_cpu(m, i);
         /* what F ops raised since the snapshot belongs to the run that is undone: its
          * status register is the one just restored (cpu.h, uam_cpu_fp) */
-        cpu->fp.acc = cpu->fp.last = 0;
+        cpu->fp.acc = cpu->fp.last = cpu->fp.res = 0;
         if (same_base && !cpu->xlate_tables && cpu->xlate_gen == uam_machine_exec(m, i)->base_xgen
             && cpu->xlate_pages == uam_machine_exec(m, i)->base_xpages)
             uam_cpu_request_exit(cpu);

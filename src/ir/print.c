@@ -53,14 +53,15 @@ static void print_fop_aux(FILE *out, const uam_insn *in)
     static const struct { uint32_t bit; const char *name; } bits[] = {
         { UAM_F_RF32, "rf32" }, { UAM_F_REPORT, "report" }, { UAM_F_EXACT, "exact" },
         { UAM_F_SIGNALLING, "signalling" }, { UAM_F_SIGNED, "signed" }, { UAM_F_TRUNC, "trunc" },
-        { UAM_F_I64, "i64" }, { UAM_F_INVCONST, "invconst" },
+        { UAM_F_I64, "i64" }, { UAM_F_INVCONST, "invconst" }, { UAM_F_REPORT_OR, "report-or" },
+        { UAM_F_RCLASS, "rclass" }, { UAM_F_RCMP, "rcmp" }, { UAM_F_WIDEN, "widen" },
     };
     const bool fma = in->op == UAM_OP_FMA;
     const bool conv = in->op == UAM_OP_FTOI || in->op == UAM_OP_FFROMI;
     const char *sep = " {";
     for (unsigned k = 0; k < UAM_ARRAY_LEN(bits); k++) {
-        if (fma && bits[k].bit > UAM_F_REPORT)
-            break;
+        if (fma && bits[k].bit > UAM_F_REPORT && bits[k].bit <= UAM_F_INVCONST)
+            continue;   /* the negations' bits */
         if (in->aux & bits[k].bit) {
             fprintf(out, "%s%s", sep, bits[k].name);
             sep = ",";

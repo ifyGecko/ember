@@ -23,6 +23,11 @@
  * binary64 op rounded to a binary32 result (UAM_F_RF32), _r UAM_F_REPORT. FCVT: cvt32
  * widens (binary32 to binary64), cvt64 narrows, widen32 is the exact widening (UAM_F_EXACT).
  *
+ * An op with any of UAM_F_XBITS (UAM_F_REPORT_OR, UAM_F_RCLASS, UAM_F_RCMP, UAM_F_WIDEN)
+ * has an entry point of its own, uam_fpj_<op><w>_x, which reads aux at run time for those
+ * bits and for UAM_F_REPORT and UAM_F_RF32, and does the reports and the widening inside
+ * the call (ir.h, cpu.h): an op without them calls what it called before.
+ *
  * uam_fpj_entry gives the entry point of an op as it stands in a block.
  */
 #ifndef UAM_FP_CALL_H
@@ -57,6 +62,19 @@ UAM_FPJ_DECL_PAIR(fromi)
 UAM_FPJ_DECL_PAIR(cmp)
 UAM_FPJ_DECL(uam_fpj_class32)
 UAM_FPJ_DECL(uam_fpj_class64)
+
+#define UAM_FPJ_DECL_X(op) UAM_FPJ_DECL(uam_fpj_##op##32_x) UAM_FPJ_DECL(uam_fpj_##op##64_x)
+UAM_FPJ_DECL_X(add)
+UAM_FPJ_DECL_X(sub)
+UAM_FPJ_DECL_X(mul)
+UAM_FPJ_DECL_X(div)
+UAM_FPJ_DECL_X(sqrt)
+UAM_FPJ_DECL_X(fma)
+UAM_FPJ_DECL_X(cvt)
+UAM_FPJ_DECL_X(toi)
+UAM_FPJ_DECL_X(fromi)
+UAM_FPJ_DECL_X(cmp)
+#undef UAM_FPJ_DECL_X
 
 #undef UAM_FPJ_DECL_PAIR
 #undef UAM_FPJ_DECL_ROUNDED

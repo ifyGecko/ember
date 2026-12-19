@@ -224,15 +224,31 @@ static inline void uam_cov_count(uam_cov_state *s, uint64_t pc, uint32_t a, uint
  *   arch  the architecture's fixed rules (isa->fp_arch), set at sealing; NULL on a hart
  *         whose ISA declares no F profile
  *   acc   the UAM_FP_* flags (uam/fp.h) ORed by every F op since the last fold
- *   last  the flag word of the last F op with UAM_F_REPORT, with UAM_FP_LAST_SET; 0 when
- *         none ran since the last fold
+ *   last  the flag word of the last F op with UAM_F_REPORT, with UAM_FP_LAST_SET; an F op
+ *         with UAM_F_REPORT_OR ORs its flags in instead (and UAM_FP_LAST_SET); 0 when none
+ *         ran since the last fold
+ *   res   the result word: the class (UAM_FP_C_*, uam/fp.h) of the last F op's result with
+ *         UAM_F_RCLASS in its bits 0..4, with UAM_FP_RES_CLASS_SET; the outcome (UAM_FP_LT,
+ *         _EQ, _GT, _UN) of the last FCMP with UAM_F_RCMP since then in its bits 8..9, with
+ *         UAM_FP_RES_CMP_SET (an RCLASS op clears this field, an RCMP op leaves the class
+ *         field as it is); 0 when neither ran since the last fold
+ * The three kinds of report an ISA's fold tells apart this way (docs/uam-isa.md 7.8): a
+ * result report (REPORT and RCLASS: the op replaces the last flags, the result class and
+ * the compare outcome), a flags report (REPORT: the last flags only) and a compare report
+ * (RCMP: the compare outcome only).
  */
-#define UAM_FP_LAST_SET (1u << 31)
+#define UAM_FP_LAST_SET      (1u << 31)
+#define UAM_FP_RES_CLASS     0x1Fu
+#define UAM_FP_RES_CLASS_SET (1u << 5)
+#define UAM_FP_RES_CMP_SHIFT 8u
+#define UAM_FP_RES_CMP       (3u << UAM_FP_RES_CMP_SHIFT)
+#define UAM_FP_RES_CMP_SET   (1u << 10)
 
 typedef struct uam_cpu_fp {
     const struct uam_fp_arch *arch;
     uint32_t                  acc;
     uint32_t                  last;
+    uint32_t                  res;
 } uam_cpu_fp;
 
 typedef struct uam_cpu {

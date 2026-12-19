@@ -270,13 +270,14 @@ typedef enum uam_exit_kind {
  * guard, none faults.
  *
  *   FADD/FSUB/FMUL/FDIV a, b, env   result W, or 32 with UAM_F_RF32 (W 64: rounded once to
- *                                   binary32)
+ *                                   binary32; 64 again with UAM_F_WIDEN)
  *   FSQRT a, _, env                 as FADD
  *   FMA a, b, c                     a*b + c, one rounding, result as FADD; its environment
  *                                   is the operand of the FENV directly before it; the
  *                                   negations and the NaN order in UAM_F_FMA(neg)
  *   FCVT a, _, env                  to the other format (W 32: a 64-bit result; W 64: a
- *                                   32-bit one); with UAM_F_EXACT (W 32 only) exact, no env,
+ *                                   32-bit one, widened again to 64 bits with UAM_F_WIDEN);
+ *                                   with UAM_F_EXACT (W 32 only) exact, no env,
  *                                   no flags (a signalling NaN stays signalling)
  *   FTOI a, b, env                  to an integer of 32 bits, or 64 with UAM_F_I64; signed
  *                                   with UAM_F_SIGNED; rounded toward zero with UAM_F_TRUNC,
@@ -295,8 +296,20 @@ typedef enum uam_exit_kind {
  * env, a 32-bit value: rounding mode (enum uam_fp_rm) in bits 0..2, the flush rule (enum
  * uam_fp_ftz_rule) in bits 3..4, denormals-are-zero in bit 5, the wrapped results
  * (UAM_FP_WRAP_*) in bits 6..7; bits 8..31 are ignored. Env 0 is round to nearest, no flush,
- * no wrap. UAM_F_REPORT (not on FCLASS, FENV or an exact FCVT): the op's flags also replace
- * cpu->fp.last (with UAM_FP_LAST_SET).
+ * no wrap.
+ *
+ * Reports (none on FCLASS, FENV or an exact FCVT), each done inside the op's call of the
+ * core (cpu.h, uam_cpu_fp):
+ *   UAM_F_REPORT     the op's flags also replace cpu->fp.last (with UAM_FP_LAST_SET)
+ *   UAM_F_REPORT_OR  the op's flags are also ORed into cpu->fp.last (with UAM_FP_LAST_SET),
+ *                    for a guest instruction made of several rounding steps; not with REPORT
+ *   UAM_F_RCLASS     FADD..FMA, FCVT, FFROMI: the class of the result (UAM_FP_C_*, of the
+ *                    result's format) replaces cpu->fp.res's class and clears its compare
+ *                    outcome (with REPORT: a result report)
+ *   UAM_F_RCMP       FCMP: the outcome replaces cpu->fp.res's compare outcome; its class is
+ *                    kept (a compare report)
+ * UAM_F_WIDEN (with UAM_F_RF32 on FADD..FMA at W 64, and on FCVT at W 64): the binary32
+ * result is delivered as the binary64 of the same value (exact, no flags), a 64-bit result.
  */
 #define UAM_F_ENV(rm, ftz, daz, wrap) \
     ((uint32_t)(rm) | (uint32_t)(ftz) << 3 | (uint32_t)(daz) << 5 | (uint32_t)(wrap) << 6)
@@ -312,6 +325,12 @@ typedef enum uam_exit_kind {
 #define UAM_F_FMA(neg)     (((uint32_t)(neg) & 0xFu) << UAM_F_FMA_SHIFT)
 #define UAM_F_SCALE_SHIFT  8u         /* FTOI, FFROMI: the scale, a signed byte */
 #define UAM_F_SCALE(s)     (((uint32_t)(s) & 0xFFu) << UAM_F_SCALE_SHIFT)
+#define UAM_F_REPORT_OR    0x10000u   /* the flags ORed into cpu->fp.last */
+#define UAM_F_RCLASS       0x20000u   /* the result's class to cpu->fp.res */
+#define UAM_F_RCMP         0x40000u   /* FCMP: the outcome to cpu->fp.res */
+#define UAM_F_WIDEN        0x80000u   /* with RF32: the result widened to binary64 */
+/* The aux bits an op's entry point reads at run time (uam_fpj_*_x, fp_call.h). */
+#define UAM_F_XBITS        (UAM_F_REPORT_OR | UAM_F_RCLASS | UAM_F_RCMP | UAM_F_WIDEN)
 static inline int uam_f_scale(uint32_t aux) { return (int8_t)(uint8_t)(aux >> UAM_F_SCALE_SHIFT); }
 
 /* The width of an F op's result (0: none) from its opcode, width W and aux. */

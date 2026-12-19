@@ -385,7 +385,7 @@ static void run_case(const fcase *k, const uam_block *blk, bool jit, fout *o)
     put_le(OFF_B, k->b, 8);
     put_le(OFF_C, k->c, 8);
     put_le(OFF_ENV, k->env, 4);
-    cpu.fp = (uam_cpu_fp){ k->arch, k->acc0, k->last0 };
+    cpu.fp = (uam_cpu_fp){ k->arch, k->acc0, k->last0, 0 };
     if (jit) {
         uam_jit_chain ch = { .budget = 0, .link = false };
         for (unsigned i = 0; i < UAM_ARRAY_LEN(temps); i++)   /* nothing read from before */

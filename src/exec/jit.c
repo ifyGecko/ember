@@ -379,6 +379,13 @@ static const char *const fpj_rounded[6][2][2][2] = {
 static const char *const fpj_pair[4][2][2] = {
     FPJ_PAIR("cvt"), FPJ_PAIR("toi"), FPJ_PAIR("fromi"), FPJ_PAIR("cmp"),
 };
+/* [op][w64] of an op with UAM_F_XBITS (uam_fpj_*_x), in the order of the F opcodes */
+#define FPJ_X(o) { "uam_fpj_" o "32_x", "uam_fpj_" o "64_x" }
+static const char *const fpj_x[10][2] = {
+    FPJ_X("add"), FPJ_X("sub"), FPJ_X("mul"), FPJ_X("div"), FPJ_X("sqrt"), FPJ_X("fma"),
+    FPJ_X("cvt"), FPJ_X("toi"), FPJ_X("fromi"), FPJ_X("cmp"),
+};
+#undef FPJ_X
 #undef FPJ_PAIR
 #undef FPJ_ROUNDED
 
@@ -395,6 +402,15 @@ void jit_fop_args(const uam_block *blk, uint32_t i, jit_fop *f)
     f->env = op == UAM_OP_FMA ? blk->insn[i - 1].a : in->c;
     f->aw = op == UAM_OP_FFROMI ? ((in->aux & UAM_F_I64) ? 64 : 32) : W;
     f->bw = op == UAM_OP_FTOI ? uam_fop_dst_width(op, W, in->aux) : W;
+    if (in->aux & UAM_F_XBITS) {
+        _Static_assert(UAM_OP_FSUB == UAM_OP_FADD + 1 && UAM_OP_FMUL == UAM_OP_FADD + 2
+                       && UAM_OP_FDIV == UAM_OP_FADD + 3 && UAM_OP_FSQRT == UAM_OP_FADD + 4
+                       && UAM_OP_FMA == UAM_OP_FADD + 5 && UAM_OP_FCVT == UAM_OP_FADD + 6
+                       && UAM_OP_FTOI == UAM_OP_FADD + 7 && UAM_OP_FFROMI == UAM_OP_FADD + 8
+                       && UAM_OP_FCMP == UAM_OP_FADD + 9, "the F opcodes' order");
+        f->name = fpj_x[op - UAM_OP_FADD][wi];
+        return;
+    }
     switch (op) {
     case UAM_OP_FADD: case UAM_OP_FSUB: case UAM_OP_FMUL: case UAM_OP_FDIV:
     case UAM_OP_FSQRT: case UAM_OP_FMA: {

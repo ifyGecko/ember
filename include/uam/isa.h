@@ -289,9 +289,9 @@ typedef struct uam_isa {
      * does not know them (uam_pass.profiles). */
     uint32_t                 profiles;
     /* With UAM_PROFILE_F: the architecture's fixed rules (uam/fp.h; cpu->fp.arch, set at
-     * sealing), and the fold of the hart's accumulated flags (cpu->fp.acc, .last) into the
-     * module's status register in the register file, with the module's own rules; it
-     * clears both words. The core calls it (through uam_cpu_fp_fold) before every read of
+     * sealing), and the fold of the hart's accumulated flags and reports (cpu->fp.acc,
+     * .last, .res) into the module's status register in the register file, with the
+     * module's own rules; it clears the words (res where the module's F ops store one). The core calls it (through uam_cpu_fp_fold) before every read of
      * the hart's state from outside native code; the module calls it wherever the guest
      * reads its status register, and before the guest writes the register's flag bits. */
     const struct uam_fp_arch *fp_arch;

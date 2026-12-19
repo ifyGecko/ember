@@ -284,9 +284,9 @@ unsigned uam_fop_dst_width(uam_opcode op, unsigned w, uint32_t aux)
     switch (op) {
     case UAM_OP_FADD: case UAM_OP_FSUB: case UAM_OP_FMUL: case UAM_OP_FDIV:
     case UAM_OP_FSQRT: case UAM_OP_FMA:
-        return (aux & UAM_F_RF32) ? 32 : w;
+        return (aux & UAM_F_RF32) && !(aux & UAM_F_WIDEN) ? 32 : w;
     case UAM_OP_FCVT:
-        return w == 32 ? 64 : 32;
+        return w == 32 || (aux & UAM_F_WIDEN) ? 64 : 32;
     case UAM_OP_FTOI:
         return (aux & UAM_F_I64) ? 64 : 32;
     case UAM_OP_FFROMI:
