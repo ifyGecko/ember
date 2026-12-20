@@ -110,11 +110,12 @@ meson test -C build                      # everything: unit tests, RISC-V, MIPS,
                                          # coverage and fuzzing checks, the gdb stub, the monitor, the runner's debugging
                                          # options, the cross-ISA benchmark's checksums, fuzz throughput
                                          # (and site lists, boundary files and the fuzz brain), links
-                                         # between emulations and what a message costs
+                                         # between emulations and what a message costs, boards of
+                                         # several machines under uam-run
 meson test -C build --suite runner       # one group on its own: unit, firmware, mips, arm, x86, ppc, avr,
                                          # avr32, pic, mcs51, pic32, 6502, z80, xtensa, mixed, domains, example,
-                                         # snapshot, cov, fuzz, fuzz-lists, gdb, monitor, runner, link, bench,
-                                         # fuzz-throughput, link-throughput
+                                         # snapshot, cov, fuzz, fuzz-lists, gdb, monitor, runner, world, link,
+                                         # bench, fuzz-throughput, link-throughput
 meson test -C build --list               # every test by name; `meson test -C build NAME` runs one
 meson compile -C build firmware          # every test firmware image (build/tests/firmware*/)
 meson compile -C build jitdiff-soak      # the JIT-against-interpreter differential test, at length
@@ -259,6 +260,25 @@ build/uam-run --cov-blocks --cov-out cov.map fw.elf  # block coverage map of a p
 build/uam-run --fuzz-begin handler --fuzz-input uart0 --fuzz-replay crashes/ fw.elf  # fuzz: block coverage by default
 build/uam-run --help
 ```
+
+A board may declare **several machines** (a world of several machines, below). `uam-run`
+runs them in one process, in exact time between them, and ends at the first that stops:
+the exit status is that machine's (as for a board of one) and its closing line, named, is
+the last. What acts in a machine names it: `machine=NAME` as a last item of the option
+(or `MACHINE/NAME` in `hart=` or `space=`), `--image MACHINE=PATH`, `--console
+MACHINE/SPEC`, `--nic MACHINE/PORT=SPEC`, `-o MACHINE/KEY=VALUE`; an option left without
+one is refused with the machines listed. `--max-time TIME` bounds the run in world time,
+and `--save-snapshot`/`--load-snapshot` take a world's snapshot. The test boards
+`pair-test` and `rv32-mips-pair-test` (`build/tests/uam-test-run`) are examples:
+
+```bash
+build/tests/uam-test-run -b pair-test --image a=build/tests/firmware/pairtest-a.elf \
+    --image b=build/tests/firmware/pairtest-b.elf --console a/stdout --console b/file:b.txt \
+    -t link,machine=b --break main,machine=b
+```
+
+`docs/link.md` ("uam-run on a board of several machines") has each option's treatment and
+what is not taken there yet (gdb, the monitor, fuzzing).
 
 Boards take options (`-o KEY=VALUE`) and named images (`--image NAME=PATH`); `--board list`
 names the boards. The keys and image names are each board's own (the ones of the reference
@@ -831,6 +851,17 @@ rules that store and a board's hooks alter what the guest computes, and a snapsh
 those. **Backends** (`uam/backend.h`: consoles, network ports, disks) are bricks of the
 world, of no machine (`/console`). A world is run by one thread at a time
 ([docs/threads.md](docs/threads.md)).
+
+A board of **several machines** creates each by its name and takes what the runner gives
+it by that name: its image (`uam_board_config_image(cfg, "a")`, from `--image a=PATH`,
+placed with `uam_machine_add_image`), its console (the world's backend `/a.console`, from
+`--console a/SPEC`: `uam_brick_chardev(uam_world_find(w, "/a.console"))`, NULL when none
+was given), its network ports (`uam_board_config_netdev(cfg, "a/net0")`) and its options
+(`uam_board_config_option(cfg, "a/KEY")`). It joins the machines with link ports on the
+world's buses, cross wires (`uam_wire_cross`) and remote windows (`uam_space_map_remote`);
+`uam-run` runs them in exact time to the first that stops. `docs/link.md` ("Several
+machines in one process") is the guide; `tests/boards/test_boards.c`'s `pair-test` is a
+worked example.
 
 ### The layout
 

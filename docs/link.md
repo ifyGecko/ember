@@ -360,11 +360,94 @@ sees, so the result is deterministic and the same on the interpreter and the JIT
 - An arbitrated bus settles what it holds for a time once every machine on it
   has passed that time, which the runner tells the hub; until then no machine on
   it passes the message's time.
-- The machines must not have a host loop that blocks waiting for input.
+- The machines must not have a host loop that blocks waiting for input: a
+  machine waiting for host input would wait on the world's one thread, holding
+  the others. `uam-run` refuses a console or network port the host reads from a
+  file descriptor on a board of several machines.
 - A machine's node in its world and a node of the caller's own are separate:
   the runner's `--link` ports are on a node it makes, connects to a hub in
   another process and binds to the machine itself (`uam_link_node_bind`), and
   a board finds them with `uam_board_config_link`. A machine may have both.
+
+### uam-run on a board of several machines
+
+A board declares several machines by creating them in its `build` (`uam_machine_new(w,
+"a")`, `uam_machine_new(w, "b")`), each with its own harts, memory and devices, joined by
+link ports on the world's buses, cross wires and remote windows as above. `uam-run` (and a
+board's own runner, `uam/runner.h`) builds the world, seals it and runs it with the
+world's runner in exact time, `UAM_WORLD_END_FIRST`: the run ends at the first machine
+that stops, by request, fault, guard, breakpoint or rule, the others standing where their
+turns left them. A board of one machine runs as it always has.
+
+What the board takes from the command line, by machine:
+
+- `--image MACHINE=PATH`: the board looks each image up by its machine's name
+  (`uam_board_config_image(cfg, "a")`) and places it (`uam_machine_add_image`). The IMAGE
+  operand, `--raw-base` and `--entry` are refused.
+- `--console MACHINE/SPEC`: the world's backend `/MACHINE.console`, which the board finds
+  with `uam_world_find(w, "/a.console")` (`uam_brick_chardev`); a machine without one has
+  no console (its output is dropped). A plain `--console SPEC` is refused, and so is a
+  console with host input (`stdio`, `stdio-raw`, `pty`, a socket): `stdout`, `file:`,
+  `string:`, `script:` and `null` are taken.
+- `--nic MACHINE/PORT=SPEC` (`uam_board_config_netdev(cfg, "a/net0")`, the backend
+  `/a.net0`) and `-o MACHINE/KEY=VALUE` (`uam_board_config_option(cfg, "a/net0.mac")`):
+  the board reads them by those names; a `-o` it never reads is refused as on a board of
+  one. A network port the host serves (`tap`, `tun`, `udp:`) is refused; `null` is taken.
+
+Every option that acts in a machine names it, with an item `machine=NAME` (as a last
+`,item`, like `hart=` and `space=`) or with the machine part of its `hart=` or `space=`
+(`hart=a/hart0`); the two must agree. Without one the run is refused, listing the
+machines; so is a machine the board has not. On a board of one, `machine=` must name its
+machine (`main` on the reference boards) and changes nothing. The options:
+
+| option | on a board of several machines |
+|---|---|
+| `-t LIST` | per `-t`, in the machine named; several `-t` for one machine add up (the selectors of the last); `link` taps the machine's node in the world |
+| `--break`, `--log-pc`, `--on`, `--on-file FILE,machine=M` | in that machine; a symbol is looked up in its image (`--image M=PATH`) |
+| `--guard`, `--watch`, `--dump-mem`, `--history N`, `--mmio-rule` | in that machine (its spaces and harts) |
+| `--quantum N`, `--caches`, `--map` | in that machine; without one, in every machine |
+| `--trace-file`, `--trace-range`, `--trace-mmio-range`, `--trace-after`, `--log-stamp`, `--jit`, `--no-chain`, `--no-opt`, `--no-verify`, `--block-insns`, `--max-stall`, `--virtual-time`, `-v`, `-s`, `-d`, `--state-digest` | every machine |
+| `--max-time TIME` | the run's bound in world time (exit 124); also on a board of one, in its clock's time |
+| `--save-snapshot`, `--load-snapshot` | the world's snapshot (`uam_world_save_snapshot`, `uam_world_load_snapshot`): every machine and the turns, format 5 |
+| `-n`, `--max-ticks` | refused (`--max-time`): an instruction or tick count of one machine is no bound of a world |
+| `--link*`, `--realtime`, `--uart-input`, `--ram`, `--unknown-mmio`, `--mmio-input`, `--snapshot-at`, `--guard-returns`, `--return-ok`, `--backtrace` | refused, naming the option |
+| `--gdb`, `--monitor*` | refused (not carried to a world yet) |
+| `--fuzz-*`, `--cov-*`, an extension's options | refused (fuzzing runs one machine) |
+
+Each machine's trace and log lines start with its name (`a: link msg0 tx ...`, `b: guard
+...`, `a: pc=...` of `-d`); the runner's own lines name it after `uam-run:`. The closing
+lines come last: every machine but the one that ended the run where it stands (`waiting`
+or `running`, or why it stopped), then that machine's, as a board of one's with its name
+and world time:
+
+```
+uam-run: b: waiting at pc=0x80000356 after 30641 instructions, world time 306410000
+uam-run: a: stop requested (status 0) at pc=0x80000044 after 16111 instructions, world time 330150000
+```
+
+The exit status is that machine's, as on a board of one (its firmware's status, 127 a
+breakpoint or rule, 129 a guard, ...); 124 when the run reached `--max-time` (`uam-run:
+world: time limit`), 130 after SIGINT or SIGTERM (`uam_world_stop`), 125 when no machine
+can go on. `--state-digest` prints each machine's digest and the world's. A world's
+snapshot saved at `--max-time` and loaded by a later run goes on as the run would have;
+a machine stopped in it stays stopped. The run ends at the first stop in the runner's turn
+order, which is world-time order except where a machine is held back (a window's owner
+waits for its reader): where the others stand then depends on where their turns were cut,
+unless they wait for good. `-d` and `--state-digest` of such a machine are of a point on
+its way, not of its end.
+
+The test boards `pair-test` (two RV32 machines, `a` and `b`, each `rv32-test`'s machine:
+the message port `msg0` on the bus `words` at 20 us, a doorbell `bell` whose output rings
+the other machine's over a cross wire of 1 us, and `b`'s 64 KiB window onto `a`'s RAM at
+`0x80F00000`) and `rv32-mips-pair-test` (an RV32 `rv` and a big-endian MIPS32 `mips` at
+80 MHz) are in `tests/boards/test_boards.c`, with their firmware in
+`tests/firmware/pairtest.c` and `pair.h`. `tests/world/world-hub.sh` runs
+`tests/link/hub-trace.sh`'s words scenario on `pair-test` and checks that each machine's
+record (`--trace link`, console, closing line, `-d`) is the record of two processes on an
+exact hub, `tests/link/hub-trace.ref`, in both its scenarios (words through `msg0`; frames
+through each machine's `net0` on a link port of the world, `-o M/net0.bus=wire -o
+M/net0.latency=50us`). As uam-run ends the world at `a`'s stop, `b`'s end is reached by a
+second run from the world's snapshot saved there.
 
 ## Snapshots
 
