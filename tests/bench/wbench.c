@@ -170,8 +170,9 @@ typedef struct beacon {
     uam_clock     *clock;
     uam_link_port *port;
     uam_timer      t;
-    uint64_t       period, hash;
+    uint64_t       period, hash;            /* hash: of what arrived when (logging set) */
     unsigned       id, sent, got, limit;    /* limit 0: for ever */
+    bool           logging;
 } beacon;
 
 static void beacon_done(beacon *b)
@@ -203,9 +204,11 @@ static uint64_t fnv(uint64_t h, uint64_t v)
 static void beacon_rx(void *ctx, const uam_link_msg *msg)
 {
     beacon *b = ctx;
-    uint64_t v = 0;
-    memcpy(&v, msg->data, msg->len < 8 ? msg->len : 8);
-    b->hash = fnv(fnv(b->hash, v), uam_clock_now(b->clock));
+    if (b->logging) {
+        uint64_t v = 0;
+        memcpy(&v, msg->data, msg->len < 8 ? msg->len : 8);
+        b->hash = fnv(fnv(b->hash, v), uam_clock_now(b->clock));
+    }
     b->got++;
     beacon_done(b);
 }
@@ -423,6 +426,7 @@ static uint64_t smoke_once(uam_link_sync sync, bool jit, uint64_t *msgs, uint64_
         snprintf(name, sizeof(name), "m%u", i);
         uint64_t hz = i & 1 ? 500000000u : 1000000000u;
         b[i] = beacon_mk(w, name, i, 3000 + 97 * i, 10000, 0, hz);
+        b[i]->logging = true;
         if (uam_space_map_device(uam_machine_space(b[i]->m), &b[i]->dev, DEV, 0x1000, NULL) != UAM_OK)
             die("cannot map the beacon");
     }
