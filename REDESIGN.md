@@ -7613,7 +7613,7 @@ between them. One behaviour change per commit.
 | **W0. Measurement and pins** | the study's shapes as a bench (`xbench --world`), the 16-machine smoke, the process-hub traces recorded for the equivalence test. Landed: `7ae7b49` `tests/bench/wbench.c` and the `world-smoke` test, `dee07ee` its beacons, `80acd8c` `xbench --world`, `757794d` `tests/link/hub-trace.sh` and `.ref`; the figures matched the study's within noise | `tests/bench/`, `tools/xbench.sh`, `tests/link/` | figures match the study's within noise | none / none | small | |
 | **W1. Time in the runner** | the lookahead graph, every machine taking part, turn state, `uam_world_stop`, `_set_end`, `_time`, `uam_machine_world_time`; the hub routes only; `free`/`loose` refused for a world of several machines; `uam_machine_new` after sealing refused. Landed: `0122e97` the refusal of a machine after sealing, `8896627` the runner (the graph, the grants, the turns, `uam_world_stop`, `_set_end`, the times, the turn record; ABI 67), `e9fff06` a node's snapshot without its hub's progress (the `--state-digest` defect of a process hub), `fd2fe7b` `docs/link.md`; `test_link`'s and `test_world`'s exact logs unchanged; 16 machines 1.18 against free turns, two machines 1.03 (4096) and 1.13 (1024); departures in 21.14 | `src/machine/turn_runner.c`, `world_link.c`, `seal.c`, `src/core/link_hub.c`, `include/uam/world.h` | `test_link`, `test_world` logs identical; the two-machine and 16-machine bars | +1 / none | medium | a log that moves |
 | **W2. Cross-machine wires** | 21.3. Landed: `e66fec2` the cross wire (`uam_wire_cross`, `_named`, `uam_line_latency`; the receiving machine's inbox and its record `state/cross-wires`; the wire an edge of the lookahead graph; the refusals; ABI 68) and `test_cross_wire`, `3bb10dd` `wbench wire` and `xbench --world`'s wire row, `c86420b` `docs/link.md`, `docs/architecture.md`; a change sent and delivered 47.8 ns (bar 100); W1's bars kept (two machines 1.02 at 4096, 1.12 at 1024; 16 machines 1.16 against free turns); identity base and code identical; departures in 21.14 | `src/machine/wire.c`, `seal.c`, `turn_runner.c`, `include/uam/wire.h`, `world.h` | `test_cross_wire`; the wire bar | +1 / none | small | |
-| **W3. Remote windows** | 21.4 with the nesting audit | `src/machine/handles.c`, `src/core/bus.c`, `src/exec/run.c`, `turn_runner.c`, `include/uam/space.h` | `test_remote`; the window bar | +1 / none | medium | nesting not safe: the fallback of 21.4, to the owner |
+| **W3. Remote windows** | 21.4 with the nesting audit. Landed: `7c8b708` the window (`uam_space_map_remote`, `uam_remote_read`, `_write`, `_get_stats`; the brick `remote-window`; the edge and the owner's bound in the runner; the catch-up; the refusals; ABI 69), `a1ac64a` `test_remote`, `f6ae8c7` `wbench` and `xbench --world` on the real window, `5d0870a` `docs/link.md`, `docs/architecture.md`; an access with the owner caught up 62.5 ns (bar 100; 28.1 ns of it the window onto a waiting owner), worst cases 65.2 ns (an owner of two harts) and 130.3 ns (a chain of three, two catch-ups an access); W1's and W2's bars kept (two machines 1.03 at 4096, 1.12 at 1024; 16 machines 1.18 against free turns; a cross-wire change 48.0 ns); identity base and code identical; the nested run needed nothing of `handles.c`, `bus.c` or `run.c`; departures in 21.14 | `src/machine/remote.c`, `turn_runner.c`, `machine.c`, `snapshot.c`, `include/uam/space.h` | `test_remote`; the window bar | +1 / none | medium | nesting not safe: the fallback of 21.4, to the owner |
 | **Checkpoint** | the model as W1 to W3 left it; the owner is asked only if a contract of 21.2 to 21.4 changed or a bar was missed | this section | | | | |
 | **W4. World snapshots** | 21.7 | `src/machine/snapshot.c`, `include/uam/snapshot.h`, `world.h` | every snapshot test through format 5; the digests unchanged; the snapshot bar | +1 / format 5 | medium | a digest that moves |
 | **W5. `uam-run` on a world** | 21.5's names, 21.6's runner part; the test board and the equivalence test | `src/runner/`, `src/machine/name.c`, `boards/` | the board's rows on both backends; one process equals the hub | none / none | large | the equivalence test differs |
@@ -7749,6 +7749,46 @@ cannot be made safe; a contract of 21.2 to 21.4 has to change.
 - **21.1, "`UAM_LINK_LEVEL` is defined and unused" (W2):** it stays the message kind for a
   line carried over a link to another process; between machines of one process a cross
   wire carries a line, with no message.
+- **21.4, "a window onto a device region of the owner reaches the device" (W3):** refused at
+  sealing: a window reaches RAM or ROM of the owner only, a whole range of it (aliases of
+  RAM or ROM count); a device mapped over the range, a hole, ROMD and MMIO are refused,
+  naming the window and the device or the owner's bus. Data only, as for fetches.
+- **21.4, cycles (W3; 21.4 refused only cycles):** two machines with windows onto one
+  owner are refused too, naming both windows: each catch-up of the owner would have to
+  wait for the other reader (two edges of latency 0 into one owner make the readers a
+  cycle through it). One reader may have windows onto several owners, and a chain (a reader
+  of a reader) is allowed: a catch-up of the middle catches the last up from inside it.
+- **21.4, "its own instructions at that tick excluded" (W3):** everything of the owner at
+  the access's tick is excluded, its timers, the cross-wire changes and link messages due
+  there with its instructions: an access at a tick comes before all of the owner's events
+  at that tick. The owner runs to that tick as a turn would (`uam_machine_set_max_time`,
+  the run loop's own limit), so a delay slot or an instruction of several cycles may leave
+  it past the tick; such an access is counted as `ahead` (none in `test_remote`).
+- **21.4, `uam_space_read`/`_write` (W3):** the access is a tool's in the owner's space
+  (`uam_bus_tool_read`/`_write`, what `uam_space_read`/`_write` call) with the window
+  declared little-endian, so the reader's bus hands its hart memory order whatever the two
+  machines' byte orders; the bulk calls are `uam_bus_dma_read`/`_write` with no master.
+- **21.4, beyond it (W3):** `uam_remote_get_stats` (reads, writes, catch-ups, ahead,
+  refused); a debugger's read of a window (`peek`) reads the owner without running it; a
+  waiting owner that nothing woke is not run (a catch-up would stop at once); a stopped
+  owner is not run. A refused catch-up (the owner in a run of its own: an access from
+  inside the owner's own run, through a device of the owner calling back into the reader)
+  faults the access, logged once per window. While a catch-up runs, the reader is marked
+  busy: `uam_machine_run` of it, and taking or restoring its snapshot, are refused. A
+  window cannot be removed after sealing. The window must be mapped before sealing; the
+  call itself refuses a window onto its own machine and onto another world.
+- **21.4's lookahead, "an in-edge of latency 0 from its reader to its owner" (W3):** the
+  edge alone is not enough: an access at the reader's time t lets the owner act at any time
+  below t, so the reader's grant is bounded by what bounds the owner from every machine but
+  the reader (its other in-edges at their act plus latency, what the hub holds for it, and
+  through a chain the same of the owners it reads). The runner keeps that bound per owner
+  (`windows_bound`) and makes every grant again after each turn of a world with windows.
+  21.2's "a waiting neighbour holds nobody back" is not used: a waiting owner is woken only
+  by its in-edges, which the bound already takes in.
+- **21.12, W3's files (W3):** `src/machine/remote.c` (new: the brick, the refusals, the
+  bulk calls), `turn_runner.c` (the edge, the bound, the catch-up), `machine.c` and
+  `snapshot.c` (refusals); `handles.c`, `src/core/bus.c` and `src/exec/run.c` are
+  unchanged: the nested run needed nothing of them (the audit, 21.4).
 - **docs/link.md, "fuzzing several live emulations together ... not planned":** a world of
   several machines in one process is fuzzed (21.8); several processes stay refused.
 
