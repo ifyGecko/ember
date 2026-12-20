@@ -6,7 +6,8 @@
 pair-test (tests/firmware/pairtest.c) under --monitor --monitor-wait:
   names      a command acting in a machine names it (hart=MACHINE/HART, space=..., a first
              MACHINE/NAME) or acts in the client's selected hart's machine; naming none, or
-             a machine not there, is refused with the machines
+             a machine not there, is refused with the machines; the names lines and reset
+             answer carry their machine (a cross wire's far end is of another)
   break      a breakpoint in b stops the world (all-stop): the reason names b, a stands
              within the lookahead of b's time, status gives each machine's time
   step       "step N" runs b N instructions on, the others keeping time
@@ -141,6 +142,14 @@ try:
     check(ok and f.get("hart") == "b/hart0", "hart b/hart0 selects b's hart")
     ok, lines, _ = m.cmd("regs")
     check(ok and any(ln.startswith("pc:") for ln in lines), "regs acts in the selected machine")
+    ok, lines, _ = m.cmd("lines b/bell")
+    check(ok and "b/bell:ring out 0 -> a/bell:in" in lines
+          and "b/bell:in in 0 <- a/bell:ring" in lines,
+          "lines b/bell names each end with its machine, the cross wire's far end a's (%s)"
+          % lines)
+    ok, lines, f = m.cmd("reset hart=b/hart0")
+    check(ok and f.get("hart") == "b/hart0" and f.get("pc") == "0x80000000",
+          "reset answers the hart with its machine (%s)" % f)
     ok, lines, _ = m.cmd("until 0x80000000")
     check(not ok and "several machines" in lines[0], "until refused on a world")
     ok, lines, f = m.cmd("status")

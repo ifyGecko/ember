@@ -225,6 +225,13 @@ static void cmd_snap(uam_monitor_call *c, void *ctx)
 
 static uam_brick *find_brick(uam_monitor_call *c, uam_machine *m, const char *path);
 
+/* m is a machine of a world of several: the names the monitor gives carry their machine. */
+static bool of_several(const uam_machine *m)
+{
+    const uam_world *w = uam_machine_world(m);
+    return w && uam_world_nmachines(w) > 1;
+}
+
 static void cmd_reset(uam_monitor_call *c, void *ctx)
 {
     mon_state *st = S(ctx);
@@ -255,7 +262,11 @@ static void cmd_reset(uam_monitor_call *c, void *ctx)
     }
     /* As a reset the guest asks for: the reset hooks first, then the reset. */
     uam_machine_perform_reset(m, k, domain);
-    uam_monitor_field(c, "hart", "%s", uam_brick_name(uam_hart_brick(w.hart)));
+    if (of_several(m))   /* on a world of several machines, MACHINE/HART */
+        uam_monitor_field(c, "hart", "%s/%s", uam_machine_name(m),
+                          uam_brick_name(uam_hart_brick(w.hart)));
+    else
+        uam_monitor_field(c, "hart", "%s", uam_brick_name(uam_hart_brick(w.hart)));
     uam_monitor_field(c, "pc", "0x%llx", (unsigned long long)uam_hart_pc(w.hart));
     mon_revive(st->mon, "reset");
 }
@@ -531,6 +542,18 @@ static void cmd_heap(uam_monitor_call *c, void *ctx)
 
 /* ---- line ends -------------------------------------------------------------------- */
 
+/* An end's path, BRICK:LINE; on a world of several machines MACHINE/BRICK:LINE (a cross
+ * wire's far end is of another machine). */
+static const char *end_path(const uam_line *l, char *buf, size_t n)
+{
+    const uam_machine *m = uam_brick_machine(uam_line_brick(l));
+    char path[160];
+    if (!m || !of_several(m))
+        return uam_line_path(l, buf, n);
+    snprintf(buf, n, "%s/%s", uam_machine_name(m), uam_line_path(l, path, sizeof(path)));
+    return buf;
+}
+
 /* One end: "PATH in|out LEVEL", then what it is wired to ("-> a, b" from an output, "<- a"
  * into an input), and "held" where the monitor holds the input high. */
 static void put_end(uam_monitor_call *c, const uam_line *l)
@@ -538,11 +561,11 @@ static void put_end(uam_monitor_call *c, const uam_line *l)
     char path[200], peer[200];
     char text[1024];
     const bool out = uam_line_is_out(l);
-    int n = snprintf(text, sizeof(text), "%s %s %d", uam_line_path(l, path, sizeof(path)),
+    int n = snprintf(text, sizeof(text), "%s %s %d", end_path(l, path, sizeof(path)),
                      out ? "out" : "in", uam_line_level(l));
     for (unsigned i = 0, np = uam_line_npeers(l); i < np && n > 0 && (size_t)n < sizeof(text); i++)
         n += snprintf(text + n, sizeof(text) - (size_t)n, "%s%s", i ? ", " : out ? " -> " : " <- ",
-                      uam_line_path(uam_line_peer(l, i), peer, sizeof(peer)));
+                      end_path(uam_line_peer(l, i), peer, sizeof(peer)));
     if (uam_line_driven(l) && n > 0 && (size_t)n < sizeof(text))
         snprintf(text + n, sizeof(text) - (size_t)n, " (held by irq)");
     uam_monitor_print(c, "%s", text);
