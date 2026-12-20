@@ -779,8 +779,6 @@ void uam_machine_lines_fini(uam_machine *m)
 /* The output's signal changed: each cross wire from it takes the change to its machine's
  * inbox, due at the sender's world time plus its latency. While the world is sealed no
  * time runs yet: the input gets the level at once. */
-static void cross_put(uam_cross_inbox *ib, uint64_t time, uint32_t src, uint32_t end, int level);
-
 static void cross_send(void *ctx, unsigned input, int level)
 {
     (void)input;
@@ -795,15 +793,20 @@ static void cross_send(void *ctx, unsigned input, int level)
     const uint64_t t = uam_world_from_ticks(uam_clock_now(&m->clock), x->hz, x->per_tick, x->unit);
     for (; x; x = x->next) {
         x->changes++;
-        if (x->end)
-            cross_put(x->inbox, t > UINT64_MAX - x->lat ? UINT64_MAX : t + x->lat, x->src,
-                      x->end->index, level);
+        if (!x->end)
+            continue;
+        const uint64_t due = t > UINT64_MAX - x->lat ? UINT64_MAX : t + x->lat;
+        if (x->xin)   /* to another thread group: its queue (crossing.c) */
+            uam_crossing_put_wire(x->xin, due, x->src, x->end->index, level);
+        else
+            uam_cross_put(x->inbox, due, x->src, x->end->index, level);
     }
 }
 
 /* A change in flight into ib, in (time, sending machine) order, after the changes of that
- * key already in flight: the order made. Its timer fires at the first one's tick. */
-static void cross_put(uam_cross_inbox *ib, uint64_t time, uint32_t src, uint32_t end, int level)
+ * key already in flight: the order made. Its timer fires at the first one's tick. On the
+ * receiving machine's thread, or the sender's within a thread group (machine_core.h). */
+void uam_cross_put(uam_cross_inbox *ib, uint64_t time, uint32_t src, uint32_t end, int level)
 {
     uam_machine *m = ib->m;
     m->snap_touched = true;   /* its inbox and timer change: uam_world_snapshot_restore_changed */
@@ -1114,6 +1117,7 @@ void uam_world_cross_cut(uam_world *w)
             x->end = NULL;
             x->inbox = NULL;
             x->next = NULL;
+            x->xin = NULL;
         }
     }
 }

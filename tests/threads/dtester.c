@@ -52,6 +52,7 @@
 #include <string.h>
 #include <time.h>
 
+#include "queued.h"   /* the -queued build: crossing queues (tests/unit/queued.h) */
 #include "uam/clock.h"
 #include "uam/device.h"
 #include "uam/isa/riscv.h"

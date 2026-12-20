@@ -1028,6 +1028,7 @@ uam_status uam_snapshot_take(uam_machine *m, uam_snapshot **out)
                  "owner runs", uam_machine_name(m));
         return UAM_ERR_INVALID;
     }
+    uam_machine_take_in(m);   /* what its crossing queues hold is its own (crossing.c) */
     uam_snapshot *s = calloc(1, sizeof(*s));
     uam_state_writer *w = uam_state_writer_new(&m->sched);
     if (w)
@@ -2531,6 +2532,7 @@ uam_status uam_world_snapshot_restore_changed(uam_world *w, const uam_world_snap
 static bool untouched(const uam_machine *m, const uam_snapshot *s)
 {
     return m->snap_base == s->id && !m->snap_touched && !uam_run_stop_asked(&m->run)
+        && !atomic_load_explicit(&m->xin_dirty, memory_order_relaxed)
         && (m->link_node ? uam_link_node_received(m->link_node) : 0) == m->snap_received;
 }
 
@@ -2632,6 +2634,7 @@ static uam_status world_restore(uam_world *w, const uam_world_snapshot *ws, bool
     }
     if (st != UAM_OK)
         return st;
+    uam_world_crossings_clear(w);   /* nothing in flight in a queue: it is in the receivers */
     turns_restore(w, ws);
     /* A stop asked for after the snapshot belongs to the run that is undone. */
     uam_runner *r = w->runner;

@@ -21,6 +21,7 @@
 #include "uam/signal.h"
 #include "uam/wire.h"
 #include "uam/world.h"
+#include "uam/xq.h"
 
 /*
  * A hart, the machine's address space and its clock as bricks: each is a small
@@ -178,6 +179,11 @@ struct uam_world {
     uam_world_need_rec *needs;  /* uam_world_require before sealing */
     unsigned      n_needs;
     char          fit_error[320];   /* the first refusal of the last failed check */
+    /* Crossing events (crossing.c, REDESIGN 22.4): whether those between machines of two
+     * thread groups go through crossing queues (uam_world_set_crossing_queues, before
+     * sealing); each machine's thread group, by index (made at sealing when they do). */
+    bool          xq_on;
+    unsigned     *xgroup;
 };
 
 /* A join recorded by a board (world.h), carried out at sealing. */
@@ -262,6 +268,9 @@ typedef struct uam_cross_wire {
     uam_cross_end         *end;         /* its end, once carried out; NULL once cut */
     struct uam_cross_inbox *inbox;      /* the receiving machine's, likewise */
     uint64_t               changes;     /* changes sent */
+    struct uam_xin        *xin;         /* the crossing queue its changes go through to the
+                                         * receiving machine (crossing.c); NULL: put in
+                                         * its inbox at once */
 } uam_cross_wire;
 
 /* A change in flight: due at `tick` of the receiving machine, its time in the world, the
@@ -282,6 +291,11 @@ typedef struct uam_cross_inbox {
     uint64_t           hz, per_tick, unit;   /* the receiving machine's time */
     uint64_t           late;            /* changes that arrived after their tick */
 } uam_cross_inbox;
+
+/* A change into ib (wire.c): in (time, src) order after the changes of that key in flight,
+ * its timer armed; on the receiving machine's thread (a crossing queue's take-in) or, within
+ * a thread group, the sender's. */
+void uam_cross_put(uam_cross_inbox *ib, uint64_t time, uint32_t src, uint32_t end, int level);
 
 /* Carried out by uam_wire_carry_out (a join with `cross`). uam_world_cross_cut: before the
  * machines of a world go, every cross wire lets go of its output and its end, so that no
@@ -477,6 +491,14 @@ struct uam_machine {
      * likewise. */
     bool               snap_touched;
     uint64_t           snap_received;
+    /* The crossing queues into it (crossing.c), one per sending machine of another thread
+     * group, in the order the senders were created; and whether something was put in one
+     * since it last took them in (set by the senders, taken with an exchange by its own
+     * thread); how many events it took in from them. Last, likewise. */
+    struct uam_xin   **xin;
+    uint32_t           n_xin;
+    _Atomic bool       xin_dirty;
+    uint64_t           xin_taken;          /* events taken in from them, ever */
 };
 
 /* A cycle machine's timeline brought up to its hart's cycles before it is read: native code
@@ -593,6 +615,44 @@ uint64_t   uam_world_unit(const uam_world *w);
  * the hub's members found again after uam_world_relink. */
 uam_status uam_world_turns_seal(uam_world *w);
 void       uam_world_turns_members(uam_world *w);
+/*
+ * Crossing events through queues (crossing.c, REDESIGN 22.4). Between machines of two
+ * thread groups a link message (on a broadcast or point-to-point bus of the world's hub)
+ * and a cross wire's change go into a crossing queue per (sender, receiver) instead of
+ * into the receiver, and the receiver takes its queues in on its own thread before it runs
+ * (uam_machine_take_in): every queue in the order its sender was created, each in the order
+ * put, handed to uam_link_node_input and uam_cross_put, which order what they hold by time
+ * and source as when the sender hands it over itself. Within a group (a remote window's
+ * reader and owner) events take the sender's way. A world whose crossings are queued gets
+ * its thread groups and queues at sealing (uam_world_crossings_seal, again after
+ * uam_world_relink); the turn runner takes a machine's queues in at the top of its turn, in
+ * its wake and its catch-up, and every machine's before a run returns and before a
+ * snapshot is taken, so a pause point holds nothing in flight in a queue.
+ *
+ * uam_world_set_crossing_queues: before sealing; what the threaded runner turns on (T3),
+ * and the tests that run the turn runner on that path. Off: no queue is made and nothing
+ * changes.
+ */
+typedef struct uam_xin {
+    uam_xq       q;
+    uam_machine *to;      /* the receiving machine */
+    unsigned     from;    /* the sending machine's index */
+} uam_xin;
+bool       uam_world_set_crossing_queues(uam_world *w, bool on);
+uam_status uam_world_crossings_seal(uam_world *w);
+void       uam_crossing_put_wire(uam_xin *x, uint64_t time, uint32_t src, uint32_t end,
+                                 int level);
+void       uam_machine_take_in_(uam_machine *m);
+static inline void uam_machine_take_in(uam_machine *m)
+{
+    if (atomic_load_explicit(&m->xin_dirty, memory_order_relaxed))
+        uam_machine_take_in_(m);
+}
+void       uam_world_take_in(uam_world *w);
+/* Every queue let go of what it holds (a restore), and the machines' queues freed. */
+void       uam_world_crossings_clear(uam_world *w);
+void       uam_machine_crossings_fini(uam_machine *m);
+
 /* The host loop attached to the world (hostloop.c): the runner holds it. UAM_ERR_INVALID:
  * the world is not sealed; UAM_ERR_EXISTS: another host loop is attached. */
 uam_status uam_world_take_host(uam_world *w, void *host);

@@ -1039,6 +1039,8 @@ uam_status uam_world_seal(uam_world *w)
         st = uam_world_bind_nodes(w);
     if (st == UAM_OK)
         st = uam_world_turns_seal(w);
+    if (st == UAM_OK)
+        st = uam_world_crossings_seal(w);
     if (st != UAM_OK) {
         w->phase = UAM_SEAL_REFUSED;
         return UAM_ERR_INVALID;

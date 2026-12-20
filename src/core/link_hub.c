@@ -808,6 +808,17 @@ bool uam_link_hub_routed(const uam_link_hub *h)
     return h && h->rt;
 }
 
+bool uam_link_hub_routes_to(const uam_link_hub *h, unsigned from, unsigned to)
+{
+    if (!h->rt || from >= h->n_members)
+        return false;
+    for (unsigned k = h->rt_base[from]; k < h->rt_base[from + 1]; k++)
+        for (unsigned d = 0; d < h->rt[k].n; d++)
+            if (h->rt_dest[h->rt[k].first + d].member == to)
+                return true;
+    return false;
+}
+
 void uam_link_hub_route_via(uam_link_hub *h, unsigned from, unsigned to, uam_link_put_fn put,
                             void *ctx)
 {

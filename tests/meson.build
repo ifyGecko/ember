@@ -403,7 +403,7 @@ executable('fpbench', 'bench/fpbench.c', dependencies: uam_dep)
 # process, timed by tools/xbench.sh --world; its `smoke` shape, sixteen machines in every
 # time mode on both backends, each run twice to the same digest, is a unit test.
 wbench = executable('wbench', 'bench/wbench.c', 'boards/test_boards.c', 'boards/heap_hooks.c',
-  dependencies: uam_dep)
+  include_directories: include_directories('unit'), dependencies: uam_dep)
 test('world-smoke', wbench, args: ['smoke'], suite: 'unit', kwargs: std)
 # Step 9's shapes (REDESIGN 22.11, 22.12: tbusy, tapart, tbeacon, twire), small, on the turn
 # runner: they run, and the threaded runner answers "not built" until T3 builds it.
@@ -413,8 +413,27 @@ test('world-threads-shapes', wbench, args: ['tsmoke'], suite: 'unit', kwargs: st
 # worlds run on the turn runner to pause points bounded in world time, the records (world
 # and machine snapshot digests, each machine's event order) equal over repeated runs, runs
 # cut at other bounds and a restored run. From T3 the threaded runs are compared with it.
-dtester = executable('dtester', 'threads/dtester.c', dependencies: uam_dep)
+dtester = executable('dtester', 'threads/dtester.c',
+  include_directories: include_directories('unit'), dependencies: uam_dep)
 test('tester-reference', dtester, args: ['check'], suite: 'unit', kwargs: std)
+
+# The world tests again on the crossing queues' path (tests/unit/queued.h, REDESIGN 22.4,
+# step 9's T2): every world sealed with its crossing events between thread groups through
+# crossing queues, on the turn runner; the same logs, digests and records as on the
+# sender's path (dtester's reference among them).
+foreach n : ['world', 'cross_wire', 'link', 'remote', 'world_snapshot']
+  test(n + '-queued', executable('test_' + n + '_queued', 'unit/test_' + n + '.c',
+      c_args: '-DUAM_TEST_QUEUED', dependencies: core_dep),
+    suite: 'unit', kwargs: std)
+endforeach
+wbench_queued = executable('wbench_queued', 'bench/wbench.c', 'boards/test_boards.c',
+  'boards/heap_hooks.c', c_args: '-DUAM_TEST_QUEUED',
+  include_directories: include_directories('unit'), dependencies: core_dep)
+test('world-smoke-queued', wbench_queued, args: ['smoke'], suite: 'unit', kwargs: std)
+test('world-threads-shapes-queued', wbench_queued, args: ['tsmoke'], suite: 'unit', kwargs: std)
+dtester_queued = executable('dtester_queued', 'threads/dtester.c', c_args: '-DUAM_TEST_QUEUED',
+  include_directories: include_directories('unit'), dependencies: core_dep)
+test('tester-reference-queued', dtester_queued, args: ['check'], suite: 'unit', kwargs: std)
 
 # The JIT differential test: default length, and two more seeds on the baseline code
 # generator and with register allocation forced.

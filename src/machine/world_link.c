@@ -170,8 +170,12 @@ uam_status uam_world_relink(uam_world *w)
         if (st != UAM_OK)
             return st;
     }
-    if (w->hub && !uam_link_hub_routed(w->hub))
+    if (w->hub && !uam_link_hub_routed(w->hub)) {
         (void)uam_link_hub_routes_seal(w->hub);
+        uam_status st = uam_world_crossings_seal(w);   /* the queues taken up again */
+        if (st != UAM_OK)
+            return st;
+    }
     uam_world_turns_members(w);   /* the turns stand where the snapshots left them */
     return UAM_OK;
 }

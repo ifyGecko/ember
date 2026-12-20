@@ -120,6 +120,7 @@
 #include <time.h>
 #include <unistd.h>
 
+#include "queued.h"   /* the -queued build: crossing queues (tests/unit/queued.h) */
 #include "uam/boards.h"
 #include "uam/clock.h"
 #include "uam/device.h"

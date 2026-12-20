@@ -16,6 +16,7 @@
 #include <string.h>
 #include <unistd.h>
 
+#include "queued.h"   /* the -queued build: crossing queues (tests/unit/queued.h) */
 #include "test_machine.h"
 #include "uam/isa/riscv.h"
 #include "uam/link.h"

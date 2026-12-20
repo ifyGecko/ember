@@ -581,6 +581,7 @@ static bool wake(uam_world *w, uam_runner *r)
         uam_turn *t = &r->turns[i];
         if (!t->parked || t->done)
             continue;
+        uam_machine_take_in(t->m);   /* what reached it through its crossing queues */
         uam_link_node *node = t->m->link_node;
         uam_clock *c = uam_machine_clock(t->m);
         if (uam_clock_next(c) != UINT64_MAX
@@ -677,6 +678,7 @@ uam_status uam_world_catch_up(uam_world *w, unsigned oi, uint64_t target, uam_ma
     uam_machine *o = t->m;
     if (t->done)
         return UAM_OK;
+    uam_machine_take_in(o);   /* what other machines sent it, before it runs */
     if (t->parked) {
         uam_link_node *node = o->link_node;
         if (uam_clock_next(uam_machine_clock(o)) == UINT64_MAX
@@ -794,7 +796,19 @@ uam_stop_reason uam_world_reason(const uam_world *w, unsigned i)
     return r && i < r->n_turns && r->turns[i].done ? r->turns[i].reason : UAM_STOP_NONE;
 }
 
+static bool world_run(uam_world *w, uint64_t until_time);
+
+/* A pause point holds nothing in a crossing queue: every machine takes its queues in
+ * before the run returns (crossing.c). */
 bool uam_world_run(uam_world *w, uint64_t until_time)
+{
+    const bool ended = world_run(w, until_time);
+    if (w->xq_on)
+        uam_world_take_in(w);
+    return ended;
+}
+
+static bool world_run(uam_world *w, uint64_t until_time)
 {
     uam_runner *r = w->runner;
     if (w->phase != UAM_SEAL_FIXED || !r || r->n_turns != w->n) {
@@ -878,6 +892,7 @@ bool uam_world_run(uam_world *w, uint64_t until_time)
         const bool stepping = pick == r->step_i;
         const uint64_t from = stepping ? uam_machine_icount(m) : 0;
         /* 0: no instruction budget */
+        uam_machine_take_in(m);   /* its crossing queues, before it runs */
         m->snap_touched = true;   /* uam_world_snapshot_restore_changed */
         uam_stop_reason res = uam_machine_run(m, stepping ? r->step_left : 0);
         r->running = -1;

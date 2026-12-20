@@ -25,6 +25,8 @@ typedef void (*uam_link_put_fn)(void *ctx, uam_link_node *to, unsigned port,
 bool uam_link_hub_routes_seal(uam_link_hub *h);
 void uam_link_hub_routes_drop(uam_link_hub *h);
 bool uam_link_hub_routed(const uam_link_hub *h);
+/* Whether a send of member `from` can reach member `to` through the table. */
+bool uam_link_hub_routes_to(const uam_link_hub *h, unsigned from, unsigned to);
 /* What member `from` sends member `to` goes through put(ctx, ...) (NULL: delivered at
  * once). Between sealing and the first run, with the table made. */
 void uam_link_hub_route_via(uam_link_hub *h, unsigned from, unsigned to, uam_link_put_fn put,
