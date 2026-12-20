@@ -22,8 +22,9 @@
  * between them, the cost of a signal.
  *
  * Sealing refuses, each as a fit refusal naming both ends by path: an output wired twice,
- * an input wired twice, an end of another machine than the output's, and a wire drawn
- * from an input or into an output. A wire drawn after sealing is refused (UAM_ERR_SEALED).
+ * an input wired twice, an end of another machine than the output's (that is a cross wire,
+ * below), and a wire drawn from an input or into an output. A wire drawn after sealing is
+ * refused (UAM_ERR_SEALED).
  *
  * Two wire bricks do what boards otherwise write sinks for. Both are bricks of kind wire,
  * placed and named like any brick, and hold no state of their own: each computes from
@@ -40,6 +41,9 @@
  * Every end of a brick can be listed with its level and what it is wired to, for tools.
  * A tool can also see every change a wire carries, and hold an input high itself (below);
  * until one does, a wire is the plain signal and costs nothing more.
+ *
+ * Between two machines of a world a wire has a latency: the cross wire (uam_wire_cross,
+ * below), delivered in the receiving machine as a timer.
  *
  * Dependencies: common.h, brick.h, signal.h.
  */
@@ -84,6 +88,52 @@ uam_status uam_wire_named(uam_machine *m, const char *out, const char *in);
  * logged, as for any placing: a name not valid or taken, the world sealed, no memory. */
 uam_brick *uam_wire_or(uam_machine *m, const char *name);
 uam_brick *uam_wire_fanout(uam_machine *m, const char *name);
+
+/*
+ * A cross wire: output `out` of one machine of a world drives input `in` of another, each
+ * change arriving `latency_ps` picoseconds later. A recorded join: the wire is a brick of
+ * out's machine, kind wire, type "cross-wire", named "OUTBRICK.OUTLINE" (".2", ".3", ...
+ * after it where that is taken), placed now; sealing carries it out with the other wires.
+ * uam_wire_cross_named takes the ends by path in world w ("a/uart0:irq", "b/pic:in3").
+ * UAM_ERR_INVALID (logged): a NULL end, an end of no machine, a path that names no line;
+ * UAM_ERR_SEALED after sealing.
+ *
+ * Delivery. A change of out's level at its machine's world time T (world.h) reaches the
+ * input at T + latency, converted to the receiving machine's ticks rounding up: a timer of
+ * the receiving machine fires then and hands the input's sink the level. Every change is
+ * delivered, in the order made, each at its own time; a pulse is two changes, and two
+ * changes at one tick are two calls at one tick. At one tick of the receiving machine its
+ * own timers come first (whenever they were armed), then the cross wires' changes due
+ * there (by their time in the world, then the sending machine in the order created, then
+ * the order made), then the link messages due there. The world's lookahead graph has the
+ * wire as an edge of its latency from out's machine to in's, so the receiving machine
+ * never passes the tick of a change still to come; a machine waiting for nothing but a
+ * change on a cross wire is woken by it. While the world is being sealed a change reaches
+ * the input at once: sealing hands the input the output's level, as a wire in one machine
+ * does, before time begins.
+ *
+ * Sealing refuses, each as a fit refusal naming both ends: a latency below one tick of the
+ * receiving machine; two ends of one machine (that is uam_wire); an input already driven
+ * (by a wire in its machine or another cross wire), but an input that takes many wires (a
+ * wired-OR's in, the machine's reset requests); an output also wired within its machine
+ * (a fan-out brick takes both); a wire drawn from an input or into an output. Several
+ * cross wires from one output carry each change to each input, in the order drawn.
+ *
+ * Neither machine's reset touches a cross wire: what its devices drive in their reset
+ * travels as any change, and changes in flight arrive. What is in flight is the receiving
+ * machine's: its snapshots hold it (the record "state/cross-wires", made for a machine
+ * that at least one cross wire runs into; a machine without one saves what it saved),
+ * with the level each such wire has handed its input. A tool sees the changes a cross wire
+ * delivers through the receiving machine's line observers, as it sees a wire's in it, and
+ * may hold its input high (uam_line_drive). A device that a cross wire runs from or into
+ * cannot be removed (uam_machine_remove_device).
+ */
+uam_status uam_wire_cross(uam_line *out, uam_line *in, uint64_t latency_ps);
+uam_status uam_wire_cross_named(uam_world *w, const char *out, const char *in,
+                                uint64_t latency_ps);
+/* The latency in picoseconds of the wire from output `out` to input `in` when it runs
+ * between two machines (uam_wire_cross), 0 when it is a wire within one machine or none. */
+uint64_t   uam_line_latency(const uam_line *out, const uam_line *in);
 
 /*
  * Listing a brick's ends, in the order published.

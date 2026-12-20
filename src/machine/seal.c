@@ -228,6 +228,56 @@ static void refuse_wire(uam_fit *f, const uam_line *a, const uam_line *b, const 
                 uam_line_world_path(b, y, sizeof(y)), reason);
 }
 
+/* Cross wire k of machine m (recorded in the machine of its output): into an input of
+ * another machine, the latency a tick of that machine at least; the input driven by no
+ * other wire (but where it takes many), the output by no wire within its machine. */
+static void fit_cross(uam_machine *m, uint32_t k, uam_fit *f)
+{
+    const uam_join *j = &m->joins[k];
+    const uam_line *o = j->out, *in = j->in;
+    uam_machine *to = in->brick->machine;
+    uam_world *w = m->world;
+    char p[200];
+    if (to == m) {
+        refuse_wire(f, o, in, "a cross wire joins ends of two machines; these are both of %s "
+                    "(uam_wire joins them)", uam_machine_name(m));
+        return;
+    }
+    /* One tick of the receiving machine in world units: unit / hz. */
+    const uint64_t unit = uam_world_unit(w), hz = uam_clock_hz(uam_machine_clock(to));
+    const unsigned __int128 lat = ((unsigned __int128)j->cross->latency_ps * unit
+                                   + UAM_LINK_UNIT_HZ - 1) / UAM_LINK_UNIT_HZ;
+    if (lat * hz < unit)
+        refuse_wire(f, o, in, "a latency of %llu ps is below one tick of %s (%llu Hz): a cross "
+                    "wire takes a tick of the receiving machine at least",
+                    (unsigned long long)j->cross->latency_ps, uam_machine_name(to),
+                    (unsigned long long)hz);
+    for (uint32_t e = 0; e < m->n_joins; e++) {
+        const uam_join *x = &m->joins[e];
+        if (e < k && x->kind == UAM_JOIN_LINE && !x->cross && x->out == o && !o->many)
+            refuse_wire(f, o, in, "the output is wired twice (also to %s, in its machine: a "
+                        "fan-out brick takes both)", uam_line_world_path(x->in, p, sizeof(p)));
+    }
+    if (in->many)
+        return;
+    /* A wire within the input's machine into it, or a cross wire drawn before this one (the
+     * machines in the order created): each pair refused once. */
+    bool before = true;
+    for (unsigned i = 0; i < w->n; i++) {
+        const uam_machine *mm = w->machines[i];
+        for (uint32_t e = 0; e < mm->n_joins; e++) {
+            const uam_join *x = &mm->joins[e];
+            if (x == j)
+                before = false;
+            if (x == j || x->kind != UAM_JOIN_LINE || x->in != in || (x->cross && !before))
+                continue;
+            refuse_wire(f, o, in, "the input is driven already (also from %s%s)",
+                        uam_line_world_path(x->out, p, sizeof(p)),
+                        x->cross ? ", across machines" : "");
+        }
+    }
+}
+
 /* The wires of machine m (recorded in the machine of their output): from an output into
  * an input of the same machine, one wire per output and per input but where a wire brick
  * takes several. */
@@ -245,8 +295,13 @@ static void fit_wires(uam_machine *m, uam_fit *f)
                         : !o->out ? "the first is an input" : "the second is an output");
             continue;
         }
+        if (j->cross) {
+            fit_cross(m, k, f);
+            continue;
+        }
         if (in->brick->machine != m) {
-            refuse_wire(f, o, in, "a wire joins two ends of one machine");
+            refuse_wire(f, o, in, "a wire joins two ends of one machine (a cross wire, "
+                        "uam_wire_cross, joins two)");
             continue;
         }
         for (uint32_t e = 0; e < m->n_joins; e++) {
@@ -254,8 +309,9 @@ static void fit_wires(uam_machine *m, uam_fit *f)
             if (e == k || x->kind != UAM_JOIN_LINE)
                 continue;
             if (!o->many && e < k && x->out == o)
-                refuse_wire(f, o, in, "the output is wired twice (also to %s)",
-                            uam_line_world_path(x->in, p, sizeof(p)));
+                refuse_wire(f, o, in, "the output is wired twice (also to %s%s)",
+                            uam_line_world_path(x->in, p, sizeof(p)),
+                            x->cross ? ", across machines: a fan-out brick takes both" : "");
             if (!in->many && e < k && x->in == in)
                 refuse_wire(f, o, in, "the input is wired twice (also from %s)",
                             uam_line_world_path(x->out, p, sizeof(p)));
@@ -701,6 +757,53 @@ uam_status uam_wire_named(uam_machine *m, const char *out, const char *in)
         return UAM_ERR_INVALID;
     uam_line *o = line_at(m, out), *i = line_at(m, in);
     return o && i ? uam_wire(o, i) : UAM_ERR_INVALID;
+}
+
+uam_status uam_wire_cross(uam_line *out, uam_line *in, uint64_t latency_ps)
+{
+    char what[440], a[200], b[200];
+    snprintf(what, sizeof(what), "wiring %s to %s across machines",
+             out ? uam_line_world_path(out, a, sizeof(a)) : "no line",
+             in ? uam_line_world_path(in, b, sizeof(b)) : "no line");
+    if (!out || !in || !out->brick->machine || !in->brick->machine) {
+        uam_log(UAM_LOG_ERROR, "machine", "%s: %s", what, !out || !in ? "an end is missing"
+                : "an end's brick is not placed in a machine");
+        return UAM_ERR_INVALID;
+    }
+    uam_machine *m = out->brick->machine;
+    if (m->world->phase != UAM_SEAL_OPEN) {   /* its edge in the world's time is made then */
+        uam_log(UAM_LOG_ERROR, "machine", "%s: %s: %s", uam_machine_name(m), what,
+                uam_world_closed(m->world) ? closed_why(m->world)
+                : "a cross wire is drawn before sealing");
+        return UAM_ERR_SEALED;
+    }
+    uam_cross_wire *x = NULL;
+    uam_status st = uam_cross_wire_place(out, in, latency_ps, &x);
+    if (st != UAM_OK) {
+        uam_log(UAM_LOG_ERROR, "machine", "%s: its brick: %s", what, uam_status_str(st));
+        return st;
+    }
+    return record(m, &(uam_join){ .kind = UAM_JOIN_LINE, .from = out->brick, .out = out,
+                                  .in = in, .cross = x }, what);
+}
+
+uam_status uam_wire_cross_named(uam_world *w, const char *out, const char *in,
+                                uint64_t latency_ps)
+{
+    uam_line *ends[2] = { NULL, NULL };
+    const char *paths[2] = { out, in };
+    for (int i = 0; i < 2; i++) {
+        uam_name_ref ref;
+        char err[400];
+        if (!w || uam_name_resolve(w, NULL, paths[i] ? paths[i] : "", UAM_NAME_LINE, &ref, err,
+                                   sizeof(err)) != UAM_OK) {
+            uam_log(UAM_LOG_ERROR, "machine", "wiring %s to %s across machines: %s",
+                    out ? out : "", in ? in : "", w ? err : "no world");
+            return UAM_ERR_INVALID;
+        }
+        ends[i] = ref.line;
+    }
+    return uam_wire_cross(ends[0], ends[1], latency_ps);
 }
 
 uam_status uam_port_join(uam_port *need, uam_port *offer)

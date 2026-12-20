@@ -138,41 +138,16 @@ static uint64_t sat_add(uint64_t a, uint64_t b)
     return a > UINT64_MAX - b ? UINT64_MAX : a + b;
 }
 
-/* The world's unit: picoseconds, or its hub's unit (uam_link_hub_config.unit_hz). */
-static uint64_t world_unit(const uam_world *w)
+uint64_t uam_world_unit(const uam_world *w)
 {
     return w->hub ? uam_link_hub_get_config(w->hub)->unit_hz : UAM_LINK_UNIT_HZ;
-}
-
-/* Tick `now` of a clock of `hz` in world units, rounding down; a world time in the clock's
- * ticks, rounding up (UINT64_MAX for UAM_LINK_NEVER). As a link node converts
- * (uam_link_node_from_ticks, _to_ticks), so that the time a message is stamped with and the
- * time the runner bounds a machine by are counted alike. */
-static uint64_t ticks_to_world(uint64_t now, uint64_t hz, uint64_t per_tick, uint64_t unit)
-{
-    if (per_tick && now <= UINT64_MAX / per_tick)
-        return now * per_tick;
-    if (!hz)
-        return 0;
-    unsigned __int128 v = (unsigned __int128)now * unit / hz;
-    return v > UINT64_MAX ? UINT64_MAX : (uint64_t)v;
-}
-
-static uint64_t world_to_ticks(uint64_t time, uint64_t hz, uint64_t per_tick, uint64_t unit)
-{
-    if (time == UAM_LINK_NEVER || !hz)
-        return UINT64_MAX;
-    if (per_tick)
-        return time / per_tick + (time % per_tick != 0);
-    unsigned __int128 v = ((unsigned __int128)time * hz + unit - 1) / unit;
-    return v > UINT64_MAX ? UINT64_MAX : (uint64_t)v;
 }
 
 uint64_t uam_machine_world_time(const uam_machine *m)
 {
     uam_clock *c = uam_machine_clock((uam_machine *)m);
-    uint64_t hz = uam_clock_hz(c), unit = world_unit(m->world);
-    return ticks_to_world(uam_clock_now(c), hz, hz && unit % hz == 0 ? unit / hz : 0, unit);
+    uint64_t hz = uam_clock_hz(c), unit = uam_world_unit(m->world);
+    return uam_world_from_ticks(uam_clock_now(c), hz, hz && unit % hz == 0 ? unit / hz : 0, unit);
 }
 
 uint64_t uam_world_time(const uam_world *w)
@@ -221,6 +196,15 @@ static void turn_restore(void *ctx, uam_state_reader *rd)
     t->seen = got - unseen;
 }
 
+/* Machine m's index in w (in the order created). */
+static unsigned world_index(const uam_world *w, const uam_machine *m)
+{
+    unsigned i = 0;
+    while (i < w->n && w->machines[i] != m)
+        i++;
+    return i;
+}
+
 /* Find, or add, bus `name`; its index (-1: out of memory). */
 static int bus_index(char (**names)[UAM_LINK_NAME_MAX], unsigned *n, const char *name)
 {
@@ -263,7 +247,7 @@ uam_status uam_world_turns_seal(uam_world *w)
     if (!r->turns)
         return UAM_ERR_NOMEM;
     r->n_turns = n;
-    r->unit_hz = world_unit(w);
+    r->unit_hz = uam_world_unit(w);
     for (unsigned i = 0; i < n; i++) {
         uam_turn *t = &r->turns[i];
         t->m = w->machines[i];
@@ -284,10 +268,14 @@ uam_status uam_world_turns_seal(uam_world *w)
             if (bus_index(&names, &n_names, uam_link_port_bus(uam_link_node_port(node, k))) < 0)
                 st = UAM_ERR_NOMEM;
     }
-    unsigned cap = 0;
-    for (unsigned i = 0; i < n; i++)
+    unsigned cap = 0, n_cross = 0;
+    for (unsigned i = 0; i < n; i++) {
         cap += w->machines[i]->link_node ? uam_link_node_ports(w->machines[i]->link_node) : 0;
-    r->groups = calloc(n_names ? n_names : 1, sizeof(*r->groups));
+        for (uint32_t k = 0; k < w->machines[i]->n_joins; k++)
+            n_cross += w->machines[i]->joins[k].cross != NULL;
+    }
+    cap += 2 * n_cross;
+    r->groups = calloc(n_names + n_cross ? n_names + n_cross : 1, sizeof(*r->groups));
     r->gmembers = calloc(cap ? cap : 1, sizeof(*r->gmembers));
     r->mgroups = calloc(cap ? cap : 1, sizeof(*r->mgroups));
     if (st != UAM_OK || !r->groups || !r->gmembers || !r->mgroups) {
@@ -316,6 +304,35 @@ uam_status uam_world_turns_seal(uam_world *w)
         }
     }
     free(names);
+    /* A cross wire is an edge from its output's machine to its input's: a group of the two
+     * in which only the sender is heard (the receiver's latency never ends), one per pair
+     * of machines at the least latency of the wires between them, in the order drawn. */
+    for (unsigned i = 0; i < n; i++) {
+        const uam_machine *m = w->machines[i];
+        for (uint32_t k = 0; k < m->n_joins; k++) {
+            const uam_cross_wire *x = m->joins[k].cross;
+            if (!x)
+                continue;
+            const unsigned to = world_index(w, x->in->brick->machine);
+            uam_turn_member *had = NULL;
+            for (unsigned g = 0; g < r->n_groups && !had; g++) {
+                uam_turn_member *e = &r->gmembers[r->groups[g].first];
+                if (r->groups[g].n == 2 && e[0].machine == i && e[1].machine == to
+                    && e[1].lat == UAM_LINK_NEVER)
+                    had = &e[0];
+            }
+            if (had) {
+                if (x->lat < had->lat)
+                    had->lat = x->lat;
+                continue;
+            }
+            uam_turn_group *g = &r->groups[r->n_groups++];
+            g->first = used;
+            g->n = 2;
+            r->gmembers[used++] = (uam_turn_member){ .machine = i, .lat = x->lat };
+            r->gmembers[used++] = (uam_turn_member){ .machine = to, .lat = UAM_LINK_NEVER };
+        }
+    }
     /* Each machine's groups. */
     unsigned at = 0;
     for (unsigned i = 0; i < n; i++) {
@@ -532,7 +549,7 @@ bool uam_world_run(uam_world *w, uint64_t until_time)
     for (unsigned i = 0; i < n; i++) {
         uam_turn *t = &r->turns[i];
         t->now = uam_clock_now(uam_machine_clock(t->m));
-        t->time = ticks_to_world(t->now, t->hz, t->per_tick, unit);
+        t->time = uam_world_from_ticks(t->now, t->hz, t->per_tick, unit);
         r->n_parked += t->parked && !t->done;
     }
     grants_all(w, r);
@@ -566,8 +583,8 @@ bool uam_world_run(uam_world *w, uint64_t until_time)
         uam_turn *t = &r->turns[pick];
         uam_machine *m = t->m;
         uint64_t saved = uam_machine_max_time(m);
-        uint64_t limit = world_to_ticks(t->grant, t->hz, t->per_tick, unit);
-        uint64_t until_tick = world_to_ticks(until_time, t->hz, t->per_tick, unit);
+        uint64_t limit = uam_world_to_ticks(t->grant, t->hz, t->per_tick, unit);
+        uint64_t until_tick = uam_world_to_ticks(until_time, t->hz, t->per_tick, unit);
         if (until_tick < limit)
             limit = until_tick;
         if (saved && saved < limit)
@@ -588,7 +605,7 @@ bool uam_world_run(uam_world *w, uint64_t until_time)
             }
         }
         t->now = uam_clock_now(uam_machine_clock(m));
-        t->time = ticks_to_world(t->now, t->hz, t->per_tick, unit);
+        t->time = uam_world_from_ticks(t->now, t->hz, t->per_tick, unit);
         bool changed = false;
         switch (res) {
         case UAM_STOP_NONE:

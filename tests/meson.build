@@ -180,7 +180,8 @@ core_dep = declare_dependency(include_directories: core_inc, dependencies: [uam_
 foreach n : ['ir', 'core', 'host', 'snapshot', 'jit', 'spin', 'codestore', 'mmio', 'cov', 'fuzz',
              'mutate', 'oracles', 'smp', 'ppc', 'avr', 'pic', 'mcs51', 'm6502', 'z80', 'xtensa',
              'arm', 'riscv', 'x86', 'mips', 'avr32', 'f80', 'rules', 'link', 'xlate', 'bricks',
-             'world', 'seal', 'clock', 'space', 'wire', 'port', 'instrument', 'backends', 'name',
+             'world', 'seal', 'clock', 'space', 'wire', 'cross_wire', 'port', 'instrument',
+             'backends', 'name',
              'domain', 'keep', 'clock_tree', 'cycles', 'cycles_mcs51', 'cycles_z80', 'cycles_avr',
              'cycles_6502', 'cycles_pic']
   test(n, executable('test_' + n, 'unit/test_' + n + '.c', dependencies: core_dep),

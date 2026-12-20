@@ -46,6 +46,8 @@
  *   uam_wire(out, in), uam_wire_named(m, out, in)      the output end drives the input
  *                                                      end (wire.h; the input gets the
  *                                                      output's level then)
+ *   uam_wire_cross(out, in, latency)                   the same between two machines, each
+ *                                                      change a latency later (wire.h)
  *   uam_port_join(need, offer),                        the needing end's reference gets
  *   uam_port_join_named(m, need, offer)                the offer's functions (port.h)
  *   uam_machine_add_link_port(m, name, bus, latency)   the machine's node is bound and
@@ -90,9 +92,11 @@
  * machine link ports (uam_machine_add_link_port), which makes the machine's node, named
  * after the machine and held by the world, and configures the hub through
  * uam_world_link_hub (buses and their media). Sealing binds the nodes to their machines,
- * attaches them to the hub and makes the world's lookahead graph from the ports' latencies;
- * the caller then runs the machines in turn (uam_world_run). The hub routes the messages;
- * the runner keeps the machines' time, always exactly:
+ * attaches them to the hub and makes the world's lookahead graph from the ports' latencies
+ * and the cross wires' (wire.h, uam_wire_cross: a line from one machine into another, each
+ * change delivered a latency later as a timer of the receiving machine); the caller then
+ * runs the machines in turn (uam_world_run). The hub routes the messages; the runner keeps
+ * the machines' time, always exactly:
  *
  *     uam_world *w = uam_world_new();
  *     board->build(w, &cfg);                    (ports: uam_machine_add_link_port)
@@ -241,16 +245,18 @@ uam_status     uam_world_relink(uam_world *w);
  * its configuration sets another: uam_link_hub_config.unit_hz); a machine's is its clock's
  * now converted at the clock's rate, rounding down (uam_machine_world_time). Sealing makes
  * the lookahead graph: machine i hears from machine j when a bus of the world's hub has a
- * port of each, a message from j taking at least the least latency of j's ports on it. A
- * machine may run while its world time is below its grant: the least, over the machines it
- * hears from, of the earliest time each can act plus that latency. A running machine can
- * act at its world time; one that waits with nothing armed (its harts asleep, no timer,
- * nothing in flight to it) only when a message reaches it, so at the earliest a machine it
- * hears from can act plus that latency; a stopped one never. A machine that hears from no
- * machine has no grant. Each turn runs the machine furthest behind whose grant is ahead of
- * it, ties going to the machine created first, with uam_machine_run to the least of its
- * grant, `until_time` and its own time limit (uam_machine_set_max_time). Where a machine
- * is cut does not change what its guest sees: every message is delivered at its time.
+ * port of each, a message from j taking at least the least latency of j's ports on it, and
+ * when a cross wire runs from j into i, at the least latency of such wires. A machine may
+ * run while its world time is below its grant: the least, over the machines it hears from,
+ * of the earliest time each can act plus that latency. A running machine can act at its
+ * world time; one that waits with nothing armed (its harts asleep, no timer, nothing in
+ * flight to it) only when a message or a wire's change reaches it, so at the earliest a
+ * machine it hears from can act plus that latency; a stopped one never. A machine that
+ * hears from no machine has no grant. Each turn runs the machine furthest behind whose
+ * grant is ahead of it, ties going to the machine created first, with uam_machine_run to
+ * the least of its grant, `until_time` and its own time limit (uam_machine_set_max_time).
+ * Where a machine is cut does not change what its guest sees: every message and every
+ * change of a cross wire is delivered at its time.
  *
  * Until every machine has stopped or waits for a message that cannot come (true), until
  * all that run have reached `until_time` in world units (UAM_LINK_NEVER: no bound; false),

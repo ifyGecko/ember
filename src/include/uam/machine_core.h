@@ -185,6 +185,7 @@ typedef struct uam_join {
     size_t          len;
     uam_clock      *clock;      /* CLOCK */
     uam_line       *out, *in;   /* LINE: the wire's two ends (`from` is out's brick) */
+    struct uam_cross_wire *cross;   /* LINE: a cross wire, its brick (NULL: within one machine) */
     uam_port       *need, *offer;   /* PORT: its two ends (`from` is need's brick) */
     uam_brick      *domain;     /* DOMAIN: the reset domain `from` is under (recorded in the
                                  * domain's machine; carried out, it stays as the record) */
@@ -212,6 +213,65 @@ typedef struct uam_line_set {   /* a brick's ends, in the order published */
     uam_line **v;
     unsigned   n, cap;
 } uam_line_set;
+
+/*
+ * Cross wires (wire.h, uam_wire_cross; wire.c). A cross wire is a brick of its output's
+ * machine; its end in the receiving machine (the signal that hands the input what has
+ * arrived) and the changes in flight to it are that machine's inbox's, so that each
+ * machine owns what its sinks are called from. The output's signal (or the fan-out's
+ * branch it runs from) has the first cross wire from it as its sink's context; the others
+ * from it follow through `next`.
+ */
+typedef struct uam_cross_end {
+    uam_signal             rx;      /* the level the input has been handed; its sink */
+    struct uam_cross_wire *wire;    /* NULL once the world is going (uam_world_cross_cut) */
+    uint32_t               index;   /* in its inbox */
+} uam_cross_end;
+
+typedef struct uam_cross_wire {
+    uam_brick              brick;
+    uam_line              *out, *in;
+    uint64_t               latency_ps;  /* as declared */
+    uint64_t               lat;         /* in world units, rounded up (at sealing) */
+    uint64_t               hz, per_tick, unit;  /* the sending machine's time (turn_runner) */
+    uint32_t               src;         /* the sending machine's index in the world */
+    uam_signal            *from;        /* what it runs from, once carried out */
+    struct uam_cross_wire *next;        /* the next cross wire from `from` */
+    uam_cross_end         *end;         /* its end, once carried out; NULL once cut */
+    struct uam_cross_inbox *inbox;      /* the receiving machine's, likewise */
+    uint64_t               changes;     /* changes sent */
+} uam_cross_wire;
+
+/* A change in flight: due at `tick` of the receiving machine, its time in the world, the
+ * sending machine, the end it reaches and the level. */
+typedef struct uam_cross_change {
+    uint64_t tick, time;
+    uint32_t src, end;
+    int      level;
+} uam_cross_change;
+
+typedef struct uam_cross_inbox {
+    uam_machine       *m;
+    uam_timer          t;
+    uam_cross_end    **ends;            /* in the order carried out */
+    uint32_t           n_ends;
+    uam_cross_change  *q;               /* [head, head + n), by (time, src), stable */
+    size_t             head, n, cap;
+    uint64_t           hz, per_tick, unit;   /* the receiving machine's time */
+    uint64_t           late;            /* changes that arrived after their tick */
+} uam_cross_inbox;
+
+/* Carried out by uam_wire_carry_out (a join with `cross`). uam_world_cross_cut: before the
+ * machines of a world go, every cross wire lets go of its output and its end, so that no
+ * machine reaches into one already freed; uam_machine_cross_fini frees m's inbox. */
+void       uam_world_cross_cut(uam_world *w);
+/* Place the brick of a cross wire from out to in in out's machine (seal.c records the join):
+ * named "OUTBRICK.OUTLINE", ".2" and on after it where taken. */
+uam_status uam_cross_wire_place(uam_line *out, uam_line *in, uint64_t latency_ps,
+                                uam_cross_wire **made);
+void       uam_machine_cross_fini(uam_machine *m);
+/* Whether a cross wire runs from or into brick b (a device being removed). */
+bool       uam_brick_cross_wired(const uam_brick *b);
 
 /* Line ends and wire bricks (wire.c). */
 void       uam_brick_lines_free(uam_brick *b);
@@ -381,6 +441,9 @@ struct uam_machine {
     /* The cycle clock its hart counts on (clock_node.c, sched.h), from sealing on; NULL: its
      * harts are on the instruction clock. Last, likewise. */
     struct uam_cycle_node *cycle;
+    /* What the cross wires into it carry (wire.c); NULL: none runs into it. Last,
+     * likewise. */
+    uam_cross_inbox   *cross_in;
 };
 
 /* A cycle machine's timeline brought up to its hart's cycles before it is read: native code
@@ -462,6 +525,36 @@ void       uam_world_backends_free(uam_world *w);
 size_t     uam_chardev_enter_(uam_chardev *cd, uint64_t time, const void *buf, size_t len);
 size_t     uam_netdev_enter_(uam_netdev *nd, uint64_t time, const void *frame, size_t len);
 void       uam_stream_observe_(uam_backend *b, uint64_t time, const void *data, size_t len);
+/* World time (world.h): tick `now` of a clock of `hz` in world units (`unit` a second),
+ * rounding down; a world time in the clock's ticks, rounding up (UINT64_MAX for
+ * UAM_LINK_NEVER). per_tick: world units a tick where that is whole, else 0. As a link node
+ * converts (uam_link_node_from_ticks, _to_ticks), so that the time a message or a cross
+ * wire's change is stamped with and the time the runner bounds a machine by are counted
+ * alike. */
+static inline uint64_t uam_world_from_ticks(uint64_t now, uint64_t hz, uint64_t per_tick,
+                                            uint64_t unit)
+{
+    if (per_tick && now <= UINT64_MAX / per_tick)
+        return now * per_tick;
+    if (!hz)
+        return 0;
+    unsigned __int128 v = (unsigned __int128)now * unit / hz;
+    return v > UINT64_MAX ? UINT64_MAX : (uint64_t)v;
+}
+
+static inline uint64_t uam_world_to_ticks(uint64_t time, uint64_t hz, uint64_t per_tick,
+                                          uint64_t unit)
+{
+    if (time == UAM_LINK_NEVER || !hz)
+        return UINT64_MAX;
+    if (per_tick)
+        return time / per_tick + (time % per_tick != 0);
+    unsigned __int128 v = ((unsigned __int128)time * hz + unit - 1) / unit;
+    return v > UINT64_MAX ? UINT64_MAX : (uint64_t)v;
+}
+/* The world's unit: picoseconds, or its hub's unit (uam_link_hub_config.unit_hz). */
+uint64_t   uam_world_unit(const uam_world *w);
+
 /* The runner's turns and the lookahead graph (turn_runner.c): made at sealing, after the
  * nodes are bound (the turn records of a world of several machines registered then);
  * the hub's members found again after uam_world_relink. */

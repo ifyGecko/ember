@@ -27,6 +27,7 @@ void uam_world_free(uam_world *w)
     for (unsigned i = w->n; i-- > 0;)
         if (w->machines[i]->link_node)
             uam_link_node_set_transport(w->machines[i]->link_node, NULL, NULL);
+    uam_world_cross_cut(w);   /* no machine going reaches into another through a cross wire */
     for (unsigned i = w->n; i-- > 0;)
         uam_machine_destroy(w->machines[i]);
     uam_world_backends_free(w);

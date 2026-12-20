@@ -697,6 +697,7 @@ void uam_machine_destroy(uam_machine *m)
         n = b->next;
         uam_reset_domain_free(b);
     }
+    uam_machine_cross_fini(m);    /* the ends of the cross wires into it, the wired-ORs gone */
     uam_machine_clocks_free(m);   /* the clock nodes, whose bricks were on the list */
     m->n_wires = 0;
     m->bricks = m->bricks_last = m->sealed_upto = NULL;
@@ -919,6 +920,12 @@ uam_status uam_machine_remove_device(uam_machine *m, uam_device *dev)
 {
     if (!dev || dev->brick.machine != m || dev->brick.type->kind != UAM_KIND_DEVICE)
         return UAM_ERR_INVALID;
+    if (uam_brick_cross_wired(&dev->brick)) {
+        char path[200];
+        uam_log(UAM_LOG_ERROR, "machine", "removing %s: a cross wire runs from or into it",
+                uam_brick_path(&dev->brick, path, sizeof(path)));
+        return UAM_ERR_INVALID;
+    }
     /* Its joins not carried out yet go with it, and the one putting it under a reset
      * domain, which is the record of that. */
     uint32_t k = 0;
