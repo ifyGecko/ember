@@ -9,7 +9,8 @@ section 19; the F profile, section 20 (the V profile deferred); and boards of se
 machines, section 21. Sections 4.5 to 4.10 describe the model as it landed, sections 16 to
 21 the contracts, libraries, caches, clocks, the F profile and worlds of several machines
 as they landed (16.12, 17.23, 18.7, 19.17, 20.13 and 21.12 say how). Section 22 is the
-draft specification of step 9, the threaded runner, with its decisions open (22.16).
+specification of step 9, the threaded runner, its decisions taken by the owner on
+2026-12-20 (22.16); its first stage, T0 (benches and pins), has landed.
 This document replaces every earlier version of itself.
 
 Ember has been used for emulating and fuzzing embedded firmware, and its defaults lean that
@@ -1805,9 +1806,10 @@ Each step leaves a board of default bricks byte-identical and is useful alone.
    snapshots (format 5), `uam-run`, host input, the monitor and gdb on a world, the fuzz
    harness on one machine of a world; what is open is in 21.17.
 9. **Threaded runner** (5.8): atomic grants, the determinism tester. Specified in section 22
-   (draft of 2026-12-20, from a sizing study; its decisions are open): workers over thread
-   groups of machines, crossing events through queues, windows' readers and owners on one
-   thread, the tester; harts of one machine stay on one thread (step 13).
+   (2026-12-20, from a sizing study; the owner took every decision of 22.16 as recommended
+   the same day): workers over thread groups of machines, crossing events through queues,
+   windows' readers and owners on one thread, the tester; harts of one machine stay on one
+   thread (step 13). **In progress:** T0 landed (2026-12-20); T1, the run-loop quirk, next.
 10. **Bus timing** (5.4) with the stepped interpreter as its reference; video, audio, input
     and the recorder (5.9).
 11. **Peripheral buses, storage, device bases** (6.2 to 6.6), as boards ask; **slots and
@@ -8191,7 +8193,9 @@ each fix is a gated change of its own.
   stops come from instructions (a finisher's MMIO write, a hook, a rule), the console's
   quit and SIGINT; a board whose device stops its machine from a timer would meet it, as
   would a board of one (exit 125 for the stop's status). The same family as `TODO.md`'s
-  step 6 item on a stop followed by a spin skip. Left to the run loop, the owner's call.
+  step 6 item on a stop followed by a spin skip. Left to the run loop, the owner's call:
+  decided 2026-12-20, fixed in step 9 first (T1; 22.16, decision 6), pinned by T0's
+  `stop-wait` tests (22.12).
 
 **Remote windows**
 
@@ -8275,15 +8279,17 @@ per machine, same exact time") and what its grants were to cost; 8.2 what the de
 tester was to prove; 21.9 what step 8 left this step. This section is the specification of
 step 9 of section 12. It was written on 2026-12-20 from the tree at `8fa4000` (ABI 72) and a
 sizing study made for it (22.1; the notes, every figure, the prototypes and how to reproduce
-them are in `plans/step9/sizing.md` and `plans/step9/proto/`, untracked). It is a **draft**:
-its decisions (22.16) are the owner's, and the text builds on the recommendations; where the
-owner chooses otherwise the sections named in each decision change with it. Nothing of it is
-built. It replaces 5.8's paragraphs on the threaded runner and 8.2 wherever they differ, and
-answers the question 21.4 and 21.15's decision 2 left to this step; 22.15 names each place.
+them are in `plans/step9/sizing.md` and `plans/step9/proto/`, untracked). The owner took
+every decision of 22.16 as recommended on 2026-12-20, and the text stands on them. Its first
+stage, T0, has landed (22.13): the benches' shapes and the tester's reference on the turn
+runner, and the run-loop quirk pinned; corrections its reading of the tree made are marked
+*(T0)* where they stand. It replaces 5.8's paragraphs on the threaded runner and 8.2
+wherever they differ, and answers the question 21.4 and 21.15's decision 2 left to this
+step; 22.15 names each place.
 
 ### 22.1 What step 9 covers, and what the study found
 
-**Status.** Draft, 2026-12-20. Not started.
+**Status.** Decided 2026-12-20 (22.16). T0 landed 2026-12-20 (22.13); T1 next.
 
 **Before step 9.** No thread is started anywhere in the library: the only `pthread_create`
 calls are in `tests/unit/test_threads.c` and `tests/unit/test_instruments.c`. A world runs
@@ -8398,7 +8404,15 @@ workers): 320 runs, every digest equal, no event found late, 30 s in all.
   while the harts wait is seen where the turn was cut: at tick 6000 with whole grants, 5328
   with cuts of 333, and 5380, 5770 or 6000 on threads with perturbed schedules, for a stop
   asked at tick 5000. On the turn runner the cut is a function of the graph; on threads of
-  host timing.
+  host timing. *(T0)* A second defect of the same family, found by T0's tester: the idle
+  counts a stall round (`max_stall`, the livelock's detection; `uam-run`'s default
+  4194304) whenever it stops at the turn's limit short of the next timer (`to_timer` is
+  decided before the skip is cut to the limit, `src/exec/run.c`), so every turn that ends
+  in the idle counts one more. The count is in the machine's snapshot: a waiting machine
+  with a timer armed (a message in flight to it) has another world snapshot digest at a
+  pause point when the run is cut elsewhere, and its livelock comes elsewhere (a board of
+  one, `max_stall` 50, a timer every 1000 ticks: tick 50000 in one run, 12654 cut every
+  333 ticks). T1 fixes both (decision 6).
 - **A default board is untouched.** `uam-run` calls `uam_machine_run` for a board of one;
   the turn runner stays the default; a threaded runner placed on a world of one machine runs
   it on the calling thread at the same speed.
@@ -8584,7 +8598,7 @@ up enough, or do some boards need versioned pages or timed requests and replies?
 
 | Option | Exact | Measured | On threads |
 |---|---|---|---|
-| **reader and owner in one thread group, the catch-up nested as today** (proposed) | yes, the turn runner's result | 66 ns an access (28.9 onto a waiting owner) | the pair is one thread; other groups run beside it |
+| **reader and owner in one thread group, the catch-up nested as today** (decision 4) | yes, the turn runner's result | 66 ns an access (28.9 onto a waiting owner) | the pair is one thread; other groups run beside it |
 | reader and owner on two threads, the access waiting until the owner reaches its tick (lockstep) | yes | 0.37x at an access every 7 instructions, 0.42x every 105, 0.79x every 1005, 1.25x every 10005, 1.53x every 100005 | a round trip per access, about 177 ns |
 | versioned pages | only with every owner store into a shared page kept with its tick | the store leaves the inline path: 0.6 ns to at least 28.9 ns; a lookup per read | the owner runs ahead of its readers by what its log holds |
 | timed request and reply, latency L | yes, with other timing: the reader's hart waits 2L | two crossing events, 180 to 250 ns of thread time; parallel up to L as the busy figures | a new window brick and a hart state waiting for a reply |
@@ -8606,7 +8620,9 @@ worker has parked; then every queue is taken in by its receiver (in the order of
 every turn record gathered, and the published slots left as they are.
 
 - **Bounded in world time** (`uam_world_run` returned false): every machine that runs stands
-  at the bound, every waiting one where it began to wait, every stopped one where it
+  at the bound, every waiting one where it began to wait (*(T0)* one that waits with a timer
+  armed, a message or a cross wire's change in flight to it among them, idles on to the
+  bound: only a machine with nothing armed is parked), every stopped one where it
   stopped, and every event in flight is in its receiver as the turn runner would have put
   it. The world's state is the turn runner's, byte for byte: a world snapshot taken there
   (`uam_world_snapshot_take`) has the turn runner's bytes and digest. The runner brick is
@@ -8720,12 +8736,31 @@ with the turn runner at common pause points.
 - **The reference.** The turn runner, run to pause points t1 < t2 < ... < tk in world time
   (k = 8 by default, drawn so that some fall on event ticks), the world's snapshot digest
   taken at each; once more cut at other points, which must give the same digests (2.1's
-  promise, checked on the way).
+  promise, checked on the way). *(T0, built: `tests/threads/dtester.c`, the unit suite's
+  `tester-reference`.)* A record at each pause point is the world snapshot's digest, each
+  machine's own, and each machine's event order (how many crossing events its devices took
+  in, and a hash of them in the order taken: tick, sending port or input, sequence, value),
+  so that a mismatch names the first machine and whether its events or its state differ.
+  Pause points are drawn from the world's seed, half on event times. The runs the reference
+  must equal: the same again; every pause point reached through bounds every 333 ns; through
+  48 drawn bounds; through bounds on event ticks and a picosecond either side; and a world
+  snapshot taken at the middle point, the run carried to the end, restored and run again.
+  Worlds built at T0: the beacons (sixteen machines), the ring of cross wires (eight machines
+  at eight rates, two wires into each), relays and a window chain beside machines
+  exchanging messages; `pair-test`, `rv32-mips-pair-test` and cycle clocks come with T4. The
+  tester's devices save their timers and event orders (a world snapshot refuses a stateless
+  device with a timer armed), so the order is in the digest too. At T0 every world's runs
+  equal the reference but the relays' cut runs, which differ in the waiting machines'
+  digests only (their event orders equal): the stall count of 22.1, which T1 fixes; the
+  check expects that difference and fails once it is gone, so that T1 drops the
+  exception.
 - **The threaded runs.** S runs per world, each with its own `perturb_seed` (yields on one
   turn in eight, sleeps up to 64 us on one in 256, a random cut on one in four, the workers
   from 1 to the groups, groups dealt to workers in a drawn order), compared with the
   reference's digest at every pause point; every `late` count (cross-wire inboxes, link
-  ports, the runner's) must be 0. A mismatch prints the world, the seed, the pause point and
+  ports, the runner's) must be 0. *(T0)* A cross-wire inbox counts its late changes
+  (`late` in `src/machine/wire.c`) but nothing outside the library can read the count (the
+  wire's description names changes sent and in flight only); T2 gives it a reader. A mismatch prints the world, the seed, the pause point and
   the first machine whose digest differs; the seed replays it.
 - **What it compares, and when:** world snapshot digests at pause points bounded in world
   time, the only points at which 22.6 promises equality; the late counts at the end. It does
@@ -8776,6 +8811,19 @@ a host of fewer the multi-machine bars scale down and are measured as the same r
 | eight machines exchanging a message each every 1000 ticks, lookahead 1024 | 4.0 | 5.38 (against the prototype's sequential runner) |
 | the tester's short mode in `meson test` | 15 s | 30 s for 320 runs (prototype) |
 
+*(T0)* The turn runner's figures on the study's host (`xbench --threads`, medians of 5):
+two busy machines 19.7 / 21.6 ms (lookahead 4096 / 1024; study 20.1 / 22.2), four 40.2
+(40.9), eight 82.6 / 97.6 (84.0 / 99.2), sixteen 175.3 (173.3); eight times one machine
+77.8 (78.4); four at 1024, the twin of the one-group and one-worker rows, 46.0 (45.6); one
+machine in a world 9.72 (9.8); a message in a turn 59.6 ns of processor time; eight
+machines exchanging messages 121.8 ms; a cross-wire change in a turn 81.6 ns (its fold into
+guest RAM included); the tester's reference check 0.39 s. The busy rows match the study's
+turn-runner column within 2 %. The message row's study figure was the prototype's own
+sequential runner (176.6 ms); ember's turn runner does the same exchange in 121.8, so the
+4.0 bar asks the threaded runner for 30.4 ms where the prototype's threads took 32.8 (3.7
+against today's twin): the bar is at risk, to be read at the checkpoint after T3, not
+tuned for.
+
 ### 22.12 Tests
 
 - **`test_threaded`** (T3): every `test_world` shape under the threaded runner equal to the
@@ -8789,13 +8837,29 @@ a host of fewer the multi-machine bars scale down and are measured as the same r
   runner's and restored under either runner; every refusal naming both bricks (8.3).
 - **The run-loop quirk** (T1): `test_world`'s probe machines (a stop asked from a timer
   while the harts wait) stand at the tick asked, with and without a later timer, on a world
-  and on a board of one, under cuts of every size.
+  and on a board of one, under cuts of every size. *(T0, built:)* the probe is
+  `tests/unit/test_stop_wait.c` (a world of two, ports of 100 and 400 ns, whole and cut every
+  333 ns, both ends; a board of one, with and without a time limit; the stall count's
+  livelock whole and cut; interpreter and JIT) and `tests/runner/stop-wait-run.sh` (a board
+  of one through `uam-test-run`, `rv32-test -o stop-at=TICK [-o stop-later=TICK]`).
+  `stop-wait` and `stop-wait-run` check what is right and are registered as expected
+  failures; `stop-wait-today` and `stop-wait-run-today` pin today's values exactly. T1
+  drops `should_fail` from the first two and deletes the other two, and `dtester`'s
+  relays exception (22.10).
 - **The tester** (T4): 22.10, both modes, and the sanitizer build.
 - **`world-threads`** (T5): `uam-run --threads` on `pair-test` and `rv32-mips-pair-test` at
   `--max-time` gives the turn runner's consoles, `-d`, `--state-digest` and snapshot; the
   refusals of 22.9; a board of one refused.
 - **Benches:** `wbench` shapes `tbusy N L T`, `tapart N T`, `tbeacon N L P T`, `twire N L P
-  T` (each against its turn-runner twin) and `xbench --threads`.
+  T` (each against its turn-runner twin) and `xbench --threads`. *(T0, built:)* each shape
+  takes a runner, `turn` or `threads[=K][,group=TICKS]`; a threaded run answers "not
+  built" (exit 3) until T3 places the brick in `wbench`'s `runner_place`. `tbeacon` and
+  `twire` run a loop of five that adds a RAM word their device folds arrivals into, and
+  with P = 0 send nothing (the baseline a crossing event's cost is measured against); runs
+  print `cpu=`, the process's processor time, for thread time. `wbench tsmoke` is the unit
+  suite's `world-threads-shapes`: every shape small, the instructions asked, the same
+  digest on both backends and again, and the threaded runner "not built" (T3 turns that
+  check into the twins' equality).
 
 **Guest-visible changes:** none on a board of one machine, on any stage, but T1's (decision
 6), which changes where a machine stands when a timer stops it while its harts wait; no
@@ -8811,9 +8875,9 @@ tester's long mode and the sanitizer build.
 
 | Stage | What | ABI | Verified by |
 |---|---|---|---|
-| **T0. Bench and pins** | `wbench`'s threaded shapes running on the turn runner (their twins), `xbench --threads` (the table of 22.11 with the turn runner's column), the tester's reference half (pause points, cuts, digests) on the turn runner, the quirk's probe pinned as a known failure | | the figures match the study's turn-runner column within noise; cuts give equal digests |
-| **T1. The run-loop quirk** (decision 6) | a stop asked while the harts wait is seen at the tick asked: the idle neither parks with the stop pending nor skips to the turn's limit | | the probe's test; identity gate; `TODO.md`'s step 6 item (a stop followed by a spin skip) checked with it |
-| **T2. Ground, still one thread** | `stop_request` and the world's stop atomic; the queue type (segmented, single producer and consumer) with its unit test under the sanitizer; the hub's routing table per sending port read at sealing, its per-send writes left to members of other processes; `snap_touched` set by the machine's own thread; prefix streams, the per-block trace and register dumps writing whole lines | | identity gate; `--world` bench within noise; no output byte changes |
+| **T0. Bench and pins** | `wbench`'s threaded shapes running on the turn runner (their twins), `xbench --threads` (the table of 22.11 with the turn runner's column), the tester's reference half (pause points, cuts, digests) on the turn runner, the quirk's probe pinned as a known failure | | the figures match the study's turn-runner column within noise; cuts give equal digests. **Landed** 2026-12-20: `060a26f` (shapes, `xbench --threads`), `74e6466` (`dtester`), `b24fabb` (the quirk's probes); no library change, identity gate and emitted code identical to `3c3c292`, ABI 72; the figures in 22.11; cuts equal but in the relays world (the stall count, 22.1) |
+| **T1. The run-loop quirk** (decision 6) | a stop asked while the harts wait is seen at the tick asked: the idle neither parks with the stop pending nor skips to the turn's limit; *(T0)* and the idle counts a stall round only when it reached the timer, not at a turn's end (22.1) | | the probe's tests turned (22.12); `dtester`'s relays world equal under cuts; identity gate; `TODO.md`'s step 6 item (a stop followed by a spin skip) checked with it |
+| **T2. Ground, still one thread** | `stop_request` and the world's stop atomic; the queue type (segmented, single producer and consumer) with its unit test under the sanitizer; the hub's routing table per sending port read at sealing, its per-send writes left to members of other processes; `snap_touched` set by the machine's own thread; prefix streams, the per-block trace and register dumps writing whole lines; *(T0)* a reader for a cross-wire inbox's late count (22.10) | | identity gate; `--world` bench within noise; no output byte changes |
 | **T3. The threaded runner** | the brick, its config and fit; thread groups; workers (the calling thread worker 0); published slots; grants; taking in after the grant; turns of half the lookahead; waiting; parked machines and the end; stops, both ends, `uam_world_stop` from any thread; pause points; turn records; link messages and cross-wire changes through queues; windows grouped; `test_threaded`; the tester's short mode | 73 | 22.11's bars; `test_threaded`; the sanitizer build |
 | **Checkpoint** | the owner sees T3's figures against 22.11 and may stop here: the runner is usable by programs (`uam_world_add_threaded_runner`), with the tester's short mode guarding it | | |
 | **T4. The tester as a suite** | the tester's worlds (22.10), both modes, `perturb_seed`'s draws, the replay of one seed, the sanitizer recipe in `docs/threads.md` | | a planted reversal found by hand (not committed) |
@@ -8900,35 +8964,37 @@ stands for the turn runner.
 **From 21.4 and 21.15's decision 2:** answered: reader and owner in one group; neither
 versioned pages nor timed requests and replies (22.5).
 
-### 22.16 Decisions for the owner
+### 22.16 Decisions, as taken
 
-Each with its options, the recommendation and what it costs. The text above builds on the
-recommendations.
+The owner took all eleven on 2026-12-20, each as recommended: 1(a), 2(a), 3(a), 4(a), 5(a),
+6(a) (the run-loop quirk fixed in this step, first, as T1), 7(a), 8(a), 9(a), 10(a), and 11
+as written. Each is kept below with the options it was chosen from, the recommendation and
+what it costs, for the record; the text above stands on what was taken.
 
 1. **The shape of step 9.** (a) A threaded runner of workers over thread groups of machines,
    harts of a machine on one thread, crossing events through queues, windows grouped, the
    tester, `uam-run --threads` (22.1). (b) The same without `uam-run` (a runner for programs
    only; T5 dropped). (c) A thread per machine as 5.8 wrote, no groups, windows in lockstep
-   on two threads. *Recommended: (a).* Cost: seven stages, one ABI version; (c) is 10 to 30
+   on two threads. *Taken: (a).* Cost: seven stages, one ABI version; (c) is 10 to 30
    times slower than the turn runner past the processor count and 0.37 to 0.79 of it on
    windows accessed more often than every few thousand instructions.
 2. **How many workers by default, and how they wait.** (a) The least of the groups and the
    online processors; spin about one wake's cost (50 us) then sleep; more threads than
    processors refused. (b) The physical cores only (the study: 16 machines 92 ms on 6
    workers against 127 on 12 at lookahead 1024; 47 against 50 at 4096; but 8 machines 33 ms
-   on 8 against 47 on 6). (c) Spin without sleeping. *Recommended: (a),* with `threads` and
+   on 8 against 47 on 6). (c) Spin without sleeping. *Taken: (a),* with `threads` and
    `spin_ns` in the config for the board that knows better. Cost: none beyond the config
    fields; (c) burns a processor per waiting worker for the whole run.
 3. **Grouping machines joined by short edges.** (a) Windows only by default; `group_below`
    in the config (and `--threads-group`) groups below a latency the user names. (b) A
    default threshold (the study's break-even: two machines near 500 ticks of the fastest
-   guest, eight still gaining at 256). (c) Adaptive grouping at run time. *Recommended:
+   guest, eight still gaining at 256). (c) Adaptive grouping at run time. *Taken:
    (a):* the break even depends on the machine count and the guests' speed, which a default
    cannot know; (c) changes groups while running and is not needed for exactness. Cost: one
    config field.
 4. **Remote windows on threads** (21.15 decision 2's remainder). (a) Reader and owner in one
    thread group, the catch-up unchanged. (b) Lockstep on two threads. (c) Versioned pages.
-   (d) A window brick answered by timed requests and replies. *Recommended: (a)*; (d) left
+   (d) A window brick answered by timed requests and replies. *Taken: (a)*; (d) left
    until a board asks for a parallel coprocessor reaching memory through a window rather
    than through messages. Cost of (a): a window's pair never runs in parallel; (b) measured
    0.37 to 1.53 of the nested catch-up; (c) a store log in both JITs and 47 times the cost
@@ -8943,19 +9009,19 @@ recommendations.
    (a snapshot whose bytes vary run to run, rule 8 broken unless marked). (c) Keep a world
    snapshot at each pause bounded in time during a threaded run and, at a stop, replay from
    the last one on one thread up to the stop (exact everywhere; a snapshot every so often
-   and a replay at the end). *Recommended: (a).* Cost: three refusals and a marker; (c)
+   and a replay at the end). *Taken: (a).* Cost: three refusals and a marker; (c)
    costs 1 to 15 ms a snapshot (21.1) and a replay, and is for later if a user needs it.
 6. **The run-loop quirk of 21.17** (a stop asked from a device timer while the harts wait).
    (a) Fix it in this step, first (T1): the stop is seen at the tick asked. (b) Leave it,
    and document that on threads such a stop's time is host-timed. (c) Refuse the threaded
    runner on a world whose devices can stop their machine (not knowable at sealing).
-   *Recommended: (a).* Cost: one stage in the run loop; a guest-visible change only where
+   *Taken: (a).* Cost: one stage in the run loop; a guest-visible change only where
    the quirk is met, which no board in the tree does; (b) breaks rule 8 silently.
 7. **Arbitrated and custom buses of the world's hub on threads.** (a) Refused at sealing
    where machines of two groups share such a bus. (b) Settled under a lock of the hub by
    whichever worker finds a bus settleable (the settlement depends only on what is held and
    every sender's act, so it is deterministic). (c) Such a bus's members grouped onto one
-   thread. *Recommended: (a)* until a board asks; (c) is the cheap later step. Cost: a
+   thread. *Taken: (a)* until a board asks; (c) is the cheap later step. Cost: a
    refusal.
 8. **The tools on threads at first.** (a) Refused: the monitor, gdb, host input (consoles
    and network ports read from host descriptors), the fuzz harness, the tools' calls
@@ -8963,18 +9029,18 @@ recommendations.
    guards, watches, history, snapshots at pause points, `-d`, `--state-digest`, `--stats`.
    (b) Build all-stop for the monitor and gdb on threads in this step (every worker parked;
    machines ahead of the stop as in decision 5). (c) Build host input in this step (the
-   calling thread owns the host loop and hands input to a machine's queue). *Recommended:
+   calling thread owns the host loop and hands input to a machine's queue). *Taken:
    (a);* a user debugging or fuzzing drops `--threads`, which changes no result. Cost:
    refusals; (b) and (c) are a stage each, later.
 9. **How threads are chosen.** (a) A world brick placed by a program
    (`uam_world_add_threaded_runner`) and by `uam-run --threads[=K]` before sealing. (b) A
-   board option (`-o runner=threads`). (c) An environment variable. *Recommended: (a)* (rule
+   board option (`-o runner=threads`). (c) An environment variable. *Taken: (a)* (rule
    2: a choice is a brick placed; nothing changes a default). Cost: one option.
 10. **The tester in the suite.** (a) Short mode in `meson test` (about 10 s), long mode in
     `--suite threads-long`, the sanitizer build documented and run at each stage from T3.
     (b) Everything in `meson test` (minutes per run of the suite). (c) Long mode only, by
-    hand. *Recommended: (a).* Cost: about 10 s added to `meson test`.
-11. **The bars** of 22.11. *Recommended:* as written. *Not taken:* none beyond "no default
+    hand. *Taken: (a).* Cost: about 10 s added to `meson test`.
+11. **The bars** of 22.11. *Taken: as written.* *Not taken:* none beyond "no default
     board moves" and equality.
 
 ### 22.17 Open questions
