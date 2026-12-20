@@ -986,6 +986,101 @@ static void test_refusals(void)
     uam_world_free(w2);
 }
 
+/* ---- a tool's stops and steps (REDESIGN 21.16) ------------------------------------------ */
+
+static unsigned tool_hits, tool_stop_at;
+
+static uam_hook_action tool_hook(void *ctx, uam_cpu *cpu, uint64_t pc)
+{
+    (void)ctx;
+    (void)cpu;
+    (void)pc;
+    return ++tool_hits == tool_stop_at ? UAM_HOOK_STOP : UAM_HOOK_CONTINUE;
+}
+
+/* The owner a and the reader b at 1 GHz, the window onto a's first page; `hook_in` (0 a,
+ * 1 b, -1 none): a pc hook on its loop that stops at its tool_stop_at-th pass; `steps`
+ * steps of b of 777 instructions first. Runs to 100 us (taking back a stop of the hook's
+ * that ended a run, as a tool does); the digest of both machines. *caught: a stop inside a
+ * catch-up ended the run (and was not taken back). */
+static uint64_t tool_run(int hook_in, unsigned steps, bool jit, bool *caught)
+{
+    uam_world *w = uam_world_new();
+    tm a = mk(w, "a", 1000000000u, OWNER), b = mk(w, "b", 1000000000u, READER);
+    uint64_t h = 0;
+    *caught = false;
+    tool_hits = 0;
+    if (!a.m || !b.m || win(&b, WINDOW, &a, 0, 0x1000, "win") != UAM_OK
+        || uam_world_seal(w) != UAM_OK)
+        goto out;
+    uam_machine_set_jit(a.m, jit);
+    uam_machine_set_jit(b.m, jit);
+    uam_world_set_end(w, UAM_WORLD_END_FIRST);
+    if (hook_in >= 0)
+        uam_machine_add_pc_hook(hook_in ? b.m : a.m, CODE + (hook_in ? 8 : 4), tool_hook, NULL);
+    for (unsigned i = 0; i < steps; i++) {
+        bool done = false;
+        const uint64_t before = uam_machine_icount(b.m);
+        CHECK(uam_world_step(w, 1, 777, &done) && done
+              && uam_machine_icount(b.m) == before + 777,
+              "step %u of b: %llu instructions on", i,
+              (unsigned long long)(uam_machine_icount(b.m) - before));
+    }
+    for (;;) {
+        const bool ended = uam_world_run(w, 100000000);
+        if (!ended)
+            break;
+        const int by = uam_world_ended_by(w);
+        if (uam_world_caught_stop(w) >= 0) {
+            CHECK(by == 0 && uam_world_caught_stop(w) == 1 && !uam_world_resume(w, 0),
+                  "a stop inside a catch-up: of the owner, in its reader's turn, not taken back");
+            *caught = true;
+            break;
+        }
+        CHECK(by == hook_in && uam_world_reason(w, (unsigned)by) == UAM_STOP_HOOK
+              && uam_world_resume(w, (unsigned)by), "the hook's stop taken back (%d)", by);
+        if (by != hook_in)
+            break;
+    }
+    h = fnv(fnv(fnv(fnv(UINT64_C(1469598103934665603), uam_machine_icount(a.m)),
+                    uam_machine_icount(b.m)), state_digest(a.m)), state_digest(b.m));
+out:
+    uam_world_free(w);
+    return h;
+}
+
+static void test_tools(void)
+{
+    bool caught;
+    for (int jit = 0; jit < 2; jit++) {
+        tool_stop_at = 0;
+        const uint64_t ref = tool_run(-1, 0, jit, &caught);
+        CHECK(ref && tool_run(-1, 20, jit, &caught) == ref,
+              "steps of b, then the run: as the run without them (%016llx)",
+              (unsigned long long)ref);
+        /* (a hook is in the machine's snapshot: the references have it, never stopping) */
+        const uint64_t ref_b = tool_run(1, 0, jit, &caught), ref_a = tool_run(0, 0, jit, &caught);
+        unsigned took = 0, in_catch = 0;
+        for (unsigned at = 100; at < 3000; at += 97) {
+            tool_stop_at = at;
+            took += tool_run(1, 0, jit, &caught) == ref_b && !caught;
+        }
+        CHECK(took == 30, "a stop of b's taken back goes on as the run without it: %u of 30",
+              took);
+        for (unsigned at = 100; at < 3000; at += 97) {
+            tool_stop_at = at;
+            const uint64_t d = tool_run(0, 0, jit, &caught);
+            in_catch += caught;
+            if (!caught)
+                CHECK(d == ref_a, "a's stop at %u, taken back: as the run without it", at);
+        }
+        CHECK(in_catch > 0, "a's stops inside a catch-up: %u of 30", in_catch);
+        printf("test_remote: tools%s: %u of a's 30 stops inside a catch-up\n", jit ? " (JIT)" : "",
+               in_catch);
+    }
+    tool_stop_at = 0;
+}
+
 int main(void)
 {
     test_exact();
@@ -996,6 +1091,7 @@ int main(void)
     test_snapshot();
     test_reset();
     test_refusals();
+    test_tools();
     printf("test_remote: digest %016llx\n", (unsigned long long)digests);
     printf("test_remote: %d/%d checks passed\n", n_checks - n_failed, n_checks);
     return n_failed ? 1 : 0;

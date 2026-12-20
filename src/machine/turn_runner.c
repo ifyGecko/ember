@@ -72,7 +72,7 @@ static uam_runner *runner_new(uam_world *w, const char *name)
         return NULL;
     }
     r->brick = (uam_brick){ .type = &turn_runner_type, .name = nm };
-    r->running = r->ended_by = r->end_pending = -1;
+    r->running = r->ended_by = r->end_pending = r->caught_stop = r->step_i = -1;
     w->runner = r;
     uam_world_own_add(w, &r->brick);
     return r;
@@ -134,6 +134,14 @@ void uam_world_set_host_wait(uam_world *w, void *host, bool (*fn)(void *host))
 bool uam_world_turn_ending(const uam_world *w)
 {
     return w && w->runner && w->runner->stop_injected;
+}
+
+bool uam_world_stop_pending(const uam_world *w, int64_t *status)
+{
+    const uam_runner *r = w ? w->runner : NULL;
+    if (status)
+        *status = r && r->stop ? r->stop_status : 0;
+    return r && r->stop;
 }
 
 /* ---- one machine ----------------------------------------------------------------------- */
@@ -691,6 +699,40 @@ uam_status uam_world_catch_up(uam_world *w, unsigned oi, uint64_t target, uam_ma
     return UAM_OK;
 }
 
+int uam_world_caught_stop(const uam_world *w)
+{
+    return w && w->runner ? w->runner->caught_stop : -1;
+}
+
+bool uam_world_resume(uam_world *w, unsigned i)
+{
+    uam_runner *r = w ? w->runner : NULL;
+    if (!r || i >= r->n_turns || !r->turns[i].done || r->caught_stop >= 0)
+        return false;
+    r->turns[i].done = false;
+    r->turns[i].reason = UAM_STOP_NONE;
+    if (r->ended_by == (int)i)
+        r->ended_by = -1;
+    r->resumed = true;
+    return true;
+}
+
+bool uam_world_step(uam_world *w, unsigned i, uint64_t insns, bool *done)
+{
+    uam_runner *r = w ? w->runner : NULL;
+    *done = false;
+    if (!r || i >= r->n_turns || !insns || r->turns[i].done)
+        return false;
+    r->step_i = (int)i;
+    r->step_left = insns;
+    uam_world_run(w, UAM_LINK_NEVER);
+    *done = !r->step_left && !r->turns[i].done && !r->stopped && r->caught_stop < 0
+            && r->ended_by < 0;
+    r->step_i = -1;
+    r->step_left = 0;
+    return *done;
+}
+
 void uam_world_set_end(uam_world *w, uam_world_end end)
 {
     if (w && w->runner)
@@ -734,7 +776,7 @@ bool uam_world_run(uam_world *w, uint64_t until_time)
         return true;
     }
     r->stopped = false;
-    r->ended_by = r->end_pending = -1;
+    r->ended_by = r->end_pending = r->caught_stop = -1;
     r->caught = false;
     const unsigned n = r->n_turns;
     const uint64_t unit = r->unit_hz;
@@ -750,6 +792,18 @@ bool uam_world_run(uam_world *w, uint64_t until_time)
      * world time: the machines behind it run up to its time (`bound`), and one that stops
      * before it is the first. */
     uint64_t bound = until_time, first_at = UINT64_MAX;
+    if (r->resumed && r->end == UAM_WORLD_END_FIRST) {
+        /* A tool took back some machines' stops (uam_world_resume): a machine still stopped
+         * is the first stop, as it was before they were taken back. */
+        for (unsigned i = 0; i < n; i++) {
+            const uam_turn *t = &r->turns[i];
+            if (t->done && t->reason != UAM_STOP_NONE && t->time < first_at) {
+                first_at = bound = t->time;
+                r->ended_by = (int)i;
+            }
+        }
+    }
+    r->resumed = false;
     for (;;) {
         if (r->stop) {
             r->stop = false;
@@ -794,7 +848,10 @@ bool uam_world_run(uam_world *w, uint64_t until_time)
             limit = saved;
         uam_machine_set_max_time(m, limit == UINT64_MAX ? 0 : limit);
         r->running = pick;
-        uam_stop_reason res = uam_machine_run(m, 0);   /* 0: no instruction budget */
+        const bool stepping = pick == r->step_i;
+        const uint64_t from = stepping ? uam_machine_icount(m) : 0;
+        /* 0: no instruction budget */
+        uam_stop_reason res = uam_machine_run(m, stepping ? r->step_left : 0);
         r->running = -1;
         uam_machine_set_max_time(m, saved);
         if (r->stop_injected) {
@@ -808,6 +865,10 @@ bool uam_world_run(uam_world *w, uint64_t until_time)
             }
         }
         bool changed = turn_ran(r, t, res, saved);
+        if (stepping) {
+            const uint64_t ran = uam_machine_icount(m) - from;
+            r->step_left -= ran < r->step_left ? ran : r->step_left;
+        }
         if (t->done && r->end == UAM_WORLD_END_FIRST && t->time < first_at) {
             r->ended_by = pick;            /* the first stop in world time so far */
             first_at = bound = t->time;
@@ -825,9 +886,12 @@ bool uam_world_run(uam_world *w, uint64_t until_time)
                 if (r->turns[r->end_pending].time < first_at)
                     r->ended_by = r->end_pending;
                 r->end_pending = -1;
+                r->caught_stop = pick;
                 return true;
             }
         }
+        if (stepping && !r->step_left && !t->done && r->ended_by < 0)
+            return true;   /* uam_world_step: its machine retired what it was to */
         if (changed || r->n_parked || r->n_win || (w->hub && uam_link_hub_holds(w->hub)))
             grants_all(w, r);
         else

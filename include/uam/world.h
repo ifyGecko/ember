@@ -284,6 +284,31 @@ void            uam_world_stop(uam_world *w, int64_t status);
 bool            uam_world_stopped(const uam_world *w, int64_t *status);
 /* The machine whose stop ended the last run under UAM_WORLD_END_FIRST (-1: none). */
 int             uam_world_ended_by(const uam_world *w);
+/*
+ * For a tool that runs the world and pauses it (a monitor, a debugger; REDESIGN 21.6):
+ *
+ * uam_world_caught_stop: whether the last run ended at a stop of a remote window's owner
+ * inside its catch-up (above), and the reader (-1: it did not). The owner then stands short
+ * of the time of its reader's access, which already happened: neither going on nor a
+ * snapshot is sound from there, and a tool takes the run to have ended.
+ *
+ * uam_world_resume: machine i, which stopped, takes part again in the next run (its stop
+ * was the tool's: a breakpoint, a watchpoint, a guard it claims), as if it had not stopped.
+ * Refused (false) after a stop inside a catch-up, and for a machine that did not stop.
+ *
+ * uam_world_step: run as uam_world_run does (no time bound) until machine i has retired
+ * `insns` instructions more (every hart of it together) and its turn ends there: true and
+ * *done, unless the run ended before (a stop, every machine waiting: *done false). The
+ * other machines take their turns as in any run: those behind machine i run first, up to
+ * their grants, so the world keeps exact time and a stepped run goes on as an unstepped one
+ * would; each stands where its last turn left it, between two of its instructions.
+ */
+int             uam_world_caught_stop(const uam_world *w);
+/* A stop asked for between runs (uam_world_stop: a signal while a tool holds the world
+ * stopped), which the next run returns at at once; *status its status (NULL: not wanted). */
+bool            uam_world_stop_pending(const uam_world *w, int64_t *status);
+bool            uam_world_resume(uam_world *w, unsigned i);
+bool            uam_world_step(uam_world *w, unsigned i, uint64_t insns, bool *done);
 /* World time (above): a machine's, and the world's (the least of its machines'). */
 uint64_t        uam_machine_world_time(const uam_machine *m);
 uint64_t        uam_world_time(const uam_world *w);

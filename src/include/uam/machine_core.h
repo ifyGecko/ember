@@ -156,6 +156,10 @@ typedef struct uam_runner {
     /* The host loop's wait for host input when every machine waits (a world of several
      * machines: uam_world_set_host_wait); NULL: none, such a run ends. */
     bool           (*host_wait)(void *host);
+    int              caught_stop;   /* the reader of the last run's stop in a catch-up (-1) */
+    int              step_i;        /* uam_world_step: its machine (-1: none) */
+    bool             resumed;       /* uam_world_resume since the last run */
+    uint64_t         step_left;     /* ... the instructions it has still to retire */
 } uam_runner;
 
 struct uam_world {
