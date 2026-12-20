@@ -153,6 +153,9 @@ typedef struct uam_runner {
     uint64_t        *xb;
     bool             caught;
     int              end_pending;
+    /* The host loop's wait for host input when every machine waits (a world of several
+     * machines: uam_world_set_host_wait); NULL: none, such a run ends. */
+    bool           (*host_wait)(void *host);
 } uam_runner;
 
 struct uam_world {
@@ -579,6 +582,13 @@ void       uam_world_turns_members(uam_world *w);
  * the world is not sealed; UAM_ERR_EXISTS: another host loop is attached. */
 uam_status uam_world_take_host(uam_world *w, void *host);
 void       uam_world_drop_host(uam_world *w, void *host);
+/* A world of several machines (REDESIGN 21.16, W6): the host loop `host` attached waits for
+ * host input with fn when every machine of a run waits (false: nothing can come, the run
+ * ends as before); NULL: no such wait. A machine whose run state's host_input the host loop
+ * set is woken by the runner. uam_world_turn_ending: a stop the world asked of the machine
+ * in a turn (uam_world_stop) stands, which an idle machine sees before skipping time. */
+void       uam_world_set_host_wait(uam_world *w, void *host, bool (*fn)(void *host));
+bool       uam_world_turn_ending(const uam_world *w);
 
 /*
  * Remote windows (space.h, uam_space_map_remote; remote.c): a brick of the reader's

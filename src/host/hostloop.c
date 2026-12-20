@@ -73,6 +73,8 @@ uam_host *uam_host_create(void)
 /* Let go of the world attached: no machine's run calls the host loop any more. */
 static void host_detach(uam_host *h)
 {
+    if (h->world)
+        uam_world_set_host_wait(h->world, h, NULL);
     for (unsigned i = 0; i < h->n_seats; i++)
         uam_run_set_host(h->seats[i].run, NULL);
     free(h->seats);
@@ -208,13 +210,32 @@ static bool has_fds(uam_host *h)
     return false;
 }
 
-/* Service every source; wait up to timeout_ms for one with a host fd. */
-void uam_host_poll(uam_host *h, int timeout_ms)
+/* The run of the machine whose device took backend b (NULL: none took it). */
+static uam_run *source_run(const uam_backend *b)
 {
+    const uam_brick *by = b->taker;
+    return by && by->machine ? uam_machine_run_state(by->machine) : NULL;
+}
+
+/*
+ * Service the sources; wait up to timeout_ms for one with a host fd. In a world of several
+ * machines (REDESIGN 21.16, W6) a console's or network port's host input reaches its
+ * machine only from that machine's own run, at its time, never inside another machine's
+ * turn nor between turns: `only` (a machine's seat: its run calls the host loop) services
+ * that machine's sources and those of no machine; every other source with input waiting
+ * marks its machine's run (uam_run.host_input), which the world's runner wakes. With `only`
+ * NULL (uam_host_poll: between turns, between runs) only the sources of no machine are
+ * serviced. A world of one machine: every source, as always.
+ */
+static void host_poll(uam_host *h, int timeout_ms, const host_seat *only)
+{
+    const bool several = h->n_seats > 1;
     struct pollfd pfd[4 * MAX_SOURCES];
+    int cd_at[MAX_SOURCES], nd_at[MAX_SOURCES];   /* each source's pfd (-1: not polled) */
     unsigned n = 0;
     for (unsigned i = 0; i < h->n_cds; i++) {
         int fd = uam_chardev_fd(h->cds[i]);
+        cd_at[i] = fd >= 0 ? (int)n : -1;
         if (fd >= 0)
             pfd[n++] = (struct pollfd){ .fd = fd, .events = POLLIN };
     }
@@ -222,7 +243,9 @@ void uam_host_poll(uam_host *h, int timeout_ms)
      * its frames until the guest takes some (backpressure). */
     for (unsigned i = 0; i < h->n_nds; i++) {
         int fd = uam_netdev_fd(h->nds[i]);
-        if (fd >= 0 && uam_netdev_can_input(h->nds[i]))
+        const bool watch = fd >= 0 && uam_netdev_can_input(h->nds[i]);
+        nd_at[i] = watch ? (int)n : -1;
+        if (watch)
             pfd[n++] = (struct pollfd){ .fd = fd, .events = POLLIN };
     }
     for (unsigned i = 0; i < h->n_links; i++) {
@@ -248,10 +271,29 @@ void uam_host_poll(uam_host *h, int timeout_ms)
         if (pfd[n_src + i].revents)
             own[i].fn(own[i].ctx, own[i].fd);
     /* Polling a backend with nothing to read is a cheap non-blocking no-op. */
-    for (unsigned i = 0; i < h->n_cds; i++)
-        uam_chardev_poll(h->cds[i]);
-    for (unsigned i = 0; i < h->n_nds; i++)
-        uam_netdev_poll(h->nds[i]);
+    if (!several) {
+        for (unsigned i = 0; i < h->n_cds; i++)
+            uam_chardev_poll(h->cds[i]);
+        for (unsigned i = 0; i < h->n_nds; i++)
+            uam_netdev_poll(h->nds[i]);
+    } else {
+        for (unsigned i = 0; i < h->n_cds; i++) {
+            uam_run *r = source_run(&h->cds[i]->backend);
+            const bool ready = rc > 0 && cd_at[i] >= 0 && pfd[cd_at[i]].revents;
+            if (r && ready)
+                r->host_input = true;
+            if (!r || (only && r == only->run))
+                uam_chardev_poll(h->cds[i]);
+        }
+        for (unsigned i = 0; i < h->n_nds; i++) {
+            uam_run *r = source_run(&h->nds[i]->backend);
+            const bool ready = rc > 0 && nd_at[i] >= 0 && pfd[nd_at[i]].revents;
+            if (r && ready)
+                r->host_input = true;
+            if (!r || (only && r == only->run))
+                uam_netdev_poll(h->nds[i]);
+        }
+    }
     for (unsigned i = 0; i < h->n_links; i++)
         uam_link_node_poll(h->links[i]);
     if (h->ticks.live) {
@@ -262,6 +304,35 @@ void uam_host_poll(uam_host *h, int timeout_ms)
         }
         uam_subs_end(&h->ticks);
     }
+}
+
+void uam_host_poll(uam_host *h, int timeout_ms)
+{
+    host_poll(h, timeout_ms, NULL);
+}
+
+/* A world of several machines: whether a console or network port of seat's machine reads
+ * host input. */
+static bool seat_has_input(const uam_host *h, const host_seat *seat)
+{
+    for (unsigned i = 0; i < h->n_cds; i++)
+        if (uam_chardev_fd(h->cds[i]) >= 0 && source_run(&h->cds[i]->backend) == seat->run)
+            return true;
+    for (unsigned i = 0; i < h->n_nds; i++)
+        if (uam_netdev_fd(h->nds[i]) >= 0 && source_run(&h->nds[i]->backend) == seat->run)
+            return true;
+    return false;
+}
+
+/* The world's runner finds every machine waiting (uam_world_set_host_wait): wait for host
+ * input, servicing every source. false: no source reads host input, nothing can come. */
+static bool world_wait(void *ctx)
+{
+    uam_host *h = ctx;
+    if (!has_input_fds(h))
+        return false;
+    host_poll(h, -1, NULL);
+    return true;
 }
 
 /* ---- real-time pacing ------------------------------------------------------ */
@@ -305,6 +376,10 @@ static void bridge_poll(void *ctx)
     const host_seat *seat = ctx;
     uam_host *h = seat->h;
     const uam_run *run = seat->run;
+    if (h->n_seats > 1) {   /* a world of several machines: paced virtually */
+        host_poll(h, 0, seat);
+        return;
+    }
     uam_host_poll(h, 0);
     if (h->pacing != UAM_PACE_REALTIME)
         return;
@@ -315,11 +390,48 @@ static void bridge_poll(void *ctx)
         uam_host_poll(h, ms_until(due_ns(h, v - h->max_ahead)));
 }
 
+/*
+ * A machine of a world of several idles (REDESIGN 21.16, W6). Its own host input is looked
+ * at here and between turns; it never blocks the world's one thread. With a timer armed it
+ * skips to it, as a machine of one does under virtual pacing. With none, it waits (false:
+ * its turn ends, it parks) unless host input just reached it; the world's runner waits for
+ * host input when every machine waits, and wakes the machine whose input came. Timers armed
+ * that cannot wake its harts (asked with ticks UINT64_MAX after max_stall rounds): with host
+ * input of its own, time goes on (the timers' skips) instead of blocking; without, as a
+ * machine of one. A stop the world asked for (uam_world_stop: a tool's, the end of a
+ * catch-up's run) is seen before any skip.
+ */
+static bool world_idle(const host_seat *seat, uint64_t ticks, uint64_t *skip)
+{
+    uam_host *h = seat->h;
+    uam_run *run = seat->run;
+    if (ticks != UINT64_MAX) {
+        if (++h->idle_skips >= IDLE_POLL_EVERY) {
+            h->idle_skips = 0;
+            host_poll(h, 0, seat);
+        }
+        *skip = run->stop_request && uam_world_turn_ending(h->world) ? 0 : ticks;
+        return true;
+    }
+    const bool had = run->host_input;   /* marked by a poll of another seat, or between turns */
+    run->host_input = false;
+    host_poll(h, 0, seat);
+    const bool got = had || run->host_input;
+    run->host_input = false;
+    *skip = 0;
+    if (got || (run->stop_request && uam_world_turn_ending(h->world)))
+        return true;
+    /* stalled timers: they go on skipping while host input may come */
+    return uam_clock_next(seat->clock) != UINT64_MAX && seat_has_input(h, seat);
+}
+
 static bool bridge_idle(void *ctx, uint64_t ticks, uint64_t *skip)
 {
     const host_seat *seat = ctx;
     uam_host *h = seat->h;
     const uam_run *run = seat->run;
+    if (h->n_seats > 1)
+        return world_idle(seat, ticks, skip);
     /* A node whose hub keeps time: wait for the grant here, where an idle
      * machine can tell the hub how long it stays quiet. Nothing but a message
      * or a timer wakes it unless host input can. */
@@ -403,5 +515,7 @@ uam_status uam_host_attach(uam_host *h, uam_world *w)
                                 .poll_interval = 1024 };
         uam_run_set_host(h->seats[i].run, &bridge);
     }
+    if (h->n_seats > 1)
+        uam_world_set_host_wait(w, h, world_wait);
     return UAM_OK;
 }

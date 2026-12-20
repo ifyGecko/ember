@@ -321,6 +321,8 @@ typedef struct uam_run {
     bool             smp_resync;     /* a snapshot was restored mid-slice: resume from slice_* */
     bool             reset_request;
     uint32_t         blocks_since_poll;
+    bool             host_input;     /* a world of several machines: host input may have
+                                      * reached the machine (hostloop.c; its runner wakes it) */
     uam_run_host     host;
     /* The rest. */
     int64_t          stop_status;    /* status from uam_run_stop / TRAP HALT */

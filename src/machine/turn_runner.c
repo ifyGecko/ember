@@ -119,8 +119,21 @@ uam_status uam_world_take_host(uam_world *w, void *host)
 
 void uam_world_drop_host(uam_world *w, void *host)
 {
-    if (w && w->runner && w->runner->host == host)
+    if (w && w->runner && w->runner->host == host) {
         w->runner->host = NULL;
+        w->runner->host_wait = NULL;
+    }
+}
+
+void uam_world_set_host_wait(uam_world *w, void *host, bool (*fn)(void *host))
+{
+    if (w && w->runner && w->runner->host == host)
+        w->runner->host_wait = fn;
+}
+
+bool uam_world_turn_ending(const uam_world *w)
+{
+    return w && w->runner && w->runner->stop_injected;
 }
 
 /* ---- one machine ----------------------------------------------------------------------- */
@@ -546,9 +559,13 @@ static void grants_after(uam_runner *r, unsigned k)
     }
 }
 
-/* Waiting machines that something woke: a timer armed (a message in flight is one) or a
- * message handed over at once. */
-static bool wake(uam_runner *r)
+/* Waiting machines that something woke: a timer armed (a message in flight is one), a
+ * message handed over at once, or host input (hostloop.c marks the machine's run). Host
+ * input comes from outside the world's time: a machine it wakes first skips to the time of
+ * the machine furthest on, as if it had waited until then, so that what it does in answer
+ * reaches every machine no sooner than where it stands (the others ran on grants that took
+ * it to be asleep). Its input is then read in its own run. */
+static bool wake(uam_world *w, uam_runner *r)
 {
     bool any = false;
     for (unsigned i = 0; i < r->n_turns; i++) {
@@ -556,13 +573,30 @@ static bool wake(uam_runner *r)
         if (!t->parked || t->done)
             continue;
         uam_link_node *node = t->m->link_node;
-        if (uam_clock_next(uam_machine_clock(t->m)) != UINT64_MAX
+        uam_clock *c = uam_machine_clock(t->m);
+        if (uam_clock_next(c) != UINT64_MAX
             || (node && uam_link_node_received(node) != t->seen)) {
+            t->parked = false;
+            r->n_parked--;
+            any = true;
+        } else if (t->m->run.host_input) {
+            uint64_t far = 0;
+            for (unsigned k = 0; k < r->n_turns; k++) {
+                uint64_t v = uam_machine_world_time(r->turns[k].m);
+                if (v > far)
+                    far = v;
+            }
+            const uint64_t at = uam_world_to_ticks(far, t->hz, t->per_tick, r->unit_hz);
+            if (at > uam_clock_now(c) && at != UINT64_MAX)
+                uam_clock_skip_to(c, at);
+            t->now = uam_clock_now(c);
+            t->time = uam_world_from_ticks(t->now, t->hz, t->per_tick, r->unit_hz);
             t->parked = false;
             r->n_parked--;
             any = true;
         }
     }
+    (void)w;
     return any;
 }
 
@@ -636,7 +670,7 @@ uam_status uam_world_catch_up(uam_world *w, unsigned oi, uint64_t target, uam_ma
         uam_link_node *node = o->link_node;
         if (uam_clock_next(uam_machine_clock(o)) == UINT64_MAX
             && !(node && uam_link_node_received(node) != t->seen))
-            return UAM_OK;
+            return UAM_OK;   /* (host input waiting does not count: the runner wakes it) */
         t->parked = false;
         r->n_parked--;
     }
@@ -722,7 +756,7 @@ bool uam_world_run(uam_world *w, uint64_t until_time)
             r->stopped = true;
             return true;
         }
-        if (r->n_parked && wake(r))
+        if (r->n_parked && wake(w, r))
             grants_all(w, r);
         /* The machine furthest behind whose grant is ahead of it; ties: the first created. */
         int pick = -1;
@@ -740,9 +774,14 @@ bool uam_world_run(uam_world *w, uint64_t until_time)
                 pick = (int)i;
             }
         }
-        if (pick < 0)
+        if (pick < 0) {
+            /* Every machine waits (or has stopped): host input may still wake one, the host
+             * loop's wait says (none for a world without host input: such a run ends). */
+            if (!any && r->n_parked && r->ended_by < 0 && r->host_wait && r->host_wait(r->host))
+                continue;
             return !any || r->ended_by >= 0;   /* true: every machine stopped or waits for
                                                 * ever, or the first stop ended the run */
+        }
 
         uam_turn *t = &r->turns[pick];
         uam_machine *m = t->m;

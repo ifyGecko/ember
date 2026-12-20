@@ -2272,24 +2272,22 @@ static int run_world(world_opts *o, uam_world *w, uam_host *host)
                       &mem_where[i]))
             return 2;
 
-    /* The host: each machine's console and network ports, virtual pacing (exact time). Not
-     * one the host reads from a file descriptor (stdio, pty, a socket, a host interface):
-     * a machine that waits for it would wait on the world's one thread, holding the others
-     * (REDESIGN 21.16). */
-    for (unsigned k = 0; k < nm; k++)
-        if (o->wm[k].console && uam_chardev_fd(o->wm[k].console) >= 0) {
-            fprintf(stderr, "uam-run: --console %s/...: a console with host input (stdio, pty, a "
-                    "socket) is not taken on a board of several machines; stdout, file:, "
-                    "string:, script: and null are\n", o->wm[k].name);
+    /* The host: each machine's console and network ports, virtual pacing (exact time). Host
+     * input (stdio, pty, a socket, a host interface) reaches its machine from that machine's
+     * own run or between turns, and the world waits for it only when every machine waits
+     * (REDESIGN 21.16): never inside another machine's turn. The process has one stdin: one
+     * machine's console on it. */
+    for (unsigned k = 0, on_stdio = 0; k < nm; k++) {
+        const char *spec = NULL;
+        for (unsigned i = 0; i < o->n_cons; i++)
+            if (!strcmp(o->cons[i].m.name, o->wm[k].name))
+                spec = o->cons[i].spec;
+        if (spec && !strncmp(spec, "stdio", 5) && on_stdio++) {
+            fprintf(stderr, "uam-run: --console %s/%s: another machine's console is on stdio "
+                    "already (the process has one stdin)\n", o->wm[k].name, spec);
             return 2;
         }
-    for (size_t i = 0; i < o->cfg->n_netdevs; i++)
-        if (uam_netdev_fd(o->cfg->netdevs[i].nd) >= 0) {
-            fprintf(stderr, "uam-run: --nic %s=...: a network port the host serves (tap, tun, "
-                    "udp:) is not taken on a board of several machines; null is\n",
-                    o->cfg->netdevs[i].name);
-            return 2;
-        }
+    }
     for (unsigned k = 0; k < nm; k++)
         if (o->wm[k].console)
             uam_host_add_chardev(host, o->wm[k].console);

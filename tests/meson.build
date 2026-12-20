@@ -685,6 +685,12 @@ if have_rv
     args: [files('world/world-run.sh'), uam_test_run, fw_rv['pairtest-a'], fw_rv['pairtest-b'],
            have_mips ? fw_mips['pairtest'] : '-'],
     suite: 'world', kwargs: std)
+  # Host input on a board of several machines (tests/world/world-input.sh): scripted
+  # consoles stay deterministic, a pipe-fed console reaches its machine and wakes it.
+  test('world-input', sh,
+    args: [files('world/world-input.sh'), uam_test_run, fw_rv['echotest'],
+           fw_rv['consoletest']],
+    suite: 'world', kwargs: std)
 endif
 
 # ... and its traces (--trace exc/blocks/mmio/sysreg/irq/console/dma, --history,
