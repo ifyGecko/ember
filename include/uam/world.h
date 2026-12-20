@@ -123,8 +123,9 @@ void         uam_world_free(uam_world *w);
 /*
  * A machine of the world, called `name`, with no brick yet: the board places its harts
  * (uam_machine_add_hart), maps its address space and creates its devices. NULL, with
- * the reason logged: the name is not one, or the world has a machine of that name already
- * (the line names both). A macro, like uam_world_new.
+ * the reason logged: the name is not one, the world has a machine of that name already
+ * (the line names both), or the world is sealed (a machine added then would have no place
+ * among the edges of its time: uam_world_run). A macro, like uam_world_new.
  */
 uam_machine *uam_machine_new_abi(uam_world *w, const char *name, const uam_abi_layout *abi);
 #define uam_machine_new(w, name) uam_machine_new_abi((w), (name), UAM_ABI_LAYOUT)

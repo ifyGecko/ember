@@ -48,6 +48,12 @@ uam_machine *uam_machine_new_abi(uam_world *w, const char *name, const uam_abi_l
     uam_abi_require(abi, "uam_machine_new");
     if (!w)
         return NULL;
+    if (w->phase != UAM_SEAL_OPEN) {
+        uam_log(UAM_LOG_ERROR, "world", "creating machine \"%s\": %s (a machine added now "
+                "would have no place among the edges of the world's time)", name ? name : "",
+                w->phase == UAM_SEAL_REFUSED ? "the world's sealing failed" : "the world is sealed");
+        return NULL;
+    }
     if (!uam_brick_name_valid(name)) {
         uam_log(UAM_LOG_ERROR, "world", "creating machine \"%s\": a name is [a-z0-9_.-]+",
                 name ? name : "");

@@ -752,6 +752,21 @@ static void test_links(void)
     uam_world_free(w);
 }
 
+static void test_new_after_seal(void)
+{
+    uam_world *w = uam_world_new();
+    uam_machine *m = uam_machine_new(w, "a");
+    CHECK(m && uam_machine_add_hart(m, "hart0", &uam_isa_rv32), "a machine");
+    CHECK(uam_world_seal(w) == UAM_OK, "sealed");
+    log_capture();
+    uam_machine *late = uam_machine_new(w, "late");
+    const char *log = log_release();
+    CHECK(!late && strstr(log, "\"late\"") && strstr(log, "sealed"),
+          "a machine after sealing is refused: %s", log);
+    CHECK(uam_world_nmachines(w) == 1, "still one machine");
+    uam_world_free(w);
+}
+
 int main(void)
 {
     test_machines();
@@ -765,6 +780,7 @@ int main(void)
     test_board();
     test_board_orders();
     test_links();
+    test_new_after_seal();
     printf("test_world: %d/%d checks passed\n", n_checks - n_failed, n_checks);
     return n_failed ? 1 : 0;
 }
