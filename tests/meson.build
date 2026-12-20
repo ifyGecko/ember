@@ -24,6 +24,9 @@
 #   gdb           the gdb stub over the remote protocol; a stub per ISA on a machine of two
 #   monitor       the monitor (--monitor, uam-mon, Ctrl-A m) on a few bytes of x86 code
 #   runner        uam-run's debugging options, traces and --on rules
+#   world         boards of several machines under uam-run (pair-test, rv32-mips-pair-test):
+#                 one process against two on an exact hub (world-hub), names, refusals,
+#                 the first stop, world snapshots, repeated runs (world-run)
 #   link          links between emulations: a hub and two or three uam-test-run processes
 #                 in the free, loose and exact modes (tests/link/link-check.sh); the exact
 #                 exchanges against their record (tests/link/hub-trace.sh)
@@ -666,6 +669,22 @@ if have_rv
     kwargs: std)
   run_target('link-hub-trace-record',
     command: [sh, hub_trace, '--record', src_root / 'tests/link/hub-trace.ref'])
+  # The same two machines as one process, a board of several machines (pair-test) under
+  # uam-run: each machine's record equals two processes' on the exact hub (REDESIGN 21.11).
+  test('world-hub', sh,
+    args: [files('world/world-hub.sh'), uam_test_run, fw_rv['linktest'],
+           files('link/hub-trace.ref')],
+    suite: 'world', kwargs: std)
+endif
+
+# uam-run on a board of several machines (tests/world/world-run.sh): pair-test and
+# rv32-mips-pair-test (with a MIPS toolchain) with their firmware, names, refusals, the
+# first stop, world snapshots, repeated runs.
+if have_rv
+  test('world-run', sh,
+    args: [files('world/world-run.sh'), uam_test_run, fw_rv['pairtest-a'], fw_rv['pairtest-b'],
+           have_mips ? fw_mips['pairtest'] : '-'],
+    suite: 'world', kwargs: std)
 endif
 
 # ... and its traces (--trace exc/blocks/mmio/sysreg/irq/console/dma, --history,
