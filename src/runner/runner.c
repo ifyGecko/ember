@@ -4444,6 +4444,10 @@ static int run_main(int argc, char **argv, const ext_set *es)
     uam_host_destroy(host);  /* detach from the executor before it goes away */
     host = NULL;
 out_world:
+    /* The --link nodes outlive the world (its backends sit on them), but their timers are
+     * on the machine's clock, which goes with it: off the clock first. */
+    for (unsigned k = 0; k < n_link_nodes; k++)
+        uam_link_node_clear_clock(link_nodes[k]);
     uam_world_free(w);   /* the traces with it, then the console and the network ports */
     world_done(&wo);     /* a world of several machines: what its traces wrote to */
 out_host:
