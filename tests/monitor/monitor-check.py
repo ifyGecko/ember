@@ -11,10 +11,12 @@ run, --monitor-script, tcp:PORT, two clients at once, a stale socket file, uam-m
 Ctrl-A m on a raw stdio console (guest output held while the terminal is the
 monitor's, then written out).
 """
+import atexit
 import json
 import os
 import pty
 import select
+import shutil
 import signal
 import socket
 import subprocess
@@ -25,6 +27,18 @@ import time
 runner, uam_mon, test_runner = sys.argv[1:4]
 fails = 0
 tmp = tempfile.mkdtemp(prefix="monitor-check.")
+_owner = os.getpid()
+
+
+def _cleanup():
+    # Only the check itself removes its directory (not a child forked for the pty).
+    if os.getpid() == _owner:
+        shutil.rmtree(tmp, ignore_errors=True)
+
+
+atexit.register(_cleanup)
+# A timeout ends the check with SIGTERM: leave through exit, so that the directory goes too.
+signal.signal(signal.SIGTERM, lambda signum, frame: sys.exit(1))
 # mov dx,0x3f8; mov al,'A'; out dx,al; mov cx,0x1000; loop $; jmp 0
 spin = os.path.join(tmp, "spin.bin")
 with open(spin, "wb") as f:
