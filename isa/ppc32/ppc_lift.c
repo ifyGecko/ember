@@ -7,8 +7,8 @@
  * instructions, branches with the count register, traps, every integer load and
  * store form (update, indexed, byte-reversed, multiple, string), lwarx/stwcx.,
  * the cache and synchronisation instructions, the time base, and the
- * floating-point loads and stores (arithmetic goes to ppc_fpu.c through one
- * helper). Supervisor instructions (mfmsr/mtmsr, rfi, supervisor SPRs, segment
+ * floating-point loads and stores (arithmetic is F ops while the FPSCR enables no
+ * exception, else ppc_fpu.c's helper, as are the forms left on it). Supervisor instructions (mfmsr/mtmsr, rfi, supervisor SPRs, segment
  * registers, tlbie/tlbia/tlbsync, dcbi) take the privileged-instruction program
  * exception in problem state; cpu->priv carries MSR[PR] and MSR[FP] so that this
  * is decided when the block is lifted. Anything else (64-bit instructions,

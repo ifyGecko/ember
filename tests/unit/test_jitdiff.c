@@ -1344,9 +1344,12 @@ static uint32_t f_aux0(uam_opcode op, uint32_t aux)
 }
 
 /* One F op (docs/uam-isa.md section 7.8) with random aux bits, operands and environment;
- * its result joins the temps. One draw a statement: the same block on every host. About a
- * third are shaped for the x86-64 JIT's native path (no report, env 0 or one whose low
- * byte is clear: f_aux0, f_env0), which takes those its rules allow. */
+ * its result joins the temps. This function draws one number a statement, but the values
+ * it takes (new_value) and level B's other ops draw several within one call's arguments,
+ * so the blocks depend on the compiler's order of evaluation: an x86-64 and an AArch64
+ * build draw different ones. About a third are shaped for the x86-64 JIT's native path
+ * (no report, env 0 or one whose low byte is clear: f_aux0, f_env0), which takes those
+ * its rules allow. */
 static void gen_fop(gen *g)
 {
     static const uam_opcode ops[] = {

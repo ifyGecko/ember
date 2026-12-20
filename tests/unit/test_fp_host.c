@@ -28,10 +28,14 @@
  * them, called directly.
  *
  * The fallback: for every op the test also says whether the native path keeps it or
- * sends it to the core (the rules of jit_x86.c: env's rounding field nearest, the
- * accumulator holding INEXACT and ROUNDED_UP, no subnormal float operand nor the smallest
- * normal of zero fraction, the exponent field of the host's result, which is the core's
- * under env's rounding field alone, neither 0, 1 nor all ones), and the JIT's count of
+ * sends it to the core (the rules of jit_x86.c: env's rounding field nearest, toward zero,
+ * up or down, a directed mode only for a form that has a routine; the accumulator holding
+ * INEXACT, and ROUNDED_UP where the op raises it (in round to nearest, always); no
+ * subnormal float operand nor the smallest normal of zero fraction; in round to nearest the
+ * exponent field of the host's result, which is the core's under env 0, neither 0, 1 nor
+ * all ones, in a directed mode that result's field from 3 (p + 3 where an error term
+ * needs it) to max - 2, an FFROMI's own result not 0, 1, all ones nor overflowed), and the
+ * JIT's count of
  * cold paths taken (uam_jit_fp_cold) must move by exactly the ops it says go cold: the
  * fallback fires where it must and nowhere else, and the ops counted as kept ran natively.
  * On a host without the native path (uam_jit_fnative 0: AArch64, UAM_JIT_FNATIVE=0) the
