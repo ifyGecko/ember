@@ -69,7 +69,7 @@ endif
 ir_src = files('src/ir/builder.c', 'src/ir/verify.c', 'src/ir/print.c', 'src/ir/opt.c', 'src/ir/pass.c')
 core_src = files('src/core/common.c', 'src/core/bus.c', 'src/core/sched.c', 'src/core/chardev.c',
   'src/core/netdev.c', 'src/core/state.c', 'src/core/link.c', 'src/core/link_hub.c',
-  'src/core/regs.c', 'src/core/regs_names.c')
+  'src/core/regs.c', 'src/core/regs_names.c', 'src/core/xq.c')
 exec_src = files('src/exec/interp.c', 'src/exec/tcache.c', 'src/exec/run.c', 'src/exec/cpu.c',
   'src/exec/jit.c', 'src/exec/jit_x86.c', 'src/exec/jit_a64.c', 'src/exec/coverage.c',
   'src/exec/cmp.c', 'src/exec/frames.c', 'src/exec/spin.c', 'src/exec/interp_cycles.c',

@@ -227,6 +227,12 @@ test('instruments', executable('test_instruments', 'unit/test_instruments.c',
     dependencies: [core_dep, dependency('threads')]),
   suite: 'unit', kwargs: std)
 
+# The crossing queue (src/include/uam/xq.h): order, growth, a segment's turn, the empty
+# and full edges on one thread, then a producer and a consumer on two (REDESIGN 22.4).
+test('xq', executable('test_xq', 'unit/test_xq.c',
+    dependencies: [core_dep, dependency('threads')]),
+  suite: 'unit', kwargs: std)
+
 # Two machines on two host threads at once.
 test('threads', executable('test_threads', 'unit/test_threads.c',
     dependencies: [core_dep, dependency('threads')]),
