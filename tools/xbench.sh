@@ -67,9 +67,10 @@
 # runner from its lookahead graph; free time between machines of one process is refused, so
 # the free shapes are the bench's own free turns: the same machines with no link between
 # them, each run in turn with uam_machine_run for the slice (21.10's baseline for a turn).
-# The study's free figures were the hub's free mode, a little dearer. The window rows stand
-# in for a remote window (W3), and a world snapshot has no figure before W4. Takes about a
-# minute.
+# The study's free figures were the hub's free mode, a little dearer. The window rows are a
+# remote window (uam_space_map_remote) onto a waiting owner and onto a busy one, caught up at
+# every access; the worst case is the owner of two harts or a chain of three machines. A world
+# snapshot has no figure before W4. Takes about a minute.
 #
 # --check is the quick correctness run of `meson test --suite bench`: 2 rounds, one run
 # each, with the interpreter and with the JIT (the operating-system workload too, in 64
@@ -231,7 +232,7 @@ world_shapes() {
         shape "ownram $k" "ownram $k"
         shape "window $k" "window $k"
     done
-    shape "catchup 1000000" "catchup 1000000"
+    for s in catchup catchup2 chain; do shape "$s 1000000" "$s 1000000"; done
     build_bench "$base"
     fuzz=$(dirname "$run")/tests/firmware/fuzztarget.elf
     for v in "rv32-fuzz rv32-ref $fuzz" "rv32 rv32-ref $base/bench-rv32.elf" \
@@ -280,7 +281,8 @@ world_shapes() {
             if (f[1] == "one") return 2 * f[2]
             if (f[1] == "harts" || f[1] == "free" || f[1] == "exact") return 2 * f[3]
             if (f[1] == "exactn" || f[1] == "freen") return NT
-            if (f[1] == "ownram" || f[1] == "window" || f[1] == "catchup") return 5 * f[2]
+            if (f[1] == "ownram" || f[1] == "window" || f[1] == "catchup" || f[1] == "catchup2" \
+                || f[1] == "chain") return 5 * f[2]
             return -1
         }
         function fmt(x, p) { return x < 0 ? "-" : sprintf("%." p "f", x) }
@@ -349,15 +351,22 @@ world_shapes() {
             turns = 2 * v["wire 10000", "now", 1] / 10000
             row("a cross-wire change, sent and delivered (ns)",
                 (ms("wire 10000") * 1e6 - turns * turn) / v["wire 10000", "changes", 1], 1, "-", "100", "<")
-            # A window access (the reader'"'"'s access made in the owner'"'"'s space) and the
-            # owner caught up first, beyond the reader'"'"'s own RAM: the stand-in for a
-            # remote window (21.10: 100 ns) until there is one (W3). The study divided its
-            # window time by 20 M accesses where its loop made 25 M (its times give 17.3 ns).
+            # A remote window'"'"'s access beyond the reader'"'"'s own RAM, its owner waiting (nothing
+            # to catch up), and the owner caught up first at every access (its run from inside
+            # the access, the owner'"'"'s instructions between two accesses included): 21.10'"'"'s
+            # bar. The study'"'"'s figures are its stand-in'"'"'s (a device of the bench'"'"'s own; it
+            # divided its window time by 20 M accesses where its loop made 25 M). The worst
+            # case: every catch-up runs an owner of two harts, or the middle of a chain of
+            # three, which catches the last up from inside.
             win = (ms("window 10000000") - ms("ownram 10000000")) * 1e6 / v["window 10000000", "accesses", 1]
             cu = (ms("catchup 1000000") - ms("window 1000000")) * 1e6 / v["catchup 1000000", "catchups", 1]
             row("window access (ns)", win, 1, "21.6", "", "")
             row("owner caught up first (ns)", cu, 1, "33.8", "", "")
-            row("window access, owner caught up (ns; remote window stand-in)", win + cu, 1, "55", "100", "<")
+            row("window access, owner caught up (ns)", win + cu, 1, "55", "100", "<")
+            row("worst case: owner of two harts (ns)", win + (ms("catchup2 1000000") - ms("window 1000000")) \
+                * 1e6 / v["catchup2 1000000", "catchups", 1], 1, "-", "", "")
+            row("worst case: a chain of three (ns)", win + (ms("chain 1000000") - ms("window 1000000")) \
+                * 1e6 / v["chain 1000000", "catchups", 1], 1, "-", "", "")
             split("rv32-fuzz rv32 mips arm ppc x86", sn, " ")
             split("4.0 4.0 1.2 2.2 2.3 15.2", stake, " ")
             split("9426 21738 31015 21582 30172 33154", sfile, " ")

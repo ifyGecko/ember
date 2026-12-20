@@ -27,11 +27,14 @@
  *   wbench ownram K         a machine loads and stores a word of its own RAM in a loop of
  *                           four instructions, 5K instructions (the study's count; the
  *                           line gives the accesses made)
- *   wbench window K         the same through a device window onto another machine's RAM:
- *                           the device's ops make the access in the owner's space
- *                           (uam_space_read, uam_space_write)
- *   wbench catchup K        the window, the owner first run up to the reader's time (a run
- *                           of the owner from inside the reader's device access)
+ *   wbench window K         the same through a remote window onto another machine's RAM
+ *                           (uam_space_map_remote), the owner waiting for ever (wfi, no
+ *                           interrupt enabled): nothing to catch up
+ *   wbench catchup K        the window onto a busy owner, caught up to the reader's time at
+ *                           every access (a run of the owner from inside the access)
+ *   wbench catchup2 K       the same, the owner of two harts
+ *   wbench chain K          b reads m through a window and m reads a through another: each
+ *                           catch-up of m catches a up from inside it
  *   wbench snap BOARD IMAGE N WARM K R
  *                           N worlds of BOARD with IMAGE loaded, WARM instructions run and
  *                           a snapshot taken in each; then R rounds of: machine 0 runs K
@@ -373,43 +376,13 @@ static toggler *toggler_mk(uam_world *w, const char *name, uint64_t period, unsi
 
 /* ---- window: the reader's accesses made in the owner's space ------------------------- */
 
-typedef struct window {
-    uam_device         dev;
-    uam_space         *owner;
-    uam_machine       *om, *me;      /* om set: catch the owner up first */
-    unsigned long long catchups;
-} window;
-
-static void catch_up(window *d)
+static uam_remote_stats window_stats(uam_machine *m)
 {
-    if (!d->om)
-        return;
-    uint64_t t = uam_clock_now(uam_machine_clock(d->me));
-    if (uam_clock_now(uam_machine_clock(d->om)) >= t)
-        return;
-    uam_machine_set_max_time(d->om, t);
-    uam_machine_run(d->om, 0);
-    d->catchups++;
+    uam_remote_stats st = { 0 };
+    if (uam_remote_get_stats(uam_space_region(uam_machine_space(m), "window"), &st) != UAM_OK)
+        die("no window");
+    return st;
 }
-
-static uam_status window_read(uam_device *dev, uint64_t off, unsigned size, uint64_t *val)
-{
-    window *d = UAM_CONTAINER_OF(dev, window, dev);
-    catch_up(d);
-    return uam_space_read(d->owner, off, size, 0, val);
-}
-
-static uam_status window_write(uam_device *dev, uint64_t off, unsigned size, uint64_t val)
-{
-    window *d = UAM_CONTAINER_OF(dev, window, dev);
-    catch_up(d);
-    return uam_space_write(d->owner, off, size, 0, val);
-}
-
-static const uam_device_ops window_ops = {
-    .brick = { .kind = UAM_KIND_DEVICE, .type = "wbench-window", .flags = UAM_BRICK_STATELESS },
-    .read = window_read, .write = window_write,
-};
 
 /* lui s1,BASE; loop: lw t1,0x100(s1); addi t1,t1,1; sw t1,0x100(s1); bne t1,x0,loop:
  * one load and one store every four instructions, after the lui. */
@@ -714,28 +687,41 @@ int main(int argc, char **argv)
         insns = uam_machine_icount(a->m) + uam_machine_icount(b->m);
         snprintf(extra, sizeof(extra), " changes=%u now=%llu", a->got + b->got,
                  (unsigned long long)(a->last > b->last ? a->last : b->last));
-    } else if (!strcmp(mode, "window") || !strcmp(mode, "ownram") || !strcmp(mode, "catchup")) {
-        uam_machine *a = mk(w, "a", 1, false, 0, ghz), *b = mk(w, "b", 1, false, 0, ghz);
-        window *d = uam_device_new(b, "window", sizeof(*d), &window_ops);
-        if (!d || uam_space_map_device(uam_machine_space(b), &d->dev, WINDOW, 0x1000, NULL) != UAM_OK)
+    } else if (!strcmp(mode, "window") || !strcmp(mode, "ownram") || !strcmp(mode, "catchup")
+               || !strcmp(mode, "catchup2") || !strcmp(mode, "chain")) {
+        /* b reads a through its window; chain: b reads m, which reads a in turn */
+        const bool chain = !strcmp(mode, "chain"), idle = !strcmp(mode, "window")
+                           || !strcmp(mode, "ownram");
+        uam_machine *a = mk(w, "a", !strcmp(mode, "catchup2") ? 2 : 1, false, 0, ghz);
+        uam_machine *mid = chain ? mk(w, "m", 1, false, 0, ghz) : NULL;
+        uam_machine *b = mk(w, "b", 1, false, 0, ghz);
+        uam_machine *own = chain ? mid : a;
+        if (uam_space_map_remote(uam_machine_space(b), "window", WINDOW, 0x1000,
+                                 uam_machine_space(own), 0, NULL) != UAM_OK
+            || (chain && uam_space_map_remote(uam_machine_space(mid), "window", WINDOW, 0x1000,
+                                              uam_machine_space(a), 0, NULL) != UAM_OK))
             die("cannot map the window");
         seal(w);
-        put_loop(a);
+        static const uint32_t wait[] = { 0x10500073u, 0xFFDFF06Fu };   /* wfi; j .-4 */
+        if (idle)
+            put_code(a, wait, 2);            /* waits for ever: nothing to catch up */
+        else
+            put_loop(a);
+        if (chain)
+            put_rw_loop(mid, WINDOW);
         put_rw_loop(b, strcmp(mode, "ownram") ? WINDOW : 0x8000);
-        d->owner = uam_machine_space(a);
-        d->me = b;
-        if (!strcmp(mode, "catchup")) {
-            d->om = a;
-            uam_machine_set_jit(a, true);
-        }
+        uam_machine_set_jit(a, true);
+        if (mid)
+            uam_machine_set_jit(mid, true);
         uam_machine_set_jit(b, true);
         t0 = now_s();
-        uam_machine_run(b, 5 * a1);        /* the study's count: 5 instructions per K */
+        uam_world_run(w, 5 * a1 * (1000000000000u / ghz));   /* the study's count: 5K ticks */
         t1 = now_s();
         insns = uam_machine_icount(b);
-        snprintf(extra, sizeof(extra), " accesses=%llu catchups=%llu owner_insns=%llu",
-                 (unsigned long long)((insns - 1) / 4 * 2), d->catchups,
-                 (unsigned long long)uam_machine_icount(a));
+        uam_remote_stats st = window_stats(b);
+        snprintf(extra, sizeof(extra), " accesses=%llu catchups=%llu owner_insns=%llu ahead=%llu",
+                 (unsigned long long)((insns - 1) / 4 * 2), (unsigned long long)st.catch_ups,
+                 (unsigned long long)uam_machine_icount(own), (unsigned long long)st.ahead);
     } else {
         fprintf(stderr, "wbench: unknown shape %s\n", mode);
         return 2;
