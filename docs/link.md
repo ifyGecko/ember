@@ -360,10 +360,20 @@ sees, so the result is deterministic and the same on the interpreter and the JIT
 - An arbitrated bus settles what it holds for a time once every machine on it
   has passed that time, which the runner tells the hub; until then no machine on
   it passes the message's time.
-- The machines must not have a host loop that blocks waiting for input: a
-  machine waiting for host input would wait on the world's one thread, holding
-  the others. `uam-run` refuses a console or network port the host reads from a
-  file descriptor on a board of several machines.
+- Host input (a console or network port the host reads from a file descriptor)
+  reaches its machine only from that machine's own run, at its time, never in
+  another machine's turn: the host loop's seat of a machine services that
+  machine's sources, and marks the run state of another machine whose source has
+  input waiting, which the runner wakes. A machine that waits with no timer armed
+  never blocks the world's one thread: its turn ends and it parks. When every
+  machine waits, the runner asks the host loop to wait for host input
+  (`uam_world_set_host_wait`, internal); a world without host input has no such
+  wait and its run ends as before, at no cost per turn. Input comes from outside
+  world time: the machine it wakes first skips to the time of the machine furthest
+  on, as if it had waited until then, so that its answer reaches the others no
+  sooner than where they stand. A run with host input is as deterministic as its
+  input's arrival; scripted consoles (`string:`, `script:`, `file:,in=`) have no
+  host file descriptor and stay deterministic.
 - A machine's node in its world and a node of the caller's own are separate:
   the runner's `--link` ports are on a node it makes, connects to a hub in
   another process and binds to the machine itself (`uam_link_node_bind`), and
@@ -386,13 +396,15 @@ What the board takes from the command line, by machine:
   operand, `--raw-base` and `--entry` are refused.
 - `--console MACHINE/SPEC`: the world's backend `/MACHINE.console`, which the board finds
   with `uam_world_find(w, "/a.console")` (`uam_brick_chardev`); a machine without one has
-  no console (its output is dropped). A plain `--console SPEC` is refused, and so is a
-  console with host input (`stdio`, `stdio-raw`, `pty`, a socket): `stdout`, `file:`,
-  `string:`, `script:` and `null` are taken.
+  no console (its output is dropped). A plain `--console SPEC` is refused. A console with
+  host input (`stdio`, `stdio-raw`, `pty`, a socket) is taken: its input reaches its
+  machine and wakes it (above); one machine's console at most on stdio (the process has
+  one stdin).
 - `--nic MACHINE/PORT=SPEC` (`uam_board_config_netdev(cfg, "a/net0")`, the backend
   `/a.net0`) and `-o MACHINE/KEY=VALUE` (`uam_board_config_option(cfg, "a/net0.mac")`):
   the board reads them by those names; a `-o` it never reads is refused as on a board of
-  one. A network port the host serves (`tap`, `tun`, `udp:`) is refused; `null` is taken.
+  one. A network port the host serves (`tap`, `tun`, `udp:`) is taken as a console with
+  host input is.
 
 Every option that acts in a machine names it, with an item `machine=NAME` (as a last
 `,item`, like `hart=` and `space=`) or with the machine part of its `hart=` or `space=`
@@ -411,7 +423,10 @@ machine (`main` on the reference boards) and changes nothing. The options:
 | `--save-snapshot`, `--load-snapshot` | the world's snapshot (`uam_world_save_snapshot`, `uam_world_load_snapshot`): every machine and the turns, format 5 |
 | `-n`, `--max-ticks` | refused (`--max-time`): an instruction or tick count of one machine is no bound of a world |
 | `--link*`, `--realtime`, `--uart-input`, `--ram`, `--unknown-mmio`, `--mmio-input`, `--snapshot-at`, `--guard-returns`, `--return-ok`, `--backtrace` | refused, naming the option |
-| `--gdb`, `--monitor*` | refused (not carried to a world yet) |
+| `--monitor SPEC`, `--monitor-wait`, `--monitor-hold` | one monitor over the world (below; `docs/monitor.md`) |
+| `--gdb MACHINE/PORT` | a gdb stub for that machine on PORT (a machine of harts of several kinds: PORT, PORT+1, ... as on a board of one), all-stop (below); a `--gdb` per machine debugged |
+| `--monitor-script`, `--monitor-log` | refused (their timed lines count one machine's instructions) |
+| `--max-time` with `--gdb` or `--monitor` | refused (the monitor's `run-for TIME` runs for a time) |
 | `--fuzz-*`, `--cov-*`, an extension's options | refused (fuzzing runs one machine) |
 
 Each machine's trace and log lines start with its name (`a: link msg0 tx ...`, `b: guard
@@ -436,12 +451,58 @@ waits for its reader): where the others stand then depends on where their turns 
 unless they wait for good. `-d` and `--state-digest` of such a machine are of a point on
 its way, not of its end.
 
+#### The monitor and gdb on a world
+
+One monitor runs over the world (`uam_monitor_create_world`): its clients, ways in and run
+control are the world's, and each machine has a machine's monitor that runs the commands
+acting in it. A command acting in a machine names it, as the runner's options do
+(`regs hart=b/hart0`, `x 0x80000000 16 hart=a/hart0`, `dev b/uart0`, `send b/console
+TEXT`), or acts in the machine of the hart the client selected (`hart b/hart0`); naming
+none is refused with the machines. `status` names the machine that stopped or ended the
+run and gives each machine's world time, count and harts. `stop` ends the world's run
+between two turns (all-stop: every machine stands between two of its instructions, at
+its own world time; a stop asked while every machine waits for host input ends that
+wait). A breakpoint, guard or rule of any machine stops the world: the machines behind
+it run up to its time first (`UAM_WORLD_END_FIRST`), the reason names the machine (`b:
+break 1`), and `cont` takes that machine's stop back (`uam_world_resume`) so it goes on
+as if it had not stopped. `step [N] [hart=MACHINE/HART]` runs until that machine has run N
+instructions more (`uam_world_step`): the others take their turns as in any run, those
+behind it first, so a stepped world goes on exactly as an unstepped one. `run-for TIME`
+runs for TIME of world time; `until` is refused (a breakpoint and `cont` do it). `snap
+save NAME [FILE]` and `snap load NAME|FILE` take and restore the world's snapshot
+(`uam_world_snapshot_*`) while it is stopped, and a run continued from a loaded snapshot
+is the run that followed the save.
+
+gdb takes a stub per machine (`--gdb a/1234 --gdb b/1235`, `uam_gdb_serve_world`), each
+a remote target of its own. The world runs while every stub still taking part has a
+client that let it go on (continue or step): one client's `continue` alone runs nothing.
+A breakpoint, watchpoint or guard of any machine, or a client's Ctrl-C, stops the world
+between two turns, and every client hears a stop: the one concerned its own (`T05
+swbreak`, a watch, `T02` for its Ctrl-C), the others signal 0 (`T00`) at their thread,
+so every gdb shows its machine stopped. A step runs the world until the stepping
+thread's machine has retired an instruction of that thread (`uam_world_step`, exact time
+as above), the others hearing `T00`. A client that detaches lets its machine go: it no
+longer holds the world. A kill ends the run for all (the others hear `X09`, exit 130). A
+machine that stops for good (its firmware's exit) ends the run: every client hears
+`W` with that machine's status. gdb's `monitor CMD` is not offered on a world.
+
+A stop of a remote window's owner inside its catch-up (a breakpoint in the owner reached
+while the reader's access brings it up to the access's time) ends the run at once: the
+reader's access already saw the owner short of the access's time, so neither going on
+nor a snapshot is sound from there (`uam_world_caught_stop`). The monitor shows it as
+the run's end (`caught: yes`) and refuses `cont` and `snap save` (`snap load` brings the
+world back); gdb shows the stop, and the next resume ends the session.
+
 The test boards `pair-test` (two RV32 machines, `a` and `b`, each `rv32-test`'s machine:
 the message port `msg0` on the bus `words` at 20 us, a doorbell `bell` whose output rings
 the other machine's over a cross wire of 1 us, and `b`'s 64 KiB window onto `a`'s RAM at
 `0x80F00000`) and `rv32-mips-pair-test` (an RV32 `rv` and a big-endian MIPS32 `mips` at
 80 MHz) are in `tests/boards/test_boards.c`, with their firmware in
-`tests/firmware/pairtest.c` and `pair.h`. `tests/world/world-hub.sh` runs
+`tests/firmware/pairtest.c` and `pair.h`; `tests/firmware/echotest.c` is a machine asleep
+until console input comes. `tests/world/world-input.sh` checks host input (scripted
+consoles repeated alike, a pipe-fed console waking its machine beside a waiting or a busy
+one), `world-monitor-check.py` the monitor and `world-gdb-check.py` the stubs (on
+`pair-test` and `rv32-mips-pair-test`). `tests/world/world-hub.sh` runs
 `tests/link/hub-trace.sh`'s words scenario on `pair-test` and checks that each machine's
 record (`--trace link`, console, closing line, `-d`) is the record of two processes on an
 exact hub, `tests/link/hub-trace.ref`, in both its scenarios (words through `msg0`; frames

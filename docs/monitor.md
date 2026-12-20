@@ -123,6 +123,59 @@ stub (one per ISA and byte order) takes `monitor CMD`. After a command that chan
 registers behind gdb's back (`reg`, `snap load`, `reset`), tell gdb to read them again:
 `maintenance flush register-cache`.
 
+### On a board of several machines
+
+On a board of several machines (`docs/link.md`, "uam-run on a board of several machines")
+`--monitor SPEC` opens one monitor over the whole world, with `--monitor-wait` and
+`--monitor-hold` as above (`--monitor-script` and `--monitor-log` are refused: their
+`@N` lines count one machine's instructions; so is `--max-time` with it, `run-for` runs
+for a time). Its clients and run control are the world's; each machine's commands, and
+those its board offered, run in that machine:
+
+- A command acting in a machine names it: `hart=MACHINE/HART`, `space=MACHINE/SPACE`
+  (also as an item of a comma list, `guard add 0x80F00000+4:w,hart=a/hart0`), or a first
+  argument `MACHINE/NAME` of `bricks`, `dev`, `lines`, `ports`, `irq`, `reset` and of
+  `send`, `expect`, `tap`, `input` (`send b/console hi`: the machine's console). Without
+  one it acts in the machine of the hart the client selected (`hart b/hart0`); with
+  neither, or naming two machines or one not there, it is refused with the machines:
+
+  ```
+  regs
+  error: regs: name the machine it acts in: hart=MACHINE/HART, space=MACHINE/SPACE, MACHINE/NAME, or select a hart first (hart MACHINE/HART); machines: a, b
+  ```
+
+- The world's own commands: `help`, `json`, `hart [MACHINE/HART]`, and run control.
+  `status` gives the state, the machine that stopped or ended the run (`machine: b`), the
+  world's time (the least of the machines', picoseconds) and a line per machine (`b
+  time=120000 icount=12`, `waiting`, or `stopped REASON`) and per hart. `stop` stops the
+  world between two turns (all-stop: every machine between two of its instructions, each at
+  its own world time; it also ends a wait of every machine for host input). `cont`, `wait`
+  and `quit [N]` are as on one machine.
+- A breakpoint, guard or rule of any machine stops the world, the machines behind it
+  running up to its time first; the reason names the machine (`stopped reason=b: break 1
+  machine=b pc=0x80000284`), and `cont` goes on as if it had not stopped.
+- `step [N] [hart=MACHINE/HART]` runs until that machine (the selected hart's) has run N
+  instructions more; the other machines take their turns as in any run, those behind it
+  first, so the world keeps exact time and a stepped run goes on as an unstepped one would.
+  `run-for TIME` runs for TIME of world time (picoseconds). `until` is refused (`break add
+  PC hart=MACHINE/HART`, then `cont`).
+- `snap save NAME [FILE]`, `snap load NAME|FILE` and `snap list` take and restore the
+  world's snapshot (every machine and the turns), only while the world is stopped or has
+  ended; after `snap load` the world goes on from there, the run that followed the save.
+- A breakpoint of a remote window's owner reached inside its catch-up (the reader's access
+  bringing it up to the access's time) ends the run (`ended ... caught=yes`): the reader's
+  access already happened, so `cont` and `snap save` are refused from there; `snap load`
+  brings the world back.
+
+gdb on a world takes a stub per machine (`--gdb a/1234 --gdb b/1235`), all-stop: the world
+runs while every attached gdb has let it go on (`continue` or `stepi`); a breakpoint,
+watchpoint or guard of any machine, or a Ctrl-C in any gdb, stops the world and every gdb
+sees its machine stopped (the one concerned its own stop, the others a stop with signal 0);
+`stepi` runs the world until the stepping thread's machine has run one instruction of it,
+exact time kept; `detach` lets that machine go (it no longer holds the world); `kill` ends
+the run for all. gdb's `monitor CMD` is not offered on a world, and `--monitor` does not
+combine with `--gdb`, as on one machine.
+
 ## Protocol
 
 One command per line: `[#ID ]COMMAND [ARG...]`.

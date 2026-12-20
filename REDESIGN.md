@@ -7450,7 +7450,8 @@ uam_status uam_remote_write(uam_region *window, uint64_t off, const void *buf, s
 
 *W5 built `uam-run`'s part (`src/runner/runner.c`, `run_world`; `docs/link.md`, "uam-run
 on a board of several machines"); where it differs from the text below is marked
-**[W5: ...]** and listed in 21.14; gdb and the monitor are W6's, fuzzing W7's.*
+**[W5: ...]** and listed in 21.14; gdb, the monitor and host input are W6's (marked
+**[W6: ...]**), fuzzing W7's.*
 
 **`uam-run`** runs a world (16.9's "step 8 lifts that"):
 
@@ -7462,7 +7463,15 @@ on a board of several machines"); where it differs from the text below is marked
   console is `--console MACHINE/SPEC`, the world's backend `/MACHINE.console`; its ports
   `--nic MACHINE/PORT=SPEC`, the backend `/MACHINE.PORT`; its options `-o
   MACHINE/KEY=VALUE`. A console or network port the host reads from a descriptor is
-  refused: a machine waiting for it would wait on the world's one thread.]**
+  refused: a machine waiting for it would wait on the world's one thread.]** **[W6: taken.
+  A machine's host input reaches it only from its own run, at its time (the host loop's
+  seat of a machine services that machine's sources and marks another machine's run
+  state, `uam_run.host_input`, when its source has input waiting); a machine that waits
+  with no timer parks instead of blocking in `poll`; the runner wakes a machine whose
+  input came and, when every machine waits, asks the host loop to wait for host input
+  (`uam_world_set_host_wait`, none for a world without host input: no per-turn cost). The
+  woken machine first skips to the time of the machine furthest on (input comes from
+  outside world time). Two machines' consoles on stdio are refused (one stdin).]**
 - **Per machine:** `--quantum`, `--caches`, `--unknown-mmio`, `--mmio-rule`,
   `--mmio-input`, `--on`, `--guard`, `--watch`, `--guard-returns`, `--backtrace`,
   `--history`, `--trace`, `--log-pc`, `--snapshot-at`, `--dump-mem`, coverage, through
@@ -7502,13 +7511,37 @@ and, inside a machine, in the order its ISAs first appear; the runner says which
 All-stop: a stop in any stub (a breakpoint, a finished step, an interrupt) stops the world
 after the running turn's instruction; `continue` runs the world; a step runs the world
 until that hart has retired one instruction. One connection serving several machines as
-gdb's inferiors is not built.
+gdb's inferiors is not built. **[W6: `--gdb MACHINE/PORT` per machine (a machine of harts
+of several kinds: PORT, PORT+1, ... as on a board of one), `uam_gdb_serve_world`. The world
+runs while every stub still taking part has a client that let it go on. A breakpoint,
+watchpoint, guard or Ctrl-C stops the world between two turns: the run is
+`UAM_WORLD_END_FIRST`, so the machines behind the stopped one run up to its time first,
+and the stopped machine's stop is taken back (`uam_world_resume`) when the world goes on.
+Every client hears a stop: the one concerned its own, the others `T00` at their thread. A
+step runs `uam_world_step` (the stepping machine runs until it has retired an instruction
+of the thread, the others taking their turns as in any run: exact time kept). Detach lets
+the machine go; kill ends the run for all (`X09` to the others, exit 130); a machine that
+stops for good ends the run (`W` with its status to every client). A stop inside a
+catch-up is shown and the next resume ends the session. gdb's `monitor CMD` is not
+offered on a world.]**
 
 **The monitor:** one per world (`uam_monitor_create(w, host, cfg)`). Every command takes
 machine-prefixed names; `run`, `stop`, `step`, `until` act on the world; `bricks` lists
 each machine's bricks, the world's, and the cross-machine connections with their
 latencies; a new `turns` shows each machine's world time, its grant and what it waits
-for; `snap` keeps world snapshots; `reset` takes a machine or none (21.5).
+for; `snap` keeps world snapshots; `reset` takes a machine or none (21.5). **[W6:
+`uam_monitor_create_world(w, host, cfg)` beside `uam_monitor_create` (unchanged); a
+machine's monitor per machine runs the commands acting in it, the line's machine taken
+from `hart=MACHINE/HART`, `space=MACHINE/SPACE`, a first argument `MACHINE/NAME` (bricks,
+dev, lines, ports, irq, reset; send, expect, tap, input with the prefix taken off), else
+the client's selected hart (`hart MACHINE/HART`); none is refused with the machines. The
+world's own: help, json, hart, status (each machine's world time, count and harts; the
+machine that stopped or ended the run), stop (between two turns), cont, wait, quit, step
+`[N] [hart=MACHINE/HART]` (`uam_world_step`), run-for TIME (world time), snap (the world's
+snapshots, named and in files, only while stopped). `until` is refused; no `turns`
+command (grants are not shown); `bricks` is a machine's. A breakpoint, guard or rule of any
+machine stops the world (reason `MACHINE: break N`); a stop inside a catch-up ends the run
+(`caught`), and `cont` and `snap save` are refused from there.]**
 
 **Traces:** placed per machine (a prefix or `machine=`); lines carry the machine's name
 where the world has several. `--trace link` gains `wire` lines (a cross-wire change sent
@@ -7721,7 +7754,7 @@ between them. One behaviour change per commit.
 | **Checkpoint** | the model as W1 to W3 left it; the owner is asked only if a contract of 21.2 to 21.4 changed or a bar was missed | this section | | | | |
 | **W4. World snapshots** | 21.7. Landed: `036e1fe` the world's snapshot (format 5 for every snapshot, `uam_world_snapshot_take`, `_restore`, `_save`, `_load`, `_digest` and kin; the turns `turn/NAME` in the world's stream, `state/world-turn` gone; the refusals; a machine of a world of several restored alone refused; ABI 70), `d7bc049` `test_world_snapshot`, `07001b4` `wbench wsnap` and `xbench --world`'s snapshot rows, `cd42daa` the docs; take 1.02 and 1.03, restore 1.02 and 1.01 of the sum of the machines' (bar 1.1); the fuzz A/B 1.004; W1 to W3's bars kept (two machines 1.03 at 4096, 1.12 at 1024; 16 machines 1.17 against free turns, a cross-wire change 47.3 ns, a window access 62.8 ns); identity base and code identical; departures in 21.14 | `src/machine/snapshot.c`, `include/uam/snapshot.h`, `world.h` | every snapshot test through format 5; the digests unchanged; the snapshot bar | +1 / format 5 | medium | a digest that moves |
 | **W5. `uam-run` on a world** | 21.5's names, 21.6's runner part; the test board and the equivalence test. Landed: `351418a` the runner (`run_world`: the world sealed and run to the first stop, `machine=` and the machine part of a name, each option's treatment, the refusals, the closing lines, world snapshots, `--max-time`; `src/runner/prefix.c`, each machine's lines headed by its name), `c2ee1cf` the test boards `pair-test` and `rv32-mips-pair-test` (`tests/boards/test_boards.c`: a link bus, a doorbell over cross wires both ways, a window; a big-endian MIPS32 at 80 MHz) and their firmware (`tests/firmware/pairtest.c`, `pair.h`, `tests/firmware-mips/pairtest.c`), `b509014` `world-hub` (hub-trace.ref whole, both scenarios, interpreter and JIT, b's end through the world's snapshot) and `world-run`, `e4bb4fc` the docs; no ABI change; identity base and code identical against 2a593ea; the fuzz A/B 1.007; `xbench --world`'s rows all pass (two machines 1.03 at 4096, 1.14 at 1024; 16 machines 1.19 against free turns; a cross-wire change 48.0 ns; a window access 62.0 ns; snapshots 1.02 to 1.04); departures in 21.14 | `src/runner/`, `tests/boards/`, `tests/firmware*/`, `tests/world/` | the board's rows on both backends; one process equals the hub | none / none | large | the equivalence test differs |
-| **W6. The monitor and gdb on a world** | 21.6 | `src/monitor/`, `src/debug/gdbstub.c`, `tools/uam-mon.c` | `tests/monitor`, `tests/gdb` with the test board | +1 / none | medium | |
+| **W6. The monitor and gdb on a world** | 21.6, and host input in a world (21.16). Landed: `c867bbf` W5's use after free at the end of a run of one machine with `--link` fixed (the nodes leave the machine's clock before the world is freed), `7f61f9b` `UAM_WORLD_END_FIRST` ends at the first stop in world time (machines behind run up to it; a stop inside a catch-up still ends at once), `8830cf3` host input (consoles and network ports read from a descriptor taken; a machine's input reaches it only in its own run; a waiting machine parks instead of blocking; the runner wakes it, skipped to the furthest machine's time, and waits for host input only when every machine waits; `tests/firmware/echotest.c`, `world-input`), `a155783` the turn runner's tool calls (`uam_world_resume`, `_step`, `_caught_stop`, `_stop_pending`; ABI 71; `test_remote`'s tools scenario), `3d4bfe3` one monitor over the world (`uam_monitor_create_world`) and a gdb stub per machine (`uam_gdb_serve_world`, `--gdb MACHINE/PORT`), `world-monitor` and `world-gdb`, `66e5fe6` two older sanitizer findings in the monitor tests, the docs and this record; xbench `--world` before and after the host-input change: two machines 1.12 and 1.13 at 1024, 1.03 and 1.02 at 4096; 16 machines 1.17 and 1.18 against free turns; a cross-wire change 48.0 and 47.8 ns, a window access 63.2 and 61.3 ns; world snapshots 1.02 to 1.03 apart, 1.00 to 1.03 linked; fuzz beside an idle peer 0.89 and 0.89; single-machine xbench within 1.7 % of the base on every guest; the fuzz A/B 1.005; identity base and code identical | `src/host/hostloop.c`, `src/machine/turn_runner.c`, `src/monitor/monitor.c`, `src/debug/gdbstub.c`, `src/runner/runner.c`, `include/uam/world.h`, `monitor.h`, `gdbstub.h` | `world-input`, `world-monitor`, `world-gdb` (suite `world`, `--repeat 10`), `test_remote`; the monitor and gdb suites; under address and undefined-behaviour sanitizers | +1 / none | medium | |
 | **W7. The fuzz harness on a world** | 21.8 | `fuzz/harness.c`, `include/uam/fuzz.h`, `src/runner/runner.c` | the two-machine target's verdicts; the fuzz bar; the one-machine A/B | +1 / none | medium | the one-machine fuzz A/B moves |
 | **W8. Docs and the record** | `docs/link.md` (several machines in one process, limits), `docs/architecture.md`, `docs/threads.md`, `docs/monitor.md`, `docs/fuzzing.md`, the skills (`ember-dev-build`'s several machines, `ember-fuzz`'s board of several machines), this section as landed, TODO | docs, skills, REDESIGN | `skills/tests/run-tests.sh` | none / none | small | |
 
@@ -7978,6 +8011,47 @@ cannot be made safe; a contract of 21.2 to 21.4 has to change.
   loaded from the world's snapshot saved there; the board's port is `net0` where the
   process's is `p0` (the only word put back before comparing).
 
+- **21.6, host input (W6; W5 refused it):** consoles and network ports read from a
+  descriptor are taken on a world of several machines. A machine's input reaches it only
+  from its own run (the host loop's seat of each machine services its own sources and
+  those of no machine; between turns nothing is serviced), so no machine's input changes
+  another machine's turn. A waiting machine with no timer parks (its idle returns instead
+  of blocking in `poll`); the runner wakes a machine whose run state the host loop marked
+  (`uam_run.host_input`) and waits for host input (`uam_world_set_host_wait`, internal)
+  only when every machine waits. The woken machine first skips to the furthest machine's
+  world time (input comes from outside world time; it answers no sooner than where the
+  others stand). A stalled machine (timers that cannot wake its harts) with host input of
+  its own goes on skipping. A stop the world asked for (`uam_world_stop`) is seen by an
+  idle machine before it skips (`uam_world_turn_ending`): the tools' stops never go
+  through the run loop's own stop path. Two machines' consoles on stdio are refused.
+- **21.6, gdb (W6):** `--gdb MACHINE/PORT` per machine, not consecutive ports for the
+  whole world: the user names each machine's port (a machine of harts of several kinds
+  takes PORT, PORT+1, ... as on a board of one). A stop stops the world between two turns,
+  not "after the running turn's instruction": the run is `UAM_WORLD_END_FIRST`, the
+  machines behind the stopped one run up to its time first, and others stand where their
+  turns were cut. Every client hears a stop (the others `T00` at their thread). The
+  continue rule: the world runs while every stub still taking part has a client that let
+  it go on. A step runs `uam_world_step` until the thread's machine has retired one of its
+  instructions, the others taking their turns as in any run. gdb's `monitor CMD` is not
+  offered on a world.
+- **21.6, the monitor (W6):** `uam_monitor_create_world(w, host, cfg)` beside an
+  unchanged `uam_monitor_create`; a machine's monitor per machine runs the commands acting
+  in it. `run` is `cont`; `until` is refused; no `turns` command (the grants are not
+  shown; `status` gives each machine's world time); `bricks` lists a machine's bricks and
+  the world's backends, not the cross-machine connections; `reset` acts in the machine its
+  `MACHINE/` names. `step [N]` is of one machine (`uam_world_step`). `--monitor-script`
+  and `--monitor-log` are refused on a world (their `@N` lines count one machine's
+  instructions), as is `--max-time` with a tool. Ctrl-A m on a world's stdio console is
+  not offered.
+- **21.6, a stop inside a catch-up (W6; 21.4's "ends it as any stop"):** it ends the run
+  for the tools: the monitor shows the end (`caught`), refuses `cont` and `snap save`, and
+  `snap load` brings the world back; gdb shows the stop and the next resume ends the
+  session (`uam_world_caught_stop`; `uam_world_resume` refuses it).
+- **21.2, `UAM_WORLD_END_FIRST` (W6 fixing W5):** the run ends at the first stop in world
+  time, no longer the first in turn order: once a machine has stopped, the machines behind
+  it run up to its time and one that stops before it is the first. A tool that takes back
+  stops (`uam_world_resume`) leaves a machine still stopped the first stop of the next run.
+
 ### 21.15 Decisions
 
 The fourteen recommendations of the draft were accepted on 2026-12-19, before the work,
@@ -8049,7 +8123,8 @@ What the study could not measure, and what step 8 leaves:
   (`uam-run`) saves and loads a machine's snapshot only (W5 gives it the world's); the
   fuzz harness restores its one machine's part (`UAM_NEED_ONE_MACHINE` until W7).
 - **After W5:**
-  - *The first stop is the first in turn order, not in world time.* Under
+  - *The first stop is the first in turn order, not in world time* (fixed in W6,
+    `7f61f9b`: below). Under
     `UAM_WORLD_END_FIRST` the run ends at the first turn that ends a machine; a window's
     owner, held at its reader's time, can stop later in turn order than a machine that
     stops after it in world time. The others stand where their turns were cut, which
@@ -8066,14 +8141,40 @@ What the study could not measure, and what step 8 leaves:
     a hook or a rule (instructions), the console's quit and SIGINT; a board whose device
     stops its machine from a timer would see it, as would a board of one (exit 125 for
     the stop's status). Left to the run loop.
-  - *Host input in a world:* a console or network port read from a descriptor is refused,
-    as the host loop's idle with no timer waits on `poll` for it, on the world's one
-    thread; a world needs to wait for host input only when every machine waits.
-  - *Not carried yet:* gdb and the monitor (W6), fuzzing and coverage (W7), `-n` and
+  - *Host input in a world* (built in W6, `8830cf3`): a console or network port read from
+    a descriptor was refused, as the host loop's idle with no timer waits on `poll` for
+    it, on the world's one thread.
+  - *Not carried yet:* gdb and the monitor (W6: carried), fuzzing and coverage (W7), `-n` and
     `--max-ticks`, `--link*`, `--realtime`, `--unknown-mmio`, `--mmio-input`,
     `--guard-returns`, `--backtrace`, `--snapshot-at`, the world's counts in `--stats`,
     `--trace link`'s `wire` and `remote` lines; the board's rows in the identity table.
   - *Seen on the way, not of W5:* with ASan, a run of one machine with `--link`
     (`link-hub-trace`) reads freed memory at its end: `uam_link_node_destroy` after
     `uam_world_free` cancels a timer on the freed machine's clock (`run_main`'s
-    clean-up order, unchanged by W5).
+    clean-up order, unchanged by W5). Fixed in W6 (`c867bbf`).
+- **After W6:**
+  - *What stays refused on a world:* `--monitor-script` and `--monitor-log` (timed lines
+    count one machine's instructions; a world's count would be a new format), `--max-time`
+    with `--gdb` or `--monitor`, `--monitor` with `--gdb` (as on one machine), two
+    machines' consoles on stdio (one stdin), the monitor's `until` (a breakpoint and `cont`
+    do it); not offered: gdb's `monitor CMD`, Ctrl-A m on a world's stdio console, a
+    `turns` command, gdb's multiple inferiors on one connection. `--monitor stdio` is
+    refused while the plain console spec is `stdio`, which a world does not use.
+  - *Host input is as deterministic as its arrival:* a run fed from a pipe or a socket
+    depends on when the bytes come (the woken machine joins at the furthest machine's
+    time); scripted consoles are deterministic. A source whose input the guest never
+    takes (its receive FIFO full, its interrupt off) keeps its machine awake in its turn
+    at no progress, as a machine of one spins on such a descriptor.
+  - *The others at a stop:* at a tool's stop the machines behind the stopped one stand at
+    its time, those ahead where their turns were cut (within the lookahead): the stop is
+    a pause point of the world, not one instant of it. A snapshot there is exact.
+  - *The run-loop quirk* (above) is unchanged; the monitor's and gdb's stops do not use it
+    (an idle machine sees the world's stop before skipping).
+  - *W7 (fuzzing a world) should know:* the host loop services a machine's sources only
+    in that machine's run and wakes machines through `uam_run.host_input`; a world
+    without host input pays nothing (no host wait is set); `uam_world_step` and
+    `uam_world_resume` exist for a harness that must step one machine or take back a
+    claimed stop; `UAM_WORLD_END_FIRST` ends at the first stop in world time.
+  - *W8 (docs, skills) should know:* `docs/link.md` and `docs/monitor.md` describe the
+    monitor and gdb on a world; the skills (`ember-dev-build`, `ember-fuzz-triage`'s gdb
+    and monitor parts) do not mention boards of several machines yet.

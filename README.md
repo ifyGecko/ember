@@ -277,8 +277,19 @@ build/tests/uam-test-run -b pair-test --image a=build/tests/firmware/pairtest-a.
     -t link,machine=b --break main,machine=b
 ```
 
+A console or network port with host input (`--console b/stdio`, a pty, a socket, a host
+interface) reaches its machine and wakes it; one monitor runs over the world (`--monitor
+unix:mon.sock`: a command names its machine, `regs hart=b/hart0`, stops are all-stop) and
+gdb takes a stub per machine (`--gdb a/1234 --gdb b/1235`).
+
+```bash
+build/tests/uam-test-run -b pair-test --image a=build/tests/firmware/pairtest-a.elf \
+    --image b=build/tests/firmware/pairtest-b.elf --gdb a/1234 --gdb b/1235
+# then: gdb-multiarch pairtest-a.elf -ex 'target remote :1234', and one on :1235 for b
+```
+
 `docs/link.md` ("uam-run on a board of several machines") has each option's treatment and
-what is not taken there yet (gdb, the monitor, fuzzing).
+what is not taken there yet (fuzzing); `docs/monitor.md` the monitor and gdb on a world.
 
 Boards take options (`-o KEY=VALUE`) and named images (`--image NAME=PATH`); `--board list`
 names the boards. The keys and image names are each board's own (the ones of the reference
@@ -1282,4 +1293,9 @@ tests/net/         net-check.sh: the network test against real tap/tun interface
                    as root, utun-launch.py making the utun)
 tests/link/        link-check.sh: a hub and two or three emulations in every mode; throughput.py:
                    what a message costs (meson test -C build --suite link, link-throughput)
+tests/world/       boards of several machines under uam-run (meson test -C build --suite world):
+                   world-hub.sh and world-run.sh (the runner, names, refusals, the first stop,
+                   world snapshots), world-input.sh (host input: scripted consoles stay
+                   deterministic, a pipe-fed console wakes its machine), world-monitor-check.py
+                   (one monitor over the world) and world-gdb-check.py (a gdb stub per machine)
 ```
