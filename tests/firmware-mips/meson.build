@@ -1,5 +1,5 @@
 # The bare-metal MIPS32 self-test, fuzz target and multiprocessor self-test, one ELF per
-# endianness.
+# endianness, and the MIPS32 machine of rv32-mips-pair-test.
 
 mips_be_gcc = find_program(get_option('mips_cross') + 'gcc', required: false)
 mips_el_gcc = find_program(get_option('mipsel_cross') + 'gcc', required: false)
@@ -27,6 +27,17 @@ if have_mips
       output: 'selftest-' + end + '.dis', input: fw_mips['selftest-' + end], capture: true,
       command: [find_program(tools[2] + 'objdump'), '-d', '@INPUT@'])
   endforeach
+  # The MIPS32 machine of rv32-mips-pair-test (tests/firmware/pair.h), big-endian, with
+  # tests/mixed's entry and link script (kseg0 0x80020000: its RAM is at physical 0).
+  fw_mips += {'pairtest': custom_target('mips-pairtest',
+    output: 'pairtest-mips.elf',
+    input: files('../mixed/mips-start.S', 'pairtest.c'),
+    depend_files: files('../mixed/mips.ld', '../firmware/pair.h'),
+    command: [mips_be_gcc, '-EB', '-march=mips32r2', '-mabi=32', '-O2', '-g', '-std=gnu11',
+      '-Wall', '-Wextra', '-ffreestanding', '-fno-builtin', '-fno-pic', '-mno-abicalls',
+      '-fno-stack-protector', '-nostdlib', '-nostartfiles', '-G0', '-static', '-no-pie',
+      '-Wl,-T,' + mips_dir / '../mixed/mips.ld', '-Wl,--build-id=none', '@INPUT@', '-o',
+      '@OUTPUT@'])}
   # The operating-system images (os_fw in tests/meson.build), big-endian, for mips-ref.
   foreach name, expect : os_fw_expect
     fw_mips += {name: custom_target('mips-' + name,

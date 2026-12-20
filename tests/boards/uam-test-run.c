@@ -13,5 +13,7 @@ int main(int argc, char **argv)
     uam_board_register(&test_board_rv32);
     uam_board_register(&test_board_rv32_mips);
     uam_board_register(&test_board_rv32_domain);
+    uam_board_register(&test_board_pair);
+    uam_board_register(&test_board_rv32_mips_pair);
     return uam_run_main(argc, argv);
 }

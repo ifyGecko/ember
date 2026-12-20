@@ -1,5 +1,6 @@
 # The bare-metal RV32IMAC images: the self-test, the network test, the fuzz targets, the
-# multiprocessor self-test, the scripted-console test and the reset domain test.
+# multiprocessor self-test, the scripted-console test, the reset domain test and the RV32
+# machines of the test boards of several machines (pairtest.c).
 # Any riscv64 GCC works (rv64 toolchains build rv32 freestanding code fine).
 
 rv_prefixes = get_option('riscv_cross') != '' ? [get_option('riscv_cross')] : [
@@ -32,6 +33,15 @@ if have_rv
       input: files(start, name + '.c'),
       depend_files: files('link.ld', '../fuzz/fuzztarget.h', '../smp/smp_test.h'),
       command: [rv_gcc, rv_flags, '@INPUT@', '-o', '@OUTPUT@'])}
+  endforeach
+  # The RV32 machines of the test boards of several machines (pair.h): the first machine's
+  # side, and the second's.
+  foreach name, defs : {'pairtest-a': [], 'pairtest-b': ['-DPAIR_SECOND']}
+    fw_rv += {name: custom_target('rv32-' + name,
+      output: name + '.elf',
+      input: files('start.S', 'pairtest.c'),
+      depend_files: files('link.ld', 'pair.h'),
+      command: [rv_gcc, rv_flags, defs, '@INPUT@', '-o', '@OUTPUT@'])}
   endforeach
   firmware_all += custom_target('rv32-selftest-dis',
     output: 'selftest.dis', input: fw_rv['selftest'], capture: true,

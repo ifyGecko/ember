@@ -57,6 +57,7 @@
 #include "uam/boards.h"
 #include "uam/dev/ahci.h"
 #include "uam/dev/apic.h"
+#include "uam/dev/clint.h"
 #include "uam/dev/fdc.h"
 #include "uam/dev/i8259.h"
 #include "uam/dev/ide.h"
@@ -72,8 +73,10 @@
 #include "uam/isa/mips32.h"
 #include "uam/isa/riscv.h"
 #include "uam/isa/x86.h"
+#include "uam/host.h"
 #include "uam/loader.h"
 #include "uam/machine.h"
+#include "uam/name.h"
 #include "uam/world.h"
 
 #include "test_boards.h"
@@ -711,4 +714,343 @@ const uam_board test_board_rv32_domain = {
     .description = "rv32-ref with -o cpus=2 and reset domains: blk (hart1, latch1) and sub "
                    "inside it (latch2), pulsed through rstctl (tests only)",
     .build = rv32_domain_test_build,
+};
+
+/* ---- pair-test, rv32-mips-pair-test: boards of two machines ------------------------------ */
+
+/*
+ * The test boards of several machines (REDESIGN 21.11), each machine its own, joined three
+ * ways, as uam-run runs them (docs/link.md, "Several machines in one process"):
+ *
+ *   a link bus      each machine's message port msg0 (rv32-test's device) on a link port of
+ *                   the world, bus "words", latency 20 us: the bus and latency of
+ *                   tests/link/hub-trace.sh's words scenario, so the same two machines can
+ *                   run as two processes on an exact hub
+ *   cross wires     each machine's doorbell "bell" (below): its output ring drives the other
+ *                   machine's bell input, a cross wire of latency 1 us each way
+ *   a remote window the second machine's space maps 64 KiB of the first machine's RAM
+ *                   (0x80F00000): the second reads and writes the first's memory
+ *
+ * The machines take their images by name, --image MACHINE=PATH (each placed at every
+ * reset, entry as linked), their consoles from the runner's --console MACHINE/SPEC (the
+ * world's backend "/MACHINE.console"; none: output discarded), their network ports from
+ * --nic MACHINE/netN=SPEC and their options as -o MACHINE/KEY=VALUE.
+ *
+ * "pair-test": machines a and b, each rv32-test's machine (rv32-ref's devices at its
+ * addresses, the virtio-net slots netN with -o M/netN.mac=, msg0 at 0x10010000) plus the
+ * bell at 0x10020000 (irq to PLIC source 20); b's window onto a at 0x40000000. The
+ * firmware is tests/firmware/pairtest.c (pairtest-a.elf, pairtest-b.elf), or linktest.elf
+ * on both for the equivalence with two processes (tests/world/world-hub.sh). A slot is
+ * plugged by --nic M/netN=SPEC, or onto a link port of the world called netN by
+ * -o M/netN.bus=BUS (and -o M/netN.latency=TIME, default 0): frames between the machines,
+ * as --nic netN=link:PORT between processes.
+ *
+ * "rv32-mips-pair-test": machine rv as a's above, and machine mips, a big-endian MIPS32
+ * at 80 MHz (rv at 100 MHz): 1 MiB of RAM at physical 0, the finisher at 0x00100000, the
+ * console's UART at 0x10000000, msg0 at 0x10010000, the bell at 0x10020000 (its irq left
+ * unconnected: the MIPS side polls) and the window onto rv's RAM at 0x10100000, reached
+ * through kseg1. The firmware is pairtest-a.elf on rv and tests/firmware-mips/pairtest.c
+ * on mips.
+ *
+ * The bell:
+ *   +0  write: bit 0 is the level of the output ring
+ *   +4  read: how many rising edges reached the input in
+ *   +8  write: acknowledge: the output irq goes low (a rising edge raises it)
+ *   +12 read: the level of in
+ */
+#define RV32TEST_DRAM_BASE UINT64_C(0x80000000)
+#define RV32TEST_DRAM_SIZE (UINT64_C(128) << 20)
+#define PAIR_MSG_LATENCY   UINT64_C(20000000)    /* 20 us, in ps */
+#define PAIR_WIRE_LATENCY  UINT64_C(1000000)     /* 1 us */
+#define PAIR_BELL_BASE     UINT64_C(0x10020000)
+#define PAIR_BELL_IRQ      20u
+#define PAIR_WIN_OWNER     UINT64_C(0x80F00000)  /* in the first machine's RAM */
+#define PAIR_WIN_SIZE      UINT64_C(0x10000)
+#define PAIR_RV_WIN_BASE   UINT64_C(0x40000000)
+#define PAIR_MIPS_WIN_BASE UINT64_C(0x10100000)
+#define PAIR_MIPS_HZ       UINT64_C(80000000)
+
+typedef struct bell {
+    uam_device dev;
+    uam_signal ring, irq;
+    uint32_t   edges;
+    int        in;
+} bell;
+
+static void bell_sink(void *ctx, unsigned input, int level)
+{
+    (void)input;
+    bell *b = ctx;
+    if (level && !b->in) {
+        b->edges++;
+        uam_signal_set(&b->irq, 1);
+    }
+    b->in = level != 0;
+}
+
+static uam_status bell_read(uam_device *dev, uint64_t off, unsigned size, uint64_t *val)
+{
+    (void)size;
+    const bell *b = UAM_CONTAINER_OF(dev, bell, dev);
+    *val = off == 4 ? b->edges : off == 12 ? (uint64_t)b->in : 0;
+    return UAM_OK;
+}
+
+static uam_status bell_write(uam_device *dev, uint64_t off, unsigned size, uint64_t val)
+{
+    (void)size;
+    bell *b = UAM_CONTAINER_OF(dev, bell, dev);
+    if (off == 0)
+        uam_signal_set(&b->ring, (int)(val & 1));
+    else if (off == 8)
+        uam_signal_set(&b->irq, 0);
+    return UAM_OK;
+}
+
+static void bell_reset(uam_brick *brick, uam_reset_kind kind)
+{
+    (void)kind;
+    bell *b = UAM_CONTAINER_OF(uam_device_of(brick), bell, dev);
+    b->edges = 0;
+    uam_signal_set(&b->ring, 0);
+    uam_signal_set(&b->irq, 0);
+}
+
+static void bell_save(uam_brick *brick, uam_state_writer *w)
+{
+    const bell *b = UAM_CONTAINER_OF(uam_device_of(brick), bell, dev);
+    uam_state_put_u32(w, b->edges);
+    uam_state_put_bool(w, b->in);
+    uam_state_put_bool(w, b->ring.level);
+    uam_state_put_bool(w, b->irq.level);
+}
+
+static void bell_restore(uam_brick *brick, uam_state_reader *r)
+{
+    bell *b = UAM_CONTAINER_OF(uam_device_of(brick), bell, dev);
+    b->edges = uam_state_get_u32(r);
+    b->in = uam_state_get_bool(r);
+    b->ring.level = uam_state_get_bool(r);
+    b->irq.level = uam_state_get_bool(r);
+}
+
+static const uam_device_ops bell_ops = {
+    .brick = { .kind = UAM_KIND_DEVICE, .type = "test,bell", .reset = bell_reset,
+               .save = bell_save, .restore = bell_restore },
+    .read = bell_read, .write = bell_write,
+};
+
+static bell *bell_create(uam_machine *m)
+{
+    bell *b = uam_device_new(m, "bell", sizeof(*b), &bell_ops);
+    if (!b)
+        return NULL;
+    uam_line_out(&b->dev.brick, "ring", &b->ring);
+    uam_line_out(&b->dev.brick, "irq", &b->irq);
+    uam_line_in(&b->dev.brick, "in", bell_sink, b, 0);
+    return b;
+}
+
+/* Machine `name`'s console: the world's backend "/NAME.console" (NULL: none, output
+ * discarded). */
+static uam_chardev *pair_console(uam_world *w, const char *name)
+{
+    char path[UAM_NAME_MAX + 16];
+    snprintf(path, sizeof(path), "/%s.console", name);
+    return uam_brick_chardev(uam_world_find(w, path));
+}
+
+/* The image --image NAME=PATH, placed through hart h at every reset, the hart's reset pc
+ * its entry. */
+static uam_status pair_image(const char *board, uam_machine *m, uam_hart *h,
+                             const uam_board_config *cfg)
+{
+    const char *path = uam_board_config_image(cfg, uam_machine_name(m));
+    if (!path) {
+        uam_log(UAM_LOG_ERROR, board, "machine %s's image: --image %s=PATH", uam_machine_name(m),
+                uam_machine_name(m));
+        return UAM_ERR_INVALID;
+    }
+    uam_image_info info;
+    uam_status st = uam_machine_add_image(m, h, path, 0, &info);
+    if (st == UAM_OK)
+        uam_hart_set_reset_pc(h, info.entry);
+    return st;
+}
+
+/* The message port msg0 of machine m on the world's bus "words", and the bell (attrs: their
+ * mappings'). */
+static uam_status pair_ports(uam_machine *m, bell **out, const uam_map_attrs *attrs)
+{
+    uam_link_port *port = uam_machine_add_link_port(m, "msg0", "words", PAIR_MSG_LATENCY);
+    uam_device *msg = port ? msgport_create(m, "msg0", port) : NULL;
+    bell *b = bell_create(m);
+    uam_status st = made(msg);
+    if (st == UAM_OK)
+        st = made(b ? &b->dev : NULL);
+    if (st == UAM_OK)
+        st = uam_space_map_device(uam_machine_space(m), msg, MSGPORT_BASE, 0x1000, attrs);
+    if (st == UAM_OK)
+        st = uam_space_map_device(uam_machine_space(m), &b->dev, PAIR_BELL_BASE, 0x100, attrs);
+    *out = b;
+    return st;
+}
+
+/* rv32-test's machine called `name` (rv32-ref's devices, the virtio-net slots), with msg0
+ * and the bell, its image --image NAME=PATH. */
+static uam_status pair_rv32(uam_world *w, const uam_board_config *cfg, const char *board,
+                            const char *name, uam_machine **out, bell **bl)
+{
+    uam_machine *m = uam_machine_new(w, name);
+    *out = m;
+    uam_hart *h = m ? uam_machine_add_hart(m, "hart0", &uam_isa_rv32) : NULL;
+    if (!h)
+        return UAM_ERR_INVALID;
+    uam_machine_set_board_name(m, board);
+    uam_machine_set_reset_pc(m, RV32TEST_DRAM_BASE);
+    uam_space *space = uam_machine_space(m);
+    uam_status st = uam_space_map_ram(space, "dram", RV32TEST_DRAM_BASE, RV32TEST_DRAM_SIZE);
+    uam_device *test = uam_test_finisher_create(m, "test");
+    uam_device *clint = uam_clint_create(m, "clint", 1);
+    uam_device *plic = uam_plic_create(m, "plic", 96, 2);
+    uam_device *uart = uam_uart16550_create(m, "uart0", pair_console(w, name));
+    if (st != UAM_OK || (st = made(test)) != UAM_OK || (st = made(clint)) != UAM_OK
+        || (st = made(plic)) != UAM_OK || (st = made(uart)) != UAM_OK
+        || (st = uam_space_map_device(space, test, 0x00100000, UAM_TEST_FINISHER_SIZE, NULL)) != UAM_OK
+        || (st = uam_port_join(uam_port_of(&test->brick, "finish"),
+                               uam_port_of(uam_machine_stops(m), "status"))) != UAM_OK
+        || (st = uam_space_map_device(space, clint, 0x02000000, UAM_CLINT_SIZE, NULL)) != UAM_OK
+        || (st = uam_space_map_device(space, plic, 0x0C000000, UAM_PLIC_SIZE, NULL)) != UAM_OK
+        || (st = uam_space_map_device(space, uart, 0x10000000, UAM_UART16550_SIZE, NULL)) != UAM_OK
+        || (st = uam_wire_named(m, "clint:msip0", "hart0:msi")) != UAM_OK
+        || (st = uam_wire_named(m, "clint:mtip0", "hart0:mti")) != UAM_OK
+        || (st = uam_wire_named(m, "plic:ctx0", "hart0:mei")) != UAM_OK
+        || (st = uam_wire_named(m, "uart0:irq", "plic:in10")) != UAM_OK
+        || (st = uam_board_add_uart_input(m, "uart0", uart)) != UAM_OK)
+        return st;
+    for (unsigned i = 0; i < RV32TEST_VIRTIO_COUNT; i++) {
+        char port[UAM_NAME_MAX + 8], key[UAM_NAME_MAX + 16], in[16];
+        snprintf(port, sizeof(port), "%s/net%u", name, i);
+        snprintf(key, sizeof(key), "%s/net%u.mac", name, i);
+        uam_netdev *nd = uam_board_config_netdev(cfg, port);
+        const char *opt = uam_board_config_option(cfg, key);
+        /* -o NAME/netN.bus=BUS[,NAME/netN.latency=TIME]: the slot on a link port of the
+         * world (frames keep their length), as --nic netN=link:PORT on a board of one */
+        snprintf(key, sizeof(key), "%s/net%u.bus", name, i);
+        const char *bus = uam_board_config_option(cfg, key);
+        snprintf(key, sizeof(key), "%s/net%u.latency", name, i);
+        const char *lat = uam_board_config_option(cfg, key);
+        snprintf(key, sizeof(key), "%s/net%u.mac", name, i);
+        if (bus && !nd) {
+            uint64_t ps = 0;
+            if (lat && !uam_link_parse_time(lat, &ps)) {
+                uam_log(UAM_LOG_ERROR, board, "bad %s/net%u.latency '%s'", name, i, lat);
+                return UAM_ERR_INVALID;
+            }
+            char pn[16], bn[UAM_NAME_MAX + 16];
+            snprintf(pn, sizeof(pn), "net%u", i);
+            snprintf(bn, sizeof(bn), "%s.net%u", name, i);
+            uam_link_port *lp = uam_machine_add_link_port(m, pn, bus, ps);
+            nd = lp ? uam_netdev_link_create(w, bn, lp) : NULL;
+            if (!nd)
+                return UAM_ERR_INVALID;
+        }
+        if (!nd)
+            continue;   /* unplugged: nothing in this slot */
+        uint8_t mac[6] = { 0x02, 0x75, 0x61, 0x6d, 0x01, (uint8_t)i };
+        unsigned b[6];
+        if (opt) {
+            if (sscanf(opt, "%x:%x:%x:%x:%x:%x", &b[0], &b[1], &b[2], &b[3], &b[4], &b[5]) != 6) {
+                uam_log(UAM_LOG_ERROR, board, "bad %s '%s'", key, opt);
+                return UAM_ERR_INVALID;
+            }
+            for (int k = 0; k < 6; k++)
+                mac[k] = (uint8_t)b[k];
+        }
+        uam_device *dev = uam_virtio_net_create(m, virtio_names[i], space, nd, mac);
+        snprintf(in, sizeof(in), "in%u", RV32TEST_VIRTIO_IRQ + i);
+        if ((st = made(dev)) != UAM_OK
+            || (st = uam_space_map_device(space, dev, RV32TEST_VIRTIO_BASE + i * RV32TEST_VIRTIO_STRIDE,
+                                          UAM_VIRTIO_MMIO_SIZE, NULL)) != UAM_OK
+            || (st = uam_wire(uam_line_of(&dev->brick, "irq"), uam_line_of(&plic->brick, in))) != UAM_OK)
+            return st;
+    }
+    char in[16];
+    snprintf(in, sizeof(in), "plic:in%u", PAIR_BELL_IRQ);
+    if ((st = pair_ports(m, bl, NULL)) != UAM_OK || (st = uam_wire_named(m, "bell:irq", in)) != UAM_OK)
+        return st;
+    return pair_image(board, m, h, cfg);
+}
+
+/* The bells rung across, both ways. */
+static uam_status pair_bells(bell *x, bell *y)
+{
+    uam_status st = uam_wire_cross(uam_line_of(&x->dev.brick, "ring"),
+                                   uam_line_of(&y->dev.brick, "in"), PAIR_WIRE_LATENCY);
+    return st != UAM_OK ? st : uam_wire_cross(uam_line_of(&y->dev.brick, "ring"),
+                                              uam_line_of(&x->dev.brick, "in"), PAIR_WIRE_LATENCY);
+}
+
+static uam_status pair_test_build(uam_world *w, const uam_board_config *cfg)
+{
+    uam_machine *a, *b;
+    bell *ba, *bb;
+    uam_status st = pair_rv32(w, cfg, "pair-test", "a", &a, &ba);
+    if (st == UAM_OK)
+        st = pair_rv32(w, cfg, "pair-test", "b", &b, &bb);
+    if (st == UAM_OK)
+        st = pair_bells(ba, bb);
+    if (st == UAM_OK)
+        st = uam_space_map_remote(uam_machine_space(b), "win", PAIR_RV_WIN_BASE, PAIR_WIN_SIZE,
+                                  uam_machine_space(a), PAIR_WIN_OWNER, NULL);
+    return st;
+}
+
+const uam_board test_board_pair = {
+    .name = "pair-test",
+    .description = "two RV32 machines, a and b (rv32-test's machine each, --image a=PATH, "
+                   "--image b=PATH), joined by a link bus, cross wires and b's window onto a "
+                   "(tests only)",
+    .build = pair_test_build,
+};
+
+static uam_status rv32_mips_pair_build(uam_world *w, const uam_board_config *cfg)
+{
+    static const char board[] = "rv32-mips-pair-test";
+    uam_machine *rv, *mp;
+    bell *brv, *bmp;
+    uam_status st = pair_rv32(w, cfg, board, "rv", &rv, &brv);
+    if (st != UAM_OK)
+        return st;
+    mp = uam_machine_new(w, "mips");
+    uam_hart *h = mp ? uam_machine_add_hart(mp, "hart0", &uam_isa_mips32) : NULL;
+    if (!h || uam_hart_set_big_endian(h, true) != UAM_OK)
+        return UAM_ERR_INVALID;
+    uam_machine_set_board_name(mp, board);
+    if ((st = uam_clock_set_hz(uam_machine_clock(mp), PAIR_MIPS_HZ)) != UAM_OK)
+        return st;
+    uam_space *space = uam_machine_space(mp);
+    st = uam_space_map_ram(space, "ram", 0, UINT64_C(1) << 20);
+    uam_device *test = uam_test_finisher_create(mp, "test");
+    uam_device *uart = uam_uart16550_create(mp, "uart0", pair_console(w, "mips"));
+    /* its registers in the hart's byte order: a word reads as written */
+    static const uam_map_attrs be = { .endian = UAM_ACC_BE };
+    if (st != UAM_OK || (st = made(test)) != UAM_OK || (st = made(uart)) != UAM_OK
+        || (st = uam_space_map_device(space, test, 0x00100000, UAM_TEST_FINISHER_SIZE, &be)) != UAM_OK
+        || (st = uam_port_join(uam_port_of(&test->brick, "finish"),
+                               uam_port_of(uam_machine_stops(mp), "status"))) != UAM_OK
+        || (st = uam_space_map_device(space, uart, 0x10000000, UAM_UART16550_SIZE, NULL)) != UAM_OK
+        || (st = pair_ports(mp, &bmp, &be)) != UAM_OK
+        || (st = pair_bells(brv, bmp)) != UAM_OK
+        || (st = uam_space_map_remote(space, "win", PAIR_MIPS_WIN_BASE, PAIR_WIN_SIZE,
+                                      uam_machine_space(rv), PAIR_WIN_OWNER, NULL)) != UAM_OK)
+        return st;
+    return pair_image(board, mp, h, cfg);
+}
+
+const uam_board test_board_rv32_mips_pair = {
+    .name = "rv32-mips-pair-test",
+    .description = "an RV32 machine rv and a big-endian MIPS32 machine mips at another clock "
+                   "rate (--image rv=PATH, --image mips=PATH), joined as pair-test's (tests only)",
+    .build = rv32_mips_pair_build,
 };
