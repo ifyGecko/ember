@@ -125,7 +125,7 @@ registers behind gdb's back (`reg`, `snap load`, `reset`), tell gdb to read them
 
 ### On a board of several machines
 
-On a board of several machines (`docs/link.md`, "uam-run on a board of several machines")
+On a board of several machines ([`world.md`](world.md), the guide to such boards)
 `--monitor SPEC` opens one monitor over the whole world, with `--monitor-wait` and
 `--monitor-hold` as above (`--monitor-script` and `--monitor-log` are refused: their
 `@N` lines count one machine's instructions; so is `--max-time` with it, `run-for` runs
@@ -175,6 +175,13 @@ sees its machine stopped (the one concerned its own stop, the others a stop with
 exact time kept; `detach` lets that machine go (it no longer holds the world); `kill` ends
 the run for all. gdb's `monitor CMD` is not offered on a world, and `--monitor` does not
 combine with `--gdb`, as on one machine.
+
+Not offered on a world: a `turns` command (`status` gives each machine's world time, not
+its grant), Ctrl-A m on a machine's stdio console, and `--monitor stdio`, which is refused
+on every world ("the console is on stdio already": the check reads the plain `--console`,
+which a world does not use; a defect, `TODO.md`). `lines` names a cross wire's far end
+without its machine (`bell:ring out 0 -> bell:in` from `lines b/bell`, the end being
+`a/bell:in`), also a defect.
 
 ## Protocol
 

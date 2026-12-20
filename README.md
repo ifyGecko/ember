@@ -10,6 +10,7 @@ with one module per concern.
 - [docs/monitor.md](docs/monitor.md): the monitor, a live command channel into a run (`--monitor`, `uam-mon`, Ctrl-A m)
 - [docs/threads.md](docs/threads.md): the thread rules (one world per thread at a time, what the process shares, the thread sanitizer)
 - [docs/link.md](docs/link.md): links between emulations (`--link`, `uam-link-hub`, free, loose and exact time)
+- [docs/world.md](docs/world.md): boards of several machines (one process, exact time, link buses, cross wires, remote windows; `uam-run`, snapshots, the monitor, gdb and fuzzing on them)
 - [docs/clock.md](docs/clock.md): clocks: the instruction clock, cycle clocks with cost tables (`-o clock=cycle|unit`), clock nodes and rate changes
 - [docs/fuzzing.md](docs/fuzzing.md): coverage and the fuzz harness, its oracles, the brain
 - [docs/fuzz-formats.md](docs/fuzz-formats.md): the site list, boundary file, coverage region and fuzz protocol
@@ -299,8 +300,9 @@ build/tests/uam-test-run -b pair-test --image a=build/tests/firmware/fuzzpair-a.
     --fuzz-crash-pc fuzz_panic --fuzz-input uart0 --fuzz-replay crashes/
 ```
 
-`docs/link.md` ("uam-run on a board of several machines") has each option's treatment;
-`docs/monitor.md` the monitor and gdb on a world.
+`docs/world.md` is the guide to boards of several machines: each option's treatment, what
+is refused and why, snapshots, the monitor and gdb on a world, fuzzing one machine of
+several.
 
 Boards take options (`-o KEY=VALUE`) and named images (`--image NAME=PATH`); `--board list`
 names the boards. The keys and image names are each board's own (the ones of the reference
@@ -711,7 +713,7 @@ Observing instruments (coverage, traces, guards) are not in the list; one that k
 state (the call tracking of `--guard-returns` and `--backtrace`) saves it as a record of its
 own. The file format is version 5, and a file of another version is refused with a message.
 A world of several machines has one snapshot of them all (`uam_world_snapshot_take`): every
-machine and the world's turns, in the same format.
+machine and the world's turns, in the same format (`docs/world.md`).
 
 In-process, `uam/snapshot.h` restores a machine in microseconds. Writes are tracked per 4 KiB
 page, so restoring the last snapshot copies back only what the guest changed, and translated or
@@ -881,9 +883,8 @@ placed with `uam_machine_add_image`), its console (the world's backend `/a.conso
 was given), its network ports (`uam_board_config_netdev(cfg, "a/net0")`) and its options
 (`uam_board_config_option(cfg, "a/KEY")`). It joins the machines with link ports on the
 world's buses, cross wires (`uam_wire_cross`) and remote windows (`uam_space_map_remote`);
-`uam-run` runs them in exact time to the first that stops. `docs/link.md` ("Several
-machines in one process") is the guide; `tests/boards/test_boards.c`'s `pair-test` is a
-worked example.
+`uam-run` runs them in exact time to the first that stops. `docs/world.md` is the guide;
+`tests/boards/test_boards.c`'s `pair-test` is a worked example.
 
 ### The layout
 
@@ -1221,6 +1222,9 @@ tests/unit/        IR semantics/verifier, core (bus, resets, hooks, guards, ABI)
                    snapshots, JIT chaining and the JIT-vs-interpreter differential test, spin
                    loops, stores next to code, MMIO rules, coverage, the fuzz harness, links
                    (test_link: ports, timed delivery, the hub, two machines in one process),
+                   worlds of several machines (test_world: grants, turns, how a run ends;
+                   test_cross_wire; test_remote: remote windows and the tools' calls;
+                   test_world_snapshot; test_world_fuzz: the fuzz harness on a world),
                    multiprocessor observers, the fuzz formats and golden coverage maps, the x87's 80-bit
                    operations on the core (test_f80, against the host's x87 on x86-64), the
                    x87 against a golden file per form, rounding and precision control and
@@ -1299,7 +1303,9 @@ tests/runner/      runner-check.sh: --log-pc, --dump-mem, --trace-after, --guard
                    rules-check.sh: --on / --on-file rules (pc and access rules, set, log, dump,
                    if, stop, count, delay, snapshots)
 tests/bench/       one C benchmark for every guest ISA but the 8-bit PIC, a meson project of
-                   its own (meson test -C build --suite bench, meson compile -C build xbench)
+                   its own (meson test -C build --suite bench, meson compile -C build xbench);
+                   wbench.c: worlds of several machines (turns, cross wires, windows, world
+                   snapshots, fuzzing beside a peer; tools/xbench.sh --world; world-smoke)
 tests/net/         net-check.sh: the network test against real tap/tun interfaces (Linux; macOS
                    as root, utun-launch.py making the utun)
 tests/link/        link-check.sh: a hub and two or three emulations in every mode; throughput.py:
@@ -1308,5 +1314,7 @@ tests/world/       boards of several machines under uam-run (meson test -C build
                    world-hub.sh and world-run.sh (the runner, names, refusals, the first stop,
                    world snapshots), world-input.sh (host input: scripted consoles stay
                    deterministic, a pipe-fed console wakes its machine), world-monitor-check.py
-                   (one monitor over the world) and world-gdb-check.py (a gdb stub per machine)
+                   (one monitor over the world), world-gdb-check.py (a gdb stub per machine)
+                   and world-fuzz.sh (world-fuzz-run: replays, crash-peer, --fuzz-snapshot, a
+                   campaign); docs/world.md
 ```

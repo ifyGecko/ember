@@ -332,7 +332,8 @@ hot path.
   instruction.
 - No power domains; PLLs are only what a multiplier, a divider and a gate say.
 - Machines of several harts mix no clocks: all on cycle clocks, or none.
-- Per-hart time does not cross machines: a link joins machines' root clocks.
+- Per-hart time does not cross machines: what joins machines (a link port, a cross wire, a
+  remote window) runs on their root clocks, in world time ([`world.md`](world.md)).
 - No reference board changes a clock node at run time; a board's clock
   controller does.
 - Not timed on AArch64 hardware or on macOS.

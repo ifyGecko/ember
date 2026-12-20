@@ -598,7 +598,7 @@ exception the harness stopped on is in the replay line, not in the history).
 
 ### A board of several machines
 
-A board of several machines (`docs/link.md`, REDESIGN 21) fuzzes one of them, the machine
+A board of several machines ([`world.md`](world.md), REDESIGN 21) fuzzes one of them, the machine
 under test, with the others running beside it in exact time, as the world runs them without
 a harness. The machine part of `--fuzz-begin ...,hart=MACHINE/HART` names it (or, with a
 boundary file, `--fuzz-input MACHINE/ROUTE`); a board of one takes no machine part, as before.
@@ -618,7 +618,7 @@ uam-run: fuzz: 1 crash (peer); machines restored 10, left as they stood 6
   logging: the harness places its hooks and instruments in that machine alone, and the
   others pay nothing for them. Every other option of the run acts on it too; an option that
   names another machine is refused, but `--mmio-rule`, `--caches` and `--quantum`, which
-  set a machine up before sealing. The backend options (`--jit`, `--chain`, ...) are every
+  set a machine up before sealing. The backend options (`--jit`, `--no-chain`, ...) are every
   machine's.
 - **Input.** A route of the machine under test: one of its named inputs (`uart0`, or
   `a/uart0`), a `mem:` route in its memory, a link port of it fed as `--fuzz-input PORT`.
@@ -658,7 +658,7 @@ uam-run: fuzz: 1 crash (peer); machines restored 10, left as they stood 6
   the host (`--console MACHINE/SPEC` other than `null`, `stdout` or `file:PATH` without
   `in=`), `--nic` (a host network port), and, as on a board of one, `--gdb`, the monitor and
   `--save-snapshot`; the runner's own `--link` ports, `--max-ticks`, `--raw-base`,
-  `--entry`, `--ram`, `--uart-in`, `--realtime` and `--snapshot-at`, which no board of
+  `--entry`, `--ram`, `--uart-input`, `--realtime` and `--snapshot-at`, which no board of
   several machines takes.
 
 `uam_fuzz_create` takes the machine under test whatever its world; `uam_fuzz_world_snapshot`

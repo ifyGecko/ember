@@ -1,10 +1,10 @@
 # TODO
 
-What is left after step 7 of the redesign (2026-12-19, tree at `a0e4203`, ABI 66). The
+What is left after step 8 of the redesign (2026-12-20, tree at `653ad3b`, ABI 72). The
 fix round of 2026-12-06 (`git log 9c79d26..f952ea2`; measurements in `docs/jit-perf.md`,
 "Changes of translation"), step 3 (`REDESIGN.md` 16.12), step 5 (`REDESIGN.md` 18.7),
-step 6 (`REDESIGN.md` 19.17) and step 7 (`REDESIGN.md` 20.13) are the record of what was
-closed. The design work is in `REDESIGN.md`.
+step 6 (`REDESIGN.md` 19.17), step 7 (`REDESIGN.md` 20.13) and step 8 (`REDESIGN.md` 21.12)
+are the record of what was closed. The design work is in `REDESIGN.md`.
 
 Every item says how it is known:
 
@@ -52,8 +52,6 @@ Measured with `tools/xbench.sh --os` (`tests/bench/os.c`); counters from `--stat
 - **`uam_machine_destroy` frees the line and port ends of every brick that is not a
   device or a wire** (harts, the `reset` and `stop` bricks, reset domains) before the
   devices' `destroy` ops run. *(read)*
-- **`uam_machine_new` is not refused once the world is sealed,** as every other placing
-  is (`UAM_ERR_SEALED`). *(read)*
 - **Two board registrations at once from two threads race** (`uam_board_register` reads
   the count and stores without a lock); the registry is documented as written before
   any world is sealed. *(read)*
@@ -154,6 +152,50 @@ sees.
   input-to-state stage nothing. *(read)*
 - **`cycles_pic` takes more than ten minutes under AArch64 user-mode emulation.** *(seen)*
 
+## Left open by step 8
+
+Boards of several machines (`REDESIGN.md` 21.17 has the detail; `docs/world.md` is the
+guide). Nothing here changes what a guest sees on a board of one machine.
+
+- **A stop requested from a device timer while the machine's harts wait** either parks the
+  machine with the stop pending (no later timer: the world does not end there under
+  `UAM_WORLD_END_FIRST`, it runs on to its bound or to 125) or lets its clock skip to its
+  grant before the stop is seen (a later timer). Reproduced with `test_world`'s probe
+  machines; no board in the tree stops a machine from a timer. Kin to the step 6 item
+  above. The owner's call. *(seen)*
+- **The monitor's `lines` names a cross wire's far end without its machine** (`lines
+  b/bell` on `pair-test`: `bell:ring out 0 -> bell:in`, the end being `a/bell:in`), and
+  `reset`'s reply names the hart without its machine. *(seen)*
+- **`uam-run --help` says the fuzz and coverage options, `--gdb` and `--monitor*` are not
+  taken on a board of several machines;** they are since W6 and W7, and `--gdb PORT` does
+  not name `MACHINE/PORT`. *(seen)*
+- **`--monitor stdio` is refused on every world** ("the console is on stdio already"): the
+  check reads the plain console spec, which a world does not use. *(seen)*
+- **Two comments in `src/` cite "REDESIGN 21.16, W6"** for host input (`machine_core.h`,
+  `hostloop.c`); it is 21.6. *(read)*
+- **Remote windows:** one reader per owner; no window onto a device, ROMD or MMIO region;
+  no cycles; the owner's range checked at sealing only; a device of the owner that resets
+  the reader inside a catch-up not made safe. *(read)*
+- **A message held on an arbitrated bus is lost** when a world snapshot is restored.
+  *(read)*
+- **A partial restore** (`uam_world_snapshot_restore_changed`) does not see a change made
+  to a machine from outside a run of the world; such a caller restores whole. *(read)*
+- **Refused on a world:** `-n`, `--max-ticks`, `--ram`, `--uart-input`, `--unknown-mmio`,
+  `--mmio-input`, `--snapshot-at`, `--guard-returns`, `--return-ok`, `--backtrace` (the
+  last four taken by a fuzz run), the `--link` options, `--realtime`, `--monitor-script`,
+  `--monitor-log`, `--max-time` with a tool, the monitor's `until`; coverage outside a fuzz
+  run. Not built: a world reset, a `turns` command, `--trace link`'s `wire` and `remote`
+  lines, the world's counts in `--stats`. *(read)*
+- **Fuzzing a world:** no `--cov-machines`, no input route into another machine, no
+  oracles of another machine beyond its stop, no fuzzing over a hub of other processes, no
+  replay of the others. *(read)*
+- **`UAM_NEED_ONE_MACHINE`** stays in the public enum with no user but `test_seal`.
+  *(read)*
+- **The test boards `pair-test` and `rv32-mips-pair-test` live in `tests/boards/`**, not
+  in `boards/` as decision 13 said; to be put to the owner. *(read)*
+- **Versioned pages and request-and-reply windows** wait for step 9's threaded runner.
+  *(read)*
+
 ## Build and tools
 
 - **Sanitizer builds do not link the ext-run and pkgconfig tests.** *(seen)*
@@ -164,8 +206,10 @@ sees.
 
 ## Redesign
 
-`REDESIGN.md` section 12 is the order of work. Steps 1 to 7 are done (2026-12-06,
-2026-12-08, 2026-12-10, 2026-12-13, 2026-12-15, 2026-12-17, 2026-12-19; step 7 for the F
-profile, V deferred). What step 4 left open is in `REDESIGN.md` 17.27, what step 5 left
-open (kept caches, several translations per pc, the refill path) in 18.12, what step 6
-left open (the cycle clock) in 19.22, what step 7 left open (the F profile) in 20.17.
+`REDESIGN.md` section 12 is the order of work. Steps 1 to 8 are done (2026-12-06,
+2026-12-08, 2026-12-10, 2026-12-13, 2026-12-15, 2026-12-17, 2026-12-19, 2026-12-20; step 7
+for the F profile, V deferred). What step 4 left open is in `REDESIGN.md` 17.27, what step
+5 left open (kept caches, several translations per pc, the refill path) in 18.12, what
+step 6 left open (the cycle clock) in 19.22, what step 7 left open (the F profile) in
+20.17, what step 8 left open (boards of several machines) in 21.17. Step 9, the threaded
+runner, is the next in that order.

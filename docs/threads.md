@@ -18,9 +18,11 @@ threads itself (a mutex, a join, a queue): the library holds no thread's identit
 
 Inside one world:
 
-- **Machines exchange only timed messages and published clocks.** The in-process link hub
-  delivers into a peer's node from the sender's thread, without a lock, so a world of
-  linked machines runs on one thread (`uam_world_run`, [`link.md`](link.md)).
+- **Machines exchange only timed messages, cross-wire changes and remote-window accesses.**
+  The in-process link hub delivers into a peer's node from the sender's thread, a cross
+  wire arms a timer in the receiving machine from it, and a remote window's access runs its
+  owner from inside the reader's access, all without a lock, so a world of several
+  machines runs on one thread (`uam_world_run`, [`world.md`](world.md)).
 - **A backend is its world's.** Input enters a stream (`uam_stream_input`) on the world's
   thread, and the stream's observers are called on the thread that enters it;
   `uam_backend_now` and a snapshot read a stream's queue without a lock. A program that
