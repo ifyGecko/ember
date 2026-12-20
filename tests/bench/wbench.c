@@ -21,6 +21,9 @@
  *                           a 4-byte message every P ticks (P + 1 on the second), K each
  *                           way, exact, latency L ticks
  *   wbench beaconbusy L P K the same with busy harts
+ *   wbench wire L P K       two machines whose harts idle (j .), each with a timer changing a
+ *                           line every P ticks (P + 1 on the second), a cross wire of latency
+ *                           L ticks carrying it to the other, K changes each way
  *   wbench ownram K         a machine loads and stores a word of its own RAM in a loop of
  *                           four instructions, 5K instructions (the study's count; the
  *                           line gives the accesses made)
@@ -71,6 +74,7 @@
 #include "uam/machine.h"
 #include "uam/snapshot.h"
 #include "uam/space.h"
+#include "uam/wire.h"
 #include "uam/world.h"
 
 /* ---- RV32 encodings ---------------------------------------------------------------- */
@@ -290,6 +294,81 @@ static beacon *beacon_mk(uam_world *w, const char *name, unsigned id, uint64_t p
         die("cannot add a link port");
     uam_link_port_set_frontend(b->port, beacon_can, beacon_rx, NULL, b);
     return b;
+}
+
+/* ---- toggler: a timer every `period` ticks changes a line ------------------------------ */
+
+typedef struct toggler {
+    uam_device   dev;
+    uam_machine *m;
+    uam_clock   *clock;
+    uam_signal   out;
+    uam_timer    t;
+    uint64_t     period, last;              /* last: the tick the last change arrived at */
+    unsigned     sent, got, limit;
+} toggler;
+
+static void toggler_done(toggler *g)
+{
+    if (g->sent >= g->limit && g->got >= g->limit)
+        uam_machine_stop(g->m, 0);
+}
+
+static void toggler_tick(void *ctx)
+{
+    toggler *g = ctx;
+    uam_signal_set(&g->out, !g->out.level);
+    g->sent++;
+    if (g->sent < g->limit)
+        uam_clock_arm(g->clock, &g->t, uam_clock_now(g->clock) + g->period);
+    toggler_done(g);
+}
+
+static void toggler_in(void *ctx, unsigned input, int level)
+{
+    (void)input, (void)level;
+    toggler *g = ctx;
+    if (!uam_world_sealed(uam_machine_world(g->m)))
+        return;                         /* sealing hands the input its level */
+    g->got++;
+    g->last = uam_clock_now(g->clock);
+    toggler_done(g);
+}
+
+static void toggler_reset(uam_brick *brick, uam_reset_kind kind)
+{
+    (void)kind;
+    toggler *g = UAM_CONTAINER_OF(uam_device_of(brick), toggler, dev);
+    uam_clock_arm(g->clock, &g->t, uam_clock_now(g->clock) + g->period);
+}
+
+static void toggler_destroy(uam_brick *brick)
+{
+    toggler *g = UAM_CONTAINER_OF(uam_device_of(brick), toggler, dev);
+    uam_clock_cancel(g->clock, &g->t);
+}
+
+static const uam_device_ops toggler_ops = {
+    .brick = { .kind = UAM_KIND_DEVICE, .type = "wbench-toggler", .flags = UAM_BRICK_STATELESS,
+               .reset = toggler_reset, .destroy = toggler_destroy },
+};
+
+static toggler *toggler_mk(uam_world *w, const char *name, uint64_t period, unsigned limit,
+                           uint64_t hz)
+{
+    uam_machine *m = mk(w, name, 1, false, 0, hz);
+    toggler *g = uam_device_new(m, "tog", sizeof(*g), &toggler_ops);
+    if (!g)
+        die("cannot make a toggler");
+    g->m = m;
+    g->clock = uam_machine_clock(m);
+    g->period = period;
+    g->limit = limit;
+    uam_signal_init(&g->out);
+    uam_timer_init(&g->t, toggler_tick, g);
+    uam_line_out(&g->dev.brick, "out", &g->out);
+    uam_line_in(&g->dev.brick, "in", toggler_in, g, 0);
+    return g;
 }
 
 /* ---- window: the reader's accesses made in the owner's space ------------------------- */
@@ -617,6 +696,23 @@ int main(int argc, char **argv)
         /* now: when the last message arrived (a machine that stops from a timer while
          * its hart idles may stand later, its clock skipped ahead) */
         snprintf(extra, sizeof(extra), " msgs=%u now=%llu", a->got + b->got,
+                 (unsigned long long)(a->last > b->last ? a->last : b->last));
+    } else if (!strcmp(mode, "wire")) {
+        toggler *a = toggler_mk(w, "a", a2, (unsigned)a3, ghz);
+        toggler *b = toggler_mk(w, "b", a2 + 1, (unsigned)a3, ghz);
+        if (uam_wire_cross_named(w, "a/tog:out", "b/tog:in", a1 * 1000) != UAM_OK
+            || uam_wire_cross_named(w, "b/tog:out", "a/tog:in", a1 * 1000) != UAM_OK)
+            die("cannot draw the cross wires");
+        seal(w);
+        static const uint32_t spin[] = { 0x0000006Fu };
+        put_code(a->m, spin, 1), put_code(b->m, spin, 1);
+        uam_machine_set_jit(a->m, true);
+        uam_machine_set_jit(b->m, true);
+        t0 = now_s();
+        uam_world_run(w, UAM_LINK_NEVER);
+        t1 = now_s();
+        insns = uam_machine_icount(a->m) + uam_machine_icount(b->m);
+        snprintf(extra, sizeof(extra), " changes=%u now=%llu", a->got + b->got,
                  (unsigned long long)(a->last > b->last ? a->last : b->last));
     } else if (!strcmp(mode, "window") || !strcmp(mode, "ownram") || !strcmp(mode, "catchup")) {
         uam_machine *a = mk(w, "a", 1, false, 0, ghz), *b = mk(w, "b", 1, false, 0, ghz);

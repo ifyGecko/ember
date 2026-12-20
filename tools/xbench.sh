@@ -68,8 +68,8 @@
 # the free shapes are the bench's own free turns: the same machines with no link between
 # them, each run in turn with uam_machine_run for the slice (21.10's baseline for a turn).
 # The study's free figures were the hub's free mode, a little dearer. The window rows stand
-# in for a remote window (W3), the message row for a cross-machine wire (W2), and a world
-# snapshot has no figure before W4. Takes about a minute.
+# in for a remote window (W3), and a world snapshot has no figure before W4. Takes about a
+# minute.
 #
 # --check is the quick correctness run of `meson test --suite bench`: 2 rounds, one run
 # each, with the interpreter and with the JIT (the operating-system workload too, in 64
@@ -226,6 +226,7 @@ world_shapes() {
     done
     for l in 100 1000 10000; do shape "beacon $l" "beacon $l 2000 50000"; done
     for l in 1000 10000; do shape "beaconbusy $l" "beaconbusy $l 2000 50000"; done
+    for l in 1000 10000; do shape "wire $l" "wire $l 2000 50000"; done
     for k in 10000000 1000000; do
         shape "ownram $k" "ownram $k"
         shape "window $k" "window $k"
@@ -301,6 +302,7 @@ world_shapes() {
                 w = want(key)
                 if (w >= 0 && v[key, "insns", 1] != w) ok = "WRONG"
                 if (key ~ /^beacon/ && v[key, "msgs", 1] != 100000) ok = "WRONG"
+                if (key ~ /^wire/ && v[key, "changes", 1] != 100000) ok = "WRONG"
                 printf "%s\t%.3f\t%s\t%s\n", key, ms(key), v[key, "insns", 1], ok
                 print ok >> rows
             }
@@ -335,13 +337,18 @@ world_shapes() {
                 row("messages, idle harts, latency " l " (ms)", ms("beacon " l), 1, sb[i++], "", "")
             row("messages, busy harts, latency 1000 (ms)", ms("beaconbusy 1000"), 1, "62.3", "", "")
             row("messages, busy harts, latency 10000 (ms)", ms("beaconbusy 10000"), 1, "53.4", "", "")
-            # A message: the idle exchange at latency 10000 less its turns (each machine one
-            # a latency of world time) at the exact turn cost of latency 64. It stands in for
-            # a cross-machine wire change (21.10: 100 ns) until there is one (W2).
+            # A message, and a cross-wire change: the idle exchange at latency 10000 less its
+            # turns (each machine one a latency of world time) at the exact turn cost of
+            # latency 64, over what arrived.
             turn = (ms("exact 64 " T) - one) * 1e6 / (2 * T / 64)
             turns = 2 * v["beacon 10000", "now", 1] / 10000
-            row("a message in one process (ns; wire stand-in)",
-                (ms("beacon 10000") * 1e6 - turns * turn) / v["beacon 10000", "msgs", 1], 1, "85", "100", "<")
+            row("a message in one process (ns)",
+                (ms("beacon 10000") * 1e6 - turns * turn) / v["beacon 10000", "msgs", 1], 1, "85", "", "")
+            row("cross-wire changes, idle harts, latency 1000 (ms)", ms("wire 1000"), 1, "-", "", "")
+            row("cross-wire changes, idle harts, latency 10000 (ms)", ms("wire 10000"), 1, "-", "", "")
+            turns = 2 * v["wire 10000", "now", 1] / 10000
+            row("a cross-wire change, sent and delivered (ns)",
+                (ms("wire 10000") * 1e6 - turns * turn) / v["wire 10000", "changes", 1], 1, "-", "100", "<")
             # A window access (the reader'"'"'s access made in the owner'"'"'s space) and the
             # owner caught up first, beyond the reader'"'"'s own RAM: the stand-in for a
             # remote window (21.10: 100 ns) until there is one (W3). The study divided its
