@@ -1,0 +1,470 @@
+== words a exit 0
+== words a trace
+link msg0 tx time=165160000 key=0x0 flags=0x0 kind=0 len=4 data=00000000 pc=0x80000922 icount=14516
+link msg0 rx time=185260000 key=0x1 flags=0x0 kind=0 len=4 data=01000000 at=185260000 pc=0x80000868 icount=18526
+link msg0 tx time=205350000 key=0x2 flags=0x0 kind=0 len=4 data=02000000 pc=0x80000880 icount=18535
+link msg0 rx time=225450000 key=0x3 flags=0x0 kind=0 len=4 data=03000000 at=225450000 pc=0x80000868 icount=22545
+link msg0 tx time=245540000 key=0x4 flags=0x0 kind=0 len=4 data=04000000 pc=0x80000880 icount=22554
+link msg0 rx time=265640000 key=0x5 flags=0x0 kind=0 len=4 data=05000000 at=265640000 pc=0x80000868 icount=26564
+link msg0 tx time=285730000 key=0x6 flags=0x0 kind=0 len=4 data=06000000 pc=0x80000880 icount=26573
+link msg0 rx time=305830000 key=0x7 flags=0x0 kind=0 len=4 data=07000000 at=305830000 pc=0x80000868 icount=30583
+link msg0 tx time=325920000 key=0x8 flags=0x0 kind=0 len=4 data=08000000 pc=0x80000880 icount=30592
+link msg0 rx time=346020000 key=0x9 flags=0x0 kind=0 len=4 data=09000000 at=346020000 pc=0x80000868 icount=34602
+link msg0 tx time=366110000 key=0xa flags=0x0 kind=0 len=4 data=0a000000 pc=0x80000880 icount=34611
+link msg0 rx time=386210000 key=0xb flags=0x0 kind=0 len=4 data=0b000000 at=386210000 pc=0x80000868 icount=38621
+link msg0 tx time=406300000 key=0xc flags=0x0 kind=0 len=4 data=0c000000 pc=0x80000880 icount=38630
+link msg0 rx time=426400000 key=0xd flags=0x0 kind=0 len=4 data=0d000000 at=426400000 pc=0x80000868 icount=42640
+link msg0 tx time=446490000 key=0xe flags=0x0 kind=0 len=4 data=0e000000 pc=0x80000880 icount=42649
+link msg0 rx time=466590000 key=0xf flags=0x0 kind=0 len=4 data=0f000000 at=466590000 pc=0x80000868 icount=46659
+link msg0 tx time=486680000 key=0x10 flags=0x0 kind=0 len=4 data=10000000 pc=0x80000880 icount=46668
+link msg0 rx time=506780000 key=0x11 flags=0x0 kind=0 len=4 data=11000000 at=506780000 pc=0x80000868 icount=50678
+link msg0 tx time=526870000 key=0x12 flags=0x0 kind=0 len=4 data=12000000 pc=0x80000880 icount=50687
+link msg0 rx time=546970000 key=0x13 flags=0x0 kind=0 len=4 data=13000000 at=546970000 pc=0x80000868 icount=54697
+link msg0 tx time=567060000 key=0x14 flags=0x0 kind=0 len=4 data=14000000 pc=0x80000880 icount=54706
+link msg0 rx time=587160000 key=0x15 flags=0x0 kind=0 len=4 data=15000000 at=587160000 pc=0x80000868 icount=58716
+link msg0 tx time=607250000 key=0x16 flags=0x0 kind=0 len=4 data=16000000 pc=0x80000880 icount=58725
+link msg0 rx time=627350000 key=0x17 flags=0x0 kind=0 len=4 data=17000000 at=627350000 pc=0x80000868 icount=62735
+link msg0 tx time=647440000 key=0x18 flags=0x0 kind=0 len=4 data=18000000 pc=0x80000880 icount=62744
+link msg0 rx time=667540000 key=0x19 flags=0x0 kind=0 len=4 data=19000000 at=667540000 pc=0x80000868 icount=66754
+link msg0 tx time=687630000 key=0x1a flags=0x0 kind=0 len=4 data=1a000000 pc=0x80000880 icount=66763
+link msg0 rx time=707730000 key=0x1b flags=0x0 kind=0 len=4 data=1b000000 at=707730000 pc=0x80000868 icount=70773
+link msg0 tx time=727820000 key=0x1c flags=0x0 kind=0 len=4 data=1c000000 pc=0x80000880 icount=70782
+link msg0 rx time=747920000 key=0x1d flags=0x0 kind=0 len=4 data=1d000000 at=747920000 pc=0x80000868 icount=74792
+link msg0 tx time=768010000 key=0x1e flags=0x0 kind=0 len=4 data=1e000000 pc=0x80000880 icount=74801
+link msg0 rx time=788110000 key=0x1f flags=0x0 kind=0 len=4 data=1f000000 at=788110000 pc=0x80000868 icount=78811
+link msg0 tx time=808200000 key=0x20 flags=0x0 kind=0 len=4 data=20000000 pc=0x80000880 icount=78820
+link msg0 rx time=828300000 key=0x21 flags=0x0 kind=0 len=4 data=21000000 at=828300000 pc=0x80000868 icount=82830
+link msg0 tx time=848390000 key=0x22 flags=0x0 kind=0 len=4 data=22000000 pc=0x80000880 icount=82839
+link msg0 rx time=868490000 key=0x23 flags=0x0 kind=0 len=4 data=23000000 at=868490000 pc=0x80000868 icount=86849
+link msg0 tx time=888580000 key=0x24 flags=0x0 kind=0 len=4 data=24000000 pc=0x80000880 icount=86858
+link msg0 rx time=908680000 key=0x25 flags=0x0 kind=0 len=4 data=25000000 at=908680000 pc=0x80000868 icount=90868
+link msg0 tx time=928770000 key=0x26 flags=0x0 kind=0 len=4 data=26000000 pc=0x80000880 icount=90877
+link msg0 rx time=948870000 key=0x27 flags=0x0 kind=0 len=4 data=27000000 at=948870000 pc=0x80000868 icount=94887
+link msg0 tx time=968960000 key=0x28 flags=0x0 kind=0 len=4 data=28000000 pc=0x80000880 icount=94896
+link msg0 rx time=989060000 key=0x29 flags=0x0 kind=0 len=4 data=29000000 at=989060000 pc=0x80000868 icount=98906
+link msg0 tx time=1009150000 key=0x2a flags=0x0 kind=0 len=4 data=2a000000 pc=0x80000880 icount=98915
+link msg0 rx time=1029250000 key=0x2b flags=0x0 kind=0 len=4 data=2b000000 at=1029250000 pc=0x80000868 icount=102925
+link msg0 tx time=1049340000 key=0x2c flags=0x0 kind=0 len=4 data=2c000000 pc=0x80000880 icount=102934
+link msg0 rx time=1069440000 key=0x2d flags=0x0 kind=0 len=4 data=2d000000 at=1069440000 pc=0x80000868 icount=106944
+link msg0 tx time=1089530000 key=0x2e flags=0x0 kind=0 len=4 data=2e000000 pc=0x80000880 icount=106953
+link msg0 rx time=1109630000 key=0x2f flags=0x0 kind=0 len=4 data=2f000000 at=1109630000 pc=0x80000868 icount=110963
+link msg0 tx time=1129720000 key=0x30 flags=0x0 kind=0 len=4 data=30000000 pc=0x80000880 icount=110972
+link msg0 rx time=1149820000 key=0x31 flags=0x0 kind=0 len=4 data=31000000 at=1149820000 pc=0x80000868 icount=114982
+link msg0 tx time=1169910000 key=0x32 flags=0x0 kind=0 len=4 data=32000000 pc=0x80000880 icount=114991
+link msg0 rx time=1190010000 key=0x33 flags=0x0 kind=0 len=4 data=33000000 at=1190010000 pc=0x80000868 icount=119001
+link msg0 tx time=1210100000 key=0x34 flags=0x0 kind=0 len=4 data=34000000 pc=0x80000880 icount=119010
+link msg0 rx time=1230200000 key=0x35 flags=0x0 kind=0 len=4 data=35000000 at=1230200000 pc=0x80000868 icount=123020
+link msg0 tx time=1250290000 key=0x36 flags=0x0 kind=0 len=4 data=36000000 pc=0x80000880 icount=123029
+link msg0 rx time=1270390000 key=0x37 flags=0x0 kind=0 len=4 data=37000000 at=1270390000 pc=0x80000868 icount=127039
+link msg0 tx time=1290480000 key=0x38 flags=0x0 kind=0 len=4 data=38000000 pc=0x80000880 icount=127048
+link msg0 rx time=1310580000 key=0x39 flags=0x0 kind=0 len=4 data=39000000 at=1310580000 pc=0x80000868 icount=131058
+link msg0 tx time=1330670000 key=0x3a flags=0x0 kind=0 len=4 data=3a000000 pc=0x80000880 icount=131067
+link msg0 rx time=1350770000 key=0x3b flags=0x0 kind=0 len=4 data=3b000000 at=1350770000 pc=0x80000868 icount=135077
+link msg0 tx time=1370860000 key=0x3c flags=0x0 kind=0 len=4 data=3c000000 pc=0x80000880 icount=135086
+link msg0 rx time=1390960000 key=0x3d flags=0x0 kind=0 len=4 data=3d000000 at=1390960000 pc=0x80000868 icount=139096
+link msg0 tx time=1411050000 key=0x3e flags=0x0 kind=0 len=4 data=3e000000 pc=0x80000880 icount=139105
+link msg0 rx time=1431150000 key=0x3f flags=0x0 kind=0 len=4 data=3f000000 at=1431150000 pc=0x80000868 icount=143115
+link msg0 tx time=1451240000 key=0x40 flags=0x0 kind=0 len=4 data=40000000 pc=0x80000880 icount=143124
+link msg0 rx time=1471340000 key=0x41 flags=0x0 kind=0 len=4 data=41000000 at=1471340000 pc=0x80000868 icount=147134
+link msg0 tx time=1491430000 key=0x42 flags=0x0 kind=0 len=4 data=42000000 pc=0x80000880 icount=147143
+link msg0 rx time=1511530000 key=0x43 flags=0x0 kind=0 len=4 data=43000000 at=1511530000 pc=0x80000868 icount=151153
+link msg0 tx time=1531620000 key=0x44 flags=0x0 kind=0 len=4 data=44000000 pc=0x80000880 icount=151162
+link msg0 rx time=1551720000 key=0x45 flags=0x0 kind=0 len=4 data=45000000 at=1551720000 pc=0x80000868 icount=155172
+link msg0 tx time=1571810000 key=0x46 flags=0x0 kind=0 len=4 data=46000000 pc=0x80000880 icount=155181
+link msg0 rx time=1591910000 key=0x47 flags=0x0 kind=0 len=4 data=47000000 at=1591910000 pc=0x80000868 icount=159191
+link msg0 tx time=1612000000 key=0x48 flags=0x0 kind=0 len=4 data=48000000 pc=0x80000880 icount=159200
+link msg0 rx time=1632100000 key=0x49 flags=0x0 kind=0 len=4 data=49000000 at=1632100000 pc=0x80000868 icount=163210
+link msg0 tx time=1652190000 key=0x4a flags=0x0 kind=0 len=4 data=4a000000 pc=0x80000880 icount=163219
+link msg0 rx time=1672290000 key=0x4b flags=0x0 kind=0 len=4 data=4b000000 at=1672290000 pc=0x80000868 icount=167229
+link msg0 tx time=1692380000 key=0x4c flags=0x0 kind=0 len=4 data=4c000000 pc=0x80000880 icount=167238
+link msg0 rx time=1712480000 key=0x4d flags=0x0 kind=0 len=4 data=4d000000 at=1712480000 pc=0x80000868 icount=171248
+link msg0 tx time=1732570000 key=0x4e flags=0x0 kind=0 len=4 data=4e000000 pc=0x80000880 icount=171257
+link msg0 rx time=1752670000 key=0x4f flags=0x0 kind=0 len=4 data=4f000000 at=1752670000 pc=0x80000868 icount=175267
+link msg0 tx time=1772760000 key=0x50 flags=0x0 kind=0 len=4 data=50000000 pc=0x80000880 icount=175276
+link msg0 rx time=1792860000 key=0x51 flags=0x0 kind=0 len=4 data=51000000 at=1792860000 pc=0x80000868 icount=179286
+link msg0 tx time=1812950000 key=0x52 flags=0x0 kind=0 len=4 data=52000000 pc=0x80000880 icount=179295
+link msg0 rx time=1833050000 key=0x53 flags=0x0 kind=0 len=4 data=53000000 at=1833050000 pc=0x80000868 icount=183305
+link msg0 tx time=1853140000 key=0x54 flags=0x0 kind=0 len=4 data=54000000 pc=0x80000880 icount=183314
+link msg0 rx time=1873240000 key=0x55 flags=0x0 kind=0 len=4 data=55000000 at=1873240000 pc=0x80000868 icount=187324
+link msg0 tx time=1893330000 key=0x56 flags=0x0 kind=0 len=4 data=56000000 pc=0x80000880 icount=187333
+link msg0 rx time=1913430000 key=0x57 flags=0x0 kind=0 len=4 data=57000000 at=1913430000 pc=0x80000868 icount=191343
+link msg0 tx time=1933520000 key=0x58 flags=0x0 kind=0 len=4 data=58000000 pc=0x80000880 icount=191352
+link msg0 rx time=1953620000 key=0x59 flags=0x0 kind=0 len=4 data=59000000 at=1953620000 pc=0x80000868 icount=195362
+link msg0 tx time=1973710000 key=0x5a flags=0x0 kind=0 len=4 data=5a000000 pc=0x80000880 icount=195371
+link msg0 rx time=1993810000 key=0x5b flags=0x0 kind=0 len=4 data=5b000000 at=1993810000 pc=0x80000868 icount=199381
+link msg0 tx time=2013900000 key=0x5c flags=0x0 kind=0 len=4 data=5c000000 pc=0x80000880 icount=199390
+link msg0 rx time=2034000000 key=0x5d flags=0x0 kind=0 len=4 data=5d000000 at=2034000000 pc=0x80000868 icount=203400
+link msg0 tx time=2054090000 key=0x5e flags=0x0 kind=0 len=4 data=5e000000 pc=0x80000880 icount=203409
+link msg0 rx time=2074190000 key=0x5f flags=0x0 kind=0 len=4 data=5f000000 at=2074190000 pc=0x80000868 icount=207419
+link msg0 tx time=2094280000 key=0x60 flags=0x0 kind=0 len=4 data=60000000 pc=0x80000880 icount=207428
+link msg0 rx time=2114380000 key=0x61 flags=0x0 kind=0 len=4 data=61000000 at=2114380000 pc=0x80000868 icount=211438
+link msg0 tx time=2134470000 key=0x62 flags=0x0 kind=0 len=4 data=62000000 pc=0x80000880 icount=211447
+link msg0 rx time=2154570000 key=0x63 flags=0x0 kind=0 len=4 data=63000000 at=2154570000 pc=0x80000868 icount=215457
+link msg0 tx time=2174660000 key=0x64 flags=0x0 kind=0 len=4 data=64000000 pc=0x80000880 icount=215466
+== words a console
+== words a runner
+uam-run: stop requested (status 0) at pc=0x80000044 after 215481 instructions
+pc=80000044 priv=3 icount=215481
+zero=00000000  ra  =8000003c  sp  =80008270  gp  =00000000
+tp  =00000000  t0  =00100000  t1  =800011b0  t2  =00000000
+s0  =00000000  s1  =00000000  a0  =00005555  a1  =00000065
+a2  =00000064  a3  =00000064  a4  =10010004  a5  =00000064
+a6  =10010000  a7  =80001158  s2  =00000000  s3  =00000000
+s4  =00000000  s5  =00000000  s6  =00000000  s7  =00000000
+s8  =00000000  s9  =00000000  s10 =00000000  s11 =00000000
+t3  =80001140  t4  =00000000  t5  =800010c0  t6  =10001000
+mstatus=00001800 mie=00000800 mip=00000000 mtvec=8000004c
+mepc=00000000 mcause=00000000 mtval=00000000
+== words b exit 0
+== words b trace
+link msg0 rx time=165160000 key=0x0 flags=0x0 kind=0 len=4 data=00000000 at=165160000 pc=0x8000086a icount=16516
+link msg0 tx time=185260000 key=0x1 flags=0x0 kind=0 len=4 data=01000000 pc=0x80000880 icount=16526
+link msg0 rx time=205350000 key=0x2 flags=0x0 kind=0 len=4 data=02000000 at=205350000 pc=0x8000086a icount=20535
+link msg0 tx time=225450000 key=0x3 flags=0x0 kind=0 len=4 data=03000000 pc=0x80000880 icount=20545
+link msg0 rx time=245540000 key=0x4 flags=0x0 kind=0 len=4 data=04000000 at=245540000 pc=0x8000086a icount=24554
+link msg0 tx time=265640000 key=0x5 flags=0x0 kind=0 len=4 data=05000000 pc=0x80000880 icount=24564
+link msg0 rx time=285730000 key=0x6 flags=0x0 kind=0 len=4 data=06000000 at=285730000 pc=0x8000086a icount=28573
+link msg0 tx time=305830000 key=0x7 flags=0x0 kind=0 len=4 data=07000000 pc=0x80000880 icount=28583
+link msg0 rx time=325920000 key=0x8 flags=0x0 kind=0 len=4 data=08000000 at=325920000 pc=0x8000086a icount=32592
+link msg0 tx time=346020000 key=0x9 flags=0x0 kind=0 len=4 data=09000000 pc=0x80000880 icount=32602
+link msg0 rx time=366110000 key=0xa flags=0x0 kind=0 len=4 data=0a000000 at=366110000 pc=0x8000086a icount=36611
+link msg0 tx time=386210000 key=0xb flags=0x0 kind=0 len=4 data=0b000000 pc=0x80000880 icount=36621
+link msg0 rx time=406300000 key=0xc flags=0x0 kind=0 len=4 data=0c000000 at=406300000 pc=0x8000086a icount=40630
+link msg0 tx time=426400000 key=0xd flags=0x0 kind=0 len=4 data=0d000000 pc=0x80000880 icount=40640
+link msg0 rx time=446490000 key=0xe flags=0x0 kind=0 len=4 data=0e000000 at=446490000 pc=0x8000086a icount=44649
+link msg0 tx time=466590000 key=0xf flags=0x0 kind=0 len=4 data=0f000000 pc=0x80000880 icount=44659
+link msg0 rx time=486680000 key=0x10 flags=0x0 kind=0 len=4 data=10000000 at=486680000 pc=0x8000086a icount=48668
+link msg0 tx time=506780000 key=0x11 flags=0x0 kind=0 len=4 data=11000000 pc=0x80000880 icount=48678
+link msg0 rx time=526870000 key=0x12 flags=0x0 kind=0 len=4 data=12000000 at=526870000 pc=0x8000086a icount=52687
+link msg0 tx time=546970000 key=0x13 flags=0x0 kind=0 len=4 data=13000000 pc=0x80000880 icount=52697
+link msg0 rx time=567060000 key=0x14 flags=0x0 kind=0 len=4 data=14000000 at=567060000 pc=0x8000086a icount=56706
+link msg0 tx time=587160000 key=0x15 flags=0x0 kind=0 len=4 data=15000000 pc=0x80000880 icount=56716
+link msg0 rx time=607250000 key=0x16 flags=0x0 kind=0 len=4 data=16000000 at=607250000 pc=0x8000086a icount=60725
+link msg0 tx time=627350000 key=0x17 flags=0x0 kind=0 len=4 data=17000000 pc=0x80000880 icount=60735
+link msg0 rx time=647440000 key=0x18 flags=0x0 kind=0 len=4 data=18000000 at=647440000 pc=0x8000086a icount=64744
+link msg0 tx time=667540000 key=0x19 flags=0x0 kind=0 len=4 data=19000000 pc=0x80000880 icount=64754
+link msg0 rx time=687630000 key=0x1a flags=0x0 kind=0 len=4 data=1a000000 at=687630000 pc=0x8000086a icount=68763
+link msg0 tx time=707730000 key=0x1b flags=0x0 kind=0 len=4 data=1b000000 pc=0x80000880 icount=68773
+link msg0 rx time=727820000 key=0x1c flags=0x0 kind=0 len=4 data=1c000000 at=727820000 pc=0x8000086a icount=72782
+link msg0 tx time=747920000 key=0x1d flags=0x0 kind=0 len=4 data=1d000000 pc=0x80000880 icount=72792
+link msg0 rx time=768010000 key=0x1e flags=0x0 kind=0 len=4 data=1e000000 at=768010000 pc=0x8000086a icount=76801
+link msg0 tx time=788110000 key=0x1f flags=0x0 kind=0 len=4 data=1f000000 pc=0x80000880 icount=76811
+link msg0 rx time=808200000 key=0x20 flags=0x0 kind=0 len=4 data=20000000 at=808200000 pc=0x8000086a icount=80820
+link msg0 tx time=828300000 key=0x21 flags=0x0 kind=0 len=4 data=21000000 pc=0x80000880 icount=80830
+link msg0 rx time=848390000 key=0x22 flags=0x0 kind=0 len=4 data=22000000 at=848390000 pc=0x8000086a icount=84839
+link msg0 tx time=868490000 key=0x23 flags=0x0 kind=0 len=4 data=23000000 pc=0x80000880 icount=84849
+link msg0 rx time=888580000 key=0x24 flags=0x0 kind=0 len=4 data=24000000 at=888580000 pc=0x8000086a icount=88858
+link msg0 tx time=908680000 key=0x25 flags=0x0 kind=0 len=4 data=25000000 pc=0x80000880 icount=88868
+link msg0 rx time=928770000 key=0x26 flags=0x0 kind=0 len=4 data=26000000 at=928770000 pc=0x8000086a icount=92877
+link msg0 tx time=948870000 key=0x27 flags=0x0 kind=0 len=4 data=27000000 pc=0x80000880 icount=92887
+link msg0 rx time=968960000 key=0x28 flags=0x0 kind=0 len=4 data=28000000 at=968960000 pc=0x8000086a icount=96896
+link msg0 tx time=989060000 key=0x29 flags=0x0 kind=0 len=4 data=29000000 pc=0x80000880 icount=96906
+link msg0 rx time=1009150000 key=0x2a flags=0x0 kind=0 len=4 data=2a000000 at=1009150000 pc=0x8000086a icount=100915
+link msg0 tx time=1029250000 key=0x2b flags=0x0 kind=0 len=4 data=2b000000 pc=0x80000880 icount=100925
+link msg0 rx time=1049340000 key=0x2c flags=0x0 kind=0 len=4 data=2c000000 at=1049340000 pc=0x8000086a icount=104934
+link msg0 tx time=1069440000 key=0x2d flags=0x0 kind=0 len=4 data=2d000000 pc=0x80000880 icount=104944
+link msg0 rx time=1089530000 key=0x2e flags=0x0 kind=0 len=4 data=2e000000 at=1089530000 pc=0x8000086a icount=108953
+link msg0 tx time=1109630000 key=0x2f flags=0x0 kind=0 len=4 data=2f000000 pc=0x80000880 icount=108963
+link msg0 rx time=1129720000 key=0x30 flags=0x0 kind=0 len=4 data=30000000 at=1129720000 pc=0x8000086a icount=112972
+link msg0 tx time=1149820000 key=0x31 flags=0x0 kind=0 len=4 data=31000000 pc=0x80000880 icount=112982
+link msg0 rx time=1169910000 key=0x32 flags=0x0 kind=0 len=4 data=32000000 at=1169910000 pc=0x8000086a icount=116991
+link msg0 tx time=1190010000 key=0x33 flags=0x0 kind=0 len=4 data=33000000 pc=0x80000880 icount=117001
+link msg0 rx time=1210100000 key=0x34 flags=0x0 kind=0 len=4 data=34000000 at=1210100000 pc=0x8000086a icount=121010
+link msg0 tx time=1230200000 key=0x35 flags=0x0 kind=0 len=4 data=35000000 pc=0x80000880 icount=121020
+link msg0 rx time=1250290000 key=0x36 flags=0x0 kind=0 len=4 data=36000000 at=1250290000 pc=0x8000086a icount=125029
+link msg0 tx time=1270390000 key=0x37 flags=0x0 kind=0 len=4 data=37000000 pc=0x80000880 icount=125039
+link msg0 rx time=1290480000 key=0x38 flags=0x0 kind=0 len=4 data=38000000 at=1290480000 pc=0x8000086a icount=129048
+link msg0 tx time=1310580000 key=0x39 flags=0x0 kind=0 len=4 data=39000000 pc=0x80000880 icount=129058
+link msg0 rx time=1330670000 key=0x3a flags=0x0 kind=0 len=4 data=3a000000 at=1330670000 pc=0x8000086a icount=133067
+link msg0 tx time=1350770000 key=0x3b flags=0x0 kind=0 len=4 data=3b000000 pc=0x80000880 icount=133077
+link msg0 rx time=1370860000 key=0x3c flags=0x0 kind=0 len=4 data=3c000000 at=1370860000 pc=0x8000086a icount=137086
+link msg0 tx time=1390960000 key=0x3d flags=0x0 kind=0 len=4 data=3d000000 pc=0x80000880 icount=137096
+link msg0 rx time=1411050000 key=0x3e flags=0x0 kind=0 len=4 data=3e000000 at=1411050000 pc=0x8000086a icount=141105
+link msg0 tx time=1431150000 key=0x3f flags=0x0 kind=0 len=4 data=3f000000 pc=0x80000880 icount=141115
+link msg0 rx time=1451240000 key=0x40 flags=0x0 kind=0 len=4 data=40000000 at=1451240000 pc=0x8000086a icount=145124
+link msg0 tx time=1471340000 key=0x41 flags=0x0 kind=0 len=4 data=41000000 pc=0x80000880 icount=145134
+link msg0 rx time=1491430000 key=0x42 flags=0x0 kind=0 len=4 data=42000000 at=1491430000 pc=0x8000086a icount=149143
+link msg0 tx time=1511530000 key=0x43 flags=0x0 kind=0 len=4 data=43000000 pc=0x80000880 icount=149153
+link msg0 rx time=1531620000 key=0x44 flags=0x0 kind=0 len=4 data=44000000 at=1531620000 pc=0x8000086a icount=153162
+link msg0 tx time=1551720000 key=0x45 flags=0x0 kind=0 len=4 data=45000000 pc=0x80000880 icount=153172
+link msg0 rx time=1571810000 key=0x46 flags=0x0 kind=0 len=4 data=46000000 at=1571810000 pc=0x8000086a icount=157181
+link msg0 tx time=1591910000 key=0x47 flags=0x0 kind=0 len=4 data=47000000 pc=0x80000880 icount=157191
+link msg0 rx time=1612000000 key=0x48 flags=0x0 kind=0 len=4 data=48000000 at=1612000000 pc=0x8000086a icount=161200
+link msg0 tx time=1632100000 key=0x49 flags=0x0 kind=0 len=4 data=49000000 pc=0x80000880 icount=161210
+link msg0 rx time=1652190000 key=0x4a flags=0x0 kind=0 len=4 data=4a000000 at=1652190000 pc=0x8000086a icount=165219
+link msg0 tx time=1672290000 key=0x4b flags=0x0 kind=0 len=4 data=4b000000 pc=0x80000880 icount=165229
+link msg0 rx time=1692380000 key=0x4c flags=0x0 kind=0 len=4 data=4c000000 at=1692380000 pc=0x8000086a icount=169238
+link msg0 tx time=1712480000 key=0x4d flags=0x0 kind=0 len=4 data=4d000000 pc=0x80000880 icount=169248
+link msg0 rx time=1732570000 key=0x4e flags=0x0 kind=0 len=4 data=4e000000 at=1732570000 pc=0x8000086a icount=173257
+link msg0 tx time=1752670000 key=0x4f flags=0x0 kind=0 len=4 data=4f000000 pc=0x80000880 icount=173267
+link msg0 rx time=1772760000 key=0x50 flags=0x0 kind=0 len=4 data=50000000 at=1772760000 pc=0x8000086a icount=177276
+link msg0 tx time=1792860000 key=0x51 flags=0x0 kind=0 len=4 data=51000000 pc=0x80000880 icount=177286
+link msg0 rx time=1812950000 key=0x52 flags=0x0 kind=0 len=4 data=52000000 at=1812950000 pc=0x8000086a icount=181295
+link msg0 tx time=1833050000 key=0x53 flags=0x0 kind=0 len=4 data=53000000 pc=0x80000880 icount=181305
+link msg0 rx time=1853140000 key=0x54 flags=0x0 kind=0 len=4 data=54000000 at=1853140000 pc=0x8000086a icount=185314
+link msg0 tx time=1873240000 key=0x55 flags=0x0 kind=0 len=4 data=55000000 pc=0x80000880 icount=185324
+link msg0 rx time=1893330000 key=0x56 flags=0x0 kind=0 len=4 data=56000000 at=1893330000 pc=0x8000086a icount=189333
+link msg0 tx time=1913430000 key=0x57 flags=0x0 kind=0 len=4 data=57000000 pc=0x80000880 icount=189343
+link msg0 rx time=1933520000 key=0x58 flags=0x0 kind=0 len=4 data=58000000 at=1933520000 pc=0x8000086a icount=193352
+link msg0 tx time=1953620000 key=0x59 flags=0x0 kind=0 len=4 data=59000000 pc=0x80000880 icount=193362
+link msg0 rx time=1973710000 key=0x5a flags=0x0 kind=0 len=4 data=5a000000 at=1973710000 pc=0x8000086a icount=197371
+link msg0 tx time=1993810000 key=0x5b flags=0x0 kind=0 len=4 data=5b000000 pc=0x80000880 icount=197381
+link msg0 rx time=2013900000 key=0x5c flags=0x0 kind=0 len=4 data=5c000000 at=2013900000 pc=0x8000086a icount=201390
+link msg0 tx time=2034000000 key=0x5d flags=0x0 kind=0 len=4 data=5d000000 pc=0x80000880 icount=201400
+link msg0 rx time=2054090000 key=0x5e flags=0x0 kind=0 len=4 data=5e000000 at=2054090000 pc=0x8000086a icount=205409
+link msg0 tx time=2074190000 key=0x5f flags=0x0 kind=0 len=4 data=5f000000 pc=0x80000880 icount=205419
+link msg0 rx time=2094280000 key=0x60 flags=0x0 kind=0 len=4 data=60000000 at=2094280000 pc=0x8000086a icount=209428
+link msg0 tx time=2114380000 key=0x61 flags=0x0 kind=0 len=4 data=61000000 pc=0x80000880 icount=209438
+link msg0 rx time=2134470000 key=0x62 flags=0x0 kind=0 len=4 data=62000000 at=2134470000 pc=0x8000086a icount=213447
+link msg0 tx time=2154570000 key=0x63 flags=0x0 kind=0 len=4 data=63000000 pc=0x80000880 icount=213457
+link msg0 rx time=2174660000 key=0x64 flags=0x0 kind=0 len=4 data=64000000 at=2174660000 pc=0x8000086a icount=217466
+== words b console
+== words b runner
+uam-run: stop requested (status 0) at pc=0x80000044 after 217487 instructions
+pc=80000044 priv=3 icount=217487
+zero=00000000  ra  =8000003c  sp  =80008270  gp  =00000000
+tp  =00000000  t0  =00100000  t1  =800011b0  t2  =00000000
+s0  =00000000  s1  =00000000  a0  =00005555  a1  =00000066
+a2  =00000064  a3  =00000065  a4  =10010004  a5  =00000064
+a6  =10010000  a7  =80001158  s2  =00000000  s3  =00000000
+s4  =00000000  s5  =00000000  s6  =00000000  s7  =00000000
+s8  =00000000  s9  =00000000  s10 =00000000  s11 =00000000
+t3  =80001140  t4  =00000000  t5  =800010c0  t6  =10001000
+mstatus=00001800 mie=00000800 mip=00000000 mtvec=8000004c
+mepc=00000000 mcause=00000000 mtval=00000000
+== frames a exit 0
+== frames a trace
+link p0 tx time=197690000 key=0x0 flags=0x0 kind=0 len=17 data=ffffffffffff02000064000188b50000.. pc=0x800003ca icount=14769
+link p0 rx time=251390000 key=0x0 flags=0x0 kind=0 len=17 data=ffffffffffff02000064000288b50100.. at=251390000 pc=0x80000762 icount=14908
+link p0 tx time=305090000 key=0x0 flags=0x0 kind=0 len=17 data=ffffffffffff02000064000188b50200.. pc=0x800003ca icount=15278
+link p0 rx time=358790000 key=0x0 flags=0x0 kind=0 len=17 data=ffffffffffff02000064000288b50300.. at=358790000 pc=0x80000762 icount=15406
+link p0 tx time=412490000 key=0x0 flags=0x0 kind=0 len=17 data=ffffffffffff02000064000188b50400.. pc=0x800003ca icount=15776
+link p0 rx time=466190000 key=0x0 flags=0x0 kind=0 len=17 data=ffffffffffff02000064000288b50500.. at=466190000 pc=0x80000762 icount=15904
+link p0 tx time=519890000 key=0x0 flags=0x0 kind=0 len=17 data=ffffffffffff02000064000188b50600.. pc=0x800003ca icount=16274
+link p0 rx time=573590000 key=0x0 flags=0x0 kind=0 len=17 data=ffffffffffff02000064000288b50700.. at=573590000 pc=0x80000762 icount=16402
+link p0 tx time=627290000 key=0x0 flags=0x0 kind=0 len=17 data=ffffffffffff02000064000188b50800.. pc=0x800003ca icount=16772
+link p0 rx time=680990000 key=0x0 flags=0x0 kind=0 len=17 data=ffffffffffff02000064000288b50900.. at=680990000 pc=0x80000762 icount=16900
+link p0 tx time=734690000 key=0x0 flags=0x0 kind=0 len=17 data=ffffffffffff02000064000188b50a00.. pc=0x800003ca icount=17270
+link p0 rx time=788390000 key=0x0 flags=0x0 kind=0 len=17 data=ffffffffffff02000064000288b50b00.. at=788390000 pc=0x80000762 icount=17398
+link p0 tx time=842090000 key=0x0 flags=0x0 kind=0 len=17 data=ffffffffffff02000064000188b50c00.. pc=0x800003ca icount=17768
+link p0 rx time=895790000 key=0x0 flags=0x0 kind=0 len=17 data=ffffffffffff02000064000288b50d00.. at=895790000 pc=0x80000762 icount=17896
+link p0 tx time=949490000 key=0x0 flags=0x0 kind=0 len=17 data=ffffffffffff02000064000188b50e00.. pc=0x800003ca icount=18266
+link p0 rx time=1003190000 key=0x0 flags=0x0 kind=0 len=17 data=ffffffffffff02000064000288b50f00.. at=1003190000 pc=0x80000762 icount=18394
+link p0 tx time=1056890000 key=0x0 flags=0x0 kind=0 len=17 data=ffffffffffff02000064000188b51000.. pc=0x800003ca icount=18764
+link p0 rx time=1110590000 key=0x0 flags=0x0 kind=0 len=17 data=ffffffffffff02000064000288b51100.. at=1110590000 pc=0x80000762 icount=18892
+link p0 tx time=1164290000 key=0x0 flags=0x0 kind=0 len=17 data=ffffffffffff02000064000188b51200.. pc=0x800003ca icount=19262
+link p0 rx time=1217990000 key=0x0 flags=0x0 kind=0 len=17 data=ffffffffffff02000064000288b51300.. at=1217990000 pc=0x80000762 icount=19390
+link p0 tx time=1271690000 key=0x0 flags=0x0 kind=0 len=17 data=ffffffffffff02000064000188b51400.. pc=0x800003ca icount=19760
+link p0 rx time=1325390000 key=0x0 flags=0x0 kind=0 len=17 data=ffffffffffff02000064000288b51500.. at=1325390000 pc=0x80000762 icount=19888
+link p0 tx time=1379090000 key=0x0 flags=0x0 kind=0 len=17 data=ffffffffffff02000064000188b51600.. pc=0x800003ca icount=20258
+link p0 rx time=1432790000 key=0x0 flags=0x0 kind=0 len=17 data=ffffffffffff02000064000288b51700.. at=1432790000 pc=0x80000762 icount=20386
+link p0 tx time=1486490000 key=0x0 flags=0x0 kind=0 len=17 data=ffffffffffff02000064000188b51800.. pc=0x800003ca icount=20756
+link p0 rx time=1540190000 key=0x0 flags=0x0 kind=0 len=17 data=ffffffffffff02000064000288b51900.. at=1540190000 pc=0x80000762 icount=20884
+link p0 tx time=1593890000 key=0x0 flags=0x0 kind=0 len=17 data=ffffffffffff02000064000188b51a00.. pc=0x800003ca icount=21254
+link p0 rx time=1647590000 key=0x0 flags=0x0 kind=0 len=17 data=ffffffffffff02000064000288b51b00.. at=1647590000 pc=0x80000762 icount=21382
+link p0 tx time=1701290000 key=0x0 flags=0x0 kind=0 len=17 data=ffffffffffff02000064000188b51c00.. pc=0x800003ca icount=21752
+link p0 rx time=1754990000 key=0x0 flags=0x0 kind=0 len=17 data=ffffffffffff02000064000288b51d00.. at=1754990000 pc=0x80000762 icount=21880
+link p0 tx time=1808690000 key=0x0 flags=0x0 kind=0 len=17 data=ffffffffffff02000064000188b51e00.. pc=0x800003ca icount=22250
+link p0 rx time=1862390000 key=0x0 flags=0x0 kind=0 len=17 data=ffffffffffff02000064000288b51f00.. at=1862390000 pc=0x80000762 icount=22378
+link p0 tx time=1916090000 key=0x0 flags=0x0 kind=0 len=17 data=ffffffffffff02000064000188b52000.. pc=0x800003ca icount=22748
+link p0 rx time=1969790000 key=0x0 flags=0x0 kind=0 len=17 data=ffffffffffff02000064000288b52100.. at=1969790000 pc=0x80000762 icount=22876
+link p0 tx time=2023490000 key=0x0 flags=0x0 kind=0 len=17 data=ffffffffffff02000064000188b52200.. pc=0x800003ca icount=23246
+link p0 rx time=2077190000 key=0x0 flags=0x0 kind=0 len=17 data=ffffffffffff02000064000288b52300.. at=2077190000 pc=0x80000762 icount=23374
+link p0 tx time=2130890000 key=0x0 flags=0x0 kind=0 len=17 data=ffffffffffff02000064000188b52400.. pc=0x800003ca icount=23744
+link p0 rx time=2184590000 key=0x0 flags=0x0 kind=0 len=17 data=ffffffffffff02000064000288b52500.. at=2184590000 pc=0x80000762 icount=23872
+link p0 tx time=2238290000 key=0x0 flags=0x0 kind=0 len=17 data=ffffffffffff02000064000188b52600.. pc=0x800003ca icount=24242
+link p0 rx time=2291990000 key=0x0 flags=0x0 kind=0 len=17 data=ffffffffffff02000064000288b52700.. at=2291990000 pc=0x80000762 icount=24370
+link p0 tx time=2345690000 key=0x0 flags=0x0 kind=0 len=17 data=ffffffffffff02000064000188b52800.. pc=0x800003ca icount=24740
+link p0 rx time=2399390000 key=0x0 flags=0x0 kind=0 len=17 data=ffffffffffff02000064000288b52900.. at=2399390000 pc=0x80000762 icount=24868
+link p0 tx time=2453090000 key=0x0 flags=0x0 kind=0 len=17 data=ffffffffffff02000064000188b52a00.. pc=0x800003ca icount=25238
+link p0 rx time=2506790000 key=0x0 flags=0x0 kind=0 len=17 data=ffffffffffff02000064000288b52b00.. at=2506790000 pc=0x80000762 icount=25366
+link p0 tx time=2560490000 key=0x0 flags=0x0 kind=0 len=17 data=ffffffffffff02000064000188b52c00.. pc=0x800003ca icount=25736
+link p0 rx time=2614190000 key=0x0 flags=0x0 kind=0 len=17 data=ffffffffffff02000064000288b52d00.. at=2614190000 pc=0x80000762 icount=25864
+link p0 tx time=2667890000 key=0x0 flags=0x0 kind=0 len=17 data=ffffffffffff02000064000188b52e00.. pc=0x800003ca icount=26234
+link p0 rx time=2721590000 key=0x0 flags=0x0 kind=0 len=17 data=ffffffffffff02000064000288b52f00.. at=2721590000 pc=0x80000762 icount=26362
+link p0 tx time=2775290000 key=0x0 flags=0x0 kind=0 len=17 data=ffffffffffff02000064000188b53000.. pc=0x800003ca icount=26732
+link p0 rx time=2828990000 key=0x0 flags=0x0 kind=0 len=17 data=ffffffffffff02000064000288b53100.. at=2828990000 pc=0x80000762 icount=26860
+link p0 tx time=2882690000 key=0x0 flags=0x0 kind=0 len=17 data=ffffffffffff02000064000188b53200.. pc=0x800003ca icount=27230
+link p0 rx time=2936390000 key=0x0 flags=0x0 kind=0 len=17 data=ffffffffffff02000064000288b53300.. at=2936390000 pc=0x80000762 icount=27358
+link p0 tx time=2990090000 key=0x0 flags=0x0 kind=0 len=17 data=ffffffffffff02000064000188b53400.. pc=0x800003ca icount=27728
+link p0 rx time=3043790000 key=0x0 flags=0x0 kind=0 len=17 data=ffffffffffff02000064000288b53500.. at=3043790000 pc=0x80000762 icount=27856
+link p0 tx time=3097490000 key=0x0 flags=0x0 kind=0 len=17 data=ffffffffffff02000064000188b53600.. pc=0x800003ca icount=28226
+link p0 rx time=3151190000 key=0x0 flags=0x0 kind=0 len=17 data=ffffffffffff02000064000288b53700.. at=3151190000 pc=0x80000762 icount=28354
+link p0 tx time=3204890000 key=0x0 flags=0x0 kind=0 len=17 data=ffffffffffff02000064000188b53800.. pc=0x800003ca icount=28724
+link p0 rx time=3258590000 key=0x0 flags=0x0 kind=0 len=17 data=ffffffffffff02000064000288b53900.. at=3258590000 pc=0x80000762 icount=28852
+link p0 tx time=3312290000 key=0x0 flags=0x0 kind=0 len=17 data=ffffffffffff02000064000188b53a00.. pc=0x800003ca icount=29222
+link p0 rx time=3365990000 key=0x0 flags=0x0 kind=0 len=17 data=ffffffffffff02000064000288b53b00.. at=3365990000 pc=0x80000762 icount=29350
+link p0 tx time=3419690000 key=0x0 flags=0x0 kind=0 len=17 data=ffffffffffff02000064000188b53c00.. pc=0x800003ca icount=29720
+link p0 rx time=3473390000 key=0x0 flags=0x0 kind=0 len=17 data=ffffffffffff02000064000288b53d00.. at=3473390000 pc=0x80000762 icount=29848
+link p0 tx time=3527090000 key=0x0 flags=0x0 kind=0 len=17 data=ffffffffffff02000064000188b53e00.. pc=0x800003ca icount=30218
+link p0 rx time=3580790000 key=0x0 flags=0x0 kind=0 len=17 data=ffffffffffff02000064000288b53f00.. at=3580790000 pc=0x80000762 icount=30346
+link p0 tx time=3634490000 key=0x0 flags=0x0 kind=0 len=17 data=ffffffffffff02000064000188b54000.. pc=0x800003ca icount=30716
+link p0 rx time=3688190000 key=0x0 flags=0x0 kind=0 len=17 data=ffffffffffff02000064000288b54100.. at=3688190000 pc=0x80000762 icount=30844
+link p0 tx time=3741890000 key=0x0 flags=0x0 kind=0 len=17 data=ffffffffffff02000064000188b54200.. pc=0x800003ca icount=31214
+link p0 rx time=3795590000 key=0x0 flags=0x0 kind=0 len=17 data=ffffffffffff02000064000288b54300.. at=3795590000 pc=0x80000762 icount=31342
+link p0 tx time=3849290000 key=0x0 flags=0x0 kind=0 len=17 data=ffffffffffff02000064000188b54400.. pc=0x800003ca icount=31712
+link p0 rx time=3902990000 key=0x0 flags=0x0 kind=0 len=17 data=ffffffffffff02000064000288b54500.. at=3902990000 pc=0x80000762 icount=31840
+link p0 tx time=3956690000 key=0x0 flags=0x0 kind=0 len=17 data=ffffffffffff02000064000188b54600.. pc=0x800003ca icount=32210
+link p0 rx time=4010390000 key=0x0 flags=0x0 kind=0 len=17 data=ffffffffffff02000064000288b54700.. at=4010390000 pc=0x80000762 icount=32338
+link p0 tx time=4064090000 key=0x0 flags=0x0 kind=0 len=17 data=ffffffffffff02000064000188b54800.. pc=0x800003ca icount=32708
+link p0 rx time=4117790000 key=0x0 flags=0x0 kind=0 len=17 data=ffffffffffff02000064000288b54900.. at=4117790000 pc=0x80000762 icount=32836
+link p0 tx time=4171490000 key=0x0 flags=0x0 kind=0 len=17 data=ffffffffffff02000064000188b54a00.. pc=0x800003ca icount=33206
+link p0 rx time=4225190000 key=0x0 flags=0x0 kind=0 len=17 data=ffffffffffff02000064000288b54b00.. at=4225190000 pc=0x80000762 icount=33334
+link p0 tx time=4278890000 key=0x0 flags=0x0 kind=0 len=17 data=ffffffffffff02000064000188b54c00.. pc=0x800003ca icount=33704
+link p0 rx time=4332590000 key=0x0 flags=0x0 kind=0 len=17 data=ffffffffffff02000064000288b54d00.. at=4332590000 pc=0x80000762 icount=33832
+link p0 tx time=4386290000 key=0x0 flags=0x0 kind=0 len=17 data=ffffffffffff02000064000188b54e00.. pc=0x800003ca icount=34202
+link p0 rx time=4439990000 key=0x0 flags=0x0 kind=0 len=17 data=ffffffffffff02000064000288b54f00.. at=4439990000 pc=0x80000762 icount=34330
+link p0 tx time=4493690000 key=0x0 flags=0x0 kind=0 len=17 data=ffffffffffff02000064000188b55000.. pc=0x800003ca icount=34700
+link p0 rx time=4547390000 key=0x0 flags=0x0 kind=0 len=17 data=ffffffffffff02000064000288b55100.. at=4547390000 pc=0x80000762 icount=34828
+link p0 tx time=4601090000 key=0x0 flags=0x0 kind=0 len=17 data=ffffffffffff02000064000188b55200.. pc=0x800003ca icount=35198
+link p0 rx time=4654790000 key=0x0 flags=0x0 kind=0 len=17 data=ffffffffffff02000064000288b55300.. at=4654790000 pc=0x80000762 icount=35326
+link p0 tx time=4708490000 key=0x0 flags=0x0 kind=0 len=17 data=ffffffffffff02000064000188b55400.. pc=0x800003ca icount=35696
+link p0 rx time=4762190000 key=0x0 flags=0x0 kind=0 len=17 data=ffffffffffff02000064000288b55500.. at=4762190000 pc=0x80000762 icount=35824
+link p0 tx time=4815890000 key=0x0 flags=0x0 kind=0 len=17 data=ffffffffffff02000064000188b55600.. pc=0x800003ca icount=36194
+link p0 rx time=4869590000 key=0x0 flags=0x0 kind=0 len=17 data=ffffffffffff02000064000288b55700.. at=4869590000 pc=0x80000762 icount=36322
+link p0 tx time=4923290000 key=0x0 flags=0x0 kind=0 len=17 data=ffffffffffff02000064000188b55800.. pc=0x800003ca icount=36692
+link p0 rx time=4976990000 key=0x0 flags=0x0 kind=0 len=17 data=ffffffffffff02000064000288b55900.. at=4976990000 pc=0x80000762 icount=36820
+link p0 tx time=5030690000 key=0x0 flags=0x0 kind=0 len=17 data=ffffffffffff02000064000188b55a00.. pc=0x800003ca icount=37190
+link p0 rx time=5084390000 key=0x0 flags=0x0 kind=0 len=17 data=ffffffffffff02000064000288b55b00.. at=5084390000 pc=0x80000762 icount=37318
+link p0 tx time=5138090000 key=0x0 flags=0x0 kind=0 len=17 data=ffffffffffff02000064000188b55c00.. pc=0x800003ca icount=37688
+link p0 rx time=5191790000 key=0x0 flags=0x0 kind=0 len=17 data=ffffffffffff02000064000288b55d00.. at=5191790000 pc=0x80000762 icount=37816
+link p0 tx time=5245490000 key=0x0 flags=0x0 kind=0 len=17 data=ffffffffffff02000064000188b55e00.. pc=0x800003ca icount=38186
+link p0 rx time=5299190000 key=0x0 flags=0x0 kind=0 len=17 data=ffffffffffff02000064000288b55f00.. at=5299190000 pc=0x80000762 icount=38314
+link p0 tx time=5352890000 key=0x0 flags=0x0 kind=0 len=17 data=ffffffffffff02000064000188b56000.. pc=0x800003ca icount=38684
+link p0 rx time=5406590000 key=0x0 flags=0x0 kind=0 len=17 data=ffffffffffff02000064000288b56100.. at=5406590000 pc=0x80000762 icount=38812
+link p0 tx time=5460290000 key=0x0 flags=0x0 kind=0 len=17 data=ffffffffffff02000064000188b56200.. pc=0x800003ca icount=39182
+link p0 rx time=5513990000 key=0x0 flags=0x0 kind=0 len=17 data=ffffffffffff02000064000288b56300.. at=5513990000 pc=0x80000762 icount=39310
+link p0 tx time=5567690000 key=0x0 flags=0x0 kind=0 len=17 data=ffffffffffff02000064000188b56400.. pc=0x800003ca icount=39680
+== frames a console
+linktest: PASS rounds=100 mtime=552262 irqs=101
+== frames a runner
+uam-run: stop requested (status 0) at pc=0x80000044 after 40484 instructions
+pc=80000044 priv=3 icount=40484
+zero=00000000  ra  =8000003c  sp  =80008270  gp  =00000000
+tp  =00000000  t0  =00100000  t1  =00000009  t2  =00000000
+s0  =00000000  s1  =00000000  a0  =00005555  a1  =0000000a
+a2  =10000000  a3  =0000000a  a4  =10000005  a5  =00000000
+a6  =0000000d  a7  =cccccccd  s2  =00000000  s3  =00000000
+s4  =00000000  s5  =00000000  s6  =00000000  s7  =00000000
+s8  =00000000  s9  =00000000  s10 =00000000  s11 =00000000
+t3  =80001140  t4  =00000000  t5  =800010c0  t6  =10001000
+mstatus=00001888 mie=00000800 mip=00000000 mtvec=8000004c
+mepc=800003cc mcause=8000000b mtval=00000000
+== frames b exit 0
+== frames b trace
+link p0 rx time=197690000 key=0x0 flags=0x0 kind=0 len=17 data=ffffffffffff02000064000188b50000.. at=197690000 pc=0x80000762 icount=14548
+link p0 tx time=251390000 key=0x0 flags=0x0 kind=0 len=17 data=ffffffffffff02000064000288b50100.. pc=0x800003ca icount=14918
+link p0 rx time=305090000 key=0x0 flags=0x0 kind=0 len=17 data=ffffffffffff02000064000188b50200.. at=305090000 pc=0x80000762 icount=15046
+link p0 tx time=358790000 key=0x0 flags=0x0 kind=0 len=17 data=ffffffffffff02000064000288b50300.. pc=0x800003ca icount=15416
+link p0 rx time=412490000 key=0x0 flags=0x0 kind=0 len=17 data=ffffffffffff02000064000188b50400.. at=412490000 pc=0x80000762 icount=15544
+link p0 tx time=466190000 key=0x0 flags=0x0 kind=0 len=17 data=ffffffffffff02000064000288b50500.. pc=0x800003ca icount=15914
+link p0 rx time=519890000 key=0x0 flags=0x0 kind=0 len=17 data=ffffffffffff02000064000188b50600.. at=519890000 pc=0x80000762 icount=16042
+link p0 tx time=573590000 key=0x0 flags=0x0 kind=0 len=17 data=ffffffffffff02000064000288b50700.. pc=0x800003ca icount=16412
+link p0 rx time=627290000 key=0x0 flags=0x0 kind=0 len=17 data=ffffffffffff02000064000188b50800.. at=627290000 pc=0x80000762 icount=16540
+link p0 tx time=680990000 key=0x0 flags=0x0 kind=0 len=17 data=ffffffffffff02000064000288b50900.. pc=0x800003ca icount=16910
+link p0 rx time=734690000 key=0x0 flags=0x0 kind=0 len=17 data=ffffffffffff02000064000188b50a00.. at=734690000 pc=0x80000762 icount=17038
+link p0 tx time=788390000 key=0x0 flags=0x0 kind=0 len=17 data=ffffffffffff02000064000288b50b00.. pc=0x800003ca icount=17408
+link p0 rx time=842090000 key=0x0 flags=0x0 kind=0 len=17 data=ffffffffffff02000064000188b50c00.. at=842090000 pc=0x80000762 icount=17536
+link p0 tx time=895790000 key=0x0 flags=0x0 kind=0 len=17 data=ffffffffffff02000064000288b50d00.. pc=0x800003ca icount=17906
+link p0 rx time=949490000 key=0x0 flags=0x0 kind=0 len=17 data=ffffffffffff02000064000188b50e00.. at=949490000 pc=0x80000762 icount=18034
+link p0 tx time=1003190000 key=0x0 flags=0x0 kind=0 len=17 data=ffffffffffff02000064000288b50f00.. pc=0x800003ca icount=18404
+link p0 rx time=1056890000 key=0x0 flags=0x0 kind=0 len=17 data=ffffffffffff02000064000188b51000.. at=1056890000 pc=0x80000762 icount=18532
+link p0 tx time=1110590000 key=0x0 flags=0x0 kind=0 len=17 data=ffffffffffff02000064000288b51100.. pc=0x800003ca icount=18902
+link p0 rx time=1164290000 key=0x0 flags=0x0 kind=0 len=17 data=ffffffffffff02000064000188b51200.. at=1164290000 pc=0x80000762 icount=19030
+link p0 tx time=1217990000 key=0x0 flags=0x0 kind=0 len=17 data=ffffffffffff02000064000288b51300.. pc=0x800003ca icount=19400
+link p0 rx time=1271690000 key=0x0 flags=0x0 kind=0 len=17 data=ffffffffffff02000064000188b51400.. at=1271690000 pc=0x80000762 icount=19528
+link p0 tx time=1325390000 key=0x0 flags=0x0 kind=0 len=17 data=ffffffffffff02000064000288b51500.. pc=0x800003ca icount=19898
+link p0 rx time=1379090000 key=0x0 flags=0x0 kind=0 len=17 data=ffffffffffff02000064000188b51600.. at=1379090000 pc=0x80000762 icount=20026
+link p0 tx time=1432790000 key=0x0 flags=0x0 kind=0 len=17 data=ffffffffffff02000064000288b51700.. pc=0x800003ca icount=20396
+link p0 rx time=1486490000 key=0x0 flags=0x0 kind=0 len=17 data=ffffffffffff02000064000188b51800.. at=1486490000 pc=0x80000762 icount=20524
+link p0 tx time=1540190000 key=0x0 flags=0x0 kind=0 len=17 data=ffffffffffff02000064000288b51900.. pc=0x800003ca icount=20894
+link p0 rx time=1593890000 key=0x0 flags=0x0 kind=0 len=17 data=ffffffffffff02000064000188b51a00.. at=1593890000 pc=0x80000762 icount=21022
+link p0 tx time=1647590000 key=0x0 flags=0x0 kind=0 len=17 data=ffffffffffff02000064000288b51b00.. pc=0x800003ca icount=21392
+link p0 rx time=1701290000 key=0x0 flags=0x0 kind=0 len=17 data=ffffffffffff02000064000188b51c00.. at=1701290000 pc=0x80000762 icount=21520
+link p0 tx time=1754990000 key=0x0 flags=0x0 kind=0 len=17 data=ffffffffffff02000064000288b51d00.. pc=0x800003ca icount=21890
+link p0 rx time=1808690000 key=0x0 flags=0x0 kind=0 len=17 data=ffffffffffff02000064000188b51e00.. at=1808690000 pc=0x80000762 icount=22018
+link p0 tx time=1862390000 key=0x0 flags=0x0 kind=0 len=17 data=ffffffffffff02000064000288b51f00.. pc=0x800003ca icount=22388
+link p0 rx time=1916090000 key=0x0 flags=0x0 kind=0 len=17 data=ffffffffffff02000064000188b52000.. at=1916090000 pc=0x80000762 icount=22516
+link p0 tx time=1969790000 key=0x0 flags=0x0 kind=0 len=17 data=ffffffffffff02000064000288b52100.. pc=0x800003ca icount=22886
+link p0 rx time=2023490000 key=0x0 flags=0x0 kind=0 len=17 data=ffffffffffff02000064000188b52200.. at=2023490000 pc=0x80000762 icount=23014
+link p0 tx time=2077190000 key=0x0 flags=0x0 kind=0 len=17 data=ffffffffffff02000064000288b52300.. pc=0x800003ca icount=23384
+link p0 rx time=2130890000 key=0x0 flags=0x0 kind=0 len=17 data=ffffffffffff02000064000188b52400.. at=2130890000 pc=0x80000762 icount=23512
+link p0 tx time=2184590000 key=0x0 flags=0x0 kind=0 len=17 data=ffffffffffff02000064000288b52500.. pc=0x800003ca icount=23882
+link p0 rx time=2238290000 key=0x0 flags=0x0 kind=0 len=17 data=ffffffffffff02000064000188b52600.. at=2238290000 pc=0x80000762 icount=24010
+link p0 tx time=2291990000 key=0x0 flags=0x0 kind=0 len=17 data=ffffffffffff02000064000288b52700.. pc=0x800003ca icount=24380
+link p0 rx time=2345690000 key=0x0 flags=0x0 kind=0 len=17 data=ffffffffffff02000064000188b52800.. at=2345690000 pc=0x80000762 icount=24508
+link p0 tx time=2399390000 key=0x0 flags=0x0 kind=0 len=17 data=ffffffffffff02000064000288b52900.. pc=0x800003ca icount=24878
+link p0 rx time=2453090000 key=0x0 flags=0x0 kind=0 len=17 data=ffffffffffff02000064000188b52a00.. at=2453090000 pc=0x80000762 icount=25006
+link p0 tx time=2506790000 key=0x0 flags=0x0 kind=0 len=17 data=ffffffffffff02000064000288b52b00.. pc=0x800003ca icount=25376
+link p0 rx time=2560490000 key=0x0 flags=0x0 kind=0 len=17 data=ffffffffffff02000064000188b52c00.. at=2560490000 pc=0x80000762 icount=25504
+link p0 tx time=2614190000 key=0x0 flags=0x0 kind=0 len=17 data=ffffffffffff02000064000288b52d00.. pc=0x800003ca icount=25874
+link p0 rx time=2667890000 key=0x0 flags=0x0 kind=0 len=17 data=ffffffffffff02000064000188b52e00.. at=2667890000 pc=0x80000762 icount=26002
+link p0 tx time=2721590000 key=0x0 flags=0x0 kind=0 len=17 data=ffffffffffff02000064000288b52f00.. pc=0x800003ca icount=26372
+link p0 rx time=2775290000 key=0x0 flags=0x0 kind=0 len=17 data=ffffffffffff02000064000188b53000.. at=2775290000 pc=0x80000762 icount=26500
+link p0 tx time=2828990000 key=0x0 flags=0x0 kind=0 len=17 data=ffffffffffff02000064000288b53100.. pc=0x800003ca icount=26870
+link p0 rx time=2882690000 key=0x0 flags=0x0 kind=0 len=17 data=ffffffffffff02000064000188b53200.. at=2882690000 pc=0x80000762 icount=26998
+link p0 tx time=2936390000 key=0x0 flags=0x0 kind=0 len=17 data=ffffffffffff02000064000288b53300.. pc=0x800003ca icount=27368
+link p0 rx time=2990090000 key=0x0 flags=0x0 kind=0 len=17 data=ffffffffffff02000064000188b53400.. at=2990090000 pc=0x80000762 icount=27496
+link p0 tx time=3043790000 key=0x0 flags=0x0 kind=0 len=17 data=ffffffffffff02000064000288b53500.. pc=0x800003ca icount=27866
+link p0 rx time=3097490000 key=0x0 flags=0x0 kind=0 len=17 data=ffffffffffff02000064000188b53600.. at=3097490000 pc=0x80000762 icount=27994
+link p0 tx time=3151190000 key=0x0 flags=0x0 kind=0 len=17 data=ffffffffffff02000064000288b53700.. pc=0x800003ca icount=28364
+link p0 rx time=3204890000 key=0x0 flags=0x0 kind=0 len=17 data=ffffffffffff02000064000188b53800.. at=3204890000 pc=0x80000762 icount=28492
+link p0 tx time=3258590000 key=0x0 flags=0x0 kind=0 len=17 data=ffffffffffff02000064000288b53900.. pc=0x800003ca icount=28862
+link p0 rx time=3312290000 key=0x0 flags=0x0 kind=0 len=17 data=ffffffffffff02000064000188b53a00.. at=3312290000 pc=0x80000762 icount=28990
+link p0 tx time=3365990000 key=0x0 flags=0x0 kind=0 len=17 data=ffffffffffff02000064000288b53b00.. pc=0x800003ca icount=29360
+link p0 rx time=3419690000 key=0x0 flags=0x0 kind=0 len=17 data=ffffffffffff02000064000188b53c00.. at=3419690000 pc=0x80000762 icount=29488
+link p0 tx time=3473390000 key=0x0 flags=0x0 kind=0 len=17 data=ffffffffffff02000064000288b53d00.. pc=0x800003ca icount=29858
+link p0 rx time=3527090000 key=0x0 flags=0x0 kind=0 len=17 data=ffffffffffff02000064000188b53e00.. at=3527090000 pc=0x80000762 icount=29986
+link p0 tx time=3580790000 key=0x0 flags=0x0 kind=0 len=17 data=ffffffffffff02000064000288b53f00.. pc=0x800003ca icount=30356
+link p0 rx time=3634490000 key=0x0 flags=0x0 kind=0 len=17 data=ffffffffffff02000064000188b54000.. at=3634490000 pc=0x80000762 icount=30484
+link p0 tx time=3688190000 key=0x0 flags=0x0 kind=0 len=17 data=ffffffffffff02000064000288b54100.. pc=0x800003ca icount=30854
+link p0 rx time=3741890000 key=0x0 flags=0x0 kind=0 len=17 data=ffffffffffff02000064000188b54200.. at=3741890000 pc=0x80000762 icount=30982
+link p0 tx time=3795590000 key=0x0 flags=0x0 kind=0 len=17 data=ffffffffffff02000064000288b54300.. pc=0x800003ca icount=31352
+link p0 rx time=3849290000 key=0x0 flags=0x0 kind=0 len=17 data=ffffffffffff02000064000188b54400.. at=3849290000 pc=0x80000762 icount=31480
+link p0 tx time=3902990000 key=0x0 flags=0x0 kind=0 len=17 data=ffffffffffff02000064000288b54500.. pc=0x800003ca icount=31850
+link p0 rx time=3956690000 key=0x0 flags=0x0 kind=0 len=17 data=ffffffffffff02000064000188b54600.. at=3956690000 pc=0x80000762 icount=31978
+link p0 tx time=4010390000 key=0x0 flags=0x0 kind=0 len=17 data=ffffffffffff02000064000288b54700.. pc=0x800003ca icount=32348
+link p0 rx time=4064090000 key=0x0 flags=0x0 kind=0 len=17 data=ffffffffffff02000064000188b54800.. at=4064090000 pc=0x80000762 icount=32476
+link p0 tx time=4117790000 key=0x0 flags=0x0 kind=0 len=17 data=ffffffffffff02000064000288b54900.. pc=0x800003ca icount=32846
+link p0 rx time=4171490000 key=0x0 flags=0x0 kind=0 len=17 data=ffffffffffff02000064000188b54a00.. at=4171490000 pc=0x80000762 icount=32974
+link p0 tx time=4225190000 key=0x0 flags=0x0 kind=0 len=17 data=ffffffffffff02000064000288b54b00.. pc=0x800003ca icount=33344
+link p0 rx time=4278890000 key=0x0 flags=0x0 kind=0 len=17 data=ffffffffffff02000064000188b54c00.. at=4278890000 pc=0x80000762 icount=33472
+link p0 tx time=4332590000 key=0x0 flags=0x0 kind=0 len=17 data=ffffffffffff02000064000288b54d00.. pc=0x800003ca icount=33842
+link p0 rx time=4386290000 key=0x0 flags=0x0 kind=0 len=17 data=ffffffffffff02000064000188b54e00.. at=4386290000 pc=0x80000762 icount=33970
+link p0 tx time=4439990000 key=0x0 flags=0x0 kind=0 len=17 data=ffffffffffff02000064000288b54f00.. pc=0x800003ca icount=34340
+link p0 rx time=4493690000 key=0x0 flags=0x0 kind=0 len=17 data=ffffffffffff02000064000188b55000.. at=4493690000 pc=0x80000762 icount=34468
+link p0 tx time=4547390000 key=0x0 flags=0x0 kind=0 len=17 data=ffffffffffff02000064000288b55100.. pc=0x800003ca icount=34838
+link p0 rx time=4601090000 key=0x0 flags=0x0 kind=0 len=17 data=ffffffffffff02000064000188b55200.. at=4601090000 pc=0x80000762 icount=34966
+link p0 tx time=4654790000 key=0x0 flags=0x0 kind=0 len=17 data=ffffffffffff02000064000288b55300.. pc=0x800003ca icount=35336
+link p0 rx time=4708490000 key=0x0 flags=0x0 kind=0 len=17 data=ffffffffffff02000064000188b55400.. at=4708490000 pc=0x80000762 icount=35464
+link p0 tx time=4762190000 key=0x0 flags=0x0 kind=0 len=17 data=ffffffffffff02000064000288b55500.. pc=0x800003ca icount=35834
+link p0 rx time=4815890000 key=0x0 flags=0x0 kind=0 len=17 data=ffffffffffff02000064000188b55600.. at=4815890000 pc=0x80000762 icount=35962
+link p0 tx time=4869590000 key=0x0 flags=0x0 kind=0 len=17 data=ffffffffffff02000064000288b55700.. pc=0x800003ca icount=36332
+link p0 rx time=4923290000 key=0x0 flags=0x0 kind=0 len=17 data=ffffffffffff02000064000188b55800.. at=4923290000 pc=0x80000762 icount=36460
+link p0 tx time=4976990000 key=0x0 flags=0x0 kind=0 len=17 data=ffffffffffff02000064000288b55900.. pc=0x800003ca icount=36830
+link p0 rx time=5030690000 key=0x0 flags=0x0 kind=0 len=17 data=ffffffffffff02000064000188b55a00.. at=5030690000 pc=0x80000762 icount=36958
+link p0 tx time=5084390000 key=0x0 flags=0x0 kind=0 len=17 data=ffffffffffff02000064000288b55b00.. pc=0x800003ca icount=37328
+link p0 rx time=5138090000 key=0x0 flags=0x0 kind=0 len=17 data=ffffffffffff02000064000188b55c00.. at=5138090000 pc=0x80000762 icount=37456
+link p0 tx time=5191790000 key=0x0 flags=0x0 kind=0 len=17 data=ffffffffffff02000064000288b55d00.. pc=0x800003ca icount=37826
+link p0 rx time=5245490000 key=0x0 flags=0x0 kind=0 len=17 data=ffffffffffff02000064000188b55e00.. at=5245490000 pc=0x80000762 icount=37954
+link p0 tx time=5299190000 key=0x0 flags=0x0 kind=0 len=17 data=ffffffffffff02000064000288b55f00.. pc=0x800003ca icount=38324
+link p0 rx time=5352890000 key=0x0 flags=0x0 kind=0 len=17 data=ffffffffffff02000064000188b56000.. at=5352890000 pc=0x80000762 icount=38452
+link p0 tx time=5406590000 key=0x0 flags=0x0 kind=0 len=17 data=ffffffffffff02000064000288b56100.. pc=0x800003ca icount=38822
+link p0 rx time=5460290000 key=0x0 flags=0x0 kind=0 len=17 data=ffffffffffff02000064000188b56200.. at=5460290000 pc=0x80000762 icount=38950
+link p0 tx time=5513990000 key=0x0 flags=0x0 kind=0 len=17 data=ffffffffffff02000064000288b56300.. pc=0x800003ca icount=39320
+link p0 rx time=5567690000 key=0x0 flags=0x0 kind=0 len=17 data=ffffffffffff02000064000188b56400.. at=5567690000 pc=0x80000762 icount=39448
+== frames b console
+linktest: PASS rounds=100 mtime=557286 irqs=101
+== frames b runner
+uam-run: stop requested (status 0) at pc=0x80000044 after 40276 instructions
+pc=80000044 priv=3 icount=40276
+zero=00000000  ra  =8000003c  sp  =80008270  gp  =00000000
+tp  =00000000  t0  =00100000  t1  =00000009  t2  =00000000
+s0  =00000000  s1  =00000000  a0  =00005555  a1  =0000000a
+a2  =10000000  a3  =0000000a  a4  =10000005  a5  =00000000
+a6  =0000000d  a7  =cccccccd  s2  =00000000  s3  =00000000
+s4  =00000000  s5  =00000000  s6  =00000000  s7  =00000000
+s8  =00000000  s9  =00000000  s10 =00000000  s11 =00000000
+t3  =80001140  t4  =00000000  t5  =800010c0  t6  =10001000
+mstatus=00001888 mie=00000800 mip=00000000 mtvec=8000004c
+mepc=800006c8 mcause=8000000b mtval=00000000

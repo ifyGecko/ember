@@ -25,7 +25,8 @@
 #   monitor       the monitor (--monitor, uam-mon, Ctrl-A m) on a few bytes of x86 code
 #   runner        uam-run's debugging options, traces and --on rules
 #   link          links between emulations: a hub and two or three uam-test-run processes
-#                 in the free, loose and exact modes (tests/link/link-check.sh)
+#                 in the free, loose and exact modes (tests/link/link-check.sh); the exact
+#                 exchanges against their record (tests/link/hub-trace.sh)
 #   bench         the cross-ISA benchmark's correctness run (tools/xbench.sh --check)
 #   fuzz-throughput  what a fuzz execution costs, against tests/fuzz/throughput.ref
 #   link-throughput  what a message between two emulations costs in each of a hub's modes,
@@ -39,6 +40,7 @@
 #   jitdiff-soak             the JIT differential test at length (-Djitdiff_blocks=N)
 #   fuzz-throughput-record   rewrite tests/fuzz/throughput.ref (on a quiet machine)
 #   link-throughput-record   rewrite tests/link/throughput.ref (on a quiet machine)
+#   link-hub-trace-record    rewrite tests/link/hub-trace.ref
 #   xbench                   time the cross-ISA benchmark (-Dxbench_args="--per-kernel";
 #                            "--world": several machines in one process)
 #
@@ -654,6 +656,14 @@ if have_rv
     args: [files('link/link-check.sh'), uam_link_hub, uam_run, uam_test_run, fw_rv['linktest'],
            fw_rv['fuzztarget']],
     suite: 'link', kwargs: std)
+  # What the exact exchanges of two processes show (--trace link, consoles, the runner's
+  # last line, -d) against tests/link/hub-trace.ref: what a board of several
+  # machines in one process must equal (REDESIGN 21.11). link-hub-trace-record rewrites it.
+  hub_trace = [files('link/hub-trace.sh'), uam_link_hub, uam_test_run, fw_rv['linktest']]
+  test('link-hub-trace', sh, args: hub_trace + [files('link/hub-trace.ref')], suite: 'link',
+    kwargs: std)
+  run_target('link-hub-trace-record',
+    command: [sh, hub_trace, '--record', src_root / 'tests/link/hub-trace.ref'])
 endif
 
 # ... and its traces (--trace exc/blocks/mmio/sysreg/irq/console/dma, --history,
