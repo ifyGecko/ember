@@ -7,7 +7,8 @@
 #                 no floating point of the host in it, tests/fp), the JIT differential
 #                 test, the fuzz tools' self-tests, what the installed headers show outside
 #                 the core (tests/headers), sixteen machines in one world (world-smoke),
-#                 step 9's bench shapes (world-threads-shapes)
+#                 step 9's bench shapes (world-threads-shapes), the determinism tester's
+#                 reference (tester-reference)
 #   firmware      the RISC-V firmware self-tests, interpreter and JIT, and scripted consoles
 #   mips arm x86 ppc avr avr32 pic mcs51 pic32 6502 z80 xtensa
 #                 each ISA's firmware self-test on its reference board, every model,
@@ -58,6 +59,8 @@
 #   wbench                   several machines in one process, one shape a run (its smoke
 #                            shapes are the world-smoke and world-threads-shapes tests):
 #                            tools/xbench.sh --world, and --threads for step 9's bars
+#   dtester                  the determinism tester (its check is the tester-reference test):
+#                            dtester ref [WORLD [ROUTE]] prints the records
 #
 # The firmware is built with each guest's toolchain (meson_options.txt); a toolchain that is
 # not found leaves its images and the tests that run them out, and the configure summary
@@ -390,6 +393,13 @@ test('world-smoke', wbench, args: ['smoke'], suite: 'unit', kwargs: std)
 # Step 9's shapes (REDESIGN 22.11, 22.12: tbusy, tapart, tbeacon, twire), small, on the turn
 # runner: they run, and the threaded runner answers "not built" until T3 builds it.
 test('world-threads-shapes', wbench, args: ['tsmoke'], suite: 'unit', kwargs: std)
+
+# The determinism tester of REDESIGN 22.10, its reference half (tests/threads/dtester.c):
+# worlds run on the turn runner to pause points bounded in world time, the records (world
+# and machine snapshot digests, each machine's event order) equal over repeated runs, runs
+# cut at other bounds and a restored run. From T3 the threaded runs are compared with it.
+dtester = executable('dtester', 'threads/dtester.c', dependencies: uam_dep)
+test('tester-reference', dtester, args: ['check'], suite: 'unit', kwargs: std)
 
 # The JIT differential test: default length, and two more seeds on the baseline code
 # generator and with register allocation forced.
