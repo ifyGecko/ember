@@ -83,10 +83,11 @@ About the hub:
   take yet waits in the port; nothing is dropped.
 - **Node**: one machine's ports, its clock, and its connection to a hub. Its
   name identifies it on the hub and must be unique there.
-- **Hub**: connects nodes. It routes messages over named **buses** and decides
-  how time is kept. `uam-link-hub` is a hub as a process; a world holds one for
-  the nodes of its machines (`uam_world_link_hub`), and a program can hold one
-  of its own (`uam_link_hub_create`).
+- **Hub**: connects nodes. It routes messages over named **buses** and, for
+  nodes of other processes, decides how time is kept. `uam-link-hub` is a hub as
+  a process; a world holds one for the nodes of its machines
+  (`uam_world_link_hub`), which only routes: the world's runner keeps their time
+  (below). A program can hold one of its own (`uam_link_hub_create`).
 - **Latency**: how long a port's messages take to reach the far end. Each
   message is stamped with the sender's time plus its port's latency: that is
   when it takes effect at the receiver.
@@ -98,7 +99,9 @@ Port, bus and node names are up to 31 characters.
 
 ## Keeping time: free, loose, exact
 
-The hub chooses (`--sync`); every node connected to it follows.
+The hub chooses (`--sync`); every node connected to it follows. Between machines of
+one process (a world, [below](#several-machines-in-one-process)) time is always kept
+exactly, by the world's runner: the modes are for hubs of other processes.
 
 | Mode | What is guaranteed | Cost | Use it for |
 |---|---|---|---|
@@ -246,15 +249,15 @@ A program that holds the hub itself declares a bus with
 
 The machines of one world (`uam/world.h`) talk over the world's hub. A board
 gives a machine its link ports through the machine, which makes the machine's
-node (named after the machine, held by the world); it configures the hub
-through the world. The caller binds the nodes once the board is built, and
-`uam_world_run`, the world runner's turns, drives the machines on one thread:
+node (named after the machine, held by the world); it declares the hub's buses
+through the world. Sealing binds the nodes and makes the world's lookahead
+graph, and `uam_world_run`, the world runner's turns, drives the machines on one
+thread, keeping exact time between them:
 
 ```c
 static uam_status build(uam_world *w, const uam_board_config *cfg)
 {
     uam_link_hub *hub = uam_world_link_hub(w);
-    uam_link_hub_set_config(hub, &(uam_link_hub_config){ .sync = UAM_LINK_EXACT });
     uam_link_hub_add_bus(hub, "wire", UAM_LINK_POINT_TO_POINT, 0);
     uam_machine *a = uam_machine_new(w, "a");
     /* ... harts, memory, a device ... */
@@ -271,23 +274,48 @@ uam_world_run(w, UAM_LINK_NEVER);
 uam_world_free(w);                                 /* the machines, their nodes, the hub */
 ```
 
-No sockets and no waiting: in a timed mode the world runs each machine up to
-its grant, the one furthest behind first; under `free`, a slice of
-instructions at a time (`uam_world_set_slice`, 4096 unless set) — so the
-result is deterministic in every mode. `uam-run` itself runs a board of one
-machine.
+No sockets and no waiting. The hub routes each message (its buses' media as
+above) and hands it to the receiving node as a timer at its time; it grants
+nothing. The runner keeps the time, from a **lookahead graph** made at sealing: a
+machine hears from every other machine on a bus it has a port on, a message
+taking at least the least latency of the sender's ports on that bus. A machine
+may run while its world time is below its **grant**: the least, over the
+machines it hears from, of the earliest each can act (a running machine at its
+world time, one that waits with nothing armed when a message can first reach it,
+a stopped one never) plus that latency. Each turn runs the machine furthest
+behind whose grant is ahead of it, ties to the machine created first, to the
+least of its grant and the bound; after it, only the grants of the machines that
+hear from it are made again. Where a machine is cut changes nothing its guest
+sees, so the result is deterministic and the same on the interpreter and the JIT.
 
-- Configure the hub and add the ports before sealing the world
-  (`uam_world_seal`, uam/world.h), which binds each node to its machine (`uam_link_node_bind`: the clock at its
-  rate, `uam_clock_hz`, the one the machine's devices count with; the node's record in the machine's snapshots, a named
-  input per port) and attaches it to the hub, in the order the machines were
-  created. A port added after it is refused (`UAM_ERR_SEALED`).
-- `uam_world_run(w, until)` returns true when every machine has stopped
-  or waits for a message that cannot come, and false when all have reached
-  `until` (a time in the hub's unit; `UAM_LINK_NEVER` for no bound). It can be
-  called again. `uam_world_reason(w, i)` says why machine `i` stopped. Every
-  machine of the world takes part, so each needs a link port; a machine alone
-  runs with `uam_machine_run`.
+- World time is in picoseconds (the hub's unit if its configuration sets
+  another): `uam_machine_world_time(m)`, and `uam_world_time(w)`, the least of
+  them.
+- **Exact only.** The world's hub is made keeping exact time, and sealing
+  refuses `free` and `loose` on it (naming the hub) wherever a machine has a
+  link port: two machines of one process gain nothing from drifting apart, and
+  a turn costs some 20 ns. Free and loose time are for hubs of other processes
+  (`uam-link-hub`). Sealing also refuses a port of latency 0 on a bus another
+  machine is on (naming both ports): neither machine could run ahead of the other.
+- Add the ports and declare the buses before sealing the world (`uam_world_seal`,
+  uam/world.h), which binds each node to its machine (`uam_link_node_bind`: the
+  clock at its rate, `uam_clock_hz`, the one the machine's devices count with; the
+  node's record in the machine's snapshots, a named input per port) and attaches
+  it to the hub, in the order the machines were created. A port added after it is
+  refused (`UAM_ERR_SEALED`), and so is a machine (`uam_machine_new`).
+- **Every machine takes part.** A machine with no link port, or on no bus with
+  another, hears from nobody: it has no grant, and runs to the bound in one turn.
+- `uam_world_run(w, until)` returns true when every machine has stopped or waits
+  for a message that cannot come, and false when all that run have reached
+  `until` (in world time; `UAM_LINK_NEVER` for no bound). It can be called again.
+  `uam_world_reason(w, i)` says why machine `i` stopped. A machine that stops
+  holds nobody back: the others run on, unless `uam_world_set_end(w,
+  UAM_WORLD_END_FIRST)` makes the first stop end the run (`uam_world_ended_by`
+  names it). `uam_world_stop(w, status)` ends a run between two turns, from a
+  device, a hook or a signal handler; `uam_world_stopped` says so afterwards.
+- An arbitrated bus settles what it holds for a time once every machine on it
+  has passed that time, which the runner tells the hub; until then no machine on
+  it passes the message's time.
 - The machines must not have a host loop that blocks waiting for input.
 - A machine's node in its world and a node of the caller's own are separate:
   the runner's `--link` ports are on a node it makes, connects to a hub in
@@ -309,18 +337,24 @@ Rules:
 - A machine without link ports is unchanged: its snapshots are byte for byte
   what they were.
 - **Not connected** (`none`): a snapshot is complete.
-- **Connected to a `free` or `loose` hub**, in another process or this one: a
+- **Connected to a `free` or `loose` hub** of another process: a
   snapshot holds this node only. What is at the far end does not go back with
   it. On restore the device models get `UAM_LINK_EV_REWOUND` (a network port
   sees its line drop and come back), so a protocol can resynchronise as after
   a pulled cable.
-- **Several machines in one process, `exact`**: take a snapshot of each
-  machine between two calls of `uam_world_run`. To go back, detach the nodes
-  (`uam_world_unlink`: the hub forgets them, keeping its configuration and
-  buses, since its record of where its members stand only moves forward),
-  restore the machines, and attach them again (`uam_world_relink`). The run
-  then ends as the uninterrupted one would have (`test_link`,
-  `test_world_snapshot`).
+- **Several machines in one process**: take a snapshot of each machine between
+  two calls of `uam_world_run`. Each machine's turn state (stopped, waiting,
+  why) is in its snapshot (the record `world-turn`, in a world of several
+  machines). To go back, detach the nodes (`uam_world_unlink`: the hub forgets
+  them, keeping its configuration and buses), restore the machines, and attach
+  them again (`uam_world_relink`). The run then ends as the uninterrupted one
+  would have, and the same world run to the same world time, cut anywhere on the
+  way, gives snapshots of the same bytes (`test_link`, `test_world_snapshot`).
+  What an arbitrated bus holds is not in a snapshot.
+- **What a node saves holds nothing of its hub's progress** (the grant it had
+  reached, which on a hub of other processes the host's timing decides): a
+  restored node waits for its hub's next grant, and `--state-digest` on an
+  `exact` hub is the same in every run.
 - **Connected to an `exact` hub**: take one consistent snapshot of every node
   by stopping them all at the same link time:
 

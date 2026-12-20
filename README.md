@@ -770,7 +770,8 @@ The hub decides how time is kept between the emulations (`uam-link-hub --sync MO
 (broadcast unless declared; on an arbitrated bus messages for the same time contend and
 the lowest key wins). A fuzz run is not connected to a hub; it leaves the port unconnected
 and feeds it: `--link bus0=none --fuzz-input bus0`. The machines of one world share the
-world's hub inside one process (`uam_world_run`). `uam-run` exits 132 when its hub goes away.
+world's hub inside one process, which only routes: the world's runner keeps their time,
+always exactly (`uam_world_run`). `uam-run` exits 132 when its hub goes away.
 `meson test -C build --suite link-throughput` measures what a message costs in each mode.
 
 ## Building a board on ember
