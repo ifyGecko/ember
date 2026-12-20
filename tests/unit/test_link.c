@@ -1,10 +1,13 @@
 /*
  * test_link.c - Unit tests for links (uam/link.h): ports and queues, timed
- * delivery and its order, waiting for grants, a node's saved state.
+ * delivery and its order, waiting for grants, a node's saved state; two machines of one
+ * world talking over its hub, the world's runner keeping their time, and the world taken
+ * and restored between runs.
  */
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <unistd.h>
 
 #include "test_machine.h"
 #include "uam/host.h"
@@ -24,6 +27,31 @@ static int n_checks, n_failed;
             fputc('\n', stderr);                                            \
         }                                                                   \
     } while (0)
+
+/* What the log said: stderr captured to a file between the two calls (static buffer). */
+static FILE *log_file;
+static int   saved_stderr = -1;
+
+static void log_capture(void)
+{
+    fflush(stderr);
+    log_file = tmpfile();
+    saved_stderr = dup(2);
+    dup2(fileno(log_file), 2);
+}
+
+static const char *log_release(void)
+{
+    static char buf[4096];
+    fflush(stderr);
+    dup2(saved_stderr, 2);
+    close(saved_stderr);
+    rewind(log_file);
+    size_t n = fread(buf, 1, sizeof(buf) - 1, log_file);
+    buf[n] = 0;
+    fclose(log_file);
+    return buf;
+}
 
 /* ---- a frontend that records what it receives -------------------------------- */
 
@@ -870,21 +898,31 @@ static void pnode_build(pnode *pn, uam_world *w, const char *name, bool first, i
     CHECK(uam_clock_set_hz(uam_machine_clock(pn->m), tick_hz) == UAM_OK, "the clock's rate");
 }
 
-/* Run a pair, machines a and b of one world, to the end; the two receive logs go to
- * `out` (a then b). */
-static unsigned run_pair(uam_link_sync sync, bool jit_a, bool jit_b, uint64_t slice,
-                         uint64_t tick_hz_b, bool in_steps, ping_dev *out_a, ping_dev *out_b)
+/* A pair, machines a and b of a new world, exchanging over point-to-point bus "wire"; the
+ * hub's time mode set to *sync (NULL: as the world makes it, exact). */
+static uam_world *pair_world(pnode *a, pnode *b, const uam_link_sync *sync, bool jit_a,
+                             bool jit_b, uint64_t tick_hz_b)
 {
-    static pnode a, b;
     uam_world *w = uam_world_new();
     uam_link_hub *h = uam_world_link_hub(w);
-    uam_link_hub_config cfg = { .sync = sync, .skew = 200000 };
-    uam_link_hub_set_config(h, &cfg);
+    if (sync) {
+        uam_link_hub_config cfg = { .sync = *sync, .skew = 200000 };
+        uam_link_hub_set_config(h, &cfg);
+    }
     uam_link_hub_add_bus(h, "wire", UAM_LINK_POINT_TO_POINT, 0);
-    pnode_build(&a, w, "a", true, 40, jit_a, 50000, 1000000000u);
-    pnode_build(&b, w, "b", false, 40, jit_b, 50000, tick_hz_b);
+    pnode_build(a, w, "a", true, 40, jit_a, 50000, 1000000000u);
+    pnode_build(b, w, "b", false, 40, jit_b, 50000, tick_hz_b);
+    return w;
+}
+
+/* Run a pair, machines a and b of one world keeping exact time, to the end; the two
+ * receive logs go to `out` (a then b). */
+static unsigned run_pair(bool jit_a, bool jit_b, uint64_t tick_hz_b, bool in_steps,
+                         ping_dev *out_a, ping_dev *out_b)
+{
+    static pnode a, b;
+    uam_world *w = pair_world(&a, &b, NULL, jit_a, jit_b, tick_hz_b);
     CHECK(uam_world_seal(w) == UAM_OK, "seal: bind and attach");
-    uam_world_set_slice(w, slice);
     bool done = false;
     if (in_steps)       /* stopping at arbitrary times on the way changes nothing */
         for (uint64_t t = 777777; !done && t < UINT64_C(4000000000); t += 777777)
@@ -912,7 +950,7 @@ static void test_world(void)
 
     /* Exact: the words go back and forth, each received one latency after it
      * was sent, and nothing depends on the backend or on where runs are cut. */
-    unsigned n = run_pair(UAM_LINK_EXACT, false, false, 4096, 1000000000u, false, &a0, &b0);
+    unsigned n = run_pair(false, false, 1000000000u, false, &a0, &b0);
     CHECK(n == 41 && b0.n_log == 21 && a0.n_log == 20, "41 words received: %u", n);
     for (unsigned i = 0; i < b0.n_log; i++)
         CHECK(b0.log[i].value == 2 * i, "b receives the even words");
@@ -921,68 +959,190 @@ static void test_world(void)
     CHECK(a0.log[0].tick >= b0.log[0].tick + 50, "the answer one latency later");
     CHECK(a0.lates == 0 && b0.lates == 0, "exact: nothing is late");
 
-    run_pair(UAM_LINK_EXACT, true, true, 4096, 1000000000u, false, &a1, &b1);
+    run_pair(true, true, 1000000000u, false, &a1, &b1);
     CHECK(same_log(&a0, &a1) && same_log(&b0, &b1), "exact: interpreter and JIT agree");
-    run_pair(UAM_LINK_EXACT, true, false, 4096, 1000000000u, false, &a1, &b1);
+    run_pair(true, false, 1000000000u, false, &a1, &b1);
     CHECK(same_log(&a0, &a1) && same_log(&b0, &b1), "exact: mixed backends agree");
-    run_pair(UAM_LINK_EXACT, false, false, 4096, 1000000000u, true, &a1, &b1);
+    run_pair(false, false, 1000000000u, true, &a1, &b1);
     CHECK(same_log(&a0, &a1) && same_log(&b0, &b1), "exact: cutting the run changes nothing");
 
     /* Machines whose ticks are worth different amounts still meet in link time. */
-    n = run_pair(UAM_LINK_EXACT, false, false, 4096, 250000000u, false, &a1, &b1);
+    n = run_pair(false, false, 250000000u, false, &a1, &b1);
     CHECK(n == 41 && a1.lates == 0 && b1.lates == 0, "different tick rates");
     CHECK(b1.log[0].tick >= 14 && b1.log[0].tick < 20, "b's ticks are 4 ns: tick %llu",
           (unsigned long long)b1.log[0].tick);
 
-    /* Loose: everything arrives, perhaps late. */
-    n = run_pair(UAM_LINK_LOOSE, false, false, 4096, 1000000000u, false, &a1, &b1);
-    CHECK(n == 41, "loose: all words received");
+    /* Loose and free: between machines of one process the world keeps exact time, and a
+     * hub set to either is refused at sealing, naming it and the alternative. (The pair in
+     * either mode between processes: tests/link/link-check.sh, link-processes.) */
+    static const struct { uam_link_sync sync; const char *name; } modes[] = {
+        { UAM_LINK_LOOSE, "loose" }, { UAM_LINK_FREE, "free" },
+    };
+    for (unsigned i = 0; i < 2; i++) {
+        static pnode a, b;
+        uam_world *w = pair_world(&a, &b, &modes[i].sync, false, false, 1000000000u);
+        log_capture();
+        uam_status st = uam_world_seal(w);
+        const char *log = log_release();
+        const char *why = uam_world_fit_error(w);
+        CHECK(st != UAM_OK && why && strstr(why, "the world's hub") && strstr(why, modes[i].name)
+              && strstr(why, "exact") && strstr(why, "uam-link-hub") && strstr(log, "fit: "),
+              "%s: refused at sealing: %s", modes[i].name, why ? why : "");
+        log_capture();
+        CHECK(uam_world_run(w, UAM_LINK_NEVER), "and it does not run");
+        log_release();
+        CHECK(a.dev->n_log == 0 && b.dev->n_log == 0, "%s: nothing ran", modes[i].name);
+        uam_world_free(w);
+    }
 
-    /* Free: no time is kept, but one process and a fixed slice are repeatable. */
-    n = run_pair(UAM_LINK_FREE, false, false, 64, 1000000000u, false, &a0, &b0);
-    CHECK(n == 41, "free: all words received");
-    run_pair(UAM_LINK_FREE, false, false, 64, 1000000000u, false, &a1, &b1);
-    CHECK(same_log(&a0, &a1) && same_log(&b0, &b1), "free: repeatable in one process");
+    /* A port of latency 0 between two machines: refused, naming both ports. */
+    static pnode z0, z1;
+    uam_world *w = uam_world_new();
+    pnode_build(&z0, w, "a", true, 40, false, 0, 1000000000u);
+    pnode_build(&z1, w, "b", false, 40, false, 50000, 1000000000u);
+    log_capture();
+    uam_status st = uam_world_seal(w);
+    const char *log = log_release();
+    CHECK(st != UAM_OK && strstr(log, "a:p0 (link port) and b:p0 (link port)")
+          && strstr(log, "latency of 0"), "latency 0 between machines refused: %s", log);
+    uam_world_free(w);
 }
 
-/* One snapshot of both machines, taken between two runs of the world, and gone
- * back to: the nodes let go of the world's hub, the machines are restored, the hub
- * takes them again, and the run ends as it did the first time. (The hub itself keeps
- * nothing that could be restored: it forgets them in between.) */
+/* Both machines' snapshots, saved to files: the bytes of each, and their digests. */
+typedef struct pair_snap {
+    uam_snapshot *s[2];
+    uint64_t      digest[2];
+    uint8_t      *bytes[2];
+    long          len[2];
+} pair_snap;
+
+static void pair_take(pair_snap *ps, uam_machine *a, uam_machine *b)
+{
+    uam_machine *m[2] = { a, b };
+    for (int k = 0; k < 2; k++) {
+        ps->s[k] = NULL;
+        CHECK(uam_snapshot_take(m[k], &ps->s[k]) == UAM_OK, "a snapshot of %s",
+              uam_machine_name(m[k]));
+        ps->digest[k] = ps->s[k] ? uam_snapshot_digest(ps->s[k]) : 0;
+        char path[4096];
+        const char *dir = getenv("TMPDIR");
+        snprintf(path, sizeof(path), "%s/test-link-%ld-%d.snap", dir && *dir ? dir : "/tmp",
+                 (long)getpid(), k);
+        ps->bytes[k] = NULL;
+        ps->len[k] = -1;
+        if (ps->s[k] && uam_snapshot_save(ps->s[k], path) == UAM_OK) {
+            FILE *f = fopen(path, "rb");
+            if (f && fseek(f, 0, SEEK_END) == 0 && (ps->len[k] = ftell(f)) > 0
+                && (ps->bytes[k] = malloc((size_t)ps->len[k])) && fseek(f, 0, SEEK_SET) == 0
+                && fread(ps->bytes[k], 1, (size_t)ps->len[k], f) != (size_t)ps->len[k])
+                ps->len[k] = -1;
+            if (f)
+                fclose(f);
+        }
+        remove(path);
+        CHECK(ps->len[k] > 0, "saved to a file");
+    }
+}
+
+static bool pair_same(const pair_snap *x, const pair_snap *y)
+{
+    for (int k = 0; k < 2; k++)
+        if (x->digest[k] != y->digest[k] || x->len[k] != y->len[k] || x->len[k] <= 0
+            || memcmp(x->bytes[k], y->bytes[k], (size_t)x->len[k]))
+            return false;
+    return true;
+}
+
+static void pair_free(pair_snap *ps)
+{
+    for (int k = 0; k < 2; k++) {
+        uam_snapshot_free(ps->s[k]);
+        free(ps->bytes[k]);
+    }
+}
+
+/* One snapshot of both machines, taken between two runs of the world, and gone back to:
+ * the nodes let go of the world's hub, the machines are restored, the hub takes them again,
+ * and the run ends as it did the first time. Each machine's turn state is in its snapshot
+ * ("state/world-turn"): taken once a stands stopped and b runs on, the restored world keeps
+ * a stopped. The same world run again to the same world time, with its runs cut elsewhere,
+ * gives snapshots of the same bytes. (The hub keeps nothing that could be restored.) */
 static void test_world_snapshot(void)
 {
     static ping_dev ref_a, ref_b, first_a, first_b;
     static pnode a, b;
-    run_pair(UAM_LINK_EXACT, false, false, 4096, 1000000000u, false, &ref_a, &ref_b);
+    run_pair(false, false, 1000000000u, false, &ref_a, &ref_b);
 
-    uam_world *w = uam_world_new();
-    uam_link_hub_set_config(uam_world_link_hub(w), &(uam_link_hub_config){ .sync = UAM_LINK_EXACT });
-    pnode_build(&a, w, "a", true, 40, false, 50000, 1000000000u);
-    pnode_build(&b, w, "b", false, 40, false, 50000, 1000000000u);
+    /* At 1 us, both machines on the way. */
+    uam_world *w = pair_world(&a, &b, NULL, false, false, 1000000000u);
     CHECK(uam_world_seal(w) == UAM_OK, "sealed");
     CHECK(!uam_world_run(w, 1000000), "stopped on the way, at 1 us");
-    uam_snapshot *sa = NULL, *sb = NULL;
-    CHECK(uam_snapshot_take(a.m, &sa) == UAM_OK && uam_snapshot_take(b.m, &sb) == UAM_OK,
-          "a snapshot of each machine, its node in it");
+    pair_snap mid;
+    pair_take(&mid, a.m, b.m);
     unsigned at_snap = a.dev->n_log + b.dev->n_log;
     CHECK(at_snap > 4 && at_snap < 41, "taken in the middle: %u words so far", at_snap);
+    /* At 2.27 us a has stopped (it sends the last word and stops) and b has not. */
+    const uint64_t late = 2270000;
+    CHECK(!uam_world_run(w, late), "stopped on the way again, at %llu ps", (unsigned long long)late);
+    CHECK(uam_world_reason(w, 0) == UAM_STOP_REQUEST && uam_world_reason(w, 1) == UAM_STOP_NONE,
+          "a stopped, b runs on");
+    CHECK(uam_machine_world_time(b.m) == late && uam_world_time(w) < late,
+          "b stands at the bound (%llu), a where it stopped (%llu)",
+          (unsigned long long)uam_machine_world_time(b.m),
+          (unsigned long long)uam_machine_world_time(a.m));
+    pair_snap end;
+    pair_take(&end, a.m, b.m);
     CHECK(uam_world_run(w, UAM_LINK_NEVER), "ran on to the end");
     first_a = *a.dev;
     first_b = *b.dev;
     CHECK(same_log(&ref_a, &first_a) && same_log(&ref_b, &first_b), "stopping changed nothing");
 
-    /* Back, and onto the hub again. */
+    /* Back to 1 us, and onto the hub again: on to the end as the uninterrupted pair. */
     uam_world_unlink(w);
-    CHECK(uam_snapshot_restore(a.m, sa) == UAM_OK && uam_snapshot_restore(b.m, sb) == UAM_OK,
-          "both restored");
+    CHECK(uam_snapshot_restore(a.m, mid.s[0]) == UAM_OK
+          && uam_snapshot_restore(b.m, mid.s[1]) == UAM_OK, "both restored");
     CHECK(a.dev->n_log + b.dev->n_log == at_snap, "the devices are back where they were");
+    CHECK(uam_world_reason(w, 0) == UAM_STOP_NONE && uam_world_reason(w, 1) == UAM_STOP_NONE,
+          "neither machine had stopped at 1 us");
     CHECK(uam_world_relink(w) == UAM_OK, "attached to the hub again");
     CHECK(uam_world_run(w, UAM_LINK_NEVER), "the restored pair ran to the end");
     CHECK(same_log(&ref_a, a.dev) && same_log(&ref_b, b.dev),
           "and ended as the uninterrupted pair did (%u + %u words)", a.dev->n_log, b.dev->n_log);
-    uam_snapshot_free(sa);
-    uam_snapshot_free(sb);
+
+    /* Back to 2.27 us: a stays stopped, b finishes alone. */
+    uam_world_unlink(w);
+    CHECK(uam_snapshot_restore(a.m, end.s[0]) == UAM_OK
+          && uam_snapshot_restore(b.m, end.s[1]) == UAM_OK, "both restored at 2.27 us");
+    CHECK(uam_world_relink(w) == UAM_OK, "attached again");
+    CHECK(uam_world_reason(w, 0) == UAM_STOP_REQUEST && uam_world_reason(w, 1) == UAM_STOP_NONE,
+          "the turn state came back with the machines: a stopped, b not");
+    CHECK(uam_world_run(w, UAM_LINK_NEVER), "the restored pair ran to the end");
+    CHECK(same_log(&ref_a, a.dev) && same_log(&ref_b, b.dev),
+          "and ended as the uninterrupted pair did (%u + %u words)", a.dev->n_log, b.dev->n_log);
     uam_world_free(w);
+
+    /* The same world again, its runs cut every 333.333 ns on the way to each time: the
+     * snapshots at 1 us and at 2.27 us have the same bytes. */
+    w = pair_world(&a, &b, NULL, false, false, 1000000000u);
+    CHECK(uam_world_seal(w) == UAM_OK, "sealed again");
+    for (uint64_t t = 333333; t < 1000000; t += 333333)
+        uam_world_run(w, t);
+    CHECK(!uam_world_run(w, 1000000), "at 1 us again");
+    pair_snap mid2, end2;
+    pair_take(&mid2, a.m, b.m);
+    for (uint64_t t = 1333333; t < late; t += 333333)
+        uam_world_run(w, t);
+    CHECK(!uam_world_run(w, late), "at 2.27 us again");
+    pair_take(&end2, a.m, b.m);
+    CHECK(pair_same(&mid, &mid2), "1 us: the same bytes (digests %016llx %016llx)",
+          (unsigned long long)mid2.digest[0], (unsigned long long)mid2.digest[1]);
+    CHECK(pair_same(&end, &end2), "2.27 us: the same bytes, turn state included");
+    CHECK(!pair_same(&mid, &end), "and 1 us is not 2.27 us");
+    uam_world_free(w);
+    pair_free(&mid);
+    pair_free(&end);
+    pair_free(&mid2);
+    pair_free(&end2);
 }
 
 /* A block of bytes as messages (a port's named input): every byte is used. */

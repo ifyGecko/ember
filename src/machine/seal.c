@@ -399,6 +399,53 @@ uam_status uam_fit_pass(const uam_cpu *cpu, const uam_pass *p)
 }
 
 /* The world's own rules over what was placed and recorded. */
+/* The links between the machines of the world: the world's hub keeps exact time where a
+ * machine has a port, and no port of latency 0 is on a bus another machine is on. */
+static void fit_links(uam_world *w, uam_fit *f)
+{
+    char a[200], b[200], reason[256];
+    bool ports = false;
+    for (unsigned i = 0; i < w->n; i++)
+        ports |= w->machines[i]->link_node != NULL;
+    if (!ports)
+        return;
+    uam_link_hub *hub = uam_world_link_hub(w);
+    const uam_link_hub_config *cfg = hub ? uam_link_hub_get_config(hub) : NULL;
+    if (cfg && cfg->sync != UAM_LINK_EXACT) {
+        snprintf(reason, sizeof(reason), "it keeps %s time, and the machines of one process "
+                 "keep exact time (UAM_LINK_EXACT, the world's runner keeps it); free and "
+                 "loose time are for a hub of other processes (uam-link-hub)",
+                 cfg->sync == UAM_LINK_FREE ? "free" : "loose");
+        refuse_text(w, &f->refusals, "the world's hub (uam_world_link_hub)", NULL, reason);
+    }
+    for (unsigned i = 0; i < w->n; i++) {
+        uam_link_node *n = w->machines[i]->link_node;
+        for (unsigned k = 0; n && k < uam_link_node_ports(n); k++) {
+            const uam_link_port *p = uam_link_node_port(n, k);
+            if (uam_link_port_latency(p))
+                continue;
+            for (unsigned j = 0; j < w->n; j++) {
+                uam_link_node *o = w->machines[j]->link_node;
+                const uam_link_port *q = NULL;
+                for (unsigned e = 0; j != i && o && !q && e < uam_link_node_ports(o); e++)
+                    if (!strcmp(uam_link_port_bus(uam_link_node_port(o, e)), uam_link_port_bus(p)))
+                        q = uam_link_node_port(o, e);
+                if (!q)
+                    continue;
+                snprintf(a, sizeof(a), "%s:%s (link port)", uam_machine_name(w->machines[i]),
+                         uam_link_port_name(p));
+                snprintf(b, sizeof(b), "%s:%s (link port)", uam_machine_name(w->machines[j]),
+                         uam_link_port_name(q));
+                snprintf(reason, sizeof(reason), "the first has a latency of 0 on bus %s, "
+                         "which the second is on: neither machine could run ahead of the "
+                         "other (give the port a latency)", uam_link_port_bus(p));
+                refuse_text(w, &f->refusals, a, b, reason);
+                break;
+            }
+        }
+    }
+}
+
 static void fit_rules(uam_world *w, uam_fit *f)
 {
     char a[200], b[200], reason[256];
@@ -837,6 +884,7 @@ uam_status uam_world_seal(uam_world *w)
     }
     f.m = NULL;
     fit_rules(w, &f);
+    fit_links(w, &f);
     if (f.refusals) {
         w->phase = UAM_SEAL_REFUSED;
         uam_log(UAM_LOG_ERROR, "world", "sealing the world: %u refusal%s", f.refusals,
@@ -886,6 +934,8 @@ uam_status uam_world_seal(uam_world *w)
     }
     if (st == UAM_OK)
         st = uam_world_bind_nodes(w);
+    if (st == UAM_OK)
+        st = uam_world_turns_seal(w);
     if (st != UAM_OK) {
         w->phase = UAM_SEAL_REFUSED;
         return UAM_ERR_INVALID;

@@ -14,8 +14,16 @@ static void runner_destroy(uam_brick *b)
 {
     uam_runner *r = (uam_runner *)(void *)b;
     free(r->turns);
+    free(r->groups);
+    free(r->gmembers);
+    free(r->mgroups);
+    free(r->mact);
     r->turns = NULL;
-    r->n_turns = 0;
+    r->groups = NULL;
+    r->gmembers = NULL;
+    r->mgroups = NULL;
+    r->mact = NULL;
+    r->n_turns = r->n_groups = r->n_mact = 0;
 }
 
 static const uam_brick_type turn_runner_type = {
@@ -59,6 +67,7 @@ static uam_runner *runner_new(uam_world *w, const char *name)
         return NULL;
     }
     r->brick = (uam_brick){ .type = &turn_runner_type, .name = nm };
+    r->running = r->ended_by = -1;
     w->runner = r;
     uam_world_own_add(w, &r->brick);
     return r;
@@ -121,123 +130,496 @@ uam_stop_reason uam_machine_run(uam_machine *m, uint64_t max_insns)
     return m->cycle ? uam_run_harts_cycles(&m->run, max_insns) : uam_run_harts(&m->run, max_insns);
 }
 
+
+/* ---- world time ---------------------------------------------------------------------- */
+
+static uint64_t sat_add(uint64_t a, uint64_t b)
+{
+    return a > UINT64_MAX - b ? UINT64_MAX : a + b;
+}
+
+/* The world's unit: picoseconds, or its hub's unit (uam_link_hub_config.unit_hz). */
+static uint64_t world_unit(const uam_world *w)
+{
+    return w->hub ? uam_link_hub_get_config(w->hub)->unit_hz : UAM_LINK_UNIT_HZ;
+}
+
+/* Tick `now` of a clock of `hz` in world units, rounding down; a world time in the clock's
+ * ticks, rounding up (UINT64_MAX for UAM_LINK_NEVER). As a link node converts
+ * (uam_link_node_from_ticks, _to_ticks), so that the time a message is stamped with and the
+ * time the runner bounds a machine by are counted alike. */
+static uint64_t ticks_to_world(uint64_t now, uint64_t hz, uint64_t per_tick, uint64_t unit)
+{
+    if (per_tick && now <= UINT64_MAX / per_tick)
+        return now * per_tick;
+    if (!hz)
+        return 0;
+    unsigned __int128 v = (unsigned __int128)now * unit / hz;
+    return v > UINT64_MAX ? UINT64_MAX : (uint64_t)v;
+}
+
+static uint64_t world_to_ticks(uint64_t time, uint64_t hz, uint64_t per_tick, uint64_t unit)
+{
+    if (time == UAM_LINK_NEVER || !hz)
+        return UINT64_MAX;
+    if (per_tick)
+        return time / per_tick + (time % per_tick != 0);
+    unsigned __int128 v = ((unsigned __int128)time * hz + unit - 1) / unit;
+    return v > UINT64_MAX ? UINT64_MAX : (uint64_t)v;
+}
+
+uint64_t uam_machine_world_time(const uam_machine *m)
+{
+    uam_clock *c = uam_machine_clock((uam_machine *)m);
+    uint64_t hz = uam_clock_hz(c), unit = world_unit(m->world);
+    return ticks_to_world(uam_clock_now(c), hz, hz && unit % hz == 0 ? unit / hz : 0, unit);
+}
+
+uint64_t uam_world_time(const uam_world *w)
+{
+    uint64_t t = w->n ? UINT64_MAX : 0;
+    for (unsigned i = 0; i < w->n; i++) {
+        uint64_t v = uam_machine_world_time(w->machines[i]);
+        if (v < t)
+            t = v;
+    }
+    return t;
+}
+
+/* ---- the lookahead graph, made at sealing ---------------------------------------------- */
+
+/* A machine's turn state in its snapshots (a world of several machines): stopped, waiting,
+ * why, and the messages that reached it since it began to wait (its node's count of them is
+ * not saved, so the record holds the difference). */
+static void turn_save(void *ctx, uam_state_writer *wr)
+{
+    const uam_turn *t = ctx;
+    uint64_t got = t->m->link_node ? uam_link_node_received(t->m->link_node) : 0;
+    uam_state_put_bool(wr, t->done);
+    uam_state_put_bool(wr, t->parked);
+    uam_state_put_u32(wr, (uint32_t)t->reason);
+    uam_state_put_u64(wr, t->parked ? got - t->seen : 0);
+}
+
+static void turn_restore(void *ctx, uam_state_reader *rd)
+{
+    uam_turn *t = ctx;
+    bool done = uam_state_get_bool(rd), parked = uam_state_get_bool(rd);
+    uint32_t reason = uam_state_get_u32(rd);
+    uint64_t unseen = uam_state_get_u64(rd);
+    if (!uam_state_ok(rd))
+        return;
+    if (reason > UAM_STOP_UNMAPPED) {
+        uam_state_fail(rd, "world-turn of %s: no stop reason %u", uam_machine_name(t->m),
+                       (unsigned)reason);
+        return;
+    }
+    uint64_t got = t->m->link_node ? uam_link_node_received(t->m->link_node) : 0;
+    t->done = done;
+    t->parked = parked;
+    t->reason = (uam_stop_reason)reason;
+    t->seen = got - unseen;
+}
+
+/* Find, or add, bus `name`; its index (-1: out of memory). */
+static int bus_index(char (**names)[UAM_LINK_NAME_MAX], unsigned *n, const char *name)
+{
+    for (unsigned i = 0; i < *n; i++)
+        if (!strcmp((*names)[i], name))
+            return (int)i;
+    char (*nn)[UAM_LINK_NAME_MAX] = realloc(*names, (*n + 1) * sizeof(*nn));
+    if (!nn)
+        return -1;
+    *names = nn;
+    snprintf(nn[*n], UAM_LINK_NAME_MAX, "%s", name);
+    return (int)(*n)++;
+}
+
+void uam_world_turns_members(uam_world *w)
+{
+    uam_runner *r = w->runner;
+    unsigned top = 0;
+    for (unsigned i = 0; r && i < r->n_turns; i++) {
+        uam_turn *t = &r->turns[i];
+        t->member = w->hub && t->m->link_node ? uam_link_hub_member_of(w->hub, t->m->link_node)
+                                              : -1;
+        if (t->member >= 0 && (unsigned)t->member + 1 > top)
+            top = (unsigned)t->member + 1;
+    }
+    if (r && top > r->n_mact) {
+        uint64_t *a = realloc(r->mact, top * sizeof(*a));
+        if (a) {
+            r->mact = a;
+            r->n_mact = top;
+        }
+    }
+}
+
+uam_status uam_world_turns_seal(uam_world *w)
+{
+    uam_runner *r = w->runner;
+    const unsigned n = w->n;
+    r->turns = calloc(n ? n : 1, sizeof(*r->turns));
+    if (!r->turns)
+        return UAM_ERR_NOMEM;
+    r->n_turns = n;
+    r->unit_hz = world_unit(w);
+    for (unsigned i = 0; i < n; i++) {
+        uam_turn *t = &r->turns[i];
+        t->m = w->machines[i];
+        t->reason = UAM_STOP_NONE;
+        t->hz = uam_clock_hz(uam_machine_clock(t->m));
+        t->per_tick = t->hz && r->unit_hz % t->hz == 0 ? r->unit_hz / t->hz : 0;
+        t->member = -1;
+    }
+
+    /* The buses, in the order first named (the machines in the order created, their ports
+     * in the order added); a group of the machines on each that has two at least. */
+    char (*names)[UAM_LINK_NAME_MAX] = NULL;
+    unsigned n_names = 0;
+    uam_status st = UAM_OK;
+    for (unsigned i = 0; i < n && st == UAM_OK; i++) {
+        uam_link_node *node = w->machines[i]->link_node;
+        for (unsigned k = 0; node && k < uam_link_node_ports(node); k++)
+            if (bus_index(&names, &n_names, uam_link_port_bus(uam_link_node_port(node, k))) < 0)
+                st = UAM_ERR_NOMEM;
+    }
+    unsigned cap = 0;
+    for (unsigned i = 0; i < n; i++)
+        cap += w->machines[i]->link_node ? uam_link_node_ports(w->machines[i]->link_node) : 0;
+    r->groups = calloc(n_names ? n_names : 1, sizeof(*r->groups));
+    r->gmembers = calloc(cap ? cap : 1, sizeof(*r->gmembers));
+    r->mgroups = calloc(cap ? cap : 1, sizeof(*r->mgroups));
+    if (st != UAM_OK || !r->groups || !r->gmembers || !r->mgroups) {
+        free(names);
+        return UAM_ERR_NOMEM;
+    }
+    unsigned used = 0;
+    for (unsigned b = 0; b < n_names; b++) {
+        uam_turn_group *g = &r->groups[r->n_groups];
+        g->first = used;
+        g->n = 0;
+        for (unsigned i = 0; i < n; i++) {
+            uam_link_node *node = w->machines[i]->link_node;
+            uint64_t lat = UAM_LINK_NEVER;
+            for (unsigned k = 0; node && k < uam_link_node_ports(node); k++) {
+                const uam_link_port *p = uam_link_node_port(node, k);
+                if (!strcmp(uam_link_port_bus(p), names[b]) && uam_link_port_latency_units(p) < lat)
+                    lat = uam_link_port_latency_units(p);
+            }
+            if (lat != UAM_LINK_NEVER)
+                r->gmembers[used + g->n++] = (uam_turn_member){ .machine = i, .lat = lat };
+        }
+        if (g->n >= 2) {
+            used += g->n;
+            r->n_groups++;
+        }
+    }
+    free(names);
+    /* Each machine's groups. */
+    unsigned at = 0;
+    for (unsigned i = 0; i < n; i++) {
+        uam_turn *t = &r->turns[i];
+        t->g_first = at;
+        for (unsigned g = 0; g < r->n_groups; g++)
+            for (unsigned k = 0; k < r->groups[g].n; k++)
+                if (r->gmembers[r->groups[g].first + k].machine == i)
+                    r->mgroups[at++] = g;
+        t->g_n = at - t->g_first;
+    }
+    uam_world_turns_members(w);
+
+    /* The turn state is saved with each machine of a world of several. */
+    for (unsigned i = 0; n > 1 && i < n && st == UAM_OK; i++) {
+        st = uam_machine_add_state(w->machines[i], "world-turn", turn_save, turn_restore,
+                                   &r->turns[i]);
+        if (st != UAM_OK)
+            uam_log(UAM_LOG_ERROR, "world", "%s: its turn record \"world-turn\": %s",
+                    uam_machine_name(w->machines[i]), st == UAM_ERR_INVALID
+                    ? "the machine has a state part of that name" : uam_status_str(st));
+    }
+    return st;
+}
+
+/* ---- grants ----------------------------------------------------------------------------- */
+
+/* A group's two least act + lat. */
+static void group_best(uam_runner *r, uam_turn_group *g)
+{
+    uint64_t b1 = UAM_LINK_NEVER, b2 = UAM_LINK_NEVER;
+    unsigned of = UINT32_MAX;
+    for (unsigned k = 0; k < g->n; k++) {
+        const uam_turn_member *e = &r->gmembers[g->first + k];
+        uint64_t v = sat_add(r->turns[e->machine].act, e->lat);
+        if (v < b1) {
+            b2 = b1;
+            b1 = v;
+            of = e->machine;
+        } else if (v < b2) {
+            b2 = v;
+        }
+    }
+    g->best1 = b1;
+    g->best2 = b2;
+    g->best1_of = of;
+}
+
+/* The earliest time a message from another machine can reach machine i. */
+static uint64_t heard(const uam_runner *r, unsigned i)
+{
+    const uam_turn *t = &r->turns[i];
+    uint64_t v = UAM_LINK_NEVER;
+    for (unsigned k = 0; k < t->g_n; k++) {
+        const uam_turn_group *g = &r->groups[r->mgroups[t->g_first + k]];
+        uint64_t c = g->best1_of == i ? g->best2 : g->best1;
+        if (c < v)
+            v = c;
+    }
+    return v;
+}
+
+/* Every machine's act and grant, from where every machine stands; what the hub holds on
+ * an arbitrated bus released where it can be, and the rest bounding the grants. */
+static void grants_all(uam_world *w, uam_runner *r)
+{
+    const unsigned n = r->n_turns;
+    for (unsigned i = 0; i < n; i++) {
+        uam_turn *t = &r->turns[i];
+        t->act = t->done || t->parked ? UAM_LINK_NEVER : t->time;
+    }
+    /* A waiting machine acts when a message reaches it: relax to a fixed point (at most
+     * one round per machine, the latencies being positive). */
+    bool fresh = false;
+    for (unsigned round = 0; r->n_parked && round <= n; round++) {
+        for (unsigned g = 0; g < r->n_groups; g++)
+            group_best(r, &r->groups[g]);
+        fresh = true;
+        bool changed = false;
+        for (unsigned i = 0; i < n; i++) {
+            uam_turn *t = &r->turns[i];
+            if (t->parked && !t->done) {
+                uint64_t v = heard(r, i);
+                if (v < t->act) {
+                    t->act = v;
+                    changed = true;
+                    fresh = false;
+                }
+            }
+        }
+        if (!changed)
+            break;
+    }
+    if (!fresh)
+        for (unsigned g = 0; g < r->n_groups; g++)
+            group_best(r, &r->groups[g]);
+    uam_link_hub *h = w->hub;
+    bool holds = h && uam_link_hub_holds(h);
+    if (holds) {
+        for (unsigned k = 0; k < r->n_mact; k++)
+            r->mact[k] = UAM_LINK_NEVER;
+        for (unsigned i = 0; i < n; i++)
+            if (r->turns[i].member >= 0)
+                r->mact[r->turns[i].member] = r->turns[i].act;
+        uam_link_hub_release(h, r->mact);
+        holds = uam_link_hub_holds(h);
+    }
+    for (unsigned i = 0; i < n; i++) {
+        uam_turn *t = &r->turns[i];
+        t->grant = heard(r, i);
+        if (holds && t->member >= 0) {
+            uint64_t l = uam_link_hub_held_limit(h, (unsigned)t->member);
+            if (l < t->grant)
+                t->grant = l;
+        }
+    }
+}
+
+/* Machine k ran: only the machines that hear from it have a new grant. */
+static void grants_after(uam_runner *r, unsigned k)
+{
+    uam_turn *t = &r->turns[k];
+    t->act = t->time;
+    for (unsigned j = 0; j < t->g_n; j++) {
+        uam_turn_group *g = &r->groups[r->mgroups[t->g_first + j]];
+        group_best(r, g);
+        for (unsigned e = 0; e < g->n; e++) {
+            unsigned i = r->gmembers[g->first + e].machine;
+            r->turns[i].grant = heard(r, i);
+        }
+    }
+}
+
+/* Waiting machines that something woke: a timer armed (a message in flight is one) or a
+ * message handed over at once. */
+static bool wake(uam_runner *r)
+{
+    bool any = false;
+    for (unsigned i = 0; i < r->n_turns; i++) {
+        uam_turn *t = &r->turns[i];
+        if (!t->parked || t->done)
+            continue;
+        uam_link_node *node = t->m->link_node;
+        if (uam_clock_next(uam_machine_clock(t->m)) != UINT64_MAX
+            || (node && uam_link_node_received(node) != t->seen)) {
+            t->parked = false;
+            r->n_parked--;
+            any = true;
+        }
+    }
+    return any;
+}
+
 /* ---- the machines of a world in turn --------------------------------------------------- */
 
-/* Machine i's turns (the world may have gained machines since the last call). */
-static uam_turn *turn_of(uam_runner *r, unsigned n, unsigned i)
+void uam_world_set_end(uam_world *w, uam_world_end end)
 {
-    if (r->n_turns < n) {
-        uam_turn *t = realloc(r->turns, sizeof(*t) * n);
-        if (!t)
-            return NULL;
-        memset(t + r->n_turns, 0, sizeof(*t) * (n - r->n_turns));
-        r->turns = t;
-        r->n_turns = n;
-    }
-    return &r->turns[i];
+    if (w && w->runner)
+        w->runner->end = end;
 }
 
-void uam_world_turns_reset(uam_world *w)
+void uam_world_stop(uam_world *w, int64_t status)
 {
-    if (!w->runner)
+    uam_runner *r = w ? w->runner : NULL;
+    if (!r)
         return;
-    for (unsigned i = 0; i < w->runner->n_turns; i++)
-        w->runner->turns[i] = (uam_turn){ .reason = UAM_STOP_NONE };
+    r->stop_status = status;
+    r->stop = true;
+    int i = r->running;
+    if (i >= 0 && !r->stop_injected) {
+        uam_machine *m = r->turns[i].m;
+        if (!uam_machine_stop_pending(m)) {
+            /* End the running turn as a stop does; the machine does not count as stopped. */
+            r->stop_had = uam_machine_stop_status(m);
+            r->stop_injected = true;
+            uam_machine_request_stop(m);
+            if (m->run.running)
+                uam_cpu_request_exit(m->run.running);
+        }
+    }
 }
 
-void uam_world_set_slice(uam_world *w, uint64_t insns) { w->slice = insns; }
+bool uam_world_stopped(const uam_world *w, int64_t *status)
+{
+    const uam_runner *r = w ? w->runner : NULL;
+    if (status)
+        *status = r && r->stopped ? r->stop_status : 0;
+    return r && r->stopped;
+}
+
+int uam_world_ended_by(const uam_world *w)
+{
+    return w && w->runner ? w->runner->ended_by : -1;
+}
 
 uam_stop_reason uam_world_reason(const uam_world *w, unsigned i)
 {
     const uam_runner *r = w->runner;
-    return r && i < w->n && i < r->n_turns && r->turns[i].done ? r->turns[i].reason
-                                                               : UAM_STOP_NONE;
+    return r && i < r->n_turns && r->turns[i].done ? r->turns[i].reason : UAM_STOP_NONE;
 }
 
 bool uam_world_run(uam_world *w, uint64_t until_time)
 {
-    for (unsigned i = 0; i < w->n; i++) {
-        if (w->phase != UAM_SEAL_FIXED || !w->machines[i]->link_node) {
-            uam_log(UAM_LOG_ERROR, "link", "running a world: machine %s %s",
-                    uam_machine_name(w->machines[i]), w->phase == UAM_SEAL_FIXED
-                    ? "has no link port (a machine alone runs with uam_machine_run)"
-                    : "is in a world not sealed yet (uam_world_seal)");
-            return true;
-        }
-    }
-    uam_runner *run = w->runner;
-    if (!run || (w->n && !turn_of(run, w->n, w->n - 1))) {
-        uam_log(UAM_LOG_ERROR, "link", "running a world: out of memory");
+    uam_runner *r = w->runner;
+    if (w->phase != UAM_SEAL_FIXED || !r || r->n_turns != w->n) {
+        uam_log(UAM_LOG_ERROR, "world", "running a world: it is not sealed yet (uam_world_seal)");
         return true;
     }
-    const uint64_t slice = w->slice ? w->slice : 4096;
-    const bool timed = uam_link_hub_get_config(w->hub)->sync != UAM_LINK_FREE;
-    uam_link_hub_start(w->hub);
+    r->stopped = false;
+    r->ended_by = -1;
+    const unsigned n = r->n_turns;
+    const uint64_t unit = r->unit_hz;
+    r->n_parked = 0;
+    for (unsigned i = 0; i < n; i++) {
+        uam_turn *t = &r->turns[i];
+        t->now = uam_clock_now(uam_machine_clock(t->m));
+        t->time = ticks_to_world(t->now, t->hz, t->per_tick, unit);
+        r->n_parked += t->parked && !t->done;
+    }
+    grants_all(w, r);
     for (;;) {
-        /* Tell the hub where everyone stands; a parked machine does nothing
-         * until a message (which arms its delivery timer) wakes it. */
+        if (r->stop) {
+            r->stop = false;
+            r->stopped = true;
+            return true;
+        }
+        if (r->n_parked && wake(r))
+            grants_all(w, r);
+        /* The machine furthest behind whose grant is ahead of it; ties: the first created. */
         int pick = -1;
         uint64_t pick_time = UINT64_MAX;
         bool any = false;
-        for (unsigned i = 0; i < w->n; i++) {
-            uam_machine *m = w->machines[i];
-            uam_turn *t = &run->turns[i];
-            if (!t->done && t->parked
-                && (uam_clock_next(uam_machine_clock(m)) != UINT64_MAX
-                    || uam_link_node_received(m->link_node) != t->seen))
-                t->parked = false;
-            uint64_t at = uam_link_node_time(m->link_node);
-            if (timed)   /* a machine that has stopped holds nobody back */
-                uam_link_node_report(m->link_node, at,
-                                     t->done || t->parked ? UAM_LINK_NEVER : at);
-        }
-        for (unsigned i = 0; i < w->n; i++) {
-            uam_machine *m = w->machines[i];
-            if (run->turns[i].done || run->turns[i].parked)
+        for (unsigned i = 0; i < n; i++) {
+            const uam_turn *t = &r->turns[i];
+            if (t->done || t->parked)
                 continue;
             any = true;
-            uint64_t now = uam_clock_now(uam_machine_clock(m));
-            uint64_t at = uam_link_node_time(m->link_node);
-            if (until_time != UAM_LINK_NEVER && at >= until_time)
+            if (t->time >= until_time || t->grant <= t->time)
                 continue;
-            if (uam_link_node_grant_tick(m->link_node) <= now)
-                continue;
-            if (at < pick_time) {
-                pick_time = at;
+            if (t->time < pick_time) {
+                pick_time = t->time;
                 pick = (int)i;
             }
         }
         if (pick < 0)
             return !any;         /* true: every machine stopped or waits for ever */
-        uam_machine *m = w->machines[pick];
-        uam_turn *t = &run->turns[pick];
-        uint64_t saved = uam_machine_max_time(m), limit = uam_link_node_grant_tick(m->link_node);
-        uint64_t until_tick = until_time == UAM_LINK_NEVER
-                            ? UINT64_MAX : uam_link_node_to_ticks(m->link_node, until_time);
+
+        uam_turn *t = &r->turns[pick];
+        uam_machine *m = t->m;
+        uint64_t saved = uam_machine_max_time(m);
+        uint64_t limit = world_to_ticks(t->grant, t->hz, t->per_tick, unit);
+        uint64_t until_tick = world_to_ticks(until_time, t->hz, t->per_tick, unit);
         if (until_tick < limit)
             limit = until_tick;
         if (saved && saved < limit)
             limit = saved;
         uam_machine_set_max_time(m, limit == UINT64_MAX ? 0 : limit);
-        uam_stop_reason r = uam_machine_run(m, timed ? 0 : slice);   /* 0: no instruction budget */
+        r->running = pick;
+        uam_stop_reason res = uam_machine_run(m, 0);   /* 0: no instruction budget */
+        r->running = -1;
         uam_machine_set_max_time(m, saved);
-        switch (r) {
+        if (r->stop_injected) {
+            /* The world's stop ended the turn: withdrawn, unless the machine stopped
+             * itself meanwhile (its status moved). */
+            r->stop_injected = false;
+            if (uam_machine_stop_status(m) == r->stop_had) {
+                uam_machine_cancel_stop(m);
+                if (res == UAM_STOP_REQUEST)
+                    res = UAM_STOP_NONE;
+            }
+        }
+        t->now = uam_clock_now(uam_machine_clock(m));
+        t->time = ticks_to_world(t->now, t->hz, t->per_tick, unit);
+        bool changed = false;
+        switch (res) {
+        case UAM_STOP_NONE:
         case UAM_STOP_INSN_LIMIT:
             break;
         case UAM_STOP_TIME_LIMIT:
-            if (saved && uam_clock_now(uam_machine_clock(m)) >= saved) {
+            if (saved && t->now >= saved) {
                 t->done = true;
-                t->reason = r;
+                t->reason = res;
+                changed = true;
             }
             break;
         case UAM_STOP_DEADLOCK:
             t->parked = true;   /* only a message can wake it */
-            t->seen = uam_link_node_received(m->link_node);
+            t->seen = m->link_node ? uam_link_node_received(m->link_node) : 0;
+            r->n_parked++;
+            changed = true;
             break;
         default:
             t->done = true;
-            t->reason = r;
+            t->reason = res;
+            changed = true;
             break;
         }
+        if (t->done && r->end == UAM_WORLD_END_FIRST) {
+            r->ended_by = pick;
+            return true;
+        }
+        if (changed || r->n_parked || (w->hub && uam_link_hub_holds(w->hub)))
+            grants_all(w, r);
+        else
+            grants_after(r, (unsigned)pick);
     }
 }

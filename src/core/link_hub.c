@@ -20,6 +20,12 @@
  *
  * In loose mode the configured skew is added, trading late messages for fewer
  * round trips. Members are neighbours when they share a bus.
+ *
+ * A node of this process (uam_link_hub_attach, a world's machine) is a member whose time
+ * its owner keeps: the world's runner (turn_runner.c) grants its machines time from the
+ * latencies itself, and the hub only routes. A hub with such members grants nothing and
+ * settles nothing on its own; messages it holds on an arbitrated bus are settled when the
+ * owner says where its members stand (uam_link_hub_release).
  */
 #include <stdlib.h>
 #include <string.h>
@@ -46,6 +52,7 @@ typedef struct hbus {
 
 typedef struct member {
     bool     alive, told_quiet;
+    bool     owned;          /* a node of this process: its owner keeps its time */
     char     name[UAM_LINK_NAME_MAX];
     const uam_link_member_ops *ops;
     void    *ctx;
@@ -68,6 +75,7 @@ struct uam_link_hub {
     unsigned n_buses;
     held    *held;
     unsigned n_held, cap_held;
+    unsigned n_owned;        /* members whose time their owner keeps */
     bool     busy;           /* inside settle(): run it again instead of nesting */
     bool     again;
 };
@@ -122,7 +130,7 @@ uam_status uam_link_hub_reset(uam_link_hub *h)
         free((uint8_t *)(uintptr_t)h->held[i].m.data);
     for (unsigned i = 0; i < h->n_members; i++)
         free(h->members[i].unseen);
-    h->n_held = h->n_members = h->n_ports = 0;
+    h->n_held = h->n_members = h->n_ports = h->n_owned = 0;
     return UAM_OK;
 }
 
@@ -212,7 +220,7 @@ static void send_to(uam_link_hub *h, unsigned mem, unsigned port, const uam_link
         d->quiet = m->time;          /* it may act from then on */
     d->told_quiet = false;
     d->n_sent++;
-    if (h->cfg.sync != UAM_LINK_FREE) {
+    if (h->cfg.sync != UAM_LINK_FREE && !d->owned) {
         if (d->n_unseen == d->cap_unseen) {
             unsigned cap = d->cap_unseen ? d->cap_unseen * 2 : 16;
             struct unseen *nu = realloc(d->unseen, cap * sizeof(*nu));
@@ -368,6 +376,8 @@ static void settle_once(uam_link_hub *h)
  * one more pass instead of nesting. */
 static void settle(uam_link_hub *h)
 {
+    if (h->n_owned)
+        return;                  /* the owner of the members keeps their time */
     if (h->busy) {
         h->again = true;
         return;
@@ -412,7 +422,7 @@ uam_status uam_link_hub_add_port(uam_link_hub *h, unsigned member_id, unsigned p
 {
     if (member_id >= h->n_members || !h->members[member_id].alive)
         return UAM_ERR_INVALID;
-    if (h->cfg.sync != UAM_LINK_FREE && !latency)
+    if (h->cfg.sync != UAM_LINK_FREE && !latency && !h->members[member_id].owned)
         return UAM_ERR_REJECTED;     /* nothing could ever be granted */
     int b = get_bus(h, bus);
     if (b < 0)
@@ -443,6 +453,8 @@ void uam_link_hub_leave(uam_link_hub *h, unsigned member_id)
         return;
     h->members[member_id].alive = false;
     h->n_alive--;
+    if (h->members[member_id].owned)
+        h->n_owned--;
     unsigned kept = 0;
     for (unsigned i = 0; i < h->n_ports; i++)
         if (h->ports[i].member != member_id)
@@ -588,12 +600,6 @@ static bool local_send(void *ctx, unsigned port, const uam_link_msg *m)
     return uam_link_hub_msg(l->hub, l->id, port, m);
 }
 
-static void local_report(void *ctx, uint64_t reached, uint64_t quiet, uint64_t received)
-{
-    local *l = ctx;
-    uam_link_hub_report(l->hub, l->id, reached, quiet, received);
-}
-
 static void local_close(void *ctx)
 {
     local *l = ctx;
@@ -601,9 +607,10 @@ static void local_close(void *ctx)
     free(l);
 }
 
-/* No poll: the owner drives the nodes (uam_world_run), nothing waits. */
+/* No poll and no report: the owner drives the nodes and keeps their time
+ * (uam_world_run), nothing waits. */
 static const uam_link_transport local_transport = { .type = "hub", .send = local_send,
-                                                    .report = local_report, .close = local_close };
+                                                    .close = local_close };
 
 uam_status uam_link_hub_attach(uam_link_hub *h, uam_link_node *n)
 {
@@ -619,6 +626,8 @@ uam_status uam_link_hub_attach(uam_link_hub *h, uam_link_node *n)
         return UAM_ERR_NOMEM;
     }
     l->id = (unsigned)id;
+    h->members[id].owned = true;
+    h->n_owned++;
     for (unsigned i = 0; i < uam_link_node_ports(n); i++) {
         const uam_link_port *p = uam_link_node_port(n, i);
         uam_status st = uam_link_hub_add_port(h, l->id, i, uam_link_port_bus(p),
@@ -636,4 +645,38 @@ uam_status uam_link_hub_attach(uam_link_hub *h, uam_link_node *n)
     }
     uam_link_node_set_transport(n, &local_transport, l);
     return UAM_OK;
+}
+
+/* ---- members whose time their owner keeps --------------------------------------- */
+
+int uam_link_hub_member_of(const uam_link_hub *h, const uam_link_node *n)
+{
+    for (unsigned i = 0; h && i < h->n_members; i++)
+        if (h->members[i].alive && h->members[i].owned
+            && ((const local *)h->members[i].ctx)->node == n)
+            return (int)i;
+    return -1;
+}
+
+bool uam_link_hub_holds(const uam_link_hub *h)
+{
+    return h && h->n_held;
+}
+
+uint64_t uam_link_hub_held_limit(const uam_link_hub *h, unsigned member_id)
+{
+    uint64_t g = UAM_LINK_NEVER;
+    for (unsigned k = 0; k < h->n_held; k++)
+        if (h->held[k].m.time < g && on_bus(h, member_id, h->held[k].bus))
+            g = h->held[k].m.time;
+    return g;
+}
+
+void uam_link_hub_release(uam_link_hub *h, const uint64_t *act)
+{
+    if (!h->n_held)
+        return;
+    for (unsigned i = 0; i < h->n_members; i++)
+        h->members[i].act = h->members[i].alive ? act[i] : UAM_LINK_NEVER;
+    release_held(h);
 }

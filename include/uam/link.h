@@ -318,10 +318,19 @@ uam_status    uam_link_hub_set_medium(uam_link_hub *h, const char *bus, uam_link
                                       void *ctx);
 void          uam_link_hub_deliver(uam_link_hub *h, unsigned member, unsigned port,
                                    const uam_link_msg *m);
-/* Connect a node in this process (its ports join their buses). The node is
- * then driven by its owner: see uam_world_run (world.h). UAM_ERR_REJECTED: a port
- * the hub will not have (latency 0 in a timed mode, a third end). */
+/* Connect a node in this process (its ports join their buses). Its owner drives the node
+ * and keeps its time: see uam_world_run (world.h). A hub with such a member grants nothing
+ * and settles nothing itself: it routes, and its owner releases what it holds
+ * (uam_link_hub_release). UAM_ERR_REJECTED: a port the hub will not have (a third end). */
 uam_status    uam_link_hub_attach(uam_link_hub *h, uam_link_node *n);
+/* For the owner of attached nodes. The member a node is (-1: none). Whether a message is
+ * held on an arbitrated bus, and the earliest time held on a bus `member` is on
+ * (UAM_LINK_NEVER: none): the member may not pass it. Release what can be: `act[i]` is the
+ * earliest time member i can still send at (UAM_LINK_NEVER: never), one per member. */
+int           uam_link_hub_member_of(const uam_link_hub *h, const uam_link_node *n);
+bool          uam_link_hub_holds(const uam_link_hub *h);
+uint64_t      uam_link_hub_held_limit(const uam_link_hub *h, unsigned member);
+void          uam_link_hub_release(uam_link_hub *h, const uint64_t *act);
 /* Stop waiting for start_members: grant with whoever has joined. */
 void          uam_link_hub_start(uam_link_hub *h);
 

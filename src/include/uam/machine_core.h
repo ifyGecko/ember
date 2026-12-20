@@ -88,19 +88,60 @@ typedef enum uam_seal_phase {
 
 /* The world: its machines, in the order created, and the hub their nodes are attached to
  * (NULL until asked for). */
-/* Where the world's turns left a machine (uam_world_run). */
+/* Where the world's turns left a machine (uam_world_run), and what the runner keeps of it
+ * during a run (turn_runner.c). */
 typedef struct uam_turn {
+    uam_machine    *m;
+    /* The turn state, saved with the machine in a world of several ("state/world-turn"). */
     bool            done, parked;
-    uint64_t        seen;       /* messages it had received when it parked */
+    uint64_t        seen;       /* messages its node had received when it parked */
     uam_stop_reason reason;
+    /* Made at each uam_world_run from the machine's clock and the graph: its clock's now,
+     * its world time, the earliest it can act (act: its time; a waiting machine the earliest
+     * a message can reach it; a stopped one never), and its grant. */
+    uint64_t        now, time, act, grant;
+    uint64_t        hz, per_tick;   /* its clock's rate; world units a tick when whole, or 0 */
+    unsigned        g_first, g_n;   /* the groups it is in: runner->mgroups[g_first, +g_n) */
+    int             member;         /* its node's member of the world's hub (-1: none) */
 } uam_turn;
+
+/* The lookahead graph (21.2), made at sealing: a group is a set of machines each of which
+ * hears every other, a message from member j taking at least `lat` world units to arrive
+ * (a bus of the world's hub: a machine is in it once, at the least latency of its ports on
+ * it). The two least of act + lat over a group's members give every member's bound. */
+typedef struct uam_turn_member {
+    unsigned machine;
+    uint64_t lat;
+} uam_turn_member;
+
+typedef struct uam_turn_group {
+    unsigned first, n;          /* runner->gmembers[first, +n) */
+    uint64_t best1, best2;      /* the least and the second least act + lat */
+    unsigned best1_of;          /* the machine of best1 */
+} uam_turn_group;
 
 /* The world's runner (turn_runner.c): a brick of the world, of no machine. */
 typedef struct uam_runner {
-    uam_brick  brick;
-    uam_turn  *turns;           /* each machine's, in the order created */
-    unsigned   n_turns;
-    void      *host;            /* the host loop attached (uam_host_attach); NULL: none */
+    uam_brick        brick;
+    uam_turn        *turns;     /* each machine's, in the order created (made at sealing) */
+    unsigned         n_turns;
+    void            *host;      /* the host loop attached (uam_host_attach); NULL: none */
+    uam_turn_group  *groups;
+    unsigned         n_groups;
+    uam_turn_member *gmembers;
+    unsigned        *mgroups;   /* each machine's groups, by uam_turn.g_first */
+    uint64_t        *mact;      /* act by hub member, for uam_link_hub_release */
+    unsigned         n_mact;
+    uint64_t         unit_hz;   /* world units a second */
+    unsigned         n_parked;
+    int              end;       /* uam_world_end */
+    volatile bool    stop;      /* uam_world_stop asked for */
+    int64_t          stop_status;
+    int              running;   /* the machine in a turn (-1: none) */
+    bool             stop_injected;
+    int64_t          stop_had;  /* its stop status when the world's stop was injected */
+    bool             stopped;   /* the last run ended by uam_world_stop */
+    int              ended_by;  /* the machine whose stop ended the last run (-1: none) */
 } uam_runner;
 
 struct uam_world {
@@ -112,7 +153,6 @@ struct uam_world {
     uam_brick    *sealing;      /* the brick whose seal op runs; NULL outside one */
     uam_link_hub *hub;
     uam_seal_phase phase;
-    uint64_t      slice;        /* uam_world_set_slice; 0: the default */
     uam_world_need_rec *needs;  /* uam_world_require before sealing */
     unsigned      n_needs;
     char          fit_error[320];   /* the first refusal of the last failed check */
@@ -422,8 +462,11 @@ void       uam_world_backends_free(uam_world *w);
 size_t     uam_chardev_enter_(uam_chardev *cd, uint64_t time, const void *buf, size_t len);
 size_t     uam_netdev_enter_(uam_netdev *nd, uint64_t time, const void *frame, size_t len);
 void       uam_stream_observe_(uam_backend *b, uint64_t time, const void *data, size_t len);
-/* The turns start afresh (uam_world_relink). */
-void       uam_world_turns_reset(uam_world *w);
+/* The runner's turns and the lookahead graph (turn_runner.c): made at sealing, after the
+ * nodes are bound (the turn records of a world of several machines registered then);
+ * the hub's members found again after uam_world_relink. */
+uam_status uam_world_turns_seal(uam_world *w);
+void       uam_world_turns_members(uam_world *w);
 /* The host loop attached to the world (hostloop.c): the runner holds it. UAM_ERR_INVALID:
  * the world is not sealed; UAM_ERR_EXISTS: another host loop is attached. */
 uam_status uam_world_take_host(uam_world *w, void *host);

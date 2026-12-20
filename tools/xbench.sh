@@ -63,10 +63,13 @@
 #
 #   figure this study bar verdict
 #
-# A figure that misses its bar is reported, not failed: 16 machines in exact time miss
-# theirs by design until the world's runner keeps time (W1). The window rows stand in for
-# a remote window (W3), the message row for a cross-machine wire (W2), and a world snapshot
-# has no figure before W4. Takes about two minutes, most of it 16 machines in exact time.
+# A figure that misses its bar is reported, not failed. Exact time is kept by the world's
+# runner from its lookahead graph; free time between machines of one process is refused, so
+# the free shapes are the bench's own free turns: the same machines with no link between
+# them, each run in turn with uam_machine_run for the slice (21.10's baseline for a turn).
+# The study's free figures were the hub's free mode, a little dearer. The window rows stand
+# in for a remote window (W3), the message row for a cross-machine wire (W2), and a world
+# snapshot has no figure before W4. Takes about a minute.
 #
 # --check is the quick correctness run of `meson test --suite bench`: 2 rounds, one run
 # each, with the interpreter and with the JIT (the operating-system workload too, in 64
@@ -308,7 +311,7 @@ world_shapes() {
                 row("hart slice switch, quantum " q " (ns)", (ms("harts " q " " T) - one) * 1e6 / (2 * T / q), 1, "19 to 20", "", "")
             for (q = 64; q <= 1024; q *= 4)
                 row("machine turn, exact, latency " q " (ns)", (ms("exact " q " " T) - one) * 1e6 / (2 * T / q), 1, "41", "", "")
-            row("machine turn, free, slice 64 (ns)", (ms("free 64 " T) - one) * 1e6 / (2 * T / 64), 1, "45.5", "", "")
+            row("machine turn, free turns, slice 64 (ns)", (ms("free 64 " T) - one) * 1e6 / (2 * T / 64), 1, "45.5", "", "")
             split("4.20 1.80 1.20 1.05 1.00 0.99", st, " ")
             i = 1
             for (q = 64; q <= 65536; q *= 4) {
@@ -321,8 +324,8 @@ world_shapes() {
             i = 1
             for (n = 2; n <= 16; n *= 2) {
                 row(n " machines exact, lookahead 1024 (ms)", ms("exactn " n), 1, se[i], "", "")
-                row(n " machines free, slice 1024 (ms)", ms("freen " n), 1, sf[i], "", "")
-                row(n " machines exact / free", ms("exactn " n) / ms("freen " n), 2,
+                row(n " machines free turns, slice 1024 (ms)", ms("freen " n), 1, sf[i], "", "")
+                row(n " machines exact / free turns", ms("exactn " n) / ms("freen " n), 2,
                     sprintf("%.2f", se[i] / sf[i]), n == 16 ? "1.5" : "", "<")
                 i++
             }

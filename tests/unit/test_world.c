@@ -6,7 +6,12 @@
  * devices hold armed timers, two machines exchanging frames over the world's hub, and the
  * world's backends (uam/backend.h): opened, found, listed, refused by name, freed after the
  * machines, taken by devices, live streams and persistent stores against a tool's needs.
- * Sealing itself: test_seal.c.
+ * The world's runner keeping time (uam_world_run): grants from the lookahead graph, ties in
+ * the order created, a machine with no edge running to the bound in one turn, a machine that
+ * stops holding nobody back, a waiting machine passing a message on in time, the run's
+ * ends (uam_world_stop, UAM_WORLD_END_FIRST), world time, sixteen machines under a bound.
+ * Sealing itself: test_seal.c; two machines exchanging words, cut runs and the turn state
+ * through snapshots: test_link.c.
  */
 #include <stdio.h>
 #include <stdlib.h>
@@ -739,19 +744,328 @@ static void test_links(void)
     CHECK(!memcmp(a0.log, a1.log, sizeof(a0.log)) && !memcmp(b0.log, b1.log, sizeof(b0.log)),
           "a second world received the same frames at the same ticks");
 
-    /* A machine with no link port does not take part. */
+    /* A machine with no link port takes part: it runs to the bound, as the other does. */
     uam_world *w = uam_world_new();
     beacon *a = beacon_machine(w, "a", 0, 1000);
     uam_machine *lone = uam_machine_new(w, "lone");
-    CHECK(a && lone && uam_machine_add_hart(lone, "hart0", &uam_isa_rv32), "a machine without a port");
+    CHECK(a && lone && uam_machine_add_hart(lone, "hart0", &uam_isa_rv32)
+          && uam_space_map_ram(uam_machine_space(lone), "ram", 0, 1u << 16) == UAM_OK,
+          "a machine without a port");
+    static const uint8_t spin[4] = { 0x6F, 0, 0, 0 };   /* j . */
+    if (lone)
+        uam_machine_set_reset_pc(lone, 0x1000);
     CHECK(uam_world_seal(w) == UAM_OK, "binding skips it");
-    log_capture();
-    bool ran = uam_world_run(w, UAM_LINK_NEVER);
-    const char *log = log_release();
-    CHECK(ran && strstr(log, "lone") && strstr(log, "no link port"), "the world refuses to run: %s", log);
+    memcpy(uam_bus_region(uam_machine_bus(lone), "ram")->host + 0x1000, spin, sizeof(spin));
+    CHECK(!uam_world_run(w, 5000000), "both ran to the bound");
+    CHECK(uam_machine_world_time(a->m) == 5000000 && uam_machine_world_time(lone) == 5000000
+          && uam_machine_icount(lone) > 0, "both at 5 us, the lone machine having run");
+    CHECK(a->sent == 4 && a->got == 0, "a's beacon sent to nobody: %u", a->sent);
     uam_world_free(w);
 }
 
+/* ---- the world's runner keeping time ---------------------------------------------------- */
+
+/* A probe on a machine of a world: every `period` ticks it notes how far its machine stands
+ * ahead of every other in world time (the most seen), and how many times it saw machine 0's
+ * time move; it may send a frame on `out` once at tick `send_at`, pass what arrives on `in`
+ * on to `out`, stop its machine at `stop_at`, or stop the world at `wstop_at`. */
+#define TP_MAX 16
+
+typedef struct tprobe {
+    uam_device     dev;
+    uam_world     *w;
+    uam_machine   *m;
+    uam_clock     *clock;
+    uam_timer      t;
+    unsigned       id;
+    uint64_t       period, send_at, stop_at, wstop_at;
+    uam_link_port *in, *out;
+    bool           forward, fired;
+    int64_t        ahead[TP_MAX];      /* the most this machine stood ahead of each, in ps */
+    uint64_t       last0;
+    unsigned       moves0;
+    struct { uint64_t tick; uint32_t flags; } rx[8];
+    unsigned       n_rx;
+} tprobe;
+
+static char first_fired[TP_MAX + 1];   /* machines' names' first letters, as each fired first */
+
+static void tp_tick(void *ctx)
+{
+    tprobe *p = ctx;
+    uint64_t now = uam_clock_now(p->clock);
+    if (!p->fired) {
+        p->fired = true;
+        size_t l = strlen(first_fired);
+        if (l < TP_MAX)
+            first_fired[l] = uam_machine_name(p->m)[0];
+    }
+    int64_t mine = (int64_t)uam_machine_world_time(p->m);
+    for (unsigned j = 0; j < uam_world_nmachines(p->w) && j < TP_MAX; j++) {
+        int64_t d = mine - (int64_t)uam_machine_world_time(uam_world_machine(p->w, j));
+        if (d > p->ahead[j])
+            p->ahead[j] = d;
+    }
+    uint64_t t0 = uam_machine_world_time(uam_world_machine(p->w, 0));
+    if (p->last0 != UINT64_MAX && t0 != p->last0)
+        p->moves0++;
+    p->last0 = t0;
+    if (p->send_at && now >= p->send_at && p->out) {
+        const uint8_t f[2] = { (uint8_t)p->id, 1 };
+        uam_link_send(p->out, 0, 0, UAM_LINK_DATA, f, sizeof(f));
+        p->send_at = 0;
+    }
+    if (p->stop_at && now >= p->stop_at) {
+        p->stop_at = 0;
+        uam_machine_stop(p->m, 0);
+    }
+    if (p->wstop_at && now >= p->wstop_at) {
+        p->wstop_at = 0;
+        uam_world_stop(p->w, 7);
+    }
+    if (p->period)
+        uam_clock_arm(p->clock, &p->t, now + p->period);
+}
+
+static bool tp_can(void *ctx) { (void)ctx; return true; }
+
+static void tp_rx(void *ctx, const uam_link_msg *msg)
+{
+    tprobe *p = ctx;
+    if (p->n_rx < 8) {
+        p->rx[p->n_rx].tick = uam_clock_now(p->clock);
+        p->rx[p->n_rx].flags = msg->flags;
+    }
+    p->n_rx++;
+    if (p->forward && p->out)
+        uam_link_send(p->out, 0, 0, UAM_LINK_DATA, msg->data, msg->len);
+}
+
+static void tp_reset(uam_brick *brick, uam_reset_kind kind)
+{
+    (void)kind;
+    tprobe *p = UAM_CONTAINER_OF(uam_device_of(brick), tprobe, dev);
+    uam_clock_arm(p->clock, &p->t, uam_clock_now(p->clock) + (p->period ? p->period : 1));
+}
+
+static void tp_destroy(uam_brick *brick)
+{
+    tprobe *p = UAM_CONTAINER_OF(uam_device_of(brick), tprobe, dev);
+    uam_clock_cancel(p->clock, &p->t);
+}
+
+static const uam_device_ops tp_ops = {
+    .brick = { .kind = UAM_KIND_DEVICE, .type = "test-turn-probe", .flags = UAM_BRICK_STATELESS,
+               .reset = tp_reset, .destroy = tp_destroy },
+};
+
+/* Machine `name` of w at `hz`: one rv32 hart spinning in place (`wait`: asleep in wfi, so
+ * that the machine waits), and a probe checking every `period` ticks. */
+static tprobe *tp_machine(uam_world *w, const char *name, uint64_t hz, uint64_t period, bool wait)
+{
+    uam_machine *m = uam_machine_new(w, name);
+    if (!m || !uam_machine_add_hart(m, "hart0", &uam_isa_rv32)
+        || uam_space_map_ram(uam_machine_space(m), "ram", 0, 1u << 16) != UAM_OK)
+        return NULL;
+    static const uint32_t spin[1] = { 0x0000006Fu };                      /* j . */
+    static const uint32_t sleep[2] = { 0x10500073u, 0xFFDFF06Fu };        /* wfi; j .-4 */
+    memcpy(uam_bus_region(uam_machine_bus(m), "ram")->host + 0x1000, wait ? (const void *)sleep
+           : (const void *)spin, wait ? sizeof(sleep) : sizeof(spin));
+    tprobe *p = uam_device_new(m, "probe", sizeof(*p), &tp_ops);
+    if (!p)
+        return NULL;
+    p->w = w;
+    p->m = m;
+    p->clock = uam_machine_clock(m);
+    p->period = period;
+    p->id = uam_world_nmachines(w) - 1;
+    for (unsigned j = 0; j < TP_MAX; j++)
+        p->ahead[j] = INT64_MIN;
+    p->last0 = UINT64_MAX;
+    uam_timer_init(&p->t, tp_tick, p);
+    if (uam_clock_set_hz(uam_machine_clock(m), hz) != UAM_OK)
+        return NULL;
+    uam_machine_set_reset_pc(m, 0x1000);
+    return p;
+}
+
+static uam_link_port *tp_port(tprobe *p, const char *name, const char *bus, uint64_t latency_ps)
+{
+    uam_link_port *port = p ? uam_machine_add_link_port(p->m, name, bus, latency_ps) : NULL;
+    if (port)
+        uam_link_port_set_frontend(port, tp_can, tp_rx, NULL, p);
+    return port;
+}
+
+/* Grants from the lookahead graph: a and b on bus x (a's port 100 ns, b's 300 ns), b and c
+ * on bus y (1 us each), d on no bus. Each machine stays within the latency of every
+ * machine it hears from, and reaches it; d hears from nobody and runs to the bound in one
+ * turn. */
+static void test_grants(void)
+{
+    uam_world *w = uam_world_new();
+    tprobe *a = tp_machine(w, "a", 1000000000u, 10, false);
+    tprobe *b = tp_machine(w, "b", 1000000000u, 10, false);
+    tprobe *c = tp_machine(w, "c", 1000000000u, 10, false);
+    tprobe *d = tp_machine(w, "d", 1000000000u, 10, false);
+    CHECK(a && b && c && d, "four machines");
+    CHECK(tp_port(a, "x", "x", 100000) && tp_port(b, "x", "x", 300000)
+          && tp_port(b, "y", "y", 1000000) && tp_port(c, "y", "y", 1000000), "their ports");
+    CHECK(uam_world_seal(w) == UAM_OK, "sealed");
+    CHECK(!uam_world_run(w, 20000000), "all ran to 20 us");
+    for (unsigned i = 0; i < 4; i++)
+        CHECK(uam_machine_world_time(uam_world_machine(w, i)) == 20000000, "machine %u at 20 us", i);
+    CHECK(uam_world_time(w) == 20000000, "and so the world");
+    /* The most each stood ahead of a machine it hears from, seen by a probe every 10 ns:
+     * within the latency, and within a probe period of it. */
+    CHECK(b->ahead[0] <= 100000 && b->ahead[0] >= 90000, "b ahead of a: %lld ps", (long long)b->ahead[0]);
+    CHECK(a->ahead[1] <= 300000 && a->ahead[1] >= 290000, "a ahead of b: %lld ps", (long long)a->ahead[1]);
+    CHECK(c->ahead[1] <= 1000000 && c->ahead[1] >= 990000, "c ahead of b: %lld ps",
+          (long long)c->ahead[1]);
+    CHECK(b->ahead[2] <= 1000000, "b ahead of c: %lld ps", (long long)b->ahead[2]);
+    CHECK(a->ahead[2] <= 1300000 && c->ahead[0] <= 1100000, "a and c through b: %lld, %lld ps",
+          (long long)a->ahead[2], (long long)c->ahead[0]);
+    CHECK(d->ahead[0] > 10000000 && d->moves0 == 0,
+          "d ran ahead of everyone (%lld ps), in one turn", (long long)d->ahead[0]);
+    uam_world_free(w);
+
+    /* Ties go to the machine created first, whatever its name. */
+    for (int order = 0; order < 2; order++) {
+        memset(first_fired, 0, sizeof(first_fired));
+        w = uam_world_new();
+        tprobe *p = tp_machine(w, order ? "a" : "z", 1000000000u, 10, false);
+        tprobe *q = tp_machine(w, order ? "z" : "a", 1000000000u, 10, false);
+        CHECK(tp_port(p, "x", "x", 100000) && tp_port(q, "x", "x", 100000), "ports");
+        CHECK(uam_world_seal(w) == UAM_OK, "sealed");
+        uam_world_run(w, 1000000);
+        CHECK(!strcmp(first_fired, order ? "az" : "za"), "the first created ran first: %s",
+              first_fired);
+        uam_world_free(w);
+    }
+}
+
+/* A machine that stops holds nobody back; under UAM_WORLD_END_FIRST it ends the run. */
+static void test_stops(void)
+{
+    for (int first = 0; first < 2; first++) {
+        uam_world *w = uam_world_new();
+        tprobe *a = tp_machine(w, "a", 1000000000u, 10, false);
+        tprobe *b = tp_machine(w, "b", 1000000000u, 10, false);
+        CHECK(tp_port(a, "x", "x", 100000) && tp_port(b, "x", "x", 100000), "ports");
+        a->stop_at = 1000;
+        CHECK(uam_world_seal(w) == UAM_OK, "sealed");
+        if (first)
+            uam_world_set_end(w, UAM_WORLD_END_FIRST);
+        bool ended = uam_world_run(w, 20000000);
+        CHECK(uam_world_reason(w, 0) == UAM_STOP_REQUEST && uam_world_reason(w, 1) == UAM_STOP_NONE,
+              "a stopped, b did not");
+        if (!first) {
+            CHECK(!ended && uam_world_ended_by(w) == -1, "b ran on to the bound");
+            CHECK(uam_machine_world_time(b->m) == 20000000, "b at 20 us: %llu",
+                  (unsigned long long)uam_machine_world_time(b->m));
+        } else {
+            CHECK(ended && uam_world_ended_by(w) == 0, "the first stop ended the run");
+            CHECK(uam_machine_world_time(b->m) <= 1100000 + 10000, "b stands where its turn "
+                  "left it: %llu", (unsigned long long)uam_machine_world_time(b->m));
+            CHECK(!uam_world_run(w, 20000000) && uam_world_ended_by(w) == -1
+                  && uam_machine_world_time(b->m) == 20000000,
+                  "run again, a stays stopped and b runs on to the bound");
+        }
+        uam_world_free(w);
+    }
+
+    /* The world stopped from a device in a turn, and between runs. */
+    uam_world *w = uam_world_new();
+    tprobe *a = tp_machine(w, "a", 1000000000u, 10, false);
+    tprobe *b = tp_machine(w, "b", 500000000u, 10, false);
+    CHECK(tp_port(a, "x", "x", 100000) && tp_port(b, "x", "x", 100000), "ports");
+    b->wstop_at = 250;                                     /* 500 ns at 500 MHz */
+    CHECK(uam_world_seal(w) == UAM_OK, "sealed");
+    int64_t status = 0;
+    CHECK(uam_world_run(w, 20000000) && uam_world_stopped(w, &status) && status == 7,
+          "uam_world_stop ended the run, its status given: %lld", (long long)status);
+    CHECK(uam_world_reason(w, 1) == UAM_STOP_NONE && !uam_machine_stop_pending(b->m),
+          "b does not count as stopped, and no stop stands on it");
+    uint64_t tb = uam_machine_world_time(b->m);
+    CHECK(tb >= 500000 && tb <= 520000, "b stopped within its turn, at %llu ps",
+          (unsigned long long)tb);
+    uam_world_stop(w, 3);
+    CHECK(uam_world_run(w, 20000000) && uam_world_stopped(w, &status) && status == 3
+          && uam_machine_world_time(b->m) == tb, "stopped between runs: the next returns at once");
+    CHECK(!uam_world_run(w, 20000000) && !uam_world_stopped(w, NULL)
+          && uam_world_time(w) == 20000000, "and the one after runs to the bound");
+    CHECK(uam_machine_world_time(b->m) == 20000000 && uam_clock_now(b->clock) == 10000,
+          "b at 500 MHz: 20 us is tick 10000");
+    uam_world_free(w);
+}
+
+/* A waiting machine holds back what hears from it by when a message could wake it: a sends
+ * to p (asleep in wfi) at 1 us with 100 ns of latency; p passes it on to c with 50 ns; c,
+ * busy, gets it at 1.15 us, not late. */
+static void test_waiting(void)
+{
+    uam_world *w = uam_world_new();
+    tprobe *a = tp_machine(w, "a", 1000000000u, 10, false);
+    tprobe *p = tp_machine(w, "p", 1000000000u, 0, true);
+    tprobe *c = tp_machine(w, "c", 1000000000u, 10, false);
+    CHECK(a && p && c, "three machines");
+    a->out = tp_port(a, "x", "x", 100000);
+    a->send_at = 1000;
+    p->in = tp_port(p, "in", "x", 100000);
+    p->out = tp_port(p, "out", "y", 50000);
+    p->forward = true;
+    CHECK(tp_port(c, "y", "y", 50000) && a->out && p->in && p->out, "ports");
+    CHECK(uam_world_seal(w) == UAM_OK, "sealed");
+    CHECK(!uam_world_run(w, 5000000), "a and c ran to 5 us");
+    CHECK(p->n_rx == 1 && p->rx[0].tick == 1100 && !(p->rx[0].flags & UAM_LINK_F_LATE),
+          "p woke for the frame at tick %llu", (unsigned long long)p->rx[0].tick);
+    CHECK(c->n_rx == 1 && c->rx[0].tick == 1150 && !(c->rx[0].flags & UAM_LINK_F_LATE),
+          "c got it at tick %llu, %s", (unsigned long long)c->rx[0].tick,
+          c->rx[0].flags & UAM_LINK_F_LATE ? "late" : "in time");
+    CHECK(uam_machine_icount(p->m) < 10 && uam_world_reason(w, 1) == UAM_STOP_NONE,
+          "p waited (%llu instructions), and did not stop",
+          (unsigned long long)uam_machine_icount(p->m));
+    uam_world_free(w);
+}
+
+/* Sixteen machines on one bus at two rates, under a bound: the same twice. */
+static uint64_t sixteen_once(void)
+{
+    uam_world *w = uam_world_new();
+    tprobe *p[16];
+    for (unsigned i = 0; i < 16; i++) {
+        char name[8];
+        snprintf(name, sizeof(name), "m%u", i);
+        p[i] = tp_machine(w, name, i & 1 ? 500000000u : 1000000000u, 37 + i, false);
+        if (!p[i] || !(p[i]->out = tp_port(p[i], "x", "x", 20000 + 1000 * i)))
+            return 0;
+        p[i]->send_at = 100 + 50 * i;
+    }
+    uint64_t h = 1469598103934665603u;
+    if (uam_world_seal(w) == UAM_OK && !uam_world_run(w, 200000000)) {
+        for (unsigned i = 0; i < 16; i++) {
+            h = (h ^ uam_machine_icount(p[i]->m)) * 1099511628211u;
+            h = (h ^ p[i]->n_rx) * 1099511628211u;
+            for (unsigned k = 0; k < p[i]->n_rx && k < 8; k++)
+                h = (h ^ p[i]->rx[k].tick ^ (uint64_t)p[i]->rx[k].flags << 60) * 1099511628211u;
+            if (uam_machine_world_time(p[i]->m) != 200000000)
+                h = 0;
+        }
+    } else {
+        h = 0;
+    }
+    uam_world_free(w);
+    return h;
+}
+
+static void test_sixteen(void)
+{
+    uint64_t h1 = sixteen_once(), h2 = sixteen_once();
+    CHECK(h1 && h1 == h2, "sixteen machines to 200 us, twice alike: %016llx %016llx",
+          (unsigned long long)h1, (unsigned long long)h2);
+}
+
+/* No machine joins a sealed world. */
 static void test_new_after_seal(void)
 {
     uam_world *w = uam_world_new();
@@ -780,6 +1094,10 @@ int main(void)
     test_board();
     test_board_orders();
     test_links();
+    test_grants();
+    test_stops();
+    test_waiting();
+    test_sixteen();
     test_new_after_seal();
     printf("test_world: %d/%d checks passed\n", n_checks - n_failed, n_checks);
     return n_failed ? 1 : 0;

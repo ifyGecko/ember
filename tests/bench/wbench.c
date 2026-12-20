@@ -8,11 +8,15 @@
  *   wbench one T            one machine, one RV32 hart in a busy counting loop (four
  *                           instructions, no idle), 2T instructions
  *   wbench harts Q T        one machine, two such harts, quantum Q, 2T instructions
- *   wbench free S T         two machines of one hart each on the world's hub, free time,
- *                           turns of S instructions, T instructions each
- *   wbench exact L T        the same, exact time, each port's latency L ticks
- *   wbench freen N S T      N machines, free, turns of S instructions, T each
- *   wbench exactn N L T     N machines, exact, latency L ticks, T each
+ *   wbench free S T         two machines of one hart each and no link between them, the
+ *                           bench turning them itself (uam_machine_run, S instructions a
+ *                           turn, the first created first): free turns, the baseline of a
+ *                           turn's cost; T instructions each
+ *   wbench exact L T        two machines on the world's hub, its port's latency L ticks each
+ *                           (exact time, kept by the world's runner, uam_world_run), T
+ *                           instructions each
+ *   wbench freen N S T      N machines, free turns of S instructions, T each
+ *   wbench exactn N L T     N machines on one bus, latency L ticks, T each
  *   wbench beacon L P K     two machines whose harts idle (j .), each with a timer sending
  *                           a 4-byte message every P ticks (P + 1 on the second), K each
  *                           way, exact, latency L ticks
@@ -40,11 +44,13 @@
  * no processor affinity and writes no file but the snapshot `snap` measures (in TMPDIR,
  * removed again).
  *
- *   wbench smoke            sixteen machines in one world under the turn runner, in every
- *                           time mode of the world's hub, on the interpreter and the JIT,
- *                           each run twice: in each mode the same digest every time and on
- *                           both backends (the unit suite's world-smoke test). Exit status
- *                           0 when it holds.
+ *   wbench smoke            sixteen machines in one world under the turn runner, on the
+ *                           interpreter and the JIT, each run twice: on one bus of the
+ *                           world's hub (exact time, the only time between machines of one
+ *                           process), and apart (no link: each runs to the bound in one
+ *                           turn); in each the same digest every time and on both backends,
+ *                           and a hub set to free or loose time refused at sealing (the
+ *                           unit suite's world-smoke test). Exit status 0 when it holds.
  */
 #define _POSIX_C_SOURCE 200809L
 #include <stdint.h>
@@ -156,6 +162,21 @@ static void hub_mode(uam_world *w, uam_link_sync sync)
         die("cannot configure the hub");
 }
 
+/* Free turns: the machines in turn, `slice` instructions each, until each has run `t`. */
+static void free_turns(uam_machine **ms, unsigned n, uint64_t slice, uint64_t t)
+{
+    for (bool more = true; more;) {
+        more = false;
+        for (unsigned i = 0; i < n; i++) {
+            uint64_t done = uam_machine_icount(ms[i]);
+            if (done >= t)
+                continue;
+            uam_machine_run(ms[i], t - done < slice ? t - done : slice);
+            more = true;
+        }
+    }
+}
+
 static void seal(uam_world *w)
 {
     if (uam_world_seal(w) != UAM_OK)
@@ -171,6 +192,7 @@ typedef struct beacon {
     uam_link_port *port;
     uam_timer      t;
     uint64_t       period, hash;            /* hash: of what arrived when (logging set) */
+    uint64_t       last;                    /* the tick the last message arrived at */
     unsigned       id, sent, got, limit;    /* limit 0: for ever */
     bool           logging;
 } beacon;
@@ -210,6 +232,7 @@ static void beacon_rx(void *ctx, const uam_link_msg *msg)
         b->hash = fnv(fnv(b->hash, v), uam_clock_now(b->clock));
     }
     b->got++;
+    b->last = uam_clock_now(b->clock);
     beacon_done(b);
 }
 
@@ -261,6 +284,8 @@ static beacon *beacon_mk(uam_world *w, const char *name, unsigned id, uint64_t p
     b->id = id;
     b->hash = UINT64_C(0xCBF29CE484222325);
     uam_timer_init(&b->t, beacon_tick, b);
+    if (!lat_ticks)
+        return b;                       /* no link: what it sends goes nowhere */
     if (!(b->port = uam_machine_add_link_port(m, "net", "wire", lat_ticks * 1000)))
         die("cannot add a link port");
     uam_link_port_set_frontend(b->port, beacon_can, beacon_rx, NULL, b);
@@ -412,20 +437,17 @@ static void put_smoke_loop(uam_machine *m)
 }
 
 /* One world of SMOKE_N machines (every second one at half the rate), each a busy hart and
- * a beacon on one broadcast bus; run to SMOKE_UNTIL in `sync`; the digest of what every
- * machine ran, received and stored. */
-static uint64_t smoke_once(uam_link_sync sync, bool jit, uint64_t *msgs, uint64_t *insns)
+ * a beacon, all on one broadcast bus (`linked`) or on no link at all; run to SMOKE_UNTIL;
+ * the digest of what every machine ran, received and stored. */
+static uint64_t smoke_once(bool linked, bool jit, uint64_t *msgs, uint64_t *insns)
 {
     uam_world *w = uam_world_new();
-    hub_mode(w, sync);
-    if (sync == UAM_LINK_FREE)
-        uam_world_set_slice(w, 1000);
     beacon *b[SMOKE_N];
     for (unsigned i = 0; i < SMOKE_N; i++) {
         char name[8];
         snprintf(name, sizeof(name), "m%u", i);
         uint64_t hz = i & 1 ? 500000000u : 1000000000u;
-        b[i] = beacon_mk(w, name, i, 3000 + 97 * i, 10000, 0, hz);
+        b[i] = beacon_mk(w, name, i, 3000 + 97 * i, linked ? 10000 : 0, 0, hz);
         b[i]->logging = true;
         if (uam_space_map_device(uam_machine_space(b[i]->m), &b[i]->dev, DEV, 0x1000, NULL) != UAM_OK)
             die("cannot map the beacon");
@@ -435,7 +457,8 @@ static uint64_t smoke_once(uam_link_sync sync, bool jit, uint64_t *msgs, uint64_
         put_smoke_loop(b[i]->m);
         uam_machine_set_jit(b[i]->m, jit);
     }
-    uam_world_run(w, SMOKE_UNTIL);
+    if (uam_world_run(w, SMOKE_UNTIL))
+        die("smoke: the world ended before its bound");
     uint64_t h = UINT64_C(0xCBF29CE484222325);
     *msgs = *insns = 0;
     for (unsigned i = 0; i < SMOKE_N; i++) {
@@ -455,22 +478,38 @@ static uint64_t smoke_once(uam_link_sync sync, bool jit, uint64_t *msgs, uint64_
     return h;
 }
 
+/* A world of two linked beacons whose hub is set to `sync`: sealing refuses it, naming the
+ * hub and exact time. */
+static bool smoke_refused(uam_link_sync sync)
+{
+    uam_world *w = uam_world_new();
+    hub_mode(w, sync);
+    beacon_mk(w, "a", 0, 3000, 10000, 0, 1000000000u);
+    beacon_mk(w, "b", 1, 3000, 10000, 0, 1000000000u);
+    uam_status st = uam_world_seal(w);   /* its "fit:" line goes to the log */
+    const char *why = uam_world_fit_error(w);
+    bool ok = st != UAM_OK && why && strstr(why, "world's hub") && strstr(why, "exact");
+    uam_world_free(w);
+    return ok;
+}
+
 static int smoke(void)
 {
-    static const struct { uam_link_sync sync; const char *name; } modes[] = {
-        { UAM_LINK_FREE, "free" }, { UAM_LINK_LOOSE, "loose" }, { UAM_LINK_EXACT, "exact" },
+    static const struct { bool linked; const char *name; } kinds[] = {
+        { true, "exact" }, { false, "apart" },
     };
     int bad = 0;
-    for (unsigned i = 0; i < sizeof(modes) / sizeof(modes[0]); i++) {
+    for (unsigned i = 0; i < sizeof(kinds) / sizeof(kinds[0]); i++) {
         uint64_t first = 0;
         for (int jit = 0; jit < 2; jit++) {
             uint64_t m1, i1, m2, i2;
-            uint64_t d1 = smoke_once(modes[i].sync, jit, &m1, &i1);
-            uint64_t d2 = smoke_once(modes[i].sync, jit, &m2, &i2);
-            bool ok = d1 == d2 && m1 == m2 && i1 == i2 && m1 > 0 && (!jit || d1 == first);
+            uint64_t d1 = smoke_once(kinds[i].linked, jit, &m1, &i1);
+            uint64_t d2 = smoke_once(kinds[i].linked, jit, &m2, &i2);
+            bool ok = d1 == d2 && m1 == m2 && i1 == i2 && (m1 > 0) == kinds[i].linked
+                      && (!jit || d1 == first);
             first = d1;
             printf("smoke: %u machines %s %s digest=%016llx messages=%llu insns=%llu%s\n",
-                   SMOKE_N, modes[i].name, jit ? "jit" : "interp", (unsigned long long)d1,
+                   SMOKE_N, kinds[i].name, jit ? "jit" : "interp", (unsigned long long)d1,
                    (unsigned long long)m1, (unsigned long long)i1,
                    ok ? "" : " DIFFERS");
             if (!ok)
@@ -478,6 +517,15 @@ static int smoke(void)
                        (unsigned long long)d2, (unsigned long long)m2, (unsigned long long)i2);
             bad |= !ok;
         }
+    }
+    static const struct { uam_link_sync sync; const char *name; } refused[] = {
+        { UAM_LINK_FREE, "free" }, { UAM_LINK_LOOSE, "loose" },
+    };
+    for (unsigned i = 0; i < sizeof(refused) / sizeof(refused[0]); i++) {
+        bool ok = smoke_refused(refused[i].sync);
+        printf("smoke: %s time between machines of one process refused at sealing%s\n",
+               refused[i].name, ok ? "" : ": NOT REFUSED");
+        bad |= !ok;
     }
     printf("smoke: %s\n", bad ? "FAIL" : "PASS");
     return bad;
@@ -526,8 +574,7 @@ int main(int argc, char **argv)
         uint64_t q = n_form ? a2 : a1, t = n_form ? a3 : a2;
         if (n < 2 || n > 64)
             die("between 2 and 64 machines");
-        hub_mode(w, exact ? UAM_LINK_EXACT : UAM_LINK_FREE);
-        if (!n_form)
+        if (exact && !n_form)
             uam_link_hub_add_bus(uam_world_link_hub(w), "wire", UAM_LINK_POINT_TO_POINT, 0);
         uam_machine *ms[64];
         for (unsigned i = 0; i < n; i++) {
@@ -536,22 +583,22 @@ int main(int argc, char **argv)
                 snprintf(name, sizeof(name), "m%u", i);
             else
                 snprintf(name, sizeof(name), "%c", 'a' + i);
-            ms[i] = mk(w, name, 1, true, exact ? q : 1000, ghz);
+            ms[i] = mk(w, name, 1, exact, q, ghz);
         }
         seal(w);
         for (unsigned i = 0; i < n; i++) {
             put_loop(ms[i]);
             uam_machine_set_jit(ms[i], true);
         }
-        if (!exact)
-            uam_world_set_slice(w, q);
         t0 = now_s();
-        uam_world_run(w, t * 1000);
+        if (exact)
+            uam_world_run(w, t * 1000);
+        else
+            free_turns(ms, n, q, t);
         t1 = now_s();
         for (unsigned i = 0; i < n; i++)
             insns += uam_machine_icount(ms[i]);
     } else if (!strcmp(mode, "beacon") || !strcmp(mode, "beaconbusy")) {
-        hub_mode(w, UAM_LINK_EXACT);
         uam_link_hub_add_bus(uam_world_link_hub(w), "wire", UAM_LINK_POINT_TO_POINT, 0);
         beacon *a = beacon_mk(w, "a", 0, a2, a1, (unsigned)a3, ghz);
         beacon *b = beacon_mk(w, "b", 1, a2 + 1, a1, (unsigned)a3, ghz);
@@ -567,8 +614,10 @@ int main(int argc, char **argv)
         uam_world_run(w, UAM_LINK_NEVER);
         t1 = now_s();
         insns = uam_machine_icount(a->m) + uam_machine_icount(b->m);
+        /* now: when the last message arrived (a machine that stops from a timer while
+         * its hart idles may stand later, its clock skipped ahead) */
         snprintf(extra, sizeof(extra), " msgs=%u now=%llu", a->got + b->got,
-                 (unsigned long long)uam_clock_now(uam_machine_clock(a->m)));
+                 (unsigned long long)(a->last > b->last ? a->last : b->last));
     } else if (!strcmp(mode, "window") || !strcmp(mode, "ownram") || !strcmp(mode, "catchup")) {
         uam_machine *a = mk(w, "a", 1, false, 0, ghz), *b = mk(w, "b", 1, false, 0, ghz);
         window *d = uam_device_new(b, "window", sizeof(*d), &window_ops);

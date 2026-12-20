@@ -89,9 +89,10 @@
  * Links. The machines of a world talk over the world's hub (uam/link.h): a board gives a
  * machine link ports (uam_machine_add_link_port), which makes the machine's node, named
  * after the machine and held by the world, and configures the hub through
- * uam_world_link_hub (time mode, buses and their media). Sealing binds the nodes to their
- * machines and attaches them to the hub; the caller then runs the machines in turn
- * (uam_world_run):
+ * uam_world_link_hub (buses and their media). Sealing binds the nodes to their machines,
+ * attaches them to the hub and makes the world's lookahead graph from the ports' latencies;
+ * the caller then runs the machines in turn (uam_world_run). The hub routes the messages;
+ * the runner keeps the machines' time, always exactly:
  *
  *     uam_world *w = uam_world_new();
  *     board->build(w, &cfg);                    (ports: uam_machine_add_link_port)
@@ -212,34 +213,73 @@ uam_link_port *uam_machine_add_link_port(uam_machine *m, const char *name, const
 /* m's node in its world (NULL: m has no link port). */
 uam_link_node *uam_machine_link_node(const uam_machine *m);
 
-/* The world's hub, made when first asked for with the defaults (no time kept): configure
- * it (uam_link_hub_set_config, _add_bus, _set_medium) before sealing. NULL when out of
- * memory. */
+/* The world's hub, made when first asked for: configure it (uam_link_hub_add_bus,
+ * _set_medium, uam_link_hub_set_config for its unit) before sealing. It is made keeping exact
+ * time (UAM_LINK_EXACT), and sealing refuses free and loose time on it where a machine has
+ * a link port: the machines of one process keep exact time (the world's runner keeps it);
+ * free and loose time are for a hub of other processes (uam-link-hub, uam/host.h). Sealing
+ * also refuses a port of latency 0 on a bus another machine is on: neither machine could
+ * then run ahead of the other. NULL when out of memory. */
 uam_link_hub  *uam_world_link_hub(uam_world *w);
 /*
  * To go back to a snapshot of every machine (each taken between two runs of the world):
  * uam_world_unlink detaches the nodes from the hub, which forgets them and keeps its
  * configuration and buses; restore the machines; uam_world_relink attaches the nodes
- * again, where the snapshots left them, and the world's turns start afresh (no machine
- * counts as stopped). The hub keeps nothing a snapshot would hold.
+ * again, where the snapshots left them. In a world of several machines each machine's turn
+ * state (uam_world_run: stopped, waiting, why) is in its snapshot, as the record
+ * "state/world-turn", and is restored with it: the restored world continues as the world
+ * did from the snapshot. What an arbitrated bus of the hub held is not in a snapshot.
  */
 void           uam_world_unlink(uam_world *w);
 uam_status     uam_world_relink(uam_world *w);
 
 /*
  * The runner's turns (uam_world_runner). Run the machines of the world in turn on this
- * thread: in a timed mode each up to its
- * grant, the one furthest behind first; with no time kept, `slice` instructions at a time
- * (uam_world_set_slice; 4096 unless set), so the result is deterministic in every mode.
- * Until every machine has stopped or waits for a message that cannot come (true), or until
- * all have reached `until_time` in the hub's unit (UAM_LINK_NEVER: no bound; false). Can
- * be called again. Every machine takes part and needs a link port, and the world must be
- * sealed; otherwise nothing runs (an error line, true). uam_world_reason: why machine i stopped
+ * thread, every machine taking part, keeping exact time between them: deterministic.
+ *
+ * World time is counted in the world's unit, the picosecond (the world's hub's unit where
+ * its configuration sets another: uam_link_hub_config.unit_hz); a machine's is its clock's
+ * now converted at the clock's rate, rounding down (uam_machine_world_time). Sealing makes
+ * the lookahead graph: machine i hears from machine j when a bus of the world's hub has a
+ * port of each, a message from j taking at least the least latency of j's ports on it. A
+ * machine may run while its world time is below its grant: the least, over the machines it
+ * hears from, of the earliest time each can act plus that latency. A running machine can
+ * act at its world time; one that waits with nothing armed (its harts asleep, no timer,
+ * nothing in flight to it) only when a message reaches it, so at the earliest a machine it
+ * hears from can act plus that latency; a stopped one never. A machine that hears from no
+ * machine has no grant. Each turn runs the machine furthest behind whose grant is ahead of
+ * it, ties going to the machine created first, with uam_machine_run to the least of its
+ * grant, `until_time` and its own time limit (uam_machine_set_max_time). Where a machine
+ * is cut does not change what its guest sees: every message is delivered at its time.
+ *
+ * Until every machine has stopped or waits for a message that cannot come (true), until
+ * all that run have reached `until_time` in world units (UAM_LINK_NEVER: no bound; false),
+ * or until it is ended (true): by uam_world_stop, or under UAM_WORLD_END_FIRST by the first
+ * machine that stops by request or fault. Can be called again; a world of one machine runs
+ * here too (uam_machine_run is that machine's own entry). The world must be sealed;
+ * otherwise nothing runs (an error line, true). uam_world_reason: why machine i stopped
  * (UAM_STOP_NONE while it runs or waits).
  */
 bool            uam_world_run(uam_world *w, uint64_t until_time);
-void            uam_world_set_slice(uam_world *w, uint64_t insns);
 uam_stop_reason uam_world_reason(const uam_world *w, unsigned i);
+
+/* When a run ends (uam_world_set_end): UAM_WORLD_END_ALL (the default) when every machine
+ * has stopped or waits for ever, the others running on while one has stopped;
+ * UAM_WORLD_END_FIRST at the first machine that stops (any reason but `until_time`),
+ * the others standing where their turns left them. */
+typedef enum uam_world_end { UAM_WORLD_END_ALL, UAM_WORLD_END_FIRST } uam_world_end;
+void            uam_world_set_end(uam_world *w, uam_world_end end);
+/* End the world's run between two turns: the turn running now (from a device, a hook or a
+ * signal handler of the thread running the world) ends as uam_machine_stop ends a run,
+ * and that machine does not count as stopped; between runs, the next run returns at once.
+ * uam_world_stopped: whether the last run ended so, and the status given. */
+void            uam_world_stop(uam_world *w, int64_t status);
+bool            uam_world_stopped(const uam_world *w, int64_t *status);
+/* The machine whose stop ended the last run under UAM_WORLD_END_FIRST (-1: none). */
+int             uam_world_ended_by(const uam_world *w);
+/* World time (above): a machine's, and the world's (the least of its machines'). */
+uint64_t        uam_machine_world_time(const uam_machine *m);
+uint64_t        uam_world_time(const uam_world *w);
 
 /*
  * Give a node its machine: the machine's clock at `tick_hz` ticks per emulated

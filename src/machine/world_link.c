@@ -1,6 +1,7 @@
 /*
  * world_link.c - Links between the machines of a world (world.h): each machine's node,
- * bound to its machine, and the world's hub. The runner runs them in turn (turn_runner.c).
+ * bound to its machine, and the world's hub, which routes their messages. The runner runs
+ * the machines in turn and keeps their time (turn_runner.c).
  */
 #include <stdio.h>
 #include <stdlib.h>
@@ -114,8 +115,8 @@ uam_link_node *uam_machine_link_node(const uam_machine *m) { return m->link_node
 
 uam_link_hub *uam_world_link_hub(uam_world *w)
 {
-    if (!w->hub)
-        w->hub = uam_link_hub_create(NULL);
+    if (!w->hub)   /* the machines of one process keep exact time (world.h) */
+        w->hub = uam_link_hub_create(&(uam_link_hub_config){ .sync = UAM_LINK_EXACT });
     return w->hub;
 }
 
@@ -157,7 +158,6 @@ uam_status uam_world_relink(uam_world *w)
 {
     if (w->phase != UAM_SEAL_FIXED)
         return UAM_ERR_INVALID;
-    uam_world_turns_reset(w);   /* the turns start afresh */
     for (unsigned i = 0; i < w->n; i++) {
         uam_machine *m = w->machines[i];
         if (!m->link_node || uam_link_node_connected(m->link_node))
@@ -166,5 +166,6 @@ uam_status uam_world_relink(uam_world *w)
         if (st != UAM_OK)
             return st;
     }
+    uam_world_turns_members(w);   /* the turns stand where the snapshots left them */
     return UAM_OK;
 }
