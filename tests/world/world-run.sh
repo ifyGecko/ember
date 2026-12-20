@@ -12,6 +12,8 @@
 #   refusals   an option that acts in a machine without naming one, a machine not there,
 #              the options a world does not take: exit 2, the machines listed
 #   one        on a board of one, machine= must name its machine; MACHINE/SPEC refused
+#   monitor    --monitor stdio taken when no machine's console is on stdio (the plain
+#              console, which a world does not use, is no reason), refused when one is
 #   help       --help names --gdb MACHINE/PORT and the fuzz run's machine under test, and
 #              no longer says a world refuses --gdb, --monitor and the fuzz options
 #   stops      the first machine that stops ends the run, its exit status, its closing line
@@ -101,6 +103,20 @@ rc=0
 timeout 60 "$TRUN" -b pair-test --image "a=$A" >/dev/null 2>"$T/r14.err" </dev/null || rc=$?
 expect r14 2
 has r14 "machine b's image: --image b=PATH"
+
+# monitor: --monitor stdio beside consoles off stdio, then with b's console on stdio
+rc=0
+printf 'cont\nwait\nquit 0\n' | timeout 60 "$TRUN" -b pair-test --image "a=$A" --image "b=$B" \
+    --console a/null --console b/null --monitor stdio --monitor-wait >"$T/m1.out" 2>"$T/m1.err" \
+    || rc=$?
+expect m1 0
+grep -q '^state: ended' "$T/m1.out" || fail "m1: the monitor on stdio: $(cat "$T/m1.out")"
+last m1 '^uam-run: a: stop requested \(status 0\)'
+rc=0
+timeout 60 "$TRUN" -b pair-test --image "a=$A" --image "b=$B" --console a/null \
+    --console b/stdio --monitor stdio >/dev/null 2>"$T/m2.err" </dev/null || rc=$?
+expect m2 2
+has m2 '^uam-run: --monitor stdio: the console of machine b is on stdio already'
 
 # help: true to what a world takes
 "$TRUN" --help >"$T/help" 2>&1 || true

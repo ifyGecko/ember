@@ -3650,12 +3650,18 @@ static int run_main(int argc, char **argv, const ext_set *es)
                 fuzzing ? "fuzzing" : "--gdb");
         return 2;
     }
+    /* --monitor stdio beside a console on stdio: refused. A plain --console is a board of
+     * one's (refused on a board of several); the default one is decided once the board is
+     * built, as a board of several machines does not use it (its machines' consoles are
+     * --console MACHINE/SPEC). */
+    bool monitor_stdio = false;
     for (size_t i = 0; i < n_monitor; i++)
-        if (!strcmp(monitor_specs[i], "stdio") && !strncmp(console_spec, "stdio", 5)) {
-            fprintf(stderr, "uam-run: --monitor stdio: the console is on stdio already; with "
-                    "--console stdio-raw, Ctrl-A m switches the terminal to the monitor\n");
-            return 2;
-        }
+        monitor_stdio |= !strcmp(monitor_specs[i], "stdio");
+    if (monitor_stdio && console_plain && !strncmp(console_spec, "stdio", 5)) {
+        fprintf(stderr, "uam-run: --monitor stdio: the console is on stdio already; with "
+                "--console stdio-raw, Ctrl-A m switches the terminal to the monitor\n");
+        return 2;
+    }
     if (cov_out && !cov_blocks && !(provides & UAM_RUNNER_EXT_SITES) && !fuzzing) {
         fprintf(stderr, "uam-run: --cov-out needs a coverage source (--cov-blocks, a site list)\n");
         return 2;
@@ -3845,6 +3851,23 @@ static int run_main(int argc, char **argv, const ext_set *es)
                     options[i].key, options[i].key, options[i].value,
                     uam_world_nmachines(w) > 1 && !strchr(options[i].key, '/')
                         ? "; a board of several machines takes -o MACHINE/KEY=VALUE" : "");
+            rc = 2;
+            goto out_world;
+        }
+    /* --monitor stdio with the default console: on a board of one it is on stdio; on a board
+     * of several, refused only where a machine's console is. */
+    if (monitor_stdio && !console_plain && uam_world_nmachines(w) == 1
+        && !strncmp(console_spec, "stdio", 5)) {
+        fprintf(stderr, "uam-run: --monitor stdio: the console is on stdio already; with "
+                "--console stdio-raw, Ctrl-A m switches the terminal to the monitor\n");
+        rc = 2;
+        goto out_world;
+    }
+    for (unsigned i = 0; monitor_stdio && uam_world_nmachines(w) > 1 && i < wo.n_cons; i++)
+        if (!strncmp(m_cons[i].spec, "stdio", 5)) {
+            fprintf(stderr, "uam-run: --monitor stdio: the console of machine %s is on stdio "
+                    "already (--console %s/%s; the process has one stdin)\n", m_cons[i].m.name,
+                    m_cons[i].m.name, m_cons[i].spec);
             rc = 2;
             goto out_world;
         }
