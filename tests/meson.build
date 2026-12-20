@@ -8,7 +8,7 @@
 #                 test, the fuzz tools' self-tests, what the installed headers show outside
 #                 the core (tests/headers), sixteen machines in one world (world-smoke),
 #                 step 9's bench shapes (world-threads-shapes), the determinism tester's
-#                 reference (tester-reference)
+#                 reference (tester-reference), the run-loop quirk's pins (stop-wait*)
 #   firmware      the RISC-V firmware self-tests, interpreter and JIT, and scripted consoles
 #   mips arm x86 ppc avr avr32 pic mcs51 pic32 6502 z80 xtensa
 #                 each ISA's firmware self-test on its reference board, every model,
@@ -196,6 +196,18 @@ foreach n : ['ir', 'core', 'host', 'snapshot', 'jit', 'spin', 'codestore', 'mmio
   test(n, executable('test_' + n, 'unit/test_' + n + '.c', dependencies: core_dep),
     suite: 'unit', kwargs: std)
 endforeach
+# The run-loop quirk of REDESIGN 21.17 (a stop asked from a device's timer while every hart
+# waits), pinned for step 9's T1 (22.13): `stop-wait` checks what is right and fails until
+# T1 fixes the run loop (then T1 drops should_fail); `stop-wait-today` pins what the tree
+# does now, exactly, and T1 deletes it. The same pair through uam-run on a board of one
+# (rv32-test -o stop-at=TICK): `stop-wait-run` and `stop-wait-run-today`.
+test_stop_wait = executable('test_stop_wait', 'unit/test_stop_wait.c', dependencies: core_dep)
+test('stop-wait', test_stop_wait, should_fail: true, suite: 'unit', kwargs: std)
+test('stop-wait-today', test_stop_wait, args: ['today'], suite: 'unit', kwargs: std)
+test('stop-wait-run', sh, args: [files('runner/stop-wait-run.sh'), uam_test_run],
+  should_fail: true, suite: 'unit', kwargs: std)
+test('stop-wait-run-today', sh, args: [files('runner/stop-wait-run.sh'), uam_test_run, 'today'],
+  suite: 'unit', kwargs: std)
 # The tools that take an address space; the runner's device trace among them.
 test('space_tools', executable('test_space_tools', 'unit/test_space_tools.c',
     '../src/runner/trace.c', include_directories: include_directories('../src/runner'),

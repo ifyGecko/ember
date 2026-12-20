@@ -28,6 +28,10 @@
  * "rv32-test": rv32-ref plus virtio-mmio network slots: port "netN" (N < 8,
  * --nic netN=SPEC) puts a virtio-net device at 0x10001000 + 0x1000 * N, IRQ to
  * PLIC source 1 + N; -o netN.mac=XX:XX:XX:XX:XX:XX (default 02:75:61:6d:01:0N).
+ * -o stop-at=TICK places a device "stopper" whose timer stops the machine with status 5
+ * at that tick of its clock (uam_machine_stop from a timer, whatever the harts do), and
+ * -o stop-later=TICK gives it a second timer, armed for that tick, that does nothing: the
+ * run-loop quirk's probe through uam-run (tests/unit/test_stop_wait.c, REDESIGN 21.17).
  *
  * "rv32-mips-test": two harts of unlike ISAs in one machine, sharing its RAM: hart0 an
  * RV32, hart1 a big-endian MIPS32 whose architectural id is 0 too (each ISA numbers its
@@ -436,6 +440,80 @@ static uam_device *msgport_create(uam_machine *m, const char *name, uam_link_por
 #define RV32TEST_VIRTIO_COUNT  8u
 #define RV32TEST_VIRTIO_IRQ    1u
 
+/* -o stop-at=TICK, -o stop-later=TICK: a timer that stops the machine with status 5, and a
+ * later timer that does nothing (both armed at every reset). */
+#define STOPPER_STATUS 5
+
+typedef struct stopper {
+    uam_device   dev;
+    uam_machine *m;
+    uam_timer    stop, later;
+    uint64_t     stop_at, later_at;   /* 0: not armed */
+} stopper;
+
+static void stopper_stop(void *ctx)
+{
+    stopper *s = ctx;
+    uam_machine_stop(s->m, STOPPER_STATUS);
+}
+
+static void stopper_later(void *ctx) { (void)ctx; }
+
+static void stopper_reset(uam_brick *brick, uam_reset_kind kind)
+{
+    (void)kind;
+    stopper *s = UAM_CONTAINER_OF(uam_device_of(brick), stopper, dev);
+    uam_clock *c = uam_machine_clock(s->m);
+    if (s->stop_at)
+        uam_clock_arm(c, &s->stop, s->stop_at);
+    if (s->later_at)
+        uam_clock_arm(c, &s->later, s->later_at);
+}
+
+static void stopper_destroy(uam_brick *brick)
+{
+    stopper *s = UAM_CONTAINER_OF(uam_device_of(brick), stopper, dev);
+    uam_clock_cancel(uam_machine_clock(s->m), &s->stop);
+    uam_clock_cancel(uam_machine_clock(s->m), &s->later);
+}
+
+static const uam_device_ops stopper_ops = {
+    .brick = { .kind = UAM_KIND_DEVICE, .type = "test-stopper", .flags = UAM_BRICK_STATELESS,
+               .reset = stopper_reset, .destroy = stopper_destroy },
+};
+
+static bool tick_option(const uam_board_config *cfg, const char *key, uint64_t *out)
+{
+    const char *v = uam_board_config_option(cfg, key);
+    char *end;
+    *out = 0;
+    if (!v)
+        return true;
+    *out = strtoull(v, &end, 0);
+    if (*v && !*end && *out)
+        return true;
+    uam_log(UAM_LOG_ERROR, "rv32-test", "bad -o %s=%s: a tick above 0", key, v);
+    return false;
+}
+
+static uam_status stopper_add(uam_machine *m, const uam_board_config *cfg)
+{
+    uint64_t at, later;
+    if (!tick_option(cfg, "stop-at", &at) || !tick_option(cfg, "stop-later", &later))
+        return UAM_ERR_INVALID;
+    if (!at && !later)
+        return UAM_OK;
+    stopper *s = uam_device_new(m, "stopper", sizeof(*s), &stopper_ops);
+    if (!s)
+        return UAM_ERR_INVALID;
+    s->m = m;
+    s->stop_at = at;
+    s->later_at = later;
+    uam_timer_init(&s->stop, stopper_stop, s);
+    uam_timer_init(&s->later, stopper_later, s);
+    return UAM_OK;
+}
+
 static const char *const virtio_names[RV32TEST_VIRTIO_COUNT] = {
     "virtio0", "virtio1", "virtio2", "virtio3", "virtio4", "virtio5", "virtio6", "virtio7",
 };
@@ -490,15 +568,17 @@ static uam_status rv32_test_build(uam_world *w, const uam_board_config *cfg)
                                        NULL)) != UAM_OK)
             return st;
     }
+    if ((st = stopper_add(m, cfg)) != UAM_OK)
+        return st;
     return test_heap_hooks_install(m, cfg);
-
 }
 
 const uam_board test_board_rv32 = {
     .name = "rv32-test",
     .description = "rv32-ref plus virtio-net ports net0..net7, a message port on the link port msg0 "
                    "(--link msg0=...) and, with -o heap=BASE+SIZE, a guarded "
-                   "heap behind -o malloc=ADDR, free=ADDR, realloc=ADDR (tests only)",
+                   "heap behind -o malloc=ADDR, free=ADDR, realloc=ADDR, and with -o "
+                   "stop-at=TICK a timer stopping the machine (tests only)",
     .build = rv32_test_build,
 };
 
