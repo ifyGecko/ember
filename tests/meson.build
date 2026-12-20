@@ -6,7 +6,7 @@
 #                 vectors, test_fp.c, with the compiler's wide integers and without, and
 #                 no floating point of the host in it, tests/fp), the JIT differential
 #                 test, the fuzz tools' self-tests, what the installed headers show outside
-#                 the core (tests/headers)
+#                 the core (tests/headers), sixteen machines in one world (world-smoke)
 #   firmware      the RISC-V firmware self-tests, interpreter and JIT, and scripted consoles
 #   mips arm x86 ppc avr avr32 pic mcs51 pic32 6502 z80 xtensa
 #                 each ISA's firmware self-test on its reference board, every model,
@@ -39,7 +39,8 @@
 #   jitdiff-soak             the JIT differential test at length (-Djitdiff_blocks=N)
 #   fuzz-throughput-record   rewrite tests/fuzz/throughput.ref (on a quiet machine)
 #   link-throughput-record   rewrite tests/link/throughput.ref (on a quiet machine)
-#   xbench                   time the cross-ISA benchmark (-Dxbench_args="--per-kernel")
+#   xbench                   time the cross-ISA benchmark (-Dxbench_args="--per-kernel";
+#                            "--world": several machines in one process)
 #
 # Built with every build, run by hand (no test, no target):
 #   regbench                 what a device register access, a save and a restore cost per
@@ -48,6 +49,8 @@
 #   fpbench                  what an operation of the software floating-point core costs,
 #                            per operation and format, in nanoseconds (best of five):
 #                            taskset -c 4 build/tests/fpbench [--runs N]
+#   wbench                   several machines in one process, one shape a run (its smoke
+#                            shape is the world-smoke test): tools/xbench.sh --world
 #
 # The firmware is built with each guest's toolchain (meson_options.txt); a toolchain that is
 # not found leaves its images and the tests that run them out, and the configure summary
@@ -368,6 +371,12 @@ executable('regbench', 'bench/regbench.c', dependencies: core_dep)
 # The software floating-point core's bench (tests/bench/fpbench.c): built always, never
 # run by `meson test`.
 executable('fpbench', 'bench/fpbench.c', dependencies: uam_dep)
+
+# The world bench (tests/bench/wbench.c, REDESIGN 21.1 and 21.10): several machines in one
+# process, timed by tools/xbench.sh --world; its `smoke` shape, sixteen machines in every
+# time mode on both backends, each run twice to the same digest, is a unit test.
+wbench = executable('wbench', 'bench/wbench.c', dependencies: uam_dep)
+test('world-smoke', wbench, args: ['smoke'], suite: 'unit', kwargs: std)
 
 # The JIT differential test: default length, and two more seeds on the baseline code
 # generator and with register allocation forced.
