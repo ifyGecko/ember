@@ -26,7 +26,9 @@
  *   test_xtensa_fpu_pin --lifted interp|jit --time [INSN]
  *                                           ns per instruction through lifted code: each
  *                                           case's instruction LT_COPIES times in one block
- *                                           against the stop instruction alone
+ *                                           against the stop instruction alone (the forms
+ *                                           --time times in a directed mode in each of the
+ *                                           three)
  *
  * Through lifted code the hart's register file is the test's, copied in before the run and
  * back after it (the F ops' flags folded into FSR first), with the words that steer the
@@ -1066,10 +1068,10 @@ static void time_lifted(const char *only)
             fprintf(stderr, "out of memory\n");
             exit(1);
         }
-        for (unsigned m = 0; m < 4; m += 3) {
-            if (g < N_INSNS && m == 3 && !time_rm(insns[g].id))
+        for (unsigned m = 0; m < 4; m++) {
+            if (g < N_INSNS && m && !time_rm(insns[g].id))
                 continue;
-            if (g >= N_INSNS && m == 3)
+            if (g >= N_INSNS && m)
                 continue;
             uint64_t steps = LT_COPIES;
             lp_clear(&lp);   /* every place of the group in the code area at once */
