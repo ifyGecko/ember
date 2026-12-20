@@ -104,6 +104,7 @@ static uam_status window_write(uam_device *dev, uint64_t off, unsigned size, uin
     if (st != UAM_OK)
         return st;
     x->st.writes++;
+    x->om->snap_touched = true;   /* its memory changes: uam_world_snapshot_restore_changed */
     return uam_bus_tool_write(x->owner->bus, x->owner_base + off, size, UAM_ACC_LE, val);
 }
 
@@ -348,6 +349,7 @@ uam_status uam_remote_write(uam_region *window, uint64_t off, const void *buf, s
     if (st != UAM_OK)
         return st;
     x->st.writes++;
+    x->om->snap_touched = true;
     return uam_bus_dma_write(x->owner->bus, NULL, x->owner_base + off, buf, len);
 }
 

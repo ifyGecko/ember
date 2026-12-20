@@ -200,6 +200,21 @@ typedef struct uam_world_snapshot uam_world_snapshot;
 
 uam_status uam_world_snapshot_take(uam_world *w, uam_world_snapshot **out);
 uam_status uam_world_snapshot_restore(uam_world *w, const uam_world_snapshot *ws);
+/*
+ * As uam_world_snapshot_restore, but a machine of a world of several that stands as ws left
+ * it is not touched (the fuzz harness's restore before every input: REDESIGN 21.8). That
+ * is a machine whose baseline ws's part is (ws was taken or restored into it last) and
+ * which since then has not run (uam_machine_run, a remote window's catch-up), had no cross
+ * wire's change put in flight to it, no message reach its node, no remote window write its
+ * memory and no reset: everything else of a machine changes only in its own run. A change
+ * made to a machine from outside a run of the world (an input delivered, a tool's write, a
+ * line driven) is not seen: after one, restore that world with uam_world_snapshot_restore.
+ * The turns are put back whole; a hub holding a message restores every machine. *restored
+ * (NULL: not wanted): how many machines were restored. A world of one machine: its
+ * machine, as uam_world_snapshot_restore.
+ */
+uam_status uam_world_snapshot_restore_changed(uam_world *w, const uam_world_snapshot *ws,
+                                              unsigned *restored);
 void       uam_world_snapshot_free(uam_world_snapshot *ws);
 /* uam_snapshot_forget for each machine of w and its part of ws (NULL: any baseline). */
 void       uam_world_snapshot_forget(uam_world *w, const uam_world_snapshot *ws);

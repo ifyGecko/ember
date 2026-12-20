@@ -466,6 +466,13 @@ struct uam_machine {
      * one is, the machine is in the middle of an instruction, and running it, or taking or
      * restoring its snapshot, is refused. Last, likewise. */
     uint32_t           remote_busy;
+    /* Whether anything reached the machine since its snapshot baseline (snap_base) was
+     * set, for uam_world_snapshot_restore_changed: it ran (uam_machine_run, a catch-up), a
+     * cross wire's change was put in its inbox, a remote window wrote its memory, the
+     * runner moved its clock, it was reset; and its node's count of messages then. Last,
+     * likewise. */
+    bool               snap_touched;
+    uint64_t           snap_received;
 };
 
 /* A cycle machine's timeline brought up to its hart's cycles before it is read: native code

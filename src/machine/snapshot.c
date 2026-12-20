@@ -1003,6 +1003,14 @@ static void set_baseline(uam_machine *m, const uam_snapshot *s)
     m->snap_base = s->id;
 }
 
+/* Machine m's baseline is its part of a world snapshot now: nothing has reached it since
+ * (uam_world_snapshot_restore_changed). */
+static void world_baseline(uam_machine *m)
+{
+    m->snap_touched = false;
+    m->snap_received = m->link_node ? uam_link_node_received(m->link_node) : 0;
+}
+
 uam_status uam_snapshot_take(uam_machine *m, uam_snapshot **out)
 {
     *out = NULL;
@@ -2461,6 +2469,7 @@ uam_status uam_world_snapshot_take(uam_world *w, uam_world_snapshot **out)
             uam_world_snapshot_free(ws);
             return st;
         }
+        world_baseline(w->machines[i]);
     }
     const bool turns = turns_save(w, ws, wr);
     size_t len;
@@ -2494,8 +2503,42 @@ static const char *names_text(char *buf, size_t n, const char *const *names, uns
     return buf;
 }
 
+/* Restore ws into w: every machine, or (changed) only those that something reached since
+ * ws became their baseline (uam_world_snapshot_restore_changed); *restored: how many were. */
+static uam_status world_restore(uam_world *w, const uam_world_snapshot *ws, bool changed,
+                                unsigned *restored);
+
 uam_status uam_world_snapshot_restore(uam_world *w, const uam_world_snapshot *ws)
 {
+    return world_restore(w, ws, false, NULL);
+}
+
+uam_status uam_world_snapshot_restore_changed(uam_world *w, const uam_world_snapshot *ws,
+                                              unsigned *restored)
+{
+    return world_restore(w, ws, true, restored);
+}
+
+/*
+ * Whether machine m stands as ws's part left it, so that restoring it would change nothing:
+ * that part is its baseline (taken or restored there), and since then it has not run (no
+ * uam_machine_run, no catch-up), no cross wire put a change in its inbox, no remote window
+ * wrote its memory, the runner did not move its clock, it was not reset, and its node
+ * received no message. Everything else a machine of a world holds changes only in its own
+ * run: its harts, devices, timers and memory (the harness's input, a tool's call from
+ * outside a run, are the caller's: uam_world_snapshot_restore_changed).
+ */
+static bool untouched(const uam_machine *m, const uam_snapshot *s)
+{
+    return m->snap_base == s->id && !m->snap_touched && !m->run.stop_request
+        && (m->link_node ? uam_link_node_received(m->link_node) : 0) == m->snap_received;
+}
+
+static uam_status world_restore(uam_world *w, const uam_world_snapshot *ws, bool changed,
+                                unsigned *restored)
+{
+    if (restored)
+        *restored = 0;
     clear_error();
     if (!world_between_runs(w, "restored"))
         return UAM_ERR_INVALID;
@@ -2528,14 +2571,26 @@ uam_status uam_world_snapshot_restore(uam_world *w, const uam_world_snapshot *ws
         snap_err("the snapshot holds no turns: it is not of a world of several machines");
         return UAM_ERR_INVALID;
     }
-    /* Every machine checked before any changes. */
+    /* Every machine checked before any changes; with `changed`, a machine that stands as its
+     * part left it is skipped (each machine's restore is its own: the others' do not read
+     * it). */
+    bool keep[64] = { false }, *kp = keep;
+    if (changed && w->n > UAM_ARRAY_LEN(keep) && !(kp = calloc(w->n, sizeof(*kp))))
+        return UAM_ERR_NOMEM;
+    for (unsigned i = 0; changed && w->n > 1 && i < w->n; i++)
+        kp[i] = untouched(w->machines[i], ws->m[i]);
     for (unsigned i = 0; i < w->n; i++) {
+        if (kp[i])
+            continue;
         err_machine = w->n > 1 ? uam_machine_name(w->machines[i]) : NULL;
         uam_status st = w->machines[i]->nharts ? restore_prepare(w->machines[i], ws->m[i])
                                                : UAM_ERR_INVALID;
         err_machine = NULL;
-        if (st != UAM_OK)
+        if (st != UAM_OK) {
+            if (kp != keep)
+                free(kp);
             return st;
+        }
     }
     /* What the hub holds for a time (a message on an arbitrated bus not yet settled) is not
      * in the snapshot: then the nodes let go of the hub, which forgets them and what it
@@ -2544,14 +2599,29 @@ uam_status uam_world_snapshot_restore(uam_world *w, const uam_world_snapshot *ws
      * time; a message in flight is the receiving node's), and the nodes stay attached: no
      * port sees its link go down and up. */
     const bool linked = w->n > 1 && uam_link_hub_holds(w->hub);
-    if (linked)
+    if (linked) {
+        /* the nodes go down and up: every machine is restored */
+        for (unsigned i = 0; i < w->n; i++)
+            if (kp[i] && (kp[i] = false, restore_prepare(w->machines[i], ws->m[i]) != UAM_OK)) {
+                if (kp != keep)
+                    free(kp);
+                return UAM_ERR_INVALID;
+            }
         uam_world_unlink(w);
+    }
     uam_status st = UAM_OK;
     for (unsigned i = 0; i < w->n && st == UAM_OK; i++) {
+        if (kp[i])
+            continue;
         err_machine = w->n > 1 ? uam_machine_name(w->machines[i]) : NULL;
         st = restore_apply(w->machines[i], ws->m[i]);
         err_machine = NULL;
+        world_baseline(w->machines[i]);
+        if (restored)
+            ++*restored;
     }
+    if (kp != keep)
+        free(kp);
     if (linked) {
         uam_status ls = uam_world_relink(w);
         if (ls != UAM_OK && st == UAM_OK) {

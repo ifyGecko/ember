@@ -595,8 +595,10 @@ static bool wake(uam_world *w, uam_runner *r)
                     far = v;
             }
             const uint64_t at = uam_world_to_ticks(far, t->hz, t->per_tick, r->unit_hz);
-            if (at > uam_clock_now(c) && at != UINT64_MAX)
+            if (at > uam_clock_now(c) && at != UINT64_MAX) {
                 uam_clock_skip_to(c, at);
+                t->m->snap_touched = true;
+            }
             t->now = uam_clock_now(c);
             t->time = uam_world_from_ticks(t->now, t->hz, t->per_tick, r->unit_hz);
             t->parked = false;
@@ -687,6 +689,7 @@ uam_status uam_world_catch_up(uam_world *w, unsigned oi, uint64_t target, uam_ma
     const uint64_t saved = uam_machine_max_time(o);
     uam_machine_set_max_time(o, saved && saved < target ? saved : target);
     reader->remote_busy++;
+    o->snap_touched = true;   /* uam_world_snapshot_restore_changed */
     uam_stop_reason res = uam_machine_run(o, 0);
     reader->remote_busy--;
     uam_machine_set_max_time(o, saved);
@@ -719,18 +722,40 @@ bool uam_world_resume(uam_world *w, unsigned i)
 
 bool uam_world_step(uam_world *w, unsigned i, uint64_t insns, bool *done)
 {
+    *done = false;
+    if (!insns)
+        return false;
+    uam_world_step_until(w, i, insns, UAM_LINK_NEVER, done);
+    return *done;
+}
+
+bool uam_world_step_until(uam_world *w, unsigned i, uint64_t insns, uint64_t until_time,
+                          bool *done)
+{
     uam_runner *r = w ? w->runner : NULL;
     *done = false;
-    if (!r || i >= r->n_turns || !insns || r->turns[i].done)
-        return false;
+    if (!r || i >= r->n_turns || r->turns[i].done)
+        return true;
+    if (!insns)
+        return uam_world_run(w, until_time);
     r->step_i = (int)i;
     r->step_left = insns;
-    uam_world_run(w, UAM_LINK_NEVER);
+    const bool ended = uam_world_run(w, until_time);
     *done = !r->step_left && !r->turns[i].done && !r->stopped && r->caught_stop < 0
             && r->ended_by < 0;
     r->step_i = -1;
     r->step_left = 0;
-    return *done;
+    return ended;
+}
+
+uint64_t uam_machine_world_span(const uam_machine *m, uint64_t ticks)
+{
+    uam_clock *c = uam_machine_clock((uam_machine *)m);
+    const uint64_t hz = uam_clock_hz(c), unit = uam_world_unit(m->world);
+    if (!hz)
+        return ticks;
+    const unsigned __int128 t = ((unsigned __int128)ticks * unit + hz - 1) / hz;
+    return t > UINT64_MAX ? UINT64_MAX : (uint64_t)t;
 }
 
 void uam_world_set_end(uam_world *w, uam_world_end end)
@@ -851,6 +876,7 @@ bool uam_world_run(uam_world *w, uint64_t until_time)
         const bool stepping = pick == r->step_i;
         const uint64_t from = stepping ? uam_machine_icount(m) : 0;
         /* 0: no instruction budget */
+        m->snap_touched = true;   /* uam_world_snapshot_restore_changed */
         uam_stop_reason res = uam_machine_run(m, stepping ? r->step_left : 0);
         r->running = -1;
         uam_machine_set_max_time(m, saved);

@@ -806,6 +806,7 @@ static void cross_send(void *ctx, unsigned input, int level)
 static void cross_put(uam_cross_inbox *ib, uint64_t time, uint32_t src, uint32_t end, int level)
 {
     uam_machine *m = ib->m;
+    m->snap_touched = true;   /* its inbox and timer change: uam_world_snapshot_restore_changed */
     uint64_t tick = uam_world_to_ticks(time, ib->hz, ib->per_tick, ib->unit);
     const uint64_t now = uam_clock_now(&m->clock);
     if (tick < now) {   /* the lookahead keeps this from happening */

@@ -183,6 +183,7 @@ static void domain_reset(uam_machine *m, uam_brick *d)
 
 void uam_machine_reset_now(uam_machine *m, uam_reset_kind kind, uam_brick *domain)
 {
+    m->snap_touched = true;
     call_hooks(m, kind, kind == UAM_RESET_DOMAIN ? domain : NULL);
     if (kind == UAM_RESET_SYSTEM) {
         uam_machine_reset(m, m->reset_pc);

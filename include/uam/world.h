@@ -309,9 +309,20 @@ int             uam_world_caught_stop(const uam_world *w);
 bool            uam_world_stop_pending(const uam_world *w, int64_t *status);
 bool            uam_world_resume(uam_world *w, unsigned i);
 bool            uam_world_step(uam_world *w, unsigned i, uint64_t insns, bool *done);
+/* uam_world_step bounded in world time as well, as uam_world_run is by until_time
+ * (UAM_LINK_NEVER: no bound), and with insns 0 a plain uam_world_run(w, until_time).
+ * Returns what uam_world_run returns (false: every machine that runs reached until_time;
+ * true for a machine i that has stopped, nothing run); *done as uam_world_step's. A fuzz
+ * harness's run of an input (REDESIGN 21.8): the machine under test's instruction budget,
+ * the world's time bound. */
+bool            uam_world_step_until(uam_world *w, unsigned i, uint64_t insns,
+                                     uint64_t until_time, bool *done);
 /* World time (above): a machine's, and the world's (the least of its machines'). */
 uint64_t        uam_machine_world_time(const uam_machine *m);
 uint64_t        uam_world_time(const uam_world *w);
+/* The world time `ticks` of m's clock take, rounding up (its clock's rate; a clock without
+ * one: the ticks themselves). */
+uint64_t        uam_machine_world_span(const uam_machine *m, uint64_t ticks);
 
 /*
  * Give a node its machine: the machine's clock at `tick_hz` ticks per emulated

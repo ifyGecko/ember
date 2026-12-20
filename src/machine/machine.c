@@ -958,6 +958,7 @@ uam_status uam_machine_reset(uam_machine *m, uint64_t entry)
         return UAM_ERR_INVALID;
     }
     m->reset_pc = entry;
+    m->snap_touched = true;
     uam_run *c = &m->run;
     if (!c->running) {
         /* A reset from the host starts the interleaving afresh (one requested
