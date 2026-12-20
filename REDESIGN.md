@@ -7145,8 +7145,8 @@ Section 5.7 says what a board of several machines is and why it is a world of ma
 This section says what will be written for step 8 of section 12, as sections 19 and 20 do
 for steps 6 and 7. It was written on 2026-12-19 from the tree at `19050e7` (ABI 66) and a
 sizing study made for it (21.1; the notes, every figure and how to reproduce it are in
-`plans/step8/sizing.md`, untracked). It is a draft: the decisions of 21.15 are the
-owner's, and the text marks where it builds on a recommendation. It replaces 4.6's and
+`plans/step8/sizing.md`, untracked). Its decisions were taken on 2026-12-19 (21.15), and
+the text builds on them. It replaces 4.6's and
 4.9's sentences on several machines, 5.5's and 5.7's on cross-machine wires, shared
 regions and ties, 8.1's fuzzing paragraph and 16.9's last sentence wherever they differ;
 21.14 names each place. File and line references are to `19050e7`.
@@ -7195,7 +7195,7 @@ process, `taskset -c 4`, medians of interleaved runs:
 | the same with the hub of another process (docs/link.md: 500, 50, 5 us of latency) | 7.4 / 22 / 205 |
 | 2 / 4 / 8 / 16 machines, exact, lookahead 1024, 400 M instructions in all | 95 / 173 / 1 176 / 15 670 ms (free: 98 / 101 / 126 / 156 ms) |
 | a link message between machines of one process (send, route, timer, delivery) | about 85 ns |
-| an access through a device window onto another machine's RAM | 21.6 ns (inline RAM: 0.3) |
+| an access through a device window onto another machine's RAM | about 17 to 20 ns (inline RAM: 0.3; the study divided by the wrong count of accesses, W0's bench gives 20.2) |
 | the owner brought up to the access's time first (a nested run of the owner) | + 33.8 ns |
 | a store into another machine's code line, through a shared store | about 2.5 us per invalidate and translate again, as in one machine; a data line beside the code: nothing |
 | a 4 KiB page copied (what a versioned page costs per first write) | 31 ns cached, about 390 ns from DRAM |
@@ -7548,6 +7548,12 @@ study's shapes (`plans/step8/m1.c`, made a bench in W0), JIT, interleaved, media
 | two busy machines, lookahead 4096 instructions, against one machine running the same instructions | 1.10 | 1.05 (through the hub) |
 | the same, lookahead 1024 | 1.25 | 1.20 |
 | 16 busy machines, lookahead 1024, against the same on free turns | 1.5 | 100 (15.7 s against 0.16 s) |
+
+**Free turns**, the 16-machine bar's denominator: the same 16 machines with no link
+between them, run in turn by the bench itself (`wbench freen`), each `uam_machine_run`
+for a slice of the lookahead's instructions, the machines in creation order. The study's
+free figure was the hub's `free` mode, which a world no longer has (decision 5); the
+bench's free turns cost what it cost (W1: 94 ms against the study's 156).
 | a cross-wire change, sent and delivered | 100 ns | (a message: 85 ns) |
 | a remote-window access, the owner caught up | 100 ns | 55 ns (stand-in: a window device and a nested run) |
 | a world snapshot's take and restore against the sum of its machines' | 1.1 | |
@@ -7577,7 +7583,10 @@ study's shapes (`plans/step8/m1.c`, made a bench in W0), JIT, interleaved, media
   rates.
 - **One process against several** (W5): the test board's `--trace link` and guests' last
   lines equal those of two `uam-run` processes running the same images on an exact
-  `uam-link-hub` (link-check's exact scenario): the world's turns and the hub agree.
+  `uam-link-hub`, as W0 recorded them (`tests/link/hub-trace.sh`, `hub-trace.ref`: the
+  `words` scenario, `rv32-test`'s `msg0` device on the link as the test board has it, and
+  the `frames` scenario, frames through the network port): the world's turns and the
+  hub agree.
 - **A fuzz target of two machines** (W7): the rv32 fuzz target beside a peer that echoes
   over a port; verdicts equal on both backends and with `--fuzz-replay`; a throughput row
   for 21.10's bar.
@@ -7594,7 +7603,7 @@ between them. One behaviour change per commit.
 | Stage | What | Files | Gate beyond 21.10's | ABI / snapshot | Size | Stops on |
 |---|---|---|---|---|---|---|
 | **W0. Measurement and pins** | the study's shapes as a bench (`xbench --world`), the 16-machine smoke, the process-hub traces recorded for the equivalence test. Landed: `7ae7b49` `tests/bench/wbench.c` and the `world-smoke` test, `dee07ee` its beacons, `80acd8c` `xbench --world`, `757794d` `tests/link/hub-trace.sh` and `.ref`; the figures matched the study's within noise | `tests/bench/`, `tools/xbench.sh`, `tests/link/` | figures match the study's within noise | none / none | small | |
-| **W1. Time in the runner** | the lookahead graph, every machine taking part, turn state, `uam_world_stop`, `_set_end`, `_time`, `uam_machine_world_time`; the hub routes only; `free`/`loose` refused for a world of several machines; `uam_machine_new` after sealing refused | `src/machine/turn_runner.c`, `world_link.c`, `seal.c`, `src/core/link_hub.c`, `include/uam/world.h` | `test_link`, `test_world` logs identical; the two-machine and 16-machine bars | +1 / none | medium | a log that moves |
+| **W1. Time in the runner** | the lookahead graph, every machine taking part, turn state, `uam_world_stop`, `_set_end`, `_time`, `uam_machine_world_time`; the hub routes only; `free`/`loose` refused for a world of several machines; `uam_machine_new` after sealing refused. Landed: `0122e97` the refusal of a machine after sealing, `8896627` the runner (the graph, the grants, the turns, `uam_world_stop`, `_set_end`, the times, the turn record; ABI 67), `e9fff06` a node's snapshot without its hub's progress (the `--state-digest` defect of a process hub), `fd2fe7b` `docs/link.md`; `test_link`'s and `test_world`'s exact logs unchanged; 16 machines 1.18 against free turns, two machines 1.03 (4096) and 1.13 (1024); departures in 21.14 | `src/machine/turn_runner.c`, `world_link.c`, `seal.c`, `src/core/link_hub.c`, `include/uam/world.h` | `test_link`, `test_world` logs identical; the two-machine and 16-machine bars | +1 / none | medium | a log that moves |
 | **W2. Cross-machine wires** | 21.3 | `src/machine/wire.c`, `seal.c`, `include/uam/wire.h`, `world.h` | `test_cross_wire`; the wire bar | +1 / none | small | |
 | **W3. Remote windows** | 21.4 with the nesting audit | `src/machine/handles.c`, `src/core/bus.c`, `src/exec/run.c`, `turn_runner.c`, `include/uam/space.h` | `test_remote`; the window bar | +1 / none | medium | nesting not safe: the fallback of 21.4, to the owner |
 | **Checkpoint** | the model as W1 to W3 left it; the owner is asked only if a contract of 21.2 to 21.4 changed or a bar was missed | this section | | | | |
@@ -7659,6 +7668,43 @@ cannot be made safe; a contract of 21.2 to 21.4 has to change.
 - **8.1, "later, one machine under test with the others' messages replayed":** still
   later, with its reopening rule (21.8).
 - **16.9, "`uam-run` still runs a world of one machine (step 8 lifts that)":** lifted.
+- **21.2, "a neighbour that has stopped, or waits with nothing armed and nothing in flight
+  to it, holds nobody back" (W1):** true of a stopped one, not of a waiting one: a message
+  can wake it and its answer arrive a latency later, so a chain through it would be
+  late. A waiting machine can act at the earliest a machine it hears from can act plus
+  that latency, relaxed over the graph at most once per machine; a running machine acts
+  at its world time, a stopped one never. `test_world`'s waiting relay shows the case.
+- **21.2, the edges as per-machine in-edges (W1):** kept as groups, one per bus two
+  machines share, each member's latency the least of its ports on that bus; a grant is the
+  least over its groups of the best other member's time plus latency. The same grants; a
+  turn costs O(the machine's groups' members).
+- **21.2, "World time is the hub's unit, the picosecond" (W1):** the hub's unit where its
+  configuration sets one (`unit_hz`), the picosecond by default; rounding down from ticks,
+  up to ticks, as the node's conversions.
+- **21.2, "turn state is the world's ... in a world snapshot" and 21.10, "every record of
+  a machine's state stream" (W1):** until W4's format 5 holds the world's stream, each
+  machine of a world of several machines has the record `state/world-turn` in its own
+  stream (done, parked, the reason, the messages received and not yet seen); a world of
+  one machine has none, and no row's stream moves. W4 moves it into the world's stream.
+- **21.2, "`UAM_NEED_ONE_MACHINE` goes" (W1):** kept until W7, whose fuzz harness was its
+  one user.
+- **21.2, "a world of one machine never enters this code" (W1):** `uam-run` still calls
+  `uam_machine_run`; `uam_world_run` also runs a world of one machine, its one turn to
+  the bound.
+- **21.2, "`uam_machine_new` after sealing is refused (`UAM_ERR_SEALED`)" (W1):** NULL and
+  a line naming the machine, as its other refusals; it returns no status.
+- **21.2's API (W1):** beside it, `uam_world_stopped` (whether `uam_world_stop` ended the
+  last run, and its status) and `uam_world_ended_by` (the machine whose stop ended it
+  under `UAM_WORLD_END_FIRST`).
+- **A port of latency 0 between machines (W1):** refused at sealing, naming both ports
+  (neither machine could run ahead of the other); 21.4's windows of latency 0 are W3's.
+- **What an arbitrated bus holds is not in a snapshot (W1):** a world snapshot between two
+  runs may hold a message the bus has not settled, and a restore does not bring it back.
+- **21.10, a node's record (W1):** a node connected to a hub of another process no longer
+  saves the grant its hub had brought it to, nor its grant timer (`uam_timer.host`): the
+  host's timing decided both, and `--state-digest` of an exact pair differed from run to
+  run. The record keeps its layout, a grant of 0, and a restored node waits for its hub's
+  next grant; no row of the identity table has a hub.
 - **docs/link.md, "fuzzing several live emulations together ... not planned":** a world of
   several machines in one process is fuzzed (21.8); several processes stay refused.
 
