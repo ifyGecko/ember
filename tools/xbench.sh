@@ -236,6 +236,15 @@ world_shapes() {
     for s in catchup catchup2 chain; do shape "$s 1000000" "$s 1000000"; done
     shape "wsnap 4 apart" "wsnap 4 7000 300 0"
     shape "wsnap 4 linked" "wsnap 4 7000 300 1"
+    # The fuzz harness on pair-test (21.8): the rv32 fuzz target beside an idle peer, alone,
+    # restoring the whole world, joined; and fuzzpair.c asking its live peer every input.
+    fw=$(dirname "$run")/tests/firmware
+    if [ -f "$fw/fuzzpair-b.elf" ]; then
+        for m in alone idle whole joined; do
+            shape "fuzz $m" "fuzz $m $fw/fuzztarget.elf $fw/fuzzpair-b.elf 40000"
+        done
+        shape "fuzz live" "fuzz live $fw/fuzzpair-a.elf $fw/fuzzpair-b.elf 40000"
+    fi
     build_bench "$base"
     fuzz=$(dirname "$run")/tests/firmware/fuzztarget.elf
     for v in "rv32-fuzz rv32-ref $fuzz" "rv32 rv32-ref $base/bench-rv32.elf" \
@@ -396,12 +405,21 @@ world_shapes() {
                     / med(key, "restore_sum_us"), 3, "-", "1.1", "<")
                 row(key ": restore, world of 4 (us)", med(key, "restore_world_us"), 3, "-", "", "")
             }
-            # Fuzzing beside an idle rv32-ref peer: an exec, against an exec and restoring the
-            # peer (21.8; W7 measures it with the harness).
-            if ("snap rv32-fuzz" in cnt) {
-                r = med("snap rv32-fuzz", "run_us")
-                row("fuzz target with an idle rv32-ref peer / alone (restore cost)",
-                    r / (r + med("snap rv32-fuzz", "restore_idle_us")), 2, "0.88", "0.8", ">")
+            # Fuzzing beside an idle rv32-ref peer (21.8, wbench fuzz): the harness'"'"'s executions
+            # per second against the target alone; the same restoring the whole world every
+            # input (before partial restores), and beside a peer joined to it (pair-test'"'"'s
+            # links); and the executions per second of a target asking its live peer every input.
+            if ("fuzz alone" in cnt && "fuzz idle" in cnt) {
+                a = med("fuzz alone", "execs_s")
+                row("fuzz target with an idle rv32-ref peer / alone (execs/s)",
+                    med("fuzz idle", "execs_s") / a, 2, "0.88", "0.8", ">")
+                row("... every input from a whole restore (before partial restores)",
+                    med("fuzz whole", "execs_s") / a, 2, "-", "", "")
+                row("... the idle peer joined to it (pair-test as joined)",
+                    med("fuzz joined", "execs_s") / a, 2, "-", "", "")
+                row("fuzz target alone (execs/s)", a, 0, "-", "", "")
+                row("fuzz target asking a live peer every input (execs/s)",
+                    med("fuzz live", "execs_s"), 0, "-", "", "")
             }
         }' "$tmp/out"
 }

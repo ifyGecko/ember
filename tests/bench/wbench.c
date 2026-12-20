@@ -57,6 +57,18 @@
  * machines' takes added up), take_world_ms, restore_sum_us and restore_world_us. The program uses only the public API, sets
  * no processor affinity and writes no file but the snapshot `snap` measures (in TMPDIR,
  * removed again).
+ *   wbench fuzz MODE TARGET PEER N
+ *                           the fuzz harness (uam/fuzz.h; REDESIGN 21.8) on TARGET's
+ *                           fuzz_iteration (begin-only, route uart0, block coverage), N
+ *                           inputs that end ok, TARGET on machine a of pair-test
+ *                           (tests/boards/test_boards.c) and PEER on b. MODE alone: a alone
+ *                           (-o only=a); idle: a and b side by side (-o join=none), b
+ *                           waiting for ever; whole: the same, every input from a restore
+ *                           of the whole world (the cost before partial restores); joined:
+ *                           idle on pair-test as joined, inputs that do not reach b; live:
+ *                           the same, every input asking b ("Q" and a byte:
+ *                           tests/firmware/fuzzpair.c as TARGET). Prints execs, execs_s and
+ *                           the machines restored and kept
  *
  *   wbench smoke            sixteen machines in one world under the turn runner, on the
  *                           interpreter and the JIT, each run twice: on one bus of the
@@ -78,6 +90,7 @@
 #include "uam/boards.h"
 #include "uam/clock.h"
 #include "uam/device.h"
+#include "uam/fuzz.h"
 #include "uam/host.h"
 #include "uam/isa/riscv.h"
 #include "uam/link.h"
@@ -87,6 +100,8 @@
 #include "uam/space.h"
 #include "uam/wire.h"
 #include "uam/world.h"
+
+#include "../boards/test_boards.h"
 
 /* ---- RV32 encodings ---------------------------------------------------------------- */
 
@@ -710,6 +725,68 @@ static int smoke(void)
     return bad;
 }
 
+/* ---- fuzz: the harness beside an idle or a live machine ------------------------------- */
+
+static int fuzz(const char *mode, const char *target, const char *peer, unsigned n)
+{
+    const bool alone = !strcmp(mode, "alone"), whole = !strcmp(mode, "whole"),
+               live = !strcmp(mode, "live"), joined = live || !strcmp(mode, "joined");
+    if (!alone && !whole && !joined && strcmp(mode, "idle"))
+        die("fuzz: MODE is alone, idle, whole, joined or live");
+    uam_world *w = uam_world_new();
+    uam_board_image images[2] = { { "a", target }, { "b", peer } };
+    uam_board_option opt = alone ? (uam_board_option){ "only", "a" }
+                                 : (uam_board_option){ "join", "none" };
+    uam_board_config cfg = { .options = &opt, .n_options = joined ? 0 : 1,
+                             .images = images, .n_images = 2 };
+    if (test_board_pair.build(w, &cfg) != UAM_OK)
+        die("fuzz: the board was not built");
+    seal(w);
+    uam_machine *m = uam_world_machine(w, 0);
+    for (unsigned k = 0; k < uam_world_nmachines(w); k++)
+        uam_machine_set_jit(uam_world_machine(w, k), true);
+    uint64_t begin, sz;
+    if (uam_elf_symbol(target, "fuzz_iteration", &begin, &sz, NULL) != UAM_OK)
+        die("fuzz: no fuzz_iteration in the target");
+    uam_fuzz_config fc = { .begin_pc = begin, .iter_insns = 200000, .boot_insns = 10000000,
+                           .crash_exc = UAM_FUZZ_EXC_DEFAULT };
+    char err[300];
+    uam_fuzz *f = uam_fuzz_create(m, &fc, err, sizeof(err));
+    uam_fuzz_result r;
+    if (!f || uam_fuzz_set_block_coverage(f) != UAM_OK
+        || uam_fuzz_select_route(f, "uart0", err, sizeof(err)) != UAM_OK
+        || uam_fuzz_boot(f, &r) != UAM_OK)
+        die("fuzz: the harness did not boot");
+    /* inputs of 2 to 17 bytes that reach none of the targets' planted bugs */
+    uint8_t in[17];
+    uint32_t x = 2463534242u;
+    double t0 = now_s();
+    for (unsigned i = 0; i < n; i++) {
+        x ^= x << 13; x ^= x >> 17; x ^= x << 5;
+        const size_t len = 2 + x % 16;
+        for (size_t k = 0; k < len; k++) {
+            x ^= x << 13; x ^= x >> 17; x ^= x << 5;
+            in[k] = (uint8_t)('a' + x % 26);
+        }
+        if (live) {
+            in[0] = 'Q';
+            in[1] = (uint8_t)(in[1] == 9 ? 10 : in[1]);
+        }
+        if (whole && uam_world_snapshot_restore(w, uam_fuzz_world_snapshot(f)) != UAM_OK)
+            die("fuzz: no restore");
+        if (uam_fuzz_run_one(f, in, len, &r) != UAM_OK || r.verdict != UAM_FUZZ_OK)
+            die("fuzz: an input did not end ok");
+    }
+    double t1 = now_s();
+    const uam_fuzz_stats *st = uam_fuzz_get_stats(f);
+    printf("wbench: fuzz %s time=%.6f insns=0 execs=%u execs_s=%.1f restored=%llu kept=%llu\n",
+           mode, t1 - t0, n, n / (t1 - t0), (unsigned long long)st->machines_restored,
+           (unsigned long long)st->machines_kept);
+    uam_fuzz_destroy(f);
+    uam_world_free(w);
+    return 0;
+}
+
 /* ---- the timed shapes ------------------------------------------------------------ */
 
 int main(int argc, char **argv)
@@ -719,6 +796,8 @@ int main(int argc, char **argv)
     if (argc >= 6 && !strcmp(argv[1], "wsnap"))
         return wsnap((unsigned)strtoul(argv[2], NULL, 0), strtoull(argv[3], NULL, 0),
                      (unsigned)strtoul(argv[4], NULL, 0), atoi(argv[5]) != 0);
+    if (argc >= 6 && !strcmp(argv[1], "fuzz"))
+        return fuzz(argv[2], argv[3], argv[4], (unsigned)strtoul(argv[5], NULL, 0));
     if (argc >= 8 && !strcmp(argv[1], "snap"))
         return snap(argv[2], argv[3], (unsigned)strtoul(argv[4], NULL, 0),
                     strtoull(argv[5], NULL, 0), strtoull(argv[6], NULL, 0),

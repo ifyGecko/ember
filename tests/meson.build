@@ -382,7 +382,8 @@ executable('fpbench', 'bench/fpbench.c', dependencies: uam_dep)
 # The world bench (tests/bench/wbench.c, REDESIGN 21.1 and 21.10): several machines in one
 # process, timed by tools/xbench.sh --world; its `smoke` shape, sixteen machines in every
 # time mode on both backends, each run twice to the same digest, is a unit test.
-wbench = executable('wbench', 'bench/wbench.c', dependencies: uam_dep)
+wbench = executable('wbench', 'bench/wbench.c', 'boards/test_boards.c', 'boards/heap_hooks.c',
+  dependencies: uam_dep)
 test('world-smoke', wbench, args: ['smoke'], suite: 'unit', kwargs: std)
 
 # The JIT differential test: default length, and two more seeds on the baseline code

@@ -740,7 +740,11 @@ const uam_board test_board_rv32_domain = {
  * addresses, the virtio-net slots netN with -o M/netN.mac=, msg0 at 0x10010000) plus the
  * bell at 0x10020000 (irq to PLIC source 20); b's window onto a at 0x40000000. The
  * firmware is tests/firmware/pairtest.c (pairtest-a.elf, pairtest-b.elf), or linktest.elf
- * on both for the equivalence with two processes (tests/world/world-hub.sh). A slot is
+ * on both for the equivalence with two processes (tests/world/world-hub.sh), or fuzzpair.c
+ * for the fuzz harness (fuzzpair-a.elf under test on a, fuzzpair-b.elf beside it). -o
+ * join=none leaves out every join between a and b (each msg0 on a bus of its own, no bells
+ * across, no window): two machines side by side; -o only=a builds machine a alone (a world
+ * of one). The fuzz bench compares those (tests/bench/wbench.c, fuzz). A slot is
  * plugged by --nic M/netN=SPEC, or onto a link port of the world called netN by
  * -o M/netN.bus=BUS (and -o M/netN.latency=TIME, default 0): frames between the machines,
  * as --nic netN=link:PORT between processes.
@@ -880,9 +884,10 @@ static uam_status pair_image(const char *board, uam_machine *m, uam_hart *h,
 
 /* The message port msg0 of machine m on the world's bus "words", and the bell (attrs: their
  * mappings'). */
-static uam_status pair_ports(uam_machine *m, bell **out, const uam_map_attrs *attrs)
+static uam_status pair_ports(uam_machine *m, bell **out, const uam_map_attrs *attrs,
+                             const char *bus)
 {
-    uam_link_port *port = uam_machine_add_link_port(m, "msg0", "words", PAIR_MSG_LATENCY);
+    uam_link_port *port = uam_machine_add_link_port(m, "msg0", bus, PAIR_MSG_LATENCY);
     uam_device *msg = port ? msgport_create(m, "msg0", port) : NULL;
     bell *b = bell_create(m);
     uam_status st = made(msg);
@@ -899,7 +904,7 @@ static uam_status pair_ports(uam_machine *m, bell **out, const uam_map_attrs *at
 /* rv32-test's machine called `name` (rv32-ref's devices, the virtio-net slots), with msg0
  * and the bell, its image --image NAME=PATH. */
 static uam_status pair_rv32(uam_world *w, const uam_board_config *cfg, const char *board,
-                            const char *name, uam_machine **out, bell **bl)
+                            const char *name, uam_machine **out, bell **bl, const char *words)
 {
     uam_machine *m = uam_machine_new(w, name);
     *out = m;
@@ -977,7 +982,7 @@ static uam_status pair_rv32(uam_world *w, const uam_board_config *cfg, const cha
     }
     char in[16];
     snprintf(in, sizeof(in), "plic:in%u", PAIR_BELL_IRQ);
-    if ((st = pair_ports(m, bl, NULL)) != UAM_OK || (st = uam_wire_named(m, "bell:irq", in)) != UAM_OK)
+    if ((st = pair_ports(m, bl, NULL, words)) != UAM_OK || (st = uam_wire_named(m, "bell:irq", in)) != UAM_OK)
         return st;
     return pair_image(board, m, h, cfg);
 }
@@ -995,11 +1000,19 @@ static uam_status pair_test_build(uam_world *w, const uam_board_config *cfg)
 {
     uam_machine *a, *b;
     bell *ba, *bb;
-    uam_status st = pair_rv32(w, cfg, "pair-test", "a", &a, &ba);
-    if (st == UAM_OK)
-        st = pair_rv32(w, cfg, "pair-test", "b", &b, &bb);
-    if (st == UAM_OK)
-        st = pair_bells(ba, bb);
+    const char *join = uam_board_config_option(cfg, "join"), *only = uam_board_config_option(cfg, "only");
+    const bool apart = join && !strcmp(join, "none");
+    if ((join && !apart) || (only && strcmp(only, "a"))) {
+        uam_log(UAM_LOG_ERROR, "pair-test", "-o join=none and -o only=a are the options");
+        return UAM_ERR_INVALID;
+    }
+    uam_status st = pair_rv32(w, cfg, "pair-test", "a", &a, &ba, apart ? "words-a" : "words");
+    if (st != UAM_OK || only)
+        return st;
+    st = pair_rv32(w, cfg, "pair-test", "b", &b, &bb, apart ? "words-b" : "words");
+    if (st != UAM_OK || apart)
+        return st;
+    st = pair_bells(ba, bb);
     if (st == UAM_OK)
         st = uam_space_map_remote(uam_machine_space(b), "win", PAIR_RV_WIN_BASE, PAIR_WIN_SIZE,
                                   uam_machine_space(a), PAIR_WIN_OWNER, NULL);
@@ -1019,7 +1032,7 @@ static uam_status rv32_mips_pair_build(uam_world *w, const uam_board_config *cfg
     static const char board[] = "rv32-mips-pair-test";
     uam_machine *rv, *mp;
     bell *brv, *bmp;
-    uam_status st = pair_rv32(w, cfg, board, "rv", &rv, &brv);
+    uam_status st = pair_rv32(w, cfg, board, "rv", &rv, &brv, "words");
     if (st != UAM_OK)
         return st;
     mp = uam_machine_new(w, "mips");
@@ -1040,7 +1053,7 @@ static uam_status rv32_mips_pair_build(uam_world *w, const uam_board_config *cfg
         || (st = uam_port_join(uam_port_of(&test->brick, "finish"),
                                uam_port_of(uam_machine_stops(mp), "status"))) != UAM_OK
         || (st = uam_space_map_device(space, uart, 0x10000000, UAM_UART16550_SIZE, NULL)) != UAM_OK
-        || (st = pair_ports(mp, &bmp, &be)) != UAM_OK
+        || (st = pair_ports(mp, &bmp, &be, "words")) != UAM_OK
         || (st = pair_bells(brv, bmp)) != UAM_OK
         || (st = uam_space_map_remote(space, "win", PAIR_MIPS_WIN_BASE, PAIR_WIN_SIZE,
                                       uam_machine_space(rv), PAIR_WIN_OWNER, NULL)) != UAM_OK)
