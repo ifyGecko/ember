@@ -1827,9 +1827,10 @@ Left out on purpose until the bricks exist:
 - (Answered 2026-12-08: the port types ember ships are in 16.5, from a full inventory;
   gdb serves unlike harts with a stub per ISA, 16.7; step 3 ships the wired-OR and
   fan-out wires, 16.4.)
-- Shared regions between machines: is an owner answering timed requests enough, or do some
-  boards need versioned pages so the owner can run ahead of a reader? (Studied for step 8:
-  the options and their measured costs are in 21.4, the choice is 21.15's decision 2.)
+- (Answered 2026-12-19 for step 8's scope, 21.15's decision 2: shared regions between
+  machines are remote windows answered by the owner brought up to the access's time, which
+  on the turn runner never has to run ahead of a reader, 21.4. Versioned pages, or timed
+  requests and replies, are left to step 9, whose threaded runner can measure them.)
 - (Answered 2026-12-17 by the study of section 20: the V profile's model is in 20.6, and
   is built when its reopening rule of 20.1 holds; which host instructions are exact for
   which guest float rule sets is in 20.4, held on x86-64 by `test_fp_host` and not yet
@@ -1846,9 +1847,9 @@ Left out on purpose until the bricks exist:
   41 KiB beside them, a scope byte and list links per entry, 18.2.3.)
 - Bus timing: how many real machines need the stepped interpreter, and is the offset
   scheme's interrupt sample point enough for the rest?
-- How does the fuzz harness treat a board of several machines: every machine restored, or
-  one under test? (Studied for step 8: 21.8 has the options and the restore costs, the
-  choice is 21.15's decision 3.)
+- (Answered 2026-12-19 for step 8's scope, 21.15's decision 3: the fuzz harness restores
+  every machine of a board of several and runs one machine under test, 21.8; one machine
+  with the others' messages replayed is reopened by 21.8's rule.)
 - Speculative hart runner: is the read set complete (page-table walks, code pages,
   interrupt state), and how is that tested? Page or line granularity? What does a
   kernel-heavy guest lose?
@@ -7592,7 +7593,7 @@ between them. One behaviour change per commit.
 
 | Stage | What | Files | Gate beyond 21.10's | ABI / snapshot | Size | Stops on |
 |---|---|---|---|---|---|---|
-| **W0. Measurement and pins** | the study's shapes as a bench (`xbench --world`), the 16-machine smoke, the process-hub traces recorded for the equivalence test | `tests/bench/`, `tools/xbench.sh`, `tests/link/` | figures match the study's within noise | none / none | small | |
+| **W0. Measurement and pins** | the study's shapes as a bench (`xbench --world`), the 16-machine smoke, the process-hub traces recorded for the equivalence test. Landed: `7ae7b49` `tests/bench/wbench.c` and the `world-smoke` test, `dee07ee` its beacons, `80acd8c` `xbench --world`, `757794d` `tests/link/hub-trace.sh` and `.ref`; the figures matched the study's within noise | `tests/bench/`, `tools/xbench.sh`, `tests/link/` | figures match the study's within noise | none / none | small | |
 | **W1. Time in the runner** | the lookahead graph, every machine taking part, turn state, `uam_world_stop`, `_set_end`, `_time`, `uam_machine_world_time`; the hub routes only; `free`/`loose` refused for a world of several machines; `uam_machine_new` after sealing refused | `src/machine/turn_runner.c`, `world_link.c`, `seal.c`, `src/core/link_hub.c`, `include/uam/world.h` | `test_link`, `test_world` logs identical; the two-machine and 16-machine bars | +1 / none | medium | a log that moves |
 | **W2. Cross-machine wires** | 21.3 | `src/machine/wire.c`, `seal.c`, `include/uam/wire.h`, `world.h` | `test_cross_wire`; the wire bar | +1 / none | small | |
 | **W3. Remote windows** | 21.4 with the nesting audit | `src/machine/handles.c`, `src/core/bus.c`, `src/exec/run.c`, `turn_runner.c`, `include/uam/space.h` | `test_remote`; the window bar | +1 / none | medium | nesting not safe: the fallback of 21.4, to the owner |
@@ -7661,75 +7662,48 @@ cannot be made safe; a contract of 21.2 to 21.4 has to change.
 - **docs/link.md, "fuzzing several live emulations together ... not planned":** a world of
   several machines in one process is fuzzed (21.8); several processes stay refused.
 
-### 21.15 Decisions for the owner
+### 21.15 Decisions
 
-1. **The shape of step 8.** (a) as 21.1 says: time in the runner, cross wires, remote
-   windows, world snapshots, the tools and the fuzz harness on a world, a test board;
-   (b) the same without remote windows, deferred until a board asks; (c) the runner, the
-   snapshots and the tools only, boards writing their own glue on link messages.
-   Evidence: nothing in the tree needs wires or windows across machines; without them a
-   board writes by hand the glue step 3 removed inside a machine, and section 14's first
-   question stays unanswered in code. *Recommended: (a); (b) if the owner wants step 8
-   at its smallest.*
-2. **Shared memory between machines (section 14's first question).** (a) remote windows
+The fourteen recommendations of the draft were accepted on 2026-12-19, before the work,
+and the text builds on them:
+
+1. **The shape of step 8:** as 21.1 says: time in the runner, cross wires, remote windows,
+   world snapshots, the tools and the fuzz harness on a world, a test board. *Not taken:
+   the same without remote windows, deferred until a board asks; or the runner, the
+   snapshots and the tools only, boards writing their own glue on link messages.*
+2. **Shared memory between machines** (section 14's first question): remote windows
    answered by the owner caught up to the access's time, the owner never ahead of its
-   readers; (b) timed requests and replies of latency at least one tick, the reader's
-   hart waiting; (c) plain shared stores across machines on the turn runner; (d)
-   versioned pages now. Evidence: on one thread (a) is exact and costs about 55 ns an
-   access; (b) costs two messages and two latencies of guest time and a hart state that
-   does not exist; (c) is what 5.7's boundary rule calls one machine and cannot survive
-   threads; (d) buys only parallelism, which needs step 9 to be measured.
-   *Recommended: (a), with (b) or (d) decided in step 9.*
-3. **Fuzzing (section 14's second question).** (a) every machine restored, one machine
-   under test; (b) one machine under test with the others replayed; (c) keep refusing a
-   world of several machines. Evidence: a further machine costs 0.6 to 3.8 us an exec
-   against 1.5 to 6.7 us; (b) needs a divergence check to be right at all. *Recommended:
-   (a), (b) reopened by 21.8's rule.*
-4. **Who keeps time between machines of one process.** (a) the world's runner, from a
-   lookahead graph made at sealing; the hub routes and serves other processes; (b) the hub,
-   its settle made incremental. Evidence: 40 us a turn at 16 machines today; the runner
-   knows the graph already. *Recommended: (a).*
-5. **Time modes between machines of one process.** (a) exact only; `free` and `loose`
-   refused there, kept for hubs of other processes; (b) all three kept. Evidence: in one
-   process exact and free turns cost the same (41.9 and 43.1 ms at 4096); free gives no
-   meaning to time between machines and loose only bounds a skew one thread never has.
-   *Recommended: (a).* (`test_link`'s free and loose pairs move to the process tests or
-   go.)
-6. **Ties between machines at one time.** (a) creation order; (b) machine name, as 5.7
-   wrote. Evidence: the tree does (a); placement order is the rule everywhere else (4.7);
-   renaming a machine would otherwise change a run. *Recommended: (a).*
-7. **Cross-wire latency.** (a) declared per wire, at least one tick of the receiver,
-   refused below; (b) one world-wide latency. Evidence: a doorbell and a reset line have
-   unlike latencies on real boards; per-wire costs nothing. *Recommended: (a).*
-8. **How `uam-run` ends a world.** (a) at the first machine that stops by request or
-   fault, its status the exit status; (b) when every machine has stopped, the status from
-   a named machine. Evidence: a test board's finisher is in one machine while the others
-   serve for ever; (b) would never end it. *Recommended: (a), `uam_world_set_end` letting
-   a program choose (b).*
-9. **Snapshot format.** (a) version 5 for every snapshot, a world of one machine writing
-   a count of 1; (b) version 4 kept for a machine and a world file beside it. Evidence:
-   one reader and one writer; the gate compares digests, which do not move; files are
-   not promised across versions (2.1). *Recommended: (a).*
-10. **Names in a world of several machines.** (a) the machine required wherever more than
-    one could be meant, the positional image refused; (b) the first machine as the
-    default. Evidence: the resolver already refuses a bare name with the list (16.9);
-    a default machine makes a command mean another thing when a board gains a machine.
-    *Recommended: (a).*
-11. **gdb on a world.** (a) a stub per machine and ISA, all-stop over the world; (b) one
-    stub, machines as gdb's inferiors. Evidence: (a) is 16.7's per-ISA rule extended; (b)
-    needs the extended remote protocol's multiprocess support in the stub and in every
-    client. *Recommended: (a).*
-12. **Coverage when fuzzing a world.** (a) the machine under test's map, several machines
-    opt-in; (b) one map for the board by default. Evidence: the campaign's maps and dicts
-    are per target today; a peer's coverage moves with timing, not only with the input.
-    *Recommended: (a).*
-13. **The test board.** (a) in `boards/` as a test board (two RV32 machines on
-    `linktest.elf`, and the unlike RV32 and MIPS32 variant), named for what it is
-    (`pair-test`, `rv32-mips-pair-test`); (b) unit tests only. Evidence: 8.3 asks a board in
-    `tests/` for every brick; `uam-run`, the monitor and gdb can only be tested on a board.
-    *Recommended: (a).*
-14. **The bars** of 21.10. Options: these, or none beyond "no default board moves".
-    *Recommended: these.*
+   readers; timed requests with replies, or versioned pages, decided in step 9. *Not
+   taken: timed requests and replies now; plain shared stores across machines on the turn
+   runner; versioned pages now.*
+3. **Fuzzing** (section 14's second question): every machine restored, one machine under
+   test; replay reopened by 21.8's rule. *Not taken: one machine under test with the
+   others replayed; or keep refusing a world of several machines.*
+4. **Who keeps time between machines of one process:** the world's runner, from a
+   lookahead graph made at sealing; the hub routes and serves other processes. *Not taken:
+   the hub, its settle made incremental.*
+5. **Time modes between machines of one process:** exact only; `free` and `loose` refused
+   there and kept for hubs of other processes (`test_link`'s free and loose pairs move to
+   the process tests or go). *Not taken: all three kept.*
+6. **Ties between machines at one time:** creation order. *Not taken: the machine's name,
+   as 5.7 wrote.*
+7. **Cross-wire latency:** declared per wire, at least one tick of the receiver, refused
+   below. *Not taken: one world-wide latency.*
+8. **How `uam-run` ends a world:** at the first machine that stops by request or fault,
+   its status the exit status; `uam_world_set_end` lets a program wait for every machine.
+   *Not taken: when every machine has stopped, the status from a named machine.*
+9. **Snapshot format:** version 5 for every snapshot, a world of one machine writing a
+   count of 1. *Not taken: version 4 kept for a machine and a world file beside it.*
+10. **Names in a world of several machines:** the machine required wherever more than one
+    could be meant, the positional image refused. *Not taken: the first machine as the
+    default.*
+11. **gdb on a world:** a stub per machine and ISA, all-stop over the world. *Not taken:
+    one stub, the machines as gdb's inferiors.*
+12. **Coverage when fuzzing a world:** the machine under test's map, several machines
+    opt-in. *Not taken: one map for the board by default.*
+13. **The test board:** in `boards/` as test boards, `pair-test` and
+    `rv32-mips-pair-test`. *Not taken: unit tests only.*
+14. **The bars** of 21.10. *Not taken: none beyond "no default board moves".*
 
 ### 21.16 Open before step 8
 
