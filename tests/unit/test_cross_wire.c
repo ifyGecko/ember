@@ -438,9 +438,17 @@ static uint64_t log_hash(uint64_t h, const rcv *r)
     return h;
 }
 
+/* The inbox's late count, through the public reader (uam_machine_cross_late), which must
+ * give what the inbox holds. */
 static uint64_t late(const tm *t)
 {
-    return t->m->cross_in ? t->m->cross_in->late : 0;
+    const uint64_t own = t->m->cross_in ? t->m->cross_in->late : 0;
+    if (uam_machine_cross_late(t->m) != own) {
+        fprintf(stderr, "FAIL: uam_machine_cross_late gives %llu, the inbox holds %llu\n",
+                (unsigned long long)uam_machine_cross_late(t->m), (unsigned long long)own);
+        return UINT64_MAX;
+    }
+    return own;
 }
 
 static uint64_t digests = UINT64_C(1469598103934665603);   /* every scenario's, printed */

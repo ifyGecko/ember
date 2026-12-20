@@ -1057,6 +1057,11 @@ static void cross_describe(uam_brick *b, void (*line)(void *ctx, const char *tex
     line(ctx, text);
 }
 
+uint64_t uam_machine_cross_late(const uam_machine *m)
+{
+    return m && m->cross_in ? m->cross_in->late : 0;
+}
+
 uint64_t uam_line_latency(const uam_line *out, const uam_line *in)
 {
     const uam_machine *home = out ? out->brick->machine : NULL;

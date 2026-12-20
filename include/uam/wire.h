@@ -134,6 +134,12 @@ uam_status uam_wire_cross_named(uam_world *w, const char *out, const char *in,
 /* The latency in picoseconds of the wire from output `out` to input `in` when it runs
  * between two machines (uam_wire_cross), 0 when it is a wire within one machine or none. */
 uint64_t   uam_line_latency(const uam_line *out, const uam_line *in);
+/* How many changes the cross wires into machine m found past their tick when they reached
+ * it (each then handed over at the machine's now): never, under a runner that keeps the
+ * world's time (the lookahead keeps it from happening), which is what a determinism check
+ * asks of it. 0 for a machine no cross wire runs into. Counted from sealing on, not in a
+ * snapshot. */
+uint64_t   uam_machine_cross_late(const uam_machine *m);
 
 /*
  * Listing a brick's ends, in the order published.

@@ -11,7 +11,7 @@
  * (its tick, where it came from, what it carried). A run is compared with the reference
  * point by point; a mismatch names the world, the run, the pause point and the first
  * machine whose digest or event order differs. At the end every link port's late count
- * must be 0.
+ * and every machine's cross wires' (uam_machine_cross_late) must be 0.
  *
  * This half runs on the turn runner only: the reference (the pause points reached in one
  * uam_world_run each), and the runs it must equal, 2.1's promise checked on the way:
@@ -462,7 +462,7 @@ typedef struct dt_point {
 typedef struct dt_record {
     unsigned n, k;                                   /* machines, pause points */
     dt_point pt[DT_POINTS];
-    uint64_t late;                                   /* link ports' late counts at the end */
+    uint64_t late;          /* link ports' and cross wires' late counts at the end */
 } dt_record;
 
 /* The pause points of spec: DT_POINTS times in (0, end], half drawn on event times, half
@@ -596,13 +596,15 @@ static void dt_run(const dt_spec *spec, route r, bool restored, dt_record *rec)
         if (restored && !pass && uam_world_snapshot_restore(dw.w, ws) != UAM_OK)
             die("no restore");
     }
-    for (unsigned i = 0; i < dw.n; i++)
+    for (unsigned i = 0; i < dw.n; i++) {
         if (dw.dev[i]) {
             if (dw.dev[i]->port)
                 rec->late += uam_link_port_stats(dw.dev[i]->port)->late;
             if (dw.dev[i]->fwd)
                 rec->late += uam_link_port_stats(dw.dev[i]->fwd)->late;
         }
+        rec->late += uam_machine_cross_late(uam_world_machine(dw.w, i));   /* cross wires' */
+    }
     if (ws) {
         uam_world_snapshot_forget(dw.w, ws);
         uam_world_snapshot_free(ws);
