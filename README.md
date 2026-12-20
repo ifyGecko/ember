@@ -111,7 +111,8 @@ meson test -C build                      # everything: unit tests, RISC-V, MIPS,
                                          # options, the cross-ISA benchmark's checksums, fuzz throughput
                                          # (and site lists, boundary files and the fuzz brain), links
                                          # between emulations and what a message costs, boards of
-                                         # several machines under uam-run
+                                         # several machines under uam-run, the fuzz harness on
+                                         # one of them (world-fuzz, world-fuzz-run)
 meson test -C build --suite runner       # one group on its own: unit, firmware, mips, arm, x86, ppc, avr,
                                          # avr32, pic, mcs51, pic32, 6502, z80, xtensa, mixed, domains, example,
                                          # snapshot, cov, fuzz, fuzz-lists, gdb, monitor, runner, world, link,
@@ -288,8 +289,18 @@ build/tests/uam-test-run -b pair-test --image a=build/tests/firmware/pairtest-a.
 # then: gdb-multiarch pairtest-a.elf -ex 'target remote :1234', and one on :1235 for b
 ```
 
-`docs/link.md` ("uam-run on a board of several machines") has each option's treatment and
-what is not taken there yet (fuzzing); `docs/monitor.md` the monitor and gdb on a world.
+A fuzz run fuzzes one machine of the board, named by `--fuzz-begin`'s `hart=MACHINE/HART`,
+with the others running beside it; a machine beside it that stops first is a verdict of its
+own, crash (peer) (`docs/fuzzing.md`, "A board of several machines"):
+
+```bash
+build/tests/uam-test-run -b pair-test --image a=build/tests/firmware/fuzzpair-a.elf \
+    --image b=build/tests/firmware/fuzzpair-b.elf --fuzz-begin fuzz_iteration,hart=a/hart0 \
+    --fuzz-crash-pc fuzz_panic --fuzz-input uart0 --fuzz-replay crashes/
+```
+
+`docs/link.md` ("uam-run on a board of several machines") has each option's treatment;
+`docs/monitor.md` the monitor and gdb on a world.
 
 Boards take options (`-o KEY=VALUE`) and named images (`--image NAME=PATH`); `--board list`
 names the boards. The keys and image names are each board's own (the ones of the reference

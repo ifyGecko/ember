@@ -427,7 +427,7 @@ machine (`main` on the reference boards) and changes nothing. The options:
 | `--gdb MACHINE/PORT` | a gdb stub for that machine on PORT (a machine of harts of several kinds: PORT, PORT+1, ... as on a board of one), all-stop (below); a `--gdb` per machine debugged |
 | `--monitor-script`, `--monitor-log` | refused (their timed lines count one machine's instructions) |
 | `--max-time` with `--gdb` or `--monitor` | refused (the monitor's `run-for TIME` runs for a time) |
-| `--fuzz-*`, `--cov-*`, an extension's options | refused (fuzzing runs one machine) |
+| `--fuzz-*`, `--cov-*`, an extension's options, and on a fuzz run `-n`, `--mmio-input`, `--guard-returns`, `--return-ok`, `--backtrace` | the fuzz harness on the machine under test, named by `--fuzz-begin ...,hart=MACHINE/HART` (or `--fuzz-input MACHINE/ROUTE`), the others beside it ([below](#fuzzing); `docs/fuzzing.md`) |
 
 Each machine's trace and log lines start with its name (`a: link msg0 tx ...`, `b: guard
 ...`, `a: pc=...` of `-d`); the runner's own lines name it after `uam-run:`. The closing
@@ -592,7 +592,24 @@ end of a hub does not go back with it. So:
 - A port named like an input the board already has (`uart0` on the stock
   boards) does not become one; the runner says so. Give the port another name.
 
-Fuzzing several live emulations together is not built (see [limits](#limits)).
+**Several machines in one process.** A board of several machines fuzzes one of them,
+the machine under test, with the others running beside it in exact time: every input
+starts from the world's snapshot at the begin pc, the input reaches the machine under test
+(which may pass it on over the board's links, wires and windows within the input's run),
+and its boundaries, oracles and coverage are that machine's. A machine beside it that
+stops first is a verdict of its own, crash (peer), naming it. Before each input only the
+machines something reached since the snapshot are restored; a machine that waited
+through the input is left as it stands. In `docs/fuzzing.md`, *A board of several
+machines*:
+
+```sh
+uam-run -b pair-test --image a=target.elf --image b=peer.elf \
+    --fuzz-begin handler,hart=a/hart0 --fuzz-input uart0 --fuzz-replay inputs/
+```
+
+Its runs keep no connection to the host: consoles that take host input and `--nic` are
+refused, as are `--gdb` and the monitor. Fuzzing emulations of several processes together
+(over a hub) is not built (see [limits](#limits)).
 
 ## Diagnostics
 
@@ -675,9 +692,9 @@ Inherent in keeping exact time:
 
 Not built yet (in `TODO.md`):
 
-- fuzzing several live emulations together (not planned until a target needs
-  it: the port as the input, from a snapshot taken after the peers' handshake,
-  covers the usual cases);
+- fuzzing emulations of several processes together over a hub (the machines of one
+  process fuzz together on a board of several machines; between processes, the port as
+  the input, from a snapshot taken after the peers' handshake, covers the usual cases);
 - the machines of one world on several host threads (a world of linked machines runs on
   one thread; [`threads.md`](threads.md));
 - `uam-run` driving more than one machine;

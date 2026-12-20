@@ -185,4 +185,6 @@ A fuzz run is never connected to a hub (ember refuses it). The port itself is th
 length, then the payload) one message to your device, with key 0 and no flags. Do not name
 the port like an input the board already publishes (`uart0`): it would not become one. A board that needs keys or flags in
 the input publishes its own input with `uam_machine_add_input` and calls
-`uam_link_port_inject`. See the **ember-fuzz** skill.
+`uam_link_port_inject`. A board of several machines in one process fuzzes one of them with
+the others live beside it (`--fuzz-begin ADDR,hart=MACHINE/HART`): see the **ember-fuzz**
+skill.

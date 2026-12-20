@@ -305,7 +305,7 @@ of their own.
 |---|---|---|
 | 1 FAULT | a guest exception (`crash-fault`) | the faulting pc |
 | 2 GUARD | a redzone or `--guard` hit (`crash-guard`) | the pc of the access |
-| 3 ORACLE | a crash pc, halt status or interrupt (`crash-oracle`) | the detail: the crash pc, a halt status, the interrupt lines |
+| 3 ORACLE | a crash pc, halt status or interrupt (`crash-oracle`); on a board of several machines also another machine's stop (`crash-peer`, `docs/fuzzing.md`) | the detail: the crash pc, a halt status, the interrupt lines; a peer's `UAM_FUZZ_PEER_DETAIL` (the machine's index + 1 in the top byte, its stop reason in the next) |
 | 4 HANG | no forward progress (`hang`) | the stop reason |
 | 5 TIMEOUT | the per-input budget ran out (`timeout`) | 0 |
 | 6 REJECTED | the input route refused the input; nothing ran | 0 |

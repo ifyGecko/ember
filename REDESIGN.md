@@ -7645,20 +7645,30 @@ peer about 0.64. Replay saves that but is right only while a check proves it, an
 route of today (the peer's port as the input, `docs/link.md`) covers the usual case.
 
 - `uam_fuzz_create(m, cfg)` takes **the machine under test**; the harness takes a world
-  snapshot at the begin pc and restores the world for every input. An iteration runs the
-  world until the machine under test reaches an end pc, stops or passes its limits.
+  snapshot at the begin pc and restores the world for every input: as built (W7), only the
+  machines something reached since (`uam_world_snapshot_restore_changed`; a machine that
+  waited through the input is left as it stands). An iteration runs the world
+  (`UAM_WORLD_END_FIRST`, `uam_world_step_until`) until the machine under test reaches an
+  end pc, stops, retires its instruction budget, or the world reaches the iteration's
+  bound in world time (`uam_fuzz_config.iter_time`, by default the time the budget takes
+  on its clock): a timeout while it runs, a hang while it waits, as is every machine
+  waiting.
 - **Boundaries, oracles and limits** (begin and end pcs, crash pcs, exception classes,
-  guards, redzones, the guarded heap) are on the machine under test unless prefixed; a
-  stop of another machine by fault ends the exec with a crash verdict whose detail names
-  the machine.
-- **Input routes** are any machine's (`MACHINE/route`), the machine under test's by
-  default.
-- **Coverage** (decision 12): the machine under test's map; one map for several machines
-  is opt-in (`--cov-machines a,b`), each machine's edges hashed with its index.
-- **Needs:** `UAM_NEED_RESTORABLE`, `_SNAPSHOT` and `_DETERMINISTIC` over the world;
-  `UAM_NEED_ONE_MACHINE` goes. A node connected to a hub of another process stays refused.
+  guards, redzones, the guarded heap) are on the machine under test (no prefixes: another
+  machine's crash pcs are refused); a stop of another machine first in world time ends the
+  exec with a verdict of its own, `UAM_FUZZ_CRASH_PEER`, whose detail names the machine
+  (`UAM_FUZZ_PEER_DETAIL`: its index + 1, its stop reason, its status or pc), unless it
+  stopped by request or halt with status 0 (it finished: the exec goes on).
+- **Input routes** are the machine under test's (`MACHINE/route` of it is its route); a
+  route into another machine is refused (a machine that waits is not woken by an input
+  put into it from outside a run). Its firmware hands the input on over the links.
+- **Coverage** (decision 12): the machine under test's map; the others pay no
+  instrumentation. One map for several machines (`--cov-machines a,b`) is not built.
+- **Needs:** `UAM_NEED_RESTORABLE` and `_SNAPSHOT` over the world, as on one machine;
+  the harness no longer asks for `UAM_NEED_ONE_MACHINE`, which stays in the enum. A node
+  connected to a hub of another process stays refused.
 - `uam_fuzz_info` names the machine under test's ISA; the campaign protocol does not
-  change.
+  change (a peer's verdict travels as `ORACLE` with its detail).
 - **Replay** is not built. It is reopened when a board's other machines cost more than
   half of its exec under the harness, with a divergence check as its first test.
 
@@ -7702,7 +7712,7 @@ bench's free turns cost what it cost (W1: 94 ms against the study's 156).
 | a cross-wire change, sent and delivered | 100 ns | 47.8 ns (W2; a message: 81 ns) |
 | a remote-window access, the owner caught up | 100 ns | 55 ns (stand-in: a window device and a nested run) |
 | a world snapshot's take and restore against the sum of its machines' | 1.1 | W4: take 1.02, restore 1.02 (four machines apart); take 1.03, restore 1.01 (on one bus) |
-| fuzzing the rv32 target with one idle rv32-ref peer, against the target alone | 0.8 executions per second | about 0.88 (restore cost alone) |
+| fuzzing the rv32 target with one idle rv32-ref peer, against the target alone | 0.8 executions per second | about 0.88 (restore cost alone); W7, measured with the harness (`wbench fuzz`): 0.94 to 0.95 (0.65 restoring the whole world every input) |
 
 ### 21.11 Tests
 
@@ -7734,7 +7744,13 @@ bench's free turns cost what it cost (W1: 94 ms against the study's 156).
   hub agree.
 - **A fuzz target of two machines** (W7): the rv32 fuzz target beside a peer that echoes
   over a port; verdicts equal on both backends and with `--fuzz-replay`; a throughput row
-  for 21.10's bar.
+  for 21.10's bar. As landed: `tests/firmware/fuzzpair.c` (a target that asks its peer over
+  a cross wire and a remote window; a planted bug only the two reach together; a poison
+  question that stops the peer), `test_world_fuzz` (the verdicts, the peer's, an input's
+  verdict and map whatever ran before it on both backends, partial restores against the
+  begin snapshot's digest, the refusals) and `world-fuzz-run` (`uam-run`: replays,
+  `--fuzz-snapshot`, a campaign of the brain finding the planted bug, the refusals, a
+  board of one), `wbench fuzz` and `xbench --world`'s fuzz rows.
 - Every new fit rule has a test that the refusal fires and names both bricks (8.3).
 
 **Expected guest-visible changes: none,** in any stage, on any board of one machine.
@@ -7755,7 +7771,7 @@ between them. One behaviour change per commit.
 | **W4. World snapshots** | 21.7. Landed: `036e1fe` the world's snapshot (format 5 for every snapshot, `uam_world_snapshot_take`, `_restore`, `_save`, `_load`, `_digest` and kin; the turns `turn/NAME` in the world's stream, `state/world-turn` gone; the refusals; a machine of a world of several restored alone refused; ABI 70), `d7bc049` `test_world_snapshot`, `07001b4` `wbench wsnap` and `xbench --world`'s snapshot rows, `cd42daa` the docs; take 1.02 and 1.03, restore 1.02 and 1.01 of the sum of the machines' (bar 1.1); the fuzz A/B 1.004; W1 to W3's bars kept (two machines 1.03 at 4096, 1.12 at 1024; 16 machines 1.17 against free turns, a cross-wire change 47.3 ns, a window access 62.8 ns); identity base and code identical; departures in 21.14 | `src/machine/snapshot.c`, `include/uam/snapshot.h`, `world.h` | every snapshot test through format 5; the digests unchanged; the snapshot bar | +1 / format 5 | medium | a digest that moves |
 | **W5. `uam-run` on a world** | 21.5's names, 21.6's runner part; the test board and the equivalence test. Landed: `351418a` the runner (`run_world`: the world sealed and run to the first stop, `machine=` and the machine part of a name, each option's treatment, the refusals, the closing lines, world snapshots, `--max-time`; `src/runner/prefix.c`, each machine's lines headed by its name), `c2ee1cf` the test boards `pair-test` and `rv32-mips-pair-test` (`tests/boards/test_boards.c`: a link bus, a doorbell over cross wires both ways, a window; a big-endian MIPS32 at 80 MHz) and their firmware (`tests/firmware/pairtest.c`, `pair.h`, `tests/firmware-mips/pairtest.c`), `b509014` `world-hub` (hub-trace.ref whole, both scenarios, interpreter and JIT, b's end through the world's snapshot) and `world-run`, `e4bb4fc` the docs; no ABI change; identity base and code identical against 2a593ea; the fuzz A/B 1.007; `xbench --world`'s rows all pass (two machines 1.03 at 4096, 1.14 at 1024; 16 machines 1.19 against free turns; a cross-wire change 48.0 ns; a window access 62.0 ns; snapshots 1.02 to 1.04); departures in 21.14 | `src/runner/`, `tests/boards/`, `tests/firmware*/`, `tests/world/` | the board's rows on both backends; one process equals the hub | none / none | large | the equivalence test differs |
 | **W6. The monitor and gdb on a world** | 21.6, and host input in a world (21.16). Landed: `c867bbf` W5's use after free at the end of a run of one machine with `--link` fixed (the nodes leave the machine's clock before the world is freed), `7f61f9b` `UAM_WORLD_END_FIRST` ends at the first stop in world time (machines behind run up to it; a stop inside a catch-up still ends at once), `8830cf3` host input (consoles and network ports read from a descriptor taken; a machine's input reaches it only in its own run; a waiting machine parks instead of blocking; the runner wakes it, skipped to the furthest machine's time, and waits for host input only when every machine waits; `tests/firmware/echotest.c`, `world-input`), `a155783` the turn runner's tool calls (`uam_world_resume`, `_step`, `_caught_stop`, `_stop_pending`; ABI 71; `test_remote`'s tools scenario), `3d4bfe3` one monitor over the world (`uam_monitor_create_world`) and a gdb stub per machine (`uam_gdb_serve_world`, `--gdb MACHINE/PORT`), `world-monitor` and `world-gdb`, `66e5fe6` two older sanitizer findings in the monitor tests, the docs and this record; xbench `--world` before and after the host-input change: two machines 1.12 and 1.13 at 1024, 1.03 and 1.02 at 4096; 16 machines 1.17 and 1.18 against free turns; a cross-wire change 48.0 and 47.8 ns, a window access 63.2 and 61.3 ns; world snapshots 1.02 to 1.03 apart, 1.00 to 1.03 linked; fuzz beside an idle peer 0.89 and 0.89; single-machine xbench within 1.7 % of the base on every guest; the fuzz A/B 1.005; identity base and code identical | `src/host/hostloop.c`, `src/machine/turn_runner.c`, `src/monitor/monitor.c`, `src/debug/gdbstub.c`, `src/runner/runner.c`, `include/uam/world.h`, `monitor.h`, `gdbstub.h` | `world-input`, `world-monitor`, `world-gdb` (suite `world`, `--repeat 10`), `test_remote`; the monitor and gdb suites; under address and undefined-behaviour sanitizers | +1 / none | medium | |
-| **W7. The fuzz harness on a world** | 21.8 | `fuzz/harness.c`, `include/uam/fuzz.h`, `src/runner/runner.c` | the two-machine target's verdicts; the fuzz bar; the one-machine A/B | +1 / none | medium | the one-machine fuzz A/B moves |
+| **W7. The fuzz harness on a world** | 21.8. Landed: `73dea3b` partial restores of a world snapshot (`uam_world_snapshot_restore_changed`: a machine untouched since its baseline is left as it stands; the touch kept on the world's paths and at a reset) and `uam_world_step_until`, `uam_machine_world_span` (ABI 72), `f39e09c` the harness on a world (the machine under test, the world's begin snapshot, the iteration on the world's runner bounded by the target's budget and a world time, `UAM_FUZZ_CRASH_PEER` and its detail, routes of the target only; `tests/firmware/fuzzpair.c`, `test_world_fuzz`), `d194327` `uam-run` fuzzing a board of several machines (the target named by the machine part, the refusals, the world's `--fuzz-snapshot`; `world-fuzz-run`), `b307439` `wbench fuzz` and the fuzz rows of `xbench --world`, then the docs and this record; fuzz beside an idle peer 0.94 to 0.95 of the target alone (bar 0.8; 0.65 with whole restores; 0.84 joined to it as `pair-test` joins), a live peer asked every input about 141000 executions a second (the target alone about 470000); `world-fuzz-run`'s brain finds the planted bug in under 3000 executions; the one-machine fuzz A/B 0.991 against `e84a27c`; W1 to W4's bars kept; identity base and code identical | `fuzz/harness.c`, `include/uam/fuzz.h`, `src/runner/runner.c`, `src/machine/snapshot.c`, `src/machine/turn_runner.c` | the two-machine target's verdicts; the fuzz bar; the one-machine A/B | +1 / none | medium | the one-machine fuzz A/B moves |
 | **W8. Docs and the record** | `docs/link.md` (several machines in one process, limits), `docs/architecture.md`, `docs/threads.md`, `docs/monitor.md`, `docs/fuzzing.md`, the skills (`ember-dev-build`'s several machines, `ember-fuzz`'s board of several machines), this section as landed, TODO | docs, skills, REDESIGN | `skills/tests/run-tests.sh` | none / none | small | |
 
 ### 21.13 Risks, and when a stage stops
@@ -8051,6 +8067,29 @@ cannot be made safe; a contract of 21.2 to 21.4 has to change.
   time, no longer the first in turn order: once a machine has stopped, the machines behind
   it run up to its time and one that stops before it is the first. A tool that takes back
   stops (`uam_world_resume`) leaves a machine still stopped the first stop of the next run.
+- **21.8, input routes (W7):** the machine under test's only; `MACHINE/route` into another
+  machine, and a `mem:` route in its memory, are refused: on the turn runner an input put
+  into a machine that waits does not wake it (only timers, messages, wires and host input
+  do), so the route would be silent or late. The target's firmware hands the input on.
+- **21.8, prefixed oracles (W7):** none; another machine's crash pcs and exception classes
+  are refused. Its stop is the oracle: any stop first in world time but a finish (request
+  or halt, status 0) is `UAM_FUZZ_CRASH_PEER`, a verdict of its own (exit 27, `crash-peer`)
+  rather than a crash verdict naming the machine; to a brain it is `ORACLE` with the
+  detail, whose top byte (the machine's index + 1) keeps its identities apart.
+- **21.8, the restore (W7):** not the whole world: the machines something reached since
+  the snapshot. Reached means: its turn or a catch-up ran it, a cross wire's change was
+  put in flight to it, a remote window wrote its memory, the runner skipped its clock, a
+  reset, a message at its node. A program that changes a machine from outside a run
+  between inputs restores whole (the harness does after a refused input).
+- **21.8, the end of an input (W7):** also the world's bound in time (the target's budget
+  in its clock's time, `iter_time`): a target waiting there is a hang, running a timeout.
+  `--cov-machines` is not built (decision 12's opt-in).
+- **21.8, needs (W7):** `_DETERMINISTIC` is not asked (the harness asks on a world what it
+  asked on one machine); `UAM_NEED_ONE_MACHINE` stays in the public enum with no user in
+  the tree but `test_seal`.
+- **21.6, the tools while fuzzing (W7):** a fuzz run of a world refuses consoles that take
+  host input and `--nic` (a board of one fuzzes with them: its harness never polls the
+  host), with `--gdb`, the monitor and `--save-snapshot` as on a board of one.
 
 ### 21.15 Decisions
 
@@ -8114,6 +8153,7 @@ What the study could not measure, and what step 8 leaves:
   for a few and not for many.
 - **Restoring only the machines that changed** (a machine with no instruction, timer or
   access since the snapshot): worth 0.6 to 3.8 us an exec each, left for a measured need.
+  Built in W7 for the fuzz harness (`uam_world_snapshot_restore_changed`).
 - **Typed cross-machine ports, rules across machines, plugging a machine in**, gdb's
   multiple inferiors: not in step 8.
 - **After W4:** what an arbitrated bus holds is still not in a snapshot (a restore with
@@ -8178,3 +8218,25 @@ What the study could not measure, and what step 8 leaves:
   - *W8 (docs, skills) should know:* `docs/link.md` and `docs/monitor.md` describe the
     monitor and gdb on a world; the skills (`ember-dev-build`, `ember-fuzz-triage`'s gdb
     and monitor parts) do not mention boards of several machines yet.
+- **After W7:**
+  - *Not built:* one coverage map over several machines (`--cov-machines`), input routes
+    into another machine (they would need the runner to wake a machine an outside input
+    reached), another machine's crash pcs and exception classes, a peer's own oracles
+    beyond its stop, fuzzing over a hub of other processes, the replay of 21.8's second
+    option (its reopening rule unmet: an idle peer costs 5 % of an exec, a live one what
+    it runs).
+  - *What a partial restore cannot see:* a change made to a machine from outside a run of
+    the world between inputs (a tool's write, a line driven, an input delivered to it, a
+    direct `uam_machine_run` of it); such a caller restores whole. The harness's own
+    outside change, the input, goes to the target, which runs and is restored.
+  - *A peer's fault is only its stop:* the detail holds its reason and its first hart's
+    pc, not the cause or the faulting address (a replay of the input, the peer traced,
+    says more).
+  - *Costs:* restoring the target alone on `pair-test` costs more than on `rv32-test` (its
+    msg0, bell and window are state); `pair-test` joined costs the idle peer 0.84 of the
+    target alone against 0.94 apart (the 1 us wire bounds the target's turns).
+  - *W8 should know:* `docs/fuzzing.md` ("A board of several machines", "Remaking
+    `--fuzz-snapshot` files"), `docs/link.md`, `docs/fuzz-formats.md`, the README and
+    the `ember-fuzz` skill's harness reference describe fuzzing a world as landed; the
+    `ember-fuzz-triage` skill does not mention `crash-peer`; `pair-test` takes `-o
+    join=none` and `-o only=a` (the bench's shapes).

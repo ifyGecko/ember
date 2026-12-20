@@ -249,6 +249,7 @@ the campaign goes on. Any other error from a route is a harness error and stops 
 | hang | deadlock or livelock (also an x86 processor shutdown: a triple fault or an RSM with an invalid saved state leaves the hart idle, and only the `x86: ... hart shut down` line on stderr tells it from a wait) | the stop reason (`uam_stop_reason`: `UAM_STOP_DEADLOCK` or `UAM_STOP_LIVELOCK`, numbered as in `uam/hart.h` of this ember) | 22 |
 | timeout | `--fuzz-iter-insns` (default 1e7) exhausted | 0 | 23 |
 | rejected | the input route refused the input (`UAM_ERR_REJECTED`); nothing ran | 0 | 24 |
+| crash (peer) | a board of several machines: another machine than the one under test stopped first (below) | `UAM_FUZZ_PEER_DETAIL`: the machine's index + 1, its stop reason, its status or pc | 27 |
 
 A crash (guard) names the guard and the access (`uam_fuzz_result.guard`). Here a read guard
 over the rv32 fuzz target's input buffer catches `parse` reading it:
@@ -578,7 +579,7 @@ replay: crashes//2-store: crash-fault pc=0x8000038c (store-fault cause 0x0 tval 
 (`fuzz_iteration` and `fuzz_panic` are symbols of the ELF image; with a raw image give the
 addresses. The pcs printed move with the toolchain. `crashes/2-store` holds `FUZ!`, the
 input of one of the target's planted bugs.) The exit status is the most severe verdict of any input: a crash (the first
-one's kind: 20 fault, 21 oracle, 25 guard), else a hang, else a timeout, else (with `--fuzz-uninit`) an input
+one's kind: 20 fault, 21 oracle, 25 guard, 27 peer), else a hang, else a timeout, else (with `--fuzz-uninit`) an input
 whose run depended on memory nothing wrote (26), else a rejected input (24), else 0. So a directory of crashes fails however
 it is ordered and whatever other files it holds. Every regular file runs as an input, except
 those whose name starts with a `.`, and a fuzzer's notes saved beside an input: a runner extension can name their suffixes, and a
@@ -594,6 +595,81 @@ each input that is not ok, the last N blocks, exceptions and interrupt entries o
 exception the harness stopped on is in the replay line, not in the history).
 `--unknown-mmio stop` is refused while fuzzing: an unmapped access is a verdict there
 (`fault` makes it a crash), not a reason to stop the campaign.
+
+### A board of several machines
+
+A board of several machines (`docs/link.md`, REDESIGN 21) fuzzes one of them, the machine
+under test, with the others running beside it in exact time, as the world runs them without
+a harness. The machine part of `--fuzz-begin ...,hart=MACHINE/HART` names it (or, with a
+boundary file, `--fuzz-input MACHINE/ROUTE`); a board of one takes no machine part, as before.
+`pair-test` with `tests/firmware/fuzzpair.c`, machine a under test and b answering it:
+
+```
+build/tests/uam-test-run -b pair-test --image a=fuzzpair-a.elf --image b=fuzzpair-b.elf \
+    --fuzz-begin fuzz_iteration,hart=a/hart0 --fuzz-crash-pc fuzz_panic --fuzz-input uart0 \
+    --fuzz-iter-insns 200000 -n 1000000 --fuzz-replay in/
+replay: in/3-bug: crash-fault pc=0x8000028c (store-fault cause 0x0 tval 0x30000000) insns=176 buckets=23
+replay: in/4-poison: crash-peer machine=b (stop requested, status=81) pc=0x80000308 detail=0x201000000000051 insns=79 buckets=14
+uam-run: fuzz: 1 crash (peer); machines restored 10, left as they stood 6
+```
+
+- **What is the machine under test's.** The boundaries, the input route, the crash pcs and
+  exception classes, the interrupt and reset oracles, the guards, coverage and compare
+  logging: the harness places its hooks and instruments in that machine alone, and the
+  others pay nothing for them. Every other option of the run acts on it too; an option that
+  names another machine is refused, but `--mmio-rule`, `--caches` and `--quantum`, which
+  set a machine up before sealing. The backend options (`--jit`, `--chain`, ...) are every
+  machine's.
+- **Input.** A route of the machine under test: one of its named inputs (`uart0`, or
+  `a/uart0`), a `mem:` route in its memory, a link port of it fed as `--fuzz-input PORT`.
+  A route into another machine is refused: on the world's runner an input put into a
+  machine that waits does not wake it. Firmware that hands the input on does so over the
+  board's links (a message port, a cross wire, a remote window), in the input's run.
+- **Each input** starts from the begin snapshot of the whole world (`uam_world_snapshot`,
+  taken when the machine under test reached the begin pc, the machines behind it brought up
+  to its time). Before an input the harness restores only the machines something reached
+  since the snapshot (`uam_world_snapshot_restore_changed`): a machine that did not run in
+  the last input (it waited, and no wire, message or window access woke it) holds exactly
+  the snapshot's state, and is left as it stands. The world's turns go back whole, and an
+  input the route refused is followed by a whole restore.
+- **End of an input**: the machine under test reaches an end pc (or its begin again), a
+  crash, oracle or guard verdict of its own, its instruction budget (`--fuzz-iter-insns`:
+  a timeout), or the world reaches the iteration's bound in world time (the time that
+  budget takes on its clock, from the snapshot's; `uam_fuzz_config.iter_time` sets another).
+  At that bound the machine under test running is a timeout; waiting, a hang, as is every
+  machine waiting (`hang (deadlock ...)`).
+- **Crash (peer).** Another machine that stops first in world time ends the input with a
+  verdict of its own, which names that machine: a fault it stopped on, a non-zero status, a
+  stop rule. A machine that stops by request or halt with status 0 has finished: the input
+  goes on without it. The detail (`UAM_FUZZ_PEER_DETAIL`) holds the machine's index plus
+  one in its top byte, its stop reason below, and its status (a request or halt) or its
+  first hart's pc in the low 48 bits, so crashes of different machines and different stops
+  are different identities in triage. The fuzz protocol has no reason of its own for it:
+  it reaches a brain as `ORACLE` with the detail as its status. Crash pcs and exception
+  classes of the other machines are refused (their fault is their own stop).
+- **Determinism.** An input gives the same verdict, detail and map every time, whatever ran
+  before it, on every backend: the world runs in exact time, and the restore leaves no state
+  of an earlier input behind (`world-fuzz`, `world-fuzz-run` in the `world` suite).
+- **`--fuzz-snapshot FILE`** saves and loads the world's snapshot (format 5, every machine
+  and the turns); its fingerprint covers the command line, every image and the ABI version,
+  which together fix the world's shape (its machines, their names and joins), and loading
+  checks that shape again.
+- **Refused** on a fuzz run of a board of several machines: a console that takes input from
+  the host (`--console MACHINE/SPEC` other than `null`, `stdout` or `file:PATH` without
+  `in=`), `--nic` (a host network port), and, as on a board of one, `--gdb`, the monitor and
+  `--save-snapshot`; the runner's own `--link` ports, `--max-ticks`, `--raw-base`,
+  `--entry`, `--ram`, `--uart-in`, `--realtime` and `--snapshot-at`, which no board of
+  several machines takes.
+
+`uam_fuzz_create` takes the machine under test whatever its world; `uam_fuzz_world_snapshot`
+gives the world's begin snapshot, and the stats count the machines restored and kept.
+
+### Remaking `--fuzz-snapshot` files
+
+A `--fuzz-snapshot` file's fingerprint holds the library's ABI version: after an upgrade
+that moves it (this stage's 72, say), every such file is replaced by a fresh boot the first
+time a worker meets it, and parallel workers sharing one boot once more. Nothing has to be
+deleted by hand.
 
 ### In a program
 
@@ -666,6 +742,10 @@ as STAGE.
 - The fuzz protocol's CRASH frame carries a guard crash's pc, not its kind: the brain names
   a heap or return crash "guard" like any other, and a replay of the saved input says which
   it is.
+- On a board of several machines the inputs reach the machine under test alone, the oracles
+  and coverage are its, and the other machines' faults are one verdict (crash (peer)) with
+  no finer oracle; partial restores need every change to a machine to come from the world's
+  runs (a program that changes one from outside between inputs restores the world whole).
 - `uam_fuzz_abort` (SIGINT in the runner) ends a campaign at the next instruction boundary
   under the interpreter, and with the JIT at a block boundary at most a few thousand blocks on.
 

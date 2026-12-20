@@ -497,12 +497,13 @@ replay: crashes/id31: crash-guard pc=0x80000262 (read 1 at 0x80000470: +0 into g
 Other details: `crash-oracle (reset)`, `crash-oracle status=N` (a non-zero halt),
 `crash-oracle interrupt lines=0x.. (at pc .., handler ..)`, `crash-fault pc=.. (fetch fault
 loop ...)` (a handler that cannot be fetched), `rejected (the route refused N bytes; nothing
-ran)`. A debug trap and a crash pc both print `crash-oracle pc=`. The input name is the path
+ran)`, and on a board of several machines `crash-peer machine=b (stop requested, status=81)
+pc=.. detail=0x..` (below). A debug trap and a crash pc both print `crash-oracle pc=`. The input name is the path
 as given to `--fuzz-replay`, and stderr ends with a count per verdict (`uam-run: fuzz: N
 inputs: ...`).
 
 Exit status: the most severe verdict of any input: a crash (the first one's kind: 20 fault,
-21 oracle, 25 guard), else 22 hang, else 23 timeout, else 26 depended on memory nothing wrote
+21 oracle, 25 guard, 27 peer), else 22 hang, else 23 timeout, else 26 depended on memory nothing wrote
 (`--fuzz-uninit`, below), else 24 rejected, else 0. Exit 2 means
 no verdict at all: a bad option, or a campaign that stopped, most often because the boot
 never reached the begin pc (`fuzz: boot did not reach the begin pc 0x..: <why> (N
@@ -524,6 +525,39 @@ and its range. A route's redzones are named `mem-before`, `mem-after` and `mem-a
 - a write into `mem-after` that is always `+0`, on every input: the firmware terminating
   the string in place, not a bug; switch that zone to `:r`.
 - a `crash-fault` line can name a guard too: a `,fault` guard whose bus fault crashed.
+
+## A board of several machines
+
+A board whose world has several machines (a firmware and the controller it talks to, two
+nodes on a bus) fuzzes one of them, the *machine under test*, with the others running
+beside it in exact time. Name it with the machine part of the begin's hart
+(`--fuzz-begin ADDR,hart=a/hart0`; with a boundary file, `--fuzz-input a/uart0`); every
+other fuzz option (route, crash pcs, guards, coverage) then acts on that machine, and an
+option naming another machine is refused, but `--mmio-rule`, `--caches` and `--quantum`.
+
+- The input reaches the machine under test only; its firmware passes it on over the
+  board's links, cross wires or remote windows within the input's run. A route into
+  another machine is refused (an input put into a machine that waits would not wake it).
+- Every input starts from the world's begin snapshot; machines that did not run in the last
+  input are not restored (the summary line `machines restored N, left as they stood M`).
+- Another machine that stops first ends the input with `crash-peer`, naming it (exit 27);
+  one that stops by request or halt with status 0 has finished, and the input goes on. Its
+  detail (machine index + 1 in the top byte, then its stop reason, then its status or pc)
+  keeps crashes of different machines apart in triage; a brain sees it as ORACLE.
+- Hangs: every machine waiting is `hang (deadlock ...)`; the input's time bound in world
+  time (what `--fuzz-iter-insns` takes on the target's clock) is a timeout while the
+  target runs, a hang while it waits.
+- Refused while fuzzing such a board: a console with host input (`--console M/stdio`; keep
+  `null`, `stdout`, `file:PATH`), `--nic`, `--gdb`, the monitor.
+
+```sh
+build/tests/uam-test-run -b pair-test --image a=fuzzpair-a.elf --image b=fuzzpair-b.elf \
+    --fuzz-begin fuzz_iteration,hart=a/hart0 --fuzz-crash-pc fuzz_panic --fuzz-input uart0 \
+    --fuzz-replay crashes/
+```
+
+`--fuzz-snapshot FILE` saves the world's snapshot; it is remade by itself whenever the
+command line, an image or ember's ABI changes.
 
 ## Coverage
 
