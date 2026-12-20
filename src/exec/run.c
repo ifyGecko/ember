@@ -1064,10 +1064,6 @@ static uam_stop_reason idle(uam_run *x, uint64_t tlimit)
     } else if (ticks == UINT64_MAX) {
         return UAM_STOP_DEADLOCK;
     }
-    /* Reaching the next timer is a stall round: it fires, and if that cannot
-     * wake the hart we are back here with nothing retired. Waiting on host
-     * input alone (no timer) is not. */
-    bool to_timer = ticks != UINT64_MAX && skip == ticks;
     if (skip == UINT64_MAX)
         skip = 0;
     if (skip > tlimit - now)
@@ -1076,7 +1072,12 @@ static uam_stop_reason idle(uam_run *x, uint64_t tlimit)
         uam_sched_skip_to(x->sched, now + skip);
         x->idle_ticks += skip;
     }
-    if (to_timer)
+    /* Reaching the next timer is a stall round: it fires, and if that cannot
+     * wake the hart we are back here with nothing retired. Waiting on host
+     * input alone (no timer) is not, nor is stopping short of the timer at the
+     * run's time limit (a turn's end): the next run reaches it and counts it,
+     * so a run cut anywhere counts as one whole run does. */
+    if (ticks != UINT64_MAX && skip == ticks)
         x->stall++;
     return UAM_STOP_NONE;
 }
@@ -1406,8 +1407,30 @@ static uam_stop_reason run_smp(uam_run *x, uint64_t max_insns)
             for (uint32_t i = 0; i < x->n_harts && !woke; i++)
                 woke = x->harts[i]->cpu->isa->irq_wakeup(x->harts[i]->cpu) ||
                        !x->harts[i]->cpu->waiting;
-            if (!woke)
+            if (!woke) {
                 why = idle(x, tlimit);
+                if (why == UAM_STOP_NONE && uam_sched_now(s) >= tlimit
+                    && uam_sched_next(s) > uam_sched_now(s)) {
+                    /* The idle stopped at the time limit short of the timer: the run ends
+                     * with the round over and nothing run in it, so that the next run goes
+                     * on with the idle (and counts its stall round when it reaches the
+                     * timer), as one run that was not cut does, rather than reaching the
+                     * timer by rounds that count none. Each hart waits on to the limit, as
+                     * a turn's wait does. */
+                    for (uint32_t i = 0; i < x->n_harts; i++) {
+                        uam_cpu *cpu = x->harts[i]->cpu;
+                        uam_cycle_node *cc = uam_cycle_of(cpu->clock);
+                        const uint64_t to = uam_cycle_first(cc, tlimit);
+                        if (to > cpu->cycles) {
+                            cc->idle += to - cpu->cycles;
+                            cpu->cycles = to;
+                            uam_cycle_moved(cc);
+                        }
+                    }
+                    x->slice_cpu = x->n_harts;
+                    why = UAM_STOP_TIME_LIMIT;
+                }
+            }
         }
     }
     run_on(x, NULL);
