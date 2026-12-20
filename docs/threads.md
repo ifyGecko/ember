@@ -33,6 +33,12 @@ Inside one world:
   monitor command during one, on the machine's thread.
 - **A reset domain's pulse** (`uam_reset_domain_pulse`) is made on the machine's thread,
   not from a signal handler.
+- **A stop may be asked from anywhere.** A machine's stop flag and the world runner's are C11
+  atomics (lock-free, so a signal handler may store them): `uam_machine_stop` and
+  `uam_world_stop` store the status, then the flag with release; the run loop polls the
+  flag relaxed, and what reads the status first loads the flag with acquire.
+- **A machine's traces and logs, under `uam-run`, reach their target a whole line at a
+  time** (the prefix streams): two machines' lines never interleave.
 
 ## What is the process's
 

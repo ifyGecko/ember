@@ -8283,7 +8283,7 @@ step; 22.15 names each place.
 
 ### 22.1 What step 9 covers, and what the study found
 
-**Status.** Decided 2026-12-20 (22.16). T0 and T1 landed 2026-12-20 (22.13); T2 next.
+**Status.** Decided 2026-12-20 (22.16). T0, T1 and T2 landed 2026-12-20 (22.13); T3 next.
 
 **Before step 9.** No thread is started anywhere in the library: the only `pthread_create`
 calls are in `tests/unit/test_threads.c` and `tests/unit/test_instruments.c`. A world runs
@@ -8573,10 +8573,13 @@ end). Within a group, events take today's path unchanged.
   level); the receiver's thread hands each to `cross_put`, which orders by (time, sending
   machine) after the changes of that key already in flight, as today, and arms its timer on
   its own clock.
-- **Taking in.** After reading the grants (22.3) the worker merges its machine's queues in
-  (time, sending machine in the order created, sender's sequence) order and hands each event
-  to its receiving code; then sets the machine's `snap_touched` itself (no other thread
-  writes it). An event found due before the receiver's time is counted `late`, as
+- **Taking in.** After reading the grants (22.3) the worker takes its machine's queues in
+  and hands each event to its receiving code; then sets the machine's `snap_touched` itself
+  (no other thread writes it). *(T2)* No merge: `cross_put` orders by (time, sending
+  machine) and `uam_link_node_input` by (tick, time, source, sequence, port), total keys, so
+  the queues are taken whole one after another (in the order their senders were created)
+  and the result is the merge's. A receiver's flag (`xin_dirty`, set with release after a
+  put, taken with an acquiring exchange) spares a look at empty queues. An event found due before the receiver's time is counted `late`, as
   `cross_put` and link ports count today; on threads a late event is a defect of the runner,
   and the tester requires every count 0.
 - **Order at one tick** stays the receiver's (21.3): its own timers, then cross-wire changes
@@ -8586,6 +8589,24 @@ end). Within a group, events take today's path unchanged.
   (decision 7).
 - **Cost:** 89 to 125 ns of thread time an event in the study (the guest's word written
   included), against 48 to 85 ns delivered in a turn today.
+- *(T2, as landed.)* The queues (`src/include/uam/xq.h`, `src/core/xq.c`: records in 4 KiB
+  segments, one spare segment handed back) and the path (`src/machine/crossing.c`) are
+  built behind an internal switch, `uam_world_set_crossing_queues`, that T3 turns on: on
+  the turn runner the queued path costs 1.05 to 1.38 of the sender's on every row that
+  sends (wbench against `367bc17`: beacon 100 / 1000 / 10000 1.055 / 1.288 / 1.121, wire
+  1000 / 10000 1.378 / 1.216), so the turn runner keeps the sender's path and makes no
+  queue. With the switch on (the `-queued` tests: test_world, test_cross_wire, test_link,
+  test_remote, test_world_snapshot, wbench's smoke and `dtester` built again) every output
+  equals the sender's path's. The groups are 22.2's without `group_below` (windows only).
+  The turn runner takes a machine's queues in at the top of its turn, in its wake and its
+  catch-up, and every machine's before `uam_world_run` returns and before a snapshot is
+  taken (a pause point holds nothing in a queue); a restore clears them. The hub's table
+  (`uam_link_hub_routes_seal`, made when the world's nodes are bound and again after
+  `uam_world_relink`) serves every send among owned members on a broadcast or
+  point-to-point bus, both paths: none of `n_sent`, `quiet`, `told_quiet` or `unseen` is
+  written there (nothing read them for such members); a hub with a member of another
+  process keeps its old path whole. The pair boards' world tests under `uam-run` put both
+  machines in one group (their window), so they take no queue.
 
 ### 22.5 Remote windows on threads
 
@@ -8707,6 +8728,10 @@ uam_brick *uam_world_add_threaded_runner(uam_world *w, const char *name,
 - **Traces and logs:** every line of a machine's stream is written whole: the prefix stream
   (`src/runner/prefix.c`) builds a line and writes it under the target `FILE`'s lock; the
   per-block trace and the register dumps do the same. On one thread the bytes do not change.
+  *(T2)* The prefix stream passes each line on in one `fwrite` when its newline comes, so
+  every multi-call line of a machine's stream (the per-block trace, a register dump's, a
+  guard's report) is whole without more; the per-block trace also takes its stream's lock
+  across its two calls, for a stream a program shares.
   Lines of two machines interleave in the order the host wrote them (as two processes'
   would); each line is whole and names its machine.
 - **Instruments, coverage, guards, watches, rules, history:** per machine already;
@@ -8755,7 +8780,9 @@ with the turn runner at common pause points.
   reference's digest at every pause point; every `late` count (cross-wire inboxes, link
   ports, the runner's) must be 0. *(T0)* A cross-wire inbox counts its late changes
   (`late` in `src/machine/wire.c`) but nothing outside the library can read the count (the
-  wire's description names changes sent and in flight only); T2 gives it a reader. A mismatch prints the world, the seed, the pause point and
+  wire's description names changes sent and in flight only); T2 gives it a reader.
+  *(T2)* `uam_machine_cross_late` (`uam/wire.h`); `dtester` adds every machine's to the
+  late count that must be 0. A mismatch prints the world, the seed, the pause point and
   the first machine whose digest differs; the seed replays it.
 - **What it compares, and when:** world snapshot digests at pause points bounded in world
   time, the only points at which 22.6 promises equality; the late counts at the end. It does
@@ -8877,8 +8904,8 @@ tester's long mode and the sanitizer build.
 |---|---|---|---|
 | **T0. Bench and pins** | `wbench`'s threaded shapes running on the turn runner (their twins), `xbench --threads` (the table of 22.11 with the turn runner's column), the tester's reference half (pause points, cuts, digests) on the turn runner, the quirk's probe pinned as a known failure | | the figures match the study's turn-runner column within noise; cuts give equal digests. **Landed** 2026-12-20: `060a26f` (shapes, `xbench --threads`), `74e6466` (`dtester`), `b24fabb` (the quirk's probes); no library change, identity gate and emitted code identical to `3c3c292`, ABI 72; the figures in 22.11; cuts equal but in the relays world (the stall count, 22.1) |
 | **T1. The run-loop quirk** (decision 6) | a stop asked while the harts wait is seen at the tick asked: the idle neither parks with the stop pending nor skips to the turn's limit; *(T0)* and the idle counts a stall round only when it reached the timer, not at a turn's end (22.1) | | the probe's tests turned (22.12); `dtester`'s relays world equal under cuts; identity gate; `TODO.md`'s step 6 item (a stop followed by a spin skip) checked with it . **Landed** 2026-12-20: `0128286` (a stop asked from a timer, after timers fired or the host poll, in the idle and before a spin skip: seen at its tick; a busy hart on the JIT too, which ran its chain to the deadline), `6a66a8e` (the stall round counted after the skip is cut; several harts on cycle clocks end a run cut inside the idle with the round over, so the next run goes on with it), `8dd7ffa` (the probes turned, seven variants, a host event; `dtester`'s exception gone); identity gate and emitted code identical to `a6cd9a8`, no ABI change (72); OS timings 0.982 to 1.007 of `3c3c292`, fuzz 1.002; the step 6 item was the same defect (19.22) |
-| **T2. Ground, still one thread** | `stop_request` and the world's stop atomic; the queue type (segmented, single producer and consumer) with its unit test under the sanitizer; the hub's routing table per sending port read at sealing, its per-send writes left to members of other processes; `snap_touched` set by the machine's own thread; prefix streams, the per-block trace and register dumps writing whole lines; *(T0)* a reader for a cross-wire inbox's late count (22.10) | | identity gate; `--world` bench within noise; no output byte changes |
-| **T3. The threaded runner** | the brick, its config and fit; thread groups; workers (the calling thread worker 0); published slots; grants; taking in after the grant; turns of half the lookahead; waiting; parked machines and the end; stops, both ends, `uam_world_stop` from any thread; pause points; turn records; link messages and cross-wire changes through queues; windows grouped; `test_threaded`; the tester's short mode | 73 | 22.11's bars; `test_threaded`; the sanitizer build |
+| **T2. Ground, still one thread** | `stop_request` and the world's stop atomic; the queue type (segmented, single producer and consumer) with its unit test under the sanitizer; the hub's routing table per sending port read at sealing, its per-send writes left to members of other processes; `snap_touched` set by the machine's own thread; prefix streams, the per-block trace and register dumps writing whole lines; *(T0)* a reader for a cross-wire inbox's late count (22.10) | 73 | identity gate; `--world` bench within noise; no output byte changes. **Landed** 2026-12-20: `e932c18` (the stop flags C11 atomics: stored with release after the status, polled relaxed, taken with acquire), `40c79fd` (`uam_xq`, `test_xq` with a two-thread stress, clean under the thread sanitizer), `1277cc3` (the hub's table, read-only after sealing), `3dd0d9c` (crossing events through queues behind an internal switch, the receiver taking them in and setting its own `snap_touched`; the turn runner keeps the sender's path, 22.4; the `-queued` tests), `5a8e583` (published slots, one release store a turn, 22.3; read only by `test_world`), `1f99a21` (whole lines, 22.9; `test_prefix`), `8baeafc` (`uam_machine_cross_late`, ABI 73); identity gate and emitted code identical to `367bc17`, `dtester`'s reference unchanged; `--world` rows 0.92 to 1.01 of before, OS timings 0.992 to 1.017 of `a6cd9a8`, fuzz 0.995 |
+| **T3. The threaded runner** | the brick, its config and fit; thread groups; workers (the calling thread worker 0); published slots; grants; taking in after the grant; turns of half the lookahead; waiting; parked machines and the end; stops, both ends, `uam_world_stop` from any thread; pause points; turn records; link messages and cross-wire changes through queues; windows grouped; `test_threaded`; the tester's short mode | 74 *(T2 took 73)* | 22.11's bars; `test_threaded`; the sanitizer build |
 | **Checkpoint** | the owner sees T3's figures against 22.11 and may stop here: the runner is usable by programs (`uam_world_add_threaded_runner`), with the tester's short mode guarding it | | |
 | **T4. The tester as a suite** | the tester's worlds (22.10), both modes, `perturb_seed`'s draws, the replay of one seed, the sanitizer recipe in `docs/threads.md` | | a planted reversal found by hand (not committed) |
 | **T5. `uam-run --threads`** | the option, `--threads-group`, the refusals, the closing lines, what decision 5 says at a stop, `--stats`' worker lines; `world-threads` | | `world-threads`; identity gate |
