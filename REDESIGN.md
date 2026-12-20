@@ -6208,9 +6208,10 @@ a guest sees on a default board; each fix is a gated change of its own.
   fails (status 62), on both backends; on `ppc-selftest-booke` with the JIT a restore
   taken at the run's end gives a digest that differs in two 64-bit values (likely a timer
   deadline).
-- A stop requested from a timer callback, followed by a spin skip in the same pass of the
-  run loop, jumps the hart to the time horizon before the stop is seen; the default clock
-  does it too (the pass's spin skip does not look at the stop request).
+- *(Fixed in step 9's T1, `0128286`, 22.13.)* A stop requested from a timer callback,
+  followed by a spin skip in the same pass of the run loop, jumped the hart to the time
+  horizon before the stop was seen; the default clock did it too (the pass's spin skip did
+  not look at the stop request).
 - A guest spinning on a jump-to-self that cannot be skipped (a Z80 `JR $`) with no timer
   armed runs until an instruction or time limit; there is no stall to detect.
 - `bench-mips.elf` and `bench-arm.elf` at `-o cpus=4` never finish, on the default clock
@@ -8179,23 +8180,15 @@ each fix is a gated change of its own.
 
 **Defects and quirks**
 
-- **The run-loop quirk: a stop requested from a device timer while the machine's harts
-  wait.** In a turn, a machine whose own timer callback calls `uam_machine_stop` while its
-  harts sleep either parks (no later timer: the idle returns DEADLOCK, the turn ends parked
-  with the stop pending, and under `UAM_WORLD_END_FIRST` the world does not end there but
-  runs on to its bound or to 125) or has its clock skip to the turn's limit before the stop
-  is seen (a later timer: the machine stands at its grant, not at the stop, and the run
-  ends there). Checked again at `653ad3b` with `test_world`'s probe machines (a busy `a`
-  and an `a`-linked `b` asleep in `wfi`, 100 ns ports, `b`'s timer stopping it): with no
-  later timer the run did not end, `b` stood at 1 ns with its stop pending and `a` ran to
-  the 20 us bound; with a timer every 1000 ticks the stop at 1 us was seen with `b` (and so
-  the run's end) at 1.2 us. Not reached through `uam-run` on any board in the tree, whose
-  stops come from instructions (a finisher's MMIO write, a hook, a rule), the console's
-  quit and SIGINT; a board whose device stops its machine from a timer would meet it, as
-  would a board of one (exit 125 for the stop's status). The same family as `TODO.md`'s
-  step 6 item on a stop followed by a spin skip. Left to the run loop, the owner's call:
-  decided 2026-12-20, fixed in step 9 first (T1; 22.16, decision 6), pinned by T0's
-  `stop-wait` tests (22.12).
+- *(Fixed in step 9's T1: `0128286`, `6a66a8e`, `8dd7ffa`; 22.13.)* **The run-loop quirk:
+  a stop requested from a device timer while the machine's harts wait.** In a turn, such a
+  machine either parked (no later timer: the idle returned DEADLOCK with the stop pending,
+  and under `UAM_WORLD_END_FIRST` the world ran on to its bound or to 125) or had its clock
+  skip to the turn's limit before the stop was seen (with `test_world`'s probe machines at
+  `653ad3b`: the stop at 1 us seen at 1.2 us). A board of one exited 125 instead of the
+  stop's status. The same defect as 19.22's stop followed by a spin skip; a busy hart on the
+  JIT likewise ran its chain to the deadline. Now the stop is seen at the tick asked, and
+  the idle's stall count does not depend on where a run is cut (22.1).
 
 **Remote windows**
 
@@ -8283,13 +8276,14 @@ them are in `plans/step9/sizing.md` and `plans/step9/proto/`, untracked). The ow
 every decision of 22.16 as recommended on 2026-12-20, and the text stands on them. Its first
 stage, T0, has landed (22.13): the benches' shapes and the tester's reference on the turn
 runner, and the run-loop quirk pinned; corrections its reading of the tree made are marked
-*(T0)* where they stand. It replaces 5.8's paragraphs on the threaded runner and 8.2
+*(T0)* where they stand. T1 has fixed the quirk and the stall count (22.13), marked
+*(T1)*. It replaces 5.8's paragraphs on the threaded runner and 8.2
 wherever they differ, and answers the question 21.4 and 21.15's decision 2 left to this
 step; 22.15 names each place.
 
 ### 22.1 What step 9 covers, and what the study found
 
-**Status.** Decided 2026-12-20 (22.16). T0 landed 2026-12-20 (22.13); T1 next.
+**Status.** Decided 2026-12-20 (22.16). T0 and T1 landed 2026-12-20 (22.13); T2 next.
 
 **Before step 9.** No thread is started anywhere in the library: the only `pthread_create`
 calls are in `tests/unit/test_threads.c` and `tests/unit/test_instruments.c`. A world runs
@@ -8412,7 +8406,9 @@ workers): 320 runs, every digest equal, no event found late, 30 s in all.
   with a timer armed (a message in flight to it) has another world snapshot digest at a
   pause point when the run is cut elsewhere, and its livelock comes elsewhere (a board of
   one, `max_stall` 50, a timer every 1000 ticks: tick 50000 in one run, 12654 cut every
-  333 ticks). T1 fixes both (decision 6).
+  333 ticks). T1 fixes both (decision 6). *(T1)* Fixed: `0128286` (the stop),
+  `6a66a8e` (the stall count); the stop is seen at its tick in a world and on a board of
+  one, whole and cut, and the relays world's digests are equal under every cut.
 - **A default board is untouched.** `uam-run` calls `uam_machine_run` for a board of one;
   the turn runner stays the default; a threaded runner placed on a world of one machine runs
   it on the calling thread at the same speed.
@@ -8427,7 +8423,7 @@ workers): 320 runs, every digest equal, no event found late, 30 s in all.
 - **Remote windows**: reader and owner in one thread group; the catch-up unchanged (22.5).
 - **Pause points and snapshots** (22.6): a run bounded in world time ends with every queue
   taken in, so the world equals the turn runner's, byte for byte.
-- **The run-loop quirk fixed** first (decision 6).
+- **The run-loop quirk fixed** first (decision 6). *(T1)* Done.
 - **The determinism tester** (22.10), short in `meson test`, long in its own suite, and
   under the thread sanitizer.
 - **`uam-run --threads`** (22.9), with what threads do not take yet refused.
@@ -8750,10 +8746,9 @@ with the turn runner at common pause points.
   exchanging messages; `pair-test`, `rv32-mips-pair-test` and cycle clocks come with T4. The
   tester's devices save their timers and event orders (a world snapshot refuses a stateless
   device with a timer armed), so the order is in the digest too. At T0 every world's runs
-  equal the reference but the relays' cut runs, which differ in the waiting machines'
-  digests only (their event orders equal): the stall count of 22.1, which T1 fixes; the
-  check expects that difference and fails once it is gone, so that T1 drops the
-  exception.
+  equaled the reference but the relays' cut runs, which differed in the waiting machines'
+  digests only (the stall count of 22.1), an exception the check carried; *(T1)* gone with
+  the fix (`8dd7ffa`): every world's runs equal the reference.
 - **The threaded runs.** S runs per world, each with its own `perturb_seed` (yields on one
   turn in eight, sleeps up to 64 us on one in 256, a random cut on one in four, the workers
   from 1 to the groups, groups dealt to workers in a drawn order), compared with the
@@ -8842,10 +8837,14 @@ tuned for.
   333 ns, both ends; a board of one, with and without a time limit; the stall count's
   livelock whole and cut; interpreter and JIT) and `tests/runner/stop-wait-run.sh` (a board
   of one through `uam-test-run`, `rv32-test -o stop-at=TICK [-o stop-later=TICK]`).
-  `stop-wait` and `stop-wait-run` check what is right and are registered as expected
-  failures; `stop-wait-today` and `stop-wait-run-today` pin today's values exactly. T1
-  drops `should_fail` from the first two and deletes the other two, and `dtester`'s
-  relays exception (22.10).
+  `stop-wait` and `stop-wait-run` checked what is right as expected failures and
+  `stop-wait-today` and `stop-wait-run-today` pinned the tree's values. *(T1, built:)* the
+  first two pass, the other two are gone, and so is `dtester`'s relays exception (22.10);
+  `test_stop_wait` runs every check under seven variants of the stopped machine (one hart
+  or two; the instruction clock or a cycle clock per hart; asleep in `wfi` or spinning on a
+  jump to itself), adds a stop from the host bridge's idle or poll (seen at that call's
+  tick), and the stall count's livelock under each sleeping variant; 138 of its 190 checks
+  failed before the fix.
 - **The tester** (T4): 22.10, both modes, and the sanitizer build.
 - **`world-threads`** (T5): `uam-run --threads` on `pair-test` and `rv32-mips-pair-test` at
   `--max-time` gives the turn runner's consoles, `-d`, `--state-digest` and snapshot; the
@@ -8862,8 +8861,9 @@ tuned for.
   check into the twins' equality).
 
 **Guest-visible changes:** none on a board of one machine, on any stage, but T1's (decision
-6), which changes where a machine stands when a timer stops it while its harts wait; no
-board in the tree does that.
+6), which changes where a machine stands when a timer or the host stops it while its harts
+wait, spin or run on the JIT, and the stall count of a run cut inside an idle; no board in
+the tree does the first (identity gate and emitted code identical).
 
 ### 22.13 Stages
 
@@ -8876,7 +8876,7 @@ tester's long mode and the sanitizer build.
 | Stage | What | ABI | Verified by |
 |---|---|---|---|
 | **T0. Bench and pins** | `wbench`'s threaded shapes running on the turn runner (their twins), `xbench --threads` (the table of 22.11 with the turn runner's column), the tester's reference half (pause points, cuts, digests) on the turn runner, the quirk's probe pinned as a known failure | | the figures match the study's turn-runner column within noise; cuts give equal digests. **Landed** 2026-12-20: `060a26f` (shapes, `xbench --threads`), `74e6466` (`dtester`), `b24fabb` (the quirk's probes); no library change, identity gate and emitted code identical to `3c3c292`, ABI 72; the figures in 22.11; cuts equal but in the relays world (the stall count, 22.1) |
-| **T1. The run-loop quirk** (decision 6) | a stop asked while the harts wait is seen at the tick asked: the idle neither parks with the stop pending nor skips to the turn's limit; *(T0)* and the idle counts a stall round only when it reached the timer, not at a turn's end (22.1) | | the probe's tests turned (22.12); `dtester`'s relays world equal under cuts; identity gate; `TODO.md`'s step 6 item (a stop followed by a spin skip) checked with it |
+| **T1. The run-loop quirk** (decision 6) | a stop asked while the harts wait is seen at the tick asked: the idle neither parks with the stop pending nor skips to the turn's limit; *(T0)* and the idle counts a stall round only when it reached the timer, not at a turn's end (22.1) | | the probe's tests turned (22.12); `dtester`'s relays world equal under cuts; identity gate; `TODO.md`'s step 6 item (a stop followed by a spin skip) checked with it . **Landed** 2026-12-20: `0128286` (a stop asked from a timer, after timers fired or the host poll, in the idle and before a spin skip: seen at its tick; a busy hart on the JIT too, which ran its chain to the deadline), `6a66a8e` (the stall round counted after the skip is cut; several harts on cycle clocks end a run cut inside the idle with the round over, so the next run goes on with it), `8dd7ffa` (the probes turned, seven variants, a host event; `dtester`'s exception gone); identity gate and emitted code identical to `a6cd9a8`, no ABI change (72); OS timings 0.982 to 1.007 of `3c3c292`, fuzz 1.002; the step 6 item was the same defect (19.22) |
 | **T2. Ground, still one thread** | `stop_request` and the world's stop atomic; the queue type (segmented, single producer and consumer) with its unit test under the sanitizer; the hub's routing table per sending port read at sealing, its per-send writes left to members of other processes; `snap_touched` set by the machine's own thread; prefix streams, the per-block trace and register dumps writing whole lines; *(T0)* a reader for a cross-wire inbox's late count (22.10) | | identity gate; `--world` bench within noise; no output byte changes |
 | **T3. The threaded runner** | the brick, its config and fit; thread groups; workers (the calling thread worker 0); published slots; grants; taking in after the grant; turns of half the lookahead; waiting; parked machines and the end; stops, both ends, `uam_world_stop` from any thread; pause points; turn records; link messages and cross-wire changes through queues; windows grouped; `test_threaded`; the tester's short mode | 73 | 22.11's bars; `test_threaded`; the sanitizer build |
 | **Checkpoint** | the owner sees T3's figures against 22.11 and may stop here: the runner is usable by programs (`uam_world_add_threaded_runner`), with the tester's short mode guarding it | | |

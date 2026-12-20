@@ -245,7 +245,10 @@ and take turns in **rounds of time**:
 - once every hart has reached a timer, it fires;
 - a hart that waits (WFI, WAIT) with nothing to wake it catches up to the end
   of its turn at once, its cycles counted idle;
-- a round in which no hart ran and none woke skips to the next timer.
+- a round in which no hart ran and none woke skips to the next timer (a
+  stall round for `--max-stall`); a run whose time limit falls inside that
+  skip stops there with the round over, and the next run goes on with the skip,
+  so a run cut anywhere counts the stall rounds of one whole run.
 
 A device on the root or a node reads the machine's timeline, which never goes
 back: it is the latest time any hart has shown it, ahead of a hart's own time

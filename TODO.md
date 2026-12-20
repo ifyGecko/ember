@@ -93,9 +93,6 @@ spin-skipped (every instruction advances R; skipping them needs a wider spin det
   has run past it): `x86-selftest` keeps x2APIC on after a restore past the
   IA32_APIC_BASE write (status 62, both backends); `ppc-selftest-booke` on the JIT,
   restored at the run's end, differs in two 64-bit values of its digest. *(seen)*
-- **A stop requested from a timer callback, followed by a spin skip in the same pass of
-  the run loop, jumps the hart to the time horizon** before the stop is seen; the default
-  clock too. *(read)*
 - **A guest spinning on a jump-to-self that is not skipped, with no timer armed, runs
   until an instruction or time limit.** *(seen)*
 - **`bench-mips.elf` and `bench-arm.elf` at `-o cpus=4` never finish,** on the default
@@ -200,4 +197,5 @@ for the F profile, V deferred). What step 4 left open is in `REDESIGN.md` 17.27,
 5 left open (kept caches, several translations per pc, the refill path) in 18.12, what
 step 6 left open (the cycle clock) in 19.22, what step 7 left open (the F profile) in
 20.17, what step 8 left open (boards of several machines) in 21.17. Step 9, the threaded
-runner, is the next in that order.
+runner, is under way (section 22: T0 and T1 landed; T1 fixed the run-loop quirk and the
+idle's stall count, and step 6's stop followed by a spin skip with them).
