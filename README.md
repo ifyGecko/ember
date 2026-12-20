@@ -667,7 +667,9 @@ rules, a guarded heap, a set of `--on` rules once one of them stores). It restor
 a machine built and altered the same way; the first difference is refused, naming the brick.
 Observing instruments (coverage, traces, guards) are not in the list; one that keeps machine
 state (the call tracking of `--guard-returns` and `--backtrace`) saves it as a record of its
-own. The file format is version 4, and a file of another version is refused with a message.
+own. The file format is version 5, and a file of another version is refused with a message.
+A world of several machines has one snapshot of them all (`uam_world_snapshot_take`): every
+machine and the world's turns, in the same format.
 
 In-process, `uam/snapshot.h` restores a machine in microseconds. Writes are tracked per 4 KiB
 page, so restoring the last snapshot copies back only what the guest changed, and translated or

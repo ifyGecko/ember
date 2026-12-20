@@ -330,7 +330,8 @@ sees, so the result is deterministic and the same on the interpreter and the JIT
   a wired-OR's `in` and the reset requests, which take many) and an output also
   wired in its own machine (a fan-out brick takes both), naming both ends.
   Neither machine's reset touches the wire; what is in flight is in the
-  receiving machine's snapshots (the record `state/cross-wires`).
+  receiving machine's snapshot (the record `state/cross-wires`, in the world's
+  snapshot with the machine's other records).
 - **Remote windows.** A range of one machine's space (the reader's) may be the
   memory of another (the owner's): `uam_space_map_remote(reader, name, base,
   size, owner, owner_base, attrs)` (`uam/space.h`), before sealing. The window is
@@ -351,8 +352,10 @@ sees, so the result is deterministic and the same on the interpreter and the JIT
   form a cycle; the call refuses a window onto its own machine or onto a machine
   of another world. Refused at run time: a catch-up of a machine that is in a run
   of its own (the access faults, logged once), and running, or taking or
-  restoring a snapshot of, a reader in the middle of an access. Each machine's
-  memory stays in its own snapshots; a reset of either touches nothing of the
+  restoring a snapshot of, a reader in the middle of an access (the world's
+  snapshot too). The window holds nothing: each machine's memory is in its own
+  part of the world's snapshot, and owner and reader are restored together with
+  the turns (either alone is refused); a reset of either touches nothing of the
   other.
 - An arbitrated bus settles what it holds for a time once every machine on it
   has passed that time, which the runner tells the hub; until then no machine on
@@ -383,15 +386,28 @@ Rules:
   it. On restore the device models get `UAM_LINK_EV_REWOUND` (a network port
   sees its line drop and come back), so a protocol can resynchronise as after
   a pulled cable.
-- **Several machines in one process**: take a snapshot of each machine between
-  two calls of `uam_world_run`. Each machine's turn state (stopped, waiting,
-  why) is in its snapshot (the record `world-turn`, in a world of several
-  machines). To go back, detach the nodes (`uam_world_unlink`: the hub forgets
-  them, keeping its configuration and buses), restore the machines, and attach
-  them again (`uam_world_relink`). The run then ends as the uninterrupted one
-  would have, and the same world run to the same world time, cut anywhere on the
-  way, gives snapshots of the same bytes (`test_link`, `test_world_snapshot`).
-  What an arbitrated bus holds is not in a snapshot.
+- **Several machines in one process**: take the world's snapshot between two
+  calls of `uam_world_run` (`uam_world_snapshot_take`, `uam/snapshot.h`): every
+  machine and the world's turns (each machine stopped or not and why, waiting or
+  not, and what reached it since) in one snapshot and one file (format 5, the
+  format of every snapshot). Inside a run it is refused: in a turn, and in the
+  middle of a remote window's access whose owner is caught up. What is in flight
+  between machines is the receiving machine's own: a message in its node's
+  record, a cross-wire change in its record `state/cross-wires`. The machines
+  stand where their turns ended, each at its own world time: a machine with no
+  edge runs to the bound, a stopped one stays where it stopped, and only on a
+  shared bus are two machines within a latency of each other. To go back,
+  `uam_world_snapshot_restore`: it checks every machine (the same count, the
+  same names in the order created, each machine's bricks) before anything
+  changes, puts back every machine and then the turns. The run then ends as
+  the uninterrupted one would have, and the same world run to the same world
+  time, cut anywhere on the way, gives snapshots of the same bytes (`test_link`,
+  `test_world_snapshot`). One machine of such a world restored alone
+  (`uam_snapshot_restore`) is refused. What an arbitrated bus holds is not in a
+  snapshot: when it holds a message, the restore detaches the nodes from the
+  hub, which forgets it, and attaches them again (`uam_world_unlink`,
+  `_relink`, which a program no longer calls itself); otherwise the nodes stay
+  attached.
 - **What a node saves holds nothing of its hub's progress** (the grant it had
   reached, which on a hub of other processes the host's timing decides): a
   restored node waits for its hub's next grant, and `--state-digest` on an
