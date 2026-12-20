@@ -712,6 +712,10 @@ bool uam_world_run(uam_world *w, uint64_t until_time)
         r->n_parked += t->parked && !t->done;
     }
     grants_all(w, r);
+    /* UAM_WORLD_END_FIRST: once a machine has stopped, the run ends at the stop first in
+     * world time: the machines behind it run up to its time (`bound`), and one that stops
+     * before it is the first. */
+    uint64_t bound = until_time, first_at = UINT64_MAX;
     for (;;) {
         if (r->stop) {
             r->stop = false;
@@ -729,7 +733,7 @@ bool uam_world_run(uam_world *w, uint64_t until_time)
             if (t->done || t->parked)
                 continue;
             any = true;
-            if (t->time >= until_time || t->grant <= t->time)
+            if (t->time >= bound || t->grant <= t->time)
                 continue;
             if (t->time < pick_time) {
                 pick_time = t->time;
@@ -737,13 +741,14 @@ bool uam_world_run(uam_world *w, uint64_t until_time)
             }
         }
         if (pick < 0)
-            return !any;         /* true: every machine stopped or waits for ever */
+            return !any || r->ended_by >= 0;   /* true: every machine stopped or waits for
+                                                * ever, or the first stop ended the run */
 
         uam_turn *t = &r->turns[pick];
         uam_machine *m = t->m;
         uint64_t saved = uam_machine_max_time(m);
         uint64_t limit = uam_world_to_ticks(t->grant, t->hz, t->per_tick, unit);
-        uint64_t until_tick = uam_world_to_ticks(until_time, t->hz, t->per_tick, unit);
+        uint64_t until_tick = uam_world_to_ticks(bound, t->hz, t->per_tick, unit);
         if (until_tick < limit)
             limit = until_tick;
         if (saved && saved < limit)
@@ -764,9 +769,9 @@ bool uam_world_run(uam_world *w, uint64_t until_time)
             }
         }
         bool changed = turn_ran(r, t, res, saved);
-        if (t->done && r->end == UAM_WORLD_END_FIRST) {
-            r->ended_by = pick;
-            return true;
+        if (t->done && r->end == UAM_WORLD_END_FIRST && t->time < first_at) {
+            r->ended_by = pick;            /* the first stop in world time so far */
+            first_at = bound = t->time;
         }
         if (r->caught) {
             /* Owners ran in the turn (window accesses caught them up): where they stand */
@@ -776,8 +781,10 @@ bool uam_world_run(uam_world *w, uint64_t until_time)
                 o->now = uam_clock_now(uam_machine_clock(o->m));
                 o->time = uam_world_from_ticks(o->now, o->hz, o->per_tick, unit);
             }
-            if (r->end_pending >= 0) {   /* one stopped in a catch-up: the run ends */
-                r->ended_by = r->end_pending;
+            if (r->end_pending >= 0) {   /* one stopped in a catch-up: the run ends now (its
+                                          * reader's access saw it short of its time) */
+                if (r->turns[r->end_pending].time < first_at)
+                    r->ended_by = r->end_pending;
                 r->end_pending = -1;
                 return true;
             }

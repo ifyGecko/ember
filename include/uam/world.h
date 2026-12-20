@@ -269,8 +269,11 @@ uam_stop_reason uam_world_reason(const uam_world *w, unsigned i);
 
 /* When a run ends (uam_world_set_end): UAM_WORLD_END_ALL (the default) when every machine
  * has stopped or waits for ever, the others running on while one has stopped;
- * UAM_WORLD_END_FIRST at the first machine that stops (any reason but `until_time`),
- * the others standing where their turns left them. */
+ * UAM_WORLD_END_FIRST at the first machine that stops (any reason but `until_time`), first
+ * in world time: once one has stopped, the machines behind it run up to its time (no
+ * further), and one that stops before it is the first; the others stand where their turns
+ * left them. A machine that stops inside a catch-up of a remote window's owner (space.h)
+ * ends the run at once: its reader's access saw it short of the access's time. */
 typedef enum uam_world_end { UAM_WORLD_END_ALL, UAM_WORLD_END_FIRST } uam_world_end;
 void            uam_world_set_end(uam_world *w, uam_world_end end);
 /* End the world's run between two turns: the turn running now (from a device, a hook or a

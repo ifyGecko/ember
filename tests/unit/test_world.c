@@ -974,6 +974,37 @@ static void test_stops(void)
         uam_world_free(w);
     }
 
+    /* The first stop in world time ends the run, not the first in turn order: a runs first
+     * (created first) to its grant, 1 us ahead of b, and stops at 800 ns; b, behind it, runs
+     * up to there and stops at 500 ns, first. With b's stop after a's, a's is the first and
+     * b stands at a's stop. */
+    for (int later = 0; later < 2; later++) {
+        uam_world *w = uam_world_new();
+        tprobe *a = tp_machine(w, "a", 1000000000u, 10, false);
+        tprobe *b = tp_machine(w, "b", 1000000000u, 10, false);
+        CHECK(tp_port(a, "x", "x", 1000000) && tp_port(b, "x", "x", 1000000), "ports");
+        a->stop_at = 800;
+        b->stop_at = later ? 900 : 500;
+        CHECK(uam_world_seal(w) == UAM_OK, "sealed");
+        uam_world_set_end(w, UAM_WORLD_END_FIRST);
+        CHECK(uam_world_run(w, 20000000), "the run ended");
+        if (!later) {
+            CHECK(uam_world_ended_by(w) == 1 && uam_world_reason(w, 1) == UAM_STOP_REQUEST
+                  && uam_machine_world_time(b->m) >= 500000 && uam_machine_world_time(b->m) <= 510000,
+                  "b's stop at 500 ns, before a's in world time, is the first: ended by %d, b "
+                  "at %llu", uam_world_ended_by(w), (unsigned long long)uam_machine_world_time(b->m));
+            CHECK(uam_world_reason(w, 0) == UAM_STOP_REQUEST
+                  && uam_machine_world_time(a->m) >= 800000 && uam_machine_world_time(a->m) <= 810000,
+                  "a stopped too, at its 800 ns: %llu", (unsigned long long)uam_machine_world_time(a->m));
+        } else {
+            CHECK(uam_world_ended_by(w) == 0 && uam_world_reason(w, 1) == UAM_STOP_NONE
+                  && uam_machine_world_time(b->m) == uam_machine_world_time(a->m),
+                  "a's stop is the first; b ran up to it and stands there: ended by %d, b at %llu",
+                  uam_world_ended_by(w), (unsigned long long)uam_machine_world_time(b->m));
+        }
+        uam_world_free(w);
+    }
+
     /* The world stopped from a device in a turn, and between runs. */
     uam_world *w = uam_world_new();
     tprobe *a = tp_machine(w, "a", 1000000000u, 10, false);
