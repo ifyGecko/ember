@@ -36,8 +36,9 @@ IR fits into the rest of the emulator.
 
 ### Non-goals (v0.1)
 
-- Native floating point and vectors. Floating point is lifted through `HELPER` for now. Reserved
-  opcode ranges exist for future `F` (float) and `V` (vector / 128-bit) profiles (§11).
+- Vectors. SIMD forms are lifted through `HELPER`; a `V` (vector / 128-bit) profile is not
+  defined (§11). Scalar floating point is the `F` profile (§7.8) on the ISAs that declare it,
+  and a helper elsewhere.
 - Cycle accuracy. The IR models architectural behaviour, not pipelines.
 
 ---
@@ -322,9 +323,10 @@ register space (`uam_isa.reg_spaces`: a name and a register width) with
 `uam_cpu_reg_space_read`/`_write`: register n is at n times the width, the hart is the master,
 `UAM_ERR_INVALID` means nothing serves it there and the module applies its own policy.
 
-Helpers are the pressure valve for complex semantics (floating point, crypto, `mret`-style mode
-switches). A floating-point helper can compute on `uam/fp.h`, the software floating-point core:
-integer arithmetic, the same bits on every host. The rule of thumb: **if an operation can be expressed in fewer than ~10 core ops, do
+Helpers are the pressure valve for complex semantics (floating point an F op cannot express,
+crypto, `mret`-style mode switches). A floating-point helper can compute on `uam/fp.h`, the
+software floating-point core: integer arithmetic, the same bits on every host; where the
+F profile (§7.8) can express a form, its ops call that core without the helper's cost. The rule of thumb: **if an operation can be expressed in fewer than ~10 core ops, do
 not make it a helper.**
 
 ### 7.5 Coverage
@@ -449,8 +451,9 @@ is a 32-bit value: the rounding mode (`enum uam_fp_rm`) in bits 0 to 2, the flus
 (`enum uam_fp_ftz_rule`) in bits 3 and 4, denormals-are-zero in bit 5 and the wrapped
 results (`UAM_FP_WRAP_*`) in bits 6 and 7 (`UAM_F_ENV`); bits 8 to 31 are ignored, and env 0
 is round to nearest with no flush and no wrap. A lifter computes it from the guest's control
-register with base ops; a guest that changes its rounding mode writes a register, and
-nothing is translated again. Flags of `aux` are `UAM_F_*` (`ir.h`).
+register with base ops, or takes it from a helper the block calls anyway (x86's
+`x86_sse_check`); a guest that changes its rounding mode writes a register, and nothing is
+translated again. Flags of `aux` are `UAM_F_*` (`ir.h`).
 
 | Op | Form | Result | The core |
 |---|---|---|---|
@@ -491,8 +494,9 @@ None of the three words is in the register file. The ISA module's `fp_fold` merg
 into its status register in the register file, by its own rules, and clears them; the core
 calls it (`uam_cpu_fp_fold`) before anything outside native code reads or writes the hart's
 state (a snapshot save and so a state digest, `-d`, the debugger's and the monitor's
-register reads and writes, a switch to the hart), and a snapshot restore or a reset of the
-hart clears the words. The module itself folds wherever the guest reads its status
+register reads and writes, register access by name, a rule's register read or write,
+`--log-pc`, a switch to the hart), and a snapshot restore or a reset of the hart clears the
+words. The module itself folds wherever the guest reads its status
 register, and before the guest writes its flag bits, so that a cleared flag stays cleared.
 The status register then holds whatever eager computation would have put there, at every
 point where anything can see it.
@@ -502,8 +506,9 @@ merged with another, constant-folded or moved past an `IMARK`, an `EXIT` or anot
 No F op takes a guard or faults; a conditional one is computed and its result chosen with
 `SELECT`. An `FENV` stands directly before its `FMA`: neither the optimizer nor a pass puts
 anything between them (`pass.h`). x86 `MIN`/`MAX` and compare predicates need no op of
-their own: an `FCMP` and `SELECT`s or `EQ`s. Packed forms are one F op per lane on lanes
-taken out of 64-bit values with `TRUNC` and `LSHR`.
+their own: an `FCMP` and `SELECT`s or `EQ`s. Packed forms are one F op per lane: a
+register lane is a 32-bit `GET` and `PUT` of its own, a memory source two 64-bit loads split
+into lanes, every source lane read before any is written.
 
 **Backends.** The interpreter and both JITs call one entry point of the core per op, format
 and variant (`src/fp/fp_call.c`); an op with any of `REPORT_OR`, `RCLASS`, `RCMP` or `WIDEN`
@@ -816,12 +821,13 @@ Later MIPS conventions (`isa/mips32`, for PIC32-class cores), again without new 
   (`mips_umips.c`) works the same way; its delay slots are 16 or 32 bits (the `S` forms and
   JALRS need 16), and LWM/SWM/LWP/SWP, MOVEP, JRADDIUSP and LWXS are lifted directly.
 - **FPU** (`mips_fpu.c`): loads, stores and moves are inline (register offsets from FR at
-  lift time); each arithmetic, conversion or compare is one helper on the register file
-  that writes FCSR and, for an enabled exception, fails with the destination unchanged.
-  Results come from the software floating-point core (`uam/fp.h`, the `uam_fp_mips` rules:
-  legacy NaNs and the default NaN, tininess before rounding; FCSR.FS flushes subnormal
-  results), with the invalid conversions' 2^31-1 / 2^63-1 in the module, so they are the
-  same on every host.
+  lift time). Arithmetic, conversions and compares are F ops (§7.8, §10l) on the
+  `uam_fp_mips` rules (legacy NaNs and the default NaN, tininess before rounding; FCSR.FS
+  flushes subnormal results), each reporting Cause, the invalid conversions' 2^31-1 /
+  2^63-1 by `INVCONST`. MOVF, MOVT, MOVZ, MOVN and the reserved C.cond encodings stay one
+  helper on the register file, and so does every form while FCSR sets an Enable
+  (`MIPS_KEY_FPTRAP` in the code key): the helper writes FCSR and, for an enabled
+  exception, fails with the destination unchanged. Results are the same on every host.
 - **DSP ASE** (`mips_dsp.c`): the encoding is checked at lift time (reserved, or DSP Disabled
   with Status.MX clear, tagged in `cpu->priv`); LWX/LHX/LBUX are inline loads; every other
   instruction is one helper on the register file, the accumulators (ac0 = HI/LO) and
@@ -874,10 +880,14 @@ PowerPC needed no new IR either; these are conventions of its lifter (`isa/ppc32
   or branch-taken event) a block holds one instruction and arms the trace exception
   before it. Which privileged instructions exist (classic or Book E) is the CPU model's,
   fixed per hart.
-- **Floating point is one helper.** FP arithmetic, rounding, conversions, compares and
-  the FPSCR instructions call one `HELPER` with the instruction word, which reads and
-  writes FPRs, the FPSCR and CR1 itself; FP loads, stores and the sign moves stay IR (`lfs`/`stfs` convert
-  between single and double through a helper).
+- **Floating point on F ops where it can be** (§7.8, §10l). With Rc = 0 the arithmetic
+  forms, the multiply-adds, `frsp`, `fcmpu`/`fcmpo` and `fctiw`/`fctiwz` are F ops on the
+  `uam_fp_ppc` rules, whose reports give FR, FI, FPRF and FPCC. The record forms, `fres`,
+  `frsqrte`, `fsel` and the FPSCR instructions call one `HELPER` with the instruction
+  word, which reads and writes FPRs, the FPSCR and CR1 itself, and so does every form while
+  the FPSCR enables an exception (`PPC_KEY_FPTRAP` in the code key). FP loads, stores and
+  the sign moves stay IR (`lfs`/`stfs` convert between single and double through a pure
+  helper).
 - **No delay slots, no IT state**: every branch ends its block with guarded `EXIT`s;
   `bc` decrements CTR with a `PUT` before them.
 
@@ -1097,8 +1107,10 @@ Xtensa needed no new IR; these are conventions of its lifter (`isa/xtensa`).
   counts ticks of virtual time; each CCOMPARE match is a scheduler timer.
 - **Coprocessors by a dynamic check.** The FPU's instructions test CPENABLE once per block (a
   register-file copy), so changing CPENABLE, as an RTOS's lazy context switch does, never
-  retranslates code. FP arithmetic, conversions and compares are one helper on the register
-  file; FP loads, stores and moves stay IR. MAC16's 40-bit accumulator is IR on 64-bit values.
+  retranslates code. FP arithmetic, multiply-adds and conversions are F ops (§7.8, §10l) on
+  the `uam_fp_xtensa` rules; the compares, MADDN.S and the division and square-root seeds
+  and steps are one helper on the register file; RUR/WUR FSR fold through a helper; FP
+  loads, stores and moves stay IR. MAC16's 40-bit accumulator is IR on 64-bit values.
 
 ## 10k. Privilege as translation state, and interrupt shadows (x86-64)
 
@@ -1115,15 +1127,66 @@ The module is `isa/x86`.
   a helper, because it follows the opener's own register writes (`MOV SS`).
 - **I/O ports are memory.** A port is the physical address `UAM_X86_PIO_BASE` + port. The string forms `INS` and `OUTS` are `PHYS` `LD`/`ST` there; plain `IN` and `OUT` are one helper, which makes the same bus access and also records the I/O state an SMI handler reads.
 - **128-bit division is a helper**, as is everything that touches descriptors or system state.
-- **SSE/SSE2 floating point is one helper on the software floating-point core** (`uam/fp.h`,
-  the `uam_fp_sse` rules: the first source's NaN, the negative default NaN, tininess after
-  rounding), so results and MXCSR are the same on every host. MXCSR.RC, DAZ and FTZ (with
-  underflow masked) apply; DE follows the architecture's precedence (a NaN operand, an
-  invalid operation or a division by zero in the element come first). RCP and RSQRT are
-  the correctly rounded reciprocal and the reciprocal of the rounded square root, with the
-  architecture's special cases (a subnormal operand reads as zero, a tiny reciprocal is
-  zero) and no flag. An unmasked exception raises no #XM: the result is written and the
-  flag set as if it were masked.
+- **SSE/SSE2 floating point is F ops on the software floating-point core** (§7.8, §10l;
+  `uam/fp.h`, the `uam_fp_sse` rules: the first source's NaN, the negative default NaN,
+  tininess after rounding, the denormal rule `UAM_FP_DEN_YIELD`), so results and MXCSR are
+  the same on every host. Scalar and packed arithmetic, MIN, MAX, the compares and the
+  conversions are F ops, packed binary32 one per lane; env comes from `x86_sse_check`, the
+  helper each block's first float instruction calls. MXCSR.RC, DAZ and FTZ (with underflow
+  masked) apply; DE follows the architecture's precedence (a NaN operand, an invalid
+  operation or a division by zero in the element come first). RCP and RSQRT, the SSE2 and
+  MMX integer forms and the x87 stay on the `x86_sse` and `x86_x87` helpers; RCP and RSQRT
+  are the correctly rounded reciprocal and the reciprocal of the rounded square root, with
+  the architecture's special cases (a subnormal operand reads as zero, a tiny reciprocal is
+  zero) and no flag. While MXCSR unmasks an exception (`X86_KEY_SSE_TRAP` in the code key)
+  every float form is the helper; an unmasked exception still raises no #XM: the result is
+  written and the flag set as if it were masked. STMXCSR and LDMXCSR are helpers that fold.
+
+## 10l. An FPU on F ops (x86-64 SSE, MIPS32, PowerPC, Xtensa)
+
+An ISA module whose FPU computes IEEE binary32 and binary64 values adopts the F profile
+(§7.8) form by form; a form it does not convert stays a helper, which keeps working as
+before. What a module provides:
+
+- **The declaration**, at the end of `uam_isa`: `.profiles = UAM_PROFILE_F`, `.fp_arch` the
+  core's rule set for the architecture (`uam_fp_sse`, `uam_fp_mips`, `uam_fp_ppc`,
+  `uam_fp_xtensa`, or a new `uam_fp_arch` in `src/fp/fp_arch.c` with its vectors), and
+  `.fp_fold`. Every hart of the ISA then gets the profile; a pass placed on it must declare
+  `UAM_PROFILE_F` in `uam_pass.profiles` or sealing refuses the hart.
+- **The environment**: a 32-bit value `UAM_F_ENV(rm, ftz, daz, wrap)` computed from the
+  control register, once per block where the optimiser can share it (MIPS FCSR.RM and FS,
+  PowerPC FPSCR[RN], Xtensa FCR[1:0]), or the result of a helper the block calls anyway
+  (x86's `x86_sse_check`). Compute it again after anything in the block that may write the
+  control register.
+- **Reports** for status fields that hold the last operation rather than sticky flags:
+  `REPORT` for the flags (MIPS Cause), with `REPORT_OR` on the later steps of an
+  instruction that rounds more than once; `RCLASS` for a result class (PowerPC FPRF);
+  `RCMP` for a compare outcome (FPCC). An FPU whose flags are all sticky (SSE's MXCSR,
+  Xtensa's FSR) reports nothing.
+- **The fold** `fp_fold(cpu)`: merge `cpu->fp.acc`, `.last` and `.res` into the status
+  register in the register file by the architecture's rules, then clear the three words.
+  The core calls it (through `uam_cpu_fp_fold`, which skips it while the words are 0)
+  wherever state is observed from outside; the module calls it where the guest reads the
+  status register and before the guest writes its flag bits, in the helpers that do so
+  (`x86_stmxcsr`, `x86_ldmxcsr`, FXSAVE and FXRSTOR; CFC1 and CTC1; the PowerPC FPU
+  helper; Xtensa's `xt_fsr`) and in every float helper that reads or replaces the status
+  register. A helper that only ORs flags into the register needs no fold before it.
+- **Trap-enabled code.** F ops never trap. If an enabled exception must stop the
+  instruction, keep a bit in the code key while any enable is set (`X86_KEY_SSE_TRAP`,
+  `MIPS_KEY_FPTRAP`, `PPC_KEY_FPTRAP`), recompute it wherever the enables can change
+  (the control register's writes, reset, restore, the debugger's register write) with an
+  exit when it changes, and lift every float form to its helper under the bit.
+- **What stays a helper**: estimates (reciprocal and square-root seeds), forms whose status
+  an F op cannot report as the architecture does (MIPS MOVF/MOVT/MOVZ/MOVN), forms whose
+  result needs the register file's flags (PowerPC's record forms), the status register's
+  own instructions, and any form where an F op and the IR around it measured slower than
+  the helper (Xtensa's compares).
+
+The proof for a converted form is its helper's pin run through lifted code
+(`tests/unit/lifted_pin.h`, `--lifted interp|jit`): the same golden file, through the
+lifter, the optimiser and each backend. A JIT needs nothing from the module: every F op is
+a call of the core on both hosts, and the x86-64 JIT's host instructions apply only to ops
+that report nothing (REDESIGN 20.4).
 
 ## 11. Opcode numbering and extension profiles
 
@@ -1136,14 +1199,15 @@ its lifter may emit (`uam_isa.profiles`), and a pass the ones it knows (`uam_pas
 | Profile | Bit | Opcodes | State |
 |---|---|---|---|
 | **Base** | | `IMARK` to `COST` (§5) | every ISA, every backend |
-| **F**: scalar binary32 and binary64 floating point (§7.8) | `UAM_PROFILE_F`, ops `UAM_P_PROF_F` | `FADD` to `FENV`, appended after `COST` | defined; the interpreter runs every op; no ISA declares it yet, and floating point uses `HELPER` |
+| **F**: scalar binary32 and binary64 floating point (§7.8) | `UAM_PROFILE_F`, ops `UAM_P_PROF_F` | `FADD` to `FENV`, appended after `COST` | declared by x86-64 (SSE), MIPS32 (CP1), PowerPC and Xtensa; the interpreter and both JITs run every op, the x86-64 JIT some as host instructions |
 | **V**: 128-bit and vector lanes | none yet | none | not defined |
 
 The verifier rejects an opcode at or above `UAM_OP__COUNT`, and an op of a profile the
 block's ISA did not declare. Sealing refuses a hart whose ISA declares a profile that a pass
 placed on it does not know (a `fit:` line naming the hart and the pass), and placing such a
-pass on a sealed world's hart is refused the same way. The interpreter knows every profile;
-a JIT emitter that lacks an op declines the block, which the interpreter then runs.
+pass on a sealed world's hart is refused the same way. The interpreter knows every profile,
+and both JIT emitters every F op; a JIT emitter that lacks an op declines the block, which
+the interpreter then runs.
 
 ---
 

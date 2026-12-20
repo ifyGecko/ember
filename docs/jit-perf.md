@@ -38,6 +38,7 @@ stats: translation changes=... blocks dropped=... data-tlb flushes=... fills=...
 stats: xlate switches=... full=... pages=... pages-code=... pages-unbounded=... isa-walks=... dtlb-page-drops=... dtlb-kept=...
 stats: tcache remaps-held=... remaps-failed=... dropped-key=... dropped-code=... replaced=... flushes=... full-flushes=... max-blocks=...
 stats: links epochs-xlate=... epochs-tc=... epochs-key=... unlinks=... links=... slot-links=... dtlb-handoffs=... arena-flushes=...
+stats: helper calls=... x86_sse=... x86_sse_check=... ...
 ```
 
 - `time` is the host wall time of the run. `instructions` is the guest instructions it
@@ -91,6 +92,13 @@ stats: links epochs-xlate=... epochs-tc=... epochs-key=... unlinks=... links=...
     `links` direct links made, `slot-links` jump-table and computed-exit entries made;
     `dtlb-handoffs` data-TLB sets handed to another privilege class; `arena-flushes` code
     arena recycles.
+- `helper calls` (printed last, not when fuzzing) is the number of `HELPER` ops the run
+  executed, then each helper by name, most called first, the harts of one ISA added up.
+  Only a run with `--stats` counts them (`uam_machine_count_helpers`; one pointer test per
+  `HELPER` op otherwise): it shows where a guest leaves translated code for C, such as the
+  float and vector forms left on helpers (REDESIGN 20.10). F ops are not helpers and are
+  not counted.
+
  IR-op, code-byte and jit-call counters are in `uam_exec_stats` (`uam_machine_get_stats` sums the processors); time, instructions and MIPS are computed by the runner.
 
 ### Profiling native code
@@ -198,6 +206,11 @@ A change to the JIT is checked before it is timed:
   needs `--jit-code` for `code` (`--state-digest` for `base`); an older REF is refused,
   so for it build REF with the commit that added `--jit-code` applied and use
   `identity.sh code-record RBUILD DIR` and `identity.sh compare`.
+- a change to F ops (the core's entry points, an FPU's lifting, the x86-64 JIT's host
+  instructions) also needs `fprofile`, `fp_host` and the FPU pins' `*-lifted-*` tests,
+  which `meson test` runs; `build/tests/test_fp_host --cases N` runs the host
+  instructions' test at length, `UAM_JIT_FNATIVE=0` in the environment turns them off
+  (every F op on the core's call) and `UAM_JIT_BASELINE=1` leaves `FMA` on the call.
 
 `tools/xbench.sh --os` times the operating-system workload (`tests/bench/os.c`): a small
 kernel and user processes on mips-ref, x86_64-ref and ppc-ref. The default (`os-mips`,
@@ -229,6 +242,15 @@ variant's):
 
 `os-h4` and `os-h4p` at 200 rounds are also firmware tests on all three boards and rows
 of the identity table (`tests/meson.build`, `os_fw`).
+
+`tools/xbench.sh --float` times the kernels of `tests/bench/fbench.c` (dot products and
+matrix products in int32, binary32 and binary64, a square-root and division loop,
+conversions, 128-bit copies, packed integer and packed binary32 arithmetic, a DSP loop),
+each on its own: x86 SSE (`x86`), the x87 (`x87`), PowerPC (`ppc`) and PIC32MZ (`pic32mz`), at
+fbench.c's full rounds unless `--rounds` says otherwise, `--interp` on the interpreter. With
+`--ref UAM_RUN` it runs a second runner's copies interleaved and prints each kernel's ratio
+to it; the bars of REDESIGN 20.11 are set on that ratio. The same kernels at 16 rounds are
+the firmware rows `x86-fbench`, `x87-fbench`, `ppc-fbench` and `pic32-fbench`.
 
 ## External workloads used for the log below
 
@@ -807,3 +829,6 @@ How to read them for a guest of your own:
   MIPS entries larger than 4 KiB, and ARM's inner-shareable TLB maintenance (which also
   does not reach the other processors) still invalidate everything.
 - **Slow paths out of line** (with an allocator snapshot; see above).
+- **Float** (REDESIGN 20.17): the interpreter's packed SSE float at 1.09 of the runner
+  before step 7; `FTOI` not a host instruction; the per-block `x86_sse_check` call; no MIPS
+  or PowerPC F op native (every one reports); host instructions on AArch64.
