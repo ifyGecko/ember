@@ -794,6 +794,34 @@ typedef struct tprobe {
 
 static char first_fired[TP_MAX + 1];   /* machines' names' first letters, as each fired first */
 
+/* What each machine published (uam_world_published, REDESIGN 22.3), looked at by every
+ * probe's tick and after runs: a machine not running publishes its world time, or
+ * UAM_LINK_NEVER once stopped, and parked when it waits; the one running published no
+ * later than where it stands. */
+static unsigned pub_looks, pub_wrong;
+
+static void pub_check(uam_world *w, const uam_machine *running)
+{
+    for (unsigned j = 0; j < uam_world_nmachines(w); j++) {
+        const uam_machine *m = uam_world_machine(w, j);
+        bool parked;
+        const uint64_t pub = uam_world_published(w, j, &parked);
+        const uint64_t t = uam_machine_world_time(m);
+        bool ok;
+        if (m == running)
+            ok = pub <= t && !parked;
+        else if (uam_world_reason(w, j) != UAM_STOP_NONE)
+            ok = pub == UAM_LINK_NEVER;
+        else
+            ok = pub == t;
+        pub_looks++;
+        if (!ok && pub_wrong++ < 5)
+            fprintf(stderr, "published: machine %s at %llu published %llu%s (%s)\n",
+                    uam_machine_name(m), (unsigned long long)t, (unsigned long long)pub,
+                    parked ? " parked" : "", m == running ? "running" : "not running");
+    }
+}
+
 static void tp_tick(void *ctx)
 {
     tprobe *p = ctx;
@@ -810,6 +838,7 @@ static void tp_tick(void *ctx)
         if (d > p->ahead[j])
             p->ahead[j] = d;
     }
+    pub_check(p->w, p->m);
     uint64_t t0 = uam_machine_world_time(uam_world_machine(p->w, 0));
     if (p->last0 != UINT64_MAX && t0 != p->last0)
         p->moves0++;
@@ -931,6 +960,7 @@ static void test_grants(void)
           (long long)a->ahead[2], (long long)c->ahead[0]);
     CHECK(d->ahead[0] > 10000000 && d->moves0 == 0,
           "d ran ahead of everyone (%lld ps), in one turn", (long long)d->ahead[0]);
+    pub_check(w, NULL);
     uam_world_free(w);
 
     /* Ties go to the machine created first, whatever its name. */
@@ -944,7 +974,8 @@ static void test_grants(void)
         uam_world_run(w, 1000000);
         CHECK(!strcmp(first_fired, order ? "az" : "za"), "the first created ran first: %s",
               first_fired);
-        uam_world_free(w);
+        pub_check(w, NULL);
+    uam_world_free(w);
     }
 }
 
@@ -975,7 +1006,8 @@ static void test_stops(void)
                   && uam_machine_world_time(b->m) == 20000000,
                   "run again, a stays stopped and b runs on to the bound");
         }
-        uam_world_free(w);
+        pub_check(w, NULL);
+    uam_world_free(w);
     }
 
     /* The first stop in world time ends the run, not the first in turn order: a runs first
@@ -1006,7 +1038,8 @@ static void test_stops(void)
                   "a's stop is the first; b ran up to it and stands there: ended by %d, b at %llu",
                   uam_world_ended_by(w), (unsigned long long)uam_machine_world_time(b->m));
         }
-        uam_world_free(w);
+        pub_check(w, NULL);
+    uam_world_free(w);
     }
 
     /* The world stopped from a device in a turn, and between runs. */
@@ -1031,6 +1064,7 @@ static void test_stops(void)
           && uam_world_time(w) == 20000000, "and the one after runs to the bound");
     CHECK(uam_machine_world_time(b->m) == 20000000 && uam_clock_now(b->clock) == 10000,
           "b at 500 MHz: 20 us is tick 10000");
+    pub_check(w, NULL);
     uam_world_free(w);
 }
 
@@ -1060,6 +1094,7 @@ static void test_waiting(void)
     CHECK(uam_machine_icount(p->m) < 10 && uam_world_reason(w, 1) == UAM_STOP_NONE,
           "p waited (%llu instructions), and did not stop",
           (unsigned long long)uam_machine_icount(p->m));
+    pub_check(w, NULL);
     uam_world_free(w);
 }
 
@@ -1134,6 +1169,8 @@ int main(void)
     test_waiting();
     test_sixteen();
     test_new_after_seal();
+    CHECK(pub_looks > 1000 && !pub_wrong, "published times: %u looks, %u wrong", pub_looks,
+          pub_wrong);
     printf("test_world: %d/%d checks passed\n", n_checks - n_failed, n_checks);
     return n_failed ? 1 : 0;
 }

@@ -20,6 +20,8 @@ static void runner_destroy(uam_brick *b)
     free(r->mact);
     free(r->win);
     free(r->xb);
+    free(r->pub);
+    r->pub = NULL;
     r->win = NULL;
     r->xb = NULL;
     r->n_win = 0;
@@ -290,8 +292,15 @@ uam_status uam_world_turns_seal(uam_world *w)
     uam_runner *r = w->runner;
     const unsigned n = w->n;
     r->turns = calloc(n ? n : 1, sizeof(*r->turns));
-    if (!r->turns)
+    r->pub = aligned_alloc(_Alignof(uam_pub), (n ? n : 1) * sizeof(*r->pub));
+    if (!r->turns || !r->pub)
         return UAM_ERR_NOMEM;
+    for (unsigned i = 0; i < (n ? n : 1); i++) {
+        atomic_init(&r->pub[i].act, 0);
+        atomic_init(&r->pub[i].state, UAM_PUB_RUNNING);
+        atomic_init(&r->pub[i].seq, 0);
+        atomic_init(&r->pub[i].sleepers, 0);
+    }
     r->n_turns = n;
     r->unit_hz = uam_world_unit(w);
     for (unsigned i = 0; i < n; i++) {
@@ -568,6 +577,8 @@ static void grants_after(uam_runner *r, unsigned k)
     }
 }
 
+static void publish(uam_runner *r, unsigned i);
+
 /* Waiting machines that something woke: a timer armed (a message in flight is one), a
  * message handed over at once, or host input (hostloop.c marks the machine's run). Host
  * input comes from outside the world's time: a machine it wakes first skips to the time of
@@ -607,6 +618,8 @@ static bool wake(uam_world *w, uam_runner *r)
             r->n_parked--;
             any = true;
         }
+        if (!t->parked)
+            publish(r, i);
     }
     (void)w;
     return any;
@@ -642,6 +655,31 @@ static bool turn_ran(uam_runner *r, uam_turn *t, uam_stop_reason res, uint64_t s
         t->reason = res;
         return true;
     }
+}
+
+/* Machine i's turn ended (or it was caught up, woken, or a run began): what it publishes
+ * (uam_pub), one release store of its act, and its state when that changed. */
+static void publish(uam_runner *r, unsigned i)
+{
+    const uam_turn *t = &r->turns[i];
+    atomic_store_explicit(&r->pub[i].act, t->done ? UAM_LINK_NEVER : t->time,
+                          memory_order_release);
+    const uint32_t st = t->parked && !t->done ? UAM_PUB_PARKED : UAM_PUB_RUNNING;
+    if (atomic_load_explicit(&r->pub[i].state, memory_order_relaxed) != st)
+        atomic_store_explicit(&r->pub[i].state, st, memory_order_release);
+}
+
+uint64_t uam_world_published(const uam_world *w, unsigned i, bool *parked)
+{
+    const uam_runner *r = w ? w->runner : NULL;
+    if (!r || !r->pub || i >= r->n_turns) {
+        if (parked)
+            *parked = false;
+        return 0;
+    }
+    if (parked)
+        *parked = atomic_load_explicit(&r->pub[i].state, memory_order_acquire) == UAM_PUB_PARKED;
+    return atomic_load_explicit(&r->pub[i].act, memory_order_acquire);
 }
 
 /* End the turn of the machine running, as a stop does (uam_world_stop; it does not count as
@@ -697,6 +735,7 @@ uam_status uam_world_catch_up(uam_world *w, unsigned oi, uint64_t target, uam_ma
     reader->remote_busy--;
     uam_machine_set_max_time(o, saved);
     turn_ran(r, t, res, saved);
+    publish(r, oi);
     r->caught = true;
     if (t->done && r->end == UAM_WORLD_END_FIRST && r->running >= 0 && r->end_pending < 0) {
         r->end_pending = (int)oi;
@@ -826,6 +865,7 @@ static bool world_run(uam_world *w, uint64_t until_time)
         t->now = uam_clock_now(uam_machine_clock(t->m));
         t->time = uam_world_from_ticks(t->now, t->hz, t->per_tick, unit);
         r->n_parked += t->parked && !t->done;
+        publish(r, i);   /* (a restore may have moved it back) */
     }
     grants_all(w, r);
     /* UAM_WORLD_END_FIRST: once a machine has stopped, the run ends at the stop first in
@@ -908,6 +948,7 @@ static bool world_run(uam_world *w, uint64_t until_time)
             }
         }
         bool changed = turn_ran(r, t, res, saved);
+        publish(r, (unsigned)pick);   /* one release store a turn (22.3) */
         if (stepping) {
             const uint64_t ran = uam_machine_icount(m) - from;
             r->step_left -= ran < r->step_left ? ran : r->step_left;

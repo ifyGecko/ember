@@ -122,6 +122,20 @@ typedef struct uam_turn_group {
     unsigned best1_of;          /* the machine of best1 */
 } uam_turn_group;
 
+/* What a machine publishes after each turn (REDESIGN 22.3), alone in its cache line,
+ * written only by the thread that runs the machine: the world time from which it may act
+ * (UAM_LINK_NEVER: stopped or done, it bounds nobody), stored with release; whether it
+ * waits for what reaches it. The turn runner publishes and reads none of it (a test does,
+ * uam_world_published); the threaded runner's grants are made from it, and its seq and
+ * sleepers are the futex word and the count of workers asleep on it. */
+enum { UAM_PUB_RUNNING = 0, UAM_PUB_PARKED = 1 };
+typedef struct uam_pub {
+    _Alignas(64) _Atomic uint64_t act;
+    _Atomic uint32_t state;
+    _Atomic uint32_t seq;
+    _Atomic uint32_t sleepers;
+} uam_pub;
+
 /* The world's runner (turn_runner.c): a brick of the world, of no machine. */
 typedef struct uam_runner {
     uam_brick        brick;
@@ -165,6 +179,7 @@ typedef struct uam_runner {
     int              step_i;        /* uam_world_step: its machine (-1: none) */
     bool             resumed;       /* uam_world_resume since the last run */
     uint64_t         step_left;     /* ... the instructions it has still to retire */
+    uam_pub         *pub;           /* each machine's published slot (made at sealing) */
 } uam_runner;
 
 struct uam_world {
@@ -615,6 +630,8 @@ uint64_t   uam_world_unit(const uam_world *w);
  * the hub's members found again after uam_world_relink. */
 uam_status uam_world_turns_seal(uam_world *w);
 void       uam_world_turns_members(uam_world *w);
+/* Machine i's published act (acquire) and whether it is parked (uam_pub). */
+uint64_t   uam_world_published(const uam_world *w, unsigned i, bool *parked);
 /*
  * Crossing events through queues (crossing.c, REDESIGN 22.4). Between machines of two
  * thread groups a link message (on a broadcast or point-to-point bus of the world's hub)
