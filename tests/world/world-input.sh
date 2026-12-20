@@ -1,6 +1,6 @@
 #!/bin/sh
 # world-input.sh TEST_RUNNER ECHO_ELF CONSOLE_ELF - host input on a board of several machines
-# (REDESIGN 21.16, W6): pair-test with tests/firmware/echotest.c (a machine asleep until
+# (REDESIGN 21.6, W6): pair-test with tests/firmware/echotest.c (a machine asleep until
 # console input comes) and consoletest.c (a machine that polls its UART, always running).
 #
 #   scripted   a scripted console (string:) is deterministic: three runs, interpreter and

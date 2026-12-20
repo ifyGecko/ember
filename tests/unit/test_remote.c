@@ -986,7 +986,7 @@ static void test_refusals(void)
     uam_world_free(w2);
 }
 
-/* ---- a tool's stops and steps (REDESIGN 21.16) ------------------------------------------ */
+/* ---- a tool's stops and steps (REDESIGN 21.2, 21.6) ------------------------------------- */
 
 static unsigned tool_hits, tool_stop_at;
 
