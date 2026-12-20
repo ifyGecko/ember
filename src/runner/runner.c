@@ -14,8 +14,8 @@
  * With --fuzz-replay, the most severe verdict of any input instead (uam/fuzz.h):
  *   0 ok, 20 crash (fault), 21 crash (oracle), 22 hang, 23 timeout, 24 rejected (the
  *   input route refused it), 25 crash (guard), 26 an input whose run depended on memory
- *   nothing wrote (--fuzz-uninit; below a timeout, above a rejection); of several
- *   crashes, the first one's.
+ *   nothing wrote (--fuzz-uninit; below a timeout, above a rejection), 27 another machine
+ *   of a board of several stopped first (crash-peer); of several crashes, the first one's.
  * A fuzz run that stops on an error (an internal error of the core, a lost
  * frontend) exits 2; one interrupted, 130.
  */
@@ -1555,6 +1555,10 @@ static int run_fuzz(uam_machine *m, const uam_fuzz_config *fz, bool cov_blocks, 
             (unsigned long long)fs->by_verdict[UAM_FUZZ_HANG],
             (unsigned long long)fs->by_verdict[UAM_FUZZ_TIMEOUT],
             (unsigned long long)fs->by_verdict[UAM_FUZZ_REJECTED]);
+    if (uam_world_nmachines(uam_machine_world(m)) > 1)
+        fprintf(stderr, "uam-run: fuzz: %llu crash (peer); machines restored %llu, left as they "
+                "stood %llu\n", (unsigned long long)fs->by_verdict[UAM_FUZZ_CRASH_PEER],
+                (unsigned long long)fs->machines_restored, (unsigned long long)fs->machines_kept);
     if (uam_machine_find_instrument_type(m, "uninit"))
         fprintf(stderr, "uam-run: fuzz: uninit: %llu runs repeated with memory filled, %llu "
                 "differed\n", (unsigned long long)fs->uninit_checked,
@@ -1821,6 +1825,8 @@ typedef struct world_opts {
     opt_mach     guard_mach[MAX_LIST], mem_mach[MAX_LIST], mmio_mach[UAM_MAX_MMIO_RULES];
     const char  *uncarried[MAX_LIST];   /* options a world of several does not take */
     unsigned     n_uncarried;
+    const char  *unc_fuzz[MAX_LIST];    /* ... nor a fuzz run of one (REDESIGN 21.8) */
+    unsigned     n_unc_fuzz;
     bool         console_plain;          /* a --console SPEC with no machine part */
     bool         have_image;             /* the IMAGE operand */
     uint64_t     max_time_ps;            /* --max-time (0: none) */
@@ -1996,6 +2002,151 @@ static void world_done(world_opts *o)
  * to the first machine that stops (UAM_WORLD_END_FIRST), or to --max-time. The exit status
  * is that machine's, as a board of one's; the closing lines name each machine.
  */
+/* A console that takes nothing from the host: what a fuzz run of a board of several machines
+ * keeps (what the host types would reach a machine outside the input and the snapshot; on
+ * a world the runner reads it while the machines run). */
+static bool console_output_only(const char *spec)
+{
+    return !strcmp(spec, "null") || !strcmp(spec, "stdout")
+        || (!strncmp(spec, "file:", 5) && !strstr(spec, ",in="));
+}
+
+/*
+ * A fuzz run of a board of several machines (REDESIGN 21.8): what it refuses, the machine
+ * under test (*ti: the machine --fuzz-begin's hart= names, else --fuzz-input's MACHINE/),
+ * and what the runner places in every other machine before sealing (its --mmio-rule,
+ * --caches, --quantum). What is left in rules, *caches and *quantum is the machine under
+ * test's, for the one-machine run that follows; every other option acts on it alone.
+ * false after saying why.
+ */
+static bool fuzz_world_setup(world_opts *o, uam_world *w, const char *board, const char *image,
+                             bool console_plain, const mach_console *cons,
+                             const uam_board_config *cfg, const uam_name_sel *bound,
+                             const uam_name_sel *crash, const char *route, uam_mmio_rule *rules,
+                             uam_name_sel *rsel, size_t *n_rules, uam_hart_caches *caches,
+                             uint32_t *quantum, unsigned *ti)
+{
+    char list[512];
+    machine_list(w, list, sizeof(list));
+    const char *why = "a fuzz run of a board of several machines";
+    if (o->n_unc_fuzz) {
+        fprintf(stderr, "uam-run: --%s: not on %s (board '%s': %s)\n", o->unc_fuzz[0], why,
+                board, list);
+        return false;
+    }
+    if (image) {
+        fprintf(stderr, "uam-run: an IMAGE operand: board '%s' has several machines (%s); "
+                "--image MACHINE=PATH\n", board, list);
+        return false;
+    }
+    if (console_plain) {
+        fprintf(stderr, "uam-run: --console SPEC: not on %s (board '%s': %s); --console "
+                "MACHINE/SPEC\n", why, board, list);
+        return false;
+    }
+    for (unsigned i = 0; i < o->n_cons; i++)
+        if (!console_output_only(cons[i].spec)) {
+            fprintf(stderr, "uam-run: --console %s/%s: not on %s: a console that takes input "
+                    "from the host (what the host sends would reach the machine outside the "
+                    "input and the snapshot); null, stdout or file:PATH\n", cons[i].m.name,
+                    cons[i].spec, why);
+            return false;
+        }
+    if (cfg->n_netdevs) {
+        fprintf(stderr, "uam-run: --nic %s: not on %s: a network port to the host (what the "
+                "host sends would reach the machine outside the input and the snapshot)\n",
+                cfg->netdevs[0].name, why);
+        return false;
+    }
+    char tn[UAM_NAME_MAX] = "";
+    name_machine(bound->hart, tn, sizeof(tn));
+    const char *colon = route ? strchr(route, ':') : NULL, *slash = route ? strchr(route, '/') : NULL;
+    if (!tn[0] && slash && (!colon || colon > slash))
+        name_machine(route, tn, sizeof(tn));
+    *ti = 0;
+    while (*ti < uam_world_nmachines(w) && strcmp(uam_machine_name(uam_world_machine(w, *ti)), tn))
+        ++*ti;
+    if (!tn[0] || *ti == uam_world_nmachines(w)) {
+        if (tn[0])
+            fprintf(stderr, "uam-run: fuzz: board '%s' has no machine '%s' (its machines: %s)\n",
+                    board, tn, list);
+        else
+            fprintf(stderr, "uam-run: fuzz: board '%s' has several machines (%s): name the one "
+                    "under test, --fuzz-begin PC,hart=MACHINE/HART (or --fuzz-input "
+                    "MACHINE/ROUTE)\n", board, list);
+        return false;
+    }
+    char cn[UAM_NAME_MAX] = "";
+    name_machine(crash->hart, cn, sizeof(cn));
+    if (cn[0] && strcmp(cn, tn)) {
+        fprintf(stderr, "uam-run: --fuzz-crash-pc ...,hart=%s: a crash pc of machine %s, not of "
+                "the machine under test (%s): a machine beside it that stops ends an input "
+                "with crash-peer\n", crash->hart, cn, tn);
+        return false;
+    }
+    for (unsigned i = 0; i < g_nmachs; i++) {
+        const mach_ref *r = &g_machs[i];
+        if (r->m.name[0] && strcmp(r->m.name, tn) && !every_machine_opt(r->opt)
+            && strcmp(r->opt, "mmio-rule") && strcmp(r->opt, "console")) {
+            fprintf(stderr, "uam-run: --%s names machine %s: on %s the options act on the "
+                    "machine under test (%s) alone, but --mmio-rule, --caches and --quantum\n",
+                    r->opt, r->m.name, why, tn);
+            return false;
+        }
+    }
+    /* The other machines: their rules, caches and quantum, before sealing. */
+    for (unsigned k = 0; k < uam_world_nmachines(w); k++) {
+        uam_machine *m = uam_world_machine(w, k);
+        const char *name = uam_machine_name(m);
+        uam_space *spaces[UAM_MAX_MMIO_RULES];
+        uam_mmio_rule mine[UAM_MAX_MMIO_RULES];
+        size_t n = 0;
+        for (size_t i = 0; k != *ti && i < *n_rules; i++) {
+            uam_name_where wh;
+            if (strcmp(o->mmio_mach[i].name, name))
+                continue;
+            if (!where_of(m, "mmio-rule", &rsel[i], &wh))
+                return false;
+            spaces[n] = wh.space == uam_machine_space(m) ? NULL : wh.space;
+            mine[n++] = rules[i];
+        }
+        uam_status st;
+        if (n && (st = uam_board_add_mmio_rules(m, spaces, mine, n, NULL)) != UAM_OK) {
+            fprintf(stderr, "uam-run: --mmio-rule: %s\n", uam_status_str(st));
+            return false;
+        }
+        uam_hart_caches c = UAM_CACHES_FLUSHED;
+        uint32_t q = 0;
+        for (unsigned i = 0; i < o->n_caches; i++)
+            if (for_machine(&o->caches[i].m, name))
+                c = o->caches[i].caches;
+        for (unsigned i = 0; i < o->n_quant; i++)
+            if (for_machine(&o->quant[i].m, name) && o->quant[i].quantum)
+                q = o->quant[i].quantum;
+        if (k == *ti) {
+            *caches = c;
+            *quantum = q;
+            continue;
+        }
+        for (unsigned i = 0; c != UAM_CACHES_FLUSHED && i < uam_machine_nharts(m); i++)
+            if ((st = uam_hart_set_caches(uam_machine_hart(m, i), c)) != UAM_OK) {
+                fprintf(stderr, "uam-run: --caches: %s\n", uam_status_str(st));
+                return false;
+            }
+        if (q)
+            uam_machine_set_quantum(m, q);
+    }
+    size_t kept = 0;
+    for (size_t i = 0; i < *n_rules; i++)
+        if (!strcmp(o->mmio_mach[i].name, tn)) {
+            rules[kept] = rules[i];
+            rsel[kept] = rsel[i];
+            o->mmio_mach[kept++] = o->mmio_mach[i];
+        }
+    *n_rules = kept;
+    return true;
+}
+
 static int run_world(world_opts *o, uam_world *w, uam_host *host)
 {
     const char *board = o->board_name;
@@ -2698,7 +2849,12 @@ static int run_main(int argc, char **argv, const ext_set *es)
     size_t mmio_input_len = 0;
     uam_mmio_input *mmio_input = NULL;
     uint64_t snap_at_pc = 0;
-    sym_refs syms = { 0 };   /* pc options naming a symbol, resolved after loading */
+    /* pc options naming a symbol, resolved after loading; held by a static as the kept
+     * copies are, so that a run that returns early (a bad option) leaves it reachable, freed
+     * by the next run */
+    static sym_refs syms;
+    free(syms.r);
+    syms = (sym_refs){ 0 };
     bool have_snap_at = false;
     char *uart_input_spec = NULL;
     uint64_t raw_base = 0, entry = 0, max_insns = 0, trace_lo = 0, trace_hi = 0, trace_after = 0;
@@ -2806,6 +2962,15 @@ static int run_main(int argc, char **argv, const ext_set *es)
         OPT_FUZZ_REPLAY, OPT_FUZZ_SNAPSHOT, OPT_FUZZ_UNINIT, OPT_FUZZ_UNINIT_EXCLUDE,
         OPT_FUZZ_BEGIN_SKIP,
     };
+    /* Of those, what a fuzz run of a board of several machines takes: the fuzz harness's
+     * options, which act on the machine under test (REDESIGN 21.8). */
+    static const int fuzz_world_opts[] = {
+        'n', OPT_MMIO_INPUT, OPT_GUARD_RETURNS, OPT_RETURN_OK, OPT_BACKTRACE, OPT_COV_BLOCKS,
+        OPT_COV_OUT, OPT_COV_MAP_SIZE, OPT_FUZZ_BEGIN, OPT_FUZZ_END, OPT_FUZZ_INPUT,
+        OPT_FUZZ_CRASH_PC, OPT_FUZZ_CRASH_EXC, OPT_FUZZ_CRASH_IRQ, OPT_FUZZ_ITER_INSNS,
+        OPT_FUZZ_REPLAY, OPT_FUZZ_SNAPSHOT, OPT_FUZZ_UNINIT, OPT_FUZZ_UNINIT_EXCLUDE,
+        OPT_FUZZ_BEGIN_SKIP,
+    };
 
     optind = 1;
     int c;
@@ -2819,6 +2984,11 @@ static int run_main(int argc, char **argv, const ext_set *es)
                 if (all[i].val == c)
                     nm = all[i].name;
             wo.uncarried[wo.n_uncarried++] = nm;
+            bool carried = c >= OPT_EXT_BASE;
+            for (size_t i = 0; !carried && i < UAM_ARRAY_LEN(fuzz_world_opts); i++)
+                carried = c == fuzz_world_opts[i];
+            if (!carried)
+                wo.unc_fuzz[wo.n_unc_fuzz++] = nm;
         }
         if (c >= OPT_EXT_BASE && (size_t)(c - OPT_EXT_BASE) < n_ext_opts) {
             size_t k = (size_t)(c - OPT_EXT_BASE), e = ext_of[k];
@@ -3671,7 +3841,19 @@ static int run_main(int argc, char **argv, const ext_set *es)
             rc = 2;
             goto out_world;
         }
-    if (uam_world_nmachines(w) > 1) {
+    /* A fuzz run of a board of several machines: the one-machine run below on the machine
+     * under test, the others beside it (REDESIGN 21.8; fuzz_world). */
+    const bool fuzz_world = fuzzing && uam_world_nmachines(w) > 1;
+    unsigned fuzz_ti = 0;
+    if (fuzz_world) {
+        if (!check_machines(w, board_name)
+            || !fuzz_world_setup(&wo, w, board_name, image, console_plain, m_cons, &cfg,
+                                 &fuzz_bound_sel, &fuzz_crash_sel, fuzz_input, mmio_rules,
+                                 mmio_sel, &n_mmio_rules, &caches, &quantum, &fuzz_ti)) {
+            rc = 2;
+            goto out_world;
+        }
+    } else if (uam_world_nmachines(w) > 1) {
         wo.console_plain = console_plain;
         wo.have_image = image != NULL;
         wo.board_name = board_name;
@@ -3726,7 +3908,10 @@ static int run_main(int argc, char **argv, const ext_set *es)
         rc = 2;
         goto out_world;
     }
-    uam_machine *m = uam_world_machine(w, 0);
+    uam_machine *m = uam_world_machine(w, fuzz_ti);
+    /* The image symbols are looked up in: the machine under test's on a fuzz run of a board
+     * of several machines (--image MACHINE=PATH). */
+    const char *sym_image = fuzz_world ? uam_board_config_image(&cfg, uam_machine_name(m)) : image;
     if (unknown_stop) {
         /* Not one of the machine's devices: no snapshot state, and the runner frees it. */
         if (!(su = calloc(1, sizeof(*su)))) {
@@ -3844,7 +4029,7 @@ static int run_main(int argc, char **argv, const ext_set *es)
     } else if (have_entry) {
         uam_machine_reset(m, entry);
     }
-    if (!resolve_syms(&syms, image, NULL)) {
+    if (!resolve_syms(&syms, sym_image, NULL)) {
         goto out_world;
     }
     /* The --on rules, before a snapshot is loaded: it may hold their counts. */
@@ -3855,8 +4040,8 @@ static int run_main(int argc, char **argv, const ext_set *es)
             fprintf(stderr, "uam-run: out of memory\n");
         else
             uam_rules_arm_later(rules);   /* access rules: as the machine maps memory then */
-        if (ok && image)
-            uam_rules_set_symbols(rules, rule_symbol, (void *)image);
+        if (ok && sym_image)
+            uam_rules_set_symbols(rules, rule_symbol, (void *)sym_image);
         for (unsigned i = 0; ok && i < n_rule_args; i++) {
             if (rule_args[i].file) {
                 ok = uam_rules_add_file(rules, rule_args[i].text, rerr, sizeof(rerr)) == UAM_OK;
@@ -3899,10 +4084,26 @@ static int run_main(int argc, char **argv, const ext_set *es)
             g_bt.on = true;
             g_bt.mask = ~uam_isa_pc_state_bits(uam_hart_isa(frames_at.hart ? frames_at.hart
                                                             : uam_machine_default_hart(m)));
-            g_bt.tab = image ? uam_elf_symtab(image) : NULL;
+            g_bt.tab = sym_image ? uam_elf_symtab(sym_image) : NULL;
         }
     }
-    if (load_snap) {
+    if (load_snap && fuzz_world) {
+        /* --fuzz-snapshot of a board of several machines: the world's begin snapshot */
+        uam_world_snapshot *ws = NULL;
+        st = uam_world_snapshot_load(load_snap, &ws);
+        if (st == UAM_OK)
+            st = uam_world_snapshot_restore(w, ws);
+        if (ws) {
+            uam_world_snapshot_forget(w, ws);
+            uam_world_snapshot_free(ws);
+        }
+        if (st != UAM_OK) {
+            fprintf(stderr, "uam-run: cannot resume from snapshot %s: %s\n", load_snap,
+                    uam_snapshot_error());
+            goto out_world;
+        }
+        fprintf(stderr, "uam-run: resumed the world from %s\n", load_snap);
+    } else if (load_snap) {
         uam_snapshot *snap;
         st = uam_snapshot_load(load_snap, &snap);
         if (st == UAM_OK) {
@@ -3969,12 +4170,20 @@ static int run_main(int argc, char **argv, const ext_set *es)
     if (rt.flags & RT_LINK)
         for (unsigned k = 0; k < n_link_nodes; k++)
             uam_link_node_set_tap(link_nodes[k], rtrace_link, &rt);
-    uam_machine_set_verify(m, verify);
-    uam_machine_set_optimize(m, optimize);
-    uam_machine_set_chain(m, chain);
-    if (use_jit && !uam_machine_set_jit(m, true))
-        fprintf(stderr, "uam-run: the JIT is unavailable on this host; using the interpreter\n");
-    uam_machine_set_max_block(m, block_insns);   /* 0: the default */
+    /* Every machine's (a fuzz run of a board of several: the others run too). */
+    for (unsigned k = 0; k < uam_world_nmachines(w); k++) {
+        uam_machine *mk = uam_world_machine(w, k);
+        if (mk != m && !fuzz_world)
+            continue;
+        uam_machine_set_verify(mk, verify);
+        uam_machine_set_optimize(mk, optimize);
+        uam_machine_set_chain(mk, chain);
+        if (use_jit && !uam_machine_set_jit(mk, true) && mk == m)
+            fprintf(stderr, "uam-run: the JIT is unavailable on this host; using the interpreter\n");
+        uam_machine_set_max_block(mk, block_insns);   /* 0: the default */
+        if (mk != m)
+            uam_machine_set_max_stall(mk, max_stall);
+    }
     if (stats && !fuzzing && uam_machine_count_helpers(m, true) != UAM_OK) {
         fprintf(stderr, "uam-run: out of memory\n");
         rc = 2;
@@ -4069,7 +4278,7 @@ static int run_main(int argc, char **argv, const ext_set *es)
     }
     uam_runner_setup xs = { .m = m, .have_image = image != NULL, .image = info,
                             .have_raw_base = have_raw_base, .raw_base = raw_base,
-                            .image_path = image, .cov_blocks = cov_blocks,
+                            .image_path = sym_image, .cov_blocks = cov_blocks,
                             /* 16.9: no hart named, the first stands for the fuzz target */
                             .hart = fz.hart ? fz.hart : uam_machine_default_hart(m),
                             .map_size_option = cov_map_size_given ? (uint32_t)cov_map_size : 0 };
@@ -4582,6 +4791,7 @@ out_host:
     free_kept();
     free_machs();
     free(syms.r);
+    syms = (sym_refs){ 0 };
     free(log_hits);   /* after the machine: the log hooks counted into it */
     free(rule_args);
     free(su);         /* after the machine: it was the bus's unmapped device */

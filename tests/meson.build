@@ -705,6 +705,12 @@ if have_rv
   test('world-fuzz', executable('test_world_fuzz', 'unit/test_world_fuzz.c',
       'boards/test_boards.c', 'boards/heap_hooks.c', dependencies: core_dep),
     args: [fw_rv['fuzzpair-a'], fw_rv['fuzzpair-b']], suite: 'world', kwargs: std)
+  # ... and uam-run's (tests/world/world-fuzz.sh): replays, --fuzz-snapshot, a campaign of
+  # the brain that must find the bug the two machines reach together, refusals, a board of one.
+  test('world-fuzz-run', sh,
+    args: [files('world/world-fuzz.sh'), uam_test_run, fw_rv['fuzzpair-a'], fw_rv['fuzzpair-b'],
+           fw_rv['fuzztarget']],
+    suite: 'world', kwargs: std)
   # A gdb stub per machine (tests/world/world-gdb-check.py): pair-test and, with a MIPS
   # toolchain, rv32-mips-pair-test.
   test('world-gdb', python,
