@@ -1040,7 +1040,7 @@ static void client_lines(uam_monitor *mon, client *cl)
 {
     while (!cl->waiting_stop && !cl->waiting_io && !(cl->kind == CL_SCRIPT && cl->failed)
            && !mon->quit) {
-        char *nl = memchr(cl->buf, '\n', cl->len);
+        char *nl = cl->len ? memchr(cl->buf, '\n', cl->len) : NULL;   /* (buf NULL: none yet) */
         size_t n;
         if (nl) {
             n = (size_t)(nl - cl->buf);

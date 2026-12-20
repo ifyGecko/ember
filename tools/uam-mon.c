@@ -249,6 +249,7 @@ int main(int argc, char **argv)
         in_len -= used;
         fflush(stdout);
     }
+    free(in);
     close(fd);
     return rc;
 }
