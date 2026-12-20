@@ -70,6 +70,39 @@
  *                           tests/firmware/fuzzpair.c as TARGET). Prints execs, execs_s and
  *                           the machines restored and kept
  *
+ * Step 9's shapes (REDESIGN 22.11 and 22.12), each run under a RUNNER: `turn` (the
+ * default: the turn runner, the twin every threaded figure is set against) or
+ * `threads[=K][,group=TICKS]` (the threaded runner of 22.8 with K workers, 0 or none the
+ * default, and machines joined by an edge below TICKS in one thread group). The threaded
+ * runner is not built until step 9's T3: such a run prints
+ *   wbench: SHAPE ARGS RUNNER not built
+ * and exits 3 (tools/xbench.sh --threads shows "not built" for it). A run prints time= (wall)
+ * and cpu= (the processor time of every thread of the process: what a crossing event costs
+ * in thread time, 22.11) beside insns=. Busy machines run the
+ * busy loop above; the others a loop of five that adds a RAM word their device folds what
+ * arrives into (its value and its tick), so every arrival's time reaches the guest:
+ *
+ *   wbench tbusy N L T [RUNNER]     N machines on one broadcast bus of the world's hub, a
+ *                                   port of latency L ticks each, T ticks (= instructions)
+ *                                   each (exactn's world)
+ *   wbench tapart N T [RUNNER]      N machines with no link, T ticks each; N = 1 is a world of
+ *                                   one machine
+ *   wbench tbeacon N L P T [RUNNER] N machines of the folding loop on one broadcast bus,
+ *                                   latency L ticks; each one's device sends its guest's word
+ *                                   every P ticks (0: never, the baseline), which reaches
+ *                                   every other machine; T ticks each; prints events (the
+ *                                   messages delivered) and digest (of every guest's word)
+ *   wbench twire N L P T [RUNNER]   N machines of the folding loop in a ring of cross wires
+ *                                   (machine i's line to machine i + 1's, latency L ticks),
+ *                                   each changing its line every P ticks (0: never); events
+ *                                   and digest likewise
+ *   wbench tsmoke                   every one of these, small, on the turn runner: the
+ *                                   instructions each asks for, events where there are
+ *                                   some, the same digest on the interpreter and the JIT and
+ *                                   when run again, and the threaded runner answering "not
+ *                                   built" (T3 turns that into the twins' equality); the
+ *                                   unit suite's world-threads-shapes test
+ *
  *   wbench smoke            sixteen machines in one world under the turn runner, on the
  *                           interpreter and the JIT, each run twice: on one bus of the
  *                           world's hub (exact time, the only time between machines of one
@@ -145,6 +178,13 @@ static double now_s(void)
 {
     struct timespec t;
     clock_gettime(CLOCK_MONOTONIC, &t);
+    return (double)t.tv_sec + (double)t.tv_nsec * 1e-9;
+}
+
+static double cpu_s(void)
+{
+    struct timespec t;
+    clock_gettime(CLOCK_PROCESS_CPUTIME_ID, &t);
     return (double)t.tv_sec + (double)t.tv_nsec * 1e-9;
 }
 
@@ -787,12 +827,306 @@ static int fuzz(const char *mode, const char *target, const char *peer, unsigned
     return 0;
 }
 
+/* ---- step 9: the threaded runner's shapes (REDESIGN 22.11, 22.12) ------------------- */
+
+/* The runner a shape runs under. */
+typedef struct runner_spec {
+    bool     threads;       /* the threaded runner (22.8); else the turn runner */
+    unsigned workers;       /* threads=K: 0, the default */
+    uint64_t group_ticks;   /* group=TICKS: 0, windows only */
+} runner_spec;
+
+static bool runner_parse(const char *s, runner_spec *r)
+{
+    *r = (runner_spec){ 0 };
+    if (!strcmp(s, "turn"))
+        return true;
+    if (strncmp(s, "threads", 7))
+        return false;
+    r->threads = true;
+    s += 7;
+    if (*s == '=') {
+        char *end;
+        r->workers = (unsigned)strtoul(s + 1, &end, 0);
+        s = end;
+    }
+    if (!strncmp(s, ",group=", 7)) {
+        char *end;
+        r->group_ticks = strtoull(s + 7, &end, 0);
+        s = end;
+    }
+    return !*s;
+}
+
+/* Place the runner before sealing; false: the runner is not built. The turn runner is the
+ * world's own (placed by sealing when none is). The threaded runner comes with T3:
+ * uam_world_add_threaded_runner(w, "runner", &(uam_threaded_runner_config){ .threads =
+ * r->workers, .group_below = r->group_ticks * 1000 }). */
+static bool runner_place(uam_world *w, const runner_spec *r)
+{
+    (void)w;
+    return !r->threads;
+}
+
+typedef enum { T_BUSY, T_APART, T_BEACON, T_WIRE } tkind;
+
+/* What one run of a shape gave. */
+typedef struct tresult {
+    bool     built;          /* false: its runner is not built */
+    double   secs, cpu;      /* wall time; the process's processor time (every thread's) */
+    uint64_t insns, events, digest;
+} tresult;
+
+/* The device of tbeacon and twire: every `period` ticks it sends its guest's word on its
+ * port, or changes its line; what arrives (a message's word, a change's level) it folds,
+ * with the tick it arrived at, into the RAM word its guest adds into its loop. */
+#define T_WORD 0x8000u   /* the guest's word (sw s2) */
+#define T_FOLD 0x8100u   /* what arrived, folded */
+
+typedef struct tdev {
+    uam_device     dev;
+    uam_machine   *m;
+    uam_clock     *clock;
+    uam_space     *space;
+    uam_link_port *port;
+    uam_signal     out;
+    uam_timer      t;
+    uint64_t       period, got;
+    uint32_t       fold;
+} tdev;
+
+static void tdev_take(tdev *d, uint32_t v)
+{
+    d->got++;
+    d->fold = (d->fold * 0x9E3779B1u) ^ (v + (uint32_t)uam_clock_now(d->clock));
+    uam_space_write(d->space, T_FOLD, 4, 0, d->fold);
+}
+
+static void tdev_tick(void *ctx)
+{
+    tdev *d = ctx;
+    if (d->port) {
+        uint64_t v = 0;
+        uam_space_read(d->space, T_WORD, 4, 0, &v);
+        const uint8_t f[4] = { (uint8_t)v, (uint8_t)(v >> 8), (uint8_t)(v >> 16), (uint8_t)(v >> 24) };
+        uam_link_send(d->port, 0, 0, UAM_LINK_DATA, f, sizeof(f));
+    } else {
+        uam_signal_set(&d->out, !d->out.level);
+    }
+    uam_clock_arm(d->clock, &d->t, uam_clock_now(d->clock) + d->period);
+}
+
+static void tdev_rx(void *ctx, const uam_link_msg *msg)
+{
+    uint32_t v = 0;
+    memcpy(&v, msg->data, msg->len < 4 ? msg->len : 4);
+    tdev_take(ctx, v);
+}
+
+static void tdev_in(void *ctx, unsigned input, int level)
+{
+    (void)input;
+    tdev *d = ctx;
+    if (uam_world_sealed(uam_machine_world(d->m)))   /* sealing hands the input its level */
+        tdev_take(d, (uint32_t)level + 1);
+}
+
+static void tdev_reset(uam_brick *brick, uam_reset_kind kind)
+{
+    (void)kind;
+    tdev *d = UAM_CONTAINER_OF(uam_device_of(brick), tdev, dev);
+    if (d->period)
+        uam_clock_arm(d->clock, &d->t, uam_clock_now(d->clock) + d->period);
+}
+
+static void tdev_destroy(uam_brick *brick)
+{
+    tdev *d = UAM_CONTAINER_OF(uam_device_of(brick), tdev, dev);
+    uam_clock_cancel(d->clock, &d->t);
+}
+
+static const uam_device_ops tdev_ops = {
+    .brick = { .kind = UAM_KIND_DEVICE, .type = "wbench-fold", .flags = UAM_BRICK_STATELESS,
+               .reset = tdev_reset, .destroy = tdev_destroy },
+};
+
+/* lui s1,0x8; loop: lw t1,0x100(s1); add s2,s2,t1; addi t0,t0,1; sw s2,0(s1); j loop:
+ * five instructions, every one of RAM, adding what arrived. */
+static void put_fold_loop(uam_machine *m)
+{
+    const uint32_t p[] = { rv_lui(S1, T_WORD), rv_i(0x03, 2, T1, S1, T_FOLD - T_WORD),
+                           rv_add(S2, S2, T1), rv_i(0x13, 0, T0, T0, 1), rv_s(S2, S1, 0),
+                           rv_j(-16) };
+    put_code(m, p, 6);
+}
+
+/* One run of a shape: n machines, latency `lat` ticks, period `period` ticks, `t` ticks
+ * each, under runner r, on the JIT or the interpreter. */
+static tresult tshape(tkind kind, unsigned n, uint64_t lat, uint64_t period, uint64_t t,
+                      const runner_spec *r, bool jit)
+{
+    const uint64_t ghz = 1000000000u;
+    tresult res = { .built = true };
+    if (n < 1 || n > 64 || (kind != T_APART && n < 2))
+        die("between 1 (tapart) or 2 and 64 machines");
+    uam_world *w = uam_world_new();
+    if (!runner_place(w, r)) {
+        uam_world_free(w);
+        res.built = false;
+        return res;
+    }
+    uam_machine *ms[64];
+    tdev *ds[64] = { 0 };
+    for (unsigned i = 0; i < n; i++) {
+        char name[8];
+        snprintf(name, sizeof(name), "m%u", i);
+        ms[i] = mk(w, name, 1, kind == T_BUSY, lat, ghz);
+        if (kind != T_BEACON && kind != T_WIRE)
+            continue;
+        tdev *d = ds[i] = uam_device_new(ms[i], "fold", sizeof(*d), &tdev_ops);
+        if (!d)
+            die("cannot make a device");
+        d->m = ms[i];
+        d->clock = uam_machine_clock(ms[i]);
+        d->space = uam_machine_space(ms[i]);
+        d->period = period;
+        uam_timer_init(&d->t, tdev_tick, d);
+        if (kind == T_BEACON) {
+            if (!(d->port = uam_machine_add_link_port(ms[i], "net", "wire", lat * 1000)))
+                die("cannot add a link port");
+            uam_link_port_set_frontend(d->port, beacon_can, tdev_rx, NULL, d);
+        } else {
+            uam_signal_init(&d->out);
+            uam_line_out(&d->dev.brick, "out", &d->out);
+            uam_line_in(&d->dev.brick, "in", tdev_in, d, 0);
+        }
+    }
+    for (unsigned i = 0; kind == T_WIRE && i < n; i++) {
+        char out[32], in[32];
+        snprintf(out, sizeof(out), "m%u/fold:out", i);
+        snprintf(in, sizeof(in), "m%u/fold:in", (i + 1) % n);
+        if (uam_wire_cross_named(w, out, in, lat * 1000) != UAM_OK)
+            die("cannot draw a cross wire");
+    }
+    seal(w);
+    for (unsigned i = 0; i < n; i++) {
+        if (kind == T_BUSY || kind == T_APART)
+            put_loop(ms[i]);
+        else
+            put_fold_loop(ms[i]);
+        uam_machine_set_jit(ms[i], jit);
+    }
+    double t0 = now_s(), c0 = cpu_s();
+    if (uam_world_run(w, t * 1000))
+        die("the world ended before its bound");
+    res.secs = now_s() - t0;
+    res.cpu = cpu_s() - c0;
+    res.digest = UINT64_C(0xCBF29CE484222325);
+    for (unsigned i = 0; i < n; i++) {
+        uint64_t word = 0;
+        uam_space_read(uam_machine_space(ms[i]), T_WORD, 4, 0, &word);
+        res.insns += uam_machine_icount(ms[i]);
+        res.events += ds[i] ? ds[i]->got : 0;
+        res.digest = fnv(fnv(res.digest, word), uam_machine_icount(ms[i]));
+    }
+    uam_world_free(w);
+    return res;
+}
+
+static int tsmoke(void)
+{
+    static const struct { tkind kind; const char *name; unsigned n; uint64_t lat, period; bool events; } shapes[] = {
+        { T_BUSY, "tbusy", 4, 1024, 0, false },     { T_BUSY, "tbusy", 2, 4096, 0, false },
+        { T_APART, "tapart", 1, 0, 0, false },      { T_APART, "tapart", 3, 0, 0, false },
+        { T_BEACON, "tbeacon", 4, 1024, 1000, true }, { T_BEACON, "tbeacon", 3, 1024, 0, false },
+        { T_WIRE, "twire", 4, 1024, 1000, true },   { T_WIRE, "twire", 3, 1024, 0, false },
+    };
+    const uint64_t t = 2000000;
+    const runner_spec turn = { 0 }, thr = { .threads = true };
+    int bad = 0;
+    for (unsigned i = 0; i < sizeof(shapes) / sizeof(shapes[0]); i++) {
+        tresult a = tshape(shapes[i].kind, shapes[i].n, shapes[i].lat, shapes[i].period, t, &turn, false);
+        tresult b = tshape(shapes[i].kind, shapes[i].n, shapes[i].lat, shapes[i].period, t, &turn, true);
+        tresult c = tshape(shapes[i].kind, shapes[i].n, shapes[i].lat, shapes[i].period, t, &turn, true);
+        tresult d = tshape(shapes[i].kind, shapes[i].n, shapes[i].lat, shapes[i].period, t, &thr, true);
+        bool ok = a.insns == shapes[i].n * t && b.insns == a.insns && c.insns == a.insns
+                  && a.digest == b.digest && b.digest == c.digest && a.events == b.events
+                  && b.events == c.events && (a.events > 0) == shapes[i].events && !d.built;
+        printf("tsmoke: %s %u %llu %llu %llu insns=%llu events=%llu digest=%016llx "
+               "threads=%s%s\n", shapes[i].name, shapes[i].n, (unsigned long long)shapes[i].lat,
+               (unsigned long long)shapes[i].period, (unsigned long long)t,
+               (unsigned long long)a.insns, (unsigned long long)a.events,
+               (unsigned long long)a.digest, d.built ? "built" : "not built", ok ? "" : " WRONG");
+        bad |= !ok;
+    }
+    printf("tsmoke: %s\n", bad ? "FAIL" : "PASS");
+    return bad;
+}
+
+/* tbusy N L T, tapart N T, tbeacon N L P T, twire N L P T, each [RUNNER]. */
+static int tmain(int argc, char **argv)
+{
+    const char *shape = argv[1];
+    tkind kind;
+    int nargs;
+    if (!strcmp(shape, "tbusy"))
+        kind = T_BUSY, nargs = 3;
+    else if (!strcmp(shape, "tapart"))
+        kind = T_APART, nargs = 2;
+    else if (!strcmp(shape, "tbeacon"))
+        kind = T_BEACON, nargs = 4;
+    else if (!strcmp(shape, "twire"))
+        kind = T_WIRE, nargs = 4;
+    else
+        return -1;
+    if (argc < 2 + nargs || argc > 3 + nargs) {
+        fprintf(stderr, "usage: wbench %s %s [RUNNER] (see tests/bench/wbench.c)\n", shape,
+                nargs == 2 ? "N T" : nargs == 3 ? "N L T" : "N L P T");
+        return 2;
+    }
+    uint64_t a[4] = { 0 };
+    for (int i = 0; i < nargs; i++)
+        a[i] = strtoull(argv[2 + i], NULL, 0);
+    runner_spec r;
+    const char *rs = argc > 2 + nargs ? argv[2 + nargs] : "turn";
+    if (!runner_parse(rs, &r)) {
+        fprintf(stderr, "wbench: runner %s: turn or threads[=K][,group=TICKS]\n", rs);
+        return 2;
+    }
+    const unsigned n = (unsigned)a[0];
+    const uint64_t lat = kind == T_APART ? 0 : a[1];
+    const uint64_t period = kind == T_BEACON || kind == T_WIRE ? a[2] : 0;
+    const uint64_t t = a[nargs - 1];
+    tresult res = tshape(kind, n, lat, period, t, &r, true);
+    printf("wbench: %s", shape);
+    for (int i = 2; i < 2 + nargs; i++)
+        printf(" %s", argv[i]);
+    printf(" %s", rs);
+    if (!res.built) {
+        printf(" not built\n");
+        return 3;
+    }
+    printf(" time=%.6f cpu=%.6f insns=%llu", res.secs, res.cpu, (unsigned long long)res.insns);
+    if (kind == T_BEACON || kind == T_WIRE)
+        printf(" events=%llu digest=%016llx", (unsigned long long)res.events,
+               (unsigned long long)res.digest);
+    printf("\n");
+    return 0;
+}
+
 /* ---- the timed shapes ------------------------------------------------------------ */
 
 int main(int argc, char **argv)
 {
     if (argc >= 2 && !strcmp(argv[1], "smoke"))
         return smoke();
+    if (argc >= 2 && !strcmp(argv[1], "tsmoke"))
+        return tsmoke();
+    if (argc >= 2 && argv[1][0] == 't') {
+        int rc = tmain(argc, argv);
+        if (rc >= 0)
+            return rc;
+    }
     if (argc >= 6 && !strcmp(argv[1], "wsnap"))
         return wsnap((unsigned)strtoul(argv[2], NULL, 0), strtoull(argv[3], NULL, 0),
                      (unsigned)strtoul(argv[4], NULL, 0), atoi(argv[5]) != 0);

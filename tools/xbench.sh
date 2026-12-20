@@ -6,6 +6,7 @@
 #   tools/xbench.sh --float [--interp] [--rounds N] [--copies N] [--ref UAM_RUN] [--run UAM_RUN]
 #                   [--out DIR] [--variants LIST]
 #   tools/xbench.sh --world [--copies N] [--wbench WBENCH] [--run UAM_RUN] [--out DIR]
+#   tools/xbench.sh --threads [--copies N] [--wbench WBENCH] [--run UAM_RUN]
 #
 # Builds tests/bench (a meson project; rounds and the kernel passed through), runs each guest build on its
 # reference board with --jit (--interp: the interpreter) under tools/jitbench.sh, and
@@ -73,6 +74,23 @@
 # world snapshot rows take and restore a world of four machines, apart and on one bus,
 # against the same machines each in a world of its own. Takes about a minute.
 #
+# --threads measures step 9's bars (REDESIGN 22.11): wbench's threaded shapes (tbusy, tapart,
+# tbeacon, twire; 22.12), each run under the turn runner (the twin) and under the threaded
+# runner, the two interleaved, --copies times each (default 5), not pinned (threads need
+# processors), 50 M ticks a machine (20 M for messages and cross wires, the study's counts);
+# and the determinism tester's reference (build/tests/dtester check, 22.10). Prints a line
+# naming the host's processors and one tab-separated row per bar of 22.11, and rows that have
+# no bar:
+#
+#   figure bar turn study threads ratio verdict
+#
+# turn is the turn runner's figure measured now (ms, or ns for a crossing event, s for the
+# tester), study the sizing study's turn-runner column (its message rows the prototype's
+# sequential runner), threads the threaded runner's, ratio turn / threads (the speed-up), and
+# verdict pass or miss against the bar. Until step 9's T3 builds the threaded runner its runs
+# answer "not built" and so do threads, ratio and verdict; nothing fails. On a host of fewer
+# processors than the study's six cores the multi-machine bars are read as the same ratios.
+#
 # --check is the quick correctness run of `meson test --suite bench`: 2 rounds, one run
 # each, with the interpreter and with the JIT (the operating-system workload too, in 64
 # rounds).
@@ -94,7 +112,7 @@ set -eu
 
 here=$(cd "$(dirname "$0")/.." && pwd)
 runs=5 mode=--jit rounds= os_rounds= only= per_kernel=0 times=0 check=0 os=0 run=$here/build/uam-run
-float=0 copies= ref= world=0 wbench=
+float=0 copies= ref= world=0 wbench= threads=0
 base=$here/build/firmware-bench
 variants=
 while [ $# -gt 0 ]; do
@@ -113,6 +131,7 @@ while [ $# -gt 0 ]; do
     --variants) variants=$2; shift 2;;
     --float) float=1; shift;;
     --world) world=1; shift;;
+    --threads) threads=1; shift;;
     --wbench) wbench=$2; shift 2;;
     --copies) copies=$2; shift 2;;
     --ref) ref=$2; shift 2;;
@@ -424,6 +443,145 @@ world_shapes() {
         }' "$tmp/out"
 }
 
+# threads_shapes: the --threads table (see above).
+threads_shapes() {
+    [ -n "$wbench" ] || wbench=$(dirname "$run")/tests/wbench
+    [ -x "$wbench" ] || { echo "xbench.sh: no world bench $wbench (--wbench)" >&2; exit 2; }
+    dtester=$(dirname "$wbench")/dtester
+    T=50000000 TM=20000000
+    # key<TAB>runner<TAB>wbench's arguments; every copy runs every line, the turn runner's
+    # twin first
+    : > "$tmp/shapes"
+    shape() { printf '%s\t%s\t%s\n' "$1" "$2" "$3" >> "$tmp/shapes"; }
+    both() { shape "$1" turn "$2"; shape "$1" "${3:-threads}" "$2"; }
+    for v in "2 4096" "2 1024" "4 4096" "8 4096" "8 1024" "16 4096"; do
+        both "busy $v" "tbusy $v $T"
+    done
+    shape "busy 4 1024" turn "tbusy 4 1024 $T"
+    shape "group 4 1024" "threads,group=2048" "tbusy 4 1024 $T"
+    shape "worker 4 1024" "threads=1" "tbusy 4 1024 $T"
+    both "apart 8" "tapart 8 $T"
+    both "apart 1" "tapart 1 $T"
+    for p in 1000 0; do
+        both "beacon 8 1024 $p" "tbeacon 8 1024 $p $TM"
+        both "wire 8 1024 $p" "twire 8 1024 $p $TM"
+    done
+    : > "$tmp/out"
+    tab=$(printf '\t')
+    i=1
+    while [ $i -le "$copies" ]; do
+        while IFS=$tab read -r key runner args; do
+            rc=0
+            # shellcheck disable=SC2086
+            line=$("$wbench" $args "$runner" </dev/null 2>"$tmp/err") || rc=$?
+            case $rc in
+            0) printf '%s\t%s\t%s\n' "$key" "$runner" "${line#wbench: }" >> "$tmp/out";;
+            3) printf '%s\t%s\tnotbuilt=1\n' "$key" "$runner" >> "$tmp/out";;
+            *) echo "xbench.sh: wbench $args $runner failed:" >&2; cat "$tmp/err" >&2; exit 1;;
+            esac
+        done < "$tmp/shapes"
+        i=$((i + 1))
+    done
+    # The tester's reference: stable over repeated runs and cuts, and how long its check takes.
+    tester=-
+    if [ -x "$dtester" ]; then
+        t0=$(date +%s.%N)
+        if "$dtester" check >"$tmp/dt" 2>&1; then tester=stable; else tester=UNSTABLE; fi
+        t1=$(date +%s.%N)
+        tester_s=$(echo "$t1 $t0" | awk '{ printf "%.2f", $1 - $2 }')
+    fi
+    printf 'host: %s processors\n' "$(getconf _NPROCESSORS_ONLN 2>/dev/null || echo '?')"
+    awk -F'\t' -v T=$T -v TM=$TM -v tester="$tester" -v tester_s="${tester_s:-}" '
+        { key = $1 SUBSEP $2; if (!(key in cnt)) cnt[key] = 0
+          c = ++cnt[key]; nf = split($3, f, " ")
+          for (i = 1; i <= nf; i++)
+              if ((e = index(f[i], "=")) > 0) v[key, substr(f[i], 1, e - 1), c] = substr(f[i], e + 1) }
+        # the median of a field over the copies of key under runner r (-1: none or not built)
+        function med(k, r, name,    key, m, i, j, t, a) {
+            key = k SUBSEP r; m = cnt[key]
+            if (!m || !((key, name, 1) in v)) return -1
+            for (i = 1; i <= m; i++) a[i] = v[key, name, i] + 0
+            for (i = 2; i <= m; i++) {
+                t = a[i]
+                for (j = i - 1; j >= 1 && a[j] > t; j--) a[j + 1] = a[j]
+                a[j + 1] = t
+            }
+            return m % 2 ? a[(m + 1) / 2] : (a[m / 2] + a[m / 2 + 1]) / 2
+        }
+        function built(k, r) { return !((k SUBSEP r, "notbuilt", 1) in v) }
+        function ms(k, r) { return built(k, r) ? med(k, r, "time") * 1e3 : -1 }
+        # ns of processor time per event: the shape with events less its twin without
+        function ev_ns(k, k0, r,    e) {
+            if (!built(k, r) || !built(k0, r)) return -1
+            e = med(k, r, "events")
+            return e > 0 ? (med(k, r, "cpu") - med(k0, r, "cpu")) * 1e9 / e : -1
+        }
+        function fmt(x, p) { return x < 0 ? "not built" : sprintf("%." p "f", x) }
+        # a figure: the turn runner'"'"'s, the study'"'"'s, the threaded runner'"'"'s; the ratio
+        # turn / threads (dir ">") or the threaded figure itself (dir "<") against the bar
+        function row(name, bar, turn, p, study, thr, dir, ratio_p,    ratio, verdict) {
+            ratio = "-"
+            verdict = thr < 0 ? "not built" : "-"
+            if (thr >= 0 && dir == ">") {
+                ratio = sprintf("%." ratio_p "f", turn / thr)
+                verdict = bar == "-" ? "-" : turn / thr >= bar + 0 ? "pass" : "miss"
+            } else if (thr >= 0 && dir == "<") {
+                verdict = bar == "-" ? "-" : thr <= bar + 0 ? "pass" : "miss"
+            }
+            printf "%s\t%s\t%s\t%s\t%s\t%s\t%s\n", name, bar, turn < 0 ? "-" : sprintf("%." p "f", turn),
+                study, fmt(thr, p), ratio, verdict
+        }
+        END {
+            # every copy ran what it asks: the instructions, and the same events and digest
+            ok = 1
+            for (key in cnt) {
+                split(key, kr, SUBSEP)
+                if (!built(kr[1], kr[2])) continue
+                split(kr[1], f, " ")
+                want = (f[1] == "beacon" || f[1] == "wire" ? TM : T) * f[2]
+                if (f[1] == "group" || f[1] == "worker") want = T * f[2]
+                for (c = 1; c <= cnt[key]; c++)
+                    if (v[key, "insns", c] != want || v[key, "events", c] != v[key, "events", 1] \
+                        || v[key, "digest", c] != v[key, "digest", 1]) ok = 0
+            }
+            printf "figure\tbar\tturn\tstudy\tthreads\tratio\tverdict\n"
+            printf "%s\t%s\t%s\t%s\t%s\t%s\t%s\n", "digests at every pause point, every tester world and seed",
+                "equal, 0 late", tester, "equal in 320 runs, 0 late", "not built", "-", "not built"
+            row("two busy machines, lookahead 4096 (ms)", "1.6", ms("busy 2 4096", "turn"), 1, "20.1", ms("busy 2 4096", "threads"), ">", 2)
+            row("two busy machines, lookahead 1024 (ms)", "1.25", ms("busy 2 1024", "turn"), 1, "22.2", ms("busy 2 1024", "threads"), ">", 2)
+            row("four busy machines, lookahead 4096 (ms)", "2.8", ms("busy 4 4096", "turn"), 1, "40.9", ms("busy 4 4096", "threads"), ">", 2)
+            row("eight busy machines, lookahead 4096 (ms)", "4.5", ms("busy 8 4096", "turn"), 1, "84.0", ms("busy 8 4096", "threads"), ">", 2)
+            row("eight busy machines, lookahead 1024 (ms)", "2.5", ms("busy 8 1024", "turn"), 1, "99.2", ms("busy 8 1024", "threads"), ">", 2)
+            row("sixteen busy machines, lookahead 4096, default workers (ms)", "3.0", ms("busy 16 4096", "turn"), 1, "173.3",
+                ms("busy 16 4096", "threads"), ">", 2)
+            one = ms("apart 1", "turn")
+            row("eight machines with no link, against eight times one machine (ms)", "6.0", one < 0 ? -1 : 8 * one, 1, "78.4",
+                ms("apart 8", "threads"), ">", 2)
+            row("a world in one thread group, against the turn runner (ms)", "0.97", ms("busy 4 1024", "turn"), 1, "45.6",
+                ms("group 4 1024", "threads,group=2048"), ">", 3)
+            row("a world on one worker, against the turn runner (ms)", "0.97", ms("busy 4 1024", "turn"), 1, "45.6",
+                ms("worker 4 1024", "threads=1"), ">", 3)
+            row("a world of one machine, against the turn runner (ms)", "0.99", one, 2, "9.8", ms("apart 1", "threads"), ">", 3)
+            row("a crossing event, thread time (ns; turn: a message in a turn)", "150",
+                ev_ns("beacon 8 1024 1000", "beacon 8 1024 0", "turn"), 1, "89 to 125 (prototype)",
+                ev_ns("beacon 8 1024 1000", "beacon 8 1024 0", "threads"), "<", 2)
+            row("eight machines, a message each every 1000 ticks, lookahead 1024 (ms)", "4.0", ms("beacon 8 1024 1000", "turn"), 1,
+                "176.6 (prototype)", ms("beacon 8 1024 1000", "threads"), ">", 2)
+            printf "%s\t%s\t%s\t%s\t%s\t%s\t%s\n", "the tester'"'"'s short mode in meson test (s; turn: the reference check)",
+                "15", tester_s == "" ? "-" : tester_s, "30 for 320 runs (prototype)", "not built", "-", "not built"
+            # no bar
+            row("eight machines with no link, the turn runner (ms)", "-", ms("apart 8", "turn"), 1, "78.4", ms("apart 8", "threads"), ">", 2)
+            row("eight machines, the folding loop without messages (ms)", "-", ms("beacon 8 1024 0", "turn"), 1, "-",
+                ms("beacon 8 1024 0", "threads"), ">", 2)
+            row("eight machines in a ring of cross wires, a change each every 1000 ticks (ms)", "-", ms("wire 8 1024 1000", "turn"), 1, "-",
+                ms("wire 8 1024 1000", "threads"), ">", 2)
+            row("a cross-wire change, thread time (ns; turn: in a turn)", "-",
+                ev_ns("wire 8 1024 1000", "wire 8 1024 0", "turn"), 1, "48 (step 8, a turn)",
+                ev_ns("wire 8 1024 1000", "wire 8 1024 0", "threads"), "<", 2)
+            if (!ok) print "xbench.sh: a copy ran other instructions, events or digests than another (WRONG)"
+        }' "$tmp/out"
+}
+
 # float_kernels: the --float table (see above).
 float_kernels() {
     pin=
@@ -489,7 +647,10 @@ float_kernels() {
 
 # Row columns: 1 board, then jitbench's (2 label, 4 time_s, 5 MIPS,
 # 6 host_insn_per_guest, 7 translate_s, 13 guest_insns), 14 ok.
-if [ $world = 1 ]; then
+if [ $threads = 1 ]; then
+    copies=${copies:-5}
+    threads_shapes
+elif [ $world = 1 ]; then
     copies=${copies:-5}
     world_shapes
 elif [ $float = 1 ]; then
