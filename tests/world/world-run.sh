@@ -86,8 +86,8 @@ refuse r1 "^uam-run: --trace: board 'pair-test' has several machines: name one .
 refuse r2 "^uam-run: --break: board 'pair-test' has no machine 'c' \(its machines: a, b\)" --break main,machine=c
 refuse r3 "^uam-run: bad --trace 'exc,hart=a/hart0,machine=b': it names two machines, b and a" -t exc,hart=a/hart0,machine=b
 refuse r4 "^uam-run: --max-insns: not on a board of several machines .*--max-time TIME" -n 1000
-refuse r5 "^uam-run: --gdb: not on a board of several machines \(board 'pair-test': a, b\)" --gdb 1
-refuse r6 "^uam-run: --monitor: not on a board of several machines" --monitor "unix:$T/mon"
+refuse r5 "^uam-run: --gdb 1: MACHINE/PORT on a board of several machines \(board 'pair-test': a, b\)" --gdb 1
+refuse r6 "^uam-run: --monitor-script: not on a board of several machines" --monitor-script "$T/none"
 refuse r7 "^uam-run: --cov-blocks: not on a board of several machines" --cov-blocks
 refuse r8 "^uam-run: --link: not on a board of several machines" --link p0=none
 refuse r9 "^uam-run: --console SPEC: not on a board of several machines .*--console MACHINE/SPEC" --console null

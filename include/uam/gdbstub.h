@@ -30,7 +30,9 @@
 #ifndef UAM_GDBSTUB_H
 #define UAM_GDBSTUB_H
 
+#include "uam/host.h"
 #include "uam/machine.h"
+#include "uam/world.h"
 
 typedef struct uam_gdb uam_gdb;
 
@@ -50,7 +52,26 @@ uam_status      uam_gdb_listen(uam_gdb *g, const char *port);
 uam_stop_reason uam_gdb_serve(uam_gdb *g, uint64_t max_insns);
 /* Serve n stubs of one machine (at most 16) together, as above. */
 uam_stop_reason uam_gdb_serve_all(uam_gdb *const *g, unsigned n, uint64_t max_insns);
+/*
+ * Serve n stubs (at most 16) of the machines of world w together (REDESIGN 21.6), each on
+ * its own port; the world runs through its runner (uam_world_run, ending at the first stop:
+ * UAM_WORLD_END_FIRST) with the host loop h attached. All-stop: the world runs while every
+ * stub still taking part has a client that let it go on (continue or step); a breakpoint,
+ * watchpoint or guard of any machine, or a client's Ctrl-C, stops the world between two
+ * turns (the machines behind the stopped one run up to its time first), and every client
+ * hears a stop: the one concerned its own (T05 swbreak, watch; T02 for its Ctrl-C), the
+ * others signal 0 (T00) at their thread. A step runs the world until the stepping thread's
+ * machine has retired an instruction of that thread, the other machines taking their turns
+ * as in any run (exact time; uam_world_step). A detach lets its machine go (the stub takes
+ * no part); a kill ends the run for all (the others hear X09). A machine that stops for
+ * good (a halt, an exit) ends the run: every client hears W with its status. A stop inside
+ * a catch-up of a remote window's owner is shown, and the next resume ends the session.
+ * The stubs' client sockets are watched through h while the world runs.
+ */
+uam_stop_reason uam_gdb_serve_world(uam_world *w, uam_host *h, uam_gdb *const *g, unsigned n);
 void            uam_gdb_destroy(uam_gdb *g);
+/* The machine whose harts the stub serves. */
+uam_machine    *uam_gdb_machine(const uam_gdb *g);
 /* gdb's "monitor CMD" (qRcmd): fn gets CMD and returns the text to show (malloc'd, the
  * stub frees it; NULL: nothing). Without one, gdb hears the packet is not supported.
  * uam-run hands it to the monitor (uam_monitor_execute). */

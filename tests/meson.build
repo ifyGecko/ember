@@ -691,6 +691,19 @@ if have_rv
     args: [files('world/world-input.sh'), uam_test_run, fw_rv['echotest'],
            fw_rv['consoletest']],
     suite: 'world', kwargs: std)
+  # One monitor over pair-test (tests/world/world-monitor-check.py): machine parts, all-stop
+  # at a breakpoint, step, a world snapshot saved and loaded from the monitor, stops while
+  # a machine waits and while every machine waits for host input.
+  test('world-monitor', python,
+    args: [files('world/world-monitor-check.py'), uam_test_run, fw_rv['pairtest-a'],
+           fw_rv['pairtest-b'], fw_rv['echotest'], fw_rv['consoletest']],
+    suite: 'world', kwargs: std)
+  # A gdb stub per machine (tests/world/world-gdb-check.py): pair-test and, with a MIPS
+  # toolchain, rv32-mips-pair-test.
+  test('world-gdb', python,
+    args: [files('world/world-gdb-check.py'), uam_test_run, fw_rv['pairtest-a'],
+           fw_rv['pairtest-b'], have_mips ? fw_mips['pairtest'] : '-'],
+    suite: 'world', kwargs: std)
 endif
 
 # ... and its traces (--trace exc/blocks/mmio/sysreg/irq/console/dma, --history,

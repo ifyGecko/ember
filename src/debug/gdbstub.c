@@ -27,6 +27,8 @@
 #include "uam/debug.h"
 #include "uam/gdbstub.h"
 #include "uam/guard.h"
+#include "uam/host.h"
+#include "uam/world.h"
 
 #define PKT_MAX   0x4000u
 #define MAX_BP    64u
@@ -71,6 +73,7 @@ struct uam_gdb {
     uint64_t     step_from;
     unsigned     polls;          /* slices stepped since the last look for a Ctrl-C */
     bool         gone;           /* the client detached or went away: it holds nothing */
+    uam_world   *world;          /* served with a world's other stubs (uam_gdb_serve_world) */
     char         pkt[PKT_MAX];
     char         out[PKT_MAX];
 };
@@ -808,7 +811,8 @@ static uam_stop_reason wait_clients(uam_gdb *const *gs, unsigned n)
     if (poll(pf, k, timeout) < 0) {
         if (errno != EINTR)
             return UAM_STOP_ERROR;
-        if (uam_machine_stop_pending(gs[0]->m))
+        if (uam_machine_stop_pending(gs[0]->m)
+            || (gs[0]->world && uam_world_stop_pending(gs[0]->world, NULL)))
             return UAM_STOP_REQUEST;   /* a signal asked the run to end */
     }
     for (unsigned j = 0; j < k; j++) {
@@ -843,6 +847,8 @@ static uam_stop_reason wait_clients(uam_gdb *const *gs, unsigned n)
                 clear_points(gs[i]);
             }
             uam_machine_set_stop_status(g->m, 130);
+            if (g->world)
+                uam_world_stop(g->world, 130);
             return UAM_STOP_REQUEST;
         case ACT_DETACH:
             let_go(g);
@@ -922,6 +928,210 @@ uam_stop_reason uam_gdb_serve_all(uam_gdb *const *gs, unsigned n, uint64_t max_i
                 ended |= tell(gs[i], why);
         if (ended)
             return why;
+    }
+}
+
+
+/* ---- a world of several machines (REDESIGN 21.6) --------------------------------- */
+
+/* A Ctrl-C from a client while the world runs (the host loop saw its socket readable): the
+ * world stops between two turns. */
+static void world_client_readable(void *ctx, int fd)
+{
+    (void)fd;
+    uam_gdb *g = ctx;
+    if (g->resumed && !g->interrupted && ctrl_c_pending(g)) {
+        g->interrupted = true;
+        g->stop_cpu = g->cur;
+        uam_world_stop(g->world, 0);
+    }
+}
+
+static int machine_index(uam_world *w, const uam_machine *m)
+{
+    for (unsigned k = 0; k < uam_world_nmachines(w); k++)
+        if (uam_world_machine(w, k) == m)
+            return (int)k;
+    return -1;
+}
+
+/* g's client hears that the world stopped for another machine's stop, or another client's
+ * (all-stop): signal 0, its own thread. */
+static void tell_other(uam_gdb *g)
+{
+    char th[32], buf[64];
+    g->stop_cpu = g->cur;
+    snprintf(buf, sizeof(buf), "T00%s", thread_field(g, th, sizeof(th)));
+    put_packet(g, buf);
+    g->resumed = false;
+}
+
+/* The world's run is over: every client hears how (the exit status of the run's end, or
+ * the stop of the machine that ended it). */
+static uam_stop_reason world_over(uam_gdb *const *gs, unsigned n, uam_stop_reason why,
+                                  int64_t status)
+{
+    for (unsigned i = 0; i < n; i++) {
+        uam_gdb *g = gs[i];
+        if (g->gone || g->fd < 0)
+            continue;
+        char buf[8];
+        snprintf(buf, sizeof(buf), "W%02x", (unsigned)(status & 0xFF));
+        put_packet(g, buf);
+        g->resumed = false;
+    }
+    return why;
+}
+
+uam_stop_reason uam_gdb_serve_world(uam_world *w, uam_host *h, uam_gdb *const *gs, unsigned n)
+{
+    if (!n || n > 16 || !w || !h)
+        return UAM_STOP_ERROR;
+    for (unsigned i = 0; i < n; i++) {
+        gs[i]->end_icount = UINT64_MAX;
+        gs[i]->resumed = gs[i]->gone = false;
+        gs[i]->world = w;
+    }
+    uam_world_set_end(w, UAM_WORLD_END_FIRST);
+    bool over = false;   /* the run ended for good: the next resume ends the session */
+    uam_stop_reason over_why = UAM_STOP_NONE;
+    int64_t over_status = 0;
+    for (;;) {
+        bool any = false, all = true;
+        uam_gdb *stepping = NULL;
+        for (unsigned i = 0; i < n; i++) {
+            if (gs[i]->gone)
+                continue;
+            any = true;
+            all &= gs[i]->fd >= 0 && gs[i]->resumed;
+            if (gs[i]->step && !stepping)
+                stepping = gs[i];
+        }
+        if (!any && !over) {   /* every client let go: the world runs to its end */
+            uam_world_run(w, UAM_LINK_NEVER);
+            return UAM_STOP_NONE;
+        }
+        if (!any)
+            return over_why;
+        if (!all) {
+            uam_stop_reason why = wait_clients(gs, n);
+            if (why != UAM_STOP_NONE) {
+                if (!uam_world_stop_pending(w, NULL))
+                    uam_world_stop(w, 130);
+                uam_world_run(w, UAM_LINK_NEVER);   /* returns at once, stopped */
+                return why;
+            }
+            continue;
+        }
+        if (over)
+            return world_over(gs, n, over_why, over_status);
+
+        /* Every client let it go: the world runs (or steps), its clients' sockets watched
+         * for a Ctrl-C between blocks and while every machine waits for host input. */
+        for (unsigned i = 0; i < n; i++)
+            if (!gs[i]->gone && gs[i]->fd >= 0)
+                uam_host_add_fd(h, gs[i]->fd, world_client_readable, gs[i]);
+        bool stepped = false;
+        if (stepping) {
+            const int k = machine_index(w, stepping->m);
+            const uam_hart *sh = uam_machine_hart(stepping->m, stepping->cur);
+            while (k >= 0 && uam_world_step(w, (unsigned)k, 1, &stepped)
+                   && uam_hart_icount(sh) == stepping->step_from)
+                ;
+        } else {
+            uam_world_run(w, UAM_LINK_NEVER);
+        }
+        for (unsigned i = 0; i < n; i++)
+            if (!gs[i]->gone && gs[i]->fd >= 0)
+                uam_host_remove_fd(h, gs[i]->fd);
+
+        int64_t status = 0;
+        if (uam_world_stopped(w, &status)) {
+            uam_gdb *by = NULL;
+            for (unsigned i = 0; i < n && !by; i++)
+                if (!gs[i]->gone && gs[i]->interrupted)
+                    by = gs[i];
+            if (!by)   /* a signal, or the run's end asked for from outside */
+                return world_over(gs, n, UAM_STOP_REQUEST, status);
+            tell(by, UAM_STOP_DEBUG);   /* the client concerned first, then the others */
+            for (unsigned i = 0; i < n; i++)
+                if (!gs[i]->gone && gs[i]->resumed)
+                    tell_other(gs[i]);
+            continue;
+        }
+        if (stepped) {   /* the step is done: its client hears it, the others all-stop */
+            tell(stepping, UAM_STOP_INSN_LIMIT);
+            for (unsigned i = 0; i < n; i++)
+                if (!gs[i]->gone && gs[i]->resumed)
+                    tell_other(gs[i]);
+            continue;
+        }
+        /* The first machine that stopped: a breakpoint, watchpoint or guard of a stub of it
+         * stops the world (the machines behind it ran up to its time) and it takes part again
+         * when the world goes on; any other stop ends the run. */
+        const int first = uam_world_ended_by(w);
+        const bool caught = uam_world_caught_stop(w) >= 0;
+        uam_gdb *by = NULL;
+        uam_stop_reason why = first >= 0 ? uam_world_reason(w, (unsigned)first)
+                                         : UAM_STOP_DEADLOCK;
+        if (first >= 0) {
+            uam_machine *fm = uam_world_machine(w, (unsigned)first);
+            for (unsigned i = 0; i < n && !by; i++)
+                if (!gs[i]->gone && gs[i]->m == fm && (gs[i]->bp_hit || gs[i]->watch_hit))
+                    by = gs[i];
+            if (why == UAM_STOP_GUARD && uam_machine_guard_last_hit(fm))
+                for (unsigned i = 0; i < n && !by; i++)
+                    if (!gs[i]->gone && gs[i]->m == fm
+                        && own(gs[i], uam_machine_guard_last_hit(fm)->cpu))
+                        by = gs[i];
+            if (why == UAM_STOP_REQUEST && by && by->watch_hit) {
+                uam_machine_cancel_stop(fm);
+                why = UAM_STOP_DEBUG;
+            }
+            if (by && caught) {
+                /* inside a catch-up of a remote window's owner: the reader's access saw it
+                 * short of the access's time; the stop is shown, the run is over */
+                uam_log(UAM_LOG_WARN, "gdb", "%s stopped inside a catch-up (a remote window's "
+                        "access of another machine): the world's run has ended, going on ends "
+                        "the session", uam_machine_name(fm));
+                over = true;
+                over_why = why;
+            } else if (by) {
+                /* the other machines' debugger stops of this run go on with it */
+                for (unsigned k = 0; k < uam_world_nmachines(w); k++) {
+                    uam_machine *km = uam_world_machine(w, k);
+                    uam_stop_reason kr = uam_world_reason(w, k);
+                    bool claimed = (int)k == first;
+                    for (unsigned i = 0; i < n && !claimed; i++)
+                        claimed = !gs[i]->gone && gs[i]->m == km
+                                  && (gs[i]->bp_hit || gs[i]->watch_hit
+                                      || kr == UAM_STOP_GUARD);
+                    if (!claimed || kr == UAM_STOP_NONE)
+                        continue;
+                    if (kr == UAM_STOP_REQUEST)
+                        uam_machine_cancel_stop(km);
+                    uam_world_resume(w, k);
+                }
+            }
+        }
+        if (!by && first >= 0 && (why == UAM_STOP_REQUEST || why == UAM_STOP_HALT))
+            return world_over(gs, n, why,
+                              uam_machine_stop_status(uam_world_machine(w, (unsigned)first)));
+        if (!by && first >= 0) {   /* a fault, an error, a time limit: shown, the run is over */
+            over = true;
+            over_why = why;
+            over_status = uam_machine_stop_status(uam_world_machine(w, (unsigned)first));
+        }
+        /* The client concerned first (the stub of the stop, else those of the machine that
+         * stopped, else every one when none did), then the others. */
+        uam_machine *fm = first >= 0 ? uam_world_machine(w, (unsigned)first) : NULL;
+        for (unsigned i = 0; i < n; i++)
+            if (!gs[i]->gone && gs[i]->resumed
+                && (gs[i] == by || (!by && (!fm || gs[i]->m == fm))))
+                tell(gs[i], why);
+        for (unsigned i = 0; i < n; i++)
+            if (!gs[i]->gone && gs[i]->resumed)
+                tell_other(gs[i]);
     }
 }
 
@@ -1077,6 +1287,11 @@ uam_status uam_gdb_listen(uam_gdb *g, const char *port)
     g->fd = c;
     uam_log(UAM_LOG_WARN, "gdb", "gdb connected");
     return UAM_OK;
+}
+
+uam_machine *uam_gdb_machine(const uam_gdb *g)
+{
+    return g ? g->m : NULL;
 }
 
 void uam_gdb_destroy(uam_gdb *g)

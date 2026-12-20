@@ -19,6 +19,8 @@
 #include "uam/machine.h"
 #include "uam/monitor.h"
 #include "uam/name.h"
+#include "uam/snapshot.h"
+#include "uam/world.h"
 #include "monitor_int.h"
 
 #ifndef MSG_NOSIGNAL
@@ -120,6 +122,22 @@ struct uam_monitor {
     struct timed { uint64_t at; char *line; } *timed;
     size_t             n_timed, next_timed;
     client            *timed_cl;      /* runs them: a script client that lives on (its hart) */
+    /* A world of several machines (uam_monitor_create_world, REDESIGN 21.6): the world's
+     * monitor has a machine's monitor per machine (sub[0] is itself, for the first), which
+     * runs the commands acting in that machine; the clients, the ways in and run control are
+     * the world's monitor's alone (a machine's has `top`). */
+    uam_world         *world;
+    uam_monitor      **sub;
+    unsigned           n_sub;
+    uam_monitor       *top;
+    int                w_step;        /* the machine a "step" is of (-1: none) */
+    uint64_t           w_step_n;
+    bool               w_runfor;
+    uint64_t           w_runfor_end;  /* world time */
+    int                w_at;          /* the machine the last stop or end was of (-1) */
+    bool               w_caught;      /* the run ended at a stop inside a catch-up */
+    struct wsnap { char *name; uam_world_snapshot *ws; } *w_snaps;
+    unsigned           n_w_snaps;
 };
 
 /* uam_monitor_offer_command: offered per machine (uam_machine_monitor_offers), before a
@@ -411,6 +429,8 @@ static void ev_send(client *c, const event *e)
 
 static void ev_broadcast(uam_monitor *mon, const event *e)
 {
+    if (mon->top)
+        mon = mon->top;   /* a machine's monitor in a world's: the world's clients */
     for (unsigned i = 0; i < MAX_CLIENTS; i++) {
         client *c = mon->cl[i];
         if (!c || c->kind == CL_SCRIPT || (c->kind == CL_CONSOLE && !c->active))
@@ -670,6 +690,8 @@ static void client_free(uam_monitor *mon, client *c);
 
 static client *by_serial(uam_monitor *mon, unsigned serial)
 {
+    if (mon->top)
+        mon = mon->top;
     for (unsigned i = 0; i < MAX_CLIENTS; i++)
         if (mon->cl[i] && mon->cl[i]->serial == serial)
             return mon->cl[i];
@@ -696,7 +718,7 @@ void mon_answer_io(uam_monitor *mon, unsigned serial, const char *error, ...)
     c->waiting_io = false;
     reply_send(c, c->stop_id, &call);
     call_free(&call);
-    client_lines(mon, c);
+    client_lines(mon->top ? mon->top : mon, c);
     if (c->kind == CL_STDIO && c->in_fd < 0 && !c->waiting_stop && !c->waiting_io)
         c->dead = true;   /* its input ended and all is answered: freed at the tick */
 }
@@ -749,6 +771,10 @@ static bool reachable(const uam_monitor *mon)
 
 void mon_revive(uam_monitor *mon, const char *why)
 {
+    if (mon->top) {   /* a machine of a world: the world's monitor is stopped already */
+        uam_machine_cancel_stop(mon->m);
+        return;
+    }
     mon->state = ST_STOPPED;
     mon->stop_why = why;
     uam_machine_cancel_stop(mon->m);
@@ -929,6 +955,8 @@ static const char *harts_list(uam_machine *m, char *buf, size_t n)
     return buf;
 }
 
+static bool world_dispatch(uam_monitor *mon, client *cl, const char *id, const char *p);
+
 static void run_line(uam_monitor *mon, client *cl, char *line)
 {
     char *p = line;
@@ -955,6 +983,8 @@ static void run_line(uam_monitor *mon, client *cl, char *line)
         if (!*p)
             return;
     }
+    if (mon->n_sub > 1 && world_dispatch(mon, cl, id, p))
+        return;   /* run by a machine's monitor, or refused */
 
     uam_monitor_call call = { .mon = mon, .cl = cl };
     char scratch_list[512];
@@ -1075,6 +1105,8 @@ static client *client_new(uam_monitor *mon, client_kind kind, int in_fd, int out
         c->serial = ++mon->next_serial;
         mon->cl[i] = c;
         mon_io_client_new(mon, c->serial);
+        for (unsigned k = 1; k < mon->n_sub; k++)
+            mon_io_client_new(mon->sub[k], c->serial);
         return c;
     }
     return NULL;
@@ -1083,6 +1115,8 @@ static client *client_new(uam_monitor *mon, client_kind kind, int in_fd, int out
 static void client_free(uam_monitor *mon, client *c)
 {
     mon_io_client_gone(mon, c->serial);
+    for (unsigned k = 1; k < mon->n_sub; k++)
+        mon_io_client_gone(mon->sub[k], c->serial);
     for (unsigned i = 0; i < MAX_CLIENTS; i++)
         if (mon->cl[i] == c)
             mon->cl[i] = NULL;
@@ -1836,6 +1870,16 @@ void uam_monitor_destroy(uam_monitor *mon)
 {
     if (!mon)
         return;
+    for (unsigned k = 1; k < mon->n_sub; k++)
+        uam_monitor_destroy(mon->sub[k]);
+    free(mon->sub);
+    mon->sub = NULL;
+    mon->n_sub = 0;
+    for (unsigned i = 0; i < mon->n_w_snaps; i++) {
+        free(mon->w_snaps[i].name);
+        uam_world_snapshot_free(mon->w_snaps[i].ws);
+    }
+    free(mon->w_snaps);
     clear_targets(mon);
     uam_host_remove_tick(mon->h, mon->tick);
     mon_instr_free(mon);
@@ -2065,8 +2109,838 @@ static bool run_timed(uam_monitor *mon)
     return ran;
 }
 
+/* ---- a world of several machines (REDESIGN 21.6) ------------------------------------ */
+
+/* The machine of a world's monitor named `name` (its index), or -1. */
+static int world_machine(const uam_monitor *mon, const char *name, size_t len)
+{
+    for (unsigned k = 0; k < mon->n_sub; k++) {
+        const char *mn = uam_machine_name(mon->sub[k]->m);
+        if (mn && strlen(mn) == len && !strncmp(mn, name, len))
+            return (int)k;
+    }
+    return -1;
+}
+
+static int hart_machine(const uam_monitor *mon, uam_hart *h)
+{
+    for (unsigned k = 0; h && k < mon->n_sub; k++)
+        if (uam_brick_machine(uam_hart_brick(h)) == mon->sub[k]->m)
+            return (int)k;
+    return -1;
+}
+
+static const char *machines_list(const uam_monitor *mon, char *buf, size_t n)
+{
+    size_t at = 0;
+    buf[0] = 0;
+    for (unsigned k = 0; k < mon->n_sub && at < n; k++)
+        at += (size_t)snprintf(buf + at, n - at, "%s%s", k ? ", " : "",
+                               uam_machine_name(mon->sub[k]->m));
+    return buf;
+}
+
+/* The commands of the world's monitor itself: run control, the world's snapshots, the hart
+ * a client looks at. Every other command acts in one machine. */
+static bool world_own(const char *name)
+{
+    static const char *const own[] = { "help", "status", "stop", "cont", "wait", "quit", "json",
+                                       "step", "until", "run-for", "hart", "snap" };
+    for (size_t i = 0; i < UAM_ARRAY_LEN(own); i++)
+        if (!strcmp(name, own[i]))
+            return true;
+    return false;
+}
+
+/* Commands whose first argument may be MACHINE/NAME: those that resolve it in the machine
+ * themselves, and (strip) those whose names are the machine's own ways in and out. */
+static bool first_named(const char *cmd, bool *strip)
+{
+    static const char *const keep[] = { "bricks", "dev", "lines", "ports", "irq", "reset" };
+    static const char *const cut[] = { "send", "expect", "tap", "input" };
+    *strip = false;
+    for (size_t i = 0; i < UAM_ARRAY_LEN(keep); i++)
+        if (!strcmp(cmd, keep[i]))
+            return true;
+    for (size_t i = 0; i < UAM_ARRAY_LEN(cut); i++)
+        if (!strcmp(cmd, cut[i]))
+            return *strip = true;
+    return false;
+}
+
+/* A machine named in `a` by a selector "hart=MACHINE/..." or "space=MACHINE/..." (on its
+ * own, or an item of a comma list): its index, -1 none, -2 a name that is no machine. */
+static int named_in(const uam_monitor *mon, const char *a)
+{
+    int found = -1;
+    for (const char *q = a; q && *q; q = strchr(q, ',') ? strchr(q, ',') + 1 : NULL) {
+        size_t skip = !strncmp(q, "hart=", 5) ? 5 : !strncmp(q, "space=", 6) ? 6 : 0;
+        if (!skip)
+            continue;
+        const char *nm = q + skip, *sl = strchr(nm, '/'), *cm = strchr(nm, ',');
+        if (!sl || (cm && cm < sl))
+            continue;
+        int k = world_machine(mon, nm, (size_t)(sl - nm));
+        if (k < 0)
+            return -2;
+        if (found >= 0 && found != k)
+            return -3;
+        found = k;
+    }
+    return found;
+}
+
+/*
+ * A line on a world's monitor: the world's own commands run here (false); any other acts in
+ * one machine, which its arguments name (hart=MACHINE/HART, space=MACHINE/SPACE, or a first
+ * argument MACHINE/NAME of the commands that take one), else the hart the client selected
+ * ("hart MACHINE/HART"), and is run by that machine's monitor (true). Naming none is
+ * refused, with the machines.
+ */
+static bool world_dispatch(uam_monitor *mon, client *cl, const char *id, const char *p)
+{
+    uam_monitor_call call = { .mon = mon, .cl = cl };
+    char *scratch = malloc(strlen(p) + 1), *why = NULL;
+    if (!scratch || !split_args(&call, p, scratch, &why) || world_own(call.argv[0])) {
+        free(scratch);
+        call_free(&call);
+        return false;   /* run_line says what is wrong, or runs it */
+    }
+    int k = -1;
+    char list[400], *line = NULL;
+    const char *err = NULL;
+    for (int i = 1; i < call.argc && !err; i++) {
+        int got = named_in(mon, call.argv[i]);
+        if (got == -2)
+            err = "names no machine of the world";
+        else if (got == -3 || (got >= 0 && k >= 0 && got != k))
+            err = "names two machines: a command acts in one";
+        else if (got >= 0)
+            k = got;
+    }
+    bool strip = false;
+    size_t cut_at = 0, cut_len = 0;
+    if (!err && call.argc > 1 && first_named(call.argv[0], &strip)) {
+        const char *a = call.argv[1], *sl = strchr(a, '/');
+        int got = sl && sl != a ? world_machine(mon, a, (size_t)(sl - a)) : -1;
+        if (got >= 0 && k >= 0 && got != k)
+            err = "names two machines: a command acts in one";
+        else if (got >= 0) {
+            k = got;
+            if (strip) {
+                cut_at = (size_t)(call.rest[1] - p);
+                cut_len = (size_t)(sl - a) + 1;
+            }
+        }
+    }
+    if (!err && k < 0)
+        k = hart_machine(mon, cl->hart);
+    if (!err && k < 0)
+        err = NULL, k = -4;
+    if (!err && k >= 0 && mon->state == ST_ENDED && !strcmp(call.argv[0], "reset"))
+        err = "the world's run has ended (snap load brings it back)";
+    if (err || k < 0) {
+        uam_monitor_call fail = { .mon = mon, .cl = cl };
+        if (err)
+            uam_monitor_fail(&fail, "%s: %s (machines: %s)", call.argv[0], err,
+                             machines_list(mon, list, sizeof(list)));
+        else
+            uam_monitor_fail(&fail, "%s: name the machine it acts in: hart=MACHINE/HART, "
+                             "space=MACHINE/SPACE, MACHINE/NAME, or select a hart first (hart "
+                             "MACHINE/HART); machines: %s", call.argv[0],
+                             machines_list(mon, list, sizeof(list)));
+        mon->last_failed = true;
+        reply_send(cl, id, &fail);
+        if (cl->kind == CL_SCRIPT && !cl->failed) {
+            cl->failed = true;
+            snprintf(cl->fail_why, sizeof(cl->fail_why), "%s: %s", call.argv[0], fail.error);
+        }
+        call_free(&fail);
+        free(scratch);
+        call_free(&call);
+        return true;
+    }
+    free(scratch);
+    call_free(&call);
+    if (k == 0)
+        return false;   /* the first machine's commands are this monitor's own */
+    /* "#ID " again, and the line with MACHINE/ taken off where the command wants its own
+     * name */
+    const size_t n = strlen(p);
+    line = malloc(strlen(id) + n + 4);
+    if (!line)
+        return false;
+    size_t at = 0;
+    if (*id)
+        at = (size_t)sprintf(line, "#%s ", id);
+    memcpy(line + at, p, cut_len ? cut_at : n);
+    at += cut_len ? cut_at : n;
+    if (cut_len) {
+        memcpy(line + at, p + cut_at + cut_len, n - cut_at - cut_len);
+        at += n - cut_at - cut_len;
+    }
+    line[at] = 0;
+    uam_monitor *sub = mon->sub[k];
+    sub->state = mon->state;
+    sub->stop_why = mon->stop_why;
+    sub->end_why = mon->end_why;
+    sub->served = mon->served;
+    /* the client's hart, where it is of that machine */
+    uam_hart *had = cl->hart;
+    if (hart_machine(mon, had) != k)
+        cl->hart = NULL;
+    run_line(sub, cl, line);
+    if (cl->hart == NULL)
+        cl->hart = had;
+    mon->last_failed = sub->last_failed;
+    free(line);
+    return true;
+}
+
+static uam_monitor *world_m(uam_monitor *mon, int k)
+{
+    return k >= 0 && (unsigned)k < mon->n_sub ? mon->sub[k] : NULL;
+}
+
+/* A stop's or an end's fields: which machine, its pc, and the world's time. */
+static void world_where_fields(uam_monitor_call *c, uam_monitor *mon)
+{
+    uam_monitor *at = world_m(mon, mon->w_at);
+    if (at) {
+        uam_monitor_field(c, "machine", "%s", uam_machine_name(at->m));
+        uam_monitor_field(c, "pc", "0x%llx", (unsigned long long)cur_cpu(at)->pc);
+        uam_monitor_field(c, "icount", "%llu", (unsigned long long)uam_machine_icount(at->m));
+    }
+    uam_monitor_field(c, "time", "%llu", (unsigned long long)uam_world_time(mon->world));
+}
+
+static void world_ev_where(uam_monitor *mon, event *e)
+{
+    uam_monitor *at = world_m(mon, mon->w_at);
+    if (at) {
+        ev_add(e, "machine", "%s", uam_machine_name(at->m));
+        if (uam_machine_nharts(at->m) > 1)
+            ev_add(e, "hart", "%s", hart_name(cur_hart(at)));
+        ev_add(e, "pc", "0x%llx", (unsigned long long)cur_cpu(at)->pc);
+        ev_add(e, "icount", "%llu", (unsigned long long)uam_machine_icount(at->m));
+    }
+    ev_add(e, "time", "%llu", (unsigned long long)uam_world_time(mon->world));
+}
+
+static void wcmd_status(uam_monitor_call *c, void *ctx)
+{
+    uam_monitor *mon = ctx;
+    uam_monitor_field(c, "state", "%s", mon->state == ST_RUNNING ? "running"
+                                        : mon->state == ST_STOPPED ? "stopped" : "ended");
+    if (mon->state == ST_STOPPED)
+        uam_monitor_field(c, "reason", "%s", mon->stop_why);
+    if (mon->state == ST_ENDED) {
+        uam_monitor_field(c, "reason", "%s", uam_stop_reason_str(mon->end_why));
+        uam_monitor_field(c, "status", "%lld", (long long)mon->end_status);
+        if (mon->w_caught)
+            uam_monitor_field(c, "caught", "yes");
+    }
+    if (mon->state != ST_RUNNING && world_m(mon, mon->w_at))
+        uam_monitor_field(c, "machine", "%s", uam_machine_name(mon->sub[mon->w_at]->m));
+    const char *board = uam_machine_board_name(mon->m);
+    uam_monitor_field(c, "board", "%s", board ? board : "?");
+    uam_monitor_field(c, "time", "%llu", (unsigned long long)uam_world_time(mon->world));
+    char names[400];
+    uam_monitor_field(c, "machines", "%s", machines_list(mon, names, sizeof(names)));
+    for (unsigned k = 0; k < mon->n_sub; k++) {
+        uam_machine *m = mon->sub[k]->m;
+        uam_stop_reason r = uam_world_reason(mon->world, k);
+        bool waiting = true;
+        for (unsigned i = 0; i < uam_machine_nharts(m); i++)
+            waiting &= uam_hart_waiting(uam_machine_hart(m, i));
+        uam_monitor_print(c, "%s time=%llu icount=%llu%s%s", uam_machine_name(m),
+                          (unsigned long long)uam_machine_world_time(m),
+                          (unsigned long long)uam_machine_icount(m),
+                          r != UAM_STOP_NONE ? " stopped " : waiting ? " waiting" : "",
+                          r != UAM_STOP_NONE ? uam_stop_reason_str(r) : "");
+        for (unsigned i = 0; i < uam_machine_nharts(m); i++) {
+            uam_hart *h = uam_machine_hart(m, i);
+            uam_monitor_print(c, "  %s/%s pc=0x%llx icount=%llu%s", uam_machine_name(m),
+                              hart_name(h), (unsigned long long)uam_hart_pc(h),
+                              (unsigned long long)uam_hart_icount(h),
+                              uam_hart_waiting(h) ? " waiting" : "");
+        }
+    }
+}
+
+static void wcmd_stop(uam_monitor_call *c, void *ctx)
+{
+    uam_monitor *mon = ctx;
+    if (mon->state == ST_ENDED) {
+        uam_monitor_fail(c, "the run has ended (%s)", uam_stop_reason_str(mon->end_why));
+        return;
+    }
+    if (mon->state == ST_STOPPED) {
+        mon->autostart = false;
+        uam_monitor_field(c, "state", "stopped");
+        return;
+    }
+    if (!mon->in_run) {
+        mon->state = ST_STOPPED;
+        mon->stop_why = "monitor";
+        uam_monitor_field(c, "state", "stopped");
+        return;
+    }
+    /* Between two turns: the turn running now ends (the machine does not count as stopped),
+     * a wait for host input returns. */
+    if (!mon->stop_wanted) {
+        mon->stop_wanted = true;
+        uam_world_stop(mon->world, 0);
+    }
+    c->cl->waiting_stop = true;
+    c->cl->wait_ok_at_end = false;
+    c->deferred = true;
+}
+
+static void wcmd_cont(uam_monitor_call *c, void *ctx)
+{
+    uam_monitor *mon = ctx;
+    if (mon->state == ST_ENDED) {
+        uam_monitor_fail(c, "the run has ended (%s)%s", uam_stop_reason_str(mon->end_why),
+                         mon->w_caught ? ", at a stop inside a catch-up: going on is not sound "
+                         "from there" : "");
+        return;
+    }
+    mon->state = ST_RUNNING;
+    mon->stop_wanted = false;
+    uam_monitor_field(c, "state", "running");
+}
+
+static void wcmd_wait(uam_monitor_call *c, void *ctx)
+{
+    uam_monitor *mon = ctx;
+    if (mon->state != ST_RUNNING) {
+        uam_monitor_field(c, "state", "%s", mon->state == ST_ENDED ? "ended" : "stopped");
+        uam_monitor_field(c, "reason", "%s", mon->state == ST_ENDED
+                          ? uam_stop_reason_str(mon->end_why) : mon->stop_why);
+        world_where_fields(c, mon);
+        return;
+    }
+    if (c->cl->kind == CL_SCRIPT) {
+        uam_monitor_fail(c, "wait: not in a script (the world has not started)");
+        return;
+    }
+    c->cl->waiting_stop = true;
+    c->cl->wait_ok_at_end = true;
+    c->deferred = true;
+}
+
+static void wcmd_quit(uam_monitor_call *c, void *ctx)
+{
+    uam_monitor *mon = ctx;
+    long code = 0;
+    if (c->argc > 1) {
+        char *end;
+        code = strtol(c->argv[1], &end, 0);
+        if (*end || code < 0 || code > 123) {
+            uam_monitor_fail(c, "quit: the exit status is 0 to 123");
+            return;
+        }
+        mon->quit_has_code = true;
+    }
+    mon->quit = true;
+    mon->quit_code = code;
+    if (mon->in_run)
+        uam_world_stop(mon->world, code);
+}
+
+static bool world_begin_targeted(uam_monitor_call *c, uam_monitor *mon)
+{
+    if (mon->state != ST_STOPPED) {
+        uam_monitor_fail(c, "%s: the world %s", c->argv[0],
+                         mon->state == ST_ENDED ? "has ended" : "is running (stop it first)");
+        return false;
+    }
+    if (c->cl->kind == CL_SCRIPT) {
+        uam_monitor_fail(c, "%s: not in a script (the world has not started)", c->argv[0]);
+        return false;
+    }
+    if (mon->w_step >= 0 || mon->w_runfor) {
+        uam_monitor_fail(c, "%s: another client's step is under way", c->argv[0]);
+        return false;
+    }
+    return true;
+}
+
+static void wcmd_step(uam_monitor_call *c, void *ctx)
+{
+    uam_monitor *mon = ctx;
+    uint64_t n = 1;
+    int k = -1;
+    char list[400];
+    int kept = 1;
+    for (int i = 1; i < c->argc; i++) {
+        if (!strncmp(c->argv[i], "hart=", 5)) {
+            const char *nm = c->argv[i] + 5, *sl = strchr(nm, '/');
+            if (!sl || (k = world_machine(mon, nm, (size_t)(sl - nm))) < 0) {
+                uam_monitor_fail(c, "step: hart=MACHINE/HART (machines: %s)",
+                                 machines_list(mon, list, sizeof(list)));
+                return;
+            }
+            continue;
+        }
+        c->argv[kept++] = c->argv[i];
+    }
+    c->argc = kept;
+    if (c->argc > 2 || (c->argc == 2 && (!parse_u64(c->argv[1], &n) || !n))) {
+        uam_monitor_fail(c, "step: N is a count of instructions, at least 1");
+        return;
+    }
+    if (k < 0)
+        k = hart_machine(mon, c->cl->hart);
+    if (k < 0) {
+        uam_monitor_fail(c, "step: name the machine: step [N] hart=MACHINE/HART, or select a "
+                         "hart first (hart MACHINE/HART); machines: %s",
+                         machines_list(mon, list, sizeof(list)));
+        return;
+    }
+    if (!world_begin_targeted(c, mon))
+        return;
+    mon->w_step = k;
+    mon->w_step_n = n;
+    go_targeted(c, mon);
+}
+
+static void wcmd_until(uam_monitor_call *c, void *ctx)
+{
+    (void)ctx;
+    uam_monitor_fail(c, "until: not on a board of several machines (break add PC "
+                     "hart=MACHINE/HART, then cont)");
+}
+
+static void wcmd_run_for(uam_monitor_call *c, void *ctx)
+{
+    uam_monitor *mon = ctx;
+    uint64_t t;
+    if (c->argc != 2 || !parse_u64(c->argv[1], &t) || !t) {
+        uam_monitor_fail(c, "run-for: TIME, world time (picoseconds; status: time)");
+        return;
+    }
+    if (!world_begin_targeted(c, mon))
+        return;
+    uint64_t now = uam_world_time(mon->world);
+    mon->w_runfor_end = t < UAM_LINK_NEVER - now ? now + t : UAM_LINK_NEVER - 1;
+    mon->w_runfor = true;
+    go_targeted(c, mon);
+}
+
+static void wcmd_hart(uam_monitor_call *c, void *ctx)
+{
+    uam_monitor *mon = ctx;
+    char list[400];
+    if (c->argc > 2) {
+        uam_monitor_fail(c, "hart [MACHINE/HART]");
+        return;
+    }
+    if (c->argc == 2) {
+        const char *nm = c->argv[1], *sl = strchr(nm, '/');
+        int k = sl ? world_machine(mon, nm, (size_t)(sl - nm)) : -1;
+        if (k < 0) {
+            uam_monitor_fail(c, "hart: MACHINE/HART (machines: %s)",
+                             machines_list(mon, list, sizeof(list)));
+            return;
+        }
+        char err[400];
+        uam_hart *h = uam_name_hart(mon->sub[k]->m, nm, err, sizeof(err));
+        if (!h) {
+            uam_monitor_fail(c, "hart: %s", err);
+            return;
+        }
+        c->cl->hart = h;
+    }
+    int k = hart_machine(mon, c->cl->hart);
+    if (k >= 0)
+        uam_monitor_field(c, "hart", "%s/%s", uam_machine_name(mon->sub[k]->m),
+                          hart_name(c->cl->hart));
+    else
+        uam_monitor_field(c, "hart", "none");
+    uam_monitor_field(c, "machines", "%s", machines_list(mon, list, sizeof(list)));
+}
+
+static struct wsnap *wsnap_find(uam_monitor *mon, const char *name)
+{
+    for (unsigned i = 0; i < mon->n_w_snaps; i++)
+        if (!strcmp(mon->w_snaps[i].name, name))
+            return &mon->w_snaps[i];
+    return NULL;
+}
+
+static void wsnap_fields(uam_monitor_call *c, const char *name, const uam_world_snapshot *ws)
+{
+    uam_monitor_field(c, "name", "%s", name);
+    uam_monitor_field(c, "time", "%llu", (unsigned long long)uam_world_snapshot_time(ws));
+    uam_monitor_field(c, "digest", "0x%016llx",
+                      (unsigned long long)uam_world_snapshot_digest(ws));
+}
+
+/* Snapshots of the world (uam_world_snapshot_*): taken and restored only while the world is
+ * stopped between two runs, which is where the monitor stops it. */
+static void wcmd_snap(uam_monitor_call *c, void *ctx)
+{
+    uam_monitor *mon = ctx;
+    const char *op = uam_monitor_arg(c, 1), *name = uam_monitor_arg(c, 2),
+               *file = uam_monitor_arg(c, 3);
+    const int argc = uam_monitor_argc(c);
+    if (!op || !strcmp(op, "list")) {
+        for (unsigned i = 0; i < mon->n_w_snaps; i++)
+            uam_monitor_print(c, "%s time=%llu digest=0x%016llx", mon->w_snaps[i].name,
+                              (unsigned long long)uam_world_snapshot_time(mon->w_snaps[i].ws),
+                              (unsigned long long)uam_world_snapshot_digest(mon->w_snaps[i].ws));
+        return;
+    }
+    if (!strcmp(op, "save") && (argc == 3 || argc == 4)) {
+        if (mon->w_caught) {
+            uam_monitor_fail(c, "snap: the run ended at a stop inside a catch-up: no snapshot is "
+                             "sound from there");
+            return;
+        }
+        if (strchr(name, '/') || wsnap_find(mon, name)) {
+            uam_monitor_fail(c, "snap: '%s': a new name, without '/'", name);
+            return;
+        }
+        uam_world_snapshot *ws;
+        uam_status st = uam_world_snapshot_take(mon->world, &ws);
+        if (st != UAM_OK) {
+            uam_monitor_fail(c, "snap: the world cannot be captured: %s", uam_status_str(st));
+            return;
+        }
+        if (file && (st = uam_world_snapshot_save(ws, file)) != UAM_OK) {
+            uam_world_snapshot_free(ws);
+            uam_monitor_fail(c, "snap: %s: %s", file, uam_status_str(st));
+            return;
+        }
+        struct wsnap *t = realloc(mon->w_snaps, (mon->n_w_snaps + 1) * sizeof(*t));
+        char *nm = strdup(name);
+        if (!t || !nm) {
+            free(nm);
+            if (t)
+                mon->w_snaps = t;
+            uam_world_snapshot_free(ws);
+            uam_monitor_fail(c, "snap: out of memory");
+            return;
+        }
+        mon->w_snaps = t;
+        t[mon->n_w_snaps++] = (struct wsnap){ nm, ws };
+        wsnap_fields(c, name, ws);
+        if (file)
+            uam_monitor_field(c, "file", "%s", file);
+        return;
+    }
+    if (!strcmp(op, "load") && argc == 3) {
+        struct wsnap *slot = wsnap_find(mon, name);
+        uam_world_snapshot *from_file = NULL;
+        uam_status st;
+        if (!slot && (st = uam_world_snapshot_load(name, &from_file)) != UAM_OK) {
+            uam_monitor_fail(c, "snap: no snapshot '%s', and no such file (%s)", name,
+                             uam_status_str(st));
+            return;
+        }
+        const uam_world_snapshot *ws = slot ? slot->ws : from_file;
+        if ((st = uam_world_snapshot_restore(mon->world, ws)) != UAM_OK) {
+            uam_monitor_fail(c, "snap: '%s' does not fit the world: %s", name,
+                             uam_status_str(st));
+            uam_world_snapshot_free(from_file);
+            return;
+        }
+        wsnap_fields(c, name, ws);
+        if (from_file) {
+            uam_world_snapshot_forget(mon->world, from_file);
+            uam_world_snapshot_free(from_file);
+        }
+        for (unsigned k = 0; k < mon->n_sub; k++)
+            uam_machine_cancel_stop(mon->sub[k]->m);
+        mon->w_caught = false;
+        mon->w_at = -1;
+        if (mon->state == ST_ENDED) {   /* brought back: stopped, it may go on */
+            mon->state = ST_STOPPED;
+            mon->stop_why = "snap";
+            event e = { .kind = "stopped" };
+            ev_add(&e, "reason", "snap");
+            world_ev_where(mon, &e);
+            ev_broadcast(mon, &e);
+        }
+        return;
+    }
+    uam_monitor_fail(c, "snap save NAME [FILE] | load NAME|FILE | list");
+}
+
+static void world_answer_stops(uam_monitor *mon, const char *error)
+{
+    for (unsigned i = 0; i < MAX_CLIENTS; i++) {
+        client *c = mon->cl[i];
+        if (!c || !c->waiting_stop)
+            continue;
+        uam_monitor_call call = { .mon = mon, .cl = c };
+        if (error && !(c->wait_ok_at_end && mon->state == ST_ENDED)) {
+            call.error = strdup(error);
+        } else {
+            uam_monitor_field(&call, "state", "%s", mon->state == ST_ENDED ? "ended" : "stopped");
+            uam_monitor_field(&call, "reason", "%s", mon->state == ST_ENDED
+                              ? uam_stop_reason_str(mon->end_why) : mon->stop_why);
+            world_where_fields(&call, mon);
+        }
+        c->waiting_stop = false;
+        c->wait_ok_at_end = false;
+        reply_send(c, c->stop_id, &call);
+        call_free(&call);
+    }
+}
+
+static void world_enter_stopped(uam_monitor *mon, const char *why)
+{
+    mon->state = ST_STOPPED;
+    mon->stop_why = why;
+    world_answer_stops(mon, NULL);
+    event e = { .kind = "stopped" };
+    ev_add(&e, "reason", "%s", why);
+    world_ev_where(mon, &e);
+    ev_broadcast(mon, &e);
+    run_waiting_lines(mon);
+}
+
+static void world_enter_ended(uam_monitor *mon, uam_stop_reason why, int64_t status, bool hold)
+{
+    mon->state = ST_ENDED;
+    mon->end_why = why;
+    mon->end_status = status;
+    char what[96];
+    snprintf(what, sizeof(what), "the run ended (%s)", uam_stop_reason_str(why));
+    world_answer_stops(mon, hold ? NULL : what);
+    for (unsigned k = 0; k < mon->n_sub; k++)
+        mon_io_ended(mon->sub[k]);
+    event e = { .kind = "ended" };
+    ev_add(&e, "reason", "%s", uam_stop_reason_str(why));
+    ev_add(&e, "status", "%lld", (long long)status);
+    if (mon->w_caught)
+        ev_add(&e, "caught", "yes");
+    world_ev_where(mon, &e);
+    ev_broadcast(mon, &e);
+    if (hold)
+        run_waiting_lines(mon);
+}
+
+/* The stops of the last run that machines' monitors claim (a breakpoint, a guard, a rule):
+ * those machines take part again; the reason of `first`'s, or NULL if it is not claimed
+ * (the run ended for good). */
+static const char *world_claim(uam_monitor *mon, int first)
+{
+    const char *mine = NULL;
+    for (unsigned k = 0; k < mon->n_sub; k++) {
+        uam_stop_reason r = uam_world_reason(mon->world, k);
+        if (r == UAM_STOP_NONE)
+            continue;
+        const char *cl = mon_instr_claim(mon->sub[k], r);
+        if (!cl || !*cl)
+            continue;
+        if ((int)k == first) {
+            snprintf(mon->why_buf, sizeof(mon->why_buf), "%s: %s",
+                     uam_machine_name(mon->sub[k]->m), cl);
+            mine = mon->why_buf;
+        }
+        uam_world_resume(mon->world, k);
+    }
+    return mine;
+}
+
+/* A step over a guard a machine stopped at (mon_instr_limit): that machine alone takes its
+ * instruction, the world keeping time; then the guard is back. */
+static void world_over_guards(uam_monitor *mon)
+{
+    for (unsigned k = 0; k < mon->n_sub; k++) {
+        uam_monitor *sub = mon->sub[k];
+        mon_instr_before_run(sub);
+        const uint64_t at = mon_instr_limit(sub, UINT64_MAX), now = uam_machine_icount(sub->m);
+        if (at == UINT64_MAX || at <= now)
+            continue;
+        bool done;
+        uam_world_step(mon->world, k, at - now, &done);
+        mon_instr_claim(sub, UAM_STOP_INSN_LIMIT);
+        mon_instr_before_run(sub);
+    }
+}
+
+static uam_stop_reason serve_world(uam_monitor *mon)
+{
+    uam_world *w = mon->world;
+    mon->served = true;
+    if (mon->state == ST_STOPPED && mon->autostart && !mon->quit)
+        mon->state = ST_RUNNING;
+    if (mon->state == ST_STOPPED && !mon->quit)
+        world_enter_stopped(mon, mon->stop_why);
+    else if (mon->state == ST_RUNNING)
+        mon_event(mon, "running", NULL);
+    for (;;) {
+        bool waited = false;
+        while (mon->state == ST_STOPPED && !mon->quit && !uam_world_stop_pending(w, NULL)) {
+            if (!reachable(mon)) {
+                uam_log(UAM_LOG_ERROR, "monitor", "the world is stopped and nothing can reach "
+                        "the monitor to let it go on (a script's stop with no --monitor?)");
+                return UAM_STOP_ERROR;
+            }
+            uam_host_poll(mon->h, 100);
+            waited = true;
+        }
+        if (mon->quit || uam_world_stop_pending(w, NULL)) {
+            /* "quit", or a signal while stopped: the world's run ends with its status */
+            if (mon->quit)
+                uam_world_stop(w, mon->quit_code);
+            uam_world_run(w, UAM_LINK_NEVER);   /* returns at once, stopped */
+            return UAM_STOP_REQUEST;
+        }
+        if (waited)
+            mon_event(mon, "running", NULL);
+
+        mon->in_run = true;
+        world_over_guards(mon);
+        bool stepped = false, ended;
+        const int step = mon->w_step;
+        if (step >= 0 && !uam_world_stop_pending(w, NULL))
+            ended = !uam_world_step(w, (unsigned)step, mon->w_step_n, &stepped);
+        else
+            ended = uam_world_run(w, mon->w_runfor ? mon->w_runfor_end : UAM_LINK_NEVER);
+        mon->in_run = false;
+        const bool runfor = mon->w_runfor;
+        mon->w_step = -1;
+        mon->w_runfor = false;
+        int64_t status = 0;
+        const bool stopped = uam_world_stopped(w, &status);
+        if (mon->quit) {
+            world_answer_stops(mon, "the run was ended");
+            if (!stopped) {
+                uam_world_stop(w, mon->quit_code);
+                uam_world_run(w, UAM_LINK_NEVER);
+            }
+            return UAM_STOP_REQUEST;
+        }
+        const int first = uam_world_ended_by(w);
+        mon->w_caught = uam_world_caught_stop(w) >= 0;
+        const char *mine = NULL;
+        if (stopped && mon->stop_wanted && status == 0) {
+            mine = "monitor";
+            mon->w_at = -1;
+        } else if (!stopped && stepped) {
+            mine = "step";
+            mon->w_at = step;
+        } else if (!stopped && first >= 0 && !mon->w_caught && (mine = world_claim(mon, first))) {
+            mon->w_at = first;
+        } else if (!stopped && runfor && !ended) {
+            mine = "run-for";
+            mon->w_at = -1;
+        }
+        mon->stop_wanted = false;
+        if (mine) {
+            world_enter_stopped(mon, mine);
+            continue;
+        }
+        /* Ended: by a signal (the world's stop), by the first machine that stopped, or with
+         * every machine waiting and nothing to come. */
+        uam_stop_reason why = UAM_STOP_DEADLOCK;
+        if (stopped) {
+            why = UAM_STOP_REQUEST;
+            mon->w_at = -1;
+        } else if (first >= 0) {
+            why = uam_world_reason(w, (unsigned)first);
+            status = uam_machine_stop_status(mon->sub[first]->m);
+            mon->w_at = first;
+        }
+        world_enter_ended(mon, why, status, mon->cfg.hold);
+        if (!mon->cfg.hold || stopped)
+            return why;
+        while (mon->state == ST_ENDED && !mon->quit && !uam_world_stop_pending(w, NULL))
+            uam_host_poll(mon->h, 100);
+        if (mon->state == ST_STOPPED && !mon->quit && !uam_world_stop_pending(w, NULL))
+            continue;   /* a snapshot brought the world back: it goes on */
+        if (mon->quit && mon->quit_has_code) {
+            uam_world_stop(w, mon->quit_code);
+            uam_world_run(w, UAM_LINK_NEVER);
+            return UAM_STOP_REQUEST;
+        }
+        if (uam_world_stop_pending(w, NULL)) {
+            uam_world_run(w, UAM_LINK_NEVER);
+            return UAM_STOP_REQUEST;
+        }
+        return why;
+    }
+}
+
+uam_monitor *uam_monitor_create_world(uam_world *w, uam_host *h, const uam_monitor_config *cfg)
+{
+    const unsigned n = w ? uam_world_nmachines(w) : 0;
+    if (n < 2 || !h)
+        return n == 1 ? uam_monitor_create(uam_world_machine(w, 0), h, cfg) : NULL;
+    uam_monitor *mon = uam_monitor_create(uam_world_machine(w, 0), h, cfg);
+    if (!mon)
+        return NULL;
+    mon->world = w;
+    mon->w_step = mon->w_at = -1;
+    if (!(mon->sub = calloc(n, sizeof(*mon->sub)))) {
+        uam_monitor_destroy(mon);
+        return NULL;
+    }
+    mon->sub[0] = mon;
+    mon->n_sub = 1;
+    for (unsigned k = 1; k < n; k++) {
+        uam_monitor *sub = uam_monitor_create(uam_world_machine(w, k), h, NULL);
+        if (!sub) {
+            uam_monitor_destroy(mon);
+            return NULL;
+        }
+        sub->top = mon;
+        sub->world = w;
+        mon->sub[mon->n_sub++] = sub;
+    }
+    static const struct {
+        const char *name, *usage, *help;
+        unsigned    flags;
+        uam_monitor_fn fn;
+    } own[] = {
+        { "status", "", "the world's state: running, stopped or ended, which machine stopped "
+          "it, each machine's time, count and harts", 0, wcmd_status },
+        { "stop", "", "stop the world between two turns (answers once it has stopped)",
+          UAM_MONITOR_SERVE_ONLY, wcmd_stop },
+        { "cont", "", "let the stopped world go on", UAM_MONITOR_SERVE_ONLY, wcmd_cont },
+        { "wait", "", "answer once the world stops (a breakpoint, a guard...) or the run ends",
+          UAM_MONITOR_SERVE_ONLY, wcmd_wait },
+        { "quit", "[STATUS]", "end the run (uam-run exits with STATUS, 0-123)",
+          UAM_MONITOR_SERVE_ONLY, wcmd_quit },
+        { "step", "[N] [hart=MACHINE/HART]", "run until a machine (the client's hart's) has run "
+          "N instructions more (1), the others keeping time, then stop", UAM_MONITOR_SERVE_ONLY,
+          wcmd_step },
+        { "until", "PC", "not on a board of several machines (break, then cont)",
+          UAM_MONITOR_SERVE_ONLY, wcmd_until },
+        { "run-for", "TIME", "run for TIME of world time (picoseconds), then stop",
+          UAM_MONITOR_SERVE_ONLY, wcmd_run_for },
+        { "hart", "[MACHINE/HART]", "select the hart (and so the machine) later commands look "
+          "at (this client)", 0, wcmd_hart },
+        { "snap", "save NAME [FILE] | load NAME|FILE | list", "snapshots of the whole world, "
+          "taken and restored while it is stopped", UAM_MONITOR_STOPPED_ONLY | UAM_MONITOR_CHANGES,
+          wcmd_snap },
+    };
+    for (size_t i = 0; i < UAM_ARRAY_LEN(own); i++)
+        if (uam_monitor_add_command(mon, own[i].name, own[i].usage, own[i].help, own[i].flags,
+                                    own[i].fn, mon) != UAM_OK) {
+            uam_monitor_destroy(mon);
+            return NULL;
+        }
+    return mon;
+}
+
+uam_monitor *uam_monitor_machine_monitor(uam_monitor *mon, unsigned i)
+{
+    if (!mon->n_sub)
+        return i == 0 ? mon : NULL;
+    return i < mon->n_sub ? mon->sub[i] : NULL;
+}
+
 uam_stop_reason uam_monitor_serve(uam_monitor *mon, uint64_t max_insns)
 {
+    if (mon->n_sub > 1)
+        return serve_world(mon);   /* (max_insns: a world's run takes none) */
     uam_machine *m = mon->m;
     /* The monitor sets the status a run ends with, standing request or not
      * (uam_machine_set_stop_status). */

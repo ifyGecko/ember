@@ -1824,6 +1824,11 @@ typedef struct world_opts {
     bool         console_plain;          /* a --console SPEC with no machine part */
     bool         have_image;             /* the IMAGE operand */
     uint64_t     max_time_ps;            /* --max-time (0: none) */
+    const char  *gdb_specs[MAX_LIST];    /* --gdb MACHINE/PORT */
+    unsigned     n_gdb;
+    const char *const *monitor_specs;    /* --monitor SPEC */
+    size_t       n_monitor;
+    bool         monitor_wait, monitor_hold;
 
     /* The rest of the run's options, as run_main parsed them. */
     const char             *board_name;
@@ -2310,6 +2315,98 @@ static int run_world(world_opts *o, uam_world *w, uam_host *host)
             uam_chardev_hold(o->wm[k].console, false);   /* set up: input may flow */
 
     uam_world_set_end(w, UAM_WORLD_END_FIRST);
+    /* The tools (REDESIGN 21.6): one monitor over the world, or a gdb stub per machine on
+     * its own port (--gdb MACHINE/PORT; a machine of harts of several kinds takes a stub per
+     * kind, on PORT, PORT+1...), all-stop. */
+    enum { MAX_STUBS = 16 };
+    uam_gdb *stubs[MAX_STUBS] = { 0 };
+    unsigned n_stubs = 0;
+    uam_monitor *mon = NULL;
+    const bool tool_asked = o->n_gdb || o->n_monitor || o->monitor_wait || o->monitor_hold;
+    int tool_rc = 0;
+    if (tool_asked && o->max_time_ps) {
+        fprintf(stderr, "uam-run: --max-time does not combine with --%s on a board of several "
+                "machines (the monitor's run-for runs for a time)\n", o->n_gdb ? "gdb" : "monitor");
+        tool_rc = 2;
+    }
+    for (unsigned i = 0; !tool_rc && i < o->n_gdb; i++) {
+        const char *spec = o->gdb_specs[i], *sl = strchr(spec, '/');
+        uam_machine *gm = NULL;
+        for (unsigned k = 0; sl && k < nm; k++)
+            if (strlen(o->wm[k].name) == (size_t)(sl - spec)
+                && !strncmp(o->wm[k].name, spec, (size_t)(sl - spec)))
+                gm = o->wm[k].m;
+        char *end = NULL;
+        const unsigned long base = sl ? strtoul(sl + 1, &end, 10) : 0;
+        if (!gm || !end || *end || !base || base > 65535) {
+            fprintf(stderr, "uam-run: --gdb %s: MACHINE/PORT on a board of several machines "
+                    "(board '%s': %s)\n", spec, board, list);
+            tool_rc = 2;
+            break;
+        }
+        for (unsigned j = 0; j < n_stubs; j++)
+            if (uam_gdb_machine(stubs[j]) == gm) {
+                fprintf(stderr, "uam-run: --gdb %s: machine %.*s has a stub already\n", spec,
+                        (int)(sl - spec), spec);
+                tool_rc = 2;
+            }
+        uam_hart *kinds[MAX_STUBS];
+        unsigned nk = 0;
+        for (unsigned c = 0; c < uam_machine_ncpus(gm); c++) {
+            uam_hart *hh = uam_machine_hart(gm, c);
+            unsigned k = 0;
+            while (k < nk && (uam_hart_isa(kinds[k]) != uam_hart_isa(hh)
+                              || uam_hart_big_endian(kinds[k]) != uam_hart_big_endian(hh)))
+                k++;
+            if (k == nk && nk < MAX_STUBS)
+                kinds[nk++] = hh;
+        }
+        for (unsigned k = 0; !tool_rc && k < nk; k++) {
+            char p[16];
+            snprintf(p, sizeof(p), "%lu", base + k);
+            if (n_stubs == MAX_STUBS
+                || !(stubs[n_stubs] = uam_gdb_create(gm, nk == 1 ? NULL : kinds[k]))
+                || uam_gdb_open(stubs[n_stubs++], p) != UAM_OK) {
+                fprintf(stderr, "uam-run: cannot start the gdb server on %s\n", p);
+                tool_rc = 2;
+            }
+        }
+    }
+    if (!tool_rc && !o->n_gdb && tool_asked) {
+        mon = uam_monitor_create_world(w, host, &(uam_monitor_config){ .wait = o->monitor_wait,
+                                                                        .hold = o->monitor_hold });
+        if (!mon) {
+            fprintf(stderr, "uam-run: cannot create the monitor\n");
+            tool_rc = 2;
+        } else {
+            signal(SIGPIPE, SIG_IGN);   /* a client that goes away must not take the run */
+            for (unsigned k = 0; k < nm; k++)
+                if (o->wm[k].console)
+                    uam_monitor_add_chardev(uam_monitor_machine_monitor(mon, k), "console",
+                                            o->wm[k].console);
+            for (size_t i = 0; !tool_rc && i < o->n_monitor; i++) {
+                char err[200];
+                if (uam_monitor_listen(mon, o->monitor_specs[i], err, sizeof(err)) != UAM_OK) {
+                    fprintf(stderr, "uam-run: --monitor %s\n", err);
+                    tool_rc = 2;
+                }
+            }
+            if (!tool_rc && !o->n_monitor) {
+                fprintf(stderr, "uam-run: --monitor-wait and --monitor-hold need a way in: "
+                        "--monitor SPEC\n");
+                tool_rc = 2;
+            }
+        }
+    }
+    if (tool_rc) {
+        uam_monitor_destroy(mon);
+        for (unsigned j = 0; j < n_stubs; j++)
+            uam_gdb_destroy(stubs[j]);
+        g_world = NULL;
+        sigaction(SIGINT, &old_int, NULL);
+        sigaction(SIGTERM, &old_term, NULL);
+        return tool_rc;
+    }
     uint64_t until = UAM_LINK_NEVER;
     if (o->max_time_ps) {
         const uint64_t t = ps_to_units(o->max_time_ps, world_unit_hz(w));
@@ -2321,7 +2418,16 @@ static int run_world(world_opts *o, uam_world *w, uam_host *host)
     for (unsigned k = 0; k < nm && k < MAX_LIST; k++)
         icount0[k] = uam_machine_icount(o->wm[k].m);
     clock_gettime(CLOCK_MONOTONIC, &t0);
-    const bool ended = uam_world_run(w, until);
+    bool ended = true;
+    if (n_stubs)
+        uam_gdb_serve_world(w, host, stubs, n_stubs);
+    else if (mon)
+        uam_monitor_serve(mon, 0);
+    else
+        ended = uam_world_run(w, until);
+    uam_monitor_destroy(mon);
+    for (unsigned j = 0; j < n_stubs; j++)
+        uam_gdb_destroy(stubs[j]);
     clock_gettime(CLOCK_MONOTONIC, &t1);
     fflush(stdout);
     sigaction(SIGINT, &old_int, NULL);
@@ -2693,8 +2799,8 @@ static int run_main(int argc, char **argv, const ext_set *es)
     static const int uncarried_opts[] = {
         'n', OPT_MAX_TICKS, OPT_RAW_BASE, OPT_ENTRY, OPT_RAM, OPT_UNKNOWN, OPT_MMIO_INPUT,
         OPT_UART_IN, OPT_LINK, OPT_LINK_NAME, OPT_LINK_TICK_HZ, OPT_LINK_STOP_AT, OPT_REALTIME,
-        OPT_SNAP_AT, OPT_GUARD_RETURNS, OPT_RETURN_OK, OPT_BACKTRACE, OPT_GDB, OPT_MONITOR,
-        OPT_MONITOR_WAIT, OPT_MONITOR_HOLD, OPT_MONITOR_SCRIPT, OPT_MONITOR_LOG, OPT_COV_BLOCKS,
+        OPT_SNAP_AT, OPT_GUARD_RETURNS, OPT_RETURN_OK, OPT_BACKTRACE, OPT_MONITOR_SCRIPT,
+        OPT_MONITOR_LOG, OPT_COV_BLOCKS,
         OPT_COV_OUT, OPT_COV_MAP_SIZE, OPT_FUZZ_BEGIN, OPT_FUZZ_END, OPT_FUZZ_INPUT,
         OPT_FUZZ_CRASH_PC, OPT_FUZZ_CRASH_EXC, OPT_FUZZ_CRASH_IRQ, OPT_FUZZ_ITER_INSNS,
         OPT_FUZZ_REPLAY, OPT_FUZZ_SNAPSHOT, OPT_FUZZ_UNINIT, OPT_FUZZ_UNINIT_EXCLUDE,
@@ -3077,7 +3183,11 @@ static int run_main(int argc, char **argv, const ext_set *es)
             guard_dflt[n_guards++] = a;
             break;
         }
-        case OPT_GDB: gdb_port = optarg; break;
+        case OPT_GDB:
+            gdb_port = optarg;
+            if (wo.n_gdb < MAX_LIST)   /* a board of several machines: one per machine */
+                wo.gdb_specs[wo.n_gdb++] = optarg;
+            break;
         case OPT_MONITOR:
             if (n_monitor == UAM_ARRAY_LEN(monitor_specs)) {
                 fprintf(stderr, "uam-run: at most %zu --monitor\n", UAM_ARRAY_LEN(monitor_specs));
@@ -3603,6 +3713,10 @@ static int run_main(int argc, char **argv, const ext_set *es)
         wo.map_mach = &map_mach;
         wo.load_snap = load_snap;
         wo.save_snap = save_snap;
+        wo.monitor_specs = monitor_specs;
+        wo.n_monitor = n_monitor;
+        wo.monitor_wait = monitor_wait;
+        wo.monitor_hold = monitor_hold;
         rc = run_world(&wo, w, host);
         uam_host_destroy(host);   /* detach from the world before it goes away */
         host = NULL;

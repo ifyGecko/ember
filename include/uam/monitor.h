@@ -38,7 +38,7 @@
  * Commands of a board's own (a button, a device's state) are added with
  * uam_monitor_add_command; ember's own commands are listed by "help".
  *
- * Dependencies: machine.h, host.h, name.h.
+ * Dependencies: machine.h, host.h, name.h, world.h.
  */
 #ifndef UAM_MONITOR_H
 #define UAM_MONITOR_H
@@ -46,6 +46,7 @@
 #include "uam/host.h"
 #include "uam/machine.h"
 #include "uam/name.h"
+#include "uam/world.h"
 
 #define UAM_MONITOR_PROTOCOL 1
 
@@ -58,6 +59,27 @@ typedef struct uam_monitor_config {
 } uam_monitor_config;
 
 uam_monitor *uam_monitor_create(uam_machine *m, uam_host *h, const uam_monitor_config *cfg);
+/*
+ * One monitor over a world of several machines (REDESIGN 21.6; a world of one machine: its
+ * machine's, as uam_monitor_create). Its clients, ways in and run control are the world's;
+ * each machine has a machine's monitor (uam_monitor_machine_monitor: i in the order created)
+ * that runs the commands acting in that machine, with the machine's own commands and those
+ * its board offered. A command acting in a machine names it - hart=MACHINE/HART,
+ * space=MACHINE/SPACE, a first argument MACHINE/NAME (bricks, dev, lines, ports, irq,
+ * reset; send, expect, tap, input take MACHINE/CHARDEV) - or acts in the machine of the hart
+ * the client selected ("hart MACHINE/HART"); naming none is refused, with the machines.
+ * The world's own commands: help, status, stop, cont, wait, quit, json, step, run-for,
+ * hart, snap. "stop" ends the world's run between two turns (all-stop: every machine stands
+ * between two of its instructions, at its own world time); a breakpoint, guard or rule of
+ * any machine stops the world (the machines behind it run up to its time first); "step [N]
+ * [hart=MACHINE/HART]" runs until that machine has run N instructions more, the others
+ * taking their turns as in any run (exact time); "run-for TIME" runs for TIME of world time;
+ * "snap" takes and restores the world's snapshots, only while it is stopped. A stop of a
+ * remote window's owner inside its catch-up ends the run: going on, and a snapshot, are
+ * refused from there (snap load brings the world back). "until" is refused.
+ */
+uam_monitor *uam_monitor_create_world(uam_world *w, uam_host *h, const uam_monitor_config *cfg);
+uam_monitor *uam_monitor_machine_monitor(uam_monitor *mon, unsigned i);
 /* Closes every client and way in, removes Unix socket files, gives the console back. */
 void         uam_monitor_destroy(uam_monitor *mon);
 /* Open a way in (see above). UAM_ERR_INVALID: a spec it does not know; UAM_ERR_FAULT:
