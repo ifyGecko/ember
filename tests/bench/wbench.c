@@ -40,13 +40,21 @@
  *                           a snapshot taken in each; then R rounds of: machine 0 runs K
  *                           instructions, every machine is restored (machines 1 to N-1
  *                           never ran since their snapshot)
+ *   wbench wsnap N K R LINK one world of N machines, and N worlds of one machine each, the
+ *                           same machines (an RV32 hart storing a word every four
+ *                           instructions, 64 KiB of RAM of which 56 KiB is not zero; with
+ *                           LINK 1 each with a link port on one bus of its world's hub,
+ *                           latency 1000 ticks); the world's snapshot against the N
+ *                           machines' own: R takes each, then R rounds of: every world runs
+ *                           K instructions a machine past the snapshot and is restored
  *
  * Clocks run at 1 GHz (a tick an instruction), every hart on the JIT. A timed shape prints
  *
  *   wbench: SHAPE ARGS time=SECONDS insns=GUEST_INSTRUCTIONS [NAME=VALUE ...]
  *
  * and `snap` prints take_ms, file (bytes), state (bytes), run_us, restore_ran_us and
- * restore_idle_us (the medians of the R rounds). The program uses only the public API, sets
+ * restore_idle_us (the medians of the R rounds); `wsnap` the medians take_sum_ms (the N
+ * machines' takes added up), take_world_ms, restore_sum_us and restore_world_us. The program uses only the public API, sets
  * no processor affinity and writes no file but the snapshot `snap` measures (in TMPDIR,
  * removed again).
  *
@@ -473,6 +481,125 @@ static int snap(const char *board, const char *image, unsigned n, uint64_t warm,
     return 0;
 }
 
+/* ---- wsnap: a world's snapshot against its machines' ---------------------------------- */
+
+/* Machine `name` of w as wsnap makes it: the store loop, RAM pages 2 to 15 not zero. */
+static uam_machine *wsnap_mk(uam_world *w, const char *name, bool link)
+{
+    uam_machine *m = mk(w, name, 1, link, 1000, 1000000000u);
+    return m;
+}
+
+static void wsnap_ready(uam_machine *m)
+{
+    put_rw_loop(m, 0x8000);
+    static uint8_t fill[0xE000];
+    for (size_t i = 0; i < sizeof(fill); i++)
+        fill[i] = (uint8_t)(i * 7 + 1);
+    if (uam_space_load_bytes(uam_machine_space(m), 0x2000, fill, sizeof(fill)) != UAM_OK)
+        die("cannot fill the RAM");
+    uam_machine_set_jit(m, true);
+}
+
+static double med_d(double *v, unsigned n)
+{
+    qsort(v, n, sizeof(double), cmp_d);
+    return v[n / 2];
+}
+
+static int wsnap(unsigned n, uint64_t k, unsigned rounds, bool link)
+{
+    if (n < 2 || n > 64 || !rounds)
+        die("wsnap: between 2 and 64 machines, a round at least");
+    uam_world *one[64], *all = uam_world_new();
+    uam_machine *m1[64];
+    for (unsigned i = 0; i < n; i++) {
+        char name[8];
+        snprintf(name, sizeof(name), "m%u", i);
+        one[i] = uam_world_new();
+        m1[i] = wsnap_mk(one[i], name, link);
+        seal(one[i]);
+        wsnap_ready(m1[i]);
+        wsnap_mk(all, name, link);
+    }
+    seal(all);
+    for (unsigned i = 0; i < n; i++)
+        wsnap_ready(uam_world_machine(all, i));
+    /* On a little, every machine alike. */
+    const uint64_t warm = 100000000;   /* 100 us of world time: 100000 instructions */
+    for (unsigned i = 0; i < n; i++)
+        uam_world_run(one[i], warm);
+    uam_world_run(all, warm);
+
+    double *ts = calloc(rounds, sizeof(double)), *tw = calloc(rounds, sizeof(double));
+    double *rs = calloc(rounds, sizeof(double)), *rw = calloc(rounds, sizeof(double));
+    uam_snapshot *s[64];
+    uam_world_snapshot *ws = NULL;
+    if (!ts || !tw || !rs || !rw)
+        die("out of memory");
+    for (unsigned r = 0; r < rounds; r++) {
+        for (unsigned i = 0; i < n && r; i++) {
+            uam_snapshot_forget(m1[i], s[i]);
+            uam_snapshot_free(s[i]);
+        }
+        if (r) {
+            uam_world_snapshot_forget(all, ws);
+            uam_world_snapshot_free(ws);
+        }
+        double t0 = now_s();
+        for (unsigned i = 0; i < n; i++)
+            if (uam_snapshot_take(m1[i], &s[i]) != UAM_OK)
+                die("wsnap: no snapshot");
+        double t1 = now_s();
+        if (uam_world_snapshot_take(all, &ws) != UAM_OK)
+            die("wsnap: no world snapshot");
+        double t2 = now_s();
+        ts[r] = t1 - t0;
+        tw[r] = t2 - t1;
+    }
+    /* Each round: every world on K instructions a machine, then restored; the two kinds in
+     * turn first. */
+    const uint64_t until = warm + k * 1000;
+    for (unsigned r = 0; r < rounds; r++) {
+        for (unsigned i = 0; i < n; i++)
+            uam_world_run(one[i], until);
+        uam_world_run(all, until);
+        double a0, a1, b0, b1;
+        if (r & 1) {
+            a0 = now_s();
+            for (unsigned i = 0; i < n; i++)
+                uam_snapshot_restore(m1[i], s[i]);
+            a1 = b0 = now_s();
+            uam_world_snapshot_restore(all, ws);
+            b1 = now_s();
+        } else {
+            b0 = now_s();
+            uam_world_snapshot_restore(all, ws);
+            b1 = a0 = now_s();
+            for (unsigned i = 0; i < n; i++)
+                uam_snapshot_restore(m1[i], s[i]);
+            a1 = now_s();
+        }
+        rs[r] = a1 - a0;
+        rw[r] = b1 - b0;
+    }
+    uint64_t ran = 0;
+    for (unsigned i = 0; i < n; i++)
+        ran += uam_machine_icount(m1[i]);
+    printf("wbench: wsnap %u %llu %u %d take_sum_ms=%.4f take_world_ms=%.4f restore_sum_us=%.3f "
+           "restore_world_us=%.3f insns=%llu\n", n, (unsigned long long)k, rounds, link,
+           med_d(ts, rounds) * 1e3, med_d(tw, rounds) * 1e3, med_d(rs, rounds) * 1e6,
+           med_d(rw, rounds) * 1e6, (unsigned long long)ran);
+    for (unsigned i = 0; i < n; i++) {
+        uam_snapshot_free(s[i]);
+        uam_world_free(one[i]);
+    }
+    uam_world_snapshot_free(ws);
+    uam_world_free(all);
+    free(ts), free(tw), free(rs), free(rw);
+    return 0;
+}
+
 /* ---- smoke: sixteen machines, every mode, twice ------------------------------------- */
 
 #define SMOKE_N     16
@@ -589,6 +716,9 @@ int main(int argc, char **argv)
 {
     if (argc >= 2 && !strcmp(argv[1], "smoke"))
         return smoke();
+    if (argc >= 6 && !strcmp(argv[1], "wsnap"))
+        return wsnap((unsigned)strtoul(argv[2], NULL, 0), strtoull(argv[3], NULL, 0),
+                     (unsigned)strtoul(argv[4], NULL, 0), atoi(argv[5]) != 0);
     if (argc >= 8 && !strcmp(argv[1], "snap"))
         return snap(argv[2], argv[3], (unsigned)strtoul(argv[4], NULL, 0),
                     strtoull(argv[5], NULL, 0), strtoull(argv[6], NULL, 0),

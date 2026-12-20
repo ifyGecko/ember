@@ -69,8 +69,9 @@
 # them, each run in turn with uam_machine_run for the slice (21.10's baseline for a turn).
 # The study's free figures were the hub's free mode, a little dearer. The window rows are a
 # remote window (uam_space_map_remote) onto a waiting owner and onto a busy one, caught up at
-# every access; the worst case is the owner of two harts or a chain of three machines. A world
-# snapshot has no figure before W4. Takes about a minute.
+# every access; the worst case is the owner of two harts or a chain of three machines. The
+# world snapshot rows take and restore a world of four machines, apart and on one bus,
+# against the same machines each in a world of its own. Takes about a minute.
 #
 # --check is the quick correctness run of `meson test --suite bench`: 2 rounds, one run
 # each, with the interpreter and with the JIT (the operating-system workload too, in 64
@@ -233,6 +234,8 @@ world_shapes() {
         shape "window $k" "window $k"
     done
     for s in catchup catchup2 chain; do shape "$s 1000000" "$s 1000000"; done
+    shape "wsnap 4 apart" "wsnap 4 7000 300 0"
+    shape "wsnap 4 linked" "wsnap 4 7000 300 1"
     build_bench "$base"
     fuzz=$(dirname "$run")/tests/firmware/fuzztarget.elf
     for v in "rv32-fuzz rv32-ref $fuzz" "rv32 rv32-ref $base/bench-rv32.elf" \
@@ -297,7 +300,7 @@ world_shapes() {
             printf "shape\tmedian_ms\tinsns\tok\n"
             for (k = 1; k <= nk; k++) {
                 key = keys[k]
-                if (key ~ /^snap /) continue
+                if (key ~ /^w?snap /) continue
                 ok = "ok"
                 for (c = 1; c <= cnt[key]; c++)
                     if (v[key, "insns", c] != v[key, "insns", 1]) ok = "WRONG"
@@ -382,8 +385,17 @@ world_shapes() {
                 row(key ": restore, ran (us)", med(key, "restore_ran_us"), 2, sran[i], "", "")
                 row(key ": restore, idle (us)", med(key, "restore_idle_us"), 2, sidle[i], "", "")
             }
-            # No world snapshot before W4: no figure, the bar shown.
-            row("world snapshot take and restore / sum of its machines'"'"'", -1, 2, "-", "1.1", "<")
+            # A world'"'"'s snapshot of four machines against the four machines'"'"' own (each a
+            # world of one), taken and restored: apart, and on one bus of the world'"'"'s hub.
+            for (i = 1; i <= 2; i++) {
+                key = i == 1 ? "wsnap 4 apart" : "wsnap 4 linked"
+                if (!(key in cnt)) continue
+                row(key ": take, world / sum of its machines'"'"'", med(key, "take_world_ms") \
+                    / med(key, "take_sum_ms"), 3, "-", "1.1", "<")
+                row(key ": restore, world / sum of its machines'"'"'", med(key, "restore_world_us") \
+                    / med(key, "restore_sum_us"), 3, "-", "1.1", "<")
+                row(key ": restore, world of 4 (us)", med(key, "restore_world_us"), 3, "-", "", "")
+            }
             # Fuzzing beside an idle rv32-ref peer: an exec, against an exec and restoring the
             # peer (21.8; W7 measures it with the harness).
             if ("snap rv32-fuzz" in cnt) {
