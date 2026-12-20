@@ -271,9 +271,11 @@
         if (x->hist)
             hist_add(x, UAM_HIST_BLOCK, UAM_EXC_TRAP, blk->guest_pc, 0, 0);
         if (x->trace && trace_block(x, blk->guest_pc)) {
+            flockfile(x->trace_out);   /* the line whole beside another thread's */
             fprintf(x->trace_out, "blk 0x%llx icount=%llu", (unsigned long long)blk->guest_pc,
                     (unsigned long long)cpu->icount);
             trace_cpu_end(x->trace_out, cpu);
+            funlockfile(x->trace_out);
         }
 
         /* 7. Execute (native if compiled, else interpreted) and act on the result.

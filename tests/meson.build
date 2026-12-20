@@ -211,6 +211,12 @@ test('space_tools', executable('test_space_tools', 'unit/test_space_tools.c',
     dependencies: core_dep),
   suite: 'unit', kwargs: std)
 
+# The runner's prefix streams (src/runner/prefix.c): each line onto the target whole, in one
+# call, however many calls wrote it, beside another stream's (REDESIGN 22.9).
+test('prefix', executable('test_prefix', 'unit/test_prefix.c', '../src/runner/prefix.c',
+    include_directories: include_directories('../src/runner')),
+  suite: 'unit', kwargs: std)
+
 # Register tables (uam/regs.h): the library, and its names in the runner's trace.
 test('regs', executable('test_regs', 'unit/test_regs.c',
     '../src/runner/trace.c', include_directories: include_directories('../src/runner'),
