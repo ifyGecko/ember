@@ -7364,26 +7364,59 @@ uam_status uam_remote_read(uam_region *window, uint64_t off, void *buf, size_t l
 uam_status uam_remote_write(uam_region *window, uint64_t off, const void *buf, size_t len);
 ```
 
-- **What an access does.** A window is a region of the reader's space that is never on
-  the inline path (as a device region). An access first brings the owner's machine up to
-  the access's world time: the runner runs it to that time, its own instructions at that
-  tick excluded, from inside the access, on the same thread. The access is then made in
-  the owner's space as a master-less access (`uam_space_read`/`_write`: a write marks the
-  owner's pages dirty and drops its translations of them), and the reader goes on. A bulk
-  call is one catch-up and one copy.
+- **What an access does** (as W3 built it). A window is a device region of the reader's
+  space (a brick of the reader, kind device, type `remote-window`, named as the region), so
+  it is never on the inline path and the reader's TLB never holds the owner's memory. An
+  access first brings the owner's machine up to the access's world time: the runner runs
+  it to that time, from inside the access, on the same thread, everything of the owner at
+  that tick excluded (its timers, cross-wire changes and link messages due there, and its
+  instructions): an access at a tick comes before all of the owner's events at it. A
+  waiting owner that nothing woke and a stopped one are not run. The access is then made in
+  the owner's space as a tool's access (`uam_bus_tool_read`/`_write`; the window
+  little-endian, so either byte order sees memory order): a write marks the owner's pages
+  dirty and drops its translations of them through the owner's own code-write subscribers,
+  under the owner's page generations (the reader caches nothing of the owner, so the
+  machine's counter is the right one). A bulk call is one catch-up and one copy
+  (`uam_bus_dma_read`/`_write`, no master). `uam_remote_get_stats` counts reads, writes,
+  catch-ups that ran the owner, accesses that found it past their time, and refusals.
 - **The owner's lookahead.** Every window adds an in-edge of latency 0 from its reader to
-  its owner (21.2): the owner never passes a reader's time and is caught up on demand.
-  Windows that form a cycle are refused at sealing, naming the machines (two machines
-  that read each other's memory are one machine by 5.7's boundary rule).
+  its owner (21.2): the owner never passes its reader's time. That alone is not exact: an
+  access at the reader's time t lets the owner act at any time below t, so t must not pass
+  what bounds the owner from every other machine. The runner keeps that bound per owner
+  (its other in-edges at their act plus latency, what the hub holds for it, and along a
+  chain the bounds of the owners it reads) and bounds the reader's grant by it; a stopped
+  owner bounds nothing. What the owner sends back during a catch-up (a cross-wire change,
+  a message) is due no sooner than the reader's grant, so it is never late. Sealing
+  refuses windows that form a cycle and two machines with windows onto one owner (each
+  would wait for the other), naming the windows. Unlike clock rates convert through world
+  time: the target is the owner's first tick at or after the access's world time.
 - **Data only.** A hart does not fetch from a window; a fetch there faults as a fetch from
-  a device region does. A window onto a device region of the owner reaches the device
-  (its `sync` op sees the access's time).
+  a device region does. The owner's range must be wholly RAM or ROM (an alias of either
+  counts): sealing refuses a hole, a device or ROM device region, and a device to be mapped
+  over it, naming the window and what is there.
 - **Nesting.** The catch-up is a run of one machine from inside a device access of
-  another. The stage that builds it audits what is per thread or per run (the origin
-  provider, the JIT's write-protection switch, the run loop's current hart and stop
-  state) for a nested run, and refuses a catch-up into a machine already in a run. If
-  that cannot be made safe, the fallback is to end the reader's block before the access
-  and let the runner turn to the owner (two turns, about 90 ns): 21.13's stop rule.
+  another. W3's audit:
+
+  | What | Per | In a nested run |
+  |---|---|---|
+  | origin provider (`uam_origin`) | thread | `uam_run_harts` saves and restores it |
+  | JIT write-protection switch (`arena_write`) | thread | each write puts execute back; nothing spans the nested run |
+  | run loop: current hart, stop state, `in_run`, time and instruction limits | machine | the owner's own; its limit set and put back around the catch-up |
+  | JIT context, arena, block caches, tcache reaping | machine | the owner's; the reader's reaped only when it is not in a run |
+  | reader's clock mid-block | machine | the JIT brings `icount` up to date before a device access, so the access's time is exact |
+  | the reader itself | machine | marked busy: running it (`uam_machine_run`), and taking or restoring its snapshot, refused |
+  | the owner already in a run (an access from inside the owner's own run) | machine | the catch-up refused, the access faults, logged once per window |
+  | timers, inboxes, the hub | machine / world | the owner's own; deliveries to the reader land after its turn |
+  | `uam_world_stop` from inside a catch-up | world | ends the reader's turn, as any stop |
+  | the owner stopping in a catch-up under `UAM_WORLD_END_FIRST` | world | the reader's turn ends, the run ends naming the owner |
+  | the monitor and gdb | one machine | a stop of the owner in a catch-up ends it as any stop (W6) |
+  | the fuzz harness | one machine | refuses a world of several machines until W7 |
+
+  Not made safe: a device of the owner that resets the reader (`uam_machine_reset`) from
+  inside a catch-up. No fallback was needed.
+- **Snapshots and reset.** Each machine's memory stays in its own snapshots until W4's world
+  snapshot; the window holds no state. A reset of either machine touches nothing of the
+  other, and the window stays.
 - **Not built:** plain shared stores across machines (`uam_space_map_shared` keeps its
   refusal; if ever built, page generations must come from the store's own counter, not
   the machine's, `machine.c:398`); versioned pages; requests with a reply message.
