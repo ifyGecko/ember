@@ -51,6 +51,10 @@ struct uam_timer {              /* the clock's to link and unlink: owners read n
     uam_timer_fn fn;
     void        *ctx;
     bool         armed;
+    bool         host;   /* armed for the host's sake, not the guest's (a link node waiting
+                          * for its hub's grant, link.h): uam_state_put_timer writes it as
+                          * not armed, and no other timer's rank counts it. Set by its owner
+                          * after uam_timer_init, which clears it. */
     uam_timer   *next;   /* sorted by when, ties in the order armed; owned by the clock */
     uam_clock   *clock;  /* the clock it was last armed on; NULL: the root */
     uint64_t     due;    /* its deadline in that clock's count; unused on the root */

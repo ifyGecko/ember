@@ -376,6 +376,7 @@ uam_link_node *uam_link_node_create(const char *name)
     n->grant_tick = 0;
     uam_timer_init(&n->deliver_t, delivery_fire, n);
     uam_timer_init(&n->grant_t, grant_fire, n);
+    n->grant_t.host = true;   /* the hub's progress, not the guest's: never saved */
     return n;
 }
 
@@ -764,10 +765,13 @@ static bool get_msg(uam_state_reader *r, uam_link_node *n, qmsg *q)
     return true;
 }
 
+/* What the hub has granted is not saved: it is where the hub's progress stood, which on a
+ * hub of other processes the host's timing decides. The record keeps its place: a grant of 0
+ * and the grant timer not armed, so that a restored node waits for its hub's next grant. */
 void uam_link_node_save(uam_link_node *n, uam_state_writer *w)
 {
     uam_state_put_u32(w, n->n_ports);
-    uam_state_put_u64(w, n->grant_time);
+    uam_state_put_u64(w, 0);
     for (unsigned i = 0; i < n->n_ports; i++) {
         const uam_link_port *p = n->ports[i];
         uam_state_put_bytes(w, p->name, sizeof(p->name));
@@ -780,8 +784,8 @@ void uam_link_node_save(uam_link_node *n, uam_state_writer *w)
     for (size_t i = 0; i < n->n_pend; i++)
         put_msg(w, &n->pend[i]);
     uam_state_put_timer(w, &n->deliver_t);
-    uam_state_put_bool(w, n->grant_t.armed);
-    uam_state_put_timer(w, &n->grant_t);
+    uam_state_put_bool(w, false);
+    uam_state_put_timer(w, &n->grant_t);   /* written as not armed (uam_timer.host) */
     for (unsigned i = 0; i < n->n_ports; i++) {
         uam_state_put_timer(w, &n->ports[i]->retry_t);
         uam_state_put_bool(w, n->ports[i]->save != NULL);

@@ -31,6 +31,7 @@ void uam_timer_init(uam_timer *t, uam_timer_fn fn, void *ctx)
     t->fn = fn;
     t->ctx = ctx;
     t->armed = false;
+    t->host = false;
     t->next = NULL;
     t->clock = NULL;
     t->due = 0;

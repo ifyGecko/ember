@@ -123,13 +123,16 @@ void uam_state_put_bytes(uam_state_writer *w, const void *data, size_t len)
         memcpy(p, data, len);
 }
 
-/* Position of t in the scheduler's list: ties keep their firing order. */
+/* Position of t in the scheduler's list, a host's timer not counted (uam_timer.host): ties
+ * keep their firing order. */
 static uint32_t timer_rank(const uam_sched *s, const uam_timer *t)
 {
     uint32_t i = 0;
-    for (const uam_timer *p = s ? s->head : NULL; p; p = p->next, i++)
+    for (const uam_timer *p = s ? s->head : NULL; p; p = p->next) {
         if (p == t)
             return i;
+        i += !p->host;
+    }
     return UINT32_MAX;
 }
 
@@ -142,11 +145,12 @@ static uint32_t timer_rank(const uam_sched *s, const uam_timer *t)
  * stream is what it always was. */
 void uam_state_put_timer(uam_state_writer *w, const uam_timer *t)
 {
-    uam_state_put_bool(w, t->armed);
-    uam_state_put_u64(w, t->armed ? t->when : 0);
-    uam_state_put_u32(w, t->armed ? timer_rank(w->sched, t) : 0);
+    const bool armed = t->armed && !t->host;   /* a host's timer is no guest state */
+    uam_state_put_bool(w, armed);
+    uam_state_put_u64(w, armed ? t->when : 0);
+    uam_state_put_u32(w, armed ? timer_rank(w->sched, t) : 0);
     if (w->nodes && w->nodes->n) {
-        const bool node = t->armed && t->clock;
+        const bool node = armed && t->clock;
         uam_state_put_u16(w, node ? uam_node_of(t->clock)->index : 0);
         uam_state_put_u64(w, node ? t->due : 0);
     }

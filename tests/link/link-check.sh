@@ -6,7 +6,8 @@
 #   loose        the same with a bounded skew
 #   exact        the same in lockstep: the guests' final lines (count, time, interrupts)
 #                and the --trace link output are identical in every run, on the
-#                interpreter and the JIT, sleeping in WFI or polling
+#                interpreter and the JIT, sleeping in WFI or polling; so is --state-digest
+#                (the board's msg0 device, polled)
 #   bytes        the console as the link (--console link:PORT), one message a byte
 #   a device     the board's own device on a link port (rv32-test's msg0), beside a second
 #                port that is not connected: two nodes in one emulation
@@ -118,6 +119,27 @@ cmp -s "$T/x1.a.trace" "$T/x2.a.trace" && cmp -s "$T/x1.b.trace" "$T/x2.b.trace"
 # One latency is 50 us = 5000 ticks at 100 M ticks/s: a hundred frames take at least that long.
 mtime=$(sed -n 's/.*mtime=\([0-9]*\).*/\1/p' "$T/x1.a")
 [ "$mtime" -ge 500000 ] || fail "exact: 100 frames at 50 us each ended at tick $mtime"
+# What a node saves holds nothing of the hub's progress, which the host's timing decides:
+# --state-digest is the same in every run (polling msg0 shows it, as tests/link/hub-trace.sh's
+# words scenario runs it).
+for run in 1 2; do
+    hub --sync exact --nodes 2
+    for n in a b; do
+        role=02
+        [ $n = b ] || role=01
+        timeout 120 "$TRUN" -b rv32-test --link "msg0=unix:$T/hub.sock,bus=words,latency=20us" \
+            --link-name $n --nic net0=null -o "net0.mac=02:00:00:64:08:$role" --console null \
+            --state-digest "$FW" >"$T/$n.log" 2>&1 </dev/null &
+        eval "pd_$n=\$!"
+    done
+    wait $pd_a || fail "digest run $run: a failed: $(cat "$T/a.log")"
+    wait $pd_b || fail "digest run $run: b failed: $(cat "$T/b.log")"
+    wait $HUBPID || true
+    grep 'state digest' "$T/a.log" "$T/b.log" | sed "s|$T/||" >"$T/digest$run" \
+        || fail "exact: no state digest: $(cat "$T/a.log" "$T/b.log")"
+done
+cmp -s "$T/digest1" "$T/digest2" \
+    || fail "exact: the state digests of two runs differ: $(cat "$T/digest1" "$T/digest2")"
 
 pair exact-jit exact 00 --jit
 cmp -s "$T/x1.a" "$T/exact-jit.a" && cmp -s "$T/x1.b" "$T/exact-jit.b" \
