@@ -197,6 +197,44 @@ uam_status uam_space_map_romd(uam_space *s, uam_device *dev, uint64_t base, uint
 uam_status uam_space_map_shared(uam_space *s, const char *name, uint64_t base, uint64_t size,
                                 uam_space *from, const char *from_name,
                                 const uam_map_attrs *attrs);
+/*
+ * A remote window: [base, base+size) of `reader` is [owner_base, +size) of `owner`, a space
+ * of another machine of the same world, named `name` in reader's space and placed as a
+ * brick of reader's machine under that name (kind device, type "remote-window"). Data only:
+ * the owner's range is RAM or ROM (a write to ROM faults, as one there does), and a hart
+ * does not fetch from a window (a fetch faults, as one from a device region does). Each
+ * access first brings the owner's machine up to the access's time in the world: it is made
+ * after every event of the owner before that time and before every one at it or after
+ * (its timers, cross-wire changes, link messages and instructions), so a reader sees what
+ * the owner held then and the owner sees a write from then on. The access is a tool's in the
+ * owner's space (no master; watches and guards there see it); the reader's device observers
+ * see it as a device access. A join, recorded and carried out at sealing, which refuses: an
+ * owner range that is not wholly RAM or ROM (a device mapped over it included), windows of
+ * two machines onto one machine, windows that form a cycle. attrs: prio and disabled as for
+ * a device (endian and name are the window's own). UAM_ERR_INVALID (an error line): no
+ * space, a register space, size 0, owner of reader's own machine or of another world;
+ * UAM_ERR_SEALED after sealing.
+ */
+uam_status uam_space_map_remote(uam_space *reader, const char *name, uint64_t base,
+                                uint64_t size, uam_space *owner, uint64_t owner_base,
+                                const uam_map_attrs *attrs);
+/* For a device of the reader's machine (a DMA engine) or a tool: [off, off+len) of window
+ * region `window` (uam_space_region of its name) copied in memory order, the owner caught up
+ * once to the reader's time, as uam_space_dma_read/_write in the owner's space (RAM, ROM or
+ * ROMD in ROM mode read; RAM written). UAM_ERR_INVALID: not a window, or the range leaves
+ * it; UAM_ERR_FAULT as the copy's. */
+uam_status uam_remote_read(uam_region *window, uint64_t off, void *buf, size_t len);
+uam_status uam_remote_write(uam_region *window, uint64_t off, const void *buf, size_t len);
+/* What a window has served: accesses (bulk calls counted once each), the catch-ups that
+ * ran the owner (not one that waits with nothing to wake it), those that found the owner
+ * past the access's time (it cannot stop at every tick of its: a delay slot, an instruction
+ * of several cycles; or it ran outside the world's runner) and those refused (the owner in a
+ * run of its own). */
+typedef struct uam_remote_stats {
+    uint64_t reads, writes, catch_ups, ahead, refused;
+} uam_remote_stats;
+uam_status uam_remote_get_stats(const uam_region *window, uam_remote_stats *out);
+
 /* Map [base, base+size) onto target's [offset, offset+size). */
 uam_status uam_space_map_alias(uam_space *s, const char *name, uint64_t base, uint64_t size,
                                const uam_region *target, uint64_t offset,

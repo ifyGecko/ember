@@ -975,6 +975,11 @@ uam_status uam_snapshot_take(uam_machine *m, uam_snapshot **out)
         snap_err("machine %s is not sealed (uam_world_seal)", uam_machine_name(m));
         return UAM_ERR_INVALID;
     }
+    if (m->remote_busy) {
+        snap_err("machine %s is in the middle of an access through a remote window, whose "
+                 "owner runs", uam_machine_name(m));
+        return UAM_ERR_INVALID;
+    }
     uam_snapshot *s = calloc(1, sizeof(*s));
     uam_state_writer *w = uam_state_writer_new(&m->sched);
     if (w)
@@ -1441,6 +1446,11 @@ uam_status uam_snapshot_restore(uam_machine *m, const uam_snapshot *s)
     clear_error();
     if (!m->nharts)
         return UAM_ERR_INVALID;
+    if (m->remote_busy) {
+        snap_err("machine %s is in the middle of an access through a remote window, whose "
+                 "owner runs: no restore into it", uam_machine_name(m));
+        return UAM_ERR_INVALID;
+    }
     const bool cached = m->snap_devs && m->snap_devs_id == s->id;
     dev_table devs;
     if (cached) {

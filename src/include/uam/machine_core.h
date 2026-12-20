@@ -142,6 +142,16 @@ typedef struct uam_runner {
     int64_t          stop_had;  /* its stop status when the world's stop was injected */
     bool             stopped;   /* the last run ended by uam_world_stop */
     int              ended_by;  /* the machine whose stop ended the last run (-1: none) */
+    /* Remote windows (remote.c): each reader and owner pair once, owners read by nothing
+     * first; the bound of catching each machine up (xb, by machine: the least time a
+     * machine other than its reader can reach it); whether a catch-up ran in the turn
+     * (the owners' times are read again after it); the owner whose stop in a catch-up
+     * ends the run (-1: none). n_win 0: no window, none of it used. */
+    struct uam_turn_window { unsigned reader, owner; } *win;
+    unsigned         n_win;
+    uint64_t        *xb;
+    bool             caught;
+    int              end_pending;
 } uam_runner;
 
 struct uam_world {
@@ -444,6 +454,10 @@ struct uam_machine {
     /* What the cross wires into it carry (wire.c); NULL: none runs into it. Last,
      * likewise. */
     uam_cross_inbox   *cross_in;
+    /* Accesses through its remote windows in progress whose owner runs (remote.c): while
+     * one is, the machine is in the middle of an instruction, and running it, or taking or
+     * restoring its snapshot, is refused. Last, likewise. */
+    uint32_t           remote_busy;
 };
 
 /* A cycle machine's timeline brought up to its hart's cycles before it is read: native code
@@ -564,6 +578,19 @@ void       uam_world_turns_members(uam_world *w);
  * the world is not sealed; UAM_ERR_EXISTS: another host loop is attached. */
 uam_status uam_world_take_host(uam_world *w, void *host);
 void       uam_world_drop_host(uam_world *w, void *host);
+
+/*
+ * Remote windows (space.h, uam_space_map_remote; remote.c): a brick of the reader's
+ * machine, a device region of its space whose accesses are made in the owner's space once
+ * the owner is caught up. uam_brick_remote_owner: the machine a window reads (NULL: b is no
+ * window). uam_world_catch_up (turn_runner.c): run machine `owner` (the world's index)
+ * up to tick `target` of its clock, its own events at that tick and after excluded, from
+ * inside an access of `reader`; the runner's turn state follows. UAM_ERR_INVALID (logged
+ * by the caller): the owner is in a run of its own, or in a window access.
+ */
+uam_machine *uam_brick_remote_owner(const uam_brick *b);
+uam_status   uam_world_catch_up(uam_world *w, unsigned owner, uint64_t target,
+                                uam_machine *reader);
 
 /* "machine/brick" (or "/name" for a brick of the world) into buf. */
 const char *uam_brick_path(const uam_brick *b, char *buf, size_t n);

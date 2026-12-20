@@ -926,6 +926,12 @@ uam_status uam_machine_remove_device(uam_machine *m, uam_device *dev)
                 uam_brick_path(&dev->brick, path, sizeof(path)));
         return UAM_ERR_INVALID;
     }
+    if (uam_world_closed(m->world) && uam_brick_remote_owner(&dev->brick)) {
+        char path[200];
+        uam_log(UAM_LOG_ERROR, "machine", "removing %s: it is a remote window, an edge of the "
+                "world's time", uam_brick_path(&dev->brick, path, sizeof(path)));
+        return UAM_ERR_INVALID;
+    }
     /* Its joins not carried out yet go with it, and the one putting it under a reset
      * domain, which is the record of that. */
     uint32_t k = 0;

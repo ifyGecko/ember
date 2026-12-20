@@ -18,6 +18,11 @@ static void runner_destroy(uam_brick *b)
     free(r->gmembers);
     free(r->mgroups);
     free(r->mact);
+    free(r->win);
+    free(r->xb);
+    r->win = NULL;
+    r->xb = NULL;
+    r->n_win = 0;
     r->turns = NULL;
     r->groups = NULL;
     r->gmembers = NULL;
@@ -67,7 +72,7 @@ static uam_runner *runner_new(uam_world *w, const char *name)
         return NULL;
     }
     r->brick = (uam_brick){ .type = &turn_runner_type, .name = nm };
-    r->running = r->ended_by = -1;
+    r->running = r->ended_by = r->end_pending = -1;
     w->runner = r;
     uam_world_own_add(w, &r->brick);
     return r;
@@ -125,6 +130,11 @@ uam_stop_reason uam_machine_run(uam_machine *m, uint64_t max_insns)
     if (!uam_world_sealed(m->world)) {
         uam_log(UAM_LOG_ERROR, "machine", "running %s: its world is not sealed (uam_world_seal)",
                 uam_machine_name(m));
+        return UAM_STOP_ERROR;
+    }
+    if (m->remote_busy) {
+        uam_log(UAM_LOG_ERROR, "machine", "running %s: it is in the middle of an access through a "
+                "remote window, whose owner runs", uam_machine_name(m));
         return UAM_STOP_ERROR;
     }
     return m->cycle ? uam_run_harts_cycles(&m->run, max_insns) : uam_run_harts(&m->run, max_insns);
@@ -239,6 +249,53 @@ void uam_world_turns_members(uam_world *w)
     }
 }
 
+/* The world's windows as pairs of reader and owner, in the order the readers were created
+ * and their windows placed, then ordered so that an owner that reads another comes after
+ * it (the bound of catching a machine up takes in the bounds of the machines it reads). */
+static uam_status windows_find(uam_world *w, uam_runner *r)
+{
+    const unsigned n = w->n;
+    for (unsigned i = 0; i < n; i++)
+        for (const uam_brick *b = w->machines[i]->bricks; b; b = b->next) {
+            const uam_machine *o = uam_brick_remote_owner(b);
+            if (!o)
+                continue;
+            const unsigned oi = world_index(w, o);
+            bool had = false;
+            for (unsigned k = 0; k < r->n_win && !had; k++)
+                had = r->win[k].reader == i && r->win[k].owner == oi;
+            if (had)
+                continue;
+            struct uam_turn_window *v = realloc(r->win, (r->n_win + 1) * sizeof(*v));
+            if (!v)
+                return UAM_ERR_NOMEM;
+            r->win = v;
+            r->win[r->n_win++] = (struct uam_turn_window){ .reader = i, .owner = oi };
+        }
+    if (!r->n_win)
+        return UAM_OK;
+    if (!(r->xb = calloc(n, sizeof(*r->xb))))
+        return UAM_ERR_NOMEM;
+    /* depth of an owner: the longest chain of windows below it (no cycle: fit refused it) */
+    unsigned *depth = calloc(n, sizeof(*depth));
+    if (!depth)
+        return UAM_ERR_NOMEM;
+    for (unsigned round = 0; round < n; round++)
+        for (unsigned k = 0; k < r->n_win; k++) {
+            unsigned d = depth[r->win[k].owner] + 1;
+            if (d > depth[r->win[k].reader] && d <= n)
+                depth[r->win[k].reader] = d;
+        }
+    for (unsigned a = 1; a < r->n_win; a++)   /* stable: by the owner's depth */
+        for (unsigned b = a; b > 0 && depth[r->win[b - 1].owner] > depth[r->win[b].owner]; b--) {
+            struct uam_turn_window t = r->win[b];
+            r->win[b] = r->win[b - 1];
+            r->win[b - 1] = t;
+        }
+    free(depth);
+    return UAM_OK;
+}
+
 uam_status uam_world_turns_seal(uam_world *w)
 {
     uam_runner *r = w->runner;
@@ -275,7 +332,15 @@ uam_status uam_world_turns_seal(uam_world *w)
             n_cross += w->machines[i]->joins[k].cross != NULL;
     }
     cap += 2 * n_cross;
-    r->groups = calloc(n_names + n_cross ? n_names + n_cross : 1, sizeof(*r->groups));
+    /* Remote windows: each pair of reader and owner once (sealing refused two readers of
+     * one owner and cycles). */
+    if (windows_find(w, r) != UAM_OK) {
+        free(names);
+        return UAM_ERR_NOMEM;
+    }
+    cap += 2 * r->n_win;
+    r->groups = calloc(n_names + n_cross + r->n_win ? n_names + n_cross + r->n_win : 1,
+                       sizeof(*r->groups));
     r->gmembers = calloc(cap ? cap : 1, sizeof(*r->gmembers));
     r->mgroups = calloc(cap ? cap : 1, sizeof(*r->mgroups));
     if (st != UAM_OK || !r->groups || !r->gmembers || !r->mgroups) {
@@ -332,6 +397,17 @@ uam_status uam_world_turns_seal(uam_world *w)
             r->gmembers[used++] = (uam_turn_member){ .machine = i, .lat = x->lat };
             r->gmembers[used++] = (uam_turn_member){ .machine = to, .lat = UAM_LINK_NEVER };
         }
+    }
+    /* A window is an edge of latency 0 from its reader to its owner: a group of the two in
+     * which only the reader is heard. The owner never passes its reader's time; what bounds
+     * the owner bounds the reader too (grants_all, windows_bound). */
+    for (unsigned k = 0; k < r->n_win; k++) {
+        uam_turn_group *g = &r->groups[r->n_groups++];
+        g->first = used;
+        g->n = 2;
+        r->gmembers[used++] = (uam_turn_member){ .machine = r->win[k].reader, .lat = 0 };
+        r->gmembers[used++] = (uam_turn_member){ .machine = r->win[k].owner,
+                                                 .lat = UAM_LINK_NEVER };
     }
     /* Each machine's groups. */
     unsigned at = 0;
@@ -395,6 +471,50 @@ static uint64_t heard(const uam_runner *r, unsigned i)
     return v;
 }
 
+/*
+ * Remote windows. A reader's access at world time t brings its owner up to t, so the
+ * owner may then act at any time before t: t must not pass what bounds the owner from
+ * every machine but the reader (a message, a cross-wire change or another window's
+ * catch-up can reach the owner no sooner: a machine's in-edges, each its act plus the
+ * latency; what the hub holds for it; and, through the windows the owner reads in turn,
+ * the bounds of those owners). That bound, xb, is the owner's grant less its reader's own
+ * edges; it bounds the reader's grant. The owner's own grant has the reader's edge of
+ * latency 0, so the owner never stands past its reader's time. A stopped owner is never
+ * run again: nothing bounds a catch-up of it.
+ */
+static void windows_bound(uam_runner *r, uam_link_hub *held)
+{
+    for (unsigned k = 0; k < r->n_win; k++) {
+        const unsigned rd = r->win[k].reader, o = r->win[k].owner;
+        const uam_turn *t = &r->turns[o];
+        uint64_t b = UAM_LINK_NEVER;
+        if (!t->done) {
+            for (unsigned j = 0; j < t->g_n; j++) {
+                const uam_turn_group *g = &r->groups[r->mgroups[t->g_first + j]];
+                for (unsigned e = 0; e < g->n; e++) {
+                    const uam_turn_member *m = &r->gmembers[g->first + e];
+                    if (m->machine == o || m->machine == rd)
+                        continue;
+                    uint64_t v = sat_add(r->turns[m->machine].act, m->lat);
+                    if (v < b)
+                        b = v;
+                }
+            }
+            if (held && t->member >= 0) {
+                uint64_t l = uam_link_hub_held_limit(held, (unsigned)t->member);
+                if (l < b)
+                    b = l;
+            }
+            for (unsigned q = 0; q < k; q++)   /* the owners it reads, bounded before it */
+                if (r->win[q].reader == o && r->xb[r->win[q].owner] < b)
+                    b = r->xb[r->win[q].owner];
+        }
+        r->xb[o] = b;
+        if (b < r->turns[rd].grant)
+            r->turns[rd].grant = b;
+    }
+}
+
 /* Every machine's act and grant, from where every machine stands; what the hub holds on
  * an arbitrated bus released where it can be, and the rest bounding the grants. */
 static void grants_all(uam_world *w, uam_runner *r)
@@ -449,6 +569,8 @@ static void grants_all(uam_world *w, uam_runner *r)
                 t->grant = l;
         }
     }
+    if (r->n_win)
+        windows_bound(r, holds ? h : NULL);
 }
 
 /* Machine k ran: only the machines that hear from it have a new grant. */
@@ -488,6 +610,95 @@ static bool wake(uam_runner *r)
 
 /* ---- the machines of a world in turn --------------------------------------------------- */
 
+/* Machine t->m ran (a turn, or a catch-up from a window access): where it stands now, and
+ * whether it stopped or waits; `saved` is its own time limit. True: its state changed. */
+static bool turn_ran(uam_runner *r, uam_turn *t, uam_stop_reason res, uint64_t saved)
+{
+    uam_machine *m = t->m;
+    t->now = uam_clock_now(uam_machine_clock(m));
+    t->time = uam_world_from_ticks(t->now, t->hz, t->per_tick, r->unit_hz);
+    switch (res) {
+    case UAM_STOP_NONE:
+    case UAM_STOP_INSN_LIMIT:
+        return false;
+    case UAM_STOP_TIME_LIMIT:
+        if (saved && t->now >= saved) {
+            t->done = true;
+            t->reason = res;
+            return true;
+        }
+        return false;
+    case UAM_STOP_DEADLOCK:
+        t->parked = true;   /* only a message can wake it */
+        t->seen = m->link_node ? uam_link_node_received(m->link_node) : 0;
+        r->n_parked++;
+        return true;
+    default:
+        t->done = true;
+        t->reason = res;
+        return true;
+    }
+}
+
+/* End the turn of the machine running, as a stop does (uam_world_stop; it does not count as
+ * that machine's stop). */
+static void end_turn(uam_runner *r)
+{
+    int i = r->running;
+    if (i < 0 || r->stop_injected)
+        return;
+    uam_machine *m = r->turns[i].m;
+    if (uam_machine_stop_pending(m))
+        return;
+    r->stop_had = uam_machine_stop_status(m);
+    r->stop_injected = true;
+    uam_machine_request_stop(m);
+    if (m->run.running)
+        uam_cpu_request_exit(m->run.running);
+}
+
+/*
+ * A window access of `reader` needs machine `oi` up to tick `target` (its clock's): run it
+ * there, its events at that tick excluded, on this thread, from inside the access. Nothing
+ * of the reader is touched: the owner's run is its own run state, executors and clock, the
+ * origin provider is put back when it ends, and what it sends the reader (a cross-wire
+ * change, a message) is a timer of the reader due no sooner than the reader's turn ends
+ * (the reader's grant is bounded by the owner's edges to it). While it runs the reader is
+ * marked busy: running it or taking or restoring its snapshot is refused. A waiting owner
+ * that nothing woke stays where it is (it would stop at once), as does a stopped one.
+ */
+uam_status uam_world_catch_up(uam_world *w, unsigned oi, uint64_t target, uam_machine *reader)
+{
+    uam_runner *r = w->runner;
+    uam_turn *t = &r->turns[oi];
+    uam_machine *o = t->m;
+    if (t->done)
+        return UAM_OK;
+    if (t->parked) {
+        uam_link_node *node = o->link_node;
+        if (uam_clock_next(uam_machine_clock(o)) == UINT64_MAX
+            && !(node && uam_link_node_received(node) != t->seen))
+            return UAM_OK;
+        t->parked = false;
+        r->n_parked--;
+    }
+    if (o->run.in_run || o->remote_busy)
+        return UAM_ERR_INVALID;
+    const uint64_t saved = uam_machine_max_time(o);
+    uam_machine_set_max_time(o, saved && saved < target ? saved : target);
+    reader->remote_busy++;
+    uam_stop_reason res = uam_machine_run(o, 0);
+    reader->remote_busy--;
+    uam_machine_set_max_time(o, saved);
+    turn_ran(r, t, res, saved);
+    r->caught = true;
+    if (t->done && r->end == UAM_WORLD_END_FIRST && r->running >= 0 && r->end_pending < 0) {
+        r->end_pending = (int)oi;
+        end_turn(r);
+    }
+    return UAM_OK;
+}
+
 void uam_world_set_end(uam_world *w, uam_world_end end)
 {
     if (w && w->runner)
@@ -501,18 +712,7 @@ void uam_world_stop(uam_world *w, int64_t status)
         return;
     r->stop_status = status;
     r->stop = true;
-    int i = r->running;
-    if (i >= 0 && !r->stop_injected) {
-        uam_machine *m = r->turns[i].m;
-        if (!uam_machine_stop_pending(m)) {
-            /* End the running turn as a stop does; the machine does not count as stopped. */
-            r->stop_had = uam_machine_stop_status(m);
-            r->stop_injected = true;
-            uam_machine_request_stop(m);
-            if (m->run.running)
-                uam_cpu_request_exit(m->run.running);
-        }
-    }
+    end_turn(r);   /* the running turn ends as a stop does; the machine does not count as stopped */
 }
 
 bool uam_world_stopped(const uam_world *w, int64_t *status)
@@ -542,7 +742,8 @@ bool uam_world_run(uam_world *w, uint64_t until_time)
         return true;
     }
     r->stopped = false;
-    r->ended_by = -1;
+    r->ended_by = r->end_pending = -1;
+    r->caught = false;
     const unsigned n = r->n_turns;
     const uint64_t unit = r->unit_hz;
     r->n_parked = 0;
@@ -604,37 +805,26 @@ bool uam_world_run(uam_world *w, uint64_t until_time)
                     res = UAM_STOP_NONE;
             }
         }
-        t->now = uam_clock_now(uam_machine_clock(m));
-        t->time = uam_world_from_ticks(t->now, t->hz, t->per_tick, unit);
-        bool changed = false;
-        switch (res) {
-        case UAM_STOP_NONE:
-        case UAM_STOP_INSN_LIMIT:
-            break;
-        case UAM_STOP_TIME_LIMIT:
-            if (saved && t->now >= saved) {
-                t->done = true;
-                t->reason = res;
-                changed = true;
-            }
-            break;
-        case UAM_STOP_DEADLOCK:
-            t->parked = true;   /* only a message can wake it */
-            t->seen = m->link_node ? uam_link_node_received(m->link_node) : 0;
-            r->n_parked++;
-            changed = true;
-            break;
-        default:
-            t->done = true;
-            t->reason = res;
-            changed = true;
-            break;
-        }
+        bool changed = turn_ran(r, t, res, saved);
         if (t->done && r->end == UAM_WORLD_END_FIRST) {
             r->ended_by = pick;
             return true;
         }
-        if (changed || r->n_parked || (w->hub && uam_link_hub_holds(w->hub)))
+        if (r->caught) {
+            /* Owners ran in the turn (window accesses caught them up): where they stand */
+            r->caught = false;
+            for (unsigned k = 0; k < r->n_win; k++) {
+                uam_turn *o = &r->turns[r->win[k].owner];
+                o->now = uam_clock_now(uam_machine_clock(o->m));
+                o->time = uam_world_from_ticks(o->now, o->hz, o->per_tick, unit);
+            }
+            if (r->end_pending >= 0) {   /* one stopped in a catch-up: the run ends */
+                r->ended_by = r->end_pending;
+                r->end_pending = -1;
+                return true;
+            }
+        }
+        if (changed || r->n_parked || r->n_win || (w->hub && uam_link_hub_holds(w->hub)))
             grants_all(w, r);
         else
             grants_after(r, (unsigned)pick);
