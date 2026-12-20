@@ -1302,6 +1302,8 @@ uam_jit *uam_jit_create(uam_exec *x)
     for (unsigned s = 0; s < UAM_DTLB_SETS; s++)
         for (unsigned v = 0; v < 16; v++)
             j->jc.cstub[s][v] = (uint8_t *)mem + stub_off[s][v];
+    for (unsigned t = 0; t < UAM_JIT_FTHUNKS; t++)
+        j->jc.fthunk[t] = j->fthunk_off[t] ? (uint8_t *)mem + j->fthunk_off[t] : NULL;
     j->arena_base = j->arena_used = (j->n + 15) & ~(size_t)15;
     j->jc.cpu = x->cpu;
     j->jc.regfile = x->cpu->regfile;
@@ -1429,7 +1431,7 @@ void uam_jit_set_helper_calls(uam_jit *j, uint64_t *counts)
 }
 
 unsigned uam_jit_fnative(const uam_jit *j) { return j ? j->fnative : 0; }
-void     uam_jit_fp_count(uam_jit *j) { j->fnative |= UAM_JIT_FN_COUNT; }
+void     uam_jit_fp_count(uam_jit *j) { j->fnative |= UAM_JIT_FN_COUNT; j->jc.fp_counting = 1; }
 uint64_t uam_jit_fp_cold(const uam_jit *j) { return j ? j->jc.fp_cold : 0; }
 
 void uam_jit_destroy(uam_jit *j)
@@ -1448,6 +1450,7 @@ void uam_jit_destroy(uam_jit *j)
     free(j->sites);
     free(j->site_refs);
     free(j->stubs);
+    free(j->frel);
     free(j->okind);
     free(j->dfr);
     free(j->obs_start);
@@ -1486,7 +1489,7 @@ static void compile_reset(uam_jit *j, const uam_block *blk)
     j->n_slots = j->n_slot_refs = 0;
     j->n_marks = 0;
     j->n_relocs = 0;
-    j->n_sites = j->n_site_refs = j->n_stubs = j->n_snaps = 0;
+    j->n_sites = j->n_site_refs = j->n_stubs = j->n_snaps = j->n_frel = 0;
     j->flag_temp = UAM_REF_NONE;
     j->cur = (jit_site){ blk->guest_pc, blk->guest_pc, 0 };
     j->cur_emitted = false;
@@ -1534,6 +1537,11 @@ bool uam_jit_compile(uam_jit *j, uam_block *blk)
             continue;
         const uint64_t site = (uint64_t)(uintptr_t)code + j->slot_site[k];
         memcpy(&j->cb[j->slots_off + sizeof(jit_slot) * k + offsetof(jit_slot, entry)], &site, 8);
+    }
+    for (unsigned k = 0; k < j->n_frel; k++) {   /* the direct calls to the F routines */
+        const int32_t rel = (int32_t)((const uint8_t *)j->jc.fthunk[j->frel[k].t]
+                                      - (code + j->frel[k].pos + 4));
+        memcpy(&j->cb[j->frel[k].pos], &rel, 4);
     }
     arena_write(true);
     memcpy(code, j->cb, j->n);

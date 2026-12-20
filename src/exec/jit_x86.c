@@ -216,7 +216,7 @@ static void opsize(uam_jit *j, unsigned os, int r, int rm, bool rm_reg)
 }
 
 /* x86 group-1 ALU operations (the /digit of opcodes 0x80..0x83). */
-enum { ALU_ADD = 0, ALU_OR = 1, ALU_AND = 4, ALU_SUB = 5, ALU_XOR = 6, ALU_CMP = 7 };
+enum { ALU_ADD = 0, ALU_OR = 1, ALU_SBB = 3, ALU_AND = 4, ALU_SUB = 5, ALU_XOR = 6, ALU_CMP = 7 };
 
 static void alu_rr(uam_jit *j, int op, unsigned os, int dst, int src)
 {
@@ -565,6 +565,8 @@ static unsigned code_stub(unsigned size, bool be, bool aligned)
  * r11 unchanged). One stub per data-TLB set, size, byte order and alignment rule, placed
  * at the start of the arena by uam_jit_create.
  */
+static void fn_thunks(uam_jit *j, size_t off[UAM_JIT_FTHUNKS]);
+
 void jit_host_stubs(uam_jit *j, size_t off[UAM_DTLB_SETS][16])
 {
     for (unsigned w = 0; w < 16 * UAM_DTLB_SETS; w++) {
@@ -585,6 +587,7 @@ void jit_host_stubs(uam_jit *j, size_t off[UAM_DTLB_SETS][16])
         g8(j, 0x85); modrm_reg(j, RSP, RSP);               /* test esp, esp (ZF = 0) */
         g8(j, 0xC3);                                       /* ret */
     }
+    fn_thunks(j, j->fthunk_off);
 }
 
 /* Forward jump: emit opcode(s) + rel32 placeholder; returns the patch position. */
@@ -957,19 +960,28 @@ static void emit_fop_call(uam_jit *j, const uam_block *blk, uint32_t i, const ji
  *      width (no RF32), FCVT binary64 to binary32 (with WIDEN too: the binary32 result
  *      widened again is exact and raises nothing), FFROMI (but from an unsigned 64-bit
  *      integer, which SSE2 cannot convert);
- *   2. env's rounding field (bits 0 to 2) is round to nearest, a test of those bits; its
- *      flush, denormals-are-zero and wrap fields (bits 3 to 7) and the ignored bits 8 to 31
- *      are what they may be (below); the host thread's MXCSR is the default (round to
- *      nearest, no flush, no denormals-are-zero, every exception masked) when the block is
- *      compiled;
+ *   2. env's rounding field (bits 0 to 2) is round to nearest, toward zero, up or down (0
+ *      to 3), a test of those bits: nearest inline, the others through the op's form's
+ *      routine (fn_thunk: FMA at binary32 only; FMUL, FDIV and FSQRT at binary64 only with
+ *      a host fused multiply-add); its flush, denormals-are-zero and wrap fields (bits 3 to
+ *      7) and the ignored bits 8 to 31 are what they may be (below); the host thread's
+ *      MXCSR is the default (round to nearest, no flush, no denormals-are-zero, every
+ *      exception masked) when the block is compiled. MXCSR is never written: a directed
+ *      mode is computed from round to nearest (fn_op_dir);
  *   3. no report: none of REPORT, REPORT_OR, RCLASS, RCMP;
- *   4. the result's exponent field (in the result's format) is neither 0, 1 nor all ones;
+ *   4. the result's exponent field (in the result's format) is neither 0, 1 nor all ones.
+ *      In a directed mode, on the host's result s in round to nearest: its field is lo to
+ *      max - 2 (lo 3, or p + 3 where fn_op_dir's error term needs it), so that the result,
+ *      s or a neighbour, has a field of 2 to max - 1 (FFROMI: on the result itself);
  *   5. the hart's accumulator already holds INEXACT and ROUNDED_UP. Of the core's flags
  *      those two are all an op kept by the other rules can raise (IEEE 754 fixes the
  *      result and whether it is inexact; the core also records whether it rounded up in
  *      magnitude, PowerPC's FR and the x87's C1, in acc as in last), so the native op
  *      need not raise any: ORing them in again changes nothing. The host's MXCSR is never
- *      read or written;
+ *      read or written. In a directed mode the op knows which it raises (fn_op_dir: the
+ *      sign of x - s, x the exact result): acc must hold INEXACT, and ROUNDED_UP where the
+ *      result is inexact and rounded up in magnitude, which is up for a positive one and
+ *      down for a negative one (a negated fused result: the other way), never toward zero;
  *   6. no float operand is subnormal (nor the smallest normal of zero fraction, which the
  *      cheap test takes along): every rule set raises DENORMAL for one where the result is
  *      finite and nonzero (SSE's DEN_YIELD gives way only to a NaN operand, INVALID or
@@ -1004,6 +1016,13 @@ static void emit_fop_call(uam_jit *j, const uam_block *blk, uint32_t i, const ji
  * every value of bits 3 to 31 gives the core's env-0 result and flags. Where the core does
  * flush or wrap, the host's result (a zero, a subnormal, the smallest normal binade or an
  * infinity) is one rule 4 sends cold.
+ * In a directed mode the same holds of its result r with rule 4's bounds on s: a field of
+ * at most max - 2 puts s below 2^emax by at least two places of its binade, and x within
+ * half a place of s, so x < 2^emax: no mode overflows (a directed one would give the
+ * largest finite value, a field of max - 1, which rule 4's "not all ones" cannot tell from
+ * a true one); a field of at least 3 puts s at 2^(emin+2) or more and x above 2^emin, so
+ * nothing is tiny, and r, s or its neighbour below, has a field of 2 or more. The
+ * argument for rule 2's other fields then runs as for nearest, on r.
  */
 static bool fn_low(uint64_t v, unsigned w)   /* rule 6's test of an immediate operand */
 {
@@ -1015,6 +1034,45 @@ static bool host_mxcsr_default(void)
     uint32_t m;
     __asm__ volatile("stmxcsr %0" : "=m"(m));
     return (m & 0xFFFFFFC0u) == 0x1F80u;
+}
+
+/* A native op's branches to its cold path: rel8 where the op's code is short enough
+ * (emit_fop_native tries that first: j->fn_short), else rel32. fn_jcc's cc is the second
+ * byte of the rel32 form (0x8x, or 0xE9: jmp); fn_patch marks j->fn_bad where rel8 cannot
+ * reach. */
+static size_t fn_jcc(uam_jit *j, uint8_t cc)
+{
+    if (!j->fn_short)
+        return cc == 0xE9 ? jmp_fwd(j) : jcc_fwd(j, cc);
+    g8(j, cc == 0xE9 ? 0xEB : (uint8_t)(cc - 0x10));
+    g8(j, 0);
+    return j->n - 1;
+}
+static void fn_patch(uam_jit *j, size_t pos)
+{
+    if (!j->fn_short) {
+        patch(j, pos);
+        return;
+    }
+    const size_t d = j->n - (pos + 1);
+    if (d > 127)
+        j->fn_bad = true;
+    else if (pos < CBUF_MAX)
+        j->cb[pos] = (uint8_t)d;
+}
+
+/* Whether a directed mode has a native form for insn `in`: FMA at binary32 only, and the
+ * binary64 multiply, divide and square root only with a host fused multiply-add (fn_op_dir). */
+static bool fn_dir_ok(const uam_jit *j, const uam_insn *in)
+{
+    switch (in->op) {
+    case UAM_OP_FMA:
+        return in->width == 32;
+    case UAM_OP_FMUL: case UAM_OP_FDIV: case UAM_OP_FSQRT:
+        return in->width == 32 || (j->fnative & UAM_JIT_FN_FMA);
+    default:
+        return true;
+    }
 }
 
 /* Rules 1 and 3 (and 2's MXCSR) for insn i (f: its arguments, jit_fop_args), when the block
@@ -1052,8 +1110,11 @@ static bool fop_native(const uam_jit *j, const uam_block *blk, uint32_t i, const
     default:
         return false;
     }
-    if (uam_ref_is_imm(f->env) && (blk->imm[uam_ref_index(f->env)] & 7))
-        return false;
+    if (uam_ref_is_imm(f->env)) {   /* a directed mode needs a form of its own */
+        const unsigned rm = blk->imm[uam_ref_index(f->env)] & 7;
+        if (rm > UAM_FP_RDN || (rm != UAM_FP_RNE && !fn_dir_ok(j, in)))
+            return false;
+    }
     const uam_ref ops[3] = { f->a, f->b, f->c };
     for (unsigned k = 0; floats && k < 3; k++)
         if (uam_ref_is_imm(ops[k]) && fn_low(blk->imm[uam_ref_index(ops[k])], in->width))
@@ -1092,11 +1153,59 @@ static void fn_low_check(uam_jit *j, opnd o, unsigned w, size_t *cold, unsigned 
     }
     alu(j, ALU_SUB, w, RAX, (opnd){ O_IMM, 1, 0, 0 });
     shift_imm(j, SH_SHR, w, RAX, w == 64 ? 53 : 24);
-    cold[(*nc)++] = jcc_fwd(j, 0x84);                                /* jz cold */
+    cold[(*nc)++] = fn_jcc(j, 0x84);                                /* jz cold */
 }
 
-/* The host instruction(s) of insn `in` on xmm0 (a), xmm1 (b), xmm2 (c) or rdx (FFROMI's
- * integer), the result in rax; rule 4 on it (rcx scratch), its jae to cold in *cold. */
+/* op xmm_d, xmm_s with prefix pfx (0: none; 0x66, 0xF2, 0xF3), xmm0..7 */
+static void sse_rr(uam_jit *j, uint8_t pfx, uint8_t opc, int d, int s)
+{
+    if (pfx)
+        g8(j, pfx);
+    g8(j, 0x0F); g8(j, opc); modrm_reg(j, d, s);
+}
+/* movq r64, xmm_x (w 64) or movd r32, xmm_x */
+static void fn_from_xmm(uam_jit *j, int r, int x, unsigned w)
+{
+    g8(j, 0x66); rex(j, w == 64, x >= 8, 0, r >= 8); g8(j, 0x0F); g8(j, 0x7E); modrm_reg(j, x, r);
+}
+/* a VEX fused multiply-add, form 213 (opc A9 vfmadd, AB vfmsub, AD vfnmadd, AF vfnmsub):
+ * xmm_d = +-(xmm_v * xmm_d) +- xmm_s, binary64 (w 64) or binary32 */
+static void vfma213(uam_jit *j, unsigned w, uint8_t opc, int d, int v, int s)
+{
+    g8(j, 0xC4); g8(j, 0xE2); g8(j, (uint8_t)((w == 64 ? 0x80 : 0) | (~v & 15) << 3 | 1));
+    g8(j, opc); modrm_reg(j, d, s);
+}
+/* the two FMA forms of a*b + c with the product's and the addend's signs: the vf* opcode;
+ * a negated result is the same sum with both negated (rounded in the mirrored mode) */
+static uint8_t fn_fma_opc(const uam_insn *in, bool *np_out, bool *na_out)
+{
+    const unsigned neg = in->aux >> UAM_F_FMA_SHIFT & 0xFu;
+    unsigned np = neg & UAM_FP_NEG_PRODUCT ? 1 : 0, na = neg & UAM_FP_NEG_ADDEND ? 1 : 0;
+    if (neg & UAM_FP_NEG_RESULT) {
+        np ^= 1;
+        na ^= 1;
+    }
+    if (np_out) {
+        *np_out = np;
+        *na_out = na;
+    }
+    return (uint8_t)(0xA9 + 2 * (na | np << 1));
+}
+
+/* Rule 4 on the result in rax (its format rw): the exponent field in [lo, hi], else the jae
+ * to cold (rcx scratch). */
+static void fn_range(uam_jit *j, unsigned rw, unsigned lo, unsigned hi, size_t *cold, unsigned *nc)
+{
+    rex(j, rw == 64, 0, 0, 0);
+    g8(j, 0x8D); modrm_sib(j, RCX, RAX, RAX, 0, 0);                   /* lea rcx, [rax + rax] */
+    shift_imm(j, SH_SHR, rw, RCX, rw == 64 ? 53 : 24);
+    alu(j, ALU_SUB, 32, RCX, (opnd){ O_IMM, lo, 0, 0 });
+    alu(j, ALU_CMP, 32, RCX, (opnd){ O_IMM, hi - lo + 1, 0, 0 });
+    cold[(*nc)++] = fn_jcc(j, 0x83);                                /* jae cold */
+}
+
+/* The host instruction(s) of insn `in` in round to nearest on xmm0 (a), xmm1 (b), xmm2 (c)
+ * or rdx (FFROMI's integer), the result in rax; rule 4 on it. */
 static void fn_op(uam_jit *j, const uam_insn *in, size_t *cold, unsigned *nc)
 {
     const unsigned W = in->width;
@@ -1105,109 +1214,565 @@ static void fn_op(uam_jit *j, const uam_insn *in, size_t *cold, unsigned *nc)
     switch (in->op) {
     case UAM_OP_FADD: case UAM_OP_FSUB: case UAM_OP_FMUL: case UAM_OP_FDIV: {
         static const uint8_t opc[4] = { 0x58, 0x5C, 0x59, 0x5E };
-        g8(j, pfx); g8(j, 0x0F); g8(j, opc[in->op - UAM_OP_FADD]); g8(j, 0xC1); /* xmm0, xmm1 */
+        sse_rr(j, pfx, opc[in->op - UAM_OP_FADD], 0, 1);
         break;
     }
     case UAM_OP_FSQRT:
-        g8(j, pfx); g8(j, 0x0F); g8(j, 0x51); g8(j, 0xC0);           /* sqrts? xmm0, xmm0 */
+        sse_rr(j, pfx, 0x51, 0, 0);                                  /* sqrts? xmm0, xmm0 */
         break;
-    case UAM_OP_FMA: {
-        /* a*b + c with the product's and the addend's signs; a negated result is the same
-         * sum with both negated (round to nearest is symmetric; zeros and NaNs go cold) */
-        const unsigned neg = in->aux >> UAM_F_FMA_SHIFT & 0xFu;
-        unsigned np = neg & UAM_FP_NEG_PRODUCT ? 1 : 0, na = neg & UAM_FP_NEG_ADDEND ? 1 : 0;
-        if (neg & UAM_FP_NEG_RESULT) {
-            np ^= 1;
-            na ^= 1;
-        }
-        /* vf[n]madd/vf[n]msub213s?: xmm0 = +-(xmm1 * xmm0) +- xmm2 (VEX.66.0F38, vvvv xmm1) */
-        g8(j, 0xC4); g8(j, 0xE2); g8(j, W == 64 ? 0xF1 : 0x71);
-        g8(j, (uint8_t)(0xA9 + 2 * (na | np << 1))); g8(j, 0xC2);
+    case UAM_OP_FMA:   /* vf[n]madd/vf[n]msub213s?: xmm0 = +-(xmm1 * xmm0) +- xmm2 */
+        vfma213(j, W, fn_fma_opc(in, NULL, NULL), 0, 1, 2);
         break;
-    }
     case UAM_OP_FCVT:
-        g8(j, 0xF2); g8(j, 0x0F); g8(j, 0x5A); g8(j, 0xC0);          /* cvtsd2ss xmm0, xmm0 */
+        sse_rr(j, 0xF2, 0x5A, 0, 0);                                 /* cvtsd2ss xmm0, xmm0 */
         rw = 32;
         break;
     case UAM_OP_FFROMI: {
         const bool src64 = (in->aux & UAM_F_I64) || !(in->aux & UAM_F_SIGNED);
-        g8(j, 0x66); g8(j, 0x0F); g8(j, 0xEF); g8(j, 0xC0);          /* pxor xmm0, xmm0 */
+        sse_rr(j, 0x66, 0xEF, 0, 0);                                 /* pxor xmm0, xmm0 */
         g8(j, pfx); rex(j, src64, 0, 0, 0);
         g8(j, 0x0F); g8(j, 0x2A); modrm_reg(j, 0, RDX);              /* cvtsi2s? xmm0, rdx */
         const int s = uam_f_scale(in->aux);
         if (s) {   /* times 2^s: exact wherever rule 4 keeps the result */
             mov_imm(j, RAX, W == 64 ? (uint64_t)(1023 + s) << 52 : (uint64_t)(127 + s) << 23);
             fn_to_xmm(j, 1, (opnd){ O_REG, 0, 0, RAX }, W);
-            g8(j, pfx); g8(j, 0x0F); g8(j, 0x59); g8(j, 0xC1);       /* muls? xmm0, xmm1 */
+            sse_rr(j, pfx, 0x59, 0, 1);                              /* muls? xmm0, xmm1 */
         }
         break;
     }
     default:
         break;
     }
-    g8(j, 0x66); rex(j, rw == 64, 0, 0, 0); g8(j, 0x0F); g8(j, 0x7E); g8(j, 0xC0); /* mov? rax, xmm0 */
-    /* rule 4: the exponent field minus 2, below max - 2 */
-    rex(j, rw == 64, 0, 0, 0);
-    g8(j, 0x8D); modrm_sib(j, RCX, RAX, RAX, 0, 0);                   /* lea rcx, [rax + rax] */
-    shift_imm(j, SH_SHR, rw, RCX, rw == 64 ? 53 : 24);
-    alu(j, ALU_SUB, 32, RCX, (opnd){ O_IMM, 2, 0, 0 });
-    alu(j, ALU_CMP, 32, RCX, (opnd){ O_IMM, rw == 64 ? 0x7FD : 0xFD, 0, 0 });
-    cold[(*nc)++] = jcc_fwd(j, 0x83);                                /* jae cold */
+    fn_from_xmm(j, RAX, 0, rw);                                      /* mov? rax, xmm0 */
+    /* rule 4: the exponent field 2 to max - 1 */
+    fn_range(j, rw, 2, rw == 64 ? 0x7FE : 0xFE, cold, nc);
+}
+
+/* The x86's precision of binary32 and binary64 */
+#define FN_P(w) ((w) == 64 ? 53u : 24u)
+
+/*
+ * Insn `in` in the directed mode rm (fn_dir_ok holds; in a routine, fn_thunk_emit) without
+ * touching MXCSR: the host's result s in round to nearest, then the sign of x - s (x the
+ * exact result; zero when s is exact) from an exact error term e, and s moved one place
+ * where the mode and that sign say (the tail below). Operands as fn_op has them; the
+ * result in rax; rule 4 on s, its exponent field in [lo, max - 2] so that the result's is
+ * in [lo - 1, max - 1]:
+ *
+ *   FADD, FSUB      the 2Sum error (a - av) + (b - bv), bv = s - a, av = s - bv (for a - b:
+ *                   w = a - s, av = s + w, (a - av) + (w - b)): exact for every finite s
+ *                   (no step overflows when s is finite), subnormal included; lo 3
+ *   FMUL (64)       fma(a, b, -s) = ab - s; lo p + 3: below, ab - s could lie under half
+ *                   the smallest subnormal and round to zero (it is a multiple of
+ *                   2^(ea + eb - 2p + 2), and ea + eb >= es - 1); its sign is all that is
+ *                   used, and rounding keeps a sign
+ *   FDIV            fma(-q, b, a) = a - qb, x - q of b's sign times it; a's exponent field
+ *                   at least p + 3 (a - qb is a multiple of 2^(ea - p + 1) or of
+ *                   2^(eq + eb - 2p + 2), and eq + eb >= ea - 1)
+ *   FSQRT           fma(-s, s, a) = a - s^2, x - s of its sign; a's field at least p + 3
+ *                   (2es >= ea - 1)
+ *   FMUL (32), and FDIV, FSQRT (32) without a host fused multiply-add: the same op in
+ *                   binary64 on the operands widened (exact), d;
+ *                   d - s (exact: d and s are within a factor of two). d is x for a
+ *                   product, and d == s only if x == s for a quotient or a square root
+ *                   (x - s is at least 2^-49 of s there, more than half of binary64's
+ *                   place); d != s has the sign of x - s (both rounding to nearest are
+ *                   monotonic and fix s)
+ *   FMA (32)        P = ab in binary64 (exact), d = +-P +- c and its 2Sum error; d - s when
+ *                   it is not zero, else the 2Sum error (then x - s = x - d)
+ *   FCVT            d - s widened (exact, both binary64)
+ *   FFROMI          n - (integer of s), wrapping at n's width (s = 2^63 or 2^31, out of the
+ *                   integer's range, wraps to the right difference); s adjusted, then times
+ *                   2^scale (aux's, in xmm12; exact wherever rule 4 keeps the result), rule
+ *                   4 on that
+ */
+static void fn_op_dir(uam_jit *j, const uam_insn *in, unsigned rm, size_t *cold, unsigned *nc)
+{
+    /* rule 4 on s (format w) as soon as it is there, before its error term */
+#define FN_S_CHECK(w) do {                                                                \
+        fn_from_xmm(j, RAX, 0, (w));                                                      \
+        fn_range(j, (w), lo, ((w) == 64 ? 0x7FF : 0xFF) - 2, cold, nc);                   \
+    } while (0)
+    const unsigned W = in->width;
+    const uint8_t pfx = W == 64 ? 0xF2 : 0xF3;
+    const unsigned P = FN_P(W), top = W == 64 ? 0x7FF : 0xFF;
+    unsigned rw = W, ew = 64, lo = 3, xsign = 0;   /* e's width; xsign: b's sign into e's */
+    int ex = 3;                                     /* the xmm register e is in */
+    bool mirror = false;
+    switch (in->op) {
+    case UAM_OP_FADD:
+        sse_rr(j, 0, 0x28, 3, 0);                                    /* movaps xmm3, xmm0 */
+        sse_rr(j, pfx, 0x58, 0, 1);                                  /* s = a + b */
+        FN_S_CHECK(W);
+        sse_rr(j, 0, 0x28, 4, 0); sse_rr(j, pfx, 0x5C, 4, 3);       /* bv = s - a */
+        sse_rr(j, 0, 0x28, 5, 0); sse_rr(j, pfx, 0x5C, 5, 4);       /* av = s - bv */
+        sse_rr(j, pfx, 0x5C, 3, 5);                                  /* a - av */
+        sse_rr(j, 0, 0x28, 5, 1); sse_rr(j, pfx, 0x5C, 5, 4);       /* b - bv */
+        sse_rr(j, pfx, 0x58, 3, 5);
+        ew = W;
+        break;
+    case UAM_OP_FSUB:
+        sse_rr(j, 0, 0x28, 3, 0);                                    /* movaps xmm3, xmm0 */
+        sse_rr(j, pfx, 0x5C, 0, 1);                                  /* s = a - b */
+        FN_S_CHECK(W);
+        sse_rr(j, 0, 0x28, 4, 3); sse_rr(j, pfx, 0x5C, 4, 0);       /* w = a - s */
+        sse_rr(j, 0, 0x28, 5, 0); sse_rr(j, pfx, 0x58, 5, 4);       /* av = s + w */
+        sse_rr(j, pfx, 0x5C, 3, 5);                                  /* a - av */
+        sse_rr(j, pfx, 0x5C, 4, 1);                                  /* w - b */
+        sse_rr(j, pfx, 0x58, 3, 4);
+        ew = W;
+        break;
+    case UAM_OP_FMUL: case UAM_OP_FDIV: case UAM_OP_FSQRT: {
+        const uint8_t opc = in->op == UAM_OP_FMUL ? 0x59 : in->op == UAM_OP_FDIV ? 0x5E : 0x51;
+        const int src = in->op == UAM_OP_FSQRT ? 0 : 1;
+        if (W == 32 && (in->op == UAM_OP_FMUL || !(j->fnative & UAM_JIT_FN_FMA))) {
+            sse_rr(j, 0xF3, 0x5A, 3, 0);                             /* cvtss2sd xmm3, xmm0 */
+            if (src)
+                sse_rr(j, 0xF3, 0x5A, 4, 1);                         /* cvtss2sd xmm4, xmm1 */
+            sse_rr(j, 0xF3, opc, 0, src);                            /* s */
+            FN_S_CHECK(32);
+            sse_rr(j, 0xF2, opc, 3, in->op == UAM_OP_FSQRT ? 3 : 4); /* d */
+            sse_rr(j, 0xF3, 0x5A, 5, 0);                             /* cvtss2sd xmm5, xmm0 */
+            sse_rr(j, 0xF2, 0x5C, 3, 5);                             /* d - s */
+            break;
+        }
+        if (in->op != UAM_OP_FMUL) {   /* a's exponent field at least p + 3 */
+            fn_from_xmm(j, RAX, 0, W);
+            alu_rr(j, ALU_ADD, W, RAX, RAX);
+            shift_imm(j, SH_SHR, W, RAX, W == 64 ? 53 : 24);
+            alu(j, ALU_CMP, 32, RAX, (opnd){ O_IMM, P + 3, 0, 0 });
+            cold[(*nc)++] = fn_jcc(j, 0x82);                        /* jb cold */
+        } else {
+            lo = P + 3;
+        }
+        sse_rr(j, 0, 0x28, 3, 0);                                    /* movaps xmm3, xmm0 */
+        sse_rr(j, pfx, opc, 0, src);                                 /* s */
+        FN_S_CHECK(W);
+        if (in->op == UAM_OP_FMUL) {
+            vfma213(j, W, 0xAB, 3, 1, 0);                            /* xmm3 = b * a - s */
+        } else {
+            sse_rr(j, 0, 0x28, 4, 0);                                /* movaps xmm4, xmm0 */
+            vfma213(j, W, 0xAD, 4, src == 1 ? 1 : 0, 3);            /* xmm4 = a - b * q, a - s * s */
+            ex = 4;
+            xsign = in->op == UAM_OP_FDIV;
+        }
+        ew = W;
+        break;
+    }
+    case UAM_OP_FMA: {   /* binary32 */
+        bool np, na;
+        const uint8_t opc = fn_fma_opc(in, &np, &na);
+        mirror = (in->aux >> UAM_F_FMA_SHIFT & UAM_FP_NEG_RESULT) != 0;
+        sse_rr(j, 0xF3, 0x5A, 3, 0);                                 /* a, b, c in binary64 */
+        sse_rr(j, 0xF3, 0x5A, 4, 1);
+        sse_rr(j, 0xF3, 0x5A, 5, 2);
+        vfma213(j, 32, opc, 0, 1, 2);                                /* s */
+        FN_S_CHECK(32);
+        sse_rr(j, 0xF2, 0x59, 3, 4);                                 /* P = ab, exact */
+        if (np) {
+            sse_rr(j, 0x66, 0xEF, 4, 4); sse_rr(j, 0xF2, 0x5C, 4, 3); sse_rr(j, 0, 0x28, 3, 4);
+        }
+        if (na) {
+            sse_rr(j, 0x66, 0xEF, 4, 4); sse_rr(j, 0xF2, 0x5C, 4, 5); sse_rr(j, 0, 0x28, 5, 4);
+        }
+        sse_rr(j, 0, 0x28, 4, 3); sse_rr(j, 0xF2, 0x58, 4, 5);      /* d = P + C */
+        sse_rr(j, 0, 0x28, 6, 4); sse_rr(j, 0xF2, 0x5C, 6, 3);      /* bv = d - P */
+        sse_rr(j, 0, 0x28, 7, 4); sse_rr(j, 0xF2, 0x5C, 7, 6);      /* av = d - bv */
+        sse_rr(j, 0xF2, 0x5C, 3, 7);                                 /* P - av */
+        sse_rr(j, 0xF2, 0x5C, 5, 6);                                 /* C - bv */
+        sse_rr(j, 0xF2, 0x58, 3, 5);                                 /* the 2Sum error */
+        sse_rr(j, 0xF3, 0x5A, 5, 0);                                 /* s in binary64 */
+        sse_rr(j, 0xF2, 0x5C, 4, 5);                                 /* d - s */
+        ex = -1;   /* e = d - s, or the error where that is zero: into rdx below */
+        break;
+    }
+    case UAM_OP_FCVT:
+        sse_rr(j, 0, 0x28, 3, 0);                                    /* movaps xmm3, xmm0 */
+        sse_rr(j, 0xF2, 0x5A, 0, 0);                                 /* cvtsd2ss xmm0, xmm0 */
+        FN_S_CHECK(32);
+        sse_rr(j, 0xF3, 0x5A, 4, 0);                                 /* cvtss2sd xmm4, xmm0 */
+        sse_rr(j, 0xF2, 0x5C, 3, 4);                                 /* d - s */
+        rw = 32;
+        break;
+    case UAM_OP_FFROMI: {
+        const bool src64 = (in->aux & UAM_F_I64) || !(in->aux & UAM_F_SIGNED);
+        sse_rr(j, 0x66, 0xEF, 0, 0);                                 /* pxor xmm0, xmm0 */
+        g8(j, pfx); rex(j, src64, 0, 0, 0);
+        g8(j, 0x0F); g8(j, 0x2A); modrm_reg(j, 0, RDX);              /* cvtsi2s? xmm0, rdx */
+        g8(j, pfx); rex(j, src64, 1, 0, 0);
+        g8(j, 0x0F); g8(j, 0x2C); modrm_reg(j, R11, 0);              /* cvtts?2si r11, xmm0 */
+        alu_rr(j, ALU_SUB, src64 ? 64 : 32, RDX, R11);               /* n - its value */
+        ew = src64 ? 64 : 32;
+        ex = -2;   /* e in rdx already */
+        break;
+    }
+    default:
+        break;
+    }
+    if (in->op == UAM_OP_FFROMI)
+        fn_from_xmm(j, RAX, 0, rw);                                  /* s (else there) */
+    if (ex >= 0) {
+        fn_from_xmm(j, RDX, ex, ew);
+    } else if (ex == -1) {   /* FMA: d - s, or the 2Sum error where that is zero */
+        fn_from_xmm(j, RDX, 4, 64);
+        fn_from_xmm(j, R11, 3, 64);
+        mov_rr(j, RCX, RDX);
+        alu_rr(j, ALU_ADD, 64, RCX, RCX);
+        rex(j, 1, 0, 0, 1); g8(j, 0x0F); g8(j, 0x44); modrm_reg(j, RDX, R11); /* cmovz rdx, r11 */
+    }
+    if (xsign)   /* b, for its sign */
+        fn_from_xmm(j, R11, 1, W);
+    /*
+     * rax = s, rdx = e (ew bits): the result is s or its neighbour on x's side, one place up
+     * in magnitude where e's sign is s's (x beyond s), down where it is not. The mode (env's,
+     * mirrored for a negated fused result) steps toward that neighbour where e is not zero
+     * and: toward zero, x lies below s in magnitude; up, x lies above s in value (e > 0);
+     * down, below it (e < 0). Up, an inexact positive result is above x in magnitude, and
+     * down a negative one, stepped or not: what the core records as ROUNDED_UP, so acc must
+     * hold it (rule 5's other half), else cold. Toward zero never rounds up in magnitude.
+     * Branch-free but for that test: nz = e != 0, se and ss the signs, cond whether the
+     * mode steps.
+     */
+    unsigned mm = rm;
+    if (mirror && rm != UAM_FP_RTZ)
+        mm ^= UAM_FP_RUP ^ UAM_FP_RDN;
+    rex(j, ew == 64, 0, 0, 0);
+    g8(j, 0x8D); modrm_sib(j, RCX, RDX, RDX, 0, 0);                  /* lea rcx, [rdx + rdx] */
+    rex(j, 1, 0, 0, 0); g8(j, 0xF7); modrm_reg(j, 3, RCX);           /* neg rcx: CF = nz */
+    alu_rr(j, ALU_SBB, 32, RCX, RCX);                                /* ecx = -nz */
+    shift_imm(j, SH_SHR, ew, RDX, ew - 1);                           /* se */
+    if (xsign) {   /* FDIV: x - q has the sign of a - qb times b's */
+        shift_imm(j, SH_SHR, W, R11, W - 1);
+        alu_rr(j, ALU_XOR, 32, RDX, R11);
+    }
+    mov_rr(j, R11, RAX);
+    shift_imm(j, SH_SHR, rw, R11, rw - 1);                           /* ss */
+    if (mm == UAM_FP_RTZ) {   /* cond = (se != ss) & nz: down in magnitude */
+        alu_rr(j, ALU_XOR, 32, RDX, R11);
+        alu_rr(j, ALU_AND, 32, RDX, RCX);
+        alu_rr(j, ALU_SUB, 64, RAX, RDX);
+    } else {
+        if (mm == UAM_FP_RUP)
+            alu(j, ALU_XOR, 32, RDX, (opnd){ O_IMM, 1, 0, 0 });      /* e > 0 */
+        alu_rr(j, ALU_AND, 32, RDX, RCX);                            /* cond */
+        alu_rr(j, ALU_AND, 32, R11, RDX);                            /* cond & ss */
+        if (mm == UAM_FP_RUP) {   /* + cond - 2 (cond & ss) */
+            alu_rr(j, ALU_ADD, 64, RAX, RDX);
+            alu_rr(j, ALU_SUB, 64, RAX, R11);
+            alu_rr(j, ALU_SUB, 64, RAX, R11);
+        } else {                  /* - cond + 2 (cond & ss) */
+            alu_rr(j, ALU_SUB, 64, RAX, RDX);
+            alu_rr(j, ALU_ADD, 64, RAX, R11);
+            alu_rr(j, ALU_ADD, 64, RAX, R11);
+        }
+        /* ROUNDED_UP: cold where nz, ss is 0 (up) or 1 (down) and acc lacks it (the
+         * result's sign is s's) */
+        mov_rr(j, R11, RAX);
+        shift_imm(j, SH_SHR, rw, R11, rw - 1);
+        if (mm == UAM_FP_RUP)
+            alu(j, ALU_XOR, 32, R11, (opnd){ O_IMM, 1, 0, 0 });
+        alu_rr(j, ALU_AND, 32, R11, RCX);
+        const int32_t acc = CPU(fp) + (int32_t)offsetof(uam_cpu_fp, acc);
+        rex(j, 0, 0, 0, 1); g8(j, 0xF6); modrm_mem(j, 0, R14, acc);
+        g8(j, (uint8_t)UAM_FP_ROUNDED_UP);                           /* test byte acc, imm8 */
+        g8(j, 0x0F); g8(j, 0x94); g8(j, 0xC2);                       /* setz dl */
+        g8(j, 0x44); g8(j, 0x20); g8(j, 0xDA);                       /* and dl, r11b */
+        cold[(*nc)++] = fn_jcc(j, 0x85);                            /* jnz cold */
+    }
+    if (in->op == UAM_OP_FFROMI) {   /* times 2^scale (aux in xmm12): exact where rule 4 keeps it */
+        fn_from_xmm(j, RCX, 12, 32);
+        shift_imm(j, SH_SHR, 32, RCX, 8);
+        g8(j, 0x0F); g8(j, 0xBE); g8(j, 0xC9);                       /* movsx ecx, cl */
+        alu(j, ALU_ADD, 32, RCX, (opnd){ O_IMM, W == 64 ? 1023 : 127, 0, 0 });
+        shift_imm(j, SH_SHL, W, RCX, W == 64 ? 52 : 23);
+        fn_to_xmm(j, 1, (opnd){ O_REG, 0, 0, RCX }, W);
+        fn_to_xmm(j, 0, (opnd){ O_REG, 0, 0, RAX }, W);
+        sse_rr(j, pfx, 0x59, 0, 1);                                  /* muls? xmm0, xmm1 */
+        fn_from_xmm(j, RAX, 0, W);
+        fn_range(j, W, 2, top - 1, cold, nc);
+    }
+#undef FN_S_CHECK
+}
+
+/* FCVT's WIDEN: the binary32 result in rax as the binary64 of the same value. */
+static void fn_widen(uam_jit *j, const uam_insn *in, bool dir)
+{
     if (in->op == UAM_OP_FCVT && (in->aux & UAM_F_WIDEN)) {
-        g8(j, 0xF3); g8(j, 0x0F); g8(j, 0x5A); g8(j, 0xC0);          /* cvtss2sd xmm0, xmm0 */
-        g8(j, 0x66); rex(j, 1, 0, 0, 0); g8(j, 0x0F); g8(j, 0x7E); g8(j, 0xC0); /* movq rax, xmm0 */
+        if (dir)
+            fn_to_xmm(j, 0, (opnd){ O_REG, 0, 0, RAX }, 32);
+        sse_rr(j, 0xF3, 0x5A, 0, 0);                                 /* cvtss2sd xmm0, xmm0 */
+        fn_from_xmm(j, RAX, 0, 64);                                  /* movq rax, xmm0 */
     }
 }
 
-/* Insn i natively (fop_native holds), its result into rd. */
-static void emit_fop_native(uam_jit *j, const uam_block *blk, uint32_t i, int rd, const jit_fop *f)
+/* Rules 5 and 6 and the operands into xmm0..2 (rdx for FFROMI), then fn_op: insn i in
+ * round to nearest; o: where its operands a, b, c and env are (fn_opnds). */
+static void fn_seq(uam_jit *j, const uam_block *blk, uint32_t i, const jit_fop *f, const opnd *o,
+                   size_t *cold, unsigned *nc)
 {
     const uam_insn *in = &blk->insn[i];
     const unsigned W = in->width;
-    size_t cold[8];
-    unsigned nc = 0;
-    /* rule 2 at run time: env's rounding field zero */
-    if (!uam_ref_is_none(f->env) && !uam_ref_is_imm(f->env)) {
-        const opnd e = opnd_of(j, blk, f->env, 32);
-        if (e.kind == O_REG) {
-            rex_rb(j, 0, e.reg, true); g8(j, 0xF6); modrm_reg(j, 0, e.reg); g8(j, 0x07);
-        } else {
-            g8(j, 0xF6); modrm_mem(j, 0, RBP, e.disp); g8(j, 0x07);  /* test byte [env], 7 */
-        }
-        cold[nc++] = jcc_fwd(j, 0x85);                               /* jnz cold */
-    }
+    const int32_t acc = CPU(fp) + (int32_t)offsetof(uam_cpu_fp, acc);
     /* rule 5: (~acc & (INEXACT | ROUNDED_UP)) == 0 */
-    rex(j, 0, 0, 0, 1); g8(j, 0x8B);
-    modrm_mem(j, RAX, R14, CPU(fp) + (int32_t)offsetof(uam_cpu_fp, acc));   /* mov eax, acc */
+    rex(j, 0, 0, 0, 1); g8(j, 0x8B); modrm_mem(j, RAX, R14, acc);   /* mov eax, acc */
     g8(j, 0xF7); g8(j, 0xD0);                                        /* not eax */
     g8(j, 0xA8); g8(j, (uint8_t)(UAM_FP_INEXACT | UAM_FP_ROUNDED_UP)); /* test al, imm8 */
-    cold[nc++] = jcc_fwd(j, 0x85);                                   /* jnz cold */
+    cold[(*nc)++] = fn_jcc(j, 0x85);                                /* jnz cold */
     if (in->op == UAM_OP_FFROMI) {
-        load_operand(j, RDX, blk, f->a, f->aw);
+        load(j, RDX, o[0], f->aw);
     } else {
         const uam_ref ops[3] = { f->a, f->b, f->c };
-        opnd o[3];
-        for (unsigned k = 0; k < 3; k++) {
-            if (uam_ref_is_none(ops[k]))
-                continue;
-            o[k] = opnd_of(j, blk, ops[k], W);
-            if (in->op != UAM_OP_FCVT && o[k].kind != O_IMM)   /* rule 6 */
-                fn_low_check(j, o[k], W, cold, &nc);
-        }
+        for (unsigned k = 0; k < 3; k++)
+            if (!uam_ref_is_none(ops[k]) && in->op != UAM_OP_FCVT && o[k].kind != O_IMM)
+                fn_low_check(j, o[k], W, cold, nc);                  /* rule 6 */
         for (unsigned k = 0; k < 3; k++)
             if (!uam_ref_is_none(ops[k]))
                 fn_to_xmm(j, (int)k, o[k], W);
     }
-    fn_op(j, in, cold, &nc);
-    const size_t join = jmp_fwd(j);
+    fn_op(j, in, cold, nc);
+    fn_widen(j, in, false);
+}
+
+/*
+ * The directed modes' code is shared (jit_host_stubs puts it at the start of the arena,
+ * where it stays in the caches): one routine per form, jc->fthunk[fn_thunk(...)], called
+ * with the operands in xmm0..2 (FFROMI's integer in rdx), env in ecx and aux in eax; it
+ * returns the op's result in rax. In it: rule 2 (env's rounding field 1 to 3), rule 5's
+ * INEXACT, rule 6 on the float operands, then fn_op_dir in that mode; where a rule fails,
+ * the core's call, as the reference path makes it (saving the pool's caller-saved
+ * registers around it, and counting it under uam_jit_fp_count). It clobbers rax, rcx, rdx,
+ * r11 and xmm0..12, as the inline code does rax..r11 (no other native code uses an xmm
+ * register). A block gives each op the call alone: the bytes it runs per op are few.
+ */
+static int fn_thunk(const uam_jit *j, const uam_insn *in)
+{
+    if (!fn_dir_ok(j, in))
+        return -1;
+    switch (in->op) {
+    case UAM_OP_FADD: case UAM_OP_FSUB: case UAM_OP_FMUL: case UAM_OP_FDIV: case UAM_OP_FSQRT:
+        return 2 * (in->op - UAM_OP_FADD) + (in->width == 64);
+    case UAM_OP_FMA:   /* binary32: by the negations */
+        return 10 + (int)(in->aux >> UAM_F_FMA_SHIFT & 7);
+    case UAM_OP_FCVT:   /* and with WIDEN */
+        return (in->aux & UAM_F_WIDEN) ? 25 : 18;
+    case UAM_OP_FFROMI:   /* by the integer: signed 32, signed 64, unsigned 32 */
+        return 19 + 3 * (in->width == 64)
+               + ((in->aux & UAM_F_SIGNED) ? ((in->aux & UAM_F_I64) ? 1 : 0) : 2);
+    default:
+        return -1;
+    }
+}
+
+/* The routine of a form (fn_thunk), given an insn of the form `in` */
+static void fn_thunk_emit(uam_jit *j, const uam_insn *in)
+{
+    size_t cold[64];
+    unsigned nc = 0;
+    const unsigned W = in->width;
+    const unsigned n = in->op == UAM_OP_FSQRT || in->op == UAM_OP_FCVT ? 1
+                       : in->op == UAM_OP_FMA ? 3 : 2;   /* float operands */
+    const int32_t acc = CPU(fp) + (int32_t)offsetof(uam_cpu_fp, acc);
+    /* the arguments kept for the core: a, b, c in xmm8..10, env in xmm11, aux in xmm12 */
+    if (in->op == UAM_OP_FFROMI) {
+        fn_to_xmm(j, 8, (opnd){ O_REG, 0, 0, RDX }, 64);
+    } else {
+        for (unsigned k = 0; k < n; k++) {
+            g8(j, 0x44); g8(j, 0x0F); g8(j, 0x28); g8(j, (uint8_t)(0xC0 | k << 3 | k)); /* movaps xmm8+k, xmmk */
+        }
+    }
+    fn_to_xmm(j, 11, (opnd){ O_REG, 0, 0, RCX }, 32);
+    fn_to_xmm(j, 12, (opnd){ O_REG, 0, 0, RAX }, 32);
+    alu(j, ALU_AND, 32, RCX, (opnd){ O_IMM, 7, 0, 0 });
+    alu(j, ALU_CMP, 32, RCX, (opnd){ O_IMM, UAM_FP_RUP, 0, 0 });
+    const size_t to_rtz = jcc_fwd(j, 0x82);                          /* jb: toward zero */
+    const size_t to_rup = jcc_fwd(j, 0x84);                          /* je: up */
+    alu(j, ALU_CMP, 32, RCX, (opnd){ O_IMM, UAM_FP_RDN, 0, 0 });
+    cold[nc++] = fn_jcc(j, 0x85);                                    /* 0, 4 to 7: cold */
+    static const unsigned mode[3] = { UAM_FP_RDN, UAM_FP_RTZ, UAM_FP_RUP };
+    for (unsigned m = 0; m < 3; m++) {
+        if (mode[m] == UAM_FP_RTZ)
+            patch(j, to_rtz);
+        else if (mode[m] == UAM_FP_RUP)
+            patch(j, to_rup);
+        rex(j, 0, 0, 0, 1); g8(j, 0xF6); modrm_mem(j, 0, R14, acc);
+        g8(j, (uint8_t)UAM_FP_INEXACT);                              /* test byte acc, imm8 */
+        cold[nc++] = fn_jcc(j, 0x84);                                /* jz cold */
+        if (in->op != UAM_OP_FCVT && in->op != UAM_OP_FFROMI) {      /* rule 6 */
+            for (unsigned k = 0; k < n; k++) {
+                fn_from_xmm(j, RAX, (int)k, W);
+                fn_low_check(j, (opnd){ O_REG, 0, 0, RAX }, W, cold, &nc);
+            }
+        }
+        fn_op_dir(j, in, mode[m], cold, &nc);
+        fn_widen(j, in, true);
+        g8(j, 0xC3);                                                 /* ret */
+    }
+    /* cold: the core's call (emit_fop_call's arguments) */
     for (unsigned k = 0; k < nc; k++)
-        patch(j, cold[k]);
+        fn_patch(j, cold[k]);
+    g8(j, 0x80); modrm_mem(j, 7, RBX, OFF(fp_counting)); g8(j, 0);  /* cmp byte [counting], 0 */
+    const size_t no_count = jcc_fwd(j, 0x84);
+    rex(j, 1, 0, 0, 0); g8(j, 0xFF); modrm_mem(j, 0, RBX, OFF(fp_cold)); /* inc [fp_cold] */
+    patch(j, no_count);
+    g8(j, 0x56); g8(j, 0x57);                                        /* push rsi, rdi */
+    g8(j, 0x41); g8(j, 0x50); g8(j, 0x41); g8(j, 0x51); g8(j, 0x41); g8(j, 0x52); /* r8..r10 */
+    static const int argr[3] = { RDX, RCX, R8 };
+    for (unsigned k = 0; k < (in->op == UAM_OP_FFROMI ? 1 : n); k++)
+        fn_from_xmm(j, argr[k], 8 + (int)k, 64);
+    fn_from_xmm(j, RSI, 11, 32);                                     /* env */
+    fn_from_xmm(j, R9, 12, 32);                                      /* aux */
+    lea_disp(j, 64, RDI, R14, CPU(fp));                              /* rdi = &cpu->fp */
+    call_bridge_(j, (const void *)uam_fpj_entry((uam_opcode)in->op, W, in->aux), "fp_cold");
+    g8(j, 0x41); g8(j, 0x5A); g8(j, 0x41); g8(j, 0x59); g8(j, 0x41); g8(j, 0x58); /* pop r10..r8 */
+    g8(j, 0x5F); g8(j, 0x5E);                                        /* pop rdi, rsi */
+    g8(j, 0xC3);                                                     /* ret */
+}
+
+/* Every form's routine (jit_host_stubs), its offset in off[] (0: none) */
+static void fn_thunks(uam_jit *j, size_t off[UAM_JIT_FTHUNKS])
+{
+    for (unsigned t = 0; t < UAM_JIT_FTHUNKS; t++)
+        off[t] = 0;
+    if (!(j->fnative & UAM_JIT_FN_ON))
+        return;
+    static const uint8_t ops[5] = { UAM_OP_FADD, UAM_OP_FSUB, UAM_OP_FMUL, UAM_OP_FDIV,
+                                    UAM_OP_FSQRT };
+    uam_insn forms[UAM_JIT_FTHUNKS];
+    unsigned n = 0;
+    for (unsigned k = 0; k < 5; k++)
+        for (unsigned w = 32; w <= 64; w += 32)
+            forms[n++] = (uam_insn){ .op = ops[k], .width = (uint8_t)w };
+    for (unsigned neg = 0; neg < 8; neg++)
+        forms[n++] = (uam_insn){ .op = UAM_OP_FMA, .width = 32, .aux = neg << UAM_F_FMA_SHIFT };
+    forms[n++] = (uam_insn){ .op = UAM_OP_FCVT, .width = 64 };
+    forms[n++] = (uam_insn){ .op = UAM_OP_FCVT, .width = 64, .aux = UAM_F_WIDEN };
+    static const uint32_t src[3] = { UAM_F_SIGNED, UAM_F_SIGNED | UAM_F_I64, 0 };
+    for (unsigned w = 32; w <= 64; w += 32)
+        for (unsigned k = 0; k < 3; k++)
+            forms[n++] = (uam_insn){ .op = UAM_OP_FFROMI, .width = (uint8_t)w, .aux = src[k] };
+    for (unsigned k = 0; k < n; k++) {
+        const int t = fn_thunk(j, &forms[k]);
+        if (t < 0)
+            continue;
+        while (j->n & 15)
+            g8(j, 0xCC);
+        off[t] = j->n;
+        fn_thunk_emit(j, &forms[k]);
+    }
+}
+
+/* Insn i in a directed mode (fn_thunk gives it a routine): the operands into xmm0..2 (rdx
+ * for FFROMI), env into ecx, aux into eax, and the call; the result in rax. */
+static void fn_dir_call(uam_jit *j, const uam_block *blk, uint32_t i, const jit_fop *f,
+                        const opnd *o)
+{
+    const uam_insn *in = &blk->insn[i];
+    if (in->op == UAM_OP_FFROMI) {
+        load(j, RDX, o[0], f->aw);
+    } else {
+        const uam_ref ops[3] = { f->a, f->b, f->c };
+        for (unsigned k = 0; k < 3; k++)
+            if (!uam_ref_is_none(ops[k]))
+                fn_to_xmm(j, (int)k, o[k], in->width);   /* an immediate through rax */
+    }
+    load(j, RCX, o[3], 32);
+    g8(j, 0xB8); g32(j, in->aux);                                    /* mov eax, aux */
+    g8(j, 0xE8);                                                     /* call routine (rel32) */
+    if (jit_grow(j, &j->frel, &j->cap_frel, j->n_frel + 1, sizeof(*j->frel)))
+        j->frel[j->n_frel++] = (__typeof__(*j->frel)){ (uint32_t)j->n, (uint32_t)fn_thunk(j, in) };
+    else
+        j->overflow = true;
+    g32(j, 0);
+}
+
+/* Where insn i's operands a, b, c and env are (an absent one: immediate 0), their registers
+ * given in reg (-1: none, so a slot or an immediate). */
+static void fn_opnds(const uam_block *blk, const jit_fop *f, unsigned W, const int8_t *reg,
+                     opnd *o)
+{
+    const uam_ref r[4] = { f->a, f->b, f->c, f->env };
+    const unsigned w[4] = { f->aw, W, W, 32 };
+    for (unsigned k = 0; k < 4; k++) {
+        if (uam_ref_is_none(r[k]))
+            o[k] = (opnd){ O_IMM, 0, 0, 0 };
+        else if (uam_ref_is_imm(r[k]))
+            o[k] = (opnd){ O_IMM, blk->imm[uam_ref_index(r[k])] & uam_mask(w[k]), 0, 0 };
+        else if (reg[k] >= 0)
+            o[k] = (opnd){ O_REG, 0, 0, reg[k] };
+        else
+            o[k] = (opnd){ O_MEM, 0, (int32_t)(8 * r[k]), 0 };
+    }
+}
+
+/* emit_fop_native's code, with rel8 branches where j->fn_short (j->fn_bad if one cannot
+ * reach) */
+static void fn_native(uam_jit *j, const uam_block *blk, uint32_t i, const jit_fop *f)
+{
+    size_t cold[16];
+    unsigned nc = 0;
+    const uam_insn *in = &blk->insn[i];
+    const bool env_reg = !uam_ref_is_none(f->env) && !uam_ref_is_imm(f->env);
+    const unsigned imm_rm = uam_ref_is_imm(f->env) ? blk->imm[uam_ref_index(f->env)] & 7 : 0;
+    const uam_ref r[4] = { f->a, f->b, f->c, f->env };
+    int8_t reg[4];
+    for (unsigned k = 0; k < 4; k++)
+        reg[k] = (int8_t)(uam_ref_is_none(r[k]) || uam_ref_is_imm(r[k]) ? -1 : j->reg_of[r[k]]);
+    opnd o[4];
+    fn_opnds(blk, f, in->width, reg, o);
+    if (imm_rm) {   /* a directed mode, known now: the routine does it all */
+        fn_dir_call(j, blk, i, f, o);
+        return;
+    }
+    size_t to_dir = 0, join_dir = 0;
+    const bool dir = env_reg && fn_thunk(j, in) >= 0;
+    if (env_reg) {   /* rule 2 at run time: env's rounding field zero, else directed */
+        if (o[3].kind == O_REG) {
+            rex_rb(j, 0, o[3].reg, true); g8(j, 0xF6); modrm_reg(j, 0, o[3].reg); g8(j, 0x07);
+        } else {
+            g8(j, 0xF6); modrm_mem(j, 0, RBP, o[3].disp); g8(j, 0x07);  /* test byte [env], 7 */
+        }
+        to_dir = fn_jcc(j, 0x85);                                    /* jnz directed */
+        if (!dir)    /* no routine for the form: the reference path */
+            cold[nc++] = to_dir;
+    }
+    fn_seq(j, blk, i, f, o, cold, &nc);
+    const size_t join = fn_jcc(j, 0xE9);
+    if (dir) {   /* the directed modes: the call to the form's routine */
+        fn_patch(j, to_dir);
+        fn_dir_call(j, blk, i, f, o);
+        join_dir = fn_jcc(j, 0xE9);
+    }
+    for (unsigned k = 0; k < nc; k++)
+        fn_patch(j, cold[k]);
     /* cold: the reference path */
     if (j->fnative & UAM_JIT_FN_COUNT) {   /* tests only: a chain of stores to one place */
         rex(j, 1, 0, 0, 0); g8(j, 0xFF); modrm_mem(j, 0, RBX, OFF(fp_cold)); /* inc [fp_cold] */
     }
     emit_fop_call(j, blk, i, f);
-    patch(j, join);
+    fn_patch(j, join);
+    if (dir)
+        fn_patch(j, join_dir);
+}
+
+/* Insn i natively (fop_native holds), its result into rd: in round to nearest, or in a
+ * directed mode (an immediate env's) alone. With env in a register or slot a directed mode
+ * branches past the round-to-nearest code and the cold path to its call, which ends at the
+ * join: the code round to nearest runs through is the same either way. Short branches
+ * where they reach, else the same with rel32 ones. */
+static void emit_fop_native(uam_jit *j, const uam_block *blk, uint32_t i, int rd, const jit_fop *f)
+{
+    const size_t at = j->n;
+    const uint32_t at_frel = j->n_frel;
+    j->fn_short = true;
+    j->fn_bad = false;
+    fn_native(j, blk, i, f);
+    if (j->fn_bad) {
+        j->n = at;
+        j->n_frel = at_frel;
+        j->fn_short = false;
+        fn_native(j, blk, i, f);
+    }
+    j->fn_short = false;
     if (rd != RAX)
         mov_rr(j, rd, RAX);
 }
@@ -2349,6 +2914,7 @@ bool jit_host_compile(uam_jit *j, const uam_block *blk)
         set_res_pc_imm(j, UAM_BR_INTERRUPTED, j->stubs[k].pc);
         epi[n_epi++] = jmp_fwd(j);
     }
+
 
     /* epilogue */
     for (unsigned k = 0; k < n_epi; k++)

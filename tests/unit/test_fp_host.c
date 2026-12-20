@@ -76,25 +76,65 @@ static unsigned long n_checks, n_failed;
 #define OFF_R1    56u
 #define OFF_R2    64u
 #define OFF_H     72u
+#define OFF_X     80u   /* SHAPE_FIRST's other live values, combined */
 #define PC0       0x1000u
+
+/* The host thread's MXCSR. Native code never writes it, in a directed mode neither: C code
+ * (a helper, a bridge, the code after the block) must always find the default control bits
+ * (0x1F80; the flag bits are whatever host instructions raised). Other hosts have no MXCSR
+ * and no native path: the check reads the default there. */
+static uint32_t get_mxcsr(void)
+{
+#if defined(__x86_64__)
+    uint32_t m;
+    __asm__ volatile("stmxcsr %0" : "=m"(m));
+    return m;
+#else
+    return 0x1F80u;
+#endif
+}
+static void set_mxcsr(uint32_t m)
+{
+#if defined(__x86_64__)
+    __asm__ volatile("ldmxcsr %0" : : "m"(m));
+#else
+    (void)m;
+#endif
+}
+static unsigned long n_helper_calls, n_helper_bad;
+static void helper_mxcsr(void)
+{
+    n_helper_calls++;
+    n_helper_bad += (get_mxcsr() & ~0x3Fu) != 0x1F80u;
+}
 
 /* A helper whose C computes in the host's floating point (and leaves the host's flags as it
  * likes): the native ops must not depend on what C code does there. */
 static uint64_t h_host_float(void *env, uint64_t a, uint64_t b, uint64_t c, uam_status *st)
 {
     (void)env; (void)c; (void)st;
+    helper_mxcsr();
     volatile double x = (double)(int64_t)a * 1.1, y = (double)b / 3.0;
     volatile float z = (float)(x * y);
     return (uint64_t)(int64_t)(x + y) ^ (uint64_t)(int64_t)z;
 }
+/* A helper that faults: the block exits through it. */
+static uint64_t h_fault(void *env, uint64_t a, uint64_t b, uint64_t c, uam_status *st)
+{
+    (void)env; (void)a; (void)b; (void)c;
+    helper_mxcsr();
+    *st = UAM_ERR_FAULT;
+    return 0;
+}
 static const uam_helper_desc helper_desc[] = {
     { "host_float", 2, { 64, 64, 0 }, 64, UAM_HELPER_PURE, h_host_float },
+    { "fault", 2, { 64, 64, 0 }, 64, UAM_HELPER_MAY_FAULT, h_fault },
 };
 
 static const uam_isa f_isa = {
     .name = "fp_host", .addr_width = 64, .byte_order = UAM_ORDER_LITTLE,
     .regfile_size = REGFILE, .profiles = UAM_PROFILE_F, .fp_arch = &uam_fp_sse,
-    .helpers = { helper_desc, 1 },
+    .helpers = { helper_desc, 2 },
 };
 
 static uam_cpu  cpu;
@@ -178,6 +218,17 @@ static void make_variants(void)
         vars[v].eligible &= (fnative & UAM_JIT_FN_ON) != 0;
 }
 
+/* A directed mode has a native form (jit_x86.c, fn_dir_ok): FMA at binary32 only, the
+ * binary64 multiply, divide and square root with a host fused multiply-add. */
+static bool dir_form(const variant *v)
+{
+    if (v->op == UAM_OP_FMA)
+        return v->w == 32;
+    if (v->w == 64 && (v->op == UAM_OP_FMUL || v->op == UAM_OP_FDIV || v->op == UAM_OP_FSQRT))
+        return (fnative & UAM_JIT_FN_FMA) != 0;
+    return true;
+}
+
 static bool floats_in(const variant *v)   /* rule 4 looks at its operands */
 {
     return v->op != UAM_OP_FFROMI && v->op != UAM_OP_FCVT;
@@ -202,21 +253,35 @@ static const uint32_t env_imm[N_ENVFORMS] = {
 };
 
 /* R1 = op(A, B, C), [helper], R2 = op(D, E, F); operands from the register file or (imm)
- * the immediates ops[6]. */
-static uam_block *make_block(uam_builder *b, const variant *v, unsigned envform, bool bridge,
+ * the immediates ops[6]. Shape 0: each op's operands read just before it; 1: a helper call
+ * between the ops; 2: all six read first and six other values live across both ops, more
+ * than the register pool holds: some operands are in slots, and the pool's registers must
+ * survive every path an op takes (OFF_X). */
+enum { SHAPE_PLAIN, SHAPE_BRIDGE, SHAPE_FIRST, N_SHAPES };
+static uam_block *make_block(uam_builder *b, const variant *v, unsigned envform, unsigned shape,
                              const uint64_t *imm)
 {
     const unsigned n = n_operands(v), aw = a_width(v);
+    const bool bridge = shape == SHAPE_BRIDGE;
     uam_builder_begin(b, PC0);
     uam_imark(b, PC0, 4);
     uam_ref env = envform == ENV_REG ? uam_get(b, 32, OFF_ENV)
                 : uam_imm(b, env_imm[envform]);
+    uam_ref first[6] = { NONE, NONE, NONE, NONE, NONE, NONE }, other[6];
+    if (shape == SHAPE_FIRST && !imm) {
+        for (unsigned k = 0; k < 6; k++)
+            other[k] = uam_get(b, 32, OFF_OP(k) + 4);
+        for (unsigned k = 0; k < 6; k++)
+            if (k % 3 < n)
+                first[k] = uam_get(b, k % 3 == 0 ? aw : v->w, OFF_OP(k));
+    }
     for (unsigned half = 0; half < 2; half++) {
         uam_ref o[3] = { NONE, NONE, NONE };
         for (unsigned k = 0; k < n; k++) {
             const unsigned w = k == 0 ? aw : v->w;
             o[k] = imm ? uam_imm(b, imm[3 * half + k] & uam_mask(w))
-                       : uam_get(b, w, OFF_OP(3 * half + k));
+                 : shape == SHAPE_FIRST ? first[3 * half + k]
+                 : uam_get(b, w, OFF_OP(3 * half + k));
         }
         uam_ref r = v->op == UAM_OP_FMA ? uam_fma(b, v->w, v->aux, o[0], o[1], o[2], env)
                                         : uam_fop(b, v->op, v->w, v->aux, o[0], o[1], env);
@@ -226,6 +291,12 @@ static uam_block *make_block(uam_builder *b, const variant *v, unsigned envform,
                                    uam_get(b, 64, OFF_OP(1)), NONE, NONE);
             uam_put(b, 64, OFF_H, h, NONE);
         }
+    }
+    if (shape == SHAPE_FIRST && !imm) {   /* live across both ops */
+        uam_ref x = other[0];
+        for (unsigned k = 1; k < 6; k++)
+            x = uam_binop(b, UAM_OP_XOR, 32, x, other[k]);
+        uam_put(b, 32, OFF_X, x, NONE);
     }
     uam_exit(b, NONE, uam_imm(b, PC0 + 4), UAM_EXIT_JUMP);
     uam_block *blk = uam_builder_finish(b);
@@ -469,7 +540,9 @@ static unsigned result_field(const variant *v, uint64_t r)
     return efield(rw, r);
 }
 
-typedef struct outcome { uint64_t r1, r2; uint32_t acc, last, res; } outcome;
+/* x: OFF_X, the values SHAPE_FIRST keeps live across the ops (run's alone: the interpreter's
+ * and the JIT's must agree, so native code kept them whatever path an op took) */
+typedef struct outcome { uint64_t r1, r2; uint32_t acc, last, res; uint64_t x; } outcome;
 static bool same(const outcome *x, const outcome *y)
 {
     return x->r1 == y->r1 && x->r2 == y->r2 && x->acc == y->acc && x->last == y->last
@@ -496,24 +569,48 @@ static outcome reference(const variant *v, const uint64_t *o, uint32_t env, uam_
             out.r1 = r;
         if (!static_ok[half])
             continue;
-        bool go_cold = (env & 7) != 0
-                    || (acc0 & (UAM_FP_INEXACT | UAM_FP_ROUNDED_UP)) != (UAM_FP_INEXACT | UAM_FP_ROUNDED_UP);
+        const unsigned rm = env & 7;
+        bool go_cold = rm > UAM_FP_RDN || !(acc0 & UAM_FP_INEXACT);
         if (floats_in(v))
             for (unsigned k = 0; k < n_operands(v); k++)
                 go_cold |= low(v->w, x[k] & uam_mask(v->w));
-        /* rule 4 tests the host's result, which has no flush, wrap or denormals-are-zero:
-         * the core's under env's rounding field alone */
-        uam_cpu_fp hh = h;
-        const uint64_t rh = fn(&hh, env & 7, a, b, c, v->aux) & uam_mask(dw);
+        /* rules 4 and 5 look at the host's result in round to nearest (no flush, wrap or
+         * denormals-are-zero: the core's under env 0), s, and in a directed mode at the
+         * core's result and flags under env's rounding field alone */
+        uam_cpu_fp h0 = h, hh = h;
+        h0.acc = hh.acc = 0;
+        const uint64_t s0 = fn(&h0, 0, a, b, c, v->aux) & uam_mask(dw);
+        const uint64_t rd = fn(&hh, rm, a, b, c, v->aux) & uam_mask(dw);
         const unsigned rmax = v->op == UAM_OP_FCVT || v->w == 32 ? 0xFF : 0x7FF;
-        const unsigned f = result_field(v, rh);
-        go_cold |= f < 2 || f == rmax;
+        if (rm == UAM_FP_RNE) {
+            const unsigned f = result_field(v, s0);
+            go_cold |= f < 2 || f == rmax || !(acc0 & UAM_FP_ROUNDED_UP);
+        } else if (rm <= UAM_FP_RDN && !dir_form(v)) {
+            go_cold = true;
+        } else if (rm <= UAM_FP_RDN) {
+            if (v->op == UAM_OP_FFROMI) {   /* the result, scaled: an overflow is infinite */
+                const unsigned f = result_field(v, rd);
+                go_cold |= f < 2 || f == rmax || (hh.acc & UAM_FP_OVERFLOW);
+            } else {   /* s: [lo, max - 2] */
+                /* the error terms of a fused multiply-add: lo p + 3 for FMUL (64), a's field
+                 * at least p + 3 for FDIV and FSQRT */
+                const unsigned f = result_field(v, s0), p3 = v->w == 64 ? 56 : 27;
+                const bool residual = (v->op == UAM_OP_FDIV || v->op == UAM_OP_FSQRT)
+                                      && (v->w == 64 || (fnative & UAM_JIT_FN_FMA));
+                const bool fma_mul = v->op == UAM_OP_FMUL && v->w == 64;
+                go_cold |= f < (fma_mul ? p3 : 3u) || f > rmax - 2;
+                if (residual)
+                    go_cold |= efield(v->w, a) < p3;
+            }
+            go_cold |= (hh.acc & UAM_FP_ROUNDED_UP) && !(acc0 & UAM_FP_ROUNDED_UP);
+        }
         *cold += go_cold;
         *kept += !go_cold;
     }
     out.acc = h.acc;
     out.last = h.last;
     out.res = h.res;
+    out.x = 0;
     return out;
 }
 
@@ -529,12 +626,16 @@ static outcome run(const uam_block *blk, const uint64_t *o, uint32_t env, uam_cp
     uam_block_result r;
     if (jit) {
         uam_jit_chain ch = { .budget = 0, .link = false };
+        set_mxcsr(0x1F80u);
         uam_jit_run(ex.jit, blk, temps, &ch, &r);
+        const uint32_t m = get_mxcsr();
+        CHECK((m & ~0x3Fu) == 0x1F80u, "MXCSR 0x%x after the block", m);
     } else {
         r = uam_interp_block(&cpu, blk, &f_isa.helpers, temps);
     }
     CHECK(r.kind == UAM_BR_NEXT && r.pc == PC0 + 4, "the block ended with kind %d", (int)r.kind);
-    return (outcome){ get_le(OFF_R1), get_le(OFF_R2), cpu.fp.acc, cpu.fp.last, cpu.fp.res };
+    return (outcome){ get_le(OFF_R1), get_le(OFF_R2), cpu.fp.acc, cpu.fp.last, cpu.fp.res,
+                      get_le(OFF_X) };
 }
 
 /* ---- the differential ------------------------------------------------------------------------ */
@@ -543,12 +644,14 @@ static const uam_fp_arch *const archs[4] = { &uam_fp_sse, &uam_fp_mips, &uam_fp_
 
 static unsigned long n_cases, n_ops, n_cold, n_kept, n_mismatch;
 static unsigned long per_var_kept[160], per_var_cold[160];
+/* by env's rounding field: nearest, toward zero, up, down, the others */
+static unsigned long n_kept_rm[5], n_cold_rm[5], per_var_kept_rm[160][4];
 
 static uint32_t draw_env(void)
 {
     if (rn(10) < 7)
         return rn(3) ? 0 : (uint32_t)rnd() & 0xFFFFFF00u;
-    return UAM_F_ENV(rn(3) ? 0 : rn(5), rn(4), rn(2), rn(4))
+    return UAM_F_ENV(chance(5) ? rn(8) : rn(5), rn(4), rn(2), rn(4))
          | (chance(30) ? (uint32_t)rnd() & 0xFFFFFF00u : 0);
 }
 static uint32_t draw_acc(void)
@@ -568,7 +671,8 @@ static void one_case(const variant *v, unsigned vi, const uam_block *blk, unsign
     const uam_cpu_fp h = { archs[rn(4)], draw_acc(), chance(50) ? UAM_FP_LAST_SET | UAM_FP_INV_REM : 0,
                            chance(50) ? UAM_FP_RES_CLASS_SET | UAM_FP_C_INF : 0 };
     /* an immediate env rule 2 sends cold: the call, compiled so */
-    const bool env_ok = envform == ENV_REG || (env & 7) == 0;
+    const bool env_ok = envform == ENV_REG || (env & 7) == UAM_FP_RNE
+                        || ((env & 7) <= UAM_FP_RDN && dir_form(v));
     bool static_ok[2] = { v->eligible && env_ok, v->eligible && env_ok };
     if (imm && floats_in(v))   /* an immediate rule 4 sends cold: the call, compiled so */
         for (unsigned k = 0; k < 6; k++)
@@ -586,7 +690,12 @@ static void one_case(const variant *v, unsigned vi, const uam_block *blk, unsign
     n_kept += kept;
     per_var_cold[vi] += cold;
     per_var_kept[vi] += kept;
-    const bool ok_i = same(&in, &want), ok_j = same(&jt, &want);
+    const unsigned rmi = (env & 7) > UAM_FP_RDN ? 4 : env & 7;
+    n_kept_rm[rmi] += kept;
+    n_cold_rm[rmi] += cold;
+    if (rmi < 4)
+        per_var_kept_rm[vi][rmi] += kept;
+    const bool ok_i = same(&in, &want), ok_j = same(&jt, &want) && jt.x == in.x;
     n_checks += 3;
     if (!ok_i || !ok_j || dc != cold) {
         n_failed++;
@@ -610,11 +719,11 @@ static void differential(unsigned long cases)
 {
     uam_builder b;
     uam_builder_init(&b, 64);
-    uam_block *blk[160][N_ENVFORMS][2];
+    uam_block *blk[160][N_ENVFORMS][N_SHAPES];
     for (unsigned v = 0; v < n_vars; v++)
         for (unsigned e = 0; e < N_ENVFORMS; e++)
-            for (unsigned br = 0; br < 2; br++)
-                blk[v][e][br] = make_block(&b, &vars[v], e, br, NULL);
+            for (unsigned sh = 0; sh < N_SHAPES; sh++)
+                blk[v][e][sh] = make_block(&b, &vars[v], e, sh, NULL);
     for (unsigned long n = 0; n < cases; n++) {
         const unsigned vi = rn(n_vars);
         const variant *v = &vars[vi];
@@ -628,18 +737,137 @@ static void differential(unsigned long cases)
         /* the operands as immediates, a block compiled per case: at most 8000 of them, so
          * that the code arena never fills (its recycling would free the blocks above) */
         if (n % 64 == 0 && n / 64 < 8000) {
-            uam_block *ib = make_block(&b, v, envform, false, o);
+            uam_block *ib = make_block(&b, v, envform, SHAPE_PLAIN, o);
             one_case(v, vi, ib, envform, o, true);
             uam_block_free(ib);
         } else {
-            one_case(v, vi, blk[vi][envform][rn(8) == 0], envform, o, false);
+            const unsigned sh = rn(8);
+            one_case(v, vi, blk[vi][envform][sh == 0 ? SHAPE_BRIDGE : sh == 1 ? SHAPE_FIRST
+                                                                       : SHAPE_PLAIN],
+                     envform, o, false);
         }
     }
     for (unsigned v = 0; v < n_vars; v++)
         for (unsigned e = 0; e < N_ENVFORMS; e++)
-            for (unsigned br = 0; br < 2; br++)
-                uam_block_free(blk[v][e][br]);
+            for (unsigned sh = 0; sh < N_SHAPES; sh++)
+                uam_block_free(blk[v][e][sh]);
     uam_builder_free(&b);
+}
+
+/* ---- MXCSR at the ways out ----------------------------------------------------------------- */
+
+/* Blocks whose native ops run in a directed mode (env from the register file or an
+ * immediate), ending at their EXIT, through a helper that faults right after one, or at a
+ * load from an unmapped address that faults after two: after each the host's MXCSR holds
+ * its default control, 0x1F80 (the native path never writes MXCSR: a directed mode is
+ * computed in round to nearest; the flag bits are what host instructions raise), the
+ * helper found it so, and the native path kept every op (the count of cold paths does not
+ * move), with the interpreter's results. */
+static void mxcsr_exits(void)
+{
+    if (!(fnative & UAM_JIT_FN_ON))
+        return;
+    static const struct { uam_opcode op; unsigned w; uint32_t aux; } t[] = {
+        { UAM_OP_FADD, 64, 0 }, { UAM_OP_FDIV, 32, 0 }, { UAM_OP_FSQRT, 64, 0 },
+        { UAM_OP_FMA, 32, UAM_F_FMA(UAM_FP_NEG_RESULT | UAM_FP_NEG_PRODUCT) },
+        { UAM_OP_FMUL, 64, 0 }, { UAM_OP_FSUB, 32, 0 }, { UAM_OP_FCVT, 64, UAM_F_WIDEN },
+        { UAM_OP_FFROMI, 32, UAM_F_SIGNED | UAM_F_SCALE(-3) },
+    };
+    static const uint64_t ops64[6] = { 0x3FF3C0CA428C59FBu, 0x4009E3779B97F4A8u,
+                                       0x3FE5555555555555u, 0x3FF6A09E667F3BCDu,
+                                       0xBFD3333333333333u, 0x3FC999999999999Au };
+    static const uint64_t ops32[6] = { 0x3F9E0652u, 0x404F1BBDu, 0x3F2AAAABu, 0x3FB504F3u,
+                                       0xBE99999Au, 0x3E4CCCCDu };
+    uam_builder b;
+    uam_builder_init(&b, 64);
+    unsigned blocks = 0;
+    cpu.icount_deadline = UINT64_MAX;   /* the second IMARK does not stop the block */
+    for (unsigned k = 0; k < UAM_ARRAY_LEN(t); k++) {
+        const variant v = { t[k].op, t[k].w, t[k].aux, true };
+        if ((t[k].op == UAM_OP_FMA && !(fnative & UAM_JIT_FN_FMA)) || !dir_form(&v))
+            continue;
+        const unsigned n = n_operands(&v), aw = a_width(&v);
+        for (unsigned rm = UAM_FP_RTZ; rm <= UAM_FP_RDN; rm++)
+            for (unsigned immenv = 0; immenv < 2; immenv++)
+                for (unsigned way = 0; way < 3; way++) {
+                    uam_builder_begin(&b, PC0);
+                    uam_imark(&b, PC0, 4);
+                    uam_ref env = immenv ? uam_imm(&b, 0x5A5A12F8u | rm) : uam_get(&b, 32, OFF_ENV);
+                    for (unsigned half = 0; half < 2; half++) {
+                        uam_ref o[3] = { NONE, NONE, NONE };
+                        for (unsigned q = 0; q < n; q++)
+                            o[q] = uam_get(&b, q ? v.w : aw, OFF_OP(3 * half + q));
+                        uam_ref r = v.op == UAM_OP_FMA ? uam_fma(&b, v.w, v.aux, o[0], o[1], o[2], env)
+                                                       : uam_fop(&b, v.op, v.w, v.aux, o[0], o[1], env);
+                        uam_put(&b, uam_fop_dst_width(v.op, v.w, v.aux), half ? OFF_R2 : OFF_R1, r,
+                                NONE);
+                        if (way == 1) {   /* a helper that faults, right after the first op */
+                            uam_imark(&b, PC0 + 4, 4);
+                            uam_ref h = uam_helper(&b, &f_isa.helpers, 1, uam_get(&b, 64, OFF_OP(0)),
+                                                   uam_get(&b, 64, OFF_OP(1)), NONE, NONE);
+                            uam_put(&b, 64, OFF_H, h, NONE);
+                            break;
+                        }
+                    }
+                    if (way == 2) {   /* a load that faults, after both */
+                        uam_imark(&b, PC0 + 4, 4);
+                        uam_put(&b, 64, OFF_H, uam_ld(&b, 64, UAM_ACC_LE, uam_imm(&b, 0x40000000u), NONE), NONE);
+                    }
+                    uam_exit(&b, NONE, uam_imm(&b, PC0 + 8), UAM_EXIT_JUMP);
+                    uam_block *blk = uam_builder_finish(&b);
+                    char err[256];
+                    uam_verify_ctx vc = { .regfile_size = REGFILE, .helpers = &f_isa.helpers,
+                                          .profiles = UAM_PROFILE_F };
+                    if (!blk || !uam_verify(blk, &vc, err, sizeof(err))) {
+                        fprintf(stderr, "test_fp_host: a block does not verify: %s\n",
+                                blk ? err : "no memory");
+                        exit(1);
+                    }
+                    uam_jit_compile(ex.jit, blk);
+                    CHECK(blk->backend != UAM_JIT_INTERP, "the JIT declined a block");
+                    uam_block_result res[2];
+                    uint64_t r1[2], r2[2];
+                    for (unsigned jit = 0; jit < 2; jit++) {
+                        memset(regfile, 0, sizeof(regfile));
+                        for (unsigned q = 0; q < 6; q++)
+                            put_le(OFF_OP(q), v.op == UAM_OP_FFROMI ? 1234567891u + 77 * q
+                                              : v.w == 64 ? ops64[q] : ops32[q]);
+                        put_le(OFF_ENV, rm);
+                        cpu.fp = (uam_cpu_fp){ &uam_fp_sse, UAM_FP_INEXACT | UAM_FP_ROUNDED_UP, 0, 0 };
+                        const unsigned long hc = n_helper_calls, hb = n_helper_bad;
+                        if (jit) {
+                            const uint64_t c0 = uam_jit_fp_cold(ex.jit);
+                            uam_jit_chain ch = { .budget = 0, .link = false };
+                            set_mxcsr(0x1F80u);
+                            uam_jit_run(ex.jit, blk, temps, &ch, &res[1]);
+                            const uint32_t m = get_mxcsr();
+                            CHECK((m & ~0x3Fu) == 0x1F80u, "%s.%u mode %u%s, way %u: MXCSR 0x%x after the block",
+                                  uam_opinfo_table[v.op].mnemonic, v.w, rm, immenv ? " (imm)" : "",
+                                  way, m);
+                            CHECK(uam_jit_fp_cold(ex.jit) == c0, "%s.%u mode %u, way %u: %" PRIu64
+                                  " ops went cold", uam_opinfo_table[v.op].mnemonic, v.w, rm, way,
+                                  uam_jit_fp_cold(ex.jit) - c0);
+                        } else {
+                            res[0] = uam_interp_block(&cpu, blk, &f_isa.helpers, temps);
+                        }
+                        CHECK(n_helper_calls - hc == (way == 1) && n_helper_bad == hb,
+                              "way %u: the helper ran %lu times, saw MXCSR changed %lu times", way,
+                              n_helper_calls - hc, n_helper_bad - hb);
+                        r1[jit] = get_le(OFF_R1);
+                        r2[jit] = get_le(OFF_R2);
+                    }
+                    CHECK(res[1].kind == (way ? UAM_BR_FAULT : UAM_BR_NEXT) && res[0].kind == res[1].kind
+                          && r1[0] == r1[1] && r2[0] == r2[1],
+                          "%s.%u mode %u way %u: kind %d (interp %d), r1 %" PRIx64 " (%" PRIx64
+                          "), r2 %" PRIx64 " (%" PRIx64 ")", uam_opinfo_table[v.op].mnemonic, v.w,
+                          rm, way, (int)res[1].kind, (int)res[0].kind, r1[1], r1[0], r2[1], r2[0]);
+                    uam_block_free(blk);
+                    blocks++;
+                }
+    }
+    uam_builder_free(&b);
+    printf("test_fp_host: MXCSR control 0x1F80 after %u blocks in directed modes (exit, helper "
+           "fault, load fault)\n", blocks);
 }
 
 /* ---- --time ------------------------------------------------------------------------------- */
@@ -754,6 +982,7 @@ int main(int argc, char **argv)
         return 0;
     }
     uam_jit_fp_count(ex.jit);
+    mxcsr_exits();
     make_variants();
     differential(cases);
     CHECK(!(fnative & UAM_JIT_FN_ON) || (n_kept > 0 && n_cold > 0),
@@ -762,6 +991,15 @@ int main(int argc, char **argv)
         CHECK(!vars[v].eligible || (per_var_kept[v] > 0 && per_var_cold[v] > 0),
               "%s.%u aux 0x%x: %lu kept, %lu cold", uam_opinfo_table[vars[v].op].mnemonic,
               vars[v].w, vars[v].aux, per_var_kept[v], per_var_cold[v]);
+    for (unsigned v = 0; v < n_vars; v++)
+        for (unsigned m = 0; m < 4; m++)
+            CHECK(!vars[v].eligible || (m && !dir_form(&vars[v])) || per_var_kept_rm[v][m] > 0,
+                  "%s.%u aux 0x%x: none kept in rounding mode %u",
+                  uam_opinfo_table[vars[v].op].mnemonic, vars[v].w, vars[v].aux, m);
+    printf("test_fp_host: kept/cold by env's rounding mode: nearest %lu/%lu, toward zero "
+           "%lu/%lu, up %lu/%lu, down %lu/%lu, others (the core's) %lu/%lu\n", n_kept_rm[0],
+           n_cold_rm[0], n_kept_rm[1], n_cold_rm[1], n_kept_rm[2], n_cold_rm[2], n_kept_rm[3],
+           n_cold_rm[3], n_kept_rm[4], n_cold_rm[4]);
     printf("test_fp_host: native path %s%s; %u variants, %lu cases, %lu ops: %lu kept by the "
            "native path, %lu sent to the core by it, %lu on the reference path; %lu checks, "
            "%lu failed\n",

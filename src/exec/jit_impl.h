@@ -83,6 +83,8 @@ _Static_assert(UAM_DTLB_SETS <= 8, "cpu->dtlb_clean and uam_jit.dtlb_owned hold 
 /* The jump table: links for computed EXITs whose own slot holds another target, shared
  * by every block and indexed by a hash of the target pc. */
 #define JTAB_BITS 12u
+/* The native path's directed-mode routines (jit_x86.c, fn_thunk) */
+#define UAM_JIT_FTHUNKS 26u
 #define JTAB_HASH 0x9E3779B1u    /* index = (uint32_t)(pc * JTAB_HASH) >> (32 - bits) */
 
 /* Where a bridge call happens, for a precise fault: stored with the block's code, and
@@ -136,6 +138,10 @@ typedef struct uam_jit_ctx {
      * counts here under uam_jit_fp_count; uam_jit_fp_cold). After helper_calls: nothing
      * before it moves. */
     uint64_t                fp_cold;
+    /* The x86-64 native path's routines for the directed modes, one per form (jit_x86.c,
+     * fn_thunk; NULL: none), placed with the shared stubs. */
+    const void             *fthunk[UAM_JIT_FTHUNKS];
+    uint32_t                fp_counting;   /* uam_jit_fp_count: the routines count too */
 } uam_jit_ctx;
 
 /* The C bridges native code calls (jc first). Those returning int return 1 on a fault,
@@ -273,6 +279,12 @@ struct uam_jit {
                                         * temps' registers there, and (a cycle translation)
                                         * the instructions whose count is still pending */
     uint32_t     n_stubs, cap_stubs;
+    size_t       fthunk_off[UAM_JIT_FTHUNKS];   /* their offsets (0: none), jit_host_stubs */
+    /* the block's direct calls to them: the rel32 at pos, to routine t (written when the
+     * block is placed: uam_jit_compile) */
+    struct { uint32_t pos, t; } *frel;
+    uint32_t     n_frel, cap_frel;
+    bool         fn_short, fn_bad;   /* rel8 branches in a native F op (jit_x86.c, fn_jcc) */
     /* deferred register writes (jit_defer_analyze; docs/jit-dead-puts-design.md) */
     bool         defer;      /* on unless UAM_JIT_NODEFER */
     uint8_t     *okind;      /* per insn: what it is to the analysis (OK_*) */
