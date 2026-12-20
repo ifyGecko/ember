@@ -7305,7 +7305,8 @@ A level from an output end in one machine to an input end in another, with a lat
 
 ```c
 /* A recorded join (4.7) across machines; the wire is a brick of the output's machine,
- * kind wire, type "cross-wire", named "<out brick>.<out line>" unless named. */
+ * kind wire, type "cross-wire", named "<out brick>.<out line>" (a further one from the
+ * same output ".2", ".3", ...). */
 uam_status uam_wire_cross(uam_line *out, uam_line *in, uint64_t latency_ps);
 uam_status uam_wire_cross_named(uam_world *w, const char *out, const char *in,
                                 uint64_t latency_ps);       /* "a/uart0:irq", "b/pic:in3" */
@@ -7313,19 +7314,26 @@ uam_status uam_wire_cross_named(uam_world *w, const char *out, const char *in,
 
 - **Delivery.** At sealing the output's signal gains a sink that, on a change, arms a
   timer in the receiving machine at the sender's world time plus the latency, converted to
-  the receiver's ticks rounding up; at that tick, after the timers already due there, the
-  input's sink gets the level. Changes are delivered in the order made; a pulse is two
-  changes. Lookahead guarantees the receiver has not passed the tick. No hub message: a
+  the receiver's ticks rounding up; at that tick, after the receiving machine's own timers
+  due there and before its link messages due there, the input's sink gets the level.
+  Several changes at one tick go by their world time, then the sending machine in the
+  order created, then the order made; a pulse is two changes. The wire is an edge of the
+  lookahead graph from sender to receiver, so a waiting receiver is woken by it. Lookahead guarantees the receiver has not passed the tick. No hub message: a
   timer costs less than the 85 ns a message does.
 - **The level at sealing** is replayed to the input at once, as a level wire's is, before
-  time begins.
+  time begins; a change made while sealing runs reaches the input at once too. From the
+  first reset on a change takes its latency. Neither machine's reset touches the wire.
 - **Fit.** A latency below one tick of the receiving machine is refused, naming both ends;
-  so are two ends of one machine (that is `uam_wire`), an input already driven, and an
-  end that is not a line. A fan-out across machines is several cross wires from one
-  output, or one into a fan-out brick at the receiver (16.4).
-- **State.** Changes in flight are the receiving machine's: a record
-  `state/cross-wire/NAME` in its snapshot, written only while changes are pending, so a
-  machine without cross wires saves what it saved.
+  so are two ends of one machine (that is `uam_wire`), an input already driven (but one
+  that takes many: a wired-OR's `in`, the reset requests, which then OR across machines),
+  an output also wired within its machine (a fan-out brick takes both), and an end that is
+  not a line (when the call is made). A fan-out across machines is several cross wires
+  from one output, or one into a fan-out brick at the receiver (16.4). A device a cross
+  wire touches cannot be removed.
+- **State.** Changes in flight are the receiving machine's: one record
+  `state/cross-wires` in its snapshot, for a machine a cross wire runs into, written
+  always (the level each wire has handed over, the changes in flight in order, the timer),
+  so a machine without cross wires into it saves what it saved.
 - **Reset lines** are cross wires into the receiving machine's `reset` brick (`system`,
   `cpu`) or a reset domain's `reset` line (21.5).
 
