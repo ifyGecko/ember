@@ -139,9 +139,10 @@ bool uam_world_turn_ending(const uam_world *w)
 bool uam_world_stop_pending(const uam_world *w, int64_t *status)
 {
     const uam_runner *r = w ? w->runner : NULL;
+    const bool asked = r && atomic_load_explicit(&r->stop, memory_order_acquire);
     if (status)
-        *status = r && r->stop ? r->stop_status : 0;
-    return r && r->stop;
+        *status = asked ? r->stop_status : 0;
+    return asked;
 }
 
 /* ---- one machine ----------------------------------------------------------------------- */
@@ -770,7 +771,7 @@ void uam_world_stop(uam_world *w, int64_t status)
     if (!r)
         return;
     r->stop_status = status;
-    r->stop = true;
+    atomic_store_explicit(&r->stop, true, memory_order_release);   /* after the status */
     end_turn(r);   /* the running turn ends as a stop does; the machine does not count as stopped */
 }
 
@@ -830,8 +831,9 @@ bool uam_world_run(uam_world *w, uint64_t until_time)
     }
     r->resumed = false;
     for (;;) {
-        if (r->stop) {
-            r->stop = false;
+        /* once a turn: a relaxed look, the exchange's acquire pairing with the release */
+        if (atomic_load_explicit(&r->stop, memory_order_relaxed)
+            && atomic_exchange_explicit(&r->stop, false, memory_order_acquire)) {
             r->stopped = true;
             return true;
         }

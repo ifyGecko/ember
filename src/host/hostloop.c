@@ -157,7 +157,7 @@ static bool link_wait(void *ctx, uam_link_node *n)
     (void)n;
     uam_host_poll(h, 1000);
     for (unsigned i = 0; i < h->n_seats; i++)
-        if (h->seats[i].run->stop_request)
+        if (uam_run_stop_asked(h->seats[i].run))
             return false;
     return true;
 }
@@ -386,7 +386,7 @@ static void bridge_poll(void *ctx)
     pacing_start(h, seat);
     uint64_t v = uam_clock_now(seat->clock);
     /* Ahead of the host clock by more than allowed: wait, servicing input. */
-    while (!run->stop_request && v > host_virtual_now(h) + h->max_ahead)
+    while (!uam_run_stop_asked(run) && v > host_virtual_now(h) + h->max_ahead)
         uam_host_poll(h, ms_until(due_ns(h, v - h->max_ahead)));
 }
 
@@ -410,7 +410,7 @@ static bool world_idle(const host_seat *seat, uint64_t ticks, uint64_t *skip)
             h->idle_skips = 0;
             host_poll(h, 0, seat);
         }
-        *skip = run->stop_request && uam_world_turn_ending(h->world) ? 0 : ticks;
+        *skip = uam_run_stop_asked(run) && uam_world_turn_ending(h->world) ? 0 : ticks;
         return true;
     }
     const bool had = run->host_input;   /* marked by a poll of another seat, or between turns */
@@ -419,7 +419,7 @@ static bool world_idle(const host_seat *seat, uint64_t ticks, uint64_t *skip)
     const bool got = had || run->host_input;
     run->host_input = false;
     *skip = 0;
-    if (got || (run->stop_request && uam_world_turn_ending(h->world)))
+    if (got || (uam_run_stop_asked(run) && uam_world_turn_ending(h->world)))
         return true;
     /* stalled timers: they go on skipping while host input may come */
     return uam_clock_next(seat->clock) != UINT64_MAX && seat_has_input(h, seat);

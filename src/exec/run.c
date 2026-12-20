@@ -282,10 +282,14 @@ uam_status uam_run_add(uam_run *r, uam_exec *x)
     return UAM_OK;
 }
 
+/* A signal handler may store it: only a lock-free atomic is safe there. */
+_Static_assert(ATOMIC_BOOL_LOCK_FREE == 2, "uam_run.stop_request is lock-free");
+
 void uam_run_stop(uam_run *r, int64_t status)
 {
-    r->stop_request = true;
     r->stop_status = status;
+    /* release: whoever sees the request with acquire sees the status (exec.h) */
+    atomic_store_explicit(&r->stop_request, true, memory_order_release);
     uam_cpu *cpu = r->running;
     if (cpu)
         uam_cpu_request_exit(cpu);
@@ -1035,7 +1039,7 @@ static bool stalled(const uam_run *r)
  * requested while the host waited (host.idle) is seen where the wait began. */
 static uam_stop_reason idle(uam_run *x, uint64_t tlimit)
 {
-    if (x->stop_request)
+    if (uam_run_stop_asked(x))
         return UAM_STOP_REQUEST;
     uint64_t next = uam_sched_next(x->sched), now = uam_sched_now(x->sched);
     uint64_t ticks = next == UINT64_MAX ? UINT64_MAX : (next > now ? next - now : 0);
@@ -1048,16 +1052,16 @@ static uam_stop_reason idle(uam_run *x, uint64_t tlimit)
          * since the input may need them to reach the hart. With nothing that
          * could deliver input this is a livelock, decided in virtual time. */
         if (!x->host.idle || !x->host.idle(x->host.ctx, UINT64_MAX, &skip))
-            return x->stop_request ? UAM_STOP_REQUEST : UAM_STOP_LIVELOCK;
-        if (x->stop_request)
+            return uam_run_stop_asked(x) ? UAM_STOP_REQUEST : UAM_STOP_LIVELOCK;
+        if (uam_run_stop_asked(x))
             return UAM_STOP_REQUEST;
         x->stall = 0;
         if (skip > ticks)
             skip = ticks;
     } else if (x->host.idle) {
         if (!x->host.idle(x->host.ctx, ticks, &skip))
-            return x->stop_request ? UAM_STOP_REQUEST : UAM_STOP_DEADLOCK;
-        if (x->stop_request)
+            return uam_run_stop_asked(x) ? UAM_STOP_REQUEST : UAM_STOP_DEADLOCK;
+        if (uam_run_stop_asked(x))
             return UAM_STOP_REQUEST;
         if (skip > ticks)
             skip = ticks;

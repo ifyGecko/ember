@@ -136,7 +136,11 @@ typedef struct uam_runner {
     uint64_t         unit_hz;   /* world units a second */
     unsigned         n_parked;
     int              end;       /* uam_world_end */
-    volatile bool    stop;      /* uam_world_stop asked for */
+    /* uam_world_stop asked for: from a device, a hook, a signal handler or (step 9)
+     * another thread. Stored with release after stop_status; the run reads it once a
+     * turn, relaxed, and takes it with an acquiring exchange (the status is read after
+     * it). */
+    _Atomic bool     stop;
     int64_t          stop_status;
     int              running;   /* the machine in a turn (-1: none) */
     bool             stop_injected;

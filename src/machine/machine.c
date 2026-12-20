@@ -1026,10 +1026,21 @@ void uam_machine_set_monitor_offers(uam_machine *m, void *offers, uam_board_fini
 
 void uam_machine_stop(uam_machine *m, int64_t status)        { uam_run_stop(&m->run, status); }
 int64_t uam_machine_stop_status(const uam_machine *m)         { return m->run.stop_status; }
-bool uam_machine_stop_pending(const uam_machine *m)           { return m->run.stop_request; }
-void uam_machine_cancel_stop(uam_machine *m)                  { m->run.stop_request = false; }
+/* The request's orders: exec.h (uam_run.stop_request). Pending: acquire, so that a caller
+ * that sees it sees the status set before it; the others relaxed (no data rides on them). */
+bool uam_machine_stop_pending(const uam_machine *m)
+{
+    return atomic_load_explicit(&m->run.stop_request, memory_order_acquire);
+}
+void uam_machine_cancel_stop(uam_machine *m)
+{
+    atomic_store_explicit(&m->run.stop_request, false, memory_order_relaxed);
+}
 void uam_machine_set_stop_status(uam_machine *m, int64_t status) { m->run.stop_status = status; }
-void uam_machine_request_stop(uam_machine *m)                 { m->run.stop_request = true; }
+void uam_machine_request_stop(uam_machine *m)
+{
+    atomic_store_explicit(&m->run.stop_request, true, memory_order_relaxed);
+}
 void uam_machine_set_max_time(uam_machine *m, uint64_t tick)  { m->run.max_time = tick; }
 uint64_t uam_machine_max_time(const uam_machine *m)           { return m->run.max_time; }
 void uam_machine_set_max_stall(uam_machine *m, uint64_t rounds) { m->run.max_stall = rounds; }

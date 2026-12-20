@@ -1544,7 +1544,7 @@ static inline __attribute__((always_inline)) uam_status restore_apply(uam_machin
     /* A stop requested after the snapshot (the firmware finishing, SIGINT)
      * belongs to the run that is being undone: the restored machine runs. */
     uam_run *run = &m->run;
-    run->stop_request = false;
+    atomic_store_explicit(&run->stop_request, false, memory_order_relaxed);
     run->stop_status = 0;
     /* TLB contents and page tables may differ from what translations were made with: drop
      * them, and stop any block in flight at the next boundary. Not when they cannot
@@ -2530,7 +2530,7 @@ uam_status uam_world_snapshot_restore_changed(uam_world *w, const uam_world_snap
  */
 static bool untouched(const uam_machine *m, const uam_snapshot *s)
 {
-    return m->snap_base == s->id && !m->snap_touched && !m->run.stop_request
+    return m->snap_base == s->id && !m->snap_touched && !uam_run_stop_asked(&m->run)
         && (m->link_node ? uam_link_node_received(m->link_node) : 0) == m->snap_received;
 }
 
@@ -2635,7 +2635,7 @@ static uam_status world_restore(uam_world *w, const uam_world_snapshot *ws, bool
     turns_restore(w, ws);
     /* A stop asked for after the snapshot belongs to the run that is undone. */
     uam_runner *r = w->runner;
-    r->stop = false;
+    atomic_store_explicit(&r->stop, false, memory_order_relaxed);
     r->stopped = false;
     r->ended_by = r->end_pending = -1;
     return UAM_OK;

@@ -37,7 +37,7 @@
             return fault_stopped(x, NULL);
         if (x->n_calls && called(x))
             return UAM_STOP_HOOK;
-        if (c->stop_request)
+        if (uam_run_stop_asked(c))
             return UAM_STOP_REQUEST;
         if (c->smp_resync)   /* a snapshot restored mid-slice */
             return STOP_RESYNC;
@@ -98,14 +98,14 @@
                 }
                 /* A timer asked for a stop: seen here, at its tick, before the hart runs,
                  * waits or skips a spin's passes. */
-                if (c->stop_request)
+                if (uam_run_stop_asked(c))
                     return UAM_STOP_REQUEST;
             }
         }
         if (c->host.poll && ++c->blocks_since_poll >= c->host.poll_interval) {
             c->blocks_since_poll = 0;
             c->host.poll(c->host.ctx);
-            if (c->stop_request)   /* a host event asked for a stop: seen at its tick */
+            if (uam_run_stop_asked(c))   /* a host event asked for a stop: seen at its tick */
                 return UAM_STOP_REQUEST;
         }
         cpu->exit_request = false;
@@ -146,7 +146,7 @@
             /* A hook that emulated the function it hooks and returned for it. */
             if (cpu->pc != pc && cpu->frames)
                 uam_frame_hook_return(cpu->frames, cpu->pc);
-            if (cpu->pc != pc || c->stop_request || c->reset_request || c->smp_resync
+            if (cpu->pc != pc || uam_run_stop_asked(c) || c->reset_request || c->smp_resync
                 || x->fault_stop)
                 continue;
         }
@@ -248,7 +248,7 @@
                 ) {
                 /* A stop asked since the loop's first look (a timer fired in 1, the host
                  * poll) is seen here, before the passes move the clock. */
-                if (c->stop_request)
+                if (uam_run_stop_asked(c))
                     return UAM_STOP_REQUEST;
                 *spin = SPIN_CAND;
                 cpu->icount += k * blk->n_guest;

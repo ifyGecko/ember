@@ -32,6 +32,7 @@
 #ifndef UAM_EXEC_H
 #define UAM_EXEC_H
 
+#include <stdatomic.h>
 #include <stdio.h>
 
 #include "uam/brick.h"
@@ -317,7 +318,12 @@ typedef struct uam_exec {
  */
 typedef struct uam_run {
     /* Read between every two blocks, so together at the start. */
-    volatile bool    stop_request;   /* set by uam_run_stop, possibly from a signal handler */
+    /* Set by uam_run_stop, possibly from a signal handler or (step 9) another thread: a
+     * lock-free atomic. The run loop reads it with relaxed loads (uam_run_stop_asked), a
+     * plain load on both hosts: a stale read only puts the stop off to the next look, and
+     * nothing it guards is read on the strength of it. uam_run_stop stores it with release
+     * after stop_status; uam_machine_stop_pending reads it with acquire. */
+    _Atomic bool     stop_request;
     bool             smp_resync;     /* a snapshot was restored mid-slice: resume from slice_* */
     bool             reset_request;
     uint32_t         blocks_since_poll;
@@ -395,6 +401,11 @@ uam_stop_reason uam_run_harts_cycles(uam_run *r, uint64_t max_insns);
  * behind its back when it next comes back to the run loop, at a block boundary at
  * most a few thousand blocks on. */
 void            uam_run_stop(uam_run *r, int64_t status);
+/* Whether a stop is asked: the run loop's look, relaxed (stop_request above). */
+static inline bool uam_run_stop_asked(const uam_run *r)
+{
+    return atomic_load_explicit(&r->stop_request, memory_order_relaxed);
+}
 /*
  * For a data access the bus refused on purpose (a guard, guard.h), made while x's
  * processor runs: stop the run with UAM_STOP_GUARD instead of delivering the
