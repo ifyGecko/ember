@@ -7,6 +7,7 @@
 #include <stdlib.h>
 #include <string.h>
 
+#include "uam/link_route.h"
 #include "uam/machine_core.h"
 
 /* ---- a node bound to its machine ----------------------------------------------------- */
@@ -142,6 +143,9 @@ uam_status uam_world_bind_nodes(uam_world *w)
             return st;
         }
     }
+    /* The members stand: sends read the routing table from now on (none made: the hub's
+     * own way, as slow and as right) */
+    (void)uam_link_hub_routes_seal(w->hub);
     return UAM_OK;
 }
 
@@ -166,6 +170,8 @@ uam_status uam_world_relink(uam_world *w)
         if (st != UAM_OK)
             return st;
     }
+    if (w->hub && !uam_link_hub_routed(w->hub))
+        (void)uam_link_hub_routes_seal(w->hub);
     uam_world_turns_members(w);   /* the turns stand where the snapshots left them */
     return UAM_OK;
 }

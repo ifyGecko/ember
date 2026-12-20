@@ -31,6 +31,7 @@
 #include <string.h>
 
 #include "uam/link.h"
+#include "uam/link_route.h"
 
 typedef struct hport {
     unsigned member, port, bus;
@@ -65,6 +66,22 @@ typedef struct member {
     unsigned  n_unseen, cap_unseen;
 } member;
 
+/* The routing table (link_route.h): for each port of each member, what a send from it
+ * reaches, read at sealing. A receiver: its node and port, and how the message is handed
+ * over (put NULL: uam_link_node_input at once, on the sender's thread). */
+typedef struct hdest {
+    uam_link_node  *node;
+    unsigned        port, member;
+    uam_link_put_fn put;
+    void           *put_ctx;
+} hdest;
+
+typedef struct hroute {
+    bool     fast;           /* a broadcast or point-to-point bus: the table routes it */
+    uint32_t src;            /* the message's source number (uam_link_hub_msg) */
+    unsigned first, n;       /* its receivers: rt_dest[first, +n) */
+} hroute;
+
 struct uam_link_hub {
     uam_link_hub_config cfg;
     member  *members;
@@ -78,11 +95,30 @@ struct uam_link_hub {
     unsigned n_owned;        /* members whose time their owner keeps */
     bool     busy;           /* inside settle(): run it again instead of nesting */
     bool     again;
+    /* The routing table, NULL: none (sends take uam_link_hub_msg's way). Made by
+     * uam_link_hub_routes_seal, dropped by any change of members, ports or buses; read-only
+     * in between, by every sender. rt_base[m] + port indexes rt for member m's port. */
+    hroute  *rt;
+    unsigned *rt_base;
+    unsigned  n_rt;
+    hdest   *rt_dest;
+    unsigned  n_rt_dest;
 };
 
 static uint64_t sat_add(uint64_t a, uint64_t b)
 {
     return a > UINT64_MAX - b ? UINT64_MAX : a + b;
+}
+
+void uam_link_hub_routes_drop(uam_link_hub *h)
+{
+    free(h->rt);
+    free(h->rt_base);
+    free(h->rt_dest);
+    h->rt = NULL;
+    h->rt_base = NULL;
+    h->rt_dest = NULL;
+    h->n_rt = h->n_rt_dest = 0;
 }
 
 uam_link_hub *uam_link_hub_create(const uam_link_hub_config *cfg)
@@ -101,6 +137,7 @@ void uam_link_hub_destroy(uam_link_hub *h)
 {
     if (!h)
         return;
+    uam_link_hub_routes_drop(h);
     for (unsigned i = 0; i < h->n_held; i++)
         free((uint8_t *)(uintptr_t)h->held[i].m.data);
     for (unsigned i = 0; i < h->n_members; i++)
@@ -126,6 +163,7 @@ uam_status uam_link_hub_reset(uam_link_hub *h)
 {
     if (!h || h->n_alive)
         return UAM_ERR_INVALID;
+    uam_link_hub_routes_drop(h);
     for (unsigned i = 0; i < h->n_held; i++)
         free((uint8_t *)(uintptr_t)h->held[i].m.data);
     for (unsigned i = 0; i < h->n_members; i++)
@@ -169,6 +207,7 @@ uam_status uam_link_hub_add_bus(uam_link_hub *h, const char *name, uam_link_medi
 {
     if (find_bus(h, name) >= 0 || medium == UAM_LINK_CUSTOM)
         return UAM_ERR_INVALID;
+    uam_link_hub_routes_drop(h);
     int b = get_bus(h, name);
     if (b < 0)
         return UAM_ERR_INVALID;
@@ -183,6 +222,7 @@ uam_status uam_link_hub_set_medium(uam_link_hub *h, const char *name, uam_link_m
     int b = fn ? get_bus(h, name) : -1;
     if (b < 0)
         return UAM_ERR_INVALID;
+    uam_link_hub_routes_drop(h);
     h->buses[b].medium = UAM_LINK_CUSTOM;
     h->buses[b].fn = fn;
     h->buses[b].fn_ctx = ctx;
@@ -397,6 +437,7 @@ int uam_link_hub_join(uam_link_hub *h, const char *name, const uam_link_member_o
 {
     if (!ops || !ops->msg || !ops->grant)
         return -1;
+    uam_link_hub_routes_drop(h);
     member *nm = realloc(h->members, (h->n_members + 1) * sizeof(*nm));
     if (!nm)
         return -1;
@@ -427,6 +468,7 @@ uam_status uam_link_hub_add_port(uam_link_hub *h, unsigned member_id, unsigned p
     int b = get_bus(h, bus);
     if (b < 0)
         return UAM_ERR_INVALID;
+    uam_link_hub_routes_drop(h);
     unsigned on = 0;
     for (unsigned i = 0; i < h->n_ports; i++) {
         if (h->ports[i].member == member_id && h->ports[i].port == port)
@@ -451,6 +493,7 @@ void uam_link_hub_leave(uam_link_hub *h, unsigned member_id)
 {
     if (member_id >= h->n_members || !h->members[member_id].alive)
         return;
+    uam_link_hub_routes_drop(h);
     h->members[member_id].alive = false;
     h->n_alive--;
     if (h->members[member_id].owned)
@@ -502,6 +545,19 @@ static bool hold(uam_link_hub *h, unsigned bus, unsigned mem, unsigned port, con
     return true;
 }
 
+/* Sources are numbered by member name (then by order of joining), so that ties come out
+ * the same whatever order the members connected in. */
+static uint32_t source_of(const uam_link_hub *h, unsigned member_id, unsigned port)
+{
+    unsigned rank = 0;
+    for (unsigned i = 0; i < h->n_members; i++) {
+        int c = strcmp(h->members[i].name, h->members[member_id].name);
+        if (c < 0 || (c == 0 && i < member_id))
+            rank++;
+    }
+    return rank * 256u + port + 1;
+}
+
 bool uam_link_hub_msg(uam_link_hub *h, unsigned member_id, unsigned port, const uam_link_msg *in)
 {
     const hport *from = NULL;
@@ -511,15 +567,7 @@ bool uam_link_hub_msg(uam_link_hub *h, unsigned member_id, unsigned port, const 
     if (!from || in->len > UAM_LINK_MAX_MSG)
         return false;
     uam_link_msg m = *in;
-    /* Sources are numbered by member name (then by order of joining), so that
-     * ties come out the same whatever order the members connected in. */
-    unsigned rank = 0;
-    for (unsigned i = 0; i < h->n_members; i++) {
-        int c = strcmp(h->members[i].name, h->members[member_id].name);
-        if (c < 0 || (c == 0 && i < member_id))
-            rank++;
-    }
-    m.src = rank * 256u + port + 1;
+    m.src = source_of(h, member_id, port);
     unsigned bus = from->bus;
     const hbus *b = &h->buses[bus];
     bool ok = true;
@@ -594,10 +642,32 @@ static void local_quiescent(void *ctx)
 static const uam_link_member_ops local_member = { .msg = local_msg, .grant = local_grant,
                                                   .quiescent = local_quiescent };
 
+/* A send of a node of this process: through the routing table where it routes the port's
+ * bus (each receiver in the hub's order of ports, as broadcast's), else uam_link_hub_msg.
+ * The table's way writes nothing of the hub: what send_to keeps per receiver (`quiet`,
+ * `told_quiet`, `n_sent`, `unseen`) is for the hub's own time keeping, which a hub whose
+ * members are all nodes of this process does not do (settle), and the table is made only
+ * for such a hub. */
 static bool local_send(void *ctx, unsigned port, const uam_link_msg *m)
 {
     local *l = ctx;
-    return uam_link_hub_msg(l->hub, l->id, port, m);
+    const uam_link_hub *h = l->hub;
+    const hroute *r = h->rt && l->id < h->n_members && port < h->rt_base[l->id + 1] - h->rt_base[l->id]
+                      ? &h->rt[h->rt_base[l->id] + port] : NULL;
+    if (!r || !r->fast)
+        return uam_link_hub_msg(l->hub, l->id, port, m);
+    if (m->len > UAM_LINK_MAX_MSG)
+        return false;
+    uam_link_msg c = *m;
+    c.src = r->src;
+    for (unsigned k = 0; k < r->n; k++) {
+        const hdest *d = &h->rt_dest[r->first + k];
+        if (d->put)
+            d->put(d->put_ctx, d->node, d->port, &c);
+        else
+            uam_link_node_input(d->node, d->port, &c);
+    }
+    return true;
 }
 
 static void local_close(void *ctx)
@@ -679,4 +749,76 @@ void uam_link_hub_release(uam_link_hub *h, const uint64_t *act)
     for (unsigned i = 0; i < h->n_members; i++)
         h->members[i].act = h->members[i].alive ? act[i] : UAM_LINK_NEVER;
     release_held(h);
+}
+
+/* ---- the routing table (link_route.h) ------------------------------------------------ */
+
+bool uam_link_hub_routes_seal(uam_link_hub *h)
+{
+    uam_link_hub_routes_drop(h);
+    if (!h->n_alive)
+        return false;
+    for (unsigned i = 0; i < h->n_members; i++)
+        if (h->members[i].alive && !h->members[i].owned)
+            return false;   /* a member of another process: the hub keeps its time */
+    /* each member's ports: [rt_base[m], rt_base[m + 1]) */
+    h->rt_base = calloc(h->n_members + 1, sizeof(*h->rt_base));
+    if (!h->rt_base)
+        return false;
+    for (unsigned i = 0; i < h->n_ports; i++) {
+        const hport *p = &h->ports[i];
+        if (p->port + 1 > h->rt_base[p->member + 1])
+            h->rt_base[p->member + 1] = p->port + 1;
+    }
+    for (unsigned m = 0; m < h->n_members; m++)
+        h->rt_base[m + 1] += h->rt_base[m];
+    h->n_rt = h->rt_base[h->n_members];
+    unsigned n_dest = 0;
+    for (unsigned i = 0; i < h->n_ports; i++)
+        for (unsigned k = 0; k < h->n_ports; k++)
+            n_dest += k != i && h->ports[k].bus == h->ports[i].bus;
+    h->rt = calloc(h->n_rt ? h->n_rt : 1, sizeof(*h->rt));
+    h->rt_dest = calloc(n_dest ? n_dest : 1, sizeof(*h->rt_dest));
+    if (!h->rt || !h->rt_dest) {
+        uam_link_hub_routes_drop(h);
+        return false;
+    }
+    for (unsigned i = 0; i < h->n_ports; i++) {
+        const hport *p = &h->ports[i];
+        hroute *r = &h->rt[h->rt_base[p->member] + p->port];
+        const uam_link_medium med = h->buses[p->bus].medium;
+        r->fast = med == UAM_LINK_BROADCAST || med == UAM_LINK_POINT_TO_POINT;
+        r->src = source_of(h, p->member, p->port);
+        r->first = h->n_rt_dest;
+        for (unsigned k = 0; r->fast && k < h->n_ports; k++) {
+            const hport *q = &h->ports[k];
+            if (k == i || q->bus != p->bus)
+                continue;
+            h->rt_dest[h->n_rt_dest++] = (hdest){
+                .node = ((const local *)h->members[q->member].ctx)->node, .port = q->port,
+                .member = q->member };
+        }
+        r->n = h->n_rt_dest - r->first;
+    }
+    return true;
+}
+
+bool uam_link_hub_routed(const uam_link_hub *h)
+{
+    return h && h->rt;
+}
+
+void uam_link_hub_route_via(uam_link_hub *h, unsigned from, unsigned to, uam_link_put_fn put,
+                            void *ctx)
+{
+    if (!h->rt || from >= h->n_members)
+        return;
+    for (unsigned k = h->rt_base[from]; k < h->rt_base[from + 1]; k++)
+        for (unsigned d = 0; d < h->rt[k].n; d++) {
+            hdest *e = &h->rt_dest[h->rt[k].first + d];
+            if (e->member == to) {
+                e->put = put;
+                e->put_ctx = ctx;
+            }
+        }
 }
