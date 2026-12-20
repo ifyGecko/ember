@@ -202,8 +202,10 @@ uam_link_send(d->port, identifier, 0, UAM_LINK_DATA, payload, len);
 uam_link_accept_input(d->port);
 ```
 
-A line (a GPIO, a strobe) is the same with `UAM_LINK_LEVEL`: send when the
-level changes, with the line number as the key. A device model may use any
+A line (a GPIO, a strobe) to another process is the same with `UAM_LINK_LEVEL`:
+send when the level changes, with the line number as the key. Between two machines
+of one process a line needs no device model of its own: a cross wire
+(`uam_wire_cross`, below) carries it. A device model may use any
 kind below `0x80000000` for messages of its own; the hub passes them on unread.
 
 What a device model should know:
@@ -278,7 +280,8 @@ No sockets and no waiting. The hub routes each message (its buses' media as
 above) and hands it to the receiving node as a timer at its time; it grants
 nothing. The runner keeps the time, from a **lookahead graph** made at sealing: a
 machine hears from every other machine on a bus it has a port on, a message
-taking at least the least latency of the sender's ports on that bus. A machine
+taking at least the least latency of the sender's ports on that bus, and from
+every machine a cross wire (below) runs from, at the wire's latency. A machine
 may run while its world time is below its **grant**: the least, over the
 machines it hears from, of the earliest each can act (a running machine at its
 world time, one that waits with nothing armed when a message can first reach it,
@@ -313,6 +316,21 @@ sees, so the result is deterministic and the same on the interpreter and the JIT
   UAM_WORLD_END_FIRST)` makes the first stop end the run (`uam_world_ended_by`
   names it). `uam_world_stop(w, status)` ends a run between two turns, from a
   device, a hook or a signal handler; `uam_world_stopped` says so afterwards.
+- **Cross wires.** A line from one machine into another is a cross wire
+  (`uam/wire.h`): `uam_wire_cross(out, in, latency_ps)`, or by path,
+  `uam_wire_cross_named(w, "a/uart0:irq", "b/pic:in3", latency_ps)`. It needs
+  no hub and no port. Each change of the output arrives at the sender's world
+  time plus the latency, rounded up to a tick of the receiving machine, as a
+  timer of that machine: after its own timers due at that tick, before the link
+  messages due there; several at one tick by their time, then the sending
+  machine in the order created, then the order made. The wire is an edge of the
+  lookahead graph from sender to receiver, so a change is never late and a
+  waiting receiver is woken by it. Sealing refuses a latency below one tick of
+  the receiving machine, two ends of one machine, an input already driven (but
+  a wired-OR's `in` and the reset requests, which take many) and an output also
+  wired in its own machine (a fan-out brick takes both), naming both ends.
+  Neither machine's reset touches the wire; what is in flight is in the
+  receiving machine's snapshots (the record `state/cross-wires`).
 - An arbitrated bus settles what it holds for a time once every machine on it
   has passed that time, which the runner tells the hub; until then no machine on
   it passes the message's time.
