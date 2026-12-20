@@ -1,6 +1,6 @@
 ---
 name: ember-fuzz-triage
-description: "Work out what a crashing fuzz input does to firmware running on an ember (UAM) emulation: where it crashes, how execution got there, why (which input bytes, which values), and whether it is a firmware bug or an emulation gap. Use when a fuzz campaign (ember-fuzz, the fuzz brain, --fuzz-replay) left crash, hang or timeout inputs and someone has to explain them. Generic to every ember board and ISA: replaying one input, reading verdict lines (crash-fault/-guard/-oracle, hang, timeout), --history, --backtrace, traces, --watch/--guard, --on rules, --log-pc, --dump-mem, reproducing the crash as a plain run from a snapshot, and driving it from gdb (--gdb: breakpoints, watchpoints, stepping, memory, registers, scripts) or ember's monitor (--monitor, uam-mon). Step by step for a newcomer or small model; ends in a report. Triggers: 'triage this crash', 'why does this input crash', 'debug a fuzz crash', 'connect gdb to ember', 'what does this crash-fault mean', 'reproduce a fuzz crash'. Finding crashes: ember-fuzz."
+description: "Work out what a crashing fuzz input does to firmware on an ember (UAM) emulation: where it crashes, how execution got there, why (which input bytes, which values), and whether it is a firmware bug or an emulation gap. Use when a fuzz campaign (ember-fuzz, the fuzz brain, --fuzz-replay) left crash, hang or timeout inputs and someone has to explain them. Generic to every ember board and ISA: replaying one input, reading verdict lines (crash-fault/-guard/-oracle/-peer, hang, timeout), --history, --backtrace, traces, --watch/--guard, --on rules, --log-pc, --dump-mem, reproducing the crash as a plain run from a snapshot, and driving it from gdb (--gdb: breakpoints, watchpoints, stepping, memory, registers, scripts) or ember's monitor (--monitor, uam-mon). Step by step for a newcomer; ends in a report. Triggers: 'triage this crash', 'why does this input crash', 'debug a fuzz crash', 'connect gdb to ember', 'what does this crash-fault mean', 'crash-peer', 'reproduce a fuzz crash'. Finding crashes: ember-fuzz."
 ---
 
 # ember-fuzz-triage: from a crashing input to an explanation
@@ -103,6 +103,7 @@ replay: crashes/c: timeout insns=100000 buckets=16
 | `crash-fault` | the processor took an exception the campaign counts as a crash (a bad load, store or fetch) |
 | `crash-guard` | an access touched guarded memory (a redzone, a `--guard`, the guarded heap, a bad return) and was stopped before it happened |
 | `crash-oracle` | the firmware reached a "this is fatal" address (`--fuzz-crash-pc`), reset, halted with an error, or raised a watched interrupt |
+| `crash-peer` | a board of several machines: another machine than the one fuzzed (`machine=NAME`) stopped first, its reason and status in brackets (below, "crash-peer") |
 | `hang` | the firmware waits for something that can never come |
 | `timeout` | the input used up its instruction budget (`--fuzz-iter-insns`): probably a loop |
 | `rejected` | the input could not be delivered (too long for the route); nothing ran |
@@ -307,6 +308,46 @@ before it done. Some instructions cannot be stopped at (a MIPS delay slot, AVR a
 reaches that code the run ends with `a pc hook at 0x... is on an instruction that
 continues the one before it ...: hook 0x... instead` (exit status 126). Put the `--break` on the address it names (for a
 delay slot, the branch).
+
+### crash-peer: the peer's side (a board of several machines)
+
+`crash-peer machine=b (REASON, status=N) pc=...` (exit status 27) says a machine beside the
+one fuzzed stopped first (`references/verdicts.md`, "crash-peer"). Everything above still
+applies to the machine under test, with two differences:
+
+- On a fuzz run every probe acts on the machine under test, and needs its name where the
+  board has several: `--history 32,machine=a`, `-t exc,machine=a` (`a` being the machine
+  in `--fuzz-begin ...,hart=a/hart0`). `scripts/triage.py` adds it by itself. Naming the
+  peer there is refused.
+- `--snapshot-at` is refused on such a board. Save the begin snapshot with the fuzz
+  harness instead, then run the whole board from it **without** the fuzz options, the
+  input fed to the target's route by hand (here the route is the target's console,
+  `uart0`):
+
+```bash
+FUZZ --fuzz-snapshot begin.snap --fuzz-replay INPUT < /dev/null          # exit 27; begin.snap saved
+RUN --load-snapshot begin.snap --console a/file:/dev/null,in=INPUT --max-time 10ms \
+    -t exc,machine=b --history 16,machine=b                                # exit: the peer's status
+```
+
+`RUN` is `FUZZ` without its `--fuzz-*` options (the board, the images `--image a=...
+--image b=...`, the `-o` options). With ember's test board (`pair-test`, fuzz target
+`fuzzpair-a.elf`, peer `fuzzpair-b.elf`) the run ends `uam-run: b: stop requested (status
+81) at pc=0x80000308 ...` and exits 81, every line of the peer headed `b: `.
+
+To stop inside the peer, add a stub for it and connect gdb (`references/gdb.md`, "A board
+of several machines"). Break where the peer takes what it received (its handler, the line
+that reads the message), not at the verdict's pc: that is where it had already stopped.
+
+```bash
+RUN --load-snapshot begin.snap --console a/file:/dev/null,in=INPUT --gdb b/1235 &
+gdb-multiarch PEER.elf -ex 'target remote :1235' -ex 'break peer.c:104' -ex continue
+```
+
+or the monitor: `--monitor unix:mon.sock --monitor-wait`, then `uam-mon unix:mon.sock -c
+"break add ADDR hart=b/hart0; cont; wait; hart b/hart0; regs"`. The question is
+the same as for any crash, asked of the peer: which value it received from the machine
+under test was bad, and which input bytes made it.
 
 ## Step 7: look around with gdb
 

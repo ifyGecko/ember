@@ -272,6 +272,19 @@ space. An unknown name is refused with the names there are (exit 2).
 **Fuzzing triage** (ember-fuzz): in `--fuzz-replay` each input gets its own trace section
 (`trace: input ID`) and summaries, and `--history N` prints for every input that is not ok.
 
+**A board of several machines** (`several-machines.md`): every switch that acts in a
+machine names it (`-t exc,machine=b`, `--history 32,machine=b`, `--log-pc PC,machine=a`,
+`--watch 0x80F00000+4:w,space=a/bus`); without one the run is refused, listing the machines.
+Several `-t` for one machine add up. Every line a machine writes is headed `MACHINE: `
+(`b: exc: kind=...`), the runner's own `uam-run: MACHINE: `; the stop line of the machine
+that ended the run comes last, after where every other machine stands. `log_summary.py`
+reads one machine at a time:
+
+```bash
+sed -n -e 's/^b: //p' -e 's/^uam-run: b: /uam-run: /p' build/emu.log > build/emu-b.log
+python3 scripts/log_summary.py build/emu-b.log
+```
+
 ## 5. Cost and size
 
 | cheap (fine on long runs) | moderate | heavy (narrow it first) |

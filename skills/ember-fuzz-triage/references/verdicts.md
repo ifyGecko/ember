@@ -128,6 +128,34 @@ than the watchdog period, a slow input gets reset without any bug. Compare the i
 `insns=` with the instruction count at which a clean input finishes, and look for writes
 to the watchdog's registers with `-t mmio`.
 
+## crash-peer: another machine of the board stopped first (exit status 27)
+
+```
+replay: crashes/peer: crash-peer machine=b (stop requested, status=81) pc=0x80000308 detail=0x201000000000051 insns=79 buckets=14
+```
+
+Only on a board of several machines (ember-dev-build's `references/several-machines.md`).
+The campaign fuzzes one machine, the machine under test; another machine of the board, a
+peer, stopped before it with anything but a clean finish (a request or halt with status
+0 is a finish, and the input goes on without it).
+
+| Part | Meaning |
+|---|---|
+| `machine=b` | the peer that stopped |
+| `(stop requested, status=81)` | its stop reason, in the words of a plain run's closing line (`stop requested`, `halt`, `debug trap`, `guarded memory access`, `stopped by a pc hook`, `fetch fault loop ...`, ...), and its status |
+| `pc=0x...` | the peer's first processor's pc when it stopped: an address in **the peer's** image, not the target's |
+| `detail=0x...` | the same packed for a brain: the machine's index + 1 in the top byte, the stop reason, the status or pc in the low 48 bits |
+| `insns=`, `buckets=` | the machine under test's, as for every verdict |
+
+The input made the machine under test send its peer something the peer could not take: a
+message, a doorbell (a cross wire), a write through a shared window. The peer's own
+firmware decides what "could not take" is (its panic, its fault). Two inputs whose lines
+name the same machine, reason and pc are one finding.
+
+What a replay shows is the machine under test's side (`--history`, `-t exc`, `--backtrace`
+and `-d` act on it alone; naming the peer in them is refused on a fuzz run). The peer's
+side needs a plain run of the whole board from the begin snapshot: SKILL.md, "crash-peer".
+
 ## hang: waiting for something that never comes
 
 ```

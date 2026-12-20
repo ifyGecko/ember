@@ -167,6 +167,39 @@ experiment found the answer: it is the evidence, and anyone can replay it.
   `monitor snap save NAME`, `monitor rule add ...` reach the monitor from gdb's prompt. Run
   control (`stop`, `step`, `break`, `guard`...) stays gdb's.
 
+## On a board of several machines
+
+One monitor runs over all the machines (`several-machines.md`). Every command that acts in a
+machine names it, or acts in the machine of the hart selected with `hart MACHINE/HART`;
+naming none is an error that lists the machines. A tested session on a board of two
+machines `a` and `b` (images and consoles per machine, `--monitor unix:$S
+--monitor-wait --monitor-hold`):
+
+```bash
+$M $S -c "regs"                                       # error: ... name the machine ...; machines: a, b
+$M $S -c "break add 0x80000284 hart=b/hart0; cont; wait"
+$M $S -c "status"                                     # every machine's time, icount and pc; reason: b: break 1
+$M $S -c "hart b/hart0; regs; cpustate"                # select b, then the usual commands
+$M $S -c "step 10 hart=a/hart0"                       # a runs 10 instructions; b keeps time with it
+$M $S -c "run-for 1000000; status"                    # 1 us of world time (picoseconds)
+$M $S -c "snap save s1 world.snap; snap list"         # the whole world: every machine
+$M $S -c "x 0x80000000 16 hart=a/hart0; dev b/uart0; lines b/bell; send b/console hi"
+$M $S -c "quit"
+```
+
+- **All-stop.** A breakpoint, guard or rule in any machine stops every machine (the ones
+  behind first run up to its time); `cont` resumes all of them; `stop` stops all of them.
+- `step N hart=M/H` runs until that machine has run N instructions more; the others take
+  their turns in exact time. `until` is refused: `break add PC hart=M/H; cont; wait`.
+- `run-for TIME` takes world time in **picoseconds** (no `us` suffix).
+- `snap save`/`snap load` are the world's snapshot; `--save-snapshot` files load too.
+- Refused on such a board: `--monitor-script`, `--monitor-log`, `--max-time` together with
+  the monitor, `--monitor stdio` (a known defect: use `unix:`), and Ctrl-A m.
+- `lines M/BRICK` shows a cross wire's far end without its machine (a known defect): read
+  the board's source for which machine it goes to.
+- gdb instead: one stub per machine (`--gdb a/1234 --gdb b/1235`); the world runs only when
+  every attached gdb has continued.
+
 ## What to keep in mind
 
 - **Commands that read or change the machine need it stopped** (`stop` first): registers,

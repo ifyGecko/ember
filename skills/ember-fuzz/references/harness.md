@@ -550,14 +550,24 @@ option naming another machine is refused, but `--mmio-rule`, `--caches` and `--q
 - Refused while fuzzing such a board: a console with host input (`--console M/stdio`; keep
   `null`, `stdout`, `file:PATH`), `--nic`, `--gdb`, the monitor.
 
+ember's test board `pair-test` (two RV32 machines, `a` under test, `b` its peer, in the
+ember checkout's `build/tests/`) shows it:
+
 ```sh
-build/tests/uam-test-run -b pair-test --image a=fuzzpair-a.elf --image b=fuzzpair-b.elf \
+F=build/tests/firmware
+build/tests/uam-test-run -b pair-test --image a=$F/fuzzpair-a.elf --image b=$F/fuzzpair-b.elf \
     --fuzz-begin fuzz_iteration,hart=a/hart0 --fuzz-crash-pc fuzz_panic --fuzz-input uart0 \
     --fuzz-replay crashes/
 ```
+```
+replay: crashes/peer: crash-peer machine=b (stop requested, status=81) pc=0x80000308 detail=0x201000000000051 insns=79 buckets=14
+uam-run: fuzz: 1 crash (peer); machines restored 1, left as they stood 3
+```
 
-`--fuzz-snapshot FILE` saves the world's snapshot; it is remade by itself whenever the
-command line, an image or ember's ABI changes.
+`--fuzz-snapshot FILE` saves the world's begin snapshot (every machine). Its key holds the
+command line, every image and ember's ABI: after an upgrade that moves the ABI the first
+run boots again and replaces the file, once. `scripts/replay_summary.py` groups
+`crash-peer` lines by machine, stop reason, status and pc.
 
 ## Coverage
 

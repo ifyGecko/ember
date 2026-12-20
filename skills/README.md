@@ -117,7 +117,9 @@ skills/
                                 main.c.in, master_abort_log.{c,h}
                     references/  organization, iteration-loop, diagnostics, monitor (a live run
                                  steered with uam-mon), board-skeleton, device-anatomy, snapshots,
-                                 links (emulations connected through a link hub), pc-platform,
+                                 links (emulations connected through a link hub),
+                                 several-machines (a board of several machines in one process),
+                                 pc-platform,
                                  examples/ (tested device models;
                                  examples/pc/ a Q35-class chipset)
   ember-fuzz/       SKILL.md

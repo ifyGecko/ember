@@ -8,7 +8,9 @@ faulting pc and exception kind/cause (tval ignored: it varies with the input), c
 by pc, access direction and size and guard name (the address, the offset into the guard and
 the guard's range ignored: they vary with the input, and a mem-after zone moves with its
 length), crash-oracle by pc (a crash pc or a debug trap) / reset / interrupt lines / halt
-status, hang by stop reason, timeout and rejected as one group each. Each group lists its
+status, crash-peer (a board of several machines: another machine than the one under test
+stopped first) by machine, stop reason, status and pc (the detail, which repeats them,
+ignored), hang by stop reason, timeout and rejected as one group each. Each group lists its
 count and its smallest input, the one to reproduce and debug first.
 
 usage: replay_summary.py [build/replay.txt] [--all] [--examples N]
@@ -19,10 +21,10 @@ import re
 import sys
 from collections import defaultdict
 
-RE_LINE = re.compile(r"replay: (.*): (ok|crash-fault|crash-guard|crash-oracle|hang|timeout|rejected)"
+RE_LINE = re.compile(r"replay: (.*): (ok|crash-fault|crash-guard|crash-oracle|crash-peer|hang|timeout|rejected)"
                      r"(.*?) insns=(\d+) buckets=(\d+)$")
-RANK = {"crash-fault": 0, "crash-guard": 1, "crash-oracle": 2, "hang": 3, "timeout": 4,
-        "rejected": 5, "ok": 6}
+RANK = {"crash-fault": 0, "crash-guard": 1, "crash-oracle": 2, "crash-peer": 3, "hang": 4,
+        "timeout": 5, "rejected": 6, "ok": 7}
 # " (read 1 at 0x80000470: +0 into guard g_buf [0x80000470, 0x80000570))"
 RE_GUARD = re.compile(r" \((read|write) (\d+) at 0x[0-9a-f]+: (?:\+\d+ into|\d+ before)"
                       r" guard (.*) \[0x[0-9a-f]+, 0x[0-9a-f]+\)\)")
@@ -40,6 +42,8 @@ def signature(verdict, rest):
         rest = re.sub(r" tval 0x[0-9a-f]+", "", rest)
     elif verdict == "crash-oracle":
         rest = re.sub(r" \(at pc 0x[0-9a-f]+, handler", " (handler", rest)
+    elif verdict == "crash-peer":
+        rest = re.sub(r" detail=0x[0-9a-f]+", "", rest)
     elif verdict == "rejected":
         rest = ""
     return rest

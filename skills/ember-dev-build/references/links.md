@@ -142,13 +142,14 @@ allows, so one can be seconds of guest time ahead. Fix: `--realtime` on both, or
 One snapshot of all of them: `--link-stop-at TIME --save-snapshot FILE` on each (exit 0
 when all stand at TIME), then a new hub and `--load-snapshot FILE` on each.
 
-**Several machines in one process.** `uam-run` runs a board of one machine. A program of
-your own can instead build several machines in one world (`uam_machine_new(w, "a")`,
-`uam_machine_new(w, "b")`), give each a port with `uam_machine_add_link_port(m, name, bus,
-latency)`, configure the world's hub (`uam_world_link_hub(w)`) before `uam_world_seal`, and
-run them all with `uam_world_run(w, UAM_LINK_NEVER)` on one thread, deterministically in
-every mode: `docs/link.md`, "Several machines in one process". Worlds on several threads
-follow `docs/threads.md` (one thread at a time per world).
+**Several machines in one process.** A board may make several machines itself
+(`uam_machine_new(w, "a")`, `uam_machine_new(w, "b")`), each with link ports on the world's
+buses (`uam_machine_add_link_port(m, name, bus, latency)`; the world's hub is
+`uam_world_link_hub(w)`). `uam-run` runs such a board in one process on one thread, with
+exact time between its machines kept by the world's runner: the hub's `free` and `loose`
+modes are refused there, and so is `--link` (a world machine on a hub of another process
+is not built). Such a board also joins its machines with cross wires and remote windows:
+`references/several-machines.md`, and `docs/world.md` in the ember checkout.
 
 ## 5. When it does not work
 

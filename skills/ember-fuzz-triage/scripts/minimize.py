@@ -33,14 +33,17 @@ import subprocess
 import sys
 import tempfile
 
-RE_REPLAY = re.compile(r"^replay: (.*?): (ok|crash-fault|crash-guard|crash-oracle|hang|timeout|rejected)"
+RE_REPLAY = re.compile(r"^replay: (.*?): (ok|crash-fault|crash-guard|crash-oracle|crash-peer|hang|timeout|rejected)"
                        r"(.*?) insns=(\d+) buckets=(\d+)\s*$")
 
 
 def signature(verdict, details):
-    """What must stay the same: the verdict, its pc, and a fault's kind."""
+    """What must stay the same: the verdict, its pc, and a fault's kind (crash-peer: the
+    machine that stopped and why)."""
     pc = re.search(r"pc=(0x[0-9a-f]+)", details)
     kind = re.search(r"\(([a-z-]+-(?:fault|misaligned|xlate)|trap|sysreg|reset)\b", details)
+    if verdict == "crash-peer":
+        kind = re.search(r"(machine=\S+ \([^)]*\))", details)
     return (verdict, pc.group(1) if pc else "", kind.group(1) if kind else "")
 
 

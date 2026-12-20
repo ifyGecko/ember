@@ -49,6 +49,16 @@ or in one line: `gdb-multiarch fw.elf -ex 'target remote :1234'`.
   ELF. The machine runs only while every connected gdb has said `continue` (or `stepi`); a
   breakpoint or watchpoint stops it for the gdb of the processor that hit it, the others
   wait (Ctrl-C in theirs shows nothing new); `kill` in one ends the run for all.
+- **A board of several machines** (a `crash-peer`
+  verdict, or a target that talks to another processor of the board): each machine gets
+  its own stub, `--gdb MACHINE/PORT` (`--gdb a/1234 --gdb b/1235`), and a plain `--gdb
+  PORT` is refused there. Connect one gdb per stub, each with that machine's ELF. All-stop:
+  the machines run only while every connected gdb has said `continue` (or `stepi`), so
+  `continue` in one gdb alone waits; a stub nobody connects to holds nothing, so open only
+  the stubs you need. A breakpoint, watchpoint or Ctrl-C in any machine stops every
+  machine; the other gdbs see their machine stopped with signal 0. `kill` in one ends the
+  run for all; `detach` lets that machine go. A stub per machine works the same on a plain
+  run loaded from the fuzz harness's begin snapshot (SKILL.md, "crash-peer").
 
 When you are done: `kill` ends the emulation; `detach` lets it run on without gdb.
 

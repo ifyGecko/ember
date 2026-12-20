@@ -1,6 +1,6 @@
 ---
 name: ember-fuzz
-description: "Fuzz firmware that already runs on an ember (UAM) board with ember's in-process, snapshot-based fuzz harness, on any ember ISA. Use when the ember-dev-build emulation works and the user wants to fuzz it, measure coverage (ember's own block coverage by default, site lists opt-in), replay or triage crashing inputs, or run ember's fuzz brain. Covers: the readiness gate (snapshot-exact, deterministic), the handler and begin/end pcs (Ghidra), input routes (a guest buffer, MMIO input rules, a board's named input, a link port), crash oracles (exception classes, crash pcs, interrupts, mem: redzones, --guard; cores without exceptions), --fuzz-replay smoke tests, coverage, campaigns (ember's brain over --fuzz-net, or uam/fuzz.h), crash dedup. Not for bring-up (ember-dev-build). Triggers: 'fuzz this firmware with ember', '--fuzz-begin', '--fuzz-replay', 'fuzz input route', 'uart0 input', 'coverage map', 'triage crashes', 'crash-guard', 'redzone', '--guard', 'fuzz brain', '--fuzz-net', '--cov-sites', 'cmplog'."
+description: "Fuzz firmware that already runs on an ember (UAM) board with ember's in-process, snapshot-based harness, any ISA. Use when an ember-dev-build emulation (one machine or several) works and the user wants to fuzz it, measure coverage (ember's own block coverage by default, site lists opt-in), replay or triage crashing inputs, or run ember's fuzz brain. Covers: the readiness gate (snapshot-exact, deterministic), the handler and begin/end pcs, input routes (a guest buffer, MMIO input rules, a board's named input, a link port), crash oracles (exception classes, crash pcs, interrupts, mem: redzones, --guard; cores without exceptions), --fuzz-replay smoke tests, coverage, campaigns (ember's brain over --fuzz-net, or uam/fuzz.h). Not for bring-up (ember-dev-build). Triggers: 'fuzz this firmware with ember', '--fuzz-begin', '--fuzz-replay', 'fuzz input route', 'uart0 input', 'coverage map', 'triage crashes', 'crash-guard', 'crash-peer', 'redzone', '--guard', 'fuzz brain', '--fuzz-net', '--cov-sites', 'cmplog'."
 ---
 
 # ember-fuzz: fuzzing firmware on a working ember board
@@ -60,7 +60,10 @@ Before anything else, check and **stop and hand back to ember-dev-build** if one
   emulation at the other end of a hub does not go back with it; ember refuses such a run
   (exit 2). A device that talks over a link is fuzzed through its port instead: leave the
   port unconnected and make it the route, `--link bus0=none --fuzz-input bus0`
-  (`references/harness.md`, "Routes"). Fuzzing two live emulations together is not built;
+  (`references/harness.md`, "Routes"). Fuzzing two live emulations of two processes
+  together is not built; a **board of several machines** in one process is fuzzed one
+  machine at a time, the others live beside it (below, and `references/harness.md`, "A
+  board of several machines");
 - the interpreter and `--jit` agree on the boot. If they don't, that is an ember bug to
   report, not something to fuzz around. (`--jit` compiles on x86-64 and AArch64 hosts;
   elsewhere it falls back to the interpreter and this check proves nothing.)
@@ -188,6 +191,20 @@ own: the harness is part of ember's library, which the project already links.
    return guard and names the block, its allocation and free sites, or the bad return
    target; `--backtrace` adds the call stack. Decide for each: firmware bug, or emulation gap (a device that
    behaves unlike hardware). Emulation gaps go back to ember-dev-build as iterations.
+   On a board of several machines a `crash-peer` (replay exit 27) is another machine that
+   stopped first: the input made the machine under test send its peer something the peer
+   could not take (ember-fuzz-triage, "crash-peer").
+
+**A board of several machines** (ember-dev-build's `references/several-machines.md`): the
+harness fuzzes one machine, the *machine under test*, named by the machine part of
+`--fuzz-begin ...,hart=MACHINE/HART` (or `--fuzz-input MACHINE/ROUTE` with a boundary
+file); the others run beside it in exact time. Every fuzz option acts on that machine; the
+route must be one of its own (its firmware passes the input on); another machine's crash
+pcs, exception classes and guards are refused, its stop is the verdict `crash-peer`.
+Before each input only the machines the last input reached are restored. Refused while
+fuzzing such a board: consoles that take host input, `--nic`, `--gdb`, the monitor,
+`--save-snapshot`. A `--fuzz-snapshot` file holds every machine and is made again once
+after each ember upgrade that moves the ABI (its key holds the ABI).
 
 ## Journaling: `fuzz-XX.md` (required)
 One per configuration change or campaign, next to `RECON.md` and the `iter-XX.md` files:

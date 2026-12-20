@@ -38,6 +38,13 @@
 #      edits; regen-patches.sh exports them as a format-patch file that build-ember.sh applies
 #      as a commit on the pin and `git am` lands upstream; repin.sh rebases it onto a newer
 #      upstream and drops it once upstream has it; build-ember.sh refuses a dirty working copy
+#   6. a board of several machines (ember's test board pair-test, through its test runner):
+#      the run's closing lines, a name without its machine refused, log_summary.py on one
+#      machine's lines, a world snapshot saved at --max-time and loaded, the monitor's world
+#      commands; fuzzing one machine: crash-peer (exit 27), replay_summary.py grouping it,
+#      triage.py naming the machine under test, minimize.py on a crash-peer input, the
+#      peer's stop as a plain run from the begin snapshot; every SKILL.md description at
+#      most 1024 characters, every reference a SKILL.md names present
 #
 # Usage: skills/tests/run-tests.sh [EMBER_GIT_SOURCE]   (default: $EMBER_UPSTREAM or ~/ember)
 # The projects pin EMBER_GIT_SOURCE's HEAD commit: commit ember changes before testing them.
@@ -506,6 +513,93 @@ git clone -q "$UP" "$T/wc"; echo "# user work" >> "$T/wc/meson.build"
 "$SK/scripts/new-emulation.sh" wc-test --dir "$T/wcp" --ember-src "$T/wc" >/dev/null
 if "$T/wcp/scripts/build-ember.sh" >/dev/null 2>&1; then bad "dirty working copy protected"; else ok "dirty working copy protected"; fi
 grep -q "user work" "$T/wc/meson.build" && ok "working copy untouched" || bad "working copy untouched"
+
+# 6. a board of several machines (references/several-machines.md, ember-fuzz's harness.md,
+# ember-fuzz-triage's "crash-peer"), on ember's test board pair-test
+WR="${EMBER_BUILD:-$UP/build}/tests/uam-test-run"; WF="$FW/firmware"
+MON="${EMBER_BUILD:-$UP/build}/uam-mon"
+if [[ -x "$WR" && -f "$WF/pairtest-a.elf" && -f "$WF/fuzzpair-a.elf" ]]; then
+    W=("$WR" -b pair-test --image "a=$WF/pairtest-a.elf" --image "b=$WF/pairtest-b.elf")
+    rc=0; timeout 60 "${W[@]}" --console a/null --console b/null -t exc,machine=a < /dev/null \
+        > /dev/null 2> "$T/w.log" || rc=$?
+    [[ $rc -eq 0 ]] && grep '^uam-run: ' "$T/w.log" | tail -1 | grep -q '^uam-run: a: stop requested (status 0)' \
+        && grep '^uam-run: ' "$T/w.log" | tail -2 | head -1 | grep -q '^uam-run: b: waiting at ' \
+        && ok "world: the first machine to stop ends the run, its line last" \
+        || bad "world: the first machine to stop ends the run, its line last"
+    rc=0; timeout 30 "${W[@]}" -t exc < /dev/null > /dev/null 2> "$T/wn.log" || rc=$?
+    [[ $rc -eq 2 ]] && grep -q 'several machines: name one .*its machines: a, b' "$T/wn.log" \
+        && ok "world: an option without its machine refused, machines listed" \
+        || bad "world: an option without its machine refused, machines listed"
+    sed -n -e 's/^a: //p' -e 's/^uam-run: a: /uam-run: /p' "$T/w.log" > "$T/wa.log"
+    python3 "$SK/scripts/log_summary.py" "$T/wa.log" 2>&1 | grep -q 'stop requested (status 0)' \
+        && python3 "$SK/scripts/log_summary.py" "$T/wa.log" 2>&1 | grep -q 'interrupt entries: 8' \
+        && ok "world: log_summary.py on one machine's lines" || bad "world: log_summary.py on one machine's lines"
+    rc=0; timeout 60 "${W[@]}" --console a/null --console b/null --max-time 100us --save-snapshot "$T/w.snap" \
+        < /dev/null > /dev/null 2>&1 || rc=$?
+    rc2=0; timeout 60 "${W[@]}" --console a/null --console b/null --load-snapshot "$T/w.snap" < /dev/null \
+        > /dev/null 2> "$T/wl.log" || rc2=$?
+    [[ $rc -eq 124 && $rc2 -eq 0 ]] && grep -q 'resumed the world from' "$T/wl.log" \
+        && ok "world: snapshot at --max-time (124), loaded, runs to the end" \
+        || bad "world: snapshot at --max-time (124), loaded, runs to the end"
+    S="$T/wm.sock"
+    timeout -k 5 60 "${W[@]}" --console a/null --console b/null --monitor "unix:$S" --monitor-wait \
+        --monitor-hold < /dev/null > /dev/null 2>&1 &
+    MP=$!; for _ in $(seq 100); do [[ -S "$S" ]] && break; sleep 0.1; done
+    if ! "$MON" "unix:$S" -c "regs" > /dev/null 2>&1 \
+        && "$MON" "unix:$S" -c "break add 0x80000284 hart=b/hart0; cont; wait; status" 2>&1 | grep -q '^reason: b: break 1' \
+        && "$MON" "unix:$S" -c "hart b/hart0; regs; step 10 hart=a/hart0; run-for 1000000; snap save s1 $T/wm.snap; snap list" > /dev/null 2>&1 \
+        && [[ -s "$T/wm.snap" ]]; then ok "world: the monitor's world commands"; else bad "world: the monitor's world commands"; fi
+    "$MON" "unix:$S" -c "quit 0" > /dev/null 2>&1 || true; wait "$MP" 2>/dev/null || true
+    # fuzzing one machine: the peer's stop is crash-peer
+    FZ=("$WR" -b pair-test --image "a=$WF/fuzzpair-a.elf" --image "b=$WF/fuzzpair-b.elf"
+        --fuzz-begin fuzz_iteration,hart=a/hart0 --fuzz-crash-pc fuzz_panic --fuzz-input uart0)
+    mkdir -p "$T/win"; printf 'P!' > "$T/win/peer"; printf 'Q\011' > "$T/win/fault"; printf 'hello' > "$T/win/ok"
+    rc=0; timeout 120 "${FZ[@]}" --fuzz-replay "$T/win/peer" < /dev/null > "$T/wp.txt" 2> /dev/null || rc=$?
+    [[ $rc -eq 27 ]] && grep -q 'crash-peer machine=b (stop requested, status=81)' "$T/wp.txt" \
+        && ok "world fuzz: a peer's stop is crash-peer (exit 27)" || bad "world fuzz: a peer's stop is crash-peer (exit 27)"
+    timeout 120 "${FZ[@]}" --fuzz-replay "$T/win/" < /dev/null > "$T/wr.txt" 2> /dev/null || true
+    out="$(python3 "$HERE/../ember-fuzz/scripts/replay_summary.py" "$T/wr.txt" 2>&1)"
+    echo "$out" | grep -q '^3 inputs: 1 crash-fault, 1 crash-peer, 1 ok' \
+        && echo "$out" | grep -q '^crash-peer   machine=b (stop requested, status=81) pc=0x[0-9a-f]*  x1$' \
+        && ok "world fuzz: replay_summary.py groups crash-peer by machine" \
+        || { bad "world fuzz: replay_summary.py groups crash-peer by machine"; echo "$out" | tail -6; }
+    rc=0; (cd "$T" && timeout 400 python3 "$HERE/../ember-fuzz-triage/scripts/triage.py" --no-jit --timeout 120 \
+        win/peer -- "${FZ[@]}" > /dev/null 2>&1) || rc=$?
+    [[ $rc -eq 0 ]] && grep -q '^\*\*crash-peer\*\*' "$T/triage-peer/report.md" \
+        && grep -q 'machine b.s, the peer that stopped' "$T/triage-peer/report.md" \
+        && grep -q -- '--history 32,machine=a .*-t exc,machine=a' "$T/triage-peer/report.md" \
+        && grep -q '^backtrace: #0' "$T/triage-peer/report.md" \
+        && ok "world fuzz: triage.py names the machine under test" || bad "world fuzz: triage.py names the machine under test"
+    printf 'P!yyyyyyyy' > "$T/wpeer-long"
+    timeout 400 python3 "$HERE/../ember-fuzz-triage/scripts/minimize.py" "$T/wpeer-long" -- "${FZ[@]}" \
+        > /dev/null 2>&1 && [[ "$(cat "$T/wpeer-long.min" 2>/dev/null)" == "P!" ]] \
+        && ok "world fuzz: minimize.py keeps a crash-peer's machine and reason" \
+        || bad "world fuzz: minimize.py keeps a crash-peer's machine and reason"
+    timeout 120 "${FZ[@]}" --fuzz-snapshot "$T/begin.snap" --fuzz-replay "$T/win/peer" < /dev/null > /dev/null 2>&1 || true
+    rc=0; timeout 60 "$WR" -b pair-test --image "a=$WF/fuzzpair-a.elf" --image "b=$WF/fuzzpair-b.elf" \
+        --load-snapshot "$T/begin.snap" --console "a/file:/dev/null,in=$T/win/peer" --max-time 10ms \
+        -t exc,machine=b --history 16,machine=b < /dev/null > /dev/null 2> "$T/wpeer.log" || rc=$?
+    [[ $rc -eq 81 ]] && grep '^uam-run: ' "$T/wpeer.log" | tail -1 | grep -q '^uam-run: b: stop requested (status 81)' \
+        && ok "world fuzz: the peer's stop as a plain run from the begin snapshot" \
+        || bad "world fuzz: the peer's stop as a plain run from the begin snapshot"
+else
+    echo "skip  boards of several machines ($WR or its firmware missing: meson compile -C ${EMBER_BUILD:-$UP/build})"
+fi
+for f in "$HERE"/../*/SKILL.md; do
+    n="$(python3 -c 'import re,sys; print(len(re.search(r"^description: \"(.*)\"$", open(sys.argv[1]).read(), re.M).group(1)))' "$f")"
+    [[ "$n" -le 1024 ]] && ok "description of $(basename "$(dirname "$f")"): $n characters" \
+        || bad "description of $(basename "$(dirname "$f")"): $n characters (over 1024)"
+done
+missing=""
+for f in "$HERE"/../*/SKILL.md; do
+    d="$(dirname "$f")"
+    for r in $(grep -o 'references/[a-z0-9-]*\.md' "$f" | sort -u); do   # its own, or another skill's
+        [[ -f "$d/$r" ]] || ls "$HERE"/../*/"$r" > /dev/null 2>&1 || missing="$missing $d/$r"
+    done
+done
+[[ -z "$missing" ]] && ok "every reference a SKILL.md names exists" || bad "every reference a SKILL.md names exists:$missing"
+grep -q 'references/several-machines.md' "$SK/SKILL.md" && ok "SKILL.md links several-machines.md" \
+    || bad "SKILL.md links several-machines.md"
 
 echo "== $pass passed, $fail failed =="
 [[ "$fail" -eq 0 ]]

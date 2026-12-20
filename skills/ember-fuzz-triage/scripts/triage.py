@@ -32,7 +32,7 @@ import shlex
 import subprocess
 import sys
 
-RE_REPLAY = re.compile(r"^replay: (.*?): (ok|crash-fault|crash-guard|crash-oracle|hang|timeout|rejected)"
+RE_REPLAY = re.compile(r"^replay: (.*?): (ok|crash-fault|crash-guard|crash-oracle|crash-peer|hang|timeout|rejected)"
                        r"(.*?) insns=(\d+) buckets=(\d+)\s*$")
 
 MEANING = {
@@ -45,6 +45,10 @@ MEANING = {
     "crash-oracle": "The firmware reached an address marked fatal, reset, halted with an error "
                     "or raised a watched interrupt. pc is the panic site, not the cause: the "
                     "caller in the call chain is.",
+    "crash-peer": "A board of several machines: another machine than the one under test "
+                  "stopped first (machine=, with its stop reason and status or pc). The "
+                  "machine under test's state below is where it stood then; the peer's is "
+                  "not in this replay.",
     "hang": "The firmware waits and nothing can wake it.",
     "timeout": "The input used up its instruction budget (--fuzz-iter-insns): a loop, or slow.",
     "rejected": "The input could not be delivered; nothing ran.",
@@ -66,6 +70,16 @@ NEXT = {
         "The call chain's second frame is the check that failed.",
         "If an exception is listed above, triage that one: its pc is the real crash site.",
         "A reset: is it the watchdog? Compare insns with a clean input's.",
+    ],
+    "crash-peer": [
+        "The history and call chain above are the machine under test's: what it sent the "
+        "peer last (a message, a doorbell, a write through a window) is the trigger.",
+        "Look at the peer as a plain run of the world from the begin snapshot: replay with "
+        "`--fuzz-snapshot begin.snap`, then run without the fuzz options, "
+        "`--load-snapshot begin.snap`, the input fed to the target's route, and "
+        "`-t exc,machine=PEER --history 32,machine=PEER` (SKILL.md, \"crash-peer\").",
+        "Stop in the peer with `--gdb PEER/PORT` or the monitor (`hart PEER/hart0`) on that "
+        "plain run.",
     ],
     "hang": [
         "The history and call chain end in the wait. What is it waiting for?",
@@ -191,11 +205,22 @@ def main():
                          "a firmware bug: report it with this input and both lines.")
 
     cmds = [base, base] + ([] if a.no_jit else [base + ["--jit"]])
-    diag = base + ["--history", str(a.history), "--backtrace", "-t", "exc", "-d"]
+    # A board of several machines: --history and -t name the machine under test, the
+    # machine part of --fuzz-begin's hart= or of --fuzz-input's route.
+    mach = ""
+    for i, arg in enumerate(fuzz[:-1]):
+        val = fuzz[i + 1]
+        m = (re.search(r"hart=([^/,]+)/", val) if arg == "--fuzz-begin"
+             else re.match(r"([^/,=]+)/", val) if arg == "--fuzz-input" else None)
+        if m:
+            mach = ",machine=" + m.group(1)
+            break
+    hist_opt, exc_opt = str(a.history) + mach, "exc" + mach
+    diag = base + ["--history", hist_opt, "--backtrace", "-t", exc_opt, "-d"]
     rcd, od, ed = run(diag, a.timeout, os.path.join(out, "replay-diag.log"))
     if not replay_line(od):
         # An option the setup does not take (a snapshot saved without --backtrace, say).
-        diag = base + ["--history", str(a.history), "-t", "exc", "-d"]
+        diag = base + ["--history", hist_opt, "-t", exc_opt, "-d"]
         rcd, od, ed = run(diag, a.timeout, os.path.join(out, "replay-diag.log"))
         notes.append("The replay did not run with `--backtrace` (see replay-diag.log), so there "
                      "is no call chain below.")
@@ -232,8 +257,10 @@ def main():
           % ("yes (two identical replays)" if repeatable else "NO", jit))
         w("## What\n\n**%s**: %s\n\n" % (verdict, MEANING[verdict]))
         pc = re.search(r"pc=(0x[0-9a-f]+)", m1.group(3))
-        w("## Where\n\n- pc: %s\n- Instructions from the begin pc: %s\n"
-          % (pc.group(1) if pc else "(none in the verdict)", m1.group(4)))
+        peer = re.search(r"machine=(\S+)", m1.group(3)) if verdict == "crash-peer" else None
+        w("## Where\n\n- pc: %s%s\n- Instructions from the begin pc: %s\n"
+          % (pc.group(1) if pc else "(none in the verdict)",
+             " (machine %s's, the peer that stopped)" % peer.group(1) if peer else "", m1.group(4)))
         w("- Function, instruction, source line: TODO (`objdump -d`, `addr2line -f -e`, or Ghidra)\n\n")
         if excs:
             w("Exceptions, interrupts and resets during the input, in order (the first "
