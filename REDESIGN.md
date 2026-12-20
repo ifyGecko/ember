@@ -7637,7 +7637,7 @@ are refused from there, `snap load` brings the world back. `until` is refused (a
 breakpoint and `cont` do it); there is no `turns` command (grants are not shown, `status`
 gives each machine's world time); `bricks` lists a machine's bricks and the world's
 backends, not the cross-machine connections. Ctrl-A m on a world's stdio console is not
-offered, and `--monitor stdio` is refused on every world (21.17).
+offered; `--monitor stdio` is refused where a machine's console is on stdio.
 
 **Traces:** placed per machine, every line headed `MACHINE: `; `-t link` taps the machine's
 node in the world. The draft's `wire` and `remote` lines of `--trace link` (a cross-wire
@@ -8180,19 +8180,6 @@ each fix is a gated change of its own.
   quit and SIGINT; a board whose device stops its machine from a timer would meet it, as
   would a board of one (exit 125 for the stop's status). The same family as `TODO.md`'s
   step 6 item on a stop followed by a spin skip. Left to the run loop, the owner's call.
-- **The monitor's `lines` names a cross wire's far end without its machine** (found at
-  W8): `lines b/bell` on `pair-test` prints `bell:ring out 0 -> bell:in` for the wire into
-  `a/bell:in` (`uam_line_path`, where `uam_line_world_path` exists); `reset` answers `hart:
-  hart0` without the machine.
-- **`uam-run --help` is stale on worlds** (found at W8): it says the fuzz and coverage
-  options, `--gdb` and `--monitor*` are not taken on a board of several machines (W6 and
-  W7 took them), and its `--gdb PORT` line does not name `MACHINE/PORT`.
-- **Two comments cite the old numbering:** `src/include/uam/machine_core.h` (above
-  `uam_world_set_host_wait`) and `src/host/hostloop.c` (the host loop's seats) point at
-  "REDESIGN 21.16, W6" for host input, which is 21.6 now; W8 changed no library source.
-- **`--monitor stdio` is refused on every world** with "the console is on stdio already":
-  the check reads the plain console spec, which defaults to `stdio` and which a world does
-  not use (`--console a/null --console b/null --monitor stdio` on `pair-test`).
 
 **Remote windows**
 

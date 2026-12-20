@@ -280,7 +280,8 @@ runner wakes it when its input comes, and when every machine waits, it waits for
 itself. The woken machine first skips to the time of the machine furthest on (input comes
 from outside world time). A run fed that way is as deterministic as its input's arrival;
 scripted consoles (`string:`, `script:`, `file:,in=`) have no descriptor and stay
-deterministic. One machine's console at most is on stdio (the process has one stdin).
+deterministic. One machine's console at most is on stdio (the process has one stdin), and
+`--monitor stdio` is refused when one is.
 
 ## uam-run on a world
 
@@ -460,7 +461,7 @@ rest.
 | `--realtime` | pacing counts one machine's ticks |
 | `--monitor-script`, `--monitor-log` | their timed lines count one machine's instructions |
 | `--max-time` with `--gdb` or `--monitor` | the monitor's `run-for` runs for a time |
-| two machines' consoles on stdio | one stdin |
+| two machines' consoles on stdio; `--monitor stdio` beside a machine's console on stdio | one stdin |
 | a name without its machine | no tool guesses one |
 | a hub in `free` or `loose`; a port of latency 0 on a shared bus | exact time needs a lookahead |
 | a cross wire below one tick, within one machine, into a driven input | sealing names both ends |

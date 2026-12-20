@@ -163,16 +163,6 @@ guide). Nothing here changes what a guest sees on a board of one machine.
   grant before the stop is seen (a later timer). Reproduced with `test_world`'s probe
   machines; no board in the tree stops a machine from a timer. Kin to the step 6 item
   above. The owner's call. *(seen)*
-- **The monitor's `lines` names a cross wire's far end without its machine** (`lines
-  b/bell` on `pair-test`: `bell:ring out 0 -> bell:in`, the end being `a/bell:in`), and
-  `reset`'s reply names the hart without its machine. *(seen)*
-- **`uam-run --help` says the fuzz and coverage options, `--gdb` and `--monitor*` are not
-  taken on a board of several machines;** they are since W6 and W7, and `--gdb PORT` does
-  not name `MACHINE/PORT`. *(seen)*
-- **`--monitor stdio` is refused on every world** ("the console is on stdio already"): the
-  check reads the plain console spec, which a world does not use. *(seen)*
-- **Two comments in `src/` cite "REDESIGN 21.16, W6"** for host input (`machine_core.h`,
-  `hostloop.c`); it is 21.6. *(read)*
 - **Remote windows:** one reader per owner; no window onto a device, ROMD or MMIO region;
   no cycles; the owner's range checked at sealing only; a device of the owner that resets
   the reader inside a catch-up not made safe. *(read)*

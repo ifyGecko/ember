@@ -120,6 +120,7 @@ uam-run -b BOARD --image a=a.elf --image b=b.elf --console a/stdio --console b/f
 | `--max-insns: not on a board of several machines ... --max-time TIME` | `-n` | `--max-time` |
 | `--link`, `--realtime`, `--monitor-script`, `--snapshot-at`, `--guard-returns`, `--backtrace`, `--ram`, `--uart-input`: `not on a board of several machines` | not carried per machine | drop them; `--console a/string:...` for scripted input |
 | `another machine's console is on stdio already` | two consoles on stdio | one on stdio, the other `file:` or a socket |
+| `--monitor stdio: the console of machine M is on stdio already` | the monitor and a console on stdio | the monitor on `unix:`, or that console `file:` or a socket |
 | `--max-time does not combine with --gdb` (or the monitor) | a tool and a time bound | the monitor's `run-for TIME` |
 | a gdb `continue` that does nothing | the other stubs' gdbs have not continued | continue in every gdb, or detach |
 | sealing refuses a cross wire ("below one tick", "two ends of one machine", "already driven") | latency under the receiver's tick, a wire within one machine, an input with a driver | raise the latency, use `uam_wire`, use a wired-OR |
@@ -128,5 +129,4 @@ uam-run -b BOARD --image a=a.elf --image b=b.elf --console a/stdio --console b/f
 | a peer's machine prints nothing | no `--console M/...` for it | its output is dropped without one |
 
 Not built: a reset of the whole world in one call, a window onto a device, a world machine
-on a hub of another process, `--monitor stdio` on a world (refused, a known defect; use
-`unix:`). `docs/world.md` lists the rest.
+on a hub of another process. `docs/world.md` lists the rest.

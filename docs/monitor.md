@@ -177,11 +177,11 @@ the run for all. gdb's `monitor CMD` is not offered on a world, and `--monitor` 
 combine with `--gdb`, as on one machine.
 
 Not offered on a world: a `turns` command (`status` gives each machine's world time, not
-its grant), Ctrl-A m on a machine's stdio console, and `--monitor stdio`, which is refused
-on every world ("the console is on stdio already": the check reads the plain `--console`,
-which a world does not use; a defect, `TODO.md`). `lines` names a cross wire's far end
-without its machine (`bell:ring out 0 -> bell:in` from `lines b/bell`, the end being
-`a/bell:in`), also a defect.
+its grant) and Ctrl-A m on a machine's stdio console. `--monitor stdio` is taken when no
+machine's console is on stdio, and refused when one is (`the console of machine b is on
+stdio already`). The names `lines` and `reset` give carry their machine: `lines b/bell`
+prints `b/bell:ring out 0 -> a/bell:in` (the cross wire's far end is `a`'s), `reset
+hart=b/hart0` answers `hart: b/hart0`.
 
 ## Protocol
 
