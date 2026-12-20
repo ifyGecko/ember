@@ -171,7 +171,8 @@ static int verdict_rank(uam_fuzz_verdict v)
     switch (v) {
     case UAM_FUZZ_CRASH_FAULT:
     case UAM_FUZZ_CRASH_ORACLE:
-    case UAM_FUZZ_CRASH_GUARD:  return 5;
+    case UAM_FUZZ_CRASH_GUARD:
+    case UAM_FUZZ_CRASH_PEER:   return 5;
     case UAM_FUZZ_HANG:         return 4;
     case UAM_FUZZ_TIMEOUT:      return 3;
     case UAM_FUZZ_REJECTED:     return 1;
@@ -311,7 +312,8 @@ static uam_status replay_report(void *ctx, uint64_t id, uam_fuzz_verdict v, uint
         }
     }
     if (hits && hit <= r->cap_prev) {
-        memcpy(r->prev, hits, sizeof(*r->prev) * hit);
+        if (hit)   /* none (a run from a saved snapshot: an empty INIT map), and no list yet */
+            memcpy(r->prev, hits, sizeof(*r->prev) * hit);
         r->n_prev = hit;
         r->prev_valid = true;
     } else if (!hits) {
@@ -353,6 +355,14 @@ static uam_status replay_report(void *ctx, uint64_t id, uam_fuzz_verdict v, uint
         break;
     case UAM_FUZZ_HANG:
         fprintf(r->out, " (%s)", uam_stop_reason_str((uam_stop_reason)detail));
+        break;
+    case UAM_FUZZ_CRASH_PEER:
+        fprintf(r->out, " machine=%s (%s", res->peer_name ? res->peer_name : "?",
+                uam_stop_reason_str(res->peer_stop));
+        if (res->peer_stop == UAM_STOP_REQUEST || res->peer_stop == UAM_STOP_HALT)
+            fprintf(r->out, ", status=%lld", (long long)res->peer_status);
+        fprintf(r->out, ") pc=0x%llx detail=0x%llx", (unsigned long long)res->peer_pc,
+                (unsigned long long)detail);
         break;
     case UAM_FUZZ_REJECTED:
         fprintf(r->out, " (the route refused %zu bytes; nothing ran)", r->last_len);

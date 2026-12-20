@@ -79,7 +79,7 @@ typedef struct mem_route {
 } mem_route;
 
 struct uam_fuzz {
-    uam_machine   *m;
+    uam_machine   *m;              /* the machine under test */
     uam_fuzz_config cfg;
     uint64_t      *crash_pcs;
     uint64_t      *end_pcs;        /* distinct, copied from cfg */
@@ -152,6 +152,17 @@ struct uam_fuzz {
 
     uam_fuzz_result last;
     uam_fuzz_stats  stats;
+
+    /* A world of several machines (REDESIGN 21.8; NULL: m is its world's one machine, and
+     * the harness is what it always was): m's index, the world's snapshot at begin, and the
+     * iteration's bound in world time from it. */
+    uam_world     *w;
+    unsigned       ti;
+    uam_world_snapshot *wsnap;
+    uint64_t       iter_time, begin_time;
+    bool           full_restore;   /* the next restore is of every machine: something reached
+                                    * one from outside a run (a refused input's route) */
+    int            peer;           /* the machine whose stop ended the run (-1: none) */
 };
 
 static void clear_map(uam_fuzz *f);
@@ -182,6 +193,7 @@ const char *uam_fuzz_verdict_str(uam_fuzz_verdict v)
     case UAM_FUZZ_TIMEOUT:      return "timeout";
     case UAM_FUZZ_REJECTED:     return "rejected";
     case UAM_FUZZ_CRASH_GUARD:  return "crash-guard";
+    case UAM_FUZZ_CRASH_PEER:   return "crash-peer";
     }
     return "?";
 }
@@ -196,6 +208,7 @@ int uam_fuzz_exit_status(uam_fuzz_verdict v)
     case UAM_FUZZ_TIMEOUT:      return UAM_FUZZ_EXIT_TIMEOUT;
     case UAM_FUZZ_REJECTED:     return UAM_FUZZ_EXIT_REJECTED;
     case UAM_FUZZ_CRASH_GUARD:  return UAM_FUZZ_EXIT_CRASH_GUARD;
+    case UAM_FUZZ_CRASH_PEER:   return UAM_FUZZ_EXIT_CRASH_PEER;
     }
     return 1;
 }
@@ -398,11 +411,12 @@ uam_fuzz *uam_fuzz_create(uam_machine *m, const uam_fuzz_config *cfg, char *err,
 {
     if (err && errlen)
         err[0] = '\0';
-    /* A restore undoes one machine (another in its world would run on), and must undo
-     * everything an iteration did (host state outside the snapshot would carry over);
-     * every iteration starts from a snapshot of it. */
+    /* A restore must undo everything an iteration did (host state outside the snapshot
+     * would carry over); every iteration starts from a snapshot of it: of the machine, or
+     * in a world of several machines of every machine, the others running beside m in
+     * exact time (REDESIGN 21.8). */
     uam_world *w = uam_machine_world(m);
-    if (uam_world_require(w, UAM_NEED_ONE_MACHINE | UAM_NEED_RESTORABLE | UAM_NEED_SNAPSHOT,
+    if (uam_world_require(w, UAM_NEED_RESTORABLE | UAM_NEED_SNAPSHOT,
                           "the fuzz harness") != UAM_OK) {
         set_err(err, errlen, uam_world_fit_error(w) ? uam_world_fit_error(w)
                                                     : "the world does not fit the fuzz harness");
@@ -437,11 +451,21 @@ uam_fuzz *uam_fuzz_create(uam_machine *m, const uam_fuzz_config *cfg, char *err,
         return NULL;
     }
     f->m = m;
+    f->peer = -1;
     f->exc_hook_id = f->irq_hook_id = f->reset_hook_id = -1;
     f->cfg = *cfg;
     f->cfg.map_size = map_size;
     if (!f->cfg.iter_insns)
         f->cfg.iter_insns = UAM_FUZZ_DEFAULT_ITER_INSNS;
+    if (uam_world_nmachines(w) > 1) {
+        f->w = w;
+        while (uam_world_machine(w, f->ti) != m)
+            f->ti++;
+        f->iter_time = cfg->iter_time ? cfg->iter_time
+                                      : uam_machine_world_span(m, f->cfg.iter_insns);
+        /* an iteration ends at the first stop in world time: m's end, or another's stop */
+        uam_world_set_end(w, UAM_WORLD_END_FIRST);
+    }
     if (cfg->n_crash_pcs)
         memcpy(f->crash_pcs, cfg->crash_pcs, sizeof(uint64_t) * cfg->n_crash_pcs);
     f->cfg.crash_pcs = f->crash_pcs;
@@ -564,6 +588,9 @@ void uam_fuzz_destroy(uam_fuzz *f)
     if (f->snap)
         uam_snapshot_forget(m, f->snap);
     uam_snapshot_free(f->snap);
+    if (f->wsnap)
+        uam_world_snapshot_forget(f->w, f->wsnap);
+    uam_world_snapshot_free(f->wsnap);
     for (size_t i = 0; i < f->n_routes; i++)
         free(f->routes[i].name);
     free(f->routes);
@@ -1003,6 +1030,15 @@ uam_status uam_fuzz_select_route(uam_fuzz *f, const char *spec, char *err, size_
                                  "[,space=NAME] (DIR: r, w, rw; extent needs after)");
             return UAM_ERR_INVALID;
         }
+        if (named && uam_brick_machine(uam_space_brick(where.space)) != f->m) {
+            snprintf(e, sizeof(e), "the mem: route's %s is of machine %s, not of the machine under "
+                     "test (%s): an input reaches the machine under test, which may pass it on "
+                     "over the board's links", sel.hart[0] ? "hart" : "space",
+                     uam_machine_name(uam_brick_machine(uam_space_brick(where.space))),
+                     uam_machine_name(f->m));
+            set_err(err, errlen, e);
+            return UAM_ERR_INVALID;
+        }
         if (named) {
             r.hart = where.xlate;
             r.space = where.space;
@@ -1018,8 +1054,24 @@ uam_status uam_fuzz_select_route(uam_fuzz *f, const char *spec, char *err, size_
         f->deliver_ctx = &f->mem;
         return UAM_OK;
     }
-    /* Another route: the mem: route's redzones go. */
+    /* Another route: the mem: route's redzones go. MACHINE/NAME: an input of the machine under
+     * test (another machine's is not built: an input put into a machine that waits does not
+     * wake it on the world's runner). */
     mem_disarm(&f->mem, f->m);
+    const char *slash = strchr(spec, '/');
+    if (slash && f->w) {
+        const size_t ml = (size_t)(slash - spec);
+        if (strlen(uam_machine_name(f->m)) != ml || strncmp(spec, uam_machine_name(f->m), ml)) {
+            if (err && errlen)
+                snprintf(err, errlen, "input route '%s': a route into machine %.*s, not the "
+                         "machine under test (%s), is not built (an input put into a machine "
+                         "that waits does not wake it); the machine under test may pass the "
+                         "input on over the board's links", spec, (int)ml, spec,
+                         uam_machine_name(f->m));
+            return UAM_ERR_INVALID;
+        }
+        spec = slash + 1;
+    }
     for (size_t i = 0; i < f->n_routes; i++) {
         if (!strcmp(f->routes[i].name, spec)) {
             f->deliver = f->routes[i].fn;
@@ -1055,6 +1107,95 @@ static void clear_flags(uam_fuzz *f)
     f->depth = 1;   /* an iteration starts inside its begin */
 }
 
+/* ---- a world of several machines (REDESIGN 21.8) -------------------------------------- */
+
+/* Machine i stopped as a machine that finished does: by request or halt, status 0. The run
+ * goes on without it. */
+static bool peer_finished(const uam_fuzz *f, unsigned i)
+{
+    const uam_stop_reason why = uam_world_reason(f->w, i);
+    return (why == UAM_STOP_REQUEST || why == UAM_STOP_HALT)
+        && uam_machine_stop_status(uam_world_machine(f->w, i)) == 0;
+}
+
+/*
+ * Run the world until the machine under test has retired `budget` instructions (0: no
+ * budget), reaches world time `until`, or a run of the world ends: how it ended, for m, as
+ * uam_machine_run would say it of m alone. Another machine that stopped first (in world
+ * time) and did not finish sets f->peer (UAM_STOP_NONE returned). m waiting when the run
+ * ends (every machine waits, or the bound came while it waited): UAM_STOP_DEADLOCK; m
+ * running at the bound: UAM_STOP_TIME_LIMIT.
+ */
+static uam_stop_reason world_iter(uam_fuzz *f, uint64_t budget, uint64_t until)
+{
+    uam_world *w = f->w;
+    uam_machine *m = f->m;
+    const uint64_t ic0 = uam_machine_icount(m);
+    f->peer = -1;
+    for (;;) {
+        uint64_t left = 0;
+        if (budget) {
+            const uint64_t ran = uam_machine_icount(m) - ic0;
+            if (ran >= budget)
+                return UAM_STOP_INSN_LIMIT;
+            left = budget - ran;
+        }
+        bool done;
+        const bool ended = uam_world_step_until(w, f->ti, left, until, &done);
+        if (f->aborted || uam_world_stopped(w, NULL))
+            return UAM_STOP_REQUEST;
+        if (done)
+            return UAM_STOP_INSN_LIMIT;
+        const int by = uam_world_ended_by(w);
+        const uam_stop_reason own = uam_world_reason(w, f->ti);
+        if (by >= 0 && (unsigned)by != f->ti) {
+            if (!peer_finished(f, (unsigned)by)) {
+                f->peer = by;
+                return UAM_STOP_NONE;
+            }
+            if (own == UAM_STOP_NONE)
+                continue;   /* it finished: the run goes on without it */
+        }
+        if (own != UAM_STOP_NONE)
+            return own;
+        if (!ended)
+            return uam_machine_world_time(m) < until ? UAM_STOP_DEADLOCK : UAM_STOP_TIME_LIMIT;
+        return UAM_STOP_DEADLOCK;   /* every machine waits */
+    }
+}
+
+/* The begin snapshot back, before an input: every machine something reached since (a world
+ * of several machines), or the machine. */
+static uam_status restore_begin(uam_fuzz *f)
+{
+    if (!f->w)
+        return uam_snapshot_restore(f->m, f->snap);
+    unsigned n = 0;
+    const uam_status st = f->full_restore ? uam_world_snapshot_restore(f->w, f->wsnap)
+                                          : uam_world_snapshot_restore_changed(f->w, f->wsnap, &n);
+    if (st == UAM_OK) {
+        if (f->full_restore)
+            n = uam_world_nmachines(f->w);
+        f->full_restore = false;
+        f->stats.machines_restored += n;
+        f->stats.machines_kept += uam_world_nmachines(f->w) - n;
+    }
+    return st;
+}
+
+/* Run one iteration: the machine, or the world (world_iter, to the iteration's bound). */
+static uam_stop_reason run_iter(uam_fuzz *f)
+{
+    if (!f->w)
+        return uam_machine_run(f->m, f->cfg.iter_insns);
+    const uint64_t until = f->begin_time > UAM_LINK_NEVER - f->iter_time ? UAM_LINK_NEVER
+                         : f->begin_time + f->iter_time;
+    return world_iter(f, f->cfg.iter_insns, until);
+}
+
+uam_machine *uam_fuzz_machine(const uam_fuzz *f) { return f->m; }
+const uam_world_snapshot *uam_fuzz_world_snapshot(const uam_fuzz *f) { return f->wsnap; }
+
 uam_status uam_fuzz_boot(uam_fuzz *f, uam_fuzz_result *r)
 {
     uam_machine *m = f->m;
@@ -1081,11 +1222,32 @@ uam_status uam_fuzz_boot(uam_fuzz *f, uam_fuzz_result *r)
     }
     if (!f->at_begin) {
         f->ph = PH_BOOT;
-        r->stop = uam_machine_run(m, f->cfg.boot_insns);
+        r->stop = f->w ? world_iter(f, f->cfg.boot_insns, UAM_LINK_NEVER)
+                       : uam_machine_run(m, f->cfg.boot_insns);
         f->ph = PH_IDLE;
     }
     r->pc = f->hit_cpu->pc;
     r->insns = uam_machine_icount(m) - ic0;
+    if (f->w && f->at_begin && !f->aborted) {
+        /* m stopped at begin (its hook's stop, which it takes back: m runs on from there in
+         * every iteration); the machines behind it ran up to its time. */
+        if (uam_world_caught_stop(f->w) >= 0
+            || (uam_world_reason(f->w, f->ti) != UAM_STOP_NONE && !uam_world_resume(f->w, f->ti))) {
+            uam_log(UAM_LOG_ERROR, "fuzz", "machine %s reached the begin pc 0x%llx inside a "
+                    "catch-up of a remote window's reader: it stands short of that reader's "
+                    "access, and no snapshot is sound there", uam_machine_name(m),
+                    (unsigned long long)r->pc);
+            return UAM_ERR_INVALID;
+        }
+    }
+    if (f->w && f->peer >= 0 && !f->aborted) {
+        uam_machine *pm = uam_world_machine(f->w, (unsigned)f->peer);
+        uam_log(UAM_LOG_ERROR, "fuzz", "boot did not reach the begin pc 0x%llx: machine %s "
+                "stopped first (%s, status %lld)", (unsigned long long)f->cfg.begin_pc,
+                uam_machine_name(pm), uam_stop_reason_str(uam_world_reason(f->w, (unsigned)f->peer)),
+                (long long)uam_machine_stop_status(pm));
+        return UAM_ERR_INVALID;
+    }
     if (!f->at_begin || f->aborted) {
         if (!f->aborted)
             uam_log(UAM_LOG_ERROR, "fuzz", "boot did not reach the begin pc 0x%llx%s%s: %s at pc "
@@ -1102,17 +1264,21 @@ uam_status uam_fuzz_boot(uam_fuzz *f, uam_fuzz_result *r)
     if (st != UAM_OK)
         return st;
     uam_uninit_boot_done(f->uninit);   /* every page written so far is the boot's */
-    st = uam_snapshot_take(m, &f->snap);
+    st = f->w ? uam_world_snapshot_take(f->w, &f->wsnap) : uam_snapshot_take(m, &f->snap);
     if (st != UAM_OK) {
-        uam_log(UAM_LOG_ERROR, "fuzz", "cannot snapshot the machine at the begin pc");
+        uam_log(UAM_LOG_ERROR, "fuzz", "cannot snapshot the %s at the begin pc%s%s",
+                f->w ? "world" : "machine", f->w ? ": " : "", f->w ? uam_snapshot_error() : "");
         return st;
     }
+    if (f->w)
+        f->begin_time = uam_machine_world_time(m);
     for (unsigned i = 0; i < f->ncpus; i++) {
         const uam_cov_state *cs = uam_coverage_state(f->cov_inst, i);
         f->snap_last_pc[i] = (cs ? cs : &f->cov)->last_pc;
     }
     if (f->cfg.save_snapshot) {
-        st = uam_snapshot_save(f->snap, f->cfg.save_snapshot);   /* written whole, then renamed */
+        st = f->w ? uam_world_snapshot_save(f->wsnap, f->cfg.save_snapshot)
+                  : uam_snapshot_save(f->snap, f->cfg.save_snapshot);   /* written whole, then renamed */
         if (st != UAM_OK)
             return st;
         uam_log(UAM_LOG_INFO, "fuzz", "begin snapshot saved to %s", f->cfg.save_snapshot);
@@ -1127,6 +1293,20 @@ static void classify(uam_fuzz *f, uam_fuzz_result *r)
     const uam_machine *m = f->m;
     r->verdict = UAM_FUZZ_OK;
     r->detail = 0;
+    if (f->peer >= 0) {
+        /* another machine stopped first (world_iter): its verdict, naming it */
+        uam_machine *pm = uam_world_machine(f->w, (unsigned)f->peer);
+        r->verdict = UAM_FUZZ_CRASH_PEER;
+        r->peer = (unsigned)f->peer;
+        r->peer_name = uam_machine_name(pm);
+        r->peer_stop = uam_world_reason(f->w, r->peer);
+        r->peer_status = uam_machine_stop_status(pm);
+        r->peer_pc = uam_hart_pc(uam_machine_default_hart(pm));
+        const bool st = r->peer_stop == UAM_STOP_REQUEST || r->peer_stop == UAM_STOP_HALT;
+        r->detail = UAM_FUZZ_PEER_DETAIL(r->peer, r->peer_stop,
+                                         st ? (uint64_t)r->peer_status : r->peer_pc);
+        return;
+    }
     if (f->ended && r->stop == UAM_STOP_HOOK)
         return;
     /* A guard hit this iteration: a STOP guard ended it, a FAULT guard's fault may be
@@ -1317,7 +1497,7 @@ static void uninit_check(uam_fuzz *f, const uint8_t *data, size_t len, uam_fuzz_
     memset(&r2, 0, sizeof(r2));
     bool ran = false;
     uam_uninit_disarm(f->uninit);
-    if (uam_snapshot_restore(m, f->snap) == UAM_OK && uam_uninit_arm(f->uninit) == UAM_OK) {
+    if (restore_begin(f) == UAM_OK && uam_uninit_arm(f->uninit) == UAM_OK) {
         clear_map(f);
         uam_cov_reset_prev(&f->cov);
         f->cov.last_pc = f->snap_last_pc[0];
@@ -1335,7 +1515,7 @@ static void uninit_check(uam_fuzz *f, const uint8_t *data, size_t len, uam_fuzz_
             f->hit_cpu = uam_hart_cpu(uam_fuzz_hart(f));
             f->guard_hits0 = uam_machine_guard_hits(m);
             f->ph = PH_ITER;
-            r2.stop = uam_machine_run(m, f->cfg.iter_insns);
+            r2.stop = run_iter(f);
             f->ph = PH_IDLE;
             if (r2.stop == UAM_STOP_GUARD && uam_machine_guard_last_hit(m))
                 f->hit_cpu = uam_machine_cpu(m, uam_machine_guard_last_hit(m)->cpu);
@@ -1404,7 +1584,7 @@ uam_status uam_fuzz_run_one(uam_fuzz *f, const uint8_t *data, size_t len, uam_fu
         return UAM_ERR_INVALID;
     }
     uam_uninit_disarm(f->uninit);
-    uam_status st = uam_snapshot_restore(m, f->snap);
+    uam_status st = restore_begin(f);
     if (st != UAM_OK) {
         uam_log(UAM_LOG_ERROR, "fuzz", "restoring the begin snapshot failed");
         return st;
@@ -1432,7 +1612,10 @@ uam_status uam_fuzz_run_one(uam_fuzz *f, const uint8_t *data, size_t len, uam_fu
     }
     st = f->deliver(f->deliver_ctx, m, data, len);
     if (st == UAM_ERR_REJECTED) {
-        /* The input's fault, not the harness's: nothing ran, the next input goes on. */
+        /* The input's fault, not the harness's: nothing ran, the next input goes on (in a
+         * world of several machines from a whole restore: the route may have changed m,
+         * which did not run). */
+        f->full_restore = f->w != NULL;
         r->verdict = UAM_FUZZ_REJECTED;
         r->pc = uam_hart_pc(uam_fuzz_hart(f));
         if (log_cmp) {
@@ -1454,7 +1637,7 @@ uam_status uam_fuzz_run_one(uam_fuzz *f, const uint8_t *data, size_t len, uam_fu
     f->hit_cpu = uam_hart_cpu(uam_fuzz_hart(f));
     f->guard_hits0 = uam_machine_guard_hits(m);
     f->ph = PH_ITER;
-    r->stop = uam_machine_run(m, f->cfg.iter_insns);
+    r->stop = run_iter(f);
     f->ph = PH_IDLE;
     if (log_cmp) {
         uam_cmp_set_logging(f->cmp, false);
@@ -1696,6 +1879,8 @@ void uam_fuzz_abort(uam_fuzz *f)
 {
     f->aborted = 1;
     uam_machine_stop(f->m, 130);
+    if (f->w)
+        uam_world_stop(f->w, 130);   /* another machine's turn may be running */
 }
 
 bool uam_fuzz_aborted(const uam_fuzz *f) { return f->aborted; }

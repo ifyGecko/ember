@@ -38,7 +38,7 @@
 typedef struct uam_fuzz_campaign uam_fuzz_campaign;
 
 /* How many verdicts there are (by_verdict below is indexed by uam_fuzz_verdict). */
-#define UAM_FUZZ_N_VERDICTS 7u
+#define UAM_FUZZ_N_VERDICTS 8u
 
 typedef struct uam_fuzz_judgement {
     uam_fuzz_verdict verdict;

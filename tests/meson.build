@@ -698,6 +698,13 @@ if have_rv
     args: [files('world/world-monitor-check.py'), uam_test_run, fw_rv['pairtest-a'],
            fw_rv['pairtest-b'], fw_rv['echotest'], fw_rv['consoletest']],
     suite: 'world', kwargs: std)
+  # The fuzz harness on pair-test (unit/test_world_fuzz.c, REDESIGN 21.8): the planted
+  # verdicts with a live machine beside the one under test, the peer's own verdict, the same
+  # verdict and coverage for an input whatever ran before it on either backend, partial
+  # restores against the begin snapshot's digest, coverage of the target alone, refusals.
+  test('world-fuzz', executable('test_world_fuzz', 'unit/test_world_fuzz.c',
+      'boards/test_boards.c', 'boards/heap_hooks.c', dependencies: core_dep),
+    args: [fw_rv['fuzzpair-a'], fw_rv['fuzzpair-b']], suite: 'world', kwargs: std)
   # A gdb stub per machine (tests/world/world-gdb-check.py): pair-test and, with a MIPS
   # toolchain, rv32-mips-pair-test.
   test('world-gdb', python,

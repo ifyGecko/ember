@@ -15,6 +15,9 @@
  *   UAM_FUZZ_HANG          CRASH HANG,     status = the uam_stop_reason
  *   UAM_FUZZ_TIMEOUT       CRASH TIMEOUT,  status 0
  *   UAM_FUZZ_REJECTED      CRASH REJECTED, status 0: the route refused the input
+ *   UAM_FUZZ_CRASH_PEER    CRASH ORACLE,   status = detail (UAM_FUZZ_PEER_DETAIL: another
+ *                                          machine of the world stopped; the protocol has
+ *                                          no reason of its own for it, REDESIGN 21.8)
  *
  * A brain that sends OPTIONS with UAM_NET_OPT_CMP_LOG gets compare logging (HELLO says
  * UAM_NET_HELLO_CMP): each CMP_INPUT runs like an INPUT with its compares logged, and its
@@ -326,7 +329,8 @@ static uint8_t verdict_reason(uam_fuzz_verdict v, uint64_t detail, uint64_t *sta
     case UAM_FUZZ_OK:           *status = 0; return 0;
     case UAM_FUZZ_CRASH_FAULT:  return UAM_NET_FAULT;
     case UAM_FUZZ_CRASH_GUARD:  return UAM_NET_GUARD;
-    case UAM_FUZZ_CRASH_ORACLE: return UAM_NET_ORACLE;
+    case UAM_FUZZ_CRASH_ORACLE:
+    case UAM_FUZZ_CRASH_PEER:   return UAM_NET_ORACLE;
     case UAM_FUZZ_HANG:         return UAM_NET_HANG;
     case UAM_FUZZ_REJECTED:     *status = 0; return UAM_NET_REJECTED;
     case UAM_FUZZ_TIMEOUT:
@@ -442,7 +446,8 @@ static uint32_t runs_of_reason(const uam_fuzz_batch *b, uint8_t reason)
         [UAM_NET_ORACLE] = UAM_FUZZ_CRASH_ORACLE, [UAM_NET_HANG] = UAM_FUZZ_HANG,
         [UAM_NET_TIMEOUT] = UAM_FUZZ_TIMEOUT, [UAM_NET_REJECTED] = UAM_FUZZ_REJECTED,
     };
-    return b->by_verdict[of[reason]];
+    return b->by_verdict[of[reason]]
+           + (reason == UAM_NET_ORACLE ? b->by_verdict[UAM_FUZZ_CRASH_PEER] : 0);
 }
 
 /* HAVOC_DONE; with a status other than OK nothing ran and the totals are zero. */

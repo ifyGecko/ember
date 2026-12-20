@@ -43,6 +43,7 @@
 #include "uam/mmio_rule.h"
 #include "uam/guard.h"
 #include "uam/machine.h"
+#include "uam/snapshot.h"
 #include "uam/uninit.h"
 
 typedef enum uam_fuzz_verdict {
@@ -57,7 +58,18 @@ typedef enum uam_fuzz_verdict {
                              * UAM_ERR_REJECTED): nothing ran. detail: 0 */
     UAM_FUZZ_CRASH_GUARD,   /* a STOP guard (guard.h: a route's redzone, a --guard) was
                              * hit: detail: pc of the instruction that touched it */
+    UAM_FUZZ_CRASH_PEER,    /* a world of several machines: another machine than the one
+                             * under test stopped first (a fault, a non-zero status, a stop
+                             * of its own): detail: UAM_FUZZ_PEER_DETAIL (the result's
+                             * peer_* fields say the same) */
 } uam_fuzz_verdict;
+
+/* A peer's verdict's detail: the machine's index in its world plus one in the top byte, the
+ * reason it stopped (uam_stop_reason) in the next, and below them its stop status for a
+ * request or halt, else the pc of its first hart (48 bits). */
+#define UAM_FUZZ_PEER_DETAIL(index, reason, low)                                          \
+    ((uint64_t)((index) + 1u) << 56 | (uint64_t)((reason) & 0xFFu) << 48                  \
+     | ((uint64_t)(low) & UINT64_C(0xFFFFFFFFFFFF)))
 
 const char *uam_fuzz_verdict_str(uam_fuzz_verdict v);
 
@@ -110,8 +122,13 @@ typedef struct uam_fuzz_config {
     bool            skip_repeats;  /* a site counts only when another site counted since
                                     * its last count (uam_cov_state.skip_repeat) */
     const char     *save_snapshot; /* if set: the begin snapshot is also saved to this file
-                                    * (uam_snapshot_save) once the boot reached it, so that
-                                    * other processes can start from it (--fuzz-snapshot) */
+                                    * (uam_snapshot_save; a world of several machines:
+                                    * uam_world_snapshot_save) once the boot reached it, so
+                                    * that other processes can start from it (--fuzz-snapshot) */
+    uint64_t        iter_time;     /* a world of several machines: an iteration's bound in
+                                    * world time, from the begin snapshot's (0: the world time
+                                    * iter_insns ticks of the machine under test's clock
+                                    * take, uam_machine_world_span) */
     /* Harts (of m; NULL: as on a machine of one hart). */
     uam_hart       *hart;          /* the fuzz target: the begin and end pcs are its alone
                                     * (NULL: any hart's arrival counts); and its ISA, pc and
@@ -174,6 +191,13 @@ typedef struct uam_fuzz_result {
     uam_guard_hit    guard;       /* the hit (its name is valid while the guard exists) */
     uam_fuzz_uninit_result uninit;   /* with an uninit check: see above; the touch
                                    * list is valid until the next iteration */
+    /* UAM_FUZZ_CRASH_PEER: the machine that stopped (its index in the world, its name, valid
+     * while the world is), why, its stop status, and the pc of its first hart */
+    unsigned         peer;
+    const char      *peer_name;
+    uam_stop_reason  peer_stop;
+    int64_t          peer_status;
+    uint64_t         peer_pc;
 } uam_fuzz_result;
 
 /* uam_fuzz_frontend.report kind */
@@ -214,9 +238,28 @@ size_t     uam_fuzz_fixup(uam_fuzz *f, uint8_t *data, size_t len, size_t cap);
  * goes on. Any other error is the harness's and stops it. */
 typedef uam_input_fn uam_fuzz_deliver_fn;
 
-/* NULL on a bad configuration (err says why), and for a machine whose world holds
- * others (world.h): a restore undoes one machine. */
+/*
+ * NULL on a bad configuration (err says why). m is the machine under test. In a world of
+ * several machines (world.h; REDESIGN 21.8) the others run beside it in exact time: the
+ * snapshot at the begin pc is the world's (uam_world_snapshot_take), every input starts from
+ * it (uam_world_snapshot_restore_changed: a machine nothing reached since is left as it
+ * stands), and an iteration runs the world (uam_world_step_until, UAM_WORLD_END_FIRST, which
+ * the harness sets) until m reaches an end pc, stops, retires its instruction budget, or the
+ * world reaches the iteration's time bound (cfg.iter_time): a timeout where m is running, a
+ * hang where it waits. Its boundaries, oracles, guards, routes, coverage and compare logging
+ * are m's alone; the others pay no instrumentation. Another machine that stops first ends the
+ * iteration with UAM_FUZZ_CRASH_PEER, unless it stopped by request or halt with status 0 (it
+ * finished: the iteration goes on without it). Every machine must save and restore
+ * (UAM_NEED_SNAPSHOT, UAM_NEED_RESTORABLE over the world).
+ */
 uam_fuzz  *uam_fuzz_create(uam_machine *m, const uam_fuzz_config *cfg, char *err, size_t errlen);
+/* The machine under test. */
+uam_machine *uam_fuzz_machine(const uam_fuzz *f);
+/* A world of several machines: the world's snapshot every input starts from, after
+ * uam_fuzz_boot (NULL before, and for a machine alone). The harness's; a caller that
+ * restores another snapshot into the world, or changes a machine from outside a run, must
+ * restore this one whole (uam_world_snapshot_restore) before the next input. */
+const uam_world_snapshot *uam_fuzz_world_snapshot(const uam_fuzz *f);
 void       uam_fuzz_destroy(uam_fuzz *f);
 
 /* Coverage source, before uam_fuzz_boot. Without one the map stays zero. `scheme`
@@ -334,9 +377,12 @@ bool       uam_fuzz_aborted(const uam_fuzz *f);
 /* Counts per verdict over the harness's life. */
 typedef struct uam_fuzz_stats {
     uint64_t iterations;
-    uint64_t by_verdict[UAM_FUZZ_CRASH_GUARD + 1];
+    uint64_t by_verdict[UAM_FUZZ_CRASH_PEER + 1];
     uint64_t uninit_checked;     /* iterations run again with memory filled */
     uint64_t uninit_diverged;    /* ... and found to differ */
+    /* a world of several machines: machines restored before an input, and machines left as
+     * they stood (nothing reached them since the snapshot) */
+    uint64_t machines_restored, machines_kept;
 } uam_fuzz_stats;
 const uam_fuzz_stats *uam_fuzz_get_stats(const uam_fuzz *f);
 
@@ -357,6 +403,7 @@ const uam_fuzz_stats *uam_fuzz_get_stats(const uam_fuzz *f);
 #define UAM_FUZZ_EXIT_REJECTED     24
 #define UAM_FUZZ_EXIT_CRASH_GUARD  25
 #define UAM_FUZZ_EXIT_UNINIT       26   /* an input's run depended on memory nothing wrote */
+#define UAM_FUZZ_EXIT_CRASH_PEER   27   /* another machine of the world stopped first */
 int uam_fuzz_exit_status(uam_fuzz_verdict v);
 
 typedef struct uam_fuzz_replay uam_fuzz_replay;

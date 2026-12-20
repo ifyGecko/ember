@@ -326,7 +326,8 @@ static long ident_add(uam_fuzz_campaign *c, uam_fuzz_verdict v, uint64_t detail)
 
 static bool is_crash(uam_fuzz_verdict v)
 {
-    return v == UAM_FUZZ_CRASH_FAULT || v == UAM_FUZZ_CRASH_ORACLE || v == UAM_FUZZ_CRASH_GUARD;
+    return v == UAM_FUZZ_CRASH_FAULT || v == UAM_FUZZ_CRASH_ORACLE || v == UAM_FUZZ_CRASH_GUARD
+        || v == UAM_FUZZ_CRASH_PEER;
 }
 
 /* Judge, and fold the run into the record unless `probe`; *hits (optional) gets the run's

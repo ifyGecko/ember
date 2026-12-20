@@ -118,11 +118,14 @@ static void test_machines(void)
     CHECK(!uam_machine_new(w, NULL), "no name");
     CHECK(uam_world_nmachines(w) == 2, "still two machines");
 
-    /* A tool that takes one machine refuses a world of two. */
-    char err[160];
+    /* The fuzz harness takes a machine of a world of two (REDESIGN 21.8: the machine under
+     * test, the other beside it; tests/unit/test_world_fuzz.c). */
+    char err[160] = "";
     const uam_fuzz_config fcfg = { 0 };
     uam_fuzz *f = uam_fuzz_create(a, &fcfg, err, sizeof(err));
-    CHECK(!f && strstr(err, "2 machines"), "the fuzz harness refuses: %s", err);
+    CHECK(f && uam_fuzz_machine(f) == a && !strstr(err, "machines"),
+          "the fuzz harness takes machine a: %s", err);
+    uam_fuzz_destroy(f);
 
     /* Freed in the reverse order of creation. */
     freed[0] = 0;
