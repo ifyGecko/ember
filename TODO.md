@@ -1,9 +1,10 @@
 # TODO
 
-What is left after step 3 of the redesign (2026-12-10, tree at `031de54`, ABI 51). The
+What is left after step 7 of the redesign (2026-12-19, tree at `a0e4203`, ABI 66). The
 fix round of 2026-12-06 (`git log 9c79d26..f952ea2`; measurements in `docs/jit-perf.md`,
-"Changes of translation"), step 3 (`REDESIGN.md` 16.12), step 5 (`REDESIGN.md` 18.7) and
-step 6 (`REDESIGN.md` 19.17) are the record of what was closed. The design work is in `REDESIGN.md`.
+"Changes of translation"), step 3 (`REDESIGN.md` 16.12), step 5 (`REDESIGN.md` 18.7),
+step 6 (`REDESIGN.md` 19.17) and step 7 (`REDESIGN.md` 20.13) are the record of what was
+closed. The design work is in `REDESIGN.md`.
 
 Every item says how it is known:
 
@@ -102,7 +103,9 @@ spin-skipped (every instruction advances R; skipping them needs a wider spin det
 - **`bench-mips.elf` and `bench-arm.elf` at `-o cpus=4` never finish,** on the default
   clock too. *(seen)*
 - **`test_jitdiff`'s `random_start` draws in argument-evaluation order,** so its
-  sequence depends on the compiler. *(read)*
+  sequence depends on the compiler. So does the block generator (`new_value`, the memory,
+  system and trap ops): an x86-64 and an AArch64 build draw different blocks (level F:
+  4 336 and 4 234 F ops at the defaults). *(seen)*
 - **The arena-recycle flaw fixed in `test_jitdiff`'s ring test (`7746f74`) may remain at
   its other sites that compile several blocks.** *(read)*
 - **`uam_sched_next` could be inlined** into the cycle run loop's deadline. *(read)*
@@ -118,6 +121,39 @@ spin-skipped (every instruction advances R; skipping them needs a wider spin det
 - **No PIC kernel in the bench, and no timing on AArch64 hardware or macOS** for any
   cycle-clock figure. *(read)*
 
+## Left open by step 7
+
+The F profile (`REDESIGN.md` 20.17 has the detail). Nothing here changes what a guest
+sees.
+
+- **The interpreter's packed SSE float** (the `vflt` kernel) runs at 1.09 of the runner
+  before step 7, against a bar of 1.0: four lanes cost four calls and their `GET`s and
+  `PUT`s where the helper made one call. An interpreter pass that forwards a `PUT` to the
+  `GET` reading it, or a packed F op, would close it. *(seen)*
+- **`FTOI` is not a host instruction** on the x86-64 JIT: the `cvt` kernel's native time
+  is 0.61 of its reference path's, against a bar of 0.5. *(seen)*
+- **`x86_sse_check`, called by each block's first float instruction,** is the largest
+  cost left in the scalar SSE kernels on the JIT. *(seen)*
+- **x86's `dsqdiv` kernel moved about 0.5 % slower with the directed modes** (`a0e4203`);
+  unexplained. *(seen)*
+- **No MIPS or PowerPC F op is a host instruction:** every one reports, and the pass that
+  would clear a report a later one overwrites was not built. *(read)*
+- **Host instructions on AArch64** (stage F8) wait for hardware to run `test_fp_host` and
+  the bars on. *(read)*
+- **The per-form `--time` check through lifted code** was run for Xtensa only, not for
+  SSE, MIPS or PowerPC. *(read)*
+- **The lifted pins reach the native path's fallback more than the path itself:** each
+  case starts from a fold, so the accumulator lacks INEXACT and ROUNDED_UP and the op goes
+  to the core. `test_fprofile` and `test_fp_host` cover the kept path. *(read)*
+- **A board that writes FCSR, the FPSCR or MXCSR with `uam_cpu_reg_write`** leaves the
+  trap bit of the code key stale until the module next recomputes it; the gdb register
+  view, register access by name, rules and the monitor recompute it. *(read)*
+- **PowerPC `fsel`, on the helper, summarises FEX and VX again,** which the architecture's
+  "no FPSCR change" does not; from before step 7. *(read)*
+- **`FCMP` is not a compare-logging source,** so float compares give the fuzzer's
+  input-to-state stage nothing. *(read)*
+- **`cycles_pic` takes more than ten minutes under AArch64 user-mode emulation.** *(seen)*
+
 ## Build and tools
 
 - **Sanitizer builds do not link the ext-run and pkgconfig tests.** *(seen)*
@@ -128,7 +164,8 @@ spin-skipped (every instruction advances R; skipping them needs a wider spin det
 
 ## Redesign
 
-`REDESIGN.md` section 12 is the order of work. Steps 1 to 6 are done (2026-12-06,
-2026-12-08, 2026-12-10, 2026-12-13, 2026-12-15, 2026-12-17). What step 4 left open is in
-`REDESIGN.md` 17.27, what step 5 left open (kept caches, several translations per pc, the
-refill path) in 18.12, what step 6 left open (the cycle clock) in 19.22.
+`REDESIGN.md` section 12 is the order of work. Steps 1 to 7 are done (2026-12-06,
+2026-12-08, 2026-12-10, 2026-12-13, 2026-12-15, 2026-12-17, 2026-12-19; step 7 for the F
+profile, V deferred). What step 4 left open is in `REDESIGN.md` 17.27, what step 5 left
+open (kept caches, several translations per pc, the refill path) in 18.12, what step 6
+left open (the cycle clock) in 19.22, what step 7 left open (the F profile) in 20.17.
