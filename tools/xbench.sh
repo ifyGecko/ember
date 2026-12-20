@@ -5,6 +5,7 @@
 #                   [--os [--os-rounds N]] [--check] [--run UAM_RUN] [--out DIR] [--variants LIST]
 #   tools/xbench.sh --float [--interp] [--rounds N] [--copies N] [--ref UAM_RUN] [--run UAM_RUN]
 #                   [--out DIR] [--variants LIST]
+#   tools/xbench.sh --world [--copies N] [--wbench WBENCH] [--run UAM_RUN] [--out DIR]
 #
 # Builds tests/bench (a meson project; rounds and the kernel passed through), runs each guest build on its
 # reference board with --jit (--interp: the interpreter) under tools/jitbench.sh, and
@@ -46,6 +47,27 @@
 # of the reference) printed the same console, and on x86 the host build's (whose float is
 # the guest's); WRONG otherwise.
 #
+# --world measures several machines in one process (REDESIGN 21.1 and 21.10): the shapes of
+# tests/bench/wbench.c (built with every build: build/tests/wbench, or --wbench), RV32
+# machines on the JIT at 1 GHz, each shape run --copies times (default 5), the copies
+# interleaved, pinned to one processor as --float is; and wbench's snapshot shape on the
+# stock boards with tests/bench's images (built into DIR) and the rv32 fuzz target (beside
+# the runner: build/tests/firmware/fuzztarget.elf). Prints two tab-separated tables: every
+# shape's median time,
+#
+#   shape median_ms insns ok
+#
+# (ok: every copy ran the instructions the shape asks for, and the same; WRONG otherwise),
+# then the figures derived from them beside the study's (21.1, made on the tree at 19050e7)
+# and, where 21.10 sets one, the bar and whether the figure is within it:
+#
+#   figure this study bar verdict
+#
+# A figure that misses its bar is reported, not failed: 16 machines in exact time miss
+# theirs by design until the world's runner keeps time (W1). The window rows stand in for
+# a remote window (W3), the message row for a cross-machine wire (W2), and a world snapshot
+# has no figure before W4. Takes about two minutes, most of it 16 machines in exact time.
+#
 # --check is the quick correctness run of `meson test --suite bench`: 2 rounds, one run
 # each, with the interpreter and with the JIT (the operating-system workload too, in 64
 # rounds).
@@ -67,7 +89,7 @@ set -eu
 
 here=$(cd "$(dirname "$0")/.." && pwd)
 runs=5 mode=--jit rounds= os_rounds= only= per_kernel=0 times=0 check=0 os=0 run=$here/build/uam-run
-float=0 copies=4 ref=
+float=0 copies= ref= world=0 wbench=
 base=$here/build/firmware-bench
 variants=
 while [ $# -gt 0 ]; do
@@ -85,6 +107,8 @@ while [ $# -gt 0 ]; do
     --out) base=$2; shift 2;;
     --variants) variants=$2; shift 2;;
     --float) float=1; shift;;
+    --world) world=1; shift;;
+    --wbench) wbench=$2; shift 2;;
     --copies) copies=$2; shift 2;;
     --ref) ref=$2; shift 2;;
     *) echo "xbench.sh: unknown option $1" >&2; exit 2;;
@@ -178,6 +202,179 @@ run_all() {
     done
 }
 
+# world_shapes: the --world tables (see above).
+world_shapes() {
+    pin=
+    command -v taskset >/dev/null 2>&1 && pin="taskset -c 4"
+    [ -n "$wbench" ] || wbench=$(dirname "$run")/tests/wbench
+    [ -x "$wbench" ] || { echo "xbench.sh: no world bench $wbench (--wbench)" >&2; exit 2; }
+    T=100000000 NT=400000000
+    # label<TAB>wbench's arguments, a shape a line, in the order every copy runs them
+    : > "$tmp/shapes"
+    shape() { printf '%s\t%s\n' "$1" "$2" >> "$tmp/shapes"; }
+    shape "one $T" "one $T"
+    for q in 64 256 1024 4096 16384 65536; do
+        for s in harts free exact; do shape "$s $q $T" "$s $q $T"; done
+    done
+    shape "one $((NT / 2))" "one $((NT / 2))"
+    for n in 2 4 8 16; do
+        shape "exactn $n" "exactn $n 1024 $((NT / n))"
+        shape "freen $n" "freen $n 1024 $((NT / n))"
+    done
+    for l in 100 1000 10000; do shape "beacon $l" "beacon $l 2000 50000"; done
+    for l in 1000 10000; do shape "beaconbusy $l" "beaconbusy $l 2000 50000"; done
+    for k in 10000000 1000000; do
+        shape "ownram $k" "ownram $k"
+        shape "window $k" "window $k"
+    done
+    shape "catchup 1000000" "catchup 1000000"
+    build_bench "$base"
+    fuzz=$(dirname "$run")/tests/firmware/fuzztarget.elf
+    for v in "rv32-fuzz rv32-ref $fuzz" "rv32 rv32-ref $base/bench-rv32.elf" \
+             "mips mips-ref $base/bench-mips.elf" "arm arm-ref $base/bench-arm.elf" \
+             "ppc ppc-ref $base/bench-ppc.elf" "x86 x86_64-ref $base/bench-x86.elf"; do
+        set -- $v
+        if [ -f "$3" ]; then
+            shape "snap $1" "snap $2 $3 4 2000000 7000 300"
+        else
+            echo "xbench.sh: the snapshot of $2 skipped (no $3: its toolchain was not found)" >&2
+        fi
+    done
+    : > "$tmp/out"
+    tab=$(printf '\t')
+    i=1
+    while [ $i -le "$copies" ]; do
+        while IFS=$tab read -r label args; do
+            # shellcheck disable=SC2086
+            line=$($pin "$wbench" $args </dev/null 2>"$tmp/err") \
+                || { echo "xbench.sh: wbench $args failed:" >&2; cat "$tmp/err" >&2; exit 1; }
+            printf '%s\t%s\n' "$label" "${line#wbench: }" >> "$tmp/out"
+        done < "$tmp/shapes"
+        i=$((i + 1))
+    done
+    awk -F'\t' -v T=$T -v NT=$NT -v rows="$tmp/rows" '
+        { key = $1; if (!(key in cnt)) keys[++nk] = key
+          c = ++cnt[key]; nf = split($2, f, " ")
+          for (i = 1; i <= nf; i++)
+              if ((e = index(f[i], "=")) > 0) v[key, substr(f[i], 1, e - 1), c] = substr(f[i], e + 1) }
+        # the median of a field over the copies of a shape (-1: none)
+        function med(key, name,    m, i, j, t, a) {
+            m = cnt[key]
+            if (!m || !((key, name, 1) in v)) return -1
+            for (i = 1; i <= m; i++) a[i] = v[key, name, i] + 0
+            for (i = 2; i <= m; i++) {
+                t = a[i]
+                for (j = i - 1; j >= 1 && a[j] > t; j--) a[j + 1] = a[j]
+                a[j + 1] = t
+            }
+            return m % 2 ? a[(m + 1) / 2] : (a[m / 2] + a[m / 2 + 1]) / 2
+        }
+        function ms(key) { return (key in cnt) ? med(key, "time") * 1e3 : -1 }
+        # the guest instructions a shape runs
+        function want(key,    f) {
+            split(key, f, " ")
+            if (f[1] == "one") return 2 * f[2]
+            if (f[1] == "harts" || f[1] == "free" || f[1] == "exact") return 2 * f[3]
+            if (f[1] == "exactn" || f[1] == "freen") return NT
+            if (f[1] == "ownram" || f[1] == "window" || f[1] == "catchup") return 5 * f[2]
+            return -1
+        }
+        function fmt(x, p) { return x < 0 ? "-" : sprintf("%." p "f", x) }
+        # a figure with p decimals, the study figure, a bar: dir "<" (at most) or ">" (at least)
+        function row(name, this, p, study, bar, dir,    verdict) {
+            verdict = "-"
+            if (bar != "" && this >= 0)
+                verdict = (dir == "<" ? this <= bar + 0 : this >= bar + 0) ? "pass" : "miss"
+            printf "%s\t%s\t%s\t%s\t%s\n", name, fmt(this, p), study, bar == "" ? "-" : bar, verdict
+        }
+        END {
+            printf "shape\tmedian_ms\tinsns\tok\n"
+            for (k = 1; k <= nk; k++) {
+                key = keys[k]
+                if (key ~ /^snap /) continue
+                ok = "ok"
+                for (c = 1; c <= cnt[key]; c++)
+                    if (v[key, "insns", c] != v[key, "insns", 1]) ok = "WRONG"
+                w = want(key)
+                if (w >= 0 && v[key, "insns", 1] != w) ok = "WRONG"
+                if (key ~ /^beacon/ && v[key, "msgs", 1] != 100000) ok = "WRONG"
+                printf "%s\t%.3f\t%s\t%s\n", key, ms(key), v[key, "insns", 1], ok
+                print ok >> rows
+            }
+            one = ms("one " T)
+            printf "\nfigure\tthis\tstudy\tbar\tverdict\n"
+            # a switch: the time beyond one machine alone, over the switches made
+            for (q = 64; q <= 256; q *= 4)
+                row("hart slice switch, quantum " q " (ns)", (ms("harts " q " " T) - one) * 1e6 / (2 * T / q), 1, "19 to 20", "", "")
+            for (q = 64; q <= 1024; q *= 4)
+                row("machine turn, exact, latency " q " (ns)", (ms("exact " q " " T) - one) * 1e6 / (2 * T / q), 1, "41", "", "")
+            row("machine turn, free, slice 64 (ns)", (ms("free 64 " T) - one) * 1e6 / (2 * T / 64), 1, "45.5", "", "")
+            split("4.20 1.80 1.20 1.05 1.00 0.99", st, " ")
+            i = 1
+            for (q = 64; q <= 65536; q *= 4) {
+                bar = q == 1024 ? "1.25" : q == 4096 ? "1.10" : ""
+                row("2 machines exact / 1 alone, lookahead " q, ms("exact " q " " T) / one, 2, st[i++], bar, "<")
+            }
+            row("1 machine alone, 400 M instructions (ms)", ms("one " NT / 2), 1, "77.2", "", "")
+            split("95.0 173.1 1176 15670", se, " ")
+            split("98.3 101.3 125.9 156.4", sf, " ")
+            i = 1
+            for (n = 2; n <= 16; n *= 2) {
+                row(n " machines exact, lookahead 1024 (ms)", ms("exactn " n), 1, se[i], "", "")
+                row(n " machines free, slice 1024 (ms)", ms("freen " n), 1, sf[i], "", "")
+                row(n " machines exact / free", ms("exactn " n) / ms("freen " n), 2,
+                    sprintf("%.2f", se[i] / sf[i]), n == 16 ? "1.5" : "", "<")
+                i++
+            }
+            split("91.0 17.1 9.3", sb, " ")
+            i = 1
+            for (l = 100; l <= 10000; l *= 10)
+                row("messages, idle harts, latency " l " (ms)", ms("beacon " l), 1, sb[i++], "", "")
+            row("messages, busy harts, latency 1000 (ms)", ms("beaconbusy 1000"), 1, "62.3", "", "")
+            row("messages, busy harts, latency 10000 (ms)", ms("beaconbusy 10000"), 1, "53.4", "", "")
+            # A message: the idle exchange at latency 10000 less its turns (each machine one
+            # a latency of world time) at the exact turn cost of latency 64. It stands in for
+            # a cross-machine wire change (21.10: 100 ns) until there is one (W2).
+            turn = (ms("exact 64 " T) - one) * 1e6 / (2 * T / 64)
+            turns = 2 * v["beacon 10000", "now", 1] / 10000
+            row("a message in one process (ns; wire stand-in)",
+                (ms("beacon 10000") * 1e6 - turns * turn) / v["beacon 10000", "msgs", 1], 1, "85", "100", "<")
+            # A window access (the reader'"'"'s access made in the owner'"'"'s space) and the
+            # owner caught up first, beyond the reader'"'"'s own RAM: the stand-in for a
+            # remote window (21.10: 100 ns) until there is one (W3). The study divided its
+            # window time by 20 M accesses where its loop made 25 M (its times give 17.3 ns).
+            win = (ms("window 10000000") - ms("ownram 10000000")) * 1e6 / v["window 10000000", "accesses", 1]
+            cu = (ms("catchup 1000000") - ms("window 1000000")) * 1e6 / v["catchup 1000000", "catchups", 1]
+            row("window access (ns)", win, 1, "21.6", "", "")
+            row("owner caught up first (ns)", cu, 1, "33.8", "", "")
+            row("window access, owner caught up (ns; remote window stand-in)", win + cu, 1, "55", "100", "<")
+            split("rv32-fuzz rv32 mips arm ppc x86", sn, " ")
+            split("4.0 4.0 1.2 2.2 2.3 15.2", stake, " ")
+            split("9426 21738 31015 21582 30172 33154", sfile, " ")
+            split("6.7 1.5 2.5 2.2 1.5 3.0", srun, " ")
+            split("1.12 1.12 0.97 0.86 2.84 3.85", sran, " ")
+            split("0.89 0.86 0.97 0.61 2.45 3.77", sidle, " ")
+            for (i = 1; i <= 6; i++) {
+                key = "snap " sn[i]
+                if (!(key in cnt)) continue
+                row(key ": take (ms)", med(key, "take_ms"), 1, stake[i], "", "")
+                row(key ": file (bytes)", med(key, "file"), 0, sfile[i], "", "")
+                row(key ": run 7000 instructions (us)", med(key, "run_us"), 2, srun[i], "", "")
+                row(key ": restore, ran (us)", med(key, "restore_ran_us"), 2, sran[i], "", "")
+                row(key ": restore, idle (us)", med(key, "restore_idle_us"), 2, sidle[i], "", "")
+            }
+            # No world snapshot before W4: no figure, the bar shown.
+            row("world snapshot take and restore / sum of its machines'"'"'", -1, 2, "-", "1.1", "<")
+            # Fuzzing beside an idle rv32-ref peer: an exec, against an exec and restoring the
+            # peer (21.8; W7 measures it with the harness).
+            if ("snap rv32-fuzz" in cnt) {
+                r = med("snap rv32-fuzz", "run_us")
+                row("fuzz target with an idle rv32-ref peer / alone (restore cost)",
+                    r / (r + med("snap rv32-fuzz", "restore_idle_us")), 2, "0.88", "0.8", ">")
+            }
+        }' "$tmp/out"
+}
+
 # float_kernels: the --float table (see above).
 float_kernels() {
     pin=
@@ -243,7 +440,11 @@ float_kernels() {
 
 # Row columns: 1 board, then jitbench's (2 label, 4 time_s, 5 MIPS,
 # 6 host_insn_per_guest, 7 translate_s, 13 guest_insns), 14 ok.
-if [ $float = 1 ]; then
+if [ $world = 1 ]; then
+    copies=${copies:-5}
+    world_shapes
+elif [ $float = 1 ]; then
+    copies=${copies:-4}
     float_kernels
 elif [ $check = 1 ]; then
     mode=; run_all "" "$tmp/rows" -check
