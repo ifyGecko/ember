@@ -7414,8 +7414,10 @@ uam_status uam_remote_write(uam_region *window, uint64_t off, const void *buf, s
 
   Not made safe: a device of the owner that resets the reader (`uam_machine_reset`) from
   inside a catch-up. No fallback was needed.
-- **Snapshots and reset.** Each machine's memory stays in its own snapshots until W4's world
-  snapshot; the window holds no state. A reset of either machine touches nothing of the
+- **Snapshots and reset.** The window holds no state: each machine's memory is in its part of
+  the world's snapshot (W4, 21.7), which restores owner and reader together with their
+  turns; either restored alone is refused, and so is the world's snapshot taken or restored
+  inside a catch-up. A reset of either machine touches nothing of the
   other, and the window stays.
 - **Not built:** plain shared stores across machines (`uam_space_map_shared` keeps its
   refusal; if ever built, page generations must come from the store's own counter, not
@@ -7494,37 +7496,75 @@ machine in step 8.
 
 ### 21.7 Snapshots of a world
 
+*As W4 built it (`src/machine/snapshot.c`, `include/uam/snapshot.h`); the departures from
+the text as first written are in 21.14.*
+
 **Format version 5, one format for every snapshot** (decision 9):
 
 ```
-"UAMSNAP\0", u32 version (5), u32 flags
-str board, u32 machine count, u64 world time (ps)
-u64 world state length, world state stream     (the runner's turns: per machine, done,
-                                                 parked, seen, reason)
+"UAMSNAP\0", u32 version (5), u32 flags (0)
+str board, u32 machine count, u64 world time (the least of the machines', world units)
+u64 world state length, world state stream     (a world of several machines: one record
+                                                 "turn/NAME" per machine in the order
+                                                 created: done, parked, the reason, the
+                                                 messages received and not yet seen;
+                                                 a world of one machine: empty)
 per machine, in creation order:
     str machine, then the body of format 4 from its brick list to its regions
 u64 checksum of every byte before it
 ```
 
-- A world of one machine writes a count of 1 and an empty turn record; what a gate
-  compares (the digest of the guest state) does not move, and neither does any record of
-  a machine's state stream.
-- **Taking** happens between two runs of the world, so every machine stands at a turn's
-  end; machines may stand at different world times (at most a lookahead apart), and the
-  turn record lets a restore continue exactly. A tool that wants every machine at one
-  time runs the world to it first (`uam_world_run(w, T)` returns false when all stand at
-  T; `--save-snapshot` after `--max-time T`).
-- **Restoring** compares the machine count and each machine's name (machines are found by
-  name in a world; a one-machine world still accepts another name, 4.9) and each brick
-  list as today, then restores every machine and the turns. A restore into one machine of
-  a world of several is refused: it would break the world's time.
-- **In flight:** link messages and cross-wire changes are the receiving machine's records
-  already; a window holds nothing.
+- **A world of one machine** writes a count of 1 and an empty world state: its file is the
+  file `uam_snapshot_save` writes of its machine, byte for byte, and its digest is its
+  machine's. No record of a machine's state stream moves, and the gate's digests do not
+  either (`tools/identity.sh`). A machine's snapshot saved alone is that file;
+  `uam_snapshot_load` reads a file of one machine and refuses one of several, naming the
+  count.
+- **The turns are the world's**: `state/world-turn`, W1's stopgap in each machine's stream,
+  is gone; the records `turn/NAME` are in the world's state. **What is in flight stays the
+  receiving machine's**: a link message in its node's record, a cross-wire change in its
+  record `state/cross-wires`. Both are timers armed on the receiving machine's clock, which
+  only that machine's stream saves and arms again (an armed timer that no record of its
+  machine saves refuses the take), and they are restored with the machine they will be
+  delivered to. A window holds nothing.
+- **Taking** happens between two runs of the world, and a world of several machines
+  refuses it otherwise, naming why: inside a remote window's access whose owner is caught
+  up (the reader and the owner named), inside a turn of `uam_world_run`, while a machine is
+  in a run. A world of one machine is as its machine (a pc hook may take it). Each machine
+  stands where its turns ended, at its own world time. They are within a lookahead of each
+  other only where they share an edge and both run: a machine with no in-edge runs to
+  `until` in one turn, a stopped machine stays where it stopped, and a waiting one where it
+  began to wait. Nothing depends on it: each machine's part holds its own time, and the
+  turn record what the runner cannot make again from the machines (done, parked, reason,
+  unseen); the times, acts and grants are made again at the next `uam_world_run`. A tool
+  that wants every machine at one time runs the world to it first (`uam_world_run(w, T)`
+  returns false when all stand at T).
+- **Restoring** checks, before anything changes: the machine count; each machine's name,
+  in the order created (another order is refused, naming it: ties go by that order; a world
+  of one machine takes a machine of another name, 4.9); each machine as a machine's restore
+  checks it (board, bricks, instruments, regions, records; the line names the machine).
+  Then every machine goes back, then the turns; a stop asked of the world after the
+  snapshot is dropped, as a machine's restore drops its own. The hub keeps nothing of a
+  run but what an arbitrated bus holds: when it holds a message, the restore detaches the
+  nodes and attaches them again (the message is lost, as W1 recorded); otherwise the nodes
+  stay attached and no port sees its link go down and up. **A restore into one machine of
+  a world of several is refused** (`uam_snapshot_restore`, naming the machine and the
+  world's call): it would break the world's time; so an owner and its reader are only
+  restored together, with their turns, and never one ahead of the other. A machine's own
+  snapshot may still be taken in such a world (its digest).
 - **Digest:** each machine's as today; the world's is a hash of them in creation order and
-  of the turn record.
-- `uam_snapshot_take(m)` and its kin stay as the per-machine part; the world's calls are
-  `uam_world_snapshot_take`, `_restore`, `_save`, `_load`, `_digest`.
-- Measured (21.1): a world's take time and size are the sum of its machines'.
+  of the world state; a world of one machine's is its machine's.
+- **Calls:** `uam_snapshot_take(m)` and its kin stay as the per-machine part; the world's
+  are `uam_world_snapshot_take`, `_restore`, `_save`, `_load`, `_digest`, `_free`,
+  `_forget`, `_nmachines`, `_machine` (a machine's part, for its digest and its list),
+  `_time`, and the one-shot `uam_world_save_snapshot`, `uam_world_load_snapshot`.
+- **Older files** are refused with one line, as every format change before did (`the file
+  is from an older ember (format version 4; this one reads version 5)`); no migration.
+- **Measured** (`wbench wsnap`, `tools/xbench.sh --world`; four RV32 machines, against the
+  same four each in a world of its own): take 1.01 to 1.03 of the sum, restore 1.01 to 1.03
+  apart and on one bus of the hub; the size is the sum of the machines' files, 20 bytes more
+  (the count, the time, the state's length) and a turn record of about 30 bytes a machine. The fuzz
+  harness restores the machine's part, as before: its exec rate did not move.
 
 ### 21.8 Fuzzing a board of several machines
 
@@ -7580,6 +7620,8 @@ every record of a machine's state stream; the speed of a default board:
 `tools/xbench.sh --per-kernel --times` and `--os` within noise, the fuzz throughput A/B on
 `rv32-ref` within 2 % (17.13's method, four placements where a figure rests on 2 %).
 The snapshot file moves once, at W4, to format 5; the gate compares digests, not files.
+(W4: the file of every machine grew by 20 bytes of header; no digest and no record of a
+machine's stream moved; identity base and code identical against 5d8ad4a.)
 
 **The bars** (a stage that misses one stops and comes back, 21.13), measured with the
 study's shapes (`plans/step8/m1.c`, made a bench in W0), JIT, interleaved, medians:
@@ -7597,7 +7639,7 @@ free figure was the hub's `free` mode, which a world no longer has (decision 5);
 bench's free turns cost what it cost (W1: 94 ms against the study's 156).
 | a cross-wire change, sent and delivered | 100 ns | 47.8 ns (W2; a message: 81 ns) |
 | a remote-window access, the owner caught up | 100 ns | 55 ns (stand-in: a window device and a nested run) |
-| a world snapshot's take and restore against the sum of its machines' | 1.1 | |
+| a world snapshot's take and restore against the sum of its machines' | 1.1 | W4: take 1.02, restore 1.02 (four machines apart); take 1.03, restore 1.01 (on one bus) |
 | fuzzing the rv32 target with one idle rv32-ref peer, against the target alone | 0.8 executions per second | about 0.88 (restore cost alone) |
 
 ### 21.11 Tests
@@ -7648,7 +7690,7 @@ between them. One behaviour change per commit.
 | **W2. Cross-machine wires** | 21.3. Landed: `e66fec2` the cross wire (`uam_wire_cross`, `_named`, `uam_line_latency`; the receiving machine's inbox and its record `state/cross-wires`; the wire an edge of the lookahead graph; the refusals; ABI 68) and `test_cross_wire`, `3bb10dd` `wbench wire` and `xbench --world`'s wire row, `c86420b` `docs/link.md`, `docs/architecture.md`; a change sent and delivered 47.8 ns (bar 100); W1's bars kept (two machines 1.02 at 4096, 1.12 at 1024; 16 machines 1.16 against free turns); identity base and code identical; departures in 21.14 | `src/machine/wire.c`, `seal.c`, `turn_runner.c`, `include/uam/wire.h`, `world.h` | `test_cross_wire`; the wire bar | +1 / none | small | |
 | **W3. Remote windows** | 21.4 with the nesting audit. Landed: `7c8b708` the window (`uam_space_map_remote`, `uam_remote_read`, `_write`, `_get_stats`; the brick `remote-window`; the edge and the owner's bound in the runner; the catch-up; the refusals; ABI 69), `a1ac64a` `test_remote`, `f6ae8c7` `wbench` and `xbench --world` on the real window, `5d0870a` `docs/link.md`, `docs/architecture.md`; an access with the owner caught up 62.5 ns (bar 100; 28.1 ns of it the window onto a waiting owner), worst cases 65.2 ns (an owner of two harts) and 130.3 ns (a chain of three, two catch-ups an access); W1's and W2's bars kept (two machines 1.03 at 4096, 1.12 at 1024; 16 machines 1.18 against free turns; a cross-wire change 48.0 ns); identity base and code identical; the nested run needed nothing of `handles.c`, `bus.c` or `run.c`; departures in 21.14 | `src/machine/remote.c`, `turn_runner.c`, `machine.c`, `snapshot.c`, `include/uam/space.h` | `test_remote`; the window bar | +1 / none | medium | nesting not safe: the fallback of 21.4, to the owner |
 | **Checkpoint** | the model as W1 to W3 left it; the owner is asked only if a contract of 21.2 to 21.4 changed or a bar was missed | this section | | | | |
-| **W4. World snapshots** | 21.7 | `src/machine/snapshot.c`, `include/uam/snapshot.h`, `world.h` | every snapshot test through format 5; the digests unchanged; the snapshot bar | +1 / format 5 | medium | a digest that moves |
+| **W4. World snapshots** | 21.7. Landed: `036e1fe` the world's snapshot (format 5 for every snapshot, `uam_world_snapshot_take`, `_restore`, `_save`, `_load`, `_digest` and kin; the turns `turn/NAME` in the world's stream, `state/world-turn` gone; the refusals; a machine of a world of several restored alone refused; ABI 70), `d7bc049` `test_world_snapshot`, `07001b4` `wbench wsnap` and `xbench --world`'s snapshot rows, `cd42daa` the docs; take 1.02 and 1.03, restore 1.02 and 1.01 of the sum of the machines' (bar 1.1); the fuzz A/B 1.004; W1 to W3's bars kept (two machines 1.03 at 4096, 1.12 at 1024; 16 machines 1.17 against free turns, a cross-wire change 47.3 ns, a window access 62.8 ns); identity base and code identical; departures in 21.14 | `src/machine/snapshot.c`, `include/uam/snapshot.h`, `world.h` | every snapshot test through format 5; the digests unchanged; the snapshot bar | +1 / format 5 | medium | a digest that moves |
 | **W5. `uam-run` on a world** | 21.5's names, 21.6's runner part; the test board and the equivalence test | `src/runner/`, `src/machine/name.c`, `boards/` | the board's rows on both backends; one process equals the hub | none / none | large | the equivalence test differs |
 | **W6. The monitor and gdb on a world** | 21.6 | `src/monitor/`, `src/debug/gdbstub.c`, `tools/uam-mon.c` | `tests/monitor`, `tests/gdb` with the test board | +1 / none | medium | |
 | **W7. The fuzz harness on a world** | 21.8 | `fuzz/harness.c`, `include/uam/fuzz.h`, `src/runner/runner.c` | the two-machine target's verdicts; the fuzz bar; the one-machine A/B | +1 / none | medium | the one-machine fuzz A/B moves |
@@ -7667,7 +7709,8 @@ between them. One behaviour change per commit.
   monitor `step` that runs other machines): written down per tool in W5 and W6, tested
   on the test board.
 - **The snapshot file moves for every board** in W4: tests that keep snapshot files make
-  them again; the digests must not move.
+  them again; the digests must not move. (W4: none moved. A shared boot kept by
+  `--fuzz-snapshot` is made again once, as its key holds the ABI.)
 - **One consumer.** The test board is the only user of cross wires and windows; the risk
   is semantics no real board needs. Both are built at their smallest (a level, data
   only), and what they leave out is listed.
@@ -7726,7 +7769,8 @@ cannot be made safe; a contract of 21.2 to 21.4 has to change.
   a machine's state stream" (W1):** until W4's format 5 holds the world's stream, each
   machine of a world of several machines has the record `state/world-turn` in its own
   stream (done, parked, the reason, the messages received and not yet seen); a world of
-  one machine has none, and no row's stream moves. W4 moves it into the world's stream.
+  one machine has none, and no row's stream moves. W4 moved it into the world's stream
+  (the records `turn/NAME`, 21.7).
 - **21.2, "`UAM_NEED_ONE_MACHINE` goes" (W1):** kept until W7, whose fuzz harness was its
   one user.
 - **21.2, "a world of one machine never enters this code" (W1):** `uam-run` still calls
@@ -7822,6 +7866,49 @@ cannot be made safe; a contract of 21.2 to 21.4 has to change.
   bulk calls), `turn_runner.c` (the edge, the bound, the catch-up), `machine.c` and
   `snapshot.c` (refusals); `handles.c`, `src/core/bus.c` and `src/exec/run.c` are
   unchanged: the nested run needed nothing of them (the audit, 21.4).
+- **21.7, "machines may stand at different world times (at most a lookahead apart)"
+  (W4):** only where two machines share an edge and both run. A machine with no in-edge
+  runs to `until` in one turn, a stopped one stays where it stopped, a waiting one where it
+  began to wait; a world of two machines with no edge between them stands as far apart as
+  `until` lets it. Nothing in the snapshot depends on it: each machine's part holds its own
+  time, the turn record only what the runner cannot make again.
+- **21.7, the turn record (W4):** one record `turn/NAME` per machine in the world's state
+  stream, holding W1's fields (done, parked, the reason, the messages received and not yet
+  seen); the acts, grants and times are made again by the next `uam_world_run`. Restoring
+  also drops a stop asked of the world after the snapshot (`uam_world_stop`), as a machine's
+  restore drops its own; a world of one machine, whose world state is empty, is left
+  neither stopped nor waiting.
+- **21.7, "In flight: link messages and cross-wire changes are the receiving machine's
+  records already" (W4):** kept, and why: both are timers armed on the receiving machine's
+  clock; only that machine's stream saves and arms them again (a take refuses an armed timer
+  no record of its machine saves), so `state/cross-wires` stays in the receiving machine's
+  stream, as 21.3 put it.
+- **21.7, "machines are found by name" (W4):** by name, in the order created: a world whose
+  machines have the snapshot's names in another order is refused, naming it (ties between
+  machines go by creation order, so it would not run as the world did). The count is
+  compared first, the names next, then each machine as a machine's restore compares it (the
+  line names the machine); all before anything changes.
+- **21.7, taking "between two runs of the world" (W4):** enforced. A world of several
+  machines refuses a take or a restore inside a remote window's catch-up (naming the reader
+  and the owner), inside a turn of `uam_world_run`, and while a machine is in a run; a world
+  of one machine is as its machine (a pc hook may). A take refuses machines that name
+  different boards (`uam_machine_set_board_name`): the file names one.
+- **21.7, "A restore into one machine of a world of several is refused" (W4):** as written,
+  in `uam_snapshot_restore`; a machine's own snapshot may still be taken there, for its
+  digest. This settles W3's open point that an owner restored apart from its reader could
+  stand ahead of it: owner and reader are restored only together, with their turns.
+- **21.7, the hub (W4; not in the text):** the restore detaches the nodes from the world's
+  hub and attaches them again (W1's `uam_world_unlink`, `_relink`, which a program no
+  longer calls) only when the hub holds a message for a time; otherwise the nodes stay
+  attached: the hub keeps nothing else of a run for nodes of this process, and no port sees
+  its link go down and up at a restore (W1's way gave every port a down and an up event).
+- **21.7, the digest (W4):** a world of one machine's is its machine's digest; a world of
+  several hashes each machine's digest in the order created, then the world state.
+- **21.7's calls, beyond them (W4):** `uam_world_snapshot_free`, `_forget`, `_nmachines`,
+  `_machine` (a machine's part, `const uam_snapshot *`, for its digest, its info and its
+  list), `_time`, and `uam_world_save_snapshot`, `uam_world_load_snapshot`. A machine's
+  part of a loaded world's file carries the world's time, which `uam_snapshot_save` of it
+  writes in its header.
 - **docs/link.md, "fuzzing several live emulations together ... not planned":** a world of
   several machines in one process is fuzzed (21.8); several processes stay refused.
 
@@ -7889,3 +7976,9 @@ What the study could not measure, and what step 8 leaves:
   access since the snapshot): worth 0.6 to 3.8 us an exec each, left for a measured need.
 - **Typed cross-machine ports, rules across machines, plugging a machine in**, gdb's
   multiple inferiors: not in step 8.
+- **After W4:** what an arbitrated bus holds is still not in a snapshot (a restore with
+  one held loses it, as W1 recorded); machines matched only in the order created (a
+  world built in another order is refused, not mapped); a world of several machines is
+  restored whole, every machine, even one with no change since the snapshot; the runner
+  (`uam-run`) saves and loads a machine's snapshot only (W5 gives it the world's); the
+  fuzz harness restores its one machine's part (`UAM_NEED_ONE_MACHINE` until W7).
