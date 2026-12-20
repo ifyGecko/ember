@@ -355,7 +355,8 @@ skills/           ember-dev-recon/ ember-dev-build/ ember-fuzz/ (agent skills: S
                   against an ember checkout; never part of the library)
 tests/boards/     test_boards.c test_boards.h uam-test-run.c  (x86_64-test and rv32-test: reference boards plus
                   the components only the tests use; rv32-mips-test: harts of two ISAs;
-                  rv32-domain-test: reset domains; build/tests/uam-test-run) heap_hooks.c (a board's
+                  rv32-domain-test: reset domains; pair-test, rv32-mips-pair-test: two machines;
+                  build/tests/uam-test-run) heap_hooks.c (a board's
                   hooks from a firmware's allocator to a guarded heap)
 tests/unit/       test_ir.c test_core.c test_host.c test_snapshot.c test_jit.c test_jitdiff.c
                   test_spin.c test_codestore.c test_mmio.c test_cov.c test_fuzz.c test_cov_formats.c
@@ -689,7 +690,9 @@ devices.
   virtio-net): `tests/boards/` adds them on top of the reference boards as `x86_64-test` and
   `rv32-test`, registered only by the test runner `build/tests/uam-test-run`, which also has
   `rv32-mips-test`: an RV32 and a big-endian MIPS32 hart in one machine (`tests/mixed`), and
-  `rv32-domain-test`: `rv32-ref` with two harts and reset domains (`tests/firmware/domaintest.c`).
+  `rv32-domain-test`: `rv32-ref` with two harts and reset domains (`tests/firmware/domaintest.c`),
+  and the boards of two machines `pair-test` and `rv32-mips-pair-test` (docs/world.md). What
+  goes in `boards/` and what in `tests/boards/`: the README, "What belongs where".
 - **Multiprocessor machines** (`-o cpus=N` on `rv32-ref`, `mips-ref`/`mipsel-ref`,
   `arm-ref`/`armeb-ref`, `ppc-ref`, `x86_64-ref` and `xtensa-ref`/`xtensaeb-ref`): processors share the
   bus and the clock and run in deterministic instruction slices (`--quantum`). Every processor

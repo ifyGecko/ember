@@ -7543,7 +7543,8 @@ uam_status uam_remote_get_stats(uam_region *window, uam_remote_stats *out);
 The board's machines are built, sealed and run with `uam_world_run` under
 `UAM_WORLD_END_FIRST` when there are several, with `uam_machine_run` when there is one
 (the path before step 8, byte for byte). A board of several machines in the tree lives in
-`tests/boards/` and is registered by `build/tests/uam-test-run` only (21.11).
+`tests/boards/` and is registered by `build/tests/uam-test-run` only (21.11; the owner's
+rule on where boards go, 21.15 decision 13).
 
 - **What a board takes by machine.** Images by name (`--image MACHINE=PATH`, which the board
   reads with `uam_board_config_image(cfg, "a")` and places with `uam_machine_add_image`);
@@ -8085,7 +8086,8 @@ could not be made safe, or a contract of 21.2 to 21.4 had to change. None did.
 - **Decision 13, "in `boards/` as test boards" (W5):** in `tests/boards/`, the tree's place
   for test boards (`rv32-test`, `rv32-mips-test`), registered by `uam-test-run` only;
   `uam-run` ships no board of several machines. Not put to the owner when it was taken;
-  it is in 21.17 for the owner to decide.
+  settled since by the owner's rule of 2026-12-20 (21.15, decision 13), under which
+  `tests/boards/` is where they belong: no longer an open departure.
 - **21.11, the test board (W5):** `pair-test` runs `linktest.elf` for the equivalence and
   `pairtest.c` for the doorbell and the window; the variant's MIPS machine runs
   `tests/firmware-mips/pairtest.c`, not `tests/mixed`'s image; the boards' rows are not in
@@ -8132,7 +8134,13 @@ and the text builds on them:
     opt-in. *Not taken: one map for the board by default.*
 13. **The test board:** in `boards/` as test boards, `pair-test` and
     `rv32-mips-pair-test`. *Not taken: unit tests only.* (As landed they are in
-    `tests/boards/`, registered by `uam-test-run` only: 21.14, 21.17.)
+    `tests/boards/`, registered by `uam-test-run` only: 21.14.) **The owner's rule,
+    2026-12-20:** boards designed for tests go in `tests/boards/`; reference boards go in
+    `boards/`. A reference board is a board for an architecture of high generic
+    applicability (the x86 reference board supplies the common components universal to
+    every x86 machine), and it is also the worked example of how a board is put together:
+    a true reference design. `pair-test` and `rv32-mips-pair-test` are test boards and stay
+    in `tests/boards/`.
 14. **The bars** of 21.10. *Not taken: none beyond "no default board moves".*
 
 Taken during the work, each recorded with its stage: the edges kept as groups and a
@@ -8244,9 +8252,6 @@ each fix is a gated change of its own.
 
 - `UAM_NEED_ONE_MACHINE` stays in the public enum with no user in the tree but
   `test_seal`: remove it, or keep it for programs of their own.
-- **The test boards live in `tests/boards/`, not `boards/`** (a departure from decision
-  13, 21.14): `uam-run` ships no board of several machines, and `pair-test` is reached
-  only through `build/tests/uam-test-run`. To be put to the owner.
 - Typed cross-machine ports, rules whose action reaches another machine, plugging a
   machine in at run time: not in step 8. `uam-link-hub` keeps its O(N^3) settle for nodes
   of other processes, fine for a few and not for many.

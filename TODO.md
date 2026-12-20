@@ -181,8 +181,6 @@ guide). Nothing here changes what a guest sees on a board of one machine.
   replay of the others. *(read)*
 - **`UAM_NEED_ONE_MACHINE`** stays in the public enum with no user but `test_seal`.
   *(read)*
-- **The test boards `pair-test` and `rv32-mips-pair-test` live in `tests/boards/`**, not
-  in `boards/` as decision 13 said; to be put to the owner. *(read)*
 - **Versioned pages and request-and-reply windows** wait for step 9's threaded runner.
   *(read)*
 

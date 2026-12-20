@@ -851,6 +851,15 @@ of ember is copied into yours: you include its public headers (`include/uam/`) a
 space, clock or executors (`m->bus` does not compile): a board reaches its machine through
 `uam_machine_space`, `uam_machine_clock` and `uam_machine_hart`.
 
+The boards ember itself carries have two places (the owner's rule, 2026-12-20). `boards/`
+holds the **reference boards**: one for each architecture of high generic applicability,
+supplying the common components universal to every machine of that architecture (as
+`x86_64-ref` does for x86), and written to be read as the worked example of how a board is
+put together: a true reference design. `tests/boards/` holds the **test boards**, boards
+designed for ember's tests (to exercise a feature: added devices, harts of two ISAs, reset
+domains, several machines), registered only by `build/tests/uam-test-run`; most run a
+reference board's build and add to it.
+
 ### The model
 
 A board fills a **world** (`uam/world.h`): its `build(uam_world *w, const uam_board_config
@@ -1252,10 +1261,11 @@ tests/unit/        IR semantics/verifier, core (bus, resets, hooks, guards, ABI)
                    over every input, the interrupt poll), test_z80 (interrupt modes, block
                    instruction flags, MEMPTR, the CTC) and test_xtensa (special registers per
                    model, interrupt levels, CCOMPARE, window exceptions, BREAK, the ERI)
-tests/boards/      x86_64-test, rv32-test, rv32-mips-test and rv32-domain-test: reference boards
-                   plus components only the tests use (storage, VGA, printer, virtio-net, a device
-                   on a link port, a guarded heap's hooks, harts of two ISAs, reset domains), run by
-                   build/tests/uam-test-run
+tests/boards/      the test boards ("What belongs where"), run by build/tests/uam-test-run:
+                   x86_64-test, rv32-test, rv32-mips-test, rv32-domain-test, pair-test and
+                   rv32-mips-pair-test, mostly reference boards plus what only the tests use
+                   (storage, VGA, printer, virtio-net, a device on a link port, a guarded heap's
+                   hooks, harts of two ISAs, reset domains, two machines)
 tests/firmware/    bare-metal RV32 self-test, network-test, multiprocessor, fuzz-target and
                    scripted-console images, and linktest (two of them talk over a link: frames,
                    UART bytes, or words through a device of the board's own)
