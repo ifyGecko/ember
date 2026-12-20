@@ -33,7 +33,7 @@ board = '<board>'
 add_project_arguments('-D_DEFAULT_SOURCE',
   meson.get_compiler('c').get_supported_arguments('-Wshadow', '-Wstrict-prototypes', '-Wmissing-prototypes'),
   language: 'c')
-uam_dep = dependency('uam')                        # ember's headers, libuam.a, libm
+uam_dep = dependency('uam')                        # ember's headers, libuam.a
 subdir('emulation')                                # sets board_sources
 runner = executable(board + '-run', board_sources,
   include_directories: include_directories('emulation'), dependencies: uam_dep)

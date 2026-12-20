@@ -33,7 +33,7 @@ Script paths are relative to this skill's directory, `skills/ember-dev-build/` i
 repository (`skills/install.sh` links it into the agent's skills directory). Requirements:
 git, a C11 compiler, meson (1.1 or newer) and ninja, python3; gdb-multiarch (or the target's
 own gdb) for debugging; a cross compiler only for your own test firmware. Ember itself
-needs libc and libm, for its floating-point models (the `uam` dependency brings `-lm`).
+needs only libc: its floating-point models compute in integers (no libm).
 
 **The build system is meson.** Ember builds with it, and a board is a meson project that
 takes ember as a pinned subproject: `meson.build` (the runner), `subprojects/ember.wrap`

@@ -26,8 +26,8 @@ add_project_arguments('-D_DEFAULT_SOURCE',
   meson.get_compiler('c').get_supported_arguments('-Wshadow', '-Wstrict-prototypes', '-Wmissing-prototypes'),
   language: 'c')
 
-# ember: its public headers and libuam.a (with libm, which ember's floating-point models
-# use), built with this project's options.
+# ember: its public headers and libuam.a (libc only: no libm), built with this project's
+# options.
 uam_dep = dependency('uam')
 
 subdir('emulation')   # sets board_sources
