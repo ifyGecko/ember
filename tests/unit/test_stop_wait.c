@@ -1,50 +1,39 @@
 /*
- * test_stop_wait.c - The run-loop quirk of REDESIGN 21.17, pinned for step 9's T1 (22.13):
- * a stop requested from a device's timer while every hart of the machine waits.
+ * test_stop_wait.c - A stop requested from a device's timer, or from the host, while every
+ * hart of the machine waits or spins (REDESIGN 21.17's run-loop quirk, fixed by step 9's T1,
+ * 22.13): seen at the tick it was asked, wherever a run is cut.
  *
  * Machine b sleeps in wfi with no interrupt enabled; a timer of its own device ("stopper")
  * calls uam_machine_stop(b, 5) at tick 1000 (1 us: every clock here runs at 1 GHz). Two
  * forms: with no later timer, and with a later one (a timer of the same device armed for
  * tick 2000 that does nothing). Two settings: a world of two machines under the turn
- * runner (a busy machine a and b on one bus, ports of 100 ns; UAM_WORLD_END_FIRST, as
- * uam-run runs a world), and a board of one (a world of b alone, run with uam_machine_run,
- * as uam-run runs a board of one machine; uam-run maps UAM_STOP_DEADLOCK to exit 125).
- * Each on the interpreter and on the JIT, alike. tests/runner/stop-wait-run.sh has the
- * board of one through uam-run itself.
+ * runner (a busy machine a and b on one bus, ports of 100 or 400 ns, whole and cut every
+ * 333 ns; UAM_WORLD_END_FIRST, as uam-run runs a world, and UAM_WORLD_END_ALL), and a board
+ * of one (a world of b alone, run with uam_machine_run, as uam-run runs a board of one
+ * machine, with and without a time limit). Every check under each variant of b: one hart
+ * or two, on the instruction clock or each on a cycle clock of its own, asleep or spinning
+ * on a jump to itself (the run loop skips its passes); on the interpreter and on the JIT,
+ * alike. tests/runner/stop-wait-run.sh has the board of one through uam-run itself.
  *
- * What is right (the default mode; the `stop-wait` test, registered as an expected failure
- * until T1 fixes the run loop): the stop is seen at the tick asked, wherever the turn was
- * cut. b stands at tick 1000 and stopped for the request with status 5; under END_FIRST the
- * world's run ends there, ended by b (under END_ALL a runs on to the bound); a board of one
- * returns UAM_STOP_REQUEST at tick 1000. (A stop stays pending after the run it stopped,
- * as any uam_machine_stop's does, until withdrawn.)
+ * What is right: b stands at tick 1000, stopped for the request with status 5; under
+ * END_FIRST the world's run ends there, ended by b (under END_ALL a runs on to the bound); a
+ * board of one returns UAM_STOP_REQUEST at tick 1000. (A stop stays pending after the run it
+ * stopped, as any uam_machine_stop's does, until withdrawn.) Before T1 the run loop fired
+ * the timer and then went idle (or skipped the spin's passes) without looking at the
+ * request: with no later timer the idle returned UAM_STOP_DEADLOCK (a world's machine parked
+ * with its stop pending, END_FIRST not ended; uam-run's exit 125, not the status 5), and
+ * with one the clock moved to the least of that timer and the turn's limit first (1.2 us,
+ * 1.6 us, 1.199 us cut, a board of one 2000): a function of the cuts.
  *
- * What the tree does today (`today` mode, the `stop-wait-today` test: these exact values,
- * which T1 inverts; T1 deletes this mode and lets `stop-wait` pass): the run loop fires the
- * timer, then goes idle without looking at the request (src/exec/run.c, idle; run_loop.inc,
- * step 3).
- *   - No later timer: the idle finds nothing armed and returns UAM_STOP_DEADLOCK. In the
- *     world b's turn ends parked with the stop pending; END_FIRST does not end the run, a
- *     runs on to the 20 us bound, and b's reason stays UAM_STOP_NONE. A board of one gets
- *     UAM_STOP_DEADLOCK (exit 125, not the status 5), its stop still pending.
- *   - A later timer: the idle skips the clock to the least of that timer and the turn's
- *     limit before the request is seen. In the world b stands at its grant (1.2 us with
- *     ports of 100 ns: a runs first to 100 ns, then the two alternate in steps of 100 ns,
- *     and b's turn from 1.0 us runs to a's 1.1 us plus 100 ns); with ports of 400 ns at 1.6
- *     us (a to 0.4, b to 0.8, a to 1.2, b's turn from 0.8 to 1.6); with the run cut every
- *     333 ns (uam_world_run bounds) at 1.199 us (both at 0.999 at the third cut, a to
- *     1.099, b's turn from 0.999 to 1.199); under UAM_WORLD_END_ALL as under END_FIRST.
- *     The stop is "seen" wherever its turn happened to end: a function of the graph and of
- *     the cuts, which 2.1 says must not show. A board of one stands at the later timer's tick
- *     2000, or at its time limit when that comes first (1500).
- * Every value is the turn runner's and deterministic: a function of the graph and the cuts.
- * On threads (step 9) the cuts are host-timed, so the quirk would be a determinism defect.
+ * A host event (host_right): a host bridge (uam_run_host) whose idle or poll stops the
+ * machine; the stop is seen at the tick of that call, before the idle or a spin skip moves
+ * the clock.
  *
- * The same family, found by T0's tester (tests/threads/dtester.c): the idle's stall count
- * (max_stall, a livelock's detection; uam-run's default 4194304) counts a turn's end as a
- * round, so where a waiting machine is cut moves its livelock and its snapshot's digest.
- * Probed on a board of one (max_stall 50, a timer every 1000 ticks): right, the livelock at
- * the same tick in one run and cut every 333 ticks; today 50000 and 12654.
+ * The idle's stall count (max_stall, a livelock's detection; uam-run's default 4194304)
+ * counts a round only when the idle reached the timer, not a turn's end short of it (before
+ * T1 it counted both, found by T0's tester, tests/threads/dtester.c): on a board of one
+ * (max_stall 50, a timer every 1000 ticks) the livelock comes at the same tick, 50000, in
+ * one run and cut every 333 ticks (before: 12654 cut).
  */
 #include <stdio.h>
 #include <stdlib.h>
@@ -52,9 +41,12 @@
 
 #include "uam/clock.h"
 #include "uam/device.h"
+#include "uam/exec.h"
+#include "uam/hart.h"
 #include "uam/isa/riscv.h"
 #include "uam/link.h"
 #include "uam/machine.h"
+#include "uam/machine_core.h"
 #include "uam/space.h"
 #include "uam/world.h"
 
@@ -65,8 +57,8 @@ static bool use_jit;   /* every machine on the JIT (else the interpreter) */
         n_checks++;                                                        \
         if (!(cond)) {                                                     \
             n_failed++;                                                    \
-            fprintf(stderr, "FAIL %s:%d (%s): ", __FILE__, __LINE__,      \
-                    use_jit ? "jit" : "interp");                           \
+            fprintf(stderr, "FAIL %s:%d (%s; b: %s): ", __FILE__, __LINE__, \
+                    use_jit ? "jit" : "interp", variant());                \
             fprintf(stderr, __VA_ARGS__);                                  \
             fputc('\n', stderr);                                           \
         }                                                                  \
@@ -135,13 +127,44 @@ static void die(const char *what)
 
 /* Machine `name` of w: one RV32 hart at 0x1000, 64 KiB of RAM, a clock of 1 GHz; asleep in
  * wfi (no interrupt enabled: it never wakes) or spinning in place. */
+/* What machine b is made of (the variants `right` runs under): harts, each on a cycle clock
+ * of its own at the root's rate or on the instruction clock, and asleep in wfi or spinning in
+ * place on a jump to itself (whose passes the run loop skips: spin.h). */
+static unsigned b_harts = 1;
+static bool     b_cycle, b_spins;
+
+static const char *variant(void)
+{
+    static char buf[64];
+    snprintf(buf, sizeof(buf), "%u hart%s, %s clock%s", b_harts, b_harts > 1 ? "s" : "",
+             b_cycle ? "cycle" : "instruction", b_spins ? ", spinning" : "");
+    return buf;
+}
+
 static uam_machine *machine(uam_world *w, const char *name, bool sleeps)
 {
+    const bool is_b = sleeps;   /* b: the variant's harts */
+    if (is_b && b_spins)
+        sleeps = false;
+    const unsigned harts = is_b ? b_harts : 1;
     uam_machine *m = uam_machine_new(w, name);
-    if (!m || !uam_machine_add_hart(m, "hart0", &uam_isa_rv32)
-        || uam_space_map_ram(uam_machine_space(m), "ram", 0, 1u << 16) != UAM_OK
-        || uam_clock_set_hz(uam_machine_clock(m), GHZ) != UAM_OK)
+    if (!m || uam_clock_set_hz(uam_machine_clock(m), GHZ) != UAM_OK
+        || uam_space_map_ram(uam_machine_space(m), "ram", 0, 1u << 16) != UAM_OK)
         die("cannot make a machine");
+    for (unsigned i = 0; i < harts; i++) {
+        char hn[16];
+        snprintf(hn, sizeof(hn), "hart%u", i);
+        uam_hart *h = uam_machine_add_hart(m, hn, &uam_isa_rv32);
+        if (!h)
+            die("cannot add a hart");
+        if (is_b && b_cycle) {
+            char cn[32];
+            snprintf(cn, sizeof(cn), "hart%u.cycles", i);
+            uam_clock *cc = uam_cycle_clock(m, cn, uam_machine_clock(m), 1, 1);
+            if (!cc || uam_hart_set_clock(h, cc) != UAM_OK)
+                die("cannot put a hart on a cycle clock");
+        }
+    }
     static const uint32_t spin[1] = { 0x0000006Fu };                   /* j . */
     static const uint32_t sleep[2] = { 0x10500073u, 0xFFDFF06Fu };     /* wfi; j .-4 */
     if (uam_space_load_bytes(uam_machine_space(m), 0x1000, sleeps ? (const void *)sleep
@@ -309,96 +332,103 @@ static void right(void)
     }
 }
 
-/* ---- what the tree does today: exact values, to be inverted by T1 ------------------------- */
-
-static void today(void)
-{
-    char buf[256];
-    /* No later timer: parked with the stop pending; the run is not ended by it. */
-    for (int first = 0; first < 2; first++) {
-        outcome o = world_of_two(false, 100000, 0, first ? UAM_WORLD_END_FIRST : UAM_WORLD_END_ALL);
-        CHECK(o.fired_at == STOP_AT && !o.ended && o.ended_by == -1 && o.reason_b == UAM_STOP_NONE
-              && o.pending_b && o.time_b == US(1.0) && o.time_a == BOUND,
-              "today, world, no later timer, %s: b parks at 1 us with its stop pending, a runs "
-              "to the bound, the run is not ended: %s", first ? "END_FIRST" : "END_ALL",
-              says(&o, buf, sizeof(buf)));
-    }
-    /* A later timer: b's clock skips to its turn's limit first. */
-    static const struct { uint64_t lat, cut; uam_world_end end; uint64_t b_at; const char *why; } cfgs[] = {
-        { 100000, 0, UAM_WORLD_END_FIRST, US(1.2), "ports 100 ns: its grant, 1.2 us" },
-        { 400000, 0, UAM_WORLD_END_FIRST, US(1.6), "ports 400 ns: its grant, 1.6 us" },
-        { 100000, 333000, UAM_WORLD_END_FIRST, US(1.199), "cut every 333 ns: its grant, 1.199 us" },
-        { 100000, 0, UAM_WORLD_END_ALL, US(1.2), "END_ALL: as END_FIRST, 1.2 us" },
-    };
-    for (unsigned k = 0; k < sizeof(cfgs) / sizeof(cfgs[0]); k++) {
-        outcome o = world_of_two(true, cfgs[k].lat, cfgs[k].cut, cfgs[k].end);
-        const bool first = cfgs[k].end == UAM_WORLD_END_FIRST;
-        CHECK(o.fired_at == STOP_AT && o.reason_b == UAM_STOP_REQUEST && o.status_b == STATUS
-              && o.time_b == cfgs[k].b_at
-              && (first ? o.ended && o.ended_by == 1 : !o.ended && o.time_a == BOUND),
-              "today, world, a later timer, %s: b stands past the stop: %s", cfgs[k].why,
-              says(&o, buf, sizeof(buf)));
-    }
-    /* A board of one. */
-    alone o = board_of_one(false, 0);
-    CHECK(o.res == UAM_STOP_DEADLOCK && o.tick == STOP_AT && o.pending && o.status == STATUS,
-          "today, board of one, no later timer: UAM_STOP_DEADLOCK (exit 125) at tick 1000, the "
-          "stop pending: reason %d at tick %llu, pending %d", (int)o.res,
-          (unsigned long long)o.tick, o.pending);
-    o = board_of_one(true, 0);
-    CHECK(o.res == UAM_STOP_REQUEST && o.tick == LATER_AT && o.status == STATUS,
-          "today, board of one, a later timer: the request seen at the later timer's tick 2000: "
-          "reason %d at tick %llu", (int)o.res, (unsigned long long)o.tick);
-    o = board_of_one(true, 1500);
-    CHECK(o.res == UAM_STOP_REQUEST && o.tick == 1500 && o.status == STATUS,
-          "today, board of one, a later timer, limit 1500: seen at the limit: reason %d at tick "
-          "%llu", (int)o.res, (unsigned long long)o.tick);
-}
-
 /* Right: where the machine is cut changes nothing, its livelock's tick included. */
 static void stall_right(void)
 {
     uam_stop_reason w1, w2;
     const uint64_t whole = stall_run(0, &w1), cut = stall_run(333, &w2);
-    CHECK(w1 == UAM_STOP_LIVELOCK && w2 == UAM_STOP_LIVELOCK && whole == cut,
-          "max_stall %u: the livelock at the same tick whole and cut every 333 ticks: %llu "
-          "(reason %d) and %llu (reason %d)", STALLS, (unsigned long long)whole, (int)w1,
+    /* (several harts on cycle clocks idle once a round of 4096 ticks in which none ran: the
+     * 50th round's idle reaches the timer at 212992; T1 made it the same when cut, before
+     * which a cut inside the idle lost the round's count and the livelock never came) */
+    const uint64_t want = b_cycle && b_harts > 1 ? 212992 : 50000;
+    CHECK(w1 == UAM_STOP_LIVELOCK && w2 == UAM_STOP_LIVELOCK && whole == want && cut == whole,
+          "max_stall %u: the livelock at tick %llu whole and cut every 333 ticks: %llu "
+          "(reason %d) and %llu (reason %d)", STALLS, (unsigned long long)want,
+          (unsigned long long)whole, (int)w1,
           (unsigned long long)cut, (int)w2);
 }
 
-/* Today: the idle counts a stall round when it stops at the run's time limit short of the
- * next timer (src/exec/run.c, idle: to_timer is decided before the skip is cut to the
- * limit), so every turn that ends in the idle counts one more: the livelock comes at tick
- * 50000 in one run (the 50th timer) and at 12654 cut every 333 ticks (38 pieces: each cut
- * and each timer a round). The
- * count is in a machine's snapshot (its exec record), so world snapshot digests at a pause
- * point differ with the cuts for a machine that idles across them (tests/threads/dtester.c,
- * the relays world). */
-static void stall_today(void)
+/* ---- a stop from a host event ------------------------------------------------------------ */
+
+typedef struct host_ev {
+    uam_machine *m;
+    uam_clock   *clock;
+    uint64_t     from;       /* stop at the first call at or past this tick */
+    uint64_t     asked_at;   /* the tick it stopped at (UINT64_MAX: not yet) */
+} host_ev;
+
+static void host_ask(host_ev *h)
 {
-    uam_stop_reason w1, w2;
-    const uint64_t whole = stall_run(0, &w1), cut = stall_run(333, &w2);
-    CHECK(w1 == UAM_STOP_LIVELOCK && w2 == UAM_STOP_LIVELOCK && whole == 50000 && cut == 12654,
-          "today, max_stall %u: the livelock at tick 50000 whole and 12654 cut every 333 ticks: "
-          "%llu (reason %d) and %llu (reason %d)", STALLS, (unsigned long long)whole, (int)w1,
-          (unsigned long long)cut, (int)w2);
+    const uint64_t now = uam_clock_now(h->clock);
+    if (h->asked_at == UINT64_MAX && now >= h->from) {
+        h->asked_at = now;
+        uam_machine_stop(h->m, STATUS);
+    }
+}
+
+static void host_poll(void *ctx) { host_ask(ctx); }
+
+static bool host_idle(void *ctx, uint64_t ticks, uint64_t *skip)
+{
+    host_ask(ctx);
+    *skip = ticks;   /* as a host that is not paced does: the idle costs nothing */
+    return true;
+}
+
+/* b alone, a timer every 1000 ticks and no stop of its own, a host bridge (uam_run_host:
+ * a poll every 16 blocks, an idle) that stops the machine at its first call at or past tick
+ * 1500: while b sleeps that is the idle at tick 2000, before it skips to the timer at 3000;
+ * while it spins, a poll, before a spin skip of up to 16 passes. Seen where it was asked.
+ * (Harts on cycle clocks, several: they wait by rounds of time, and the idle comes only at a
+ * round's end in which none ran, 4096 ticks; the stop is seen at that idle's tick.) */
+static void host_right(void)
+{
+    uam_world *w = uam_world_new();
+    uam_machine *b = machine(w, "b", true);
+    stopper *s = stopper_new(b, true);
+    s->has_stop = false;
+    s->every = 1000;
+    if (uam_world_seal(w) != UAM_OK)
+        die("cannot seal");
+    uam_machine_set_jit(b, use_jit);
+    host_ev h = { .m = b, .clock = uam_machine_clock(b), .from = 1500, .asked_at = UINT64_MAX };
+    const uam_run_host bridge = { .poll = host_poll, .poll_interval = 16, .idle = host_idle,
+                                  .ctx = &h };
+    uam_run_set_host(uam_machine_run_state(b), &bridge);
+    uam_machine_set_max_time(b, 100000);
+    const uam_stop_reason res = uam_machine_run(b, 0);
+    const uint64_t at = uam_clock_now(uam_machine_clock(b));
+    CHECK(res == UAM_STOP_REQUEST && h.asked_at != UINT64_MAX && at == h.asked_at
+          && (b_spins || (b_cycle && b_harts > 1) || at == 2000)
+          && uam_machine_stop_status(b) == STATUS,
+          "a stop from the host bridge (asked at tick %llu) seen there: reason %d at tick %llu",
+          (unsigned long long)h.asked_at, (int)res, (unsigned long long)at);
+    uam_world_free(w);
 }
 
 int main(int argc, char **argv)
 {
-    const bool pinned = argc > 1 && !strcmp(argv[1], "today");
-    if (argc > 1 && !pinned) {
-        fprintf(stderr, "usage: test_stop_wait [today]\n");
+    (void)argv;
+    if (argc > 1) {
+        fprintf(stderr, "usage: test_stop_wait\n");
         return 2;
     }
+    static const struct { unsigned harts; bool cycle, spins; } variants[] = {
+        { 1, false, false }, { 2, false, false }, { 1, true, false }, { 2, true, false },
+        { 1, false, true }, { 2, false, true }, { 1, true, true },
+    };
     for (int jit = 0; jit < 2; jit++) {   /* the same on either backend */
         use_jit = jit;
-        if (pinned)
-            today(), stall_today();
-        else
-            right(), stall_right();
+        for (unsigned v = 0; v < sizeof(variants) / sizeof(variants[0]); v++) {
+            b_harts = variants[v].harts;
+            b_cycle = variants[v].cycle;
+            b_spins = variants[v].spins;
+            right();
+            host_right();
+            if (!b_spins)   /* a spinning hart retires instructions: no stall */
+                stall_right();
+        }
     }
-    printf("test_stop_wait%s: %d/%d checks passed\n", pinned ? " today" : "",
-           n_checks - n_failed, n_checks);
+    printf("test_stop_wait: %d/%d checks passed\n", n_checks - n_failed, n_checks);
     return n_failed ? 1 : 0;
 }

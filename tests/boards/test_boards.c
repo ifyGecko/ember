@@ -30,8 +30,9 @@
  * PLIC source 1 + N; -o netN.mac=XX:XX:XX:XX:XX:XX (default 02:75:61:6d:01:0N).
  * -o stop-at=TICK places a device "stopper" whose timer stops the machine with status 5
  * at that tick of its clock (uam_machine_stop from a timer, whatever the harts do), and
- * -o stop-later=TICK gives it a second timer, armed for that tick, that does nothing: the
- * run-loop quirk's probe through uam-run (tests/unit/test_stop_wait.c, REDESIGN 21.17).
+ * -o stop-later=TICK gives it a second timer, armed for that tick, that does nothing:
+ * through uam-run, a stop asked while the harts wait (tests/unit/test_stop_wait.c; REDESIGN
+ * 21.17, fixed by step 9's T1).
  *
  * "rv32-mips-test": two harts of unlike ISAs in one machine, sharing its RAM: hart0 an
  * RV32, hart1 a big-endian MIPS32 whose architectural id is 0 too (each ISA numbers its

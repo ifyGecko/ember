@@ -286,8 +286,6 @@ typedef struct dt_spec {
     uint64_t    end;                       /* world time of the last pause point, ps */
     uint64_t    seed;
     uint64_t  (*event_time)(uint64_t *seed);   /* a world time some event happens at */
-    const char *cuts_differ;               /* today's known reason its cut runs differ (NULL:
-                                            * none): they must, in digests only, until fixed */
 } dt_spec;
 
 static uam_machine *dt_machine(dt_world *dw, uint64_t hz)
@@ -445,11 +443,10 @@ static uint64_t windows_event(uint64_t *s)
 }
 
 static const dt_spec worlds[] = {
-    { "beacons", beacons_build, fold_all, 600000000, 0x9E3779B97F4A7C15u, beacons_event, NULL },
-    { "wires", wires_build, fold_all, 600000000, 0xD1B54A32D192ED03u, wires_event, NULL },
-    { "relays", relays_build, relays_ready, 900000000, 0xA0761D6478BD642Fu, relays_event,
-      "the idle counts a turn's end as a stall round (REDESIGN 21.17's family; T1)" },
-    { "windows", windows_build, windows_ready, 500000000, 0xE7037ED1A0B428DBu, windows_event, NULL },
+    { "beacons", beacons_build, fold_all, 600000000, 0x9E3779B97F4A7C15u, beacons_event },
+    { "wires", wires_build, fold_all, 600000000, 0xD1B54A32D192ED03u, wires_event },
+    { "relays", relays_build, relays_ready, 900000000, 0xA0761D6478BD642Fu, relays_event },
+    { "windows", windows_build, windows_ready, 500000000, 0xE7037ED1A0B428DBu, windows_event },
 };
 
 /* ---- records ------------------------------------------------------------------------------- */
@@ -613,9 +610,8 @@ static void dt_run(const dt_spec *spec, route r, bool restored, dt_record *rec)
     free(bounds);
 }
 
-/* Equal records, or the first difference into why; `orders` compares the event orders
- * only, not the digests. */
-static bool dt_equal(const dt_record *a, const dt_record *b, bool orders, char *why, size_t n)
+/* Equal records, or the first difference into why. */
+static bool dt_equal(const dt_record *a, const dt_record *b, char *why, size_t n)
 {
     for (unsigned p = 0; p < a->k; p++) {
         const dt_point *x = &a->pt[p], *y = &b->pt[p];
@@ -625,7 +621,7 @@ static bool dt_equal(const dt_record *a, const dt_record *b, bool orders, char *
             return false;
         }
         for (unsigned i = 0; i < a->n; i++)
-            if ((!orders && x->mdigest[i] != y->mdigest[i]) || x->events[i] != y->events[i]
+            if (x->mdigest[i] != y->mdigest[i] || x->events[i] != y->events[i]
                 || x->order[i] != y->order[i]) {
                 snprintf(why, n, "pause point %u (%llu ps): machine m%u first differs: digest "
                          "%016llx not %016llx, %llu events not %llu, order %016llx not %016llx",
@@ -635,7 +631,7 @@ static bool dt_equal(const dt_record *a, const dt_record *b, bool orders, char *
                          (unsigned long long)x->order[i]);
                 return false;
             }
-        if (!orders && x->digest != y->digest) {
+        if (x->digest != y->digest) {
             snprintf(why, n, "pause point %u (%llu ps): the world's digest %016llx not %016llx "
                      "(every machine's equal: the world's own state)", p,
                      (unsigned long long)x->time, (unsigned long long)y->digest,
@@ -691,22 +687,7 @@ static int check(void)
         for (unsigned k = 0; k < sizeof(runs) / sizeof(runs[0]); k++) {
             char why[400];
             dt_run(&worlds[w], runs[k].r, runs[k].restored, &got);
-            const bool known = worlds[w].cuts_differ && runs[k].r != R_WHOLE;
-            bool same = dt_equal(&ref, &got, false, why, sizeof(why));
-            if (known && same) {   /* fixed: the exception goes */
-                printf("dtester: %s, %s run: equal to the reference now: drop the known "
-                       "difference (%s)\n", worlds[w].name, runs[k].name, worlds[w].cuts_differ);
-                ok = false;
-            } else if (known) {    /* differs as known: in digests only, the event orders equal */
-                char why2[400];
-                if (!dt_equal(&ref, &got, true, why2, sizeof(why2))) {
-                    printf("dtester: %s, %s run: %s\n", worlds[w].name, runs[k].name, why2);
-                    ok = false;
-                } else {
-                    printf("dtester: %s, %s run: differs as known, %s: %s\n", worlds[w].name,
-                           runs[k].name, worlds[w].cuts_differ, why);
-                }
-            } else if (!same) {
+            if (!dt_equal(&ref, &got, why, sizeof(why))) {
                 printf("dtester: %s, %s run: %s\n", worlds[w].name, runs[k].name, why);
                 ok = false;
             }
