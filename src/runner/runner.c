@@ -44,6 +44,7 @@
 #include "uam/rules.h"
 #include "uam/runner.h"
 
+#include "prefix.h"
 #include "trace.h"
 #include "uam/snapshot.h"
 #include "uam/uninit.h"
@@ -56,8 +57,23 @@
 typedef struct pc_list {
     uint64_t *pc;
     char    (*hart)[UAM_NAME_MAX];
+    char    (*mach)[UAM_NAME_MAX];   /* the machine it names ("": none) */
     unsigned  n, cap;
 } pc_list;
+
+/* The machine an option names: by its item machine=NAME, else by the machine part of its
+ * hart= or space= (MACHINE/NAME); "" when none. On a board of several machines an option
+ * that acts in a machine must name one; on a board of one, machine= must name its one. */
+typedef struct opt_mach {
+    char name[UAM_NAME_MAX];
+    bool item;   /* machine= was given */
+} opt_mach;
+
+/* Every machine an option named, for the check once the board is built. */
+typedef struct mach_ref {
+    const char *opt;
+    opt_mach    m;
+} mach_ref;
 
 /*
  * A pc option's value: a number, or SYM[+OFF] (an ELF symbol of the image, resolved once
@@ -69,6 +85,7 @@ typedef struct sym_ref {
     uint64_t   *dst;
     struct pc_list *list;
     unsigned    idx;
+    char        mach[UAM_NAME_MAX];   /* a world of several machines: whose image */
 } sym_ref;
 
 typedef struct sym_refs {
@@ -78,7 +95,7 @@ typedef struct sym_refs {
 
 /* A number (the whole of arg) in *out, or a symbol reference noted in refs. false: neither. */
 static bool pc_arg(sym_refs *refs, const char *opt, const char *arg, uint64_t *out,
-                   struct pc_list *list, unsigned idx)
+                   struct pc_list *list, unsigned idx, const char *mach)
 {
     char *end;
     if (arg[0] >= '0' && arg[0] <= '9') {
@@ -95,18 +112,27 @@ static bool pc_arg(sym_refs *refs, const char *opt, const char *arg, uint64_t *o
         refs->r = nr;
         refs->cap = ncap;
     }
-    refs->r[refs->n++] = (sym_ref){ .opt = opt, .text = arg, .dst = out, .list = list, .idx = idx };
+    refs->r[refs->n] = (sym_ref){ .opt = opt, .text = arg, .dst = out, .list = list, .idx = idx };
+    snprintf(refs->r[refs->n++].mach, sizeof(refs->r[0].mach), "%s", mach ? mach : "");
     *out = 0;
     return true;
 }
 
-/* Resolve the symbol references against the image. false: reported. */
-static bool resolve_syms(const sym_refs *refs, const char *image)
+/* Resolve the symbol references against the image (images != NULL, a world of several
+ * machines: each against the image named after its machine, --image MACHINE=PATH). false:
+ * reported. */
+static bool resolve_syms(const sym_refs *refs, const char *image, const uam_board_config *images)
 {
     for (unsigned i = 0; i < refs->n; i++) {
         const sym_ref *r = &refs->r[i];
+        if (images)
+            image = r->mach[0] ? uam_board_config_image(images, r->mach) : NULL;
         if (!image) {
-            fprintf(stderr, "uam-run: --%s %s: a symbol needs an ELF image\n", r->opt, r->text);
+            if (images)
+                fprintf(stderr, "uam-run: --%s %s: a symbol needs the ELF image of its machine "
+                        "(--image %s=PATH)\n", r->opt, r->text, r->mach[0] ? r->mach : "MACHINE");
+            else
+                fprintf(stderr, "uam-run: --%s %s: a symbol needs an ELF image\n", r->opt, r->text);
             return false;
         }
         char name[256];
@@ -166,6 +192,7 @@ static uint64_t fp_file(uint64_t h, const char *path)
 typedef struct rule_arg {
     const char *text;   /* --on: the rule; --on-file: the path */
     bool        file;
+    opt_mach    m;      /* the machine whose rules it is */
 } rule_arg;
 
 static uint64_t fuzz_fingerprint(int argc, char **argv, const char *image,
@@ -224,7 +251,7 @@ static bool write_key(const char *path, uint64_t key)
     return ok && rename(tmp, path) == 0;
 }
 
-static bool pc_list_add(pc_list *l, uint64_t pc, const char *hart)
+static bool pc_list_add(pc_list *l, uint64_t pc, const char *hart, const char *mach)
 {
     if (l->n == l->cap) {
         unsigned ncap = l->cap ? l->cap * 2 : 16;
@@ -232,12 +259,16 @@ static bool pc_list_add(pc_list *l, uint64_t pc, const char *hart)
         if (np)
             l->pc = np;
         char (*nh)[UAM_NAME_MAX] = np ? realloc(l->hart, sizeof(*nh) * ncap) : NULL;
-        if (!nh)
+        if (nh)
+            l->hart = nh;
+        char (*nm)[UAM_NAME_MAX] = nh ? realloc(l->mach, sizeof(*nm) * ncap) : NULL;
+        if (!nm)
             return false;
-        l->hart = nh;
+        l->mach = nm;
         l->cap = ncap;
     }
     snprintf(l->hart[l->n], sizeof(l->hart[0]), "%s", hart);
+    snprintf(l->mach[l->n], sizeof(l->mach[0]), "%s", mach);
     l->pc[l->n++] = pc;
     return true;
 }
@@ -258,11 +289,121 @@ static void free_kept(void)
     g_nkept = g_capkept = 0;
 }
 
+static mach_ref *g_machs;
+static unsigned g_nmachs, g_capmachs;
+
+static void free_machs(void)
+{
+    free(g_machs);
+    g_machs = NULL;
+    g_nmachs = g_capmachs = 0;
+}
+
+/* ---- machine= and the machine part of a name (REDESIGN 21.5) --------------------------- */
+
+static bool note_mach(const char *opt, const opt_mach *om)
+{
+    if (g_nmachs == g_capmachs) {
+        const unsigned ncap = g_capmachs ? 2 * g_capmachs : 32;
+        mach_ref *n = realloc(g_machs, sizeof(*n) * ncap);
+        if (!n) {
+            fprintf(stderr, "uam-run: out of memory\n");
+            return false;
+        }
+        g_machs = n;
+        g_capmachs = ncap;
+    }
+    g_machs[g_nmachs++] = (mach_ref){ .opt = opt, .m = *om };
+    return true;
+}
+
+/* Take the items "machine=NAME" out of the comma list `list`, in place (the list is left
+ * as it was, byte for byte, when it has none). false after saying why: two, or an empty or
+ * too long NAME. */
+static bool strip_machine(char *list, opt_mach *om, const char *opt, const char *arg)
+{
+    char *out = list, *p = list;
+    bool found = false, first = true;
+    while (true) {
+        char *end = strchr(p, ',');
+        size_t len = end ? (size_t)(end - p) : strlen(p);
+        const char *q = p;
+        while (*q == ' ' || *q == '\t')
+            q++;
+        if (!strncmp(q, "machine=", 8)) {
+            const char *v = q + 8;
+            size_t vl = len - (size_t)(v - p);
+            while (vl && (v[vl - 1] == ' ' || v[vl - 1] == '\t'))
+                vl--;
+            if (found || !vl || vl >= sizeof(om->name)) {
+                fprintf(stderr, "uam-run: bad --%s '%s': %s\n", opt, arg,
+                        found ? "machine= given twice" : "machine= wants a machine's name");
+                return false;
+            }
+            memcpy(om->name, v, vl);
+            om->name[vl] = 0;
+            om->item = found = true;
+        } else {
+            if (!first)
+                *out++ = ',';
+            memmove(out, p, len);
+            out += len;
+            first = false;
+        }
+        if (!end)
+            break;
+        p = end + 1;
+    }
+    if (found)
+        *out = 0;
+    return true;
+}
+
+/* The machine part of a name ("a/hart0": a) into buf ("" none). */
+static void name_machine(const char *name, char *buf, size_t n)
+{
+    const char *slash = strchr(name, '/');
+    snprintf(buf, n, "%.*s", slash ? (int)(slash - name) : 0, name);
+}
+
+/* om->name from machine=, the hart= and the space= (selectors in sel, NULL: none), which
+ * must agree; the result noted for the check. false after saying why. */
+static bool mach_of(const char *opt, const char *arg, const uam_name_sel *sel, opt_mach *om)
+{
+    char h[UAM_NAME_MAX] = "", sp[UAM_NAME_MAX] = "";
+    if (sel) {
+        name_machine(sel->hart, h, sizeof(h));
+        name_machine(sel->space, sp, sizeof(sp));
+    }
+    const char *c[3] = { om->name, h, sp };
+    const char *pick = "";
+    for (unsigned i = 0; i < 3; i++) {
+        if (!c[i][0])
+            continue;
+        if (pick[0] && strcmp(pick, c[i])) {
+            fprintf(stderr, "uam-run: bad --%s '%s': it names two machines, %s and %s\n", opt,
+                    arg, pick, c[i]);
+            return false;
+        }
+        pick = c[i];
+    }
+    if (pick != om->name)
+        snprintf(om->name, sizeof(om->name), "%s", pick);
+    return note_mach(opt, om);
+}
+
 /* `arg` without the hart= and space= items `allow` takes, which go to *sel: a copy kept
  * for the run. NULL after saying why. */
+static char *take_sel_m(const char *opt, const char *arg, unsigned allow, uam_name_sel *sel,
+                        opt_mach *om);
 static char *take_sel(const char *opt, const char *arg, unsigned allow, uam_name_sel *sel)
 {
-    char err[300];
+    return take_sel_m(opt, arg, allow, sel, NULL);
+}
+
+/* A copy of arg kept for the run. NULL after saying why. */
+static char *keep(const char *arg)
+{
     char *copy = strdup(arg ? arg : "");
     if (copy && g_nkept == g_capkept) {
         const unsigned ncap = g_capkept ? 2 * g_capkept : 32;
@@ -278,10 +419,31 @@ static char *take_sel(const char *opt, const char *arg, unsigned allow, uam_name
         return NULL;
     }
     g_kept[g_nkept++] = copy;
+    return copy;
+}
+
+/* take_sel, and with om the item machine= too, and the machine the option names (mach_of). */
+static char *take_sel_m(const char *opt, const char *arg, unsigned allow, uam_name_sel *sel,
+                        opt_mach *om)
+{
+    char err[300];
+    uam_name_sel unused;
+    if (!sel)
+        sel = &unused;
+    char *copy = keep(arg);
+    if (!copy)
+        return NULL;
+    if (om) {
+        *om = (opt_mach){ { 0 }, false };
+        if (!strip_machine(copy, om, opt, arg))
+            return NULL;
+    }
     if (!uam_name_take(copy, allow, sel, err, sizeof(err))) {
         fprintf(stderr, "uam-run: bad --%s '%s': %s\n", opt, arg, err);
         return NULL;
     }
+    if (om && !mach_of(opt, arg, sel, om))
+        return NULL;
     return copy;
 }
 
@@ -462,6 +624,9 @@ static void usage(FILE *out)
         "                          starts (after --load-snapshot: from the snapshot; 0 = unlimited)\n"
         "      --max-ticks N       stop after N ticks of virtual time from where the run starts,\n"
         "                          idle time included (0 = unlimited; exit 124 like --max-insns)\n"
+        "      --max-time TIME     stop after TIME of virtual time (a number with ps, ns, us,\n"
+        "                          ms or s) from where the run starts (exit 124); on a board of\n"
+        "                          several machines, of world time\n"
         "      --max-stall N       after N consecutive timer events with no instruction\n"
         "                          retired (e.g. WAIT whose interrupt is not wired), wait\n"
         "                          for console/network input instead of skipping time; with\n"
@@ -519,6 +684,13 @@ static void usage(FILE *out)
         "  an address the machine's first space (a virtual one as the first hart that\n"
         "  executes there maps it); space= without hart= translates through the space's\n"
         "  first hart. A name that is not there is an error that lists the names.\n"
+        "  A board of several machines (a world) runs them in exact time and ends at the\n"
+        "  first that stops (its exit status, its closing line last). An option that acts\n"
+        "  in a machine names it: machine=NAME as a last ,item (or MACHINE/NAME in hart=\n"
+        "  or space=); --image MACHINE=PATH, --console MACHINE/SPEC, --nic MACHINE/PORT=SPEC,\n"
+        "  -o MACHINE/KEY=VALUE. --quantum, --caches and --map without one: every machine.\n"
+        "  -n, --max-ticks (--max-time instead), IMAGE, --raw-base, --entry, --link*, the\n"
+        "  fuzz and coverage options, --gdb and --monitor* are not taken there (docs/link.md)\n"
         "  -t, --trace LIST        comma list (all off by default; repeatable) of:\n"
         "                          blocks  every block executed (also with --jit, which does\n"
         "                                  not chain blocks while tracing)\n"
@@ -859,6 +1031,7 @@ static bool split_kv(char *s, const char **k, const char **v)
  * are safe from a signal handler (machine.h). */
 static uam_machine *volatile g_machine;
 static uam_fuzz *volatile g_fuzz;
+static uam_world *volatile g_world;   /* a world of several machines (run_world) */
 
 static void on_signal(int sig)
 {
@@ -867,6 +1040,8 @@ static void on_signal(int sig)
         uam_fuzz_abort(g_fuzz);
     else if (g_machine)
         uam_machine_stop(g_machine, 130);
+    else if (g_world)
+        uam_world_stop(g_world, 130);
 }
 
 static void on_console_quit(void *ctx)
@@ -897,6 +1072,7 @@ static bool isa_reg(const uam_isa *isa, const char *name, unsigned *r)
  * processor of ISA isa, by number (UINT_MAX: isa has no such register). */
 #define LOG_PC_REGS 16
 typedef struct log_pc_ctx {
+    const char    *mach;   /* a world of several machines: the machine's name (NULL: none) */
     uint64_t       hits;
     unsigned       n_regs;
     const uam_isa *isa;
@@ -909,7 +1085,10 @@ static uam_hook_action log_pc_hook(void *ctx, uam_cpu *cpu, uint64_t pc)
     log_pc_ctx *l = ctx;
     char tag[UAM_NAME_MAX + 4];
     l->hits++;
-    fprintf(stderr, "uam-run: pc 0x%llx reached (hit %llu, icount %llu%s)", (unsigned long long)pc,
+    if (l->mach)
+        fprintf(stderr, "uam-run: %s: ", l->mach);
+    fprintf(stderr, l->mach ? "pc 0x%llx reached (hit %llu, icount %llu%s)"
+                            : "uam-run: pc 0x%llx reached (hit %llu, icount %llu%s)", (unsigned long long)pc,
             (unsigned long long)l->hits, (unsigned long long)cpu->icount, cpu_tag(cpu, tag, sizeof(tag)));
     if (l->n_regs)
         uam_cpu_fp_fold(cpu);   /* the float status as the guest reads it */
@@ -1220,9 +1399,11 @@ static uam_hook_action snapshot_at_hook(void *ctx, uam_cpu *cpu, uint64_t pc)
 
 static uam_hook_action break_hook(void *ctx, uam_cpu *cpu, uint64_t pc)
 {
-    (void)ctx;
     char tag[UAM_NAME_MAX + 4];
-    fprintf(stderr, "uam-run: breakpoint at 0x%llx (icount %llu%s)\n", (unsigned long long)pc,
+    if (ctx)   /* a world of several machines: the machine's name */
+        fprintf(stderr, "uam-run: %s: ", (const char *)ctx);
+    fprintf(stderr, ctx ? "breakpoint at 0x%llx (icount %llu%s)\n"
+                        : "uam-run: breakpoint at 0x%llx (icount %llu%s)\n", (unsigned long long)pc,
             (unsigned long long)cpu->icount, cpu_tag(cpu, tag, sizeof(tag)));
     return UAM_HOOK_STOP;
 }
@@ -1603,6 +1784,693 @@ static char *gdb_monitor_cmd(void *ctx, const char *cmd)
     return out;
 }
 
+/* ---- a board of several machines ----------------------------------------------------- */
+
+/* What the options give each machine of a world of several, as given (run_world). */
+typedef struct mach_trace {
+    unsigned     exec, rt;   /* the executor's and the runner's trace flags */
+    uam_name_sel sel;
+    opt_mach     m;
+} mach_trace;
+typedef struct mach_history {
+    uint32_t     n;
+    uam_name_sel sel;
+    opt_mach     m;
+} mach_history;
+typedef struct mach_quantum {
+    uint32_t quantum;
+    opt_mach m;
+} mach_quantum;
+typedef struct mach_caches {
+    uam_hart_caches caches;
+    opt_mach        m;
+} mach_caches;
+typedef struct mach_console {
+    const char  *spec;
+    opt_mach     m;
+    uam_chardev *cd;
+} mach_console;
+
+typedef struct world_opts {
+    mach_trace   traces[MAX_LIST];
+    mach_history hist[MAX_LIST];
+    mach_quantum quant[MAX_LIST];
+    mach_caches  caches[MAX_LIST];
+    mach_console cons[MAX_LIST];
+    unsigned     n_traces, n_hist, n_quant, n_caches, n_cons;
+    opt_mach     guard_mach[MAX_LIST], mem_mach[MAX_LIST], mmio_mach[UAM_MAX_MMIO_RULES];
+    const char  *uncarried[MAX_LIST];   /* options a world of several does not take */
+    unsigned     n_uncarried;
+    bool         console_plain;          /* a --console SPEC with no machine part */
+    bool         have_image;             /* the IMAGE operand */
+    uint64_t     max_time_ps;            /* --max-time (0: none) */
+
+    /* The rest of the run's options, as run_main parsed them. */
+    const char             *board_name;
+    const uam_board_config *cfg;
+    const rule_arg         *rule_args;
+    unsigned                n_rule_args;
+    const sym_refs         *syms;
+    const pc_list          *log_pcs, *break_pcs;
+    char *const            *log_pc_regs_text;
+    const char *const      *guard_texts;
+    const uam_guard_action *guard_dflt;
+    const uam_name_sel     *guard_sel;
+    unsigned                n_guards;
+    const mem_dump         *mem_dumps;
+    const uam_name_sel     *mem_sel;
+    unsigned                n_mem_dumps;
+    const uam_mmio_rule    *mmio_rules;
+    const uam_name_sel     *mmio_sel;
+    size_t                  n_mmio_rules;
+    uint64_t                trace_lo, trace_hi, trace_after, mmio_lo, mmio_hi;
+    bool                    trace_after_rel;
+    FILE                   *trace_fp;
+    bool                    verify, optimize, chain, use_jit, stats, dump, state_digest;
+    bool                    show_map;
+    unsigned                block_insns;
+    uint64_t                max_stall;
+    const uam_name_sel     *map_sel;
+    const opt_mach         *map_mach;
+    const char             *load_snap, *save_snap;
+
+    /* What run_world made that outlives the world (world_done frees it after). */
+    struct wmach           *wm;
+    unsigned                nm;
+    log_pc_ctx             *hits;
+} world_opts;
+
+/* ---- run_world: a board of several machines (REDESIGN 21.6) -------------------------- */
+
+/* Each machine's part of the run. */
+typedef struct wmach {
+    uam_machine    *m;
+    const char     *name;
+    uam_chardev    *console;   /* --console NAME/SPEC (NULL: none) */
+    FILE           *log;       /* its traces and logs: "NAME: " before each line, to
+                                * --trace-file, else stderr */
+    FILE           *err;       /* its lines on stderr (-d, history): "NAME: " before each */
+    rtrace         *rt;
+    uam_instrument *rules;
+    bool            history;
+} wmach;
+
+/* The machines of w as a list ("a, b"). */
+static void machine_list(uam_world *w, char *buf, size_t n)
+{
+    size_t at = 0;
+    buf[0] = 0;
+    for (unsigned i = 0; i < uam_world_nmachines(w) && at < n; i++)
+        at += (size_t)snprintf(buf + at, n - at, "%s%s", i ? ", " : "",
+                               uam_machine_name(uam_world_machine(w, i)));
+}
+
+static uam_machine *machine_named(uam_world *w, const char *name)
+{
+    for (unsigned i = 0; i < uam_world_nmachines(w); i++)
+        if (!strcmp(uam_machine_name(uam_world_machine(w, i)), name))
+            return uam_world_machine(w, i);
+    return NULL;
+}
+
+/* The options that may leave the machine out on a board of several: then every machine. */
+static bool every_machine_opt(const char *opt)
+{
+    return !strcmp(opt, "quantum") || !strcmp(opt, "caches") || !strcmp(opt, "map");
+}
+
+/* The machines the options named against the board built: on a board of several, a
+ * machine of it, named wherever an option acts in a machine; on a board of one, machine=
+ * names its one (a MACHINE/NAME is the resolver's to check, as before). false after
+ * saying why. */
+static bool check_machines(uam_world *w, const char *board)
+{
+    char list[512];
+    machine_list(w, list, sizeof(list));
+    const bool several = uam_world_nmachines(w) > 1;
+    for (unsigned i = 0; i < g_nmachs; i++) {
+        const mach_ref *r = &g_machs[i];
+        if (!several && !strcmp(r->opt, "console")) {
+            fprintf(stderr, "uam-run: --console %s/SPEC: board '%s' has one machine (--console "
+                    "SPEC)\n", r->m.name, board);
+            return false;
+        }
+        if (r->m.name[0] && (several || r->m.item)
+            && (several ? !machine_named(w, r->m.name)
+                        : strcmp(r->m.name, uam_machine_name(uam_world_machine(w, 0))))) {
+            fprintf(stderr, "uam-run: --%s: board '%s' has no machine '%s' (its machines: %s)\n",
+                    r->opt, board, r->m.name, list);
+            return false;
+        }
+        if (several && !r->m.name[0] && !every_machine_opt(r->opt)) {
+            fprintf(stderr, "uam-run: --%s: board '%s' has several machines: name one "
+                    "(machine=NAME, or MACHINE/NAME in hart= or space=; its machines: %s)\n",
+                    r->opt, board, list);
+            return false;
+        }
+    }
+    return true;
+}
+
+/* An option given for machine `om` (none: every machine) applies to machine `name`. */
+static bool for_machine(const opt_mach *om, const char *name)
+{
+    return !om->name[0] || !strcmp(om->name, name);
+}
+
+/* The exit status of a machine stopped for `why` with `status` (uam-run's, as for a board
+ * of one). */
+static int stop_rc(uam_stop_reason why, int64_t status)
+{
+    switch (why) {
+    case UAM_STOP_REQUEST:
+    case UAM_STOP_HALT:
+        return status == 0 ? 0 : status == 130 ? 130 : status > 0 && status < 124 ? (int)status : 1;
+    case UAM_STOP_INSN_LIMIT:
+    case UAM_STOP_TIME_LIMIT: return 124;
+    case UAM_STOP_DEADLOCK:   return 125;
+    case UAM_STOP_LIVELOCK:   return 128;
+    case UAM_STOP_DEBUG:
+    case UAM_STOP_HOOK:       return 127;
+    case UAM_STOP_GUARD:      return 129;
+    case UAM_STOP_UNMAPPED:   return 131;
+    default:                  return 126;
+    }
+}
+
+/* The world's unit in Hz: its hub's (a machine's node's), else the picosecond. */
+static uint64_t world_unit_hz(uam_world *w)
+{
+    for (unsigned i = 0; i < uam_world_nmachines(w); i++) {
+        const uam_link_node *n = uam_machine_link_node(uam_world_machine(w, i));
+        if (n && uam_link_node_unit_hz(n))
+            return uam_link_node_unit_hz(n);
+    }
+    return UAM_LINK_UNIT_HZ;
+}
+
+/* What run_world made that the world used: freed after the world. */
+static void world_done(world_opts *o)
+{
+    for (unsigned i = 0; o->wm && i < o->nm; i++) {
+        if (o->wm[i].log)
+            fclose(o->wm[i].log);
+        if (o->wm[i].err)
+            fclose(o->wm[i].err);
+        free(o->wm[i].rt);
+    }
+    free(o->wm);
+    free(o->hits);
+    o->wm = NULL;
+    o->hits = NULL;
+}
+
+/*
+ * Run the sealed-to-be world w of several machines (the board built, its options read): the
+ * runner's options each in the machine it names, the world run by its runner in exact time
+ * to the first machine that stops (UAM_WORLD_END_FIRST), or to --max-time. The exit status
+ * is that machine's, as a board of one's; the closing lines name each machine.
+ */
+static int run_world(world_opts *o, uam_world *w, uam_host *host)
+{
+    const char *board = o->board_name;
+    char list[512];
+    machine_list(w, list, sizeof(list));
+    if (o->n_uncarried || o->console_plain || o->have_image) {
+        const char *what = o->n_uncarried ? o->uncarried[0]
+                         : o->console_plain ? "console SPEC" : NULL;
+        if (what)
+            fprintf(stderr, "uam-run: --%s: not on a board of several machines (board '%s': "
+                    "%s)%s\n", what, board, list,
+                    !strcmp(what, "console SPEC") ? "; --console MACHINE/SPEC"
+                    : !strcmp(what, "max-insns") || !strcmp(what, "max-ticks") ? "; --max-time TIME"
+                    : "");
+        else
+            fprintf(stderr, "uam-run: an IMAGE operand: board '%s' has several machines (%s); "
+                    "--image MACHINE=PATH\n", board, list);
+        return 2;
+    }
+    if (!check_machines(w, board))
+        return 2;
+    const unsigned nm = uam_world_nmachines(w);
+    o->nm = nm;
+    o->wm = calloc(nm, sizeof(*o->wm));
+    o->hits = calloc(o->log_pcs->n ? o->log_pcs->n : 1, sizeof(*o->hits));
+    if (!o->wm || !o->hits) {
+        fprintf(stderr, "uam-run: out of memory\n");
+        return 2;
+    }
+    uam_status st;
+    for (unsigned k = 0; k < nm; k++) {
+        wmach *x = &o->wm[k];
+        x->m = uam_world_machine(w, k);
+        x->name = uam_machine_name(x->m);
+        char prefix[UAM_NAME_MAX + 4];
+        snprintf(prefix, sizeof(prefix), "%s: ", x->name);
+        x->log = prefix_open(o->trace_fp ? o->trace_fp : stderr, prefix);
+        x->err = prefix_open(stderr, prefix);
+        x->rt = calloc(1, sizeof(*x->rt));
+        if (!x->log || !x->err || !x->rt) {
+            fprintf(stderr, "uam-run: out of memory\n");
+            return 2;
+        }
+        for (unsigned i = 0; i < MAX_LIST && i < o->n_cons; i++)
+            if (!strcmp(o->cons[i].m.name, x->name))
+                x->console = o->cons[i].cd;
+        uam_machine *m = x->m;
+        /* --mmio-rule, --caches, --quantum: before sealing, each in its machine */
+        uam_space *spaces[UAM_MAX_MMIO_RULES];
+        uam_mmio_rule rules[UAM_MAX_MMIO_RULES];
+        size_t n = 0;
+        for (size_t i = 0; i < o->n_mmio_rules; i++) {
+            uam_name_where wh;
+            if (strcmp(o->mmio_mach[i].name, x->name))
+                continue;
+            if (!where_of(m, "mmio-rule", &o->mmio_sel[i], &wh))
+                return 2;
+            spaces[n] = wh.space == uam_machine_space(m) ? NULL : wh.space;
+            rules[n++] = o->mmio_rules[i];
+        }
+        if (n && (st = uam_board_add_mmio_rules(m, spaces, rules, n, NULL)) != UAM_OK) {
+            fprintf(stderr, "uam-run: --mmio-rule: %s\n", uam_status_str(st));
+            return 2;
+        }
+        uam_hart_caches caches = UAM_CACHES_FLUSHED;
+        for (unsigned i = 0; i < o->n_caches; i++)
+            if (for_machine(&o->caches[i].m, x->name))
+                caches = o->caches[i].caches;
+        for (unsigned i = 0; caches != UAM_CACHES_FLUSHED && i < uam_machine_nharts(m); i++)
+            if ((st = uam_hart_set_caches(uam_machine_hart(m, i), caches)) != UAM_OK) {
+                fprintf(stderr, "uam-run: --caches: %s\n", uam_status_str(st));
+                return 2;
+            }
+        for (unsigned i = 0; i < o->n_quant; i++)
+            if (for_machine(&o->quant[i].m, x->name) && o->quant[i].quantum)
+                uam_machine_set_quantum(m, o->quant[i].quantum);
+    }
+    if ((st = uam_world_seal(w)) != UAM_OK) {
+        fprintf(stderr, "uam-run: board '%s': sealing its world failed: %s\n", board,
+                uam_status_str(st));
+        return 2;
+    }
+    for (size_t i = 0; i < o->cfg->n_netdevs; i++)
+        if (!o->cfg->netdevs[i].nd->receive)
+            fprintf(stderr, "uam-run: board '%s' has no network port '%s'; --nic %s=... is unused\n",
+                    board, o->cfg->netdevs[i].name, o->cfg->netdevs[i].name);
+    for (unsigned k = 0; o->show_map && k < nm; k++) {
+        wmach *x = &o->wm[k];
+        if (!for_machine(o->map_mach, x->name))
+            continue;
+        if (o->map_sel->space[0]) {
+            uam_name_where wh;
+            if (!where_of(x->m, "map", o->map_sel, &wh))
+                return 2;
+            fprintf(stderr, "bus map of '%s', machine %s, space %s:\n", board, x->name,
+                    uam_brick_name(uam_space_brick(wh.space)));
+            uam_space_dump_map(wh.space, stderr);
+        } else {
+            fprintf(stderr, "bus map of '%s', machine %s:\n", board, x->name);
+            uam_machine_dump_map(x->m, stderr);
+        }
+    }
+    if (!resolve_syms(o->syms, NULL, o->cfg))
+        return 2;
+    /* The --on rules, each machine's set before a snapshot is loaded (it may hold counts). */
+    for (unsigned k = 0; k < nm; k++) {
+        wmach *x = &o->wm[k];
+        const char *image = uam_board_config_image(o->cfg, x->name);
+        char rerr[768];
+        for (unsigned i = 0; i < o->n_rule_args; i++) {
+            const rule_arg *ra = &o->rule_args[i];
+            if (strcmp(ra->m.name, x->name))
+                continue;
+            if (!x->rules) {
+                if (!(x->rules = uam_rules_create(x->m, "run", NULL))) {
+                    fprintf(stderr, "uam-run: out of memory\n");
+                    return 2;
+                }
+                uam_rules_arm_later(x->rules);
+                if (image)
+                    uam_rules_set_symbols(x->rules, rule_symbol, (void *)image);
+            }
+            if (ra->file ? uam_rules_add_file(x->rules, ra->text, rerr, sizeof(rerr)) != UAM_OK
+                         : uam_rules_add(x->rules, ra->text, rerr, sizeof(rerr)) < 0) {
+                fprintf(stderr, ra->file ? "uam-run: --on-file: %s: %s\n"
+                                         : "uam-run: bad --on '%s': %s\n",
+                        ra->file ? x->name : ra->text, rerr);
+                return 2;
+            }
+        }
+    }
+    if (o->load_snap) {
+        if ((st = uam_world_load_snapshot(w, o->load_snap)) != UAM_OK) {
+            fprintf(stderr, "uam-run: cannot resume the world from snapshot %s: %s\n",
+                    o->load_snap, uam_status_str(st));
+            return 2;
+        }
+        fprintf(stderr, "uam-run: resumed the world from %s at world time %llu\n", o->load_snap,
+                (unsigned long long)uam_world_time(w));
+    }
+    unsigned hit = 0;
+    for (unsigned k = 0; k < nm; k++) {
+        wmach *x = &o->wm[k];
+        uam_machine *m = x->m;
+        for (unsigned i = 0; i < uam_machine_ncpus(m); i++)
+            uam_hart_set_trace_out(uam_machine_hart(m, i), x->log);
+        uam_machine_set_guard_log(m, x->log);
+        if (x->rules)
+            uam_rules_set_log(x->rules, x->log);
+        for (unsigned i = 0; i < o->n_hist; i++) {
+            const mach_history *h = &o->hist[i];
+            uam_name_where at;
+            if (strcmp(h->m.name, x->name))
+                continue;
+            if (!where_of(m, "history", &h->sel, &at))
+                return 2;
+            if (!uam_history_create(m, "history", hart_target(&at), h->n)) {
+                fprintf(stderr, "uam-run: cannot keep --history %u\n", (unsigned)h->n);
+                return 2;
+            }
+            x->history = true;
+            break;   /* one per machine */
+        }
+        /* -t: the flags of every -t naming the machine, the selectors of the last */
+        unsigned exec = 0;
+        const uam_name_sel *sel = NULL;
+        rtrace *rt = x->rt;
+        for (unsigned i = 0; i < o->n_traces; i++)
+            if (!strcmp(o->traces[i].m.name, x->name)) {
+                exec |= o->traces[i].exec;
+                rt->flags |= o->traces[i].rt;
+                sel = &o->traces[i].sel;
+            }
+        rt->mmio_lo = o->mmio_lo;
+        rt->mmio_hi = o->mmio_hi;
+        if (rt->mmio_hi && !(rt->flags & (RT_MMIO | RT_MMIO_SUM)))
+            rt->flags |= RT_MMIO;
+        uint64_t after = o->trace_after;
+        if (o->trace_after_rel)
+            after += uam_hart_icount(uam_machine_default_hart(m));
+        uam_name_where trace_at = { 0 };
+        static const uam_name_sel none;
+        if (!where_of(m, "trace", sel ? sel : &none, &trace_at))
+            return 2;
+        rt->only_space = sel && sel->space[0] ? trace_at.space : NULL;
+        uam_instrument *et = exec ? uam_trace_create(m, "trace", hart_target(&trace_at), exec) : NULL;
+        if (et)
+            uam_trace_set_range(et, o->trace_lo, o->trace_hi, after);
+        rt->after = (o->trace_after || o->trace_after_rel) ? after : 0;
+        if ((exec && !et) || !rtrace_place(rt, m, x->console, x->log)) {
+            fprintf(stderr, "uam-run: cannot place the --trace (logged above)\n");
+            return 2;
+        }
+        if ((rt->flags & RT_LINK) && uam_machine_link_node(m))
+            uam_link_node_set_tap(uam_machine_link_node(m), rtrace_link, rt);
+        uam_machine_set_verify(m, o->verify);
+        uam_machine_set_optimize(m, o->optimize);
+        uam_machine_set_chain(m, o->chain);
+        if (o->use_jit && !uam_machine_set_jit(m, true) && k == 0)
+            fprintf(stderr, "uam-run: the JIT is unavailable on this host; using the interpreter\n");
+        uam_machine_set_max_block(m, o->block_insns);
+        if (o->stats && uam_machine_count_helpers(m, true) != UAM_OK) {
+            fprintf(stderr, "uam-run: out of memory\n");
+            return 2;
+        }
+        uam_machine_set_max_stall(m, o->max_stall);
+        /* --log-pc and --break of this machine */
+        for (unsigned i = 0; i < o->log_pcs->n; i++) {
+            uam_name_where wh;
+            if (strcmp(o->log_pcs->mach[i], x->name))
+                continue;
+            log_pc_ctx *l = &o->hits[hit++];
+            l->mach = x->name;
+            if (!where_hart(m, "log-pc", o->log_pcs->hart[i], &wh)
+                || (o->log_pc_regs_text[i]
+                    && !log_pc_regs(l, m, wh.hart, o->log_pc_regs_text[i], o->log_pcs->pc[i])))
+                return 2;
+            if (!add_pc_hook(m, &wh, o->log_pcs->pc[i], log_pc_hook, l)) {
+                fprintf(stderr, "uam-run: cannot install the --log-pc hooks\n");
+                return 2;
+            }
+        }
+        for (unsigned i = 0; i < o->break_pcs->n; i++) {
+            uam_name_where wh;
+            if (strcmp(o->break_pcs->mach[i], x->name))
+                continue;
+            if (!where_hart(m, "break", o->break_pcs->hart[i], &wh))
+                return 2;
+            if (!add_pc_hook(m, &wh, o->break_pcs->pc[i], break_hook, (void *)x->name)) {
+                fprintf(stderr, "uam-run: cannot install the --break hooks\n");
+                return 2;
+            }
+        }
+        if (x->rules) {
+            char rerr[512];
+            if (uam_rules_arm(x->rules, rerr, sizeof(rerr)) != UAM_OK) {
+                fprintf(stderr, "uam-run: --on: %s: %s\n", x->name, rerr);
+                return 2;
+            }
+        }
+        /* --guard and --watch: a set per space, as on a board of one */
+        uam_space *gspace[MAX_LIST];
+        uam_instrument *gset[MAX_LIST];
+        unsigned ng = 0;
+        for (unsigned i = 0; i < o->n_guards; i++) {
+            char gerr[256];
+            uam_name_where wh;
+            if (strcmp(o->guard_mach[i].name, x->name))
+                continue;
+            if (!where_of(m, o->guard_dflt[i] == UAM_GUARD_LOG ? "watch" : "guard", &o->guard_sel[i],
+                          &wh))
+                return 2;
+            unsigned g = 0;
+            while (g < ng && gspace[g] != wh.space)
+                g++;
+            if (g == ng) {
+                const bool first = wh.space == uam_machine_space(m);
+                char gname[UAM_NAME_MAX + 8];
+                snprintf(gname, sizeof(gname), "guards%s%s", first ? "" : "-",
+                         first ? "" : uam_brick_name(uam_space_brick(wh.space)));
+                gspace[g] = wh.space;
+                gset[g] = uam_guard_set_create(m, gname, first ? NULL : uam_space_brick(wh.space));
+                ng++;
+                if (!gset[g]) {
+                    fprintf(stderr, "uam-run: cannot place the guard set of --guard and --watch\n");
+                    return 2;
+                }
+            }
+            if (uam_guard_add_text(gset[g], o->guard_texts[i], o->guard_dflt[i], gerr,
+                                   sizeof(gerr)) < 0) {
+                fprintf(stderr, "uam-run: cannot arm '%s': %s\n", o->guard_texts[i], gerr);
+                return 2;
+            }
+        }
+    }
+    uam_name_where mem_where[MAX_LIST];
+    for (unsigned i = 0; i < o->n_mem_dumps; i++)
+        if (!where_of(machine_named(w, o->mem_mach[i].name), "dump-mem", &o->mem_sel[i],
+                      &mem_where[i]))
+            return 2;
+
+    /* The host: each machine's console and network ports, virtual pacing (exact time). Not
+     * one the host reads from a file descriptor (stdio, pty, a socket, a host interface):
+     * a machine that waits for it would wait on the world's one thread, holding the others
+     * (REDESIGN 21.16). */
+    for (unsigned k = 0; k < nm; k++)
+        if (o->wm[k].console && uam_chardev_fd(o->wm[k].console) >= 0) {
+            fprintf(stderr, "uam-run: --console %s/...: a console with host input (stdio, pty, a "
+                    "socket) is not taken on a board of several machines; stdout, file:, "
+                    "string:, script: and null are\n", o->wm[k].name);
+            return 2;
+        }
+    for (size_t i = 0; i < o->cfg->n_netdevs; i++)
+        if (uam_netdev_fd(o->cfg->netdevs[i].nd) >= 0) {
+            fprintf(stderr, "uam-run: --nic %s=...: a network port the host serves (tap, tun, "
+                    "udp:) is not taken on a board of several machines; null is\n",
+                    o->cfg->netdevs[i].name);
+            return 2;
+        }
+    for (unsigned k = 0; k < nm; k++)
+        if (o->wm[k].console)
+            uam_host_add_chardev(host, o->wm[k].console);
+    uam_host_set_pacing(host, UAM_PACE_VIRTUAL, 0, 0);
+    if (uam_host_attach(host, w) != UAM_OK)
+        return 2;
+    for (unsigned k = 0; k < nm; k++)
+        if (o->wm[k].console)
+            uam_chardev_set_quit_handler(o->wm[k].console, on_console_quit, o->wm[k].m);
+
+    g_world = w;
+    struct sigaction sa, old_int, old_term;
+    memset(&sa, 0, sizeof(sa));
+    sa.sa_handler = on_signal;
+    sigemptyset(&sa.sa_mask);
+    sigaction(SIGINT, &sa, &old_int);
+    sigaction(SIGTERM, &sa, &old_term);
+    for (unsigned k = 0; k < nm; k++)
+        if (o->wm[k].console)
+            uam_chardev_hold(o->wm[k].console, false);   /* set up: input may flow */
+
+    uam_world_set_end(w, UAM_WORLD_END_FIRST);
+    uint64_t until = UAM_LINK_NEVER;
+    if (o->max_time_ps) {
+        const uint64_t t = ps_to_units(o->max_time_ps, world_unit_hz(w));
+        const uint64_t now = uam_world_time(w);
+        until = t < UAM_LINK_NEVER - now ? now + t : UAM_LINK_NEVER;
+    }
+    struct timespec t0, t1;
+    uint64_t icount0[MAX_LIST] = { 0 };
+    for (unsigned k = 0; k < nm && k < MAX_LIST; k++)
+        icount0[k] = uam_machine_icount(o->wm[k].m);
+    clock_gettime(CLOCK_MONOTONIC, &t0);
+    const bool ended = uam_world_run(w, until);
+    clock_gettime(CLOCK_MONOTONIC, &t1);
+    fflush(stdout);
+    sigaction(SIGINT, &old_int, NULL);
+    sigaction(SIGTERM, &old_term, NULL);
+    g_world = NULL;
+
+    /* Why it ended, and the exit status: the first machine that stopped, as a board of one's;
+     * the time bound 124; stopped from outside (SIGINT) 130; nothing left to run 125. */
+    const int by = uam_world_ended_by(w);
+    int64_t wstatus = 0;
+    int rc;
+    if (by >= 0)
+        rc = stop_rc(uam_world_reason(w, (unsigned)by),
+                     uam_machine_stop_status(uam_world_machine(w, (unsigned)by)));
+    else if (!ended)
+        rc = 124;
+    else if (uam_world_stopped(w, &wstatus))
+        rc = wstatus == 0 ? 0 : wstatus == 130 ? 130 : wstatus > 0 && wstatus < 124 ? (int)wstatus : 1;
+    else
+        rc = 125;
+
+    for (unsigned k = 0; k < nm; k++) {
+        wmach *x = &o->wm[k];
+        const uam_stop_reason why = uam_world_reason(w, k);
+        if (why == UAM_STOP_GUARD && uam_machine_guard_last_hit(x->m)) {
+            char line[320];
+            uam_guard_hit_format(uam_machine_guard_last_hit(x->m), line, sizeof(line));
+            fprintf(stderr, "uam-run: %s: %s\n", x->name, line);
+        }
+        uam_rule_stop rstop;
+        if (why == UAM_STOP_HOOK && x->rules && uam_rules_last_stop(x->rules, &rstop))
+            fprintf(stderr, "uam-run: %s: rule %s stopped the run at 0x%llx (icount %llu)\n",
+                    x->name, rstop.name, (unsigned long long)rstop.pc,
+                    (unsigned long long)rstop.icount);
+        uam_rule_info ri;
+        for (size_t i = 0; x->rules && uam_rules_get(x->rules, i, &ri); i++)
+            if (ri.failed)
+                fprintf(stderr, "uam-run: %s: rule %s: %llu of its conditions and actions could "
+                        "not be carried out (-v names the first)\n", x->name, ri.name,
+                        (unsigned long long)ri.failed);
+    }
+    /* The closing lines: every other machine where it stands, then the one that ended the
+     * run (last, as a board of one's closing line), each with its world time. */
+    for (unsigned j = 0; j <= nm; j++) {
+        const unsigned k = j < nm ? j : (unsigned)by;
+        if ((j < nm && (int)k == by) || (j == nm && by < 0))
+            continue;
+        wmach *x = &o->wm[k];
+        const uam_stop_reason why = uam_world_reason(w, k);
+        if (why == UAM_STOP_NONE)
+            fprintf(stderr, "uam-run: %s: %s at pc=0x%llx after %llu instructions, world time "
+                    "%llu\n", x->name, uam_hart_waiting(uam_machine_default_hart(x->m)) ? "waiting" : "running",
+                    (unsigned long long)uam_hart_pc(uam_machine_default_hart(x->m)),
+                    (unsigned long long)uam_machine_icount(x->m),
+                    (unsigned long long)uam_machine_world_time(x->m));
+        else
+            fprintf(stderr, "uam-run: %s: %s (status %lld) at pc=0x%llx after %llu instructions, "
+                    "world time %llu\n", x->name, uam_stop_reason_str(why),
+                    (long long)uam_machine_stop_status(x->m),
+                    (unsigned long long)uam_hart_pc(uam_machine_default_hart(x->m)),
+                    (unsigned long long)uam_machine_icount(x->m),
+                    (unsigned long long)uam_machine_world_time(x->m));
+    }
+    if (by < 0)
+        fprintf(stderr, "uam-run: world: %s at world time %llu\n",
+                !ended ? "time limit (--max-time)" : rc == 125 ? "no machine can go on (deadlock)"
+                                                    : "stopped",
+                (unsigned long long)(!ended ? until : uam_world_time(w)));
+    for (unsigned k = 0; k < nm; k++) {
+        wmach *x = &o->wm[k];
+        if (x->history)
+            print_history(x->m, x->log);
+        rtrace_finish(x->rt);
+    }
+    if (o->stats) {
+        const double secs = (double)(t1.tv_sec - t0.tv_sec) + (double)(t1.tv_nsec - t0.tv_nsec) / 1e9;
+        uint64_t total = 0;
+        for (unsigned k = 0; k < nm; k++) {
+            wmach *x = &o->wm[k];
+            uam_exec_stats s;
+            uam_machine_get_stats(x->m, &s);
+            const uint64_t ran = uam_machine_icount(x->m) - (k < MAX_LIST ? icount0[k] : 0);
+            total += ran;
+            fprintf(stderr, "stats: %s: blocks translated=%llu executed=%llu exceptions=%llu "
+                    "interrupts=%llu resets=%llu idle ticks=%llu virtual time=%llu "
+                    "instructions=%llu\n", x->name,
+                    (unsigned long long)s.blocks_translated, (unsigned long long)s.blocks_executed,
+                    (unsigned long long)s.exceptions, (unsigned long long)s.interrupts,
+                    (unsigned long long)s.resets, (unsigned long long)s.idle_ticks,
+                    (unsigned long long)uam_clock_now(uam_machine_clock(x->m)),
+                    (unsigned long long)ran);
+        }
+        fprintf(stderr, "stats: time=%.3fs instructions=%llu MIPS=%.1f world time=%llu\n", secs,
+                (unsigned long long)total, secs > 0 ? (double)total / secs / 1e6 : 0.0,
+                (unsigned long long)uam_world_time(w));
+    }
+    for (unsigned k = 0; o->dump && k < nm; k++) {
+        wmach *x = &o->wm[k];
+        fflush(stderr);
+        for (unsigned i = 0, n = uam_machine_ncpus(x->m); i < n; i++) {
+            uam_hart *h = uam_machine_hart(x->m, i);
+            if (n > 1)
+                fprintf(x->err, "cpu %u: icount=%llu%s\n", i, (unsigned long long)uam_hart_icount(h),
+                        uam_hart_waiting(h) ? " waiting" : "");
+            uam_cpu_fp_fold(uam_hart_cpu(h));
+            uam_hart_isa(h)->dump_state(uam_hart_cpu(h), x->err);
+        }
+    }
+    for (unsigned i = 0; i < o->n_mem_dumps; i++) {
+        fprintf(stderr, "uam-run: %s: --dump-mem\n", o->mem_mach[i].name);
+        if (!dump_memory(&mem_where[i], &o->mem_dumps[i]) && rc == 0)
+            rc = 2;
+    }
+    if (o->state_digest) {
+        uam_world_snapshot *ws = NULL;
+        if (uam_world_snapshot_take(w, &ws) == UAM_OK) {
+            for (unsigned k = 0; k < nm; k++)
+                fprintf(stderr, "uam-run: %s: state digest %016llx\n", o->wm[k].name,
+                        (unsigned long long)uam_snapshot_digest(uam_world_snapshot_machine(ws, k)));
+            fprintf(stderr, "uam-run: state digest %016llx\n",
+                    (unsigned long long)uam_world_snapshot_digest(ws));
+            uam_world_snapshot_free(ws);
+        } else {
+            fprintf(stderr, "uam-run: no state digest: the world cannot be snapshotted\n");
+            if (rc == 0)
+                rc = 2;
+        }
+    }
+    if (o->save_snap) {
+        bool internal = false;
+        for (unsigned k = 0; k < nm; k++)
+            internal |= uam_world_reason(w, k) == UAM_STOP_ERROR
+                        || uam_world_reason(w, k) == UAM_STOP_FAULT_LOOP;
+        if (internal)
+            fprintf(stderr, "uam-run: not saving a snapshot after an internal error\n");
+        else if ((st = uam_world_save_snapshot(w, o->save_snap)) == UAM_OK)
+            fprintf(stderr, "uam-run: world snapshot saved to %s\n", o->save_snap);
+        else {
+            fprintf(stderr, "uam-run: saving a world snapshot to %s failed: %s\n", o->save_snap,
+                    uam_status_str(st));
+            if (rc == 0)
+                rc = 2;
+        }
+    }
+    return rc;
+}
+
 static int run_main(int argc, char **argv, const ext_set *es)
 {
     enum { OPT_RAW_BASE = 256, OPT_RAM, OPT_UNKNOWN, OPT_UART_IN, OPT_NO_VERIFY, OPT_NO_OPT, OPT_JIT, OPT_NO_CHAIN, OPT_BLOCK_INSNS,
@@ -1616,7 +2484,7 @@ static int run_main(int argc, char **argv, const ext_set *es)
            OPT_DUMP_MEM, OPT_PERF_MAP, OPT_JIT_OPMAP, OPT_JIT_CODE, OPT_TRACE_MMIO_RANGE,
            OPT_LOG_STAMP, OPT_TRACE_FILE, OPT_HISTORY, OPT_GUARD_RETURNS, OPT_RETURN_OK,
            OPT_BACKTRACE, OPT_ON, OPT_ON_FILE, OPT_MONITOR, OPT_MONITOR_WAIT, OPT_MONITOR_HOLD,
-           OPT_MONITOR_SCRIPT, OPT_MONITOR_LOG, OPT_CACHES, OPT_EXT_BASE = 1000 };
+           OPT_MONITOR_SCRIPT, OPT_MONITOR_LOG, OPT_CACHES, OPT_MAX_TIME, OPT_EXT_BASE = 1000 };
     static const struct option opts[] = {
         { "board", required_argument, NULL, 'b' },
         { "raw-base", required_argument, NULL, OPT_RAW_BASE },
@@ -1625,6 +2493,7 @@ static int run_main(int argc, char **argv, const ext_set *es)
         { "option", required_argument, NULL, 'o' },
         { "max-insns", required_argument, NULL, 'n' },
         { "max-ticks", required_argument, NULL, OPT_MAX_TICKS },
+        { "max-time", required_argument, NULL, OPT_MAX_TIME },
         { "max-stall", required_argument, NULL, OPT_MAX_STALL },
         { "quantum", required_argument, NULL, OPT_QUANTUM },
         { "ram", required_argument, NULL, OPT_RAM },
@@ -1700,6 +2569,18 @@ static int run_main(int argc, char **argv, const ext_set *es)
     };
 
     const char *board_name = "rv32-ref", *console_spec = "stdio", *gdb_port = NULL;
+    /* A board of several machines: what this run gives each (run_world), and the options
+     * it does not carry to several machines (the first of each, refused there). */
+    static world_opts wo;
+    memset(&wo, 0, sizeof(wo));
+    free_machs();   /* a run that returned early (a bad option) left its list */
+    mach_trace *m_traces = wo.traces;
+    mach_history *m_hist = wo.hist;
+    mach_quantum *m_quant = wo.quant;
+    mach_console *m_cons = wo.cons;
+    opt_mach *guard_mach = wo.guard_mach, *mem_mach = wo.mem_mach, *mmio_mach = wo.mmio_mach;
+    opt_mach map_mach = { { 0 }, false };
+    bool console_plain = false;   /* a --console with no machine part was given */
     const char *monitor_specs[4], *monitor_script = NULL, *monitor_log = NULL;
     FILE *monitor_log_fp = NULL;
     size_t n_monitor = 0;
@@ -1810,9 +2691,31 @@ static int run_main(int argc, char **argv, const ext_set *es)
     all[n_all] = (struct option){ 0 };
     bool cov_map_size_given = false;
 
+    /* What a board of several machines does not take (yet): refused there (run_world). */
+    static const int uncarried_opts[] = {
+        'n', OPT_MAX_TICKS, OPT_RAW_BASE, OPT_ENTRY, OPT_RAM, OPT_UNKNOWN, OPT_MMIO_INPUT,
+        OPT_UART_IN, OPT_LINK, OPT_LINK_NAME, OPT_LINK_TICK_HZ, OPT_LINK_STOP_AT, OPT_REALTIME,
+        OPT_SNAP_AT, OPT_GUARD_RETURNS, OPT_RETURN_OK, OPT_BACKTRACE, OPT_GDB, OPT_MONITOR,
+        OPT_MONITOR_WAIT, OPT_MONITOR_HOLD, OPT_MONITOR_SCRIPT, OPT_MONITOR_LOG, OPT_COV_BLOCKS,
+        OPT_COV_OUT, OPT_COV_MAP_SIZE, OPT_FUZZ_BEGIN, OPT_FUZZ_END, OPT_FUZZ_INPUT,
+        OPT_FUZZ_CRASH_PC, OPT_FUZZ_CRASH_EXC, OPT_FUZZ_CRASH_IRQ, OPT_FUZZ_ITER_INSNS,
+        OPT_FUZZ_REPLAY, OPT_FUZZ_SNAPSHOT, OPT_FUZZ_UNINIT, OPT_FUZZ_UNINIT_EXCLUDE,
+        OPT_FUZZ_BEGIN_SKIP,
+    };
+
     optind = 1;
     int c;
     while ((c = getopt_long(argc, argv, "b:n:t:o:sdvh", all, NULL)) != -1) {
+        bool unc = c >= OPT_EXT_BASE;
+        for (size_t i = 0; !unc && i < UAM_ARRAY_LEN(uncarried_opts); i++)
+            unc = c == uncarried_opts[i];
+        if (unc && wo.n_uncarried < MAX_LIST) {
+            const char *nm = c == 'n' ? "max-insns" : "?";
+            for (size_t i = 0; c != 'n' && i < n_all; i++)
+                if (all[i].val == c)
+                    nm = all[i].name;
+            wo.uncarried[wo.n_uncarried++] = nm;
+        }
         if (c >= OPT_EXT_BASE && (size_t)(c - OPT_EXT_BASE) < n_ext_opts) {
             size_t k = (size_t)(c - OPT_EXT_BASE), e = ext_of[k];
             char err[256] = "";
@@ -1827,9 +2730,15 @@ static int run_main(int argc, char **argv, const ext_set *es)
         case 'n': max_insns = strtoull(optarg, NULL, 0); break;
         case 't': {
             uam_name_sel sel;
-            const char *list = take_sel("trace", optarg, UAM_SEL_HART | UAM_SEL_SPACE, &sel);
+            opt_mach om;
+            const char *list = take_sel_m("trace", optarg, UAM_SEL_HART | UAM_SEL_SPACE, &sel, &om);
             if (!list || !parse_trace(list, &trace, &rt.flags))
                 return 2;
+            if (wo.n_traces < MAX_LIST) {
+                mach_trace *mt = &m_traces[wo.n_traces++];
+                *mt = (mach_trace){ .sel = sel, .m = om };
+                parse_trace(list, &mt->exec, &mt->rt);
+            }
             if (sel.hart[0])
                 strcpy(trace_sel.hart, sel.hart);
             if (sel.space[0])
@@ -1922,12 +2831,47 @@ static int run_main(int argc, char **argv, const ext_set *es)
             break;
         case OPT_VIRTUAL_TIME: virtual_time = true; break;
         case OPT_MAX_TICKS: max_ticks = strtoull(optarg, NULL, 0); break;
+        case OPT_MAX_TIME:
+            if (!uam_link_parse_time(optarg, &wo.max_time_ps) || !wo.max_time_ps) {
+                fprintf(stderr, "uam-run: bad --max-time '%s' (a number with ps, ns, us, ms or s)\n",
+                        optarg);
+                return 2;
+            }
+            break;
         case OPT_MAX_STALL: max_stall = strtoull(optarg, NULL, 0); break;
-        case OPT_QUANTUM: quantum = (uint32_t)strtoul(optarg, NULL, 0); break;
+        case OPT_QUANTUM: {
+            opt_mach om;
+            char *a = take_sel_m("quantum", optarg, 0, NULL, &om);
+            if (!a)
+                return 2;
+            quantum = (uint32_t)strtoul(a, NULL, 0);
+            if (wo.n_quant < MAX_LIST)
+                m_quant[wo.n_quant++] = (mach_quantum){ .quantum = quantum, .m = om };
+            break;
+        }
         case OPT_RAW_BASE: raw_base = strtoull(optarg, NULL, 0); have_raw_base = true; break;
         case OPT_ENTRY: entry = strtoull(optarg, NULL, 0); have_entry = true; break;
         case OPT_RAM: cfg.ram_size = parse_size(optarg); break;
-        case OPT_CONSOLE: console_spec = optarg; break;
+        case OPT_CONSOLE: {
+            /* MACHINE/SPEC: the console of that machine of a board of several */
+            const size_t ml = strspn(optarg, "abcdefghijklmnopqrstuvwxyz0123456789_.-");
+            if (ml && optarg[ml] == '/' && optarg[ml + 1]) {
+                if (wo.n_cons == MAX_LIST || ml >= UAM_NAME_MAX) {
+                    fprintf(stderr, "uam-run: bad --console '%s'\n", optarg);
+                    return 2;
+                }
+                mach_console *mc = &m_cons[wo.n_cons++];
+                snprintf(mc->m.name, sizeof(mc->m.name), "%.*s", (int)ml, optarg);
+                mc->m.item = true;
+                mc->spec = optarg + ml + 1;
+                if (!note_mach("console", &mc->m))
+                    return 2;
+            } else {
+                console_spec = optarg;
+                console_plain = true;
+            }
+            break;
+        }
         case OPT_UART_IN:
             free(uart_input_spec);
             uart_input_spec = malloc(strlen(optarg) + 8);
@@ -1943,16 +2887,23 @@ static int run_main(int argc, char **argv, const ext_set *es)
         case OPT_NO_OPT: optimize = false; break;
         case OPT_JIT: use_jit = true; break;
         case OPT_NO_CHAIN: chain = false; break;
-        case OPT_CACHES:
-            if (!strcmp(optarg, "kept"))
+        case OPT_CACHES: {
+            opt_mach om;
+            char *a = take_sel_m("caches", optarg, 0, NULL, &om);
+            if (!a)
+                return 2;
+            if (!strcmp(a, "kept"))
                 caches = UAM_CACHES_KEPT;
-            else if (!strcmp(optarg, "flushed"))
+            else if (!strcmp(a, "flushed"))
                 caches = UAM_CACHES_FLUSHED;
             else {
                 fprintf(stderr, "uam-run: --caches %s: kept or flushed\n", optarg);
                 return 2;
             }
+            if (wo.n_caches < MAX_LIST)
+                wo.caches[wo.n_caches++] = (mach_caches){ .caches = caches, .m = om };
             break;
+        }
         /* read by the JIT when it is created (docs/jit-perf.md) */
         case OPT_PERF_MAP: setenv("UAM_PERF_MAP", "1", 1); break;
         case OPT_JIT_OPMAP: setenv("UAM_JIT_OPMAP", optarg, 1); break;
@@ -1979,12 +2930,13 @@ static int run_main(int argc, char **argv, const ext_set *es)
             break;
         case OPT_BREAK: {
             uam_name_sel sel;
-            const char *a = take_sel("break", optarg, UAM_SEL_HART, &sel);
+            opt_mach om;
+            const char *a = take_sel_m("break", optarg, UAM_SEL_HART, &sel, &om);
             if (!a)
                 return 2;
-            if (!pc_list_add(&break_pcs, 0, sel.hart)
+            if (!pc_list_add(&break_pcs, 0, sel.hart, om.name)
                 || !pc_arg(&syms, "break", a, &break_pcs.pc[break_pcs.n - 1], &break_pcs,
-                           break_pcs.n - 1)) {
+                           break_pcs.n - 1, om.name)) {
                 fprintf(stderr, "uam-run: bad --break '%s' (ADDR or SYMBOL[+OFFSET], "
                         "[,hart=NAME])\n", optarg);
                 return 2;
@@ -1993,15 +2945,16 @@ static int run_main(int argc, char **argv, const ext_set *es)
         }
         case OPT_LOG_PC: {
             uam_name_sel sel;
-            char *a = take_sel("log-pc", optarg, UAM_SEL_HART, &sel);
+            opt_mach om;
+            char *a = take_sel_m("log-pc", optarg, UAM_SEL_HART, &sel, &om);
             if (!a)
                 return 2;
             char *regs = strchr(a, ',');   /* a (take_sel's copy) lives to the end */
             if (regs)
                 *regs++ = '\0';
-            if ((regs && !*regs) || !pc_list_add(&log_pcs, 0, sel.hart)
+            if ((regs && !*regs) || !pc_list_add(&log_pcs, 0, sel.hart, om.name)
                 || !pc_arg(&syms, "log-pc", a, &log_pcs.pc[log_pcs.n - 1], &log_pcs,
-                           log_pcs.n - 1)) {
+                           log_pcs.n - 1, om.name)) {
                 fprintf(stderr, "uam-run: bad --log-pc '%s' (ADDR or SYMBOL[+OFFSET], "
                         "[,REG...][,hart=NAME])\n", optarg);
                 return 2;
@@ -2027,11 +2980,36 @@ static int run_main(int argc, char **argv, const ext_set *es)
                 rule_args = na;
                 cap_rule_args = ncap;
             }
-            rule_args[n_rule_args++] = (rule_arg){ .text = optarg, .file = c == OPT_ON_FILE };
+        {
+            /* machine= (or the machine part of the rule's hart= or space=): the machine
+             * whose rule set takes it */
+            rule_arg *ra = &rule_args[n_rule_args];
+            char *t = keep(optarg);
+            if (!t)
+                return 2;
+            *ra = (rule_arg){ .text = t, .file = c == OPT_ON_FILE };
+            if (!strip_machine(t, &ra->m, c == OPT_ON_FILE ? "on-file" : "on", optarg))
+                return 2;
+            uam_name_sel rsel = { { 0 }, { 0 } };
+            for (const char *it = t; !ra->file && it; it = strchr(it, ',') ? strchr(it, ',') + 1 : NULL) {
+                while (*it == ' ')
+                    it++;
+                if (!strncmp(it, "hart=", 5) || !strncmp(it, "space=", 6)) {
+                    char *dst = it[0] == 'h' ? rsel.hart : rsel.space;
+                    const char *v = strchr(it, '=') + 1;
+                    size_t vl = strcspn(v, ", ");
+                    snprintf(dst, UAM_NAME_MAX, "%.*s", (int)(vl < UAM_NAME_MAX ? vl : UAM_NAME_MAX - 1), v);
+                }
+            }
+            if (!mach_of(c == OPT_ON_FILE ? "on-file" : "on", optarg, &rsel, &ra->m))
+                return 2;
+            n_rule_args++;
             break;
+        }
         case OPT_TRACE_FILE: trace_file = optarg; break;
         case OPT_HISTORY: {
-            const char *a = take_sel("history", optarg, UAM_SEL_HART, &history_sel);
+            opt_mach om;
+            const char *a = take_sel_m("history", optarg, UAM_SEL_HART, &history_sel, &om);
             if (!a)
                 return 2;
             char *end;
@@ -2042,6 +3020,8 @@ static int run_main(int argc, char **argv, const ext_set *es)
                 return 2;
             }
             history = (uint32_t)n;
+            if (wo.n_hist < MAX_LIST)
+                m_hist[wo.n_hist++] = (mach_history){ .n = history, .sel = history_sel, .m = om };
             break;
         }
         case OPT_GUARD_RETURNS: {
@@ -2071,7 +3051,7 @@ static int run_main(int argc, char **argv, const ext_set *es)
         }
         case OPT_RETURN_OK:
             if (n_return_ok == MAX_LIST
-                || !pc_arg(&syms, "return-ok", optarg, &return_ok[n_return_ok], NULL, 0)) {
+                || !pc_arg(&syms, "return-ok", optarg, &return_ok[n_return_ok], NULL, 0, NULL)) {
                 fprintf(stderr, "uam-run: bad --return-ok '%s' (ADDR or SYMBOL[+OFFSET], at most "
                         "64)\n", optarg);
                 return 2;
@@ -2085,7 +3065,8 @@ static int run_main(int argc, char **argv, const ext_set *es)
             uam_guard_action a = c == OPT_WATCH ? UAM_GUARD_LOG : UAM_GUARD_STOP;
             const char *opt = c == OPT_WATCH ? "watch" : "guard";
             const char *text = n_guards < MAX_LIST
-                             ? take_sel(opt, optarg, UAM_SEL_SPACE, &guard_sel[n_guards]) : NULL;
+                             ? take_sel_m(opt, optarg, UAM_SEL_SPACE, &guard_sel[n_guards],
+                                          &guard_mach[n_guards]) : NULL;
             if (n_guards < MAX_LIST && !text)
                 return 2;
             if (n_guards == MAX_LIST
@@ -2117,7 +3098,7 @@ static int run_main(int argc, char **argv, const ext_set *es)
             const char *a = take_sel("snapshot-at", optarg, UAM_SEL_HART, &snap_at_sel);
             if (!a)
                 return 2;
-            if (!pc_arg(&syms, "snapshot-at", a, &snap_at_pc, NULL, 0)) {
+            if (!pc_arg(&syms, "snapshot-at", a, &snap_at_pc, NULL, 0, NULL)) {
                 fprintf(stderr, "uam-run: bad --snapshot-at '%s' (ADDR or SYMBOL[+OFFSET], "
                         "[,hart=NAME])\n", optarg);
                 return 2;
@@ -2126,11 +3107,11 @@ static int run_main(int argc, char **argv, const ext_set *es)
             break;
         }
         case OPT_MAP: {
-            const char *a = take_sel("map", optarg, UAM_SEL_SPACE, &map_sel);
+            const char *a = take_sel_m("map", optarg, UAM_SEL_SPACE, &map_sel, &map_mach);
             if (!a)
                 return 2;
             if (a[0]) {
-                fprintf(stderr, "uam-run: bad --map=%s (space=NAME)\n", optarg);
+                fprintf(stderr, "uam-run: bad --map=%s (space=NAME, machine=NAME)\n", optarg);
                 return 2;
             }
             show_map = true;
@@ -2138,8 +3119,8 @@ static int run_main(int argc, char **argv, const ext_set *es)
         }
         case OPT_DUMP_MEM: {
             char *a = n_mem_dumps < MAX_LIST
-                    ? take_sel("dump-mem", optarg, UAM_SEL_HART | UAM_SEL_SPACE,
-                               &mem_sel[n_mem_dumps]) : NULL;
+                    ? take_sel_m("dump-mem", optarg, UAM_SEL_HART | UAM_SEL_SPACE,
+                                 &mem_sel[n_mem_dumps], &mem_mach[n_mem_dumps]) : NULL;
             if (n_mem_dumps < MAX_LIST && !a)
                 return 2;
             if (n_mem_dumps == MAX_LIST || !parse_mem_dump(a, &mem_dumps[n_mem_dumps])) {
@@ -2164,7 +3145,8 @@ static int run_main(int argc, char **argv, const ext_set *es)
                 fprintf(stderr, "uam-run: at most %u --mmio-rule options\n", UAM_MAX_MMIO_RULES);
                 return 2;
             }
-            const char *a = take_sel("mmio-rule", optarg, UAM_SEL_SPACE, &mmio_sel[n_mmio_rules]);
+            const char *a = take_sel_m("mmio-rule", optarg, UAM_SEL_SPACE, &mmio_sel[n_mmio_rules],
+                                       &mmio_mach[n_mmio_rules]);
             if (!a)
                 return 2;
             if (uam_mmio_rule_parse(a, &mmio_rules[n_mmio_rules], err, sizeof(err)) != UAM_OK) {
@@ -2190,7 +3172,7 @@ static int run_main(int argc, char **argv, const ext_set *es)
             if (!a)
                 return 2;
             if (!pc_arg(&syms, "fuzz-begin", a,
-                        have_begin ? &fuzz_more_begins[n_more_begins++] : &fz.begin_pc, NULL, 0)) {
+                        have_begin ? &fuzz_more_begins[n_more_begins++] : &fz.begin_pc, NULL, 0, NULL)) {
                 fprintf(stderr, "uam-run: bad --fuzz-begin '%s' (ADDR or SYMBOL[+OFFSET], "
                         "[,hart=NAME])\n", optarg);
                 return 2;
@@ -2207,7 +3189,7 @@ static int run_main(int argc, char **argv, const ext_set *es)
             const char *a = fuzz_pc_sel("fuzz-end", optarg, &fuzz_bound_sel);
             if (!a)
                 return 2;
-            if (!pc_arg(&syms, "fuzz-end", a, &fuzz_end_pcs[n_fuzz_end++], NULL, 0)) {
+            if (!pc_arg(&syms, "fuzz-end", a, &fuzz_end_pcs[n_fuzz_end++], NULL, 0, NULL)) {
                 fprintf(stderr, "uam-run: bad --fuzz-end '%s' (ADDR or SYMBOL[+OFFSET], "
                         "[,hart=NAME])\n", optarg);
                 return 2;
@@ -2225,7 +3207,7 @@ static int run_main(int argc, char **argv, const ext_set *es)
             const char *a = fuzz_pc_sel("fuzz-crash-pc", optarg, &fuzz_crash_sel);
             if (!a)
                 return 2;
-            if (!pc_arg(&syms, "fuzz-crash-pc", a, &fuzz_crash_pcs[fz.n_crash_pcs++], NULL, 0)) {
+            if (!pc_arg(&syms, "fuzz-crash-pc", a, &fuzz_crash_pcs[fz.n_crash_pcs++], NULL, 0, NULL)) {
                 fprintf(stderr, "uam-run: bad --fuzz-crash-pc '%s' (ADDR or SYMBOL[+OFFSET], "
                         "[,hart=NAME])\n", optarg);
                 return 2;
@@ -2510,6 +3492,18 @@ static int run_main(int argc, char **argv, const ext_set *es)
         goto out_world;
     }
     cfg.console = console;
+    /* --console MACHINE/SPEC: the world's backend "/MACHINE.console", held as the console
+     * is; a board of several machines gives each machine its own. */
+    for (unsigned i = 0; i < wo.n_cons; i++) {
+        char nm[UAM_NAME_MAX + 16];
+        snprintf(nm, sizeof(nm), "%s.console", m_cons[i].m.name);
+        if (!(m_cons[i].cd = uam_chardev_open(w, nm, m_cons[i].spec))) {
+            fprintf(stderr, "uam-run: cannot open console '%s' of machine %s\n", m_cons[i].spec,
+                    m_cons[i].m.name);
+            goto out_world;
+        }
+        uam_chardev_hold(m_cons[i].cd, true);
+    }
     /* No console input reaches the guest until the run starts: the board's
      * power-on reset, or a snapshot restore, would otherwise discard fixed
      * input (--console string:..., file:...,in=...) handed over while the
@@ -2537,7 +3531,12 @@ static int run_main(int argc, char **argv, const ext_set *es)
                 nics[i].nd = NULL;
             }
         } else {
-            nics[i].nd = uam_netdev_open(w, nics[i].name, nic_specs[i]);
+            /* MACHINE/PORT (a board of several machines): the backend "MACHINE.PORT" */
+            char bn[UAM_NAME_MAX * 2];
+            snprintf(bn, sizeof(bn), "%s", nics[i].name);
+            for (char *sl = strchr(bn, '/'); sl; sl = strchr(sl, '/'))
+                *sl = '.';
+            nics[i].nd = uam_netdev_open(w, bn, nic_specs[i]);
         }
         if (!nics[i].nd) {
             fprintf(stderr, "uam-run: cannot open network backend '%s' for port '%s'\n",
@@ -2553,21 +3552,69 @@ static int run_main(int argc, char **argv, const ext_set *es)
         fprintf(stderr, "uam-run: building board '%s' failed: %s\n", board_name, uam_status_str(st));
         goto out_world;
     }
-    if (uam_world_nmachines(w) != 1) {
-        fprintf(stderr, "uam-run: board '%s' builds %u machines; uam-run runs a board of one\n",
-                board_name, uam_world_nmachines(w));
-        goto out_world;
-    }
-    uam_machine *m = uam_world_machine(w, 0);
     /* An option the board never asked for is a mistake (a misspelt key, one of another
      * board's): refuse it, as a run that ignores it would be taken for one that honours it. */
     for (size_t i = 0; i < cfg.n_options; i++)
         if (!opt_read[i]) {
-            fprintf(stderr, "uam-run: board '%s' has no option '%s' (-o %s=%s)\n", board_name,
-                    options[i].key, options[i].key, options[i].value);
+            fprintf(stderr, "uam-run: board '%s' has no option '%s' (-o %s=%s)%s\n", board_name,
+                    options[i].key, options[i].key, options[i].value,
+                    uam_world_nmachines(w) > 1 && !strchr(options[i].key, '/')
+                        ? "; a board of several machines takes -o MACHINE/KEY=VALUE" : "");
             rc = 2;
             goto out_world;
         }
+    if (uam_world_nmachines(w) > 1) {
+        wo.console_plain = console_plain;
+        wo.have_image = image != NULL;
+        wo.board_name = board_name;
+        wo.cfg = &cfg;
+        wo.rule_args = rule_args;
+        wo.n_rule_args = n_rule_args;
+        wo.syms = &syms;
+        wo.log_pcs = &log_pcs;
+        wo.break_pcs = &break_pcs;
+        wo.log_pc_regs_text = log_pc_regs_text;
+        wo.guard_texts = guard_texts;
+        wo.guard_dflt = guard_dflt;
+        wo.guard_sel = guard_sel;
+        wo.n_guards = n_guards;
+        wo.mem_dumps = mem_dumps;
+        wo.mem_sel = mem_sel;
+        wo.n_mem_dumps = n_mem_dumps;
+        wo.mmio_rules = mmio_rules;
+        wo.mmio_sel = mmio_sel;
+        wo.n_mmio_rules = n_mmio_rules;
+        wo.trace_lo = trace_lo;
+        wo.trace_hi = trace_hi;
+        wo.trace_after = trace_after;
+        wo.trace_after_rel = trace_after_rel;
+        wo.mmio_lo = rt.mmio_lo;
+        wo.mmio_hi = rt.mmio_hi;
+        wo.trace_fp = trace_fp;
+        wo.verify = verify;
+        wo.optimize = optimize;
+        wo.chain = chain;
+        wo.use_jit = use_jit;
+        wo.stats = stats;
+        wo.dump = dump;
+        wo.state_digest = state_digest;
+        wo.show_map = show_map;
+        wo.block_insns = block_insns;
+        wo.max_stall = max_stall;
+        wo.map_sel = &map_sel;
+        wo.map_mach = &map_mach;
+        wo.load_snap = load_snap;
+        wo.save_snap = save_snap;
+        rc = run_world(&wo, w, host);
+        uam_host_destroy(host);   /* detach from the world before it goes away */
+        host = NULL;
+        goto out_world;
+    }
+    if (!check_machines(w, board_name)) {
+        rc = 2;
+        goto out_world;
+    }
+    uam_machine *m = uam_world_machine(w, 0);
     if (unknown_stop) {
         /* Not one of the machine's devices: no snapshot state, and the runner frees it. */
         if (!(su = calloc(1, sizeof(*su)))) {
@@ -2685,7 +3732,7 @@ static int run_main(int argc, char **argv, const ext_set *es)
     } else if (have_entry) {
         uam_machine_reset(m, entry);
     }
-    if (!resolve_syms(&syms, image)) {
+    if (!resolve_syms(&syms, image, NULL)) {
         goto out_world;
     }
     /* The --on rules, before a snapshot is loaded: it may hold their counts. */
@@ -3010,6 +4057,17 @@ static int run_main(int argc, char **argv, const ext_set *es)
         uint64_t now = uam_clock_now(uam_machine_clock(m));
         uam_machine_set_max_time(m, max_ticks < UAM_SCHED_TIME_MAX - now ? now + max_ticks
                                                                          : UAM_SCHED_TIME_MAX);
+    }
+    if (wo.max_time_ps) {
+        /* --max-time on a board of one: that much of the machine's clock, from now */
+        const uint64_t now = uam_clock_now(uam_machine_clock(m));
+        const unsigned __int128 t = ((unsigned __int128)wo.max_time_ps
+                                     * uam_clock_hz(uam_machine_clock(m)) + UAM_LINK_UNIT_HZ - 1)
+                                    / UAM_LINK_UNIT_HZ;
+        const uint64_t lim = t < UAM_SCHED_TIME_MAX - now ? now + (uint64_t)t : UAM_SCHED_TIME_MAX;
+        const uint64_t max_time = uam_machine_max_time(m);
+        if (!max_time || lim < max_time)
+            uam_machine_set_max_time(m, lim);
     }
     if (have_link_stop) {
         const uam_link_node *ln = link_nodes[0];
@@ -3387,6 +4445,7 @@ static int run_main(int argc, char **argv, const ext_set *es)
     host = NULL;
 out_world:
     uam_world_free(w);   /* the traces with it, then the console and the network ports */
+    world_done(&wo);     /* a world of several machines: what its traces wrote to */
 out_host:
     uam_symtab_free(g_bt.tab);
     g_bt = (bt_syms){ 0 };
@@ -3402,7 +4461,10 @@ out_host:
     free(log_pc_regs_text);
     free(break_pcs.pc);
     free(break_pcs.hart);
+    free(log_pcs.mach);
+    free(break_pcs.mach);
     free_kept();
+    free_machs();
     free(syms.r);
     free(log_hits);   /* after the machine: the log hooks counted into it */
     free(rule_args);

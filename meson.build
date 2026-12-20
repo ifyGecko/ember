@@ -137,7 +137,7 @@ modules = {
     'src/monitor/monitor.c', 'src/monitor/monitor_inspect.c',
     'src/monitor/monitor_instr.c', 'src/monitor/monitor_state.c',
     'src/monitor/monitor_io.c',
-    'src/runner/runner.c', 'src/runner/trace.c'),
+    'src/runner/runner.c', 'src/runner/trace.c', 'src/runner/prefix.c'),
 }
 
 # The modules outside the core: built with include/ alone, as an outside board would be.
