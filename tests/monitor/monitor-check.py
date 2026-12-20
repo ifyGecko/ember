@@ -15,6 +15,7 @@ import atexit
 import json
 import os
 import pty
+import random
 import select
 import shutil
 import signal
@@ -72,12 +73,14 @@ class Mon:
         else:
             self.s = socket.socket(socket.AF_UNIX)
             self.s.settimeout(10)
-            for _ in range(100):
+            for _ in range(500):
                 try:
                     self.s.connect(path)
                     break
                 except OSError:
                     time.sleep(0.02)
+            else:
+                sys.exit("cannot connect to the monitor at " + path)
         self.f = self.s.makefile("rw")
         self.events = []
         self.hello = self.f.readline().strip()
@@ -258,15 +261,32 @@ check(rc == 2 and b"bogus: unknown command" in err,
       "script: a failing command stops it and the run (exit %s)" % rc)
 
 # ---- tcp:PORT, two clients, a stale socket file, uam-mon -c ------------------------------
-port = 41000 + (os.getpid() % 9000)
 stale = os.path.join(tmp, "stale.sock")
 s = socket.socket(socket.AF_UNIX)
 s.bind(stale)
 s.close()   # the file stays, nobody listens
-p = subprocess.Popen(BASE + ["--monitor", "unix:" + stale, "--monitor", "tcp:%d" % port,
-                             "-n", "2000000000", spin],
-                     stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
-time.sleep(0.3)
+# The port is picked at random below the host's ephemeral range, where parallel runs of the
+# tests and other programs' client sockets rarely are, and taken once the runner says it
+# listens on it (-v: "listening on tcp:PORT"); one some other process holds makes the
+# runner exit, and the next try picks another.
+for _ in range(20):
+    port = random.randrange(20000, 32000)
+    p = subprocess.Popen(BASE + ["-v", "--monitor", "unix:" + stale, "--monitor", "tcp:%d" % port,
+                                 "-n", "2000000000", spin],
+                         stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+    err, until = b"", time.time() + 60
+    while b"listening on tcp:%d\n" % port not in err and time.time() < until:
+        r, _, _ = select.select([p.stderr], [], [], max(0, until - time.time()))
+        d = os.read(p.stderr.fileno(), 4096) if r else b""
+        if not d:
+            break
+        err += d
+    if b"listening on tcp:%d\n" % port in err:
+        break
+    p.kill()
+    err += p.communicate()[1]
+    if b"Address already in use" not in err:
+        sys.exit("the runner did not open its monitor: " + err.decode()[-300:])
 a = Mon(stale)
 b = Mon(port=port)
 check(a.hello.startswith("! hello") and b.hello.startswith("! hello"),

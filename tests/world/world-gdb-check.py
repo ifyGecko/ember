@@ -20,6 +20,8 @@ rv32-mips-pair-test (with MIPS_PAIR_ELF): a breakpoint on each machine's main, e
 own ISA's registers, both stopped at each stop, the end W00 to both.
 """
 import os
+import random
+import re
 import select
 import socket
 import subprocess
@@ -133,15 +135,42 @@ def le32(hexs):
     return int.from_bytes(bytes.fromhex(hexs), "little")
 
 
+def launch(args_for, n):
+    """Start the runner with its stubs on PORT..PORT+n-1 and wait until it says each one
+    listens ("waiting for gdb on localhost:PORT"): a client then reaches this runner's stub
+    and no other. PORT is picked at random below the host's ephemeral range, where parallel
+    runs of the tests and other programs' client sockets rarely are; a port some other
+    process holds makes the runner exit ("cannot listen"), and the next try picks another.
+    Returns the process, PORT and what the runner wrote to stderr so far."""
+    for _ in range(20):
+        port = random.randrange(20000, 32000 - n)
+        p = subprocess.Popen(args_for(port), stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                             stderr=subprocess.PIPE)
+        err, end = b"", time.time() + 60
+        want = [re.compile(rb"localhost:%d(?!\d)" % (port + i)) for i in range(n)]
+        while not all(w.search(err) for w in want) and time.time() < end:
+            r, _, _ = select.select([p.stderr], [], [], max(0, end - time.time()))
+            d = os.read(p.stderr.fileno(), 4096) if r else b""
+            if not d:
+                break
+            err += d
+        if all(w.search(err) for w in want):
+            return p, port, err
+        p.kill()
+        _, rest = p.communicate()
+        err += rest
+        if b"cannot listen" not in err:
+            sys.exit("the runner did not open its stubs: " + err.decode()[-300:])
+    sys.exit("no free ports for the stubs")
+
+
 def start(board, images, names):
-    port = 40000 + (int(time.time() * 1000) % 20000)
     args = [runner, "-b", board]
     for nm, img in images:
         args += ["--image", "%s=%s" % (nm, img), "--console", nm + "/null"]
-    for i, nm in enumerate(names):
-        args += ["--gdb", "%s/%d" % (nm, port + i)]
-    p = subprocess.Popen(args, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
-                         stderr=subprocess.PIPE)
+    gdb = lambda port: sum((["--gdb", "%s/%d" % (nm, port + i)] for i, nm in enumerate(names)), [])
+    p, port, early = launch(lambda port: args + gdb(port), len(names))
+    p.early = early
     return p, [Rsp(port + i) for i in range(len(names))]
 
 
@@ -151,6 +180,7 @@ def end(p, what, rc):
     except subprocess.TimeoutExpired:
         p.kill()
         _, err = p.communicate()
+    err = p.early + err
     check(p.returncode == rc, "%s: exit %s (want %d) %s" % (what, p.returncode, rc,
                                                             err.decode()[-300:] if p.returncode != rc else ""))
 

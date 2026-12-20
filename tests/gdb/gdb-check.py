@@ -9,7 +9,10 @@ selection (Hg) and liveness (T), registers per thread, a breakpoint in code all
 processors run (each one reports itself in the stop reply), a step of a chosen
 thread, and the run finishing (W00) once gdb lets it go.
 """
+import os
+import random
 import re
+import select
 import socket
 import subprocess
 import sys
@@ -75,6 +78,35 @@ class Rsp:
         return body.decode()
 
 
+def launch(args_for, n):
+    """Start the runner with its stubs on PORT..PORT+n-1 and wait until it says each one
+    listens ("waiting for gdb on localhost:PORT"): a client then reaches this runner's stub
+    and no other. PORT is picked at random below the host's ephemeral range, where parallel
+    runs of the tests and other programs' client sockets rarely are; a port some other
+    process holds makes the runner exit ("cannot listen"), and the next try picks another.
+    Returns the process, PORT and what the runner wrote to stderr so far."""
+    for _ in range(20):
+        port = random.randrange(20000, 32000 - n)
+        p = subprocess.Popen(args_for(port), stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                             stderr=subprocess.PIPE)
+        err, end = b"", time.time() + 60
+        want = [re.compile(rb"localhost:%d(?!\d)" % (port + i)) for i in range(n)]
+        while not all(w.search(err) for w in want) and time.time() < end:
+            r, _, _ = select.select([p.stderr], [], [], max(0, end - time.time()))
+            d = os.read(p.stderr.fileno(), 4096) if r else b""
+            if not d:
+                break
+            err += d
+        if all(w.search(err) for w in want):
+            return p, port, err
+        p.kill()
+        _, rest = p.communicate()
+        err += rest
+        if b"cannot listen" not in err:
+            sys.exit("the runner did not open its stubs: " + err.decode()[-300:])
+    sys.exit("no free ports for the stubs")
+
+
 def reg(r, n):
     v = r.cmd("p%x" % n)
     return int.from_bytes(bytes.fromhex(v), "little")
@@ -82,11 +114,8 @@ def reg(r, n):
 
 RIP = 16
 work = label("work")
-port = 40000 + (int(time.time() * 1000) % 20000)
-proc = subprocess.Popen([runner, "-b", "x86_64-ref", "-o", "cpus=4", "--raw-base", "0",
-                         "--entry", "0", "--gdb", str(port), binary],
-                        stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
-                        stderr=subprocess.PIPE)
+proc, port, early = launch(lambda port: [runner, "-b", "x86_64-ref", "-o", "cpus=4", "--raw-base",
+                                          "0", "--entry", "0", "--gdb", str(port), binary], 1)
 try:
     r = Rsp(port)
     check(r.cmd("qfThreadInfo") == "m1,2,3,4" and r.cmd("qsThreadInfo") == "l",
