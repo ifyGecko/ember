@@ -2438,7 +2438,7 @@ static int run_world(world_opts *o, uam_world *w, uam_host *host)
     /* The host: each machine's console and network ports, virtual pacing (exact time). Host
      * input (stdio, pty, a socket, a host interface) reaches its machine from that machine's
      * own run or between turns, and the world waits for it only when every machine waits
-     * (REDESIGN 21.16): never inside another machine's turn. The process has one stdin: one
+     * (REDESIGN 21.6): never inside another machine's turn. The process has one stdin: one
      * machine's console on it. */
     for (unsigned k = 0, on_stdio = 0; k < nm; k++) {
         const char *spec = NULL;

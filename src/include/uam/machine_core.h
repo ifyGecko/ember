@@ -593,7 +593,7 @@ void       uam_world_turns_members(uam_world *w);
  * the world is not sealed; UAM_ERR_EXISTS: another host loop is attached. */
 uam_status uam_world_take_host(uam_world *w, void *host);
 void       uam_world_drop_host(uam_world *w, void *host);
-/* A world of several machines (REDESIGN 21.16, W6): the host loop `host` attached waits for
+/* A world of several machines (REDESIGN 21.6, W6): the host loop `host` attached waits for
  * host input with fn when every machine of a run waits (false: nothing can come, the run
  * ends as before); NULL: no such wait. A machine whose run state's host_input the host loop
  * set is woken by the runner. uam_world_turn_ending: a stop the world asked of the machine

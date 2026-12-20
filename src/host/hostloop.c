@@ -219,7 +219,7 @@ static uam_run *source_run(const uam_backend *b)
 
 /*
  * Service the sources; wait up to timeout_ms for one with a host fd. In a world of several
- * machines (REDESIGN 21.16, W6) a console's or network port's host input reaches its
+ * machines (REDESIGN 21.6, W6) a console's or network port's host input reaches its
  * machine only from that machine's own run, at its time, never inside another machine's
  * turn nor between turns: `only` (a machine's seat: its run calls the host loop) services
  * that machine's sources and those of no machine; every other source with input waiting
@@ -391,7 +391,7 @@ static void bridge_poll(void *ctx)
 }
 
 /*
- * A machine of a world of several idles (REDESIGN 21.16, W6). Its own host input is looked
+ * A machine of a world of several idles (REDESIGN 21.6, W6). Its own host input is looked
  * at here and between turns; it never blocks the world's one thread. With a timer armed it
  * skips to it, as a machine of one does under virtual pacing. With none, it waits (false:
  * its turn ends, it parks) unless host input just reached it; the world's runner waits for
