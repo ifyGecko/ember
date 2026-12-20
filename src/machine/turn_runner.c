@@ -173,39 +173,6 @@ uint64_t uam_world_time(const uam_world *w)
 
 /* ---- the lookahead graph, made at sealing ---------------------------------------------- */
 
-/* A machine's turn state in its snapshots (a world of several machines): stopped, waiting,
- * why, and the messages that reached it since it began to wait (its node's count of them is
- * not saved, so the record holds the difference). */
-static void turn_save(void *ctx, uam_state_writer *wr)
-{
-    const uam_turn *t = ctx;
-    uint64_t got = t->m->link_node ? uam_link_node_received(t->m->link_node) : 0;
-    uam_state_put_bool(wr, t->done);
-    uam_state_put_bool(wr, t->parked);
-    uam_state_put_u32(wr, (uint32_t)t->reason);
-    uam_state_put_u64(wr, t->parked ? got - t->seen : 0);
-}
-
-static void turn_restore(void *ctx, uam_state_reader *rd)
-{
-    uam_turn *t = ctx;
-    bool done = uam_state_get_bool(rd), parked = uam_state_get_bool(rd);
-    uint32_t reason = uam_state_get_u32(rd);
-    uint64_t unseen = uam_state_get_u64(rd);
-    if (!uam_state_ok(rd))
-        return;
-    if (reason > UAM_STOP_UNMAPPED) {
-        uam_state_fail(rd, "world-turn of %s: no stop reason %u", uam_machine_name(t->m),
-                       (unsigned)reason);
-        return;
-    }
-    uint64_t got = t->m->link_node ? uam_link_node_received(t->m->link_node) : 0;
-    t->done = done;
-    t->parked = parked;
-    t->reason = (uam_stop_reason)reason;
-    t->seen = got - unseen;
-}
-
 /* Machine m's index in w (in the order created). */
 static unsigned world_index(const uam_world *w, const uam_machine *m)
 {
@@ -422,15 +389,6 @@ uam_status uam_world_turns_seal(uam_world *w)
     }
     uam_world_turns_members(w);
 
-    /* The turn state is saved with each machine of a world of several. */
-    for (unsigned i = 0; n > 1 && i < n && st == UAM_OK; i++) {
-        st = uam_machine_add_state(w->machines[i], "world-turn", turn_save, turn_restore,
-                                   &r->turns[i]);
-        if (st != UAM_OK)
-            uam_log(UAM_LOG_ERROR, "world", "%s: its turn record \"world-turn\": %s",
-                    uam_machine_name(w->machines[i]), st == UAM_ERR_INVALID
-                    ? "the machine has a state part of that name" : uam_status_str(st));
-    }
     return st;
 }
 

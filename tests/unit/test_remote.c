@@ -10,7 +10,7 @@
  * and a link on the same pair; a write through a window dropping the owner's translations
  * of the code it overwrites; the bulk calls; the order at one tick (the owner's own timer,
  * a cross-wire change and a link message due at the access's time come after it); a fetch
- * from a window faulting; resets; a snapshot of each machine (each in its own) and a
+ * from a window faulting; resets; the world's snapshot (both machines in one) and a
  * restore that continues as the uninterrupted run did; what is refused at sealing (a range
  * that is not memory, two readers of one owner, a cycle, an overlap), by the call (onto
  * itself, onto another world, after sealing) and at run time (a catch-up into a machine in a run of its own; running, or taking a
@@ -803,19 +803,18 @@ static void test_snapshot(void)
         pair_free(&p);
 
         /* Cut at 25 us (b's turns end where a's cross wire bounds them: the machines stand at
-         * unlike times): both snapshots, on to 60 us; both restored, on to 60 us again. */
+         * unlike times): the world's snapshot, on to 60 us; restored, on to 60 us again. */
         p = pair_new(jit);
-        uam_snapshot *sa = NULL, *sb = NULL;
+        uam_world_snapshot *ws = NULL;
         CHECK(!uam_world_run(p.w, 25000000), "ran to 25 us");
         const unsigned cut = p.wb->n;
-        CHECK(uam_snapshot_take(p.a.m, &sa) == UAM_OK && uam_snapshot_take(p.b.m, &sb) == UAM_OK,
-              "snapshots at 25 us");
+        CHECK(uam_world_snapshot_take(p.w, &ws) == UAM_OK, "the world's snapshot at 25 us");
         CHECK(!uam_world_run(p.w, 60000000), "on to 60 us");
         CHECK(p.wb->n == nb && !memcmp(p.wb->r, tail, sizeof(rec) * (nb < REC_MAX ? nb : REC_MAX))
               && state_digest(p.a.m) == da && state_digest(p.b.m) == db,
               "%s: cut, as uninterrupted (%u reads, %u)", jit ? "JIT" : "interpreter", p.wb->n, nb);
-        CHECK(uam_snapshot_restore(p.a.m, sa) == UAM_OK && uam_snapshot_restore(p.b.m, sb) == UAM_OK,
-              "both restored: %s", uam_snapshot_error());
+        CHECK(uam_world_snapshot_restore(p.w, ws) == UAM_OK, "both restored: %s",
+              uam_snapshot_error());
         p.wb->n = cut;
         CHECK(!uam_world_run(p.w, 60000000), "on to 60 us again");
         CHECK(p.wb->n == nb && !memcmp(p.wb->r, tail, sizeof(rec) * (nb < REC_MAX ? nb : REC_MAX))
@@ -823,8 +822,7 @@ static void test_snapshot(void)
               && recs_hash(0, p.a.c->r, p.a.c->n) == ha, "%s: restored and continued, as "
               "uninterrupted, with reads both sides of the snapshot (%u before, %u after)",
               jit ? "JIT" : "interpreter", cut, p.wb->n - cut);
-        uam_snapshot_free(sa);
-        uam_snapshot_free(sb);
+        uam_world_snapshot_free(ws);
         digests = fnv(fnv(digests, da), db);
         free(tail);
         pair_free(&p);

@@ -861,10 +861,12 @@ static void load_refused(const char *path, const uint8_t *d, size_t len, const c
     uam_snapshot_free(s);
 }
 
-/* The file layout (version 4: board, machine, the brick list in two parts - the sealed
+/* The file layout (version 5: board, the machine count (one), the world's time and its
+ * state (none), then the machine: its name, the brick list in two parts - the sealed
  * bricks, then the altering instruments, none here - the state, then the regions, each
  * naming its space after its own name), and a file that is from an older ember
- * (version 1, 2 or 3), truncated anywhere, has an absurd count, an
+ * (version 1 to 4), truncated anywhere, has an absurd count, a world of several machines or
+ * a world state beside one machine, an
  * over-long string, a NUL in a string, a wrong checksum or bytes after it, is refused
  * with one line and without reading outside what it holds (run under the address
  * sanitizer, the build-asan setup). */
@@ -876,6 +878,7 @@ static void test_file_format(void)
     snprintf(path, sizeof(path), "%s/uam-test-fmt-%d.snap", scratch_dir(), (int)getpid());
     snprintf(bad, sizeof(bad), "%s/uam-test-bad-%d.snap", scratch_dir(), (int)getpid());
     CHECK(uam_machine_save_snapshot(m, path) == UAM_OK, "file: save");
+    const uint64_t wt = uam_machine_world_time(m);
     tm_free(m);
     size_t len;
     uint8_t *d = read_all(path, &len);
@@ -892,10 +895,16 @@ static void test_file_format(void)
     };
     size_t o = 0;
     CHECK(!memcmp(d, "UAMSNAP", 8), "file: magic");
-    CHECK(le32(d + 8) == 4 && le32(d + 12) == 0, "file: version 4, flags 0");
+    CHECK(le32(d + 8) == 5 && le32(d + 12) == 0, "file: version 5, flags 0");
     o = 16;
     CHECK(le16(d + o) == 9 && !memcmp(d + o + 2, "snap-test", 9), "file: board");
     o += 2 + 9;
+    const size_t machines_at = o;
+    CHECK(le32(d + o) == 1, "file: one machine");
+    CHECK(wt && (le32(d + o + 4) | (uint64_t)le32(d + o + 8) << 32) == wt,
+          "file: the machine's world time (%llu)", (unsigned long long)wt);
+    CHECK(le32(d + o + 12) == 0 && le32(d + o + 16) == 0, "file: no world state");
+    o += 4 + 8 + 8;
     CHECK(le16(d + o) == 4 && !memcmp(d + o + 2, "main", 4), "file: machine");
     o += 2 + 4;
     const size_t count_at = o;
@@ -950,8 +959,24 @@ static void test_file_format(void)
     load_refused(bad, t, len, "from an older ember (format version 2", "file: version 2");
     t[8] = 3;
     load_refused(bad, t, len, "from an older ember (format version 3", "file: version 3");
-    t[8] = 5;
-    load_refused(bad, t, len, "format version 5 is not one", "file: a later version");
+    t[8] = 4;
+    load_refused(bad, t, len, "from an older ember (format version 4; this one reads version 5)",
+                 "file: version 4");
+    t[8] = 6;
+    load_refused(bad, t, len, "format version 6 is not one", "file: a later version");
+    memcpy(t, d, len);
+    t[machines_at] = 2;
+    load_refused(bad, t, len, "the file is a snapshot of a world of 2 machines",
+                 "file: a world of two machines");
+    t[machines_at] = 0;
+    load_refused(bad, t, len, "a machine count of 0 is none", "file: no machine");
+    t[machines_at] = t[machines_at + 1] = t[machines_at + 2] = 0xff;
+    load_refused(bad, t, len, "a machine count of 16777215 is more than the file holds",
+                 "file: an absurd machine count");
+    memcpy(t, d, len);
+    t[machines_at + 12] = 1;
+    load_refused(bad, t, len, "a world state of 1 bytes in a world of one machine",
+                 "file: a world state beside one machine");
 
     /* Every cut through the header and the list, and a spread of cuts through the rest. */
     for (size_t n = 0; n < list_end + 40; n++)

@@ -267,13 +267,15 @@ static void skip(cur *c, uint64_t bytes)
 
 static void skip_str(cur *c) { skip(c, get(c, 2)); }
 
-/* Past the header and brick list to the state stream: its place and length; the pc,
- * icount and now. */
+/* Past the header (format 5: a world of one machine) and the machine's brick list to its
+ * state stream: its place and length; the pc, icount and now. */
 static bool to_state(cur *c, uint64_t hdr[3], size_t *state_at, size_t *state_len)
 {
     skip(c, 16);   /* magic, version, flags */
-    skip_str(c);
-    skip_str(c);
+    skip_str(c);   /* board */
+    skip(c, 12);   /* machine count, world time */
+    skip(c, (size_t)get(c, 8));   /* the world's state (none) */
+    skip_str(c);   /* machine */
     for (uint64_t i = 0, n = get(c, 4); i < n && !c->bad; i++) {
         skip(c, 1);
         skip_str(c);

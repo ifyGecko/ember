@@ -92,7 +92,8 @@ typedef enum uam_seal_phase {
  * during a run (turn_runner.c). */
 typedef struct uam_turn {
     uam_machine    *m;
-    /* The turn state, saved with the machine in a world of several ("state/world-turn"). */
+    /* The turn state, in the world's snapshot of a world of several (its record "turn/NAME",
+     * snapshot.c). */
     bool            done, parked;
     uint64_t        seen;       /* messages its node had received when it parked */
     uam_stop_reason reason;

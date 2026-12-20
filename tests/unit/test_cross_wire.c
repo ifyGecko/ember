@@ -6,7 +6,7 @@
  * machines; ties at one tick (the machine's own timer, two wires of one sender in the order
  * made, two senders in the order created, a link message); a waiting machine woken by a
  * wire and passing it on along a chain of three machines in time; changes in flight through
- * a snapshot of every machine, and a restore that has none; resets of either machine; the
+ * the world's snapshot, and a restore that has none; resets of either machine; the
  * sealing refusals, each naming both ends; what tools see (peers, latency, levels, line
  * observers, an input held high); the interpreter and the JIT alike, and a run twice alike.
  * Every scenario's log is hashed and printed, so two runs of the program can be compared.
@@ -633,24 +633,22 @@ static void test_snapshot(void)
     const uint64_t da = state_digest(p.a.m), db = state_digest(p.b.m);
     uam_world_free(p.w);
 
-    /* Cut at 300 ns, two changes in flight: snapshots of both, on to 3 us; both restored,
+    /* Cut at 300 ns, two changes in flight: the world's snapshot, on to 3 us; restored,
      * on to 3 us again. */
     p = pair_new();
-    uam_snapshot *s0a = NULL, *s0b = NULL, *sa = NULL, *sb = NULL;
-    CHECK(uam_snapshot_take(p.a.m, &s0a) == UAM_OK && uam_snapshot_take(p.b.m, &s0b) == UAM_OK,
-          "snapshots at sealing, nothing in flight");
+    uam_world_snapshot *s0 = NULL, *s1 = NULL;
+    CHECK(uam_world_snapshot_take(p.w, &s0) == UAM_OK, "a snapshot at sealing, nothing in flight");
     CHECK(!uam_world_run(p.w, 300000), "ran to 300 ns");
     CHECK(p.b.m->cross_in && p.b.m->cross_in->n == 2, "two changes in flight to b: %zu",
           p.b.m->cross_in ? p.b.m->cross_in->n : 0);
     CHECK(!p.a.m->cross_in, "a has no cross wire into it, and no record");
-    CHECK(uam_snapshot_take(p.a.m, &sa) == UAM_OK && uam_snapshot_take(p.b.m, &sb) == UAM_OK,
-          "snapshots at 300 ns");
+    CHECK(uam_world_snapshot_take(p.w, &s1) == UAM_OK, "a snapshot at 300 ns");
     CHECK(!uam_world_run(p.w, 3000000), "on to 3 us");
     log_text(p.b.r, t1, sizeof(t1));
     CHECK(!strcmp(t1, t0), "cut: %s", t1);
     CHECK(state_digest(p.a.m) == da && state_digest(p.b.m) == db, "the same state");
-    CHECK(uam_snapshot_restore(p.a.m, sa) == UAM_OK && uam_snapshot_restore(p.b.m, sb) == UAM_OK,
-          "both restored at 300 ns: %s", uam_snapshot_error() ? uam_snapshot_error() : "");
+    CHECK(uam_world_snapshot_restore(p.w, s1) == UAM_OK, "restored at 300 ns: %s",
+          uam_snapshot_error());
     CHECK(p.b.m->cross_in->n == 2 && uam_line_level(L(&p.b, "rcv", "in0")) == 0,
           "two in flight again, nothing handed over yet");
     CHECK(!uam_world_run(p.w, 3000000), "on to 3 us again");
@@ -659,18 +657,15 @@ static void test_snapshot(void)
     CHECK(state_digest(p.a.m) == da && state_digest(p.b.m) == db,
           "restore and continue equal the uninterrupted run");
     /* Back to sealing, where nothing was in flight: what is in flight now goes. */
-    CHECK(uam_snapshot_restore(p.a.m, sa) == UAM_OK && uam_snapshot_restore(p.b.m, sb) == UAM_OK
+    CHECK(uam_world_snapshot_restore(p.w, s1) == UAM_OK
           && !uam_world_run(p.w, 1150000) && p.b.m->cross_in->n == 1, "one in flight at 1.15 us");
-    CHECK(uam_snapshot_restore(p.a.m, s0a) == UAM_OK && uam_snapshot_restore(p.b.m, s0b) == UAM_OK
-          && p.b.m->cross_in->n == 0 && !p.b.m->cross_in->t.armed,
+    CHECK(uam_world_snapshot_restore(p.w, s0) == UAM_OK && p.b.m->cross_in->n == 0 && !p.b.m->cross_in->t.armed,
           "restored to sealing: nothing in flight, no timer");
     CHECK(!uam_world_run(p.w, 3000000), "on to 3 us from sealing");
     log_text(p.b.r, t2, sizeof(t2));
     CHECK(!strcmp(t2, t0) && state_digest(p.b.m) == db, "from sealing: %s", t2);
-    uam_snapshot_free(s0a);
-    uam_snapshot_free(s0b);
-    uam_snapshot_free(sa);
-    uam_snapshot_free(sb);
+    uam_world_snapshot_free(s0);
+    uam_world_snapshot_free(s1);
     digests = fnv(fnv(digests, da), db);
     uam_world_free(p.w);
 }

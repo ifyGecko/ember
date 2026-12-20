@@ -27,27 +27,41 @@
  * Observing instruments are never in it. A hart's type is its ISA's name; a device whose
  * ops name no type is written with the empty string (shown as "?").
  *
- * File layout, format version 4 (all integers little-endian; str = u16 length + bytes,
- * no NUL inside):
- *     "UAMSNAP\0", u32 version (4), u32 flags (0)
- *     str board, str machine
- *     u32 brick count, then per brick, in the order placed: u8 kind (uam_kind), str type,
- *         str name
- *     u32 altering instrument count, then per instrument, in the order placed: str type,
- *         str name
- *     u64 pc, u64 icount, u64 now            (processor 0, virtual time)
- *     u64 state length, state stream
- *     u32 region count, then per region, in the order above:
- *         str name, str space, u64 base, u64 size, u8 kind, u8 rom_mode, u8 shares,
- *         then, if shares is 0: u64 page count, page count x (u64 page index, page
- *         bytes; the last page of a region may be short);
- *         if shares is 1: str space, str name of the earlier region whose store it
- *         maps (one that shares none, of its size and kind)
+ * A world's snapshot (uam_world_snapshot_take) is one machine's snapshot per machine, in
+ * the order created, and the world's own state: a stream (uam/state.h) holding, in a world
+ * of several machines, one record "turn/NAME" per machine in the order created (its turns:
+ * stopped, waiting, the reason it stopped, the messages that reached it since it began to
+ * wait); in a world of one machine nothing. What is in flight between machines is the
+ * receiving machine's: a link message in its node's record, a cross-wire change in its
+ * record "state/cross-wires" (both armed timers of that machine, saved and armed again by
+ * its own stream); a remote window holds nothing.
+ *
+ * File layout, format version 5, one format for every snapshot (all integers
+ * little-endian; str = u16 length + bytes, no NUL inside):
+ *     "UAMSNAP\0", u32 version (5), u32 flags (0)
+ *     str board, u32 machine count, u64 world time (the least of the machines', in the
+ *         world's unit)
+ *     u64 world state length, world state stream (empty in a world of one machine)
+ *     per machine, in the order created:
+ *         str machine
+ *         u32 brick count, then per brick, in the order placed: u8 kind (uam_kind), str
+ *             type, str name
+ *         u32 altering instrument count, then per instrument, in the order placed: str
+ *             type, str name
+ *         u64 pc, u64 icount, u64 now            (processor 0, virtual time)
+ *         u64 state length, state stream
+ *         u32 region count, then per region, in the order above:
+ *             str name, str space, u64 base, u64 size, u8 kind, u8 rom_mode, u8 shares,
+ *             then, if shares is 0: u64 page count, page count x (u64 page index, page
+ *             bytes; the last page of a region may be short);
+ *             if shares is 1: str space, str name of the earlier region whose store it
+ *             maps (one that shares none, of its size and kind)
  *     u64 checksum of every byte before it, and nothing after it
  *
- * Loading bounds every count and length by the bytes the file has left before it
- * allocates or reads, so a truncated or corrupt file is refused with one line; a file of
- * another version (an older ember's) is refused without being read further.
+ * A machine's snapshot saved alone (uam_snapshot_save) is the file of a world of one
+ * machine, byte for byte. Loading bounds every count and length by the bytes the file has
+ * left before it allocates or reads, so a truncated or corrupt file is refused with one
+ * line; a file of another version (an older ember's) is refused without being read further.
  */
 #include <errno.h>
 #include <stdio.h>
@@ -64,7 +78,7 @@
 #include "uam/netdev.h"
 
 #define SNAP_MAGIC   "UAMSNAP"   /* 8 bytes with the NUL */
-#define SNAP_VERSION 4u
+#define SNAP_VERSION 5u
 
 typedef struct snap_region {
     char     *name;
@@ -93,10 +107,30 @@ struct uam_snapshot {
     uint32_t     n_instr;
     snap_brick  *bricks;   /* the machine's brick list, each part in the order placed */
     uint64_t     pc, icount, now;
+    uint64_t     wtime;    /* its machine's world time when taken (a file's header) */
     uint8_t     *state;
     size_t       state_len;
     uint32_t     n_regions;
     snap_region *regions;
+};
+
+/* A machine's turns in a world's snapshot (its record "turn/NAME"). */
+typedef struct snap_turn {
+    bool     done, parked;
+    uint32_t reason;
+    uint64_t unseen;       /* messages that reached it since it began to wait */
+} snap_turn;
+
+/* A world's snapshot: each machine's, in the order created, and the world's own state. */
+struct uam_world_snapshot {
+    char          *board;
+    uint32_t       n;
+    uam_snapshot **m;
+    uint64_t       time;     /* the world's time when taken: the least of the machines' */
+    uint8_t       *state;    /* the world's state stream (the turns); NULL: empty */
+    size_t         state_len;
+    snap_turn     *turns;    /* the stream's records as read, one per machine (NULL: none, a
+                              * world of one machine) */
 };
 
 static uint64_t next_snapshot_id;   /* atomic: machines may live in different threads */
@@ -110,6 +144,8 @@ static const char *str_or_empty(const char *s) { return s ? s : ""; }
 
 /* What the last refusal in this thread said (uam_snapshot_error). */
 static _Thread_local char last_error[512];
+/* The machine a world's snapshot is at (a refusal names it), or NULL. */
+static _Thread_local const char *err_machine;
 
 static void clear_error(void) { last_error[0] = 0; }
 
@@ -119,7 +155,11 @@ static void snap_err(const char *fmt, ...)
 {
     va_list ap;
     va_start(ap, fmt);
-    vsnprintf(last_error, sizeof(last_error), fmt, ap);
+    int at = err_machine ? snprintf(last_error, sizeof(last_error), "machine %s: ", err_machine)
+                         : 0;
+    if (at < 0 || (size_t)at >= sizeof(last_error))
+        at = 0;
+    vsnprintf(last_error + at, sizeof(last_error) - (size_t)at, fmt, ap);
     va_end(ap);
     uam_log(UAM_LOG_ERROR, "snapshot", "%s", last_error);
 }
@@ -1016,6 +1056,7 @@ uam_status uam_snapshot_take(uam_machine *m, uam_snapshot **out)
     s->pc = first->pc;
     s->icount = first->icount;
     s->now = uam_sched_now(&m->sched);
+    s->wtime = uam_machine_world_time(m);
     mem_list ml = { 0 };
     if (!mem_list_build(m, &ml)) {
         uam_snapshot_free(s);
@@ -1438,19 +1479,13 @@ static void restore_memory(uam_machine *m, const uam_snapshot *s)
     }
 }
 
-uam_status uam_snapshot_restore(uam_machine *m, const uam_snapshot *s)
+/* Whether s fits m, checked before anything of m changes; the device table for s is left
+ * in m (restore_apply uses it). The device table and the compatibility check are the same
+ * for every restore of one snapshot into one unchanged machine (a fuzz harness restores
+ * one snapshot every iteration): done once, kept in the machine, then reused. */
+static inline __attribute__((always_inline)) uam_status restore_prepare(uam_machine *m,
+                                                                       const uam_snapshot *s)
 {
-    /* The device table and the compatibility check are the same for every restore of
-     * one snapshot into one unchanged machine (a fuzz harness restores one snapshot
-     * every iteration): done once, kept in the machine, then reused. */
-    clear_error();
-    if (!m->nharts)
-        return UAM_ERR_INVALID;
-    if (m->remote_busy) {
-        snap_err("machine %s is in the middle of an access through a remote window, whose "
-                 "owner runs: no restore into it", uam_machine_name(m));
-        return UAM_ERR_INVALID;
-    }
     const bool cached = m->snap_devs && m->snap_devs_id == s->id;
     dev_table devs;
     if (cached) {
@@ -1475,6 +1510,14 @@ uam_status uam_snapshot_restore(uam_machine *m, const uam_snapshot *s)
         m->snap_devs_id = s->id;
         m->snap_devs_n = devs.n;
     }
+    return UAM_OK;
+}
+
+/* Bring m to s, which restore_prepare found to fit. */
+static inline __attribute__((always_inline)) uam_status restore_apply(uam_machine *m,
+                                                                     const uam_snapshot *s)
+{
+    dev_table devs = { .e = m->snap_devs, .n = m->snap_devs_n };
     /* Memory first, so that device and extra-state restore callbacks see the
      * restored memory (to resync a flash file, re-read descriptors, ...). */
     const bool same_base = m->snap_base == s->id;
@@ -1520,6 +1563,22 @@ uam_status uam_snapshot_restore(uam_machine *m, const uam_snapshot *s)
     if (m->nharts > 1 && run->running)
         run->smp_resync = true;
     return UAM_OK;
+}
+
+uam_status uam_snapshot_restore(uam_machine *m, const uam_snapshot *s)
+{
+    clear_error();
+    if (!m->nharts)
+        return UAM_ERR_INVALID;
+    if (m->world->n > 1) {
+        snap_err("machine %s is one of the %u machines of its world: restored alone it would "
+                 "break the world's time (a remote window's owner ahead of its reader, a "
+                 "message or a cross-wire change sent and not in flight); restore the world "
+                 "(uam_world_snapshot_restore)", uam_machine_name(m), m->world->n);
+        return UAM_ERR_INVALID;
+    }
+    const uam_status st = restore_prepare(m, s);
+    return st == UAM_OK ? restore_apply(m, s) : st;
 }
 
 /* ---- files ---------------------------------------------------------------- */
@@ -1658,9 +1717,61 @@ static void fput_str(sfile *sf, const char *s)
     fput(sf, s, n);
 }
 
-uam_status uam_snapshot_save(const uam_snapshot *s, const char *path)
+/* One machine's part of a file: its name, then its brick list, its place, its state and its
+ * regions. */
+static void put_machine(sfile *sf, const uam_snapshot *s)
 {
-    clear_error();
+    fput_str(sf, s->machine);
+    const uint32_t sealed = s->n_bricks - s->n_instr;
+    fput_le(sf, sealed, 4);
+    for (uint32_t i = 0; i < sealed; i++) {
+        fput_le(sf, s->bricks[i].kind, 1);
+        fput_str(sf, s->bricks[i].type);
+        fput_str(sf, s->bricks[i].name);
+    }
+    fput_le(sf, s->n_instr, 4);
+    for (uint32_t i = sealed; i < s->n_bricks; i++) {
+        fput_str(sf, s->bricks[i].type);
+        fput_str(sf, s->bricks[i].name);
+    }
+    fput_le(sf, s->pc, 8);
+    fput_le(sf, s->icount, 8);
+    fput_le(sf, s->now, 8);
+    fput_le(sf, s->state_len, 8);
+    fput(sf, s->state, s->state_len);
+    fput_le(sf, s->n_regions, 4);
+    for (uint32_t i = 0; i < s->n_regions; i++) {
+        const snap_region *sr = &s->regions[i];
+        fput_str(sf, sr->name);
+        fput_str(sf, sr->space);
+        fput_le(sf, sr->base, 8);
+        fput_le(sf, sr->size, 8);
+        fput_le(sf, sr->kind, 1);
+        fput_le(sf, sr->rom_mode, 1);
+        fput_le(sf, sr->shares >= 0, 1);
+        if (sr->shares >= 0) {
+            fput_str(sf, s->regions[sr->shares].space);
+            fput_str(sf, s->regions[sr->shares].name);
+            continue;
+        }
+        fput_le(sf, sr->n_present, 8);
+        for (uint64_t p = 0, np = region_pages(sr->size); p < np; p++) {
+            if (!test_bit(sr->present, p))
+                continue;
+            uint64_t off = p << UAM_PAGE_SHIFT;
+            fput_le(sf, p, 8);
+            fput(sf, sr->data + off, (size_t)(sr->size - off < UAM_PAGE_SIZE ? sr->size - off
+                                                                             : UAM_PAGE_SIZE));
+        }
+    }
+}
+
+/* Write a file of format 5 (the layout above): n machines' parts, the world's time and
+ * state; a temporary file next to `path`, renamed into place. */
+static uam_status save_file(const char *path, const char *board, uint32_t n,
+                            const uam_snapshot *const *parts, uint64_t time,
+                            const uint8_t *state, size_t state_len)
+{
     size_t plen = strlen(path);
     char *tmp = malloc(plen + 8);
     if (!tmp)
@@ -1678,50 +1789,13 @@ uam_status uam_snapshot_save(const uam_snapshot *s, const char *path)
     fput(&sf, SNAP_MAGIC, 8);
     fput_le(&sf, SNAP_VERSION, 4);
     fput_le(&sf, 0, 4);
-    fput_str(&sf, s->board);
-    fput_str(&sf, s->machine);
-    const uint32_t sealed = s->n_bricks - s->n_instr;
-    fput_le(&sf, sealed, 4);
-    for (uint32_t i = 0; i < sealed; i++) {
-        fput_le(&sf, s->bricks[i].kind, 1);
-        fput_str(&sf, s->bricks[i].type);
-        fput_str(&sf, s->bricks[i].name);
-    }
-    fput_le(&sf, s->n_instr, 4);
-    for (uint32_t i = sealed; i < s->n_bricks; i++) {
-        fput_str(&sf, s->bricks[i].type);
-        fput_str(&sf, s->bricks[i].name);
-    }
-    fput_le(&sf, s->pc, 8);
-    fput_le(&sf, s->icount, 8);
-    fput_le(&sf, s->now, 8);
-    fput_le(&sf, s->state_len, 8);
-    fput(&sf, s->state, s->state_len);
-    fput_le(&sf, s->n_regions, 4);
-    for (uint32_t i = 0; i < s->n_regions; i++) {
-        const snap_region *sr = &s->regions[i];
-        fput_str(&sf, sr->name);
-        fput_str(&sf, sr->space);
-        fput_le(&sf, sr->base, 8);
-        fput_le(&sf, sr->size, 8);
-        fput_le(&sf, sr->kind, 1);
-        fput_le(&sf, sr->rom_mode, 1);
-        fput_le(&sf, sr->shares >= 0, 1);
-        if (sr->shares >= 0) {
-            fput_str(&sf, s->regions[sr->shares].space);
-            fput_str(&sf, s->regions[sr->shares].name);
-            continue;
-        }
-        fput_le(&sf, sr->n_present, 8);
-        for (uint64_t p = 0, np = region_pages(sr->size); p < np; p++) {
-            if (!test_bit(sr->present, p))
-                continue;
-            uint64_t off = p << UAM_PAGE_SHIFT;
-            fput_le(&sf, p, 8);
-            fput(&sf, sr->data + off, (size_t)(sr->size - off < UAM_PAGE_SIZE ? sr->size - off
-                                                                              : UAM_PAGE_SIZE));
-        }
-    }
+    fput_str(&sf, board);
+    fput_le(&sf, n, 4);
+    fput_le(&sf, time, 8);
+    fput_le(&sf, state_len, 8);
+    fput(&sf, state, state_len);
+    for (uint32_t i = 0; i < n; i++)
+        put_machine(&sf, parts[i]);
     uint64_t sum = hash_final(&sf.hs);
     fput_le(&sf, sum, 8);
 
@@ -1739,6 +1813,12 @@ uam_status uam_snapshot_save(const uam_snapshot *s, const char *path)
     }
     free(tmp);
     return ok ? UAM_OK : UAM_ERR_INVALID;
+}
+
+uam_status uam_snapshot_save(const uam_snapshot *s, const char *path)
+{
+    clear_error();
+    return save_file(path, s->board, 1, &s, s->wtime, NULL, 0);
 }
 
 /* Read n bytes; fails (and reads nothing) if the file has fewer left. */
@@ -1808,10 +1888,220 @@ static char *fget_str(sfile *sf, bool *bad)
                                          * two names or a page count */
 #define SNAP_PAGE_MIN   9u              /* index, at least one byte */
 
-uam_status uam_snapshot_load(const char *path, uam_snapshot **out)
+/* The fewest bytes a machine's part takes before its brick list: its name and the brick
+ * count. */
+#define SNAP_MACHINE_MIN 6u
+#define SNAP_MAX_MACHINES 4096u
+
+/* Read one machine's part (put_machine) into s. UAM_OK; UAM_ERR_NOMEM; or UAM_ERR_INVALID
+ * with why said in `why` (or sf->err set: truncated or unreadable). */
+static uam_status get_machine(sfile *sf, uam_snapshot *s, char *why, size_t nwhy)
+{
+    bool bad = false;
+    s->machine = fget_str(sf, &bad);
+    if (!s->machine)
+        goto fail_str;
+    uint32_t nb = (uint32_t)fget_le(sf, 4);
+    if (sf->err)
+        return UAM_ERR_INVALID;
+    if (nb > SNAP_MAX_BRICKS || (uint64_t)nb * SNAP_BRICK_MIN > sf->left) {
+        snprintf(why, nwhy, "a brick count of %u is more than the file holds", (unsigned)nb);
+        return UAM_ERR_INVALID;
+    }
+    s->bricks = calloc(nb ? nb : 1, sizeof(*s->bricks));
+    if (!s->bricks)
+        return UAM_ERR_NOMEM;
+    s->n_bricks = nb;
+    for (uint32_t i = 0; i < nb; i++) {
+        snap_brick *b = &s->bricks[i];
+        b->kind = (uint8_t)fget_le(sf, 1);
+        b->type = sf->err ? NULL : fget_str(sf, &bad);
+        b->name = b->type ? fget_str(sf, &bad) : NULL;
+        if (!b->name)
+            goto fail_str;
+        if (b->kind > UAM_KIND_BACKEND || b->kind == UAM_KIND_INSTRUMENT) {
+            snprintf(why, nwhy, "brick %u has %s kind (%u)", (unsigned)i,
+                     b->kind == UAM_KIND_INSTRUMENT ? "an instrument's" : "an unknown",
+                     (unsigned)b->kind);
+            return UAM_ERR_INVALID;
+        }
+    }
+    /* The altering instruments, after the sealed bricks. */
+    uint32_t ni = (uint32_t)fget_le(sf, 4);
+    if (sf->err)
+        return UAM_ERR_INVALID;
+    if (ni > SNAP_MAX_BRICKS - nb || (uint64_t)ni * SNAP_INSTR_MIN > sf->left) {
+        snprintf(why, nwhy, "an instrument count of %u is more than the file holds", (unsigned)ni);
+        return UAM_ERR_INVALID;
+    }
+    if (ni) {
+        snap_brick *all = realloc(s->bricks, sizeof(*all) * (nb + ni));
+        if (!all)
+            return UAM_ERR_NOMEM;
+        s->bricks = all;
+        memset(&all[nb], 0, sizeof(*all) * ni);
+        for (uint32_t i = nb; i < nb + ni; i++) {
+            snap_brick *b = &all[i];
+            s->n_bricks = i + 1;
+            s->n_instr++;
+            b->kind = UAM_KIND_INSTRUMENT;
+            b->type = fget_str(sf, &bad);
+            b->name = b->type ? fget_str(sf, &bad) : NULL;
+            if (!b->name)
+                goto fail_str;
+        }
+    }
+    s->pc = fget_le(sf, 8);
+    s->icount = fget_le(sf, 8);
+    s->now = fget_le(sf, 8);
+    uint64_t slen = fget_le(sf, 8);
+    if (sf->err)
+        return UAM_ERR_INVALID;
+    if (slen > sf->left) {
+        snprintf(why, nwhy, "a state of %llu bytes is more than the file holds",
+                 (unsigned long long)slen);
+        return UAM_ERR_INVALID;
+    }
+    s->state_len = (size_t)slen;
+    s->state = malloc(s->state_len ? s->state_len : 1);
+    if (!s->state)
+        return UAM_ERR_NOMEM;
+    if (!fget(sf, s->state, s->state_len))
+        return UAM_ERR_INVALID;
+    uint32_t nreg = (uint32_t)fget_le(sf, 4);
+    if (sf->err)
+        return UAM_ERR_INVALID;
+    if (nreg > SNAP_MAX_REGIONS || (uint64_t)nreg * SNAP_REGION_MIN > sf->left) {
+        snprintf(why, nwhy, "a region count of %u is more than the file holds", (unsigned)nreg);
+        return UAM_ERR_INVALID;
+    }
+    s->regions = calloc(nreg ? nreg : 1, sizeof(*s->regions));
+    if (!s->regions)
+        return UAM_ERR_NOMEM;
+    s->n_regions = nreg;
+    for (uint32_t i = 0; i < nreg; i++) {
+        snap_region *sr = &s->regions[i];
+        char *name = fget_str(sf, &bad);
+        char *space = name ? fget_str(sf, &bad) : NULL;
+        if (!space) {
+            free(name);
+            goto fail_str;
+        }
+        uint64_t base = fget_le(sf, 8), size = fget_le(sf, 8);
+        uint8_t kind = (uint8_t)fget_le(sf, 1);
+        bool rom_mode = fget_le(sf, 1) != 0;
+        uint64_t shares = fget_le(sf, 1);
+        int32_t from = -1;
+        if (!sf->err && shares == 1) {
+            /* The region whose store it maps: an earlier one, with its own. */
+            char *fs = fget_str(sf, &bad), *fn = fs ? fget_str(sf, &bad) : NULL;
+            for (uint32_t j = 0; fn && j < i && from < 0; j++)
+                if (!strcmp(s->regions[j].space, fs) && !strcmp(s->regions[j].name, fn))
+                    from = (int32_t)j;
+            bool got = fn != NULL;
+            free(fs);
+            free(fn);
+            if (!got) {
+                free(name);
+                free(space);
+                goto fail_str;
+            }
+            if (from < 0 || s->regions[from].shares >= 0 || s->regions[from].size != size
+                || s->regions[from].kind != kind
+                || (kind != UAM_REGION_RAM && kind != UAM_REGION_ROM)) {
+                free(name);
+                free(space);
+                snprintf(why, nwhy, "region %u shares a store no earlier region of its size and "
+                         "kind has (corrupt file)", (unsigned)i);
+                return UAM_ERR_INVALID;
+            }
+        }
+        if (sf->err) {
+            free(name);
+            free(space);
+            return UAM_ERR_INVALID;
+        }
+        if (shares > 1) {
+            free(name);
+            free(space);
+            snprintf(why, nwhy, "region %u has a sharing flag of %u", (unsigned)i,
+                     (unsigned)shares);
+            return UAM_ERR_INVALID;
+        }
+        if (size == 0 || size > SNAP_MAX_REGION) {
+            free(name);
+            free(space);
+            snprintf(why, nwhy, "region %u has a size of 0x%llx", (unsigned)i,
+                     (unsigned long long)size);
+            return UAM_ERR_INVALID;
+        }
+        uam_status st = region_alloc(sr, name, space, base, size, from);
+        free(name);
+        free(space);
+        if (st != UAM_OK)
+            return st;
+        sr->kind = kind;
+        sr->rom_mode = rom_mode;
+        if (from >= 0)
+            continue;
+        uint64_t npres = fget_le(sf, 8), np = region_pages(size), last = 0;
+        if (sf->err)
+            return UAM_ERR_INVALID;
+        if (npres > np || npres > sf->left / SNAP_PAGE_MIN) {
+            snprintf(why, nwhy, "region %u: a page count of %llu is more than %s", (unsigned)i,
+                     (unsigned long long)npres, npres > np ? "the region has" : "the file holds");
+            return UAM_ERR_INVALID;
+        }
+        for (uint64_t k = 0; k < npres; k++) {
+            uint64_t p = fget_le(sf, 8);
+            if (sf->err)
+                return UAM_ERR_INVALID;
+            if (p >= np || (k && p <= last)) {
+                snprintf(why, nwhy, "corrupt page table");
+                return UAM_ERR_INVALID;
+            }
+            last = p;
+            uint64_t off = p << UAM_PAGE_SHIFT;
+            if (!fget(sf, sr->data + off, (size_t)(size - off < UAM_PAGE_SIZE ? size - off
+                                                                              : UAM_PAGE_SIZE)))
+                return UAM_ERR_INVALID;
+            set_bit(sr->present, p);
+        }
+        sr->n_present = npres;
+    }
+    return UAM_OK;
+
+fail_str:
+    if (bad)
+        snprintf(why, nwhy, "a string holds a NUL byte (corrupt file)");
+    else if (sf->long_str)
+        snprintf(why, nwhy, "a string of %zu bytes is longer than the rest of the file",
+                 sf->long_str);
+    else if (!sf->err)
+        return UAM_ERR_NOMEM;
+    return UAM_ERR_INVALID;
+}
+
+void uam_world_snapshot_free(uam_world_snapshot *ws)
+{
+    if (!ws)
+        return;
+    for (uint32_t i = 0; ws->m && i < ws->n; i++)
+        uam_snapshot_free(ws->m[i]);
+    free(ws->m);
+    free(ws->board);
+    free(ws->state);
+    free(ws->turns);
+    free(ws);
+}
+
+static uam_status turns_decode(uam_world_snapshot *ws, char *why, size_t nwhy);
+
+/* Read a file of format 5 into a world's snapshot; `one`: the file must be of one machine
+ * (uam_snapshot_load). */
+static uam_status load_file(const char *path, bool one, uam_world_snapshot **out)
 {
     *out = NULL;
-    clear_error();
     sfile sf = { .f = fopen(path, "rb") };
     if (!sf.f) {
         snap_err("cannot open %s: %s", path, strerror(errno));
@@ -1825,11 +2115,11 @@ uam_status uam_snapshot_load(const char *path, uam_snapshot **out)
     }
     sf.left = (uint64_t)sb.st_size;
     setvbuf(sf.f, NULL, _IOFBF, 1u << 20);
-    uam_snapshot *s = calloc(1, sizeof(*s));
-    char why[200] = "truncated or unreadable";
+    uam_world_snapshot *ws = calloc(1, sizeof(*ws));
+    char why[300] = "truncated or unreadable";
     uam_status st = UAM_ERR_INVALID;
     bool bad = false;
-    if (!s) {
+    if (!ws) {
         st = UAM_ERR_NOMEM;
         goto fail;
     }
@@ -1852,191 +2142,76 @@ uam_status uam_snapshot_load(const char *path, uam_snapshot **out)
                      "(version %u)", (unsigned)version, SNAP_VERSION);
         goto fail;
     }
-    s->board = fget_str(&sf, &bad);
-    s->machine = s->board ? fget_str(&sf, &bad) : NULL;
-    if (!s->machine)
-        goto fail_str;
-    uint32_t nb = (uint32_t)fget_le(&sf, 4);
+    ws->board = fget_str(&sf, &bad);
+    if (!ws->board) {
+        if (bad)
+            snprintf(why, sizeof(why), "a string holds a NUL byte (corrupt file)");
+        else if (sf.long_str)
+            snprintf(why, sizeof(why), "a string of %zu bytes is longer than the rest of the "
+                     "file", sf.long_str);
+        goto fail;
+    }
+    const uint32_t n = (uint32_t)fget_le(&sf, 4);
+    ws->time = fget_le(&sf, 8);
+    const uint64_t wlen = fget_le(&sf, 8);
     if (sf.err)
         goto fail;
-    if (nb > SNAP_MAX_BRICKS || (uint64_t)nb * SNAP_BRICK_MIN > sf.left) {
-        snprintf(why, sizeof(why), "a brick count of %u is more than the file holds",
-                 (unsigned)nb);
+    if (!n || n > SNAP_MAX_MACHINES || (uint64_t)n * SNAP_MACHINE_MIN > sf.left) {
+        snprintf(why, sizeof(why), "a machine count of %u is %s", (unsigned)n,
+                 n ? "more than the file holds" : "none");
         goto fail;
     }
-    s->bricks = calloc(nb ? nb : 1, sizeof(*s->bricks));
-    if (!s->bricks) {
-        st = UAM_ERR_NOMEM;
+    if (one && n != 1) {
+        snprintf(why, sizeof(why), "the file is a snapshot of a world of %u machines: load it "
+                 "as a world's (uam_world_snapshot_load)", (unsigned)n);
         goto fail;
     }
-    s->n_bricks = nb;
-    for (uint32_t i = 0; i < nb; i++) {
-        snap_brick *b = &s->bricks[i];
-        b->kind = (uint8_t)fget_le(&sf, 1);
-        b->type = sf.err ? NULL : fget_str(&sf, &bad);
-        b->name = b->type ? fget_str(&sf, &bad) : NULL;
-        if (!b->name)
-            goto fail_str;
-        if (b->kind > UAM_KIND_BACKEND || b->kind == UAM_KIND_INSTRUMENT) {
-            snprintf(why, sizeof(why), "brick %u has %s kind (%u)", (unsigned)i,
-                     b->kind == UAM_KIND_INSTRUMENT ? "an instrument's" : "an unknown",
-                     (unsigned)b->kind);
-            goto fail;
-        }
-    }
-    /* The altering instruments, after the sealed bricks. */
-    uint32_t ni = (uint32_t)fget_le(&sf, 4);
-    if (sf.err)
-        goto fail;
-    if (ni > SNAP_MAX_BRICKS - nb || (uint64_t)ni * SNAP_INSTR_MIN > sf.left) {
-        snprintf(why, sizeof(why), "an instrument count of %u is more than the file holds",
-                 (unsigned)ni);
+    if (wlen > sf.left) {
+        snprintf(why, sizeof(why), "a world state of %llu bytes is more than the file holds",
+                 (unsigned long long)wlen);
         goto fail;
     }
-    if (ni) {
-        snap_brick *all = realloc(s->bricks, sizeof(*all) * (nb + ni));
-        if (!all) {
+    if (n == 1 && wlen) {
+        snprintf(why, sizeof(why), "a world state of %llu bytes in a world of one machine "
+                 "(corrupt file)", (unsigned long long)wlen);
+        goto fail;
+    }
+    if (wlen) {
+        ws->state_len = (size_t)wlen;
+        if (!(ws->state = malloc(ws->state_len))) {
             st = UAM_ERR_NOMEM;
             goto fail;
         }
-        s->bricks = all;
-        memset(&all[nb], 0, sizeof(*all) * ni);
-        for (uint32_t i = nb; i < nb + ni; i++) {
-            snap_brick *b = &all[i];
-            s->n_bricks = i + 1;
-            s->n_instr++;
-            b->kind = UAM_KIND_INSTRUMENT;
-            b->type = fget_str(&sf, &bad);
-            b->name = b->type ? fget_str(&sf, &bad) : NULL;
-            if (!b->name)
-                goto fail_str;
-        }
+        if (!fget(&sf, ws->state, ws->state_len))
+            goto fail;
     }
-    s->pc = fget_le(&sf, 8);
-    s->icount = fget_le(&sf, 8);
-    s->now = fget_le(&sf, 8);
-    uint64_t slen = fget_le(&sf, 8);
-    if (sf.err)
-        goto fail;
-    if (slen > sf.left) {
-        snprintf(why, sizeof(why), "a state of %llu bytes is more than the file holds",
-                 (unsigned long long)slen);
-        goto fail;
-    }
-    s->state_len = (size_t)slen;
-    s->state = malloc(s->state_len ? s->state_len : 1);
-    if (!s->state) {
+    if (!(ws->m = calloc(n, sizeof(*ws->m)))) {
         st = UAM_ERR_NOMEM;
         goto fail;
     }
-    if (!fget(&sf, s->state, s->state_len))
-        goto fail;
-    uint32_t nreg = (uint32_t)fget_le(&sf, 4);
-    if (sf.err)
-        goto fail;
-    if (nreg > SNAP_MAX_REGIONS || (uint64_t)nreg * SNAP_REGION_MIN > sf.left) {
-        snprintf(why, sizeof(why), "a region count of %u is more than the file holds",
-                 (unsigned)nreg);
-        goto fail;
+    ws->n = n;
+    for (uint32_t i = 0; i < n; i++) {
+        uam_snapshot *s = ws->m[i] = calloc(1, sizeof(*s));
+        if (!s || !(s->board = strdup(ws->board))) {
+            st = UAM_ERR_NOMEM;
+            goto fail;
+        }
+        char mwhy[200] = "truncated or unreadable";
+        st = get_machine(&sf, s, mwhy, sizeof(mwhy));
+        if (st != UAM_OK) {
+            if (n > 1)
+                snprintf(why, sizeof(why), "machine %u (%s): %s", (unsigned)i,
+                         s->machine ? s->machine : "?", mwhy);
+            else
+                snprintf(why, sizeof(why), "%s", mwhy);
+            goto fail;
+        }
+        s->wtime = ws->time;
+        s->id = new_snapshot_id();
     }
-    s->regions = calloc(nreg ? nreg : 1, sizeof(*s->regions));
-    if (!s->regions) {
-        st = UAM_ERR_NOMEM;
+    if ((st = turns_decode(ws, why, sizeof(why))) != UAM_OK)
         goto fail;
-    }
-    s->n_regions = nreg;
-    for (uint32_t i = 0; i < nreg; i++) {
-        snap_region *sr = &s->regions[i];
-        char *name = fget_str(&sf, &bad);
-        char *space = name ? fget_str(&sf, &bad) : NULL;
-        if (!space) {
-            free(name);
-            goto fail_str;
-        }
-        uint64_t base = fget_le(&sf, 8), size = fget_le(&sf, 8);
-        uint8_t kind = (uint8_t)fget_le(&sf, 1);
-        bool rom_mode = fget_le(&sf, 1) != 0;
-        uint64_t shares = fget_le(&sf, 1);
-        int32_t from = -1;
-        if (!sf.err && shares == 1) {
-            /* The region whose store it maps: an earlier one, with its own. */
-            char *fs = fget_str(&sf, &bad), *fn = fs ? fget_str(&sf, &bad) : NULL;
-            for (uint32_t j = 0; fn && j < i && from < 0; j++)
-                if (!strcmp(s->regions[j].space, fs) && !strcmp(s->regions[j].name, fn))
-                    from = (int32_t)j;
-            bool got = fn != NULL;
-            free(fs);
-            free(fn);
-            if (!got) {
-                free(name);
-                free(space);
-                goto fail_str;
-            }
-            if (from < 0 || s->regions[from].shares >= 0 || s->regions[from].size != size
-                || s->regions[from].kind != kind
-                || (kind != UAM_REGION_RAM && kind != UAM_REGION_ROM)) {
-                free(name);
-                free(space);
-                snprintf(why, sizeof(why), "region %u shares a store no earlier region of its "
-                         "size and kind has (corrupt file)", (unsigned)i);
-                goto fail;
-            }
-        }
-        if (sf.err) {
-            free(name);
-            free(space);
-            goto fail;
-        }
-        if (shares > 1) {
-            free(name);
-            free(space);
-            snprintf(why, sizeof(why), "region %u has a sharing flag of %u", (unsigned)i,
-                     (unsigned)shares);
-            goto fail;
-        }
-        if (size == 0 || size > SNAP_MAX_REGION) {
-            free(name);
-            free(space);
-            snprintf(why, sizeof(why), "region %u has a size of 0x%llx", (unsigned)i,
-                     (unsigned long long)size);
-            goto fail;
-        }
-        st = region_alloc(sr, name, space, base, size, from);
-        free(name);
-        free(space);
-        if (st != UAM_OK)
-            goto fail;
-        st = UAM_ERR_INVALID;
-        sr->kind = kind;
-        sr->rom_mode = rom_mode;
-        if (from >= 0)
-            continue;
-        uint64_t npres = fget_le(&sf, 8), np = region_pages(size), last = 0;
-        if (sf.err)
-            goto fail;
-        if (npres > np || npres > sf.left / SNAP_PAGE_MIN) {
-            snprintf(why, sizeof(why), "region %u: a page count of %llu is more than %s",
-                     (unsigned)i, (unsigned long long)npres,
-                     npres > np ? "the region has" : "the file holds");
-            goto fail;
-        }
-        for (uint64_t k = 0; k < npres; k++) {
-            uint64_t p = fget_le(&sf, 8);
-            if (sf.err)
-                goto fail;
-            if (p >= np || (k && p <= last)) {
-                snprintf(why, sizeof(why), "corrupt page table");
-                goto fail;
-            }
-            last = p;
-            uint64_t off = p << UAM_PAGE_SHIFT;
-            if (!fget(&sf, sr->data + off, (size_t)(size - off < UAM_PAGE_SIZE ? size - off
-                                                                               : UAM_PAGE_SIZE)))
-                goto fail;
-            set_bit(sr->present, p);
-        }
-        sr->n_present = npres;
-    }
+    st = UAM_ERR_INVALID;
     uint64_t want = hash_final(&sf.hs);
     uint64_t sum = fget_le(&sf, 8);
     if (sf.err)
@@ -2050,22 +2225,29 @@ uam_status uam_snapshot_load(const char *path, uam_snapshot **out)
         goto fail;
     }
     fclose(sf.f);
-    s->id = new_snapshot_id();
-    *out = s;
+    *out = ws;
     return UAM_OK;
 
-fail_str:
-    if (bad)
-        snprintf(why, sizeof(why), "a string holds a NUL byte (corrupt file)");
-    else if (sf.long_str)
-        snprintf(why, sizeof(why), "a string of %zu bytes is longer than the rest of the file",
-                 sf.long_str);
 fail:
     if (st != UAM_ERR_NOMEM)
         snap_err("cannot load %s: %s", path, why);
     fclose(sf.f);
-    uam_snapshot_free(s);
+    uam_world_snapshot_free(ws);
     return st;
+}
+
+uam_status uam_snapshot_load(const char *path, uam_snapshot **out)
+{
+    *out = NULL;
+    clear_error();
+    uam_world_snapshot *ws;
+    uam_status st = load_file(path, true, &ws);
+    if (st != UAM_OK)
+        return st;
+    *out = ws->m[0];
+    ws->m[0] = NULL;
+    uam_world_snapshot_free(ws);
+    return UAM_OK;
 }
 
 /* ---- one-shot helpers ----------------------------------------------------- */
@@ -2091,5 +2273,365 @@ uam_status uam_machine_load_snapshot(uam_machine *m, const char *path)
     st = uam_snapshot_restore(m, s);
     uam_snapshot_forget(m, s);
     uam_snapshot_free(s);
+    return st;
+}
+
+/* ---- a world's snapshot ----------------------------------------------------- */
+
+/* Whether a world's snapshot may be taken or restored now (`what`: "taken", "restored"):
+ * the world sealed, and, in a world of several machines, between two runs of the world:
+ * no machine in the middle of an access through a remote window (its owner runs to the
+ * access's time), none in its turn, none in a run. A world of one machine is as its machine:
+ * a pc hook may take or restore its snapshot mid-run. */
+static bool world_between_runs(uam_world *w, const char *what)
+{
+    if (!uam_world_sealed(w)) {
+        snap_err("a world snapshot is %s of a sealed world: this one is not (uam_world_seal)",
+                 what);
+        return false;
+    }
+    const uam_runner *r = w->runner;
+    for (unsigned i = 0; i < w->n; i++) {
+        const uam_machine *m = w->machines[i];
+        if (!m->remote_busy)
+            continue;
+        const char *owner = NULL;
+        for (unsigned k = 0; r && k < r->n_win && !owner; k++)
+            if (r->turns[r->win[k].reader].m == m && r->turns[r->win[k].owner].m->run.in_run)
+                owner = uam_machine_name(r->turns[r->win[k].owner].m);
+        snap_err("a world snapshot is %s between two runs of the world: machine %s is in the "
+                 "middle of an access through a remote window, whose owner%s%s runs to the "
+                 "access's time", what, uam_machine_name((uam_machine *)m), owner ? " " : "",
+                 owner ? owner : "");
+        return false;
+    }
+    if (w->n < 2)
+        return true;
+    if (r && r->running >= 0) {
+        snap_err("a world snapshot is %s between two runs of the world: machine %s is in its "
+                 "turn (uam_world_run)", what, uam_machine_name(r->turns[r->running].m));
+        return false;
+    }
+    for (unsigned i = 0; i < w->n; i++)
+        if (w->machines[i]->run.in_run) {
+            snap_err("a world snapshot is %s between two runs of the world: machine %s is in a "
+                     "run (uam_machine_run)", what, uam_machine_name(w->machines[i]));
+            return false;
+        }
+    return true;
+}
+
+/* The world's state: in a world of several machines, each machine's turns as the record
+ * "turn/NAME", in the order created: stopped, waiting, the reason it stopped, and the
+ * messages that reached it since it began to wait (its node's count of them is not saved,
+ * so the record holds the difference). A world of one machine saves none. Kept decoded
+ * beside the stream (ws->turns), which restore puts back. */
+static bool turns_save(uam_world *w, uam_world_snapshot *ws, uam_state_writer *wr)
+{
+    const uam_runner *r = w->runner;
+    if (w->n < 2)
+        return true;
+    if (!(ws->turns = calloc(w->n, sizeof(*ws->turns))))
+        return false;
+    for (unsigned i = 0; i < r->n_turns; i++) {
+        const uam_turn *t = &r->turns[i];
+        char key[300];
+        snprintf(key, sizeof(key), "turn/%s", uam_machine_name(t->m));
+        const uint64_t got = t->m->link_node ? uam_link_node_received(t->m->link_node) : 0;
+        snap_turn *st = &ws->turns[i];
+        *st = (snap_turn){ .done = t->done, .parked = t->parked, .reason = (uint32_t)t->reason,
+                           .unseen = t->parked ? got - t->seen : 0 };
+        uam_state_begin(wr, key);
+        uam_state_put_bool(wr, st->done);
+        uam_state_put_bool(wr, st->parked);
+        uam_state_put_u32(wr, st->reason);
+        uam_state_put_u64(wr, st->unseen);
+        uam_state_end(wr);
+    }
+    return true;
+}
+
+/* Decode a loaded file's world state into ws->turns: in a world of several machines one
+ * record "turn/NAME" per machine, in its order, each of its machine; none in a world of
+ * one. UAM_ERR_INVALID with why said, or UAM_ERR_NOMEM. */
+static uam_status turns_decode(uam_world_snapshot *ws, char *why, size_t nwhy)
+{
+    if (ws->n < 2) {
+        return UAM_OK;   /* load_file refused a world state beside one machine */
+    }
+    if (!ws->state_len) {
+        snprintf(why, nwhy, "a world of %u machines without its turns", (unsigned)ws->n);
+        return UAM_ERR_INVALID;
+    }
+    uam_state_reader *rd = uam_state_reader_new(ws->state, ws->state_len, NULL);
+    if (!rd || !(ws->turns = calloc(ws->n, sizeof(*ws->turns)))) {
+        uam_state_reader_free(rd);
+        return UAM_ERR_NOMEM;
+    }
+    uam_status st = UAM_OK;
+    unsigned i = 0;
+    const char *name;
+    while ((name = uam_state_next(rd))) {
+        if (i >= ws->n || strncmp(name, "turn/", 5) || strcmp(name + 5, ws->m[i]->machine)) {
+            snprintf(why, nwhy, "the world state holds '%s' where %s%s", name,
+                     i < ws->n ? "the turns of machine " : "the machines end",
+                     i < ws->n ? ws->m[i]->machine : "");
+            st = UAM_ERR_INVALID;
+            break;
+        }
+        snap_turn *t = &ws->turns[i++];
+        t->done = uam_state_get_bool(rd);
+        t->parked = uam_state_get_bool(rd);
+        t->reason = uam_state_get_u32(rd);
+        t->unseen = uam_state_get_u64(rd);
+        if (uam_state_ok(rd) && t->reason > UAM_STOP_UNMAPPED)
+            uam_state_fail(rd, "%s: no stop reason %u", name, (unsigned)t->reason);
+        uam_state_leave(rd, name);
+        if (!uam_state_ok(rd))
+            break;
+    }
+    if (st == UAM_OK && !uam_state_ok(rd)) {
+        snprintf(why, nwhy, "a corrupt world state: %s", uam_state_error(rd));
+        st = UAM_ERR_INVALID;
+    }
+    if (st == UAM_OK && i != ws->n) {
+        snprintf(why, nwhy, "the world state holds the turns of %u machines of %u", i,
+                 (unsigned)ws->n);
+        st = UAM_ERR_INVALID;
+    }
+    uam_state_reader_free(rd);
+    return st;
+}
+
+/* Put the turns of ws back (after the machines): a world of one machine runs, neither
+ * stopped nor waiting, as its machine's restore leaves it. */
+static void turns_restore(uam_world *w, const uam_world_snapshot *ws)
+{
+    uam_runner *r = w->runner;
+    for (unsigned i = 0; i < r->n_turns; i++) {
+        uam_turn *t = &r->turns[i];
+        if (!ws->turns) {
+            t->done = t->parked = false;
+            t->reason = UAM_STOP_NONE;
+            t->seen = 0;
+            continue;
+        }
+        const snap_turn *st = &ws->turns[i];
+        const uint64_t got = t->m->link_node ? uam_link_node_received(t->m->link_node) : 0;
+        t->done = st->done;
+        t->parked = st->parked;
+        t->reason = (uam_stop_reason)st->reason;
+        t->seen = got - st->unseen;
+    }
+}
+
+uam_status uam_world_snapshot_take(uam_world *w, uam_world_snapshot **out)
+{
+    *out = NULL;
+    clear_error();
+    if (!world_between_runs(w, "taken"))
+        return UAM_ERR_INVALID;
+    if (!w->n) {
+        snap_err("the world has no machine");
+        return UAM_ERR_INVALID;
+    }
+    const char *board = str_or_empty(w->machines[0]->board_name);
+    for (unsigned i = 1; i < w->n; i++)
+        if (strcmp(board, str_or_empty(w->machines[i]->board_name))) {
+            snap_err("machines %s and %s name different boards ('%s', '%s'): a world snapshot "
+                     "is of one board", uam_machine_name(w->machines[0]),
+                     uam_machine_name(w->machines[i]), board,
+                     str_or_empty(w->machines[i]->board_name));
+            return UAM_ERR_INVALID;
+        }
+    uam_world_snapshot *ws = calloc(1, sizeof(*ws));
+    uam_state_writer *wr = uam_state_writer_new(NULL);
+    if (!ws || !wr || !(ws->m = calloc(w->n, sizeof(*ws->m))) || !(ws->board = strdup(board))) {
+        uam_state_writer_free(wr);
+        uam_world_snapshot_free(ws);
+        return UAM_ERR_NOMEM;
+    }
+    ws->n = w->n;
+    for (unsigned i = 0; i < w->n; i++) {
+        uam_status st = uam_snapshot_take(w->machines[i], &ws->m[i]);
+        if (st != UAM_OK) {
+            for (unsigned k = 0; k < i; k++)
+                uam_snapshot_forget(w->machines[k], ws->m[k]);
+            uam_state_writer_free(wr);
+            uam_world_snapshot_free(ws);
+            return st;
+        }
+    }
+    const bool turns = turns_save(w, ws, wr);
+    size_t len;
+    const uint8_t *data = uam_state_writer_data(wr, &len);
+    if (!turns || !uam_state_writer_ok(wr) || (len && !(ws->state = malloc(len)))) {
+        uam_world_snapshot_forget(w, ws);
+        uam_state_writer_free(wr);
+        uam_world_snapshot_free(ws);
+        return UAM_ERR_NOMEM;
+    }
+    if (len)
+        memcpy(ws->state, data, len);
+    ws->state_len = len;
+    uam_state_writer_free(wr);
+    ws->time = uam_world_time(w);
+    *out = ws;
+    return UAM_OK;
+}
+
+/* "a, b, c" (cut short when long) into buf. */
+static const char *names_text(char *buf, size_t n, const char *const *names, unsigned count)
+{
+    size_t at = 0;
+    buf[0] = 0;
+    for (unsigned i = 0; i < count && at < n; i++) {
+        int k = snprintf(buf + at, n - at, "%s%s", i ? ", " : "", names[i]);
+        if (k < 0)
+            break;
+        at += (size_t)k;
+    }
+    return buf;
+}
+
+uam_status uam_world_snapshot_restore(uam_world *w, const uam_world_snapshot *ws)
+{
+    clear_error();
+    if (!world_between_runs(w, "restored"))
+        return UAM_ERR_INVALID;
+    if (ws->n != w->n) {
+        const char *a[8], *b[8];
+        char ta[200], tb[200];
+        for (unsigned i = 0; i < 8; i++) {
+            a[i] = i < ws->n ? ws->m[i]->machine : "";
+            b[i] = i < w->n ? uam_machine_name(w->machines[i]) : "";
+        }
+        snap_err("the snapshot is of a world of %u machine%s (%s%s), this world has %u (%s%s)",
+                 (unsigned)ws->n, ws->n == 1 ? "" : "s",
+                 names_text(ta, sizeof(ta), a, ws->n < 8 ? ws->n : 8), ws->n > 8 ? ", ..." : "",
+                 w->n, names_text(tb, sizeof(tb), b, w->n < 8 ? w->n : 8), w->n > 8 ? ", ..." : "");
+        return UAM_ERR_INVALID;
+    }
+    /* Machines are matched by name in the order created (a world of one machine takes the
+     * snapshot of another name, as a machine's restore does): the order breaks ties. */
+    for (unsigned i = 0; w->n > 1 && i < w->n; i++)
+        if (strcmp(ws->m[i]->machine, uam_machine_name(w->machines[i]))) {
+            bool has = false;
+            for (unsigned k = 0; k < w->n && !has; k++)
+                has = !strcmp(ws->m[i]->machine, uam_machine_name(w->machines[k]));
+            snap_err("machine %u is %s in the snapshot, %s in the world%s", i, ws->m[i]->machine,
+                     uam_machine_name(w->machines[i]), has ? " (created in another order: "
+                     "ties between machines go by it)" : "");
+            return UAM_ERR_INVALID;
+        }
+    if (w->n > 1 && !ws->turns) {
+        snap_err("the snapshot holds no turns: it is not of a world of several machines");
+        return UAM_ERR_INVALID;
+    }
+    /* Every machine checked before any changes. */
+    for (unsigned i = 0; i < w->n; i++) {
+        err_machine = w->n > 1 ? uam_machine_name(w->machines[i]) : NULL;
+        uam_status st = w->machines[i]->nharts ? restore_prepare(w->machines[i], ws->m[i])
+                                               : UAM_ERR_INVALID;
+        err_machine = NULL;
+        if (st != UAM_OK)
+            return st;
+    }
+    /* What the hub holds for a time (a message on an arbitrated bus not yet settled) is not
+     * in the snapshot: then the nodes let go of the hub, which forgets them and what it
+     * holds, while their machines go back, and it takes them again where the snapshot left
+     * them. Otherwise the hub keeps nothing of a run (the world's runner keeps the nodes'
+     * time; a message in flight is the receiving node's), and the nodes stay attached: no
+     * port sees its link go down and up. */
+    const bool linked = w->n > 1 && uam_link_hub_holds(w->hub);
+    if (linked)
+        uam_world_unlink(w);
+    uam_status st = UAM_OK;
+    for (unsigned i = 0; i < w->n && st == UAM_OK; i++) {
+        err_machine = w->n > 1 ? uam_machine_name(w->machines[i]) : NULL;
+        st = restore_apply(w->machines[i], ws->m[i]);
+        err_machine = NULL;
+    }
+    if (linked) {
+        uam_status ls = uam_world_relink(w);
+        if (ls != UAM_OK && st == UAM_OK) {
+            snap_err("attaching the machines' nodes to the world's hub again: %s",
+                     uam_status_str(ls));
+            st = ls;
+        }
+    }
+    if (st != UAM_OK)
+        return st;
+    turns_restore(w, ws);
+    /* A stop asked for after the snapshot belongs to the run that is undone. */
+    uam_runner *r = w->runner;
+    r->stop = false;
+    r->stopped = false;
+    r->ended_by = r->end_pending = -1;
+    return UAM_OK;
+}
+
+void uam_world_snapshot_forget(uam_world *w, const uam_world_snapshot *ws)
+{
+    for (unsigned i = 0; i < w->n; i++)
+        uam_snapshot_forget(w->machines[i], ws && i < ws->n ? ws->m[i] : NULL);
+}
+
+uint64_t uam_world_snapshot_digest(const uam_world_snapshot *ws)
+{
+    if (ws->n == 1 && !ws->state_len)   /* a world of one machine: its machine's */
+        return uam_snapshot_digest(ws->m[0]);
+    hasher hs = { .h = 0 };
+    hash_le(&hs, ws->n);
+    for (uint32_t i = 0; i < ws->n; i++)
+        hash_le(&hs, uam_snapshot_digest(ws->m[i]));
+    hash_le(&hs, ws->state_len);
+    hash_update(&hs, ws->state, ws->state_len);
+    return hash_final(&hs);
+}
+
+uam_status uam_world_snapshot_save(const uam_world_snapshot *ws, const char *path)
+{
+    clear_error();
+    return save_file(path, ws->board, ws->n, (const uam_snapshot *const *)ws->m, ws->time,
+                     ws->state, ws->state_len);
+}
+
+uam_status uam_world_snapshot_load(const char *path, uam_world_snapshot **out)
+{
+    clear_error();
+    return load_file(path, false, out);
+}
+
+unsigned uam_world_snapshot_nmachines(const uam_world_snapshot *ws) { return ws->n; }
+
+const uam_snapshot *uam_world_snapshot_machine(const uam_world_snapshot *ws, unsigned i)
+{
+    return i < ws->n ? ws->m[i] : NULL;
+}
+
+uint64_t uam_world_snapshot_time(const uam_world_snapshot *ws) { return ws->time; }
+
+uam_status uam_world_save_snapshot(uam_world *w, const char *path)
+{
+    uam_world_snapshot *ws;
+    uam_status st = uam_world_snapshot_take(w, &ws);
+    if (st != UAM_OK)
+        return st;
+    st = uam_world_snapshot_save(ws, path);
+    uam_world_snapshot_forget(w, ws);
+    uam_world_snapshot_free(ws);
+    return st;
+}
+
+uam_status uam_world_load_snapshot(uam_world *w, const char *path)
+{
+    uam_world_snapshot *ws;
+    uam_status st = uam_world_snapshot_load(path, &ws);
+    if (st != UAM_OK)
+        return st;
+    st = uam_world_snapshot_restore(w, ws);
+    uam_world_snapshot_forget(w, ws);
+    uam_world_snapshot_free(ws);
     return st;
 }

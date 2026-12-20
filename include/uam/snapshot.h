@@ -61,7 +61,8 @@
  * or restore; uam_snapshot_forget, when the baseline is no longer wanted,
  * turns it off again (the one-shot helpers below do so themselves).
  *
- * A snapshot is of one sealed machine and carries its brick list: every hart,
+ * A snapshot is of one sealed machine (a world's is of every machine: below) and carries
+ * its brick list: every hart,
  * the address spaces, the clock and every device, in the order placed, each by
  * kind, type and name (a hart's type is its ISA), then the altering instruments
  * placed when it was taken (instrument.h), in the order placed, each by type and
@@ -158,15 +159,61 @@ const char *uam_snapshot_error(void);
  * file and not cryptographic. */
 uint64_t   uam_snapshot_digest(const uam_snapshot *s);
 
-/* Files. The format is host-independent and carries a checksum; save writes
- * a temporary file next to `path` and renames it into place. Load refuses a file
- * from an older ember (another format version), a corrupt one (checksum, a count
- * or length beyond the bytes the file holds) and a truncated one, with one line. */
+/* Files. The format (version 5) is host-independent, carries a checksum and is one for
+ * every snapshot: a world's, of its machines in the order created; a machine's saved alone
+ * is the file of a world of that one machine. Save writes a temporary file next to `path`
+ * and renames it into place. Load refuses a file from an older ember (another format
+ * version), a corrupt one (checksum, a count or length beyond the bytes the file holds), a
+ * truncated one, and (uam_snapshot_load) a world of several machines, with one line. */
 uam_status uam_snapshot_save(const uam_snapshot *s, const char *path);
 uam_status uam_snapshot_load(const char *path, uam_snapshot **out);
 
 /* take + save, and load + restore, for the common one-shot case. */
 uam_status uam_machine_save_snapshot(uam_machine *m, const char *path);
 uam_status uam_machine_load_snapshot(uam_machine *m, const char *path);
+
+/*
+ * A world's snapshot: every machine's snapshot, in the order created, and the world's own
+ * state, the turns of its runner (uam_world_run: whether each machine stopped and why,
+ * whether it waits, and what reached it since). What is in flight between machines is the
+ * receiving machine's own (a link message in its node's record, a cross-wire change in its
+ * record "state/cross-wires"); a remote window holds nothing.
+ *
+ * Taken and restored between two runs of the world: a world of several machines refuses
+ * both inside uam_world_run (a turn, or an access through a remote window whose owner is
+ * caught up) and while a machine is in a run; a world of one machine is as its machine (a
+ * pc hook may). Its machines stand where their turns ended, each at its own world time
+ * (uam_world_snapshot_time: the least of them); a tool that wants one time runs the world
+ * to it first. Restore checks, before anything changes, that the world has as many
+ * machines, of the same names in the order created (a world of one machine takes a machine
+ * of another name), each as a machine's restore checks it, and puts back every machine,
+ * then the turns: the restored world runs on as the world did from the snapshot.
+ * uam_snapshot_restore into one machine of a world of several is refused: restored alone
+ * it would break the world's time (a remote window's owner ahead of its reader, a change
+ * sent and not in flight).
+ *
+ * A world of one machine has no world state: its file is uam_snapshot_save's of the
+ * machine, its digest the machine's. Restore, digest, the files and the one-shot helpers
+ * as the machine's above; the parts (uam_world_snapshot_machine) are the world snapshot's.
+ */
+typedef struct uam_world_snapshot uam_world_snapshot;
+
+uam_status uam_world_snapshot_take(uam_world *w, uam_world_snapshot **out);
+uam_status uam_world_snapshot_restore(uam_world *w, const uam_world_snapshot *ws);
+void       uam_world_snapshot_free(uam_world_snapshot *ws);
+/* uam_snapshot_forget for each machine of w and its part of ws (NULL: any baseline). */
+void       uam_world_snapshot_forget(uam_world *w, const uam_world_snapshot *ws);
+/* A hash of each machine's digest, in the order created, and of the world's state; a world
+ * of one machine: its machine's digest. */
+uint64_t   uam_world_snapshot_digest(const uam_world_snapshot *ws);
+uam_status uam_world_snapshot_save(const uam_world_snapshot *ws, const char *path);
+uam_status uam_world_snapshot_load(const char *path, uam_world_snapshot **out);
+/* Its machines (in the order created), machine i's snapshot (NULL beyond the last), and
+ * the world's time when it was taken (the least of its machines'). */
+unsigned            uam_world_snapshot_nmachines(const uam_world_snapshot *ws);
+const uam_snapshot *uam_world_snapshot_machine(const uam_world_snapshot *ws, unsigned i);
+uint64_t            uam_world_snapshot_time(const uam_world_snapshot *ws);
+uam_status uam_world_save_snapshot(uam_world *w, const char *path);
+uam_status uam_world_load_snapshot(uam_world *w, const char *path);
 
 #endif /* UAM_SNAPSHOT_H */

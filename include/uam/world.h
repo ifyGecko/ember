@@ -226,13 +226,11 @@ uam_link_node *uam_machine_link_node(const uam_machine *m);
  * then run ahead of the other. NULL when out of memory. */
 uam_link_hub  *uam_world_link_hub(uam_world *w);
 /*
- * To go back to a snapshot of every machine (each taken between two runs of the world):
- * uam_world_unlink detaches the nodes from the hub, which forgets them and keeps its
- * configuration and buses; restore the machines; uam_world_relink attaches the nodes
- * again, where the snapshots left them. In a world of several machines each machine's turn
- * state (uam_world_run: stopped, waiting, why) is in its snapshot, as the record
- * "state/world-turn", and is restored with it: the restored world continues as the world
- * did from the snapshot. What an arbitrated bus of the hub held is not in a snapshot.
+ * uam_world_unlink detaches the nodes from the hub, which forgets them and what it holds,
+ * keeping its configuration and buses; uam_world_relink attaches them again, where their
+ * machines stand. A world's snapshot (uam/snapshot.h: every machine and the runner's turns)
+ * is restored with uam_world_snapshot_restore, which does this itself when the hub holds a
+ * message for a time (an arbitrated bus): what the hub held is not in a snapshot.
  */
 void           uam_world_unlink(uam_world *w);
 uam_status     uam_world_relink(uam_world *w);

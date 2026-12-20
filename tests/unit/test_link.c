@@ -1008,64 +1008,55 @@ static void test_world(void)
     uam_world_free(w);
 }
 
-/* Both machines' snapshots, saved to files: the bytes of each, and their digests. */
+/* The world's snapshot, saved to a file: its bytes, and its digest. */
 typedef struct pair_snap {
-    uam_snapshot *s[2];
-    uint64_t      digest[2];
-    uint8_t      *bytes[2];
-    long          len[2];
+    uam_world_snapshot *ws;
+    uint64_t            digest;
+    uint8_t            *bytes;
+    long                len;
 } pair_snap;
 
-static void pair_take(pair_snap *ps, uam_machine *a, uam_machine *b)
+static void pair_take(pair_snap *ps, uam_world *w)
 {
-    uam_machine *m[2] = { a, b };
-    for (int k = 0; k < 2; k++) {
-        ps->s[k] = NULL;
-        CHECK(uam_snapshot_take(m[k], &ps->s[k]) == UAM_OK, "a snapshot of %s",
-              uam_machine_name(m[k]));
-        ps->digest[k] = ps->s[k] ? uam_snapshot_digest(ps->s[k]) : 0;
-        char path[4096];
-        const char *dir = getenv("TMPDIR");
-        snprintf(path, sizeof(path), "%s/test-link-%ld-%d.snap", dir && *dir ? dir : "/tmp",
-                 (long)getpid(), k);
-        ps->bytes[k] = NULL;
-        ps->len[k] = -1;
-        if (ps->s[k] && uam_snapshot_save(ps->s[k], path) == UAM_OK) {
-            FILE *f = fopen(path, "rb");
-            if (f && fseek(f, 0, SEEK_END) == 0 && (ps->len[k] = ftell(f)) > 0
-                && (ps->bytes[k] = malloc((size_t)ps->len[k])) && fseek(f, 0, SEEK_SET) == 0
-                && fread(ps->bytes[k], 1, (size_t)ps->len[k], f) != (size_t)ps->len[k])
-                ps->len[k] = -1;
-            if (f)
-                fclose(f);
-        }
-        remove(path);
-        CHECK(ps->len[k] > 0, "saved to a file");
+    ps->ws = NULL;
+    CHECK(uam_world_snapshot_take(w, &ps->ws) == UAM_OK, "the world's snapshot: %s",
+          uam_snapshot_error());
+    ps->digest = ps->ws ? uam_world_snapshot_digest(ps->ws) : 0;
+    char path[4096];
+    const char *dir = getenv("TMPDIR");
+    snprintf(path, sizeof(path), "%s/test-link-%ld.snap", dir && *dir ? dir : "/tmp",
+             (long)getpid());
+    ps->bytes = NULL;
+    ps->len = -1;
+    if (ps->ws && uam_world_snapshot_save(ps->ws, path) == UAM_OK) {
+        FILE *f = fopen(path, "rb");
+        if (f && fseek(f, 0, SEEK_END) == 0 && (ps->len = ftell(f)) > 0
+            && (ps->bytes = malloc((size_t)ps->len)) && fseek(f, 0, SEEK_SET) == 0
+            && fread(ps->bytes, 1, (size_t)ps->len, f) != (size_t)ps->len)
+            ps->len = -1;
+        if (f)
+            fclose(f);
     }
+    remove(path);
+    CHECK(ps->len > 0, "saved to a file");
 }
 
 static bool pair_same(const pair_snap *x, const pair_snap *y)
 {
-    for (int k = 0; k < 2; k++)
-        if (x->digest[k] != y->digest[k] || x->len[k] != y->len[k] || x->len[k] <= 0
-            || memcmp(x->bytes[k], y->bytes[k], (size_t)x->len[k]))
-            return false;
-    return true;
+    return x->digest == y->digest && x->len == y->len && x->len > 0
+           && !memcmp(x->bytes, y->bytes, (size_t)x->len);
 }
 
 static void pair_free(pair_snap *ps)
 {
-    for (int k = 0; k < 2; k++) {
-        uam_snapshot_free(ps->s[k]);
-        free(ps->bytes[k]);
-    }
+    uam_world_snapshot_free(ps->ws);
+    free(ps->bytes);
 }
 
-/* One snapshot of both machines, taken between two runs of the world, and gone back to:
- * the nodes let go of the world's hub, the machines are restored, the hub takes them again,
- * and the run ends as it did the first time. Each machine's turn state is in its snapshot
- * ("state/world-turn"): taken once a stands stopped and b runs on, the restored world keeps
- * a stopped. The same world run again to the same world time, with its runs cut elsewhere,
+/* One snapshot of the world, taken between two runs of the world, and gone back to (the
+ * nodes let go of the world's hub, the machines are restored, the hub takes them again):
+ * the run ends as it did the first time. The turns are the world's state in it: taken once
+ * a stands stopped and b runs on, the restored world keeps a stopped. The same world run again to the same world time, with its runs cut elsewhere,
  * gives snapshots of the same bytes. (The hub keeps nothing that could be restored.) */
 static void test_world_snapshot(void)
 {
@@ -1078,7 +1069,7 @@ static void test_world_snapshot(void)
     CHECK(uam_world_seal(w) == UAM_OK, "sealed");
     CHECK(!uam_world_run(w, 1000000), "stopped on the way, at 1 us");
     pair_snap mid;
-    pair_take(&mid, a.m, b.m);
+    pair_take(&mid, w);
     unsigned at_snap = a.dev->n_log + b.dev->n_log;
     CHECK(at_snap > 4 && at_snap < 41, "taken in the middle: %u words so far", at_snap);
     /* At 2.27 us a has stopped (it sends the last word and stops) and b has not. */
@@ -1091,29 +1082,23 @@ static void test_world_snapshot(void)
           (unsigned long long)uam_machine_world_time(b.m),
           (unsigned long long)uam_machine_world_time(a.m));
     pair_snap end;
-    pair_take(&end, a.m, b.m);
+    pair_take(&end, w);
     CHECK(uam_world_run(w, UAM_LINK_NEVER), "ran on to the end");
     first_a = *a.dev;
     first_b = *b.dev;
     CHECK(same_log(&ref_a, &first_a) && same_log(&ref_b, &first_b), "stopping changed nothing");
 
     /* Back to 1 us, and onto the hub again: on to the end as the uninterrupted pair. */
-    uam_world_unlink(w);
-    CHECK(uam_snapshot_restore(a.m, mid.s[0]) == UAM_OK
-          && uam_snapshot_restore(b.m, mid.s[1]) == UAM_OK, "both restored");
+    CHECK(uam_world_snapshot_restore(w, mid.ws) == UAM_OK, "restored: %s", uam_snapshot_error());
     CHECK(a.dev->n_log + b.dev->n_log == at_snap, "the devices are back where they were");
     CHECK(uam_world_reason(w, 0) == UAM_STOP_NONE && uam_world_reason(w, 1) == UAM_STOP_NONE,
           "neither machine had stopped at 1 us");
-    CHECK(uam_world_relink(w) == UAM_OK, "attached to the hub again");
     CHECK(uam_world_run(w, UAM_LINK_NEVER), "the restored pair ran to the end");
     CHECK(same_log(&ref_a, a.dev) && same_log(&ref_b, b.dev),
           "and ended as the uninterrupted pair did (%u + %u words)", a.dev->n_log, b.dev->n_log);
 
     /* Back to 2.27 us: a stays stopped, b finishes alone. */
-    uam_world_unlink(w);
-    CHECK(uam_snapshot_restore(a.m, end.s[0]) == UAM_OK
-          && uam_snapshot_restore(b.m, end.s[1]) == UAM_OK, "both restored at 2.27 us");
-    CHECK(uam_world_relink(w) == UAM_OK, "attached again");
+    CHECK(uam_world_snapshot_restore(w, end.ws) == UAM_OK, "restored at 2.27 us");
     CHECK(uam_world_reason(w, 0) == UAM_STOP_REQUEST && uam_world_reason(w, 1) == UAM_STOP_NONE,
           "the turn state came back with the machines: a stopped, b not");
     CHECK(uam_world_run(w, UAM_LINK_NEVER), "the restored pair ran to the end");
@@ -1129,13 +1114,13 @@ static void test_world_snapshot(void)
         uam_world_run(w, t);
     CHECK(!uam_world_run(w, 1000000), "at 1 us again");
     pair_snap mid2, end2;
-    pair_take(&mid2, a.m, b.m);
+    pair_take(&mid2, w);
     for (uint64_t t = 1333333; t < late; t += 333333)
         uam_world_run(w, t);
     CHECK(!uam_world_run(w, late), "at 2.27 us again");
-    pair_take(&end2, a.m, b.m);
-    CHECK(pair_same(&mid, &mid2), "1 us: the same bytes (digests %016llx %016llx)",
-          (unsigned long long)mid2.digest[0], (unsigned long long)mid2.digest[1]);
+    pair_take(&end2, w);
+    CHECK(pair_same(&mid, &mid2), "1 us: the same bytes (digest %016llx)",
+          (unsigned long long)mid2.digest);
     CHECK(pair_same(&end, &end2), "2.27 us: the same bytes, turn state included");
     CHECK(!pair_same(&mid, &end), "and 1 us is not 2.27 us");
     uam_world_free(w);
