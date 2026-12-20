@@ -7554,7 +7554,7 @@ between them, run in turn by the bench itself (`wbench freen`), each `uam_machin
 for a slice of the lookahead's instructions, the machines in creation order. The study's
 free figure was the hub's `free` mode, which a world no longer has (decision 5); the
 bench's free turns cost what it cost (W1: 94 ms against the study's 156).
-| a cross-wire change, sent and delivered | 100 ns | (a message: 85 ns) |
+| a cross-wire change, sent and delivered | 100 ns | 47.8 ns (W2; a message: 81 ns) |
 | a remote-window access, the owner caught up | 100 ns | 55 ns (stand-in: a window device and a nested run) |
 | a world snapshot's take and restore against the sum of its machines' | 1.1 | |
 | fuzzing the rv32 target with one idle rv32-ref peer, against the target alone | 0.8 executions per second | about 0.88 (restore cost alone) |
@@ -7604,7 +7604,7 @@ between them. One behaviour change per commit.
 |---|---|---|---|---|---|---|
 | **W0. Measurement and pins** | the study's shapes as a bench (`xbench --world`), the 16-machine smoke, the process-hub traces recorded for the equivalence test. Landed: `7ae7b49` `tests/bench/wbench.c` and the `world-smoke` test, `dee07ee` its beacons, `80acd8c` `xbench --world`, `757794d` `tests/link/hub-trace.sh` and `.ref`; the figures matched the study's within noise | `tests/bench/`, `tools/xbench.sh`, `tests/link/` | figures match the study's within noise | none / none | small | |
 | **W1. Time in the runner** | the lookahead graph, every machine taking part, turn state, `uam_world_stop`, `_set_end`, `_time`, `uam_machine_world_time`; the hub routes only; `free`/`loose` refused for a world of several machines; `uam_machine_new` after sealing refused. Landed: `0122e97` the refusal of a machine after sealing, `8896627` the runner (the graph, the grants, the turns, `uam_world_stop`, `_set_end`, the times, the turn record; ABI 67), `e9fff06` a node's snapshot without its hub's progress (the `--state-digest` defect of a process hub), `fd2fe7b` `docs/link.md`; `test_link`'s and `test_world`'s exact logs unchanged; 16 machines 1.18 against free turns, two machines 1.03 (4096) and 1.13 (1024); departures in 21.14 | `src/machine/turn_runner.c`, `world_link.c`, `seal.c`, `src/core/link_hub.c`, `include/uam/world.h` | `test_link`, `test_world` logs identical; the two-machine and 16-machine bars | +1 / none | medium | a log that moves |
-| **W2. Cross-machine wires** | 21.3 | `src/machine/wire.c`, `seal.c`, `include/uam/wire.h`, `world.h` | `test_cross_wire`; the wire bar | +1 / none | small | |
+| **W2. Cross-machine wires** | 21.3. Landed: `e66fec2` the cross wire (`uam_wire_cross`, `_named`, `uam_line_latency`; the receiving machine's inbox and its record `state/cross-wires`; the wire an edge of the lookahead graph; the refusals; ABI 68) and `test_cross_wire`, `3bb10dd` `wbench wire` and `xbench --world`'s wire row, `c86420b` `docs/link.md`, `docs/architecture.md`; a change sent and delivered 47.8 ns (bar 100); W1's bars kept (two machines 1.02 at 4096, 1.12 at 1024; 16 machines 1.16 against free turns); identity base and code identical; departures in 21.14 | `src/machine/wire.c`, `seal.c`, `turn_runner.c`, `include/uam/wire.h`, `world.h` | `test_cross_wire`; the wire bar | +1 / none | small | |
 | **W3. Remote windows** | 21.4 with the nesting audit | `src/machine/handles.c`, `src/core/bus.c`, `src/exec/run.c`, `turn_runner.c`, `include/uam/space.h` | `test_remote`; the window bar | +1 / none | medium | nesting not safe: the fallback of 21.4, to the owner |
 | **Checkpoint** | the model as W1 to W3 left it; the owner is asked only if a contract of 21.2 to 21.4 changed or a bar was missed | this section | | | | |
 | **W4. World snapshots** | 21.7 | `src/machine/snapshot.c`, `include/uam/snapshot.h`, `world.h` | every snapshot test through format 5; the digests unchanged; the snapshot bar | +1 / format 5 | medium | a digest that moves |
@@ -7705,6 +7705,42 @@ cannot be made safe; a contract of 21.2 to 21.4 has to change.
   host's timing decided both, and `--state-digest` of an exact pair differed from run to
   run. The record keeps its layout, a grant of 0, and a restored node waits for its hub's
   next grant; no row of the identity table has a hub.
+- **21.3, the record `state/cross-wire/NAME`, "written only while changes are pending"
+  (W2):** one record per receiving machine, `state/cross-wires`, made for a machine that a
+  cross wire runs into and written always: the level each wire has handed its input, the
+  changes in flight in their order, the timer. One record keeps the order of two wires of
+  one sender changed at one tick; a restore of a record with nothing in flight empties what
+  is in flight now; the level handed over does not depend on the order the machines are
+  restored in. A machine without a cross wire into it saves what it saved.
+- **21.3, the name "unless named" (W2):** no call names a cross wire; a further one from
+  the same output is `OUTBRICK.OUTLINE.2`, `.3`, and so on.
+- **21.3, ties (W2; 21.3 said only "after the timers already due there"):** at one tick of
+  the receiving machine its own timers come first, whenever armed; then the cross wires'
+  changes due there, by their time in the world, then the sending machine in the order
+  created (decision 6), then the order made; then the link messages due there. A wire's
+  change and a message are not ordered by their senders: each delivery steps behind the
+  machine's own timers, and two kinds that both stepped behind each other would never fire.
+- **21.3, fit (W2):** an output wired within its machine and across is refused (a fan-out
+  brick takes both); several cross wires from one output are allowed. An input that takes
+  many (a wired-OR's `in`, the reset requests) takes cross wires beside its other wires:
+  a wired-OR across machines is a wired-OR at the receiver. A path that names no line is
+  refused when `uam_wire_cross_named` is called, not at sealing. A cross wire drawn while
+  sealing runs (a seal op) is refused: its edge is made before.
+- **21.3, reset (W2; silent):** neither machine's reset touches a cross wire. What the
+  sender's devices drive in their reset travels as any change, a latency later; changes in
+  flight to a machine that is reset arrive; the input is not handed its level again after
+  the receiver's reset, as a wire within one machine is not. During sealing a change reaches
+  the input at once; from the first reset on it takes its latency.
+- **21.3, beyond it (W2):** a device that a cross wire runs from or into cannot be removed
+  (`uam_machine_remove_device` refuses, naming it); the receiving machine's line observers
+  see what a cross wire delivers and `uam_line_drive` holds its input as any input's;
+  `uam_line_latency(out, in)` says a wire's latency. The edges are kept as W1's groups: a
+  group of two in which only the sender is heard, one per pair of machines at the least
+  latency of the wires between them. The latency is given in picoseconds and taken in
+  world units rounding up, as a port's.
+- **21.1, "`UAM_LINK_LEVEL` is defined and unused" (W2):** it stays the message kind for a
+  line carried over a link to another process; between machines of one process a cross
+  wire carries a line, with no message.
 - **docs/link.md, "fuzzing several live emulations together ... not planned":** a world of
   several machines in one process is fuzzed (21.8); several processes stay refused.
 
